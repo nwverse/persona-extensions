@@ -300,6 +300,9 @@ type HistorySink interface {
 	// PendingHistoryBytes estimates serialized entry bytes staged since the last observed
 	// durable save. It is used only for the failure/backlog cap.
 	PendingHistoryBytes() int64
+	// NeedsHistoryPublish reports that at least one history commit remains unpublished
+	// even if an external save already made its bytes durable.
+	NeedsHistoryPublish() bool
 }
 
 // SlotPopulationProvider supplies the existing entries (live lane plus
@@ -394,7 +397,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 	// With a horizon configured, current-era days are owned by the online lane. Terminate
 	// any stale pending current items left by older builds before loading the queue. The
 	// distinct skip reason is durable and the log line contains only counts.
-	if strings.TrimSpace(cfg.Horizon) != "" {
+	if validHorizon(cfg.Horizon) {
 		skipped, serr := queue.SkipPendingEra(EraCurrent, SkipReasonCurrentEra)
 		if serr != nil {
 			return rep, fmt.Errorf("skip current-era queue items: %w", serr)
@@ -583,9 +586,10 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 
 	flushCheckpointLocked = func(force bool, reason string) error {
 		pendingBytes := cfg.Sink.PendingHistoryBytes()
-		if pendingBytes == 0 {
-			// No entry mutation needs a full state write (or an external save already
-			// reset the sink): acknowledging the accumulated units is safe.
+		needsPublish := cfg.Sink.NeedsHistoryPublish()
+		if pendingBytes == 0 && !needsPublish {
+			// No entry mutation needs a full state write or snapshot publication (or an
+			// external save already reset the sink): acknowledging is safe.
 			if err := ackPendingLocked(); err != nil {
 				checkpointErr = err
 				return err

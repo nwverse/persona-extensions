@@ -226,7 +226,7 @@ func locateChat(
 	// and the legacy enqueue behavior. When a horizon is set, current-era days belong to the
 	// online lane: record their fingerprints and advance the watermark without adding
 	// queue items that the history executor would never consume.
-	horizonSet := strings.TrimSpace(cfg.Horizon) != ""
+	horizonSet := validHorizon(cfg.Horizon)
 	sawUnreconciled := false
 	buildResumeWM := func(nextDay string) ChatWatermark {
 		return ChatWatermark{

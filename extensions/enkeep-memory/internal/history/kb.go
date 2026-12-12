@@ -153,6 +153,12 @@ func IsHistoryDay(day, horizon string) bool {
 	return d.Before(h)
 }
 
+// validHorizon reports whether the configured boundary is a real YYYY-MM-DD day.
+// An empty or malformed value must not enable current-era cleanup/skipping.
+func validHorizon(horizon string) bool {
+	return ValidDay(strings.TrimSpace(horizon))
+}
+
 // SameInstant reports whether t equals the RFC3339 timestamp stored in a watermark string.
 // A parse failure falls back to canonical RFC3339 string equality so a value written by an
 // older build still compares honestly.

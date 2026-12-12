@@ -84,6 +84,8 @@ func (s *memorySink) PendingHistoryBytes() int64 {
 	return s.pendingBytes
 }
 
+func (s *memorySink) NeedsHistoryPublish() bool { return false }
+
 func (s *memorySink) FlushHistory() (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

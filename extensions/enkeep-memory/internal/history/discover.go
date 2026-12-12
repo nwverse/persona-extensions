@@ -315,7 +315,7 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 	// Current-era items are handled by the online lane. With a horizon configured, stop
 	// carrying any backlog left by older builds and keep the event log compacted. The skip
 	// records retain a distinct reason and contain no chat content in the log line.
-	if strings.TrimSpace(cfg.Horizon) != "" {
+	if validHorizon(cfg.Horizon) {
 		skipped, serr := queue.SkipPendingEra(EraCurrent, SkipReasonCurrentEra)
 		if serr != nil {
 			return rep, fmt.Errorf("skip current-era queue items: %w", serr)

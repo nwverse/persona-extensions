@@ -9,6 +9,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -79,6 +80,8 @@ func (s *wiringRecordingSink) CommitHistoryUnit(_ context.Context, p *history.Un
 }
 
 func (s *wiringRecordingSink) PendingHistoryBytes() int64 { return 0 }
+
+func (s *wiringRecordingSink) NeedsHistoryPublish() bool { return false }
 
 func (s *wiringRecordingSink) FlushHistory() (bool, error) { return false, nil }
 
@@ -831,6 +834,160 @@ func TestHistoryStateSinkBatchesSaveAndReplayIsIdempotent(t *testing.T) {
 	}
 	if _, err := sink2.FlushHistory(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestHistoryStateSinkPublishSurvivesExternalSaveAndEmptyCommit(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	a := &app{c: &curate.Curator{St: st}}
+	publishes := 0
+	sink := &historyStateSink{a: a, publish: func() { publishes++ }}
+	if err := sink.CommitHistoryUnit(context.Background(), synthHistoryProjection(), history.ModePilot); err != nil {
+		t.Fatal(err)
+	}
+
+	// Another lane saves without publishing. The next history unit has no entries.
+	st.Lock()
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+	if err := sink.CommitHistoryUnit(context.Background(), &history.UnitProjection{}, history.ModePilot); err != nil {
+		t.Fatal(err)
+	}
+	if sink.PendingHistoryBytes() != 0 || !sink.NeedsHistoryPublish() {
+		t.Fatalf("bytes/publish-needed = %d/%v, want 0/true", sink.PendingHistoryBytes(), sink.NeedsHistoryPublish())
+	}
+	if _, err := sink.FlushHistory(); err != nil {
+		t.Fatal(err)
+	}
+	if publishes != 1 || sink.NeedsHistoryPublish() {
+		t.Fatalf("publishes/needed after flush = %d/%v, want 1/false", publishes, sink.NeedsHistoryPublish())
+	}
+}
+
+func TestAppCloseDrainsHistoryRoundCheckpoint(t *testing.T) {
+	a, st := newQueuedH2App(t, curate.HistoryModeActive)
+	pinned := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	fake := &wiringFakeCaller{}
+	roundDone := make(chan struct{})
+	var roundOnce sync.Once
+	seams := wiringSeams(fake, nil, pinned)
+	seams.AfterRound = func(_ *history.ExecReport, err error) {
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("scheduled round error: %v", err)
+		}
+		roundOnce.Do(func() { close(roundDone) })
+	}
+	a.histSeams = seams
+	a.shutdownWait = 15 * time.Second
+	a.shutdownRunWait = 10 * time.Second
+
+	flushStarted := make(chan struct{})
+	releaseFlush := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseFlush) }) }
+	defer release()
+	var flushCalls atomic.Int32
+	sink := &historyStateSink{a: a}
+	sink.beforeFlush = func() {
+		if flushCalls.Add(1) == 1 {
+			close(flushStarted)
+			<-releaseFlush
+		}
+	}
+	a.histMu.Lock()
+	a.histSink = sink
+	a.histLastDiscover = time.Now()
+	a.histMu.Unlock()
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	a.mu.Lock()
+	a.runCancel = cancelRun
+	a.mu.Unlock()
+
+	a.maybeRunHistory(runCtx)
+	select {
+	case <-flushStarted:
+	case <-time.After(20 * time.Second):
+		t.Fatal("history round did not reach its final checkpoint")
+	}
+
+	closeDone := make(chan struct{})
+	go func() {
+		a.Close()
+		close(closeDone)
+	}()
+	closedFlag := false
+	deadline := time.Now().Add(5 * time.Second)
+	for !closedFlag && time.Now().Before(deadline) {
+		a.histMu.Lock()
+		closedFlag = a.histClosed
+		a.histMu.Unlock()
+		if !closedFlag {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if !closedFlag {
+		release()
+		<-closeDone
+		t.Fatal("Close did not mark history shutdown closed")
+	}
+
+	earlyClose := false
+	select {
+	case <-closeDone:
+		earlyClose = true
+	case <-time.After(150 * time.Millisecond):
+	}
+	if earlyClose {
+		release()
+		a.histWG.Wait()
+		<-closeDone
+		t.Fatal("app.Close returned before the history round finished its checkpoint")
+	}
+	release()
+	select {
+	case <-closeDone:
+	case <-time.After(20 * time.Second):
+		t.Fatal("app.Close did not finish after releasing the history checkpoint")
+	}
+	select {
+	case <-roundDone:
+	default:
+		t.Fatal("history round had not completed when Close returned")
+	}
+	if st.StateSaveCount() == 0 {
+		t.Fatal("history checkpoint was not saved during shutdown drain")
+	}
+
+	hs, err := history.Open(st.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending, perr := hs.TypedQueue().PendingCount(); perr != nil || pending != 0 {
+		t.Fatalf("pending after shutdown drain = %d, err=%v; want 0", pending, perr)
+	}
+	reopened, err := store.Open(st.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	historyEntries := 0
+	for _, e := range reopened.S.Entries {
+		if strings.HasPrefix(e.ID, "h3-") {
+			historyEntries++
+		}
+	}
+	if historyEntries == 0 {
+		t.Fatal("reopened state has no persisted history entries")
 	}
 }
 

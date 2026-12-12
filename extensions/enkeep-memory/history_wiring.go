@@ -216,9 +216,13 @@ type historyStateSink struct {
 	a *app
 	// publish is an optional test seam; production uses a.c.Publish.
 	publish func()
+	// beforeFlush is an optional test seam used to hold a round at its final
+	// checkpoint while app.Close tries to stop and drain it.
+	beforeFlush func()
 
 	pendingBytes    int64
 	observedSaveGen int64
+	needsPublish    bool
 }
 
 func (s *historyStateSink) store() (*store.Store, error) {
@@ -257,8 +261,9 @@ func (s *historyStateSink) CommitHistoryUnit(_ context.Context, p *history.UnitP
 		if merr != nil {
 			return fmt.Errorf("marshal history entry for checkpoint accounting: %w", merr)
 		}
-		st.S.Entries[e.ID] = e
+		st.PutNewEntry(e)
 		s.pendingBytes += int64(len(b))
+		s.needsPublish = true
 	}
 	return nil
 }
@@ -275,6 +280,18 @@ func (s *historyStateSink) PendingHistoryBytes() int64 {
 	return s.pendingBytes
 }
 
+// NeedsHistoryPublish reports whether a history mutation is still missing its batched
+// snapshot publication. An external state save may reset pendingBytes without publishing.
+func (s *historyStateSink) NeedsHistoryPublish() bool {
+	st, err := s.store()
+	if err != nil {
+		return false
+	}
+	st.Lock()
+	defer st.Unlock()
+	return s.needsPublish
+}
+
 // FlushHistory performs at most one full state save for the staged history commits. If
 // another path already saved after the last commit, that save is sufficient. On success it
 // publishes one updated snapshot; on failure the pending byte count is retained for the
@@ -284,13 +301,17 @@ func (s *historyStateSink) FlushHistory() (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if s.beforeFlush != nil {
+		s.beforeFlush()
+	}
 	st.Lock()
 	defer st.Unlock()
 	gen := st.StateSaveCount()
 	saved := false
 	if gen > s.observedSaveGen {
 		// A save by the daily lane, fast path or another writer already persisted every
-		// commit made before it (the store lock prevents an interleaving here).
+		// commit made before it (the store lock prevents an interleaving here). It may
+		// not have published, so needsPublish deliberately survives this reset.
 		s.pendingBytes = 0
 		s.observedSaveGen = gen
 	} else if s.pendingBytes > 0 {
@@ -303,12 +324,37 @@ func (s *historyStateSink) FlushHistory() (bool, error) {
 	} else {
 		s.observedSaveGen = gen
 	}
-	if s.publish != nil {
-		s.publish()
-	} else if s.a.c != nil {
-		s.a.c.Publish()
+	if s.needsPublish {
+		if s.publish != nil {
+			s.publish()
+		} else if s.a.c != nil {
+			s.a.c.Publish()
+		}
+		s.needsPublish = false
 	}
 	return saved, nil
+}
+
+// flushHistoryOnClose is the final best-effort checkpoint retry after all scheduled
+// history goroutines have drained. Queue acknowledgements owned by a finished round
+// were already written after its successful flush; a failed flush leaves those items
+// pending for zero-model archive replay on the next start.
+func (a *app) flushHistoryOnClose() {
+	if a == nil {
+		return
+	}
+	a.histMu.Lock()
+	sink := a.histSink
+	a.histMu.Unlock()
+	if sink == nil {
+		return
+	}
+	if sink.PendingHistoryBytes() == 0 && !sink.NeedsHistoryPublish() {
+		return
+	}
+	if _, err := sink.FlushHistory(); err != nil {
+		log.Printf("enkeep-memory history: close checkpoint flush failed: %v", err)
+	}
 }
 
 // RunHistoryExecute assembles one executor round from the live app configuration and
@@ -460,6 +506,10 @@ func (a *app) maybeRunHistory(ctx context.Context) {
 	}
 	key := now.Format(historyNightKeyLayout)
 	a.histMu.Lock()
+	if a.histClosed {
+		a.histMu.Unlock()
+		return
+	}
 	if a.histRunning {
 		a.histMu.Unlock()
 		return
@@ -475,8 +525,12 @@ func (a *app) maybeRunHistory(ctx context.Context) {
 		return
 	}
 	a.histRunning = true
+	a.histWG.Add(1)
 	a.histMu.Unlock()
-	go a.runHistoryRound(ctx, key)
+	go func() {
+		defer a.histWG.Done()
+		a.runHistoryRound(ctx, key)
+	}()
 }
 
 const historyNightKeyLayout = "2006-01-02"

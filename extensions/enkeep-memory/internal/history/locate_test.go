@@ -955,6 +955,24 @@ func TestLocateChatSkipsCurrentEraEnqueueWhenHorizonSet(t *testing.T) {
 	}
 }
 
+func TestValidHorizonRequiresRealCalendarDay(t *testing.T) {
+	for _, tc := range []struct {
+		horizon string
+		want    bool
+	}{
+		{horizon: "", want: false},
+		{horizon: "  ", want: false},
+		{horizon: "2026-03-01", want: true},
+		{horizon: "2026-13-01", want: false},
+		{horizon: "2026-02-30", want: false},
+		{horizon: "not-a-day", want: false},
+	} {
+		if got := validHorizon(tc.horizon); got != tc.want {
+			t.Fatalf("validHorizon(%q) = %v, want %v", tc.horizon, got, tc.want)
+		}
+	}
+}
+
 func TestLocateChatEmptyHorizonKeepsLegacyEnqueue(t *testing.T) {
 	t0 := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
 	kb := newFakeKB()
