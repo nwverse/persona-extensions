@@ -157,10 +157,13 @@ func claimToExitItem(st *store.State, spec DimSpec, cl PortraitClaim, ctx settle
 
 func claimToExitItemWithSource(st *store.State, spec DimSpec, cl PortraitClaim, ctx settle.ClaimsContext, src *exitline.ClaimsSource) exitline.Item {
 	item := exitline.Item{
-		ID:       cl.ID,
-		Lane:     claimLane(spec),
-		Identity: claimIdentity(spec, cl),
-		Body:     cleanLine(cl.Shown()),
+		ID:                   cl.ID,
+		Lane:                 claimLane(spec),
+		Identity:             claimIdentity(spec, cl),
+		Body:                 cleanLine(cl.Shown()),
+		IsSynthesizedCarrier: true,
+		ProtectedCore:        (cl.Dimension == entry.PortraitDimGuardrails && cl.Status == entry.PortraitStatusConfirmed) || cl.Dimension == entry.PortraitDimIdentityStage,
+		IsConfirmedHard:      false,
 	}
 	if backing := portraitBackingEntries(st, cl.EvidenceIDs); len(backing) > 0 {
 		effSrc := src.WithLookup(store.EntryLookup(st))

@@ -1,8 +1,11 @@
 package exitline
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
@@ -235,7 +238,8 @@ func TestBudgetTrimsTailFirstNeverTruncatesConditionOrException(t *testing.T) {
 
 	// 1. Budget smaller than full line but large enough for core + 1 complete citation -> tail trimmed first.
 	oneCiteTail := formatCitationTail([]string{renderCitationParts([]settle.Citation{c1, c2})[0]}, true, "zh")
-	trimCap := len(core) + len(oneCiteTail) + 2
+	coreRunes := utf8.RuneCountInString(core)
+	trimCap := coreRunes + utf8.RuneCountInString(oneCiteTail) + 2
 	trimmed, statsTrim := FormatLines([]Item{item}, Options{MaxBytes: trimCap})
 	if len(trimmed) != 1 || trimmed[0].Dropped || !trimmed[0].TailTrimmed || trimmed[0].TailDropped {
 		t.Fatalf("expected tail-trimmed line: res=%+v stats=%+v", trimmed, statsTrim)
@@ -243,15 +247,15 @@ func TestBudgetTrimsTailFirstNeverTruncatesConditionOrException(t *testing.T) {
 	if !strings.HasPrefix(trimmed[0].Text, core) {
 		t.Fatalf("core was altered during tail trim: got=%q want prefix=%q", trimmed[0].Text, core)
 	}
-	if len(trimmed[0].Text) > trimCap {
-		t.Fatalf("trimmed line exceeded MaxBytes (%d > %d): %q", len(trimmed[0].Text), trimCap, trimmed[0].Text)
+	if utf8.RuneCountInString(trimmed[0].Text) > trimCap {
+		t.Fatalf("trimmed line exceeded MaxBytes runes (%d > %d): %q", utf8.RuneCountInString(trimmed[0].Text), trimCap, trimmed[0].Text)
 	}
 	if statsTrim.TailTrimmed != 1 || statsTrim.OverBudgetDropped != 0 {
 		t.Fatalf("unexpected trim audit stats: %+v", statsTrim)
 	}
 
 	// 2. Budget fits core alone (not even one complete citation) -> tail dropped, core untouched.
-	dropTailCap := len(core) + 4
+	dropTailCap := coreRunes + 4
 	droppedTail, statsDropTail := FormatLines([]Item{item}, Options{MaxBytes: dropTailCap})
 	if len(droppedTail) != 1 || droppedTail[0].Dropped || !droppedTail[0].TailDropped {
 		t.Fatalf("expected tail-dropped line: res=%+v stats=%+v", droppedTail, statsDropTail)
@@ -264,7 +268,7 @@ func TestBudgetTrimsTailFirstNeverTruncatesConditionOrException(t *testing.T) {
 	}
 
 	// 3. Budget smaller than core -> NEVER truncate condition/exception; omit whole line and count for exit audit.
-	overCap := len(core) - 1
+	overCap := coreRunes - 1
 	omitted, statsOver := FormatLines([]Item{item}, Options{MaxBytes: overCap})
 	if len(omitted) != 1 || !omitted[0].Dropped || omitted[0].DropReason != DropOverBudget || omitted[0].Text != "" {
 		t.Fatalf("over-budget core must omit whole line: res=%+v", omitted)
@@ -679,4 +683,370 @@ func TestHumanScopeLabelStripsInternalPrefixes(t *testing.T) {
 			t.Fatalf("HumanScopeLabel(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
+}
+
+func TestSynthesizedCarrierDeBloatGolden100Groups(t *testing.T) {
+	groups := make([]settle.ClaimGroupReading, 0, 100)
+	for i := 0; i < 100; i++ {
+		groups = append(groups, settle.ClaimGroupReading{
+			Group: entry.ClaimGroup{
+				Sit: fmt.Sprintf("子场景编号%03d检查流水线状态", i),
+			},
+			App: settle.Applicability{
+				Place: settle.PlaceApplicability{Value: settle.TriUnlimited},
+				Actor: settle.ActorApplicability{Value: settle.TriUnlimited},
+				Time:  settle.TimeApplicability{Value: settle.TriUnlimited},
+			},
+		})
+	}
+	r := settle.ClaimsReading{
+		ID:     "lr-g1",
+		Groups: groups,
+	}
+
+	res := FormatLine(Item{
+		ID:                   "lr-g1",
+		Prefix:               "[硬] ",
+		Body:                 "对外发送前先核对口径",
+		Situation:            "对客户汇报",
+		Exception:            "紧急故障除外",
+		Poles:                []Pole{{Context: "评审", Choice: "先结论后依据"}},
+		IsSynthesizedCarrier: true,
+		ProtectedCore:        true,
+		IsConfirmedHard:      true,
+		Reading:              &r,
+	}, Options{Now: "2026-12-10"})
+
+	if res.Dropped {
+		t.Fatalf("unexpected drop: %+v", res)
+	}
+	if res.MissingCarrierSituation {
+		t.Fatalf("carrier with explicit Situation must not set MissingCarrierSituation")
+	}
+	want := "[硬] 对外发送前先核对口径（适用：对客户汇报；两端：评审时→先结论后依据；例外：紧急故障除外）"
+	if res.Text != want {
+		t.Fatalf("golden line mismatch:\ngot:  %q\nwant: %q", res.Text, want)
+	}
+	if strings.Count(res.Text, "评审时→先结论后依据") != 1 {
+		t.Fatalf("poles must appear exactly once: %q", res.Text)
+	}
+	if strings.Count(res.Text, "紧急故障除外") != 1 {
+		t.Fatalf("exception must appear exactly once: %q", res.Text)
+	}
+	if strings.Contains(res.Text, "子场景编号") {
+		t.Fatalf("member group situations must not leak when carrier Situation is set: %q", res.Text)
+	}
+	if n := utf8.RuneCountInString(res.Text); n >= 100 {
+		t.Fatalf("golden line rune length = %d, want < 100: %q", n, res.Text)
+	}
+}
+
+func TestCarrierEmptySituationFallbackAndMissingFlag(t *testing.T) {
+	memberSits := []string{
+		"跨集群配置变更审批时",
+		"排障",
+		"夜间巡检值班时",
+		"发布",
+		"排障", // duplicate should be deduped before counting
+		"季度容灾演练验收时",
+	}
+	groups := make([]settle.ClaimGroupReading, 0, len(memberSits))
+	for _, s := range memberSits {
+		groups = append(groups, settle.ClaimGroupReading{
+			Group: entry.ClaimGroup{Sit: s},
+			App: settle.Applicability{
+				Place: settle.PlaceApplicability{Value: settle.TriUnlimited},
+				Actor: settle.ActorApplicability{Value: settle.TriUnlimited},
+				Time:  settle.TimeApplicability{Value: settle.TriUnlimited},
+			},
+		})
+	}
+	r := settle.ClaimsReading{ID: "lr-empty-sit", Groups: groups}
+
+	results, stats := FormatLines([]Item{{
+		ID:                   "lr-empty-sit",
+		Prefix:               "[硬] ",
+		Body:                 "变更上线前先备份配置快照",
+		Situation:            "",
+		IsSynthesizedCarrier: true,
+		ProtectedCore:        true,
+		IsConfirmedHard:      true,
+		Reading:              &r,
+	}}, Options{Now: "2026-12-10"})
+	if len(results) != 1 || results[0].Dropped {
+		t.Fatalf("unexpected result: %+v", results)
+	}
+	res := results[0]
+	if !res.MissingCarrierSituation {
+		t.Fatalf("expected MissingCarrierSituation=true for protected carrier with empty own situation")
+	}
+	for _, want := range []string{"排障", "发布", "等 5 种情形"} {
+		if !strings.Contains(res.Text, want) {
+			t.Fatalf("carrier fallback situation missing %q: %q", want, res.Text)
+		}
+	}
+	for _, omitted := range []string{"夜间巡检值班时", "季度容灾演练验收时", "跨集群配置变更审批时"} {
+		if strings.Contains(res.Text, omitted) {
+			t.Fatalf("longer member situation %q should not appear: %q", omitted, res.Text)
+		}
+	}
+	if !slices.Equal(stats.MissingCarrierSituationIDs, []string{"lr-empty-sit"}) {
+		t.Fatalf("MissingCarrierSituationIDs = %v, want [lr-empty-sit]", stats.MissingCarrierSituationIDs)
+	}
+
+	// Non-protected carrier still summarizes shortest 2 + count without setting MissingCarrierSituation.
+	nonProt := FormatLine(Item{
+		ID:                   "ov-empty-sit",
+		Body:                 "变更上线前先备份配置快照",
+		IsSynthesizedCarrier: true,
+		ProtectedCore:        false,
+		Reading:              &r,
+	}, Options{Now: "2026-12-10"})
+	if nonProt.MissingCarrierSituation {
+		t.Fatalf("non-protected carrier must not set MissingCarrierSituation")
+	}
+	if !strings.Contains(nonProt.Text, "等 5 种情形") {
+		t.Fatalf("non-protected carrier must still include count suffix: %q", nonProt.Text)
+	}
+
+	// Non-synthesized item caps its own multi-clause Situation at shortest 2 + count.
+	ownCapped := FormatLine(Item{
+		ID:                   "l0-multi-sit",
+		Body:                 "发布前检查构建产物哈希",
+		Situation:            "跨区域同步部署；热修；灰度；常规周发版",
+		IsSynthesizedCarrier: false,
+	}, Options{Now: "2026-12-10"})
+	if ownCapped.MissingCarrierSituation {
+		t.Fatalf("non-carrier item must not set MissingCarrierSituation")
+	}
+	for _, want := range []string{"热修", "灰度", "等 4 种情形"} {
+		if !strings.Contains(ownCapped.Text, want) {
+			t.Fatalf("non-carrier capped situation missing %q: %q", want, ownCapped.Text)
+		}
+	}
+}
+
+func TestMaxBytesCountsRunesAndZeroDisablesCap(t *testing.T) {
+	// 1. 2,000 CJK runes = 6,000 UTF-8 bytes (> 4,096 bytes) yet < 4,096 runes -> emits intact with citation tail.
+	body2000 := strings.Repeat("检", 2000)
+	c1 := settle.Citation{System: settle.SystemPersona, Place: settle.Place{System: settle.SystemPersona, Space: "工程区", Project: "流水线甲"}, Day: "2026-12-01", Ref: "chats/pipe-1"}
+	c2 := settle.Citation{System: settle.SystemPersona, Place: settle.Place{System: settle.SystemPersona, Space: "工程区", Project: "流水线乙"}, Day: "2026-12-02", Ref: "chats/pipe-2"}
+
+	res2000 := FormatLine(Item{
+		ID:                   "lr-cjk-2000",
+		Prefix:               "[硬] ",
+		Body:                 body2000,
+		IsSynthesizedCarrier: true,
+		ProtectedCore:        true,
+		IsConfirmedHard:      true,
+		UnstatedCitations:    []settle.Citation{c1, c2},
+	}, Options{MaxBytes: 4096})
+	if res2000.Dropped || res2000.HardLineCompacted || !res2000.Cite {
+		t.Fatalf("2,000-rune CJK hard rule must emit intact under MaxBytes=4096: dropped=%v compacted=%v cite=%v", res2000.Dropped, res2000.HardLineCompacted, res2000.Cite)
+	}
+	if !strings.Contains(res2000.Text, body2000) || !strings.Contains(res2000.Text, "流水线甲") || !strings.Contains(res2000.Text, "流水线乙") {
+		t.Fatalf("expected full 2,000-rune body and both citations preserved")
+	}
+	if len(res2000.Text) <= 4096 {
+		t.Fatalf("expected byte length > 4096 for 2,000 CJK runes, got %d", len(res2000.Text))
+	}
+
+	// 2. fitCitationTail measures runes, not bytes: a CJK citation tail > budget bytes yet <= budget runes must fit.
+	parts := renderCitationParts([]settle.Citation{c1, c2})
+	oneTail := formatCitationTail(parts[:1], true, "zh")
+	runeBudget := utf8.RuneCountInString(oneTail)
+	if len(oneTail) <= runeBudget {
+		t.Fatalf("test fixture bug: expected CJK tail byte len (%d) > rune len (%d)", len(oneTail), runeBudget)
+	}
+	if got := fitCitationTail(parts, runeBudget, "zh"); got != oneTail {
+		t.Fatalf("fitCitationTail must budget in runes: got=%q want=%q (budget=%d runes)", got, oneTail, runeBudget)
+	}
+
+	// 3. MaxBytes <= 0 disables the cap completely (pins pre-render uncapped semantics for 5,000-rune lines).
+	body5000 := strings.Repeat("规", 5000)
+	res5000 := FormatLine(Item{
+		ID:                   "lr-cjk-5000",
+		Prefix:               "[硬] ",
+		Body:                 body5000,
+		IsSynthesizedCarrier: true,
+		ProtectedCore:        true,
+		IsConfirmedHard:      true,
+	}, Options{MaxBytes: 0})
+	if res5000.Dropped || res5000.HardLineCompacted || res5000.HardLineProtectedTrimmed {
+		t.Fatalf("MaxBytes=0 must emit 5,000-rune line untouched: %+v", res5000)
+	}
+	if res5000.Text != "[硬] "+body5000 {
+		t.Fatalf("MaxBytes=0 altered 5,000-rune output (got %d runes)", utf8.RuneCountInString(res5000.Text))
+	}
+}
+
+func TestLevel2DegradationBranchesAndOverBudgetBuckets(t *testing.T) {
+	// Branch A: Body 4,500 runes + carrier Exception + user exclusion, ProtectedCore=true -> compact Body, keep protected intact.
+	t.Run("branch_a_body_over_cap_keeps_protected_intact", func(t *testing.T) {
+		r := settle.ClaimsReading{
+			ID: "lr-branch-a",
+			Groups: []settle.ClaimGroupReading{{
+				App: settle.Applicability{
+					Place: settle.PlaceApplicability{
+						Value:           settle.TriUnlimited,
+						NotApplicableAt: []settle.Place{{System: settle.SystemPersona, Project: "sandbox-archive"}},
+					},
+					Actor: settle.ActorApplicability{Value: settle.TriUnlimited},
+					Time:  settle.TimeApplicability{Value: settle.TriUnlimited},
+				},
+			}},
+		}
+		res := FormatLine(Item{
+			ID:                   "lr-branch-a",
+			Prefix:               "[硬] ",
+			Body:                 strings.Repeat("核", 4500),
+			Exception:            "紧急止损回滚窗口除外",
+			IsSynthesizedCarrier: true,
+			ProtectedCore:        true,
+			IsConfirmedHard:      true,
+			Reading:              &r,
+		}, Options{MaxBytes: 4096})
+		if res.Dropped || !res.HardLineCompacted || res.HardLineProtectedTrimmed || res.OmittedProtectedCount != 0 {
+			t.Fatalf("Branch A unexpected flags: dropped=%v compacted=%v trimmed=%v omitted=%d", res.Dropped, res.HardLineCompacted, res.HardLineProtectedTrimmed, res.OmittedProtectedCount)
+		}
+		if n := utf8.RuneCountInString(res.Text); n > 4096 {
+			t.Fatalf("Branch A exceeded 4096 runes: got %d", n)
+		}
+		for _, want := range []string{"[已截断]", "紧急止损回滚窗口除外", "不适用于sandbox-archive"} {
+			if !strings.Contains(res.Text, want) {
+				t.Fatalf("Branch A missing %q", want)
+			}
+		}
+	})
+
+	// Branch B: Protected clauses alone exceed 4,096 runes (2 user exclusions + 3 carrier exceptions, ~4,800 runes) + IsConfirmedHard=true.
+	t.Run("branch_b_confirmed_hard_protected_exceeds_cap_packs_whole_clauses", func(t *testing.T) {
+		uExcl1 := "排除区域甲-" + strings.Repeat("甲", 880)
+		uExcl2 := "排除区域乙-" + strings.Repeat("乙", 880)
+		cExc1 := "载体例外一-" + strings.Repeat("一", 980)
+		cExc2 := "载体例外二-" + strings.Repeat("二", 980)
+		cExc3 := "载体例外三-" + strings.Repeat("三", 980)
+
+		r := settle.ClaimsReading{
+			ID: "lr-branch-b",
+			Groups: []settle.ClaimGroupReading{{
+				App: settle.Applicability{
+					Place: settle.PlaceApplicability{
+						Value: settle.TriUnlimited,
+						NotApplicableAt: []settle.Place{
+							{System: settle.SystemPersona, Project: uExcl1},
+							{System: settle.SystemPersona, Project: uExcl2},
+						},
+					},
+					Actor: settle.ActorApplicability{Value: settle.TriUnlimited},
+					Time:  settle.TimeApplicability{Value: settle.TriUnlimited},
+				},
+			}},
+		}
+
+		results, stats := FormatLines([]Item{{
+			ID:                   "lr-branch-b",
+			Prefix:               "[硬] ",
+			Body:                 "生产配置发布前必须执行双人校验并归档变更单",
+			Exception:            strings.Join([]string{cExc1, cExc2, cExc3}, "；"),
+			IsSynthesizedCarrier: true,
+			ProtectedCore:        true,
+			IsConfirmedHard:      true,
+			Reading:              &r,
+		}}, Options{MaxBytes: 4096})
+
+		if len(results) != 1 {
+			t.Fatalf("expected 1 result, got %d", len(results))
+		}
+		res := results[0]
+		if res.Dropped || !res.HardLineCompacted || !res.HardLineProtectedTrimmed || res.OmittedProtectedCount != 1 {
+			t.Fatalf("Branch B unexpected flags: dropped=%v compacted=%v trimmed=%v omitted=%d", res.Dropped, res.HardLineCompacted, res.HardLineProtectedTrimmed, res.OmittedProtectedCount)
+		}
+		if n := utf8.RuneCountInString(res.Text); n > 4096 {
+			t.Fatalf("Branch B exceeded 4096 runes: got %d", n)
+		}
+		// User exclusions packed whole first, then whole carrier exceptions until next does not fit; cExc3 omitted completely (never cut in half).
+		for _, want := range []string{"[已截断]", "不适用于" + uExcl1, "不适用于" + uExcl2, cExc1, cExc2, "另有 1 条例外未列，完整内容见规则页"} {
+			if !strings.Contains(res.Text, want) {
+				t.Fatalf("Branch B missing expected whole clause/marker %q", want)
+			}
+		}
+		if strings.Contains(res.Text, "载体例外三") || strings.Contains(res.Text, "三三三") {
+			t.Fatalf("Branch B must not include partial or truncated omitted clause cExc3")
+		}
+		if !slices.Equal(stats.HardProtectedTrimmedIDs, []string{"lr-branch-b"}) {
+			t.Fatalf("HardProtectedTrimmedIDs = %v, want [lr-branch-b]", stats.HardProtectedTrimmedIDs)
+		}
+	})
+
+	// Branch C & D: ProtectedCore && !IsConfirmedHard drops into hard/guardrail/pinned_identity buckets; !ProtectedCore drops into other.
+	t.Run("branch_c_and_d_over_budget_bucket_routing", func(t *testing.T) {
+		longProtected := strings.Repeat("例", 4200)
+		items := []Item{
+			{
+				ID:                   "lr-auto-hard",
+				Lane:                 "contract",
+				Identity:             Identity{Tier: IdentityHard, Status: StatusActive},
+				Body:                 "自动硬规矩正文",
+				Exception:            longProtected,
+				IsSynthesizedCarrier: true,
+				ProtectedCore:        true,
+				IsConfirmedHard:      false,
+			},
+			{
+				ID:                   "lg-guard",
+				Lane:                 "guardrail",
+				Identity:             Identity{Tier: IdentityGuardrail, Status: StatusActive},
+				Body:                 "防误读护栏正文",
+				Exception:            longProtected,
+				IsSynthesizedCarrier: true,
+				ProtectedCore:        true,
+				IsConfirmedHard:      false,
+			},
+			{
+				ID:                   "pin-id-1",
+				Lane:                 "hot",
+				Identity:             Identity{Tier: IdentityNormal, Status: StatusActive},
+				Body:                 "钉选条目正文",
+				Exception:            longProtected,
+				IsSynthesizedCarrier: false,
+				ProtectedCore:        true,
+				IsConfirmedHard:      false,
+			},
+			{
+				ID:                   "norm-other",
+				Lane:                 "principle",
+				Identity:             Identity{Tier: IdentityNormal, Status: StatusActive},
+				Body:                 strings.Repeat("普", 4500),
+				IsSynthesizedCarrier: false,
+				ProtectedCore:        false,
+				IsConfirmedHard:      false,
+			},
+		}
+
+		results, stats := FormatLines(items, Options{MaxBytes: 4096})
+		if len(results) != 4 {
+			t.Fatalf("expected 4 results, got %d", len(results))
+		}
+		for _, r := range results {
+			if !r.Dropped || r.DropReason != DropOverBudget || r.Text != "" {
+				t.Fatalf("item %s must drop over_budget: %+v", r.ID, r)
+			}
+		}
+		if stats.OverBudgetDropped != 4 {
+			t.Fatalf("OverBudgetDropped = %d, want 4", stats.OverBudgetDropped)
+		}
+		if !slices.Equal(stats.OverBudgetHardIDs, []string{"lr-auto-hard"}) {
+			t.Fatalf("OverBudgetHardIDs = %v, want [lr-auto-hard]", stats.OverBudgetHardIDs)
+		}
+		if !slices.Equal(stats.OverBudgetGuardrailIDs, []string{"lg-guard"}) {
+			t.Fatalf("OverBudgetGuardrailIDs = %v, want [lg-guard]", stats.OverBudgetGuardrailIDs)
+		}
+		if !slices.Equal(stats.OverBudgetPinnedIDs, []string{"pin-id-1"}) {
+			t.Fatalf("OverBudgetPinnedIDs = %v, want [pin-id-1]", stats.OverBudgetPinnedIDs)
+		}
+		if !slices.Equal(stats.OverBudgetOtherIDs, []string{"norm-other"}) {
+			t.Fatalf("OverBudgetOtherIDs = %v, want [norm-other]", stats.OverBudgetOtherIDs)
+		}
+	})
 }

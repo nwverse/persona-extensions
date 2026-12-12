@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -218,15 +220,46 @@ func TestLedgerFormatLinesMergeIdentityAndAudit(t *testing.T) {
 		t.Fatalf("citation tail must appear last: %q", soupLine)
 	}
 
-	// Over-budget omits full line and increments OverBudgetDropped.
+	// Under a tight rune cap, confirmed-hard rules compact to stay within MaxBytes
+	// while non-protected active rules drop over budget and increment OverBudgetDropped.
 	var tightAudit exitline.AuditStats
 	tight := s.FormatResidentLines(st, "2026-12-01", pol, ExportOptions{
 		UnifiedLine: true,
 		LineOptions: exitline.Options{MaxBytes: 30},
 		Audit:       &tightAudit,
 	})
-	if len(tight) != 0 || tightAudit.OverBudgetDropped == 0 {
-		t.Fatalf("expected all over-budget ledger lines omitted, got len=%d audit=%+v", len(tight), tightAudit)
+	if len(tight) != 2 || tightAudit.HardLineCompacted != 2 {
+		t.Fatalf("expected confirmed-hard rules compacted under tight cap, got len=%d audit=%+v", len(tight), tightAudit)
+	}
+	for _, fr := range tight {
+		if utf8.RuneCountInString(fr.Line.Text) > 30 || !fr.Line.HardLineCompacted {
+			t.Fatalf("confirmed-hard rule must stay <= 30 runes and mark HardLineCompacted: %+v", fr.Line)
+		}
+	}
+
+	nonHardState := &State{
+		Rules: map[string]*LedgerRule{
+			"lr-active-long": {
+				ID:             "lr-active-long",
+				Kind:           KindRule,
+				Scope:          "global",
+				Text:           "烘焙完成后关闭烤箱总电源并记录温度检查表",
+				Exception:      "发酵保温模式和低温烘干模式除外",
+				Status:         StatusActive,
+				Origin:         OriginUserAuthored,
+				EvidenceCount:  2,
+				LastEvidenceAt: "2026-11-12",
+			},
+		},
+	}
+	var dropAudit exitline.AuditStats
+	dropped := nonHardState.FormatResidentLines(st, "2026-12-01", pol, ExportOptions{
+		UnifiedLine: true,
+		LineOptions: exitline.Options{MaxBytes: 20},
+		Audit:       &dropAudit,
+	})
+	if len(dropped) != 0 || dropAudit.OverBudgetDropped != 1 {
+		t.Fatalf("expected non-protected over-budget ledger line omitted, got len=%d audit=%+v", len(dropped), dropAudit)
 	}
 }
 
@@ -355,5 +388,59 @@ func TestLedgerRawPolesWithSemicolonAndScopeWithoutInternalPrefix(t *testing.T) 
 				t.Fatalf("expected human scope name without runtime: prefix, got %q", fr.Line.Text)
 			}
 		}
+	}
+}
+
+func TestLedgerRuleToExitItemFlags(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	cases := []struct {
+		name      string
+		rule      *LedgerRule
+		wantSynth bool
+		wantProt  bool
+		wantConf  bool
+	}{
+		{
+			name: "confirmed_hard",
+			rule: &LedgerRule{
+				ID: "lr-conf-hard", Kind: KindRule, Status: StatusHard,
+				Origin: OriginUserAuthored, UserEdited: true, Text: "Always run checksums before release",
+			},
+			wantSynth: true, wantProt: true, wantConf: true,
+		},
+		{
+			name: "auto_hard",
+			rule: &LedgerRule{
+				ID: "lr-auto-hard", Kind: KindRule, Status: StatusHard,
+				Origin: OriginExtracted, ConfirmedBy: "evidence_auto", HardReason: "violation_promoted", Text: "Verify staging backups weekly",
+			},
+			wantSynth: true, wantProt: true, wantConf: false,
+		},
+		{
+			name: "active_guardrail",
+			rule: &LedgerRule{
+				ID: "lg-guard", Kind: KindGuardrail, Status: StatusActive,
+				Origin: OriginUserAuthored, Text: "Do not treat dry-run errors as production incidents",
+			},
+			wantSynth: true, wantProt: true, wantConf: false,
+		},
+		{
+			name: "active_normal_rule",
+			rule: &LedgerRule{
+				ID: "lr-normal", Kind: KindRule, Status: StatusActive,
+				Origin: OriginExtracted, Text: "Keep release notes sorted by subsystem",
+			},
+			wantSynth: true, wantProt: false, wantConf: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			it := ruleToExitItem(st, tc.rule, settle.ClaimsContext{})
+			if it.IsSynthesizedCarrier != tc.wantSynth || it.ProtectedCore != tc.wantProt || it.IsConfirmedHard != tc.wantConf {
+				t.Fatalf("ruleToExitItem(%s) = (synth=%v prot=%v conf=%v), want (%v %v %v)",
+					tc.name, it.IsSynthesizedCarrier, it.ProtectedCore, it.IsConfirmedHard,
+					tc.wantSynth, tc.wantProt, tc.wantConf)
+			}
+		})
 	}
 }

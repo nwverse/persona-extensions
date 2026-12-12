@@ -2,6 +2,7 @@ package memsrc
 
 import (
 	"hash/fnv"
+	"log"
 	"slices"
 	"sort"
 	"strconv"
@@ -175,15 +176,18 @@ func entryToExitItemWithSource(st *store.State, e *entry.Entry, lane, prefix str
 	effSrc := memsrcClaimsSource(st, src)
 	res := exitline.ReadingFromEntriesResolved(effSrc, e.ID, []*entry.Entry{e}, ctx)
 	return exitline.Item{
-		ID:          e.ID,
-		Lane:        lane,
-		Identity:    identity,
-		Prefix:      prefix,
-		Body:        StripStandingTag(line),
-		Situation:   sit,
-		Exception:   exc,
-		Reading:     &res.Reading,
-		Corrections: res.Corrections,
+		ID:                   e.ID,
+		Lane:                 lane,
+		Identity:             identity,
+		Prefix:               prefix,
+		Body:                 StripStandingTag(line),
+		Situation:            sit,
+		Exception:            exc,
+		Reading:              &res.Reading,
+		Corrections:          res.Corrections,
+		IsSynthesizedCarrier: false,
+		ProtectedCore:        e.Pinned,
+		IsConfirmedHard:      false,
 	}
 }
 
@@ -240,13 +244,16 @@ func ledgerItemToExitItemWithSource(st *store.State, id, lane, prefix string, r 
 		body = r.EffectiveText()
 	}
 	item := exitline.Item{
-		ID:        id,
-		Lane:      lane,
-		Identity:  ledgerItemIdentity(r, lane),
-		Prefix:    prefix,
-		Body:      StripStandingTag(body),
-		Exception: strings.TrimSpace(r.Exception),
-		Poles:     ledgerItemPoles(r.Poles),
+		ID:                   id,
+		Lane:                 lane,
+		Identity:             ledgerItemIdentity(r, lane),
+		Prefix:               prefix,
+		Body:                 StripStandingTag(body),
+		Exception:            strings.TrimSpace(r.Exception),
+		Poles:                ledgerItemPoles(r.Poles),
+		IsSynthesizedCarrier: true,
+		ProtectedCore:        r.Status == entry.LedgerStatusHard || r.Kind == entry.LedgerKindGuardrail,
+		IsConfirmedHard:      r.IsConfirmedHard(),
 	}
 	if backing := backingEntriesOf(st, coveredIDs); len(backing) > 0 {
 		res := exitline.ReadingFromEntriesResolved(memsrcClaimsSource(st, src), id, backing, ctx)
@@ -286,11 +293,14 @@ func portraitClaimToExitItemWithSource(st *store.State, id, lane, prefix string,
 		ident.Status = exitline.StatusProposed
 	}
 	item := exitline.Item{
-		ID:       id,
-		Lane:     lane,
-		Identity: ident,
-		Prefix:   prefix,
-		Body:     StripStandingTag(strings.TrimSpace(cl.Text)),
+		ID:                   id,
+		Lane:                 lane,
+		Identity:             ident,
+		Prefix:               prefix,
+		Body:                 StripStandingTag(strings.TrimSpace(cl.Text)),
+		IsSynthesizedCarrier: true,
+		ProtectedCore:        (lane == BucketGuardrail && cl.Status == entry.PortraitStatusConfirmed) || cl.Dimension == entry.PortraitDimIdentityStage,
+		IsConfirmedHard:      false,
 	}
 	if backing := backingEntriesOf(st, evidenceIDs); len(backing) > 0 {
 		res := exitline.ReadingFromEntriesResolved(memsrcClaimsSource(st, src), id, backing, ctx)
@@ -327,14 +337,17 @@ func overviewExtraToExitItemWithSource(st *store.State, id, lane, prefix string,
 		exc, poles = splitLegacyOverviewSuffix(x.Suffix)
 	}
 	item := exitline.Item{
-		ID:        id,
-		Lane:      lane,
-		Identity:  ident,
-		Prefix:    prefix,
-		Body:      StripStandingTag(body),
-		Situation: sit,
-		Exception: exc,
-		Poles:     poles,
+		ID:                   id,
+		Lane:                 lane,
+		Identity:             ident,
+		Prefix:               prefix,
+		Body:                 StripStandingTag(body),
+		Situation:            sit,
+		Exception:            exc,
+		Poles:                poles,
+		IsSynthesizedCarrier: true,
+		ProtectedCore:        x.Hard || x.GuardrailExempt,
+		IsConfirmedHard:      false,
 	}
 	if backing := backingEntriesOf(st, coveredIDs); len(backing) > 0 {
 		res := exitline.ReadingFromEntriesResolved(memsrcClaimsSource(st, src), id, backing, ctx)
@@ -420,7 +433,22 @@ func formatLedgerRecallUnifiedReading(st *store.State, id string, r entry.Reside
 	if res.Dropped || res.Text == "" {
 		return "", nil, false
 	}
+	logHardLineProtectedTrimmed(res)
 	return res.Text, it.Reading, true
+}
+
+func logHardLineProtectedTrimmed(res exitline.LineResult) {
+	if !res.HardLineProtectedTrimmed || strings.TrimSpace(res.ID) == "" {
+		return
+	}
+	log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+		Layer:      "memsrc",
+		ID:         res.ID,
+		Op:         "hard_line_protected_trimmed",
+		HardBefore: true,
+		HardAfter:  true,
+		Reason:     "protected_clauses_exceed_4096",
+	}))
 }
 
 func formatPortraitClaimRecallUnified(st *store.State, cl entry.PortraitExportClaim, opts exitline.Options) (string, bool) {
@@ -518,10 +546,13 @@ func mergeUnifiedCandidates(
 			}
 		} else {
 			it = exitline.Item{
-				ID:       c.ID,
-				Lane:     c.Bucket,
-				Identity: candidateIdentity(c),
-				Body:     StripStandingTag(c.Text),
+				ID:                   c.ID,
+				Lane:                 c.Bucket,
+				Identity:             candidateIdentity(c),
+				Body:                 StripStandingTag(c.Text),
+				IsSynthesizedCarrier: c.L1 || c.FromLedger,
+				ProtectedCore:        c.Hard || c.Pinned || c.BasicIdentity || (c.Bucket == BucketGuardrail && (c.UserOwned || c.SeedConfirmed || c.GuardrailExempt)),
+				IsConfirmedHard:      c.IsConfirmedHard(),
 			}
 		}
 		if omitPartial && it.Reading != nil {
@@ -563,6 +594,7 @@ func mergeUnifiedCandidates(
 			continue
 		}
 		pk := itemLaneKey(r.ID, r.Lane)
+		logHardLineProtectedTrimmed(r)
 		emittedText[pk] = r.Text
 		emittedIdentity[pk] = r.Identity
 		for _, id := range r.MergedIDs {
