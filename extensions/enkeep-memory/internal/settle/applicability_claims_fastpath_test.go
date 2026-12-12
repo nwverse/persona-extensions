@@ -299,6 +299,7 @@ func readClaimsMembersUnmemoizedRef(members []ClaimsMember, ctx ClaimsContext) C
 	r := ClaimsReading{ID: ctx.ID, supersede: ClaimsSupersession}
 	entryOwn := claimResolve(ctx.Corrections)
 	visited := map[string]bool{}
+	seenDropped := map[string]bool{}
 	var walk func(ms []ClaimsMember, inherited []ClaimsCorrection, depth int)
 	walk = func(ms []ClaimsMember, inherited []ClaimsCorrection, depth int) {
 		if depth > claimsMemberMaxDepth {
@@ -314,7 +315,13 @@ func readClaimsMembersUnmemoizedRef(members []ClaimsMember, ctx ClaimsContext) C
 				}
 				visited[m.ID] = true
 			}
-			kept, _ := memberExclusions(m.Corrections)
+			kept, dropped := memberExclusions(m.Corrections)
+			for _, d := range dropped {
+				if !seenDropped[d] {
+					seenDropped[d] = true
+					r.MemberWidensDropped = append(r.MemberWidensDropped, d)
+				}
+			}
 			own := mergeCorrectionsByAt(kept, inherited)
 			mctx := ctx
 			mctx.Corrections = mergeCorrectionsByAt(own, entryOwn)
