@@ -6,6 +6,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -52,6 +53,21 @@ func (app *vaultApp) callTool(_ context.Context, raw json.RawMessage) (any, erro
 	if open.status != vaultReady || open.service == nil {
 		return nil, unavailable()
 	}
+	if window, ok := args["expiring_within_days"]; ok {
+		var days int
+		if len(args) != 1 || json.Unmarshal(window, &days) != nil || days < 1 || days > 365 {
+			return nil, &ext.Error{Code: "invalid_params", Message: "请单独提供 expiring_within_days，取值为 1 至 365 的整数。"}
+		}
+		alerts, err := open.service.ExpiryAlerts(time.Now(), days)
+		if err != nil {
+			return nil, unavailable()
+		}
+		text, err := jsonv2.Marshal(alerts)
+		if err != nil {
+			return nil, unavailable()
+		}
+		return wire.MCPToolCallResult{Text: string(text)}, nil
+	}
 	if query := args.text("query"); len(args) == 1 && query != "" {
 		return searchVault(open.service, query)
 	}
@@ -73,7 +89,7 @@ func (app *vaultApp) callTool(_ context.Context, raw json.RawMessage) (any, erro
 }
 
 func invalidLookup() error {
-	return &ext.Error{Code: "invalid_params", Message: "请单独提供关键词或目录请求，或用一个记录或场景 ID 搭配一个预设组合或字段列表。"}
+	return &ext.Error{Code: "invalid_params", Message: "请单独查询目录、关键词或证件到期天数，或用一个记录或场景 ID 搭配一个预设组合或字段列表。"}
 }
 
 func unavailable() error {
@@ -92,6 +108,9 @@ func lookupCatalog() string {
 	catalog.WriteString("\n预设组合与所需字段：")
 	for _, recipe := range vault.Recipes() {
 		catalog.WriteString("\n" + recipe.ID + ": " + strings.Join(recipe.Fields, ", "))
+		if alias := recipe.CanonicalID(); alias != recipe.ID {
+			catalog.WriteString("（兼容 " + alias + "）")
+		}
 	}
 	return catalog.String()
 }
