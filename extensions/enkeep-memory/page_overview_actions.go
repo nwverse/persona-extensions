@@ -1,0 +1,227 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
+)
+
+const overviewProvenancePrefix = "overview:"
+
+// overviewAction handles explicit user hard/unhard toggles on the periodic overview page.
+// Every overview mutation goes through Holder.UpdateExplicitUser scoped strictly to the single
+// targeted pattern ID, and mirrors the transition to the corresponding overview:<id> ledger rule.
+func (a *app) overviewAction(_ context.Context, _ *page, act string, _ map[string]string, t tr) (string, bool, error) {
+	var verb, id string
+	switch {
+	case strings.HasPrefix(act, "overview:hard:"):
+		verb = "hard"
+		id = strings.TrimSpace(strings.TrimPrefix(act, "overview:hard:"))
+	case strings.HasPrefix(act, "overview:unhard:"):
+		verb = "unhard"
+		id = strings.TrimSpace(strings.TrimPrefix(act, "overview:unhard:"))
+	default:
+		return "", false, nil
+	}
+	if id == "" {
+		return "", true, fmt.Errorf("%s", t.s("找不到这条总览契约", "overview contract not found"))
+	}
+	if a.ov == nil {
+		return "", true, fmt.Errorf("%s", t.s("总览状态未就绪", "overview state unavailable"))
+	}
+
+	wantHard := verb == "hard"
+	actor := "user_unhard"
+	op := "user_unhard"
+	if wantHard {
+		actor = "user_mark_hard"
+		op = "user_mark_hard"
+	}
+	nowUTC := time.Now().UTC().Format(time.RFC3339)
+	var (
+		patSnap    *overview.Pattern
+		lcBefore   string
+		hardBefore bool
+	)
+	err := a.ov.UpdateExplicitUser(actor, []string{id}, func(os *overview.State) (bool, error) {
+		p := os.Patterns[id]
+		if p == nil || p.Lifecycle == overview.Retired {
+			return false, fmt.Errorf("%s", t.s("找不到这条总览契约", "overview contract not found"))
+		}
+		if wantHard && (!p.Used() || p.KindOf() != overview.KindContract) {
+			return false, fmt.Errorf("%s", t.s("仅在用契约支持一键标为硬规矩", "only active contracts can be marked as hard rules"))
+		}
+		lcBefore = p.Lifecycle
+		hardBefore = p.Hard
+		if wantHard {
+			p.Hard = true
+			p.Rooted = true
+			p.HardSource = overview.HardSourceUserConfirmed
+		} else {
+			p.Hard = false
+			p.HardSource = overview.HardSourceNone
+		}
+		p.UpdatedAt = nowUTC
+		cp := *p
+		cp.EvidenceIDs = slices.Clone(p.EvidenceIDs)
+		cp.Categories = slices.Clone(p.Categories)
+		cp.Subjects = slices.Clone(p.Subjects)
+		cp.Poles = slices.Clone(p.Poles)
+		patSnap = &cp
+		return true, nil
+	})
+	if err != nil {
+		return "", true, err
+	}
+
+	today := a.localDay()
+	if h := a.ensureLedger(); h != nil && patSnap != nil {
+		_ = h.Reload()
+		if lerr := h.Update(func(ls *ledger.State) (bool, error) {
+			_, changed := syncOverviewHardToLedger(ls, patSnap, wantHard, today)
+			return changed, nil
+		}); lerr != nil {
+			return "", true, lerr
+		}
+	}
+
+	log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+		Layer:      "overview",
+		ID:         id,
+		Op:         op,
+		From:       lcBefore,
+		To:         patSnap.Lifecycle,
+		HardBefore: hardBefore,
+		HardAfter:  patSnap.Hard,
+		Reason:     actor,
+	}))
+
+	a.invalidateMemoryCaches()
+	a.warmMemoryPoolAsync()
+	if wantHard {
+		return t.s("已标为硬规矩，并同步到规则账本", "Marked as a hard rule and synced to the ledger"), true, nil
+	}
+	return t.s("已撤出硬规矩，保留在用状态", "Removed hard status; the contract remains active"), true, nil
+}
+
+// findOverviewLedgerRule locates an existing unmerged ledger rule carrying Provenance == "overview:" + patternID.
+// When multiple rules share the provenance, the lowest canonical ID is returned deterministically.
+func findOverviewLedgerRule(ls *ledger.State, patternID string) *ledger.LedgerRule {
+	if ls == nil || strings.TrimSpace(patternID) == "" {
+		return nil
+	}
+	wantProv := overviewProvenancePrefix + strings.TrimSpace(patternID)
+	var liveMatch, retiredMatch *ledger.LedgerRule
+	for _, r := range ls.Rules {
+		if r == nil || r.Provenance != wantProv {
+			continue
+		}
+		resolved := ls.Resolve(r.ID)
+		if resolved == nil {
+			continue
+		}
+		if resolved.Status != ledger.StatusRetired {
+			if liveMatch == nil || resolved.ID < liveMatch.ID {
+				liveMatch = resolved
+			}
+		} else {
+			if retiredMatch == nil || resolved.ID < retiredMatch.ID {
+				retiredMatch = resolved
+			}
+		}
+	}
+	if liveMatch != nil {
+		return liveMatch
+	}
+	return retiredMatch
+}
+
+// syncOverviewHardToLedger mirrors an explicit user mark-hard or unhard action on an overview pattern
+// into the ledger state by reusing or creating the rule with Provenance == "overview:" + p.ID.
+func syncOverviewHardToLedger(ls *ledger.State, p *overview.Pattern, wantHard bool, today string) (string, bool) {
+	if ls == nil || p == nil || strings.TrimSpace(p.ID) == "" {
+		return "", false
+	}
+	if ls.Rules == nil {
+		ls.Rules = map[string]*ledger.LedgerRule{}
+	}
+	prov := overviewProvenancePrefix + p.ID
+	r := findOverviewLedgerRule(ls, p.ID)
+	if !wantHard {
+		if r == nil || r.Status != ledger.StatusHard {
+			return "", false
+		}
+		if ls.StepDownHard(r.ID, today) {
+			return r.ID, true
+		}
+		return r.ID, false
+	}
+
+	if r == nil {
+		text := strings.TrimSpace(p.Text)
+		if text == "" {
+			return "", false
+		}
+		ruleID := ledger.RuleID(ledger.KindRule, "global", text)
+		if existing := ls.Resolve(ruleID); existing != nil && existing.Status != ledger.StatusRetired {
+			r = existing
+			if r.Provenance == "" {
+				r.Provenance = prov
+			}
+		} else {
+			firstSeen := dayPart(p.Created, today)
+			lastEv := dayPart(p.LastEvidence, firstSeen)
+			var poles []ledger.Pole
+			for _, pole := range p.Poles {
+				poles = append(poles, ledger.Pole{When: pole.When, Choice: pole.Choice})
+			}
+			r = &ledger.LedgerRule{
+				ID:             ruleID,
+				Kind:           ledger.KindRule,
+				Scope:          "global",
+				Polarity:       ledger.NormalizePolarity(p.Polarity),
+				Text:           text,
+				Exception:      strings.TrimSpace(p.Exception),
+				Poles:          poles,
+				Status:         ledger.StatusActive,
+				Origin:         ledger.OriginOverviewSynth,
+				ConfirmedBy:    "user",
+				ConfirmedAt:    today,
+				EvidenceIDs:    slices.Clone(p.EvidenceIDs),
+				EvidenceCount:  len(p.EvidenceIDs),
+				Categories:     slices.Clone(p.Categories),
+				OriginSpace:    p.OriginSpace,
+				Subjects:       slices.Clone(p.Subjects),
+				FirstSeen:      firstSeen,
+				LastEvidenceAt: lastEv,
+				Provenance:     prov,
+			}
+			ls.Rules[r.ID] = r
+		}
+	}
+
+	if r.Status == ledger.StatusRetired {
+		r.Status = ledger.StatusActive
+		ls.RemoveLineageTombstone(r.ID, r.BaseEvidenceIDs())
+	}
+	r.ConfirmedBy = "user"
+	if !ls.PromoteHard(r.ID, ledger.HardUserConfirmed, today) {
+		return r.ID, false
+	}
+	return r.ID, true
+}
+
+func dayPart(s, fallback string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 10 {
+		return s[:10]
+	}
+	return fallback
+}

@@ -44,6 +44,9 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 	if isRulebookAction(act) {
 		return a.rulebookAction(ctx, s, act, values, t)
 	}
+	if toast, handled, err := a.overviewAction(ctx, s, act, values, t); handled {
+		return toast, true, err
+	}
 	c := a.c
 	switch {
 	case act == "facet":

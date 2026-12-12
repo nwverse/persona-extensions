@@ -155,10 +155,21 @@ func (r *Runner) monthlyScoped(ctx context.Context, st *store.State, s *State, m
 		} else {
 			p.DriftMonths = 0
 		}
-		if p.Used() && !p.Rooted && p.LastEvidence < since && projectBound(st, p) {
+	}
+	activeContracts := countActiveContracts(s)
+	eraCands := collectEraCloseCandidates(st, s, since)
+	if shouldTripEraCloseBreaker(len(eraCands), activeContracts) {
+		recordEraCloseBreaker(s, run, month, activeContracts, eraCands)
+	} else {
+		for _, p := range eraCands {
 			r.emit(run, "monthly", st, periodicEmit{Pass: "overview_monthly", Period: month, Day: day, TargetID: p.ID,
 				EvidenceIDs: p.EvidenceIDs, Summary: "project-bound pattern quiet for 90 days", Action: "era_quiet_review",
 				Reason: "its projects have been quiet for 90 days; the last evidence may be stale, since new members only go to suggestions"})
+		}
+	}
+	for _, p := range s.Sorted(nil) {
+		if p.Lifecycle == Retired && before[p.ID] == Retired {
+			continue
 		}
 		if before[p.ID] != p.Lifecycle {
 			touched = union(touched, p.ID)

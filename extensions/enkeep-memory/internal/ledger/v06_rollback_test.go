@@ -174,22 +174,35 @@ func TestRollbackV06_ShadowModeHasNothingToRevert(t *testing.T) {
 	}
 }
 
-func TestStepDownHard_OnlyEngineEscalations(t *testing.T) {
+func TestStepDownHard_AllHardOrigins(t *testing.T) {
 	s := buildRollbackFixture()
 	if !s.PromoteHard("lr-hard-a", HardViolationPromoted, "2026-10-23") {
 		t.Fatal("fixture: failed to seed legacy violation_promoted rule")
 	}
-	if !s.StepDownHard("lr-hard-a", "2026-10-24") {
-		t.Fatal("violation_promoted [硬] should step down")
+	s.Rules["lr-seed-hard"] = &LedgerRule{
+		ID: "lr-seed-hard", Kind: KindRule, Scope: "global",
+		Text: "Run schema verification before applying migrations", Status: StatusHard, Origin: OriginSeedConfirmed,
+		ConfirmedBy: "seed", ConfirmedAt: "2026-09-01", HardReason: HardSeedHard,
+		DistinctDays: []string{"2026-09-01"}, FirstSeen: "2026-09-01", LastEvidenceAt: "2026-09-01",
 	}
-	if r := s.Rules["lr-hard-a"]; r.Status != StatusActive || r.HardReason != "" {
-		t.Fatalf("step-down result: %+v", r)
+
+	for _, id := range []string{"lr-hard-a", "lr-user-hard", "lr-seed-hard"} {
+		if !s.StepDownHard(id, "2026-10-24") {
+			t.Fatalf("%s: explicit manual StepDownHard must succeed", id)
+		}
+		r := s.Rules[id]
+		if r.Status != StatusActive || r.HardReason != "" || r.ConfirmedAt != "2026-10-24" {
+			t.Fatalf("%s: unexpected step-down result: %+v", id, r)
+		}
 	}
-	if s.StepDownHard("lr-user-hard", "2026-10-24") {
-		t.Fatal("user-confirmed [硬] must not step down through the engine step-down")
+	if s.UpdatedAt != "2026-10-24" {
+		t.Fatalf("UpdatedAt = %q, want 2026-10-24", s.UpdatedAt)
 	}
-	if s.StepDownHard("lr-hard-a", "2026-10-24") {
+	if s.StepDownHard("lr-hard-a", "2026-10-25") {
 		t.Fatal("step-down must be a no-op on an active rule")
+	}
+	if s.StepDownHard("lr-prop-a", "2026-10-25") {
+		t.Fatal("step-down must be a no-op on a proposed rule")
 	}
 }
 

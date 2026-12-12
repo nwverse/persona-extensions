@@ -328,9 +328,10 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) > 1 && os.Args[1] == "hard-restore" {
-		if err := hardRestoreCmd(os.Args[2:]); err != nil {
-			fmt.Fprintln(os.Stderr, "enkeep-memory hard-restore:", err)
+	if len(os.Args) > 1 && (os.Args[1] == "hard-restore" || os.Args[1] == "hard-review") {
+		cmd := map[string]func([]string) error{"hard-restore": hardRestoreCmd, "hard-review": hardReviewCmd}[os.Args[1]]
+		if err := cmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory "+os.Args[1]+":", err)
 			os.Exit(1)
 		}
 		return
