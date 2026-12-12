@@ -736,7 +736,7 @@ func (a *app) topicDetailPage(ctx context.Context, d *steamData, t *text, st pag
 
 	if meta.supportsLocalVisible() {
 		guideSecs := withSectionVisible(buildGuideSecs(), modelEqExpr(topicViewModelKey, topicViewSections))
-		tableSecs := withSectionVisible(topicTablesSections(t, tables, st.TopicQuery, sortableTables), modelEqExpr(topicViewModelKey, topicViewTables))
+		tableSecs := withSectionVisible(topicTablesSections(t, tables, st.TopicQuery, sortableTables, true), modelEqExpr(topicViewModelKey, topicViewTables))
 		drillSecs := withSectionVisible(topicDrillsSections(t, topic, &st), modelEqExpr(topicViewModelKey, topicViewDrills))
 		sourceSecs := withSectionVisible(a.topicSourcesSections(d, t, topic), modelEqExpr(topicViewModelKey, topicViewSources))
 
@@ -783,7 +783,7 @@ func (a *app) topicDetailPage(ctx context.Context, d *steamData, t *text, st pag
 		})
 		switch subView {
 		case topicViewTables:
-			mainSections = append(mainSections, topicTablesSections(t, tables, st.TopicQuery, sortableTables)...)
+			mainSections = append(mainSections, topicTablesSections(t, tables, st.TopicQuery, sortableTables, false)...)
 		case topicViewDrills:
 			mainSections = append(mainSections, topicDrillsSections(t, topic, &st)...)
 		case topicViewSources:
@@ -808,7 +808,7 @@ func (a *app) topicDetailPage(ctx context.Context, d *steamData, t *text, st pag
 	}
 
 	view := buildGameDetailView(meta, identity, mainSections, sideSpec, ext.EncodeState(st), model)
-	if subView == topicViewTables || st.TopicQuery != "" {
+	if !useLocalTabs && (subView == topicViewTables || st.TopicQuery != "") {
 		view.Search = &wire.Search{
 			Placeholder: t.topics.wikiSearchPlaceholder,
 			Value:       st.TopicQuery,
@@ -1055,9 +1055,47 @@ func columnLooksNumeric(rows [][]string, col int) bool {
 	return seen
 }
 
-func topicTablesSections(t *text, tables []TopicTable, query string, sortable bool) []wire.Section {
+func topicTablesSections(t *text, tables []TopicTable, query string, sortable, inlineSearch bool) []wire.Section {
 	var out []wire.Section
-	if query != "" {
+	if inlineSearch && (len(tables) > 0 || query != "") {
+		searchItems := []wire.Component{
+			{
+				Type:        wire.ComponentField,
+				Key:         "topic-wiki-search-input",
+				Kind:        wire.FieldKindText,
+				Name:        "q",
+				Label:       t.topics.wikiSearchLabel,
+				Value:       query,
+				Placeholder: t.topics.wikiSearchPlaceholder,
+			},
+			{
+				Type:   wire.ComponentButton,
+				Key:    "topic-wiki-search-submit",
+				Title:  t.topics.wikiSearchBtn,
+				Action: &wire.Action{ID: topicSearchAction, Submit: true},
+			},
+		}
+		if query != "" {
+			searchItems = append(searchItems,
+				wire.Component{
+					Type:   wire.ComponentButton,
+					Key:    "topic-wiki-clear",
+					Title:  t.topics.wikiClearSearch,
+					Action: &wire.Action{ID: topicClearSearchAction},
+				},
+				wire.Component{
+					Type:  wire.ComponentText,
+					Key:   "topic-wiki-query-banner",
+					Text:  fmt.Sprintf(t.topics.wikiQueryBannerFmt, truncateRunes(query, 40)),
+					Style: "secondary",
+				},
+			)
+		}
+		out = append(out, wire.Section{
+			Key:   "topic-wiki-search",
+			Items: searchItems,
+		})
+	} else if query != "" {
 		out = append(out, wire.Section{
 			Key: "topic-wiki-query",
 			Items: []wire.Component{

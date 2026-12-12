@@ -1096,6 +1096,47 @@ func TestTopicDetailSplitLayoutV15LocalTabsAndV12DowngradeBilingual(t *testing.T
 			if len(tbl.Columns) < 3 || tbl.Columns[2].Align != wire.TableAlignEnd {
 				t.Fatalf("expected numeric Energy column aligned end, got %+v", tbl.Columns)
 			}
+
+			// Verify PR 4 P2 fix: v15 tables tab embeds a keyword search box gated by Visible="tables"
+			// (keeping zero-roundtrip switching intact without leaking a top-level search bar onto other tabs).
+			if v15.Search != nil {
+				t.Fatalf("v15 local-tab topic should use inline tables search rather than top-level Search, got %+v", v15.Search)
+			}
+			searchSec := findSectionByKey(v15, "topic-wiki-search")
+			if searchSec == nil || searchSec.Visible == nil || !strings.Contains(string(*searchSec.Visible), `"`+topicViewTables+`"`) {
+				t.Fatalf("v15 view missing tables-gated topic-wiki-search section: %+v", searchSec)
+			}
+			searchInput := findComponentByKey(v15, "topic-wiki-search-input")
+			searchBtn := findComponentByKey(v15, "topic-wiki-search-submit")
+			if searchInput == nil || searchInput.Type != wire.ComponentField || searchInput.Name != "q" ||
+				searchBtn == nil || searchBtn.Action == nil || searchBtn.Action.ID != topicSearchAction || !searchBtn.Action.Submit {
+				t.Fatalf("v15 tables search box missing input/submit controls: input=%+v btn=%+v", searchInput, searchBtn)
+			}
+
+			// Submitting a keyword search on v15 filters rows and keeps model on "tables".
+			searched := actV15View(t, a, nav15, v15, topicSearchAction, map[string]string{"q": "Snecko Eye"})
+			checkPublicStoreView(t, searched)
+			if searched.Model == nil || string(searched.Model.AdditionalProperties[topicViewModelKey]) != `"tables"` {
+				t.Fatalf("v15 search should keep View.Model[%q]=\"tables\", got %+v", topicViewModelKey, searched.Model)
+			}
+			filteredTbl := findComponentByKey(searched, "topic-table-0")
+			if filteredTbl == nil || len(filteredTbl.Rows) != 1 || filteredTbl.Rows[0][0] != "Snecko Eye" {
+				t.Fatalf("v15 search did not filter STS2 table rows: %+v", filteredTbl)
+			}
+			if findComponentByKey(searched, "topic-wiki-clear") == nil {
+				t.Fatal("v15 filtered tables missing clear search button")
+			}
+
+			// Clearing the v15 search restores all 3 relic rows while staying on "tables".
+			cleared := actV15View(t, a, nav15, searched, topicClearSearchAction, nil)
+			checkPublicStoreView(t, cleared)
+			if cleared.Model == nil || string(cleared.Model.AdditionalProperties[topicViewModelKey]) != `"tables"` {
+				t.Fatalf("v15 clear search should stay on tables tab, got %+v", cleared.Model)
+			}
+			restoredTbl := findComponentByKey(cleared, "topic-table-0")
+			if restoredTbl == nil || len(restoredTbl.Rows) != 3 {
+				t.Fatalf("v15 clear search did not restore STS2 rows: %+v", restoredTbl)
+			}
 		})
 
 		t.Run("built_sts2_v12_downgrade/"+locale, func(t *testing.T) {
@@ -1135,6 +1176,12 @@ func TestTopicDetailSplitLayoutV15LocalTabsAndV12DowngradeBilingual(t *testing.T
 			}
 			if findComponentByKey(v12Tables, "topic-section-md-"+appIDText(sts2AppID)) != nil {
 				t.Fatal("v12 tables view should not include guide markdown")
+			}
+			if v12Tables.Search == nil || v12Tables.Search.Action.ID != topicSearchAction {
+				t.Fatalf("v12 tables downgrade missing top-level Search bar: %+v", v12Tables.Search)
+			}
+			if findComponentByKey(v12Tables, "topic-wiki-search-input") != nil {
+				t.Fatal("v12 tables downgrade should not duplicate inline search input")
 			}
 		})
 	}

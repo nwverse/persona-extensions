@@ -548,6 +548,8 @@ type topicsText struct {
 	noSections        string
 	sectionKinds      map[string]string
 
+	wikiSearchLabel       string
+	wikiSearchBtn         string
 	wikiSearchPlaceholder string
 	wikiQueryBannerFmt    string
 	wikiClearSearch       string
@@ -1278,6 +1280,8 @@ var english = text{
 			"custom":       "Guide",
 		},
 
+		wikiSearchLabel:       "Keyword search",
+		wikiSearchBtn:         "Search",
 		wikiSearchPlaceholder: "Search Wiki tables by keyword",
 		wikiQueryBannerFmt:    "Filtered Wiki tables by %q",
 		wikiClearSearch:       "Clear search",
@@ -2080,6 +2084,8 @@ var chinese = text{
 			"custom":       "攻略",
 		},
 
+		wikiSearchLabel:       "关键词搜索",
+		wikiSearchBtn:         "搜索",
 		wikiSearchPlaceholder: "按关键词搜索速查表",
 		wikiQueryBannerFmt:    "已按关键词 %q 过滤速查表",
 		wikiClearSearch:       "清除搜索",
