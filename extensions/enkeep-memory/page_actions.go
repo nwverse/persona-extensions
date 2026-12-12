@@ -44,6 +44,9 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 	if isRulebookAction(act) {
 		return a.rulebookAction(ctx, s, act, values, t)
 	}
+	if toast, handled, err := a.overviewAction(ctx, s, act, values, t); handled {
+		return toast, true, err
+	}
 	c := a.c
 	switch {
 	case act == "facet":
@@ -283,6 +286,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 		var retiredRef, retiredText string
 		var retiredEvIDs []string
 		var restoredRetired bool
+		var wasViolationEscalated bool
 		err = h.Update(func(ls *ledger.State) (bool, error) {
 			ok := false
 			switch verb {
@@ -311,6 +315,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 			case "demote":
 				ok = ls.DemoteRule(id, today)
 			case "unhard":
+				wasViolationEscalated = isViolationPromotedHard(ls.Resolve(id))
 				ok = ls.StepDownHard(id, today)
 			case "retire":
 				if r := ls.Resolve(id); r != nil {
@@ -349,7 +354,11 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 			case "demote":
 				toast = t.s("已降级并撤出常驻", "Rule demoted out of standing")
 			case "unhard":
-				toast = t.s("已撤销再犯升格，回到生效", "Escalation undone; the rule is active again")
+				if wasViolationEscalated {
+					toast = t.s("已撤销再犯升格，回到生效", "Escalation undone; the rule is active again")
+				} else {
+					toast = t.s("已撤出硬规则，回到生效", "Removed hard status; the rule is active again")
+				}
 			case "retire":
 				toast = t.s("已标错并移出账本", "Rule retired from ledger")
 				if s.Open == "lr:"+id {

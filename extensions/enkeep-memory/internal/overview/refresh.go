@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -83,9 +84,20 @@ func RefreshWithOptions(st *store.State, s *State, now time.Time, opts RefreshOp
 					To:         Retired,
 					HardBefore: p.Hard,
 					HardAfter:  p.Hard,
-					Reason:     "evidence_gone_needs_review",
+					Reason:     hardGoneAuditReason(st, p),
 				}))
 			}
+		case p.HardSource != HardSourceNone && GoneByUser(st, p):
+			log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+				Layer:      "overview",
+				ID:         p.ID,
+				Op:         "hard_guard_blocked",
+				From:       p.Lifecycle,
+				To:         Retired,
+				HardBefore: p.Hard,
+				HardAfter:  p.Hard,
+				Reason:     "evidence_user_deleted_needs_review",
+			}))
 		case p.Used() && p.Gate != "":
 			if p.HardSource == HardSourceNone {
 				p.Withdrawn, p.Lifecycle, p.Reason = p.Lifecycle, Candidate, "evidence withdrawn: "+p.Gate
@@ -163,9 +175,20 @@ func refreshScoped(st *store.State, s *State, now time.Time, opts RefreshOptions
 						To:         Retired,
 						HardBefore: p.Hard,
 						HardAfter:  p.Hard,
-						Reason:     "evidence_gone_needs_review",
+						Reason:     hardGoneAuditReason(st, p),
 					}))
 				}
+			case p.HardSource != HardSourceNone && GoneByUser(st, p):
+				log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+					Layer:      "overview",
+					ID:         p.ID,
+					Op:         "hard_guard_blocked",
+					From:       p.Lifecycle,
+					To:         Retired,
+					HardBefore: p.Hard,
+					HardAfter:  p.Hard,
+					Reason:     "evidence_user_deleted_needs_review",
+				}))
 			case p.Used() && p.Gate != "":
 				if p.HardSource == HardSourceNone {
 					p.Withdrawn, p.Lifecycle, p.Reason = p.Lifecycle, Candidate, "evidence withdrawn: "+p.Gate
@@ -210,9 +233,20 @@ func refreshScoped(st *store.State, s *State, now time.Time, opts RefreshOptions
 						To:         Retired,
 						HardBefore: p.Hard,
 						HardAfter:  p.Hard,
-						Reason:     "evidence_gone_needs_review",
+						Reason:     hardGoneAuditReason(st, p),
 					}))
 				}
+			} else if p.HardSource != HardSourceNone && GoneByUser(st, p) {
+				log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+					Layer:      "overview",
+					ID:         p.ID,
+					Op:         "hard_guard_blocked",
+					From:       p.Lifecycle,
+					To:         Retired,
+					HardBefore: p.Hard,
+					HardAfter:  p.Hard,
+					Reason:     "evidence_user_deleted_needs_review",
+				}))
 			}
 		}
 		if !samePattern(&before, p) {
@@ -245,6 +279,54 @@ func gone(st *store.State, p *Pattern) bool {
 		}
 	}
 	return true
+}
+
+// entryUserRemoved reports whether e was explicitly marked wrong or deleted by the user:
+//   - its latest user verdict has By == "user" && Mark == "wrong"; or
+//   - e.Deleted is true and st.Tombstones records a matching user tombstone.
+//
+// Non-user deletions (e.g. Deleted without a user tombstone, missing entries, or model/assistant
+// verdicts) return false so automatic cleanups are never misclassified as explicit user removal.
+func entryUserRemoved(st *store.State, e *entry.Entry) bool {
+	if st == nil || e == nil {
+		return false
+	}
+	for i := len(e.Verdicts) - 1; i >= 0; i-- {
+		if e.Verdicts[i].By == "user" {
+			if e.Verdicts[i].Mark == "wrong" {
+				return true
+			}
+			break
+		}
+	}
+	if e.Deleted {
+		key := norm.Q(e.Person + e.Text)
+		return slices.ContainsFunc(st.Tombstones, func(t entry.Tombstone) bool {
+			return t.Facet == e.Facet && t.Key == key
+		})
+	}
+	return false
+}
+
+// GoneByUser reports whether every evidence entry backing p was explicitly marked wrong
+// or deleted by the user (with a matching tombstone in st.Tombstones).
+func GoneByUser(st *store.State, p *Pattern) bool {
+	if st == nil || p == nil || len(p.EvidenceIDs) == 0 {
+		return false
+	}
+	for _, id := range p.EvidenceIDs {
+		if !entryUserRemoved(st, st.Entries[id]) {
+			return false
+		}
+	}
+	return true
+}
+
+func hardGoneAuditReason(st *store.State, p *Pattern) string {
+	if GoneByUser(st, p) {
+		return "evidence_user_deleted_needs_review"
+	}
+	return "evidence_gone_needs_review"
 }
 
 // samePattern compares what Refresh may change.

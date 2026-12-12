@@ -3,9 +3,11 @@ package overview
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"log"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -27,8 +29,18 @@ const (
 	eraDays        = 90  // a project-bound pattern quiet this long is era-closed
 	mergeMost      = 60
 	mergeMaxTok    = 4000
-	driftRetire    = 2 // monthly passes in a row drifting before it is retired
+	driftRetire               = 2 // monthly passes in a row drifting before it is retired
+	eraCloseBreakerMaxCount   = 5 // trip batch breaker when > 5 patterns would era-close at once
+	eraCloseBreakerRatioDen   = 5 // trip batch breaker when a batch (>= 2) exceeds 20% (1/5) of active contracts
+	eraCloseBreakerNotePrefix = "era_close_breaker:"
 )
+
+type eraCloseBreakerRecord struct {
+	Month           string   `json:"month"`
+	ActiveContracts int      `json:"active_contracts"`
+	CandidateCount  int      `json:"candidate_count"`
+	CandidateIDs    []string `json:"candidate_ids"`
+}
 
 type (
 	mergePattern struct {
@@ -241,7 +253,13 @@ func (r *Runner) monthlyLegacy(ctx context.Context, st *store.State, s *State, m
 		} else {
 			p.DriftMonths = 0
 		}
-		if p.Used() && !p.Rooted && p.HardSource == HardSourceNone && p.LastEvidence < since && projectBound(st, p) {
+	}
+	activeContracts := countActiveContracts(s)
+	eraCands := collectEraCloseCandidates(st, s, since)
+	if shouldTripEraCloseBreaker(len(eraCands), activeContracts) {
+		recordEraCloseBreaker(s, run, month, activeContracts, eraCands)
+	} else {
+		for _, p := range eraCands {
 			beforeLC := p.Lifecycle
 			p.Lifecycle, p.Reason = EraClosed, "its projects have been quiet for 90 days"
 			log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
@@ -258,6 +276,11 @@ func (r *Runner) monthlyLegacy(ctx context.Context, st *store.State, s *State, m
 				run.shadow.avoided("era_close", p.ID)
 			}
 		}
+	}
+	for _, p := range s.Patterns {
+		if p.Lifecycle == Retired && before[p.ID] == Retired {
+			continue
+		}
 		if before[p.ID] != p.Lifecycle {
 			touched = union(touched, p.ID)
 		}
@@ -270,6 +293,216 @@ func (r *Runner) monthlyLegacy(ctx context.Context, st *store.State, s *State, m
 	}
 	run.Changed = touched
 	return run, nil
+}
+
+func countActiveContracts(s *State) int {
+	if s == nil {
+		return 0
+	}
+	n := 0
+	for _, p := range s.Patterns {
+		if p != nil && p.Used() && p.KindOf() == KindContract {
+			n++
+		}
+	}
+	return n
+}
+
+func collectEraCloseCandidates(st *store.State, s *State, since string) []*Pattern {
+	if s == nil {
+		return nil
+	}
+	var out []*Pattern
+	for _, p := range s.Sorted(nil) {
+		if p == nil || p.Lifecycle == Retired {
+			continue
+		}
+		if p.Used() && !p.Rooted && p.HardSource == HardSourceNone && p.LastEvidence < since && projectBound(st, p) {
+			out = append(out, p)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// shouldTripEraCloseBreaker reports whether an era_closed candidate batch exceeds
+// the safety cap: more than 5 patterns, or a multi-pattern batch (>= 2) exceeding
+// 20% of active contracts.
+func shouldTripEraCloseBreaker(candCount, activeContracts int) bool {
+	if candCount <= 0 {
+		return false
+	}
+	if candCount > eraCloseBreakerMaxCount {
+		return true
+	}
+	return candCount > 1 && activeContracts > 0 && candCount*eraCloseBreakerRatioDen > activeContracts
+}
+
+func recordEraCloseBreaker(s *State, run *Run, month string, activeContracts int, cands []*Pattern) {
+	ids := make([]string, 0, len(cands))
+	for _, p := range cands {
+		ids = append(ids, p.ID)
+	}
+	sort.Strings(ids)
+	rec := eraCloseBreakerRecord{
+		Month:           month,
+		ActiveContracts: activeContracts,
+		CandidateCount:  len(ids),
+		CandidateIDs:    ids,
+	}
+	raw, _ := json.Marshal(rec)
+	if run != nil {
+		if run.Counts == nil {
+			run.Counts = map[string]int{}
+		}
+		run.Counts["era_close_breaker_tripped"] = 1
+		run.Counts["era_close_breaker_pending"] = len(ids)
+		run.Notes = append(run.Notes, eraCloseBreakerNotePrefix+string(raw))
+		if s != nil {
+			if s.Months == nil {
+				s.Months = map[string]*Run{}
+			}
+			s.Months[month] = run
+		}
+	}
+	log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+		Layer:      "overview",
+		ID:         "monthly:" + month,
+		Op:         "era_close_breaker_tripped",
+		From:       "used",
+		To:         EraClosed,
+		HardBefore: false,
+		HardAfter:  false,
+		Reason:     fmt.Sprintf("pending_%d_of_%d_active_contracts", len(ids), activeContracts),
+	}))
+}
+
+// PendingEraCloseIDs returns sorted unique pattern IDs deferred by a tripped monthly
+// era_closed batch breaker that remain eligible in s (in use, unrooted, and non-hard).
+func PendingEraCloseIDs(s *State) []string {
+	if s == nil || len(s.Months) == 0 {
+		return nil
+	}
+	months := make([]string, 0, len(s.Months))
+	for m := range s.Months {
+		months = append(months, m)
+	}
+	sort.Strings(months)
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range months {
+		run := s.Months[m]
+		if run == nil {
+			continue
+		}
+		for _, note := range run.Notes {
+			if !strings.HasPrefix(note, eraCloseBreakerNotePrefix) {
+				continue
+			}
+			var rec eraCloseBreakerRecord
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(note, eraCloseBreakerNotePrefix)), &rec); err != nil {
+				continue
+			}
+			for _, id := range rec.CandidateIDs {
+				id = strings.TrimSpace(id)
+				if id == "" || seen[id] {
+					continue
+				}
+				if p := s.Patterns[id]; p != nil && p.Used() && !p.Rooted && p.HardSource == HardSourceNone {
+					seen[id] = true
+					out = append(out, id)
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ResolvePendingEraCloseIDs removes resolved pattern IDs from all monthly
+// era_close_breaker notes in s.Months, updating candidate_count and dropping
+// notes whose remaining candidate list becomes empty.
+func ResolvePendingEraCloseIDs(s *State, resolvedIDs []string) bool {
+	if s == nil || len(s.Months) == 0 || len(resolvedIDs) == 0 {
+		return false
+	}
+	drop := make(map[string]bool, len(resolvedIDs))
+	for _, id := range resolvedIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			drop[id] = true
+		}
+	}
+	if len(drop) == 0 {
+		return false
+	}
+	months := make([]string, 0, len(s.Months))
+	for m := range s.Months {
+		months = append(months, m)
+	}
+	sort.Strings(months)
+	changed := false
+	for _, m := range months {
+		run := s.Months[m]
+		if run == nil || len(run.Notes) == 0 {
+			continue
+		}
+		nextNotes := make([]string, 0, len(run.Notes))
+		noteChanged := false
+		remainingPending := 0
+		hadBreakerNote := false
+		for _, note := range run.Notes {
+			if !strings.HasPrefix(note, eraCloseBreakerNotePrefix) {
+				nextNotes = append(nextNotes, note)
+				continue
+			}
+			var rec eraCloseBreakerRecord
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(note, eraCloseBreakerNotePrefix)), &rec); err != nil {
+				nextNotes = append(nextNotes, note)
+				continue
+			}
+			hadBreakerNote = true
+			kept := make([]string, 0, len(rec.CandidateIDs))
+			removedHere := false
+			for _, id := range rec.CandidateIDs {
+				cid := strings.TrimSpace(id)
+				if cid == "" {
+					continue
+				}
+				if drop[cid] {
+					removedHere = true
+					continue
+				}
+				kept = append(kept, cid)
+			}
+			if len(kept) == 0 {
+				noteChanged = true
+				continue
+			}
+			remainingPending += len(kept)
+			if removedHere || len(kept) != len(rec.CandidateIDs) || rec.CandidateCount != len(kept) {
+				sort.Strings(kept)
+				rec.CandidateIDs = kept
+				rec.CandidateCount = len(kept)
+				raw, _ := json.Marshal(rec)
+				nextNotes = append(nextNotes, eraCloseBreakerNotePrefix+string(raw))
+				noteChanged = true
+			} else {
+				nextNotes = append(nextNotes, note)
+			}
+		}
+		if noteChanged {
+			if len(nextNotes) == 0 {
+				run.Notes = nil
+			} else {
+				run.Notes = nextNotes
+			}
+			if hadBreakerNote && run.Counts != nil {
+				run.Counts["era_close_breaker_pending"] = remainingPending
+			}
+			changed = true
+		}
+	}
+	return changed
 }
 
 // projectBound: every line the pattern rests on was said about a project (a principle the user holds anywhere is

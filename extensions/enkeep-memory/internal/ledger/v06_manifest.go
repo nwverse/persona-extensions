@@ -98,16 +98,18 @@ func (s *State) SchemeABlockReason(r *LedgerRule, st *store.State, asOfDay strin
 	return why
 }
 
-// StepDownHard returns a violation_promoted [硬·再犯升格] rule to StatusActive (the ledger page's one-tap step-down).
-// User- or seed-confirmed [硬] rules are not touched: they step down through the regular demote action.
+// StepDownHard returns any StatusHard rule (user_confirmed, seed_hard, violation_promoted, or
+// other hard origin) to StatusActive on explicit manual step-down, clearing HardReason while
+// keeping the rule active.
 func (s *State) StepDownHard(id, at string) bool {
 	r := s.Resolve(id)
-	if r == nil || r.Status != StatusHard || r.HardReason != HardViolationPromoted {
+	if r == nil || r.Status != StatusHard {
 		return false
 	}
 	r.Status = StatusActive
 	r.HardReason = ""
 	if at != "" {
+		r.ConfirmedAt = at
 		s.UpdatedAt = at
 	}
 	return true

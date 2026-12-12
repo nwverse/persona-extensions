@@ -298,8 +298,12 @@ func (a *app) ledgerRulePage(t tr, st *store.State, id string) *wire.View {
 	if r.Status != ledger.StatusHard && r.Status != ledger.StatusRetired {
 		acts = append(acts, button(t.s("升为硬规则 [硬]", "Promote to Hard"), "ledger:promote:"+r.ID, ""))
 	}
-	if isViolationPromotedHard(r) {
-		acts = append(acts, button(t.s("一键降级（撤销再犯升格，回到生效）", "Step down (undo escalation, back to active)"), "ledger:unhard:"+r.ID, ""))
+	if r.Status == ledger.StatusHard {
+		if isViolationPromotedHard(r) {
+			acts = append(acts, button(t.s("一键降级（撤销再犯升格，回到生效）", "Step down (undo escalation, back to active)"), "ledger:unhard:"+r.ID, ""))
+		} else {
+			acts = append(acts, button(t.s("撤出硬规则（回到生效）", "Remove hard status (back to active)"), "ledger:unhard:"+r.ID, ""))
+		}
 	}
 	if r.Status == ledger.StatusActive || r.Status == ledger.StatusHard {
 		acts = append(acts, button(t.s("降级（撤出常驻）", "Demote (out of standing)"), "ledger:demote:"+r.ID, ""))
