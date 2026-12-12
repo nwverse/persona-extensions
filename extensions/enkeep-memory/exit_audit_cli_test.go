@@ -1292,10 +1292,10 @@ func TestExitAuditProbeYieldedRecallOverviewCarrierIDsAndMultiPlace(t *testing.T
 		t.Fatalf("probe JSON leaked overview body text: %s", probeRaw)
 	}
 
-	// Verify dead/superseded backing entries are filtered out by resolveYieldedProbeBacking
+	// Verify dead/retired backing entries are filtered out by resolveYieldedProbeBacking
 	// and both prefixed (ov:guardrail:<hex>) and bare (ov:<hex>) overview IDs resolve cleanly.
 	deadEv := &entry.Entry{
-		ID: "synth-ov-dead-ev", Facet: entry.Judgement, Kind: entry.KindRule, Status: entry.Superseded, Origin: entry.SelfReport,
+		ID: "synth-ov-dead-ev", Facet: entry.Judgement, Kind: entry.KindRule, Status: entry.Retired, Origin: entry.SelfReport,
 		Text: "OBSOLETE_DEAD_BACKING_TEXT_MUST_NOT_BE_USED", Count: 1, First: "2026-10-01", Last: "2026-10-02",
 	}
 	stH.S.Entries[deadEv.ID] = deadEv
