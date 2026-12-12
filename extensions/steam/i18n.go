@@ -503,6 +503,12 @@ type topicsText struct {
 	contextSaveFailed       string
 
 	gameHubTitle             string
+	gameInfoTitle            string
+	inLibraryBadge           string
+	noGuideStatus            string
+	playtimeLabel            string
+	recentPlaytimeLabel      string
+	guideContentsLabel       string
 	openTopicBtn             string
 	openGameHubBtn           string
 	openMahjongHubBtn        string
@@ -510,19 +516,23 @@ type topicsText struct {
 	refreshWithAI            string
 	playtimeBadgeFmt         string
 	landingSubtitle          string
+	landingGuideHint         string
 	mahjongLandingSubtitle   string
 	landingActionsTitle      string
-	landingBuildDetail       string
 	landingStoreDetail       string
 	landingPlaytimeTitle     string
 	landingPlaytimeDetailFmt string
 
-	mahjongShowcaseTitle  string
-	mahjongShowcaseFooter string
-	mahjongPreviewAlt     string
-	mahjongPreviewCaption string
-	mahjongEnterTableBtn  string
-	mahjongOpenWWYDBtn    string
+	mahjongShowcaseTitle        string
+	mahjongPracticeSection      string
+	mahjongGuideSection         string
+	mahjongWebEnterTableBtn     string
+	mahjongWebStandardTitle     string
+	mahjongWebStandardSubtitle  string
+	mahjongNativeTrainerBtn     string
+	mahjongNativeAnalyzerTitle  string
+	mahjongNativeAnalyzerDetail string
+	mahjongBestStreakFmt        string
 
 	modeSections string
 	modeTables   string
@@ -1192,54 +1202,64 @@ var english = text{
 	},
 	topics: topicsText{
 		hubTitle:                "Game Topics",
-		hubSubtitle:             "Open a game to browse saved guides or practice locally without using tokens. AI actions open a new Persona conversation.",
-		localBadge:              "Local · 0 Token",
+		hubSubtitle:             "Open a game to browse saved guides, reference tables, and practice drills.",
+		localBadge:              "Saved",
 		featuredSection:         "Featured & built game hubs",
 		libraryGallerySection:   "From your Steam library",
-		customSection:           "Open or build any game",
+		customSection:           "Create a guide for another game",
 		readyBadge:              "Topic Ready",
 		featuredBadge:           "Featured",
 		mahjongTableBadge:       "Mahjong Table",
-		mahjongFeaturedSubtitle: "Built-in 14-tile Riichi table & WWYD solver",
-		featuredEnterHint:       "Tap to open game hub & build AI guide",
+		mahjongFeaturedSubtitle: "14-tile Riichi efficiency drills & WWYD hand analyzer",
+		featuredEnterHint:       "Open game workspace & build a guide",
 		libraryTilePlaytimeFmt:  "Played %s",
 		storeUnavailable:        "Could not read saved game topics.",
-		countsFmt:               "%d sections · %d tables · %d drills",
+		countsFmt:               "%d chapters · %d tables · %d drills",
 		updatedOn:               "Updated %s",
-		appIDLabel:              "Steam AppID or Store URL",
-		appIDPlaceholder:        "e.g. 646570",
-		appIDDetail:             "Enter any positive Steam AppID or Steam Store game URL.",
+		appIDLabel:              "Steam Store URL or Game ID",
+		appIDPlaceholder:        "e.g. 2868840",
+		appIDDetail:             "Paste a Steam Store game link or enter its Steam ID.",
 		gameNameLabel:           "Game name (optional)",
-		gameNamePlaceholder:     "e.g. Slay the Spire",
-		buildCustomBtn:          "Build Topic with AI",
-		composeFooter:           "Building or refreshing a topic with AI saves the game context locally, then opens a new Persona conversation with the matching quick prompt prefilled.",
-		invalidAppID:            "Enter a valid positive Steam AppID or Steam Store /app/<id> URL.",
-		contextSaveFailed:       "Could not save local topic handoff context.",
+		gameNamePlaceholder:     "e.g. Slay the Spire 2",
+		buildCustomBtn:          "Build Guide with AI",
+		composeFooter:           "",
+		invalidAppID:            "Enter a valid Steam Store /app/<id> link or game ID.",
+		contextSaveFailed:       "Could not prepare the game guide request.",
 
-		gameHubTitle:             "Game Hub",
+		gameHubTitle:             "Game Topic",
+		gameInfoTitle:            "Game Info",
+		inLibraryBadge:           "In Library",
+		noGuideStatus:            "No guide saved yet",
+		playtimeLabel:            "Playtime",
+		recentPlaytimeLabel:      "Last 2 weeks",
+		guideContentsLabel:       "Contents",
 		openTopicBtn:             "Open Topic",
-		openGameHubBtn:           "Open Game Topic Hub",
+		openGameHubBtn:           "Open Game Topic",
 		openMahjongHubBtn:        "Open Mahjong Table & Topic",
-		buildTopicBtn:            "Build a guide and wiki with AI",
-		refreshWithAI:            "Refresh topic with AI",
+		buildTopicBtn:            "Generate Strategy Guide with AI",
+		refreshWithAI:            "Refresh Guide with AI",
 		playtimeBadgeFmt:         "Played %s",
-		landingSubtitle:          "No local guide saved yet. Generate a structured strategy guide, searchable Wiki tables, and decision drills anytime, or browse the store page below.",
-		mahjongLandingSubtitle:   "Sit down at the local 14-tile Riichi Mahjong table right away with zero tokens, or generate an AI strategy guide & Wiki below.",
-		landingActionsTitle:      "Strategy guide & quick actions",
-		landingBuildDetail:       "Saved guides, searchable tables and drills are available locally without using tokens.",
-		landingStoreDetail:       "Inspect pricing, reviews, screenshots, and regional quotes inside Steam.",
-		landingPlaytimeTitle:     "Open Playtime & Achievements",
+		landingSubtitle:          "No saved guide yet",
+		landingGuideHint:         "Generate a tailored strategy guide, quick-reference tables, and decision drills in a new conversation, or open the store page below.",
+		mahjongLandingSubtitle:   "Riichi Mahjong tile-efficiency drills & hand analyzer",
+		landingActionsTitle:      "Get started",
+		landingStoreDetail:       "Check current price, reviews, screenshots, and regional quotes.",
+		landingPlaytimeTitle:     "View Playtime & Achievements",
 		landingPlaytimeDetailFmt: "In your Steam library · %s played",
 
-		mahjongShowcaseTitle:  "Mahjong Soul Practice Table",
-		mahjongShowcaseFooter: "100% local deterministic shanten & ukeire engine · zero tokens.",
-		mahjongPreviewAlt:     "Mahjong Soul 14-tile practice table preview",
-		mahjongPreviewCaption: "3D emerald felt Riichi table · 14-tile efficiency drills & custom MPSZ WWYD solver",
-		mahjongEnterTableBtn:  "Sit at the Table — Start Drills",
-		mahjongOpenWWYDBtn:    "Open WWYD Hand Analyzer",
+		mahjongShowcaseTitle:        "Practice & Analysis",
+		mahjongPracticeSection:      "My Practice",
+		mahjongGuideSection:         "Guide & More",
+		mahjongWebEnterTableBtn:     "Enter 2.5D Mahjong Table",
+		mahjongWebStandardTitle:     "Standard Hand Analyzer & Drills",
+		mahjongWebStandardSubtitle:  "Analyze custom 14-tile hands & track saved practice stats",
+		mahjongNativeTrainerBtn:     "Start Efficiency Drills",
+		mahjongNativeAnalyzerTitle:  "WWYD Hand Analyzer",
+		mahjongNativeAnalyzerDetail: "Evaluate any 14-tile hand and compare discard efficiency",
+		mahjongBestStreakFmt:        "Best %d",
 
 		modeSections: "Guide",
-		modeTables:   "Wiki Tables",
+		modeTables:   "Tables",
 		modeDrills:   "Drills",
 		modeSources:  "Sources",
 
@@ -1984,55 +2004,65 @@ var chinese = text{
 	},
 	topics: topicsText{
 		hubTitle:                "游戏专题",
-		hubSubtitle:             "点击游戏封面进入专题。本地查阅攻略和练习不消耗 Token，只有点击 AI 构建或刷新才会打开全新 Persona 对话。",
-		localBadge:              "本地 · 零 Token",
+		hubSubtitle:             "选择游戏查看已保存的攻略、速查表与决策练习。",
+		localBadge:              "已保存",
 		featuredSection:         "精选与已建游戏专题",
 		libraryGallerySection:   "来自你的 Steam 游戏库",
-		customSection:           "按 AppID 或链接构建任意游戏",
-		readyBadge:              "专题已就绪",
+		customSection:           "为其他游戏创建攻略",
+		readyBadge:              "攻略已就绪",
 		featuredBadge:           "精选",
 		mahjongTableBadge:       "牌桌练习台",
-		mahjongFeaturedSubtitle: "内置 14 张日麻牌桌练习台与何切分析器",
-		featuredEnterHint:       "点击进入游戏主页 · 可一键生成 AI 攻略",
+		mahjongFeaturedSubtitle: "14 张日麻牌效练习与何切手牌分析",
+		featuredEnterHint:       "进入游戏专题 · 可一键生成攻略",
 		libraryTilePlaytimeFmt:  "总游玩 %s",
-		storeUnavailable:        "暂时无法读取本地游戏专题数据。",
+		storeUnavailable:        "暂时无法读取已保存的游戏专题。",
 		countsFmt:               "%d 章节 · %d 速查表 · %d 练习题",
 		updatedOn:               "更新于 %s",
-		appIDLabel:              "Steam AppID 或商店链接",
-		appIDPlaceholder:        "例如 646570",
-		appIDDetail:             "输入任意正整数 Steam AppID 或 Steam 商店游戏链接。",
+		appIDLabel:              "Steam 商店链接或游戏编号",
+		appIDPlaceholder:        "例如 2868840",
+		appIDDetail:             "粘贴 Steam 商店游戏链接，或输入游戏编号。",
 		gameNameLabel:           "游戏名称（可选）",
-		gameNamePlaceholder:     "例如 杀戮尖塔",
-		buildCustomBtn:          "用 AI 构建专题",
-		composeFooter:           "点击 AI 构建或刷新会先在本地保存游戏上下文，再打开全新 Persona 对话并填入对应的快捷指令。",
-		invalidAppID:            "请输入有效的正整数 Steam AppID 或包含 /app/<id> 的 Steam 商店链接。",
-		contextSaveFailed:       "暂时无法保存专题上下文。",
+		gameNamePlaceholder:     "例如 杀戮尖塔 2",
+		buildCustomBtn:          "用 AI 生成攻略",
+		composeFooter:           "",
+		invalidAppID:            "请输入有效的 Steam 商店 /app/<id> 链接或游戏编号。",
+		contextSaveFailed:       "暂时无法准备该游戏的攻略请求。",
 
 		gameHubTitle:             "游戏专题",
+		gameInfoTitle:            "游戏资料",
+		inLibraryBadge:           "已在库中",
+		noGuideStatus:            "暂未建立攻略",
+		playtimeLabel:            "总游玩",
+		recentPlaytimeLabel:      "近两周",
+		guideContentsLabel:       "攻略内容",
 		openTopicBtn:             "打开专题",
 		openGameHubBtn:           "进入游戏专题页",
 		openMahjongHubBtn:        "进入雀魂牌桌与专题",
-		buildTopicBtn:            "用 AI 构建专属攻略专题",
-		refreshWithAI:            "用 AI 刷新专题",
+		buildTopicBtn:            "用 AI 生成专属攻略",
+		refreshWithAI:            "用 AI 修订攻略",
 		playtimeBadgeFmt:         "已玩 %s",
-		landingSubtitle:          "暂未保存本地攻略专题。可随时一键让 AI 生成结构化攻略、速查 Wiki 表与决策练习台，或直接前往商店与游玩详情。",
-		mahjongLandingSubtitle:   "无需先建攻略，立即零 Token 上桌开练 14 张日麻牌效与何切分析；也可在下方一键用 AI 定制专属攻略专题。",
-		landingActionsTitle:      "攻略专题与快捷入口",
-		landingBuildDetail:       "攻略、速查表和练习题保存到本地后，查阅不消耗 Token。",
-		landingStoreDetail:       "在扩展内查看价格、好评率、截图与跨区比价。",
+		landingSubtitle:          "暂未建立攻略",
+		landingGuideHint:         "一键在新对话中生成专属攻略、速查表与决策练习，或先查看商店与游玩记录。",
+		mahjongLandingSubtitle:   "立直麻将牌效练习与何切分析工作台",
+		landingActionsTitle:      "开始使用",
+		landingStoreDetail:       "查看价格、评价、截图与跨区报价。",
 		landingPlaytimeTitle:     "查看游玩记录与成就",
 		landingPlaytimeDetailFmt: "已在你的游戏库中 · 总游玩 %s",
 
-		mahjongShowcaseTitle:  "雀魂牌桌练习台",
-		mahjongShowcaseFooter: "本地精确向听与进张引擎实时驱动 · 牌效练习与何切分析完全零 Token。",
-		mahjongPreviewAlt:     "雀魂 14 张日麻牌效练习牌桌预览",
-		mahjongPreviewCaption: "翡翠绒布 3D 立直麻将牌桌 · 14 张牌效训练与自定义 MPSZ 何切分析",
-		mahjongEnterTableBtn:  "立即上桌开练（牌效练习台）",
-		mahjongOpenWWYDBtn:    "打开何切分析器（MPSZ）",
+		mahjongShowcaseTitle:        "上桌练习与分析",
+		mahjongPracticeSection:      "我的练习",
+		mahjongGuideSection:         "攻略与更多",
+		mahjongWebEnterTableBtn:     "进入 2.5D 雀魂牌桌",
+		mahjongWebStandardTitle:     "标准视图：何切分析与练习",
+		mahjongWebStandardSubtitle:  "输入自定义 14 张手牌分析进张，并记录历史战绩",
+		mahjongNativeTrainerBtn:     "开始牌效练习",
+		mahjongNativeAnalyzerTitle:  "何切手牌分析",
+		mahjongNativeAnalyzerDetail: "评估任意 14 张手牌，对比最优切与有效进张",
+		mahjongBestStreakFmt:        "最高 %d 连胜",
 
-		modeSections: "攻略",
+		modeSections: "章节",
 		modeTables:   "速查表",
-		modeDrills:   "练习台",
+		modeDrills:   "决策练习",
 		modeSources:  "来源",
 
 		patchStaleBadge:     "有更新",

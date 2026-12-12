@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -116,6 +117,7 @@ func TestTopicsI18nFormatVerbsAndSegmentedLimits(t *testing.T) {
 		{"drillPerItemFmt", english.topics.drillPerItemFmt, chinese.topics.drillPerItemFmt},
 		{"drillDifficultyFmt", english.topics.drillDifficultyFmt, chinese.topics.drillDifficultyFmt},
 		{"drillWrongTitle", english.topics.drillWrongTitle, chinese.topics.drillWrongTitle},
+		{"mahjongBestStreakFmt", english.topics.mahjongBestStreakFmt, chinese.topics.mahjongBestStreakFmt},
 	}
 	for _, p := range pairs {
 		if gotEN, gotZH := verbs(p.en), verbs(p.zh); !slices.Equal(gotEN, gotZH) {
@@ -231,9 +233,9 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 				t.Fatal("legacy full-width topic-back button should be removed")
 			}
 			hero := findComponentByKey(spireLanding, "topic-hero-646570")
-			if hero == nil || hero.Type != wire.ComponentImage || !hero.NoZoom || hero.Aspect != wire.ImageAspectWide ||
+			if hero == nil || hero.Type != wire.ComponentImage || !hero.NoZoom || hero.Aspect != wire.ImageAspectAuto ||
 				hero.Src == nil || !strings.HasPrefix(hero.Src.Ref, appHeaderRef(646570)) {
-				t.Fatalf("unbuilt landing missing wide NoZoom hero banner: %+v", hero)
+				t.Fatalf("unbuilt landing missing compact NoZoom cover image: %+v", hero)
 			}
 			build := findComponentByKey(spireLanding, "build-topic-646570")
 			if build == nil || build.Subtitle != tc.txt.composeHint ||
@@ -333,7 +335,7 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 		savedSpireTile.Value == "" {
 		t.Fatalf("unexpected saved Slay the Spire tile: %+v", savedSpireTile)
 	}
-	contains(t, savedSpireTile.Subtitle, "1 sections · 1 tables · 1 drills")
+	contains(t, savedSpireTile.Subtitle, "1 chapters · 1 tables · 1 drills")
 	// firstApp is now in Featured & Built grid, so it must NOT duplicate in Library grid.
 	if findTileByKey(hubPop, "topics-library-grid", "topic-lib-tile-"+appIDText(firstApp)) != nil {
 		t.Fatal("saved topic firstApp should be deduplicated out of topics-library-grid")
@@ -489,8 +491,8 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 				t.Fatal("legacy full-width topic-back button should be removed")
 			}
 			hero := findComponentByKey(detail, "topic-hero-"+appIDText(firstApp))
-			if hero == nil || hero.Type != wire.ComponentImage || !hero.NoZoom || hero.Aspect != wire.ImageAspectWide {
-				t.Fatalf("topic detail missing wide NoZoom hero banner: %+v", hero)
+			if hero == nil || hero.Type != wire.ComponentImage || !hero.NoZoom || hero.Aspect != wire.ImageAspectAuto {
+				t.Fatalf("topic detail missing compact NoZoom cover image: %+v", hero)
 			}
 			staleRow := findComponentByKey(detail, "topic-patch-stale-"+appIDText(firstApp))
 			if staleRow == nil || staleRow.Title != tc.txt.topics.patchStaleTitle || staleRow.Action == nil || staleRow.Action.ID != topicRefreshAction {
@@ -501,16 +503,14 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 				t.Fatalf("missing AI refresh hint: %+v", refresh)
 			}
 			if findComponentByKey(detail, "topic-module-mahjong-"+appIDText(firstApp)) != nil {
-				t.Fatal("legacy plain-text topic-module-mahjong row should be replaced by Mahjong showcase")
+				t.Fatal("legacy plain-text topic-module-mahjong row should be replaced by Mahjong launch section")
 			}
-			preview := findComponentByKey(detail, "topic-mahjong-preview")
-			if preview == nil || preview.Type != wire.ComponentImage || !preview.NoZoom ||
-				preview.Src == nil || !strings.HasPrefix(preview.Src.Ref, refMahjongBoard+":p:") {
-				t.Fatalf("missing embedded Mahjong table preview image: %+v", preview)
+			if findComponentByKey(detail, "topic-mahjong-preview") != nil {
+				t.Fatal("legacy static Mahjong preview image should be removed from topic detail")
 			}
 			if findComponentByKey(detail, "topic-mahjong-open-trainer") == nil ||
 				findComponentByKey(detail, "topic-mahjong-open-analyzer") == nil {
-				t.Fatal("missing Mahjong trainer / WWYD analyzer buttons in showcase section")
+				t.Fatal("missing Mahjong trainer / WWYD analyzer launch entries")
 			}
 
 			// 1. Guide/Sections mode: switch from section 0 to section 1.
@@ -864,4 +864,329 @@ func TestTopicEntryPointsInGameDetailAndStoreDetailBilingual(t *testing.T) {
 			t.Fatal("back from zero-account topic detail did not return to store detail")
 		}
 	})
+}
+
+func assertNoDevJargonInView(t *testing.T, label string, v wire.View) {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("%s: marshal view: %v", label, err)
+	}
+	lower := strings.ToLower(string(raw))
+	forbidden := []string{
+		"零 token",
+		"0 token",
+		"zero token",
+		"without using tokens",
+		"写入本地上下文",
+		"本地保存游戏上下文",
+		"saves the game context locally",
+		"正整数 steam appid",
+		"positive steam appid",
+		"无需先建攻略",
+	}
+	for _, phrase := range forbidden {
+		if strings.Contains(lower, phrase) {
+			t.Errorf("%s: rendered view still contains developer jargon %q", label, phrase)
+		}
+	}
+}
+
+func findSectionByKey(v wire.View, key string) *wire.Section {
+	for i := range v.Sections {
+		if v.Sections[i].Key == key {
+			return &v.Sections[i]
+		}
+	}
+	return nil
+}
+
+func actV15View(t *testing.T, a *app, p wire.UIParams, prev wire.View, action string, values map[string]string) wire.View {
+	t.Helper()
+	p.Action, p.State, p.Values = action, prev.State, values
+	res, err := a.action(context.Background(), &ext.UIRequest{UIParams: p})
+	if err != nil {
+		t.Fatalf("v15 ui.action(%s): %v", action, err)
+	}
+	if res == nil || res.View == nil {
+		t.Fatalf("v15 ui.action(%s) returned nil view: %+v", action, res)
+	}
+	raw, err := json.Marshal(res.View)
+	if err != nil {
+		t.Fatalf("marshal v15 view: %v", err)
+	}
+	if err := exttest.CheckView(raw, p.Size == wire.SizeCompact); err != nil {
+		t.Fatalf("exttest.CheckView(%s): %v", action, err)
+	}
+	var roundTripped wire.View
+	if err := json.Unmarshal(raw, &roundTripped); err != nil {
+		t.Fatalf("unmarshal v15 view: %v", err)
+	}
+	if err := wire.CheckView(&roundTripped); err != nil {
+		t.Fatalf("wire.CheckView(%s): %v", action, err)
+	}
+	return roundTripped
+}
+
+func TestTopicDetailSplitLayoutV15LocalTabsAndV12DowngradeBilingual(t *testing.T) {
+	const sts2AppID uint32 = 2868840
+
+	f := newFakeSteam(t, time.Second)
+	dir := t.TempDir()
+	now, _ := syntheticClock()
+	a := &app{}
+	cfg := fmt.Sprintf(`{"steam_id":%q,"country_code":"US"}`, fixtureID)
+	h := startCacheHost(t, a, f.http, f.key, dir, cfg, now)
+
+	// Warm library cache via Overview.
+	navWarm := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 15, Platform: wire.PlatformWeb, Locale: "zh-Hans-CN"}
+	overview := viewAnswer(t, h, navWarm)
+
+	for _, locale := range []string{"zh-Hans-CN", "en-US"} {
+		t.Run("unbuilt_sts2_split_and_mobile/"+locale, func(t *testing.T) {
+			// Desktop Web (v15) -> split layout with cover inside side pane and zero AppID badge at hero.
+			navWeb := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 15, Platform: wire.PlatformWeb, Locale: locale}
+			unbuilt := act(t, h, navWeb, overview, openTopicPrefix+appIDText(sts2AppID), nil)
+			checkPublicStoreView(t, unbuilt)
+			assertNoDevJargonInView(t, "unbuilt-sts2-"+locale, unbuilt)
+
+			if unbuilt.Layout != wire.LayoutSplit {
+				t.Fatalf("expected split layout on desktop/web, got %q", unbuilt.Layout)
+			}
+			if unbuilt.Model != nil {
+				t.Fatalf("unbuilt landing should not emit View.Model, got %+v", unbuilt.Model)
+			}
+			if len(unbuilt.Sections) == 0 || len(unbuilt.Sections[0].Items) == 0 || unbuilt.Sections[0].Items[0].Type != wire.ComponentHeader {
+				t.Fatalf("expected main Header first to prevent duplicate title, got %+v", unbuilt.Sections)
+			}
+			if unbuilt.Sections[0].Items[0].Title != unbuilt.Title {
+				t.Fatalf("first Header title %q != View.Title %q", unbuilt.Sections[0].Items[0].Title, unbuilt.Title)
+			}
+			for _, b := range unbuilt.Sections[0].Items[0].Badges {
+				if strings.Contains(strings.ToLower(b.Text), "appid") {
+					t.Fatalf("hero badges should not prominently display AppID: %+v", unbuilt.Sections[0].Items[0].Badges)
+				}
+			}
+			side := findSectionByKey(unbuilt, "topic-side-info")
+			if side == nil || side.Pane != wire.PaneSide {
+				t.Fatalf("expected topic-side-info section in pane=side, got %+v", side)
+			}
+			var sideHasCover bool
+			for _, it := range side.Items {
+				if it.Key == "topic-hero-"+appIDText(sts2AppID) && it.Type == wire.ComponentImage {
+					sideHasCover = true
+				}
+			}
+			if !sideHasCover {
+				t.Fatalf("expected compact cover image inside side pane, got %+v", side.Items)
+			}
+			if findComponentByKey(unbuilt, buildTopicPrefix+appIDText(sts2AppID)) == nil ||
+				findComponentByKey(unbuilt, "topic-open-store-"+appIDText(sts2AppID)) == nil {
+				t.Fatal("unbuilt landing missing primary AI guide or Store action")
+			}
+
+			// Mobile native (iOS) -> compact stack layout without standalone hero image.
+			navIOS := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 15, Platform: wire.PlatformIos, Locale: locale}
+			mobile := act(t, h, navIOS, overview, openTopicPrefix+appIDText(sts2AppID), nil)
+			checkPublicStoreView(t, mobile)
+			if mobile.Layout != "" {
+				t.Fatalf("expected stack layout on mobile native iOS, got %q", mobile.Layout)
+			}
+			if findComponentByKey(mobile, "topic-hero-"+appIDText(sts2AppID)) != nil {
+				t.Fatal("mobile native stack should omit giant standalone cover image")
+			}
+		})
+	}
+
+	// Seed a rich Slay the Spire 2 topic (2868840) with chapters, sortable reference tables, drills, and sources.
+	sts2Name := "Slay the Spire 2"
+	sts2Sub := "Act 1–3 builds, relic reference & decision drills"
+	_, err := a.stores.topics.Upsert(GameTopicUpdate{
+		AppID:    sts2AppID,
+		GameName: &sts2Name,
+		Subtitle: &sts2Sub,
+		Tags:     []string{"roguelike", "deckbuilder"},
+		Sections: []TopicSection{
+			{ID: "ironclad", Title: "Ironclad Scaling", Kind: "builds", Markdown: "## Ironclad\n\nBuild exhaust engines early and prioritize draw density."},
+			{ID: "necrobinder", Title: "Necrobinder Opening", Kind: "tips", Markdown: "## Necrobinder\n\nBalance soul generation with block stability before Act 1 elites."},
+		},
+		Tables: []TopicTable{
+			{
+				ID:      "relics",
+				Title:   "Boss Relics Priority",
+				Columns: []string{"Relic", "Tier", "Energy", "Notes"},
+				Rows: [][]string{
+					{"Runic Pyramid", "S", "0", "Retains hand each turn for combo turns"},
+					{"Coffee Dripper", "A", "1", "Extra energy with zero combat downside"},
+					{"Snecko Eye", "A", "0", "Draw 2 per turn; excels with 2+ cost cards"},
+				},
+				Tags: []string{"relics", "boss"},
+			},
+		},
+		Drills: []TopicDrill{
+			{
+				ID:          "d1",
+				Title:       "Act 1 Elite Pathing",
+				Prompt:      "You have 26 HP, a campfire ahead, and a forced elite in two floors. What is the safer line?",
+				Choices:     []string{"Upgrade Bash for burst", "Rest to protect HP buffer", "Buy a random potion"},
+				AnswerIndex: 1,
+				Explanation: "Preserving HP before an Act 1 elite prevents fatal low-rolls.",
+				Difficulty:  "medium",
+			},
+		},
+		Sources: []TopicSource{
+			{Title: "Official Patch Notes", URL: "https://store.steampowered.com/news/app/2868840", Note: "Early Access balance pass"},
+		},
+	}, now())
+	if err != nil {
+		t.Fatalf("seed sts2 topic: %v", err)
+	}
+
+	for _, locale := range []string{"zh-Hans-CN", "en-US"} {
+		t.Run("built_sts2_v15_local_tabs/"+locale, func(t *testing.T) {
+			nav15 := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 15, Platform: wire.PlatformWeb, Locale: locale}
+			v15 := actV15View(t, a, nav15, overview, openTopicPrefix+appIDText(sts2AppID), nil)
+			checkPublicStoreView(t, v15)
+			assertNoDevJargonInView(t, "built-sts2-v15-"+locale, v15)
+
+			if v15.Layout != wire.LayoutSplit {
+				t.Fatalf("expected split layout on v15 web, got %q", v15.Layout)
+			}
+			if v15.Model == nil || string(v15.Model.AdditionalProperties[topicViewModelKey]) != `"sections"` {
+				t.Fatalf("expected v15 View.Model[%q]=\"sections\", got %+v", topicViewModelKey, v15.Model)
+			}
+			ctrl := findComponentByKey(v15, "topic-subview")
+			if ctrl == nil || ctrl.Type != wire.ComponentControlBar || ctrl.Kind != wire.ControlBarKindPills ||
+				ctrl.Bind != topicViewModelKey || len(ctrl.Options) != 4 {
+				t.Fatalf("expected v15 pills control_bar bound to %q with 4 options, got %+v", topicViewModelKey, ctrl)
+			}
+
+			// All 4 tab groups must be present and gated by distinct Visible $expr bindings.
+			tabChecks := []struct {
+				sectionKey string
+				wantTab    string
+			}{
+				{"topic-section-body", topicViewSections},
+				{"topic-table-sec-0", topicViewTables},
+				{"topic-drills-summary", topicViewDrills},
+				{"topic-manage", topicViewSources},
+			}
+			for _, tc := range tabChecks {
+				sec := findSectionByKey(v15, tc.sectionKey)
+				if sec == nil {
+					t.Fatalf("v15 view missing local-switched section %q", tc.sectionKey)
+				}
+				if sec.Visible == nil {
+					t.Fatalf("v15 section %q missing Visible expression", tc.sectionKey)
+				}
+				if !strings.Contains(string(*sec.Visible), `"`+tc.wantTab+`"`) {
+					t.Fatalf("v15 section %q Visible = %s, want tab %q", tc.sectionKey, string(*sec.Visible), tc.wantTab)
+				}
+			}
+
+			// Verify chapter picker uses 2 columns and table enables sortable + numeric right-alignment.
+			picker := findSectionByKey(v15, "topic-sections-picker")
+			if picker == nil || picker.Columns != 2 {
+				t.Fatalf("expected 2-column chapter picker section, got %+v", picker)
+			}
+			tbl := findComponentByKey(v15, "topic-table-0")
+			if tbl == nil || !tbl.Sortable {
+				t.Fatalf("expected sortable table on v15, got %+v", tbl)
+			}
+			if len(tbl.Columns) < 3 || tbl.Columns[2].Align != wire.TableAlignEnd {
+				t.Fatalf("expected numeric Energy column aligned end, got %+v", tbl.Columns)
+			}
+		})
+
+		t.Run("built_sts2_v12_downgrade/"+locale, func(t *testing.T) {
+			nav12 := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Platform: wire.PlatformWeb, Locale: locale}
+			v12 := act(t, h, nav12, overview, openTopicPrefix+appIDText(sts2AppID), nil)
+			checkPublicStoreView(t, v12)
+			assertNoDevJargonInView(t, "built-sts2-v12-"+locale, v12)
+
+			if v12.Model != nil {
+				t.Fatalf("v12 downgrade must not emit View.Model, got %+v", v12.Model)
+			}
+			seg := findComponentByKey(v12, "topic-subview")
+			if seg == nil || seg.Type != wire.ComponentSegmented || seg.Action == nil || seg.Action.ID != topicViewAction {
+				t.Fatalf("v12 downgrade must fall back to server-side segmented control, got %+v", seg)
+			}
+			for _, sec := range v12.Sections {
+				if sec.Visible != nil {
+					t.Fatalf("v12 downgrade must not emit Section.Visible on %q: %s", sec.Key, string(*sec.Visible))
+				}
+			}
+			// On sections tab, mutually-exclusive tables/drills/sources must NOT be dumped into one long list!
+			if findComponentByKey(v12, "topic-section-md-"+appIDText(sts2AppID)) == nil {
+				t.Fatal("v12 sections tab missing active guide markdown")
+			}
+			if findComponentByKey(v12, "topic-table-0") != nil ||
+				findComponentByKey(v12, "topic-drills-stats") != nil ||
+				findComponentByKey(v12, "topic-delete-"+appIDText(sts2AppID)) != nil {
+				t.Fatal("v12 downgrade leaked inactive tabs into the sections view")
+			}
+
+			// Server-side switch to tables works cleanly on v12 and omits sections/drills/sources.
+			v12Tables := act(t, h, nav12, v12, topicViewAction, map[string]string{topicViewField: topicViewTables})
+			checkPublicStoreView(t, v12Tables)
+			tbl12 := findComponentByKey(v12Tables, "topic-table-0")
+			if tbl12 == nil || tbl12.Sortable {
+				t.Fatalf("v12 tables view should render non-sortable table, got %+v", tbl12)
+			}
+			if findComponentByKey(v12Tables, "topic-section-md-"+appIDText(sts2AppID)) != nil {
+				t.Fatal("v12 tables view should not include guide markdown")
+			}
+		})
+	}
+}
+
+func TestMahjongTopicWebSinglePushAndCleanEmptyStats(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	dir := t.TempDir()
+	now, _ := syntheticClock()
+	a := &app{}
+	cfg := fmt.Sprintf(`{"steam_id":%q,"country_code":"US"}`, fixtureID)
+	h := startCacheHost(t, a, f.http, f.key, dir, cfg, now)
+
+	for _, locale := range []string{"zh-Hans-CN", "en-US"} {
+		t.Run("web_mahjong_clean_and_split_entries/"+locale, func(t *testing.T) {
+			navWeb := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 15, Platform: wire.PlatformWeb, Locale: locale}
+			overview := viewAnswer(t, h, navWeb)
+			ms := act(t, h, navWeb, overview, openTopicPrefix+appIDText(mahjongSoulAppID), nil)
+			checkPublicStoreView(t, ms)
+			assertNoDevJargonInView(t, "mahjong-web-"+locale, ms)
+
+			if ms.Layout != wire.LayoutSplit {
+				t.Fatalf("Mahjong Soul web topic should use split layout, got %q", ms.Layout)
+			}
+			if findComponentByKey(ms, "topic-mahjong-preview") != nil {
+				t.Fatal("Mahjong Soul topic must not render legacy static board preview")
+			}
+			if findComponentByKey(ms, "topic-mahjong-stats") != nil {
+				t.Fatal("Mahjong Soul topic with 0 attempts must not render empty practice stats card")
+			}
+			primary := findComponentByKey(ms, "topic-mahjong-open-trainer")
+			secondary := findComponentByKey(ms, "topic-mahjong-open-analyzer")
+			if primary == nil || secondary == nil {
+				t.Fatalf("missing Mahjong launch entries: primary=%+v secondary=%+v", primary, secondary)
+			}
+			if primary.Title == secondary.Title {
+				t.Fatalf("Web primary and secondary entries must be distinct: %q", primary.Title)
+			}
+
+			// Primary enters 2.5D Web table via Push; secondary opens standard declarative analyzer View!
+			pRes := actionResult(t, h, navWeb, ms, openMahjongAction, nil)
+			if pRes.Push == nil || pRes.Push.UI != "mahjong-table" || pRes.View != nil {
+				t.Fatalf("Web primary Mahjong button should push mahjong-table, got %+v", pRes)
+			}
+			sRes := actionResult(t, h, navWeb, ms, openMahjongAnalyzerAction, nil)
+			if sRes.Push != nil || sRes.View == nil {
+				t.Fatalf("Web secondary Mahjong entry should open declarative view, got %+v", sRes)
+			}
+			checkPublicStoreView(t, *sRes.View)
+			if findComponentByKey(*sRes.View, "mahjong-analyzer-empty") == nil {
+				t.Fatal("Web secondary Mahjong entry did not open standard WWYD analyzer view")
+			}
+		})
+	}
 }
