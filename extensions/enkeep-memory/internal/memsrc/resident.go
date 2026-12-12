@@ -1,6 +1,7 @@
 package memsrc
 
 import (
+	"log"
 	"math"
 	"regexp"
 	"slices"
@@ -360,6 +361,28 @@ func AllocateStandingBudget(budget int) StandingBudget {
 	}
 }
 
+// scaleStandingBudget deducts reservedNet (confirmed hard net bytes) from alloc.NetBytes
+// and scales Cap0, Cap1A, Cap1B, Cap2 proportionally; Cap3 takes the strict remainder.
+func scaleStandingBudget(alloc StandingBudget, reservedNet int) StandingBudget {
+	if reservedNet <= 0 || alloc.NetBytes <= 0 {
+		return alloc
+	}
+	rem := alloc.NetBytes - reservedNet
+	if rem <= 0 {
+		alloc.NetBytes, alloc.Cap0, alloc.Cap1A, alloc.Cap1B, alloc.Cap2, alloc.Cap3 = 0, 0, 0, 0, 0, 0
+		return alloc
+	}
+	scale := float64(rem) / float64(alloc.NetBytes)
+	out := alloc
+	out.NetBytes = rem
+	out.Cap0 = int(math.Floor(float64(alloc.Cap0) * scale))
+	out.Cap1A = int(math.Floor(float64(alloc.Cap1A) * scale))
+	out.Cap1B = int(math.Floor(float64(alloc.Cap1B) * scale))
+	out.Cap2 = int(math.Floor(float64(alloc.Cap2) * scale))
+	out.Cap3 = rem - (out.Cap0 + out.Cap1A + out.Cap1B + out.Cap2)
+	return out
+}
+
 // HardContractLimitFor returns the maximum number of [硬] tagged contracts allowed for a standing room size
 // under the v0.6 continuous elastic budget allocator (2 at 800 B, 3 at 1400 B, 4 at 2 KB, 6 at 4 KB, 14 at 16 KB).
 func HardContractLimitFor(total int) int {
@@ -534,6 +557,7 @@ func LineageTombstoneExtras(tombstones []entry.LineageTombstone) []Extra {
 		out = append(out, Extra{
 			L1Kind:     extraKindTombstone,
 			Group:      c.LedgerRef,
+			Dimension:  c.MarkedBy,
 			CoveredIDs: c.EvidenceIDs,
 			Body:       c.TextFingerprint,
 			Last:       c.MarkedAt,
@@ -591,6 +615,8 @@ type Candidate struct {
 	FromLedger      bool     // compiled from ledger-state.json (ResidentLedgerItem)
 	GuardrailExempt bool     // pure anti-misread guardrail exempt from sensitive eviction
 	HardReason      string   // user_confirmed | seed_hard | violation_promoted
+	ConfirmedBy     string   // user | seed | evidence_auto (projected from ResidentLedgerItem)
+	Origin          string   // ledger rule origin (projected from ResidentLedgerItem)
 	TraceKind       string   // ExitTraceItem.Kind hint: entry | ledger_rule | guardrail | portrait_claim
 
 	// v0.6 lineage penetration, MemoryClassV06, permission polarity, conflict ranking, and violation days (optional).
@@ -697,6 +723,149 @@ func (c Candidate) isWorkflowPolicy() bool {
 	return strings.EqualFold(strings.TrimSpace(c.MemoryClassV06), string(entry.ClassWorkflowPolicy))
 }
 
+// IsConfirmedHard reports whether c is a hard ledger rule carrying explicit user or
+// confirmed-seed authority, delegating exclusively to the shared entry predicate.
+func (c Candidate) IsConfirmedHard() bool {
+	if !c.FromLedger || !c.Hard {
+		return false
+	}
+	return entry.IsConfirmedHardLedger(entry.LedgerStatusHard, c.Origin, c.ConfirmedBy, c.HardReason, c.UserOwned)
+}
+
+// IsAutoHard reports whether c is a hard candidate without explicit user or confirmed-seed
+// ledger authority (covering violation-promoted and grandfathered overview hard contracts).
+func (c Candidate) IsAutoHard() bool {
+	if !c.Hard {
+		return false
+	}
+	return !c.IsConfirmedHard()
+}
+
+// StandingGateSet declares which admission gates run inside admitStandingCandidate.
+// Delete StandingGateSet and GateSetLegacyCandidate when the legacy standing profile retires.
+type StandingGateSet uint8
+
+const (
+	// GateSetLegacyCandidate matches the legacy 3-gate admission path (tombstone, Hub rulebook,
+	// 60d quiet decay) so legacy standing remains byte-identical for non-confirmed-hard candidates.
+	GateSetLegacyCandidate StandingGateSet = iota + 1
+	// GateSetApplicability runs the 5-gate applicability admission path (tombstone, Hub rulebook,
+	// ephemeral/adhoc shell, assistant reporting script, unconfirmed grant_or_relax; no 60d decay)
+	// with unified confirmed/auto hard handling.
+	GateSetApplicability
+)
+
+func admitStandingCandidate(c Candidate, opts CompileOptions, asOfDay string, gates StandingGateSet) (admitted bool, disp, reason, coveredBy string) {
+	// Shared lineage tombstone gate: blocks all bands including Band 0 hot slot.
+	if len(opts.Tombstones) > 0 && matchesLineageTombstone(c, opts.Tombstones) {
+		if c.IsConfirmedHard() {
+			return false, entry.ExitDispExcluded, entry.ExitReasonLedgerTombstoned, ""
+		}
+		return false, entry.ExitDispExcluded, entry.ExitReasonDemotedByCounter, ""
+	}
+	// Pre-compilation Hub rulebook.Cache dedup gate.
+	if len(opts.HubRulebook) > 0 {
+		if matched, ref := matchesHubRulebook(c, opts.HubRulebook); matched {
+			return false, entry.ExitDispCoveredByStanding, "", ref
+		}
+	}
+	if gates == GateSetLegacyCandidate {
+		// workflow_policy 60-day quiet decay gate (hard rules are exempt).
+		if !c.Hard && c.isWorkflowPolicy() && c.Last != "" && asOfDay != "" {
+			if age, ok := entry.AgeDays(c.Last, asOfDay); ok && age >= WorkflowPolicyDecayDays {
+				return false, entry.ExitDispRecallOnly, entry.ExitReasonEphemeralExpired, ""
+			}
+		}
+		return true, "", "", ""
+	}
+	if gates == GateSetApplicability {
+		stripped := StripStandingTag(c.Text)
+		if !c.IsConfirmedHard() && (strings.EqualFold(strings.TrimSpace(c.MemoryClassV06), string(entry.ClassEphemeral)) ||
+			entry.IsAdhocIncidentShellText(stripped)) {
+			r := entry.ExitReasonEphemeralExpired
+			if c.IsAutoHard() {
+				r = entry.ExitReasonAutoHardSafetyBlocked
+			}
+			return false, entry.ExitDispExcluded, r, ""
+		}
+		if !c.IsConfirmedHard() && entry.IsAssistantReportingScriptText(stripped) {
+			r := entry.ExitReasonUntrustedAgentOnly
+			if c.IsAutoHard() {
+				r = entry.ExitReasonAutoHardSafetyBlocked
+			}
+			return false, entry.ExitDispExcluded, r, ""
+		}
+		if !c.IsConfirmedHard() && !(c.Pinned && c.UserOwned) && !(c.UserOwned || c.SeedConfirmed) {
+			effPol := entry.ClassifyPermissionPolarity(stripped, c.PermissionPolarity)
+			if effPol == entry.PermissionGrantOrRelax {
+				r := entry.ExitReasonPendingUserConfirm
+				if c.IsAutoHard() {
+					r = entry.ExitReasonAutoHardSafetyBlocked
+				}
+				return false, entry.ExitDispRecallOnly, r, ""
+			}
+		}
+	}
+	return true, "", "", ""
+}
+
+// suppressGuardrailsByConfirmedHard removes non-ledger guardrail candidates from guardPool
+// that share standing identity with any confirmed-hard ledger candidate in contPrimary.
+func suppressGuardrailsByConfirmedHard(contPrimary, guardPool []Candidate) (keptGuard []Candidate, suppressedBy map[string]string) {
+	if len(contPrimary) == 0 || len(guardPool) == 0 {
+		return guardPool, nil
+	}
+	var confirmedHard []Candidate
+	for _, h := range contPrimary {
+		if h.IsConfirmedHard() {
+			confirmedHard = append(confirmedHard, h)
+		}
+	}
+	if len(confirmedHard) == 0 {
+		return guardPool, nil
+	}
+	kept := make([]Candidate, 0, len(guardPool))
+	var suppressed map[string]string
+	for _, g := range guardPool {
+		if g.FromLedger {
+			kept = append(kept, g)
+			continue
+		}
+		matchedHardID := ""
+		for _, h := range confirmedHard {
+			if sharesStandingIdentity(h, g) {
+				matchedHardID = h.ID
+				break
+			}
+		}
+		if matchedHardID != "" {
+			if g.ID != "" {
+				if suppressed == nil {
+					suppressed = make(map[string]string)
+				}
+				suppressed[g.ID] = matchedHardID
+			}
+			continue
+		}
+		kept = append(kept, g)
+	}
+	return kept, suppressed
+}
+
+func isAllowedConfirmedHardAbsence(disp, reason, coveredBy string) bool {
+	switch reason {
+	case entry.ExitReasonLedgerTombstoned,
+		entry.ExitReasonSupersededByHard,
+		entry.ExitReasonSensitiveSceneGated:
+		return true
+	}
+	if disp == entry.ExitDispCoveredByStanding &&
+		(strings.HasPrefix(coveredBy, "rb:") || strings.HasPrefix(coveredBy, "rulebook:")) {
+		return true
+	}
+	return false
+}
+
 func netLineBytes(txt string) int {
 	n := len(StripStandingTag(txt))
 	if n < 1 {
@@ -764,11 +933,12 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 		princPrimary, princHigh, princCold []Candidate
 		allInput                           []Candidate
 	)
-	blockedByRulebook := map[string]string{}
-	blockedByTombstone := map[string]bool{}
-	blockedByDecay := map[string]bool{}
+	blockedAdmitDisp := map[string]string{}
+	blockedAdmitReason := map[string]string{}
+	blockedAdmitCoveredBy := map[string]string{}
 	blockedHotDisp := map[string]string{}
 	blockedHotReason := map[string]string{}
+	var confirmedHardInputs []Candidate
 
 	for _, c := range cands {
 		if strings.TrimSpace(c.Text) == "" {
@@ -779,53 +949,51 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 		if wantTrace {
 			allInput = append(allInput, c)
 		}
-		// Shared lineage tombstone gate: blocks ALL bands including Band 0 hot slot.
-		if len(opts.Tombstones) > 0 && matchesLineageTombstone(c, opts.Tombstones) {
+		if c.IsConfirmedHard() {
+			confirmedHardInputs = append(confirmedHardInputs, c)
+		}
+		if ok, disp, reason, covBy := admitStandingCandidate(c, opts, asOfDay, GateSetLegacyCandidate); !ok {
 			if c.ID != "" {
-				blockedByTombstone[c.ID] = true
+				blockedAdmitDisp[c.ID] = disp
+				blockedAdmitReason[c.ID] = reason
+				blockedAdmitCoveredBy[c.ID] = covBy
 			}
 			continue
 		}
-		// Pre-compilation Hub rulebook.Cache dedup gate: blocks duplicates across
-		// Band 0 hot slot, Band 1, Band 2 [硬]/[契], and Band 3 so memsrc standing carries 0 managed-rulebook duplicates.
-		if len(opts.HubRulebook) > 0 {
-			if matched, ref := matchesHubRulebook(c, opts.HubRulebook); matched {
-				if c.ID != "" {
-					blockedByRulebook[c.ID] = ref
-				}
-				continue
-			}
-		}
-		// workflow_policy 60-day quiet decay gate.
-		if c.isWorkflowPolicy() && c.Last != "" && asOfDay != "" {
-			if age, ok := entry.AgeDays(c.Last, asOfDay); ok && age >= WorkflowPolicyDecayDays {
-				if c.ID != "" {
-					blockedByDecay[c.ID] = true
-				}
-				continue
-			}
-		}
-		// Band 0 Hot Slot safety gate: adhoc shells, S6 reporting scripts, ephemeral, and grant_or_relax polarity never enter Band 0.
-		if b == BucketHot {
+		// Band 0 Hot Slot safety gate: adhoc shells, S6 reporting scripts, ephemeral, and grant_or_relax polarity never enter Band 0
+		// (confirmed-hard ledger rules are exempt from heuristic/ephemeral early cutoffs).
+		if b == BucketHot && !c.IsConfirmedHard() {
 			stripped := StripStandingTag(c.Text)
 			if strings.EqualFold(strings.TrimSpace(c.MemoryClassV06), string(entry.ClassEphemeral)) {
 				if c.ID != "" {
 					blockedHotDisp[c.ID] = entry.ExitDispExcluded
-					blockedHotReason[c.ID] = entry.ExitReasonEphemeralExpired
+					if c.IsAutoHard() {
+						blockedHotReason[c.ID] = entry.ExitReasonAutoHardSafetyBlocked
+					} else {
+						blockedHotReason[c.ID] = entry.ExitReasonEphemeralExpired
+					}
 				}
 				continue
 			}
 			if entry.IsAdhocIncidentShellText(stripped) {
 				if c.ID != "" {
 					blockedHotDisp[c.ID] = entry.ExitDispExcluded
-					blockedHotReason[c.ID] = entry.ExitReasonEphemeralExpired
+					if c.IsAutoHard() {
+						blockedHotReason[c.ID] = entry.ExitReasonAutoHardSafetyBlocked
+					} else {
+						blockedHotReason[c.ID] = entry.ExitReasonEphemeralExpired
+					}
 				}
 				continue
 			}
 			if entry.IsAssistantReportingScriptText(stripped) {
 				if c.ID != "" {
 					blockedHotDisp[c.ID] = entry.ExitDispExcluded
-					blockedHotReason[c.ID] = entry.ExitReasonUntrustedAgentOnly
+					if c.IsAutoHard() {
+						blockedHotReason[c.ID] = entry.ExitReasonAutoHardSafetyBlocked
+					} else {
+						blockedHotReason[c.ID] = entry.ExitReasonUntrustedAgentOnly
+					}
 				}
 				continue
 			}
@@ -834,7 +1002,11 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				if effPol == entry.PermissionGrantOrRelax {
 					if c.ID != "" {
 						blockedHotDisp[c.ID] = entry.ExitDispRecallOnly
-						blockedHotReason[c.ID] = entry.ExitReasonPendingUserConfirm
+						if c.IsAutoHard() {
+							blockedHotReason[c.ID] = entry.ExitReasonAutoHardSafetyBlocked
+						} else {
+							blockedHotReason[c.ID] = entry.ExitReasonPendingUserConfirm
+						}
 					}
 					continue
 				}
@@ -909,6 +1081,11 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 	taken := map[string]bool{}
 	chosenSlot := map[string]string{}
 	suppressedByHard := map[string]string{}
+	var guardrailSuppressedByHard map[string]string
+	guardPool, guardrailSuppressedByHard = suppressGuardrailsByConfirmedHard(contPrimary, guardPool)
+	if guardrailSuppressedByHard == nil {
+		guardrailSuppressedByHard = map[string]string{}
+	}
 	var allChosen []Candidate
 
 	alike := func(c Candidate) bool {
@@ -929,12 +1106,12 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 	atMost := func() bool { return most > 0 && len(allChosen) >= most }
 
 	var hotChosen, guardChosen, profChosen, contChosen, princChosen []Candidate
-	hotUsed, guardUsed, profUsed, contUsed, princUsed := 0, 0, 0, 0, 0
+	hotUsed, guardUsed, profUsed, contUsed, princUsed, hardUsed := 0, 0, 0, 0, 0, 0
 	princGroups := map[string]int{}
 	contPols, contGroups := map[string]int{}, map[string]int{}
 	hardTagged := 0
 
-	usedTotal := func() int { return hotUsed + guardUsed + profUsed + contUsed + princUsed }
+	usedTotal := func() int { return hotUsed + guardUsed + profUsed + contUsed + princUsed + hardUsed }
 
 	var lockedHard []Candidate
 	refreshLockedHard := func() {
@@ -1238,23 +1415,103 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 		//   - Pass B zero-waste spillover strictly Band 2 -> Band 3 -> Band 1A.
 		alloc := AllocateStandingBudget(total)
 		hardLimit := alloc.HardLimit
-		wfCap := int(math.Floor(float64(alloc.Cap2) * WorkflowPolicyBand2MaxShare))
-		profRenderedCap := min(alloc.Cap1B+alloc.MaxProfileLines*StandingLineOverheadBytes, ProfileMaxBytes16K)
+		var hardConfirmedChosen []Candidate
+		hardNetUsed := 0
+
+		// Pass A · Step 0: Confirmed-hard ledger rules pack first into an isolated slice
+		// (kept out of allChosen during Steps 1-3 so alike() cannot falsely kill pinned/profile lines).
+		hardAlike := func(c Candidate) (bool, string) {
+			for _, x := range hardConfirmedChosen {
+				if sharesStandingIdentity(x, c) {
+					return true, x.ID
+				}
+				tx, tc := StripStandingTag(x.Text), StripStandingTag(c.Text)
+				if norm.Jaccard(tx, tc) >= sameRule {
+					return true, x.ID
+				}
+			}
+			return false, ""
+		}
+		for _, c := range contPrimary {
+			if !c.IsConfirmedHard() {
+				continue
+			}
+			if taken[c.ID] {
+				continue
+			}
+			if dup, dupID := hardAlike(c); dup {
+				if c.ID != "" {
+					if _, exists := guardrailSuppressedByHard[c.ID]; !exists {
+						guardrailSuppressedByHard[c.ID] = dupID
+					}
+				}
+				continue
+			}
+			txt := c.Text
+			if !strings.HasPrefix(txt, hardTagPrefix) {
+				txt = hardTagPrefix + txt
+			}
+			size := len(txt) + residentOverhead
+			if usedTotal()+size > total {
+				continue
+			}
+			net := netLineBytes(txt)
+			c.Text = txt
+			hardTagged++
+			hardUsed += size
+			hardNetUsed += net
+			taken[c.ID] = true
+			chosenSlot[c.ID] = SlotBand2Hard
+			hardConfirmedChosen = append(hardConfirmedChosen, c)
+		}
+
+		remAlloc := scaleStandingBudget(alloc, hardNetUsed)
+		wfCap := int(math.Floor(float64(remAlloc.Cap2) * WorkflowPolicyBand2MaxShare))
+		profRenderedCap := min(remAlloc.Cap1B+remAlloc.MaxProfileLines*StandingLineOverheadBytes, ProfileMaxBytes16K)
 		hotNetUsed, guardNetUsed, profNetUsed, contNetUsed, princNetUsed := 0, 0, 0, 0, 0
 		wfUsed := 0
 
 		// Pass A · Step 1: Band 0 (Hot Slot).
+		promotedFromStep0 := false
 		for _, c := range hotPool {
-			if len(hotChosen) >= alloc.MaxHotLines || atMost() {
+			if len(hotChosen) >= remAlloc.MaxHotLines || atMost() {
 				break
 			}
-			if taken[c.ID] || alike(c) {
+			// If a confirmed-hard rule was reserved in Step 0 and also qualifies for Band 0,
+			// promote it into Band 0 when room allows; if Band 0 is full, it stays in Band 2 Step 0.
+			promoteIdx := -1
+			if taken[c.ID] && c.IsConfirmedHard() {
+				for idx, hc := range hardConfirmedChosen {
+					if hc.ID == c.ID {
+						promoteIdx = idx
+						break
+					}
+				}
+				if promoteIdx < 0 {
+					continue
+				}
+			} else if taken[c.ID] {
+				continue
+			}
+			if alike(c) {
 				continue
 			}
 			size := len(c.Text) + residentOverhead
 			net := netLineBytes(c.Text)
-			if hotNetUsed+net > alloc.Cap0 || usedTotal()+size > total {
+			oldSize := 0
+			if promoteIdx >= 0 {
+				oldSize = len(hardConfirmedChosen[promoteIdx].Text) + residentOverhead
+			}
+			if hotNetUsed+net > remAlloc.Cap0 || usedTotal()-oldSize+size > total {
 				continue
+			}
+			if promoteIdx >= 0 {
+				oldNet := netLineBytes(hardConfirmedChosen[promoteIdx].Text)
+				hardConfirmedChosen = append(hardConfirmedChosen[:promoteIdx], hardConfirmedChosen[promoteIdx+1:]...)
+				hardUsed -= oldSize
+				hardNetUsed -= oldNet
+				hardTagged--
+				promotedFromStep0 = true
 			}
 			hotNetUsed += net
 			hotUsed += size
@@ -1263,11 +1520,16 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 			hotChosen = append(hotChosen, c)
 			allChosen = append(allChosen, c)
 		}
+		if promotedFromStep0 {
+			remAlloc = scaleStandingBudget(alloc, hardNetUsed)
+			wfCap = int(math.Floor(float64(remAlloc.Cap2) * WorkflowPolicyBand2MaxShare))
+			profRenderedCap = min(remAlloc.Cap1B+remAlloc.MaxProfileLines*StandingLineOverheadBytes, ProfileMaxBytes16K)
+		}
 
 		// Pass A · Step 2: Band 1A ([界] Anti-Misread Guardrail floor).
 		fillGuardrailsV06 := func(netCap int) {
 			for _, c := range guardPool {
-				if len(guardChosen) >= alloc.MaxGuardrailLines || atMost() {
+				if len(guardChosen) >= remAlloc.MaxGuardrailLines || atMost() {
 					return
 				}
 				if taken[c.ID] || alike(c) {
@@ -1279,7 +1541,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				}
 				size := len(txt) + residentOverhead
 				net := netLineBytes(txt)
-				if netCap > 0 && guardNetUsed+net > netCap {
+				if netCap >= 0 && guardNetUsed+net > netCap {
 					continue
 				}
 				if usedTotal()+size > total {
@@ -1294,12 +1556,12 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				allChosen = append(allChosen, c)
 			}
 		}
-		fillGuardrailsV06(alloc.Cap1A)
+		fillGuardrailsV06(remAlloc.Cap1A)
 
 		// Pass A · Step 3: Band 1B ([画] Core Profile hard ceiling — never exceeded in Pass B).
 		fillProfileV06 := func(pool []Candidate, checkCoverage bool) {
 			for _, c := range pool {
-				if atMost() || len(profChosen) >= alloc.MaxProfileLines {
+				if atMost() || len(profChosen) >= remAlloc.MaxProfileLines {
 					return
 				}
 				if taken[c.ID] || alike(c) {
@@ -1312,7 +1574,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				}
 				size := len(c.Text) + residentOverhead
 				net := netLineBytes(c.Text)
-				if profNetUsed+net > alloc.Cap1B || profUsed+size > profRenderedCap || usedTotal()+size > total {
+				if profNetUsed+net > remAlloc.Cap1B || profUsed+size > profRenderedCap || usedTotal()+size > total {
 					continue
 				}
 				profNetUsed += net
@@ -1330,9 +1592,17 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 			fillProfileV06(profCold, false)
 		}
 
+		// Merge Step 0 confirmed-hard rules into contChosen head, allChosen, and lockedHard before Step 4.
+		if len(hardConfirmedChosen) > 0 {
+			contChosen = append(contChosen, hardConfirmedChosen...)
+			allChosen = append(allChosen, hardConfirmedChosen...)
+			refreshLockedHard()
+		}
+
 		// Pass A · Step 4: Band 2 ([硬]/[契] Contracts — locked BEFORE Band 3!).
 		// Non-workflow_policy ([硬] + universal_contract) always packs first (>=75% priority);
 		// workflow_policy packs second under hard <=25% sub-quota (wfCap).
+		// Auto-hard / grandfathered hard rules pack in the first pass and are exempt from wfCap and polCap.
 		fillContractsV06 := func(pool []Candidate, netCap, shareBudget int, checkCoverage bool) {
 			grpCap := int(float64(shareBudget) * GroupShare)
 			packPass := func(wantWF bool) {
@@ -1340,7 +1610,15 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 					if atMost() {
 						return
 					}
-					if c.isWorkflowPolicy() != wantWF {
+					if c.IsConfirmedHard() {
+						continue
+					}
+					isAutoHard := c.IsAutoHard()
+					if isAutoHard {
+						if wantWF {
+							continue
+						}
+					} else if c.isWorkflowPolicy() != wantWF {
 						continue
 					}
 					if taken[c.ID] || alike(c) {
@@ -1372,16 +1650,16 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 					}
 					size := len(txt) + residentOverhead
 					net := netLineBytes(txt)
-					if netCap > 0 && contNetUsed+net > netCap {
+					if netCap >= 0 && contNetUsed+net > netCap {
 						continue
 					}
 					if usedTotal()+size > total {
 						continue
 					}
-					if wantWF && wfUsed+size > wfCap {
+					if !isAutoHard && wantWF && wfUsed+size > wfCap {
 						continue
 					}
-					if c.Polarity != "" {
+					if !isAutoHard && c.Polarity != "" {
 						polCap := int(float64(shareBudget) * polarityShareOf(c.Polarity))
 						if polCap > 0 && contPols[c.Polarity]+size > polCap {
 							continue
@@ -1398,10 +1676,10 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 					}
 					contNetUsed += net
 					contUsed += size
-					if wantWF {
+					if !isAutoHard && wantWF {
 						wfUsed += size
 					}
-					if c.Polarity != "" {
+					if !isAutoHard && c.Polarity != "" {
 						contPols[c.Polarity] += size
 					}
 					if c.Group != "" {
@@ -1417,10 +1695,10 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 			packPass(true)
 		}
 		if contHasPrimary {
-			fillContractsV06(contPrimary, alloc.Cap2, alloc.Cap2, false)
-			fillContractsV06(contHigh, alloc.Cap2, alloc.Cap2, true)
+			fillContractsV06(contPrimary, remAlloc.Cap2, remAlloc.Cap2, false)
+			fillContractsV06(contHigh, remAlloc.Cap2, remAlloc.Cap2, true)
 		} else {
-			fillContractsV06(contCold, alloc.Cap2, alloc.Cap2, false)
+			fillContractsV06(contCold, remAlloc.Cap2, remAlloc.Cap2, false)
 		}
 		refreshLockedHard()
 
@@ -1447,7 +1725,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				}
 				size := len(c.Text) + residentOverhead
 				net := netLineBytes(c.Text)
-				if netCap > 0 && princNetUsed+net > netCap {
+				if netCap >= 0 && princNetUsed+net > netCap {
 					continue
 				}
 				if usedTotal()+size > total {
@@ -1468,43 +1746,43 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 			}
 		}
 		if princHasPrimary {
-			fillPrinciplesV06(princPrimary, alloc.Cap3, alloc.Cap3, false, false)
-			fillPrinciplesV06(princHigh, alloc.Cap3, alloc.Cap3, false, true)
+			fillPrinciplesV06(princPrimary, remAlloc.Cap3, remAlloc.Cap3, false, false)
+			fillPrinciplesV06(princHigh, remAlloc.Cap3, remAlloc.Cap3, false, true)
 		} else {
-			fillPrinciplesV06(princCold, alloc.Cap3, alloc.Cap3, false, false)
+			fillPrinciplesV06(princCold, remAlloc.Cap3, remAlloc.Cap3, false, false)
 		}
 
 		// Pass B · Zero-waste spillover strictly Band 2 -> Band 3 -> Band 1A (NEVER breaching Band 1B hard cap!).
 		if remLeft := total - usedTotal(); remLeft > 0 {
 			eff := contUsed + remLeft
 			if contHasPrimary {
-				fillContractsV06(contPrimary, 0, eff, false)
-				fillContractsV06(contHigh, 0, eff, true)
+				fillContractsV06(contPrimary, -1, eff, false)
+				fillContractsV06(contHigh, -1, eff, true)
 			} else if !profHasPrimary && !princHasPrimary {
-				fillContractsV06(contCold, 0, eff, false)
+				fillContractsV06(contCold, -1, eff, false)
 			}
 			refreshLockedHard()
 		}
 		if remLeft := total - usedTotal(); remLeft > 0 {
 			eff := princUsed + remLeft
 			if princHasPrimary {
-				fillPrinciplesV06(princPrimary, 0, eff, false, false)
-				fillPrinciplesV06(princHigh, 0, eff, false, true)
+				fillPrinciplesV06(princPrimary, -1, eff, false, false)
+				fillPrinciplesV06(princHigh, -1, eff, false, true)
 				if total-usedTotal() > 0 {
 					eff2 := princUsed + (total - usedTotal())
-					fillPrinciplesV06(princPrimary, 0, eff2, true, false)
-					fillPrinciplesV06(princHigh, 0, eff2, true, true)
+					fillPrinciplesV06(princPrimary, -1, eff2, true, false)
+					fillPrinciplesV06(princHigh, -1, eff2, true, true)
 				}
 			} else if !profHasPrimary && !contHasPrimary {
-				fillPrinciplesV06(princCold, 0, eff, false, false)
+				fillPrinciplesV06(princCold, -1, eff, false, false)
 				if total-usedTotal() > 0 {
 					eff2 := princUsed + (total - usedTotal())
-					fillPrinciplesV06(princCold, 0, eff2, true, false)
+					fillPrinciplesV06(princCold, -1, eff2, true, false)
 				}
 			}
 		}
 		if remLeft := total - usedTotal(); remLeft > 0 {
-			fillGuardrailsV06(0)
+			fillGuardrailsV06(-1)
 		}
 	}
 
@@ -1521,6 +1799,52 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 		for _, c := range sec {
 			if !c.isPrimary() {
 				out = append(out, c)
+			}
+		}
+	}
+
+	resolveExclusion := func(c Candidate) (disp, reason, covBy string) {
+		if d := blockedAdmitDisp[c.ID]; d != "" {
+			return d, blockedAdmitReason[c.ID], blockedAdmitCoveredBy[c.ID]
+		}
+		if r := blockedHotReason[c.ID]; r != "" {
+			d := blockedHotDisp[c.ID]
+			if d == "" {
+				d = entry.ExitDispRecallOnly
+			}
+			return d, r, ""
+		}
+		if hardID := guardrailSuppressedByHard[c.ID]; hardID != "" {
+			return entry.ExitDispCoveredByStanding, entry.ExitReasonSupersededByHard, hardID
+		}
+		if hardID := suppressedByHard[c.ID]; hardID != "" {
+			return entry.ExitDispExcluded, entry.ExitReasonSupersededByHard, hardID
+		}
+		if cov, covID := coveredByStanding(c, allChosen); cov {
+			return entry.ExitDispCoveredByStanding, "", covID
+		}
+		return entry.ExitDispRecallOnly, entry.ExitReasonBudgetFull, ""
+	}
+
+	// Runtime absence alert for confirmed-hard ledger rules (text-free audit log).
+	if len(confirmedHardInputs) > 0 {
+		checkedAbsent := map[string]bool{}
+		for _, c := range confirmedHardInputs {
+			if c.ID == "" || taken[c.ID] || checkedAbsent[c.ID] {
+				continue
+			}
+			checkedAbsent[c.ID] = true
+			disp, reason, covBy := resolveExclusion(c)
+			if !isAllowedConfirmedHardAbsence(disp, reason, covBy) {
+				log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+					Layer:      "memsrc",
+					ID:         c.ID,
+					Op:         "hard_absent_alert",
+					HardBefore: true,
+					HardAfter:  true,
+					Reason:     reason,
+					CoveredBy:  covBy,
+				}))
 			}
 		}
 	}
@@ -1558,77 +1882,14 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 			})
 			continue
 		}
-		if blockedByTombstone[c.ID] {
-			traces = append(traces, entry.ExitTraceItem{
-				ID:            c.ID,
-				Kind:          kind,
-				Text:          preview,
-				Disposition:   entry.ExitDispExcluded,
-				ExcludeReason: entry.ExitReasonDemotedByCounter,
-			})
-			continue
-		}
-		if rbRef := blockedByRulebook[c.ID]; rbRef != "" {
-			traces = append(traces, entry.ExitTraceItem{
-				ID:          c.ID,
-				Kind:        kind,
-				Text:        preview,
-				Disposition: entry.ExitDispCoveredByStanding,
-				CoveredBy:   rbRef,
-			})
-			continue
-		}
-		if blockedByDecay[c.ID] {
-			traces = append(traces, entry.ExitTraceItem{
-				ID:            c.ID,
-				Kind:          kind,
-				Text:          preview,
-				Disposition:   entry.ExitDispRecallOnly,
-				ExcludeReason: entry.ExitReasonEphemeralExpired,
-			})
-			continue
-		}
-		if reason := blockedHotReason[c.ID]; reason != "" {
-			disp := blockedHotDisp[c.ID]
-			if disp == "" {
-				disp = entry.ExitDispRecallOnly
-			}
-			traces = append(traces, entry.ExitTraceItem{
-				ID:            c.ID,
-				Kind:          kind,
-				Text:          preview,
-				Disposition:   disp,
-				ExcludeReason: reason,
-			})
-			continue
-		}
-		if hardID := suppressedByHard[c.ID]; hardID != "" {
-			traces = append(traces, entry.ExitTraceItem{
-				ID:            c.ID,
-				Kind:          kind,
-				Text:          preview,
-				Disposition:   entry.ExitDispExcluded,
-				CoveredBy:     hardID,
-				ExcludeReason: entry.ExitReasonSupersededByHard,
-			})
-			continue
-		}
-		if cov, covID := coveredByStanding(c, allChosen); cov {
-			traces = append(traces, entry.ExitTraceItem{
-				ID:          c.ID,
-				Kind:        kind,
-				Text:        preview,
-				Disposition: entry.ExitDispCoveredByStanding,
-				CoveredBy:   covID,
-			})
-			continue
-		}
+		disp, reason, covBy := resolveExclusion(c)
 		traces = append(traces, entry.ExitTraceItem{
 			ID:            c.ID,
 			Kind:          kind,
 			Text:          preview,
-			Disposition:   entry.ExitDispRecallOnly,
-			ExcludeReason: entry.ExitReasonBudgetFull,
+			Disposition:   disp,
+			CoveredBy:     covBy,
+			ExcludeReason: reason,
 		})
 	}
 	return out, traces
@@ -1759,8 +2020,19 @@ func sharesCoverageLineage(c, standing Candidate) bool {
 
 // matchesLineageTombstone reports whether c matches any shared lineage rejection tombstone via
 // LedgerRef, ID, backing EvidenceIDs/CoveredIDs, or normalized text fingerprint.
+// For confirmed-hard ledger rules, only explicit rule-page retirement tombstones targeting that
+// same rule ID block the rule (consumer-side tombstone narrowing).
 func matchesLineageTombstone(c Candidate, tombstones []entry.LineageTombstone) bool {
 	if len(tombstones) == 0 {
+		return false
+	}
+	if c.IsConfirmedHard() {
+		for _, ts := range tombstones {
+			if (c.LedgerRef != "" && entry.TombstoneBlocksConfirmedHard(ts, c.LedgerRef)) ||
+				(c.ID != "" && entry.TombstoneBlocksConfirmedHard(ts, c.ID)) {
+				return true
+			}
+		}
 		return false
 	}
 	lineage := candidateLineageIDs(c)
@@ -2510,11 +2782,36 @@ func trimToNaturalBoundary(s string, maxBytes int) string {
 	return ""
 }
 
-// FormatResidentLine formats a standing line as body+suffix within maxBytes, dropping redundant exception suffixes
-// and never mid-word clipping with "…".
+const residentTruncMarker = "[已截断]"
+
+func trimUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := 0
+	for i, r := range s {
+		end := i + utf8.RuneLen(r)
+		if end > maxBytes {
+			break
+		}
+		cut = end
+	}
+	return strings.TrimSpace(s[:cut])
+}
+
+// FormatResidentLine formats a standing line as body+suffix within maxBytes, dropping redundant exception suffixes,
+// never silently dropping non-redundant suffixes, and never emitting bare "…" truncation. When no natural sentence
+// boundary fits, body is shortened at a UTF-8 rune boundary with a visible truncation marker while preserving suffix;
+// if suffix itself leaves fewer than minBodyBytes, "" is returned so callers record line_over_budget.
 func FormatResidentLine(body, suffix string, maxBytes int) string {
 	body = strings.TrimSpace(body)
 	suffix = strings.TrimSpace(suffix)
+	if body == "" {
+		return ""
+	}
 	if maxBytes <= 0 {
 		maxBytes = residentTextMost
 	}
@@ -2525,18 +2822,20 @@ func FormatResidentLine(body, suffix string, maxBytes int) string {
 		return body + suffix
 	}
 	const minBodyBytes = 30
-	if suffix != "" && maxBytes-len(suffix) >= minBodyBytes {
+	if maxBytes-len(suffix) >= minBodyBytes {
 		if trimmed := trimToNaturalBoundary(body, maxBytes-len(suffix)); len(trimmed) >= minBodyBytes {
 			return trimmed + suffix
 		}
 	}
-	if len(body) <= maxBytes {
-		return body
+	avail := maxBytes - len(suffix) - len(residentTruncMarker)
+	if avail < minBodyBytes {
+		return ""
 	}
-	if trimmed := trimToNaturalBoundary(body, maxBytes); trimmed != "" {
-		return trimmed
+	trimmed := trimUTF8Bytes(body, avail)
+	if len(trimmed) < minBodyBytes {
+		return ""
 	}
-	return ""
+	return trimmed + residentTruncMarker + suffix
 }
 
 // ResidentText is the standing line for an L0 entry (hot slot, uncovered high-priority fallback, or cold-start):
@@ -3511,9 +3810,9 @@ func Core15WeldSubjects(raws ...[]string) []string {
 // With wantTrace it returns deterministic ExitTraceItems for every input candidate, mirroring the
 // legacy trace dispositions so ExitTrace audits and the exits CLI keep working in core15 mode.
 func core15Resident(cands []Candidate, asOfDay string, wantTrace bool, opts ResidentOptions) ([]Candidate, []entry.ExitTraceItem) {
-	blockedByTombstone := map[string]bool{}
-	blockedByRulebook := map[string]string{}
-	blockedByDecay := map[string]bool{}
+	blockedAdmitDisp := map[string]string{}
+	blockedAdmitReason := map[string]string{}
+	blockedAdmitCoveredBy := map[string]string{}
 	blockedHotDisp := map[string]string{}
 	blockedHotReason := map[string]string{}
 
@@ -3527,46 +3826,37 @@ func core15Resident(cands []Candidate, asOfDay string, wantTrace bool, opts Resi
 		if wantTrace {
 			allInput = append(allInput, c)
 		}
-		// Shared lineage tombstone gate: blocks every core15 candidate.
-		if len(opts.Tombstones) > 0 && matchesLineageTombstone(c, opts.Tombstones) {
+		if ok, disp, reason, covBy := admitStandingCandidate(c, opts, asOfDay, GateSetLegacyCandidate); !ok {
 			if c.ID != "" {
-				blockedByTombstone[c.ID] = true
+				blockedAdmitDisp[c.ID] = disp
+				blockedAdmitReason[c.ID] = reason
+				blockedAdmitCoveredBy[c.ID] = covBy
 			}
 			continue
 		}
-		// Pre-compilation Hub rulebook.Cache dedup gate.
-		if len(opts.HubRulebook) > 0 {
-			if matched, ref := matchesHubRulebook(c, opts.HubRulebook); matched {
-				if c.ID != "" {
-					blockedByRulebook[c.ID] = ref
-				}
-				continue
-			}
-		}
-		// workflow_policy 60-day quiet decay.
-		if c.isWorkflowPolicy() && c.Last != "" && asOfDay != "" {
-			if age, ok := entry.AgeDays(c.Last, asOfDay); ok && age >= WorkflowPolicyDecayDays {
-				if c.ID != "" {
-					blockedByDecay[c.ID] = true
-				}
-				continue
-			}
-		}
 		// Hot-slot safety gates identical to the legacy Band 0 entry.
-		if c.Bucket == BucketHot {
+		if c.Bucket == BucketHot && !c.IsConfirmedHard() {
 			stripped := StripStandingTag(c.Text)
 			if strings.EqualFold(strings.TrimSpace(c.MemoryClassV06), string(entry.ClassEphemeral)) ||
 				entry.IsAdhocIncidentShellText(stripped) {
 				if c.ID != "" {
 					blockedHotDisp[c.ID] = entry.ExitDispExcluded
-					blockedHotReason[c.ID] = entry.ExitReasonEphemeralExpired
+					if c.IsAutoHard() {
+						blockedHotReason[c.ID] = entry.ExitReasonAutoHardSafetyBlocked
+					} else {
+						blockedHotReason[c.ID] = entry.ExitReasonEphemeralExpired
+					}
 				}
 				continue
 			}
 			if entry.IsAssistantReportingScriptText(stripped) {
 				if c.ID != "" {
 					blockedHotDisp[c.ID] = entry.ExitDispExcluded
-					blockedHotReason[c.ID] = entry.ExitReasonUntrustedAgentOnly
+					if c.IsAutoHard() {
+						blockedHotReason[c.ID] = entry.ExitReasonAutoHardSafetyBlocked
+					} else {
+						blockedHotReason[c.ID] = entry.ExitReasonUntrustedAgentOnly
+					}
 				}
 				continue
 			}
@@ -3575,7 +3865,11 @@ func core15Resident(cands []Candidate, asOfDay string, wantTrace bool, opts Resi
 				if effPol == entry.PermissionGrantOrRelax {
 					if c.ID != "" {
 						blockedHotDisp[c.ID] = entry.ExitDispRecallOnly
-						blockedHotReason[c.ID] = entry.ExitReasonPendingUserConfirm
+						if c.IsAutoHard() {
+							blockedHotReason[c.ID] = entry.ExitReasonAutoHardSafetyBlocked
+						} else {
+							blockedHotReason[c.ID] = entry.ExitReasonPendingUserConfirm
+						}
 					}
 					continue
 				}
@@ -3617,15 +3911,10 @@ func core15Resident(cands []Candidate, asOfDay string, wantTrace bool, opts Resi
 		case chosenIDs[c.ID]:
 			tr.Disposition = entry.ExitDispStanding
 			tr.Slot = Core15Slot
-		case blockedByTombstone[c.ID]:
-			tr.Disposition = entry.ExitDispExcluded
-			tr.ExcludeReason = entry.ExitReasonDemotedByCounter
-		case blockedByRulebook[c.ID] != "":
-			tr.Disposition = entry.ExitDispCoveredByStanding
-			tr.CoveredBy = blockedByRulebook[c.ID]
-		case blockedByDecay[c.ID]:
-			tr.Disposition = entry.ExitDispRecallOnly
-			tr.ExcludeReason = entry.ExitReasonEphemeralExpired
+		case blockedAdmitDisp[c.ID] != "":
+			tr.Disposition = blockedAdmitDisp[c.ID]
+			tr.ExcludeReason = blockedAdmitReason[c.ID]
+			tr.CoveredBy = blockedAdmitCoveredBy[c.ID]
 		case blockedHotReason[c.ID] != "":
 			tr.Disposition = blockedHotDisp[c.ID]
 			if tr.Disposition == "" {
