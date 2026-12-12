@@ -352,10 +352,13 @@ func TestSettleHardSourceExemption(t *testing.T) {
 	if strings.Count(logBuf.String(), `"op":"settle_blocked"`) != 3 {
 		t.Fatalf("expected 3 settle_blocked audit logs, got:\n%s", logBuf.String())
 	}
+	if strings.Contains(logBuf.String(), "garden gate") {
+		t.Fatalf("settle_blocked audit log must be text-free, got:\n%s", logBuf.String())
+	}
 }
 
-// Tests that RefreshWithOptions emits evidence_gone_needs_review and keeps hard-source
-// patterns alive when all their evidence entries are deleted.
+// Tests that RefreshWithOptions emits hard_guard_blocked (reason=evidence_gone_needs_review,
+// to=retired) and keeps hard-source patterns alive when all their evidence entries are deleted.
 func TestRefreshGoneHardAuditLog(t *testing.T) {
 	e1 := action("e1", entry.Interaction, "kitchen", entry.SrcAssistant, "2026-11-10", "turn off stove")
 	e1.Deleted = true
@@ -376,8 +379,13 @@ func TestRefreshGoneHardAuditLog(t *testing.T) {
 	if p := s.Patterns["ov:0000000011"]; !p.Used() || !p.Hard {
 		t.Fatalf("hard pattern with gone evidence should remain used: %+v", p)
 	}
-	if !strings.Contains(logBuf.String(), `"op":"evidence_gone_needs_review"`) || !strings.Contains(logBuf.String(), `"id":"ov:0000000011"`) {
-		t.Fatalf("expected evidence_gone_needs_review audit log, got:\n%s", logBuf.String())
+	logs := logBuf.String()
+	if !strings.Contains(logs, `"op":"hard_guard_blocked"`) || !strings.Contains(logs, `"to":"retired"`) ||
+		!strings.Contains(logs, `"reason":"evidence_gone_needs_review"`) || !strings.Contains(logs, `"id":"ov:0000000011"`) {
+		t.Fatalf("expected hard_guard_blocked/evidence_gone_needs_review audit log, got:\n%s", logs)
+	}
+	if strings.Contains(logs, "kitchen stove") {
+		t.Fatalf("gone audit log must be text-free, got:\n%s", logs)
 	}
 }
 
@@ -460,5 +468,180 @@ func TestMonthlyAndContractsHardProtection(t *testing.T) {
 	syncOpsRunbookEntries(stOps, sOps, []*entry.Entry{opsEv}, "", "2026-12-12T00:00:00Z", &Run{Counts: map[string]int{}})
 	if p := sOps.Patterns[id]; p.Kind != KindContract || !p.Hard || p.Text != "Protected hard contract text" {
 		t.Fatalf("syncOpsRunbookEntries mutated hard pattern: %+v", p)
+	}
+}
+
+// Tests Monthly blocking hard merge sources (zero-text merge_blocked log) and
+// exempting hard patterns from 90d EraClosed and driftRetire.
+func TestMonthlyHardMergeBlockedAndExemptFromEraCloseAndDriftRetire(t *testing.T) {
+	e1 := action("e1", entry.Interaction, "library-a", entry.SrcAssistant, "2026-06-01", "quiet reading room")
+	e2 := action("e2", entry.Interaction, "library-b", entry.SrcAsk, "2026-06-10", "keep books dry")
+	st := state(e1, e2)
+	s := newState()
+	s.Patterns["ov:0000000020"] = &Pattern{
+		ID: "ov:0000000020", Facet: string(entry.Interaction), Kind: KindContract,
+		Lifecycle: Core, Text: "Keep reading room tidy", EvidenceIDs: []string{"e1"},
+	}
+	s.Patterns["ov:0000000021"] = &Pattern{
+		ID: "ov:0000000021", Facet: string(entry.Interaction), Kind: KindContract,
+		Lifecycle: Core, Hard: true, HardSource: HardSourceLegacyGrandfathered, Rooted: true,
+		LastEvidence: "2026-06-01", Text: "Never bring open drinks into the library archive",
+		EvidenceIDs: []string{"e2"},
+	}
+	s.Patterns["ov:0000000022"] = &Pattern{
+		ID: "ov:0000000022", Facet: string(entry.Interaction), Kind: KindContract,
+		Lifecycle: Drifting, DriftMonths: driftRetire, Hard: true, HardSource: HardSourceLegacyGrandfathered, Rooted: true,
+		Text: "Always log greenhouse humidity at dusk", EvidenceIDs: []string{"e1"},
+	}
+
+	var logBuf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(origOut)
+
+	r := &Runner{
+		Long: "stub", Short: "stub",
+		M: &stubModel{fn: func(step, user string) any {
+			switch step {
+			case "overview_merge":
+				var in mergeInput
+				_ = json.Unmarshal([]byte(user), &in)
+				byText := map[string]string{}
+				for _, p := range in.Patterns {
+					byText[p.Text] = p.ID
+				}
+				if k, m := byText["Keep reading room tidy"], byText["Never bring open drinks into the library archive"]; k != "" && m != "" {
+					return mergeOutput{Groups: []mergeGroup{{Keep: k, Merge: []string{m}, Text: "Merged text"}}}
+				}
+				return mergeOutput{}
+			case "overview_counter":
+				return counterOutput{}
+			default:
+				return reconcileOutput{}
+			}
+		}},
+	}
+	if _, err := r.Monthly(context.Background(), st, s, "2026-11", "2026-12-01"); err != nil {
+		t.Fatalf("Monthly: %v", err)
+	}
+	if p := s.Patterns["ov:0000000021"]; !p.Used() || p.Lifecycle == EraClosed || p.Lifecycle == Retired || p.Text != "Never bring open drinks into the library archive" {
+		t.Fatalf("hard pattern must survive Monthly merge and 90d era_close: %+v", p)
+	}
+	if p := s.Patterns["ov:0000000022"]; p.Lifecycle == Retired {
+		t.Fatalf("hard drifting pattern must not be retired by driftRetire: %+v", p)
+	}
+	logs := logBuf.String()
+	if !strings.Contains(logs, `"op":"merge_blocked"`) || !strings.Contains(logs, `"id":"ov:0000000021"`) {
+		t.Fatalf("expected merge_blocked audit log in Monthly, got:\n%s", logs)
+	}
+	if strings.Contains(logs, "open drinks") {
+		t.Fatalf("Monthly merge_blocked audit log must be text-free, got:\n%s", logs)
+	}
+}
+
+// Tests applyContractProposals and applyContractProposalsScoped preserving non-empty
+// Text, Situation, Choice, Exception, and Used lifecycle on hard-source contracts.
+func TestApplyContractProposalsAndScopedHardProtection(t *testing.T) {
+	e1 := action("e1", entry.Interaction, "kitchen", entry.SrcAssistant, "2026-11-10", "label jars")
+	st := state(e1)
+	prop := contractProposal{
+		Extends:   "p1",
+		Members:   []string{"e1"},
+		Text:      "Model rewritten contract text",
+		Situation: "new model situation",
+		Choice:    "new model choice",
+		Exception: "new model exception",
+	}
+
+	makeHard := func() *Pattern {
+		return &Pattern{
+			ID: "ov:0000000030", Facet: string(entry.Interaction), Kind: KindContract,
+			Lifecycle: Scoped, Hard: true, HardSource: HardSourceLegacyGrandfathered, Rooted: true,
+			Text: "Original hard contract text", Situation: "original situation",
+			Choice: "original choice", Exception: "original exception",
+			EvidenceIDs: []string{"e1"},
+		}
+	}
+
+	// Standard applyContractProposals.
+	s1 := newState()
+	p1 := makeHard()
+	s1.Patterns[p1.ID] = p1
+	applyContractProposals(st, s1, map[string]*entry.Entry{"e1": e1}, map[string]*Pattern{"p1": p1},
+		[]contractProposal{prop}, "", "2026-12-12T00:00:00Z", "en", &Run{Counts: map[string]int{}})
+	if p1.Text != "Original hard contract text" || p1.Situation != "original situation" ||
+		p1.Choice != "original choice" || p1.Exception != "original exception" || !p1.Used() {
+		t.Fatalf("applyContractProposals mutated hard contract: %+v", p1)
+	}
+
+	// Scoped applyContractProposalsScoped (non-stock candidate-like or era-closed test: use Candidate? No, test non-stock hard).
+	s2 := newState()
+	p2 := makeHard()
+	p2.Lifecycle = EraClosed // reaches mutation path in applyContractProposalsScoped
+	s2.Patterns[p2.ID] = p2
+	r := &Runner{ApplicabilityMerge: ApplicabilityMergeOn}
+	r.applyContractProposalsScoped(st, s2, map[string]*entry.Entry{"e1": e1}, map[string]*Pattern{"p1": p2},
+		[]contractProposal{prop}, "", "2026-12-12T00:00:00Z", "en", &Run{Counts: map[string]int{}})
+	if p2.Text != "Original hard contract text" || p2.Situation != "original situation" ||
+		p2.Choice != "original choice" || p2.Exception != "original exception" {
+		t.Fatalf("applyContractProposalsScoped mutated hard contract: %+v", p2)
+	}
+}
+
+// Tests Reconcile out.Tensions (skipping when all merge sources are hard; preserving
+// Poles/Exception/Text on hard keep) and out.Reclassify (preserving KindContract on hard).
+func TestReconcileTensionsAndReclassifyHardProtection(t *testing.T) {
+	e1 := action("e1", entry.Interaction, "garden", entry.SrcAssistant, "2026-11-10", "water herbs")
+	st := state(e1)
+	s := newState()
+	s.Patterns["ov:0000000040"] = &Pattern{
+		ID: "ov:0000000040", Facet: string(entry.Interaction), Kind: KindContract, Lifecycle: Core,
+		Text: "Non-hard keep pattern", EvidenceIDs: []string{"e1"},
+	}
+	s.Patterns["ov:0000000041"] = &Pattern{
+		ID: "ov:0000000041", Facet: string(entry.Interaction), Kind: KindContract, Lifecycle: Scoped,
+		Hard: true, HardSource: HardSourceLegacyGrandfathered, Rooted: true,
+		Text: "Hard tension target", Exception: "only during winter",
+		EvidenceIDs: []string{"e1"},
+	}
+
+	r := &Runner{
+		Long: "stub", Short: "stub",
+		M: &stubModel{fn: func(step, user string) any {
+			var in reconcileInput
+			_ = json.Unmarshal([]byte(user), &in)
+			byText := map[string]string{}
+			for _, p := range in.Patterns {
+				byText[p.Text] = p.ID
+			}
+			return reconcileOutput{
+				Tensions: []reconcileTension{
+					{
+						Keep:  byText["Non-hard keep pattern"],
+						Merge: []string{byText["Hard tension target"]},
+						Text:  "Should be skipped because all merge sources are hard",
+						Poles: []Pole{{When: "a", Choice: "b"}, {When: "c", Choice: "d"}},
+					},
+					{
+						Keep:  byText["Hard tension target"],
+						Text:  "Should not overwrite hard keep",
+						Poles: []Pole{{When: "x", Choice: "y"}, {When: "z", Choice: "w"}},
+					},
+				},
+				Reclassify: []reconcileReclassify{
+					{ID: byText["Hard tension target"], TargetKind: KindOpsRunbook, Reason: "test"},
+				},
+			}
+		}},
+	}
+	if _, err := r.Reconcile(context.Background(), st, s, &Run{Counts: map[string]int{}}, "", "2026-12-12T00:00:00Z"); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if p := s.Patterns["ov:0000000040"]; p.Text != "Non-hard keep pattern" || len(p.Poles) != 0 {
+		t.Fatalf("tension with all-hard merge sources should have been skipped: %+v", p)
+	}
+	if p := s.Patterns["ov:0000000041"]; p.Kind != KindContract || !p.Hard || p.Text != "Hard tension target" ||
+		p.Exception != "only during winter" || len(p.Poles) != 0 {
+		t.Fatalf("hard pattern mutated by Reconcile Tensions/Reclassify: %+v", p)
 	}
 }

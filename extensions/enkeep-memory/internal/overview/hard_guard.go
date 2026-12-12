@@ -90,6 +90,11 @@ func applyHardGuardWithActor(prev, next *State, actor string, allowedIDs map[str
 		pp := prev.Patterns[id]
 		np := next.Patterns[id]
 		if allowedIDs != nil && allowedIDs[id] {
+			if np != nil && pp.Hard == np.Hard && pp.HardSource == np.HardSource && pp.KindOf() == np.KindOf() &&
+				pp.Rooted == np.Rooted && pp.Lifecycle == np.Lifecycle && pp.Text == np.Text &&
+				pp.Exception == np.Exception && slices.Equal(pp.Poles, np.Poles) {
+				continue
+			}
 			toLC := "deleted"
 			hardAfter := false
 			if np != nil {

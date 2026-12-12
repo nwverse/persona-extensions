@@ -78,12 +78,12 @@ func RefreshWithOptions(st *store.State, s *State, now time.Time, opts RefreshOp
 				log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
 					Layer:      "overview",
 					ID:         p.ID,
-					Op:         "evidence_gone_needs_review",
+					Op:         "hard_guard_blocked",
 					From:       p.Lifecycle,
-					To:         p.Lifecycle,
+					To:         Retired,
 					HardBefore: p.Hard,
 					HardAfter:  p.Hard,
-					Reason:     "evidence_gone_hard_protected",
+					Reason:     "evidence_gone_needs_review",
 				}))
 			}
 		case p.Used() && p.Gate != "":
@@ -158,12 +158,12 @@ func refreshScoped(st *store.State, s *State, now time.Time, opts RefreshOptions
 					log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
 						Layer:      "overview",
 						ID:         p.ID,
-						Op:         "evidence_gone_needs_review",
+						Op:         "hard_guard_blocked",
 						From:       p.Lifecycle,
-						To:         p.Lifecycle,
+						To:         Retired,
 						HardBefore: p.Hard,
 						HardAfter:  p.Hard,
-						Reason:     "evidence_gone_hard_protected",
+						Reason:     "evidence_gone_needs_review",
 					}))
 				}
 			case p.Used() && p.Gate != "":
@@ -205,12 +205,12 @@ func refreshScoped(st *store.State, s *State, now time.Time, opts RefreshOptions
 					log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
 						Layer:      "overview",
 						ID:         p.ID,
-						Op:         "evidence_gone_needs_review",
+						Op:         "hard_guard_blocked",
 						From:       p.Lifecycle,
-						To:         p.Lifecycle,
+						To:         Retired,
 						HardBefore: p.Hard,
 						HardAfter:  p.Hard,
-						Reason:     "evidence_gone_hard_protected",
+						Reason:     "evidence_gone_needs_review",
 					}))
 				}
 			}
