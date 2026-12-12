@@ -579,6 +579,100 @@ func TestGuideE35NotesFavoritesProgressAndSpoilerHonestNotice(t *testing.T) {
 	}
 }
 
+func guideModelTab(t *testing.T, v wire.View) string {
+	t.Helper()
+	if v.Model == nil {
+		t.Fatal("expected v15 DataModel on guide detail view")
+	}
+	raw, ok := v.Model.AdditionalProperties[guideTabModelKey]
+	if !ok {
+		t.Fatalf("missing %q in view model: %+v", guideTabModelKey, v.Model.AdditionalProperties)
+	}
+	var tab string
+	requireStoreOK(t, json.Unmarshal(raw, &tab))
+	return tab
+}
+
+func TestGuideSpoilerNoticeDoesNotHijackSubsequentWikiSearch(t *testing.T) {
+	fake := newFakeSteam(t, time.Second)
+	application := &app{}
+	dir := t.TempDir()
+	startCacheHost(t, application, fake.http, fake.key, dir, fmt.Sprintf(`{"steam_id":%q}`, fixtureID), time.Now)
+	seedRichGuide(t, application, 646570)
+
+	nav := dslNav(15, "zh-Hans")
+	nav.State = `{"ga":646570,"gt":"mine"}`
+	v := guideRender(t, application, nav)
+
+	// Switch to Unrestricted, then switch back to strict spoiler mode.
+	v = guideAct(t, application, nav, v, guideSpoilerSaveAction, map[string]string{
+		guideSpoilerField: string(guide.Unrestricted),
+	})
+	resBack := guideActResult(t, application, nav, v, guideSpoilerSaveAction, map[string]string{
+		guideSpoilerField: string(guide.CurrentStageOnly),
+	})
+	if resBack.View == nil {
+		t.Fatal("expected updated view on spoiler policy save")
+	}
+	afterSwitch := *resBack.View
+	honest := findComponentByKey(afterSwitch, "guide-spoiler-honest-row")
+	if honest == nil || !strings.Contains(honest.Subtitle, "既有聊天记录") {
+		t.Fatalf("expected honest spoiler notice on immediate render, got %+v", honest)
+	}
+	if got := guideModelTab(t, afterSwitch); got != guideTabMine {
+		t.Fatalf("expected immediate render on %q tab, got %q", guideTabMine, got)
+	}
+	var savedState pageState
+	requireStoreOK(t, json.Unmarshal([]byte(afterSwitch.State), &savedState))
+	if savedState.GuideSpoilerNotice {
+		t.Fatalf("expected one-shot GuideSpoilerNotice to be cleared in encoded state, got %s", afterSwitch.State)
+	}
+
+	// On v15, switching locally to Wiki does not trigger legacy guideTabAction.
+	// Submitting a Wiki search directly must land on the Wiki tab with results
+	// instead of being hijacked back to Mine.
+	wikiView := guideAct(t, application, nav, afterSwitch, guideWikiSearchAction, map[string]string{
+		guideWikiQueryField: "纸蛙",
+		guideWikiKindField:  "",
+	})
+	if got := guideModelTab(t, wikiView); got != guideTabWiki {
+		t.Fatalf("expected Wiki search to stay on %q tab, got %q", guideTabWiki, got)
+	}
+	if findComponentByKey(wikiView, "wiki-hit-item_paper_phrog") == nil {
+		t.Fatal("expected Wiki search result item_paper_phrog to render")
+	}
+	if findComponentByKey(wikiView, "guide-spoiler-honest-row") != nil {
+		t.Fatal("one-shot spoiler notice should not linger on subsequent Wiki search")
+	}
+	var wikiState pageState
+	requireStoreOK(t, json.Unmarshal([]byte(wikiView.State), &wikiState))
+	if wikiState.GuideTab != guideTabWiki || wikiState.GuideSpoilerNotice {
+		t.Fatalf("unexpected encoded state after Wiki search: %s", wikiView.State)
+	}
+
+	// Defensive check: even a stale client state carrying gsn=true must not
+	// hijack an explicit Wiki search back to Mine.
+	stale := wire.View{State: `{"ga":646570,"gt":"mine","gsn":true}`}
+	staleWiki := guideAct(t, application, nav, stale, guideWikiSearchAction, map[string]string{
+		guideWikiQueryField: "纸蛙",
+		guideWikiKindField:  "",
+	})
+	if got := guideModelTab(t, staleWiki); got != guideTabWiki {
+		t.Fatalf("expected stale gsn state not to hijack Wiki search, got tab %q", got)
+	}
+	if findComponentByKey(staleWiki, "wiki-hit-item_paper_phrog") == nil {
+		t.Fatal("expected Wiki search result item_paper_phrog with stale gsn state")
+	}
+	if findComponentByKey(staleWiki, "guide-spoiler-honest-row") != nil {
+		t.Fatal("stale gsn flag should not render spoiler notice on non-Mine tab")
+	}
+	var staleAfter pageState
+	requireStoreOK(t, json.Unmarshal([]byte(staleWiki.State), &staleAfter))
+	if staleAfter.GuideSpoilerNotice {
+		t.Fatalf("expected stale gsn to be cleared after render, got %s", staleWiki.State)
+	}
+}
+
 func TestGuideE36PatchStatusImpactTrackingAndItemReview(t *testing.T) {
 	fake := newFakeSteam(t, time.Second)
 	application := &app{}

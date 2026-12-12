@@ -1361,10 +1361,13 @@ func (a *app) guideDetailPage(ctx context.Context, d *steamData, t *text, gt gui
 	ownedGame, ownedFrom, isOwned := d.cachedOwnedGame(viewData.AppID)
 
 	subTab := normalizedGuideTab(st.GuideTab)
-	if st.GuideEditNoteID != "" || st.GuideSpoilerNotice {
+	if st.GuideSpoilerNotice && st.GuideTab == "" {
 		subTab = guideTabMine
 	}
 	st.GuideTab = subTab
+	if subTab != guideTabMine {
+		st.GuideSpoilerNotice = false
+	}
 
 	stageIdx := max(0, slices.IndexFunc(book.Stages, func(s guide.Stage) bool { return s.ID == viewData.CurrentStage }))
 	totalStages := max(1, len(book.Stages))
@@ -1442,6 +1445,10 @@ func (a *app) guideDetailPage(ctx context.Context, d *steamData, t *text, gt gui
 	wikiSecs := a.guideWikiSections(t, gt, queries, book, st, entryPatchState, meta.supportsLocalVisible())
 	buildSecs := a.guideBuildsAndTablesSections(gt, queries, meta, entryPatchState)
 	mineSecs := a.guideMineSections(gt, viewData, book, st, stageIdx, totalStages, hasNextStage)
+	// Clear the one-shot honest spoiler warning after rendering it once so
+	// v15 local tab switches and subsequent actions are never hijacked back
+	// to the Mine tab.
+	st.GuideSpoilerNotice = false
 	updateSecs := a.guideUpdatesAndSourcesSections(gt, queries, book, patchStatus, hasPatchNews, entryPatchState)
 
 	// Side pane (desktop split) / footer metadata (mobile stack)
