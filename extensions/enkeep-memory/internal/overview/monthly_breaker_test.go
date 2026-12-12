@@ -3,6 +3,7 @@ package overview
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"slices"
@@ -47,12 +48,18 @@ func buildEraCloseFixture(totalContracts, quietCount int) (*store.State, *State,
 }
 
 func noopMonthlyRunner(mode string) *Runner {
-	m := &stubModel{fn: func(step, _ string) any {
+	m := &stubModel{fn: func(step, user string) any {
 		switch step {
 		case "overview_merge":
 			return mergeOutput{}
 		case "overview_counter":
-			return counterOutput{}
+			var in counterInput
+			_ = json.Unmarshal([]byte(user), &in)
+			out := counterOutput{Verdicts: make([]counterVerdict, 0, len(in.Patterns))}
+			for _, p := range in.Patterns {
+				out.Verdicts = append(out.Verdicts, counterVerdict{ID: p.ID})
+			}
+			return out
 		default:
 			return reconcileOutput{}
 		}
