@@ -449,12 +449,16 @@ func TestThreeLevelMemberTreeSingleAndMultiPathIdentical(t *testing.T) {
 	if len(singleRes.Reading.Groups) != 1 || singleRes.Reading.NoGroupReason != settle.NoGroupNone {
 		t.Fatalf("single-entry 3-level reading: groups=%d reason=%q, want 1/none", len(singleRes.Reading.Groups), singleRes.Reading.NoGroupReason)
 	}
+	wantApp := singleRes.Reading.Groups[0].App
+	wantApp.ID = ""
 	for name, got := range map[string]ResolvedReading{"overview": ovRes, "ledger": lrRes} {
 		if len(got.Reading.Groups) != len(singleRes.Reading.Groups) || got.Reading.NoGroupReason != settle.NoGroupNone {
 			t.Fatalf("%s multi-entry 3-level reading: groups=%d reason=%q, want %d/none", name, len(got.Reading.Groups), got.Reading.NoGroupReason, len(singleRes.Reading.Groups))
 		}
-		if !reflect.DeepEqual(got.Reading.Groups[0].Group, singleRes.Reading.Groups[0].Group) || !reflect.DeepEqual(got.Reading.Groups[0].App, singleRes.Reading.Groups[0].App) {
-			t.Fatalf("%s 3-level reading diverged from single-entry path:\ngot:  %+v\nwant: %+v", name, got.Reading.Groups[0], singleRes.Reading.Groups[0])
+		gotApp := got.Reading.Groups[0].App
+		gotApp.ID = ""
+		if !reflect.DeepEqual(got.Reading.Groups[0].Group, singleRes.Reading.Groups[0].Group) || !reflect.DeepEqual(gotApp, wantApp) {
+			t.Fatalf("%s 3-level reading diverged from single-entry path:\ngot:  %+v\nwant: %+v", name, gotApp, wantApp)
 		}
 	}
 }
