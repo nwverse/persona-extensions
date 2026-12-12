@@ -62,6 +62,8 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 		return a.storagePage(t, st, "")
 	case st.Mahjong:
 		return a.mahjongPage(d, t, st, false)
+	case st.GuideHub || st.GuideAppID != 0:
+		return a.guideWorkspacePage(ctx, d, t, st, refresh)
 	case st.TopicAppID != 0:
 		return a.topicDetailPage(ctx, d, t, st)
 	case st.SetupGuide && d.setup == problemSetup:
@@ -105,7 +107,8 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 			view.Sections[0].Items = append(view.Sections[0].Items, guideShortcuts(t)...)
 		}
 	case tabLibrary:
-		view.Sections[0].Items = append(guideShortcuts(t), view.Sections[0].Items...)
+		libShortcuts := append([]wire.Component{button(guideTextFor(t).entryButton, guideHubAction)}, guideShortcuts(t)...)
+		view.Sections[0].Items = append(libShortcuts, view.Sections[0].Items...)
 		view.Sections = append(view.Sections, wire.Section{
 			Key: "library-management", Title: t.tabs.settings, Icon: wire.NavIconSettings,
 			Link:  &wire.SectionLink{Title: t.guide.openSettings, Action: wire.Action{ID: openSettingsAction}},

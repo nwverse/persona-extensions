@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona-extensions/pluginkit"
@@ -26,15 +27,17 @@ var manifest = pluginkit.PackagedManifest(authorManifest)
 
 type app struct {
 	*steamData
-	publicData  *steamPublicData
-	discovery   *steamDiscovery
-	ai          steamAI
-	images      *imageProxy
-	now         func() time.Time
-	locale      string
-	triageRules string
-	dataDir     string
-	work        cacheWork
+	publicData     *steamPublicData
+	discovery      *steamDiscovery
+	ai             steamAI
+	images         *imageProxy
+	now            func() time.Time
+	locale         string
+	triageRules    string
+	dataDir        string
+	work           cacheWork
+	guides         *GuideStore
+	guideKnownApps sync.Map
 }
 
 func (a *app) clock() time.Time {
@@ -79,6 +82,7 @@ func (a *app) program(client *http.Client, now func() time.Time) ext.Program {
 			a.work.init(ctx, hub.Invalidate)
 			cache := cacheEnv{disk: newCacheDisk(dir, cfg.cacheLimit()), work: &a.work, now: now}
 			a.dataDir = dir
+			a.guides = NewGuideStore(dir)
 			a.steamData = newSteamData(cfg, in.Secrets[keyName], dir, client, cache)
 			a.publicData = newSteamPublicData(a.client, cache)
 			a.images = newImageProxy(client, now)

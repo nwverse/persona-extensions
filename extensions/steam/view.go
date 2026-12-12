@@ -123,6 +123,17 @@ type pageState struct {
 	MahjongSeed        int64       `json:"mj_seed,omitempty"`
 	MahjongAnalyzeHand string      `json:"mj_ah,omitempty"`
 	MahjongAnalyzeVis  string      `json:"mj_av,omitempty"`
+	GuideHub           bool        `json:"gh,omitempty"`
+	GuideAppID         uint32      `json:"ga,omitempty"`
+	GuideTab           string      `json:"gt,omitempty"`
+	GuideChapterID     string      `json:"gc,omitempty"`
+	GuideEntryID       string      `json:"ge,omitempty"`
+	GuideBuildID       string      `json:"gb,omitempty"`
+	GuideWikiQuery     string      `json:"gwq,omitempty"`
+	GuideWikiKind      string      `json:"gwk,omitempty"`
+	GuideWikiOffset    int         `json:"gwo,omitempty"`
+	GuideEditNoteID    string      `json:"gn,omitempty"`
+	GuideSpoilerNotice bool        `json:"gsn,omitempty"`
 }
 
 func (st *pageState) clearSubViews() {
@@ -156,6 +167,17 @@ func (st *pageState) clearSubViews() {
 	st.MahjongSeed = 0
 	st.MahjongAnalyzeHand = ""
 	st.MahjongAnalyzeVis = ""
+	st.GuideHub = false
+	st.GuideAppID = 0
+	st.GuideTab = ""
+	st.GuideChapterID = ""
+	st.GuideEntryID = ""
+	st.GuideBuildID = ""
+	st.GuideWikiQuery = ""
+	st.GuideWikiKind = ""
+	st.GuideWikiOffset = 0
+	st.GuideEditNoteID = ""
+	st.GuideSpoilerNotice = false
 }
 
 func validTab(tab string) bool {
@@ -284,6 +306,12 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 	if st.Mahjong {
 		subViews++
 	}
+	if st.GuideHub && st.GuideAppID != 0 {
+		return pageState{}, invalid(t.invalidPage)
+	}
+	if st.GuideHub || st.GuideAppID != 0 {
+		subViews++
+	}
 	if subViews > 1 {
 		return pageState{}, invalid(t.invalidPage)
 	}
@@ -397,6 +425,22 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 		st.MahjongSeed = 0
 		st.MahjongAnalyzeHand, st.MahjongAnalyzeVis = "", ""
 	}
+	if st.GuideTab != "" && !validGuideTab(st.GuideTab) {
+		return pageState{}, invalid(t.invalidPage)
+	}
+	if !validGuideWikiKind(st.GuideWikiKind) || st.GuideWikiOffset < 0 || st.GuideWikiOffset > 1024 ||
+		checkTopicText("chapter", st.GuideChapterID, guideMaxIDRunes, false) != nil ||
+		checkTopicText("entry", st.GuideEntryID, guideMaxIDRunes, false) != nil ||
+		checkTopicText("build", st.GuideBuildID, guideMaxIDRunes, false) != nil ||
+		checkTopicText("note", st.GuideEditNoteID, guideMaxIDRunes, false) != nil {
+		return pageState{}, invalid(t.invalidPage)
+	}
+	if st.GuideAppID == 0 {
+		st.GuideTab, st.GuideChapterID, st.GuideEntryID, st.GuideBuildID = "", "", "", ""
+		st.GuideWikiQuery, st.GuideWikiKind, st.GuideWikiOffset = "", "", 0
+		st.GuideEditNoteID, st.GuideSpoilerNotice = "", false
+	}
+	st.GuideWikiQuery = a.viewQuery(st.GuideWikiQuery)
 	st.MahjongHand = cleanText(st.MahjongHand, 64)
 	st.MahjongPick = cleanText(st.MahjongPick, 8)
 	st.MahjongAnalyzeHand = cleanText(st.MahjongAnalyzeHand, 128)
@@ -482,6 +526,9 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		}
 		if tab := r.Values[topicViewModelKey]; st.TopicAppID != 0 && validTopicView(tab) {
 			st.TopicView = tab
+		}
+		if tab := r.Values[guideTabModelKey]; st.GuideAppID != 0 && validGuideTab(tab) {
+			st.GuideTab = tab
 		}
 		if st.Tonight {
 			if b := r.Values[tonightBudgetField]; validTonightBudget(b) {
@@ -689,6 +736,10 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		if st.Pushed {
 			return &wire.ActionResult{Pop: true}, nil
 		}
+		if st.GuideAppID != 0 && (st.GuideEntryID != "" || st.GuideBuildID != "") {
+			st.GuideEntryID, st.GuideBuildID, st.GuideEditNoteID = "", "", ""
+			break
+		}
 		if (st.Tab == tabTopics || st.Tab == tabInsights) && st.AppID == 0 && st.TopicAppID == 0 {
 			st.Tab = tabLibrary
 		}
@@ -860,6 +911,9 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		}
 		return a.wishlistTargetAction(ctx, r, t, st)
 	default:
+		if res, handled, hErr := a.handleGuideAction(ctx, r, t, &st); handled {
+			return res, hErr
+		}
 		if strings.HasPrefix(r.Action, watchRemovePrefix) || strings.HasPrefix(r.Action, watchEditPrefix) {
 			id, err := strconv.ParseUint(strings.TrimPrefix(strings.TrimPrefix(r.Action, watchRemovePrefix), watchEditPrefix), 10, 32)
 			if err != nil || id == 0 || st.Tab != tabWishlist {
