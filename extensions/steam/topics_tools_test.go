@@ -120,7 +120,7 @@ func TestSteamGameGuideFollowsOptIn(t *testing.T) {
 		}) {
 		t.Fatal("the guide skill must be an opt-in data contribution")
 	}
-	for _, id := range []string{"steam-topic-build", "steam-topic-refresh", "steam-mahjong-review"} {
+	for _, id := range []string{"steam-game-recommend", "steam-topic-build", "steam-topic-refresh", "steam-mahjong-review"} {
 		if !slices.ContainsFunc(m.Contributes.Prompts, func(prompt wire.PromptItem) bool {
 			return prompt.ID == id && prompt.Kind == "quick" && prompt.Title != "" && prompt.Text != ""
 		}) {

@@ -525,12 +525,7 @@ func (a *app) mahjongTrainerSections(t *text, st *pageState, stats MahjongPracti
 					Title:  m.analyzeInWWYDBtn,
 					Action: &wire.Action{ID: mahjongOpenInAnalyzerAction},
 				},
-				{
-					Type:   wire.ComponentButton,
-					Key:    "mahjong-ask-ai",
-					Title:  m.askAIBtn,
-					Action: &wire.Action{ID: mahjongAskAIAction},
-				},
+				aiComposeRow(t, m.askAIBtn, mahjongAskAIAction),
 				mahjongDiscardTable(t, "mahjong-discard-table", analysis, pickedTile, 0),
 			},
 		})
@@ -743,12 +738,7 @@ func mahjongAnalyzerSections(t *text, st pageState, analyzeAttempted bool) []wir
 		}
 		resultItems = append(resultItems,
 			mahjongDiscardTable(t, "mahjong-analyzer-table", analysis, nil, visibleCount),
-			wire.Component{
-				Type:   wire.ComponentButton,
-				Key:    "mahjong-ask-ai",
-				Title:  m.askAIBtn,
-				Action: &wire.Action{ID: mahjongAskAIAction},
-			},
+			aiComposeRow(t, m.askAIBtn, mahjongAskAIAction),
 		)
 
 		out = append(out, wire.Section{

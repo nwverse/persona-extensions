@@ -112,6 +112,9 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 		} {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			pubOverview := viewAnswer(t, hPub, nav)
+			if row := findComponentByKey(pubOverview, gameRecommendAction); row == nil || row.Title != tc.txt.overviewUI.recommend {
+				t.Fatalf("public overview missing AI recommendations: %+v", row)
+			}
 			if pubOverview.Tabs == nil || len(pubOverview.Tabs.Items) != 4 ||
 				pubOverview.Tabs.Items[0].Value != tabOverview || pubOverview.Tabs.Items[1].Value != tabWishlist ||
 				pubOverview.Tabs.Items[2].Value != tabStore || pubOverview.Tabs.Items[3].Value != tabTopics {
@@ -131,6 +134,61 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestGameRecommendComposeBilingual(t *testing.T) {
+	var manifestDoc wire.Manifest
+	requireStoreOK(t, json.Unmarshal(manifest, &manifestDoc))
+	var wantURL string
+	for _, prompt := range manifestDoc.Contributes.Prompts {
+		if prompt.ID == "steam-game-recommend" && prompt.Kind == "quick" && prompt.Title == "AI 推荐游戏" {
+			wantURL = topicComposeURL(prompt.ID, prompt.Text)
+		}
+	}
+	if wantURL == "" {
+		t.Fatal("missing AI game recommendation quick prompt")
+	}
+	for _, enabled := range []bool{true, false} {
+		f := newFakeSteam(t, time.Second)
+		cfg := fmt.Sprintf(`{"steam_id":%q,"country_code":"US","discovery_tools_enabled":%t}`, fixtureID, enabled)
+		steam := &app{}
+		host := startCacheHost(t, steam, f.http, f.key, t.TempDir(), cfg, time.Now)
+		active := ActiveTopicContext{Kind: "topic_build", AppID: firstApp}
+		requireStoreOK(t, steam.stores.topics.SetContext(active, time.Now()))
+		for _, tc := range []struct {
+			locale, overviewTitle, tonightTitle, storeTitle, hint string
+		}{
+			{"en-US", "Ask AI to recommend games", "Want a new game? Ask AI", "Ask AI for games you’ll like", "a new Persona conversation"},
+			{"zh-Hans", "让 AI 推荐游戏", "想找新游戏？让 AI 推荐", "让 AI 结合口味推荐游戏", "打开全新 Persona 对话"},
+		} {
+			t.Run(fmt.Sprintf("%s/discovery=%t", tc.locale, enabled), func(t *testing.T) {
+				nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
+				check := func(view wire.View, title string) {
+					t.Helper()
+					row := findComponentByKey(view, gameRecommendAction)
+					if row == nil || row.Type != wire.ComponentRow || row.Title != title || !strings.Contains(row.Subtitle, tc.hint) ||
+						row.Badge == nil || row.Badge.Text != "AI" || row.Action == nil {
+						t.Fatalf("expected AI entry %q, got %+v", title, row)
+					}
+					result := actionResult(t, host, nav, view, row.Action.ID, nil)
+					if result.OpenURL != wantURL || result.View != nil {
+						t.Fatalf("%q should only open the declared recommendation prompt, got %+v", title, result)
+					}
+				}
+				overview := viewAnswer(t, host, nav)
+				check(overview, tc.overviewTitle)
+				check(act(t, host, nav, overview, tonightAction, nil), tc.tonightTitle)
+				store := act(t, host, nav, overview, tabAction, map[string]string{tabField: tabStore})
+				check(store, tc.storeTitle)
+				check(act(t, host, nav, store, "search", map[string]string{"q": "adventure"}), tc.storeTitle)
+				context, err := steam.stores.topics.Context()
+				requireStoreOK(t, err)
+				if context == nil || context.Kind != active.Kind || context.AppID != active.AppID {
+					t.Fatalf("recommendations changed the active topic: %+v", context)
+				}
+			})
+		}
+	}
 }
 
 func TestLibraryMultiDimensionFiltersBilingual(t *testing.T) {
@@ -404,12 +462,12 @@ func TestConfiguredStoreTabOwnershipBadgesAndTargetsBilingual(t *testing.T) {
 				t.Fatalf("configured store tab failed exttest.CheckView: %v", err)
 			}
 			// firstApp should have "In Library" in Specials; switching to Top Sellers shows secondApp "On Wishlist" and 999 "-25%".
-			specialRows := componentRows(storeTab.Sections[0])
+			specialRows := storeGameRows(storeTab.Sections[0])
 			if len(specialRows) != 1 || specialRows[0].Badge == nil || specialRows[0].Badge.Text != tc.txt.storeUI.inLibraryBadge {
 				t.Fatalf("owned store item missing In Library badge: %+v", specialRows)
 			}
 			topSellersTab := act(t, h, nav, storeTab, storeCategoryAction, map[string]string{storeCategoryField: storeCatTopSellers})
-			topRows := componentRows(topSellersTab.Sections[0])
+			topRows := storeGameRows(topSellersTab.Sections[0])
 			if len(topRows) != 2 {
 				t.Fatalf("top sellers rows = %d, want 2: %+v", len(topRows), topRows)
 			}

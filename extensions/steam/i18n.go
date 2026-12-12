@@ -28,6 +28,7 @@ type text struct {
 	problems                                                            map[problem]string
 
 	recentNews, noRecentNews, communityHub string
+	aiBadge, composeHint                   string
 	tabs                                   workspaceTabsText
 	overviewUI                             overviewUIText
 	libraryFilters                         libraryFilterText
@@ -166,6 +167,7 @@ type publicStoreText struct {
 	publicStoreBadge      string
 	setupSteps            string
 	searchPlaceholder     string
+	recommend             string
 	searchSection         string
 	searchSectionQuery    string
 	filteredSectionTitle  string
@@ -274,7 +276,7 @@ type workspaceTabsText struct {
 }
 
 type overviewUIText struct {
-	playingCount, dealsSpotlight, viewAllWishlist string
+	playingCount, dealsSpotlight, viewAllWishlist, recommend string
 }
 
 type libraryFilterText struct {
@@ -290,7 +292,7 @@ type tonightText struct {
 	title, subtitle                                            string
 	budgetLabel, budget30m, budget2h, budget3h                 string
 	moodLabel, moodContinue, moodBacklog, moodShort, moodFresh string
-	picksSection, noPicks                                      string
+	picksSection, noPicks, recommend                           string
 }
 
 type coopViewText struct {
@@ -477,7 +479,6 @@ type topicsText struct {
 	storeUnavailable        string
 	countsFmt               string
 	updatedOn               string
-	aiBadge                 string
 	appIDLabel              string
 	appIDPlaceholder        string
 	appIDDetail             string
@@ -703,6 +704,8 @@ var english = text{
 	game: "App %d", playing: "Playing %s", unknown: "Status unavailable",
 	recentNews: "Recent official updates", noRecentNews: "No recent official game updates were found.",
 	communityHub: "Steam Community Hub",
+	aiBadge:      "AI",
+	composeHint:  "Opens a new Persona conversation with the quick prompt prefilled.",
 	tabs: workspaceTabsText{
 		overview: "Overview",
 		library:  "Library",
@@ -715,6 +718,7 @@ var english = text{
 		playingCount:    "Playing",
 		dealsSpotlight:  "Wishlist deals spotlight",
 		viewAllWishlist: "View all wishlist",
+		recommend:       "Ask AI to recommend games",
 	},
 	libraryFilters: libraryFilterText{
 		backlogLabel:     "Progress status",
@@ -734,7 +738,8 @@ var english = text{
 	},
 	tonight: tonightText{
 		title:        "Tonight's Pick",
-		subtitle:     "Ranked locally from your playtime, recent activity, and backlog status.",
+		subtitle:     "Local picks from your library. No tokens used.",
+		recommend:    "Want a new game? Ask AI",
 		budgetLabel:  "Time budget",
 		budget30m:    "30m",
 		budget2h:     "1–2h",
@@ -1005,6 +1010,7 @@ var english = text{
 		publicStoreBadge:     "Public Store",
 		setupSteps:           "Setup steps",
 		searchPlaceholder:    "Search Steam Store games",
+		recommend:            "Ask AI for games you’ll like",
 		searchSection:        "Store search results",
 		searchSectionQuery:   "Search · %s",
 		filteredSectionTitle: "Store discovery · %s",
@@ -1153,7 +1159,7 @@ var english = text{
 	},
 	topics: topicsText{
 		hubTitle:                "Game Topics",
-		hubSubtitle:             "Tap any game cover to enter its hub — built-in practice tables, saved local guides, searchable Wiki tables, and drills run 100% locally with zero tokens.",
+		hubSubtitle:             "Open a game to browse saved guides or practice locally without using tokens. AI actions open a new Persona conversation.",
 		localBadge:              "Local · 0 Token",
 		featuredSection:         "Featured & built game hubs",
 		libraryGallerySection:   "From your Steam library",
@@ -1167,14 +1173,13 @@ var english = text{
 		storeUnavailable:        "Could not read saved game topics.",
 		countsFmt:               "%d sections · %d tables · %d drills",
 		updatedOn:               "Updated %s",
-		aiBadge:                 "AI",
 		appIDLabel:              "Steam AppID or Store URL",
 		appIDPlaceholder:        "e.g. 646570",
 		appIDDetail:             "Enter any positive Steam AppID or Steam Store game URL.",
 		gameNameLabel:           "Game name (optional)",
 		gameNamePlaceholder:     "e.g. Slay the Spire",
 		buildCustomBtn:          "Build Topic with AI",
-		composeFooter:           "Tapping an AI build or refresh action saves local handoff context and opens Persona compose with the matching quick prompt.",
+		composeFooter:           "Building or refreshing a topic with AI saves the game context locally, then opens a new Persona conversation with the matching quick prompt prefilled.",
 		invalidAppID:            "Enter a valid positive Steam AppID or Steam Store /app/<id> URL.",
 		contextSaveFailed:       "Could not save local topic handoff context.",
 
@@ -1182,13 +1187,13 @@ var english = text{
 		openTopicBtn:             "Open Topic",
 		openGameHubBtn:           "Open Game Topic Hub",
 		openMahjongHubBtn:        "Open Mahjong Table & Topic",
-		buildTopicBtn:            "Generate AI Strategy Guide & Wiki",
+		buildTopicBtn:            "Build a guide and wiki with AI",
 		refreshWithAI:            "Refresh topic with AI",
 		playtimeBadgeFmt:         "Played %s",
 		landingSubtitle:          "No local guide saved yet. Generate a structured strategy guide, searchable Wiki tables, and decision drills anytime, or browse the store page below.",
 		mahjongLandingSubtitle:   "Sit down at the local 14-tile Riichi Mahjong table right away with zero tokens, or generate an AI strategy guide & Wiki below.",
 		landingActionsTitle:      "Strategy guide & quick actions",
-		landingBuildDetail:       "Creates local chapters, searchable Wiki tables, and decision drills via Persona compose.",
+		landingBuildDetail:       "Saved guides, searchable tables and drills are available locally without using tokens.",
 		landingStoreDetail:       "Inspect pricing, reviews, screenshots, and regional quotes inside Steam.",
 		landingPlaytimeTitle:     "Open Playtime & Achievements",
 		landingPlaytimeDetailFmt: "In your Steam library · %s played",
@@ -1471,6 +1476,8 @@ var chinese = text{
 	game: "应用 %d", playing: "游戏中 · %s", unknown: "状态不可用",
 	recentNews: "近期官方更新", noRecentNews: "暂未找到近期官方游戏更新。",
 	communityHub: "Steam 社区中心",
+	aiBadge:      "AI",
+	composeHint:  "打开全新 Persona 对话并填入对应的快捷指令。",
 	tabs: workspaceTabsText{
 		overview: "总览",
 		library:  "游戏库",
@@ -1483,6 +1490,7 @@ var chinese = text{
 		playingCount:    "正在游玩",
 		dealsSpotlight:  "愿望单折扣速览",
 		viewAllWishlist: "查看全部愿望单",
+		recommend:       "让 AI 推荐游戏",
 	},
 	libraryFilters: libraryFilterText{
 		backlogLabel:     "进度状态",
@@ -1502,7 +1510,8 @@ var chinese = text{
 	},
 	tonight: tonightText{
 		title:        "今晚玩什么",
-		subtitle:     "根据你的游玩时长、近期活跃与本机进度标注，在本地即时选游。",
+		subtitle:     "根据游玩记录和进度在本地挑选库中游戏，零 Token。",
+		recommend:    "想找新游戏？让 AI 推荐",
 		budgetLabel:  "时间预算",
 		budget30m:    "30 分钟",
 		budget2h:     "1–2 小时",
@@ -1773,6 +1782,7 @@ var chinese = text{
 		publicStoreBadge:     "公开商店",
 		setupSteps:           "查看获取步骤",
 		searchPlaceholder:    "搜索 Steam 商店游戏",
+		recommend:            "让 AI 结合口味推荐游戏",
 		searchSection:        "商店搜索结果",
 		searchSectionQuery:   "搜索 · %s",
 		filteredSectionTitle: "商店发现 · %s",
@@ -1921,7 +1931,7 @@ var chinese = text{
 	},
 	topics: topicsText{
 		hubTitle:                "游戏专题",
-		hubSubtitle:             "点击游戏封面即可进入专属游戏页：内置练习牌桌、本地结构化攻略、速查 Wiki 与互动练习完全本地零 Token 运行，仅在主动点击 AI 构建或刷新时触发对话。",
+		hubSubtitle:             "点击游戏封面进入专题。本地查阅攻略和练习不消耗 Token，只有点击 AI 构建或刷新才会打开全新 Persona 对话。",
 		localBadge:              "本地 · 零 Token",
 		featuredSection:         "精选与已建游戏专题",
 		libraryGallerySection:   "来自你的 Steam 游戏库",
@@ -1935,14 +1945,13 @@ var chinese = text{
 		storeUnavailable:        "暂时无法读取本地游戏专题数据。",
 		countsFmt:               "%d 章节 · %d 速查表 · %d 练习题",
 		updatedOn:               "更新于 %s",
-		aiBadge:                 "AI",
 		appIDLabel:              "Steam AppID 或商店链接",
 		appIDPlaceholder:        "例如 646570",
 		appIDDetail:             "输入任意正整数 Steam AppID 或 Steam 商店游戏链接。",
 		gameNameLabel:           "游戏名称（可选）",
 		gameNamePlaceholder:     "例如 杀戮尖塔",
 		buildCustomBtn:          "用 AI 构建专题",
-		composeFooter:           "点击 AI 构建或刷新会先写入本地上下文，再打开 Persona 对话框并填入对应的快捷指令。",
+		composeFooter:           "点击 AI 构建或刷新会先在本地保存游戏上下文，再打开全新 Persona 对话并填入对应的快捷指令。",
 		invalidAppID:            "请输入有效的正整数 Steam AppID 或包含 /app/<id> 的 Steam 商店链接。",
 		contextSaveFailed:       "暂时无法保存专题上下文。",
 
@@ -1956,7 +1965,7 @@ var chinese = text{
 		landingSubtitle:          "暂未保存本地攻略专题。可随时一键让 AI 生成结构化攻略、速查 Wiki 表与决策练习台，或直接前往商店与游玩详情。",
 		mahjongLandingSubtitle:   "无需先建攻略，立即零 Token 上桌开练 14 张日麻牌效与何切分析；也可在下方一键用 AI 定制专属攻略专题。",
 		landingActionsTitle:      "攻略专题与快捷入口",
-		landingBuildDetail:       "打开 Persona 对话框一键生成结构化攻略、速查表与练习题，保存到本地零 Token 查阅。",
+		landingBuildDetail:       "攻略、速查表和练习题保存到本地后，查阅不消耗 Token。",
 		landingStoreDetail:       "在扩展内查看价格、好评率、截图与跨区比价。",
 		landingPlaytimeTitle:     "查看游玩记录与成就",
 		landingPlaytimeDetailFmt: "已在你的游戏库中 · 总游玩 %s",

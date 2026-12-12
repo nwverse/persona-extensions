@@ -1004,6 +1004,7 @@ func (a *app) buildStoreDiscoverySections(
 				storeCategorySegmented(t, cat),
 				storePlatformSegmented(t, platform),
 				storeTagSegmented(t, tagID),
+				aiComposeRow(t, t.storeUI.recommend, gameRecommendAction),
 				{Type: wire.ComponentDivider, Key: "store-browse-divider"},
 			},
 		}
@@ -1033,6 +1034,7 @@ func (a *app) buildStoreDiscoverySections(
 			Icon:      wire.NavIconStar,
 			IconColor: "blue",
 			Items: []wire.Component{
+				aiComposeRow(t, t.storeUI.recommend, gameRecommendAction),
 				{
 					Type:      wire.ComponentEmpty,
 					Key:       "store-highlights-empty",
@@ -1191,6 +1193,7 @@ func storeSearchSection(t *text, query, platform, tagID string, res reading[publ
 		Items: []wire.Component{
 			storePlatformSegmented(t, platform),
 			storeTagSegmented(t, tagID),
+			aiComposeRow(t, t.storeUI.recommend, gameRecommendAction),
 			{Type: wire.ComponentDivider, Key: "store-search-divider"},
 		},
 	}

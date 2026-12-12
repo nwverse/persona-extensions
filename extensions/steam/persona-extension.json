@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "steam",
   "name": "Steam",
-  "version": "0.3.34",
+  "version": "0.3.35",
   "icon": "assets/icon.png",
   "description": "Research Steam Store games, check public wishlist prices, and set local price targets. Add a personal Steam Web API key for read-only access to your library, recent playtime, achievements, and optional Friends Radar and gaming profile memory.",
   "publisher": "nwverse",
@@ -107,6 +107,12 @@
       {"id": "steam-game-guide", "dir": "assistant/steam-guide-skills", "source": "data"}
     ],
     "prompts": [
+      {
+        "id": "steam-game-recommend",
+        "kind": "quick",
+        "title": "AI 推荐游戏",
+        "text": "请用 steam-game-discovery 技能搜索 Steam 商店，结合我的游戏库、游玩历史、评分和愿望单，按类型、心情、预算和平台（含 Steam Deck）推荐 3–5 款游戏，排除已拥有的游戏。偏好不全时，先根据可用的游戏库信息推荐，再请我补充。若调研工具不可用或返回 discovery_disabled，请停止调研，提示我在 Steam 扩展中开启 discovery_tools_enabled 和该技能。"
+      },
       {
         "id": "steam-topic-build",
         "kind": "quick",

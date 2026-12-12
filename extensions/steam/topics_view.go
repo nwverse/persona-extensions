@@ -48,10 +48,12 @@ const (
 
 	// Prompt IDs and texts MUST match extensions/steam/persona-extension.json
 	// contributes.prompts character-for-character for Persona Core checkOpenURL compliance.
-	topicBuildPromptID     = "steam-topic-build"
-	topicBuildPromptText   = "请用 steam_topic_context 读取 topic_build 的游戏，结合可用的 Steam 游玩进度和可靠攻略来源，用 steam_topic_upsert 保存一个结构化专题。"
-	topicRefreshPromptID   = "steam-topic-refresh"
-	topicRefreshPromptText = "请用 steam_topic_context 读取 topic_refresh 的游戏。检查已有专题、近期官方更新和可用的成就进度，用 steam_topic_upsert 更新需要修订的内容。"
+	gameRecommendPromptID   = "steam-game-recommend"
+	gameRecommendPromptText = "请用 steam-game-discovery 技能搜索 Steam 商店，结合我的游戏库、游玩历史、评分和愿望单，按类型、心情、预算和平台（含 Steam Deck）推荐 3–5 款游戏，排除已拥有的游戏。偏好不全时，先根据可用的游戏库信息推荐，再请我补充。若调研工具不可用或返回 discovery_disabled，请停止调研，提示我在 Steam 扩展中开启 discovery_tools_enabled 和该技能。"
+	topicBuildPromptID      = "steam-topic-build"
+	topicBuildPromptText    = "请用 steam_topic_context 读取 topic_build 的游戏，结合可用的 Steam 游玩进度和可靠攻略来源，用 steam_topic_upsert 保存一个结构化专题。"
+	topicRefreshPromptID    = "steam-topic-refresh"
+	topicRefreshPromptText  = "请用 steam_topic_context 读取 topic_refresh 的游戏。检查已有专题、近期官方更新和可用的成就进度，用 steam_topic_upsert 更新需要修订的内容。"
 )
 
 type topicShowcaseGame struct {
@@ -615,16 +617,7 @@ func (a *app) topicDetailPage(d *steamData, t *text, st pageState) *wire.View {
 		}
 
 		actionItems := []wire.Component{
-			{
-				Type:      wire.ComponentRow,
-				Key:       "build-topic-" + id,
-				Title:     t.topics.buildTopicBtn,
-				Subtitle:  t.topics.landingBuildDetail,
-				Icon:      wire.NavIconBolt,
-				IconColor: "blue",
-				Badge:     &wire.Badge{Text: t.topics.aiBadge, Color: "blue"},
-				Action:    &wire.Action{ID: buildTopicPrefix + id},
-			},
+			aiComposeRow(t, t.topics.buildTopicBtn, buildTopicPrefix+id),
 			{
 				Type:      wire.ComponentRow,
 				Key:       "topic-open-store-" + id,
@@ -651,7 +644,7 @@ func (a *app) topicDetailPage(d *steamData, t *text, st pageState) *wire.View {
 			Title:     t.topics.landingActionsTitle,
 			Icon:      wire.NavIconBolt,
 			IconColor: "blue",
-			Footer:    t.topics.composeFooter,
+			Footer:    t.topics.landingBuildDetail,
 			Items:     actionItems,
 		})
 
@@ -718,12 +711,7 @@ func (a *app) topicDetailPage(d *steamData, t *text, st pageState) *wire.View {
 	}
 
 	overviewItems = append(overviewItems,
-		wire.Component{
-			Type:   wire.ComponentButton,
-			Key:    "topic-refresh-ai",
-			Title:  t.topics.refreshWithAI,
-			Action: &wire.Action{ID: topicRefreshAction},
-		},
+		aiComposeRow(t, t.topics.refreshWithAI, topicRefreshAction),
 		wire.Component{
 			Type:   wire.ComponentSegmented,
 			Key:    "topic-subview",
@@ -1242,9 +1230,10 @@ func (a *app) topicSourcesSections(d *steamData, t *text, topic *GameTopic) []wi
 	)
 
 	manageSection := wire.Section{
-		Title: t.topics.manageTitle,
-		Icon:  wire.NavIconInfo,
-		Items: manageItems,
+		Title:  t.topics.manageTitle,
+		Icon:   wire.NavIconInfo,
+		Items:  manageItems,
+		Footer: t.topics.composeFooter,
 	}
 	return []wire.Section{srcSection, manageSection}
 }
