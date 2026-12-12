@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -338,6 +339,172 @@ type SideBySidePair struct {
 	Note string
 }
 
+// DefaultClaimsReadCacheMaxEntries bounds pass-scoped reading and fold caches
+// so long read passes over large states stay bounded in memory.
+const DefaultClaimsReadCacheMaxEntries = 16384
+
+// ClaimsReadCache is a short-lived, pass-scoped, concurrency-safe cache for
+// ReadingFromEntriesResolved and FoldForWire results over one immutable
+// snapshot. Callers create one per pass, attach it to a pass-local
+// ClaimsSource, and discard or Clear it when the pass finishes (never sharing
+// across mutating snapshots).
+type ClaimsReadCache struct {
+	mu         sync.RWMutex
+	maxEntries int
+	readings   map[string]ResolvedReading
+	folds      map[string]settle.WireApplicability
+}
+
+// NewClaimsReadCache constructs a bounded pass-scoped ClaimsReadCache.
+// maxEntries <= 0 uses DefaultClaimsReadCacheMaxEntries.
+func NewClaimsReadCache(maxEntries int) *ClaimsReadCache {
+	if maxEntries <= 0 {
+		maxEntries = DefaultClaimsReadCacheMaxEntries
+	}
+	return &ClaimsReadCache{maxEntries: maxEntries}
+}
+
+// Clear drops all cached readings and folds so callers can reclaim transient
+// memory or invalidate after a mutation.
+func (c *ClaimsReadCache) Clear() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.readings = nil
+	c.folds = nil
+	c.mu.Unlock()
+}
+
+// Len reports the number of cached readings and folded wire blocks held by c.
+func (c *ClaimsReadCache) Len() (readings, folds int) {
+	if c == nil {
+		return 0, 0
+	}
+	c.mu.RLock()
+	readings = len(c.readings)
+	folds = len(c.folds)
+	c.mu.RUnlock()
+	return readings, folds
+}
+
+// FoldForWire folds r at now using c when non-nil and cacheID is non-empty,
+// falling back directly to settle.FoldForWire otherwise.
+func (c *ClaimsReadCache) FoldForWire(cacheID string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, now string, hubReincluded bool) settle.WireApplicability {
+	if c == nil || cacheID == "" {
+		return settle.FoldForWire(r, corrections, now, hubReincluded)
+	}
+	var b strings.Builder
+	b.Grow(len(cacheID) + len(now) + 16)
+	b.WriteString(cacheID)
+	b.WriteByte('\x1f')
+	b.WriteString(strings.TrimSpace(now))
+	b.WriteByte('\x1f')
+	if hubReincluded {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+	b.WriteByte('\x1f')
+	b.WriteString(strconv.Itoa(len(r.Groups)))
+	b.WriteByte('\x1f')
+	b.WriteString(r.NoGroupReason)
+	b.WriteByte('\x1f')
+	b.WriteString(strconv.Itoa(len(corrections)))
+	key := b.String()
+
+	c.mu.RLock()
+	if w, ok := c.folds[key]; ok {
+		c.mu.RUnlock()
+		return w
+	}
+	c.mu.RUnlock()
+
+	w := settle.FoldForWire(r, corrections, now, hubReincluded)
+
+	c.mu.Lock()
+	if c.folds == nil {
+		c.folds = make(map[string]settle.WireApplicability)
+	}
+	if len(c.folds) < c.maxEntries {
+		c.folds[key] = w
+	}
+	c.mu.Unlock()
+	return w
+}
+
+// FoldForWireCached folds r through src.ReadCache when attached, and falls
+// back directly to settle.FoldForWire when src or src.ReadCache is nil.
+func FoldForWireCached(src *ClaimsSource, cacheID string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, now string, hubReincluded bool) settle.WireApplicability {
+	if src == nil || src.ReadCache == nil {
+		return settle.FoldForWire(r, corrections, now, hubReincluded)
+	}
+	return src.ReadCache.FoldForWire(cacheID, r, corrections, now, hubReincluded)
+}
+
+func claimsReadingCacheKey(src *ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) (string, bool) {
+	if base.Seed != nil || len(base.TodoClosed) > 0 || len(entries) == 0 {
+		return "", false
+	}
+	var b strings.Builder
+	b.Grow(64)
+	b.WriteString(strings.TrimSpace(id))
+	b.WriteByte('\x1e')
+	b.WriteString(strings.TrimSpace(base.ID))
+	b.WriteByte('\x1e')
+	if base.PersonFact {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+	b.WriteByte('\x1e')
+	if src.CorrectionsLoaded {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+	b.WriteByte('\x1e')
+	b.WriteString(src.CorrectionsVersion)
+	b.WriteByte('\x1e')
+	if len(base.KnownProjects) > 0 && !sameStringSliceHeader(base.KnownProjects, src.KnownProjects) {
+		for i, kp := range base.KnownProjects {
+			if i > 0 {
+				b.WriteByte('\x1d')
+			}
+			b.WriteString(strings.TrimSpace(kp))
+		}
+	}
+	b.WriteByte('\x1e')
+	if len(base.MainSpaceNames) > 0 && !sameStringSliceHeader(base.MainSpaceNames, src.MainSpaceNames) {
+		for i, ms := range base.MainSpaceNames {
+			if i > 0 {
+				b.WriteByte('\x1d')
+			}
+			b.WriteString(strings.TrimSpace(ms))
+		}
+	}
+	b.WriteByte('\x1e')
+	nonNil := 0
+	for _, e := range entries {
+		if e == nil {
+			continue
+		}
+		eid := strings.TrimSpace(e.ID)
+		if eid == "" {
+			return "", false
+		}
+		if nonNil > 0 {
+			b.WriteByte('\x1f')
+		}
+		b.WriteString(eid)
+		nonNil++
+	}
+	if nonNil == 0 {
+		return "", false
+	}
+	return b.String(), true
+}
+
 // ClaimsSource supplies explicit per-entry claims resolution inputs when
 // claims_read is "on": the resolved mode for this request/pass snapshot, a
 // state entry lookup for two-level member expansion, the append-only
@@ -371,6 +538,10 @@ type ClaimsSource struct {
 	TodoClosed       map[string]string
 	Pairs            []SideBySidePair
 	PairVersion      string
+	// ReadCache is an optional pass-scoped read cache shared across repeated
+	// ReadingFromEntriesResolved and FoldForWireCached calls over one immutable
+	// snapshot. Leave nil for zero-value uncached behavior.
+	ReadCache *ClaimsReadCache
 }
 
 // AttachCarrierAliases is the single entry point for adding resolved carrier
@@ -615,6 +786,29 @@ func mergeMainSpacesForClaims(base settle.ClaimsContext, src *ClaimsSource) ([]s
 }
 
 func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) ResolvedReading {
+	if src != nil && src.ReadCache != nil && src.EffectiveMode() == ClaimsReadOn {
+		if key, ok := claimsReadingCacheKey(src, id, entries, base); ok {
+			rc := src.ReadCache
+			rc.mu.RLock()
+			if cached, hit := rc.readings[key]; hit {
+				rc.mu.RUnlock()
+				return cached
+			}
+			rc.mu.RUnlock()
+
+			rr := readingFromEntriesInternal(src, id, entries, base, true)
+
+			rc.mu.Lock()
+			if rc.readings == nil {
+				rc.readings = make(map[string]ResolvedReading)
+			}
+			if len(rc.readings) < rc.maxEntries {
+				rc.readings[key] = rr
+			}
+			rc.mu.Unlock()
+			return rr
+		}
+	}
 	return readingFromEntriesInternal(src, id, entries, base, true)
 }
 

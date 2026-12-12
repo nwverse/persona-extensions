@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -232,6 +233,56 @@ func (c *segColdStore) streamSegment(kind string, verify bool, fn func(line []by
 		}
 	}
 	return nil
+}
+
+func (c *segColdStore) streamSegmentWithOffset(kind string, fn func(off int64, line []byte) error) error {
+	if c == nil || c.man == nil {
+		return nil
+	}
+	seg := c.man.segment(kind)
+	if seg == nil {
+		return nil
+	}
+	f, err := os.Open(c.path(seg))
+	if err != nil {
+		return fmt.Errorf("cold tier: open %s: %w", seg.File, err)
+	}
+	defer f.Close()
+	br := bufio.NewReaderSize(f, 256*1024)
+	var off int64
+	for {
+		line, rerr := ReadLineBounded(br, coldSegMaxLine)
+		lineOff := off
+		off += int64(len(line))
+		if len(bytes.TrimSpace(line)) > 0 {
+			if err := fn(lineOff, line); err != nil {
+				if errors.Is(err, ErrStopStream) {
+					return nil
+				}
+				return err
+			}
+		}
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			return fmt.Errorf("cold tier: read %s: %w", seg.File, rerr)
+		}
+	}
+	return nil
+}
+
+func extractColdRecordID(line []byte) string {
+	if id, ok := extractJSONID(line); ok {
+		return id
+	}
+	var head struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(line, &head); err != nil {
+		return ""
+	}
+	return head.ID
 }
 
 func (c *segColdStore) LookupEntry(id string) (*entry.Entry, bool, error) {
@@ -488,6 +539,184 @@ func (l *ColdPersonLoader) Close() {
 	}
 	l.byPerson = nil
 	l.byNorm = nil
+}
+
+type coldEntryOffset struct {
+	entryOff int64
+	entryLen int
+	evOff    int64
+	evLen    int
+}
+
+// ColdEntryBatchLookup is a short-lived, pass-scoped, concurrency-safe cold
+// entry reader. On the first Lookup it scans the cold entries and evidence
+// segments once to build a compact byte-offset index, then serves every
+// subsequent hit via O(1) ReadAt and every missing ID via an O(1) negative
+// check with zero disk I/O. Call Close when the pass finishes to release all
+// open file handles and transient index memory (zero steady-state RAM).
+type ColdEntryBatchLookup struct {
+	st        *State
+	cs        *segColdStore
+	mu        sync.Mutex
+	initDone  bool
+	closed    bool
+	offsets   map[string]coldEntryOffset
+	fallback  map[string]*entry.Entry
+	entryFile *os.File
+	evFile    *os.File
+	buf       []byte
+}
+
+// NewColdEntryBatchLookup prepares a lazy, pass-scoped batch reader over s's
+// unloaded cold tier. Returns nil when s has no unloaded cold tier (zero I/O).
+// Always call Close when done.
+func (s *State) NewColdEntryBatchLookup() *ColdEntryBatchLookup {
+	if s == nil || s.coldStore == nil {
+		return nil
+	}
+	cs, _ := s.coldStore.(*segColdStore)
+	return &ColdEntryBatchLookup{st: s, cs: cs}
+}
+
+func (l *ColdEntryBatchLookup) buildIndexLocked() {
+	l.initDone = true
+	if l.cs == nil || l.cs.man == nil {
+		return
+	}
+	entSeg := l.cs.man.segment(coldKindEntries)
+	if entSeg == nil {
+		return
+	}
+	if l.st.ColdScanHook != nil {
+		l.st.ColdScanHook()
+	}
+	capHint := entSeg.Records
+	if capHint < 0 {
+		capHint = 0
+	}
+	offsets := make(map[string]coldEntryOffset, capHint)
+	if err := l.cs.streamSegmentWithOffset(coldKindEntries, func(off int64, line []byte) error {
+		if id := extractColdRecordID(line); id != "" {
+			offsets[id] = coldEntryOffset{entryOff: off, entryLen: len(line)}
+		}
+		return nil
+	}); err != nil {
+		return
+	}
+	if evSeg := l.cs.man.segment(coldKindEvidence); evSeg != nil && len(offsets) > 0 {
+		_ = l.cs.streamSegmentWithOffset(coldKindEvidence, func(off int64, line []byte) error {
+			if id := extractColdRecordID(line); id != "" {
+				if loc, ok := offsets[id]; ok {
+					loc.evOff = off
+					loc.evLen = len(line)
+					offsets[id] = loc
+				}
+			}
+			return nil
+		})
+		if f, err := os.Open(l.cs.path(evSeg)); err == nil {
+			l.evFile = f
+		}
+	}
+	if len(offsets) > 0 {
+		if f, err := os.Open(l.cs.path(entSeg)); err == nil {
+			l.entryFile = f
+		}
+	}
+	l.offsets = offsets
+}
+
+// Lookup resolves a single cold entry (with evidence) by ID using O(1) ReadAt
+// against the indexed segment offsets, returning nil with zero disk scan for
+// absent IDs or after Close.
+func (l *ColdEntryBatchLookup) Lookup(id string) *entry.Entry {
+	if l == nil || l.st == nil {
+		return nil
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return nil
+	}
+	if l.st.ColdLookupHook != nil {
+		l.st.ColdLookupHook(id)
+	}
+	if l.cs == nil {
+		if !l.initDone {
+			l.initDone = true
+			if l.st.ColdScanHook != nil {
+				l.st.ColdScanHook()
+			}
+			l.fallback = map[string]*entry.Entry{}
+			_ = l.st.coldStore.StreamEntries(func(e *entry.Entry) error {
+				if e != nil && e.ID != "" {
+					l.fallback[e.ID] = e
+				}
+				return nil
+			})
+		}
+		return l.fallback[id]
+	}
+	if !l.initDone {
+		l.buildIndexLocked()
+	}
+	loc, ok := l.offsets[id]
+	if !ok || loc.entryLen <= 0 || loc.entryLen > coldSegMaxLine || l.entryFile == nil {
+		return nil
+	}
+	if cap(l.buf) < loc.entryLen {
+		l.buf = make([]byte, loc.entryLen)
+	} else {
+		l.buf = l.buf[:loc.entryLen]
+	}
+	if _, err := l.entryFile.ReadAt(l.buf, loc.entryOff); err != nil && !errors.Is(err, io.EOF) {
+		return nil
+	}
+	e := &entry.Entry{}
+	if err := json.Unmarshal(bytes.TrimSpace(l.buf), e); err != nil {
+		return nil
+	}
+	if loc.evLen > 0 && loc.evLen <= coldSegMaxLine && l.evFile != nil {
+		if cap(l.buf) < loc.evLen {
+			l.buf = make([]byte, loc.evLen)
+		} else {
+			l.buf = l.buf[:loc.evLen]
+		}
+		if _, err := l.evFile.ReadAt(l.buf, loc.evOff); err != nil && !errors.Is(err, io.EOF) {
+			return nil
+		}
+		var rec coldEvidenceRec
+		if err := json.Unmarshal(bytes.TrimSpace(l.buf), &rec); err != nil {
+			return nil
+		}
+		e.Evidence = rec.Evidence
+	}
+	return e
+}
+
+// Close releases open file handles and transient index memory held by l.
+func (l *ColdEntryBatchLookup) Close() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = true
+	if l.entryFile != nil {
+		_ = l.entryFile.Close()
+		l.entryFile = nil
+	}
+	if l.evFile != nil {
+		_ = l.evFile.Close()
+		l.evFile = nil
+	}
+	l.offsets = nil
+	l.fallback = nil
+	l.buf = nil
 }
 
 // ColdEntriesForPerson fetches cold-tier entries belonging to persons or aliasTokens on demand (zero steady RAM).

@@ -1,0 +1,509 @@
+package settle
+
+import (
+	"fmt"
+	"reflect"
+	"sort"
+	"sync/atomic"
+	"testing"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+)
+
+func withClaimPerfCounters(t *testing.T) (counting, selfCheck *atomic.Int64) {
+	t.Helper()
+	var cCount, sCount atomic.Int64
+	prevC := claimCountingCounter.Swap(&cCount)
+	prevS := claimsSelfCheckFullCounter.Swap(&sCount)
+	t.Cleanup(func() {
+		claimCountingCounter.Store(prevC)
+		claimsSelfCheckFullCounter.Store(prevS)
+	})
+	return &cCount, &sCount
+}
+
+func foldWithFullSelfCheckReference(r ClaimsReading, corrections []ClaimsCorrection, now string, hubReincluded bool) WireApplicability {
+	w := FoldForWire(r, corrections, now, hubReincluded)
+	ref := w
+	ref.Inexact = append([]string(nil), w.Inexact...)
+	ref.Violations = append([]string(nil), w.Violations...)
+	claimsFoldSelfCheck(&ref, r, corrections, now)
+	sort.Strings(ref.Inexact)
+	sort.Strings(ref.Violations)
+	return ref
+}
+
+func TestFoldForWire_FastPathZeroSessionEnum(t *testing.T) {
+	counting, selfCheck := withClaimPerfCounters(t)
+
+	trivialCases := []struct {
+		name string
+		r    ClaimsReading
+	}{
+		{
+			name: "single unstated project origin",
+			r: readOne(t, buildClaims(t, obsSpec{
+				key:  entry.ClaimKey{Ss: entry.ClaimStated},
+				unit: "chats/synth-fp-1",
+				day:  "2026-12-01",
+				rows: []entry.ClaimCoord{wsRow("project-build")},
+			}), ClaimsContext{ID: "synth-fp-1", KnownProjects: []string{"project-build"}}),
+		},
+		{
+			name: "single direct limited project",
+			r: readOne(t, buildClaims(t, obsSpec{
+				key:  entry.ClaimKey{Sc: scProject("project-deploy"), Ss: entry.ClaimStated, D: true},
+				unit: "chats/synth-fp-2",
+				day:  "2026-12-01",
+				rows: []entry.ClaimCoord{wsRow("project-deploy")},
+			}), ClaimsContext{ID: "synth-fp-2", KnownProjects: []string{"project-deploy"}}),
+		},
+		{
+			name: "single direct unlimited global",
+			r: readOne(t, buildClaims(t, obsSpec{
+				key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true},
+				unit: "chats/synth-fp-3",
+				day:  "2026-12-01",
+				rows: []entry.ClaimCoord{mainRow()},
+			}), ClaimsContext{ID: "synth-fp-3"}),
+		},
+		{
+			name: "single direct unlimited lifetime",
+			r: readOne(t, buildClaims(t, obsSpec{
+				key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{Lt: true}},
+				unit: "chats/synth-fp-4",
+				day:  "2026-12-01",
+				rows: []entry.ClaimCoord{mainRow()},
+			}), ClaimsContext{ID: "synth-fp-4"}),
+		},
+		{
+			name: "single actor-limited group",
+			r: readOne(t, buildClaims(t, obsSpec{
+				key:  entry.ClaimKey{Sc: scProject("project-build"), Ss: entry.ClaimStated, D: true, To: []string{string(ActorWorker)}},
+				unit: "agents/synth-fp-5",
+				day:  "2026-12-01",
+				rows: []entry.ClaimCoord{agentRow("project-build")},
+			}), ClaimsContext{ID: "synth-fp-5", KnownProjects: []string{"project-build"}}),
+		},
+	}
+
+	for _, tc := range trivialCases {
+		t.Run(tc.name, func(t *testing.T) {
+			counting.Store(0)
+			selfCheck.Store(0)
+
+			got := FoldForWire(tc.r, nil, now15, true)
+			if n := counting.Load(); n != 0 {
+				t.Fatalf("FoldForWire claimCounting calls = %d, want 0", n)
+			}
+			if n := selfCheck.Load(); n != 0 {
+				t.Fatalf("FoldForWire full self-check calls = %d, want 0", n)
+			}
+
+			counting.Store(0)
+			reasons := ReadingUserPartialExclusionReasons(tc.r, nil, now15)
+			if len(reasons) != 0 {
+				t.Fatalf("ReadingUserPartialExclusionReasons = %v, want empty", reasons)
+			}
+			if n := counting.Load(); n != 0 {
+				t.Fatalf("ReadingUserPartialExclusionReasons claimCounting calls = %d, want 0", n)
+			}
+
+			// Verify 100% field-by-field parity with full claimsFoldSelfCheck.
+			ref := foldWithFullSelfCheckReference(tc.r, nil, now15, true)
+			if !reflect.DeepEqual(got, ref) {
+				t.Fatalf("fast-path fold diverged from full self-check:\ngot: %+v\nref: %+v", got, ref)
+			}
+		})
+	}
+
+	// Multi-group reading without TriLimited time: foldWhen and
+	// ReadingUserPartialExclusionReasons must still run zero session scans,
+	// while FoldForWire runs full claimsFoldSelfCheck for multi-group parity.
+	multi := readOne(t, buildClaims(t,
+		obsSpec{
+			key:  entry.ClaimKey{Sc: scProject("project-build"), Ss: entry.ClaimStated, D: true},
+			unit: "chats/synth-fp-m1",
+			day:  "2026-12-01",
+			rows: []entry.ClaimCoord{wsRow("project-build")},
+		},
+		obsSpec{
+			key:  entry.ClaimKey{Sc: scProject("project-deploy"), Ss: entry.ClaimStated, D: true},
+			unit: "chats/synth-fp-m2",
+			day:  "2026-12-02",
+			rows: []entry.ClaimCoord{wsRow("project-deploy")},
+		},
+	), ClaimsContext{ID: "synth-fp-multi", KnownProjects: []string{"project-build", "project-deploy"}})
+
+	counting.Store(0)
+	var whenOnly WireApplicability
+	foldWhen(&whenOnly, claimLiveGroups(multi), nil, now15)
+	if n := counting.Load(); n != 0 {
+		t.Fatalf("multi-group foldWhen without TriLimited claimCounting = %d, want 0", n)
+	}
+	if whenOnly.When.Mode != WireModeUnstated {
+		t.Fatalf("multi-group foldWhen mode = %q, want %q", whenOnly.When.Mode, WireModeUnstated)
+	}
+
+	counting.Store(0)
+	if rs := ReadingUserPartialExclusionReasons(multi, nil, now15); len(rs) != 0 {
+		t.Fatalf("multi-group ReadingUserPartialExclusionReasons = %v, want empty", rs)
+	}
+	if n := counting.Load(); n != 0 {
+		t.Fatalf("multi-group ReadingUserPartialExclusionReasons claimCounting = %d, want 0", n)
+	}
+
+	selfCheck.Store(0)
+	wMulti := FoldForWire(multi, nil, now15, true)
+	if n := selfCheck.Load(); n == 0 {
+		t.Fatal("multi-group FoldForWire must run full claimsFoldSelfCheck")
+	}
+	if len(wMulti.Violations) != 0 {
+		t.Fatalf("multi-group FoldForWire violations = %v, want empty", wMulti.Violations)
+	}
+
+	// Complex single-group cases must not bypass full self-check.
+	t.Run("complex cases retain full self-check", func(t *testing.T) {
+		// 1. User place exclusion correction.
+		exclPlace := Place{System: SystemPersona, Project: "project-staging"}
+		corrs := []ClaimsCorrection{{
+			Event: ApplicabilityCorrection{
+				ID:    "corr-fp-1",
+				At:    "2026-12-02T00:00:00Z",
+				Type:  ApplicabilityNotHere,
+				Place: &exclPlace,
+			},
+		}}
+		rExcl := readOne(t, buildClaims(t, obsSpec{
+			key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true},
+			unit: "chats/synth-fp-c1",
+			day:  "2026-12-01",
+			rows: []entry.ClaimCoord{mainRow()},
+		}), ClaimsContext{ID: "synth-fp-c1", Corrections: corrs})
+		selfCheck.Store(0)
+		wExcl := FoldForWire(rExcl, corrs, now15, true)
+		if selfCheck.Load() == 0 {
+			t.Fatal("single group with correction must run full self-check")
+		}
+		if len(wExcl.Violations) != 0 {
+			t.Fatalf("correction fold violations = %v", wExcl.Violations)
+		}
+
+		// 2. Space + project multi-coordinate origin must still report cite_node_without_space.
+		rSpaceProj := readOne(t, buildClaims(t, obsSpec{
+			key:  entry.ClaimKey{Ss: entry.ClaimStated},
+			unit: "chats/synth-fp-c2",
+			day:  "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "S1", Sp: "space-ops", Ws: "project-build", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		}), ClaimsContext{ID: "synth-fp-c2", KnownProjects: []string{"project-build"}})
+		selfCheck.Store(0)
+		wSP := FoldForWire(rSpaceProj, nil, now15, true)
+		if selfCheck.Load() == 0 {
+			t.Fatal("space+project origin must run full self-check")
+		}
+		if !hasReason(wSP.Inexact, FoldInexactCiteNodeWithoutSpace) {
+			t.Fatalf("space+project origin inexact = %v, want %s", wSP.Inexact, FoldInexactCiteNodeWithoutSpace)
+		}
+
+		// 3. External system origin must run full self-check.
+		rExt := readOne(t, buildClaims(t, obsSpec{
+			key:  entry.ClaimKey{Ss: entry.ClaimStated},
+			unit: "threads/synth-fp-c3",
+			day:  "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "legacy-tracker", Ws: "project-build"}},
+		}), ClaimsContext{ID: "synth-fp-c3"})
+		selfCheck.Store(0)
+		wExt := FoldForWire(rExt, nil, now15, true)
+		if selfCheck.Load() == 0 {
+			t.Fatal("external system origin must run full self-check")
+		}
+		if !hasReason(wExt.Inexact, FoldInexactExternalInner) {
+			t.Fatalf("external system origin inexact = %v, want %s", wExt.Inexact, FoldInexactExternalInner)
+		}
+
+		// 4. Limited time window must run full self-check and keep exact window.
+		rTimed := readOne(t, buildClaims(t, obsSpec{
+			key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{F: "2026-12-01", U: "2026-12-31"}},
+			unit: "chats/synth-fp-c4",
+			day:  "2026-12-01",
+			rows: []entry.ClaimCoord{mainRow()},
+		}), ClaimsContext{ID: "synth-fp-c4"})
+		selfCheck.Store(0)
+		wTimed := FoldForWire(rTimed, nil, now15, true)
+		if selfCheck.Load() == 0 {
+			t.Fatal("TriLimited group must run full self-check")
+		}
+		if wTimed.When.Mode != WireModeLimited || wTimed.When.Start != "2026-12-01" || wTimed.When.End == nil || wTimed.When.End.Date != "2026-12-31" {
+			t.Fatalf("TriLimited fold when = %+v", wTimed.When)
+		}
+	})
+}
+
+// buildContractMembersUnmemoizedRef is an independent un-memoized depth-6
+// reference builder used only for exact parity checks in DAG tests.
+func buildContractMembersUnmemoizedRef(
+	tops []*entry.Entry,
+	lookup func(string) *entry.Entry,
+	corrections func(string) []ClaimsCorrection,
+) []ClaimsMember {
+	pathVisited := map[string]bool{}
+	var walk func(e *entry.Entry, depth int) (ClaimsMember, bool)
+	walk = func(e *entry.Entry, depth int) (ClaimsMember, bool) {
+		if e == nil || !e.Live() {
+			return ClaimsMember{}, false
+		}
+		if pathVisited[e.ID] {
+			return ClaimsMember{}, false
+		}
+		pathVisited[e.ID] = true
+		defer delete(pathVisited, e.ID)
+		var mc []ClaimsCorrection
+		if corrections != nil {
+			mc = corrections(e.ID)
+		}
+		m := ClaimsMember{ID: e.ID, Corrections: mc}
+		if !EntryIsMemberContainer(e) {
+			m.Entry = e
+			m.Born = entry.ClaimBirthChannel(e)
+			m.Claims = e.Claims
+			return m, true
+		}
+		if depth < claimsMemberMaxDepth && lookup != nil {
+			seen := map[string]bool{e.ID: true}
+			for _, sid := range e.Members {
+				if sid == "" || seen[sid] {
+					continue
+				}
+				seen[sid] = true
+				if se := lookup(sid); se != nil {
+					if child, ok := walk(se, depth+1); ok {
+						m.Members = append(m.Members, child)
+					}
+				}
+			}
+		}
+		return m, true
+	}
+	var out []ClaimsMember
+	for _, e := range tops {
+		if m, ok := walk(e, 1); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func readClaimsMembersUnmemoizedRef(members []ClaimsMember, ctx ClaimsContext) ClaimsReading {
+	ensureClaimsContextSets(&ctx)
+	r := ClaimsReading{ID: ctx.ID, supersede: ClaimsSupersession}
+	entryOwn := claimResolve(ctx.Corrections)
+	visited := map[string]bool{}
+	var walk func(ms []ClaimsMember, inherited []ClaimsCorrection, depth int)
+	walk = func(ms []ClaimsMember, inherited []ClaimsCorrection, depth int) {
+		if depth > claimsMemberMaxDepth {
+			return
+		}
+		for _, m := range ms {
+			if m.Dead || (m.Entry != nil && !m.Entry.Live()) {
+				continue
+			}
+			if m.ID != "" {
+				if visited[m.ID] {
+					continue
+				}
+				visited[m.ID] = true
+			}
+			kept, _ := memberExclusions(m.Corrections)
+			own := mergeCorrectionsByAt(kept, inherited)
+			mctx := ctx
+			mctx.Corrections = mergeCorrectionsByAt(own, entryOwn)
+			if m.Entry != nil {
+				mctx.Seed = m.Entry.Seed
+				mctx.PersonFact = entryPersonFact(m.Entry)
+			}
+			baseCtx := mctx
+			baseCtx.Corrections = entryOwn
+			for _, g := range readMember(m, mctx, r.supersede) {
+				r.Groups = append(r.Groups, memberWidenWithinRange(g, baseCtx, own))
+			}
+			if len(m.Members) > 0 {
+				walk(m.Members, own, depth+1)
+			}
+			if m.ID != "" {
+				delete(visited, m.ID)
+			}
+		}
+	}
+	walk(members, nil, 1)
+	return r
+}
+
+func TestBuildContractMembers_DiamondDAGMemoized(t *testing.T) {
+	// Construct a depth-6 diamond DAG with 2^5 = 32 root-to-leaf paths over
+	// 11 shared nodes, plus two top-level parent containers sharing the same
+	// diamond (13 distinct nodes total).
+	entries := map[string]*entry.Entry{}
+
+	makeLeaf := func(id, project, unit string) *entry.Entry {
+		ev := []entry.Evidence{{
+			Source: "S1", Ref: unit, Day: "2026-12-01",
+			Workspace: project, Who: entry.WhoSelf, Role: "user",
+			SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+		}}
+		c := buildClaims(t, obsSpec{
+			key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true},
+			unit: unit,
+			day:  "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "S1", Ws: project, Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		})
+		c.SetSeen(ev)
+		return &entry.Entry{
+			ID: id, Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+			Status: entry.Stable, Origin: entry.Behavior,
+			Text:     "Verify container image digest before deployment in " + project,
+			Evidence: ev, Claims: c,
+		}
+	}
+
+	leafA := makeLeaf("dag-l6-a", "project-build", "chats/synth-dag-a")
+	leafB := makeLeaf("dag-l6-b", "project-deploy", "chats/synth-dag-b")
+	entries[leafA.ID] = leafA
+	entries[leafB.ID] = leafB
+
+	nextMembers := []string{leafA.ID, leafB.ID}
+	for layer := 5; layer >= 2; layer-- {
+		idA := fmt.Sprintf("dag-l%d-a", layer)
+		idB := fmt.Sprintf("dag-l%d-b", layer)
+		entries[idA] = &entry.Entry{
+			ID: idA, Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Class,
+			Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic container " + idA,
+			Members: append([]string(nil), nextMembers...),
+		}
+		entries[idB] = &entry.Entry{
+			ID: idB, Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Class,
+			Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic container " + idB,
+			Members: append([]string(nil), nextMembers...),
+		}
+		nextMembers = []string{idA, idB}
+	}
+
+	root := &entry.Entry{
+		ID: "dag-l1-root", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Abstract,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic abstract root",
+		Members: append([]string(nil), nextMembers...),
+	}
+	entries[root.ID] = root
+
+	// 1. Single-root depth-6 diamond (32 paths): lookup and corrections stay O(V),
+	// and ReadClaimsMembers produces deduplicated r.Groups with zero duplicates.
+	var lookupCalls, corrCalls int
+	lookup := func(id string) *entry.Entry {
+		lookupCalls++
+		return entries[id]
+	}
+	corrFn := func(id string) []ClaimsCorrection {
+		corrCalls++
+		return nil
+	}
+
+	members := BuildContractMembers([]*entry.Entry{root}, lookup, corrFn, entry.ClaimBirthChannel, true)
+	const nodeCount = 11
+	if lookupCalls > nodeCount {
+		t.Fatalf("diamond DAG lookup calls = %d, want <= %d (O(V), not exponential)", lookupCalls, nodeCount)
+	}
+	if corrCalls > nodeCount {
+		t.Fatalf("diamond DAG corrections calls = %d, want <= %d (O(V))", corrCalls, nodeCount)
+	}
+
+	ctx := ClaimsContext{ID: root.ID, KnownProjects: []string{"project-build", "project-deploy"}}
+	reading := ReadClaimsMembers(members, ctx)
+	if len(reading.Groups) != 2 {
+		t.Fatalf("deduplicated r.Groups len = %d, want 2 (no duplicate groups from 32 paths)", len(reading.Groups))
+	}
+
+	// Verify exact parity against un-memoized reference across probe sessions and FoldForWire.
+	refMembers := buildContractMembersUnmemoizedRef([]*entry.Entry{root}, func(id string) *entry.Entry { return entries[id] }, nil)
+	refReading := readClaimsMembersUnmemoizedRef(refMembers, ctx)
+	if len(refReading.Groups) != 32 {
+		t.Fatalf("reference un-memoized groups = %d, want 32 (confirming diamond multiplicity)", len(refReading.Groups))
+	}
+	probes := []SessionFacts{
+		sessMain(now15),
+		sessProject("project-build", now15),
+		sessProject("project-deploy", now15),
+		sessProject("project-other", now15),
+	}
+	for _, f := range probes {
+		if got, want := MatchClaims(reading, f), MatchClaims(refReading, f); !reflect.DeepEqual(got, want) {
+			t.Fatalf("MatchClaims parity failed at %+v:\ngot:  %+v\nwant: %+v", f, got, want)
+		}
+	}
+	if gotW, wantW := FoldForWire(reading, nil, now15, true), FoldForWire(refReading, nil, now15, true); !reflect.DeepEqual(gotW, wantW) {
+		t.Fatalf("FoldForWire parity failed:\ngot:  %+v\nwant: %+v", gotW, wantW)
+	}
+
+	// 2. Two parent containers sharing the same diamond (13 distinct nodes total):
+	// parentA carries a user exclusion on project-build while parentB carries none.
+	// Memoization must isolate inherited exclusions so parentB still matches
+	// project-build while parentA excludes it, matching the un-memoized reference.
+	parentA := &entry.Entry{
+		ID: "dag-parent-a", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Abstract,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic parent A",
+		Members: []string{"dag-l3-a", "dag-l3-b"},
+	}
+	parentB := &entry.Entry{
+		ID: "dag-parent-b", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Abstract,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic parent B",
+		Members: []string{"dag-l3-a", "dag-l3-b"},
+	}
+	entries[parentA.ID] = parentA
+	entries[parentB.ID] = parentB
+
+	exclBuild := Place{System: SystemPersona, Project: "project-build"}
+	parentCorr := func(id string) []ClaimsCorrection {
+		if id == parentA.ID {
+			return []ClaimsCorrection{{
+				Event: ApplicabilityCorrection{
+					ID:    "corr-dag-parent-a",
+					At:    "2026-12-02T00:00:00Z",
+					Type:  ApplicabilityNotHere,
+					Place: &exclBuild,
+				},
+			}}
+		}
+		return nil
+	}
+
+	lookupCalls = 0
+	sharedMembers := BuildContractMembers([]*entry.Entry{parentA, parentB}, lookup, parentCorr, entry.ClaimBirthChannel, true)
+	if lookupCalls > len(entries) {
+		t.Fatalf("shared-parent diamond lookup calls = %d, want <= %d", lookupCalls, len(entries))
+	}
+
+	sharedCtx := ClaimsContext{ID: "dag-shared-line", KnownProjects: []string{"project-build", "project-deploy"}}
+	gotShared := ReadClaimsMembers(sharedMembers, sharedCtx)
+	refSharedMembers := buildContractMembersUnmemoizedRef([]*entry.Entry{parentA, parentB}, func(id string) *entry.Entry { return entries[id] }, parentCorr)
+	refShared := readClaimsMembersUnmemoizedRef(refSharedMembers, sharedCtx)
+
+	// Under parentA alone, project-build is excluded; under both parentA + parentB,
+	// parentB's unexcluded branch keeps project-build shown, matching the reference.
+	onlyAMembers := BuildContractMembers([]*entry.Entry{parentA}, func(id string) *entry.Entry { return entries[id] }, parentCorr, entry.ClaimBirthChannel, true)
+	onlyAReading := ReadClaimsMembers(onlyAMembers, ClaimsContext{ID: parentA.ID, KnownProjects: []string{"project-build", "project-deploy"}})
+	if m := MatchClaims(onlyAReading, sessProject("project-build", now15)); m.Shown {
+		t.Fatalf("parentA alone should hide project-build via inherited exclusion, got %+v", m)
+	}
+	if m := MatchClaims(gotShared, sessProject("project-build", now15)); !m.Shown {
+		t.Fatalf("parentA + parentB must keep project-build shown via parentB's unexcluded branch, got %+v", m)
+	}
+	if len(gotShared.Groups) != 4 {
+		t.Fatalf("parentA (2 excluded groups) + parentB (2 unexcluded groups) = %d groups, want 4", len(gotShared.Groups))
+	}
+	for _, f := range probes {
+		if got, want := MatchClaims(gotShared, f), MatchClaims(refShared, f); !reflect.DeepEqual(got, want) {
+			t.Fatalf("shared-parent MatchClaims parity failed at %+v:\ngot:  %+v\nwant: %+v", f, got, want)
+		}
+	}
+	if gotW, wantW := FoldForWire(gotShared, nil, now15, true), FoldForWire(refShared, nil, now15, true); !reflect.DeepEqual(gotW, wantW) {
+		t.Fatalf("shared-parent FoldForWire parity failed:\ngot:  %+v\nwant: %+v", gotW, wantW)
+	}
+}
