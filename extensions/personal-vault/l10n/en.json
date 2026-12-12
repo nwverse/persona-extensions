@@ -1,10 +1,10 @@
 {
   "name": "Personal Vault",
-  "description": "Store addresses, contacts and invoice details in an encrypted local vault. Look up fields by sensitivity level and approve each assistant edit on your phone.",
+  "description": "Store addresses, contacts, invoices, bank cards, documents, utility IDs, and health info in an encrypted local vault with optional Argon2id master passphrase locking, expiry alerts, L1-L3 sensitivity controls, and phone-approved assistant writes.",
   "secrets": {
     "vault_key": {
       "title": "Local encryption key",
-      "description": "Enter 32 random bytes once as 64 hexadecimal digits to unlock the vault. Keep a separate backup outside Persona and off this device. Never share the key in chat."
+      "description": "Enter 32 random bytes once as 64 hexadecimal digits for key mode (optional when master passphrase locking is enabled). Keep a separate backup outside Persona and off this device. Never share the key in chat."
     }
   },
   "ui": {"personal-vault": "Personal Vault"}

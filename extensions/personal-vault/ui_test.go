@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
@@ -29,11 +30,17 @@ type uiHarness struct {
 }
 
 func startVaultHost(t *testing.T, locale string, seed func(svc *vault.Service)) *uiHarness {
+	return startVaultHostWithApp(t, newVaultApp(), locale, testVaultKey, seed)
+}
+
+func startVaultHostWithApp(t *testing.T, app *vaultApp, locale, vaultKey string, seed func(svc *vault.Service)) *uiHarness {
 	t.Helper()
 	var dataDir string
-	host := exttest.StartWith(t, manifest, exttest.Serve(t, program()), func(params *wire.InitializeParams) {
+	host := exttest.StartWith(t, manifest, exttest.Serve(t, programWithApp(app)), func(params *wire.InitializeParams) {
 		dataDir = params.Extension.DataDir
-		params.Secrets = map[string]string{"vault_key": testVaultKey}
+		if vaultKey != "" {
+			params.Secrets = map[string]string{"vault_key": vaultKey}
+		}
 		params.Hub.Locale = locale
 		if seed != nil {
 			st, err := store.Open(dataDir, testVaultKey)
@@ -616,7 +623,7 @@ func TestBilingualViewsAndRecipeLabelsWithinLimits(t *testing.T) {
 		})
 	}
 	// Verify every built-in recipe label fits segmented <= 12 runes in both languages.
-	ids := []string{recipeAll, recipeCustom}
+	ids := []string{recipeAll, recipeCustom, "bank_transfer", "emergency_card"}
 	for _, rc := range vault.Recipes() {
 		ids = append(ids, rc.ID)
 	}
@@ -624,13 +631,455 @@ func TestBilingualViewsAndRecipeLabelsWithinLimits(t *testing.T) {
 		l := langFor(loc)
 		for _, id := range ids {
 			label := l.recipeLabel(id)
-			if len([]rune(label)) > 12 {
-				t.Errorf("locale %s recipe %s label %q exceeds 12 runes", loc, id, label)
+			if label == id || len([]rune(label)) > 12 {
+				t.Errorf("locale %s recipe %s label %q invalid or exceeds 12 runes", loc, id, label)
+			}
+		}
+		for _, tmpl := range vault.Templates() {
+			if name := l.templateName(tmpl.ID); name == tmpl.ID || name == "" {
+				t.Errorf("locale %s template %s missing localized name", loc, tmpl.ID)
+			}
+			if short := l.templateShort(tmpl.ID); short == tmpl.ID || len([]rune(short)) > 12 {
+				t.Errorf("locale %s template %s short %q invalid", loc, tmpl.ID, short)
+			}
+			for _, f := range tmpl.Fields {
+				if lbl := l.fieldLabel(f.Key, f.Label); lbl == f.Key || lbl == "" {
+					t.Errorf("locale %s template %s field %s missing localized label", loc, tmpl.ID, f.Key)
+				}
 			}
 		}
 	}
 	// Verify parseTags handles Chinese & English separators and deduplicates.
 	if got := parseTags("高频，收件、快递; 高频, work"); !slices.Equal(got, []string{"高频", "收件", "快递", "work"}) {
 		t.Fatalf("parseTags: got %v", got)
+	}
+}
+
+func TestSecuritySettingsEnableChangeDisablePassphrase(t *testing.T) {
+	const (
+		pass1 = "alpha-vault-passphrase-1"
+		pass2 = "beta-vault-passphrase-2"
+	)
+
+	// 1. Empty vault: security panel safely guides user to create first record before enabling passphrase.
+	emptyH := startVaultHost(t, "zh-Hans", nil)
+	emptyH.render()
+	_, emptySec := emptyH.act("nav:security", nil)
+	rawEmptySec := assertValidView(t, emptySec, pass1, pass2)
+	if !strings.Contains(rawEmptySec, "去新建第一条记录") {
+		t.Fatalf("empty vault security panel should guide record creation first: %s", rawEmptySec)
+	}
+
+	// 2. Seeded vault in key mode -> Enable -> verify old vault_key cannot open -> Change -> Disable -> verify vault_key works again!
+	h := startVaultHost(t, "zh-Hans", seedSampleVault(t))
+	h.render()
+	_, secView := h.act("nav:security", nil)
+	secBody := assertValidView(t, secView, pass1, pass2)
+	for _, want := range []string{"免密模式", "轮换全新数据密钥", "历史托管密钥将永久失效", "主密码无法找回", "离线备份"} {
+		if !strings.Contains(secBody, want) {
+			t.Errorf("security view missing warning text %q", want)
+		}
+	}
+	enableAct := findAction(secView, "enable_passphrase")
+	if enableAct == nil || enableAct.Confirm == "" {
+		t.Fatalf("enable_passphrase action must carry confirmation warning: %+v", enableAct)
+	}
+
+	// Missing ack_rotate must be rejected.
+	_, noAck := h.act("enable_passphrase", map[string]string{
+		"new_passphrase": pass1, "confirm_passphrase": pass1, "ack_rotate": "false",
+	})
+	if !strings.Contains(assertValidView(t, noAck, pass1), "请先勾选确认") {
+		t.Fatal("enable_passphrase without ack_rotate must be rejected")
+	}
+
+	// Short passphrase must be rejected.
+	_, shortView := h.act("enable_passphrase", map[string]string{
+		"new_passphrase": "short", "confirm_passphrase": "short", "ack_rotate": "true",
+	})
+	if !strings.Contains(assertValidView(t, shortView, "short"), "至少需要 8 个") {
+		t.Fatal("short passphrase must be rejected")
+	}
+
+	// Mismatched confirmation must be rejected.
+	_, mismatchView := h.act("enable_passphrase", map[string]string{
+		"new_passphrase": pass1, "confirm_passphrase": pass2, "ack_rotate": "true",
+	})
+	if !strings.Contains(assertValidView(t, mismatchView, pass1, pass2), "不一致") {
+		t.Fatal("mismatched passphrase confirmation must be rejected")
+	}
+
+	// Valid enable succeeds, rotates DEK, invalidates old vault_key, and never echoes passphrase!
+	res, enabledView := h.act("enable_passphrase", map[string]string{
+		"new_passphrase": pass1, "confirm_passphrase": pass1, "ack_rotate": "true",
+	})
+	if res.Toast != "主密码已启用" {
+		t.Fatalf("enable_passphrase toast: got %q", res.Toast)
+	}
+	enabledBody := assertValidView(t, enabledView, pass1, pass2)
+	if !strings.Contains(enabledBody, "Argon2id 主密码保护已启用") || !strings.Contains(enabledBody, "立即锁定") {
+		t.Fatalf("expected enabled passphrase state: %s", enabledBody)
+	}
+	// Old vault_key MUST NOT open the vault!
+	if _, err := store.Open(h.dataDir, testVaultKey); !errors.Is(err, store.ErrPassphraseRequired) {
+		t.Fatalf("old vault_key opened passphrase vault: err=%v, want ErrPassphraseRequired", err)
+	}
+	probe, err := store.Probe(h.dataDir)
+	if err != nil || probe.KeyMode != store.KeyModePassphrase {
+		t.Fatalf("probe after enable: %+v, err=%v", probe, err)
+	}
+
+	// Change passphrase: wrong current rejected, correct current succeeds!
+	_, badCur := h.act("change_passphrase", map[string]string{
+		"change_current_passphrase": "wrong-current-pass",
+		"change_new_passphrase":     pass2,
+		"change_confirm_passphrase": pass2,
+	})
+	if !strings.Contains(assertValidView(t, badCur, "wrong-current-pass", pass1, pass2), "当前主密码不正确") {
+		t.Fatal("change_passphrase with wrong current passphrase must fail")
+	}
+	res, changedView := h.act("change_passphrase", map[string]string{
+		"change_current_passphrase": pass1,
+		"change_new_passphrase":     pass2,
+		"change_confirm_passphrase": pass2,
+	})
+	if res.Toast != "主密码已更新" {
+		t.Fatalf("change_passphrase toast: got %q", res.Toast)
+	}
+	assertValidView(t, changedView, pass1, pass2)
+
+	// Lock, verify pass1 fails and pass2 unlocks!
+	h.act("lock_now", nil)
+	_, oldPassFail := h.act("unlock", map[string]string{"passphrase": pass1})
+	if !strings.Contains(assertValidView(t, oldPassFail, pass1, pass2), "主密码不正确") {
+		t.Fatal("old passphrase should fail after change_passphrase")
+	}
+	h.act("unlock", map[string]string{"passphrase": pass2})
+
+	// Disable passphrase: wrong current rejected, valid current + ack switches back to key mode!
+	h.act("nav:security", nil)
+	_, badDis := h.act("disable_passphrase", map[string]string{
+		"disable_current_passphrase": pass1, "ack_disable": "true",
+	})
+	if !strings.Contains(assertValidView(t, badDis, pass1, pass2), "当前主密码不正确") {
+		t.Fatal("disable_passphrase with wrong current passphrase must fail")
+	}
+	res, disabledView := h.act("disable_passphrase", map[string]string{
+		"disable_current_passphrase": pass2, "ack_disable": "true",
+	})
+	if res.Toast != "已切回免密模式" {
+		t.Fatalf("disable_passphrase toast: got %q", res.Toast)
+	}
+	assertValidView(t, disabledView, pass1, pass2)
+
+	probe, err = store.Probe(h.dataDir)
+	if err != nil || probe.KeyMode != store.KeyModeVaultKey {
+		t.Fatalf("probe after disable: %+v, err=%v", probe, err)
+	}
+	st, err := store.Open(h.dataDir, testVaultKey)
+	if err != nil {
+		t.Fatalf("vault_key open failed after disable_passphrase: %v", err)
+	}
+	owner, err := vault.NewService(st).InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI})
+	if err != nil || len(owner.Records) != 4 {
+		t.Fatalf("records after round-trip: len=%d, err=%v", len(owner.Records), err)
+	}
+
+	// 3. Disable passphrase without vault_key configured must guide user to configure vault_key first!
+	noKeyApp := newVaultApp()
+	var noKeyDir string
+	noKeyHost := exttest.StartWith(t, manifest, exttest.Serve(t, programWithApp(noKeyApp)), func(params *wire.InitializeParams) {
+		noKeyDir = params.Extension.DataDir
+		st, err := store.Open(noKeyDir, testVaultKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedSampleVault(t)(vault.NewService(st))
+		if _, err := st.EnablePassphrase(pass1); err != nil {
+			t.Fatal(err)
+		}
+		params.Hub.Locale = "en"
+	})
+	noKeyH := &uiHarness{t: t, host: noKeyHost, dataDir: noKeyDir, locale: "en", viewer: testDeviceID}
+	noKeyH.render()
+	noKeyH.act("unlock", map[string]string{"passphrase": pass1})
+	_, noKeySec := noKeyH.act("nav:security", nil)
+	noKeyBody := assertValidView(t, noKeySec, pass1)
+	if !strings.Contains(noKeyBody, "Valid vault_key not configured") || findAction(noKeySec, "disable_passphrase") != nil {
+		t.Fatalf("security panel without vault_key must block disable_passphrase: %s", noKeyBody)
+	}
+	_, forcedDis := noKeyH.act("disable_passphrase", map[string]string{
+		"disable_current_passphrase": pass1, "ack_disable": "true",
+	})
+	if !strings.Contains(assertValidView(t, forcedDis, pass1), "64-character hexadecimal vault_key") {
+		t.Fatal("direct disable_passphrase RPC without vault_key must fail with guidance")
+	}
+}
+
+func TestHomeDocumentExpiryAlertsNeverLeakL3(t *testing.T) {
+	fixedNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	app := newVaultApp()
+	app.now = func() time.Time { return fixedNow }
+
+	const (
+		secretExpired  = "E99998888"
+		secretSoon     = "110101199001019999"
+		secretUpcoming = "DL88887777"
+		secretFar      = "C77776666"
+	)
+
+	seedDocs := func(svc *vault.Service) {
+		must := func(v uint64, err error) uint64 {
+			if err != nil {
+				t.Fatal(err)
+			}
+			return v
+		}
+		v := uint64(0)
+		v = must(svc.Save(vault.ActorOwnerUI, v, vault.Change{
+			Subject: &vault.Subject{ID: "subj_self", Kind: vault.Person, Title: "本人"},
+		}))
+		v = must(svc.Save(vault.ActorOwnerUI, v, vault.Change{
+			Record: &vault.Record{
+				ID: "doc_expired", TemplateID: "document", SubjectID: "subj_self", Title: "旧护照",
+				Fields: map[string]string{
+					"doc_type": "护照", "holder_name": "示例人", "doc_number": secretExpired,
+					"expiry_date": "2026-05-27", // -5 days
+				},
+			},
+		}))
+		v = must(svc.Save(vault.ActorOwnerUI, v, vault.Change{
+			Record: &vault.Record{
+				ID: "doc_soon", TemplateID: "document", SubjectID: "subj_self", Title: "居民身份证",
+				Fields: map[string]string{
+					"doc_type": "身份证", "holder_name": "示例人", "doc_number": secretSoon,
+					"expiry_date": "2026-06-16", // +15 days
+				},
+			},
+		}))
+		v = must(svc.Save(vault.ActorOwnerUI, v, vault.Change{
+			Record: &vault.Record{
+				ID: "doc_upcoming", TemplateID: "document", SubjectID: "subj_self", Title: "驾驶证",
+				Fields: map[string]string{
+					"doc_type": "驾照", "holder_name": "示例人", "doc_number": secretUpcoming,
+					"expiry_date": "2026-07-31", // +60 days
+				},
+			},
+		}))
+		_ = must(svc.Save(vault.ActorOwnerUI, v, vault.Change{
+			Record: &vault.Record{
+				ID: "doc_far", TemplateID: "document", SubjectID: "subj_self", Title: "港澳通行证",
+				Fields: map[string]string{
+					"doc_type": "通行证", "holder_name": "示例人", "doc_number": secretFar,
+					"expiry_date": "2026-09-29", // +120 days (outside 90-day window)
+				},
+			},
+		}))
+	}
+
+	h := startVaultHostWithApp(t, app, "zh-Hans", testVaultKey, seedDocs)
+	home := h.render()
+	body := assertValidView(t, home, secretExpired, secretSoon, secretUpcoming, secretFar)
+
+	if len(home.Sections) == 0 || home.Sections[0].Key != "home-expiry-alerts" {
+		t.Fatalf("expected home-expiry-alerts as first section, got %+v", home.Sections)
+	}
+	alertItems := home.Sections[0].Items
+	if len(alertItems) != 3 {
+		t.Fatalf("expected 3 alerts within 90 days (excluding 120d doc), got %d", len(alertItems))
+	}
+	if alertItems[0].Badge == nil || alertItems[0].Badge.Tone != wire.ToneDanger || alertItems[0].Badge.Text != "已过期 5 天" {
+		t.Fatalf("expired badge mismatch: %+v", alertItems[0].Badge)
+	}
+	if alertItems[1].Badge == nil || alertItems[1].Badge.Tone != wire.ToneCaution || alertItems[1].Badge.Text != "剩余 15 天" {
+		t.Fatalf("30-day soon badge mismatch: %+v", alertItems[1].Badge)
+	}
+	if alertItems[2].Badge == nil || alertItems[2].Badge.Tone != wire.ToneCaution || alertItems[2].Badge.Text != "剩余 60 天" {
+		t.Fatalf("90-day upcoming badge mismatch: %+v", alertItems[2].Badge)
+	}
+	if !strings.Contains(body, "2026-05-27") || !strings.Contains(body, "2026-06-16") || !strings.Contains(body, "2026-07-31") {
+		t.Fatal("expiry dates missing from alert banner")
+	}
+
+	// Clicking an expiry alert row opens that document's detail view with masked doc_number and expiry badge.
+	_, detail := h.act("open_expiry_record:doc_expired", nil)
+	detailBody := assertValidView(t, detail, secretExpired)
+	if !strings.Contains(detailBody, "旧护照") || !strings.Contains(detailBody, "已过期 5 天") || !strings.Contains(detailBody, "****8888") {
+		t.Fatalf("document detail view mismatch: %s", detailBody)
+	}
+
+	// Also verify English rendering of expiry banner.
+	h.locale = "en"
+	h.act("back:home", nil)
+	enHome := h.render()
+	enBody := assertValidView(t, enHome, secretExpired, secretSoon, secretUpcoming, secretFar)
+	if !strings.Contains(enBody, "Expired 5d ago") || !strings.Contains(enBody, "15d left") || !strings.Contains(enBody, "60d left") {
+		t.Fatalf("English expiry badges missing: %s", enBody)
+	}
+}
+
+func TestPhase2SixTemplatesCRUDRevealRecipesAndDowngradeGuard(t *testing.T) {
+	h := startVaultHost(t, "zh-Hans", nil)
+	h.render()
+
+	// 1. Bank card: create, verify L3 card_number masked by default, reveal 4-line bank_xfer code block on trusted device!
+	h.act("nav:record_new", nil)
+	_, bankForm := h.act("pick_template:bank_card", nil)
+	assertValidView(t, bankForm)
+	_, bankDetail := h.act("save_record", map[string]string{
+		"subject_id":      autoSelfSubjectID,
+		"title":           "工资储蓄卡",
+		"f_account_alias": "工资卡",
+		"f_bank":          "招商银行",
+		"f_branch":        "高新支行",
+		"f_card_type":     "借记卡",
+		"f_holder_name":   "示例持卡人",
+		"f_card_number":   "6225880100004321",
+	})
+	bankMaskedBody := assertValidView(t, bankDetail, "6225880100004321")
+	if !strings.Contains(bankMaskedBody, "****4321") || !strings.Contains(bankMaskedBody, "银行转账") {
+		t.Fatalf("bank card detail missing masked last-4 or bank_xfer label: %s", bankMaskedBody)
+	}
+	if code := viewCodeText(bankDetail); code != "" {
+		t.Fatalf("bank card must not show code block before reveal: %q", code)
+	}
+	// Untrusted device reveal fails closed.
+	h.viewer = ""
+	_, bankDenied := h.act("reveal:on", nil)
+	assertValidView(t, bankDenied, "6225880100004321")
+	// Trusted device reveal renders 4-line bank_xfer block!
+	h.viewer = testDeviceID
+	_, bankRevealed := h.act("reveal:on", nil)
+	wantBankXfer := "开户行：招商银行\n开户支行：高新支行\n持卡人：示例持卡人\n卡号：6225880100004321"
+	if got := viewCodeText(bankRevealed); got != wantBankXfer {
+		t.Fatalf("bank_xfer revealed block:\ngot:  %q\nwant: %q", got, wantBankXfer)
+	}
+
+	// 2. Document: invalid date rejected, valid YYYY-MM-DD saved, L3->L1 downgrade requires explicit confirmation!
+	h.act("back:home", nil)
+	h.act("nav:record_new:document", nil)
+	_, badDateView := h.act("save_record", map[string]string{
+		"subject_id":    "subj_self",
+		"title":         "本人护照",
+		"f_doc_type":    "护照",
+		"f_holder_name": "示例人",
+		"f_doc_number":  "E12345678",
+		"f_expiry_date": "2030/05/01",
+	})
+	if !strings.Contains(assertValidView(t, badDateView), "YYYY-MM-DD") {
+		t.Fatal("invalid document date format must show YYYY-MM-DD notice")
+	}
+	_, docDetail := h.act("save_record", map[string]string{
+		"subject_id":    "subj_self",
+		"title":         "本人护照",
+		"f_doc_type":    "护照",
+		"f_holder_name": "示例人",
+		"f_doc_number":  "E12345678",
+		"f_issue_date":  "2020-05-01",
+		"f_expiry_date": "2030-05-01",
+	})
+	assertValidView(t, docDetail, "E12345678")
+	var docState pageState
+	_ = json.Unmarshal([]byte(docDetail.State), &docState)
+	_, docSens := h.act("nav:sensitivity:"+docState.ID, nil)
+	docL1 := findAction(docSens, "set_sens_confirm:"+docState.ID+":doc_number:1")
+	if docL1 == nil || !strings.Contains(docL1.Confirm, "模型上下文") {
+		t.Fatalf("doc_number L3->L1 must require explicit chat disclosure confirm: %+v", docL1)
+	}
+	_, unconfirmedDoc := h.act("set_sens:"+docState.ID+":doc_number:1", nil)
+	if !strings.Contains(assertValidView(t, unconfirmedDoc, "E12345678"), "必须经过二次确认") {
+		t.Fatal("unconfirmed doc_number L3->L1 must be rejected")
+	}
+
+	// 3. Utility account: create & filter via category Filter!
+	h.act("back:home", nil)
+	h.act("nav:record_new:utility_account", nil)
+	_, utilDetail := h.act("save_record", map[string]string{
+		"subject_id":       "subj_self",
+		"title":            "家里电费户号",
+		"f_service_type":   "电费",
+		"f_provider":       "国网示例电力",
+		"f_account_number": "900123456789",
+	})
+	assertValidView(t, utilDetail, "900123456789")
+	_, filteredUtil := h.act("filter", map[string]string{"category": "utility_account"})
+	if !strings.Contains(assertValidView(t, filteredUtil, "900123456789"), "家里电费户号") {
+		t.Fatal("filter category=utility_account did not show utility record")
+	}
+
+	// 4. Emergency & health: L3 medical fields masked by default, emerg_card preset formats cleanly!
+	h.act("nav:record_new:emergency_health", nil)
+	_, healthDetail := h.act("save_record", map[string]string{
+		"subject_id":                "subj_self",
+		"title":                     "紧急健康卡",
+		"f_blood_type":              "O型Rh+",
+		"f_allergies":               "青霉素过敏",
+		"f_medical_notes":           "随身常备抗过敏药",
+		"f_emergency_contact_name":  "林医生",
+		"f_emergency_contact_phone": "00013800001",
+		"f_emergency_relation":      "家人",
+	})
+	healthBody := assertValidView(t, healthDetail, "O型Rh+", "青霉素过敏", "随身常备抗过敏药", "00013800001")
+	if !strings.Contains(healthBody, "紧急联络") {
+		t.Fatalf("emergency_health detail missing emerg_card label: %s", healthBody)
+	}
+	_, healthRevealed := h.act("reveal:on", nil)
+	_, emergBlock := h.act("set_recipe", map[string]string{"recipe": "emerg_card"})
+	wantEmerg := "紧急联系人：林医生\n关系：家人\n紧急联系电话：00013800001"
+	if got := viewCodeText(emergBlock); got != wantEmerg {
+		t.Fatalf("emerg_card output:\ngot:  %q\nwant: %q", got, wantEmerg)
+	}
+	_ = healthRevealed
+
+	// 5. Key contact: create & verify contact_card recipe!
+	h.act("back:home", nil)
+	h.act("nav:record_new:key_contact", nil)
+	_, contactDetail := h.act("save_record", map[string]string{
+		"subject_id": "subj_self",
+		"title":      "社区物业",
+		"f_name":     "王经理",
+		"f_relation": "物业",
+		"f_phone":    "00013900002",
+		"f_address":  "示例小区1栋服务中心",
+		"f_birthday": "1985-08-20",
+	})
+	contactBody := assertValidView(t, contactDetail, "00013900002", "示例小区1栋服务中心")
+	if !strings.Contains(contactBody, "联系人名片") {
+		t.Fatalf("key_contact detail missing contact_card label: %s", contactBody)
+	}
+	_, contactRevealed := h.act("reveal:on", nil)
+	_, contactCard := h.act("set_recipe", map[string]string{"recipe": "contact_card"})
+	wantContact := "姓名：王经理\n关系：物业\n手机号：00013900002\n常用地址：示例小区1栋服务中心"
+	if got := viewCodeText(contactCard); got != wantContact {
+		t.Fatalf("contact_card output:\ngot:  %q\nwant: %q", got, wantContact)
+	}
+	_ = contactRevealed
+
+	// 6. Custom: credential rejection guard + valid save & labeled reveal!
+	h.act("back:home", nil)
+	h.act("nav:record_new:custom", nil)
+	_, credRejected := h.act("save_record", map[string]string{
+		"subject_id": "subj_self",
+		"title":      "家里 WiFi 密码",
+		"f_category": "网络",
+		"f_label_1":  "密码",
+		"f_value_1":  "secret123",
+	})
+	if !strings.Contains(assertValidView(t, credRejected), "不允许保存密码") {
+		t.Fatal("custom template must reject credentials with clear notice")
+	}
+	_, customDetail := h.act("save_record", map[string]string{
+		"subject_id": "subj_self",
+		"title":      "私家车档案",
+		"f_category": "车辆",
+		"f_label_1":  "车牌号",
+		"f_value_1":  "粤B·88888",
+		"f_label_2":  "车险单号",
+		"f_value_2":  "INS-2026-001",
+	})
+	assertValidView(t, customDetail, "粤B·88888", "INS-2026-001")
+	_, customRevealed := h.act("reveal:on", nil)
+	if got := viewCodeText(customRevealed); !strings.Contains(got, "车牌号：粤B·88888") || !strings.Contains(got, "车险单号：INS-2026-001") {
+		t.Fatalf("custom record reveal output unexpected: %q", got)
 	}
 }

@@ -19,13 +19,16 @@ func main() {
 }
 
 func program() ext.Program {
+	return programWithApp(newVaultApp())
+}
+
+func programWithApp(app *vaultApp) ext.Program {
 	var spec struct {
 		ID, Version string
 	}
 	if err := json.Unmarshal(manifest, &spec); err != nil {
 		panic(err)
 	}
-	app := newVaultApp()
 	return ext.Program{
 		ID: spec.ID, Version: spec.Version, Manifest: manifest,
 		Init: func(_ context.Context, init *ext.Init, _ *ext.Hub) (map[string]any, error) {

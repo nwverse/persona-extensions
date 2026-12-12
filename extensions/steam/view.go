@@ -63,77 +63,85 @@ const (
 )
 
 type pageState struct {
-	Pushed             bool        `json:"pushed,omitempty"`
-	Tab                string      `json:"tab,omitempty"`
-	Query              string      `json:"query,omitempty"`
-	StoreQuery         string      `json:"store_query,omitempty"`
-	StoreCategory      string      `json:"store_cat,omitempty"`
-	StorePlatform      string      `json:"store_plat,omitempty"`
-	StoreTag           string      `json:"store_tag,omitempty"`
-	StoreTab           string      `json:"store_tab,omitempty"`
-	StoreRegions       bool        `json:"store_reg,omitempty"`
-	StoreAboutFull     bool        `json:"store_about,omitempty"`
-	EditBacklog        bool        `json:"edit_backlog,omitempty"`
-	EditTarget         bool        `json:"edit_target,omitempty"`
-	Sort               string      `json:"sort,omitempty"`
-	PlayStatus         string      `json:"play_status,omitempty"`
-	BacklogFilter      string      `json:"backlog_filter,omitempty"`
-	RatingFilter       string      `json:"rating_filter,omitempty"`
-	TagFilter          string      `json:"tag_filter,omitempty"`
-	RecentPage         int         `json:"recent_page,omitempty"`
-	LibraryPage        int         `json:"library_page,omitempty"`
-	WishFilter         string      `json:"wishlist_filter,omitempty"`
-	WishPage           int         `json:"wishlist_page,omitempty"`
-	WatchPage          int         `json:"watch_page,omitempty"`
-	WatchScope         string      `json:"watch_scope,omitempty"`
-	SaleOpen           bool        `json:"sale_open,omitempty"`
-	SaleCurrency       string      `json:"sale_currency,omitempty"`
-	SaleBudget         uint32      `json:"sale_budget,omitempty"`
-	SalePage           int         `json:"sale_page,omitempty"`
-	AppID              uint32      `json:"appid,omitempty"`
-	From               string      `json:"from,omitempty"`
-	News               bool        `json:"news,omitempty"`
-	SetupGuide         bool        `json:"setup_guide,omitempty"`
-	Storage            bool        `json:"storage,omitempty"`
-	Tonight            bool        `json:"tonight,omitempty"`
-	TonightBudget      string      `json:"tonight_budget,omitempty"`
-	TonightMood        string      `json:"tonight_mood,omitempty"`
-	TonightBatch       int         `json:"tonight_batch,omitempty"`
-	FriendCoopID       string      `json:"friend_coop_id,omitempty"`
-	CoopPeers          []string    `json:"coop_peers,omitempty"`
-	CoopPicking        bool        `json:"coop_picking,omitempty"`
-	CoopPage           int         `json:"coop_page,omitempty"`
-	CoopMode           string      `json:"coop_mode,omitempty"`
-	BacklogAccount     string      `json:"backlog_account,omitempty"`
-	TargetAccount      string      `json:"target_account,omitempty"`
-	TargetCurrency     string      `json:"target_currency,omitempty"`
-	Recap              recapPeriod `json:"recap,omitempty"`
-	InsightsView       string      `json:"insights_view,omitempty"`
-	TopicAppID         uint32      `json:"topic_appid,omitempty"`
-	TopicView          string      `json:"topic_view,omitempty"`
-	TopicSection       string      `json:"topic_sec,omitempty"`
-	TopicQuery         string      `json:"topic_q,omitempty"`
-	TopicDrillID       string      `json:"topic_drill_id,omitempty"`
-	TopicDrillRevision string      `json:"topic_drill_revision,omitempty"`
-	TopicDrillPick     int         `json:"topic_pick,omitempty"`
-	Mahjong            bool        `json:"mj,omitempty"`
-	MahjongMode        string      `json:"mj_mode,omitempty"`
-	MahjongHand        string      `json:"mj_hand,omitempty"`
-	MahjongPick        string      `json:"mj_pick,omitempty"`
-	MahjongSeed        int64       `json:"mj_seed,omitempty"`
-	MahjongAnalyzeHand string      `json:"mj_ah,omitempty"`
-	MahjongAnalyzeVis  string      `json:"mj_av,omitempty"`
-	GuideHub           bool        `json:"gh,omitempty"`
-	GuideAppID         uint32      `json:"ga,omitempty"`
-	GuideTab           string      `json:"gt,omitempty"`
-	GuideChapterID     string      `json:"gc,omitempty"`
-	GuideEntryID       string      `json:"ge,omitempty"`
-	GuideBuildID       string      `json:"gb,omitempty"`
-	GuideWikiQuery     string      `json:"gwq,omitempty"`
-	GuideWikiKind      string      `json:"gwk,omitempty"`
-	GuideWikiOffset    int         `json:"gwo,omitempty"`
-	GuideEditNoteID    string      `json:"gn,omitempty"`
-	GuideSpoilerNotice bool        `json:"gsn,omitempty"`
+	Pushed                 bool        `json:"pushed,omitempty"`
+	Tab                    string      `json:"tab,omitempty"`
+	Query                  string      `json:"query,omitempty"`
+	StoreQuery             string      `json:"store_query,omitempty"`
+	StoreCategory          string      `json:"store_cat,omitempty"`
+	StorePlatform          string      `json:"store_plat,omitempty"`
+	StoreTag               string      `json:"store_tag,omitempty"`
+	StoreTab               string      `json:"store_tab,omitempty"`
+	StoreRegions           bool        `json:"store_reg,omitempty"`
+	StoreAboutFull         bool        `json:"store_about,omitempty"`
+	EditBacklog            bool        `json:"edit_backlog,omitempty"`
+	EditTarget             bool        `json:"edit_target,omitempty"`
+	Sort                   string      `json:"sort,omitempty"`
+	PlayStatus             string      `json:"play_status,omitempty"`
+	BacklogFilter          string      `json:"backlog_filter,omitempty"`
+	RatingFilter           string      `json:"rating_filter,omitempty"`
+	TagFilter              string      `json:"tag_filter,omitempty"`
+	RecentPage             int         `json:"recent_page,omitempty"`
+	LibraryPage            int         `json:"library_page,omitempty"`
+	WishFilter             string      `json:"wishlist_filter,omitempty"`
+	WishPage               int         `json:"wishlist_page,omitempty"`
+	WatchPage              int         `json:"watch_page,omitempty"`
+	WatchScope             string      `json:"watch_scope,omitempty"`
+	SaleOpen               bool        `json:"sale_open,omitempty"`
+	SaleCurrency           string      `json:"sale_currency,omitempty"`
+	SaleBudget             uint32      `json:"sale_budget,omitempty"`
+	SalePage               int         `json:"sale_page,omitempty"`
+	AppID                  uint32      `json:"appid,omitempty"`
+	From                   string      `json:"from,omitempty"`
+	News                   bool        `json:"news,omitempty"`
+	SetupGuide             bool        `json:"setup_guide,omitempty"`
+	Storage                bool        `json:"storage,omitempty"`
+	Tonight                bool        `json:"tonight,omitempty"`
+	TonightBudget          string      `json:"tonight_budget,omitempty"`
+	TonightMood            string      `json:"tonight_mood,omitempty"`
+	TonightBatch           int         `json:"tonight_batch,omitempty"`
+	FriendCoopID           string      `json:"friend_coop_id,omitempty"`
+	CoopPeers              []string    `json:"coop_peers,omitempty"`
+	CoopPicking            bool        `json:"coop_picking,omitempty"`
+	CoopPage               int         `json:"coop_page,omitempty"`
+	CoopMode               string      `json:"coop_mode,omitempty"`
+	BacklogAccount         string      `json:"backlog_account,omitempty"`
+	TargetAccount          string      `json:"target_account,omitempty"`
+	TargetCurrency         string      `json:"target_currency,omitempty"`
+	Recap                  recapPeriod `json:"recap,omitempty"`
+	InsightsView           string      `json:"insights_view,omitempty"`
+	TopicAppID             uint32      `json:"topic_appid,omitempty"`
+	TopicView              string      `json:"topic_view,omitempty"`
+	TopicSection           string      `json:"topic_sec,omitempty"`
+	TopicQuery             string      `json:"topic_q,omitempty"`
+	TopicDrillID           string      `json:"topic_drill_id,omitempty"`
+	TopicDrillRevision     string      `json:"topic_drill_revision,omitempty"`
+	TopicDrillPick         int         `json:"topic_pick,omitempty"`
+	Mahjong                bool        `json:"mj,omitempty"`
+	MahjongMode            string      `json:"mj_mode,omitempty"`
+	MahjongHand            string      `json:"mj_hand,omitempty"`
+	MahjongPick            string      `json:"mj_pick,omitempty"`
+	MahjongSeed            int64       `json:"mj_seed,omitempty"`
+	MahjongAnalyzeHand     string      `json:"mj_ah,omitempty"`
+	MahjongAnalyzeVis      string      `json:"mj_av,omitempty"`
+	Collections            bool        `json:"cols,omitempty"`
+	CollectionID           string      `json:"col_id,omitempty"`
+	CollectionView         string      `json:"col_v,omitempty"`
+	CollectionState        string      `json:"col_st,omitempty"`
+	CollectionScenario     string      `json:"col_sc,omitempty"`
+	CollectionItemAppID    uint32      `json:"col_app,omitempty"`
+	CollectionShowArchived bool        `json:"col_arch,omitempty"`
+	CollectionPeers        []string    `json:"col_peers,omitempty"`
+	GuideHub               bool        `json:"gh,omitempty"`
+	GuideAppID             uint32      `json:"ga,omitempty"`
+	GuideTab               string      `json:"gt,omitempty"`
+	GuideChapterID         string      `json:"gc,omitempty"`
+	GuideEntryID           string      `json:"ge,omitempty"`
+	GuideBuildID           string      `json:"gb,omitempty"`
+	GuideWikiQuery         string      `json:"gwq,omitempty"`
+	GuideWikiKind          string      `json:"gwk,omitempty"`
+	GuideWikiOffset        int         `json:"gwo,omitempty"`
+	GuideEditNoteID        string      `json:"gn,omitempty"`
+	GuideSpoilerNotice     bool        `json:"gsn,omitempty"`
 }
 
 func (st *pageState) clearSubViews() {
@@ -167,6 +175,14 @@ func (st *pageState) clearSubViews() {
 	st.MahjongSeed = 0
 	st.MahjongAnalyzeHand = ""
 	st.MahjongAnalyzeVis = ""
+	st.Collections = false
+	st.CollectionID = ""
+	st.CollectionView = ""
+	st.CollectionState = ""
+	st.CollectionScenario = ""
+	st.CollectionItemAppID = 0
+	st.CollectionShowArchived = false
+	st.CollectionPeers = nil
 	st.GuideHub = false
 	st.GuideAppID = 0
 	st.GuideTab = ""
@@ -304,6 +320,17 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 		subViews++
 	}
 	if st.Mahjong {
+		subViews++
+	}
+	if st.Collections {
+		if !validCollectionView(st.CollectionView) || !validCollectionStateFilter(st.CollectionState) || len(st.CollectionPeers) > maxGroupFriends {
+			return pageState{}, invalid(t.invalidPage)
+		}
+		for _, peer := range st.CollectionPeers {
+			if !validSteamID(peer) {
+				return pageState{}, invalid(t.invalidPage)
+			}
+		}
 		subViews++
 	}
 	if st.GuideHub && st.GuideAppID != 0 {
@@ -541,6 +568,11 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		if st.Tab == tabInsights && st.InsightsView == insightsViewRecap {
 			if p := recapPeriod(r.Values[recapPeriodModelKey]); slices.Contains(recapPeriods[:], p) {
 				st.Recap = p
+			}
+		}
+		if st.Collections && st.CollectionID != "" {
+			if cs := r.Values[colStateModelKey]; validCollectionStateFilter(cs) && cs != "" {
+				st.CollectionState = cs
 			}
 		}
 	case "search":
@@ -1032,6 +1064,8 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 			st.MahjongMode = mahjongModeAnalyzer
 			st.MahjongAnalyzeHand = mahjongClassicPresets[idx].hand
 			st.MahjongAnalyzeVis = mahjongClassicPresets[idx].visible
+		} else if res, handled, colErr := a.handleCollectionAction(ctx, r, t, &st); handled {
+			return res, colErr
 		} else {
 			from, rawID, ok := strings.Cut(r.Action, "-game-")
 			if from == "wish" {
