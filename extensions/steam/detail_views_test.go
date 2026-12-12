@@ -240,7 +240,7 @@ func TestV06StoreDetailSplitV15LocalTabsV12DowngradeAndRegionalSortingBilingual(
 		t.Run("v15_and_v12/"+locale, func(t *testing.T) {
 			nav15 := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 15, Platform: wire.PlatformWeb, Locale: locale}
 			home := viewAnswer(t, h, nav15)
-			v15 := actV15View(t, a, nav15, home, storeSection+"-game-"+id, nil)
+			v15 := detailActionView(t, a, nav15, home, storeSection+"-game-"+id, nil)
 			checkPublicStoreView(t, v15)
 			assertNoDevJargonInView(t, "v06-v15-"+locale, v15)
 			assertNoFields(t, v15)
@@ -271,7 +271,7 @@ func TestV06StoreDetailSplitV15LocalTabsV12DowngradeAndRegionalSortingBilingual(
 
 			// Mobile native iOS omits standalone hero cover image.
 			navIOS := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 15, Platform: wire.PlatformIos, Locale: locale}
-			mobile := actV15View(t, a, navIOS, home, storeSection+"-game-"+id, nil)
+			mobile := detailActionView(t, a, navIOS, home, storeSection+"-game-"+id, nil)
 			if mobile.Layout != "" {
 				t.Fatalf("V06 mobile expected stack layout, got %q", mobile.Layout)
 			}
@@ -283,12 +283,27 @@ func TestV06StoreDetailSplitV15LocalTabsV12DowngradeAndRegionalSortingBilingual(
 			nav12 := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Platform: wire.PlatformWeb, Locale: locale}
 			v12 := act(t, h, nav12, home, storeSection+"-game-"+id, nil)
 			requireStoreOK(t, checkDSLVersion(v12, 12))
+			for _, view := range []wire.View{v12, v15} {
+				if summary := findSectionByKey(view, "store-summary"); summary == nil || summary.Title != textFor(locale).storeUI.tabOverview {
+					t.Fatalf("expected a store overview heading, got %+v", summary)
+				}
+			}
 			seg := findComponentByKey(v12, "store-detail-tab")
 			if seg == nil || seg.Type != wire.ComponentSegmented || seg.Action == nil || seg.Action.ID != storeTabAction {
 				t.Fatalf("V06 v12 downgrade missing server-side segmented control: %+v", seg)
 			}
 			if findComponentByKey(v12, "store-about-md-"+id) != nil || findComponentByKey(v12, "store-screenshots-"+id) != nil {
 				t.Fatal("V06 v12 downgrade leaked inactive About/Media tabs onto Overview")
+			}
+			about := act(t, h, nav12, v12, storeTabAction, map[string]string{storeTabField: storeTabAbout})
+			detailsBefore, reviewsBefore := f.hit(appDetailsPath), f.hit(appReviewsPath+id)
+			legacy := refreshDetail(t, a, nav12, about, nil)
+			local := refreshDetail(t, a, nav15, v15, map[string]any{storeTabModelKey: storeTabAbout})
+			if findComponentByKey(legacy, "store-about-md-"+id) == nil || string(local.Model.AdditionalProperties[storeTabModelKey]) != `"about"` {
+				t.Fatal("store refresh lost the active About tab")
+			}
+			if f.hit(appDetailsPath) != detailsBefore+2 || f.hit(appReviewsPath+id) != reviewsBefore+2 {
+				t.Fatal("store refresh reused cached detail or reviews")
 			}
 		})
 	}

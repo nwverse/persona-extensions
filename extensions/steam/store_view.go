@@ -681,25 +681,17 @@ func (d *steamData) publicStoreCountry() string {
 	return defaultCountry
 }
 
-func (a *app) publicStorePage(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
-	if st.SetupGuide {
-		return setupGuideView(t, ext.EncodeState(st), true)
-	}
-	if st.Mahjong {
-		return a.mahjongPage(d, t, st, false)
-	}
-	if st.TopicAppID != 0 {
-		return a.topicDetailPage(ctx, d, t, st)
-	}
-	ctx = context.WithValue(ctx, viewReadKey{}, true)
-	if st.AppID != 0 && st.From == storeSection {
-		return a.publicStoreGameDetailView(ctx, d, t, st, refresh)
-	}
-	return a.publicStoreHomeView(ctx, d, t, st, refresh)
-}
-
-func compactConnectSection(t *text) wire.Section {
+func compactConnectSection(t *text, tab string) wire.Section {
 	s := t.storeUI
+	title, subtitle := s.connectTitle, s.connectSubtitle
+	switch tab {
+	case tabOverview:
+		title, subtitle = t.tabs.overview, s.connectToday
+	case tabLibrary:
+		title, subtitle = t.tabs.library, s.connectLibrary
+	case tabWishlist:
+		title, subtitle = t.tabs.wishlist, t.guide.step2PublicDetail
+	}
 	return wire.Section{
 		Title:     s.connectSection,
 		Icon:      wire.NavIconShield,
@@ -710,8 +702,8 @@ func compactConnectSection(t *text) wire.Section {
 			{
 				Type:     wire.ComponentHeader,
 				Key:      "store-connect-header",
-				Title:    s.connectTitle,
-				Subtitle: s.connectSubtitle,
+				Title:    title,
+				Subtitle: subtitle,
 				Badges: []wire.Badge{
 					{Text: t.guide.zeroSession, Tone: wire.TonePositive},
 					{Text: s.publicStoreBadge, Color: "blue"},
@@ -731,12 +723,6 @@ func compactConnectSection(t *text) wire.Section {
 			},
 			{
 				Type:   wire.ComponentButton,
-				Key:    "store-storage",
-				Title:  t.storage.title,
-				Action: &wire.Action{ID: storageAction},
-			},
-			{
-				Type:   wire.ComponentButton,
 				Key:    "store-refresh",
 				Title:  t.refresh,
 				Action: &wire.Action{ID: "refresh"},
@@ -751,44 +737,35 @@ type storeOwnership struct {
 	wishlistUnavailable bool
 }
 
-func (a *app) loadStoreContext(ctx context.Context, d *steamData, t *text, publicOnly bool) (country, targetScope string, targets map[uint32]WishlistTarget, own storeOwnership) {
+func (d *steamData) storeAccount(ctx context.Context) (profile reading[player], country, targetScope string) {
 	if d.setup != "" {
-		country = d.publicStoreCountry()
-		targetScope = publicTargetScope
-		if d.stores.targets != nil {
-			targets, _ = d.stores.targets.List(publicTargetScope)
-		}
-		return country, targetScope, targets, own
+		return reading[player]{}, d.publicStoreCountry(), publicTargetScope
 	}
-
-	p := d.account(ctx, profileTTL, false)
-	steamID, _ := d.wishlistID(p)
+	profile = d.account(ctx, profileTTL, false)
+	steamID, _ := d.wishlistID(profile)
 	targetScope = publicTargetScope
 	if validSteamID(steamID) {
 		targetScope = steamID
 	}
+	return profile, d.storeCountry(ctx, steamID), targetScope
+}
 
+func (d *steamData) storeOwnership(ctx context.Context, profile reading[player], language string) (own storeOwnership) {
+	if d.setup != "" {
+		return own
+	}
 	var wishes reading[wishList]
-	var wishCountry string
 	var lib reading[gameList]
 	var reads sync.WaitGroup
 	reads.Go(func() {
-		wishes, wishCountry = d.wishlistWithCountry(ctx, p, t.storeLanguage, false)
+		wishes = d.wishlist(ctx, profile, language, false)
 	})
-	if !publicOnly && d.hasKey() {
+	if d.hasKey() {
 		reads.Go(func() {
-			lib = d.ownedGames(ctx, p, false)
+			lib = d.ownedGames(ctx, profile, false)
 		})
 	}
 	reads.Wait()
-
-	country = wishCountry
-	if !validCountryCode(country) {
-		country = d.storeCountry(ctx, steamID)
-	}
-	if !validCountryCode(country) {
-		country = d.publicStoreCountry()
-	}
 
 	own.wishlistUnavailable = wishes.Data == nil || wishes.Stale
 	if wishes.Data != nil && len(wishes.Data.Items) > 0 {
@@ -797,16 +774,13 @@ func (a *app) loadStoreContext(ctx context.Context, d *steamData, t *text, publi
 			own.wishlist[item.AppID] = struct{}{}
 		}
 	}
-	if lib.Data != nil && len(lib.Data.Games) > 0 {
+	if lib.Data != nil {
 		own.owned = make(map[uint32]struct{}, len(lib.Data.Games))
 		for _, g := range lib.Data.Games {
 			own.owned[g.AppID] = struct{}{}
 		}
 	}
-	if d.stores.targets != nil {
-		targets, _ = d.stores.targets.List(targetScope)
-	}
-	return country, targetScope, targets, own
+	return own
 }
 
 func normalizedStoreCategory(v string) string {
@@ -830,12 +804,16 @@ func normalizedStoreTag(v string) string {
 	return storeTagAll
 }
 
-func (a *app) storeTabView(ctx context.Context, d *steamData, t *text, st pageState, refresh, publicOnly bool) *wire.View {
+func (a *app) storeTabView(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
 	epoch := d.cache.disk.generation()
-	country, _, targets, own := a.loadStoreContext(ctx, d, t, publicOnly)
+	profile, country, scope := d.storeAccount(ctx)
+	own := d.storeOwnership(ctx, profile, t.storeLanguage)
+	var targets map[uint32]WishlistTarget
+	if d.stores.targets != nil {
+		targets, _ = d.stores.targets.List(scope)
+	}
 	view := &wire.View{
 		Title: "Steam",
-		Tabs:  workspaceTabs(t, tabStore, publicOnly),
 		Search: &wire.Search{
 			Placeholder: t.storeUI.searchPlaceholder,
 			Value:       st.StoreQuery,
@@ -869,7 +847,7 @@ func (a *app) publicStoreHomeView(ctx context.Context, d *steamData, t *text, st
 	}
 	var own storeOwnership
 
-	sections := []wire.Section{compactConnectSection(t)}
+	sections := []wire.Section{compactConnectSection(t, tabStore)}
 	discoverySections, refreshAfter := a.buildStoreDiscoverySections(ctx, epoch, t, st, st.Query, country, targets, own, refresh, false)
 	view.Sections = append(sections, discoverySections...)
 	view.RefreshAfter = refreshAfter
@@ -1347,12 +1325,19 @@ func publicStoreRow(t *text, keyPrefix string, item publicStoreItem, target Wish
 func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
 	reqMeta := uiReqMetaFrom(ctx)
 	epoch := d.cache.disk.generation()
-	publicOnly := d.setup == "" && !d.hasKey()
-	country, targetScope, _, own := a.loadStoreContext(ctx, d, t, publicOnly)
+	profile, country, targetScope := d.storeAccount(ctx)
 	if d.setup == "" && validSteamID(targetScope) {
 		st.TargetAccount = targetScope
 	}
 	id := appIDText(st.AppID)
+
+	var own storeOwnership
+	var reads sync.WaitGroup
+	reads.Go(func() {
+		supplement, cancel := context.WithTimeout(ctx, detailSupplementBudget)
+		defer cancel()
+		own = d.storeOwnership(supplement, profile, t.storeLanguage)
+	})
 
 	var richDetail *richStoreDetail
 	var detailIssue problem
@@ -1419,11 +1404,12 @@ func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *te
 
 	// Assemble shared GameSummary + OfferEvaluation so ownership, target-met,
 	// currency mismatch, and monitoring semantics have one source of truth.
+	reads.Wait()
 	_, isOwned := own.owned[st.AppID]
 	_, onWishlist := own.wishlist[st.AppID]
 	var ownedBool, wishBool *bool
 	if d.setup == "" {
-		if !publicOnly && d.hasKey() {
+		if own.owned != nil {
 			ownedBool = new(isOwned)
 		}
 		if !own.wishlistUnavailable {
@@ -1557,7 +1543,7 @@ func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *te
 
 	overviewSecs := []wire.Section{{
 		Key:   "store-summary",
-		Title: t.storeUI.reviewsLabel,
+		Title: t.storeUI.tabOverview,
 		Icon:  wire.NavIconChart,
 		Items: summaryItems,
 	}}
@@ -1743,7 +1729,7 @@ func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *te
 		ExtraItems:   headerExtras,
 	}
 
-	return buildGameDetailView(reqMeta, identity, mainSections, sideSpec, ext.EncodeState(st), model)
+	return buildGameDetailView(t, reqMeta, identity, mainSections, sideSpec, ext.EncodeState(st), model)
 }
 
 func buildStoreOverviewStats(t *text, richDetail *richStoreDetail, reviews *storeReviewSummary, country, currency string, met bool) []wire.Stat {
@@ -2304,7 +2290,7 @@ func (a *app) storeTargetAction(ctx context.Context, r *ext.UIRequest, t *text, 
 
 	targetScope := publicTargetScope
 	country := d.publicStoreCountry()
-	renderBack := func() *wire.View { return a.publicStorePage(ctx, d, t, st, false) }
+	renderBack := func() *wire.View { return a.accountPage(ctx, d, t, st, false) }
 	if d.setup == "" {
 		if !validSteamID(st.TargetAccount) {
 			return nil, invalid(t.invalidAction)
@@ -2318,7 +2304,6 @@ func (a *app) storeTargetAction(ctx context.Context, r *ext.UIRequest, t *text, 
 		}
 		targetScope = id
 		country = d.storeCountry(ctx, id)
-		renderBack = func() *wire.View { return a.accountPage(ctx, d, t, st, false) }
 	}
 
 	if r.Action == wishlistTargetClearAction {

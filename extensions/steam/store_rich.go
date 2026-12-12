@@ -75,7 +75,9 @@ func (s *publicStoreService) fetchRichStorePage(ctx context.Context, appID uint3
 	app := appIDText(appID)
 	var reads sync.WaitGroup
 	reads.Go(func() {
-		out.Reviews = s.reviews.read(ctx, language+"/"+app, richReviewsTTL, refresh, func(ctx context.Context) (*storeReviewSummary, problem) {
+		supplement, cancel := context.WithTimeout(ctx, detailSupplementBudget)
+		defer cancel()
+		out.Reviews = s.reviews.read(supplement, language+"/"+app, richReviewsTTL, refresh, func(ctx context.Context) (*storeReviewSummary, problem) {
 			return s.loadStoreReviews(ctx, appID, language)
 		})
 	})

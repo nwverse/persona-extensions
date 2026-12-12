@@ -73,13 +73,13 @@ func TestInsightsRecapChartsAndProgressBilingual(t *testing.T) {
 		t.Run("fallback_single_snapshot/"+tc.locale, func(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			overview := viewAnswer(t, h, nav)
-			insights := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabInsights})
+			insights := act(t, h, nav, overview, recapAction, nil)
 			raw, _ := json.Marshal(insights)
 			if err := exttest.CheckView(raw, false); err != nil {
 				t.Fatalf("insights fallback failed exttest.CheckView: %v", err)
 			}
 			assertNoPlayIconInView(t, "insights-fallback-"+tc.locale, &insights)
-			if insights.Tabs == nil || insights.Tabs.Value != tabInsights ||
+			if insights.Tabs != nil || findSectionByKey(insights, "steam-insights-nav") == nil ||
 				len(insights.Sections[0].Items) != 1 || insights.Sections[0].Items[0].Key != "insights-subview" ||
 				insights.Sections[0].Items[0].Value != insightsViewRecap {
 				t.Fatalf("missing insights subview segmented switcher: tabs=%+v items=%+v", insights.Tabs, insights.Sections[0].Items)
@@ -151,7 +151,7 @@ func TestInsightsRecapChartsAndProgressBilingual(t *testing.T) {
 		t.Run("charts_and_progress/"+tc.locale, func(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			overview := viewAnswer(t, h, nav)
-			insights := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabInsights})
+			insights := act(t, h, nav, overview, recapAction, nil)
 
 			// Month period: 3 daily snapshots in Nov 2026 -> area trend chart with MM-DD labels + bar chart + 50% progress bar.
 			raw, _ := json.Marshal(insights)
@@ -204,8 +204,8 @@ func TestInsightsRecapChartsAndProgressBilingual(t *testing.T) {
 			if detail.Title != "Fixture Quest" {
 				t.Fatalf("recap game click opened %q, want Fixture Quest", detail.Title)
 			}
-			back := act(t, h, nav, detail, "back", nil)
-			if back.Tabs == nil || back.Tabs.Value != tabInsights || back.Sections[0].Items[0].Value != insightsViewRecap ||
+			back := popTo(t, h, nav, detail, allView)
+			if back.Tabs != nil || findSectionByKey(back, "steam-insights-nav") == nil || back.Sections[0].Items[0].Value != insightsViewRecap ||
 				back.Sections[1].Items[0].Value != string(recapAll) {
 				t.Fatalf("back from game detail did not restore Insights Recap (all): tabs=%+v sections=%+v", back.Tabs, back.Sections[:2])
 			}
@@ -286,7 +286,7 @@ func TestInsightsAchievementShowcaseAndSprintBoardBilingual(t *testing.T) {
 		t.Run(tc.locale, func(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			overview := viewAnswer(t, h, nav)
-			insights := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabInsights})
+			insights := act(t, h, nav, overview, recapAction, nil)
 			achView := act(t, h, nav, insights, insightsViewAction, map[string]string{insightsViewField: insightsViewAchievements})
 
 			raw, _ := json.Marshal(achView)
@@ -341,8 +341,8 @@ func TestInsightsAchievementShowcaseAndSprintBoardBilingual(t *testing.T) {
 				t.Fatalf("sprint click-through detail failed exttest.CheckView: %v", err)
 			}
 			contains(t, string(dRaw), "Almost There RPG", "Final Boss Sprint", "68.5%")
-			back := act(t, h, nav, detail, "back", nil)
-			if back.Tabs == nil || back.Tabs.Value != tabInsights || back.Sections[0].Items[0].Value != insightsViewAchievements {
+			back := popTo(t, h, nav, detail, achView)
+			if back.Tabs != nil || findSectionByKey(back, "steam-insights-nav") == nil || back.Sections[0].Items[0].Value != insightsViewAchievements {
 				t.Fatalf("back from sprint detail did not return to Insights Achievements: tabs=%+v sec0=%+v", back.Tabs, back.Sections[0])
 			}
 		})
@@ -357,7 +357,7 @@ func TestInsightsAchievementShowcaseAndSprintBoardBilingual(t *testing.T) {
 		fEmpty.reply(achievementsPath, http.StatusOK, `{"playerstats":{"success":true,"gameName":"Just Started","achievements":[{"apiname":"A1","achieved":1},{"apiname":"A2","achieved":0},{"apiname":"A3","achieved":0},{"apiname":"A4","achieved":0}]}}`)
 		hEmpty := startTestHost(t, fEmpty, fixtureID, "US", t.TempDir())
 		nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "en"}
-		v := act(t, hEmpty, nav, viewAnswer(t, hEmpty, nav), tabAction, map[string]string{tabField: tabInsights})
+		v := act(t, hEmpty, nav, viewAnswer(t, hEmpty, nav), recapAction, nil)
 		v = act(t, hEmpty, nav, v, insightsViewAction, map[string]string{insightsViewField: insightsViewAchievements})
 		raw, _ := json.Marshal(v)
 		if err := exttest.CheckView(raw, false); err != nil {
@@ -413,7 +413,7 @@ func TestInsightsValueLocalOnlyAndOnDemandHydrationBilingual(t *testing.T) {
 	} {
 		nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 		overview := viewAnswer(t, h, nav)
-		insights := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabInsights})
+		insights := act(t, h, nav, overview, recapAction, nil)
 		valView := act(t, h, nav, insights, insightsViewAction, map[string]string{insightsViewField: insightsViewValue})
 
 		raw, _ := json.Marshal(valView)
@@ -443,7 +443,7 @@ func TestInsightsValueLocalOnlyAndOnDemandHydrationBilingual(t *testing.T) {
 	// Step 2: Explicitly trigger insights-hydrate-value button -> fetches missing played games (902 & 903) and returns Toast!
 	navZH := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "zh-Hans-CN"}
 	overview := viewAnswer(t, h, navZH)
-	insights := act(t, h, navZH, overview, tabAction, map[string]string{tabField: tabInsights})
+	insights := act(t, h, navZH, overview, recapAction, nil)
 	valView := act(t, h, navZH, insights, insightsViewAction, map[string]string{insightsViewField: insightsViewValue})
 
 	var res wire.ActionResult
@@ -488,8 +488,8 @@ func TestInsightsValueLocalOnlyAndOnDemandHydrationBilingual(t *testing.T) {
 	if detail.Title != "Marathon Epic" {
 		t.Fatalf("value row click opened %q, want Marathon Epic", detail.Title)
 	}
-	back := act(t, h, navZH, detail, "back", nil)
-	if back.Tabs == nil || back.Tabs.Value != tabInsights || back.Sections[0].Items[0].Value != insightsViewValue {
+	back := popTo(t, h, navZH, detail, *res.View)
+	if back.Tabs != nil || findSectionByKey(back, "steam-insights-nav") == nil || back.Sections[0].Items[0].Value != insightsViewValue {
 		t.Fatalf("back from value detail did not return to Insights Value: tabs=%+v sec0=%+v", back.Tabs, back.Sections[0])
 	}
 
@@ -519,7 +519,7 @@ func TestInsightsValueLocalOnlyAndOnDemandHydrationBilingual(t *testing.T) {
 		fEmpty.reply(wishlistPath, http.StatusOK, `{"response":{"items":[]}}`)
 		hEmpty := startTestHost(t, fEmpty, fixtureID, "US", t.TempDir())
 		nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "en-US"}
-		v := act(t, hEmpty, nav, viewAnswer(t, hEmpty, nav), tabAction, map[string]string{tabField: tabInsights})
+		v := act(t, hEmpty, nav, viewAnswer(t, hEmpty, nav), recapAction, nil)
 		v = act(t, hEmpty, nav, v, insightsViewAction, map[string]string{insightsViewField: insightsViewValue})
 		raw, _ := json.Marshal(v)
 		if err := exttest.CheckView(raw, false); err != nil {

@@ -195,6 +195,7 @@ func gameDetailSideSections(side gameDetailSideSpec, includeCover, asSidePane bo
 //     stack without a giant top cover image, keeping primary content first and
 //     auxiliary metadata/links below.
 func buildGameDetailView(
+	t *text,
 	meta uiReqMeta,
 	id gameDetailIdentity,
 	mainSections []wire.Section,
@@ -205,6 +206,12 @@ func buildGameDetailView(
 	useSplit := meta.prefersSplit()
 	headerSec := gameDetailHeaderSection(id)
 	sideSecs := gameDetailSideSections(side, useSplit, useSplit)
+	if !meta.supportsLocalVisible() {
+		model = nil
+	}
+	if len(sideSecs) > 0 {
+		sideSecs[0].Link = detailRefreshLink(t, model)
+	}
 
 	sections := make([]wire.Section, 0, 1+len(mainSections)+len(sideSecs))
 	sections = append(sections, headerSec)
@@ -215,14 +222,25 @@ func buildGameDetailView(
 		Title:    truncateRunes(id.Title, 120),
 		State:    state,
 		Sections: sections,
+		Model:    model,
 	}
 	if useSplit && len(sideSecs) > 0 {
 		view.Layout = wire.LayoutSplit
 	}
-	if model != nil && meta.supportsLocalVisible() {
-		view.Model = model
-	}
 	return view
+}
+
+func detailRefreshLink(t *text, model *wire.DataModel) *wire.SectionLink {
+	action := wire.Action{ID: "refresh"}
+	if model != nil {
+		for _, key := range []string{storeTabModelKey, topicViewModelKey} {
+			if _, ok := model.AdditionalProperties[key]; ok {
+				binding, _ := json.Marshal(map[string][]string{"$expr": {wire.ExprOpGet, key}})
+				action.ValueBindings = wire.ExprBindings{key: binding}
+			}
+		}
+	}
+	return &wire.SectionLink{Title: t.refresh, Action: action}
 }
 
 // detailMetaRow creates a concise read-only key/value metadata row for side

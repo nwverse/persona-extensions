@@ -27,6 +27,7 @@ const (
 	tabInsights             = "insights"
 	tabAction               = "tab"
 	tabField                = "tab"
+	topicsAction            = "open-topics"
 	openWishlistAction      = "open-wishlist"
 	wishFilterAction        = "wishlist-filter"
 	wishFilterField         = "wishlist_filter"
@@ -48,6 +49,7 @@ const (
 	gameNewsAction          = "game-news"
 	newsPageLimit           = 5
 	detailNewsLimit         = 3
+	detailSupplementBudget  = 1500 * time.Millisecond
 	detailLockedAchLimit    = 5
 	detailUnlockedLimit     = 3
 	dealsSpotlightLimit     = 4
@@ -61,13 +63,13 @@ const (
 )
 
 type pageState struct {
+	Pushed             bool        `json:"pushed,omitempty"`
 	Tab                string      `json:"tab,omitempty"`
 	Query              string      `json:"query,omitempty"`
 	StoreQuery         string      `json:"store_query,omitempty"`
 	StoreCategory      string      `json:"store_cat,omitempty"`
 	StorePlatform      string      `json:"store_plat,omitempty"`
 	StoreTag           string      `json:"store_tag,omitempty"`
-	StoreReturnFrom    string      `json:"store_ret,omitempty"`
 	StoreTab           string      `json:"store_tab,omitempty"`
 	StoreRegions       bool        `json:"store_reg,omitempty"`
 	StoreAboutFull     bool        `json:"store_about,omitempty"`
@@ -103,7 +105,6 @@ type pageState struct {
 	TopicQuery         string      `json:"topic_q,omitempty"`
 	TopicDrillIdx      int         `json:"topic_drill,omitempty"`
 	TopicDrillPick     int         `json:"topic_pick,omitempty"`
-	TopicReturnFrom    string      `json:"topic_ret,omitempty"`
 	Mahjong            bool        `json:"mj,omitempty"`
 	MahjongMode        string      `json:"mj_mode,omitempty"`
 	MahjongHand        string      `json:"mj_hand,omitempty"`
@@ -111,14 +112,11 @@ type pageState struct {
 	MahjongSeed        int64       `json:"mj_seed,omitempty"`
 	MahjongAnalyzeHand string      `json:"mj_ah,omitempty"`
 	MahjongAnalyzeVis  string      `json:"mj_av,omitempty"`
-	MahjongReturnTopic uint32      `json:"mj_ret_topic,omitempty"`
-	MahjongReturnFrom  string      `json:"mj_ret_from,omitempty"`
 }
 
 func (st *pageState) clearSubViews() {
 	st.AppID = 0
 	st.From = ""
-	st.StoreReturnFrom = ""
 	st.StoreTab = ""
 	st.StoreRegions = false
 	st.StoreAboutFull = false
@@ -138,7 +136,6 @@ func (st *pageState) clearSubViews() {
 	st.TopicQuery = ""
 	st.TopicDrillIdx = 0
 	st.TopicDrillPick = 0
-	st.TopicReturnFrom = ""
 	st.Mahjong = false
 	st.MahjongMode = ""
 	st.MahjongHand = ""
@@ -146,13 +143,11 @@ func (st *pageState) clearSubViews() {
 	st.MahjongSeed = 0
 	st.MahjongAnalyzeHand = ""
 	st.MahjongAnalyzeVis = ""
-	st.MahjongReturnTopic = 0
-	st.MahjongReturnFrom = ""
 }
 
 func validTab(tab string) bool {
 	switch tab {
-	case tabOverview, tabLibrary, tabWishlist, tabStore, tabTopics, tabInsights:
+	case tabOverview, tabLibrary, tabWishlist, tabStore:
 		return true
 	default:
 		return false
@@ -280,8 +275,11 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 
 	if st.Tab == "" {
 		st.Tab = tabOverview
+		if a.steamData.setup == problemSetup {
+			st.Tab = tabStore
+		}
 	}
-	if !validTab(st.Tab) {
+	if !validTab(st.Tab) && st.Tab != tabTopics && st.Tab != tabInsights {
 		return pageState{}, invalid(t.invalidPage)
 	}
 	if st.Recap != "" && !slices.Contains(recapPeriods[:], st.Recap) {
@@ -355,21 +353,11 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 		st.EditTarget = false
 	}
 	if st.AppID == 0 || st.From != storeSection {
-		st.StoreReturnFrom = ""
 		st.StoreTab = ""
 		st.StoreRegions = false
 		st.StoreAboutFull = false
-	} else {
-		if st.StoreTab != "" && !validStoreTab(st.StoreTab) {
-			return pageState{}, invalid(t.invalidPage)
-		}
-		if st.StoreReturnFrom != "" &&
-			st.StoreReturnFrom != recentSection &&
-			st.StoreReturnFrom != librarySection &&
-			st.StoreReturnFrom != wishSection &&
-			st.StoreReturnFrom != tonightSection {
-			return pageState{}, invalid(t.invalidPage)
-		}
+	} else if st.StoreTab != "" && !validStoreTab(st.StoreTab) {
+		return pageState{}, invalid(t.invalidPage)
 	}
 	if st.TopicView != "" && !validTopicView(st.TopicView) {
 		return pageState{}, invalid(t.invalidPage)
@@ -379,15 +367,8 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 		return pageState{}, invalid(t.invalidPage)
 	}
 	if st.TopicAppID == 0 {
-		st.TopicView, st.TopicSection, st.TopicQuery, st.TopicReturnFrom = "", "", "", ""
+		st.TopicView, st.TopicSection, st.TopicQuery = "", "", ""
 		st.TopicDrillIdx, st.TopicDrillPick = 0, 0
-	} else if st.TopicReturnFrom != "" &&
-		st.TopicReturnFrom != recentSection &&
-		st.TopicReturnFrom != librarySection &&
-		st.TopicReturnFrom != wishSection &&
-		st.TopicReturnFrom != storeSection &&
-		st.TopicReturnFrom != tonightSection {
-		return pageState{}, invalid(t.invalidPage)
 	}
 	if st.MahjongMode != "" && !validMahjongMode(st.MahjongMode) {
 		return pageState{}, invalid(t.invalidPage)
@@ -396,14 +377,6 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 		st.MahjongMode, st.MahjongHand, st.MahjongPick = "", "", ""
 		st.MahjongSeed = 0
 		st.MahjongAnalyzeHand, st.MahjongAnalyzeVis = "", ""
-		st.MahjongReturnTopic, st.MahjongReturnFrom = 0, ""
-	} else if st.MahjongReturnFrom != "" &&
-		st.MahjongReturnFrom != recentSection &&
-		st.MahjongReturnFrom != librarySection &&
-		st.MahjongReturnFrom != wishSection &&
-		st.MahjongReturnFrom != storeSection &&
-		st.MahjongReturnFrom != tonightSection {
-		return pageState{}, invalid(t.invalidPage)
 	}
 	st.MahjongHand = cleanText(st.MahjongHand, 64)
 	st.MahjongPick = cleanText(st.MahjongPick, 8)
@@ -416,6 +389,11 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 	st.TagFilter = a.viewTagFilter(st.TagFilter)
 	st.FriendCoopName = cleanText(st.FriendCoopName, nameRunes)
 	return st, nil
+}
+
+func pushPage(page pageState) *wire.ActionResult {
+	page.Pushed = true
+	return &wire.ActionResult{Push: &wire.Push{State: ext.EncodeState(page)}}
 }
 
 func (a *app) render(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
@@ -463,6 +441,8 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 	case openWishlistAction:
 		st.Tab = tabWishlist
 		st.clearSubViews()
+	case topicsAction:
+		return pushPage(pageState{Tab: tabTopics}), nil
 	case wishFilterAction:
 		wf := r.Values[wishFilterField]
 		if !validWishFilter(wf) {
@@ -471,7 +451,12 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.WishFilter, st.WishPage = wf, 0
 	case "refresh":
 		refresh = true
-		st.clearSubViews()
+		if tab := r.Values[storeTabModelKey]; st.From == storeSection && validStoreTab(tab) {
+			st.StoreTab = tab
+		}
+		if tab := r.Values[topicViewModelKey]; st.TopicAppID != 0 && validTopicView(tab) {
+			st.TopicView = tab
+		}
 	case "search":
 		q := a.viewQuery(r.Values["q"])
 		if a.steamData.setup == problemSetup {
@@ -649,29 +634,13 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.TagFilter = ""
 		st.LibraryPage = 0
 	case "back":
-		if st.Mahjong && st.MahjongReturnTopic != 0 {
-			topicID, retFrom := st.MahjongReturnTopic, st.MahjongReturnFrom
-			st.clearSubViews()
-			st.TopicAppID, st.TopicReturnFrom, st.TopicView = topicID, retFrom, topicViewSections
-		} else if st.Mahjong {
-			st.clearSubViews()
-			if a.steamData.setup == "" {
-				st.Tab = tabTopics
-			}
-		} else if st.TopicAppID != 0 && st.TopicReturnFrom != "" {
-			appID, returnFrom := st.TopicAppID, st.TopicReturnFrom
-			st.clearSubViews()
-			st.AppID, st.From = appID, returnFrom
-		} else if st.AppID != 0 && st.From == storeSection && st.StoreReturnFrom != "" {
-			appID, returnFrom := st.AppID, st.StoreReturnFrom
-			st.clearSubViews()
-			st.AppID, st.From = appID, returnFrom
-		} else if st.AppID != 0 && st.From == tonightSection {
-			st.clearSubViews()
-			st.Tonight = true
-		} else {
-			st.clearSubViews()
+		if st.Pushed {
+			return &wire.ActionResult{Pop: true}, nil
 		}
+		if (st.Tab == tabTopics || st.Tab == tabInsights) && st.AppID == 0 && st.TopicAppID == 0 {
+			st.Tab = tabLibrary
+		}
+		st.clearSubViews()
 	case topicViewAction:
 		tv := r.Values[topicViewField]
 		if st.TopicAppID == 0 || !validTopicView(tv) {
@@ -715,7 +684,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 	case topicDeleteAction:
 		return a.topicDeleteConfirmAction(ctx, t, st)
 	case openMahjongAction, openMahjongAnalyzerAction:
-		return a.openMahjongFromTopic(ctx, r, t, st), nil
+		return a.openMahjongFromTopic(r), nil
 	case mahjongModeAction:
 		mode := r.Values[mahjongModeField]
 		if !st.Mahjong || !validMahjongMode(mode) {
@@ -759,12 +728,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.clearSubViews()
 		st.News = true
 	case recapAction:
-		st.clearSubViews()
-		st.Tab = tabInsights
-		st.InsightsView = insightsViewRecap
-		if st.Recap == "" {
-			st.Recap = recapMonth
-		}
+		return pushPage(pageState{Tab: tabInsights, InsightsView: insightsViewRecap}), nil
 	case recapPeriodAction:
 		period := recapPeriod(r.Values["period"])
 		if st.Tab != tabInsights || !slices.Contains(recapPeriods[:], period) {
@@ -812,25 +776,13 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 			if parseErr != nil || id == 0 {
 				return nil, invalid(t.invalidAction)
 			}
-			returnFrom := ""
-			if st.AppID == uint32(id) &&
-				(st.From == recentSection || st.From == librarySection || st.From == wishSection || st.From == tonightSection) {
-				returnFrom = st.From
-			}
-			st.clearSubViews()
-			st.AppID, st.From, st.StoreReturnFrom = uint32(id), storeSection, returnFrom
+			return pushPage(pageState{AppID: uint32(id), From: storeSection}), nil
 		} else if rawID, ok := strings.CutPrefix(r.Action, openTopicPrefix); ok {
 			id, parseErr := strconv.ParseUint(rawID, 10, 32)
 			if parseErr != nil || id == 0 {
 				return nil, invalid(t.invalidAction)
 			}
-			returnFrom := ""
-			if st.AppID == uint32(id) &&
-				(st.From == recentSection || st.From == librarySection || st.From == wishSection || st.From == storeSection || st.From == tonightSection) {
-				returnFrom = st.From
-			}
-			st.clearSubViews()
-			st.TopicAppID, st.TopicReturnFrom, st.TopicView = uint32(id), returnFrom, topicViewSections
+			return pushPage(pageState{TopicAppID: uint32(id), TopicView: topicViewSections}), nil
 		} else if rawID, ok := strings.CutPrefix(r.Action, buildTopicPrefix); ok {
 			id, parseErr := strconv.ParseUint(rawID, 10, 32)
 			if parseErr != nil || id == 0 {
@@ -895,8 +847,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 			if !ok || parseErr != nil || id == 0 || (from != recentSection && from != librarySection && from != wishSection && from != storeSection && from != tonightSection) {
 				return nil, invalid(t.invalidAction)
 			}
-			st.clearSubViews()
-			st.AppID, st.From = uint32(id), from
+			return pushPage(pageState{AppID: uint32(id), From: from}), nil
 		}
 	}
 	view := a.page(ctx, t, st, refresh)
@@ -912,22 +863,12 @@ func (a *app) page(ctx context.Context, t *text, st pageState, refresh bool) *wi
 	return a.accountPage(ctx, a.steamData, t, st, refresh)
 }
 
-func workspaceTabs(t *text, activeTab string, publicOnly bool) *wire.Tabs {
+func workspaceTabs(t *text, activeTab string) *wire.Tabs {
 	items := []wire.Tab{
 		{Value: tabOverview, Title: t.tabs.overview},
 		{Value: tabLibrary, Title: t.tabs.library},
 		{Value: tabWishlist, Title: t.tabs.wishlist},
 		{Value: tabStore, Title: t.tabs.store},
-		{Value: tabTopics, Title: t.tabs.topics},
-		{Value: tabInsights, Title: t.tabs.insights},
-	}
-	if publicOnly {
-		items = []wire.Tab{
-			{Value: tabOverview, Title: t.tabs.overview},
-			{Value: tabWishlist, Title: t.tabs.wishlist},
-			{Value: tabStore, Title: t.tabs.store},
-			{Value: tabTopics, Title: t.tabs.topics},
-		}
 	}
 	return &wire.Tabs{
 		Name:   tabField,
@@ -937,70 +878,89 @@ func workspaceTabs(t *text, activeTab string, publicOnly bool) *wire.Tabs {
 	}
 }
 
-func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
-	if st.Storage {
-		return a.storagePage(t, st, "")
-	}
-	if d.setup != "" {
-		if d.setup == problemSetup {
-			return a.publicStorePage(ctx, d, t, st, refresh)
-		}
-		return unavailablePage(t, d.setup)
-	}
-	ctx = context.WithValue(ctx, viewReadKey{}, true)
-	st.SetupGuide = false
-	st.BacklogAccount, st.TargetAccount, st.TargetCurrency = "", "", ""
+func guideShortcuts(t *text) []wire.Component {
+	return []wire.Component{button(t.tabs.topics, topicsAction), button(t.topics.openMahjongHubBtn, openTopicPrefix+appIDText(mahjongSoulAppID))}
+}
 
+func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
+	ctx = context.WithValue(ctx, viewReadKey{}, true)
 	switch {
+	case st.Storage:
+		return a.storagePage(t, st, "")
 	case st.Mahjong:
 		return a.mahjongPage(d, t, st, false)
 	case st.TopicAppID != 0:
 		return a.topicDetailPage(ctx, d, t, st)
+	case st.SetupGuide && d.setup == problemSetup:
+		return setupGuideView(t, ext.EncodeState(st), true)
+	}
+	st.SetupGuide = false
+	st.BacklogAccount, st.TargetAccount, st.TargetCurrency = "", "", ""
+	switch {
+	case st.AppID != 0 && st.From == storeSection:
+		return a.publicStoreGameDetailView(ctx, d, t, st, refresh)
+	case st.Tab == tabTopics && st.AppID == 0:
+		return a.topicsTab(d, t, st, d.keyReadIssue() != "")
+	case d.setup != "" && d.setup != problemSetup:
+		return unavailablePage(t, d.setup)
 	case st.News:
 		return a.gameNewsPage(ctx, d, t, st)
 	case st.Tonight:
 		return a.tonightPage(ctx, d, t, st, refresh)
 	case st.FriendCoopID != "":
 		return a.friendCoopPage(ctx, d, t, st, refresh)
-	case st.AppID != 0 && st.From == storeSection:
-		return a.publicStoreGameDetailView(ctx, d, t, st, refresh)
 	case st.AppID != 0 && st.From == wishSection:
-		return a.wishlistDetail(ctx, d, t, st)
+		return a.wishlistDetail(ctx, d, t, st, refresh)
 	case st.AppID != 0:
-		return a.gameDetail(ctx, d, t, st)
+		return a.gameDetail(ctx, d, t, st, refresh)
 	}
 
-	if !d.hasKey() {
-		return a.publicTierWorkspace(ctx, d, t, st, refresh)
+	if st.Tab == tabInsights {
+		if d.keyReadIssue() == "" {
+			return a.insightsTab(ctx, d, t, st, refresh)
+		}
+		st.Tab = tabLibrary
 	}
-
+	view := a.workspacePage(ctx, d, t, st, refresh)
+	view.Tabs = workspaceTabs(t, st.Tab)
+	if view.State == "" {
+		view.State = ext.EncodeState(st)
+	}
 	switch st.Tab {
+	case tabOverview:
+		view.Sections[0].Items = append(view.Sections[0].Items, guideShortcuts(t)...)
 	case tabLibrary:
-		return a.libraryTab(ctx, d, t, st, refresh)
-	case tabWishlist:
-		return a.wishlistTab(ctx, d, t, st, refresh, false)
-	case tabStore:
-		return a.storeTabView(ctx, d, t, st, refresh, false)
-	case tabTopics:
-		return a.topicsTab(d, t, st, false)
-	case tabInsights:
-		return a.insightsTab(ctx, d, t, st, refresh)
-	default:
-		st.Tab = tabOverview
-		return a.overviewTab(ctx, d, t, st, refresh)
+		view.Sections[0].Items = append(guideShortcuts(t), view.Sections[0].Items...)
+		view.Sections = append(view.Sections, wire.Section{
+			Key: "library-management", Title: t.tabs.settings, Icon: wire.NavIconSettings,
+			Link:  &wire.SectionLink{Title: t.guide.openSettings, Action: wire.Action{ID: openSettingsAction}},
+			Items: []wire.Component{button(t.storage.title, storageAction)},
+		})
 	}
+	return view
 }
 
-func (a *app) publicTierWorkspace(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
+func (a *app) workspacePage(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
+	if d.setup == problemSetup {
+		if st.Tab == tabStore {
+			return a.publicStoreHomeView(ctx, d, t, st, refresh)
+		}
+		return &wire.View{Title: "Steam", Sections: []wire.Section{compactConnectSection(t, st.Tab)}}
+	}
 	switch st.Tab {
+	case tabLibrary:
+		if !d.hasKey() {
+			return &wire.View{Title: "Steam", Sections: []wire.Section{publicOverviewSection(t)}}
+		}
+		return a.libraryTab(ctx, d, t, st, refresh)
 	case tabStore:
-		return a.storeTabView(ctx, d, t, st, refresh, true)
+		return a.storeTabView(ctx, d, t, st, refresh)
 	case tabWishlist:
-		return a.wishlistTab(ctx, d, t, st, refresh, true)
-	case tabTopics:
-		return a.topicsTab(d, t, st, true)
+		return a.wishlistTab(ctx, d, t, st, refresh, !d.hasKey())
 	default:
-		st.Tab = tabOverview
+		if d.hasKey() {
+			return a.overviewTab(ctx, d, t, st, refresh)
+		}
 		epoch := d.cache.disk.generation()
 		p := reading[player]{Issue: problemKeyRequired}
 		wishes, wishCountry := d.wishlistWithCountry(ctx, p, t.storeLanguage, refresh)
@@ -1023,7 +983,6 @@ func (a *app) publicTierWorkspace(ctx context.Context, d *steamData, t *text, st
 		}
 		return &wire.View{
 			Title:        "Steam",
-			Tabs:         workspaceTabs(t, tabOverview, true),
 			Sections:     sections,
 			State:        ext.EncodeState(st),
 			RefreshAfter: int(wishlistTTL.Seconds()),
@@ -1109,7 +1068,7 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 		button(t.tonight.title, tonightAction),
 		button(t.recentNews, gameNewsAction),
 		button(t.refresh, "refresh"),
-		button(t.storage.title, storageAction),
+		button(t.tabs.insights, recapAction),
 		aiComposeRow(t, t.overviewUI.recommend, gameRecommendAction),
 	}
 	profile.Footer = t.message(s.player.Issue, s.player.Stale)
@@ -1131,7 +1090,6 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 		sections = append(sections, *friends)
 	}
 
-	view.Tabs = workspaceTabs(t, tabOverview, false)
 	view.Sections = sections
 	view.State = ext.EncodeState(st)
 	view.RefreshAfter = int(presenceTTL.Seconds())
@@ -1162,6 +1120,7 @@ func (a *app) libraryTab(ctx context.Context, d *steamData, t *text, st pageStat
 
 	library, visibleGames := gamesSection(t, librarySection, lib, &st, entries)
 	library.Link = &wire.SectionLink{Title: t.tonight.title, Action: wire.Action{ID: tonightAction}}
+	library.Items = append([]wire.Component{button(t.tabs.insights, recapAction)}, library.Items...)
 
 	if a.images != nil && len(visibleGames) > 0 {
 		ids := make([]uint32, 0, len(visibleGames))
@@ -1182,7 +1141,6 @@ func (a *app) libraryTab(ctx context.Context, d *steamData, t *text, st pageStat
 
 	return &wire.View{
 		Title: "Steam",
-		Tabs:  workspaceTabs(t, tabLibrary, false),
 		Search: &wire.Search{
 			Placeholder: t.search,
 			Value:       st.Query,
@@ -1249,7 +1207,6 @@ func (a *app) wishlistTab(ctx context.Context, d *steamData, t *text, st pageSta
 
 	return &wire.View{
 		Title:        "Steam",
-		Tabs:         workspaceTabs(t, tabWishlist, publicOnly),
 		Sections:     sections,
 		State:        ext.EncodeState(st),
 		RefreshAfter: int(wishlistTTL.Seconds()),
@@ -1819,15 +1776,15 @@ func achievementRowTitle(t *text, item rankedAchievement) string {
 	return t.achDetail.hiddenTitle
 }
 
-func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageState) *wire.View {
+func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
 	reqMeta := uiReqMetaFrom(ctx)
 	view := &wire.View{Title: t.details, State: ext.EncodeState(st)}
-	p := d.account(ctx, profileTTL, false)
+	p := d.account(ctx, profileTTL, refresh)
 	var games reading[gameList]
 	if st.From == recentSection {
-		games = d.recentGames(ctx, p, false)
+		games = d.recentGames(ctx, p, refresh)
 	} else {
-		games = d.ownedGames(ctx, p, false)
+		games = d.ownedGames(ctx, p, refresh)
 	}
 	if games.Data == nil {
 		if games.Issue == problemGameDetails {
@@ -1842,22 +1799,20 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 			}}
 			return view
 		}
-		section := wire.Section{Items: []wire.Component{button(t.back, "back"), empty(t.message(games.Issue, games.Stale))}}
+		section := wire.Section{Link: detailRefreshLink(t, nil), Items: []wire.Component{button(t.back, "back"), empty(t.message(games.Issue, games.Stale))}}
 		view.Sections = []wire.Section{section}
 		return view
 	}
 	i := slices.IndexFunc(games.Data.Games, func(g game) bool { return g.AppID == st.AppID })
 	if i < 0 {
-		section := wire.Section{Items: []wire.Component{button(t.back, "back"), empty(t.missingGame)}}
+		section := wire.Section{Link: detailRefreshLink(t, nil), Items: []wire.Component{button(t.back, "back"), empty(t.missingGame)}}
 		view.Sections = []wire.Section{section}
 		return view
 	}
 	item := games.Data.Games[i]
 	if st.From == recentSection && item.RtimeLastPlayed == 0 {
-		if owned := d.ownedGames(ctx, p, false); owned.Data != nil {
-			if j := slices.IndexFunc(owned.Data.Games, func(g game) bool { return g.AppID == st.AppID }); j >= 0 && owned.Data.Games[j].RtimeLastPlayed > 0 {
-				item.RtimeLastPlayed = owned.Data.Games[j].RtimeLastPlayed
-			}
+		if owned, _, ok := d.cachedOwnedGame(item.AppID); ok {
+			item.RtimeLastPlayed = owned.RtimeLastPlayed
 		}
 	}
 
@@ -1866,30 +1821,31 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 	newsRes := newGameNewsResult(d.config.TokenConfig.AllowsPatchNotesSummary())
 	var reads sync.WaitGroup
 	reads.Go(func() {
-		highlights = a.readAchievementHighlights(ctx, item.AppID, t.storeLanguage, detailLockedAchLimit, detailUnlockedLimit)
+		highlights = a.readAchievementHighlights(ctx, p, item.AppID, t.storeLanguage, refresh)
 	})
 	reads.Go(func() {
 		if a.publicData == nil {
 			return
 		}
-		a.publicData.collectGameNews(ctx, []game{item}, gameNewsOptions{
+		newsCtx, cancel := context.WithTimeout(ctx, detailSupplementBudget)
+		defer cancel()
+		a.publicData.collectGameNews(newsCtx, []game{item}, gameNewsOptions{
+			refresh:      refresh,
 			limit:        detailNewsLimit,
 			gamesLimit:   1,
 			officialOnly: true,
 			summary:      newsRes.SummaryEnabled,
 		}, d, steamID, t, &newsRes)
 	})
-	reads.Wait()
-
 	var savedTopic *GameTopic
 	if d.stores.topics != nil {
 		savedTopic, _ = d.stores.topics.Get(item.AppID, "")
 	}
+	entry, marked, backlogErr := a.backlog.Get(steamID, item.AppID)
+	reads.Wait()
 	summary := summarizeGame(item.AppID, item.Name, games.Data, nil, highlights.progress.Data, savedTopic)
 	id := appIDText(item.AppID)
 	title := t.gameName(item.AppID, summary.Name)
-
-	entry, marked, backlogErr := a.backlog.Get(steamID, item.AppID)
 
 	badges := []wire.Badge{{Text: t.storeUI.inLibraryBadge, Color: "blue"}}
 	if backlogErr == nil && marked {
@@ -2154,7 +2110,7 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 		newsSection,
 		backlogDetailSection(t, entry, marked, backlogErr, st.EditBacklog),
 	}
-	return buildGameDetailView(reqMeta, identity, mainSections, sideSpec, ext.EncodeState(st), nil)
+	return buildGameDetailView(t, reqMeta, identity, mainSections, sideSpec, ext.EncodeState(st), nil)
 }
 
 func backlogSection(t *text, owned *gameList, recent reading[gameList], entries map[uint32]BacklogEntry, issue problem) wire.Section {

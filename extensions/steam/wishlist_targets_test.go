@@ -385,7 +385,7 @@ func TestWishlistDetailViewAndTargetPriceActions(t *testing.T) {
 	contains(t, string(editRaw), `"value":"80.00"`, `"id":"wishlist-target-clear"`)
 
 	// Verify back to wishlist tab shows target hint without losing discount badge and retains wide thumbnail.
-	wishTab = act(t, h, nav, detail, "back", nil)
+	wishTab = popTo(t, h, nav, detail, wishTab)
 	row0 := componentRows(wishTab.Sections[len(wishTab.Sections)-1])[0]
 	if row0.Badge == nil || row0.Badge.Text != "-40%" || !strings.Contains(row0.Subtitle, "目标价 ≤ ¥80.00") ||
 		row0.Thumbnail == nil || row0.Thumbnail.Ref != appCapsuleRef(firstApp) || row0.Thumbnail.Aspect != wire.ThumbnailAspectWide || row0.Icon != "" {
@@ -402,7 +402,7 @@ func TestWishlistDetailViewAndTargetPriceActions(t *testing.T) {
 	editMetRaw, _ := json.Marshal(editingMet)
 	contains(t, string(editMetRaw), `"value":"100.50"`)
 
-	wishTab = act(t, h, nav, detail, "back", nil)
+	wishTab = popTo(t, h, nav, detail, wishTab)
 	row0 = componentRows(wishTab.Sections[len(wishTab.Sections)-1])[0]
 	if row0.Badge == nil || row0.Badge.Text != "已达目标价" || row0.Badge.Tone != wire.TonePositive ||
 		!strings.Contains(row0.Subtitle, "优惠 40%") || !strings.Contains(row0.Subtitle, "目标价 ≤ ¥100.50") ||

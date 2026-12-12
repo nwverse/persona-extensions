@@ -16,7 +16,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
-	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -150,8 +149,8 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 	// Warm library & recent caches via Overview first, then snapshot network hits so Topics stays 100% local.
 	navEN := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "en-US"}
 	overview := viewAnswer(t, h, navEN)
-	if overview.Tabs == nil || len(overview.Tabs.Items) != 6 {
-		t.Fatalf("expected 6 tabs in configured mode, got %+v", overview.Tabs)
+	if overview.Tabs == nil || len(overview.Tabs.Items) != 4 {
+		t.Fatalf("expected 4 tabs in configured mode, got %+v", overview.Tabs)
 	}
 
 	playerHits := f.hit(playerPath)
@@ -170,10 +169,10 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 	} {
 		t.Run("gallery_hub/"+tc.locale, func(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
-			hub := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabTopics})
+			hub := act(t, h, nav, overview, topicsAction, nil)
 			checkPublicStoreView(t, hub)
 			assertNoPlayIconInView(t, "topics-gallery-"+tc.locale, &hub)
-			if hub.Tabs == nil || hub.Tabs.Value != tabTopics || len(hub.Tabs.Items) != 6 {
+			if hub.Tabs != nil || findSectionByKey(hub, "topics-hub-intro") == nil {
 				t.Fatalf("topics tab header mismatch: %+v", hub.Tabs)
 			}
 			// Legacy standalone tool row and plain-text showcase buttons must be removed.
@@ -245,9 +244,9 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 			if findComponentByKey(spireLanding, "topic-open-game-646570") != nil {
 				t.Fatal("unowned featured game landing should not show owned playtime detail row")
 			}
-			backHub := act(t, h, nav, spireLanding, "back", nil)
+			backHub := popTo(t, h, nav, spireLanding, hub)
 			checkPublicStoreView(t, backHub)
-			if backHub.Tabs == nil || backHub.Tabs.Value != tabTopics {
+			if backHub.Tabs != nil || findSectionByKey(backHub, "topics-hub-intro") == nil {
 				t.Fatalf("Back from unbuilt landing did not return to Topics Hub: %+v", backHub.Tabs)
 			}
 
@@ -265,7 +264,7 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 	}
 
 	// Clicking AI Build on an unbuilt game landing page persists ActiveTopicContext and opens exact compose URL.
-	hubEN := act(t, h, navEN, overview, tabAction, map[string]string{tabField: tabTopics})
+	hubEN := act(t, h, navEN, overview, topicsAction, nil)
 	spireLanding := act(t, h, navEN, hubEN, openTopicPrefix+"646570", nil)
 	buildRes := actionResult(t, h, navEN, spireLanding, buildTopicPrefix+"646570", nil)
 	wantBuildURL := topicComposeURL(topicBuildPromptID, topicBuildPromptText)
@@ -322,7 +321,7 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 		t.Fatalf("seed firstApp topic: %v", err)
 	}
 
-	hubPop := act(t, h, navEN, overview, tabAction, map[string]string{tabField: tabTopics})
+	hubPop := act(t, h, navEN, overview, topicsAction, nil)
 	checkPublicStoreView(t, hubPop)
 	popFeatured := findComponentByKey(hubPop, "topics-featured-grid")
 	if popFeatured == nil || len(popFeatured.Tiles) != 3 {
@@ -350,10 +349,10 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 		for _, loc := range []string{"en-US", "zh-Hans-CN"} {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: loc}
 			pubOverview := viewAnswer(t, hPub, nav)
-			if pubOverview.Tabs == nil || len(pubOverview.Tabs.Items) != 4 || pubOverview.Tabs.Items[3].Value != tabTopics {
-				t.Fatalf("public mode should have 4 tabs ending with topics, got %+v", pubOverview.Tabs)
+			if pubOverview.Tabs == nil || len(pubOverview.Tabs.Items) != 4 || !hasActionButton(pubOverview, topicsAction) {
+				t.Fatalf("public mode should have 4 tabs and a guides shortcut, got %+v", pubOverview.Tabs)
 			}
-			pubTopics := act(t, hPub, nav, pubOverview, tabAction, map[string]string{tabField: tabTopics})
+			pubTopics := act(t, hPub, nav, pubOverview, topicsAction, nil)
 			checkPublicStoreView(t, pubTopics)
 			assertNoPlayIconInView(t, "public-topics-"+loc, &pubTopics)
 			if findTileByKey(pubTopics, "topics-featured-grid", "topic-tile-1329410") == nil ||
@@ -475,7 +474,7 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 	} {
 		t.Run(tc.locale, func(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
-			hub := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabTopics})
+			hub := act(t, h, nav, overview, topicsAction, nil)
 			detail := act(t, h, nav, hub, openTopicPrefix+appIDText(firstApp), nil)
 			checkPublicStoreView(t, detail)
 			assertNoPlayIconInView(t, "topic-detail-"+tc.locale, &detail)
@@ -584,7 +583,7 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 	}
 
 	// Verify Interactive Drills answering, immediate feedback, Explanation, and persistence via RecordDrillAttempt.
-	hub := act(t, h, navEN, overview, tabAction, map[string]string{tabField: tabTopics})
+	hub := act(t, h, navEN, overview, topicsAction, nil)
 	detail := act(t, h, navEN, hub, openTopicPrefix+appIDText(firstApp), nil)
 	drillsView := act(t, h, navEN, detail, topicViewAction, map[string]string{topicViewField: topicViewDrills})
 	checkPublicStoreView(t, drillsView)
@@ -670,17 +669,19 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 	// Test Delete Topic flow: removes topic from disk and returns to Topics Hub.
 	sourcesView := act(t, h, navEN, backQ1, topicViewAction, map[string]string{topicViewField: topicViewSources})
 	delRes := actionResult(t, h, navEN, sourcesView, topicDeleteAction, nil)
-	if delRes.View == nil || delRes.Toast != english.topics.deletedToast {
+	if !delRes.Pop || delRes.View != nil || delRes.Toast != english.topics.deletedToast {
 		t.Fatalf("unexpected delete topic result: %+v", delRes)
 	}
-	checkPublicStoreView(t, *delRes.View)
-	if delRes.View.Tabs == nil || delRes.View.Tabs.Value != tabTopics {
-		t.Fatalf("delete topic did not return to Topics Hub: %+v", delRes.View.Tabs)
+	navEN.State = hub.State
+	afterDelete := viewAnswer(t, h, navEN)
+	checkPublicStoreView(t, afterDelete)
+	if afterDelete.Tabs != nil || findSectionByKey(afterDelete, "topics-hub-intro") == nil {
+		t.Fatalf("delete topic did not return to Topics Hub: %+v", afterDelete.Tabs)
 	}
-	if findTileByKey(*delRes.View, "topics-featured-grid", "topic-tile-"+appIDText(firstApp)) != nil {
+	if findTileByKey(afterDelete, "topics-featured-grid", "topic-tile-"+appIDText(firstApp)) != nil {
 		t.Fatal("deleted topic firstApp should no longer appear in Featured & Built gallery")
 	}
-	if findTileByKey(*delRes.View, "topics-featured-grid", "topic-tile-1329410") == nil {
+	if findTileByKey(afterDelete, "topics-featured-grid", "topic-tile-1329410") == nil {
 		t.Fatal("Topics Hub should still display built-in featured game cover tiles after delete")
 	}
 	afterDel, err := a.stores.topics.Get(firstApp, "")
@@ -750,7 +751,7 @@ func TestTopicEntryPointsInGameDetailAndStoreDetailBilingual(t *testing.T) {
 			if res.OpenURL != wantBuildURL {
 				t.Fatalf("landing build OpenURL = %q, want %q", res.OpenURL, wantBuildURL)
 			}
-			backGD := act(t, h, nav, landing, "back", nil)
+			backGD := popTo(t, h, nav, landing, gd)
 			checkPublicStoreView(t, backGD)
 			if findComponentByKey(backGD, "open-topic-"+id) == nil || findComponentByKey(backGD, "open-store-page-"+id) == nil {
 				t.Fatal("Back from unbuilt landing did not return to gameDetail")
@@ -773,10 +774,13 @@ func TestTopicEntryPointsInGameDetailAndStoreDetailBilingual(t *testing.T) {
 			if res2.OpenURL != wantBuildURL {
 				t.Fatalf("store detail landing build OpenURL = %q, want %q", res2.OpenURL, wantBuildURL)
 			}
-			backSD := act(t, h, nav, landing2, "back", nil)
+			backSD := popTo(t, h, nav, landing2, sd)
 			checkPublicStoreView(t, backSD)
 			if findComponentByKey(backSD, "store-hero-"+id) == nil || findComponentByKey(backSD, "open-topic-"+id) == nil {
 				t.Fatal("Back from unbuilt landing did not return to publicStoreGameDetailView")
+			}
+			if restored := popTo(t, h, nav, backSD, gd); restored.State != gd.State || findComponentByKey(restored, "hero-"+id) == nil {
+				t.Fatal("Store lost its parent game after returning from a guide")
 			}
 		})
 	}
@@ -814,7 +818,7 @@ func TestTopicEntryPointsInGameDetailAndStoreDetailBilingual(t *testing.T) {
 			if findComponentByKey(td, "topic-section-md-"+id) == nil {
 				t.Fatal("Open Topic from gameDetail did not render topic content")
 			}
-			backGD := act(t, h, nav, td, "back", nil)
+			backGD := popTo(t, h, nav, td, gd)
 			checkPublicStoreView(t, backGD)
 			if findComponentByKey(backGD, "open-topic-"+id) == nil || findComponentByKey(backGD, "open-store-page-"+id) == nil {
 				t.Fatal("Back from Topic Detail did not return to gameDetail")
@@ -828,7 +832,7 @@ func TestTopicEntryPointsInGameDetailAndStoreDetailBilingual(t *testing.T) {
 			}
 			td2 := act(t, h, nav, sd, storeOpenBtn.Action.ID, nil)
 			checkPublicStoreView(t, td2)
-			backSD := act(t, h, nav, td2, "back", nil)
+			backSD := popTo(t, h, nav, td2, sd)
 			checkPublicStoreView(t, backSD)
 			if findComponentByKey(backSD, "store-hero-"+id) == nil || findComponentByKey(backSD, "open-topic-"+id) == nil {
 				t.Fatal("Back from Topic Detail did not return to publicStoreGameDetailView")
@@ -859,7 +863,7 @@ func TestTopicEntryPointsInGameDetailAndStoreDetailBilingual(t *testing.T) {
 		if md := findComponentByKey(td, "topic-section-md-"+id); md == nil || !strings.Contains(md.Text, "Zero-account guide.") {
 			t.Fatalf("zero-account store detail did not open topic detail: %+v", md)
 		}
-		backSD := act(t, hZero, nav, td, "back", nil)
+		backSD := popTo(t, hZero, nav, td, sd)
 		if findComponentByKey(backSD, "store-hero-"+id) == nil {
 			t.Fatal("back from zero-account topic detail did not return to store detail")
 		}
@@ -901,26 +905,31 @@ func findSectionByKey(v wire.View, key string) *wire.Section {
 	return nil
 }
 
-func actV15View(t *testing.T, a *app, p wire.UIParams, prev wire.View, action string, values map[string]string) wire.View {
+func detailActionView(t *testing.T, a *app, p wire.UIParams, prev wire.View, action string, values map[string]string) wire.View {
 	t.Helper()
 	p.Action, p.State, p.Values = action, prev.State, values
 	res, err := a.action(context.Background(), &ext.UIRequest{UIParams: p})
 	if err != nil {
-		t.Fatalf("v15 ui.action(%s): %v", action, err)
+		t.Fatalf("ui.action(%s): %v", action, err)
+	}
+	if res != nil && res.Push != nil {
+		if action == "refresh" || res.Push.UI != "" || res.View != nil || res.Pop {
+			t.Fatalf("unexpected detail push: %+v", res)
+		}
+		p.Action, p.State, p.Values = "", res.Push.State, nil
+		res.View, err = a.render(context.Background(), &ext.UIRequest{UIParams: p})
+		requireStoreOK(t, err)
 	}
 	if res == nil || res.View == nil {
-		t.Fatalf("v15 ui.action(%s) returned nil view: %+v", action, res)
+		t.Fatalf("ui.action(%s) returned nil view: %+v", action, res)
 	}
 	raw, err := json.Marshal(res.View)
 	if err != nil {
-		t.Fatalf("marshal v15 view: %v", err)
-	}
-	if err := exttest.CheckView(raw, p.Size == wire.SizeCompact); err != nil {
-		t.Fatalf("exttest.CheckView(%s): %v", action, err)
+		t.Fatalf("marshal detail view: %v", err)
 	}
 	var roundTripped wire.View
 	if err := json.Unmarshal(raw, &roundTripped); err != nil {
-		t.Fatalf("unmarshal v15 view: %v", err)
+		t.Fatalf("unmarshal detail view: %v", err)
 	}
 	if err := wire.CheckView(&roundTripped); err != nil {
 		t.Fatalf("wire.CheckView(%s): %v", action, err)
@@ -1045,7 +1054,7 @@ func TestTopicDetailSplitLayoutV15LocalTabsAndV12DowngradeBilingual(t *testing.T
 	for _, locale := range []string{"zh-Hans-CN", "en-US"} {
 		t.Run("built_sts2_v15_local_tabs/"+locale, func(t *testing.T) {
 			nav15 := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 15, Platform: wire.PlatformWeb, Locale: locale}
-			v15 := actV15View(t, a, nav15, overview, openTopicPrefix+appIDText(sts2AppID), nil)
+			v15 := detailActionView(t, a, nav15, overview, openTopicPrefix+appIDText(sts2AppID), nil)
 			checkPublicStoreView(t, v15)
 			assertNoDevJargonInView(t, "built-sts2-v15-"+locale, v15)
 
@@ -1114,7 +1123,7 @@ func TestTopicDetailSplitLayoutV15LocalTabsAndV12DowngradeBilingual(t *testing.T
 			}
 
 			// Submitting a keyword search on v15 filters rows and keeps model on "tables".
-			searched := actV15View(t, a, nav15, v15, topicSearchAction, map[string]string{"q": "Snecko Eye"})
+			searched := detailActionView(t, a, nav15, v15, topicSearchAction, map[string]string{"q": "Snecko Eye"})
 			checkPublicStoreView(t, searched)
 			if searched.Model == nil || string(searched.Model.AdditionalProperties[topicViewModelKey]) != `"tables"` {
 				t.Fatalf("v15 search should keep View.Model[%q]=\"tables\", got %+v", topicViewModelKey, searched.Model)
@@ -1128,7 +1137,7 @@ func TestTopicDetailSplitLayoutV15LocalTabsAndV12DowngradeBilingual(t *testing.T
 			}
 
 			// Clearing the v15 search restores all 3 relic rows while staying on "tables".
-			cleared := actV15View(t, a, nav15, searched, topicClearSearchAction, nil)
+			cleared := detailActionView(t, a, nav15, searched, topicClearSearchAction, nil)
 			checkPublicStoreView(t, cleared)
 			if cleared.Model == nil || string(cleared.Model.AdditionalProperties[topicViewModelKey]) != `"tables"` {
 				t.Fatalf("v15 clear search should stay on tables tab, got %+v", cleared.Model)
@@ -1227,11 +1236,8 @@ func TestMahjongTopicWebSinglePushAndCleanEmptyStats(t *testing.T) {
 				t.Fatalf("Web primary Mahjong button should push mahjong-table, got %+v", pRes)
 			}
 			sRes := actionResult(t, h, navWeb, ms, openMahjongAnalyzerAction, nil)
-			if sRes.Push != nil || sRes.View == nil {
-				t.Fatalf("Web secondary Mahjong entry should open declarative view, got %+v", sRes)
-			}
-			checkPublicStoreView(t, *sRes.View)
-			if findComponentByKey(*sRes.View, "mahjong-analyzer-empty") == nil {
+			analyzer := pushedView(t, h, navWeb, sRes)
+			if findComponentByKey(analyzer, "mahjong-analyzer-empty") == nil {
 				t.Fatal("Web secondary Mahjong entry did not open standard WWYD analyzer view")
 			}
 		})

@@ -98,14 +98,14 @@ func TestPublicStoreHomeAndSetupSubViewBilingual(t *testing.T) {
 			if len(home.Sections) != 3 {
 				t.Fatalf("landing sections = %d, want 3", len(home.Sections))
 			}
-			if len(home.Sections[0].Items) != 5 {
-				t.Fatalf("connect card items = %d, want 5 (header + open settings + setup + storage + refresh)", len(home.Sections[0].Items))
+			if len(home.Sections[0].Items) != 4 {
+				t.Fatalf("connect card items = %d, want 4 (header + open settings + setup + refresh)", len(home.Sections[0].Items))
 			}
 			if home.Search == nil || home.Search.Action.ID != "search" {
 				t.Fatalf("missing Store search bar: %+v", home.Search)
 			}
-			if !hasActionButton(home, openSettingsAction) || !hasActionButton(home, setupGuideAction) || !hasActionButton(home, storageAction) || !hasActionButton(home, "refresh") {
-				t.Fatal("connect card missing Open Settings, Setup steps, Storage & cache, or Refresh button")
+			if !hasActionButton(home, openSettingsAction) || !hasActionButton(home, setupGuideAction) || hasActionButton(home, storageAction) || !hasActionButton(home, "refresh") {
+				t.Fatal("unexpected connect card actions")
 			}
 			if home.Sections[2].Title != tc.eventsSec {
 				t.Fatalf("calendar section title = %q, want %q", home.Sections[2].Title, tc.eventsSec)
@@ -536,7 +536,7 @@ func TestPublicStoreGameDetailAndLocalPriceTargetsBilingual(t *testing.T) {
 			}
 
 			// Back returns to the search results and preserves the query & shows target hint.
-			backToSearch := act(t, h, nav, saved, "back", nil)
+			backToSearch := popTo(t, h, nav, saved, searched)
 			checkPublicStoreView(t, backToSearch)
 			if backToSearch.Search == nil || backToSearch.Search.Value != "synthetic" {
 				t.Fatalf("back from detail lost search query: %+v", backToSearch.Search)

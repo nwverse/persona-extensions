@@ -165,6 +165,8 @@ type publicStoreText struct {
 	connectSection            string
 	connectTitle              string
 	connectSubtitle           string
+	connectToday              string
+	connectLibrary            string
 	publicStoreBadge          string
 	setupSteps                string
 	searchPlaceholder         string
@@ -286,7 +288,7 @@ type aiText struct {
 }
 
 type workspaceTabsText struct {
-	overview, library, wishlist, store, topics, insights string
+	overview, library, wishlist, store, topics, insights, settings string
 }
 
 type overviewUIText struct {
@@ -755,12 +757,13 @@ var english = text{
 		publishFailed:  "Skill could not be published. Open Steam settings and check the extension.",
 	},
 	tabs: workspaceTabsText{
-		overview: "Overview",
+		overview: "Today",
 		library:  "Library",
 		wishlist: "Wishlist",
-		store:    "Store",
-		topics:   "Topics",
-		insights: "Insights",
+		store:    "Discover",
+		topics:   "My guides",
+		insights: "Insights & recap",
+		settings: "Steam settings",
 	},
 	overviewUI: overviewUIText{
 		playingCount:    "Playing",
@@ -1077,6 +1080,8 @@ var english = text{
 	storeUI: publicStoreText{
 		connectSection:       "Public Store mode",
 		connectTitle:         "Browse Steam Store · No account needed",
+		connectToday:         "Read your saved guides or practice Mahjong Soul. Add a Steam profile and Web API key to see recent games here.",
+		connectLibrary:       "Your guides are available without an account. To see owned games, add your Steam profile and Web API key and make your game details public.",
 		connectSubtitle:      "Zero-account public Store mode — no Steam login session, zero ban risk. Paste your Steam profile URL or SteamID64 (and optional read-only Web API key) in Settings › Extensions › Steam to unlock Wishlist, Library, Playtime, and Achievements.",
 		publicStoreBadge:     "Public Store",
 		setupSteps:           "Setup steps",
@@ -1582,12 +1587,13 @@ var chinese = text{
 		publishFailed:  "技能发布失败。打开 Steam 扩展设置，检查扩展状态。",
 	},
 	tabs: workspaceTabsText{
-		overview: "总览",
+		overview: "今天",
 		library:  "游戏库",
 		wishlist: "愿望单",
-		store:    "商店",
-		topics:   "专题",
-		insights: "洞察",
+		store:    "发现",
+		topics:   "我的攻略",
+		insights: "洞察与复盘",
+		settings: "Steam 设置",
 	},
 	overviewUI: overviewUIText{
 		playingCount:    "正在游玩",
@@ -1904,6 +1910,8 @@ var chinese = text{
 	storeUI: publicStoreText{
 		connectSection:       "公开商店模式",
 		connectTitle:         "免账号浏览 Steam 商店",
+		connectToday:         "现在就可以查看本地攻略或练习雀魂。添加 Steam 个人主页和 Web API 密钥后，这里会显示最近玩过的游戏。",
+		connectLibrary:       "无需配置账号即可查看本地攻略。要查看已拥有的游戏，请添加 Steam 个人主页和 Web API 密钥，并公开游戏详情。",
 		connectSubtitle:      "当前处于零账号公开商店模式 —— 无需登录 Steam、零风控风险。前往「设置 › 扩展 › Steam」粘贴个人主页链接或 SteamID64（及可选只读 Web API 密钥），即可解锁愿望单、游戏库、游玩时长与成就。",
 		publicStoreBadge:     "公开商店",
 		setupSteps:           "查看获取步骤",
