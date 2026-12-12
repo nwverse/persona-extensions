@@ -4,7 +4,7 @@
   "name": "个人资料库",
   "version": "0.1.0",
   "icon": "assets/icon.png",
-  "description": "检查本地加密密钥格式和当前设备身份，用示例文本测试复制。此版本尚不能保存个人资料。",
+  "description": "在本地加密保存收货地址、联系方式和开票资料。按密级查询和填表，助手代为建档或更新时每次都需手机确认。",
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/blob/main/docs/extensions/personal-vault.md",
   "tags": ["个人资料", "隐私", "本地"],
@@ -23,7 +23,7 @@
   "secrets": [{
     "name": "vault_key",
     "title": "本地加密密钥",
-    "description": "请生成 32 字节随机密钥，以 64 位十六进制填写一次。请在设备和 Persona 之外独立备份。后续版本将用它解锁资料库；当前版本只检查格式。"
+    "description": "请生成 32 字节随机密钥，以 64 位十六进制填写一次，用于解锁资料库。请在设备和 Persona 之外独立备份，切勿发到聊天中。"
   }],
   "contributes": {
     "skills": [{"id": "personal-vault", "dir": "skills/personal-vault"}],
@@ -45,6 +45,53 @@
           "profile_id": {"type": "string", "minLength": 1, "description": "跨记录组合的场景 ID。"},
           "recipe": {"type": "string", "minLength": 1, "description": "预设组合 ID，如 delivery_full、address_full、address_detail、phone_only、invoice_tax_id、invoice_full。"},
           "fields": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}, "description": "所需字段键，如 [\"province\",\"city\",\"district\"]，不与 recipe 同用。"}
+        }
+      }
+    }, {
+      "id": "personalvault_prepare_draft",
+      "description": "仅在本人明确要求建档或更新时，将一条记录的指定字段暂存为 15 分钟内有效的内存草稿，不落盘。新建传 template_id、title 和 fields；更新仅传 record_id 和 fields。禁止密级参数、L3、验证码、PIN 和任何密码。只返回脱敏预览，提交另需手机批准。",
+      "access": "read",
+      "sensitivity": "high",
+      "agents": false,
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fields"],
+        "minProperties": 2,
+        "maxProperties": 3,
+        "properties": {
+          "template_id": {"type": "string", "enum": ["identity", "contact", "address", "invoice"], "description": "仅新建：选择一类资料，归入本人主体。"},
+          "title": {"type": "string", "minLength": 1, "description": "仅新建：非敏感记录名，如公司收件。不要填写原文。"},
+          "record_id": {"type": "string", "minLength": 1, "description": "仅更新：已确认的记录 ID，未指定的字段保持不变。"},
+          "fields": {
+            "type": "object",
+            "description": "只传本人指定的同一模板字段，不传原始整段文本。地址与电话分开建档。",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "name": {"type": "string"}, "alias": {"type": "string"},
+              "phone": {"type": "string"}, "purpose": {"type": "string"}, "email": {"type": "string"},
+              "recipient": {"type": "string"}, "province": {"type": "string"}, "city": {"type": "string"},
+              "district": {"type": "string"}, "detail": {"type": "string"}, "postal_code": {"type": "string"}, "address_type": {"type": "string"},
+              "title": {"type": "string"}, "tax_id": {"type": "string"}, "company_address": {"type": "string"},
+              "company_phone": {"type": "string"}, "bank": {"type": "string"}
+            }
+          }
+        }
+      }
+    }, {
+      "id": "personalvault_commit_draft",
+      "description": "请求本人在手机上逐次确认并提交一份已准备的个人资料草稿。仅原样传 draft_id 和 expected_version，禁止携带资料原文、密级或 request_id。拒绝、过期、冲突或结果不确定时停止，不自动重试。",
+      "access": "write",
+      "sensitivity": "high",
+      "agents": false,
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["draft_id", "expected_version"],
+        "properties": {
+          "draft_id": {"type": "string", "minLength": 1},
+          "expected_version": {"type": "integer", "minimum": 0}
         }
       }
     }],

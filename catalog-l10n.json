@@ -2432,7 +2432,7 @@
   "personal-vault": {
     "en": {
       "name": "Personal Vault",
-      "description": "Check the local encryption key format and viewing device, then try copying sample text. This version cannot store personal information.",
+      "description": "Store addresses, contacts and invoice details in an encrypted local vault. Look up fields by sensitivity level and approve each assistant edit on your phone.",
       "tags": [
         "Personal information",
         "Privacy",
@@ -2441,7 +2441,7 @@
     },
     "ja": {
       "name": "個人情報保管庫",
-      "description": "ローカル暗号化キーの形式と閲覧中の端末を確認し、サンプルテキストのコピーを試せます。このバージョンでは個人情報を保存できません。",
+      "description": "配送先、連絡先、請求先情報をローカルで暗号化して保存します。機密レベルに応じて検索でき、アシスタントによる変更はその都度スマートフォンで承認します。",
       "tags": [
         "個人情報",
         "プライバシー",

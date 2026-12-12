@@ -1,0 +1,135 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
+	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/wire"
+)
+
+func (app *vaultApp) prepareDraft(raw wire.MCPToolArguments) (any, error) {
+	open, _ := app.snapshot()
+	if open.status != vaultReady || open.service == nil {
+		return nil, unavailable()
+	}
+	var args toolArgs
+	var input vault.Record
+	if jsonv2.Unmarshal(raw, &args) != nil || jsonv2.Unmarshal(args["fields"], &input.Fields) != nil {
+		return nil, draftError(vault.ErrInvalid)
+	}
+	switch {
+	case len(args) == 3 && args.text("template_id") != "" && args.text("title") != "":
+		input.TemplateID, input.Title = args.text("template_id"), args.text("title")
+	case len(args) == 2 && args.text("record_id") != "":
+		input.ID = args.text("record_id")
+	default:
+		return nil, draftError(vault.ErrInvalid)
+	}
+	draft, err := open.service.PrepareDraft(input)
+	if err != nil {
+		return nil, draftError(err)
+	}
+	preview, err := json.Marshal(draft)
+	if err != nil {
+		return nil, unavailable()
+	}
+	return wire.MCPToolCallResult{Text: string(preview)}, nil
+}
+
+type commitArgs struct {
+	DraftID         string  `json:"draft_id"`
+	ExpectedVersion *uint64 `json:"expected_version"`
+}
+
+func commitTarget(name wire.MCPToolName, raw wire.MCPToolArguments) (commitArgs, error) {
+	switch name {
+	case "personalvault_lookup", "personalvault_prepare_draft":
+		return commitArgs{}, ext.Unsupported("只读工具不支持审批写入。")
+	case "personalvault_commit_draft":
+	default:
+		return commitArgs{}, &ext.Error{Code: wire.ErrorCodeNoContribution, Message: "未声明的资料库工具。"}
+	}
+	var args commitArgs
+	if jsonv2.Unmarshal(raw, &args, jsonv2.RejectUnknownMembers(true)) != nil || strings.TrimSpace(args.DraftID) == "" || args.ExpectedVersion == nil {
+		return commitArgs{}, &ext.Error{Code: "invalid_params", Message: "提交草稿只能提供原始 draft_id 和 expected_version。"}
+	}
+	return args, nil
+}
+
+func (app *vaultApp) describeDraft(_ context.Context, raw json.RawMessage) (any, error) {
+	var params wire.MCPToolCallParams
+	if jsonv2.Unmarshal(raw, &params, jsonv2.RejectUnknownMembers(true)) != nil {
+		return nil, draftError(vault.ErrInvalid)
+	}
+	args, err := commitTarget(params.Contribution, params.Args)
+	if err != nil {
+		return nil, err
+	}
+	open, locale := app.snapshot()
+	if open.status != vaultReady || open.service == nil {
+		return nil, unavailable()
+	}
+	draft, err := open.service.ValidateDraft(args.DraftID, *args.ExpectedVersion)
+	if err != nil {
+		return nil, draftError(err)
+	}
+	lang := langFor(cmp.Or(locale, "zh-Hans"))
+	action := lang.t("更新", "Update")
+	if draft.Action == "create_record" {
+		action = lang.t("新建", "Create")
+	}
+	summary := fmt.Sprintf(lang.t("%s%s记录 %s。写入字段：%s。当前版本 %d，预期版本 %d。", "%s %s record %s. Fields: %s. Current version %d, expected version %d."),
+		action, lang.templateName(draft.TemplateID), draft.RecordID, draft.Preview, *args.ExpectedVersion, draft.ExpectedVersion)
+	if draft.NewSubject {
+		summary += lang.t("同时新建「本人」主体。", " Also create the Myself subject.")
+	}
+	summary += lang.t("L1 字段可在聊天中显示原文。", " L1 fields can appear in chat as plaintext.")
+	return wire.MCPToolDescribeResult{Summary: summary}, nil
+}
+
+func (app *vaultApp) commitDraft(_ context.Context, raw json.RawMessage) (any, error) {
+	var params wire.MCPToolDoParams
+	if jsonv2.Unmarshal(raw, &params, jsonv2.RejectUnknownMembers(true)) != nil || strings.TrimSpace(string(params.RequestID)) == "" || utf8.RuneCountInString(string(params.RequestID)) > 64 {
+		return nil, &ext.Error{Code: "invalid_params", Message: "仅接受宿主批准并附带 request_id 的写入请求。"}
+	}
+	args, err := commitTarget(params.Contribution, params.Args)
+	if err != nil {
+		return nil, err
+	}
+	open, _ := app.snapshot()
+	if open.status != vaultReady || open.service == nil {
+		return nil, unavailable()
+	}
+	receipt, err := open.service.CommitDraft(args.DraftID, *args.ExpectedVersion, string(params.RequestID))
+	if err != nil {
+		return nil, draftError(err)
+	}
+	return wire.MCPToolCallResult{Text: fmt.Sprintf("已保存记录 %s，版本 %d。新字段使用模板默认密级，已有密级不变。仅本人可在主导航「个人资料库」手动调整并确认降至 L1；届时原文会进入对话。", receipt.RecordID, receipt.Version)}, nil
+}
+
+func draftError(err error) error {
+	switch {
+	case isConflictError(err):
+		return &ext.Error{Code: "conflict", Message: "资料库版本已变化或与草稿不符。请先核对最新资料，勿重试旧审批。"}
+	case errors.Is(err, vault.ErrExpired):
+		return &ext.Error{Code: "expired", Message: "草稿已过期，不能提交。请本人确认是否重新准备。"}
+	case errors.Is(err, vault.ErrReplay):
+		return &ext.Error{Code: "replay", Message: "该请求已执行过或结果不确定。请在「个人资料库」核对，勿重试。"}
+	case errors.Is(err, vault.ErrUncertain):
+		return &ext.Error{Code: "uncertain", Message: "写入结果不确定。请本人先在主导航「个人资料库」核对，勿自动重试。"}
+	case errors.Is(err, vault.ErrForbidden):
+		return &ext.Error{Code: "forbidden", Message: "助手不能处理此内容或调整密级。请本人在「个人资料库」检查，勿发送凭据。"}
+	case errors.Is(err, vault.ErrInvalid):
+		return &ext.Error{Code: "invalid_params", Message: "草稿无效、已失效或字段与模板不符。请核对资料，勿自动重试。"}
+	default:
+		return unavailable()
+	}
+}

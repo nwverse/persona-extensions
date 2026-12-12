@@ -17,9 +17,9 @@ type lookupReader interface {
 	Project(vault.Selection, vault.View) (vault.Projection, error)
 }
 
-type lookupArgs map[string]json.RawMessage
+type toolArgs map[string]json.RawMessage
 
-func (args lookupArgs) text(key string) string {
+func (args toolArgs) text(key string) string {
 	var value string
 	if args[key] == nil || json.Unmarshal(args[key], &value) != nil || strings.TrimSpace(value) == "" {
 		return ""
@@ -27,22 +27,21 @@ func (args lookupArgs) text(key string) string {
 	return value
 }
 
-func (app *vaultApp) mcpTools(_ context.Context, method string, raw json.RawMessage) (any, error) {
-	switch method {
-	case "call":
-	case "describe", "do":
-		return nil, ext.Unsupported("个人资料库查询只支持只读调用。")
-	default:
-		return nil, ext.UnknownMethod(ext.MCPToolsNamespace + "." + method)
-	}
+func (app *vaultApp) callTool(_ context.Context, raw json.RawMessage) (any, error) {
 	var params wire.MCPToolCallParams
 	if jsonv2.Unmarshal(raw, &params, jsonv2.RejectUnknownMembers(true)) != nil || params.Contribution == "" {
 		return nil, invalidLookup()
 	}
-	if params.Contribution != "personalvault_lookup" {
+	switch params.Contribution {
+	case "personalvault_prepare_draft":
+		return app.prepareDraft(params.Args)
+	case "personalvault_commit_draft":
+		return nil, ext.Unsupported("提交草稿必须先由宿主发起手机审批。")
+	case "personalvault_lookup":
+	default:
 		return nil, &ext.Error{Code: wire.ErrorCodeNoContribution, Message: "未声明的资料库工具。"}
 	}
-	var args lookupArgs
+	var args toolArgs
 	if jsonv2.Unmarshal(params.Args, &args) != nil {
 		return nil, invalidLookup()
 	}

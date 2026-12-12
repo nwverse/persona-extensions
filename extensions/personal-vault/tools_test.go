@@ -16,7 +16,12 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-func TestLookupManifest(test *testing.T) {
+const (
+	prepareTool = "personalvault_prepare_draft"
+	commitTool  = "personalvault_commit_draft"
+)
+
+func TestVaultToolManifest(test *testing.T) {
 	var spec struct {
 		ID          string
 		Contributes struct {
@@ -36,23 +41,33 @@ func TestLookupManifest(test *testing.T) {
 		test.Fatal(err)
 	}
 	points := spec.Contributes
-	if len(points.Tools) != 1 || points.Servers != nil || points.Memory != nil {
-		test.Fatal("expected one native tool, no servers or memory sources")
-	}
-	tool := points.Tools[0]
 	prefix := strings.ReplaceAll(spec.ID, "-", "") + "_"
-	if prefix != "personalvault_" || tool.ID != prefix+"lookup" || tool.Access != "read" || tool.Sensitivity != "high" || tool.Agents == nil || *tool.Agents {
-		test.Fatal("lookup must be a high-sensitivity assistant-only read")
+	allowed := map[string][]string{
+		prefix + "lookup": {"catalog", "query", "record_id", "profile_id", "recipe", "fields"},
+		prepareTool:       {"record_id", "template_id", "title", "fields"},
+		commitTool:        {"draft_id", "expected_version"},
 	}
-	schema := tool.InputSchema
-	allowed := []string{"catalog", "query", "record_id", "profile_id", "recipe", "fields"}
-	if schema.AdditionalProperties == nil || *schema.AdditionalProperties || len(schema.Properties) != len(allowed) {
-		test.Fatal("expected closed read-only input schema")
+	if prefix != "personalvault_" || len(points.Tools) != len(allowed) || points.Servers != nil || points.Memory != nil {
+		test.Fatal("expected three native tools, no servers or memory sources")
 	}
-	for _, name := range allowed {
-		if schema.Properties[name] == nil {
-			test.Errorf("missing argument %s", name)
+	for _, tool := range points.Tools {
+		access := "read"
+		if tool.ID == commitTool {
+			access = "write"
 		}
+		if allowed[tool.ID] == nil || tool.Access != access || tool.Sensitivity != "high" || tool.Agents == nil || *tool.Agents {
+			test.Fatalf("unexpected exposure: %s", tool.ID)
+		}
+		schema := tool.InputSchema
+		if schema.AdditionalProperties == nil || *schema.AdditionalProperties || len(schema.Properties) != len(allowed[tool.ID]) {
+			test.Fatalf("expected closed schema for %s", tool.ID)
+		}
+		for _, name := range allowed[tool.ID] {
+			if schema.Properties[name] == nil {
+				test.Errorf("missing argument %s for %s", name, tool.ID)
+			}
+		}
+		delete(allowed, tool.ID)
 	}
 	exttest.CheckMCPTools(test, manifest, exttest.Serve(test, program()))
 }
