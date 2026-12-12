@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "larkx",
   "name": "飞书（LarkAgentX）",
-  "version": "0.4.25",
+  "version": "0.4.26",
   "description": "用 LarkAgentX 以你本人的身份接飞书：扫码登录，全部消息进收件箱和知识库，经手机确认后以你的身份发送；在任意会话里以配置的触发前缀（默认 /agent）或 @自己交给助手。走逆向的网页版协议，不是官方接口。",
   "publisher": "nwverse",
   "homepage": "https://github.com/cv-cat/LarkAgentX",
@@ -117,11 +117,11 @@
         "type": "array",
         "title": "自定义命令独立对话",
         "section": "channel",
-        "items": {"type": "string", "pattern": "^/[A-Za-z0-9][A-Za-z0-9_-]{0,31}$"},
+        "items": {"type": "string", "pattern": "^(/[A-Za-z0-9][A-Za-z0-9_-]{0,31}|\\{[^\\r\\n]*\\})$"},
         "maxItems": 20,
         "uniqueItems": true,
         "default": [],
-        "description": "每项填一个命令，例如 /work、/ops、/notes，不区分大小写。发消息时，命令后用空格、冒号或换行分隔正文，也可以只发命令。每个命令使用固定的 cmd:<命令名> 独立会话（Hub 显式设为 channel_default 时仍使用频道目标）。/agent、当前触发前缀（agent_prefix）以及 /help、/new、/main、/stop、/status 为保留命令。已启用的命令 Hook（command_hooks）优先。同一命令在私聊和群聊中共享一段助手历史；如果不想把私聊上下文带入多人群聊，请只在私聊使用该命令，或为私聊和群聊配置不同的命令名。留空关闭。"
+        "description": "每项填 /work 这样的命令，或单行 JSON 规则，例如 {\"command\":\"/work\",\"mode\":\"per_chat_ttl\",\"ttl_hours\":72,\"group\":\"work\",\"reset_flag\":\"--new\",\"ack_text\":\"收到\"}。普通命令和 global 跨聊天共享历史；per_chat_ttl 按飞书聊天隔离，从创建起定长到期；per_message 每条消息新开会话。命令不区分大小写，已启用的命令 Hook 优先，保留命令不能配置。Hub 显式设为 channel_default 时使用频道目标。留空关闭。"
       },
       "inbox_triage_chats": {
         "type": "array",

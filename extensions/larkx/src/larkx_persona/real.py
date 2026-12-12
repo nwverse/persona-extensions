@@ -892,11 +892,14 @@ class RealBackend:
 
         asyncio.run(until_stopped())
 
-    def send(self, chat, text, root, mentions=(), reply_in_thread=True):
+    def send(self, chat, text, root, mentions=(), reply_in_thread=True, *, plain_reply_to=None):
         # Keep LarkAgentX's single-TEXT fast path when there are neither explicit mentions nor Markdown formatting,
         # the caller does not request an in-chat quoted reply (root set with reply_in_thread=False), and the message
         # is not opening a new topic in a topic-mode group (which requires PutMessageRequest.isThreadGroupTopic=True).
-        blocks, inner_text, has_rich, has_markdown = parse_markdown_rich_text(text, mentions)
+        if plain_reply_to is None:
+            blocks, inner_text, has_rich, has_markdown = parse_markdown_rich_text(text, mentions)
+        else:
+            blocks, inner_text, has_rich, has_markdown = [("line", [("text", text)])], text, False, False
         topic_chat = None
 
         def is_topic_chat():
@@ -905,7 +908,7 @@ class RealBackend:
                 topic_chat = bool(self._client.is_thread_chat(chat))
             return topic_chat
 
-        if not has_rich and ((not root and not is_topic_chat()) or (root and reply_in_thread)):
+        if plain_reply_to is None and not has_rich and ((not root and not is_topic_chat()) or (root and reply_in_thread)):
             msg_id = self._client.send_msg(text, chat, root_id=root)
             if msg_id and str(msg_id).startswith("-"):
                 raise SendRejectedError(code=None, message="", status=None)
@@ -958,7 +961,8 @@ class RealBackend:
             if msg_type == 2:
                 req.content.title = ""
             if root:
-                req.rootId = req.parentId = str(root)
+                req.rootId = str(root)
+                req.parentId = str(plain_reply_to if plain_reply_to is not None else root)
                 # In Feishu's PutMessageRequest protocol, both thread replies and in-chat quoted replies carry rootId
                 # and parentId; omitting isReplyInThread keeps the reply in the main chat stream quoting the target
                 # message, while topic groups reject isReplyInThread altogether ("replyInThread not support chat").
