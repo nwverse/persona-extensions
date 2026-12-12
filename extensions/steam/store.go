@@ -5,22 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/local"
 )
 
 const (
-	storeDirectory = "steam-store-v1"
-	storeVersion   = 1
+	storeDirectory = local.Directory
 
 	maxPriceSamples     = 32
 	maxPriceHistories   = 2_000
@@ -52,196 +48,6 @@ func newSteamStores(dataDir string) steamStores {
 		targets:  NewWishlistTargetStore(dataDir),
 		topics:   NewGameTopicStore(dataDir),
 	}
-}
-
-// Each dataset has its own file and writer lock. Disk readers see either complete version
-// of an atomic replacement. An empty data directory uses a mutex-protected in-memory map.
-type snapshotFile[T any] struct {
-	path string
-	mu   sync.Mutex
-	mem  map[string]T
-}
-
-type snapshotRecord[T any] struct {
-	Version int          `json:"version"`
-	Entries map[string]T `json:"entries"`
-}
-
-func newSnapshotFile[T any](dataDir, name string) *snapshotFile[T] {
-	s := &snapshotFile[T]{}
-	if dataDir != "" {
-		s.path = filepath.Join(dataDir, storeDirectory, name+".json")
-	}
-	return s
-}
-
-func (s *snapshotFile[T]) view(read func(map[string]T)) error {
-	if s.path == "" {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		read(s.mem)
-		return nil
-	}
-	entries, err := s.load()
-	if err != nil {
-		return err
-	}
-	read(entries)
-	return nil
-}
-
-func (s *snapshotFile[T]) update(change func(map[string]T) (bool, error)) error {
-	if s.path == "" {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.mem == nil {
-			s.mem = make(map[string]T)
-		}
-		_, err := change(s.mem)
-		return err
-	}
-
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	if err := checkStoreDirectory(dir); err != nil {
-		return err
-	}
-	lock, err := lockSnapshot(s.path + ".lock")
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-
-	entries, err := s.load()
-	if err != nil {
-		return err
-	}
-	if entries == nil {
-		entries = make(map[string]T)
-	}
-	changed, err := change(entries)
-	if err != nil || !changed {
-		return err
-	}
-	raw, err := json.Marshal(snapshotRecord[T]{Version: storeVersion, Entries: entries})
-	if err != nil {
-		return err
-	}
-	if len(raw) > cacheMaxSize {
-		return fmt.Errorf("Steam snapshot %s exceeds the size limit", filepath.Base(s.path))
-	}
-	return replaceSnapshot(s.path, raw)
-}
-
-func checkStoreDirectory(dir string) error {
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return errors.New("Steam snapshot directory must be a directory")
-	}
-	return nil
-}
-
-func lockSnapshot(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	info, err := f.Stat()
-	if err == nil && !info.Mode().IsRegular() {
-		err = errors.New("Steam snapshot lock must be a regular file")
-	}
-	if err == nil {
-		for {
-			err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-			if !errors.Is(err, syscall.EINTR) {
-				break
-			}
-		}
-	}
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	return f, nil
-}
-
-func (s *snapshotFile[T]) load() (map[string]T, error) {
-	if err := checkStoreDirectory(filepath.Dir(s.path)); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	info, err := os.Lstat(s.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	badFile := fmt.Errorf("Steam snapshot %s must be a regular file within the size limit", filepath.Base(s.path))
-	if !info.Mode().IsRegular() || info.Size() > cacheMaxSize {
-		return nil, badFile
-	}
-	f, err := os.OpenFile(s.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	info, err = f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > cacheMaxSize {
-		return nil, badFile
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, cacheMaxSize+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > cacheMaxSize {
-		return nil, badFile
-	}
-	var record snapshotRecord[T]
-	if err := json.Unmarshal(raw, &record); err != nil {
-		return nil, fmt.Errorf("decode Steam snapshot %s: %w", filepath.Base(s.path), err)
-	}
-	if record.Version != storeVersion || record.Entries == nil {
-		return nil, fmt.Errorf("unsupported Steam snapshot format in %s", filepath.Base(s.path))
-	}
-	return record.Entries, nil
-}
-
-func replaceSnapshot(path string, raw []byte) error {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".snapshot-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err = f.Write(raw); err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(f.Name(), path); err != nil {
-		return err
-	}
-	if dirFile, err := os.Open(dir); err == nil {
-		// Some file systems cannot sync directories. The replacement has already succeeded.
-		_ = dirFile.Sync()
-		_ = dirFile.Close()
-	}
-	return nil
 }
 
 func validSnapshotTime(at time.Time) bool {
@@ -338,10 +144,10 @@ func (h PriceHistory) latestLow(price *storePrice, at time.Time) priceLow {
 	return low
 }
 
-type PriceHistoryStore struct{ file *snapshotFile[PriceHistory] }
+type PriceHistoryStore struct{ file *local.File[PriceHistory] }
 
 func NewPriceHistoryStore(dataDir string) *PriceHistoryStore {
-	return &PriceHistoryStore{newSnapshotFile[PriceHistory](dataDir, "prices")}
+	return &PriceHistoryStore{local.New[PriceHistory](dataDir, "prices")}
 }
 
 func priceScope(steamID, country string) (string, error) {
@@ -372,7 +178,7 @@ func (s *PriceHistoryStore) Observe(steamID, country string, at time.Time, price
 	if len(prices) == 0 {
 		return nil
 	}
-	return s.file.update(func(entries map[string]PriceHistory) (bool, error) {
+	return s.file.Update(func(entries map[string]PriceHistory) (bool, error) {
 		changed := false
 		for appID, price := range prices {
 			key := scope + appIDText(appID)
@@ -421,7 +227,7 @@ func (s *PriceHistoryStore) Histories(steamID, country string, appIDs ...uint32)
 		return nil, err
 	}
 	out := make(map[uint32]PriceHistory)
-	err = s.file.view(func(entries map[string]PriceHistory) {
+	err = s.file.View(func(entries map[string]PriceHistory) {
 		for _, appID := range appIDs {
 			if history, ok := entries[scope+appIDText(appID)]; ok {
 				history.Samples = slices.Clone(history.Samples)
@@ -466,14 +272,14 @@ func snapshotPlaytime(list *gameList, at time.Time) PlaytimeSnapshot {
 }
 
 type PlaytimeSnapshotStore struct {
-	file   *snapshotFile[[]PlaytimeSnapshot]
-	recaps *snapshotFile[[]recapSnapshot]
+	file   *local.File[[]PlaytimeSnapshot]
+	recaps *local.File[[]recapSnapshot]
 }
 
 func NewPlaytimeSnapshotStore(dataDir string) *PlaytimeSnapshotStore {
 	return &PlaytimeSnapshotStore{
-		file:   newSnapshotFile[[]PlaytimeSnapshot](dataDir, "playtime"),
-		recaps: newSnapshotFile[[]recapSnapshot](dataDir, "playtime-recap"),
+		file:   local.New[[]PlaytimeSnapshot](dataDir, "playtime"),
+		recaps: local.New[[]recapSnapshot](dataDir, "playtime-recap"),
 	}
 }
 
@@ -483,7 +289,7 @@ func (s *PlaytimeSnapshotStore) Record(steamID string, snapshot PlaytimeSnapshot
 	if !validSteamID(steamID) || !validSnapshotTime(snapshot.At) || snapshot.UnplayedGames > snapshot.OwnedGames {
 		return errors.New("invalid Steam playtime snapshot")
 	}
-	return s.file.update(func(entries map[string][]PlaytimeSnapshot) (bool, error) {
+	return s.file.Update(func(entries map[string][]PlaytimeSnapshot) (bool, error) {
 		history, changed := putDaily(entries[steamID], snapshot, func(p PlaytimeSnapshot) time.Time { return p.At })
 		if !changed {
 			return false, nil
@@ -509,7 +315,7 @@ func (s *PlaytimeSnapshotStore) History(steamID string) ([]PlaytimeSnapshot, err
 		return nil, errors.New("playtime history requires a SteamID64")
 	}
 	var out []PlaytimeSnapshot
-	err := s.file.view(func(entries map[string][]PlaytimeSnapshot) { out = slices.Clone(entries[steamID]) })
+	err := s.file.View(func(entries map[string][]PlaytimeSnapshot) { out = slices.Clone(entries[steamID]) })
 	return out, err
 }
 
@@ -519,7 +325,7 @@ func (s *PlaytimeSnapshotStore) RecapHistory(steamID string) ([]recapSnapshot, e
 		return nil, errors.New("playtime recap history requires a SteamID64")
 	}
 	var out []recapSnapshot
-	err := s.recaps.view(func(entries map[string][]recapSnapshot) { out = slices.Clone(entries[steamID]) })
+	err := s.recaps.View(func(entries map[string][]recapSnapshot) { out = slices.Clone(entries[steamID]) })
 	return out, err
 }
 
@@ -534,7 +340,7 @@ type recapSnapshot struct {
 // keep using the small aggregate history. The first recap on a UTC day writes once.
 func (s *PlaytimeSnapshotStore) observeRecap(id string, current recapSnapshot) ([]recapSnapshot, error) {
 	var history []recapSnapshot
-	err := s.recaps.update(func(entries map[string][]recapSnapshot) (bool, error) {
+	err := s.recaps.Update(func(entries map[string][]recapSnapshot) (bool, error) {
 		prior := entries[id]
 		cutoff := utcDay(current.At).AddDate(0, 0, 1-maxPlaytimeDays)
 		first := slices.IndexFunc(prior, func(p recapSnapshot) bool { return !p.At.Before(cutoff) })
@@ -624,10 +430,10 @@ func (entry BacklogEntry) clone() BacklogEntry {
 }
 
 // BacklogStore writes personal annotations to the extension's local data directory.
-type BacklogStore struct{ file *snapshotFile[BacklogEntry] }
+type BacklogStore struct{ file *local.File[BacklogEntry] }
 
 func NewBacklogStore(dataDir string) *BacklogStore {
-	return &BacklogStore{newSnapshotFile[BacklogEntry](dataDir, "backlog")}
+	return &BacklogStore{local.New[BacklogEntry](dataDir, "backlog")}
 }
 
 func backlogKey(steamID string, appID uint32) (string, error) {
@@ -685,7 +491,7 @@ func (s *BacklogStore) edit(steamID string, appID uint32, change func(BacklogEnt
 	if err != nil {
 		return err
 	}
-	return s.file.update(func(entries map[string]BacklogEntry) (bool, error) {
+	return s.file.Update(func(entries map[string]BacklogEntry) (bool, error) {
 		current, exists := entries[key]
 		next, err := change(current.clone())
 		if err != nil {
@@ -717,7 +523,7 @@ func (s *BacklogStore) Get(steamID string, appID uint32) (BacklogEntry, bool, er
 	}
 	var entry BacklogEntry
 	var exists bool
-	err = s.file.view(func(entries map[string]BacklogEntry) {
+	err = s.file.View(func(entries map[string]BacklogEntry) {
 		entry, exists = entries[key]
 		entry = entry.clone()
 	})
@@ -729,7 +535,7 @@ func (s *BacklogStore) List(steamID string) (map[uint32]BacklogEntry, error) {
 		return nil, errors.New("backlog requires a SteamID64")
 	}
 	out := make(map[uint32]BacklogEntry)
-	err := s.file.view(func(entries map[string]BacklogEntry) {
+	err := s.file.View(func(entries map[string]BacklogEntry) {
 		for key, entry := range entries {
 			if id, ok := strings.CutPrefix(key, steamID+"/"); ok {
 				if appID, err := strconv.ParseUint(id, 10, 32); err == nil && appID != 0 {
@@ -775,11 +581,11 @@ func (r eventCursorRecord) lastSeen() time.Time {
 }
 
 type EventCursorStore struct {
-	file *snapshotFile[eventCursorRecord]
+	file *local.File[eventCursorRecord]
 }
 
 func NewEventCursorStore(dataDir string) *EventCursorStore {
-	return &EventCursorStore{newSnapshotFile[eventCursorRecord](dataDir, "events")}
+	return &EventCursorStore{local.New[eventCursorRecord](dataDir, "events")}
 }
 
 func eventCursorKey(steamID, kind, dedupKey, window string) (string, error) {
@@ -803,7 +609,7 @@ func (s *EventCursorStore) Lookup(steamID, kind, dedupKey, window string, now ti
 	}
 	var cursor EventCursor
 	var seen bool
-	err = s.file.view(func(entries map[string]eventCursorRecord) {
+	err = s.file.View(func(entries map[string]eventCursorRecord) {
 		if record, ok := entries[key]; ok && now.Before(record.lastSeen().Add(eventCursorTTL)) {
 			cursor, seen = EventCursor{Window: window, SentAt: record.SentAt}, true
 		}
@@ -821,7 +627,7 @@ func (s *EventCursorStore) MarkSent(steamID, kind, dedupKey string, cursor Event
 	if !validSnapshotTime(at) {
 		return errors.New("Steam event cursor requires a sent timestamp")
 	}
-	return s.file.update(func(entries map[string]eventCursorRecord) (bool, error) {
+	return s.file.Update(func(entries map[string]eventCursorRecord) (bool, error) {
 		changed := pruneEventCursors(entries, at)
 		record := entries[key]
 		if !at.After(record.SentAt) {
@@ -836,7 +642,7 @@ func (s *EventCursorStore) MarkSent(steamID, kind, dedupKey string, cursor Event
 
 // Prune removes deliveries whose deduplication TTL has elapsed.
 func (s *EventCursorStore) Prune(now time.Time) error {
-	return s.file.update(func(entries map[string]eventCursorRecord) (bool, error) {
+	return s.file.Update(func(entries map[string]eventCursorRecord) (bool, error) {
 		return pruneEventCursors(entries, now), nil
 	})
 }

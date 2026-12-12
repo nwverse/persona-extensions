@@ -35,8 +35,9 @@ func TestGameTopicReadsLegacySnapshot(t *testing.T) {
 	dir := t.TempDir()
 	store := NewGameTopicStore(dir)
 	requireStoreOK(t, os.Mkdir(filepath.Join(dir, storeDirectory), 0o700))
+	path := filepath.Join(dir, storeDirectory, "game-topics.json")
 	legacy := `{"version":1,"entries":{"42":{"topic":{"appid":42,"game_name":"Legacy guide","updated_at":"2026-01-15T10:00:00Z"}}}}`
-	requireStoreOK(t, os.WriteFile(store.file.path, []byte(legacy), 0o600))
+	requireStoreOK(t, os.WriteFile(path, []byte(legacy), 0o600))
 	topic, err := store.Get(42, "")
 	requireStoreOK(t, err)
 	if topic == nil || topic.GameName != "Legacy guide" || topic.Pinned || !topic.LastReadAt.IsZero() || topic.LastSectionID != "" {
@@ -44,7 +45,7 @@ func TestGameTopicReadsLegacySnapshot(t *testing.T) {
 	}
 	_, err = store.Upsert(GameTopicUpdate{AppID: 42, Subtitle: new("Updated")}, fixtureObservationAt)
 	requireStoreOK(t, err)
-	raw, err := os.ReadFile(store.file.path)
+	raw, err := os.ReadFile(path)
 	requireStoreOK(t, err)
 	assertHidden(t, string(raw), "last_section_id", "last_read_at", "pinned")
 }

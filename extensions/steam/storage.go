@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/local"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -55,8 +56,8 @@ func (a *app) storageBreakdown() storageStats {
 				}
 				part.Files++
 				part.Bytes += info.Size()
-				var snapshot snapshotRecord[json.RawMessage]
-				if json.Unmarshal(readCacheFile(path, cacheMaxSize), &snapshot) == nil {
+				var snapshot local.Record[json.RawMessage]
+				if json.Unmarshal(readCacheFile(path, local.MaxSize), &snapshot) == nil {
 					part.Items += len(snapshot.Entries)
 				}
 			}
@@ -105,12 +106,8 @@ func (a *app) clearCache() error {
 		return err
 	}
 	a.lastAccount.Store(nil)
-	a.memory.genres.mu.Lock()
-	clear(a.memory.genres.mem)
-	a.memory.genres.mu.Unlock()
-	a.memory.achievements.mu.Lock()
-	clear(a.memory.achievements.mem)
-	a.memory.achievements.mu.Unlock()
+	a.memory.genres.ClearMemory()
+	a.memory.achievements.ClearMemory()
 
 	a.images.mu.Lock()
 	a.images.syncLocked()

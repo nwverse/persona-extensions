@@ -392,7 +392,7 @@ func (s *EventCursorStore) observeWishlist(id, country string, cfg config, t *te
 		return nil, 0, fmt.Errorf("invalid Steam wishlist observation time")
 	}
 	// Reserve the daily budget and save the observation and replayable rows in the same transaction.
-	err = s.file.update(func(entries map[string]eventCursorRecord) (bool, error) {
+	err = s.file.Update(func(entries map[string]eventCursorRecord) (bool, error) {
 		saved := entries[scope]
 		if at.Before(saved.SeenAt) {
 			out = wishlistDeliveries(entries, id, country, at)

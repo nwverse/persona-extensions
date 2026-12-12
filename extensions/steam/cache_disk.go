@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/local"
 )
 
 const (
@@ -106,7 +108,7 @@ func newCacheDisk(dataDir string, limit int64) *cacheDisk {
 		return d
 	}
 	d.root = filepath.Join(dataDir, cacheDirName)
-	if checkStoreDirectory(d.root) == nil {
+	if local.CheckDirectory(d.root) == nil {
 		d.scan(d.root, "")
 		for kind := range cacheKinds {
 			d.makeRoom(kind, "", 0)
@@ -262,8 +264,8 @@ func (d *cacheDisk) write(name string, epoch uint64, raw []byte) {
 		return
 	}
 	path := filepath.Join(d.root, name)
-	if os.MkdirAll(d.root, 0o700) != nil || checkStoreDirectory(d.root) != nil ||
-		os.MkdirAll(filepath.Dir(path), 0o700) != nil || checkStoreDirectory(filepath.Dir(path)) != nil {
+	if os.MkdirAll(d.root, 0o700) != nil || local.CheckDirectory(d.root) != nil ||
+		os.MkdirAll(filepath.Dir(path), 0o700) != nil || local.CheckDirectory(filepath.Dir(path)) != nil {
 		return
 	}
 	if writeCacheFile(path, raw) == nil {

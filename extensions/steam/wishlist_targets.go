@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/local"
 )
 
 const (
@@ -31,11 +33,11 @@ type WishlistTarget struct {
 
 // WishlistTargetStore persists per-account wishlist target prices atomically under steam-store-v1.
 type WishlistTargetStore struct {
-	file *snapshotFile[WishlistTarget]
+	file *local.File[WishlistTarget]
 }
 
 func NewWishlistTargetStore(dataDir string) *WishlistTargetStore {
-	return &WishlistTargetStore{file: newSnapshotFile[WishlistTarget](dataDir, "wishlist-targets")}
+	return &WishlistTargetStore{file: local.New[WishlistTarget](dataDir, "wishlist-targets")}
 }
 
 func validTargetScope(scope string) bool {
@@ -84,7 +86,7 @@ func (s *WishlistTargetStore) Get(steamID string, appID uint32) (WishlistTarget,
 	}
 	var target WishlistTarget
 	var exists bool
-	err = s.file.view(func(entries map[string]WishlistTarget) {
+	err = s.file.View(func(entries map[string]WishlistTarget) {
 		target, exists = entries[key]
 	})
 	if err != nil || !exists {
@@ -106,7 +108,7 @@ func (s *WishlistTargetStore) List(steamID string) (map[uint32]WishlistTarget, e
 	prefix := steamID + "/"
 	out := make(map[uint32]WishlistTarget)
 	var invalidErr error
-	err := s.file.view(func(entries map[string]WishlistTarget) {
+	err := s.file.View(func(entries map[string]WishlistTarget) {
 		for key, target := range entries {
 			idText, ok := strings.CutPrefix(key, prefix)
 			if !ok {
@@ -157,7 +159,7 @@ func (s *WishlistTargetStore) ClearAccount(steamID string) error {
 		return errors.New("wishlist targets require a SteamID64 or public scope")
 	}
 	prefix := steamID + "/"
-	return s.file.update(func(entries map[string]WishlistTarget) (bool, error) {
+	return s.file.Update(func(entries map[string]WishlistTarget) (bool, error) {
 		changed := false
 		for key := range entries {
 			if strings.HasPrefix(key, prefix) {
@@ -175,7 +177,7 @@ func (s *WishlistTargetStore) edit(steamID string, appID uint32, change func(Wis
 		return err
 	}
 	prefix := steamID + "/"
-	return s.file.update(func(entries map[string]WishlistTarget) (bool, error) {
+	return s.file.Update(func(entries map[string]WishlistTarget) (bool, error) {
 		current, exists := entries[key]
 		next, err := change(current)
 		if err != nil {
