@@ -1293,7 +1293,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		hook()
 	}
 	extras, extrasGen := a.memoryExtrasWithGenAndSnapshots(eff, asOfDay, profile, memGen, claimsIn, snaps)
-	if a.isClosed() || a.c.Live.Snapshot() != snap {
+	if a.isClosed() || a.c.Live.Snapshot() != snap || a.memCacheGeneration() != memGen {
 		return
 	}
 	active, reincluded := a.wireApplicabilityFlags()
@@ -1329,6 +1329,9 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		} else {
 			wp.WireReaderKey = claimsIn.Mode + "|" + claimsIn.CorrectionsVersion
 		}
+	}
+	if a.isClosed() || a.c.Live.Snapshot() != snap || a.memCacheGeneration() != memGen {
+		return
 	}
 	_, counts, err := memsrc.HubPageWith(eff, snap.Profile, extras, wp)
 	if err == nil && active && !selfCardServing && counts.WireAudit != nil {

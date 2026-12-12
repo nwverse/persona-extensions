@@ -362,6 +362,33 @@ func runExitAuditWithProbe(o exitAuditOpts) (*exitaudit.Report, *yieldedRecallPr
 	if err != nil {
 		return nil, nil, err
 	}
+	if _, err := exitAuditRoom(mode, o.ResidentBytes); err != nil {
+		return nil, nil, err
+	}
+	if _, err := parseExitAuditWireHubCaps(o.WireHubCaps); err != nil {
+		return nil, nil, err
+	}
+	if _, _, err := resolveOfflineClaimsReadFlag(o.ClaimsRead, curate.ClaimsReadOn); err != nil {
+		return nil, nil, err
+	}
+	stPath, dir := o.State, o.State
+	if info, err := os.Stat(o.State); err == nil && !info.IsDir() {
+		dir = filepath.Dir(o.State)
+	} else {
+		stPath = filepath.Join(o.State, "state.json")
+	}
+	st, err := readState(stPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read state: %w", err)
+	}
+	return runExitAuditWithLoadedState(o, st, dir, true)
+}
+
+func runExitAuditWithLoadedState(o exitAuditOpts, st *store.State, dir string, useSharedCaches bool) (*exitaudit.Report, *yieldedRecallProbe, error) {
+	mode, err := exitAuditAllocMode(o.List)
+	if err != nil {
+		return nil, nil, err
+	}
 	room, err := exitAuditRoom(mode, o.ResidentBytes)
 	if err != nil {
 		return nil, nil, err
@@ -374,21 +401,11 @@ func runExitAuditWithProbe(o exitAuditOpts) (*exitaudit.Report, *yieldedRecallPr
 	if err != nil {
 		return nil, nil, err
 	}
-	stPath, dir := o.State, o.State
-	if info, err := os.Stat(o.State); err == nil && !info.IsDir() {
-		dir = filepath.Dir(o.State)
-	} else {
-		stPath = filepath.Join(o.State, "state.json")
-	}
 	var stats *exitline.AuditStats
 	if strings.TrimSpace(o.LineStats) != "" {
 		if stats, err = loadExitAuditLineStats(o.LineStats); err != nil {
 			return nil, nil, err
 		}
-	}
-	st, err := readState(stPath)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read state: %w", err)
 	}
 	today := strings.TrimSpace(o.Today)
 	if today == "" {
@@ -409,6 +426,19 @@ func runExitAuditWithProbe(o exitAuditOpts) (*exitaudit.Report, *yieldedRecallPr
 	claimsIn := buildSharedClaimsInput(st, dir, claimsRead, nil, nil, true)
 	if claimsIn.CorrectionsErr != nil {
 		return nil, nil, fmt.Errorf("read applicability corrections: %w", claimsIn.CorrectionsErr)
+	}
+	var lookupFn func(string) *entry.Entry
+	var readCache *exitline.ClaimsReadCache
+	if useSharedCaches {
+		lookupCache := store.NewEntryLookupCache(st)
+		defer lookupCache.Close()
+		lookupFn = lookupCache.Func()
+		readCache = exitline.NewClaimsReadCache(0)
+		defer readCache.Clear()
+		if claimsIn.Source != nil {
+			claimsIn.Source.Lookup = lookupFn
+			claimsIn.Source.ReadCache = readCache
+		}
 	}
 	log, issues := claimsIn.Corrections, claimsIn.CorrectionsIssues
 	isApp := mode == memsrc.StandingProfileApplicability
@@ -471,8 +501,8 @@ func runExitAuditWithProbe(o exitAuditOpts) (*exitaudit.Report, *yieldedRecallPr
 	if err != nil {
 		return nil, nil, err
 	}
-	entries := exitAuditEntries(st, cands, files, log)
-	exitAuditLoadCarrierColdEntriesWithTransitions(st, entries, carrierGroups, carrierTransitions, log)
+	entries := exitAuditEntriesWithLookup(st, cands, files, log, lookupFn)
+	exitAuditLoadCarrierColdEntriesWithLookup(st, entries, carrierGroups, carrierTransitions, log, lookupFn)
 	wireRoom := room
 	if isApp {
 		wireRoom = memsrc.ApplicabilityMaxResidentBytes
@@ -519,13 +549,6 @@ func runExitAuditWithProbe(o exitAuditOpts) (*exitaudit.Report, *yieldedRecallPr
 			}
 		}
 	default:
-		sum := curate.AuditClaimsState(st, log, curate.ClaimsAuditOptions{
-			Now:                     today,
-			MainSpaceNames:          claimsIn.Base.MainSpaceNames,
-			GroupOf:                 claimsIn.Source.GroupOf,
-			CarrierAliases:          carrierAliases,
-			CarrierAliasFingerprint: carrierAliasFP,
-		})
 		auditSrc := claimsIn.Source
 		auditClaimsIn := claimsIn
 		status := exitaudit.ClaimsAuditStatusEvaluated
@@ -540,6 +563,10 @@ func runExitAuditWithProbe(o exitAuditOpts) (*exitaudit.Report, *yieldedRecallPr
 			if shadowOn.Source != nil {
 				shadowOn.Source.AttachCarrierAliases(carrierAliases, carrierAliasFP)
 				shadowOn.CorrectionsVersion = shadowOn.Source.CorrectionsVersion
+				if useSharedCaches {
+					shadowOn.Source.Lookup = lookupFn
+					shadowOn.Source.ReadCache = readCache
+				}
 			}
 			auditSrc = shadowOn.Source
 			auditClaimsIn = shadowOn
@@ -547,6 +574,14 @@ func runExitAuditWithProbe(o exitAuditOpts) (*exitaudit.Report, *yieldedRecallPr
 			_ = offlinePersonPortraitsWithClaims(st, nil, today, lang, shadowOn, &shadowPersonAudit)
 			personAudit = shadowPersonAudit
 		}
+		sum := curate.AuditClaimsState(st, log, curate.ClaimsAuditOptions{
+			Now:                     today,
+			MainSpaceNames:          claimsIn.Base.MainSpaceNames,
+			GroupOf:                 claimsIn.Source.GroupOf,
+			CarrierAliases:          carrierAliases,
+			CarrierAliasFingerprint: carrierAliasFP,
+			ClaimsSource:            auditSrc,
+		})
 		wuTotal, wuByReason, wuIDs := memsrc.AuditWireUnavailableDrops(st, extras, today, auditSrc)
 		prof, err := profile.Load(dir)
 		if err != nil {
@@ -653,6 +688,7 @@ func probeYieldedRecall(st *store.State, src offlineExitSources, claimsIn shared
 		return out
 	}
 
+	idx := recall.NewIndex(st)
 	seen := map[string]bool{}
 	tiers := []string{
 		memsrc.YieldTierPrimarilyElsewhere,
@@ -673,7 +709,7 @@ func probeYieldedRecall(st *store.State, src offlineExitSources, claimsIn shared
 			if tierKey == memsrc.YieldTierPrimarilyElsewhere {
 				places := extractYieldedLimitedPlaces(id, backing, src, claimsIn)
 				for _, place := range places {
-					res := recall.Search(st, recall.Query{
+					res := recall.SearchWithIndex(idx, recall.Query{
 						Text:  place,
 						Limit: recall.MostLimit,
 						Today: today,
@@ -687,7 +723,7 @@ func probeYieldedRecall(st *store.State, src offlineExitSources, claimsIn shared
 					cue := probeYieldedTopicCue(id, backing, src)
 					if cue != "" {
 						if len(places) == 0 {
-							res := recall.Search(st, recall.Query{
+							res := recall.SearchWithIndex(idx, recall.Query{
 								Text:  cue,
 								Limit: recall.MostLimit,
 								Today: today,
@@ -699,7 +735,7 @@ func probeYieldedRecall(st *store.State, src offlineExitSources, claimsIn shared
 								if combined == "" || combined == place {
 									continue
 								}
-								res := recall.Search(st, recall.Query{
+								res := recall.SearchWithIndex(idx, recall.Query{
 									Text:  combined,
 									Limit: recall.MostLimit,
 									Today: today,
@@ -717,7 +753,7 @@ func probeYieldedRecall(st *store.State, src offlineExitSources, claimsIn shared
 				if cue == "" {
 					cue = id
 				}
-				res := recall.Search(st, recall.Query{
+				res := recall.SearchWithIndex(idx, recall.Query{
 					Text:  cue,
 					Limit: recall.MostLimit,
 					Today: today,
@@ -964,6 +1000,10 @@ func exitAuditFilesWithClaims(st *store.State, today, lang string, claimsIn shar
 // plus the cold entries the lines and the log name, and the cold members of
 // the class and abstract entries among them (two levels, as they are read).
 func exitAuditEntries(st *store.State, cands []memsrc.Candidate, files []exitaudit.Exit, log []settle.ApplicabilityLogEvent) map[string]*entry.Entry {
+	return exitAuditEntriesWithLookup(st, cands, files, log, nil)
+}
+
+func exitAuditEntriesWithLookup(st *store.State, cands []memsrc.Candidate, files []exitaudit.Exit, log []settle.ApplicabilityLogEvent, lookup func(string) *entry.Entry) map[string]*entry.Entry {
 	out := make(map[string]*entry.Entry, len(st.Entries))
 	for id, e := range st.Entries {
 		if e != nil {
@@ -975,7 +1015,13 @@ func exitAuditEntries(st *store.State, cands []memsrc.Candidate, files []exitaud
 		if id == "" || out[id] != nil {
 			return
 		}
-		if e := st.ColdEntryByID(id); e != nil {
+		var e *entry.Entry
+		if lookup != nil {
+			e = lookup(id)
+		} else {
+			e = st.ColdEntryByID(id)
+		}
+		if e != nil {
 			out[id] = e
 		}
 	}
@@ -1134,6 +1180,10 @@ func exitAuditLoadCarrierColdEntries(st *store.State, entries map[string]*entry.
 }
 
 func exitAuditLoadCarrierColdEntriesWithTransitions(st *store.State, entries map[string]*entry.Entry, carrierGroups map[string][]string, transitions map[string]exitaudit.CarrierTransition, log []settle.ApplicabilityLogEvent) {
+	exitAuditLoadCarrierColdEntriesWithLookup(st, entries, carrierGroups, transitions, log, nil)
+}
+
+func exitAuditLoadCarrierColdEntriesWithLookup(st *store.State, entries map[string]*entry.Entry, carrierGroups map[string][]string, transitions map[string]exitaudit.CarrierTransition, log []settle.ApplicabilityLogEvent, lookup func(string) *entry.Entry) {
 	if st == nil || entries == nil || len(log) == 0 {
 		return
 	}
@@ -1145,7 +1195,12 @@ func exitAuditLoadCarrierColdEntriesWithTransitions(st *store.State, entries map
 		if id == "" || entries[id] != nil {
 			return nil
 		}
-		e := st.ColdEntryByID(id)
+		var e *entry.Entry
+		if lookup != nil {
+			e = lookup(id)
+		} else {
+			e = st.ColdEntryByID(id)
+		}
 		if e != nil {
 			entries[id] = e
 		}
