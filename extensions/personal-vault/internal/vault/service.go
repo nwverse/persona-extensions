@@ -16,10 +16,11 @@ type SnapshotStore interface {
 var ErrConflict = errors.New("vault version changed")
 
 type Service struct {
-	store   SnapshotStore
-	now     func() time.Time
-	draftMu sync.Mutex
-	drafts  map[string]pendingDraft
+	store     SnapshotStore
+	now       func() time.Time
+	draftMu   sync.Mutex
+	drafts    map[string]pendingDraft
+	uncertain map[string]bool
 }
 
 func NewService(store SnapshotStore) *Service {
@@ -39,11 +40,12 @@ type AuditEvent struct {
 }
 
 type snapshot struct {
-	Schema   int                `json:"schema"`
-	Subjects map[string]Subject `json:"subjects"`
-	Records  map[string]Record  `json:"records"`
-	Profiles map[string]Profile `json:"profiles"`
-	Audit    []AuditEvent       `json:"audit,omitempty"`
+	Schema          int                `json:"schema"`
+	Subjects        map[string]Subject `json:"subjects"`
+	Records         map[string]Record  `json:"records"`
+	Profiles        map[string]Profile `json:"profiles"`
+	Audit           []AuditEvent       `json:"audit,omitempty"`
+	AppliedRequests map[string]bool    `json:"applied_requests,omitempty"`
 }
 
 func (state *snapshot) validate() error {
