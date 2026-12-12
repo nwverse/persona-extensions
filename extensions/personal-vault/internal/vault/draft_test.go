@@ -98,6 +98,28 @@ func TestAssistantDraftCannotSetPolicyOrCarrySecrets(t *testing.T) {
 	}
 }
 
+func TestDraftRejectsSensitiveTemplatesEvenWithoutSecretFields(t *testing.T) {
+	service, store, version := populated(t)
+	for template, key := range map[string]string{"bank_card": "account_alias", "document": "doc_type", "emergency_health": "emergency_relation"} {
+		record := Record{ID: template, SubjectID: "self", Title: "Test", TemplateID: template, Fields: map[string]string{key: "sample"}}
+		version = save(t, service, version, Change{Record: &record})
+		for _, input := range []Record{
+			{Title: record.Title, TemplateID: template, Fields: record.Fields},
+			{ID: record.ID, Fields: map[string]string{key: "changed"}},
+		} {
+			if draft, err := service.PrepareDraft(input); !errors.Is(err, ErrForbidden) || draft != (Draft{}) || store.version != version {
+				t.Fatalf("%s draft allowed: %v", template, err)
+			}
+		}
+	}
+	for template, key := range map[string]string{"identity": "name", "contact": "phone", "address": "city", "invoice": "title", "utility_account": "provider", "key_contact": "name", "custom": "label_1"} {
+		input := Record{Title: "Test", TemplateID: template, Fields: map[string]string{key: "sample"}}
+		if _, err := service.PrepareDraft(input); err != nil {
+			t.Fatalf("safe draft %s: %v", template, err)
+		}
+	}
+}
+
 func TestDraftNeverRetriesUncertainSave(t *testing.T) {
 	service, store, version := populated(t)
 	draft, err := service.PrepareDraft(phoneEdit())

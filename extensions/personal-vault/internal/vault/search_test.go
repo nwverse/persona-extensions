@@ -62,3 +62,27 @@ func TestSearchExcludesSecretValuesAndProbes(t *testing.T) {
 		t.Fatalf("masked owner lookup: %+v, %v", got, err)
 	}
 }
+
+func TestSearchOmitsSecretNumbersFromMixedRecords(t *testing.T) {
+	service, _, version := populated(t)
+	for _, record := range []Record{
+		{ID: "card", SubjectID: "self", Title: "Card", TemplateID: "bank_card", Fields: map[string]string{"bank": "Bank", "card_number": "000000009876"}},
+		{ID: "doc", SubjectID: "self", Title: "Passport", TemplateID: "document", Fields: map[string]string{"doc_type": "护照", "doc_number": "ABCD9876"}},
+	} {
+		version = save(t, service, version, Change{Record: &record})
+	}
+	for _, query := range []string{"9876", "****9876", "ABCD9876", "000000009876"} {
+		if result, err := service.Search(query, ChannelChat); err != nil || len(result.Hits) != 0 {
+			t.Fatalf("secret number matched in chat: %v", err)
+		}
+	}
+	result, err := service.Search("9876", ChannelOwnerUI)
+	if err != nil || len(result.Hits) != 2 {
+		t.Fatalf("expected two masked owner matches: %v", err)
+	}
+	for _, hit := range result.Hits {
+		if !bytes.Contains([]byte(hit.Summary), []byte("****9876")) {
+			t.Fatal("missing masked number")
+		}
+	}
+}

@@ -2,6 +2,7 @@ package vault
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -71,5 +72,81 @@ func TestRejectInvalidBindingsAndSelections(t *testing.T) {
 	fields, err := profile.fields(records)
 	if err != nil || fields[0].value != "Other" {
 		t.Fatalf("recipient must fill the name slot: %v", err)
+	}
+}
+
+func TestCardRecipesRespectFieldOrderAndChannel(t *testing.T) {
+	service, _, version := populated(t)
+	for _, test := range []struct {
+		template string
+		recipe   string
+		catalog  string
+		values   map[string]string
+		level    Sensitivity
+		want     string
+	}{
+		{"bank_card", "bank_transfer", "bank_xfer", map[string]string{
+			"bank": "示例银行", "branch": "南区", "holder_name": "张三", "card_number": "000000009876",
+		}, L3, "开户行：示例银行\n开户支行：南区\n持卡人：张三\n卡号：000000009876"},
+		{"emergency_health", "emergency_card", "emerg_card", map[string]string{
+			"emergency_contact_name": "李四", "emergency_relation": "兄弟", "emergency_contact_phone": "00012345678", "allergies": "secret",
+		}, L2, "紧急联系人：李四\n关系：兄弟\n紧急联系电话：00012345678"},
+		{"key_contact", "contact_card", "contact_card", map[string]string{
+			"name": "张三", "relation": "家人", "phone": "00012345678", "address": "示例路",
+		}, L2, "姓名：张三\n关系：家人\n手机号：00012345678\n常用地址：示例路"},
+	} {
+		record := Record{ID: test.template, SubjectID: "self", Title: "Test", TemplateID: test.template, Fields: test.values}
+		version = save(t, service, version, Change{Record: &record})
+		profile := Profile{ID: test.recipe, Title: "Test", Slots: map[string]Binding{}}
+		for key := range test.values {
+			profile.Slots[key] = Binding{record.ID, key}
+		}
+		version = save(t, service, version, Change{Profile: &profile})
+		for _, selection := range []Selection{
+			{RecordID: record.ID, RecipeID: test.recipe},
+			{RecordID: record.ID, RecipeID: test.catalog},
+			{ProfileID: profile.ID, RecipeID: test.recipe},
+		} {
+			got, err := service.Project(selection, ownerView)
+			if err != nil || got.Text != test.want || got.Sensitivity != test.level {
+				t.Fatalf("%+v owner: %+v, %v", selection, got, err)
+			}
+			if got, err := service.Project(selection, View{Channel: ChannelOwnerUI, Reveal: true}); !errors.Is(err, ErrForbidden) || got != (Projection{}) {
+				t.Fatalf("untrusted reveal: %+v, %v", got, err)
+			}
+			got, err = service.Project(selection, View{Channel: ChannelChat, Reveal: true, ViewerDeviceID: device})
+			if test.level == L3 {
+				if !errors.Is(err, ErrForbidden) || got != (Projection{}) {
+					t.Fatalf("secret recipe escaped: %+v, %v", got, err)
+				}
+			} else if err != nil || got.Sensitivity != L2 || got.Text != "" || !strings.Contains(got.Summary, "000****5678") {
+				t.Fatalf("private recipe: %+v, %v", got, err)
+			}
+		}
+	}
+}
+
+func TestCustomPairsUseOnlySelectedFields(t *testing.T) {
+	service, _, version := populated(t)
+	record := Record{ID: "entry", SubjectID: "self", Title: "Test", TemplateID: "custom", Fields: map[string]string{
+		"category": "会员", "label_1": "编号", "value_1": "0123", "label_2": "等级", "value_3": "备注",
+	}}
+	save(t, service, version, Change{Record: &record})
+	for _, test := range []struct {
+		keys []string
+		want string
+	}{
+		{[]string{"category", "value_1", "label_1", "label_2", "value_3"}, "分类：会员\n编号：0123\n字段名 2：等级\n字段值 3：备注"},
+		{[]string{"category", "value_1"}, "分类：会员\n字段值 1：0123"},
+		{[]string{"value_1"}, "0123"},
+	} {
+		got, err := service.Project(Selection{RecordID: record.ID, Fields: test.keys}, ownerView)
+		if err != nil || got.Text != test.want {
+			t.Fatalf("%v: %+v, %v", test.keys, got, err)
+		}
+	}
+	got, err := service.Project(Selection{RecordID: record.ID, Fields: []string{"category", "label_1"}}, View{Channel: ChannelChat})
+	if err != nil || got.Sensitivity != L1 || got.Text != "分类：会员\n字段名 1：编号" {
+		t.Fatalf("unselected private value escaped: %+v, %v", got, err)
 	}
 }

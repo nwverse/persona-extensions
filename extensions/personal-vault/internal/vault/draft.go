@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -14,7 +13,6 @@ var (
 	ErrExpired   = errors.New("vault draft expired")
 	ErrReplay    = errors.New("vault request already attempted")
 	ErrUncertain = errors.New("vault save outcome uncertain")
-	credential   = regexp.MustCompile(`(?i)(^|[^a-z])(cvv|cvc|otp|pin|password|passcode|door[ _-]?code|wi[ -]?fi[ _-]?(password|key|密码|密钥))([^a-z]|$)|验证码|动态码|门禁|门锁码|密码|口令|安全码`)
 )
 
 type Draft struct {
@@ -38,7 +36,7 @@ func (service *Service) PrepareDraft(input Record) (Draft, error) {
 	if err != nil {
 		return Draft{}, err
 	}
-	if input.Sensitivity != Inherit || input.FieldSensitivity != nil || credential.MatchString(input.Title) {
+	if input.Sensitivity != Inherit || input.FieldSensitivity != nil || input.hasCredential() {
 		return Draft{}, ErrForbidden
 	}
 	draft := Draft{DraftID: rand.Text(), ExpectedVersion: version}
@@ -56,6 +54,10 @@ func (service *Service) PrepareDraft(input Record) (Draft, error) {
 		record.Fields = maps.Clone(record.Fields)
 	}
 	input.TemplateID = record.TemplateID
+	switch record.TemplateID {
+	case "bank_card", "document", "emergency_health":
+		return Draft{}, ErrForbidden
+	}
 	fields, err := input.fields()
 	if err != nil {
 		return Draft{}, err
@@ -64,7 +66,7 @@ func (service *Service) PrepareDraft(input Record) (Draft, error) {
 	for _, item := range fields {
 		key := item.spec.Key
 		level := record.effective(item.spec)
-		if credential.MatchString(item.value) || item.level == L3 || level == L3 || (record.Fields[key] == "" && level != item.level) {
+		if item.level == L3 || level == L3 || (record.Fields[key] == "" && level != item.level) {
 			return Draft{}, ErrForbidden
 		}
 		record.Fields[key] = item.value

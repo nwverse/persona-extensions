@@ -9,9 +9,21 @@ import (
 func TestSensitivityMatrix(t *testing.T) {
 	for _, template := range Templates() {
 		for _, spec := range template.Fields {
+			original := Record{TemplateID: template.ID, Fields: map[string]string{spec.Key: "2024-02-29"}}
+			if spec.DefaultSensitivity > L1 {
+				for _, key := range []string{"", spec.Key} {
+					change := SensitivityChange{FieldKey: key, Level: L1}
+					if _, err := original.withSensitivity(ActorOwnerUI, change); !errors.Is(err, ErrConfirmationRequired) {
+						t.Fatalf("%s.%s: unconfirmed downgrade %q: %v", template.ID, spec.Key, key, err)
+					}
+					change.ConfirmedChatDisclosure = true
+					if _, err := original.withSensitivity(ActorAssistant, change); !errors.Is(err, ErrForbidden) {
+						t.Fatalf("%s.%s: assistant downgrade %q: %v", template.ID, spec.Key, key, err)
+					}
+				}
+			}
 			for base := Inherit; base <= L3; base++ {
-				record := Record{TemplateID: template.ID, Fields: map[string]string{spec.Key: "sample"}}
-				record, err := record.withSensitivity(ActorOwnerUI, SensitivityChange{Level: base, ConfirmedChatDisclosure: true})
+				record, err := original.withSensitivity(ActorOwnerUI, SensitivityChange{Level: base, ConfirmedChatDisclosure: true})
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -27,12 +27,12 @@ func matches(query, title, alias string, tags []string, fields []field) bool {
 	}
 	for _, item := range fields {
 		switch item.spec.Semantic {
-		case "alias", "province", "city", "district":
+		case "alias", "account_alias", "category", "province", "city", "district":
 			if item.level != L3 && contains(item.value) {
 				return true
 			}
-		case "phone", "company_phone", "tax_id", "bank_account":
-			if contains(item.masked()) {
+		default:
+			if item.spec.Mask != Hidden && contains(item.masked()) {
 				return true
 			}
 		}
