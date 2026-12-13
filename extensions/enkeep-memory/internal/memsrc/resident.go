@@ -151,15 +151,26 @@ const (
 	sameColdShared = 12
 	// coldDedupTop is how many of a cold-start section's best lines are clustered (more never fit in 16 KB).
 	coldDedupTop = 240
-	// rankHot is the first hot-slot rank (999..992 for up to 8 entries), strictly above
-	// rankStand=989; rankStand is the first main-section rank and decreases from there.
-	rankHot   = 999
-	rankStand = 989
+	// rankHot is the expanded first hot-slot rank (999..992 for 7-8 entries), strictly above
+	// rankStand=989. rankHotLegacy preserves the original 995..990 band when six or fewer winners
+	// fit above rankStand; rankStand is the first main-section rank and decreases from there.
+	rankHot       = 999
+	rankHotLegacy = 995
+	rankStand     = 989
 	// residentOverhead is what the hub adds to each line ("- " and a line end).
 	residentOverhead = 3
 
 	hardTagPrefix = "[硬]"
 )
+
+// hotRankBase keeps the legacy rank band whenever every selected hot entry stays strictly
+// above rankStand, and switches to the expanded 999-base only for seven or eight winners.
+func hotRankBase(hotCount int) int {
+	if hotCount > rankHotLegacy-rankStand {
+		return rankHot
+	}
+	return rankHotLegacy
+}
 
 // Short section tags prepended to standing lines (5 bytes each).
 const (

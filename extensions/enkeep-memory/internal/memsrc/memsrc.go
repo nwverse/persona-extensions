@@ -4364,10 +4364,17 @@ func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile
 		}
 		return out
 	}
+	hotCount := 0
+	for _, c := range chosen {
+		if c.Bucket == BucketHot {
+			hotCount++
+		}
+	}
+	hotBase := hotRankBase(hotCount)
 	hotIdx, standIdx := 0, 0
 	for _, c := range chosen {
 		if c.Bucket == BucketHot {
-			out[c.ID] = standing{rank: rankHot - hotIdx, text: c.Text}
+			out[c.ID] = standing{rank: hotBase - hotIdx, text: c.Text}
 			hotIdx++
 		} else {
 			out[c.ID] = standing{rank: max(1, rankStand-standIdx), text: c.Text}

@@ -480,12 +480,20 @@ func TestRecentDirectCorrectionRecallVisibilityAndExclusions(t *testing.T) {
 	for _, id := range []string{
 		"eight-day-old", "without-quote", "reported-speech", "inferred-speech", "unconfirmed-grant",
 		"wrong-verdict", "ordinary-candidate", "empty-speaker", "dispatched-session",
-		"scheduled-session-hint", "assistant-note", "inferred-entry", "stale-owner-recent-relay",
+		"scheduled-session-hint", "inferred-entry", "stale-owner-recent-relay",
 		"future-owner-day", "dormant-correction", "historical-quote", "blank-quote",
 	} {
 		if e, ok := got[id]; ok {
 			t.Errorf("excluded correction %q leaked into Hub page: %+v", id, e)
 		}
+	}
+	for _, id := range []string{"assistant-note", "inferred-entry"} {
+		if _, visible := recentExplicitCorrectionRecall(st, entries[id], day); visible {
+			t.Errorf("%q qualified for the new recent-correction channel despite its entry guard", id)
+		}
+	}
+	if e := got["assistant-note"]; e.Status == "active" && e.Rank > RankAsOf(assistantNote, day) {
+		t.Errorf("assistant note received a recent-correction rank bonus: %+v", e)
 	}
 }
 
