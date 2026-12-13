@@ -155,6 +155,10 @@ func isKBIdentity(ref, kind string) bool {
 //     this covers legacy S3 rows whose SessionClass is empty (aligned with the
 //     legacy fallback in v05_types.go isUntrustedAgentEvidence).
 func hasDerivedTaint(ev Evidence, src, ref, kind string) bool {
+	return hasDerivedTaintWithHint(ev, src, ref, kind, SessionQuoteHint{})
+}
+
+func hasDerivedTaintWithHint(ev Evidence, src, ref, kind string, hint SessionQuoteHint) bool {
 	if ev.Reported {
 		return true
 	}
@@ -162,7 +166,19 @@ func hasDerivedTaint(ev Evidence, src, ref, kind string) bool {
 	case AuthReportedByOther, AuthAIInferred, AuthAutomatedDispatch:
 		return true
 	}
-	if ev.SessionClass.IsUntrusted() {
+	if IsNonOwnerRole(ev.Role) {
+		return true
+	}
+	if who := strings.TrimSpace(ev.Who); who != "" && who != WhoSelf {
+		return true
+	}
+	// Unified owner-quote Step 3: any automated/dispatched/scheduled signal on ev
+	// or its session hint always taints to ChannelDerived, closing legacy v0.5
+	// mislabeled SessionDirectHuman gaps without relaxing coding_agent/meta_dev.
+	if IsAutomatedOwnerQuote(ev, hint, ProfileDefault) {
+		return true
+	}
+	if ev.SessionClass.IsUntrusted() || hint.SessionClass.IsUntrusted() {
 		return true
 	}
 	if isDerivedLocation(ref, kind) {
@@ -203,11 +219,29 @@ func hasDerivedTaint(ev Evidence, src, ref, kind string) bool {
 //     is the resolved attribution; untrusted sessions and derived sources were
 //     already capped).
 //  6. C4 derived — every remaining source.
+// ChannelOf derives the channel of one evidence row using evidence-local fields
+// (zero external SessionQuoteHint). Pure Class B callers without store access
+// use this wrapper; callers that hold a store snapshot should call
+// ChannelOfWithHint or ChannelOfWithLookup so SeenSession corrections apply.
 func ChannelOf(ev Evidence, meta UnitMeta) Channel {
+	return ChannelOfWithHint(ev, meta, SessionQuoteHint{})
+}
+
+// ChannelOfWithLookup resolves the session hint for ev.Ref via lookup and
+// derives the channel via ChannelOfWithHint.
+func ChannelOfWithLookup(ev Evidence, meta UnitMeta, lookup SessionHintLookup) Channel {
+	return ChannelOfWithHint(ev, meta, LookupSessionHint(lookup, ev.Ref))
+}
+
+// ChannelOfWithHint derives the channel of one evidence row while applying
+// session-level owner-quote hints in hasDerivedTaintWithHint. Hard structural
+// floors and ceilings (ASR speech floor, derived taint) always outrank explicit
+// ev.Ch and authority labels.
+func ChannelOfWithHint(ev Evidence, meta UnitMeta, hint SessionQuoteHint) Channel {
 	src, ref, kind := normalizeChannelInputs(ev, meta)
 
 	speech := isSpeechSource(src, ref, kind, meta)
-	tainted := hasDerivedTaint(ev, src, ref, kind)
+	tainted := hasDerivedTaintWithHint(ev, src, ref, kind, hint)
 
 	// 1. Hard floors and ceilings outrank every persisted label.
 	if speech {

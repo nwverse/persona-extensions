@@ -128,13 +128,184 @@ type foldPage struct {
 }
 
 type sessionDiag struct {
-	sessionClass entry.SessionClass
-	readErr      string
-	readErrAt    string
-	itemsRead    int
-	hasItemsRead bool
-	truncated    bool
-	emptyReason  string
+	sessionClass       entry.SessionClass
+	sessionClassReason string
+	firstMsgOrigin     string
+	firstMsgRelay      string
+	fromStart          bool
+	readErr            string
+	readErrAt          string
+	itemsRead          int
+	hasItemsRead       bool
+	truncated          bool
+	emptyReason        string
+}
+
+// SessionMergeMeta carries authoritative override/origin metadata for
+// MergeSessionClass so sticky dispatched/ByPersona classifications can be
+// safely corrected with an auditable content-free record.
+type SessionMergeMeta struct {
+	SessionID              string
+	ExplicitOverride       bool // user or supervisor explicit override
+	ExplicitReason         string
+	HasAuthoritativeOrigin bool // true when platform vouches StartedByPersona
+	StartedByPersona       bool
+	FirstMsgOrigin         string // "user" | "notice" | ""
+	FirstMsgRelay          string // "persona_strong" | "persona_weak" | ""
+	FromStart              bool   // true when next was observed from item seq 0
+}
+
+// SessionClassAudit is a content-free audit record emitted when a sticky
+// session class or ByPersona flag is corrected or overridden.
+type SessionClassAudit struct {
+	SessionID    string             `json:"session_id"`
+	OldClass     entry.SessionClass `json:"old_class,omitempty"`
+	NewClass     entry.SessionClass `json:"new_class,omitempty"`
+	OldByPersona bool               `json:"old_by_persona,omitempty"`
+	NewByPersona bool               `json:"new_by_persona,omitempty"`
+	Reason       string             `json:"reason"`
+}
+
+// MergeSessionClass merges prev and next SeenSession metadata with strong-signal
+// stickiness and two auditable correction exits:
+//  1. Explicit user/supervisor override (meta.ExplicitOverride), or
+//  2. Authoritative platform origin reporting StartedByPersona==false with
+//     FirstMsgOrigin=="user" and no strong Persona relay on the first message.
+//
+// Weak heuristics (ReasonWeakRelay, ReasonWeakTaskTodoPath) never stick and
+// never overwrite an existing valid SessionClass. Incremental reads
+// (FromStart==false) never clobber an earlier full-read SessionClass unless a
+// strong signal or correction exit applies.
+func MergeSessionClass(prev, next store.SeenSession, meta SessionMergeMeta) (store.SeenSession, *SessionClassAudit) {
+	merged := prev
+	if next.Title != "" {
+		merged.Title = next.Title
+	}
+	if next.Agent != "" {
+		merged.Agent = next.Agent
+	}
+	if next.Project != "" {
+		merged.Project = next.Project
+	}
+	if next.Cwd != "" {
+		merged.Cwd = next.Cwd
+	}
+	if !next.Started.IsZero() {
+		merged.Started = next.Started
+	}
+	if !next.Updated.IsZero() && (merged.Updated.IsZero() || next.Updated.After(merged.Updated)) {
+		merged.Updated = next.Updated
+	}
+	if next.Ended != "" {
+		merged.Ended = next.Ended
+	}
+	merged.Last = max(prev.Last, next.Last)
+	if next.First != "" && (prev.First == "" || next.First < prev.First) {
+		merged.First = next.First
+	}
+	firstOrigin := next.FirstMsgOrigin
+	if firstOrigin == "" {
+		firstOrigin = meta.FirstMsgOrigin
+	}
+	firstRelay := next.FirstMsgRelay
+	if firstRelay == "" {
+		firstRelay = meta.FirstMsgRelay
+	}
+	if firstOrigin != "" && (meta.FromStart || merged.FirstMsgOrigin == "") {
+		merged.FirstMsgOrigin = firstOrigin
+	}
+	if firstRelay != "" && (meta.FromStart || merged.FirstMsgRelay == "") {
+		merged.FirstMsgRelay = firstRelay
+	}
+
+	// Correction exit 1: explicit user/supervisor override.
+	if meta.ExplicitOverride {
+		reason := strings.TrimSpace(meta.ExplicitReason)
+		if reason == "" {
+			reason = ReasonExplicitOverride
+		}
+		merged.SessionClass = next.SessionClass
+		merged.SessionClassReason = reason
+		merged.ByPersona = next.ByPersona
+		var audit *SessionClassAudit
+		if prev.SessionClass != merged.SessionClass || prev.ByPersona != merged.ByPersona {
+			audit = &SessionClassAudit{
+				SessionID:    meta.SessionID,
+				OldClass:     prev.SessionClass,
+				NewClass:     merged.SessionClass,
+				OldByPersona: prev.ByPersona,
+				NewByPersona: merged.ByPersona,
+				Reason:       reason,
+			}
+		}
+		return merged, audit
+	}
+
+	// Correction exit 2: platform authoritative started_by_persona=false +
+	// first message is user (without a strong Persona relay envelope).
+	effOrigin := merged.FirstMsgOrigin
+	if effOrigin == "" {
+		effOrigin = firstOrigin
+	}
+	effRelay := merged.FirstMsgRelay
+	if effRelay == "" {
+		effRelay = firstRelay
+	}
+	if meta.HasAuthoritativeOrigin && !meta.StartedByPersona &&
+		strings.EqualFold(strings.TrimSpace(effOrigin), "user") &&
+		!strings.EqualFold(strings.TrimSpace(effRelay), "persona_strong") &&
+		!strings.EqualFold(strings.TrimSpace(effRelay), "persona") {
+		if prev.ByPersona || prev.SessionClass == entry.SessionDispatchedTask {
+			merged.ByPersona = false
+			newCls := next.SessionClass
+			if newCls == entry.SessionDispatchedTask {
+				newCls = ""
+			}
+			merged.SessionClass = newCls
+			merged.SessionClassReason = ReasonPlatformAuthoritativeUser
+			audit := &SessionClassAudit{
+				SessionID:    meta.SessionID,
+				OldClass:     prev.SessionClass,
+				NewClass:     merged.SessionClass,
+				OldByPersona: prev.ByPersona,
+				NewByPersona: false,
+				Reason:       ReasonPlatformAuthoritativeUser,
+			}
+			return merged, audit
+		}
+	}
+
+	// Normal sticky merge.
+	merged.ByPersona = prev.ByPersona || next.ByPersona
+	prevStrong := prev.SessionClass.Valid() && IsStrongSessionReason(prev.SessionClassReason)
+	nextStrong := next.SessionClass.Valid() && IsStrongSessionReason(next.SessionClassReason)
+	nextWeak := IsWeakSessionReason(next.SessionClassReason)
+
+	switch {
+	case nextWeak:
+		// Weak signals never stick and never overwrite an existing class.
+		if !prev.SessionClass.Valid() {
+			merged.SessionClass = ""
+			merged.SessionClassReason = ""
+		}
+	case prevStrong && !nextStrong:
+		// Strong sticky prev is never overwritten by non-strong next.
+	case nextStrong:
+		if prevStrong && prev.SessionClass == entry.SessionScheduled && next.SessionClass != entry.SessionScheduled {
+			// Keep strong scheduled class over a secondary dispatched tag.
+		} else {
+			merged.SessionClass = next.SessionClass
+			merged.SessionClassReason = next.SessionClassReason
+		}
+	case next.SessionClass.Valid():
+		// Non-strong class (direct_human / coding_agent / meta_dev): adopt when
+		// reading from the start of the session or when prev had no valid class.
+		if meta.FromStart || !prev.SessionClass.Valid() {
+			merged.SessionClass = next.SessionClass
+			merged.SessionClassReason = next.SessionClassReason
+		}
+	}
+	return merged, nil
 }
 
 type foldCacheEntry struct {
@@ -308,18 +479,21 @@ func (s *Source) End(st *store.State, day string, units int) {
 	}
 	for id, v := range s.listed {
 		if cur := st.SeenSessions[id]; cur != nil {
-			v.Last, v.First = max(v.Last, cur.Last), cur.First
-			if v.SessionClass == "" {
-				v.SessionClass = cur.SessionClass
+			merged, audit := MergeSessionClass(*cur, v, SessionMergeMeta{SessionID: id})
+			merged.ReadErr = cur.ReadErr
+			merged.ReadErrAt = cur.ReadErrAt
+			merged.ItemsRead = cur.ItemsRead
+			merged.Truncated = cur.Truncated
+			merged.EmptyReason = cur.EmptyReason
+			if audit != nil && s.Logf != nil {
+				s.Logf("sources: session_class_correction session_id=%s old=%s new=%s old_by_persona=%t new_by_persona=%t reason=%s",
+					audit.SessionID, audit.OldClass, audit.NewClass, audit.OldByPersona, audit.NewByPersona, audit.Reason)
 			}
-			v.ReadErr = cur.ReadErr
-			v.ReadErrAt = cur.ReadErrAt
-			v.ItemsRead = cur.ItemsRead
-			v.Truncated = cur.Truncated
-			v.EmptyReason = cur.EmptyReason
+			st.SeenSessions[id] = &merged
+		} else {
+			copyV := v
+			st.SeenSessions[id] = &copyV
 		}
-		copyV := v
-		st.SeenSessions[id] = &copyV
 	}
 	for id, first := range s.first {
 		cur := st.SeenSessions[id]
@@ -345,8 +519,24 @@ func (s *Source) End(st *store.State, day string, units int) {
 			cur = &k
 			st.SeenSessions[id] = cur
 		}
-		if d.sessionClass.Valid() {
-			cur.SessionClass = d.sessionClass
+		if d.sessionClass.Valid() || d.firstMsgOrigin != "" || d.firstMsgRelay != "" {
+			next := store.SeenSession{
+				SessionClass:       d.sessionClass,
+				SessionClassReason: d.sessionClassReason,
+				FirstMsgOrigin:     d.firstMsgOrigin,
+				FirstMsgRelay:      d.firstMsgRelay,
+			}
+			merged, audit := MergeSessionClass(*cur, next, SessionMergeMeta{
+				SessionID:      id,
+				FirstMsgOrigin: d.firstMsgOrigin,
+				FirstMsgRelay:  d.firstMsgRelay,
+				FromStart:      d.fromStart,
+			})
+			if audit != nil && s.Logf != nil {
+				s.Logf("sources: session_class_correction session_id=%s old=%s new=%s old_by_persona=%t new_by_persona=%t reason=%s",
+					audit.SessionID, audit.OldClass, audit.NewClass, audit.OldByPersona, audit.NewByPersona, audit.Reason)
+			}
+			*cur = merged
 		}
 		if d.readErr != "" {
 			cur.ReadErr = d.readErr

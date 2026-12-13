@@ -109,8 +109,13 @@ type Correction struct {
 	Entry  string `json:"entry,omitempty"` // the entry it is about (any facet; mostly ①②④⑥)
 	Issue  string `json:"issue,omitempty"` // a new issue's cluster key, when no entry matched
 	// Recurrence: it came after Entry was effective (more than 10 minutes after, not the same turn).
-	Recurrence bool      `json:"recurrence,omitempty"`
-	Verdicts   []Verdict `json:"verdicts,omitempty"`
+	Recurrence   bool             `json:"recurrence,omitempty"`
+	Verdicts     []Verdict        `json:"verdicts,omitempty"`
+	SessionClass SessionClass     `json:"session_class,omitempty"`
+	Authority    SpeakerAuthority `json:"authority,omitempty"`
+	Relayed      bool             `json:"relayed,omitempty"`
+	Demoted      bool             `json:"demoted,omitempty"`
+	DemoteReason string           `json:"demote_reason,omitempty"`
 }
 
 // Signal kinds of friction, cheapest first.

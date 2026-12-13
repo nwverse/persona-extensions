@@ -775,12 +775,13 @@ func needsRehydration(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 			if dp := dayPrefix(ev.Day); dp != "" && !slices.Contains(r.HydratedDays, dp) {
 				return true
 			}
-			if entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
+			hint := st.QuoteHint(ev.Ref)
+			if entry.IsOwnerQuote(ev, hint, entry.ProfileDefault) {
 				if w := entry.ISOWeekOfDay(ev.Day); w != "" && !slices.Contains(r.HydratedWeeks, w) {
 					return true
 				}
 			}
-			if sc := entry.SceneTypeOfEvidence(ev); sc != "" && !slices.Contains(r.HydratedSceneTypes, sc) {
+			if sc := entry.SceneTypeOfEvidenceWithHint(ev, hint); sc != "" && !slices.Contains(r.HydratedSceneTypes, sc) {
 				return true
 			}
 		}

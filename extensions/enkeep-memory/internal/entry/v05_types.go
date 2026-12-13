@@ -321,8 +321,14 @@ func ClockOf(e *Entry) ClockKind {
 	return DefaultClockKind(e.Type, e.Facet, e.MemoryClass)
 }
 
+// hasDirectSelfAuthority is a Class B pure evidence-local helper (zero external
+// SessionQuoteHint) backing ClockOf. It checks unified automated exclusions before
+// accepting direct-user authority.
 func hasDirectSelfAuthority(e *Entry) bool {
 	for _, ev := range e.Evidence {
+		if IsExcludedOwnerQuote(ev, SessionQuoteHint{}, ProfileDefault) {
+			continue
+		}
 		if ev.Authority.IsDirectUser() {
 			return true
 		}

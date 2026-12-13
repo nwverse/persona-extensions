@@ -10,7 +10,7 @@ func TestClassify(t *testing.T) {
 		"<persona-context kind=\"context\">…</persona-context>\n把占位服务升级":      Persona,
 		"（占位主管经主对话转）把占位服务升级到最新":                                               Persona,
 		"做完后\n\nPersona task handoffs: use task_spawn …":                      Persona,
-		"修一下花架。\n\nKeep hub credentials private. For task work, never read …": Persona,
+		"修一下花架。\n\nKeep hub credentials private. For task work, never read …": None, // weak boilerplate only: never triggers default Persona
 		"<cross-session-message from=\"x\">请看一下</cross-session-message>":      Persona,
 		"这批果酱先别装罐，等周五尝过再说吧":                                                   None,
 		"鸽子只回旧巢就行，别换笼":                                                        None, // a fixed answer alone is not a probe
@@ -64,5 +64,76 @@ func TestThree(t *testing.T) {
 	if Three("我", "先浇花", "我") != WhoUser || Three("我", RelayedMark+"先浇花", "我") != WhoRelayed ||
 		Three("Persona", "先浇花", "我") != WhoAgent {
 		t.Fatal("three values")
+	}
+}
+
+func TestClassifyStrengthAndPasteStructure(t *testing.T) {
+	cases := []struct {
+		name     string
+		text     string
+		wantKind string
+		wantStr  Strength
+		wantTag  string
+	}{
+		{
+			name:     "strong envelope in own text",
+			text:     "<persona-context kind=\"task\">brief</persona-context>\nRun the synthetic check",
+			wantKind: Persona,
+			wantStr:  StrengthStrong,
+			wantTag:  RelayPersonaStrong,
+		},
+		{
+			name:     "strong envelope pasted with human own text stays human",
+			text:     "Please inspect why this log failed\n<pasted_content id=\"p1\"><persona-context>copied log</persona-context></pasted_content id=\"p1\">",
+			wantKind: None,
+			wantStr:  StrengthNone,
+			wantTag:  RelayNone,
+		},
+		{
+			name:     "pure PTY pasted strong envelope with empty own text is strong persona",
+			text:     "<pasted_content id=\"p2\"><persona-context>dispatched prompt</persona-context>\nRun task</pasted_content id=\"p2\">",
+			wantKind: Persona,
+			wantStr:  StrengthStrong,
+			wantTag:  RelayPersonaStrong,
+		},
+		{
+			name:     "weak marker alone downgrades to weak non-sticky",
+			text:     "Please review the schema.\nKeep hub credentials private and fill handoff_receipt.",
+			wantKind: Persona,
+			wantStr:  StrengthWeak,
+			wantTag:  RelayPersonaWeak,
+		},
+		{
+			name:     "weak marker report_to_supervisor alone does not trigger Classify",
+			text:     "Check how report_to_supervisor formats done_when items.",
+			wantKind: Persona,
+			wantStr:  StrengthWeak,
+			wantTag:  RelayPersonaWeak,
+		},
+		{
+			name:     "normal human text",
+			text:     "Always keep deployment scripts idempotent.",
+			wantKind: None,
+			wantStr:  StrengthNone,
+			wantTag:  RelayNone,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			kind, str := ClassifyStrength(tc.text)
+			if kind != tc.wantKind || str != tc.wantStr {
+				t.Fatalf("ClassifyStrength = (%q, %v), want (%q, %v)", kind, str, tc.wantKind, tc.wantStr)
+			}
+			wantCls := None
+			if tc.wantStr == StrengthStrong {
+				wantCls = tc.wantKind
+			}
+			if got := Classify(tc.text); got != wantCls {
+				t.Fatalf("Classify = %q, want %q", got, wantCls)
+			}
+			if got := FirstMsgRelayTag(tc.text); got != tc.wantTag {
+				t.Fatalf("FirstMsgRelayTag = %q, want %q", got, tc.wantTag)
+			}
+		})
 	}
 }

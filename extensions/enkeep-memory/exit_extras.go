@@ -106,6 +106,7 @@ func offlinePeopleInputWithClaims(st *store.State, today string, claimsIn shared
 		Switches:      st.Switches,
 		Rhythm:        st.Rhythm,
 		QuoteOf:       st.QuoteOf,
+		QuoteHint:     st.QuoteHintLookup(),
 		Today:         today,
 		ColdForPerson: st.ColdEntriesForPerson,
 		ColdEntryByID: st.ColdEntryByID,

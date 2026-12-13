@@ -489,12 +489,12 @@ func accumulateEventHydration(r *LedgerRule, hints entry.SessionHintLookup, ev O
 		SessionClass: ev.SessionClass,
 		Workspace:    ev.Workspace,
 	}
-	if sc := entry.SceneTypeOfEvidence(obsEv); sc != "" {
-		r.HydratedSceneTypes = addSortedUnique(r.HydratedSceneTypes, sc)
-	}
 	hint := ev.SessionHint
 	if hint == (entry.SessionQuoteHint{}) {
 		hint = entry.LookupSessionHint(hints, scene)
+	}
+	if sc := entry.SceneTypeOfEvidenceWithHint(obsEv, hint); sc != "" {
+		r.HydratedSceneTypes = addSortedUnique(r.HydratedSceneTypes, sc)
 	}
 	if entry.IsOwnerQuote(obsEv, hint, entry.ProfileDefault) {
 		if w := entry.ISOWeekOfDay(day); w != "" {

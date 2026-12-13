@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/prompts"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/relay"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/verify"
 )
@@ -620,10 +621,52 @@ func toEntry(o *Options, st *store.State, s *session, rec *entry.Dig, m mined, s
 	if !it.At.IsZero() {
 		day = it.At.In(o.loc()).Format("2006-01-02")
 	}
-	e := &entry.Entry{Facet: f, Grain: entry.Action, Type: m.Type, Text: text, Situation: m.Situation, Choice: m.Choice,
+	hint := st.QuoteHint(s.Ref)
+	cls := s.SessionClass
+	if !cls.Valid() {
+		cls = hint.SessionClass
+	}
+	ev := entry.Evidence{
+		Source:       src,
+		Ref:          s.Ref,
+		Day:          day,
+		Seq:          it.Seq,
+		Who:          who,
+		Role:         role,
+		Quote:        cut(verify.Redact(m.Quote), 200),
+		SessionClass: cls,
+	}
+	entryType := m.Type
+	flags := []string{"dig:" + rec.ID, "signal:" + rec.Signal}
+	if it.Kind == kUser {
+		automated := s.ByPersona ||
+			cls == entry.SessionDispatchedTask ||
+			cls == entry.SessionScheduled ||
+			relay.Classify(it.Text) != relay.None ||
+			entry.IsAutomatedOwnerQuote(ev, hint, entry.ProfileDefault)
+		switch {
+		case automated:
+			ev.Authority = entry.AuthAutomatedDispatch
+			if strings.EqualFold(entryType, "correction") {
+				entryType = "observation"
+				flags = append(flags, "demoted:automated_session")
+			}
+		case !entry.IsOwnerQuote(ev, hint, entry.ProfileDefault):
+			ev.Authority = entry.AuthAIInferred
+			if strings.EqualFold(entryType, "correction") {
+				entryType = "observation"
+				flags = append(flags, "demoted:non_owner_quote")
+			}
+		case strings.EqualFold(entryType, "correction") && cls != entry.SessionMetaDev:
+			ev.Authority = entry.AuthDirectSelfCorrection
+		default:
+			ev.Authority = entry.AuthDirectSelfStatement
+		}
+	}
+	e := &entry.Entry{Facet: f, Grain: entry.Action, Type: entryType, Text: text, Situation: m.Situation, Choice: m.Choice,
 		Why: m.Why, Object: strings.TrimSpace(m.Object), Pitfall: m.Pitfall, Fix: m.Fix, Impact: imp,
-		Evidence: []entry.Evidence{{Source: src, Ref: s.Ref, Day: day, Seq: it.Seq, Who: who, Role: role, Quote: cut(verify.Redact(m.Quote), 200)}},
-		Flags:    []string{"dig:" + rec.ID, "signal:" + rec.Signal}}
+		Evidence: []entry.Evidence{ev},
+		Flags:    flags}
 	if f == entry.Tools {
 		e.Type = firstNonEmpty(m.Type, m.Kind)
 		e.Scopes = []entry.Scope{{Kind: entry.ScopeObject, Name: e.Object}}

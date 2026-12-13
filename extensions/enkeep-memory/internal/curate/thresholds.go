@@ -157,7 +157,7 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 	// Clock A (ClockGuardrail) never goes dormant from quiet days alone; Clock B permanent declarations stay awake
 	// unless governed by an explicit Expiring window.
 	if !clock.NeverTimeDormant() {
-		permanentDecl := clock == entry.ClockDeclaration && !hasExplicitExpiring(e) && isPermanentDeclaration(e, confirmed)
+		permanentDecl := clock == entry.ClockDeclaration && !hasExplicitExpiring(e) && isPermanentDeclaration(s, e, confirmed)
 		if !permanentDecl && quietDays(s, e.Last, today) >= limit {
 			if confirmed || e.Origin == entry.SelfReport || e.Origin == entry.FromOnboarding {
 				return Decision{e.Status, "quiet, confirmed: ask once"}, !slices.Contains(e.Flags, flagAskedDormant)
@@ -202,7 +202,7 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 		if e.Status == entry.Stable {
 			return Decision{entry.Stable, "clock A guardrail: never time-dormant"}, false
 		}
-		if (entry.IsGuardrailExempt(e) || strings.EqualFold(strings.TrimSpace(e.Type), entry.LedgerKindGuardrail)) && hasDirectSelfEvidence(e) {
+		if (entry.IsGuardrailExempt(e) || strings.EqualFold(strings.TrimSpace(e.Type), entry.LedgerKindGuardrail)) && hasDirectSelfEvidence(s, e) {
 			return Decision{entry.Stable, "clock A guardrail directly stated by the user"}, false
 		}
 	}
@@ -215,7 +215,9 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 	if e.Grain == entry.Action && entry.PersonFact(e) {
 		return Decision{entry.Stable, "a fact or a promise on the person's or the user's own line"}, false
 	}
-	if e.Grain == entry.Action && slices.Contains(e.Flags, "durable") && slices.ContainsFunc(e.Evidence, func(x entry.Evidence) bool { return x.Who == entry.WhoSelf }) {
+	if e.Grain == entry.Action && slices.Contains(e.Flags, "durable") && slices.ContainsFunc(e.Evidence, func(x entry.Evidence) bool {
+		return x.Who == entry.WhoSelf && !entry.IsExcludedOwnerQuoteAllowSeed(x, s.QuoteHint(x.Ref), entry.ProfileDefault)
+	}) {
 		return Decision{entry.Stable, "the user said it holds from now on"}, false
 	}
 	n := len(t.For) + len(t.Against)
@@ -351,7 +353,7 @@ func settleScopedAfterTime(s *store.State, e *entry.Entry, t Tally, today string
 	}
 	if clock == entry.ClockGuardrail &&
 		(entry.IsGuardrailExempt(e) || strings.EqualFold(strings.TrimSpace(e.Type), entry.LedgerKindGuardrail)) &&
-		hasDirectSelfEvidence(e) {
+		hasDirectSelfEvidence(s, e) {
 		return Decision{entry.Stable, "clock A guardrail directly stated by the user"}, false
 	}
 	if e.Grain == entry.Action && oneShot(e) {
@@ -363,7 +365,9 @@ func settleScopedAfterTime(s *store.State, e *entry.Entry, t Tally, today string
 	if e.Grain == entry.Action && entry.PersonFact(e) {
 		return Decision{entry.Stable, "a fact or a promise on the person's or the user's own line"}, false
 	}
-	if e.Grain == entry.Action && slices.Contains(e.Flags, "durable") && slices.ContainsFunc(e.Evidence, func(x entry.Evidence) bool { return x.Who == entry.WhoSelf }) {
+	if e.Grain == entry.Action && slices.Contains(e.Flags, "durable") && slices.ContainsFunc(e.Evidence, func(x entry.Evidence) bool {
+		return x.Who == entry.WhoSelf && !entry.IsExcludedOwnerQuoteAllowSeed(x, s.QuoteHint(x.Ref), entry.ProfileDefault)
+	}) {
 		return Decision{entry.Stable, "the user said it holds from now on"}, false
 	}
 	n := len(t.For) + len(t.Against)
@@ -408,11 +412,14 @@ func hasExplicitExpiring(e *entry.Entry) bool {
 	return e != nil && e.Seed != nil && strings.TrimSpace(e.Seed.Expiring) != ""
 }
 
-func hasDirectSelfEvidence(e *entry.Entry) bool {
+func hasDirectSelfEvidence(s *store.State, e *entry.Entry) bool {
 	if e == nil {
 		return false
 	}
 	for _, ev := range e.Evidence {
+		if entry.IsExcludedOwnerQuoteAllowSeed(ev, s.QuoteHint(ev.Ref), entry.ProfileDefault) {
+			continue
+		}
 		if ev.Authority.IsDirectUser() || ev.Who == entry.WhoSelf {
 			return true
 		}
@@ -420,7 +427,7 @@ func hasDirectSelfEvidence(e *entry.Entry) bool {
 	return false
 }
 
-func isPermanentDeclaration(e *entry.Entry, confirmed bool) bool {
+func isPermanentDeclaration(s *store.State, e *entry.Entry, confirmed bool) bool {
 	if e == nil {
 		return false
 	}
@@ -434,7 +441,7 @@ func isPermanentDeclaration(e *entry.Entry, confirmed bool) bool {
 	if entry.SelfFact(e) || slices.Contains(e.Flags, "durable") {
 		return true
 	}
-	if e.Status == entry.Stable && !e.Inferred && hasDirectSelfEvidence(e) {
+	if e.Status == entry.Stable && !e.Inferred && hasDirectSelfEvidence(s, e) {
 		return true
 	}
 	return false

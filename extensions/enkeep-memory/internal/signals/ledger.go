@@ -176,6 +176,12 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 				if c.Recurrence {
 					res.Recurrences++
 				}
+				if c.Demoted && c.DemoteReason != "" {
+					if res.DemotedCorrectionsByReason == nil {
+						res.DemotedCorrectionsByReason = map[string]int{}
+					}
+					res.DemotedCorrectionsByReason[c.DemoteReason]++
+				}
 			}
 			return nil
 		}, func(sub []msg, cause string, outcome model.SplitOutcome, rerr error) {
@@ -552,10 +558,64 @@ func issueKey(s string) string {
 	return strings.Trim(keyClean.ReplaceAllString(strings.ToLower(s), "-"), "-")
 }
 
+// classifyCorrectionDemote checks whether a correction candidate m is a genuine
+// owner-authored direct correction or must be downgraded to a normal observation
+// (never silently dropped). Returns (demoteReason, authority, sessionClass).
+func classifyCorrectionDemote(st *store.State, m msg) (string, entry.EvidenceAuthority, entry.SessionClass) {
+	hint := st.QuoteHint(m.Ref)
+	cls := m.SessionClass
+	if !cls.Valid() {
+		cls = hint.SessionClass
+	}
+	probe := entry.Evidence{
+		Source:       m.Source,
+		Ref:          m.Ref,
+		Who:          entry.WhoSelf,
+		Role:         "user",
+		SessionClass: cls,
+		Authority:    m.Authority,
+	}
+	if m.Relayed {
+		return "relayed_quote", entry.AuthAutomatedDispatch, cls
+	}
+	if cls == entry.SessionScheduled || hint.SessionClass == entry.SessionScheduled {
+		return "scheduled_session", entry.AuthAutomatedDispatch, cls
+	}
+	if cls == entry.SessionDispatchedTask || hint.SessionClass == entry.SessionDispatchedTask || hint.ByPersona {
+		return "dispatched_session", entry.AuthAutomatedDispatch, cls
+	}
+	if entry.IsAutomatedOwnerQuote(probe, hint, entry.ProfileDefault) {
+		return "automated_dispatch", entry.AuthAutomatedDispatch, cls
+	}
+	if !entry.IsOwnerQuote(probe, hint, entry.ProfileDefault) {
+		return "non_owner_quote", entry.AuthAIInferred, cls
+	}
+	if cls == entry.SessionMetaDev {
+		return "meta_dev_session", entry.AuthDirectSelfStatement, cls
+	}
+	return "", entry.AuthDirectSelfCorrection, cls
+}
+
 // keep records one correction: against an entry or a memory file (with its recurrence), or under an issue.
+// Non-owner, relayed, or automated corrections are retained with Demoted=true and DemoteReason so they are
+// never silently dropped and never promoted as direct owner corrections.
 func (l *ledger) keep(m msg, v verdict, cat []catItem) entry.Correction {
-	c := entry.Correction{ID: corrID(m), At: m.At.UTC().Format(time.RFC3339), Day: l.day, Source: m.Source, Ref: m.Ref,
-		Seq: m.Seq, Quote: verify.Redact(cut(m.Text, 500)), Prior: verify.Redact(cut(m.Prior, 200))}
+	demoteReason, auth, cls := classifyCorrectionDemote(l.st, m)
+	c := entry.Correction{
+		ID:           corrID(m),
+		At:           m.At.UTC().Format(time.RFC3339),
+		Day:          l.day,
+		Source:       m.Source,
+		Ref:          m.Ref,
+		Seq:          m.Seq,
+		Quote:        verify.Redact(cut(m.Text, 500)),
+		Prior:        verify.Redact(cut(m.Prior, 200)),
+		SessionClass: cls,
+		Authority:    auth,
+		Relayed:      m.Relayed,
+		Demoted:      demoteReason != "",
+		DemoteReason: demoteReason,
+	}
 	sens := v.Sensitive
 	if sens != "" && !slices.Contains(entry.Sensitives, sens) {
 		sens = "" // kept whatever the category: the entry it makes is tagged (0.2.0-beta.40)
@@ -645,14 +705,66 @@ func (l *ledger) fileIssues() []string {
 			Impact: entry.Impact{Moment: "every_turn", Action: is.Text}, Flags: []string{"ledger:" + k}}
 		e.AddCategory(is.Sensitive, entry.ByModel)
 		var sessions []string
+		hasDirectOwnerCorr := false
+		demoteReason := ""
 		for _, id := range is.Corrections {
 			c := byID[id]
 			if c == nil || (is.Entry != "" && !l.fresh[id]) {
 				continue // filed before: only this run's corrections are a new sighting
 			}
-			ev := entry.Evidence{Source: c.Source, Ref: c.Ref, Day: c.Day, Seq: c.Seq, Who: entry.WhoSelf, Role: "user", Quote: c.Quote}
+			cls := c.SessionClass
+			hint := l.st.QuoteHint(c.Ref)
+			if !cls.Valid() {
+				cls = hint.SessionClass
+			}
+			auth := c.Authority
+			ev := entry.Evidence{
+				Source:       c.Source,
+				Ref:          c.Ref,
+				Day:          c.Day,
+				Seq:          c.Seq,
+				Who:          entry.WhoSelf,
+				Role:         "user",
+				Quote:        c.Quote,
+				SessionClass: cls,
+				Authority:    auth,
+			}
 			if ev.Quote == "" {
 				continue // a quote not kept (before 0.2.0-beta.40, K13) is no evidence
+			}
+			demoted := c.Demoted || c.Relayed
+			reason := c.DemoteReason
+			if !demoted {
+				if entry.IsAutomatedOwnerQuote(ev, hint, entry.ProfileDefault) {
+					demoted = true
+					reason = "automated_dispatch"
+				} else if !entry.IsOwnerQuote(ev, hint, entry.ProfileDefault) {
+					demoted = true
+					reason = "non_owner_quote"
+				} else if cls == entry.SessionMetaDev {
+					demoted = true
+					reason = "meta_dev_session"
+				}
+			}
+			if demoted {
+				if ev.Authority == "" || ev.Authority == entry.AuthDirectSelfCorrection {
+					if reason == "meta_dev_session" {
+						ev.Authority = entry.AuthDirectSelfStatement
+					} else {
+						ev.Authority = entry.AuthAutomatedDispatch
+					}
+				}
+				if demoteReason == "" {
+					demoteReason = reason
+					if demoteReason == "" {
+						demoteReason = "non_owner_quote"
+					}
+				}
+			} else {
+				if ev.Authority == "" {
+					ev.Authority = entry.AuthDirectSelfCorrection
+				}
+				hasDirectOwnerCorr = true
 			}
 			e.Evidence = append(e.Evidence, ev)
 			sessions = append(sessions, c.Ref+"#"+c.Day)
@@ -660,9 +772,17 @@ func (l *ledger) fileIssues() []string {
 		if len(e.Evidence) == 0 {
 			continue
 		}
+		if !hasDirectOwnerCorr {
+			// Downgrade to a normal observation instead of silently dropping:
+			// never emit Type="correction", AuthDirectSelfCorrection, or K8 auto-Stable.
+			e.Type = "observation"
+			if demoteReason != "" {
+				e.Flags = append(e.Flags, "demoted:"+demoteReason)
+			}
+		}
 		if is.Entry == "" {
 			e.Count, e.Sessions = len(e.Evidence), len(uniq(sessions))
-			if entry.On(l.st.Switches, entry.K8AutoEffective) {
+			if hasDirectOwnerCorr && entry.On(l.st.Switches, entry.K8AutoEffective) {
 				e.Status = entry.Stable // K8: takes effect at once; the weekly report says so and the user can undo
 			}
 		}

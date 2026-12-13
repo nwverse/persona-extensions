@@ -181,7 +181,7 @@ func visitHotClassMemberLeaves(st *store.State, cls *entry.Entry, fn func(classL
 				Day:       d,
 				Ref:       strings.TrimSpace(ev.Ref),
 				LeafID:    m.ID,
-				SceneType: entry.SceneTypeOfEvidence(ev),
+				SceneType: entry.SceneTypeOfEvidenceWithHint(ev, st.QuoteHint(ev.Ref)),
 				Domain:    m.Domain,
 				Workspace: strings.TrimSpace(ev.Workspace),
 				QuoteRef:  ev.QuoteRef,
@@ -314,7 +314,7 @@ func CollectLeafProvenanceV07(st *store.State, roots []string) RuleProvenanceV07
 			}
 			seen[key] = true
 			contributed = true
-			sc := entry.SceneTypeOfEvidence(ev)
+			sc := entry.SceneTypeOfEvidenceWithHint(ev, st.QuoteHint(ev.Ref))
 			p.Events = append(p.Events, LeafEvent{Day: d, Ref: ref, LeafID: leaf.ID, SceneType: sc})
 			p.Days = addSortedUnique(p.Days, d)
 			if w := entry.ISOWeekOfDay(d); w != "" {

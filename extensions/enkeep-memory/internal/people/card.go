@@ -222,6 +222,8 @@ type Input struct {
 	Names       func(person string) string
 	// QuoteOf (optional) resolves externalized entry.Evidence quotes from the quote sidecar.
 	QuoteOf func(entry.Evidence) string
+	// QuoteHint (optional) resolves session-level provenance metadata for owner-quote guardrails.
+	QuoteHint entry.SessionHintLookup
 	// Today (optional YYYY-MM-DD) enables age-based ephemeral decay checks when building cards.
 	Today string
 	// Due and Overdue are the open commitments due soon and possibly overdue (curate.CommitmentsDue): the ledger is
@@ -1070,7 +1072,7 @@ func lineOf(in Input, e *entry.Entry, persons []string, coldByID map[string]*ent
 		if strings.TrimSpace(qText) == "" {
 			return
 		}
-		if l.Part == entry.PartUserEval && ev.Who != entry.WhoSelf {
+		if l.Part == entry.PartUserEval && (ev.Who != entry.WhoSelf || entry.IsExcludedOwnerQuoteAllowSeed(ev, entry.LookupSessionHint(in.QuoteHint, ev.Ref), entry.ProfileDefault)) {
 			return
 		}
 		isRep := IsReportedEvidence(ev, persons)

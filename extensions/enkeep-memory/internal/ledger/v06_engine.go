@@ -500,7 +500,7 @@ func hasDistinctCrossDomainEvents(st *store.State, items []*entry.Entry, classRo
 		recordedEv := false
 		for _, ev := range item.Evidence {
 			if ev.Reported || ev.Source == entry.SrcMemory ||
-				ev.Authority == entry.AuthAutomatedDispatch || ev.SessionClass == entry.SessionScheduled {
+				entry.IsAutomatedOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				continue
 			}
 			d := dayPrefix(ev.Day)
@@ -591,13 +591,14 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 		}
 		for _, ev := range item.Evidence {
 			addDay(ev.Day)
-			if entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
+			hint := st.QuoteHint(ev.Ref)
+			if entry.IsOwnerQuote(ev, hint, entry.ProfileDefault) {
 				addWeek(entry.ISOWeekOfDay(ev.Day))
 			}
-			addScene(entry.SceneTypeOfEvidence(ev))
+			addScene(entry.SceneTypeOfEvidenceWithHint(ev, hint))
 			ws := strings.TrimSpace(ev.Workspace)
 			if ws != "" && ev.Source != entry.SrcMemory && !ev.Reported &&
-				ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled {
+				!entry.IsAutomatedOwnerQuote(ev, hint, entry.ProfileDefault) {
 				workspaces[ws] = true
 			}
 		}
@@ -711,7 +712,7 @@ func HydrateRule(r *LedgerRule, st *store.State) bool {
 			for _, ev := range item.Evidence {
 				ws := strings.TrimSpace(ev.Workspace)
 				if ws != "" && ev.Source != entry.SrcMemory && !ev.Reported &&
-					ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled {
+					!entry.IsAutomatedOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 					workspaces[ws] = true
 				}
 			}
@@ -1081,12 +1082,13 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 						p.HighStart = true
 					}
 				}
-				if sc := entry.SceneTypeOfEvidence(ev); sc != "" {
+				hint := st.QuoteHint(ev.Ref)
+				if sc := entry.SceneTypeOfEvidenceWithHint(ev, hint); sc != "" {
 					leafScenes[sc] = true
 				}
 				ws := strings.TrimSpace(ev.Workspace)
 				if ws != "" && ev.Source != entry.SrcMemory && !ev.Reported &&
-					ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled {
+					!entry.IsAutomatedOwnerQuote(ev, hint, entry.ProfileDefault) {
 					workspaces[ws] = true
 				}
 			}

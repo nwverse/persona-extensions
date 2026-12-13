@@ -509,18 +509,21 @@ func IsNonS6UserQuoteEvidence(ev Evidence) bool {
 
 // SceneTypeOfEvidence deterministically maps one non-S6 Evidence item onto the v0.6 SceneType taxonomy.
 // Returns "" for S6, seed, reported, automated, or S3/S4/S5 entries with empty SessionClass.
+// Callers with store access should prefer SceneTypeOfEvidenceWithHint so session-hint
+// automated exclusions stay aligned with ClassifyOwnerQuote.
 func SceneTypeOfEvidence(ev Evidence) string {
-	if ev.Reported {
+	return SceneTypeOfEvidenceWithHint(ev, SessionQuoteHint{})
+}
+
+// SceneTypeOfEvidenceWithHint maps ev onto the v0.6 SceneType taxonomy using the
+// unified owner-quote hard-exclusion and automated-dispatch rules (co-sourced
+// with ClassifyOwnerQuote so M3 provenance recomputation strips automated scene types).
+func SceneTypeOfEvidenceWithHint(ev Evidence, hint SessionQuoteHint) string {
+	if isHardNotOwner(ev) || isStrongAutomatedSignal(ev, hint) {
 		return ""
 	}
 	src := strings.TrimSpace(ev.Source)
 	ref := strings.TrimSpace(ev.Ref)
-	if src == SrcMemory || strings.EqualFold(src, "seed") || strings.HasPrefix(strings.ToLower(ref), "seed") {
-		return ""
-	}
-	if ev.Authority == AuthAutomatedDispatch || ev.SessionClass == SessionScheduled {
-		return ""
-	}
 	if src == SrcAssistant || strings.HasPrefix(ref, "chats/persona") {
 		return SceneAssistantChat
 	}
@@ -531,10 +534,10 @@ func SceneTypeOfEvidence(ev Evidence) string {
 		switch ev.SessionClass {
 		case SessionDirectHuman:
 			return SceneHumanSession
-		case SessionCodingAgent, SessionDispatchedTask, SessionMetaDev:
+		case SessionCodingAgent, SessionMetaDev:
 			return SceneAgentWorkflow
 		default:
-			return "" // conservative default: empty SessionClass yields no SceneType
+			return "" // conservative default: empty or dispatched/scheduled SessionClass yields no SceneType
 		}
 	}
 	if src == SrcChat {
@@ -555,11 +558,12 @@ func AccumulateObservedProvenance(e *Entry, evs []Evidence, hints SessionHintLoo
 	scenesChanged := false
 	weeksChanged := false
 	for _, ev := range evs {
-		if st := SceneTypeOfEvidence(ev); st != "" && !slices.Contains(e.ObservedSceneTypes, st) {
+		hint := LookupSessionHint(hints, ev.Ref)
+		if st := SceneTypeOfEvidenceWithHint(ev, hint); st != "" && !slices.Contains(e.ObservedSceneTypes, st) {
 			e.ObservedSceneTypes = append(e.ObservedSceneTypes, st)
 			scenesChanged = true
 		}
-		if IsOwnerQuote(ev, LookupSessionHint(hints, ev.Ref), ProfileDefault) {
+		if IsOwnerQuote(ev, hint, ProfileDefault) {
 			if w := ISOWeekOfDay(ev.Day); w != "" && !slices.Contains(e.ObservedUserWeeks, w) {
 				e.ObservedUserWeeks = append(e.ObservedUserWeeks, w)
 				weeksChanged = true

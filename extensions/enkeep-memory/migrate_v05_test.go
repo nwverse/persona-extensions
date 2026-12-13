@@ -347,7 +347,7 @@ func TestMigrateV05DryApplyIdempotentAndByteExactRollback(t *testing.T) {
 			t.Fatalf("-dry modified %s: before=%s after=%s", k, v, afterDryFiles[k])
 		}
 	}
-	if dryRep.Phase1.S3SessionsHuman < 1 || dryRep.Phase1.S3EvidenceBackfilled < 2 ||
+	if dryRep.Phase1.S3SessionsHuman != 0 || dryRep.Phase1.S3EvidenceBackfilled < 1 ||
 		dryRep.Phase1.ClockARevived != 1 || dryRep.Phase1.GuardrailsExempted < 1 ||
 		dryRep.Phase1.SensitivityFixed < 2 || dryRep.Phase1.OpsUnmarked != 1 ||
 		dryRep.Phase1.OpsMarked < 1 || dryRep.Phase1.FocusCount != 25 ||
@@ -383,15 +383,20 @@ func TestMigrateV05DryApplyIdempotentAndByteExactRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := stAfter.SeenSessions["m1/s-human"]; s == nil || s.SessionClass != entry.SessionDirectHuman {
-		t.Fatalf("s-human SessionClass = %+v, want direct_human", s)
+	// Unknown S3 sessions must stay unclassified (never defaulted to direct_human or direct authority).
+	if s := stAfter.SeenSessions["m1/s-human"]; s == nil || s.SessionClass != "" {
+		t.Fatalf("s-human SessionClass = %+v, want empty (unclassified)", s)
 	}
 	if s := stAfter.SeenSessions["m1/s-dispatched"]; s == nil || s.SessionClass != entry.SessionDispatchedTask {
 		t.Fatalf("s-dispatched SessionClass = %+v, want dispatched_task", s)
 	}
 	if e := stAfter.Entries["p-s3-human"]; e == nil || len(e.Evidence) == 0 ||
-		e.Evidence[0].SessionClass != entry.SessionDirectHuman || e.Evidence[0].Authority != entry.AuthDirectSelfStatement {
-		t.Fatalf("p-s3-human evidence not backfilled: %+v", e)
+		e.Evidence[0].SessionClass != "" || e.Evidence[0].Authority != "" {
+		t.Fatalf("p-s3-human evidence from unknown session should stay unbackfilled: %+v", e)
+	}
+	if e := stAfter.Entries["p-s3-disp"]; e == nil || len(e.Evidence) == 0 ||
+		e.Evidence[0].SessionClass != entry.SessionDispatchedTask || e.Evidence[0].Authority != entry.AuthAutomatedDispatch {
+		t.Fatalf("p-s3-disp evidence not backfilled as automated_dispatch: %+v", e)
 	}
 	if e := stAfter.Entries["i-clocka-dormant"]; e == nil || e.Status != entry.Stable {
 		t.Fatalf("Clock A dormant rule not revived: %+v", e)

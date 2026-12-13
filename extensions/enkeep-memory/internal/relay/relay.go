@@ -21,14 +21,38 @@ const (
 	Test    = "test"    // a probe: "reply only OK, call no tool"
 )
 
-// markers make a whole text Persona's: the hub's context block, its task-handoff boilerplate and result-file note, a
-// cross-session message, a relay marked as such.
-var markers = []string{
+// Strength classifies how strong a relay classification signal is.
+// Only StrengthStrong triggers Classify()==Persona and sticky session
+// classification; StrengthWeak is downgraded to a non-sticky secondary signal
+// consumed only under entry.ProfileStrict.
+type Strength uint8
+
+const (
+	StrengthNone Strength = iota
+	StrengthWeak
+	StrengthStrong
+)
+
+// Persisted FirstMsgRelay values stored on store.SeenSession and
+// entry.SessionQuoteHint.
+const (
+	RelayNone          = ""
+	RelayPersonaStrong = "persona_strong"
+	RelayPersonaWeak   = "persona_weak"
+)
+
+// strongMarkers identify unambiguous Persona/platform envelopes and explicit
+// supervisor relay lead-ins.
+var strongMarkers = []string{
 	"<persona-context", "<jarvis-context", "Persona task handoffs:", "<cross-session-message", "[Cross-session",
 	"（Persona：任务的结果", "<task-notification",
 	"经主对话转", "主对话转达", "主管转达", "（转自主管", "relayed by the supervisor", "relayed from the assistant",
-	// The platform's task-brief boilerplate (0.2.0-beta.52): the credential note, the supervisor's report tool and
-	// acceptance list, the result-file line. A brief carrying them is the supervisor's, not the user's habit.
+}
+
+// weakMarkers are generic task-brief boilerplate tokens that may also appear in
+// human meta-development sessions; they are non-sticky and only exclude under
+// ProfileStrict.
+var weakMarkers = []string{
 	"Keep hub credentials private", "report_to_supervisor", "handoff_receipt", "done_when", "file: <",
 }
 
@@ -41,20 +65,67 @@ var (
 
 const probeMost = 120 // runes: a probe is a line or two
 
-// Classify says what a user-role text is: None when it is the user's own words.
-func Classify(text string) string {
-	for _, m := range markers {
-		if strings.Contains(text, m) {
-			return Persona
+func containsMarker(s string, list []string) bool {
+	for _, m := range list {
+		if strings.Contains(s, m) {
+			return true
 		}
 	}
+	return false
+}
+
+// ClassifyStrength classifies a user-role text together with its signal strength.
+// Strong envelopes are checked against the user's own typed text first, and are
+// checked against pasted blocks ONLY when own=="" (pure PTY-injected paste).
+// When own!="", markers inside <pasted_content> never trigger Persona.
+// Weak template words are downgraded to (Persona, StrengthWeak) and never stick.
+func ClassifyStrength(text string) (string, Strength) {
 	own, _ := SplitPaste(text)
 	t := strings.TrimSpace(own)
+	if t != "" && containsMarker(t, strongMarkers) {
+		return Persona, StrengthStrong
+	}
+	if t == "" && containsMarker(text, strongMarkers) {
+		return Persona, StrengthStrong
+	}
 	if t != "" && utf8.RuneCountInString(t) <= probeMost {
 		a, tl, ts := probeAnswer.MatchString(t), probeTools.MatchString(t), probeTest.MatchString(t)
 		if (a && tl) || (a && ts) || (tl && ts) {
-			return Test
+			return Test, StrengthStrong
 		}
+	}
+	if t != "" && containsMarker(t, weakMarkers) {
+		return Persona, StrengthWeak
+	}
+	if t == "" && containsMarker(text, weakMarkers) {
+		return Persona, StrengthWeak
+	}
+	return None, StrengthNone
+}
+
+// FirstMsgRelayTag returns the persisted FirstMsgRelay marker for text:
+// RelayPersonaStrong for strong Persona envelopes, RelayPersonaWeak for
+// weak-only template words, and RelayNone otherwise.
+func FirstMsgRelayTag(text string) string {
+	kind, strength := ClassifyStrength(text)
+	if kind == Persona {
+		switch strength {
+		case StrengthStrong:
+			return RelayPersonaStrong
+		case StrengthWeak:
+			return RelayPersonaWeak
+		}
+	}
+	return RelayNone
+}
+
+// Classify says what a user-role text is: None when it is the user's own words.
+// Only strong signals return Persona or Test; weak template words alone return
+// None so they never trigger default-profile exclusion or sticky session classes.
+func Classify(text string) string {
+	kind, strength := ClassifyStrength(text)
+	if strength == StrengthStrong {
+		return kind
 	}
 	return None
 }

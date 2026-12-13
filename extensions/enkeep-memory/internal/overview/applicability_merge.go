@@ -623,7 +623,7 @@ func evidenceOfCurrent(st *store.State, e *entry.Entry, cutoff string) []evid {
 				qk = norm.Q(q)
 			}
 			out = append(out, evid{entry: x.ID, key: ev.Ref + "@" + ev.Day, day: ev.Day, group: sourceGroup(ev.Source),
-				quoted: uq, self: uq && ev.Who == entry.WhoSelf, quoteKey: qk})
+				quoted: uq, self: uq && ev.Who == entry.WhoSelf && !entry.IsExcludedOwnerQuoteAllowSeed(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault), quoteKey: qk})
 		}
 		if depth >= 2 {
 			return

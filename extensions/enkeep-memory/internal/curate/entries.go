@@ -187,7 +187,7 @@ func blockedUntrustedAgentAuthority(s *store.State, e *entry.Entry) bool {
 	if e.Facet != entry.Persona && e.Facet != entry.Workflow && e.Facet != entry.Judgement && e.Facet != entry.People {
 		return false
 	}
-	if allBlockedAgentSessions(e) {
+	if allBlockedAgentSessions(s, e) {
 		return true
 	}
 	if !entry.IsUntrustedAgentOnly(e) {
@@ -198,7 +198,8 @@ func blockedUntrustedAgentAuthority(s *store.State, e *entry.Entry) bool {
 	}
 	// Judgement from coding_agent / legacy S3/S4 requires explicit direct WhoSelf correction evidence.
 	for _, ev := range e.Evidence {
-		if ev.SessionClass == entry.SessionDispatchedTask || ev.SessionClass == entry.SessionMetaDev || ev.SessionClass == entry.SessionScheduled || ev.Authority == entry.AuthAutomatedDispatch {
+		hint := s.QuoteHint(ev.Ref)
+		if entry.IsExcludedOwnerQuote(ev, hint, entry.ProfileDefault) || ev.SessionClass == entry.SessionMetaDev || hint.SessionClass == entry.SessionMetaDev {
 			continue
 		}
 		if ev.Who == entry.WhoSelf && (ev.Role == "" || ev.Role == voice.RoleUser) {
@@ -210,7 +211,7 @@ func blockedUntrustedAgentAuthority(s *store.State, e *entry.Entry) bool {
 	return true
 }
 
-func allBlockedAgentSessions(e *entry.Entry) bool {
+func allBlockedAgentSessions(s *store.State, e *entry.Entry) bool {
 	if e == nil || len(e.Evidence) == 0 {
 		return false
 	}
@@ -218,9 +219,16 @@ func allBlockedAgentSessions(e *entry.Entry) bool {
 		if ev.Authority == entry.AuthUserConfirmedSeed {
 			return false
 		}
+		hint := s.QuoteHint(ev.Ref)
+		if entry.IsAutomatedOwnerQuote(ev, hint, entry.ProfileDefault) {
+			continue
+		}
 		switch ev.SessionClass {
 		case entry.SessionDispatchedTask, entry.SessionMetaDev, entry.SessionScheduled:
 		default:
+			if hint.SessionClass == entry.SessionMetaDev {
+				continue
+			}
 			return false
 		}
 	}

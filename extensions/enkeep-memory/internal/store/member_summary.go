@@ -414,11 +414,11 @@ func buildPortraitMemberQuotes(st *State, hot map[string]bool, root *entry.Entry
 				continue
 			}
 			tier := -1
+			hint := st.QuoteHint(ev.Ref)
 			switch {
-			case entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault):
+			case entry.IsOwnerQuote(ev, hint, entry.ProfileDefault):
 				tier = 0
-			case !ev.Reported && ev.Source != entry.SrcMemory &&
-				ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled &&
+			case !entry.IsExcludedOwnerQuoteAllowSeed(ev, hint, entry.ProfileDefault) &&
 				(ev.Authority == entry.AuthUserConfirmedSeed || ev.Who == entry.WhoSelf || e.Origin == entry.SelfReport):
 				tier = 1
 			default:
@@ -716,7 +716,7 @@ func buildPeopleMemberSummary(st *State, e *entry.Entry, merges []entry.PersonMe
 		if strings.TrimSpace(st.QuoteOf(ev)) == "" {
 			continue
 		}
-		if part == entry.PartUserEval && ev.Who != entry.WhoSelf {
+		if part == entry.PartUserEval && (ev.Who != entry.WhoSelf || entry.IsExcludedOwnerQuoteAllowSeed(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault)) {
 			continue
 		}
 		cp := ev
@@ -735,17 +735,10 @@ func buildPeopleMemberSummary(st *State, e *entry.Entry, merges []entry.PersonMe
 // --- 5. Overview summary mirroring overview.evidenceOf / contractHard / countCorrectionsInRange ---
 
 func summaryOverviewUserQuote(st *State, ev entry.Evidence) bool {
-	if strings.TrimSpace(st.QuoteOf(ev)) == "" || ev.Reported {
+	if strings.TrimSpace(st.QuoteOf(ev)) == "" {
 		return false
 	}
-	if ev.Who != "" && ev.Who != entry.WhoSelf {
-		return false
-	}
-	switch ev.Role {
-	case "assistant", "agent_draft", "bot":
-		return false
-	}
-	return true
+	return !entry.IsExcludedOwnerQuoteAllowSeed(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault)
 }
 
 func summarySourceGroup(code string) string {
@@ -846,7 +839,7 @@ func buildOverviewMemberSummary(st *State, hot map[string]bool, root *entry.Entr
 					strings.EqualFold(x.Type, "correction")
 				if isCorrHard {
 					for _, ev := range x.Evidence {
-						if ev.Day == "" || ev.Who != entry.WhoSelf || ev.Reported {
+						if ev.Day == "" || ev.Who != entry.WhoSelf || entry.IsExcludedOwnerQuoteAllowSeed(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 							continue
 						}
 						corrDays[ev.Day] = true
@@ -860,11 +853,7 @@ func buildOverviewMemberSummary(st *State, hot map[string]bool, root *entry.Entr
 				(strings.EqualFold(x.Type, "correction") || entry.FastHotDay(x) != "")
 			if isCorrViol {
 				for _, ev := range x.Evidence {
-					if ev.Day == "" || ev.Reported || (ev.Who != "" && ev.Who != entry.WhoSelf) {
-						continue
-					}
-					switch ev.Role {
-					case "assistant", "agent_draft", "bot":
+					if ev.Day == "" || entry.IsExcludedOwnerQuoteAllowSeed(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 						continue
 					}
 					corrRefs[ev.Ref+"@"+ev.Day] = true
@@ -980,7 +969,7 @@ func buildLedgerMemberSummary(st *State, hot map[string]bool, root *entry.Entry,
 					Day:       d,
 					Ref:       ref,
 					LeafID:    m.ID,
-					SceneType: entry.SceneTypeOfEvidence(ev),
+					SceneType: entry.SceneTypeOfEvidenceWithHint(ev, st.QuoteHint(ev.Ref)),
 					Domain:    m.Domain,
 					Workspace: strings.TrimSpace(ev.Workspace),
 					QuoteRef:  ev.QuoteRef,
@@ -1087,17 +1076,18 @@ func buildAbstractHydrateSummary(st *State, hot map[string]bool, root *entry.Ent
 					highStart = true
 				}
 			}
-			if sc := entry.SceneTypeOfEvidence(ev); sc != "" {
+			hint := st.QuoteHint(ev.Ref)
+			if sc := entry.SceneTypeOfEvidenceWithHint(ev, hint); sc != "" {
 				scenes[sc] = true
 			}
 			ws := strings.TrimSpace(ev.Workspace)
 			if ws != "" && ev.Source != entry.SrcMemory && !ev.Reported &&
-				ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled {
+				!entry.IsAutomatedOwnerQuote(ev, hint, entry.ProfileDefault) {
 				workspaces[ws] = true
 			}
 			if (m.Domain == entry.Work || m.Domain == entry.Life) &&
 				!ev.Reported && ev.Source != entry.SrcMemory &&
-				ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled {
+				!entry.IsAutomatedOwnerQuote(ev, hint, entry.ProfileDefault) {
 				d := summaryDayPrefix(ev.Day)
 				ref := strings.TrimSpace(ev.Ref)
 				nq := norm.Q(st.QuoteOf(ev))

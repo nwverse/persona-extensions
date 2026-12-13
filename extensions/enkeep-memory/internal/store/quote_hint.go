@@ -40,8 +40,12 @@ func (s *State) QuoteHint(ref string) entry.SessionQuoteHint {
 		return entry.SessionQuoteHint{}
 	}
 	return entry.SessionQuoteHint{
-		SessionClass: ss.SessionClass,
-		ByPersona:    ss.ByPersona,
+		SessionClass:   ss.SessionClass,
+		ByPersona:      ss.ByPersona,
+		StickyBy:       ss.SessionClassReason,
+		Cwd:            ss.Cwd,
+		FirstMsgOrigin: ss.FirstMsgOrigin,
+		FirstMsgRelay:  ss.FirstMsgRelay,
 	}
 }
 

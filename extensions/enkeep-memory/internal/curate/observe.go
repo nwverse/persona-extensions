@@ -500,6 +500,16 @@ func (c *Curator) entryEvidenceWith(u *Unit, k *known, w *verify.Window, isCorre
 	origin := unitOrigin(u.Ref)
 	st := c.state()
 	sessionCls := UnitSessionClass(u, st)
+	hint := st.QuoteHint(u.Ref)
+	if !sessionCls.Valid() && hint.SessionClass.Valid() {
+		sessionCls = hint.SessionClass
+	}
+	hintAutomated := hint.ByPersona ||
+		hint.SessionClass == entry.SessionScheduled ||
+		hint.SessionClass == entry.SessionDispatchedTask ||
+		strings.EqualFold(strings.TrimSpace(hint.FirstMsgOrigin), "notice") ||
+		strings.EqualFold(strings.TrimSpace(hint.FirstMsgRelay), relay.RelayPersonaStrong) ||
+		strings.EqualFold(strings.TrimSpace(hint.FirstMsgRelay), relay.Persona)
 	workspace := unitWorkspace(u, st)
 	out := make([]entry.Evidence, 0, len(ev))
 	for _, e := range ev {
@@ -529,7 +539,7 @@ func (c *Curator) entryEvidenceWith(u *Unit, k *known, w *verify.Window, isCorre
 			x.Authority = entry.AuthDirectSelfStatement
 		case entry.IsAssistantNote(origin):
 			x.Authority = entry.AuthAIInferred
-		case sessionCls == entry.SessionScheduled || sessionCls == entry.SessionDispatchedTask || relayed:
+		case sessionCls == entry.SessionScheduled || sessionCls == entry.SessionDispatchedTask || hintAutomated || relayed:
 			x.Authority = entry.AuthAutomatedDispatch
 		case x.Reported:
 			x.Authority = entry.AuthReportedByOther

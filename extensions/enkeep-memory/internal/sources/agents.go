@@ -140,14 +140,74 @@ func (s *Source) relist(ctx context.Context, id string) bool {
 	return err == nil
 }
 
+// Session-class reason codes persisted in SeenSession.SessionClassReason.
+// Only strong reason codes may stick across incremental reads; weak heuristics
+// never stick and never overwrite an existing class.
+const (
+	ReasonByPersona                 = "by_persona"
+	ReasonPlatformRegistry          = "platform_registry"
+	ReasonFirstMsgNotice            = "first_msg_notice"
+	ReasonFirstMsgRelayStrong       = "first_msg_relay_strong"
+	ReasonScheduledTitle            = "scheduled_title"
+	ReasonScheduledLines            = "scheduled_lines"
+	ReasonMetaDev                   = "meta_dev"
+	ReasonDirectHuman               = "direct_human"
+	ReasonCodingAgent               = "coding_agent"
+	ReasonWeakRelay                 = "weak_relay"
+	ReasonWeakTaskTodoPath          = "weak_task_todo_path"
+	ReasonExplicitOverride          = "explicit_override"
+	ReasonPlatformAuthoritativeUser = "platform_started_by_persona_false_user_first"
+)
+
+// IsStrongSessionReason reports whether reason is a strong sticky signal
+// allowed to lock SessionClass across subsequent reads.
+func IsStrongSessionReason(reason string) bool {
+	switch strings.TrimSpace(reason) {
+	case ReasonByPersona, ReasonPlatformRegistry, ReasonFirstMsgNotice,
+		ReasonFirstMsgRelayStrong, ReasonScheduledTitle, ReasonScheduledLines:
+		return true
+	}
+	return false
+}
+
+// IsWeakSessionReason reports whether reason is a non-sticky secondary heuristic.
+func IsWeakSessionReason(reason string) bool {
+	switch strings.TrimSpace(reason) {
+	case ReasonWeakRelay, ReasonWeakTaskTodoPath:
+		return true
+	}
+	return false
+}
+
+// AgentSessionClassification holds the full structural classification result of
+// one S3 agent session, including first-message provenance and reason code.
+type AgentSessionClassification struct {
+	Class          entry.SessionClass
+	Reason         string
+	FirstMsgOrigin string // "user" | "notice" | ""
+	FirstMsgRelay  string // "persona_strong" | "persona_weak" | ""
+}
+
 // seenOf is what State.SeenSessions keeps of a listed session.
 func seenOf(se hubapi.Session, loc *time.Location) store.SeenSession {
 	last := ""
 	if !se.Updated.IsZero() {
 		last = se.Updated.In(loc).Format("2006-01-02")
 	}
-	return store.SeenSession{Title: se.Title, Agent: se.Agent, Project: se.Project, Started: se.Started, Updated: se.Updated,
-		Ended: se.Ended, ByPersona: se.ByPersona, Last: last, SessionClass: initialSessionClass(se)}
+	cls, reason := initialSessionClassWithReason(se)
+	return store.SeenSession{
+		Title:              se.Title,
+		Agent:              se.Agent,
+		Project:            se.Project,
+		Cwd:                se.Cwd,
+		Started:            se.Started,
+		Updated:            se.Updated,
+		Ended:              se.Ended,
+		ByPersona:          se.ByPersona,
+		Last:               last,
+		SessionClass:       cls,
+		SessionClassReason: reason,
+	}
 }
 
 // cursorKey is the State.Cursors key of an agent session.
@@ -160,26 +220,34 @@ var (
 	agentBuildCmdRe       = regexp.MustCompile(`(?i)\b(go\s+(test|build|vet|run)|npm\s+(run|test|install)|pnpm\s+|cargo\s+(test|build)|pytest\b|xcodebuild\b|docker(\s+compose)?\b|git\s+(commit|push|rebase|merge|checkout)|gh\s+pr\b|make\b)`)
 )
 
-func initialSessionClass(se hubapi.Session) entry.SessionClass {
+func initialSessionClassWithReason(se hubapi.Session) (entry.SessionClass, string) {
 	switch {
 	case agentScheduledTitleRe.MatchString(strings.TrimSpace(se.Title)):
-		return entry.SessionScheduled
+		return entry.SessionScheduled, ReasonScheduledTitle
 	case se.ByPersona:
-		return entry.SessionDispatchedTask
+		return entry.SessionDispatchedTask, ReasonByPersona
 	default:
-		return ""
+		return "", ""
 	}
+}
+
+func initialSessionClass(se hubapi.Session) entry.SessionClass {
+	cls, _ := initialSessionClassWithReason(se)
+	return cls
 }
 
 // ClassifyAgentSession classifies an S3 agent session using universal, structural signals only
 // (never hardcoded personal workspace or account names).
 func ClassifyAgentSession(se hubapi.Session, items []hubapi.Item) entry.SessionClass {
-	if agentScheduledTitleRe.MatchString(strings.TrimSpace(se.Title)) {
-		return entry.SessionScheduled
-	}
-	if se.ByPersona {
-		return entry.SessionDispatchedTask
-	}
+	return ClassifyAgentSessionDetailed(se, items).Class
+}
+
+// ClassifyAgentSessionDetailed classifies an S3 agent session and returns its
+// SessionClass, reason code, and first-message origin/relay metadata. Only
+// strong signals set dispatched/scheduled classes; weak relay words record
+// FirstMsgRelay="persona_weak" without marking the session dispatched.
+func ClassifyAgentSessionDetailed(se hubapi.Session, items []hubapi.Item) AgentSessionClassification {
+	var out AgentSessionClassification
 	var (
 		userTurns       int
 		humanProseChars int
@@ -189,6 +257,7 @@ func ClassifyAgentSession(se hubapi.Session, items []hubapi.Item) entry.SessionC
 		hasBuildCmd     bool
 		firstUserSeen   bool
 		firstDispatched bool
+		firstByNotice   bool
 		totalUserLike   int
 		scheduledLines  int
 	)
@@ -196,11 +265,15 @@ func ClassifyAgentSession(se hubapi.Session, items []hubapi.Item) entry.SessionC
 		switch it.Kind {
 		case hubapi.KindUser:
 			totalUserLike++
-			cls := relay.Classify(it.Text)
+			cls, strength := relay.ClassifyStrength(it.Text)
 			if !firstUserSeen {
 				firstUserSeen = true
-				if cls == relay.Persona {
+				out.FirstMsgOrigin = "user"
+				if cls == relay.Persona && strength == relay.StrengthStrong {
+					out.FirstMsgRelay = relay.RelayPersonaStrong
 					firstDispatched = true
+				} else if cls == relay.Persona && strength == relay.StrengthWeak {
+					out.FirstMsgRelay = relay.RelayPersonaWeak
 				}
 			}
 			own, _ := relay.SplitPaste(it.Text)
@@ -211,7 +284,8 @@ func ClassifyAgentSession(se hubapi.Session, items []hubapi.Item) entry.SessionC
 			if agentMetaDevRe.MatchString(it.Text) {
 				metaDevHits++
 			}
-			if cls == relay.None && clean != "" {
+			isStrongRelay := strength == relay.StrengthStrong && (cls == relay.Persona || cls == relay.Test)
+			if !isStrongRelay && clean != "" {
 				userTurns++
 				humanProseChars += utf8.RuneCountInString(clean)
 				if agentBuildCmdRe.MatchString(clean) {
@@ -220,9 +294,16 @@ func ClassifyAgentSession(se hubapi.Session, items []hubapi.Item) entry.SessionC
 			}
 		case hubapi.KindNotice:
 			if !firstUserSeen && (it.Notice == "persona" || strings.HasPrefix(it.Notice, "injected:") || strings.HasPrefix(it.Notice, "source:")) {
-				if relay.Classify(it.Text) == relay.Persona {
-					firstUserSeen = true
+				cls, strength := relay.ClassifyStrength(it.Text)
+				firstUserSeen = true
+				out.FirstMsgOrigin = "notice"
+				if cls == relay.Persona && strength == relay.StrengthStrong {
+					out.FirstMsgRelay = relay.RelayPersonaStrong
 					firstDispatched = true
+					firstByNotice = true
+				} else if it.Notice == "persona" || strings.HasPrefix(it.Notice, "injected:") {
+					firstDispatched = true
+					firstByNotice = true
 				}
 			}
 			if agentScheduledTextRe.MatchString(it.Text) {
@@ -257,22 +338,46 @@ func ClassifyAgentSession(se hubapi.Session, items []hubapi.Item) entry.SessionC
 			}
 		}
 	}
+	if agentScheduledTitleRe.MatchString(strings.TrimSpace(se.Title)) {
+		out.Class = entry.SessionScheduled
+		out.Reason = ReasonScheduledTitle
+		return out
+	}
+	if se.ByPersona {
+		out.Class = entry.SessionDispatchedTask
+		out.Reason = ReasonByPersona
+		return out
+	}
 	if totalUserLike > 0 && scheduledLines == totalUserLike {
-		return entry.SessionScheduled
+		out.Class = entry.SessionScheduled
+		out.Reason = ReasonScheduledLines
+		return out
 	}
 	if firstDispatched {
-		return entry.SessionDispatchedTask
+		out.Class = entry.SessionDispatchedTask
+		if firstByNotice {
+			out.Reason = ReasonFirstMsgNotice
+		} else {
+			out.Reason = ReasonFirstMsgRelayStrong
+		}
+		return out
 	}
 	if metaDevHits > 0 && foldCalls >= 3 {
-		return entry.SessionMetaDev
+		out.Class = entry.SessionMetaDev
+		out.Reason = ReasonMetaDev
+		return out
 	}
 	if userTurns >= 2 && fileEdits == 0 && !hasBuildCmd && float64(foldCalls)/float64(userTurns) < 1.5 {
 		avgLen := float64(humanProseChars) / float64(userTurns)
 		if avgLen >= 15 || (userTurns >= 3 && humanProseChars >= 30) {
-			return entry.SessionDirectHuman
+			out.Class = entry.SessionDirectHuman
+			out.Reason = ReasonDirectHuman
+			return out
 		}
 	}
-	return entry.SessionCodingAgent
+	out.Class = entry.SessionCodingAgent
+	out.Reason = ReasonCodingAgent
+	return out
 }
 
 func sameSessionTime(a, b time.Time) bool {
@@ -354,7 +459,7 @@ func (s *Source) folded(ctx context.Context, machine, session, day string) (*fol
 	}
 	if after == 0 {
 		if cached := s.getFoldCache(id, curCursor, se.Updated); cached != nil {
-			cls := ClassifyAgentSession(se, cached.items)
+			det := ClassifyAgentSessionDetailed(se, cached.items)
 			emptyReason := ""
 			if len(cached.items) == 0 {
 				emptyReason = "no_items"
@@ -365,11 +470,15 @@ func (s *Source) folded(ctx context.Context, machine, session, day string) (*fol
 			s.mu.Lock()
 			s.folds[id] = cached
 			s.diag[id] = sessionDiag{
-				sessionClass: cls,
-				itemsRead:    len(cached.items),
-				hasItemsRead: true,
-				truncated:    cached.truncated,
-				emptyReason:  emptyReason,
+				sessionClass:       det.Class,
+				sessionClassReason: det.Reason,
+				firstMsgOrigin:     det.FirstMsgOrigin,
+				firstMsgRelay:      det.FirstMsgRelay,
+				fromStart:          true,
+				itemsRead:          len(cached.items),
+				hasItemsRead:       true,
+				truncated:          cached.truncated,
+				emptyReason:        emptyReason,
 			}
 			s.mu.Unlock()
 			return cached, nil
@@ -383,11 +492,13 @@ func (s *Source) folded(ctx context.Context, machine, session, day string) (*fol
 		items, truncated, err = s.fetchItems(ctx, machine, session, q)
 	}
 	if err != nil {
+		initCls, initReason := initialSessionClassWithReason(se)
 		s.mu.Lock()
 		s.diag[id] = sessionDiag{
-			sessionClass: initialSessionClass(se),
-			readErr:      err.Error(),
-			readErrAt:    time.Now().UTC().Format(time.RFC3339),
+			sessionClass:       initCls,
+			sessionClassReason: initReason,
+			readErr:            err.Error(),
+			readErrAt:          time.Now().UTC().Format(time.RFC3339),
 		}
 		s.mu.Unlock()
 		return nil, err
@@ -400,7 +511,7 @@ func (s *Source) folded(ctx context.Context, machine, session, day string) (*fol
 			break
 		}
 	}
-	cls := ClassifyAgentSession(se, items)
+	det := ClassifyAgentSessionDetailed(se, items)
 	emptyReason := ""
 	if len(items) == 0 && after == 0 {
 		emptyReason = "no_items"
@@ -409,15 +520,22 @@ func (s *Source) folded(ctx context.Context, machine, session, day string) (*fol
 		}
 	}
 	page = &foldPage{base: after, items: items, truncated: truncated}
+	diag := sessionDiag{
+		sessionClass:       det.Class,
+		sessionClassReason: det.Reason,
+		fromStart:          after == 0,
+		itemsRead:          len(items),
+		hasItemsRead:       true,
+		truncated:          truncated,
+		emptyReason:        emptyReason,
+	}
+	if after == 0 {
+		diag.firstMsgOrigin = det.FirstMsgOrigin
+		diag.firstMsgRelay = det.FirstMsgRelay
+	}
 	s.mu.Lock()
 	s.folds[id] = page
-	s.diag[id] = sessionDiag{
-		sessionClass: cls,
-		itemsRead:    len(items),
-		hasItemsRead: true,
-		truncated:    truncated,
-		emptyReason:  emptyReason,
-	}
+	s.diag[id] = diag
 	s.mu.Unlock()
 	if after == 0 {
 		s.putFoldCache(id, curCursor, se.Updated, page)

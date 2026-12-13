@@ -561,6 +561,11 @@ type SeenSession struct {
 	ItemsRead    int                `json:"items_read,omitempty"`
 	Truncated    bool               `json:"truncated,omitempty"`
 	EmptyReason  string             `json:"empty_reason,omitempty"`
+	// P1-B1 session provenance metadata (all optional/omitempty for backward JSON compatibility).
+	Cwd                string `json:"cwd,omitempty"`
+	FirstMsgOrigin     string `json:"first_msg_origin,omitempty"`     // "user" | "notice" | ""
+	FirstMsgRelay      string `json:"first_msg_relay,omitempty"`      // "persona_strong" | "persona_weak" | ""
+	SessionClassReason string `json:"session_class_reason,omitempty"` // sticky_by / classification reason code
 }
 
 // HasReadIssue reports whether this session recorded a read error, page truncation, or an empty-content read

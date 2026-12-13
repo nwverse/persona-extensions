@@ -871,7 +871,7 @@ func UserQuotesWith(st *store.State, e *entry.Entry, limit int) []string {
 	seen := map[string]bool{}
 	for i := len(e.Evidence) - 1; i >= 0 && len(out) < limit; i-- {
 		ev := e.Evidence[i]
-		if ev.Who != entry.WhoSelf || ev.Reported {
+		if ev.Who != entry.WhoSelf || entry.IsExcludedOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 			continue
 		}
 		q := strings.Join(strings.Fields(st.QuoteOf(ev)), " ")

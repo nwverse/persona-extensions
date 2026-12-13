@@ -766,12 +766,12 @@ func looksLikeOpsOrCollabRule(text string) bool {
 	return opsOrCollabRuleRe.MatchString(text)
 }
 
-func hasDirectSelfStatement(e *entry.Entry) bool {
+func hasDirectSelfStatement(st *store.State, e *entry.Entry) bool {
 	if e == nil {
 		return false
 	}
 	for _, ev := range e.Evidence {
-		if ev.SessionClass == entry.SessionScheduled || ev.SessionClass == entry.SessionDispatchedTask || ev.Authority == entry.AuthAutomatedDispatch {
+		if entry.IsExcludedOwnerQuoteAllowSeed(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 			continue
 		}
 		if ev.Authority == entry.AuthDirectSelfStatement || ev.Authority == entry.AuthDirectSelfCorrection || ev.Authority == entry.AuthUserConfirmedSeed {
@@ -950,11 +950,11 @@ func hydrateQuotesForClaim(st *store.State, evIDs []string, n int) []PortraitQuo
 				continue
 			}
 			tier := -1
+			hint := st.QuoteHint(ev.Ref)
 			switch {
-			case entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault):
+			case entry.IsOwnerQuote(ev, hint, entry.ProfileDefault):
 				tier = 0
-			case !ev.Reported && ev.Source != entry.SrcMemory &&
-				ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled &&
+			case !entry.IsExcludedOwnerQuoteAllowSeed(ev, hint, entry.ProfileDefault) &&
 				(ev.Authority == entry.AuthUserConfirmedSeed || ev.Who == entry.WhoSelf || e.Origin == entry.SelfReport):
 				tier = 1
 			default:
@@ -1127,7 +1127,7 @@ func claimFromEntryWithOrigin(st *store.State, e *entry.Entry, lang string, pres
 			return PortraitClaim{}, 0, 0, false
 		}
 		// Only accept durable/cross-scene or user-authored/direct-statement judgements about thinking/values.
-		if !entry.IsTrueUserOwned(e) && !hasDirectSelfStatement(e) && e.Status != entry.Stable {
+		if !entry.IsTrueUserOwned(e) && !hasDirectSelfStatement(st, e) && e.Status != entry.Stable {
 			return PortraitClaim{}, 0, 0, false
 		}
 	default:
@@ -1146,7 +1146,7 @@ func claimFromEntryWithOrigin(st *store.State, e *entry.Entry, lang string, pres
 	}
 
 	// Determine Status, SourceKind, Confidence, and Priority from entry provenance.
-	directSelf := hasDirectSelfStatement(e)
+	directSelf := hasDirectSelfStatement(st, e)
 	isSeedHyp := e.Origin == entry.Seed && strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustHypothesis)
 	isSeedConf := e.Origin == entry.Seed && !isSeedHyp
 
