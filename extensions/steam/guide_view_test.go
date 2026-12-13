@@ -409,6 +409,33 @@ func TestGuideLegacyTopicsMigrationIsLossless(t *testing.T) {
 	}
 }
 
+func TestGuideMigrationWarningPreservesOtherGuides(t *testing.T) {
+	application := workspaceFixture(t, t.TempDir(), fixtureID)
+	_, err := application.stores.topics.Upsert(exampleTopicUpdate(42), time.Now())
+	requireStoreOK(t, err)
+	requireStoreOK(t, application.stores.topics.file.Update(func(entries map[string]gameTopicRecord) (bool, error) {
+		entries["43"] = gameTopicRecord{Topic: &GameTopic{AppID: 43}}
+		entries["44"] = gameTopicRecord{Topic: &GameTopic{AppID: 44}}
+		return true, nil
+	}))
+	nav := dslNav(15, "en")
+	nav.State = ext.EncodeState(pageState{GuideHub: true})
+	hub := guideRender(t, application, nav)
+	raw, err := json.Marshal(hub)
+	requireStoreOK(t, err)
+	if strings.Count(string(raw), "could not be imported") != 1 || findComponentByKey(hub, "guide-hub-item-42") == nil {
+		t.Error("expected one migration warning alongside the successfully imported guide")
+	}
+	nav.State = ext.EncodeState(pageState{GuideAppID: 43})
+	detail := guideRender(t, application, nav)
+	raw, err = json.Marshal(detail)
+	requireStoreOK(t, err)
+	contains(t, string(raw), "could not be imported")
+	if hasAction(detail, guideCreateSubmitAction) || !hasAction(detail, "refresh") {
+		t.Fatal("failed migration must offer retry, not a new guide")
+	}
+}
+
 func TestGuideSpoilerProtectionZeroLeakAndWikiBackStack(t *testing.T) {
 	fake := newFakeSteam(t, time.Second)
 	application := &app{}

@@ -27,20 +27,19 @@ var manifest = pluginkit.PackagedManifest(authorManifest)
 
 type app struct {
 	*steamData
-	publicData     *steamPublicData
-	discovery      *steamDiscovery
-	collections    *collectionStore
-	workspaceOnce  sync.Once
-	refs           workspaceRefs
-	ai             steamAI
-	images         *imageProxy
-	now            func() time.Time
-	locale         string
-	triageRules    string
-	dataDir        string
-	work           cacheWork
-	guides         *GuideStore
-	guideKnownApps sync.Map
+	publicData    *steamPublicData
+	discovery     *steamDiscovery
+	collections   *collectionStore
+	workspaceOnce sync.Once
+	refs          workspaceRefs
+	ai            steamAI
+	images        *imageProxy
+	now           func() time.Time
+	locale        string
+	triageRules   string
+	dataDir       string
+	work          cacheWork
+	guides        *GuideStore
 }
 
 func (a *app) clock() time.Time {

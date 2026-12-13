@@ -344,7 +344,8 @@ func (a *app) todayGuidesSection(d *steamData, t *text) (*wire.Section, []uint32
 
 	if scope, _, ok := d.collectionScopeLocal(); ok {
 		gt := guideTextFor(t)
-		for _, item := range a.listScopeGuides(scope) {
+		guides, _ := a.listScopeGuides(scope)
+		for _, item := range guides {
 			if len(items) >= maxTodayGuides || item.AppID == 0 || seen[item.AppID] {
 				continue
 			}

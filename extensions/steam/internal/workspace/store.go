@@ -49,6 +49,24 @@ func (store *Store[T]) Read(caller Scope, target ObjectRef) (T, Revision, error)
 	return record.Value, record.Revision, readErr
 }
 
+func (store *Store[T]) ViewScope(caller Scope, visit func(ObjectRef, T, Revision)) error {
+	if caller == (Scope{}) {
+		return ErrScope
+	}
+	return store.file.View(func(entries map[string]json.RawMessage) {
+		for key := range entries {
+			target, err := ParseObjectRef(caller, key)
+			if err != nil || !SameScope(caller, target.Scope()) {
+				continue
+			}
+			record, err := loadRecord[T](entries, caller, target)
+			if err == nil {
+				visit(target, record.Value, record.Revision)
+			}
+		}
+	})
+}
+
 func Commit[T, Op any](store *Store[T], caller Scope, target ObjectRef, edit Edit[Op], apply func(*T, Op) (ChangeSummary, error)) (result ChangeSummary, committed bool, err error) {
 	err = store.file.Update(func(entries map[string]json.RawMessage) (bool, error) {
 		record, err := loadRecord[T](entries, caller, target)

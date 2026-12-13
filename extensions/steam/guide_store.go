@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -42,6 +43,10 @@ func checkGuideRef(caller workspace.Scope, target workspace.ObjectRef) error {
 	return nil
 }
 
+func (record guideRecord) validFor(target workspace.ObjectRef, version workspace.Revision) bool {
+	return appIDText(record.AppID) == string(target.ID()) && record.Revision <= version && record.Validate() == nil
+}
+
 func (store *GuideStore) load(caller workspace.Scope, target workspace.ObjectRef) (guideRecord, workspace.Revision, error) {
 	if err := checkGuideRef(caller, target); err != nil {
 		return guideRecord{}, 0, err
@@ -50,7 +55,7 @@ func (store *GuideStore) load(caller workspace.Scope, target workspace.ObjectRef
 	if err != nil {
 		return guideRecord{}, 0, err
 	}
-	if appIDText(record.AppID) != string(target.ID()) || record.Revision > version || record.Validate() != nil {
+	if !record.validFor(target, version) {
 		return guideRecord{}, 0, errors.New("invalid stored guide")
 	}
 	return record, version, nil
@@ -59,6 +64,21 @@ func (store *GuideStore) load(caller workspace.Scope, target workspace.ObjectRef
 func (store *GuideStore) Read(caller workspace.Scope, target workspace.ObjectRef) (guide.Guide, workspace.Revision, error) {
 	record, version, err := store.load(caller, target)
 	return record.Guide, version, err
+}
+
+type guideSnapshot struct {
+	book    guide.Guide
+	queries guideQueries
+}
+
+func (store *GuideStore) List(scope workspace.Scope) ([]guideSnapshot, error) {
+	var guides []guideSnapshot
+	err := store.records.ViewScope(scope, func(target workspace.ObjectRef, record guideRecord, version workspace.Revision) {
+		if checkGuideRef(scope, target) == nil && record.validFor(target, version) {
+			guides = append(guides, guideSnapshot{book: record.Guide, queries: queriesForGuide(record.Guide)})
+		}
+	})
+	return guides, err
 }
 
 func (store *GuideStore) Create(caller workspace.Scope, target workspace.ObjectRef, requestID string, book guide.Guide) (workspace.ChangeSummary, bool, error) {
@@ -179,6 +199,29 @@ func (store *GuideStore) Rebuild(caller workspace.Scope, target workspace.Object
 	})
 }
 
+func deduplicateLegacyIDs[Item any](items []Item, id func(*Item) *string) {
+	counts := make(map[string]int, len(items))
+	for index := range items {
+		counts[*id(&items[index])] = 0
+	}
+	for index := range items {
+		field := id(&items[index])
+		base := *field
+		counts[base]++
+		if counts[base] == 1 {
+			continue
+		}
+		for {
+			candidate := base + "-" + strconv.Itoa(counts[base])
+			if _, reserved := counts[candidate]; !reserved {
+				*field = candidate
+				break
+			}
+			counts[base]++
+		}
+	}
+}
+
 func ConvertLegacyTopic(topic GameTopic, targetScope workspace.Scope) (workspace.ObjectRef, guide.Guide, error) {
 	ref, err := guideRef(targetScope, topic.AppID)
 	if err != nil {
@@ -205,6 +248,9 @@ func ConvertLegacyTopic(topic GameTopic, targetScope workspace.Scope) (workspace
 		}
 	}
 	for _, table := range topic.Tables {
+		if table.ID == "" {
+			table.ID = "legacy-" + topicDigest(table)
+		}
 		converted := guide.ReferenceTable{ID: table.ID, Stage: stage, Title: table.Title, Tags: table.Tags, Columns: table.Columns}
 		occurrences := make(map[string]int)
 		for _, cells := range table.Rows {
@@ -230,8 +276,16 @@ func ConvertLegacyTopic(topic GameTopic, targetScope workspace.Scope) (workspace
 		book.DrillStats[id] = guide.DrillProgress(stats)
 	}
 	for _, source := range topic.Sources {
+		if link, err := url.Parse(source.URL); err == nil && link.User != nil {
+			link.User = nil
+			source.URL = link.String()
+		}
 		book.Sources = append(book.Sources, guide.Source{ID: "source-" + topicDigest(source.URL), Stage: stage, Title: source.Title, URL: source.URL, Note: source.Note})
 	}
+	deduplicateLegacyIDs(book.Chapters, func(chapter *guide.Chapter) *string { return &chapter.ID })
+	deduplicateLegacyIDs(book.Tables, func(table *guide.ReferenceTable) *string { return &table.ID })
+	deduplicateLegacyIDs(book.Drills, func(drill *guide.Drill) *string { return &drill.ID })
+	deduplicateLegacyIDs(book.Sources, func(source *guide.Source) *string { return &source.ID })
 	return ref, book, book.Validate()
 }
 

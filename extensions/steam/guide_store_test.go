@@ -119,6 +119,50 @@ func TestGuideMigrationNonDestructive(t *testing.T) {
 	}
 }
 
+func TestGuideMigrationDuplicateIDsAndSourceCredentials(t *testing.T) {
+	legacy := exampleTopicUpdate(42)
+	section := legacy.Sections[0]
+	reserved := legacy.Sections[1]
+	reserved.ID = section.ID + "-2"
+	unnamed := section
+	unnamed.ID = ""
+	source := TopicSource{Title: "Rules", URL: "https://user:secret@example.org/rules?q=1#start"}
+	topic := GameTopic{
+		AppID: 42, GameName: "Voyage", LastSectionID: reserved.ID,
+		Sections: []TopicSection{section, section, reserved, unnamed, unnamed},
+		Tables:   []TopicTable{legacy.Tables[0], legacy.Tables[0]},
+		Drills:   []TopicDrill{legacy.Drills[0], legacy.Drills[0]},
+		Sources:  []TopicSource{source, source, {Title: "Mirror", URL: "https://example.org/rules?q=1#start"}},
+	}
+	before := topic.clone()
+	owner := workspace.PublicScope()
+	ref, book, err := ConvertLegacyTopic(topic, owner)
+	requireStoreOK(t, err)
+	if len(book.Chapters) != 5 || book.Chapters[0].ID != section.ID || book.Chapters[1].ID != "waits-3" || book.Chapters[2].ID != reserved.ID ||
+		book.ReaderState.LastChapterID != reserved.ID || book.Chapters[4].ID != book.Chapters[3].ID+"-2" ||
+		len(book.Tables) != 2 || book.Tables[1].ID != "wait-types-2" || len(book.Drills) != 2 || book.Drills[1].ID != "wait-test-2" || len(book.Sources) != 3 {
+		t.Fatalf("lost content or changed a reserved ID: %+v", book)
+	}
+	for _, item := range book.Sources {
+		if item.URL != "https://example.org/rules?q=1#start" {
+			t.Fatalf("unexpected migrated source: %q", item.URL)
+		}
+	}
+	dir := t.TempDir()
+	for attempt := range 2 {
+		store := NewGuideStore(dir)
+		committed, err := store.ImportLegacy(topic, owner)
+		if err != nil || committed != (attempt == 0) {
+			t.Fatalf("import %d: committed=%v, err=%v", attempt, committed, err)
+		}
+		saved, _, err := store.Read(owner, ref)
+		requireStoreOK(t, err)
+		if !reflect.DeepEqual(saved, book) || !reflect.DeepEqual(topic, before) {
+			t.Fatal("migration was unstable or changed the original topic")
+		}
+	}
+}
+
 func TestGuideStoreScopeRollbackAndReplay(t *testing.T) {
 	for _, dir := range []string{"", t.TempDir()} {
 		store := NewGuideStore(dir)
@@ -172,6 +216,79 @@ func TestGuideStoreScopeRollbackAndReplay(t *testing.T) {
 		}
 		if shared, _, err := store.Read(workspace.PublicScope(), public); err != nil || shared.Revision != 1 {
 			t.Fatalf("public record modified: %v", err)
+		}
+	}
+}
+
+func TestGuideStoreListSnapshot(t *testing.T) {
+	owner, err := workspace.AccountScope(fixtureID)
+	requireStoreOK(t, err)
+	other, err := workspace.AccountScope(fixtureID2)
+	requireStoreOK(t, err)
+	for _, dir := range []string{"", t.TempDir()} {
+		store := NewGuideStore(dir)
+		createGuideFixture(t, store, other)
+		createGuideFixture(t, store, workspace.PublicScope())
+		book := guideFixture()
+		book.PatchReviews = []guide.PatchReview{{PatchID: guide.PatchID{GID: "123", Date: 1}, Title: "Patch", CandidateIDs: []string{"hidden_boss", "wind"}}}
+		for _, appID := range []uint32{77, 99} {
+			book.AppID = appID
+			ref, err := guideRef(owner, appID)
+			requireStoreOK(t, err)
+			_, _, err = store.Create(owner, ref, "create", book)
+			requireStoreOK(t, err)
+		}
+		guides, err := store.List(owner)
+		requireStoreOK(t, err)
+		if len(guides) != 2 {
+			t.Fatalf("listed %d guides, want only the two owned guides", len(guides))
+		}
+		for _, snapshot := range guides {
+			view := snapshot.queries.view
+			if view.AppID != snapshot.book.AppID || view.AppID == 42 || view.Revision != snapshot.book.Revision ||
+				!reflect.DeepEqual(snapshot.book.PatchReviews, book.PatchReviews) || !slices.Equal(snapshot.queries.reviews[0].CandidateIDs, []string{"wind"}) {
+				t.Fatalf("mismatched scope, revision or spoiler projection: %+v", snapshot)
+			}
+		}
+	}
+}
+
+func TestGuideStoreListDuringAtomicReplacement(t *testing.T) {
+	dir := t.TempDir()
+	owner := workspace.PublicScope()
+	store := NewGuideStore(dir)
+	file := local.New[workspace.RecordEnvelope[guideRecord]](dir, "guides-v2")
+	write := func(revision workspace.Revision) error {
+		return file.Update(func(entries map[string]workspace.RecordEnvelope[guideRecord]) (bool, error) {
+			for _, appID := range []uint32{42, 43} {
+				ref, err := guideRef(owner, appID)
+				if err != nil {
+					return false, err
+				}
+				book := guideFixture()
+				book.AppID, book.Revision = appID, revision
+				entries[ref.String()] = workspace.RecordEnvelope[guideRecord]{Revision: revision, Value: guideRecord{Guide: book}}
+			}
+			return true, nil
+		})
+	}
+	requireStoreOK(t, write(1))
+	var writers sync.WaitGroup
+	writers.Go(func() {
+		for revision := workspace.Revision(2); revision <= 20; revision++ {
+			if err := write(revision); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	defer writers.Wait()
+	for range 40 {
+		guides, err := store.List(owner)
+		requireStoreOK(t, err)
+		if len(guides) != 2 || guides[0].book.Revision != guides[1].book.Revision ||
+			guides[0].queries.view.Revision != guides[0].book.Revision || guides[1].queries.view.Revision != guides[1].book.Revision {
+			t.Fatalf("list mixed snapshots: %+v", guides)
 		}
 	}
 }

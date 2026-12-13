@@ -23,6 +23,10 @@ func (store *GuideStore) Queries(caller workspace.Scope, target workspace.Object
 	if err != nil {
 		return guideQueries{}, err
 	}
+	return queriesForGuide(book), nil
+}
+
+func queriesForGuide(book guide.Guide) guideQueries {
 	view := book.Project()
 	visible := make(map[string]bool, len(view.Entries))
 	for _, entry := range view.Entries {
@@ -32,14 +36,14 @@ func (store *GuideStore) Queries(caller workspace.Scope, target workspace.Object
 	queries := guideQueries{view: view}
 	for _, review := range book.PatchReviews {
 		complete := review.Complete()
-		review.CandidateIDs = slices.DeleteFunc(review.CandidateIDs, hidden)
-		review.ReviewedIDs = slices.DeleteFunc(review.ReviewedIDs, hidden)
+		review.CandidateIDs = slices.DeleteFunc(slices.Clone(review.CandidateIDs), hidden)
+		review.ReviewedIDs = slices.DeleteFunc(slices.Clone(review.ReviewedIDs), hidden)
 		if len(view.Stages) != len(book.Stages) {
 			review.Title = ""
 		}
 		queries.reviews = append(queries.reviews, projectedReview{review, complete})
 	}
-	return queries, nil
+	return queries
 }
 
 func (queries guideQueries) Search(query guide.Query) guide.Page {
