@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/store"
-	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
+	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/store"
+	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/vault"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -55,17 +55,17 @@ func TestManifestAndHandshake(t *testing.T) {
 	if err := json.Unmarshal(manifest, &spec); err != nil {
 		t.Fatal(err)
 	}
-	if spec.ID != "personal-vault" || spec.Engines == nil || spec.Engines.ExtensionProtocol != 1 {
-		t.Fatal("expected personal-vault with extension protocol 1")
+	if spec.ID != "personal-profile" || spec.Engines == nil || spec.Engines.ExtensionProtocol != 1 {
+		t.Fatal("expected personal-profile with extension protocol 1")
 	}
-	if spec.Version != "0.1.1" || spec.Engines.Persona != ">=202612071708" {
-		t.Fatalf("expected 0.1.1 to require Hub support for MCP tool sensitivity, got %s on %s", spec.Version, spec.Engines.Persona)
+	if spec.Version != "0.1.2" || spec.Engines.Persona != ">=202612071708" {
+		t.Fatalf("expected 0.1.2 to require Hub support for MCP tool sensitivity, got %s on %s", spec.Version, spec.Engines.Persona)
 	}
 	if spec.Runtime == nil || spec.Runtime.Mode != "process" || spec.Runtime.RPC != "stdio" || !slices.Equal(spec.ActivationEvents, []string{"on_call"}) {
 		t.Fatal("expected an on-demand local process speaking protocol 1 over stdio")
 	}
 	if spec.Permissions != nil || spec.Upgrade != nil {
-		t.Fatal("the 0.1.1 release manifest must omit permissions and upgrade")
+		t.Fatal("the release manifest must omit permissions and upgrade")
 	}
 	if len(spec.Secrets) != 1 || spec.Secrets[0].Name != "vault_key" || spec.Secrets[0].Required || spec.Secrets[0].Hint != nil {
 		t.Fatal("the setup page must work without a key and never show a hint")
@@ -106,7 +106,7 @@ func TestFailClosedMissingInvalidWrongAndCorruptedVault(t *testing.T) {
 				}
 			})
 			params := wire.UIParams{
-				Contribution: "personal-vault", Placement: wire.PlacementNavPage, Size: wire.SizeFull,
+				Contribution: "personal-profile", Placement: wire.PlacementNavPage, Size: wire.SizeFull,
 				UIVersion: 6, Locale: tc.locale, ViewerDeviceID: viewer,
 			}
 			var view wire.View
@@ -219,7 +219,7 @@ func TestFailClosedMissingInvalidWrongAndCorruptedVault(t *testing.T) {
 				}
 			})
 			params := wire.UIParams{
-				Contribution: "personal-vault", Placement: wire.PlacementNavPage, Size: wire.SizeFull,
+				Contribution: "personal-profile", Placement: wire.PlacementNavPage, Size: wire.SizeFull,
 				UIVersion: 6, Locale: tc.locale, ViewerDeviceID: viewer,
 			}
 			var view wire.View
@@ -302,7 +302,7 @@ func TestPassphraseProbeUnlockManualAndIdleAutoLock(t *testing.T) {
 
 	uiParams := func(action string, values map[string]string, state string) wire.UIParams {
 		return wire.UIParams{
-			Contribution: "personal-vault", Placement: wire.PlacementNavPage, Size: wire.SizeFull,
+			Contribution: "personal-profile", Placement: wire.PlacementNavPage, Size: wire.SizeFull,
 			UIVersion: 6, Locale: "zh-Hans", ViewerDeviceID: viewer,
 			Action: action, Values: values, State: state,
 		}
@@ -331,13 +331,13 @@ func TestPassphraseProbeUnlockManualAndIdleAutoLock(t *testing.T) {
 		t.Fatal("locked mutation did not replace the page with the unlock view")
 	}
 	if err := host.Call("mcp_tools.call", wire.MCPToolCallParams{
-		Contribution: "personalvault_lookup",
+		Contribution: "personalprofile_lookup",
 		Args:         wire.MCPToolArguments(`{"query":"小示"}`),
 	}, nil); !errors.As(err, &rpcErr) || rpcErr.Code != "locked" {
 		t.Fatalf("locked MCP lookup: got %v, want locked", err)
 	}
 	if err := host.Call("mcp_tools.call", wire.MCPToolCallParams{
-		Contribution: "personalvault_prepare_draft",
+		Contribution: "personalprofile_prepare_draft",
 		Args:         wire.MCPToolArguments(`{"template_id":"identity","title":"草稿","fields":{"alias":"测试"}}`),
 	}, nil); !errors.As(err, &rpcErr) || rpcErr.Code != "locked" {
 		t.Fatalf("locked MCP prepare_draft: got %v, want locked", err)
@@ -380,7 +380,7 @@ func TestPassphraseProbeUnlockManualAndIdleAutoLock(t *testing.T) {
 	}
 	var toolRes wire.MCPToolCallResult
 	if err := host.Call("mcp_tools.call", wire.MCPToolCallParams{
-		Contribution: "personalvault_lookup",
+		Contribution: "personalprofile_lookup",
 		Args:         wire.MCPToolArguments(`{"record_id":"rec_id","fields":["alias"]}`),
 	}, &toolRes); err != nil || toolRes.Text != "小示" {
 		t.Fatalf("unlocked MCP L1 lookup: got %+v, err=%v", toolRes, err)
@@ -396,7 +396,7 @@ func TestPassphraseProbeUnlockManualAndIdleAutoLock(t *testing.T) {
 	}
 	assertValidView(t, lockRes.View, passphrase, "本人资料")
 	if err := host.Call("mcp_tools.call", wire.MCPToolCallParams{
-		Contribution: "personalvault_lookup",
+		Contribution: "personalprofile_lookup",
 		Args:         wire.MCPToolArguments(`{"query":"小示"}`),
 	}, nil); !errors.As(err, &rpcErr) || rpcErr.Code != "locked" {
 		t.Fatalf("post-lock MCP lookup: got %v, want locked", err)
@@ -426,7 +426,7 @@ func TestPassphraseProbeUnlockManualAndIdleAutoLock(t *testing.T) {
 	// +15m idle: must auto-lock lazily on next snapshot (MCP tool or render)!
 	now = now.Add(15 * time.Minute)
 	if err := host.Call("mcp_tools.call", wire.MCPToolCallParams{
-		Contribution: "personalvault_lookup",
+		Contribution: "personalprofile_lookup",
 		Args:         wire.MCPToolArguments(`{"query":"小示"}`),
 	}, nil); !errors.As(err, &rpcErr) || rpcErr.Code != "locked" {
 		t.Fatalf("idle-locked MCP lookup: got %v, want locked", err)

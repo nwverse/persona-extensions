@@ -1,4 +1,4 @@
-module github.com/nwverse/persona-extensions/extensions/personal-vault
+module github.com/nwverse/persona-extensions/extensions/personal-profile
 
 go 1.27.1
 

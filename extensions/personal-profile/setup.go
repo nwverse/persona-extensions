@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"regexp"
 
-	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/store"
-	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
+	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/store"
+	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/vault"
 )
 
 type keyStatus int

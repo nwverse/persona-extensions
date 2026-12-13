@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
+	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/vault"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )

@@ -13,8 +13,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/store"
-	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
+	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/store"
+	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/vault"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -101,7 +101,7 @@ func TestDraftApprovalRoundTrip(test *testing.T) {
 		}
 		text := draftRPC(test, host, "do", commitTool, args, "mt_first", "")
 		assertRedacted(test, text)
-		for _, part := range []string{recordID, "版本 1", "默认", "个人资料库", "L1"} {
+		for _, part := range []string{recordID, "版本 1", "默认", "个人档案", "L1"} {
 			if !strings.Contains(text, part) {
 				test.Fatalf("incomplete receipt: %q", text)
 			}
@@ -224,7 +224,7 @@ func TestDraftRejectsOwnerOnlyTemplatesEvenWithoutSecrets(test *testing.T) {
 		for _, target := range []string{`"template_id":"` + template + `","title":"Example"`, `"record_id":"` + template + `"`} {
 			args := fmt.Sprintf(`{%s,"fields":{%q:"Changed"}}`, target, field)
 			message := draftRPC(test, host, "call", prepareTool, args, "", "forbidden")
-			if !strings.Contains(message, "个人资料库") || strings.Contains(message, "Changed") || !bytes.Equal(before, ciphertext(test, dir)) {
+			if !strings.Contains(message, "个人档案") || strings.Contains(message, "Changed") || !bytes.Equal(before, ciphertext(test, dir)) {
 				test.Fatal("expected a safe refusal directing the owner to the vault page")
 			}
 		}
@@ -269,7 +269,7 @@ func TestDraftExpiresAtFifteenMinutes(test *testing.T) {
 			test.Fatal("expired approval modified the vault")
 		}
 	}
-	if os.Getenv("PERSONAL_VAULT_BIN") != "" {
+	if os.Getenv("PERSONAL_PROFILE_BIN") != "" {
 		run(test)
 	} else {
 		synctest.Test(test, run)
@@ -382,7 +382,7 @@ func TestDraftRequiresHostRequestID(test *testing.T) {
 	app := newVaultApp()
 	dir := test.TempDir()
 	app.configure(dir, testVaultKey, "en")
-	result, err := app.callTool(test.Context(), json.RawMessage(`{"contribution":"personalvault_prepare_draft","args":`+createArgs+`}`))
+	result, err := app.callTool(test.Context(), json.RawMessage(`{"contribution":"personalprofile_prepare_draft","args":`+createArgs+`}`))
 	if err != nil {
 		test.Fatal(err)
 	}
@@ -500,9 +500,9 @@ func TestToolLockDuringAccess(test *testing.T) {
 	for _, scenario := range []struct {
 		name, method, tool, args string
 	}{
-		{"expiry", "call", "personalvault_lookup", `{"expiring_within_days":30}`},
-		{"search", "call", "personalvault_lookup", `{"query":"work"}`},
-		{"projection", "call", "personalvault_lookup", `{"record_id":"mobile","recipe":"phone_only"}`},
+		{"expiry", "call", "personalprofile_lookup", `{"expiring_within_days":30}`},
+		{"search", "call", "personalprofile_lookup", `{"query":"work"}`},
+		{"projection", "call", "personalprofile_lookup", `{"record_id":"mobile","recipe":"phone_only"}`},
 		{"prepare", "call", prepareTool, createArgs},
 		{"describe", "describe", commitTool, ""},
 		{"commit load", "do", commitTool, ""},

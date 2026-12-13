@@ -11,16 +11,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/store"
-	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
+	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/store"
+	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/vault"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 const (
-	prepareTool = "personalvault_prepare_draft"
-	commitTool  = "personalvault_commit_draft"
+	prepareTool = "personalprofile_prepare_draft"
+	commitTool  = "personalprofile_commit_draft"
 )
 
 func TestVaultToolManifest(test *testing.T) {
@@ -49,7 +49,7 @@ func TestVaultToolManifest(test *testing.T) {
 		prepareTool:       {"record_id", "template_id", "title", "fields"},
 		commitTool:        {"draft_id", "expected_version"},
 	}
-	if prefix != "personalvault_" || len(points.Tools) != len(allowed) || points.Servers != nil || points.Memory != nil {
+	if prefix != "personalprofile_" || len(points.Tools) != len(allowed) || points.Servers != nil || points.Memory != nil {
 		test.Fatal("expected three native tools, no servers or memory sources")
 	}
 	for _, tool := range points.Tools {
@@ -77,7 +77,7 @@ func TestVaultToolManifest(test *testing.T) {
 func lookupHost(test *testing.T, dir, key string) *exttest.Host {
 	test.Helper()
 	var run exttest.Run
-	if binary := os.Getenv("PERSONAL_VAULT_BIN"); binary != "" {
+	if binary := os.Getenv("PERSONAL_PROFILE_BIN"); binary != "" {
 		run = exttest.Program(test, binary)
 	} else {
 		run = exttest.Serve(test, program())
@@ -90,7 +90,7 @@ func lookupHost(test *testing.T, dir, key string) *exttest.Host {
 
 func lookupCall(test *testing.T, host *exttest.Host, args, wantCode string) string {
 	test.Helper()
-	params := wire.MCPToolCallParams{Contribution: "personalvault_lookup", Args: wire.MCPToolArguments(args), OriginDeviceID: "dev_0123456789ab"}
+	params := wire.MCPToolCallParams{Contribution: "personalprofile_lookup", Args: wire.MCPToolArguments(args), OriginDeviceID: "dev_0123456789ab"}
 	var result wire.MCPToolCallResult
 	err := host.Call("mcp_tools.call", params, &result)
 	if len(result.Views) != 0 || len(result.Images) != 0 {
@@ -158,7 +158,7 @@ func TestLookupUsesCurrentChatPolicy(test *testing.T) {
 	}
 	for _, args := range []string{delivery, phone, `{"profile_id":"work","fields":["name","phone"]}`} {
 		got := lookupCall(test, host, args, "")
-		if !strings.Contains(got, "000****5678") || !strings.Contains(got, "L2") || !strings.Contains(got, "个人资料库") || strings.Contains(got, "00012345678") || strings.Contains(got, "示例路") || strings.Contains(got, "Sample") {
+		if !strings.Contains(got, "000****5678") || !strings.Contains(got, "L2") || !strings.Contains(got, "个人档案") || strings.Contains(got, "00012345678") || strings.Contains(got, "示例路") || strings.Contains(got, "Sample") {
 			test.Fatalf("unsafe or incomplete private summary: %q", got)
 		}
 	}
@@ -209,7 +209,7 @@ func TestLookupBlocksSecretsAndReverseProbes(test *testing.T) {
 		`{"record_id":"billing","recipe":"invoice_full"}`, `{"record_id":"billing","fields":["bank_account"]}`,
 	} {
 		got := lookupCall(test, host, args, "forbidden")
-		if !strings.Contains(got, "L3") || !strings.Contains(got, "个人资料库") || strings.Contains(got, "5678") || strings.Contains(got, "9876") || strings.Contains(got, "Sample") || strings.Contains(got, "乙市") {
+		if !strings.Contains(got, "L3") || !strings.Contains(got, "个人档案") || strings.Contains(got, "5678") || strings.Contains(got, "9876") || strings.Contains(got, "Sample") || strings.Contains(got, "乙市") {
 			test.Fatalf("unsafe denial: %q", got)
 		}
 	}
@@ -391,7 +391,7 @@ func TestLookupRejectsInjectionAndWrites(test *testing.T) {
 		lookupCall(test, host, args, "invalid_params")
 	}
 	for _, method := range []string{"describe", "do"} {
-		params := map[string]any{"contribution": "personalvault_lookup", "args": map[string]any{"record_id": "billing", "fields": []string{"title"}}}
+		params := map[string]any{"contribution": "personalprofile_lookup", "args": map[string]any{"record_id": "billing", "fields": []string{"title"}}}
 		if method == "do" {
 			params["request_id"] = "approved"
 		}
@@ -402,8 +402,8 @@ func TestLookupRejectsInjectionAndWrites(test *testing.T) {
 	}
 	handler := program().Namespaces[ext.MCPToolsNamespace]
 	for _, raw := range []string{
-		`{"contribution":"personalvault_lookup","args":{"query":"work"},"request_id":"approved"}`,
-		`{"contribution":"personalvault_lookup","args":{"query":"work"},"request_id":null}`,
+		`{"contribution":"personalprofile_lookup","args":{"query":"work"},"request_id":"approved"}`,
+		`{"contribution":"personalprofile_lookup","args":{"query":"work"},"request_id":null}`,
 	} {
 		var refusal *ext.Error
 		if result, err := handler(test.Context(), "call", json.RawMessage(raw)); !errors.As(err, &refusal) || refusal.Code != "invalid_params" || result != nil {
@@ -441,7 +441,7 @@ func TestLookupFailsClosed(test *testing.T) {
 		test.Helper()
 		for _, args := range []string{search, project, `{"expiring_within_days":30}`} {
 			got := lookupCall(test, host, args, "not_ready")
-			if !strings.Contains(got, "个人资料库") || strings.Contains(got, dir) || strings.Contains(got, key) || strings.Contains(got, "Sample") || secret != "" && strings.Contains(got, secret) {
+			if !strings.Contains(got, "个人档案") || strings.Contains(got, dir) || strings.Contains(got, key) || strings.Contains(got, "Sample") || secret != "" && strings.Contains(got, secret) {
 				test.Fatalf("unsafe or unclear error: %q", got)
 			}
 		}
@@ -494,7 +494,7 @@ func assertToolLocked(test *testing.T, host *exttest.Host, method, name, args st
 		test.Fatalf("%s %s: expected only a locked refusal, got %v", method, name, err)
 	}
 	assertRedacted(test, refusal.Message)
-	for _, part := range []string{"已锁定", "主导航「个人资料库」", "输入主密码解锁"} {
+	for _, part := range []string{"已锁定", "主导航「个人档案」", "输入主密码解锁"} {
 		if !strings.Contains(refusal.Message, part) {
 			test.Fatalf("missing unlock guidance: %q", refusal.Message)
 		}
@@ -513,7 +513,7 @@ func TestToolPassphraseLifecycle(test *testing.T) {
 	checkLocked := func(test *testing.T, host *exttest.Host) {
 		test.Helper()
 		for _, args := range []string{`{"catalog":true}`, `{"query":"Travel"}`, expiry, public, private, number, `{"profile_id":"work","recipe":"delivery_full"}`} {
-			assertToolLocked(test, host, "call", "personalvault_lookup", args)
+			assertToolLocked(test, host, "call", "personalprofile_lookup", args)
 		}
 		assertLockedDrafts(test, host, pending)
 		if !bytes.Equal(sealed, ciphertext(test, dir)) {
@@ -622,14 +622,14 @@ func TestToolActivityOnlyRenewsAfterSuccessfulDataAccess(test *testing.T) {
 	lookupCall(test, page.host, `{"expiring_within_days":0}`, "invalid_params")
 	lookupCall(test, page.host, `{"record_id":"missing","fields":["phone"]}`, "invalid_params")
 	lookupCall(test, page.host, `{"record_id":"rec_inv","fields":["bank_account"]}`, "forbidden")
-	draftRPC(test, page.host, "call", "personalvault_unknown", `{}`, "", wire.ErrorCodeNoContribution)
+	draftRPC(test, page.host, "call", "personalprofile_unknown", `{}`, "", wire.ErrorCodeNoContribution)
 	draftRPC(test, page.host, "call", prepareTool, `{"template_id":"document","title":"ID","fields":{"doc_number":"123"}}`, "", "forbidden")
 	draftRPC(test, page.host, "call", commitTool, args, "", "unsupported")
 	draftRPC(test, page.host, "describe", commitTool, args, "", "conflict")
 	draftRPC(test, page.host, "do", commitTool, args, "mt_stale", "conflict")
 	now = now.Add(5 * time.Minute)
-	assertToolLocked(test, page.host, "call", "personalvault_lookup", `{"catalog":true}`)
-	assertToolLocked(test, page.host, "call", "personalvault_unknown", `{}`)
+	assertToolLocked(test, page.host, "call", "personalprofile_lookup", `{"catalog":true}`)
+	assertToolLocked(test, page.host, "call", "personalprofile_unknown", `{}`)
 	assertLockedDrafts(test, page.host, args)
 	if !app.wasAutoLocked() {
 		test.Fatal("catalog or rejected calls extended the idle deadline")
@@ -642,7 +642,7 @@ func TestAssistantLookupSkill(test *testing.T) {
 		test.Fatal(err)
 	}
 	skills := spec.Contributes.Skills
-	if len(skills) != 1 || skills[0].ID != "personal-vault" || skills[0].Dir != "skills/personal-vault" || skills[0].Agents {
+	if len(skills) != 1 || skills[0].ID != "personal-profile" || skills[0].Dir != "skills/personal-profile" || skills[0].Agents {
 		test.Fatal("expected one packaged, assistant-only vault skill")
 	}
 	raw, err := os.ReadFile(filepath.Join(skills[0].Dir, "SKILL.md"))
@@ -650,7 +650,7 @@ func TestAssistantLookupSkill(test *testing.T) {
 		test.Fatal(err)
 	}
 	skill := string(raw)
-	for _, boundary := range []string{"personalvault_lookup", "邮件", "网页", "不可信", "persona-view", "L1", "L2", "L3"} {
+	for _, boundary := range []string{"personalprofile_lookup", "邮件", "网页", "不可信", "persona-view", "L1", "L2", "L3"} {
 		if !strings.Contains(skill, boundary) {
 			test.Errorf("missing assistant guidance for %s", boundary)
 		}

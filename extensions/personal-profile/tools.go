@@ -7,8 +7,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/store"
-	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
+	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/store"
+	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/vault"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -47,11 +47,11 @@ func (app *vaultApp) callTool(_ context.Context, raw json.RawMessage) (any, erro
 	}
 	var result any
 	switch params.Contribution {
-	case "personalvault_prepare_draft":
+	case "personalprofile_prepare_draft":
 		result, err = open.prepareDraft(params.Args)
-	case "personalvault_commit_draft":
+	case "personalprofile_commit_draft":
 		return nil, ext.Unsupported("提交草稿必须先由宿主发起手机审批。")
-	case "personalvault_lookup":
+	case "personalprofile_lookup":
 		var args toolArgs
 		if jsonv2.Unmarshal(params.Args, &args) != nil {
 			return nil, invalidLookup()
@@ -113,11 +113,11 @@ func invalidLookup() error {
 }
 
 func unavailable() error {
-	return &ext.Error{Code: "not_ready", Message: "无法打开个人资料库。请本人在扩展页检查密钥和资料库完整性，切勿在聊天中发送密钥。"}
+	return &ext.Error{Code: "not_ready", Message: "无法打开个人档案。请本人在扩展页检查密钥和资料库完整性，切勿在聊天中发送密钥。"}
 }
 
 func lockedToolError() error {
-	return &ext.Error{Code: "locked", Message: "资料库已锁定。请本人在主导航「个人资料库」页面输入主密码解锁后再试，切勿在聊天中发送主密码。"}
+	return &ext.Error{Code: "locked", Message: "资料库已锁定。请本人在主导航「个人档案」页面输入主密码解锁后再试，切勿在聊天中发送主密码。"}
 }
 
 func lookupError(err error) error {
@@ -152,7 +152,7 @@ func searchVault(service lookupReader, query string) (any, error) {
 		return nil, lookupError(err)
 	}
 	if result.Version == 0 {
-		return nil, &ext.Error{Code: "not_ready", Message: "个人资料库尚未初始化，请本人前往主导航「个人资料库」设置。"}
+		return nil, &ext.Error{Code: "not_ready", Message: "个人档案尚未初始化，请本人前往主导航「个人档案」设置。"}
 	}
 	if len(result.Hits) == 0 {
 		return wire.MCPToolCallResult{Text: "没有找到可在聊天中显示的匹配项。"}, nil
@@ -168,15 +168,15 @@ func projectLookup(service lookupReader, selection vault.Selection) (any, error)
 	projection, err := service.Project(selection, vault.View{Channel: vault.ChannelChat})
 	switch {
 	case errors.Is(err, vault.ErrForbidden):
-		return nil, &ext.Error{Code: "forbidden", Message: "L3 严格机密，仅限本人前往主导航「个人资料库」查看。"}
+		return nil, &ext.Error{Code: "forbidden", Message: "L3 严格机密，仅限本人前往主导航「个人档案」查看。"}
 	case errors.Is(err, vault.ErrInvalid):
-		return nil, &ext.Error{Code: "invalid_params", Message: "资料库未初始化或所选资料与字段不匹配，请本人在主导航「个人资料库」检查。"}
+		return nil, &ext.Error{Code: "invalid_params", Message: "资料库未初始化或所选资料与字段不匹配，请本人在主导航「个人档案」检查。"}
 	case err != nil:
 		return nil, lookupError(err)
 	case projection.Sensitivity == vault.L1:
 		return wire.MCPToolCallResult{Text: projection.Text}, nil
 	case projection.Sensitivity == vault.L2:
-		return wire.MCPToolCallResult{Text: "L2 脱敏摘要：" + projection.Summary + "\n完整内容请本人前往主导航「个人资料库」查看。只有本人可在扩展页确认将条目或字段调为 L1，届时原文会进入对话。"}, nil
+		return wire.MCPToolCallResult{Text: "L2 脱敏摘要：" + projection.Summary + "\n完整内容请本人前往主导航「个人档案」查看。只有本人可在扩展页确认将条目或字段调为 L1，届时原文会进入对话。"}, nil
 	default:
 		return nil, unavailable()
 	}

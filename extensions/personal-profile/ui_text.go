@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
+	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/vault"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -24,7 +24,7 @@ func (l uiLang) t(zh, en string) string {
 }
 
 func (l uiLang) appTitle() string {
-	return l.t("个人资料库", "Personal Vault")
+	return l.t("个人档案", "Personal Profile")
 }
 
 func (l uiLang) templateName(id string) string {

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/store"
-	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
+	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/store"
+	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/vault"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -62,9 +62,9 @@ type commitArgs struct {
 
 func commitTarget(name wire.MCPToolName, raw wire.MCPToolArguments) (commitArgs, error) {
 	switch name {
-	case "personalvault_lookup", "personalvault_prepare_draft":
+	case "personalprofile_lookup", "personalprofile_prepare_draft":
 		return commitArgs{}, ext.Unsupported("只读工具不支持审批写入。")
-	case "personalvault_commit_draft":
+	case "personalprofile_commit_draft":
 	default:
 		return commitArgs{}, &ext.Error{Code: wire.ErrorCodeNoContribution, Message: "未声明的资料库工具。"}
 	}
@@ -133,7 +133,7 @@ func (app *vaultApp) commitDraft(_ context.Context, raw json.RawMessage) (any, e
 		return nil, draftError(err)
 	}
 	app.touchActivity(open)
-	return wire.MCPToolCallResult{Text: fmt.Sprintf("已保存记录 %s，版本 %d。新字段使用模板默认密级，已有密级不变。仅本人可在主导航「个人资料库」手动调整并确认降至 L1；届时原文会进入对话。", receipt.RecordID, receipt.Version)}, nil
+	return wire.MCPToolCallResult{Text: fmt.Sprintf("已保存记录 %s，版本 %d。新字段使用模板默认密级，已有密级不变。仅本人可在主导航「个人档案」手动调整并确认降至 L1；届时原文会进入对话。", receipt.RecordID, receipt.Version)}, nil
 }
 
 func draftError(err error) error {
@@ -145,11 +145,11 @@ func draftError(err error) error {
 	case errors.Is(err, vault.ErrExpired):
 		return &ext.Error{Code: "expired", Message: "草稿已过期，不能提交。请本人确认是否重新准备。"}
 	case errors.Is(err, vault.ErrReplay):
-		return &ext.Error{Code: "replay", Message: "该请求已执行过或结果不确定。请在「个人资料库」核对，勿重试。"}
+		return &ext.Error{Code: "replay", Message: "该请求已执行过或结果不确定。请在「个人档案」核对，勿重试。"}
 	case errors.Is(err, vault.ErrUncertain):
-		return &ext.Error{Code: "uncertain", Message: "写入结果不确定。请本人先在主导航「个人资料库」核对，勿自动重试。"}
+		return &ext.Error{Code: "uncertain", Message: "写入结果不确定。请本人先在主导航「个人档案」核对，勿自动重试。"}
 	case errors.Is(err, vault.ErrForbidden):
-		return &ext.Error{Code: "forbidden", Message: "助手不能处理此内容或调整密级。银行卡、个人证件和健康隐私请本人在主导航「个人资料库」手动录入。勿发送或保存密码、密钥等凭据。"}
+		return &ext.Error{Code: "forbidden", Message: "助手不能处理此内容或调整密级。银行卡、个人证件和健康隐私请本人在主导航「个人档案」手动录入。勿发送或保存密码、密钥等凭据。"}
 	case errors.Is(err, vault.ErrInvalid):
 		return &ext.Error{Code: "invalid_params", Message: "草稿无效、已失效或字段与模板不符。请核对资料，勿自动重试。"}
 	default:

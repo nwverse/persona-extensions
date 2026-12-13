@@ -14,8 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/store"
-	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
+	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/store"
+	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/vault"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -531,7 +531,7 @@ func renderPassphraseUnlockView(notice, noticeTone string, autoLocked bool, l ui
 			{
 				Type:     wire.ComponentHeader,
 				Key:      "unlock-header",
-				Title:    l.t("个人资料库已锁定（Argon2id 主密码保护）", "Personal Vault locked (Argon2id passphrase)"),
+				Title:    l.t("个人档案已锁定（Argon2id 主密码保护）", "Personal Profile locked (Argon2id passphrase)"),
 				Subtitle: l.t("本地 AES-256-GCM 加密 · 15 分钟无操作自动锁定", "Local AES-256-GCM encryption · 15-minute idle auto-lock"),
 				Badges: []wire.Badge{
 					{Text: l.t("已锁定", "Locked"), Tone: wire.ToneCaution},
@@ -581,8 +581,8 @@ func (app *vaultApp) renderBlockedView(open openResult, l uiLang) *wire.View {
 		badgeTone = wire.ToneCaution
 		items = []wire.Component{
 			{Type: wire.ComponentText, Style: wire.TextStyleBody, Text: l.t(
-				"1. 在本机生成 32 字节随机密钥（例如 openssl rand -hex 32），在「设置 › 扩展 › 个人资料库」中填写 64 位十六进制值。不要把密钥发到聊天里。",
-				"1. Generate 32 random bytes locally (for example: openssl rand -hex 32) and enter the 64 hexadecimal digits in Settings › Extensions › Personal Vault. Never paste the key into chat.",
+				"1. 在本机生成 32 字节随机密钥（例如 openssl rand -hex 32），在「设置 › 扩展 › 个人档案」中填写 64 位十六进制值。不要把密钥发到聊天里。",
+				"1. Generate 32 random bytes locally (for example: openssl rand -hex 32) and enter the 64 hexadecimal digits in Settings › Extensions › Personal Profile. Never paste the key into chat.",
 			)},
 			{Type: wire.ComponentText, Style: wire.TextStyleBody, Text: l.t(
 				"2. 请在设备和 Persona 之外独立备份密钥。升级快照不包含 Manager 密钥，丢失全部密钥副本将无法恢复数据。",
@@ -604,8 +604,8 @@ func (app *vaultApp) renderBlockedView(open openResult, l uiLang) *wire.View {
 				"An encrypted vault.pv file already exists in this data directory, but vault_key is not configured. The vault stayed locked and will never create a replacement or overwrite your data.",
 			)},
 			{Type: wire.ComponentText, Style: wire.TextStyleBody, Text: l.t(
-				"请在「设置 › 扩展 › 个人资料库」中重新填写独立备份的 64 位十六进制密钥，然后点击下方「重新检查」。",
-				"Re-enter your backed-up 64-character hexadecimal key in Settings › Extensions › Personal Vault, then choose Check again.",
+				"请在「设置 › 扩展 › 个人档案」中重新填写独立备份的 64 位十六进制密钥，然后点击下方「重新检查」。",
+				"Re-enter your backed-up 64-character hexadecimal key in Settings › Extensions › Personal Profile, then choose Check again.",
 			)},
 		}
 	case vaultInvalidKey:
@@ -614,8 +614,8 @@ func (app *vaultApp) renderBlockedView(open openResult, l uiLang) *wire.View {
 		badgeText = l.t("格式无效", "Invalid key")
 		badgeTone = wire.ToneDanger
 		msg := l.t(
-			"当前填写的 vault_key 不是有效的 64 位十六进制字符串。请在「设置 › 扩展 › 个人资料库」中修正后重试。",
-			"The configured vault_key is not a valid 64-character hexadecimal string. Fix it in Settings › Extensions › Personal Vault and try again.",
+			"当前填写的 vault_key 不是有效的 64 位十六进制字符串。请在「设置 › 扩展 › 个人档案」中修正后重试。",
+			"The configured vault_key is not a valid 64-character hexadecimal string. Fix it in Settings › Extensions › Personal Profile and try again.",
 		)
 		if open.vaultExists {
 			msg += " " + l.t("已有加密文件 vault.pv 未被修改。", "Your existing vault.pv file was not modified.")
@@ -641,8 +641,8 @@ func (app *vaultApp) renderBlockedView(open openResult, l uiLang) *wire.View {
 				"Decrypting or verifying vault.pv with the configured vault_key failed. To protect your data, the extension refused to open and left the existing file intact.",
 			)},
 			{Type: wire.ComponentText, Style: wire.TextStyleBody, Text: l.t(
-				"请确认「设置 › 扩展 › 个人资料库」中的密钥与备份一致，或从已验证的备份文件恢复 vault.pv。",
-				"Verify that vault_key in Settings › Extensions › Personal Vault matches your backup, or restore vault.pv from a verified backup.",
+				"请确认「设置 › 扩展 › 个人档案」中的密钥与备份一致，或从已验证的备份文件恢复 vault.pv。",
+				"Verify that vault_key in Settings › Extensions › Personal Profile matches your backup, or restore vault.pv from a verified backup.",
 			)},
 		}
 	default:
@@ -1299,8 +1299,8 @@ func (app *vaultApp) renderSecurityView(open openResult, owner vault.OwnerState,
 				IconColor: "amber",
 				Title:     l.t("尚未配置有效的 vault_key", "Valid vault_key not configured"),
 				Subtitle: l.t(
-					"切回免密模式需要先在「设置 › 扩展 › 个人资料库」中配置有效的 64 位十六进制 vault_key，配置完成后再返回此处关闭主密码。",
-					"Configure a valid 64-character hexadecimal vault_key in Settings › Extensions › Personal Vault before disabling the master passphrase.",
+					"切回免密模式需要先在「设置 › 扩展 › 个人档案」中配置有效的 64 位十六进制 vault_key，配置完成后再返回此处关闭主密码。",
+					"Configure a valid 64-character hexadecimal vault_key in Settings › Extensions › Personal Profile before disabling the master passphrase.",
 				),
 				Badge: &noKeyBadge,
 			}},
@@ -1477,8 +1477,8 @@ func (app *vaultApp) handleChangePassphrase(request *ext.UIRequest, st *pageStat
 func (app *vaultApp) handleDisablePassphrase(request *ext.UIRequest, st *pageState, l uiLang) string {
 	if app.configuredKeyStatus() != keyReady {
 		st.Notice = l.t(
-			"未检测到有效的 64 位十六进制 vault_key。请先在「设置 › 扩展 › 个人资料库」中配置有效的 vault_key 后再关闭主密码。",
-			"No valid 64-character hexadecimal vault_key is configured. Configure vault_key in Settings › Extensions › Personal Vault first.",
+			"未检测到有效的 64 位十六进制 vault_key。请先在「设置 › 扩展 › 个人档案」中配置有效的 vault_key 后再关闭主密码。",
+			"No valid 64-character hexadecimal vault_key is configured. Configure vault_key in Settings › Extensions › Personal Profile first.",
 		)
 		st.NoticeTone = wire.ToneCaution
 		return ""
