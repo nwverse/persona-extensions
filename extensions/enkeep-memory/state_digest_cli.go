@@ -235,17 +235,22 @@ type verdictCorePayload struct {
 
 // corrCorePayload mirrors entry.Correction minus Entry and Issue, ordered lexicographically by JSON key.
 type corrCorePayload struct {
-	At         string               `json:"at"`
-	Day        string               `json:"day"`
-	ID         string               `json:"id"`
-	N          int                  `json:"n,omitempty"`
-	Prior      string               `json:"prior,omitempty"`
-	Quote      string               `json:"quote"`
-	Recurrence bool                 `json:"recurrence,omitempty"`
-	Ref        string               `json:"ref"`
-	Seq        int                  `json:"seq,omitempty"`
-	Source     string               `json:"source"`
-	Verdicts   []verdictCorePayload `json:"verdicts,omitempty"`
+	At           string                 `json:"at"`
+	Authority    entry.SpeakerAuthority `json:"authority,omitempty"`
+	Day          string                 `json:"day"`
+	DemoteReason string                 `json:"demote_reason,omitempty"`
+	Demoted      bool                   `json:"demoted,omitempty"`
+	ID           string                 `json:"id"`
+	N            int                    `json:"n,omitempty"`
+	Prior        string                 `json:"prior,omitempty"`
+	Quote        string                 `json:"quote"`
+	Recurrence   bool                   `json:"recurrence,omitempty"`
+	Ref          string                 `json:"ref"`
+	Relayed      bool                   `json:"relayed,omitempty"`
+	Seq          int                    `json:"seq,omitempty"`
+	SessionClass entry.SessionClass     `json:"session_class,omitempty"`
+	Source       string                 `json:"source"`
+	Verdicts     []verdictCorePayload   `json:"verdicts,omitempty"`
 }
 
 // Whitelist decode stubs for large structs (entry.Entry, store.Run, store.Refusal);
@@ -615,16 +620,21 @@ func marshalCorrectionCore(c *entry.Correction) ([]byte, error) {
 		return nil, errors.New("nil correction")
 	}
 	p := corrCorePayload{
-		At:         c.At,
-		Day:        c.Day,
-		ID:         c.ID,
-		N:          c.N,
-		Prior:      c.Prior,
-		Quote:      c.Quote,
-		Recurrence: c.Recurrence,
-		Ref:        c.Ref,
-		Seq:        c.Seq,
-		Source:     c.Source,
+		At:           c.At,
+		Authority:    c.Authority,
+		Day:          c.Day,
+		DemoteReason: c.DemoteReason,
+		Demoted:      c.Demoted,
+		ID:           c.ID,
+		N:            c.N,
+		Prior:        c.Prior,
+		Quote:        c.Quote,
+		Recurrence:   c.Recurrence,
+		Ref:          c.Ref,
+		Relayed:      c.Relayed,
+		Seq:          c.Seq,
+		SessionClass: c.SessionClass,
+		Source:       c.Source,
 	}
 	if len(c.Verdicts) > 0 {
 		p.Verdicts = make([]verdictCorePayload, len(c.Verdicts))

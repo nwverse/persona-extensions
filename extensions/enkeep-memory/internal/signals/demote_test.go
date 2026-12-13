@@ -13,7 +13,7 @@ import (
 func TestSignalsDemoteNonOwnerCorrectionsInsteadOfDropping(t *testing.T) {
 	st := &store.State{
 		Switches: map[string]entry.SwitchSetting{
-			entry.K8AutoEffective: {On: true},
+			entry.K8AutoEffective: {Value: "on"},
 		},
 		SeenSessions: map[string]*store.SeenSession{
 			"host-a/ses-disp": {

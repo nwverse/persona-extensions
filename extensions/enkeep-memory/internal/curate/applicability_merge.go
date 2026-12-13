@@ -762,7 +762,7 @@ func evidenceIsDirectUser(ev entry.Evidence) bool {
 }
 
 func evidenceIsDirectUserWithHint(ev entry.Evidence, hint entry.SessionQuoteHint) bool {
-	if ev.Era == entry.EraHistory || entry.IsExcludedOwnerQuote(ev, hint, entry.ProfileDefault) {
+	if ev.Era == entry.EraHistory || entry.IsExcludedOwnerQuoteAllowSeed(ev, hint, entry.ProfileDefault) {
 		return false
 	}
 	if ev.SessionClass.IsUntrusted() || hint.SessionClass.IsUntrusted() {

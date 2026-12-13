@@ -54,7 +54,7 @@ func TestOverviewUserQuoteAndViolationsRejectAutomatedHints(t *testing.T) {
 		Evidence: []entry.Evidence{autoEv},
 	}
 	st.Entries = map[string]*entry.Entry{e.ID: e}
-	refs, days := countCorrectionsInRange(st, e, "2026-12-01", "2026-12-31")
+	refs, days := countCorrectionsInRange(st, []string{e.ID}, "2026-12-01", "2026-12-31")
 	if len(refs) != 0 || len(days) != 0 {
 		t.Fatalf("countCorrectionsInRange admitted automated evidence: refs=%v days=%v", refs, days)
 	}
