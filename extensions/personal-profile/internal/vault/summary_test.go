@@ -103,12 +103,28 @@ func TestPostalSubsetUsesOnlyNonSecretCityContext(t *testing.T) {
 	version = save(t, service, version, Change{Record: &Record{
 		ID: "postal", TemplateID: "address", SubjectID: "self", Fields: map[string]string{"city": "杭州市", "postal_code": "311121"},
 	}})
-	selection := Selection{RecordID: "postal", Fields: []string{"postal_code"}}
+	profile := Profile{ID: "postal-only", Title: "邮编组合", Slots: map[string]Binding{
+		"postal_code": {RecordID: "postal", FieldKey: "postal_code"},
+	}}
+	version = save(t, service, version, Change{Profile: &profile})
 	check := func(want string) {
 		t.Helper()
-		got, err := service.Project(selection, View{Channel: ChannelChat})
-		if err != nil || got.Summary != "邮编："+want || got.Text != "" {
-			t.Fatalf("postal-only summary: %+v, %v", got, err)
+		for _, selection := range []Selection{
+			{RecordID: "postal", Fields: []string{"postal_code"}},
+			{ProfileID: profile.ID, Fields: []string{"postal_code"}},
+		} {
+			got, err := service.Project(selection, View{Channel: ChannelChat})
+			if err != nil || got.Summary != "邮编："+want || got.Text != "" {
+				t.Fatalf("postal-only summary: %+v, %v", got, err)
+			}
+			raw, err := service.Project(selection, ownerView)
+			if err != nil || raw.Text != "311121" {
+				t.Fatalf("explicit postal code lost: %+v, %v", raw, err)
+			}
+		}
+		result, err := service.Search(profile.Title, ChannelChat)
+		if err != nil || len(result.Hits) != 1 || result.Hits[0].Summary != "邮编："+want {
+			t.Fatalf("postal-only preview: %+v, %v", result, err)
 		}
 	}
 	check("310000")
