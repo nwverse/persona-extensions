@@ -287,7 +287,8 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	a.route = route
 	a.routeRef = model.NewRouteRef(route)
 	a.c = &curate.Curator{Src: src, Model: model.Hub{H: hub, Extension: info.ID, Route: route, RouteRef: a.routeRef,
-		SupportsCandidateEffort: model.SupportsCandidateEffort(a.hubCapabilities())}, St: st, Cfg: cfg, Loc: loc,
+		SupportsCandidateEffort: model.SupportsCandidateEffort(a.hubCapabilities()),
+		SupportsCacheSystem:     model.SupportsCacheSystem(a.hubCapabilities())}, St: st, Cfg: cfg, Loc: loc,
 		Lang: in.Hub.Locale, Extension: info.ID, Logf: func(f string, args ...any) { log.Printf(f, args...) }, Live: &curate.Live{},
 		Collect: collect, Hub: a.hubAPI, Cards: curate.PeopleCards{},
 		// Four calls at once in the daily pass: what the project's limit allows (model.LimitConcurrent);

@@ -138,7 +138,7 @@ func (r *Runner) synthesizeScoped(ctx context.Context, st *store.State, s *State
 				Choice: clip(p.Choice, 80), Exception: clip(p.Exception, 80)})
 		}
 		var out synthOutput
-		err := r.call(ctx, run, "synth", model.Medium, synthScopedPrompt, synthSchema, in, synthMaxTokens, &out)
+		err := r.call(ctx, run, "synth", model.Medium, synthScopedPrompt, synthSchema, in, synthMaxTokens, &out, len(batches) >= 2)
 		if cause, ok := model.SplitCauseOf(err); ok {
 			if cause == model.SplitCauseRefused {
 				run.Counts["synth_refused"]++

@@ -285,13 +285,18 @@ type bufferedUsage struct {
 }
 
 type usageDelta struct {
-	day, step string
-	in, out   int
+	day, step             string
+	in, out               int
+	cacheRead, cacheWrite int
 }
 
 func (u *bufferedUsage) Record(day, step string, in, out int) {
+	u.RecordCache(day, step, in, out, 0, 0)
+}
+
+func (u *bufferedUsage) RecordCache(day, step string, in, out, cacheRead, cacheWrite int) {
 	u.mu.Lock()
-	u.records = append(u.records, usageDelta{day: day, step: step, in: in, out: out})
+	u.records = append(u.records, usageDelta{day: day, step: step, in: in, out: out, cacheRead: cacheRead, cacheWrite: cacheWrite})
 	u.mu.Unlock()
 }
 
@@ -305,6 +310,6 @@ func (u *bufferedUsage) Flush(st *store.Store) {
 	u.records = nil
 	u.mu.Unlock()
 	for _, r := range recs {
-		st.Record(r.day, r.step, r.in, r.out)
+		st.RecordCache(r.day, r.step, r.in, r.out, r.cacheRead, r.cacheWrite)
 	}
 }

@@ -103,7 +103,7 @@ func dig(ctx context.Context, o *Options, st *store.State, g *gathered, hits []h
 	decideErrs := make([]error, len(order))
 	parallel(ctx, o.Workers, len(order), func(i int) {
 		hs := bySession[order[i]]
-		d, err := decide(ctx, o, hs[0].sess, hs)
+		d, err := decide(ctx, o, hs[0].sess, hs, len(order) >= 2)
 		if err != nil && !errors.Is(err, model.ErrPaused) {
 			o.logf("signals: dig decision %s: %v", order[i], err)
 		}
@@ -139,7 +139,9 @@ func dig(ctx context.Context, o *Options, st *store.State, g *gathered, hits []h
 		}
 	}
 	// The stretches read and asked about (concurrently), then kept in order (Observe is single-threaded).
-	parallel(ctx, o.Workers, len(jobs), func(i int) { jobs[i].got = ask(ctx, o, jobs[i].h.sess, jobs[i].h, jobs[i].rec) })
+	parallel(ctx, o.Workers, len(jobs), func(i int) {
+		jobs[i].got = ask(ctx, o, jobs[i].h.sess, jobs[i].h, jobs[i].rec, len(jobs) >= 2)
+	})
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -344,7 +346,8 @@ func page(s *session, seqs []int) []pageLine {
 	return out
 }
 
-func decide(ctx context.Context, o *Options, s *session, hs []hit) (map[int]decision, error) {
+func decide(ctx context.Context, o *Options, s *session, hs []hit, multiple ...bool) (map[int]decision, error) {
+	cache := len(multiple) > 0 && multiple[0]
 	type inHit struct {
 		H      int    `json:"h"`
 		Signal string `json:"signal"`
@@ -364,7 +367,7 @@ func decide(ctx context.Context, o *Options, s *session, hs []hit) (map[int]deci
 	in.Page = page(s, seqs)
 	user, _ := json.Marshal(in)
 	resp, err := o.Model.Complete(ctx, model.Request{Step: "signals_dig", Tier: o.Tier, System: prompts.Dig, User: string(user),
-		MaxTokens: 4000, Schema: prompts.DigSchema})
+		MaxTokens: 4000, Schema: prompts.DigSchema, CacheSystem: model.BatchCache("signals_dig", cache)})
 	if err != nil {
 		return nil, err
 	}
@@ -463,7 +466,8 @@ type minedAnswer struct {
 }
 
 // ask reads the dig's stretch (the only unfolded read) and asks what it teaches. Safe to run concurrently.
-func ask(ctx context.Context, o *Options, s *session, h hit, rec *entry.Dig) minedAnswer {
+func ask(ctx context.Context, o *Options, s *session, h hit, rec *entry.Dig, multiple ...bool) minedAnswer {
+	cache := len(multiple) > 0 && multiple[0]
 	items, err := o.Hub.Items(ctx, s.Machine, s.ID, hubapi.ItemsQuery{From: rec.FromSeq, Through: rec.ThruSeq})
 	if err != nil {
 		return minedAnswer{err: fmt.Errorf("read failed: %w", err)}
@@ -522,7 +526,7 @@ func ask(ctx context.Context, o *Options, s *session, h hit, rec *entry.Dig) min
 	}{Language: o.Lang, UserWord: norm.UserWord(o.Lang), Signal: h.Signal, Hit: h.What, Title: s.Title, Words: ctxLines, Calls: cs}
 	user, _ := json.Marshal(in)
 	resp, err := o.Model.Complete(ctx, model.Request{Step: "signals_mine", Tier: o.Tier, System: prompts.Mine, User: string(user),
-		MaxTokens: 3000, Schema: prompts.MineSchema})
+		MaxTokens: 3000, Schema: prompts.MineSchema, CacheSystem: model.BatchCache("signals_mine", cache)})
 	if err != nil {
 		if !errors.Is(err, model.ErrPaused) {
 			o.logf("signals: mine %s: %v", rec.ID, err)

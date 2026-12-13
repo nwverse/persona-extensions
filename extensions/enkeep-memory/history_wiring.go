@@ -106,6 +106,7 @@ func (a *app) historyLaneCaller(hl curate.HistoryLaneConfig) history.ContractCal
 			Route:                   historyLaneRoute(hl, curRt),
 			Limit:                   lim,
 			SupportsCandidateEffort: model.SupportsCandidateEffort(a.hubCapabilities()),
+			SupportsCacheSystem:     model.SupportsCacheSystem(a.hubCapabilities()),
 		}
 		transport = laneHub
 	}

@@ -134,9 +134,10 @@ func (c *compiler) texts(ctx context.Context, ws []want) map[string]string {
 		out[e.ID] = "" // placeholder in the map only: filled below or dropped
 	}
 	const batch = 12
+	multipleBatches := len(need) > batch
 	for i := 0; i < len(need); i += batch {
 		part := need[i:min(i+batch, len(need))]
-		got, withheld := c.rewrite(ctx, part)
+		got, withheld := c.rewrite(ctx, part, multipleBatches)
 		if c.held != nil { // held: this batch and the rest are rewritten next time
 			break
 		}
@@ -234,7 +235,8 @@ func squash(s string) string {
 }
 
 // rewrite asks the model for one line per entry; without a model (or on failure) every answer is "".
-func (c *compiler) rewrite(ctx context.Context, ws []want) ([]string, []bool) {
+func (c *compiler) rewrite(ctx context.Context, ws []want, multiple ...bool) ([]string, []bool) {
+	cache := len(multiple) > 0 && multiple[0]
 	out := make([]string, len(ws))
 	withheld := make([]bool, len(ws))
 	if c.o.Model == nil {
@@ -272,7 +274,7 @@ func (c *compiler) rewrite(ctx context.Context, ws []want) ([]string, []bool) {
 	}
 	user, _ := json.Marshal(in)
 	resp, err := c.o.Model.Complete(ctx, model.Request{Step: "export_rewrite", Tier: c.o.Tier, System: prompts.Export,
-		User: string(user), MaxTokens: 4000, Schema: prompts.ExportSchema})
+		User: string(user), MaxTokens: 4000, Schema: prompts.ExportSchema, CacheSystem: model.BatchCache("export_rewrite", cache)})
 	if errors.Is(err, model.ErrPaused) {
 		c.held = err
 		return out, withheld
@@ -301,7 +303,7 @@ func (c *compiler) rewrite(ctx context.Context, ws []want) ([]string, []bool) {
 			withheld[it.I] = it.Changes != nil && strings.TrimSpace(*it.Changes) == "" && ws[it.I].e.Facet != entry.Persona
 		}
 	}
-	c.emptiness(ctx, ws, out, withheld)
+	c.emptiness(ctx, ws, out, withheld, cache)
 	return out, withheld
 }
 
@@ -310,7 +312,8 @@ func (c *compiler) rewrite(ctx context.Context, ws []want) ([]string, []bool) {
 // A line it cannot answer for is withheld. A line about the user as a person (⑥) is not asked for a moment, which
 // understanding has none of, but whether it is a specific fact about this user rather than something true of
 // anyone. The user's own words go out as they put them.
-func (c *compiler) emptiness(ctx context.Context, ws []want, out []string, withheld []bool) {
+func (c *compiler) emptiness(ctx context.Context, ws []want, out []string, withheld []bool, multiple ...bool) {
+	cache := len(multiple) > 0 && multiple[0]
 	type item struct {
 		I    int    `json:"i"`
 		Kind string `json:"kind"` // behaviour | person
@@ -333,7 +336,7 @@ func (c *compiler) emptiness(ctx context.Context, ws []want, out []string, withh
 	}
 	user, _ := json.Marshal(in)
 	resp, err := c.o.Model.Complete(ctx, model.Request{Step: "export_emptiness", Tier: c.o.Tier, System: prompts.Emptiness,
-		User: string(user), MaxTokens: 3000, Schema: prompts.EmptinessSchema})
+		User: string(user), MaxTokens: 3000, Schema: prompts.EmptinessSchema, CacheSystem: model.BatchCache("export_emptiness", cache)})
 	if errors.Is(err, model.ErrPaused) {
 		c.held = err
 		return

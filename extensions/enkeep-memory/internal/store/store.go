@@ -338,13 +338,16 @@ type RerunBase struct {
 	Usable []string `json:"usable"`
 }
 
-// Usage is tokens by day and step.
+// Usage is tokens by day and step. In includes cache reads and writes for backwards-compatible totals; the
+// cache fields separate those portions for hit-rate observation.
 type Usage struct {
-	Day   string `json:"day"`
-	Step  string `json:"step"`
-	In    int    `json:"in"`
-	Out   int    `json:"out"`
-	Calls int    `json:"calls"`
+	Day        string `json:"day"`
+	Step       string `json:"step"`
+	In         int    `json:"in"`
+	Out        int    `json:"out"`
+	Calls      int    `json:"calls"`
+	CacheRead  int    `json:"cache_read,omitempty"`
+	CacheWrite int    `json:"cache_write,omitempty"`
 }
 
 // State is everything.
@@ -1326,15 +1329,23 @@ func writeJSONAtomic(path string, v any) error {
 
 // Record keeps token usage by day and step (model.Usage). It takes no lock: runs hold the store's.
 func (s *Store) Record(day, step string, in, out int) {
+	s.RecordCache(day, step, in, out, 0, 0)
+}
+
+// RecordCache keeps token usage and its cache portions by day and step (model.CacheUsage).
+func (s *Store) RecordCache(day, step string, in, out, cacheRead, cacheWrite int) {
 	for _, u := range s.S.Usage {
 		if u.Day == day && u.Step == step {
 			u.In += in
 			u.Out += out
+			u.CacheRead += cacheRead
+			u.CacheWrite += cacheWrite
 			u.Calls++
 			return
 		}
 	}
-	s.S.Usage = append(s.S.Usage, &Usage{Day: day, Step: step, In: in, Out: out, Calls: 1})
+	s.S.Usage = append(s.S.Usage, &Usage{Day: day, Step: step, In: in, Out: out, Calls: 1,
+		CacheRead: cacheRead, CacheWrite: cacheWrite})
 }
 
 // ItemsBy returns items in a stable order (by last seen, newest first).

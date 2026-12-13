@@ -1676,10 +1676,12 @@ func (c *noRetryCLIModel) Complete(ctx context.Context, r model.Request) (model.
 		return model.Response{}, fmt.Errorf("%s (%s): empty answer", cmd, r.Step)
 	}
 	resp := model.Response{
-		Text:      text,
-		Model:     mdl,
-		InTokens:  out.Usage.InputTokens + out.Usage.CacheReadInputTokens + out.Usage.CacheCreationInputTokens,
-		OutTokens: out.Usage.OutputTokens,
+		Text:             text,
+		Model:            mdl,
+		InTokens:         out.Usage.InputTokens + out.Usage.CacheReadInputTokens + out.Usage.CacheCreationInputTokens,
+		OutTokens:        out.Usage.OutputTokens,
+		CacheReadTokens:  out.Usage.CacheReadInputTokens,
+		CacheWriteTokens: out.Usage.CacheCreationInputTokens,
 	}
 	if cachePath != "" {
 		if err := os.MkdirAll(c.CacheDir, 0o700); err == nil {

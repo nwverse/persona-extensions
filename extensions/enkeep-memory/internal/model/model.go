@@ -47,6 +47,10 @@ type Request struct {
 	// without an effort even when Effort is set; ids absent from the chain are ignored. This is what lets one call
 	// mix candidates with and without an explicit level.
 	Efforts map[string]string
+	// CacheSystem asks the hub to put one explicit cache breakpoint on the fixed system prompt. Callers set it only
+	// for repeated, large-enough steps through BatchCache. The Hub sends the wire field only when it advertised
+	// model_cache_system, so an older hub never sees an unknown parameter.
+	CacheSystem bool
 }
 
 // Response is a call's answer and what it cost.
@@ -55,6 +59,10 @@ type Response struct {
 	Model     string
 	InTokens  int
 	OutTokens int
+	// CacheReadTokens and CacheWriteTokens are the cache portions already included in InTokens. They are kept
+	// separate so usage reports can show cache hits and writes without changing InTokens' established meaning.
+	CacheReadTokens  int
+	CacheWriteTokens int
 	// Nonconforming is the hub's account of how Text fails the request's schema, when it returned the reply anyway
 	// (invalid_output): the caller's own checks of each item decide what is kept.
 	Nonconforming string
@@ -122,6 +130,9 @@ type Hub struct {
 	// SupportsCandidateEffort is set from the hub's initialize capabilities. When false, Request.Effort is not sent
 	// and every routed call keeps the legacy models list, so older hubs see byte-compatible parameters.
 	SupportsCandidateEffort bool
+	// SupportsCacheSystem is set from the hub's initialize capabilities. When false, Request.CacheSystem is not
+	// put on the wire, because older hubs reject unknown model.complete fields.
+	SupportsCacheSystem bool
 	// now and sleep are the clock and the wait (tests replace them); nil: time.Now, a timer that ends with ctx.
 	now   func() time.Time
 	sleep func(ctx context.Context, d time.Duration) error
@@ -140,6 +151,19 @@ func (h Hub) params(r Request) wire.ModelCompleteParams {
 		System: r.System, Messages: []wire.ModelMessage{{Role: wire.ModelRoleUser, Content: r.User}},
 		MaxTokens: r.MaxTokens, JSONSchema: r.Schema, TimeoutSeconds: timeout(r), Label: r.Step,
 	}
+}
+
+// cacheSystem reports whether this call may carry the optional wire field. Both conditions matter: the caller
+// must have opted in for a repeated step, and the hub must have advertised model_cache_system.
+func (h Hub) cacheSystem(r Request) bool {
+	return r.CacheSystem && h.SupportsCacheSystem
+}
+
+// systemCacheParams is the legacy purpose-model request plus the optional cache field. The field is declared
+// here, shallower than the embedded SDK struct, so the extension still builds against an SDK that predates it.
+type systemCacheParams struct {
+	wire.ModelCompleteParams
+	CacheSystem bool `json:"cache_system,omitempty"`
 }
 
 func timeout(r Request) int {
@@ -220,7 +244,8 @@ func (h Hub) limiter() *Limiter {
 // legacy is the call on the purpose's model, as before routes.
 func (h Hub) legacy(ctx context.Context, r Request) (Response, error) {
 	var out wire.ModelCompleteResult
-	err := h.do(ctx, h.params(r), &out)
+	params := systemCacheParams{ModelCompleteParams: h.params(r), CacheSystem: h.cacheSystem(r)}
+	err := h.do(ctx, params, &out)
 	var e *ext.Error
 	if errors.As(err, &e) {
 		if p, ok := pausedOf(e.Code, e.Message, e.Data, h.clock()); ok { // held: waited out by Complete
@@ -262,14 +287,14 @@ func response(r Request, out wire.ModelCompleteResult) Response {
 	}
 	u := out.Usage
 	return Response{Text: text, Model: out.Model, InTokens: u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens,
-		OutTokens: u.OutputTokens}
+		OutTokens: u.OutputTokens, CacheReadTokens: u.CacheReadInputTokens, CacheWriteTokens: u.CacheCreationInputTokens}
 }
 
 // chained makes model.complete with the route's ordered candidates. A request that asks for at least one
 // valid effort and a hub advertising model_candidate_effort use the newer candidates form; all other calls keep the
 // exact legacy models shape.
 func (h Hub) chained(ctx context.Context, r Request, models []string) (chainResult, error) {
-	p := chainParams{ModelCompleteParams: h.params(r), Models: models}
+	p := chainParams{ModelCompleteParams: h.params(r), Models: models, CacheSystem: h.cacheSystem(r)}
 	if h.SupportsCandidateEffort {
 		if candidates := candidatesFor(models, r); candidates != nil {
 			p.Models = nil
@@ -285,6 +310,24 @@ func (h Hub) chained(ctx context.Context, r Request, models []string) (chainResu
 // asked for none; the hub's own usage records are what is billed).
 type Usage interface {
 	Record(day, step string, in, out int)
+}
+
+// CacheUsage is the optional extension of Usage that records the cache portions already included in in.
+// Implementations that only know Record keep working unchanged.
+type CacheUsage interface {
+	RecordCache(day, step string, in, out, cacheRead, cacheWrite int)
+}
+
+// RecordUsage records one completed call, using CacheUsage when the sink supports it.
+func RecordUsage(u Usage, day, step string, resp Response) {
+	if u == nil {
+		return
+	}
+	if cu, ok := u.(CacheUsage); ok {
+		cu.RecordCache(day, step, resp.InTokens, resp.OutTokens, resp.CacheReadTokens, resp.CacheWriteTokens)
+		return
+	}
+	u.Record(day, step, resp.InTokens, resp.OutTokens)
 }
 
 // Metered wraps a model and records its usage.
@@ -303,9 +346,7 @@ func (m *Metered) Complete(ctx context.Context, r Request) (Response, error) {
 	}
 	m.mu.Lock()
 	m.Calls++
-	if m.Usage != nil {
-		m.Usage.Record(m.Day, r.Step, resp.InTokens, resp.OutTokens)
-	}
+	RecordUsage(m.Usage, m.Day, r.Step, resp)
 	m.mu.Unlock()
 	return resp, nil
 }
@@ -335,5 +376,5 @@ func fromInvalidOutput(data json.RawMessage) (Response, bool) {
 	}
 	u := bad.Usage
 	return Response{Text: bad.Text, InTokens: u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens,
-		OutTokens: u.OutputTokens, Nonconforming: bad.Problem}, true
+		OutTokens: u.OutputTokens, CacheReadTokens: u.CacheReadInputTokens, CacheWriteTokens: u.CacheCreationInputTokens, Nonconforming: bad.Problem}, true
 }

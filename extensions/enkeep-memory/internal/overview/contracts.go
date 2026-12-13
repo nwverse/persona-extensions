@@ -377,7 +377,7 @@ func (r *Runner) SyncContracts(ctx context.Context, st *store.State, s *State, r
 		}
 
 		var out contractOutput
-		err := r.call(ctx, run, "contracts", model.Medium, contractsPrompt, contractsSchema, in, contractMaxTokens, &out)
+		err := r.call(ctx, run, "contracts", model.Medium, contractsPrompt, contractsSchema, in, contractMaxTokens, &out, len(universalRules) > contractBatchSize)
 		if cause, ok := model.SplitCauseOf(err); ok {
 			skippedBatches++
 			if cause == model.SplitCauseRefused {

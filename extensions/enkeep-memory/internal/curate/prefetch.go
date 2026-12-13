@@ -90,9 +90,9 @@ func (s prefetchSnap) reqSnapshotFor(u *Unit) digestReqSnapshot {
 }
 
 type prefetchUsageRec struct {
-	step      string
-	inTokens  int
-	outTokens int
+	step                  string
+	inTokens, outTokens   int
+	cacheRead, cacheWrite int
 }
 
 type prefetchSlot struct {
@@ -136,6 +136,11 @@ type prefetchWindow struct {
 	workers  int
 	winSize  int
 	probe    *prefetchProbe
+	// cacheSystem marks daily requests as a multi-unit repeated step. warmFirst additionally requires a hub
+	// that advertises the capability: the producer lets only the first call start and waits for its answer
+	// before handing out the remaining jobs, so concurrent cold calls do not all write the same static prefix.
+	cacheSystem bool
+	warmFirst   bool
 
 	pctx        context.Context
 	pcancel     context.CancelFunc
@@ -256,6 +261,8 @@ func (c *Curator) newPrefetchWindow(ctx context.Context, day string, metered *mo
 		lastLog:     now,
 		unitsTotal:  len(admitted),
 	}
+	p.cacheSystem = model.BatchCache("daily", len(admitted) >= 2)
+	p.warmFirst = p.cacheSystem && model.ModelSupportsCacheSystem(metered)
 
 	p.wg.Add(w)
 	for range w {
@@ -393,6 +400,7 @@ func (p *prefetchWindow) runProducer(admitted []triage.Decision, byRef map[strin
 		p.mu.Unlock()
 	}()
 	seq := 0
+	warm := p.warmFirst
 	for _, d := range admitted {
 		u := byRef[d.Chat]
 		if u == nil {
@@ -470,6 +478,7 @@ func (p *prefetchWindow) runProducer(admitted []triage.Decision, byRef map[strin
 				p.mu.Unlock()
 
 				req, _ := buildDigestRequest(snap.reqSnapshotFor(u), u, wp.d, owner, k)
+				req.CacheSystem = p.cacheSystem
 				rk := requestKey(req)
 				p.incLiveReq()
 
@@ -517,6 +526,18 @@ func (p *prefetchWindow) runProducer(admitted []triage.Decision, byRef map[strin
 					p.decLiveReq()
 					p.abortUnsentSlot(slot, p.pctx.Err())
 					return
+				}
+				if warm {
+					// Do not hand another job to the pool until this first call has finished, successfully or not.
+					// A failed first call closes done too, so the remaining units are never held behind it.
+					select {
+					case <-slot.done:
+						warm = false
+					case <-p.stopProduce:
+						return
+					case <-p.pctx.Done():
+						return
+					}
 				}
 			}
 		}
@@ -570,7 +591,7 @@ func (p *prefetchWindow) finishSlot(s *prefetchSlot, resp model.Response, err er
 			p.pendingUsage = append(p.pendingUsage, prefetchUsageRec{
 				step:      s.step,
 				inTokens:  resp.InTokens,
-				outTokens: resp.OutTokens,
+				outTokens: resp.OutTokens, cacheRead: resp.CacheReadTokens, cacheWrite: resp.CacheWriteTokens,
 			})
 		}
 		resp = model.Response{}
@@ -642,7 +663,7 @@ func (p *prefetchWindow) Complete(ctx context.Context, r model.Request) (model.R
 				p.pendingUsage = append(p.pendingUsage, prefetchUsageRec{
 					step:      s.step,
 					inTokens:  s.resp.InTokens,
-					outTokens: s.resp.OutTokens,
+					outTokens: s.resp.OutTokens, cacheRead: s.resp.CacheReadTokens, cacheWrite: s.resp.CacheWriteTokens,
 				})
 			}
 			p.clearSlotRespLocked(s)
@@ -667,7 +688,7 @@ func (p *prefetchWindow) Complete(ctx context.Context, r model.Request) (model.R
 	if err != nil {
 		return p.next.Complete(ctx, r)
 	}
-	p.recordUsage(s.step, resp.InTokens, resp.OutTokens)
+	p.recordUsage(s.step, resp.InTokens, resp.OutTokens, resp.CacheReadTokens, resp.CacheWriteTokens)
 	return resp, nil
 }
 
@@ -689,7 +710,7 @@ func (p *prefetchWindow) Advance(seq int) {
 					finishedUsage = append(finishedUsage, prefetchUsageRec{
 						step:      s.step,
 						inTokens:  s.resp.InTokens,
-						outTokens: s.resp.OutTokens,
+						outTokens: s.resp.OutTokens, cacheRead: s.resp.CacheReadTokens, cacheWrite: s.resp.CacheWriteTokens,
 					})
 				}
 				p.clearSlotRespLocked(s)
@@ -708,7 +729,7 @@ func (p *prefetchWindow) Advance(seq int) {
 	p.mu.Unlock()
 
 	for _, rec := range finishedUsage {
-		p.recordUsage(rec.step, rec.inTokens, rec.outTokens)
+		p.recordUsage(rec.step, rec.inTokens, rec.outTokens, rec.cacheRead, rec.cacheWrite)
 	}
 	p.drainPendingUsage()
 }
@@ -728,12 +749,11 @@ func (p *prefetchWindow) noteUnitProgress(unitsDone int) {
 		p.day, unitsDone, p.unitsTotal, completed, skippedDone, elapsed.Seconds())
 }
 
-func (p *prefetchWindow) recordUsage(step string, inTokens, outTokens int) {
+func (p *prefetchWindow) recordUsage(step string, inTokens, outTokens, cacheRead, cacheWrite int) {
 	if p.next != nil {
 		p.next.Calls++
-		if p.next.Usage != nil {
-			p.next.Usage.Record(p.next.Day, step, inTokens, outTokens)
-		}
+		model.RecordUsage(p.next.Usage, p.next.Day, step, model.Response{
+			InTokens: inTokens, OutTokens: outTokens, CacheReadTokens: cacheRead, CacheWriteTokens: cacheWrite})
 	}
 	p.mu.Lock()
 	p.completed++
@@ -750,7 +770,7 @@ func (p *prefetchWindow) drainPendingUsage() {
 	p.pendingUsage = nil
 	p.mu.Unlock()
 	for _, rec := range recs {
-		p.recordUsage(rec.step, rec.inTokens, rec.outTokens)
+		p.recordUsage(rec.step, rec.inTokens, rec.outTokens, rec.cacheRead, rec.cacheWrite)
 	}
 }
 
@@ -778,7 +798,7 @@ func (p *prefetchWindow) Close() {
 				leftoverUsage = append(leftoverUsage, prefetchUsageRec{
 					step:      s.step,
 					inTokens:  s.resp.InTokens,
-					outTokens: s.resp.OutTokens,
+					outTokens: s.resp.OutTokens, cacheRead: s.resp.CacheReadTokens, cacheWrite: s.resp.CacheWriteTokens,
 				})
 			}
 			p.clearSlotRespLocked(s)
@@ -791,7 +811,7 @@ func (p *prefetchWindow) Close() {
 		p.mu.Unlock()
 
 		for _, rec := range leftoverUsage {
-			p.recordUsage(rec.step, rec.inTokens, rec.outTokens)
+			p.recordUsage(rec.step, rec.inTokens, rec.outTokens, rec.cacheRead, rec.cacheWrite)
 		}
 
 		p.mu.Lock()

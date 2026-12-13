@@ -636,7 +636,7 @@ func (r *Runner) synthesizePrincipleV2(ctx context.Context, st *store.State, s *
 				Choice: clip(p.Choice, 80), Exception: clip(p.Exception, 80)})
 		}
 		var out synthOutputV2
-		err := r.call(ctx, run, "synth", model.Medium, synthV2Prompt, synthV2Schema, in, synthMaxTokens, &out)
+		err := r.call(ctx, run, "synth", model.Medium, synthV2Prompt, synthV2Schema, in, synthMaxTokens, &out, len(batches) >= 2)
 		if cause, ok := model.SplitCauseOf(err); ok {
 			if cause == model.SplitCauseRefused {
 				run.Counts["synth_refused"]++
@@ -801,7 +801,7 @@ func (r *Runner) syncContractsPrincipleV2(ctx context.Context, st *store.State, 
 		}
 
 		var out contractOutputV2
-		err := r.call(ctx, run, "contracts", model.Medium, contractsV2Prompt, contractsV2Schema, in, contractMaxTokens, &out)
+		err := r.call(ctx, run, "contracts", model.Medium, contractsV2Prompt, contractsV2Schema, in, contractMaxTokens, &out, len(universalRules) > contractBatchSize)
 		if cause, ok := model.SplitCauseOf(err); ok {
 			skippedBatches++
 			if cause == model.SplitCauseRefused {

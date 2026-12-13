@@ -221,7 +221,9 @@ func (c *Curator) RunCards(ctx context.Context, m model.Model, today string, run
 	}
 	calls := 0
 	seen := map[string]bool{}
-	for _, ct := range people.FocusRoster(s.Contacts, c.Config().FocusLimit(), today) {
+	roster := people.FocusRoster(s.Contacts, c.Config().FocusLimit(), today)
+	cacheCards := len(roster) >= 2
+	for _, ct := range roster {
 		key := people.Key(s.PersonMerges, ct.Person)
 		if seen[key] {
 			continue
@@ -244,7 +246,7 @@ func (c *Curator) RunCards(ctx context.Context, m model.Model, today string, run
 			run.Counts["cards_actions_waiting"] += len(items) - cardActions
 			items = items[:cardActions]
 		}
-		err := c.cardCall(ctx, m, key, persons, items, today, run)
+		err := c.cardCall(ctx, m, key, persons, items, today, run, cacheCards)
 		switch {
 		case errors.Is(err, model.ErrUnavailable):
 			run.Notes = append(run.Notes, "画像卡：模型不可用，留到下次整理")
@@ -326,10 +328,10 @@ func (c *Curator) buildCardRequestLocked(key string, persons []string, items []*
 }
 
 // cardCall folds one group's actions into its card with one call (halves on a refusal).
-func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, persons []string, items []*entry.Entry, today string, run *store.Run) error {
+func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, persons []string, items []*entry.Entry, today string, run *store.Run, cacheSystem ...bool) error {
 	body, lineIDs, itemIDs := c.buildCardRequestLocked(key, persons, items, today)
 	resp, err := m.Complete(ctx, model.Request{Step: "cards", Tier: model.Small, System: cardsPrompt, User: body,
-		MaxTokens: cardMaxTokens, Schema: cardsSchema})
+		MaxTokens: cardMaxTokens, Schema: cardsSchema, CacheSystem: model.BatchCache("cards", len(cacheSystem) > 0 && cacheSystem[0])})
 	if cause, ok := model.SplitCauseOf(err); ok {
 		if cause == model.SplitCauseRefused {
 			run.Counts["cards_refused"]++
@@ -346,10 +348,10 @@ func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, perso
 			return nil
 		}
 		half := len(items) / 2
-		if err := c.cardCall(ctx, m, key, persons, items[:half], today, run); err != nil {
+		if err := c.cardCall(ctx, m, key, persons, items[:half], today, run, cacheSystem...); err != nil {
 			return err
 		}
-		return c.cardCall(ctx, m, key, persons, items[half:], today, run)
+		return c.cardCall(ctx, m, key, persons, items[half:], today, run, cacheSystem...)
 	}
 	if err != nil {
 		return err
@@ -364,7 +366,7 @@ func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, perso
 }
 
 // cardCallUnlocked runs cardCall without holding c.St.Lock() across m.Complete.
-func (c *Curator) cardCallUnlocked(ctx context.Context, m model.Model, key string, persons []string, itemIDs []string, today string, run *store.Run) error {
+func (c *Curator) cardCallUnlocked(ctx context.Context, m model.Model, key string, persons []string, itemIDs []string, today string, run *store.Run, cacheSystem ...bool) error {
 	c.St.Lock()
 	var live []*entry.Entry
 	liveIDs := make([]string, 0, len(itemIDs))
@@ -382,7 +384,7 @@ func (c *Curator) cardCallUnlocked(ctx context.Context, m model.Model, key strin
 	c.St.Unlock()
 
 	resp, err := m.Complete(ctx, model.Request{Step: "cards", Tier: model.Small, System: cardsPrompt, User: body,
-		MaxTokens: cardMaxTokens, Schema: cardsSchema})
+		MaxTokens: cardMaxTokens, Schema: cardsSchema, CacheSystem: model.BatchCache("cards", len(cacheSystem) > 0 && cacheSystem[0])})
 	if cause, ok := model.SplitCauseOf(err); ok {
 		c.St.Lock()
 		if cause == model.SplitCauseRefused {
@@ -406,10 +408,10 @@ func (c *Curator) cardCallUnlocked(ctx context.Context, m model.Model, key strin
 		}
 		c.St.Unlock()
 		half := len(liveIDs) / 2
-		if err := c.cardCallUnlocked(ctx, m, key, persons, liveIDs[:half], today, run); err != nil {
+		if err := c.cardCallUnlocked(ctx, m, key, persons, liveIDs[:half], today, run, cacheSystem...); err != nil {
 			return err
 		}
-		return c.cardCallUnlocked(ctx, m, key, persons, liveIDs[half:], today, run)
+		return c.cardCallUnlocked(ctx, m, key, persons, liveIDs[half:], today, run, cacheSystem...)
 	}
 	if err != nil {
 		return err
@@ -496,7 +498,7 @@ func (c *Curator) runCardsUnlocked(ctx context.Context, m model.Model, today str
 		}
 		c.St.Unlock()
 
-		err := c.cardCallUnlocked(ctx, m, g.key, g.persons, ids, today, run)
+		err := c.cardCallUnlocked(ctx, m, g.key, g.persons, ids, today, run, len(groups) >= 2)
 
 		c.St.Lock()
 		stopUnavailable := false

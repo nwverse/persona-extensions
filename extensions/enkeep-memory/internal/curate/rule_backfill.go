@@ -259,6 +259,7 @@ func RunRuleBackfill(ctx context.Context, opts RuleBackfillOptions) (RuleBackfil
 	ledgerBackedUp := false
 	stamp := started.UTC().Format("20060102T150405.000000000Z")
 	newCacheEntries := 0
+	multipleBatches := (len(pending)+opts.BatchSize-1)/opts.BatchSize >= 2
 
 	for start := 0; start < len(pending); start += opts.BatchSize {
 		if err := ctx.Err(); err != nil {
@@ -277,7 +278,7 @@ func RunRuleBackfill(ctx context.Context, opts RuleBackfillOptions) (RuleBackfil
 		}
 
 		if len(missing) > 0 && opts.Model != nil {
-			answer, err := callRuleBackfillBatch(ctx, opts.Model, opts.Effort, lang, missing)
+			answer, err := callRuleBackfillBatch(ctx, opts.Model, opts.Effort, lang, missing, multipleBatches)
 			rep.ModelCalls++
 			if err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
@@ -409,7 +410,7 @@ func isRuleBackfillRefusal(err error) bool {
 
 var errRuleBackfillUnreadable = errors.New("rule backfill: unreadable answer")
 
-func callRuleBackfillBatch(ctx context.Context, m model.Model, effort, lang string, batch []*ruleBackfillTarget) (ruleBackfillAnswer, error) {
+func callRuleBackfillBatch(ctx context.Context, m model.Model, effort, lang string, batch []*ruleBackfillTarget, multiple bool) (ruleBackfillAnswer, error) {
 	objects := make([]ruleBackfillObject, 0, len(batch))
 	for i, t := range batch {
 		obj := t.object
@@ -431,7 +432,7 @@ func callRuleBackfillBatch(ctx context.Context, m model.Model, effort, lang stri
 		User:      string(body),
 		MaxTokens: 12000,
 		Schema:    ruleBackfillSchema,
-		Effort:    effort,
+		Effort:    effort, CacheSystem: model.BatchCache("rule_backfill_meta", multiple),
 	})
 	if err != nil {
 		return ruleBackfillAnswer{}, err

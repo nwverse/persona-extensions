@@ -129,13 +129,14 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 	}
 	// With Workers > 1 the initial batches are judged at once against a single pre-pass snapshot of open
 	// issues; any split sub-batches reuse that same snapshot so parallel batches see a consistent view.
+	multipleBatches := len(batches) >= 2
 	answers := make([][]verdict, len(batches))
 	errs := make([]error, len(batches))
 	var parallelIssues []openIssue
 	if l.o.Workers > 1 {
 		parallelIssues = l.openIssuesSnapshot()
 		parallel(ctx, l.o.Workers, len(batches), func(i int) {
-			answers[i], errs[i] = l.judgeWithIssues(ctx, cat, parallelIssues, batches[i])
+			answers[i], errs[i] = l.judgeWithIssues(ctx, cat, parallelIssues, batches[i], multipleBatches)
 		})
 	}
 	for bi, batch := range batches {
@@ -159,7 +160,7 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				verdicts, jerr = l.judgeWithIssues(ctx, cat, issues, sub)
+				verdicts, jerr = l.judgeWithIssues(ctx, cat, issues, sub, multipleBatches)
 			}
 			if jerr != nil {
 				return jerr
@@ -511,10 +512,10 @@ func (l *ledger) openIssuesSnapshot() []openIssue {
 }
 
 func (l *ledger) judge(ctx context.Context, cat []catItem, batch []msg) ([]verdict, error) {
-	return l.judgeWithIssues(ctx, cat, l.openIssuesSnapshot(), batch)
+	return l.judgeWithIssues(ctx, cat, l.openIssuesSnapshot(), batch, false)
 }
 
-func (l *ledger) judgeWithIssues(ctx context.Context, cat []catItem, issues []openIssue, batch []msg) ([]verdict, error) {
+func (l *ledger) judgeWithIssues(ctx context.Context, cat []catItem, issues []openIssue, batch []msg, multiple bool) ([]verdict, error) {
 	type inMsg struct {
 		I      int    `json:"i"`
 		Source string `json:"source"`
@@ -537,7 +538,7 @@ func (l *ledger) judgeWithIssues(ctx context.Context, cat []catItem, issues []op
 	}
 	user, _ := json.Marshal(in)
 	resp, err := l.o.Model.Complete(ctx, model.Request{Step: "signals_correct", Tier: l.o.Tier, System: prompts.Correct,
-		User: string(user), MaxTokens: 3000, Schema: prompts.CorrectSchema})
+		User: string(user), MaxTokens: 3000, Schema: prompts.CorrectSchema, CacheSystem: model.BatchCache("signals_correct", multiple)})
 	if err != nil {
 		return nil, err
 	}

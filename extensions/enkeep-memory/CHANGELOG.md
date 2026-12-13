@@ -1,5 +1,14 @@
 # enkeep-memory changelog
 
+## 0.7.46 — 2026-12-13
+
+- **Use fixed-system prompt caching for repeated model batches when the hub supports it.**
+  - Detect the hub's `model_cache_system` capability and omit the optional request field completely on older hubs. Repeated, sufficiently large steps opt in per pass, while single-call and short-prompt steps stay off.
+  - Preserve cache-read and cache-write token counts alongside existing input totals in step usage and daily reports.
+  - Warm the daily prefetch window with one first call before releasing the remaining workers, including failure and cancellation paths.
+  - Move the ledger map retry instruction into the user payload so its system prompt stays static.
+- Prompt versions, ruleset versions, ledger schema version, manifest settings schema, and the root marketplace catalog are unchanged.
+
 ## 0.7.45 — 2026-12-13
 
 - **Reduce offline audit memory footprint and improve applicability trace visibility.**

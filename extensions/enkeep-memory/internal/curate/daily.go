@@ -234,12 +234,18 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	var admitted []triage.Decision
 	modelDown := false
 	var downErr error // the hub's answer when the model was unavailable
+	aiCalls := 0
+	for i := range decisions {
+		if decisions[i].Action == triage.AI {
+			aiCalls++
+		}
+	}
 	for i := range decisions {
 		d := &decisions[i]
 		u := byRef[d.Chat]
 		if d.Action == triage.AI {
 			live.progress(func(p *Progress) { p.Done, p.Unit = i+1, u.Meta.Name })
-			c.aiTriage(ctx, m, u, d, owner, run, &modelDown, &downErr)
+			c.aiTriage(ctx, m, u, d, owner, run, &modelDown, &downErr, aiCalls >= 2)
 		}
 		funnel.Chats[d.Rule+"→"+d.Action]++
 		funnel.Tokens[d.Action] += d.Tokens
@@ -393,7 +399,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 				}
 				wpSkippedBefore := countDailySkipped(run.Refusals)
 				err = c.batch("daily", u, wp.d, wp.part, wp.depth, run, func(d triage.Decision, part string) error {
-					return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon, stageLedger, wp.matchedKey, wp.missingRaw, wp.unparsedRaw, &cachedParts)
+					return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon, stageLedger, wp.matchedKey, wp.missingRaw, wp.unparsedRaw, &cachedParts, len(admitted) >= 2)
 				})
 				if pw != nil {
 					pw.Advance(partSeq)
@@ -647,6 +653,16 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			run.Tokens += u.In + u.Out
 		}
 	}
+	cacheRead, cacheWrite := 0, 0
+	for _, u := range c.St.S.Usage {
+		if u.Day == day {
+			cacheRead += u.CacheRead
+			cacheWrite += u.CacheWrite
+		}
+	}
+	if cacheRead > 0 || cacheWrite > 0 {
+		c.logf("daily %s model cache read=%d write=%d", day, cacheRead, cacheWrite)
+	}
 	run.Finished = c.now().UTC().Format(time.RFC3339)
 	run.Report = c.dailyReport(day, run, funnel)
 	c.St.S.Runs = append(c.St.S.Runs, run)
@@ -689,7 +705,7 @@ func sourceOf(u *Unit) string {
 
 // aiTriage asks the model about a unit the rules could not place, unless a tag for the same signals is less than a
 // week old. Without a model (or when its answer fails the checks) the unit is kept for the week, not dropped.
-func (c *Curator) aiTriage(ctx context.Context, m model.Model, u *Unit, d *triage.Decision, owner []string, run *store.Run, down *bool, why *error) {
+func (c *Curator) aiTriage(ctx context.Context, m model.Model, u *Unit, d *triage.Decision, owner []string, run *store.Run, down *bool, why *error, cacheSystem ...bool) {
 	fp := triage.Fingerprint(triage.Chat{Meta: u.Meta}, *d)
 	if t := c.St.S.Triage[u.Ref]; t != nil && t.Fingerprint == fp && t.At >= addDays(u.Day, -7) {
 		c.applyTag(u, d, t.Admit, t.Category, t.Reason+"（缓存）")
@@ -707,7 +723,7 @@ func (c *Curator) aiTriage(ctx context.Context, m model.Model, u *Unit, d *triag
 		in.Lines = append(in.Lines, schema.MsgLine{N: l.N, Time: l.Time, Speaker: l.Speaker, Text: l.Body})
 	}
 	resp, err := m.Complete(ctx, model.Request{Step: "triage", Tier: tier(c.Config().DailyTier), System: prompts.Triage,
-		User: schema.Must(in), MaxTokens: 4000, Schema: prompts.TriageSchema})
+		User: schema.Must(in), MaxTokens: 4000, Schema: prompts.TriageSchema, CacheSystem: model.BatchCache("triage", len(cacheSystem) > 0 && cacheSystem[0])})
 	if err != nil {
 		if errors.Is(err, model.ErrUnavailable) {
 			*down, *why = true, err
@@ -1340,10 +1356,10 @@ func (c *Curator) digestWithTrack(ctx context.Context, m model.Model, b *graph.B
 }
 
 func (c *Curator) digestWithTrackAndLexicon(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon *string) error {
-	return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, k, run, recTrack, sharedLexicon, nil, "", false, false, nil)
+	return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, k, run, recTrack, sharedLexicon, nil, "", false, false, nil, false)
 }
 
-func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon, sharedLedger *string, matchedKey string, missingAlreadyCounted, unparsedAlreadyCounted bool, cachedOut *[]dailyCachedPart) error {
+func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon, sharedLedger *string, matchedKey string, missingAlreadyCounted, unparsedAlreadyCounted bool, cachedOut *[]dailyCachedPart, multipleUnits bool) error {
 	countedMissing := missingAlreadyCounted
 	countedUnparsed := unparsedAlreadyCounted
 	if matchedKey != "" {
@@ -1370,6 +1386,7 @@ func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Mode
 		}
 	}
 	req, key := c.digestRequestWithLexiconAndLedger(b, u, d, owner, k, sharedLexicon, sharedLedger)
+	req.CacheSystem = model.BatchCache("daily", multipleUnits)
 	cached, doneOK, doneErr := c.St.DoneGet(key)
 	if doneErr != nil {
 		return doneErr

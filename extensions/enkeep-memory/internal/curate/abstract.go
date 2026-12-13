@@ -178,6 +178,32 @@ func (c *Curator) liftAbstracts(ctx context.Context, m model.Model, run *store.R
 // runLiftAbstracts executes S04_lift_abstracts without holding c.St.Lock() during model calls (when lockStore is true),
 // settling only the touched abstract entries and their members at the end of each facet.
 func (c *Curator) runLiftAbstracts(ctx context.Context, m model.Model, today string, run *store.Run, w *weeklyRunner, lockStore bool) error {
+	// Count facets that will actually make an abstract call so a single-facet pass keeps the breakpoint off.
+	eligibleFacets := 0
+	if lockStore {
+		c.St.Lock()
+	}
+	for _, f := range entry.Facets {
+		if f == entry.People {
+			continue
+		}
+		n := 0
+		for range EntriesOf(c.St.S, f, func(e *entry.Entry) bool {
+			return e.Grain == entry.Class && e.Status != entry.Shifting
+		}) {
+			n++
+			if n >= minAbstractClass {
+				break
+			}
+		}
+		if n >= minAbstractClass {
+			eligibleFacets++
+		}
+	}
+	if lockStore {
+		c.St.Unlock()
+	}
+	cacheAbstract := model.BatchCache("abstract", eligibleFacets >= 2)
 	for _, f := range entry.Facets {
 		if f == entry.People {
 			// A tendency over several people's classes would be about nobody: each person's overall way of dealing with
@@ -232,7 +258,7 @@ func (c *Curator) runLiftAbstracts(ctx context.Context, m model.Model, today str
 		}
 
 		resp, err := m.Complete(ctx, model.Request{Step: "abstract", Tier: model.Medium, System: abstractPrompt, User: string(body),
-			MaxTokens: abstractMaxTokens, Schema: abstractSchema})
+			MaxTokens: abstractMaxTokens, Schema: abstractSchema, CacheSystem: cacheAbstract})
 		if cause, ok := model.SplitCauseOf(err); ok {
 			if cause == model.SplitCauseRefused {
 				if lockStore {
@@ -477,6 +503,7 @@ func (c *Curator) askAnyonePure(ctx context.Context, m model.Model, props []*ent
 	for i := range out {
 		out[i] = true
 	}
+	multipleBatches := (len(props)+reviewBatch-1)/reviewBatch >= 2
 	for start := 0; start < len(props); start += reviewBatch {
 		end := min(start+reviewBatch, len(props))
 		in := reviewInput{Lang: c.language(), Question: "anyone"}
@@ -484,7 +511,7 @@ func (c *Curator) askAnyonePure(ctx context.Context, m model.Model, props []*ent
 			in.Items = append(in.Items, reviewItem{ID: fmt.Sprintf("q%d", i+1), Facet: string(props[i].Facet), Text: props[i].Text, Default: props[i].Default})
 		}
 		body, _ := json.Marshal(in)
-		ans, dc, dr, rerr := c.reviewPure(ctx, m, string(body))
+		ans, dc, dr, rerr := c.reviewPure(ctx, m, string(body), multipleBatches)
 		calls += dc
 		refused += dr
 		if rerr != nil {
@@ -499,9 +526,10 @@ func (c *Curator) askAnyonePure(ctx context.Context, m model.Model, props []*ent
 	return out, calls, refused, nil
 }
 
-func (c *Curator) reviewPure(ctx context.Context, m model.Model, reqBody string) (got map[string]reviewAnswer, calls, refused int, err error) {
+func (c *Curator) reviewPure(ctx context.Context, m model.Model, reqBody string, multiple ...bool) (got map[string]reviewAnswer, calls, refused int, err error) {
+	cache := len(multiple) > 0 && multiple[0]
 	resp, err := m.Complete(ctx, model.Request{Step: "review", Tier: model.Medium, System: reviewPrompt, User: reqBody,
-		MaxTokens: reviewMaxTokens, Schema: reviewSchema})
+		MaxTokens: reviewMaxTokens, Schema: reviewSchema, CacheSystem: model.BatchCache("review", cache)})
 	if cause, ok := model.SplitCauseOf(err); ok {
 		if cause == model.SplitCauseRefused {
 			return map[string]reviewAnswer{}, 0, 1, nil
@@ -624,7 +652,7 @@ func (c *Curator) runReviewImpact(ctx context.Context, m model.Model, today stri
 				results[i].err = ctx.Err()
 				return
 			}
-			ans, calls, refused, err := c.reviewPure(ctx, m, wave[i].reqBody)
+			ans, calls, refused, err := c.reviewPure(ctx, m, wave[i].reqBody, len(batches) >= 2)
 			results[i] = reviewWaveResult{ans: ans, calls: calls, refused: refused, err: err}
 		})
 

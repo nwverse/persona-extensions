@@ -15,6 +15,10 @@ import (
 // literal here so this package still builds against an SDK copy made before the constant existed.
 const capabilityModelCandidateEffort = "model_candidate_effort"
 
+// capabilityModelCacheSystem advertises optional cache_control support on the fixed system block. Keep the
+// literal here so this package builds against an SDK copy made before the constant existed.
+const capabilityModelCacheSystem = "model_cache_system"
+
 // normalizeEffort canonicalizes a configured effort. Empty, unknown and malformed values become "": an optional
 // reasoning hint must never make an otherwise valid model call invalid_params. Configuration parsing rejects bad
 // history-lane values before they reach this layer; programmatic callers simply omit an unsupported hint.
@@ -39,6 +43,17 @@ func SupportsCandidateEffort(caps []string) bool {
 	return false
 }
 
+// SupportsCacheSystem reports whether the hub advertised model_cache_system. Requests must omit the field on
+// older hubs, whose model.complete decoder rejects unknown parameters.
+func SupportsCacheSystem(caps []string) bool {
+	for _, c := range caps {
+		if c == capabilityModelCacheSystem {
+			return true
+		}
+	}
+	return false
+}
+
 // candidate is one entry of model.complete's candidates list. Effort is optional; omitting it keeps the provider or
 // connection default for that model alone.
 type candidate struct {
@@ -53,8 +68,9 @@ const codeCandidatesFailed = "model_candidates_failed"
 // is populated: the wire rejects a request carrying both.
 type chainParams struct {
 	wire.ModelCompleteParams
-	Models     []string    `json:"models,omitempty"`
-	Candidates []candidate `json:"candidates,omitempty"`
+	Models      []string    `json:"models,omitempty"`
+	Candidates  []candidate `json:"candidates,omitempty"`
+	CacheSystem bool        `json:"cache_system,omitempty"`
 }
 
 // candidatesFor builds the ordered candidate entries for a call. It returns nil unless at least one model requests

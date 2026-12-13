@@ -114,9 +114,10 @@ type (
 		Quotes      []string `json:"quotes,omitempty"`
 	}
 	mapInput struct {
-		Language   string              `json:"language"`
-		Existing   []mapExistingRule   `json:"existing"`
-		Candidates []mapCandidateEntry `json:"candidates"`
+		Language    string              `json:"language"`
+		Existing    []mapExistingRule   `json:"existing"`
+		Candidates  []mapCandidateEntry `json:"candidates"`
+		RetryNotice string              `json:"retry_notice,omitempty"`
 	}
 	mapAssignment struct {
 		EntryID            string   `json:"entry_id"`
@@ -314,6 +315,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 
 	// Model-assisted mapping & curation in bounded batches with adaptive halving
 	// and deterministic single-entry fallback when a reply is truncated or unreadable.
+	cacheSystem := false
 	var processBatch func(batch []*entry.Entry) error
 	processBatch = func(batch []*entry.Entry) error {
 		// Restore after every batch (including adaptive recursive splits) so a protected value
@@ -361,7 +363,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 			})
 		}
 
-		out, contaminated, err := callMapWithPurityGuard(ctx, opt.Model, tier, effort, lang, in, maxTok, mode == ApplicabilityMergeOn, res)
+		out, contaminated, err := callMapWithPurityGuard(ctx, opt.Model, tier, effort, lang, in, maxTok, mode == ApplicabilityMergeOn, res, cacheSystem)
 		res.ScriptContaminated += contaminated
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -677,6 +679,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		// One compact/merge-only pass over existing rules.
 		batches = [][]*entry.Entry{nil}
 	}
+	cacheSystem = model.BatchCache("ledger_map", len(batches) >= 2)
 	for _, batch := range batches {
 		err := processBatch(batch)
 		lockedFields.restore(s)
@@ -1053,8 +1056,7 @@ func mapSignature(cands []*entry.Entry, s *State) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-func callMapWithPurityGuard(ctx context.Context, m model.Model, tier model.Tier, effort, lang string, in mapInput, maxTok int, useScopedPrompt bool, res *MapResult) (mapOutput, int, error) {
-	body, _ := json.Marshal(in)
+func callMapWithPurityGuard(ctx context.Context, m model.Model, tier model.Tier, effort, lang string, in mapInput, maxTok int, useScopedPrompt bool, res *MapResult, cacheSystem bool) (mapOutput, int, error) {
 	var out mapOutput
 	contaminated := 0
 	for attempt := 0; attempt < 2; attempt++ {
@@ -1065,17 +1067,21 @@ func callMapWithPurityGuard(ctx context.Context, m model.Model, tier model.Tier,
 		if useScopedPrompt {
 			sys = mapScopedPrompt
 		}
+		attemptIn := in
 		if attempt == 1 {
-			sys += "\n\nCRITICAL RETRY: Your previous answer contained foreign script contamination. Write strictly in " + lang + " with zero stray Cyrillic, Arabic, Thai, Hangul, or other unexpected scripts."
+			// Keep System byte-identical on retries; the correction belongs to the varying User payload.
+			attemptIn.RetryNotice = "CRITICAL RETRY: Your previous answer contained foreign script contamination. Write strictly in " + lang + " with zero stray Cyrillic, Arabic, Thai, Hangul, or other unexpected scripts."
 		}
+		body, _ := json.Marshal(attemptIn)
 		resp, err := m.Complete(ctx, model.Request{
-			Step:      "ledger_map",
-			Tier:      tier,
-			System:    sys,
-			User:      string(body),
-			MaxTokens: maxTok,
-			Schema:    mapSchema,
-			Effort:    effort,
+			Step:        "ledger_map",
+			Tier:        tier,
+			System:      sys,
+			User:        string(body),
+			MaxTokens:   maxTok,
+			Schema:      mapSchema,
+			Effort:      effort,
+			CacheSystem: cacheSystem,
 		})
 		res.Calls++
 		if err != nil {

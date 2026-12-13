@@ -36,6 +36,9 @@ type ContractRequest struct {
 	UserJSON  string          `json:"user_json"`
 	Schema    json.RawMessage `json:"schema"`
 	MaxTokens int             `json:"max_tokens"`
+	// Multiple reports that this execution has at least two selected units. The adapter uses it together with
+	// the step's cache policy; a single-unit run leaves the cache breakpoint off.
+	Multiple bool `json:"-"`
 	// Identity fields for logging/report correlation (not sent separately).
 	Chat string `json:"-"`
 	Day  string `json:"-"`
@@ -88,7 +91,7 @@ func (c *ModelContractCaller) CallContract(ctx context.Context, req ContractRequ
 		User:      req.UserJSON,
 		MaxTokens: maxTokens,
 		Schema:    req.Schema,
-		Effort:    c.Effort,
+		Effort:    c.Effort, CacheSystem: model.BatchCache(req.Step, req.Multiple),
 	}
 	// A dedicated lane model is an explicit single-candidate chain: the Hub tries
 	// exactly that model via model.complete's "models" field and never falls back

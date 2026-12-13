@@ -383,12 +383,14 @@ func (c *Curator) consolidateExec(ctx context.Context, m model.Model, day string
 	if !lockStore {
 		workers = max(1, c.Workers)
 	}
+	multipleFacets := len(jobs) >= 2
 	parallel(jctx, workers, len(jobs), func(i int) {
 		// Store entry IDs rather than raw pointers when unlocked so CoW replacements are always resolved fresh.
 		ids := make([]string, len(jobs[i].as))
 		for idx, a := range jobs[i].as {
 			ids[idx] = a.ID
 		}
+		batchNo := 0
 		for len(ids) > 0 && jctx.Err() == nil {
 			if checkPause && c.BackgroundPaused() {
 				j.setStop(ErrBackgroundPaused)
@@ -420,7 +422,8 @@ func (c *Curator) consolidateExec(ctx context.Context, m model.Model, day string
 			}
 			j.unlockState()
 			ids = rem
-			if err := j.judgeIDs(jctx, jobs[i].f, batchIDs); err != nil {
+			cacheMore := multipleFacets || batchNo > 0 || len(rem) > 0
+			if err := j.judgeIDs(jctx, jobs[i].f, batchIDs, cacheMore); err != nil {
 				switch {
 				case errors.Is(err, ErrBackgroundPaused):
 					j.setStop(ErrBackgroundPaused)
@@ -436,6 +439,7 @@ func (c *Curator) consolidateExec(ctx context.Context, m model.Model, day string
 					j.unlockState()
 				}
 			}
+			batchNo++
 		}
 	})
 	stop := j.getStop()
@@ -576,7 +580,7 @@ func (j *consJudge) getStop() error {
 
 // judgeIDs asks the model about a batch of one facet's actions and applies the checked answer. A batch the model
 // declines is split; a single action it declines is left standing alone. The call is made without any state lock.
-func (j *consJudge) judgeIDs(ctx context.Context, f entry.Facet, batchIDs []string) error {
+func (j *consJudge) judgeIDs(ctx context.Context, f entry.Facet, batchIDs []string, multiple bool) error {
 	if j.checkPause && j.c.BackgroundPaused() {
 		return ErrBackgroundPaused
 	}
@@ -619,7 +623,7 @@ func (j *consJudge) judgeIDs(ctx context.Context, f entry.Facet, batchIDs []stri
 	body, _ := json.Marshal(in)
 	j.unlockState()
 	resp, err := j.m.Complete(ctx, model.Request{Step: "consolidate", Tier: model.Small, System: consolidatePrompt, User: string(body),
-		MaxTokens: consolidateMaxTokens, Schema: consolidateSchema})
+		MaxTokens: consolidateMaxTokens, Schema: consolidateSchema, CacheSystem: model.BatchCache("consolidate", multiple)})
 	if cause, ok := model.SplitCauseOf(err); ok {
 		j.lockState()
 		if cause == model.SplitCauseRefused {
@@ -643,10 +647,10 @@ func (j *consJudge) judgeIDs(ctx context.Context, f entry.Facet, batchIDs []stri
 		}
 		j.unlockState()
 		half := len(liveIDs) / 2
-		if err := j.judgeIDs(ctx, f, liveIDs[:half]); err != nil {
+		if err := j.judgeIDs(ctx, f, liveIDs[:half], multiple); err != nil {
 			return err
 		}
-		return j.judgeIDs(ctx, f, liveIDs[half:])
+		return j.judgeIDs(ctx, f, liveIDs[half:], multiple)
 	}
 	if err != nil {
 		return err

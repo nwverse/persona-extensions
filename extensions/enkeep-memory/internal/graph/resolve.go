@@ -1568,6 +1568,7 @@ func runTier2Haiku(ctx context.Context, g *store.Graph, m model.Model, hadPrefix
 	}
 	nb := nodeNeighbors(g)
 	deg := nodeDegrees(g)
+	multipleBatches := (len(pairs)+tier2BatchSize-1)/tier2BatchSize >= 2
 
 	for start := 0; start < len(pairs); start += tier2BatchSize {
 		end := min(start+tier2BatchSize, len(pairs))
@@ -1632,7 +1633,7 @@ func runTier2Haiku(ctx context.Context, g *store.Graph, m model.Model, hadPrefix
 			System:    tier2SystemPrompt,
 			User:      string(rawReq),
 			MaxTokens: 2048,
-			Schema:    tier2Schema,
+			Schema:    tier2Schema, CacheSystem: model.BatchCache("graph_resolve", multipleBatches),
 		})
 		if err != nil {
 			return err
