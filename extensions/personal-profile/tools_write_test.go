@@ -83,6 +83,96 @@ func ciphertext(test *testing.T, dir string) []byte {
 	return raw
 }
 
+func TestPlaintextApprovalRoundTrip(test *testing.T) {
+	dir := test.TempDir()
+	owner, version := seedCard(test, dir)
+	version, err := owner.Save(vault.ActorOwnerUI, version, vault.Change{Record: &vault.Record{
+		ID: "bill", SubjectID: "subj_self", TemplateID: "invoice", Title: "报销", Fields: map[string]string{"title": "Sample Co", "tax_id": "TAX-4321"},
+	}})
+	if err != nil {
+		test.Fatal(err)
+	}
+	host := lookupHost(test, dir, testVaultKey)
+	before := ciphertext(test, dir)
+	for index, scenario := range []struct {
+		args, title, labels, text string
+	}{
+		{`{"record_id":"home","recipe":"delivery_full"}`, "家里收件", "delivery_full", "张小明 13812345678 浙江省杭州市西湖区示例路42号"},
+		{`{"record_id":"contact","fields":["phone","email"]}`, "常用", "手机号、邮箱", "13812345678 zhang@example.com"},
+		{`{"record_id":"identity","fields":["name"]}`, "身份", "姓名", "张小明"},
+		{`{"record_id":"bill","fields":["title"]}`, "报销", "抬头", "Sample Co"},
+		{`{"record_id":"bill","fields":["title","tax_id"]}`, "报销", "抬头、税号", "抬头：Sample Co\n税号：TAX-4321"},
+	} {
+		args := scenario.args
+		masked := lookupCall(test, host, args, "")
+		draftRPC(test, host, "call", plaintextTool, args, "", "unsupported")
+		card := draftRPC(test, host, "describe", plaintextTool, args, "", "")
+		for _, part := range []string{scenario.title, scenario.labels, "仅本次查看明文，不修改密级"} {
+			if !strings.Contains(card, part) {
+				test.Errorf("missing %q from confirmation: %s", part, card)
+			}
+		}
+		for _, value := range []string{"张小明", "138", "5678", "example.com", "浙江", "杭州", "西湖", "示例路", "3100", "Sample Co", "4321"} {
+			if strings.Contains(card, value) {
+				test.Fatalf("confirmation included field content: %s", card)
+			}
+		}
+		if got := draftRPC(test, host, "do", plaintextTool, args, fmt.Sprintf("mt_show_%d", index), ""); got != scenario.text {
+			test.Errorf("unexpected approved selection: %q", got)
+		}
+		if after := lookupCall(test, host, args, ""); after != masked || !bytes.Equal(before, ciphertext(test, dir)) {
+			test.Fatal("one-time reveal changed the file or ordinary chat policy")
+		}
+	}
+	const delivery = `{"record_id":"home","recipe":"delivery_full"}`
+	draftRPC(test, host, "describe", plaintextTool, delivery, "", "")
+	if _, err := owner.SetSensitivity(vault.ActorOwnerUI, version, vault.SensitivityChange{RecordID: "home", FieldKey: "phone", Level: vault.L3}); err != nil {
+		test.Fatal(err)
+	}
+	draftRPC(test, host, "do", plaintextTool, delivery, "mt_changed", "forbidden")
+	draftRPC(test, host, "describe", plaintextTool, delivery, "", "forbidden")
+}
+
+func TestPlaintextRejectsSecretsAndInvalidSelections(test *testing.T) {
+	dir := test.TempDir()
+	owner, version := seedLookup(test, dir, testVaultKey)
+	if _, err := owner.Save(vault.ActorOwnerUI, version, vault.Change{Record: &vault.Record{
+		ID: "passport", SubjectID: "self", TemplateID: "document", Title: "Travel DOC-8765", Fields: map[string]string{"doc_type": "Passport", "doc_number": "DOC-8765"},
+	}}); err != nil {
+		test.Fatal(err)
+	}
+	host := lookupHost(test, dir, testVaultKey)
+	before := ciphertext(test, dir)
+	card := draftRPC(test, host, "describe", plaintextTool, `{"record_id":"passport","fields":["doc_type"]}`, "", "")
+	if strings.Contains(card, "8765") || strings.Contains(card, "Passport") || !strings.Contains(card, "证件类型") {
+		test.Fatal("confirmation leaked a value through a mixed-sensitivity record title")
+	}
+	for _, method := range []string{"describe", "do"} {
+		for _, args := range []string{
+			`{"record_id":"billing","fields":["title","bank_account"]}`, `{"record_id":"billing","recipe":"invoice_full"}`,
+		} {
+			message := draftRPC(test, host, method, plaintextTool, args, "mt_secret", "forbidden")
+			assertRedacted(test, message)
+			if !strings.Contains(message, "L3") || strings.Contains(message, "Sample Co") {
+				test.Fatal("expected a value-free L3 refusal")
+			}
+		}
+		for _, args := range []string{
+			`{}`, `{"record_id":"mobile"}`, `{"record_id":" ","fields":["phone"]}`, `{"record_id":"missing","fields":["phone"]}`,
+			`{"profile_id":"work","recipe":"delivery_full"}`, `{"record_id":"mobile","fields":[]}`, `{"record_id":"mobile","fields":["phone","phone"]}`,
+			`{"record_id":"mobile","fields":["phone",""]}`, `{"record_id":"mobile","fields":["detail"]}`, `{"record_id":"mobile","recipe":"unknown"}`,
+			`{"record_id":"mobile","fields":["phone"],"recipe":"phone_only"}`, `{"record_id":"mobile","recipe":"phone_only","fields":null}`,
+			`{"record_id":"mobile","recipe":"phone_only","request_id":"approved"}`, `{"record_id":"mobile","fields":["phone"],"sensitivity":1}`,
+		} {
+			draftRPC(test, host, method, plaintextTool, args, "mt_invalid", "invalid_params")
+		}
+	}
+	draftRPC(test, host, "do", plaintextTool, `{"record_id":"mobile","fields":["phone"]}`, " ", "invalid_params")
+	if !bytes.Equal(before, ciphertext(test, dir)) {
+		test.Fatal("rejected plaintext request modified the vault")
+	}
+}
+
 func TestDraftApprovalRoundTrip(test *testing.T) {
 	dir := test.TempDir()
 	var recordID, args string
@@ -442,6 +532,7 @@ func assertLockedDrafts(test *testing.T, host *exttest.Host, pending string) {
 	assertToolLocked(test, host, "call", prepareTool, createArgs)
 	for _, method := range []string{"call", "describe", "do"} {
 		assertToolLocked(test, host, method, commitTool, pending)
+		assertToolLocked(test, host, method, plaintextTool, `{"record_id":"mobile","recipe":"phone_only"}`)
 	}
 }
 
@@ -502,6 +593,9 @@ func TestToolLockDuringAccess(test *testing.T) {
 	}{
 		{"expiry", "call", "personalprofile_lookup", `{"expiring_within_days":30}`},
 		{"search", "call", "personalprofile_lookup", `{"query":"work"}`},
+		{"my card", "call", "personalprofile_lookup", `{"my_card":true}`},
+		{"describe plaintext", "describe", plaintextTool, `{"record_id":"mobile","recipe":"phone_only"}`},
+		{"show plaintext", "do", plaintextTool, `{"record_id":"mobile","recipe":"phone_only"}`},
 		{"projection", "call", "personalprofile_lookup", `{"record_id":"mobile","recipe":"phone_only"}`},
 		{"prepare", "call", prepareTool, createArgs},
 		{"describe", "describe", commitTool, ""},

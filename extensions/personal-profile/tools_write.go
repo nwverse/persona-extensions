@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -55,6 +56,61 @@ func (open openResult) prepareDraft(raw wire.MCPToolArguments) (any, error) {
 	return wire.MCPToolCallResult{Text: string(preview)}, nil
 }
 
+func (open openResult) oneTimeProjection(raw wire.MCPToolArguments) (vault.Selection, vault.Projection, error) {
+	if open.status != vaultReady || open.service == nil {
+		return vault.Selection{}, vault.Projection{}, unavailable()
+	}
+	var args toolArgs
+	if jsonv2.Unmarshal(raw, &args) != nil {
+		return vault.Selection{}, vault.Projection{}, projectionError(vault.ErrInvalid)
+	}
+	selection, ok := args.selection()
+	if !ok || selection.RecordID == "" {
+		return vault.Selection{}, vault.Projection{}, &ext.Error{Code: "invalid_params", Message: "查看明文只接受单条记录的 record_id，另选 recipe 或 fields。"}
+	}
+	projection, err := open.service.Project(selection, vault.View{Channel: vault.ChannelChat, OneTimeReveal: true})
+	if err != nil {
+		return vault.Selection{}, vault.Projection{}, projectionError(err)
+	}
+	return selection, projection, nil
+}
+
+func (app *vaultApp) describePlaintext(open openResult, raw wire.MCPToolArguments) (any, error) {
+	selection, projection, err := open.oneTimeProjection(raw)
+	if err != nil {
+		return nil, err
+	}
+	state, err := open.service.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI})
+	if err != nil {
+		return nil, lookupError(err)
+	}
+	record, ok := findRecord(state.Records, selection.RecordID)
+	if !ok {
+		return nil, projectionError(vault.ErrInvalid)
+	}
+	lang := langFor("zh-Hans")
+	title := record.Title
+	if record.MaxSensitivity == vault.L3 || strings.Contains(projection.Text, title) || strings.Contains(title, projection.Text) {
+		title = lang.templateName(record.TemplateID)
+	}
+	var scope string
+	if selection.RecipeID != "" {
+		scope = fmt.Sprintf("%s（%s）", lang.recipeLabel(selection.RecipeID), selection.RecipeID)
+	} else {
+		var labels []string
+		for _, field := range record.Fields {
+			if slices.Contains(selection.Fields, field.Key) {
+				labels = append(labels, field.Label)
+			}
+		}
+		scope = strings.Join(labels, "、")
+	}
+	if !app.touchActivity(open) {
+		return nil, lockedToolError()
+	}
+	return wire.MCPToolDescribeResult{Summary: fmt.Sprintf("允许助手在聊天中查看「%s」的%s？仅本次查看明文，不修改密级。", title, scope)}, nil
+}
+
 type commitArgs struct {
 	DraftID         string  `json:"draft_id"`
 	ExpectedVersion *uint64 `json:"expected_version"`
@@ -83,6 +139,9 @@ func (app *vaultApp) describeDraft(_ context.Context, raw json.RawMessage) (any,
 	var params wire.MCPToolCallParams
 	if jsonv2.Unmarshal(raw, &params, jsonv2.RejectUnknownMembers(true)) != nil {
 		return nil, draftError(vault.ErrInvalid)
+	}
+	if params.Contribution == "personalprofile_request_plaintext" {
+		return app.describePlaintext(open, params.Args)
 	}
 	args, err := commitTarget(params.Contribution, params.Args)
 	if err != nil {
@@ -119,7 +178,17 @@ func (app *vaultApp) commitDraft(_ context.Context, raw json.RawMessage) (any, e
 	}
 	var params wire.MCPToolDoParams
 	if jsonv2.Unmarshal(raw, &params, jsonv2.RejectUnknownMembers(true)) != nil || strings.TrimSpace(string(params.RequestID)) == "" || utf8.RuneCountInString(string(params.RequestID)) > 64 {
-		return nil, &ext.Error{Code: "invalid_params", Message: "仅接受宿主批准并附带 request_id 的写入请求。"}
+		return nil, &ext.Error{Code: "invalid_params", Message: "仅接受宿主批准并附带 request_id 的请求。"}
+	}
+	if params.Contribution == "personalprofile_request_plaintext" {
+		_, projection, err := open.oneTimeProjection(params.Args)
+		if err != nil {
+			return nil, err
+		}
+		if !app.touchActivity(open) {
+			return nil, lockedToolError()
+		}
+		return wire.MCPToolCallResult{Text: projection.Text}, nil
 	}
 	args, err := commitTarget(params.Contribution, params.Args)
 	if err != nil {

@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	prepareTool = "personalprofile_prepare_draft"
-	commitTool  = "personalprofile_commit_draft"
+	plaintextTool = "personalprofile_request_plaintext"
+	prepareTool   = "personalprofile_prepare_draft"
+	commitTool    = "personalprofile_commit_draft"
 )
 
 func TestVaultToolManifest(test *testing.T) {
@@ -46,15 +47,16 @@ func TestVaultToolManifest(test *testing.T) {
 	prefix := strings.ReplaceAll(spec.ID, "-", "") + "_"
 	allowed := map[string][]string{
 		prefix + "lookup": {"catalog", "my_card", "query", "expiring_within_days", "record_id", "profile_id", "recipe", "fields"},
+		plaintextTool:     {"record_id", "recipe", "fields"},
 		prepareTool:       {"record_id", "template_id", "title", "fields"},
 		commitTool:        {"draft_id", "expected_version"},
 	}
 	if prefix != "personalprofile_" || len(points.Tools) != len(allowed) || points.Servers != nil || points.Memory != nil {
-		test.Fatal("expected three native tools, no servers or memory sources")
+		test.Fatal("expected four native tools, no servers or memory sources")
 	}
 	for _, tool := range points.Tools {
 		access := "read"
-		if tool.ID == commitTool {
+		if tool.ID == commitTool || tool.ID == plaintextTool {
 			access = "write"
 		}
 		if allowed[tool.ID] == nil || tool.Access != access || tool.Sensitivity != "high" || tool.Agents == nil || *tool.Agents {
