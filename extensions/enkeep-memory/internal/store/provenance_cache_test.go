@@ -26,7 +26,7 @@ func TestEnsureProvenanceCacheRecomputesAndIsIdempotent(t *testing.T) {
 				Grain:              entry.Action,
 				Status:             entry.Stable,
 				ObservedUserWeeks:  []string{"2026-W49", "2026-W50"}, // W49 came from automated session
-				ObservedSceneTypes: []string{entry.SceneAgentWorkflow, entry.SceneDirectChat},
+				ObservedSceneTypes: []string{entry.SceneAgentWorkflow, entry.SceneAssistantChat},
 				Evidence: []entry.Evidence{
 					{
 						Source:    entry.SrcAgent,
@@ -85,8 +85,8 @@ func TestEnsureProvenanceCacheRecomputesAndIsIdempotent(t *testing.T) {
 	if !slices.Equal(e.ObservedUserWeeks, []string{"2026-W50"}) {
 		t.Fatalf("ObservedUserWeeks = %v, want [2026-W50]", e.ObservedUserWeeks)
 	}
-	if !slices.Equal(e.ObservedSceneTypes, []string{entry.SceneDirectChat}) {
-		t.Fatalf("ObservedSceneTypes = %v, want [%s]", e.ObservedSceneTypes, entry.SceneDirectChat)
+	if !slices.Equal(e.ObservedSceneTypes, []string{entry.SceneAssistantChat}) {
+		t.Fatalf("ObservedSceneTypes = %v, want [%s]", e.ObservedSceneTypes, entry.SceneAssistantChat)
 	}
 	if rep1.WeeksRemoved != 1 || rep1.ScenesRemoved != 1 {
 		t.Fatalf("expected WeeksRemoved=1 ScenesRemoved=1, got %+v", rep1)

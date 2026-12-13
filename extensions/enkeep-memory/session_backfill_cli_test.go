@@ -37,7 +37,7 @@ func TestSessionBackfillCLIDryRunApplyZeroContentAndIdempotent(t *testing.T) {
 			Grain:              entry.Action,
 			Status:             entry.Stable,
 			ObservedUserWeeks:  []string{"2026-W49", "2026-W50"},
-			ObservedSceneTypes: []string{entry.SceneAgentWorkflow, entry.SceneDirectChat},
+			ObservedSceneTypes: []string{entry.SceneAgentWorkflow, entry.SceneAssistantChat},
 			Evidence: []entry.Evidence{
 				{
 					Source:       entry.SrcAgent,
@@ -75,10 +75,10 @@ func TestSessionBackfillCLIDryRunApplyZeroContentAndIdempotent(t *testing.T) {
 		Text:               "Keep migrations idempotent",
 		EvidenceIDs:        []string{"e-1"},
 		HydratedWeeks:      []string{"2026-W49", "2026-W50"},
-		HydratedSceneTypes: []string{entry.SceneAgentWorkflow, entry.SceneDirectChat},
+		HydratedSceneTypes: []string{entry.SceneAgentWorkflow, entry.SceneAssistantChat},
 		PromotionBasis: &ledger.PromotionBasis{
 			ISOWeeks:   2,
-			SceneTypes: []string{entry.SceneAgentWorkflow, entry.SceneDirectChat},
+			SceneTypes: []string{entry.SceneAgentWorkflow, entry.SceneAssistantChat},
 			Method:     "2w2s_relaxed",
 		},
 	}

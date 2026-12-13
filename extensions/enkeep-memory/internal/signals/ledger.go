@@ -561,7 +561,7 @@ func issueKey(s string) string {
 // classifyCorrectionDemote checks whether a correction candidate m is a genuine
 // owner-authored direct correction or must be downgraded to a normal observation
 // (never silently dropped). Returns (demoteReason, authority, sessionClass).
-func classifyCorrectionDemote(st *store.State, m msg) (string, entry.EvidenceAuthority, entry.SessionClass) {
+func classifyCorrectionDemote(st *store.State, m msg) (string, entry.SpeakerAuthority, entry.SessionClass) {
 	hint := st.QuoteHint(m.Ref)
 	cls := m.SessionClass
 	if !cls.Valid() {

@@ -56,10 +56,10 @@ func TestLedgerEnsureProvenanceCacheClearsPollutedAndIsIdempotent(t *testing.T) 
 		Text:               "Always keep schema migrations idempotent",
 		EvidenceIDs:        []string{"e-rule"},
 		HydratedWeeks:      []string{"2026-W49", "2026-W50"},
-		HydratedSceneTypes: []string{entry.SceneAgentWorkflow, entry.SceneDirectChat},
+		HydratedSceneTypes: []string{entry.SceneAgentWorkflow, entry.SceneAssistantChat},
 		PromotionBasis: &PromotionBasis{
 			ISOWeeks:   2,
-			SceneTypes: []string{entry.SceneAgentWorkflow, entry.SceneDirectChat},
+			SceneTypes: []string{entry.SceneAgentWorkflow, entry.SceneAssistantChat},
 			Method:     "2w2s_relaxed",
 		},
 	}
@@ -78,10 +78,10 @@ func TestLedgerEnsureProvenanceCacheClearsPollutedAndIsIdempotent(t *testing.T) 
 	if !slices.Equal(r.HydratedWeeks, []string{"2026-W50"}) {
 		t.Fatalf("HydratedWeeks = %v, want [2026-W50]", r.HydratedWeeks)
 	}
-	if !slices.Equal(r.HydratedSceneTypes, []string{entry.SceneDirectChat}) {
-		t.Fatalf("HydratedSceneTypes = %v, want [%s]", r.HydratedSceneTypes, entry.SceneDirectChat)
+	if !slices.Equal(r.HydratedSceneTypes, []string{entry.SceneAssistantChat}) {
+		t.Fatalf("HydratedSceneTypes = %v, want [%s]", r.HydratedSceneTypes, entry.SceneAssistantChat)
 	}
-	if r.PromotionBasis == nil || r.PromotionBasis.ISOWeeks != 1 || !slices.Equal(r.PromotionBasis.SceneTypes, []string{entry.SceneDirectChat}) {
+	if r.PromotionBasis == nil || r.PromotionBasis.ISOWeeks != 1 || !slices.Equal(r.PromotionBasis.SceneTypes, []string{entry.SceneAssistantChat}) {
 		t.Fatalf("PromotionBasis not recomputed cleanly: %+v", r.PromotionBasis)
 	}
 

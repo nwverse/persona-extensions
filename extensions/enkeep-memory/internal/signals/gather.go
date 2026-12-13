@@ -234,7 +234,7 @@ type msg struct {
 	Card         bool
 	Relayed      bool // the user's words relayed in a task prompt, verified by the hub's ledger
 	SessionClass entry.SessionClass
-	Authority    entry.EvidenceAuthority
+	Authority    entry.SpeakerAuthority
 }
 
 // userMsgs lists the day's messages by the user. Texts the hub marks as not the user's (injected, relayed,
