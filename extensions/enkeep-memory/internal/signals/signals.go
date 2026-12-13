@@ -72,17 +72,17 @@ func (o *Options) loc() *time.Location {
 
 // Result counts what a day's run did.
 type Result struct {
-	UserMsgs       int             `json:"user_msgs"`
-	Screened       int             `json:"screened"`    // user messages the correction screen passed to the model
-	Corrections    int             `json:"corrections"` // new corrections kept
-	Recurrences    int             `json:"recurrences"` // of them, after the entry was effective
-	NewEntries     []string        `json:"new_entries"` // ① entries made from new issues
-	Hits           map[string]int  `json:"hits"`        // signal → screen hits
-	Digs           int             `json:"digs"`        // segments read
-	SegmentBytes   int             `json:"segment_bytes"`
-	FoldBytes      int             `json:"fold_bytes"`
-	Mined          []string        `json:"mined"` // entries the digs made or saw again
-	Missing        []string        `json:"missing,omitempty"`
+	UserMsgs                   int             `json:"user_msgs"`
+	Screened                   int             `json:"screened"`    // user messages the correction screen passed to the model
+	Corrections                int             `json:"corrections"` // new corrections kept
+	Recurrences                int             `json:"recurrences"` // of them, after the entry was effective
+	NewEntries                 []string        `json:"new_entries"` // ① entries made from new issues
+	Hits                       map[string]int  `json:"hits"`        // signal → screen hits
+	Digs                       int             `json:"digs"`        // segments read
+	SegmentBytes               int             `json:"segment_bytes"`
+	FoldBytes                  int             `json:"fold_bytes"`
+	Mined                      []string        `json:"mined"` // entries the digs made or saw again
+	Missing                    []string        `json:"missing,omitempty"`
 	RefusedBatches             int             `json:"refused_batches,omitempty"`               // correction-judge batches refused by the model (split + skipped)
 	RefusedSkipped             int             `json:"refused_skipped,omitempty"`               // single correction candidates still refused after splitting
 	SplitCalls                 int             `json:"split_calls,omitempty"`                   // total model calls made inside split trees on refusal/unreadable batches

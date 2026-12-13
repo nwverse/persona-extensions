@@ -348,7 +348,7 @@ func TestProbeYieldedRecall_FollowsMergedIntoAndReportsMissedByReason(t *testing
 	st.Entries["live-merged-target"] = &entry.Entry{
 		ID: "live-merged-target", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
 		Status: entry.Stable, Origin: entry.SelfReport,
-		Text: "Always validate ceramic kiln thermometer calibration before firing",
+		Text:  "Always validate ceramic kiln thermometer calibration before firing",
 		First: "2026-11-01", Last: asOf, Count: 3,
 	}
 	st.Entries["old-merged-1"] = &entry.Entry{
@@ -362,7 +362,7 @@ func TestProbeYieldedRecall_FollowsMergedIntoAndReportsMissedByReason(t *testing
 	st.Entries["miss-cat"] = &entry.Entry{
 		ID: "miss-cat", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
 		Status: entry.Stable, Origin: entry.SelfReport, Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}},
-		Text: "Category gated synthetic reminder " + secretText,
+		Text:  "Category gated synthetic reminder " + secretText,
 		First: "2026-11-01", Last: asOf, Count: 2,
 	}
 
@@ -370,7 +370,7 @@ func TestProbeYieldedRecall_FollowsMergedIntoAndReportsMissedByReason(t *testing
 	st.Entries["miss-ephem"] = &entry.Entry{
 		ID: "miss-ephem", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
 		Status: entry.Stable, Origin: entry.SelfReport, MemoryClassV06: entry.ClassEphemeral,
-		Text: "Temporary conference badge pickup " + secretText,
+		Text:  "Temporary conference badge pickup " + secretText,
 		First: "2026-11-01", Last: "2026-11-10", Count: 1,
 	}
 
@@ -378,7 +378,7 @@ func TestProbeYieldedRecall_FollowsMergedIntoAndReportsMissedByReason(t *testing
 	st.Entries["miss-private"] = &entry.Entry{
 		ID: "miss-private", Facet: entry.People, Part: entry.PartInferred, Inferred: true,
 		Status: entry.Stable, Origin: entry.Behavior,
-		Text: "Inferred collaboration style note " + secretText,
+		Text:  "Inferred collaboration style note " + secretText,
 		First: "2026-11-01", Last: asOf, Count: 2,
 	}
 
@@ -386,7 +386,7 @@ func TestProbeYieldedRecall_FollowsMergedIntoAndReportsMissedByReason(t *testing
 	st.Entries["miss-life"] = &entry.Entry{
 		ID: "miss-life", Facet: entry.Workflow, Domain: entry.Life,
 		Status: entry.Stable, Origin: entry.SelfReport,
-		Text: "Weekend botanical garden watering checklist " + secretText,
+		Text:  "Weekend botanical garden watering checklist " + secretText,
 		First: "2026-11-01", Last: asOf, Count: 2,
 	}
 

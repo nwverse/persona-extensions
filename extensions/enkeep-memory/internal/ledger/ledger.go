@@ -299,11 +299,11 @@ type RuleProposal struct {
 
 // State is the persisted ledger-state.json document.
 type State struct {
-	Version          int                      `json:"version"`
-	Rules            map[string]*LedgerRule   `json:"rules"`
-	MappedSig        string                   `json:"mapped_sig,omitempty"`
-	MappedAt         string                   `json:"mapped_at,omitempty"`
-	MappedRefused    int                      `json:"mapped_refused,omitempty"`
+	Version                int                      `json:"version"`
+	Rules                  map[string]*LedgerRule   `json:"rules"`
+	MappedSig              string                   `json:"mapped_sig,omitempty"`
+	MappedAt               string                   `json:"mapped_at,omitempty"`
+	MappedRefused          int                      `json:"mapped_refused,omitempty"`
 	UpdatedAt              string                   `json:"updated_at,omitempty"`
 	RejectedLineages       []entry.LineageTombstone `json:"rejected_lineages,omitempty"`
 	ProvenanceCacheVersion int                      `json:"provenance_cache_version,omitempty"`

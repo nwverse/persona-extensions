@@ -219,6 +219,7 @@ func hasDerivedTaintWithHint(ev Evidence, src, ref, kind string, hint SessionQuo
 //     is the resolved attribution; untrusted sessions and derived sources were
 //     already capped).
 //  6. C4 derived — every remaining source.
+//
 // ChannelOf derives the channel of one evidence row using evidence-local fields
 // (zero external SessionQuoteHint). Evidence-local pure callers without store access
 // use this wrapper; callers that hold a store snapshot should call

@@ -245,11 +245,11 @@ func TestChannelOfWithHintForcesDerivedOnAutomatedHints(t *testing.T) {
 		Ch:           ChannelCorrect,
 	}
 	for name, hint := range map[string]SessionQuoteHint{
-		"by_persona":        {ByPersona: true},
-		"dispatched_hint":   {SessionClass: SessionDispatchedTask},
-		"scheduled_hint":    {SessionClass: SessionScheduled},
-		"first_msg_notice":  {FirstMsgOrigin: "notice"},
-		"first_msg_strong":  {FirstMsgRelay: "persona_strong"},
+		"by_persona":       {ByPersona: true},
+		"dispatched_hint":  {SessionClass: SessionDispatchedTask},
+		"scheduled_hint":   {SessionClass: SessionScheduled},
+		"first_msg_notice": {FirstMsgOrigin: "notice"},
+		"first_msg_strong": {FirstMsgRelay: "persona_strong"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := ChannelOfWithHint(mislabeled, UnitMeta{}, hint); got != ChannelDerived {
