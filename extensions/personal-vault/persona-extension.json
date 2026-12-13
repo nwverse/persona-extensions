@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "personal-vault",
   "name": "个人资料库",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "icon": "assets/icon.png",
   "description": "在本地加密保存地址、联系人、证件等十类资料，可选主密码和空闲锁定。按密级查询和填表，查看证件到期提醒，助手每次写入都需手机确认。",
   "publisher": "nwverse",

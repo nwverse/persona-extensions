@@ -74,4 +74,4 @@ The on-demand Go process exposes one navigation page and three native assistant 
 
 ## Release compatibility
 
-The development manifest (`0.1.0`) omits the top-level `upgrade` block for compatibility with pre-#14833 Hubs. Once the first signed catalog release establishes the baseline, raise the minimum Hub build in `engines.persona` and declare `upgrade.backup: "required"` for subsequent upgrades.
+The development manifest (`0.1.1`) omits the top-level `upgrade` block for compatibility with pre-#14833 Hubs. Once the first signed catalog release establishes the baseline, raise the minimum Hub build in `engines.persona` and declare `upgrade.backup: "required"` for subsequent upgrades.
