@@ -316,6 +316,27 @@ func TestHubHTTPNotifyRoute(t *testing.T) {
 	}
 }
 
+func TestHubHTTPNotifyOccurrence(t *testing.T) {
+	request := NotifyRequest{Title: "Meeting", ID: "current", OccurrenceKey: "time:2026-W53", Destination: &wire.NotifyDestination{Review: "2026-W53"}}
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, incoming *http.Request) {
+		var received NotifyRequest
+		if err := json.NewDecoder(incoming.Body).Decode(&received); err != nil || received.ID != request.ID ||
+			received.OccurrenceKey != request.OccurrenceKey || received.Destination == nil || *received.Destination != *request.Destination {
+			t.Errorf("notification: %+v, %v", received, err)
+		}
+		_ = json.NewEncoder(response).Encode(wire.NotifyResult{Duplicate: true, Reason: "already_accepted"})
+	}))
+	defer server.Close()
+	client, err := NewHubHTTPClient(server.URL, "pext_notify_fixture", WithHTTPClient(server.Client()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := client.SendNotify(t.Context(), request)
+	if err != nil || !result.Duplicate || result.Sent || result.Reason != "already_accepted" {
+		t.Fatalf("duplicate: %+v, %v", result, err)
+	}
+}
+
 func TestHubHTTPNotifyCategory(t *testing.T) {
 	const token = "pext_notify_category_fixture"
 	var bodies []map[string]any

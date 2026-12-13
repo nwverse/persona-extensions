@@ -31,6 +31,7 @@ func ParseAssistantView(raw json.RawMessage) (*View, error) {
 	if err := checkAssistantJSONDepth(raw); err != nil {
 		return nil, err
 	}
+	raw = NormalizeChartPointsJSON(raw)
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, fmt.Errorf("view: %w", err)
@@ -296,6 +297,21 @@ func CheckExtensionOpen(target string) error {
 	if err != nil {
 		return err
 	}
+	return checkEntityOpen(u)
+}
+
+func CheckAgentPageOpen(target string) error {
+	u, err := parseAssistantOpen(target)
+	if err != nil || u.Scheme == "https" {
+		return err
+	}
+	if strings.ContainsAny(u.Path, "%?#") || strings.IndexFunc(u.Path, unicode.IsSpace) >= 0 {
+		return errors.New("open: invalid entity path")
+	}
+	return checkEntityOpen(u)
+}
+
+func checkEntityOpen(u *url.URL) error {
 	if !assistantURLScheme(u.Scheme) {
 		return errors.New("open: an extension page may open only a persona session or task")
 	}

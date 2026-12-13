@@ -120,6 +120,48 @@ func TestServe(t *testing.T) {
 	}
 }
 
+func TestConversationAction(t *testing.T) {
+	intent := wire.ConversationIntent{Scope: "checklist", ObjectRef: "obj_7f2a"}
+	client := start(t, Program{ID: "example", Version: "1.0.0", UI: map[string]Page{"lists": {
+		Render: func(context.Context, *UIRequest) (*wire.View, error) {
+			return nil, errors.New("unexpected render")
+		},
+		Action: func(_ context.Context, request *UIRequest) (*wire.ActionResult, error) {
+			if len(request.ConversationPresentations) != 1 || request.ConversationPresentations[0] != wire.WorkspacePresentationPage {
+				return nil, errors.New("missing presentation capability")
+			}
+			result := &wire.ActionResult{Conversation: &intent}
+			switch request.Action {
+			case "url":
+				result.OpenURL = "https://example.com/"
+			case "push":
+				result.Push = &wire.Push{UI: "lists"}
+			case "pop":
+				result.Pop = true
+			case "invalid":
+				result.Conversation = &wire.ConversationIntent{Scope: "checklist", ObjectRef: "invalid"}
+			}
+			return result, nil
+		},
+	}}})
+	client.call("initialize", map[string]any{"protocol": 1, "extension": map[string]any{"id": "example", "version": "1.0.0"}})
+	params := wire.UIParams{Contribution: "lists", Action: "discuss", ConversationPresentations: []wire.WorkspacePresentation{wire.WorkspacePresentationPage}}
+	for _, version := range []int{7, 2} {
+		params.UIVersion = version
+		answer := client.call("ui.action", params)
+		var result wire.ActionResult
+		if answer.Error != nil || json.Unmarshal(answer.Result, &result) != nil || result.View != nil || result.Conversation == nil || *result.Conversation != intent {
+			t.Fatalf("version %d: %s, %v", version, answer.Result, answer.Error)
+		}
+	}
+	for _, action := range []string{"url", "push", "pop", "invalid"} {
+		params.Action = action
+		if answer := client.call("ui.action", params); answer.Error == nil || answer.Error.Code != "invalid" {
+			t.Fatalf("%s should fail before legacy navigation: %s, %v", action, answer.Result, answer.Error)
+		}
+	}
+}
+
 // An app before UI version 3 does not know push and pop: it calls ui.action with the action's id, and gets the pushed
 // page in place of this one; a newer app gets the push as written.
 func TestPushForOlderApps(t *testing.T) {

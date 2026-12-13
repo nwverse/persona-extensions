@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { componentPage, connect, decodeState, encodeState, ExtError, image, isWidget, open, values, type Program } from "./index.ts";
 import { View } from "./components.ts";
-import { inboxScopeChannelID, inboxScopeLocalID, inboxScopeMachineID, inboxScopeSessionID } from "./wire.ts";
+import { conversationScopeID, inboxScopeChannelID, inboxScopeLocalID, inboxScopeMachineID, inboxScopeSessionID, workspaceObjectRef } from "./wire.ts";
 
 // A hub's end of connect(): send a request, wait for its answer.
 function harness(prog: Program) {
@@ -58,6 +58,18 @@ test("the protocol", async () => {
   expect((await call("ui.action", { contribution: "home", action: "toast" })).result).toEqual({ toast: "好" });
   expect((await call("other.method")).error.code).toBe("unknown_method");
   expect((await call("manifest")).error.code).toBe("unknown_method");
+});
+
+test("a conversation is an action result, not a request to render or navigate again", async () => {
+  const conversation = { scope: conversationScopeID("checklist"), object_ref: workspaceObjectRef("obj_7f2a") };
+  const { call } = harness({ ...prog(), ui: { home: {
+    render: () => { throw new Error("unexpected render"); },
+    action: (request) => request.action === "both" ? { conversation, pop: true } : { conversation },
+  } } });
+  await call("initialize", { protocol: 1, extension: { id: "example", version: "1.0.0" } });
+  const params = { contribution: "home", ui_version: 2, conversation_presentations: ["page"] };
+  expect((await call("ui.action", { ...params, action: "discuss" })).result).toEqual({ conversation });
+  expect((await call("ui.action", { ...params, action: "both" })).error.code).toBe("invalid");
 });
 
 test("manifest goes out without tags or source-only artwork", async () => {

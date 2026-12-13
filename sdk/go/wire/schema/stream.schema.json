@@ -1062,6 +1062,7 @@
       "additionalProperties": false,
       "properties": {
         "toast": {"type": "string", "maxLength": 2000},
+        "conversation": {"$ref": "workspace.schema.json#/$defs/ConversationIntent"},
         "open_url": {"type": "string", "maxLength": 4096},
         "push": {"$ref": "#/$defs/UIStreamPush"},
         "pop": {"type": "boolean"},

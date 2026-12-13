@@ -240,6 +240,12 @@ func (h *Hub) KBPutSpeakerTurns(ctx context.Context, p wire.KBPutSpeakerTurnsPar
 	return callHub[wire.KBPutSpeakerTurnsResult](ctx, h, "kb.put_speaker_turns", p)
 }
 
+// KBAckRecordingAudio deletes a fully consumed day recording's staged PCM.
+// It requires the separately named kb.ack_recording_audio permission.
+func (h *Hub) KBAckRecordingAudio(ctx context.Context, p wire.KBAckRecordingAudioParams) (wire.KBAckRecordingAudioResult, error) {
+	return callHub[wire.KBAckRecordingAudioResult](ctx, h, "kb.ack_recording_audio", p)
+}
+
 // KBReadRecordingAudio reads bounded raw PCM16 16 kHz mono audio and the held spans. It needs the
 // kb.read_recording_audio scope, granted by name only. Missing audio returns audio_not_found; a gap at the requested
 // position returns no bytes and a next_from_seconds position.
@@ -262,8 +268,14 @@ func (h *Hub) KBOwner(ctx context.Context) (wire.KBOwner, error) {
 // Model configuration, which the user chooses; no key and no budget. With JSONSchema the result's JSON has the answer
 // decoded. Errors carry wire.ModelErrorCode* or permission_denied; model_paused (wire.ModelPause) is worth trying
 // again after its until, model_refused (wire.ModelRefusal) is not: the same input is declined again.
+// With wire.HubCapabilityModelCandidateEffort, use Candidates in place of Models to set each model's effort.
+// The result and failed attempts report only explicitly requested levels that took effect.
 func (h *Hub) ModelComplete(ctx context.Context, p wire.ModelCompleteParams) (wire.ModelCompleteResult, error) {
 	return callHub[wire.ModelCompleteResult](ctx, h, "model.complete", p)
+}
+
+func (h *Hub) ActivityRead(ctx context.Context, params wire.ActivityReadParams) (wire.ActivityReadResult, error) {
+	return callHub[wire.ActivityReadResult](ctx, h, "activity.read", params)
 }
 
 // The user's conversations with the assistant (docs/extensions/extensions.md "Assistant conversations"): the

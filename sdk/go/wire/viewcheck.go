@@ -15,12 +15,13 @@ import (
 )
 
 const (
-	ItemsMost  = 300
-	StringMost = 2000
-	StateMost  = 16 << 10
-	SeriesMost = 4
-	PointsMost = 120
-	StatsMost  = 6
+	ItemsMost             = 300
+	StringMost            = 2000
+	StateMost             = 16 << 10
+	WorkspaceEnvelopeMost = 32 << 10
+	SeriesMost            = 4
+	PointsMost            = 120
+	StatsMost             = 6
 	// The code a view carries (code texts and diff lines, UI version 4) is at most CodeMost bytes, and a diff at most
 	// DiffLinesMost lines: an extension pages the rest (code's load, diff's collapsed and load).
 	CodeMost      = 4 << 20
@@ -99,6 +100,7 @@ func DecodeCheckedStreamViewJSON(raw []byte) (View, error) {
 }
 
 func decodeCheckedView(raw []byte, hubNames bool) (View, error) {
+	raw = NormalizeChartPointsJSON(raw)
 	if err := ValidateJSON("View", raw); err != nil {
 		return View{}, err
 	}
@@ -366,7 +368,10 @@ func checkChart(e Component) error {
 			}
 		}
 	}
-	return checkChartV6(e)
+	if err := checkChartV6(e); err != nil {
+		return err
+	}
+	return checkChartV17(&e)
 }
 
 func checkStats(stats []Stat) error {

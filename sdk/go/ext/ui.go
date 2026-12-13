@@ -87,7 +87,12 @@ func (s *server) ui(ctx context.Context, method string, raw json.RawMessage) (an
 				return nil, err
 			}
 			// UI version 5: lines, or components in place (an empty but non-nil Items: done, nothing to draw again)
-			if res != nil && (res.View != nil || res.Toast != "" || res.OpenURL != "" || res.Push != nil || res.Pop || res.Lines != nil || res.Items != nil) {
+			if res != nil && (res.View != nil || res.Toast != "" || res.OpenURL != "" || res.Push != nil || res.Pop || res.Conversation != nil || res.Lines != nil || res.Items != nil) {
+				if res.Conversation != nil {
+					if err := wire.Validate("ActionResult", res); err != nil {
+						return nil, &Error{Code: "invalid", Message: err.Error()}
+					}
+				}
 				if older(r) {
 					return s.olderResult(ctx, r, res)
 				}

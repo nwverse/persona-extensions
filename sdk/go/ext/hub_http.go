@@ -405,14 +405,16 @@ const (
 
 // NotifyRequest is the body of POST /api/v1/notify (scope: notify).
 type NotifyRequest struct {
-	Title     string `json:"title,omitempty"`
-	Body      string `json:"body,omitempty"`
-	MachineID string `json:"machine_id,omitempty"`
-	SessionID string `json:"session_id,omitempty"`
-	Level     string `json:"level,omitempty"`
-	ID        string `json:"id,omitempty"`
-	Silent    bool   `json:"silent,omitempty"`
-	PushLevel string `json:"push_level,omitempty"`
+	OccurrenceKey wire.NotifyOccurrenceKey `json:"occurrence_key,omitempty"`
+	Destination   *wire.NotifyDestination  `json:"destination,omitempty"`
+	Title         string                   `json:"title,omitempty"`
+	Body          string                   `json:"body,omitempty"`
+	MachineID     string                   `json:"machine_id,omitempty"`
+	SessionID     string                   `json:"session_id,omitempty"`
+	Level         string                   `json:"level,omitempty"`
+	ID            string                   `json:"id,omitempty"`
+	Silent        bool                     `json:"silent,omitempty"`
+	PushLevel     string                   `json:"push_level,omitempty"`
 	// Category is one of the manifest's notification_categories ids for this alert (#13402). Check
 	// Init.On("notification_categories", category) first and skip a category the owner switched off; a hub without
 	// the extension_notify_categories feature ignores the field and delivers the alert uncategorized.
@@ -423,11 +425,7 @@ type NotifyRequest struct {
 }
 
 // NotifyResult is the response of POST /api/v1/notify.
-type NotifyResult struct {
-	Sent   bool   `json:"sent"`
-	Held   bool   `json:"held,omitempty"`
-	Reason string `json:"reason,omitempty"`
-}
+type NotifyResult = wire.NotifyResult
 
 // SendNotify sends an alert notification to the owner's devices via POST /api/v1/notify (scope: notify).
 func (c *HubHTTPClient) SendNotify(ctx context.Context, req NotifyRequest) (NotifyResult, error) {

@@ -115,7 +115,7 @@
       "required": ["ok"]
     },
     "HubRole": {"type": "string", "enum": ["center", "member"]},
-    "HubCapability": {"type": "string", "enum": ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards"]},
+    "HubCapability": {"type": "string", "enum": ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls"]},
     "InitializeParams": {
       "description": "What the hub sends first. The extension is under extension; hubs before the rename (#1844) send it as plugin, newer hubs send both.",
       "type": "object",
@@ -196,6 +196,10 @@
         "placement": {"$ref": "view.schema.json#/$defs/Placement"},
         "size": {"$ref": "view.schema.json#/$defs/Size"},
         "ui_version": {"type": "integer"},
+        "conversation_presentations": {
+          "description": "Recognized host presentations for scoped conversation intents, independent of ui_version. If absent, keep the existing workflow.",
+          "type": "array", "uniqueItems": true, "items": {"$ref": "workspace.schema.json#/$defs/WorkspacePresentation"}
+        },
         "tz": {"type": "string"},
         "locale": {"type": "string"},
         "platform": {"$ref": "view.schema.json#/$defs/Platform"},
@@ -289,6 +293,10 @@
         "locale": {"type": "string"},
         "platform": {"$ref": "view.schema.json#/$defs/Platform"},
         "ui_version": {"type": "integer"},
+        "conversation_presentations": {
+          "description": "Explicit opt-in to scoped conversations. The host ignores unknown presentation names. No known value means unsupported.",
+          "type": "array", "maxItems": 16, "items": {"type": "string", "maxLength": 64}
+        },
         "unsupported": {
           "type": "array",
           "maxItems": 32,
@@ -438,6 +446,19 @@
       "properties": {
         "text": {"type": "string", "maxLength": 2000},
         "view": {"$ref": "view.schema.json#/$defs/View"}
+      }
+    },
+    "NotifyOccurrenceKey": {"type": "string", "x-id": "NotifyOccurrenceKey", "pattern": "^[a-zA-Z0-9._:+-]{1,192}$", "description": "One durable acceptance per installation and key. Independent of notification replacement IDs."},
+    "NotifyDestination": {
+      "description": "A review identified by its ISO week, never an application URL or path. N-1 projection retires with #30273.",
+      "type": "object", "additionalProperties": false, "required": ["review"],
+      "properties": {"review": {"type": "string", "pattern": "^[0-9]{4}-W(0[1-9]|[1-4][0-9]|5[0-3])$"}}
+    },
+    "NotifyResult": {
+      "description": "Delivery selection for one notification. A duplicate was already accepted; its physical delivery is not known.",
+      "type": "object", "required": ["sent"],
+      "properties": {
+        "sent": {"type": "boolean"}, "held": {"type": "boolean"}, "reason": {"type": "string"}, "duplicate": {"type": "boolean"}
       }
     },
     "NotifyAction": {

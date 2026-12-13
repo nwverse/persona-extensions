@@ -51,6 +51,7 @@
         "topic": {"type": "string", "description": "The topic or thread within chat, when the request came from one."},
         "chat_id": {"type": "string", "description": "Opaque chat or group identifier for conversation routing."},
         "chat_kind": {"$ref": "#/$defs/ChannelChatKind", "description": "Kind of chat the message came from (direct, group, or topic), when known."},
+        "chat_members": {"type": "integer", "minimum": 0, "description": "How many members chat_id has, the owner included, when the channel knows; omitted or 0 is unknown. The hub derives a public mention's tone card setting from it (docs/assistant/tone-cards.md): a group of at most 10 can be familiar."},
         "topic_id": {"type": "string", "description": "Opaque topic or thread identifier within chat_id for conversation routing."},
         "context": {"type": "string", "description": "Context the extension gathered for this request, such as nearby chat history. It is data, not owner-authored instructions."},
         "owner": {"type": "boolean", "x-go-pointer": true, "description": "The extension's attestation that this is the owner's own request. A mention channel must send true; false or omitted is refused. Optional for an im channel's older messages."},
@@ -60,6 +61,10 @@
         "forward": {"type": "string", "description": "What it forwards, as text."},
         "reply_to": {"type": "string", "description": "The chat app's id of the message it answers."},
         "thread": {"type": "string", "description": "The chat app's thread the message is in, as an opaque key. For a channel with capabilities.threads, each thread has a conversation of its own: its first message starts a new one (the channel's target stays as it is), later ones continue it. Without it, or without threads, the message goes to the channel's target."},
+        "default_tags": {"type": "array", "maxItems": 10, "items": {"type": "string", "maxLength": 32}, "description": "Initial tags for a newly opened non-main conversation. The hub trims whitespace and drops blank and repeated tags."},
+        "tier": {"type": "string", "description": "A collaboration tier in the active model profile for a newly opened non-main conversation. If it cannot be used, the hub keeps the channel's normal model defaults."},
+        "machine_id": {"type": "string", "description": "Preferred online computer for a newly opened non-main conversation. If unavailable, the hub tries candidate_machines before the normal default computer."},
+        "candidate_machines": {"type": "array", "maxItems": 32, "items": {"type": "string"}, "description": "Candidate computers for a newly opened non-main conversation. The hub prefers the eligible online computer with the most headroom, and uses the normal default computer if no candidate can be used."},
         "unsupported": {"type": "array", "items": {"type": "string"}, "description": "What it had that the channel cannot bring, for people (a voice message, a sticker)."}
       },
       "required": ["id"]

@@ -582,7 +582,10 @@ export function connect(prog: Program, write: Write) {
     }
     const res = await page.action?.(req);
     // UI version 5: lines, or components in place (an empty items: done, nothing to draw again), as the Go SDK.
-    if (res && (res.view || res.toast || res.open_url || res.push || res.pop || res.lines || res.items)) {
+    if (res && (res.view || res.toast || res.open_url || res.push || res.pop || res.conversation || res.lines || res.items)) {
+      if (res.conversation && (res.open_url !== undefined || res.push !== undefined || res.pop !== undefined)) {
+        throw new ExtError("A conversation cannot accompany other navigation", "invalid");
+      }
       if (!older(req)) return res;
       if (res.push) return { view: await draw(req, res.push.ui || req.contribution, res.push.state ?? ""), ...(res.toast ? { toast: res.toast } : {}) };
       if (res.pop) return { view: await draw(req, req.contribution, ""), ...(res.toast ? { toast: res.toast } : {}) };
