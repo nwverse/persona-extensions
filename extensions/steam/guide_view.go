@@ -1406,7 +1406,7 @@ func (a *app) guideDetailPage(ctx context.Context, d *steamData, t *text, gt gui
 	}
 
 	// Primary Resume + Next Action Card right in the header extras
-	headerExtras := make([]wire.Component, 0, 4)
+	headerExtras := []wire.Component{workspaceRow(t, guideDiscussAction)}
 	pinTitle := gt.pinBtn
 	if book.ReaderState.Pinned {
 		pinTitle = gt.unpinBtn
@@ -1683,6 +1683,28 @@ func (a *app) handleGuideAction(ctx context.Context, r *ext.UIRequest, t *text, 
 	scope := a.guideScope(ctx)
 
 	switch r.Action {
+	case guideDiscussAction:
+		ref, err := guideRef(scope, st.GuideAppID)
+		if err != nil || st.GuideBuildID != "" {
+			return nil, true, invalid(t.invalidAction)
+		}
+		queries, err := a.guideStore().Queries(scope, ref)
+		if err != nil {
+			return nil, true, invalid(t.invalidAction)
+		}
+		focus := "summary"
+		if st.GuideEntryID != "" {
+			if _, err := queries.Entry(st.GuideEntryID); err != nil {
+				return nil, true, invalid(t.invalidAction)
+			}
+			focus = guideEntryKey("wiki", st.GuideEntryID)
+		} else if st.GuideChapterID != "" && normalizedGuideTab(st.GuideTab) == guideTabGuide {
+			if _, err := queries.Chapter(st.GuideChapterID); err != nil {
+				return nil, true, invalid(t.invalidAction)
+			}
+			focus = guideEntryKey("chapter", st.GuideChapterID)
+		}
+		return a.openWorkspace(r, ref, workspace.ObjectID(focus))
 	case guideHubAction:
 		return pushPage(pageState{GuideHub: true}), true, nil
 

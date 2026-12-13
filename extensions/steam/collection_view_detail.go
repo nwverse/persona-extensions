@@ -423,6 +423,7 @@ func (a *app) collectionDetailPage(ctx context.Context, d *steamData, t *text, s
 	// Build Side Pane: Actions, S19 Co-op Coverage, S17 Price Watch Summary
 	actionRows := make([]wire.Component, 0, 4)
 	if !col.Archived {
+		actionRows = append(actionRows, workspaceRow(t, collectionDiscussAction))
 		actionRows = append(actionRows, detailActionRow(
 			"col-side-add-game", ct.detailAddGameBtn, "", wire.NavIconPlus, wire.ColorBlue, collectionAddOpenAction,
 		))
@@ -1059,6 +1060,7 @@ func (a *app) collectionItemDetailPage(ctx context.Context, d *steamData, t *tex
 
 	// State transitions
 	if !col.Archived {
+		sections[0].Items = append(sections[0].Items, workspaceRow(t, collectionDiscussAction))
 		var stateBtns []wire.Component
 		if item.State == collection.Rejected {
 			stateBtns = append(stateBtns, wire.Component{

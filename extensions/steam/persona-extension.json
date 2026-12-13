@@ -18,6 +18,10 @@
     }
   },
   "activation_events": ["on_startup"],
+  "conversation_scopes": [
+    {"id": "collection", "ui": ["steam"], "prompts": ["steam-collection-discuss"], "operations": ["read", "propose_update"]},
+    {"id": "guide", "ui": ["steam"], "prompts": ["steam-guide-discuss"], "operations": ["read", "propose_update"]}
+  ],
   "off_by_default": ["skills/steam-game-discovery", "skills/steam-game-guide"],
   "contributes": {
     "connectors": [{
@@ -108,6 +112,18 @@
       {"id": "steam-game-guide", "dir": "assistant/steam-guide-skills", "source": "data"}
     ],
     "prompts": [
+      {
+        "id": "steam-collection-discuss",
+        "kind": "quick",
+        "title": "讨论这份 Steam 游戏清单",
+        "text": "请用 steam_workspace_read 读取当前绑定的清单，结合场景偏好帮我调整候选。只通过 steam_workspace_apply 提议增量变更，等我审批，不改私人备注或全局偏好。没有绑定时请先问我想讨论哪份清单，只给建议。"
+      },
+      {
+        "id": "steam-guide-discuss",
+        "kind": "quick",
+        "title": "讨论这份 Steam 攻略与 Wiki",
+        "text": "请用 steam_workspace_read 读取当前绑定攻略的可见内容，遵守剧透边界。只通过 steam_workspace_apply 提议章节或 Wiki 词条增量变更，等我审批，不改私人笔记或进度。没有绑定时请先询问游戏与进度，只给建议。"
+      },
       {
         "id": "steam-game-recommend",
         "kind": "quick",

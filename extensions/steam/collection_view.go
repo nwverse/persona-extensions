@@ -810,6 +810,22 @@ func (a *app) handleCollectionAction(ctx context.Context, r *ext.UIRequest, t *t
 	action := r.Action
 
 	switch action {
+	case collectionDiscussAction:
+		if !st.Collections || st.CollectionID == "" || st.CollectionView != colViewDetail && st.CollectionView != colViewItem {
+			return nil, true, invalid(t.invalidAction)
+		}
+		_, _, target, list, _, _, err := a.loadCollectionAndPrefs(ctx, a.steamData, st.CollectionID, false)
+		if err != nil || list.Archived {
+			return nil, true, invalid(t.invalidAction)
+		}
+		focus := workspace.ObjectID("summary")
+		if st.CollectionView == colViewItem {
+			if _, ok := list.Item(st.CollectionItemAppID); !ok {
+				return nil, true, invalid(t.invalidAction)
+			}
+			focus = workspace.ObjectID("game_" + appIDText(st.CollectionItemAppID))
+		}
+		return a.openWorkspace(r, target, focus)
 	case collectionsAction:
 		return pushPage(pageState{Collections: true, CollectionView: colViewList}), true, nil
 	case collectionPrefsAction:

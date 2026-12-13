@@ -280,6 +280,7 @@ func (a *app) guideEntryDetailPage(
 		favLabel = gt.wikiUnfavoriteBtn
 	}
 	headerExtras := []wire.Component{
+		workspaceRow(t, guideDiscussAction),
 		{
 			Type:   wire.ComponentButton,
 			Key:    "guide-entry-fav-" + entry.ID,

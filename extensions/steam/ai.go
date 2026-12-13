@@ -71,6 +71,10 @@ func (ai steamAI) availability(action string) AIAvailability {
 	var prompt string
 	status := ai.guide
 	switch {
+	case action == collectionDiscussAction:
+		prompt, status = collectionDiscussPrompt, aiLocalReady
+	case action == guideDiscussAction:
+		prompt, status = guideDiscussPrompt, aiLocalReady
 	case action == gameRecommendAction:
 		prompt, status = gameRecommendPromptID, ai.discovery
 	case action == libraryRecommendAction:
@@ -147,6 +151,12 @@ func (status AIAvailability) needsSetup() bool {
 func (status AIAvailability) hint(t *text, action string) string {
 	switch status {
 	case aiLocalReady:
+		if action == collectionDiscussAction || action == guideDiscussAction {
+			if t == &chinese {
+				return "修改前须经你确认，私人笔记不会附加。"
+			}
+			return "Changes need your approval. Private notes stay out of the conversation."
+		}
 		return t.composeHint
 	case aiCollaborative:
 		return t.ai.collaborative
