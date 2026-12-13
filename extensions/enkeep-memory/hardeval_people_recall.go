@@ -79,7 +79,7 @@ func collabHubPoolFromBundle(bundle heV05DayBundle, budget int) []memsrc.Entry {
 	return all
 }
 
-// hubVisible mirrors Hub's nonSensitiveExtensionEntries visibility gate (memory_entity.go:142-170):
+// hubVisible mirrors Hub's nonSensitiveExtensionEntries visibility gate:
 // entries carrying any sensitive category or restricted origin_space are hidden in ordinary non-sensitive
 // collaboration scenes while remaining tagged in the extension's single-source wire export.
 func hubVisible(e memsrc.Entry) bool {
@@ -117,6 +117,9 @@ func hubRecallAll(pool []memsrc.Entry, tags []string, maxBytes int) (string, []m
 func hubRecall(pool []memsrc.Entry, tags []string, visible func(memsrc.Entry) bool, maxBytes int) (string, []memsrc.Entry) {
 	if len(tags) == 0 || maxBytes <= 0 {
 		return "", nil
+	}
+	if hubRecallSNRFromEnvironment() {
+		return hubRecallSNRMulti(pool, tags, visible, maxBytes)
 	}
 	type scored struct {
 		e            memsrc.Entry
