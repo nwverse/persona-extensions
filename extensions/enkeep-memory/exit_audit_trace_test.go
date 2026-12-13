@@ -184,6 +184,62 @@ func TestWireUnavailableDropAudit_SinglePassParityWithFullScan(t *testing.T) {
 	}
 }
 
+func TestWireUnavailableDropAudit_EnforcesFalseFoldAssumption(t *testing.T) {
+	const asOf = "2026-12-12"
+	mainCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
+	e := &entry.Entry{
+		ID: "wu-hub-contract", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.SelfReport, Text: "Synthetic rule for fold assumption checks",
+		First: "2026-11-01", Last: asOf, Count: 2,
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/wu-hub-contract", Day: asOf,
+			Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+		}},
+	}
+	e.Claims = buildRootApplicabilityClaims(t, e, entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true}, mainCoord, asOf)
+	st := &store.State{
+		Entries:    map[string]*entry.Entry{e.ID: e},
+		ActiveDays: []string{"2026-12-11", asOf},
+	}
+	claimsIn := buildSharedClaimsInputFromLog(st, curate.ClaimsReadOn, nil, []string{"main"}, nil)
+
+	run := func(hubReincluded bool) (int, map[string]int) {
+		t.Helper()
+		wuAudit := memsrc.NewWireUnavailableDropAudit(st, asOf, claimsIn.Source)
+		evaluated := 0
+		_ = curate.AuditClaimsState(st, nil, curate.ClaimsAuditOptions{
+			Now:            asOf,
+			MainSpaceNames: claimsIn.Base.MainSpaceNames,
+			GroupOf:        claimsIn.Source.GroupOf,
+			ClaimsSource:   claimsIn.Source,
+			HubReincluded:  hubReincluded,
+			OnEntryEvaluated: func(entry *entry.Entry, reading settle.ClaimsReading, ownCorr []settle.ClaimsCorrection, w settle.WireApplicability, gotHub bool, hasPartial bool, partialReason string) {
+				evaluated++
+				if gotHub != hubReincluded {
+					t.Fatalf("callback hubReincluded = %v, want %v", gotHub, hubReincluded)
+				}
+				// Poison the supplied fold. A consumer tied to the false assumption
+				// must ignore it and refold when the primary pass used true.
+				w.NoSend = true
+				w.NoSendReason = "synthetic_untrusted_fold"
+				wuAudit.RecordEntry(entry, reading, ownCorr, w, gotHub, hasPartial, partialReason)
+			},
+		})
+		if evaluated != 1 {
+			t.Fatalf("evaluated = %d, want 1", evaluated)
+		}
+		total, byReason, _ := wuAudit.FinishExtras(nil)
+		return total, byReason
+	}
+
+	if total, byReason := run(true); total != 0 {
+		t.Fatalf("true primary fold must be refolded as false before drop accounting: total=%d reasons=%+v", total, byReason)
+	}
+	if total, byReason := run(false); total != 1 || byReason["synthetic_untrusted_fold"] != 1 {
+		t.Fatalf("false primary fold must be consumed directly: total=%d reasons=%+v", total, byReason)
+	}
+}
+
 func TestReviewBundle_ApplicabilityProfileExitTraceAlignedAndLegacyUnchanged(t *testing.T) {
 	memsrc.ClearPagePoolCache()
 	t.Setenv(curate.ClaimsReadEnv, curate.ClaimsReadOff)
@@ -322,6 +378,13 @@ func TestReviewBundle_ApplicabilityProfileExitTraceAlignedAndLegacyUnchanged(t *
 		t.Fatal("expected non-nil exit-audit report")
 	}
 	auditLines := readTraceLines(traceOutPath)
+	traceInfo, err := os.Stat(traceOutPath)
+	if err != nil {
+		t.Fatalf("stat trace output: %v", err)
+	}
+	if perm := traceInfo.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("trace output mode = %04o, want 0600", perm)
+	}
 	auditByID := map[string]ExitTraceIDLine{}
 	for _, l := range auditLines {
 		auditByID[l.ID] = l
@@ -344,7 +407,7 @@ func TestProbeYieldedRecall_FollowsMergedIntoAndReportsMissedByReason(t *testing
 		Onboarding: &entry.Onboarding{Use: entry.Work},
 	}
 
-	// 1. Merged backing chain: ov:merged-hit -> old-merged-1 -> live-merged-target (recallable).
+	// 1. Merged backing chain: ov:merged-hit -> old-merged-1 -> old-merged-2 -> live-merged-target.
 	st.Entries["live-merged-target"] = &entry.Entry{
 		ID: "live-merged-target", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
 		Status: entry.Stable, Origin: entry.SelfReport,
@@ -354,8 +417,14 @@ func TestProbeYieldedRecall_FollowsMergedIntoAndReportsMissedByReason(t *testing
 	st.Entries["old-merged-1"] = &entry.Entry{
 		ID: "old-merged-1", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
 		Status: entry.Stable, Origin: entry.SelfReport,
-		Text: "Superseded kiln calibration wording", MergedInto: "live-merged-target",
+		Text: "Superseded kiln calibration wording", MergedInto: "old-merged-2",
 		First: "2026-10-01", Last: "2026-10-05", Count: 1,
+	}
+	st.Entries["old-merged-2"] = &entry.Entry{
+		ID: "old-merged-2", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.SelfReport,
+		Text: "Intermediate superseded kiln calibration wording", MergedInto: "live-merged-target",
+		First: "2026-10-06", Last: "2026-10-10", Count: 1,
 	}
 
 	// 2. Category-gated entry (blocked under default Categories=nil probe).
@@ -390,6 +459,34 @@ func TestProbeYieldedRecall_FollowsMergedIntoAndReportsMissedByReason(t *testing
 		First: "2026-11-01", Last: asOf, Count: 2,
 	}
 
+	// 6. Weak relation entry filtered by the shared recall admission gate.
+	st.Entries["miss-weak"] = &entry.Entry{
+		ID: "miss-weak", Facet: entry.World, Predicate: "about",
+		Status: entry.Stable, Origin: entry.SelfReport,
+		Text:  "Synthetic weak relation note " + secretText,
+		First: "2026-11-01", Last: asOf, Count: 1,
+	}
+
+	// 7. Merge cycle must terminate without resolving to a live survivor.
+	st.Entries["cycle-a"] = &entry.Entry{
+		ID: "cycle-a", Facet: entry.Workflow, Status: entry.Stable, MergedInto: "cycle-b",
+		Text: "Synthetic merge cycle A", First: "2026-10-01", Last: "2026-10-02", Count: 1,
+	}
+	st.Entries["cycle-b"] = &entry.Entry{
+		ID: "cycle-b", Facet: entry.Workflow, Status: entry.Stable, MergedInto: "cycle-a",
+		Text: "Synthetic merge cycle B", First: "2026-10-01", Last: "2026-10-02", Count: 1,
+	}
+
+	// 8. Multi-hop merge chain ending at a category-gated survivor.
+	st.Entries["old-cat-1"] = &entry.Entry{
+		ID: "old-cat-1", Facet: entry.Workflow, Status: entry.Stable, MergedInto: "old-cat-2",
+		Text: "Superseded category wording one", First: "2026-10-01", Last: "2026-10-02", Count: 1,
+	}
+	st.Entries["old-cat-2"] = &entry.Entry{
+		ID: "old-cat-2", Facet: entry.Workflow, Status: entry.Stable, MergedInto: "miss-cat",
+		Text: "Superseded category wording two", First: "2026-10-03", Last: "2026-10-04", Count: 1,
+	}
+
 	ov := &overview.State{
 		Patterns: map[string]*overview.Pattern{
 			"ov:pattern:merged-hit": {
@@ -402,37 +499,54 @@ func TestProbeYieldedRecall_FollowsMergedIntoAndReportsMissedByReason(t *testing
 				Lifecycle: overview.Core, Text: "Orphan overview rule",
 				EvidenceIDs: []string{"nonexistent-entry-id"},
 			},
+			"ov:pattern:merge-cycle": {
+				ID: "ov:pattern:merge-cycle", Facet: string(entry.Workflow), Kind: overview.KindContract,
+				Lifecycle: overview.Core, Text: "Cyclic merge overview rule",
+				EvidenceIDs: []string{"cycle-a"},
+			},
+			"ov:pattern:merged-category": {
+				ID: "ov:pattern:merged-category", Facet: string(entry.Workflow), Kind: overview.KindContract,
+				Lifecycle: overview.Core, Text: "Category-gated merged overview rule",
+				EvidenceIDs: []string{"old-cat-1"},
+			},
 		},
 	}
 
 	ys := &memsrc.StandingYieldStats{
-		NoEvidenceHere: 6,
+		NoEvidenceHere: 9,
 		YieldedIDsByTier: map[string][]string{
 			memsrc.YieldTierNoEvidenceHere: {
 				"ov:pattern:merged-hit",
 				"ov:pattern:dead-backing",
+				"ov:pattern:merge-cycle",
+				"ov:pattern:merged-category",
 				"miss-cat",
 				"miss-ephem",
 				"miss-private",
 				"miss-life",
+				"miss-weak",
 			},
 		},
 	}
 
 	probe := probeYieldedRecall(st, offlineExitSources{Overview: ov}, sharedClaimsInput{}, asOf, ys)
-	if probe.Probed != 6 || probe.Hit != 1 {
-		t.Fatalf("probe = %+v, want probed=6 hit=1 (merged-hit)", probe)
+	if probe.Probed != 9 || probe.Hit != 1 {
+		t.Fatalf("probe = %+v, want probed=9 hit=1 (merged-hit)", probe)
 	}
-	wantMissed := []string{"miss-cat", "miss-ephem", "miss-life", "miss-private", "ov:pattern:dead-backing"}
+	wantMissed := []string{
+		"miss-cat", "miss-ephem", "miss-life", "miss-private", "miss-weak",
+		"ov:pattern:dead-backing", "ov:pattern:merge-cycle", "ov:pattern:merged-category",
+	}
 	if !slices.Equal(probe.MissedIDs, wantMissed) {
 		t.Fatalf("MissedIDs = %v, want %v", probe.MissedIDs, wantMissed)
 	}
 	wantReasons := map[string]int{
-		probeMissNoLiveBacking:    1,
-		probeMissCategoryGated:    1,
+		probeMissNoLiveBacking:    2,
+		probeMissCategoryGated:    2,
 		probeMissEphemeralExpired: 1,
 		probeMissPrivatePeople:    1,
 		probeMissWorkOnlyLife:     1,
+		probeMissRecallFiltered:   1,
 	}
 	if !reflect.DeepEqual(probe.MissedByReason, wantReasons) {
 		t.Fatalf("MissedByReason = %+v, want %+v", probe.MissedByReason, wantReasons)

@@ -102,9 +102,11 @@ type ClaimsAuditOptions struct {
 	ClaimsSource *exitline.ClaimsSource
 	// OnEntryEvaluated, when non-nil, is invoked once per live entry in
 	// st.Entries with its resolved reading, own corrections, folded wire
-	// applicability, and user partial-exclusion decision so callers can reuse
-	// the single pass without rescanning st.Entries.
-	OnEntryEvaluated func(e *entry.Entry, reading settle.ClaimsReading, ownCorr []settle.ClaimsCorrection, wire settle.WireApplicability, hasPartial bool, partialReason string)
+	// applicability, the hubReincluded assumption used for that fold, and user
+	// partial-exclusion decision so callers can reuse the single pass without
+	// rescanning st.Entries. Consumers that require one fixed fold assumption
+	// must refold when hubReincluded does not match it.
+	OnEntryEvaluated func(e *entry.Entry, reading settle.ClaimsReading, ownCorr []settle.ClaimsCorrection, wire settle.WireApplicability, hubReincluded bool, hasPartial bool, partialReason string)
 }
 
 // ClaimsAuditSummary summarizes per-group claims health, fold audit counters,
@@ -329,7 +331,7 @@ func AuditClaimsState(st *store.State, corrLog []settle.ApplicabilityLogEvent, o
 			sum.UserPartialExclusionIDs = append(sum.UserPartialExclusionIDs, id)
 		}
 		if opts.OnEntryEvaluated != nil {
-			opts.OnEntryEvaluated(e, reading, ownCorr, d.Wire, hasPartial, partialReason)
+			opts.OnEntryEvaluated(e, reading, ownCorr, d.Wire, opts.HubReincluded, hasPartial, partialReason)
 		}
 		if d.Wire.NoSendReason == settle.FoldNoSendUserExclusionsOver32 {
 			sum.UserExclusionsOver32Count++

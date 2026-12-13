@@ -833,14 +833,25 @@ func probeYieldedRecall(st *store.State, src offlineExitSources, claimsIn shared
 	return out
 }
 
-func contactNameForProbe(st *store.State, personID string) string {
-	if st == nil || personID == "" {
+// probeMissReasonForRecallGate maps the shared recall admission gates to the
+// strictly text-free audit reason enum.
+func probeMissReasonForRecallGate(gate recall.EntryGateReason) string {
+	switch gate {
+	case recall.EntryGateCategory:
+		return probeMissCategoryGated
+	case recall.EntryGateStatus:
+		return probeMissStatusNotEligible
+	case recall.EntryGatePrivatePeople:
+		return probeMissPrivatePeople
+	case recall.EntryGateWorkOnlyLife:
+		return probeMissWorkOnlyLife
+	case recall.EntryGateWeakRelation, recall.EntryGateGenericPeopleNoise:
+		return probeMissRecallFiltered
+	case recall.EntryGateEphemeralExpired:
+		return probeMissEphemeralExpired
+	default:
 		return ""
 	}
-	if c := st.Contacts[personID]; c != nil {
-		return c.Name
-	}
-	return ""
 }
 
 // classifyYieldedProbeMissReason returns a strictly text-free enum reason
@@ -852,30 +863,16 @@ func classifyYieldedProbeMissReason(st *store.State, backing []*entry.Entry, tod
 	firstGateReason := ""
 	hasEligible := false
 	for _, e := range backing {
-		if e == nil || !e.Live() {
+		gate := recall.CheckEntryGate(st, e, recall.Query{Today: today}, today)
+		if gate == recall.EntryGateNotLive {
 			continue
 		}
-		var gateReason string
-		switch {
-		case !e.Named(nil):
-			gateReason = probeMissCategoryGated
-		case !e.Pinned && e.Status != entry.Stable && e.Status != entry.Shifting && e.Status != entry.Candidate && e.Status != entry.Dormant:
-			gateReason = probeMissStatusNotEligible
-		case e.Facet == entry.People && (e.Part == entry.PartUserEval || e.Part == entry.PartInferred || e.Inferred):
-			gateReason = probeMissPrivatePeople
-		case e.Domain == entry.Life && st != nil && st.Onboarding != nil && st.Onboarding.Use == entry.Work:
-			gateReason = probeMissWorkOnlyLife
-		case today != "" && entry.EphemeralExpiredRecall(e, today):
-			gateReason = probeMissEphemeralExpired
-		case !e.Pinned && e.User == nil && e.Facet == entry.People && entry.IsGenericPeopleNoise(e, contactNameForProbe(st, e.Person)):
-			gateReason = probeMissRecallFiltered
-		}
-		if gateReason == "" {
+		if gate == recall.EntryGateAllowed {
 			hasEligible = true
 			break
 		}
-		if firstGateReason == "" {
-			firstGateReason = gateReason
+		if reason := probeMissReasonForRecallGate(gate); reason != "" && firstGateReason == "" {
+			firstGateReason = reason
 		}
 	}
 	if hasEligible {

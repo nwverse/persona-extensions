@@ -708,4 +708,24 @@ func TestClaimsReadCache_TrimsInputFieldsAndPreservesOutputParity(t *testing.T) 
 	if !reflect.DeepEqual(rrCls, rrClsHit) {
 		t.Fatalf("container miss vs hit diverged")
 	}
+
+	// Without a ReadCache the on-mode fallback must still trim heavy Input fields.
+	srcNoCache := *src
+	srcNoCache.ReadCache = nil
+	rrNoCache := ReadingFromEntriesResolved(&srcNoCache, eRule.ID, []*entry.Entry{eRule}, settle.ClaimsContext{})
+	checkTrimmed("no-read-cache", rrNoCache, false)
+
+	// Dead merge-chain members appended to a live member take the same trim path.
+	dead := &entry.Entry{
+		ID: "synth-trim-dead", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.SelfReport, Text: "Synthetic superseded rule",
+		MergedInto: "missing-survivor", First: "2026-10-01", Last: "2026-10-02", Count: 1,
+	}
+	rrMixed := ReadingFromEntriesResolved(src, "synth-trim-mixed", []*entry.Entry{eRule, dead}, settle.ClaimsContext{})
+	checkTrimmed("live-plus-dead-members", rrMixed, false)
+
+	rrDeadOnly := ReadingFromEntriesResolved(&srcNoCache, dead.ID, []*entry.Entry{dead}, settle.ClaimsContext{})
+	if len(rrDeadOnly.Reading.Groups) != 0 {
+		t.Fatalf("dead-only merge chain must resolve to no claim groups, got %+v", rrDeadOnly.Reading.Groups)
+	}
 }

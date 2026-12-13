@@ -139,9 +139,15 @@ func RefreshWithOptions(st *store.State, s *State, now time.Time, opts RefreshOp
 // counter-example review does that) and get no suggestion.
 func refreshScoped(st *store.State, s *State, now time.Time, opts RefreshOptions) bool {
 	r := &Runner{StateDir: opts.StateDir, Logf: opts.Logf, ApplicabilityMerge: ApplicabilityMergeOn, ClaimsRead: opts.ClaimsRead}
-	lookupCache := store.NewEntryLookupCache(st)
-	defer lookupCache.Close()
-	claimsMode, claimsSrc := loadOverviewClaimsSourceWithLookup(st, opts.StateDir, r.claimsReadMode(), opts.Logf, lookupCache.Func())
+	claimsMode := r.claimsReadMode()
+	var lookupCache *store.EntryLookupCache
+	if claimsMode != curate.ClaimsReadOff {
+		lookupCache = store.NewEntryLookupCache(st)
+		defer lookupCache.Close()
+	}
+	// Func is nil-safe, so the off path does not allocate a pass-scoped
+	// cold-entry cache; loading stops before a claims source needs the lookup.
+	claimsMode, claimsSrc := loadOverviewClaimsSourceWithLookup(st, opts.StateDir, claimsMode, opts.Logf, lookupCache.Func())
 	var startUsed map[string]bool
 	if claimsMode != curate.ClaimsReadOff {
 		startUsed = usedSet(s)

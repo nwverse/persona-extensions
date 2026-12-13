@@ -1298,9 +1298,10 @@ func (a *WireUnavailableDropAudit) record(reason, id string) {
 }
 
 // RecordEntry evaluates one live st.Entries item using an already-computed
-// reading, own corrections, wire fold (at hubReincluded=false), and user
-// partial-exclusion verdict from a caller's primary pass.
-func (a *WireUnavailableDropAudit) RecordEntry(e *entry.Entry, reading settle.ClaimsReading, ownCorr []settle.ClaimsCorrection, w settle.WireApplicability, hasPartial bool, partialReason string) {
+// reading, own corrections, wire fold, and user partial-exclusion verdict from
+// a caller's primary pass. The drop audit always applies the hubReincluded=false
+// assumption; when the supplied fold used a different assumption, it is recomputed.
+func (a *WireUnavailableDropAudit) RecordEntry(e *entry.Entry, reading settle.ClaimsReading, ownCorr []settle.ClaimsCorrection, w settle.WireApplicability, hubReincluded bool, hasPartial bool, partialReason string) {
 	if !a.active() || e == nil || !Pageable(a.st, e) || !idRe.MatchString(e.ID) {
 		return
 	}
@@ -1314,6 +1315,9 @@ func (a *WireUnavailableDropAudit) RecordEntry(e *entry.Entry, reading settle.Cl
 	if exp, notYet := settle.ClaimsAllExpired(reading, ownCorr, a.asOfDay); exp || notYet {
 		a.record(string(settle.HideExpired), e.ID)
 		return
+	}
+	if hubReincluded {
+		w = memsrcFoldForWire(a.src, e.ID, reading, ownCorr, a.asOfDay, false)
 	}
 	if w.NoSend {
 		reason := w.NoSendReason
@@ -1427,7 +1431,7 @@ func AuditWireUnavailableDrops(st *store.State, extras []Extra, asOfDay string, 
 		if !w.NoSend {
 			hasPartial, partialReason = settle.ReadingHasUserPartialExclusion(res.Reading, res.Corrections, asOfDay)
 		}
-		acc.RecordEntry(e, res.Reading, res.Corrections, w, hasPartial, partialReason)
+		acc.RecordEntry(e, res.Reading, res.Corrections, w, false, hasPartial, partialReason)
 	}
 	return acc.FinishExtras(extras)
 }

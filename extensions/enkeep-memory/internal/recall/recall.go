@@ -183,36 +183,61 @@ func isWeakRelationEntry(st *store.State, e *entry.Entry, today string) bool {
 	return false
 }
 
+// EntryGateReason names the first recall admission gate that rejects an entry.
+type EntryGateReason string
+
+const (
+	EntryGateAllowed            EntryGateReason = ""
+	EntryGateNotLive            EntryGateReason = "not_live"
+	EntryGateCategory           EntryGateReason = "category"
+	EntryGateStatus             EntryGateReason = "status"
+	EntryGatePrivatePeople      EntryGateReason = "private_people"
+	EntryGateWorkOnlyLife       EntryGateReason = "work_only_life"
+	EntryGateWeakRelation       EntryGateReason = "weak_relation"
+	EntryGateGenericPeopleNoise EntryGateReason = "generic_people_noise"
+	EntryGateEphemeralExpired   EntryGateReason = "ephemeral_expired"
+)
+
+// CheckEntryGate returns the first pool admission gate that rejects e. It runs
+// the same predicates as usable, including contact-name normalization and
+// removed-contact filtering, so read-only diagnostics share one source of truth.
+func CheckEntryGate(st *store.State, e *entry.Entry, q Query, today string) EntryGateReason {
+	if e == nil || !e.Live() {
+		return EntryGateNotLive
+	}
+	if !e.Named(q.Categories) {
+		return EntryGateCategory
+	}
+	if _, ok := statusWeight[e.Status]; !ok && !e.Pinned {
+		return EntryGateStatus
+	}
+	if e.Facet == entry.People && (e.Part == entry.PartUserEval || e.Part == entry.PartInferred || e.Inferred) {
+		if !(q.IncludePrivatePeople && slices.Contains(q.Categories, entry.CatRelationships)) {
+			return EntryGatePrivatePeople
+		}
+	}
+	if e.Domain == entry.Life && st != nil && st.Onboarding != nil && st.Onboarding.Use == entry.Work {
+		return EntryGateWorkOnlyLife
+	}
+	if !e.Pinned && e.User == nil {
+		if isWeakRelationEntry(st, e, today) {
+			return EntryGateWeakRelation
+		}
+		if e.Facet == entry.People && entry.IsGenericPeopleNoise(e, contactName(st, e.Person)) {
+			return EntryGateGenericPeopleNoise
+		}
+	}
+	if today != "" && entry.EphemeralExpiredRecall(e, today) {
+		return EntryGateEphemeralExpired
+	}
+	return EntryGateAllowed
+}
+
 // usable is the pool's gate: live, its categories all named by the look-up (none: general entries only),
 // private people eval/inferred gated behind IncludePrivatePeople && relationships, not life content when the user
 // chose "work only", not an expired ephemeral entry (>= 14d), not a weak relation triple, and not generic HR noise.
 func usable(st *store.State, e *entry.Entry, q Query, today string) bool {
-	if !e.Live() || !e.Named(q.Categories) {
-		return false
-	}
-	if _, ok := statusWeight[e.Status]; !ok && !e.Pinned {
-		return false
-	}
-	if e.Facet == entry.People && (e.Part == entry.PartUserEval || e.Part == entry.PartInferred || e.Inferred) {
-		if !(q.IncludePrivatePeople && slices.Contains(q.Categories, entry.CatRelationships)) {
-			return false
-		}
-	}
-	if e.Domain == entry.Life && st.Onboarding != nil && st.Onboarding.Use == entry.Work {
-		return false
-	}
-	if !e.Pinned && e.User == nil {
-		if isWeakRelationEntry(st, e, today) {
-			return false
-		}
-		if e.Facet == entry.People && entry.IsGenericPeopleNoise(e, contactName(st, e.Person)) {
-			return false
-		}
-	}
-	if today != "" && entry.EphemeralExpiredRecall(e, today) {
-		return false
-	}
-	return true
+	return CheckEntryGate(st, e, q, today) == EntryGateAllowed
 }
 
 // Line is what an entry says in an answer: the user's own wording, else its exit wording, else its text; with when
