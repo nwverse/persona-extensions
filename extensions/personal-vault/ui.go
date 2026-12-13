@@ -127,14 +127,19 @@ func (app *vaultApp) configure(dataDir, vaultKey, locale string) {
 	app.dataDir = dataDir
 	app.vaultKey = vaultKey
 	app.locale = locale
-	app.lastActive = time.Time{}
-	app.autoLocked = false
-	app.state = openVault(dataDir, vaultKey)
+	app.reloadLocked()
 }
 
 func (app *vaultApp) reload() openResult {
 	app.mu.Lock()
 	defer app.mu.Unlock()
+	return app.reloadLocked()
+}
+
+func (app *vaultApp) reloadLocked() openResult {
+	if app.state.store != nil {
+		app.state.store.Lock()
+	}
 	app.lastActive = time.Time{}
 	app.autoLocked = false
 	app.state = openVault(app.dataDir, app.vaultKey)
@@ -261,12 +266,6 @@ func (app *vaultApp) finishRotationLocked(err error) error {
 func (app *vaultApp) render(_ context.Context, request *ext.UIRequest) (*wire.View, error) {
 	open, defaultLocale := app.snapshot()
 	l := langFor(cmp.Or(request.Locale, defaultLocale, "zh-Hans"))
-	if open.status == vaultLockedPassphrase {
-		return renderPassphraseUnlockView("", "", app.wasAutoLocked(), l), nil
-	}
-	if open.status != vaultReady || open.service == nil {
-		return renderBlockedView(open, l), nil
-	}
 	var st pageState
 	if err := request.DecodeState(&st); err != nil {
 		st = pageState{}
@@ -279,30 +278,16 @@ func (app *vaultApp) action(_ context.Context, request *ext.UIRequest) (*wire.Ac
 	open, defaultLocale := app.snapshot()
 	l := langFor(cmp.Or(request.Locale, defaultLocale, "zh-Hans"))
 
-	if request.Action == "refresh" {
-		open = app.reload()
-		if open.status == vaultLockedPassphrase {
-			return &wire.ActionResult{View: renderPassphraseUnlockView("", "", false, l)}, nil
-		}
-		if open.status != vaultReady || open.service == nil {
-			return &wire.ActionResult{View: renderBlockedView(open, l)}, nil
-		}
-		var st pageState
-		_ = request.DecodeState(&st)
-		st.clean()
-		st.Notice = ""
-		st.NoticeTone = ""
-		return &wire.ActionResult{View: app.renderState(open, request, st, l)}, nil
-	}
-
 	if open.status == vaultLockedPassphrase {
 		if request.Action == "unlock" {
 			return app.handleUnlockAction(request, l)
 		}
-		return nil, &ext.Error{Code: "invalid", Message: "Vault is locked"}
+		return &wire.ActionResult{View: app.renderBlockedView(open, l)}, nil
 	}
 
-	if open.status != vaultReady || open.service == nil {
+	if request.Action == "refresh" && open.status != vaultReady {
+		open = app.reload()
+	} else if open.status != vaultReady || open.service == nil {
 		return nil, &ext.Error{Code: "invalid", Message: "Vault is not ready"}
 	}
 
@@ -313,6 +298,9 @@ func (app *vaultApp) action(_ context.Context, request *ext.UIRequest) (*wire.Ac
 	st.clean()
 	st.Notice = ""
 	st.NoticeTone = ""
+	if request.Action == "refresh" {
+		return &wire.ActionResult{View: app.renderState(open, request, st, l)}, nil
+	}
 
 	verb, arg, _ := strings.Cut(request.Action, ":")
 	svc := open.service
@@ -571,12 +559,14 @@ func renderPassphraseUnlockView(notice, noticeTone string, autoLocked bool, l ui
 	return view
 }
 
-func renderBlockedView(open openResult, l uiLang) *wire.View {
+func (app *vaultApp) renderBlockedView(open openResult, l uiLang) *wire.View {
 	var title, subtitle, badgeText, badgeTone string
 	var items []wire.Component
 	var footer string
 
 	switch open.status {
+	case vaultLockedPassphrase:
+		return renderPassphraseUnlockView("", "", app.wasAutoLocked(), l)
 	case vaultMissingKey:
 		title = l.t("先设置本地加密密钥", "Set up your local encryption key")
 		subtitle = l.t("本地 AES-256-GCM 单文件加密，配置一次即可日常使用", "Local AES-256-GCM encrypted vault, configured once")
@@ -685,10 +675,13 @@ func renderBlockedView(open openResult, l uiLang) *wire.View {
 }
 
 func (app *vaultApp) renderState(open openResult, request *ext.UIRequest, st pageState, l uiLang) *wire.View {
+	if open.status != vaultReady || open.service == nil {
+		return app.renderBlockedView(open, l)
+	}
 	svc := open.service
 	owner, err := svc.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI})
 	if err != nil {
-		return renderBlockedView(openResult{status: classifyStoreError(err), vaultExists: true}, l)
+		return app.renderBlockedView(openResult{status: classifyStoreError(err), vaultExists: true}, l)
 	}
 
 	var view *wire.View

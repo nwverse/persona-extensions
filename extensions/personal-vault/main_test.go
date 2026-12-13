@@ -323,8 +323,12 @@ func TestPassphraseProbeUnlockManualAndIdleAutoLock(t *testing.T) {
 
 	// 2. While locked, UI mutations and MCP tools MUST fail closed!
 	var rpcErr *ext.Error
-	if err := host.Call("ui.action", uiParams("save_subject", map[string]string{"title": "X"}, ""), nil); !errors.As(err, &rpcErr) || rpcErr.Code != "invalid" {
-		t.Fatalf("locked UI mutation: got %v, want invalid", err)
+	var blocked wire.ActionResult
+	if err := host.Call("ui.action", uiParams("save_subject", map[string]string{"title": "X"}, ""), &blocked); err != nil {
+		t.Fatal(err)
+	}
+	if blocked.View == nil || blocked.View.State != "" || findAction(blocked.View, "unlock") == nil {
+		t.Fatal("locked mutation did not replace the page with the unlock view")
 	}
 	if err := host.Call("mcp_tools.call", wire.MCPToolCallParams{
 		Contribution: "personalvault_lookup",

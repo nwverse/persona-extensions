@@ -817,6 +817,82 @@ func TestSecuritySettingsEnableChangeDisablePassphrase(t *testing.T) {
 	}
 }
 
+func TestAutoLockReplacesRevealedPage(test *testing.T) {
+	app := newVaultApp()
+	now := time.Now()
+	app.now = func() time.Time { return now }
+	page := startVaultHostWithApp(test, app, "zh-Hans", testVaultKey, seedSampleVault(test))
+	if err := app.enablePassphrase("test-idle-passphrase"); err != nil {
+		test.Fatal(err)
+	}
+	page.act("open_pinned_profile:prof_work_delivery", nil)
+	_, revealed := page.act("reveal:on", nil)
+	if !strings.Contains(viewCodeText(revealed), "00012345678") {
+		test.Fatal("expected plaintext before auto-lock")
+	}
+	now = now.Add(15 * time.Minute)
+	for _, action := range []string{"reveal:off", "back:home", "tab", "lock_now", "refresh"} {
+		page.state = revealed.State
+		_, view := page.act(action, map[string]string{"tab": "contact"})
+		body := assertValidView(test, view, "00012345678", "示例路42号8楼", "公司收件")
+		if view.State != "" || findAction(view, "unlock") == nil || !strings.Contains(body, "已自动锁定") {
+			test.Fatalf("%s did not replace the stale page with an auto-lock prompt", action)
+		}
+	}
+}
+
+func TestRefreshPreservesSessionAndReplacementLocksOldStore(test *testing.T) {
+	app := newVaultApp()
+	page := startVaultHostWithApp(test, app, "en", testVaultKey, seedSampleVault(test))
+	const passphrase = "test-reload-passphrase"
+	if err := app.enablePassphrase(passphrase); err != nil {
+		test.Fatal(err)
+	}
+	page.act("open_record:rec_phone", nil)
+	before, _ := app.snapshot()
+	_, view := page.act("refresh", nil)
+	after, _ := app.snapshot()
+	if after.status != vaultReady || after.service != before.service || before.store.IsLocked() || findAction(view, "reveal:on") == nil {
+		test.Error("refresh discarded the unlocked record page or its session")
+	}
+	for _, replace := range []string{"reload", "configure"} {
+		old, _ := app.snapshot()
+		if old.status != vaultReady {
+			test.Fatal("expected an unlocked session before replacement")
+		}
+		if replace == "reload" {
+			app.reload()
+		} else {
+			app.configure(page.dataDir, testVaultKey, "en")
+		}
+		if !old.store.IsLocked() {
+			test.Errorf("%s retained the old KEK", replace)
+		}
+		if _, err := old.service.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI}); !errors.Is(err, store.ErrLocked) {
+			test.Errorf("%s left the old session readable: %v", replace, err)
+		}
+		page.act("unlock", map[string]string{"passphrase": passphrase})
+	}
+}
+
+func TestRenderAfterConcurrentLock(test *testing.T) {
+	app := newVaultApp()
+	now := time.Now()
+	app.now = func() time.Time { return now }
+	startVaultHostWithApp(test, app, "en", testVaultKey, seedSampleVault(test))
+	if err := app.enablePassphrase("test-concurrent-passphrase"); err != nil {
+		test.Fatal(err)
+	}
+	open, _ := app.snapshot()
+	now = now.Add(15 * time.Minute)
+	app.snapshot()
+	view := app.renderState(open, &ext.UIRequest{}, pageState{Screen: screenRecord, ID: "rec_phone", Reveal: true}, langFor("en"))
+	body := assertValidView(test, view, "00012345678", "Vault unavailable", "Could not access local storage")
+	if view.State != "" || findAction(view, "unlock") == nil || !strings.Contains(body, "auto-locked") {
+		test.Fatal("render racing with auto-lock did not return an unlock prompt")
+	}
+}
+
 func TestPassphraseRotationDirectorySyncWarning(test *testing.T) {
 	const first, second = "first-test-passphrase", "second-test-passphrase"
 	dir := test.TempDir()
