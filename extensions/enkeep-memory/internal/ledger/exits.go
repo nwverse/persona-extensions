@@ -226,10 +226,14 @@ func toResidentItemWithOptions(s *State, st *store.State, r *LedgerRule, asOfDay
 		if vis.Tier == VisibilityTier1RecallActive || r.Status == StatusProposed {
 			item.VisibilityTier = int(vis.Tier)
 			item.RecallQualified = vis.RecallQualified
-			item.ScenarioTags = entry.NormalizeScenarioTags(r.ScenarioTags)
-			item.Situation = strings.TrimSpace(r.Situation)
+			if !item.HotSlotEligible {
+				// Band 0 winners keep their legacy carrier text metadata so the
+				// standing compiler and byte budget see exactly the old input.
+				item.ScenarioTags = entry.NormalizeScenarioTags(r.ScenarioTags)
+				item.Situation = strings.TrimSpace(r.Situation)
+			}
 		}
-		if vis.Tier == VisibilityTier1RecallActive {
+		if vis.Tier == VisibilityTier1RecallActive && !item.HotSlotEligible {
 			proj := projectLedgerBacking(r, st)
 			item.BackingFacet = proj.Facet
 			item.Subjects = proj.MergeSubjects(item.Subjects)

@@ -1116,7 +1116,9 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 		}
 		if root.Status == entry.Stable {
 			p.StableBacking = true
-			p.StableBackingCount++
+			if root.Live() {
+				p.StableBackingCount++
+			}
 		}
 		if strings.EqualFold(root.Type, "correction") {
 			p.HighStart = true
@@ -1556,10 +1558,17 @@ func (s *State) classifyVisibilityWithOptions(r *LedgerRule, st *store.State, as
 	if s != nil && s.IsRuleTombstoned(r) {
 		return withhold("lineage_tombstone")
 	}
-	if reason := recallTextSafetyBlock(r, st); reason != "" {
-		return withhold(reason)
-	}
+	confirmedHard := r.Status == StatusHard && IsConfirmedHardRule(r)
 	confirmed := IsUserOrSeedConfirmed(r)
+	// Explicit user/seed authority takes precedence over heuristic text shells,
+	// matching standingQualifiedWithReason. Confirmed hard rules were already
+	// checked by the hard-aware tombstone policy above; every other unconfirmed
+	// rule must pass the text safety floor.
+	if !confirmed {
+		if reason := recallTextSafetyBlock(r, st); reason != "" {
+			return withhold(reason)
+		}
+	}
 	if polPerm := EffectivePermissionPolarity(r); polPerm == PermissionGrantOrRelax && !confirmed {
 		return withhold("permission_grant_or_relax")
 	}
@@ -1574,29 +1583,38 @@ func (s *State) classifyVisibilityWithOptions(r *LedgerRule, st *store.State, as
 	if r.Status.StandingEligible() {
 		standingOK, standingReason = s.standingQualifiedWithReason(r, st, asOfDay, pol, preserveCoreProfile)
 	}
+	meetsAOK, _, _ := s.meetsSchemeA(r, st, asOfDay, preserveCoreProfile)
 	res.StandingQualified = standingOK
 	res.StandingDisqualified = !standingOK
 	res.HotSlotEligible = s.hotSlotEligible(r, st, asOfDay, pol, preserveCoreProfile)
 	res.RecallQualified = recallEvidenceQualified(r, prov)
 
 	switch {
-	case r.Status == StatusHard && IsConfirmedHardRule(r):
+	case confirmedHard:
 		res.Tier = VisibilityTier3Hard
 	case IsAutoHardRule(r) && standingOK:
 		res.Tier = VisibilityTier3Hard
-	case confirmed:
-		res.Tier = VisibilityTier2StandingCandidate
-	default:
-		if ok, _, _ := s.meetsSchemeA(r, st, asOfDay, preserveCoreProfile); ok {
+	case r.Status == StatusProposed:
+		// A proposed rule never becomes a standing candidate merely because its
+		// evidence would satisfy the standing gate. It stays recall-active until
+		// the lifecycle transition promotes it to active/hard.
+		if confirmed || meetsAOK || res.RecallQualified {
+			res.Tier = VisibilityTier1RecallActive
+		}
+	case r.Status.StandingEligible():
+		switch {
+		case standingOK, confirmed, meetsAOK:
 			res.Tier = VisibilityTier2StandingCandidate
-		} else if res.RecallQualified {
+		default:
+			// Legacy active rules that fail the automatic standing gate still keep
+			// their existing recall presence after passing the Tier 0 floor.
 			res.Tier = VisibilityTier1RecallActive
 		}
 	}
 	if res.Tier == VisibilityTier0Withheld {
-		// A standing-eligible rule can fail the automatic promotion gate without
-		// meeting the narrower recall evidence predicate; both reasons are useful.
-		if standingReason == "" {
+		// A proposed rule with insufficient evidence and no confirmed authority
+		// stays withheld; the reason records the failed standing/recall basis.
+		if standingReason == "" || standingReason == "inactive" {
 			standingReason = "recall_evidence_insufficient"
 		}
 		return withhold(standingReason)

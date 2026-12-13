@@ -2,10 +2,13 @@ package memsrc
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -183,5 +186,207 @@ func TestStableBehaviorRecallRankAndSubjectExtraction(t *testing.T) {
 	worldSubjects := Subjects(st, world)
 	if !slices.Contains(worldSubjects, "amber-analyzer") {
 		t.Errorf("substantive world subjects %v missing extracted identifier", worldSubjects)
+	}
+}
+
+func highRankCoveredFixture(id string) *entry.Entry {
+	return &entry.Entry{
+		ID:       id,
+		Facet:    entry.Workflow,
+		Status:   entry.Stable,
+		Origin:   entry.Behavior,
+		Text:     "Verify the synthetic durable fixture before delivery.",
+		Count:    50,
+		Kinds:    []string{"S1", "S2", "S3"},
+		Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}, {Kind: entry.ScopeGlobal}, {Kind: entry.ScopeGlobal}},
+		Flags:    []string{"durable"},
+		Verdicts: []entry.Verdict{{By: "user", Mark: "right"}},
+	}
+}
+
+func TestCoveredL0CapIncludesProposedActiveAndHardRules(t *testing.T) {
+	t.Setenv(ledger.RecallTier1Env, "1")
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	ids := []string{"e-covered-proposed", "e-covered-active", "e-covered-hard", "e-uncovered-high"}
+	for _, id := range ids {
+		st.Entries[id] = highRankCoveredFixture(id)
+	}
+	extras := []Extra{{LedgerItems: []entry.ResidentLedgerItem{
+		{
+			ID: "lr-covered-proposed", Kind: entry.LedgerKindRule, Status: entry.LedgerStatusProposed,
+			Text: "Verify the synthetic proposed representative.", RecallQualified: true,
+			VisibilityTier: int(ledger.VisibilityTier1RecallActive), CoveredIDs: []string{ids[0]},
+		},
+		{
+			ID: "lr-covered-active", Kind: entry.LedgerKindRule, Status: entry.LedgerStatusActive,
+			Text: "Verify the synthetic active representative.", CoveredIDs: []string{ids[1]},
+		},
+		{
+			ID: "lr-covered-hard", Kind: entry.LedgerKindRule, Status: entry.LedgerStatusHard,
+			Text: "Verify the synthetic hard representative.", HardReason: "user_confirmed",
+			CoveredIDs: []string{ids[2]},
+		},
+	}}}
+	base := buildPoolBase(st, nil, extras, false, "2026-12-12", "", false, nil, nil, false)
+	rankByID := map[string]int32{}
+	for _, ci := range base.items {
+		if ci.e != nil {
+			rankByID[ci.e.ID] = ci.rank
+		}
+	}
+	for _, id := range ids[:3] {
+		if rankByID[id] > 600 {
+			t.Errorf("covered L0 %s rank = %d, want <= 600", id, rankByID[id])
+		}
+	}
+	if rankByID[ids[3]] <= 600 {
+		t.Fatalf("uncovered high-rank fixture rank = %d; test cannot prove selective cap", rankByID[ids[3]])
+	}
+
+	page, _, err := PageWith(st, nil, extras, Params{Contribution: "memory", Limit: 500, ResidentBytes: 64, AsOfDay: "2026-12-12"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids[:3] {
+		var found *Entry
+		for i := range page.Entries {
+			if page.Entries[i].ID == id {
+				found = &page.Entries[i]
+				break
+			}
+		}
+		if found == nil {
+			t.Errorf("covered L0 %s missing from page", id)
+			continue
+		}
+		if found.Standing {
+			t.Errorf("covered L0 %s unexpectedly became a standing test winner", id)
+		}
+		if found.Rank > 600 {
+			t.Errorf("page L0 %s rank = %d, want <= 600", id, found.Rank)
+		}
+	}
+}
+
+func pageEntryByID(entries []Entry, id string) *Entry {
+	for i := range entries {
+		if entries[i].ID == id {
+			return &entries[i]
+		}
+	}
+	return nil
+}
+
+func TestPagePoolCacheInvalidatesWhenRecallTierChanges(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	for i := 0; i < 70; i++ {
+		id := fmt.Sprintf("e-cache-fill-%03d", i)
+		st.Entries[id] = &entry.Entry{
+			ID: id, Facet: entry.Workflow, Status: entry.Stable, Origin: entry.Behavior,
+			Text: "Synthetic filler entry for deterministic cache coverage.",
+		}
+	}
+	extras := []Extra{{LedgerItems: []entry.ResidentLedgerItem{{
+		ID: "lr-cache-tier", Kind: entry.LedgerKindRule, Status: entry.LedgerStatusProposed,
+		Scope: "project:amber-kiln", Text: "Verify the synthetic cache fixture.",
+		RecallQualified: true, VisibilityTier: int(ledger.VisibilityTier1RecallActive),
+		BackingFacet: string(entry.Workflow), ScenarioTags: []string{entry.ScenarioVerifyGate},
+		StandingDisqualified: true,
+	}}}}
+	params := Params{Contribution: "memory", Limit: 500, AsOfDay: "2026-12-12", ExtrasGen: 1}
+
+	t.Setenv(ledger.RecallTier1Env, "0")
+	baseKeyOff := makePoolBaseKey(st, nil, extras, "2026-12-12")
+	fastKeyOff := makePoolFastKey(st, nil, extras, 1, false, "2026-12-12", "", false, "", false, "")
+	off, _, err := PageWith(st, nil, extras, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offEntry := pageEntryByID(off.Entries, "lr-cache-tier")
+	if offEntry == nil || offEntry.Status != "candidate" {
+		t.Fatalf("off cache entry = %+v", offEntry)
+	}
+
+	t.Setenv(ledger.RecallTier1Env, "1")
+	baseKeyOn := makePoolBaseKey(st, nil, extras, "2026-12-12")
+	fastKeyOn := makePoolFastKey(st, nil, extras, 1, false, "2026-12-12", "", false, "", false, "")
+	if baseKeyOff == baseKeyOn || fastKeyOff == fastKeyOn {
+		t.Fatal("pool cache keys do not include the recall rollout state")
+	}
+	on, _, err := PageWith(st, nil, extras, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onEntry := pageEntryByID(on.Entries, "lr-cache-tier")
+	if onEntry == nil || onEntry.Status != "active" || onEntry.Facet != string(entry.Workflow) {
+		t.Fatalf("on cache entry = %+v", onEntry)
+	}
+	if !slices.Contains(onEntry.Subjects, "verify") {
+		t.Fatalf("on cache subjects %v missing scenario word", onEntry.Subjects)
+	}
+}
+
+func TestUnifiedRecallRendersInheritedSituationExceptForHotWinners(t *testing.T) {
+	t.Setenv(ledger.RecallTier1Env, "1")
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	base := entry.ResidentLedgerItem{
+		Kind: entry.LedgerKindRule, Status: entry.LedgerStatusProposed,
+		Text: "Verify the synthetic handoff fixture.", RecallQualified: true,
+		VisibilityTier: int(ledger.VisibilityTier1RecallActive),
+	}
+	withSituation := base
+	withSituation.ID = "lr-unified-situation"
+	withSituation.Situation = "before the synthetic handoff"
+	hot := base
+	hot.ID = "lr-unified-hot"
+	hot.Situation = "hot-only situation must stay out"
+	hot.HotSlotEligible = true
+	got := ledgerPoolItemsWithUnified(st, []entry.ResidentLedgerItem{withSituation, hot}, nil, map[string]bool{},
+		true, exitline.Options{Lang: "en"}, "2026-12-12", nil, nil, false, false)
+	sitEntry := poolEntryByID(t, got, withSituation.ID)
+	if !strings.Contains(strings.ToLower(sitEntry.Text), "before the synthetic handoff") {
+		t.Errorf("unified text %q missing inherited situation", sitEntry.Text)
+	}
+	hotEntry := poolEntryByID(t, got, hot.ID)
+	if strings.Contains(strings.ToLower(hotEntry.Text), "hot-only situation") {
+		t.Errorf("hot-slot unified text %q injected recall situation", hotEntry.Text)
+	}
+}
+
+func TestMultiBackingSubjectsKeepScenarioAndProjectScope(t *testing.T) {
+	t.Setenv(ledger.RecallTier1Env, "1")
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	covered := make([]string, 0, 20)
+	for i := 0; i < 20; i++ {
+		id := fmt.Sprintf("e-multi-backing-%02d", i)
+		covered = append(covered, id)
+		scopes := []entry.Scope{{Kind: entry.ScopeProject, Name: "amber-kiln"}}
+		if i == 19 {
+			scopes = append(scopes, entry.Scope{Kind: entry.ScopeProject, Name: "global"})
+		}
+		st.Entries[id] = &entry.Entry{
+			ID: id, Facet: entry.Workflow, Status: entry.Stable, Origin: entry.Behavior,
+			Text:   "Synthetic backing evidence for subject projection.",
+			Object: fmt.Sprintf("synthetic-object-%02d", i), Scopes: scopes,
+		}
+	}
+	r := entry.ResidentLedgerItem{
+		ID: "lr-multi-backing", Kind: entry.LedgerKindRule, Status: entry.LedgerStatusProposed,
+		Scope: "project:amber-kiln", Text: "Check the synthetic fixture.",
+		RecallQualified: true, VisibilityTier: int(ledger.VisibilityTier1RecallActive),
+		ScenarioTags: []string{entry.ScenarioVerifyGate}, CoveredIDs: covered,
+	}
+	got := ledgerPoolItems(st, []entry.ResidentLedgerItem{r}, nil, map[string]bool{})
+	e := poolEntryByID(t, got, r.ID)
+	if len(e.Subjects) > MaxSubjects {
+		t.Fatalf("subject count = %d, want <= %d", len(e.Subjects), MaxSubjects)
+	}
+	for _, want := range []string{"验收", "检查", "verify", "scope:project:amber-kiln"} {
+		if !slices.Contains(e.Subjects, want) {
+			t.Errorf("multi-backing subjects %v missing %q", e.Subjects, want)
+		}
+	}
+	if slices.Contains(e.Subjects, "scope:project:global") {
+		t.Errorf("multi-backing subjects leaked a global project marker: %v", e.Subjects)
 	}
 }

@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -43,10 +44,14 @@ func TestRecallVisibilitySafetyFloorBlocksEveryWithheldClass(t *testing.T) {
 	seed.Origin = OriginSeedHypothesis
 	retired := recallTestRule("lr-retired", "Verify the synthetic retired fixture before continuing.", "global", PermissionRestrictOrVerify)
 	retired.Status = StatusRetired
+	demoted := recallTestRule("lr-demoted", "Verify the synthetic demoted fixture before continuing.", "global", PermissionRestrictOrVerify)
+	demoted.Status = StatusDemoted
+	noQuote := recallTestRule("lr-no-quote", "Verify the synthetic uncorroborated fixture before continuing.", "global", PermissionRestrictOrVerify)
+	noQuote.HydratedWeeks = nil
 	adhoc := recallTestRule("lr-adhoc", "Build #402 failed on the synthetic worker due to an expired certificate.", "global", PermissionRestrictOrVerify)
 	script := recallTestRule("lr-script", "When labeling jars after a seal check, always use the exact canned phrasing 'Small-batch'", "global", PermissionNeutral)
 	tombstoned := recallTestRule("lr-tomb", "Verify the synthetic rejected fixture before continuing.", "global", PermissionRestrictOrVerify)
-	for _, r := range []*LedgerRule{safe, grant, seed, retired, adhoc, script, tombstoned} {
+	for _, r := range []*LedgerRule{safe, grant, seed, retired, demoted, noQuote, adhoc, script, tombstoned} {
 		s.Rules[r.ID] = r
 	}
 	s.AddLineageTombstone(entry.NewLineageTombstone("lr-tomb", []string{"e-lr-tomb"}, "2026-12-12", "user_rejected"))
@@ -61,6 +66,8 @@ func TestRecallVisibilitySafetyFloorBlocksEveryWithheldClass(t *testing.T) {
 		{"unconfirmed_grant_or_relax", grant},
 		{"seed_hypothesis", seed},
 		{"retired", retired},
+		{"demoted", demoted},
+		{"zero_owner_quotes", noQuote},
 		{"adhoc_shell", adhoc},
 		{"reporting_script", script},
 		{"lineage_tombstone", tombstoned},
@@ -84,7 +91,7 @@ func TestRecallVisibilitySafetyFloorBlocksEveryWithheldClass(t *testing.T) {
 	if !seen[safe.ID] {
 		t.Fatal("safe non-global rule missing from recall export")
 	}
-	for _, id := range []string{grant.ID, seed.ID, retired.ID, adhoc.ID, script.ID, tombstoned.ID} {
+	for _, id := range []string{grant.ID, seed.ID, retired.ID, demoted.ID, noQuote.ID, adhoc.ID, script.ID, tombstoned.ID} {
 		if seen[id] {
 			t.Errorf("withheld rule %s leaked into recall export", id)
 		}
@@ -253,5 +260,161 @@ func TestRecallTierSwitchOffLeavesAdditiveProjectionZero(t *testing.T) {
 	if it.RecallQualified || it.VisibilityTier != 0 || it.BackingFacet != "" || it.Situation != "" ||
 		it.Action != "" || len(it.ScenarioTags) != 0 {
 		t.Fatalf("switch-off projection gained additive fields: %+v", it)
+	}
+}
+
+func TestProposedRuleMeetingStandingEvidenceRemainsRecallOnly(t *testing.T) {
+	t.Setenv(RecallTier1Env, "1")
+	s := NewState()
+	r := recallTestRule("lr-proposed-scheme-a", "Always verify the synthetic fixture before delivery.", "global", PermissionRestrictOrVerify)
+	r.HydratedWeeks = []string{
+		entry.ISOWeekOfDay("2026-11-17"),
+		entry.ISOWeekOfDay("2026-11-24"),
+		entry.ISOWeekOfDay("2026-12-01"),
+	}
+	r.HydratedSceneTypes = []string{entry.SceneAssistantChat, entry.SceneMultiWorkspace}
+	s.Rules[r.ID] = r
+	if ok, _, reason := s.meetsSchemeA(r, nil, "2026-12-12", false); !ok {
+		t.Fatalf("test precondition failed: proposed rule does not meet standing evidence: %s", reason)
+	}
+	vis := s.ClassifyVisibility(r, nil, "2026-12-12", recallTestPolicy())
+	if vis.Tier != VisibilityTier1RecallActive || vis.StandingQualified {
+		t.Fatalf("proposed scheme-A rule = %+v, want tier 1 and no standing qualification", vis)
+	}
+	for _, item := range s.ExportResidentWithPolicy(nil, "2026-12-12", recallTestPolicy()) {
+		if item.ID == r.ID {
+			if item.VisibilityTier != int(VisibilityTier1RecallActive) || !item.RecallQualified {
+				t.Fatalf("proposed scheme-A export lost recall projection: %+v", item)
+			}
+			return
+		}
+	}
+	t.Fatal("proposed scheme-A rule missing from recall export")
+}
+
+func TestConfirmedRulesAreExemptFromHeuristicTextWithholding(t *testing.T) {
+	t.Setenv(RecallTier1Env, "1")
+	s := NewState()
+	script := "When labeling jars after a seal check, always use the exact canned phrasing 'Small-batch'"
+	active := recallTestRule("lr-confirmed-active-script", script, "global", PermissionNeutral)
+	active.Status = StatusActive
+	active.Origin = OriginUserAuthored
+	active.ConfirmedBy = "user"
+	hard := recallTestRule("lr-confirmed-hard-script", script, "global", PermissionNeutral)
+	hard.Status = StatusHard
+	hard.Origin = OriginUserAuthored
+	hard.ConfirmedBy = "user"
+	hard.HardReason = HardUserConfirmed
+	for _, r := range []*LedgerRule{active, hard} {
+		s.Rules[r.ID] = r
+		vis := s.ClassifyVisibility(r, nil, "2026-12-12", recallTestPolicy())
+		if !vis.RecallEligible || !vis.StandingQualified {
+			t.Errorf("%s confirmed rule was withheld from standing: %+v", r.ID, vis)
+		}
+	}
+	standing := s.ExportStandingAsOf(nil, "2026-12-12", recallTestPolicy())
+	seen := map[string]bool{}
+	for _, item := range standing {
+		seen[item.ID] = true
+	}
+	if !seen[active.ID] || !seen[hard.ID] {
+		t.Fatalf("confirmed rules missing from standing export: %v", seen)
+	}
+}
+
+func TestWeakActiveRuleIsRetainedAsRecallActive(t *testing.T) {
+	t.Setenv(RecallTier1Env, "1")
+	s := NewState()
+	r := recallTestRule("lr-weak-active", "Verify the synthetic weak fixture before delivery.", "global", PermissionRestrictOrVerify)
+	r.Status = StatusActive
+	r.HydratedWeeks = r.HydratedWeeks[:1]
+	r.HydratedSceneTypes = nil
+	s.Rules[r.ID] = r
+	if s.StandingQualified(r, nil, "2026-12-12", recallTestPolicy()) {
+		t.Fatal("test precondition failed: weak active rule unexpectedly qualifies for standing")
+	}
+	vis := s.ClassifyVisibility(r, nil, "2026-12-12", recallTestPolicy())
+	if vis.Tier != VisibilityTier1RecallActive || !vis.RecallEligible || vis.RecallQualified {
+		t.Fatalf("weak active classification = %+v, want recall-active fallback without G1 evidence", vis)
+	}
+	items := s.ExportResidentWithPolicy(nil, "2026-12-12", recallTestPolicy())
+	for _, item := range items {
+		if item.ID == r.ID && item.VisibilityTier == int(VisibilityTier1RecallActive) {
+			return
+		}
+	}
+	t.Fatal("weak active rule missing from recall export")
+}
+
+func TestHotSlotProjectionKeepsLegacyStandingMetadata(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{
+		"e-lr-hot": {
+			ID:        "e-lr-hot",
+			Facet:     entry.Workflow,
+			Status:    entry.Stable,
+			Origin:    entry.Behavior,
+			Type:      "correction",
+			Text:      "Synthetic direct correction backing.",
+			Situation: "inherited hot situation",
+			Exception: "inherited hot exception",
+			Object:    "amber-kiln",
+			Scopes:    []entry.Scope{{Kind: entry.ScopeProject, Name: "amber-kiln"}},
+			Evidence:  []entry.Evidence{recallOwnerEvidence("2026-12-11")},
+		},
+	}}
+	s := NewState()
+	r := recallTestRule("lr-hot-standing", "Verify the synthetic hot fixture before continuing.", "global", PermissionRestrictOrVerify)
+	r.EvidenceIDs = []string{"e-lr-hot"}
+	r.LastEvidenceAt = "2026-12-11"
+	r.LastViolationAt = "2026-12-11"
+	r.ViolationCount = 1
+	r.ViolationDays = []string{"2026-12-11"}
+	r.Origin = OriginUserAuthored
+	r.ConfirmedBy = "user"
+	r.ScenarioTags = []string{entry.ScenarioVerifyGate}
+	s.Rules[r.ID] = r
+	pol := recallTestPolicy()
+
+	t.Setenv(RecallTier1Env, "0")
+	if !s.HotSlotEligible(r, st, "2026-12-12", pol) {
+		blocked, reason := s.isRuleBlockedBySafetyGates(r, st, false)
+		prov := CollectRuleProvenance(r, st)
+		t.Fatalf("test precondition failed: rule is not hot-slot eligible: blocked=%t reason=%q quotes=%d high=%t latest=%q class=%q",
+			blocked, reason, prov.NonS6UserQuotes, prov.HighStart, prov.LatestActivityDay, ruleMemoryClassV06(r, st, false))
+	}
+	offItems := s.ExportResidentWithPolicy(st, "2026-12-12", pol)
+	t.Setenv(RecallTier1Env, "1")
+	onItems := s.ExportResidentWithPolicy(st, "2026-12-12", pol)
+	find := func(items []entry.ResidentLedgerItem) entry.ResidentLedgerItem {
+		for _, item := range items {
+			if item.ID == r.ID {
+				return item
+			}
+		}
+		t.Fatalf("hot rule missing from export")
+		return entry.ResidentLedgerItem{}
+	}
+	off := find(offItems)
+	on := find(onItems)
+	if !on.HotSlotEligible {
+		t.Fatal("hot rule lost HotSlotEligible after enablement")
+	}
+	on.VisibilityTier = 0
+	on.RecallQualified = false
+	if !reflect.DeepEqual(off, on) {
+		t.Fatalf("hot-slot carrier metadata changed:\noff=%+v\non =%+v", off, on)
+	}
+}
+
+func TestScopeSubjectsCanonicalizeNestedAndGlobalNames(t *testing.T) {
+	if got := ledgerScopeSubjects("project:global"); len(got) != 0 {
+		t.Fatalf("project:global produced subjects %v", got)
+	}
+	if got := entryScopeSubjects(entry.Scope{Kind: entry.ScopeProject, Name: "global"}); len(got) != 0 {
+		t.Fatalf("global backing scope produced subjects %v", got)
+	}
+	got := ledgerScopeSubjects("project:scope:project:Amber-Kiln")
+	if !slices.Contains(got, "scope:project:amber-kiln") || slices.Contains(got, "scope:project:global") {
+		t.Fatalf("nested project scope subjects = %v", got)
 	}
 }

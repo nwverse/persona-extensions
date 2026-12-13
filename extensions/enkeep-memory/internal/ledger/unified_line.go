@@ -93,6 +93,9 @@ func (s *State) FormatResidentLines(st *store.State, asOfDay string, pol Policy,
 	}
 	return formatFilteredUnified(s, st, asOf, opts, func(r *LedgerRule) bool {
 		return s.keepResidentExportRule(r, st, asOf, pol, opts.PreserveCoreProfileClass)
+	}, func(r *LedgerRule) bool {
+		// Band 0 hot-slot winners keep their legacy carrier situation/exception.
+		return !s.hotSlotEligible(r, st, asOf, pol, opts.PreserveCoreProfileClass)
 	})
 }
 
@@ -106,7 +109,7 @@ func (s *State) FormatAllLines(st *store.State, asOfDay string, pol Policy, opts
 	}
 	return formatFilteredUnified(s, st, asOf, opts, func(r *LedgerRule) bool {
 		return r.MergedInto == "" && r.Status != StatusRetired && strings.TrimSpace(r.EffectiveText()) != ""
-	})
+	}, nil)
 }
 
 // ExportResidentWithOptions projects resident-eligible ledger rules into the
@@ -212,6 +215,10 @@ func ruleToExitItem(st *store.State, r *LedgerRule, ctx settle.ClaimsContext) ex
 }
 
 func ruleToExitItemWithSource(st *store.State, r *LedgerRule, ctx settle.ClaimsContext, src *exitline.ClaimsSource) exitline.Item {
+	return ruleToExitItemWithProjection(st, r, ctx, src, true)
+}
+
+func ruleToExitItemWithProjection(st *store.State, r *LedgerRule, ctx settle.ClaimsContext, src *exitline.ClaimsSource, allowRecallProjection bool) exitline.Item {
 	body := strings.TrimSpace(r.Text)
 	if body == "" {
 		body = strings.TrimSpace(r.EffectiveText())
@@ -242,14 +249,15 @@ func ruleToExitItemWithSource(st *store.State, r *LedgerRule, ctx settle.ClaimsC
 	} else if sc := exitline.HumanScopeLabel(r.Scope); sc != "" {
 		item.Situation = sc
 	}
-	if RecallTier1Enabled() && r.Status == StatusProposed {
+	if allowRecallProjection && RecallTier1Enabled() && r.Status == StatusProposed {
+		projectionBody := strings.TrimSpace(r.EffectiveText())
 		if sit := strings.TrimSpace(r.Situation); sit != "" {
 			item.Situation = sit
-		} else if sit := shortestBackingSituation(r.Text, backing); sit != "" {
+		} else if sit := shortestBackingSituation(projectionBody, backing); sit != "" {
 			item.Situation = sit
 		}
 		if item.Exception == "" {
-			item.Exception = uniqueBackingException(r.Text, backing)
+			item.Exception = uniqueBackingException(projectionBody, backing)
 		}
 	}
 	return item
@@ -275,7 +283,7 @@ func ledgerBackingEntries(st *store.State, ids []string) []*entry.Entry {
 	return out
 }
 
-func formatFilteredUnified(s *State, st *store.State, asOf string, opts ExportOptions, keep func(*LedgerRule) bool) []FormattedRule {
+func formatFilteredUnified(s *State, st *store.State, asOf string, opts ExportOptions, keep func(*LedgerRule) bool, allowProjection func(*LedgerRule) bool) []FormattedRule {
 	if s == nil || len(s.Rules) == 0 {
 		return nil
 	}
@@ -291,7 +299,8 @@ func formatFilteredUnified(s *State, st *store.State, asOf string, opts ExportOp
 	byID := make(map[string]*LedgerRule, len(rules))
 	for _, r := range rules {
 		byID[r.ID] = r
-		items = append(items, ruleToExitItemWithSource(st, r, opts.ClaimsCtx, opts.ClaimsSource))
+		allow := allowProjection == nil || allowProjection(r)
+		items = append(items, ruleToExitItemWithProjection(st, r, opts.ClaimsCtx, opts.ClaimsSource, allow))
 	}
 	results, stats := exitline.FormatLines(items, lineOpts)
 	if opts.Audit != nil {
@@ -357,7 +366,7 @@ func projectLedgerBacking(r *LedgerRule, st *store.State) ledgerBackingProjectio
 	seenSubjects := make(map[string]bool)
 	addSubject := func(raw string) {
 		raw = strings.TrimSpace(raw)
-		if raw == "" || len(raw) > entryMaxSubjectBytes || len(subjects) >= entryMaxSubjects {
+		if raw == "" || len(raw) > entryMaxSubjectBytes {
 			return
 		}
 		key := strings.ToLower(raw)
@@ -548,17 +557,22 @@ func ledgerScopeSubjects(scope string) []string {
 		return nil
 	}
 	kind, name := splitScopeToken(scope)
+	name = canonicalScopeName(name)
 	if name == "" {
-		return []string{scope}
+		return nil
 	}
-	return scopeTerms(kind, name, scope)
+	return scopeTerms(kind, name)
 }
 
 func entryScopeSubjects(scope entry.Scope) []string {
-	if strings.TrimSpace(scope.Name) == "" || scope.Kind == entry.ScopeGlobal {
+	if strings.TrimSpace(scope.Name) == "" || strings.EqualFold(scope.Kind, entry.ScopeGlobal) {
 		return nil
 	}
-	return scopeTerms(strings.TrimSpace(scope.Kind), strings.TrimSpace(scope.Name), "")
+	name := canonicalScopeName(scope.Name)
+	if name == "" {
+		return nil
+	}
+	return scopeTerms(strings.ToLower(strings.TrimSpace(scope.Kind)), name)
 }
 
 func splitScopeToken(token string) (kind, name string) {
@@ -579,16 +593,40 @@ func splitScopeToken(token string) (kind, name string) {
 	return "", token
 }
 
-func scopeTerms(kind, name, original string) []string {
+// canonicalScopeName strips nested scope prefixes and rejects placeholders that
+// would otherwise produce markers such as scope:project:global.
+func canonicalScopeName(raw string) string {
+	s := strings.TrimSpace(raw)
+	for i := 0; i < 6; i++ {
+		lower := strings.ToLower(s)
+		stripped := false
+		for _, prefix := range []string{"scope:project:", "project:", "runtime:", "object:"} {
+			if strings.HasPrefix(lower, prefix) {
+				s = strings.TrimSpace(s[len(prefix):])
+				stripped = true
+				break
+			}
+		}
+		if !stripped {
+			break
+		}
+	}
+	s = strings.ToLower(strings.TrimSpace(s))
+	switch s {
+	case "", "global", "project", "runtime", "object":
+		return ""
+	default:
+		return s
+	}
+}
+
+func scopeTerms(kind, name string) []string {
 	kind = strings.ToLower(strings.TrimSpace(kind))
-	name = strings.TrimSpace(name)
+	name = canonicalScopeName(name)
 	if name == "" {
 		return nil
 	}
 	out := []string{name}
-	if original != "" && !strings.EqualFold(original, "global") {
-		out = append(out, strings.TrimSpace(original))
-	}
 	switch kind {
 	case entry.ScopeProject:
 		out = append(out, "project:"+name, "scope:project:"+name)
