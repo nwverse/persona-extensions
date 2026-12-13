@@ -100,6 +100,11 @@ type ClaimsAuditOptions struct {
 	// (with its own EntryLookupCache and ClaimsReadCache) shared across
 	// multiple read-only audit stages over one immutable snapshot.
 	ClaimsSource *exitline.ClaimsSource
+	// OnEntryEvaluated, when non-nil, is invoked once per live entry in
+	// st.Entries with its resolved reading, own corrections, folded wire
+	// applicability, and user partial-exclusion decision so callers can reuse
+	// the single pass without rescanning st.Entries.
+	OnEntryEvaluated func(e *entry.Entry, reading settle.ClaimsReading, ownCorr []settle.ClaimsCorrection, wire settle.WireApplicability, hasPartial bool, partialReason string)
 }
 
 // ClaimsAuditSummary summarizes per-group claims health, fold audit counters,
@@ -313,13 +318,18 @@ func AuditClaimsState(st *store.State, corrLog []settle.ApplicabilityLogEvent, o
 		if len(d.MemberWidensDropped) > 0 {
 			sum.MemberWidensDropped[id] = d.MemberWidensDropped
 		}
+		var hasPartial bool
+		var partialReason string
 		if d.Wire.NoSend {
 			sum.NoSendCount++
 			sum.NoSendIDs = append(sum.NoSendIDs, id)
-		} else if hasPartial, reason := settle.ReadingHasUserPartialExclusion(reading, ownCorr, opts.Now); hasPartial {
+		} else if hasPartial, partialReason = settle.ReadingHasUserPartialExclusion(reading, ownCorr, opts.Now); hasPartial {
 			sum.UserPartialExclusionCount++
-			sum.UserPartialExclusionByReason[reason]++
+			sum.UserPartialExclusionByReason[partialReason]++
 			sum.UserPartialExclusionIDs = append(sum.UserPartialExclusionIDs, id)
+		}
+		if opts.OnEntryEvaluated != nil {
+			opts.OnEntryEvaluated(e, reading, ownCorr, d.Wire, hasPartial, partialReason)
 		}
 		if d.Wire.NoSendReason == settle.FoldNoSendUserExclusionsOver32 {
 			sum.UserExclusionsOver32Count++

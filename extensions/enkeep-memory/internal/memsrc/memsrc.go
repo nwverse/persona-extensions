@@ -156,6 +156,10 @@ type Params struct {
 	// NonMainEntityRecallVerified mirrors ResidentOptions.NonMainEntityRecallVerified
 	// under StandingProfileApplicability. Wire-invisible (json:"-").
 	NonMainEntityRecallVerified bool `json:"-"`
+	// SkipUnifiedMeta skips building and caching poolRoomView.unifiedMeta when the
+	// caller only inspects standing/wire counts (such as offline wire-applicability
+	// audits) and never pages unified recall items. Wire-invisible (json:"-").
+	SkipUnifiedMeta bool `json:"-"`
 }
 
 // Result is one page (wire.MemoryEntriesResult).
@@ -1126,7 +1130,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			}
 		}
 	}
-	base, view := pagePoolView(st, sum, extras, room, hub, asOfDay, p.ExtrasGen, from != nil, profile, effectiveUnified, nonMainVerified, p.UnifiedLineSession, p.ClaimsSource, wireBacking, wireAppKey, poolWireOpts, selfCardSurfaceActive)
+	base, view := pagePoolView(st, sum, extras, room, hub, asOfDay, p.ExtrasGen, from != nil, profile, effectiveUnified, nonMainVerified, p.UnifiedLineSession, p.ClaimsSource, wireBacking, wireAppKey, poolWireOpts, selfCardSurfaceActive || p.SkipUnifiedMeta)
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return Result{}, Counts{}, err

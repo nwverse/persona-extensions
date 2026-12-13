@@ -866,6 +866,7 @@ func mergeUnifiedCandidates(
 	emittedText := make(map[string]string, len(results))
 	emittedIdentity := make(map[string]exitline.Identity, len(results))
 	absorbedInto := make(map[string]string)
+	absorbedPrimaryID := make(map[string]string)
 	droppedReason := make(map[string]string, len(partialDropped))
 	for k, reason := range partialDropped {
 		droppedReason[k] = reason
@@ -886,7 +887,9 @@ func mergeUnifiedCandidates(
 		emittedIdentity[pk] = r.Identity
 		for _, id := range r.MergedIDs {
 			if id != "" && id != r.ID {
-				absorbedInto[itemLaneKey(id, r.Lane)] = pk
+				ak := itemLaneKey(id, r.Lane)
+				absorbedInto[ak] = pk
+				absorbedPrimaryID[ak] = r.ID
 			}
 		}
 	}
@@ -944,7 +947,17 @@ func mergeUnifiedCandidates(
 			}
 			continue
 		}
-		if _, absorbed := absorbedInto[k]; absorbed {
+		if primaryID, absorbed := absorbedPrimaryID[k]; absorbed {
+			if !tracedDrop[c.ID] && recordPre != nil {
+				tracedDrop[c.ID] = true
+				recordPre(entry.ExitTraceItem{
+					ID:          c.ID,
+					Kind:        c.TraceKind,
+					Text:        tracePreview(c.Text),
+					Disposition: entry.ExitDispCoveredByStanding,
+					CoveredBy:   primaryID,
+				})
+			}
 			continue
 		}
 		text, ok := emittedText[k]
@@ -1241,6 +1254,140 @@ func claimsRecallAllowBackingResolved(st *store.State, id string, ids []string, 
 	return claimsDropReasonWithSource(effSrc, res, asOfDay, sess, true, nil, id) == ""
 }
 
+// WireUnavailableDropAudit accumulates count- and ID-only telemetry (never raw
+// entry text) for memory.entries candidates that would be omitted under
+// claims_read=on when wire applicability triples cannot be delivered to the Hub.
+// Callers running an existing pass over st.Entries (such as curate.AuditClaimsState)
+// can feed each live entry into RecordEntry and then call FinishExtras to avoid
+// a redundant second full scan of st.Entries.
+type WireUnavailableDropAudit struct {
+	st       *store.State
+	asOfDay  string
+	src      *exitline.ClaimsSource
+	total    int
+	byReason map[string]int
+	ids      []string
+	seen     map[string]bool
+}
+
+// NewWireUnavailableDropAudit initializes a single-pass wire-unavailable drop
+// accumulator over st at asOfDay.
+func NewWireUnavailableDropAudit(st *store.State, asOfDay string, src *exitline.ClaimsSource) *WireUnavailableDropAudit {
+	return &WireUnavailableDropAudit{
+		st:       st,
+		asOfDay:  asOfDay,
+		src:      src,
+		byReason: map[string]int{},
+		seen:     map[string]bool{},
+	}
+}
+
+func (a *WireUnavailableDropAudit) active() bool {
+	return a != nil && a.st != nil && a.src != nil && a.src.Active()
+}
+
+func (a *WireUnavailableDropAudit) record(reason, id string) {
+	id = strings.TrimSpace(id)
+	if id == "" || a.seen[id] {
+		return
+	}
+	a.seen[id] = true
+	a.byReason[reason]++
+	a.ids = append(a.ids, id)
+	a.total++
+}
+
+// RecordEntry evaluates one live st.Entries item using an already-computed
+// reading, own corrections, wire fold (at hubReincluded=false), and user
+// partial-exclusion verdict from a caller's primary pass.
+func (a *WireUnavailableDropAudit) RecordEntry(e *entry.Entry, reading settle.ClaimsReading, ownCorr []settle.ClaimsCorrection, w settle.WireApplicability, hasPartial bool, partialReason string) {
+	if !a.active() || e == nil || !Pageable(a.st, e) || !idRe.MatchString(e.ID) {
+		return
+	}
+	if strings.TrimSpace(recall.Line(e)) == "" {
+		return
+	}
+	id := strings.TrimSpace(e.ID)
+	if id == "" || a.seen[id] {
+		return
+	}
+	if exp, notYet := settle.ClaimsAllExpired(reading, ownCorr, a.asOfDay); exp || notYet {
+		a.record(string(settle.HideExpired), e.ID)
+		return
+	}
+	if w.NoSend {
+		reason := w.NoSendReason
+		if reason == "" {
+			reason = settle.FoldNoSendExcludedEverywhere
+		}
+		a.record(reason, e.ID)
+		return
+	}
+	if hasPartial {
+		a.record(partialReason, e.ID)
+	}
+}
+
+// FinishExtras evaluates only extras, ledger rules, and portrait claims and
+// returns the merged, sorted count- and ID-only audit results.
+func (a *WireUnavailableDropAudit) FinishExtras(extras []Extra) (total int, byReason map[string]int, ids []string) {
+	if !a.active() {
+		return 0, nil, nil
+	}
+	effSrc, cleanup := withScopedReadCaches(a.st, a.src)
+	defer cleanup()
+	lookup := lookupFromSource(a.st, effSrc)
+	check := func(id string, backing []*entry.Entry) {
+		if len(backing) == 0 || a.seen[strings.TrimSpace(id)] {
+			return
+		}
+		res := exitline.ReadingFromEntriesResolved(effSrc, id, backing, settle.ClaimsContext{})
+		if exp, notYet := settle.ClaimsAllExpired(res.Reading, res.Corrections, a.asOfDay); exp || notYet {
+			a.record(string(settle.HideExpired), id)
+			return
+		}
+		w := memsrcFoldForWire(effSrc, id, res.Reading, res.Corrections, a.asOfDay, false)
+		if w.NoSend {
+			reason := w.NoSendReason
+			if reason == "" {
+				reason = settle.FoldNoSendExcludedEverywhere
+			}
+			a.record(reason, id)
+			return
+		}
+		if hasPartial, reason := settle.ReadingHasUserPartialExclusion(res.Reading, res.Corrections, a.asOfDay); hasPartial {
+			a.record(reason, id)
+		}
+	}
+	views := collectV05Views(extras)
+	for _, x := range extras {
+		if strings.TrimSpace(x.Entry.ID) == "" {
+			continue
+		}
+		check(x.Entry.ID, backingEntriesOfWithLookup(a.st, mergeUniqueStrings(x.CoveredIDs, x.Evidence), lookup))
+	}
+	for _, r := range views.ledger {
+		if id := strings.TrimSpace(r.ID); id != "" {
+			check(id, backingEntriesOfWithLookup(a.st, r.CoveredIDs, lookup))
+		}
+	}
+	for _, pv := range views.portrait {
+		if pv == nil {
+			continue
+		}
+		for _, cl := range pv.Claims {
+			if id := strings.TrimSpace(cl.ID); id != "" {
+				check(id, backingEntriesOfWithLookup(a.st, cl.EvidenceIDs, lookup))
+			}
+		}
+	}
+	sort.Strings(a.ids)
+	if len(a.byReason) == 0 {
+		return a.total, nil, a.ids
+	}
+	return a.total, a.byReason, a.ids
+}
+
 // AuditWireUnavailableDrops reports count- and ID-only telemetry (never raw
 // entry text) for all memory.entries candidates (curated entries, overview
 // extras, ledger rules, and portrait claims) that would be omitted under
@@ -1252,41 +1399,7 @@ func AuditWireUnavailableDrops(st *store.State, extras []Extra, asOfDay string, 
 	}
 	effSrc, cleanup := withScopedReadCaches(st, src)
 	defer cleanup()
-	lookup := lookupFromSource(st, effSrc)
-	byReason = map[string]int{}
-	seen := map[string]bool{}
-	record := func(reason, id string) {
-		id = strings.TrimSpace(id)
-		if id == "" || seen[id] {
-			return
-		}
-		seen[id] = true
-		byReason[reason]++
-		ids = append(ids, id)
-		total++
-	}
-	check := func(id string, backing []*entry.Entry) {
-		if len(backing) == 0 || seen[strings.TrimSpace(id)] {
-			return
-		}
-		res := exitline.ReadingFromEntriesResolved(effSrc, id, backing, settle.ClaimsContext{})
-		if exp, notYet := settle.ClaimsAllExpired(res.Reading, res.Corrections, asOfDay); exp || notYet {
-			record(string(settle.HideExpired), id)
-			return
-		}
-		w := memsrcFoldForWire(effSrc, id, res.Reading, res.Corrections, asOfDay, false)
-		if w.NoSend {
-			reason := w.NoSendReason
-			if reason == "" {
-				reason = settle.FoldNoSendExcludedEverywhere
-			}
-			record(reason, id)
-			return
-		}
-		if hasPartial, reason := settle.ReadingHasUserPartialExclusion(res.Reading, res.Corrections, asOfDay); hasPartial {
-			record(reason, id)
-		}
-	}
+	acc := NewWireUnavailableDropAudit(st, asOfDay, effSrc)
 	entryIDs := make([]string, 0, len(st.Entries))
 	for id := range st.Entries {
 		entryIDs = append(entryIDs, id)
@@ -1300,35 +1413,23 @@ func AuditWireUnavailableDrops(st *store.State, extras []Extra, asOfDay string, 
 		if strings.TrimSpace(recall.Line(e)) == "" {
 			continue
 		}
-		check(e.ID, []*entry.Entry{e})
-	}
-	views := collectV05Views(extras)
-	for _, x := range extras {
-		if strings.TrimSpace(x.Entry.ID) == "" {
+		if acc.seen[strings.TrimSpace(e.ID)] {
 			continue
 		}
-		check(x.Entry.ID, backingEntriesOfWithLookup(st, mergeUniqueStrings(x.CoveredIDs, x.Evidence), lookup))
-	}
-	for _, r := range views.ledger {
-		if id := strings.TrimSpace(r.ID); id != "" {
-			check(id, backingEntriesOfWithLookup(st, r.CoveredIDs, lookup))
-		}
-	}
-	for _, pv := range views.portrait {
-		if pv == nil {
+		res := exitline.ReadingFromEntriesResolved(effSrc, e.ID, []*entry.Entry{e}, settle.ClaimsContext{})
+		if exp, notYet := settle.ClaimsAllExpired(res.Reading, res.Corrections, asOfDay); exp || notYet {
+			acc.record(string(settle.HideExpired), e.ID)
 			continue
 		}
-		for _, cl := range pv.Claims {
-			if id := strings.TrimSpace(cl.ID); id != "" {
-				check(id, backingEntriesOfWithLookup(st, cl.EvidenceIDs, lookup))
-			}
+		w := memsrcFoldForWire(effSrc, e.ID, res.Reading, res.Corrections, asOfDay, false)
+		var hasPartial bool
+		var partialReason string
+		if !w.NoSend {
+			hasPartial, partialReason = settle.ReadingHasUserPartialExclusion(res.Reading, res.Corrections, asOfDay)
 		}
+		acc.RecordEntry(e, res.Reading, res.Corrections, w, hasPartial, partialReason)
 	}
-	sort.Strings(ids)
-	if len(byReason) == 0 {
-		byReason = nil
-	}
-	return total, byReason, ids
+	return acc.FinishExtras(extras)
 }
 
 // AuditSynthesisDrops evaluates profile summaries and portrait views through

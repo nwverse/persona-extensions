@@ -754,6 +754,11 @@ func (c *Curator) RunSettleV2(day string, run *store.Run) (*SettleV2Report, erro
 		} else {
 			corrIdx := settle.NewApplicabilityCorrectionIndex(loaded)
 			claimsSrc = BuildClaimsSource(c.St.S, ClaimsReadOn, loaded, corrIdx, true, nil, nil)
+			lookupCache := store.NewEntryLookupCache(c.St.S)
+			defer lookupCache.Close()
+			if claimsSrc != nil {
+				claimsSrc.Lookup = lookupCache.Func()
+			}
 		}
 	}
 

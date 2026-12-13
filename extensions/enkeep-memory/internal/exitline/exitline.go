@@ -431,9 +431,35 @@ func writeCacheKeyTrimmedStrings(b *strings.Builder, ss []string) {
 	}
 }
 
+func trimResolvedReadingInput(rr ResolvedReading) ResolvedReading {
+	if len(rr.Reading.Groups) == 0 {
+		return rr
+	}
+	groups := make([]settle.ClaimGroupReading, len(rr.Reading.Groups))
+	for i, g := range rr.Reading.Groups {
+		g.Input = settle.ApplicabilityInput{
+			PersonFact:       g.Input.PersonFact,
+			MainSpaceNames:   g.Input.MainSpaceNames,
+			MainSpaceNameSet: g.Input.MainSpaceNameSet,
+		}
+		groups[i] = g
+	}
+	rr.Reading.Groups = groups
+	return rr
+}
+
 func cloneResolvedReading(rr ResolvedReading) ResolvedReading {
 	if rr.Reading.Groups != nil {
-		rr.Reading.Groups = slices.Clone(rr.Reading.Groups)
+		groups := make([]settle.ClaimGroupReading, len(rr.Reading.Groups))
+		for i, g := range rr.Reading.Groups {
+			g.Input = settle.ApplicabilityInput{
+				PersonFact:       g.Input.PersonFact,
+				MainSpaceNames:   g.Input.MainSpaceNames,
+				MainSpaceNameSet: g.Input.MainSpaceNameSet,
+			}
+			groups[i] = g
+		}
+		rr.Reading.Groups = groups
 	}
 	if rr.Reading.MemberWidensDropped != nil {
 		rr.Reading.MemberWidensDropped = slices.Clone(rr.Reading.MemberWidensDropped)
@@ -1093,11 +1119,11 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 				PerEntryCorrections: perEntryCorr,
 			}
 		}
-		return ResolvedReading{
+		return trimResolvedReadingInput(ResolvedReading{
 			Reading:             settle.ReadEntryClaims(e, e.Claims, entry.ClaimBirthChannel(e), entryCtx),
 			Corrections:         ownCorr,
 			PerEntryCorrections: perEntryCorr,
-		}
+		})
 	}
 
 	var ownCorr []settle.ClaimsCorrection
@@ -1110,11 +1136,11 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 	if len(deadMembers) > 0 {
 		members = append(members, deadMembers...)
 	}
-	return ResolvedReading{
+	return trimResolvedReadingInput(ResolvedReading{
 		Reading:             settle.ReadClaimsMembers(members, ctx),
 		Corrections:         ownCorr,
 		PerEntryCorrections: perEntryCorr,
-	}
+	})
 }
 
 func legacyReadingFromEntries(id string, live []*entry.Entry, base settle.ClaimsContext) settle.ClaimsReading {
