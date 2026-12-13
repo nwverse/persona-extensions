@@ -210,9 +210,16 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 		})
 	}
 
+	var tonightSec *wire.Section
+	var tonightIDs []uint32
+	if len(libGames) > 0 {
+		tonightSec, tonightIDs = todayTonightCard(t, libGames, entries)
+	}
+	if tonightSec == nil {
+		focusItems = append(focusItems, button(t.tonight.title, tonightAction))
+	}
 	focusItems = append(focusItems,
-		button(t.tonight.title, tonightAction),
-		button(t.tabs.topics, topicsAction),
+		button(t.topics.legacyHubBtn, topicsAction),
 		button(t.topics.openMahjongHubBtn, openTopicPrefix+appIDText(mahjongSoulAppID)),
 		button(t.tabs.insights, recapAction),
 	)
@@ -229,11 +236,9 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 	sections := []wire.Section{profile}
 
 	// 2. Balanced multi-column cards row: Tonight's Pick (top 3), Notable Deals (adaptive, with Spark), Friends Online (adaptive).
-	if len(libGames) > 0 {
-		if tonightSec, ids := todayTonightCard(t, libGames, entries); tonightSec != nil {
-			sections = append(sections, *tonightSec)
-			artworkIDs = append(artworkIDs, ids...)
-		}
+	if tonightSec != nil {
+		sections = append(sections, *tonightSec)
+		artworkIDs = append(artworkIDs, tonightIDs...)
 	}
 	if spotlight, ids := wishlistDealsSpotlightSection(t, s.wishlist, wishTargets, wishHistories, d.wishlistNow()); spotlight != nil {
 		sections = append(sections, *spotlight)
@@ -267,12 +272,17 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 	sections = append(sections, updatesSec)
 
 	progressSec := a.todayProgressSection(d, t, steamID, s.library, entries, focusGame, focusAch)
+	ct := collectionTextFor(t)
 	discoverSec := wire.Section{
 		Key:       "today-discover",
 		Title:     t.overviewUI.discoverSection,
 		Icon:      wire.NavIconBolt,
 		IconColor: wire.ColorBlue,
-		Items:     []wire.Component{aiComposeRow(t, t.overviewUI.recommend, gameRecommendAction)},
+		Items: []wire.Component{
+			a.workspaceCollectionEntryRow(d, t, "today-entry-collections", ct.discoverCollectionsSub),
+			a.workspaceGuideEntryRow(d, t, "today-entry-guides", ct.discoverGuidesSub),
+			aiComposeRow(t, t.overviewUI.recommend, gameRecommendAction),
+		},
 	}
 	if progressSec != nil {
 		sections = append(sections, *progressSec)
@@ -326,55 +336,94 @@ func todayTonightCard(t *text, games []backlogGame, entries map[uint32]BacklogEn
 }
 
 func (a *app) todayGuidesSection(d *steamData, t *text) (*wire.Section, []uint32) {
-	if d == nil || d.stores.topics == nil {
-		return nil, nil
-	}
-	topics, err := d.stores.topics.List()
-	if err != nil || len(topics) == 0 {
-		return nil, nil
-	}
 	const maxTodayGuides = 4
-	if len(topics) > maxTodayGuides {
-		topics = topics[:maxTodayGuides]
+	items := make([]wire.Component, 0, maxTodayGuides)
+	ids := make([]uint32, 0, maxTodayGuides)
+	seen := make(map[uint32]bool)
+	hasLiving := false
+
+	if scope, _, ok := d.collectionScopeLocal(); ok {
+		gt := guideTextFor(t)
+		for _, item := range a.listScopeGuides(scope) {
+			if len(items) >= maxTodayGuides || item.AppID == 0 || seen[item.AppID] {
+				continue
+			}
+			hasLiving = true
+			seen[item.AppID] = true
+			ids = append(ids, item.AppID)
+			id := appIDText(item.AppID)
+			sub := item.StageTitle
+			if item.LastChapterName != "" {
+				sub = joinWithDot(sub, gt.resumeLabel+" · "+truncateRunes(item.LastChapterName, 40))
+			}
+			row := wire.Component{
+				Type:      wire.ComponentRow,
+				Key:       "today-guide-" + id,
+				Title:     t.gameName(item.AppID, item.GameName),
+				Subtitle:  truncateRunes(sub, 100),
+				Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(item.AppID), Aspect: wire.ThumbnailAspectWide},
+				Action:    &wire.Action{ID: guideOpenPrefix + id},
+			}
+			if !item.LastReadAt.IsZero() {
+				row.Value = item.LastReadAt.UTC().Format(time.DateOnly)
+			} else if !item.UpdatedAt.IsZero() {
+				row.Value = item.UpdatedAt.UTC().Format(time.DateOnly)
+			}
+			if item.Pinned {
+				row.Badge = &wire.Badge{Text: gt.pinnedBadge, Tone: wire.TonePositive}
+			} else {
+				row.Badge = &wire.Badge{Text: gt.localWorkspaceBadge, Color: wire.ColorBlue}
+			}
+			items = append(items, row)
+		}
 	}
-	items := make([]wire.Component, 0, len(topics))
-	ids := make([]uint32, 0, len(topics))
-	for _, item := range topics {
-		if item.AppID == 0 {
-			continue
+
+	if d != nil && d.stores.topics != nil && len(items) < maxTodayGuides {
+		if topics, err := d.stores.topics.List(); err == nil {
+			for _, item := range topics {
+				if len(items) >= maxTodayGuides || item.AppID == 0 || seen[item.AppID] {
+					continue
+				}
+				seen[item.AppID] = true
+				ids = append(ids, item.AppID)
+				id := appIDText(item.AppID)
+				sub := fmt.Sprintf(t.topics.countsFmt, item.Sections, item.Tables, item.Drills)
+				if item.Sections == 0 && item.Tables == 0 && item.Drills == 0 && item.Subtitle != "" {
+					sub = truncateRunes(item.Subtitle, 80)
+				}
+				row := wire.Component{
+					Type:      wire.ComponentRow,
+					Key:       "today-guide-" + id,
+					Title:     t.gameName(item.AppID, item.GameName),
+					Subtitle:  sub,
+					Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(item.AppID), Aspect: wire.ThumbnailAspectWide},
+					Action:    &wire.Action{ID: openTopicPrefix + id},
+				}
+				if !item.UpdatedAt.IsZero() {
+					row.Value = item.UpdatedAt.UTC().Format(time.DateOnly)
+				}
+				if item.LastSectionTitle != "" {
+					row.Subtitle = truncateRunes(fmt.Sprintf(t.topics.resumeFmt, item.LastSectionTitle), 80)
+					row.Value = item.LastReadAt.UTC().Format(time.DateOnly)
+				}
+				if item.Pinned {
+					row.Badge = &wire.Badge{Text: t.topics.pinned, Tone: wire.TonePositive}
+				} else if item.AppID == mahjongSoulAppID {
+					row.Badge = &wire.Badge{Text: t.topics.mahjongTableBadge, Tone: wire.TonePositive}
+				} else {
+					row.Badge = &wire.Badge{Text: t.topics.readyBadge, Tone: wire.TonePositive}
+				}
+				items = append(items, row)
+			}
 		}
-		ids = append(ids, item.AppID)
-		id := appIDText(item.AppID)
-		sub := fmt.Sprintf(t.topics.countsFmt, item.Sections, item.Tables, item.Drills)
-		if item.Sections == 0 && item.Tables == 0 && item.Drills == 0 && item.Subtitle != "" {
-			sub = truncateRunes(item.Subtitle, 80)
-		}
-		row := wire.Component{
-			Type:      wire.ComponentRow,
-			Key:       "today-guide-" + id,
-			Title:     t.gameName(item.AppID, item.GameName),
-			Subtitle:  sub,
-			Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(item.AppID), Aspect: wire.ThumbnailAspectWide},
-			Action:    &wire.Action{ID: openTopicPrefix + id},
-		}
-		if !item.UpdatedAt.IsZero() {
-			row.Value = item.UpdatedAt.UTC().Format(time.DateOnly)
-		}
-		if item.LastSectionTitle != "" {
-			row.Subtitle = truncateRunes(fmt.Sprintf(t.topics.resumeFmt, item.LastSectionTitle), 80)
-			row.Value = item.LastReadAt.UTC().Format(time.DateOnly)
-		}
-		if item.Pinned {
-			row.Badge = &wire.Badge{Text: t.topics.pinned, Tone: wire.TonePositive}
-		} else if item.AppID == mahjongSoulAppID {
-			row.Badge = &wire.Badge{Text: t.topics.mahjongTableBadge, Tone: wire.TonePositive}
-		} else {
-			row.Badge = &wire.Badge{Text: t.topics.readyBadge, Tone: wire.TonePositive}
-		}
-		items = append(items, row)
 	}
+
 	if len(items) == 0 {
 		return nil, nil
+	}
+	linkTitle, linkAction := t.tabs.topics, topicsAction
+	if hasLiving {
+		linkTitle, linkAction = guideTextFor(t).entryButton, guideHubAction
 	}
 	return &wire.Section{
 		Key:     "today-guides",
@@ -382,7 +431,7 @@ func (a *app) todayGuidesSection(d *steamData, t *text) (*wire.Section, []uint32
 		Icon:    wire.NavIconDoc,
 		Span:    wire.SectionSpanFull,
 		Columns: 2,
-		Link:    &wire.SectionLink{Title: t.tabs.topics, Action: wire.Action{ID: topicsAction}},
+		Link:    &wire.SectionLink{Title: linkTitle, Action: wire.Action{ID: linkAction}},
 		Items:   items,
 	}, ids
 }

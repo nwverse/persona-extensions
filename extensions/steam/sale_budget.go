@@ -74,14 +74,49 @@ func collectionSale(list collection.Collection, evaluations map[uint32]candidate
 }
 
 func collectionBudgetSection(t *text, currency string, budget collection.Budget, plan market.Plan) wire.Section {
-	section := wire.Section{Key: "col-sale-budget", Title: t.sale.title + " · " + currency, Icon: wire.NavIconMoney}
+	section := wire.Section{Key: "col-sale-budget", Title: t.sale.title + " · " + currency, Icon: wire.NavIconMoney, IconColor: wire.ColorPurple}
 	if budget.Currency != "" && budget.Currency != currency {
 		budget.Units, section.Footer = 0, t.sale.changed
 	}
 	section.Items = saleBudgetControls(t, currency, budget.Units, collectionBudgetAction)
 	if budget.Units > 0 {
-		section.Items = append(section.Items, wire.Component{Type: wire.ComponentRow, Key: "col-sale-total", Title: fmt.Sprintf(t.sale.total, len(plan.Picks)), Value: formatCurrencyAmount(currency, plan.Total)})
+		remaining := uint32(0)
+		if budget.Units > plan.Total {
+			remaining = budget.Units - plan.Total
+		}
+		section.Items = append(section.Items, wire.Component{
+			Type: wire.ComponentStatGrid,
+			Key:  "col-sale-stats",
+			Stats: []wire.Stat{
+				{Label: fmt.Sprintf(t.sale.total, len(plan.Picks)), Value: formatCurrencyAmount(currency, plan.Total)},
+				{Label: t.sale.left, Value: formatCurrencyAmount(currency, remaining)},
+				{Label: t.sale.saved, Value: formatCurrencyUnits64(currency, plan.Saved)},
+			},
+		})
+		if len(plan.Picks) == 0 {
+			section.Items = append(section.Items, emptyWithIcon(t.sale.empty, wire.NavIconTag))
+		} else {
+			for _, pick := range plan.Picks[:min(6, len(plan.Picks))] {
+				id := appIDText(pick.Item.AppID)
+				row := wire.Component{
+					Type:      wire.ComponentRow,
+					Key:       "col-sale-pick-" + id,
+					Title:     truncateRunes(t.gameName(pick.Item.AppID, pick.Item.Name), 80),
+					Subtitle:  saleReason(t, pick),
+					Value:     formatCurrencyAmount(currency, pick.Item.Price.Final),
+					Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(pick.Item.AppID), Aspect: wire.ThumbnailAspectWide},
+					Action:    &wire.Action{ID: collectionItemOpenPrefix + id},
+				}
+				if pick.Met {
+					row.Badge = &wire.Badge{Text: t.wishTarget.metBadge, Tone: wire.TonePositive}
+				}
+				section.Items = append(section.Items, row)
+			}
+		}
 		section.Footer = fmt.Sprintf(t.sale.excluded, plan.Free, plan.Missing, plan.Foreign)
+		if plan.UnknownSavings > 0 {
+			section.Footer = joinText(section.Footer, fmt.Sprintf(t.sale.unknown, plan.UnknownSavings))
+		}
 	}
 	return section
 }

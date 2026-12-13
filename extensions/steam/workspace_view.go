@@ -35,7 +35,7 @@ func workspaceTabs(t *text, activeTab string) *wire.Tabs {
 }
 
 func guideShortcuts(t *text) []wire.Component {
-	return []wire.Component{button(t.tabs.topics, topicsAction), button(t.topics.openMahjongHubBtn, openTopicPrefix+appIDText(mahjongSoulAppID))}
+	return []wire.Component{button(t.topics.legacyHubBtn, topicsAction), button(t.topics.openMahjongHubBtn, openTopicPrefix+appIDText(mahjongSoulAppID))}
 }
 
 func viewHasAction(view *wire.View, actionID string) bool {
@@ -105,6 +105,9 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 	}
 	switch st.Tab {
 	case tabOverview:
+		if len(view.Sections) > 0 && !viewHasAction(view, guideHubAction) {
+			view.Sections[0].Items = append(view.Sections[0].Items, button(guideTextFor(t).entryButton, guideHubAction))
+		}
 		if len(view.Sections) > 0 && !viewHasAction(view, topicsAction) {
 			view.Sections[0].Items = append(view.Sections[0].Items, guideShortcuts(t)...)
 		}
@@ -112,10 +115,10 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 			view.Sections[0].Items = append(view.Sections[0].Items, button(collectionTextFor(t).todayShortcut, collectionsAction))
 		}
 	case tabLibrary:
-		libShortcuts := append([]wire.Component{button(guideTextFor(t).entryButton, guideHubAction)}, guideShortcuts(t)...)
-		libShortcuts = append(libShortcuts, collectionShortcuts(t)...)
-		view.Sections[0].Items = append(libShortcuts, view.Sections[0].Items...)
-		mgmtItems := append(a.libraryCollectionsItems(d, t), button(t.storage.title, storageAction))
+		mgmtItems := a.libraryCollectionsItems(d, t)
+		mgmtItems = append(mgmtItems, button(guideTextFor(t).entryButton, guideHubAction))
+		mgmtItems = append(mgmtItems, guideShortcuts(t)...)
+		mgmtItems = append(mgmtItems, button(t.storage.title, storageAction))
 		view.Sections = append(view.Sections, wire.Section{
 			Key: "library-management", Title: t.tabs.settings, Icon: wire.NavIconSettings, Columns: 2,
 			Link:  &wire.SectionLink{Title: t.guide.openSettings, Action: wire.Action{ID: openSettingsAction}},
@@ -212,7 +215,6 @@ func (a *app) libraryTab(ctx context.Context, d *steamData, t *text, st pageStat
 	library.Key = "library-games"
 	library.Columns = 2
 	library.Link = &wire.SectionLink{Title: t.tonight.title, Action: wire.Action{ID: tonightAction}}
-	library.Items = append([]wire.Component{button(t.tabs.insights, recapAction)}, library.Items...)
 
 	if a.images != nil && len(visibleGames) > 0 {
 		ids := make([]uint32, 0, len(visibleGames))
@@ -228,8 +230,11 @@ func (a *app) libraryTab(ctx context.Context, d *steamData, t *text, st pageStat
 	if lib.Data != nil {
 		backlog := backlogSection(t, lib.Data, recent, entries, backlogIssue)
 		backlog.Key = "library-backlog"
-		backlog.Link = &wire.SectionLink{Title: t.tabs.insights, Action: wire.Action{ID: recapAction}}
-		backlog.Items = append(backlog.Items, button(t.tonight.title, tonightAction))
+		backlog.Items = append(backlog.Items,
+			a.backlogCollectionRow(d, t, "library-entry-backlog-plan"),
+			libraryAchievementRouteRow(t, entries),
+			button(t.tabs.insights, recapAction),
+		)
 		sections = append(sections, backlog)
 	}
 
@@ -301,15 +306,23 @@ func (a *app) wishlistTab(ctx context.Context, d *steamData, t *text, st pageSta
 
 	var sections []wire.Section
 	var artworkIDs []uint32
+	saleListAttached := false
 	if st.WishFilter == wishFilterAll && st.WishPage == 0 {
 		if radar, ids := wishlistDealRadarSection(t, wishes, wishTargets, histories, now); radar != nil {
+			if !st.SaleOpen {
+				radar.Items = append(radar.Items, a.wishlistSaleCollectionButton(d, t))
+				saleListAttached = true
+			}
 			sections = append(sections, *radar)
 			artworkIDs = append(artworkIDs, ids...)
 		}
 	}
 	st.WatchScope = ""
 	if st.SaleOpen {
-		sections = append(sections, saleBudgetSection(t, &st, storeCurrency(wishCountry), wishTargets, histories, now, wishes, watches))
+		saleSec := saleBudgetSection(t, &st, storeCurrency(wishCountry), wishTargets, histories, now, wishes, watches)
+		saleSec.Items = append(saleSec.Items, a.wishlistSaleCollectionRow(d, t))
+		saleListAttached = true
+		sections = append(sections, saleSec)
 	}
 	if watches.Data != nil {
 		st.WatchScope = steamID
@@ -328,6 +341,9 @@ func (a *app) wishlistTab(ctx context.Context, d *steamData, t *text, st pageSta
 			wl.Items = append(wl.Items, button(title, saleToggleAction))
 		}
 	}
+	if !saleListAttached && st.WishFilter == wishFilterAll && st.WishPage == 0 {
+		wl.Items = append(wl.Items, a.wishlistSaleCollectionButton(d, t))
+	}
 	sections = append(sections, wl)
 	if st.WishPage > 0 || st.WishFilter != wishFilterAll {
 		artworkIDs = append(artworkIDs, visibleIDs...)
@@ -341,6 +357,33 @@ func (a *app) wishlistTab(ctx context.Context, d *steamData, t *text, st pageSta
 		Sections:     sections,
 		State:        ext.EncodeState(st),
 		RefreshAfter: int(wishlistTTL.Seconds()),
+	}
+}
+
+func libraryAchievementRouteRow(t *text, entries map[uint32]BacklogEntry) wire.Component {
+	ct := collectionTextFor(t)
+	pinnedGames, pinnedTargets := 0, 0
+	for _, entry := range entries {
+		if n := len(entry.PinnedAchievements); n > 0 {
+			pinnedGames++
+			pinnedTargets += n
+		}
+	}
+	sub := ct.achRouteEmptySub
+	var badge *wire.Badge
+	if pinnedTargets > 0 {
+		sub = fmt.Sprintf(ct.achRouteActiveFmt, pinnedGames, pinnedTargets)
+		badge = &wire.Badge{Text: fmt.Sprintf(ct.achRouteBadgeFmt, pinnedTargets), Tone: wire.TonePositive}
+	}
+	return wire.Component{
+		Type:      wire.ComponentRow,
+		Key:       "library-entry-achievement-route",
+		Title:     ct.achRouteEntryTitle,
+		Subtitle:  sub,
+		Icon:      wire.NavIconStar,
+		IconColor: wire.ColorAmber,
+		Badge:     badge,
+		Action:    &wire.Action{ID: openAchievementsAction},
 	}
 }
 

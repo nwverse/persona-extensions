@@ -731,17 +731,25 @@ func (a *app) insightsAchievementsTab(ctx context.Context, d *steamData, t *text
 			if g.Pinned > 0 {
 				badge = &wire.Badge{Text: fmt.Sprintf(t.insights.sprintPinned, g.Pinned), Tone: wire.TonePositive}
 			}
+			row := wire.Component{
+				Type:      wire.ComponentRow,
+				Key:       "ach-sprint-" + id,
+				Title:     name,
+				Subtitle:  fmt.Sprintf(t.insights.sprintSubtitle, g.Unlocked, g.Total, g.Remaining),
+				Value:     pctText,
+				Badge:     badge,
+				Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(g.AppID), Aspect: wire.ThumbnailAspectWide},
+				Action:    &wire.Action{ID: librarySection + "-game-" + id},
+			}
+			if g.Pinned > 0 {
+				row.Actions = []wire.RowAction{{
+					Title:  guideTextFor(t).achRouteTitle,
+					Icon:   wire.NavIconDoc,
+					Action: wire.Action{ID: guideOpenPrefix + id},
+				}}
+			}
 			sprintSection.Items = append(sprintSection.Items,
-				wire.Component{
-					Type:      wire.ComponentRow,
-					Key:       "ach-sprint-" + id,
-					Title:     name,
-					Subtitle:  fmt.Sprintf(t.insights.sprintSubtitle, g.Unlocked, g.Total, g.Remaining),
-					Value:     pctText,
-					Badge:     badge,
-					Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(g.AppID), Aspect: wire.ThumbnailAspectWide},
-					Action:    &wire.Action{ID: librarySection + "-game-" + id},
-				},
+				row,
 				wire.Component{
 					Type:  wire.ComponentProgress,
 					Key:   "ach-sprint-progress-" + id,

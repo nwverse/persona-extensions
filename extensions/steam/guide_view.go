@@ -259,6 +259,15 @@ type guideUIText struct {
 	sourcesEmpty           string
 	sourcePublishedFmt     string
 	sourceVersionFmt       string
+
+	// E41 Achievement route
+	achRouteTitle       string
+	achRoutePinnedFmt   string
+	achRouteUnknownSub  string
+	achRouteProgressFmt string
+	achRouteAllDone     string
+	achRouteOpenGameBtn string
+	achRouteHiddenName  string
 }
 
 func guideTextFor(t *text) guideUIText {
@@ -451,6 +460,14 @@ func chineseGuideUI() guideUIText {
 		sourcesEmpty:           "当前阶段暂无可展示的参考来源。",
 		sourcePublishedFmt:     "发布于 %s",
 		sourceVersionFmt:       "适用版本 %s",
+
+		achRouteTitle:       "成就冲刺路线",
+		achRoutePinnedFmt:   "已钉选 %d 项冲刺目标",
+		achRouteUnknownSub:  "已保存本机钉选目标；打开游戏详情加载 Steam 真实解锁进度。",
+		achRouteProgressFmt: "Steam 已解锁 %d / %d · 待完成钉选 %d 项",
+		achRouteAllDone:     "当前钉选目标已全部解锁！",
+		achRouteOpenGameBtn: "在游戏详情管理成就钉选",
+		achRouteHiddenName:  "隐藏成就（解锁后显示）",
 	}
 }
 
@@ -637,6 +654,14 @@ func englishGuideUI() guideUIText {
 		sourcesEmpty:           "No sources are visible at this stage yet.",
 		sourcePublishedFmt:     "Published %s",
 		sourceVersionFmt:       "Version %s",
+
+		achRouteTitle:       "Achievement route",
+		achRoutePinnedFmt:   "%d pinned sprint targets",
+		achRouteUnknownSub:  "Local pinned targets saved. Open game details to load real Steam unlock progress.",
+		achRouteProgressFmt: "Steam unlocked %d / %d · %d pinned remaining",
+		achRouteAllDone:     "All pinned targets unlocked!",
+		achRouteOpenGameBtn: "Manage pins in game details",
+		achRouteHiddenName:  "Hidden achievement (locked)",
 	}
 }
 
@@ -1440,6 +1465,9 @@ func (a *app) guideDetailPage(ctx context.Context, d *steamData, t *text, gt gui
 
 	// Build each of the 5 tab section groups strictly from spoiler-safe projected data
 	guideSecs := a.guideReadingSections(gt, viewData, book, activeChap, stageIdx, totalStages, hasLockedStages, entryPatchState)
+	if achRoute := a.guideAchievementRouteSection(d, t, gt, viewData.AppID, ownedFrom, isOwned); achRoute != nil {
+		guideSecs = append(guideSecs, *achRoute)
+	}
 	wikiSecs := a.guideWikiSections(t, gt, queries, book, st, entryPatchState, meta.supportsLocalVisible())
 	buildSecs := a.guideBuildsAndTablesSections(gt, queries, meta, entryPatchState)
 	mineSecs := a.guideMineSections(gt, viewData, book, st, stageIdx, totalStages, hasNextStage)
@@ -1584,6 +1612,119 @@ func (a *app) guideDetailPage(ctx context.Context, d *steamData, t *text, gt gui
 		a.images.prewarmArtwork([]uint32{viewData.AppID}, d.cache.disk.Generation())
 	}
 	return buildGameDetailView(t, meta, identity, mainSections, sideSpec, ext.EncodeState(st), model)
+}
+
+func (a *app) countLocalGuides(d *steamData) int {
+	if a == nil || d == nil {
+		return 0
+	}
+	scope, _, ok := d.collectionScopeLocal()
+	if !ok {
+		scope = workspace.PublicScope()
+	}
+	if a.dataDir != "" {
+		count := 0
+		snapshot := local.New[json.RawMessage](a.dataDir, "guides-v2")
+		_ = snapshot.View(func(entries map[string]json.RawMessage) {
+			for key := range entries {
+				target, err := workspace.ParseObjectRef(scope, key)
+				if err == nil && checkGuideRef(scope, target) == nil {
+					count++
+				}
+			}
+		})
+		return count
+	}
+	return len(a.listScopeGuides(scope))
+}
+
+func (a *app) guideAchievementRouteSection(d *steamData, t *text, gt guideUIText, appID uint32, ownedFrom string, isOwned bool) *wire.Section {
+	if a == nil || d == nil || appID == 0 || d.backlog == nil {
+		return nil
+	}
+	_, account, ok := d.collectionScopeLocal()
+	if !ok || !validSteamID(account) {
+		return nil
+	}
+	entry, _, err := d.backlog.Get(account, appID)
+	if err != nil || len(entry.PinnedAchievements) == 0 {
+		return nil
+	}
+	id := appIDText(appID)
+	var states map[string]achievementState
+	if a.workspaceProfile(account) {
+		history := d.hunter.Peek(account+"/"+id, achievementsTTL)
+		states = achievementPersonalRead{legacy: history}.states()
+	}
+	items := make([]wire.Component, 0, len(entry.PinnedAchievements)+3)
+	if len(states) == 0 {
+		items = append(items, wire.Component{
+			Type:      wire.ComponentRow,
+			Key:       "guide-ach-route-unknown",
+			Title:     fmt.Sprintf(gt.achRoutePinnedFmt, len(entry.PinnedAchievements)),
+			Subtitle:  gt.achRouteUnknownSub,
+			Icon:      wire.NavIconStar,
+			IconColor: wire.ColorAmber,
+			Badge:     &wire.Badge{Text: t.achDetail.pinned, Tone: wire.ToneCaution},
+		})
+	} else {
+		unlocked := unlockedCount(states)
+		total := len(states)
+		active := pendingAchievementPins(entry.PinnedAchievements, states)
+		ratio := float64(unlocked) / float64(max(1, total))
+		tone := wire.ToneNeutral
+		if ratio >= 0.75 || len(active) == 0 {
+			tone = wire.TonePositive
+		}
+		detail := fmt.Sprintf(gt.achRouteProgressFmt, unlocked, total, len(active))
+		if len(active) == 0 {
+			detail = gt.achRouteAllDone
+		}
+		items = append(items, wire.Component{
+			Type:   wire.ComponentProgress,
+			Key:    "guide-ach-route-progress",
+			Style:  wire.ProgressStyleBar,
+			Label:  t.achievements,
+			Value:  fmt.Sprintf("%d / %d", unlocked, total),
+			Ratio:  pluginkit.Ratio(ratio),
+			Detail: detail,
+			Tone:   tone,
+		})
+		schema := a.publicData.schemas.Peek(id+"/"+t.storeLanguage, profileTTL)
+		for idx, pinID := range active {
+			ranked := a.client.rankedAchievement(pinID, nil, 0, schema)
+			title := ranked.Name
+			if title == "" {
+				title = gt.achRouteHiddenName
+			}
+			row := wire.Component{
+				Type:      wire.ComponentRow,
+				Key:       fmt.Sprintf("guide-ach-pin-%d", idx),
+				Title:     truncateRunes(title, 100),
+				Icon:      wire.NavIconStar,
+				IconColor: wire.ColorAmber,
+				Badge:     &wire.Badge{Text: t.achDetail.pinned, Tone: wire.TonePositive},
+			}
+			if ranked.Hidden != nil && *ranked.Hidden {
+				row.Icon = wire.NavIconLock
+				row.IconColor = wire.ColorGray
+				row.Subtitle = t.achDetail.hiddenDetail
+			} else if ranked.Description != "" {
+				row.Subtitle = truncateRunes(ranked.Description, 140)
+			}
+			items = append(items, row)
+		}
+	}
+	if isOwned {
+		items = append(items, detailActionRow("guide-ach-open-game-"+id, gt.achRouteOpenGameBtn, "", wire.NavIconStar, wire.ColorAmber, ownedFrom+"-game-"+id))
+	}
+	return &wire.Section{
+		Key:       "guide-achievement-route",
+		Title:     gt.achRouteTitle,
+		Icon:      wire.NavIconStar,
+		IconColor: wire.ColorAmber,
+		Items:     items,
+	}
 }
 
 func (a *app) guideReadingSections(

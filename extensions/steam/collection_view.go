@@ -251,9 +251,149 @@ func scenarioVisual(sc collection.Scenario) (icon, color string) {
 	}
 }
 
-func collectionShortcuts(t *text) []wire.Component {
+func (a *app) findActiveCollectionByScenario(d *steamData, scenario collection.Scenario) (*collection.Collection, int) {
+	scope, _, ok := d.collectionScopeLocal()
+	if !ok {
+		return nil, 0
+	}
+	active, _, err := a.loadCollections(scope)
+	if err != nil || len(active) == 0 {
+		return nil, 0
+	}
+	for i := range active {
+		if active[i].Scenario == scenario {
+			match := active[i]
+			return &match, len(active)
+		}
+	}
+	return nil, len(active)
+}
+
+func (a *app) wishlistSaleCollectionButton(d *steamData, t *text) wire.Component {
 	ct := collectionTextFor(t)
-	return []wire.Component{button(ct.myCollections, collectionsAction), button(ct.prefProfile, collectionPrefsAction)}
+	if col, _ := a.findActiveCollectionByScenario(d, collection.Sale); col != nil {
+		title := truncateRunes(col.Name, 40)
+		if col.Budget.Units > 0 && market.ValidCurrency(col.Budget.Currency) {
+			title = joinWithDot(title, formatCurrencyAmount(col.Budget.Currency, col.Budget.Units))
+		}
+		return wire.Component{
+			Type:   wire.ComponentButton,
+			Key:    "wishlist-sale-collection-entry",
+			Title:  title,
+			Action: &wire.Action{ID: collectionOpenPrefix + string(col.ID)},
+		}
+	}
+	return wire.Component{
+		Type:   wire.ComponentButton,
+		Key:    "wishlist-sale-collection-entry",
+		Title:  ct.wishlistSaleRowTitle,
+		Action: &wire.Action{ID: collectionCreatePresetPrefix + "sale"},
+	}
+}
+
+func (a *app) wishlistSaleCollectionRow(d *steamData, t *text) wire.Component {
+	ct := collectionTextFor(t)
+	if col, _ := a.findActiveCollectionByScenario(d, collection.Sale); col != nil {
+		counts := countCollectionStates(col.Items)
+		sub := fmt.Sprintf(ct.wishlistSaleNoBudgetFmt, counts.Shortlisted, counts.Candidate)
+		if col.Budget.Units > 0 && market.ValidCurrency(col.Budget.Currency) {
+			sub = fmt.Sprintf(ct.wishlistSaleActiveFmt, formatCurrencyAmount(col.Budget.Currency, col.Budget.Units), counts.Shortlisted, counts.Candidate)
+		}
+		return wire.Component{
+			Type:      wire.ComponentRow,
+			Key:       "wishlist-sale-collection-entry",
+			Title:     truncateRunes(col.Name, 80),
+			Subtitle:  truncateRunes(sub, 160),
+			Icon:      wire.NavIconTag,
+			IconColor: wire.ColorPurple,
+			Badge:     &wire.Badge{Text: ct.wishlistSaleBadge, Color: wire.ColorPurple},
+			Action:    &wire.Action{ID: collectionOpenPrefix + string(col.ID)},
+		}
+	}
+	return wire.Component{
+		Type:      wire.ComponentRow,
+		Key:       "wishlist-sale-collection-entry",
+		Title:     ct.wishlistSaleRowTitle,
+		Subtitle:  ct.wishlistSaleCreateSub,
+		Icon:      wire.NavIconTag,
+		IconColor: wire.ColorPurple,
+		Badge:     &wire.Badge{Text: ct.wishlistSaleStartBadge, Color: wire.ColorPurple},
+		Action:    &wire.Action{ID: collectionCreatePresetPrefix + "sale"},
+	}
+}
+
+func (a *app) backlogCollectionRow(d *steamData, t *text, key string) wire.Component {
+	ct := collectionTextFor(t)
+	if col, _ := a.findActiveCollectionByScenario(d, collection.Backlog); col != nil {
+		counts := countCollectionStates(col.Items)
+		return wire.Component{
+			Type:      wire.ComponentRow,
+			Key:       key,
+			Title:     truncateRunes(col.Name, 80),
+			Subtitle:  fmt.Sprintf(ct.backlogEntryActiveFmt, counts.Shortlisted, counts.Candidate, counts.Played),
+			Icon:      wire.NavIconClock,
+			IconColor: wire.ColorAmber,
+			Badge:     &wire.Badge{Text: ct.backlogEntryBadge, Color: wire.ColorAmber},
+			Action:    &wire.Action{ID: collectionOpenPrefix + string(col.ID)},
+		}
+	}
+	return wire.Component{
+		Type:      wire.ComponentRow,
+		Key:       key,
+		Title:     ct.backlogEntryTitle,
+		Subtitle:  ct.backlogEntryCreateSub,
+		Icon:      wire.NavIconClock,
+		IconColor: wire.ColorAmber,
+		Badge:     &wire.Badge{Text: ct.wishlistSaleStartBadge, Color: wire.ColorAmber},
+		Action:    &wire.Action{ID: collectionCreatePresetPrefix + "backlog"},
+	}
+}
+
+func (a *app) workspaceCollectionEntryRow(d *steamData, t *text, key, fallbackSub string) wire.Component {
+	ct := collectionTextFor(t)
+	var active []collection.Collection
+	if scope, _, ok := d.collectionScopeLocal(); ok {
+		active, _, _ = a.loadCollections(scope)
+	}
+	sub := fallbackSub
+	var badge *wire.Badge
+	if len(active) > 0 {
+		totalShortlisted := 0
+		for _, col := range active {
+			totalShortlisted += countCollectionStates(col.Items).Shortlisted
+		}
+		sub = fmt.Sprintf(ct.libraryActiveFmt, len(active), totalShortlisted)
+		badge = &wire.Badge{Text: fmt.Sprintf(ct.activeCountFmt, len(active)), Color: wire.ColorIndigo}
+	}
+	return wire.Component{
+		Type:      wire.ComponentRow,
+		Key:       key,
+		Title:     ct.myCollections,
+		Subtitle:  sub,
+		Icon:      wire.NavIconFolder,
+		IconColor: wire.ColorIndigo,
+		Badge:     badge,
+		Action:    &wire.Action{ID: collectionsAction},
+	}
+}
+
+func (a *app) workspaceGuideEntryRow(d *steamData, t *text, key, fallbackSub string) wire.Component {
+	gt := guideTextFor(t)
+	count := a.countLocalGuides(d)
+	var badge *wire.Badge
+	if count > 0 {
+		badge = &wire.Badge{Text: fmt.Sprintf(gt.activeGuidesFmt, count), Color: wire.ColorBlue}
+	}
+	return wire.Component{
+		Type:      wire.ComponentRow,
+		Key:       key,
+		Title:     gt.entryButton,
+		Subtitle:  fallbackSub,
+		Icon:      wire.NavIconDoc,
+		IconColor: wire.ColorBlue,
+		Badge:     badge,
+		Action:    &wire.Action{ID: guideHubAction},
+	}
 }
 
 func (a *app) libraryCollectionsItems(d *steamData, t *text) []wire.Component {
@@ -288,7 +428,7 @@ func (a *app) libraryCollectionsItems(d *steamData, t *text) []wire.Component {
 		prefSub = joinWithDot(ct.formatTags(globalPrefs.HardExcludes, 3), ct.prefsHardGuardBadge)
 	}
 
-	items := []wire.Component{
+	return []wire.Component{
 		{
 			Type:      wire.ComponentRow,
 			Key:       "library-entry-collections",
@@ -310,26 +450,6 @@ func (a *app) libraryCollectionsItems(d *steamData, t *text) []wire.Component {
 			Action:    &wire.Action{ID: collectionPrefsAction},
 		},
 	}
-
-	for i, col := range active {
-		if i >= 2 {
-			break
-		}
-		counts := countCollectionStates(col.Items)
-		icon, color := scenarioVisual(col.Scenario)
-		items = append(items, wire.Component{
-			Type:      wire.ComponentRow,
-			Key:       "library-col-quick-" + string(col.ID),
-			Title:     truncateRunes(col.Name, 80),
-			Subtitle:  fmt.Sprintf(ct.countsFullFmt, counts.Candidate, counts.Shortlisted, counts.Played, counts.Rejected),
-			Value:     ct.scenarioLabel(col.Scenario),
-			Icon:      icon,
-			IconColor: color,
-			Action:    &wire.Action{ID: collectionOpenPrefix + string(col.ID)},
-		})
-	}
-
-	return items
 }
 
 func (a *app) collectionsPage(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
@@ -968,7 +1088,9 @@ func (a *app) handleCollectionAction(ctx context.Context, r *ext.UIRequest, t *t
 		if _, exists := presetByID(ct, presetID); !exists {
 			return nil, true, invalid(t.invalidAction)
 		}
-		st.Collections = true
+		if !st.Collections {
+			return pushPage(pageState{Collections: true, CollectionView: colViewCreate, CollectionScenario: presetID}), true, nil
+		}
 		st.CollectionView = colViewCreate
 		st.CollectionScenario = presetID
 		st.CollectionPeers = nil

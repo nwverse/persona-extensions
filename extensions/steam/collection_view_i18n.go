@@ -272,6 +272,34 @@ type collectionText struct {
 	prefsSessionDetail    string
 	prefsTagRequired      string
 
+	wishlistSaleRowTitle    string
+	wishlistSaleCreateSub   string
+	wishlistSaleActiveFmt   string
+	wishlistSaleNoBudgetFmt string
+	wishlistSaleBadge       string
+	wishlistSaleStartBadge  string
+
+	backlogSectionTitle   string
+	backlogTonightHeading string
+	backlogRecapHeading   string
+	backlogRecapDeltaFmt  string
+	backlogOpenTonightBtn string
+	backlogOpenRecapBtn   string
+	backlogEntryTitle     string
+	backlogEntryCreateSub string
+	backlogEntryActiveFmt string
+	backlogEntryBadge     string
+	backlogNoSteamHint    string
+
+	achRouteEntryTitle string
+	achRouteActiveFmt  string
+	achRouteEmptySub   string
+	achRouteBadgeFmt   string
+
+	workspaceSectionTitle  string
+	discoverCollectionsSub string
+	discoverGuidesSub      string
+
 	scenarios map[collection.Scenario]string
 	tagLabels map[string]string
 	presets   []collectionPresetSpec
@@ -491,7 +519,7 @@ var chineseCollectionText = collectionText{
 	teamNoFriends:    "暂未读取到可见好友列表，你仍可先设置总游玩人数。",
 	teamSelectedFmt:  "已选 %d 位好友",
 
-	coopSectionTitle:      "多人联机覆盖（S19）",
+	coopSectionTitle:      "多人联机覆盖",
 	coopLinkFriendsBtn:    "关联好友核对共有库",
 	coopNoMembersHint:     "当前仅按 %d 人条件整理，未关联具体好友。关联好友后可诚实核对共有拥有状态与在线合作支持。",
 	coopRadarOffHint:      "好友开黑雷达当前关闭，暂不读取好友游戏库；已保存的候选与规则仍可正常维护。",
@@ -516,7 +544,7 @@ var chineseCollectionText = collectionText{
 	coopCapRejectedFmt:    "人数上限不符",
 	coopCapUnknown:        "人数上限待确认",
 
-	priceSectionTitle:     "本地价格关注联动（S17）",
+	priceSectionTitle:     "本地价格关注",
 	priceWatchedCountFmt:  "本地关注 %d 款",
 	priceTargetMetFmt:     "%d 款已达目标价",
 	priceMismatchNote:     "部分游戏目标价币种与当前商店币种不一致，请在商店页重新确认。",
@@ -573,9 +601,37 @@ var chineseCollectionText = collectionText{
 	prefsEffectiveSub:     "由全局偏好与本清单条件合并计算；全局硬排除始终优先",
 	prefsEffectiveGlobal:  "来自全局（不可放宽）",
 	prefsEffectiveScene:   "来自本清单",
-	prefsSessionTitle:     "关于单次临时条件（第三层）",
+	prefsSessionTitle:     "单次临时条件",
 	prefsSessionDetail:    "单次找游戏时的临时要求（例如「今晚只有 40 分钟」）只作用于当下那一轮，不会自动写回你的长期偏好档案。",
 	prefsTagRequired:      "请输入标签名称（1–48 个字符）。",
+
+	wishlistSaleRowTitle:    "大促购买清单",
+	wishlistSaleCreateSub:   "按本地预算与目标价整理本次大促要买的游戏",
+	wishlistSaleActiveFmt:   "预算 %s · %d 重点备选 · %d 候选",
+	wishlistSaleNoBudgetFmt: "%d 重点备选 · %d 候选 · 点击设置本地预算",
+	wishlistSaleBadge:       "购买清单",
+	wishlistSaleStartBadge:  "新建",
+
+	backlogSectionTitle:   "吃灰补完计划",
+	backlogTonightHeading: "本清单今晚推荐",
+	backlogRecapHeading:   "本清单月度复盘",
+	backlogRecapDeltaFmt:  "%s – %s · 对比 %d 款 · 新增 %s",
+	backlogOpenTonightBtn: "筛选今晚游玩",
+	backlogOpenRecapBtn:   "完整洞察与复盘",
+	backlogEntryTitle:     "吃灰补完清单",
+	backlogEntryCreateSub: "挑几款库存游戏，联动今晚游玩与月度复盘",
+	backlogEntryActiveFmt: "%d 重点备选 · %d 候选 · %d 已玩过",
+	backlogEntryBadge:     "补完清单",
+	backlogNoSteamHint:    "打开游戏库加载游玩记录后，可在此直接看到今晚推荐与月度进展。",
+
+	achRouteEntryTitle: "成就冲刺路线",
+	achRouteActiveFmt:  "%d 款游戏共钉选 %d 项成就目标 · 核对真实解锁进度",
+	achRouteEmptySub:   "在游戏详情钉选未解锁成就，追踪真实冲刺进度",
+	achRouteBadgeFmt:   "%d 项钉选",
+
+	workspaceSectionTitle:  "清单与活攻略",
+	discoverCollectionsSub: "把发现的好游戏收进联机、大促或独享清单",
+	discoverGuidesSub:      "按游玩阶段维护防剧透攻略与本地 Wiki",
 
 	scenarios: map[collection.Scenario]string{
 		collection.Coop:    "多人联机",
@@ -813,7 +869,7 @@ var englishCollectionText = collectionText{
 	teamNoFriends:    "No visible friends available right now; you can still save the player count.",
 	teamSelectedFmt:  "%d friends selected",
 
-	coopSectionTitle:      "Co-op Coverage (S19)",
+	coopSectionTitle:      "Co-op Coverage",
 	coopLinkFriendsBtn:    "Link friends to verify ownership",
 	coopNoMembersHint:     "Organized for %d players without linked friends. Link friends to verify shared library ownership and online co-op.",
 	coopRadarOffHint:      "Friends Radar is disabled; friend libraries are not queried. Saved items and rules remain editable.",
@@ -838,7 +894,7 @@ var englishCollectionText = collectionText{
 	coopCapRejectedFmt:    "Player limit mismatch",
 	coopCapUnknown:        "Player limit unverified",
 
-	priceSectionTitle:     "Local Price Watch (S17)",
+	priceSectionTitle:     "Local Price Watch",
 	priceWatchedCountFmt:  "%d watched locally",
 	priceTargetMetFmt:     "%d met target",
 	priceMismatchNote:     "Some target currencies differ from the current Store currency; reconfirm on the Store page.",
@@ -895,9 +951,37 @@ var englishCollectionText = collectionText{
 	prefsEffectiveSub:     "Resolved from global profile + this collection; global hard exclusions always take precedence",
 	prefsEffectiveGlobal:  "From global (cannot relax)",
 	prefsEffectiveScene:   "From this collection",
-	prefsSessionTitle:     "One-off turn constraints (Layer 3)",
+	prefsSessionTitle:     "One-off session constraints",
 	prefsSessionDetail:    "Temporary constraints for a single pick (e.g. \"only 40 minutes tonight\") stay transient and never overwrite your long-term profile.",
 	prefsTagRequired:      "Enter a tag between 1 and 48 characters.",
+
+	wishlistSaleRowTitle:    "Sale purchase list",
+	wishlistSaleCreateSub:   "Plan sale picks with your local budget and target prices",
+	wishlistSaleActiveFmt:   "Budget %s · %d shortlisted · %d candidates",
+	wishlistSaleNoBudgetFmt: "%d shortlisted · %d candidates · tap to set budget",
+	wishlistSaleBadge:       "Sale list",
+	wishlistSaleStartBadge:  "Start",
+
+	backlogSectionTitle:   "Backlog clearing plan",
+	backlogTonightHeading: "Tonight's picks from this list",
+	backlogRecapHeading:   "Monthly observed recap",
+	backlogRecapDeltaFmt:  "%s – %s · %d compared · +%s",
+	backlogOpenTonightBtn: "Open Tonight's Pick",
+	backlogOpenRecapBtn:   "Full Insights & recap",
+	backlogEntryTitle:     "Backlog clearing list",
+	backlogEntryCreateSub: "Organize owned games with Tonight's Pick and monthly recap",
+	backlogEntryActiveFmt: "%d shortlisted · %d candidates · %d played",
+	backlogEntryBadge:     "Backlog",
+	backlogNoSteamHint:    "Load your Steam library to see Tonight's picks and monthly recap progress for this list.",
+
+	achRouteEntryTitle: "Achievement route",
+	achRouteActiveFmt:  "%d games · %d pinned targets · check real Steam progress",
+	achRouteEmptySub:   "Pin locked achievements in game details to track sprint targets",
+	achRouteBadgeFmt:   "%d pinned",
+
+	workspaceSectionTitle:  "Collections & guides",
+	discoverCollectionsSub: "Organize finds into co-op, sale, or solo collections",
+	discoverGuidesSub:      "Maintain spoiler-safe living guides and local Wikis",
 
 	scenarios: map[collection.Scenario]string{
 		collection.Coop:    "Co-op",

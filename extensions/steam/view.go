@@ -59,6 +59,7 @@ const (
 	backlogTagsField        = "backlog_tags"
 	backlogEditToggleAction = "backlog-edit-toggle"
 	recapAction             = "playtime-recap"
+	openAchievementsAction  = "open-insights-achievements"
 	recapPeriodAction       = "recap-period"
 )
 
@@ -856,6 +857,8 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.News = true
 	case recapAction:
 		return pushPage(pageState{Tab: tabInsights, InsightsView: insightsViewRecap}), nil
+	case openAchievementsAction:
+		return pushPage(pageState{Tab: tabInsights, InsightsView: insightsViewAchievements}), nil
 	case recapPeriodAction:
 		period := recapPeriod(r.Values["period"])
 		if st.Tab != tabInsights || !slices.Contains(recapPeriods[:], period) {

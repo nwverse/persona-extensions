@@ -239,6 +239,20 @@ func (a *app) storeTabView(ctx context.Context, d *steamData, t *text, st pageSt
 	}
 
 	discoverySections, refreshAfter := a.buildStoreDiscoverySections(ctx, epoch, t, st, st.StoreQuery, country, targets, own, refresh, true)
+	hasFilter := normalizedStorePlatform(st.StorePlatform) != storePlatformAll || normalizedStoreTag(st.StoreTag) != storeTagAll
+	if st.StoreQuery == "" && !hasFilter {
+		ct := collectionTextFor(t)
+		discoverySections = append(discoverySections, wire.Section{
+			Key:     "store-workspace",
+			Title:   ct.workspaceSectionTitle,
+			Icon:    wire.NavIconFolder,
+			Columns: 2,
+			Items: []wire.Component{
+				a.workspaceCollectionEntryRow(d, t, "store-entry-collections", ct.discoverCollectionsSub),
+				a.workspaceGuideEntryRow(d, t, "store-entry-guides", ct.discoverGuidesSub),
+			},
+		})
+	}
 	view.Sections = discoverySections
 	view.RefreshAfter = refreshAfter
 	return view
@@ -265,6 +279,15 @@ func (a *app) publicStoreHomeView(ctx context.Context, d *steamData, t *text, st
 
 	sections := []wire.Section{compactConnectSection(t, tabStore)}
 	discoverySections, refreshAfter := a.buildStoreDiscoverySections(ctx, epoch, t, st, st.Query, country, targets, own, refresh, false)
+	hasFilter := normalizedStorePlatform(st.StorePlatform) != storePlatformAll || normalizedStoreTag(st.StoreTag) != storeTagAll
+	if st.Query == "" && !hasFilter && len(discoverySections) > 0 {
+		ct := collectionTextFor(t)
+		discoverySections[0].Items = append(discoverySections[0].Items,
+			wire.Component{Type: wire.ComponentDivider, Key: "store-workspace-divider"},
+			a.workspaceCollectionEntryRow(d, t, "store-entry-collections", ct.discoverCollectionsSub),
+			a.workspaceGuideEntryRow(d, t, "store-entry-guides", ct.discoverGuidesSub),
+		)
+	}
 	view.Sections = append(sections, discoverySections...)
 	view.RefreshAfter = refreshAfter
 	return view

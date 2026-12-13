@@ -361,8 +361,14 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 	} else if item.AppID == mahjongSoulAppID {
 		topicTitle = t.topics.openMahjongHubBtn
 	}
+	gt := guideTextFor(t)
+	guideSub := ""
+	if len(highlights.pins) > 0 {
+		guideSub = fmt.Sprintf(gt.achRoutePinnedFmt, len(highlights.pins))
+	}
 	sideLinks := []wire.Component{
-		detailActionRow(openTopicPrefix+id, topicTitle, topicSub, wire.NavIconDoc, "blue", openTopicPrefix+id),
+		detailActionRow(guideOpenPrefix+id, gt.entryButton, guideSub, wire.NavIconDoc, "blue", guideOpenPrefix+id),
+		detailActionRow(openTopicPrefix+id, topicTitle, topicSub, wire.NavIconList, "indigo", openTopicPrefix+id),
 		detailActionRow("open-store-page-"+id, t.storeUI.openStorePageBtn, "", wire.NavIconTag, "green", openStorePagePrefix+id),
 		{Type: wire.ComponentLink, Key: "game-store-link-" + id, Title: t.store, URL: storeLink(item.AppID)},
 		{Type: wire.ComponentLink, Key: "game-community-link-" + id, Title: t.communityHub, URL: communityLink(item.AppID)},

@@ -429,10 +429,15 @@ func (a *app) collectionDetailPage(ctx context.Context, d *steamData, t *text, s
 		Items: actionRows,
 	}
 	sideSections = append(sideSections, actionsSec)
+
+	var scenarioSections []wire.Section
 	if col.Scenario == collection.Sale && !col.Archived {
 		st.SaleCurrency = storeCurrency(d.collectionCountry(account))
 		plan := collectionSale(col, evalByApp, histories, a.clock())
-		sideSections = append(sideSections, collectionBudgetSection(t, st.SaleCurrency, col.Budget, plan))
+		scenarioSections = append(scenarioSections, collectionBudgetSection(t, st.SaleCurrency, col.Budget, plan))
+	}
+	if col.Scenario == collection.Backlog {
+		scenarioSections = append(scenarioSections, a.collectionBacklogSection(d, t, ct, account, evalByApp))
 	}
 
 	if col.Scenario == collection.Coop {
@@ -457,9 +462,10 @@ func (a *app) collectionDetailPage(ctx context.Context, d *steamData, t *text, s
 		Items:     overviewItems,
 	}
 
-	sections := make([]wire.Section, 0, 1+len(mainStateSections)+len(sideSections))
+	sections := make([]wire.Section, 0, 1+len(mainStateSections)+len(scenarioSections)+len(sideSections))
 	sections = append(sections, overviewSec)
 	sections = append(sections, mainStateSections...)
+	sections = append(sections, scenarioSections...)
 	sections = append(sections, sideSections...)
 
 	view := &wire.View{
@@ -472,6 +478,86 @@ func (a *app) collectionDetailPage(ctx context.Context, d *steamData, t *text, s
 		view.Layout = wire.LayoutSplit
 	}
 	return view
+}
+
+func (a *app) collectionBacklogSection(d *steamData, t *text, ct collectionText, account string, byID map[uint32]candidateEvaluation) wire.Section {
+	sec := wire.Section{
+		Key:       "col-backlog-plan",
+		Title:     ct.backlogSectionTitle,
+		Icon:      wire.NavIconClock,
+		IconColor: wire.ColorAmber,
+	}
+	if !a.workspaceProfile(account) {
+		sec.Items = []wire.Component{{
+			Type:  wire.ComponentText,
+			Key:   "col-backlog-unavailable",
+			Text:  ct.backlogNoSteamHint,
+			Style: "secondary",
+		}}
+		return sec
+	}
+
+	var items []wire.Component
+	if owned := d.library.Peek(account, libraryTTL); owned != nil {
+		if entries, err := d.backlog.List(account); err == nil {
+			recent := reading[gameList]{Data: d.recent.Peek(account, recentTTL)}
+			pool := newTonightPool(backlogGames(owned, recent, entries), entries)
+			pool.games = slices.DeleteFunc(pool.games, func(g backlogGame) bool {
+				item, found := byID[g.AppID]
+				return !found || item.Excluded || item.State == collection.Played
+			})
+			picks, _, _, _ := pool.batchPicks(tonightBudget2h, tonightMoodBacklog, 0, &t.backlog)
+			if len(picks) > 0 {
+				items = append(items, wire.Component{
+					Type:  wire.ComponentText,
+					Key:   "col-backlog-tonight-heading",
+					Text:  ct.backlogTonightHeading,
+					Style: "headline",
+				})
+				for i, pick := range picks {
+					row := tonightPickRow(t, pick, "col-backlog-pick", i+1)
+					row.Action = &wire.Action{ID: collectionItemOpenPrefix + appIDText(pick.AppID)}
+					items = append(items, row)
+				}
+			}
+		}
+	}
+
+	if history, err := d.stores.playtime.RecapHistory(account); err == nil {
+		if delta := collectionRecap(history, byID, a.clock(), t); delta != nil {
+			sub := fmt.Sprintf(
+				ct.backlogRecapDeltaFmt,
+				delta.From.UTC().Format("01-02"),
+				delta.To.UTC().Format("01-02"),
+				delta.ComparedGames,
+				t.playtime(delta.PlaytimeMinutes),
+			)
+			items = append(items, wire.Component{
+				Type:      wire.ComponentRow,
+				Key:       "col-backlog-recap-row",
+				Title:     ct.backlogRecapHeading,
+				Subtitle:  sub,
+				Value:     "+" + t.playtime(delta.PlaytimeMinutes),
+				Icon:      wire.NavIconGauge,
+				IconColor: wire.ColorGreen,
+				Action:    &wire.Action{ID: recapAction},
+			})
+		} else {
+			items = append(items, wire.Component{
+				Type:  wire.ComponentText,
+				Key:   "col-backlog-recap-baseline",
+				Text:  t.recap.noBaseline,
+				Style: "secondary",
+			})
+		}
+	}
+
+	items = append(items,
+		detailActionRow("col-backlog-open-tonight", ct.backlogOpenTonightBtn, "", wire.NavIconStar, wire.ColorAmber, tonightAction),
+		detailActionRow("col-backlog-open-recap", ct.backlogOpenRecapBtn, "", wire.NavIconChart, wire.ColorBlue, recapAction),
+	)
+	sec.Items = items
+	return sec
 }
 
 func collectionCoopCoverageSection(d *steamData, ct collectionText, col collection.Collection, cov *collectionCoverage, covErr error) wire.Section {

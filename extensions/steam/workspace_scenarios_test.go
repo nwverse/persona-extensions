@@ -128,3 +128,145 @@ func TestWorkspaceBacklogUsesTonightAndScopedRecap(t *testing.T) {
 		t.Fatal("out-of-scope play data", got)
 	}
 }
+
+func TestE41E43ScenarioEntriesAndFourTabUnification(t *testing.T) {
+	now := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	fake := newFakeSteam(t, time.Second)
+	application := &app{}
+	host := startCacheHost(t, application, fake.http, fake.key, dir, fmt.Sprintf(`{"steam_id":%q,"country_code":"US"}`, fixtureID), func() time.Time { return now })
+
+	// Seed a Sale collection (with budget), a Backlog collection, a Living Guide, and pinned achievements.
+	owner, saleRef := collectionRef(t, fixtureID, "summer_sale")
+	_, _, err := application.collections.apply(owner, saleRef, workspace.Edit[[]collection.Operation]{RequestID: "sale-seed", Operation: []collection.Operation{
+		{Kind: collection.Create, Name: "Summer Sale Plan", Scenario: collection.Sale, Players: 1},
+		{Kind: collection.Add, AppID: firstApp},
+		{Kind: collection.SetBudget, Budget: collection.Budget{Currency: "USD", Units: 1000}},
+	}}, collectionOwner)
+	requireStoreOK(t, err)
+
+	_, backlogRef := collectionRef(t, fixtureID, "backlog_plan")
+	_, _, err = application.collections.apply(owner, backlogRef, workspace.Edit[[]collection.Operation]{RequestID: "backlog-seed", Operation: []collection.Operation{
+		{Kind: collection.Create, Name: "June Backlog Clear", Scenario: collection.Backlog, Players: 1},
+		{Kind: collection.Add, AppID: firstApp},
+		{Kind: collection.Add, AppID: secondApp},
+	}}, collectionOwner)
+	requireStoreOK(t, err)
+
+	requireStoreOK(t, application.backlog.Set(fixtureID, firstApp, BacklogEntry{
+		Status:             BacklogPlaying,
+		Rating:             5,
+		PinnedAchievements: []string{"ach_open", "ach_secret"},
+	}))
+	seedRichGuide(t, application, firstApp)
+
+	// Seed cached Steam achievement progress + schema (with a hidden achievement that must not leak).
+	application.hunter.Read(t.Context(), fixtureID+"/"+appIDText(firstApp), achievementsTTL, false, func(context.Context) (*legacyAchievements, problem) {
+		return &legacyAchievements{Success: true, Achievements: []legacyAchievement{
+			{ID: "ach_open", Achieved: new(0)},
+			{ID: "ach_done", Achieved: new(1)},
+			{ID: "ach_secret", Achieved: new(0)},
+		}}, ""
+	})
+	application.publicData.schemas.Read(t.Context(), appIDText(firstApp)+"/english", profileTTL, false, func(context.Context) (*achievementSchema, problem) {
+		return &achievementSchema{Definitions: map[string]achievementDefinition{
+			"ach_open":   {Name: "Boss Rush", Description: "Defeat all bosses"},
+			"ach_secret": {Name: "Secret Ending", Hidden: true},
+		}}, ""
+	})
+
+	countActionID := func(v wire.View, actionID string) int {
+		n := 0
+		for _, s := range v.Sections {
+			if s.Link != nil && s.Link.Action.ID == actionID {
+				n++
+			}
+			for _, item := range s.Items {
+				if item.Action != nil && item.Action.ID == actionID {
+					n++
+				}
+			}
+		}
+		return n
+	}
+
+	for _, locale := range []string{"en-US", "zh-Hans"} {
+		for _, version := range []int{12, 15} {
+			nav := dslNav(version, locale)
+
+			// 1. Today tab: 4 tabs preserved, unified workspace entries, no duplicate tonight/collections actions.
+			today := viewAnswer(t, host, nav)
+			requireStoreOK(t, checkDSLVersion(today, version))
+			if today.Tabs == nil || len(today.Tabs.Items) != 4 {
+				t.Fatalf("%s v%d today broke 4-tab nav: %+v", locale, version, today.Tabs)
+			}
+			if findComponentByKey(today, "today-entry-collections") == nil || findComponentByKey(today, "today-entry-guides") == nil {
+				t.Fatalf("%s v%d today missing unified collection/guide entries", locale, version)
+			}
+			if got := countActionID(today, collectionsAction); got != 1 {
+				t.Fatalf("%s v%d today duplicated collectionsAction: %d", locale, version, got)
+			}
+			if got := countActionID(today, tonightAction); got != 1 {
+				t.Fatalf("%s v%d today duplicated tonightAction: %d", locale, version, got)
+			}
+
+			// 2. Library tab: zero duplicate shortcuts, Backlog Clearing + Achievement Route entries mounted cleanly.
+			lib := act(t, host, nav, today, tabAction, map[string]string{tabField: tabLibrary})
+			requireStoreOK(t, checkDSLVersion(lib, version))
+			if lib.Tabs == nil || len(lib.Tabs.Items) != 4 {
+				t.Fatalf("%s v%d library broke 4-tab nav", locale, version)
+			}
+			for _, unique := range []string{collectionsAction, collectionPrefsAction, guideHubAction, topicsAction, recapAction, tonightAction, storageAction, collectionOpenPrefix + "backlog_plan"} {
+				if got := countActionID(lib, unique); got != 1 {
+					t.Fatalf("%s v%d library action %q count = %d, want 1", locale, version, unique, got)
+				}
+			}
+			if findComponentByKey(lib, "library-entry-backlog-plan") == nil || findComponentByKey(lib, "library-entry-achievement-route") == nil {
+				t.Fatalf("%s v%d library missing E41 backlog/achievement route entries", locale, version)
+			}
+
+			// 3. Wishlist tab: E41 Sale Purchase List mounted without breaking 4 tabs or adding duplicate keys.
+			wish := act(t, host, nav, today, tabAction, map[string]string{tabField: tabWishlist})
+			requireStoreOK(t, checkDSLVersion(wish, version))
+			saleEntry := findComponentByKey(wish, "wishlist-sale-collection-entry")
+			if saleEntry == nil || saleEntry.Action == nil || saleEntry.Action.ID != collectionOpenPrefix+"summer_sale" {
+				t.Fatalf("%s v%d wishlist missing active Sale Purchase List entry: %+v", locale, version, saleEntry)
+			}
+
+			// 4. Discover tab: Collections & Living Guides workspace entries mounted cleanly.
+			disc := act(t, host, nav, today, tabAction, map[string]string{tabField: tabStore})
+			requireStoreOK(t, checkDSLVersion(disc, version))
+			if findComponentByKey(disc, "store-entry-collections") == nil || findComponentByKey(disc, "store-entry-guides") == nil {
+				t.Fatalf("%s v%d discover missing Collections/Guides workspace entries", locale, version)
+			}
+		}
+	}
+
+	// 5. E41 Collection detail views: Sale budget picks + Backlog Tonight/Recap card.
+	nav := dslNav(15, "en-US")
+	home := viewAnswer(t, host, nav)
+	saleView := detailActionView(t, application, nav, home, collectionOpenPrefix+"summer_sale", nil)
+	requireStoreOK(t, checkDSLVersion(saleView, 15))
+	saleSec := findSectionByKey(saleView, "col-sale-budget")
+	if saleSec == nil || saleSec.Pane != "" || findComponentByKey(saleView, "col-sale-stats") == nil {
+		t.Fatalf("sale collection detail missing main-pane budget stat grid: %+v", saleSec)
+	}
+
+	backlogView := detailActionView(t, application, nav, home, collectionOpenPrefix+"backlog_plan", nil)
+	requireStoreOK(t, checkDSLVersion(backlogView, 15))
+	backlogSec := findSectionByKey(backlogView, "col-backlog-plan")
+	if backlogSec == nil || backlogSec.Pane != "" || findComponentByKey(backlogView, "col-backlog-open-tonight") == nil || findComponentByKey(backlogView, "col-backlog-open-recap") == nil {
+		t.Fatalf("backlog collection detail missing main-pane Tonight/Recap card: %+v", backlogSec)
+	}
+
+	// 6. E41 Guide detail view: Achievement route renders real Steam progress and hides locked secret name.
+	guideView := detailActionView(t, application, nav, home, guideOpenPrefix+appIDText(firstApp), nil)
+	requireStoreOK(t, checkDSLVersion(guideView, 15))
+	achSec := findSectionByKey(guideView, "guide-achievement-route")
+	if achSec == nil || findComponentByKey(guideView, "guide-ach-route-progress") == nil {
+		t.Fatalf("living guide detail missing E41 achievement route progress: %+v", achSec)
+	}
+	rawGuide := fmt.Sprint(achSec)
+	contains(t, rawGuide, "Boss Rush", "1 / 3")
+	assertHidden(t, rawGuide, "Secret Ending")
+}

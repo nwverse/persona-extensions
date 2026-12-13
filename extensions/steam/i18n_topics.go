@@ -37,6 +37,7 @@ type topicsText struct {
 	openTopicBtn             string
 	openGameHubBtn           string
 	openMahjongHubBtn        string
+	legacyHubBtn             string
 	buildTopicBtn            string
 	refreshWithAI            string
 	playtimeBadgeFmt         string
@@ -156,6 +157,7 @@ func englishTopics() topicsText {
 		openTopicBtn:             "Open Topic",
 		openGameHubBtn:           "Open Game Topic",
 		openMahjongHubBtn:        "Open Mahjong Table & Topic",
+		legacyHubBtn:             "Classic topics & drills",
 		buildTopicBtn:            "Generate Strategy Guide with AI",
 		refreshWithAI:            "Refresh Guide with AI",
 		playtimeBadgeFmt:         "Played %s",
@@ -282,6 +284,7 @@ func chineseTopics() topicsText {
 		openTopicBtn:             "打开专题",
 		openGameHubBtn:           "进入游戏专题页",
 		openMahjongHubBtn:        "进入雀魂牌桌与专题",
+		legacyHubBtn:             "经典专题与练习",
 		buildTopicBtn:            "用 AI 生成专属攻略",
 		refreshWithAI:            "用 AI 修订攻略",
 		playtimeBadgeFmt:         "已玩 %s",
