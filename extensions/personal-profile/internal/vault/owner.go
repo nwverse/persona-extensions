@@ -152,7 +152,7 @@ func buildRecordInfo(record Record, subjectTitle string, reveal bool) (RecordInf
 		TemplateID:   record.TemplateID,
 		SubjectID:    record.SubjectID,
 		SubjectTitle: subjectTitle,
-		Title:        record.Title,
+		Title:        record.ownerTitle(reveal),
 		Alias:        record.Alias,
 		Tags:         slices.Clone(record.Tags),
 		Pinned:       record.Pinned,

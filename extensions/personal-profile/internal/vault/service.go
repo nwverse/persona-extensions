@@ -115,11 +115,15 @@ func (state *snapshot) apply(actor Actor, change Change, now time.Time) (string,
 			return "", ErrForbidden
 		}
 		record.CreatedAt, record.UpdatedAt = now, now
+		record.AutoTitle = strings.TrimSpace(record.Title) == ""
 		if prior, ok := state.Records[record.ID]; ok {
 			if prior.TemplateID != record.TemplateID {
 				return "", ErrInvalid
 			}
 			record.CreatedAt = prior.CreatedAt
+			if prior.AutoTitle && record.Title == prior.Title {
+				record.AutoTitle = true
+			}
 			record.Sensitivity = prior.Sensitivity
 			record.FieldSensitivity = maps.Clone(prior.FieldSensitivity)
 			maps.DeleteFunc(record.FieldSensitivity, func(key string, _ Sensitivity) bool { return record.Fields[key] == "" })
@@ -132,6 +136,9 @@ func (state *snapshot) apply(actor Actor, change Change, now time.Time) (string,
 		}
 		if actor == ActorAssistant && record.hasSecret() {
 			return "", ErrForbidden
+		}
+		if record.AutoTitle {
+			record.Title = record.derivedTitle(false)
 		}
 		state.Records[record.ID] = record
 		action = "save_record"

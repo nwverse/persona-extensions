@@ -40,6 +40,7 @@ type Record struct {
 	TemplateID       string                 `json:"template_id"`
 	SubjectID        string                 `json:"subject_id"`
 	Title            string                 `json:"title"`
+	AutoTitle        bool                   `json:"auto_title,omitempty"`
 	Alias            string                 `json:"alias,omitempty"`
 	Tags             []string               `json:"tags,omitempty"`
 	Pinned           bool                   `json:"pinned,omitempty"`
