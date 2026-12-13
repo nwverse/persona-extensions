@@ -227,62 +227,10 @@ func finalizeSlotResolution(key string, e *entry.Entry) SlotResolution {
 	return res
 }
 
-// coreSlotHint applies the static alias table to machine-readable entry
-// signals. It only considers self-facing facets (Persona/World): the core table
-// is the user's self table, and work-method facets must not be pulled into it
-// by coincidental vocabulary (e.g. "编程语言"). It is the WEAK text fallback
-// only: explicit slot: flags and structured Subject/Predicate are resolved
-// before this function and bypass these guards. Pure opinions/evaluations and
-// model-inferred readings are excluded from weak alias guessing so a viewpoint
-// sentence containing a generic attribute word can never be dragged into a
-// fuse-protected single-value core slot.
-func coreSlotHint(e *entry.Entry) (string, bool) {
-	if e.Facet != entry.Persona && e.Facet != entry.World {
-		return "", false
-	}
-	// Lifecycle kinds that never belong to the core-slot settlement channel.
-	if e.Kind == entry.KindRule || e.Kind == entry.KindTrait {
-		return "", false
-	}
-	// High-noise inferred/opinion material: only explicit structure may bind it
-	// to a core slot.
-	if e.Inferred || e.Part == entry.PartInferred {
-		return "", false
-	}
-	if e.Facet == entry.Persona && strings.Contains(strings.ToLower(strings.TrimSpace(e.Type)), "value") {
-		return "", false
-	}
-	var signal strings.Builder
-	signal.WriteString(" ")
-	signal.WriteString(strings.ToLower(e.Type))
-	signal.WriteString(" ")
-	for _, c := range e.Categories {
-		signal.WriteString(" ")
-		signal.WriteString(strings.ToLower(c.Name))
-	}
-	for _, f := range e.Flags {
-		if strings.HasPrefix(f, "portrait_dim:") {
-			signal.WriteString(" ")
-			signal.WriteString(strings.ToLower(strings.TrimPrefix(f, "portrait_dim:")))
-		}
-	}
-	signal.WriteString(" ")
-	signal.WriteString(strings.ToLower(e.Text))
-	sig := signal.String()
-	for _, a := range coreSlotAliases {
-		token := strings.ToLower(a.token)
-		if a.cjk {
-			if strings.Contains(sig, token) {
-				return a.slot, true
-			}
-			continue
-		}
-		if latinTokenMatch(sig, token) {
-			return a.slot, true
-		}
-	}
-	return "", false
-}
+// Weak text alias matching lives in settle_v2_slot_hint.go. It is deliberately
+// stricter than a substring lookup: a mention must have a self-profile
+// subject/prefix and an explicit value boundary, otherwise an ordinary World
+// narrative about another entity could be mistaken for the user's core slot.
 
 // latinTokenMatch is a small word-boundary matcher for ASCII alias tokens.
 func latinTokenMatch(signal, token string) bool {
@@ -329,8 +277,16 @@ func ResolveEntrySlot(e *entry.Entry) (SlotResolution, bool) {
 		}
 		return finalizeSlotResolution(key, e), true
 	}
-	if bare, ok := coreSlotHint(e); ok {
-		return finalizeSlotResolution("self|"+bare, e), true
+	if hint, ok := matchCoreSlotHint(e); ok {
+		res := finalizeSlotResolution("self|"+hint.Slot, e)
+		// A weak text mention supplies the attribute phrase, not the whole
+		// statement. Use the extracted value unless the entry already carries an
+		// explicit Target; high-trust seeds without a parseable value retain the
+		// legacy full-text fallback inside finalizeSlotResolution.
+		if hint.Value != "" && strings.TrimSpace(e.Target) == "" {
+			res.Value = settle.NormalizeValue(hint.Value, nil)
+		}
+		return res, true
 	}
 	return SlotResolution{}, false
 }
