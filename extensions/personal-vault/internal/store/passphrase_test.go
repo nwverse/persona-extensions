@@ -245,6 +245,35 @@ func TestRotateEveryTransition(t *testing.T) {
 	requireRestored(t, openStore(t, dir, keyHex), BackupInfo{VaultID: store.VaultID(), Version: 4, FormatVersion: 1}, testPayload)
 }
 
+func TestRotationCommitsBeforeDirectorySync(test *testing.T) {
+	fastKDF(test)
+	dir, key := test.TempDir(), randomKey()
+	save(test, openStore(test, dir, key), 0, testPayload)
+	fault := errors.New("directory sync failed")
+	file, err := OpenWithDirSync(dir, key, func(*os.File) error { return fault })
+	if err != nil {
+		test.Fatal(err)
+	}
+	oldKey := file.key.material
+	version, err := file.EnablePassphrase(testPassphrase)
+	if version != 2 || !errors.Is(err, ErrDirSync) || !errors.Is(err, errReplaced) || !errors.Is(err, fault) {
+		test.Fatalf("rotation returned %d, %v", version, err)
+	}
+	if !bytes.Equal(oldKey, make([]byte, keySize)) {
+		test.Fatal("rotation retained the previous KEK")
+	}
+	reopened, err := OpenWithPassphrase(dir, testPassphrase)
+	if err != nil {
+		test.Fatal(err)
+	}
+	for _, handle := range []*Store{file, reopened} {
+		payload, current, _, err := handle.Load()
+		if err != nil || current != version || string(payload) != testPayload {
+			test.Fatalf("rotation lost data or diverged from disk: version %d, error %v", current, err)
+		}
+	}
+}
+
 func TestConcurrentLockAndRotation(t *testing.T) {
 	fastKDF(t)
 	dir := t.TempDir()

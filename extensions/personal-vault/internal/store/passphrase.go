@@ -20,7 +20,7 @@ func OpenLocked(dataDir string) (*Store, error) {
 	if meta.KeyMode != KeyModePassphrase {
 		return nil, ErrKeyMode
 	}
-	return &Store{path: path, id: meta.ID, key: wrappingKey{mode: meta.KeyMode}}, nil
+	return &Store{path: path, id: meta.ID, key: wrappingKey{mode: meta.KeyMode}, syncDir: (*os.File).Sync}, nil
 }
 
 func OpenWithPassphrase(dataDir, passphrase string) (*Store, error) {
@@ -148,7 +148,7 @@ func (store *Store) rotate(current, replacement credential) (uint64, error) {
 	state.version++
 	raw, err := state.reencrypt(next)
 	if err == nil {
-		err = writeAtomic(store.path, raw)
+		err = writeAtomicWithSync(store.path, raw, store.syncDir)
 	}
 	if err != nil && !errors.Is(err, errReplaced) {
 		next.wipe()

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -813,6 +814,65 @@ func TestSecuritySettingsEnableChangeDisablePassphrase(t *testing.T) {
 	})
 	if !strings.Contains(assertValidView(t, forcedDis, pass1), "64-character hexadecimal vault_key") {
 		t.Fatal("direct disable_passphrase RPC without vault_key must fail with guidance")
+	}
+}
+
+func TestPassphraseRotationDirectorySyncWarning(test *testing.T) {
+	const first, second = "first-test-passphrase", "second-test-passphrase"
+	dir := test.TempDir()
+	seedLookup(test, dir, testVaultKey)
+	file, err := store.OpenWithDirSync(dir, testVaultKey, func(*os.File) error { return errors.New("simulated sync failure") })
+	if err != nil {
+		test.Fatal(err)
+	}
+	app := newVaultApp()
+	app.vaultKey = testVaultKey
+	app.state = openResult{status: vaultReady, store: file, service: vault.NewService(file)}
+	now := time.Now()
+	app.now = func() time.Time { return now }
+	rotate := func(action string, values map[string]string, active, invalidated string, passphraseMode bool) {
+		test.Helper()
+		now = now.Add(time.Minute)
+		app.autoLocked = true
+		result, err := app.action(test.Context(), &ext.UIRequest{UIParams: wire.UIParams{Action: action, Values: values}})
+		if err != nil {
+			test.Fatal(err)
+		}
+		body := assertValidView(test, result.View, first, second, testVaultKey, "simulated sync failure", "原主密码仍有效", "未变更", "未被覆盖")
+		var state pageState
+		if err := json.Unmarshal([]byte(result.View.State), &state); err != nil || state.Screen != screenSecurity || state.NoticeTone != wire.ToneCaution {
+			test.Errorf("%s: expected a security warning, got %+v, %v", action, state, err)
+		}
+		for _, part := range []string{active, invalidated, "目录同步", "立即", "备份"} {
+			if !strings.Contains(state.Notice, part) || !strings.Contains(body, part) {
+				test.Errorf("%s: missing %q from warning %q", action, part, state.Notice)
+			}
+		}
+		wantActive := time.Time{}
+		if passphraseMode {
+			wantActive = now
+		}
+		if (findAction(result.View, "lock_now") != nil) != passphraseMode || app.autoLocked || !app.lastActive.Equal(wantActive) {
+			test.Errorf("%s: wrong security mode or activity after rotation", action)
+		}
+	}
+	rotate("enable_passphrase", map[string]string{
+		"ack_rotate": "true", "new_passphrase": first, "confirm_passphrase": first,
+	}, "主密码已生效", "旧 vault_key 已失效", true)
+	if _, err := store.Open(dir, testVaultKey); !errors.Is(err, store.ErrPassphraseRequired) {
+		test.Fatalf("expected passphrase mode on disk, got %v", err)
+	}
+	rotate("change_passphrase", map[string]string{
+		"change_current_passphrase": first, "change_new_passphrase": second, "change_confirm_passphrase": second,
+	}, "新主密码已生效", "旧主密码已失效", true)
+	if _, err := store.OpenWithPassphrase(dir, first); !errors.Is(err, store.ErrInvalidKey) {
+		test.Fatalf("expected rejection of the old passphrase, got %v", err)
+	}
+	rotate("disable_passphrase", map[string]string{
+		"ack_disable": "true", "disable_current_passphrase": second,
+	}, "免密模式已生效", "旧主密码已失效", false)
+	if _, err := store.Open(dir, testVaultKey); err != nil {
+		test.Fatal(err)
 	}
 }
 

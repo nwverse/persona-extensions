@@ -16,15 +16,17 @@ var (
 	ErrVersionConflict = errors.New("vault version conflict")
 	ErrVaultExists     = fmt.Errorf("%w: vault already exists", ErrVersionConflict)
 	ErrLocked          = errors.New("vault is locked")
-	errReplaced        = errors.New("vault replaced but directory sync failed; reload before retrying")
+	ErrDirSync         = errors.New("vault replaced but directory sync failed; reload before retrying")
+	errReplaced        = ErrDirSync
 )
 
 var fileMu sync.RWMutex
 
 type Store struct {
-	path string
-	key  wrappingKey
-	id   [16]byte
+	path    string
+	key     wrappingKey
+	id      [16]byte
+	syncDir func(*os.File) error
 }
 
 type ProbeInfo struct {
@@ -97,6 +99,10 @@ func secureVault(path string) error {
 }
 
 func Open(dataDir, keyHex string) (*Store, error) {
+	return OpenWithDirSync(dataDir, keyHex, (*os.File).Sync)
+}
+
+func OpenWithDirSync(dataDir, keyHex string, syncDir func(*os.File) error) (*Store, error) {
 	fileMu.Lock()
 	defer fileMu.Unlock()
 	path := filepath.Join(dataDir, "vault.pv")
@@ -117,7 +123,7 @@ func Open(dataDir, keyHex string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	store := &Store{path: path, key: key}
+	store := &Store{path: path, key: key, syncDir: syncDir}
 	if raw == nil {
 		rand.Read(store.id[:])
 		err = prepareDir(dataDir)
@@ -203,13 +209,17 @@ func (store *Store) Save(expectedVersion uint64, payload []byte) (uint64, error)
 	if err != nil {
 		return 0, err
 	}
-	if err := writeAtomic(store.path, raw); err != nil {
+	if err := writeAtomicWithSync(store.path, raw, store.syncDir); err != nil {
 		return 0, err
 	}
 	return state.version, nil
 }
 
 func writeAtomic(path string, raw []byte) error {
+	return writeAtomicWithSync(path, raw, (*os.File).Sync)
+}
+
+func writeAtomicWithSync(path string, raw []byte, syncDir func(*os.File) error) error {
 	dir, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return err
@@ -232,8 +242,8 @@ func writeAtomic(path string, raw []byte) error {
 	if err := os.Rename(temp.Name(), path); err != nil {
 		return err
 	}
-	if err := dir.Sync(); err != nil {
-		return fmt.Errorf("%w: %w", errReplaced, err)
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("%w: %w", ErrDirSync, err)
 	}
 	return nil
 }
