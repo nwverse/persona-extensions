@@ -49,6 +49,8 @@ func TestMatchesExplicitHardCueVocabularyAndSeparation(t *testing.T) {
 		"如果这是红线，就先做双人复核。",
 		"假如把这条标硬会影响日常节奏。",
 		"是否需要设为硬规则可以后续再看。",
+		"先观察一周，若这是红线再做双人复核。",
+		"流程说明：若将这条标为硬规则需先评估影响。",
 	}
 	for _, q := range negatives {
 		if MatchesExplicitHardCue(q) {

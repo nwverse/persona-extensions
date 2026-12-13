@@ -3,6 +3,7 @@ package entry
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // explicitHardCue matches owner quotes that explicitly declare a rule as a
@@ -24,7 +25,8 @@ var explicitHardCueNegOrCond = regexp.MustCompile(`(?i)` +
 func explicitHardCueClausePrefix(s string, matchStart int) string {
 	prefix := s[:matchStart]
 	if idx := strings.LastIndexAny(prefix, "\r\n.!?;,:。！？；，："); idx >= 0 {
-		prefix = prefix[idx+1:]
+		_, size := utf8.DecodeRuneInString(prefix[idx:])
+		prefix = prefix[idx+size:]
 	}
 	prefix = strings.TrimSpace(prefix)
 	const maxPrefixRunes = 64
