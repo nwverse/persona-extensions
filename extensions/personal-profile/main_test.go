@@ -47,6 +47,27 @@ func assertValidView(t *testing.T, v *wire.View, forbidden ...string) string {
 	return body
 }
 
+func TestRenameManifestProjection(test *testing.T) {
+	var source, runtime map[string]any
+	if err := json.Unmarshal(authorManifest, &source); err != nil {
+		test.Fatal(err)
+	}
+	if source["replaces"] != "personal-vault" {
+		test.Fatalf("unexpected predecessor: %v", source["replaces"])
+	}
+	if err := json.Unmarshal(program().Manifest, &runtime); err != nil {
+		test.Fatal(err)
+	}
+	for _, field := range []string{"replaces", "tags", "icon"} {
+		if _, ok := source[field]; !ok {
+			test.Errorf("source manifest is missing %s", field)
+		}
+		if _, ok := runtime[field]; ok {
+			test.Errorf("runtime manifest exposes source-only %s", field)
+		}
+	}
+}
+
 func TestManifestAndHandshake(t *testing.T) {
 	if err := wire.ValidateJSON("Manifest", manifest); err != nil {
 		t.Fatal(err)
@@ -70,8 +91,12 @@ func TestManifestAndHandshake(t *testing.T) {
 	if len(spec.Secrets) != 1 || spec.Secrets[0].Name != "vault_key" || spec.Secrets[0].Required || spec.Secrets[0].Hint != nil {
 		t.Fatal("the setup page must work without a key and never show a hint")
 	}
-	if spec.Contributes == nil || len(spec.Contributes.UI) != 1 || spec.Contributes.UI[0].Placement != wire.PlacementNavPage || spec.Contributes.UI[0].ID != spec.ID {
+	if spec.Contributes == nil || len(spec.Contributes.UI) != 1 {
 		t.Fatal("expected a single navigation page")
+	}
+	page := spec.Contributes.UI[0]
+	if page.Placement != wire.PlacementNavPage || page.ID != spec.ID || page.Icon != "lock" || page.Title != spec.Name || spec.Name != "个人档案" {
+		t.Fatal("expected the Personal Profile navigation page with its lock icon")
 	}
 	init := exttest.Check(t, manifest, exttest.Serve(t, program()))
 	if init.Contributes != nil {
@@ -91,8 +116,8 @@ func TestFailClosedMissingInvalidWrongAndCorruptedVault(t *testing.T) {
 		locale string
 		want   []string
 	}{
-		{"missing en", "", "en", []string{"Settings", "32 random bytes", "independent backup", "L1", "L2", "L3"}},
-		{"missing zh", "", "zh-Hans", []string{"本地加密密钥", "openssl rand -hex 32", "独立备份"}},
+		{"missing en", "", "en", []string{"Settings › Extensions › Personal Profile", "32 random bytes", "independent backup", "L1", "L2", "L3"}},
+		{"missing zh", "", "zh-Hans", []string{"设置 › 扩展 › 个人档案", "本地加密密钥", "openssl rand -hex 32", "独立备份"}},
 		{"short key", validKey[:62], "en", []string{"Invalid key", "64 hexadecimal digits"}},
 		{"long key", validKey + "aa", "en", []string{"Invalid key"}},
 		{"non-hex key", validKey[:63] + "!", "zh-Hans", []string{"密钥格式不正确", "十六进制"}},
