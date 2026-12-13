@@ -1080,7 +1080,7 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 	if rej := impactCheck(f, e.Part, o.Impact, e.Text); rej != "" {
 		return bad(rej)
 	}
-	isCorrection := strings.EqualFold(o.Type, "correction") || strings.TrimSpace(o.Rejected) != ""
+	isCorrection := strings.EqualFold(o.Type, "correction")
 	e.Evidence = c.entryEvidenceWith(u, k, w, isCorrection, kept, reportedOf)
 	if rb := strings.TrimSpace(o.ReportedBy); rb != "" {
 		for i := range e.Evidence {
@@ -1162,7 +1162,7 @@ func hasDirectUserCorrection(w *verify.Window, kept []obsEvidence, o schema.Obse
 		if w != nil && strings.HasPrefix(w.All[x.N].Body, relay.RelayedMark) {
 			continue
 		}
-		if strings.EqualFold(o.Type, "correction") || strings.TrimSpace(o.Rejected) != "" || fastCue.MatchString(x.Quote) {
+		if strings.EqualFold(o.Type, "correction") || fastCue.MatchString(x.Quote) {
 			return true
 		}
 	}

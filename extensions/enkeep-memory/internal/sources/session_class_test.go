@@ -258,3 +258,42 @@ func TestMergeSessionClassProtectedCorrectionSurvivesResyncAndClearsStaleFields(
 		t.Fatalf("ClassifyOwnerQuote(strict) after exit 2 resync = %q, want %q", got, entry.OwnerQuoteDirect)
 	}
 }
+
+func TestMergeSessionClassExplicitAutomatedOverrideNotRevertedByPlatformExit2(t *testing.T) {
+	// Session explicitly overridden to an automated dispatched class by an operator/supervisor.
+	prev, auditInit := MergeSessionClass(store.SeenSession{
+		SessionClass: entry.SessionDirectHuman,
+		ByPersona:    false,
+	}, store.SeenSession{
+		SessionClass: entry.SessionDispatchedTask,
+		ByPersona:    true,
+	}, SessionMergeMeta{
+		SessionID:        "host-a/ses-explicit-auto",
+		ExplicitOverride: true,
+		ExplicitReason:   "operator_marked_automated",
+	})
+	if auditInit == nil || !IsExplicitOverrideReason(prev.SessionClassReason) {
+		t.Fatalf("expected explicit override to record explicit_override reason, got prev=%+v audit=%+v", prev, auditInit)
+	}
+
+	// Subsequent ordinary platform sync claiming started_by_persona=false + user first message
+	// must NOT overwrite an explicit automated override via correction exit 2.
+	merged, audit := MergeSessionClass(prev, store.SeenSession{
+		SessionClass:   entry.SessionDirectHuman,
+		FirstMsgOrigin: "user",
+		FirstMsgRelay:  relay.RelayNone,
+	}, SessionMergeMeta{
+		SessionID:              "host-a/ses-explicit-auto",
+		HasAuthoritativeOrigin: true,
+		StartedByPersona:       false,
+		FirstMsgOrigin:         "user",
+		FirstMsgRelay:          relay.RelayNone,
+		FromStart:              true,
+	})
+	if audit != nil {
+		t.Fatalf("platform exit 2 must not override explicit automated override: audit=%+v", audit)
+	}
+	if !merged.ByPersona || merged.SessionClass != entry.SessionDispatchedTask || !IsExplicitOverrideReason(merged.SessionClassReason) {
+		t.Fatalf("explicit automated override was reverted by platform exit 2: %+v", merged)
+	}
+}

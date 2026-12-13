@@ -3424,6 +3424,13 @@ func core15ProtectedHard(c Candidate) bool {
 	return core15HardUserConfirmed(c) || c.RecentViol14d > 0 || c.ViolationCount >= Core15HardViolationPromoteCount
 }
 
+// IsCore15ProtectedHard reports whether c qualifies for the core15 hard-rule
+// floor quota. It is a pure read-only observation helper wrapping
+// core15ProtectedHard without altering any production selection behavior.
+func IsCore15ProtectedHard(c Candidate) bool {
+	return core15ProtectedHard(c)
+}
+
 // core15HardFloorViolations is the deterministic violation-frequency key for ordering
 // the reserved hard seats: the strongest projected recent/cumulative counter.
 func core15HardFloorViolations(c Candidate) int {

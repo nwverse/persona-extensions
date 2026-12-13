@@ -159,14 +159,20 @@ const (
 	ReasonPlatformAuthoritativeUser = "platform_started_by_persona_false_user_first"
 )
 
+// IsExplicitOverrideReason reports whether reason represents an explicit
+// operator or supervisor override (ReasonExplicitOverride or
+// "explicit_override:<detail>").
+func IsExplicitOverrideReason(reason string) bool {
+	r := strings.TrimSpace(reason)
+	return r == ReasonExplicitOverride || strings.HasPrefix(r, ReasonExplicitOverride+":")
+}
+
 // IsProtectedCorrectionReason reports whether reason represents an explicit
 // override or authoritative platform correction that outranks ordinary strong
 // automated signals and must not be reverted by subsequent sync passes.
 func IsProtectedCorrectionReason(reason string) bool {
 	r := strings.TrimSpace(reason)
-	return r == ReasonExplicitOverride ||
-		strings.HasPrefix(r, ReasonExplicitOverride+":") ||
-		r == ReasonPlatformAuthoritativeUser
+	return IsExplicitOverrideReason(r) || r == ReasonPlatformAuthoritativeUser
 }
 
 // NormalizeExplicitOverrideReason prefixes custom explicit override reasons

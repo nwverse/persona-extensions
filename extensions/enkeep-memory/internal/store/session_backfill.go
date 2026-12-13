@@ -174,11 +174,14 @@ func sessionClassLabel(c entry.SessionClass) string {
 	return string(c)
 }
 
+func isExplicitOverrideBackfillReason(reason string) bool {
+	r := strings.TrimSpace(reason)
+	return r == "explicit_override" || strings.HasPrefix(r, "explicit_override:")
+}
+
 func isProtectedBackfillReason(reason string) bool {
 	r := strings.TrimSpace(reason)
-	return r == "explicit_override" ||
-		strings.HasPrefix(r, "explicit_override:") ||
-		r == "platform_started_by_persona_false_user_first"
+	return isExplicitOverrideBackfillReason(r) || r == "platform_started_by_persona_false_user_first"
 }
 
 func normalizeBackfillOverrideReason(reason string) string {
@@ -251,8 +254,10 @@ func applySessionBackfillOne(sid string, ss *SeenSession, obs SessionBackfillObs
 	}
 
 	// 3. Authoritative platform origin started_by_persona=false + user first message
-	// without a strong Persona relay revokes false dispatched/ByPersona (correction exit 2).
-	if obs.HasAuthoritativeOrigin && !obs.StartedByPersona &&
+	// without a strong Persona relay revokes false dispatched/ByPersona (correction exit 2),
+	// unless the session was explicitly overridden by an operator/supervisor.
+	if !isExplicitOverrideBackfillReason(before.SessionClassReason) &&
+		obs.HasAuthoritativeOrigin && !obs.StartedByPersona &&
 		effOrigin == "user" && effRelay != relay.RelayPersonaStrong && effRelay != relay.Persona {
 		hadAutomatedSignal := before.ByPersona ||
 			before.SessionClass == entry.SessionDispatchedTask ||

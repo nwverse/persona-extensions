@@ -466,7 +466,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				if pp := resolveObservationPermissionPolarity("", text, m.PermissionPolarity); pp != "" {
 					ev.PermissionPolarity = pp
 				}
-				ar := RecordWithPolicy(s, ev, asOf, pol)
+				ar := RecordWithStorePolicy(s, st, ev, asOf, pol)
 				if ar.Tombstoned {
 					res.Skipped++
 					continue
@@ -1111,7 +1111,7 @@ func buildEventFromEntry(st *store.State, e *entry.Entry, kind RuleKind, scope, 
 	}
 	isViolation := entry.IsWorkMethodFacet(e.Facet) &&
 		strings.EqualFold(e.Type, "correction")
-	return ObservationEvent{
+	obs := ObservationEvent{
 		EntryID:            e.ID,
 		LedgerRef:          e.LedgerRef,
 		Rel:                rel,
@@ -1144,6 +1144,8 @@ func buildEventFromEntry(st *store.State, e *entry.Entry, kind RuleKind, scope, 
 		PermissionPolarity: entry.ClassifyEntryPermissionPolarity(e, ""),
 		IsAdhocShell:       entry.IsAdhocIncidentShell(e),
 	}
+	PopulateExplicitHardCue(st, e, &obs)
+	return obs
 }
 
 func entryQuotes(st *store.State, e *entry.Entry, limit int) []string {

@@ -2556,7 +2556,7 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 		if hintRef == "" {
 			hintRef = uRef
 		}
-		ar := ledger.RecordWithPolicy(ls, ledger.ObservationEvent{
+		obsEv := ledger.ObservationEvent{
 			EntryID:            sightingID,
 			LedgerRef:          e.LedgerRef,
 			Rel:                hrel,
@@ -2586,7 +2586,9 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 			MemoryClassV06:     entry.ClassifyMemoryClassV06(e),
 			PermissionPolarity: entry.ClassifyEntryPermissionPolarity(e, ""),
 			IsAdhocShell:       entry.IsAdhocIncidentShell(e),
-		}, uDay, c.Config().LedgerPolicy())
+		}
+		ledger.PopulateExplicitHardCue(c.St.S, e, &obsEv)
+		ar := ledger.RecordWithStorePolicy(ls, c.St.S, obsEv, uDay, c.Config().LedgerPolicy())
 		if ar.RuleID == "" || ar.Tombstoned {
 			continue
 		}

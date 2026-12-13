@@ -252,3 +252,35 @@ func TestBackfillSeenSessionsCorrectionClearsStaleMarkersAndSurvivesResync(t *te
 		}
 	}
 }
+
+func TestBackfillSeenSessionsExplicitAutomatedOverrideProtectedFromExit2(t *testing.T) {
+	st := &State{
+		SeenSessions: map[string]*SeenSession{
+			"host-a/ses-exp-auto": {
+				ByPersona:          true,
+				SessionClass:       entry.SessionDispatchedTask,
+				SessionClassReason: "explicit_override:operator_marked_automated",
+			},
+		},
+	}
+
+	rep := BackfillSeenSessions(st, SessionBackfillOptions{
+		DryRun: false,
+		Observations: map[string]SessionBackfillObservation{
+			"host-a/ses-exp-auto": {
+				HasAuthoritativeOrigin: true,
+				StartedByPersona:       false,
+				FirstMsgOrigin:         "user",
+				FirstMsgText:           "Please check the greenhouse inventory table",
+				SuggestedClass:         entry.SessionDirectHuman,
+			},
+		},
+	})
+	ss := st.SeenSessions["host-a/ses-exp-auto"]
+	if !ss.ByPersona || ss.SessionClass != entry.SessionDispatchedTask || ss.SessionClassReason != "explicit_override:operator_marked_automated" {
+		t.Fatalf("explicit automated override was reverted by backfill exit 2: %+v (rep=%+v)", ss, rep)
+	}
+	if len(rep.Audits) != 0 {
+		t.Fatalf("expected zero audits when explicit automated override is protected, got %+v", rep.Audits)
+	}
+}

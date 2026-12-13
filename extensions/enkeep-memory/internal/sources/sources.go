@@ -277,7 +277,8 @@ func MergeSessionClass(prev, next store.SeenSession, meta SessionMergeMeta) (sto
 	} else if firstRelay != "" {
 		effRelay = firstRelay
 	}
-	if meta.HasAuthoritativeOrigin && !meta.StartedByPersona &&
+	if !IsExplicitOverrideReason(prev.SessionClassReason) &&
+		meta.HasAuthoritativeOrigin && !meta.StartedByPersona &&
 		strings.EqualFold(strings.TrimSpace(effOrigin), "user") &&
 		!strings.EqualFold(strings.TrimSpace(effRelay), "persona_strong") &&
 		!strings.EqualFold(strings.TrimSpace(effRelay), "persona") {

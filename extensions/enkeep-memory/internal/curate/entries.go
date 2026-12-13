@@ -203,7 +203,7 @@ func blockedUntrustedAgentAuthority(s *store.State, e *entry.Entry) bool {
 			continue
 		}
 		if ev.Who == entry.WhoSelf && (ev.Role == "" || ev.Role == voice.RoleUser) {
-			if ev.Authority == entry.AuthDirectSelfCorrection || strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "" || fastCue.MatchString(s.QuoteOf(ev)) {
+			if ev.Authority == entry.AuthDirectSelfCorrection || strings.EqualFold(e.Type, "correction") || fastCue.MatchString(s.QuoteOf(ev)) {
 				return false
 			}
 		}
