@@ -1,10 +1,17 @@
 # Steam
 
-Steam 0.3.42 lets you browse the public Store, watch prices locally and plan a sale budget in **Personal › Steam**, even before connecting an account. A SteamID64 adds your public Steam wishlist. A personal Web API key adds your profile, recently played games, searchable library, local game annotations, achievements and playtime recap. Friends Radar, Inbox alerts and gaming profile memory are optional.
+Steam 0.3.43 lets you browse the public Store, watch prices locally, plan sale budgets, organize scenario game collections, and maintain spoiler-safe living guides in **Personal › Steam**, even before connecting an account. A SteamID64 adds your public Steam wishlist. A personal Web API key adds your profile, recently played games, searchable library, local game annotations, achievements and playtime recap. Friends Radar, Inbox alerts and gaming profile memory are optional.
 
 Steam displays saved snapshots immediately and refreshes expired entries in the background. Updates redraw the Steam page and Overview card automatically. Steam looks up missing artwork for visible library, recently played, and wishlist games. Cover paths and image bytes survive restarts, including hashed paths for modern titles. The disk budget for images and data defaults to 256 MiB and can be set to 32–2,048 MiB under **Advanced**. The image cache can hold up to 8,192 files. Open **Storage & cache** under **Library › Steam settings** in any account mode to inspect protected essential data alongside rebuildable caches, clear only rebuildable caches without touching ratings, notes, price targets, or history, or jump straight to **Settings › Extensions › Steam** to adjust the cache limit. [Refresh and storage behavior](../../docs/extensions/steam.md#refresh-and-storage) · [Issue #1484](https://github.com/nwverse/persona-extensions/issues/1484)
 
-The four tabs are **Today**, **Library**, **Wishlist**, and **Discover**. Today and Library both open **My guides**, Mahjong Soul and, when personal game data is available, **Insights & recap**. Without an account, Steam opens Discover first; local guides and Mahjong Soul are still available.
+The four tabs remain **Today**, **Library**, **Wishlist**, and **Discover**. **Today**, **Library**, and **Discover** link cleanly to **My Collections**, **My guides / Wiki**, and **Classic topics & drills** (including Mahjong Soul) without adding a fifth primary tab. **Wishlist** mounts your active **Sale purchase list** beside Deal Radar and **Sale budget**, while **Library** mounts **Backlog clearing** and **Achievement route** entries alongside **Insights & recap**. Without an account, Steam opens Discover first; local collections, guides, and Mahjong Soul remain available.
+
+## Scenario collections, living guides and workspace collaboration
+
+- **Scenario collections & three-layer preferences**: Create persistent local lists for **3-Player Co-op**, **Solo Relax**, **Deck Commute**, **Sale Decisions**, **Backlog Clear**, or custom scenarios. Track games across four states (**Candidate**, **Shortlisted**, **Played**, **Rejected**) with explicit rejection reasons. Your **Preference Profile** keeps global rules and protected hard exclusions separate from per-collection scene rules and one-off session constraints—AI cannot silently relax global hard exclusions.
+- **Spoiler-safe living guides & local Wiki**: Build stage-by-stage local guides without requiring AI. Advance stages as you play, filter chapters and Wiki entries by spoiler policy (**Current stage only**, **Allow next stage**, or **Unrestricted**), browse builds and comparison tables, record personal notes that AI revisions never overwrite, and verify entries against cached official patch updates.
+- **Three integrated scenarios**: **Sale purchase lists** reuse deterministic local budgets and target prices; **Achievement routes** project pinned sprint targets and confirmed Steam unlock progress inside your living guide without fabricating Steam state; **Backlog clearing lists** reuse Tonight's Pick ranking and scoped monthly playtime recaps.
+- **Bound side-panel collaboration**: Open **Discuss this collection** or **Discuss this guide or Wiki entry** to collaborate in a Persona side panel or sheet bound to that exact object (or fall back to an editable `persona://compose` draft on older clients). Bound threads read scoped excerpts through `steam_workspace_read` and propose revision-checked incremental updates through `steam_workspace_apply`, which always requires explicit user approval and leaves personal notes, reading progress, and global preferences untouched.
 
 **My guides** puts pinned guides first, then recently read guides. Open a saved guide from there, **Today**, or a game page to resume the last chapter. If that chapter is gone, the guide opens at the beginning. Reading and pinning do not change the revision date. When a cached official update is newer than the guide, the guide shows the headline and date. Opening a guide never waits for Steam news or starts an AI conversation.
 
@@ -22,7 +29,7 @@ Steam uses read-only requests and creates no Steam login sessions. Open **Setup 
 
 ## Settings layout
 
-Steam 0.3.42 requires Persona Hub build `202612041932` or later. The Market retains a signed compatibility release for eligible older Hubs. [Compatible releases](../../docs/releases.md#compatible-releases)
+Steam 0.3.43 requires Persona Hub build `202612041932` or later. The Market retains a signed compatibility release for eligible older Hubs. [Compatible releases](../../docs/releases.md#compatible-releases)
 
 Open **Settings › Extensions › Steam** for four groups of controls.
 
@@ -113,6 +120,7 @@ The connector advertises these tools to coding Agents. The Hub's `memory_sources
 | `steam_topic_list`, `steam_topic_get` | List saved guides or read a guide, optionally filtering sections and tables by keyword. |
 | `steam_topic_context` | Read the latest guide or Mahjong review handoff and available cached progress. |
 | `steam_topic_upsert`, `steam_topic_delete` | Edit local guide content without changing Steam. |
+| `steam_workspace_read`, `steam_workspace_apply` | Read scoped excerpts for a bound collection or living guide and propose approval-gated incremental updates. |
 | `steam_mahjong_analyze` | Rank discards for a closed 14-tile Riichi hand, accounting for visible tiles. |
 | `steam_storage_stats` | Reports essential data and rebuildable cache sizes, counts and the configured cache limit. |
 | `steam_store_tags` | Finds localized Store tags when research is enabled. |
@@ -157,6 +165,9 @@ The root package owns HTTP and host integration, account and alert policies, UI 
 | `internal/market` | Integer price calculations, currency and threshold validation, recorded lows and deterministic sale planning. |
 | `internal/series` | UTC day sampling shared by price and playtime histories. |
 | `internal/mahjong` | Riichi hand analysis, improving draws and discard rankings. |
+| `internal/workspace` | Account/public scopes, opaque object references, optimistic revisions and atomic versioned stores. |
+| `internal/collection` | Scenario game collections, four-state transitions, three-layer preference resolution and hard-exclusion enforcement. |
+| `internal/guide` | Stage-based living guides, spoiler-safe projection, Wiki search, builds, personal notes and patch review tracking. |
 
 The packages do not import the root, read global configuration or depend on `wire`. The v1 paths and JSON envelopes are unchanged. The regression suite covers guide and note resumption, personalized picks, achievement pins and guide freshness (S13–S16), then local watches, budgets, shared libraries and recap coverage (S17–S20).
 

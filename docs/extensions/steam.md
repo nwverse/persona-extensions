@@ -2,9 +2,9 @@
 
 [Documentation](../README.md) · [Source](../../extensions/steam/README.md)
 
-Steam 0.3.42 is a read-only Steam extension for **Personal › Steam**. Its four tabs are **Today**, **Library**, **Wishlist**, and **Discover**. Without an account, you start in Discover and can search the Store, inspect regional prices and screenshots, watch prices locally, plan a sale budget and use saved guides. A SteamID64 adds the public wishlist. A personal Web API key unlocks the library, playtime, achievements and optional Friends Radar.
+Steam 0.3.43 is a read-only Steam extension for **Personal › Steam**. Its four tabs are **Today**, **Library**, **Wishlist**, and **Discover**. Without an account, you start in Discover and can search the Store, inspect regional prices and screenshots, watch prices locally, plan a sale budget, organize scenario collections and use local living guides. A SteamID64 adds the public wishlist. A personal Web API key unlocks the library, playtime, achievements and optional Friends Radar.
 
-Today and Library link to **My guides**, Mahjong Soul and, when personal data is available, **Insights & recap**. Details open on the host navigation stack. **Back** restores the previous filters, page and selection. **Refresh** keeps the detail open. Open **Library › Steam settings › Storage & cache** to inspect local data or clear rebuildable caches.
+**Today**, **Library**, and **Discover** mount unified entries to **My Collections**, **My guides / Wiki**, **Classic topics & drills** (including Mahjong Soul) and, when personal data is available, **Insights & recap**. **Wishlist** integrates **Sale purchase lists** beside Deal Radar and **Sale budget**, while **Library** integrates **Backlog clearing** and **Achievement route** entries. Details open on the host navigation stack. **Back** restores the previous filters, page and selection. **Refresh** keeps the detail open. Open **Library › Steam settings › Storage & cache** to inspect local data or clear rebuildable caches.
 
 Everyday pages use Persona UI DSL v8–v15. On v15, guide and Store tabs, Tonight filters, co-op modes and eligible recap periods switch between already loaded results locally. Older clients get extension-handled controls rather than all panels at once. Searches, edits, refreshes and budget submissions still go to the extension. Browsing, filtering and calculations do not call a model.
 
@@ -12,7 +12,7 @@ Everyday pages use Persona UI DSL v8–v15. On v15, guide and Store tabs, Tonigh
 
 Steam uses read-only requests and creates no Steam login session. The Connect card opens **Setup steps** or **Open Settings**. Recovery cards help with custom URLs, private profiles, hidden game details, rejected keys and invalid IDs. Connector status shows the active access mode.
 
-Steam 0.3.42 requires Persona Hub build `202612041932` or later. The Market retains a signed compatibility release for eligible older Hubs. [Install a local package](../installation.md#install-a-local-package) · [Compatible releases](../releases.md#compatible-releases)
+Steam 0.3.43 requires Persona Hub build `202612041932` or later. The Market retains a signed compatibility release for eligible older Hubs. [Install a local package](../installation.md#install-a-local-package) · [Compatible releases](../releases.md#compatible-releases)
 
 1. In **Settings › Extensions › Steam**, paste your profile URL into **Steam profile URL or SteamID64** under **Account & connection**. The setting accepts a 17-digit SteamID64, a `steamcommunity.com/profiles/<SteamID64>` URL, a `steamcommunity.com/id/<vanity>` URL, or a plain vanity name. Profile URLs accept optional `http://` or `https://`, a `www.` prefix, and extra paths, queries or fragments. A custom `/id/` URL or plain vanity name requires a Web API key for resolution. Use a numeric SteamID64 or `/profiles/` URL for public access without a key. [Your Steam profile](https://steamcommunity.com/my/)
 2. For the key tier, register a personal Web API key with Steam (any domain label such as `localhost` works; requires a non-limited Steam account with US$5+ spend), accept its terms, and paste the key into **Personal Steam Web API key (optional)**. The Hub stores the key as an encrypted secret. [Steam Web API key registration](https://steamcommunity.com/dev/apikey) · [Steamworks user keys](https://partner.steamgames.com/doc/webapi_overview/auth)
@@ -40,6 +40,20 @@ Existing Steam IDs, Web API keys, and local annotations carry forward. The exten
 Leave **Store country or region override** (`country_code`) blank or select **Automatic** for wishlist prices, Inbox alerts and game research. With a Web API key, the extension uses the public profile's `loccountrycode` when Steam shares it. Public requests with no key and requests with no available profile country use `US`.
 
 Choose a country or region to view prices and research games there. The picker shows both English and Chinese names beside the two-letter ISO 3166-1 alpha-2 code. A saved code takes priority, including `US` saved by an earlier version. If an earlier version saved a lowercase or mixed-case code, save it in uppercase before upgrading so it matches the picker's stored values. [ISO 3166 country codes](https://www.iso.org/iso-3166-country-codes.html)
+
+## Collections, living guides and workspace collaboration
+
+**My Collections** organizes games across reusable scenarios (**3-Player Co-op**, **Solo Relax**, **Deck Commute**, **Sale Decisions**, **Backlog Clear**, and custom lists) without adding a fifth top-level tab. Each item moves through four states (**Candidate**, **Shortlisted**, **Played**, and **Rejected** with an explicit reason). **Preference Profile** separates global preferences and protected hard exclusions (Layer 1) from per-collection scene rules (Layer 2) and transient one-off session constraints (Layer 3). Global hard exclusions apply across every list under the account and cannot be relaxed silently by AI.
+
+**My guides / Wiki** provides stage-based living guides and a local spoiler-safe Wiki stored under `steam-store-v1`. Players choose their current stage and spoiler policy (**Current stage only**, **Allow next stage**, or **Unrestricted**) when starting a guide—no AI call is required. Locked-stage chapters, Wiki entries, builds and search results stay excluded from both the UI and assistant projections. Personal notes and reading state belong strictly to the player and survive AI revisions and cache clearing. When cached official patch notes arrive, affected entries show pending review status until verified.
+
+Three high-frequency scenarios connect directly into these objects:
+
+- **Sale purchase lists** (`Sale` scenario) reuse the deterministic local sale planner and saved target prices from **Wishlist**, displaying budget totals, remaining spend, known savings and top picks under budget.
+- **Achievement routes** surface pinned sprint targets and confirmed Steam unlock progress inside the game's living guide, **Game details**, and **Insights & recap › Achievements**, never fabricating Steam unlock status or revealing locked hidden achievement names.
+- **Backlog clearing lists** (`Backlog` scenario) reuse Tonight's Pick ranking and scoped monthly observed playtime recaps directly inside the collection and bridge cleanly from **Library** and **Tonight's Pick**.
+
+Supported Persona clients open **Discuss this collection** or **Discuss this guide or Wiki entry** in a bound side panel or sheet scoped to that object (`conversation_scopes` `collection` and `guide`); older clients fall back to an editable `persona://compose` draft. Bound conversations read scoped projections via `steam_workspace_read` and submit revision-checked incremental edits via `steam_workspace_apply` (`confirm_always`), which always presents an approval summary before writing and never modifies personal notes, reading progress or global preferences.
 
 ## Guides and Mahjong Soul
 
@@ -70,6 +84,7 @@ The extension advertises these tools through its Steam connector, including to c
 | `steam_topic_list`, `steam_topic_get` | List saved guides or read a guide, optionally filtering sections and tables by keyword. |
 | `steam_topic_context` | Read the latest guide or Mahjong review handoff and available cached progress. |
 | `steam_topic_upsert`, `steam_topic_delete` | Edit local guide content without changing Steam. |
+| `steam_workspace_read`, `steam_workspace_apply` | Read scoped excerpts for a bound collection or living guide and propose approval-gated incremental updates. |
 | `steam_mahjong_analyze` | Rank discards for a closed 14-tile Riichi hand, accounting for visible tiles. |
 | `steam_storage_stats` | Bytes, file counts, item counts and the disk budget for local Steam data. |
 | `steam_store_tags` | Localized Store tags and IDs when game research is enabled. |
@@ -248,7 +263,7 @@ Steam saves network snapshots in `steam-cache-v1` under the extension data direc
 | Friends Radar roster and presence | 6 hours and 2 minutes, respectively |
 | Achievement schema and global rates | 8 hours and 1 hour, respectively |
 
-**Advanced › Steam disk cache limit (MiB)** controls the combined rebuildable cache budget. It defaults to 256 MiB and accepts 32–2,048 MiB. Steam evicts the least recently used files across images and data to stay within the limit. The image cache can hold up to 8,192 files. Open **Personal › Steam › Library › Steam settings › Storage & cache** in any account mode to view total local usage, protected essential data (`backlog`, `wishlist_targets`, `inbox`, `history`, `topics`), and all seven rebuildable cache groups (`images`, `artwork_index`, `account_library`, `wishlist_prices`, `achievements_news`, `public_store`, `friends_radar`), clear only rebuildable caches in one tap with immediate refresh, or open **Settings › Extensions › Steam** via **Adjust cache limit**. The `steam_storage_stats` tool reports the same byte, file and item counts along with the configured limit. Cache groups with no files report zero usage. Local guides, annotations, price targets, watches, Inbox deduplication and observation histories live in a separate directory and survive cache eviction and clearing. [Issue #1484](https://github.com/nwverse/persona-extensions/issues/1484)
+**Advanced › Steam disk cache limit (MiB)** controls the combined rebuildable cache budget. It defaults to 256 MiB and accepts 32–2,048 MiB. Steam evicts the least recently used files across images and data to stay within the limit. The image cache can hold up to 8,192 files. Open **Personal › Steam › Library › Steam settings › Storage & cache** in any account mode to view total local usage, protected essential data (`backlog`, `wishlist_targets`, `inbox`, `history`, `topics`, `collections`, `guides`, `workspace`), and all seven rebuildable cache groups (`images`, `artwork_index`, `account_library`, `wishlist_prices`, `achievements_news`, `public_store`, `friends_radar`), clear only rebuildable caches in one tap with immediate refresh, or open **Settings › Extensions › Steam** via **Adjust cache limit**. The `steam_storage_stats` tool reports the same byte, file and item counts along with the configured limit. Cache groups with no files report zero usage. Local guides, annotations, price targets, watches, Inbox deduplication and observation histories live in a separate directory and survive cache eviction and clearing. [Issue #1484](https://github.com/nwverse/persona-extensions/issues/1484)
 
 Automatic region resolution with a key has a 2.5-second budget and reuses the profile cache. A temporary failure can reuse a cached public profile location within its stale window. Wishlist prices, price history, alert deduplication and regional research caches use the selected country as part of their scope.
 
@@ -269,14 +284,15 @@ Targets and watches share `PERSONA_EXTENSION_DATA_DIR/steam-store-v1/wishlist-ta
 | Playtime | A complete library read records lifetime minutes, the two-week minutes supplied by the library, and counts of owned and unplayed games. The aggregate store keeps the latest snapshot on each UTC day for up to 400 days through the most recent observation, across up to 16 accounts. |
 | Playtime recap | On-demand observations use per-AppID minutes and status for visible library games. The store keeps the first observation of each month and the latest observation overall. Retention is up to 400 days and up to 16 accounts, within the snapshot file budget. |
 | Backlog | Up to 2,000 local annotations with optional status, personal 1–5 star rating, note of up to 240 characters and up to eight tags of 32 characters each. An existing entry without a rating is unrated. The same store keeps achievement pins. |
-| Guides and drills | `game-topics.json` holds up to 64 saved guides plus local reading state, handoffs and practice records. |
+| Guides and drills | `game-topics.json` holds up to 64 saved legacy topics plus local reading state, handoffs and practice records. |
+| Collections and guides | Account- and public-scoped scenario collections, layered preferences, living guides/Wikis and bound workspace references live under `steam-store-v1` and survive rebuildable cache eviction and clearing. |
 | Event cursors | The store records the account, region, kind, deduplication key and sale window or version, along with the last observed sale and release states. Up to 5,000 records are retained. Cursors expire after 90 days without a matching observation. |
 
 ## Implementation boundaries
 
 The Overview card opens the main Steam page. Settings and Market use `assets/icon.png`; navigation uses `assets/nav-icon.png` with `play` as the fallback on older Hubs.
 
-The [Steam module](../../extensions/steam/README.md#development) keeps its UI DSL, host actions, HTTP adapters, account policy and bilingual `i18n*.go` files in the root package. `internal/cache` handles concurrent reads, refreshes, disk eviction and batch execution. It reuses directory checks from `internal/local`, which owns atomic v1 snapshots, not account or retention decisions. `internal/market` handles prices, targets, recorded lows and sale planning. It shares UTC observation rules in `internal/series` with playtime tracking. `internal/mahjong` contains the Riichi solver. None of these packages imports the root or the UI wire SDK.
+The [Steam module](../../extensions/steam/README.md#development) keeps its UI DSL, host actions, HTTP adapters, account policy and bilingual `i18n*.go` files in the root package. `internal/cache` handles concurrent reads, refreshes, disk eviction and batch execution. It reuses directory checks from `internal/local`, which owns atomic v1 snapshots, not account or retention decisions. `internal/market` handles prices, targets, recorded lows and sale planning. It shares UTC observation rules in `internal/series` with playtime tracking. `internal/mahjong` contains the Riichi solver. `internal/workspace`, `internal/collection`, and `internal/guide` hold the workspace identity/versioning primitives, scenario collections with three-layer preferences, and spoiler-safe living guides/Wikis. None of these packages imports the root or the UI wire SDK.
 
 ## Network and credentials
 
