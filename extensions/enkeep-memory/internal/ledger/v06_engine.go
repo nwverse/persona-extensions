@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -53,6 +54,79 @@ func DefaultPolicy() Policy {
 		AllowS6CorroboratedFourFacets: true,
 	}
 }
+
+// Recall visibility rollout switches. Both names are accepted; the explicit
+// recall-eligibility name is read last so it can force a rollback in an emergency.
+// The zero/unset value is off, preserving the legacy export byte-for-byte.
+const (
+	RecallTier1Env    = "ENKEEP_LEDGER_RECALL_TIER1"
+	RecallEligibleEnv = "ENKEEP_LEDGER_RECALL_ELIGIBLE"
+)
+
+// RecallTier1Enabled reports whether qualified non-standing rules may enter the
+// on-demand recall pool. It is read per export and per ranking call so tests and
+// a supervised process can toggle it without rebuilding.
+func RecallTier1Enabled() bool {
+	enabled := false
+	for _, name := range []string{RecallTier1Env, RecallEligibleEnv} {
+		raw, present := os.LookupEnv(name)
+		if !present {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "1", "true", "on", "yes", "enabled":
+			enabled = true
+		case "0", "false", "off", "no", "disabled":
+			enabled = false
+		}
+	}
+	return enabled
+}
+
+// RuleVisibilityTier is the single four-level visibility classification for a
+// ledger rule. Tier 0 never leaves the extension; Tier 1 is recall-only; Tier 2 is
+// a standing candidate; Tier 3 is confirmed or safety-qualified hard.
+type RuleVisibilityTier int
+
+const (
+	VisibilityTier0Withheld RuleVisibilityTier = iota
+	VisibilityTier1RecallActive
+	VisibilityTier2StandingCandidate
+	VisibilityTier3Hard
+)
+
+// Short aliases keep call sites readable without introducing a second state machine.
+const (
+	Tier0Withheld          = VisibilityTier0Withheld
+	Tier1RecallActive      = VisibilityTier1RecallActive
+	Tier2StandingCandidate = VisibilityTier2StandingCandidate
+	Tier3Hard              = VisibilityTier3Hard
+
+	VisibilityWithheld          = VisibilityTier0Withheld
+	VisibilityRecallActive      = VisibilityTier1RecallActive
+	VisibilityStandingCandidate = VisibilityTier2StandingCandidate
+	VisibilityHard              = VisibilityTier3Hard
+)
+
+// VisibilityResult is the authoritative classification plus the existing policy
+// decisions that callers need for standing, hot-slot, and recall projection.
+type VisibilityResult struct {
+	Tier                 RuleVisibilityTier
+	VisibilityTier       RuleVisibilityTier // duplicate of Tier for explicit callers
+	Reason               string
+	ExcludeReason        string
+	RecallQualified      bool // passes the Tier 1 evidence predicate
+	RecallEligible       bool // admitted to on-demand recall at Tier 1 or above
+	StandingQualified    bool
+	StandingDisqualified bool
+	HotSlotEligible      bool
+}
+
+// Withheld reports whether the rule must not enter any export or recall pool.
+func (v VisibilityResult) Withheld() bool { return v.Tier == VisibilityTier0Withheld }
+
+// RecallActive reports whether the rule belongs to the non-standing recall tier.
+func (v VisibilityResult) RecallActive() bool { return v.Tier == VisibilityTier1RecallActive }
 
 // NormalizeStandingAutoPromoteMode normalizes s to "active" or "shadow" (defaulting conservatively to "shadow").
 func NormalizeStandingAutoPromoteMode(s string) string {
@@ -752,6 +826,15 @@ func HydrateRule(r *LedgerRule, st *store.State) bool {
 		r.HydratedSceneTypes = addSortedUnique(r.HydratedSceneTypes, entry.SceneMultiWorkspace)
 		changed = true
 	}
+	// Fill a missing polarity once from the rule's own wording when the recall
+	// rollout is active. Grant wording stays fail-closed; unknown wording remains
+	// empty and continues to be blocked by the existing standing/hot gates.
+	if RecallTier1Enabled() && strings.TrimSpace(r.PermissionPolarity) == "" {
+		if pol := EffectivePermissionPolarity(r); pol != "" {
+			r.PermissionPolarity = pol
+			changed = true
+		}
+	}
 	return changed
 }
 
@@ -956,16 +1039,17 @@ func (s *State) CircuitBreakerFor(memClass entry.MemoryClass, origin, asOfDay st
 
 // RuleProvenance summarizes deduplicated evidence provenance used by MeetsSchemeA, Recall, Hot Slot, and RankScore.
 type RuleProvenance struct {
-	Days              []string
-	UserWeeks         []string
-	SceneTypes        []string
-	QuoteIDs          []string
-	NonS6UserQuotes   int
-	DedupEventCount   int // deduplicated by (BaseEntryID, day) across evidence + violations
-	HighStart         bool
-	FromS6            bool
-	StableBacking     bool
-	LatestActivityDay string
+	Days               []string
+	UserWeeks          []string
+	SceneTypes         []string
+	QuoteIDs           []string
+	NonS6UserQuotes    int
+	DedupEventCount    int // deduplicated by (BaseEntryID, day) across evidence + violations
+	HighStart          bool
+	FromS6             bool
+	StableBacking      bool
+	StableBackingCount int
+	LatestActivityDay  string
 }
 
 // CollectRuleProvenance aggregates hydrated and live backing provenance for r without mutating r.
@@ -1032,6 +1116,7 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 		}
 		if root.Status == entry.Stable {
 			p.StableBacking = true
+			p.StableBackingCount++
 		}
 		if strings.EqualFold(root.Type, "correction") {
 			p.HighStart = true
@@ -1333,6 +1418,9 @@ func (s *State) meetsSchemeA(r *LedgerRule, st *store.State, asOfDay string, pre
 //   - Legacy StatusActive / evidence_auto rules MUST satisfy MeetsSchemeA (otherwise they remain StatusActive
 //     in recall and hot-slot layers, but are excluded from permanent standing).
 func (s *State) StandingQualified(r *LedgerRule, st *store.State, asOfDay string, pol Policy) bool {
+	if RecallTier1Enabled() {
+		return s.ClassifyVisibility(r, st, asOfDay, pol).StandingQualified
+	}
 	return s.standingQualified(r, st, asOfDay, pol, false)
 }
 
@@ -1388,11 +1476,24 @@ func (s *State) standingQualifiedWithReason(r *LedgerRule, st *store.State, asOf
 	return true, ""
 }
 
-// RecallEligible reports whether r has taken effect in the recall pool under the Tier 1 model:
-//   - Confirmed or active/hard rules (not tombstoned/adhoc/S6-script);
-//   - High-start user correction: effective immediately on sighting 1 (Day 1 cold-start);
-//   - Medium-start rule: effective once it recurs across >= 2 distinct ISO weeks.
+// RecallEligible reports whether r may enter the on-demand recall pool. With the
+// rollout switch off it preserves the historical predicate exactly. When enabled
+// it delegates to the single visibility classifier and its fail-closed floor.
 func (s *State) RecallEligible(r *LedgerRule, st *store.State) bool {
+	if !RecallTier1Enabled() {
+		return s.legacyRecallEligible(r, st)
+	}
+	asOf := ""
+	if s != nil {
+		asOf = latestStateDay(s)
+	}
+	if asOf == "" && r != nil {
+		asOf = dayPrefix(r.LastEvidenceAt)
+	}
+	return s.ClassifyVisibility(r, st, asOf, DefaultPolicy()).RecallEligible
+}
+
+func (s *State) legacyRecallEligible(r *LedgerRule, st *store.State) bool {
 	if r == nil || r.MergedInto != "" || r.Status == StatusRetired || r.Status == StatusDemoted {
 		return false
 	}
@@ -1418,6 +1519,150 @@ func (s *State) RecallEligible(r *LedgerRule, st *store.State) bool {
 	return len(prov.UserWeeks) >= RecallMediumMinISOWeeks
 }
 
+// ClassifyVisibility is the package-level form without ledger tombstone state.
+// Use the State method when lineage tombstones must be honored.
+func ClassifyVisibility(r *LedgerRule, st *store.State, asOfDay string, pol Policy) VisibilityResult {
+	return (*State)(nil).classifyVisibilityWithOptions(r, st, asOfDay, pol, false)
+}
+
+// ClassifyVisibility assigns exactly one visibility tier and records the existing
+// standing/hot-slot decisions for the same rule and policy.
+func (s *State) ClassifyVisibility(r *LedgerRule, st *store.State, asOfDay string, pol Policy) VisibilityResult {
+	return s.classifyVisibilityWithOptions(r, st, asOfDay, pol, false)
+}
+
+func (s *State) classifyVisibilityWithOptions(r *LedgerRule, st *store.State, asOfDay string, pol Policy, preserveCoreProfile bool) VisibilityResult {
+	pol = pol.Normalized()
+	asOfDay = dayPrefix(asOfDay)
+	res := VisibilityResult{Tier: VisibilityTier0Withheld, VisibilityTier: VisibilityTier0Withheld}
+	if r == nil {
+		res.Reason, res.ExcludeReason = "inactive", "inactive"
+		return res
+	}
+	withhold := func(reason string) VisibilityResult {
+		res.Tier = VisibilityTier0Withheld
+		res.VisibilityTier = VisibilityTier0Withheld
+		res.Reason, res.ExcludeReason = reason, reason
+		res.HotSlotEligible = false
+		return res
+	}
+	if r.MergedInto != "" || r.Status == StatusRetired || r.Status == StatusDemoted ||
+		(r.Status != StatusProposed && r.Status != StatusActive && r.Status != StatusHard) {
+		return withhold("inactive")
+	}
+	if r.Origin == OriginSeedHypothesis {
+		return withhold("seed_hypothesis")
+	}
+	if s != nil && s.IsRuleTombstoned(r) {
+		return withhold("lineage_tombstone")
+	}
+	if reason := recallTextSafetyBlock(r, st); reason != "" {
+		return withhold(reason)
+	}
+	confirmed := IsUserOrSeedConfirmed(r)
+	if polPerm := EffectivePermissionPolarity(r); polPerm == PermissionGrantOrRelax && !confirmed {
+		return withhold("permission_grant_or_relax")
+	}
+
+	prov := CollectRuleProvenance(r, st)
+	if !confirmed && prov.NonS6UserQuotes < 1 {
+		return withhold("no_non_s6_user_quote")
+	}
+
+	standingOK := false
+	standingReason := "inactive"
+	if r.Status.StandingEligible() {
+		standingOK, standingReason = s.standingQualifiedWithReason(r, st, asOfDay, pol, preserveCoreProfile)
+	}
+	res.StandingQualified = standingOK
+	res.StandingDisqualified = !standingOK
+	res.HotSlotEligible = s.hotSlotEligible(r, st, asOfDay, pol, preserveCoreProfile)
+	res.RecallQualified = recallEvidenceQualified(r, prov)
+
+	switch {
+	case r.Status == StatusHard && IsConfirmedHardRule(r):
+		res.Tier = VisibilityTier3Hard
+	case IsAutoHardRule(r) && standingOK:
+		res.Tier = VisibilityTier3Hard
+	case confirmed:
+		res.Tier = VisibilityTier2StandingCandidate
+	default:
+		if ok, _, _ := s.meetsSchemeA(r, st, asOfDay, preserveCoreProfile); ok {
+			res.Tier = VisibilityTier2StandingCandidate
+		} else if res.RecallQualified {
+			res.Tier = VisibilityTier1RecallActive
+		}
+	}
+	if res.Tier == VisibilityTier0Withheld {
+		// A standing-eligible rule can fail the automatic promotion gate without
+		// meeting the narrower recall evidence predicate; both reasons are useful.
+		if standingReason == "" {
+			standingReason = "recall_evidence_insufficient"
+		}
+		return withhold(standingReason)
+	}
+	res.VisibilityTier = res.Tier
+	res.RecallEligible = true
+	res.ExcludeReason = ""
+	switch res.Tier {
+	case VisibilityTier3Hard:
+		res.Reason = "hard"
+	case VisibilityTier2StandingCandidate:
+		res.Reason = "standing_candidate"
+	case VisibilityTier1RecallActive:
+		res.Reason = "recall_active"
+	}
+	return res
+}
+
+func recallTextSafetyBlock(r *LedgerRule, st *store.State) string {
+	if r == nil {
+		return "inactive"
+	}
+	if entry.IsAdhocIncidentShellText(r.Text) || (r.CompactText != "" && entry.IsAdhocIncidentShellText(r.CompactText)) {
+		return "adhoc_incident_shell"
+	}
+	if entry.IsAssistantReportingScriptText(r.Text) || (r.CompactText != "" && entry.IsAssistantReportingScriptText(r.CompactText)) {
+		return "assistant_reporting_script"
+	}
+	if st == nil {
+		return ""
+	}
+	backing := backingEntriesForRule(r, st)
+	if len(backing) == 0 {
+		return ""
+	}
+	allAdhoc, allScript := true, true
+	for _, e := range backing {
+		if !entry.IsAdhocIncidentShell(e) {
+			allAdhoc = false
+		}
+		if !entry.IsAssistantReportingScript(e) {
+			allScript = false
+		}
+	}
+	if allScript {
+		return "assistant_reporting_script"
+	}
+	if allAdhoc {
+		return "adhoc_incident_shell"
+	}
+	return ""
+}
+
+func recallEvidenceQualified(r *LedgerRule, prov RuleProvenance) bool {
+	if prov.HighStart {
+		return true
+	}
+	if len(prov.UserWeeks) >= RecallMediumMinISOWeeks {
+		return true
+	}
+	if normalizeScope(r.Scope) != "global" && prov.NonS6UserQuotes >= 1 {
+		return true
+	}
+	return prov.StableBackingCount >= 2
+}
+
 // HotSlotEligible reports whether r qualifies for Band 0 Hot Slot (7-day TTL):
 //   - In shadow mode: new non-user-confirmed rules are blocked from entering live Band 0 hot slot.
 //   - Passes the FULL safety gate suite: grant_or_relax / unknown polarity, S6 reporting script,
@@ -1426,6 +1671,9 @@ func (s *State) RecallEligible(r *LedgerRule, st *store.State) bool {
 //   - Triggered by either a high-start user correction (Day-1 immediate protection!) or an active rule with
 //     RecentViol14d >= 2.
 func (s *State) HotSlotEligible(r *LedgerRule, st *store.State, asOfDay string, pol Policy) bool {
+	if RecallTier1Enabled() {
+		return s.ClassifyVisibility(r, st, asOfDay, pol).HotSlotEligible
+	}
 	return s.hotSlotEligible(r, st, asOfDay, pol, false)
 }
 

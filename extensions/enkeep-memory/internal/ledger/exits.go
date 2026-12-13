@@ -38,22 +38,31 @@ func (s *State) ExportResidentWithPolicy(st *store.State, asOfDay string, pol Po
 		asOf = latestStateDay(s)
 	}
 	return exportFilteredWith(s, st, asOf, pol, func(r *LedgerRule) bool {
-		if r.MergedInto != "" || strings.TrimSpace(r.EffectiveText()) == "" {
-			return false
-		}
-		if s.IsRuleTombstoned(r) {
-			return false
-		}
+		return s.keepResidentExportRule(r, st, asOf, pol, false)
+	})
+}
+
+// keepResidentExportRule is the single inclusion predicate for resident/recall
+// exports. With the rollout switch off it is exactly the legacy active/hard plus
+// Band 0 hot-slot rule. When enabled it admits every tier accepted by the unified
+// visibility classifier, including qualified non-global proposed rules.
+func (s *State) keepResidentExportRule(r *LedgerRule, st *store.State, asOf string, pol Policy, preserveCoreProfile bool) bool {
+	if r == nil || r.MergedInto != "" || strings.TrimSpace(r.EffectiveText()) == "" {
+		return false
+	}
+	if s.IsRuleTombstoned(r) {
+		return false
+	}
+	if !RecallTier1Enabled() {
 		if r.Status.StandingEligible() {
 			return true
 		}
 		// High-start corrections in active mode enter Band 0 hot slot (7d TTL)
 		// with StandingDisqualified=true and HotSlotEligible=true (never permanent standing).
-		if r.Status == StatusProposed && s.HotSlotEligible(r, st, asOf, pol) {
-			return true
-		}
-		return false
-	})
+		return r.Status == StatusProposed && s.hotSlotEligible(r, st, asOf, pol, preserveCoreProfile)
+	}
+	vis := s.classifyVisibilityWithOptions(r, st, asOf, pol, preserveCoreProfile)
+	return vis.RecallEligible
 }
 
 // ExportStandingAsOf returns ONLY rules qualified for permanent standing
@@ -175,7 +184,7 @@ func toResidentItemWithOptions(s *State, st *store.State, r *LedgerRule, asOfDay
 	}
 	hotEligible := s.hotSlotEligible(r, st, asOfDay, pol, preserveCoreProfile)
 
-	return entry.ResidentLedgerItem{
+	item := entry.ResidentLedgerItem{
 		ID:                         r.ID,
 		Kind:                       string(r.Kind),
 		Scope:                      normalizeScope(r.Scope),
@@ -208,6 +217,32 @@ func toResidentItemWithOptions(s *State, st *store.State, r *LedgerRule, asOfDay
 		DemotedByConflict:          IsSupersededByLiveRule(s, r.ID),
 		MemoryClassV06:             string(ruleMemoryClassV06(r, st, preserveCoreProfile)),
 	}
+	if RecallTier1Enabled() {
+		vis := s.classifyVisibilityWithOptions(r, st, asOfDay, pol, preserveCoreProfile)
+		// Keep the permanent-standing projection byte-identical: tier 2/3 active
+		// and hard rules gain no additive carrier fields. Proposed rules and
+		// recall-active legacy rules are never standing winners and may carry
+		// the full projection.
+		if vis.Tier == VisibilityTier1RecallActive || r.Status == StatusProposed {
+			item.VisibilityTier = int(vis.Tier)
+			item.RecallQualified = vis.RecallQualified
+			item.ScenarioTags = entry.NormalizeScenarioTags(r.ScenarioTags)
+			item.Situation = strings.TrimSpace(r.Situation)
+		}
+		if vis.Tier == VisibilityTier1RecallActive {
+			proj := projectLedgerBacking(r, st)
+			item.BackingFacet = proj.Facet
+			item.Subjects = proj.MergeSubjects(item.Subjects)
+			if item.Situation == "" {
+				item.Situation = proj.Situation
+			}
+			item.Action = proj.Action
+			if item.Exception == "" {
+				item.Exception = proj.Exception
+			}
+		}
+	}
+	return item
 }
 
 // TombstonedItemExitTrace is the text-free exit trace for a ledger carrier item removed by the

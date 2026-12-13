@@ -444,6 +444,15 @@ type ResidentLedgerItem struct {
 	MemoryClassV06       string  `json:"memory_class_v06,omitempty"`      // universal_contract | workflow_policy | env_procedure | ephemeral
 
 	StandingDisqualifiedReason string `json:"standing_disqualified_reason,omitempty"` // ExitReason* when StandingDisqualified; declared for a follow-up projection change
+
+	// Recall projection metadata (all omitempty). These fields enrich the on-demand
+	// recall channel without changing the wire contract or legacy JSON when unset.
+	RecallQualified bool     `json:"recall_qualified,omitempty"` // passes the Tier 1 evidence gate for active non-standing recall
+	VisibilityTier  int      `json:"visibility_tier,omitempty"`  // 0 withheld | 1 recall active | 2 standing candidate | 3 hard
+	BackingFacet    string   `json:"backing_facet,omitempty"`    // majority facet of the rule's live backing L0 entries
+	Situation       string   `json:"situation,omitempty"`        // rule situation or a lossless inherited backing situation
+	Action          string   `json:"action,omitempty"`           // unambiguous concrete action inherited from backing L0
+	ScenarioTags    []string `json:"scenario_tags,omitempty"`    // closed-set collaboration scenario codes (<= 2)
 }
 
 // EffectiveText returns the curated compact wording when present, falling back to full Text.

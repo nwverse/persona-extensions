@@ -1,0 +1,62 @@
+package entry
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestScenarioClosedSetAndNormalization(t *testing.T) {
+	if len(Scenarios) != 14 {
+		t.Fatalf("Scenarios has %d codes, want 14", len(Scenarios))
+	}
+	seen := make(map[string]bool)
+	for _, code := range Scenarios {
+		if !IsValidScenarioCode(code) {
+			t.Errorf("listed scenario %q is not canonical", code)
+		}
+		if seen[code] {
+			t.Errorf("duplicate scenario code %q", code)
+		}
+		seen[code] = true
+	}
+
+	if !ValidScenarioTag("review") || !ValidScenarioTag("验收") {
+		t.Fatal("generic scenario retrieval words must map to canonical codes")
+	}
+	if ValidScenarioTag("not_a_closed_scenario") {
+		t.Fatal("unknown scenario tag passed validation")
+	}
+	if err := ValidateScenarioTags([]string{ScenarioDispatch, ScenarioReport, ScenarioSchedule}); err == nil {
+		t.Fatal("three scenario tags must fail validation")
+	}
+
+	got := NormalizeScenarioTags([]string{" review ", "评审", "review", "unknown", ScenarioSchedule, ScenarioConfigOps})
+	want := []string{ScenarioCodeReview, ScenarioSchedule}
+	if !slices.Equal(got, want) {
+		t.Fatalf("NormalizeScenarioTags = %v, want %v", got, want)
+	}
+
+	words := ScenarioSubjects([]string{ScenarioVerifyGate})
+	for _, wantWord := range []string{"验收", "检查", "verify"} {
+		if !slices.Contains(words, wantWord) {
+			t.Errorf("ScenarioSubjects(verify_gate) = %v, missing %q", words, wantWord)
+		}
+	}
+}
+
+func TestResidentLedgerItemRecallFieldsStayOmitempty(t *testing.T) {
+	// The compatibility contract is covered by the struct tags themselves: a
+	// zero item must serialize without any of the additive recall fields.
+	item := ResidentLedgerItem{ID: "lr-synthetic", Status: LedgerStatusProposed, Text: "Verify the synthetic fixture."}
+	b, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"recall_qualified", "visibility_tier", "backing_facet", "situation", "action", "scenario_tags"} {
+		if strings.Contains(string(b), key) {
+			t.Errorf("zero resident item JSON contains %q: %s", key, b)
+		}
+	}
+}

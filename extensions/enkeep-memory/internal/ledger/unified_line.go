@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
@@ -91,19 +92,7 @@ func (s *State) FormatResidentLines(st *store.State, asOfDay string, pol Policy,
 		asOf = latestStateDay(s)
 	}
 	return formatFilteredUnified(s, st, asOf, opts, func(r *LedgerRule) bool {
-		if r.MergedInto != "" || strings.TrimSpace(r.EffectiveText()) == "" {
-			return false
-		}
-		if s.IsRuleTombstoned(r) {
-			return false
-		}
-		if r.Status.StandingEligible() {
-			return true
-		}
-		if r.Status == StatusProposed && s.hotSlotEligible(r, st, asOf, pol, opts.PreserveCoreProfileClass) {
-			return true
-		}
-		return false
+		return s.keepResidentExportRule(r, st, asOf, pol, opts.PreserveCoreProfileClass)
 	})
 }
 
@@ -137,19 +126,7 @@ func (s *State) ExportResidentWithOptions(st *store.State, asOfDay string, pol P
 		asOf = latestStateDay(s)
 	}
 	keep := func(r *LedgerRule) bool {
-		if r.MergedInto != "" || strings.TrimSpace(r.EffectiveText()) == "" {
-			return false
-		}
-		if s.IsRuleTombstoned(r) {
-			return false
-		}
-		if r.Status.StandingEligible() {
-			return true
-		}
-		if r.Status == StatusProposed && s.hotSlotEligible(r, st, asOf, pol, opts.PreserveCoreProfileClass) {
-			return true
-		}
-		return false
+		return s.keepResidentExportRule(r, st, asOf, pol, opts.PreserveCoreProfileClass)
 	}
 	if !opts.UnifiedLine {
 		return exportFilteredWithOptions(s, st, asOf, pol, opts.PreserveCoreProfileClass, keep)
@@ -210,7 +187,9 @@ func exportRawUnifiedCarrier(s *State, st *store.State, asOf string, pol Policy,
 			item.Text = strings.TrimSpace(r.EffectiveText())
 		}
 		item.CompactText = strings.TrimSpace(r.CompactText)
-		item.Exception = strings.TrimSpace(r.Exception)
+		if exc := strings.TrimSpace(r.Exception); exc != "" || !RecallTier1Enabled() {
+			item.Exception = exc
+		}
 		item.Poles = rawLedgerPoles(r.Poles)
 		out = append(out, item)
 	}
@@ -262,6 +241,16 @@ func ruleToExitItemWithSource(st *store.State, r *LedgerRule, ctx settle.ClaimsC
 		item.Corrections = res.Corrections
 	} else if sc := exitline.HumanScopeLabel(r.Scope); sc != "" {
 		item.Situation = sc
+	}
+	if RecallTier1Enabled() && r.Status == StatusProposed {
+		if sit := strings.TrimSpace(r.Situation); sit != "" {
+			item.Situation = sit
+		} else if sit := shortestBackingSituation(r.Text, backing); sit != "" {
+			item.Situation = sit
+		}
+		if item.Exception == "" {
+			item.Exception = uniqueBackingException(r.Text, backing)
+		}
 	}
 	return item
 }
@@ -344,4 +333,291 @@ func formatFilteredUnified(s *State, st *store.State, asOf string, opts ExportOp
 		})
 	}
 	return out
+}
+
+// ledgerBackingProjection is the deterministic, zero-LLM lossless metadata recovered
+// from a rule's live backing L0 entries. It is populated only for recall-active
+// rules so the legacy standing projection remains untouched.
+type ledgerBackingProjection struct {
+	Facet             string
+	Situation         string
+	Action            string
+	Exception         string
+	InheritedSubjects []string
+}
+
+func projectLedgerBacking(r *LedgerRule, st *store.State) ledgerBackingProjection {
+	var out ledgerBackingProjection
+	if r == nil {
+		return out
+	}
+	backing := backingEntriesForRule(r, st)
+	facetCounts := make(map[string]int)
+	subjects := make([]string, 0, entryMaxSubjects)
+	seenSubjects := make(map[string]bool)
+	addSubject := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || len(raw) > entryMaxSubjectBytes || len(subjects) >= entryMaxSubjects {
+			return
+		}
+		key := strings.ToLower(raw)
+		if seenSubjects[key] {
+			return
+		}
+		seenSubjects[key] = true
+		subjects = append(subjects, raw)
+	}
+	for _, scope := range ledgerScopeSubjects(r.Scope) {
+		addSubject(scope)
+	}
+	for _, e := range backing {
+		if e == nil || !e.Live() {
+			continue
+		}
+		if f := strings.TrimSpace(string(e.Facet)); f != "" {
+			facetCounts[f]++
+		}
+		addSubject(e.Object)
+		addSubject(e.Impact.Object)
+		for _, scope := range e.Scopes {
+			for _, term := range entryScopeSubjects(scope) {
+				addSubject(term)
+			}
+		}
+		for _, word := range ledgerMomentSubjects(e.Impact.Moment) {
+			addSubject(word)
+		}
+	}
+	out.Facet = majorityBackingFacet(facetCounts)
+	out.Situation = shortestBackingSituation(r.Text, backing)
+	out.Action = shortestBackingAction(r.Text, backing)
+	out.Exception = uniqueBackingException(r.Text, backing)
+	out.InheritedSubjects = subjects
+	return out
+}
+
+// MergeSubjects unions existing rule subjects with inherited terms, reserving the
+// final slot for a project-scope marker when one is present.
+func (p ledgerBackingProjection) MergeSubjects(base []string) []string {
+	candidates := make([][]string, 0, 2)
+	candidates = append(candidates, base)
+	candidates = append(candidates, p.InheritedSubjects)
+	reserved := ""
+	for _, list := range candidates {
+		for _, s := range list {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(s)), "scope:project:") {
+				reserved = strings.TrimSpace(s)
+				break
+			}
+		}
+		if reserved != "" {
+			break
+		}
+	}
+	out := make([]string, 0, entryMaxSubjects)
+	seen := make(map[string]bool)
+	hasProject := false
+	add := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || len(raw) > entryMaxSubjectBytes || len(out) >= entryMaxSubjects {
+			return
+		}
+		isProject := strings.HasPrefix(strings.ToLower(raw), "scope:project:")
+		if !isProject && reserved != "" && !hasProject && len(out) >= entryMaxSubjects-1 {
+			return
+		}
+		key := strings.ToLower(raw)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, raw)
+		if isProject {
+			hasProject = true
+		}
+	}
+	for _, list := range candidates {
+		for _, s := range list {
+			add(s)
+		}
+	}
+	if reserved != "" && !hasProject && len(out) < entryMaxSubjects {
+		add(reserved)
+	}
+	return out
+}
+
+const (
+	entryMaxSubjects     = 16
+	entryMaxSubjectBytes = 80
+)
+
+func majorityBackingFacet(counts map[string]int) string {
+	priority := map[string]int{
+		string(entry.Workflow):    5,
+		string(entry.Judgement):   4,
+		string(entry.Tools):       3,
+		string(entry.Interaction): 2,
+		string(entry.Persona):     1,
+	}
+	best := ""
+	bestCount, bestPriority := 0, -1
+	for facet, count := range counts {
+		p := priority[facet]
+		if count > bestCount ||
+			(count == bestCount && p > bestPriority) ||
+			(count == bestCount && p == bestPriority && facet < best) {
+			best, bestCount, bestPriority = facet, count, p
+		}
+	}
+	return best
+}
+
+func shortestBackingSituation(ruleText string, backing []*entry.Entry) string {
+	best := ""
+	for _, e := range backing {
+		if e == nil || !e.Live() {
+			continue
+		}
+		candidates := make([]string, 0, 1+len(e.Situations))
+		candidates = append(candidates, e.Situation)
+		candidates = append(candidates, e.Situations...)
+		for _, candidate := range candidates {
+			candidate = strings.TrimSpace(candidate)
+			if candidate == "" || strings.Contains(ruleText, candidate) {
+				continue
+			}
+			if best == "" || utf8RuneLen(candidate) < utf8RuneLen(best) ||
+				(utf8RuneLen(candidate) == utf8RuneLen(best) && candidate < best) {
+				best = candidate
+			}
+		}
+	}
+	return best
+}
+
+func shortestBackingAction(ruleText string, backing []*entry.Entry) string {
+	best := ""
+	for _, e := range backing {
+		if e == nil || !e.Live() {
+			continue
+		}
+		action := strings.TrimSpace(e.Impact.Action)
+		if action == "" || strings.Contains(ruleText, action) {
+			continue
+		}
+		if best == "" || utf8RuneLen(action) < utf8RuneLen(best) ||
+			(utf8RuneLen(action) == utf8RuneLen(best) && action < best) {
+			best = action
+		}
+	}
+	return best
+}
+
+// uniqueBackingException inherits an exception only when all eligible backing
+// entries agree on one clause. Multiple unrelated exceptions stay out to avoid
+// changing the rule's meaning through an arbitrary merge.
+func uniqueBackingException(ruleText string, backing []*entry.Entry) string {
+	unique := make(map[string]bool)
+	for _, e := range backing {
+		if e == nil || !e.Live() {
+			continue
+		}
+		exc := strings.TrimSpace(e.Exception)
+		if exc == "" || strings.Contains(ruleText, exc) {
+			continue
+		}
+		unique[exc] = true
+	}
+	if len(unique) != 1 {
+		return ""
+	}
+	for exc := range unique {
+		return exc
+	}
+	return ""
+}
+
+func utf8RuneLen(s string) int {
+	return utf8.RuneCountInString(s)
+}
+
+func ledgerScopeSubjects(scope string) []string {
+	scope = strings.TrimSpace(scope)
+	if scope == "" || strings.EqualFold(scope, "global") {
+		return nil
+	}
+	kind, name := splitScopeToken(scope)
+	if name == "" {
+		return []string{scope}
+	}
+	return scopeTerms(kind, name, scope)
+}
+
+func entryScopeSubjects(scope entry.Scope) []string {
+	if strings.TrimSpace(scope.Name) == "" || scope.Kind == entry.ScopeGlobal {
+		return nil
+	}
+	return scopeTerms(strings.TrimSpace(scope.Kind), strings.TrimSpace(scope.Name), "")
+}
+
+func splitScopeToken(token string) (kind, name string) {
+	lower := strings.ToLower(token)
+	for _, candidate := range []struct {
+		prefix string
+		kind   string
+	}{
+		{"scope:project:", entry.ScopeProject},
+		{"project:", entry.ScopeProject},
+		{"runtime:", entry.ScopeRuntime},
+		{"object:", entry.ScopeObject},
+	} {
+		if strings.HasPrefix(lower, candidate.prefix) {
+			return candidate.kind, strings.TrimSpace(token[len(candidate.prefix):])
+		}
+	}
+	return "", token
+}
+
+func scopeTerms(kind, name, original string) []string {
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	out := []string{name}
+	if original != "" && !strings.EqualFold(original, "global") {
+		out = append(out, strings.TrimSpace(original))
+	}
+	switch kind {
+	case entry.ScopeProject:
+		out = append(out, "project:"+name, "scope:project:"+name)
+	case entry.ScopeRuntime:
+		out = append(out, "runtime:"+name)
+	case entry.ScopeObject:
+		out = append(out, "object:"+name)
+	}
+	return out
+}
+
+func ledgerMomentSubjects(moment string) []string {
+	moment = strings.ToLower(strings.TrimSpace(moment))
+	if moment == "" {
+		return nil
+	}
+	if code, ok := entry.CanonicalScenarioTag(moment); ok {
+		return entry.ScenarioSubjects([]string{code})
+	}
+	switch moment {
+	case "use_object":
+		return []string{"工具", "tool"}
+	case "reply_person":
+		return []string{"回复", "reply"}
+	case "kb_lookup":
+		return []string{"查询", "lookup"}
+	case "every_turn":
+		return []string{"每次", "always"}
+	default:
+		return nil
+	}
 }

@@ -243,7 +243,11 @@ type LedgerRule struct {
 	Categories  []string `json:"categories,omitempty"`
 	OriginSpace string   `json:"origin_space,omitempty"`
 	Subjects    []string `json:"subjects,omitempty"`
-	Provenance  string   `json:"provenance,omitempty"`
+	// Situation is the optional trigger or occasion clause curated for the rule.
+	// ScenarioTags holds at most two canonical entry.Scenarios codes.
+	Situation    string   `json:"situation,omitempty"`
+	ScenarioTags []string `json:"scenario_tags,omitempty"`
+	Provenance   string   `json:"provenance,omitempty"`
 
 	// v0.6 forward-compatible hydration and governance metadata (all omitempty; never mutates 0.5.4 DistinctDays).
 	HydratedDays       []string        `json:"hydrated_days,omitempty"`
