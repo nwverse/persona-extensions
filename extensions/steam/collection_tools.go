@@ -169,7 +169,7 @@ func (tools collectionTools) Query(ctx context.Context, raw json.RawMessage) (co
 		if err != nil {
 			return collectionQueryResult{}, err
 		}
-		result.Candidates, err = tools.data.collectionCandidates(account, language, list, args.AppIDs, prefs, tools.sources)
+		result.Candidates, _, err = tools.data.collectionCandidates(account, language, list, args.AppIDs, prefs, tools.sources)
 		if err != nil {
 			return collectionQueryResult{}, err
 		}
@@ -209,7 +209,7 @@ type collectionApproval struct {
 }
 
 func collaborativeOperation(op collection.Operation) bool {
-	if op.Name != "" || op.Scenario != "" || op.Players != 0 || op.Members != nil {
+	if op.Name != "" || op.Scenario != "" || op.Players != 0 || op.Members != nil || op.Budget != (collection.Budget{}) {
 		return false
 	}
 	if op.Kind == collection.UpdatePreferences {

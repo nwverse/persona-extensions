@@ -578,11 +578,12 @@ var chineseCollectionText = collectionText{
 	prefsTagRequired:      "请输入标签名称（1–48 个字符）。",
 
 	scenarios: map[collection.Scenario]string{
-		collection.Coop:   "多人联机",
-		collection.Solo:   "单人轻松",
-		collection.Deck:   "Deck 通勤",
-		collection.Sale:   "购买决策",
-		collection.Custom: "自定义清单",
+		collection.Coop:    "多人联机",
+		collection.Solo:    "单人轻松",
+		collection.Deck:    "Deck 通勤",
+		collection.Sale:    "购买决策",
+		collection.Backlog: "吃灰补完",
+		collection.Custom:  "自定义清单",
 	},
 	tagLabels: map[string]string{
 		"pc":              "PC",
@@ -621,7 +622,7 @@ var chineseCollectionText = collectionText{
 			Badge: "掌机", Icon: "car", Color: "teal",
 		},
 		{
-			ID: "backlog", Scenario: collection.Custom, Players: 1,
+			ID: "backlog", Scenario: collection.Backlog, Players: 1,
 			Title: "吃灰补完", Subtitle: "从已购库里挑 3 款本月通关",
 			DefaultName: "本月吃灰补完", DefaultLikes: "backlog, short session", DefaultAvoid: "",
 			Badge: "补完", Icon: "clock", Color: "amber",
@@ -899,11 +900,12 @@ var englishCollectionText = collectionText{
 	prefsTagRequired:      "Enter a tag between 1 and 48 characters.",
 
 	scenarios: map[collection.Scenario]string{
-		collection.Coop:   "Co-op",
-		collection.Solo:   "Solo Relax",
-		collection.Deck:   "Deck Commute",
-		collection.Sale:   "Purchase Plan",
-		collection.Custom: "Custom",
+		collection.Coop:    "Co-op",
+		collection.Solo:    "Solo Relax",
+		collection.Deck:    "Deck Commute",
+		collection.Sale:    "Purchase Plan",
+		collection.Backlog: "Backlog Clear",
+		collection.Custom:  "Custom",
 	},
 	tagLabels: map[string]string{
 		"pc":              "PC",
@@ -942,7 +944,7 @@ var englishCollectionText = collectionText{
 			Badge: "Deck", Icon: "car", Color: "teal",
 		},
 		{
-			ID: "backlog", Scenario: collection.Custom, Players: 1,
+			ID: "backlog", Scenario: collection.Backlog, Players: 1,
 			Title: "Backlog Clear", Subtitle: "Pick 3 owned games to finish this month",
 			DefaultName: "Monthly Backlog Clear", DefaultLikes: "backlog, short session", DefaultAvoid: "",
 			Badge: "Backlog", Icon: "clock", Color: "amber",

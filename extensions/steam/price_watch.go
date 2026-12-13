@@ -31,17 +31,27 @@ func (d *steamData) setPriceWatch(scope string, appID uint32, currency string, e
 	})
 }
 
-func (d *steamData) localWatches(ctx context.Context, scope, country, language string, profile reading[player], wishes reading[wishList], refresh bool) reading[wishList] {
-	targets, err := d.stores.targets.List(scope)
-	if err != nil {
-		return reading[wishList]{Issue: problemWishlistTargetStore}
-	}
+func watchIDs(targets map[uint32]WishlistTarget) []uint32 {
 	var ids []uint32
 	for id, target := range targets {
 		if target.Watched {
 			ids = append(ids, id)
 		}
 	}
+	slices.Sort(ids)
+	return ids
+}
+
+func watchCacheKey(scope, country, language string, ids []uint32) string {
+	return cache.KeyedName("watch", fmt.Sprintf("%s/%s/%s/%v", scope, country, language, ids))
+}
+
+func (d *steamData) localWatches(ctx context.Context, scope, country, language string, profile reading[player], wishes reading[wishList], refresh bool) reading[wishList] {
+	targets, err := d.stores.targets.List(scope)
+	if err != nil {
+		return reading[wishList]{Issue: problemWishlistTargetStore}
+	}
+	ids := watchIDs(targets)
 	if len(ids) == 0 {
 		return reading[wishList]{}
 	}
@@ -71,13 +81,16 @@ func (d *steamData) localWatches(ctx context.Context, scope, country, language s
 	if len(ids) == 0 {
 		return reading[wishList]{}
 	}
-	slices.Sort(ids)
-	key := cache.KeyedName("watch", fmt.Sprintf("%s/%s/%s/%v", scope, country, language, ids))
+	key := watchCacheKey(scope, country, language, ids)
 	refresh = refresh && d.storeBrowse.Peek(key, retryDelay) == nil
 	read := d.storeBrowse.Read(ctx, key, wishlistTTL, refresh, func(ctx context.Context) (*map[uint32]storeBrowseItem, problem) {
 		items, issue := d.client.browseStore(ctx, ids, country, language, storeDataRequest{BestPurchase: true, Release: true, Assets: true})
 		return &items, issue
 	})
+	return d.watchQuotes(ids, country, read)
+}
+
+func (d *steamData) watchQuotes(ids []uint32, country string, read reading[map[uint32]storeBrowseItem]) reading[wishList] {
 	list := &wishList{Total: len(ids)}
 	for _, id := range ids {
 		list.Items = append(list.Items, wishItem{AppID: id})

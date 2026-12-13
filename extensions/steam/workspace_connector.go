@@ -42,22 +42,29 @@ type workspaceSelector struct {
 	ContextRef wire.WorkspaceContextRef `json:"context_ref,omitempty"`
 }
 
-func (a *app) workspaceTarget(ctx context.Context, call wire.ConnectorCallParams, selector workspaceSelector, execute bool) (workspace.ObjectRef, workspace.ObjectID, error) {
+type workspaceBinding struct {
+	target  workspace.ObjectRef
+	focus   workspace.ObjectID
+	account string
+}
+
+func (a *app) workspaceTarget(ctx context.Context, call wire.ConnectorCallParams, selector workspaceSelector, execute bool) (workspaceBinding, error) {
 	if strings.TrimSpace(string(call.ConversationID)) == "" || strings.TrimSpace(string(call.OriginDeviceID)) == "" || call.Track != "main" || call.Categories == nil ||
 		a.ai.active != nil && !slices.Contains(a.ai.active["connectors"], extensionID) {
-		return workspace.ObjectRef{}, "", workspace.ErrScope
+		return workspaceBinding{}, workspace.ErrScope
 	}
-	caller, _, ok := a.collectionScopeLocal()
+	caller, account, ok := a.collectionScopeLocal()
 	if execute && a.config.steamIDIsVanity {
 		var err error
-		caller, _, err = a.collectionCaller(ctx, true)
+		caller, account, err = a.collectionCaller(ctx, true)
 		ok = err == nil
 	}
 	if !ok || caller == workspace.PublicScope() {
-		return workspace.ObjectRef{}, "", workspace.ErrScope
+		return workspaceBinding{}, workspace.ErrScope
 	}
 	a.initWorkspace()
-	return a.refs.resolve(caller, selector.Scope, selector.ObjectRef, selector.ContextRef, a.clock())
+	target, focus, err := a.refs.resolve(caller, selector.Scope, selector.ObjectRef, selector.ContextRef, a.clock())
+	return workspaceBinding{target: target, focus: focus, account: account}, err
 }
 
 func guideEntryKey(kind, id string) string {
@@ -92,10 +99,11 @@ func (a *app) workspaceRead(ctx context.Context, call wire.ConnectorCallParams) 
 	if !decodeArgs(call.Args, &selector) {
 		return wire.WorkspaceProjection{}, workspace.ErrScope
 	}
-	target, focus, err := a.workspaceTarget(ctx, call, selector, false)
+	binding, err := a.workspaceTarget(ctx, call, selector, false)
 	if err != nil {
 		return wire.WorkspaceProjection{}, err
 	}
+	target, focus := binding.target, binding.focus
 	view := workspaceView{focus: focus, WorkspaceProjection: wire.WorkspaceProjection{
 		Scope: selector.Scope, ObjectRef: selector.ObjectRef, ContextRef: selector.ContextRef, Provenance: "reference",
 		Attached: []wire.WorkspaceSourceLabel{"object"}, NotAttached: []wire.WorkspaceSourceLabel{"personal_notes", "friends", "global_preferences"},
@@ -108,6 +116,9 @@ func (a *app) workspaceRead(ctx context.Context, call wire.ConnectorCallParams) 
 		}
 		view.Revision = int64(list.Revision)
 		view.add("summary", fmt.Sprintf("%s · %s · players: %d · games: %d · archived: %t", list.Name, list.Scenario, list.Players, len(list.Items), list.Archived))
+		if err := a.projectCollectionScenario(&view, binding, list); err != nil {
+			return wire.WorkspaceProjection{}, err
+		}
 		prefs, _ := json.Marshal(list.Preferences)
 		view.add("preferences", string(prefs))
 		for _, item := range list.Items {
@@ -121,6 +132,9 @@ func (a *app) workspaceRead(ctx context.Context, call wire.ConnectorCallParams) 
 		book := queries.view
 		view.Revision = int64(book.Revision)
 		view.add("summary", fmt.Sprintf("%s · AppID %d · stage: %s · %d chapters, %d Wiki entries", book.GameName, book.AppID, book.CurrentStage, len(book.Chapters), len(book.Entries)))
+		if err := a.projectAchievementRoute(&view, binding.account, book.AppID); err != nil {
+			return wire.WorkspaceProjection{}, err
+		}
 		for _, chapter := range book.Chapters {
 			view.add(guideEntryKey("chapter", chapter.ID), chapter.Title+"\n"+chapter.Body)
 		}

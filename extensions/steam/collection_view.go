@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/steam/internal/collection"
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
 	"github.com/nwverse/persona-extensions/extensions/steam/internal/workspace"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -36,6 +37,7 @@ const (
 	collectionAddSubmitAction      = "col-add-submit"
 	collectionTeamOpenAction       = "col-team-open"
 	collectionTeamSaveAction       = "col-team-save"
+	collectionBudgetAction         = "col-sale-budget"
 	collectionItemNoteSaveAction   = "col-item-note-save"
 	collectionItemLockToggleAction = "col-item-lock-toggle"
 	collectionRejectSubmitAction   = "col-reject-submit"
@@ -116,7 +118,7 @@ func validCollectionStateFilter(v string) bool {
 
 func validCollectionScenario(sc collection.Scenario) bool {
 	switch sc {
-	case collection.Coop, collection.Solo, collection.Deck, collection.Sale, collection.Custom:
+	case collection.Coop, collection.Solo, collection.Deck, collection.Sale, collection.Backlog, collection.Custom:
 		return true
 	default:
 		return false
@@ -242,6 +244,8 @@ func scenarioVisual(sc collection.Scenario) (icon, color string) {
 		return wire.NavIconCar, wire.ColorTeal
 	case collection.Sale:
 		return wire.NavIconTag, wire.ColorPurple
+	case collection.Backlog:
+		return wire.NavIconClock, wire.ColorAmber
 	default:
 		return wire.NavIconFolder, wire.ColorIndigo
 	}
@@ -674,6 +678,7 @@ func (a *app) collectionCreatePage(ctx context.Context, d *steamData, t *text, s
 				{Value: string(collection.Solo), Title: ct.scenarioLabel(collection.Solo)},
 				{Value: string(collection.Deck), Title: ct.scenarioLabel(collection.Deck)},
 				{Value: string(collection.Sale), Title: ct.scenarioLabel(collection.Sale)},
+				{Value: string(collection.Backlog), Title: ct.scenarioLabel(collection.Backlog)},
 				{Value: string(collection.Custom), Title: ct.scenarioLabel(collection.Custom)},
 			},
 		},
@@ -810,6 +815,17 @@ func (a *app) handleCollectionAction(ctx context.Context, r *ext.UIRequest, t *t
 	action := r.Action
 
 	switch action {
+	case collectionBudgetAction:
+		units, ok := market.ParseUnits(r.Values[saleBudgetField])
+		if !ok || !st.Collections || st.CollectionView != colViewDetail || st.CollectionID == "" {
+			return nil, true, invalid(t.sale.invalid)
+		}
+		_, account, valid := a.collectionScopeLocal()
+		if !valid || st.SaleCurrency != storeCurrency(a.collectionCountry(account)) {
+			return nil, true, invalid(t.sale.changed)
+		}
+		budget := collection.Budget{Currency: st.SaleCurrency, Units: units}
+		return a.mutateCollection(ctx, t, ct, st, []collection.Operation{{Kind: collection.SetBudget, Budget: budget}}, "")
 	case collectionDiscussAction:
 		if !st.Collections || st.CollectionID == "" || st.CollectionView != colViewDetail && st.CollectionView != colViewItem {
 			return nil, true, invalid(t.invalidAction)

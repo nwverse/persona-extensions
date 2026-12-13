@@ -134,39 +134,9 @@ func (a *app) collectionDetailPage(ctx context.Context, d *steamData, t *text, s
 		return a.collectionsListPage(ctx, d, t, st, false)
 	}
 
-	effectivePrefs := collection.Resolve(globalPrefs, col.Preferences, collection.SessionConstraints{})
 	counts := countCollectionStates(col.Items)
-
-	appIDs := make([]uint32, 0, len(col.Items))
-	for _, item := range col.Items {
-		appIDs = append(appIDs, item.AppID)
-	}
-
-	evalByApp := make(map[uint32]candidateEvaluation, len(appIDs))
-	if len(appIDs) > 0 {
-		if evals, evalErr := d.collectionCandidates(account, t.storeLanguage, col, appIDs, effectivePrefs, collectionSources{
-			Library: validSteamID(account),
-			Prices:  true,
-			Friends: d.config.FriendsRadarEnabled,
-		}); evalErr == nil {
-			for _, ev := range evals {
-				evalByApp[ev.AppID] = ev
-			}
-		}
-	}
-
-	histories := make(map[uint32]PriceHistory)
-	country := d.publicStoreCountry()
-	if validSteamID(account) {
-		if profile := d.profile.Peek(account, profileTTL); d.config.CountryCode == "" && profile != nil && profile.Public && profile.ProfileCountry != nil && validCountryCode(*profile.ProfileCountry) {
-			country = *profile.ProfileCountry
-		}
-		if len(appIDs) > 0 && d.stores.prices != nil {
-			if h, hErr := d.stores.prices.Histories(account, country, appIDs...); hErr == nil {
-				histories = h
-			}
-		}
-	}
+	snapshot, _ := d.collectionSnapshot(account, t.storeLanguage, col, globalPrefs, true)
+	appIDs, evalByApp, histories := snapshot.ids, snapshot.byID, snapshot.histories
 
 	var coverage *collectionCoverage
 	var coverageErr error
@@ -459,6 +429,11 @@ func (a *app) collectionDetailPage(ctx context.Context, d *steamData, t *text, s
 		Items: actionRows,
 	}
 	sideSections = append(sideSections, actionsSec)
+	if col.Scenario == collection.Sale && !col.Archived {
+		st.SaleCurrency = storeCurrency(d.collectionCountry(account))
+		plan := collectionSale(col, evalByApp, histories, a.clock())
+		sideSections = append(sideSections, collectionBudgetSection(t, st.SaleCurrency, col.Budget, plan))
+	}
 
 	if col.Scenario == collection.Coop {
 		sideSections = append(sideSections, collectionCoopCoverageSection(d, ct, col, coverage, coverageErr))
@@ -1005,20 +980,14 @@ func (a *app) collectionItemDetailPage(ctx context.Context, d *steamData, t *tex
 
 	effectivePrefs := collection.Resolve(globalPrefs, col.Preferences, collection.SessionConstraints{})
 	var eval candidateEvaluation
-	if evals, evalErr := d.collectionCandidates(account, t.storeLanguage, col, []uint32{item.AppID}, effectivePrefs, collectionSources{
+	evals, histories, _ := d.collectionCandidates(account, t.storeLanguage, col, []uint32{item.AppID}, effectivePrefs, collectionSources{
 		Library: validSteamID(account),
 		Prices:  true,
-	}); evalErr == nil && len(evals) > 0 {
+	})
+	if len(evals) > 0 {
 		eval = evals[0]
 	}
-
-	var hist PriceHistory
-	country := d.publicStoreCountry()
-	if validSteamID(account) && d.stores.prices != nil {
-		if h, hErr := d.stores.prices.Histories(account, country, item.AppID); hErr == nil {
-			hist = h[item.AppID]
-		}
-	}
+	hist := histories[item.AppID]
 
 	id := appIDText(item.AppID)
 	title := t.gameName(item.AppID, eval.Name)

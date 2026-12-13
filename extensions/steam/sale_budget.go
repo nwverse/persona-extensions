@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/collection"
 	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -46,6 +47,45 @@ func saleReason(t *text, pick market.Pick) string {
 	return joinWithDot(parts...)
 }
 
+func saleBudgetControls(t *text, currency string, units uint32, action string) []wire.Component {
+	field := wire.Component{Type: wire.ComponentField, Key: "sale-amount", Name: saleBudgetField, Kind: wire.FieldKindNumber, Label: fmt.Sprintf(t.sale.amount, currency), Placeholder: "100.00"}
+	if units > 0 {
+		field.Value = formatPriceInput(units)
+	}
+	return []wire.Component{field, {Type: wire.ComponentButton, Key: "sale-submit", Title: t.sale.calculate, Action: &wire.Action{ID: action, Submit: true}}}
+}
+
+func collectionSale(list collection.Collection, evaluations map[uint32]candidateEvaluation, histories map[uint32]PriceHistory, now time.Time) market.Plan {
+	var offers wishList
+	targets := make(map[uint32]WishlistTarget)
+	for _, item := range list.Items {
+		evaluation := evaluations[item.AppID]
+		if evaluation.Excluded || item.State != collection.Candidate && item.State != collection.Shortlisted {
+			continue
+		}
+		wish := wishItem{AppID: item.AppID, Name: evaluation.Name}
+		if offer := evaluation.Offer; offer != nil {
+			wish.Price, wish.PriceChecked, wish.IsFree = offer.Price, offer.Price != nil, offer.Free
+			targets[item.AppID] = WishlistTarget{AppID: item.AppID, Currency: offer.TargetCurrency, MaxUnits: offer.TargetUnits}
+		}
+		offers.Items = append(offers.Items, wish)
+	}
+	return planSale(list.Budget.Units, list.Budget.Currency, targets, histories, now, reading[wishList]{Data: &offers})
+}
+
+func collectionBudgetSection(t *text, currency string, budget collection.Budget, plan market.Plan) wire.Section {
+	section := wire.Section{Key: "col-sale-budget", Title: t.sale.title + " · " + currency, Icon: wire.NavIconMoney}
+	if budget.Currency != "" && budget.Currency != currency {
+		budget.Units, section.Footer = 0, t.sale.changed
+	}
+	section.Items = saleBudgetControls(t, currency, budget.Units, collectionBudgetAction)
+	if budget.Units > 0 {
+		section.Items = append(section.Items, wire.Component{Type: wire.ComponentRow, Key: "col-sale-total", Title: fmt.Sprintf(t.sale.total, len(plan.Picks)), Value: formatCurrencyAmount(currency, plan.Total)})
+		section.Footer = fmt.Sprintf(t.sale.excluded, plan.Free, plan.Missing, plan.Foreign)
+	}
+	return section
+}
+
 func saleBudgetSection(t *text, st *pageState, currency string, targets map[uint32]WishlistTarget, histories map[uint32]PriceHistory, now time.Time, wishes, watches reading[wishList]) wire.Section {
 	section := wire.Section{Key: "sale-budget", Title: t.sale.title + " · " + currency, Icon: wire.NavIconMoney, Link: &wire.SectionLink{Title: t.sale.collapse, Action: wire.Action{ID: saleToggleAction}}}
 	if st.SaleCurrency != "" && st.SaleCurrency != currency {
@@ -53,11 +93,7 @@ func saleBudgetSection(t *text, st *pageState, currency string, targets map[uint
 		section.Footer = t.sale.changed
 	}
 	st.SaleCurrency = currency
-	field := wire.Component{Type: wire.ComponentField, Key: "sale-amount", Name: saleBudgetField, Kind: wire.FieldKindNumber, Label: fmt.Sprintf(t.sale.amount, currency), Placeholder: "100.00"}
-	if st.SaleBudget > 0 {
-		field.Value = formatPriceInput(st.SaleBudget)
-	}
-	section.Items = []wire.Component{field, {Type: wire.ComponentButton, Key: "sale-submit", Title: t.sale.calculate, Action: &wire.Action{ID: salePlanAction, Submit: true}}}
+	section.Items = saleBudgetControls(t, currency, st.SaleBudget, salePlanAction)
 	if st.SaleBudget == 0 {
 		return section
 	}

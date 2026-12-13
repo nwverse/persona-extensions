@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 func workspaceFixture(t *testing.T, dir, account string) *app {
 	t.Helper()
 	application := &app{steamData: newFakeSteam(t, time.Second).data(dir, account, "US", time.Now), dataDir: dir, locale: "en"}
+	application.publicData = newSteamPublicData(application.client, application.cache)
 	application.initWorkspace()
 	return application
 }
@@ -207,5 +210,67 @@ func TestWorkspaceRejectsChangedScopeAndStaleCommit(t *testing.T) {
 	projection := workspaceProjectionFor(t, application, intent)
 	if strings.Contains(fmt.Sprint(projection.Entries), "Player note") {
 		t.Fatal("leaked personal note")
+	}
+}
+
+func TestWorkspaceConnectorTransportAndPendingPolicy(t *testing.T) {
+	fake, application := newFakeSteam(t, time.Second), &app{}
+	host := startCacheHost(t, application, fake.http, fake.key, t.TempDir(), fmt.Sprintf(`{"steam_id":%q}`, fixtureID), time.Now)
+	owner, _ := workspace.AccountScope(fixtureID)
+	target := createGuideFixture(t, application.guides, owner)
+	intent, err := application.refs.issue(target, "wiki_wind", time.Now())
+	requireStoreOK(t, err)
+	call := map[string]any{"contribution": extensionID, "track": "main", "categories": []string{}, "conversation_id": "bound-guide", "origin_device_id": "dev_phone",
+		"name": workspaceReadName, "args": map[string]any{"scope": intent.Scope, "object_ref": intent.ObjectRef}}
+	var result wire.ConnectorCallResult
+	requireStoreOK(t, host.Call("connector.tools.call", call, &result))
+	requireStoreOK(t, wire.ValidateJSON("WorkspaceProjection", []byte(result.Text)))
+	request := wire.WorkspaceApplyRequest{Scope: intent.Scope, ObjectRef: intent.ObjectRef, RequestID: wire.WorkspaceRequestID(strings.Repeat("a", 64)), BaseRevision: 1, ApprovalSummary: "Add route",
+		Operations: []wire.WorkspaceChange{{Op: "add_entry", EntryID: "wiki_route", Text: "Route\nWalk east"}}}
+	call["name"], call["args"] = workspaceApplyName, request
+	var card wire.ConnectorDescribeResult
+	requireStoreOK(t, host.Call("connector.actions.describe", call, &card))
+	reader := guideFixture().ReaderState
+	reader.CurrentStage = "last"
+	_, _, err = application.guides.EditPlayer(owner, target, workspace.Edit[guide.PlayerEdit]{RequestID: "read-on", ExpectedRevision: 1, Operation: guide.PlayerEdit{Reader: &reader}})
+	requireStoreOK(t, err)
+	call["request_id"] = request.RequestID
+	if err := host.Call("connector.actions.do", call, &result); err == nil {
+		t.Fatal("applied a pending proposal to a different stage")
+	}
+	delete(call, "request_id")
+	request.RequestID = wire.WorkspaceRequestID(strings.Repeat("b", 64))
+	call["args"] = request
+	requireStoreOK(t, host.Call("connector.actions.describe", call, &card))
+	call["request_id"] = request.RequestID
+	requireStoreOK(t, host.Call("connector.actions.do", call, &result))
+	requireStoreOK(t, wire.ValidateJSON("WorkspaceApplyResult", []byte(result.Text)))
+	book, _, err := application.guides.Read(owner, target)
+	if err != nil || book.Revision != 2 || len(book.Entries) != 3 || book.Entries[2].Stage != "last" {
+		t.Fatal("fresh approval did not add the entry at the new stage", err)
+	}
+}
+
+func TestWorkspaceConcurrentApprovalReplay(t *testing.T) {
+	application := workspaceFixture(t, t.TempDir(), fixtureID)
+	target, intent := scenarioCollection(t, application, collection.Backlog)
+	var notifications atomic.Int32
+	application.work.notify = func(string) error { notifications.Add(1); return nil }
+	request := wire.WorkspaceApplyRequest{Scope: intent.Scope, ObjectRef: intent.ObjectRef, RequestID: "race", BaseRevision: 1, ApprovalSummary: "Shortlist two",
+		Operations: []wire.WorkspaceChange{{Op: "update_entry", EntryID: "game_42", Text: "shortlisted"}, {Op: "update_entry", EntryID: "game_43", Text: "shortlisted"}}}
+	_, err := workspaceRPC(t, application, "actions.describe", request)
+	requireStoreOK(t, err)
+	var group sync.WaitGroup
+	for range 4 {
+		group.Go(func() {
+			if _, err := workspaceRPC(t, application, "actions.do", request); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	group.Wait()
+	list, err := application.collections.read(target.Scope(), target)
+	if err != nil || list.Revision != 2 || notifications.Load() != 1 || list.Items[0].State != collection.Shortlisted || list.Items[1].State != collection.Shortlisted {
+		t.Fatalf("concurrent replay: revision=%d notifications=%d err=%v", list.Revision, notifications.Load(), err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
 	"github.com/nwverse/persona-extensions/extensions/steam/internal/workspace"
 )
 
@@ -20,11 +21,12 @@ const (
 	MaxOperations = 12
 	MaxMembers    = 4
 
-	Coop   Scenario = "coop"
-	Solo   Scenario = "solo"
-	Deck   Scenario = "deck"
-	Sale   Scenario = "sale"
-	Custom Scenario = "custom"
+	Coop    Scenario = "coop"
+	Solo    Scenario = "solo"
+	Deck    Scenario = "deck"
+	Sale    Scenario = "sale"
+	Backlog Scenario = "backlog"
+	Custom  Scenario = "custom"
 
 	Candidate   State = "candidate"
 	Shortlisted State = "shortlisted"
@@ -42,6 +44,7 @@ const (
 	Reject            Kind = "reject"
 	Restore           Kind = "restore"
 	UpdatePreferences Kind = "update_preferences"
+	SetBudget         Kind = "set_budget"
 )
 
 var ErrConfirmation = errors.New("explicit user confirmation required")
@@ -49,6 +52,11 @@ var ErrConfirmation = errors.New("explicit user confirmation required")
 type Authority struct {
 	User      bool
 	Confirmed bool
+}
+
+type Budget struct {
+	Currency string `json:"currency"`
+	Units    uint32 `json:"units"`
 }
 
 type Collection struct {
@@ -59,6 +67,7 @@ type Collection struct {
 	Members     []string              `json:"members,omitempty"`
 	Archived    bool                  `json:"archived,omitempty"`
 	Preferences CollectionPreferences `json:"preferences"`
+	Budget      Budget                `json:"budget,omitzero"`
 	Items       []CandidateItem       `json:"items,omitempty"`
 	Revision    workspace.Revision    `json:"-"`
 	CreatedAt   time.Time             `json:"created_at"`
@@ -85,6 +94,7 @@ type Operation struct {
 	State    State      `json:"state,omitempty"`
 	Reason   string     `json:"reason,omitempty"`
 	Change   RuleChange `json:"change,omitzero"`
+	Budget   Budget     `json:"budget,omitzero"`
 }
 
 type PersonalEdit struct {
@@ -159,7 +169,7 @@ func (list *Collection) apply(op Operation, actor Authority, at time.Time) (stri
 		return "", errors.New("collection must be created once")
 	}
 	switch op.Kind {
-	case Create, Rename, SetTeam, Archive, Unarchive:
+	case Create, Rename, SetTeam, Archive, Unarchive, SetBudget:
 		if !actor.User {
 			return "", ErrConfirmation
 		}
@@ -171,6 +181,12 @@ func (list *Collection) apply(op Operation, actor Authority, at time.Time) (stri
 		return list.editItem(op, actor, at)
 	}
 	switch op.Kind {
+	case SetBudget:
+		if list.Scenario != Sale || op.Budget.Units == 0 || !market.ValidCurrency(op.Budget.Currency) {
+			return "", errors.New("expected a purchase collection and positive budget")
+		}
+		list.Budget = op.Budget
+		return "Set purchase budget", nil
 	case Archive, Unarchive:
 		list.Archived = op.Kind == Archive
 		if list.Archived {
@@ -186,7 +202,7 @@ func (list *Collection) apply(op Operation, actor Authority, at time.Time) (stri
 			return "Rename collection", nil
 		}
 		switch op.Scenario {
-		case Coop, Solo, Deck, Sale, Custom:
+		case Coop, Solo, Deck, Sale, Backlog, Custom:
 			list.Scenario, list.CreatedAt = op.Scenario, at
 		default:
 			return "", errors.New("invalid scenario")

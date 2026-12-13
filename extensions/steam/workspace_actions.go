@@ -45,14 +45,14 @@ func (a *app) workspaceAction(ctx context.Context, call wire.ConnectorCallParams
 		}
 		changed = append(changed, operation.EntryID)
 	}
-	target, _, err := a.workspaceTarget(ctx, call, workspaceSelector{Scope: request.Scope, ObjectRef: request.ObjectRef}, execute != nil)
+	binding, err := a.workspaceTarget(ctx, call, workspaceSelector{Scope: request.Scope, ObjectRef: request.ObjectRef}, execute != nil)
 	if err != nil {
 		return nil, err
 	}
 	digest, key, now := proposalDigest(call, request), string(request.RequestID), a.clock()
 	if execute == nil {
 		proposal := workspaceProposal{Digest: digest, Expires: now.Add(24 * time.Hour)}
-		card, err := a.describeWorkspace(target, request, &proposal)
+		card, err := a.describeWorkspace(binding.target, request, &proposal)
 		if err != nil {
 			return nil, err
 		}
@@ -76,7 +76,7 @@ func (a *app) workspaceAction(ctx context.Context, call wire.ConnectorCallParams
 	if proposal.Digest != digest || !now.Before(proposal.Expires) {
 		return nil, workspace.ErrContextRef
 	}
-	change, err := a.commitWorkspace(target, request, proposal)
+	change, err := a.commitWorkspace(binding.target, request, proposal)
 	if err != nil {
 		return nil, err
 	}

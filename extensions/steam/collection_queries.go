@@ -77,6 +77,7 @@ func evaluateCandidate(summary GameSummary, item collection.CandidateItem, histo
 
 type collectionOffer struct {
 	Price            *storePrice  `json:"price,omitempty"`
+	Free             bool         `json:"free,omitempty"`
 	Watched          bool         `json:"watched"`
 	WatchCurrency    string       `json:"watch_currency,omitempty"`
 	TargetUnits      uint32       `json:"target_units,omitempty"`
@@ -95,34 +96,77 @@ type collectionSources struct {
 	Friends bool
 }
 
-func (data *steamData) collectionCandidates(account, language string, list collection.Collection, ids []uint32, prefs collection.Preferences, sources collectionSources) ([]candidateEvaluation, error) {
+func (data *steamData) collectionCountry(account string) string {
+	if data.config.CountryCode == "" && validSteamID(account) {
+		if profile := data.profile.Peek(account, profileTTL); profile != nil && profile.Public && profile.ProfileCountry != nil && validCountryCode(*profile.ProfileCountry) {
+			return *profile.ProfileCountry
+		}
+	}
+	return data.publicStoreCountry()
+}
+
+type collectionSnapshot struct {
+	ids       []uint32
+	byID      map[uint32]candidateEvaluation
+	histories map[uint32]PriceHistory
+}
+
+func (data *steamData) collectionSnapshot(account, language string, list collection.Collection, global collection.GlobalPreferences, prices bool) (collectionSnapshot, error) {
+	snapshot := collectionSnapshot{ids: make([]uint32, 0, len(list.Items)), byID: make(map[uint32]candidateEvaluation, len(list.Items))}
+	for _, item := range list.Items {
+		snapshot.ids = append(snapshot.ids, item.AppID)
+	}
+	if len(snapshot.ids) == 0 {
+		return snapshot, nil
+	}
+	prefs := collection.Resolve(global, list.Preferences, collection.SessionConstraints{})
+	results, histories, err := data.collectionCandidates(account, language, list, snapshot.ids, prefs, collectionSources{Library: validSteamID(account), Prices: prices})
+	for _, result := range results {
+		snapshot.byID[result.AppID] = result
+	}
+	snapshot.histories = histories
+	return snapshot, err
+}
+
+func (data *steamData) collectionCandidates(account, language string, list collection.Collection, ids []uint32, prefs collection.Preferences, sources collectionSources) ([]candidateEvaluation, map[uint32]PriceHistory, error) {
 	var library *gameList
 	var wishes *wishList
 	var backlog map[uint32]BacklogEntry
 	var targets map[uint32]WishlistTarget
 	var histories map[uint32]PriceHistory
+	quotes := make(map[uint32]wishItem)
 	var err error
-	country := data.publicStoreCountry()
+	country := data.collectionCountry(account)
 	if sources.Library && validSteamID(account) {
 		library = data.library.Peek(account, libraryTTL)
 		backlog, err = data.backlog.List(account)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if sources.Prices {
 		targets, err = data.stores.targets.List(account)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if watched := watchIDs(targets); len(watched) > 0 {
+			cached := data.storeBrowse.Peek(watchCacheKey(account, country, language, watched), wishlistTTL)
+			if cached != nil {
+				for _, item := range data.watchQuotes(watched, country, reading[map[uint32]storeBrowseItem]{Data: cached}).Data.Items {
+					quotes[item.AppID] = item
+				}
+			}
 		}
 		if validSteamID(account) {
-			if profile := data.profile.Peek(account, profileTTL); data.config.CountryCode == "" && profile != nil && profile.Public && profile.ProfileCountry != nil && validCountryCode(*profile.ProfileCountry) {
-				country = *profile.ProfileCountry
-			}
 			wishes = data.wishes.Peek(account+"/"+country+"/"+language, wishlistTTL)
+			if wishes != nil {
+				for _, item := range wishes.Items {
+					quotes[item.AppID] = item
+				}
+			}
 			histories, err = data.stores.prices.Histories(account, country, ids...)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
@@ -132,19 +176,15 @@ func (data *steamData) collectionCandidates(account, language string, list colle
 		var name string
 		var genres []string
 		var price *storePrice
+		var free bool
 		key := country + "/" + language + "/" + appIDText(id)
 		if rich := data.publicStore.richDetails.Peek(key, publicStoreDetailTTL); rich != nil {
-			name, genres, price = rich.Name, rich.Genres, rich.Price
+			name, genres, price, free = rich.Name, rich.Genres, rich.Price, rich.IsFree
 		} else if detail := data.publicStore.details.Peek(key, publicStoreDetailTTL); detail != nil {
-			name, price = detail.Name, detail.Price
+			name, price, free = detail.Name, detail.Price, detail.IsFree
 		}
-		if wishes != nil {
-			for _, wish := range wishes.Items {
-				if wish.AppID == id && wish.PriceChecked {
-					price = wish.Price
-					break
-				}
-			}
+		if quote := quotes[id]; quote.PriceChecked {
+			price, free = quote.Price, quote.IsFree
 		}
 		summary := summarizeGame(id, name, library, wishes, nil, nil)
 		item, _ := list.Item(id)
@@ -159,6 +199,7 @@ func (data *steamData) collectionCandidates(account, language string, list colle
 				}
 			}
 			offer := candidateOffer(summary, price, target, histories[id], at, country, data.setup == "" && data.config.AllowsInboxEvents())
+			offer.Free = free
 			if local.Watched && !target.Watched {
 				offer.setWatch(local.Currency, wishlistTargetCurrency(price, country))
 			}
@@ -166,7 +207,7 @@ func (data *steamData) collectionCandidates(account, language string, list colle
 		}
 		results = append(results, result)
 	}
-	return results, nil
+	return results, histories, nil
 }
 
 func (offer *collectionOffer) setWatch(currency, quote string) {

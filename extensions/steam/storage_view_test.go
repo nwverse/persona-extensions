@@ -187,7 +187,10 @@ func TestStorageViewBilingualBreakdownAndClearFlow(t *testing.T) {
 			createGuideFixture(t, NewGuideStore(dir), owner)
 			_, _, err := store.applyGlobal(owner, target, workspace.Edit[collection.RuleChange]{RequestID: "like", Operation: collection.RuleChange{Rule: collection.Like, Tag: "RPG"}}, collectionOwner)
 			requireStoreOK(t, err)
-			_, err = a.refs.issue(target, "summary", now())
+			intent, err := a.refs.issue(target, "summary", now())
+			requireStoreOK(t, err)
+			_, err = workspaceRPC(t, a, "actions.describe", wire.WorkspaceApplyRequest{Scope: intent.Scope, ObjectRef: intent.ObjectRef, RequestID: "pending", BaseRevision: 1, ApprovalSummary: "Add a game",
+				Operations: []wire.WorkspaceChange{{Op: "add_entry", EntryID: "game_42", Text: "Local co-op"}}})
 			requireStoreOK(t, err)
 
 			epoch := a.cache.disk.Generation()
@@ -206,7 +209,7 @@ func TestStorageViewBilingualBreakdownAndClearFlow(t *testing.T) {
 			}
 
 			essentialBefore := map[string][]byte{}
-			for _, name := range []string{"backlog.json", "wishlist-targets.json", "events.json", "prices.json", topicSnapshotName + ".json", "collections.json", "preferences.json", "guides-v2.json", "workspace-refs.json"} {
+			for _, name := range []string{"backlog.json", "wishlist-targets.json", "events.json", "prices.json", topicSnapshotName + ".json", "collections.json", "preferences.json", "guides-v2.json", "workspace-refs.json", "workspace-proposals.json"} {
 				raw, err := os.ReadFile(filepath.Join(dir, storeDirectory, name))
 				if err != nil {
 					t.Fatalf("read essential file %s: %v", name, err)
