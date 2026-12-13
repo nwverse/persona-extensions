@@ -95,6 +95,7 @@ type guideUIText struct {
 	customAppIDHint     string
 	customSubmitBtn     string
 	invalidAppID        string
+	accountUnavailable  string
 	storeUnavailable    string
 	guideNotFound       string
 	conflictToast       string
@@ -296,6 +297,7 @@ func chineseGuideUI() guideUIText {
 		customAppIDHint:     "例如 646570 或 https://store.steampowered.com/app/646570/",
 		customSubmitBtn:     "进入新建向导",
 		invalidAppID:        "请输入有效的正整数 Steam AppID 或商店链接。",
+		accountUnavailable:  "暂时无法确认 Steam 账号，攻略未更改。请检查网络和账号设置后刷新重试。",
 		storeUnavailable:    "暂时无法访问本地活攻略存储。",
 		guideNotFound:       "当前进度下未找到该条目，或已被剧透保护隐藏。",
 		conflictToast:       "攻略内容已更新，请刷新后重试。",
@@ -490,6 +492,7 @@ func englishGuideUI() guideUIText {
 		customAppIDHint:     "e.g. 646570 or https://store.steampowered.com/app/646570/",
 		customSubmitBtn:     "Continue to setup",
 		invalidAppID:        "Enter a valid positive Steam AppID or Store URL.",
+		accountUnavailable:  "Could not verify your Steam account. Your guides are unchanged. Check your connection and account settings, then refresh to retry.",
 		storeUnavailable:    "Local living guide storage is unavailable right now.",
 		guideNotFound:       "This item is unavailable at your current spoiler progress.",
 		conflictToast:       "Guide content changed elsewhere. Refresh and try again.",
@@ -708,31 +711,9 @@ func (a *app) guideStore() *GuideStore {
 	return a.guides
 }
 
-func (a *app) guideScope(ctx context.Context) workspace.Scope {
-	if a == nil || a.steamData == nil || a.steamData.setup == problemSetup {
-		return workspace.PublicScope()
-	}
-	d := a.steamData
-	if validSteamID(d.config.SteamID) {
-		if scope, err := workspace.AccountScope(d.config.SteamID); err == nil {
-			return scope
-		}
-	}
-	if d.config.steamIDIsVanity {
-		if resolved := d.vanity.Peek(d.config.SteamID, maxStaleAge); resolved != nil && validSteamID(*resolved) {
-			if scope, err := workspace.AccountScope(*resolved); err == nil {
-				return scope
-			}
-		}
-		if ctx != nil {
-			if account, issue := d.confirmedAccountID(ctx, false); issue == "" {
-				if scope, err := workspace.AccountScope(account); err == nil {
-					return scope
-				}
-			}
-		}
-	}
-	return workspace.PublicScope()
+func (a *app) guideScope(ctx context.Context, refresh bool) (workspace.Scope, error) {
+	scope, _, err := a.collectionCaller(ctx, refresh)
+	return scope, err
 }
 
 func guideRequestID(prefix string) string {
@@ -972,9 +953,23 @@ func guideSpoilerTone(policy guide.SpoilerPolicy) string {
 	}
 }
 
-func (a *app) guideWorkspacePage(ctx context.Context, d *steamData, t *text, st pageState, _ bool) *wire.View {
+func guideUnavailablePage(t *text, gt guideUIText, st pageState, message string) *wire.View {
+	return &wire.View{
+		Title: gt.hubTitle,
+		State: ext.EncodeState(st),
+		Sections: []wire.Section{{
+			Link:  &wire.SectionLink{Title: t.back, Action: wire.Action{ID: "back"}},
+			Items: []wire.Component{emptyWithIcon(message, wire.NavIconWarning), button(t.refresh, "refresh")},
+		}},
+	}
+}
+
+func (a *app) guideWorkspacePage(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
 	gt := guideTextFor(t)
-	scope := a.guideScope(ctx)
+	scope, err := a.guideScope(ctx, refresh)
+	if err != nil {
+		return guideUnavailablePage(t, gt, st, gt.accountUnavailable)
+	}
 	if st.GuideHub {
 		return a.guideHubPage(d, t, gt, scope, st)
 	}
@@ -982,39 +977,18 @@ func (a *app) guideWorkspacePage(ctx context.Context, d *steamData, t *text, st 
 		a.ensureLegacyGuideImported(scope, st.GuideAppID)
 		ref, err := guideRef(scope, st.GuideAppID)
 		if err != nil {
-			return &wire.View{
-				Title: gt.hubTitle,
-				State: ext.EncodeState(st),
-				Sections: []wire.Section{{
-					Link:  &wire.SectionLink{Title: t.back, Action: wire.Action{ID: "back"}},
-					Items: []wire.Component{emptyWithIcon(gt.invalidAppID, wire.NavIconInfo)},
-				}},
-			}
+			return guideUnavailablePage(t, gt, st, gt.invalidAppID)
 		}
 		queries, qErr := a.guideStore().Queries(scope, ref)
 		if errors.Is(qErr, workspace.ErrNotFound) {
 			return a.guideCreatePage(ctx, d, t, gt, st)
 		}
 		if qErr != nil {
-			return &wire.View{
-				Title: gt.hubTitle,
-				State: ext.EncodeState(st),
-				Sections: []wire.Section{{
-					Link:  &wire.SectionLink{Title: t.back, Action: wire.Action{ID: "back"}},
-					Items: []wire.Component{emptyWithIcon(gt.storeUnavailable, wire.NavIconInfo)},
-				}},
-			}
+			return guideUnavailablePage(t, gt, st, gt.storeUnavailable)
 		}
 		book, _, err := a.guideStore().Read(scope, ref)
 		if err != nil {
-			return &wire.View{
-				Title: gt.hubTitle,
-				State: ext.EncodeState(st),
-				Sections: []wire.Section{{
-					Link:  &wire.SectionLink{Title: t.back, Action: wire.Action{ID: "back"}},
-					Items: []wire.Component{emptyWithIcon(gt.storeUnavailable, wire.NavIconInfo)},
-				}},
-			}
+			return guideUnavailablePage(t, gt, st, gt.storeUnavailable)
 		}
 		if st.GuideEntryID != "" {
 			return a.guideEntryDetailPage(ctx, d, t, gt, queries, book, st)
@@ -1620,7 +1594,7 @@ func (a *app) countLocalGuides(d *steamData) int {
 	}
 	scope, _, ok := d.collectionScopeLocal()
 	if !ok {
-		scope = workspace.PublicScope()
+		return 0
 	}
 	if a.dataDir != "" {
 		count := 0
@@ -1820,8 +1794,24 @@ func (a *app) guideReadingSections(
 }
 
 func (a *app) handleGuideAction(ctx context.Context, r *ext.UIRequest, t *text, st *pageState) (*wire.ActionResult, bool, error) {
+	if r.Action == guideHubAction {
+		return pushPage(pageState{GuideHub: true}), true, nil
+	}
+	if !strings.HasPrefix(r.Action, "guide-") {
+		return nil, false, nil
+	}
+	if rawID, ok := strings.CutPrefix(r.Action, guideOpenPrefix); ok {
+		id, parseErr := strconv.ParseUint(rawID, 10, 32)
+		if parseErr != nil || id == 0 {
+			return nil, true, invalid(t.invalidAction)
+		}
+		return pushPage(pageState{GuideAppID: uint32(id)}), true, nil
+	}
 	gt := guideTextFor(t)
-	scope := a.guideScope(ctx)
+	scope, err := a.guideScope(ctx, false)
+	if err != nil {
+		return nil, true, &ext.Error{Code: "unavailable", Message: gt.accountUnavailable}
+	}
 
 	switch r.Action {
 	case guideDiscussAction:
@@ -1846,9 +1836,6 @@ func (a *app) handleGuideAction(ctx context.Context, r *ext.UIRequest, t *text, 
 			focus = guideEntryKey("chapter", st.GuideChapterID)
 		}
 		return a.openWorkspace(r, ref, workspace.ObjectID(focus))
-	case guideHubAction:
-		return pushPage(pageState{GuideHub: true}), true, nil
-
 	case guideStartCustomAction:
 		if !st.GuideHub {
 			return nil, true, invalid(t.invalidAction)
@@ -1979,13 +1966,6 @@ func (a *app) handleGuideAction(ctx context.Context, r *ext.UIRequest, t *text, 
 		return a.handleGuideReviewAll(ctx, t, gt, scope, st)
 	}
 
-	if rawID, ok := strings.CutPrefix(r.Action, guideOpenPrefix); ok {
-		id, parseErr := strconv.ParseUint(rawID, 10, 32)
-		if parseErr != nil || id == 0 {
-			return nil, true, invalid(t.invalidAction)
-		}
-		return pushPage(pageState{GuideAppID: uint32(id)}), true, nil
-	}
 	if chapterID, ok := strings.CutPrefix(r.Action, guideChapterSelectPrefix); ok {
 		if st.GuideAppID == 0 || chapterID == "" {
 			return nil, true, invalid(t.invalidAction)

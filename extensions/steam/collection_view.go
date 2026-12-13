@@ -940,10 +940,6 @@ func (a *app) handleCollectionAction(ctx context.Context, r *ext.UIRequest, t *t
 		if !ok || !st.Collections || st.CollectionView != colViewDetail || st.CollectionID == "" {
 			return nil, true, invalid(t.sale.invalid)
 		}
-		_, account, valid := a.collectionScopeLocal()
-		if !valid || st.SaleCurrency != storeCurrency(a.collectionCountry(account)) {
-			return nil, true, invalid(t.sale.changed)
-		}
 		budget := collection.Budget{Currency: st.SaleCurrency, Units: units}
 		return a.mutateCollection(ctx, t, ct, st, []collection.Operation{{Kind: collection.SetBudget, Budget: budget}}, "")
 	case collectionDiscussAction:

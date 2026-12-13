@@ -1525,9 +1525,14 @@ func (a *app) handleCollectionDetailAndPrefsPrefixAction(ctx context.Context, r 
 }
 
 func (a *app) mutateCollection(ctx context.Context, t *text, ct collectionText, st *pageState, ops []collection.Operation, toast string) (*wire.ActionResult, bool, error) {
-	caller, _, target, col, _, _, err := a.loadCollectionAndPrefs(ctx, a.steamData, st.CollectionID, true)
+	caller, account, target, col, _, _, err := a.loadCollectionAndPrefs(ctx, a.steamData, st.CollectionID, true)
 	if err != nil {
 		return nil, true, &ext.Error{Code: "unavailable", Message: ct.toastUnavailable}
+	}
+	for _, op := range ops {
+		if op.Kind == collection.SetBudget && op.Budget.Currency != storeCurrency(a.collectionCountry(account)) {
+			return nil, true, invalid(t.sale.changed)
+		}
 	}
 	edit := workspace.Edit[[]collection.Operation]{
 		ExpectedRevision: col.Revision,

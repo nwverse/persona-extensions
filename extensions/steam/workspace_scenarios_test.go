@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -26,6 +27,55 @@ func scenarioCollection(t *testing.T, application *app, scenario collection.Scen
 	intent, err := application.refs.issue(target, "summary", application.clock())
 	requireStoreOK(t, err)
 	return target, intent
+}
+
+func TestWorkspaceExpiredVanity(t *testing.T) {
+	for _, operation := range []string{"read", "describe", "budget", "offline-budget"} {
+		t.Run(operation, func(t *testing.T) {
+			fake := newFakeSteam(t, time.Second)
+			now, advance := syntheticClock()
+			application := &app{}
+			startCacheHost(t, application, fake.http, fake.key, t.TempDir(), fmt.Sprintf(`{"steam_id":%q,"country_code":"US"}`, fixtureVanity), now)
+			application.initWorkspace()
+			target, intent := scenarioCollection(t, application, collection.Sale)
+			intent.ContextRef = ""
+			_, _, err := application.collectionCaller(t.Context(), false)
+			requireStoreOK(t, err)
+			advance(vanityTTL + time.Minute)
+			switch operation {
+			case "read":
+				workspaceProjectionFor(t, application, intent)
+			case "describe":
+				request := wire.WorkspaceApplyRequest{Scope: intent.Scope, ObjectRef: intent.ObjectRef, BaseRevision: 1,
+					RequestID: "vanity", Operations: []wire.WorkspaceChange{{Op: "add_entry", EntryID: "game_45", Text: "Puzzle"}}, ApprovalSummary: "Add game"}
+				_, err := workspaceRPC(t, application, "actions.describe", request)
+				requireStoreOK(t, err)
+			case "budget", "offline-budget":
+				if operation == "offline-budget" {
+					fake.reply(vanityPath, http.StatusServiceUnavailable, "offline")
+				}
+				nav := dslNav(15, "en")
+				nav.State = ext.EncodeState(pageState{Collections: true, CollectionView: colViewDetail, CollectionID: "plan", SaleCurrency: "USD"})
+				nav.Action, nav.Values = collectionBudgetAction, map[string]string{saleBudgetField: "9.00"}
+				_, err := application.action(t.Context(), &ext.UIRequest{UIParams: nav})
+				if operation == "offline-budget" {
+					if failure, ok := err.(*ext.Error); !ok || failure.Code != "unavailable" {
+						t.Fatalf("expected unavailable, got %v", err)
+					}
+				} else {
+					requireStoreOK(t, err)
+					list, err := application.collections.read(target.Scope(), target)
+					requireStoreOK(t, err)
+					if list.Budget.Units != 900 || list.Budget.Currency != "USD" {
+						t.Fatalf("budget not persisted: %+v", list.Budget)
+					}
+				}
+			}
+			if calls := fake.hit(vanityPath); calls != 2 {
+				t.Fatalf("expected initial lookup and one refresh, got %d", calls)
+			}
+		})
+	}
 }
 
 func TestWorkspacePurchaseUsesMarketPlan(t *testing.T) {
@@ -68,6 +118,10 @@ func TestWorkspacePurchaseUsesMarketPlan(t *testing.T) {
 	application.config.CountryCode = "GB"
 	if strings.Contains(fmt.Sprint(workspaceProjectionFor(t, application, intent).Entries), "total_minor=") {
 		t.Fatal("carried a USD budget into GBP")
+	}
+	nav.Action, nav.State, nav.Values = collectionBudgetAction, view.State, map[string]string{saleBudgetField: "10.00"}
+	if _, err := application.action(t.Context(), &ext.UIRequest{UIParams: nav}); err == nil || !strings.Contains(err.Error(), english.sale.changed) {
+		t.Fatalf("expected currency mismatch after switching to GBP, got %v", err)
 	}
 }
 

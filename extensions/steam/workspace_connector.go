@@ -53,13 +53,8 @@ func (a *app) workspaceTarget(ctx context.Context, call wire.ConnectorCallParams
 		a.ai.active != nil && !slices.Contains(a.ai.active["connectors"], extensionID) {
 		return workspaceBinding{}, workspace.ErrScope
 	}
-	caller, account, ok := a.collectionScopeLocal()
-	if execute && a.config.steamIDIsVanity {
-		var err error
-		caller, account, err = a.collectionCaller(ctx, true)
-		ok = err == nil
-	}
-	if !ok || caller == workspace.PublicScope() {
+	caller, account, err := a.collectionCaller(ctx, execute)
+	if err != nil || caller == workspace.PublicScope() {
 		return workspaceBinding{}, workspace.ErrScope
 	}
 	a.initWorkspace()
