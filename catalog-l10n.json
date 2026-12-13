@@ -2429,6 +2429,26 @@
       ]
     }
   },
+  "personal-profile": {
+    "en": {
+      "name": "Personal Profile",
+      "description": "Keep ten types of records encrypted locally, with an optional master passphrase and idle lock. Check document expiry dates, control what appears in chat and approve each assistant edit on your phone.",
+      "tags": [
+        "Personal information",
+        "Privacy",
+        "Local"
+      ]
+    },
+    "ja": {
+      "name": "個人プロフィール",
+      "description": "住所や連絡先、身分証など10種類の情報をローカルで暗号化して保存します。マスターパスフレーズと自動ロックを設定でき、身分証の有効期限も確認できます。チャットへの開示範囲を選び、アシスタントによる変更はその都度スマートフォンで承認します。",
+      "tags": [
+        "個人情報",
+        "プライバシー",
+        "ローカル"
+      ]
+    }
+  },
   "personal-vault": {
     "en": {
       "name": "Personal Vault",

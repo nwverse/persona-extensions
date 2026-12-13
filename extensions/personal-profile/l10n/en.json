@@ -1,11 +1,11 @@
 {
-  "name": "Personal Vault",
-  "description": "Store addresses, contacts, invoices, bank cards, documents, utility IDs, and health info in an encrypted local vault with optional Argon2id master passphrase locking, expiry alerts, L1-L3 sensitivity controls, and phone-approved assistant writes.",
+  "name": "Personal Profile",
+  "description": "Personal Profile encrypts ten types of records locally, including addresses, contacts and documents. Set an optional master passphrase and idle lock, check expiry dates, control what appears in chat and approve each assistant edit on your phone.",
   "secrets": {
     "vault_key": {
       "title": "Local encryption key",
-      "description": "Enter 32 random bytes once as 64 hexadecimal digits for key mode (optional when master passphrase locking is enabled). Keep a separate backup outside Persona and off this device. Never share the key in chat."
+      "description": "For passwordless access to Personal Profile, enter 32 random bytes as 64 hexadecimal digits. Keep a separate backup outside Persona and off this device. Never share the key in chat. Once you enable a master passphrase, this key can no longer unlock the current file."
     }
   },
-  "ui": {"personal-vault": "Personal Vault"}
+  "ui": {"personal-profile": "Personal Profile"}
 }
