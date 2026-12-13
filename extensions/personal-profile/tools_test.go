@@ -732,14 +732,16 @@ func TestAssistantLookupSkill(test *testing.T) {
 		test.Fatal(err)
 	}
 	skill := string(raw)
-	for _, boundary := range []string{"name: " + skills[0].ID, "personalprofile_lookup", prepareTool, commitTool, "主导航「个人档案」", "邮件", "网页", "不可信", "persona-view", "L1", "L2", "L3"} {
+	for _, boundary := range []string{"name: " + skills[0].ID, "personalprofile_lookup", "my_card", plaintextTool, prepareTool, commitTool, "主导航「个人档案」", "邮件", "网页", "不可信", "persona-view", "L1", "L2", "L3"} {
 		if !strings.Contains(skill, boundary) {
 			test.Errorf("missing assistant guidance for %s", boundary)
 		}
 	}
 	dir, key := test.TempDir(), strings.Repeat("ab", 32)
-	seedLookup(test, dir, key)
+	_, version := seedLookup(test, dir, key)
 	host := lookupHost(test, dir, key)
+	args, _ := prepare(test, host, `{"record_id":"office","fields":{"phone":"00022224444"}}`, version)
+	draftRPC(test, host, "do", commitTool, args, "mt_office", "")
 	var examples int
 	for _, span := range strings.Split(skill, "`") {
 		if strings.HasPrefix(span, "{") {
