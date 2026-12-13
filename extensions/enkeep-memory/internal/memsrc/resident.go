@@ -151,8 +151,9 @@ const (
 	sameColdShared = 12
 	// coldDedupTop is how many of a cold-start section's best lines are clustered (more never fit in 16 KB).
 	coldDedupTop = 240
-	// rankHot is the first hot-slot rank (995..992); rankStand is the first main-section rank (989 down).
-	rankHot   = 995
+	// rankHot is the first hot-slot rank (999..992 for up to 8 entries), strictly above
+	// rankStand=989; rankStand is the first main-section rank and decreases from there.
+	rankHot   = 999
 	rankStand = 989
 	// residentOverhead is what the hub adds to each line ("- " and a line end).
 	residentOverhead = 3
@@ -949,6 +950,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 	blockedAdmitCoveredBy := map[string]string{}
 	blockedHotDisp := map[string]string{}
 	blockedHotReason := map[string]string{}
+	hotDupCoveredBy := map[string]string{}
 	var confirmedHardInputs []Candidate
 
 	for _, c := range cands {
@@ -1146,7 +1148,13 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 			if len(hotChosen) >= hotMax || atMost() {
 				break
 			}
-			if taken[c.ID] || alike(c) || hotSlotDuplicate(c, hotChosen) {
+			if taken[c.ID] || alike(c) {
+				continue
+			}
+			if priorID, duplicate := hotSlotDuplicate(c, hotChosen); duplicate {
+				if c.ID != "" {
+					hotDupCoveredBy[c.ID] = priorID
+				}
 				continue
 			}
 			size := len(c.Text) + residentOverhead
@@ -1504,7 +1512,13 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 			} else if taken[c.ID] {
 				continue
 			}
-			if alike(c) || hotSlotDuplicate(c, hotChosen) {
+			if alike(c) {
+				continue
+			}
+			if priorID, duplicate := hotSlotDuplicate(c, hotChosen); duplicate {
+				if c.ID != "" {
+					hotDupCoveredBy[c.ID] = priorID
+				}
 				continue
 			}
 			size := len(c.Text) + residentOverhead
@@ -1828,6 +1842,9 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 		if hardID := guardrailSuppressedByHard[c.ID]; hardID != "" {
 			return entry.ExitDispCoveredByStanding, entry.ExitReasonSupersededByHard, hardID
 		}
+		if priorID := hotDupCoveredBy[c.ID]; priorID != "" {
+			return entry.ExitDispCoveredByStanding, "", priorID
+		}
 		if hardID := suppressedByHard[c.ID]; hardID != "" {
 			return entry.ExitDispExcluded, entry.ExitReasonSupersededByHard, hardID
 		}
@@ -1959,25 +1976,29 @@ func candidateLineageIDs(c Candidate) []string {
 
 // hotSlotDuplicate reports whether a candidate is another wording or projection of a correction already
 // occupying Band 0. Canonical text catches formatting-only variants; shared lineage catches variants whose
-// wording differs but which point at the same underlying evidence or covered entries.
-func hotSlotDuplicate(c Candidate, chosen []Candidate) bool {
+// wording differs but which point at the same underlying evidence or covered entries. Pinned candidates
+// are never absorbed through lineage alone.
+func hotSlotDuplicate(c Candidate, chosen []Candidate) (priorID string, duplicate bool) {
 	if len(chosen) == 0 {
-		return false
+		return "", false
 	}
 	canonical := norm.Q(StripStandingTag(c.Text))
 	ids := candidateLineageIDs(c)
 	for _, prior := range chosen {
 		if canonical != "" && canonical == norm.Q(StripStandingTag(prior.Text)) {
-			return true
+			return prior.ID, true
+		}
+		if c.Pinned {
+			continue
 		}
 		priorIDs := candidateLineageIDs(prior)
 		for _, id := range ids {
 			if slices.Contains(priorIDs, id) {
-				return true
+				return prior.ID, true
 			}
 		}
 	}
-	return false
+	return "", false
 }
 
 // sharesStandingIdentity reports whether two standing candidates represent the same rule or dual-source

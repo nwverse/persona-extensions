@@ -115,7 +115,7 @@ func TestResidentRoom(t *testing.T) {
 }
 
 // Bucket 0 (Hot Slot): capped at min(10%, 400 B) and at most 2 entries; Pinned ranks ahead of Fast-Path; unused hot-slot
-// bytes return to main sections; ranks start at 995 for hot slot and 989 for Profile -> Principle -> Contract.
+// bytes return to main sections; ranks start at 999 for hot slot and 989 for Profile -> Principle -> Contract.
 func TestResidentHotSlotAndRanks(t *testing.T) {
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	prevNow := nowFn
@@ -163,7 +163,7 @@ func TestResidentHotSlotAndRanks(t *testing.T) {
 			}
 		}
 	}
-	// Hot slot holds at most 2: pin-1 (995), fh-1 (994). fh-2 (3rd), fh-old (expired), fh-abs (absorbed) excluded.
+	// Hot slot holds at most 2: pin-1 (999), fh-1 (998). fh-2 (3rd), fh-old (expired), fh-abs (absorbed) excluded.
 	wantHot := []string{"pin-1", "fh-1"}
 	if !slices.Equal(hotIDs, wantHot) {
 		t.Fatalf("hot slot = %v, want %v", hotIDs, wantHot)

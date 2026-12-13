@@ -56,7 +56,7 @@ var genericProjectSlugs = map[string]struct{}{
 	"project": {}, "projects": {},
 	"runtime": {}, "runtimes": {},
 	"workspace": {}, "workspaces": {},
-	"repo": {}, "repos": {}, "repository": {},
+	"repo": {}, "repos": {}, "repository": {}, "repositories": {},
 	"system": {}, "systems": {},
 	"default": {}, "defaults": {},
 	"general": {},
@@ -168,6 +168,9 @@ func buildRegisteredProjectSlugs(st *store.State) map[string]string {
 			if canonical == "" {
 				canonical = NormalizeProjectSlug(p.Name)
 			}
+			if canonical == "" {
+				continue
+			}
 			add(p.ID, canonical, 0)
 			add(p.Name, canonical, 0)
 			for _, alias := range p.Aliases {
@@ -190,9 +193,17 @@ func buildRegisteredProjectSlugs(st *store.State) map[string]string {
 			if n == nil || n.MergedInto != "" || !strings.EqualFold(strings.TrimSpace(n.Type), entry.ScopeProject) {
 				continue
 			}
-			add(n.Name, n.Name, 2)
+			status := strings.ToLower(strings.TrimSpace(n.Status))
+			if status == "not_entity" || status == "archived" {
+				continue
+			}
+			canonical := NormalizeProjectSlug(n.Name)
+			if canonical == "" {
+				continue
+			}
+			add(n.Name, canonical, 2)
 			for _, alias := range n.Aliases {
-				add(alias.Name, n.Name, 2)
+				add(alias.Name, canonical, 2)
 			}
 		}
 	}
@@ -618,9 +629,10 @@ const (
 // recentExplicitCorrectionRecall admits a fresh, directly quoted self-correction to the non-standing
 // recall pool even when its lifecycle status is still candidate. It never promotes the entry to standing;
 // the returned rank bonus decays linearly across the seven-day window.
-func recentExplicitCorrectionRecall(e *entry.Entry, asOfDay string) (int, bool) {
+func recentExplicitCorrectionRecall(st *store.State, e *entry.Entry, asOfDay string) (int, bool) {
 	asOfDay, _ = resolveAsOf(asOfDay)
-	if e == nil || !e.Live() || !hasDirectOwnerQuote(e) {
+	if e == nil || !e.Live() || e.Status == entry.Dormant || e.Inferred ||
+		entry.IsAssistantNote(e.Origin) || entry.IsAssistantReportingScript(e) {
 		return 0, false
 	}
 	if entry.ClassifyEntryPermissionPolarity(e, "") == entry.PermissionGrantOrRelax ||
@@ -638,22 +650,29 @@ func recentExplicitCorrectionRecall(e *entry.Entry, asOfDay string) (int, bool) 
 	age := recentCorrectionWindowDays + 1
 	consider := func(day string) {
 		a, ok := entry.AgeDays(day, asOfDay)
-		if !ok {
+		if !ok || a < 0 || a > recentCorrectionWindowDays {
 			return
 		}
-		a = max(0, a)
-		if a <= recentCorrectionWindowDays && a < age {
+		if a < age {
 			age = a
 		}
 	}
-	if fastDay != "" {
-		consider(fastDay)
-	}
-	if isCorrection {
-		consider(e.Last)
-		for _, ev := range e.Evidence {
+	hasOwnerQuote := false
+	for _, ev := range e.Evidence {
+		if !isDirectOwnerQuoteRow(st, ev) {
+			continue
+		}
+		hasOwnerQuote = true
+		// Only qualifying owner-quote rows may establish correction freshness.
+		if isCorrection {
 			consider(ev.Day)
 		}
+	}
+	if !hasOwnerQuote {
+		return 0, false
+	}
+	if fastDay != "" {
+		consider(fastDay)
 	}
 	if age > recentCorrectionWindowDays {
 		return 0, false
@@ -662,29 +681,20 @@ func recentExplicitCorrectionRecall(e *entry.Entry, asOfDay string) (int, bool) 
 	return bonus, true
 }
 
-// hasDirectOwnerQuote reports whether at least one evidence row carries a quote from the owner
-// directly. Reported speech, other speakers, model inference, and automated dispatch do not qualify.
-func hasDirectOwnerQuote(e *entry.Entry) bool {
-	for _, ev := range e.Evidence {
-		if !ev.HasQuote() || ev.Reported {
-			continue
-		}
-		switch ev.Authority {
-		case entry.AuthReportedByOther, entry.AuthAIInferred, entry.AuthAutomatedDispatch:
-			continue
-		}
-		if ev.Who != "" && ev.Who != entry.WhoSelf {
-			continue
-		}
-		role := strings.ToLower(strings.TrimSpace(ev.Role))
-		switch role {
-		case "", "user", "self", "owner", "human":
-		default:
-			continue
-		}
-		return true
+// isDirectOwnerQuoteRow applies the shared owner-attribution guard to one evidence row.
+// Historical backfill, blank quotes, unresolved speakers, reported/inferred material and
+// automated sessions never qualify.
+func isDirectOwnerQuoteRow(st *store.State, ev entry.Evidence) bool {
+	if strings.EqualFold(strings.TrimSpace(ev.Era), entry.EraHistory) {
+		return false
 	}
-	return false
+	if strings.TrimSpace(ev.Quote) == "" && strings.TrimSpace(ev.QuoteRef) == "" {
+		return false
+	}
+	if ev.Who != entry.WhoSelf {
+		return false
+	}
+	return entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault)
 }
 
 // Rank orders entries by how much they matter (0 to 940; pinned 1000), not by how new they are:
@@ -693,7 +703,7 @@ func hasDirectOwnerQuote(e *entry.Entry) bool {
 //     relevant and naturally decay when stale.
 //   - Active genuinely user-owned entries keep rank >= 820; entity-anchored local rules >= 750.
 //   - Weak relation triples rank last (<= 9).
-//   - Standing entries receive their own ranks (995..989 down) in workStandingSet.
+//   - Standing entries receive their own ranks (999..989 down) in workStandingSet.
 func Rank(e *entry.Entry) int {
 	return RankAsOf(e, nowFn().Format("2006-01-02"))
 }
@@ -1030,6 +1040,7 @@ func subjects(st *store.State, e *entry.Entry, allowRecallEnrichment bool) []str
 	var projectScopeTags []string
 	var entityNames []string
 	hasNamedProjectScope := false
+	hasGlobalScope := false
 	add := func(s string) {
 		s = strings.TrimSpace(s)
 		if s == "" || len(regular) >= MaxSubjects || slices.Contains(regular, s) {
@@ -1077,17 +1088,21 @@ func subjects(st *store.State, e *entry.Entry, allowRecallEnrichment bool) []str
 		addEntity(o)
 	}
 	for _, sc := range e.Scopes {
-		if sc.Kind != entry.ScopeGlobal {
-			addEntity(sc.Name)
-			if sc.Kind == entry.ScopeProject {
-				if ps := ProjectScopeSubject(sc.Name); ps != "" {
+		if sc.Kind == entry.ScopeGlobal {
+			hasGlobalScope = true
+			continue
+		}
+		addEntity(sc.Name)
+		if sc.Kind == entry.ScopeProject {
+			if ps := ProjectScopeSubject(sc.Name); ps != "" {
+				if !slices.Contains(projectScopeTags, ps) {
 					projectScopeTags = append(projectScopeTags, ps)
-					hasNamedProjectScope = true
 				}
+				hasNamedProjectScope = true
 			}
 		}
 	}
-	if !hasNamedProjectScope && st != nil {
+	if !hasNamedProjectScope && !hasGlobalScope && st != nil {
 		// An object/scope entity that exactly names a project already registered in this state
 		// inherits the project-scope marker. Unknown object words never become project scopes.
 		registered := registeredProjectSlugs(st)
@@ -1108,9 +1123,8 @@ func subjects(st *store.State, e *entry.Entry, allowRecallEnrichment bool) []str
 				if !ok {
 					continue
 				}
-				if ps := ProjectScopeSubject(canonical); ps != "" {
+				if ps := ProjectScopeSubject(canonical); ps != "" && !slices.Contains(projectScopeTags, ps) {
 					projectScopeTags = append(projectScopeTags, ps)
-					break
 				}
 			}
 		}
@@ -1845,6 +1859,12 @@ func ClearPagePoolCache() {
 	standingCache.set = nil
 	standingCache.Unlock()
 
+	projectSlugRegistry.Lock()
+	projectSlugRegistry.st = nil
+	projectSlugRegistry.entries = 0
+	projectSlugRegistry.slugs = nil
+	projectSlugRegistry.Unlock()
+
 	recall.ClearSkeletonCache()
 }
 
@@ -1863,6 +1883,12 @@ func CacheRetained() (poolState, standingState, skeletonGraph bool) {
 	standingCache.Lock()
 	standingState = standingCache.st != nil || len(standingCache.set) > 0
 	standingCache.Unlock()
+
+	projectSlugRegistry.Lock()
+	if projectSlugRegistry.st != nil || len(projectSlugRegistry.slugs) > 0 {
+		poolState = true
+	}
+	projectSlugRegistry.Unlock()
 
 	skeletonGraph = recall.SkeletonCacheRetained()
 	return poolState, standingState, skeletonGraph
@@ -2122,7 +2148,7 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 		}
 		seenIDs[e.ID] = true
 		rank := RankAsOf(e, asOfDay)
-		recallBonus, recallVisible := recentExplicitCorrectionRecall(e, asOfDay)
+		recallBonus, recallVisible := recentExplicitCorrectionRecall(st, e, asOfDay)
 		if recallVisible {
 			rank = min(recentCorrectionRankCap, rank+recallBonus)
 		}
@@ -2279,7 +2305,7 @@ func buildStandingItems(
 			taken[id] = true
 			baseActive := Status(e) == "active"
 			if !baseActive {
-				_, baseActive = recentExplicitCorrectionRecall(e, asOfDay)
+				_, baseActive = recentExplicitCorrectionRecall(st, e, asOfDay)
 			}
 			if hub && !baseActive {
 				promotedWithheld++
@@ -2614,6 +2640,8 @@ func smallStateFingerprint(st *store.State) uint64 {
 			hashString(h, e.Impact.Object)
 			hashString(h, e.Situation)
 			hashString(h, e.Choice)
+			hashString(h, string(e.Origin))
+			hashBool(h, e.Inferred)
 			hashBool(h, e.Deleted)
 			hashString(h, e.MergedInto)
 			hashString(h, e.ValidTo)
@@ -2626,17 +2654,35 @@ func smallStateFingerprint(st *store.State) uint64 {
 			hashInt(h, len(e.Evidence))
 			for _, ev := range e.Evidence {
 				hashString(h, ev.Day)
+				hashString(h, ev.Source)
+				hashString(h, ev.Ref)
 				hashString(h, ev.Who)
 				hashString(h, ev.Role)
 				hashString(h, string(ev.Authority))
+				hashString(h, string(ev.SessionClass))
+				hashString(h, ev.Era)
 				hashBool(h, ev.Reported)
-				hashBool(h, ev.HasQuote())
+				hashBool(h, strings.TrimSpace(ev.Quote) != "" || strings.TrimSpace(ev.QuoteRef) != "")
 			}
 			if n := len(e.Verdicts); n > 0 {
 				hashString(h, e.Verdicts[n-1].Mark)
 			}
 		}
 		acc ^= h.Sum64()
+	}
+	// QuoteHint reads these session fields when deciding whether a direct-looking quote is automated.
+	for key, ss := range st.SeenSessions {
+		sh := fnv.New64a()
+		hashString(sh, "ss:"+key)
+		if ss != nil {
+			hashString(sh, string(ss.SessionClass))
+			hashBool(sh, ss.ByPersona)
+			hashString(sh, ss.SessionClassReason)
+			hashString(sh, ss.Cwd)
+			hashString(sh, ss.FirstMsgOrigin)
+			hashString(sh, ss.FirstMsgRelay)
+		}
+		acc ^= sh.Sum64()
 	}
 	if st.Exits != nil {
 		eh := fnv.New64a()
@@ -2933,6 +2979,11 @@ func collectBoundedSubjects(raws ...[]string) []string {
 			return
 		}
 		isPS := isProjectScopeSubject(s)
+		if len(s) >= len(ProjectScopePrefix) &&
+			strings.EqualFold(s[:len(ProjectScopePrefix)], ProjectScopePrefix) && !isPS {
+			// Generic or malformed project markers are never forwarded verbatim.
+			return
+		}
 		clipped := clipUTF8Bytes(s, MaxSubject)
 		if isPS {
 			clipped = ProjectScopeSubject(s)
