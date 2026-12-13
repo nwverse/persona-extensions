@@ -137,7 +137,11 @@ func TestLedgerRunCountsDemotedSeparatelyFromCorrectionsAndRecurrences(t *testin
 	dayEnd := dayStart.Add(24 * time.Hour)
 	st := &store.State{
 		SeenSessions: map[string]*store.SeenSession{
-			"host-a/ses-auto": {
+			"host-a/ses-auto-hint": {
+				ByPersona:    true,
+				SessionClass: entry.SessionDispatchedTask,
+			},
+			"host-a/ses-auto-relayed": {
 				ByPersona:    true,
 				SessionClass: entry.SessionDispatchedTask,
 			},
@@ -145,9 +149,22 @@ func TestLedgerRunCountsDemotedSeparatelyFromCorrectionsAndRecurrences(t *testin
 				SessionClass: entry.SessionDirectHuman,
 			},
 		},
+		Entries: map[string]*entry.Entry{
+			"e-checksum": {
+				ID:        "e-checksum",
+				Facet:     entry.Interaction,
+				Grain:     entry.Action,
+				Status:    entry.Stable,
+				Text:      "Verify checksum before upload",
+				Effective: "2026-12-01T00:00:00Z",
+			},
+		},
 	}
 	mdl := &fakeModel{
 		correct: func(text string) map[string]any {
+			if strings.Contains(text, "missed") {
+				return map[string]any{"target": "e-checksum"}
+			}
 			if strings.Contains(text, "checksum") {
 				return map[string]any{"issue_key": "checksum-issue", "issue_text": "Verify checksum before upload"}
 			}
@@ -167,20 +184,34 @@ func TestLedgerRunCountsDemotedSeparatelyFromCorrectionsAndRecurrences(t *testin
 		day: "2026-12-12",
 	}
 	g := &gathered{
-		Day:   "2026-12-12",
-		Start: dayStart,
-		End:   dayEnd,
+		Day:    "2026-12-12",
+		Start:  dayStart,
+		End:    dayEnd,
+		Ledger: []string{"Don't skip checksum verification again"},
 		Sessions: []*session{
 			{
-				Session:      hubapi.Session{ID: "ses-auto", Machine: "host-a", ByPersona: true},
-				Ref:          "agents/host-a/ses-auto",
+				// Raw session metadata lacks ByPersona/SessionClass (so userMsgs emits items),
+				// while st.SeenSessions marks it dispatched_task -> l.keep demotes via store hint.
+				Session: hubapi.Session{ID: "ses-auto-hint", Machine: "host-a"},
+				Ref:     "agents/host-a/ses-auto-hint",
+				Source:  entry.SrcAgent,
+				start:   dayStart,
+				end:     dayEnd,
+				Items: []hubapi.Item{
+					{Seq: 1, At: dayStart.Add(1 * time.Hour), Kind: kUser, Text: "Don't forget to verify the checksum before upload"},
+					{Seq: 2, At: dayStart.Add(2 * time.Hour), Kind: kUser, Text: "You missed the checksum verification again"},
+				},
+			},
+			{
+				// Dispatched session carrying a ledger-verified relayed quote -> userMsgs emits with Relayed=true.
+				Session:      hubapi.Session{ID: "ses-auto-relayed", Machine: "host-a", ByPersona: true},
+				Ref:          "agents/host-a/ses-auto-relayed",
 				Source:       entry.SrcAgent,
 				SessionClass: entry.SessionDispatchedTask,
 				start:        dayStart,
 				end:          dayEnd,
 				Items: []hubapi.Item{
-					{Seq: 1, At: dayStart.Add(1 * time.Hour), Kind: kUser, Text: "Don't forget to verify the checksum before upload"},
-					{Seq: 2, At: dayStart.Add(2 * time.Hour), Kind: kUser, Text: "You missed the checksum verification again"},
+					{Seq: 1, At: dayStart.Add(2*time.Hour + 30*time.Minute), Kind: kUser, Text: "User's exact words:\nDon't skip checksum verification again"},
 				},
 			},
 			{
@@ -209,6 +240,18 @@ func TestLedgerRunCountsDemotedSeparatelyFromCorrectionsAndRecurrences(t *testin
 	}
 	if got := res.DemotedCorrectionsByReason["dispatched_session"]; got != 2 {
 		t.Fatalf("res.DemotedCorrectionsByReason = %+v, want dispatched_session=2", res.DemotedCorrectionsByReason)
+	}
+	if got := res.DemotedCorrectionsByReason["relayed_quote"]; got != 1 {
+		t.Fatalf("res.DemotedCorrectionsByReason = %+v, want relayed_quote=1", res.DemotedCorrectionsByReason)
+	}
+	sawDemotedRecurrence := false
+	for _, c := range st.Corrections {
+		if c.Entry == "e-checksum" && c.Recurrence && c.Demoted {
+			sawDemotedRecurrence = true
+		}
+	}
+	if !sawDemotedRecurrence {
+		t.Fatalf("expected stored demoted recurrence record against e-checksum, got %+v", st.Corrections)
 	}
 }
 

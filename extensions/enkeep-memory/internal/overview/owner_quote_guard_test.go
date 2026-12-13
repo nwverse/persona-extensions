@@ -44,11 +44,13 @@ func TestOverviewUserQuoteAndViolationsRejectAutomatedHints(t *testing.T) {
 	if !isUserQuote(st, humanEv) {
 		t.Fatalf("isUserQuote must admit clean direct_human evidence")
 	}
-	if isPrincipleDirectUserQuote(st, autoEv, "2026-12-01") {
+	// cutoff is an exclusive upper bound (ev.Day < cutoff); use 2026-12-13 so
+	// both 2026-12-12 rows pass the date filter and actually exercise IsOwnerQuote.
+	if isPrincipleDirectUserQuote(st, autoEv, "2026-12-13") {
 		t.Fatalf("isPrincipleDirectUserQuote must reject evidence from ByPersona/dispatched session")
 	}
-	if !isPrincipleDirectUserQuote(st, humanEv, "2026-12-01") {
-		t.Fatalf("isPrincipleDirectUserQuote must admit clean direct_human evidence within cutoff")
+	if !isPrincipleDirectUserQuote(st, humanEv, "2026-12-13") {
+		t.Fatalf("isPrincipleDirectUserQuote must admit clean direct_human evidence before cutoff")
 	}
 
 	e := &entry.Entry{
