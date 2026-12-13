@@ -1,5 +1,7 @@
 package vault
 
+import "slices"
+
 type FieldType string
 type Mask string
 
@@ -30,7 +32,7 @@ type Template struct {
 
 func defaultSensitivity(semantic string) Sensitivity {
 	switch semantic {
-	case "alias", "title", "company_address", "account_alias", "category", "label_1", "label_2", "label_3":
+	case "display_name", "alias", "title", "company_address", "account_alias", "category", "label_1", "label_2", "label_3":
 		return L1
 	case "national_id", "passport", "bank_card", "bank_account", "card_number", "doc_number", "blood_type", "allergies", "medical_notes":
 		return L3
@@ -48,9 +50,21 @@ func spec(key, label string, kind FieldType, mask Mask) FieldSpec {
 }
 
 func Templates() []Template {
+	catalog := RecordTemplates()
+	for index, template := range catalog {
+		catalog[index].Fields = slices.DeleteFunc(template.Fields, func(spec FieldSpec) bool {
+			return spec.Key == "gender" || spec.Key == "display_name" || spec.Key == "entries"
+		})
+	}
+	return catalog
+}
+
+func RecordTemplates() []Template {
 	return []Template{
 		{"identity", []FieldSpec{
 			spec("name", "姓名", Text, Hidden),
+			spec("gender", "性别", Text, Hidden),
+			spec("display_name", "称呼", Text, Hidden),
 			spec("alias", "别名", Text, Hidden),
 		}},
 		{"contact", []FieldSpec{
@@ -60,6 +74,7 @@ func Templates() []Template {
 		}},
 		{"address", []FieldSpec{
 			spec("recipient", "收件人", Text, Hidden),
+			spec("phone", "手机号", Phone, PhoneMask),
 			spec("province", "省", Text, Hidden),
 			spec("city", "市", Text, Hidden),
 			spec("district", "区", Text, Hidden),
@@ -122,11 +137,12 @@ func Templates() []Template {
 			spec("value_2", "字段值 2", Text, Hidden),
 			spec("label_3", "字段名 3", Text, Hidden),
 			spec("value_3", "字段值 3", Text, Hidden),
+			spec("entries", "自定义字段", Text, Hidden),
 		}},
 	}
 }
 
-var templates = Templates()
+var templates = RecordTemplates()
 
 func lookupTemplate(id string) (Template, bool) {
 	for _, template := range templates {

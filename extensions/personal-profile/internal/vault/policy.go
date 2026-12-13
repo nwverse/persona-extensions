@@ -89,6 +89,9 @@ var (
 )
 
 func (item field) masked() string {
+	if len(item.entries) > 0 && item.level != L3 {
+		return item.formatEntries(true)
+	}
 	switch item.spec.Mask {
 	case PhoneMask:
 		if phone.MatchString(item.value) {

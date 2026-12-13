@@ -71,6 +71,9 @@ func (selection Selection) resolve(records map[string]Record, profiles map[strin
 	}
 	var result []field
 	for _, item := range available {
+		if selection.RecipeID != "" {
+			item.spec.Key = item.spec.Semantic
+		}
 		if _, ok := order[item.spec.Key]; ok {
 			result = append(result, item)
 		}
@@ -87,7 +90,7 @@ func (selection Selection) resolve(records map[string]Record, profiles map[strin
 }
 
 func format(fields []field) string {
-	if len(fields) == 1 {
+	if len(fields) == 1 && len(fields[0].entries) == 0 {
 		return fields[0].value
 	}
 	var parts []string
@@ -114,6 +117,10 @@ func formatLabeled(fields []field) string {
 	var lines []string
 	for index := 0; index < len(fields); index++ {
 		item := fields[index]
+		if len(item.entries) > 0 {
+			lines = append(lines, item.formatEntries(false))
+			continue
+		}
 		label, value := item.spec.Label, item.value
 		if slot, ok := strings.CutPrefix(item.spec.Key, "label_"); ok && index+1 < len(fields) && fields[index+1].spec.Key == "value_"+slot {
 			index++

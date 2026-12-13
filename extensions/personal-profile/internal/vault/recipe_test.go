@@ -49,6 +49,51 @@ func TestRecipeAndSubsetOrder(t *testing.T) {
 	}
 }
 
+func TestDeliveryFromAddressAndLegacyProfile(t *testing.T) {
+	service, _, version := populated(t)
+	records, _ := delivery()
+	home := records["home"]
+	home.Title, home.SubjectID = "Home", "self"
+	home.Fields["phone"] = "13812345678"
+	save(t, service, version, Change{Record: &home})
+	for _, test := range []struct {
+		selection Selection
+		want      string
+	}{
+		{Selection{RecordID: "home", RecipeID: "delivery_full"}, "Other 13812345678 甲省乙市丙区示例路42号"},
+		{Selection{ProfileID: "delivery", RecipeID: "delivery_full"}, "Sample 00012345678 甲省乙市丙区示例路42号"},
+	} {
+		got, err := service.Project(test.selection, ownerView)
+		if err != nil || got.Text != test.want || got.Sensitivity != L2 {
+			t.Fatalf("%+v: %+v, %v", test.selection, got, err)
+		}
+	}
+	info, err := buildRecordInfo(home, "Self", false)
+	if err != nil || len(info.AvailableRecipes) == 0 || info.AvailableRecipes[0].ID != "delivery_full" || info.Fields[1].Key != "phone" {
+		t.Fatalf("address recipes: %+v, %v", info, err)
+	}
+}
+
+func TestFlexibleEntriesAlongsideLegacyPairs(t *testing.T) {
+	service, _, version := populated(t)
+	record := Record{ID: "entry", SubjectID: "self", Title: "Test", TemplateID: "custom", Fields: map[string]string{
+		"label_1": "旧字段", "value_1": "旧值", "entries": " 编号 : 12345\r\n\n等级：黄金\n时间: 10:00\n编号：45678",
+	}}
+	save(t, service, version, Change{Record: &record})
+	selection := Selection{RecordID: record.ID, Fields: []string{"entries"}}
+	const want = "编号：12345\n等级：黄金\n时间：10:00\n编号：45678"
+	if got, err := service.Project(selection, ownerView); err != nil || got.Text != want {
+		t.Fatalf("entries: %+v, %v", got, err)
+	}
+	if got, err := service.Project(selection, View{Channel: ChannelChat}); err != nil || got.Text != "" || strings.Count(got.Summary, "****") != 4 || strings.Contains(got.Summary, "黄金") || strings.Contains(got.Summary, "12345") {
+		t.Fatalf("masked entries: %+v, %v", got, err)
+	}
+	selection.Fields = append(selection.Fields, "label_1", "value_1")
+	if got, err := service.Project(selection, ownerView); err != nil || got.Text != "旧字段：旧值\n"+want {
+		t.Fatalf("mixed entries: %+v, %v", got, err)
+	}
+}
+
 func TestRejectInvalidBindingsAndSelections(t *testing.T) {
 	records, profile := delivery()
 	for _, selection := range []Selection{

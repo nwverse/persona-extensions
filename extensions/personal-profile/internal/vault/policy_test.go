@@ -7,9 +7,9 @@ import (
 )
 
 func TestSensitivityMatrix(t *testing.T) {
-	for _, template := range Templates() {
+	for _, template := range RecordTemplates() {
 		for _, spec := range template.Fields {
-			original := Record{TemplateID: template.ID, Fields: map[string]string{spec.Key: "2024-02-29"}}
+			original := sampleRecord(template.ID, spec.Key)
 			if spec.DefaultSensitivity > L1 {
 				for _, key := range []string{"", spec.Key} {
 					change := SensitivityChange{FieldKey: key, Level: L1}
@@ -104,7 +104,7 @@ const device = "dev_0123456789ab"
 func TestProjectionMatrix(t *testing.T) {
 	for _, level := range []Sensitivity{L1, L2, L3} {
 		for _, other := range []Sensitivity{L1, L2, L3} {
-			fields := []field{{spec("name", "姓名", Text, Hidden), "Sample", other}, {spec("phone", "电话", Phone, PhoneMask), "00012345678", level}}
+			fields := []field{{spec: spec("name", "姓名", Text, Hidden), value: "Sample", level: other}, {spec: spec("phone", "电话", Phone, PhoneMask), value: "00012345678", level: level}}
 			want := max(level, other)
 			for _, reveal := range []bool{false, true} {
 				got, err := project(fields, View{Channel: ChannelChat, Reveal: reveal, ViewerDeviceID: device})
@@ -147,7 +147,7 @@ func TestMasksAndInvalidChannel(t *testing.T) {
 		{PhoneMask, "1234", "****"}, {PhoneMask, "say hello!!", "****"},
 		{LastFour, "ABC123456", "****3456"}, {LastFour, "1234", "****"}, {LastFour, "示例数据不应泄露", "****"},
 	} {
-		item := field{FieldSpec{Mask: test.mask}, test.value, L1}
+		item := field{spec: FieldSpec{Mask: test.mask}, value: test.value, level: L1}
 		if got := item.masked(); got != test.want {
 			t.Errorf("mask %s: got %q, want %q", test.mask, got, test.want)
 		}
