@@ -74,7 +74,7 @@
       }
     }, {
       "id": "personalprofile_prepare_draft",
-      "description": "仅在本人明确要求时，暂存一条记录为 15 分钟有效的内存草稿。新建传 template_id、title 和 fields；更新仅传 record_id 和 fields。银行卡、个人证件和健康隐私请本人在主导航「个人档案」手动录入，避免原文进入聊天历史。禁止密级参数、L3、密码、密钥、CVV、OTP、PIN 等凭据。只返回脱敏预览，提交另需手机批准。",
+      "description": "仅在本人明确要求时，暂存一条记录为 15 分钟有效的内存草稿。新建传 template_id 和 fields，title 可省略；更新仅传 record_id 和 fields。银行卡、个人证件和健康隐私请本人在主导航「个人档案」手动录入。禁止密级参数、L3、密码、密钥、CVV、OTP、PIN 等凭据。只返回脱敏预览，提交另需手机批准。",
       "access": "read",
       "sensitivity": "high",
       "agents": false,
@@ -86,15 +86,17 @@
         "maxProperties": 3,
         "properties": {
           "template_id": {"type": "string", "enum": ["identity", "contact", "address", "invoice", "utility_account", "key_contact", "custom"], "description": "仅新建：选择一类资料，归入本人主体。"},
-          "title": {"type": "string", "minLength": 1, "description": "仅新建：非敏感记录名，如公司收件。不要填写原文。"},
+          "title": {"type": "string", "minLength": 1, "description": "仅新建：可选的非敏感记录名，如公司收件。省略时按内容自动生成，不要填写隐私原文。"},
           "record_id": {"type": "string", "minLength": 1, "description": "仅更新：已确认的记录 ID，未指定的字段保持不变。"},
           "fields": {
             "type": "object",
-            "description": "只传本人指定的同一模板字段，不传整段文本。utility_account 的 account_number 仅用于公共服务户号。custom 的 category 和 label_1 至 label_3 默认为 L1，不要填写隐私。",
+            "description": "只传本人指定的同一模板字段。address 可同时保存 recipient 和 phone，缺邮编时按省市离线补全。utility_account 的 account_number 仅用于公共服务户号。custom 的分类和字段名不要填写隐私。",
             "additionalProperties": false,
             "minProperties": 1,
             "properties": {
               "name": {"type": "string"}, "alias": {"type": "string"},
+              "gender": {"type": "string", "enum": ["male", "female", ""]},
+              "display_name": {"type": "string", "description": "本人指定的公开称呼，默认 L1。"},
               "phone": {"type": "string"}, "purpose": {"type": "string"}, "email": {"type": "string"},
               "recipient": {"type": "string"}, "province": {"type": "string"}, "city": {"type": "string"},
               "district": {"type": "string"}, "detail": {"type": "string"}, "postal_code": {"type": "string"}, "address_type": {"type": "string"},
@@ -104,6 +106,7 @@
               "relation": {"type": "string"}, "alt_phone": {"type": "string"}, "address": {"type": "string"},
               "birthday": {"type": "string", "description": "YYYY-MM-DD"},
               "category": {"type": "string"},
+              "entries": {"type": "string", "description": "自定义资料，每行一组“字段名: 值”。字段名会出现在摘要中，不要填写隐私或凭据。"},
               "label_1": {"type": "string"}, "value_1": {"type": "string"},
               "label_2": {"type": "string"}, "value_2": {"type": "string"},
               "label_3": {"type": "string"}, "value_3": {"type": "string"}

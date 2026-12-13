@@ -18,7 +18,14 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-var draftKeyMaterial = regexp.MustCompile(`(?i)(^|[^a-z])(pass[ _-]?phrase|(api|access|private|secret|vault)[ _-]?key|(access|refresh)[ _-]?token)([^a-z]|$)|密钥|私钥|令牌`)
+var (
+	draftKeyMaterial = regexp.MustCompile(`(?i)(^|[^a-z])(pass[ _-]?phrase|(api|access|private|secret|vault)[ _-]?key|(access|refresh)[ _-]?token)([^a-z]|$)|密钥|私钥|令牌|[a-f0-9]{64}`)
+	privateTitle     = regexp.MustCompile(`(?i)[\r\n]|([0-9][ -]?){11,}|\b[A-Z][0-9]{8}\b|\S+@\S+|身份证号|银行卡号|银行账号|证件号|护照号|病史|过敏史|血型`)
+)
+
+func sensitiveTitle(title string) bool {
+	return draftKeyMaterial.MatchString(title) || privateTitle.MatchString(title)
+}
 
 func (open openResult) prepareDraft(raw wire.MCPToolArguments) (any, error) {
 	if open.status != vaultReady || open.service == nil {
@@ -30,14 +37,14 @@ func (open openResult) prepareDraft(raw wire.MCPToolArguments) (any, error) {
 		return nil, draftError(vault.ErrInvalid)
 	}
 	switch {
-	case len(args) == 3 && args.text("template_id") != "" && args.text("title") != "":
+	case args.text("template_id") != "" && (len(args) == 2 || len(args) == 3 && args.text("title") != ""):
 		input.TemplateID, input.Title = args.text("template_id"), args.text("title")
 	case len(args) == 2 && args.text("record_id") != "":
 		input.ID = args.text("record_id")
 	default:
 		return nil, draftError(vault.ErrInvalid)
 	}
-	if draftKeyMaterial.MatchString(input.Title) {
+	if sensitiveTitle(input.Title) {
 		return nil, draftError(vault.ErrForbidden)
 	}
 	for _, value := range input.Fields {
@@ -45,15 +52,66 @@ func (open openResult) prepareDraft(raw wire.MCPToolArguments) (any, error) {
 			return nil, draftError(vault.ErrForbidden)
 		}
 	}
+	prefillVersion, err := open.prefillPostalCode(input)
+	if err != nil {
+		return nil, err
+	}
 	draft, err := open.service.PrepareDraft(input)
 	if err != nil {
 		return nil, draftError(err)
+	}
+	if prefillVersion != 0 && prefillVersion != draft.ExpectedVersion {
+		return nil, draftError(vault.ErrConflict)
 	}
 	preview, err := json.Marshal(draft)
 	if err != nil {
 		return nil, unavailable()
 	}
 	return wire.MCPToolCallResult{Text: string(preview)}, nil
+}
+
+func (open openResult) prefillPostalCode(input vault.Record) (uint64, error) {
+	fields := input.Fields
+	postal, supplied := fields["postal_code"]
+	if postal != "" || (input.ID == "" && input.TemplateID != "address") {
+		return 0, nil
+	}
+	code := vault.LookupCityPostalCode(fields["province"], fields["city"])
+	if code == "" && !supplied {
+		return 0, nil
+	}
+	var version uint64
+	if input.ID != "" {
+		record, current, err := open.maskedRecord(input.ID)
+		if err != nil {
+			return 0, err
+		}
+		if record.TemplateID != "address" {
+			return 0, draftError(vault.ErrInvalid)
+		}
+		if slices.ContainsFunc(record.Fields, func(field vault.FieldInfo) bool { return field.Key == "postal_code" }) {
+			code = ""
+		}
+		version = current
+	}
+	if code == "" {
+		delete(fields, "postal_code")
+	} else {
+		fields["postal_code"] = code
+	}
+	return version, nil
+}
+
+func (open openResult) maskedRecord(id string) (vault.RecordInfo, uint64, error) {
+	state, err := open.service.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI})
+	if err != nil {
+		return vault.RecordInfo{}, 0, lookupError(err)
+	}
+	record, ok := findRecord(state.Records, id)
+	if !ok {
+		return vault.RecordInfo{}, 0, projectionError(vault.ErrInvalid)
+	}
+	return record, state.Version, nil
 }
 
 func (open openResult) oneTimeProjection(raw wire.MCPToolArguments) (vault.Selection, vault.Projection, error) {
@@ -80,17 +138,13 @@ func (app *vaultApp) describePlaintext(open openResult, raw wire.MCPToolArgument
 	if err != nil {
 		return nil, err
 	}
-	state, err := open.service.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI})
+	record, _, err := open.maskedRecord(selection.RecordID)
 	if err != nil {
-		return nil, lookupError(err)
-	}
-	record, ok := findRecord(state.Records, selection.RecordID)
-	if !ok {
-		return nil, projectionError(vault.ErrInvalid)
+		return nil, err
 	}
 	lang := langFor("zh-Hans")
 	title := record.Title
-	if record.MaxSensitivity == vault.L3 || strings.Contains(projection.Text, title) || strings.Contains(title, projection.Text) {
+	if record.MaxSensitivity == vault.L3 || sensitiveTitle(title) || strings.Contains(projection.Text, title) || strings.Contains(title, projection.Text) {
 		title = lang.templateName(record.TemplateID)
 	}
 	var scope string
