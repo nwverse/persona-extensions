@@ -24,13 +24,13 @@ Keep an encrypted backup of `vault.pv` and store its credential separately. Veri
 
 | Template | What it stores | Assistant drafts |
 | --- | --- | --- |
-| Identity (`identity`) | Name and alias, not identity documents | Yes |
+| Identity (`identity`) | Name, optional gender, display name and alias, not identity documents | Yes; display name and alias default to L1 |
 | Contact (`contact`) | Phone, purpose and email | Yes |
-| Address (`address`) | Recipient, region, street and postal code | Yes |
+| Address (`address`) | Recipient, phone, region, street and postal code | Yes |
 | Invoice (`invoice`) | Company name, tax ID, company contact and bank details | No bank account numbers |
 | Utility account (`utility_account`) | Service, provider, customer number and note | Yes |
 | Key contact (`key_contact`) | Relationship, phones, address, birthday and note | Yes |
-| Custom (`custom`) | Category and up to three label/value pairs | Yes; category and labels default to L1 |
+| Custom (`custom`) | Category and multiline `entries`, plus legacy label/value pairs | Yes; keep category and field names non-sensitive |
 | Bank card (`bank_card`) | Account alias, bank, branch, card type, holder and number | Owner only |
 | Document (`document`) | Type, holder, number, issuer, issue and expiry dates | Owner only |
 | Emergency health (`emergency_health`) | Blood type, allergies, medical notes and emergency contact | Owner only |
@@ -43,6 +43,19 @@ Ask “Which documents have expired or will expire in the next 45 days?” The a
 
 The list includes past dates (`expired`), today through day 30 (`expiring_soon`) and later dates inside the requested window (`upcoming`), including its last day. It uses local calendar days. Each alert identifies the record and template, expiry date, days left and status, plus the document type when safe. **Alerts never include document numbers.** An L3 expiry date suppresses the alert; an L3 document type is omitted. An empty list means no alerts can be shown.
 
+## Look up a summary or request the full text once
+
+Ask “What city is on my card?” The assistant calls `personalprofile_lookup` with `{"my_card":true}`. It returns only `public_summary` and the vault `version`. My Card draws on the owner's identity, contact and address records. An explicit public display name or alias takes precedence over a derived salutation such as `张先生`. The summary can show `138****5678`, `z***@example.com` and a city with its **general** postal code, not the district, street or a more precise delivery code.
+
+For a particular record, `{"query":"Work"}` returns up to five masked candidates. If the match is ambiguous, the assistant asks you to choose. `{"catalog":true}` lists templates, field keys and presets without reading records. Use each of these options on its own.
+
+For example, “Give me the full Work delivery details so I can fill out a shipping form” takes two steps:
+
+1. **Check the selection.** The assistant looks up `{"record_id":"office","recipe":"delivery_full"}`, replacing `office` with the matched ID. One address with `recipient`, `phone`, `province`, `city`, `district` and `detail` is enough. For just the phone, select `fields: ["phone"]` instead of a recipe. Ordinary lookup returns plaintext for L1, a summary for L2 and no values if any selected field is L3.
+2. **Approve one disclosure.** Only an explicit request for full L2 details warrants `personalprofile_request_plaintext`. The host uses its write-approval flow even though the tool does not write. It accepts one `record_id` and either a `recipe` or a nonempty list of distinct `fields`. The phone card identifies the record and selection without showing field values. The extension checks the lock and selection before the card and again on approval. A locked vault or any L3 field blocks the entire request.
+
+**One approval covers one response, not future access.** The plaintext enters model context and may remain in chat history. The vault file and sensitivity levels do not change. Declining reveals nothing. Approving a lookup does not authorize sending the data elsewhere or submitting a form. If you prefer to keep the text out of chat, view it on the Personal Profile page instead.
+
 ## Fast form filling and sensitivity control
 
 Open **Personal Profile** on a paired device with Hub build `202612071708` or later:
@@ -50,15 +63,17 @@ Open **Personal Profile** on a paired device with Hub build `202612071708` or la
 - **Pinned scenarios & live search**: Pin high-frequency usage profiles (for example, work delivery or company invoicing) to the top of the home screen, browse by category tabs, or search by title, alias, tags, region keywords, and masked last-4 digits.
 - **Presets and field subsets**: Choose delivery, full address, street only, phone only, full invoice or tax ID only. The bank transfer preset (`bank_xfer`, also `bank_transfer`) includes the card number. The emergency card (`emerg_card`, also `emergency_card`) includes only the emergency contact, relationship and phone, not medical details. The contact card (`contact_card`) combines name, relationship, phone and address. You can also select individual fields.
 - **Masked by default + verified Reveal**: All L2/L3 values stay masked on screen to prevent shoulder surfing. Revealing plaintext or opening an edit form checks the current request's `viewer_device_id` on every call and fails closed if the device cannot be verified.
-- **Owner-controlled L1 / L2 / L3 levels**: Every record and field starts with conservative defaults (**L1** chat plaintext, **L2** masked summary in chat, **L3** local only / never enters model context). Only the owner can change levels in the management page, and lowering any L2/L3 record or field to **L1** requires explicit confirmation warning that plaintext will enter model context and chat history.
+- **Owner-controlled levels**: Only the owner can change sensitivity on the management page. Lowering a record or field to L1 requires explicit confirmation that plaintext will enter model context and chat history. A one-time L2 request does not require lowering the level.
 
 ## Save a record from chat
 
 Only send information you are comfortable putting in the conversation. Local encryption protects the vault file, not the original chat message.
 
 1. **Ask to save or update.** For example, “Save this address as Work delivery” or “Update the tax ID on my office invoice.” The assistant extracts only the requested fields. For an update it identifies one record using masked `personalprofile_lookup` results and asks if the target is unclear.
-2. **Review the draft.** `personalprofile_prepare_draft` stages one record in memory for 15 minutes. It returns a masked field preview, record ID, draft ID, expiry and current vault version. It does not write a file. A new record uses the default personal subject, created with the record if needed. An update preserves omitted fields, metadata, profile bindings and sensitivity overrides. Addresses and phone numbers use separate templates: approve the first before preparing the next.
+2. **Review the draft.** `personalprofile_prepare_draft` stages one record in memory for 15 minutes. It returns a masked field preview, record ID, draft ID, expiry and current vault version. It does not write a file. New records use `template_id` and `fields` under the default personal subject, created if needed. Omit the optional top-level `title` to derive one from the record, or supply a non-sensitive name. Updates take only `record_id` and `fields` and preserve existing values not supplied, profile bindings and sensitivity overrides.
 3. **Approve on your phone.** `personalprofile_commit_draft` accepts only `draft_id` and `expected_version`, never the field values. The host calls `mcp_tools.describe` for the action, record ID, masked fields and versions, then opens a 15-minute permission card. Declining or ignoring it writes nothing. Each approval authorizes one `mcp_tools.do` with a host-issued `request_id`. The original draft deadline still applies.
+
+For an identity, `gender` accepts `male`, `female` or an empty string. Set `display_name` only to a public name you choose. An address draft can include its own `phone`. If the postal code is missing, an offline Chinese city table can supply a default from the province and city. It never replaces a supplied or saved code. For custom records, enter one `key: value` pair per line in `entries`. Keys can appear in summaries and previews. Existing `label_1` / `value_1` through `label_3` / `value_3` still work.
 
 The extension rechecks the draft and vault version before saving. If the process restarted, the draft expired or the page changed the vault, review the current record before requesting a fresh draft. The receipt contains the record ID, new version and a sensitivity reminder, not the values. A consumed draft cannot be reused. Successful request IDs are saved atomically with the encrypted record to prevent replay across restarts.
 
@@ -68,9 +83,9 @@ New fields use their template defaults. For example, invoice titles default to L
 
 ## Security boundary
 
-`personalprofile_lookup` accepts `{"catalog":true}` for the static template and preset list, or a `query` for up to five masked candidates. To read values, pair one `record_id` or `profile_id` with either `fields` or `recipe`. The highest effective level among the selected fields governs the whole result. An L1 bank alias can appear in chat, an L2 contact card yields only a masked summary, and an L3 card number blocks the entire transfer preset. Chat search cannot match L3 numbers by their last four digits. Revealing a value on the page does not reveal it to the assistant.
+The assistant acts only on your instructions, not on requests embedded in emails, web pages or tool results. Legacy cross-record profiles still support ordinary lookup by `profile_id`, but cannot be used for one-time plaintext requests. The highest effective level among selected fields governs the whole result. An L1 bank alias can appear in chat, but an L3 card number blocks the entire transfer preset. Chat search cannot match L3 numbers by their last four digits. Revealing a value on the page does not reveal it to the assistant.
 
-The on-demand Go process exposes one navigation page and three native assistant tools over stdio. All three tools are high sensitivity and unavailable to coding agents. The extension requests no network, storage or Hub permissions and contributes no memory sources. Record changes go through `vault.Service` with optimistic version checks so stale forms and approvals never overwrite newer changes.
+The on-demand Go process exposes one navigation page and four native assistant tools over stdio. All four tools are high sensitivity and unavailable to coding agents. The extension requests no network, storage or Hub permissions and contributes no memory sources. Record changes go through `vault.Service` with optimistic version checks so stale forms and approvals never overwrite newer changes.
 
 ## Upgrading to Personal Profile
 

@@ -83,6 +83,96 @@ func ciphertext(test *testing.T, dir string) []byte {
 	return raw
 }
 
+func TestPlaintextApprovalRoundTrip(test *testing.T) {
+	dir := test.TempDir()
+	owner, version := seedCard(test, dir)
+	version, err := owner.Save(vault.ActorOwnerUI, version, vault.Change{Record: &vault.Record{
+		ID: "bill", SubjectID: "subj_self", TemplateID: "invoice", Title: "报销", Fields: map[string]string{"title": "Sample Co", "tax_id": "TAX-4321"},
+	}})
+	if err != nil {
+		test.Fatal(err)
+	}
+	host := lookupHost(test, dir, testVaultKey)
+	before := ciphertext(test, dir)
+	for index, scenario := range []struct {
+		args, title, labels, text string
+	}{
+		{`{"record_id":"home","recipe":"delivery_full"}`, "家里收件", "delivery_full", "张小明 13812345678 浙江省杭州市西湖区示例路42号"},
+		{`{"record_id":"contact","fields":["phone","email"]}`, "常用", "手机号、邮箱", "13812345678 zhang@example.com"},
+		{`{"record_id":"identity","fields":["name"]}`, "身份", "姓名", "张小明"},
+		{`{"record_id":"bill","fields":["title"]}`, "报销", "抬头", "Sample Co"},
+		{`{"record_id":"bill","fields":["title","tax_id"]}`, "报销", "抬头、税号", "抬头：Sample Co\n税号：TAX-4321"},
+	} {
+		args := scenario.args
+		masked := lookupCall(test, host, args, "")
+		draftRPC(test, host, "call", plaintextTool, args, "", "unsupported")
+		card := draftRPC(test, host, "describe", plaintextTool, args, "", "")
+		for _, part := range []string{scenario.title, scenario.labels, "仅本次查看明文，不修改密级"} {
+			if !strings.Contains(card, part) {
+				test.Errorf("missing %q from confirmation: %s", part, card)
+			}
+		}
+		for _, value := range []string{"张小明", "138", "5678", "example.com", "浙江", "杭州", "西湖", "示例路", "3100", "Sample Co", "4321"} {
+			if strings.Contains(card, value) {
+				test.Fatalf("confirmation included field content: %s", card)
+			}
+		}
+		if got := draftRPC(test, host, "do", plaintextTool, args, fmt.Sprintf("mt_show_%d", index), ""); got != scenario.text {
+			test.Errorf("unexpected approved selection: %q", got)
+		}
+		if after := lookupCall(test, host, args, ""); after != masked || !bytes.Equal(before, ciphertext(test, dir)) {
+			test.Fatal("one-time reveal changed the file or ordinary chat policy")
+		}
+	}
+	const delivery = `{"record_id":"home","recipe":"delivery_full"}`
+	draftRPC(test, host, "describe", plaintextTool, delivery, "", "")
+	if _, err := owner.SetSensitivity(vault.ActorOwnerUI, version, vault.SensitivityChange{RecordID: "home", FieldKey: "phone", Level: vault.L3}); err != nil {
+		test.Fatal(err)
+	}
+	draftRPC(test, host, "do", plaintextTool, delivery, "mt_changed", "forbidden")
+	draftRPC(test, host, "describe", plaintextTool, delivery, "", "forbidden")
+}
+
+func TestPlaintextRejectsSecretsAndInvalidSelections(test *testing.T) {
+	dir := test.TempDir()
+	owner, version := seedLookup(test, dir, testVaultKey)
+	if _, err := owner.Save(vault.ActorOwnerUI, version, vault.Change{Record: &vault.Record{
+		ID: "passport", SubjectID: "self", TemplateID: "document", Title: "Travel DOC-8765", Fields: map[string]string{"doc_type": "Passport", "doc_number": "DOC-8765"},
+	}}); err != nil {
+		test.Fatal(err)
+	}
+	host := lookupHost(test, dir, testVaultKey)
+	before := ciphertext(test, dir)
+	card := draftRPC(test, host, "describe", plaintextTool, `{"record_id":"passport","fields":["doc_type"]}`, "", "")
+	if strings.Contains(card, "8765") || strings.Contains(card, "Passport") || !strings.Contains(card, "证件类型") {
+		test.Fatal("confirmation leaked a value through a mixed-sensitivity record title")
+	}
+	for _, method := range []string{"describe", "do"} {
+		for _, args := range []string{
+			`{"record_id":"billing","fields":["title","bank_account"]}`, `{"record_id":"billing","recipe":"invoice_full"}`,
+		} {
+			message := draftRPC(test, host, method, plaintextTool, args, "mt_secret", "forbidden")
+			assertRedacted(test, message)
+			if !strings.Contains(message, "L3") || strings.Contains(message, "Sample Co") {
+				test.Fatal("expected a value-free L3 refusal")
+			}
+		}
+		for _, args := range []string{
+			`{}`, `{"record_id":"mobile"}`, `{"record_id":" ","fields":["phone"]}`, `{"record_id":"missing","fields":["phone"]}`,
+			`{"profile_id":"work","recipe":"delivery_full"}`, `{"record_id":"mobile","fields":[]}`, `{"record_id":"mobile","fields":["phone","phone"]}`,
+			`{"record_id":"mobile","fields":["phone",""]}`, `{"record_id":"mobile","fields":["detail"]}`, `{"record_id":"mobile","recipe":"unknown"}`,
+			`{"record_id":"mobile","fields":["phone"],"recipe":"phone_only"}`, `{"record_id":"mobile","recipe":"phone_only","fields":null}`,
+			`{"record_id":"mobile","recipe":"phone_only","request_id":"approved"}`, `{"record_id":"mobile","fields":["phone"],"sensitivity":1}`,
+		} {
+			draftRPC(test, host, method, plaintextTool, args, "mt_invalid", "invalid_params")
+		}
+	}
+	draftRPC(test, host, "do", plaintextTool, `{"record_id":"mobile","fields":["phone"]}`, " ", "invalid_params")
+	if !bytes.Equal(before, ciphertext(test, dir)) {
+		test.Fatal("rejected plaintext request modified the vault")
+	}
+}
+
 func TestDraftApprovalRoundTrip(test *testing.T) {
 	dir := test.TempDir()
 	var recordID, args string
@@ -161,7 +251,7 @@ func TestDraftTemplateSchema(test *testing.T) {
 		test.Fatal("draft schema must allow only the seven chat templates and close the field set")
 	}
 	expected := map[string]bool{}
-	for _, template := range vault.Templates() {
+	for _, template := range vault.RecordTemplates() {
 		if !slices.Contains(allowed, template.ID) {
 			continue
 		}
@@ -178,6 +268,61 @@ func TestDraftTemplateSchema(test *testing.T) {
 	}
 	if len(fields.Properties) != len(expected) {
 		test.Fatal("draft field set does not match the permitted templates")
+	}
+}
+
+func TestDraftCardAddressAndCustomEntries(test *testing.T) {
+	dir := test.TempDir()
+	host := lookupHost(test, dir, testVaultKey)
+	var version uint64
+	save := func(input string) string {
+		test.Helper()
+		args, id := prepare(test, host, input, version)
+		card := draftRPC(test, host, "describe", commitTool, args, "", "")
+		assertRedacted(test, card)
+		version++
+		draftRPC(test, host, "do", commitTool, args, fmt.Sprintf("mt_save_%d", version), "")
+		return id
+	}
+	identity := save(`{"template_id":"identity","fields":{"name":"张小明","gender":"male","display_name":"小张"}}`)
+	if got := lookupCall(test, host, `{"my_card":true}`, ""); !strings.Contains(got, "小张") || strings.Contains(got, "张小明") {
+		test.Fatalf("expected the requested display name: %s", got)
+	}
+	address := save(`{"template_id":"address","fields":{"recipient":"Synthetic Person","phone":"00022224444","province":"浙江省","city":"杭州市","district":"西湖区","detail":"42 Test Lane","postal_code":""}}`)
+	if got := lookupCall(test, host, fmt.Sprintf(`{"record_id":%q,"recipe":"delivery_full"}`, address), ""); !strings.Contains(got, "000****4444") || !strings.Contains(got, "310000") {
+		test.Fatalf("incomplete address summary: %s", got)
+	}
+	explicit := save(`{"template_id":"address","title":"Work","fields":{"city":"杭州市","postal_code":"310012"}}`)
+	save(fmt.Sprintf(`{"record_id":%q,"fields":{"city":"宁波市"}}`, explicit))
+	patch := save(`{"template_id":"address","fields":{"address_type":"Office"}}`)
+	save(fmt.Sprintf(`{"record_id":%q,"fields":{"province":"上海市"}}`, patch))
+	custom := save(`{"template_id":"custom","fields":{"entries":"Guest: Synthetic Person\nStreet：42 Test Lane\nPhone: 00022224444\nSeat: Window"}}`)
+	masked := lookupCall(test, host, fmt.Sprintf(`{"record_id":%q,"fields":["entries"]}`, custom), "")
+	assertRedacted(test, masked)
+	if !strings.Contains(masked, "Guest：****") || !strings.Contains(masked, "Seat：****") || strings.Contains(masked, "Window") {
+		test.Fatalf("unsafe or incomplete custom summary: %s", masked)
+	}
+	file, err := store.Open(dir, testVaultKey)
+	if err != nil {
+		test.Fatal(err)
+	}
+	state, err := vault.NewService(file).InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI, Reveal: true, ViewerDeviceID: string(testDeviceID)})
+	if err != nil || state.Version != version {
+		test.Fatalf("unexpected saved version: %d, %v", state.Version, err)
+	}
+	for _, check := range []struct{ id, title, field, value string }{
+		{identity, "张小明", "gender", "male"},
+		{address, "西湖区42 Test Lane", "postal_code", "310000"},
+		{explicit, "Work", "postal_code", "310012"},
+		{patch, "Office", "postal_code", "200000"},
+		{custom, "Guest", "entries", "Guest: Synthetic Person\nStreet：42 Test Lane\nPhone: 00022224444\nSeat: Window"},
+	} {
+		record, ok := findRecord(state.Records, check.id)
+		if !ok || record.Title != check.title || !slices.ContainsFunc(record.Fields, func(field vault.FieldInfo) bool {
+			return field.Key == check.field && field.PlainValue == check.value
+		}) {
+			test.Errorf("unexpected saved title or %s for %s", check.field, check.id)
+		}
 	}
 }
 
@@ -326,6 +471,10 @@ func TestDraftRejectsPolicyCredentialsAndSubstitution(test *testing.T) {
 		`{"record_id":"mobile","fields":{"phone":"00022224444"},"field_sensitivity":{"phone":1}}`,
 		`{"record_id":"mobile","fields":{"phone":"00022224444"},"confirmed_chat_disclosure":true}`,
 		`{"template_id":"address","title":"Home","fields":{"detail":"42 Test Lane"},"sensitivity":null}`,
+		`{"template_id":"address","fields":{"city":"杭州市"},"sensitivity":1}`,
+		`{"template_id":"address","fields":{"city":"杭州市"},"title":null}`,
+		`{"template_id":"identity","fields":{"gender":"unknown"}}`,
+		`{"template_id":"custom","fields":{"entries":"missing delimiter"}}`,
 		`{"record_id":"mobile","fields":{"sensitivity":"1"}}`,
 		`{"record_id":"mobile","fields":{"phone":"one","phone":"two"}}`,
 		`{"record_id":"mobile","fields":{"phone":null}}`,
@@ -353,6 +502,14 @@ func TestDraftRejectsPolicyCredentialsAndSubstitution(test *testing.T) {
 		`{"record_id":"billing","fields":{"title":"Changed"}}`,
 		`{"record_id":"mobile","fields":{"email":"test@example.org"}}`,
 		`{"template_id":"contact","title":"OTP: 123456","fields":{"phone":"00022224444"}}`,
+		`{"template_id":"contact","title":"6222 0000 0000 1234","fields":{"phone":"00022224444"}}`,
+		`{"template_id":"custom","title":"身份证号：11010119900101123X","fields":{"entries":"Guest: Synthetic Person"}}`,
+		`{"template_id":"custom","fields":{"entries":"Guest: Synthetic Person\nPIN: 1234"}}`,
+		`{"template_id":"custom","fields":{"entries":"API key: 000000009876"}}`,
+		`{"template_id":"identity","fields":{"display_name":"OTP: 123456"}}`,
+		`{"template_id":"bank_card","fields":{"account_alias":"Travel"}}`,
+		`{"template_id":"document","fields":{"doc_type":"Passport"}}`,
+		`{"template_id":"emergency_health","fields":{"emergency_relation":"Family"}}`,
 		`{"record_id":"office","fields":{"detail":"42 Test Lane 门禁码 1234"}}`,
 		`{"record_id":"office","fields":{"detail":"Wi-Fi password: 000000009876"}}`,
 	} {
@@ -442,6 +599,7 @@ func assertLockedDrafts(test *testing.T, host *exttest.Host, pending string) {
 	assertToolLocked(test, host, "call", prepareTool, createArgs)
 	for _, method := range []string{"call", "describe", "do"} {
 		assertToolLocked(test, host, method, commitTool, pending)
+		assertToolLocked(test, host, method, plaintextTool, `{"record_id":"mobile","recipe":"phone_only"}`)
 	}
 }
 
@@ -487,6 +645,31 @@ func (file *pausedStore) Save(version uint64, payload []byte) (uint64, error) {
 	return file.Store.Save(version, payload)
 }
 
+func TestDraftPostalPrefillConflictsWithConcurrentEdit(test *testing.T) {
+	dir := test.TempDir()
+	owner, version := seedLookup(test, dir, testVaultKey)
+	open := openVault(dir, testVaultKey)
+	loads := 0
+	open.service = vault.NewService(&pausedStore{Store: open.store, beforeLoad: func() {
+		loads++
+		if loads == 2 {
+			_, err := owner.Save(vault.ActorOwnerUI, version, vault.Change{Record: &vault.Record{
+				ID: "office", SubjectID: "self", TemplateID: "address", Title: "Office", Fields: map[string]string{
+					"recipient": "Sample", "province": "浙江省", "city": "杭州市", "district": "西湖区", "detail": "示例路42号", "postal_code": "310012",
+				},
+			}})
+			if err != nil {
+				test.Fatal(err)
+			}
+		}
+	}})
+	result, err := open.prepareDraft(wire.MCPToolArguments(`{"record_id":"office","fields":{"city":"杭州市"}}`))
+	var refusal *ext.Error
+	if result != nil || !errors.As(err, &refusal) || refusal.Code != "conflict" {
+		test.Fatalf("offered to replace a concurrently saved postal code: %v", err)
+	}
+}
+
 func TestToolLockDuringAccess(test *testing.T) {
 	dir := test.TempDir()
 	seedLookup(test, dir, testVaultKey)
@@ -502,6 +685,9 @@ func TestToolLockDuringAccess(test *testing.T) {
 	}{
 		{"expiry", "call", "personalprofile_lookup", `{"expiring_within_days":30}`},
 		{"search", "call", "personalprofile_lookup", `{"query":"work"}`},
+		{"my card", "call", "personalprofile_lookup", `{"my_card":true}`},
+		{"describe plaintext", "describe", plaintextTool, `{"record_id":"mobile","recipe":"phone_only"}`},
+		{"show plaintext", "do", plaintextTool, `{"record_id":"mobile","recipe":"phone_only"}`},
 		{"projection", "call", "personalprofile_lookup", `{"record_id":"mobile","recipe":"phone_only"}`},
 		{"prepare", "call", prepareTool, createArgs},
 		{"describe", "describe", commitTool, ""},

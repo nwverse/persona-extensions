@@ -1,6 +1,6 @@
 {
   "name": "Personal Profile",
-  "description": "Personal Profile encrypts ten types of records locally, including addresses, contacts and documents. Set an optional master passphrase and idle lock, check expiry dates, control what appears in chat and approve each assistant edit on your phone.",
+  "description": "Keep ten types of records encrypted locally, with an optional master passphrase and idle lock. Check My Card summaries and document expiry dates. Approve each one-time L2 disclosure or assistant edit on your phone without changing sensitivity levels.",
   "secrets": {
     "vault_key": {
       "title": "Local encryption key",

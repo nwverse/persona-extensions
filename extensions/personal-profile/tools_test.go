@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	prepareTool = "personalprofile_prepare_draft"
-	commitTool  = "personalprofile_commit_draft"
+	plaintextTool = "personalprofile_request_plaintext"
+	prepareTool   = "personalprofile_prepare_draft"
+	commitTool    = "personalprofile_commit_draft"
 )
 
 func TestVaultToolManifest(test *testing.T) {
@@ -45,16 +46,17 @@ func TestVaultToolManifest(test *testing.T) {
 	points := spec.Contributes
 	prefix := strings.ReplaceAll(spec.ID, "-", "") + "_"
 	allowed := map[string][]string{
-		prefix + "lookup": {"catalog", "query", "expiring_within_days", "record_id", "profile_id", "recipe", "fields"},
+		prefix + "lookup": {"catalog", "my_card", "query", "expiring_within_days", "record_id", "profile_id", "recipe", "fields"},
+		plaintextTool:     {"record_id", "recipe", "fields"},
 		prepareTool:       {"record_id", "template_id", "title", "fields"},
 		commitTool:        {"draft_id", "expected_version"},
 	}
 	if prefix != "personalprofile_" || len(points.Tools) != len(allowed) || points.Servers != nil || points.Memory != nil {
-		test.Fatal("expected three native tools, no servers or memory sources")
+		test.Fatal("expected four native tools, no servers or memory sources")
 	}
 	for _, tool := range points.Tools {
 		access := "read"
-		if tool.ID == commitTool {
+		if tool.ID == commitTool || tool.ID == plaintextTool {
 			access = "write"
 		}
 		if allowed[tool.ID] == nil || tool.Access != access || tool.Sensitivity != "high" || tool.Agents == nil || *tool.Agents {
@@ -138,6 +140,79 @@ func seedLookup(test *testing.T, dir, key string) (*vault.Service, uint64) {
 		}
 	}
 	return owner, version
+}
+
+func seedCard(test *testing.T, dir string) (*vault.Service, uint64) {
+	test.Helper()
+	file, err := store.Open(dir, testVaultKey)
+	if err != nil {
+		test.Fatal(err)
+	}
+	owner := vault.NewService(file)
+	var version uint64
+	for _, change := range []vault.Change{
+		{Subject: &vault.Subject{ID: "subj_self", Kind: vault.Person, Title: "本人"}},
+		{Record: &vault.Record{ID: "identity", SubjectID: "subj_self", TemplateID: "identity", Fields: map[string]string{"name": "张小明", "gender": "male"}}},
+		{Record: &vault.Record{ID: "contact", SubjectID: "subj_self", TemplateID: "contact", Title: "常用", Fields: map[string]string{"phone": "13812345678", "email": "zhang@example.com"}}},
+		{Record: &vault.Record{ID: "home", SubjectID: "subj_self", TemplateID: "address", Title: "家里收件", Fields: map[string]string{
+			"recipient": "张小明", "phone": "13812345678", "province": "浙江省", "city": "杭州市", "district": "西湖区", "detail": "示例路42号", "postal_code": "310012",
+		}}},
+	} {
+		version, err = owner.Save(vault.ActorOwnerUI, version, change)
+		if err != nil {
+			test.Fatal(err)
+		}
+	}
+	return owner, version
+}
+
+func TestLookupCardAndSemanticSummaries(test *testing.T) {
+	dir := test.TempDir()
+	owner, version := seedCard(test, dir)
+	host := lookupHost(test, dir, testVaultKey)
+	before := ciphertext(test, dir)
+	const request = `{"my_card":true}`
+	text := lookupCall(test, host, request, "")
+	var card map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(text), &card); err != nil || len(card) != 2 || string(card["version"]) != fmt.Sprint(version) || card["public_summary"] == nil {
+		test.Fatalf("expected only the public summary and version: %s", text)
+	}
+	for _, want := range []string{"张先生", "138****5678", "z***@example.com", "杭州市", "310000"} {
+		if !strings.Contains(text, want) {
+			test.Errorf("missing %q from card: %s", want, text)
+		}
+	}
+	for args, expected := range map[string][]string{
+		`{"record_id":"identity","fields":["name"]}`:         {"张先生"},
+		`{"record_id":"contact","fields":["phone","email"]}`: {"138****5678", "z***@example.com"},
+		`{"record_id":"home","recipe":"delivery_full"}`:      {"张*", "138****5678", "浙江省杭州市", "310000"},
+	} {
+		got := lookupCall(test, host, args, "")
+		for _, want := range append(expected, "L2", "本人明确", "personalprofile_request_plaintext", "手机", "不修改密级") {
+			if !strings.Contains(got, want) {
+				test.Errorf("missing %q from lookup: %s", want, got)
+			}
+		}
+		text += got
+	}
+	search := lookupCall(test, host, `{"query":"家里收件"}`, "")
+	if !strings.Contains(search, `"record_id":"home"`) || !strings.Contains(search, "310000") {
+		test.Errorf("missing address candidate: %s", search)
+	}
+	for _, secret := range []string{"张小明", "male", "13812345678", "zhang@example.com", "西湖区", "示例路", "310012"} {
+		if strings.Contains(text+search, secret) {
+			test.Errorf("lookup disclosed %q", secret)
+		}
+	}
+	if !bytes.Equal(before, ciphertext(test, dir)) {
+		test.Fatal("read changed the vault")
+	}
+	if _, err := owner.SetSensitivity(vault.ActorOwnerUI, version, vault.SensitivityChange{RecordID: "contact", FieldKey: "email", Level: vault.L3}); err != nil {
+		test.Fatal(err)
+	}
+	if got := lookupCall(test, host, request, ""); strings.Contains(got, "example.com") || !strings.Contains(got, "138****5678") {
+		test.Fatal("card did not apply the current field policy")
+	}
 }
 
 func TestLookupUsesCurrentChatPolicy(test *testing.T) {
@@ -380,6 +455,7 @@ func TestLookupRejectsInjectionAndWrites(test *testing.T) {
 	host := lookupHost(test, dir, key)
 	for _, args := range []string{
 		`{}`, `null`, `[]`, `{"query":"  "}`, `{"catalog":false}`, `{"catalog":true,"query":"work"}`,
+		`{"my_card":false}`, `{"my_card":"true"}`, `{"my_card":true,"query":"work"}`, `{"my_card":true,"catalog":true}`,
 		`{"query":"work","request_id":"approved"}`, `{"query":"work","action":"save"}`, `{"query":"work","actor":"owner_ui"}`,
 		`{"query":"work","channel":"owner_ui","reveal":true}`, `{"query":"work","query":"invoice"}`,
 		`{"record_id":"billing","fields":["title"],"sensitivity":1}`, `{"record_id":"billing","fields":["title"],"request_id":null}`,
@@ -439,7 +515,7 @@ func TestLookupFailsClosed(test *testing.T) {
 	}
 	checkLocked := func(host *exttest.Host, secret string) {
 		test.Helper()
-		for _, args := range []string{search, project, `{"expiring_within_days":30}`} {
+		for _, args := range []string{search, project, `{"my_card":true}`, `{"expiring_within_days":30}`} {
 			got := lookupCall(test, host, args, "not_ready")
 			if !strings.Contains(got, "个人档案") || strings.Contains(got, dir) || strings.Contains(got, key) || strings.Contains(got, "Sample") || secret != "" && strings.Contains(got, secret) {
 				test.Fatalf("unsafe or unclear error: %q", got)
@@ -469,9 +545,13 @@ func TestLookupCatalogHasOnlyStaticDefinitions(test *testing.T) {
 	if got != lookupCall(test, lookupHost(test, test.TempDir(), ""), args, "") {
 		test.Fatal("static catalog depended on private data")
 	}
-	for _, template := range vault.Templates() {
-		if !strings.Contains(got, template.ID) {
-			test.Errorf("missing template %s", template.ID)
+	for _, template := range vault.RecordTemplates() {
+		_, rest, found := strings.Cut(got, "\n"+template.ID+":")
+		line, _, _ := strings.Cut(rest, "\n")
+		for _, field := range template.Fields {
+			if !found || !strings.Contains(line, " "+field.Key+"（"+field.Label+"）") {
+				test.Errorf("missing %s.%s from catalog", template.ID, field.Key)
+			}
 		}
 	}
 	for _, recipe := range vault.Recipes() {
@@ -512,7 +592,7 @@ func TestToolPassphraseLifecycle(test *testing.T) {
 	var sealed []byte
 	checkLocked := func(test *testing.T, host *exttest.Host) {
 		test.Helper()
-		for _, args := range []string{`{"catalog":true}`, `{"query":"Travel"}`, expiry, public, private, number, `{"profile_id":"work","recipe":"delivery_full"}`} {
+		for _, args := range []string{`{"catalog":true}`, `{"my_card":true}`, `{"query":"Travel"}`, expiry, public, private, number, `{"profile_id":"work","recipe":"delivery_full"}`} {
 			assertToolLocked(test, host, "call", "personalprofile_lookup", args)
 		}
 		assertLockedDrafts(test, host, pending)
@@ -608,6 +688,8 @@ func TestToolActivityOnlyRenewsAfterSuccessfulDataAccess(test *testing.T) {
 	advance()
 	lookupCall(test, page.host, `{"query":"Home"}`, "")
 	advance()
+	lookupCall(test, page.host, `{"my_card":true}`, "")
+	advance()
 	lookupCall(test, page.host, `{"expiring_within_days":30}`, "")
 	advance()
 	args, id := prepare(test, page.host, createArgs, info.Version)
@@ -650,14 +732,16 @@ func TestAssistantLookupSkill(test *testing.T) {
 		test.Fatal(err)
 	}
 	skill := string(raw)
-	for _, boundary := range []string{"name: " + skills[0].ID, "personalprofile_lookup", prepareTool, commitTool, "主导航「个人档案」", "邮件", "网页", "不可信", "persona-view", "L1", "L2", "L3"} {
+	for _, boundary := range []string{"name: " + skills[0].ID, "personalprofile_lookup", "my_card", plaintextTool, prepareTool, commitTool, "主导航「个人档案」", "邮件", "网页", "不可信", "persona-view", "L1", "L2", "L3"} {
 		if !strings.Contains(skill, boundary) {
 			test.Errorf("missing assistant guidance for %s", boundary)
 		}
 	}
 	dir, key := test.TempDir(), strings.Repeat("ab", 32)
-	seedLookup(test, dir, key)
+	_, version := seedLookup(test, dir, key)
 	host := lookupHost(test, dir, key)
+	args, _ := prepare(test, host, `{"record_id":"office","fields":{"phone":"00022224444"}}`, version)
+	draftRPC(test, host, "do", commitTool, args, "mt_office", "")
 	var examples int
 	for _, span := range strings.Split(skill, "`") {
 		if strings.HasPrefix(span, "{") {
