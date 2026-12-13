@@ -486,7 +486,13 @@ func oneShot(e *entry.Entry) bool {
 	case entry.Tools:
 		return slices.Contains(e.Kinds, entry.SrcTools) && e.Pitfall != "" && e.Fix != ""
 	case entry.World:
-		return slices.ContainsFunc(e.Evidence, func(x entry.Evidence) bool { return x.HasQuote() })
+		// A reported or explicitly third-party quote stays a candidate until it has the
+		// corroboration ordinary world facts need: one ambient recording is not a direct
+		// statement that proves the fact, and promoting it here also prevents the
+		// recording-upgrade path from retiring the previous candidate version.
+		return slices.ContainsFunc(e.Evidence, func(x entry.Evidence) bool {
+			return x.HasQuote() && !x.Reported && x.Authority != entry.AuthReportedByOther
+		})
 	}
 	return false
 }
