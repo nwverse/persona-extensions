@@ -262,17 +262,17 @@ func scrubMemberSummaryAutomated(st *State, ms *entry.MemberSummary) bool {
 			ms.Overview.CorrRefs = kept
 		}
 	}
-	if ms.Portrait != nil && len(ms.Portrait.Quotes) > 0 {
-		kept := make([]entry.MemberPortraitQuote, 0, len(ms.Portrait.Quotes))
-		for _, q := range ms.Portrait.Quotes {
+	if len(ms.PortraitQuotes) > 0 {
+		kept := make([]entry.MemberPortraitQuote, 0, len(ms.PortraitQuotes))
+		for _, q := range ms.PortraitQuotes {
 			if isAutomatedSummaryRef(st, q.Ref) {
 				changed = true
 				continue
 			}
 			kept = append(kept, q)
 		}
-		if len(kept) != len(ms.Portrait.Quotes) {
-			ms.Portrait.Quotes = kept
+		if len(kept) != len(ms.PortraitQuotes) {
+			ms.PortraitQuotes = kept
 		}
 	}
 	if ms.People != nil && len(ms.People.TailQuotes) > 0 {
