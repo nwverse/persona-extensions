@@ -30,13 +30,13 @@ func (l uiLang) appTitle() string {
 func (l uiLang) templateName(id string) string {
 	switch id {
 	case "identity":
-		return l.t("身份", "Identity")
+		return l.t("身份信息", "Identity")
 	case "contact":
 		return l.t("联系方式", "Contact")
 	case "address":
-		return l.t("地址", "Address")
+		return l.t("收货地址", "Address")
 	case "invoice":
-		return l.t("开票", "Invoice")
+		return l.t("发票抬头", "Invoice")
 	case "bank_card":
 		return l.t("银行卡", "Bank Card")
 	case "document":
@@ -44,13 +44,45 @@ func (l uiLang) templateName(id string) string {
 	case "utility_account":
 		return l.t("社保与户号", "Utility & IDs")
 	case "emergency_health":
-		return l.t("健康与紧急", "Health & SOS")
+		return l.t("健康与应急", "Health & Emergency")
 	case "key_contact":
-		return l.t("重要联系人", "Key Contact")
+		return l.t("家人与联系人", "Family & Contacts")
 	case "custom":
-		return l.t("自定义资料", "Custom")
+		return l.t("自定义记录", "Custom Record")
 	default:
 		return id
+	}
+}
+
+func (l uiLang) templatePickerName(id string) string {
+	if id == "contact" {
+		return l.t("补充联系方式", "Extra Contact")
+	}
+	return l.templateName(id)
+}
+
+func (l uiLang) templatePickerSubtitle(id string) string {
+	switch id {
+	case "address":
+		return l.t("收件人、手机号、省市区、详址与邮编", "Recipient, phone, region, street & postal code")
+	case "invoice":
+		return l.t("公司抬头、税号、开户行与账号", "Company title, tax ID, bank & account")
+	case "contact":
+		return l.t("备用手机号、工作邮箱等", "Secondary phone numbers & email addresses")
+	case "document":
+		return l.t("身份证、护照、驾照及到期提醒", "ID card, passport, license & expiry alerts")
+	case "bank_card":
+		return l.t("开户行、支行、持卡人与卡号", "Bank, branch, holder name & card number")
+	case "utility_account":
+		return l.t("社保、公积金、水电燃气户号", "Social security, utilities & meter accounts")
+	case "key_contact":
+		return l.t("家人、房东、医生等常用联系人", "Family, landlord, doctor & key contacts")
+	case "emergency_health":
+		return l.t("血型、过敏史、病史与紧急联系人", "Blood type, allergies, medical notes & SOS")
+	case "custom":
+		return l.t("自由多行键值，如车牌、保险、会员号", "Free-form key-value lines for plates, policies, IDs")
+	default:
+		return ""
 	}
 }
 
@@ -63,7 +95,7 @@ func (l uiLang) templateShort(id string) string {
 	case "address":
 		return l.t("地址", "Address")
 	case "invoice":
-		return l.t("开票", "Invoice")
+		return l.t("发票", "Invoice")
 	case "bank_card":
 		return l.t("银行卡", "Bank")
 	case "document":
@@ -110,28 +142,46 @@ func (l uiLang) templateIcon(id string) string {
 
 func (l uiLang) templateTitlePlaceholder(id string) string {
 	switch id {
+	case "address":
+		return l.t("例如：公司 / 家里，留空自动命名", "e.g. Work / Home — auto-named if blank")
+	case "invoice":
+		return l.t("例如：公司开票，留空自动命名", "e.g. Company Billing — auto-named if blank")
+	case "contact":
+		return l.t("例如：工作手机 / 备用邮箱，留空自动命名", "e.g. Work Phone — auto-named if blank")
 	case "bank_card":
-		return l.t("例如：工资卡 / 招行储蓄卡", "e.g. Salary Card / Savings")
+		return l.t("例如：工资卡 / 招行储蓄卡，留空自动命名", "e.g. Salary Card — auto-named if blank")
 	case "document":
-		return l.t("例如：本人护照 / 身份证 / 驾照", "e.g. Passport / Driver License")
+		return l.t("例如：本人护照 / 身份证，留空自动命名", "e.g. Passport / ID — auto-named if blank")
 	case "utility_account":
-		return l.t("例如：医保卡 / 家里电费户号 / 公积金", "e.g. Social Security / Power Meter")
+		return l.t("例如：医保 / 家里电费户号，留空自动命名", "e.g. Power Meter — auto-named if blank")
 	case "emergency_health":
-		return l.t("例如：本人健康与紧急联络卡", "e.g. Personal Health & SOS")
+		return l.t("例如：本人应急健康卡，留空自动命名", "e.g. Health & SOS — auto-named if blank")
 	case "key_contact":
-		return l.t("例如：家人 / 紧急联系人 / 房东", "e.g. Family / Landlord / Doctor")
+		return l.t("例如：家人 / 房东，留空自动命名", "e.g. Family / Landlord — auto-named if blank")
 	case "custom":
-		return l.t("例如：车牌与保险 / 航空常旅客", "e.g. Vehicle Info / Frequent Flyer")
+		return l.t("例如：车牌与保险 / 航空常旅客，留空自动命名", "e.g. Vehicle / Frequent Flyer — auto-named if blank")
 	default:
-		return l.t("例如：公司地址 / 常用手机号 / 公司开票", "e.g. Work Address / Mobile / Billing")
+		return l.t("留空自动命名", "Auto-named if blank")
 	}
 }
 
 func (l uiLang) fieldLabel(key, zhFallback string) string {
-	if l.zh {
-		if zhFallback != "" {
-			return zhFallback
-		}
+	switch key {
+	case "issue_date":
+		return l.t("签发日期", "Issue Date")
+	case "expiry_date":
+		return l.t("到期日期", "Expiry Date")
+	case "birthday":
+		return l.t("生日", "Birthday")
+	case "display_name":
+		return l.t("对外称呼", "Display Name")
+	case "gender":
+		return l.t("性别", "Gender")
+	case "entries":
+		return l.t("记录内容", "Entries")
+	}
+	if l.zh && zhFallback != "" {
+		return zhFallback
 	}
 	switch key {
 	case "name":
@@ -186,10 +236,6 @@ func (l uiLang) fieldLabel(key, zhFallback string) string {
 		return l.t("证件号", "Document Number")
 	case "issuing_authority":
 		return l.t("签发机关/国家", "Issuing Authority")
-	case "issue_date":
-		return l.t("签发日期", "Issue Date (YYYY-MM-DD)")
-	case "expiry_date":
-		return l.t("到期日期", "Expiry Date (YYYY-MM-DD)")
 	case "service_type":
 		return l.t("项目类型", "Service Type")
 	case "provider":
@@ -216,10 +262,8 @@ func (l uiLang) fieldLabel(key, zhFallback string) string {
 		return l.t("备用电话", "Alternate Phone")
 	case "address":
 		return l.t("常用地址", "Address")
-	case "birthday":
-		return l.t("生日", "Birthday (YYYY-MM-DD)")
 	case "category":
-		return l.t("分类", "Category")
+		return l.t("分类（选填）", "Category (optional)")
 	case "label_1":
 		return l.t("字段名 1", "Field Label 1")
 	case "value_1":
@@ -241,6 +285,10 @@ func (l uiLang) fieldPlaceholder(key string) string {
 	switch key {
 	case "issue_date", "expiry_date", "birthday":
 		return "YYYY-MM-DD"
+	case "postal_code":
+		return l.t("留空按城市自动补全", "Auto-filled from city if blank")
+	case "address_type":
+		return l.t("例如：公司 / 家里", "e.g. Work / Home")
 	case "doc_type":
 		return l.t("例如：护照 / 身份证 / 驾照", "e.g. Passport / ID Card / Driver License")
 	case "card_type":
@@ -257,26 +305,32 @@ func (l uiLang) fieldPlaceholder(key string) string {
 		return l.t("例如：配偶 / 父母 / 同事", "e.g. Spouse / Parent / Colleague")
 	case "category":
 		return l.t("例如：车辆 / 保险 / 会员", "e.g. Vehicle / Insurance / Membership")
-	case "label_1":
-		return l.t("例如：车牌号", "e.g. License Plate")
-	case "value_1":
-		return l.t("例如：粤B·12345", "e.g. ABC-1234")
+	case "entries":
+		return l.t(
+			"每行一条「字段名：内容」，不限行数\n例如：\n车牌号：粤B·88888\n车险单号：INS-2026-001",
+			"One \"Field: Value\" per line\ne.g.\nLicense Plate: ABC-1234\nPolicy ID: INS-2026-001",
+		)
 	default:
 		return ""
 	}
 }
 
 func (l uiLang) fieldDetail(spec vault.FieldSpec) string {
-	switch spec.Key {
-	case "expiry_date":
-		return l.t("格式 YYYY-MM-DD（如 2030-05-01）；填写后首页将在到期前 90 天自动提醒。", "Format YYYY-MM-DD (e.g. 2030-05-01); triggers a non-sensitive 90-day reminder on home.")
-	case "issue_date", "birthday":
-		return l.t("格式 YYYY-MM-DD（如 2024-06-15）。", "Format YYYY-MM-DD (e.g. 2024-06-15).")
-	}
-	if spec.DefaultSensitivity == vault.L3 {
-		return l.t("默认 L3 严格机密：默认严密遮罩且绝不进入助手对话，仅本人可信设备点击查看。", "L3 strict secret by default: masked at rest, never enters chat, owner reveal on trusted device only.")
+	if spec.Key == "expiry_date" {
+		return l.t("填写后将在到期前 90 天自动提醒。", "Enables a 90-day reminder before expiry.")
 	}
 	return ""
+}
+
+func (l uiLang) genderLabel(g string) string {
+	switch g {
+	case "male":
+		return l.t("男", "Male")
+	case "female":
+		return l.t("女", "Female")
+	default:
+		return l.t("未填写", "Not specified")
+	}
 }
 
 func (l uiLang) subjectKindLabel(kind vault.SubjectKind) string {
@@ -292,11 +346,11 @@ func (l uiLang) subjectKindLabel(kind vault.SubjectKind) string {
 func (l uiLang) recipeLabel(id string) string {
 	switch id {
 	case "delivery_full":
-		return l.t("三合一收件", "Delivery")
+		return l.t("全套收件", "Delivery")
 	case "address_full":
-		return l.t("省市区+门牌", "Full addr")
+		return l.t("省市区+详址", "Region+st")
 	case "address_detail":
-		return l.t("仅详细地址", "Street only")
+		return l.t("仅详址", "Street only")
 	case "phone_only":
 		return l.t("仅手机号", "Phone only")
 	case "invoice_full":
@@ -318,19 +372,6 @@ func (l uiLang) recipeLabel(id string) string {
 	}
 }
 
-func (l uiLang) sensitivityCode(level vault.Sensitivity) string {
-	switch level {
-	case vault.L1:
-		return "L1"
-	case vault.L2:
-		return "L2"
-	case vault.L3:
-		return "L3"
-	default:
-		return l.t("默认", "Default")
-	}
-}
-
 func (l uiLang) sensitivityTone(level vault.Sensitivity) string {
 	switch level {
 	case vault.L1:
@@ -342,40 +383,47 @@ func (l uiLang) sensitivityTone(level vault.Sensitivity) string {
 	}
 }
 
-func (l uiLang) sensitivityShortDesc(level vault.Sensitivity) string {
+// sensitivityName returns a human-friendly description for the dedicated Sensitivity sub-view.
+func (l uiLang) sensitivityName(level vault.Sensitivity) string {
 	switch level {
 	case vault.L1:
-		return l.t("L1 可对话直出", "L1 Chat plaintext")
+		return l.t("对话直出", "Direct in chat")
 	case vault.L2:
-		return l.t("L2 默认仅摘要", "L2 Masked in chat")
+		return l.t("摘要与按次授权（推荐）", "Summary & ask (recommended)")
 	case vault.L3:
-		return l.t("L3 绝不进对话", "L3 Local only")
+		return l.t("仅本机可见", "Local only")
 	default:
 		return l.t("跟随默认", "Default")
 	}
 }
 
-func (l uiLang) sensitivityBadge(level vault.Sensitivity, overridden bool) wire.Badge {
-	src := l.t("默认", "Default")
-	if overridden {
-		src = l.t("手动", "Custom")
-	}
-	return wire.Badge{
-		Text: l.sensitivityCode(level) + " · " + src,
-		Tone: l.sensitivityTone(level),
+func (l uiLang) sensitivityShort(level vault.Sensitivity) string {
+	switch level {
+	case vault.L1:
+		return l.t("对话直出", "Direct")
+	case vault.L2:
+		return l.t("摘要/按次", "Summary")
+	case vault.L3:
+		return l.t("仅本机", "Local only")
+	default:
+		return l.t("默认", "Default")
 	}
 }
 
-func (l uiLang) maxSensitivityBadge(level vault.Sensitivity) wire.Badge {
+func (l uiLang) sensitivityBadge(level vault.Sensitivity, overridden bool) wire.Badge {
+	text := l.sensitivityShort(level)
+	if overridden {
+		text += l.t(" · 已调整", " · Custom")
+	}
 	return wire.Badge{
-		Text: l.sensitivityShortDesc(level),
+		Text: text,
 		Tone: l.sensitivityTone(level),
 	}
 }
 
 func (l uiLang) confirmChatDisclosure(targetName string) string {
 	return l.t(
-		fmt.Sprintf("设为 L1 后助手可在对话中直接读取并展示原文，原文将进入模型上下文与聊天历史。确认将「%s」调整为 L1 吗？", targetName),
-		fmt.Sprintf("Setting to L1 lets the assistant read and display plaintext in chat, entering model context and chat history. Confirm lowering %q to L1?", targetName),
+		fmt.Sprintf("设为「对话直出」后，助手可在对话中直接读取并展示原文，原文将进入模型上下文与聊天历史。确认将「%s」调整为对话直出吗？", targetName),
+		fmt.Sprintf("Allowing direct chat access lets the assistant read and display plaintext in chat, entering model context and chat history. Confirm enabling direct chat access for %q?", targetName),
 	)
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/store"
@@ -22,17 +23,15 @@ import (
 
 const (
 	screenHome        = ""
+	screenMyCard      = "mycard"
+	screenMyCardEdit  = "mycard_edit"
 	screenProfile     = "profile"
 	screenRecord      = "record"
 	screenSensitivity = "sensitivity"
 	screenSubjects    = "subjects"
 	screenSubjectForm = "subject_form"
 	screenRecordForm  = "record_form"
-	screenProfileForm = "profile_form"
 	screenSecurity    = "security"
-
-	tabAll      = "all"
-	tabProfiles = "profiles"
 
 	recipeAll    = "_all"
 	recipeCustom = "_custom"
@@ -48,7 +47,6 @@ var errVaultKeyNotConfigured = errors.New("vault_key is not configured")
 
 type pageState struct {
 	Screen         string   `json:"sc,omitempty"`
-	Tab            string   `json:"tb,omitempty"`
 	Query          string   `json:"q,omitempty"`
 	ID             string   `json:"id,omitempty"`
 	TemplateID     string   `json:"tm,omitempty"`
@@ -62,10 +60,6 @@ type pageState struct {
 
 func (st *pageState) clean() {
 	st.Screen = trimCut(st.Screen, maxStateIDLen)
-	st.Tab = trimCut(st.Tab, maxStateIDLen)
-	if st.Tab == "" {
-		st.Tab = tabAll
-	}
 	st.Query = trimCut(st.Query, maxSearchLen)
 	st.ID = trimCut(st.ID, maxStateIDLen)
 	st.TemplateID = trimCut(st.TemplateID, maxStateIDLen)
@@ -314,86 +308,73 @@ func (app *vaultApp) action(_ context.Context, request *ext.UIRequest) (*wire.Ac
 	switch verb {
 	case "search":
 		st.Screen = screenHome
+		st.ID = ""
 		st.Query = trimCut(request.Values["q"], maxSearchLen)
 		st.Reveal = false
 	case "clear_search":
 		st.Screen = screenHome
+		st.ID = ""
 		st.Query = ""
 		st.Reveal = false
-	case "show_all":
-		st = pageState{Tab: tabAll}
-	case "tab":
-		tab := cmp.Or(arg, request.Values["tab"], tabAll)
-		st.Screen = screenHome
-		st.Tab = tab
-		st.Reveal = false
-	case "filter":
-		tab := cmp.Or(arg, request.Values["category"], tabAll)
-		st.Screen = screenHome
-		st.Tab = tab
-		st.Reveal = false
+	case "open_mycard":
+		st = pageState{Screen: screenMyCard, Query: st.Query}
 	case "back":
 		switch {
+		case arg == "mycard":
+			st = pageState{Screen: screenMyCard, Query: st.Query}
 		case arg == "subjects":
-			st = pageState{Screen: screenSubjects, Tab: st.Tab}
+			st = pageState{Screen: screenSubjects, Query: st.Query}
 		case strings.HasPrefix(arg, "record:"):
 			id := strings.TrimPrefix(arg, "record:")
-			st = pageState{Screen: screenRecord, Tab: st.Tab, Query: st.Query, ID: id}
+			st = pageState{Screen: screenRecord, Query: st.Query, ID: id}
 		case arg == "record_cancel" && st.ID != "":
-			st = pageState{Screen: screenRecord, Tab: st.Tab, Query: st.Query, ID: st.ID}
-		case arg == "profile_cancel" && st.ID != "":
-			st = pageState{Screen: screenProfile, Tab: st.Tab, Query: st.Query, ID: st.ID}
+			st = pageState{Screen: screenRecord, Query: st.Query, ID: st.ID}
 		default:
-			st = pageState{Screen: screenHome, Tab: st.Tab, Query: st.Query}
+			st = pageState{Screen: screenHome, Query: st.Query}
 		}
-	case "open_profile", "open_pinned_profile":
-		st = pageState{Screen: screenProfile, Tab: st.Tab, Query: st.Query, ID: arg}
-	case "open_record", "open_pinned_record", "open_expiry_record":
-		st = pageState{Screen: screenRecord, Tab: st.Tab, Query: st.Query, ID: arg}
+	case "open_profile", "open_pinned_profile", "open_search_profile":
+		st = pageState{Screen: screenProfile, Query: st.Query, ID: arg}
+	case "open_record", "open_pinned_record", "open_expiry_record", "open_search_record":
+		st = pageState{Screen: screenRecord, Query: st.Query, ID: arg}
 	case "open_slot_record":
 		_, recID, _ := strings.Cut(arg, ":")
-		st = pageState{Screen: screenRecord, Tab: st.Tab, Query: st.Query, ID: recID}
-	case "open_field_sens":
-		recID, _, _ := strings.Cut(arg, ":")
-		st = pageState{Screen: screenSensitivity, Tab: st.Tab, Query: st.Query, ID: recID}
+		st = pageState{Screen: screenRecord, Query: st.Query, ID: recID}
+	case "side":
+		switch arg {
+		case "record_new", "empty_record_new":
+			st = pageState{Screen: screenRecordForm, Query: st.Query}
+		case "security":
+			st = pageState{Screen: screenSecurity, Query: st.Query}
+		case "lock_now":
+			return app.handleLockNowAction(&st, open, request, l)
+		default:
+			return nil, &ext.Error{Code: "invalid", Message: "Unknown sidebar action"}
+		}
 	case "nav":
 		switch {
+		case arg == "mycard_edit":
+			st = pageState{Screen: screenMyCardEdit, Query: st.Query}
 		case arg == "security":
-			st = pageState{Screen: screenSecurity, Tab: st.Tab}
+			st = pageState{Screen: screenSecurity, Query: st.Query}
 		case arg == "subjects":
-			st = pageState{Screen: screenSubjects, Tab: st.Tab}
+			st = pageState{Screen: screenSubjects, Query: st.Query}
 		case arg == "subject_new":
-			st = pageState{Screen: screenSubjectForm, Tab: st.Tab}
+			st = pageState{Screen: screenSubjectForm, Query: st.Query}
 		case strings.HasPrefix(arg, "subject_edit:"):
-			st = pageState{Screen: screenSubjectForm, Tab: st.Tab, ID: strings.TrimPrefix(arg, "subject_edit:")}
+			st = pageState{Screen: screenSubjectForm, Query: st.Query, ID: strings.TrimPrefix(arg, "subject_edit:")}
 		case arg == "record_new":
-			st = pageState{Screen: screenRecordForm, Tab: st.Tab}
+			st = pageState{Screen: screenRecordForm, Query: st.Query}
 		case strings.HasPrefix(arg, "record_new:"):
-			st = pageState{Screen: screenRecordForm, Tab: st.Tab, TemplateID: strings.TrimPrefix(arg, "record_new:")}
+			st = pageState{Screen: screenRecordForm, Query: st.Query, TemplateID: strings.TrimPrefix(arg, "record_new:")}
 		case strings.HasPrefix(arg, "record_edit:"):
-			st = pageState{Screen: screenRecordForm, Tab: st.Tab, Query: st.Query, ID: strings.TrimPrefix(arg, "record_edit:")}
-		case arg == "profile_new":
-			st = pageState{Screen: screenProfileForm, Tab: st.Tab}
-		case strings.HasPrefix(arg, "profile_edit:"):
-			st = pageState{Screen: screenProfileForm, Tab: st.Tab, Query: st.Query, ID: strings.TrimPrefix(arg, "profile_edit:")}
+			st = pageState{Screen: screenRecordForm, Query: st.Query, ID: strings.TrimPrefix(arg, "record_edit:")}
 		case strings.HasPrefix(arg, "sensitivity:"):
-			st = pageState{Screen: screenSensitivity, Tab: st.Tab, Query: st.Query, ID: strings.TrimPrefix(arg, "sensitivity:")}
+			st = pageState{Screen: screenSensitivity, Query: st.Query, ID: strings.TrimPrefix(arg, "sensitivity:")}
 		default:
 			return nil, &ext.Error{Code: "invalid", Message: "Unknown navigation target"}
 		}
 	case "lock_now":
-		if app.lockNow() {
-			return &wire.ActionResult{
-				View: renderPassphraseUnlockView(
-					l.t("资料库已立即锁定，输入主密码可重新解锁。", "Vault locked. Enter your master passphrase to unlock again."),
-					wire.ToneNeutral, false, l,
-				),
-				Toast: l.t("资料库已锁定", "Vault locked"),
-			}, nil
-		}
-		st.Screen = screenSecurity
-		st.Notice = l.t("当前处于免密模式，启用主密码保护后可使用立即锁定与自动锁定。", "Immediate lock is available when master passphrase mode is enabled.")
-		st.NoticeTone = wire.ToneCaution
+		return app.handleLockNowAction(&st, open, request, l)
 	case "enable_passphrase":
 		st.Screen = screenSecurity
 		toast = app.handleEnablePassphrase(request, &st, l)
@@ -450,10 +431,10 @@ func (app *vaultApp) action(_ context.Context, request *ext.UIRequest) (*wire.Ac
 		}
 	case "toggle_pin_record":
 		toast = app.handleTogglePinRecord(svc, &st, arg, l)
-	case "toggle_pin_profile":
-		toast = app.handleTogglePinProfile(svc, &st, arg, l)
 	case "set_sens", "set_sens_confirm":
 		toast = app.handleSetSensitivity(svc, &st, arg, verb == "set_sens_confirm", l)
+	case "save_mycard":
+		toast = app.handleSaveMyCard(svc, request, &st, l)
 	case "save_subject":
 		toast = app.handleSaveSubject(svc, request, &st, l)
 	case "delete_subject":
@@ -462,19 +443,30 @@ func (app *vaultApp) action(_ context.Context, request *ext.UIRequest) (*wire.Ac
 		toast = app.handleSaveRecord(svc, request, &st, l)
 	case "delete_record":
 		toast = app.handleDeleteRecord(svc, &st, arg, l)
-	case "save_profile":
-		toast = app.handleSaveProfile(svc, request, &st, l)
 	case "delete_profile":
 		toast = app.handleDeleteProfile(svc, &st, arg, l)
-	case "reload_form":
-		st.Notice = l.t("已刷新到最新版本，请重新确认后保存。", "Reloaded the latest version. Review before saving.")
-		st.NoticeTone = wire.ToneNeutral
 	default:
 		return nil, &ext.Error{Code: "invalid", Message: "Unknown action"}
 	}
 
 	view := app.renderState(open, request, st, l)
 	return &wire.ActionResult{View: view, Toast: toast}, nil
+}
+
+func (app *vaultApp) handleLockNowAction(st *pageState, open openResult, request *ext.UIRequest, l uiLang) (*wire.ActionResult, error) {
+	if app.lockNow() {
+		return &wire.ActionResult{
+			View: renderPassphraseUnlockView(
+				l.t("资料库已立即锁定，输入主密码可重新解锁。", "Vault locked. Enter your master passphrase to unlock again."),
+				wire.ToneNeutral, false, l,
+			),
+			Toast: l.t("资料库已锁定", "Vault locked"),
+		}, nil
+	}
+	st.Screen = screenSecurity
+	st.Notice = l.t("当前处于免密模式，启用主密码保护后可使用立即锁定与自动锁定。", "Immediate lock is available when master passphrase mode is enabled.")
+	st.NoticeTone = wire.ToneCaution
+	return &wire.ActionResult{View: app.renderState(open, request, *st, l)}, nil
 }
 
 func (app *vaultApp) handleUnlockAction(request *ext.UIRequest, l uiLang) (*wire.ActionResult, error) {
@@ -504,7 +496,7 @@ func (app *vaultApp) handleUnlockAction(request *ext.UIRequest, l uiLang) (*wire
 			View: renderPassphraseUnlockView(msg, wire.ToneDanger, false, l),
 		}, nil
 	}
-	st := pageState{Screen: screenHome, Tab: tabAll}
+	st := pageState{Screen: screenHome}
 	return &wire.ActionResult{
 		View:  app.renderState(open, request, st, l),
 		Toast: l.t("资料库已解锁", "Vault unlocked"),
@@ -535,7 +527,6 @@ func renderPassphraseUnlockView(notice, noticeTone string, autoLocked bool, l ui
 				Subtitle: l.t("本地 AES-256-GCM 加密 · 15 分钟无操作自动锁定", "Local AES-256-GCM encryption · 15-minute idle auto-lock"),
 				Badges: []wire.Badge{
 					{Text: l.t("已锁定", "Locked"), Tone: wire.ToneCaution},
-					{Text: l.t("仅本地解密", "Local only"), Tone: wire.ToneNeutral},
 				},
 			},
 			{
@@ -690,334 +681,787 @@ func (app *vaultApp) renderState(open openResult, request *ext.UIRequest, st pag
 	if err != nil {
 		return app.renderBlockedView(openResult{status: classifyStoreError(err), vaultExists: true}, l)
 	}
+	card, err := svc.MyCard()
+	if err != nil {
+		return app.renderBlockedView(openResult{status: classifyStoreError(err), vaultExists: true}, l)
+	}
+	st.Version = owner.Version
 
-	var view *wire.View
+	var alerts []vault.ExpiryAlert
+	if list, err := svc.ExpiryAlerts(app.currentTime(), expiryAlertWindowDays); err == nil {
+		alerts = list
+	}
+	alertMap := make(map[string]vault.ExpiryAlert, len(alerts))
+	for _, a := range alerts {
+		alertMap[a.RecordID] = a
+	}
+
+	// Build Left Pane (PaneSide): navigation, My Card, pinned, 3 calm groups, legacy profiles if any, utilities.
+	var searchHits []vault.Hit
+	var searchErr bool
+	if st.Query != "" {
+		if res, err := svc.Search(st.Query, vault.ChannelOwnerUI); err == nil {
+			searchHits = res.Hits
+		} else {
+			searchErr = true
+		}
+	}
+	sideSections := app.renderSidePane(open, owner, card, alertMap, searchHits, searchErr, &st, l)
+
+	// Build Right Pane (PaneMain): currently selected screen.
+	var title string
+	var mainSections []wire.Section
+
 	switch st.Screen {
+	case screenMyCardEdit:
+		title, mainSections = renderMyCardForm(request, card, &st, l)
+	case screenMyCard:
+		if isMyCardEmpty(card) {
+			title, mainSections = renderMyCardForm(request, card, &st, l)
+		} else {
+			title, mainSections = app.renderMyCardDetail(svc, request, owner, card, alerts, &st, l)
+		}
 	case screenSecurity:
-		st.Version = owner.Version
-		view = app.renderSecurityView(open, owner, &st, l)
+		title, mainSections = app.renderSecurityView(open, owner, &st, l)
 	case screenProfile:
 		if p, ok := findProfile(owner.Profiles, st.ID); ok {
-			st.Version = owner.Version
-			view = app.renderProfileDetail(svc, request, owner, p, &st, l)
+			title, mainSections = app.renderLegacyProfileDetail(svc, request, owner, p, &st, l)
 		} else {
-			st = pageState{Screen: screenHome, Tab: st.Tab, Query: st.Query}
+			st = pageState{Screen: screenHome, Query: st.Query, Version: owner.Version}
 		}
 	case screenRecord:
 		if r, ok := findRecord(owner.Records, st.ID); ok {
-			st.Version = owner.Version
-			view = app.renderRecordDetail(svc, request, owner, r, &st, l)
+			title, mainSections = app.renderRecordDetail(svc, request, owner, r, alertMap, &st, l)
 		} else {
-			st = pageState{Screen: screenHome, Tab: st.Tab, Query: st.Query}
+			st = pageState{Screen: screenHome, Query: st.Query, Version: owner.Version}
 		}
 	case screenSensitivity:
 		if r, ok := findRecord(owner.Records, st.ID); ok {
-			st.Version = owner.Version
-			view = renderSensitivityView(r, &st, l)
+			title, mainSections = renderSensitivityView(r, &st, l)
 		} else {
-			st = pageState{Screen: screenHome, Tab: st.Tab, Query: st.Query}
+			st = pageState{Screen: screenHome, Query: st.Query, Version: owner.Version}
 		}
 	case screenSubjects:
-		st.Version = owner.Version
-		view = renderSubjectsView(owner, &st, l)
+		title, mainSections = renderSubjectsView(owner, &st, l)
 	case screenSubjectForm:
-		st.Version = owner.Version
-		view = renderSubjectForm(owner, &st, l)
+		title, mainSections = renderSubjectForm(owner, &st, l)
 	case screenRecordForm:
-		st.Version = owner.Version
-		view = renderRecordForm(svc, request, owner, &st, l)
-	case screenProfileForm:
-		st.Version = owner.Version
-		view = renderProfileForm(owner, &st, l)
+		title, mainSections = renderRecordForm(svc, request, owner, card, &st, l)
 	}
 
-	if view == nil {
+	if len(mainSections) == 0 {
 		st.Screen = screenHome
 		st.Reveal = false
 		st.Version = owner.Version
-		view = app.renderHomeView(open, owner, &st, l)
+		if st.Query != "" {
+			title, mainSections = app.renderSearchDefaultMain(svc, request, owner, alertMap, searchHits, searchErr, &st, l)
+		} else if isMyCardEmpty(card) {
+			title, mainSections = renderMyCardForm(request, card, &st, l)
+		} else {
+			title, mainSections = app.renderMyCardDetail(svc, request, owner, card, alerts, &st, l)
+		}
 	}
+
 	if !app.touchActivity(open) {
 		return renderPassphraseUnlockView("", "", app.wasAutoLocked(), l)
 	}
 	st.clean()
-	view.State = ext.EncodeState(st)
-	return view
-}
+	if title == "" {
+		title = l.appTitle()
+	}
 
-func (app *vaultApp) renderHomeView(open openResult, owner vault.OwnerState, st *pageState, l uiLang) *wire.View {
-	svc := open.service
-	passphraseMode := open.store != nil && open.store.KeyMode() == store.KeyModePassphrase
-	filter := homeFilter(owner, st.Tab, l)
-	tabs, extraCategory := homeTabs(owner, filter.Value, l)
-	view := &wire.View{
-		Title: l.appTitle(),
+	sections := make([]wire.Section, 0, len(sideSections)+len(mainSections))
+	sections = append(sections, sideSections...)
+	sections = append(sections, mainSections...)
+
+	return &wire.View{
+		Title:  title,
+		Layout: wire.LayoutSplit,
 		Search: &wire.Search{
-			Placeholder: l.t("搜别名、标签、标题、省市区、尾号…", "Search alias, tags, title, region, last 4…"),
+			Placeholder: l.t("搜索资料、地址、快捷词、尾号…", "Search records, regions, keywords, last 4…"),
 			Value:       st.Query,
 			Action:      wire.Action{ID: "search"},
 		},
-		Filter: filter,
-		Tabs:   tabs,
+		Sections: sections,
+		State:    ext.EncodeState(st),
 	}
+}
 
-	if st.Notice != "" {
-		view.Sections = append(view.Sections, noticeSection(st.Notice, st.NoticeTone, l))
-	}
-	if extraCategory {
-		view.Sections = append(view.Sections, wire.Section{
-			Key: "category-reset",
-			Items: []wire.Component{{
-				Type: wire.ComponentButton, Key: "show-all", Title: l.t("查看全部", "Show all"),
-				Action: &wire.Action{ID: "show_all"},
-			}},
-		})
-	}
+func (app *vaultApp) renderSidePane(
+	open openResult,
+	owner vault.OwnerState,
+	card vault.MyCard,
+	alertMap map[string]vault.ExpiryAlert,
+	searchHits []vault.Hit,
+	searchErr bool,
+	st *pageState,
+	l uiLang,
+) []wire.Section {
+	passphraseMode := open.store != nil && open.store.KeyMode() == store.KeyModePassphrase
+	var sections []wire.Section
 
 	if st.Query != "" {
-		return renderSearchResults(svc, owner, view, st, l)
-	}
+		sections = append(sections, renderSideSearchSection(owner, alertMap, searchHits, searchErr, l))
+	} else {
+		// 1. Top entry: My Card
+		sections = append(sections, wire.Section{
+			Key:   "side-mycard",
+			Pane:  wire.PaneSide,
+			Items: []wire.Component{myCardSideRow(card, l)},
+		})
 
-	// First-use clean welcome when the vault has no records and no profiles yet.
-	if len(owner.Profiles) == 0 && len(owner.Records) == 0 {
-		modeBadge := wire.Badge{Text: l.t("AES-256-GCM 已解锁", "Encrypted · Ready"), Tone: wire.TonePositive}
-		if passphraseMode {
-			modeBadge = wire.Badge{Text: l.t("Argon2id 主密码已解锁", "Passphrase · Unlocked"), Tone: wire.TonePositive}
+		primaryIdentityID := primarySelfIdentityID(owner)
+
+		// 2. Optional Pinned section (shown ONLY when pinned items exist)
+		var pinnedItems []wire.Component
+		var unpinnedProfiles []vault.ProfileInfo
+		for _, p := range owner.Profiles {
+			if p.Pinned {
+				pinnedItems = append(pinnedItems, sideProfileRow(p, "open_pinned_profile", l))
+			} else {
+				unpinnedProfiles = append(unpinnedProfiles, p)
+			}
 		}
-		emptyItems := []wire.Component{
-			{
-				Type:     wire.ComponentHeader,
-				Key:      "empty-header",
-				Title:    l.appTitle(),
-				Subtitle: l.t("本地加密管理收件、银行卡、证件、开票与紧急资料，默认掩码防肩窥", "Locally encrypted addresses, bank cards, documents, invoices and health info, masked by default"),
-				Badges: []wire.Badge{
-					modeBadge,
-					{Text: l.t("默认从严密级", "Conservative L1–L3"), Tone: wire.ToneNeutral},
-				},
-			},
-			{
-				Type:   wire.ComponentEmpty,
-				Key:    "empty-cta",
-				Icon:   wire.NavIconLock,
-				Title:  l.t("资料库还是空的", "Your vault is empty"),
-				Detail: l.t("先添加一条姓名、手机、地址、银行卡或证件记录，再组合成常用场景，3 秒完成复制填表。", "Add your first identity, contact, address, bank card, or document record, then combine them into pinned profiles for 3-second form filling."),
-				Button: &wire.EmptyButton{
-					Title:  l.t("新建第一条记录", "Add first record"),
-					Action: wire.Action{ID: "nav:record_new"},
-				},
-			},
-			{
-				Type:   wire.ComponentButton,
-				Key:    "empty-subjects",
-				Title:  l.t("主体管理（人物 / 组织）", "Manage subjects"),
-				Action: &wire.Action{ID: "nav:subjects"},
-			},
-			{
-				Type:   wire.ComponentButton,
-				Key:    "empty-security",
-				Title:  l.t("安全与密钥设置", "Security & key settings"),
-				Action: &wire.Action{ID: "nav:security"},
-			},
+
+		var everyday, finance, more []vault.RecordInfo
+		for _, r := range owner.Records {
+			if r.Pinned {
+				pinnedItems = append(pinnedItems, sideRecordRow(r, "open_pinned_record", alertMap, l))
+				continue
+			}
+			// Primary self identity is represented directly by My Card at the top of the sidebar.
+			if r.ID == primaryIdentityID {
+				continue
+			}
+			switch r.TemplateID {
+			case "address", "invoice", "contact":
+				everyday = append(everyday, r)
+			case "document", "bank_card", "utility_account":
+				finance = append(finance, r)
+			default:
+				more = append(more, r)
+			}
 		}
-		if passphraseMode {
-			emptyItems = append(emptyItems, wire.Component{
-				Type:   wire.ComponentButton,
-				Key:    "empty-lock-now",
-				Title:  l.t("立即锁定", "Lock now"),
-				Action: &wire.Action{ID: "lock_now"},
+
+		if len(pinnedItems) > 0 {
+			sections = append(sections, wire.Section{
+				Key:   "side-pinned",
+				Pane:  wire.PaneSide,
+				Title: l.t("常用置顶", "Pinned"),
+				Items: pinnedItems,
 			})
 		}
-		view.Sections = append(view.Sections, wire.Section{
-			Key:   "home-empty",
-			Items: emptyItems,
-		})
-		return view
-	}
 
-	switch st.Tab {
-	case tabProfiles:
-		items := profileRows(owner.Profiles, "open_profile", l)
-		if len(items) == 0 {
-			items = []wire.Component{{
-				Type:   wire.ComponentEmpty,
-				Key:    "empty-profiles",
-				Icon:   wire.NavIconStar,
-				Title:  l.t("还没有使用场景", "No profiles yet"),
-				Detail: l.t("把姓名、手机号与地址绑定成一个场景（如「公司收件」「家里美团」），一键切换三合一或仅门牌复制。", "Bind records into a reusable profile like Work Delivery or Billing to switch presets and copy in one tap."),
-				Button: &wire.EmptyButton{Title: l.t("新建使用场景", "New profile"), Action: wire.Action{ID: "nav:profile_new"}},
-			}}
-		}
-		sec := wire.Section{
-			Key:   "tab-profiles",
-			Title: l.t("使用场景", "Profiles"),
-			Icon:  wire.NavIconStar,
-			Items: items,
-		}
-		if len(owner.Profiles) > 0 {
-			sec.Link = &wire.SectionLink{Title: l.t("新建场景", "New profile"), Action: wire.Action{ID: "nav:profile_new"}}
-		}
-		view.Sections = append(view.Sections, sec)
-		return view
+		// 3. Three calm real-item sections (only showing non-empty sections)
+		sortGroupRecords(everyday, []string{"address", "invoice", "contact"})
+		sortGroupRecords(finance, []string{"document", "bank_card", "utility_account"})
+		sortGroupRecords(more, []string{"key_contact", "emergency_health", "custom", "identity"})
 
-	case tabAll:
-		// Handled below.
+		if len(everyday) > 0 {
+			sections = append(sections, wire.Section{
+				Key:   "side-group-everyday",
+				Pane:  wire.PaneSide,
+				Title: l.t("常用填表", "Everyday Forms"),
+				Items: sideRecordRows(everyday, "open_record", alertMap, l),
+			})
+		}
+		if len(finance) > 0 {
+			sections = append(sections, wire.Section{
+				Key:   "side-group-finance",
+				Pane:  wire.PaneSide,
+				Title: l.t("证件与金融", "Documents & Finance"),
+				Items: sideRecordRows(finance, "open_record", alertMap, l),
+			})
+		}
+		if len(more) > 0 {
+			sections = append(sections, wire.Section{
+				Key:   "side-group-more",
+				Pane:  wire.PaneSide,
+				Title: l.t("亲友与补充", "People & More"),
+				Items: sideRecordRows(more, "open_record", alertMap, l),
+			})
+		}
 
-	default:
-		if _, ok := findTemplate(st.Tab); ok {
-			filtered := filterRecordsByTemplate(owner.Records, st.Tab)
-			items := recordRows(filtered, "open_record", l)
-			if len(items) == 0 {
-				items = []wire.Component{{
-					Type:   wire.ComponentEmpty,
-					Key:    "empty-cat-" + st.Tab,
-					Icon:   l.templateIcon(st.Tab),
-					Title:  l.t("暂无"+l.templateName(st.Tab)+"记录", "No "+l.templateName(st.Tab)+" records"),
-					Detail: l.t("点击下方按钮添加一条记录，默认采用偏安全密级保护。", "Add a record below with conservative default sensitivity."),
-					Button: &wire.EmptyButton{Title: l.t("新建"+l.templateName(st.Tab), "Add "+l.templateShort(st.Tab)), Action: wire.Action{ID: "nav:record_new:" + st.Tab}},
-				}}
+		// Single calm empty prompt when vault has zero categorized records
+		if len(pinnedItems) == 0 && len(everyday) == 0 && len(finance) == 0 && len(more) == 0 && len(unpinnedProfiles) == 0 {
+			sections = append(sections, wire.Section{
+				Key:  "side-empty",
+				Pane: wire.PaneSide,
+				Items: []wire.Component{{
+					Type:      wire.ComponentRow,
+					Key:       "side-empty-add",
+					Icon:      wire.NavIconPlus,
+					IconColor: "blue",
+					Title:     l.t("添加第一条常用资料", "Add your first record"),
+					Subtitle:  l.t("收货地址、发票抬头、证件或银行卡", "Address, invoice, document, or bank card"),
+					Action:    &wire.Action{ID: "side:empty_record_new"},
+				}},
+			})
+		}
+
+		// 4. Quiet legacy profiles tail section (shown ONLY if upgraded 0.1.x vault still contains profiles)
+		if len(unpinnedProfiles) > 0 {
+			items := make([]wire.Component, 0, len(unpinnedProfiles))
+			for _, p := range unpinnedProfiles {
+				items = append(items, sideProfileRow(p, "open_profile", l))
 			}
-			sec := wire.Section{
-				Key:   "tab-rec-" + st.Tab,
-				Title: l.templateName(st.Tab),
-				Icon:  l.templateIcon(st.Tab),
+			sections = append(sections, wire.Section{
+				Key:   "side-legacy-profiles",
+				Pane:  wire.PaneSide,
+				Title: l.t("旧版组合（只读）", "Legacy Profiles"),
 				Items: items,
-			}
-			if len(filtered) > 0 {
-				sec.Link = &wire.SectionLink{Title: l.t("新建", "Add"), Action: wire.Action{ID: "nav:record_new:" + st.Tab}}
-			}
-			view.Sections = append(view.Sections, sec)
-			return view
+			})
 		}
 	}
 
-	// Default tab: "all"
-	// 0. Non-sensitive document expiry alerts banner right at the top when any document is expired or expiring within 90 days.
-	if alerts, err := svc.ExpiryAlerts(app.currentTime(), expiryAlertWindowDays); err == nil && len(alerts) > 0 {
-		view.Sections = append(view.Sections, expiryAlertsSection(alerts, l))
-	}
-
-	// 1. Pinned high-frequency area right on the first screen.
-	var pinnedItems []wire.Component
-	var unpinnedProfiles []vault.ProfileInfo
-	for _, p := range owner.Profiles {
-		if p.Pinned {
-			pinnedItems = append(pinnedItems, profileRow(p, "open_pinned_profile", l))
-		} else {
-			unpinnedProfiles = append(unpinnedProfiles, p)
-		}
-	}
-	var unpinnedRecords []vault.RecordInfo
-	for _, r := range owner.Records {
-		if r.Pinned {
-			pinnedItems = append(pinnedItems, recordRow(r, "open_pinned_record", l))
-		} else {
-			unpinnedRecords = append(unpinnedRecords, r)
-		}
-	}
-	if len(pinnedItems) > 0 {
-		view.Sections = append(view.Sections, wire.Section{
-			Key:       "home-pinned",
-			Title:     l.t("常用置顶", "Pinned"),
-			Icon:      wire.NavIconStar,
-			IconColor: "amber",
-			Footer:    l.t("点开直接切换预设组合与勾选字段；所有 L2/L3 字段默认掩码展示。", "Tap to switch presets or select fields; L2/L3 values stay masked by default."),
-			Items:     pinnedItems,
-		})
-	}
-
-	// 2. Remaining profiles (or prompt to create one when records exist).
-	if len(unpinnedProfiles) > 0 {
-		view.Sections = append(view.Sections, wire.Section{
-			Key:   "home-profiles",
-			Title: l.t("使用场景", "Profiles"),
-			Icon:  wire.NavIconList,
-			Link:  &wire.SectionLink{Title: l.t("新建场景", "New profile"), Action: wire.Action{ID: "nav:profile_new"}},
-			Items: profileRows(unpinnedProfiles, "open_profile", l),
-		})
-	} else if len(owner.Profiles) == 0 {
-		view.Sections = append(view.Sections, wire.Section{
-			Key:   "home-profiles-prompt",
-			Title: l.t("使用场景", "Profiles"),
-			Icon:  wire.NavIconList,
-			Items: []wire.Component{{
-				Type:     wire.ComponentRow,
-				Key:      "create-first-profile",
-				Icon:     wire.NavIconPlus,
-				Title:    l.t("组合一个常用场景（如公司收件 / 开票）", "Create a usage profile (e.g. Work Delivery)"),
-				Subtitle: l.t("绑定多条记录后即可一键切换三合一、仅地址或仅手机号", "Bind records for 1-tap preset switching and copying"),
-				Action:   &wire.Action{ID: "nav:profile_new"},
-			}},
-		})
-	}
-
-	// 3. Remaining records.
-	if len(unpinnedRecords) > 0 {
-		view.Sections = append(view.Sections, wire.Section{
-			Key:   "home-records",
-			Title: l.t("资料记录", "Records"),
-			Icon:  wire.NavIconFolder,
-			Link:  &wire.SectionLink{Title: l.t("新建记录", "New record"), Action: wire.Action{ID: "nav:record_new"}},
-			Items: recordRows(unpinnedRecords, "open_record", l),
-		})
-	}
-
-	// 4. Compact quick management & security bar (ensuring unique action IDs with sections above).
-	secBadge := wire.Badge{Text: l.t("免密", "Vault key"), Tone: wire.ToneNeutral}
-	secSub := l.t("免密模式（vault_key）· 可升级主密码保护", "Key mode (vault_key) · Upgrade to passphrase")
-	if passphraseMode {
-		secBadge = wire.Badge{Text: l.t("主密码", "Passphrase"), Tone: wire.TonePositive}
-		secSub = l.t("Argon2id 主密码保护 · 15 分钟无操作自动锁定", "Argon2id passphrase · 15m idle auto-lock")
-	}
-	manageItems := []wire.Component{
+	// 5. Compact bottom utility rows
+	utilItems := []wire.Component{
 		{
-			Type:     wire.ComponentRow,
-			Key:      "manage-security",
-			Icon:     wire.NavIconShield,
-			Title:    l.t("安全与密钥设置", "Security & key settings"),
-			Subtitle: secSub,
-			Badge:    &secBadge,
-			Action:   &wire.Action{ID: "nav:security"},
+			Type:      wire.ComponentRow,
+			Key:       "side-util-add",
+			Icon:      wire.NavIconPlus,
+			IconColor: "blue",
+			Title:     l.t("添加资料", "Add record"),
+			Action:    &wire.Action{ID: "side:record_new"},
 		},
 		{
 			Type:   wire.ComponentRow,
-			Key:    "manage-subjects",
-			Icon:   wire.NavIconPerson,
-			Title:  l.t("主体管理（人物 / 组织）", "Subjects (People & Orgs)"),
-			Value:  strconv.Itoa(len(owner.Subjects)),
-			Action: &wire.Action{ID: "nav:subjects"},
+			Key:    "side-util-security",
+			Icon:   wire.NavIconShield,
+			Title:  l.t("安全与设置", "Security & Settings"),
+			Action: &wire.Action{ID: "side:security"},
 		},
 	}
 	if passphraseMode {
-		manageItems = append(manageItems, wire.Component{
-			Type:   wire.ComponentButton,
-			Key:    "manage-lock-now",
-			Title:  l.t("立即锁定资料库", "Lock vault now"),
-			Action: &wire.Action{ID: "lock_now"},
+		utilItems = append(utilItems, wire.Component{
+			Type:   wire.ComponentRow,
+			Key:    "side-util-lock",
+			Icon:   wire.NavIconLock,
+			Title:  l.t("立即锁定", "Lock now"),
+			Action: &wire.Action{ID: "side:lock_now"},
 		})
 	}
-	if len(unpinnedRecords) == 0 {
-		manageItems = append(manageItems, wire.Component{
-			Type:   wire.ComponentButton,
-			Key:    "manage-new-record",
-			Title:  l.t("新建资料记录", "New record"),
-			Action: &wire.Action{ID: "nav:record_new"},
-		})
-	}
-	if len(unpinnedProfiles) == 0 && len(owner.Profiles) > 0 {
-		manageItems = append(manageItems, wire.Component{
-			Type:   wire.ComponentButton,
-			Key:    "manage-new-profile",
-			Title:  l.t("新建使用场景", "New profile"),
-			Action: &wire.Action{ID: "nav:profile_new"},
-		})
-	}
-	view.Sections = append(view.Sections, wire.Section{
-		Key:   "home-manage",
-		Title: l.t("管理与安全", "Manage & security"),
-		Icon:  wire.NavIconSettings,
-		Items: manageItems,
+	sections = append(sections, wire.Section{
+		Key:   "side-utilities",
+		Pane:  wire.PaneSide,
+		Items: utilItems,
 	})
-	return view
+	return sections
+}
+
+func renderSideSearchSection(
+	owner vault.OwnerState,
+	alertMap map[string]vault.ExpiryAlert,
+	hits []vault.Hit,
+	searchErr bool,
+	l uiLang,
+) wire.Section {
+	if searchErr {
+		return wire.Section{
+			Key:  "side-search-err",
+			Pane: wire.PaneSide,
+			Link: &wire.SectionLink{Title: l.t("清除", "Clear"), Action: wire.Action{ID: "clear_search"}},
+			Items: []wire.Component{{
+				Type:  wire.ComponentRow,
+				Key:   "side-search-err-row",
+				Icon:  wire.NavIconWarning,
+				Title: l.t("搜索失败，请重试", "Search failed"),
+			}},
+		}
+	}
+	if len(hits) == 0 {
+		return wire.Section{
+			Key:   "side-search-empty",
+			Pane:  wire.PaneSide,
+			Title: l.t("搜索结果", "Search Results"),
+			Link:  &wire.SectionLink{Title: l.t("清除", "Clear"), Action: wire.Action{ID: "clear_search"}},
+			Items: []wire.Component{{
+				Type:     wire.ComponentRow,
+				Key:      "side-search-none",
+				Icon:     wire.NavIconSearch,
+				Title:    l.t("没有匹配的资料", "No matching items"),
+				Subtitle: l.t("可搜名称、快捷词、省市区或尾号", "Try name, keywords, city, or last 4"),
+			}},
+		}
+	}
+
+	items := make([]wire.Component, 0, len(hits))
+	for _, hit := range hits {
+		if hit.ProfileID != "" {
+			items = append(items, wire.Component{
+				Type:     wire.ComponentRow,
+				Key:      "side-hit-p-" + hit.ProfileID,
+				Icon:     wire.NavIconList,
+				Title:    hit.Title,
+				Subtitle: l.t("旧版组合", "Legacy profile"),
+				Action:   &wire.Action{ID: "open_search_profile:" + hit.ProfileID},
+			})
+			continue
+		}
+		row := wire.Component{
+			Type:     wire.ComponentRow,
+			Key:      "side-hit-r-" + hit.RecordID,
+			Icon:     l.templateIcon(hit.TemplateID),
+			Title:    hit.Title,
+			Subtitle: l.templateName(hit.TemplateID),
+			Action:   &wire.Action{ID: "open_search_record:" + hit.RecordID},
+		}
+		if alert, ok := alertMap[hit.RecordID]; ok {
+			b := expiryAlertBadge(alert, l)
+			row.Badge = &b
+		}
+		items = append(items, row)
+	}
+	return wire.Section{
+		Key:   "side-search-results",
+		Pane:  wire.PaneSide,
+		Title: l.t(fmt.Sprintf("搜索结果（%d）", len(items)), fmt.Sprintf("Search Results (%d)", len(items))),
+		Link:  &wire.SectionLink{Title: l.t("清除", "Clear"), Action: wire.Action{ID: "clear_search"}},
+		Items: items,
+	}
+}
+
+func (app *vaultApp) renderSearchDefaultMain(
+	svc *vault.Service,
+	request *ext.UIRequest,
+	owner vault.OwnerState,
+	alertMap map[string]vault.ExpiryAlert,
+	hits []vault.Hit,
+	searchErr bool,
+	st *pageState,
+	l uiLang,
+) (string, []wire.Section) {
+	if !searchErr && len(hits) > 0 {
+		first := hits[0]
+		if first.RecordID != "" {
+			if r, ok := findRecord(owner.Records, first.RecordID); ok {
+				st.Screen = screenRecord
+				st.ID = r.ID
+				return app.renderRecordDetail(svc, request, owner, r, alertMap, st, l)
+			}
+		} else if first.ProfileID != "" {
+			if p, ok := findProfile(owner.Profiles, first.ProfileID); ok {
+				st.Screen = screenProfile
+				st.ID = p.ID
+				return app.renderLegacyProfileDetail(svc, request, owner, p, st, l)
+			}
+		}
+	}
+	return l.t("搜索结果", "Search Results"), []wire.Section{{
+		Key:  "main-search-empty",
+		Pane: wire.PaneMain,
+		Items: []wire.Component{{
+			Type:   wire.ComponentEmpty,
+			Key:    "main-search-no-match",
+			Icon:   wire.NavIconSearch,
+			Title:  l.t("没有匹配的资料", "No matching items"),
+			Detail: l.t("支持按名称、快捷词、省市区及手机号/税号/账号尾号搜索。", "Search by title, keywords, region, or last 4 digits."),
+		}},
+	}}
+}
+
+func primarySelfIdentityID(owner vault.OwnerState) string {
+	var best vault.RecordInfo
+	for _, r := range owner.Records {
+		if r.SubjectID != "subj_self" || r.TemplateID != "identity" {
+			continue
+		}
+		if best.ID == "" || (r.Pinned && !best.Pinned) || (r.Pinned == best.Pinned && r.ID < best.ID) {
+			best = r
+		}
+	}
+	return best.ID
+}
+
+func sortGroupRecords(records []vault.RecordInfo, templateOrder []string) {
+	rank := make(map[string]int, len(templateOrder))
+	for i, id := range templateOrder {
+		rank[id] = i
+	}
+	slices.SortStableFunc(records, func(a, b vault.RecordInfo) int {
+		ra, oka := rank[a.TemplateID]
+		if !oka {
+			ra = len(templateOrder)
+		}
+		rb, okb := rank[b.TemplateID]
+		if !okb {
+			rb = len(templateOrder)
+		}
+		return cmp.Or(cmp.Compare(ra, rb), cmp.Compare(a.Title, b.Title), cmp.Compare(a.ID, b.ID))
+	})
+}
+
+func myCardPublicName(card vault.MyCard) string {
+	if d := strings.TrimSpace(card.DisplayName); d != "" {
+		return d
+	}
+	if idx := strings.Index(card.PublicSummary, "姓名："); idx >= 0 {
+		rest := card.PublicSummary[idx+len("姓名："):]
+		for _, sep := range []string{" 手机号：", " 邮箱：", " 地区：", " 邮编："} {
+			if cut := strings.Index(rest, sep); cut >= 0 {
+				rest = rest[:cut]
+			}
+		}
+		if name := strings.TrimSpace(rest); name != "" && name != "****" {
+			return name
+		}
+	}
+	return deriveGreetingPreview(card.Name, card.Gender)
+}
+
+func maskPhoneForUI(phone string) string {
+	phone = strings.TrimSpace(phone)
+	if len(phone) == 11 {
+		allDigits := true
+		for i := 0; i < len(phone); i++ {
+			if phone[i] < '0' || phone[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			return phone[:3] + "****" + phone[7:]
+		}
+	}
+	if phone == "" {
+		return ""
+	}
+	return "****"
+}
+
+func maskEmailForUI(email string) string {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return ""
+	}
+	at := strings.IndexByte(email, '@')
+	if at <= 0 || at >= len(email)-1 {
+		return "****"
+	}
+	initial, _ := utf8.DecodeRuneInString(email)
+	return string(initial) + "***" + email[at:]
+}
+
+func avatarInitials(publicName string, l uiLang) string {
+	publicName = strings.TrimSpace(publicName)
+	if publicName == "" {
+		return l.t("我", "Me")
+	}
+	r, _ := utf8.DecodeRuneInString(publicName)
+	if unicode.Is(unicode.Han, r) {
+		return string(r)
+	}
+	if unicode.IsLetter(r) || unicode.IsDigit(r) {
+		parts := strings.Fields(publicName)
+		if len(parts) >= 2 {
+			r1, _ := utf8.DecodeRuneInString(parts[0])
+			r2, _ := utf8.DecodeRuneInString(parts[1])
+			return strings.ToUpper(string(r1) + string(r2))
+		}
+		return strings.ToUpper(string(r))
+	}
+	return l.t("我", "Me")
+}
+
+func myCardSideRow(card vault.MyCard, l uiLang) wire.Component {
+	if isMyCardEmpty(card) {
+		return wire.Component{
+			Type:      wire.ComponentRow,
+			Key:       "side-nav-mycard",
+			Icon:      wire.NavIconPerson,
+			IconColor: "blue",
+			Title:     l.t("我的名片", "My Card"),
+			Subtitle:  l.t("设置称呼、手机号与邮箱", "Set up name, phone & email"),
+			Action:    &wire.Action{ID: "open_mycard"},
+		}
+	}
+	pubName := myCardPublicName(card)
+	title := l.t("我的名片", "My Card")
+	val := ""
+	if pubName != "" {
+		title = pubName
+		val = l.t("我的名片", "My Card")
+	}
+	var subParts []string
+	if mp := maskPhoneForUI(card.Phone); mp != "" {
+		subParts = append(subParts, mp)
+	}
+	if me := maskEmailForUI(card.Email); me != "" {
+		subParts = append(subParts, me)
+	}
+	if len(subParts) == 0 && card.DefaultCity != "" {
+		subParts = append(subParts, card.DefaultCity)
+	}
+	sub := strings.Join(subParts, " · ")
+	if sub == "" {
+		sub = l.t("我的名片", "My Card")
+	}
+	return wire.Component{
+		Type:     wire.ComponentRow,
+		Key:      "side-nav-mycard",
+		Avatar:   &wire.Avatar{Text: avatarInitials(pubName, l)},
+		Title:    title,
+		Subtitle: sub,
+		Value:    val,
+		Action:   &wire.Action{ID: "open_mycard"},
+	}
+}
+
+func sideRecordRows(records []vault.RecordInfo, actionPrefix string, alertMap map[string]vault.ExpiryAlert, l uiLang) []wire.Component {
+	out := make([]wire.Component, 0, len(records))
+	for _, r := range records {
+		out = append(out, sideRecordRow(r, actionPrefix, alertMap, l))
+	}
+	return out
+}
+
+func sideRecordRow(r vault.RecordInfo, actionPrefix string, alertMap map[string]vault.ExpiryAlert, l uiLang) wire.Component {
+	row := wire.Component{
+		Type:     wire.ComponentRow,
+		Key:      "side-" + actionPrefix + "-" + r.ID,
+		Icon:     l.templateIcon(r.TemplateID),
+		Title:    r.Title,
+		Subtitle: calmRecordSubtitle(r, alertMap, l),
+		Action:   &wire.Action{ID: actionPrefix + ":" + r.ID},
+	}
+	if r.Pinned {
+		row.IconColor = "amber"
+	}
+	// Surface status badge ONLY on expiring/expired documents.
+	if alert, ok := alertMap[r.ID]; ok {
+		b := expiryAlertBadge(alert, l)
+		row.Badge = &b
+		if alert.DaysLeft <= 0 {
+			row.IconColor = "red"
+		} else {
+			row.IconColor = "amber"
+		}
+	}
+	return row
+}
+
+func sideProfileRow(p vault.ProfileInfo, actionPrefix string, l uiLang) wire.Component {
+	row := wire.Component{
+		Type:     wire.ComponentRow,
+		Key:      "side-" + actionPrefix + "-" + p.ID,
+		Icon:     wire.NavIconList,
+		Title:    p.Title,
+		Subtitle: l.t("旧版组合", "Legacy profile"),
+		Action:   &wire.Action{ID: actionPrefix + ":" + p.ID},
+	}
+	if p.Pinned {
+		row.Icon = wire.NavIconStar
+		row.IconColor = "amber"
+	}
+	return row
+}
+
+// calmRecordSubtitle returns a concise, privacy-safe subtitle for a record row or header
+// without ever leaking unmasked L2/L3 plaintext.
+func calmRecordSubtitle(r vault.RecordInfo, alertMap map[string]vault.ExpiryAlert, l uiLang) string {
+	if alert, ok := alertMap[r.ID]; ok {
+		return l.t("到期：", "Expires: ") + alert.ExpiryDate
+	}
+	maskedByKey := make(map[string]string, len(r.Fields))
+	for _, f := range r.Fields {
+		maskedByKey[f.Key] = f.MaskedValue
+	}
+	switch r.TemplateID {
+	case "contact":
+		var parts []string
+		if v := maskedByKey["phone"]; v != "" && v != "****" {
+			parts = append(parts, v)
+		}
+		if v := maskedByKey["email"]; v != "" && v != "****" {
+			parts = append(parts, v)
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, " · ")
+		}
+	case "address":
+		if v := maskedByKey["phone"]; v != "" && v != "****" {
+			return l.templateName(r.TemplateID) + " · " + v
+		}
+	case "invoice":
+		if v := maskedByKey["tax_id"]; v != "" && v != "****" {
+			return l.t("税号 ", "Tax ID ") + v
+		}
+	case "bank_card":
+		if v := maskedByKey["card_number"]; v != "" && v != "****" {
+			return v
+		}
+	case "document":
+		if v := maskedByKey["doc_number"]; v != "" && v != "****" {
+			return v
+		}
+	case "utility_account":
+		if v := maskedByKey["account_number"]; v != "" && v != "****" {
+			return v
+		}
+	case "key_contact":
+		if v := maskedByKey["phone"]; v != "" && v != "****" {
+			return v
+		}
+	case "emergency_health":
+		if v := maskedByKey["emergency_contact_phone"]; v != "" && v != "****" {
+			return l.t("紧急电话 ", "SOS ") + v
+		}
+	}
+	if kw := joinKeywords(r.Alias, r.Tags); kw != "" {
+		return kw
+	}
+	return l.templateName(r.TemplateID)
+}
+
+func (app *vaultApp) renderMyCardDetail(
+	svc *vault.Service,
+	request *ext.UIRequest,
+	owner vault.OwnerState,
+	card vault.MyCard,
+	alerts []vault.ExpiryAlert,
+	st *pageState,
+	l uiLang,
+) (string, []wire.Section) {
+	deviceDenied := false
+	if st.Reveal && !isTrustedDevice(string(request.ViewerDeviceID)) {
+		st.Reveal = false
+		deviceDenied = true
+	}
+
+	var sections []wire.Section
+	if st.Notice != "" {
+		sections = append(sections, noticeSection(st.Notice, st.NoticeTone, l))
+	} else if deviceDenied {
+		sections = append(sections, noticeSection(
+			l.t("无法确认当前设备身份，已拒绝显示原文。请在已配对的设备上重新打开。", "Device identity could not be verified. Plaintext reveal was denied; reopen on a paired device."),
+			wire.ToneDanger, l,
+		))
+	}
+
+	pubName := myCardPublicName(card)
+	headTitle := cmp.Or(pubName, l.t("我的名片", "My Card"))
+	if st.Reveal && card.Name != "" {
+		headTitle = card.Name
+	}
+	headSub := l.t("我的名片", "My Card")
+	if card.DefaultCity != "" {
+		headSub += " · " + card.DefaultCity
+	}
+
+	sections = append(sections, wire.Section{
+		Key:  "mc-head",
+		Pane: wire.PaneMain,
+		Link: &wire.SectionLink{Title: l.t("编辑", "Edit"), Action: wire.Action{ID: "nav:mycard_edit"}},
+		Items: []wire.Component{{
+			Type:     wire.ComponentHeader,
+			Key:      "mc-header",
+			Avatar:   &wire.Avatar{Text: avatarInitials(pubName, l)},
+			Title:    headTitle,
+			Subtitle: headSub,
+		}},
+	})
+
+	// Card fields section (masked by default; quick reveal + inline-code copy on trusted device)
+	var rows []wire.Component
+	var chips []chipPair
+	if card.Name != "" {
+		val := cmp.Or(pubName, "****")
+		if st.Reveal {
+			val = card.Name
+			chips = append(chips, chipPair{l.t("姓名", "Name"), card.Name})
+		}
+		rows = append(rows, wire.Component{Type: wire.ComponentRow, Key: "mc-row-name", Title: l.t("姓名", "Name"), Value: val})
+	}
+	if card.Gender != "" {
+		rows = append(rows, wire.Component{Type: wire.ComponentRow, Key: "mc-row-gender", Title: l.t("性别", "Gender"), Value: l.genderLabel(card.Gender)})
+	}
+	if card.DisplayName != "" {
+		rows = append(rows, wire.Component{Type: wire.ComponentRow, Key: "mc-row-display", Title: l.t("对外称呼", "Display Name"), Value: card.DisplayName})
+		if st.Reveal {
+			chips = append(chips, chipPair{l.t("对外称呼", "Display Name"), card.DisplayName})
+		}
+	}
+	if card.Phone != "" {
+		val := maskPhoneForUI(card.Phone)
+		if st.Reveal {
+			val = card.Phone
+			chips = append(chips, chipPair{l.t("常用手机号", "Mobile Phone"), card.Phone})
+		}
+		rows = append(rows, wire.Component{Type: wire.ComponentRow, Key: "mc-row-phone", Title: l.t("常用手机号", "Mobile Phone"), Value: val})
+	}
+	if card.Email != "" {
+		val := maskEmailForUI(card.Email)
+		if st.Reveal {
+			val = card.Email
+			chips = append(chips, chipPair{l.t("常用邮箱", "Email"), card.Email})
+		}
+		rows = append(rows, wire.Component{Type: wire.ComponentRow, Key: "mc-row-email", Title: l.t("常用邮箱", "Email"), Value: val})
+	}
+
+	if st.Reveal && len(chips) > 0 {
+		rows = append(rows,
+			wire.Component{
+				Type: wire.ComponentMarkdown,
+				Key:  "mc-chips",
+				Text: formatChipsMarkdown(chips),
+			},
+			wire.Component{
+				Type:  wire.ComponentText,
+				Key:   "mc-chips-caption",
+				Style: wire.TextStyleCaption,
+				Text:  l.t("点击任意高亮字段值可直接复制单项", "Tap any highlighted field value to copy it individually"),
+			},
+			wire.Component{
+				Type:   wire.ComponentButton,
+				Key:    "mc-hide-btn",
+				Title:  l.t("隐藏原文", "Hide plaintext"),
+				Action: &wire.Action{ID: "reveal:off"},
+			},
+		)
+	} else if hasMyCardSensitiveData(card) {
+		rows = append(rows, wire.Component{
+			Type:   wire.ComponentButton,
+			Key:    "mc-reveal-btn",
+			Title:  l.t("显示原文并复制", "Reveal to copy"),
+			Action: &wire.Action{ID: "reveal:on"},
+		})
+	}
+
+	if len(rows) > 0 {
+		sections = append(sections, wire.Section{
+			Key:   "mc-fields",
+			Pane:  wire.PaneMain,
+			Title: l.t("基本资料", "Contact Info"),
+			Items: rows,
+		})
+	}
+
+	// Quiet transparency line
+	if summary := strings.TrimSpace(card.PublicSummary); summary != "" {
+		row := wire.Component{
+			Type:     wire.ComponentRow,
+			Key:      "mc-public-summary",
+			Icon:     wire.NavIconShield,
+			Title:    l.t("对话默认摘要", "Default chat summary"),
+			Subtitle: summary,
+		}
+		if id := primarySelfIdentityID(owner); id != "" {
+			row.Value = l.t("密级与权限", "Permissions")
+			row.Action = &wire.Action{ID: "nav:sensitivity:" + id}
+		}
+		sections = append(sections, wire.Section{
+			Key:   "mc-privacy",
+			Pane:  wire.PaneMain,
+			Items: []wire.Component{row},
+		})
+	}
+
+	// Non-sensitive expiry alerts on overview when documents are expiring/expired
+	if len(alerts) > 0 {
+		sections = append(sections, expiryAlertsSection(alerts, l))
+	}
+
+	return l.t("我的名片", "My Card"), sections
 }
 
 func expiryAlertBadge(alert vault.ExpiryAlert, l uiLang) wire.Badge {
@@ -1041,7 +1485,7 @@ func expiryAlertBadge(alert vault.ExpiryAlert, l uiLang) wire.Badge {
 	}
 }
 
-// expiryAlertsSection renders a compact, non-sensitive document expiry banner.
+// expiryAlertsSection renders a compact, non-sensitive document expiry section.
 // It uses only ExpiryAlert metadata (doc_type, expiry_date, days_left) and never displays doc_number or any L3 value.
 func expiryAlertsSection(alerts []vault.ExpiryAlert, l uiLang) wire.Section {
 	hasExpired := false
@@ -1079,21 +1523,22 @@ func expiryAlertsSection(alerts []vault.ExpiryAlert, l uiLang) wire.Section {
 	}
 	return wire.Section{
 		Key:       "home-expiry-alerts",
+		Pane:      wire.PaneMain,
 		Title:     l.t(fmt.Sprintf("证件到期提醒（%d）", len(alerts)), fmt.Sprintf("Document expiry alerts (%d)", len(alerts))),
 		Icon:      wire.NavIconWarning,
 		IconColor: secColor,
-		Footer:    l.t("点击证件进入详情页核对或更新；提醒卡片绝不展示证件号等 L3 敏感信息。", "Tap a document to view or update details; document numbers and L3 fields are never displayed here."),
+		Footer:    l.t("点击证件查看或更新；提醒卡片不展示证件号。", "Tap a document to view or update; document numbers are never displayed here."),
 		Items:     items,
 	}
 }
 
-func (app *vaultApp) renderSecurityView(open openResult, owner vault.OwnerState, st *pageState, l uiLang) *wire.View {
+func (app *vaultApp) renderSecurityView(open openResult, owner vault.OwnerState, st *pageState, l uiLang) (string, []wire.Section) {
 	passphraseMode := open.store != nil && open.store.KeyMode() == store.KeyModePassphrase
 	keySt := app.configuredKeyStatus()
 
-	view := &wire.View{Title: l.t("安全与密钥设置", "Security & key settings")}
+	var sections []wire.Section
 	if st.Notice != "" {
-		view.Sections = append(view.Sections, noticeSection(st.Notice, st.NoticeTone, l))
+		sections = append(sections, noticeSection(st.Notice, st.NoticeTone, l))
 	}
 
 	// Section 1: Current protection status + immediate lock when in passphrase mode.
@@ -1107,13 +1552,12 @@ func (app *vaultApp) renderSecurityView(open openResult, owner vault.OwnerState,
 				Title:    l.t("Argon2id 主密码保护已启用", "Argon2id master passphrase enabled"),
 				Subtitle: l.t("主密码仅在本机内存派生密钥；每次解锁后 15 分钟无操作将自动重新锁定", "Derived locally in memory via Argon2id; auto-locks after 15 minutes of inactivity"),
 				Badges: []wire.Badge{
-					{Text: l.t("Argon2id 主密码", "Argon2id Passphrase"), Tone: wire.TonePositive},
-					{Text: l.t("15 分钟自动锁定", "15m auto-lock"), Tone: wire.ToneNeutral},
+					{Text: l.t("主密码已启用", "Passphrase active"), Tone: wire.TonePositive},
 				},
 				Facts: []wire.Fact{
-					{Label: l.t("当前保护模式", "Protection mode"), Value: l.t("Argon2id 主密码（已解锁）", "Argon2id passphrase (unlocked)")},
-					{Label: l.t("空闲自动锁定", "Idle auto-lock"), Value: l.t("15 分钟无操作自动锁定", "15 minutes idle")},
-					{Label: l.t("资料库版本", "Vault version"), Value: strconv.FormatUint(owner.Version, 10)},
+					{Label: l.t("保护模式", "Protection"), Value: l.t("Argon2id 主密码（已解锁）", "Argon2id passphrase (unlocked)")},
+					{Label: l.t("空闲锁定", "Auto-lock"), Value: l.t("15 分钟无操作", "15 minutes idle")},
+					{Label: l.t("资料版本", "Version"), Value: strconv.FormatUint(owner.Version, 10)},
 				},
 			},
 			wire.Component{
@@ -1133,29 +1577,42 @@ func (app *vaultApp) renderSecurityView(open openResult, owner vault.OwnerState,
 			Key:      "sec-header",
 			Title:    l.t("当前为免密模式（vault_key）", "Key mode active (vault_key)"),
 			Subtitle: l.t("由扩展设置中的 32 字节随机密钥解封本地数据密钥（DEK），适合高频日常使用", "Unlocked by the 32-byte random vault_key in extension settings for frictionless daily use"),
-			Badges: []wire.Badge{
-				{Text: l.t("免密模式", "Vault key"), Tone: wire.ToneNeutral},
-				{Text: l.t("可升级主密码", "Passphrase optional"), Tone: wire.ToneCaution},
-			},
 			Facts: []wire.Fact{
-				{Label: l.t("当前保护模式", "Protection mode"), Value: l.t("免密模式（vault_key）", "Key mode (vault_key)")},
+				{Label: l.t("保护模式", "Protection"), Value: l.t("免密模式（vault_key）", "Key mode (vault_key)")},
 				{Label: l.t("自动锁定", "Auto-lock"), Value: l.t("启用主密码后开启（15 分钟）", "Active after enabling passphrase (15m)")},
-				{Label: l.t("资料库版本", "Vault version"), Value: strconv.FormatUint(owner.Version, 10)},
+				{Label: l.t("资料版本", "Version"), Value: strconv.FormatUint(owner.Version, 10)},
 			},
 		})
 	}
-	view.Sections = append(view.Sections, wire.Section{
+	sections = append(sections, wire.Section{
 		Key:    "sec-status",
-		Link:   &wire.SectionLink{Title: l.t("返回首页", "Back"), Action: wire.Action{ID: "back:home"}},
+		Pane:   wire.PaneMain,
 		Footer: statusFooter,
 		Items:  statusItems,
+	})
+
+	// Subjects management entry (cleanly accessible from Settings without cluttering the sidebar)
+	sections = append(sections, wire.Section{
+		Key:   "sec-manage",
+		Pane:  wire.PaneMain,
+		Title: l.t("通用管理", "General"),
+		Items: []wire.Component{{
+			Type:     wire.ComponentRow,
+			Key:      "sec-subjects-row",
+			Icon:     wire.NavIconPerson,
+			Title:    l.t("归属人管理（本人 / 家人 / 公司）", "Subjects (People & Orgs)"),
+			Subtitle: l.t("仅在添加多位归属人后，表单中才会显示归属人选择项", "Subject selector appears in forms only when multiple subjects exist"),
+			Value:    strconv.Itoa(len(owner.Subjects)),
+			Action:   &wire.Action{ID: "nav:subjects"},
+		}},
 	})
 
 	if !passphraseMode {
 		// Enable master passphrase section
 		if owner.Version == 0 {
-			view.Sections = append(view.Sections, wire.Section{
+			sections = append(sections, wire.Section{
 				Key:   "sec-enable",
+				Pane:  wire.PaneMain,
 				Title: l.t("启用主密码保护", "Enable master passphrase"),
 				Icon:  wire.NavIconLock,
 				Items: []wire.Component{
@@ -1164,8 +1621,8 @@ func (app *vaultApp) renderSecurityView(open openResult, owner vault.OwnerState,
 						Style: wire.TextStyleBody,
 						Key:   "sec-enable-empty",
 						Text: l.t(
-							"资料库尚未写入加密文件 vault.pv。请先在首页新建第一条记录或主体，再返回此处启用主密码保护。",
-							"No encrypted vault.pv file exists yet. Create your first record or subject on the home screen before enabling a master passphrase.",
+							"资料库尚未写入加密文件 vault.pv。请先填写我的名片或新建第一条记录，再返回此处启用主密码保护。",
+							"No encrypted vault.pv file exists yet. Set up My Card or create your first record before enabling a master passphrase.",
 						),
 					},
 					{
@@ -1176,12 +1633,13 @@ func (app *vaultApp) renderSecurityView(open openResult, owner vault.OwnerState,
 					},
 				},
 			})
-			return view
+			return l.t("安全与设置", "Security & Settings"), sections
 		}
 
 		warnBadge := wire.Badge{Text: l.t("不可逆警示", "Important"), Tone: wire.ToneDanger}
-		view.Sections = append(view.Sections, wire.Section{
+		sections = append(sections, wire.Section{
 			Key:   "sec-enable",
+			Pane:  wire.PaneMain,
 			Title: l.t("启用主密码保护", "Enable master passphrase"),
 			Icon:  wire.NavIconLock,
 			Footer: l.t(
@@ -1240,12 +1698,13 @@ func (app *vaultApp) renderSecurityView(open openResult, owner vault.OwnerState,
 				},
 			},
 		})
-		return view
+		return l.t("安全与设置", "Security & Settings"), sections
 	}
 
-	// Passphrase mode: Section 2 (Change passphrase) + Section 3 (Disable passphrase).
-	view.Sections = append(view.Sections, wire.Section{
+	// Passphrase mode: Change passphrase + Disable passphrase.
+	sections = append(sections, wire.Section{
 		Key:   "sec-change",
+		Pane:  wire.PaneMain,
 		Title: l.t("修改主密码", "Change master passphrase"),
 		Icon:  wire.NavIconEdit,
 		Footer: l.t(
@@ -1288,8 +1747,9 @@ func (app *vaultApp) renderSecurityView(open openResult, owner vault.OwnerState,
 
 	if keySt != keyReady {
 		noKeyBadge := wire.Badge{Text: l.t("需先配置 vault_key", "vault_key required"), Tone: wire.ToneCaution}
-		view.Sections = append(view.Sections, wire.Section{
+		sections = append(sections, wire.Section{
 			Key:   "sec-disable",
+			Pane:  wire.PaneMain,
 			Title: l.t("关闭主密码并切回免密模式", "Disable passphrase (switch to key mode)"),
 			Icon:  wire.NavIconUnlock,
 			Items: []wire.Component{{
@@ -1305,12 +1765,13 @@ func (app *vaultApp) renderSecurityView(open openResult, owner vault.OwnerState,
 				Badge: &noKeyBadge,
 			}},
 		})
-		return view
+		return l.t("安全与设置", "Security & Settings"), sections
 	}
 
 	disBadge := wire.Badge{Text: l.t("切回免密", "Key mode"), Tone: wire.ToneCaution}
-	view.Sections = append(view.Sections, wire.Section{
+	sections = append(sections, wire.Section{
 		Key:   "sec-disable",
+		Pane:  wire.PaneMain,
 		Title: l.t("关闭主密码并切回免密模式", "Disable passphrase (switch to key mode)"),
 		Icon:  wire.NavIconUnlock,
 		Footer: l.t(
@@ -1362,7 +1823,7 @@ func (app *vaultApp) renderSecurityView(open openResult, owner vault.OwnerState,
 			},
 		},
 	})
-	return view
+	return l.t("安全与设置", "Security & Settings"), sections
 }
 
 func validPassphraseInput(pass string) bool {
@@ -1528,244 +1989,15 @@ func (app *vaultApp) handleDisablePassphrase(request *ext.UIRequest, st *pageSta
 	return l.t("已切回免密模式", "Switched to key mode")
 }
 
-func renderSearchResults(svc *vault.Service, owner vault.OwnerState, view *wire.View, st *pageState, l uiLang) *wire.View {
-	res, err := svc.Search(st.Query, vault.ChannelOwnerUI)
-	if err != nil {
-		view.Sections = append(view.Sections, noticeSection(l.t("搜索失败，请重试。", "Search failed. Please try again."), wire.ToneDanger, l))
-		return view
-	}
-	profileMap := make(map[string]vault.ProfileInfo, len(owner.Profiles))
-	for _, p := range owner.Profiles {
-		profileMap[p.ID] = p
-	}
-	recordMap := make(map[string]vault.RecordInfo, len(owner.Records))
-	for _, r := range owner.Records {
-		recordMap[r.ID] = r
-	}
-
-	var items []wire.Component
-	for _, hit := range res.Hits {
-		if hit.ProfileID != "" {
-			if st.Tab != tabAll && st.Tab != tabProfiles {
-				continue
-			}
-			row := wire.Component{
-				Type:     wire.ComponentRow,
-				Key:      "hit-p-" + hit.ProfileID,
-				Icon:     wire.NavIconStar,
-				Title:    hit.Title,
-				Subtitle: hit.Summary,
-				Action:   &wire.Action{ID: "open_profile:" + hit.ProfileID},
-			}
-			if p, ok := profileMap[hit.ProfileID]; ok {
-				b := l.maxSensitivityBadge(p.MaxSensitivity)
-				row.Badge = &b
-				if p.Pinned {
-					row.IconColor = "amber"
-				}
-			}
-			items = append(items, row)
-			continue
-		}
-		if st.Tab != tabAll && st.Tab != hit.TemplateID {
-			continue
-		}
-		row := wire.Component{
-			Type:     wire.ComponentRow,
-			Key:      "hit-r-" + hit.RecordID,
-			Icon:     l.templateIcon(hit.TemplateID),
-			Title:    hit.Title,
-			Subtitle: hit.Summary,
-			Action:   &wire.Action{ID: "open_record:" + hit.RecordID},
-		}
-		if r, ok := recordMap[hit.RecordID]; ok {
-			b := l.maxSensitivityBadge(r.MaxSensitivity)
-			row.Badge = &b
-		}
-		items = append(items, row)
-	}
-
-	if len(items) == 0 {
-		view.Sections = append(view.Sections, wire.Section{
-			Key: "search-empty",
-			Items: []wire.Component{{
-				Type:   wire.ComponentEmpty,
-				Key:    "search-no-match",
-				Icon:   wire.NavIconSearch,
-				Title:  l.t("没有匹配的资料", "No matching items"),
-				Detail: l.t("支持按标题、别名、标签、省市区关键词及手机号/税号/账号尾号搜索。", "Search by title, alias, tags, region keywords, or last 4 digits."),
-				Button: &wire.EmptyButton{Title: l.t("清除搜索", "Clear search"), Action: wire.Action{ID: "clear_search"}},
-			}},
-		})
-		return view
-	}
-
-	view.Sections = append(view.Sections, wire.Section{
-		Key:   "search-results",
-		Title: l.t(fmt.Sprintf("搜索结果（%d）", len(items)), fmt.Sprintf("Search results (%d)", len(items))),
-		Icon:  wire.NavIconSearch,
-		Link:  &wire.SectionLink{Title: l.t("清除搜索", "Clear"), Action: wire.Action{ID: "clear_search"}},
-		Items: items,
-	})
-	return view
-}
-
-func homeTabs(owner vault.OwnerState, active string, l uiLang) (*wire.Tabs, bool) {
-	counts := map[string]int{}
-	for _, r := range owner.Records {
-		counts[r.TemplateID]++
-	}
-	// Tabs allows at most 8 items in wire schema; show high-frequency tabs here and all 10 templates in Filter.
-	tabs := []wire.Tab{
-		{Value: tabAll, Title: l.t("全部", "All"), Badge: countBadge(len(owner.Profiles) + len(owner.Records))},
-		{Value: tabProfiles, Title: l.t("场景", "Profiles"), Badge: countBadge(len(owner.Profiles))},
-		{Value: "identity", Title: l.templateShort("identity"), Badge: countBadge(counts["identity"])},
-		{Value: "contact", Title: l.templateShort("contact"), Badge: countBadge(counts["contact"])},
-		{Value: "address", Title: l.templateShort("address"), Badge: countBadge(counts["address"])},
-		{Value: "invoice", Title: l.templateShort("invoice"), Badge: countBadge(counts["invoice"])},
-		{Value: "bank_card", Title: l.templateShort("bank_card"), Badge: countBadge(counts["bank_card"])},
-		{Value: "document", Title: l.templateShort("document"), Badge: countBadge(counts["document"])},
-	}
-	extraCategory := !slices.ContainsFunc(tabs, func(tab wire.Tab) bool { return tab.Value == active })
-	if extraCategory {
-		tabs[len(tabs)-1] = wire.Tab{Value: active, Title: l.templateShort(active), Badge: countBadge(counts[active])}
-	}
-	return &wire.Tabs{
-		Name:   "tab",
-		Value:  active,
-		Items:  tabs,
-		Action: wire.Action{ID: "tab"},
-	}, extraCategory
-}
-
-func homeFilter(owner vault.OwnerState, active string, l uiLang) *wire.Filter {
-	counts := map[string]int{}
-	for _, r := range owner.Records {
-		counts[r.TemplateID]++
-	}
-	withCount := func(title string, n int) string {
-		if n <= 0 {
-			return title
-		}
-		return fmt.Sprintf("%s (%d)", title, n)
-	}
-	choices := []wire.Choice{
-		{Value: tabAll, Title: withCount(l.t("全部分类", "All categories"), len(owner.Profiles)+len(owner.Records))},
-		{Value: tabProfiles, Title: withCount(l.t("使用场景", "Profiles"), len(owner.Profiles))},
-	}
-	for _, tmpl := range vault.Templates() {
-		choices = append(choices, wire.Choice{
-			Value: tmpl.ID,
-			Title: withCount(l.templateName(tmpl.ID), counts[tmpl.ID]),
-		})
-	}
-	valid := false
-	for _, ch := range choices {
-		if ch.Value == active {
-			valid = true
-			break
-		}
-	}
-	if !valid {
-		active = tabAll
-	}
-	return &wire.Filter{
-		Name:    "category",
-		Title:   l.t("分类", "Category"),
-		Value:   active,
-		Choices: choices,
-		Action:  wire.Action{ID: "filter"},
-	}
-}
-
-func countBadge(n int) string {
-	if n <= 0 {
-		return ""
-	}
-	return strconv.Itoa(n)
-}
-
-func profileRows(profiles []vault.ProfileInfo, actionPrefix string, l uiLang) []wire.Component {
-	out := make([]wire.Component, 0, len(profiles))
-	for _, p := range profiles {
-		out = append(out, profileRow(p, actionPrefix, l))
-	}
-	return out
-}
-
-func profileRow(p vault.ProfileInfo, actionPrefix string, l uiLang) wire.Component {
-	icon := wire.NavIconList
-	iconColor := ""
-	if p.Pinned {
-		icon = wire.NavIconStar
-		iconColor = "amber"
-	}
-	badge := l.maxSensitivityBadge(p.MaxSensitivity)
-	return wire.Component{
-		Type:      wire.ComponentRow,
-		Key:       actionPrefix + "-" + p.ID,
-		Icon:      icon,
-		IconColor: iconColor,
-		Title:     p.Title,
-		Subtitle:  compactMetaSummary(p.Alias, p.Tags, maskedFieldsPreview(p.Fields, l)),
-		Badge:     &badge,
-		Action:    &wire.Action{ID: actionPrefix + ":" + p.ID},
-	}
-}
-
-func recordRows(records []vault.RecordInfo, actionPrefix string, l uiLang) []wire.Component {
-	out := make([]wire.Component, 0, len(records))
-	for _, r := range records {
-		out = append(out, recordRow(r, actionPrefix, l))
-	}
-	return out
-}
-
-func recordRow(r vault.RecordInfo, actionPrefix string, l uiLang) wire.Component {
-	badge := l.maxSensitivityBadge(r.MaxSensitivity)
-	sub := compactMetaSummary(r.Alias, r.Tags, maskedFieldsPreview(r.Fields, l))
-	return wire.Component{
-		Type:     wire.ComponentRow,
-		Key:      actionPrefix + "-" + r.ID,
-		Icon:     l.templateIcon(r.TemplateID),
-		Title:    r.Title,
-		Subtitle: sub,
-		Value:    l.templateShort(r.TemplateID),
-		Badge:    &badge,
-		Action:   &wire.Action{ID: actionPrefix + ":" + r.ID},
-	}
-}
-
-func maskedFieldsPreview(fields []vault.FieldInfo, l uiLang) string {
-	parts := make([]string, 0, min(len(fields), 4))
-	for i, f := range fields {
-		if i >= 4 {
-			parts = append(parts, "…")
-			break
-		}
-		parts = append(parts, l.fieldLabel(f.Key, f.Label)+": "+f.MaskedValue)
-	}
-	return strings.Join(parts, " · ")
-}
-
-func compactMetaSummary(alias string, tags []string, summary string) string {
-	var head []string
-	if alias != "" {
-		head = append(head, alias)
-	}
-	if len(tags) > 0 {
-		head = append(head, strings.Join(tags, " / "))
-	}
-	if len(head) == 0 {
-		return summary
-	}
-	if summary == "" {
-		return strings.Join(head, " · ")
-	}
-	return strings.Join(head, " · ") + " — " + summary
-}
-
-func (app *vaultApp) renderProfileDetail(svc *vault.Service, request *ext.UIRequest, owner vault.OwnerState, p vault.ProfileInfo, st *pageState, l uiLang) *wire.View {
+// renderLegacyProfileDetail renders a minimal read-only + copy + delete view for legacy 0.1.x profiles.
+func (app *vaultApp) renderLegacyProfileDetail(
+	svc *vault.Service,
+	request *ext.UIRequest,
+	owner vault.OwnerState,
+	p vault.ProfileInfo,
+	st *pageState,
+	l uiLang,
+) (string, []wire.Section) {
 	revealedFields := p.Fields
 	deviceDenied := false
 	if st.Reveal {
@@ -1786,49 +2018,34 @@ func (app *vaultApp) renderProfileDetail(svc *vault.Service, request *ext.UIRequ
 		}
 	}
 
-	view := &wire.View{Title: p.Title}
+	var sections []wire.Section
 	if st.Notice != "" {
-		view.Sections = append(view.Sections, noticeSection(st.Notice, st.NoticeTone, l))
+		sections = append(sections, noticeSection(st.Notice, st.NoticeTone, l))
 	} else if deviceDenied {
-		view.Sections = append(view.Sections, noticeSection(
+		sections = append(sections, noticeSection(
 			l.t("无法确认当前设备身份，已拒绝显示原文。请在已配对的设备上重新打开。", "Device identity could not be verified. Plaintext reveal was denied; reopen on a paired device."),
 			wire.ToneDanger, l,
 		))
 	}
 
-	// Header section
-	badges := []wire.Badge{l.maxSensitivityBadge(p.MaxSensitivity)}
-	if p.Pinned {
-		badges = append(badges, wire.Badge{Text: l.t("已置顶", "Pinned"), Color: "amber"})
-	}
-	headSub := l.t("使用场景", "Usage Profile")
-	if meta := compactMetaSummary(p.Alias, p.Tags, ""); meta != "" {
-		headSub += " · " + meta
-	}
-	view.Sections = append(view.Sections, wire.Section{
+	sections = append(sections, wire.Section{
 		Key:  "profile-head",
-		Link: &wire.SectionLink{Title: l.t("返回列表", "Back"), Action: wire.Action{ID: "back:home"}},
+		Pane: wire.PaneMain,
 		Items: []wire.Component{{
 			Type:     wire.ComponentHeader,
 			Key:      "profile-header",
 			Title:    p.Title,
-			Subtitle: headSub,
-			Badges:   badges,
-			Facts: []wire.Fact{
-				{Label: l.t("已绑定字段", "Bound fields"), Value: strconv.Itoa(len(p.Fields))},
-				{Label: l.t("预设组合", "Presets"), Value: strconv.Itoa(len(p.AvailableRecipes))},
-			},
+			Subtitle: l.t("旧版组合（0.1.x 只读兼容）· 现已支持在单条地址记录中直接组合收件信息", "Legacy profile (read-only) · Single address records now include full delivery fields"),
 		}},
 	})
 
-	// Quick copy & composition section
-	view.Sections = append(view.Sections, buildCopySection(svc, request, copyTarget{
-		profileID: p.ID,
-		fields:    p.Fields,
-		recipes:   p.AvailableRecipes,
+	sections = append(sections, buildCopySection(svc, request, copyTarget{
+		profileID:      p.ID,
+		fields:         p.Fields,
+		revealedFields: revealedFields,
+		recipes:        p.AvailableRecipes,
 	}, st, l))
 
-	// Bound fields list with sensitivity badges
 	recordTitles := make(map[string]string, len(owner.Records))
 	for _, r := range owner.Records {
 		recordTitles[r.ID] = r.Title
@@ -1839,58 +2056,51 @@ func (app *vaultApp) renderProfileDetail(svc *vault.Service, request *ext.UIRequ
 		if st.Reveal && f.PlainValue != "" {
 			val = f.PlainValue
 		}
-		overridden := f.EffectiveSensitivity != f.DefaultSensitivity || f.OverrideSensitivity != vault.Inherit
-		b := l.sensitivityBadge(f.EffectiveSensitivity, overridden)
-		srcTitle := recordTitles[f.SourceRecordID]
-		sub := l.t("来源：", "Source: ") + srcTitle + " · " + l.sensitivityShortDesc(f.EffectiveSensitivity)
 		fieldItems = append(fieldItems, wire.Component{
 			Type:     wire.ComponentRow,
 			Key:      "pfield-" + f.Key,
 			Title:    l.fieldLabel(f.Key, f.Label),
-			Subtitle: sub,
+			Subtitle: recordTitles[f.SourceRecordID],
 			Value:    val,
-			Badge:    &b,
 			Action:   &wire.Action{ID: "open_slot_record:" + f.Key + ":" + f.SourceRecordID},
 		})
 	}
-	view.Sections = append(view.Sections, wire.Section{
-		Key:    "profile-fields",
-		Title:  l.t("绑定字段与密级", "Bound fields & sensitivity"),
-		Icon:   wire.NavIconShield,
-		Footer: l.t("点任一字段可进入源记录修改内容或调整密级，修改后所有引用场景自动同步。", "Tap any field to edit its source record or adjust sensitivity; updates apply everywhere it is bound."),
-		Items:  fieldItems,
+	sections = append(sections, wire.Section{
+		Key:   "profile-fields",
+		Pane:  wire.PaneMain,
+		Title: l.t("引用字段", "Bound Fields"),
+		Items: fieldItems,
 	})
 
-	// Profile actions
-	pinLabel := l.t("置顶到首页", "Pin to top")
-	if p.Pinned {
-		pinLabel = l.t("取消置顶", "Unpin")
-	}
-	view.Sections = append(view.Sections, wire.Section{
-		Key:   "profile-actions",
-		Title: l.t("场景操作", "Profile actions"),
-		Items: []wire.Component{
-			{Type: wire.ComponentButton, Key: "p-pin", Title: pinLabel, Action: &wire.Action{ID: "toggle_pin_profile:" + p.ID}},
-			{Type: wire.ComponentButton, Key: "p-edit", Title: l.t("编辑场景与绑定", "Edit profile"), Action: &wire.Action{ID: "nav:profile_edit:" + p.ID}},
-			{
-				Type:  wire.ComponentButton,
-				Key:   "p-del",
-				Title: l.t("删除场景", "Delete profile"),
-				Role:  wire.ButtonRoleDestructive,
-				Action: &wire.Action{
-					ID: "delete_profile:" + p.ID,
-					Confirm: l.t(
-						fmt.Sprintf("确定删除使用场景「%s」？引用的原始资料记录不会被删除。", p.Title),
-						fmt.Sprintf("Delete profile %q? Underlying records will not be deleted.", p.Title),
-					),
-				},
+	sections = append(sections, wire.Section{
+		Key:  "profile-actions",
+		Pane: wire.PaneMain,
+		Items: []wire.Component{{
+			Type:  wire.ComponentButton,
+			Key:   "p-del",
+			Title: l.t("删除旧版组合", "Delete legacy profile"),
+			Role:  wire.ButtonRoleDestructive,
+			Action: &wire.Action{
+				ID: "delete_profile:" + p.ID,
+				Confirm: l.t(
+					fmt.Sprintf("确定删除旧版组合「%s」？引用的原始资料记录不会被删除。", p.Title),
+					fmt.Sprintf("Delete legacy profile %q? Underlying records will not be deleted.", p.Title),
+				),
 			},
-		},
+		}},
 	})
-	return view
+	return p.Title, sections
 }
 
-func (app *vaultApp) renderRecordDetail(svc *vault.Service, request *ext.UIRequest, owner vault.OwnerState, r vault.RecordInfo, st *pageState, l uiLang) *wire.View {
+func (app *vaultApp) renderRecordDetail(
+	svc *vault.Service,
+	request *ext.UIRequest,
+	owner vault.OwnerState,
+	r vault.RecordInfo,
+	alertMap map[string]vault.ExpiryAlert,
+	st *pageState,
+	l uiLang,
+) (string, []wire.Section) {
 	revealedFields := r.Fields
 	deviceDenied := false
 	if st.Reveal {
@@ -1911,49 +2121,36 @@ func (app *vaultApp) renderRecordDetail(svc *vault.Service, request *ext.UIReque
 		}
 	}
 
-	view := &wire.View{Title: r.Title}
+	var sections []wire.Section
 	if st.Notice != "" {
-		view.Sections = append(view.Sections, noticeSection(st.Notice, st.NoticeTone, l))
+		sections = append(sections, noticeSection(st.Notice, st.NoticeTone, l))
 	} else if deviceDenied {
-		view.Sections = append(view.Sections, noticeSection(
+		sections = append(sections, noticeSection(
 			l.t("无法确认当前设备身份，已拒绝显示原文。请在已配对的设备上重新打开。", "Device identity could not be verified. Plaintext reveal was denied; reopen on a paired device."),
 			wire.ToneDanger, l,
 		))
 	}
 
-	badges := []wire.Badge{l.maxSensitivityBadge(r.MaxSensitivity)}
-	if r.Sensitivity != vault.Inherit {
-		badges = append(badges, wire.Badge{
-			Text: l.t("条目覆盖：", "Record: ") + l.sensitivityCode(r.Sensitivity),
-			Tone: l.sensitivityTone(r.Sensitivity),
-		})
-	} else {
-		badges = append(badges, wire.Badge{Text: l.t("条目默认", "Record default"), Tone: wire.ToneNeutral})
+	// Crisp header: NO sensitivity / default / encrypted badge spam!
+	var badges []wire.Badge
+	if alert, ok := alertMap[r.ID]; ok {
+		badges = append(badges, expiryAlertBadge(alert, l))
 	}
 	if r.Pinned {
 		badges = append(badges, wire.Badge{Text: l.t("已置顶", "Pinned"), Color: "amber"})
 	}
-	if r.TemplateID == "document" {
-		if alerts, err := svc.ExpiryAlerts(app.currentTime(), expiryAlertWindowDays); err == nil {
-			for _, a := range alerts {
-				if a.RecordID == r.ID {
-					badges = append(badges, expiryAlertBadge(a, l))
-					break
-				}
-			}
-		}
-	}
 
 	subParts := []string{l.templateName(r.TemplateID)}
-	if r.SubjectTitle != "" {
+	if len(owner.Subjects) > 1 && r.SubjectTitle != "" {
 		subParts = append(subParts, r.SubjectTitle)
 	}
-	if meta := compactMetaSummary(r.Alias, r.Tags, ""); meta != "" {
-		subParts = append(subParts, meta)
+	if kw := joinKeywords(r.Alias, r.Tags); kw != "" {
+		subParts = append(subParts, kw)
 	}
-	view.Sections = append(view.Sections, wire.Section{
+	sections = append(sections, wire.Section{
 		Key:  "record-head",
-		Link: &wire.SectionLink{Title: l.t("返回列表", "Back"), Action: wire.Action{ID: "back:home"}},
+		Pane: wire.PaneMain,
+		Link: &wire.SectionLink{Title: l.t("编辑", "Edit"), Action: wire.Action{ID: "nav:record_edit:" + r.ID}},
 		Items: []wire.Component{{
 			Type:     wire.ComponentHeader,
 			Key:      "record-header",
@@ -1963,58 +2160,50 @@ func (app *vaultApp) renderRecordDetail(svc *vault.Service, request *ext.UIReque
 		}},
 	})
 
-	// Quick copy & subset section
-	view.Sections = append(view.Sections, buildCopySection(svc, request, copyTarget{
-		recordID: r.ID,
-		fields:   r.Fields,
-		recipes:  r.AvailableRecipes,
+	// Quick copy & preset switcher at top of detail pane
+	sections = append(sections, buildCopySection(svc, request, copyTarget{
+		recordID:       r.ID,
+		templateID:     r.TemplateID,
+		fields:         r.Fields,
+		revealedFields: revealedFields,
+		recipes:        r.AvailableRecipes,
 	}, st, l))
 
-	// Fields with per-field sensitivity badges
-	fieldItems := make([]wire.Component, 0, len(revealedFields))
-	for _, f := range revealedFields {
-		val := f.MaskedValue
-		if st.Reveal && f.PlainValue != "" {
-			val = f.PlainValue
-		}
-		overridden := f.OverrideSensitivity != vault.Inherit || r.Sensitivity != vault.Inherit
-		b := l.sensitivityBadge(f.EffectiveSensitivity, overridden)
-		sub := l.sensitivityShortDesc(f.EffectiveSensitivity)
-		if f.OverrideSensitivity != vault.Inherit {
-			sub += l.t("（字段手动覆盖）", " (field override)")
-		} else if r.Sensitivity != vault.Inherit {
-			sub += l.t("（继承条目覆盖）", " (record override)")
-		} else {
-			sub += l.t("（系统默认）", " (default)")
-		}
-		fieldItems = append(fieldItems, wire.Component{
-			Type:     wire.ComponentRow,
-			Key:      "rfield-" + f.Key,
-			Title:    l.fieldLabel(f.Key, f.Label),
-			Subtitle: sub,
-			Value:    val,
-			Badge:    &b,
-			Action:   &wire.Action{ID: "open_field_sens:" + r.ID + ":" + f.Key},
+	// Clean fields list (no badge spam on every field!)
+	fieldItems := buildCleanFieldRows(revealedFields, st.Reveal, l)
+	if len(fieldItems) > 0 {
+		sections = append(sections, wire.Section{
+			Key:   "record-fields",
+			Pane:  wire.PaneMain,
+			Title: l.t("字段明细", "Details"),
+			Items: fieldItems,
 		})
 	}
-	view.Sections = append(view.Sections, wire.Section{
-		Key:   "record-fields",
-		Title: l.t("字段明细与密级", "Fields & sensitivity"),
-		Icon:  wire.NavIconShield,
-		Link:  &wire.SectionLink{Title: l.t("管理密级", "Manage levels"), Action: wire.Action{ID: "nav:sensitivity:" + r.ID}},
-		Items: fieldItems,
+
+	// Quiet transparency line + Sensitivity entry
+	sections = append(sections, wire.Section{
+		Key:  "record-privacy",
+		Pane: wire.PaneMain,
+		Items: []wire.Component{{
+			Type:     wire.ComponentRow,
+			Key:      "record-chat-summary",
+			Icon:     wire.NavIconShield,
+			Title:    l.t("对话默认摘要", "Default chat summary"),
+			Subtitle: buildChatSummaryPreview(svc, r, l),
+			Value:    l.t("密级与权限", "Permissions"),
+			Action:   &wire.Action{ID: "nav:sensitivity:" + r.ID},
+		}},
 	})
 
-	pinLabel := l.t("置顶到首页", "Pin to top")
+	pinLabel := l.t("置顶", "Pin")
 	if r.Pinned {
 		pinLabel = l.t("取消置顶", "Unpin")
 	}
-	view.Sections = append(view.Sections, wire.Section{
-		Key:   "record-actions",
-		Title: l.t("记录操作", "Record actions"),
+	sections = append(sections, wire.Section{
+		Key:  "record-actions",
+		Pane: wire.PaneMain,
 		Items: []wire.Component{
 			{Type: wire.ComponentButton, Key: "r-pin", Title: pinLabel, Action: &wire.Action{ID: "toggle_pin_record:" + r.ID}},
-			{Type: wire.ComponentButton, Key: "r-edit", Title: l.t("编辑记录", "Edit record"), Action: &wire.Action{ID: "nav:record_edit:" + r.ID}},
 			{
 				Type:  wire.ComponentButton,
 				Key:   "r-del",
@@ -2023,46 +2212,276 @@ func (app *vaultApp) renderRecordDetail(svc *vault.Service, request *ext.UIReque
 				Action: &wire.Action{
 					ID: "delete_record:" + r.ID,
 					Confirm: l.t(
-						fmt.Sprintf("确定删除记录「%s」？删除后无法恢复；若仍有使用场景引用它，请先在场景中解除绑定。", r.Title),
-						fmt.Sprintf("Delete record %q? This cannot be undone; remove it from any profiles first if bound.", r.Title),
+						fmt.Sprintf("确定删除记录「%s」？删除后无法恢复。", r.Title),
+						fmt.Sprintf("Delete record %q? This cannot be undone.", r.Title),
 					),
 				},
 			},
 		},
 	})
-	return view
+	return r.Title, sections
+}
+
+func buildCleanFieldRows(fields []vault.FieldInfo, revealed bool, l uiLang) []wire.Component {
+	var items []wire.Component
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		val := f.MaskedValue
+		if revealed && f.PlainValue != "" {
+			val = f.PlainValue
+		}
+		if f.Key == "entries" {
+			pairs := parseDisplayEntryLines(val)
+			for idx, pair := range pairs {
+				items = append(items, wire.Component{
+					Type:  wire.ComponentRow,
+					Key:   fmt.Sprintf("rfield-entry-%d", idx),
+					Title: pair.label,
+					Value: pair.value,
+				})
+			}
+			continue
+		}
+		if slot, ok := strings.CutPrefix(f.Key, "label_"); ok && i+1 < len(fields) && fields[i+1].Key == "value_"+slot {
+			next := fields[i+1]
+			labelVal := f.MaskedValue
+			if revealed && f.PlainValue != "" {
+				labelVal = f.PlainValue
+			}
+			nextVal := next.MaskedValue
+			if revealed && next.PlainValue != "" {
+				nextVal = next.PlainValue
+			}
+			items = append(items, wire.Component{
+				Type:  wire.ComponentRow,
+				Key:   "rfield-pair-" + slot,
+				Title: cmp.Or(labelVal, l.fieldLabel(f.Key, f.Label)),
+				Value: nextVal,
+			})
+			i++
+			continue
+		}
+		if f.Key == "gender" && revealed && f.PlainValue != "" {
+			val = l.genderLabel(f.PlainValue)
+		}
+		items = append(items, wire.Component{
+			Type:  wire.ComponentRow,
+			Key:   "rfield-" + f.Key,
+			Title: l.fieldLabel(f.Key, f.Label),
+			Value: val,
+		})
+	}
+	return items
+}
+
+func buildChatSummaryPreview(svc *vault.Service, r vault.RecordInfo, l uiLang) string {
+	var chatKeys []string
+	hasL3 := false
+	for _, f := range r.Fields {
+		if f.EffectiveSensitivity == vault.L3 {
+			hasL3 = true
+			continue
+		}
+		chatKeys = append(chatKeys, f.Key)
+	}
+	if len(chatKeys) == 0 {
+		return l.t("仅本机可见，绝不进入对话", "Local only; never shared in chat")
+	}
+	proj, err := svc.Project(vault.Selection{RecordID: r.ID, Fields: chatKeys}, vault.View{Channel: vault.ChannelChat})
+	if err != nil {
+		return l.t("仅本机可见，绝不进入对话", "Local only; never shared in chat")
+	}
+	summary := cmp.Or(proj.Summary, proj.Text)
+	if summary == "" {
+		return l.t("默认仅返回脱敏摘要", "Masked summary in chat by default")
+	}
+	summary = strings.ReplaceAll(summary, "\n", " · ")
+	if hasL3 {
+		summary += l.t(" · 机密字段仅本机可见", " · secret fields local only")
+	}
+	return summary
 }
 
 type copyTarget struct {
-	recordID  string
-	profileID string
-	fields    []vault.FieldInfo
-	recipes   []vault.Recipe
+	recordID       string
+	profileID      string
+	templateID     string
+	fields         []vault.FieldInfo
+	revealedFields []vault.FieldInfo
+	recipes        []vault.Recipe
 }
 
-func buildCopySection(svc *vault.Service, request *ext.UIRequest, target copyTarget, st *pageState, l uiLang) wire.Section {
-	// Build preset choices: richest built-in recipes first (e.g. delivery_full / invoice_full),
-	// plus "all" if no recipe covers every field, plus "custom".
+type chipPair struct {
+	label string
+	value string
+}
+
+func parseDisplayEntryLines(text string) []chipPair {
+	var pairs []chipPair
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		idx := strings.IndexAny(line, ":：")
+		if idx < 0 {
+			pairs = append(pairs, chipPair{"•", line})
+			continue
+		}
+		_, width := utf8.DecodeRuneInString(line[idx:])
+		k := strings.TrimSpace(line[:idx])
+		v := strings.TrimSpace(line[idx+width:])
+		if k != "" && v != "" {
+			pairs = append(pairs, chipPair{k, v})
+		}
+	}
+	return pairs
+}
+
+func buildChipsForFields(fields []vault.FieldInfo, l uiLang) []chipPair {
+	var chips []chipPair
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		if f.PlainValue == "" {
+			continue
+		}
+		if f.Key == "entries" {
+			chips = append(chips, parseDisplayEntryLines(f.PlainValue)...)
+			continue
+		}
+		if slot, ok := strings.CutPrefix(f.Key, "label_"); ok && i+1 < len(fields) && fields[i+1].Key == "value_"+slot {
+			next := fields[i+1]
+			if next.PlainValue != "" {
+				chips = append(chips, chipPair{cmp.Or(f.PlainValue, l.fieldLabel(f.Key, f.Label)), next.PlainValue})
+			}
+			i++
+			continue
+		}
+		if f.Key == "gender" {
+			chips = append(chips, chipPair{l.fieldLabel(f.Key, f.Label), l.genderLabel(f.PlainValue)})
+			continue
+		}
+		chips = append(chips, chipPair{l.fieldLabel(f.Key, f.Label), f.PlainValue})
+	}
+	return chips
+}
+
+// markdownInlineCode wraps val safely as a CommonMark inline code span, escaping any backticks.
+func markdownInlineCode(val string) string {
+	val = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(val)
+	maxRun := 0
+	cur := 0
+	for i := 0; i < len(val); i++ {
+		if val[i] == '`' {
+			cur++
+			if cur > maxRun {
+				maxRun = cur
+			}
+		} else {
+			cur = 0
+		}
+	}
+	fence := strings.Repeat("`", maxRun+1)
+	needsPad := strings.HasPrefix(val, "`") || strings.HasSuffix(val, "`") ||
+		(len(val) > 0 && strings.HasPrefix(val, " ") && strings.HasSuffix(val, " ") && strings.Trim(val, " ") != "")
+	if needsPad {
+		return fence + " " + val + " " + fence
+	}
+	return fence + val + fence
+}
+
+func sanitizeMarkdownLabel(label string) string {
+	return strings.NewReplacer(
+		"[", "(", "]", ")", "<", "", ">", "", "`", "'", "*", "", "_", "", "\n", " ", "\r", " ",
+	).Replace(strings.TrimSpace(label))
+}
+
+func formatChipsMarkdown(chips []chipPair) string {
+	var parts []string
+	totalRunes := 0
+	for _, c := range chips {
+		if c.value == "" {
+			continue
+		}
+		lbl := sanitizeMarkdownLabel(c.label)
+		part := markdownInlineCode(c.value)
+		if lbl != "" {
+			part = lbl + "：" + part
+		}
+		partRunes := utf8.RuneCountInString(part)
+		sepRunes := 0
+		if len(parts) > 0 {
+			sepRunes = 3 // " · "
+		}
+		if totalRunes+sepRunes+partRunes > wire.StringMost-16 {
+			break
+		}
+		parts = append(parts, part)
+		totalRunes += sepRunes + partRunes
+	}
+	return strings.Join(parts, " · ")
+}
+
+func buildPresetChoices(target copyTarget, activeRecipe string, l uiLang) []wire.Choice {
+	hasRecipe := func(id string) bool {
+		for _, rc := range target.recipes {
+			if rc.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	var choices []wire.Choice
+	add := func(id string) {
+		for _, ch := range choices {
+			if ch.Value == id {
+				return
+			}
+		}
+		choices = append(choices, wire.Choice{Value: id, Title: l.recipeLabel(id)})
+	}
+
+	if target.templateID == "address" && hasRecipe("delivery_full") {
+		add("delivery_full")
+		if hasRecipe("address_full") {
+			add("address_full")
+		}
+		if hasRecipe("address_detail") {
+			add("address_detail")
+		}
+		if activeRecipe == "phone_only" && hasRecipe("phone_only") {
+			add("phone_only")
+		}
+		if len(target.fields) > 1 {
+			add(recipeCustom)
+		}
+		return choices
+	}
+
 	orderedRecipes := slices.Clone(target.recipes)
 	slices.SortStableFunc(orderedRecipes, func(a, b vault.Recipe) int {
 		return cmp.Compare(len(b.Fields), len(a.Fields))
 	})
-	var choices []wire.Choice
 	coversAll := false
 	for _, rc := range orderedRecipes {
 		if len(rc.Fields) == len(target.fields) {
 			coversAll = true
 		}
-		choices = append(choices, wire.Choice{Value: rc.ID, Title: l.recipeLabel(rc.ID)})
+		add(rc.ID)
 	}
 	if !coversAll {
-		choices = append(choices, wire.Choice{Value: recipeAll, Title: l.recipeLabel(recipeAll)})
+		add(recipeAll)
 	}
 	if len(target.fields) > 1 {
-		choices = append(choices, wire.Choice{Value: recipeCustom, Title: l.recipeLabel(recipeCustom)})
+		add(recipeCustom)
 	}
+	return choices
+}
 
-	// Ensure active recipe is valid.
+func buildCopySection(svc *vault.Service, request *ext.UIRequest, target copyTarget, st *pageState, l uiLang) wire.Section {
+	choices := buildPresetChoices(target, st.Recipe, l)
+
 	activeRecipe := st.Recipe
 	validRecipe := false
 	for _, ch := range choices {
@@ -2133,7 +2552,7 @@ func buildCopySection(svc *vault.Service, request *ext.UIRequest, target copyTar
 		for _, f := range target.fields {
 			fieldChoices = append(fieldChoices, wire.Choice{
 				Value: f.Key,
-				Title: l.fieldLabel(f.Key, f.Label) + " (" + l.sensitivityCode(f.EffectiveSensitivity) + ")",
+				Title: l.fieldLabel(f.Key, f.Label),
 			})
 		}
 		encoded, _ := json.Marshal(kept)
@@ -2142,7 +2561,7 @@ func buildCopySection(svc *vault.Service, request *ext.UIRequest, target copyTar
 				Type:    wire.ComponentField,
 				Key:     "copy-custom-fields",
 				Name:    "fields",
-				Label:   l.t("自由勾选要拼装的字段", "Choose fields to combine"),
+				Label:   l.t("选择要拼装的字段", "Choose fields to combine"),
 				Kind:    wire.FieldKindMultichoice,
 				Value:   string(encoded),
 				Choices: fieldChoices,
@@ -2165,44 +2584,47 @@ func buildCopySection(svc *vault.Service, request *ext.UIRequest, target copyTar
 	}
 	proj, err := svc.Project(selection, projView)
 	if err != nil {
-		// Fallback to masked view if reveal failed closed.
 		st.Reveal = false
 		proj, err = svc.Project(selection, vault.View{Channel: vault.ChannelOwnerUI})
 	}
 	if err == nil {
-		badge := l.maxSensitivityBadge(proj.Sensitivity)
 		if st.Reveal && proj.Text != "" {
-			items = append(items,
-				wire.Component{
-					Type:      wire.ComponentRow,
-					Key:       "copy-status-revealed",
-					Icon:      wire.NavIconUnlock,
-					IconColor: "green",
-					Title:     l.t("原文已展开（可直接点击代码块复制）", "Plaintext revealed (copy from the block below)"),
-					Subtitle:  l.recipeLabel(activeRecipe),
-					Badge:     &badge,
-				},
-				wire.Component{
-					Type: wire.ComponentCode,
-					Key:  "copy-code-block",
-					Text: proj.Text,
-				},
-				wire.Component{
-					Type:   wire.ComponentButton,
-					Key:    "copy-hide-btn",
-					Title:  l.t("隐藏原文", "Hide plaintext"),
-					Action: &wire.Action{ID: "reveal:off"},
-				},
-			)
+			items = append(items, wire.Component{
+				Type: wire.ComponentCode,
+				Key:  "copy-code-block",
+				Text: proj.Text,
+			})
+			if chips := buildChipsForFields(target.revealedFields, l); len(chips) > 0 {
+				if md := formatChipsMarkdown(chips); md != "" {
+					items = append(items,
+						wire.Component{
+							Type: wire.ComponentMarkdown,
+							Key:  "copy-field-chips",
+							Text: md,
+						},
+						wire.Component{
+							Type:  wire.ComponentText,
+							Key:   "copy-chips-caption",
+							Style: wire.TextStyleCaption,
+							Text:  l.t("点击任意高亮字段值可直接复制单项", "Tap any highlighted field value to copy it individually"),
+						},
+					)
+				}
+			}
+			items = append(items, wire.Component{
+				Type:   wire.ComponentButton,
+				Key:    "copy-hide-btn",
+				Title:  l.t("隐藏原文", "Hide plaintext"),
+				Action: &wire.Action{ID: "reveal:off"},
+			})
 		} else {
 			items = append(items,
 				wire.Component{
 					Type:     wire.ComponentRow,
 					Key:      "copy-status-masked",
 					Icon:     wire.NavIconLock,
-					Title:    l.t("当前组合预览（已掩码防肩窥）", "Selection preview (masked)"),
+					Title:    l.t("已掩码预览", "Masked preview"),
 					Subtitle: proj.Summary,
-					Badge:    &badge,
 				},
 				wire.Component{
 					Type:   wire.ComponentButton,
@@ -2215,34 +2637,33 @@ func buildCopySection(svc *vault.Service, request *ext.UIRequest, target copyTar
 	}
 
 	return wire.Section{
-		Key:    "copy-section",
-		Title:  l.t("快捷填表与复制", "Quick fill & copy"),
-		Icon:   wire.NavIconDoc,
-		Footer: l.t("默认掩码展示；点击「显示原文并复制」时将校验当前配对设备身份。", "Masked by default to prevent shoulder surfing; revealing plaintext verifies your paired device."),
-		Items:  items,
+		Key:   "copy-section",
+		Pane:  wire.PaneMain,
+		Title: l.t("快捷复制", "Quick Copy"),
+		Items: items,
 	}
 }
 
-func renderSensitivityView(r vault.RecordInfo, st *pageState, l uiLang) *wire.View {
-	view := &wire.View{Title: l.t("密级管理", "Sensitivity") + " · " + r.Title}
+func renderSensitivityView(r vault.RecordInfo, st *pageState, l uiLang) (string, []wire.Section) {
+	var sections []wire.Section
 	if st.Notice != "" {
-		view.Sections = append(view.Sections, noticeSection(st.Notice, st.NoticeTone, l))
+		sections = append(sections, noticeSection(st.Notice, st.NoticeTone, l))
 	}
 
-	// Header
-	recPolicyText := l.t("跟随字段默认", "Follow field defaults")
+	recPolicyText := l.t("跟随推荐默认", "Follow recommended defaults")
 	if r.Sensitivity != vault.Inherit {
-		recPolicyText = l.sensitivityShortDesc(r.Sensitivity) + l.t("（手动覆盖）", " (custom override)")
+		recPolicyText = l.sensitivityName(r.Sensitivity) + l.t("（整条已调整）", " (record override)")
 	}
-	view.Sections = append(view.Sections, wire.Section{
+	sections = append(sections, wire.Section{
 		Key:  "sens-head",
+		Pane: wire.PaneMain,
 		Link: &wire.SectionLink{Title: l.t("返回记录", "Back to record"), Action: wire.Action{ID: "back:record:" + r.ID}},
 		Items: []wire.Component{{
 			Type:     wire.ComponentHeader,
 			Key:      "sens-header",
-			Title:    r.Title,
-			Subtitle: l.t("L1 可对话直出 · L2 对话仅摘要 · L3 绝不进对话（助手无权降低密级）", "L1 Chat plaintext · L2 Masked in chat · L3 Local only (assistant cannot lower)"),
-			Badges:   []wire.Badge{l.maxSensitivityBadge(r.MaxSensitivity)},
+			Title:    l.t("密级与权限", "Privacy & Permissions") + " · " + r.Title,
+			Subtitle: l.t("对话直出 · 摘要与按次授权（推荐） · 仅本机可见（助手无权降低权限）", "Direct in chat · Summary & ask (recommended) · Local only (assistant cannot lower)"),
+			Badges:   []wire.Badge{l.sensitivityBadge(r.MaxSensitivity, r.Sensitivity != vault.Inherit)},
 		}},
 	})
 
@@ -2252,7 +2673,7 @@ func renderSensitivityView(r vault.RecordInfo, st *pageState, l uiLang) *wire.Vi
 		Type:     wire.ComponentRow,
 		Key:      "sens-rec-cur",
 		Icon:     wire.NavIconShield,
-		Title:    l.t("整条记录密级", "Record-level sensitivity"),
+		Title:    l.t("整条记录权限", "Record-level permission"),
 		Subtitle: recPolicyText,
 		Badge:    &recBadge,
 	}}
@@ -2260,20 +2681,21 @@ func renderSensitivityView(r vault.RecordInfo, st *pageState, l uiLang) *wire.Vi
 		level vault.Sensitivity
 		title string
 	}{
-		{vault.Inherit, l.t("恢复字段默认", "Reset to field defaults")},
-		{vault.L1, l.t("整条设为 L1（可对话直出）", "Set record to L1 (Chat plaintext)")},
-		{vault.L2, l.t("整条设为 L2（默认仅摘要）", "Set record to L2 (Masked in chat)")},
-		{vault.L3, l.t("整条设为 L3（绝不进对话）", "Set record to L3 (Local only)")},
+		{vault.Inherit, l.t("恢复推荐默认", "Reset to recommended defaults")},
+		{vault.L1, l.t("整条设为：对话直出", "Set record to: Direct in chat")},
+		{vault.L2, l.t("整条设为：摘要与按次授权（推荐）", "Set record to: Summary & ask (recommended)")},
+		{vault.L3, l.t("整条设为：仅本机可见", "Set record to: Local only")},
 	} {
 		if opt.level == r.Sensitivity {
 			continue
 		}
 		recItems = append(recItems, sensitivityActionButton(r, "", r.Title, opt.level, opt.title, l))
 	}
-	view.Sections = append(view.Sections, wire.Section{
+	sections = append(sections, wire.Section{
 		Key:    "sens-record",
-		Title:  l.t("条目级密级", "Record level"),
-		Footer: l.t("整条覆盖会作用于未单独设置覆盖的所有字段；将 L2/L3 降为 L1 必须二次确认。", "Record overrides apply to all fields without a field-level override; lowering L2/L3 to L1 requires confirmation."),
+		Pane:   wire.PaneMain,
+		Title:  l.t("条目级权限", "Record level"),
+		Footer: l.t("整条调整会作用于未单独设置的字段；将「摘要与按次授权」或「仅本机可见」降为「对话直出」必须二次确认。", "Record overrides apply to fields without a field override; enabling Direct in chat requires confirmation."),
 		Items:  recItems,
 	})
 
@@ -2282,11 +2704,11 @@ func renderSensitivityView(r vault.RecordInfo, st *pageState, l uiLang) *wire.Vi
 		label := l.fieldLabel(f.Key, f.Label)
 		overridden := f.OverrideSensitivity != vault.Inherit
 		b := l.sensitivityBadge(f.EffectiveSensitivity, overridden || r.Sensitivity != vault.Inherit)
-		statusDesc := l.t("默认 ", "Default ") + l.sensitivityCode(f.DefaultSensitivity)
+		statusDesc := l.t("推荐：", "Default: ") + l.sensitivityName(f.DefaultSensitivity)
 		if overridden {
-			statusDesc += l.t(" · 当前字段手动覆盖为 ", " · Field override: ") + l.sensitivityCode(f.OverrideSensitivity)
+			statusDesc += l.t(" · 当前手动设为：", " · Custom: ") + l.sensitivityName(f.OverrideSensitivity)
 		} else if r.Sensitivity != vault.Inherit {
-			statusDesc += l.t(" · 继承条目覆盖 ", " · Inheriting record: ") + l.sensitivityCode(r.Sensitivity)
+			statusDesc += l.t(" · 继承整条：", " · Inheriting record: ") + l.sensitivityName(r.Sensitivity)
 		}
 		fItems := []wire.Component{{
 			Type:     wire.ComponentRow,
@@ -2300,23 +2722,24 @@ func renderSensitivityView(r vault.RecordInfo, st *pageState, l uiLang) *wire.Vi
 			level vault.Sensitivity
 			title string
 		}{
-			{vault.Inherit, l.t("恢复继承默认", "Inherit default")},
-			{vault.L1, l.t("设为 L1（可对话直出）", "Set L1 (Chat plaintext)")},
-			{vault.L2, l.t("设为 L2（默认仅摘要）", "Set L2 (Masked in chat)")},
-			{vault.L3, l.t("设为 L3（绝不进对话）", "Set L3 (Local only)")},
+			{vault.Inherit, l.t("恢复推荐默认", "Reset to default")},
+			{vault.L1, l.t("设为：对话直出", "Set: Direct in chat")},
+			{vault.L2, l.t("设为：摘要与按次授权（推荐）", "Set: Summary & ask (recommended)")},
+			{vault.L3, l.t("设为：仅本机可见", "Set: Local only")},
 		} {
 			if opt.level == f.OverrideSensitivity {
 				continue
 			}
 			fItems = append(fItems, sensitivityActionButton(r, f.Key, r.Title+" · "+label, opt.level, opt.title, l))
 		}
-		view.Sections = append(view.Sections, wire.Section{
+		sections = append(sections, wire.Section{
 			Key:   "sens-field-" + f.Key,
+			Pane:  wire.PaneMain,
 			Title: label,
 			Items: fItems,
 		})
 	}
-	return view
+	return l.t("密级与权限", "Privacy & Permissions") + " · " + r.Title, sections
 }
 
 func sensitivityActionButton(r vault.RecordInfo, fieldKey, targetName string, level vault.Sensitivity, title string, l uiLang) wire.Component {
@@ -2343,14 +2766,14 @@ func sensitivityActionButton(r vault.RecordInfo, fieldKey, targetName string, le
 func (app *vaultApp) handleSetSensitivity(svc *vault.Service, st *pageState, arg string, confirmed bool, l uiLang) string {
 	parts := strings.Split(arg, ":")
 	if len(parts) != 3 {
-		st.Notice = l.t("密级参数无效。", "Invalid sensitivity parameters.")
+		st.Notice = l.t("权限参数无效。", "Invalid sensitivity parameters.")
 		st.NoticeTone = wire.ToneDanger
 		return ""
 	}
 	recID, fieldKey := parts[0], parts[1]
 	lvlNum, err := strconv.Atoi(parts[2])
 	if err != nil || lvlNum < 0 || lvlNum > int(vault.L3) {
-		st.Notice = l.t("无效的密级选项。", "Invalid sensitivity level.")
+		st.Notice = l.t("无效的权限选项。", "Invalid sensitivity level.")
 		st.NoticeTone = wire.ToneDanger
 		return ""
 	}
@@ -2365,34 +2788,27 @@ func (app *vaultApp) handleSetSensitivity(svc *vault.Service, st *pageState, arg
 		switch {
 		case errors.Is(err, vault.ErrConfirmationRequired):
 			st.Notice = l.t(
-				"将 L2/L3 资料调整为 L1 会允许助手在对话中读取原文，必须经过二次确认后才能提交。",
-				"Lowering L2/L3 data to L1 allows plaintext in chat and requires explicit confirmation.",
+				"将资料调整为「对话直出」会允许助手在对话中读取原文，必须经过二次确认后才能提交。",
+				"Enabling direct chat access exposes plaintext in chat and requires explicit confirmation.",
 			)
 			st.NoticeTone = wire.ToneDanger
 		case isConflictError(err):
 			st.Notice = l.t(
-				"资料库已被其他操作更新，本次密级修改未覆盖。请确认最新状态后再重试。",
+				"资料库已被其他操作更新，本次权限修改未覆盖。请确认最新状态后再重试。",
 				"The vault changed in another request. Your sensitivity update was not applied; review the latest state and retry.",
 			)
 			st.NoticeTone = wire.ToneCaution
 		default:
-			st.Notice = l.t("更新密级失败，请刷新后重试。", "Could not update sensitivity. Refresh and try again.")
+			st.Notice = l.t("更新权限失败，请刷新后重试。", "Could not update sensitivity. Refresh and try again.")
 			st.NoticeTone = wire.ToneDanger
 		}
 		return ""
 	}
 	st.Version = newVer
-	return l.t("密级已更新", "Sensitivity updated")
+	return l.t("权限已更新", "Permissions updated")
 }
 
 func (app *vaultApp) handleTogglePinRecord(svc *vault.Service, st *pageState, id string, l uiLang) string {
-	// Toggle pin safely without touching plaintext or sensitivity: load raw snapshot via InspectOwner?
-	// Wait: Save() requires all fields to be passed in Record.Fields, so toggling pin must not expose plaintext to UI,
-	// OR we only allow toggling pin when we have the record's fields via trusted internal read?
-	// Look: we are inside the owner UI process and NEVER send plaintext out in the response!
-	// Wait: can we read the record without leaking plaintext? We only need to preserve the existing fields when toggling Pinned!
-	// Let's check: InspectOwner requires Reveal+trusted device to return PlainValue; we can use a trusted device check OR
-	// add a dedicated TogglePin method in internal/vault/owner.go so pinning NEVER requires decrypting into UI code AND works even without Reveal!
 	newVer, pinned, err := svc.TogglePin(vault.ActorOwnerUI, st.Version, vault.PinTarget{RecordID: id})
 	if err != nil {
 		if isConflictError(err) {
@@ -2406,26 +2822,7 @@ func (app *vaultApp) handleTogglePinRecord(svc *vault.Service, st *pageState, id
 	}
 	st.Version = newVer
 	if pinned {
-		return l.t("已置顶到首页", "Pinned to top")
-	}
-	return l.t("已取消置顶", "Unpinned")
-}
-
-func (app *vaultApp) handleTogglePinProfile(svc *vault.Service, st *pageState, id string, l uiLang) string {
-	newVer, pinned, err := svc.TogglePin(vault.ActorOwnerUI, st.Version, vault.PinTarget{ProfileID: id})
-	if err != nil {
-		if isConflictError(err) {
-			st.Notice = l.t("资料库已被其他操作更新，请刷新后再试。", "The vault changed in another request. Refresh and try again.")
-			st.NoticeTone = wire.ToneCaution
-		} else {
-			st.Notice = l.t("更新置顶状态失败。", "Could not update pin state.")
-			st.NoticeTone = wire.ToneDanger
-		}
-		return ""
-	}
-	st.Version = newVer
-	if pinned {
-		return l.t("已置顶到首页", "Pinned to top")
+		return l.t("已置顶", "Pinned")
 	}
 	return l.t("已取消置顶", "Unpinned")
 }
@@ -2470,7 +2867,8 @@ func noticeSection(msg, tone string, l uiLang) wire.Section {
 	}
 	badge := wire.Badge{Text: l.t("提示", "Notice"), Tone: cmp.Or(tone, wire.ToneNeutral)}
 	return wire.Section{
-		Key: "notice-sec",
+		Key:  "notice-sec",
+		Pane: wire.PaneMain,
 		Items: []wire.Component{{
 			Type:  wire.ComponentRow,
 			Key:   "notice-row",
@@ -2506,14 +2904,4 @@ func findSubject(subjects []vault.Subject, id string) (vault.Subject, bool) {
 		}
 	}
 	return vault.Subject{}, false
-}
-
-func filterRecordsByTemplate(records []vault.RecordInfo, templateID string) []vault.RecordInfo {
-	var out []vault.RecordInfo
-	for _, r := range records {
-		if r.TemplateID == templateID {
-			out = append(out, r)
-		}
-	}
-	return out
 }

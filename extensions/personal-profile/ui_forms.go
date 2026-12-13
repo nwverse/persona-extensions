@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/vault"
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -43,10 +45,244 @@ func parseTags(raw string) []string {
 	return out
 }
 
-func renderSubjectsView(owner vault.OwnerState, st *pageState, l uiLang) *wire.View {
-	view := &wire.View{Title: l.t("主体管理", "Subjects")}
+func joinKeywords(alias string, tags []string) string {
+	var parts []string
+	if a := strings.TrimSpace(alias); a != "" {
+		parts = append(parts, a)
+	}
+	for _, tag := range tags {
+		tag = strings.TrimSpace(tag)
+		if tag != "" && !slices.Contains(parts, tag) {
+			parts = append(parts, tag)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func splitKeywords(raw string) (alias string, tags []string) {
+	tokens := parseTags(raw)
+	if len(tokens) == 0 {
+		return "", nil
+	}
+	alias = tokens[0]
+	if len(tokens) > 1 {
+		tags = tokens[1:]
+	}
+	return alias, tags
+}
+
+func isMyCardEmpty(card vault.MyCard) bool {
+	return card.Name == "" && card.Gender == "" && card.DisplayName == "" && card.Phone == "" && card.Email == ""
+}
+
+func hasMyCardSensitiveData(card vault.MyCard) bool {
+	return card.Name != "" || card.Phone != "" || card.Email != ""
+}
+
+var uiCompoundSurnames = strings.Fields("欧阳 司马 上官 诸葛 司徒 司空 皇甫 慕容 宇文 长孙 夏侯 令狐 东方 独孤 南宫 万俟 闻人 赫连 澹台 公羊 宗政 濮阳 淳于 单于 太叔 申屠 公孙 仲孙 轩辕 钟离 尉迟 公冶 拓跋 百里 呼延 端木 西门 东郭 南门 羊舌 微生")
+
+// deriveGreetingPreview previews the automatic public greeting derived from name + gender
+// without ever exposing the full given name.
+func deriveGreetingPreview(name, gender string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	initial, _ := utf8.DecodeRuneInString(name)
+	if unicode.Is(unicode.Latin, initial) {
+		if tokens := strings.Fields(name); len(tokens) > 1 {
+			return tokens[0]
+		}
+		return string(initial) + "*"
+	}
+	if !unicode.Is(unicode.Han, initial) {
+		return ""
+	}
+	runes := []rune(name)
+	surname := string(initial)
+	if len(runes) > 2 && slices.Contains(uiCompoundSurnames, string(runes[:2])) {
+		surname = string(runes[:2])
+	}
+	switch gender {
+	case "male":
+		return surname + "先生"
+	case "female":
+		return surname + "女士"
+	default:
+		return surname + "*"
+	}
+}
+
+func renderMyCardForm(request *ext.UIRequest, card vault.MyCard, st *pageState, l uiLang) (string, []wire.Section) {
+	emptyCard := isMyCardEmpty(card)
+	if hasMyCardSensitiveData(card) && !isTrustedDevice(string(request.ViewerDeviceID)) {
+		return l.t("我的名片", "My Card"), []wire.Section{{
+			Key:  "mc-edit-blocked",
+			Pane: wire.PaneMain,
+			Link: &wire.SectionLink{Title: l.t("返回名片", "Back"), Action: wire.Action{ID: "back:mycard"}},
+			Items: []wire.Component{{
+				Type:     wire.ComponentHeader,
+				Key:      "mc-edit-blocked-head",
+				Title:    l.t("无法确认当前设备", "Device not verified"),
+				Subtitle: l.t("编辑名片需要加载原文，请在已配对的设备上重新打开。", "Editing loads plaintext fields; reopen this page on a paired device."),
+				Badges:   []wire.Badge{{Text: l.t("已保护原文", "Protected"), Tone: wire.ToneDanger}},
+			}},
+		}}
+	}
+
+	nameVal := card.Name
+	genderVal := card.Gender
+	displayVal := card.DisplayName
+	phoneVal := card.Phone
+	emailVal := card.Email
+	if request != nil && request.Action == "save_mycard" {
+		nameVal = strings.TrimSpace(request.Values["name"])
+		genderVal = strings.TrimSpace(request.Values["gender"])
+		displayVal = strings.TrimSpace(request.Values["display_name"])
+		phoneVal = strings.TrimSpace(request.Values["phone"])
+		emailVal = strings.TrimSpace(request.Values["email"])
+	}
+	if genderVal != "male" && genderVal != "female" {
+		genderVal = unsetChoice
+	}
+
+	displayPlaceholder := l.t("留空自动显示「张先生」等称呼", "Leave blank for automatic greeting")
+	if derived := deriveGreetingPreview(nameVal, genderVal); derived != "" {
+		displayPlaceholder = l.t(fmt.Sprintf("留空自动显示「%s」", derived), fmt.Sprintf("Leave blank to show %q", derived))
+	}
+
+	var sections []wire.Section
 	if st.Notice != "" {
-		view.Sections = append(view.Sections, noticeSection(st.Notice, st.NoticeTone, l))
+		sections = append(sections, noticeSection(st.Notice, st.NoticeTone, l))
+	}
+
+	headerTitle := l.t("编辑我的名片", "Edit My Card")
+	headerSub := l.t("姓名、手机号与邮箱会在新建收货地址、银行卡和证件时自动预填", "Name and phone auto-prefill new addresses, bank cards, and documents")
+	if emptyCard {
+		headerTitle = l.t("设置我的名片", "Set up My Card")
+		headerSub = l.t("先填好基本资料，后续新建收货地址与银行卡时自动预填，无需重复输入", "Fill in your basics once to auto-prefill new addresses and cards")
+	}
+
+	footer := l.t("保存后默认按推荐密级本地加密保护。", "Encrypted locally with recommended privacy defaults.")
+	if displayVal != "" {
+		footer = l.t("对话默认称呼："+displayVal, "Default chat greeting: "+displayVal)
+	} else if derived := deriveGreetingPreview(nameVal, genderVal); derived != "" {
+		footer = l.t("对话默认称呼："+derived, "Default chat greeting: "+derived)
+	}
+
+	sec := wire.Section{
+		Key:    "mc-form-sec",
+		Pane:   wire.PaneMain,
+		Footer: footer,
+		Items: []wire.Component{
+			{
+				Type:     wire.ComponentHeader,
+				Key:      "mc-form-head",
+				Title:    headerTitle,
+				Subtitle: headerSub,
+			},
+			{
+				Type:        wire.ComponentField,
+				Key:         "mc-f-name",
+				Name:        "name",
+				Label:       l.t("姓名", "Name"),
+				Kind:        wire.FieldKindText,
+				Value:       nameVal,
+				Placeholder: l.t("例如：张三", "e.g. Alex Chen"),
+			},
+			{
+				Type:  wire.ComponentField,
+				Key:   "mc-f-gender",
+				Name:  "gender",
+				Label: l.t("性别", "Gender"),
+				Kind:  wire.FieldKindChoice,
+				Value: genderVal,
+				Choices: []wire.Choice{
+					{Value: unsetChoice, Title: l.genderLabel("")},
+					{Value: "male", Title: l.genderLabel("male")},
+					{Value: "female", Title: l.genderLabel("female")},
+				},
+			},
+			{
+				Type:        wire.ComponentField,
+				Key:         "mc-f-display",
+				Name:        "display_name",
+				Label:       l.t("对外称呼（选填）", "Display Name (optional)"),
+				Kind:        wire.FieldKindText,
+				Value:       displayVal,
+				Placeholder: displayPlaceholder,
+			},
+			{
+				Type:        wire.ComponentField,
+				Key:         "mc-f-phone",
+				Name:        "phone",
+				Label:       l.t("常用手机号", "Mobile Phone"),
+				Kind:        wire.FieldKindText,
+				Value:       phoneVal,
+				Placeholder: l.t("例如：13812345678", "e.g. 13812345678"),
+			},
+			{
+				Type:        wire.ComponentField,
+				Key:         "mc-f-email",
+				Name:        "email",
+				Label:       l.t("常用邮箱", "Email"),
+				Kind:        wire.FieldKindText,
+				Value:       emailVal,
+				Placeholder: l.t("例如：name@example.com", "e.g. name@example.com"),
+			},
+			{
+				Type:   wire.ComponentButton,
+				Key:    "mc-f-save",
+				Title:  l.t("保存名片", "Save My Card"),
+				Action: &wire.Action{ID: "save_mycard", Submit: true},
+			},
+		},
+	}
+	if !emptyCard {
+		sec.Link = &wire.SectionLink{Title: l.t("取消", "Cancel"), Action: wire.Action{ID: "back:mycard"}}
+	}
+	sections = append(sections, sec)
+	return l.t("我的名片", "My Card"), sections
+}
+
+func (app *vaultApp) handleSaveMyCard(svc *vault.Service, request *ext.UIRequest, st *pageState, l uiLang) string {
+	gender := strings.TrimSpace(request.Values["gender"])
+	if gender == unsetChoice {
+		gender = ""
+	}
+	if gender != "" && gender != "male" && gender != "female" {
+		st.Notice = l.t("性别选项无效。", "Invalid gender choice.")
+		st.NoticeTone = wire.ToneCaution
+		return ""
+	}
+	card := vault.MyCard{
+		Name:        strings.TrimSpace(request.Values["name"]),
+		Gender:      gender,
+		DisplayName: strings.TrimSpace(request.Values["display_name"]),
+		Phone:       strings.TrimSpace(request.Values["phone"]),
+		Email:       strings.TrimSpace(request.Values["email"]),
+	}
+	if existing, err := svc.MyCard(); err == nil && isMyCardEmpty(existing) && isMyCardEmpty(card) {
+		st.Notice = l.t("请至少填写一项名片信息。", "Please fill in at least one field.")
+		st.NoticeTone = wire.ToneCaution
+		return ""
+	}
+	newVer, err := svc.SaveMyCard(vault.ActorOwnerUI, st.Version, card)
+	if err != nil {
+		applyWriteError(err, st, l)
+		return ""
+	}
+	st.Screen = screenMyCard
+	st.ID = ""
+	st.Reveal = false
+	st.Version = newVer
+	return l.t("名片已保存", "My Card saved")
+}
+
+func renderSubjectsView(owner vault.OwnerState, st *pageState, l uiLang) (string, []wire.Section) {
+	var sections []wire.Section
+	if st.Notice != "" {
+		sections = append(sections, noticeSection(st.Notice, st.NoticeTone, l))
 	}
 
 	recCounts := map[string]int{}
@@ -66,7 +302,7 @@ func renderSubjectsView(owner vault.OwnerState, st *pageState, l uiLang) *wire.V
 			Icon:     icon,
 			Title:    s.Title,
 			Subtitle: l.subjectKindLabel(s.Kind),
-			Value:    l.t(fmt.Sprintf("%d 条记录", recCounts[s.ID]), fmt.Sprintf("%d records", recCounts[s.ID])),
+			Value:    l.t(fmt.Sprintf("%d 条", recCounts[s.ID]), fmt.Sprintf("%d", recCounts[s.ID])),
 			Action:   &wire.Action{ID: "nav:subject_edit:" + s.ID},
 			Actions: []wire.RowAction{{
 				Title: l.t("删除", "Delete"),
@@ -76,7 +312,7 @@ func renderSubjectsView(owner vault.OwnerState, st *pageState, l uiLang) *wire.V
 				Action: wire.Action{
 					ID: "delete_subject:" + s.ID,
 					Confirm: l.t(
-						fmt.Sprintf("确定删除主体「%s」？若仍有记录归属于它，需先移除相关记录。", s.Title),
+						fmt.Sprintf("确定删除归属人「%s」？若仍有记录归属于它，需先移除相关记录。", s.Title),
 						fmt.Sprintf("Delete subject %q? Records referencing it must be removed first.", s.Title),
 					),
 				},
@@ -88,30 +324,31 @@ func renderSubjectsView(owner vault.OwnerState, st *pageState, l uiLang) *wire.V
 			Type:   wire.ComponentEmpty,
 			Key:    "subj-empty",
 			Icon:   wire.NavIconPerson,
-			Title:  l.t("还没有主体", "No subjects yet"),
-			Detail: l.t("主体用于区分资料归属（如本人、家人、所在公司）。", "Subjects group records by person or organization."),
-			Button: &wire.EmptyButton{Title: l.t("新建主体", "New subject"), Action: wire.Action{ID: "nav:subject_new"}},
+			Title:  l.t("还没有归属人", "No subjects yet"),
+			Detail: l.t("添加家人或所在公司后，可在新建记录时选择资料归属。", "Add family members or organizations to assign records by owner."),
+			Button: &wire.EmptyButton{Title: l.t("添加归属人", "Add subject"), Action: wire.Action{ID: "nav:subject_new"}},
 		}}
 	} else {
 		items = append(items, wire.Component{
 			Type:   wire.ComponentButton,
 			Key:    "subj-new-btn",
-			Title:  l.t("新建主体", "New subject"),
+			Title:  l.t("添加归属人", "Add subject"),
 			Action: &wire.Action{ID: "nav:subject_new"},
 		})
 	}
 
-	view.Sections = append(view.Sections, wire.Section{
+	sections = append(sections, wire.Section{
 		Key:   "subjects-list",
-		Title: l.t("人物与组织", "People & Organizations"),
+		Pane:  wire.PaneMain,
+		Title: l.t("归属人管理", "Subjects"),
 		Icon:  wire.NavIconPerson,
-		Link:  &wire.SectionLink{Title: l.t("返回首页", "Back"), Action: wire.Action{ID: "back:home"}},
+		Link:  &wire.SectionLink{Title: l.t("返回设置", "Back"), Action: wire.Action{ID: "nav:security"}},
 		Items: items,
 	})
-	return view
+	return l.t("归属人管理", "Subjects"), sections
 }
 
-func renderSubjectForm(owner vault.OwnerState, st *pageState, l uiLang) *wire.View {
+func renderSubjectForm(owner vault.OwnerState, st *pageState, l uiLang) (string, []wire.Section) {
 	editing := st.ID != ""
 	var existing vault.Subject
 	if editing {
@@ -122,18 +359,18 @@ func renderSubjectForm(owner vault.OwnerState, st *pageState, l uiLang) *wire.Vi
 			editing = false
 		}
 	}
-	title := l.t("新建主体", "New subject")
+	title := l.t("添加归属人", "New subject")
 	if editing {
-		title = l.t("编辑主体", "Edit subject")
+		title = l.t("编辑归属人", "Edit subject")
 	}
 	kindVal := string(vault.Person)
 	if existing.Kind == vault.Organization {
 		kindVal = string(vault.Organization)
 	}
 
-	view := &wire.View{Title: title}
+	var sections []wire.Section
 	if st.Notice != "" {
-		view.Sections = append(view.Sections, noticeSection(st.Notice, st.NoticeTone, l))
+		sections = append(sections, noticeSection(st.Notice, st.NoticeTone, l))
 	}
 
 	items := []wire.Component{
@@ -144,7 +381,7 @@ func renderSubjectForm(owner vault.OwnerState, st *pageState, l uiLang) *wire.Vi
 			Label:       l.t("名称", "Name"),
 			Kind:        wire.FieldKindText,
 			Value:       existing.Title,
-			Placeholder: l.t("例如：本人 / 示例科技", "e.g. Myself / Example Corp"),
+			Placeholder: l.t("例如：家人 / 所在公司", "e.g. Family / Company"),
 		},
 		{
 			Type:  wire.ComponentField,
@@ -161,7 +398,7 @@ func renderSubjectForm(owner vault.OwnerState, st *pageState, l uiLang) *wire.Vi
 		{
 			Type:   wire.ComponentButton,
 			Key:    "sf-save",
-			Title:  l.t("保存主体", "Save subject"),
+			Title:  l.t("保存", "Save"),
 			Action: &wire.Action{ID: "save_subject", Submit: true},
 		},
 	}
@@ -169,48 +406,101 @@ func renderSubjectForm(owner vault.OwnerState, st *pageState, l uiLang) *wire.Vi
 		items = append(items, wire.Component{
 			Type:  wire.ComponentButton,
 			Key:   "sf-delete",
-			Title: l.t("删除主体", "Delete subject"),
+			Title: l.t("删除归属人", "Delete subject"),
 			Role:  wire.ButtonRoleDestructive,
 			Action: &wire.Action{
 				ID: "delete_subject:" + existing.ID,
 				Confirm: l.t(
-					fmt.Sprintf("确定删除主体「%s」？若仍有记录归属于它，需先移除相关记录。", existing.Title),
+					fmt.Sprintf("确定删除归属人「%s」？若仍有记录归属于它，需先移除相关记录。", existing.Title),
 					fmt.Sprintf("Delete subject %q? Remove any records under it first.", existing.Title),
 				),
 			},
 		})
 	}
-	view.Sections = append(view.Sections, wire.Section{
+	sections = append(sections, wire.Section{
 		Key:   "subject-form-sec",
+		Pane:  wire.PaneMain,
 		Title: title,
 		Link:  &wire.SectionLink{Title: l.t("取消", "Cancel"), Action: wire.Action{ID: "back:subjects"}},
 		Items: items,
 	})
-	return view
+	return title, sections
 }
 
-func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.OwnerState, st *pageState, l uiLang) *wire.View {
+func renderRecordPicker(st *pageState, l uiLang) (string, []wire.Section) {
+	var sections []wire.Section
+	if st.Notice != "" {
+		sections = append(sections, noticeSection(st.Notice, st.NoticeTone, l))
+	}
+
+	makeRows := func(ids []string) []wire.Component {
+		rows := make([]wire.Component, 0, len(ids))
+		for _, id := range ids {
+			rows = append(rows, wire.Component{
+				Type:     wire.ComponentRow,
+				Key:      "tmpl-" + id,
+				Icon:     l.templateIcon(id),
+				Title:    l.templatePickerName(id),
+				Subtitle: l.templatePickerSubtitle(id),
+				Action:   &wire.Action{ID: "pick_template:" + id},
+			})
+		}
+		return rows
+	}
+
+	sections = append(sections,
+		wire.Section{
+			Key:   "picker-everyday",
+			Pane:  wire.PaneMain,
+			Title: l.t("常用填表", "Everyday Forms"),
+			Link:  &wire.SectionLink{Title: l.t("取消", "Cancel"), Action: wire.Action{ID: "back:home"}},
+			Items: makeRows([]string{"address", "invoice", "contact"}),
+		},
+		wire.Section{
+			Key:   "picker-other",
+			Pane:  wire.PaneMain,
+			Title: l.t("证件、资产与亲友", "Documents, Finance & People"),
+			Items: makeRows([]string{"document", "bank_card", "utility_account", "key_contact", "emergency_health", "custom"}),
+		},
+	)
+	return l.t("添加资料", "Add record"), sections
+}
+
+func legacyCustomEntries(fields map[string]string) string {
+	var lines []string
+	if existing := strings.TrimSpace(fields["entries"]); existing != "" {
+		lines = append(lines, existing)
+	}
+	for i := 1; i <= 3; i++ {
+		lbl := strings.TrimSpace(fields[fmt.Sprintf("label_%d", i)])
+		val := strings.TrimSpace(fields[fmt.Sprintf("value_%d", i)])
+		if lbl != "" && val != "" {
+			lines = append(lines, lbl+"："+val)
+		} else if val != "" {
+			lines = append(lines, fmt.Sprintf("项目%d：%s", i, val))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.OwnerState, card vault.MyCard, st *pageState, l uiLang) (string, []wire.Section) {
 	editing := st.ID != ""
 	var existing vault.RecordInfo
 	if editing {
 		// Fail-closed: editing an existing record pre-fills plaintext values, which requires a trusted device.
 		if !isTrustedDevice(string(request.ViewerDeviceID)) {
-			return &wire.View{
-				Title: l.t("编辑记录", "Edit record"),
-				Sections: []wire.Section{{
-					Key:  "edit-blocked",
-					Link: &wire.SectionLink{Title: l.t("返回记录", "Back"), Action: wire.Action{ID: "back:record:" + st.ID}},
-					Items: []wire.Component{
-						{
-							Type:     wire.ComponentHeader,
-							Key:      "edit-blocked-head",
-							Title:    l.t("无法确认当前设备", "Device not verified"),
-							Subtitle: l.t("编辑记录需要加载原文，请在已配对的设备上重新打开。", "Editing loads plaintext fields; reopen this page on a paired device."),
-							Badges:   []wire.Badge{{Text: l.t("已保护原文", "Protected"), Tone: wire.ToneDanger}},
-						},
-					},
+			return l.t("编辑记录", "Edit record"), []wire.Section{{
+				Key:  "edit-blocked",
+				Pane: wire.PaneMain,
+				Link: &wire.SectionLink{Title: l.t("返回记录", "Back"), Action: wire.Action{ID: "back:record:" + st.ID}},
+				Items: []wire.Component{{
+					Type:     wire.ComponentHeader,
+					Key:      "edit-blocked-head",
+					Title:    l.t("无法确认当前设备", "Device not verified"),
+					Subtitle: l.t("编辑记录需要加载原文，请在已配对的设备上重新打开。", "Editing loads plaintext fields; reopen this page on a paired device."),
+					Badges:   []wire.Badge{{Text: l.t("已保护原文", "Protected"), Tone: wire.ToneDanger}},
 				}},
-			}
+			}}
 		}
 		revOwner, err := svc.InspectOwner(vault.ActorOwnerUI, vault.View{
 			Channel:        vault.ChannelOwnerUI,
@@ -231,70 +521,195 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 
 	// Step 1 on create: pick a template if none chosen yet.
 	if !editing && st.TemplateID == "" {
-		var rows []wire.Component
-		for _, tmpl := range vault.Templates() {
-			var labels []string
-			for _, f := range tmpl.Fields {
-				labels = append(labels, l.fieldLabel(f.Key, f.Label))
-			}
-			rows = append(rows, wire.Component{
-				Type:     wire.ComponentRow,
-				Key:      "tmpl-" + tmpl.ID,
-				Icon:     l.templateIcon(tmpl.ID),
-				Title:    l.templateName(tmpl.ID),
-				Subtitle: strings.Join(labels, " · "),
-				Action:   &wire.Action{ID: "pick_template:" + tmpl.ID},
-			})
-		}
-		return &wire.View{
-			Title: l.t("选择记录类型", "Choose record type"),
-			Sections: []wire.Section{{
-				Key:   "tmpl-picker",
-				Title: l.t("新建哪种资料记录？", "What kind of record?"),
-				Link:  &wire.SectionLink{Title: l.t("取消", "Cancel"), Action: wire.Action{ID: "back:home"}},
-				Items: rows,
-			}},
-		}
+		return renderRecordPicker(st, l)
 	}
 
 	tmpl, ok := findTemplate(st.TemplateID)
 	if !ok {
 		st.TemplateID = ""
-		return renderRecordForm(svc, request, owner, st, l)
+		return renderRecordPicker(st, l)
 	}
 
-	title := l.t("新建"+l.templateName(tmpl.ID)+"记录", "New "+l.templateName(tmpl.ID))
+	title := l.t("添加"+l.templateName(tmpl.ID), "New "+l.templateName(tmpl.ID))
 	if editing {
-		title = l.t("编辑记录", "Edit record") + " · " + existing.Title
+		title = l.t("编辑", "Edit") + " · " + existing.Title
 	}
-	view := &wire.View{Title: title}
+	var sections []wire.Section
 	if st.Notice != "" {
-		view.Sections = append(view.Sections, noticeSection(st.Notice, st.NoticeTone, l))
+		sections = append(sections, noticeSection(st.Notice, st.NoticeTone, l))
 	}
 
-	// Subject choices (auto-create default "本人" option when empty so first-time creation is 1 step).
-	subjectChoices := make([]wire.Choice, 0, len(owner.Subjects)+1)
-	for _, s := range owner.Subjects {
-		subjectChoices = append(subjectChoices, wire.Choice{Value: s.ID, Title: s.Title})
-	}
-	if len(subjectChoices) == 0 {
-		subjectChoices = append(subjectChoices, wire.Choice{
-			Value: autoSelfSubjectID,
-			Title: l.t("本人（自动创建）", "Myself (auto-create)"),
-		})
-	}
-	subjectVal := subjectChoices[0].Value
-	if editing && existing.SubjectID != "" {
-		subjectVal = existing.SubjectID
-	}
-
-	existingFieldValues := make(map[string]string, len(existing.Fields))
+	fieldValues := make(map[string]string, len(existing.Fields))
 	for _, f := range existing.Fields {
-		existingFieldValues[f.Key] = f.PlainValue
+		fieldValues[f.Key] = f.PlainValue
 	}
 
-	items := []wire.Component{
+	titleVal := existing.Title
+	keywordsVal := joinKeywords(existing.Alias, existing.Tags)
+	pinnedVal := existing.Pinned
+	subjectVal := existing.SubjectID
+	if subjectVal == "" && len(owner.Subjects) > 0 {
+		subjectVal = owner.Subjects[0].ID
+		for _, s := range owner.Subjects {
+			if s.ID == "subj_self" {
+				subjectVal = s.ID
+				break
+			}
+		}
+	}
+
+	isRetry := request != nil && request.Action == "save_record"
+	if isRetry {
+		titleVal = strings.TrimSpace(request.Values["title"])
+		if rawKw, hasKw := request.Values["keywords"]; hasKw {
+			keywordsVal = strings.TrimSpace(rawKw)
+		} else {
+			keywordsVal = joinKeywords(request.Values["alias"], parseTags(request.Values["tags"]))
+		}
+		pinnedVal = request.Values["pinned"] == "true"
+		if s := strings.TrimSpace(request.Values["subject_id"]); s != "" {
+			subjectVal = s
+		}
+		for _, spec := range tmpl.Fields {
+			val := strings.TrimSpace(request.Values["f_"+spec.Key])
+			if isDateField(spec.Key) && val != "" {
+				if parsed, err := time.Parse(time.DateOnly, val); err != nil || parsed.Format(time.DateOnly) != val {
+					val = ""
+				}
+			}
+			fieldValues[spec.Key] = val
+		}
+	} else if !editing && isTrustedDevice(string(request.ViewerDeviceID)) {
+		// Smart prefills from My Card on create (never overwriting existing or user-entered values).
+		switch tmpl.ID {
+		case "address":
+			if fieldValues["recipient"] == "" && card.Name != "" {
+				fieldValues["recipient"] = card.Name
+			}
+			if fieldValues["phone"] == "" && card.Phone != "" {
+				fieldValues["phone"] = card.Phone
+			}
+		case "bank_card", "document":
+			if fieldValues["holder_name"] == "" && card.Name != "" {
+				fieldValues["holder_name"] = card.Name
+			}
+		}
+	}
+
+	// Section 1: Core business fields FIRST, followed by optional auto-derived title.
+	var coreItems []wire.Component
+	if tmpl.ID == "custom" {
+		entriesVal := fieldValues["entries"]
+		if !isRetry && editing {
+			entriesVal = legacyCustomEntries(fieldValues)
+		}
+		coreItems = append(coreItems,
+			wire.Component{
+				Type:        wire.ComponentField,
+				Key:         "rf-f-category",
+				Name:        "f_category",
+				Label:       l.t("分类（选填）", "Category (optional)"),
+				Kind:        wire.FieldKindText,
+				Value:       fieldValues["category"],
+				Placeholder: l.fieldPlaceholder("category"),
+			},
+			wire.Component{
+				Type:        wire.ComponentField,
+				Key:         "rf-f-entries",
+				Name:        "f_entries",
+				Label:       l.t("记录内容", "Entries"),
+				Kind:        wire.FieldKindMultiline,
+				Value:       entriesVal,
+				Placeholder: l.fieldPlaceholder("entries"),
+				Detail:      l.t("每行一条「字段名：内容」，不限行数。", "One \"Field: Value\" pair per line, any number of lines."),
+			},
+		)
+	} else {
+		for _, spec := range tmpl.Fields {
+			if spec.Key == "gender" {
+				gv := fieldValues[spec.Key]
+				if gv != "male" && gv != "female" {
+					gv = unsetChoice
+				}
+				coreItems = append(coreItems, wire.Component{
+					Type:  wire.ComponentField,
+					Key:   "rf-f-gender",
+					Name:  "f_gender",
+					Label: l.fieldLabel(spec.Key, spec.Label),
+					Kind:  wire.FieldKindChoice,
+					Value: gv,
+					Choices: []wire.Choice{
+						{Value: unsetChoice, Title: l.genderLabel("")},
+						{Value: "male", Title: l.genderLabel("male")},
+						{Value: "female", Title: l.genderLabel("female")},
+					},
+				})
+				continue
+			}
+			kind := wire.FieldKindText
+			if isDateField(spec.Key) {
+				kind = wire.FieldKindDate
+			} else if spec.Type == vault.Number {
+				kind = wire.FieldKindText // keep leading zeros intact
+			}
+			coreItems = append(coreItems, wire.Component{
+				Type:        wire.ComponentField,
+				Key:         "rf-f-" + spec.Key,
+				Name:        "f_" + spec.Key,
+				Label:       l.fieldLabel(spec.Key, spec.Label),
+				Kind:        kind,
+				Value:       fieldValues[spec.Key],
+				Placeholder: l.fieldPlaceholder(spec.Key),
+				Detail:      l.fieldDetail(spec),
+			})
+		}
+	}
+
+	coreItems = append(coreItems, wire.Component{
+		Type:        wire.ComponentField,
+		Key:         "rf-title",
+		Name:        "title",
+		Label:       l.t("名称 / 简称（选填）", "Name / Label (optional)"),
+		Kind:        wire.FieldKindText,
+		Value:       titleVal,
+		Placeholder: l.templateTitlePlaceholder(tmpl.ID),
+	})
+
+	sections = append(sections, wire.Section{
+		Key:   "record-form-core",
+		Pane:  wire.PaneMain,
+		Title: l.templateName(tmpl.ID),
+		Icon:  l.templateIcon(tmpl.ID),
+		Link:  &wire.SectionLink{Title: l.t("取消", "Cancel"), Action: wire.Action{ID: "back:record_cancel"}},
+		Items: coreItems,
+	})
+
+	// Section 2: Bottom optional metadata (keywords, pin, subject only if >1 subjects) + Save button.
+	moreItems := []wire.Component{
 		{
+			Type:        wire.ComponentField,
+			Key:         "rf-keywords",
+			Name:        "keywords",
+			Label:       l.t("快捷词（选填）", "Keywords (optional)"),
+			Kind:        wire.FieldKindText,
+			Value:       keywordsVal,
+			Placeholder: l.t("例如：公司, 美团（逗号分隔，方便搜索）", "e.g. office, shipping (comma-separated)"),
+		},
+		{
+			Type:  wire.ComponentField,
+			Key:   "rf-pinned",
+			Name:  "pinned",
+			Label: l.t("置顶", "Pin"),
+			Kind:  wire.FieldKindToggle,
+			Value: strconv.FormatBool(pinnedVal),
+		},
+	}
+	if len(owner.Subjects) > 1 {
+		subjectChoices := make([]wire.Choice, 0, len(owner.Subjects))
+		for _, s := range owner.Subjects {
+			subjectChoices = append(subjectChoices, wire.Choice{Value: s.ID, Title: s.Title})
+		}
+		moreItems = append(moreItems, wire.Component{
 			Type:    wire.ComponentField,
 			Key:     "rf-subject",
 			Name:    "subject_id",
@@ -302,233 +717,37 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 			Kind:    wire.FieldKindChoice,
 			Value:   subjectVal,
 			Choices: subjectChoices,
-		},
-		{
-			Type:        wire.ComponentField,
-			Key:         "rf-title",
-			Name:        "title",
-			Label:       l.t("记录名称", "Record title"),
-			Kind:        wire.FieldKindText,
-			Value:       existing.Title,
-			Placeholder: l.templateTitlePlaceholder(tmpl.ID),
-		},
-		{
-			Type:        wire.ComponentField,
-			Key:         "rf-alias",
-			Name:        "alias",
-			Label:       l.t("搜索别名（选填）", "Alias (optional)"),
-			Kind:        wire.FieldKindText,
-			Value:       existing.Alias,
-			Placeholder: l.t("例如：公司 / 家里 / 美团", "e.g. office / home"),
-		},
-		{
-			Type:        wire.ComponentField,
-			Key:         "rf-tags",
-			Name:        "tags",
-			Label:       l.t("标签（逗号分隔，选填）", "Tags (comma-separated, optional)"),
-			Kind:        wire.FieldKindText,
-			Value:       strings.Join(existing.Tags, ", "),
-			Placeholder: l.t("例如：收件, 常用", "e.g. shipping, work"),
-		},
-		{
-			Type:  wire.ComponentField,
-			Key:   "rf-pinned",
-			Name:  "pinned",
-			Label: l.t("置顶到首页", "Pin to top"),
-			Kind:  wire.FieldKindToggle,
-			Value: strconv.FormatBool(existing.Pinned),
-		},
-	}
-
-	for _, spec := range tmpl.Fields {
-		kind := wire.FieldKindText
-		if isDateField(spec.Key) {
-			kind = wire.FieldKindDate
-		} else if spec.Type == vault.Number {
-			kind = wire.FieldKindText // keep leading zeros (e.g. postal_code, bank_account, card_number) intact
-		}
-		items = append(items, wire.Component{
-			Type:        wire.ComponentField,
-			Key:         "rf-f-" + spec.Key,
-			Name:        "f_" + spec.Key,
-			Label:       l.fieldLabel(spec.Key, spec.Label) + " (" + l.sensitivityCode(spec.DefaultSensitivity) + ")",
-			Kind:        kind,
-			Value:       existingFieldValues[spec.Key],
-			Placeholder: l.fieldPlaceholder(spec.Key),
-			Detail:      l.fieldDetail(spec),
 		})
 	}
-
-	items = append(items, wire.Component{
+	moreItems = append(moreItems, wire.Component{
 		Type:   wire.ComponentButton,
 		Key:    "rf-save",
-		Title:  l.t("保存记录", "Save record"),
+		Title:  l.t("保存", "Save"),
 		Action: &wire.Action{ID: "save_record", Submit: true},
 	})
 
-	footer := l.t("至少填写一个字段；保存后可在详情页按条目或字段独立调整 L1/L2/L3 密级。", "Fill at least one field; you can fine-tune L1/L2/L3 sensitivity per record or field after saving.")
+	footer := l.t("默认按推荐密级保护，保存后可在详情页按字段调整。", "Protected with recommended sensitivity by default; adjust per field after saving.")
 	switch tmpl.ID {
 	case "document":
-		footer = l.t("日期请按 YYYY-MM-DD 格式填写；填写到期日期后，首页将在到期前 90 天自动提醒（不展示证件号）。", "Use YYYY-MM-DD for dates; setting Expiry Date enables automatic non-sensitive 90-day home reminders.")
+		footer = l.t("日期请按 YYYY-MM-DD 填写；到期前 90 天自动提醒。默认按推荐密级保护，保存后可在详情页按字段调整。", "Use YYYY-MM-DD for dates (enables 90-day reminders). Protected with recommended sensitivity by default; adjust per field after saving.")
 	case "custom":
-		footer = l.t("自定义模板禁止存放密码、验证码、PIN、CVV 或门禁口令等凭据；保存后可按字段调整 L1/L2/L3 密级。", "Custom records reject passwords, OTP, PIN, CVV, and door codes; adjust L1/L2/L3 sensitivity per field after saving.")
+		footer = l.t("请勿存放密码、验证码、PIN、CVV 或门禁口令等凭据。默认按推荐密级保护，保存后可在详情页按字段调整。", "Do not store passwords, OTP, PIN, CVV, or door codes here. Protected with recommended sensitivity by default; adjust per field after saving.")
 	}
 
-	view.Sections = append(view.Sections, wire.Section{
-		Key:    "record-form-sec",
-		Title:  l.templateName(tmpl.ID),
-		Icon:   l.templateIcon(tmpl.ID),
-		Link:   &wire.SectionLink{Title: l.t("取消", "Cancel"), Action: wire.Action{ID: "back:record_cancel"}},
+	sections = append(sections, wire.Section{
+		Key:    "record-form-more",
+		Pane:   wire.PaneMain,
+		Title:  l.t("更多选项（选填）", "Optional"),
 		Footer: footer,
-		Items:  items,
+		Items:  moreItems,
 	})
-	return view
-}
-
-func renderProfileForm(owner vault.OwnerState, st *pageState, l uiLang) *wire.View {
-	editing := st.ID != ""
-	var existing vault.ProfileInfo
-	if editing {
-		var ok bool
-		existing, ok = findProfile(owner.Profiles, st.ID)
-		if !ok {
-			st.ID = ""
-			editing = false
-		}
-	}
-	title := l.t("新建使用场景", "New profile")
-	if editing {
-		title = l.t("编辑使用场景", "Edit profile") + " · " + existing.Title
-	}
-	view := &wire.View{Title: title}
-	if st.Notice != "" {
-		view.Sections = append(view.Sections, noticeSection(st.Notice, st.NoticeTone, l))
-	}
-
-	if len(owner.Records) == 0 {
-		view.Sections = append(view.Sections, wire.Section{
-			Key:  "pf-no-records",
-			Link: &wire.SectionLink{Title: l.t("返回首页", "Back"), Action: wire.Action{ID: "back:home"}},
-			Items: []wire.Component{{
-				Type:   wire.ComponentEmpty,
-				Key:    "pf-empty",
-				Icon:   wire.NavIconFolder,
-				Title:  l.t("请先添加资料记录", "Add records first"),
-				Detail: l.t("使用场景通过引用已有记录来组合字段，请先至少创建一条记录。", "Profiles bind fields from existing records. Create at least one record first."),
-				Button: &wire.EmptyButton{Title: l.t("新建资料记录", "New record"), Action: wire.Action{ID: "nav:record_new"}},
-			}},
-		})
-		return view
-	}
-
-	// Collect candidate record fields grouped by semantic slot (using masked values only!).
-	slotCandidates := map[string][]wire.Choice{}
-	for _, r := range owner.Records {
-		for _, f := range r.Fields {
-			val := r.ID + "|" + f.Key
-			label := fmt.Sprintf("%s · %s (%s)", r.Title, l.fieldLabel(f.Key, f.Label), f.MaskedValue)
-			slotCandidates[f.Semantic] = append(slotCandidates[f.Semantic], wire.Choice{Value: val, Title: label})
-		}
-	}
-
-	items := []wire.Component{
-		{
-			Type:        wire.ComponentField,
-			Key:         "pf-title",
-			Name:        "title",
-			Label:       l.t("场景名称", "Profile title"),
-			Kind:        wire.FieldKindText,
-			Value:       existing.Title,
-			Placeholder: l.t("例如：公司收件 / 家里美团收货 / 公司开票", "e.g. Work Delivery / Home Takeout / Billing"),
-		},
-		{
-			Type:        wire.ComponentField,
-			Key:         "pf-alias",
-			Name:        "alias",
-			Label:       l.t("搜索别名（选填）", "Alias (optional)"),
-			Kind:        wire.FieldKindText,
-			Value:       existing.Alias,
-			Placeholder: l.t("例如：收件 / 开票", "e.g. shipping / billing"),
-		},
-		{
-			Type:        wire.ComponentField,
-			Key:         "pf-tags",
-			Name:        "tags",
-			Label:       l.t("标签（逗号分隔，选填）", "Tags (comma-separated, optional)"),
-			Kind:        wire.FieldKindText,
-			Value:       strings.Join(existing.Tags, ", "),
-			Placeholder: l.t("例如：高频, 快递", "e.g. frequent, courier"),
-		},
-		{
-			Type:  wire.ComponentField,
-			Key:   "pf-pinned",
-			Name:  "pinned",
-			Label: l.t("置顶到首页常用区", "Pin to home screen"),
-			Kind:  wire.FieldKindToggle,
-			Value: strconv.FormatBool(existing.Pinned),
-		},
-	}
-
-	// Render slot selectors in canonical template semantic order.
-	seenSemantic := map[string]bool{}
-	for _, tmpl := range vault.Templates() {
-		for _, spec := range tmpl.Fields {
-			sem := spec.Semantic
-			if seenSemantic[sem] {
-				continue
-			}
-			seenSemantic[sem] = true
-			cands := slotCandidates[sem]
-			if len(cands) == 0 {
-				continue
-			}
-			choices := make([]wire.Choice, 0, len(cands)+1)
-			choices = append(choices, wire.Choice{Value: unsetChoice, Title: l.t("不绑定", "Not bound")})
-			choices = append(choices, cands...)
-			curVal := unsetChoice
-			if b, ok := existing.Slots[sem]; ok {
-				cand := b.RecordID + "|" + b.FieldKey
-				for _, ch := range choices {
-					if ch.Value == cand {
-						curVal = cand
-						break
-					}
-				}
-			}
-			items = append(items, wire.Component{
-				Type:    wire.ComponentField,
-				Key:     "pf-slot-" + sem,
-				Name:    "slot_" + sem,
-				Label:   l.fieldLabel(sem, spec.Label),
-				Kind:    wire.FieldKindChoice,
-				Value:   curVal,
-				Choices: choices,
-			})
-		}
-	}
-
-	items = append(items, wire.Component{
-		Type:   wire.ComponentButton,
-		Key:    "pf-save",
-		Title:  l.t("保存场景", "Save profile"),
-		Action: &wire.Action{ID: "save_profile", Submit: true},
-	})
-
-	view.Sections = append(view.Sections, wire.Section{
-		Key:    "profile-form-sec",
-		Title:  title,
-		Icon:   wire.NavIconStar,
-		Link:   &wire.SectionLink{Title: l.t("取消", "Cancel"), Action: wire.Action{ID: "back:profile_cancel"}},
-		Footer: l.t("请至少绑定一个字段。下拉选项仅展示掩码摘要，修改原记录后场景会自动同步。", "Bind at least one field. Dropdowns show masked previews only; edits to source records propagate automatically."),
-		Items:  items,
-	})
-	return view
+	return title, sections
 }
 
 func (app *vaultApp) handleSaveSubject(svc *vault.Service, request *ext.UIRequest, st *pageState, l uiLang) string {
 	title := strings.TrimSpace(request.Values["title"])
 	if title == "" {
-		st.Notice = l.t("请填写主体名称。", "Please enter a subject name.")
+		st.Notice = l.t("请填写名称。", "Please enter a name.")
 		st.NoticeTone = wire.ToneCaution
 		return ""
 	}
@@ -550,14 +769,14 @@ func (app *vaultApp) handleSaveSubject(svc *vault.Service, request *ext.UIReques
 	st.Screen = screenSubjects
 	st.ID = ""
 	st.Version = newVer
-	return l.t("主体已保存", "Subject saved")
+	return l.t("归属人已保存", "Subject saved")
 }
 
 func (app *vaultApp) handleDeleteSubject(svc *vault.Service, st *pageState, id string, l uiLang) string {
 	newVer, err := svc.Delete(vault.ActorOwnerUI, st.Version, vault.DeleteTarget{SubjectID: id})
 	if err != nil {
 		if errors.Is(err, vault.ErrInUse) {
-			st.Notice = l.t("该主体下仍有资料记录，请先删除或改绑相关记录后再删除主体。", "This subject still owns records. Remove or reassign them before deleting.")
+			st.Notice = l.t("该归属人下仍有资料记录，请先删除或改绑相关记录后再删除。", "This subject still owns records. Remove or reassign them before deleting.")
 			st.NoticeTone = wire.ToneCaution
 		} else {
 			applyWriteError(err, st, l)
@@ -567,42 +786,78 @@ func (app *vaultApp) handleDeleteSubject(svc *vault.Service, st *pageState, id s
 	st.Screen = screenSubjects
 	st.ID = ""
 	st.Version = newVer
-	return l.t("主体已删除", "Subject deleted")
+	return l.t("归属人已删除", "Subject deleted")
 }
 
 func (app *vaultApp) handleSaveRecord(svc *vault.Service, request *ext.UIRequest, st *pageState, l uiLang) string {
 	tmpl, ok := findTemplate(st.TemplateID)
 	if !ok {
-		st.Notice = l.t("记录模板无效，请重新选择。", "Invalid record template.")
+		st.Notice = l.t("记录类型无效，请重新选择。", "Invalid record type.")
 		st.NoticeTone = wire.ToneDanger
 		return ""
 	}
 	title := strings.TrimSpace(request.Values["title"])
-	if title == "" {
-		st.Notice = l.t("请填写记录名称。", "Please enter a record title.")
-		st.NoticeTone = wire.ToneCaution
-		return ""
-	}
+
 	fields := make(map[string]string)
-	for _, spec := range tmpl.Fields {
-		val := strings.TrimSpace(request.Values["f_"+spec.Key])
-		if val == "" {
-			continue
+	if tmpl.ID == "custom" {
+		if cat := strings.TrimSpace(request.Values["f_category"]); cat != "" {
+			fields["category"] = cat
 		}
-		if isDateField(spec.Key) {
-			if parsed, err := time.Parse(time.DateOnly, val); err != nil || parsed.Format(time.DateOnly) != val {
+		if entries := strings.TrimSpace(request.Values["f_entries"]); entries != "" {
+			if err := validateCustomEntriesFormat(entries); err != nil {
 				st.Notice = l.t(
-					fmt.Sprintf("「%s」日期格式无效，请使用 YYYY-MM-DD（例如 2030-05-01）。", l.fieldLabel(spec.Key, spec.Label)),
-					fmt.Sprintf("%s must use YYYY-MM-DD format (e.g. 2030-05-01).", l.fieldLabel(spec.Key, spec.Label)),
+					"记录内容请按「字段名：内容」格式每行填写一条（使用中文或英文冒号分隔）。",
+					"Each line in Entries must use \"Field: Value\" format.",
 				)
 				st.NoticeTone = wire.ToneCaution
 				return ""
 			}
+			fields["entries"] = entries
+		} else {
+			// Backward-compatible fallback if legacy label_i/value_i were submitted directly.
+			for i := 1; i <= 3; i++ {
+				lk := fmt.Sprintf("label_%d", i)
+				vk := fmt.Sprintf("value_%d", i)
+				if lv := strings.TrimSpace(request.Values["f_"+lk]); lv != "" {
+					fields[lk] = lv
+				}
+				if vv := strings.TrimSpace(request.Values["f_"+vk]); vv != "" {
+					fields[vk] = vv
+				}
+			}
 		}
-		fields[spec.Key] = val
+	} else {
+		for _, spec := range tmpl.Fields {
+			val := strings.TrimSpace(request.Values["f_"+spec.Key])
+			if spec.Key == "gender" && val == unsetChoice {
+				val = ""
+			}
+			if val == "" {
+				continue
+			}
+			if isDateField(spec.Key) {
+				if parsed, err := time.Parse(time.DateOnly, val); err != nil || parsed.Format(time.DateOnly) != val {
+					st.Notice = l.t(
+						fmt.Sprintf("「%s」日期格式无效，请使用 YYYY-MM-DD（例如 2030-05-01）。", l.fieldLabel(spec.Key, spec.Label)),
+						fmt.Sprintf("%s must use YYYY-MM-DD format (e.g. 2030-05-01).", l.fieldLabel(spec.Key, spec.Label)),
+					)
+					st.NoticeTone = wire.ToneCaution
+					return ""
+				}
+			}
+			fields[spec.Key] = val
+		}
 	}
+
+	// Auto-fill city postal code on address save ONLY when postal_code is blank.
+	if tmpl.ID == "address" && fields["postal_code"] == "" {
+		if code := vault.LookupCityPostalCode(fields["province"], fields["city"]); code != "" {
+			fields["postal_code"] = code
+		}
+	}
+
 	if len(fields) == 0 {
-		st.Notice = l.t("请至少填写一个有效字段。", "Please fill in at least one field.")
+		st.Notice = l.t("请至少填写一项有效内容。", "Please fill in at least one field.")
 		st.NoticeTone = wire.ToneCaution
 		return ""
 	}
@@ -610,20 +865,42 @@ func (app *vaultApp) handleSaveRecord(svc *vault.Service, request *ext.UIRequest
 	version := st.Version
 	subjectID := strings.TrimSpace(request.Values["subject_id"])
 	if subjectID == "" || subjectID == autoSelfSubjectID {
-		// Create default "本人" subject first at the expected version.
-		subjectID = "subj_self"
-		var err error
-		version, err = svc.Save(vault.ActorOwnerUI, version, vault.Change{
-			Subject: &vault.Subject{
-				ID:    subjectID,
-				Kind:  vault.Person,
-				Title: l.t("本人", "Myself"),
-			},
-		})
+		owner, err := svc.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI})
 		if err != nil {
 			applyWriteError(err, st, l)
 			return ""
 		}
+		if len(owner.Subjects) > 0 {
+			subjectID = owner.Subjects[0].ID
+			for _, s := range owner.Subjects {
+				if s.ID == "subj_self" {
+					subjectID = s.ID
+					break
+				}
+			}
+		} else {
+			subjectID = "subj_self"
+			version, err = svc.Save(vault.ActorOwnerUI, version, vault.Change{
+				Subject: &vault.Subject{
+					ID:    subjectID,
+					Kind:  vault.Person,
+					Title: l.t("本人", "Myself"),
+				},
+			})
+			if err != nil {
+				applyWriteError(err, st, l)
+				return ""
+			}
+		}
+	}
+
+	var alias string
+	var tags []string
+	if rawKw, hasKw := request.Values["keywords"]; hasKw {
+		alias, tags = splitKeywords(rawKw)
+	} else {
+		alias = strings.TrimSpace(request.Values["alias"])
+		tags = parseTags(request.Values["tags"])
 	}
 
 	id := st.ID
@@ -635,8 +912,8 @@ func (app *vaultApp) handleSaveRecord(svc *vault.Service, request *ext.UIRequest
 		TemplateID: tmpl.ID,
 		SubjectID:  subjectID,
 		Title:      title,
-		Alias:      strings.TrimSpace(request.Values["alias"]),
-		Tags:       parseTags(request.Values["tags"]),
+		Alias:      alias,
+		Tags:       tags,
 		Pinned:     request.Values["pinned"] == "true",
 		Fields:     fields,
 	}
@@ -649,15 +926,42 @@ func (app *vaultApp) handleSaveRecord(svc *vault.Service, request *ext.UIRequest
 	st.ID = id
 	st.TemplateID = ""
 	st.Reveal = false
+	st.Recipe = ""
+	st.SelectedFields = nil
 	st.Version = newVer
-	return l.t("记录已保存", "Record saved")
+	return l.t("已保存", "Record saved")
+}
+
+func validateCustomEntriesFormat(text string) error {
+	count := 0
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		idx := strings.IndexAny(line, ":：")
+		if idx < 0 {
+			return vault.ErrInvalid
+		}
+		_, width := utf8.DecodeRuneInString(line[idx:])
+		k := strings.TrimSpace(line[:idx])
+		v := strings.TrimSpace(line[idx+width:])
+		if k == "" || v == "" {
+			return vault.ErrInvalid
+		}
+		count++
+	}
+	if count == 0 {
+		return vault.ErrInvalid
+	}
+	return nil
 }
 
 func (app *vaultApp) handleDeleteRecord(svc *vault.Service, st *pageState, id string, l uiLang) string {
 	newVer, err := svc.Delete(vault.ActorOwnerUI, st.Version, vault.DeleteTarget{RecordID: id})
 	if err != nil {
 		if errors.Is(err, vault.ErrInUse) {
-			st.Notice = l.t("仍有使用场景引用此记录，请先在对应场景中解除绑定后再删除。", "This record is still bound by a profile. Unbind it from those profiles before deleting.")
+			st.Notice = l.t("仍有旧版组合引用此记录，请先删除对应旧版组合后再删除记录。", "This record is still referenced by a legacy profile. Delete that legacy profile first.")
 			st.NoticeTone = wire.ToneCaution
 		} else {
 			applyWriteError(err, st, l)
@@ -671,62 +975,6 @@ func (app *vaultApp) handleDeleteRecord(svc *vault.Service, st *pageState, id st
 	return l.t("记录已删除", "Record deleted")
 }
 
-func (app *vaultApp) handleSaveProfile(svc *vault.Service, request *ext.UIRequest, st *pageState, l uiLang) string {
-	title := strings.TrimSpace(request.Values["title"])
-	if title == "" {
-		st.Notice = l.t("请填写场景名称。", "Please enter a profile title.")
-		st.NoticeTone = wire.ToneCaution
-		return ""
-	}
-	slots := make(map[string]vault.Binding)
-	for key, val := range request.Values {
-		if !strings.HasPrefix(key, "slot_") {
-			continue
-		}
-		val = strings.TrimSpace(val)
-		if val == "" || val == unsetChoice {
-			continue
-		}
-		recID, fieldKey, ok := strings.Cut(val, "|")
-		if !ok || recID == "" || fieldKey == "" {
-			continue
-		}
-		slots[strings.TrimPrefix(key, "slot_")] = vault.Binding{
-			RecordID: recID,
-			FieldKey: fieldKey,
-		}
-	}
-	if len(slots) == 0 {
-		st.Notice = l.t("请至少绑定一个字段。", "Bind at least one field.")
-		st.NoticeTone = wire.ToneCaution
-		return ""
-	}
-	id := st.ID
-	if id == "" {
-		id = newID("prof")
-	}
-	prof := vault.Profile{
-		ID:     id,
-		Title:  title,
-		Alias:  strings.TrimSpace(request.Values["alias"]),
-		Tags:   parseTags(request.Values["tags"]),
-		Pinned: request.Values["pinned"] == "true",
-		Slots:  slots,
-	}
-	newVer, err := svc.Save(vault.ActorOwnerUI, st.Version, vault.Change{Profile: &prof})
-	if err != nil {
-		applyWriteError(err, st, l)
-		return ""
-	}
-	st.Screen = screenProfile
-	st.ID = id
-	st.Reveal = false
-	st.Recipe = ""
-	st.SelectedFields = nil
-	st.Version = newVer
-	return l.t("使用场景已保存", "Profile saved")
-}
-
 func (app *vaultApp) handleDeleteProfile(svc *vault.Service, st *pageState, id string, l uiLang) string {
 	newVer, err := svc.Delete(vault.ActorOwnerUI, st.Version, vault.DeleteTarget{ProfileID: id})
 	if err != nil {
@@ -737,7 +985,7 @@ func (app *vaultApp) handleDeleteProfile(svc *vault.Service, st *pageState, id s
 	st.ID = ""
 	st.Reveal = false
 	st.Version = newVer
-	return l.t("使用场景已删除", "Profile deleted")
+	return l.t("旧版组合已删除", "Legacy profile deleted")
 }
 
 func applyWriteError(err error, st *pageState, l uiLang) {
@@ -755,7 +1003,7 @@ func applyWriteError(err error, st *pageState, l uiLang) {
 		)
 		st.NoticeTone = wire.ToneDanger
 	case errors.Is(err, vault.ErrInvalid):
-		st.Notice = l.t("提交内容不完整或引用无效，请检查后重试。", "Invalid or incomplete input. Check the fields and try again.")
+		st.Notice = l.t("提交内容不完整或格式有误，请检查后重试。", "Invalid or incomplete input. Check the fields and try again.")
 		st.NoticeTone = wire.ToneCaution
 	default:
 		st.Notice = l.t("保存失败，请稍后重试。", "Save failed. Please try again.")
@@ -764,7 +1012,7 @@ func applyWriteError(err error, st *pageState, l uiLang) {
 }
 
 func findTemplate(id string) (vault.Template, bool) {
-	for _, t := range vault.Templates() {
+	for _, t := range vault.RecordTemplates() {
 		if t.ID == id {
 			return t, true
 		}
