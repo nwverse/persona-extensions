@@ -553,7 +553,10 @@ func assertRuleBackfillColdIntact(t *testing.T, dir string, generation uint64, c
 	if st.S.Entries[ruleBackfillColdEntryID] != nil {
 		t.Fatal("cold entry was inlined into hot state")
 	}
-	if _, ok, err := st.LoadColdEntry(ruleBackfillColdEntryID); err != nil || !ok {
+	st.Lock()
+	_, ok, err := st.LookupColdOnly(ruleBackfillColdEntryID)
+	st.Unlock()
+	if err != nil || !ok {
 		t.Fatalf("cold entry unreadable after backfill: ok=%v err=%v", ok, err)
 	}
 }
