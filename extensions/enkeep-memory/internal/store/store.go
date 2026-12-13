@@ -461,6 +461,12 @@ type State struct {
 	ForgetEpoch             uint64            `json:"forget_epoch,omitempty"`
 	ForgottenSources        map[string]uint64 `json:"forgotten_sources,omitempty"`
 	AuthoritativeReadEpochs map[string]uint64 `json:"authoritative_read_epochs,omitempty"`
+	// Independent migration/cache versions (never bump State.Version):
+	// SessionBackfillVersion tracks P2 SeenSessions backfill passes;
+	// ProvenanceCacheVersion tracks M3 one-shot recomputation of
+	// Entry.ObservedUserWeeks, Entry.ObservedSceneTypes, and MemberSummary.
+	SessionBackfillVersion int `json:"session_backfill_version,omitempty"`
+	ProvenanceCacheVersion int `json:"provenance_cache_version,omitempty"`
 
 	// quotes resolves externalized entry.Evidence.QuoteRef on demand from quotes-v3.jsonl (never serialized).
 	quotes *QuoteSidecar

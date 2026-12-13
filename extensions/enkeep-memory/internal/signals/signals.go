@@ -126,7 +126,11 @@ func Run(ctx context.Context, st *store.State, day string, o Options) (res *Resu
 		return nil, err
 	}
 	if o.Logf != nil {
-		o.logf("signals diag ledger: user_msgs=%d user_own_bytes=%d", res.UserMsgs, led.userOwnBytes)
+		if len(res.DemotedCorrectionsByReason) > 0 {
+			o.logf("signals diag ledger: user_msgs=%d user_own_bytes=%d demoted_corrections_by_reason=%v", res.UserMsgs, led.userOwnBytes, res.DemotedCorrectionsByReason)
+		} else {
+			o.logf("signals diag ledger: user_msgs=%d user_own_bytes=%d", res.UserMsgs, led.userOwnBytes)
+		}
 	}
 	stats.UserMsgs, stats.Screened = res.UserMsgs, res.Screened
 	stats.RefusedBatches, stats.RefusedSkipped = res.RefusedBatches, res.RefusedSkipped

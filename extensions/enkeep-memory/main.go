@@ -51,6 +51,9 @@
 //	enkeep-memory state-digest-diff -before FILE -after FILE
 //	                                       compare two state-digest files and check zero-regression invariants
 //	                                       (loads both digest files into memory; same soft limit and env override)
+//	enkeep-memory session-backfill -state DIR [-dry-run] [-observations FILE] [-recompute-provenance=true] [-json]
+//	                                       idempotent SeenSessions classification backfill and provenance-cache recompute
+//	                                       (content-free output; never modifies Entry.Evidence)
 package main
 
 import (
@@ -187,6 +190,13 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "state-digest-diff" {
 		if err := stateDigestDiffCmd(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "enkeep-memory state-digest-diff:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "session-backfill" {
+		if err := sessionBackfillCmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory session-backfill:", err)
 			os.Exit(1)
 		}
 		return

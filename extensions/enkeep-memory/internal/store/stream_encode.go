@@ -556,6 +556,12 @@ func encodeStateStreaming(bw *bufio.Writer, s *State) error {
 	if err := writeMapField(e, &comma, "authoritative_read_epochs", s.AuthoritativeReadEpochs, true); err != nil {
 		return err
 	}
+	if err := writeIntField(e, &comma, "session_backfill_version", s.SessionBackfillVersion, true); err != nil {
+		return err
+	}
+	if err := writeIntField(e, &comma, "provenance_cache_version", s.ProvenanceCacheVersion, true); err != nil {
+		return err
+	}
 
 	if err := bw.WriteByte('}'); err != nil {
 		return err

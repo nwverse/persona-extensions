@@ -295,3 +295,54 @@ func IsExcludedOwnerQuoteAllowSeed(ev Evidence, hint SessionQuoteHint, prof Owne
 	}
 	return false
 }
+
+// OwnerQuoteCounts holds S4 bucketed counts of evidence rows classified by
+// ClassifyOwnerQuote (direct, legacy_unknown, automated, not_owner).
+type OwnerQuoteCounts struct {
+	Direct        int `json:"direct"`
+	LegacyUnknown int `json:"legacy_unknown"`
+	Automated     int `json:"automated"`
+	NotOwner      int `json:"not_owner"`
+}
+
+// Add increments the bucket matching cls.
+func (c *OwnerQuoteCounts) Add(cls OwnerQuoteClass) {
+	if c == nil {
+		return
+	}
+	switch cls {
+	case OwnerQuoteDirect:
+		c.Direct++
+	case OwnerQuoteLegacyUnknown:
+		c.LegacyUnknown++
+	case OwnerQuoteAutomated:
+		c.Automated++
+	default:
+		c.NotOwner++
+	}
+}
+
+// Total returns the sum of all four buckets.
+func (c OwnerQuoteCounts) Total() int {
+	return c.Direct + c.LegacyUnknown + c.Automated + c.NotOwner
+}
+
+// Map returns a canonical snake_case bucket map suitable for content-free diagnostics.
+func (c OwnerQuoteCounts) Map() map[string]int {
+	return map[string]int{
+		OwnerQuoteDirect.String():        c.Direct,
+		OwnerQuoteLegacyUnknown.String(): c.LegacyUnknown,
+		OwnerQuoteAutomated.String():     c.Automated,
+		OwnerQuoteNotOwner.String():      c.NotOwner,
+	}
+}
+
+// CountOwnerQuotes classifies every row in evs under lookup and prof and returns
+// the S4 bucketed counts.
+func CountOwnerQuotes(evs []Evidence, lookup SessionHintLookup, prof OwnerQuoteProfile) OwnerQuoteCounts {
+	var counts OwnerQuoteCounts
+	for _, ev := range evs {
+		counts.Add(ClassifyOwnerQuote(ev, LookupSessionHint(lookup, ev.Ref), prof))
+	}
+	return counts
+}

@@ -2504,6 +2504,12 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 		}
 		if ls == nil {
 			ls = c.loadLedger()
+			if run == nil || !run.DryRun {
+				c.St.EnsureProvenanceCacheLocked()
+				if lr := ledger.EnsureProvenanceCache(ls, c.St.S); !lr.Skipped {
+					changed = true
+				}
+			}
 		}
 		if href != "" && e.LedgerRef == "" {
 			e = c.mutateEntry(id)

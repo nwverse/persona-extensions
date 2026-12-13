@@ -304,8 +304,9 @@ type State struct {
 	MappedSig        string                   `json:"mapped_sig,omitempty"`
 	MappedAt         string                   `json:"mapped_at,omitempty"`
 	MappedRefused    int                      `json:"mapped_refused,omitempty"`
-	UpdatedAt        string                   `json:"updated_at,omitempty"`
-	RejectedLineages []entry.LineageTombstone `json:"rejected_lineages,omitempty"`
+	UpdatedAt              string                   `json:"updated_at,omitempty"`
+	RejectedLineages       []entry.LineageTombstone `json:"rejected_lineages,omitempty"`
+	ProvenanceCacheVersion int                      `json:"provenance_cache_version,omitempty"`
 }
 
 // NewState initializes an empty ledger State.
