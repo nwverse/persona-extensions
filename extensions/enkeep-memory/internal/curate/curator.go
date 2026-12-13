@@ -310,7 +310,7 @@ type Unit struct {
 	OwnerLast int
 	// Recording revision tracking and speaker epistemic provenance.
 	PrevRev       string                         // previous S11/<id> cursor signature (empty on first read)
-	CurrRev       string                         // current recording version signature (revision|minutes_version|writer_sum|updated)
+	CurrRev       string                         // current recording version signature (legacy fields plus optional recap markers)
 	WhoAuthority  map[int]entry.SpeakerAuthority // line number → speaker epistemic authority
 	WhoReportedBy map[int]string                 // line number → attribution source when Authority == AuthReportedByOther
 }
@@ -908,8 +908,10 @@ func (c *Curator) recordingUnit(ctx context.Context, e wire.KBEntry, fallbackDay
 	return u, true, nil
 }
 
-// RecordingVersionSig parses a recording's meta.json (and minutes.json fallback) into the canonical version
-// signature "revision|minutes_version|writer_sum|updated" plus its integer minutes_version.
+// RecordingVersionSig parses a recording's meta.json, minutes.json fallback and recap.json version markers into the
+// canonical version signature "revision|minutes_version|writer_sum|updated[|recap=...]" plus its integer
+// minutes_version. The legacy four fields are returned unchanged when the recap has no version marker, so recordings
+// without recap metadata keep their existing cursor signature.
 func RecordingVersionSig(d wire.KBDetail) (sig string, minutesVersion int) {
 	var m struct {
 		Revision       int64           `json:"revision"`
@@ -963,10 +965,52 @@ func RecordingVersionSig(d wire.KBDetail) (sig string, minutesVersion int) {
 			updated = t.UTC().Format(time.RFC3339)
 		}
 	}
-	if rev == 0 && minutesVersion == 0 && writerSum == "" && updated == "" {
+	// recap.json is rewritten independently of meta.json and can become final without advancing meta.updated. Keep
+	// its write counter, source revision, generation time and final state in the cursor signature.
+	var recap struct {
+		Version     int64  `json:"version"`
+		Revision    int64  `json:"revision"`
+		GeneratedAt string `json:"generated_at"`
+		Final       *bool  `json:"final"`
+		FinalReason string `json:"final_reason"`
+	}
+	var recapVersion, recapRevision int64
+	var recapFinal bool
+	recapGeneratedAt, recapFinalReason := "", ""
+	hasRecapVersion := false
+	if len(d.Recap) > 0 && json.Unmarshal(d.Recap, &recap) == nil {
+		recapVersion = recap.Version
+		recapRevision = recap.Revision
+		recapGeneratedAt = canonicalRecapTime(recap.GeneratedAt)
+		recapFinalReason = strings.TrimSpace(recap.FinalReason)
+		if recap.Final != nil {
+			recapFinal = *recap.Final
+		}
+		hasRecapVersion = recapVersion != 0 || recapRevision != 0 || recapGeneratedAt != "" ||
+			recap.Final != nil || recapFinalReason != ""
+	}
+	if rev == 0 && minutesVersion == 0 && writerSum == "" && updated == "" && !hasRecapVersion {
 		return "", minutesVersion
 	}
-	return fmt.Sprintf("%d|%d|%s|%s", rev, minutesVersion, writerSum, updated), minutesVersion
+	base := fmt.Sprintf("%d|%d|%s|%s", rev, minutesVersion, writerSum, updated)
+	if !hasRecapVersion {
+		return base, minutesVersion
+	}
+	return base + fmt.Sprintf("|recap=%d,%d,%t,%q,%q",
+		recapVersion, recapRevision, recapFinal, recapGeneratedAt, recapFinalReason), minutesVersion
+}
+
+// canonicalRecapTime normalizes an RFC3339 timestamp for signature comparisons; an unrecognized value is trimmed and
+// used as-is so a changed upstream field still changes the signature instead of disappearing.
+func canonicalRecapTime(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil && !t.IsZero() {
+		return t.UTC().Format(time.RFC3339Nano)
+	}
+	return s
 }
 
 type recordingMinutesDoc struct {

@@ -1617,11 +1617,15 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 			}
 			allowFinanceMail := class == store.Fact && slices.Contains(sens, entry.CatFinance) && isFinanceTriagedMail(c.St.S, u, d)
 			if rej == "" {
+				gateCtx := itemGateContext{
+					allDayRecording: speaker.IsAllDayRecording(speakerUnit(u)),
+					sensitive:       sens,
+				}
 				if class == store.Fact && schema.DailyAtLeast(done.Prompt, 8) && slices.Contains(schema.WorldKinds, it.Kind) &&
 					(tier == "" || tier == triage.TierOwn || tier == triage.TierEngaged) && aboutKnown(k, it.About) {
-					rej = worldGateWithOptions(w, it, ev, k, allowFinanceMail) // a fact about the user's world (5.4)
+					rej = worldGateWithOptions(w, it, ev, k, allowFinanceMail, gateCtx) // a fact about the user's world (5.4)
 				} else {
-					rej = itemGateWithOptions(w, class, it, ev, k, allowFinanceMail)
+					rej = itemGateWithOptions(w, class, it, ev, k, allowFinanceMail, gateCtx)
 				}
 			}
 			if rej == "" && (tier == triage.TierEngaged || tier == triage.TierCode) && class != store.Fact && !ownLine(w, ev) {
@@ -1728,7 +1732,21 @@ func itemGate(w *verify.Window, class string, it schema.Item, ev []store.Evidenc
 	return itemGateWithOptions(w, class, it, ev, k, false)
 }
 
-func itemGateWithOptions(w *verify.Window, class string, it schema.Item, ev []store.Evidence, k *known, allowFinanceMail bool) string {
+// itemGateContext carries unit facts that verify.Window does not retain. The daily ingest path always supplies it;
+// direct callers and older tests keep the historical inference that a "day" window is an all-day recording.
+type itemGateContext struct {
+	allDayRecording bool
+	sensitive       []string
+}
+
+func itemGateWithOptions(w *verify.Window, class string, it schema.Item, ev []store.Evidence, k *known, allowFinanceMail bool, ctx ...itemGateContext) string {
+	allDayRecording := w != nil && strings.EqualFold(strings.TrimSpace(w.Kind), "day")
+	var sensitive []string
+	if len(ctx) > 0 {
+		allDayRecording = ctx[0].allDayRecording
+		sensitive = ctx[0].sensitive
+	}
+	allDayWorkFact := allDayExternalWorkFact(w, class, it, k, sensitive, allDayRecording)
 	// What it rests on: the user's own words, saying something of their own (not only "好" to what was said), or a
 	// person addressing the user by name. The assistant, an agent's draft or a bot is never the source, even when it
 	// names the user or the user agreed to it (except automated billing/bank mail senders for triaged CatFinance facts).
@@ -1747,6 +1765,10 @@ func itemGateWithOptions(w *verify.Window, class string, it schema.Item, ev []st
 			return ""
 		case role == voice.RoleOther && voice.Mentions(l.Body, w.Owner):
 			return ""
+		case role == voice.RoleOther && allDayWorkFact && !voice.Agreement(e.Quote):
+			// An ambient recording has no voiceprint and does not address the owner by name. Once gate ② has kept
+			// owner-about facts out, a non-sensitive external work fact may rest on one of its unattributed lines.
+			return ""
 		case role == voice.RoleOther && class != store.Practice && k.release(w, it, l, e):
 			return ""
 		case allowFinanceMail && w.Kind == "mail" && class == store.Fact &&
@@ -1763,6 +1785,26 @@ func itemGateWithOptions(w *verify.Window, class string, it schema.Item, ev []st
 		return verify.AssistantSource
 	}
 	return verify.NotAboutOwner
+}
+
+// allDayExternalWorkFact is the narrow release for objective external work facts from an all-day recording. It does
+// not replace gate ②: owner-about items are excluded here as well, so calling a gate directly cannot bypass the
+// self-speaker requirement. Only WorldKinds status/relationship/dependency facts with domain=work and no sensitive
+// category qualify; decisions, commitments, practices, knowledge and life-domain material keep the old rules.
+func allDayExternalWorkFact(w *verify.Window, class string, it schema.Item, k *known, sensitive []string, allDay bool) bool {
+	if !allDay || w == nil || class != store.Fact {
+		return false
+	}
+	if !slices.Contains(schema.WorldKinds, strings.ToLower(strings.TrimSpace(it.Kind))) {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(it.Domain), entry.Work) {
+		return false
+	}
+	if strings.TrimSpace(it.Sensitive) != "" || len(sensitive) > 0 {
+		return false
+	}
+	return !aboutRefersToOwnerWithKnown(it.About, k, w.Owner)
 }
 
 // selfOff: the user's lines in this window may not teach ③④⑥ (a weak kb.owner, a group or mail).
@@ -1818,8 +1860,8 @@ func worldGate(w *verify.Window, it schema.Item, ev []store.Evidence, k *known) 
 	return worldGateWithOptions(w, it, ev, k, false)
 }
 
-func worldGateWithOptions(w *verify.Window, it schema.Item, ev []store.Evidence, k *known, allowFinanceMail bool) string {
-	return itemGateWithOptions(w, store.Fact, it, ev, k, allowFinanceMail)
+func worldGateWithOptions(w *verify.Window, it schema.Item, ev []store.Evidence, k *known, allowFinanceMail bool, ctx ...itemGateContext) string {
+	return itemGateWithOptions(w, store.Fact, it, ev, k, allowFinanceMail, ctx...)
 }
 
 // sourced keeps the evidence an entry rests on: the user's and other people's lines. The assistant's, agents' and
