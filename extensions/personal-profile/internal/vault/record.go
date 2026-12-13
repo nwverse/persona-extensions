@@ -52,10 +52,11 @@ type Record struct {
 }
 
 type field struct {
-	spec    FieldSpec
-	value   string
-	level   Sensitivity
-	entries []entry
+	spec        FieldSpec
+	value       string
+	level       Sensitivity
+	entries     []entry
+	publicValue string
 }
 
 type entry struct {
@@ -164,6 +165,14 @@ func (record Record) fields() ([]field, error) {
 			return nil, ErrInvalid
 		}
 		item := field{spec: spec, value: value, level: record.effective(spec)}
+		if item.level != L3 {
+			switch spec.Semantic {
+			case "name":
+				item.publicValue = record.publicName(value)
+			case "postal_code":
+				item.publicValue = record.publicPostalCode(value)
+			}
+		}
 		switch spec.Key {
 		case "gender":
 			if value != "male" && value != "female" {

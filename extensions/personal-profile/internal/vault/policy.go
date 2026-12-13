@@ -4,7 +4,6 @@ import (
 	"errors"
 	"maps"
 	"regexp"
-	"strings"
 )
 
 var (
@@ -89,6 +88,9 @@ var (
 )
 
 func (item field) masked() string {
+	if item.spec.Type == Email && item.level != L3 {
+		return maskEmail(item.value)
+	}
 	if len(item.entries) > 0 && item.level != L3 {
 		return item.formatEntries(true)
 	}
@@ -130,12 +132,4 @@ func project(fields []field, view View) (Projection, error) {
 		return Projection{}, ErrForbidden
 	}
 	return Projection{Sensitivity: level, Summary: maskedSummary(fields)}, nil
-}
-
-func maskedSummary(fields []field) string {
-	parts := make([]string, 0, len(fields))
-	for _, item := range fields {
-		parts = append(parts, item.spec.Label+"："+item.masked())
-	}
-	return strings.Join(parts, " ")
 }
