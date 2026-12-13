@@ -425,7 +425,7 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 		if r.Polarity == "" && rulePol != "" {
 			r.Polarity = rulePol
 		}
-		if r.Exception == "" && strings.TrimSpace(ev.Exception) != "" {
+		if !r.UserEdited && r.Exception == "" && strings.TrimSpace(ev.Exception) != "" {
 			r.Exception = strings.TrimSpace(ev.Exception)
 		}
 		if !r.UserEdited && r.CompactText == "" && strings.TrimSpace(ev.CompactText) != "" {
@@ -1402,7 +1402,7 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 		if keep.Polarity == "" && d.Polarity != "" {
 			keep.Polarity = d.Polarity
 		}
-		if keep.Exception == "" && d.Exception != "" {
+		if !keep.UserEdited && keep.Exception == "" && d.Exception != "" {
 			keep.Exception = d.Exception
 		}
 		if len(keep.Poles) == 0 && len(d.Poles) > 0 {
@@ -1428,7 +1428,7 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 			keep.CompactText = ct
 		}
 	}
-	if ex := strings.TrimSpace(exception); ex != "" && keep.Exception == "" {
+	if ex := strings.TrimSpace(exception); ex != "" && keep.Exception == "" && !keep.UserEdited {
 		keep.Exception = ex
 	}
 	if ps := cleanPoles(poles); len(ps) == 2 {

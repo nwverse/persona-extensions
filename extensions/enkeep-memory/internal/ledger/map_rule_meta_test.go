@@ -215,6 +215,74 @@ func TestMapDeterministicFallbackInheritsCandidateSituation(t *testing.T) {
 	}
 }
 
+func TestMapUserEditedExceptionProtectedAcrossBatchesAndMerge(t *testing.T) {
+	for _, variant := range []string{"drop_exception", "merge_exception"} {
+		t.Run(variant, func(t *testing.T) {
+			st := &store.State{Entries: map[string]*entry.Entry{}}
+			for _, id := range []string{"e-batch-a", "e-batch-b"} {
+				e := makeSyntheticEntry(id, "Synthetic candidate for protected merge testing", entry.SelfReport)
+				e.Exception = "candidate exception must not reach a user-edited rule"
+				st.Entries[id] = e
+			}
+			s := NewState()
+			keep := &LedgerRule{
+				ID: "lr-keep-locked", Kind: KindRule, Scope: "global", Status: StatusActive,
+				Text: "Locked user text", CompactText: "Locked user compact",
+				Situation: "locked situation", Exception: "", UserEdited: true,
+				Origin: OriginUserAuthored, FirstSeen: "2026-12-01", LastEvidenceAt: "2026-12-10",
+			}
+			drop := &LedgerRule{
+				ID: "lr-drop-merge", Kind: KindRule, Scope: "global", Status: StatusProposed,
+				Text: "Synthetic duplicate rule", Origin: OriginExtracted,
+				FirstSeen: "2026-12-01", LastEvidenceAt: "2026-12-10",
+			}
+			if variant == "drop_exception" {
+				drop.Exception = "drop exception must not be copied"
+			}
+			s.Rules[keep.ID] = keep
+			s.Rules[drop.ID] = drop
+
+			var seenExceptions []string
+			m := &rawMapModel{fn: func(_ context.Context, call int, _ model.Request, in mapInput) (string, error) {
+				for _, old := range in.Existing {
+					if old.ID == keep.ID {
+						seenExceptions = append(seenExceptions, old.Exception)
+					}
+				}
+				out := mapOutput{Merges: []mapMerge{}, Compacts: []mapCompact{}}
+				for _, c := range in.Candidates {
+					out.Mappings = append(out.Mappings, mapAssignment{EntryID: c.ID, Action: "skip"})
+				}
+				if call == 1 {
+					mg := mapMerge{KeepID: keep.ID, DropIDs: []string{drop.ID}, Reason: "synthetic duplicate"}
+					if variant == "merge_exception" {
+						mg.Exception = "merge exception must not be written"
+					}
+					out.Merges = append(out.Merges, mg)
+				}
+				b, _ := json.Marshal(out)
+				return string(b), nil
+			}}
+
+			if _, err := Map(context.Background(), st, s, MapOptions{
+				Model: m, Lang: "en", AsOfDay: "2026-12-14", BatchSize: 1, Force: true,
+			}); err != nil {
+				t.Fatalf("Map failed: %v", err)
+			}
+			if len(seenExceptions) != 2 || seenExceptions[0] != "" || seenExceptions[1] != "" {
+				t.Fatalf("protected exception leaked between batches: %v", seenExceptions)
+			}
+			if keep.Text != "Locked user text" || keep.CompactText != "Locked user compact" ||
+				keep.Situation != "locked situation" || keep.Exception != "" {
+				t.Fatalf("user-edited keep changed: %+v", keep)
+			}
+			if drop.Status != StatusRetired {
+				t.Fatalf("test merge did not run: drop status = %q", drop.Status)
+			}
+		})
+	}
+}
+
 func TestEnrichSharpenProposalsAddsStructuredDraftOnlyForRepeatedViolations(t *testing.T) {
 	r := &LedgerRule{ViolationCount: 2, Situation: "when a verification gate is closed"}
 	props := []RuleProposal{

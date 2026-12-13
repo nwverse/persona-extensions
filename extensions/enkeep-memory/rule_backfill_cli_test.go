@@ -66,3 +66,101 @@ func TestRuleBackfillCommandOutputHasNoRuleContent(t *testing.T) {
 		t.Fatalf("output lacks count summary: %s", out.String())
 	}
 }
+
+func writeFakeModelScript(t *testing.T, dir, name, response string) string {
+	t.Helper()
+	if os.PathSeparator == '\\' {
+		t.Skip("shell-script fake model requires a Unix-like environment")
+	}
+	path := filepath.Join(dir, name)
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGV_FILE\"\nprintf '%s' '" + response + "'\n"
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake model: %v", err)
+	}
+	return path
+}
+
+func argvAfterFlag(t *testing.T, path, flag string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read argv: %v", err)
+	}
+	lines := strings.Split(string(raw), "\n")
+	for i, line := range lines {
+		if line == flag && i+1 < len(lines) {
+			return lines[i+1]
+		}
+	}
+	t.Fatalf("flag %s missing from argv:\n%s", flag, raw)
+	return ""
+}
+
+func writeCLIReadyRule(t *testing.T, dir string) {
+	t.Helper()
+	ls := ledger.NewState()
+	ls.Rules["lr-cli-effort"] = &ledger.LedgerRule{
+		ID: "lr-cli-effort", Kind: ledger.KindRule, Scope: "global",
+		Text: "Check the synthetic CLI gate before closing", CompactText: "short",
+		Status: ledger.StatusProposed,
+	}
+	if err := ledger.SaveState(dir, ls); err != nil {
+		t.Fatalf("SaveState: %v", err)
+	}
+}
+
+func TestRuleBackfillClaudeEffortMappingActualArgv(t *testing.T) {
+	bin := t.TempDir()
+	argv := filepath.Join(bin, "argv.txt")
+	t.Setenv("ARGV_FILE", argv)
+	script := writeFakeModelScript(t, bin, "claude", `{"is_error":false,"result":"{\"items\":[]}"}`)
+	stateDir := t.TempDir()
+	writeCLIReadyRule(t, stateDir)
+
+	var out bytes.Buffer
+	err := runRuleBackfillCommand([]string{
+		"-state", stateDir, "-dry-run", "-model-cmd", script,
+		"-model", "synthetic-model", "-effort", "minimal",
+	}, &out)
+	if err != nil {
+		t.Fatalf("runRuleBackfillCommand: %v", err)
+	}
+	if got := argvAfterFlag(t, argv, "--effort"); got != "low" {
+		t.Fatalf("claude --effort = %q, want low", got)
+	}
+}
+
+func TestRuleBackfillPiThinkingAndCacheActualArgv(t *testing.T) {
+	bin := t.TempDir()
+	argv := filepath.Join(bin, "argv.txt")
+	t.Setenv("ARGV_FILE", argv)
+	writeFakeModelScript(t, bin, "pi", `{"items":[]}`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	stateDir := t.TempDir()
+	writeCLIReadyRule(t, stateDir)
+
+	var out bytes.Buffer
+	err := runRuleBackfillCommand([]string{
+		"-state", stateDir, "-apply", "-pi", "-model", "synthetic-model",
+		"-effort", "minimal",
+	}, &out)
+	if err != nil {
+		t.Fatalf("runRuleBackfillCommand: %v", err)
+	}
+	if got := argvAfterFlag(t, argv, "--thinking"); got != "minimal" {
+		t.Fatalf("pi --thinking = %q, want minimal", got)
+	}
+	cacheFiles, err := filepath.Glob(filepath.Join(stateDir, "model-cache", "*.json"))
+	if err != nil || len(cacheFiles) == 0 {
+		t.Fatalf("pi answer cache not written: files=%v err=%v", cacheFiles, err)
+	}
+}
+
+func TestRuleBackfillCLIEffortCustomCommandUnchanged(t *testing.T) {
+	if got := ruleBackfillCLIEffort("custom-model-runner", "minimal"); got != "minimal" {
+		t.Fatalf("custom command effort = %q, want minimal", got)
+	}
+	if got := ruleBackfillCLIEffort("claude", "minimal"); got != "low" {
+		t.Fatalf("claude effort = %q, want low", got)
+	}
+}

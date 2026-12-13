@@ -21,17 +21,17 @@ import (
 )
 
 // RuleBackfillSchemaVersion binds cache keys and output validation to this metadata contract.
-const RuleBackfillSchemaVersion = 1
+const RuleBackfillSchemaVersion = 2
 
 const (
 	defaultRuleBackfillBatchSize = 25
 	defaultRuleBackfillEffort    = "minimal"
-	ruleBackfillPromptVersion    = "rule-backfill-meta/v1"
-	ruleBackfillCacheVersion     = 1
+	ruleBackfillPromptVersion    = "rule-backfill-meta/v2"
+	ruleBackfillCacheVersion     = 2
 	ruleBackfillSituationMax     = 160
-	ruleBackfillCompactMax       = 240
+	ruleBackfillCompactMax       = 120
 	ruleBackfillTextMax          = 800
-	ruleBackfillCompactMinRunes  = 16
+	ruleBackfillCompactMinRunes  = 8
 	ruleBackfillScenarioFlag     = "scenario:"
 	ruleBackfillBackupSuffix     = ".bak-rule-meta-"
 )
@@ -211,11 +211,8 @@ func RunRuleBackfill(ctx context.Context, opts RuleBackfillOptions) (RuleBackfil
 	}
 
 	var (
-		stStore   *store.Store
-		st        *store.State
-		release   func()
-		storeHeld bool
-		finished  bool
+		stStore *store.Store
+		st      *store.State
 	)
 	if opts.DryRun {
 		loaded, err := store.Load(filepath.Join(opts.StateDir, "state.json"))
@@ -235,25 +232,10 @@ func RunRuleBackfill(ctx context.Context, opts RuleBackfillOptions) (RuleBackfil
 		}
 		defer stStore.Close()
 		stStore.Lock()
-		storeHeld = true
-		if stStore.HasColdTier() {
-			release, err = stStore.AcquireCold()
-			if err != nil {
-				stStore.Unlock()
-				storeHeld = false
-				return rep, fmt.Errorf("load cold tier: %w", err)
-			}
-		}
-		defer func() {
-			// On an error path do not retier: leaving the cold tier loaded in this process only
-			// avoids an extra state.json write after a failed batch/save.
-			if release != nil && finished {
-				release()
-			}
-			if storeHeld {
-				stStore.Unlock()
-			}
-		}()
+		// Backfill scans and mutates only the hot entries in st.S. Do not acquire or load the cold
+		// tier: loading it and saving the full state would inline cold entries and risk OOM. The
+		// deferred unlock runs before Close because it is registered after Close.
+		defer stStore.Unlock()
 		st = stStore.S
 	}
 	if st.Entries == nil {
@@ -266,7 +248,7 @@ func RunRuleBackfill(ctx context.Context, opts RuleBackfillOptions) (RuleBackfil
 	}
 
 	cache := loadRuleBackfillCache(cachePath)
-	targets := collectRuleBackfillTargets(st, ls, &rep)
+	targets := collectRuleBackfillTargets(st, ls, &rep, lang)
 	pending := selectRuleBackfillPending(targets, cache, &rep)
 	if opts.Limit > 0 && len(pending) > opts.Limit {
 		pending = pending[:opts.Limit]
@@ -340,7 +322,7 @@ func RunRuleBackfill(ctx context.Context, opts RuleBackfillOptions) (RuleBackfil
 			if t.cached == nil {
 				continue
 			}
-			changed, situations, tags, compacts := applyRuleBackfillResult(t, *t.cached)
+			changed, situations, tags, compacts := applyRuleBackfillResult(t, *t.cached, lang)
 			if !changed {
 				continue
 			}
@@ -387,11 +369,16 @@ func RunRuleBackfill(ctx context.Context, opts RuleBackfillOptions) (RuleBackfil
 			ledgerBackedUp = true
 		}
 		if entriesChanged {
-			if err := stStore.Save(); err != nil {
-				return rep, fmt.Errorf("save state: %w", err)
+			saved, serr := stStore.SaveHotStateOnly()
+			if serr != nil {
+				return rep, fmt.Errorf("save hot state: %w", serr)
+			}
+			if !saved {
+				return rep, errors.New("save hot state refused while the cold tier is loaded")
 			}
 		}
 		if ledgerChanged {
+			ls.UpdatedAt = started.UTC().Format("2006-01-02")
 			if err := ledger.SaveState(opts.StateDir, ls); err != nil {
 				return rep, fmt.Errorf("save ledger: %w", err)
 			}
@@ -406,27 +393,6 @@ func RunRuleBackfill(ctx context.Context, opts RuleBackfillOptions) (RuleBackfil
 		rep.ElapsedMS = opts.Now().Sub(started).Milliseconds()
 	}
 
-	// Release the cold tier only after all saves; its retiering writes the smaller hot state.
-	if release != nil && !opts.DryRun {
-		if !stateBackedUp {
-			ok, berr := backupRuleBackfillFile(filepath.Join(opts.StateDir, "state.json"), stamp)
-			if berr != nil {
-				return rep, fmt.Errorf("back up state before cold release: %w", berr)
-			}
-			if ok {
-				rep.StateBackups++
-			}
-			stateBackedUp = true
-		}
-		release()
-		release = nil
-		if err := stStore.ColdErr(); err != nil {
-			return rep, fmt.Errorf("retier cold state: %w", err)
-		}
-		stStore.Unlock()
-		storeHeld = false
-	}
-	finished = true
 	return rep, nil
 }
 
@@ -516,7 +482,7 @@ func normalizeRuleBackfillCached(item ruleBackfillAnswerItem, lang string) ruleB
 	}
 }
 
-func collectRuleBackfillTargets(st *store.State, ls *ledger.State, rep *RuleBackfillReport) []*ruleBackfillTarget {
+func collectRuleBackfillTargets(st *store.State, ls *ledger.State, rep *RuleBackfillReport, lang string) []*ruleBackfillTarget {
 	var targets []*ruleBackfillTarget
 	ruleIDs := make([]string, 0, len(ls.Rules))
 	for id := range ls.Rules {
@@ -534,14 +500,11 @@ func collectRuleBackfillTargets(st *store.State, ls *ledger.State, rep *RuleBack
 		}
 		needSituation := !r.UserEdited && strings.TrimSpace(r.Situation) == ""
 		needTags := len(entry.NormalizeScenarioTags(r.ScenarioTags)) == 0
-		needCompact := !r.UserEdited && r.Status != ledger.StatusHard && ruleBackfillCompactVague(r.CompactText)
+		needCompact := !r.UserEdited && r.Status != ledger.StatusHard && len(r.Poles) == 0 && ruleBackfillCompactVague(r.CompactText)
 		if !needSituation && !needTags && !needCompact {
 			continue
 		}
 		rep.RulesEligible++
-		if r.UserEdited {
-			rep.SkippedUserEdited++
-		}
 		t := &ruleBackfillTarget{
 			kind:          "rule",
 			id:            r.ID,
@@ -551,7 +514,8 @@ func collectRuleBackfillTargets(st *store.State, ls *ledger.State, rep *RuleBack
 			needTags:      needTags,
 			needCompact:   needCompact,
 		}
-		t.hash = ruleBackfillHash("rule", r.ID, r.Kind, r.Scope, r.Text, r.Exception)
+		t.hash = ruleBackfillHash("rule", r.ID, r.Kind, r.Scope, r.Text, r.Exception,
+			lang, needCompact, r.UserEdited)
 		t.object = ruleBackfillObject{
 			Kind:           "rule",
 			Scope:          r.Scope,
@@ -616,6 +580,7 @@ func collectRuleBackfillTargets(st *store.State, ls *ledger.State, rep *RuleBack
 			continue
 		}
 		rep.EntriesEligible++
+		scope := entryScopeForBackfill(e)
 		t := &ruleBackfillTarget{
 			kind:          "entry",
 			id:            e.ID,
@@ -623,12 +588,13 @@ func collectRuleBackfillTargets(st *store.State, ls *ledger.State, rep *RuleBack
 			needSituation: needSituation,
 			needTags:      needTags,
 		}
-		t.hash = ruleBackfillHash("entry", e.ID, string(e.Facet), e.Type, e.Text, e.Choice, e.Rejected)
+		t.hash = ruleBackfillHash("entry", e.ID, string(e.Facet), e.Type, e.Text, e.Choice, e.Rejected,
+			scope, e.Exception, lang, false, false)
 		t.object = ruleBackfillObject{
 			Kind:         "entry",
 			Facet:        string(e.Facet),
 			Type:         e.Type,
-			Scope:        entryScopeForBackfill(e),
+			Scope:        scope,
 			Text:         clipRuleBackfillRunes(e.Text, ruleBackfillTextMax),
 			Situation:    clipRuleBackfillRunes(e.Situation, ruleBackfillSituationMax),
 			Exception:    clipRuleBackfillRunes(e.Exception, 200),
@@ -660,6 +626,45 @@ func ruleBackfillCompactVague(compact string) bool {
 		return true
 	}
 	return len([]rune(compact)) < ruleBackfillCompactMinRunes
+}
+
+// assembleRuleBackfillCompact keeps an explicit exception verbatim and bounds the result to
+// ruleBackfillCompactMax runes. A long exception that cannot fit is left untouched rather than
+// truncated or silently dropped.
+func assembleRuleBackfillCompact(candidate, exception, lang string) (string, bool) {
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" {
+		return "", false
+	}
+	ex := strings.TrimSpace(exception)
+	if ex == "" {
+		return clipRuleBackfillRunes(candidate, ruleBackfillCompactMax), true
+	}
+	if strings.Contains(candidate, ex) {
+		if len([]rune(candidate)) <= ruleBackfillCompactMax {
+			return candidate, true
+		}
+		return "", false
+	}
+	prefix := "; exception: "
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "zh") {
+		prefix = "；例外："
+	}
+	suffix := prefix + ex
+	suffixRunes := len([]rune(suffix))
+	if suffixRunes >= ruleBackfillCompactMax-4 {
+		return "", false
+	}
+	bodyLimit := ruleBackfillCompactMax - suffixRunes
+	body := strings.TrimRight(candidate, "。；; ")
+	if len([]rune(body)) > bodyLimit {
+		body = clipRuleBackfillRunes(body, bodyLimit)
+	}
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return "", false
+	}
+	return body + suffix, true
 }
 
 func selectRuleBackfillPending(targets []*ruleBackfillTarget, cache *ruleBackfillCache, rep *RuleBackfillReport) []*ruleBackfillTarget {
@@ -698,7 +703,7 @@ func ruleBackfillCachedApplicable(t *ruleBackfillTarget, cached ruleBackfillCach
 
 // applyRuleBackfillResult returns object-level update counts. It never touches Text,
 // Exception, Evidence, User, or timestamps, and never writes a user-edited Situation.
-func applyRuleBackfillResult(t *ruleBackfillTarget, meta ruleBackfillCached) (changed bool, situations, tags, compacts int) {
+func applyRuleBackfillResult(t *ruleBackfillTarget, meta ruleBackfillCached, lang string) (changed bool, situations, tags, compacts int) {
 	if t == nil {
 		return
 	}
@@ -723,15 +728,13 @@ func applyRuleBackfillResult(t *ruleBackfillTarget, meta ruleBackfillCached) (ch
 				r.ScenarioTags = nil
 			}
 		}
-		if t.needCompact && !r.UserEdited && r.Status != ledger.StatusHard && strings.TrimSpace(meta.CompactText) != "" {
-			candidate := clipRuleBackfillRunes(meta.CompactText, ruleBackfillCompactMax)
-			if ex := strings.TrimSpace(r.Exception); ex != "" && !strings.Contains(candidate, ex) {
-				// Never drop an explicit exception when replacing a vague compact line.
-				candidate = strings.TrimRight(candidate, "。；; ") + "；例外：" + ex
+		if t.needCompact && !r.UserEdited && r.Status != ledger.StatusHard && len(r.Poles) == 0 &&
+			strings.TrimSpace(meta.CompactText) != "" {
+			if candidate, ok := assembleRuleBackfillCompact(meta.CompactText, r.Exception, lang); ok {
+				r.CompactText = candidate
+				compacts++
+				changed = true
 			}
-			r.CompactText = candidate
-			compacts++
-			changed = true
 		}
 		return
 	}
@@ -852,7 +855,7 @@ func saveRuleBackfillCache(path string, cache *ruleBackfillCache) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic0600(path, raw)
+	return writeRuleBackfillAtomic0600(path, raw)
 }
 
 func backupRuleBackfillFile(path, stamp string) (bool, error) {
@@ -864,10 +867,49 @@ func backupRuleBackfillFile(path, stamp string) (bool, error) {
 		return false, err
 	}
 	backup := path + ruleBackfillBackupSuffix + stamp
-	if err := writeFileAtomic0600(backup, raw); err != nil {
+	if err := writeRuleBackfillAtomic0600(backup, raw); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// writeRuleBackfillAtomic0600 writes checkpoints and backups through a dedicated temp prefix,
+// fsyncs the file before rename, and never shares the applicability-merge temporary namespace.
+func writeRuleBackfillAtomic0600(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".rule-backfill-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 func clipRuleBackfillRunes(s string, maxRunes int) string {

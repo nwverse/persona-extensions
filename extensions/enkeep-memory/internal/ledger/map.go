@@ -316,6 +316,9 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 	// and deterministic single-entry fallback when a reply is truncated or unreadable.
 	var processBatch func(batch []*entry.Entry) error
 	processBatch = func(batch []*entry.Entry) error {
+		// Restore after every batch (including adaptive recursive splits) so a protected value
+		// cannot leak into the next batch's existing-rule input before the final restore.
+		defer lockedFields.restore(s)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -675,7 +678,9 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		batches = [][]*entry.Entry{nil}
 	}
 	for _, batch := range batches {
-		if err := processBatch(batch); err != nil {
+		err := processBatch(batch)
+		lockedFields.restore(s)
+		if err != nil {
 			return res, err
 		}
 	}

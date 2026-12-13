@@ -208,8 +208,8 @@ func TestRuleBackfillApplyRespectsUserEditsAndPersistsEntryContract(t *testing.T
 	if rep.UpdatedRules != 2 || rep.UpdatedEntries != 1 {
 		t.Fatalf("update counts = rules %d entries %d, want 2/1; report=%+v", rep.UpdatedRules, rep.UpdatedEntries, rep)
 	}
-	if rep.SkippedUserEdited != 2 {
-		t.Fatalf("SkippedUserEdited = %d, want locked rule and user-edited entry", rep.SkippedUserEdited)
+	if rep.SkippedUserEdited != 1 {
+		t.Fatalf("SkippedUserEdited = %d, want only the skipped user-edited entry", rep.SkippedUserEdited)
 	}
 	if rep.SituationsFilled != 2 || rep.ScenarioTagsFilled != 3 || rep.CompactsFilled != 1 {
 		t.Fatalf("field counts situation=%d tags=%d compact=%d", rep.SituationsFilled, rep.ScenarioTagsFilled, rep.CompactsFilled)
@@ -301,7 +301,13 @@ func TestRuleBackfillCacheAppliesWithoutModel(t *testing.T) {
 	r := syntheticBackfillRule("lr-backfill-cache", "Use the cached synthetic trigger", ledger.StatusProposed)
 	writeRuleBackfillFixture(t, dir, nil, map[string]*ledger.LedgerRule{r.ID: r})
 
-	hash := ruleBackfillHash("rule", r.ID, r.Kind, r.Scope, r.Text, r.Exception)
+	ls := ledger.NewState()
+	ls.Rules[r.ID] = r
+	targets := collectRuleBackfillTargets(&store.State{Entries: map[string]*entry.Entry{}}, ls, &RuleBackfillReport{}, "zh-Hans")
+	if len(targets) != 1 {
+		t.Fatalf("targets = %d, want 1", len(targets))
+	}
+	hash := targets[0].hash
 	cache := &ruleBackfillCache{
 		Version:       ruleBackfillCacheVersion,
 		PromptVersion: ruleBackfillPromptVersion,
@@ -328,8 +334,11 @@ func TestRuleBackfillCacheAppliesWithoutModel(t *testing.T) {
 	if rep.CacheHits != 1 || rep.ModelCalls != 0 || rep.UpdatedRules != 1 {
 		t.Fatalf("unexpected cache report: %+v", rep)
 	}
-	ls, _ := ledger.LoadState(dir)
-	got := ls.Resolve(r.ID)
+	loaded, lerr := ledger.LoadState(dir)
+	if lerr != nil {
+		t.Fatalf("ledger.LoadState: %v", lerr)
+	}
+	got := loaded.Resolve(r.ID)
 	if got.Situation != "when a cached gate closes" || len(got.ScenarioTags) != 1 {
 		t.Fatalf("cached metadata not applied: %+v", got)
 	}
@@ -377,5 +386,280 @@ func TestRuleBackfillHashChangesWithKeyText(t *testing.T) {
 	b := ruleBackfillHash("rule", "id", "second synthetic text")
 	if a == b {
 		t.Fatal("hash did not change when key text changed")
+	}
+}
+
+func TestRuleBackfillHashIncludesLanguageAndEligibilityState(t *testing.T) {
+	ruleHash := func(r *ledger.LedgerRule, lang string) string {
+		t.Helper()
+		ls := ledger.NewState()
+		ls.Rules[r.ID] = r
+		targets := collectRuleBackfillTargets(&store.State{Entries: map[string]*entry.Entry{}}, ls, &RuleBackfillReport{}, lang)
+		if len(targets) != 1 {
+			t.Fatalf("targets = %d, want 1", len(targets))
+		}
+		return targets[0].hash
+	}
+
+	base := func() *ledger.LedgerRule {
+		r := syntheticBackfillRule("lr-hash-state", "Check the synthetic gate", ledger.StatusProposed)
+		r.Situation = "existing synthetic situation"
+		r.CompactText = strings.Repeat("查", 10)
+		return r
+	}
+	if got := ruleHash(base(), "zh-Hans"); got == ruleHash(base(), "en") {
+		t.Fatal("cache hash did not change with language")
+	}
+
+	short := base()
+	short.CompactText = "short"
+	refined := base()
+	if ruleHash(short, "zh-Hans") == ruleHash(refined, "zh-Hans") {
+		t.Fatal("cache hash did not change when needCompact changed")
+	}
+
+	ordinary := base()
+	edited := base()
+	edited.UserEdited = true
+	if ruleHash(ordinary, "zh-Hans") == ruleHash(edited, "zh-Hans") {
+		t.Fatal("cache hash did not change with user_edited")
+	}
+
+	e := syntheticBackfillEntry("e-hash-state", "Check the synthetic gate")
+	entryHash := func(lang string) string {
+		t.Helper()
+		targets := collectRuleBackfillTargets(
+			&store.State{Entries: map[string]*entry.Entry{e.ID: e}},
+			ledger.NewState(), &RuleBackfillReport{}, lang)
+		if len(targets) != 1 {
+			t.Fatalf("entry targets = %d, want 1", len(targets))
+		}
+		return targets[0].hash
+	}
+	before := entryHash("zh-Hans")
+	e.Exception = "synthetic exception changed"
+	afterException := entryHash("zh-Hans")
+	if before == afterException {
+		t.Fatal("entry cache hash did not change with exception")
+	}
+	e.Scopes = []entry.Scope{{Kind: entry.ScopeProject, Name: "synthetic-project"}}
+	if afterScope := entryHash("zh-Hans"); afterException == afterScope {
+		t.Fatal("entry cache hash did not change with scope")
+	}
+}
+
+func TestRuleBackfillCompactEligibilityAndAssembly(t *testing.T) {
+	if !ruleBackfillCompactVague("") || !ruleBackfillCompactVague("short") {
+		t.Fatal("empty and very short placeholders should be vague")
+	}
+	if ruleBackfillCompactVague(strings.Repeat("精", 10)) || ruleBackfillCompactVague(strings.Repeat("练", 15)) {
+		t.Fatal("10-15 rune refined wording must not be classified as vague")
+	}
+
+	r := syntheticBackfillRule("lr-poles-protected", "Keep both synthetic branches", ledger.StatusActive)
+	r.Situation = "existing synthetic situation"
+	r.ScenarioTags = []string{entry.ScenarioDecisionTradeoff}
+	r.CompactText = "short"
+	r.Poles = []ledger.Pole{{When: "first branch", Choice: "act"}, {When: "second branch", Choice: "ask"}}
+	ls := ledger.NewState()
+	ls.Rules[r.ID] = r
+	targets := collectRuleBackfillTargets(&store.State{Entries: map[string]*entry.Entry{}}, ls, &RuleBackfillReport{}, "en")
+	if len(targets) != 0 {
+		t.Fatalf("rule with Poles and otherwise complete metadata must not need compact rewrite: %+v", targets[0].object)
+	}
+
+	zh, ok := assembleRuleBackfillCompact(strings.Repeat("核", 80), "只读查询例外", "zh-Hans")
+	if !ok || !strings.Contains(zh, "；例外：只读查询例外") || len([]rune(zh)) > ruleBackfillCompactMax {
+		t.Fatalf("zh compact assembly invalid: ok=%v len=%d text=%q", ok, len([]rune(zh)), zh)
+	}
+	en, ok := assembleRuleBackfillCompact("Verify the synthetic result", "read-only stats", "en")
+	if !ok || !strings.Contains(en, "; exception: read-only stats") || len([]rune(en)) > ruleBackfillCompactMax {
+		t.Fatalf("en compact assembly invalid: ok=%v len=%d text=%q", ok, len([]rune(en)), en)
+	}
+	longException := strings.Repeat("例", ruleBackfillCompactMax+5)
+	if _, ok := assembleRuleBackfillCompact("short body", longException, "zh-Hans"); ok {
+		t.Fatal("an exception that cannot fit within the cap must reject the rewrite")
+	}
+}
+
+const ruleBackfillColdEntryID = "e-backfill-cold-old"
+
+func buildRuleBackfillColdTier(t *testing.T, dir string, hot ...*entry.Entry) {
+	t.Helper()
+	t.Setenv("ENKEEP_COLD_TIER", "on")
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	st.S.Entries[ruleBackfillColdEntryID] = &entry.Entry{
+		ID: ruleBackfillColdEntryID, Facet: entry.Workflow, Grain: entry.Action, Type: "task_note",
+		Text: "Old synthetic ephemeral note for cold-tier selection", Status: entry.Candidate,
+		Origin: entry.Behavior, Clock: entry.ClockEphemeral, MemoryClass: entry.ClassEphemeral,
+		First: "2026-01-01", Last: "2026-01-02", Count: 1,
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "synthetic/old", Day: "2026-01-02"}},
+	}
+	for _, e := range hot {
+		st.S.Entries[e.ID] = e
+	}
+	st.Lock()
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatalf("Save before Retier: %v", err)
+	}
+	if err := st.Retier("2026-12-14"); err != nil {
+		st.Unlock()
+		t.Fatalf("Retier: %v", err)
+	}
+	st.Unlock()
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func coldTierGeneration(t *testing.T, dir string) uint64 {
+	t.Helper()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("reopen cold store: %v", err)
+	}
+	defer st.Close()
+	if !st.HasColdTier() || st.ColdLoaded() {
+		t.Fatalf("expected unloaded cold tier: has=%v loaded=%v", st.HasColdTier(), st.ColdLoaded())
+	}
+	man := st.ColdManifest()
+	if man == nil {
+		t.Fatal("cold manifest missing")
+	}
+	return man.Generation
+}
+
+func assertRuleBackfillColdIntact(t *testing.T, dir string, generation uint64, coldFiles map[string][]byte) {
+	t.Helper()
+	afterFiles := snapshotDirectoryFiles(t, filepath.Join(dir, store.ColdDirName))
+	if !reflect.DeepEqual(coldFiles, afterFiles) {
+		t.Fatal("cold-tier files changed during backfill")
+	}
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("reopen after backfill: %v", err)
+	}
+	defer st.Close()
+	if !st.HasColdTier() || st.ColdLoaded() {
+		t.Fatalf("cold tier was loaded or removed: has=%v loaded=%v", st.HasColdTier(), st.ColdLoaded())
+	}
+	if man := st.ColdManifest(); man == nil || man.Generation != generation {
+		t.Fatalf("cold generation changed: before=%d after=%v", generation, man)
+	}
+	if st.S.Entries[ruleBackfillColdEntryID] != nil {
+		t.Fatal("cold entry was inlined into hot state")
+	}
+	if _, ok, err := st.LoadColdEntry(ruleBackfillColdEntryID); err != nil || !ok {
+		t.Fatalf("cold entry unreadable after backfill: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestRuleBackfillColdTierHotSavePreservesGeneration(t *testing.T) {
+	dir := t.TempDir()
+	hot := syntheticBackfillEntry("e-backfill-hot", "Verify the synthetic hot result before closing")
+	hot.Last = "2026-12-10"
+	buildRuleBackfillColdTier(t, dir, hot)
+	generation := coldTierGeneration(t, dir)
+	coldFiles := snapshotDirectoryFiles(t, filepath.Join(dir, store.ColdDirName))
+
+	m := &ruleBackfillTestModel{}
+	if _, err := RunRuleBackfill(context.Background(), RuleBackfillOptions{StateDir: dir, Model: m}); err != nil {
+		t.Fatalf("RunRuleBackfill: %v", err)
+	}
+	assertRuleBackfillColdIntact(t, dir, generation, coldFiles)
+
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("open hot state: %v", err)
+	}
+	got := st.S.Entries[hot.ID]
+	st.Close()
+	if got == nil || got.Situation == "" || len(entryScenarioTags(got.Flags)) == 0 {
+		t.Fatalf("hot entry was not updated: %+v", got)
+	}
+}
+
+func TestRuleBackfillNoEntryChangeDoesNotTouchStateWithColdTier(t *testing.T) {
+	dir := t.TempDir()
+	hot := syntheticBackfillEntry("e-backfill-complete", "Complete synthetic hot metadata")
+	hot.Last = "2026-12-10"
+	hot.Situation = "existing synthetic situation"
+	hot.Flags = []string{ruleBackfillScenarioFlag + entry.ScenarioReport}
+	buildRuleBackfillColdTier(t, dir, hot)
+	writeRuleBackfillFixture(t, dir, nil, map[string]*ledger.LedgerRule{
+		"lr-backfill-rule-only": syntheticBackfillRule("lr-backfill-rule-only", "Rule-only synthetic update", ledger.StatusProposed),
+	})
+	generation := coldTierGeneration(t, dir)
+	coldFiles := snapshotDirectoryFiles(t, filepath.Join(dir, store.ColdDirName))
+	statePath := filepath.Join(dir, "state.json")
+	beforeState, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read state before: %v", err)
+	}
+
+	if _, err := RunRuleBackfill(context.Background(), RuleBackfillOptions{
+		StateDir: dir, Model: &ruleBackfillTestModel{},
+	}); err != nil {
+		t.Fatalf("RunRuleBackfill: %v", err)
+	}
+	afterState, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read state after: %v", err)
+	}
+	if !reflect.DeepEqual(beforeState, afterState) {
+		t.Fatal("state.json changed when only ledger rules needed updates")
+	}
+	assertRuleBackfillColdIntact(t, dir, generation, coldFiles)
+}
+
+func TestRuleBackfillCancelBetweenBatchesKeepsColdTierIntact(t *testing.T) {
+	dir := t.TempDir()
+	a := syntheticBackfillEntry("e-backfill-cancel-a", "First synthetic cancel batch")
+	b := syntheticBackfillEntry("e-backfill-cancel-b", "Second synthetic cancel batch")
+	a.Last, b.Last = "2026-12-10", "2026-12-10"
+	buildRuleBackfillColdTier(t, dir, a, b)
+	generation := coldTierGeneration(t, dir)
+	coldFiles := snapshotDirectoryFiles(t, filepath.Join(dir, store.ColdDirName))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	m := &ruleBackfillTestModel{}
+	m.respond = func(objects []ruleBackfillObject) (string, error) {
+		cancel()
+		answer := ruleBackfillAnswer{}
+		for _, obj := range objects {
+			answer.Items = append(answer.Items, ruleBackfillAnswerItem{
+				ObjectID:     obj.ObjectID,
+				Situation:    "when a canceled batch gate closes",
+				ScenarioTags: []string{entry.ScenarioVerifyGate},
+			})
+		}
+		raw, _ := json.Marshal(answer)
+		return string(raw), nil
+	}
+	_, err := RunRuleBackfill(ctx, RuleBackfillOptions{StateDir: dir, Model: m, BatchSize: 1})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	assertRuleBackfillColdIntact(t, dir, generation, coldFiles)
+
+	st, oerr := store.Open(dir)
+	if oerr != nil {
+		t.Fatalf("reopen after cancellation: %v", oerr)
+	}
+	gotA := st.S.Entries[a.ID]
+	gotB := st.S.Entries[b.ID]
+	st.Close()
+	if gotA == nil || gotA.Situation == "" {
+		t.Fatalf("first committed batch missing update: %+v", gotA)
+	}
+	if gotB == nil {
+		t.Fatal("second hot entry missing after cancellation")
+	}
+	if gotB.Situation != "" {
+		t.Fatalf("unprocessed second batch changed: %+v", gotB)
 	}
 }

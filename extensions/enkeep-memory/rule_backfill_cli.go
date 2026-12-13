@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
@@ -67,6 +68,13 @@ func runRuleBackfillCommand(args []string, out io.Writer) error {
 		DryRun:    !willWrite,
 		CachePath: *cachePath,
 	}
+	answerCacheDir := *modelCache
+	if !willWrite {
+		// A preview must not populate the model answer cache either.
+		answerCacheDir = ""
+	} else if answerCacheDir == "" {
+		answerCacheDir = filepath.Join(*stateDir, "model-cache")
+	}
 
 	if *modelDir != "" {
 		if willWrite {
@@ -79,21 +87,16 @@ func runRuleBackfillCommand(args []string, out io.Writer) error {
 		opts.Model = model.Pi{
 			Provider: *provider,
 			Models:   map[model.Tier]string{model.Small: *modelName, model.Medium: *modelName},
+			Thinking: strings.TrimSpace(*effort),
+			CacheDir: answerCacheDir,
 			Limit:    model.Shared(),
 		}
 	} else if *modelName != "" {
-		cacheDir := *modelCache
-		if !willWrite {
-			// A preview must not populate the model answer cache either.
-			cacheDir = ""
-		} else if cacheDir == "" {
-			cacheDir = filepath.Join(*stateDir, "model-cache")
-		}
 		opts.Model = model.CLI{
 			Command:  *modelCmd,
 			Models:   map[model.Tier]string{model.Small: *modelName, model.Medium: *modelName},
-			Effort:   *effort,
-			CacheDir: cacheDir,
+			Effort:   ruleBackfillCLIEffort(*modelCmd, *effort),
+			CacheDir: answerCacheDir,
 			Limit:    model.Shared(),
 		}
 	}
@@ -115,6 +118,20 @@ func runRuleBackfillCommand(args []string, out io.Writer) error {
 		rep.RefusedBatches, rep.FailedBatches, rep.MissingResults, rep.StateBackups,
 		rep.ElapsedMS)
 	return nil
+}
+
+// ruleBackfillCLIEffort maps protocol-level minimal to claude's lowest supported CLI level.
+// Other commands keep the value unchanged because their own supported set may differ.
+func ruleBackfillCLIEffort(command, effort string) string {
+	effort = strings.ToLower(strings.TrimSpace(effort))
+	if effort != "minimal" {
+		return effort
+	}
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(command)))
+	if base == "" || base == "claude" {
+		return "low"
+	}
+	return effort
 }
 
 // ruleBackfillReadOnlyFileModel reads pre-generated answers and never writes request files.
