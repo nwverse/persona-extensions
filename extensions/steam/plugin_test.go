@@ -59,7 +59,8 @@ func TestManifestAndTranslations(t *testing.T) {
 		t.Fatalf("invalid memory source contribution: %+v", sources)
 	}
 	c := m.Contributes.Connectors[0]
-	if c.ID != extensionID || !slices.Equal(c.Capabilities, []string{"status", "tools", "events", "inbox", "fallback"}) ||
+	if c.ID != extensionID || !slices.Equal(c.Capabilities, []string{"status", "tools", "actions", "events", "inbox", "fallback"}) ||
+		!slices.Equal(c.ConfirmAlways, []string{workspaceApplyName}) ||
 		!slices.Equal(c.Hosts, []string{storeHost, "steamcommunity.com"}) || !slices.Equal(c.AgentTools, []string{"steam_*"}) ||
 		!slices.Equal(c.Kinds, []string{wishlistPriceKind, wishlistGiveawayKind, wishlistReleaseKind, wishlistDemoKind, wishlistRoundupKind}) ||
 		!slices.Equal(m.ActivationEvents, []string{wire.ActivationEventOnStartup}) {
@@ -492,7 +493,7 @@ func TestProtocolTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"steam_profile", "steam_recent_games", "steam_library", "steam_achievements", "steam_wishlist",
-		"steam_achievement_hunter", "steam_game_news", wishlistDealsName, playtimeRecapName, storageStatsName,
+		"steam_achievement_hunter", "steam_game_news", wishlistDealsName, playtimeRecapName, storageStatsName, workspaceReadName,
 		"steam_backlog_summary", "steam_backlog_mark", "steam_tonight_pick", "steam_pick_game",
 		"steam_topic_list", "steam_topic_get", "steam_topic_context", "steam_topic_upsert", "steam_topic_delete", "steam_mahjong_analyze",
 		"steam_store_tags", "steam_store_search", "steam_game_details"}
@@ -542,9 +543,10 @@ func TestProtocolTools(t *testing.T) {
 			t.Errorf("%s accepted invalid arguments: %v", tc.name, err)
 		}
 	}
-	var e *ext.Error
-	if err := h.Call("connector.actions.list", wire.ConnectorParams{Contribution: extensionID}, nil); !errors.As(err, &e) || e.Code != wire.ErrorCodeUnknownMethod {
-		t.Fatalf("write namespace was enabled: %v", err)
+	var actions wire.ConnectorTools
+	if err := h.Call("connector.actions.list", wire.ConnectorParams{Contribution: extensionID}, &actions); err != nil || len(actions.Tools) != 1 ||
+		actions.Tools[0].Name != workspaceApplyName || !json.Valid(actions.Tools[0].InputSchema) || slices.Contains(names, workspaceApplyName) {
+		t.Fatalf("unexpected Steam write surface: %+v, %v", actions, err)
 	}
 }
 

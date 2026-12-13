@@ -319,7 +319,7 @@ func TestFriendsRadarPrivateList(t *testing.T) {
 
 func callFriendsFixture(t *testing.T, a *app, name, args string) string {
 	t.Helper()
-	result, err := a.callTool(t.Context(), name, json.RawMessage(args))
+	result, err := a.callTool(t.Context(), wire.ConnectorCallParams{Name: name, Args: json.RawMessage(args)})
 	if err != nil || !json.Valid([]byte(result.Text)) {
 		t.Fatalf("%s did not yield a structured result: %v", name, err)
 	}

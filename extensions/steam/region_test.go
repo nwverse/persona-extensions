@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 func TestWebStoreCountryFromProfile(t *testing.T) {
@@ -147,7 +149,7 @@ func TestAutomaticStoreCountryScopesWishlistInbox(t *testing.T) {
 			t.Errorf("Inbox wrote the wrong quote for %s: %+v", country, quote)
 		}
 	}
-	out, err := a.callTool(t.Context(), wishlistDealsName, nil)
+	out, err := a.callTool(t.Context(), wire.ConnectorCallParams{Name: wishlistDealsName})
 	if err != nil {
 		t.Fatal(err)
 	}

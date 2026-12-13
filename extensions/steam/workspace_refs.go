@@ -37,11 +37,12 @@ type workspaceReference struct {
 }
 
 type workspaceRefs struct {
-	file *local.File[workspaceReference]
+	file      *local.File[workspaceReference]
+	proposals *local.File[workspaceProposal]
 }
 
 func newWorkspaceRefs(dir string) workspaceRefs {
-	return workspaceRefs{file: local.New[workspaceReference](dir, "workspace-refs")}
+	return workspaceRefs{file: local.New[workspaceReference](dir, "workspace-refs"), proposals: local.New[workspaceProposal](dir, "workspace-proposals")}
 }
 
 func (refs workspaceRefs) issue(target workspace.ObjectRef, focus workspace.ObjectID, now time.Time) (wire.ConversationIntent, error) {

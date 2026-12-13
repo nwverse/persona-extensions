@@ -23,9 +23,10 @@
     "connectors": [{
       "id": "steam",
       "name": "Steam",
-      "capabilities": ["status", "tools", "events", "inbox", "fallback"],
+      "capabilities": ["status", "tools", "actions", "events", "inbox", "fallback"],
       "hosts": ["store.steampowered.com", "steamcommunity.com"],
       "agent_tools": ["steam_*"],
+      "confirm_always": ["steam_workspace_apply"],
       "kinds": ["wishlist_price", "wishlist_giveaway", "wishlist_release", "wishlist_demo", "wishlist_sale_roundup"]
     }],
     "memory_sources": [{

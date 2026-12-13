@@ -49,7 +49,7 @@ func (a *app) storageBreakdown() storageStats {
 		"collections":      {"collections.json"},
 		"preferences":      {"preferences.json"},
 		"guides":           {"guides-v2.json"},
-		"workspace":        {"workspace-refs.json"},
+		"workspace":        {"workspace-refs.json", "workspace-proposals.json"},
 	} {
 		var part storagePart
 		if a.dataDir != "" {
