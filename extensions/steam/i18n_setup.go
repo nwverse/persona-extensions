@@ -385,6 +385,10 @@ func englishStorage() storageText {
 			"inbox":            {title: "Inbox alert state", subtitle: "Deduplication cursors and daily alert caps"},
 			"history":          {title: "Price & playtime history", subtitle: "Observed local lows and playtime recap baselines"},
 			"topics":           {title: "Saved game topics", subtitle: "Local game guides, searchable Wiki tables, and drill progress"},
+			"collections":      {title: "Game collections", subtitle: "Candidates, scene rules and private notes"},
+			"preferences":      {title: "Player preferences", subtitle: "Likes, dislikes and hard exclusions"},
+			"guides":           {title: "Living guides & Wiki", subtitle: "Chapters, entries, personal notes and reading progress"},
+			"workspace":        {title: "Collaboration references", subtitle: "Object bindings and temporary focus references"},
 		},
 		cacheGroups: map[string]storageGroupText{
 			imageCacheDir:      {title: "Covers & avatars", subtitle: "Cached game artwork and player avatars"},
@@ -427,6 +431,10 @@ func chineseStorage() storageText {
 			"inbox":            {title: "收件箱提醒状态", subtitle: "已提醒记录与每日提醒上限"},
 			"history":          {title: "价格与游玩历史", subtitle: "本机观测最低价与游玩复盘基线"},
 			"topics":           {title: "游戏专题", subtitle: "本机攻略、速查 Wiki 与练习题进度"},
+			"collections":      {title: "游戏清单", subtitle: "候选、场景规则和私人备注"},
+			"preferences":      {title: "玩家偏好", subtitle: "喜好、避开项与硬排除规则"},
+			"guides":           {title: "活攻略与 Wiki", subtitle: "章节、词条、私人笔记和阅读进度"},
+			"workspace":        {title: "协作引用", subtitle: "工作对象绑定与临时焦点引用"},
 		},
 		cacheGroups: map[string]storageGroupText{
 			imageCacheDir:      {title: "封面与头像图片", subtitle: "本地缓存的游戏封面与玩家头像"},

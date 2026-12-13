@@ -46,6 +46,10 @@ func (a *app) storageBreakdown() storageStats {
 		"inbox":            {"events.json"},
 		"history":          {"prices.json", "playtime.json", "playtime-recap.json"},
 		"topics":           {topicSnapshotName + ".json"},
+		"collections":      {"collections.json"},
+		"preferences":      {"preferences.json"},
+		"guides":           {"guides-v2.json"},
+		"workspace":        {"workspace-refs.json"},
 	} {
 		var part storagePart
 		if a.dataDir != "" {

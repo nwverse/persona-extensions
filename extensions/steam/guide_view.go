@@ -679,9 +679,7 @@ func validGuideSpoilerPolicy(v string) bool {
 }
 
 func (a *app) guideStore() *GuideStore {
-	if a.guides == nil {
-		a.guides = NewGuideStore(a.dataDir)
-	}
+	a.initWorkspace()
 	return a.guides
 }
 

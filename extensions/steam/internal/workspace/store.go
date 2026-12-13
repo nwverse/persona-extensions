@@ -11,7 +11,8 @@ import (
 var ErrNotFound = errors.New("workspace object not found")
 
 type Store[T any] struct {
-	file *local.File[json.RawMessage]
+	file        *local.File[json.RawMessage]
+	AfterCommit func()
 }
 
 func NewStore[T any](dataDir, name string) *Store[T] {
@@ -89,6 +90,9 @@ func Commit[T, Op any](store *Store[T], caller Scope, target ObjectRef, edit Edi
 	})
 	if err != nil {
 		return ChangeSummary{}, false, err
+	}
+	if committed && store.AfterCommit != nil {
+		store.AfterCommit()
 	}
 	return result, committed, nil
 }

@@ -124,9 +124,7 @@ func validCollectionScenario(sc collection.Scenario) bool {
 }
 
 func (a *app) collectionStore() *collectionStore {
-	if a.collections == nil {
-		a.collections = newCollectionStore(a.dataDir)
-	}
+	a.initWorkspace()
 	return a.collections
 }
 
