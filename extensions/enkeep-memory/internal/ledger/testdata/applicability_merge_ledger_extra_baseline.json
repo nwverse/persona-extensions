@@ -1,6 +1,6 @@
 {
-  "sent_system_prompt_sha256": "ebcb0ccdb7341da6ff48f048e35abd544f84eccb5d9ad74cee24bacb70036267",
-  "sent_system_prompt_bytes": 3491,
+  "sent_system_prompt_sha256": "3ba03d0587973f367acad9a9c9633464a88dfb8f0b4f6921fb645e6445653443",
+  "sent_system_prompt_bytes": 5046,
   "offline_rules": [
     {
       "id": "lr-off-long",

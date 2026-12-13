@@ -69,7 +69,12 @@ func runRuleBackfillCommand(args []string, out io.Writer) error {
 	}
 
 	if *modelDir != "" {
-		opts.Model = model.File{Dir: *modelDir}
+		if willWrite {
+			opts.Model = model.File{Dir: *modelDir}
+		} else {
+			// model.File writes missing request files; a preview may only read existing answers.
+			opts.Model = ruleBackfillReadOnlyFileModel{dir: *modelDir}
+		}
 	} else if *usePi {
 		opts.Model = model.Pi{
 			Provider: *provider,
@@ -110,4 +115,18 @@ func runRuleBackfillCommand(args []string, out io.Writer) error {
 		rep.RefusedBatches, rep.FailedBatches, rep.MissingResults, rep.StateBackups,
 		rep.ElapsedMS)
 	return nil
+}
+
+// ruleBackfillReadOnlyFileModel reads pre-generated answers and never writes request files.
+// It keeps -model-dir previews strictly read-only.
+type ruleBackfillReadOnlyFileModel struct {
+	dir string
+}
+
+func (m ruleBackfillReadOnlyFileModel) Complete(_ context.Context, r model.Request) (model.Response, error) {
+	raw, err := os.ReadFile(filepath.Join(m.dir, "answers", model.FileKey(r)+".json"))
+	if err != nil {
+		return model.Response{}, err
+	}
+	return model.Response{Text: string(raw), Model: "file"}, nil
 }
