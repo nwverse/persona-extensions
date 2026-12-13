@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -208,4 +209,99 @@ func TestCollectionWatchBridge(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestCollectionWatchCacheKeyMatchesFilteredLocalWatches(t *testing.T) {
+	t.Run("stale_wishlist_duplicate_keeps_watch_flag_and_hits_cache", func(t *testing.T) {
+		now := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
+		fake := newFakeSteam(t, time.Second)
+		fake.reply(storeBrowsePath, http.StatusOK, `{"response":{"store_items":[{"appid":43,"success":1,"name":"Watched Gem","best_purchase_option":{"final_price_in_cents":"525","formatted_final_price":"$5.25","discount_pct":50}}]}}`)
+		data := fake.data(t.TempDir(), fixtureID, "US", func() time.Time { return now })
+
+		// Seed a wishlist entry for AppID 42, then advance past wishlistTTL so it is stale.
+		data.wishes.Read(t.Context(), fixtureID+"/US/english", wishlistTTL, false, func(context.Context) (*wishList, problem) {
+			return &wishList{Items: []wishItem{{AppID: 42, Name: "Wishlisted", PriceChecked: true, Price: &storePrice{Currency: "USD", Final: 999}}}}, ""
+		})
+		now = now.Add(wishlistTTL + time.Minute)
+
+		// Watch both the stale-wishlisted AppID 42 and the watch-only AppID 43.
+		requireStoreOK(t, data.stores.targets.Set(fixtureID, WishlistTarget{AppID: 42, Currency: "USD", Watched: true, UpdatedAt: now}))
+		requireStoreOK(t, data.stores.targets.Set(fixtureID, WishlistTarget{AppID: 43, Currency: "USD", MaxUnits: 600, Watched: true, UpdatedAt: now}))
+
+		staleWishes := reading[wishList]{
+			Data:  &wishList{Items: []wishItem{{AppID: 42, Name: "Wishlisted"}}},
+			Stale: true,
+		}
+		watches := data.localWatches(t.Context(), fixtureID, "US", "english", reading[player]{}, staleWishes, false)
+		if watches.Data == nil || len(watches.Data.Items) != 1 || watches.Data.Items[0].AppID != 43 {
+			t.Fatalf("expected localWatches to filter wishlisted app 42 and cache [43], got %+v", watches)
+		}
+		// Because wishes was stale, AppID 42 still has Watched=true in storage.
+		target42, ok, err := data.stores.targets.Get(fixtureID, 42)
+		if err != nil || !ok || !target42.Watched {
+			t.Fatalf("expected stale wishlist duplicate to remain watched in storage: %+v %v", target42, err)
+		}
+
+		list := collection.Collection{
+			ID:       "sale",
+			Scenario: collection.Sale,
+			Items:    []collection.CandidateItem{{AppID: 43, State: collection.Candidate}},
+		}
+		snap, err := data.collectionSnapshot(fixtureID, "english", list, collection.GlobalPreferences{}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		offer := snap.byID[43].Offer
+		if offer == nil || offer.Price == nil || offer.Price.Final != 525 || !offer.TargetMet || !offer.Watched {
+			t.Fatalf("expected collectionSnapshot to hit filtered watch cache for AppID 43, got %+v", offer)
+		}
+	})
+
+	t.Run("owned_and_wishlisted_duplicates_hit_filtered_watch_cache", func(t *testing.T) {
+		now := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
+		fake := newFakeSteam(t, time.Second)
+		data := fake.data(t.TempDir(), fixtureID, "US", func() time.Time { return now })
+
+		data.library.Read(t.Context(), fixtureID, libraryTTL, false, func(context.Context) (*gameList, problem) {
+			return &gameList{Games: []game{{AppID: 88, Name: "Owned Title"}}}, ""
+		})
+		data.wishes.Read(t.Context(), fixtureID+"/US/english", wishlistTTL, false, func(context.Context) (*wishList, problem) {
+			return &wishList{Items: []wishItem{{AppID: 42, Name: "Wishlisted", PriceChecked: true, Price: &storePrice{Currency: "USD", Final: 799}}}}, ""
+		})
+		// Populate watch cache using the exact filtered key [43] (excluding owned 88 and wishlisted 42).
+		data.storeBrowse.Read(t.Context(), watchCacheKey(fixtureID, "US", "english", []uint32{43}), wishlistTTL, false, func(context.Context) (*map[uint32]storeBrowseItem, problem) {
+			return &map[uint32]storeBrowseItem{
+				43: {AppID: 43, Name: "Watched Only", BestPurchase: &storePurchaseOption{Final: "450", Formatted: "$4.50", Discount: 55}},
+			}, ""
+		})
+		// Targets still have Watched=true for owned 88, wishlisted 42, and watched-only 43.
+		for _, target := range []WishlistTarget{
+			{AppID: 42, Currency: "USD", Watched: true, UpdatedAt: now},
+			{AppID: 43, Currency: "USD", MaxUnits: 500, Watched: true, UpdatedAt: now},
+			{AppID: 88, Currency: "USD", Watched: true, UpdatedAt: now},
+		} {
+			requireStoreOK(t, data.stores.targets.Set(fixtureID, target))
+		}
+
+		list := collection.Collection{
+			ID:       "sale",
+			Scenario: collection.Sale,
+			Items:    []collection.CandidateItem{{AppID: 42, State: collection.Candidate}, {AppID: 43, State: collection.Candidate}},
+		}
+		for _, withLibrary := range []bool{true, false} {
+			results, _, err := data.collectionCandidates(fixtureID, "english", list, []uint32{42, 43}, collection.Preferences{}, collectionSources{Library: withLibrary, Prices: true})
+			if err != nil {
+				t.Fatalf("Library=%t: %v", withLibrary, err)
+			}
+			if len(results) != 2 {
+				t.Fatalf("Library=%t: got %d results", withLibrary, len(results))
+			}
+			if results[0].Offer == nil || results[0].Offer.Price == nil || results[0].Offer.Price.Final != 799 {
+				t.Fatalf("Library=%t: wishlisted AppID 42 lost quote: %+v", withLibrary, results[0].Offer)
+			}
+			if results[1].Offer == nil || results[1].Offer.Price == nil || results[1].Offer.Price.Final != 450 || !results[1].Offer.TargetMet {
+				t.Fatalf("Library=%t: watched AppID 43 missed filtered watch cache: %+v", withLibrary, results[1].Offer)
+			}
+		}
+	})
 }

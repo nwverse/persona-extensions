@@ -149,7 +149,22 @@ func (data *steamData) collectionCandidates(account, language string, list colle
 		if err != nil {
 			return nil, nil, err
 		}
-		if watched := watchIDs(targets); len(watched) > 0 {
+		if validSteamID(account) {
+			wishes = data.wishes.Peek(account+"/"+country+"/"+language, wishlistTTL)
+			histories, err = data.stores.prices.Histories(account, country, ids...)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		watchWishes := wishes
+		if watchWishes == nil && validSteamID(account) {
+			watchWishes = data.wishes.Peek(account+"/"+country+"/"+language, maxStaleAge)
+		}
+		watchLibrary := library
+		if watchLibrary == nil && data.hasKey() && validSteamID(account) {
+			watchLibrary = data.library.Peek(account, libraryTTL)
+		}
+		if watched := activeWatchIDs(targets, watchWishes, false, watchLibrary, watchLibrary != nil, nil); len(watched) > 0 {
 			cached := data.storeBrowse.Peek(watchCacheKey(account, country, language, watched), wishlistTTL)
 			if cached != nil {
 				for _, item := range data.watchQuotes(watched, country, reading[map[uint32]storeBrowseItem]{Data: cached}).Data.Items {
@@ -157,16 +172,9 @@ func (data *steamData) collectionCandidates(account, language string, list colle
 				}
 			}
 		}
-		if validSteamID(account) {
-			wishes = data.wishes.Peek(account+"/"+country+"/"+language, wishlistTTL)
-			if wishes != nil {
-				for _, item := range wishes.Items {
-					quotes[item.AppID] = item
-				}
-			}
-			histories, err = data.stores.prices.Histories(account, country, ids...)
-			if err != nil {
-				return nil, nil, err
+		if wishes != nil {
+			for _, item := range wishes.Items {
+				quotes[item.AppID] = item
 			}
 		}
 	}

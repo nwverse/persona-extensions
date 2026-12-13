@@ -42,6 +42,31 @@ func watchIDs(targets map[uint32]WishlistTarget) []uint32 {
 	return ids
 }
 
+func activeWatchIDs(targets map[uint32]WishlistTarget, wishes *wishList, wishesFresh bool, library *gameList, libraryFresh bool, onConfirmed func(uint32)) []uint32 {
+	ids := watchIDs(targets)
+	if len(ids) == 0 {
+		return nil
+	}
+	duplicates := make(map[uint32]bool)
+	if wishes != nil {
+		for _, item := range wishes.Items {
+			duplicates[item.AppID] = wishesFresh
+		}
+	}
+	if library != nil && libraryFresh {
+		for _, game := range library.Games {
+			duplicates[game.AppID] = true
+		}
+	}
+	return slices.DeleteFunc(ids, func(id uint32) bool {
+		confirmed, duplicate := duplicates[id]
+		if confirmed && onConfirmed != nil {
+			onConfirmed(id)
+		}
+		return duplicate
+	})
+}
+
 func watchCacheKey(scope, country, language string, ids []uint32) string {
 	return cache.KeyedName("watch", fmt.Sprintf("%s/%s/%s/%v", scope, country, language, ids))
 }
@@ -51,32 +76,17 @@ func (d *steamData) localWatches(ctx context.Context, scope, country, language s
 	if err != nil {
 		return reading[wishList]{Issue: problemWishlistTargetStore}
 	}
-	ids := watchIDs(targets)
-	if len(ids) == 0 {
+	if len(watchIDs(targets)) == 0 {
 		return reading[wishList]{}
 	}
-	duplicates := make(map[uint32]bool)
-	if wishes.Data != nil {
-		for _, item := range wishes.Data.Items {
-			duplicates[item.AppID] = !wishes.Stale
-		}
-	}
+	var library reading[gameList]
 	if d.hasKey() && profile.Data != nil {
 		readCtx, cancel := context.WithTimeout(ctx, detailSupplementBudget)
-		library := d.ownedGames(readCtx, profile, refresh)
+		library = d.ownedGames(readCtx, profile, refresh)
 		cancel()
-		if library.Data != nil && !library.Stale {
-			for _, game := range library.Data.Games {
-				duplicates[game.AppID] = true
-			}
-		}
 	}
-	ids = slices.DeleteFunc(ids, func(id uint32) bool {
-		confirmed, duplicate := duplicates[id]
-		if confirmed {
-			_ = d.setPriceWatch(scope, id, "", false)
-		}
-		return duplicate
+	ids := activeWatchIDs(targets, wishes.Data, !wishes.Stale, library.Data, !library.Stale, func(id uint32) {
+		_ = d.setPriceWatch(scope, id, "", false)
 	})
 	if len(ids) == 0 {
 		return reading[wishList]{}
