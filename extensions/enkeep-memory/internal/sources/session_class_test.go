@@ -134,3 +134,127 @@ func TestMergeSessionClassStickinessAndCorrectionExits(t *testing.T) {
 		t.Fatalf("unexpected authoritative audit reason: %+v", audit)
 	}
 }
+
+func TestMergeSessionClassProtectedCorrectionSurvivesResyncAndClearsStaleFields(t *testing.T) {
+	polluted := store.SeenSession{
+		ByPersona:          true,
+		SessionClass:       entry.SessionDispatchedTask,
+		SessionClassReason: ReasonFirstMsgRelayStrong,
+		FirstMsgOrigin:     "notice",
+		FirstMsgRelay:      relay.RelayPersonaStrong,
+	}
+
+	// Path A: Correction exit 1 (explicit override) clears stale automated first-message
+	// markers and survives a subsequent sync carrying ByPersona=true.
+	overridden, audit := MergeSessionClass(polluted, store.SeenSession{
+		ByPersona:    false,
+		SessionClass: entry.SessionDirectHuman,
+	}, SessionMergeMeta{
+		SessionID:        "host-a/ses-e2e-1",
+		ExplicitOverride: true,
+		ExplicitReason:   "operator_verified_human",
+	})
+	if audit == nil || overridden.ByPersona || overridden.SessionClass != entry.SessionDirectHuman {
+		t.Fatalf("exit 1 override failed: merged=%+v audit=%+v", overridden, audit)
+	}
+	if overridden.FirstMsgOrigin != "" || overridden.FirstMsgRelay != "" {
+		t.Fatalf("exit 1 left stale automated first-message markers: origin=%q relay=%q", overridden.FirstMsgOrigin, overridden.FirstMsgRelay)
+	}
+	if !IsProtectedCorrectionReason(overridden.SessionClassReason) {
+		t.Fatalf("exit 1 reason not protected: %q", overridden.SessionClassReason)
+	}
+
+	resynced1, audit1 := MergeSessionClass(overridden, store.SeenSession{
+		ByPersona:          true,
+		SessionClass:       entry.SessionDispatchedTask,
+		SessionClassReason: ReasonByPersona,
+		FirstMsgOrigin:     "notice",
+		FirstMsgRelay:      relay.RelayPersonaStrong,
+	}, SessionMergeMeta{
+		SessionID: "host-a/ses-e2e-1",
+		FromStart: false,
+	})
+	if audit1 != nil {
+		t.Fatalf("subsequent non-override sync emitted unexpected audit: %+v", audit1)
+	}
+	if resynced1.ByPersona || resynced1.SessionClass != entry.SessionDirectHuman {
+		t.Fatalf("subsequent sync reverted exit 1 correction: %+v", resynced1)
+	}
+	if resynced1.FirstMsgOrigin != "" || resynced1.FirstMsgRelay != "" {
+		t.Fatalf("subsequent sync re-injected stale automated markers: %+v", resynced1)
+	}
+
+	st1 := &store.State{
+		SeenSessions: map[string]*store.SeenSession{"host-a/ses-e2e-1": &resynced1},
+	}
+	ev1 := entry.Evidence{
+		Source:       entry.SrcAgent,
+		Ref:          "agents/host-a/ses-e2e-1",
+		Day:          "2026-12-12",
+		Who:          entry.WhoSelf,
+		Role:         "user",
+		Authority:    entry.AuthDirectSelfStatement,
+		SessionClass: entry.SessionDirectHuman,
+		Quote:        "Keep migrations idempotent",
+	}
+	if got := entry.ClassifyOwnerQuote(ev1, st1.QuoteHint(ev1.Ref), entry.ProfileDefault); got != entry.OwnerQuoteDirect {
+		t.Fatalf("ClassifyOwnerQuote(default) after exit 1 resync = %q, want %q", got, entry.OwnerQuoteDirect)
+	}
+	if got := entry.ClassifyOwnerQuote(ev1, st1.QuoteHint(ev1.Ref), entry.ProfileStrict); got != entry.OwnerQuoteDirect {
+		t.Fatalf("ClassifyOwnerQuote(strict) after exit 1 resync = %q, want %q", got, entry.OwnerQuoteDirect)
+	}
+
+	// Path B: Correction exit 2 (authoritative started_by_persona=false + FromStart user message
+	// with RelayNone) clears stale FirstMsgOrigin="notice" and FirstMsgRelay="persona_strong",
+	// then survives a subsequent sync carrying ByPersona=true.
+	corrected, audit2 := MergeSessionClass(polluted, store.SeenSession{
+		SessionClass:   entry.SessionDirectHuman,
+		FirstMsgOrigin: "user",
+		FirstMsgRelay:  relay.RelayNone,
+	}, SessionMergeMeta{
+		SessionID:              "host-a/ses-e2e-2",
+		HasAuthoritativeOrigin: true,
+		StartedByPersona:       false,
+		FirstMsgOrigin:         "user",
+		FirstMsgRelay:          relay.RelayNone,
+		FromStart:              true,
+	})
+	if audit2 == nil || corrected.ByPersona || corrected.SessionClass != entry.SessionDirectHuman {
+		t.Fatalf("exit 2 correction deadlocked or failed: merged=%+v audit=%+v", corrected, audit2)
+	}
+	if corrected.FirstMsgOrigin != "user" || corrected.FirstMsgRelay != "" {
+		t.Fatalf("exit 2 failed to clear stale markers: origin=%q relay=%q", corrected.FirstMsgOrigin, corrected.FirstMsgRelay)
+	}
+
+	resynced2, audit2b := MergeSessionClass(corrected, store.SeenSession{
+		ByPersona:          true,
+		SessionClass:       entry.SessionDispatchedTask,
+		SessionClassReason: ReasonByPersona,
+	}, SessionMergeMeta{
+		SessionID: "host-a/ses-e2e-2",
+		FromStart: false,
+	})
+	if audit2b != nil || resynced2.ByPersona || resynced2.SessionClass != entry.SessionDirectHuman {
+		t.Fatalf("subsequent sync reverted exit 2 correction: merged=%+v audit=%+v", resynced2, audit2b)
+	}
+
+	st2 := &store.State{
+		SeenSessions: map[string]*store.SeenSession{"host-a/ses-e2e-2": &resynced2},
+	}
+	ev2 := entry.Evidence{
+		Source:       entry.SrcAgent,
+		Ref:          "agents/host-a/ses-e2e-2",
+		Day:          "2026-12-12",
+		Who:          entry.WhoSelf,
+		Role:         "user",
+		Authority:    entry.AuthDirectSelfStatement,
+		SessionClass: entry.SessionDirectHuman,
+		Quote:        "Always verify backups before pruning",
+	}
+	if got := entry.ClassifyOwnerQuote(ev2, st2.QuoteHint(ev2.Ref), entry.ProfileDefault); got != entry.OwnerQuoteDirect {
+		t.Fatalf("ClassifyOwnerQuote(default) after exit 2 resync = %q, want %q", got, entry.OwnerQuoteDirect)
+	}
+	if got := entry.ClassifyOwnerQuote(ev2, st2.QuoteHint(ev2.Ref), entry.ProfileStrict); got != entry.OwnerQuoteDirect {
+		t.Fatalf("ClassifyOwnerQuote(strict) after exit 2 resync = %q, want %q", got, entry.OwnerQuoteDirect)
+	}
+}

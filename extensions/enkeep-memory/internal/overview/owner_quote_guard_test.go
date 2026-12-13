@@ -44,6 +44,12 @@ func TestOverviewUserQuoteAndViolationsRejectAutomatedHints(t *testing.T) {
 	if !isUserQuote(st, humanEv) {
 		t.Fatalf("isUserQuote must admit clean direct_human evidence")
 	}
+	if isPrincipleDirectUserQuote(st, autoEv, "2026-12-01") {
+		t.Fatalf("isPrincipleDirectUserQuote must reject evidence from ByPersona/dispatched session")
+	}
+	if !isPrincipleDirectUserQuote(st, humanEv, "2026-12-01") {
+		t.Fatalf("isPrincipleDirectUserQuote must admit clean direct_human evidence within cutoff")
+	}
 
 	e := &entry.Entry{
 		ID:       "i-auto-corr",

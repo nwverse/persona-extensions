@@ -159,7 +159,7 @@ func dig(ctx context.Context, o *Options, st *store.State, g *gathered, hits []h
 			}
 		}
 		rec.Bytes = got.bytes
-		rec.Entries = keepMined(o, st, j.h.sess, rec, got)
+		rec.Entries = keepMined(o, st, j.h.sess, rec, got, res)
 		j.got.shown = nil
 		j.got.entries = nil
 		res.SegmentBytes += got.bytes
@@ -546,14 +546,20 @@ func ask(ctx context.Context, o *Options, s *session, h hit, rec *entry.Dig) min
 }
 
 // keepMined checks what a dig taught and keeps the entries that pass, through Observe. It returns the entries made
-// or seen again.
-func keepMined(o *Options, st *store.State, s *session, rec *entry.Dig, got minedAnswer) []string {
+// or seen again, and records any demoted non-owner correction reasons in res.
+func keepMined(o *Options, st *store.State, s *session, rec *entry.Dig, got minedAnswer, res *Result) []string {
 	var ids []string
 	for _, m := range got.entries {
-		e, why := toEntry(o, st, s, rec, m, got.shown)
+		e, why, demoteReason := toEntryWithDemote(o, st, s, rec, m, got.shown)
 		if e == nil {
 			o.logf("signals: mine %s: dropped (%s)", rec.ID, why)
 			continue
+		}
+		if demoteReason != "" && res != nil {
+			if res.DemotedCorrectionsByReason == nil {
+				res.DemotedCorrectionsByReason = map[string]int{}
+			}
+			res.DemotedCorrectionsByReason[demoteReason]++
 		}
 		if o.Observe == nil {
 			continue
@@ -568,34 +574,39 @@ func keepMined(o *Options, st *store.State, s *session, rec *entry.Dig, got mine
 // toEntry checks a mined entry and makes it: anchored to an item the model was shown (the quote must be in it), the
 // user's own words for ① and ④, a named object for ②, in the target language, no credential anywhere.
 func toEntry(o *Options, st *store.State, s *session, rec *entry.Dig, m mined, shown map[int]hubapi.Item) (*entry.Entry, string) {
+	e, why, _ := toEntryWithDemote(o, st, s, rec, m, shown)
+	return e, why
+}
+
+func toEntryWithDemote(o *Options, st *store.State, s *session, rec *entry.Dig, m mined, shown map[int]hubapi.Item) (*entry.Entry, string, string) {
 	f := entry.Facet(m.Facet)
 	if f != entry.Tools && f != entry.Interaction && f != entry.Workflow {
-		return nil, "facet"
+		return nil, "facet", ""
 	}
 	text := strings.TrimSpace(m.Text)
 	if text == "" {
-		return nil, "empty"
+		return nil, "empty", ""
 	}
 	for _, x := range []string{text, m.Pitfall, m.Fix, m.Choice, m.Object, m.Situation, m.Why} {
 		if verify.Secret(x) {
-			return nil, "secret"
+			return nil, "secret", ""
 		}
 	}
 	if !norm.InLanguage(text, o.Lang) {
-		return nil, "language"
+		return nil, "language", ""
 	}
 	it, ok := shown[m.Seq]
 	if !ok || strings.TrimSpace(m.Quote) == "" || !strings.Contains(squash(verify.Redact(it.Text)), squash(m.Quote)) {
-		return nil, "quote"
+		return nil, "quote", ""
 	}
 	if (f == entry.Interaction || f == entry.Workflow) && it.Kind != kUser {
-		return nil, "not the user's words"
+		return nil, "not the user's words", ""
 	}
 	if f == entry.Tools && strings.TrimSpace(m.Object) == "" {
-		return nil, "no object"
+		return nil, "no object", ""
 	}
 	if f == entry.Tools && m.Pitfall == "" && m.Fix == "" && m.Choice == "" && !slices.Contains([]string{"approach", "boundary", "ask"}, m.Kind) {
-		return nil, "a fact, not a way of working"
+		return nil, "a fact, not a way of working", ""
 	}
 	src, role, who := entry.SrcTools, "tool", ""
 	switch it.Kind {
@@ -637,6 +648,8 @@ func toEntry(o *Options, st *store.State, s *session, rec *entry.Dig, m mined, s
 		SessionClass: cls,
 	}
 	entryType := m.Type
+	demoted := false
+	demoteReason := ""
 	flags := []string{"dig:" + rec.ID, "signal:" + rec.Signal}
 	if it.Kind == kUser {
 		automated := s.ByPersona ||
@@ -649,13 +662,17 @@ func toEntry(o *Options, st *store.State, s *session, rec *entry.Dig, m mined, s
 			ev.Authority = entry.AuthAutomatedDispatch
 			if strings.EqualFold(entryType, "correction") {
 				entryType = "observation"
-				flags = append(flags, "demoted:automated_session")
+				demoted = true
+				demoteReason = "automated_session"
+				flags = append(flags, "demoted:"+demoteReason)
 			}
 		case !entry.IsOwnerQuote(ev, hint, entry.ProfileDefault):
 			ev.Authority = entry.AuthAIInferred
 			if strings.EqualFold(entryType, "correction") {
 				entryType = "observation"
-				flags = append(flags, "demoted:non_owner_quote")
+				demoted = true
+				demoteReason = "non_owner_quote"
+				flags = append(flags, "demoted:"+demoteReason)
 			}
 		case strings.EqualFold(entryType, "correction") && cls != entry.SessionMetaDev:
 			ev.Authority = entry.AuthDirectSelfCorrection
@@ -668,14 +685,16 @@ func toEntry(o *Options, st *store.State, s *session, rec *entry.Dig, m mined, s
 		Evidence: []entry.Evidence{ev},
 		Flags:    flags}
 	if f == entry.Tools {
-		e.Type = firstNonEmpty(m.Type, m.Kind)
+		if !demoted {
+			e.Type = firstNonEmpty(m.Type, m.Kind)
+		}
 		e.Scopes = []entry.Scope{{Kind: entry.ScopeObject, Name: e.Object}}
-		if entry.On(st.Switches, entry.K8AutoEffective) {
+		if !demoted && entry.On(st.Switches, entry.K8AutoEffective) {
 			// Shown by the tool results themselves: one sighting is enough, and K8 makes it effective at once.
 			e.Status = entry.Stable
 		}
 	}
-	return e, ""
+	return e, "", demoteReason
 }
 
 func firstNonEmpty(xs ...string) string {

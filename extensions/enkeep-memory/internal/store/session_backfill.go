@@ -9,7 +9,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/relay"
 )
 
-// CurrentSessionBackfillVersion is the independent P2 SeenSessions backfill
+// CurrentSessionBackfillVersion is the independent SeenSessions backfill
 // schema version stored on State.SessionBackfillVersion (never mutates State.Version).
 const CurrentSessionBackfillVersion = 1
 
@@ -51,7 +51,7 @@ type SessionBackfillAudit struct {
 	Reason       string             `json:"reason"`
 }
 
-// SessionBackfillReport summarizes one P2 SeenSessions backfill pass without
+// SessionBackfillReport summarizes one historical SeenSessions backfill pass without
 // exposing any user content, titles, paths, or message bodies.
 type SessionBackfillReport struct {
 	DryRun             bool                   `json:"dry_run"`
@@ -67,7 +67,7 @@ type SessionBackfillReport struct {
 	OwnerQuotesStrict  entry.OwnerQuoteCounts `json:"owner_quotes_strict"`
 }
 
-// BackfillSeenSessions runs the P2 historical session-level backfill over
+// BackfillSeenSessions runs the historical session-level backfill over
 // st.SeenSessions.
 //
 // Invariants:
@@ -92,7 +92,7 @@ func BackfillSeenSessions(st *State, opts SessionBackfillOptions) SessionBackfil
 	rep.VersionTo = st.SessionBackfillVersion
 
 	// Operate on a shadow copy of SeenSessions during dry-run so we can compute
-	// exact post-backfill S4 owner-quote buckets without mutating st.
+	// exact post-backfill bucketed owner-quote counts without mutating st.
 	workSessions := st.SeenSessions
 	if opts.DryRun {
 		workSessions = make(map[string]*SeenSession, len(st.SeenSessions))
@@ -154,7 +154,7 @@ func BackfillSeenSessions(st *State, opts SessionBackfillOptions) SessionBackfil
 		rep.VersionTo = st.SessionBackfillVersion
 	}
 
-	// Compute S4 bucket counts over live entries using the post-backfill SeenSessions view.
+	// Compute bucketed owner-quote counts over live entries using the post-backfill SeenSessions view.
 	view := &State{SeenSessions: workSessions}
 	rep.OwnerQuotesDefault, rep.OwnerQuotesStrict = countStateOwnerQuotes(st.Entries, view.QuoteHintLookup())
 
@@ -174,30 +174,59 @@ func sessionClassLabel(c entry.SessionClass) string {
 	return string(c)
 }
 
+func isProtectedBackfillReason(reason string) bool {
+	r := strings.TrimSpace(reason)
+	return r == "explicit_override" ||
+		strings.HasPrefix(r, "explicit_override:") ||
+		r == "platform_started_by_persona_false_user_first"
+}
+
+func normalizeBackfillOverrideReason(reason string) string {
+	r := strings.TrimSpace(reason)
+	if r == "" || r == "explicit_override" {
+		return "explicit_override"
+	}
+	if strings.HasPrefix(r, "explicit_override:") {
+		return r
+	}
+	return "explicit_override:" + r
+}
+
 func applySessionBackfillOne(sid string, ss *SeenSession, obs SessionBackfillObservation, revokeUnverified bool) (bool, string) {
 	before := *ss
+	prevProtected := isProtectedBackfillReason(before.SessionClassReason)
+	prevProtectedHuman := prevProtected && !before.ByPersona &&
+		before.SessionClass != entry.SessionDispatchedTask &&
+		before.SessionClass != entry.SessionScheduled
 
 	// 1. Copy observational metadata (cwd, first_msg_origin, first_msg_relay) when supplied.
 	if cwd := strings.TrimSpace(obs.Cwd); cwd != "" && ss.Cwd == "" {
 		ss.Cwd = cwd
 	}
-	if origin := strings.TrimSpace(obs.FirstMsgOrigin); origin != "" && ss.FirstMsgOrigin == "" {
-		ss.FirstMsgOrigin = origin
-	}
+	obsOrigin := strings.TrimSpace(obs.FirstMsgOrigin)
+	hasFirstText := strings.TrimSpace(obs.FirstMsgText) != ""
 	obsRelay := strings.TrimSpace(obs.FirstMsgRelay)
-	if obsRelay == "" && strings.TrimSpace(obs.FirstMsgText) != "" {
+	if obsRelay == "" && hasFirstText {
 		obsRelay = relay.FirstMsgRelayTag(obs.FirstMsgText)
 	}
-	if obsRelay != "" && (ss.FirstMsgRelay == "" || (obsRelay == relay.RelayPersonaStrong && ss.FirstMsgRelay != relay.RelayPersonaStrong)) {
-		ss.FirstMsgRelay = obsRelay
+	if !prevProtectedHuman || obs.ExplicitOverride {
+		if obsOrigin != "" && (ss.FirstMsgOrigin == "" || hasFirstText || obs.HasAuthoritativeOrigin || obs.ExplicitOverride) {
+			ss.FirstMsgOrigin = obsOrigin
+		}
+		if hasFirstText {
+			// Fresh first-message text observed: allow RelayNone ("") to clear a stale FirstMsgRelay.
+			ss.FirstMsgRelay = obsRelay
+		} else if obsRelay != "" && (ss.FirstMsgRelay == "" || (obsRelay == relay.RelayPersonaStrong && ss.FirstMsgRelay != relay.RelayPersonaStrong)) {
+			ss.FirstMsgRelay = obsRelay
+		}
 	}
 
 	effOrigin := strings.ToLower(strings.TrimSpace(ss.FirstMsgOrigin))
-	if o := strings.ToLower(strings.TrimSpace(obs.FirstMsgOrigin)); o != "" {
-		effOrigin = o
+	if obsOrigin != "" {
+		effOrigin = strings.ToLower(obsOrigin)
 	}
 	effRelay := strings.ToLower(strings.TrimSpace(ss.FirstMsgRelay))
-	if obsRelay != "" {
+	if hasFirstText || obsRelay != "" {
 		effRelay = strings.ToLower(obsRelay)
 	}
 
@@ -205,13 +234,19 @@ func applySessionBackfillOne(sid string, ss *SeenSession, obs SessionBackfillObs
 
 	// 2. Explicit operator/supervisor override always wins (correction exit 1).
 	if obs.ExplicitOverride {
-		reason = strings.TrimSpace(obs.ExplicitReason)
-		if reason == "" {
-			reason = "explicit_override"
-		}
+		reason = normalizeBackfillOverrideReason(obs.ExplicitReason)
 		ss.SessionClass = obs.ExplicitClass
 		ss.ByPersona = obs.ExplicitByPersona
 		ss.SessionClassReason = reason
+		// Clear stale automated first-message markers when overriding to a non-automated human class.
+		if !ss.ByPersona && ss.SessionClass != entry.SessionDispatchedTask && ss.SessionClass != entry.SessionScheduled {
+			if strings.EqualFold(strings.TrimSpace(ss.FirstMsgOrigin), "notice") {
+				ss.FirstMsgOrigin = ""
+			}
+			if r := strings.ToLower(strings.TrimSpace(ss.FirstMsgRelay)); r == relay.RelayPersonaStrong || r == relay.Persona {
+				ss.FirstMsgRelay = ""
+			}
+		}
 		return *ss != before, reason
 	}
 
@@ -219,8 +254,17 @@ func applySessionBackfillOne(sid string, ss *SeenSession, obs SessionBackfillObs
 	// without a strong Persona relay revokes false dispatched/ByPersona (correction exit 2).
 	if obs.HasAuthoritativeOrigin && !obs.StartedByPersona &&
 		effOrigin == "user" && effRelay != relay.RelayPersonaStrong && effRelay != relay.Persona {
-		if ss.ByPersona || ss.SessionClass == entry.SessionDispatchedTask {
+		hadAutomatedSignal := before.ByPersona ||
+			before.SessionClass == entry.SessionDispatchedTask ||
+			strings.EqualFold(strings.TrimSpace(before.FirstMsgOrigin), "notice") ||
+			strings.EqualFold(strings.TrimSpace(before.FirstMsgRelay), relay.RelayPersonaStrong) ||
+			strings.EqualFold(strings.TrimSpace(before.FirstMsgRelay), relay.Persona)
+		if hadAutomatedSignal {
 			ss.ByPersona = false
+			ss.FirstMsgOrigin = "user"
+			if r := strings.ToLower(strings.TrimSpace(ss.FirstMsgRelay)); r == relay.RelayPersonaStrong || r == relay.Persona {
+				ss.FirstMsgRelay = ""
+			}
 			newCls := obs.SuggestedClass
 			if newCls == entry.SessionDispatchedTask {
 				newCls = ""
@@ -230,6 +274,21 @@ func applySessionBackfillOne(sid string, ss *SeenSession, obs SessionBackfillObs
 			ss.SessionClassReason = reason
 			return *ss != before, reason
 		}
+	}
+
+	// Protected corrected sessions must not be reverted by subsequent non-override strong signals.
+	if prevProtected {
+		ss.ByPersona = before.ByPersona
+		ss.SessionClass = before.SessionClass
+		ss.SessionClassReason = before.SessionClassReason
+		if prevProtectedHuman {
+			ss.FirstMsgOrigin = before.FirstMsgOrigin
+			ss.FirstMsgRelay = before.FirstMsgRelay
+		}
+		if *ss == before {
+			return false, ""
+		}
+		return true, "metadata_enriched"
 	}
 
 	// 4. Strong automated signals override even previously valid SessionClass (e.g. mislabeled direct_human).
@@ -275,7 +334,7 @@ func applySessionBackfillOne(sid string, ss *SeenSession, obs SessionBackfillObs
 		}
 	case revokeUnverified && ss.SessionClass == entry.SessionDirectHuman && ss.SessionClassReason == "" && effOrigin == "" &&
 		strings.Contains(strings.ToLower(sid), "enkeep.ses_"):
-		// Legacy unverified direct_human stamped by pre-P1-B1 migrate_v05 on enkeep.ses_* -> revert to unclassified.
+		// Legacy unverified direct_human stamped by earlier migrate_v05 defaults on enkeep.ses_* -> revert to unclassified.
 		ss.SessionClass = ""
 		reason = "revoke_unverified_legacy_direct_human"
 	}

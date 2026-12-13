@@ -71,7 +71,7 @@ type SessionQuoteHint struct {
 type SessionHintLookup func(ref string) SessionQuoteHint
 
 // ZeroSessionHintLookup returns a zero SessionQuoteHint for every ref.
-// Used by pure evidence-local (Class B) helpers without store access.
+// Used by evidence-local pure helpers without store access.
 func ZeroSessionHintLookup(string) SessionQuoteHint { return SessionQuoteHint{} }
 
 // LookupSessionHint safely invokes lookup(ref), returning a zero hint when lookup is nil.
@@ -103,7 +103,7 @@ func HasWeakTaskTodoPath(cwd string) bool {
 }
 
 func isHardNotOwnerBase(ev Evidence) bool {
-	if ev.Reported || ev.Authority == AuthReportedByOther {
+	if ev.Reported || ev.Authority == AuthReportedByOther || ev.Authority == AuthAIInferred {
 		return true
 	}
 	if IsNonOwnerRole(ev.Role) {
@@ -175,8 +175,9 @@ func hasOwnerRoleOrDirectAuthority(ev Evidence) bool {
 // direct quote under the supplied session hint and strictness profile.
 //
 // Strict precedence:
-//  1. Hard exclusions: Reported, AuthReportedByOther, SrcMemory/seed,
-//     assistant/agent_draft/bot role, explicit non-self Who -> NotOwner.
+//  1. Hard exclusions: Reported, AuthReportedByOther, AuthAIInferred,
+//     SrcMemory/seed, assistant/agent_draft/bot role, explicit non-self Who
+//     -> NotOwner.
 //  2. Strong automated/dispatched/scheduled signals (ev or hint, BEFORE Step 4
 //     Authority/Role so mislabeled DirectSelfStatement cannot bypass it):
 //     AuthAutomatedDispatch, SessionDispatchedTask, SessionScheduled,
@@ -202,7 +203,7 @@ func ClassifyOwnerQuote(ev Evidence, hint SessionQuoteHint, prof OwnerQuoteProfi
 		return OwnerQuoteAutomated
 	}
 
-	// Step 2b (P1): legacy enkeep.ses_* agent sessions without strong automated signals.
+	// Step 2b: legacy unknown enkeep.ses_* agent sessions without strong automated signals.
 	if isLegacyUnknownSessionRef(ev) {
 		if hasOwnerRoleOrDirectAuthority(ev) {
 			return OwnerQuoteLegacyUnknown
@@ -296,7 +297,7 @@ func IsExcludedOwnerQuoteAllowSeed(ev Evidence, hint SessionQuoteHint, prof Owne
 	return false
 }
 
-// OwnerQuoteCounts holds S4 bucketed counts of evidence rows classified by
+// OwnerQuoteCounts holds bucketed counts of evidence rows classified by
 // ClassifyOwnerQuote (direct, legacy_unknown, automated, not_owner).
 type OwnerQuoteCounts struct {
 	Direct        int `json:"direct"`
@@ -338,7 +339,7 @@ func (c OwnerQuoteCounts) Map() map[string]int {
 }
 
 // CountOwnerQuotes classifies every row in evs under lookup and prof and returns
-// the S4 bucketed counts.
+// the bucketed owner-quote counts.
 func CountOwnerQuotes(evs []Evidence, lookup SessionHintLookup, prof OwnerQuoteProfile) OwnerQuoteCounts {
 	var counts OwnerQuoteCounts
 	for _, ev := range evs {

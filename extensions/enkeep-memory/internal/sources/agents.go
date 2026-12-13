@@ -159,9 +159,35 @@ const (
 	ReasonPlatformAuthoritativeUser = "platform_started_by_persona_false_user_first"
 )
 
+// IsProtectedCorrectionReason reports whether reason represents an explicit
+// override or authoritative platform correction that outranks ordinary strong
+// automated signals and must not be reverted by subsequent sync passes.
+func IsProtectedCorrectionReason(reason string) bool {
+	r := strings.TrimSpace(reason)
+	return r == ReasonExplicitOverride ||
+		strings.HasPrefix(r, ReasonExplicitOverride+":") ||
+		r == ReasonPlatformAuthoritativeUser
+}
+
+// NormalizeExplicitOverrideReason prefixes custom explicit override reasons
+// with ReasonExplicitOverride so protected correction state is always detected.
+func NormalizeExplicitOverrideReason(reason string) string {
+	r := strings.TrimSpace(reason)
+	if r == "" || r == ReasonExplicitOverride {
+		return ReasonExplicitOverride
+	}
+	if strings.HasPrefix(r, ReasonExplicitOverride+":") {
+		return r
+	}
+	return ReasonExplicitOverride + ":" + r
+}
+
 // IsStrongSessionReason reports whether reason is a strong sticky signal
 // allowed to lock SessionClass across subsequent reads.
 func IsStrongSessionReason(reason string) bool {
+	if IsProtectedCorrectionReason(reason) {
+		return true
+	}
 	switch strings.TrimSpace(reason) {
 	case ReasonByPersona, ReasonPlatformRegistry, ReasonFirstMsgNotice,
 		ReasonFirstMsgRelayStrong, ReasonScheduledTitle, ReasonScheduledLines:

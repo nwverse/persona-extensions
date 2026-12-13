@@ -7,11 +7,11 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// CurrentProvenanceCacheVersion is the independent M3 ledger provenance-cache
+// CurrentProvenanceCacheVersion is the independent ledger provenance-cache
 // version stored on ledger.State.ProvenanceCacheVersion (never mutates State.Version).
 const CurrentProvenanceCacheVersion = 1
 
-// ProvenanceCacheReport summarizes one M3 ledger provenance-cache recompute pass.
+// ProvenanceCacheReport summarizes one ledger provenance-cache recompute pass.
 type ProvenanceCacheReport struct {
 	Skipped               bool `json:"skipped,omitempty"`
 	VersionFrom           int  `json:"version_from"`

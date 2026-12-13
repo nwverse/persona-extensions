@@ -14,7 +14,7 @@ var selfFactTypes = []string{"role", "responsibility", "situation", "current_wor
 // background) in the user's own words: a line by the user, not a bare agreement. It needs no second sighting; a view,
 // a value, a preference or a habit does.
 //
-// Class B pure helper (evidence-local zero SessionQuoteHint): enforces the unified
+// Evidence-local pure helper (zero external SessionQuoteHint): enforces the unified
 // ClassifyOwnerQuote predicate on ev fields without store access; SeenSession-only
 // correction metadata requires a store-backed caller.
 func SelfFact(e *Entry) bool {

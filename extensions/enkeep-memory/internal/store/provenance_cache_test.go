@@ -64,6 +64,10 @@ func TestEnsureProvenanceCacheRecomputesAndIsIdempotent(t *testing.T) {
 						},
 					},
 					Overview: &entry.MemberOverviewSummary{
+						Sources: []entry.MemberOverviewSource{
+							{Day: "2026-12-02", Ref: "agents/host-a/ses-auto", Group: "agents/host-a/ses-auto"},
+							{Day: "2026-12-09", Ref: "agents/host-a/ses-human", Group: "agents/host-a/ses-human"},
+						},
 						CorrRefs: []string{"agents/host-a/ses-auto@2026-12-02", "agents/host-a/ses-human@2026-12-09"},
 					},
 				},
@@ -95,6 +99,9 @@ func TestEnsureProvenanceCacheRecomputesAndIsIdempotent(t *testing.T) {
 	ms := st.Entries["e-cold-summary"].MemberSummary
 	if len(ms.Ledger.Leaves) != 1 || ms.Ledger.Leaves[0].Ref != "agents/host-a/ses-human" {
 		t.Fatalf("detached MemberSummary.Ledger.Leaves not scrubbed: %+v", ms.Ledger.Leaves)
+	}
+	if len(ms.Overview.Sources) != 1 || ms.Overview.Sources[0].Ref != "agents/host-a/ses-human" {
+		t.Fatalf("detached MemberSummary.Overview.Sources not scrubbed: %+v", ms.Overview.Sources)
 	}
 	if len(ms.Overview.CorrRefs) != 1 || ms.Overview.CorrRefs[0] != "agents/host-a/ses-human@2026-12-09" {
 		t.Fatalf("detached MemberSummary.Overview.CorrRefs not scrubbed: %+v", ms.Overview.CorrRefs)

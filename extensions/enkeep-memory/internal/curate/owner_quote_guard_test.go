@@ -40,6 +40,28 @@ func TestEntryEvidenceWithAutomatedSessionHintAndRecordingFloor(t *testing.T) {
 	if ch := entry.ChannelOfWithHint(got[0], entry.UnitMeta{}, st.QuoteHint(got[0].Ref)); ch != entry.ChannelDerived {
 		t.Fatalf("ChannelOfWithHint = %q, want derived", ch)
 	}
+
+	// Recording unit stays at AuthDirectSelfStatement (never upgraded to AuthDirectSelfCorrection)
+	// and maps to ChannelASR even when carrying an explicit correction flag/cue.
+	recUnit := &Unit{
+		Ref:   "recordings/rec-001",
+		Day:   "2026-12-12",
+		Lines: []norm.Line{{N: 1, Speaker: norm.Me, Body: "Do not do that, I already told you to run regression checks first"}},
+		Who:   map[int]string{1: entry.WhoSelf},
+	}
+	recWin := &verify.Window{All: map[int]norm.Line{1: {N: 1, Speaker: norm.Me, Body: "Do not do that, I already told you to run regression checks first"}}}
+	recCited := []store.Evidence{{N: 1, Speaker: norm.Me, Role: voice.RoleUser, Quote: "Do not do that, I already told you to run regression checks first"}}
+	recAttr := c.attributeEvidence(recUnit, nil, recWin, recCited)
+	recGot := c.entryEvidenceWith(recUnit, nil, recWin, true, recAttr, nil)
+	if len(recGot) != 1 {
+		t.Fatalf("recording entryEvidenceWith returned %d rows, want 1", len(recGot))
+	}
+	if recGot[0].Authority != entry.AuthDirectSelfStatement {
+		t.Fatalf("recording Authority = %q, want %q", recGot[0].Authority, entry.AuthDirectSelfStatement)
+	}
+	if ch := entry.ChannelOfWithHint(recGot[0], entry.UnitMeta{}, entry.SessionQuoteHint{}); ch != entry.ChannelASR {
+		t.Fatalf("recording ChannelOfWithHint = %q, want %q", ch, entry.ChannelASR)
+	}
 }
 
 func TestThresholdsDirectSelfGuardRejectsAutomatedHint(t *testing.T) {

@@ -220,7 +220,7 @@ func hasDerivedTaintWithHint(ev Evidence, src, ref, kind string, hint SessionQuo
 //     already capped).
 //  6. C4 derived — every remaining source.
 // ChannelOf derives the channel of one evidence row using evidence-local fields
-// (zero external SessionQuoteHint). Pure Class B callers without store access
+// (zero external SessionQuoteHint). Evidence-local pure callers without store access
 // use this wrapper; callers that hold a store snapshot should call
 // ChannelOfWithHint or ChannelOfWithLookup so SeenSession corrections apply.
 func ChannelOf(ev Evidence, meta UnitMeta) Channel {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -179,5 +180,69 @@ func TestSessionBackfillCLIDryRunApplyZeroContentAndIdempotent(t *testing.T) {
 	}
 	if rerunRep.Backfill.Updated != 0 || !rerunRep.StoreCache.Skipped || !rerunRep.Ledger.Skipped {
 		t.Fatalf("second CLI apply was not idempotent: %+v", rerunRep)
+	}
+}
+
+func TestSessionBackfillCLIDryRunStrictReadOnlyNoRawDir(t *testing.T) {
+	dir := t.TempDir()
+	st := &store.State{
+		Version: store.Version,
+		SeenSessions: map[string]*store.SeenSession{
+			"host-a/ses-auto": {
+				ByPersona:    true,
+				SessionClass: entry.SessionDirectHuman,
+			},
+		},
+		Entries: map[string]*entry.Entry{},
+	}
+	rawBytes, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(statePath, rawBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hashBefore := sha256.Sum256(rawBytes)
+	entriesBefore, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entriesBefore) != 1 || entriesBefore[0].Name() != "state.json" {
+		t.Fatalf("unexpected initial directory entries: %v", entriesBefore)
+	}
+
+	var out bytes.Buffer
+	rep, err := RunSessionBackfillCLI(SessionBackfillCLIOptions{
+		StateDir:            dir,
+		DryRun:              true,
+		RecomputeProvenance: true,
+		JSON:                true,
+		Out:                 &out,
+	})
+	if err != nil {
+		t.Fatalf("dry-run failed: %v", err)
+	}
+	if rep.Backfill.Updated != 1 {
+		t.Fatalf("dry-run Updated = %d, want 1", rep.Backfill.Updated)
+	}
+
+	entriesAfter, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	namesAfter := make([]string, 0, len(entriesAfter))
+	for _, de := range entriesAfter {
+		namesAfter = append(namesAfter, de.Name())
+	}
+	if !slices.Equal(namesAfter, []string{"state.json"}) {
+		t.Fatalf("dry-run created unexpected files/directories (e.g. raw/): got %v, want [state.json]", namesAfter)
+	}
+	rawAfter, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sha256.Sum256(rawAfter) != hashBefore {
+		t.Fatalf("dry-run altered state.json content hash")
 	}
 }

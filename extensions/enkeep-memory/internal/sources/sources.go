@@ -203,32 +203,56 @@ func MergeSessionClass(prev, next store.SeenSession, meta SessionMergeMeta) (sto
 	if next.First != "" && (prev.First == "" || next.First < prev.First) {
 		merged.First = next.First
 	}
-	firstOrigin := next.FirstMsgOrigin
+	firstOrigin := strings.TrimSpace(next.FirstMsgOrigin)
 	if firstOrigin == "" {
-		firstOrigin = meta.FirstMsgOrigin
+		firstOrigin = strings.TrimSpace(meta.FirstMsgOrigin)
 	}
-	firstRelay := next.FirstMsgRelay
+	firstRelay := strings.TrimSpace(next.FirstMsgRelay)
 	if firstRelay == "" {
-		firstRelay = meta.FirstMsgRelay
+		firstRelay = strings.TrimSpace(meta.FirstMsgRelay)
 	}
-	if firstOrigin != "" && (meta.FromStart || merged.FirstMsgOrigin == "") {
-		merged.FirstMsgOrigin = firstOrigin
-	}
-	if firstRelay != "" && (meta.FromStart || merged.FirstMsgRelay == "") {
-		merged.FirstMsgRelay = firstRelay
+	prevProtected := IsProtectedCorrectionReason(prev.SessionClassReason)
+	prevProtectedHuman := prevProtected && !prev.ByPersona &&
+		prev.SessionClass != entry.SessionDispatchedTask &&
+		prev.SessionClass != entry.SessionScheduled
+
+	if meta.FromStart && firstOrigin != "" {
+		// Full read from item seq 0: allow empty firstRelay to clear a stale
+		// historical relay tag (except on a protected non-automated correction
+		// that must not be re-tainted by automated signals).
+		if !prevProtectedHuman || meta.ExplicitOverride {
+			merged.FirstMsgOrigin = firstOrigin
+			merged.FirstMsgRelay = firstRelay
+		}
+	} else {
+		if firstOrigin != "" && merged.FirstMsgOrigin == "" && (!prevProtectedHuman || meta.ExplicitOverride || !strings.EqualFold(firstOrigin, "notice")) {
+			merged.FirstMsgOrigin = firstOrigin
+		}
+		if firstRelay != "" && merged.FirstMsgRelay == "" && (!prevProtectedHuman || meta.ExplicitOverride || (!strings.EqualFold(firstRelay, "persona_strong") && !strings.EqualFold(firstRelay, "persona"))) {
+			merged.FirstMsgRelay = firstRelay
+		}
 	}
 
-	// Correction exit 1: explicit user/supervisor override.
+	// Correction exit 1: explicit user/supervisor override always wins.
 	if meta.ExplicitOverride {
-		reason := strings.TrimSpace(meta.ExplicitReason)
-		if reason == "" {
-			reason = ReasonExplicitOverride
-		}
+		reason := NormalizeExplicitOverrideReason(meta.ExplicitReason)
 		merged.SessionClass = next.SessionClass
 		merged.SessionClassReason = reason
 		merged.ByPersona = next.ByPersona
+		// When explicitly corrected to a non-automated class with ByPersona==false,
+		// clear stale automated first-message markers so read-side ClassifyOwnerQuote
+		// is not silently overridden by stale notice / persona_strong fields.
+		if !merged.ByPersona && merged.SessionClass != entry.SessionDispatchedTask && merged.SessionClass != entry.SessionScheduled {
+			if strings.EqualFold(strings.TrimSpace(merged.FirstMsgOrigin), "notice") {
+				merged.FirstMsgOrigin = ""
+			}
+			if r := strings.ToLower(strings.TrimSpace(merged.FirstMsgRelay)); r == "persona_strong" || r == "persona" {
+				merged.FirstMsgRelay = ""
+			}
+		}
 		var audit *SessionClassAudit
-		if prev.SessionClass != merged.SessionClass || prev.ByPersona != merged.ByPersona {
+		if prev.SessionClass != merged.SessionClass || prev.ByPersona != merged.ByPersona ||
+			prev.FirstMsgOrigin != merged.FirstMsgOrigin || prev.FirstMsgRelay != merged.FirstMsgRelay {
 			audit = &SessionClassAudit{
 				SessionID:    meta.SessionID,
 				OldClass:     prev.SessionClass,
@@ -243,20 +267,31 @@ func MergeSessionClass(prev, next store.SeenSession, meta SessionMergeMeta) (sto
 
 	// Correction exit 2: platform authoritative started_by_persona=false +
 	// first message is user (without a strong Persona relay envelope).
-	effOrigin := merged.FirstMsgOrigin
+	effOrigin := firstOrigin
 	if effOrigin == "" {
-		effOrigin = firstOrigin
+		effOrigin = merged.FirstMsgOrigin
 	}
 	effRelay := merged.FirstMsgRelay
-	if effRelay == "" {
+	if meta.FromStart && firstOrigin != "" {
+		effRelay = firstRelay
+	} else if firstRelay != "" {
 		effRelay = firstRelay
 	}
 	if meta.HasAuthoritativeOrigin && !meta.StartedByPersona &&
 		strings.EqualFold(strings.TrimSpace(effOrigin), "user") &&
 		!strings.EqualFold(strings.TrimSpace(effRelay), "persona_strong") &&
 		!strings.EqualFold(strings.TrimSpace(effRelay), "persona") {
-		if prev.ByPersona || prev.SessionClass == entry.SessionDispatchedTask {
+		hadAutomatedSignal := prev.ByPersona ||
+			prev.SessionClass == entry.SessionDispatchedTask ||
+			strings.EqualFold(strings.TrimSpace(prev.FirstMsgOrigin), "notice") ||
+			strings.EqualFold(strings.TrimSpace(prev.FirstMsgRelay), "persona_strong") ||
+			strings.EqualFold(strings.TrimSpace(prev.FirstMsgRelay), "persona")
+		if hadAutomatedSignal {
 			merged.ByPersona = false
+			merged.FirstMsgOrigin = "user"
+			if r := strings.ToLower(strings.TrimSpace(merged.FirstMsgRelay)); r == "persona_strong" || r == "persona" {
+				merged.FirstMsgRelay = ""
+			}
 			newCls := next.SessionClass
 			if newCls == entry.SessionDispatchedTask {
 				newCls = ""
@@ -273,6 +308,20 @@ func MergeSessionClass(prev, next store.SeenSession, meta SessionMergeMeta) (sto
 			}
 			return merged, audit
 		}
+	}
+
+	// Protected correction state outranks ordinary strong signals: a previously
+	// corrected session must not be reverted by a subsequent non-override sync
+	// carrying ByPersona=true or re-derived automated classifications.
+	if prevProtected {
+		merged.ByPersona = prev.ByPersona
+		merged.SessionClass = prev.SessionClass
+		merged.SessionClassReason = prev.SessionClassReason
+		if prevProtectedHuman {
+			merged.FirstMsgOrigin = prev.FirstMsgOrigin
+			merged.FirstMsgRelay = prev.FirstMsgRelay
+		}
+		return merged, nil
 	}
 
 	// Normal sticky merge.

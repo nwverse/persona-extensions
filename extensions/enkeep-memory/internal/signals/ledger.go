@@ -172,15 +172,20 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 					continue
 				}
 				c := l.keep(sub[v.I], v, cat)
-				res.Corrections++
-				if c.Recurrence {
-					res.Recurrences++
-				}
-				if c.Demoted && c.DemoteReason != "" {
+				if c.Demoted {
+					reason := c.DemoteReason
+					if reason == "" {
+						reason = "non_owner_quote"
+					}
 					if res.DemotedCorrectionsByReason == nil {
 						res.DemotedCorrectionsByReason = map[string]int{}
 					}
-					res.DemotedCorrectionsByReason[c.DemoteReason]++
+					res.DemotedCorrectionsByReason[reason]++
+				} else {
+					res.Corrections++
+					if c.Recurrence {
+						res.Recurrences++
+					}
 				}
 			}
 			return nil

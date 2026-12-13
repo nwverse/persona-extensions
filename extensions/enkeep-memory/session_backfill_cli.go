@@ -60,9 +60,11 @@ func sessionBackfillCmd(args []string) error {
 	return err
 }
 
-// RunSessionBackfillCLI executes the offline P2 SeenSessions backfill and
-// optional M3 provenance-cache recompute against StateDir. It never mutates
+// RunSessionBackfillCLI executes the offline SeenSessions backfill and
+// optional provenance-cache recompute against StateDir. It never mutates
 // entry.Evidence and never writes any quote, title, or message body to Out.
+// In DryRun mode it loads state.json strictly read-only via store.Load with
+// zero directory creation or disk writes.
 func RunSessionBackfillCLI(opts SessionBackfillCLIOptions) (SessionBackfillCLIReport, error) {
 	var cliRep SessionBackfillCLIReport
 	if opts.StateDir == "" {
@@ -83,11 +85,24 @@ func RunSessionBackfillCLI(opts SessionBackfillCLIOptions) (SessionBackfillCLIRe
 		}
 	}
 
-	stStore, err := store.Open(opts.StateDir)
-	if err != nil {
-		return cliRep, fmt.Errorf("open state: %w", err)
+	var (
+		stStore *store.Store
+		st      *store.State
+		err     error
+	)
+	if opts.DryRun {
+		st, err = store.Load(filepath.Join(opts.StateDir, "state.json"))
+		if err != nil {
+			return cliRep, fmt.Errorf("load state: %w", err)
+		}
+	} else {
+		stStore, err = store.Open(opts.StateDir)
+		if err != nil {
+			return cliRep, fmt.Errorf("open state: %w", err)
+		}
+		defer stStore.Close()
+		st = stStore.S
 	}
-	st := stStore.S
 
 	bfRep := store.BackfillSeenSessions(st, store.SessionBackfillOptions{
 		DryRun:                      opts.DryRun,

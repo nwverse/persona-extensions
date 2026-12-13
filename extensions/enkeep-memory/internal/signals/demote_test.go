@@ -1,7 +1,9 @@
 package signals
 
 import (
+	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -127,5 +129,147 @@ func TestDigToEntryDemotesAutomatedCorrectionToObservation(t *testing.T) {
 	}
 	if len(e.Evidence) != 1 || e.Evidence[0].Authority != entry.AuthAutomatedDispatch {
 		t.Fatalf("toEntry Evidence = %+v, want AuthAutomatedDispatch", e.Evidence)
+	}
+}
+
+func TestLedgerRunCountsDemotedSeparatelyFromCorrectionsAndRecurrences(t *testing.T) {
+	dayStart := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	dayEnd := dayStart.Add(24 * time.Hour)
+	st := &store.State{
+		SeenSessions: map[string]*store.SeenSession{
+			"host-a/ses-auto": {
+				ByPersona:    true,
+				SessionClass: entry.SessionDispatchedTask,
+			},
+			"host-a/ses-human": {
+				SessionClass: entry.SessionDirectHuman,
+			},
+		},
+	}
+	mdl := &fakeModel{
+		correct: func(text string) map[string]any {
+			if strings.Contains(text, "checksum") {
+				return map[string]any{"issue_key": "checksum-issue", "issue_text": "Verify checksum before upload"}
+			}
+			if strings.Contains(text, "changelog") {
+				return map[string]any{"issue_key": "changelog-issue", "issue_text": "Keep changelog clean"}
+			}
+			return nil
+		},
+	}
+	l := &ledger{
+		o: &Options{
+			Model: mdl,
+			Now:   func() time.Time { return dayStart.Add(15 * time.Hour) },
+		},
+		st:  st,
+		sd:  &side{Issues: map[string]*Issue{}, MemorySeen: map[string]string{}},
+		day: "2026-12-12",
+	}
+	g := &gathered{
+		Day:   "2026-12-12",
+		Start: dayStart,
+		End:   dayEnd,
+		Sessions: []*session{
+			{
+				Session:      hubapi.Session{ID: "ses-auto", Machine: "host-a", ByPersona: true},
+				Ref:          "agents/host-a/ses-auto",
+				Source:       entry.SrcAgent,
+				SessionClass: entry.SessionDispatchedTask,
+				start:        dayStart,
+				end:          dayEnd,
+				Items: []hubapi.Item{
+					{Seq: 1, At: dayStart.Add(1 * time.Hour), Kind: kUser, Text: "Don't forget to verify the checksum before upload"},
+					{Seq: 2, At: dayStart.Add(2 * time.Hour), Kind: kUser, Text: "You missed the checksum verification again"},
+				},
+			},
+			{
+				Session:      hubapi.Session{ID: "ses-human", Machine: "host-a"},
+				Ref:          "agents/host-a/ses-human",
+				Source:       entry.SrcAgent,
+				SessionClass: entry.SessionDirectHuman,
+				start:        dayStart,
+				end:          dayEnd,
+				Items: []hubapi.Item{
+					{Seq: 1, At: dayStart.Add(3 * time.Hour), Kind: kUser, Text: "Don't rewrite the changelog without approval"},
+				},
+			},
+		},
+	}
+
+	var res Result
+	if err := l.run(context.Background(), g, &res); err != nil {
+		t.Fatalf("ledger.run error: %v", err)
+	}
+	if res.Corrections != 1 {
+		t.Fatalf("res.Corrections = %d, want 1 (only non-demoted human correction)", res.Corrections)
+	}
+	if res.Recurrences != 0 {
+		t.Fatalf("res.Recurrences = %d, want 0 (demoted recurrence must not increment Recurrences)", res.Recurrences)
+	}
+	if got := res.DemotedCorrectionsByReason["dispatched_session"]; got != 2 {
+		t.Fatalf("res.DemotedCorrectionsByReason = %+v, want dispatched_session=2", res.DemotedCorrectionsByReason)
+	}
+}
+
+func TestKeepMinedToolsDemotedPreservesObservationBlocksK8AndAggregatesReason(t *testing.T) {
+	st := &store.State{
+		Switches: map[string]entry.SwitchSetting{
+			entry.K8AutoEffective: {Value: "on"},
+		},
+		SeenSessions: map[string]*store.SeenSession{
+			"host-a/ses-auto": {
+				ByPersona:    true,
+				SessionClass: entry.SessionDispatchedTask,
+			},
+		},
+	}
+	var observed []*entry.Entry
+	o := &Options{
+		Lang: "en",
+		Run:  "test-run",
+		Observe: func(e *entry.Entry, _ string) string {
+			cp := *e
+			observed = append(observed, &cp)
+			return "obs-tools-1"
+		},
+	}
+	at := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	s := &session{
+		Session:      hubapi.Session{ID: "ses-auto", Machine: "host-a", ByPersona: true},
+		Ref:          "agents/host-a/ses-auto",
+		Source:       entry.SrcAgent,
+		SessionClass: entry.SessionDispatchedTask,
+	}
+	rec := &entry.Dig{ID: "dig-tools-1", Day: "2026-12-12", Signal: entry.SigRepeat}
+	got := minedAnswer{
+		shown: map[int]hubapi.Item{
+			5: {Seq: 5, At: at, Kind: kUser, Text: "Always pass --verify to build-cli"},
+		},
+		entries: []mined{{
+			Facet:  string(entry.Tools),
+			Type:   "correction",
+			Kind:   "boundary",
+			Object: "build-cli",
+			Fix:    "Pass --verify before publishing",
+			Text:   "Pass --verify to build-cli before publishing",
+			Seq:    5,
+			Quote:  "Always pass --verify to build-cli",
+		}},
+	}
+	var res Result
+	ids := keepMined(o, st, s, rec, got, &res)
+	if len(ids) != 1 || len(observed) != 1 {
+		t.Fatalf("keepMined returned ids=%v observed=%d, want 1", ids, len(observed))
+	}
+	e := observed[0]
+	if e.Type != "observation" {
+		t.Fatalf("demoted Tools entry Type = %q, want observation (must not be overwritten back to correction)", e.Type)
+	}
+	if e.Status == entry.Stable {
+		t.Fatalf("demoted Tools entry must not auto-promote to Stable under K8")
+	}
+	if got := res.DemotedCorrectionsByReason["automated_session"]; got != 1 {
+		t.Fatalf("res.DemotedCorrectionsByReason = %+v, want automated_session=1", res.DemotedCorrectionsByReason)
 	}
 }

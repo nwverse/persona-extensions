@@ -462,8 +462,8 @@ type State struct {
 	ForgottenSources        map[string]uint64 `json:"forgotten_sources,omitempty"`
 	AuthoritativeReadEpochs map[string]uint64 `json:"authoritative_read_epochs,omitempty"`
 	// Independent migration/cache versions (never bump State.Version):
-	// SessionBackfillVersion tracks P2 SeenSessions backfill passes;
-	// ProvenanceCacheVersion tracks M3 one-shot recomputation of
+	// SessionBackfillVersion tracks historical SeenSessions backfill passes;
+	// ProvenanceCacheVersion tracks one-shot recomputation of
 	// Entry.ObservedUserWeeks, Entry.ObservedSceneTypes, and MemberSummary.
 	SessionBackfillVersion int `json:"session_backfill_version,omitempty"`
 	ProvenanceCacheVersion int `json:"provenance_cache_version,omitempty"`
@@ -567,7 +567,7 @@ type SeenSession struct {
 	ItemsRead    int                `json:"items_read,omitempty"`
 	Truncated    bool               `json:"truncated,omitempty"`
 	EmptyReason  string             `json:"empty_reason,omitempty"`
-	// P1-B1 session provenance metadata (all optional/omitempty for backward JSON compatibility).
+	// Session provenance metadata (all optional/omitempty for backward JSON compatibility).
 	Cwd                string `json:"cwd,omitempty"`
 	FirstMsgOrigin     string `json:"first_msg_origin,omitempty"`     // "user" | "notice" | ""
 	FirstMsgRelay      string `json:"first_msg_relay,omitempty"`      // "persona_strong" | "persona_weak" | ""

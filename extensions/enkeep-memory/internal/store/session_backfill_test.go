@@ -107,10 +107,10 @@ func TestBackfillSeenSessionsDryRunApplyCorrectionAndIdempotence(t *testing.T) {
 		t.Fatalf("dry-run mutated state: version=%d class=%q", st.SessionBackfillVersion, st.SeenSessions["host-a/ses-mislabeled"].SessionClass)
 	}
 	if dryRep.OwnerQuotesDefault.Direct != 1 || dryRep.OwnerQuotesDefault.LegacyUnknown != 1 || dryRep.OwnerQuotesDefault.Automated != 1 {
-		t.Fatalf("unexpected dry-run S4 buckets (default): %+v", dryRep.OwnerQuotesDefault)
+		t.Fatalf("unexpected dry-run owner-quote buckets (default): %+v", dryRep.OwnerQuotesDefault)
 	}
 	if dryRep.OwnerQuotesStrict.Direct != 1 || dryRep.OwnerQuotesStrict.LegacyUnknown != 1 || dryRep.OwnerQuotesStrict.Automated != 1 {
-		t.Fatalf("unexpected dry-run S4 buckets (strict): %+v", dryRep.OwnerQuotesStrict)
+		t.Fatalf("unexpected dry-run owner-quote buckets (strict): %+v", dryRep.OwnerQuotesStrict)
 	}
 
 	// 2. Apply updates SeenSessions only, never mutates Entries/Evidence or State.Version.
@@ -154,5 +154,101 @@ func TestBackfillSeenSessionsDryRunApplyCorrectionAndIdempotence(t *testing.T) {
 	})
 	if rerunRep.Updated != 0 || len(rerunRep.Audits) != 0 {
 		t.Fatalf("second run was not idempotent: %+v", rerunRep)
+	}
+}
+
+func TestBackfillSeenSessionsCorrectionClearsStaleMarkersAndSurvivesResync(t *testing.T) {
+	st := &State{
+		Version: Version,
+		SeenSessions: map[string]*SeenSession{
+			"host-a/ses-exit1": {
+				ByPersona:          true,
+				SessionClass:       entry.SessionDispatchedTask,
+				SessionClassReason: "first_msg_relay_strong",
+				FirstMsgOrigin:     "notice",
+				FirstMsgRelay:      "persona_strong",
+			},
+			"host-a/ses-exit2": {
+				ByPersona:          true,
+				SessionClass:       entry.SessionDispatchedTask,
+				SessionClassReason: "first_msg_relay_strong",
+				FirstMsgOrigin:     "notice",
+				FirstMsgRelay:      "persona_strong",
+			},
+		},
+	}
+
+	// Pass 1: Apply exit 1 (explicit override) and exit 2 (authoritative started_by_persona=false + clean first text).
+	rep1 := BackfillSeenSessions(st, SessionBackfillOptions{
+		DryRun: false,
+		Observations: map[string]SessionBackfillObservation{
+			"host-a/ses-exit1": {
+				ExplicitOverride:  true,
+				ExplicitClass:     entry.SessionDirectHuman,
+				ExplicitByPersona: false,
+				ExplicitReason:    "operator_verified",
+			},
+			"host-a/ses-exit2": {
+				HasAuthoritativeOrigin: true,
+				StartedByPersona:       false,
+				FirstMsgOrigin:         "user",
+				FirstMsgText:           "Please review this change carefully",
+				SuggestedClass:         entry.SessionDirectHuman,
+			},
+		},
+	})
+	if rep1.Updated != 2 {
+		t.Fatalf("pass 1 Updated = %d, want 2: %+v", rep1.Updated, rep1)
+	}
+	for _, id := range []string{"host-a/ses-exit1", "host-a/ses-exit2"} {
+		ss := st.SeenSessions[id]
+		if ss.ByPersona || ss.SessionClass != entry.SessionDirectHuman {
+			t.Fatalf("%s not corrected to human: %+v", id, ss)
+		}
+		if ss.FirstMsgOrigin == "notice" || ss.FirstMsgRelay != "" {
+			t.Fatalf("%s retained stale automated markers: %+v", id, ss)
+		}
+		ev := entry.Evidence{
+			Source:       entry.SrcAgent,
+			Ref:          "agents/" + id,
+			Day:          "2026-12-12",
+			Who:          entry.WhoSelf,
+			Role:         "user",
+			Authority:    entry.AuthDirectSelfStatement,
+			SessionClass: entry.SessionDirectHuman,
+			Quote:        "Keep deploys reversible",
+		}
+		if got := entry.ClassifyOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault); got != entry.OwnerQuoteDirect {
+			t.Fatalf("ClassifyOwnerQuote(%s) = %q, want %q", id, got, entry.OwnerQuoteDirect)
+		}
+	}
+
+	// Pass 2: Subsequent non-override backfill carrying conflicting strong automated signals
+	// must NOT revert protected corrected sessions.
+	rep2 := BackfillSeenSessions(st, SessionBackfillOptions{
+		DryRun: false,
+		Observations: map[string]SessionBackfillObservation{
+			"host-a/ses-exit1": {
+				HasAuthoritativeOrigin: true,
+				StartedByPersona:       true,
+				FirstMsgOrigin:         "notice",
+				FirstMsgRelay:          "persona_strong",
+			},
+			"host-a/ses-exit2": {
+				HasAuthoritativeOrigin: true,
+				StartedByPersona:       true,
+				FirstMsgOrigin:         "notice",
+				FirstMsgRelay:          "persona_strong",
+			},
+		},
+	})
+	if rep2.Updated != 0 || len(rep2.Audits) != 0 {
+		t.Fatalf("subsequent non-override pass reverted protected sessions: %+v", rep2)
+	}
+	for _, id := range []string{"host-a/ses-exit1", "host-a/ses-exit2"} {
+		ss := st.SeenSessions[id]
+		if ss.ByPersona || ss.SessionClass != entry.SessionDirectHuman {
+			t.Fatalf("%s was reverted by pass 2: %+v", id, ss)
+		}
 	}
 }

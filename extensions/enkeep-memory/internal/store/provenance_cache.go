@@ -8,15 +8,15 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
 
-// CurrentProvenanceCacheVersion is the independent M3 cache version stored on
-// State.ProvenanceCacheVersion (never mutates State.Version). When a state has
-// ProvenanceCacheVersion < CurrentProvenanceCacheVersion, EnsureProvenanceCache
-// clears and recomputes Entry.ObservedUserWeeks, Entry.ObservedSceneTypes, and
-// MemberSummary once, then stamps ProvenanceCacheVersion so subsequent calls
-// are strict zero-write no-ops.
+// CurrentProvenanceCacheVersion is the independent provenance-cache version
+// stored on State.ProvenanceCacheVersion (never mutates State.Version). When a
+// state has ProvenanceCacheVersion < CurrentProvenanceCacheVersion,
+// EnsureProvenanceCache clears and recomputes Entry.ObservedUserWeeks,
+// Entry.ObservedSceneTypes, and MemberSummary once, then stamps
+// ProvenanceCacheVersion so subsequent calls are strict zero-write no-ops.
 const CurrentProvenanceCacheVersion = 1
 
-// ProvenanceCacheReport summarizes one M3 store provenance-cache recompute pass.
+// ProvenanceCacheReport summarizes one store provenance-cache recompute pass.
 type ProvenanceCacheReport struct {
 	Skipped            bool                   `json:"skipped,omitempty"`
 	VersionFrom        int                    `json:"version_from"`
@@ -41,7 +41,7 @@ func EnsureProvenanceCache(st *State) ProvenanceCacheReport {
 
 // RecomputeProvenanceCache forces a full clear-and-recompute of store
 // provenance caches regardless of st.ProvenanceCacheVersion (for example right
-// after a P2 SeenSessions backfill mutates session classifications).
+// after a SeenSessions backfill mutates session classifications).
 func RecomputeProvenanceCache(st *State) ProvenanceCacheReport {
 	return ensureProvenanceCache(st, true)
 }
@@ -226,7 +226,8 @@ func isAutomatedSummaryRef(st *State, ref string) bool {
 }
 
 // scrubMemberSummaryAutomated removes polluted automated/dispatched refs from a
-// detached MemberSummary when the cold store is not attached for a full rebuild.
+// detached MemberSummary when the cold store is not attached for a full rebuild
+// (full recomputation of Ledger.Hydrate requires an attached coldStore).
 func scrubMemberSummaryAutomated(st *State, ms *entry.MemberSummary) bool {
 	if st == nil || ms == nil {
 		return false
@@ -245,21 +246,36 @@ func scrubMemberSummaryAutomated(st *State, ms *entry.MemberSummary) bool {
 			ms.Ledger.Leaves = kept
 		}
 	}
-	if ms.Overview != nil && len(ms.Overview.CorrRefs) > 0 {
-		kept := make([]string, 0, len(ms.Overview.CorrRefs))
-		for _, rk := range ms.Overview.CorrRefs {
-			ref := rk
-			if at := strings.LastIndexByte(rk, '@'); at >= 0 {
-				ref = rk[:at]
+	if ms.Overview != nil {
+		if len(ms.Overview.Sources) > 0 {
+			kept := make([]entry.MemberOverviewSource, 0, len(ms.Overview.Sources))
+			for _, src := range ms.Overview.Sources {
+				if isAutomatedSummaryRef(st, src.Ref) {
+					changed = true
+					continue
+				}
+				kept = append(kept, src)
 			}
-			if isAutomatedSummaryRef(st, ref) {
-				changed = true
-				continue
+			if len(kept) != len(ms.Overview.Sources) {
+				ms.Overview.Sources = kept
 			}
-			kept = append(kept, rk)
 		}
-		if len(kept) != len(ms.Overview.CorrRefs) {
-			ms.Overview.CorrRefs = kept
+		if len(ms.Overview.CorrRefs) > 0 {
+			kept := make([]string, 0, len(ms.Overview.CorrRefs))
+			for _, rk := range ms.Overview.CorrRefs {
+				ref := rk
+				if at := strings.LastIndexByte(rk, '@'); at >= 0 {
+					ref = rk[:at]
+				}
+				if isAutomatedSummaryRef(st, ref) {
+					changed = true
+					continue
+				}
+				kept = append(kept, rk)
+			}
+			if len(kept) != len(ms.Overview.CorrRefs) {
+				ms.Overview.CorrRefs = kept
+			}
 		}
 	}
 	if len(ms.PortraitQuotes) > 0 {

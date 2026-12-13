@@ -74,7 +74,7 @@ func TestClassifyOwnerQuotePrecedenceAndProfiles(t *testing.T) {
 			okStrict:    false,
 		},
 		{
-			name: "P1 legacy enkeep.ses_* without strong signal is LegacyUnknown",
+			name: "legacy unknown enkeep.ses_* without strong signal is LegacyUnknown",
 			ev: Evidence{
 				Source: SrcAgent,
 				Ref:    "agents/host-a/enkeep.ses_0001",
@@ -87,7 +87,7 @@ func TestClassifyOwnerQuotePrecedenceAndProfiles(t *testing.T) {
 			okStrict:    false,
 		},
 		{
-			name: "P1 legacy enkeep.ses_* with strong automated hint is Automated",
+			name: "legacy unknown enkeep.ses_* with strong automated hint is Automated",
 			ev: Evidence{
 				Source: SrcAgent,
 				Ref:    "agents/host-a/enkeep.ses_0002",
@@ -161,13 +161,27 @@ func TestClassifyOwnerQuotePrecedenceAndProfiles(t *testing.T) {
 			okStrict:    false,
 		},
 		{
-			name: "S6 memory and non-owner role rejected",
+			name: "assistant note memory and non-owner role rejected",
 			ev: Evidence{
 				Source:    SrcMemory,
 				Ref:       "memory/note.md",
 				Who:       WhoSelf,
 				Role:      "user",
 				Authority: AuthDirectSelfStatement,
+			},
+			wantDefault: OwnerQuoteNotOwner,
+			wantStrict:  OwnerQuoteNotOwner,
+			okDefault:   false,
+			okStrict:    false,
+		},
+		{
+			name: "AI-inferred authority with user role rejected in both profiles",
+			ev: Evidence{
+				Source:    SrcAssistant,
+				Ref:       "chats/assistant-2",
+				Who:       WhoSelf,
+				Role:      "user",
+				Authority: AuthAIInferred,
 			},
 			wantDefault: OwnerQuoteNotOwner,
 			wantStrict:  OwnerQuoteNotOwner,

@@ -752,8 +752,8 @@ func entryOrMembersAllHistory(st *store.State, e *entry.Entry, depth int) bool {
 }
 
 // evidenceIsDirectUser reports whether one evidence row is a live (non-history,
-// non-reported, non-automated) direct human user statement. Class B pure helper:
-// evaluates evidence-local provenance via entry.IsExcludedOwnerQuote without a
+// non-reported, non-automated) direct human user statement. Evidence-local pure helper:
+// evaluates evidence-local provenance via entry.IsExcludedOwnerQuoteAllowSeed without a
 // store.State lookup. In agent/coding sessions (SrcAgent / S3), bare Who==WhoSelf
 // is not trusted without an explicit direct-user authority or SessionDirectHuman
 // classification.

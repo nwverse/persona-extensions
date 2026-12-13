@@ -517,7 +517,7 @@ func SceneTypeOfEvidence(ev Evidence) string {
 
 // SceneTypeOfEvidenceWithHint maps ev onto the v0.6 SceneType taxonomy using the
 // unified owner-quote hard-exclusion and automated-dispatch rules (co-sourced
-// with ClassifyOwnerQuote so M3 provenance recomputation strips automated scene types).
+// with ClassifyOwnerQuote so provenance-cache recomputation strips automated scene types).
 func SceneTypeOfEvidenceWithHint(ev Evidence, hint SessionQuoteHint) string {
 	if isHardNotOwner(ev) || isStrongAutomatedSignal(ev, hint) {
 		return ""
