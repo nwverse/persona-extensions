@@ -51,10 +51,10 @@ type HistoryLaneConfig struct {
 	// id; the dedicated history lane model is supplied by deployment configuration.
 	Model string `json:"model"`
 	// Effort is the reasoning effort hint for the lane's model calls: "" (hub/channel
-	// default), "low" (the locked history-backfill default), "medium" or "high". The
-	// current model.complete wire (wire.ModelCompleteParams) has no per-call effort field,
-	// so the value is carried on model.Request and logged/validated but not yet sent on
-	// the wire; hub-side channel effort wiring applies it through the model channel.
+	// default), "low" (the locked history-backfill default), "medium" or "high".
+	// On a hub advertising model_candidate_effort it is sent on each candidate of
+	// the lane's model.complete chain; older hubs and calls without a candidate
+	// chain ignore it and keep their previous request shape.
 	Effort string `json:"effort"`
 	// MaxTokens is the per-answer output ceiling for the lane's structured extraction calls.
 	// Default 16384. The configuration acceptance range is 4096..32768; Normalize raises

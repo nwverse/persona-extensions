@@ -60,8 +60,8 @@ type ModelContractCaller struct {
 	// Curator's model is untouched. Empty inherits the configured route.
 	LaneModel string
 	// Effort is the optional reasoning-effort hint ("low"|"medium"|"high") passed
-	// on model.Request. The current model.complete wire has no per-call effort
-	// field, so model.Hub does not send it yet (see model.Request.Effort).
+	// on model.Request. A capable hub sends it on each candidate of the lane's
+	// model.complete chain; older hubs keep the legacy models request.
 	Effort string
 	// Tier overrides the call tier; zero defaults to model.Small (the daily
 	// digest class per model.Request documentation).

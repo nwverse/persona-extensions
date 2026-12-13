@@ -38,13 +38,15 @@ type Request struct {
 	// size's fallback): the periodic overview asks for named models only (internal/overview). A hub without
 	// "models" still runs the call on the purpose's model, as for every routed call.
 	Models []string
-	// Effort is an optional reasoning-effort hint ("low"|"medium"|"high") for calls that opt into it
-	// (the History Lane's dedicated model chain). The current model.complete wire
-	// (wire.ModelCompleteParams in the copied SDK) has no per-call effort field, so Hub.params
-	// does not send it today; the value is carried on the Request for logging, validation and
-	// future wire support, and hub-side model-channel effort wiring applies the configured
-	// effort per channel. It never changes the wire protocol or breaks older hubs.
+	// Effort is an optional reasoning-effort hint for a candidate-chain call. On a hub advertising
+	// model_candidate_effort it is sent as every candidate's effort unless Efforts overrides that model; an empty,
+	// unsupported or unknown-hub value adds no wire field and leaves the legacy models request unchanged. It does
+	// not apply to a call sent without a candidate chain, because model.complete only accepts effort per candidate.
 	Effort string
+	// Efforts overrides Effort for individual model ids. A present key with an empty value leaves that candidate
+	// without an effort even when Effort is set; ids absent from the chain are ignored. This is what lets one call
+	// mix candidates with and without an explicit level.
+	Efforts map[string]string
 }
 
 // Response is a call's answer and what it cost.
@@ -117,6 +119,9 @@ type Hub struct {
 	TestCall func(ctx context.Context, params, out any) error
 	// call makes one model.complete and decodes its result into out (tests replace it); nil: H.Call.
 	call func(ctx context.Context, params, out any) error
+	// SupportsCandidateEffort is set from the hub's initialize capabilities. When false, Request.Effort is not sent
+	// and every routed call keeps the legacy models list, so older hubs see byte-compatible parameters.
+	SupportsCandidateEffort bool
 	// now and sleep are the clock and the wait (tests replace them); nil: time.Now, a timer that ends with ctx.
 	now   func() time.Time
 	sleep func(ctx context.Context, d time.Duration) error
@@ -260,10 +265,19 @@ func response(r Request, out wire.ModelCompleteResult) Response {
 		OutTokens: u.OutputTokens}
 }
 
-// chained makes model.complete with the route's candidates (persona #10398).
+// chained makes model.complete with the route's ordered candidates. A request that asks for at least one
+// valid effort and a hub advertising model_candidate_effort use the newer candidates form; all other calls keep the
+// exact legacy models shape.
 func (h Hub) chained(ctx context.Context, r Request, models []string) (chainResult, error) {
+	p := chainParams{ModelCompleteParams: h.params(r), Models: models}
+	if h.SupportsCandidateEffort {
+		if candidates := candidatesFor(models, r); candidates != nil {
+			p.Models = nil
+			p.Candidates = candidates
+		}
+	}
 	var out chainResult
-	err := h.do(ctx, chainParams{ModelCompleteParams: h.params(r), Models: models}, &out)
+	err := h.do(ctx, p, &out)
 	return out, err
 }
 
