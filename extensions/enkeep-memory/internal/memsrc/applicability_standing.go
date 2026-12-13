@@ -37,12 +37,14 @@ const (
 // evidence tier. Yielded entries remain in non-standing recall with their
 // subjects intact. All fields are text-free (counts and sorted unique IDs only).
 type StandingYieldStats struct {
-	PrimarilyElsewhere int                 `json:"primarily_elsewhere"`
-	NoEvidenceHere     int                 `json:"no_evidence_here"`
-	EvidenceHere       int                 `json:"evidence_here"`
-	YieldedIDsByTier   map[string][]string `json:"yielded_ids_by_tier,omitempty"`
-	HardYielded        int                 `json:"hard_yielded"`
-	UsedBytes          int                 `json:"used_bytes"`
+	PrimarilyElsewhere   int                 `json:"primarily_elsewhere"`
+	NoEvidenceHere       int                 `json:"no_evidence_here"`
+	EvidenceHere         int                 `json:"evidence_here"`
+	YieldedIDsByTier     map[string][]string `json:"yielded_ids_by_tier,omitempty"`
+	HardYielded          int                 `json:"hard_yielded"`
+	ConfirmedHardYielded int                 `json:"confirmed_hard_yielded"`
+	AutoHardYielded      int                 `json:"auto_hard_yielded"`
+	UsedBytes            int                 `json:"used_bytes"`
 }
 
 // Total returns the total number of candidates yielded due to the byte budget.
@@ -69,7 +71,7 @@ func (s *StandingYieldStats) Clone() *StandingYieldStats {
 	return &cp
 }
 
-func (s *StandingYieldStats) record(tierKey, id string, isHard bool) {
+func (s *StandingYieldStats) record(tierKey, id string, confirmedHard, autoHard bool) {
 	if s == nil {
 		return
 	}
@@ -81,8 +83,12 @@ func (s *StandingYieldStats) record(tierKey, id string, isHard bool) {
 	case YieldTierEvidenceHere:
 		s.EvidenceHere++
 	}
-	if isHard {
+	if confirmedHard {
 		s.HardYielded++
+		s.ConfirmedHardYielded++
+	} else if autoHard {
+		s.HardYielded++
+		s.AutoHardYielded++
 	}
 	if id != "" {
 		if s.YieldedIDsByTier == nil {
@@ -550,6 +556,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		if usedBytes+size > budget {
 			if opts.YieldStats != nil {
 				opts.YieldStats.HardYielded++
+				opts.YieldStats.ConfirmedHardYielded++
 			}
 			continue
 		}
@@ -599,7 +606,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		rankedBytes -= evicted.size
 		keepCount--
 		if opts.YieldStats != nil {
-			opts.YieldStats.record(evicted.tierKey, evicted.cand.ID, evicted.cand.IsConfirmedHard() || evicted.cand.IsAutoHard())
+			opts.YieldStats.record(evicted.tierKey, evicted.cand.ID, evicted.cand.IsConfirmedHard(), evicted.cand.IsAutoHard())
 		}
 		if evicted.cand.ID != "" {
 			yieldedTierByID[evicted.cand.ID] = evicted.tierKey

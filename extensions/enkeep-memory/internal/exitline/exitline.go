@@ -431,9 +431,35 @@ func writeCacheKeyTrimmedStrings(b *strings.Builder, ss []string) {
 	}
 }
 
+func trimResolvedReadingInput(rr ResolvedReading) ResolvedReading {
+	if len(rr.Reading.Groups) == 0 {
+		return rr
+	}
+	groups := make([]settle.ClaimGroupReading, len(rr.Reading.Groups))
+	for i, g := range rr.Reading.Groups {
+		g.Input = settle.ApplicabilityInput{
+			PersonFact:       g.Input.PersonFact,
+			MainSpaceNames:   g.Input.MainSpaceNames,
+			MainSpaceNameSet: g.Input.MainSpaceNameSet,
+		}
+		groups[i] = g
+	}
+	rr.Reading.Groups = groups
+	return rr
+}
+
 func cloneResolvedReading(rr ResolvedReading) ResolvedReading {
 	if rr.Reading.Groups != nil {
-		rr.Reading.Groups = slices.Clone(rr.Reading.Groups)
+		groups := make([]settle.ClaimGroupReading, len(rr.Reading.Groups))
+		for i, g := range rr.Reading.Groups {
+			g.Input = settle.ApplicabilityInput{
+				PersonFact:       g.Input.PersonFact,
+				MainSpaceNames:   g.Input.MainSpaceNames,
+				MainSpaceNameSet: g.Input.MainSpaceNameSet,
+			}
+			groups[i] = g
+		}
+		rr.Reading.Groups = groups
 	}
 	if rr.Reading.MemberWidensDropped != nil {
 		rr.Reading.MemberWidensDropped = slices.Clone(rr.Reading.MemberWidensDropped)
@@ -942,7 +968,7 @@ func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.E
 			}
 			rc.mu.RUnlock()
 
-			rr := readingFromEntriesInternal(src, id, entries, base, true)
+			rr := trimResolvedReadingInput(readingFromEntriesInternal(src, id, entries, base, true))
 
 			rc.mu.Lock()
 			if rc.readings == nil {
@@ -955,7 +981,11 @@ func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.E
 			return rr
 		}
 	}
-	return readingFromEntriesInternal(src, id, entries, base, true)
+	rr := readingFromEntriesInternal(src, id, entries, base, true)
+	if src.EffectiveMode() == ClaimsReadOn {
+		return trimResolvedReadingInput(rr)
+	}
+	return rr
 }
 
 func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext, clearBaseCorrections bool) ResolvedReading {

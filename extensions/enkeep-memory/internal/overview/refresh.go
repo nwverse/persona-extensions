@@ -118,7 +118,9 @@ func RefreshWithOptions(st *store.State, s *State, now time.Time, opts RefreshOp
 		s.Refreshed = stamp(now)
 	}
 	if sx != nil || claimsMode != curate.ClaimsReadOff {
-		effClaims, claimsSrc := loadOverviewClaimsSource(st, opts.StateDir, claimsMode, opts.Logf)
+		lookupCache := store.NewEntryLookupCache(st)
+		defer lookupCache.Close()
+		effClaims, claimsSrc := loadOverviewClaimsSourceWithLookup(st, opts.StateDir, claimsMode, opts.Logf, lookupCache.Func())
 		if sx != nil || effClaims != curate.ClaimsReadOff {
 			snap := shadowSnapshotWithClaims(st, s, startUsed, sx, "overview_refresh", "", stamp(now), "", mode, effClaims, claimsSrc)
 			if err := writeOverviewShadow(opts.StateDir, snap, true); err != nil && opts.Logf != nil {
@@ -137,7 +139,9 @@ func RefreshWithOptions(st *store.State, s *State, now time.Time, opts RefreshOp
 // counter-example review does that) and get no suggestion.
 func refreshScoped(st *store.State, s *State, now time.Time, opts RefreshOptions) bool {
 	r := &Runner{StateDir: opts.StateDir, Logf: opts.Logf, ApplicabilityMerge: ApplicabilityMergeOn, ClaimsRead: opts.ClaimsRead}
-	claimsMode, claimsSrc := loadOverviewClaimsSource(st, opts.StateDir, r.claimsReadMode(), opts.Logf)
+	lookupCache := store.NewEntryLookupCache(st)
+	defer lookupCache.Close()
+	claimsMode, claimsSrc := loadOverviewClaimsSourceWithLookup(st, opts.StateDir, r.claimsReadMode(), opts.Logf, lookupCache.Func())
 	var startUsed map[string]bool
 	if claimsMode != curate.ClaimsReadOff {
 		startUsed = usedSet(s)

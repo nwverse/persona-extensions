@@ -129,12 +129,20 @@ func (r *Runner) passClaimsSource(st *store.State) (string, *exitline.ClaimsSour
 // falls back to claims_read=off for this pass so promotion never acts on a
 // partial log.
 func loadOverviewClaimsSource(st *store.State, dir, claimsMode string, logf func(string, ...any)) (string, *exitline.ClaimsSource) {
+	return loadOverviewClaimsSourceWithLookup(st, dir, claimsMode, logf, nil)
+}
+
+func loadOverviewClaimsSourceWithLookup(st *store.State, dir, claimsMode string, logf func(string, ...any), lookup func(string) *entry.Entry) (string, *exitline.ClaimsSource) {
 	mode := curate.NormalizeClaimsRead(claimsMode)
 	if mode == curate.ClaimsReadOff {
 		return curate.ClaimsReadOff, nil
 	}
 	if strings.TrimSpace(dir) == "" {
-		return mode, curate.BuildClaimsSource(st, curate.ClaimsReadOn, nil, nil, true, nil, nil)
+		src := curate.BuildClaimsSource(st, curate.ClaimsReadOn, nil, nil, true, nil, nil)
+		if src != nil && lookup != nil {
+			src.Lookup = lookup
+		}
+		return mode, src
 	}
 	loaded, issues, ok, err := store.LoadApplicabilityCorrectionsStrict(dir)
 	if !ok {
@@ -145,7 +153,11 @@ func loadOverviewClaimsSource(st *store.State, dir, claimsMode string, logf func
 		return curate.ClaimsReadOff, nil
 	}
 	corrIdx := settlepkg.NewApplicabilityCorrectionIndex(loaded)
-	return mode, curate.BuildClaimsSource(st, curate.ClaimsReadOn, loaded, corrIdx, true, nil, nil)
+	src := curate.BuildClaimsSource(st, curate.ClaimsReadOn, loaded, corrIdx, true, nil, nil)
+	if src != nil && lookup != nil {
+		src.Lookup = lookup
+	}
+	return mode, src
 }
 
 func (r *Runner) applicabilityMergeMode() string {
@@ -409,6 +421,9 @@ func patternHasExplicitUnlimitedPlaceWithMode(st *store.State, ids []string, cla
 	}
 	useClaims := curate.NormalizeClaimsRead(claimsMode) == curate.ClaimsReadOn
 	lookup := store.EntryLookup(st)
+	if claimsSrc != nil && claimsSrc.Lookup != nil {
+		lookup = claimsSrc.Lookup
+	}
 	seen := 0
 	allUnlimited := true
 	var dropped []string

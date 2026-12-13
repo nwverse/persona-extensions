@@ -2492,5 +2492,23 @@
         "アシスタント"
       ]
     }
+  },
+  "avatar2d": {
+    "en": {
+      "name": "2D Avatar",
+      "description": "Draws a talking 2D avatar from a character pack on the hub's CPU, as the avatar service of the Realtime Voice extension; no GPU needed. Needs this extension's sandbox off, since Realtime Voice connects to the port it listens on locally. Installs its hash-locked dependencies from PyPI on first start (about 130 MB) and needs Python 3.10-3.13 on macOS 15 or later, or Linux with glibc 2.28 or later.",
+      "tags": [
+        "Avatar",
+        "Voice"
+      ]
+    },
+    "ja": {
+      "name": "2D アバター",
+      "description": "キャラクターパックから話す 2D アバターを hub の CPU で描画し、リアルタイム音声拡張のアバターサービスになります。GPU は不要です。リアルタイム音声がローカルで待ち受けるポートに接続するため、この拡張のサンドボックスをオフにする必要があります。初回起動時にハッシュ固定の依存関係を PyPI からインストールし（約 130 MB）、Python 3.10〜3.13 と、macOS 15 以降または glibc 2.28 以降の Linux が必要です。",
+      "tags": [
+        "アバター",
+        "音声"
+      ]
+    }
   }
 }

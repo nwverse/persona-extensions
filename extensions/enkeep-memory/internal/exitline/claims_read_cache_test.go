@@ -537,3 +537,175 @@ func TestClaimsReadCache_SourceFieldsAndReturnIsolation(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestClaimsReadCache_TrimsInputFieldsAndPreservesOutputParity(t *testing.T) {
+	t.Setenv(ClaimsReadEnv, "")
+
+	const asOf = "2026-12-15"
+	mainSpaces := []string{"main", "home-desk"}
+	knownProjects := []string{"project-orchard", "project-foundry", "project-harbor"}
+
+	makeEntry := func(id, project, text string, selfFact bool) *entry.Entry {
+		ev := []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/" + id, Day: "2026-12-01",
+			Workspace: project, Space: "home-desk", Who: entry.WhoSelf, Role: "user",
+			SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+			Quote: "synthetic quote for " + id,
+		}}
+		c := entry.NewClaims()
+		sc := []entry.ClaimScope{{K: entry.ScopeProject, N: project}}
+		if selfFact {
+			sc = []entry.ClaimScope{{K: entry.ScopeGlobal}}
+		}
+		obs, err := entry.NewClaimObs(
+			entry.ClaimKey{Sc: sc, Ss: entry.ClaimStated, D: true},
+			"", "", "chats/"+id, "2026-12-01", false,
+			[]entry.ClaimCoord{{S: entry.SrcAssistant, Ws: project, Sp: "home-desk", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Observe(obs); err != nil {
+			t.Fatal(err)
+		}
+		c.SetSeen(ev)
+		e := &entry.Entry{
+			ID: id, Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+			Status: entry.Stable, Origin: entry.SelfReport,
+			Text: text, Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: project}},
+			Evidence: ev, Claims: c,
+		}
+		if selfFact {
+			e.Facet = entry.Persona
+			e.Kind = entry.KindState
+			e.Type = "role"
+		}
+		return e
+	}
+
+	eRule := makeEntry("synth-trim-rule", "project-orchard", "Synthetic rule verify build checks in project-orchard", false)
+	eFact := makeEntry("synth-trim-fact", "project-foundry", "Synthetic self fact prefers short build logs", true)
+	cls := &entry.Entry{
+		ID: "synth-trim-cls", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Class,
+		Status: entry.Stable, Origin: entry.SelfReport,
+		Text: "Synthetic container rule for orchard and foundry", Members: []string{eRule.ID, eFact.ID},
+	}
+	byID := map[string]*entry.Entry{eRule.ID: eRule, eFact.ID: eFact, cls.ID: cls}
+
+	corrEv := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-02T00:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     eRule.ID,
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-harbor"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-trim-c", Day: "2026-12-02", N: 1},
+	})
+	corrLog := []settle.ApplicabilityLogEvent{corrEv}
+	corrIdx := settle.NewApplicabilityCorrectionIndex(corrLog)
+
+	cache := NewClaimsReadCache(64)
+	normMain := settle.NormalizeMainSpaceNames(mainSpaces)
+	src := &ClaimsSource{
+		Mode:              ClaimsReadOn,
+		Lookup:            func(id string) *entry.Entry { return byID[id] },
+		Corrections:       corrLog,
+		CorrectionIndex:   corrIdx,
+		CorrectionsLoaded: true,
+		KnownProjects:     knownProjects,
+		KnownProjectSet:   settle.BindKnownProjectSet(knownProjects),
+		MainSpaceNames:    normMain,
+		MainSpaceNameSet:  settle.BindMainSpaceNameSet(normMain),
+		ReadCache:         cache,
+	}
+
+	checkTrimmed := func(label string, rr ResolvedReading, wantPersonFact bool) {
+		t.Helper()
+		if len(rr.Reading.Groups) == 0 {
+			t.Fatalf("%s: expected non-empty groups", label)
+		}
+		for i, g := range rr.Reading.Groups {
+			if g.Input.Evidence != nil || g.Input.Scopes != nil || g.Input.Corrections != nil || g.Input.KnownProjects != nil || g.Input.AddressedActors != nil {
+				t.Fatalf("%s group[%d]: heavy Input slices not cleared: %+v", label, i, g.Input)
+			}
+			if g.Input.ID != "" || g.Input.Reach != "" || g.Input.Horizon != "" || g.Input.Vt != nil || g.Input.Seed != nil || g.Input.TodoEnd != nil {
+				t.Fatalf("%s group[%d]: unused Input fields not cleared: %+v", label, i, g.Input)
+			}
+			if len(g.Input.MainSpaceNames) == 0 {
+				t.Fatalf("%s group[%d]: MainSpaceNames must be preserved", label, i)
+			}
+			if !g.Input.MainSpaceNameSet.ValidFor(g.Input.MainSpaceNames) {
+				t.Fatalf("%s group[%d]: MainSpaceNameSet must remain bound to MainSpaceNames", label, i)
+			}
+		}
+		if wantPersonFact && !rr.Reading.Groups[0].Input.PersonFact {
+			t.Fatalf("%s: expected PersonFact=true to be preserved", label)
+		}
+	}
+
+	rrRuleMiss := ReadingFromEntriesResolved(src, eRule.ID, []*entry.Entry{eRule}, settle.ClaimsContext{})
+	rrRuleHit := ReadingFromEntriesResolved(src, eRule.ID, []*entry.Entry{eRule}, settle.ClaimsContext{})
+	checkTrimmed("rule-miss", rrRuleMiss, false)
+	checkTrimmed("rule-hit", rrRuleHit, false)
+
+	rrFactHit := ReadingFromEntriesResolved(src, eFact.ID, []*entry.Entry{eFact}, settle.ClaimsContext{})
+	rrFactHit = ReadingFromEntriesResolved(src, eFact.ID, []*entry.Entry{eFact}, settle.ClaimsContext{})
+	checkTrimmed("fact-hit", rrFactHit, true)
+
+	rrCls := ReadingFromEntriesResolved(src, cls.ID, []*entry.Entry{cls}, settle.ClaimsContext{})
+	rrClsHit := ReadingFromEntriesResolved(src, cls.ID, []*entry.Entry{cls}, settle.ClaimsContext{})
+	checkTrimmed("cls-hit", rrClsHit, false)
+
+	// Compare downstream consumer outputs byte-for-byte against raw untrimmed settle.ReadEntryClaims.
+	rawCtx := ClaimsContextForEntry(eRule, settle.ClaimsContext{
+		KnownProjects:    src.KnownProjects,
+		KnownProjectSet:  src.KnownProjectSet,
+		MainSpaceNames:   src.MainSpaceNames,
+		MainSpaceNameSet: src.MainSpaceNameSet,
+		Corrections:      rrRuleHit.Corrections,
+	})
+	rawReading := settle.ReadEntryClaims(eRule, eRule.Claims, entry.ClaimBirthChannel(eRule), rawCtx)
+
+	sessions := []settle.SessionFacts{
+		{Place: settle.Place{System: settle.SystemPersona}, MainConversation: true, Actor: settle.ActorMain, Now: asOf},
+		{Place: settle.Place{System: settle.SystemPersona, Project: "project-orchard"}, Actor: settle.ActorWorker, Now: asOf},
+		{Place: settle.Place{System: settle.SystemPersona, Project: "project-harbor"}, Actor: settle.ActorWorker, Now: asOf},
+	}
+	for _, sess := range sessions {
+		gotM := settle.MatchClaims(rrRuleHit.Reading, sess)
+		wantM := settle.MatchClaims(rawReading, sess)
+		if !reflect.DeepEqual(gotM, wantM) {
+			t.Fatalf("MatchClaims diverged for session %+v:\ngot:  %+v\nwant: %+v", sess, gotM, wantM)
+		}
+	}
+	gotWire := settle.FoldForWire(rrRuleHit.Reading, rrRuleHit.Corrections, asOf, true)
+	wantWire := settle.FoldForWire(rawReading, rrRuleHit.Corrections, asOf, true)
+	if !reflect.DeepEqual(gotWire, wantWire) {
+		t.Fatalf("FoldForWire diverged:\ngot:  %+v\nwant: %+v", gotWire, wantWire)
+	}
+	if gotDig, wantDig := settle.ClaimsReadingFoldDigest(rrRuleHit.Reading), settle.ClaimsReadingFoldDigest(rawReading); gotDig != wantDig {
+		t.Fatalf("ClaimsReadingFoldDigest = %q, want %q", gotDig, wantDig)
+	}
+	gotVt, gotExp, gotNotYet := settle.ClaimsEffectiveValidTime(rrRuleHit.Reading, rrRuleHit.Corrections, asOf)
+	wantVt, wantExp, wantNotYet := settle.ClaimsEffectiveValidTime(rawReading, rrRuleHit.Corrections, asOf)
+	if !reflect.DeepEqual(gotVt, wantVt) || gotExp != wantExp || gotNotYet != wantNotYet {
+		t.Fatalf("ClaimsEffectiveValidTime diverged: got=(%+v,%v,%v) want=(%+v,%v,%v)", gotVt, gotExp, gotNotYet, wantVt, wantExp, wantNotYet)
+	}
+	gotPart, gotPartReason := settle.ReadingHasUserPartialExclusion(rrRuleHit.Reading, rrRuleHit.Corrections, asOf)
+	wantPart, wantPartReason := settle.ReadingHasUserPartialExclusion(rawReading, rrRuleHit.Corrections, asOf)
+	if gotPart != wantPart || gotPartReason != wantPartReason {
+		t.Fatalf("ReadingHasUserPartialExclusion diverged: got=(%v,%q) want=(%v,%q)", gotPart, gotPartReason, wantPart, wantPartReason)
+	}
+	gotLines, _ := FormatLines([]Item{{
+		ID: eRule.ID, Lane: "contract", Body: eRule.Text, Reading: &rrRuleHit.Reading, Corrections: rrRuleHit.Corrections,
+	}}, Options{Now: asOf, Lang: "en"})
+	wantLines, _ := FormatLines([]Item{{
+		ID: eRule.ID, Lane: "contract", Body: eRule.Text, Reading: &rawReading, Corrections: rrRuleHit.Corrections,
+	}}, Options{Now: asOf, Lang: "en"})
+	if !reflect.DeepEqual(gotLines, wantLines) {
+		t.Fatalf("FormatLines diverged:\ngot:  %+v\nwant: %+v", gotLines, wantLines)
+	}
+	if !reflect.DeepEqual(rrCls, rrClsHit) {
+		t.Fatalf("container miss vs hit diverged")
+	}
+}
