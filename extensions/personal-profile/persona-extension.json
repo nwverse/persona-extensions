@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "personal-profile",
   "name": "个人档案",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "replaces": "personal-vault",
   "icon": "assets/icon.png",
   "description": "在本地加密保存地址、联系人、证件等十类资料，可选主密码和空闲锁定。查看名片摘要和证件到期提醒。助手每次查看 L2 明文或保存资料都需本人在手机上确认，不改变密级。",
