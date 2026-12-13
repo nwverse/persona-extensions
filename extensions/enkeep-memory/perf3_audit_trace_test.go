@@ -299,7 +299,7 @@ func TestReviewBundle_ApplicabilityProfileExitTraceAlignedAndLegacyUnchanged(t *
 	if !ok || prim.Disposition != entry.ExitDispStanding || prim.Slot != memsrc.ApplicabilitySlot {
 		t.Fatalf("applicability trace primary = %+v (ok=%v), want standing with slot=%s", prim, ok, memsrc.ApplicabilitySlot)
 	}
-	absorbed, ok := byID["ov:rb-dup-contract"]
+	absorbed, ok := byID["ov:pattern:rb-dup-contract"]
 	if !ok || absorbed.Disposition != entry.ExitDispCoveredByStanding || absorbed.CoveredBy != "lr-rb-primary" {
 		t.Fatalf("applicability trace absorbed = %+v (ok=%v), want covered_by_standing covered_by=lr-rb-primary", absorbed, ok)
 	}
@@ -329,7 +329,7 @@ func TestReviewBundle_ApplicabilityProfileExitTraceAlignedAndLegacyUnchanged(t *
 	if got := auditByID["lr-rb-primary"]; got.Disposition != entry.ExitDispStanding || got.Slot != memsrc.ApplicabilitySlot {
 		t.Fatalf("exit-audit -trace-out primary = %+v, want standing with slot=%s", got, memsrc.ApplicabilitySlot)
 	}
-	if got := auditByID["ov:rb-dup-contract"]; got.Disposition != entry.ExitDispCoveredByStanding || got.CoveredBy != "lr-rb-primary" {
+	if got := auditByID["ov:pattern:rb-dup-contract"]; got.Disposition != entry.ExitDispCoveredByStanding || got.CoveredBy != "lr-rb-primary" {
 		t.Fatalf("exit-audit -trace-out absorbed = %+v, want covered_by_standing covered_by=lr-rb-primary", got)
 	}
 }

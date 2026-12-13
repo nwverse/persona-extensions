@@ -968,7 +968,7 @@ func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.E
 			}
 			rc.mu.RUnlock()
 
-			rr := readingFromEntriesInternal(src, id, entries, base, true)
+			rr := trimResolvedReadingInput(readingFromEntriesInternal(src, id, entries, base, true))
 
 			rc.mu.Lock()
 			if rc.readings == nil {
@@ -981,7 +981,11 @@ func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.E
 			return rr
 		}
 	}
-	return readingFromEntriesInternal(src, id, entries, base, true)
+	rr := readingFromEntriesInternal(src, id, entries, base, true)
+	if src.EffectiveMode() == ClaimsReadOn {
+		return trimResolvedReadingInput(rr)
+	}
+	return rr
 }
 
 func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext, clearBaseCorrections bool) ResolvedReading {
@@ -1119,11 +1123,11 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 				PerEntryCorrections: perEntryCorr,
 			}
 		}
-		return trimResolvedReadingInput(ResolvedReading{
+		return ResolvedReading{
 			Reading:             settle.ReadEntryClaims(e, e.Claims, entry.ClaimBirthChannel(e), entryCtx),
 			Corrections:         ownCorr,
 			PerEntryCorrections: perEntryCorr,
-		})
+		}
 	}
 
 	var ownCorr []settle.ClaimsCorrection
@@ -1136,11 +1140,11 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 	if len(deadMembers) > 0 {
 		members = append(members, deadMembers...)
 	}
-	return trimResolvedReadingInput(ResolvedReading{
+	return ResolvedReading{
 		Reading:             settle.ReadClaimsMembers(members, ctx),
 		Corrections:         ownCorr,
 		PerEntryCorrections: perEntryCorr,
-	})
+	}
 }
 
 func legacyReadingFromEntries(id string, live []*entry.Entry, base settle.ClaimsContext) settle.ClaimsReading {
