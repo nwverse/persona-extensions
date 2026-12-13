@@ -73,3 +73,15 @@ func TestAutoTitlesDoNotBypassMasks(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitTitleMatchingPreviousSuggestionIsPreserved(t *testing.T) {
+	service, _, version := populated(t)
+	record := Record{ID: "work", TemplateID: "contact", SubjectID: "self", Fields: map[string]string{"purpose": "工作"}}
+	version = save(t, service, version, Change{Record: &record})
+	record.Title, record.Fields["purpose"] = "工作", "通勤"
+	version = save(t, service, version, Change{Record: &record})
+	state, err := service.loadAt(version)
+	if err != nil || state.Records[record.ID].Title != "工作" {
+		t.Fatalf("explicit title changed: %v", err)
+	}
+}

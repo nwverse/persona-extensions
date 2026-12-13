@@ -43,7 +43,7 @@ func (service *Service) PrepareDraft(input Record) (Draft, error) {
 	var record Record
 	if input.ID == "" {
 		draft.Action = "create_record"
-		record = Record{ID: "rec_" + rand.Text(), SubjectID: "subj_self", Title: input.Title, TemplateID: input.TemplateID, Fields: map[string]string{}}
+		record = Record{ID: "rec_" + rand.Text(), SubjectID: selfID, Title: input.Title, TemplateID: input.TemplateID, Fields: map[string]string{}}
 		draft.NewSubject = state.Subjects[record.SubjectID].ID == ""
 	} else {
 		draft.Action = "update_record"
@@ -90,8 +90,7 @@ func (service *Service) PrepareDraft(input Record) (Draft, error) {
 
 func (state *snapshot) applyDraft(draft pendingDraft, now time.Time) (string, error) {
 	if draft.NewSubject {
-		id := draft.record.SubjectID
-		state.Subjects[id] = Subject{ID: id, Kind: Person, Title: "本人"}
+		state.ensureSelf()
 	}
 	return state.apply(ActorAssistant, Change{Record: &draft.record}, now)
 }

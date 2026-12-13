@@ -114,33 +114,9 @@ func (state *snapshot) apply(actor Actor, change Change, now time.Time) (string,
 		if record.Sensitivity != Inherit || len(record.FieldSensitivity) != 0 {
 			return "", ErrForbidden
 		}
-		record.CreatedAt, record.UpdatedAt = now, now
-		record.AutoTitle = strings.TrimSpace(record.Title) == ""
-		if prior, ok := state.Records[record.ID]; ok {
-			if prior.TemplateID != record.TemplateID {
-				return "", ErrInvalid
-			}
-			record.CreatedAt = prior.CreatedAt
-			if prior.AutoTitle && record.Title == prior.Title {
-				record.AutoTitle = true
-			}
-			record.Sensitivity = prior.Sensitivity
-			record.FieldSensitivity = maps.Clone(prior.FieldSensitivity)
-			maps.DeleteFunc(record.FieldSensitivity, func(key string, _ Sensitivity) bool { return record.Fields[key] == "" })
-			if len(record.FieldSensitivity) == 0 {
-				record.FieldSensitivity = nil
-			}
-			if actor == ActorAssistant && prior.hasSecret() {
-				return "", ErrForbidden
-			}
+		if err := state.putRecord(actor, record, now); err != nil {
+			return "", err
 		}
-		if actor == ActorAssistant && record.hasSecret() {
-			return "", ErrForbidden
-		}
-		if record.AutoTitle {
-			record.Title = record.derivedTitle(false)
-		}
-		state.Records[record.ID] = record
 		action = "save_record"
 	case change.Profile != nil && change.Subject == nil && change.Record == nil:
 		state.Profiles[change.Profile.ID] = *change.Profile
@@ -149,6 +125,35 @@ func (state *snapshot) apply(actor Actor, change Change, now time.Time) (string,
 		return "", ErrInvalid
 	}
 	return action, state.validate()
+}
+
+func (state *snapshot) putRecord(actor Actor, record Record, now time.Time) error {
+	prior, exists := state.Records[record.ID]
+	record.CreatedAt, record.UpdatedAt = now, now
+	if exists {
+		if prior.TemplateID != record.TemplateID {
+			return ErrInvalid
+		}
+		record.CreatedAt = prior.CreatedAt
+		record.Sensitivity = prior.Sensitivity
+		record.FieldSensitivity = maps.Clone(prior.FieldSensitivity)
+		maps.DeleteFunc(record.FieldSensitivity, func(key string, _ Sensitivity) bool { return record.Fields[key] == "" })
+		if len(record.FieldSensitivity) == 0 {
+			record.FieldSensitivity = nil
+		}
+	}
+	if actor == ActorAssistant && (prior.hasSecret() || record.hasSecret()) {
+		return ErrForbidden
+	}
+	previousSuggestion := prior.AutoTitle && record.Title == prior.Title
+	if strings.TrimSpace(record.Title) == "" || (record.AutoTitle && previousSuggestion) {
+		record.Title = record.derivedTitle(false)
+		record.AutoTitle = true
+	} else {
+		record.AutoTitle = previousSuggestion
+	}
+	state.Records[record.ID] = record
+	return nil
 }
 
 func (service *Service) commit(state *snapshot, expectedVersion uint64, actor Actor, action string) (uint64, error) {
