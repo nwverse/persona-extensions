@@ -73,6 +73,13 @@ func (app *vaultApp) lookup(open openResult, args toolArgs) (any, error) {
 	if open.status != vaultReady || open.service == nil {
 		return nil, unavailable()
 	}
+	if len(args) == 1 && string(args["my_card"]) == "true" {
+		card, err := open.service.MyCard()
+		if err != nil {
+			return nil, lookupError(err)
+		}
+		return lookupJSON(card)
+	}
 	if window, ok := args["expiring_within_days"]; ok {
 		var days int
 		if len(args) != 1 || json.Unmarshal(window, &days) != nil || days < 1 || days > 365 {
@@ -82,11 +89,7 @@ func (app *vaultApp) lookup(open openResult, args toolArgs) (any, error) {
 		if err != nil {
 			return nil, lookupError(err)
 		}
-		text, err := jsonv2.Marshal(alerts)
-		if err != nil {
-			return nil, unavailable()
-		}
-		return wire.MCPToolCallResult{Text: string(text)}, nil
+		return lookupJSON(alerts)
 	}
 	if query := args.text("query"); len(args) == 1 && query != "" {
 		return searchVault(open.service, query)
@@ -108,8 +111,16 @@ func (app *vaultApp) lookup(open openResult, args toolArgs) (any, error) {
 	return projectLookup(open.service, selection)
 }
 
+func lookupJSON(value any) (wire.MCPToolCallResult, error) {
+	text, err := jsonv2.Marshal(value)
+	if err != nil {
+		return wire.MCPToolCallResult{}, unavailable()
+	}
+	return wire.MCPToolCallResult{Text: string(text)}, nil
+}
+
 func invalidLookup() error {
-	return &ext.Error{Code: "invalid_params", Message: "请单独查询目录、关键词或证件到期天数，或用一个记录或场景 ID 搭配一个预设组合或字段列表。"}
+	return &ext.Error{Code: "invalid_params", Message: "请单独查询目录、我的名片、关键词或证件到期天数，或用一个记录或场景 ID 搭配一个预设组合或字段列表。"}
 }
 
 func unavailable() error {
@@ -130,7 +141,7 @@ func lookupError(err error) error {
 func lookupCatalog() string {
 	var catalog strings.Builder
 	catalog.WriteString("记录模板与字段：")
-	for _, template := range vault.Templates() {
+	for _, template := range vault.RecordTemplates() {
 		catalog.WriteString("\n" + template.ID + ":")
 		for _, field := range template.Fields {
 			catalog.WriteString(" " + field.Key + "（" + field.Label + "）")
@@ -139,6 +150,9 @@ func lookupCatalog() string {
 	catalog.WriteString("\n预设组合与所需字段：")
 	for _, recipe := range vault.Recipes() {
 		catalog.WriteString("\n" + recipe.ID + ": " + strings.Join(recipe.Fields, ", "))
+		if recipe.ID == "delivery_full" {
+			catalog.WriteString("（单条地址记录用 recipient 对应 name）")
+		}
 		if alias := recipe.CanonicalID(); alias != recipe.ID {
 			catalog.WriteString("（兼容 " + alias + "）")
 		}
@@ -176,7 +190,7 @@ func projectLookup(service lookupReader, selection vault.Selection) (any, error)
 	case projection.Sensitivity == vault.L1:
 		return wire.MCPToolCallResult{Text: projection.Text}, nil
 	case projection.Sensitivity == vault.L2:
-		return wire.MCPToolCallResult{Text: "L2 脱敏摘要：" + projection.Summary + "\n完整内容请本人前往主导航「个人档案」查看。只有本人可在扩展页确认将条目或字段调为 L1，届时原文会进入对话。"}, nil
+		return wire.MCPToolCallResult{Text: "L2 脱敏摘要：" + projection.Summary + "\n仅当本人明确要求完整原文时，可对单条记录调用 personalprofile_request_plaintext，由本人在手机上逐次确认，仅本次查看明文，不修改密级。也可在主导航「个人档案」查看。"}, nil
 	default:
 		return nil, unavailable()
 	}
