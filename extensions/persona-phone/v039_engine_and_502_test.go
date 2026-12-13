@@ -251,8 +251,8 @@ func TestV039MaxStepsPriorityRuntimeAndStagnationGuard(t *testing.T) {
 	gotActions := append([]screenActionRequest(nil), sentActions...)
 	mu.Unlock()
 
-	if len(gotActions) != 5 {
-		t.Fatalf("executed %d actions, want 5 (per-task max_steps)", len(gotActions))
+	if len(gotActions) != 1 {
+		t.Fatalf("executed %d actions, want 1 (unchanged screen blocks duplicates)", len(gotActions))
 	}
 	if len(gotPrompts) != 5 {
 		t.Fatalf("captured %d prompts, want 5", len(gotPrompts))
@@ -342,15 +342,15 @@ func TestV039LargeSpanScrollMappingAndSystemPrompt(t *testing.T) {
 		t.Fatalf("scroll(long, up) = (%q, %+v), want swipe y1=300 y2=2100", actUp, paramsUp)
 	}
 
-	// distance="long" with ref -> uses container bounds [40, 400, 1040, 2000] (span 1600 -> 1800..600)
+	// A scrollable node can page directly without synthesizing a gesture.
 	actRef, paramsRef := normalizePlannedAction(hubPlannedAction{
 		Action:    "scroll",
 		Direction: "down",
 		Distance:  "long",
 		Ref:       "@e2",
 	}, obs)
-	if actRef != "swipe" || paramsRef["x1"] != 540 || paramsRef["y1"] != 1800 || paramsRef["y2"] != 600 {
-		t.Fatalf("scroll(long, @e2) = (%q, %+v), want swipe (540,1800)->(540,600)", actRef, paramsRef)
+	if actRef != "scroll" || paramsRef["ref"] != "@e2" || paramsRef["direction"] != "down" {
+		t.Fatalf("scroll(long, @e2) = (%q, %+v), want native scroll", actRef, paramsRef)
 	}
 
 	// distance="medium" or empty -> stays standard scroll without distance param
@@ -369,5 +369,111 @@ func TestV039LargeSpanScrollMappingAndSystemPrompt(t *testing.T) {
 	sys := buildHubSystemPrompt(safetyPolicy{})
 	if !strings.Contains(sys, `distance="long"`) || !strings.Contains(sys, "75%") {
 		t.Fatalf("system prompt missing large-span scroll/swipe guidance:\n%s", sys)
+	}
+}
+
+// The simulated list has a floating control over the old long-swipe start point.
+func alarmListScreen() screenObserveResponse {
+	obs := normalRichScreen(123)
+	obs.TopPackage = "clock"
+	obs.Elements = []screenElement{
+		{Ref: "@e1", Role: "TextView", Name: "Alarms", CenterY: 240},
+		{Ref: "@e2", Role: "RecyclerView", Scrollable: true, Bounds: []int{0, 800, 1080, 2400}},
+		{Ref: "@e3", Role: "TextView", Name: "Row A", CenterX: 260, CenterY: 1100},
+		{Ref: "@e4", Role: "TextView", Name: "Row B", CenterX: 260, CenterY: 1500},
+		{Ref: "@e5", Role: "Button", Name: "Add", Clickable: true, CenterX: 540, CenterY: 2200},
+	}
+	return obs
+}
+
+func TestPhoneLongListUsesNativeScroll(t *testing.T) {
+	obs := alarmListScreen()
+	act, params := normalizePlannedAction(hubPlannedAction{Action: "scroll", Direction: "down", Distance: "long", Ref: "@e2"}, obs)
+	if act != "scroll" || params["ref"] != "@e2" || params["direction"] != "down" || params["distance"] != nil {
+		t.Fatalf("wanted Android node scroll, got %s %+v", act, params)
+	}
+}
+
+func TestPhoneSwipeOutcomeInNextPrompt(t *testing.T) {
+	hub := newFakeDeviceRelayHub(makeV033RelayDevice("simulator", "Phone", "Example"))
+	actions, calls := 0, 0
+	hub.onCall = func(_ context.Context, p wire.DeviceRelayCallParams, payload phoneControlRelayPayload) (wire.DeviceRelayCallResult, error) {
+		switch payload.Op {
+		case phoneControlOpObserve:
+			obs := alarmListScreen()
+			obs.UIHash += int64(calls) // unrelated clock/overlay changes
+			if actions >= 2 {
+				obs.Elements[2].Name = "Row C"
+				obs.Elements[3].Name = "Row D"
+			}
+			return okCallResult(p, obs), nil
+		case phoneControlOpAction:
+			actions++
+			return okCallResult(p, screenActionResponse{OK: true, Detail: "Swiped"}), nil
+		}
+		return okCallResult(p, map[string]any{"ok": true}), nil
+	}
+	hub.onModel = func(_ context.Context, p wire.ModelCompleteParams) (wire.ModelCompleteResult, error) {
+		calls++
+		prompt := p.Messages[len(p.Messages)-1].Content
+		if calls == 2 || calls == 3 || calls == 4 {
+			_, feedback, _ := strings.Cut(prompt, "Last feedback: ")
+			t.Log(strings.Split(feedback, "\n")[0])
+		}
+		if calls == 2 && (!strings.Contains(prompt, "screen unchanged") || strings.Contains(prompt, "swipe succeeded")) {
+			t.Error("missing unchanged-screen feedback or false swipe success")
+		}
+		if calls == 3 && (actions != 1 || !strings.Contains(prompt, "blocked")) {
+			t.Errorf("repeated swipe not blocked, actions=%d", actions)
+		}
+		if calls == 4 && !strings.Contains(prompt, "visible content changed") {
+			t.Error("did not report changed rows")
+		}
+		result := wire.ModelCompleteResult{Model: "test-model"}
+		switch calls {
+		case 1, 2:
+			result.JSON = json.RawMessage(`{"action":"swipe","x1":540,"y1":2200,"x2":540,"y2":1000}`)
+		case 3:
+			result.JSON = json.RawMessage(`{"action":"scroll","direction":"down","ref":"@e2"}`)
+		default:
+			result.JSON = json.RawMessage(`{"action":"finish","answer":"done","verified":true}`)
+		}
+		return result, nil
+	}
+	a := newApp()
+	if _, err := a.initWithHub(context.Background(), testInitPayload(t, t.TempDir(), map[string]any{"require_confirmation": false}), hub); err != nil {
+		t.Fatal(err)
+	}
+	dev := deviceEntry{id: "simulator", name: "Phone", online: true, enabled: true, ready: true}
+	task, err := a.runner.start(dev, hub, a.bridge, "Read the list", "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTerminalTask(t, a.runner, dev.id, task.TaskID); got.Status != "done" {
+		t.Fatalf("task %v", got.Status)
+	}
+	rec, _, _ := a.runner.export(dev.id, task.TaskID)
+	out := formatExport(rec, 50)
+	if !strings.Contains(out, "scroll_unchanged") || !strings.Contains(out, "scroll_changed") || strings.Contains(out, "\"kind\":\"action_ok\"") {
+		t.Error("incorrect exported swipe outcome")
+	}
+}
+
+func TestPhoneScrollEvidence(t *testing.T) {
+	obs := alarmListScreen()
+	s := newScrollAttempt(1, "scroll", map[string]any{"ref": "@e2", "direction": "down"}, obs)
+	obs.UIHash++
+	obs.Elements[0].Name = "clock refreshed"
+	if k, _ := s.outcome(obs); k != "scroll_unchanged" {
+		t.Fatalf("outside clock affected %s", k)
+	}
+	obs.Elements[2].CenterY -= 100
+	if k, _ := s.outcome(obs); k != "scroll_changed" {
+		t.Fatalf("row moved: %s", k)
+	}
+	obs.Elements = nil
+	obs.UIHash = 0
+	if k, _ := s.outcome(obs); k != "scroll_unverified" {
+		t.Fatalf("missing observation: %s", k)
 	}
 }

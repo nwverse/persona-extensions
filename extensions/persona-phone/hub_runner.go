@@ -80,7 +80,7 @@ var hubActionJSONSchema = json.RawMessage(`{
     "y2": { "type": "integer", "description": "End Y coordinate for swipe." },
     "duration_ms": { "type": "integer", "description": "Swipe duration in milliseconds (default 320)." },
     "direction": { "type": "string", "enum": ["down", "up"], "description": "Scroll direction for scroll action." },
-    "distance": { "type": "string", "enum": ["short", "medium", "long"], "description": "Optional scroll span for scroll action: 'short' (~30% screen height), 'medium' (default standard scroll), or 'long' (~75% screen-height swipe for cross-month calendars and long lists)." },
+    "distance": { "type": "string", "enum": ["short", "medium", "long"], "description": "Optional scroll span: short for a small swipe, medium for standard scroll, long for a page via the scrollable ref or a large swipe without a scrollable ref." },
     "text": { "type": "string", "description": "REQUIRED text to type for input_text." },
     "clear_first": { "type": "boolean", "description": "Clear existing input field contents before typing (default true)." },
     "app": { "type": "string", "description": "REQUIRED package name or visible app label for launch_app (never URI schemes)." },
@@ -996,6 +996,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 
 	var history []wire.ModelMessage
 	var recentSteps []hubStepRecord
+	var pendingScroll, stalledScroll *scrollAttempt
 	lastFeedback := "Task started."
 	startedAtMs := mt.task.StartedAtMs
 	consecutiveEmptyObs := 0
@@ -1023,6 +1024,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 			}
 			lastFeedback = strings.TrimSpace(sb.String())
 			recentSteps = nil
+			pendingScroll, stalledScroll = nil, nil
 		}
 
 		r.setState(mt, func(t *remoteTask) {
@@ -1268,6 +1270,25 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 			visionNote = noScreenshotNote(noShotReason)
 		}
 
+		// Verify against the snapshot actually sent to the planner, including any vision refresh.
+		if stalledScroll != nil {
+			if kind, _ := stalledScroll.outcome(obs); kind != "scroll_unchanged" {
+				stalledScroll = nil
+			}
+		}
+		if pendingScroll != nil {
+			kind, feedback := pendingScroll.outcome(obs)
+			lastFeedback = feedback
+			mt.mu.Lock()
+			mt.addEventLocked(pendingScroll.step, kind, feedback)
+			mt.mu.Unlock()
+			if kind == "scroll_unchanged" {
+				stalledScroll = pendingScroll
+				recentSteps[len(recentSteps)-1].OK = false
+			}
+			pendingScroll = nil
+		}
+
 		// Build alternating user/assistant messages for Persona Hub ModelComplete.
 		// Historical turns are strictly text-only (old screenshots are never retained in history to prevent token blowup).
 		obsText := buildHubObservationPrompt(mt.task.Goal, step, maxSteps, lastFeedback, obs, emptyDiagNote, stagnationWarn, visionNote)
@@ -1488,6 +1509,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 				wire.ModelMessage{Role: wire.ModelRoleAssistant, Content: fmt.Sprintf(`{"action":"ask_user","question":%q}`, q)},
 			)
 			recentSteps = nil
+			stalledScroll = nil
 			lastFeedback = "User answered your question: " + reply
 			continue
 
@@ -1511,6 +1533,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 				wire.ModelMessage{Role: wire.ModelRoleAssistant, Content: fmt.Sprintf(`{"action":"hand_to_user","reason":%q}`, reason)},
 			)
 			recentSteps = nil
+			stalledScroll = nil
 			lastFeedback = "User completed on-phone step and returned control."
 			continue
 
@@ -1671,6 +1694,17 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 			continue
 		}
 
+		if stalledScroll != nil && stalledScroll.action == execAction && stalledScroll.target == summarizeStepTarget(execAction, params) {
+			lastFeedback = "Repeat blocked: screen unchanged (屏幕没变). No additional gesture sent. " + scrollAdvice
+			mt.mu.Lock()
+			mt.addEventLocked(step, "action_blocked", lastFeedback)
+			mt.mu.Unlock()
+			recentSteps = appendStepRecord(recentSteps, hubStepRecord{
+				Step: step, UIHash: obs.UIHash, Action: execAction, Target: stalledScroll.target,
+			}, hubStagnationWindow)
+			continue
+		}
+
 		// Execute single UI action on the phone (phone enforces SafetyGatePolicy + overlay)
 		r.setState(mt, func(t *remoteTask) {
 			t.Progress = safeNarration
@@ -1744,7 +1778,13 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 
 		// Record redacted step outcome & advance history
 		var feedback string
-		if actRes.OK {
+		if actRes.OK && (execAction == "swipe" || execAction == "scroll") {
+			pendingScroll = newScrollAttempt(step, execAction, params, obs)
+			feedback = fmt.Sprintf("%s %s dispatched, awaiting observation", execAction, pendingScroll.target)
+			mt.mu.Lock()
+			mt.addEventLocked(step, "scroll_dispatched", feedback+": "+actRes.Detail)
+			mt.mu.Unlock()
+		} else if actRes.OK {
 			safeDetail := mt.scrub(actRes.Detail)
 			feedback = fmt.Sprintf("Action %s succeeded: %s", execAction, safeDetail)
 			if actRes.Otp != nil && actRes.Otp.Available && actRes.Otp.Code != "" {
@@ -2191,7 +2231,7 @@ func buildHubSystemPrompt(policy safetyPolicy) string {
 	}
 	b.WriteString("6. For fingerprint/face biometric prompts, graphic slider/puzzle CAPTCHAs, or manual login/password steps, call hand_to_user (the phone notifies non-intrusively via capsule & banner and defaults to in-place virtual-display overlay; set requires_foreground=true ONLY for real FLAG_SECURE/protected black screens, system biometric prompts, or locked screens — NOT for normal login pages or static password inputs).\n")
 	b.WriteString("7. Only use action=\"press_back\" to dismiss the on-screen keyboard when the observation reports ime_visible=true. Never press_back blindly when ime_visible=false or when the screen tree is empty.\n")
-	b.WriteString("8. For cross-month calendars, long flight/hotel/product lists, or multi-page feeds, avoid wasting steps on repeated small scrolls: use action=\"scroll\" with distance=\"long\" (automatically mapped to a ~75% screen-height swipe) or explicit large-span action=\"swipe\" (e.g., y1≈85% to y2≈15% of screen height for scrolling down). If the screen does not change after 2 consecutive attempts, change strategy (try large-span swipe, a different ref/tap_xy coordinate) or call ask_user / hand_to_user promptly instead of looping.\n")
+	b.WriteString("8. For lists, use action=\"scroll\" with the [scroll] ref and direction=\"down\" to see later rows. Prefer distance=\"long\" to page through a list. Without a scrollable ref this uses a ~75% swipe. Avoid floating buttons and navigation bars. If the screen is unchanged, do not repeat the gesture. " + scrollAdvice + "\n")
 	b.WriteString("9. On-demand vision: normal steps use the fast text accessibility tree; a 720px screenshot is attached automatically on stagnation, calendars/date pickers, WebViews, or sparse trees, and you may also call action=\"inspect_screen\" when labels are ambiguous. When using a screenshot to pick tap_xy coordinates, always output coordinates in the original screen dimensions (Display WxH), cross-checked against nearby @eN @(x,y) anchors.\n")
 	b.WriteString("10. When finished, return action=\"finish\" with accurate answer and verified boolean.\n")
 	return b.String()
@@ -2377,6 +2417,15 @@ func normalizePlannedAction(planned hubPlannedAction, obs screenObserveResponse)
 	if action == "scroll" {
 		distance := strings.ToLower(strings.TrimSpace(planned.Distance))
 		delete(params, "distance")
+		// Keep the node reference so Android can perform ACTION_SCROLL_FORWARD/BACKWARD
+		// on the list itself instead of starting a gesture over a floating control.
+		if distance == "long" {
+			for _, el := range obs.Elements {
+				if el.Scrollable && el.Ref != "" && el.Ref == params["ref"] {
+					return action, params
+				}
+			}
+		}
 		if distance == "long" || distance == "short" {
 			refStr, _ := params["ref"].(string)
 			dir := strings.ToLower(strings.TrimSpace(planned.Direction))
