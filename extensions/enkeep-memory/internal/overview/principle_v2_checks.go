@@ -62,7 +62,7 @@ type PrincipleV2MechanicalChecks struct {
 	KnownProjectHit    bool `json:"known_project_hit,omitempty"`
 	MemberScopeSubjHit bool `json:"member_scope_subject_hit,omitempty"`
 	IdentifierRegexHit bool `json:"identifier_regex_hit,omitempty"`
-	// 2. Evidence binding (>=3 live members, all passing entry.IsNonS6UserQuoteEvidence, >=2 ISO weeks, >=2 scenes or sub-situations).
+	// 2. Evidence binding (>=3 live members, all passing entry.IsOwnerQuote(..., ProfileDefault), >=2 ISO weeks, >=2 scenes or sub-situations).
 	LiveMemberCount   int  `json:"live_member_count"`
 	NonS6MemberCount  int  `json:"non_s6_member_count"`
 	EvidenceBindingOK bool `json:"evidence_binding_ok"`
@@ -182,15 +182,15 @@ func SummarizePrincipleV2HoldoutReading(holdouts []Holdout) PrincipleV2HoldoutRe
 	return out
 }
 
-// isPrincipleDirectUserQuote reuses the ledger's single-source user-quote
-// predicate (entry.IsNonS6UserQuoteEvidence) together with cutoff, self-speaker,
+// isPrincipleDirectUserQuote reuses the unified owner-quote predicate
+// (entry.IsOwnerQuote(..., ProfileDefault)) together with cutoff, self-speaker,
 // and non-empty quote checks so v2 synthesis and guards never duplicate S6/seed
 // filtering rules.
 func isPrincipleDirectUserQuote(st *store.State, ev entry.Evidence, cutoff string) bool {
 	if st == nil || ev.Day == "" || (cutoff != "" && ev.Day >= cutoff) {
 		return false
 	}
-	if !entry.IsNonS6UserQuoteEvidence(ev) {
+	if !entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 		return false
 	}
 	// Require an explicitly resolved user speaker. An empty Who is not proof
@@ -202,7 +202,7 @@ func isPrincipleDirectUserQuote(st *store.State, ev entry.Evidence, cutoff strin
 }
 
 // itemNonS6UserQuotes returns up to n distinct representative direct-user quotes
-// under e (before cutoff), strictly filtered by entry.IsNonS6UserQuoteEvidence.
+// under e (before cutoff), strictly filtered by entry.IsOwnerQuote(..., ProfileDefault).
 func itemNonS6UserQuotes(st *store.State, e *entry.Entry, cutoff string, n int) []string {
 	if st == nil || e == nil || n <= 0 || entry.IsAssistantNote(e.Origin) {
 		return nil

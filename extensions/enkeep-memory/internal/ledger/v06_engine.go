@@ -591,7 +591,7 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 		}
 		for _, ev := range item.Evidence {
 			addDay(ev.Day)
-			if entry.IsNonS6UserQuoteEvidence(ev) {
+			if entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				addWeek(entry.ISOWeekOfDay(ev.Day))
 			}
 			addScene(entry.SceneTypeOfEvidence(ev))
@@ -1058,7 +1058,7 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 					leafDays[dp] = true
 					addPair(item.ID, dp)
 				}
-				if entry.IsNonS6UserQuoteEvidence(ev) {
+				if entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 					qh := entry.QuoteNormHash(norm.Q(st.QuoteOf(ev)))
 					key := quoteDedupKey(ev.Day, ev.Ref, qh)
 					if key == "" || !seenQuoteKey[key] {

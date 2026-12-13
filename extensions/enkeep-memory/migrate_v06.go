@@ -327,7 +327,7 @@ func RunMigrateV06(opts MigrateV06Options) (*MigrateV06Report, error) {
 			}
 		}
 		nScenes, nWeeks := len(e.ObservedSceneTypes), len(e.ObservedUserWeeks)
-		entry.AccumulateObservedProvenance(e, e.Evidence)
+		entry.AccumulateObservedProvenance(e, e.Evidence, st.QuoteHintLookup())
 		if len(e.ObservedSceneTypes) != nScenes || len(e.ObservedUserWeeks) != nWeeks {
 			rep.EntriesProvenance++
 		}

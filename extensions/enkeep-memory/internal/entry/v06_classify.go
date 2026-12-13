@@ -500,24 +500,11 @@ func ISOWeekOfDay(day string) string {
 	return fmt.Sprintf("%04d-W%02d", y, w)
 }
 
-// IsNonS6UserQuoteEvidence reports whether ev is a genuine non-S6, non-seed, non-reported direct user quote
-// eligible to count toward distinct user ISO weeks and non-S6 quote corroboration.
+// IsNonS6UserQuoteEvidence is a zero-hint compatibility wrapper around
+// IsOwnerQuote(..., ProfileDefault). Production callers should pass a session
+// hint lookup via IsOwnerQuote / ClassifyOwnerQuote directly.
 func IsNonS6UserQuoteEvidence(ev Evidence) bool {
-	if ev.Reported {
-		return false
-	}
-	src := strings.TrimSpace(ev.Source)
-	ref := strings.TrimSpace(ev.Ref)
-	if src == SrcMemory || strings.EqualFold(src, "seed") || strings.HasPrefix(strings.ToLower(ref), "seed") {
-		return false
-	}
-	if ev.Authority == AuthAutomatedDispatch || ev.SessionClass == SessionScheduled {
-		return false
-	}
-	if strings.EqualFold(strings.TrimSpace(ev.Role), "user") {
-		return true
-	}
-	return ev.Authority == AuthDirectSelfStatement || ev.Authority == AuthDirectSelfCorrection
+	return IsOwnerQuote(ev, SessionQuoteHint{}, ProfileDefault)
 }
 
 // SceneTypeOfEvidence deterministically maps one non-S6 Evidence item onto the v0.6 SceneType taxonomy.
@@ -561,7 +548,7 @@ func SceneTypeOfEvidence(ev Evidence) string {
 
 // AccumulateObservedProvenance monotonically unions SceneTypes and non-S6 user ISO weeks from evs into
 // e.ObservedSceneTypes and e.ObservedUserWeeks so they survive curate's 60-line Evidence trimming.
-func AccumulateObservedProvenance(e *Entry, evs []Evidence) {
+func AccumulateObservedProvenance(e *Entry, evs []Evidence, hints SessionHintLookup) {
 	if e == nil || len(evs) == 0 {
 		return
 	}
@@ -572,7 +559,7 @@ func AccumulateObservedProvenance(e *Entry, evs []Evidence) {
 			e.ObservedSceneTypes = append(e.ObservedSceneTypes, st)
 			scenesChanged = true
 		}
-		if IsNonS6UserQuoteEvidence(ev) {
+		if IsOwnerQuote(ev, LookupSessionHint(hints, ev.Ref), ProfileDefault) {
 			if w := ISOWeekOfDay(ev.Day); w != "" && !slices.Contains(e.ObservedUserWeeks, w) {
 				e.ObservedUserWeeks = append(e.ObservedUserWeeks, w)
 				weeksChanged = true

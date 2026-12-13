@@ -59,6 +59,7 @@ func sliceStateBeforeOpt(st *store.State, cutoff, sliceBy string, share bool) *s
 		Rhythm:       st.Rhythm,
 		Types:        st.Types,
 		ActiveDays:   activeDays,
+		SeenSessions: st.SeenSessions,
 		Graph:        sliceGraphBefore(st.Graph, cutoff),
 		Entries:      make(map[string]*entry.Entry, len(st.Entries)),
 	}
@@ -97,7 +98,7 @@ func sliceStateBeforeOpt(st *store.State, cutoff, sliceBy string, share bool) *s
 			cp.Evidence = evs
 			if len(evs) > 0 {
 				cp.ObservedUserWeeks = slices.Clone(cp.ObservedUserWeeks)
-				entry.AccumulateObservedProvenance(&cp, evs)
+				entry.AccumulateObservedProvenance(&cp, evs, st.QuoteHintLookup())
 			}
 			if last != "" {
 				cp.Last = last

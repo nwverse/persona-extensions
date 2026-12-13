@@ -59,6 +59,9 @@ type ObservationEvent struct {
 	SessionClass       entry.SessionClass     // direct_human | coding_agent | dispatched_task | meta_dev | scheduled
 	Authority          entry.SpeakerAuthority // direct_self_statement | direct_self_correction | ...
 	Role               string                 // user | assistant | ...
+	Who                string                 // WhoSelf | person:<id> | ""
+	Reported           bool                   // true when third-party reported speech
+	SessionHint        entry.SessionQuoteHint // optional pre-resolved session hint when st is nil
 	Workspace          string                 // optional workspace identifier
 	Domain             string                 // work | life
 	MemoryClassV06     entry.MemoryClass      // universal_contract | workflow_policy | env_procedure | ephemeral
@@ -353,7 +356,7 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 			r.DistinctScenes = addSortedUnique(r.DistinctScenes, scene)
 		}
 		r.ViolationEvents = appendSighting(r.ViolationEvents, SightingEvent{ID: vid, Day: day, Quote: clipRunes(ev.Quote, 140)})
-		accumulateEventHydration(r, ev, day, scene)
+		accumulateEventHydration(r, st.QuoteHintLookup(), ev, day, scene)
 	default: // RelReinforce
 		eid := resolveLegacySightingID(r.EvidenceIDs, r.DistinctDays, r.DistinctScenes, baseEntryID, day, scene, evID)
 		r.EvidenceIDs = addUnique(r.EvidenceIDs, eid)
@@ -370,7 +373,7 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 		if scene != "" {
 			r.DistinctScenes = addSortedUnique(r.DistinctScenes, scene)
 		}
-		accumulateEventHydration(r, ev, day, scene)
+		accumulateEventHydration(r, st.QuoteHintLookup(), ev, day, scene)
 	}
 
 	if hydrateEntry != nil {
@@ -468,7 +471,7 @@ func resolveLegacySightingID(existingIDs, existingDays, existingScenes []string,
 
 // accumulateEventHydration merges non-S6 user-quote ISO week and SceneType metadata carried on ev
 // into r's v0.6 Hydrated* sets during real-time Record() calls.
-func accumulateEventHydration(r *LedgerRule, ev ObservationEvent, day, scene string) {
+func accumulateEventHydration(r *LedgerRule, hints entry.SessionHintLookup, ev ObservationEvent, day, scene string) {
 	if r == nil {
 		return
 	}
@@ -480,6 +483,8 @@ func accumulateEventHydration(r *LedgerRule, ev ObservationEvent, day, scene str
 		Ref:          scene,
 		Day:          day,
 		Role:         ev.Role,
+		Who:          ev.Who,
+		Reported:     ev.Reported,
 		Authority:    ev.Authority,
 		SessionClass: ev.SessionClass,
 		Workspace:    ev.Workspace,
@@ -487,7 +492,11 @@ func accumulateEventHydration(r *LedgerRule, ev ObservationEvent, day, scene str
 	if sc := entry.SceneTypeOfEvidence(obsEv); sc != "" {
 		r.HydratedSceneTypes = addSortedUnique(r.HydratedSceneTypes, sc)
 	}
-	if entry.IsNonS6UserQuoteEvidence(obsEv) {
+	hint := ev.SessionHint
+	if hint == (entry.SessionQuoteHint{}) {
+		hint = entry.LookupSessionHint(hints, scene)
+	}
+	if entry.IsOwnerQuote(obsEv, hint, entry.ProfileDefault) {
 		if w := entry.ISOWeekOfDay(day); w != "" {
 			r.HydratedWeeks = addSortedUnique(r.HydratedWeeks, w)
 		}
@@ -945,7 +954,7 @@ func AccountFromEntryWithPolicy(s *State, st *store.State, e *entry.Entry, rel, 
 	foundLatestEv := false
 	for i := len(e.Evidence) - 1; i >= 0; i-- {
 		ev := e.Evidence[i]
-		if !foundLatestEv && entry.IsNonS6UserQuoteEvidence(ev) {
+		if !foundLatestEv && entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 			latestEv = ev
 			foundLatestEv = true
 		}
@@ -993,6 +1002,9 @@ func AccountFromEntryWithPolicy(s *State, st *store.State, e *entry.Entry, rel, 
 		SessionClass:       latestEv.SessionClass,
 		Authority:          latestEv.Authority,
 		Role:               latestEv.Role,
+		Who:                latestEv.Who,
+		Reported:           latestEv.Reported,
+		SessionHint:        st.QuoteHint(latestEv.Ref),
 		Workspace:          latestEv.Workspace,
 		Domain:             e.Domain,
 		MemoryClassV06:     entry.ClassifyMemoryClassV06(e),
@@ -1326,7 +1338,7 @@ func hasNonS6UserQuoteForEntry(st *store.State, e *entry.Entry) bool {
 			return true
 		}
 		for _, ev := range item.Evidence {
-			if entry.IsNonS6UserQuoteEvidence(ev) {
+			if entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				return true
 			}
 		}

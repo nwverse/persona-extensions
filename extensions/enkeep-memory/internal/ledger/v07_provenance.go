@@ -18,9 +18,9 @@ import (
 //     which passes the class/rule similarity threshold on its own (BindClasses); a class serves at most
 //     MaxRulesPerClass rules, and everything at the edge goes to a review list instead of being decided silently.
 //   - Days, ISO weeks, scene types and the quote count of such a rule all come from ONE set of leaf evidence: lines
-//     passing entry.IsNonS6UserQuoteEvidence (no S6 notes, seeds, reported speech, automated dispatch or scheduled
-//     sessions), deduplicated by (day, ref) (CollectRuleProvenanceV07). Pre-aggregated ActiveDays of umbrella entries
-//     are never inherited.
+//     passing entry.IsOwnerQuote(..., ProfileDefault) (no S6 notes, seeds, reported speech, automated dispatch or
+//     scheduled sessions), deduplicated by (day, ref) (CollectRuleProvenanceV07). Pre-aggregated ActiveDays of umbrella
+//     entries are never inherited.
 //   - Everything here is deterministic: 0 model calls.
 const (
 	// MaxBoundClasses caps the depth-1 classes one rule may rest on.
@@ -170,7 +170,7 @@ func visitHotClassMemberLeaves(st *store.State, cls *entry.Entry, fn func(classL
 		isCorr := (m.Facet == entry.Interaction || m.Facet == entry.Tools) &&
 			(strings.EqualFold(m.Type, "correction") || entry.FastHotDay(m) != "")
 		for _, ev := range m.Evidence {
-			if !entry.IsNonS6UserQuoteEvidence(ev) {
+			if !entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				continue
 			}
 			d := dayPrefix(ev.Day)
@@ -300,7 +300,7 @@ func CollectLeafProvenanceV07(st *store.State, roots []string) RuleProvenanceV07
 	for _, leaf := range leaves {
 		contributed := false
 		for _, ev := range leaf.Evidence {
-			if !entry.IsNonS6UserQuoteEvidence(ev) {
+			if !entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				continue
 			}
 			d := dayPrefix(ev.Day)
@@ -501,9 +501,9 @@ func (s *State) meetsSchemeAV07(r *LedgerRule, st *store.State, asOfDay string, 
 }
 
 // ViolationRouteV07 evaluates the violation route to [硬] on the correction leaves under roots: direct user lines
-// (entry.IsNonS6UserQuoteEvidence) on correction entries, deduplicated by (day, norm.Q(quote)) (by (day, ref) when the
-// quote cannot be read), counted as distinct days within ViolationRouteWindowDays ending on asOfDay. It returns the
-// deduplicated events (all of them, for the rule's violation history), the distinct days in the window, and whether
+// (entry.IsOwnerQuote(..., ProfileDefault)) on correction entries, deduplicated by (day, norm.Q(quote)) (by (day, ref)
+// when the quote cannot be read), counted as distinct days within ViolationRouteWindowDays ending on asOfDay. It returns
+// the deduplicated events (all of them, for the rule's violation history), the distinct days in the window, and whether
 // the route passes. The route alone never makes a rule [硬]: MeetsSchemeA still has to hold.
 func ViolationRouteV07(st *store.State, roots []string, asOfDay string) (events []SightingEvent, windowDays int, pass bool) {
 	leaves, _ := LeafEntriesV07(st, roots)
@@ -521,7 +521,7 @@ func ViolationRouteV07(st *store.State, roots []string, asOfDay string) (events 
 			continue
 		}
 		for _, ev := range leaf.Evidence {
-			if !entry.IsNonS6UserQuoteEvidence(ev) {
+			if !entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				continue
 			}
 			d := dayPrefix(ev.Day)

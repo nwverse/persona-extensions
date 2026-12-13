@@ -924,7 +924,7 @@ func ApplyLiveDeltaOverlay(base *State, snap *LiveDeltaSnapshot) (*State, []entr
 					continue
 				}
 				old := mutableEntry(cand.ID)
-				mergeOverlayEntry(old, cand, ev.Day, ev.FastHot, authFilteredObs, origObsLen > 0, base.AuthoritativeReadEpochs, ev.BaseForgetEpoch)
+				mergeOverlayEntry(old, cand, ev.Day, ev.FastHot, authFilteredObs, origObsLen > 0, base.AuthoritativeReadEpochs, ev.BaseForgetEpoch, base.QuoteHintLookup())
 			} else {
 				applyOverlayNewEntryClaims(cand, authFilteredObs, origObsLen > 0, base.ForgottenSources, base.AuthoritativeReadEpochs, ev.BaseForgetEpoch)
 				if ev.FastHot && entry.PassesBand0SecondaryGate(cand) && ev.Day != "" {
@@ -1133,7 +1133,7 @@ func applyOverlayNewEntryClaims(cand *entry.Entry, filteredObs []entry.ClaimObs,
 }
 
 // mergeOverlayEntry merges a Fast-Path sighting onto a cloned overlay entry without double-counting sightings.
-func mergeOverlayEntry(old, e *entry.Entry, day string, fastHot bool, filteredObs []entry.ClaimObs, hasExplicitObs bool, authEpochs map[string]uint64, baseEpoch uint64) {
+func mergeOverlayEntry(old, e *entry.Entry, day string, fastHot bool, filteredObs []entry.ClaimObs, hasExplicitObs bool, authEpochs map[string]uint64, baseEpoch uint64, hints entry.SessionHintLookup) {
 	var prevClaims *entry.Claims
 	if old.Claims != nil {
 		prevClaims = old.Claims
@@ -1166,7 +1166,7 @@ func mergeOverlayEntry(old, e *entry.Entry, day string, fastHot bool, filteredOb
 			}
 		}
 	}
-	entry.AccumulateObservedProvenance(old, e.Evidence)
+	entry.AccumulateObservedProvenance(old, e.Evidence, hints)
 	if fresh {
 		old.Count++
 	}

@@ -899,7 +899,7 @@ func overviewHasDirectUserQuote(st *store.State, p *overview.Pattern) bool {
 			return false
 		}
 		for _, ev := range e.Evidence {
-			if entry.IsNonS6UserQuoteEvidence(ev) {
+			if entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				return true
 			}
 		}

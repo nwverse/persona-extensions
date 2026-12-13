@@ -2517,7 +2517,7 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 		}
 		sightingID := ledger.CanonicalSightingID(e.ID, uDay, uRef)
 		quote := latestEntryQuote(c.St.S, e, uRef, uDay)
-		matchedEv := latestEntryEvidence(e, uRef, uDay)
+		matchedEv := latestEntryEvidence(c.St.S, e, uRef, uDay)
 		isViol := entry.IsWorkMethodFacet(e.Facet) &&
 			strings.EqualFold(e.Type, "correction")
 		origin := ledger.OriginExtracted
@@ -2546,6 +2546,10 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 				break
 			}
 		}
+		hintRef := matchedEv.Ref
+		if hintRef == "" {
+			hintRef = uRef
+		}
 		ar := ledger.RecordWithPolicy(ls, ledger.ObservationEvent{
 			EntryID:            sightingID,
 			LedgerRef:          e.LedgerRef,
@@ -2568,6 +2572,9 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 			SessionClass:       matchedEv.SessionClass,
 			Authority:          matchedEv.Authority,
 			Role:               matchedEv.Role,
+			Who:                matchedEv.Who,
+			Reported:           matchedEv.Reported,
+			SessionHint:        c.St.S.QuoteHint(hintRef),
 			Workspace:          matchedEv.Workspace,
 			Domain:             e.Domain,
 			MemoryClassV06:     entry.ClassifyMemoryClassV06(e),
@@ -2610,7 +2617,7 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 	}
 }
 
-func latestEntryEvidence(e *entry.Entry, ref, day string) entry.Evidence {
+func latestEntryEvidence(st *store.State, e *entry.Entry, ref, day string) entry.Evidence {
 	if e == nil || len(e.Evidence) == 0 {
 		return entry.Evidence{}
 	}
@@ -2621,8 +2628,9 @@ func latestEntryEvidence(e *entry.Entry, ref, day string) entry.Evidence {
 		}
 	}
 	for i := len(e.Evidence) - 1; i >= 0; i-- {
-		if entry.IsNonS6UserQuoteEvidence(e.Evidence[i]) {
-			return e.Evidence[i]
+		ev := e.Evidence[i]
+		if entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
+			return ev
 		}
 	}
 	return e.Evidence[len(e.Evidence)-1]

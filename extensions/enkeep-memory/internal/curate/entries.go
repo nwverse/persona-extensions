@@ -349,7 +349,7 @@ func (c *Curator) observePrimaryWithClaimsLocked(e *entry.Entry, run string, che
 	if c.fastObsSink != nil && len(rawObs) > 0 {
 		c.fastObsSink[id] = append(c.fastObsSink[id], rawObs...)
 	}
-	entry.AccumulateObservedProvenance(e, e.Evidence)
+	entry.AccumulateObservedProvenance(e, e.Evidence, c.quoteHintLookup())
 	recountOwn(e)
 	e.Updated = now
 	c.putNewEntry(e)
@@ -429,7 +429,7 @@ func mergeSightingDeltaCoreWithOpts(c *Curator, old, e *entry.Entry, day string,
 		hostSnap, incomingSnap, shadowSnapOK = c.cloneEntriesForShadow(runID, old, e)
 	}
 
-	mergeSighting(old, e, day)
+	mergeSighting(old, e, day, c.quoteHintLookup())
 	if withScopes {
 		old.Scopes, old.ScopeDefaulted = accumulateScopesForMode(mode, oldParty, newParty)
 	}
@@ -506,8 +506,15 @@ func mergeSightingDeltaCoreWithOpts(c *Curator, old, e *entry.Entry, day string,
 	return p
 }
 
+func (c *Curator) quoteHintLookup() entry.SessionHintLookup {
+	if c == nil || c.St == nil || c.St.S == nil {
+		return nil
+	}
+	return c.St.S.QuoteHint
+}
+
 // mergeSighting adds a new sighting's evidence and count (one per session and day).
-func mergeSighting(old, e *entry.Entry, day string) {
+func mergeSighting(old, e *entry.Entry, day string, hints entry.SessionHintLookup) {
 	seen := map[string]bool{}
 	lines := map[string]bool{}
 	for _, ev := range old.Evidence {
@@ -526,7 +533,7 @@ func mergeSighting(old, e *entry.Entry, day string) {
 	}
 	// Persist ObservedSceneTypes and ObservedUserWeeks monotonically BEFORE trimEvidence(maxEvidence=60)
 	// so old high-frequency rules never lose cross-week/cross-scene provenance when older evidence lines rotate out.
-	entry.AccumulateObservedProvenance(old, e.Evidence)
+	entry.AccumulateObservedProvenance(old, e.Evidence, hints)
 	for _, sc := range e.ObservedSceneTypes {
 		if sc != "" && !slices.Contains(old.ObservedSceneTypes, sc) {
 			old.ObservedSceneTypes = append(old.ObservedSceneTypes, sc)
@@ -739,7 +746,7 @@ func recountWithMode(s *store.State, e *entry.Entry, mode string) {
 	for _, id := range e.Members {
 		if m := s.Entries[id]; m != nil {
 			memberParties = append(memberParties, scopePartyOf(m))
-			entry.AccumulateObservedProvenance(e, m.Evidence)
+			entry.AccumulateObservedProvenance(e, m.Evidence, s.QuoteHintLookup())
 			for _, sc := range m.ObservedSceneTypes {
 				if sc != "" && !slices.Contains(e.ObservedSceneTypes, sc) {
 					e.ObservedSceneTypes = append(e.ObservedSceneTypes, sc)
@@ -753,7 +760,7 @@ func recountWithMode(s *store.State, e *entry.Entry, mode string) {
 		}
 	}
 	e.Scopes, e.ScopeDefaulted = accumulateScopesForMode(mode, scopePartyOf(e), memberParties...)
-	entry.AccumulateObservedProvenance(e, e.Evidence)
+	entry.AccumulateObservedProvenance(e, e.Evidence, s.QuoteHintLookup())
 	sort.Strings(e.ObservedSceneTypes)
 	sort.Strings(e.ObservedUserWeeks)
 	if e.Facet == entry.World && e.Predicate != "" {

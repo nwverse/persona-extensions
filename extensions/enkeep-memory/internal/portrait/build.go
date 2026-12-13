@@ -884,7 +884,7 @@ func enforceConfirmedQuoteGate(cl *PortraitClaim, spec DimSpec) {
 
 // hydrateQuotesForClaim resolves up to n representative, deduplicated backing quotes from st for evIDs,
 // penetrating class/abstract Members (up to 3 hops, cycle-safe) and ledger_synced backing entries.
-// Genuine non-S6 direct user quotes (entry.IsNonS6UserQuoteEvidence) are prioritized before confirmed-seed /
+// Genuine non-S6 direct user quotes (entry.IsOwnerQuote(..., ProfileDefault)) are prioritized before confirmed-seed /
 // self-report user quotes; S6 assistant notes, reported third-party quotes, and automated dispatches are excluded.
 func hydrateQuotesForClaim(st *store.State, evIDs []string, n int) []PortraitQuote {
 	if st == nil || len(evIDs) == 0 {
@@ -931,7 +931,7 @@ func hydrateQuotesForClaim(st *store.State, evIDs []string, n int) []PortraitQuo
 	}
 
 	type candQuote struct {
-		tier  int // 0 = IsNonS6UserQuoteEvidence, 1 = non-S6 confirmed-seed/self-report/WhoSelf fallback
+		tier  int // 0 = IsOwnerQuote(ProfileDefault), 1 = non-S6 confirmed-seed/self-report/WhoSelf fallback
 		quote PortraitQuote
 		normQ string
 	}
@@ -951,7 +951,7 @@ func hydrateQuotesForClaim(st *store.State, evIDs []string, n int) []PortraitQuo
 			}
 			tier := -1
 			switch {
-			case entry.IsNonS6UserQuoteEvidence(ev):
+			case entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault):
 				tier = 0
 			case !ev.Reported && ev.Source != entry.SrcMemory &&
 				ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled &&

@@ -141,7 +141,7 @@ func (c *Curator) Migrate() (MigrateReport, error) {
 				claimsBase, _, claimsSkip = prepareHostClaimsForMutation(old, c.claimsReread)
 			}
 			prevCount := old.Count
-			mergeSighting(old, e, e.First)
+			mergeSighting(old, e, e.First, s.QuoteHintLookup())
 			old.Count = max(old.Count, max(prevCount, e.Count))
 			if old.Claims != nil && !claimsSkip {
 				_, _ = finishSightingClaims(old, e, claimsBase, false)

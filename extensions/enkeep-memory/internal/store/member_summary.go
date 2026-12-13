@@ -415,7 +415,7 @@ func buildPortraitMemberQuotes(st *State, hot map[string]bool, root *entry.Entry
 			}
 			tier := -1
 			switch {
-			case entry.IsNonS6UserQuoteEvidence(ev):
+			case entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault):
 				tier = 0
 			case !ev.Reported && ev.Source != entry.SrcMemory &&
 				ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled &&
@@ -962,7 +962,7 @@ func buildLedgerMemberSummary(st *State, hot map[string]bool, root *entry.Entry,
 				(strings.EqualFold(m.Type, "correction") || entry.FastHotDay(m) != "")
 			seenLeafKey := map[string]bool{}
 			for _, ev := range m.Evidence {
-				if !entry.IsNonS6UserQuoteEvidence(ev) {
+				if !entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 					continue
 				}
 				d := summaryDayPrefix(ev.Day)
@@ -1071,7 +1071,7 @@ func buildAbstractHydrateSummary(st *State, hot map[string]bool, root *entry.Ent
 				days[dp] = true
 				dayPairs[m.ID+"|"+dp] = true
 			}
-			if entry.IsNonS6UserQuoteEvidence(ev) {
+			if entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				nonS6Quotes++
 				if w := entry.ISOWeekOfDay(ev.Day); w != "" {
 					weeks[w] = true

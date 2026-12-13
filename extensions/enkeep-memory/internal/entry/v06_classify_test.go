@@ -448,7 +448,7 @@ func TestSceneTypeAndISOWeekProvenance(t *testing.T) {
 	}
 
 	e := &Entry{ID: "i-prov-1", Facet: Interaction}
-	AccumulateObservedProvenance(e, evs)
+	AccumulateObservedProvenance(e, evs, nil)
 	wantObsScenes := []string{
 		SceneAgentWorkflow,
 		SceneAssistantChat,
