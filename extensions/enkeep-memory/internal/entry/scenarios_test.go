@@ -46,6 +46,33 @@ func TestScenarioClosedSetAndNormalization(t *testing.T) {
 	}
 }
 
+func TestEntryScenarioTagsFromFlags(t *testing.T) {
+	flags := []string{
+		"unrelated",
+		"scenario-report",
+		"scenario:",
+		"scenario:   ",
+		" scenario:report ",
+		"scenario:report",
+		"scenario:评审",
+		"scenario:unknown",
+		"scenario:schedule",
+		"scenario:config_ops",
+	}
+	got := EntryScenarioTags(flags)
+	want := []string{ScenarioReport, ScenarioCodeReview}
+	if !slices.Equal(got, want) {
+		t.Fatalf("EntryScenarioTags = %v, want %v", got, want)
+	}
+
+	if got := EntryScenarioTags([]string{"scenario:dispatch"}); !slices.Equal(got, []string{ScenarioDispatch}) {
+		t.Fatalf("single canonical flag = %v, want [%s]", got, ScenarioDispatch)
+	}
+	if got := EntryScenarioTags(nil); len(got) != 0 {
+		t.Fatalf("EntryScenarioTags(nil) = %v, want no tags", got)
+	}
+}
+
 func TestResidentLedgerItemRecallFieldsStayOmitempty(t *testing.T) {
 	// The compatibility contract is covered by the struct tags themselves: a
 	// zero item must serialize without any of the additive recall fields.

@@ -9,6 +9,9 @@ import (
 // A small cap keeps broad scenario tags from diluting exact-subject recall.
 const MaxScenarioTags = 2
 
+// FlagScenarioPrefix marks canonical scenario codes persisted in Entry.Flags.
+const FlagScenarioPrefix = "scenario:"
+
 // Closed-loop collaboration scenario codes. These are generic routing labels, not a
 // vocabulary of any particular person, project, organization, or conversation.
 const (
@@ -120,6 +123,20 @@ func NormalizeScenarioTags(tags []string) []string {
 		}
 	}
 	return out
+}
+
+// EntryScenarioTags extracts and normalizes scenario codes persisted in
+// Entry.Flags. Flags without FlagScenarioPrefix, empty suffixes, and unknown
+// codes are ignored; the result is deduplicated and capped at MaxScenarioTags.
+func EntryScenarioTags(flags []string) []string {
+	raw := make([]string, 0, len(flags))
+	for _, flag := range flags {
+		flag = strings.TrimSpace(flag)
+		if strings.HasPrefix(flag, FlagScenarioPrefix) {
+			raw = append(raw, strings.TrimPrefix(flag, FlagScenarioPrefix))
+		}
+	}
+	return NormalizeScenarioTags(raw)
 }
 
 // ValidateScenarioTags rejects unknown tags and lists longer-than-allowed input.

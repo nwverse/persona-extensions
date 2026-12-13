@@ -32,7 +32,7 @@ const (
 	ruleBackfillCompactMax       = 120
 	ruleBackfillTextMax          = 800
 	ruleBackfillCompactMinRunes  = 8
-	ruleBackfillScenarioFlag     = "scenario:"
+	ruleBackfillScenarioFlag     = entry.FlagScenarioPrefix
 	ruleBackfillBackupSuffix     = ".bak-rule-meta-"
 )
 
@@ -766,14 +766,7 @@ func applyRuleBackfillResult(t *ruleBackfillTarget, meta ruleBackfillCached, lan
 // ScenarioTags or Subjects field, so canonical codes are kept in the existing open Flags
 // slice as "scenario:<code>" values. Other flags and all evidence remain untouched.
 func entryScenarioTags(flags []string) []string {
-	var raw []string
-	for _, flag := range flags {
-		flag = strings.TrimSpace(flag)
-		if strings.HasPrefix(flag, ruleBackfillScenarioFlag) {
-			raw = append(raw, strings.TrimPrefix(flag, ruleBackfillScenarioFlag))
-		}
-	}
-	return entry.NormalizeScenarioTags(raw)
+	return entry.EntryScenarioTags(flags)
 }
 
 func setEntryScenarioTags(e *entry.Entry, tags []string) {

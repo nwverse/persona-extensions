@@ -1143,6 +1143,14 @@ func subjects(st *store.State, e *entry.Entry, allowRecallEnrichment bool) []str
 			add(strings.TrimPrefix(g, string(e.Facet)+":"))
 		}
 	}
+	// Structured scenario flags extend the few impact moments to the full closed
+	// set for non-standing recall, including Workflow and Judgement entries that
+	// carry no Impact.Moment. Standing projections never enter this path.
+	if allowRecallEnrichment && ledger.RecallTier1Enabled() {
+		for _, w := range entry.ScenarioSubjects(entry.EntryScenarioTags(e.Flags)) {
+			add(w)
+		}
+	}
 	// Enrich user-owned rules, env_procedure / ops_runbook entries, and open project decisions with concrete
 	// tool/host/command identifiers and occasion cues so non-standing items stay
 	// 100% reachable via Hub decisions_query(tag).
