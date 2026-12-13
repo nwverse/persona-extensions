@@ -27,6 +27,7 @@ func runRuleBackfillCommand(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("backfill-rule-meta", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	stateDir := fs.String("state", "", "state directory holding state.json and ledger-state.json")
+	dirAlias := fs.String("dir", "", "alias for -state")
 	dryRun := fs.Bool("dry-run", false, "preview without writing state, ledger, backups, or cache")
 	dryAlias := fs.Bool("dry", false, "alias for -dry-run")
 	apply := fs.Bool("apply", false, "persist changes; without this flag the command stays in preview mode")
@@ -45,6 +46,9 @@ func runRuleBackfillCommand(args []string, out io.Writer) error {
 	modelCache := fs.String("model-cache", "", "offline answer cache directory (default <state>/model-cache when applying)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *stateDir == "" {
+		*stateDir = *dirAlias
 	}
 	if *stateDir == "" {
 		return errors.New("-state is required")

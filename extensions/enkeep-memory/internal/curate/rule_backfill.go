@@ -698,7 +698,7 @@ func ruleBackfillCachedApplicable(t *ruleBackfillTarget, cached ruleBackfillCach
 
 // applyRuleBackfillResult returns object-level update counts. It never touches Text,
 // Exception, Evidence, User, or timestamps, and never writes a user-edited Situation.
-func applyRuleBackfillResult(t *ruleBackfillTarget, meta ruleBackfillCached) (changed, situations, tags, compacts int) {
+func applyRuleBackfillResult(t *ruleBackfillTarget, meta ruleBackfillCached) (changed bool, situations, tags, compacts int) {
 	if t == nil {
 		return
 	}
