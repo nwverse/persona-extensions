@@ -57,6 +57,11 @@
 //	enkeep-memory hard-violation-shadow -state DIR [-as-of YYYY-MM-DD] [-promote shadow|active] [-json=true]
 //	                                       read-only, content-free in-memory recomputation of hot-tier ledger violations
 //	                                       under correction-only semantics and core15 seat diffing (zero disk writes)
+//	enkeep-memory backfill-rule-meta -state DIR [-apply | -dry-run] [-batch-size 25] [-limit N] [-effort minimal]
+//	                                       [-cache FILE] [-model M] [-json]
+//	                                       one-off content-hash-checkpointed backfill of ledger situation/scenario tags
+//	                                       and vague compact wording plus stable unmapped workflow/judgement entry metadata;
+//	                                       preview by default, user-edited wording is never overwritten
 package main
 
 import (
@@ -200,6 +205,13 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "session-backfill" {
 		if err := sessionBackfillCmd(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "enkeep-memory session-backfill:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "backfill-rule-meta" {
+		if err := ruleBackfillCmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory backfill-rule-meta:", err)
 			os.Exit(1)
 		}
 		return
