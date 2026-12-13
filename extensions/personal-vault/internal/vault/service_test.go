@@ -118,6 +118,35 @@ func TestProfileReadsCurrentValueAndPolicy(t *testing.T) {
 	}
 }
 
+func TestClearingFieldsPrunesOnlyTheirSensitivityOverrides(test *testing.T) {
+	service, _, version := populated(test)
+	record := Record{ID: "extra", SubjectID: "self", Title: "Work", TemplateID: "contact",
+		Fields: map[string]string{"purpose": "Work", "phone": "00011119999", "email": "work@example.com"}}
+	version = save(test, service, version, Change{Record: &record})
+	for _, field := range []string{"phone", "email"} {
+		var err error
+		version, err = service.SetSensitivity(ActorOwnerUI, version, SensitivityChange{RecordID: record.ID, FieldKey: field, Level: L3})
+		if err != nil {
+			test.Fatal(err)
+		}
+	}
+	delete(record.Fields, "phone")
+	version = save(test, service, version, Change{Record: &record})
+	state, err := service.loadAt(version)
+	if err != nil {
+		test.Fatal(err)
+	}
+	if levels := state.Records[record.ID].FieldSensitivity; len(levels) != 1 || levels["email"] != L3 {
+		test.Fatalf("wrong overrides after clearing phone: %v", levels)
+	}
+	delete(record.Fields, "email")
+	version = save(test, service, version, Change{Record: &record})
+	state, err = service.loadAt(version)
+	if err != nil || state.Records[record.ID].FieldSensitivity != nil {
+		test.Fatalf("clearing the last override did not restore inheritance: %v", err)
+	}
+}
+
 func TestWritesCannotBypassPolicyOrBreakReferences(t *testing.T) {
 	service, store, version := populated(t)
 	original := bytes.Clone(store.payload)

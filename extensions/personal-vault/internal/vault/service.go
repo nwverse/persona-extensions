@@ -3,6 +3,7 @@ package vault
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -119,7 +120,12 @@ func (state *snapshot) apply(actor Actor, change Change, now time.Time) (string,
 				return "", ErrInvalid
 			}
 			record.CreatedAt = prior.CreatedAt
-			record.Sensitivity, record.FieldSensitivity = prior.Sensitivity, prior.FieldSensitivity
+			record.Sensitivity = prior.Sensitivity
+			record.FieldSensitivity = maps.Clone(prior.FieldSensitivity)
+			maps.DeleteFunc(record.FieldSensitivity, func(key string, _ Sensitivity) bool { return record.Fields[key] == "" })
+			if len(record.FieldSensitivity) == 0 {
+				record.FieldSensitivity = nil
+			}
 			if actor == ActorAssistant && prior.hasSecret() {
 				return "", ErrForbidden
 			}
