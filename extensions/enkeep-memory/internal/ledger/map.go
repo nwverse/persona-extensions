@@ -427,15 +427,17 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 					if !mcOK {
 						effectiveMC = entry.ClassifyMemoryClassV06(&probe)
 					}
-					if tr != nil && len(ar.Proposals) > 0 && s.isPromoteHardBlocked(tr, st, effectiveMC) {
-						filtered := ar.Proposals[:0]
-						for _, p := range ar.Proposals {
-							if p.Kind == PropRulePromoteHard {
-								continue
+					if tr != nil && len(ar.Proposals) > 0 {
+						if blocked, _ := s.isPromoteHardBlocked(tr, st, effectiveMC); blocked {
+							filtered := ar.Proposals[:0]
+							for _, p := range ar.Proposals {
+								if p.Kind == PropRulePromoteHard {
+									continue
+								}
+								filtered = append(filtered, p)
 							}
-							filtered = append(filtered, p)
+							ar.Proposals = filtered
 						}
-						ar.Proposals = filtered
 					}
 					recordLink(e, targetID)
 					res.Attached++
