@@ -32,6 +32,8 @@ const (
 	// memoryChangedDebounce coalesces a burst of cache invalidations (live-delta append, primary
 	// save, portrait/ledger propagation) into one hub notification carrying the latest generation.
 	memoryChangedDebounce = 120 * time.Millisecond
+	// memoryChangedMaxWait bounds how long a continuously refreshed pending event can be delayed.
+	memoryChangedMaxWait = time.Second
 	// memoryChangedCloseWait bounds the small graceful-shutdown wait for an in-flight notify.
 	memoryChangedCloseWait = 150 * time.Millisecond
 	memoryChangedReasonMax = 80
@@ -39,7 +41,7 @@ const (
 
 var errMemoryChangedHubUnavailable = errors.New("memory.changed hub unavailable")
 
-// memoryChangedParams is the hub contract (persona PR #31303): every field is optional on the wire,
+// memoryChangedParams is the wire payload for the hub memory.changed event. Every field is optional on the wire,
 // but this extension always names its contribution and sends a positive generation.
 type memoryChangedParams struct {
 	Contribution   string `json:"contribution,omitempty"`
@@ -56,21 +58,36 @@ type memoryChangedNotifier struct {
 	// resets its last-seen value after a restart, so starting again at 1 is safe.
 	generation atomic.Uint64
 
+	enabled  bool          // false until app.init finishes its first publish; setSender enables unit test notifiers
 	debounce time.Duration // zero selects memoryChangedDebounce
+	maxWait  time.Duration // zero selects memoryChangedMaxWait
 	sender   memoryChangedSendFunc
 
 	timer    *time.Timer
 	timerSeq uint64
 
-	pending    memoryChangedParams
-	pendingSet bool
-	hub        *ext.Hub
-	inflight   int
-	closed     bool
+	pending      memoryChangedParams
+	pendingSet   bool
+	pendingSince time.Time
+	hub          *ext.Hub
+
+	inflight     int
+	inflightDone chan struct{}
+	// redeliver is set when the debounce timer fires during an in-flight send. The current sender
+	// immediately continues with the latest pending value instead of polling on a short timer.
+	redeliver bool
+	closed    bool
 
 	// idleCh is non-nil while an event is pending or being delivered and is closed when the
 	// notifier becomes idle again. It gives tests and Close a deterministic wait without polling.
 	idleCh chan struct{}
+}
+
+type memoryChangedDelivery struct {
+	params memoryChangedParams
+	hub    *ext.Hub
+	sender memoryChangedSendFunc
+	done   chan struct{}
 }
 
 func normalizeMemoryChangedReason(reason string) string {
@@ -78,20 +95,58 @@ func normalizeMemoryChangedReason(reason string) string {
 	if reason == "" {
 		return memoryChangedDefaultReason
 	}
-	if len(reason) > memoryChangedReasonMax {
-		reason = reason[:memoryChangedReasonMax]
+	runes := []rune(reason)
+	if len(runes) > memoryChangedReasonMax {
+		reason = string(runes[:memoryChangedReasonMax])
 	}
 	return reason
 }
 
-// setSender installs the optional test sender. It must be called before the first notify.
+// setSender installs the optional test sender and enables the notifier.
 func (n *memoryChangedNotifier) setSender(sender memoryChangedSendFunc) {
 	if n == nil {
 		return
 	}
 	n.mu.Lock()
 	n.sender = sender
+	n.enabled = true
 	n.mu.Unlock()
+}
+
+// enable activates production notifications after the first cold-start publish.
+func (n *memoryChangedNotifier) enable(hub *ext.Hub) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	if !n.closed {
+		n.enabled = true
+		if hub != nil {
+			n.hub = hub
+		}
+	}
+	n.mu.Unlock()
+}
+
+func (n *memoryChangedNotifier) debounceDelayLocked(wasPending bool) time.Duration {
+	delay := n.debounce
+	if delay <= 0 {
+		delay = memoryChangedDebounce
+	}
+	if !wasPending || n.pendingSince.IsZero() {
+		return delay
+	}
+	maxWait := n.maxWait
+	if maxWait <= 0 {
+		maxWait = memoryChangedMaxWait
+	}
+	if remaining := maxWait - time.Since(n.pendingSince); remaining < delay {
+		if remaining < 0 {
+			remaining = 0
+		}
+		delay = remaining
+	}
+	return delay
 }
 
 // notify coalesces one state change. It never calls the hub on the caller's goroutine and never
@@ -101,9 +156,16 @@ func (n *memoryChangedNotifier) notify(hub *ext.Hub, reason string) {
 		return
 	}
 	n.mu.Lock()
-	if n.closed || (n.sender == nil && hub == nil) {
+	if hub == nil {
+		hub = n.hub
+	}
+	if n.closed || !n.enabled || (n.sender == nil && hub == nil) {
 		n.mu.Unlock()
 		return
+	}
+	wasPending := n.pendingSet
+	if !wasPending {
+		n.pendingSince = time.Now()
 	}
 	if n.idleCh == nil {
 		n.idleCh = make(chan struct{})
@@ -121,15 +183,43 @@ func (n *memoryChangedNotifier) notify(hub *ext.Hub, reason string) {
 	if n.timer != nil {
 		n.timer.Stop()
 	}
-	delay := n.debounce
-	if delay <= 0 {
-		delay = memoryChangedDebounce
-	}
+	delay := n.debounceDelayLocked(wasPending)
 	n.timer = time.AfterFunc(delay, func() { n.fire(seq) })
 	n.mu.Unlock()
 }
 
+// beginDeliveryLocked captures the latest pending event and marks one send in flight.
+func (n *memoryChangedNotifier) beginDeliveryLocked() memoryChangedDelivery {
+	d := memoryChangedDelivery{
+		params: n.pending,
+		hub:    n.hub,
+		sender: n.sender,
+		done:   make(chan struct{}),
+	}
+	n.pendingSet = false
+	n.redeliver = false
+	if n.timer != nil {
+		n.timer.Stop()
+		n.timer = nil
+	}
+	// Invalidate the AfterFunc token for the pending event now being delivered.
+	n.timerSeq++
+	n.inflight++
+	n.inflightDone = d.done
+	return d
+}
+
+func (n *memoryChangedNotifier) endDeliveryLocked(d memoryChangedDelivery) {
+	n.inflight--
+	close(d.done)
+	if n.inflightDone == d.done {
+		n.inflightDone = nil
+	}
+}
+
 // fire sends the latest pending event unless a newer notify superseded this timer generation.
+// If another send is in flight, it only marks redeliver; the current sender immediately continues
+// with the newest pending value after it returns, without polling.
 func (n *memoryChangedNotifier) fire(seq uint64) {
 	n.mu.Lock()
 	if n.closed || seq != n.timerSeq || !n.pendingSet {
@@ -137,32 +227,32 @@ func (n *memoryChangedNotifier) fire(seq uint64) {
 		return
 	}
 	if n.inflight > 0 {
-		// Do not run two Hub.Notify writes at once: if the previous write is slow, keep the
-		// latest pending generation and retry after another short coalescing window.
-		n.timerSeq++
-		nextSeq := n.timerSeq
-		delay := n.debounce
-		if delay <= 0 {
-			delay = memoryChangedDebounce
+		if n.timer != nil {
+			n.timer.Stop()
 		}
-		n.timer = time.AfterFunc(delay, func() { n.fire(nextSeq) })
+		n.timer = nil
+		n.redeliver = true
 		n.mu.Unlock()
 		return
 	}
-	p := n.pending
-	hub := n.hub
-	sender := n.sender
-	n.pendingSet = false
-	n.timer = nil
-	n.inflight++
-	n.mu.Unlock()
+	for {
+		d := n.beginDeliveryLocked()
+		n.mu.Unlock()
 
-	n.deliver(sender, hub, p)
+		n.deliver(d.sender, d.hub, d.params)
 
-	n.mu.Lock()
-	n.inflight--
-	n.finishLocked()
-	n.mu.Unlock()
+		n.mu.Lock()
+		n.endDeliveryLocked(d)
+		if !n.closed && n.pendingSet && n.redeliver {
+			// A timer fired while the previous send was blocked. Send the newest pending generation
+			// immediately and serially in this same goroutine.
+			n.redeliver = false
+			continue
+		}
+		n.finishLocked()
+		n.mu.Unlock()
+		return
+	}
 }
 
 func (n *memoryChangedNotifier) deliver(sender memoryChangedSendFunc, hub *ext.Hub, p memoryChangedParams) {
@@ -194,9 +284,13 @@ func sendMemoryChangedToHub(hub *ext.Hub, p memoryChangedParams) (err error) {
 // finishLocked closes the current idle waiter only after both the pending timer and the in-flight
 // send are done. A notify that arrived during the send leaves pendingSet true and keeps it open.
 func (n *memoryChangedNotifier) finishLocked() {
-	if n.inflight == 0 && !n.pendingSet && n.idleCh != nil {
-		close(n.idleCh)
-		n.idleCh = nil
+	if n.inflight == 0 && !n.pendingSet {
+		n.redeliver = false
+		n.pendingSince = time.Time{}
+		if n.idleCh != nil {
+			close(n.idleCh)
+			n.idleCh = nil
+		}
 	}
 }
 
@@ -226,34 +320,39 @@ func (n *memoryChangedNotifier) waitIdle(ctx context.Context) bool {
 }
 
 // flush sends the latest pending event immediately, bypassing the remaining debounce, and then
-// waits for quiescence. It is used by tests and is safe to call concurrently with notify.
+// waits for quiescence. If a send is in flight it waits for that exact delivery to finish before
+// retrying, so concurrent callers cannot sleep until the debounce timer or time out spuriously.
 func (n *memoryChangedNotifier) flush(ctx context.Context) bool {
 	if n == nil {
 		return true
 	}
 	for {
 		n.mu.Lock()
+		if n.inflight > 0 {
+			done := n.inflightDone
+			n.mu.Unlock()
+			if done == nil {
+				continue
+			}
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return false
+			}
+			continue
+		}
 		if n.closed {
 			n.mu.Unlock()
-			return n.waitIdle(ctx)
+			return true
 		}
-		if n.pendingSet && n.inflight == 0 {
-			p := n.pending
-			hub := n.hub
-			sender := n.sender
-			n.pendingSet = false
-			n.timerSeq++
-			if n.timer != nil {
-				n.timer.Stop()
-				n.timer = nil
-			}
-			n.inflight++
+		if n.pendingSet {
+			d := n.beginDeliveryLocked()
 			n.mu.Unlock()
 
-			n.deliver(sender, hub, p)
+			n.deliver(d.sender, d.hub, d.params)
 
 			n.mu.Lock()
-			n.inflight--
+			n.endDeliveryLocked(d)
 			n.finishLocked()
 			n.mu.Unlock()
 			continue
@@ -281,6 +380,7 @@ func (n *memoryChangedNotifier) close() {
 		n.timer = nil
 	}
 	n.pendingSet = false
+	n.redeliver = false
 	ch := n.idleCh
 	idle := n.inflight == 0
 	if idle && ch != nil {

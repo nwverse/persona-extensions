@@ -192,7 +192,9 @@ func (a *app) onLiveDeltaRestoreLocked(ev store.LiveDeltaEvent) {
 	_ = a.mutatePortraitLocked(func(_ *store.State, pt *portrait.Portrait, _ string) (bool, error) {
 		return pt.RemoveLineageTombstone(ledgerRef, evIDs, textFP) > 0, nil
 	})
-	a.invalidateMemoryCaches("restore")
+	// Runs inside the primary drain transaction: drop local projections only. The outer caller notifies after
+	// state.json has been saved and published successfully.
+	a.invalidateLocalMemoryCaches()
 }
 
 // buildLiveDeltaTombstoneEvents resolves target lineages strictly lock-free (never acquiring c.runMu or c.St.Lock())

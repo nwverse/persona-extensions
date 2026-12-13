@@ -259,13 +259,10 @@ type memorySourceCache struct {
 	aliasSF          sfGroup[carrierAliasCacheKey, carrierAliasResult]
 }
 
-// invalidateMemoryCaches drops every process-local projection of memory.entries and then asks the
-// hub to drop its own cached read. Callers invoke it only after the underlying durable write (state
-// save, live-delta append, ledger/overview/portrait sidecar save, or an applied configuration change)
-// has completed. The optional reason is a short stable label for the hub event; the first one wins.
-// The hub notification is coalesced and asynchronous, so this stays O(1) and safe to call while the
-// caller holds the store lock.
-func (a *app) invalidateMemoryCaches(reason ...string) {
+// invalidateLocalMemoryCaches drops every process-local projection of memory.entries without sending a hub
+// notification. Internal write steps that run before the primary state save/publish use this while holding the
+// store lock; the outer committed operation then calls invalidateMemoryCaches after the durable commit.
+func (a *app) invalidateLocalMemoryCaches() {
 	if a == nil {
 		return
 	}
@@ -299,6 +296,18 @@ func (a *app) invalidateMemoryCaches(reason ...string) {
 	a.selfCardFreezeCache = nil
 	a.selfCardFreezeMu.Unlock()
 	a.clearWireApplicabilityAudit()
+}
+
+// invalidateMemoryCaches drops local projections and then asks the hub to drop its cached read. Callers invoke
+// it only after the underlying durable write (state save/publish, live-delta append, ledger/overview/portrait
+// sidecar save, or an applied configuration change) has completed. The optional reason is a short stable label
+// for the hub event; the first one wins. The hub notification is coalesced and asynchronous, so this stays O(1)
+// and safe to call while the caller holds the store lock.
+func (a *app) invalidateMemoryCaches(reason ...string) {
+	if a == nil {
+		return
+	}
+	a.invalidateLocalMemoryCaches()
 	why := ""
 	if len(reason) > 0 {
 		why = reason[0]

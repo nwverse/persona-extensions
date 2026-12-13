@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/exttest"
 )
 
 func memoryNotifyTestContext(t *testing.T) context.Context {
@@ -23,7 +24,7 @@ func memoryNotifyTestContext(t *testing.T) context.Context {
 
 func newCoalescingMemoryNotifier(t *testing.T, sender memoryChangedSendFunc) *memoryChangedNotifier {
 	t.Helper()
-	n := &memoryChangedNotifier{debounce: time.Hour}
+	n := &memoryChangedNotifier{debounce: time.Hour, maxWait: time.Hour}
 	n.setSender(sender)
 	t.Cleanup(n.close)
 	return n
@@ -235,6 +236,7 @@ func TestMemoryChangedNilAndUninitializedHubDegrade(t *testing.T) {
 	// ext.Hub{}.p is nil; the production wrapper recovers that panic.
 	a := &app{hub: &ext.Hub{}}
 	a.memoryNotify.debounce = time.Millisecond
+	a.memoryNotify.enable(a.hub)
 	a.notifyMemoryChanged("mark_wrong")
 	ctx := memoryNotifyTestContext(t)
 	if !a.memoryNotify.waitIdle(ctx) {
@@ -322,6 +324,7 @@ func TestMemoryChangedReasonNormalization(t *testing.T) {
 		"mark_wrong":            "mark_wrong",
 		"  rule_update  ":       "rule_update",
 		strings.Repeat("x", 90): strings.Repeat("x", memoryChangedReasonMax),
+		strings.Repeat("界", 90): strings.Repeat("界", memoryChangedReasonMax),
 	}
 	for input, want := range cases {
 		if got := normalizeMemoryChangedReason(input); got != want {
@@ -352,5 +355,338 @@ func TestMemoryChangedCloseCancelsPendingAndLaterNotify(t *testing.T) {
 	}
 	if got := calls.Load(); got != 0 {
 		t.Fatalf("notify after close sent %d events", got)
+	}
+}
+
+func waitMemoryNotifyCondition(t *testing.T, what string, fn func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if fn() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func TestMemoryChangedDisabledUntilEnable(t *testing.T) {
+	var calls atomic.Int32
+	n := &memoryChangedNotifier{debounce: time.Hour, maxWait: time.Hour}
+	n.mu.Lock()
+	n.sender = func(memoryChangedParams) error {
+		calls.Add(1)
+		return nil
+	}
+	n.mu.Unlock()
+	t.Cleanup(n.close)
+
+	n.notify(nil, "curate")
+	if got := n.generation.Load(); got != 0 {
+		t.Fatalf("disabled notifier consumed generation %d", got)
+	}
+	n.mu.Lock()
+	pending := n.pendingSet
+	n.mu.Unlock()
+	if pending {
+		t.Fatal("disabled notifier queued a cold-start event")
+	}
+
+	n.enable(nil)
+	n.notify(nil, "curate")
+	if got := n.generation.Load(); got != 1 {
+		t.Fatalf("enabled generation = %d, want 1", got)
+	}
+	ctx := memoryNotifyTestContext(t)
+	if !n.flush(ctx) {
+		t.Fatal("flush timed out")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("enabled sender calls = %d, want 1", got)
+	}
+}
+
+func TestInvalidateLocalMemoryCachesDoesNotNotify(t *testing.T) {
+	a := &app{}
+	a.memCache.gen = 7
+	var calls atomic.Int32
+	a.memoryNotify.setSender(func(memoryChangedParams) error {
+		calls.Add(1)
+		return nil
+	})
+	a.memoryNotify.debounce = time.Hour
+	a.memoryNotify.maxWait = time.Hour
+	t.Cleanup(a.memoryNotify.close)
+
+	a.invalidateLocalMemoryCaches()
+	if got := a.memCacheGeneration(); got != 8 {
+		t.Fatalf("local generation = %d, want 8", got)
+	}
+	if got := a.memoryNotify.generation.Load(); got != 0 {
+		t.Fatalf("local-only invalidation consumed generation %d", got)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("local-only invalidation sent %d events", got)
+	}
+
+	a.invalidateMemoryCaches("mark_wrong")
+	ctx := memoryNotifyTestContext(t)
+	if !a.memoryNotify.flush(ctx) {
+		t.Fatal("flush timed out")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("committed invalidation sent %d events, want 1", got)
+	}
+}
+
+func TestMemoryChangedFireRedeliversLatestWhileInflight(t *testing.T) {
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	fireDone := make(chan struct{})
+
+	var mu sync.Mutex
+	var sent []uint64
+	active, maxActive := 0, 0
+
+	n := &memoryChangedNotifier{debounce: time.Hour, maxWait: time.Hour}
+	n.setSender(func(p memoryChangedParams) error {
+		mu.Lock()
+		active++
+		if active > maxActive {
+			maxActive = active
+		}
+		sent = append(sent, p.DataGeneration)
+		block := p.DataGeneration == 1
+		mu.Unlock()
+		if block {
+			close(firstStarted)
+			<-releaseFirst
+		}
+		mu.Lock()
+		active--
+		mu.Unlock()
+		return nil
+	})
+	t.Cleanup(n.close)
+	ctx := memoryNotifyTestContext(t)
+
+	n.notify(nil, "mark_wrong")
+	n.mu.Lock()
+	firstSeq := n.timerSeq
+	n.mu.Unlock()
+	go func() {
+		n.fire(firstSeq)
+		close(fireDone)
+	}()
+	select {
+	case <-firstStarted:
+	case <-ctx.Done():
+		t.Fatal("first send did not start")
+	}
+
+	const laterChanges = 8
+	for i := 0; i < laterChanges; i++ {
+		n.notify(nil, "delta")
+	}
+	n.mu.Lock()
+	latestSeq := n.timerSeq
+	n.mu.Unlock()
+	redeliverReturned := make(chan struct{})
+	go func() {
+		n.fire(latestSeq)
+		close(redeliverReturned)
+	}()
+	select {
+	case <-redeliverReturned:
+	case <-ctx.Done():
+		t.Fatal("fire while another send was in flight did not return")
+	}
+
+	close(releaseFirst)
+	select {
+	case <-fireDone:
+	case <-ctx.Done():
+		t.Fatal("serial redelivery did not finish")
+	}
+	if !n.waitIdle(ctx) {
+		t.Fatal("notifier did not become idle")
+	}
+
+	mu.Lock()
+	got := append([]uint64(nil), sent...)
+	peak := maxActive
+	mu.Unlock()
+	if peak != 1 {
+		t.Fatalf("peak concurrent sends = %d, want 1", peak)
+	}
+	wantLast := uint64(1 + laterChanges)
+	if len(got) != 2 || got[0] != 1 || got[1] != wantLast {
+		t.Fatalf("sent generations = %v, want [1 %d]", got, wantLast)
+	}
+}
+
+func TestMemoryChangedCloseWithInflightSend(t *testing.T) {
+	t.Run("converges_after_release", func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		fireDone := make(chan struct{})
+		n := &memoryChangedNotifier{debounce: time.Hour, maxWait: time.Hour}
+		n.setSender(func(memoryChangedParams) error {
+			close(started)
+			<-release
+			return nil
+		})
+		t.Cleanup(n.close)
+
+		n.notify(nil, "delta")
+		n.mu.Lock()
+		seq := n.timerSeq
+		n.mu.Unlock()
+		go func() {
+			n.fire(seq)
+			close(fireDone)
+		}()
+		<-started
+
+		closeDone := make(chan struct{})
+		go func() {
+			n.close()
+			close(closeDone)
+		}()
+		waitMemoryNotifyCondition(t, "close to mark the notifier closed", func() bool {
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			return n.closed
+		})
+		close(release)
+		select {
+		case <-closeDone:
+		case <-time.After(time.Second):
+			t.Fatal("close did not converge after the in-flight send returned")
+		}
+		select {
+		case <-fireDone:
+		case <-time.After(time.Second):
+			t.Fatal("fire goroutine did not exit")
+		}
+	})
+
+	t.Run("bounded_timeout_then_send_finishes", func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		fireDone := make(chan struct{})
+		n := &memoryChangedNotifier{debounce: time.Hour, maxWait: time.Hour}
+		n.setSender(func(memoryChangedParams) error {
+			close(started)
+			<-release
+			return nil
+		})
+		t.Cleanup(n.close)
+
+		n.notify(nil, "delta")
+		n.mu.Lock()
+		seq := n.timerSeq
+		n.mu.Unlock()
+		go func() {
+			n.fire(seq)
+			close(fireDone)
+		}()
+		<-started
+
+		closeDone := make(chan struct{})
+		begin := time.Now()
+		go func() {
+			n.close()
+			close(closeDone)
+		}()
+		select {
+		case <-closeDone:
+		case <-time.After(time.Second):
+			t.Fatal("close blocked beyond its bounded wait")
+		}
+		if elapsed := time.Since(begin); elapsed > time.Second {
+			t.Fatalf("close took %s, want a bounded wait", elapsed)
+		}
+		select {
+		case <-fireDone:
+			t.Fatal("fire exited while its sender was still blocked")
+		default:
+		}
+
+		close(release)
+		select {
+		case <-fireDone:
+		case <-time.After(time.Second):
+			t.Fatal("fire goroutine did not exit after release")
+		}
+	})
+}
+
+func TestMemoryChangedMaxWaitCapsContinuousDebounce(t *testing.T) {
+	var calls atomic.Int32
+	n := &memoryChangedNotifier{debounce: time.Hour, maxWait: 20 * time.Millisecond}
+	n.setSender(func(memoryChangedParams) error {
+		calls.Add(1)
+		return nil
+	})
+	t.Cleanup(n.close)
+
+	n.notify(nil, "delta")
+	n.notify(nil, "delta") // the pending event has already waited; maxWait caps this timer
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if !n.waitIdle(ctx) {
+		t.Fatal("maxWait-capped notification was not delivered")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("sender calls = %d, want 1", got)
+	}
+}
+
+func TestMemoryChangedExtServeEmitsWireFrame(t *testing.T) {
+	var hub *ext.Hub
+	initialized := make(chan struct{})
+	prog := ext.Program{
+		ID:       "enkeep-memory",
+		Version:  "test",
+		Manifest: manifest,
+		Init: func(_ context.Context, _ *ext.Init, h *ext.Hub) (map[string]any, error) {
+			hub = h
+			close(initialized)
+			return nil, nil
+		},
+	}
+	host := exttest.Start(t, manifest, exttest.Serve(t, prog))
+	select {
+	case <-initialized:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ext.Serve initialize did not complete")
+	}
+
+	n := &memoryChangedNotifier{debounce: time.Hour, maxWait: time.Hour}
+	n.enable(hub)
+	t.Cleanup(n.close)
+	n.notify(hub, "mark_wrong")
+	ctx := memoryNotifyTestContext(t)
+	if !n.flush(ctx) {
+		t.Fatal("flush timed out")
+	}
+
+	var event exttest.Event
+	waitMemoryNotifyCondition(t, "memory.changed frame", func() bool {
+		for _, ev := range host.Events() {
+			if ev.Name == memoryChangedEventName {
+				event = ev
+				return true
+			}
+		}
+		return false
+	})
+	var got memoryChangedParams
+	if err := json.Unmarshal(event.Params, &got); err != nil {
+		t.Fatalf("decode event params %s: %v", event.Params, err)
+	}
+	if got.Contribution != "memory" || got.DataGeneration != 1 || got.Reason != "mark_wrong" {
+		t.Fatalf("unexpected wire params: %+v", got)
 	}
 }
