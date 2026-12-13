@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -113,6 +114,7 @@ func (s *service) load(dir string, meta Doc) (*character, error) {
 	c.variant.Store(int32(max(0, p.VariantIndex(text(meta["variant"])))))
 	budget := 80. / float64(s.app.cfg.Max)
 	sides, sizes := Doc{}, Doc{}
+	var over []string
 	c.quality = Doc{"budget_ms": budget, "sizes": sizes, "sides": sides}
 	for _, wh := range [][2]int{{c.square(512), c.square(512)}, {c.square(720), c.square(720)}, {448, 768}} {
 		w, h := wh[0], wh[1]
@@ -123,26 +125,30 @@ func (s *service) load(dir string, meta Doc) (*character, error) {
 		if err != nil {
 			return nil, err
 		}
-		r := rig.NewRenderer(v.pack)
-		a := rig.NewAnimator(v.pack, 25, 33, 0)
-		yuv := make([]byte, w*h*3/2)
-		start := time.Now()
-		for range 8 {
-			img := r.Render(a.Step("X", 0))
-			i420(yuv, img.Pix, w, h)
+		render, encode := s.selfTest(v)
+		metric := Doc{"render_ms": render}
+		// Opus, RTP and the room add about a millisecond a frame. Without the
+		// codec (tests), allow for the encoder by size as well.
+		estimate := render + 1
+		if encode > 0 {
+			metric["encode_ms"] = encode
+			estimate += encode
+		} else {
+			estimate += 6 * float64(w*h) / (448 * 768)
 		}
-		ms := float64(time.Since(start).Microseconds()) / 8000
-		// Include a conservative allowance for encoding, audio and RTP. Unlike
-		// the old external worker this loop already measures colour conversion.
-		estimate := ms + 6*float64(w*h)/(448*768)
-		metric := Doc{"render_ms": ms, "estimate_ms": estimate}
+		metric["estimate_ms"] = estimate
+		key := fmt.Sprintf("%dx%d", w, h)
+		if estimate > budget {
+			metric["over_budget"] = true
+			over = append(over, key)
+		}
 		if w == h {
 			sides[strconv.Itoa(w)] = metric
 			if c.side == 0 || estimate <= budget {
 				c.side = w
 			}
 		} else {
-			sizes["448x768"] = metric
+			sizes[key] = metric
 			c.quality["ms_per_mpx"] = estimate * 1e6 / float64(w*h)
 		}
 	}
@@ -151,9 +157,97 @@ func (s *service) load(dir string, meta Doc) (*character, error) {
 		c.quality["fixed"] = true
 	}
 	c.quality["pick"] = c.side
+	c.quality["over_budget"] = over
+	if len(over) > 0 {
+		log.Printf("avatar2d: pack %s: self-test estimates more than %.1f ms a frame at %s; calls that ask for these sizes still get them", p.ID, budget, strings.Join(over, ", "))
+	}
 	return c, nil
 }
-func (c *character) selectView(video Doc) (*view, Doc, error) {
+
+// Frames for the self-test: a reply with mouth shapes held for two frames
+// each and the head moving with them, a nod, then a blink and idle motion
+// after the reply. A still pose renders and encodes cheaper than a call.
+func selfTestStates(p *rig.Pack, n int) []rig.State {
+	a := rig.NewAnimator(p, 25, 33, 0)
+	a.ReplyStarted()
+	a.Expression("nod", 1, -1, 0, "")
+	mouths := []string{"A", "O", "X", "I", "E", "U", "X", "A"}
+	out := make([]rig.State, 0, n)
+	for i := range n {
+		if i == n*5/8 {
+			a.ReplyEnded()
+			a.Expression("blink", 1, -1, a.Frame, "")
+		}
+		mouth := mouths[i/2%len(mouths)]
+		if i >= n*5/8 {
+			mouth = "X"
+		}
+		out = append(out, a.Step(mouth, .3+.6*float64(i%3)/2))
+	}
+	return out
+}
+
+// selfTestFrames frames are rendered, converted and, when the codec is
+// loaded, encoded at 25 frames a second. Between frames the CPU idles as in a
+// call, and a frame then costs far more than in a tight loop, so pacing is
+// what makes the estimate match a call. A call's cost is an average, so this
+// returns mean milliseconds without the first two frames (new buffers and
+// the key frame) and the slowest two.
+var selfTestFrames, selfTestPace = 16, 40 * time.Millisecond
+
+func (s *service) selfTest(v *view) (render, encode float64) {
+	w, h := v.pack.W, v.pack.H
+	r := rig.NewRenderer(v.pack)
+	yuv := make([]byte, w*h*3/2)
+	var enc *codec.Encoder
+	if s.lib != nil {
+		if e, err := s.lib.New(w, h, 25); err == nil {
+			enc = e
+			defer enc.Close()
+		}
+	}
+	states := selfTestStates(v.pack, selfTestFrames)
+	renders, encodes := make([]float64, len(states)), make([]float64, len(states))
+	start := time.Now()
+	for i, st := range states {
+		time.Sleep(time.Until(start.Add(time.Duration(i) * selfTestPace)))
+		t0 := time.Now()
+		i420(yuv, r.Render(st).Pix, w, h)
+		t1 := time.Now()
+		if enc != nil {
+			if _, err := enc.Encode(yuv); err != nil {
+				enc = nil
+			}
+		}
+		renders[i] = float64(t1.Sub(t0)) / 1e6
+		encodes[i] = float64(time.Since(t1)) / 1e6
+	}
+	render = typical(renders)
+	if enc != nil {
+		encode = typical(encodes)
+	}
+	return render, encode
+}
+func typical(ms []float64) float64 {
+	if len(ms) > 4 {
+		ms = ms[2:]
+	}
+	ms = slices.Clone(ms)
+	slices.Sort(ms)
+	if len(ms) > 4 {
+		ms = ms[:len(ms)-2]
+	}
+	sum := 0.
+	for _, v := range ms {
+		sum += v
+	}
+	return sum / float64(len(ms))
+}
+
+// selectView picks the size of a call. A size the caller asks for is never
+// reduced for CPU: the estimate is returned so that an over-budget call can
+// be logged and reported instead.
+func (c *character) selectView(video Doc) (*view, Doc, float64, error) {
 	w, h := integer(video["width"]), integer(video["height"])
 	var reasons []string
 	from := []any{video["width"], video["height"]}
@@ -172,15 +266,10 @@ func (c *character) selectView(video Doc) (*view, Doc, error) {
 		}
 		w &^= 15
 		h &^= 15
-		scale := func(f float64) { w = max(64, int(float64(w)*f)&^15); h = max(64, int(float64(h)*f)&^15) }
 		if max(w, h) > 2048 {
-			scale(2048 / float64(max(w, h)))
+			f := 2048 / float64(max(w, h))
+			w, h = max(64, int(float64(w)*f)&^15), max(64, int(float64(h)*f)&^15)
 			reasons = append(reasons, "max_size")
-		}
-		est := c.quality["ms_per_mpx"].(float64) * float64(w*h) / 1e6
-		if budget := c.quality["budget_ms"].(float64); est > budget {
-			scale(math.Sqrt(budget / est))
-			reasons = append(reasons, "cpu_budget")
 		}
 	}
 	var capped Doc
@@ -188,7 +277,7 @@ func (c *character) selectView(video Doc) (*view, Doc, error) {
 		capped = Doc{"from": from, "reason": strings.Join(reasons, "+")}
 	}
 	v, err := c.view(w, h)
-	return v, capped, err
+	return v, capped, c.quality["ms_per_mpx"].(float64) * float64(w*h) / 1e6, err
 }
 
 type counters struct{ frames, analysis, render atomic.Int64 }
@@ -204,19 +293,23 @@ func (c *counters) cpu() Doc {
 }
 
 type service struct {
-	app       *app
-	lib       *codec.Library
-	key       string
-	started   time.Time
-	store     *store.Store
-	stats     counters
-	mutations sync.Mutex
-	active    atomic.Pointer[character]
-	mu        sync.Mutex
-	calls     map[string]*session
-	recent    []Doc
-	historyMu sync.Mutex
-	statsPath string
+	app     *app
+	lib     *codec.Library
+	key     string
+	started time.Time
+	store   *store.Store
+	stats   counters
+	// launches whose estimate was over the CPU budget
+	overBudget atomic.Int64
+	mutations  sync.Mutex
+	active     atomic.Pointer[character]
+	mu         sync.Mutex
+	calls      map[string]*session
+	recent     []Doc
+	historyMu  sync.Mutex
+	statsPath  string
+	othersMu   sync.Mutex
+	others     []loaded
 }
 
 func (s *service) sessions() []*session {
@@ -318,12 +411,36 @@ func (s *service) resolve(id string) (*character, error) {
 		if item["id"] == id && item["source"] != "local" {
 			n := integer(item["version"])
 			if n > 0 && filepath.IsLocal(id) && filepath.Base(id) == id && id != "." {
-				return s.load(filepath.Join(s.app.data, "packs", id, strconv.Itoa(n)), item)
+				return s.other(filepath.Join(s.app.data, "packs", id, strconv.Itoa(n)), item)
 			}
 		}
 	}
 	return nil, errors.New("unknown avatar_id")
 }
+
+// other loads a library pack that is not the active one. Versions never
+// change on disk, so the last two stay loaded and their self-test is paid once.
+func (s *service) other(dir string, meta Doc) (*character, error) {
+	s.othersMu.Lock()
+	defer s.othersMu.Unlock()
+	for _, o := range s.others {
+		if o.dir == dir {
+			return o.c, nil
+		}
+	}
+	c, err := s.load(dir, meta)
+	if err != nil {
+		return nil, err
+	}
+	s.others = append(s.others[max(0, len(s.others)-1):], loaded{dir, c})
+	return c, nil
+}
+
+type loaded struct {
+	dir string
+	c   *character
+}
+
 func (s *service) launch(w http.ResponseWriter, r *http.Request) {
 	var body launchRequest
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10)).Decode(&body) != nil || body.Room == "" || body.Token == "" || body.URL == "" {
@@ -344,11 +461,12 @@ func (s *service) launch(w http.ResponseWriter, r *http.Request) {
 	if i < 0 {
 		i = int(c.variant.Load())
 	}
-	v, cap, err := c.selectView(body.Video)
+	v, cap, estimate, err := c.selectView(body.Video)
 	if err != nil {
 		refuse(w, 400, "invalid video size")
 		return
 	}
+	budget := c.quality["budget_ms"].(float64)
 	s.mu.Lock()
 	if s.calls[body.Room] != nil {
 		s.mu.Unlock()
@@ -374,9 +492,16 @@ func (s *service) launch(w http.ResponseWriter, r *http.Request) {
 		swaps:     make(chan change, 1),
 		limiter:   rate.NewLimiter(10, 10),
 	}
+	if estimate > budget {
+		call.overBudget = estimate
+		s.overBudget.Add(1)
+	}
 	call.current.Store(v)
 	s.calls[body.Room] = call
 	s.mu.Unlock()
+	if estimate > budget {
+		log.Printf("avatar2d: call at %dx%d estimated at %.1f ms a frame, over the %.1f ms budget; sending the size asked for", v.pack.W, v.pack.H, estimate, budget)
+	}
 	go s.serveCall(call)
 	out := Doc{"width": v.pack.W, "height": v.pack.H}
 	if cap != nil {
@@ -396,7 +521,10 @@ func (s *service) serveCall(c *session) {
 		s.mu.Unlock()
 		s.record(c.report(reason))
 	}()
-	if err := c.run(); err != nil {
+	// A session ended by the voice side (DELETE, a deleted room, the agent
+	// leaving) while it was still joining makes the join fail. That is how
+	// the call ended, not an error.
+	if err := c.run(); err != nil && c.ctx.Err() == nil {
 		reason = "error"
 	}
 }
@@ -426,7 +554,7 @@ func (s *service) poster(w http.ResponseWriter, r *http.Request) {
 			video[k] = n
 		}
 	}
-	v, _, err := c.selectView(video)
+	v, _, _, err := c.selectView(video)
 	if err != nil {
 		refuse(w, 400, "invalid video size")
 		return
@@ -472,12 +600,13 @@ func (s *service) status(management, detail bool) Doc {
 		d["service"] = Doc{"url": "http://" + s.app.cfg.Listen + "/launch", "key_set": s.key != ""}
 		d["active"] = Doc{"pack": p.ID, "version": c.meta["version"], "label": p.Label, "source": c.meta["source"], "variant": vs[i]["id"], "size": size, "canvas": canvas}
 		d["quality"] = c.quality
+		d["over_budget_calls"] = s.overBudget.Load()
 		d["library"] = s.store.Usage()
 		d["recent_calls"] = s.history(5)
 	} else {
 		d["model"], d["avatar_id"], d["marker"], d["pid"], d["up_s"], d["renderer"] = "rig2d", p.ID, s.app.marker, os.Getpid(), time.Since(s.started).Seconds(), "rig2d-cpu"
 		d["pack"] = Doc{"id": p.ID, "version": c.meta["version"], "canvas": canvas}
-		d["video"] = Doc{"square": size, "default": []int{448, 768}, "ms_per_mpx": c.quality["ms_per_mpx"], "budget_ms": c.quality["budget_ms"]}
+		d["video"] = Doc{"square": size, "default": []int{448, 768}, "ms_per_mpx": c.quality["ms_per_mpx"], "budget_ms": c.quality["budget_ms"], "over_budget": c.quality["over_budget"], "over_budget_calls": s.overBudget.Load()}
 	}
 	return d
 }

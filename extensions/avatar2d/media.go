@@ -98,10 +98,12 @@ type session struct {
 	started   time.Time
 	swaps     chan change
 	limiter   *rate.Limiter
-	mu        sync.Mutex // guards the receive timeline; only the media loop owns the animator
-	queue     []*segment
-	clear     bool
-	pending   []command
+	// the CPU estimate when it was over the budget at launch
+	overBudget float64
+	mu         sync.Mutex // guards the receive timeline; only the media loop owns the animator
+	queue      []*segment
+	clear      bool
+	pending    []command
 }
 
 func (s *session) sender() string {
@@ -545,46 +547,43 @@ func (p *player) frame() {
 // BT.601 limited range. Chroma is averaged over each 2x2 luma block.
 func i420(dst, src []byte, w, h int) {
 	n := w * h
-	uv := n
+	half := w / 2
 	// Adjacent flat blocks share luma and chroma. Reuse the conversion
 	// only when all four RGBA pixels are bit-for-bit equal.
 	var last uint64
-	var luma uint16
-	var cb, cr byte
+	var luma, cb, cr byte
 	valid := false
-	for y := 0; y < h; y += 2 {
-		for x := 0; x < w; x += 2 {
-			k := y*w + x
-			top := binary.LittleEndian.Uint64(src[k*4:])
-			bottom := binary.LittleEndian.Uint64(src[(k+w)*4:])
+	for y := 0; y+1 < h; y += 2 {
+		s0, s1 := src[y*w*4:][:w*4], src[(y+1)*w*4:][:w*4]
+		y0, y1 := dst[y*w:][:w], dst[(y+1)*w:][:w]
+		u, v := dst[n+y/2*half:][:half], dst[n+n/4+y/2*half:][:half]
+		for x := 0; x+1 < w; x += 2 {
+			top := binary.LittleEndian.Uint64(s0[x*4:])
+			bottom := binary.LittleEndian.Uint64(s1[x*4:])
 			if top == bottom && uint32(top) == uint32(top>>32) {
 				if !valid || top != last {
 					r, g, b := int(byte(top)), int(byte(top>>8)), int(byte(top>>16))
-					luma = uint16(16+((66*r+129*g+25*b+128)>>8)) * 257
+					luma = byte(16 + ((66*r + 129*g + 25*b + 128) >> 8))
 					cb = byte(128 + ((-38*r - 74*g + 112*b + 128) >> 8))
 					cr = byte(128 + ((112*r - 94*g - 18*b + 128) >> 8))
 					last = top
 					valid = true
 				}
-				binary.LittleEndian.PutUint16(dst[k:], luma)
-				binary.LittleEndian.PutUint16(dst[k+w:], luma)
-				dst[uv] = cb
-				dst[uv+n/4] = cr
-				uv++
+				y0[x], y0[x+1], y1[x], y1[x+1] = luma, luma, luma, luma
+				u[x/2], v[x/2] = cb, cr
 				continue
 			}
-			r, g, b := 0, 0, 0
-			for _, i := range [4]int{y*w + x, y*w + x + 1, (y+1)*w + x, (y+1)*w + x + 1} {
-				c := src[i*4:]
-				a, d, e := int(c[0]), int(c[1]), int(c[2])
-				dst[i] = byte(16 + ((66*a + 129*d + 25*e + 128) >> 8))
-				r += a
-				g += d
-				b += e
-			}
-			dst[uv] = byte(128 + ((-38*r - 74*g + 112*b + 512) >> 10))
-			dst[uv+n/4] = byte(128 + ((112*r - 94*g - 18*b + 512) >> 10))
-			uv++
+			r0, g0, b0 := int(byte(top)), int(byte(top>>8)), int(byte(top>>16))
+			r1, g1, b1 := int(byte(top>>32)), int(byte(top>>40)), int(byte(top>>48))
+			r2, g2, b2 := int(byte(bottom)), int(byte(bottom>>8)), int(byte(bottom>>16))
+			r3, g3, b3 := int(byte(bottom>>32)), int(byte(bottom>>40)), int(byte(bottom>>48))
+			y0[x] = byte(16 + ((66*r0 + 129*g0 + 25*b0 + 128) >> 8))
+			y0[x+1] = byte(16 + ((66*r1 + 129*g1 + 25*b1 + 128) >> 8))
+			y1[x] = byte(16 + ((66*r2 + 129*g2 + 25*b2 + 128) >> 8))
+			y1[x+1] = byte(16 + ((66*r3 + 129*g3 + 25*b3 + 128) >> 8))
+			r, g, b := r0+r1+r2+r3, g0+g1+g2+g3, b0+b1+b2+b3
+			u[x/2] = byte(128 + ((-38*r - 74*g + 112*b + 512) >> 10))
+			v[x/2] = byte(128 + ((112*r - 94*g - 18*b + 512) >> 10))
 		}
 	}
 }

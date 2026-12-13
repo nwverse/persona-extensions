@@ -4,7 +4,7 @@
 
 This extension (id `avatar2d`) gives the [Realtime Voice](../../extensions/voice/README.md) extension an avatar service that runs on the hub's own CPU. It draws a talking 2D character from a character pack: a base picture plus eye and mouth sprites, with small mesh warps for breathing and head motion. During a call it reads the reply audio, picks mouth shapes from it, adds blinks, idle motion and expressions, and publishes the video into the call's LiveKit room as the avatar participant. It needs no GPU and no cloud service.
 
-This page describes version 0.1.0. When the manifest shown in the install preview disagrees with this page, the manifest wins.
+This page describes version 0.1.1. When the manifest shown in the install preview disagrees with this page, the manifest wins.
 
 | Extension point | Contribution | Behavior |
 | --- | --- | --- |
@@ -63,7 +63,7 @@ On the page, tap a pack for its details: 设为当前 makes it active from the n
 | **本机角色包目录** (`pack_path`) | empty | A pack directory on the hub's machine, used instead of the library. |
 | **服务地址** (`listen`) | `127.0.0.1:18790` | Where the contract service listens: `127.0.0.1` or `localhost` with a port from 1024 to 65535, nothing else. Change the voice extension's **数字人服务** with it. When another program already holds the port, the engine is not started: the page names the address and the extension tries again on its backoff. |
 | **同时通话数** (`max_sessions`) | 4 | At most this many calls get an avatar at once (1 to 8). |
-| **画面** (`quality`) | `auto` | The size of calls that ask for no size: square `512`, `720`, or `auto`, which picks one by a CPU self-test at start, at 25 frames a second. A call that asks for a size (below) gets that size instead. |
+| **画面** (`quality`) | `auto` | The size of calls that ask for no size: square `512`, `720`, or `auto`, which picks `720` when the CPU self-test at start estimates it within the budget below, otherwise `512`. A call that asks for a size (below) gets that size instead. |
 | **启用 OpenH264 视频编码** (`openh264_enabled`) | on | Enable or disable OpenH264 Video Codec provided by Cisco Systems, Inc. |
 | **本机 OpenH264 动态库路径** (`openh264_path`) | empty | Absolute path to a verified Cisco 2.7.0 library instead of downloading it. |
 
@@ -71,7 +71,9 @@ A change restarts the extension, and with it the engine; a call in progress ends
 
 ### Picture size
 
-The launch request's `video` object may carry `width` and `height` (multiples of 16) next to `max_side`, `fps` and `codec`. With both, the call is rendered and encoded at exactly that size, for example 448 × 768 (portrait, 7:12): a crop of the character's canvas at that aspect, framed by the pack's `poster.crop`, scaled to the size. Without them the call is square as before (the size above, or `max_side` when smaller). The answer says what will be sent: `"video": {"width": 448, "height": 768}`. When the size had to change it adds `"capped": {"from": [w, h], "reason": …}`: `multiple_of_16` (rounded down), `max_size` (a side above 2048) or `cpu_budget` (the start-up self-test estimates more than half a core per call at 25 frames a second, the share of the extension's 2 cores at 4 calls; scaled down keeping the aspect). The poster takes the same `?width=&height=` and is then the first frame of such a call, pixel for pixel; without them it is square. 448 × 768 and the square size are prepared when the engine starts, so the first call at either size starts as fast as any other.
+The launch request's `video` object may carry `width` and `height` (multiples of 16) next to `max_side`, `fps` and `codec`. With both, the call is rendered and encoded at exactly that size, for example 448 × 768 (portrait, 7:12): a crop of the character's canvas at that aspect, framed by the pack's `poster.crop`, scaled to the size. Without them the call is square as before (the size above, or `max_side` when smaller). The answer says what will be sent: `"video": {"width": 448, "height": 768}`. When the size had to change it adds `"capped": {"from": [w, h], "reason": …}`: `multiple_of_16` (rounded down) or `max_size` (a side above 2048). The CPU budget never makes a call smaller than it asked for.
+
+The start-up self-test renders, converts and encodes 16 frames of a reply (mouth shapes, head motion, a nod and a blink) at 25 frames a second for 448 × 768 and each square size. It paces them like a call: between frames the CPU idles, and a frame then costs far more than in a tight loop. The budget is the extension's 2 cores shared by **同时通话数** calls, half a core each at 4 calls. A size whose estimate is over it is listed in `/health` as `video.over_budget` and in `/status` as `quality.over_budget`, and the log says so at start. A call launched over the budget still gets its size; the launch is logged and counted in `over_budget_calls`, and its entry in `stats/calls.jsonl` carries `over_budget_ms`. The poster takes the same `?width=&height=` and is then the first frame of such a call, pixel for pixel; without them it is square. 448 × 768 and the square size are prepared when the engine starts, so the first call at either size starts as fast as any other.
 
 ## Status and the assistant
 
@@ -90,7 +92,7 @@ Everything lives in the extension's data directory (`~/.persona/extensions/data/
 | `imports/` | Uploads being checked; removed after 24 hours. |
 | `keys/service.key` | The contract service's key. |
 | `local_state.json` | Selected variant of a local pack. |
-| `stats/calls.jsonl` | The most recent 50 calls: timings, counts, pack ID and a hashed call ID. |
+| `stats/calls.jsonl` | The most recent 50 calls: timings, counts, pack ID and a hashed call ID. `end` is `ended` for a call the voice side ends, also while the avatar is still joining the room, and `error` when the avatar failed. |
 | `openh264/` | Verified Cisco library. Scaled views are cached in memory. |
 
 Limits: an upload up to 200 MB; a pack up to 300 MB and 2,000 files unpacked, pictures up to 4,096 pixels a side (larger than 2,048 are scaled to 2,048 for drawing); the whole library up to 1 GiB, with a warning at 800 MB, so that an upgrade's data snapshot can always be restored; the newest 3 versions of each pack are kept.

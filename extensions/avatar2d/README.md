@@ -34,4 +34,11 @@ go vet ./...
 CGO_ENABLED=0 go build -o avatar2d .
 ```
 
-Tests run offline. Set `AVATAR2D_TEST_OPENH264` to a matching local Cisco library to include the native encoder smoke test. From the repository root run `scripts/ci.sh pkg avatar2d` to check and package all targets.
+Tests run offline. Set `AVATAR2D_TEST_OPENH264` to a matching local Cisco library to include the native encoder smoke test. `TestCallCost` measures what one call costs without a network: it replays a few minutes of synthetic speech with replies, pauses and expressions through the media loop at 25 fps, including Opus and H.264, and reports cores per call, per-frame P50/P95 and the start-up self-test's estimate:
+
+```sh
+AVATAR2D_BENCH_SECONDS=180 AVATAR2D_BENCH_OPENH264=/abs/libopenh264-2.7.0-linux64.8.so \
+  AVATAR2D_BENCH_PACK=/abs/pack go test -run '^TestCallCost$' -count=1 -v -timeout 30m .
+```
+
+Leave out `AVATAR2D_BENCH_PACK` for the placeholder. Run it with the machine otherwise idle: per-frame cost depends on how busy the rest of the machine keeps the CPU. From the repository root run `scripts/ci.sh pkg avatar2d` to check and package all targets.

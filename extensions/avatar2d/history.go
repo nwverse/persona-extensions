@@ -61,6 +61,9 @@ func (c *session) report(reason string) Doc {
 		"first_video_ms": nil,
 		"fps":            0,
 	}
+	if c.overBudget > 0 {
+		out["over_budget_ms"] = c.overBudget
+	}
 	if n := len(s.samples); n != 0 {
 		slices.Sort(s.samples)
 		out["render_ms_p50"] = s.samples[n/2]

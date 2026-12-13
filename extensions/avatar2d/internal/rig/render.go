@@ -14,15 +14,48 @@ type variant struct {
 
 // Renderer owns the working surfaces for one call. Render reuses the output.
 type Renderer struct {
-	pack             *Pack
-	variants         []variant
-	warp             *grid
-	front, back, out *image.NRGBA
+	pack        *Pack
+	variants    []variant
+	warp        *grid
+	front, back canvas
+	out         *image.NRGBA
 }
 
-func surface(w, h int) *image.NRGBA { return image.NewNRGBA(image.Rect(0, 0, w, h)) }
+// A canvas holds a variant's base outside the rectangles the sprites of the
+// last frame drew, so a frame restores only those instead of the whole image.
+type canvas struct {
+	img   *image.NRGBA
+	base  *image.NRGBA
+	dirty []image.Rectangle
+	// The image in lanes form for the warp, kept up to date for the
+	// rectangles that changed, or entirely after a full copy.
+	lanes   []uint64
+	changed []image.Rectangle
+	full    bool
+}
+
+func (c *canvas) spread() {
+	w, h := c.img.Rect.Dx(), c.img.Rect.Dy()
+	if len(c.lanes) != w*h+w+1 {
+		c.lanes = make([]uint64, w*h+w+1)
+		c.full = true
+	}
+	if c.full {
+		spread(c.lanes, c.img.Pix, w, c.img.Rect)
+		return
+	}
+	for _, r := range c.changed {
+		spread(c.lanes, c.img.Pix, w, r)
+	}
+}
+
+// Surfaces keep one row and one pixel of zeroed slack after the image so the
+// warp can sample them without copying (see grid.apply).
+func surface(w, h int) *image.NRGBA {
+	return &image.NRGBA{Pix: make([]byte, (w*h+w+1)*4)[:w*h*4], Stride: 4 * w, Rect: image.Rect(0, 0, w, h)}
+}
 func NewRenderer(p *Pack) *Renderer {
-	r := &Renderer{pack: p, front: surface(p.W, p.H), out: surface(p.W, p.H), warp: newGrid(p)}
+	r := &Renderer{pack: p, front: canvas{img: surface(p.W, p.H)}, out: surface(p.W, p.H), warp: newGrid(p)}
 	// Share static canvases between variants that only override sprites.
 	backgrounds := map[struct {
 		source string
@@ -59,14 +92,16 @@ func NewRenderer(p *Pack) *Renderer {
 	return r
 }
 func (r *Renderer) image(path any) *image.NRGBA { key, _ := path.(string); return r.pack.Images[key] }
-func (r *Renderer) blit(dst *image.NRGBA, path any, at image.Point, mix float64) {
+
+// blit returns the rectangle it may have changed.
+func (r *Renderer) blit(dst *image.NRGBA, path any, at image.Point, mix float64) image.Rectangle {
 	src := r.image(path)
 	if src == nil || mix <= .5/255 {
-		return
+		return image.Rectangle{}
 	}
 	width := min(src.Rect.Dx(), dst.Rect.Dx()-at.X)
 	if width <= 0 {
-		return
+		return image.Rectangle{}
 	}
 	for y := 0; y < min(src.Rect.Dy(), dst.Rect.Dy()-at.Y); y++ {
 		s := src.Pix[y*src.Stride:][:4*width]
@@ -89,6 +124,7 @@ func (r *Renderer) blit(dst *image.NRGBA, path any, at image.Point, mix float64)
 			}
 		}
 	}
+	return image.Rect(at.X, at.Y, at.X+width, at.Y+src.Rect.Dy()).Intersect(dst.Rect)
 }
 func maskPixel(m *image.NRGBA, x, y int) float64 {
 	if m == nil || x < 0 || y < 0 || x >= m.Rect.Dx() || y >= m.Rect.Dy() {
@@ -98,21 +134,23 @@ func maskPixel(m *image.NRGBA, x, y int) float64 {
 	l := (4899*int(p[0]) + 9617*int(p[1]) + 1868*int(p[2]) + 8192) >> 14
 	return float64((l*int(p[3])+127)/255) / 255
 }
-func (r *Renderer) iris(dst *image.NRGBA, eye Doc, state string, gaze [2]float64) {
+
+// iris returns the rectangle it may have changed.
+func (r *Renderer) iris(dst *image.NRGBA, eye Doc, state string, gaze [2]float64) image.Rectangle {
 	spec := obj(eye["iris"])
 	if spec == nil || state == "half" || state == "closed" {
-		return
+		return image.Rectangle{}
 	}
 	src := r.image(spec["image"])
 	if src == nil {
-		return
+		return image.Rectangle{}
 	}
 	rect := box(eye["rect"])
 	clip := r.image(obj(spec["clip"])[state])
 	over := obj(spec["over"])[state]
 	base := r.image(obj(eye["states"])[state])
 	if base == nil {
-		return
+		return image.Rectangle{}
 	}
 	opacity := func(x, y int) float64 {
 		x -= rect.Min.X
@@ -166,10 +204,30 @@ func (r *Renderer) iris(dst *image.NRGBA, eye Doc, state string, gaze [2]float64
 			}
 		}
 	}
-	r.blit(dst, over, rect.Min, 1)
+	return rect.Intersect(dst.Rect).Union(r.blit(dst, over, rect.Min, 1))
 }
-func (r *Renderer) compose(dst *image.NRGBA, v variant, s State) {
-	copy(dst.Pix, v.base.Pix)
+func (r *Renderer) compose(c *canvas, v variant, s State) {
+	dst := c.img
+	c.full = c.base != v.base
+	c.changed = append(c.changed[:0], c.dirty...)
+	if c.full {
+		copy(dst.Pix, v.base.Pix)
+		c.base = v.base
+	} else {
+		for _, d := range c.dirty {
+			for y := d.Min.Y; y < d.Max.Y; y++ {
+				k := dst.PixOffset(d.Min.X, y)
+				copy(dst.Pix[k:k+4*d.Dx()], v.base.Pix[k:])
+			}
+		}
+	}
+	c.dirty = c.dirty[:0]
+	defer func() { c.changed = append(c.changed, c.dirty...) }()
+	drawn := func(d image.Rectangle) {
+		if !d.Empty() {
+			c.dirty = append(c.dirty, d)
+		}
+	}
 	p := v.parts
 	for _, e := range list(p["eyes"]) {
 		eye := obj(e)
@@ -183,28 +241,38 @@ func (r *Renderer) compose(dst *image.NRGBA, v variant, s State) {
 		} else if s.Eyes >= .3 {
 			name = "half"
 		}
-		r.blit(dst, states[name], box(eye["rect"]).Min, 1)
-		r.iris(dst, eye, name, s.Gaze)
+		drawn(r.blit(dst, states[name], box(eye["rect"]).Min, 1))
+		drawn(r.iris(dst, eye, name, s.Gaze))
 	}
 	brow := obj(p["brows"])
 	if s.Brows == "" {
 		s.Brows = "neutral"
 	}
-	r.blit(dst, obj(brow["states"])[s.Brows], box(brow["rect"]).Min, 1)
+	drawn(r.blit(dst, obj(brow["states"])[s.Brows], box(brow["rect"]).Min, 1))
 	mouth := obj(p["mouth"])
 	shapes := obj(mouth["shapes"])
 	if shapes[s.Mouth] == nil {
 		s.Mouth = "X"
 	}
-	r.blit(dst, shapes[s.Mouth], box(mouth["rect"]).Min, 1)
+	drawn(r.blit(dst, shapes[s.Mouth], box(mouth["rect"]).Min, 1))
 	for _, name := range v.overlays {
 		if a := s.Overlays[name]; a > 0 {
 			o := obj(obj(p["overlays"])[name])
-			r.blit(dst, o["image"], box(o["rect"]).Min, a)
+			drawn(r.blit(dst, o["image"], box(o["rect"]).Min, a))
 		}
 	}
 }
+
+// Render draws the frame for s. The result is reused by the next call.
 func (r *Renderer) Render(s State) *image.NRGBA {
+	src := r.canvas(s)
+	r.front.spread()
+	r.warp.applySpread(r.out, src, r.front.lanes, s)
+	return r.out
+}
+
+// canvas composes the unwarped frame for s.
+func (r *Renderer) canvas(s State) *image.NRGBA {
 	i, j := s.Variant, s.VariantTo
 	if i < 0 || i >= len(r.variants) {
 		i = 0
@@ -215,17 +283,19 @@ func (r *Renderer) Render(s State) *image.NRGBA {
 	if s.VariantMix >= 1 {
 		i = j
 	}
-	r.compose(r.front, r.variants[i], s)
+	r.compose(&r.front, r.variants[i], s)
 	if i != j {
-		if r.back == nil {
-			r.back = surface(r.pack.W, r.pack.H)
+		if r.back.img == nil {
+			r.back.img = surface(r.pack.W, r.pack.H)
 		}
-		r.compose(r.back, r.variants[j], s)
+		r.compose(&r.back, r.variants[j], s)
 		a := s.VariantMix
-		for k, c := range r.front.Pix {
-			r.front.Pix[k] = byte(math.RoundToEven(float64(c)*(1-a) + float64(r.back.Pix[k])*a))
+		back := r.back.img.Pix
+		for k, c := range r.front.img.Pix {
+			r.front.img.Pix[k] = byte(math.RoundToEven(float64(c)*(1-a) + float64(back[k])*a))
 		}
+		r.front.base = nil // no longer the base outside the sprites
+		r.front.full = true
 	}
-	r.warp.apply(r.out, r.front, s)
-	return r.out
+	return r.front.img
 }
