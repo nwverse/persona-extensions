@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
@@ -2154,10 +2155,27 @@ func TestApplicabilityHotBucketAuthorityDoesNotInvert(t *testing.T) {
 		Text:                 "Ordinary amber pigment cataloging contract with broad reach",
 		ApplicabilityReading: syntheticPlaceReading("ct-amber-ordinary", unlimited),
 	}
-	fastHotHard := Candidate{
-		ID: "hot-amber-fast-hard", Bucket: BucketHot, Kind: entry.KindRules, Hard: true, Score: 999,
-		Text:                 "Temporary fast-path amber kiln correction awaiting durable confirmation",
-		ApplicabilityReading: syntheticPlaceReading("hot-amber-fast-hard", unlimited),
+	fastEntry := synthAppRuleEntry(t, "entry-amber-fast-hard",
+		"Temporary fast-path amber kiln correction awaiting durable confirmation", "", "", asOf,
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"},
+	)
+	entry.SetFastHot(fastEntry, asOf)
+	fastEntry.Flags = append(fastEntry.Flags, "durable")
+	fastState := &store.State{Entries: map[string]*entry.Entry{fastEntry.ID: fastEntry}}
+	now, err := time.Parse("2006-01-02", asOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fastHotHard, ok := HotSlotCandidate(fastState, fastEntry, nil, now)
+	if !ok {
+		t.Fatal("synthetic fast-path entry did not produce a real HotSlotCandidate")
+	}
+	if fastHotHard.Bucket != BucketHot || !fastHotHard.Hard || fastHotHard.FromLedger {
+		t.Fatalf("real fast-hot candidate shape = %+v, want BucketHot/Hard/non-ledger", fastHotHard)
+	}
+	if got := standingImportanceClass(fastHotHard); got != 2 {
+		t.Fatalf("real fast-hot candidate importance = %d, want 2", got)
 	}
 
 	chosen, _ := ResidentWithinWithOptions([]Candidate{hotConfirmed, contractCopy, ordinary, fastHotHard}, 4096, 0, ResidentOptions{
