@@ -169,7 +169,8 @@ func TestAllDayControlledReleaseKeepsNegativeGates(t *testing.T) {
 		mutateUnit func(*Unit)
 		mutateItem func(*schema.Item)
 		want       string
-	}{		{
+	}{
+		{
 			name: "owner about without self speaker still blocked by gate two",
 			mutateItem: func(it *schema.Item) {
 				it.About = "Psi Synthex"
@@ -361,10 +362,10 @@ func TestRecordingUnitAllDayFactSurvivesSettleAsCandidate(t *testing.T) {
 		"final": true,
 		"day": "2026-12-13",
 		"summary": "Synthetic queue operations recap.",
-		"timeline": [{"from": 3600, "to": 4200, "kind": "outside", "title": "Queue review", "points": [%q]}]
+		"timeline": [{"from": "09:30", "to": "10:15", "kind": "outside", "title": "Queue review", "points": [%q]}]
 	}`, allDayGateClaim)
 	kb := &syntheticKB{
-		owner: wire.KBOwner{Name: "Psi Synthex"},
+		owner:   wire.KBOwner{Name: "Psi Synthex"},
 		details: map[string]wire.KBDetail{
 			"recordings/" + recID: {
 				Kind:  "recordings",
