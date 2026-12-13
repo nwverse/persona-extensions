@@ -739,9 +739,10 @@ func entryOfCompactUnifiedFromMeta(st *store.State, ci compactItem, meta *unifie
 		return Entry{}, false
 	}
 	ent := entryOf(st, item{
-		e:    ci.e,
-		rank: int(ci.rank),
-		text: text,
+		e:           ci.e,
+		rank:        int(ci.rank),
+		text:        text,
+		forceActive: ci.flags&compactActive != 0,
 	})
 	if hasMeta && (len(em.extraBare) > 0 || len(em.extraScoped) > 0) {
 		ent.Subjects = collectBoundedSubjects(ent.Subjects, em.extraBare, em.extraScoped)
@@ -773,9 +774,10 @@ func entryOfCompactUnifiedWithProfile(st *store.State, ci compactItem, opts exit
 		return Entry{}, false
 	}
 	ent := entryOf(st, item{
-		e:    ci.e,
-		rank: int(ci.rank),
-		text: res.Text,
+		e:           ci.e,
+		rank:        int(ci.rank),
+		text:        res.Text,
+		forceActive: ci.flags&compactActive != 0,
 	})
 	if enrichAppSubjects {
 		ent = enrichRecallProjectSubjects(ent, it.Reading)

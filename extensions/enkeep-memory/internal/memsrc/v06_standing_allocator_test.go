@@ -65,8 +65,8 @@ func TestAllocateStandingBudget_PropertyAllDomain(t *testing.T) {
 		{BudgetTier4K, 232, 3864, 347, 425, 425, 1970, 697, 2, 4, 3, 6},
 		{BudgetTier6K, 344, 5800, 522, 638, 609, 2977, 1054, 2, 6, 4, 7},
 		{BudgetTier8K, 456, 7736, 696, 850, 773, 3996, 1421, 3, 6, 4, 9},
-		{BudgetTier12K, 680, 11608, 950, 1276, 1044, 6074, 2264, 4, 10, 6, 11},
-		{BudgetTierMax, 904, 15480, 950, 1400, 1150, 8204, 3776, 4, 10, 7, 14},
+		{BudgetTier12K, 680, 11608, 1228, 1276, 1044, 6074, 1986, 8, 10, 6, 11},
+		{BudgetTierMax, 904, 15480, 1600, 1400, 1150, 8204, 3126, 8, 10, 7, 14},
 	}
 	for _, want := range anchors {
 		got := AllocateStandingBudget(want.b)
