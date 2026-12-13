@@ -745,7 +745,7 @@ func TestApplicabilityStandingRetainsPinnedAndConfirmedGuardrailWithoutMainProve
 		gotIDs = append(gotIDs, c.ID)
 	}
 	// Under importance-first ordering: Pinned (class 6: synth-pinned-guardrail tier 2,
-	// synth-limited-guardrail tier 1) and ConfirmedGuardrail (class 4: lr-synth-guardrail tier 2)
+	// synth-limited-guardrail tier 1) and ConfirmedGuardrail (class 5: lr-synth-guardrail tier 3)
 	// outrank ordinary Tier-3 principles (class 1), so principles yield first.
 	wantIDs := []string{
 		"synth-pinned-guardrail",
@@ -791,7 +791,7 @@ func TestApplicabilityWireRankAndHubBudgetSimulation(t *testing.T) {
 	pinnedGr.Pinned = true
 	pinnedGr.GuardrailExempt = true
 
-	// 2. Unpinned user-confirmed guardrail without main-conversation provenance (bucket rank 4).
+	// 2. Unpinned user-confirmed guardrail without main-conversation provenance (importance class 5).
 	grBk := synthAppRuleEntry(t, "synth-rank-gr-bk",
 		"Do not infer greenhouse soil drainage rates from decorative pot color",
 		"", "", "2026-12-08",
@@ -1085,28 +1085,38 @@ func TestApplicabilityTierUnstatedSingleGroupVsNilReading(t *testing.T) {
 		t.Fatalf("nil-reading project contract = (%d, %d, %q), want (1, 0, %q)", tierC, subC, keyC, YieldTierPrimarilyElsewhere)
 	}
 
-	// Evidence tier no longer artificially elevates pinned, guardrail, or basic-identity
-	// candidates to Tier 3 when their reading is unstated with no main-root provenance.
+	// Evidence tier no longer artificially elevates pinned or basic-identity candidates
+	// to Tier 3 when their reading is unstated with no main-root provenance. A confirmed
+	// guardrail does receive the explicit-authority Tier 3 floor unless it is positively
+	// limited elsewhere.
 	for _, tc := range []struct {
-		name string
-		cand Candidate
+		name     string
+		cand     Candidate
+		wantTier int
+		wantKey  string
 	}{
 		{
-			name: "pinned",
-			cand: Candidate{ID: "synth-pin-t2", Bucket: BucketContract, Pinned: true, ApplicabilityReading: candA.ApplicabilityReading},
+			name:     "pinned",
+			cand:     Candidate{ID: "synth-pin-t2", Bucket: BucketContract, Pinned: true, ApplicabilityReading: candA.ApplicabilityReading},
+			wantTier: 2,
+			wantKey:  YieldTierNoEvidenceHere,
 		},
 		{
-			name: "confirmed_guardrail",
-			cand: Candidate{ID: "synth-gr-t2", Bucket: BucketGuardrail, UserOwned: true, GuardrailExempt: true, ApplicabilityReading: candA.ApplicabilityReading},
+			name:     "confirmed_guardrail",
+			cand:     Candidate{ID: "synth-gr-t2", Bucket: BucketGuardrail, UserOwned: true, GuardrailExempt: true, ApplicabilityReading: candA.ApplicabilityReading},
+			wantTier: 3,
+			wantKey:  YieldTierEvidenceHere,
 		},
 		{
-			name: "basic_identity",
-			cand: Candidate{ID: "synth-id-t2", Bucket: BucketProfile, BasicIdentity: true, ApplicabilityReading: candA.ApplicabilityReading},
+			name:     "basic_identity",
+			cand:     Candidate{ID: "synth-id-t2", Bucket: BucketProfile, BasicIdentity: true, ApplicabilityReading: candA.ApplicabilityReading},
+			wantTier: 2,
+			wantKey:  YieldTierNoEvidenceHere,
 		},
 	} {
 		tier, _, key := applicabilityEvictionTier(tc.cand, asOf, mainNames)
-		if tier != 2 || key != YieldTierNoEvidenceHere {
-			t.Errorf("%s unstated without main root = (tier=%d, key=%q), want (2, %q)", tc.name, tier, key, YieldTierNoEvidenceHere)
+		if tier != tc.wantTier || key != tc.wantKey {
+			t.Errorf("%s unstated without main root = (tier=%d, key=%q), want (%d, %q)", tc.name, tier, key, tc.wantTier, tc.wantKey)
 		}
 	}
 }
@@ -1251,7 +1261,7 @@ func TestApplicabilityImportanceFirst32KOverflowAndYieldStatsClone(t *testing.T)
 		})
 	}
 
-	// 6 confirmed guardrails (4 Tier-2, 2 Tier-3) -> importance class 4.
+	// 6 confirmed guardrails (4 Tier-2, 2 Tier-3) -> importance class 5.
 	for i := 0; i < 6; i++ {
 		id := fmt.Sprintf("gr-conf-%02d", i)
 		confirmedGuardIDs = append(confirmedGuardIDs, id)
@@ -1278,8 +1288,8 @@ func TestApplicabilityImportanceFirst32KOverflowAndYieldStatsClone(t *testing.T)
 		case 2:
 			c.GuardrailExempt = true
 		}
-		if got := standingImportanceClass(c); got != 4 {
-			t.Fatalf("confirmed guardrail %s importance class = %d, want 4", id, got)
+		if got := standingImportanceClass(c); got != 5 {
+			t.Fatalf("confirmed guardrail %s importance class = %d, want 5", id, got)
 		}
 		cands = append(cands, c)
 	}
@@ -1697,5 +1707,322 @@ func TestApplicabilitySuppressGuardrailsByConfirmedHard(t *testing.T) {
 	}
 	if tr := traceByID["pt-1"]; tr.Disposition != entry.ExitDispCoveredByStanding || tr.ExcludeReason != entry.ExitReasonSupersededByHard || tr.CoveredBy != "lr-1" {
 		t.Fatalf("suppressed guardrail pt-1 trace = %+v, want covered_by_standing/superseded_by_hard/lr-1", tr)
+	}
+}
+
+func syntheticPlaceReading(id string, place settle.PlaceApplicability) *settle.ClaimsReading {
+	return &settle.ClaimsReading{
+		ID: id,
+		Groups: []settle.ClaimGroupReading{{
+			Group: entry.ClaimGroup{},
+			App:   settle.Applicability{Place: place},
+		}},
+	}
+}
+
+func TestApplicabilityConfirmedGuardrailsOutrankHotBurst(t *testing.T) {
+	const asOf = "2026-12-13"
+
+	confirmedGuard := Candidate{ID: "gr-amber-class", Bucket: BucketGuardrail, UserOwned: true}
+	pinned := Candidate{ID: "pin-amber-class", Bucket: BucketHot, Pinned: true, UserOwned: true}
+	autoHard := Candidate{ID: "hard-amber-class", Bucket: BucketContract, Hard: true}
+	confirmedContract := Candidate{ID: "ct-amber-class", Bucket: BucketContract, UserOwned: true}
+	hot := Candidate{ID: "hot-amber-class", Bucket: BucketHot}
+	for _, tc := range []struct {
+		name string
+		c    Candidate
+		want int
+	}{
+		{"pinned", pinned, 6},
+		{"confirmed_guardrail", confirmedGuard, 5},
+		{"auto_hard", autoHard, 4},
+		{"confirmed_contract", confirmedContract, 3},
+		{"hot", hot, 2},
+	} {
+		if got := standingImportanceClass(tc.c); got != tc.want {
+			t.Fatalf("%s importance class = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+	if standingImportanceClass(hot) >= standingImportanceClass(confirmedGuard) {
+		t.Fatal("unconfirmed hot observations must rank below confirmed guardrails")
+	}
+
+	unstated := settle.PlaceApplicability{Value: settle.TriUnstated}
+	var cands []Candidate
+	var guardIDs []string
+	for i := 0; i < 6; i++ {
+		id := fmt.Sprintf("gr-amber-%02d", i)
+		guardIDs = append(guardIDs, id)
+		c := Candidate{
+			ID:                   id,
+			Bucket:               BucketGuardrail,
+			Kind:                 entry.KindRules,
+			L1:                   true,
+			Score:                150 - i,
+			Text:                 fmt.Sprintf("[界] Confirm amber kiln specimen label %02d before handling", i),
+			ApplicabilityReading: syntheticPlaceReading(id, unstated),
+		}
+		switch i % 3 {
+		case 0:
+			c.UserOwned = true
+		case 1:
+			c.SeedConfirmed = true
+		case 2:
+			c.GuardrailExempt = true
+		}
+		cands = append(cands, c)
+	}
+	for i := 0; i < 48; i++ {
+		id := fmt.Sprintf("hot-amber-%02d", i)
+		cands = append(cands, Candidate{
+			ID:                   id,
+			Bucket:               BucketHot,
+			Kind:                 entry.KindRules,
+			Score:                140 - i,
+			Text:                 fmt.Sprintf("Recent amber kiln observation %02d awaiting confirmation", i),
+			ApplicabilityReading: syntheticPlaceReading(id, unstated),
+		})
+	}
+
+	const budget = 1500
+	run := func() ([]Candidate, []entry.ExitTraceItem, StandingYieldStats) {
+		var stats StandingYieldStats
+		chosen, traces := ResidentWithinWithOptions(cands, budget, 0, ResidentOptions{
+			StandingProfile: StandingProfileApplicability,
+			AsOfDay:         asOf,
+			YieldStats:      &stats,
+		})
+		return chosen, traces, stats
+	}
+	chosen, traces, stats := run()
+	chosenIDs := make([]string, 0, len(chosen))
+	posByID := map[string]int{}
+	firstHotPos := len(chosen)
+	for i, c := range chosen {
+		chosenIDs = append(chosenIDs, c.ID)
+		posByID[c.ID] = i
+		if c.Bucket == BucketHot && firstHotPos == len(chosen) {
+			firstHotPos = i
+		}
+	}
+	for _, id := range guardIDs {
+		pos, ok := posByID[id]
+		if !ok {
+			t.Fatalf("confirmed guardrail %s was yielded under a hot burst; chosen=%v stats=%+v", id, chosenIDs, stats)
+		}
+		if pos >= firstHotPos {
+			t.Fatalf("confirmed guardrail %s at %d follows first hot entry at %d", id, pos, firstHotPos)
+		}
+	}
+	if firstHotPos == len(chosen) {
+		t.Fatal("expected the tight budget to retain at least one lower-ranked hot observation")
+	}
+	if used := StandingWireBytes(chosen); used > budget {
+		t.Fatalf("standing wire bytes = %d, want <= %d", used, budget)
+	}
+	if stats.NoEvidenceHere == 0 {
+		t.Fatalf("expected excess hot observations to yield, stats=%+v", stats)
+	}
+
+	chosenAgain, tracesAgain, _ := run()
+	againIDs := make([]string, 0, len(chosenAgain))
+	for _, c := range chosenAgain {
+		againIDs = append(againIDs, c.ID)
+	}
+	if !slices.Equal(chosenIDs, againIDs) || !slices.Equal(traces, tracesAgain) {
+		t.Fatalf("hot-burst selection is not deterministic:\nfirst=%v\nagain=%v", chosenIDs, againIDs)
+	}
+
+	traceByID := map[string]entry.ExitTraceItem{}
+	for _, tr := range traces {
+		traceByID[tr.ID] = tr
+	}
+	for _, id := range guardIDs {
+		if tr := traceByID[id]; tr.Disposition != entry.ExitDispStanding {
+			t.Fatalf("confirmed guardrail %s trace = %+v, want standing", id, tr)
+		}
+	}
+}
+
+func TestApplicabilityConfirmedGuardrailElsewhereAndExcludedStayDownstream(t *testing.T) {
+	const asOf = "2026-12-13"
+	mainNames := []string{"main"}
+
+	unstated := Candidate{
+		ID:                   "gr-amber-unstated",
+		Bucket:               BucketGuardrail,
+		UserOwned:            true,
+		ApplicabilityReading: syntheticPlaceReading("gr-amber-unstated", settle.PlaceApplicability{Value: settle.TriUnstated}),
+	}
+	if tier, sub, key := applicabilityEvictionTier(unstated, asOf, mainNames); tier != 3 || sub != 1 || key != YieldTierEvidenceHere {
+		t.Fatalf("unstated confirmed guardrail tier = (%d,%d,%q), want (3,1,%q)", tier, sub, key, YieldTierEvidenceHere)
+	}
+	pinnedExempt := unstated
+	pinnedExempt.ID = "gr-amber-pinned-hot"
+	pinnedExempt.Bucket = BucketHot
+	pinnedExempt.Pinned = true
+	pinnedExempt.GuardrailExempt = true
+	if tier, _, key := applicabilityEvictionTier(pinnedExempt, asOf, mainNames); tier != 3 || key != YieldTierEvidenceHere {
+		t.Fatalf("pinned hot-bucket guardrail tier = (%d,%q), want (3,%q)", tier, key, YieldTierEvidenceHere)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		place settle.Place
+	}{
+		{name: "subordinate_project", place: settle.Place{System: settle.SystemPersona, Project: "project-amber-kiln"}},
+		{name: "other_system", place: settle.Place{System: "external_archive", Project: "amber-kiln"}},
+	} {
+		c := Candidate{
+			ID:            "gr-amber-elsewhere-" + tc.name,
+			Bucket:        BucketGuardrail,
+			SeedConfirmed: true,
+			ApplicabilityReading: syntheticPlaceReading("gr-amber-elsewhere-"+tc.name, settle.PlaceApplicability{
+				Value:     settle.TriLimited,
+				LimitedTo: []settle.Place{tc.place},
+			}),
+		}
+		if tier, sub, key := applicabilityEvictionTier(c, asOf, mainNames); tier != 1 || sub != 0 || key != YieldTierPrimarilyElsewhere {
+			t.Fatalf("%s confirmed guardrail tier = (%d,%d,%q), want (1,0,%q)", tc.name, tier, sub, key, YieldTierPrimarilyElsewhere)
+		}
+	}
+
+	excludedReading := syntheticPlaceReading("gr-amber-excluded", settle.PlaceApplicability{
+		Value:      settle.TriUnstated,
+		ExcludeAll: true,
+	})
+	excluded := Candidate{
+		ID:                   "gr-amber-excluded",
+		Bucket:               BucketGuardrail,
+		UserOwned:            true,
+		Text:                 "[界] Synthetic amber kiln guardrail explicitly excluded everywhere",
+		ApplicabilityReading: excludedReading,
+	}
+	rawTier, rawSub, rawKey := applicabilityEvictionTierRaw(excluded, asOf, mainNames, nil, nil)
+	if tier, sub, key := applicabilityEvictionTier(excluded, asOf, mainNames); tier != rawTier || sub != rawSub || key != rawKey || tier == 3 {
+		t.Fatalf("excluded-everywhere guardrail tier = (%d,%d,%q), want unchanged raw (%d,%d,%q) without the Tier 3 floor",
+			tier, sub, key, rawTier, rawSub, rawKey)
+	}
+
+	chosen, traces := ResidentWithinWithOptions([]Candidate{excluded}, 800, 0, ResidentOptions{
+		StandingProfile: StandingProfileApplicability,
+		AsOfDay:         asOf,
+	})
+	if len(chosen) != 0 {
+		t.Fatalf("explicitly excluded guardrail must not enter standing, got %+v", chosen)
+	}
+	for _, tr := range traces {
+		if tr.ID != excluded.ID {
+			continue
+		}
+		if tr.Disposition != entry.ExitDispExcluded || tr.ExcludeReason != entry.ExitReasonApplicabilityNoSend {
+			t.Fatalf("excluded guardrail trace = %+v, want excluded/%s", tr, entry.ExitReasonApplicabilityNoSend)
+		}
+		return
+	}
+	t.Fatalf("missing trace for %s", excluded.ID)
+}
+
+func TestApplicabilityCoveredOverviewFoldsBeforeBudget(t *testing.T) {
+	const asOf = "2026-12-13"
+	padTo := func(prefix string, n int) string {
+		if len(prefix)+1 >= n {
+			return prefix
+		}
+		return prefix + " " + strings.Repeat("a", n-len(prefix)-1)
+	}
+
+	hard := Candidate{
+		ID:          "lr-amber-hard",
+		Bucket:      BucketContract,
+		Kind:        entry.KindRules,
+		L1:          true,
+		FromLedger:  true,
+		Hard:        true,
+		Origin:      "user_authored",
+		ConfirmedBy: "user",
+		HardReason:  "user_confirmed",
+		UserOwned:   true,
+		Score:       200,
+		Text:        padTo("[硬] Verify amber kiln vent clearance before every evening firing", 280),
+		EvidenceIDs: []string{"ev-amber-kiln"},
+		CoveredIDs:  []string{"ov:pattern:amber-kiln", "ev-amber-kiln"},
+	}
+	overview := Candidate{
+		ID:          "ov:pattern:amber-kiln",
+		Bucket:      BucketContract,
+		Kind:        entry.KindRules,
+		L1:          true,
+		Score:       140,
+		Text:        padTo("Overview pattern repeating the amber kiln vent clearance rule", 280),
+		EvidenceIDs: []string{"ev-amber-kiln"},
+		CoveredIDs:  []string{"ev-amber-kiln"},
+	}
+	next := Candidate{
+		ID:     "ct-amber-next",
+		Bucket: BucketContract,
+		Kind:   entry.KindRules,
+		Score:  100,
+		Text:   padTo("Record the next amber kiln firing checkpoint in the shift log", 280),
+	}
+
+	size := func(c Candidate) int { return len(c.Text) + residentOverhead }
+	// Without folding, hard + overview consume 566 B and the next 283 B line misses
+	// the 848 B budget. Folding the overview frees exactly enough room for next.
+	budget := size(hard) + size(overview) + size(next) - 1
+	if budget < MinResidentBytes {
+		t.Fatalf("test budget = %d, want >= %d", budget, MinResidentBytes)
+	}
+
+	run := func() ([]Candidate, []entry.ExitTraceItem, StandingYieldStats) {
+		var stats StandingYieldStats
+		chosen, traces := ResidentWithinWithOptions([]Candidate{overview, next, hard}, budget, 0, ResidentOptions{
+			StandingProfile: StandingProfileApplicability,
+			AsOfDay:         asOf,
+			YieldStats:      &stats,
+		})
+		return chosen, traces, stats
+	}
+	chosen, traces, stats := run()
+	gotIDs := make([]string, 0, len(chosen))
+	for _, c := range chosen {
+		gotIDs = append(gotIDs, c.ID)
+	}
+	wantIDs := []string{hard.ID, next.ID}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("chosen IDs = %v, want %v (budget=%d stats=%+v)", gotIDs, wantIDs, budget, stats)
+	}
+	if wantUsed := size(hard) + size(next); stats.UsedBytes != wantUsed {
+		t.Fatalf("stats.UsedBytes = %d, want %d (covered overview must not consume budget)", stats.UsedBytes, wantUsed)
+	}
+	if stats.Total() != 0 {
+		t.Fatalf("covered overview must not count as a budget yield: %+v", stats)
+	}
+
+	traceByID := map[string]entry.ExitTraceItem{}
+	for _, tr := range traces {
+		traceByID[tr.ID] = tr
+	}
+	tr, ok := traceByID[overview.ID]
+	if !ok {
+		t.Fatalf("missing trace for covered overview %s", overview.ID)
+	}
+	if tr.Disposition != entry.ExitDispCoveredByStanding || tr.CoveredBy != hard.ID {
+		t.Fatalf("covered overview trace = %+v, want %s with CoveredBy=%s", tr, entry.ExitDispCoveredByStanding, hard.ID)
+	}
+	if tr.CoveredBy == "" {
+		t.Fatal("covered overview trace has empty CoveredBy")
+	}
+	if hardTrace := traceByID[hard.ID]; hardTrace.Disposition != entry.ExitDispStanding {
+		t.Fatalf("Step 0 confirmed-hard rule trace = %+v, want standing", hardTrace)
+	}
+
+	chosenAgain, tracesAgain, _ := run()
+	againIDs := make([]string, 0, len(chosenAgain))
+	for _, c := range chosenAgain {
+		againIDs = append(againIDs, c.ID)
+	}
+	if !slices.Equal(gotIDs, againIDs) || !slices.Equal(traces, tracesAgain) {
+		t.Fatalf("covered-overview selection is not deterministic: first=%v again=%v", gotIDs, againIDs)
 	}
 }

@@ -136,20 +136,30 @@ type applicabilityRanked struct {
 }
 
 func isConfirmedGuardrail(c Candidate) bool {
-	return c.bucket() == BucketGuardrail && (c.UserOwned || c.SeedConfirmed || c.GuardrailExempt)
+	// A pinned guardrail may carry BucketHot; GuardrailExempt keeps its semantic
+	// identity independent of the transport bucket.
+	if c.bucket() != BucketGuardrail && !c.GuardrailExempt {
+		return false
+	}
+	return c.UserOwned || c.SeedConfirmed || c.GuardrailExempt
 }
 
+// standingImportanceClass ranks long-term authority above transient heat. Confirmed
+// guardrails outrank unconfirmed hot observations so a burst of recent entries cannot
+// crowd the user's anti-misread boundaries out of the standing budget.
 func standingImportanceClass(c Candidate) int {
 	b := c.bucket()
 	switch {
 	case c.Pinned:
 		return 6
-	case b == BucketHot:
+	case isConfirmedGuardrail(c):
 		return 5
-	case c.IsAutoHard() || isConfirmedGuardrail(c):
+	case c.IsAutoHard():
 		return 4
 	case (b == BucketContract && (c.UserOwned || c.SeedConfirmed)) || c.BasicIdentity:
 		return 3
+	case b == BucketHot:
+		return 2
 	case b == BucketContract:
 		return 2
 	case b == BucketPrinciple || b == BucketProfile || b == BucketGuardrail:
@@ -297,7 +307,7 @@ func applicabilityEvictionTierUnstated(r settle.ClaimsReading, mainNames []strin
 	return 2, 1, YieldTierNoEvidenceHere
 }
 
-// applicabilityEvictionTier classifies c strictly by its evidence tier
+// applicabilityEvictionTier documents the evidence tiers used to order candidates
 // (higher tier/subtier is retained longer within an importance class):
 //   - tier 3 (evidence_here): unlimited place reach, limited reach covering the
 //     current system root, or unstated reach with current-system root provenance.
@@ -307,14 +317,39 @@ func applicabilityEvictionTierUnstated(r settle.ClaimsReading, mainNames []strin
 //   - tier 1 (primarily_elsewhere): positively limited solely to subordinate
 //     projects, non-main spaces, tasks, or another system.
 //
-// Confirmed-hard ledger rules pack independently in Step 0 before tail yielding
-// so an inferred subordinate WireModeLimited annotation never demotes them out
-// of the main conversation.
+// applicabilityEvictionTierWithFold additionally gives confirmed guardrails the
+// Tier 3 floor unless they are primarily elsewhere or explicitly excluded everywhere.
 func applicabilityEvictionTier(c Candidate, asOfDay string, mainNames []string) (tier int, subtier int, tierKey string) {
 	return applicabilityEvictionTierWithFold(c, asOfDay, mainNames, nil, nil)
 }
 
+// applicabilityEvictionTierWithFold applies the evidence-tier contract and the
+// confirmed-guardrail floor. A confirmed guardrail whose reach is not positively
+// limited to subordinate places is retained as evidence_here: its authority is
+// explicit even when the reading lacks main-conversation provenance. Guardrails
+// explicitly limited to other projects/systems remain primarily_elsewhere, and
+// excluded-everywhere readings keep the ordinary classification path because the
+// admission gates exclude them before budget selection.
 func applicabilityEvictionTierWithFold(
+	c Candidate,
+	asOfDay string,
+	mainNames []string,
+	cachedFold *settle.WireApplicability,
+	foldFn func() settle.WireApplicability,
+) (tier int, subtier int, tierKey string) {
+	tier, subtier, tierKey = applicabilityEvictionTierRaw(c, asOfDay, mainNames, cachedFold, foldFn)
+	if tier != 1 && isConfirmedGuardrail(c) &&
+		!isExcludedEverywhereReading(c.ApplicabilityReading, c.ApplicabilityCorrections, asOfDay) {
+		return 3, 1, YieldTierEvidenceHere
+	}
+	return tier, subtier, tierKey
+}
+
+// applicabilityEvictionTierRaw classifies c strictly by its reading evidence.
+// Confirmed-hard ledger rules pack independently in Step 0 before tail yielding
+// so an inferred subordinate WireModeLimited annotation never demotes them out
+// of the main conversation.
+func applicabilityEvictionTierRaw(
 	c Candidate,
 	asOfDay string,
 	mainNames []string,
@@ -432,6 +467,8 @@ func applicabilityEvictionTierWithFold(
 //     across standing profiles (no category-based quiet decay).
 //   - Non-ledger guardrails sharing standing identity with a confirmed-hard
 //     ledger rule are suppressed via suppressGuardrailsByConfirmedHard.
+//   - Remaining candidates covered by an admitted hard rule fold before budget
+//     accounting with ExitDispCoveredByStanding and the covering rule ID.
 //   - Confirmed-hard ledger rules pack independently in Step 0 in sortContracts
 //     order without entering the tail-yielding loop; any unexpected absence
 //     (including total budget overflow) emits a text-free hard_absent_alert log.
@@ -458,6 +495,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	blockedForeignSystem := map[string]bool{}
 	movedPersonalDetail := map[string]bool{}
 	yieldedTierByID := map[string]string{}
+	coveredByHardID := map[string]string{}
 
 	seenID := map[string]bool{}
 	allInput := make([]Candidate, 0, len(cands))
@@ -567,13 +605,54 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		}
 	}
 
+	// hardCover holds the confirmed-hard Step 0 rules and any auto-hard rule admitted
+	// in Step 1. It is the authoritative cover set for duplicate overviews and other
+	// non-confirmed-hard candidates: covered lines consume no budget and are reported
+	// as covered_by_standing with the covering rule ID. Non-hard tail entries are not
+	// compared pairwise, so the importance/evidence ranking remains the sole dedup
+	// authority among ordinary principles, profiles, and contracts.
+	hardCover := append([]Candidate(nil), chosen...)
+	coveredByHard := func(c Candidate) (string, bool) {
+		if len(hardCover) == 0 || c.IsConfirmedHard() {
+			return "", false
+		}
+		// Auto-hard rules retain their independent hard-budget accounting unless the
+		// cover relationship is explicit identity/lineage. Textual similarity alone
+		// must not silently absorb a distinct violation-promoted or grandfathered rule.
+		if c.IsAutoHard() {
+			for _, h := range hardCover {
+				if sharesStandingIdentity(c, h) && h.ID != "" {
+					return h.ID, true
+				}
+			}
+			return "", false
+		}
+		cov, covID := coveredByStanding(c, hardCover)
+		if !cov || covID == "" {
+			return "", false
+		}
+		return covID, true
+	}
+	markCovered := func(c Candidate, covID string) {
+		if c.ID != "" {
+			coveredByHardID[c.ID] = covID
+		}
+	}
+
 	// Step 1: Rank remaining non-confirmed-hard candidates by importance class first,
-	// then evidence tier/subtier, then score/days/last/ID, and reverse-evict whole
-	// lines from the weakest tail until wire bytes fit within remaining budget.
-	remBudget := max(0, budget-usedBytes)
+	// then evidence tier/subtier, then score/days/last/ID. Coverage by an already
+	// standing hard rule is folded before tier evaluation and budget accounting.
+	// Whole lines are admitted in rank order; the first uncovered candidate that no
+	// longer fits ends admission, and that candidate plus every lower-ranked uncovered
+	// candidate yields to recall. This is the same prefix boundary as reverse-evicting
+	// the weakest tail until wire bytes fit, without truncating any line.
 	ranked := make([]applicabilityRanked, 0, len(guardPool)+len(otherPool))
 	for _, pool := range [][]Candidate{guardPool, otherPool} {
 		for _, c := range pool {
+			if covID, ok := coveredByHard(c); ok {
+				markCovered(c, covID)
+				continue
+			}
 			var cf *settle.WireApplicability
 			if w, ok := cachedFolds[itemLaneKey(c.ID, c.Bucket)]; ok {
 				cf = &w
@@ -596,29 +675,31 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		return applicabilityRetentionLess(ranked[i], ranked[j])
 	})
 
-	rankedBytes := 0
+	remBudget := max(0, budget-usedBytes)
+	budgetFull := false
 	for _, r := range ranked {
-		rankedBytes += r.size
-	}
-	keepCount := len(ranked)
-	for keepCount > 0 && rankedBytes > remBudget {
-		evicted := ranked[keepCount-1]
-		rankedBytes -= evicted.size
-		keepCount--
-		if opts.YieldStats != nil {
-			opts.YieldStats.record(evicted.tierKey, evicted.cand.ID, evicted.cand.IsConfirmedHard(), evicted.cand.IsAutoHard())
+		if covID, ok := coveredByHard(r.cand); ok {
+			markCovered(r.cand, covID)
+			continue
 		}
-		if evicted.cand.ID != "" {
-			yieldedTierByID[evicted.cand.ID] = evicted.tierKey
+		if budgetFull || r.size > remBudget {
+			budgetFull = true
+			if opts.YieldStats != nil {
+				opts.YieldStats.record(r.tierKey, r.cand.ID, r.cand.IsConfirmedHard(), r.cand.IsAutoHard())
+			}
+			if r.cand.ID != "" {
+				yieldedTierByID[r.cand.ID] = r.tierKey
+			}
+			continue
 		}
-	}
-
-	for i := 0; i < keepCount; i++ {
-		c := ranked[i].cand
-		chosen = append(chosen, c)
-		usedBytes += ranked[i].size
-		if c.ID != "" {
-			chosenIDs[c.ID] = true
+		chosen = append(chosen, r.cand)
+		usedBytes += r.size
+		remBudget -= r.size
+		if r.cand.ID != "" {
+			chosenIDs[r.cand.ID] = true
+		}
+		if r.cand.IsAutoHard() {
+			hardCover = append(hardCover, r.cand)
 		}
 	}
 	if opts.YieldStats != nil {
@@ -641,6 +722,9 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		}
 		if hardID := guardrailSuppressedByHard[c.ID]; hardID != "" {
 			return entry.ExitDispCoveredByStanding, entry.ExitReasonSupersededByHard, hardID
+		}
+		if covID := coveredByHardID[c.ID]; covID != "" {
+			return entry.ExitDispCoveredByStanding, entry.ExitReasonSupersededByHard, covID
 		}
 		if yieldedTierByID[c.ID] != "" {
 			return entry.ExitDispRecallOnly, entry.ExitReasonBudgetFull, ""
