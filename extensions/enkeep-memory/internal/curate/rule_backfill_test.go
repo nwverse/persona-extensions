@@ -231,7 +231,7 @@ func TestRuleBackfillApplyRespectsUserEditsAndPersistsEntryContract(t *testing.T
 		gotLocked.Situation != "locked situation" || gotLocked.Exception != "locked exception" {
 		t.Fatalf("user-edited protected fields changed: %+v", gotLocked)
 	}
-	if len(gotLocked.ScenarioTags) != 1 {
+	if want := []string{entry.ScenarioVerifyGate, entry.ScenarioReport}; !reflect.DeepEqual(gotLocked.ScenarioTags, want) {
 		t.Fatalf("empty tags on user-edited rule were not supplemented: %v", gotLocked.ScenarioTags)
 	}
 
