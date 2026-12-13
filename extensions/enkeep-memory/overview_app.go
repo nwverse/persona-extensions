@@ -72,7 +72,9 @@ func (a *app) onPublish(st *store.State) {
 	if active, _ := a.wireApplicabilityFlags(); active {
 		a.syncWirePlaceIndexProjectsSync(st)
 	}
-	a.invalidateMemoryCaches()
+	// Publish runs after the primary state save; this also covers daily/weekly checkpoints and
+	// people/contact writes that change the memory projection.
+	a.invalidateMemoryCaches("curate")
 	if a == nil || st == nil {
 		return
 	}
@@ -256,7 +258,7 @@ func (a *app) overviewRefresh(st *store.State) {
 		return
 	}
 	if changed {
-		a.invalidateMemoryCaches()
+		a.invalidateMemoryCaches("curate")
 	}
 }
 

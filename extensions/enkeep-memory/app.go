@@ -62,23 +62,24 @@ type app struct {
 	wireReaderKey  string                                // immutable after construction; optional cache key paired with wireReader in tests
 	rt             string                                // the assistant's runtime, cached (page_v4.go)
 	rtAt           time.Time
-	exitDir        string             // where the exit files are when not in the store's directory (the page subcommand)
-	route          *model.Route       // initial model route (runtime readers use currentRoute())
-	routeRef       *model.RouteRef    // atomic active model route swapped by UpdateConfig without disturbing in-flight calls
-	routeStats     *model.Stats       // shared model-routes.json stats preserved across hot route rebuilds
-	recalls        *store.RecallLog   // the old enkeep_recall's counts (recall.json, up to 0.2.0-beta.43), with their own lock
-	marksMu        sync.Mutex         // the queued marks' file (marks.go)
-	rerunsMu       sync.Mutex         // the queued reruns' file (rerun_queue.go)
-	done           []doneWrite        // the last actions.do answers by request id (tools.go doOnce)
-	ov             *overview.Holder   // the periodic overview's state (overview_app.go); nil: off
-	ledMu          sync.RWMutex       // guards lazy init/reads of led across warmMemoryPoolAsync and UI/RPC goroutines
-	led            *ledger.Holder     // v0.5 rule & anti-misread guardrail ledger (ledger-state.json); nil: off
-	portraitMu     sync.RWMutex       // protects portraitSnap
-	portraitSnap   *portrait.Portrait // cached portrait.json snapshot for lock-free UI & memory.entries reads
-	memCacheMu     sync.RWMutex       // protects snapshot-keyed PersonPortraits, extras, and ExitTrace caches
-	memCache       memorySourceCache  // immutable snapshot-keyed cache (memory_source.go)
-	ppSF           personPortraitsSF  // singleflight guard for cold PersonPortraits rebuilds
-	extrasSF       extrasBuildSF      // singleflight guard for cold buildExtras rebuilds
+	exitDir        string                // where the exit files are when not in the store's directory (the page subcommand)
+	route          *model.Route          // initial model route (runtime readers use currentRoute())
+	routeRef       *model.RouteRef       // atomic active model route swapped by UpdateConfig without disturbing in-flight calls
+	routeStats     *model.Stats          // shared model-routes.json stats preserved across hot route rebuilds
+	recalls        *store.RecallLog      // the old enkeep_recall's counts (recall.json, up to 0.2.0-beta.43), with their own lock
+	marksMu        sync.Mutex            // the queued marks' file (marks.go)
+	rerunsMu       sync.Mutex            // the queued reruns' file (rerun_queue.go)
+	done           []doneWrite           // the last actions.do answers by request id (tools.go doOnce)
+	ov             *overview.Holder      // the periodic overview's state (overview_app.go); nil: off
+	ledMu          sync.RWMutex          // guards lazy init/reads of led across warmMemoryPoolAsync and UI/RPC goroutines
+	led            *ledger.Holder        // v0.5 rule & anti-misread guardrail ledger (ledger-state.json); nil: off
+	portraitMu     sync.RWMutex          // protects portraitSnap
+	portraitSnap   *portrait.Portrait    // cached portrait.json snapshot for lock-free UI & memory.entries reads
+	memCacheMu     sync.RWMutex          // protects snapshot-keyed PersonPortraits, extras, and ExitTrace caches
+	memCache       memorySourceCache     // immutable snapshot-keyed cache (memory_source.go)
+	memoryNotify   memoryChangedNotifier // coalesced, non-blocking memory.changed delivery (memory_changed_notify.go)
+	ppSF           personPortraitsSF     // singleflight guard for cold PersonPortraits rebuilds
+	extrasSF       extrasBuildSF         // singleflight guard for cold buildExtras rebuilds
 	// Frozen self-card/atlas surface: selfCardFreezeMu serializes compilation and the
 	// freeze sidecar writes so concurrent memory.entries pages (the hub pages
 	// the pool) cannot race the ledger or rebuild the surface per page.
@@ -412,6 +413,9 @@ func (a *app) Close() {
 		return
 	}
 	a.closeOnce.Do(func() {
+		// Stops the debounce timer and briefly drains an in-flight notification on every return
+		// path, including the early shutdown-timeout returns below.
+		defer a.memoryNotify.close()
 		totalWait := a.shutdownTotalWaitDuration()
 		deadline := time.Now().Add(totalWait)
 
@@ -771,7 +775,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	}
 	a.mu.Unlock()
 	if promoteChanged || ovStandingChanged || standingProfileChanged || residentBytesChanged || selfcardAtlasChanged || wireApplicabilityChanged {
-		a.invalidateMemoryCaches()
+		a.invalidateMemoryCaches("config")
 	}
 	if modelRouteChanged {
 		log.Printf("enkeep-memory: model route updated (mode=%s, primary=%d, fallback=%d)",
@@ -800,7 +804,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		a.portraitMu.Lock()
 		a.portraitSnap = nil
 		a.portraitMu.Unlock()
-		a.invalidateMemoryCaches()
+		a.invalidateMemoryCaches("config")
 		log.Printf("enkeep-memory: applicability_merge is now %s", a.applicabilityMergeMode())
 	}
 	if claimsReadChanged {
@@ -808,7 +812,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		a.portraitMu.Lock()
 		a.portraitSnap = nil
 		a.portraitMu.Unlock()
-		a.invalidateMemoryCaches()
+		a.invalidateMemoryCaches("config")
 		log.Printf("enkeep-memory: claims_read is now %s", mode)
 	}
 	if overviewPrincipleV2Changed {
@@ -830,7 +834,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 			if a.c != nil && a.c.Live != nil {
 				if snap := a.c.Live.Snapshot(); snap != nil && snap.State != nil {
 					if a.syncWirePlaceIndexProjectsSync(snap.State) {
-						a.invalidateMemoryCaches()
+						a.invalidateMemoryCaches("config")
 					}
 				}
 			}
@@ -1872,6 +1876,8 @@ func (a *app) rulebookService() *rulebook.Service {
 }
 
 // invalidateRulebookCache clears the in-memory rulebook read cache immediately (empty slug clears all rulebooks).
+// Managed rulebook entries participate in the memory-source dedup/standing projection, so every successful
+// rulebook write or hub-ledger change also drops the memory-source projections and notifies the hub.
 func (a *app) invalidateRulebookCache(slug string) {
 	a.rbMu.Lock()
 	svc := a.rb
@@ -1879,6 +1885,7 @@ func (a *app) invalidateRulebookCache(slug string) {
 	if svc != nil {
 		svc.InvalidateCache(slug)
 	}
+	a.invalidateMemoryCaches("rule_update")
 }
 
 // enqueueForget coalesces bursts of kb.forgotten notifications over forgetDebounce (default 5s)
@@ -2075,7 +2082,7 @@ func (a *app) reloadLedger() {
 	}
 	next := h.Snapshot()
 	if next != prev && (prev == nil || next == nil || prev.UpdatedAt != next.UpdatedAt || len(prev.Rules) != len(next.Rules)) {
-		a.invalidateMemoryCaches()
+		a.invalidateMemoryCaches("rule_update")
 	}
 }
 
@@ -2163,7 +2170,7 @@ func (a *app) setPortrait(pt *portrait.Portrait) {
 	a.portraitMu.Lock()
 	a.portraitSnap = pt
 	a.portraitMu.Unlock()
-	a.invalidateMemoryCaches()
+	a.invalidateMemoryCaches("portrait")
 }
 
 // applicabilityMergeOnFolded counts the times the app read applicability_merge
@@ -2544,7 +2551,7 @@ func (a *app) syncLedgerRejection(ledgerRef string, evidenceIDs []string, text, 
 	}); err != nil {
 		a.logf("enkeep-memory: sync ledger rejection: %v", err)
 	}
-	a.invalidateMemoryCaches()
+	a.invalidateMemoryCaches("mark_wrong")
 	return retired
 }
 
@@ -2688,7 +2695,7 @@ func (a *app) markWrongAndSyncLineageLocked(ids []string, markedBy, reason strin
 	// is off still protect replays once shadow/on is enabled.
 	a.syncCorrectionTombstonesForEntries(tombEntries)
 	if len(specs) > 0 || l0Changed {
-		a.invalidateMemoryCaches()
+		a.invalidateMemoryCaches("mark_wrong")
 	}
 	return markedLabels, missing, l0Changed
 }
@@ -2737,7 +2744,7 @@ func (a *app) handleHubMarkWrong(ctx context.Context, eventID, recordID, text, r
 		if aerr != nil {
 			a.logf("enkeep-memory: hub mark wrong live-delta append: %v", aerr)
 		}
-		a.invalidateMemoryCaches()
+		a.invalidateMemoryCaches("delta")
 
 		// Step 2: Try non-blocking primary commit; if Daily/Weekly holds runMu/St.Lock(), leave LiveDelta active
 		// and schedule background drain without blocking the Hub event handler.
@@ -2789,7 +2796,7 @@ func (a *app) handleHubMarkWrong(ctx context.Context, eventID, recordID, text, r
 		ref, evIDs := fallbackSpec()
 		a.syncLedgerRejection(ref, evIDs, text, "hub_mark_wrong", today, reason, "")
 	}
-	a.invalidateMemoryCaches()
+	a.invalidateMemoryCaches("mark_wrong")
 	a.warmMemoryPoolAsync()
 }
 

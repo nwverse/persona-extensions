@@ -160,7 +160,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 						return ls.RemoveLineageTombstone(restoredRef, restoredEvIDs) > 0, nil
 					})
 				}
-				a.invalidateMemoryCaches()
+				a.invalidateMemoryCaches("restore")
 			}
 			toast = t.s("已确认并生效", "Confirmed")
 		}
@@ -217,7 +217,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 			} else {
 				a.syncLedgerRejection(rejRef, rejEvIDs, rejText, "portrait_reject", today, "portrait_rejected", "portrait_reject:"+id+"@"+today)
 			}
-			a.invalidateMemoryCaches()
+			a.invalidateMemoryCaches("mark_wrong")
 			a.warmMemoryPoolAsync()
 			if isolatedHard {
 				toast = t.s("该条目关联已确认硬规矩，仅移出画像；如需撤销请到规则页操作", "This claim is linked to a confirmed hard rule and was removed from the portrait only. To retire the rule, use the rules page.")
@@ -255,7 +255,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 						return ls.RemoveLineageTombstone(restoredRef, restoredEvIDs) > 0, nil
 					})
 				}
-				a.invalidateMemoryCaches()
+				a.invalidateMemoryCaches("restore")
 			}
 			toast = t.s("改好了：已确认并锁定你的表述", "Saved: confirmed and locked your wording")
 		}
@@ -344,7 +344,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 					return pt.RemoveLineageTombstone(retiredRef, retiredEvIDs, retiredText) > 0, nil
 				})
 			}
-			a.invalidateMemoryCaches()
+			a.invalidateMemoryCaches("rule_update")
 			a.warmMemoryPoolAsync()
 			switch verb {
 			case "confirm":
@@ -468,7 +468,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 			if aerr != nil {
 				return "", true, aerr
 			}
-			a.invalidateMemoryCaches()
+			a.invalidateMemoryCaches("delta")
 			if unlock, ok := c.TryLockPrimary(); ok {
 				err = c.UserAct(id, curate.ActRestore, "")
 				if err == nil {
@@ -496,7 +496,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 				}
 				unlock()
 				if err == nil {
-					a.invalidateMemoryCaches()
+					a.invalidateMemoryCaches("restore")
 					a.warmMemoryPoolAsync()
 					toast = t.s("恢复了；已立即回到本地出口", "Restored; immediately active on local exits")
 				}
@@ -570,7 +570,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 				if _, _, aerr := c.St.LiveDelta().AppendBatch(batch); aerr != nil {
 					return "", true, aerr
 				}
-				a.invalidateMemoryCaches()
+				a.invalidateMemoryCaches("delta")
 				a.warmMemoryPoolAsync()
 				a.scheduleLiveDeltaDrain()
 				// The verdict is durably queued via LiveDelta; mirror the

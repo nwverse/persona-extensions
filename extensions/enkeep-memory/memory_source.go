@@ -259,7 +259,13 @@ type memorySourceCache struct {
 	aliasSF          sfGroup[carrierAliasCacheKey, carrierAliasResult]
 }
 
-func (a *app) invalidateMemoryCaches() {
+// invalidateMemoryCaches drops every process-local projection of memory.entries and then asks the
+// hub to drop its own cached read. Callers invoke it only after the underlying durable write (state
+// save, live-delta append, ledger/overview/portrait sidecar save, or an applied configuration change)
+// has completed. The optional reason is a short stable label for the hub event; the first one wins.
+// The hub notification is coalesced and asynchronous, so this stays O(1) and safe to call while the
+// caller holds the store lock.
+func (a *app) invalidateMemoryCaches(reason ...string) {
 	if a == nil {
 		return
 	}
@@ -293,6 +299,13 @@ func (a *app) invalidateMemoryCaches() {
 	a.selfCardFreezeCache = nil
 	a.selfCardFreezeMu.Unlock()
 	a.clearWireApplicabilityAudit()
+	why := ""
+	if len(reason) > 0 {
+		why = reason[0]
+	}
+	// All local caches are invalidated before the hub event is queued. The notifier never calls
+	// Hub.Notify synchronously and never propagates a delivery failure.
+	a.notifyMemoryChanged(why)
 }
 
 func (a *app) liveDeltaGen() uint64 {

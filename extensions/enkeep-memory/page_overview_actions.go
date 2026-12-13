@@ -135,7 +135,7 @@ func (a *app) overviewAction(_ context.Context, _ *page, act string, _ map[strin
 					HardAfter:  patSnap.Hard,
 					Reason:     "ledger_sync_and_overview_rollback_failed",
 				}))
-				a.invalidateMemoryCaches()
+				a.invalidateMemoryCaches("rule_update")
 				return "", true, fmt.Errorf("ledger sync failed (%w); overview rollback failed (%v)", lerr, rbErr)
 			}
 			log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
@@ -148,7 +148,7 @@ func (a *app) overviewAction(_ context.Context, _ *page, act string, _ map[strin
 				HardAfter:  hardBefore,
 				Reason:     "ledger_sync_failed",
 			}))
-			a.invalidateMemoryCaches()
+			a.invalidateMemoryCaches("rule_update")
 			return "", true, lerr
 		}
 	}
@@ -170,7 +170,7 @@ func (a *app) overviewAction(_ context.Context, _ *page, act string, _ map[strin
 		Reason:     actor,
 	}))
 
-	a.invalidateMemoryCaches()
+	a.invalidateMemoryCaches("rule_update")
 	a.warmMemoryPoolAsync()
 	if wantHard {
 		return t.s("已标为硬规矩，并同步到规则账本", "Marked as a hard rule and synced to the ledger"), true, nil
