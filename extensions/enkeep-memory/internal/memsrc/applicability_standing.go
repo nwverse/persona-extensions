@@ -136,12 +136,13 @@ type applicabilityRanked struct {
 }
 
 func isConfirmedGuardrail(c Candidate) bool {
-	// A pinned guardrail may carry BucketHot; GuardrailExempt keeps its semantic
-	// identity independent of the transport bucket.
-	if c.bucket() != BucketGuardrail && !c.GuardrailExempt {
-		return false
+	b := c.bucket()
+	if b == BucketGuardrail {
+		return c.UserOwned || c.SeedConfirmed || c.GuardrailExempt
 	}
-	return c.UserOwned || c.SeedConfirmed || c.GuardrailExempt
+	// A pinned exempt guardrail can be transported in the hot bucket. Do not
+	// promote proposed hot guardrails or unrelated exempt profile boundaries.
+	return b == BucketHot && c.Pinned && c.GuardrailExempt
 }
 
 // standingImportanceClass ranks long-term authority above transient heat. Confirmed
@@ -154,9 +155,9 @@ func standingImportanceClass(c Candidate) int {
 		return 6
 	case isConfirmedGuardrail(c):
 		return 5
-	case c.IsAutoHard():
+	case c.IsAutoHard() && (b != BucketHot || c.FromLedger):
 		return 4
-	case (b == BucketContract && (c.UserOwned || c.SeedConfirmed)) || c.BasicIdentity:
+	case ((b == BucketContract || b == BucketHot) && (c.UserOwned || c.SeedConfirmed)) || c.BasicIdentity:
 		return 3
 	case b == BucketHot:
 		return 2
@@ -606,26 +607,48 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	}
 
 	// hardCover holds the confirmed-hard Step 0 rules and any auto-hard rule admitted
-	// in Step 1. It is the authoritative cover set for duplicate overviews and other
-	// non-confirmed-hard candidates: covered lines consume no budget and are reported
-	// as covered_by_standing with the covering rule ID. Non-hard tail entries are not
-	// compared pairwise, so the importance/evidence ranking remains the sole dedup
-	// authority among ordinary principles, profiles, and contracts.
+	// in Step 1. ledgerHardCover contains only ledger-backed hard rules and is the
+	// semantic cover set for non-ledger legacy overview hard contracts.
 	hardCover := append([]Candidate(nil), chosen...)
+	ledgerHardCover := make([]Candidate, 0, len(chosen))
+	for _, h := range chosen {
+		if h.FromLedger {
+			ledgerHardCover = append(ledgerHardCover, h)
+		}
+	}
+	identityCoverID := func(c Candidate, cover []Candidate) (string, bool) {
+		for _, h := range cover {
+			if sharesStandingIdentity(c, h) && h.ID != "" {
+				return h.ID, true
+			}
+		}
+		return "", false
+	}
 	coveredByHard := func(c Candidate) (string, bool) {
 		if len(hardCover) == 0 || c.IsConfirmedHard() {
 			return "", false
 		}
-		// Auto-hard rules retain their independent hard-budget accounting unless the
-		// cover relationship is explicit identity/lineage. Textual similarity alone
-		// must not silently absorb a distinct violation-promoted or grandfathered rule.
-		if c.IsAutoHard() {
-			for _, h := range hardCover {
-				if sharesStandingIdentity(c, h) && h.ID != "" {
-					return h.ID, true
-				}
-			}
+		// Pinned lines and every guardrail lane stay outside semantic hard-rule
+		// folding. Non-ledger guardrail identity suppression is handled separately
+		// by suppressGuardrailsByConfirmedHard, and ledger guardrails must never be
+		// silently absorbed through a shared backing evidence ID.
+		if c.Pinned || isConfirmedGuardrail(c) || c.Bucket == BucketGuardrail {
 			return "", false
+		}
+		if c.IsAutoHard() {
+			if c.FromLedger || !c.L1 {
+				// Ledger violation-promoted rules and fast L0 hard entries retain
+				// independent hard-budget accounting unless identity/lineage is explicit.
+				return identityCoverID(c, hardCover)
+			}
+			// Non-ledger L1 overview hard contracts (including legacy grandfathered
+			// ov:pattern entries) may duplicate a newer ledger hard rule in wording
+			// even when the ledger's CoveredIDs do not name the overview ID.
+			cov, covID := coveredByStanding(c, ledgerHardCover)
+			if !cov || covID == "" {
+				return "", false
+			}
+			return covID, true
 		}
 		cov, covID := coveredByStanding(c, hardCover)
 		if !cov || covID == "" {
@@ -700,6 +723,9 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		}
 		if r.cand.IsAutoHard() {
 			hardCover = append(hardCover, r.cand)
+			if r.cand.FromLedger {
+				ledgerHardCover = append(ledgerHardCover, r.cand)
+			}
 		}
 	}
 	if opts.YieldStats != nil {

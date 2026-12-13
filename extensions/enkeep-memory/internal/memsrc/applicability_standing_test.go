@@ -1728,6 +1728,13 @@ func TestApplicabilityConfirmedGuardrailsOutrankHotBurst(t *testing.T) {
 	autoHard := Candidate{ID: "hard-amber-class", Bucket: BucketContract, Hard: true}
 	confirmedContract := Candidate{ID: "ct-amber-class", Bucket: BucketContract, UserOwned: true}
 	hot := Candidate{ID: "hot-amber-class", Bucket: BucketHot}
+	confirmedHotContract := Candidate{ID: "ct-hot-amber-class", Bucket: BucketHot, UserOwned: true}
+	seedHotContract := Candidate{ID: "ct-seed-hot-amber-class", Bucket: BucketHot, SeedConfirmed: true}
+	basicIdentityHot := Candidate{ID: "id-hot-amber-class", Bucket: BucketHot, BasicIdentity: true}
+	fastHotHard := Candidate{ID: "fast-hot-amber-class", Bucket: BucketHot, Hard: true}
+	ledgerAutoHardHot := Candidate{
+		ID: "lr-auto-hot-amber-class", Bucket: BucketHot, FromLedger: true, Hard: true, HardReason: "violation_promoted",
+	}
 	for _, tc := range []struct {
 		name string
 		c    Candidate
@@ -1736,8 +1743,13 @@ func TestApplicabilityConfirmedGuardrailsOutrankHotBurst(t *testing.T) {
 		{"pinned", pinned, 6},
 		{"confirmed_guardrail", confirmedGuard, 5},
 		{"auto_hard", autoHard, 4},
+		{"ledger_auto_hard_hot", ledgerAutoHardHot, 4},
 		{"confirmed_contract", confirmedContract, 3},
+		{"confirmed_hot_contract", confirmedHotContract, 3},
+		{"seed_confirmed_hot_contract", seedHotContract, 3},
+		{"basic_identity_hot", basicIdentityHot, 3},
 		{"hot", hot, 2},
+		{"fast_hot_hard", fastHotHard, 2},
 	} {
 		if got := standingImportanceClass(tc.c); got != tc.want {
 			t.Fatalf("%s importance class = %d, want %d", tc.name, got, tc.want)
@@ -1745,6 +1757,12 @@ func TestApplicabilityConfirmedGuardrailsOutrankHotBurst(t *testing.T) {
 	}
 	if standingImportanceClass(hot) >= standingImportanceClass(confirmedGuard) {
 		t.Fatal("unconfirmed hot observations must rank below confirmed guardrails")
+	}
+	if isConfirmedGuardrail(Candidate{ID: "gr-proposed-hot", Bucket: BucketHot, GuardrailExempt: true, Hard: true}) {
+		t.Fatal("an unpinned proposed hot guardrail must not receive confirmed-guardrail authority")
+	}
+	if isConfirmedGuardrail(Candidate{ID: "profile-exempt", Bucket: BucketProfile, GuardrailExempt: true}) {
+		t.Fatal("an exempt non-guardrail profile boundary must not receive confirmed-guardrail authority")
 	}
 
 	unstated := settle.PlaceApplicability{Value: settle.TriUnstated}
@@ -1925,12 +1943,13 @@ func TestApplicabilityConfirmedGuardrailElsewhereAndExcludedStayDownstream(t *te
 
 func TestApplicabilityCoveredOverviewFoldsBeforeBudget(t *testing.T) {
 	const asOf = "2026-12-13"
-	padTo := func(prefix string, n int) string {
-		if len(prefix)+1 >= n {
-			return prefix
-		}
-		return prefix + " " + strings.Repeat("a", n-len(prefix)-1)
-	}
+	const overviewCore = "Verify amber kiln vent clearance before every evening firing and record the damper position in the shift log"
+	hardText := "[硬] " + overviewCore + ". " +
+		"Confirm the emergency shutoff remains accessible, inspect the burner ports for residue, and note any unusual flame behavior before leaving the workshop. " +
+		"Report any damaged gasket to the maintainer and keep the firing log open until the final temperature reading is recorded."
+	nextText := "Cobalt ledger reconciles sealed pigment jars each Friday; batch cards match weighed ochre stocks; missing labels trigger supply orders; " +
+		"dried paste enters discard trays; fresh umber moves into sunproof cabinets; seasonal lists receive final counts; studio mail receives concise summaries. " +
+		"Keep cobalt and ochre batches grouped by pigment family and storage temperature."
 
 	hard := Candidate{
 		ID:          "lr-amber-hard",
@@ -1944,31 +1963,35 @@ func TestApplicabilityCoveredOverviewFoldsBeforeBudget(t *testing.T) {
 		HardReason:  "user_confirmed",
 		UserOwned:   true,
 		Score:       200,
-		Text:        padTo("[硬] Verify amber kiln vent clearance before every evening firing", 280),
-		EvidenceIDs: []string{"ev-amber-kiln"},
-		CoveredIDs:  []string{"ov:pattern:amber-kiln", "ev-amber-kiln"},
+		Text:        hardText,
+		// The ledger rule only names L0 backing evidence. It does not contain the
+		// overview ID, matching the real migration shape.
+		EvidenceIDs: []string{"ev-amber-l0"},
+		CoveredIDs:  []string{"ev-amber-l0"},
 	}
 	overview := Candidate{
-		ID:          "ov:pattern:amber-kiln",
+		ID:          "ov:pattern:amber-legacy-hard",
 		Bucket:      BucketContract,
 		Kind:        entry.KindRules,
 		L1:          true,
+		Hard:        true,
+		HardReason:  "legacy_grandfathered",
 		Score:       140,
-		Text:        padTo("Overview pattern repeating the amber kiln vent clearance rule", 280),
-		EvidenceIDs: []string{"ev-amber-kiln"},
-		CoveredIDs:  []string{"ev-amber-kiln"},
+		Text:        overviewCore,
+		EvidenceIDs: []string{"ev-overview-backing"},
+		CoveredIDs:  []string{"ev-overview-backing"},
 	}
 	next := Candidate{
 		ID:     "ct-amber-next",
 		Bucket: BucketContract,
 		Kind:   entry.KindRules,
 		Score:  100,
-		Text:   padTo("Record the next amber kiln firing checkpoint in the shift log", 280),
+		Text:   nextText,
 	}
 
 	size := func(c Candidate) int { return len(c.Text) + residentOverhead }
-	// Without folding, hard + overview consume 566 B and the next 283 B line misses
-	// the 848 B budget. Folding the overview frees exactly enough room for next.
+	// Without folding, hard + overview consume enough of the budget that next
+	// misses the prefix boundary. Folding the overview frees its whole line.
 	budget := size(hard) + size(overview) + size(next) - 1
 	if budget < MinResidentBytes {
 		t.Fatalf("test budget = %d, want >= %d", budget, MinResidentBytes)
@@ -2024,5 +2047,134 @@ func TestApplicabilityCoveredOverviewFoldsBeforeBudget(t *testing.T) {
 	}
 	if !slices.Equal(gotIDs, againIDs) || !slices.Equal(traces, tracesAgain) {
 		t.Fatalf("covered-overview selection is not deterministic: first=%v again=%v", gotIDs, againIDs)
+	}
+}
+
+func TestApplicabilityHardCoverageExemptsLedgerGuardrailsAndPinned(t *testing.T) {
+	const asOf = "2026-12-13"
+	hard := Candidate{
+		ID: "lr-amber-shared-hard", Bucket: BucketContract, Kind: entry.KindRules, L1: true,
+		FromLedger: true, Hard: true, Origin: "user_authored", ConfirmedBy: "user", HardReason: "user_confirmed",
+		UserOwned: true, Score: 200, Text: "[硬] Verify amber kiln vent clearance before evening firing",
+		EvidenceIDs: []string{"ev-shared-l0"}, CoveredIDs: []string{"ev-shared-l0"},
+	}
+	ledgerGuard := Candidate{
+		ID: "lg-amber-seed-guard", Bucket: BucketGuardrail, Kind: entry.KindRules, L1: true,
+		FromLedger: true, SeedConfirmed: true, GuardrailExempt: true, LedgerRef: "lg-amber-seed-guard",
+		Score: 150, Text: "[界] Do not infer glaze fit from decorative jar color",
+		EvidenceIDs: []string{"ev-shared-l0"}, CoveredIDs: []string{"ev-shared-l0"},
+	}
+	pinned := Candidate{
+		ID: "entry-amber-pinned", Bucket: BucketHot, Pinned: true, UserOwned: true,
+		Score: 140, Text: "Pinned synthetic rule for checking kiln logs",
+		EvidenceIDs: []string{"ev-shared-l0"}, CoveredIDs: []string{"ev-shared-l0"},
+	}
+
+	chosen, traces := ResidentWithinWithOptions([]Candidate{hard, ledgerGuard, pinned}, 4096, 0, ResidentOptions{
+		StandingProfile: StandingProfileApplicability,
+		AsOfDay:         asOf,
+	})
+	chosenSet := map[string]bool{}
+	for _, c := range chosen {
+		chosenSet[c.ID] = true
+	}
+	for _, id := range []string{hard.ID, ledgerGuard.ID, pinned.ID} {
+		if !chosenSet[id] {
+			t.Fatalf("%s must not be folded through shared backing lineage; chosen=%v", id, mapKeysBool(chosenSet))
+		}
+	}
+	for _, tr := range traces {
+		switch tr.ID {
+		case ledgerGuard.ID, pinned.ID:
+			if tr.Disposition != entry.ExitDispStanding {
+				t.Fatalf("%s trace = %+v, want standing rather than covered_by_standing", tr.ID, tr)
+			}
+		}
+	}
+}
+
+func TestApplicabilityHardCoverageDoesNotAbsorbIndependentSemantics(t *testing.T) {
+	const asOf = "2026-12-13"
+	hardText := "[硬] Verify amber kiln vent clearance before every evening firing and record the damper position in the shift log"
+	hard := Candidate{
+		ID: "lr-amber-cover-source", Bucket: BucketContract, Kind: entry.KindRules, L1: true,
+		FromLedger: true, Hard: true, Origin: "user_authored", ConfirmedBy: "user", HardReason: "user_confirmed",
+		UserOwned: true, Score: 200, Text: hardText,
+		EvidenceIDs: []string{"ev-cover-source"}, CoveredIDs: []string{"ev-cover-source"},
+	}
+	independentOverview := Candidate{
+		ID: "ov:pattern:amber-independent", Bucket: BucketContract, Kind: entry.KindRules, L1: true,
+		Hard: true, HardReason: "legacy_grandfathered", Score: 150,
+		Text:        "Lichenometry specimen protocol",
+		EvidenceIDs: []string{"ev-independent-overview"}, CoveredIDs: []string{"ev-independent-overview"},
+	}
+	ledgerPromoted := Candidate{
+		ID: "lr-amber-violation-promoted", Bucket: BucketContract, Kind: entry.KindRules, L1: true,
+		FromLedger: true, Hard: true, Origin: "evidence_auto", ConfirmedBy: "evidence_auto",
+		HardReason: "violation_promoted", LedgerRef: "lr-amber-violation-promoted", Score: 140, Text: hardText,
+		EvidenceIDs: []string{"ev-promoted-rule"}, CoveredIDs: []string{"ev-promoted-rule"},
+	}
+
+	chosen, traces := ResidentWithinWithOptions([]Candidate{hard, independentOverview, ledgerPromoted}, 4096, 0, ResidentOptions{
+		StandingProfile: StandingProfileApplicability,
+		AsOfDay:         asOf,
+	})
+	chosenSet := map[string]bool{}
+	for _, c := range chosen {
+		chosenSet[c.ID] = true
+	}
+	for _, id := range []string{hard.ID, independentOverview.ID, ledgerPromoted.ID} {
+		if !chosenSet[id] {
+			t.Fatalf("%s must not be semantically absorbed without an explicit duplicate relationship; chosen=%v", id, mapKeysBool(chosenSet))
+		}
+	}
+	for _, tr := range traces {
+		if tr.ID == independentOverview.ID || tr.ID == ledgerPromoted.ID {
+			if tr.Disposition != entry.ExitDispStanding {
+				t.Fatalf("%s trace = %+v, want standing", tr.ID, tr)
+			}
+		}
+	}
+}
+
+func TestApplicabilityHotBucketAuthorityDoesNotInvert(t *testing.T) {
+	const asOf = "2026-12-13"
+	unstated := syntheticPlaceReading("ct-amber-hot-conf", settle.PlaceApplicability{Value: settle.TriUnstated})
+	unlimited := settle.PlaceApplicability{Value: settle.TriUnlimited}
+
+	hotConfirmed := Candidate{
+		ID: "ct-amber-hot-conf", Bucket: BucketHot, Kind: entry.KindRules, UserOwned: true,
+		Score: 120, Text: "Confirmed amber kiln logging contract transported in the hot lane",
+		ApplicabilityReading: unstated,
+	}
+	contractCopy := hotConfirmed
+	contractCopy.Bucket = BucketContract
+	ordinary := Candidate{
+		ID: "ct-amber-ordinary", Bucket: BucketContract, Kind: entry.KindRules, Score: 999,
+		Text:                 "Ordinary amber pigment cataloging contract with broad reach",
+		ApplicabilityReading: syntheticPlaceReading("ct-amber-ordinary", unlimited),
+	}
+	fastHotHard := Candidate{
+		ID: "hot-amber-fast-hard", Bucket: BucketHot, Kind: entry.KindRules, Hard: true, Score: 999,
+		Text:                 "Temporary fast-path amber kiln correction awaiting durable confirmation",
+		ApplicabilityReading: syntheticPlaceReading("hot-amber-fast-hard", unlimited),
+	}
+
+	chosen, _ := ResidentWithinWithOptions([]Candidate{hotConfirmed, contractCopy, ordinary, fastHotHard}, 4096, 0, ResidentOptions{
+		StandingProfile: StandingProfileApplicability,
+		AsOfDay:         asOf,
+	})
+	if len(chosen) != 3 {
+		t.Fatalf("chosen len = %d, want 3 (duplicate ID projected once): %v", len(chosen), chosen)
+	}
+	if chosen[0].ID != hotConfirmed.ID {
+		t.Fatalf("first chosen = %s, want confirmed hot-lane contract %s at class 3", chosen[0].ID, hotConfirmed.ID)
+	}
+	pos := map[string]int{}
+	for i, c := range chosen {
+		pos[c.ID] = i
+	}
+	if pos[fastHotHard.ID] <= pos[hotConfirmed.ID] {
+		t.Fatalf("temporary fast-path hard hot entry pos=%d must follow confirmed contract pos=%d", pos[fastHotHard.ID], pos[hotConfirmed.ID])
 	}
 }

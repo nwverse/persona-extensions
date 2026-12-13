@@ -184,23 +184,26 @@ func TestMergeUnifiedCandidates_RecordsAbsorbedTrace(t *testing.T) {
 
 func TestStandingYieldStats_SplitsConfirmedAndAutoHardYielded(t *testing.T) {
 	const asOf = "2026-12-12"
-	pad := strings.Repeat("synth-token ", 26)
+	// Each hard rule carries a distinct synthetic vocabulary block so textual
+	// coverage cannot make one fixture rule absorb another; all blocks have the
+	// same byte length to preserve the exact budget-overflow scenario.
+	pad := func(word string) string { return strings.Repeat(word+" ", 52) }
 
 	// Scenario 1: Step 0 budget overflow of confirmed-hard increments ConfirmedHardYielded.
 	conf1 := Candidate{
 		ID: "lr-conf-1", Bucket: BucketContract, Kind: entry.KindRules, L1: true, FromLedger: true,
 		Hard: true, Origin: "seed_confirmed", ConfirmedBy: "seed", HardReason: "seed_hard",
-		Score: 200, Text: HardTag + " Confirmed rule one " + pad,
+		Score: 200, Text: HardTag + " Confirmed rule one " + pad("alpha"),
 	}
 	conf2 := Candidate{
 		ID: "lr-conf-2", Bucket: BucketContract, Kind: entry.KindRules, L1: true, FromLedger: true,
 		Hard: true, Origin: "seed_confirmed", ConfirmedBy: "seed", HardReason: "seed_hard",
-		Score: 180, Text: HardTag + " Confirmed rule two " + pad,
+		Score: 180, Text: HardTag + " Confirmed rule two " + pad("gamma"),
 	}
 	conf3 := Candidate{
 		ID: "lr-conf-3", Bucket: BucketContract, Kind: entry.KindRules, L1: true, FromLedger: true,
 		Hard: true, Origin: "seed_confirmed", ConfirmedBy: "seed", HardReason: "seed_hard",
-		Score: 150, Text: HardTag + " Confirmed rule three " + pad,
+		Score: 150, Text: HardTag + " Confirmed rule three " + pad("delta"),
 	}
 	var statsConf StandingYieldStats
 	_, _ = ResidentWithinWithOptions([]Candidate{conf1, conf2, conf3}, MinResidentBytes, 10, ResidentOptions{
@@ -216,12 +219,12 @@ func TestStandingYieldStats_SplitsConfirmedAndAutoHardYielded(t *testing.T) {
 	auto1 := Candidate{
 		ID: "ov:pattern:auto-hard-1", Bucket: BucketContract, Kind: entry.KindRules, L1: true,
 		Hard: true, HardReason: "legacy_grandfathered",
-		Score: 100, Text: HardTag + " Auto hard overview one " + pad,
+		Score: 100, Text: HardTag + " Auto hard overview one " + pad("sigma"),
 	}
 	auto2 := Candidate{
 		ID: "ov:pattern:auto-hard-2", Bucket: BucketContract, Kind: entry.KindRules, L1: true,
 		Hard: true, HardReason: "legacy_grandfathered",
-		Score: 90, Text: HardTag + " Auto hard overview two " + pad,
+		Score: 90, Text: HardTag + " Auto hard overview two " + pad("omega"),
 	}
 	var statsAuto StandingYieldStats
 	chosenAuto, _ := ResidentWithinWithOptions([]Candidate{conf1, auto1, auto2}, MinResidentBytes, 10, ResidentOptions{
