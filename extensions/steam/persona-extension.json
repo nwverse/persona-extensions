@@ -8,7 +8,7 @@
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/blob/main/docs/extensions/steam.md",
   "tags": ["Steam", "游戏", "成就", "愿望单"],
-  "engines": {"persona": ">=202612041932", "plugin_protocol": 1},
+  "engines": {"persona": ">=202612130046", "plugin_protocol": 1},
   "runtime": {
     "command": {
       "linux-amd64": "bin/steam-linux-amd64",

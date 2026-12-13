@@ -29,7 +29,7 @@ Steam uses read-only requests and creates no Steam login sessions. Open **Setup 
 
 ## Settings layout
 
-Steam 0.3.43 requires Persona Hub build `202612041932` or later. The Market retains a signed compatibility release for eligible older Hubs. [Compatible releases](../../docs/releases.md#compatible-releases)
+Steam 0.3.43 requires Persona Hub build `202612130046` or later. The Market retains a signed compatibility release for eligible older Hubs. [Compatible releases](../../docs/releases.md#compatible-releases)
 
 Open **Settings › Extensions › Steam** for four groups of controls.
 

@@ -196,7 +196,7 @@ func TestManifestSettingsLayout(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if want := ">=202612041932"; m.Engines.Persona != want {
+	if want := ">=202612130046"; m.Engines.Persona != want {
 		t.Errorf("engines.persona = %q, want %q", m.Engines.Persona, want)
 	}
 	wantSections := map[string]string{
