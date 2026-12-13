@@ -350,7 +350,7 @@ func TestComputeViolationShadowDatelessOrphansMixedSlotAndCore15FloorDisqualific
 		Kind:               KindCognitivePattern,
 		Scope:              "global",
 		Status:             StatusHard,
-		Origin:             OriginUserEdited,
+		Origin:             OriginUserAuthored,
 		HardReason:         HardUserConfirmed,
 		ConfirmedBy:        "user",
 		Text:               "Always double check orchard drainage slopes before planting",
