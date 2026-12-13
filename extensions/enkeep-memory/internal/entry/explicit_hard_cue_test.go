@@ -212,7 +212,7 @@ func TestFindRootEntryExplicitHardCueEnforcesRootGranularity(t *testing.T) {
 		Status:  Stable,
 		Members: []string{"e-child"},
 		MemberSummary: &MemberSummary{
-			Overview: &OverviewSummary{
+			Overview: &MemberOverviewSummary{
 				HasUserConfirmed: true,
 				CueDays:          []string{"2026-12-10"},
 			},

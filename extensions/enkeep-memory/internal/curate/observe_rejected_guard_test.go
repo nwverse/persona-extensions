@@ -24,9 +24,7 @@ func TestObserveRejectedFieldDoesNotGrantSelfCorrectionOrRelaxFacetAdmission(t *
 		)
 		u.Who = map[int]string{1: entry.WhoSelf}
 		u.Lines[0].Speaker = norm.Me
-		u.Lines[0].Role = voice.RoleUser
 		u.Lines[1].Speaker = voice.AI
-		u.Lines[1].Role = voice.RoleAssistant
 
 		d8ingest(t, c, u, d, schema.DailyOutput{
 			Observations: []schema.Observation{{
@@ -66,9 +64,7 @@ func TestObserveRejectedFieldDoesNotGrantSelfCorrectionOrRelaxFacetAdmission(t *
 		)
 		u.Who = map[int]string{1: entry.WhoSelf}
 		u.Lines[0].Speaker = norm.Me
-		u.Lines[0].Role = voice.RoleUser
 		u.Lines[1].Speaker = voice.AI
-		u.Lines[1].Role = voice.RoleAssistant
 
 		d8ingest(t, c, u, d, schema.DailyOutput{
 			Observations: []schema.Observation{{
@@ -141,9 +137,7 @@ func TestObserveRejectedFieldDoesNotGrantSelfCorrectionOrRelaxFacetAdmission(t *
 		u.Day = "2026-12-12"
 		u.Who = map[int]string{1: entry.WhoSelf}
 		u.Lines[0].Speaker = norm.Me
-		u.Lines[0].Role = voice.RoleUser
 		u.Lines[1].Speaker = voice.AI
-		u.Lines[1].Role = voice.RoleAssistant
 		c.St.S.SeenSessions = map[string]*store.SeenSession{
 			"host-a/ses-coding-1": {SessionClass: entry.SessionCodingAgent},
 		}
@@ -305,7 +299,7 @@ func TestDailyRecordLedgerObservationsMatchesExplicitHardCueContract(t *testing.
 	refRoot := c.St.S.Entries[eRootHit.ID].LedgerRef
 	refChild := c.St.S.Entries[eChild.ID].LedgerRef
 	refGrant := c.St.S.Entries[eGrantBlocked.ID].LedgerRef
-	proposals := append([]entry.Proposal(nil), c.St.S.Proposals...)
+	proposals := append([]*store.Proposal(nil), c.St.S.Proposals...)
 	c.St.Unlock()
 
 	ls, err := ledger.LoadState(c.St.Dir)
@@ -324,17 +318,17 @@ func TestDailyRecordLedgerObservationsMatchesExplicitHardCueContract(t *testing.
 
 	promoteTargets := map[string]int{}
 	for _, p := range proposals {
-		if p.Kind == ledger.PropRulePromoteHard {
+		if p != nil && p.Kind == ledger.PropRulePromoteHard {
 			promoteTargets[p.Target]++
 		}
 	}
-	if promoteTargets[refRoot] != 1 {
+	if promoteTargets["ledger/"+refRoot] != 1 {
 		t.Fatalf("expected exactly 1 PropRulePromoteHard for root hit %q, got %+v (all=%+v)", refRoot, promoteTargets, proposals)
 	}
-	if promoteTargets[refChild] != 0 {
+	if promoteTargets["ledger/"+refChild] != 0 {
 		t.Fatalf("child entry %q must not emit PropRulePromoteHard, got %+v", refChild, promoteTargets)
 	}
-	if promoteTargets[refGrant] != 0 {
+	if promoteTargets["ledger/"+refGrant] != 0 {
 		t.Fatalf("grant_or_relax rule %q must be blocked by safety gates, got %+v", refGrant, promoteTargets)
 	}
 }

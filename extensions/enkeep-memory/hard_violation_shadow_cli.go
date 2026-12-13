@@ -98,8 +98,8 @@ func RunHardViolationShadowCLI(opts HardViolationShadowCLIOptions) (HardViolatio
 	out.ViolationShadowReport = shadowRep
 
 	pol := ledger.DefaultPolicy()
-	if strings.EqualFold(strings.TrimSpace(opts.Promote), string(ledger.ModeActive)) {
-		pol.Mode = ledger.ModeActive
+	if strings.EqualFold(strings.TrimSpace(opts.Promote), ledger.StandingAutoPromoteActive) {
+		pol.StandingAutoPromoteMode = ledger.StandingAutoPromoteActive
 	}
 	today := shadowRep.AsOfDay
 	persons := offlinePersonPortraitsWithClaims(st, nil, today, "en", sharedClaimsInput{}, nil)

@@ -175,7 +175,7 @@ func TestExplicitHardCueThreeConditionsProposalOnlyNeverAutoHard(t *testing.T) {
 			Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
 			Members: []string{orphanChild.ID},
 			MemberSummary: &entry.MemberSummary{
-				Overview: &entry.OverviewSummary{
+				Overview: &entry.MemberOverviewSummary{
 					HasUserConfirmed: true,
 					CueDays:          []string{asOf},
 				},
