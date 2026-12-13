@@ -1,10 +1,15 @@
 package ledger
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 func synthStrictDirectRootEntry(id, text, quote, day string) *entry.Entry {
@@ -186,16 +191,16 @@ func TestExplicitHardCueThreeConditionsProposalOnlyNeverAutoHard(t *testing.T) {
 			orphanChild.ID: orphanChild,
 			parent.ID:      parent,
 		}}
-		s2 := NewState()
-		arChild := AccountFromEntryWithPolicy(s2, st2, orphanChild, RelReinforce, asOf, activePolicy())
+		lsParent := NewState()
+		arChild := AccountFromEntryWithPolicy(lsParent, st2, orphanChild, RelReinforce, asOf, activePolicy())
 		if countProposalsByKind(arChild.Proposals, PropRulePromoteHard) != 0 {
 			t.Fatalf("member listed in parent.Members must not emit PropRulePromoteHard: %+v", arChild.Proposals)
 		}
-		arParent := AccountFromEntryWithPolicy(s2, st2, parent, RelReinforce, asOf, activePolicy())
+		arParent := AccountFromEntryWithPolicy(lsParent, st2, parent, RelReinforce, asOf, activePolicy())
 		if countProposalsByKind(arParent.Proposals, PropRulePromoteHard) != 0 {
 			t.Fatalf("parent shell with cold HasUserConfirmed and user mark-right must not emit PropRulePromoteHard: %+v", arParent.Proposals)
 		}
-		if r := s2.Rules[arParent.RuleID]; r != nil && r.Status == StatusHard {
+		if r := lsParent.Rules[arParent.RuleID]; r != nil && r.Status == StatusHard {
 			t.Fatalf("parent shell must not become StatusHard from child/cold confirmation")
 		}
 	})
@@ -376,4 +381,135 @@ func TestExplicitHardCueParityAcrossAccountAndMapEntriesAndNoDuplicateProposal(t
 	if got := countProposalsByKind(ar2.Proposals, PropRulePromoteHard); got != 1 {
 		t.Fatalf("combined violation threshold + explicit cue emitted %d PropRulePromoteHard proposals, want 1: %+v", got, ar2.Proposals)
 	}
+}
+
+func TestMapAttachRevalidatesSafetyGatesAfterApplyingModelMetadata(t *testing.T) {
+	const asOf = "2026-12-12"
+	const cueQuote = "This is a red line: always follow this greenhouse procedure."
+
+	newAttachHub := func(t *testing.T, assignment mapAssignment) model.Hub {
+		t.Helper()
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		rt := &model.Route{
+			Short: "synth-attach-model",
+			Long:  "synth-attach-model",
+			Stats: model.OpenStats(t.TempDir(), now),
+			Now:   func() time.Time { return now },
+		}
+		return model.Hub{
+			Route: rt,
+			TestCall: func(_ context.Context, _, out any) error {
+				mo := mapOutput{
+					Mappings: []mapAssignment{assignment},
+					Merges:   []mapMerge{},
+					Compacts: []mapCompact{},
+				}
+				replyBytes, _ := json.Marshal(mo)
+				res := struct {
+					wire.ModelCompleteResult
+					Candidate string `json:"candidate,omitempty"`
+				}{
+					ModelCompleteResult: wire.ModelCompleteResult{
+						Text:       string(replyBytes),
+						JSON:       json.RawMessage(replyBytes),
+						Model:      "synth-attach-model",
+						StopReason: "end_turn",
+					},
+					Candidate: "synth-attach-model",
+				}
+				rb, _ := json.Marshal(res)
+				return json.Unmarshal(rb, out)
+			},
+		}
+	}
+
+	t.Run("attach_grant_or_relax_filters_promote_hard_proposal", func(t *testing.T) {
+		e := synthStrictDirectRootEntry("e-attach-grant", "Keep greenhouse branch review notes brief", cueQuote, asOf)
+		st := &store.State{Entries: map[string]*entry.Entry{e.ID: e}}
+		s := NewState()
+		const ruleID = "lr-attach-neutral"
+		s.Rules[ruleID] = &LedgerRule{
+			ID:                 ruleID,
+			Kind:               KindRule,
+			Scope:              "global",
+			Status:             StatusActive,
+			Origin:             OriginExtracted,
+			Text:               "Keep greenhouse branch review notes brief",
+			PermissionPolarity: PermissionNeutral,
+		}
+
+		hub := newAttachHub(t, mapAssignment{
+			EntryID:            e.ID,
+			Action:             "attach",
+			RuleID:             ruleID,
+			Rel:                RelReinforce,
+			PermissionPolarity: PermissionGrantOrRelax,
+		})
+		pol := activePolicy()
+		res, err := Map(context.Background(), st, s, MapOptions{
+			Model:   hub,
+			Lang:    "en",
+			AsOfDay: asOf,
+			Policy:  &pol,
+		})
+		if err != nil {
+			t.Fatalf("ledger.Map attach grant_or_relax: %v", err)
+		}
+		if res.Attached != 1 {
+			t.Fatalf("res.Attached = %d, want 1 (res=%+v)", res.Attached, res)
+		}
+		if s.Rules[ruleID].PermissionPolarity != PermissionGrantOrRelax {
+			t.Fatalf("PermissionPolarity = %q, want %q", s.Rules[ruleID].PermissionPolarity, PermissionGrantOrRelax)
+		}
+		if got := countProposalsByKind(res.Proposals, PropRulePromoteHard); got != 0 {
+			t.Fatalf("attach with grant_or_relax leaked %d PropRulePromoteHard proposals: %+v", got, res.Proposals)
+		}
+		if s.Rules[ruleID].Status == StatusHard {
+			t.Fatalf("attach with grant_or_relax must not set StatusHard")
+		}
+	})
+
+	t.Run("attach_env_procedure_blocks_promote_hard_and_respects_readonly_entries", func(t *testing.T) {
+		e := synthStrictDirectRootEntry("e-attach-env", "Always check the greenhouse pump valve pressure before startup", cueQuote, asOf)
+		st := &store.State{Entries: map[string]*entry.Entry{e.ID: e}}
+		s := NewState()
+		const ruleID = "lr-attach-env"
+		s.Rules[ruleID] = &LedgerRule{
+			ID:                 ruleID,
+			Kind:               KindRule,
+			Scope:              "global",
+			Status:             StatusActive,
+			Origin:             OriginExtracted,
+			Text:               "Always check the greenhouse pump valve pressure before startup",
+			PermissionPolarity: PermissionRestrictOrVerify,
+		}
+
+		hub := newAttachHub(t, mapAssignment{
+			EntryID:     e.ID,
+			Action:      "attach",
+			RuleID:      ruleID,
+			Rel:         RelReinforce,
+			MemoryClass: string(entry.ClassEnvProcedure),
+		})
+		pol := activePolicy()
+		res, err := Map(context.Background(), st, s, MapOptions{
+			Model:           hub,
+			Lang:            "en",
+			AsOfDay:         asOf,
+			Policy:          &pol,
+			ReadOnlyEntries: true,
+		})
+		if err != nil {
+			t.Fatalf("ledger.Map attach env_procedure: %v", err)
+		}
+		if res.Attached != 1 {
+			t.Fatalf("res.Attached = %d, want 1 (res=%+v)", res.Attached, res)
+		}
+		if got := countProposalsByKind(res.Proposals, PropRulePromoteHard); got != 0 {
+			t.Fatalf("attach with env_procedure leaked %d PropRulePromoteHard proposals: %+v", got, res.Proposals)
+		}
+		if e.MemoryClassV06 != "" {
+			t.Fatalf("ReadOnlyEntries=true was violated: e.MemoryClassV06 = %q, want empty", e.MemoryClassV06)
+		}
+	})
 }

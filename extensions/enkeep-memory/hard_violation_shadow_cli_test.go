@@ -214,6 +214,24 @@ func TestHardViolationShadowCLIStrictReadOnlyZeroContentAndCore15SeatDiff(t *tes
 		t.Fatalf("write ledger-state.json: %v", err)
 	}
 
+	// Include a read-only cold-tier directory and manifest to verify store.Load
+	// leaves cold-tier files completely untouched on disk.
+	coldDir := filepath.Join(dir, store.ColdDirName)
+	if err := os.MkdirAll(coldDir, 0o700); err != nil {
+		t.Fatalf("mkdir cold dir: %v", err)
+	}
+	rawMan, err := json.MarshalIndent(store.ColdManifest{
+		Version:    store.ColdFormatVersion,
+		Generation: 1,
+		Policy:     store.ColdPolicyName,
+	}, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal cold manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(coldDir, store.ColdManifestName), rawMan, 0o600); err != nil {
+		t.Fatalf("write cold manifest: %v", err)
+	}
+
 	beforeHashes := snapshotDirHashes(t, dir)
 
 	var buf1 bytes.Buffer
@@ -238,6 +256,17 @@ func TestHardViolationShadowCLIStrictReadOnlyZeroContentAndCore15SeatDiff(t *tes
 		t.Fatalf("RunHardViolationShadowCLI run 2: %v", err)
 	}
 
+	var bufText bytes.Buffer
+	_, err = RunHardViolationShadowCLI(HardViolationShadowCLIOptions{
+		StateDir: dir,
+		AsOfDay:  asOf,
+		JSON:     false,
+		Out:      &bufText,
+	})
+	if err != nil {
+		t.Fatalf("RunHardViolationShadowCLI text summary: %v", err)
+	}
+
 	afterHashes := snapshotDirHashes(t, dir)
 	if len(beforeHashes) != len(afterHashes) {
 		t.Fatalf("CLI created or deleted files in state dir:\nbefore=%v\nafter=%v", beforeHashes, afterHashes)
@@ -253,9 +282,18 @@ func TestHardViolationShadowCLIStrictReadOnlyZeroContentAndCore15SeatDiff(t *tes
 	}
 
 	outStr := buf1.String()
+	textStr := bufText.String()
 	for _, forbidden := range []string{secretQuote, secretTitle, secretRuleText, "Verify crate latch before loading", "Keep shelf 01 notes concise"} {
 		if strings.Contains(outStr, forbidden) {
 			t.Fatalf("CLI JSON output leaked forbidden content %q:\n%s", forbidden, outStr)
+		}
+		if strings.Contains(textStr, forbidden) {
+			t.Fatalf("CLI text summary leaked forbidden content %q:\n%s", forbidden, textStr)
+		}
+	}
+	for _, wantTok := range []string{"hard-violation-shadow", "core15_selected_seats", "historical_repeat=N/A", "unknown_events_upper_bound"} {
+		if !strings.Contains(textStr, wantTok) {
+			t.Fatalf("CLI text summary missing %q:\n%s", wantTok, textStr)
 		}
 	}
 

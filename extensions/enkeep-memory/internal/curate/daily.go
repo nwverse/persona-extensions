@@ -2615,7 +2615,8 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 			}
 		}
 		for _, rp := range ar.Proposals {
-			if pid := c.proposeLedgerAction(rp, e); pid != "" && run != nil && run.Counts != nil {
+			beforeProps := len(c.St.S.Proposals)
+			if pid := c.proposeLedgerAction(rp, e); pid != "" && len(c.St.S.Proposals) > beforeProps && run != nil && run.Counts != nil {
 				run.Counts["ledger_proposals"]++
 			}
 		}

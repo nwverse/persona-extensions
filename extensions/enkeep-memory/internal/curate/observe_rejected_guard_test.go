@@ -285,6 +285,7 @@ func TestDailyRecordLedgerObservationsMatchesExplicitHardCueContract(t *testing.
 	c.St.S.Entries[eChild.ID] = eChild
 	c.St.S.Entries[eGrantBlocked.ID] = eGrantBlocked
 
+	run1 := newRunT()
 	c.recordLedgerObservations(
 		&Unit{Ref: "chats/orchard-direct", Day: asOf},
 		nil,
@@ -294,13 +295,32 @@ func TestDailyRecordLedgerObservationsMatchesExplicitHardCueContract(t *testing.
 			eChild.ID:        true,
 			eGrantBlocked.ID: true,
 		},
-		newRunT(),
+		run1,
+	)
+	// Re-recording the same root entry with a fresh run must deduplicate the existing
+	// proposal and avoid double-incrementing run.Counts["ledger_proposals"].
+	run2 := newRunT()
+	c.recordLedgerObservations(
+		&Unit{Ref: "chats/orchard-direct", Day: asOf},
+		nil,
+		nil,
+		map[string]bool{
+			eRootHit.ID: true,
+		},
+		run2,
 	)
 	refRoot := c.St.S.Entries[eRootHit.ID].LedgerRef
 	refChild := c.St.S.Entries[eChild.ID].LedgerRef
 	refGrant := c.St.S.Entries[eGrantBlocked.ID].LedgerRef
 	proposals := append([]*store.Proposal(nil), c.St.S.Proposals...)
 	c.St.Unlock()
+
+	if run1.Counts["ledger_proposals"] != 1 {
+		t.Fatalf("run1 ledger_proposals = %d, want 1", run1.Counts["ledger_proposals"])
+	}
+	if run2.Counts["ledger_proposals"] != 0 {
+		t.Fatalf("deduplicated second run must not increment ledger_proposals, got %d", run2.Counts["ledger_proposals"])
+	}
 
 	ls, err := ledger.LoadState(c.St.Dir)
 	if err != nil {

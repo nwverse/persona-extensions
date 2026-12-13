@@ -73,9 +73,9 @@ type ViolationShadowReport struct {
 	AffectedRules                                []ViolationShadowRuleDiff `json:"affected_rules,omitempty"`
 }
 
-type shadowViolationItem struct {
-	id  string
-	day string
+type shadowEventGroup struct {
+	key    string
+	events []SightingEvent
 }
 
 // ComputeViolationShadow computes a strictly read-only, content-free in-memory
@@ -149,8 +149,8 @@ func ComputeViolationShadow(ls *State, st *store.State, asOfDay string) (Violati
 		newHighStart := CollectRuleProvenance(rNew, st).HighStart
 		highStartByOld := oldHighStart && !newHighStart
 
-		qualOld, violOnlyOld := ruleQualifiesCore15HardFloor(rOld, asOf)
-		qualNew, violOnlyNew := ruleQualifiesCore15HardFloor(rNew, asOf)
+		qualOld, violOnlyOld := ruleQualifiesCore15HardFloor(ls, rOld, st, asOf)
+		qualNew, violOnlyNew := ruleQualifiesCore15HardFloor(shadowLS, rNew, st, asOf)
 		if qualOld {
 			rep.QualifiesByOldCount++
 		}
@@ -233,88 +233,39 @@ func ComputeViolationShadow(ls *State, st *store.State, asOfDay string) (Violati
 }
 
 // applyCorrectionOnlyShadow recomputes rNew's violation fields in memory from rOld
-// using correction-only classification. Unresolvable events are conservatively
-// retained as upper-bound counts and returned in unknownIDs (never treated as
-// confirmed exclusions).
+// using correction-only classification. Unresolvable events and dateless orphan
+// IDs are conservatively retained as upper-bound counts and returned in unknownIDs
+// (never treated as confirmed exclusions).
 func applyCorrectionOnlyShadow(rOld, rNew *LedgerRule, lookup func(string) *entry.Entry, asOf string) (confirmedCorr, excludedNon int, unknownIDs []string, unbackedDelta int) {
 	oldEff := EffectiveViolationCount(rOld)
 
-	// Deduplicate violation events on the same (day, quote) key as EffectiveViolationCount.
-	seenKey := map[string]bool{}
+	// Group violation events on the same (day, quote) key as EffectiveViolationCount
+	// so mixed-type entries sharing one deduplication slot are merged conservatively:
+	// any confirmed correction keeps the slot; otherwise any unknown keeps it as
+	// upper-bound; only when every entry in the slot is a confirmed non-correction
+	// is the slot excluded.
+	groupIdx := map[string]int{}
+	eventGroups := make([]shadowEventGroup, 0, len(rOld.ViolationEvents))
 	eventIDsSeen := map[string]bool{}
-	uniqueItems := make([]shadowViolationItem, 0, len(rOld.ViolationEvents)+len(rOld.ViolationIDs))
-	dedupEvents := make([]SightingEvent, 0, len(rOld.ViolationEvents))
-	orphanIDs := make([]string, 0)
-
 	for _, ev := range rOld.ViolationEvents {
 		eventIDsSeen[ev.ID] = true
 		k := violationEventKey(ev)
-		if seenKey[k] {
-			continue
+		if idx, ok := groupIdx[k]; ok {
+			eventGroups[idx].events = append(eventGroups[idx].events, ev)
+		} else {
+			groupIdx[k] = len(eventGroups)
+			eventGroups = append(eventGroups, shadowEventGroup{
+				key:    k,
+				events: []SightingEvent{ev},
+			})
 		}
-		seenKey[k] = true
-		dedupEvents = append(dedupEvents, ev)
-		uniqueItems = append(uniqueItems, shadowViolationItem{id: ev.ID, day: dayPrefix(ev.Day)})
-	}
-	for _, id := range rOld.ViolationIDs {
-		if eventIDsSeen[id] {
-			continue
-		}
-		eventIDsSeen[id] = true
-		orphanIDs = append(orphanIDs, id)
-		uniqueItems = append(uniqueItems, shadowViolationItem{id: id, day: parseSightingDay(id)})
 	}
 
-	if oldEff > len(uniqueItems) {
-		unbackedDelta = oldEff - len(uniqueItems)
-	}
-
-	// Classify each unique sighting ID into confirmed correction, confirmed non-correction, or unknown.
-	excludedIDs := map[string]bool{}
 	unknownSeen := map[string]bool{}
-	for _, item := range uniqueItems {
-		baseID := BaseEntryID(item.id)
-		var e *entry.Entry
-		if lookup != nil && baseID != "" {
-			e = lookup(baseID)
-		}
-		switch {
-		case e == nil:
-			if !unknownSeen[item.id] {
-				unknownSeen[item.id] = true
-				unknownIDs = append(unknownIDs, item.id)
-			}
-		case strings.EqualFold(strings.TrimSpace(e.Type), "correction"):
-			confirmedCorr++
-		default:
-			excludedNon++
-			excludedIDs[item.id] = true
-		}
-	}
-	sort.Strings(unknownIDs)
-
-	// Keep both confirmed corrections and unresolvable (upper-bound) events in rNew.
-	// Folded duplicate event IDs are intentionally dropped along with their deduplicated slot.
-	keptEvents := make([]SightingEvent, 0, len(dedupEvents))
-	keptIDs := make([]string, 0, len(dedupEvents)+len(orphanIDs))
-	keptIDSet := map[string]bool{}
-	for _, ev := range dedupEvents {
-		if excludedIDs[ev.ID] {
-			continue
-		}
-		keptEvents = append(keptEvents, ev)
-		if !keptIDSet[ev.ID] {
-			keptIDSet[ev.ID] = true
-			keptIDs = append(keptIDs, ev.ID)
-		}
-	}
-	for _, id := range orphanIDs {
-		if excludedIDs[id] {
-			continue
-		}
-		if !keptIDSet[id] {
-			keptIDSet[id] = true
-			keptIDs = append(keptIDs, id)
+	recordUnknown := func(id string) {
+		if !unknownSeen[id] {
+			unknownSeen[id] = true
+			unknownIDs = append(unknownIDs, id)
 		}
 	}
 
@@ -330,13 +281,101 @@ func applyCorrectionOnlyShadow(rOld, rNew *LedgerRule, lookup func(string) *entr
 			lastViol = d
 		}
 	}
-	for _, ev := range keptEvents {
-		considerDay(ev.Day)
+
+	keptEvents := make([]SightingEvent, 0, len(eventGroups))
+	keptIDs := make([]string, 0, len(eventGroups)+len(rOld.ViolationIDs))
+	keptIDSet := map[string]bool{}
+	keepID := func(id string) {
+		if id == "" || keptIDSet[id] {
+			return
+		}
+		keptIDSet[id] = true
+		keptIDs = append(keptIDs, id)
 	}
-	for _, id := range keptIDs {
-		considerDay(parseSightingDay(id))
+
+	for _, grp := range eventGroups {
+		var firstCorr *SightingEvent
+		var firstUnknown *SightingEvent
+		for i := range grp.events {
+			ev := &grp.events[i]
+			baseID := BaseEntryID(ev.ID)
+			var e *entry.Entry
+			if lookup != nil && baseID != "" {
+				e = lookup(baseID)
+			}
+			switch {
+			case e == nil:
+				if firstUnknown == nil {
+					firstUnknown = ev
+				}
+			case strings.EqualFold(strings.TrimSpace(e.Type), "correction"):
+				if firstCorr == nil {
+					firstCorr = ev
+				}
+			}
+		}
+		switch {
+		case firstCorr != nil:
+			confirmedCorr++
+			keptEvents = append(keptEvents, *firstCorr)
+			keepID(firstCorr.ID)
+			considerDay(firstCorr.Day)
+		case firstUnknown != nil:
+			recordUnknown(firstUnknown.ID)
+			keptEvents = append(keptEvents, *firstUnknown)
+			keepID(firstUnknown.ID)
+			considerDay(firstUnknown.Day)
+		default:
+			excludedNon++
+		}
 	}
-	if unbackedDelta > 0 {
+
+	orphanCount := 0
+	hasDatelessKeptOrphan := false
+	for _, id := range rOld.ViolationIDs {
+		if eventIDsSeen[id] {
+			continue
+		}
+		eventIDsSeen[id] = true
+		orphanCount++
+		baseID := BaseEntryID(id)
+		var e *entry.Entry
+		if lookup != nil && baseID != "" {
+			e = lookup(baseID)
+		}
+		switch {
+		case e == nil:
+			recordUnknown(id)
+			keepID(id)
+			if d := parseSightingDay(id); d != "" {
+				considerDay(d)
+			} else {
+				hasDatelessKeptOrphan = true
+			}
+		case strings.EqualFold(strings.TrimSpace(e.Type), "correction"):
+			confirmedCorr++
+			keepID(id)
+			d := parseSightingDay(id)
+			if d == "" {
+				d = dayPrefix(e.Last)
+			}
+			if d != "" {
+				considerDay(d)
+			} else {
+				hasDatelessKeptOrphan = true
+			}
+		default:
+			excludedNon++
+		}
+	}
+	sort.Strings(unknownIDs)
+
+	uniqueSlots := len(eventGroups) + orphanCount
+	if oldEff > uniqueSlots {
+		unbackedDelta = oldEff - uniqueSlots
+	}
+
+	if excludedNon == 0 || unbackedDelta > 0 || hasDatelessKeptOrphan {
 		for _, d := range rOld.ViolationDays {
 			considerDay(d)
 		}
@@ -353,15 +392,18 @@ func applyCorrectionOnlyShadow(rOld, rNew *LedgerRule, lookup func(string) *entr
 }
 
 // ruleQualifiesCore15HardFloor mirrors memsrc.core15ProtectedHard over ledger
-// rule fields: an active hard non-guardrail rule qualifies when user/seed
-// confirmed, or with RecentViol14d > 0, or with EffectiveViolationCount >= 3.
-// The second return value is true when qualification depends solely on
-// violation counts (not user/seed confirmation).
-func ruleQualifiesCore15HardFloor(r *LedgerRule, asOf string) (qualifies, violationOnly bool) {
+// rule fields: a standing-qualified active hard non-guardrail, non-cognitive-pattern
+// rule qualifies when user/seed confirmed, or with RecentViol14d > 0, or with
+// EffectiveViolationCount >= 3. The second return value is true when qualification
+// depends solely on violation counts (not user/seed confirmation).
+func ruleQualifiesCore15HardFloor(ls *State, r *LedgerRule, st *store.State, asOf string) (qualifies, violationOnly bool) {
 	if r == nil || r.MergedInto != "" || r.Status != StatusHard {
 		return false, false
 	}
-	if r.Kind == KindGuardrail || r.GuardrailExempt {
+	if r.Kind == KindGuardrail || r.GuardrailExempt || r.Kind == KindCognitivePattern {
+		return false, false
+	}
+	if !ls.StandingQualified(r, st, asOf, DefaultPolicy()) {
 		return false, false
 	}
 	userConfirmed := IsUserOrSeedConfirmed(r) || r.UserEdited ||

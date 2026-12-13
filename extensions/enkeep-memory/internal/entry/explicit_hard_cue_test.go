@@ -9,8 +9,12 @@ func TestMatchesExplicitHardCueVocabularyAndSeparation(t *testing.T) {
 		"Keep sealed crates dry; this requirement is non-negotiable.",
 		"Skipping the moisture check is strictly forbidden.",
 		"There is zero tolerance for unlabeled seed trays.",
-		"Bottom line: never mix fertilizer batches before testing.",
 		"Mark this as a hard rule for the greenhouse checklist.",
+		"This is not a red line for rough drafts, but it is a hard rule for final shipping.",
+		"这是仓库贴标的红线。",
+		"标记为硬规则：发货前必须核对湿度封条。",
+		"请把这条标硬，以后发货都先检查封条。",
+		"必须按硬边界执行，严禁跳过装箱复核。",
 	}
 	for _, q := range positives {
 		if !MatchesExplicitHardCue(q) {
@@ -18,7 +22,8 @@ func TestMatchesExplicitHardCueVocabularyAndSeparation(t *testing.T) {
 		}
 	}
 
-	// Ordinary frustration phrases and ordinary confirmation/pinning words must NOT match explicitHardCue.
+	// Ordinary frustration phrases, ordinary confirmation/pinning words, summary phrases,
+	// deadline wording, engineering compound words, and negated/hypothetical clauses must NOT match.
 	negatives := []string{
 		"",
 		"   ",
@@ -27,6 +32,23 @@ func TestMatchesExplicitHardCueVocabularyAndSeparation(t *testing.T) {
 		"Confirmed, looks right.",
 		"Yes, pin this note for later.",
 		"Agreed, please keep the greenhouse log tidy.",
+		"Bottom line: keep shipping crates labeled.",
+		"This is not a red line for warehouse drafts.",
+		"Don't treat this as a hard rule.",
+		"It is never a hard rule to sort crates alphabetically.",
+		"If this is a hard rule, check the seal first.",
+		"Whether this counts as a red line depends on the season.",
+		"Suppose this were a hard rule for packing.",
+		"目标硬件需要升级固件。",
+		"不要把指标硬编码进配置文件。",
+		"把目标硬件换掉后再测一轮。",
+		"周五下午是交付死线。",
+		"这不是红线，只是参考建议。",
+		"不要标为硬规则，先观察一周。",
+		"这不算硬规矩，按场景灵活处理。",
+		"如果这是红线，就先做双人复核。",
+		"假如把这条标硬会影响日常节奏。",
+		"是否需要设为硬规则可以后续再看。",
 	}
 	for _, q := range negatives {
 		if MatchesExplicitHardCue(q) {

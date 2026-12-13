@@ -12,17 +12,49 @@ import (
 // store.summaryContractHardCue so explicit red-line declarations never widen
 // ordinary frustration-cue contract hardness checks (cueHits > 0 && userConfirmed).
 var explicitHardCue = regexp.MustCompile(`(?i)` +
-	`\b(?:red\s*line|hard\s+(?:rule|boundary|constraint|requirement)|non[- ]?negotiable|zero\s+tolerance|bottom\s+line|strict(?:ly)?\s+(?:forbidden|prohibited)|absolute(?:ly)?\s+(?:forbidden|prohibited|not\s+allowed)|mark\s+(?:this|it)\s+(?:as\s+)?(?:a\s+)?hard(?:\s+rule)?|treat\s+(?:this|it)\s+as\s+(?:a\s+)?(?:hard\s+rule|red\s*line))\b|` +
-	`红线|底线|死线|铁律|硬规则|硬规矩|硬边界|硬性(?:要求|规定|规则|底线)|绝对不(?:许|能|允许|可以|行)|严禁|绝不允许|绝不可(?:以|能)?|不容(?:商量|妥协|打破|违背)|不可(?:逾越|突破|触碰)|标(?:记)?为?硬(?:规则|规矩)?`)
+	`\b(?:red\s*line|hard\s+(?:rule|boundary|constraint|requirement)|non[- ]?negotiable|zero\s+tolerance|strict(?:ly)?\s+(?:forbidden|prohibited)|absolute(?:ly)?\s+(?:forbidden|prohibited|not\s+allowed)|mark\s+(?:this|it)\s+(?:as\s+)?(?:a\s+)?hard(?:\s+rule)?|treat\s+(?:this|it)\s+as\s+(?:a\s+)?(?:hard\s+rule|red\s*line))\b|` +
+	`红线|底线|铁律|硬规则|硬规矩|硬边界|硬性(?:要求|规定|规则|底线)|绝对不(?:许|能|允许|可以|行)|严禁|绝不允许|绝不可(?:以|能)?|不容(?:商量|妥协|打破|违背)|不可(?:逾越|突破|触碰)|标(?:记)?为硬(?:规则|规矩|要求|边界)?|标硬(?:规则|规矩|要求|边界)|(?:把|将)[^，。；！？、,.;!?\n]{0,8}标硬(?:规则|规矩|要求|边界|[，。；！？、,.;!?\s]|$)`)
 
-// MatchesExplicitHardCue reports whether quote contains an explicit hard-rule
-// declaration matching the independent explicitHardCue vocabulary.
+// explicitHardCueNegOrCond guards against negated or hypothetical clauses
+// preceding an explicit hard-rule cue within the same clause window.
+var explicitHardCueNegOrCond = regexp.MustCompile(`(?i)` +
+	`\b(?:not|never|no|don'?t|do\s+not|isn'?t|aren'?t|won'?t|if|whether|suppose|assuming)\b|` +
+	`不是|不算|别|不要|不用|不必|并非|绝非|无须|无需|不能算|谈不上|没必要|如果|假如|要是|若是|倘若|若非|是否|万一|(?:^|\s)若`)
+
+func explicitHardCueClausePrefix(s string, matchStart int) string {
+	prefix := s[:matchStart]
+	if idx := strings.LastIndexAny(prefix, "\r\n.!?;,:。！？；，："); idx >= 0 {
+		prefix = prefix[idx+1:]
+	}
+	prefix = strings.TrimSpace(prefix)
+	const maxPrefixRunes = 64
+	runes := []rune(prefix)
+	if len(runes) > maxPrefixRunes {
+		prefix = string(runes[len(runes)-maxPrefixRunes:])
+	}
+	return prefix
+}
+
+// MatchesExplicitHardCue reports whether quote contains an affirmative,
+// non-hypothetical explicit hard-rule declaration matching the independent
+// explicitHardCue vocabulary.
 func MatchesExplicitHardCue(quote string) bool {
 	q := strings.TrimSpace(quote)
 	if q == "" {
 		return false
 	}
-	return explicitHardCue.MatchString(q)
+	matches := explicitHardCue.FindAllStringIndex(q, -1)
+	if len(matches) == 0 {
+		return false
+	}
+	for _, m := range matches {
+		prefix := explicitHardCueClausePrefix(q, m[0])
+		if prefix != "" && explicitHardCueNegOrCond.MatchString(prefix) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // ExplicitHardCueEvidenceHit reports whether ev satisfies the strict owner-quote
