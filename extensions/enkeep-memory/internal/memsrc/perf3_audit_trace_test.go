@@ -154,14 +154,14 @@ func TestMergeUnifiedCandidates_RecordsAbsorbedTrace(t *testing.T) {
 		itemLaneKey("lr-primary-hard", BucketContract): {
 			ID:       "lr-primary-hard",
 			Lane:     BucketContract,
-			Identity: exitline.Identity{Tier: exitline.IdentityHard, Status: exitline.StatusActive, BucketPriority: 3},
+			Identity: exitline.Identity{Tier: exitline.IdentityHard, Status: exitline.StatusActive, Bucket: 3},
 			Prefix:   HardTag,
 			Body:     body,
 		},
 		itemLaneKey("ov:pattern:absorbed", BucketContract): {
 			ID:       "ov:pattern:absorbed",
 			Lane:     BucketContract,
-			Identity: exitline.Identity{Tier: exitline.IdentityNormal, Status: exitline.StatusActive, BucketPriority: 2},
+			Identity: exitline.Identity{Tier: exitline.IdentityNormal, Status: exitline.StatusActive, Bucket: 2},
 			Body:     body,
 		},
 	}

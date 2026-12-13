@@ -92,7 +92,7 @@ func TestWireUnavailableDropAudit_SinglePassParityWithFullScan(t *testing.T) {
 		Vt:       &entry.ValidTime{F: "2026-11-01", T: "2026-12-01"},
 		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/wu-exp-1", Day: "2026-11-05", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman}},
 	}
-	eExp.Claims = buildRootApplicabilityClaims(t, eExp, entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, T: &entry.ClaimTime{F: "2026-11-01", T: "2026-12-01"}, D: true}, mainCoord, "2026-11-05")
+	eExp.Claims = buildRootApplicabilityClaims(t, eExp, entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, T: &entry.ClaimTime{F: "2026-11-01", U: "2026-12-01"}, D: true}, mainCoord, "2026-11-05")
 
 	eExclAll := &entry.Entry{
 		ID: "wu-nosend-1", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,

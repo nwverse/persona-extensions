@@ -577,8 +577,8 @@ func TestClaimsReadCache_TrimsInputFieldsAndPreservesOutputParity(t *testing.T) 
 		}
 		if selfFact {
 			e.Facet = entry.Persona
-			e.Kind = entry.KindFact
-			e.SelfFact = true
+			e.Kind = entry.KindState
+			e.Type = "role"
 		}
 		return e
 	}

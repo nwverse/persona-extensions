@@ -27,23 +27,40 @@ func TestRefreshWithOptions_UsesPassEntryLookupCache(t *testing.T) {
 	// Create 12 dormant cold members referenced by 6 hot class containers.
 	for i := 0; i < 12; i++ {
 		cid := fmt.Sprintf("ov-lc-cold-%02d", i)
+		ev := []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/" + cid, Day: "2026-07-05",
+			Who: entry.WhoSelf, Role: "user",
+			SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+		}}
+		cl := entry.NewClaims()
+		obs, err := entry.NewClaimObs(
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+			"", "", "chats/"+cid, "2026-07-05", false,
+			[]entry.ClaimCoord{{S: entry.SrcAssistant, Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		)
+		if err != nil {
+			stH.Unlock()
+			t.Fatal(err)
+		}
+		if _, err := cl.Observe(obs); err != nil {
+			stH.Unlock()
+			t.Fatal(err)
+		}
+		cl.SetSeen(ev)
 		stH.S.Entries[cid] = &entry.Entry{
-			ID:     cid,
-			Facet:  entry.Workflow,
-			Kind:   entry.KindRule,
-			Grain:  entry.Action,
-			Status: entry.Dormant,
-			Origin: entry.SelfReport,
-			Text:   fmt.Sprintf("Synthetic cold member rule %02d", i),
-			First:  "2026-07-01",
-			Last:   "2026-07-05",
-			Count:  1,
-			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
-			Evidence: []entry.Evidence{{
-				Source: entry.SrcAssistant, Ref: "chats/" + cid, Day: "2026-07-05",
-				Who: entry.WhoSelf, Role: "user",
-				SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
-			}},
+			ID:       cid,
+			Facet:    entry.Workflow,
+			Kind:     entry.KindRule,
+			Grain:    entry.Action,
+			Status:   entry.Dormant,
+			Origin:   entry.SelfReport,
+			Text:     fmt.Sprintf("Synthetic cold member rule %02d", i),
+			First:    "2026-07-01",
+			Last:     "2026-07-05",
+			Count:    1,
+			Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: ev,
+			Claims:   cl,
 		}
 	}
 	ovSt := &State{Patterns: map[string]*Pattern{}}
