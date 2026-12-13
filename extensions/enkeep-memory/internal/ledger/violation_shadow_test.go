@@ -19,12 +19,12 @@ func TestComputeViolationShadowCorrectionOnlyDiffHighStartSafetyAndUnknowns(t *t
 		ActiveDays: []string{"2026-12-01", "2026-12-05", "2026-12-09", asOf},
 		Entries: map[string]*entry.Entry{
 			// Non-correction entries carrying Rejected (old violation inflation source).
-			"e-noncorr-1": {ID: "e-noncorr-1", Type: "rule", Rejected: "old alternative A", Text: "Use dry cedar trays", Status: entry.Stable},
-			"e-noncorr-2": {ID: "e-noncorr-2", Type: "rule", Rejected: "old alternative B", Text: "Use dry cedar trays", Status: entry.Stable},
-			"e-noncorr-3": {ID: "e-noncorr-3", Type: "rule", Rejected: "old alternative C", Text: "Use dry cedar trays", Status: entry.Stable},
+			"e-noncorr-1": {ID: "e-noncorr-1", Facet: entry.Interaction, Grain: entry.Action, Type: "rule", Rejected: "old alternative A", Text: "Use dry cedar trays", Status: entry.Stable, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}},
+			"e-noncorr-2": {ID: "e-noncorr-2", Facet: entry.Interaction, Grain: entry.Action, Type: "rule", Rejected: "old alternative B", Text: "Use dry cedar trays", Status: entry.Stable, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}},
+			"e-noncorr-3": {ID: "e-noncorr-3", Facet: entry.Interaction, Grain: entry.Action, Type: "rule", Rejected: "old alternative C", Text: "Use dry cedar trays", Status: entry.Stable, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}},
 			// Confirmed correction entries.
-			"e-corr-1": {ID: "e-corr-1", Type: "correction", Text: "Always inspect moisture seals", Status: entry.Stable},
-			"e-corr-2": {ID: "e-corr-2", Type: "correction", Text: "Always inspect moisture seals", Status: entry.Stable},
+			"e-corr-1": {ID: "e-corr-1", Facet: entry.Interaction, Grain: entry.Action, Type: "correction", Text: "Always inspect moisture seals", Status: entry.Stable, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}},
+			"e-corr-2": {ID: "e-corr-2", Facet: entry.Interaction, Grain: entry.Action, Type: "correction", Text: "Always inspect moisture seals", Status: entry.Stable, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}},
 		},
 	}
 

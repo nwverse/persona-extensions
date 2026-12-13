@@ -36,14 +36,14 @@ func TestObserveRejectedFieldDoesNotGrantSelfCorrectionOrRelaxFacetAdmission(t *
 				Rejected:   "Leave sealed seed trays on the sunny south table",
 				Domain:     entry.Work,
 				Confidence: "high",
-				Impact:     schema.ObsImpact{Moment: "every_turn", Action: "place sealed seed trays on the shaded north shelf"},
+				Impact:     schema.ObsImpact{Moment: "every_turn", Action: "route greenhouse tray storage checklists to the cool northern rack"},
 				Evidence:   []schema.Evidence{{N: 1, Quote: quote}},
 			}},
 		}, nil)
 
 		e := entryWith(c, "Place sealed seed trays on the shaded north shelf")
 		if e == nil || len(e.Evidence) != 1 {
-			t.Fatalf("expected one stored entry with 1 evidence row, got %+v", e)
+			t.Fatalf("expected one stored entry with 1 evidence row, got %+v (rejections=%+v)", e, c.St.S.Rejections)
 		}
 		if e.Evidence[0].Authority == entry.AuthDirectSelfCorrection {
 			t.Fatalf("non-correction with Rejected must not receive AuthDirectSelfCorrection, got %q", e.Evidence[0].Authority)
@@ -76,14 +76,14 @@ func TestObserveRejectedFieldDoesNotGrantSelfCorrectionOrRelaxFacetAdmission(t *
 				Rejected:   "Store sealed seed trays on the south table",
 				Domain:     entry.Work,
 				Confidence: "high",
-				Impact:     schema.ObsImpact{Moment: "every_turn", Action: "store sealed seed trays on the shaded north shelf"},
+				Impact:     schema.ObsImpact{Moment: "every_turn", Action: "assign incoming tray inventory plans to the cool northern rack"},
 				Evidence:   []schema.Evidence{{N: 1, Quote: quote}},
 			}},
 		}, nil)
 
 		e := entryWith(c, "Store sealed seed trays on the shaded north shelf")
 		if e == nil || len(e.Evidence) != 1 {
-			t.Fatalf("expected stored correction entry, got %+v", e)
+			t.Fatalf("expected stored correction entry, got %+v (rejections=%+v)", e, c.St.S.Rejections)
 		}
 		if e.Evidence[0].Authority != entry.AuthDirectSelfCorrection {
 			t.Fatalf("correction Authority = %q, want %q", e.Evidence[0].Authority, entry.AuthDirectSelfCorrection)
@@ -151,7 +151,7 @@ func TestObserveRejectedFieldDoesNotGrantSelfCorrectionOrRelaxFacetAdmission(t *
 			Rejected:   "Use damp cardboard cartons for summer bulbs",
 			Domain:     entry.Work,
 			Confidence: "high",
-			Impact:     schema.ObsImpact{Moment: "every_turn", Action: "use dry cedar crates for summer bulbs"},
+			Impact:     schema.ObsImpact{Moment: "every_turn", Action: "recommend dry timber crates during autumn bulb inventory planning"},
 			Evidence:   []schema.Evidence{{N: 1, Quote: quote}},
 		}
 		d8ingest(t, c, u, d, schema.DailyOutput{Observations: []schema.Observation{obsRej}}, nil)
