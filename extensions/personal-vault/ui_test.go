@@ -252,6 +252,48 @@ func TestHomePinnedSearchAndCategoryTabs(t *testing.T) {
 	}
 }
 
+func TestPhase2FiltersCanShowAll(test *testing.T) {
+	page := startVaultHost(test, "en", nil)
+	templates := []struct{ id, field string }{
+		{"utility_account", "provider"}, {"emergency_health", "emergency_contact_name"},
+		{"key_contact", "name"}, {"custom", "category"},
+	}
+	page.render()
+	for _, template := range templates {
+		page.act("nav:record_new:"+template.id, nil)
+		page.act("save_record", map[string]string{
+			"title": "Sample " + template.id, "f_" + template.field: "Test", "subject_id": autoSelfSubjectID,
+		})
+		page.act("back:home", nil)
+	}
+	for _, template := range templates {
+		_, filtered := page.act("filter", map[string]string{"category": template.id})
+		if filtered.Tabs.Value != template.id || filtered.Filter.Value != template.id || len(filtered.Tabs.Items) > 8 {
+			test.Fatalf("%s: misleading filter or tab selection: %+v", template.id, filtered.Tabs)
+		}
+		body := assertValidView(test, filtered)
+		for _, other := range templates {
+			if strings.Contains(body, "Sample "+other.id) != (template.id == other.id) {
+				test.Fatalf("%s: incorrect visibility of %s", template.id, other.id)
+			}
+		}
+		reset := findAction(filtered, "show_all")
+		if reset == nil || !strings.Contains(body, "Show all") {
+			test.Fatalf("no explicit reset for %s", template.id)
+		}
+		_, all := page.act(reset.ID, nil)
+		if all.Tabs.Value != tabAll || all.Filter.Value != tabAll || findAction(all, "show_all") != nil {
+			test.Fatalf("%s: reset did not restore All", template.id)
+		}
+		body = assertValidView(test, all)
+		for _, other := range templates {
+			if !strings.Contains(body, "Sample "+other.id) {
+				test.Fatalf("%s missing after reset", other.id)
+			}
+		}
+	}
+}
+
 func TestRevealMaskingDeviceGateAndPresetCustomCopy(t *testing.T) {
 	h := startVaultHost(t, "zh-Hans", seedSampleVault(t))
 	h.render()

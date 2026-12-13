@@ -320,6 +320,8 @@ func (app *vaultApp) action(_ context.Context, request *ext.UIRequest) (*wire.Ac
 		st.Screen = screenHome
 		st.Query = ""
 		st.Reveal = false
+	case "show_all":
+		st = pageState{Tab: tabAll}
 	case "tab":
 		tab := cmp.Or(arg, request.Values["tab"], tabAll)
 		st.Screen = screenHome
@@ -746,6 +748,8 @@ func (app *vaultApp) renderState(open openResult, request *ext.UIRequest, st pag
 func (app *vaultApp) renderHomeView(open openResult, owner vault.OwnerState, st *pageState, l uiLang) *wire.View {
 	svc := open.service
 	passphraseMode := open.store != nil && open.store.KeyMode() == store.KeyModePassphrase
+	filter := homeFilter(owner, st.Tab, l)
+	tabs, extraCategory := homeTabs(owner, filter.Value, l)
 	view := &wire.View{
 		Title: l.appTitle(),
 		Search: &wire.Search{
@@ -753,12 +757,21 @@ func (app *vaultApp) renderHomeView(open openResult, owner vault.OwnerState, st 
 			Value:       st.Query,
 			Action:      wire.Action{ID: "search"},
 		},
-		Filter: homeFilter(owner, st.Tab, l),
-		Tabs:   homeTabs(owner, st.Tab, l),
+		Filter: filter,
+		Tabs:   tabs,
 	}
 
 	if st.Notice != "" {
 		view.Sections = append(view.Sections, noticeSection(st.Notice, st.NoticeTone, l))
+	}
+	if extraCategory {
+		view.Sections = append(view.Sections, wire.Section{
+			Key: "category-reset",
+			Items: []wire.Component{{
+				Type: wire.ComponentButton, Key: "show-all", Title: l.t("查看全部", "Show all"),
+				Action: &wire.Action{ID: "show_all"},
+			}},
+		})
 	}
 
 	if st.Query != "" {
@@ -1597,7 +1610,7 @@ func renderSearchResults(svc *vault.Service, owner vault.OwnerState, view *wire.
 	return view
 }
 
-func homeTabs(owner vault.OwnerState, active string, l uiLang) *wire.Tabs {
+func homeTabs(owner vault.OwnerState, active string, l uiLang) (*wire.Tabs, bool) {
 	counts := map[string]int{}
 	for _, r := range owner.Records {
 		counts[r.TemplateID]++
@@ -1613,22 +1626,16 @@ func homeTabs(owner vault.OwnerState, active string, l uiLang) *wire.Tabs {
 		{Value: "bank_card", Title: l.templateShort("bank_card"), Badge: countBadge(counts["bank_card"])},
 		{Value: "document", Title: l.templateShort("document"), Badge: countBadge(counts["document"])},
 	}
-	valid := false
-	for _, t := range tabs {
-		if t.Value == active {
-			valid = true
-			break
-		}
-	}
-	if !valid {
-		active = tabAll
+	extraCategory := !slices.ContainsFunc(tabs, func(tab wire.Tab) bool { return tab.Value == active })
+	if extraCategory {
+		tabs[len(tabs)-1] = wire.Tab{Value: active, Title: l.templateShort(active), Badge: countBadge(counts[active])}
 	}
 	return &wire.Tabs{
 		Name:   "tab",
 		Value:  active,
 		Items:  tabs,
 		Action: wire.Action{ID: "tab"},
-	}
+	}, extraCategory
 }
 
 func homeFilter(owner vault.OwnerState, active string, l uiLang) *wire.Filter {
