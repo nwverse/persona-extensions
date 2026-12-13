@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -45,6 +46,62 @@ func TestSensitivityMatrix(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestOneTimeRevealIsScopedToTheSelectedChatFields(t *testing.T) {
+	service, store, version := populated(t)
+	record := Record{ID: "mixed", TemplateID: "identity", SubjectID: "self", Fields: map[string]string{
+		"name": "欧阳晓明", "gender": "male", "display_name": "小欧",
+	}}
+	version = save(t, service, version, Change{Record: &record})
+	for _, change := range []SensitivityChange{
+		{RecordID: "mixed", Level: L3},
+		{RecordID: "mixed", FieldKey: "name", Level: L2},
+		{RecordID: "mixed", FieldKey: "display_name", Level: L1, ConfirmedChatDisclosure: true},
+		{RecordID: "home", FieldKey: "detail", Level: L3},
+	} {
+		var err error
+		version, err = service.SetSensitivity(ActorOwnerUI, version, change)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := bytes.Clone(store.payload)
+	once := View{Channel: ChannelChat, OneTimeReveal: true}
+	for _, test := range []struct {
+		selection Selection
+		level     Sensitivity
+		want      string
+	}{
+		{Selection{RecordID: "mixed", Fields: []string{"display_name"}}, L1, "小欧"},
+		{Selection{RecordID: "mixed", Fields: []string{"name"}}, L2, "欧阳晓明"},
+		{Selection{ProfileID: "delivery", Fields: []string{"name", "phone"}}, L2, "Sample 00012345678"},
+	} {
+		got, err := service.Project(test.selection, once)
+		if err != nil || got.Sensitivity != test.level || got.Text != test.want || got.Summary != "" {
+			t.Fatalf("%+v: %+v, %v", test.selection, got, err)
+		}
+		if test.level == L2 {
+			for _, view := range []View{{Channel: ChannelChat, Reveal: true}, {Channel: ChannelOwnerUI, OneTimeReveal: true}} {
+				masked, err := service.Project(test.selection, view)
+				if err != nil || masked.Sensitivity != L2 || masked.Text != "" || masked.Summary == "" {
+					t.Fatalf("reveal persisted or crossed channels: %+v, %v", masked, err)
+				}
+			}
+		}
+	}
+	for _, selection := range []Selection{
+		{RecordID: "mixed", Fields: []string{"gender"}},
+		{RecordID: "mixed", Fields: []string{"display_name", "gender", "name"}},
+		{ProfileID: "delivery", RecipeID: "delivery_full"},
+	} {
+		if got, err := service.Project(selection, once); !errors.Is(err, ErrForbidden) || got != (Projection{}) {
+			t.Fatalf("L3 escaped: %+v, %v", got, err)
+		}
+	}
+	if store.version != version || !bytes.Equal(before, store.payload) {
+		t.Fatal("one-time projection changed the vault")
 	}
 }
 

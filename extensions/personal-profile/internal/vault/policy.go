@@ -70,6 +70,7 @@ func (record Record) withSensitivity(actor Actor, change SensitivityChange) (Rec
 type View struct {
 	Channel        Channel
 	Reveal         bool
+	OneTimeReveal  bool
 	ViewerDeviceID string
 }
 
@@ -114,12 +115,11 @@ func project(fields []field, view View) (Projection, error) {
 	}
 	switch view.Channel {
 	case ChannelChat:
-		switch level {
-		case L1:
-			return Projection{Sensitivity: level, Text: format(fields)}, nil
-		case L2:
-		default:
+		if level != L1 && level != L2 {
 			return Projection{}, ErrForbidden
+		}
+		if level == L1 || view.OneTimeReveal {
+			return Projection{Sensitivity: level, Text: format(fields)}, nil
 		}
 	case ChannelOwnerUI:
 		if view.Reveal {
