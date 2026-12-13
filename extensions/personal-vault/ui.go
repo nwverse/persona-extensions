@@ -151,23 +151,24 @@ func (app *vaultApp) snapshot() (openResult, string) {
 	defer app.mu.Unlock()
 	if app.state.status == vaultReady && app.state.store != nil && app.state.store.KeyMode() == store.KeyModePassphrase {
 		if app.state.store.IsLocked() {
-			app.state.status = vaultLockedPassphrase
-			app.state.service = nil
-			app.lastActive = time.Time{}
-		} else {
-			now := app.currentTime()
-			if !app.lastActive.IsZero() && now.Sub(app.lastActive) >= app.lockTimeout() {
-				app.state.store.Lock()
-				app.state.status = vaultLockedPassphrase
-				app.state.service = nil
-				app.lastActive = time.Time{}
-				app.autoLocked = true
-			} else {
-				app.lastActive = now
-			}
+			app.endSessionLocked(false)
+		} else if !app.lastActive.IsZero() && app.currentTime().Sub(app.lastActive) >= app.lockTimeout() {
+			app.endSessionLocked(true)
 		}
 	}
 	return app.state, app.locale
+}
+
+func (app *vaultApp) touchActivity(open openResult) bool {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if app.state.service != open.service || open.store != nil && open.store.IsLocked() {
+		return false
+	}
+	if open.store != nil && open.store.KeyMode() == store.KeyModePassphrase {
+		app.lastActive = app.currentTime()
+	}
+	return true
 }
 
 func (app *vaultApp) wasAutoLocked() bool {
@@ -209,12 +210,16 @@ func (app *vaultApp) lockNow() bool {
 	if app.state.status != vaultReady || app.state.store == nil || app.state.store.KeyMode() != store.KeyModePassphrase {
 		return false
 	}
+	app.endSessionLocked(false)
+	return true
+}
+
+func (app *vaultApp) endSessionLocked(auto bool) {
 	app.state.store.Lock()
 	app.state.status = vaultLockedPassphrase
 	app.state.service = nil
 	app.lastActive = time.Time{}
-	app.autoLocked = false
-	return true
+	app.autoLocked = auto
 }
 
 func (app *vaultApp) enablePassphrase(newPass string) error {
@@ -729,6 +734,9 @@ func (app *vaultApp) renderState(open openResult, request *ext.UIRequest, st pag
 		st.Reveal = false
 		st.Version = owner.Version
 		view = app.renderHomeView(open, owner, &st, l)
+	}
+	if !app.touchActivity(open) {
+		return renderPassphraseUnlockView("", "", app.wasAutoLocked(), l)
 	}
 	st.clean()
 	view.State = ext.EncodeState(st)

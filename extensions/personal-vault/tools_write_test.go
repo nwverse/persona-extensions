@@ -468,6 +468,101 @@ func TestDraftIdleLockBeforeCommit(test *testing.T) {
 	}
 }
 
+type pausedStore struct {
+	*store.Store
+	beforeLoad, beforeSave func()
+}
+
+func (file *pausedStore) Load() ([]byte, uint64, bool, error) {
+	if file.beforeLoad != nil {
+		file.beforeLoad()
+	}
+	return file.Store.Load()
+}
+
+func (file *pausedStore) Save(version uint64, payload []byte) (uint64, error) {
+	if file.beforeSave != nil {
+		file.beforeSave()
+	}
+	return file.Store.Save(version, payload)
+}
+
+func TestToolLockDuringAccess(test *testing.T) {
+	dir := test.TempDir()
+	seedLookup(test, dir, testVaultKey)
+	app := newVaultApp()
+	app.configure(dir, testVaultKey, "en")
+	const passphrase = "test-lock-during-access"
+	if err := app.enablePassphrase(passphrase); err != nil {
+		test.Fatal(err)
+	}
+	before := ciphertext(test, dir)
+	for _, scenario := range []struct {
+		name, method, tool, args string
+	}{
+		{"expiry", "call", "personalvault_lookup", `{"expiring_within_days":30}`},
+		{"search", "call", "personalvault_lookup", `{"query":"work"}`},
+		{"projection", "call", "personalvault_lookup", `{"record_id":"mobile","recipe":"phone_only"}`},
+		{"prepare", "call", prepareTool, createArgs},
+		{"describe", "describe", commitTool, ""},
+		{"commit load", "do", commitTool, ""},
+		{"commit save", "do", commitTool, ""},
+	} {
+		test.Run(scenario.name, func(test *testing.T) {
+			file := &pausedStore{Store: app.state.store}
+			app.state.service = vault.NewService(file)
+			args := scenario.args
+			if scenario.tool == commitTool {
+				draft, err := app.state.service.PrepareDraft(vault.Record{ID: "mobile", Fields: map[string]string{"phone": "00022224444"}})
+				if err != nil {
+					test.Fatal(err)
+				}
+				args = fmt.Sprintf(`{"draft_id":%q,"expected_version":%d}`, draft.DraftID, draft.ExpectedVersion)
+			}
+			params := map[string]any{"contribution": scenario.tool, "args": json.RawMessage(args)}
+			if scenario.method == "do" {
+				params["request_id"] = "mt_race"
+			}
+			raw, err := json.Marshal(params)
+			if err != nil {
+				test.Fatal(err)
+			}
+			started, resume := make(chan struct{}), make(chan struct{})
+			pause := func() { close(started); <-resume }
+			if scenario.name == "commit save" {
+				file.beforeSave = pause
+			} else {
+				file.beforeLoad = pause
+			}
+			done := make(chan error, 1)
+			go func() {
+				result, err := app.mcpTools()(test.Context(), scenario.method, raw)
+				if result != nil {
+					test.Error("locked tool returned data")
+				}
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				test.Fatalf("tool did not reach storage: %v", err)
+			case <-started:
+				app.lockNow()
+				close(resume)
+			}
+			var refusal *ext.Error
+			if err := <-done; !errors.As(err, &refusal) || refusal.Code != "locked" || !strings.Contains(refusal.Message, "输入主密码解锁") {
+				test.Errorf("expected unlock guidance, got %v", err)
+			}
+			if _, err := app.unlock(passphrase); err != nil {
+				test.Fatal(err)
+			}
+		})
+	}
+	if !bytes.Equal(before, ciphertext(test, dir)) {
+		test.Fatal("interrupted tool modified the vault")
+	}
+}
+
 type lostAckStore struct {
 	*store.Store
 	saves int

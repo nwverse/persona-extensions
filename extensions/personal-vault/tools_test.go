@@ -592,6 +592,50 @@ func TestToolPassphraseLifecycle(test *testing.T) {
 	})
 }
 
+func TestToolActivityOnlyRenewsAfterSuccessfulDataAccess(test *testing.T) {
+	app := newVaultApp()
+	now := time.Now()
+	app.now = func() time.Time { return now }
+	page := startVaultHostWithApp(test, app, "en", testVaultKey, seedSampleVault(test))
+	if err := app.enablePassphrase("test-activity-passphrase"); err != nil {
+		test.Fatal(err)
+	}
+	info, err := store.Probe(page.dataDir)
+	if err != nil {
+		test.Fatal(err)
+	}
+	advance := func() { now = now.Add(10 * time.Minute) }
+	advance()
+	lookupCall(test, page.host, `{"query":"Home"}`, "")
+	advance()
+	lookupCall(test, page.host, `{"expiring_within_days":30}`, "")
+	advance()
+	args, id := prepare(test, page.host, createArgs, info.Version)
+	advance()
+	draftRPC(test, page.host, "describe", commitTool, args, "", "")
+	advance()
+	draftRPC(test, page.host, "do", commitTool, args, "mt_create", "")
+	advance()
+	lookupCall(test, page.host, fmt.Sprintf(`{"record_id":%q,"fields":["recipient"]}`, id), "")
+	advance()
+	lookupCall(test, page.host, `{"catalog":true}`, "")
+	lookupCall(test, page.host, `{"expiring_within_days":0}`, "invalid_params")
+	lookupCall(test, page.host, `{"record_id":"missing","fields":["phone"]}`, "invalid_params")
+	lookupCall(test, page.host, `{"record_id":"rec_inv","fields":["bank_account"]}`, "forbidden")
+	draftRPC(test, page.host, "call", "personalvault_unknown", `{}`, "", wire.ErrorCodeNoContribution)
+	draftRPC(test, page.host, "call", prepareTool, `{"template_id":"document","title":"ID","fields":{"doc_number":"123"}}`, "", "forbidden")
+	draftRPC(test, page.host, "call", commitTool, args, "", "unsupported")
+	draftRPC(test, page.host, "describe", commitTool, args, "", "conflict")
+	draftRPC(test, page.host, "do", commitTool, args, "mt_stale", "conflict")
+	now = now.Add(5 * time.Minute)
+	assertToolLocked(test, page.host, "call", "personalvault_lookup", `{"catalog":true}`)
+	assertToolLocked(test, page.host, "call", "personalvault_unknown", `{}`)
+	assertLockedDrafts(test, page.host, args)
+	if !app.wasAutoLocked() {
+		test.Fatal("catalog or rejected calls extended the idle deadline")
+	}
+}
+
 func TestAssistantLookupSkill(test *testing.T) {
 	var spec wire.Manifest
 	if err := json.Unmarshal(manifest, &spec); err != nil {

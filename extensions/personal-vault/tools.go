@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -30,39 +31,45 @@ func (args toolArgs) text(key string) string {
 func (app *vaultApp) toolSnapshot() (openResult, string, error) {
 	open, locale := app.snapshot()
 	if open.status == vaultLockedPassphrase {
-		return openResult{}, "", &ext.Error{
-			Code:    "locked",
-			Message: "资料库已锁定。请本人在主导航「个人资料库」页面输入主密码解锁后再试，切勿在聊天中发送主密码。",
-		}
+		return openResult{}, "", lockedToolError()
 	}
 	return open, locale, nil
 }
 
 func (app *vaultApp) callTool(_ context.Context, raw json.RawMessage) (any, error) {
-	var params wire.MCPToolCallParams
-	if jsonv2.Unmarshal(raw, &params, jsonv2.RejectUnknownMembers(true)) != nil || params.Contribution == "" {
-		return nil, invalidLookup()
-	}
 	open, _, err := app.toolSnapshot()
 	if err != nil {
 		return nil, err
 	}
+	var params wire.MCPToolCallParams
+	if jsonv2.Unmarshal(raw, &params, jsonv2.RejectUnknownMembers(true)) != nil || params.Contribution == "" {
+		return nil, invalidLookup()
+	}
+	var result any
 	switch params.Contribution {
 	case "personalvault_prepare_draft":
-		return open.prepareDraft(params.Args)
+		result, err = open.prepareDraft(params.Args)
 	case "personalvault_commit_draft":
 		return nil, ext.Unsupported("提交草稿必须先由宿主发起手机审批。")
 	case "personalvault_lookup":
+		var args toolArgs
+		if jsonv2.Unmarshal(params.Args, &args) != nil {
+			return nil, invalidLookup()
+		}
+		if len(args) == 1 && string(args["catalog"]) == "true" {
+			return wire.MCPToolCallResult{Text: lookupCatalog()}, nil
+		}
+		result, err = app.lookup(open, args)
 	default:
 		return nil, &ext.Error{Code: wire.ErrorCodeNoContribution, Message: "未声明的资料库工具。"}
 	}
-	var args toolArgs
-	if jsonv2.Unmarshal(params.Args, &args) != nil {
-		return nil, invalidLookup()
+	if err == nil && !app.touchActivity(open) {
+		return nil, lockedToolError()
 	}
-	if len(args) == 1 && string(args["catalog"]) == "true" {
-		return wire.MCPToolCallResult{Text: lookupCatalog()}, nil
-	}
+	return result, err
+}
+
+func (app *vaultApp) lookup(open openResult, args toolArgs) (any, error) {
 	if open.status != vaultReady || open.service == nil {
 		return nil, unavailable()
 	}
@@ -73,7 +80,7 @@ func (app *vaultApp) callTool(_ context.Context, raw json.RawMessage) (any, erro
 		}
 		alerts, err := open.service.ExpiryAlerts(app.currentTime(), days)
 		if err != nil {
-			return nil, unavailable()
+			return nil, lookupError(err)
 		}
 		text, err := jsonv2.Marshal(alerts)
 		if err != nil {
@@ -109,6 +116,17 @@ func unavailable() error {
 	return &ext.Error{Code: "not_ready", Message: "无法打开个人资料库。请本人在扩展页检查密钥和资料库完整性，切勿在聊天中发送密钥。"}
 }
 
+func lockedToolError() error {
+	return &ext.Error{Code: "locked", Message: "资料库已锁定。请本人在主导航「个人资料库」页面输入主密码解锁后再试，切勿在聊天中发送主密码。"}
+}
+
+func lookupError(err error) error {
+	if errors.Is(err, store.ErrLocked) {
+		return lockedToolError()
+	}
+	return unavailable()
+}
+
 func lookupCatalog() string {
 	var catalog strings.Builder
 	catalog.WriteString("记录模板与字段：")
@@ -131,7 +149,7 @@ func lookupCatalog() string {
 func searchVault(service lookupReader, query string) (any, error) {
 	result, err := service.Search(query, vault.ChannelChat)
 	if err != nil {
-		return nil, unavailable()
+		return nil, lookupError(err)
 	}
 	if result.Version == 0 {
 		return nil, &ext.Error{Code: "not_ready", Message: "个人资料库尚未初始化，请本人前往主导航「个人资料库」设置。"}
@@ -154,7 +172,7 @@ func projectLookup(service lookupReader, selection vault.Selection) (any, error)
 	case errors.Is(err, vault.ErrInvalid):
 		return nil, &ext.Error{Code: "invalid_params", Message: "资料库未初始化或所选资料与字段不匹配，请本人在主导航「个人资料库」检查。"}
 	case err != nil:
-		return nil, unavailable()
+		return nil, lookupError(err)
 	case projection.Sensitivity == vault.L1:
 		return wire.MCPToolCallResult{Text: projection.Text}, nil
 	case projection.Sensitivity == vault.L2:

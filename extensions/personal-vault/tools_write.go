@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -75,13 +76,13 @@ func commitTarget(name wire.MCPToolName, raw wire.MCPToolArguments) (commitArgs,
 }
 
 func (app *vaultApp) describeDraft(_ context.Context, raw json.RawMessage) (any, error) {
-	var params wire.MCPToolCallParams
-	if jsonv2.Unmarshal(raw, &params, jsonv2.RejectUnknownMembers(true)) != nil {
-		return nil, draftError(vault.ErrInvalid)
-	}
 	open, locale, err := app.toolSnapshot()
 	if err != nil {
 		return nil, err
+	}
+	var params wire.MCPToolCallParams
+	if jsonv2.Unmarshal(raw, &params, jsonv2.RejectUnknownMembers(true)) != nil {
+		return nil, draftError(vault.ErrInvalid)
 	}
 	args, err := commitTarget(params.Contribution, params.Args)
 	if err != nil {
@@ -105,17 +106,20 @@ func (app *vaultApp) describeDraft(_ context.Context, raw json.RawMessage) (any,
 		summary += lang.t("同时新建「本人」主体。", " Also create the Myself subject.")
 	}
 	summary += lang.t("L1 字段可在聊天中显示原文。", " L1 fields can appear in chat as plaintext.")
+	if !app.touchActivity(open) {
+		return nil, lockedToolError()
+	}
 	return wire.MCPToolDescribeResult{Summary: summary}, nil
 }
 
 func (app *vaultApp) commitDraft(_ context.Context, raw json.RawMessage) (any, error) {
-	var params wire.MCPToolDoParams
-	if jsonv2.Unmarshal(raw, &params, jsonv2.RejectUnknownMembers(true)) != nil || strings.TrimSpace(string(params.RequestID)) == "" || utf8.RuneCountInString(string(params.RequestID)) > 64 {
-		return nil, &ext.Error{Code: "invalid_params", Message: "仅接受宿主批准并附带 request_id 的写入请求。"}
-	}
 	open, _, err := app.toolSnapshot()
 	if err != nil {
 		return nil, err
+	}
+	var params wire.MCPToolDoParams
+	if jsonv2.Unmarshal(raw, &params, jsonv2.RejectUnknownMembers(true)) != nil || strings.TrimSpace(string(params.RequestID)) == "" || utf8.RuneCountInString(string(params.RequestID)) > 64 {
+		return nil, &ext.Error{Code: "invalid_params", Message: "仅接受宿主批准并附带 request_id 的写入请求。"}
 	}
 	args, err := commitTarget(params.Contribution, params.Args)
 	if err != nil {
@@ -128,11 +132,14 @@ func (app *vaultApp) commitDraft(_ context.Context, raw json.RawMessage) (any, e
 	if err != nil {
 		return nil, draftError(err)
 	}
+	app.touchActivity(open)
 	return wire.MCPToolCallResult{Text: fmt.Sprintf("已保存记录 %s，版本 %d。新字段使用模板默认密级，已有密级不变。仅本人可在主导航「个人资料库」手动调整并确认降至 L1；届时原文会进入对话。", receipt.RecordID, receipt.Version)}, nil
 }
 
 func draftError(err error) error {
 	switch {
+	case errors.Is(err, store.ErrLocked):
+		return lockedToolError()
 	case isConflictError(err):
 		return &ext.Error{Code: "conflict", Message: "资料库版本已变化或与草稿不符。请先核对最新资料，勿重试旧审批。"}
 	case errors.Is(err, vault.ErrExpired):
