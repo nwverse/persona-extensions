@@ -8,7 +8,7 @@
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/blob/main/docs/extensions/personal-vault.md",
   "tags": ["个人资料", "隐私", "本地"],
-  "engines": {"persona": ">=202612070714", "extension_protocol": 1},
+  "engines": {"persona": ">=202612071708", "extension_protocol": 1},
   "runtime": {
     "mode": "process",
     "rpc": "stdio",
