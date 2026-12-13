@@ -80,8 +80,48 @@ func TestExplicitTitleMatchingPreviousSuggestionIsPreserved(t *testing.T) {
 	version = save(t, service, version, Change{Record: &record})
 	record.Title, record.Fields["purpose"] = "工作", "通勤"
 	version = save(t, service, version, Change{Record: &record})
+	draft, err := service.PrepareDraft(Record{ID: record.ID, Fields: map[string]string{"purpose": "出差"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := service.CommitDraft(draft.DraftID, version, "edit-purpose")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := service.loadAt(receipt.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := state.Records[record.ID]; got.Title != "工作" || got.AutoTitle || got.Fields["purpose"] != "出差" {
+		t.Fatalf("field edit did not retain the explicit title: %+v", got)
+	}
+}
+
+func TestMyCardRefreshesOnlyAutomaticTitles(t *testing.T) {
+	service := NewService(&memoryStore{})
+	version, err := service.SaveMyCard(ActorOwnerUI, 0, MyCard{Name: "张明", Phone: "13812345678"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	state, err := service.loadAt(version)
-	if err != nil || state.Records[record.ID].Title != "工作" {
-		t.Fatalf("explicit title changed: %v", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := state.primaryRecord("identity")
+	identity.Fields["name"] = "张晓明"
+	version = save(t, service, version, Change{Record: &identity})
+	version, err = service.SaveMyCard(ActorOwnerUI, version, MyCard{Name: "张小明", Phone: "13912349999"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err = service.loadAt(version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := state.primaryRecord("identity"); got.Title != "张明" || got.AutoTitle {
+		t.Fatalf("owner-supplied title changed: %+v", got)
+	}
+	if got := state.primaryRecord("contact"); got.Title != "139****9999" || !got.AutoTitle {
+		t.Fatalf("automatic title not refreshed: %+v", got)
 	}
 }

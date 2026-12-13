@@ -114,6 +114,9 @@ func (state *snapshot) apply(actor Actor, change Change, now time.Time) (string,
 		if record.Sensitivity != Inherit || len(record.FieldSensitivity) != 0 {
 			return "", ErrForbidden
 		}
+		if actor == ActorOwnerUI {
+			record.AutoTitle = false
+		}
 		if err := state.putRecord(actor, record, now); err != nil {
 			return "", err
 		}
@@ -145,12 +148,9 @@ func (state *snapshot) putRecord(actor Actor, record Record, now time.Time) erro
 	if actor == ActorAssistant && (prior.hasSecret() || record.hasSecret()) {
 		return ErrForbidden
 	}
-	previousSuggestion := prior.AutoTitle && record.Title == prior.Title
-	if strings.TrimSpace(record.Title) == "" || (record.AutoTitle && previousSuggestion) {
+	if record.AutoTitle || strings.TrimSpace(record.Title) == "" {
 		record.Title = record.derivedTitle(false)
 		record.AutoTitle = true
-	} else {
-		record.AutoTitle = previousSuggestion
 	}
 	state.Records[record.ID] = record
 	return nil
