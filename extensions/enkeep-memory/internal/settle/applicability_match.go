@@ -485,10 +485,14 @@ func cloneCitations(cs []Citation) []Citation {
 	return out
 }
 
-// mainRootPersonaOnly is an immutable shared map for the common single-system
-// Persona main-root case so hot folding avoids per-group map allocations.
+// mainRootPersonaOnly is a package-private, strictly read-only shared map for
+// the common single-system Persona main-root case so hot folding avoids
+// per-group map allocations. Callers of mainRootSystemSet MUST treat the
+// returned map as immutable (read-only lookup only; never assign or delete).
 var mainRootPersonaOnly = map[string]bool{SystemPersona: true}
 
+// mainRootSystemSet returns a read-only lookup set for systems. The returned
+// map may alias mainRootPersonaOnly and MUST NOT be mutated by callers.
 func mainRootSystemSet(systems []string) map[string]bool {
 	if len(systems) == 0 {
 		return nil

@@ -335,9 +335,6 @@ func buildSkeletonIdx(g *store.Graph, rev uint64, sealed bool, nNodes, nAsserts,
 			return oq
 		}
 		oq := graph.NormKey(name, "")
-		if oq == name {
-			oq = name
-		}
 		normByName[name] = oq
 		return oq
 	}

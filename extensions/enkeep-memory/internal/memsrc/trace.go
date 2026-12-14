@@ -496,8 +496,10 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		seenClaim    = map[string]bool{}
 		seenPerson   = map[string]bool{}
 		absorbed     = map[string]bool{}
-		contractTxt  []string
-		contractSets []norm.BigramSet
+		contractTxt       []string
+		contractSets      []norm.BigramSet
+		contractSetsBytes int
+		contractSetsFull  bool
 		// Strictly pass-scoped polarity and class cache; discarded on return.
 		classifyCache standingClassifyCache
 		// Tracks confirmed-hard ledger items excluded before resident selection so runtime absence alerts fire once.
@@ -1421,14 +1423,33 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				refAbsorbed := e.LedgerRef != "" && inCands[strings.TrimSpace(e.LedgerRef)]
 				textAbsorbed := false
 				if !absorbed[baseLineageID(e.ID)] && !refAbsorbed && len(contractTxt) > 0 {
-					for len(contractSets) < len(contractTxt) {
-						contractSets = append(contractSets, norm.NewBigramSet(StripStandingTag(contractTxt[len(contractSets)])))
+					for !contractSetsFull && len(contractSets) < len(contractTxt) {
+						if len(contractSets) >= contractBigramCacheMaxEntries {
+							contractSetsFull = true
+							break
+						}
+						bs := norm.NewBigramSet(StripStandingTag(contractTxt[len(contractSets)]))
+						sz := estimateBigramSetBytes("", bs)
+						if contractSetsBytes+sz > residentBigramCacheMaxBytes {
+							contractSetsFull = true
+							break
+						}
+						contractSets = append(contractSets, bs)
+						contractSetsBytes += sz
 					}
 					hcSet := norm.NewBigramSet(StripStandingTag(hc.Text))
 					for i := range contractSets {
 						if norm.JaccardSetsAtLeast(contractSets[i], hcSet, sameRule) {
 							textAbsorbed = true
 							break
+						}
+					}
+					if !textAbsorbed && len(contractSets) < len(contractTxt) {
+						for i := len(contractSets); i < len(contractTxt); i++ {
+							if norm.JaccardSetsAtLeast(norm.NewBigramSet(StripStandingTag(contractTxt[i])), hcSet, sameRule) {
+								textAbsorbed = true
+								break
+							}
 						}
 					}
 				}

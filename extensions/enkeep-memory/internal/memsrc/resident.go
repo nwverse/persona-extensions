@@ -511,15 +511,34 @@ type polarityTextKey struct {
 	hint string
 }
 
+const (
+	// Hard per-pass caps for temporary classification and bigram caches so
+	// live heap overhead stays strictly bounded even on very large pools;
+	// entries beyond the cap fall back directly to uncached computation.
+	standingClassifyCacheMaxEntries = 8192
+	residentBigramCacheMaxEntries   = 2048
+	residentBigramCacheMaxBytes     = 2 << 20 // 2 MiB estimated live budget
+	coldDedupCacheMaxEntries        = 2048
+	contractBigramCacheMaxEntries   = 2048
+)
+
 // standingClassifyCache memoizes pure permission polarity and v0.6 memory class
-// classifications strictly within a single compileStandingWithOptions pass so
-// repeated evaluations of the same entry or text across ledger/L0 collection
-// and resident admission avoid redundant regex scans without retaining any
-// cross-call heap state.
+// classifications strictly within a single compileStandingWithOptions pass,
+// bounded by a hard entry cap so repeated evaluations avoid redundant regex
+// scans without unbounded pass heap growth or cross-call retention.
 type standingClassifyCache struct {
 	entryPolarity map[*entry.Entry]string
 	textPolarity  map[polarityTextKey]string
 	entryClass    map[*entry.Entry]entry.MemoryClass
+	total         int
+	maxEntries    int // 0 uses standingClassifyCacheMaxEntries
+}
+
+func (c *standingClassifyCache) capLimit() int {
+	if c.maxEntries > 0 {
+		return c.maxEntries
+	}
+	return standingClassifyCacheMaxEntries
 }
 
 func (c *standingClassifyCache) permissionPolarity(text, hint string) string {
@@ -530,11 +549,14 @@ func (c *standingClassifyCache) permissionPolarity(text, hint string) string {
 	if v, ok := c.textPolarity[k]; ok {
 		return v
 	}
-	if c.textPolarity == nil {
-		c.textPolarity = make(map[polarityTextKey]string, 128)
-	}
 	v := entry.ClassifyPermissionPolarity(text, hint)
-	c.textPolarity[k] = v
+	if c.total < c.capLimit() {
+		if c.textPolarity == nil {
+			c.textPolarity = make(map[polarityTextKey]string, 128)
+		}
+		c.textPolarity[k] = v
+		c.total++
+	}
 	return v
 }
 
@@ -545,21 +567,16 @@ func (c *standingClassifyCache) entryPermissionPolarity(e *entry.Entry) string {
 	if v, ok := c.entryPolarity[e]; ok {
 		return v
 	}
-	if c.entryPolarity == nil {
-		c.entryPolarity = make(map[*entry.Entry]string, 128)
+	// Delegate directly to entry.ClassifyEntryPermissionPolarityWith without
+	// writing newly concatenated joined strings into c.textPolarity.
+	v := entry.ClassifyEntryPermissionPolarityWith(e, "", entry.ClassifyPermissionPolarity)
+	if c.total < c.capLimit() {
+		if c.entryPolarity == nil {
+			c.entryPolarity = make(map[*entry.Entry]string, 128)
+		}
+		c.entryPolarity[e] = v
+		c.total++
 	}
-	joined := strings.TrimSpace(e.Shown())
-	if joined == "" {
-		joined = strings.TrimSpace(e.Text)
-	}
-	if e.Choice != "" && !strings.Contains(joined, e.Choice) {
-		joined = strings.TrimSpace(joined + " " + e.Choice)
-	}
-	v := c.permissionPolarity(joined, "")
-	if v == "" && entry.IsGuardrailExempt(e) {
-		v = entry.PermissionNeutral
-	}
-	c.entryPolarity[e] = v
 	return v
 }
 
@@ -570,32 +587,61 @@ func (c *standingClassifyCache) memoryClassV06(e *entry.Entry) entry.MemoryClass
 	if v, ok := c.entryClass[e]; ok {
 		return v
 	}
-	if c.entryClass == nil {
-		c.entryClass = make(map[*entry.Entry]entry.MemoryClass, 128)
-	}
 	v := entry.ClassifyMemoryClassV06(e)
-	c.entryClass[e] = v
+	if c.total < c.capLimit() {
+		if c.entryClass == nil {
+			c.entryClass = make(map[*entry.Entry]entry.MemoryClass, 128)
+		}
+		c.entryClass[e] = v
+		c.total++
+	}
 	return v
+}
+
+func estimateBigramSetBytes(key string, bs norm.BigramSet) int {
+	return len(key) + len(bs.Canon()) + cap(bs.Values())*8 + 128
 }
 
 // residentBigramCache lazily computes and reuses canonical BigramSets for
 // stripped and coldCore texts strictly within one resident selection pass,
-// eliminating O(N^2) repeated norm.Q / NewBigramSet allocations while staying
-// bit-identical to norm.Jaccard and coldAlike.
+// bounded by hard entry and estimated byte budgets; lookups beyond either
+// budget fall back to direct computation without growing the map.
 type residentBigramCache struct {
-	stripped map[string]norm.BigramSet
-	cold     map[string]norm.BigramSet
+	stripped   map[string]norm.BigramSet
+	cold       map[string]norm.BigramSet
+	entries    int
+	estBytes   int
+	maxEntries int // 0 uses residentBigramCacheMaxEntries
+	maxBytes   int // 0 uses residentBigramCacheMaxBytes
+}
+
+func (c *residentBigramCache) limits() (maxEntries, maxBytes int) {
+	maxEntries = c.maxEntries
+	if maxEntries <= 0 {
+		maxEntries = residentBigramCacheMaxEntries
+	}
+	maxBytes = c.maxBytes
+	if maxBytes <= 0 {
+		maxBytes = residentBigramCacheMaxBytes
+	}
+	return maxEntries, maxBytes
 }
 
 func (c *residentBigramCache) strippedSet(raw string) norm.BigramSet {
 	if bs, ok := c.stripped[raw]; ok {
 		return bs
 	}
-	if c.stripped == nil {
-		c.stripped = make(map[string]norm.BigramSet, 64)
-	}
 	bs := norm.NewBigramSet(StripStandingTag(raw))
-	c.stripped[raw] = bs
+	maxEntries, maxBytes := c.limits()
+	sz := estimateBigramSetBytes(raw, bs)
+	if c.entries < maxEntries && c.estBytes+sz <= maxBytes {
+		if c.stripped == nil {
+			c.stripped = make(map[string]norm.BigramSet, 64)
+		}
+		c.stripped[raw] = bs
+		c.entries++
+		c.estBytes += sz
+	}
 	return bs
 }
 
@@ -603,11 +649,17 @@ func (c *residentBigramCache) coldSet(raw string) norm.BigramSet {
 	if bs, ok := c.cold[raw]; ok {
 		return bs
 	}
-	if c.cold == nil {
-		c.cold = make(map[string]norm.BigramSet, 64)
-	}
 	bs := norm.NewBigramSet(coldCore(raw))
-	c.cold[raw] = bs
+	maxEntries, maxBytes := c.limits()
+	sz := estimateBigramSetBytes(raw, bs)
+	if c.entries < maxEntries && c.estBytes+sz <= maxBytes {
+		if c.cold == nil {
+			c.cold = make(map[string]norm.BigramSet, 64)
+		}
+		c.cold[raw] = bs
+		c.entries++
+		c.estBytes += sz
+	}
 	return bs
 }
 
@@ -2745,13 +2797,28 @@ func coldAlike(a, b string) bool {
 
 // dedupCold keeps the best line of each cluster of near-duplicate cold-start lines in a sorted pool.
 func dedupCold(pool []Candidate) []Candidate {
+	return dedupColdWithCap(pool, coldDedupCacheMaxEntries, residentBigramCacheMaxBytes)
+}
+
+func dedupColdWithCap(pool []Candidate, maxEntries, maxBytes int) []Candidate {
 	n := min(len(pool), coldDedupTop)
 	if n < 2 {
 		return pool
 	}
-	coldSets := make([]norm.BigramSet, n)
-	for i := 0; i < n; i++ {
-		coldSets[i] = norm.NewBigramSet(coldCore(pool[i].Text))
+	cacheCap := min(n, maxEntries)
+	var coldSets []norm.BigramSet
+	if cacheCap > 0 && maxBytes > 0 {
+		coldSets = make([]norm.BigramSet, 0, cacheCap)
+		estBytes := 0
+		for i := 0; i < cacheCap; i++ {
+			bs := norm.NewBigramSet(coldCore(pool[i].Text))
+			sz := estimateBigramSetBytes("", bs)
+			if estBytes+sz > maxBytes {
+				break
+			}
+			coldSets = append(coldSets, bs)
+			estBytes += sz
+		}
 	}
 	parent := make([]int, n)
 	for i := range parent {
@@ -2766,8 +2833,20 @@ func dedupCold(pool []Candidate) []Candidate {
 		return i
 	}
 	for i := 0; i < n; i++ {
+		var si norm.BigramSet
+		if i < len(coldSets) {
+			si = coldSets[i]
+		} else {
+			si = norm.NewBigramSet(coldCore(pool[i].Text))
+		}
 		for j := i + 1; j < n; j++ {
-			if coldAlikeSets(coldSets[i], coldSets[j]) {
+			var sj norm.BigramSet
+			if j < len(coldSets) {
+				sj = coldSets[j]
+			} else {
+				sj = norm.NewBigramSet(coldCore(pool[j].Text))
+			}
+			if coldAlikeSets(si, sj) {
 				ri, rj := find(i), find(j)
 				if ri != rj {
 					parent[max(ri, rj)] = min(ri, rj)

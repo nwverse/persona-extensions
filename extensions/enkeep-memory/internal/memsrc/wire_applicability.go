@@ -1596,23 +1596,35 @@ func (ws *wirePoolState) finish() {
 	if ws == nil {
 		return
 	}
-	if ws.lazy == nil && len(ws.palette) > 0 {
-		ws.palette = slices.Clip(ws.palette)
-	}
 	if !ws.basePopulated && ws.lazy == nil {
 		ws.baseTriples = nil
 		ws.baseRef = nil
-	} else if len(ws.baseTriples) > 0 {
-		ws.baseTriples = slices.Clip(ws.baseTriples)
+	} else if cap(ws.baseTriples) > len(ws.baseTriples) {
+		trimmed := make([]uint32, len(ws.baseTriples))
+		copy(trimmed, ws.baseTriples)
+		ws.baseTriples = trimmed
 	}
-	if len(ws.audit.NoSendIDs) > 0 {
-		ws.audit.NoSendIDs = slices.Clip(ws.audit.NoSendIDs)
-	}
-	if len(ws.audit.AlignedNoSendIDs) > 0 {
-		ws.audit.AlignedNoSendIDs = slices.Clip(ws.audit.AlignedNoSendIDs)
-	}
-	if len(ws.audit.UserExclusionsOver32IDs) > 0 {
-		ws.audit.UserExclusionsOver32IDs = slices.Clip(ws.audit.UserExclusionsOver32IDs)
+	if ws.lazy == nil {
+		if cap(ws.palette) > len(ws.palette) {
+			trimmed := make([]wirePoolAttached, len(ws.palette))
+			copy(trimmed, ws.palette)
+			ws.palette = trimmed
+		}
+		if cap(ws.audit.NoSendIDs) > len(ws.audit.NoSendIDs) {
+			trimmed := make([]string, len(ws.audit.NoSendIDs))
+			copy(trimmed, ws.audit.NoSendIDs)
+			ws.audit.NoSendIDs = trimmed
+		}
+		if cap(ws.audit.AlignedNoSendIDs) > len(ws.audit.AlignedNoSendIDs) {
+			trimmed := make([]string, len(ws.audit.AlignedNoSendIDs))
+			copy(trimmed, ws.audit.AlignedNoSendIDs)
+			ws.audit.AlignedNoSendIDs = trimmed
+		}
+		if cap(ws.audit.UserExclusionsOver32IDs) > len(ws.audit.UserExclusionsOver32IDs) {
+			trimmed := make([]string, len(ws.audit.UserExclusionsOver32IDs))
+			copy(trimmed, ws.audit.UserExclusionsOver32IDs)
+			ws.audit.UserExclusionsOver32IDs = trimmed
+		}
 	}
 }
 
@@ -2477,7 +2489,6 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 	id := ci.id()
 	localEffSrc := attachPageReadCache(f.effSrc, pageCache)
 	localWireOpts := f.wireOpts
-	localWireOpts.skipFoldCache = true
 	if f.wireOpts.Source == f.effSrc {
 		localWireOpts.Source = localEffSrc
 	} else {
@@ -2546,8 +2557,9 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 			unifiedView = formatUnifiedSlotView(ci.e, it, uOpts, f.enrichAppSubjects)
 		}
 	} else {
+		reuseWireFoldInElse := wantWire && wantUnified && ci.e != nil && f.canFuseBase && f.canReuseFoldBase
 		if wantWire {
-			if !wantUnified {
+			if !wantUnified || ci.e == nil || reuseWireFoldInElse {
 				localWireOpts.skipFoldCache = true
 			}
 			var backingIDs []string
@@ -2575,6 +2587,14 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 				uOpts := localUOpts
 				if !wantWire {
 					uOpts.ReadCache = nil
+				} else if reuseWireFoldInElse {
+					uOpts.ReadCache = nil
+					if wireHasAttach && (localUOpts.HubReincluded == localWireOpts.HubReincluded || len(it.Corrections) == 0) {
+						folded := wireFoldRes.Raw
+						uOpts.FoldForWire = func(_ string, _ settle.ClaimsReading, _ []settle.ClaimsCorrection, _ string, _ bool) settle.WireApplicability {
+							return folded
+						}
+					}
 				}
 				unifiedView = formatUnifiedSlotView(ci.e, it, uOpts, f.enrichAppSubjects)
 			}
@@ -2641,13 +2661,28 @@ func (f *fusedRecallLazy) prefetchPageWindow(ctx context.Context, start, end int
 		workers = len(pending)
 	}
 	var next atomic.Int64
+	var panickedFlag atomic.Bool
+	var panicMu sync.Mutex
+	var panicked bool
+	var panicVal any
 	var wg sync.WaitGroup
 	wg.Add(workers)
 	for w := 0; w < workers; w++ {
 		go func() {
-			defer wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					panickedFlag.Store(true)
+					panicMu.Lock()
+					if !panicked {
+						panicked = true
+						panicVal = r
+					}
+					panicMu.Unlock()
+				}
+				wg.Done()
+			}()
 			for {
-				if ctx != nil && ctx.Err() != nil {
+				if panickedFlag.Load() || (ctx != nil && ctx.Err() != nil) {
 					return
 				}
 				k := int(next.Add(1) - 1)
@@ -2659,6 +2694,9 @@ func (f *fusedRecallLazy) prefetchPageWindow(ctx context.Context, start, end int
 		}()
 	}
 	wg.Wait()
+	if panicked {
+		panic(panicVal)
+	}
 }
 
 // evalWirePoolItemWithReading folds an already-resolved live entry reading once

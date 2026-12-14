@@ -91,7 +91,7 @@ func TestProjectSpaceTrackerInlineAndSpill(t *testing.T) {
 	}
 }
 
-func TestFoldForWireSmallSetParityAndAllocBudget(t *testing.T) {
+func TestFoldForWireSmallSetParity(t *testing.T) {
 	mkGroup := func(proj, day string) ClaimGroupReading {
 		return ClaimGroupReading{
 			Group: entry.ClaimGroup{
@@ -123,6 +123,40 @@ func TestFoldForWireSmallSetParityAndAllocBudget(t *testing.T) {
 	full := FoldForWireWithFullSelfCheck(r, nil, "2026-12-14", true)
 	if !reflect.DeepEqual(fast, full) {
 		t.Fatalf("FoldForWire mismatch vs FoldForWireWithFullSelfCheck:\ngot:  %#v\nwant: %#v", fast, full)
+	}
+
+	// Verify shared read-only mainRootPersonaOnly map remains intact after folding.
+	rSingle := ClaimsReading{
+		ID: "synth-fold-main-root",
+		Groups: []ClaimGroupReading{{
+			Group: entry.ClaimGroup{
+				K: entry.ClaimKey{Ss: entry.ClaimDefaulted},
+				U: []entry.ClaimUnit{{R: "chats/single", X: []entry.ClaimUnitCoord{{I: 0, D: "2026-12-10:0"}}}},
+			},
+			App: Applicability{
+				Place: PlaceApplicability{
+					Value:           TriUnstated,
+					UsedAt:          []Place{{System: SystemPersona}},
+					MainRootSystems: []string{SystemPersona},
+				},
+				Actor: ActorApplicability{Value: TriUnstated},
+				Time:  TimeApplicability{Value: TriUnstated},
+			},
+		}},
+	}
+	w := FoldForWire(rSingle, nil, "2026-12-14", true)
+	if w.Where.Mode != WireModeUnstated || len(w.Where.Places) != 1 {
+		t.Fatalf("unexpected fold output: %#v", w)
+	}
+	gotRoot := mainRootSystemSet([]string{SystemPersona})
+	if len(gotRoot) != 1 || !gotRoot[SystemPersona] {
+		t.Fatalf("mainRootPersonaOnly mutated: %#v", gotRoot)
+	}
+}
+
+func TestFoldForWireSmallSetAllocBudget(t *testing.T) {
+	if raceEnabled {
+		t.Skip("allocation limits are inflated under -race; enforced in scripts/ci.sh limits step")
 	}
 
 	// Inline wireNodeSet.add for <=8 nodes must perform 0 heap allocations.

@@ -311,8 +311,17 @@ func ClassifyPermissionPolarity(text, llmHint string) string {
 
 // ClassifyEntryPermissionPolarity classifies e's permission polarity across its payload texts.
 func ClassifyEntryPermissionPolarity(e *Entry, llmHint string) string {
+	return ClassifyEntryPermissionPolarityWith(e, llmHint, ClassifyPermissionPolarity)
+}
+
+// ClassifyEntryPermissionPolarityWith classifies e's permission polarity across its payload texts,
+// delegating the text-level polarity check to classify (defaulting to ClassifyPermissionPolarity).
+func ClassifyEntryPermissionPolarityWith(e *Entry, llmHint string, classify func(text, hint string) string) string {
 	if e == nil {
 		return NormalizePermissionPolarity(llmHint)
+	}
+	if classify == nil {
+		classify = ClassifyPermissionPolarity
 	}
 	joined := strings.TrimSpace(e.Shown())
 	if joined == "" {
@@ -321,7 +330,7 @@ func ClassifyEntryPermissionPolarity(e *Entry, llmHint string) string {
 	if e.Choice != "" && !strings.Contains(joined, e.Choice) {
 		joined = strings.TrimSpace(joined + " " + e.Choice)
 	}
-	if pol := ClassifyPermissionPolarity(joined, llmHint); pol != "" {
+	if pol := classify(joined, llmHint); pol != "" {
 		return pol
 	}
 	if IsGuardrailExempt(e) {

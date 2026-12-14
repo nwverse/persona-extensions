@@ -2,11 +2,13 @@ package memsrc
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -236,10 +238,12 @@ func TestFusedRecallLazy_SkipsFoldCacheHashAndParallelPrefetchMatchesSerial(t *t
 		return pages, audit
 	}
 
+	// 2. Serial baseline (GOMAXPROCS=1) vs parallel prefetch (GOMAXPROCS>=4) full pagination byte parity.
+	// This test intentionally does not call t.Parallel() because it toggles process-wide GOMAXPROCS.
 	prevProcs := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(prevProcs)
 	serialPages, serialAudit := collectAllPages()
 	runtime.GOMAXPROCS(max(4, prevProcs))
-	defer runtime.GOMAXPROCS(prevProcs)
 
 	parallelPages, parallelAudit := collectAllPages()
 	if len(parallelPages) != len(serialPages) {
@@ -287,5 +291,191 @@ func TestFusedRecallLazy_SkipsFoldCacheHashAndParallelPrefetchMatchesSerial(t *t
 	close(errs)
 	for err := range errs {
 		t.Fatal(err)
+	}
+}
+
+// TestFusedRecallLazy_ElseBranchReusesWireFoldWithoutDoubleFold verifies that a
+// non-live recall entry (which takes the resolveSlot else-branch with both
+// wantWire and wantUnified enabled) folds only once by reusing wireFoldRes.Raw
+// for unified formatting, with 0 writes to pageCache.folds.
+func TestFusedRecallLazy_ElseBranchReusesWireFoldWithoutDoubleFold(t *testing.T) {
+	const asOf = "2026-12-14"
+	ev := []entry.Evidence{{
+		Source:       entry.SrcAssistant,
+		Ref:          "chats/synth-else-1",
+		Day:          asOf,
+		N:            1,
+		Workspace:    "project-maple",
+		Who:          entry.WhoSelf,
+		Role:         "user",
+		SessionClass: entry.SessionDirectHuman,
+		Authority:    entry.AuthDirectSelfStatement,
+	}}
+	cl := entry.NewClaims()
+	obs, err := entry.NewClaimObs(
+		entry.ClaimKey{
+			Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-maple"}},
+			Ss: entry.ClaimStated,
+			D:  true,
+		},
+		"", "", "chats/synth-else-1", asOf, false,
+		[]entry.ClaimCoord{{S: entry.SrcAssistant, Ws: "project-maple", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cl.Observe(obs); err != nil {
+		t.Fatal(err)
+	}
+	cl.SetSeen(ev)
+
+	// Non-empty ValidTo makes e.Live() == false (while still unexpired relative to
+	// asOf) so resolveSlot enters the else branch with both wantWire and wantUnified.
+	e := &entry.Entry{
+		ID:       "synth-else-nonlive",
+		Facet:    entry.Workflow,
+		Kind:     entry.KindRule,
+		Grain:    entry.Action,
+		Status:   entry.Stable,
+		Origin:   entry.Behavior,
+		Text:     "Synthetic non-live garden rule for single-fold reuse check",
+		First:    asOf,
+		Last:     asOf,
+		ValidTo:  "2027-01-01",
+		Count:    2,
+		Evidence: ev,
+		Claims:   cl,
+	}
+	st := &store.State{
+		ActiveDays: []string{asOf},
+		Entries:    map[string]*entry.Entry{e.ID: e},
+		Exits:      &entry.Exits{Projects: []entry.KBProject{{ID: "proj-maple", Name: "project-maple"}}},
+	}
+	known := []string{"project-maple"}
+	knownSet := settle.BindKnownProjectSet(known)
+	src := &exitline.ClaimsSource{
+		Mode:              exitline.ClaimsReadOn,
+		Lookup:            store.EntryLookup(st),
+		HotLookup:         store.HotEntryLookup(st),
+		CorrectionsLoaded: true,
+		KnownProjects:     known,
+		KnownProjectSet:   knownSet,
+	}
+	baseItems := []compactItem{{e: e, rank: 500, flags: compactActive}}
+	ws := newWirePoolState(baseItems, len(baseItems))
+	ws.baseTriples[0] = wireTriplePending
+	meta := &unifiedRecallMeta{
+		baseRef: baseItems,
+		slots:   []unifiedRecallSlot{{flags: unifiedSlotPending}},
+	}
+	fused := &fusedRecallLazy{
+		st:   st,
+		ws:   ws,
+		meta: meta,
+		wireOpts: WireFoldOptions{
+			Now:           asOf,
+			HubReincluded: true,
+			Base:          WireReadingBase{KnownProjects: known, KnownProjectSet: knownSet},
+			Source:        src,
+			UnifiedLine:   true,
+			PlaceIndex:    BuildWirePlaceIndex(st.Exits.Projects, nil, nil, nil),
+		},
+		effSrc: src,
+		uOpts: exitline.Options{
+			Now:                  asOf,
+			MaxBytes:             MaxText,
+			HubReincluded:        true,
+			SuppressUnstatedTail: true,
+		},
+		canFuseBase:      true,
+		canReuseFoldBase: true,
+		intern:           newWirePoolInterner(),
+	}
+	ws.lazy = fused
+	meta.fused = fused
+
+	var foldCount atomic.Int64
+	restoreHook := setTestFoldForWireHook(func() { foldCount.Add(1) })
+	defer restoreHook()
+
+	pageCache := exitline.NewContainerClaimsReadCache(32)
+	defer pageCache.Clear()
+
+	fused.resolveSlot(0, pageCache)
+
+	if got := foldCount.Load(); got != 1 {
+		t.Fatalf("else-branch resolveSlot folded %d times, want 1 (wire fold reused for unified formatting)", got)
+	}
+	_, foldsLen := pageCache.Len()
+	if foldsLen != 0 {
+		t.Fatalf("else-branch resolveSlot wrote %d entries to pageCache.folds, want 0", foldsLen)
+	}
+	if ws.baseTriples[0] == wireTriplePending {
+		t.Fatal("wire slot remained pending after resolveSlot")
+	}
+	if meta.slots[0].flags&unifiedSlotPending != 0 {
+		t.Fatal("unified slot remained pending after resolveSlot")
+	}
+}
+
+// TestFusedRecallLazy_PrefetchWorkerPanicPropagatesToCaller verifies that a
+// panic raised inside a prefetchPageWindow worker goroutine is recovered and
+// re-panicked on the caller goroutine rather than crashing the process.
+func TestFusedRecallLazy_PrefetchWorkerPanicPropagatesToCaller(t *testing.T) {
+	// Intentionally does not call t.Parallel() because it ensures GOMAXPROCS >= 2.
+	prevProcs := runtime.GOMAXPROCS(max(2, runtime.GOMAXPROCS(0)))
+	defer runtime.GOMAXPROCS(prevProcs)
+
+	const asOf = "2026-12-14"
+	const sentinel = "synthetic prefetch worker panic"
+	baseItems := make([]compactItem, 6)
+	entries := make(map[string]*entry.Entry, 6)
+	for i := range baseItems {
+		id := fmt.Sprintf("synth-panic-%02d", i)
+		e := &entry.Entry{
+			ID:     id,
+			Facet:  entry.Workflow,
+			Kind:   entry.KindRule,
+			Grain:  entry.Action,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Text:   fmt.Sprintf("Synthetic panic propagation fixture %02d", i),
+			First:  asOf,
+			Last:   asOf,
+			Count:  1,
+		}
+		entries[id] = e
+		baseItems[i] = compactItem{e: e, rank: int32(500 - i), flags: compactActive}
+	}
+	st := &store.State{ActiveDays: []string{asOf}, Entries: entries}
+	ws := newWirePoolState(baseItems, len(baseItems))
+	for i := range ws.baseTriples {
+		ws.baseTriples[i] = wireTriplePending
+	}
+	fused := &fusedRecallLazy{
+		st: st,
+		ws: ws,
+		wireOpts: WireFoldOptions{
+			Now: asOf,
+			Reader: func(_ *exitline.ClaimsSource, id string, _ []*entry.Entry, _ settle.ClaimsContext) exitline.ResolvedReading {
+				if id == "synth-panic-02" {
+					panic(sentinel)
+				}
+				return exitline.ResolvedReading{}
+			},
+		},
+		intern: newWirePoolInterner(),
+	}
+	ws.lazy = fused
+
+	var recovered any
+	func() {
+		defer func() {
+			recovered = recover()
+		}()
+		fused.prefetchPageWindow(context.Background(), 0, len(baseItems), nil, len(baseItems), nil)
+	}()
+	if recovered != sentinel {
+		t.Fatalf("prefetchPageWindow recovered = %v, want %q", recovered, sentinel)
 	}
 }
