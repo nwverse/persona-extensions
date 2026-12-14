@@ -77,20 +77,30 @@ func TestClaimSupersededFastPathAndCondGrouping(t *testing.T) {
 
 	// 3. supersede=true with multiple conditions (K.C) only supersedes matching condition.
 	cMultiCond := buildClaims(t,
-		obsSpec{key: entry.ClaimKey{C: "cond-a", Sc: scGlobal(), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-sup-c1", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()}},
-		obsSpec{key: entry.ClaimKey{C: "cond-b", Sc: scGlobal(), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-sup-c2", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()}},
-		obsSpec{key: entry.ClaimKey{C: "cond-a", Sc: scProject("project-alpha"), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-sup-c3", day: "2026-12-05", chg: true, rows: []entry.ClaimCoord{wsRow("project-alpha")}},
+		obsSpec{key: entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true}, sit: "when deploying release builds", unit: "chats/synth-sup-c1", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()}},
+		obsSpec{key: entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true}, sit: "when reviewing documentation", unit: "chats/synth-sup-c2", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()}},
+		obsSpec{key: entry.ClaimKey{Sc: scProject("project-alpha"), Ss: entry.ClaimStated, D: true}, sit: "when deploying release builds", unit: "chats/synth-sup-c3", day: "2026-12-05", chg: true, rows: []entry.ClaimCoord{wsRow("project-alpha")}},
 	)
 	rMultiCond := readClaims(cMultiCond, ClaimsContext{ID: "synth-sup-cond", KnownProjects: []string{"project-alpha"}}, true)
+	var deployCond string
+	for _, g := range rMultiCond.Groups {
+		if g.App.Place.Value == TriLimited {
+			deployCond = g.Group.K.C
+			break
+		}
+	}
+	if deployCond == "" {
+		t.Fatal("expected non-empty condition key on limited group")
+	}
 	supBeta := claimSuperseded(rMultiCond, sessBeta, now15)
 	if supBeta == nil {
-		t.Fatal("expected supersession at project-beta for cond-a")
+		t.Fatal("expected supersession at project-beta for matching condition")
 	}
 	supCount := 0
 	for i, s := range supBeta {
 		if s {
 			supCount++
-			if rMultiCond.Groups[i].Group.K.C != "cond-a" || rMultiCond.Groups[i].App.Place.Value != TriUnlimited {
+			if rMultiCond.Groups[i].Group.K.C != deployCond || rMultiCond.Groups[i].App.Place.Value != TriUnlimited {
 				t.Fatalf("unexpected superseded group %d: K.C=%q place=%s", i, rMultiCond.Groups[i].Group.K.C, rMultiCond.Groups[i].App.Place.Value)
 			}
 		}
@@ -120,9 +130,9 @@ func buildLargeSyntheticContainer(t *testing.T, totalGroups, distinctTasks int, 
 		taskID := fmt.Sprintf("agents/synth-task-%04d", i%distinctTasks)
 		day := fmt.Sprintf("2026-11-%02d", (i%28)+1)
 		key := entry.ClaimKey{
-			C:  fmt.Sprintf("group-cond-%04d", i),
 			Ss: entry.ClaimStated,
 		}
+		sit := fmt.Sprintf("synthetic workflow condition %04d", i)
 		coord := entry.ClaimCoord{
 			S:   "S3",
 			T:   taskID,
@@ -152,6 +162,7 @@ func buildLargeSyntheticContainer(t *testing.T, totalGroups, distinctTasks int, 
 		}
 		specs = append(specs, obsSpec{
 			key:  key,
+			sit:  sit,
 			unit: fmt.Sprintf("agents/synth-unit-%04d", i),
 			day:  day,
 			rows: []entry.ClaimCoord{coord},
@@ -195,6 +206,12 @@ func buildLargeSyntheticContainer(t *testing.T, totalGroups, distinctTasks int, 
 				Type:  ApplicabilityNotHere,
 				Place: &Place{System: SystemPersona, Space: "space-other", Project: "project-beta"},
 			}},
+			ClaimsCorrection{Event: ApplicabilityCorrection{
+				ID:    "corr-nf-4",
+				At:    "2026-12-05T00:00:00Z",
+				Type:  ApplicabilityHereToo,
+				Place: &Place{System: SystemPersona, Space: "space-other", Project: "project-beta", Task: "agents/synth-other-reopen"},
+			}},
 		)
 	}
 
@@ -204,6 +221,9 @@ func buildLargeSyntheticContainer(t *testing.T, totalGroups, distinctTasks int, 
 		KnownProjects: knownProjects,
 		Corrections:   corrs,
 	})
+	if len(r.Groups) != totalGroups {
+		t.Fatalf("buildLargeSyntheticContainer produced %d groups, want %d", len(r.Groups), totalGroups)
+	}
 	return r, corrs
 }
 
@@ -264,11 +284,14 @@ func TestFoldForWireOnlineVsFullSelfCheckParity(t *testing.T) {
 		{Event: ApplicabilityCorrection{ID: "rc-2", At: "2026-12-03T00:00:00Z", Type: ApplicabilityHereToo, Place: &Place{System: SystemPersona, Project: "project-beta", Task: "agents/synth-reopen"}}},
 	}
 
-	// Reincluded WITH narrowing downgrade (cross-space same project name collides on wire).
+	// Reincluded WITH narrowing downgrade (cross-space same project name collides on wire
+	// under hubReincluded=true; both exclusions have reopened descendants so hubReincluded=false
+	// drops both cleanly with zero violations).
 	corrReincNarrow := []ClaimsCorrection{
 		{Event: ApplicabilityCorrection{ID: "rn-1", At: "2026-12-02T00:00:00Z", Type: ApplicabilityNotHere, Place: &Place{System: SystemPersona, Space: "space-ops"}}},
 		{Event: ApplicabilityCorrection{ID: "rn-2", At: "2026-12-03T00:00:00Z", Type: ApplicabilityHereToo, Place: &Place{System: SystemPersona, Space: "space-ops", Project: "project-beta"}}},
 		{Event: ApplicabilityCorrection{ID: "rn-3", At: "2026-12-04T00:00:00Z", Type: ApplicabilityNotHere, Place: &Place{System: SystemPersona, Space: "space-other", Project: "project-beta"}}},
+		{Event: ApplicabilityCorrection{ID: "rn-4", At: "2026-12-05T00:00:00Z", Type: ApplicabilityHereToo, Place: &Place{System: SystemPersona, Space: "space-other", Project: "project-beta", Task: "agents/synth-other-reopen"}}},
 	}
 
 	// ExcludeAll with no widening -> FoldNoSendExcludedEverywhere.
