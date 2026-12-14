@@ -1123,6 +1123,9 @@ func TestFoldForWireLargeContainerPerfRegression(t *testing.T) {
 	if wSR.NoSend || len(wSR.Violations) != 0 {
 		t.Fatalf("space+mainRoot unexpected NoSend=%v Violations=%v", wSR.NoSend, wSR.Violations)
 	}
+	if wSRRef := FoldForWireWithFullSelfCheck(rSpaceRoot, nil, now15, true); !reflect.DeepEqual(wSR, wSRRef) {
+		t.Fatalf("space+mainRoot zero-probe fast path diverged from full self-check:\ngot:  %+v\nwant: %+v", wSR, wSRRef)
+	}
 
 	// 3. Realistic 400-group container with Space + Workspace + TriLimited time.
 	rSpaceTimed, stCorrs := buildLargeSyntheticContainer(t, 400, 300, largeContainerOpts{

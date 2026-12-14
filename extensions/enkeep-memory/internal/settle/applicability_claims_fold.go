@@ -1212,75 +1212,149 @@ func wireWhereCitePrecomputed(pw *precomputedWire, sess hubNode) bool {
 // Online trivial fast-path and equivalence-class compressed self-check
 // ---------------------------------------------------------------------------
 
-// claimsFoldIsTrivialSingleGroup reports whether a single-group fold is
-// provably exact at every candidate session with zero session probes (no
-// corrections, exclusions, widenings, time limits, or lossy wire projections).
+// claimsFoldIsTrivialSingleGroup reports whether a fold is provably exact at
+// every candidate session with zero session probes:
+//  1. a clean single-group fold (no corrections, exclusions, widenings, time
+//     limits, or lossy wire projections); or
+//  2. an unconditional all-persona fold with no corrections/exclusions/time
+//     limits where an unrestricted SystemPersona main-root (or unlimited) group
+//     guarantees got==want==true and gotCite==wantCite==false at every session.
 func claimsFoldIsTrivialSingleGroup(w *WireApplicability, r, live ClaimsReading, corrections []ClaimsCorrection) bool {
-	if !isDefaultWireUsedNodeFn() || len(r.Groups) != 1 || len(live.Groups) != 1 {
+	if !isDefaultWireUsedNodeFn() || len(r.Groups) == 0 || len(live.Groups) == 0 {
 		return false
 	}
 	if len(corrections) != 0 || len(w.Where.Excluded) != 0 || len(w.Where.Reincluded) != 0 ||
-		len(w.ReadingExcluded) != 0 || len(w.Inexact) != 0 {
+		len(w.ReadingExcluded) != 0 {
 		return false
 	}
-	g := live.Groups[0]
-	pa := g.App.Place
-	aa := g.App.Actor
-	ta := g.App.Time
-	if pa.ExcludeAll || len(pa.NotApplicableAt) != 0 || len(pa.WidenedTo) != 0 || pa.SystemUnknown {
+	if len(r.Groups) == 1 && len(live.Groups) == 1 && len(w.Inexact) == 0 {
+		g := live.Groups[0]
+		pa := g.App.Place
+		aa := g.App.Actor
+		ta := g.App.Time
+		if !pa.ExcludeAll && len(pa.NotApplicableAt) == 0 && len(pa.WidenedTo) == 0 && !pa.SystemUnknown &&
+			!aa.ExcludeAll && len(aa.Excluded) == 0 && len(aa.WidenedTo) == 0 &&
+			ta.Value != TriLimited {
+			actorOK := true
+			if aa.Value == TriLimited {
+				if len(aa.LimitedTo) == 0 || w.Who.Mode != WireModeLimited || len(w.Who.Executors) == 0 {
+					actorOK = false
+				} else {
+					for _, role := range aa.LimitedTo {
+						if !isKnownActorRole(role) {
+							actorOK = false
+							break
+						}
+					}
+				}
+			} else if w.Who.Mode == WireModeLimited {
+				actorOK = false
+			}
+			if actorOK {
+				switch pa.Value {
+				case TriUnlimited:
+					if w.Where.Mode == WireModeAny {
+						return true
+					}
+				case TriLimited:
+					if w.Where.Mode == WireModeLimited && len(pa.LimitedTo) > 0 && len(pa.LimitedTo) <= wireMaxPlaces && len(w.Where.Places) > 0 {
+						allSimple := true
+						for _, l := range pa.LimitedTo {
+							c := placeCoords(l)
+							if c[0] != SystemPersona || c[1] != "" || (c[2] != "" && c[3] != "") {
+								allSimple = false
+								break
+							}
+						}
+						if allSimple {
+							return true
+						}
+					}
+				default: // TriUnstated
+					if w.Where.Mode == WireModeUnstated && len(pa.UsedAt) > 0 && len(pa.UsedAt) <= wireMaxPlaces && len(w.Where.Places) > 0 {
+						var mainRoots map[string]bool
+						if len(pa.MainRootSystems) > 0 {
+							mainRoots = mainRootSystemSet(pa.MainRootSystems)
+						}
+						allSimple := true
+						for _, u := range pa.UsedAt {
+							c := placeCoords(u)
+							if c[0] != SystemPersona || c[1] != "" || (c[2] != "" && c[3] != "") {
+								allSimple = false
+								break
+							}
+							if c[2] == "" && c[3] == "" && !mainRoots[SystemPersona] {
+								allSimple = false
+								break
+							}
+						}
+						if allSimple {
+							return true
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Unconditional SystemPersona main-root / unlimited fast path: when every
+	// group lives solely in SystemPersona with no exclusions or time limits and
+	// at least one unrestricted group guarantees Shown=true, Cite=false across
+	// all of SystemPersona (matching the wire's Where.Mode=Any or System:persona
+	// root), every candidate session has got==want==true and gotCite==wantCite==false.
+	if w.Who.Mode == WireModeLimited || w.When.Mode == WireModeLimited {
 		return false
 	}
-	if aa.ExcludeAll || len(aa.Excluded) != 0 || len(aa.WidenedTo) != 0 {
+	wireCoversAllPersona := w.Where.Mode == WireModeAny ||
+		(w.Where.Mode == WireModeUnstated && wirePlacesHasSystem(w.Where.Places, HubSystemPersona))
+	if !wireCoversAllPersona {
 		return false
 	}
-	if ta.Value == TriLimited {
-		return false
-	}
-	if aa.Value == TriLimited {
-		if len(aa.LimitedTo) == 0 || w.Who.Mode != WireModeLimited || len(w.Who.Executors) == 0 {
+	hasGuarantor := false
+	for _, g := range r.Groups {
+		pa := g.App.Place
+		aa := g.App.Actor
+		if g.App.Time.Value == TriLimited || pa.ExcludeAll || pa.SystemUnknown ||
+			len(pa.NotApplicableAt) != 0 || len(pa.WidenedTo) != 0 ||
+			aa.ExcludeAll || len(aa.Excluded) != 0 || len(aa.WidenedTo) != 0 {
 			return false
 		}
-		for _, role := range aa.LimitedTo {
-			if !isKnownActorRole(role) {
+		for _, p := range pa.UsedAt {
+			if s := normCoord(p.System); s != "" && s != SystemPersona {
 				return false
 			}
 		}
-	} else if w.Who.Mode == WireModeLimited {
-		return false
+		for _, p := range pa.LimitedTo {
+			if s := normCoord(p.System); s != "" && s != SystemPersona {
+				return false
+			}
+		}
+		if hasGuarantor || aa.Value == TriLimited {
+			continue
+		}
+		if pa.Value == TriUnlimited && !r.supersede && w.Where.Mode == WireModeAny {
+			hasGuarantor = true
+			continue
+		}
+		if pa.Value == TriUnstated && len(pa.MainRootSystems) > 0 {
+			hasRootSys := false
+			for _, s := range pa.MainRootSystems {
+				if normCoord(s) == SystemPersona {
+					hasRootSys = true
+					break
+				}
+			}
+			if hasRootSys {
+				for _, u := range pa.UsedAt {
+					if normCoord(u.System) == SystemPersona && wirePlaceEmptyBelowSystem(u) {
+						hasGuarantor = true
+						break
+					}
+				}
+			}
+		}
 	}
-	switch pa.Value {
-	case TriUnlimited:
-		return w.Where.Mode == WireModeAny
-	case TriLimited:
-		if w.Where.Mode != WireModeLimited || len(pa.LimitedTo) == 0 || len(pa.LimitedTo) > wireMaxPlaces || len(w.Where.Places) == 0 {
-			return false
-		}
-		for _, l := range pa.LimitedTo {
-			c := placeCoords(l)
-			if c[0] != SystemPersona || c[1] != "" || (c[2] != "" && c[3] != "") {
-				return false
-			}
-		}
-		return true
-	default: // TriUnstated
-		if w.Where.Mode != WireModeUnstated || len(pa.UsedAt) == 0 || len(pa.UsedAt) > wireMaxPlaces || len(w.Where.Places) == 0 {
-			return false
-		}
-		var mainRoots map[string]bool
-		if len(pa.MainRootSystems) > 0 {
-			mainRoots = mainRootSystemSet(pa.MainRootSystems)
-		}
-		for _, u := range pa.UsedAt {
-			c := placeCoords(u)
-			if c[0] != SystemPersona || c[1] != "" || (c[2] != "" && c[3] != "") {
-				return false
-			}
-			if c[2] == "" && c[3] == "" && !mainRoots[SystemPersona] {
-				return false
-			}
-		}
-		return true
-	}
+	return hasGuarantor
 }
 
 func wirePlaceMatchesUnspacedPrecomputed(pw *precomputedWire, hubSess hubNode) bool {
