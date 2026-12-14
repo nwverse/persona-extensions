@@ -454,16 +454,31 @@ class Connector:
                 info = self.backend.chat_info(chat["id"]) or {}
                 if chat.get("kind") == "group":
                     self._record_mute(chat["id"], info)
-                newest = info.get("last_position") or 0
-                known = self.store.newest_position(chat["id"])
-                if known and newest > known:
-                    first = max(known + 1, newest - CATCH_UP_MESSAGES + 1)
-                    for m in self.backend.history(chat["id"], list(range(first, newest + 1))):
-                        if self._catch_stop.is_set():
-                            return
-                        self.on_message(m)
+                self._fetch_gap(chat["id"], info)
             except Exception as e:
                 self._log("catching up failed: %s" % type(e).__name__)
+
+    def _fetch_gap(self, chat, info):
+        """Fetches what the store lacks of a chat up to the newest position its chat info reports, the newest
+        CATCH_UP_MESSAGES at most. A chat the store has nothing of is left alone: its history is not backfilled."""
+        newest = (info or {}).get("last_position") or 0
+        known = self.store.newest_position(chat)
+        if known and newest > known:
+            first = max(known + 1, newest - CATCH_UP_MESSAGES + 1)
+            for m in self.backend.history(chat, list(range(first, newest + 1))):
+                if self._catch_stop.is_set():
+                    return
+                self.on_message(m)
+
+    def _fetch_unpushed(self, chat, info):
+        """Closes the gap of a group whose chat info the mute refresh just read. The long connection does not deliver
+        every message while it is up (seen with some bot cards and with files sent together), and catch_up only runs
+        on a reconnect over the CATCH_UP_CHATS newest chats, so such a message never reached the store. The refresh
+        already holds the newest position, so this costs a request only when something is missing."""
+        try:
+            self._fetch_gap(chat, info)
+        except Exception as e:
+            self._log("fetching unpushed messages failed: %s" % type(e).__name__)
 
     def on_message(self, m):
         """One message, live or fetched. True when it is new."""
@@ -1071,17 +1086,21 @@ class Connector:
                     if mute not in ("muted", "normal", "unknown"):
                         mute = "unknown"
                     self.store.mute_chat(cid, mute, now)
+                    self._fetch_unpushed(cid, infos.get(cid))
                 return
             for cid in target_ids:
                 # A failed check is unknown for this cycle and backs off until the next refresh window.
                 mute = "unknown"
+                info = None
                 try:
-                    mute = (self.backend.chat_info(cid) or {}).get("mute") or "unknown"
+                    info = self.backend.chat_info(cid) or {}
+                    mute = info.get("mute") or "unknown"
                     if mute not in ("muted", "normal", "unknown"):
                         mute = "unknown"
                 except Exception as e:
                     self._log("checking the chat mute state failed: %s" % type(e).__name__)
                 self.store.mute_chat(cid, mute, now)
+                self._fetch_unpushed(cid, info)
 
     def _next_prune_wait(self):
         now = time.time()

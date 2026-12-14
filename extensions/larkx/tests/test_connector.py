@@ -1419,6 +1419,38 @@ class ConnectorTest(unittest.TestCase):
         self.c.catch_up()
         self.assertEqual([m["id"] for m in self.c.store.messages("c1", 0, 10)], ["m1", "m2", "m3"])
 
+    def test_the_mute_refresh_fetches_a_group_message_the_connection_never_pushed(self):
+        self.sign_in()
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 1, "mute": "normal"}
+        self.c.on_message(message("m1", "g1", 1, kind="group"))
+        # Two more arrive while the connection stays up, and no push comes for them.
+        self.backend.chats["g1"]["last_position"] = 3
+        self.backend.older = {2: message("m2", "g1", 2, kind="group"), 3: message("m3", "g1", 3, kind="group")}
+        self.c.store.mute_chat("g1", "normal", time.time() - 3700)
+        self.c.inbox_collect({})
+        self.assertEqual([m["id"] for m in self.c.store.messages("g1", 0, 10)], ["m1", "m2", "m3"])
+
+    def test_the_batch_mute_refresh_fetches_unpushed_messages_too(self):
+        self.sign_in()
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 1, "mute": "normal"}
+        self.c.on_message(message("m1", "g1", 1, kind="group"))
+        self.backend.chats["g1"]["last_position"] = 2
+        self.backend.older = {2: message("m2", "g1", 2, kind="group")}
+        self.backend.chat_infos = lambda ids: {cid: dict(self.backend.chats[cid]) for cid in ids}
+        self.c.store.mute_chat("g1", "normal", time.time() - 3700)
+        self.c.inbox_collect({})
+        self.assertEqual([m["id"] for m in self.c.store.messages("g1", 0, 10)], ["m1", "m2"])
+
+    def test_a_failed_fetch_of_unpushed_messages_keeps_the_mute_state(self):
+        self.sign_in()
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 2, "mute": "muted"}
+        self.c.on_message(message("m1", "g1", 1, kind="group"))
+        self.c.store.mute_chat("g1", "normal", time.time() - 3700)
+        with mock.patch.object(self.backend, "history", side_effect=RuntimeError("offline")):
+            self.c.inbox_collect({})
+        self.assertEqual(self.c.store.chat("g1")["mute"], "muted")
+        self.assertEqual([m["id"] for m in self.c.store.messages("g1", 0, 10)], ["m1"])
+
     def test_reconnects_do_not_overlap_catch_up_and_close_waits_for_history(self):
         self.sign_in()
         self.c.on_message(message("m1", "c1", 1))
