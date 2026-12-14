@@ -435,7 +435,7 @@ func TestFusedRecallLazy_ElseBranchReusesWireFoldWithoutDoubleFold(t *testing.T)
 
 	t.Run("container_cx_skips_fold_cache", func(t *testing.T) {
 		item := compactItem{
-			cx:    &compactExtra{x: Extra{ID: "synth-cx-1"}, backingIDs: []string{e.ID}},
+			cx:    &compactExtra{x: Entry{ID: "synth-cx-1"}, backingIDs: []string{e.ID}},
 			rank:  500,
 			flags: compactActive,
 		}
@@ -445,7 +445,7 @@ func TestFusedRecallLazy_ElseBranchReusesWireFoldWithoutDoubleFold(t *testing.T)
 	t.Run("cx_with_entry_reuses_wire_fold", func(t *testing.T) {
 		item := compactItem{
 			e:     e,
-			cx:    &compactExtra{x: Extra{ID: e.ID}},
+			cx:    &compactExtra{x: Entry{ID: e.ID}},
 			rank:  500,
 			flags: compactActive,
 		}
