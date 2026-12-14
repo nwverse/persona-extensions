@@ -18,13 +18,16 @@ type forecast struct {
 }
 
 type current struct {
-	Time          string        `json:"time"`
-	Temperature   nullableFloat `json:"temperature_2m"`
-	Apparent      nullableFloat `json:"apparent_temperature"`
-	Humidity      nullableFloat `json:"relative_humidity_2m"`
-	WeatherCode   nullableInt   `json:"weather_code"`
-	WindSpeed     nullableFloat `json:"wind_speed_10m"`
-	WindDirection nullableFloat `json:"wind_direction_10m"`
+	Time            string        `json:"time"`
+	Temperature     nullableFloat `json:"temperature_2m"`
+	Apparent        nullableFloat `json:"apparent_temperature"`
+	Humidity        nullableFloat `json:"relative_humidity_2m"`
+	WeatherCode     nullableInt   `json:"weather_code"`
+	WindSpeed       nullableFloat `json:"wind_speed_10m"`
+	WindDirection   nullableFloat `json:"wind_direction_10m"`
+	SurfacePressure nullableFloat `json:"surface_pressure"`
+	IsDay           nullableInt   `json:"is_day"`
+	UVIndex         nullableFloat `json:"uv_index"`
 }
 
 type nullableFloat struct {
@@ -85,20 +88,22 @@ func wmoOptional(v nullableInt) (string, string) {
 }
 
 type hourly struct {
-	Time   []string        `json:"time"`
-	Temp   []nullableFloat `json:"temperature_2m"`
-	Code   []nullableInt   `json:"weather_code"`
-	Precip []nullableFloat `json:"precipitation_probability"`
+	Time    []string        `json:"time"`
+	Temp    []nullableFloat `json:"temperature_2m"`
+	Code    []nullableInt   `json:"weather_code"`
+	Precip  []nullableFloat `json:"precipitation_probability"`
+	UVIndex []nullableFloat `json:"uv_index"`
 }
 
 type daily struct {
-	Time    []string        `json:"time"`
-	Code    []nullableInt   `json:"weather_code"`
-	Max     []nullableFloat `json:"temperature_2m_max"`
-	Min     []nullableFloat `json:"temperature_2m_min"`
-	Precip  []nullableFloat `json:"precipitation_probability_max"`
-	Sunrise []string        `json:"sunrise"`
-	Sunset  []string        `json:"sunset"`
+	Time       []string        `json:"time"`
+	Code       []nullableInt   `json:"weather_code"`
+	Max        []nullableFloat `json:"temperature_2m_max"`
+	Min        []nullableFloat `json:"temperature_2m_min"`
+	Precip     []nullableFloat `json:"precipitation_probability_max"`
+	UVIndexMax []nullableFloat `json:"uv_index_max"`
+	Sunrise    []string        `json:"sunrise"`
+	Sunset     []string        `json:"sunset"`
 }
 
 // hourTime is the hourly time format Open-Meteo sends (city-local, no seconds).
@@ -127,11 +132,14 @@ func (f forecast) nowHour() time.Time {
 
 // hourPoint is one point of the next-24-hours line.
 type hourPoint struct {
-	at   time.Time
-	temp float64
+	at     time.Time
+	temp   float64
+	code   nullableInt
+	precip nullableFloat
+	uv     nullableFloat
 }
 
-// next24 is the 24 hours starting at the current hour: label and temperature.
+// next24 is the 24 hours starting at the current hour: label, temperature, condition, precipitation and UV.
 func (f forecast) next24() []hourPoint {
 	from := f.nowHour()
 	out := make([]hourPoint, 0, 24)
@@ -143,7 +151,17 @@ func (f forecast) next24() []hourPoint {
 		if err != nil || t.Before(from) {
 			continue
 		}
-		out = append(out, hourPoint{at: t, temp: f.Hourly.Temp[i].Value})
+		pt := hourPoint{at: t, temp: f.Hourly.Temp[i].Value}
+		if i < len(f.Hourly.Code) {
+			pt.code = f.Hourly.Code[i]
+		}
+		if i < len(f.Hourly.Precip) {
+			pt.precip = f.Hourly.Precip[i]
+		}
+		if i < len(f.Hourly.UVIndex) {
+			pt.uv = f.Hourly.UVIndex[i]
+		}
+		out = append(out, pt)
 		if len(out) == 24 {
 			break
 		}
@@ -151,13 +169,34 @@ func (f forecast) next24() []hourPoint {
 	return out
 }
 
+// currentUV reads the current UV index from current.uv_index or the current hour in hourly.uv_index.
+func (f forecast) currentUV() nullableFloat {
+	if f.Current.UVIndex.OK {
+		return f.Current.UVIndex
+	}
+	from := f.nowHour()
+	for i, s := range f.Hourly.Time {
+		if i >= len(f.Hourly.UVIndex) || !f.Hourly.UVIndex[i].OK {
+			continue
+		}
+		t, err := time.Parse(hourTime, s)
+		if err == nil && t.Equal(from) {
+			return f.Hourly.UVIndex[i]
+		}
+	}
+	return nullableFloat{}
+}
+
 // day is one row of the 7-day forecast.
 type day struct {
-	date   time.Time
-	code   nullableInt
-	max    nullableFloat
-	min    nullableFloat
-	precip nullableFloat
+	date    time.Time
+	code    nullableInt
+	max     nullableFloat
+	min     nullableFloat
+	precip  nullableFloat
+	uvMax   nullableFloat
+	sunrise string
+	sunset  string
 }
 
 // days is the daily forecast, at most n days, from today on.
@@ -182,6 +221,15 @@ func (f forecast) days(n int) []day {
 		}
 		if i < len(f.Daily.Precip) {
 			d.precip = f.Daily.Precip[i]
+		}
+		if i < len(f.Daily.UVIndexMax) {
+			d.uvMax = f.Daily.UVIndexMax[i]
+		}
+		if i < len(f.Daily.Sunrise) {
+			d.sunrise = f.Daily.Sunrise[i]
+		}
+		if i < len(f.Daily.Sunset) {
+			d.sunset = f.Daily.Sunset[i]
 		}
 		out = append(out, d)
 	}
