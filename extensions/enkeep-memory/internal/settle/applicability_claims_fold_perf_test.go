@@ -320,8 +320,8 @@ func TestFoldForWireOnlineVsFullSelfCheckParity(t *testing.T) {
 			name: "multi_differing_deadlines_with_todo_end",
 			reading: readOne(t, buildClaims(t,
 				obsSpec{key: entry.ClaimKey{Sc: scProject("project-a"), Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{U: "2026-12-20"}}, unit: "chats/synth-p3a", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-a")}},
-				obsSpec{key: entry.ClaimKey{Sc: scProject("project-b"), Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{Td: "todo-open-1"}}, unit: "chats/synth-p3b", day: "2026-12-02", rows: []entry.ClaimCoord{wsRow("project-b")}},
-				obsSpec{key: entry.ClaimKey{Sc: scProject("project-c"), Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{Td: "todo-done-2"}}, unit: "chats/synth-p3c", day: "2026-12-02", rows: []entry.ClaimCoord{wsRow("project-c")}},
+				obsSpec{key: entry.ClaimKey{Sc: scProject("project-b"), Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{Todo: "todo-open-1"}}, unit: "chats/synth-p3b", day: "2026-12-02", rows: []entry.ClaimCoord{wsRow("project-b")}},
+				obsSpec{key: entry.ClaimKey{Sc: scProject("project-c"), Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{Todo: "todo-done-2"}}, unit: "chats/synth-p3c", day: "2026-12-02", rows: []entry.ClaimCoord{wsRow("project-c")}},
 			), ClaimsContext{
 				ID:            "synth-p3",
 				KnownProjects: []string{"project-a", "project-b", "project-c"},

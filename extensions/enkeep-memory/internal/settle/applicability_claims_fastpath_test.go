@@ -3,7 +3,6 @@ package settle
 import (
 	"fmt"
 	"reflect"
-	"sort"
 	"sync/atomic"
 	"testing"
 
