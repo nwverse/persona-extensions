@@ -485,18 +485,18 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		st = &store.State{Entries: map[string]*entry.Entry{}}
 	}
 	var (
-		hotCands     []Candidate
-		guardCands   []Candidate
-		l1Cands      []Candidate
-		coldCands    []Candidate
-		preTraces    []entry.ExitTraceItem
-		preProbes    = map[string]Candidate{}
-		inCands      = map[string]bool{}
-		seenLedger   = map[string]bool{}
-		seenClaim    = map[string]bool{}
-		seenPerson   = map[string]bool{}
-		absorbed     = map[string]bool{}
-		contractTxt  []string
+		hotCands    []Candidate
+		guardCands  []Candidate
+		l1Cands     []Candidate
+		coldCands   []Candidate
+		preTraces   []entry.ExitTraceItem
+		preProbes   = map[string]Candidate{}
+		inCands     = map[string]bool{}
+		seenLedger  = map[string]bool{}
+		seenClaim   = map[string]bool{}
+		seenPerson  = map[string]bool{}
+		absorbed    = map[string]bool{}
+		contractTxt []string
 		// Pass-scoped contract bigram cache (bounded by contractBigramCacheMaxEntries / residentBigramCacheMaxBytes).
 		contractSets      []norm.BigramSet
 		contractSetsBytes int
