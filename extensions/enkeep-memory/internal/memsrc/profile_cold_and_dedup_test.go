@@ -285,10 +285,10 @@ func TestProfileItemsSinglePassZeroSyntheticColdLookupAndParity(t *testing.T) {
 	}
 
 	var (
-		readyScans    atomic.Int64
-		lookupMu      sync.Mutex
-		readyLookups  []string
-		profileCalls  atomic.Int64
+		readyScans   atomic.Int64
+		lookupMu     sync.Mutex
+		readyLookups []string
+		profileCalls atomic.Int64
 	)
 	readyStore.S.ColdScanHook = func() { readyScans.Add(1) }
 	readyStore.S.ColdLookupHook = func(id string) {
