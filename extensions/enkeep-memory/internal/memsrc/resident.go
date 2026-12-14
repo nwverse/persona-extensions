@@ -2987,6 +2987,54 @@ func CuratedCandidate(st *store.State, e *entry.Entry, tpl map[string]bool) (Can
 	return curatedCandidateWithMode(st, e, tpl, false)
 }
 
+// templateOnlyFast matches entry.TemplateOnlyWith(e, tpl, st.QuoteOf) exactly
+// while short-circuiting on Source != SrcAgent, empty quotes, redacted quote
+// refs, and inline non-template quotes before touching QuoteSidecar.
+func templateOnlyFast(st *store.State, e *entry.Entry, tpl map[string]bool) bool {
+	if len(tpl) == 0 || e == nil || len(e.Evidence) == 0 {
+		return false
+	}
+	n := 0
+	needSidecar := false
+	for _, ev := range e.Evidence {
+		if ev.Who != entry.WhoSelf || ev.Reported {
+			continue
+		}
+		if ev.Source != entry.SrcAgent || !ev.HasQuote() {
+			return false
+		}
+		if ev.Quote != "" {
+			if st != nil && st.IsQuoteRedacted(entry.QuoteRefFor(ev.Quote)) {
+				return false
+			}
+			if !tpl[entry.TemplateKey(ev.Quote)] {
+				return false
+			}
+		} else {
+			if st != nil && st.IsQuoteRedacted(ev.QuoteRef) {
+				return false
+			}
+			needSidecar = true
+		}
+		n++
+	}
+	if n == 0 {
+		return false
+	}
+	if !needSidecar {
+		return true
+	}
+	for _, ev := range e.Evidence {
+		if ev.Who != entry.WhoSelf || ev.Reported || ev.Quote != "" {
+			continue
+		}
+		if !tpl[entry.TemplateKey(st.QuoteOf(ev))] {
+			return false
+		}
+	}
+	return true
+}
+
 func curatedCandidateWithMode(st *store.State, e *entry.Entry, tpl map[string]bool, unifiedLine bool) (Candidate, bool) {
 	if standingForbidden(st, e) {
 		return Candidate{}, false
@@ -3004,7 +3052,7 @@ func curatedCandidateWithMode(st *store.State, e *entry.Entry, tpl map[string]bo
 			k = entry.KindUnderstanding
 		}
 	}
-	if k == "" || !export.Usable(st, e) || (!e.Pinned && !guardExempt && entry.TemplateOnlyWith(e, tpl, st.QuoteOf)) ||
+	if k == "" || !export.Usable(st, e) || (!e.Pinned && !guardExempt && templateOnlyFast(st, e, tpl)) ||
 		(!e.Pinned && !guardExempt && entry.CoveredBy(e) != "" && coverLive(st, e)) {
 		return Candidate{}, false
 	}
@@ -3131,7 +3179,7 @@ func HotSlotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, now 
 	if !entry.PassesBand0SecondaryGate(e) {
 		return Candidate{}, false
 	}
-	if entry.TemplateOnlyWith(e, tpl, st.QuoteOf) || (entry.CoveredBy(e) != "" && coverLive(st, e)) {
+	if templateOnlyFast(st, e, tpl) || (entry.CoveredBy(e) != "" && coverLive(st, e)) {
 		return Candidate{}, false
 	}
 	return Candidate{
@@ -3185,7 +3233,7 @@ func UnabsorbedRuleHotCandidate(st *store.State, e *entry.Entry, tpl map[string]
 	if !(e.Pinned && isUserOwned) && !entry.PassesBand0SecondaryGate(e) {
 		return Candidate{}, false
 	}
-	if !export.Usable(st, e) || entry.TemplateOnlyWith(e, tpl, st.QuoteOf) || (entry.CoveredBy(e) != "" && coverLive(st, e)) {
+	if !export.Usable(st, e) || templateOnlyFast(st, e, tpl) || (entry.CoveredBy(e) != "" && coverLive(st, e)) {
 		return Candidate{}, false
 	}
 	evIDs := normalizeBaseLineageIDs(append([]string{e.ID}, e.Members...))

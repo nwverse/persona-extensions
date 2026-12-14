@@ -53,40 +53,119 @@ func EntryLookup(st *State) func(string) *entry.Entry {
 }
 
 const (
-	defaultEntryLookupCacheCap = 4096
-	defaultEntryLookupMissCap  = 16384
+	defaultEntryLookupCacheCap = 16384
+	defaultEntryLookupMissCap  = 32768
 )
 
+type entryLookupLRUNode struct {
+	key  string
+	val  *entry.Entry
+	prev *entryLookupLRUNode
+	next *entryLookupLRUNode
+}
+
+type entryLookupMissNode struct {
+	key  string
+	prev *entryLookupMissNode
+	next *entryLookupMissNode
+}
+
+// trimColdEntryForLookupCache produces a lightweight read-only projection of a
+// cold entry for EntryLookupCache, retaining every field consumed by claims
+// reading, merge-chain resolution, sensitivity/category checks, valid-time
+// backfills, and evidence provenance/digest verification while dropping
+// large unused prose fields and redundant quote text copies.
+func trimColdEntryForLookupCache(e *entry.Entry, stripInlineQuotes bool) *entry.Entry {
+	if e == nil {
+		return nil
+	}
+	cp := *e
+	cp.Export = nil
+	cp.ObservedSceneTypes = nil
+	cp.ObservedUserWeeks = nil
+	cp.MemberSummary = nil
+	cp.ActiveDays = nil
+	cp.Rejected = ""
+	cp.Why = ""
+	cp.Pitfall = ""
+	cp.Fix = ""
+	cp.Default = ""
+	cp.Situations = nil
+	if len(cp.Evidence) > 0 {
+		needEvCopy := false
+		for i := range cp.Evidence {
+			if cp.Evidence[i].Quote != "" && (stripInlineQuotes || cp.Evidence[i].QuoteRef != "") {
+				needEvCopy = true
+				break
+			}
+		}
+		if needEvCopy {
+			evs := make([]entry.Evidence, len(cp.Evidence))
+			copy(evs, cp.Evidence)
+			for i := range evs {
+				if evs[i].Quote != "" && (stripInlineQuotes || evs[i].QuoteRef != "") {
+					evs[i].Quote = ""
+				}
+			}
+			cp.Evidence = evs
+		}
+	}
+	return &cp
+}
+
 // EntryLookupCache is a short-lived, pass-scoped, concurrency-safe hot+cold
-// entry lookup backed by a ColdEntryBatchLookup offset index and bounded
+// entry lookup backed by a ColdEntryBatchLookup offset index and bounded LRU
 // decoded-entry / negative caches. Always call Close when the pass finishes to
 // release open file handles and transient index memory.
 type EntryLookupCache struct {
-	st         *State
-	batch      *ColdEntryBatchLookup
-	ownsBatch  bool
-	maxEntries int
-	maxMisses  int
+	st                *State
+	batch             *ColdEntryBatchLookup
+	ownsBatch         bool
+	maxEntries        int
+	maxMisses         int
+	stripInlineQuotes bool
 
-	mu     sync.Mutex
-	closed atomic.Bool
-	hits   map[string]*entry.Entry
-	misses map[string]struct{}
+	mu        sync.Mutex
+	closed    atomic.Bool
+	hits      map[string]*entryLookupLRUNode
+	hitHead   *entryLookupLRUNode
+	hitTail   *entryLookupLRUNode
+	misses    map[string]*entryLookupMissNode
+	missHead  *entryLookupMissNode
+	missTail  *entryLookupMissNode
 }
 
 // NewEntryLookupCache creates a pass-scoped hot+cold lookup cache owning its
 // own ColdEntryBatchLookup. Call Close when the pass ends.
 func NewEntryLookupCache(st *State) *EntryLookupCache {
+	return NewEntryLookupCacheWithCap(st, defaultEntryLookupCacheCap)
+}
+
+// NewEntryLookupCacheWithCap creates a pass-scoped hot+cold lookup cache with
+// the given LRU hit capacity (defaulting to defaultEntryLookupCacheCap when
+// maxEntries <= 0). Call Close when the pass ends.
+func NewEntryLookupCacheWithCap(st *State, maxEntries int) *EntryLookupCache {
 	if st == nil {
 		return nil
+	}
+	if maxEntries <= 0 {
+		maxEntries = defaultEntryLookupCacheCap
 	}
 	return &EntryLookupCache{
 		st:         st,
 		batch:      st.NewColdEntryBatchLookup(),
 		ownsBatch:  true,
-		maxEntries: defaultEntryLookupCacheCap,
+		maxEntries: maxEntries,
 		maxMisses:  defaultEntryLookupMissCap,
 	}
+}
+
+func newScopedEntryLookupCache(st *State) *EntryLookupCache {
+	c := NewEntryLookupCache(st)
+	if c != nil {
+		c.stripInlineQuotes = true
+	}
+	return c
 }
 
 type scopedLookupLease struct {
@@ -112,7 +191,7 @@ func AcquireScopedEntryLookupCache(st *State) (*EntryLookupCache, func()) {
 	scopedLookupLeasesMu.Lock()
 	lease, ok := scopedLookupLeases[st]
 	if !ok {
-		lease = &scopedLookupLease{cache: NewEntryLookupCache(st)}
+		lease = &scopedLookupLease{cache: newScopedEntryLookupCache(st)}
 		scopedLookupLeases[st] = lease
 	}
 	lease.refs++
@@ -156,7 +235,7 @@ func ScopedEntryLookupLeaseRefs(st *State) int {
 
 // EntryLookupWithBatch returns a hot+cold lookup function backed by batch
 // (which remains owned by the caller) with bounded per-pass decoded-entry and
-// negative caches.
+// negative LRU caches.
 func EntryLookupWithBatch(st *State, batch *ColdEntryBatchLookup) func(string) *entry.Entry {
 	if st == nil {
 		return nil
@@ -179,8 +258,119 @@ func (c *EntryLookupCache) Func() func(string) *entry.Entry {
 	return c.Lookup
 }
 
+func (c *EntryLookupCache) pushHitFrontLocked(n *entryLookupLRUNode) {
+	n.prev = nil
+	n.next = c.hitHead
+	if c.hitHead != nil {
+		c.hitHead.prev = n
+	} else {
+		c.hitTail = n
+	}
+	c.hitHead = n
+}
+
+func (c *EntryLookupCache) removeHitLocked(n *entryLookupLRUNode) {
+	if n.prev != nil {
+		n.prev.next = n.next
+	} else {
+		c.hitHead = n.next
+	}
+	if n.next != nil {
+		n.next.prev = n.prev
+	} else {
+		c.hitTail = n.prev
+	}
+	n.prev = nil
+	n.next = nil
+}
+
+func (c *EntryLookupCache) moveHitToFrontLocked(n *entryLookupLRUNode) {
+	if c.hitHead == n {
+		return
+	}
+	c.removeHitLocked(n)
+	c.pushHitFrontLocked(n)
+}
+
+func (c *EntryLookupCache) putHitLocked(id string, e *entry.Entry) {
+	if c.maxEntries <= 0 {
+		return
+	}
+	if c.hits == nil {
+		c.hits = make(map[string]*entryLookupLRUNode, min(c.maxEntries, 128))
+	}
+	if node, ok := c.hits[id]; ok {
+		node.val = e
+		c.moveHitToFrontLocked(node)
+		return
+	}
+	node := &entryLookupLRUNode{key: id, val: e}
+	c.hits[id] = node
+	c.pushHitFrontLocked(node)
+	for len(c.hits) > c.maxEntries && c.hitTail != nil {
+		old := c.hitTail
+		c.removeHitLocked(old)
+		delete(c.hits, old.key)
+	}
+}
+
+func (c *EntryLookupCache) pushMissFrontLocked(n *entryLookupMissNode) {
+	n.prev = nil
+	n.next = c.missHead
+	if c.missHead != nil {
+		c.missHead.prev = n
+	} else {
+		c.missTail = n
+	}
+	c.missHead = n
+}
+
+func (c *EntryLookupCache) removeMissLocked(n *entryLookupMissNode) {
+	if n.prev != nil {
+		n.prev.next = n.next
+	} else {
+		c.missHead = n.next
+	}
+	if n.next != nil {
+		n.next.prev = n.prev
+	} else {
+		c.missTail = n.prev
+	}
+	n.prev = nil
+	n.next = nil
+}
+
+func (c *EntryLookupCache) moveMissToFrontLocked(n *entryLookupMissNode) {
+	if c.missHead == n {
+		return
+	}
+	c.removeMissLocked(n)
+	c.pushMissFrontLocked(n)
+}
+
+func (c *EntryLookupCache) putMissLocked(id string) {
+	if c.maxMisses <= 0 {
+		return
+	}
+	if c.misses == nil {
+		c.misses = make(map[string]*entryLookupMissNode, min(c.maxMisses, 128))
+	}
+	if node, ok := c.misses[id]; ok {
+		c.moveMissToFrontLocked(node)
+		return
+	}
+	node := &entryLookupMissNode{key: id}
+	c.misses[id] = node
+	c.pushMissFrontLocked(node)
+	for len(c.misses) > c.maxMisses && c.missTail != nil {
+		old := c.missTail
+		c.removeMissLocked(old)
+		delete(c.misses, old.key)
+	}
+}
+
 // Lookup resolves id hot-first from st.Entries, then from c's bounded cold
-// hit/miss caches, falling back to the pass's O(1) ColdEntryBatchLookup.
+// hit/miss LRU caches, falling back to the pass's O(1) ColdEntryBatchLookup.
 func (c *EntryLookupCache) Lookup(id string) *entry.Entry {
 	if c == nil || c.st == nil || c.closed.Load() {
 		return nil
@@ -197,15 +387,19 @@ func (c *EntryLookupCache) Lookup(id string) *entry.Entry {
 		c.mu.Unlock()
 		return nil
 	}
-	if e, ok := c.hits[id]; ok {
+	if node, ok := c.hits[id]; ok {
+		c.moveHitToFrontLocked(node)
+		val := node.val
 		c.mu.Unlock()
-		return e
+		return val
 	}
-	if _, missed := c.misses[id]; missed {
+	if node, missed := c.misses[id]; missed {
+		c.moveMissToFrontLocked(node)
 		c.mu.Unlock()
 		return nil
 	}
 	batch := c.batch
+	stripQuotes := c.stripInlineQuotes
 	c.mu.Unlock()
 
 	var e *entry.Entry
@@ -214,6 +408,9 @@ func (c *EntryLookupCache) Lookup(id string) *entry.Entry {
 	} else if c.st.HasColdStore() {
 		e = c.st.ColdEntryByID(id)
 	}
+	if e != nil {
+		e = trimColdEntryForLookupCache(e, stripQuotes)
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -221,20 +418,10 @@ func (c *EntryLookupCache) Lookup(id string) *entry.Entry {
 		return nil
 	}
 	if e != nil {
-		if c.hits == nil {
-			c.hits = make(map[string]*entry.Entry)
-		}
-		if len(c.hits) < c.maxEntries {
-			c.hits[id] = e
-		}
+		c.putHitLocked(id, e)
 		return e
 	}
-	if c.misses == nil {
-		c.misses = make(map[string]struct{})
-	}
-	if len(c.misses) < c.maxMisses {
-		c.misses[id] = struct{}{}
-	}
+	c.putMissLocked(id)
 	return nil
 }
 
@@ -247,7 +434,11 @@ func (c *EntryLookupCache) Close() {
 	c.closed.Store(true)
 	c.mu.Lock()
 	c.hits = nil
+	c.hitHead = nil
+	c.hitTail = nil
 	c.misses = nil
+	c.missHead = nil
+	c.missTail = nil
 	batch := c.batch
 	owns := c.ownsBatch
 	c.batch = nil

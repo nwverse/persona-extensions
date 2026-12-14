@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,7 +12,9 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -299,5 +303,125 @@ func TestEntryAllowedInSynthesisUsesFoldForWireCache(t *testing.T) {
 	if readings2 != readings1 || folds2 != folds1 {
 		t.Fatalf("expected second EntryAllowedInSynthesis to reuse cached entries (readings %d->%d, folds %d->%d)",
 			readings1, readings2, folds1, folds2)
+	}
+}
+
+func TestApplicabilityProfileShadowAndFailClosedOffUseScopedColdCache(t *testing.T) {
+	const coldCount = 24
+	const asOf = "2026-12-14"
+
+	cases := []struct {
+		name           string
+		claimsRead     string
+		corruptCorrLog bool
+	}{
+		{name: "shadow", claimsRead: curate.ClaimsReadShadow},
+		{name: "off", claimsRead: curate.ClaimsReadOff},
+		{name: "fail_closed_corrupt_log", claimsRead: curate.ClaimsReadOn, corruptCorrLog: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reopened, dir := openSyntheticColdState(t, coldCount, asOf)
+			if tc.corruptCorrLog {
+				corrPath := filepath.Join(dir, store.ApplicabilityCorrectionsFile)
+				if err := os.WriteFile(corrPath, []byte("{malformed-json-line\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// Seed ledger rules and overview patterns backed by the cold entries so
+			// unifiedLine=true exercises backingEntriesOfWithLookup across all cold IDs
+			// even when claims_read is shadow or fail-closed off.
+			ls := ledger.NewState()
+			ovH, err := overview.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < coldCount; i++ {
+				cid := fmt.Sprintf("cold-member-%03d", i)
+				rid := fmt.Sprintf("lr-synth-%03d", i)
+				ls.Rules[rid] = &ledger.LedgerRule{
+					ID:          rid,
+					Status:      ledger.StatusActive,
+					Text:        fmt.Sprintf("Synthetic active rule %03d for module alpha", i),
+					EvidenceIDs: []string{cid},
+				}
+			}
+			if err := ledger.SaveState(dir, ls); err != nil {
+				t.Fatal(err)
+			}
+			ledH, err := ledger.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := ovH.Update(func(s *overview.State) (bool, error) {
+				for i := 0; i < 6; i++ {
+					cid := fmt.Sprintf("cold-member-%03d", i)
+					pid := fmt.Sprintf("ov:synth-pat-%03d", i)
+					s.Patterns[pid] = &overview.Pattern{
+						ID:           pid,
+						Facet:        string(entry.Workflow),
+						Kind:         overview.KindPrinciple,
+						Lifecycle:    overview.Core,
+						Text:         fmt.Sprintf("Synthetic overview principle %03d", i),
+						EvidenceIDs:  []string{cid},
+						ScenesCount:  3,
+						SourcesCount: 2,
+						UniqueQuotes: 2,
+						LastEvidence: asOf,
+					}
+				}
+				return true, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			var scans atomic.Int64
+			a := &app{
+				c: &curate.Curator{
+					St: reopened,
+					Cfg: curate.Config{
+						ClaimsRead:        tc.claimsRead,
+						StandingProfile:   memsrc.StandingProfileApplicability,
+						WireApplicability: true,
+						ResidentBytes:     memsrc.ApplicabilityMaxResidentBytes,
+					},
+					Live: &curate.Live{},
+				},
+				ov:      ovH,
+				led:     ledH,
+				dataDir: dir,
+			}
+			a.setHubCapabilities([]string{
+				wire.HubCapabilityMemoryApplicability,
+				wire.HubCapabilityMemoryApplicabilityReincluded,
+			})
+			a.c.Publish()
+			snap := a.c.Live.Snapshot()
+			if snap == nil || snap.State == nil {
+				t.Fatal("expected published snapshot")
+			}
+			snap.State.ColdScanHook = func() { scans.Add(1) }
+
+			res, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
+				Contribution:  memorySourceID,
+				Limit:         50,
+				ResidentBytes: memsrc.ApplicabilityMaxResidentBytes,
+				AsOfDay:       asOf,
+			})
+			if err != nil {
+				t.Fatalf("memoryPageCtx(%s) failed: %v", tc.name, err)
+			}
+			if len(res.Entries) == 0 {
+				t.Fatalf("memoryPageCtx(%s) returned empty entries", tc.name)
+			}
+			if got := scans.Load(); got > 1 {
+				t.Fatalf("ColdScanHook calls under applicability + %s = %d, want <= 1 (no bare ColdEntryByID rescan)", tc.name, got)
+			}
+			if refs := store.ScopedEntryLookupLeaseRefs(snap.State); refs != 0 {
+				t.Fatalf("ScopedEntryLookupLeaseRefs after %s = %d, want 0", tc.name, refs)
+			}
+		})
 	}
 }

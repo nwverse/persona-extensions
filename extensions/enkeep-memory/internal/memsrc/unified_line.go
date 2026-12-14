@@ -218,34 +218,49 @@ func memsrcClaimsSource(st *store.State, src *exitline.ClaimsSource) *exitline.C
 	return out
 }
 
-// withScopedReadCaches attaches a pass-scoped ClaimsReadCache (and a
-// pass-scoped EntryLookupCache when st has a cold store and the caller did not
-// supply an explicit Lookup) onto a shallow copy of the resolved ClaimsSource
-// without mutating the caller's ClaimsSource or leaking caches into long-lived
-// pool structures. Callers must defer the returned cleanup function.
+// withScopedReadCaches attaches a pass-scoped container ClaimsReadCache (when
+// claims_read=on) and a pass-scoped EntryLookupCache (when st has an unloaded
+// cold tier and the caller did not supply an explicit custom Lookup) onto a
+// shallow copy of the resolved ClaimsSource without mutating the caller's
+// ClaimsSource or leaking caches into long-lived pool structures. Callers must
+// defer the returned cleanup function.
 func withScopedReadCaches(st *store.State, src *exitline.ClaimsSource) (*exitline.ClaimsSource, func()) {
-	return withScopedReadCachesForSize(st, src, 0)
+	return withScopedReadCachesForMode(st, src, st != nil && st.HasColdStore())
 }
 
-func withScopedReadCachesForSize(st *store.State, src *exitline.ClaimsSource, sizeHint int) (*exitline.ClaimsSource, func()) {
+func withScopedReadCachesForSize(st *store.State, src *exitline.ClaimsSource, _ int) (*exitline.ClaimsSource, func()) {
+	return withScopedReadCachesForMode(st, src, st != nil && st.HasColdStore())
+}
+
+// withScopedReadCachesForMode decouples EntryLookupCache lease attachment from
+// ClaimsReadCache: whenever st has a cold tier and either unifiedLine or
+// claims_read=on is active (including claims_read=shadow or fail-closed off
+// under standing_profile=applicability), a shared ref-counted EntryLookupCache
+// is mounted and released on defer, while ClaimsReadCache is attached only when
+// claims_read=on and bounded to a small container LRU.
+func withScopedReadCachesForMode(st *store.State, src *exitline.ClaimsSource, unifiedLine bool) (*exitline.ClaimsSource, func()) {
 	eff := memsrcClaimsSource(st, src)
-	if eff == nil || !eff.Active() {
+	claimsActive := eff != nil && eff.Active()
+	if !unifiedLine && !claimsActive {
 		return eff, func() {}
 	}
-	needReadCache := eff.ReadCache == nil
+	needReadCache := claimsActive && eff.ReadCache == nil
 	needLookupCache := st != nil && st.HasColdStore() && (src == nil || src.Lookup == nil || src.LookupUncached)
 	if !needReadCache && !needLookupCache {
 		return eff, func() {}
 	}
-	cp := *eff
+	var cp exitline.ClaimsSource
+	if eff != nil {
+		cp = *eff
+	} else {
+		cp = exitline.ClaimsSource{
+			Mode:    exitline.ClaimsReadOff,
+			GroupOf: settle.DefaultCorrectionGroupID,
+		}
+	}
 	var rc *exitline.ClaimsReadCache
 	if needReadCache {
-		maxEntries := exitline.DefaultClaimsReadCacheMaxEntries
-		if sizeHint > maxEntries {
-			const maxPassReadCacheEntries = 131072
-			maxEntries = min(sizeHint, maxPassReadCacheEntries)
-		}
-		rc = exitline.NewClaimsReadCache(maxEntries)
+		rc = exitline.NewContainerClaimsReadCache(exitline.DefaultClaimsReadCacheMaxEntries)
 		cp.ReadCache = rc
 	}
 	var releaseLC func()
@@ -254,6 +269,7 @@ func withScopedReadCachesForSize(st *store.State, src *exitline.ClaimsSource, si
 		lc, releaseLC = store.AcquireScopedEntryLookupCache(st)
 		cp.Lookup = lc.Func()
 		cp.LookupUncached = false
+		cp.LookupScoped = true
 	}
 	return &cp, func() {
 		if rc != nil {
@@ -263,6 +279,27 @@ func withScopedReadCachesForSize(st *store.State, src *exitline.ClaimsSource, si
 			releaseLC()
 		}
 	}
+}
+
+// detachScopedCachesForBackground strips caller-owned pass-scoped ReadCache and
+// LookupScoped EntryLookupCache bindings from src so a detached singleflight
+// background build acquires and releases its own independent lease lifecycle
+// even if the initiating caller cancels its context early.
+func detachScopedCachesForBackground(st *store.State, src *exitline.ClaimsSource) *exitline.ClaimsSource {
+	if src == nil {
+		return nil
+	}
+	if src.ReadCache == nil && !src.LookupScoped {
+		return src
+	}
+	cp := *src
+	cp.ReadCache = nil
+	if cp.LookupScoped {
+		cp.Lookup = store.EntryLookup(st)
+		cp.LookupUncached = cp.Lookup != nil
+		cp.LookupScoped = false
+	}
+	return &cp
 }
 
 func lookupFromSource(st *store.State, src *exitline.ClaimsSource) func(string) *entry.Entry {
@@ -300,6 +337,11 @@ func entryToExitItemWithSource(st *store.State, e *entry.Entry, lane, prefix str
 }
 
 func entryToExitItemWithResolvedSource(e *entry.Entry, lane, prefix string, identity exitline.Identity, ctx settle.ClaimsContext, effSrc *exitline.ClaimsSource) exitline.Item {
+	res := exitline.ReadingFromEntriesResolved(effSrc, e.ID, []*entry.Entry{e}, ctx)
+	return entryToExitItemWithResolvedReading(e, lane, prefix, identity, res)
+}
+
+func entryToExitItemWithResolvedReading(e *entry.Entry, lane, prefix string, identity exitline.Identity, res exitline.ResolvedReading) exitline.Item {
 	line := strings.TrimSpace(recall.Head(e))
 	sit := strings.TrimSpace(e.Situation)
 	if p := e.Principle(); p != "" && entry.KindOf(e) == entry.KindUnderstanding && e.User == nil && e.Facet != entry.Persona {
@@ -317,7 +359,6 @@ func entryToExitItemWithResolvedSource(e *entry.Entry, lane, prefix string, iden
 	if e.User != nil || (e.Export != nil && e.Export.User != "") {
 		exc = ""
 	}
-	res := exitline.ReadingFromEntriesResolved(effSrc, e.ID, []*entry.Entry{e}, ctx)
 	return exitline.Item{
 		ID:                   e.ID,
 		Lane:                 lane,
@@ -669,6 +710,38 @@ type unifiedRecallMeta struct {
 	byID map[string]unifiedRecallEntryMeta
 }
 
+func recordUnifiedRecallEntry(meta *unifiedRecallMeta, e *entry.Entry, it exitline.Item, opts exitline.Options, effSrc *exitline.ClaimsSource, hasPairs, enrichAppSubjects bool) {
+	if hasPairs {
+		it.SideBySideNote = effSrc.SideBySideNoteFor(e.ID, nil, opts.Lang)
+	}
+	res := memsrcFormatLine(it, opts)
+	if res.Dropped || res.Text == "" {
+		if meta.byID == nil {
+			meta.byID = make(map[string]unifiedRecallEntryMeta)
+		}
+		meta.byID[e.ID] = unifiedRecallEntryMeta{dropped: true}
+		return
+	}
+	base := entryBasePlainBody(e)
+	var em unifiedRecallEntryMeta
+	if res.Text != base {
+		if strings.HasPrefix(res.Text, base) {
+			em.suffix = strings.Clone(res.Text[len(base):])
+		} else {
+			em.overrideText = res.Text
+		}
+	}
+	if enrichAppSubjects {
+		em.extraBare, em.extraScoped = extractRecallProjectSubjects(it.Reading)
+	}
+	if em.suffix != "" || em.overrideText != "" || len(em.extraBare) > 0 || len(em.extraScoped) > 0 {
+		if meta.byID == nil {
+			meta.byID = make(map[string]unifiedRecallEntryMeta)
+		}
+		meta.byID[e.ID] = em
+	}
+}
+
 func buildUnifiedRecallMeta(items []compactItem, promotedIDs map[string]bool, wireState *wirePoolState, opts exitline.Options, effSrc *exitline.ClaimsSource, enrichAppSubjects bool) *unifiedRecallMeta {
 	if opts.MaxBytes <= 0 {
 		opts.MaxBytes = MaxText
@@ -686,39 +759,11 @@ func buildUnifiedRecallMeta(items []compactItem, promotedIDs map[string]bool, wi
 		if len(promotedIDs) > 0 && promotedIDs[ci.e.ID] {
 			continue
 		}
-		if wireState != nil && wireState.byID != nil && wireState.byID[ci.e.ID].noSend {
+		if wireState != nil && wireState.isNoSend(ci.e.ID) {
 			continue
 		}
 		it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, effSrc)
-		if hasPairs {
-			it.SideBySideNote = effSrc.SideBySideNoteFor(ci.e.ID, nil, opts.Lang)
-		}
-		res := memsrcFormatLine(it, opts)
-		if res.Dropped || res.Text == "" {
-			if meta.byID == nil {
-				meta.byID = make(map[string]unifiedRecallEntryMeta)
-			}
-			meta.byID[ci.e.ID] = unifiedRecallEntryMeta{dropped: true}
-			continue
-		}
-		base := entryBasePlainBody(ci.e)
-		var em unifiedRecallEntryMeta
-		if res.Text != base {
-			if strings.HasPrefix(res.Text, base) {
-				em.suffix = strings.Clone(res.Text[len(base):])
-			} else {
-				em.overrideText = res.Text
-			}
-		}
-		if enrichAppSubjects {
-			em.extraBare, em.extraScoped = extractRecallProjectSubjects(it.Reading)
-		}
-		if em.suffix != "" || em.overrideText != "" || len(em.extraBare) > 0 || len(em.extraScoped) > 0 {
-			if meta.byID == nil {
-				meta.byID = make(map[string]unifiedRecallEntryMeta)
-			}
-			meta.byID[ci.e.ID] = em
-		}
+		recordUnifiedRecallEntry(meta, ci.e, it, opts, effSrc, hasPairs, enrichAppSubjects)
 	}
 	return meta
 }

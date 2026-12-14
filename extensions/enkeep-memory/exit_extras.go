@@ -109,38 +109,61 @@ func coldEntryLookupForClaims(st *store.State, claimsIn sharedClaimsInput) func(
 }
 
 // attachScopedClaimsCaches attaches a pass-scoped EntryLookupCache (when st has
-// an unloaded cold tier and Lookup is not already cached) and ClaimsReadCache
-// onto a shallow copy of claimsIn.Source. Callers must defer the returned
-// cleanup function so transient cold offset indexes, open file handles, and
-// read caches are released as soon as the pass finishes without retaining
-// steady-state heap memory.
+// an unloaded cold tier and Lookup is not already cached) and a bounded
+// container ClaimsReadCache (when claims_read is active) onto a shallow copy of
+// claimsIn.Source. Callers must defer the returned cleanup function so
+// transient cold offset indexes, open file handles, and read caches are
+// released as soon as the pass finishes without retaining steady-state heap
+// memory.
 func attachScopedClaimsCaches(st *store.State, claimsIn *sharedClaimsInput) func() {
-	if claimsIn == nil || claimsIn.Source == nil || !claimsIn.Source.Active() {
+	return attachScopedClaimsCachesForMode(st, claimsIn, false)
+}
+
+// attachScopedClaimsCachesForMode decouples shared EntryLookupCache lease
+// attachment from ClaimsReadCache: whenever st has a cold tier and either
+// unifiedLine or claims_read=on is active (including claims_read=shadow or
+// fail-closed off under standing_profile=applicability), a shared ref-counted
+// EntryLookupCache is attached and released via defer, while ClaimsReadCache is
+// attached only when claims_read=on and bounded to a small container LRU.
+func attachScopedClaimsCachesForMode(st *store.State, claimsIn *sharedClaimsInput, unifiedLine bool) func() {
+	if claimsIn == nil {
 		return func() {}
 	}
 	orig := claimsIn.Source
-	needLookup := st != nil && st.HasColdStore() && (orig.Lookup == nil || orig.LookupUncached)
-	needRead := orig.ReadCache == nil
+	claimsActive := orig != nil && orig.Active()
+	if !unifiedLine && !claimsActive {
+		return func() {}
+	}
+	needLookup := st != nil && st.HasColdStore() && (orig == nil || orig.Lookup == nil || orig.LookupUncached)
+	needRead := claimsActive && orig.ReadCache == nil
 	if !needLookup && !needRead {
 		return func() {}
 	}
-	cp := *orig
+	var cp exitline.ClaimsSource
+	if orig != nil {
+		cp = *orig
+	} else {
+		cp = exitline.ClaimsSource{
+			Mode:             claimsIn.Mode,
+			GroupOf:          settle.DefaultCorrectionGroupID,
+			KnownProjects:    claimsIn.Base.KnownProjects,
+			KnownProjectSet:  claimsIn.Base.KnownProjectSet,
+			MainSpaceNames:   claimsIn.Base.MainSpaceNames,
+			MainSpaceNameSet: claimsIn.Base.MainSpaceNameSet,
+			TodoClosed:       claimsIn.Base.TodoClosed,
+		}
+	}
 	var releaseLC func()
 	if needLookup {
 		var lc *store.EntryLookupCache
 		lc, releaseLC = store.AcquireScopedEntryLookupCache(st)
 		cp.Lookup = lc.Func()
 		cp.LookupUncached = false
+		cp.LookupScoped = true
 	}
 	var rc *exitline.ClaimsReadCache
 	if needRead {
-		maxEntries := exitline.DefaultClaimsReadCacheMaxEntries
-		if st != nil {
-			if want := len(st.Entries) + 64; want > maxEntries {
-				maxEntries = min(want, memsrc.HubPoolMost+256)
-			}
-		}
-		rc = exitline.NewClaimsReadCache(maxEntries)
+		rc = exitline.NewContainerClaimsReadCache(exitline.DefaultClaimsReadCacheMaxEntries)
 		cp.ReadCache = rc
 	}
 	claimsIn.Source = &cp
@@ -184,7 +207,12 @@ func offlinePersonPortraitsWithClaims(st *store.State, idx *people.CardIndex, to
 		return nil
 	}
 	if idx == nil {
-		idx = people.NewCardIndex(offlinePeopleInputWithClaims(st, today, claimsIn, audit))
+		in := offlinePeopleInputWithClaims(st, today, claimsIn, audit)
+		if loader := st.NewColdPersonLoader(); loader != nil {
+			defer loader.Close()
+			in.ColdForPerson = loader.ForPerson
+		}
+		idx = people.NewCardIndex(in)
 	}
 	return exportPersonPortraitsWithIndex(idx, people.DefaultFocusLimit, lang, true)
 }

@@ -395,7 +395,61 @@ const (
 	quoteSidecarLRUMaxEntries    = 4096
 	quoteSidecarLRUMaxBytes      = 1280 * 1024 // < 1.5 MiB total including map/node overhead
 	quoteSidecarLRUMaxValueBytes = 64 * 1024
+	quoteSidecarMissMaxEntries   = 4096
+	quoteRefCompactKeyLen        = 12
 )
+
+// quoteOffsetIndex stores on-disk byte spans for quotes-v3.jsonl using a
+// pointer-free [12]byte map key for standard QuoteRefFor keys (zero heap string
+// allocations and zero GC pointer scanning) plus a string fallback map for any
+// variable-length keys so arbitrary keys stay lossless and collision-free.
+type quoteOffsetIndex struct {
+	fi         os.FileInfo
+	size       int64
+	modTime    time.Time
+	spans12    map[[quoteRefCompactKeyLen]byte]byteSpan
+	spansOther map[string]byteSpan
+}
+
+func (idx *quoteOffsetIndex) matches(fi os.FileInfo) bool {
+	if idx == nil || fi == nil {
+		return false
+	}
+	return fi.Size() == idx.size && fi.ModTime().Equal(idx.modTime) && os.SameFile(fi, idx.fi)
+}
+
+func (idx *quoteOffsetIndex) get(ref string) (byteSpan, bool) {
+	if idx == nil {
+		return byteSpan{}, false
+	}
+	if len(ref) == quoteRefCompactKeyLen {
+		var k [quoteRefCompactKeyLen]byte
+		copy(k[:], ref)
+		span, ok := idx.spans12[k]
+		return span, ok
+	}
+	span, ok := idx.spansOther[ref]
+	return span, ok
+}
+
+func (idx *quoteOffsetIndex) set(ref string, span byteSpan) {
+	if idx == nil {
+		return
+	}
+	if len(ref) == quoteRefCompactKeyLen {
+		if idx.spans12 == nil {
+			idx.spans12 = make(map[[quoteRefCompactKeyLen]byte]byteSpan)
+		}
+		var k [quoteRefCompactKeyLen]byte
+		copy(k[:], ref)
+		idx.spans12[k] = span
+		return
+	}
+	if idx.spansOther == nil {
+		idx.spansOther = make(map[string]byteSpan)
+	}
+	idx.spansOther[ref] = span
+}
 
 type quoteLRUNode struct {
 	key  string
@@ -533,7 +587,7 @@ type QuoteSidecar struct {
 	path          string
 	redactionPath string
 	mu            sync.RWMutex
-	idx           *fileOffsetIndex
+	idx           *quoteOffsetIndex
 	idxGen        uint64
 	file          *os.File
 	lastStat      time.Time
@@ -541,6 +595,8 @@ type QuoteSidecar struct {
 	nowFn         func() time.Time
 	openCount     atomic.Int64
 	statCount     atomic.Int64
+	missGen       uint64
+	misses        map[string]struct{}
 
 	lru quoteLRU
 
@@ -585,6 +641,34 @@ func (qs *QuoteSidecar) closeHandleLocked() error {
 	return err
 }
 
+func (qs *QuoteSidecar) clearMissesLocked() {
+	qs.misses = nil
+	qs.missGen = qs.idxGen
+}
+
+func (qs *QuoteSidecar) recordMissLocked(ref string) {
+	if qs.missGen != qs.idxGen {
+		qs.misses = nil
+		qs.missGen = qs.idxGen
+	}
+	if qs.misses == nil {
+		qs.misses = make(map[string]struct{})
+	}
+	if len(qs.misses) >= quoteSidecarMissMaxEntries {
+		// Bounded reset keeps negative cache memory strictly O(quoteSidecarMissMaxEntries).
+		qs.misses = make(map[string]struct{}, 64)
+	}
+	qs.misses[ref] = struct{}{}
+}
+
+func (qs *QuoteSidecar) isCachedMissLocked(ref string) bool {
+	if qs.misses == nil || qs.missGen != qs.idxGen {
+		return false
+	}
+	_, ok := qs.misses[ref]
+	return ok
+}
+
 // Close releases the reused read-only file handle and clears the in-memory index and LRU cache.
 // Safe to call multiple times or concurrently; subsequent Lookups lazily reopen on demand.
 func (qs *QuoteSidecar) Close() error {
@@ -595,6 +679,7 @@ func (qs *QuoteSidecar) Close() error {
 	err := qs.closeHandleLocked()
 	qs.idx = nil
 	qs.idxGen++
+	qs.clearMissesLocked()
 	qs.lastStat = time.Time{}
 	qs.lru.clear()
 	qs.mu.Unlock()
@@ -640,6 +725,7 @@ func (qs *QuoteSidecar) Invalidate() {
 	_ = qs.closeHandleLocked()
 	qs.idx = nil
 	qs.idxGen++
+	qs.clearMissesLocked()
 	qs.lastStat = time.Time{}
 	qs.lru.clear()
 	qs.mu.Unlock()
@@ -780,10 +866,13 @@ func (qs *QuoteSidecar) AppendRedactions(tombstones []QuoteRedactionTombstone) (
 	return len(fresh), nil
 }
 
-// scanJSONLQuoteSpans streams a quotes-v3.jsonl file and builds a key -> byteSpan index in O(keys) memory.
-func scanJSONLQuoteSpans(r io.Reader) (map[string]byteSpan, error) {
+// scanJSONLQuoteSpans streams a quotes-v3.jsonl file and builds a compact
+// key -> byteSpan index using zero-pointer [12]byte keys for standard quote
+// refs and a string fallback map for non-12-byte keys.
+func scanJSONLQuoteSpans(r io.Reader) (map[[quoteRefCompactKeyLen]byte]byteSpan, map[string]byteSpan, error) {
 	br := bufio.NewReaderSize(r, 64*1024)
-	spans := map[string]byteSpan{}
+	var spans12 map[[quoteRefCompactKeyLen]byte]byteSpan
+	var spansOther map[string]byteSpan
 	var off int64
 	for {
 		line, err := readRawLine(br)
@@ -800,17 +889,44 @@ func scanJSONLQuoteSpans(r io.Reader) (map[string]byteSpan, error) {
 				end--
 			}
 			trimmed := line[start:end]
-			if len(trimmed) > 0 {
-				if key, ok := extractQuoteRecordKey(trimmed); ok && key != "" && len(trimmed) <= math.MaxInt32 {
-					spans[key] = byteSpan{off: lineStart + int64(start), length: int32(len(trimmed))}
+			if len(trimmed) > 0 && len(trimmed) <= math.MaxInt32 {
+				span := byteSpan{off: lineStart + int64(start), length: int32(len(trimmed))}
+				if rawKey, ok := extractQuoteRecordKeyBytes(trimmed); ok && len(rawKey) > 0 {
+					if len(rawKey) == quoteRefCompactKeyLen {
+						if spans12 == nil {
+							spans12 = make(map[[quoteRefCompactKeyLen]byte]byteSpan)
+						}
+						var k [quoteRefCompactKeyLen]byte
+						copy(k[:], rawKey)
+						spans12[k] = span
+					} else {
+						if spansOther == nil {
+							spansOther = make(map[string]byteSpan)
+						}
+						spansOther[string(rawKey)] = span
+					}
+				} else if key, ok := extractQuoteRecordKey(trimmed); ok && key != "" {
+					if len(key) == quoteRefCompactKeyLen {
+						if spans12 == nil {
+							spans12 = make(map[[quoteRefCompactKeyLen]byte]byteSpan)
+						}
+						var k [quoteRefCompactKeyLen]byte
+						copy(k[:], key)
+						spans12[k] = span
+					} else {
+						if spansOther == nil {
+							spansOther = make(map[string]byteSpan)
+						}
+						spansOther[key] = span
+					}
 				}
 			}
 		}
 		if errors.Is(err, io.EOF) {
-			return spans, nil
+			return spans12, spansOther, nil
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 }
@@ -833,20 +949,29 @@ func isASCIIWS(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
 }
 
-// extractQuoteRecordKey fast-parses `{"k":"<ascii-key>",...}` without full JSON decoding,
-// falling back to json.Unmarshal when the line format differs.
-func extractQuoteRecordKey(trimmed []byte) (string, bool) {
+// extractQuoteRecordKeyBytes fast-parses `{"k":"<ascii-key>",...}` without
+// allocating a string or running json.Unmarshal.
+func extractQuoteRecordKeyBytes(trimmed []byte) ([]byte, bool) {
 	const prefix = `{"k":"`
-	if bytes.HasPrefix(trimmed, []byte(prefix)) && trimmed[len(trimmed)-1] == '}' {
+	if len(trimmed) > len(prefix) && bytes.HasPrefix(trimmed, []byte(prefix)) && trimmed[len(trimmed)-1] == '}' {
 		rest := trimmed[len(prefix):]
 		for i := 0; i < len(rest); i++ {
 			if rest[i] == '\\' {
-				break
+				return nil, false
 			}
 			if rest[i] == '"' {
-				return string(rest[:i]), true
+				return rest[:i], true
 			}
 		}
+	}
+	return nil, false
+}
+
+// extractQuoteRecordKey fast-parses `{"k":"<ascii-key>",...}` without full JSON decoding,
+// falling back to json.Unmarshal when the line format differs.
+func extractQuoteRecordKey(trimmed []byte) (string, bool) {
+	if raw, ok := extractQuoteRecordKeyBytes(trimmed); ok {
+		return string(raw), true
 	}
 	var rec QuoteRecord
 	if json.Unmarshal(trimmed, &rec) == nil && rec.K != "" {
@@ -856,7 +981,8 @@ func extractQuoteRecordKey(trimmed []byte) (string, bool) {
 }
 
 // Lookup fetches the original quote text for ref using the bounded LRU cache, reused read-only *os.File,
-// throttled 1s os.Stat change check, and byte-offset index with concurrent-safe POSIX ReadAt.
+// throttled 1s os.Stat change check, generation-bound negative miss cache, and byte-offset index with
+// concurrent-safe POSIX ReadAt.
 // Tombstoned quote references (quote-redactions.jsonl) are suppressed and return ("", false, nil).
 func (qs *QuoteSidecar) Lookup(ref string) (string, bool, error) {
 	if qs == nil || qs.path == "" || ref == "" {
@@ -871,14 +997,15 @@ func (qs *QuoteSidecar) Lookup(ref string) (string, bool, error) {
 		interval = quoteSidecarStatInterval
 	}
 
-	// Fast path under RLock: within the 1s stat throttle window, serve from LRU or concurrent ReadAt.
+	// Fast path under RLock: within the 1s stat throttle window, serve from LRU, concurrent ReadAt,
+	// or the idxGen-scoped negative miss cache without upgrading to a write lock or calling os.Stat.
 	qs.mu.RLock()
 	if qs.file != nil && qs.idx != nil && !qs.lastStat.IsZero() && now.Sub(qs.lastStat) < interval {
 		if q, ok := qs.lru.get(ref); ok {
 			qs.mu.RUnlock()
 			return q, true, nil
 		}
-		if span, ok := qs.idx.spans[ref]; ok {
+		if span, ok := qs.idx.get(ref); ok {
 			gen := qs.idxGen
 			buf, rerr := readSpanBytes(qs.file, span)
 			qs.mu.RUnlock()
@@ -887,17 +1014,21 @@ func (qs *QuoteSidecar) Lookup(ref string) (string, bool, error) {
 			}
 			return qs.decodeAndCacheQuote(ref, buf, gen)
 		}
+		if qs.isCachedMissLocked(ref) {
+			qs.mu.RUnlock()
+			return "", false, nil
+		}
 	}
 	qs.mu.RUnlock()
 
-	// Slow path: initial open, >= 1s stat refresh, or span miss (detects out-of-band file creation/replacement).
+	// Slow path: initial open, >= 1s stat refresh, or uncached span miss (detects out-of-band file creation/replacement).
 	qs.mu.Lock()
 	if qs.file != nil && qs.idx != nil && !qs.lastStat.IsZero() && now.Sub(qs.lastStat) < interval {
 		if q, ok := qs.lru.get(ref); ok {
 			qs.mu.Unlock()
 			return q, true, nil
 		}
-		if span, ok := qs.idx.spans[ref]; ok {
+		if span, ok := qs.idx.get(ref); ok {
 			gen := qs.idxGen
 			buf, rerr := readSpanBytes(qs.file, span)
 			qs.mu.Unlock()
@@ -905,6 +1036,10 @@ func (qs *QuoteSidecar) Lookup(ref string) (string, bool, error) {
 				return "", false, rerr
 			}
 			return qs.decodeAndCacheQuote(ref, buf, gen)
+		}
+		if qs.isCachedMissLocked(ref) {
+			qs.mu.Unlock()
+			return "", false, nil
 		}
 	}
 
@@ -914,6 +1049,7 @@ func (qs *QuoteSidecar) Lookup(ref string) (string, bool, error) {
 		_ = qs.closeHandleLocked()
 		qs.idx = nil
 		qs.idxGen++
+		qs.clearMissesLocked()
 		qs.lastStat = now
 		qs.lru.clear()
 		qs.mu.Unlock()
@@ -930,8 +1066,9 @@ func (qs *QuoteSidecar) Lookup(ref string) (string, bool, error) {
 			qs.mu.Unlock()
 			return q, true, nil
 		}
-		span, ok := qs.idx.spans[ref]
+		span, ok := qs.idx.get(ref)
 		if !ok {
+			qs.recordMissLocked(ref)
 			qs.mu.Unlock()
 			return "", false, nil
 		}
@@ -949,6 +1086,7 @@ func (qs *QuoteSidecar) Lookup(ref string) (string, bool, error) {
 		_ = qs.closeHandleLocked()
 		qs.idx = nil
 		qs.idxGen++
+		qs.clearMissesLocked()
 		qs.lastStat = now
 		qs.lru.clear()
 		qs.mu.Unlock()
@@ -966,7 +1104,7 @@ func (qs *QuoteSidecar) Lookup(ref string) (string, bool, error) {
 		qs.mu.Unlock()
 		return "", false, err
 	}
-	spans, err := scanJSONLQuoteSpans(nf)
+	spans12, spansOther, err := scanJSONLQuoteSpans(nf)
 	if err != nil {
 		_ = nf.Close()
 		qs.mu.Unlock()
@@ -975,19 +1113,22 @@ func (qs *QuoteSidecar) Lookup(ref string) (string, bool, error) {
 	sameFile := qs.idx != nil && os.SameFile(fi2, qs.idx.fi) && fi2.Size() >= qs.idx.size
 	_ = qs.closeHandleLocked()
 	qs.file = nf
-	qs.idx = &fileOffsetIndex{
-		fi:      fi2,
-		size:    fi2.Size(),
-		modTime: fi2.ModTime(),
-		spans:   spans,
+	qs.idx = &quoteOffsetIndex{
+		fi:         fi2,
+		size:       fi2.Size(),
+		modTime:    fi2.ModTime(),
+		spans12:    spans12,
+		spansOther: spansOther,
 	}
 	qs.idxGen++
+	qs.clearMissesLocked()
 	qs.lastStat = now
 	if !sameFile {
 		qs.lru.clear()
 	}
-	span, ok := qs.idx.spans[ref]
+	span, ok := qs.idx.get(ref)
 	if !ok {
+		qs.recordMissLocked(ref)
 		qs.mu.Unlock()
 		return "", false, nil
 	}
@@ -1049,7 +1190,7 @@ func (qs *QuoteSidecar) AppendBatch(quotes map[string]string) (int, error) {
 				_ = f.Close()
 				return 0, serr
 			}
-			spans, serr := scanJSONLQuoteSpans(f)
+			spans12, spansOther, serr := scanJSONLQuoteSpans(f)
 			if serr != nil {
 				_ = f.Close()
 				return 0, serr
@@ -1057,13 +1198,15 @@ func (qs *QuoteSidecar) AppendBatch(quotes map[string]string) (int, error) {
 			sameFile := qs.idx != nil && os.SameFile(fi2, qs.idx.fi) && fi2.Size() >= qs.idx.size
 			_ = qs.closeHandleLocked()
 			qs.file = f
-			qs.idx = &fileOffsetIndex{
-				fi:      fi2,
-				size:    fi2.Size(),
-				modTime: fi2.ModTime(),
-				spans:   spans,
+			qs.idx = &quoteOffsetIndex{
+				fi:         fi2,
+				size:       fi2.Size(),
+				modTime:    fi2.ModTime(),
+				spans12:    spans12,
+				spansOther: spansOther,
 			}
 			qs.idxGen++
+			qs.clearMissesLocked()
 			qs.lastStat = qs.now()
 			if !sameFile {
 				qs.lru.clear()
@@ -1075,6 +1218,7 @@ func (qs *QuoteSidecar) AppendBatch(quotes map[string]string) (int, error) {
 		_ = qs.closeHandleLocked()
 		qs.idx = nil
 		qs.idxGen++
+		qs.clearMissesLocked()
 		qs.lastStat = time.Time{}
 		qs.lru.clear()
 	}
@@ -1085,7 +1229,7 @@ func (qs *QuoteSidecar) AppendBatch(quotes map[string]string) (int, error) {
 			continue
 		}
 		if qs.idx != nil {
-			if _, exists := qs.idx.spans[k]; exists {
+			if _, exists := qs.idx.get(k); exists {
 				continue
 			}
 		}
@@ -1161,7 +1305,10 @@ func (qs *QuoteSidecar) AppendBatch(quotes map[string]string) (int, error) {
 
 	if statErr == nil && qs.idx != nil && os.SameFile(fiAfter, qs.idx.fi) {
 		for _, as := range addedSpans {
-			qs.idx.spans[as.k] = as.span
+			qs.idx.set(as.k, as.span)
+			if qs.misses != nil {
+				delete(qs.misses, as.k)
+			}
 		}
 		qs.idx.fi = fiAfter
 		qs.idx.size = fiAfter.Size()
@@ -1181,22 +1328,22 @@ func (qs *QuoteSidecar) AppendBatch(quotes map[string]string) (int, error) {
 		}
 		qs.lastStat = qs.now()
 	} else if statErr == nil && fiBefore.Size() == 0 {
-		spans := make(map[string]byteSpan, len(addedSpans))
+		idx := &quoteOffsetIndex{
+			fi:      fiAfter,
+			size:    fiAfter.Size(),
+			modTime: fiAfter.ModTime(),
+		}
 		for _, as := range addedSpans {
-			spans[as.k] = as.span
+			idx.set(as.k, as.span)
 		}
 		_ = qs.closeHandleLocked()
 		if nf, oerr := os.Open(qs.path); oerr == nil {
 			qs.file = nf
 			qs.openCount.Add(1)
 		}
-		qs.idx = &fileOffsetIndex{
-			fi:      fiAfter,
-			size:    fiAfter.Size(),
-			modTime: fiAfter.ModTime(),
-			spans:   spans,
-		}
+		qs.idx = idx
 		qs.idxGen++
+		qs.clearMissesLocked()
 		qs.lru.clear()
 		qs.lastStat = qs.now()
 	} else {
@@ -1204,6 +1351,7 @@ func (qs *QuoteSidecar) AppendBatch(quotes map[string]string) (int, error) {
 		_ = qs.closeHandleLocked()
 		qs.idx = nil
 		qs.idxGen++
+		qs.clearMissesLocked()
 		qs.lru.clear()
 		qs.lastStat = time.Time{}
 	}

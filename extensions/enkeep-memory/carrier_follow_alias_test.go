@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
@@ -284,8 +285,14 @@ func TestCarrierShapedGroupsDoNotScanColdTier(t *testing.T) {
 			t.Fatalf("cold fixture %s is not readable", id)
 		}
 	}
-	lookups, scans := 0, 0
-	stRe.S.ColdLookupHook = func(string) { lookups++ }
+	var lookupIDs []string
+	var lookupMu sync.Mutex
+	scans := 0
+	stRe.S.ColdLookupHook = func(id string) {
+		lookupMu.Lock()
+		lookupIDs = append(lookupIDs, id)
+		lookupMu.Unlock()
+	}
 	stRe.S.ColdScanHook = func() { scans++ }
 
 	log := make([]settle.ApplicabilityLogEvent, 0, 24)
@@ -315,28 +322,68 @@ func TestCarrierShapedGroupsDoNotScanColdTier(t *testing.T) {
 	if scans > 1 {
 		t.Fatalf("cold stream scans = %d, want at most 1", scans)
 	}
-	if lookups != 0 {
-		t.Fatalf("single-entry cold lookups = %d, want 0 (batch only; carrier IDs skipped)", lookups)
-	}
-
-	// Probe the prefetch set directly. Required successor backing IDs are
-	// already in the batch; the unrelated rule's backing ID is not, so its
-	// lookup falls back to a single cold read.
-	probeGroups := []string{"lr-old-alias", "ov:pattern:ov-old"}
-	probe := newCarrierResolutionLookup(stRe.S, ovSt, src, probeGroups)
-	for _, id := range []string{coldIDs[0], coldIDs[1], coldIDs[2]} {
-		if got := probe(id); got == nil {
-			t.Fatalf("required backing %s missing from prefetched lookup", id)
+	for _, id := range lookupIDs {
+		if isCarrierShapedID(id) {
+			t.Fatalf("carrier-shaped ID %q triggered cold lookup", id)
+		}
+		if id == coldIDs[3] {
+			t.Fatalf("unrelated cold entry %q was unnecessarily looked up", id)
 		}
 	}
-	if lookups != 0 {
-		t.Fatalf("required backing IDs triggered %d single cold lookups", lookups)
+	if refs := store.ScopedEntryLookupLeaseRefs(stRe.S); refs != 0 {
+		t.Fatalf("ScopedEntryLookupLeaseRefs after resolveCarrierTransitionsAndAliases = %d, want 0", refs)
 	}
-	if got := probe(coldIDs[3]); got == nil {
-		t.Fatalf("unrelated cold fixture should still resolve through fallback")
+
+	// Probe the point-lookup helper directly: carrier-shaped IDs never touch the
+	// cold tier, repeated lookups hit EntryLookupCache without extra ColdLookupHook
+	// calls, and release closes the lease cleanly.
+	lookupIDs = nil
+	scans = 0
+	probe, releaseProbe := newCarrierResolutionLookup(stRe.S)
+	if got := probe("lr-missing-alias-0"); got != nil {
+		releaseProbe()
+		t.Fatalf("carrier-shaped ledger ID returned %+v, want nil", got)
 	}
-	if lookups != 1 {
-		t.Fatalf("unrelated backing lookup count = %d, want 1 fallback read proving it was not prefetched", lookups)
+	if got := probe("ov:pattern:missing-alias-0"); got != nil {
+		releaseProbe()
+		t.Fatalf("carrier-shaped overview ID returned %+v, want nil", got)
+	}
+	if scans != 0 || len(lookupIDs) != 0 {
+		releaseProbe()
+		t.Fatalf("carrier-shaped probes triggered scans=%d lookups=%v, want 0/empty", scans, lookupIDs)
+	}
+	for round := 0; round < 2; round++ {
+		for _, id := range []string{coldIDs[0], coldIDs[1], coldIDs[2]} {
+			if got := probe(id); got == nil || got.ID != id {
+				releaseProbe()
+				t.Fatalf("round %d lookup(%s) = %+v, want entry", round, id, got)
+			}
+		}
+	}
+	if scans != 1 {
+		releaseProbe()
+		t.Fatalf("point-lookup cold index scans = %d, want 1", scans)
+	}
+	if len(lookupIDs) != 3 {
+		releaseProbe()
+		t.Fatalf("point-lookup cold calls across 2 rounds = %d (%v), want 3 (cached on repeat)", len(lookupIDs), lookupIDs)
+	}
+	releaseProbe()
+	if refs := store.ScopedEntryLookupLeaseRefs(stRe.S); refs != 0 {
+		t.Fatalf("ScopedEntryLookupLeaseRefs after releaseProbe = %d, want 0", refs)
+	}
+
+	// When all log groups are hot or carrier-shaped without cold backing IDs,
+	// resolveCarrierTransitionsAndAliases performs zero cold scans and zero cold lookups.
+	lookupIDs = nil
+	scans = 0
+	hotOnlyLog := []settle.ApplicabilityLogEvent{
+		{Group: "lr-missing-alias-0"},
+		{Group: "ov:pattern:missing-alias-0"},
+	}
+	_, _ = resolveCarrierTransitionsAndAliases(hotOnlyLog, stRe.S, ovSt, src, settle.DefaultCorrectionGroupID, true)
+	if scans != 0 || len(lookupIDs) != 0 {
+		t.Fatalf("carrier-only log triggered scans=%d lookups=%v, want 0/empty (no ColdEntriesByIDSet full scan)", scans, lookupIDs)
 	}
 }
 
