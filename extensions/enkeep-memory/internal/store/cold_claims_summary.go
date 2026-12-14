@@ -517,7 +517,11 @@ func (s *Store) reconcileDirtyColdClaimsLocked() {
 			}
 			if !drifted {
 				for sid := range memberSet {
-					if s.S.Entries[sid] == nil && !covered[sid] {
+					if covered[sid] {
+						continue
+					}
+					he := s.S.Entries[sid]
+					if he == nil || (!he.Live() && hotMergeChainLeavesHot(he, hot, s.S.Entries)) {
 						drifted = true
 						break
 					}

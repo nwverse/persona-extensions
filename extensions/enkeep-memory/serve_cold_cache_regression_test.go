@@ -189,44 +189,74 @@ func TestServeMemoryPageColdCacheBoundedScansAndConcurrency(t *testing.T) {
 	}
 	snap.State.ColdScanHook = func() { scans.Add(1) }
 
-	// Concurrent cold requests (including heterogeneous Limit values) must share
-	// the single ref-counted cold offset index and scan the cold segment once.
+	// 1. Pre-aggregated state (ColdClaimsVersion >= 1 after Retier) must serve
+	// concurrent memoryPageCtx and exitTraces with 0 cold segment scans.
 	const workers = 4
 	limits := []int{20, 30, 40, 50}
-	var wg sync.WaitGroup
-	errs := make(chan error, workers)
-	for i := 0; i < workers; i++ {
-		lim := limits[i]
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			res, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
-				Contribution:  memorySourceID,
-				Limit:         lim,
-				ResidentBytes: memsrc.ApplicabilityMaxResidentBytes,
-				AsOfDay:       asOf,
-			})
-			if err != nil {
-				errs <- err
-				return
-			}
-			if len(res.Entries) == 0 {
-				errs <- fmt.Errorf("expected non-empty memory.entries result")
-			}
-		}()
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Fatalf("concurrent memoryPageCtx failed: %v", err)
+	runConcurrentPages := func() {
+		t.Helper()
+		var wg sync.WaitGroup
+		errs := make(chan error, workers)
+		for i := 0; i < workers; i++ {
+			lim := limits[i]
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				res, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
+					Contribution:  memorySourceID,
+					Limit:         lim,
+					ResidentBytes: memsrc.ApplicabilityMaxResidentBytes,
+					AsOfDay:       asOf,
+				})
+				if err != nil {
+					errs <- err
+					return
+				}
+				if len(res.Entries) == 0 {
+					errs <- fmt.Errorf("expected non-empty memory.entries result")
+				}
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("concurrent memoryPageCtx failed: %v", err)
+		}
 	}
 
-	if got := scans.Load(); got != 1 {
-		t.Fatalf("ColdScanHook during %d concurrent requests over %d cold entries = %d, want exactly 1",
+	runConcurrentPages()
+	if got := scans.Load(); got != 0 {
+		t.Fatalf("pre-aggregated ColdScanHook during %d concurrent requests over %d cold entries = %d, want 0",
 			workers, coldCount, got)
 	}
 	if refs := store.ScopedEntryLookupLeaseRefs(snap.State); refs != 0 {
-		t.Fatalf("ScopedEntryLookupLeaseRefs after concurrent memoryPageCtx = %d, want 0", refs)
+		t.Fatalf("ScopedEntryLookupLeaseRefs after pre-aggregated memoryPageCtx = %d, want 0", refs)
+	}
+
+	// 2. Simulate an unmigrated legacy snapshot (ColdClaimsVersion == 0):
+	// concurrent cold requests (including heterogeneous Limit values) must share
+	// the single ref-counted cold offset index and scan the cold segment once.
+	for _, e := range reopened.S.Entries {
+		if e != nil {
+			e.InvalidateColdClaimsSummary()
+		}
+	}
+	memsrc.ClearPagePoolCache()
+	a.c.Publish()
+	snap = a.c.Live.Snapshot()
+	if snap == nil || snap.State == nil {
+		t.Fatal("expected republished legacy snapshot")
+	}
+	scans.Store(0)
+	snap.State.ColdScanHook = func() { scans.Add(1) }
+
+	runConcurrentPages()
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("legacy ColdScanHook during %d concurrent requests over %d cold entries = %d, want exactly 1",
+			workers, coldCount, got)
+	}
+	if refs := store.ScopedEntryLookupLeaseRefs(snap.State); refs != 0 {
+		t.Fatalf("ScopedEntryLookupLeaseRefs after concurrent legacy memoryPageCtx = %d, want 0", refs)
 	}
 
 	// Subsequent warm page reads must hit the cached pool with zero cold scans.

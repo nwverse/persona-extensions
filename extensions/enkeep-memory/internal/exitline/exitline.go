@@ -1089,7 +1089,7 @@ func ReadingFromEntryWithClaims(e *entry.Entry, c *entry.Claims, base settle.Cla
 // legacy entry adapter. Callers needing claims_read-aware reading must call
 // ReadingFromEntriesResolved with an explicit ClaimsSource.
 func ReadingFromEntries(id string, entries []*entry.Entry, base settle.ClaimsContext) settle.ClaimsReading {
-	return readingFromEntriesInternal(nil, id, entries, base, false).Reading
+	return trimResolvedReadingInput(readingFromEntriesInternal(nil, id, entries, base, false)).Reading
 }
 
 // ReadingFromEntriesResolved resolves one or more live backing entries into a

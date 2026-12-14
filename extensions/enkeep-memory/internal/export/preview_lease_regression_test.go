@@ -80,6 +80,7 @@ func TestPreviewReleasesScopedLookupLease(t *testing.T) {
 		Lookup:         store.EntryLookup(reopened.S),
 		LookupUncached: true,
 	}
+	// 1. Pre-aggregated state after Retier resolves ColdClaims with 0 cold segment scans.
 	_, err = Preview(context.Background(), reopened.S, Options{
 		Dir:          dir,
 		Lang:         "en",
@@ -87,12 +88,36 @@ func TestPreviewReleasesScopedLookupLease(t *testing.T) {
 		ClaimsSource: src,
 	})
 	if err != nil {
-		t.Fatalf("Preview failed: %v", err)
+		t.Fatalf("Preview (pre-aggregated) failed: %v", err)
 	}
-	if got := scans.Load(); got != 1 {
-		t.Fatalf("Preview ColdScanHook = %d, want 1", got)
+	if got := scans.Load(); got != 0 {
+		t.Fatalf("Preview (pre-aggregated) ColdScanHook = %d, want 0", got)
 	}
 	if refs := store.ScopedEntryLookupLeaseRefs(reopened.S); refs != 0 {
-		t.Fatalf("ScopedEntryLookupLeaseRefs after Preview = %d, want 0", refs)
+		t.Fatalf("ScopedEntryLookupLeaseRefs after pre-aggregated Preview = %d, want 0", refs)
+	}
+
+	// 2. Legacy unmigrated state (ColdClaimsVersion == 0) falls back to cold segments
+	// under a scoped lease (1 scan) and releases the lease on exit.
+	for _, e := range reopened.S.Entries {
+		if e != nil {
+			e.InvalidateColdClaimsSummary()
+		}
+	}
+	scans.Store(0)
+	_, err = Preview(context.Background(), reopened.S, Options{
+		Dir:          dir,
+		Lang:         "en",
+		Loc:          time.UTC,
+		ClaimsSource: src,
+	})
+	if err != nil {
+		t.Fatalf("Preview (legacy fallback) failed: %v", err)
+	}
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("Preview (legacy fallback) ColdScanHook = %d, want 1", got)
+	}
+	if refs := store.ScopedEntryLookupLeaseRefs(reopened.S); refs != 0 {
+		t.Fatalf("ScopedEntryLookupLeaseRefs after legacy Preview = %d, want 0", refs)
 	}
 }

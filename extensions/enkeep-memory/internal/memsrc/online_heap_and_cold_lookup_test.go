@@ -416,6 +416,13 @@ func TestHubPageWithContextCancelDetachesBackgroundLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reopened.Close() })
+	// Simulate an unmigrated legacy snapshot (ColdClaimsVersion == 0) so the pool
+	// build enters the cold-segment lookup path and exercises lease detachment.
+	for _, e := range reopened.S.Entries {
+		if e != nil {
+			e.InvalidateColdClaimsSummary()
+		}
+	}
 
 	// Simulate an outer caller holding a pass-scoped lease that releases as soon
 	// as HubPageWithContext returns on ctx cancellation; the background build
