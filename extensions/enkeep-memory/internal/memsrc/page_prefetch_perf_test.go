@@ -126,11 +126,17 @@ func TestFusedRecallLazy_SkipsFoldCacheHashAndParallelPrefetchMatchesSerial(t *t
 		case i%4 == 0:
 			// Multi-group hot container (len(Groups) > 1).
 			st.Entries[id] = &entry.Entry{
-				ID: id, Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Class,
-				Status: entry.Stable, Origin: entry.Behavior,
+				ID:      id,
+				Facet:   entry.Workflow,
+				Kind:    entry.KindRule,
+				Grain:   entry.Class,
+				Status:  entry.Stable,
+				Origin:  entry.Behavior,
 				Text:    fmt.Sprintf("Synthetic multi-group container item %04d", i),
 				Members: []string{leaves[0].ID, leaves[1].ID, leaves[2].ID},
-				First:   "2026-11-10", Last: asOf, Count: 3,
+				First:   "2026-11-10",
+				Last:    asOf,
+				Count:   3,
 			}
 		default:
 			proj := ""

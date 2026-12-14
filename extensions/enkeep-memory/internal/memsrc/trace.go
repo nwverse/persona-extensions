@@ -496,7 +496,8 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		seenClaim    = map[string]bool{}
 		seenPerson   = map[string]bool{}
 		absorbed     = map[string]bool{}
-		contractTxt       []string
+		contractTxt  []string
+		// Pass-scoped contract bigram cache (bounded by contractBigramCacheMaxEntries / residentBigramCacheMaxBytes).
 		contractSets      []norm.BigramSet
 		contractSetsBytes int
 		contractSetsFull  bool
