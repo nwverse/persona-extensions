@@ -193,18 +193,37 @@ func collectV05Views(extras []Extra) v05Views {
 	return v
 }
 
-// normalizeLineageIDs strips "@ref@day" sighting suffixes and deduplicates raw
-// IDs without flattening class/abstract containers into their members, so
-// claims_read=on can expand containers via MemberSummary.ColdClaims without
-// touching cold segment files.
-func normalizeLineageIDs(raw []string) []string {
+// normalizeLineageIDsForClaims strips "@ref@day" sighting suffixes and
+// deduplicates raw IDs without flattening LIVE hot containers (so claims_read=on
+// expands them through MemberSummary.ColdClaims with zero cold I/O). For any
+// dead (!Live()) hot container directly named in raw, it retains 1-hop member
+// expansion so live children under a dead container stay reachable just like
+// expandLineageIDs.
+func normalizeLineageIDsForClaims(st *store.State, raw []string) []string {
 	if len(raw) == 0 {
 		return nil
 	}
 	out := make([]string, 0, len(raw))
-	for _, r := range raw {
-		if b := baseLineageID(r); b != "" && !slices.Contains(out, b) {
+	add := func(id string) {
+		if b := baseLineageID(id); b != "" && !slices.Contains(out, b) {
 			out = append(out, b)
+		}
+	}
+	for _, r := range raw {
+		b := baseLineageID(r)
+		if b == "" {
+			continue
+		}
+		add(b)
+		if st != nil {
+			if e := st.Entries[b]; e != nil && !e.Live() {
+				if ref := strings.TrimSpace(e.LedgerRef); ref != "" {
+					add(ref)
+				}
+				for _, mid := range e.Members {
+					add(mid)
+				}
+			}
 		}
 	}
 	return out
@@ -919,7 +938,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				continue
 			}
 			claimEvIDs := expandLineageIDs(st, cl.EvidenceIDs)
-			claimReadingIDs := normalizeLineageIDs(cl.EvidenceIDs)
+			claimReadingIDs := normalizeLineageIDsForClaims(st, cl.EvidenceIDs)
 			claimItemBacking := claimEvIDs
 			if effOpts.ClaimsSource.Active() {
 				claimItemBacking = claimReadingIDs

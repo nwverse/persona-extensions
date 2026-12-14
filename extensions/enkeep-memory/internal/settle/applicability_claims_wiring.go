@@ -223,6 +223,9 @@ func ContractTopEntriesWithHotLookup(tops []*entry.Entry, lookup, hotLookup func
 			if cm == nil || cm.Dead {
 				return false
 			}
+			if cm.CycleRef {
+				return true
+			}
 			if cm.HotRefID != "" {
 				var child *entry.Entry
 				if hotLookup != nil {
@@ -1099,6 +1102,9 @@ func BuildContractMembersWithHotLookup(
 	buildCold = func(cm *entry.ColdClaimMember, depth int) (ClaimsMember, bool, bool, map[string]bool) {
 		if cm == nil {
 			return ClaimsMember{}, false, false, nil
+		}
+		if cm.CycleRef {
+			return ClaimsMember{}, false, true, nil
 		}
 		if cm.Dead {
 			return ClaimsMember{

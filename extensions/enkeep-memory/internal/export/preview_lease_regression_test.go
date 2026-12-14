@@ -1,7 +1,9 @@
 package export
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -47,6 +49,7 @@ func TestPreviewReleasesScopedLookupLease(t *testing.T) {
 			First:   asOf,
 			Last:    asOf,
 			Count:   1,
+			Vt:      &entry.ValidTime{F: "2020-01-01", T: "2020-06-01"},
 		}
 	}
 	stFile.S.ActiveDays = []string{asOf}
@@ -81,7 +84,7 @@ func TestPreviewReleasesScopedLookupLease(t *testing.T) {
 		LookupUncached: true,
 	}
 	// 1. Pre-aggregated state after Retier resolves ColdClaims with 0 cold segment scans.
-	_, err = Preview(context.Background(), reopened.S, Options{
+	readyFiles, err := Preview(context.Background(), reopened.S, Options{
 		Dir:          dir,
 		Lang:         "en",
 		Loc:          time.UTC,
@@ -98,14 +101,14 @@ func TestPreviewReleasesScopedLookupLease(t *testing.T) {
 	}
 
 	// 2. Legacy unmigrated state (ColdClaimsVersion == 0) falls back to cold segments
-	// under a scoped lease (1 scan) and releases the lease on exit.
+	// under a scoped lease (1 scan), releases the lease on exit, and produces byte-identical Preview files.
 	for _, e := range reopened.S.Entries {
 		if e != nil {
 			e.InvalidateColdClaimsSummary()
 		}
 	}
 	scans.Store(0)
-	_, err = Preview(context.Background(), reopened.S, Options{
+	legacyFiles, err := Preview(context.Background(), reopened.S, Options{
 		Dir:          dir,
 		Lang:         "en",
 		Loc:          time.UTC,
@@ -119,5 +122,10 @@ func TestPreviewReleasesScopedLookupLease(t *testing.T) {
 	}
 	if refs := store.ScopedEntryLookupLeaseRefs(reopened.S); refs != 0 {
 		t.Fatalf("ScopedEntryLookupLeaseRefs after legacy Preview = %d, want 0", refs)
+	}
+	readyJSON, _ := json.Marshal(readyFiles)
+	legacyJSON, _ := json.Marshal(legacyFiles)
+	if !bytes.Equal(readyJSON, legacyJSON) {
+		t.Fatalf("Preview output diverged between ColdClaims summary and cold-segment read:\nready:  %s\nlegacy: %s", readyJSON, legacyJSON)
 	}
 }

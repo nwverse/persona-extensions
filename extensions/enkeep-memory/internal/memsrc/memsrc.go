@@ -1008,6 +1008,10 @@ var (
 	backfillTagsMisses atomic.Int64
 )
 
+// Tags returns e's categories and origin space, falling back to Payload-First
+// classification cached per immutable snapshot. Callers MUST treat the returned
+// cats slice as read-only because cached snapshots may return an interned
+// immutable slice shared across entries.
 func Tags(st *store.State, e *entry.Entry) (cats []string, space string, backfilled bool) {
 	if Tagged(st, e) {
 		return e.Cats(), e.OriginSpace, false
@@ -1048,12 +1052,7 @@ func Tags(st *store.State, e *entry.Entry) (cats []string, space string, backfil
 					}
 				}
 				if len(cats) > 0 {
-					var key string
-					if len(cats) == 1 {
-						key = cats[0]
-					} else {
-						key = strings.Join(cats, "\x1f")
-					}
+					key := lengthPrefixedStringsKey(cats)
 					if existing, ok := backfillTagsCache.catIntern[key]; ok {
 						cats = existing
 					} else {
@@ -1067,11 +1066,8 @@ func Tags(st *store.State, e *entry.Entry) (cats []string, space string, backfil
 								cp[i] = sc
 							}
 						}
-						if len(cp) == 1 {
-							backfillTagsCache.catIntern[cp[0]] = cp
-						} else {
-							backfillTagsCache.catIntern[key] = cp
-						}
+						cp = cp[:len(cp):len(cp)]
+						backfillTagsCache.catIntern[key] = cp
 						cats = cp
 					}
 				}
@@ -1082,7 +1078,26 @@ func Tags(st *store.State, e *entry.Entry) (cats []string, space string, backfil
 		return cats, space, true
 	}
 	cats, space = backfill(st, e, 0)
+	if len(cats) > 0 {
+		cats = cats[:len(cats):len(cats)]
+	}
 	return cats, space, true
+}
+
+func lengthPrefixedStringsKey(ss []string) string {
+	var b strings.Builder
+	total := 0
+	for _, s := range ss {
+		total += len(s) + 4
+	}
+	b.Grow(total)
+	for _, s := range ss {
+		b.WriteString(strconv.Itoa(len(s)))
+		b.WriteByte(':')
+		b.WriteString(s)
+		b.WriteByte(';')
+	}
+	return b.String()
 }
 
 // backfill classifies untagged legacy entries strictly by Payload-First:
@@ -3949,7 +3964,7 @@ func formatLedgerRecallWithSituationResolved(st *store.State, id string, r entry
 	covIDs := expandLineageIDs(st, r.CoveredIDs)
 	itemBacking := covIDs
 	if effSrc.Active() {
-		itemBacking = normalizeLineageIDs(r.CoveredIDs)
+		itemBacking = normalizeLineageIDsForClaims(st, r.CoveredIDs)
 	}
 	it := ledgerItemToExitItemWithResolvedSource(st, id, "", "", r, itemBacking, settle.ClaimsContext{}, effSrc)
 	it.Situation = strings.TrimSpace(r.Situation)
@@ -4808,7 +4823,7 @@ func entryOfWithCtx(st *store.State, it item, renderCtx *pageRenderCtx) Entry {
 	if isValidSpace(space) {
 		x.OriginSpace = space
 	}
-	x.Categories = cats[:min(len(cats), MaxCats)]
+	x.Categories = slices.Clone(cats[:min(len(cats), MaxCats)])
 	return x
 }
 

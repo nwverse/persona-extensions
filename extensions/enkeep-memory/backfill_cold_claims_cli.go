@@ -48,9 +48,11 @@ func backfillColdClaimsCmd(args []string) error {
 // RunBackfillColdClaimsCLI runs an idempotent MemberSummary.ColdClaims backfill
 // against StateDir without altering cold-tier partitioning or cold segment files.
 // In DryRun mode it loads state.json strictly read-only via store.LoadHotReadOnly
-// with zero directory creation or disk writes. When applying, state.json is
-// atomically rewritten only if at least one container changed (0 writes on
-// re-run). Output is strictly content-free counts and schema versions.
+// with zero directory creation, lock files, or disk writes. When applying, it
+// acquires the exclusive serve lock (requiring the daemon to be stopped), refuses
+// to run while pending live-delta events or in-flight claims re-read state exist,
+// and atomically rewrites state.json only if at least one container changed
+// (0 writes on re-run). Output is strictly content-free counts and schema versions.
 func RunBackfillColdClaimsCLI(opts BackfillColdClaimsCLIOptions) (store.BackfillColdClaimsReport, error) {
 	var rep store.BackfillColdClaimsReport
 	if opts.StateDir == "" {
@@ -71,11 +73,23 @@ func RunBackfillColdClaimsCLI(opts BackfillColdClaimsCLIOptions) (store.Backfill
 		}
 		rep = store.BackfillColdClaimsState(st, bfOpts)
 	} else {
+		serveLock, err := acquireServeExclusiveLock(opts.StateDir)
+		if err != nil {
+			return rep, fmt.Errorf("refusing backfill-cold-claims: %w", err)
+		}
+		defer releaseServeLock(serveLock)
+
 		stStore, err := store.Open(opts.StateDir)
 		if err != nil {
 			return rep, fmt.Errorf("open state: %w", err)
 		}
 		defer stStore.Close()
+		if pending, _ := stStore.LiveDelta().PendingUpTo(); len(pending) > 0 {
+			return rep, fmt.Errorf("refusing backfill-cold-claims: %d pending event(s) in live-delta.jsonl; drain pending live-delta events before backfilling", len(pending))
+		}
+		if len(stStore.S.ClaimsReread) > 0 || len(stStore.S.ClaimsRereadBackups) > 0 {
+			return rep, fmt.Errorf("refusing backfill-cold-claims: authoritative claims re-read state is non-empty (claims_reread=%d, claims_reread_backups=%d); complete or resume the daily pass before backfilling", len(stStore.S.ClaimsReread), len(stStore.S.ClaimsRereadBackups))
+		}
 		stStore.Lock()
 		rep, err = stStore.BackfillColdClaims(bfOpts)
 		stStore.Unlock()

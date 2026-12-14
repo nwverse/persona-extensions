@@ -622,7 +622,7 @@ func formatOverviewRecallUnifiedWithResolvedSource(st *store.State, x Extra, opt
 	covIDs := expandLineageIDs(st, rawIDs)
 	itemBacking := covIDs
 	if effSrc.Active() {
-		itemBacking = normalizeLineageIDs(rawIDs)
+		itemBacking = normalizeLineageIDsForClaims(st, rawIDs)
 	}
 	it := overviewExtraToExitItemWithResolvedSource(st, x.Entry.ID, "", x.Prefix, x, itemBacking, settle.ClaimsContext{}, effSrc)
 	if effSrc != nil && len(effSrc.Pairs) > 0 {
@@ -655,7 +655,7 @@ func formatLedgerRecallUnifiedReadingResolved(st *store.State, id string, r entr
 	covIDs := expandLineageIDs(st, r.CoveredIDs)
 	itemBacking := covIDs
 	if effSrc.Active() {
-		itemBacking = normalizeLineageIDs(r.CoveredIDs)
+		itemBacking = normalizeLineageIDsForClaims(st, r.CoveredIDs)
 	}
 	it := ledgerItemToExitItemWithResolvedSource(st, id, "", "", r, itemBacking, settle.ClaimsContext{}, effSrc)
 	if effSrc != nil && len(effSrc.Pairs) > 0 {
@@ -698,7 +698,7 @@ func formatPortraitClaimRecallUnifiedWithResolvedSource(st *store.State, cl entr
 	evIDs := expandLineageIDs(st, cl.EvidenceIDs)
 	itemBacking := evIDs
 	if effSrc.Active() {
-		itemBacking = normalizeLineageIDs(cl.EvidenceIDs)
+		itemBacking = normalizeLineageIDsForClaims(st, cl.EvidenceIDs)
 	}
 	it := portraitClaimToExitItemWithResolvedSource(st, cl.ID, "", "", cl, itemBacking, settle.ClaimsContext{}, effSrc)
 	res := memsrcFormatLine(it, opts)
@@ -808,12 +808,7 @@ func (b *unifiedMetaBuilder) internProjSet(bare []string) uint32 {
 	if len(bare) == 0 {
 		return 0
 	}
-	var key string
-	if len(bare) == 1 {
-		key = bare[0]
-	} else {
-		key = strings.Join(bare, "\x1f")
-	}
+	key := lengthPrefixedStringsKey(bare)
 	if idx, ok := b.projIdx[key]; ok {
 		return idx
 	}
@@ -824,13 +819,10 @@ func (b *unifiedMetaBuilder) internProjSet(bare []string) uint32 {
 	for i, p := range bare {
 		interned[i] = b.internStr(p)
 	}
+	interned = interned[:len(interned):len(interned)]
 	b.meta.projSets = append(b.meta.projSets, interned)
 	idx := uint32(len(b.meta.projSets))
-	if len(interned) == 1 {
-		b.projIdx[interned[0]] = idx
-	} else {
-		b.projIdx[key] = idx
-	}
+	b.projIdx[key] = idx
 	return idx
 }
 

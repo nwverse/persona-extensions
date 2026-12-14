@@ -1558,13 +1558,19 @@ func (ws *wirePoolState) tripleCodeAt(baseIdx int, id string) uint32 {
 		if code := ws.baseTriples[baseIdx]; code != wireTripleNone {
 			return code
 		}
+		if len(ws.standingIdx) > 0 {
+			if code, ok := ws.standingIdx[id]; ok {
+				return code
+			}
+		}
+		return wireTripleNone
 	}
 	if len(ws.standingIdx) > 0 {
 		if code, ok := ws.standingIdx[id]; ok {
 			return code
 		}
 	}
-	if baseIdx < 0 && len(ws.baseTriples) > 0 {
+	if len(ws.baseTriples) > 0 {
 		for i := range ws.baseRef {
 			if ws.baseRef[i].id() == id {
 				return ws.baseTriples[i]
@@ -2089,15 +2095,18 @@ func buildWireAndUnifiedRecallState(
 
 	ws := newWirePoolState(baseItems, baseEnd)
 	intern := newWirePoolInterner()
-	seen := make(map[string]bool, len(standing)+baseEnd)
+	seen := make(map[string]int, len(standing)+baseEnd)
 	metaBuilder := newUnifiedMetaBuilder(baseItems[:baseEnd])
 
 	for _, it := range standing {
 		id := it.id()
-		if id == "" || seen[id] {
+		if id == "" {
 			continue
 		}
-		seen[id] = true
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = -1
 		evalWirePoolItem(st, id, -1, it.e, it.backingIDs, *wireOpts, ws, intern)
 	}
 
@@ -2107,10 +2116,16 @@ func buildWireAndUnifiedRecallState(
 		if len(promotedIDs) > 0 && promotedIDs[id] {
 			continue
 		}
-		wantWire := id != "" && !seen[id]
+		firstIdx, alreadySeen := seen[id]
+		wantWire := id != "" && !alreadySeen
 		wantUnified := ci.cx == nil && ci.e != nil
 		if wantWire {
-			seen[id] = true
+			seen[id] = i
+		} else if alreadySeen && firstIdx >= 0 && firstIdx < len(ws.baseTriples) && i < len(ws.baseTriples) {
+			if code := ws.baseTriples[firstIdx]; code != wireTripleNone {
+				ws.baseTriples[i] = code
+				ws.basePopulated = true
+			}
 		}
 
 		if wantWire && wantUnified && canFuseBase && ci.e.Live() {
@@ -2152,25 +2167,37 @@ func buildWireAndUnifiedRecallState(
 // exactly once so multi-page reads and repeated Hub requests share one
 // deduplicated audit and one folded table without recounting entries.
 func buildWirePoolState(st *store.State, standing []item, baseItems []compactItem, baseEnd int, promotedIDs map[string]bool, opts WireFoldOptions) *wirePoolState {
-	seen := make(map[string]bool, len(standing)+baseEnd)
+	seen := make(map[string]int, len(standing)+baseEnd)
 	ws := newWirePoolState(baseItems, baseEnd)
 	intern := newWirePoolInterner()
 
 	for _, it := range standing {
 		id := it.id()
-		if id == "" || seen[id] {
+		if id == "" {
 			continue
 		}
-		seen[id] = true
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = -1
 		evalWirePoolItem(st, id, -1, it.e, it.backingIDs, opts, ws, intern)
 	}
 	for i := 0; i < baseEnd; i++ {
 		ci := baseItems[i]
 		id := ci.id()
-		if id == "" || seen[id] || (len(promotedIDs) > 0 && promotedIDs[id]) {
+		if id == "" || (len(promotedIDs) > 0 && promotedIDs[id]) {
 			continue
 		}
-		seen[id] = true
+		if firstIdx, dup := seen[id]; dup {
+			if firstIdx >= 0 && firstIdx < len(ws.baseTriples) && i < len(ws.baseTriples) {
+				if code := ws.baseTriples[firstIdx]; code != wireTripleNone {
+					ws.baseTriples[i] = code
+					ws.basePopulated = true
+				}
+			}
+			continue
+		}
+		seen[id] = i
 		var backingIDs []string
 		if ci.cx != nil {
 			backingIDs = ci.cx.backingIDs
@@ -2184,16 +2211,19 @@ func buildWirePoolState(st *store.State, standing []item, baseItems []compactIte
 // buildSelfCardWirePoolState evaluates every unique item in a self-card surface + base pool
 // snapshot once, producing the same deduplicated audit semantics as buildWirePoolState.
 func buildSelfCardWirePoolState(st *store.State, selfCardItems []item, baseItems []compactItem, baseEnd int, skipBase func(string) bool, opts WireFoldOptions) *wirePoolState {
-	seen := make(map[string]bool, len(selfCardItems)+baseEnd)
+	seen := make(map[string]int, len(selfCardItems)+baseEnd)
 	ws := newWirePoolState(baseItems, baseEnd)
 	intern := newWirePoolInterner()
 
 	for _, it := range selfCardItems {
 		id := it.id()
-		if id == "" || seen[id] {
+		if id == "" {
 			continue
 		}
-		seen[id] = true
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = -1
 		var direct *entry.Entry
 		if st != nil {
 			direct = st.Entries[id]
@@ -2203,10 +2233,19 @@ func buildSelfCardWirePoolState(st *store.State, selfCardItems []item, baseItems
 	for i := 0; i < baseEnd; i++ {
 		ci := baseItems[i]
 		id := ci.id()
-		if id == "" || seen[id] || (skipBase != nil && skipBase(id)) {
+		if id == "" || (skipBase != nil && skipBase(id)) {
 			continue
 		}
-		seen[id] = true
+		if firstIdx, dup := seen[id]; dup {
+			if firstIdx >= 0 && firstIdx < len(ws.baseTriples) && i < len(ws.baseTriples) {
+				if code := ws.baseTriples[firstIdx]; code != wireTripleNone {
+					ws.baseTriples[i] = code
+					ws.basePopulated = true
+				}
+			}
+			continue
+		}
+		seen[id] = i
 		var backingIDs []string
 		if ci.cx != nil {
 			backingIDs = ci.cx.backingIDs

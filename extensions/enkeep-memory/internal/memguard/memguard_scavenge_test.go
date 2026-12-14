@@ -1,6 +1,7 @@
 package memguard
 
 import (
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -40,7 +41,7 @@ func TestPostBuildScavengeCoalescingCooldownAndStop(t *testing.T) {
 	var runs atomic.Int32
 	doneCh := make(chan string, 4)
 	postBuildMu.Lock()
-	postBuildDelay = 20 * time.Millisecond
+	postBuildDelay = 120 * time.Millisecond
 	postBuildCooldown = 10 * time.Second
 	postBuildLastRun = time.Time{}
 	postBuildFreeFn = func(phase string) {
@@ -49,28 +50,35 @@ func TestPostBuildScavengeCoalescingCooldownAndStop(t *testing.T) {
 	}
 	postBuildMu.Unlock()
 
-	// 1. Multiple rapid calls coalesce into a single non-blocking async pass.
+	// 1. Multiple rapid calls trailing-edge debounce into a single non-blocking async pass.
 	start := time.Now()
-	if !SchedulePostBuildScavenge("pool_build") {
+	if !SchedulePostBuildScavenge("pool_build_first") {
 		t.Fatal("first SchedulePostBuildScavenge should schedule")
 	}
-	if SchedulePostBuildScavenge("pool_build") {
-		t.Fatal("second rapid call must coalesce and return false")
-	}
-	if elapsed := time.Since(start); elapsed >= 15*time.Millisecond {
+	if elapsed := time.Since(start); elapsed >= 30*time.Millisecond {
 		t.Fatalf("SchedulePostBuildScavenge must be non-blocking, took %s", elapsed)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if SchedulePostBuildScavenge("pool_build_second") {
+		t.Fatal("second rapid call must debounce into pending timer and return false")
+	}
+	// Because the timer was pushed out to ~160ms from start, it must not fire during the next 40ms.
+	select {
+	case phase := <-doneCh:
+		t.Fatalf("trailing-edge debounce fired early with phase=%q", phase)
+	case <-time.After(40 * time.Millisecond):
 	}
 
 	select {
 	case phase := <-doneCh:
-		if phase != "pool_build" {
-			t.Fatalf("got phase=%q, want pool_build", phase)
+		if phase != "pool_build_second" {
+			t.Fatalf("got phase=%q, want pool_build_second", phase)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for async post-build scavenge")
 	}
 	if got := runs.Load(); got != 1 {
-		t.Fatalf("coalesced runs = %d, want 1", got)
+		t.Fatalf("debounced runs = %d, want 1", got)
 	}
 
 	// 2. Call within cooldown is throttled.
@@ -144,4 +152,60 @@ func TestPostBuildScavengeConcurrentSafety(t *testing.T) {
 	}
 	wg.Wait()
 	StopPostBuildScavenge()
+}
+
+func TestPostBuildScavengeZeroDelayYieldingConcurrency(t *testing.T) {
+	ResetPostBuildScavengeForTest()
+
+	origDelay := postBuildDelay
+	origCooldown := postBuildCooldown
+	origFree := postBuildFreeFn
+	defer func() {
+		ResetPostBuildScavengeForTest()
+		postBuildMu.Lock()
+		postBuildDelay = origDelay
+		postBuildCooldown = origCooldown
+		postBuildFreeFn = origFree
+		postBuildMu.Unlock()
+	}()
+
+	var runs atomic.Int32
+	postBuildMu.Lock()
+	postBuildDelay = 0
+	postBuildCooldown = 0
+	postBuildFreeFn = func(string) {
+		runtime.Gosched()
+		time.Sleep(100 * time.Microsecond)
+		runs.Add(1)
+	}
+	postBuildMu.Unlock()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 40; j++ {
+				SchedulePostBuildScavenge("zero_delay_stress")
+				if (id+j)%3 == 0 {
+					runtime.Gosched()
+					StopPostBuildScavenge()
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	StopPostBuildScavenge()
+
+	postBuildMu.Lock()
+	active := postBuildActive
+	idle := postBuildIdle
+	pending := postBuildPending
+	postBuildMu.Unlock()
+	if active != 0 || idle != nil || pending {
+		t.Fatalf("scavenger did not quiesce cleanly: active=%d idleNil=%v pending=%v", active, idle == nil, pending)
+	}
+	if runs.Load() == 0 {
+		t.Fatal("expected at least one scavenge callback execution under zero-delay stress")
+	}
 }

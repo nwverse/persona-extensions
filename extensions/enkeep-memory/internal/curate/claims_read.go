@@ -426,13 +426,35 @@ func entryHasMemberUserExclusions(st *store.State, lookup func(string) *entry.En
 		return false
 	}
 	var walkCold func(members []entry.ColdClaimMember, depth int) bool
+	var walk func(parent *entry.Entry, depth int) bool
 	walkCold = func(members []entry.ColdClaimMember, depth int) bool {
 		if depth > 2 {
 			return false
 		}
 		for i := range members {
 			cm := &members[i]
-			if cm.Dead {
+			// RefID != "" means the direct member was non-live and resolved via
+			// merge chain; legacy lookup skips !m.Live() directly without chasing
+			// MergedInto, so stay 100% equivalent across ColdClaimsVersion 0 and 1.
+			if cm.Dead || cm.CycleRef || cm.RefID != "" {
+				continue
+			}
+			if cm.HotRefID != "" {
+				hid := strings.TrimSpace(cm.HotRefID)
+				if hid == "" || visited[hid] {
+					continue
+				}
+				visited[hid] = true
+				he := st.Entries[hid]
+				if he == nil || !he.Live() {
+					continue
+				}
+				if hasUserExcl(he.ID) {
+					return true
+				}
+				if len(he.Members) > 0 && walk(he, depth+1) {
+					return true
+				}
 				continue
 			}
 			cid := strings.TrimSpace(cm.ID)
@@ -449,7 +471,6 @@ func entryHasMemberUserExclusions(st *store.State, lookup func(string) *entry.En
 		}
 		return false
 	}
-	var walk func(parent *entry.Entry, depth int) bool
 	walk = func(parent *entry.Entry, depth int) bool {
 		if parent == nil || depth > 2 {
 			return false
@@ -461,8 +482,8 @@ func entryHasMemberUserExclusions(st *store.State, lookup func(string) *entry.En
 				continue
 			}
 			if useCold {
+				visited[id] = true
 				if he := st.Entries[id]; he != nil {
-					visited[id] = true
 					if !he.Live() {
 						continue
 					}
@@ -475,11 +496,24 @@ func entryHasMemberUserExclusions(st *store.State, lookup func(string) *entry.En
 					continue
 				}
 				if cm := parent.MemberSummary.ColdClaimByRef(id); cm != nil {
-					if cm.Dead {
+					if cm.Dead || cm.CycleRef || cm.RefID != "" {
+						continue
+					}
+					if cm.HotRefID != "" {
+						he := st.Entries[strings.TrimSpace(cm.HotRefID)]
+						if he == nil || !he.Live() {
+							continue
+						}
+						if hasUserExcl(he.ID) {
+							return true
+						}
+						if len(he.Members) > 0 && walk(he, depth+1) {
+							return true
+						}
 						continue
 					}
 					cid := strings.TrimSpace(cm.ID)
-					if cid != "" && !visited[cid] {
+					if cid != "" {
 						visited[cid] = true
 						if hasUserExcl(cid) {
 							return true
@@ -550,13 +584,30 @@ func shadowProbeSessions(st *store.State, lookup func(string) *entry.Entry, e *e
 		}
 		visited := map[string]bool{e.ID: true}
 		var walkCold func(members []entry.ColdClaimMember, depth int)
+		var walk func(parent *entry.Entry, depth int)
 		walkCold = func(members []entry.ColdClaimMember, depth int) {
 			if depth > 2 {
 				return
 			}
 			for i := range members {
 				cm := &members[i]
-				if cm.Dead {
+				if cm.Dead || cm.CycleRef || cm.RefID != "" {
+					continue
+				}
+				if cm.HotRefID != "" {
+					hid := strings.TrimSpace(cm.HotRefID)
+					if hid == "" || visited[hid] {
+						continue
+					}
+					visited[hid] = true
+					he := st.Entries[hid]
+					if he == nil || !he.Live() {
+						continue
+					}
+					addCorrPlaces(he.ID)
+					if len(he.Members) > 0 {
+						walk(he, depth+1)
+					}
 					continue
 				}
 				cid := strings.TrimSpace(cm.ID)
@@ -570,7 +621,6 @@ func shadowProbeSessions(st *store.State, lookup func(string) *entry.Entry, e *e
 				}
 			}
 		}
-		var walk func(parent *entry.Entry, depth int)
 		walk = func(parent *entry.Entry, depth int) {
 			if parent == nil || depth > 2 {
 				return
@@ -582,8 +632,8 @@ func shadowProbeSessions(st *store.State, lookup func(string) *entry.Entry, e *e
 					continue
 				}
 				if useCold {
+					visited[mid] = true
 					if he := st.Entries[mid]; he != nil {
-						visited[mid] = true
 						if !he.Live() {
 							continue
 						}
@@ -594,11 +644,22 @@ func shadowProbeSessions(st *store.State, lookup func(string) *entry.Entry, e *e
 						continue
 					}
 					if cm := parent.MemberSummary.ColdClaimByRef(mid); cm != nil {
-						if cm.Dead {
+						if cm.Dead || cm.CycleRef || cm.RefID != "" {
+							continue
+						}
+						if cm.HotRefID != "" {
+							he := st.Entries[strings.TrimSpace(cm.HotRefID)]
+							if he == nil || !he.Live() {
+								continue
+							}
+							addCorrPlaces(he.ID)
+							if len(he.Members) > 0 {
+								walk(he, depth+1)
+							}
 							continue
 						}
 						cid := strings.TrimSpace(cm.ID)
-						if cid != "" && !visited[cid] {
+						if cid != "" {
 							visited[cid] = true
 							addCorrPlaces(cid)
 							if len(cm.Members) > 0 {

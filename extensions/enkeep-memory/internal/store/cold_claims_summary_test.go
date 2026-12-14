@@ -537,6 +537,220 @@ func TestBackfillColdClaimsIdempotentAndZeroColdIOOnRerun(t *testing.T) {
 	}
 }
 
+func TestColdClaimsFullRetierAfterFaultInRetainsSummary(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const asOf = "2026-12-14"
+	const oldDay = "2026-08-05"
+
+	st.Lock()
+	st.S.ActiveDays = []string{oldDay, asOf}
+	c1 := makeSynthColdClaimEntry(t, "synth-fi-cold-1", entry.Dormant, oldDay, "project-maple", "Cold leaf before fault-in", true)
+	p1 := &entry.Entry{
+		ID: "synth-fi-parent-1", Facet: entry.Workflow, Grain: entry.Class, Status: entry.Stable,
+		Text: "Parent container surviving full retier", Members: []string{c1.ID}, First: oldDay, Last: asOf, Count: 2,
+	}
+	st.S.Entries[c1.ID] = c1
+	st.S.Entries[p1.ID] = p1
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Retier(asOf); err != nil {
+		t.Fatal(err)
+	}
+	st.Unlock()
+	_ = st.Close()
+
+	// Reopen in tiered mode, FaultIn + MutateEntry(c1) so s.coldDirty[c1] is set,
+	// then run a full Retier(asOf). Full Retier must clear s.coldDirty before Save
+	// so newly materialized ColdClaims are NOT self-invalidated.
+	s2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2.Lock()
+	if _, err := s2.FaultInBatch(map[string]bool{c1.ID: true}); err != nil {
+		t.Fatal(err)
+	}
+	s2.MutateEntry(c1.ID).Text = "Mutated faulted-in leaf before full retier"
+	if err := s2.Retier(asOf); err != nil {
+		t.Fatalf("full Retier after FaultIn+Mutate: %v", err)
+	}
+	s2.Unlock()
+	_ = s2.Close()
+
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reopened.Close() }()
+	var scans, lookups atomic.Int64
+	reopened.S.ColdScanHook = func() { scans.Add(1) }
+	reopened.S.ColdLookupHook = func(string) { lookups.Add(1) }
+
+	gotParent := reopened.S.Entries[p1.ID]
+	if gotParent == nil || !gotParent.MemberSummary.ColdClaimsReady() {
+		t.Fatalf("expected ColdClaimsReady after full Retier following FaultIn+Mutate, got %+v", gotParent)
+	}
+	if cm := gotParent.MemberSummary.ColdClaimByRef(c1.ID); cm == nil || len(cm.Groups) == 0 {
+		t.Fatalf("expected c1 ColdClaim projection after full Retier, got %+v", cm)
+	}
+	members := settle.BuildContractMembersWithHotLookup(
+		[]*entry.Entry{gotParent},
+		EntryLookup(reopened.S),
+		HotEntryLookup(reopened.S),
+		nil,
+		entry.ClaimBirthChannel,
+		true,
+	)
+	if len(members) != 1 || len(members[0].Members) != 1 || members[0].Members[0].ColdSummary == nil {
+		t.Fatalf("expected BuildContractMembersWithHotLookup to consume ColdClaims, got %+v", members)
+	}
+	if scans.Load() != 0 || lookups.Load() != 0 {
+		t.Fatalf("expected 0 cold I/O after full Retier, got scans=%d lookups=%d", scans.Load(), lookups.Load())
+	}
+}
+
+func TestColdClaimsMultiHopHotMergeChainDirtyInvalidation(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	const asOf = "2026-12-14"
+	const oldDay = "2026-08-05"
+
+	st.Lock()
+	st.S.ActiveDays = []string{oldDay, asOf}
+	c1 := makeSynthColdClaimEntry(t, "synth-mh-cold-1", entry.Dormant, oldDay, "project-maple", "Cold target one", true)
+	c2 := makeSynthColdClaimEntry(t, "synth-mh-cold-2", entry.Dormant, oldDay, "project-cedar", "Cold target two", true)
+	cOther := makeSynthColdClaimEntry(t, "synth-mh-cold-other", entry.Dormant, oldDay, "project-oak", "Cold anchor", true)
+
+	// Chain A: r1 -> h1(hot dead) -> h2(hot live initially, then retired -> c1 -> later mutated to c2).
+	h2 := makeSynthColdClaimEntry(t, "synth-mh-h2", entry.Stable, asOf, "project-maple", "Hot intermediate two", true)
+	h2.Pinned = true
+	h1 := &entry.Entry{
+		ID: "synth-mh-h1", Facet: entry.Workflow, Grain: entry.Action, Status: entry.Retired,
+		Pinned: true, MergedInto: h2.ID, Text: "Hot dead step one", First: asOf, Last: asOf, Count: 1,
+	}
+	r1 := &entry.Entry{
+		ID: "synth-mh-r1", Facet: entry.Workflow, Grain: entry.Class, Status: entry.Stable,
+		Text: "Container A", Members: []string{h1.ID, cOther.ID}, First: oldDay, Last: asOf, Count: 2,
+	}
+
+	// Chain B: r2 -> h3(hot dead) -> h4(hot live initially, later retired -> c1).
+	h4 := makeSynthColdClaimEntry(t, "synth-mh-h4", entry.Stable, asOf, "project-birch", "Hot live step four", true)
+	h4.Pinned = true
+	h3 := &entry.Entry{
+		ID: "synth-mh-h3", Facet: entry.Workflow, Grain: entry.Action, Status: entry.Retired,
+		Pinned: true, MergedInto: h4.ID, Text: "Hot dead step three", First: asOf, Last: asOf, Count: 1,
+	}
+	r2 := &entry.Entry{
+		ID: "synth-mh-r2", Facet: entry.Workflow, Grain: entry.Class, Status: entry.Stable,
+		Text: "Container B", Members: []string{h3.ID, cOther.ID}, First: oldDay, Last: asOf, Count: 2,
+	}
+
+	for _, e := range []*entry.Entry{c1, c2, cOther, h2, h1, r1, h4, h3, r2} {
+		st.S.Entries[e.ID] = e
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Retier(asOf); err != nil {
+		t.Fatal(err)
+	}
+
+	// Turn h2 dead -> c1 and backfill so r1.ColdClaims stores {RefID: h1, ID: c1} (omitting h2).
+	mh2 := st.MutateEntry(h2.ID)
+	mh2.Status = entry.Retired
+	mh2.MergedInto = c1.ID
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.BackfillColdClaims(BackfillColdClaimsOptions{Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !st.S.Entries[r1.ID].MemberSummary.ColdClaimsReady() || !st.S.Entries[r2.ID].MemberSummary.ColdClaimsReady() {
+		t.Fatal("expected both r1 and r2 to be ColdClaimsReady before multi-hop mutations")
+	}
+	if cm := st.S.Entries[r1.ID].MemberSummary.ColdClaimByRef(h1.ID); cm == nil || cm.ID != c1.ID {
+		t.Fatalf("expected r1 ColdClaims to summarize h1->c1, got %+v", cm)
+	}
+
+	// Mutate intermediate hot node h2 -> c2 AND hot live tail h4 -> c1, then Save.
+	st.MutateEntry(h2.ID).MergedInto = c2.ID
+	mh4 := st.MutateEntry(h4.ID)
+	mh4.Status = entry.Retired
+	mh4.MergedInto = c1.ID
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	st.Unlock()
+
+	if st.S.Entries[r1.ID].MemberSummary.ColdClaimsReady() {
+		t.Fatal("expected Save to invalidate r1 when intermediate hot merge hop h2 changed target")
+	}
+	if st.S.Entries[r2.ID].MemberSummary.ColdClaimsReady() {
+		t.Fatal("expected Save to invalidate r2 when hot merge tail h4 merged into cold entry c1")
+	}
+}
+
+func TestBackfillColdClaimsDoesNotLeaveColdDirtyForDanglingContainers(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	const asOf = "2026-12-14"
+	const oldDay = "2026-08-05"
+
+	st.Lock()
+	st.S.ActiveDays = []string{oldDay, asOf}
+	c1 := makeSynthColdClaimEntry(t, "synth-dk-cold", entry.Dormant, oldDay, "project-maple", "Cold anchor", true)
+	pDangling := &entry.Entry{
+		ID: "synth-dk-dangling", Facet: entry.Workflow, Grain: entry.Class, Status: entry.Stable,
+		Text: "Container with dangling ref", Members: []string{"synth-dk-missing"}, First: asOf, Last: asOf, Count: 1,
+	}
+	st.S.Entries[c1.ID] = c1
+	st.S.Entries[pDangling.ID] = pDangling
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Retier(asOf); err != nil {
+		t.Fatal(err)
+	}
+	st.MutateEntry(pDangling.ID).InvalidateColdClaimsSummary()
+	if _, err := st.SaveHotStateOnly(); err != nil {
+		t.Fatal(err)
+	}
+	// Clear pre-existing dirty marker to simulate fresh process opening legacy state.
+	st.coldDirty = nil
+
+	if _, err := st.BackfillColdClaims(BackfillColdClaimsOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if !st.S.Entries[pDangling.ID].MemberSummary.ColdClaimsReady() {
+		t.Fatal("expected BackfillColdClaims to mark dangling container ColdClaimsReady")
+	}
+	// A subsequent Save in the same process must NOT falsely invalidate pDangling.
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	st.Unlock()
+
+	if !st.S.Entries[pDangling.ID].MemberSummary.ColdClaimsReady() {
+		t.Fatal("subsequent Save falsely invalidated backfilled dangling container")
+	}
+}
+
 func sha256Hex(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])

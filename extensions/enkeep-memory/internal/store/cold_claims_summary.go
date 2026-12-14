@@ -146,7 +146,11 @@ func buildColdClaimsForContainer(root *entry.Entry, hot map[string]bool, lookup 
 
 		if id != "" {
 			if pathVisited[id] {
-				return entry.ColdClaimMember{}, false
+				cm := entry.ColdClaimMember{ID: id, CycleRef: true}
+				if refID != "" && refID != id {
+					cm.RefID = refID
+				}
+				return cm, true
 			}
 			pathVisited[id] = true
 			defer delete(pathVisited, id)
@@ -462,12 +466,62 @@ func internClaimGroup(g *entry.ClaimGroup) {
 	}
 }
 
+// MarkColdDirty records one or more entry IDs as dirty for cold-tier / ColdClaims
+// reconciliation when callers modify or delete entries in s.S.Entries outside
+// MutateEntry (e.g. offline era-purge). Call with the store lock held (or from
+// an exclusive offline maintenance CLI).
+func (s *Store) MarkColdDirty(ids ...string) {
+	if s == nil {
+		return
+	}
+	for _, raw := range ids {
+		if id := strings.TrimSpace(raw); id != "" {
+			s.markColdDirtyLocked(id)
+		}
+	}
+}
+
+// hotMemberMergeChainHitsDirty walks MergedInto starting from a non-live hot
+// entry for up to coldClaimsMaxMergeHops hops and reports whether any node
+// along the chain (including a non-hot hop whose ID was mutated/purged) is dirty.
+func hotMemberMergeChainHitsDirty(start *entry.Entry, dirty map[string]bool, hotEntries map[string]*entry.Entry) bool {
+	if start == nil || start.Live() {
+		return false
+	}
+	seen := map[string]bool{}
+	cur := start
+	for hops := 0; hops < coldClaimsMaxMergeHops && cur != nil; hops++ {
+		id := strings.TrimSpace(cur.ID)
+		if id != "" {
+			if seen[id] {
+				return false
+			}
+			seen[id] = true
+			if dirty[id] {
+				return true
+			}
+		}
+		if cur.Live() {
+			return false
+		}
+		nextID := strings.TrimSpace(cur.MergedInto)
+		if nextID == "" {
+			return false
+		}
+		if dirty[nextID] {
+			return true
+		}
+		cur = hotEntries[nextID]
+	}
+	return false
+}
+
 // reconcileDirtyColdClaimsLocked defensively invalidates ColdClaims on any
 // hot container affected by mutations in s.coldDirty:
 //   - a mutated container whose grain/members drifted from ColdClaims;
-//   - any container whose ColdClaims references a mutated/faulted-in entry;
-//   - any container with a direct hot dead mutated member whose merge chain
-//     now leaves the hot tier.
+//   - any container whose ColdClaims references a mutated/faulted-in/purged entry;
+//   - any container with a direct purged member or a non-live hot direct member
+//     whose multi-hop MergedInto chain touches any dirty entry.
 //
 // Call with the store lock held.
 func (s *Store) reconcileDirtyColdClaimsLocked() {
@@ -479,13 +533,6 @@ func (s *Store) reconcileDirtyColdClaimsLocked() {
 	for id, e := range s.S.Entries {
 		if e != nil {
 			hot[id] = true
-		}
-	}
-	// Track mutated hot entries that became non-live with a merge chain leaving hot.
-	dirtyMergeLeavingHot := map[string]bool{}
-	for id := range dirty {
-		if he := s.S.Entries[id]; he != nil && !he.Live() && hotMergeChainLeavesHot(he, hot, s.S.Entries) {
-			dirtyMergeLeavingHot[id] = true
 		}
 	}
 
@@ -532,16 +579,26 @@ func (s *Store) reconcileDirtyColdClaimsLocked() {
 				continue
 			}
 		}
-		if coldClaimTreeIntersects(e.MemberSummary.ColdClaims, dirty) {
+		if coldClaimTreeIntersects(e.MemberSummary.ColdClaims, dirty, s.S.Entries) {
 			toInvalidate = append(toInvalidate, id)
 			continue
 		}
-		if len(dirtyMergeLeavingHot) > 0 {
-			for _, raw := range e.Members {
-				if sid := strings.TrimSpace(raw); sid != "" && dirtyMergeLeavingHot[sid] {
+		for _, raw := range e.Members {
+			sid := strings.TrimSpace(raw)
+			if sid == "" {
+				continue
+			}
+			he := s.S.Entries[sid]
+			if he == nil {
+				if dirty[sid] {
 					toInvalidate = append(toInvalidate, id)
 					break
 				}
+				continue
+			}
+			if !he.Live() && hotMemberMergeChainHitsDirty(he, dirty, s.S.Entries) {
+				toInvalidate = append(toInvalidate, id)
+				break
 			}
 		}
 	}
@@ -550,13 +607,18 @@ func (s *Store) reconcileDirtyColdClaimsLocked() {
 	}
 }
 
-func coldClaimTreeIntersects(members []entry.ColdClaimMember, ids map[string]bool) bool {
+func coldClaimTreeIntersects(members []entry.ColdClaimMember, ids map[string]bool, hotEntries map[string]*entry.Entry) bool {
 	for i := range members {
 		m := &members[i]
 		if (m.ID != "" && ids[m.ID]) || (m.RefID != "" && ids[m.RefID]) {
 			return true
 		}
-		if len(m.Members) > 0 && coldClaimTreeIntersects(m.Members, ids) {
+		if m.HotRefID != "" && hotEntries != nil {
+			if he := hotEntries[m.HotRefID]; he != nil && !he.Live() && hotMemberMergeChainHitsDirty(he, ids, hotEntries) {
+				return true
+			}
+		}
+		if len(m.Members) > 0 && coldClaimTreeIntersects(m.Members, ids, hotEntries) {
 			return true
 		}
 	}
@@ -584,9 +646,17 @@ func (s *Store) BackfillColdClaims(opts BackfillColdClaimsOptions) (BackfillCold
 	if !opts.DryRun {
 		s.reconcileDirtyColdClaimsLocked()
 	}
+	var backfillDirtied []string
 	var mutate func(string) *entry.Entry
 	if !opts.DryRun {
-		mutate = func(id string) *entry.Entry { return s.MutateEntry(id) }
+		mutate = func(id string) *entry.Entry {
+			wasDirty := s.coldDirty[id]
+			e := s.MutateEntry(id)
+			if !wasDirty {
+				backfillDirtied = append(backfillDirtied, id)
+			}
+			return e
+		}
 	}
 	rep := backfillColdClaimsWithMutator(s.S, opts, mutate)
 	if !opts.DryRun && (rep.ContainersUpdated > 0 || rep.ContainersCleared > 0) {
@@ -595,6 +665,12 @@ func (s *Store) BackfillColdClaims(opts BackfillColdClaimsOptions) (BackfillCold
 		s.skipColdClaimsReconcile = false
 		if err != nil {
 			return rep, err
+		}
+		for _, id := range backfillDirtied {
+			delete(s.coldDirty, id)
+		}
+		if len(s.coldDirty) == 0 {
+			s.coldDirty = nil
 		}
 		rep.StateWritten = wrote
 	}

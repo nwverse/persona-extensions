@@ -130,3 +130,136 @@ func TestBackfillColdClaimsCLIReadOnlyApplyAndIdempotent(t *testing.T) {
 		t.Fatalf("expected 0-change idempotent CLI re-run, got %+v", rerunRep)
 	}
 }
+
+func TestBackfillColdClaimsCLIRejectsRunningDaemonAndInFlightState(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Lock()
+	st.S.Entries["synth-guard-1"] = &entry.Entry{
+		ID: "synth-guard-1", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Class,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic guard parent",
+		Members: []string{"synth-missing-cold"}, First: "2026-12-10", Last: "2026-12-14", Count: 1,
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	st.Unlock()
+	_ = st.Close()
+
+	// 1. Holding the shared serve lock simulates a running daemon; apply must refuse.
+	sharedLock, err := acquireServeSharedLock(dir)
+	if err != nil {
+		t.Fatalf("acquireServeSharedLock: %v", err)
+	}
+	if _, err := RunBackfillColdClaimsCLI(BackfillColdClaimsCLIOptions{StateDir: dir}); err == nil {
+		releaseServeLock(sharedLock)
+		t.Fatal("expected apply backfill-cold-claims to fail while serve shared lock is held")
+	}
+	// Dry-run remains strictly read-only and still succeeds even while daemon runs.
+	if _, err := RunBackfillColdClaimsCLI(BackfillColdClaimsCLIOptions{StateDir: dir, DryRun: true}); err != nil {
+		releaseServeLock(sharedLock)
+		t.Fatalf("dry-run should succeed while serve lock is held: %v", err)
+	}
+	releaseServeLock(sharedLock)
+
+	// 2. Non-empty ClaimsReread state must also refuse apply.
+	st2, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st2.Lock()
+	st2.S.ClaimsReread = map[string][]string{"2026-12-14": {"chats/synth-guard@2026-12-14"}}
+	if err := st2.Save(); err != nil {
+		t.Fatal(err)
+	}
+	st2.Unlock()
+	_ = st2.Close()
+
+	if _, err := RunBackfillColdClaimsCLI(BackfillColdClaimsCLIOptions{StateDir: dir}); err == nil {
+		t.Fatal("expected apply backfill-cold-claims to refuse non-empty ClaimsReread state")
+	}
+}
+
+func TestHistoryPurgeInvalidatesAffectedColdClaims(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const asOf = "2026-12-14"
+	const oldDay = "2026-08-05"
+
+	st.Lock()
+	st.S.ActiveDays = []string{oldDay, asOf}
+	cAnchor := &entry.Entry{
+		ID: "synth-hp-cold-anchor", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Dormant, Origin: entry.Behavior, Text: "Cold anchor leaf",
+		First: oldDay, Last: oldDay, Count: 1,
+	}
+	hAllHist := &entry.Entry{
+		ID: "synth-hp-all-hist", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "All history hot leaf",
+		First: asOf, Last: asOf, Count: 1,
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/hp-1", Day: asOf, Era: entry.EraHistory,
+		}},
+	}
+	hMixed := &entry.Entry{
+		ID: "synth-hp-mixed", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Mixed era hot leaf",
+		First: asOf, Last: asOf, Count: 2,
+		Evidence: []entry.Evidence{
+			{Source: entry.SrcAssistant, Ref: "chats/hp-2", Day: asOf, Era: entry.EraHistory},
+			{Source: entry.SrcAssistant, Ref: "chats/hp-3", Day: asOf},
+		},
+	}
+	hDeadToMixed := &entry.Entry{
+		ID: "synth-hp-dead-to-mixed", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Retired, Pinned: true, MergedInto: hMixed.ID,
+		Text: "Hot dead pointing to mixed leaf", First: asOf, Last: asOf, Count: 1,
+	}
+	rPurged := &entry.Entry{
+		ID: "synth-hp-parent-purged", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Class,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Container referencing purged leaf",
+		Members: []string{hAllHist.ID, cAnchor.ID}, First: oldDay, Last: asOf, Count: 2,
+	}
+	rMixed := &entry.Entry{
+		ID: "synth-hp-parent-mixed", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Class,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Container referencing trimmed mixed leaf via merge",
+		Members: []string{hDeadToMixed.ID, cAnchor.ID}, First: oldDay, Last: asOf, Count: 2,
+	}
+	for _, e := range []*entry.Entry{cAnchor, hAllHist, hMixed, hDeadToMixed, rPurged, rMixed} {
+		st.S.Entries[e.ID] = e
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Retier(asOf); err != nil {
+		t.Fatal(err)
+	}
+	st.Unlock()
+	_ = st.Close()
+
+	rep, err := runHistoryPurge(dir, false)
+	if err != nil {
+		t.Fatalf("runHistoryPurge: %v", err)
+	}
+	if rep.Report == nil || rep.Report.PurgedEntries != 1 || len(rep.Report.TrimmedMixedIDs) != 1 {
+		t.Fatalf("unexpected history purge report: %+v", rep.Report)
+	}
+
+	reopened, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reopened.Close() }()
+	if reopened.S.Entries[rPurged.ID].MemberSummary.ColdClaimsReady() {
+		t.Fatal("expected history-purge to invalidate ColdClaims on container referencing purged member")
+	}
+	if reopened.S.Entries[rMixed.ID].MemberSummary.ColdClaimsReady() {
+		t.Fatal("expected history-purge to invalidate ColdClaims on container reaching trimmed mixed member")
+	}
+}

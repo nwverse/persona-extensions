@@ -1058,6 +1058,7 @@ func (s *Store) loadColdLocked() error {
 	s.S.coldTpl = nil
 	s.S.coldPageable = 0
 	s.coldLoaded = true
+	s.coldDirty = nil
 	return nil
 }
 
@@ -1318,6 +1319,7 @@ func (s *Store) dropColdTierLocked() error {
 	s.S.coldStore = nil
 	s.S.coldTpl = nil
 	s.S.coldPageable = 0
+	s.coldDirty = nil
 	s.coldSaving = true
 	err := s.Save()
 	s.coldSaving = false
@@ -1327,6 +1329,7 @@ func (s *Store) dropColdTierLocked() error {
 	old := s.cold
 	s.cold = nil
 	s.coldLoaded = true
+	s.coldDirty = nil
 	if old != nil {
 		if err := os.Remove(filepath.Join(old.dir, ColdManifestName)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -1647,6 +1650,7 @@ func (s *Store) retierLocked(asOf string) error {
 	s.S.coldTpl = tpl
 	s.S.coldPageable = man.Counts.Pageable
 	s.coldLoaded = false
+	s.coldDirty = nil
 	rep.Generation = man.Generation
 	rep.HotEntries = len(s.S.Entries)
 	rep.ColdEntries = man.Counts.Entries

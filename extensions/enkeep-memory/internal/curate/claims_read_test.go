@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1426,5 +1427,128 @@ func TestProposePeopleSkipsKBWritebackOnCorruptCorrectionLogUnderOn(t *testing.T
 	}
 	if string(gotOnJSON) != wantOnJSON {
 		t.Fatalf("claims_read=on valid log profile mismatch:\ngot:  %s\nwant: %s", gotOnJSON, wantOnJSON)
+	}
+}
+
+func TestEntryHasMemberUserExclusionsAndShadowProbesColdClaimsParity(t *testing.T) {
+	dir := t.TempDir()
+	stFile, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const asOf = "2026-12-14"
+	const oldDay = "2026-08-05"
+
+	stFile.Lock()
+	stFile.S.ActiveDays = []string{oldDay, asOf}
+
+	// Case A: container with a dead merged cold direct member (MergedInto -> coldTarget with user exclusion).
+	// Legacy lookup skips !m.Live() without following MergedInto; ColdClaims must match 100%.
+	coldTarget := &entry.Entry{
+		ID: "synth-cr-cold-target", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Dormant, Origin: entry.Behavior, Text: "Synthetic cold target leaf",
+		First: oldDay, Last: oldDay, Count: 1,
+	}
+	coldMerged := &entry.Entry{
+		ID: "synth-cr-cold-merged", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Retired, MergedInto: coldTarget.ID, Origin: entry.Behavior, Text: "Synthetic merged cold member",
+		First: oldDay, Last: oldDay, Count: 1,
+	}
+	parentMerged := &entry.Entry{
+		ID: "synth-cr-parent-merged", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Class,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic container with cold merged child",
+		Members: []string{coldMerged.ID}, First: oldDay, Last: asOf, Count: 2,
+	}
+
+	// Case B: container -> coldContainer -> liveHotChild (depth 2 HotRefID) with user exclusion.
+	liveHotGrand := &entry.Entry{
+		ID: "synth-cr-hot-grand", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic live hot grandchild",
+		First: asOf, Last: asOf, Count: 1,
+	}
+	coldContainer := &entry.Entry{
+		ID: "synth-cr-cold-container", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Class,
+		Status: entry.Dormant, Origin: entry.Behavior, Text: "Synthetic cold container",
+		Members: []string{liveHotGrand.ID}, First: oldDay, Last: oldDay, Count: 1,
+	}
+	parentHotRef := &entry.Entry{
+		ID: "synth-cr-parent-hotref", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Class,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic container reaching hot child through cold",
+		Members: []string{coldContainer.ID}, First: oldDay, Last: asOf, Count: 2,
+	}
+
+	for _, e := range []*entry.Entry{coldTarget, coldMerged, parentMerged, liveHotGrand, coldContainer, parentHotRef} {
+		stFile.S.Entries[e.ID] = e
+	}
+	if err := stFile.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := stFile.Retier(asOf); err != nil {
+		t.Fatal(err)
+	}
+	stFile.Unlock()
+	_ = stFile.Close()
+
+	readySt, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = readySt.Close() }()
+	legacySt, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = legacySt.Close() }()
+	for _, e := range legacySt.S.Entries {
+		if e != nil {
+			e.InvalidateColdClaimsSummary()
+		}
+	}
+
+	var readyScans, readyLookups atomic.Int64
+	readySt.S.ColdScanHook = func() { readyScans.Add(1) }
+	readySt.S.ColdLookupHook = func(string) { readyLookups.Add(1) }
+
+	corrLog := []settle.ApplicabilityLogEvent{
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At: "2026-12-10T00:00:00Z", Type: settle.ApplicabilityNotHere, Group: coldTarget.ID,
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Project: "project-maple"},
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/cr-1", Day: "2026-12-10", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At: "2026-12-11T00:00:00Z", Type: settle.ApplicabilityNotHere, Group: liveHotGrand.ID,
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Project: "project-cedar"},
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/cr-2", Day: "2026-12-11", N: 1},
+		}),
+	}
+	corrIdx := settle.NewApplicabilityCorrectionIndex(corrLog)
+
+	for _, cid := range []string{parentMerged.ID, parentHotRef.ID} {
+		re := readySt.S.Entries[cid]
+		le := legacySt.S.Entries[cid]
+		gotExclReady := entryHasMemberUserExclusions(readySt.S, nil, re, corrIdx, nil, settle.DefaultCorrectionGroupID)
+		gotExclLegacy := entryHasMemberUserExclusions(legacySt.S, nil, le, corrIdx, nil, settle.DefaultCorrectionGroupID)
+		if gotExclReady != gotExclLegacy {
+			t.Fatalf("%s entryHasMemberUserExclusions mismatch: ready=%v legacy=%v", cid, gotExclReady, gotExclLegacy)
+		}
+		if cid == parentMerged.ID && gotExclReady {
+			t.Fatal("cold merged non-live member must not trigger user exclusion (must match legacy !Live skip)")
+		}
+		if cid == parentHotRef.ID && !gotExclReady {
+			t.Fatal("depth-2 HotRefID live hot grandchild exclusion must be detected")
+		}
+
+		probesReady := shadowProbeSessions(readySt.S, nil, re, corrIdx, nil, settle.DefaultCorrectionGroupID, asOf)
+		probesLegacy := shadowProbeSessions(legacySt.S, nil, le, corrIdx, nil, settle.DefaultCorrectionGroupID, asOf)
+		if !reflect.DeepEqual(probesReady, probesLegacy) {
+			t.Fatalf("%s shadowProbeSessions mismatch:\nready:  %+v\nlegacy: %+v", cid, probesReady, probesLegacy)
+		}
+	}
+	if readyScans.Load() != 0 || readyLookups.Load() != 0 {
+		t.Fatalf("expected 0 cold I/O on ColdClaimsReady curate helpers, got scans=%d lookups=%d", readyScans.Load(), readyLookups.Load())
 	}
 }

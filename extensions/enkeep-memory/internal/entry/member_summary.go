@@ -81,6 +81,7 @@ type ColdClaimMember struct {
 	Dead       bool               `json:"d,omitempty"`
 	PersonFact bool               `json:"pf,omitempty"`
 	Container  bool               `json:"ct,omitempty"`
+	CycleRef   bool               `json:"cy,omitempty"`
 }
 
 // MemberRefID returns the parent-referenced member ID for m (RefID when m was
@@ -373,7 +374,8 @@ func ColdClaimMembersEqual(a, b []ColdClaimMember) bool {
 func coldClaimMemberEqual(a, b ColdClaimMember) bool {
 	if a.RefID != b.RefID || a.ID != b.ID || a.HotRefID != b.HotRefID ||
 		a.DeadCause != b.DeadCause || a.Dead != b.Dead ||
-		a.PersonFact != b.PersonFact || a.Container != b.Container {
+		a.PersonFact != b.PersonFact || a.Container != b.Container ||
+		a.CycleRef != b.CycleRef {
 		return false
 	}
 	if (a.Seed == nil) != (b.Seed == nil) {
