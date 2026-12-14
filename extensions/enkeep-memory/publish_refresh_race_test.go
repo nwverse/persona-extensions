@@ -780,10 +780,10 @@ func TestStartupPublishClearedByUpdateConfigInDebounceWindow(t *testing.T) {
 
 	a.DrainPublish()
 
-	a.ovRefreshMu.RLock()
+	a.ovRefreshMu.Lock()
 	ovValid := a.ovRefreshValid
 	ovClaims := a.ovRefreshKey.claimsRead
-	a.ovRefreshMu.RUnlock()
+	a.ovRefreshMu.Unlock()
 	if !ovValid || ovClaims != "on" {
 		t.Fatalf("expected non-startup overviewRefreshCore under updated config, got valid=%t claimsRead=%q", ovValid, ovClaims)
 	}
@@ -939,9 +939,9 @@ func TestOverviewRefreshShadowCorrectionsLogAndPortraitRecallTier1Key(t *testing
 	// 1. overviewRefreshCore under claims_read="shadow" must stat applicability-corrections.jsonl
 	//    so appending a new correction invalidates ovRefreshKey.
 	a.overviewRefresh(snap)
-	a.ovRefreshMu.RLock()
+	a.ovRefreshMu.Lock()
 	kBefore := a.ovRefreshKey
-	a.ovRefreshMu.RUnlock()
+	a.ovRefreshMu.Unlock()
 	if kBefore.corrSize != 0 || kBefore.corrMod != 0 {
 		t.Fatalf("expected zero corrections stat before file exists, got size=%d mod=%d", kBefore.corrSize, kBefore.corrMod)
 	}
@@ -951,9 +951,9 @@ func TestOverviewRefreshShadowCorrectionsLogAndPortraitRecallTier1Key(t *testing
 		t.Fatalf("write corrections log: %v", err)
 	}
 	a.overviewRefresh(snap)
-	a.ovRefreshMu.RLock()
+	a.ovRefreshMu.Lock()
 	kAfter := a.ovRefreshKey
-	a.ovRefreshMu.RUnlock()
+	a.ovRefreshMu.Unlock()
 	if kAfter.corrSize == 0 || kAfter.corrMod == 0 {
 		t.Fatalf("overviewRefresh under claims_read=shadow failed to reflect corrections log stat: %+v", kAfter)
 	}

@@ -730,10 +730,10 @@ func TestIndexedWriteAndFormatPathsEquivalence(t *testing.T) {
 		Text: "Always rinse seed flats with warm water before reuse", LedgerRef: "lr-promotable",
 		First: "2026-10-15", Last: "2026-12-08",
 		Evidence: []entry.Evidence{
-			{Source: entry.SrcChat, Ref: "chats/flat-1", Day: "2026-10-15", Who: entry.WhoSelf, Quote: "Rinse seed flats with warm water first"},
-			{Source: entry.SrcAsk, Ref: "asks/flat-2", Day: "2026-11-03", Who: entry.WhoSelf, Quote: "Always rinse seed flats before reuse"},
-			{Source: entry.SrcRecording, Ref: "recordings/flat-3", Day: "2026-11-18", Who: entry.WhoSelf, Quote: "Use warm water on seed flats"},
-			{Source: entry.SrcChat, Ref: "chats/flat-4", Day: "2026-12-08", Who: entry.WhoSelf, Quote: "Remember warm water rinse for flats"},
+			{Source: entry.SrcChat, Ref: "chats/flat-1", Day: "2026-10-15", Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "Rinse seed flats with warm water first"},
+			{Source: entry.SrcAsk, Ref: "asks/flat-2", Day: "2026-11-03", Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "Always rinse seed flats before reuse"},
+			{Source: entry.SrcRecording, Ref: "recordings/flat-3", Day: "2026-11-18", Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "Use warm water on seed flats"},
+			{Source: entry.SrcChat, Ref: "chats/flat-4", Day: "2026-12-08", Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "Remember warm water rinse for flats"},
 		},
 	}
 	lsBase.Rules["lr-promotable"] = &LedgerRule{
