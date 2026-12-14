@@ -165,8 +165,12 @@ func claimToExitItemWithSource(st *store.State, spec DimSpec, cl PortraitClaim, 
 		ProtectedCore:        (cl.Dimension == entry.PortraitDimGuardrails && cl.Status == entry.PortraitStatusConfirmed) || cl.Dimension == entry.PortraitDimIdentityStage,
 		IsConfirmedHard:      false,
 	}
-	if backing := portraitBackingEntries(st, cl.EvidenceIDs); len(backing) > 0 {
-		effSrc := src.WithLookup(store.EntryLookup(st))
+	var lookup func(string) *entry.Entry
+	if src != nil {
+		lookup = src.Lookup
+	}
+	if backing := portraitBackingEntriesWithLookup(st, cl.EvidenceIDs, lookup); len(backing) > 0 {
+		effSrc := src.WithUncachedLookup(store.EntryLookup(st))
 		res := exitline.ReadingFromEntriesResolved(effSrc, cl.ID, backing, ctx)
 		item.Reading = &res.Reading
 		item.Corrections = res.Corrections
@@ -175,10 +179,16 @@ func claimToExitItemWithSource(st *store.State, spec DimSpec, cl PortraitClaim, 
 }
 
 func portraitBackingEntries(st *store.State, ids []string) []*entry.Entry {
+	return portraitBackingEntriesWithLookup(st, ids, nil)
+}
+
+func portraitBackingEntriesWithLookup(st *store.State, ids []string, lookup func(string) *entry.Entry) []*entry.Entry {
 	if st == nil || len(ids) == 0 {
 		return nil
 	}
-	lookup := store.EntryLookup(st)
+	if lookup == nil {
+		lookup = store.EntryLookup(st)
+	}
 	out := make([]*entry.Entry, 0, len(ids))
 	seen := make(map[string]bool, len(ids))
 	for _, id := range ids {

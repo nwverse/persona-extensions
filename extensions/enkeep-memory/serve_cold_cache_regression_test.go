@@ -43,11 +43,12 @@ func openSyntheticColdState(t *testing.T, count int, asOf string) (*store.Store,
 		stFile.S.Entries[hid] = &entry.Entry{
 			ID:      hid,
 			Text:    fmt.Sprintf("Prefer concise status updates for module %03d", i),
-			Facet:   entry.World,
-			Kind:    entry.KindState,
+			Facet:   entry.Workflow,
+			Kind:    entry.KindRule,
 			Origin:  entry.Behavior,
 			Grain:   entry.Class,
 			Members: []string{cid},
+			Pinned:  i < 5,
 			Status:  entry.Stable,
 			First:   asOf,
 			Last:    asOf,
@@ -238,8 +239,10 @@ func TestServeMemoryPageColdCacheBoundedScansAndConcurrency(t *testing.T) {
 		t.Fatalf("warm memoryPageCtx triggered %d ColdScanHook calls, want 0", warmScans)
 	}
 
-	// Concurrent exitTraces must coalesce via singleflight and release leases.
+	// Concurrent exitTraces must coalesce via singleflight, trigger exactly 1
+	// cold scan on the state passed in, and release leases.
 	scans.Store(0)
+	reopened.S.ColdScanHook = func() { scans.Add(1) }
 	var traceWG sync.WaitGroup
 	for i := 0; i < 3; i++ {
 		traceWG.Add(1)
@@ -249,8 +252,8 @@ func TestServeMemoryPageColdCacheBoundedScansAndConcurrency(t *testing.T) {
 		}()
 	}
 	traceWG.Wait()
-	if got := scans.Load(); got > 1 {
-		t.Fatalf("concurrent exitTraces triggered %d ColdScanHook calls, want <= 1", got)
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("concurrent exitTraces triggered %d ColdScanHook calls, want exactly 1", got)
 	}
 	if refs := store.ScopedEntryLookupLeaseRefs(reopened.S); refs != 0 {
 		t.Fatalf("ScopedEntryLookupLeaseRefs after exitTraces = %d, want 0", refs)

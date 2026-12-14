@@ -240,9 +240,13 @@ func ruleToExitItemWithProjection(st *store.State, r *LedgerRule, ctx settle.Cla
 		ProtectedCore:        r.Status == StatusHard || r.Kind == KindGuardrail,
 		IsConfirmedHard:      entry.IsConfirmedHardLedger(string(r.Status), r.Origin, r.ConfirmedBy, r.HardReason, r.UserEdited),
 	}
-	backing := ledgerBackingEntries(st, r.BaseEvidenceIDs())
+	var lookup func(string) *entry.Entry
+	if src != nil {
+		lookup = src.Lookup
+	}
+	backing := ledgerBackingEntriesWithLookup(st, r.BaseEvidenceIDs(), lookup)
 	if len(backing) > 0 {
-		effSrc := src.WithLookup(store.EntryLookup(st))
+		effSrc := src.WithUncachedLookup(store.EntryLookup(st))
 		res := exitline.ReadingFromEntriesResolved(effSrc, r.ID, backing, ctx)
 		item.Reading = &res.Reading
 		item.Corrections = res.Corrections
@@ -264,10 +268,16 @@ func ruleToExitItemWithProjection(st *store.State, r *LedgerRule, ctx settle.Cla
 }
 
 func ledgerBackingEntries(st *store.State, ids []string) []*entry.Entry {
+	return ledgerBackingEntriesWithLookup(st, ids, nil)
+}
+
+func ledgerBackingEntriesWithLookup(st *store.State, ids []string, lookup func(string) *entry.Entry) []*entry.Entry {
 	if st == nil || len(ids) == 0 {
 		return nil
 	}
-	lookup := store.EntryLookup(st)
+	if lookup == nil {
+		lookup = store.EntryLookup(st)
+	}
 	out := make([]*entry.Entry, 0, len(ids))
 	seen := make(map[string]bool, len(ids))
 	for _, id := range ids {

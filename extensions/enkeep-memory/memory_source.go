@@ -156,9 +156,10 @@ type extrasCacheKey struct {
 }
 
 type exitTraceCacheKey struct {
-	extrasKey extrasCacheKey
-	room      int
-	profile   string // standing profile (legacy | core15 | applicability)
+	extrasKey  extrasCacheKey
+	room       int
+	profile    string // standing profile (legacy | core15 | applicability)
+	wireActive bool
 }
 
 // carrierSnapshots bundles immutable overview and ledger snapshots captured
@@ -1163,9 +1164,9 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	if hook := a.onAfterClaimsSnapshot; hook != nil {
 		hook()
 	}
-	defer attachScopedClaimsCaches(eff, &claimsIn)()
+	wireActive := isApp && a.wireApplicabilityActive()
 	extrasKey, _, _, _, _ := a.buildExtrasKeyWithSnapshots(eff, true, asOfDay, isApp, isApp, memGen, claimsIn, snaps)
-	ek := exitTraceCacheKey{extrasKey: extrasKey, room: room, profile: profile}
+	ek := exitTraceCacheKey{extrasKey: extrasKey, room: room, profile: profile, wireActive: wireActive}
 
 	a.memCacheMu.RLock()
 	if a.memCache.exitValid && a.memCache.exitKey == ek {
@@ -1184,6 +1185,8 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 		}
 		a.memCacheMu.RUnlock()
 
+		defer attachScopedClaimsCaches(eff, &claimsIn)()
+
 		extras := a.buildExtrasWithSnapshots(eff, true, asOfDay, isApp, isApp, memGen, claimsIn, snaps)
 		allocMode := ""
 		if profile != memsrc.StandingProfileLegacy {
@@ -1191,7 +1194,7 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 		}
 		compileOpts := newResidentCompileOptions(asOfDay, allocMode, claimsIn)
 		if isApp {
-			compileOpts.WireApplicabilityActive = a.wireApplicabilityActive()
+			compileOpts.WireApplicabilityActive = wireActive
 		}
 		cands, traces := memsrc.CompileResidentWithOptions(eff, extras, room, compileOpts)
 		traces = a.attachLedgerTombstoneExitTraces(eff, snaps.led, asOfDay, isApp, claimsIn, traces)
