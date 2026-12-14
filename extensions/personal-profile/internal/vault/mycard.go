@@ -44,6 +44,10 @@ func (service *Service) MyCard() (MyCard, error) {
 	if err != nil {
 		return MyCard{}, err
 	}
+	return state.myCard(version)
+}
+
+func (state *snapshot) myCard(version uint64) (MyCard, error) {
 	identity := state.primaryRecord("identity")
 	contact := state.primaryRecord("contact")
 	address := state.primaryRecord("address")

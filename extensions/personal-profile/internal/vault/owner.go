@@ -2,9 +2,11 @@ package vault
 
 import (
 	"cmp"
+	"crypto/rand"
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -26,6 +28,7 @@ type FieldInfo struct {
 	OverrideSensitivity  Sensitivity `json:"override_sensitivity"`
 	EffectiveSensitivity Sensitivity `json:"effective_sensitivity"`
 	MaskedValue          string      `json:"masked_value"`
+	PublicValue          string      `json:"-"` // Only for L1 fields on masked owner projections.
 	PlainValue           string      `json:"plain_value,omitempty"`
 	SourceRecordID       string      `json:"source_record_id,omitempty"`
 	SourceFieldKey       string      `json:"source_field_key,omitempty"`
@@ -97,6 +100,36 @@ func (service *Service) InspectOwner(actor Actor, view View) (OwnerState, error)
 	if err != nil {
 		return OwnerState{}, err
 	}
+	return state.ownerState(version, view.Reveal)
+}
+
+// OwnerOverview projects the list, card and alerts from the same vault revision.
+type OwnerOverview struct {
+	OwnerState
+	Card   MyCard
+	Alerts []ExpiryAlert
+}
+
+func (service *Service) Overview(actor Actor, now time.Time, withinDays int) (OwnerOverview, error) {
+	if actor != ActorOwnerUI {
+		return OwnerOverview{}, ErrForbidden
+	}
+	state, version, err := service.load()
+	if err != nil {
+		return OwnerOverview{}, err
+	}
+	owner, err := state.ownerState(version, false)
+	if err != nil {
+		return OwnerOverview{}, err
+	}
+	card, err := state.myCard(version)
+	if err != nil {
+		return OwnerOverview{}, err
+	}
+	return OwnerOverview{owner, card, state.expiryAlerts(now, withinDays)}, nil
+}
+
+func (state *snapshot) ownerState(version uint64, reveal bool) (OwnerState, error) {
 	out := OwnerState{Version: version}
 	for _, subject := range state.Subjects {
 		out.Subjects = append(out.Subjects, subject)
@@ -106,7 +139,7 @@ func (service *Service) InspectOwner(actor Actor, view View) (OwnerState, error)
 	})
 
 	for _, record := range state.Records {
-		info, err := buildRecordInfo(record, state.Subjects[record.SubjectID].Title, view.Reveal)
+		info, err := buildRecordInfo(record, state.Subjects[record.SubjectID].Title, reveal)
 		if err != nil {
 			return OwnerState{}, err
 		}
@@ -123,7 +156,7 @@ func (service *Service) InspectOwner(actor Actor, view View) (OwnerState, error)
 	})
 
 	for _, profile := range state.Profiles {
-		info, err := buildProfileInfo(profile, state.Records, view.Reveal)
+		info, err := buildProfileInfo(profile, state.Records, reveal)
 		if err != nil {
 			return OwnerState{}, err
 		}
@@ -177,6 +210,11 @@ func buildRecordInfo(record Record, subjectTitle string, reveal bool) (RecordInf
 		}
 		if reveal {
 			fi.PlainValue = item.value
+		} else if item.level == L1 {
+			fi.PublicValue = item.value
+		} else if item.level == L3 && strings.Contains(info.Title, item.value) {
+			// A previously saved title may repeat a field whose level changed.
+			info.Title = "****"
 		}
 		info.Fields = append(info.Fields, fi)
 	}
@@ -384,4 +422,67 @@ func (info RecordInfo) NeedsChatDisclosureConfirmation(fieldKey string, target S
 		return f.EffectiveSensitivity > L1 && nextEffective == L1
 	}
 	return false
+}
+
+// RecordEdit contains only editable data. A masked client sends changed
+// fields, leaving omitted values and sensitivity overrides in the vault.
+type RecordEdit struct {
+	ID         string            `json:"id"`
+	TemplateID string            `json:"template_id"`
+	SubjectID  string            `json:"subject_id"`
+	Title      *string           `json:"title"`
+	Pinned     *bool             `json:"pinned"`
+	Fields     map[string]string `json:"fields"`
+}
+
+func (service *Service) EditRecord(actor Actor, expectedVersion uint64, edit RecordEdit) (string, uint64, error) {
+	if actor != ActorOwnerUI {
+		return "", 0, ErrForbidden
+	}
+	state, err := service.loadAt(expectedVersion)
+	if err != nil {
+		return "", 0, err
+	}
+	record := state.Records[edit.ID]
+	if edit.ID == "" {
+		record = Record{ID: "rec_" + rand.Text(), TemplateID: edit.TemplateID, Fields: map[string]string{}}
+		if edit.SubjectID == "" {
+			state.ensureSelf()
+			record.SubjectID = selfID
+		}
+	} else if record.ID == "" {
+		return "", 0, ErrNotFound
+	} else if edit.TemplateID != "" && edit.TemplateID != record.TemplateID {
+		return "", 0, ErrInvalid
+	}
+	if edit.SubjectID != "" {
+		record.SubjectID = edit.SubjectID
+	}
+	if edit.Pinned != nil {
+		record.Pinned = *edit.Pinned
+	}
+	if edit.Title != nil {
+		record.Title = strings.TrimSpace(*edit.Title)
+		record.AutoTitle = record.Title == ""
+	}
+	for key, value := range edit.Fields {
+		if v := strings.TrimSpace(value); v != "" {
+			record.Fields[key] = v
+		} else {
+			delete(record.Fields, key)
+		}
+	}
+	if record.TemplateID == "address" && record.Fields["postal_code"] == "" {
+		if code := LookupCityPostalCode(record.Fields["province"], record.Fields["city"]); code != "" {
+			record.Fields["postal_code"] = code
+		}
+	}
+	if err := state.putRecord(actor, record, service.now().UTC()); err != nil {
+		return "", 0, err
+	}
+	if err := state.validate(); err != nil {
+		return "", 0, err
+	}
+	version, err := service.commit(state, expectedVersion, actor, "save_record")
+	return record.ID, version, err
 }

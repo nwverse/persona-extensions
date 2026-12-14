@@ -23,6 +23,10 @@ func (service *Service) ExpiryAlerts(now time.Time, withinDays int) ([]ExpiryAle
 	if err != nil {
 		return nil, err
 	}
+	return state.expiryAlerts(now, withinDays), nil
+}
+
+func (state *snapshot) expiryAlerts(now time.Time, withinDays int) []ExpiryAlert {
 	if withinDays <= 0 {
 		withinDays = 90
 	}
@@ -37,7 +41,7 @@ func (service *Service) ExpiryAlerts(now time.Time, withinDays int) ([]ExpiryAle
 	slices.SortFunc(alerts, func(left, right ExpiryAlert) int {
 		return cmp.Or(cmp.Compare(left.DaysLeft, right.DaysLeft), cmp.Compare(left.RecordID, right.RecordID))
 	})
-	return alerts, nil
+	return alerts
 }
 
 func expiryAlert(record Record, today time.Time, withinDays int) (ExpiryAlert, bool) {

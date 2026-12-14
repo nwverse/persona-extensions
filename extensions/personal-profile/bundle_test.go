@@ -1,0 +1,393 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/vault"
+	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/exttest"
+	"github.com/nwverse/persona/sdk/go/wire"
+)
+
+func testBundle(t *testing.T, seed func(*vault.Service)) *vaultApp {
+	t.Helper()
+	app := newVaultApp()
+	app.configure(t.Context(), t.TempDir(), testVaultKey, "en", nil)
+	open, _ := app.snapshot()
+	if seed != nil {
+		seed(open.service)
+	}
+	return app
+}
+
+func queryData(t *testing.T, app *vaultApp, name, params string) string {
+	t.Helper()
+	res, err := app.bundleQuery(t.Context(), &ext.QueryRequest{UIQueryParams: wire.UIQueryParams{Query: name, Params: json.RawMessage(params), ViewerDeviceID: testDeviceID}})
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return string(res.Data)
+}
+
+func runAction(t *testing.T, app *vaultApp, name, params string, device wire.ViewerDeviceID) (*wire.UIBundleActionResult, error) {
+	t.Helper()
+	return app.bundleAction(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{Action: name, Params: json.RawMessage(params), ViewerDeviceID: device}})
+}
+
+func mustAction(t *testing.T, app *vaultApp, name, params string) *wire.UIBundleActionResult {
+	t.Helper()
+	res, err := runAction(t, app, name, params, testDeviceID)
+	if err != nil || res == nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return res
+}
+
+func rejectAction(t *testing.T, app *vaultApp, name, params, code string) {
+	t.Helper()
+	res, err := runAction(t, app, name, params, testDeviceID)
+	var rpc *ext.Error
+	if res != nil || !errors.As(err, &rpc) || rpc.Code != code {
+		t.Fatalf("%s: expected %s, got %v", name, code, err)
+	}
+}
+
+func TestBundleMaskedQueries(t *testing.T) {
+	app := testBundle(t, seedSampleVault(t))
+	app.now = func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
+	open, _ := app.snapshot()
+	initial, err := open.service.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := initial.Version
+	for _, record := range []vault.Record{
+		{ID: "doc", Title: "Passport PRIVATE-DOCUMENT", SubjectID: "subj_self", TemplateID: "document", Fields: map[string]string{"doc_type": "Passport", "doc_number": "PRIVATE-DOCUMENT", "expiry_date": "2026-04-01"}},
+		{ID: "later", SubjectID: "subj_self", TemplateID: "document", Fields: map[string]string{"doc_number": "AFTER-WINDOW", "expiry_date": "2026-04-02"}},
+		{ID: "bank", SubjectID: "subj_self", TemplateID: "bank_card", Fields: map[string]string{"card_number": "PRIVATE-CARD"}},
+		{ID: "custom", SubjectID: "subj_self", TemplateID: "custom", Fields: map[string]string{"entries": "Label: PRIVATE-CUSTOM"}},
+	} {
+		var err error
+		version, err = open.service.Save(vault.ActorOwnerUI, version, vault.Change{Record: &record})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, change := range []vault.SensitivityChange{
+		{RecordID: "custom", FieldKey: "entries", Level: vault.L3},
+		{RecordID: "rec_id", FieldKey: "name", Level: vault.L3},
+		{RecordID: "rec_phone", FieldKey: "phone", Level: vault.L3},
+	} {
+		var err error
+		version, err = open.service.SetSensitivity(vault.ActorOwnerUI, version, change)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	overview := queryData(t, app, "overview", "{}")
+	var o bundleOverview
+	if err := json.Unmarshal([]byte(overview), &o); err != nil {
+		t.Fatal(err)
+	}
+	if o.Status != "ready" || o.KeyMode != "manual_key" || o.Locale != "en" || o.Version != version || len(o.Records) != 8 || o.Counts["document"] != 2 || len(o.Templates) != 10 || len(o.Subjects) != 2 || len(o.ExpiryAlerts) != 1 || o.ExpiryAlerts[0].DaysLeft != 90 || o.MyCard.IdentityID != "rec_id" || len(o.MyCard.Fields) == 0 {
+		t.Fatal("incomplete overview")
+	}
+	verify := func(data string) {
+		t.Helper()
+		for _, value := range []string{"PRIVATE-DOCUMENT", "AFTER-WINDOW", "PRIVATE-CARD", "PRIVATE-CUSTOM", "6222000000009999", "示例收件人", "00012345678", "示例路42号8楼", "TEST00001234", "plain_value"} {
+			if strings.Contains(data, value) {
+				t.Fatalf("query disclosed %q", value)
+			}
+		}
+	}
+	verify(overview)
+	for _, record := range o.Records {
+		raw := queryData(t, app, "record", fmt.Sprintf(`{"id":%q}`, record.ID))
+		verify(raw)
+		var r bundleRecord
+		if json.Unmarshal([]byte(raw), &r) != nil || r.ID != record.ID || r.Subject.ID != record.SubjectID || r.Version != version || len(r.Fields) == 0 {
+			t.Fatal("missing record data")
+		}
+		for _, f := range r.Fields {
+			if f.Sensitive != (f.Level == vault.L3) || f.Copyable == f.Sensitive || f.Display == "" {
+				t.Fatal("incorrect field projection")
+			}
+			if f.Level == vault.L3 && !strings.Contains(f.Display, "****") {
+				t.Fatal("L3 field without mask")
+			}
+			if f.Key == "title" && f.Display != "示例科技有限公司" {
+				t.Fatal("missing L1 plaintext")
+			}
+		}
+		if r.ID == "rec_inv" && (len(r.Presets) < 2 || !strings.Contains(raw, "invoice_full")) {
+			t.Fatal("missing presets")
+		}
+	}
+	for _, input := range [][2]string{{"record", "{}"}, {"record", `{"id":"doc","reveal":true}`}, {"record", `{"id":"missing"}`}, {"overview", `{"id":"doc"}`}, {"unknown", "{}"}} {
+		if res, err := app.bundleQuery(t.Context(), &ext.QueryRequest{UIQueryParams: wire.UIQueryParams{Query: input[0], Params: json.RawMessage(input[1])}}); err == nil || res != nil {
+			t.Fatal("invalid query accepted")
+		}
+	}
+}
+
+func TestBundleCopyAndReveal(t *testing.T) {
+	app := testBundle(t, seedSampleVault(t))
+	for _, tc := range []struct{ name, params, want string }{
+		{"copy_field", `{"id":"rec_phone","field":"phone"}`, "00012345678"},
+		{"copy_bundle", `{"id":"rec_addr","recipe":"delivery_full"}`, "示例收件人 00012345678 北京市北京市朝阳区示例路42号8楼"},
+		{"copy_bundle", `{"id":"rec_addr","fields":["phone","detail"]}`, "00012345678 示例路42号8楼"},
+	} {
+		res := mustAction(t, app, tc.name, tc.params)
+		var data struct{ Text string }
+		if json.Unmarshal(res.Data, &data) != nil || data.Text != tc.want || res.ProtectedCopy != nil {
+			t.Errorf("wrong result for %s", tc.name)
+		}
+	}
+	for _, params := range []string{`{"id":"rec_inv","field":"bank_account"}`, `{"id":"rec_inv","fields":["title","bank_account"]}`, `{"id":"rec_inv","recipe":"invoice_full"}`} {
+		name := "copy_bundle"
+		if strings.Contains(params, `"field"`) {
+			name = "copy_field"
+		}
+		res, err := runAction(t, app, name, params, testDeviceID)
+		if res != nil || err == nil || !strings.Contains(err.Error(), "copy_sensitive") {
+			t.Fatal("ordinary copy allowed L3")
+		}
+		if res, err := runAction(t, app, "copy_sensitive", params, ""); res != nil || err == nil {
+			t.Fatal("protected copy allowed an unknown device")
+		}
+		res = mustAction(t, app, "copy_sensitive", params)
+		c := res.ProtectedCopy
+		if c == nil || c.ClearAfterSeconds != 60 || c.Label == "" || c.Toast == "" || !strings.Contains(c.Value, "6222000000009999") || res.Data != nil || res.View != nil {
+			t.Fatal("missing host-only copy")
+		}
+		res.ProtectedCopy = nil
+		raw, _ := json.Marshal(res)
+		if strings.Contains(string(raw), "6222000000009999") {
+			t.Fatal("copy leaked outside protected_copy")
+		}
+	}
+	for _, name := range []string{"copy_field", "copy_bundle", "copy_sensitive", "reveal_sensitive"} {
+		rejectAction(t, app, name, `{"id":"rec_inv","field":"bank_account","viewer_device_id":"dev_0123456789ab"}`, "invalid")
+	}
+	if res, err := runAction(t, app, "reveal_sensitive", `{"id":"rec_inv"}`, "invalid"); res != nil || err == nil {
+		t.Fatal("unverified reveal")
+	}
+	reveal := mustAction(t, app, "reveal_sensitive", `{"id":"rec_inv"}`)
+	if !strings.Contains(string(reveal.Data), "6222000000009999") || strings.Contains(string(reveal.Data), "示例收件人") || strings.Contains(queryData(t, app, "record", `{"id":"rec_inv"}`), "6222000000009999") {
+		t.Fatal("reveal did not stay scoped to one response")
+	}
+}
+
+func TestBundleRegistration(t *testing.T) {
+	app := newVaultApp()
+	p := programWithApp(app)
+	page := p.UI["personal-profile"]
+	fallback := p.UI["declarative"]
+	if page.BundleAction != nil || page.Query == nil || page.Action == nil || fallback.BundleAction != nil || fallback.Query != nil || fallback.Action == nil || fallback.Render == nil {
+		t.Fatal("both pages must remain declarative until the privileged bundle ships")
+	}
+	// Simulate the PR 2 switch through SDK dispatch without changing the manifest.
+	page.BundleAction = app.bundleAction
+	p.UI["personal-profile"] = page
+	h := exttest.StartWith(t, manifest, exttest.Serve(t, p), func(init *wire.InitializeParams) { init.Secrets = map[string]string{"vault_key": testVaultKey} })
+	var result wire.UIQueryResult
+	query := wire.UIQueryParams{Contribution: "personal-profile", Query: "overview", Placement: wire.PlacementNavPage, Size: wire.SizeFull, UIVersion: 18, Locale: "zh-Hans"}
+	if err := h.Call("ui.query", query, &result); err != nil || !strings.Contains(string(result.Data), "zh-Hans") {
+		t.Fatal("query RPC", err)
+	}
+	var receipt wire.UIBundleActionResult
+	action := wire.UIParams{Contribution: query.Contribution, Placement: query.Placement, Size: query.Size, UIVersion: 18, Action: "save_mycard", Params: json.RawMessage(`{"version":0,"name":"Sample"}`), ViewerDeviceID: testDeviceID}
+	if err := h.Call("ui.action", action, &receipt); err != nil || !strings.Contains(string(receipt.Data), `"version":1`) {
+		t.Fatal("action RPC", err)
+	}
+}
+
+func TestBundleConcurrentWrites(t *testing.T) {
+	app := testBundle(t, nil)
+	var wg sync.WaitGroup
+	results := make(chan error, 2)
+	for range 2 {
+		wg.Go(func() {
+			_, err := runAction(t, app, "save_record", `{"version":0,"template_id":"contact","fields":{"email":"test@example.com"}}`, testDeviceID)
+			results <- err
+		})
+	}
+	wg.Wait()
+	close(results)
+	success := 0
+	for err := range results {
+		if err == nil {
+			success++
+			continue
+		}
+		var rpc *ext.Error
+		if !errors.As(err, &rpc) || rpc.Code != "conflict" {
+			t.Fatal(err)
+		}
+	}
+	if success != 1 {
+		t.Fatal("exactly one write must win")
+	}
+}
+
+func TestBundleEditLifecycle(t *testing.T) {
+	app := testBundle(t, nil)
+	write := func(name, params string, version uint64) string {
+		t.Helper()
+		res := mustAction(t, app, name, params)
+		var receipt bundleReceipt
+		if err := json.Unmarshal(res.Data, &receipt); err != nil || receipt.Version != version || res.Toast == "" {
+			t.Fatalf("bad receipt for %s: %v", name, err)
+		}
+		return receipt.ID
+	}
+	write("save_mycard", `{"version":0,"name":"Sample","display_name":"Public","phone":"00012345678"}`, 1)
+	write("save_mycard", `{"version":1,"name":"Updated"}`, 2)
+	var o bundleOverview
+	if err := json.Unmarshal([]byte(queryData(t, app, "overview", "")), &o); err != nil || !strings.Contains(o.MyCard.PublicSummary, "000****5678") || !strings.Contains(o.MyCard.PublicSummary, "Public") {
+		t.Fatal("card update discarded omitted fields")
+	}
+	rejectAction(t, app, "save_mycard", `{"version":1,"name":"Stale"}`, "conflict")
+	subject := write("save_subject", `{"version":2,"kind":"person","title":"Test"}`, 3)
+	write("save_subject", fmt.Sprintf(`{"version":3,"id":%q,"kind":"organization","title":"Office"}`, subject), 4)
+	record := write("save_record", fmt.Sprintf(`{"version":4,"template_id":"custom","subject_id":%q,"fields":{"category":"Team","entries":"Code: PRIVATE-CUSTOM"}}`, subject), 5)
+	if record == "" || subject == "" {
+		t.Fatal("missing IDs")
+	}
+	rejectAction(t, app, "delete_subject", fmt.Sprintf(`{"version":5,"id":%q}`, subject), "in_use")
+	write("update_sensitivity", fmt.Sprintf(`{"version":5,"id":%q,"field":"entries","level":3}`, record), 6)
+	write("save_record", fmt.Sprintf(`{"version":6,"id":%q,"pinned":true,"fields":{"category":"Edited"}}`, record), 7)
+	q := fmt.Sprintf(`{"id":%q}`, record)
+	raw := queryData(t, app, "record", q)
+	if !strings.Contains(raw, "Edited") || !strings.Contains(raw, "Office") || strings.Contains(raw, "PRIVATE-CUSTOM") || !strings.Contains(raw, `"sensitive":true`) {
+		t.Fatal("record edit lost masking, metadata or subject")
+	}
+	selection := fmt.Sprintf(`{"id":%q,"field":"entries"}`, record)
+	rejectAction(t, app, "copy_field", selection, "sensitive")
+	if res := mustAction(t, app, "copy_sensitive", selection); res.ProtectedCopy == nil || !strings.Contains(res.ProtectedCopy.Value, "PRIVATE-CUSTOM") || res.Data != nil {
+		t.Fatal("edited record lost a protected field")
+	}
+	rejectAction(t, app, "update_sensitivity", fmt.Sprintf(`{"version":7,"id":%q,"field":"entries","level":1}`, record), "confirmation_required")
+	write("update_sensitivity", fmt.Sprintf(`{"version":7,"id":%q,"field":"entries","level":1,"confirmed":true}`, record), 8)
+	if !strings.Contains(queryData(t, app, "record", q), "PRIVATE-CUSTOM") {
+		t.Fatal("L1 level not applied")
+	}
+	write("delete_record", fmt.Sprintf(`{"version":8,"id":%q}`, record), 9)
+	write("delete_subject", fmt.Sprintf(`{"version":9,"id":%q}`, subject), 10)
+	if raw := queryData(t, app, "overview", ""); strings.Contains(raw, record) || strings.Contains(raw, subject) {
+		t.Fatal("deleted items still present")
+	}
+}
+
+func TestBundleSecurityAndIdleLock(t *testing.T) {
+	app := testBundle(t, nil)
+	now := time.Now()
+	app.now = func() time.Time { return now }
+	check := func(status, mode string) {
+		t.Helper()
+		raw := queryData(t, app, "overview", "{}")
+		var o bundleOverview
+		if json.Unmarshal([]byte(raw), &o) != nil || o.Status != status || o.KeyMode != mode || strings.Contains(raw, "test-pass") || status != "ready" && (o.MyCard != nil || len(o.Records) > 0 || len(o.Subjects) > 0) {
+			t.Fatalf("incorrect overview for %s/%s", status, mode)
+		}
+	}
+	mustAction(t, app, "save_mycard", `{"version":0,"name":"Example"}`)
+	rejectAction(t, app, "security_action", `{"operation":"enable_passphrase","new_passphrase":"test-pass-one","confirm_passphrase":"test-pass-one"}`, "invalid")
+	mustAction(t, app, "security_action", `{"operation":"enable_passphrase","new_passphrase":"test-pass-one","confirm_passphrase":"test-pass-one","confirmed":true}`)
+	check("ready", "passphrase")
+	now = now.Add(14 * time.Minute)
+	check("ready", "passphrase")
+	now = now.Add(time.Minute)
+	check("locked_passphrase", "passphrase")
+	if res, err := app.bundleQuery(t.Context(), &ext.QueryRequest{UIQueryParams: wire.UIQueryParams{Query: "record", Params: json.RawMessage(`{"id":"any"}`)}}); res != nil || err == nil {
+		t.Fatal("locked record query")
+	}
+	for _, name := range []string{"save_mycard", "copy_sensitive", "copy_bundle", "reveal_sensitive", "delete_record", "security_action"} {
+		rejectAction(t, app, name, "{}", "locked")
+	}
+	rejectAction(t, app, "unlock", `{"passphrase":"test-pass-bad"}`, "invalid_key")
+	mustAction(t, app, "unlock", `{"passphrase":"test-pass-one"}`)
+	mustAction(t, app, "security_action", `{"operation":"change_passphrase","current_passphrase":"test-pass-one","new_passphrase":"test-pass-two","confirm_passphrase":"test-pass-two","confirmed":true}`)
+	mustAction(t, app, "lock", "{}")
+	check("locked_passphrase", "passphrase")
+	rejectAction(t, app, "unlock", `{"passphrase":"test-pass-one"}`, "invalid_key")
+	mustAction(t, app, "unlock", `{"passphrase":"test-pass-two"}`)
+	mustAction(t, app, "security_action", `{"operation":"disable_passphrase","current_passphrase":"test-pass-two","confirmed":true}`)
+	check("ready", "manual_key")
+	app.configure(t.Context(), t.TempDir(), "", "en", nil)
+	check("needs_key", "manual_key")
+	h := keyHost{}
+	app = h.start(t, t.TempDir(), "")
+	check("ready", "host_secret")
+}
+
+func TestBundleRejectsMalformedAndOversizedRequests(t *testing.T) {
+	app := testBundle(t, nil)
+	for _, tc := range [][2]string{
+		{"unknown", "{}"}, {"save_record", "null"}, {"delete_record", "{}"}, {"delete_subject", "{}"}, {"save_subject", "{}"},
+		{"save_mycard", `{"name":"Test","name":"Test"}`},
+		{"save_record", `{"template_id":"contact","fields":{"email":"test@example.com"},"sensitivity":1}`},
+		{"copy_field", `{"id":"id","field":"name","recipe":"phone_only"}`},
+		{"copy_bundle", `{"id":"id","fields":["phone"],"recipe":"phone_only"}`},
+		{"copy_sensitive", `{"id":"id"}`}, {"update_sensitivity", `{"id":"id"}`},
+		{"security_action", `{"operation":"reset","confirmed":true}`},
+	} {
+		rejectAction(t, app, tc[0], tc[1], "invalid")
+	}
+	res := mustAction(t, app, "save_record", fmt.Sprintf(`{"template_id":"document","fields":{"doc_number":%q}}`, strings.Repeat("测", 1400)))
+	var receipt bundleReceipt
+	if err := json.Unmarshal(res.Data, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	rejectAction(t, app, "copy_sensitive", fmt.Sprintf(`{"id":%q,"field":"doc_number"}`, receipt.ID), "too_large")
+}
+
+// Pause after decryption, then lock before a result can leave the process.
+type lockAfterRead struct {
+	vault.SnapshotStore
+	lock func() bool
+}
+
+func (s lockAfterRead) Load() ([]byte, uint64, bool, error) {
+	raw, version, exists, err := s.SnapshotStore.Load()
+	s.lock()
+	return raw, version, exists, err
+}
+
+func TestBundleLockDuringRead(t *testing.T) {
+	app := testBundle(t, seedSampleVault(t))
+	const pass = "test-read-guard"
+	if err := app.enablePassphrase(pass); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"overview", "record", "copy_field", "copy_sensitive", "reveal_sensitive"} {
+		t.Run(action, func(t *testing.T) {
+			app.state.service = vault.NewService(lockAfterRead{app.state.store, app.lockNow})
+			switch action {
+			case "overview", "record":
+				p := wire.UIQueryParams{Query: action}
+				if action == "record" {
+					p.Params = json.RawMessage(`{"id":"rec_inv"}`)
+				}
+				if res, err := app.bundleQuery(t.Context(), &ext.QueryRequest{UIQueryParams: p}); err == nil || res != nil {
+					t.Fatal("query returned data after lock")
+				}
+			case "copy_field":
+				rejectAction(t, app, action, `{"id":"rec_phone","field":"phone"}`, "locked")
+			case "copy_sensitive":
+				rejectAction(t, app, action, `{"id":"rec_inv","field":"bank_account"}`, "locked")
+			case "reveal_sensitive":
+				rejectAction(t, app, action, `{"id":"rec_inv"}`, "locked")
+			}
+			if _, err := app.unlock(pass); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

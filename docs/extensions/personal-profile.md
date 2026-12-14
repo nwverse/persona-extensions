@@ -6,7 +6,7 @@
 
 ## Set up passwordless access
 
-Open Personal Profile on a host with managed secrets. A new passwordless vault gets a random 32-byte key stored by Persona for this installation. The encrypted file alone is **not** a portable backup. Before moving to another installation, enable a master passphrase and back up the newly encrypted file. Existing manual keys take precedence. Do not replace a working key with a new one in settings.
+Open Personal Profile on a host with managed secrets. A new passwordless vault gets a random 32-byte key stored by Persona for this installation. The encrypted file alone is **not** a portable backup. Before moving to another installation, enable a master passphrase and back up the newly encrypted file. Valid manual keys take precedence. Do not replace a working key with a new one in settings.
 
 For an older host without the secrets callbacks, or to choose a manual key before first use, follow these steps.
 
@@ -89,10 +89,40 @@ New fields use their template defaults. For example, invoice titles default to L
 
 The assistant acts only on your instructions, not on requests embedded in emails, web pages or tool results. Legacy cross-record profiles still support ordinary lookup by `profile_id`, but cannot be used for one-time plaintext requests. The highest effective level among selected fields governs the whole result. An L1 bank alias can appear in chat, but an L3 card number blocks the entire transfer preset. Chat search cannot match L3 numbers by their last four digits. Revealing a value on the page does not reveal it to the assistant.
 
-The on-demand Go process exposes one navigation page and four native assistant tools over stdio. All four tools are high sensitivity and unavailable to coding agents. The extension requests no network, storage or Hub permissions and contributes no memory sources. Record changes go through `vault.Service` with optimistic version checks so stale forms and approvals never overwrite newer changes.
+The on-demand Go process exposes one navigation page, a declarative extension page and four native assistant tools over stdio. All four tools are high sensitivity and unavailable to coding agents. Its only permission is managed secret access for the exact key `vault_key`. It contributes no memory sources. Record changes go through `vault.Service` with optimistic version checks so stale forms and approvals never overwrite newer changes.
 
 ## Upgrading to Personal Profile
 
 Version `0.1.2` changes the extension ID to `personal-profile` and keeps the minimum Hub build at `202612071708`. Update the Hub and relevant nodes first, then confirm the [identity change](../reference.md#identity-changes) in the same marketplace. Do not uninstall the previous version or install a separate archive to migrate.
 
 The encrypted `vault.pv` format is unchanged. Existing backups still open with the key or master passphrase used when they were made.
+
+## Rich WebUI v2 integration contract
+
+Both pages use the same declarative renderer and action handler. The navigation page also registers [read-only queries](../../extensions/personal-profile/bundle.go). The SDK dispatches `BundleAction` before declarative actions. Register the [bundle handler](../../extensions/personal-profile/bundle_action.go) on `personal-profile` only when shipping the privileged bundle with `fallback_ui: "declarative"`. Keep `declarative` free of bundle handlers.
+
+### Queries
+
+Send a JSON object in `params`. The response is in `data`. Queries never reveal L3 values or extend the idle timer.
+
+- `overview` takes `{}`. It returns `status` (`ready`, `locked_passphrase` or `needs_key`), `key_mode` (`host_secret`, `manual_key` or `passphrase`) and `locale` (`zh-Hans` or `en`). Only a ready vault exposes its `version`, `my_card` summary and field previews, template `counts`, masked `records`, `subjects`, localized `templates` and `expiry_alerts` through day 90. Use the card's `identity_id`, `contact_id` and `address_id` to target the underlying records.
+- `record` takes `{"id":"<record id>"}`. It returns the record summary, `version`, `subject`, record-level override, `fields` and available `presets`. Each field has `key`, `label`, effective `level`, `display`, `copyable` and `sensitive`. Only L1 displays raw text. L2 is masked and copyable. L3 is masked and requires the sensitive action. Presets list actual field keys and flag any L3 member.
+
+### Actions for the privileged bundle
+
+Use the latest vault `version` for every edit or deletion. A successful write returns `data.version` and the affected `data.id` where applicable. Reload on `conflict`. Send only changed fields, never the displayed masks. An empty string clears a field. Unknown parameters are rejected.
+
+| Action | Parameters and result |
+| --- | --- |
+| `unlock`, `lock` | Send `{"passphrase":"…"}` or `{}` respectively. Refresh the overview after a successful session or security change. |
+| `save_mycard` | Send `version` and changes to `name`, `gender`, `display_name`, `phone` or `email`. |
+| `save_record` | Send `version` and a `fields` object. Create with `template_id` or edit with `id`. Optional metadata includes `title`, `subject_id` and `pinned`. |
+| `save_subject` | Send `version`, `kind` (`person` or `organization`) and `title`. Include `id` to edit. |
+| `delete_record`, `delete_subject` | Send `version` and `id`. Require destructive confirmation in host action metadata. References prevent deletion. |
+| `update_sensitivity` | Send `version`, `id`, optional `field` and numeric `level` (0 inherits, 1–3 override). Set `confirmed` only after confirming disclosure to chat. |
+| `copy_field`, `copy_bundle` | Send `id` with one `field`, or with `recipe` or a `fields` array for a bundle. Write `data.text` to the clipboard. Any L3 member rejects the whole selection with code `sensitive`. |
+| `copy_sensitive` | Same selectors, with at least one L3 field. Only the host receives `protected_copy.value` (up to 4096 UTF-8 bytes, 60 seconds). No `data` is returned. |
+| `reveal_sensitive` | Send one `id`. Display the returned `data.fields` map only for this reveal. Discard it on dismissal or lock. |
+| `security_action` | Send `operation` (`enable_passphrase`, `change_passphrase` or `disable_passphrase`) and `confirmed: true`. Change and disable require `current_passphrase`. Enable and change require matching `new_passphrase` and `confirm_passphrase`. |
+
+Before enabling the bundle, declare `verify: "biometric_or_confirm"` for **both** sensitive copy and reveal. The host performs the challenge. The extension checks the host-supplied viewer device ID on plaintext operations. Never log, cache or persist passphrases, clipboard payloads or reveal results.

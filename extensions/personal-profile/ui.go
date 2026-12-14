@@ -692,20 +692,12 @@ func (app *vaultApp) renderState(open openResult, request *ext.UIRequest, st pag
 		return app.renderBlockedView(open, l)
 	}
 	svc := open.service
-	owner, err := svc.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI})
+	overview, err := svc.Overview(vault.ActorOwnerUI, app.currentTime(), expiryAlertWindowDays)
 	if err != nil {
 		return app.renderBlockedView(openResult{status: classifyStoreError(err), vaultExists: true}, l)
 	}
-	card, err := svc.MyCard()
-	if err != nil {
-		return app.renderBlockedView(openResult{status: classifyStoreError(err), vaultExists: true}, l)
-	}
+	owner, card, alerts := overview.OwnerState, overview.Card, overview.Alerts
 	st.Version = owner.Version
-
-	var alerts []vault.ExpiryAlert
-	if list, err := svc.ExpiryAlerts(app.currentTime(), expiryAlertWindowDays); err == nil {
-		alerts = list
-	}
 	alertMap := make(map[string]vault.ExpiryAlert, len(alerts))
 	for _, a := range alerts {
 		alertMap[a.RecordID] = a
@@ -1366,7 +1358,7 @@ func (app *vaultApp) renderMyCardDetail(
 			return
 		}
 		field, ok := cardField(owner, card, key)
-		if !ok || owner.Version != card.Version || field.EffectiveSensitivity == vault.L3 {
+		if !ok || field.EffectiveSensitivity == vault.L3 {
 			preview = "****"
 		}
 		row := wire.Component{Type: wire.ComponentRow, Key: "mc-row-" + key, Title: title, Value: preview}
@@ -1376,7 +1368,7 @@ func (app *vaultApp) renderMyCardDetail(
 				chips = append(chips, chipPair{title, text})
 			}
 		}
-		if native && ok && owner.Version == card.Version {
+		if native && ok {
 			addRowCopy(&row, text, field.EffectiveSensitivity, l)
 		}
 		rows = append(rows, row)
