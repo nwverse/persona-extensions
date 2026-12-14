@@ -101,8 +101,8 @@ func TestPeoplePortraitExportAndPoolBuildZeroColdScan(t *testing.T) {
 	st.S.Entries["oak-summary"] = &entry.Entry{
 		ID: "oak-summary", Facet: entry.People, Grain: entry.Abstract,
 		Person: pOak, Part: people.PartPortraitSummary, Type: "portrait_summary",
-		Text:    "Oak Gardener focuses on reliable greenhouse seedling care (for reference only).",
-		Members: []string{"oak-cold-fact-ok", "shared-cold-note-ok"},
+		Text:     "Oak Gardener focuses on reliable greenhouse seedling care (for reference only).",
+		Members:  []string{"oak-cold-fact-ok", "shared-cold-note-ok"},
 		Inferred: true, Origin: entry.Behavior, Status: entry.Stable,
 		First: "2026-07-10", Last: asOf, Count: 2,
 	}
@@ -117,8 +117,8 @@ func TestPeoplePortraitExportAndPoolBuildZeroColdScan(t *testing.T) {
 	st.S.Entries["maple-summary-members"] = &entry.Entry{
 		ID: "maple-summary-members", Facet: entry.People, Grain: entry.Abstract,
 		Person: pMaple, Part: people.PartPortraitSummary, Type: "portrait_summary",
-		Text:    "Maple Baker summary referencing an excluded oven note (for reference only).",
-		Members: []string{"maple-cold-fact-blocked"},
+		Text:     "Maple Baker summary referencing an excluded oven note (for reference only).",
+		Members:  []string{"maple-cold-fact-blocked"},
 		Inferred: true, Origin: entry.Behavior, Status: entry.Stable,
 		First: "2026-07-12", Last: asOf, Count: 1,
 	}
@@ -141,8 +141,8 @@ func TestPeoplePortraitExportAndPoolBuildZeroColdScan(t *testing.T) {
 	st.S.Entries["cedar-summary-cold-blocked"] = &entry.Entry{
 		ID: "cedar-summary-cold-blocked", Facet: entry.People, Grain: entry.Abstract,
 		Person: pCedar, Part: people.PartPortraitSummary, Type: "portrait_summary",
-		Text:    "Cedar Potter summary backed by an excluded non-person cold member (for reference only).",
-		Members: []string{"cedar-cold-nonperson-blocked"},
+		Text:     "Cedar Potter summary backed by an excluded non-person cold member (for reference only).",
+		Members:  []string{"cedar-cold-nonperson-blocked"},
 		Inferred: true, Origin: entry.Behavior, Status: entry.Stable,
 		First: "2026-08-01", Last: asOf, Count: 1,
 	}

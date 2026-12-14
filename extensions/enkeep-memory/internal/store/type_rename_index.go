@@ -11,7 +11,7 @@ import (
 const maxTypeRenameHops = 8
 
 type facetRenameEntry struct {
-	first    *entry.TypeDef    // typed pointer to &defs[0] prevents GC address reuse (ABA)
+	first    *entry.TypeDef // typed pointer to &defs[0] prevents GC address reuse (ABA)
 	len      int
 	resolved map[string]string // norm.Q(oldName) -> norm.Q(finalTarget); nil when facet has no renames
 }
