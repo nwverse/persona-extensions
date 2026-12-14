@@ -46,6 +46,7 @@ const (
 var errVaultKeyNotConfigured = errors.New("vault_key is not configured")
 
 type pageState struct {
+	Sheet          bool     `json:"sheet,omitempty"`
 	Screen         string   `json:"sc,omitempty"`
 	Query          string   `json:"q,omitempty"`
 	ID             string   `json:"id,omitempty"`
@@ -322,6 +323,9 @@ func (app *vaultApp) action(ctx context.Context, request *ext.UIRequest) (*wire.
 	case "open_mycard":
 		st = pageState{Screen: screenMyCard, Query: st.Query}
 	case "back":
+		if st.Sheet {
+			return &wire.ActionResult{Pop: true}, nil
+		}
 		switch {
 		case arg == "mycard":
 			st = pageState{Screen: screenMyCard, Query: st.Query}
@@ -452,6 +456,13 @@ func (app *vaultApp) action(ctx context.Context, request *ext.UIRequest) (*wire.
 		return nil, &ext.Error{Code: "invalid", Message: "Unknown action"}
 	}
 
+	if request.UIVersion >= 18 && (verb == "nav" || verb == "side") && (st.Screen == screenMyCardEdit || st.Screen == screenRecordForm) {
+		st.Sheet = true
+		return &wire.ActionResult{Push: &wire.Push{UI: "declarative", Presentation: wire.PushPresentationSheet, State: ext.EncodeState(st)}}, nil
+	}
+	if st.Sheet && (verb == "save_record" || verb == "save_mycard") && toast != "" {
+		return &wire.ActionResult{Pop: true, Toast: toast}, nil
+	}
 	view := app.renderState(open, request, st, l)
 	return &wire.ActionResult{View: view, Toast: toast}, nil
 }
@@ -507,7 +518,7 @@ func (app *vaultApp) handleUnlockAction(request *ext.UIRequest, l uiLang) (*wire
 }
 
 func renderPassphraseUnlockView(notice, noticeTone string, autoLocked bool, l uiLang) *wire.View {
-	view := &wire.View{Title: l.appTitle()}
+	view := &wire.View{NoCache: true, Title: l.appTitle()}
 	if notice != "" {
 		view.Sections = append(view.Sections, noticeSection(notice, noticeTone, l))
 	} else if autoLocked {
@@ -666,7 +677,8 @@ func (app *vaultApp) renderBlockedView(open openResult, l uiLang) *wire.View {
 		Action: &wire.Action{ID: "refresh"},
 	})
 	return &wire.View{
-		Title: l.appTitle(),
+		NoCache: true,
+		Title:   l.appTitle(),
 		Sections: []wire.Section{{
 			Key:    "blocked-section",
 			Footer: footer,
@@ -702,14 +714,17 @@ func (app *vaultApp) renderState(open openResult, request *ext.UIRequest, st pag
 	// Build Left Pane (PaneSide): navigation, My Card, pinned, 3 calm groups, legacy profiles if any, utilities.
 	var searchHits []vault.Hit
 	var searchErr bool
-	if st.Query != "" {
+	if !st.Sheet && st.Query != "" {
 		if res, err := svc.Search(st.Query, vault.ChannelOwnerUI); err == nil {
 			searchHits = res.Hits
 		} else {
 			searchErr = true
 		}
 	}
-	sideSections := app.renderSidePane(open, owner, card, alertMap, searchHits, searchErr, &st, l)
+	var sideSections []wire.Section
+	if !st.Sheet {
+		sideSections = app.renderSidePane(open, owner, card, alertMap, searchHits, searchErr, &st, l)
+	}
 
 	// Build Right Pane (PaneMain): currently selected screen.
 	var title string
@@ -773,13 +788,23 @@ func (app *vaultApp) renderState(open openResult, request *ext.UIRequest, st pag
 		title = l.appTitle()
 	}
 
+	if request.UIVersion >= 18 {
+		compactFormSections(mainSections)
+	}
+	if st.Sheet {
+		for i := range mainSections {
+			mainSections[i].Pane = ""
+		}
+		return &wire.View{NoCache: true, Title: title, Sections: mainSections, State: ext.EncodeState(st)}
+	}
 	sections := make([]wire.Section, 0, len(sideSections)+len(mainSections))
 	sections = append(sections, sideSections...)
 	sections = append(sections, mainSections...)
 
 	return &wire.View{
-		Title:  title,
-		Layout: wire.LayoutSplit,
+		NoCache: true,
+		Title:   title,
+		Layout:  wire.LayoutSplit,
 		Search: &wire.Search{
 			Placeholder: l.t("搜索资料、地址、快捷词、尾号…", "Search records, regions, keywords, last 4…"),
 			Value:       st.Query,
@@ -813,7 +838,7 @@ func (app *vaultApp) renderSidePane(
 			Items: []wire.Component{myCardSideRow(card, l)},
 		})
 
-		primaryIdentityID := primarySelfIdentityID(owner)
+		primaryIdentityID := card.IdentityID
 
 		// 2. Optional Pinned section (shown ONLY when pinned items exist)
 		var pinnedItems []wire.Component
@@ -1063,19 +1088,6 @@ func (app *vaultApp) renderSearchDefaultMain(
 	}}
 }
 
-func primarySelfIdentityID(owner vault.OwnerState) string {
-	var best vault.RecordInfo
-	for _, r := range owner.Records {
-		if r.SubjectID != "subj_self" || r.TemplateID != "identity" {
-			continue
-		}
-		if best.ID == "" || (r.Pinned && !best.Pinned) || (r.Pinned == best.Pinned && r.ID < best.ID) {
-			best = r
-		}
-	}
-	return best.ID
-}
-
 func sortGroupRecords(records []vault.RecordInfo, templateOrder []string) {
 	rank := make(map[string]int, len(templateOrder))
 	for i, id := range templateOrder {
@@ -1092,24 +1104,6 @@ func sortGroupRecords(records []vault.RecordInfo, templateOrder []string) {
 		}
 		return cmp.Or(cmp.Compare(ra, rb), cmp.Compare(a.Title, b.Title), cmp.Compare(a.ID, b.ID))
 	})
-}
-
-func myCardPublicName(card vault.MyCard) string {
-	if d := strings.TrimSpace(card.DisplayName); d != "" {
-		return d
-	}
-	if idx := strings.Index(card.PublicSummary, "姓名："); idx >= 0 {
-		rest := card.PublicSummary[idx+len("姓名："):]
-		for _, sep := range []string{" 手机号：", " 邮箱：", " 地区：", " 邮编："} {
-			if cut := strings.Index(rest, sep); cut >= 0 {
-				rest = rest[:cut]
-			}
-		}
-		if name := strings.TrimSpace(rest); name != "" && name != "****" {
-			return name
-		}
-	}
-	return deriveGreetingPreview(card.Name, card.Gender)
 }
 
 func maskPhoneForUI(phone string) string {
@@ -1178,7 +1172,7 @@ func myCardSideRow(card vault.MyCard, l uiLang) wire.Component {
 			Action:    &wire.Action{ID: "open_mycard"},
 		}
 	}
-	pubName := myCardPublicName(card)
+	pubName := card.PublicName
 	title := l.t("我的名片", "My Card")
 	val := ""
 	if pubName != "" {
@@ -1341,7 +1335,7 @@ func (app *vaultApp) renderMyCardDetail(
 		))
 	}
 
-	pubName := myCardPublicName(card)
+	pubName := card.PublicName
 	headTitle := cmp.Or(pubName, l.t("我的名片", "My Card"))
 	if st.Reveal && card.Name != "" {
 		headTitle = card.Name
@@ -1364,44 +1358,55 @@ func (app *vaultApp) renderMyCardDetail(
 		}},
 	})
 
-	// Card fields section (masked by default; quick reveal + inline-code copy on trusted device)
 	var rows []wire.Component
 	var chips []chipPair
-	if card.Name != "" {
-		val := cmp.Or(pubName, "****")
-		if st.Reveal {
-			val = card.Name
-			chips = append(chips, chipPair{l.t("姓名", "Name"), card.Name})
+	native := nativeCopyEnabled(request)
+	add := func(key, title, text, preview string) {
+		if text == "" {
+			return
 		}
-		rows = append(rows, wire.Component{Type: wire.ComponentRow, Key: "mc-row-name", Title: l.t("姓名", "Name"), Value: val})
+		field, ok := cardField(owner, card, key)
+		if !ok || owner.Version != card.Version || field.EffectiveSensitivity == vault.L3 {
+			preview = "****"
+		}
+		row := wire.Component{Type: wire.ComponentRow, Key: "mc-row-" + key, Title: title, Value: preview}
+		if st.Reveal {
+			row.Value = text
+			if !native {
+				chips = append(chips, chipPair{title, text})
+			}
+		}
+		if native && ok && owner.Version == card.Version {
+			addRowCopy(&row, text, field.EffectiveSensitivity, l)
+		}
+		rows = append(rows, row)
 	}
+	add("name", l.t("姓名", "Name"), card.Name, cmp.Or(pubName, "****"))
 	if card.Gender != "" {
-		rows = append(rows, wire.Component{Type: wire.ComponentRow, Key: "mc-row-gender", Title: l.t("性别", "Gender"), Value: l.genderLabel(card.Gender)})
+		add("gender", l.t("性别", "Gender"), l.genderLabel(card.Gender), l.genderLabel(card.Gender))
 	}
-	if card.DisplayName != "" {
-		rows = append(rows, wire.Component{Type: wire.ComponentRow, Key: "mc-row-display", Title: l.t("对外称呼", "Display Name"), Value: card.DisplayName})
-		if st.Reveal {
-			chips = append(chips, chipPair{l.t("对外称呼", "Display Name"), card.DisplayName})
-		}
-	}
-	if card.Phone != "" {
-		val := maskPhoneForUI(card.Phone)
-		if st.Reveal {
-			val = card.Phone
-			chips = append(chips, chipPair{l.t("常用手机号", "Mobile Phone"), card.Phone})
-		}
-		rows = append(rows, wire.Component{Type: wire.ComponentRow, Key: "mc-row-phone", Title: l.t("常用手机号", "Mobile Phone"), Value: val})
-	}
-	if card.Email != "" {
-		val := maskEmailForUI(card.Email)
-		if st.Reveal {
-			val = card.Email
-			chips = append(chips, chipPair{l.t("常用邮箱", "Email"), card.Email})
-		}
-		rows = append(rows, wire.Component{Type: wire.ComponentRow, Key: "mc-row-email", Title: l.t("常用邮箱", "Email"), Value: val})
-	}
+	add("display_name", l.t("对外称呼", "Display Name"), card.DisplayName, card.PublicName)
+	add("phone", l.t("常用手机号", "Mobile Phone"), card.Phone, maskPhoneForUI(card.Phone))
+	add("email", l.t("常用邮箱", "Email"), card.Email, maskEmailForUI(card.Email))
 
-	if st.Reveal && len(chips) > 0 {
+	if native {
+		if address, ok := findRecord(owner.Records, card.AddressID); ok {
+			for _, recipe := range address.AvailableRecipes {
+				if recipe.ID != "delivery_full" && recipe.ID != "address_full" {
+					continue
+				}
+				selection := vault.Selection{RecordID: address.ID, RecipeID: recipe.ID}
+				proj, err := svc.Project(selection, vault.View{Channel: vault.ChannelOwnerUI, Reveal: true, ViewerDeviceID: string(request.ViewerDeviceID)})
+				if err == nil {
+					if action := copyAction("mc-address", proj.Text, proj.Sensitivity, l); action != nil {
+						rows = append(rows, wire.Component{Type: wire.ComponentButton, Key: "mc-address", Title: l.t("复制收货地址", "Copy delivery address"), Action: action})
+					}
+				}
+				break
+			}
+		}
+		rows = append(rows, revealButton(st.Reveal, l))
+	} else if st.Reveal && len(chips) > 0 {
 		rows = append(rows,
 			wire.Component{
 				Type: wire.ComponentMarkdown,
@@ -1421,7 +1426,7 @@ func (app *vaultApp) renderMyCardDetail(
 				Action: &wire.Action{ID: "reveal:off"},
 			},
 		)
-	} else if hasMyCardSensitiveData(card) {
+	} else if !isMyCardEmpty(card) {
 		rows = append(rows, wire.Component{
 			Type:   wire.ComponentButton,
 			Key:    "mc-reveal-btn",
@@ -1448,7 +1453,7 @@ func (app *vaultApp) renderMyCardDetail(
 			Title:    l.t("对话默认摘要", "Default chat summary"),
 			Subtitle: summary,
 		}
-		if id := primarySelfIdentityID(owner); id != "" {
+		if id := card.IdentityID; id != "" {
 			row.Value = l.t("密级与权限", "Permissions")
 			row.Action = &wire.Action{ID: "nav:sensitivity:" + id}
 		}
@@ -2002,7 +2007,7 @@ func (app *vaultApp) renderLegacyProfileDetail(
 ) (string, []wire.Section) {
 	revealedFields := p.Fields
 	deviceDenied := false
-	if st.Reveal {
+	if st.Reveal || nativeCopyEnabled(request) {
 		if !isTrustedDevice(string(request.ViewerDeviceID)) {
 			st.Reveal = false
 			deviceDenied = true
@@ -2066,6 +2071,9 @@ func (app *vaultApp) renderLegacyProfileDetail(
 			Value:    val,
 			Action:   &wire.Action{ID: "open_slot_record:" + f.Key + ":" + f.SourceRecordID},
 		})
+		if nativeCopyEnabled(request) {
+			addRowCopy(&fieldItems[len(fieldItems)-1], f.PlainValue, f.EffectiveSensitivity, l)
+		}
 	}
 	sections = append(sections, wire.Section{
 		Key:   "profile-fields",
@@ -2105,7 +2113,7 @@ func (app *vaultApp) renderRecordDetail(
 ) (string, []wire.Section) {
 	revealedFields := r.Fields
 	deviceDenied := false
-	if st.Reveal {
+	if st.Reveal || nativeCopyEnabled(request) {
 		if !isTrustedDevice(string(request.ViewerDeviceID)) {
 			st.Reveal = false
 			deviceDenied = true
@@ -2172,7 +2180,7 @@ func (app *vaultApp) renderRecordDetail(
 	}, st, l))
 
 	// Clean fields list (no badge spam on every field!)
-	fieldItems := buildCleanFieldRows(revealedFields, st.Reveal, l)
+	fieldItems := buildCleanFieldRows(revealedFields, st.Reveal, nativeCopyEnabled(request), l)
 	if len(fieldItems) > 0 {
 		sections = append(sections, wire.Section{
 			Key:   "record-fields",
@@ -2224,7 +2232,7 @@ func (app *vaultApp) renderRecordDetail(
 	return r.Title, sections
 }
 
-func buildCleanFieldRows(fields []vault.FieldInfo, revealed bool, l uiLang) []wire.Component {
+func buildCleanFieldRows(fields []vault.FieldInfo, revealed, native bool, l uiLang) []wire.Component {
 	var items []wire.Component
 	for i := 0; i < len(fields); i++ {
 		f := fields[i]
@@ -2234,6 +2242,7 @@ func buildCleanFieldRows(fields []vault.FieldInfo, revealed bool, l uiLang) []wi
 		}
 		if f.Key == "entries" {
 			pairs := parseDisplayEntryLines(val)
+			plain := parseDisplayEntryLines(f.PlainValue)
 			for idx, pair := range pairs {
 				items = append(items, wire.Component{
 					Type:  wire.ComponentRow,
@@ -2241,6 +2250,13 @@ func buildCleanFieldRows(fields []vault.FieldInfo, revealed bool, l uiLang) []wi
 					Title: pair.label,
 					Value: pair.value,
 				})
+				if native && idx < len(plain) {
+					value := plain[idx].value
+					if !revealed && f.EffectiveSensitivity == vault.L3 {
+						value = f.PlainValue
+					}
+					addRowCopy(&items[len(items)-1], value, f.EffectiveSensitivity, l)
+				}
 			}
 			continue
 		}
@@ -2260,6 +2276,9 @@ func buildCleanFieldRows(fields []vault.FieldInfo, revealed bool, l uiLang) []wi
 				Title: cmp.Or(labelVal, l.fieldLabel(f.Key, f.Label)),
 				Value: nextVal,
 			})
+			if native {
+				addRowCopy(&items[len(items)-1], next.PlainValue, next.EffectiveSensitivity, l)
+			}
 			i++
 			continue
 		}
@@ -2272,6 +2291,9 @@ func buildCleanFieldRows(fields []vault.FieldInfo, revealed bool, l uiLang) []wi
 			Title: l.fieldLabel(f.Key, f.Label),
 			Value: val,
 		})
+		if native {
+			addRowCopy(&items[len(items)-1], f.PlainValue, f.EffectiveSensitivity, l)
+		}
 	}
 	return items
 }
@@ -2581,7 +2603,7 @@ func buildCopySection(svc *vault.Service, request *ext.UIRequest, target copyTar
 
 	projView := vault.View{
 		Channel:        vault.ChannelOwnerUI,
-		Reveal:         st.Reveal,
+		Reveal:         st.Reveal || nativeCopyEnabled(request),
 		ViewerDeviceID: string(request.ViewerDeviceID),
 	}
 	proj, err := svc.Project(selection, projView)
@@ -2590,7 +2612,12 @@ func buildCopySection(svc *vault.Service, request *ext.UIRequest, target copyTar
 		proj, err = svc.Project(selection, vault.View{Channel: vault.ChannelOwnerUI})
 	}
 	if err == nil {
-		if st.Reveal && proj.Text != "" {
+		if nativeCopyEnabled(request) && proj.Text != "" {
+			if action := copyAction("bundle", proj.Text, proj.Sensitivity, l); action != nil {
+				items = append(items, wire.Component{Type: wire.ComponentButton, Key: "copy-bundle", Title: l.t("复制所选内容", "Copy selection"), Action: action})
+			}
+			items = append(items, revealButton(st.Reveal, l))
+		} else if st.Reveal && proj.Text != "" {
 			items = append(items, wire.Component{
 				Type: wire.ComponentCode,
 				Key:  "copy-code-block",

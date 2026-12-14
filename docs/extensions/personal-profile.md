@@ -62,7 +62,7 @@ For example, “Give me the full Work delivery details so I can fill out a shipp
 
 ## Fast form filling and sensitivity control
 
-Open **Personal Profile** on a paired device with Hub build `202612071708` or later:
+Open **Personal Profile** on a paired device. On UI v18, use **Copy** on a field or a selection. L1 and L2 copies have no automatic expiry. A selection containing any L3 field requests a device-local sensitive copy that clears after 60 seconds if unchanged. Older clients keep the reveal-and-copy flow. All vault views request `no_cache`, including unlocked forms and sheets.
 
 - **Pinned scenarios & live search**: Pin high-frequency usage profiles (for example, work delivery or company invoicing) to the top of the home screen, browse by category tabs, or search by title, alias, tags, region keywords, and masked last-4 digits.
 - **Presets and field subsets**: Choose delivery, full address, street only, phone only, full invoice or tax ID only. The bank transfer preset (`bank_xfer`, also `bank_transfer`) includes the card number. The emergency card (`emerg_card`, also `emergency_card`) includes only the emergency contact, relationship and phone, not medical details. The contact card (`contact_card`) combines name, relationship, phone and address. You can also select individual fields.

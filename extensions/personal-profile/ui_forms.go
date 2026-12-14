@@ -75,10 +75,6 @@ func isMyCardEmpty(card vault.MyCard) bool {
 	return card.Name == "" && card.Gender == "" && card.DisplayName == "" && card.Phone == "" && card.Email == ""
 }
 
-func hasMyCardSensitiveData(card vault.MyCard) bool {
-	return card.Name != "" || card.Phone != "" || card.Email != ""
-}
-
 var uiCompoundSurnames = strings.Fields("欧阳 司马 上官 诸葛 司徒 司空 皇甫 慕容 宇文 长孙 夏侯 令狐 东方 独孤 南宫 万俟 闻人 赫连 澹台 公羊 宗政 濮阳 淳于 单于 太叔 申屠 公孙 仲孙 轩辕 钟离 尉迟 公冶 拓跋 百里 呼延 端木 西门 东郭 南门 羊舌 微生")
 
 // deriveGreetingPreview previews the automatic public greeting derived from name + gender
@@ -115,7 +111,7 @@ func deriveGreetingPreview(name, gender string) string {
 
 func renderMyCardForm(request *ext.UIRequest, card vault.MyCard, st *pageState, l uiLang) (string, []wire.Section) {
 	emptyCard := isMyCardEmpty(card)
-	if hasMyCardSensitiveData(card) && !isTrustedDevice(string(request.ViewerDeviceID)) {
+	if !emptyCard && !isTrustedDevice(string(request.ViewerDeviceID)) {
 		return l.t("我的名片", "My Card"), []wire.Section{{
 			Key:  "mc-edit-blocked",
 			Pane: wire.PaneMain,
@@ -684,7 +680,7 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 		Items: coreItems,
 	})
 
-	// Section 2: Bottom optional metadata (keywords, pin, subject only if >1 subjects) + Save button.
+	// Section 2: Bottom optional metadata (keywords, pin, subject only if >1 subjects).
 	moreItems := []wire.Component{
 		{
 			Type:        wire.ComponentField,
@@ -719,12 +715,12 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 			Choices: subjectChoices,
 		})
 	}
-	moreItems = append(moreItems, wire.Component{
+	save := wire.Component{
 		Type:   wire.ComponentButton,
 		Key:    "rf-save",
 		Title:  l.t("保存", "Save"),
 		Action: &wire.Action{ID: "save_record", Submit: true},
-	})
+	}
 
 	footer := l.t("默认按推荐密级保护，保存后可在详情页按字段调整。", "Protected with recommended sensitivity by default; adjust per field after saving.")
 	switch tmpl.ID {
@@ -735,12 +731,11 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 	}
 
 	sections = append(sections, wire.Section{
-		Key:    "record-form-more",
-		Pane:   wire.PaneMain,
-		Title:  l.t("更多选项（选填）", "Optional"),
-		Footer: footer,
-		Items:  moreItems,
-	})
+		Key:   "record-form-more",
+		Pane:  wire.PaneMain,
+		Title: l.t("更多选项（选填）", "Optional"),
+		Items: moreItems,
+	}, wire.Section{Key: "record-form-save", Pane: wire.PaneMain, Items: []wire.Component{save}, Footer: footer})
 	return title, sections
 }
 

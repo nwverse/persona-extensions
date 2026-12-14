@@ -9,6 +9,9 @@ import (
 const selfID = "subj_self"
 
 type MyCard struct {
+	IdentityID    string `json:"-"`
+	ContactID     string `json:"-"`
+	AddressID     string `json:"-"`
 	Version       uint64 `json:"version"`
 	Name          string `json:"-"`
 	Gender        string `json:"-"`
@@ -16,6 +19,7 @@ type MyCard struct {
 	Phone         string `json:"-"`
 	Email         string `json:"-"`
 	DefaultCity   string `json:"-"`
+	PublicName    string `json:"-"`
 	PublicSummary string `json:"public_summary"`
 }
 
@@ -45,15 +49,22 @@ func (service *Service) MyCard() (MyCard, error) {
 	address := state.primaryRecord("address")
 	card := MyCard{
 		Version:     version,
+		IdentityID:  identity.ID,
+		ContactID:   contact.ID,
+		AddressID:   address.ID,
 		Name:        identity.Fields["name"],
 		Gender:      identity.Fields["gender"],
 		DisplayName: identity.Fields["display_name"],
 		Phone:       contact.Fields["phone"],
 		Email:       contact.Fields["email"],
-		DefaultCity: address.Fields["city"],
+		DefaultCity: address.visibleValue("city", L2),
 	}
 	if directCity(address.Fields["province"]) {
-		card.DefaultCity = address.Fields["province"]
+		card.DefaultCity = address.visibleValue("province", L2)
+	}
+	card.PublicName = identity.visibleValue("display_name", L1)
+	if name := identity.visibleValue("name", L2); name != "" {
+		card.PublicName = identity.publicName(name)
 	}
 	var summary []field
 	for _, record := range []Record{identity, contact, address} {

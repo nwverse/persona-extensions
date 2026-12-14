@@ -20,6 +20,9 @@ import (
 
 func assertValidView(t *testing.T, v *wire.View, forbidden ...string) string {
 	t.Helper()
+	if !v.NoCache {
+		t.Fatal("vault views must set no_cache")
+	}
 	if err := wire.CheckView(v); err != nil {
 		raw, _ := json.MarshalIndent(v, "", "  ")
 		t.Fatalf("wire.CheckView failed: %v\nview:\n%s", err, raw)
@@ -91,8 +94,8 @@ func TestManifestAndHandshake(t *testing.T) {
 	if len(spec.Secrets) != 1 || spec.Secrets[0].Name != "vault_key" || spec.Secrets[0].Required || spec.Secrets[0].Hint != nil {
 		t.Fatal("the setup page must work without a key and never show a hint")
 	}
-	if spec.Contributes == nil || len(spec.Contributes.UI) != 1 {
-		t.Fatal("expected a single navigation page")
+	if spec.Contributes == nil || len(spec.Contributes.UI) != 2 || spec.Contributes.UI[1].ID != "declarative" || spec.Contributes.UI[1].Placement != wire.PlacementExtensionPage {
+		t.Fatal("expected a navigation page and a declarative fallback")
 	}
 	page := spec.Contributes.UI[0]
 	if page.Placement != wire.PlacementNavPage || page.ID != spec.ID || page.Icon != "lock" || page.Title != spec.Name || spec.Name != "个人档案" {

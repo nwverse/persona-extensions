@@ -131,6 +131,9 @@
         }
       }
     }],
-    "ui": [{"id": "personal-profile", "title": "个人档案", "placement": "nav_page", "icon": "lock"}]
+    "ui": [
+      {"id": "personal-profile", "title": "个人档案", "placement": "nav_page", "icon": "lock"},
+      {"id": "declarative", "title": "个人档案", "placement": "extension_page"}
+    ]
   }
 }
