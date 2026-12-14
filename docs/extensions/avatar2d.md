@@ -4,7 +4,7 @@
 
 This extension (id `avatar2d`) gives the [Realtime Voice](../../extensions/voice/README.md) extension an avatar service that runs on the hub's own CPU. It draws a talking 2D character from a character pack: a base picture plus eye and mouth sprites, with small mesh warps for breathing and head motion. During a call it reads the reply audio, picks mouth shapes from it, adds blinks, idle motion and expressions, and publishes the video into the call's LiveKit room as the avatar participant. It needs no GPU and no cloud service.
 
-This page describes version 0.1.1. When the manifest shown in the install preview disagrees with this page, the manifest wins.
+This page describes version 0.1.2. When the manifest shown in the install preview disagrees with this page, the manifest wins.
 
 | Extension point | Contribution | Behavior |
 | --- | --- | --- |
@@ -54,7 +54,7 @@ curl -X POST -H "Authorization: Bearer <device token>" -H "Content-Type: applica
 
 On the page, tap a pack for its details: 设为当前 makes it active from the next call, 删除这个角色 deletes it with every kept version after a confirmation. The active pack cannot be deleted.
 
-**本机角色包目录** (`pack_path`) uses a pack directory already on the hub's machine instead of the library, read where it is. The setting is checked before it is saved: the directory must exist, hold a `pack.json` of format `rig2d-pack` version 1 and stay within the size limits below, and once the engine's dependencies are installed every picture is checked too. While it is set, calls use that pack and the library's active choice waits: the engine refuses to switch packs (`PUT /active` answers `409`), so the page offers no 设为当前 and says to clear the setting first. The directory shows in the library as 本机目录; it is changed or removed only through the setting.
+**本机角色包目录** (`pack_path`) uses a pack directory already on the hub's machine instead of the library, read where it is. The setting is checked before it is saved: the directory must exist, hold a `pack.json` of format `rig2d-pack` version 1 and stay within the size limits below, and every picture it names must load at the size it declares. While it is set, calls use that pack and the library's active choice waits: the engine refuses to switch packs (`PUT /active` answers `409`), so the page offers no 设为当前 and says to clear the setting first. The directory shows in the library as 本机目录; it is changed or removed only through the setting.
 
 ## Settings
 
@@ -68,6 +68,8 @@ On the page, tap a pack for its details: 设为当前 makes it active from the n
 | **本机 OpenH264 动态库路径** (`openh264_path`) | empty | Absolute path to a verified Cisco 2.7.0 library instead of downloading it. |
 
 A change restarts the extension, and with it the engine; a call in progress ends with voice only.
+
+Automatic upgrades do not interrupt calls. From the launch of a call until it ends, also when it fails, the extension tells the hub how many calls it serves (`host.busy`), and the hub holds automatic upgrades while that number is above zero. The extension repeats the number every 5 minutes during a call, since the hub forgets it after 30 minutes. An upgrade or restart the owner starts goes ahead at once. Hubs that predate the signal ignore it.
 
 ### Picture size
 

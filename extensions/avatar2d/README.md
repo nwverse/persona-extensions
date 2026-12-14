@@ -1,6 +1,6 @@
 # 2D Avatar (avatar2d)
 
-A Go service that draws a talking 2D avatar on the hub CPU. Connect [Realtime Voice](../voice/README.md) to its loopback launch endpoint. The service follows the reply audio, animates the character pack at 25 fps and publishes constrained-baseline H.264 and Opus to LiveKit. A geometric placeholder is available until you choose a pack.
+A Go service that draws a talking 2D avatar on the hub CPU. Connect [Realtime Voice](../voice/README.md) to its loopback launch endpoint. The service follows the reply audio, animates the character pack at 25 fps and publishes constrained-baseline H.264 and Opus to LiveKit. A geometric placeholder is available until you choose a pack. While calls are in progress it reports them to the hub (`host.busy`), so automatic upgrades wait until the last call ends.
 
 See the [extension guide](../../docs/extensions/avatar2d.md) for installation, the service key, settings, uploads, privacy and troubleshooting. The voice extension must share the hub's loopback network. The sandbox cannot selectively expose the listener and WebRTC media: for a file install, use `personad extension sandbox avatar2d off` only after reviewing the package. The service listens on `127.0.0.1:18790` by default. The management socket is private to the hub.
 

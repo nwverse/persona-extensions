@@ -499,6 +499,8 @@ func (s *service) launch(w http.ResponseWriter, r *http.Request) {
 	call.current.Store(v)
 	s.calls[body.Room] = call
 	s.mu.Unlock()
+	// The hub must not upgrade or stop the extension until serveCall ends.
+	s.app.busy.add(1)
 	if estimate > budget {
 		log.Printf("avatar2d: call at %dx%d estimated at %.1f ms a frame, over the %.1f ms budget; sending the size asked for", v.pack.W, v.pack.H, estimate, budget)
 	}
@@ -519,6 +521,7 @@ func (s *service) serveCall(c *session) {
 		s.mu.Lock()
 		delete(s.calls, c.request.Room)
 		s.mu.Unlock()
+		s.app.busy.add(-1)
 		s.record(c.report(reason))
 	}()
 	// A session ended by the voice side (DELETE, a deleted room, the agent
