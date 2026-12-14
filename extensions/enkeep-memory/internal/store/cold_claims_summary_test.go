@@ -125,10 +125,6 @@ func TestColdClaimsSummaryRetierFullAndStreaming(t *testing.T) {
 		ID: "synth-cold-merged-1", Facet: entry.Workflow, Grain: entry.Action, Status: entry.Retired,
 		MergedInto: coldSurvivor.ID, Text: "Merged into cold survivor", First: oldDay, Last: oldDay, Count: 1,
 	}
-	hotMergedToCold := &entry.Entry{
-		ID: "synth-hot-merged-to-cold", Facet: entry.Workflow, Grain: entry.Action, Status: entry.Retired,
-		Pinned: true, MergedInto: coldSurvivor.ID, Text: "Hot dead entry merged into cold", First: asOf, Last: asOf, Count: 1,
-	}
 	coldExpired := &entry.Entry{
 		ID: "synth-cold-expired", Facet: entry.Workflow, Grain: entry.Action, Status: entry.Retired,
 		Vt: &entry.ValidTime{F: "2026-01-01", T: "2026-06-01"},
@@ -141,7 +137,7 @@ func TestColdClaimsSummaryRetierFullAndStreaming(t *testing.T) {
 		Text: "Hot container with rich cold members",
 		Members: []string{
 			coldClaimsLeaf.ID, coldLegacyLeaf.ID, coldFallbackLeaf.ID,
-			coldDepth2.ID, coldMergedToCold.ID, hotMergedToCold.ID,
+			coldDepth2.ID, coldMergedToCold.ID,
 			coldExpired.ID, "synth-missing-dangling",
 		},
 		First: oldDay, Last: asOf, Count: 5,
@@ -162,7 +158,7 @@ func TestColdClaimsSummaryRetierFullAndStreaming(t *testing.T) {
 	for _, e := range []*entry.Entry{
 		coldClaimsLeaf, coldLegacyLeaf, coldFallbackLeaf,
 		hotTargetLeaf, coldDepth7, coldDepth6, coldDepth5, coldDepth4, coldDepth3, coldDepth2,
-		coldSurvivor, coldMergedToCold, hotMergedToCold, coldExpired,
+		coldSurvivor, coldMergedToCold, coldExpired,
 		hotRich, hotEmptyOnlyDangling, hotAllHot,
 	} {
 		st.S.Entries[e.ID] = e
@@ -194,11 +190,8 @@ func TestColdClaimsSummaryRetierFullAndStreaming(t *testing.T) {
 		t.Fatal("expected reopened store to have unloaded cold store")
 	}
 
-	if reopened.S.Entries[coldClaimsLeaf.ID] != nil {
-		t.Fatal("expected coldClaimsLeaf to be evicted to cold tier")
-	}
-	if reopened.S.Entries[hotMergedToCold.ID] == nil {
-		t.Fatal("expected pinned hotMergedToCold to remain in hot tier")
+	if reopened.S.Entries[coldClaimsLeaf.ID] != nil || reopened.S.Entries[coldSurvivor.ID] != nil || reopened.S.Entries[coldMergedToCold.ID] != nil {
+		t.Fatal("expected cold leaves to be evicted to cold tier")
 	}
 	rich := reopened.S.Entries[hotRich.ID]
 	if rich == nil || !rich.MemberSummary.ColdClaimsReady() {
@@ -206,9 +199,6 @@ func TestColdClaimsSummaryRetierFullAndStreaming(t *testing.T) {
 	}
 	if cm := rich.MemberSummary.ColdClaimByRef(coldClaimsLeaf.ID); cm == nil || len(cm.Groups) == 0 {
 		t.Fatalf("unexpected persisted claims leaf summary: %+v", cm)
-	}
-	if cm := rich.MemberSummary.ColdClaimByRef(hotMergedToCold.ID); cm == nil || cm.ID != coldSurvivor.ID || len(cm.Groups) == 0 {
-		t.Fatalf("unexpected hot->cold merge summary: %+v", cm)
 	}
 	if cm := rich.MemberSummary.ColdClaimByRef(coldLegacyLeaf.ID); cm == nil || len(cm.Groups) == 0 || !cm.PersonFact {
 		t.Fatalf("unexpected legacy leaf summary: %+v", cm)
@@ -305,17 +295,30 @@ func TestColdClaimsSummarySeedStripAndUserRejectedColdLeaf(t *testing.T) {
 		Deleted: true, Verdicts: []entry.Verdict{{Mark: "wrong", By: "user", At: oldDay}},
 		Text: "REJECTED_PROSE_ONLY", First: oldDay, Last: oldDay, Count: 1,
 	}
+	coldTarget := makeSynthColdClaimEntry(t, "synth-cold-merge-target", entry.Dormant, oldDay, "project-oak", "TARGET_PROSE_ONLY", true)
+	hotMergedToCold := &entry.Entry{
+		ID: "synth-hot-dead-to-cold", Facet: entry.Workflow, Grain: entry.Action, Status: entry.Retired,
+		Pinned: true, MergedInto: coldTarget.ID, Text: "Hot dead entry pointing into cold", First: asOf, Last: asOf, Count: 1,
+	}
 
 	parent := &entry.Entry{
 		ID: "synth-parent-seed-rej", Facet: entry.Workflow, Grain: entry.Class, Status: entry.Stable,
-		Text: "Hot parent for seed/rejected cold leaves", Members: []string{seededCold.ID, rejectedCold.ID},
-		First: oldDay, Last: asOf, Count: 2,
+		Text:    "Hot parent for seed/rejected/hot-merge cold leaves",
+		Members: []string{seededCold.ID, rejectedCold.ID, hotMergedToCold.ID},
+		First:   oldDay, Last: asOf, Count: 3,
 	}
-	hotEntries := map[string]*entry.Entry{parent.ID: parent}
-	hotSet := map[string]bool{parent.ID: true}
+	hotEntries := map[string]*entry.Entry{
+		parent.ID:          parent,
+		hotMergedToCold.ID: hotMergedToCold,
+	}
+	hotSet := map[string]bool{
+		parent.ID:          true,
+		hotMergedToCold.ID: true,
+	}
 	coldMap := map[string]*entry.Entry{
 		seededCold.ID:   seededCold,
 		rejectedCold.ID: rejectedCold,
+		coldTarget.ID:   coldTarget,
 	}
 	claims := buildColdClaimsForContainer(parent, hotSet, func(id string) *entry.Entry {
 		if e := hotEntries[id]; e != nil {
@@ -323,8 +326,8 @@ func TestColdClaimsSummarySeedStripAndUserRejectedColdLeaf(t *testing.T) {
 		}
 		return coldMap[id]
 	})
-	if len(claims) != 2 {
-		t.Fatalf("expected 2 cold claims, got len=%d", len(claims))
+	if len(claims) != 3 {
+		t.Fatalf("expected 3 cold claims, got len=%d", len(claims))
 	}
 	rawJSON, err := json.Marshal(claims)
 	if err != nil {
@@ -332,7 +335,8 @@ func TestColdClaimsSummarySeedStripAndUserRejectedColdLeaf(t *testing.T) {
 	}
 	if strings.Contains(string(rawJSON), "ALPHA_PROSE_ONLY") ||
 		strings.Contains(string(rawJSON), "SEED_PROSE_SHOULD_BE_STRIPPED") ||
-		strings.Contains(string(rawJSON), "REJECTED_PROSE_ONLY") {
+		strings.Contains(string(rawJSON), "REJECTED_PROSE_ONLY") ||
+		strings.Contains(string(rawJSON), "TARGET_PROSE_ONLY") {
 		t.Fatalf("cold leaf prose or Seed.Text leaked into serialized ColdClaims: %s", rawJSON)
 	}
 	ms := &entry.MemberSummary{ColdClaimsVersion: entry.ColdClaimsSummaryVersion, ColdClaims: claims}
@@ -343,6 +347,10 @@ func TestColdClaimsSummarySeedStripAndUserRejectedColdLeaf(t *testing.T) {
 	rm := ms.ColdClaimByRef(rejectedCold.ID)
 	if rm == nil || !rm.Dead || rm.DeadCause != settle.DeadCauseUserRejected {
 		t.Fatalf("expected user-rejected dead cause preserved, got %+v", rm)
+	}
+	hm := ms.ColdClaimByRef(hotMergedToCold.ID)
+	if hm == nil || hm.RefID != hotMergedToCold.ID || hm.ID != coldTarget.ID || len(hm.Groups) == 0 {
+		t.Fatalf("expected hot->cold merge summary preserved, got %+v", hm)
 	}
 }
 
