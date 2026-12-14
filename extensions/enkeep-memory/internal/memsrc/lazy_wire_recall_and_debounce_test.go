@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -237,13 +236,20 @@ func TestLazyWireRecall_LargePoolOLimitP1AndByteParityAcrossDroppedPages(t *test
 		restoreFmt()
 	}()
 
-	// Page 1 cold build: must scale with O(standing + limit), NEVER O(2200).
-	p1, _, err := HubPageWith(st, nil, nil, baseParams)
+	// Page 1 cold build (default p.WireAudit == nil): must scale with O(standing + limit),
+	// NEVER O(2200), and Counts.WireAudit must reflect only visited slots so far.
+	p1, p1Counts, err := HubPageWith(st, nil, nil, baseParams)
 	if err != nil {
 		t.Fatalf("p1: %v", err)
 	}
 	if len(p1.Entries) != pageLimit || !p1.HasMore || p1.After == "" {
 		t.Fatalf("unexpected p1 shape: len=%d hasMore=%v after=%q", len(p1.Entries), p1.HasMore, p1.After)
+	}
+	if p1Counts.WireAudit == nil {
+		t.Fatal("p1 Counts.WireAudit = nil, want non-nil incremental visited-page audit")
+	}
+	if p1Counts.WireAudit.Evaluated == 0 || p1Counts.WireAudit.Evaluated > 300 {
+		t.Fatalf("p1 incremental Counts.WireAudit.Evaluated = %d, want in (0, 300]", p1Counts.WireAudit.Evaluated)
 	}
 	if gotReads := readCount.Load(); gotReads > 300 {
 		t.Fatalf("p1 called ReadingFromEntriesResolved %d times for %d recall entries (limit=%d), want <= 300", gotReads, totalRecall, pageLimit)
@@ -255,22 +261,28 @@ func TestLazyWireRecall_LargePoolOLimitP1AndByteParityAcrossDroppedPages(t *test
 		t.Fatalf("p1 triggered cold I/O: scans=%d lookups=%d, want 0/0", coldScans.Load(), coldLookups.Load())
 	}
 
-	// Paginate pages 2..5 (crossing multiple NoSend + DropEmptyBody items).
+	// Paginate pages 2..5 (crossing multiple NoSend + DropEmptyBody items) and verify
+	// default p.WireAudit == nil accumulates Counts.WireAudit monotonically per visited page.
 	lazyPages := []Result{p1}
 	cursors := []string{"", p1.After}
+	prevEval := p1Counts.WireAudit.Evaluated
 	after := p1.After
 	for pageNum := 2; pageNum <= 5; pageNum++ {
 		readCount.Store(0)
 		foldCount.Store(0)
 		pp := baseParams
 		pp.After = after
-		res, _, err := HubPageWith(st, nil, nil, pp)
+		res, pCounts, err := HubPageWith(st, nil, nil, pp)
 		if err != nil {
 			t.Fatalf("p%d: %v", pageNum, err)
 		}
 		if len(res.Entries) != pageLimit || !res.HasMore || res.After == "" {
 			t.Fatalf("unexpected p%d shape: len=%d hasMore=%v", pageNum, len(res.Entries), res.HasMore)
 		}
+		if pCounts.WireAudit == nil || pCounts.WireAudit.Evaluated <= prevEval {
+			t.Fatalf("p%d incremental Counts.WireAudit.Evaluated = %v, want > %d", pageNum, pCounts.WireAudit, prevEval)
+		}
+		prevEval = pCounts.WireAudit.Evaluated
 		if got := foldCount.Load(); got > 260 {
 			t.Fatalf("first-visit p%d called FoldForWire %d times, want <= 260", pageNum, got)
 		}
@@ -382,27 +394,77 @@ func TestLazyWireRecall_LargePoolOLimitP1AndByteParityAcrossDroppedPages(t *test
 		}
 	}
 
-	normalizeAudit := func(a WireApplicabilityAudit) WireApplicabilityAudit {
-		cp := a.Clone()
-		slices.Sort(cp.NoSendIDs)
-		slices.Sort(cp.UserExclusionsOver32IDs)
-		slices.Sort(cp.AlignedNoSendIDs)
-		return cp
+	// Default p.WireAudit == nil incremental accumulation: after pages 1..5,
+	// Counts.WireAudit must strictly lag the full-pool audit until remaining pages are visited.
+	if prevEval >= eagerWire.audit.Evaluated {
+		t.Fatalf("expected p1..p5 incremental audit (%d) < full-pool eager audit (%d)", prevEval, eagerWire.audit.Evaluated)
 	}
 
-	// Explicit p.WireAudit != nil materializes full-pool audit matching eagerWire.audit.
+	// Explicit p.WireAudit != nil materializes full-pool wire audit WITHOUT
+	// expanding unvisited unified recall slots (materializeWireOnly), and its
+	// NoSendIDs/AlignedNoSendIDs order must match eagerWire.audit directly
+	// without any test-side sorting mask.
+	ClearPagePoolCache()
+	fmtCount.Store(0)
 	var materializedAudit WireApplicabilityAudit
 	auditParams := baseParams
 	auditParams.WireAudit = &materializedAudit
-	if _, _, err := HubPageWith(st, nil, nil, auditParams); err != nil {
+	p1AuditRes, _, err := HubPageWith(st, nil, nil, auditParams)
+	if err != nil {
 		t.Fatalf("audit materialization call: %v", err)
 	}
-	if !reflect.DeepEqual(normalizeAudit(materializedAudit), normalizeAudit(eagerWire.audit)) {
-		t.Fatalf("materialized WireAudit mismatch:\ngot:  %+v\nwant: %+v", materializedAudit, eagerWire.audit)
+	if !reflect.DeepEqual(materializedAudit, eagerWire.audit) {
+		t.Fatalf("materialized WireAudit mismatch (order must be deterministic without sorting):\ngot:  %+v\nwant: %+v", materializedAudit, eagerWire.audit)
+	}
+	if gotFmt := fmtCount.Load(); gotFmt > 300 {
+		t.Fatalf("materializeWireOnly formatted %d unified lines on p1 audit call, want <= 300", gotFmt)
+	}
+	// Verify the exact cached room view populated by HubPageWith still holds
+	// >= 1,500 unvisited unified slots in pending state while all wire slots
+	// are materialized.
+	pagePoolCache.mu.RLock()
+	var cachedWS *wirePoolState
+	if len(pagePoolCache.bases) > 0 && len(pagePoolCache.bases[0].views) > 0 {
+		cachedWS = pagePoolCache.bases[0].views[0].wireState
+	}
+	pagePoolCache.mu.RUnlock()
+	if cachedWS == nil {
+		t.Fatal("expected cached wirePoolState after HubPageWith")
+	}
+	wirePend, unifiedPend := cachedWS.pendingCounts()
+	if wirePend != 0 {
+		t.Fatalf("after p.WireAudit != nil, wirePending = %d, want 0", wirePend)
+	}
+	if unifiedPend < 1500 {
+		t.Fatalf("after materializeWireOnly, unifiedPending = %d, want >= 1500 unvisited slots still pending", unifiedPend)
+	}
+	// Visiting p2 and p3 after materializeWireOnly must lazily format those pending
+	// unified slots and match eager 2-pass output 100% byte-for-byte.
+	{
+		b1, _ := json.Marshal(p1AuditRes)
+		b2, _ := json.Marshal(lazyPages[0])
+		if !bytes.Equal(b1, b2) {
+			t.Fatal("p1 with WireAudit != nil diverged from lazy p1")
+		}
+		afterAudit := p1AuditRes.After
+		for pageIdx := 1; pageIdx <= 2; pageIdx++ {
+			pp := baseParams
+			pp.After = afterAudit
+			gotPage, _, err := HubPageWith(st, nil, nil, pp)
+			if err != nil {
+				t.Fatalf("post-wireOnly p%d: %v", pageIdx+1, err)
+			}
+			gb, _ := json.Marshal(gotPage)
+			wb, _ := json.Marshal(lazyPages[pageIdx])
+			if !bytes.Equal(gb, wb) {
+				t.Fatalf("post-wireOnly p%d diverged from eager reference", pageIdx+1)
+			}
+			afterAudit = gotPage.After
+		}
 	}
 
 	// Concurrent -race pagination over fresh pending pages must produce byte-identical
-	// responses and exact deduplicated WireAudit without double-counting.
+	// responses and an exact, deterministically-ordered WireAudit without double-counting.
 	ClearPagePoolCache()
 	freshP1, _, err := HubPageWith(st, nil, nil, baseParams)
 	if err != nil {
@@ -435,8 +497,8 @@ func TestLazyWireRecall_LargePoolOLimitP1AndByteParityAcrossDroppedPages(t *test
 	if _, _, err := HubPageWith(st, nil, nil, auditAfterConc); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(normalizeAudit(concurrentAudit), normalizeAudit(eagerWire.audit)) {
-		t.Fatalf("post-concurrency WireAudit diverged (possible double-count):\ngot:  %+v\nwant: %+v", concurrentAudit, eagerWire.audit)
+	if !reflect.DeepEqual(concurrentAudit, eagerWire.audit) {
+		t.Fatalf("post-concurrency WireAudit diverged (possible double-count or order drift):\ngot:  %+v\nwant: %+v", concurrentAudit, eagerWire.audit)
 	}
 }
 

@@ -446,19 +446,19 @@ func CheckSynthesisSources(
 			}
 			ensureColdIndex()
 			if cm := coldClaims[id]; cm != nil {
+				// Container-projection decisions depend on the ready hot
+				// containers in this call's spec, so keep them scoped to this
+				// call rather than writing them into cross-call spec.Cache.
 				if cm.Dead || cm.CycleRef || (cm.RefID != "" && cm.RefID != cm.ID) {
-					recordEval(id, synthEntryEval{})
 					continue
 				}
 				if cm.HotRefID != "" {
 					hRef := src.HotLookup(strings.TrimSpace(cm.HotRefID))
 					if hRef == nil || !hRef.Live() {
-						recordEval(id, synthEntryEval{})
 						continue
 					}
 					resolved++
 					ok, reason := EntryAllowedInSynthesis(src, hRef, base, asOfDay)
-					recordEval(id, synthEntryEval{live: true, ok: ok, reason: reason})
 					if !ok {
 						audit.Record(reason, spec.ItemID)
 						return false, reason
@@ -467,7 +467,6 @@ func CheckSynthesisSources(
 				}
 				resolved++
 				ok, reason := ColdClaimMemberAllowedInSynthesis(src, cm, base, asOfDay)
-				recordEval(id, synthEntryEval{live: true, ok: ok, reason: reason})
 				if !ok {
 					audit.Record(reason, spec.ItemID)
 					return false, reason
@@ -475,7 +474,6 @@ func CheckSynthesisSources(
 				continue
 			}
 			if coldCovered[id] {
-				recordEval(id, synthEntryEval{})
 				continue
 			}
 		}

@@ -128,7 +128,7 @@ func ensureProvenanceCacheWithMutator(st *State, force bool, mutate func(id stri
 		}
 		var lookupCache *EntryLookupCache
 		if st.coldStore != nil {
-			lookupCache = newFullEntryLookupCache(st)
+			lookupCache = newSummaryEntryLookupCache(st)
 			defer lookupCache.Close()
 		}
 		lookup := func(id string) *entry.Entry {

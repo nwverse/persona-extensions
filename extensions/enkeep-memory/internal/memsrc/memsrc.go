@@ -2035,7 +2035,7 @@ done:
 	counts := view.counts
 	if wireState != nil {
 		if p.WireAudit != nil && wireState.hasLazy() {
-			wireState.materializeAll(ensurePageReadCache())
+			wireState.materializeWireOnly(ensurePageReadCache())
 		}
 		snapAudit := wireState.cloneAudit()
 		counts.WireAudit = &snapAudit

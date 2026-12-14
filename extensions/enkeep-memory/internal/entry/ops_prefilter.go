@@ -2,9 +2,6 @@ package entry
 
 import (
 	"sort"
-	"strings"
-
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/opsterms"
 )
 
 const (
@@ -243,58 +240,4 @@ func (pf *opsRunbookPrefilter) scan(s string) uint8 {
 		mask |= opsBitInfra
 	}
 	return mask
-}
-
-// classifyOpsRunbookRegexOnly preserves the exact unprefiltered regex
-// evaluation for differential equivalence testing against ClassifyOpsRunbook.
-func classifyOpsRunbookRegexOnly(e *Entry) bool {
-	if e == nil {
-		return false
-	}
-	if e.MemoryClassV06 != "" {
-		return e.MemoryClassV06 == ClassEnvProcedure || e.MemoryClassV06 == ClassOpsRunbook
-	}
-	if e.MemoryClass == ClassEnvProcedure || (e.MemoryClass == ClassOpsRunbook && e.Facet != Tools && e.Facet != Workflow) {
-		return true
-	}
-	if e.Facet == World || e.Facet == People {
-		return false
-	}
-	if e.MemoryClass == ClassUniversalContract || IsGuardrailExempt(e) {
-		return false
-	}
-	hasGlobal := false
-	hasConcreteInfraScope := false
-	for _, s := range e.Scopes {
-		if s.Kind == ScopeGlobal {
-			hasGlobal = true
-		}
-		if s.Kind == ScopeObject {
-			n := strings.TrimSpace(s.Name)
-			if n != "" && (opsRunbookCommandRe.MatchString(n) ||
-				opsRunbookInfraRe.MatchString(n) ||
-				opsterms.Match(n) ||
-				opsRunbookZHRe.MatchString(n) ||
-				opsScopeInfraRe.MatchString(n)) {
-				hasConcreteInfraScope = true
-			}
-		}
-	}
-	if hasConcreteInfraScope && !hasGlobal {
-		return true
-	}
-	for _, txt := range e.PayloadTexts() {
-		if strings.TrimSpace(txt) == "" {
-			continue
-		}
-		if opsRunbookCommandRe.MatchString(txt) || opsRunbookInfraRe.MatchString(txt) || opsRunbookZHRe.MatchString(txt) ||
-			opsterms.Match(txt) {
-			return true
-		}
-	}
-	if e.Facet == Tools {
-		crossProject := e.Leverage != nil && (e.Leverage.Reach == ReachCrossProject || e.Leverage.Reach == ReachEveryTurn)
-		return !(hasGlobal || crossProject)
-	}
-	return false
 }

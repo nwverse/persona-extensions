@@ -1,10 +1,72 @@
 package entry
 
 import (
+	"regexp"
+	"regexp/syntax"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/opsterms"
 )
+
+// classifyOpsRunbookRegexOnly preserves the exact unprefiltered regex
+// evaluation for differential equivalence testing against ClassifyOpsRunbook.
+func classifyOpsRunbookRegexOnly(e *Entry) bool {
+	if e == nil {
+		return false
+	}
+	if e.MemoryClassV06 != "" {
+		return e.MemoryClassV06 == ClassEnvProcedure || e.MemoryClassV06 == ClassOpsRunbook
+	}
+	if e.MemoryClass == ClassEnvProcedure || (e.MemoryClass == ClassOpsRunbook && e.Facet != Tools && e.Facet != Workflow) {
+		return true
+	}
+	if e.Facet == World || e.Facet == People {
+		return false
+	}
+	if e.MemoryClass == ClassUniversalContract || IsGuardrailExempt(e) {
+		return false
+	}
+	hasGlobal := false
+	hasConcreteInfraScope := false
+	for _, s := range e.Scopes {
+		if s.Kind == ScopeGlobal {
+			hasGlobal = true
+		}
+		if s.Kind == ScopeObject && isConcreteInfraScopeNameRegexOnly(s.Name) {
+			hasConcreteInfraScope = true
+		}
+	}
+	if hasConcreteInfraScope && !hasGlobal {
+		return true
+	}
+	for _, txt := range e.PayloadTexts() {
+		if strings.TrimSpace(txt) == "" {
+			continue
+		}
+		if opsRunbookCommandRe.MatchString(txt) || opsRunbookInfraRe.MatchString(txt) || opsRunbookZHRe.MatchString(txt) ||
+			opsterms.Match(txt) {
+			return true
+		}
+	}
+	if e.Facet == Tools {
+		crossProject := e.Leverage != nil && (e.Leverage.Reach == ReachCrossProject || e.Leverage.Reach == ReachEveryTurn)
+		return !(hasGlobal || crossProject)
+	}
+	return false
+}
+
+func isConcreteInfraScopeNameRegexOnly(name string) bool {
+	n := strings.TrimSpace(name)
+	if n == "" {
+		return false
+	}
+	return opsRunbookCommandRe.MatchString(n) ||
+		opsRunbookInfraRe.MatchString(n) ||
+		opsterms.Match(n) ||
+		opsRunbookZHRe.MatchString(n) ||
+		opsScopeInfraRe.MatchString(n)
+}
 
 func TestClassifyOpsRunbookPrefilterDifferentialEquivalence(t *testing.T) {
 	facets := []Facet{Interaction, Judgement, Workflow, Tools, Persona, World, People}
@@ -17,7 +79,7 @@ func TestClassifyOpsRunbookPrefilterDifferentialEquivalence(t *testing.T) {
 		{"empty", ""},
 		{"plain_zh_collab", "汇报进度时先给结论，再给关键风险与下一步"},
 		{"plain_en_collab", "Prefer clear concise explanations before proposing architectural changes."},
-		{"plain_time_no_dot", "Daily standup starts at 09:30 and review wraps at 17:45."},
+		{"plain_time_no_dot", "Daily standup starts at 09:30 and review wraps at 17:45"},
 		{"word_boundary_neg_git", "Digital logistics remain straightforward without special tooling."},
 		{"word_boundary_neg_api", "Rapid adaptation keeps orchard schedules predictable."},
 		{"word_boundary_neg_ssh", "Freshly brushed linen stays crisp overnight."},
@@ -150,14 +212,10 @@ func TestClassifyOpsRunbookPrefilterDifferentialEquivalence(t *testing.T) {
 		}
 	}
 
-	// Verify opsterms runtime matches are never bypassed by the prefilter.
-	prev := opsterms.Active()
-	opsterms.Install([]string{"orchard-telemetry-daemon"})
-	defer func() {
-		if prev == nil {
-			opsterms.Install(nil)
-		}
-	}()
+	// Verify opsterms runtime matches are never bypassed by the prefilter and
+	// unconditionally restore any previously installed matcher on exit.
+	prev := opsterms.Swap(opsterms.Compile([]string{"orchard-telemetry-daemon"}))
+	defer opsterms.Swap(prev)
 	eCustom := &Entry{Facet: Workflow, Text: "Restart orchard-telemetry-daemon after config reload."}
 	if !ClassifyOpsRunbook(eCustom) || !classifyOpsRunbookRegexOnly(eCustom) {
 		t.Fatal("ClassifyOpsRunbook failed to honor installed opsterms")
@@ -172,11 +230,276 @@ func TestClassifyOpsRunbookPrefilterDifferentialEquivalence(t *testing.T) {
 	}
 }
 
+func TestIsConcreteInfraScopeNamePrefilterDifferentialEquivalence(t *testing.T) {
+	prev := opsterms.Swap(opsterms.Compile([]string{"cedar-beacon-agent"}))
+	defer opsterms.Swap(prev)
+
+	scopeNames := []string{
+		"",
+		"   ",
+		"progress reporting",
+		"沟通节奏",
+		"architecture review",
+		"daily standup 09:30",
+		"host-alpha",
+		"host_beta",
+		"node-edge.01",
+		"pg-replica",
+		"pg_primary",
+		"redis-cache",
+		"postgres_main",
+		"mysql-read",
+		"proxy_gateway",
+		"cli-tool",
+		"script_runner",
+		"service-sync",
+		"api_v2",
+		"bot-relay",
+		"主机",
+		"节点",
+		"服务器",
+		"跳板机",
+		"测试机",
+		"预发机",
+		"构建机",
+		"门禁机",
+		"容器",
+		"数据库",
+		"脚本",
+		"网关",
+		"端口",
+		"仓库",
+		"镜像",
+		"命令行",
+		"终端",
+		"代理",
+		"git",
+		"localhost:8080",
+		"192.0.2.10:443",
+		"部署脚本",
+		"doc\u212aer",
+		"\u017ferver-edge",
+		"cedar-beacon-agent",
+		"not-an-infra-topic",
+	}
+
+	for _, name := range scopeNames {
+		got := isConcreteInfraScopeName(name)
+		want := isConcreteInfraScopeNameRegexOnly(name)
+		if got != want {
+			t.Fatalf("isConcreteInfraScopeName(%q) = %v, regexOnly = %v", name, got, want)
+		}
+	}
+}
+
+func pickCharClassRune(ranges []rune) (rune, bool) {
+	for i := 0; i < len(ranges); i += 2 {
+		lo, hi := ranges[i], ranges[i+1]
+		if lo <= 'a' && 'a' <= hi {
+			return 'a', true
+		}
+		if lo <= 'A' && 'A' <= hi {
+			return 'A', true
+		}
+	}
+	for i := 0; i < len(ranges); i += 2 {
+		lo, hi := ranges[i], ranges[i+1]
+		for r := lo; r <= hi && r <= 'z'; r++ {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+				return r, true
+			}
+		}
+	}
+	for i := 0; i < len(ranges); i += 2 {
+		lo, hi := ranges[i], ranges[i+1]
+		if lo <= '0' && '0' <= hi {
+			return '0', true
+		}
+	}
+	for i := 0; i < len(ranges); i += 2 {
+		lo, hi := ranges[i], ranges[i+1]
+		if lo <= ' ' && ' ' <= hi {
+			return ' ', true
+		}
+	}
+	if len(ranges) > 0 {
+		return ranges[0], true
+	}
+	return 0, false
+}
+
+func sampleRegexBranchWitnesses(re *syntax.Regexp) []string {
+	switch re.Op {
+	case syntax.OpEmptyMatch, syntax.OpBeginLine, syntax.OpEndLine,
+		syntax.OpBeginText, syntax.OpEndText, syntax.OpWordBoundary, syntax.OpNoWordBoundary:
+		return []string{""}
+	case syntax.OpLiteral:
+		return []string{string(re.Rune)}
+	case syntax.OpCharClass:
+		total := 0
+		for i := 0; i < len(re.Rune); i += 2 {
+			total += int(re.Rune[i+1]-re.Rune[i]) + 1
+			if total > 4 {
+				break
+			}
+		}
+		if total > 0 && total <= 4 {
+			out := make([]string, 0, total)
+			for i := 0; i < len(re.Rune); i += 2 {
+				for r := re.Rune[i]; r <= re.Rune[i+1]; r++ {
+					out = append(out, string(r))
+				}
+			}
+			return out
+		}
+		if ch, ok := pickCharClassRune(re.Rune); ok {
+			return []string{string(ch)}
+		}
+		return []string{""}
+	case syntax.OpAnyCharNotNL, syntax.OpAnyChar:
+		return []string{"a"}
+	case syntax.OpCapture:
+		if len(re.Sub) == 0 {
+			return []string{""}
+		}
+		return sampleRegexBranchWitnesses(re.Sub[0])
+	case syntax.OpQuest, syntax.OpStar:
+		// Emit the minimal 0-repetition form so the prefilter must match even
+		// when optional groups or suffixes are omitted.
+		return []string{""}
+	case syntax.OpPlus:
+		if len(re.Sub) == 0 {
+			return []string{""}
+		}
+		return sampleRegexBranchWitnesses(re.Sub[0])
+	case syntax.OpRepeat:
+		if re.Min == 0 || len(re.Sub) == 0 {
+			return []string{""}
+		}
+		sub := sampleRegexBranchWitnesses(re.Sub[0])
+		out := make([]string, len(sub))
+		for i, s := range sub {
+			out[i] = strings.Repeat(s, re.Min)
+		}
+		return out
+	case syntax.OpAlternate:
+		var out []string
+		for _, sub := range re.Sub {
+			out = append(out, sampleRegexBranchWitnesses(sub)...)
+		}
+		return out
+	case syntax.OpConcat:
+		cur := []string{""}
+		for _, sub := range re.Sub {
+			parts := sampleRegexBranchWitnesses(sub)
+			next := make([]string, 0, len(cur)*len(parts))
+			for _, a := range cur {
+				for _, b := range parts {
+					next = append(next, a+b)
+				}
+			}
+			cur = next
+		}
+		return cur
+	default:
+		return []string{""}
+	}
+}
+
+// TestOpsPrefilterRegexStructureGuard parses every ops-runbook regex AST via
+// regexp/syntax, expands every alternation branch into its minimal matching
+// witness string, and asserts opsPrefilter.scan sets the corresponding bit.
+// Adding a new regex branch without updating opsPrefilter immediately fails here.
+func TestOpsPrefilterRegexStructureGuard(t *testing.T) {
+	specs := []struct {
+		name string
+		re   *regexp.Regexp
+		bit  uint8
+	}{
+		{"opsRunbookCommandRe", opsRunbookCommandRe, opsBitCommand},
+		{"opsRunbookInfraRe", opsRunbookInfraRe, opsBitInfra},
+		{"opsRunbookZHRe", opsRunbookZHRe, opsBitZH},
+		{"opsScopeInfraRe", opsScopeInfraRe, opsBitScopeInfra},
+	}
+
+	for _, sp := range specs {
+		t.Run(sp.name, func(t *testing.T) {
+			parsed, err := syntax.Parse(sp.re.String(), syntax.Perl)
+			if err != nil {
+				t.Fatalf("syntax.Parse(%s): %v", sp.name, err)
+			}
+			witnesses := sampleRegexBranchWitnesses(parsed.Simplify())
+			if len(witnesses) == 0 {
+				t.Fatalf("%s generated 0 branch witnesses", sp.name)
+			}
+			for _, w := range witnesses {
+				if !sp.re.MatchString(w) {
+					t.Fatalf("%s witness %q did not match its own regex", sp.name, w)
+				}
+				if mask := opsPrefilter.scan(w); mask&sp.bit == 0 {
+					t.Fatalf("%s branch witness %q bypassed prefilter (mask=%#x, want bit %#x)", sp.name, w, mask, sp.bit)
+				}
+				up := strings.ToUpper(w)
+				if mask := opsPrefilter.scan(up); mask&sp.bit == 0 {
+					t.Fatalf("%s uppercased witness %q bypassed prefilter (mask=%#x, want bit %#x)", sp.name, up, mask, sp.bit)
+				}
+			}
+		})
+	}
+}
+
+func FuzzOpsPrefilterSoundness(f *testing.F) {
+	seeds := []string{
+		"",
+		"汇报进度时先给结论，再说明关键风险与下一步计划",
+		"git status",
+		"docker compose up",
+		"192.0.2.15:8443",
+		"localhost:8080",
+		"pg-replica",
+		"doc\u212aer",
+		"\u017fsh",
+		"改配置前先备份",
+		"API 限流",
+		"--dry-run",
+		"SYNTH_APP_KEY",
+		"workflow.yml",
+		"容器",
+	}
+	for _, s := range seeds {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		mask := opsPrefilter.scan(s)
+		if mask&opsBitCommand == 0 && opsRunbookCommandRe.MatchString(s) {
+			t.Fatalf("opsBitCommand false negative for %q", s)
+		}
+		if mask&opsBitInfra == 0 && opsRunbookInfraRe.MatchString(s) {
+			t.Fatalf("opsBitInfra false negative for %q", s)
+		}
+		if mask&opsBitZH == 0 && opsRunbookZHRe.MatchString(s) {
+			t.Fatalf("opsBitZH false negative for %q", s)
+		}
+		if mask&opsBitScopeInfra == 0 && opsScopeInfraRe.MatchString(s) {
+			t.Fatalf("opsBitScopeInfra false negative for %q", s)
+		}
+		if isConcreteInfraScopeName(s) != isConcreteInfraScopeNameRegexOnly(s) {
+			t.Fatalf("isConcreteInfraScopeName mismatch for %q", s)
+		}
+	})
+}
+
 func BenchmarkClassifyOpsRunbookNonOps(b *testing.B) {
 	e := &Entry{
 		Facet: Workflow,
-		Text:  "Prefer small focused commits with deterministic verification before merging.",
-		Why:   "Keeps review diffs readable and isolates regressions cleanly.",
+		Text:  "汇报进度时先给结论，再说明关键风险与下一步计划。",
+		Why:   "保持协作同步清晰，减少来回确认成本。",
+	}
+	if mask := opsPrefilter.scan(e.Text); mask != 0 {
+		b.Fatalf("benchmark text must exercise zero-regex fast path (mask=0), got %#x", mask)
+	}
+	if mask := opsPrefilter.scan(e.Why); mask != 0 {
+		b.Fatalf("benchmark why text must exercise zero-regex fast path (mask=0), got %#x", mask)
 	}
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {

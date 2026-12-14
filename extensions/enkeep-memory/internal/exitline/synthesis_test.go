@@ -2,6 +2,7 @@ package exitline
 
 import (
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -208,5 +209,221 @@ func TestColdClaimMemberAllowedInSynthesis_UnstatedPersonFactParity(t *testing.T
 	reading := settle.ReadClaimsMembers([]settle.ClaimsMember{member}, settle.ClaimsContext{ID: coldLeaf.ID, PersonFact: coldLeaf.PersonFact})
 	if len(reading.Groups) != 1 || !reading.Groups[0].Input.PersonFact || reading.Groups[0].App.Place.Value != settle.TriUnlimited {
 		t.Fatalf("expected unstated person-fact cold leaf to produce PersonFact=true unlimited place, got %+v", reading.Groups)
+	}
+}
+
+// TestSynthesisEvalCacheOnlyCachesContextIndependentDecisions verifies that
+// CheckSynthesisSources never writes container-projection-dependent decisions
+// (Dead, CycleRef, RefID != ID, HotRefID, coldCovered, or ColdClaims entries)
+// into cross-call SynthesisEvalCache, and that ready-container (HotLookup != nil)
+// evaluation matches direct Lookup (HotLookup == nil) on (ok, reason, audit)
+// across all boundary shapes and cross-call cache reuse orders.
+func TestSynthesisEvalCacheOnlyCachesContextIndependentDecisions(t *testing.T) {
+	const asOf = "2026-12-15"
+	const oldDay = "2026-08-05"
+
+	makeEntry := func(id string, status entry.Status, mergedInto, validTo string) *entry.Entry {
+		ev := []entry.Evidence{{
+			Source:       entry.SrcAssistant,
+			Ref:          "chats/" + id,
+			Day:          oldDay,
+			N:            1,
+			Who:          entry.WhoSelf,
+			Role:         "user",
+			SessionClass: entry.SessionDirectHuman,
+			Authority:    entry.AuthDirectSelfStatement,
+		}}
+		cl := entry.NewClaims()
+		var ct *entry.ClaimTime
+		if validTo != "" {
+			ct = &entry.ClaimTime{U: validTo}
+		}
+		obs, err := entry.NewClaimObs(
+			entry.ClaimKey{Ss: entry.ClaimDefaulted, T: ct},
+			"", "", "chats/"+id, oldDay, false,
+			[]entry.ClaimCoord{{S: entry.SrcAssistant, Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cl.Observe(obs); err != nil {
+			t.Fatal(err)
+		}
+		cl.SetSeen(ev)
+		return &entry.Entry{
+			ID:         id,
+			Facet:      entry.Workflow,
+			Kind:       entry.KindRule,
+			Grain:      entry.Action,
+			Status:     status,
+			Origin:     entry.Behavior,
+			MergedInto: mergedInto,
+			Text:       "Synthetic synthesis parity entry " + id,
+			First:      oldDay,
+			Last:       oldDay,
+			Count:      2,
+			Evidence:   ev,
+			Claims:     cl,
+		}
+	}
+
+	hotTarget := makeEntry("synth-se-hot-target", entry.Stable, "", "")
+	hotDeadTarget := makeEntry("synth-se-hot-dead", entry.Retired, "", "")
+	coldLive := makeEntry("synth-se-cold-live", entry.Dormant, "", "")
+	coldExpired := makeEntry("synth-se-cold-expired", entry.Dormant, "", "2026-10-01")
+	coldDead := makeEntry("synth-se-cold-dead", entry.Retired, "", "")
+	coldMergedToCold := makeEntry("synth-se-cold-merged-cold", entry.Retired, coldLive.ID, "")
+	coldMergedToHot := makeEntry("synth-se-cold-merged-hot", entry.Retired, hotTarget.ID, "")
+	coldCycleA := makeEntry("synth-se-cold-cycle-a", entry.Retired, "", "")
+	coldCycleA.Members = []string{"synth-se-cold-cycle-b"}
+
+	hotContainer := &entry.Entry{
+		ID:      "synth-se-hot-cont",
+		Facet:   entry.Workflow,
+		Kind:    entry.KindRule,
+		Grain:   entry.Class,
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Text:    "Synthetic ready container",
+		First:   oldDay,
+		Last:    asOf,
+		Count:   3,
+		Members: []string{coldLive.ID, coldExpired.ID, coldDead.ID, coldMergedToCold.ID, coldMergedToHot.ID, coldCycleA.ID, "synth-se-dangling"},
+		MemberSummary: &entry.MemberSummary{
+			ColdClaimsVersion: entry.ColdClaimsSummaryVersion,
+			ColdClaims: []entry.ColdClaimMember{
+				{ID: coldLive.ID, Groups: coldLive.Claims.G},
+				{ID: coldExpired.ID, Groups: coldExpired.Claims.G},
+				{ID: coldDead.ID, Dead: true},
+				{ID: coldLive.ID, RefID: coldMergedToCold.ID, Groups: coldLive.Claims.G},
+				{ID: hotTarget.ID, RefID: coldMergedToHot.ID, HotRefID: hotTarget.ID},
+				{ID: coldCycleA.ID, CycleRef: true},
+			},
+		},
+	}
+
+	hotEntries := map[string]*entry.Entry{
+		hotTarget.ID:     hotTarget,
+		hotDeadTarget.ID: hotDeadTarget,
+		hotContainer.ID:  hotContainer,
+	}
+	allEntries := map[string]*entry.Entry{
+		hotTarget.ID:        hotTarget,
+		hotDeadTarget.ID:    hotDeadTarget,
+		hotContainer.ID:     hotContainer,
+		coldLive.ID:         coldLive,
+		coldExpired.ID:      coldExpired,
+		coldDead.ID:         coldDead,
+		coldMergedToCold.ID: coldMergedToCold,
+		coldMergedToHot.ID:  coldMergedToHot,
+		coldCycleA.ID:       coldCycleA,
+	}
+
+	readySrc := &ClaimsSource{
+		Mode:              ClaimsReadOn,
+		Lookup:            func(id string) *entry.Entry { return allEntries[id] },
+		HotLookup:         func(id string) *entry.Entry { return hotEntries[id] },
+		CorrectionsLoaded: true,
+	}
+	directSrc := &ClaimsSource{
+		Mode:              ClaimsReadOn,
+		Lookup:            func(id string) *entry.Entry { return allEntries[id] },
+		HotLookup:         nil,
+		CorrectionsLoaded: true,
+	}
+
+	// Container-backed spec followed by standalone specs for every boundary ID
+	// (testing cross-call reuse with a shared SynthesisEvalCache).
+	specs := []SynthesisSourceSpec{
+		{
+			ItemID:    "ov:container-ok",
+			SourceIDs: []string{hotContainer.ID, coldLive.ID, coldDead.ID, coldMergedToCold.ID, coldMergedToHot.ID, coldCycleA.ID, "synth-se-dangling"},
+		},
+		{
+			ItemID:    "ov:container-expired",
+			SourceIDs: []string{hotContainer.ID, coldLive.ID, coldExpired.ID},
+		},
+		{
+			ItemID:    "ov:standalone-cold-live",
+			SourceIDs: []string{coldLive.ID},
+		},
+		{
+			ItemID:    "ov:standalone-cold-expired",
+			SourceIDs: []string{coldExpired.ID},
+		},
+		{
+			ItemID:    "ov:standalone-cold-dead",
+			SourceIDs: []string{coldDead.ID},
+		},
+		{
+			ItemID:    "ov:standalone-cold-merged-cold",
+			SourceIDs: []string{coldMergedToCold.ID},
+		},
+		{
+			ItemID:    "ov:standalone-cold-merged-hot",
+			SourceIDs: []string{coldMergedToHot.ID},
+		},
+		{
+			ItemID:    "ov:standalone-cold-cycle",
+			SourceIDs: []string{coldCycleA.ID},
+		},
+		{
+			ItemID:    "ov:standalone-dangling",
+			SourceIDs: []string{"synth-se-dangling"},
+		},
+		{
+			ItemID:    "ov:standalone-hot-target",
+			SourceIDs: []string{hotTarget.ID},
+		},
+		{
+			ItemID:    "ov:standalone-hot-dead",
+			SourceIDs: []string{hotDeadTarget.ID},
+		},
+	}
+
+	// Verify white-box cache isolation on the container-backed call alone:
+	// projection-only IDs must NEVER be written into SynthesisEvalCache.
+	isoCache := NewSynthesisEvalCache()
+	var isoAudit SynthesisFilterAudit
+	isoSpec := specs[0]
+	isoSpec.Cache = isoCache
+	ok, reason := CheckSynthesisSources(readySrc, settle.ClaimsContext{}, asOf, isoSpec, &isoAudit)
+	if !ok || reason != "" {
+		t.Fatalf("container-ok ready check = (%v, %q), want (true, \"\")", ok, reason)
+	}
+	if _, cached := isoCache.entries[hotContainer.ID]; !cached {
+		t.Fatalf("expected hot container %q to be cached via HotLookup", hotContainer.ID)
+	}
+	for _, projID := range []string{coldLive.ID, coldDead.ID, coldMergedToCold.ID, coldMergedToHot.ID, coldCycleA.ID, "synth-se-dangling"} {
+		if _, cached := isoCache.entries[projID]; cached {
+			t.Fatalf("projection-dependent ID %q must NOT be written into cross-call SynthesisEvalCache", projID)
+		}
+	}
+
+	// Differential parity across BOTH forward (container -> standalone) and
+	// reverse (standalone -> container) orders sharing one SynthesisEvalCache.
+	for _, reverse := range []bool{false, true} {
+		orderName := "forward"
+		ordered := append([]SynthesisSourceSpec(nil), specs...)
+		if reverse {
+			orderName = "reverse"
+			for i, j := 0, len(ordered)-1; i < j; i, j = i+1, j-1 {
+				ordered[i], ordered[j] = ordered[j], ordered[i]
+			}
+		}
+		sharedCache := NewSynthesisEvalCache()
+		var readyAudit, directAudit SynthesisFilterAudit
+		for _, sp := range ordered {
+			rSpec := sp
+			rSpec.Cache = sharedCache
+			rOK, rReason := CheckSynthesisSources(readySrc, settle.ClaimsContext{}, asOf, rSpec, &readyAudit)
+			dOK, dReason := CheckSynthesisSources(directSrc, settle.ClaimsContext{}, asOf, sp, &directAudit)
+			if rOK != dOK || rReason != dReason {
+				t.Fatalf("%s spec=%s: ready=(%v,%q) != direct=(%v,%q)", orderName, sp.ItemID, rOK, rReason, dOK, dReason)
+			}
+		}
+		if !reflect.DeepEqual(readyAudit, directAudit) {
+			t.Fatalf("%s SynthesisFilterAudit mismatch:\nready:  %+v\ndirect: %+v", orderName, readyAudit, directAudit)
+		}
 	}
 }

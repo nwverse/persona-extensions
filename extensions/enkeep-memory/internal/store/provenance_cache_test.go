@@ -138,15 +138,16 @@ func countOSOpenFDsUnderDir(dir string) (int, bool) {
 }
 
 // TestEnsureProvenanceCacheLocked_BoundedColdScansParityAndZeroFDLeak verifies
-// that EnsureProvenanceCacheLocked Pass 2 uses a pass-scoped untrimmed lookup
-// cache so:
+// that EnsureProvenanceCacheLocked Pass 2 uses a pass-scoped, byte-budgeted
+// summary lookup cache so:
 //   - Snapshots with entries_index incur 0 full cold scans (ColdScanHook == 0);
 //   - Legacy snapshots without entries_index incur at most 1 full cold scan
 //     (ColdScanHook <= 1) regardless of container/member count;
 //   - Every unique cold member, depth-2 grandchild, and counter is read at most
-//     once from cold storage across all hot containers;
+//     once from cold storage across all hot containers (within budget);
 //   - Rebuilt MemberSummary values match direct ColdEntryByID rebuilds 100%
-//     (including untrimmed Why/Pitfall/Fix/Quote fields);
+//     across work-method facets, untagged non-work-method facets, and abstract
+//     hydrate fields;
 //   - Zero cold segment file descriptors remain open after return.
 func TestEnsureProvenanceCacheLocked_BoundedColdScansParityAndZeroFDLeak(t *testing.T) {
 	t.Setenv("ENKEEP_COLD_TIER", "on")
@@ -397,6 +398,319 @@ func TestEnsureProvenanceCacheLocked_BoundedColdScansParityAndZeroFDLeak(t *test
 			coldDir := filepath.Join(dir, ColdDirName)
 			if openFDs, supported := countOSOpenFDsUnderDir(coldDir); supported && openFDs != 0 {
 				t.Fatalf("%s: %d open cold-tier FDs remain after EnsureProvenanceCacheLocked, want 0", tc.name, openFDs)
+			}
+		})
+	}
+}
+
+// TestSummaryEntryLookupCacheTrimParityAndByteBudgetEviction verifies:
+//  1. Targeted trimming in newSummaryEntryLookupCacheWithBudget preserves 100%
+//     MemberSummary field-by-field parity with bare st.ColdEntryByID across
+//     work-method facets (with large dropped prose), untagged non-work-method
+//     facets (whose Why/Pitfall/Fix feed PayloadCategories), inline quotes,
+//     and abstract hydrate metadata (ActiveDays/ObservedUserWeeks/ObservedSceneTypes).
+//  2. Traversing cold entries exceeding both maxEntries and maxBytes (including
+//     a single oversized entry larger than maxBytes) strictly enforces
+//     cache.Bytes() <= maxBytes, cache.Len() <= maxEntries, LRU eviction,
+//     bounded cold scans (0 indexed / <= 1 legacy), and 0 leaked cold FDs.
+func TestSummaryEntryLookupCacheTrimParityAndByteBudgetEviction(t *testing.T) {
+	t.Setenv("ENKEEP_COLD_TIER", "on")
+	const asOf = "2026-12-14"
+	const oldDay = "2026-08-05"
+
+	buildFixture := func(t *testing.T, stripIndex bool) (dir string, coldIDs []string, oversizedID string, containerIDs []string) {
+		t.Helper()
+		dir = t.TempDir()
+		s, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Lock()
+		s.S.ActiveDays = []string{oldDay, asOf}
+		s.S.SeenSessions = map[string]*SeenSession{
+			"node-budget/ses-human": {SessionClass: entry.SessionDirectHuman},
+		}
+
+		// 1. Work-method cold leaves with large unused prose fields and inline quotes.
+		longProse := strings.Repeat("synthetic rationale padding ", 60)
+		var wmMembers []string
+		for i := 0; i < 40; i++ {
+			id := fmt.Sprintf("synth-bud-wm-%03d", i)
+			coldIDs = append(coldIDs, id)
+			wmMembers = append(wmMembers, id)
+			s.S.Entries[id] = &entry.Entry{
+				ID:                 id,
+				Facet:              entry.Interaction,
+				Kind:               entry.KindRule,
+				Grain:              entry.Action,
+				Status:             entry.Dormant,
+				Origin:             entry.Behavior,
+				Text:               fmt.Sprintf("Synthetic work method habit %03d", i),
+				Why:                longProse,
+				Pitfall:            longProse,
+				Fix:                longProse,
+				Default:            longProse,
+				Rejected:           longProse,
+				Subject:            "unused-subject",
+				Predicate:          "unused-predicate",
+				Target:             "unused-target",
+				ActiveDays:         []string{oldDay},
+				ObservedUserWeeks:  []string{"2026-W32"},
+				ObservedSceneTypes: []string{entry.SceneAssistantChat},
+				First:              oldDay,
+				Last:               oldDay,
+				Count:              2,
+				Evidence: []entry.Evidence{{
+					Source:       entry.SrcAssistant,
+					Ref:          "agents/node-budget/ses-human",
+					Day:          oldDay,
+					N:            1,
+					Who:          entry.WhoSelf,
+					Role:         "user",
+					Authority:    entry.AuthDirectSelfStatement,
+					SessionClass: entry.SessionDirectHuman,
+					Quote:        fmt.Sprintf("Inline synthetic quote %03d %s", i, strings.Repeat("x", 180)),
+					SourceRev:    "rev-unused",
+				}},
+			}
+		}
+
+		// 2. Untagged non-work-method cold leaf whose Why carries a sensitivity
+		// cue that PayloadCategories must still detect after summary trimming.
+		personaColdID := "synth-bud-persona-untagged"
+		coldIDs = append(coldIDs, personaColdID)
+		s.S.Entries[personaColdID] = &entry.Entry{
+			ID:     personaColdID,
+			Facet:  entry.Persona,
+			Kind:   entry.KindFact,
+			Grain:  entry.Action,
+			Status: entry.Dormant,
+			Origin: entry.Behavior,
+			Text:   "Synthetic personal routine note",
+			Why:    "Blood pressure medication schedule reminder",
+			First:  oldDay,
+			Last:   oldDay,
+			Count:  2,
+			Evidence: []entry.Evidence{{
+				Source:       entry.SrcAssistant,
+				Ref:          "agents/node-budget/ses-human",
+				Day:          oldDay,
+				N:            1,
+				Who:          entry.WhoSelf,
+				Role:         "user",
+				Authority:    entry.AuthDirectSelfStatement,
+				SessionClass: entry.SessionDirectHuman,
+				Quote:        "Personal synthetic quote",
+			}},
+		}
+
+		// 3. Single oversized cold entry exceeding the test cache maxBytes.
+		oversizedID = "synth-bud-oversized"
+		coldIDs = append(coldIDs, oversizedID)
+		s.S.Entries[oversizedID] = &entry.Entry{
+			ID:     oversizedID,
+			Facet:  entry.Interaction,
+			Kind:   entry.KindRule,
+			Grain:  entry.Action,
+			Status: entry.Dormant,
+			Origin: entry.Behavior,
+			Text:   strings.Repeat("oversized-synthetic-body-", 1200), // > 30 KiB retained Text
+			First:  oldDay,
+			Last:   oldDay,
+			Count:  2,
+			Evidence: []entry.Evidence{{
+				Source:       entry.SrcAssistant,
+				Ref:          "agents/node-budget/ses-human",
+				Day:          oldDay,
+				N:            1,
+				Who:          entry.WhoSelf,
+				Role:         "user",
+				Authority:    entry.AuthDirectSelfStatement,
+				SessionClass: entry.SessionDirectHuman,
+				Quote:        "Oversized entry quote",
+			}},
+		}
+
+		// Hot containers referencing work-method leaves (including oversized),
+		// an Abstract container reading ActiveDays/Observed*, and a Persona container.
+		contWM := "synth-bud-cont-wm"
+		contAbstract := "synth-bud-cont-abs"
+		contPersona := "synth-bud-cont-persona"
+		containerIDs = []string{contWM, contAbstract, contPersona}
+		s.S.Entries[contWM] = &entry.Entry{
+			ID:      contWM,
+			Facet:   entry.Interaction,
+			Kind:    entry.KindRule,
+			Grain:   entry.Class,
+			Status:  entry.Stable,
+			Origin:  entry.Behavior,
+			Text:    "Synthetic work-method budget container",
+			Members: append(slices.Clone(wmMembers), oversizedID),
+			First:   oldDay,
+			Last:    asOf,
+			Count:   4,
+		}
+		s.S.Entries[contAbstract] = &entry.Entry{
+			ID:      contAbstract,
+			Facet:   entry.Interaction,
+			Kind:    entry.KindRule,
+			Grain:   entry.Abstract,
+			Status:  entry.Stable,
+			Origin:  entry.Behavior,
+			Text:    "Synthetic abstract hydrate container",
+			Members: slices.Clone(wmMembers[:10]),
+			First:   oldDay,
+			Last:    asOf,
+			Count:   4,
+		}
+		s.S.Entries[contPersona] = &entry.Entry{
+			ID:      contPersona,
+			Facet:   entry.Persona,
+			Kind:    entry.KindFact,
+			Grain:   entry.Class,
+			Status:  entry.Stable,
+			Origin:  entry.Behavior,
+			Text:    "Synthetic persona container",
+			Members: []string{personaColdID},
+			First:   oldDay,
+			Last:    asOf,
+			Count:   2,
+		}
+
+		if err := s.Save(); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Retier(asOf); err != nil {
+			t.Fatal(err)
+		}
+		s.Unlock()
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if stripIndex {
+			stripColdEntriesIndexForTest(t, dir)
+		}
+		return dir, coldIDs, oversizedID, containerIDs
+	}
+
+	for _, tc := range []struct {
+		name         string
+		stripIndex   bool
+		wantMaxScans int64
+	}{
+		{name: "indexed", stripIndex: false, wantMaxScans: 0},
+		{name: "legacy_unindexed", stripIndex: true, wantMaxScans: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, coldIDs, oversizedID, containerIDs := buildFixture(t, tc.stripIndex)
+
+			h, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = h.Close() }()
+
+			ref, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = ref.Close() }()
+
+			hotMap := make(map[string]bool, len(h.S.Entries))
+			for id := range h.S.Entries {
+				hotMap[id] = true
+			}
+			getMerges := func() []entry.PersonMerge {
+				return mergePersonGroups(h.S.PersonMerges, graphPersonMerges(h.S))
+			}
+			bareLookup := func(id string) *entry.Entry {
+				if e := ref.S.Entries[id]; e != nil {
+					return e
+				}
+				return ref.S.ColdEntryByID(id)
+			}
+
+			var coldScans atomic.Int64
+			h.S.ColdScanHook = func() { coldScans.Add(1) }
+
+			const maxEntries = 12
+			const maxBytes = 16 * 1024 // 16 KiB strict byte cap (oversizedID is > 30 KiB)
+			cache := newSummaryEntryLookupCacheWithBudget(h.S, maxEntries, maxBytes)
+
+			// 1. Walk all cold IDs + oversized entry and verify strict caps & eviction.
+			sawEviction := false
+			prevLen := 0
+			for _, id := range coldIDs {
+				e := cache.Lookup(id)
+				if e == nil {
+					t.Fatalf("%s: expected cold entry %q to resolve", tc.name, id)
+				}
+				if gotBytes := cache.Bytes(); gotBytes > maxBytes {
+					t.Fatalf("%s: cache.Bytes()=%d exceeded maxBytes=%d after %q", tc.name, gotBytes, maxBytes, id)
+				}
+				if gotLen := cache.Len(); gotLen > maxEntries {
+					t.Fatalf("%s: cache.Len()=%d exceeded maxEntries=%d after %q", tc.name, gotLen, maxEntries, id)
+				}
+				if cache.Len() <= prevLen && prevLen > 0 && id != oversizedID {
+					sawEviction = true
+				}
+				prevLen = cache.Len()
+				// Work-method entries must have dropped prose fields while preserving hydrate slices.
+				if strings.HasPrefix(id, "synth-bud-wm-") {
+					if e.Why != "" || e.Pitfall != "" || e.Fix != "" || e.Default != "" || e.Rejected != "" {
+						t.Fatalf("%s: expected work-method prose fields trimmed on %q", tc.name, id)
+					}
+					if len(e.ActiveDays) == 0 || len(e.ObservedUserWeeks) == 0 || len(e.ObservedSceneTypes) == 0 {
+						t.Fatalf("%s: expected hydrate metadata preserved on %q", tc.name, id)
+					}
+				}
+			}
+			if !sawEviction {
+				t.Fatalf("%s: expected LRU budget eviction across %d cold entries (len=%d bytes=%d)", tc.name, len(coldIDs), cache.Len(), cache.Bytes())
+			}
+
+			// 2. Oversized single entry must be returned cleanly without being pinned in cache.
+			bytesBefore := cache.Bytes()
+			lenBefore := cache.Len()
+			if ov := cache.Lookup(oversizedID); ov == nil || len(ov.Text) < 20000 {
+				t.Fatalf("%s: oversized entry failed to resolve intact", tc.name)
+			}
+			if cache.Bytes() != bytesBefore || cache.Len() != lenBefore {
+				t.Fatalf("%s: oversized entry should not enter cache (before=%d/%d after=%d/%d)",
+					tc.name, lenBefore, bytesBefore, cache.Len(), cache.Bytes())
+			}
+
+			// 3. MemberSummary built via trimmed budgeted cache must match bare ColdEntryByID 100%.
+			for _, cid := range containerIDs {
+				gotMS := buildEntryMemberSummaryWith(h.S, hotMap, h.S.Entries[cid], getMerges, cache.Lookup)
+				if gotMS != nil && !gotMS.IsEmpty() {
+					internMemberSummary(gotMS)
+				}
+				wantMS := buildEntryMemberSummaryWith(ref.S, hotMap, ref.S.Entries[cid], getMerges, bareLookup)
+				if wantMS != nil && !wantMS.IsEmpty() {
+					internMemberSummary(wantMS)
+				}
+				if !reflect.DeepEqual(gotMS, wantMS) {
+					t.Fatalf("%s: container %s trimmed-cache MemberSummary mismatch:\ngot:  %+v\nwant: %+v", tc.name, cid, gotMS, wantMS)
+				}
+				if cache.Bytes() > maxBytes || cache.Len() > maxEntries {
+					t.Fatalf("%s: budget exceeded during container %s rebuild: len=%d/%d bytes=%d/%d",
+						tc.name, cid, cache.Len(), maxEntries, cache.Bytes(), maxBytes)
+				}
+			}
+
+			if gotScans := coldScans.Load(); gotScans > tc.wantMaxScans {
+				t.Fatalf("%s: ColdScanHook=%d, want <= %d even with LRU eviction", tc.name, gotScans, tc.wantMaxScans)
+			}
+
+			cache.Close()
+			if cache.Bytes() != 0 || cache.Len() != 0 {
+				t.Fatalf("%s: Close did not clear cache state (len=%d bytes=%d)", tc.name, cache.Len(), cache.Bytes())
+			}
+
+			coldDir := filepath.Join(dir, ColdDirName)
+			if openFDs, supported := countOSOpenFDsUnderDir(coldDir); supported && openFDs != 0 {
+				t.Fatalf("%s: %d open cold FDs leaked after Close, want 0", tc.name, openFDs)
 			}
 		})
 	}

@@ -181,14 +181,25 @@ func (a *WireApplicabilityAudit) recordNoSend(entryID, reason string) {
 	a.recordNoSendReasons(entryID, reason)
 }
 
+func insertSortedUniqueString(dst []string, id string) []string {
+	if id == "" {
+		return dst
+	}
+	idx, found := slices.BinarySearch(dst, id)
+	if found {
+		return dst
+	}
+	return slices.Insert(dst, idx, id)
+}
+
 func (a *WireApplicabilityAudit) recordNoSendReasons(entryID string, reasons ...string) {
 	if a == nil {
 		return
 	}
 	a.NoSend++
 	id := strings.TrimSpace(entryID)
-	if id != "" && !slices.Contains(a.NoSendIDs, id) {
-		a.NoSendIDs = append(a.NoSendIDs, id)
+	if id != "" {
+		a.NoSendIDs = insertSortedUniqueString(a.NoSendIDs, id)
 	}
 	seen := make(map[string]bool, len(reasons))
 	for _, reason := range reasons {
@@ -209,8 +220,8 @@ func (a *WireApplicabilityAudit) recordUserExclusionsOver32(entryID string) {
 	}
 	a.UserExclusionsOver32++
 	id := strings.TrimSpace(entryID)
-	if id != "" && !slices.Contains(a.UserExclusionsOver32IDs, id) {
-		a.UserExclusionsOver32IDs = append(a.UserExclusionsOver32IDs, id)
+	if id != "" {
+		a.UserExclusionsOver32IDs = insertSortedUniqueString(a.UserExclusionsOver32IDs, id)
 	}
 }
 
@@ -220,8 +231,8 @@ func (a *WireApplicabilityAudit) recordAlignedNoSend(entryID string) {
 	}
 	a.AlignedNoSend++
 	id := strings.TrimSpace(entryID)
-	if id != "" && !slices.Contains(a.AlignedNoSendIDs, id) {
-		a.AlignedNoSendIDs = append(a.AlignedNoSendIDs, id)
+	if id != "" {
+		a.AlignedNoSendIDs = insertSortedUniqueString(a.AlignedNoSendIDs, id)
 	}
 }
 
@@ -412,6 +423,9 @@ func (a *WireApplicabilityAudit) Clone() WireApplicabilityAudit {
 	out := *a
 	if len(a.NoSendIDs) > 0 {
 		out.NoSendIDs = slices.Clone(a.NoSendIDs)
+		if len(out.NoSendIDs) > 1 {
+			slices.Sort(out.NoSendIDs)
+		}
 	}
 	if len(a.NoSendReasons) > 0 {
 		out.NoSendReasons = make(map[string]int, len(a.NoSendReasons))
@@ -421,6 +435,9 @@ func (a *WireApplicabilityAudit) Clone() WireApplicabilityAudit {
 	}
 	if len(a.UserExclusionsOver32IDs) > 0 {
 		out.UserExclusionsOver32IDs = slices.Clone(a.UserExclusionsOver32IDs)
+		if len(out.UserExclusionsOver32IDs) > 1 {
+			slices.Sort(out.UserExclusionsOver32IDs)
+		}
 	}
 	if len(a.DegradedReasons) > 0 {
 		out.DegradedReasons = make(map[string]int, len(a.DegradedReasons))
@@ -454,11 +471,15 @@ func (a *WireApplicabilityAudit) Clone() WireApplicabilityAudit {
 	}
 	if len(a.AlignedNoSendIDs) > 0 {
 		out.AlignedNoSendIDs = slices.Clone(a.AlignedNoSendIDs)
+		if len(out.AlignedNoSendIDs) > 1 {
+			slices.Sort(out.AlignedNoSendIDs)
+		}
 	}
 	return out
 }
 
-// Merge adds all counters and omitted entry IDs from other into a.
+// Merge adds all counters and omitted entry IDs from other into a, keeping all
+// ID slices deterministically sorted independent of slot visit order.
 func (a *WireApplicabilityAudit) Merge(other *WireApplicabilityAudit) {
 	if a == nil || other == nil {
 		return
@@ -466,9 +487,14 @@ func (a *WireApplicabilityAudit) Merge(other *WireApplicabilityAudit) {
 	a.Evaluated += other.Evaluated
 	a.Attached += other.Attached
 	a.NoSend += other.NoSend
-	for _, id := range other.NoSendIDs {
-		if id != "" && !slices.Contains(a.NoSendIDs, id) {
-			a.NoSendIDs = append(a.NoSendIDs, id)
+	if len(other.NoSendIDs) > 0 {
+		for _, id := range other.NoSendIDs {
+			if id != "" && !slices.Contains(a.NoSendIDs, id) {
+				a.NoSendIDs = append(a.NoSendIDs, id)
+			}
+		}
+		if len(a.NoSendIDs) > 1 {
+			slices.Sort(a.NoSendIDs)
 		}
 	}
 	for k, v := range other.NoSendReasons {
@@ -478,9 +504,14 @@ func (a *WireApplicabilityAudit) Merge(other *WireApplicabilityAudit) {
 		a.NoSendReasons[k] += v
 	}
 	a.UserExclusionsOver32 += other.UserExclusionsOver32
-	for _, id := range other.UserExclusionsOver32IDs {
-		if id != "" && !slices.Contains(a.UserExclusionsOver32IDs, id) {
-			a.UserExclusionsOver32IDs = append(a.UserExclusionsOver32IDs, id)
+	if len(other.UserExclusionsOver32IDs) > 0 {
+		for _, id := range other.UserExclusionsOver32IDs {
+			if id != "" && !slices.Contains(a.UserExclusionsOver32IDs, id) {
+				a.UserExclusionsOver32IDs = append(a.UserExclusionsOver32IDs, id)
+			}
+		}
+		if len(a.UserExclusionsOver32IDs) > 1 {
+			slices.Sort(a.UserExclusionsOver32IDs)
 		}
 	}
 	a.NoBacking += other.NoBacking
@@ -526,9 +557,14 @@ func (a *WireApplicabilityAudit) Merge(other *WireApplicabilityAudit) {
 	a.AlignedDegraded += other.AlignedDegraded
 	a.AlignedNoSend += other.AlignedNoSend
 	a.AlignedUnalignedAgents += other.AlignedUnalignedAgents
-	for _, id := range other.AlignedNoSendIDs {
-		if id != "" && !slices.Contains(a.AlignedNoSendIDs, id) {
-			a.AlignedNoSendIDs = append(a.AlignedNoSendIDs, id)
+	if len(other.AlignedNoSendIDs) > 0 {
+		for _, id := range other.AlignedNoSendIDs {
+			if id != "" && !slices.Contains(a.AlignedNoSendIDs, id) {
+				a.AlignedNoSendIDs = append(a.AlignedNoSendIDs, id)
+			}
+		}
+		if len(a.AlignedNoSendIDs) > 1 {
+			slices.Sort(a.AlignedNoSendIDs)
 		}
 	}
 }
@@ -1588,6 +1624,38 @@ func (ws *wirePoolState) materializeAll(pageCache *exitline.ClaimsReadCache) {
 	}
 }
 
+// materializeWireOnly evaluates only pending wire triples and full-pool
+// WireAudit without expanding or pinning unvisited unified recall slots.
+func (ws *wirePoolState) materializeWireOnly(pageCache *exitline.ClaimsReadCache) {
+	if ws == nil || ws.lazy == nil {
+		return
+	}
+	for i := range ws.baseRef {
+		ws.lazy.resolveWireOnly(i, pageCache)
+	}
+}
+
+func (ws *wirePoolState) pendingCounts() (wirePending, unifiedPending int) {
+	if ws == nil || ws.lazy == nil {
+		return 0, 0
+	}
+	ws.lazy.mu.Lock()
+	for _, code := range ws.baseTriples {
+		if code == wireTriplePending {
+			wirePending++
+		}
+	}
+	if ws.lazy.meta != nil {
+		for _, sl := range ws.lazy.meta.slots {
+			if sl.flags&unifiedSlotPending != 0 {
+				unifiedPending++
+			}
+		}
+	}
+	ws.lazy.mu.Unlock()
+	return wirePending, unifiedPending
+}
+
 func (ws *wirePoolState) lookupSlot(baseIdx int, id string, needDeadlines bool) (code uint32, wa wirePoolAttached, wd wirePoolDeadlines, hasDL bool) {
 	if ws == nil {
 		return wireTripleNone, wirePoolAttached{}, wirePoolDeadlines{}, false
@@ -1726,16 +1794,14 @@ var (
 )
 
 // wirePoolInterner deduplicates repeated immutable WireWhere/WireWho/WireWhen
-// values, nested strings, and combined palette triples across a single
-// wirePoolState build and is discarded immediately once the build completes
-// (zero steady-state overhead).
+// values, nested strings, and combined palette triples across wirePoolState
+// slot resolution without retaining any scratch builder buffer on heap.
 type wirePoolInterner struct {
 	where   map[string]*settle.WireWhere
 	who     map[string]*settle.WireWho
 	when    map[string]*settle.WireWhen
 	triples map[wirePoolAttached]uint32
 	strs    map[string]string
-	buf     strings.Builder
 }
 
 func newWirePoolInterner() *wirePoolInterner {
@@ -1807,12 +1873,12 @@ func (in *wirePoolInterner) internWhere(w *settle.WireWhere) *settle.WireWhere {
 	if in == nil {
 		return w
 	}
-	in.buf.Reset()
-	appendInternField(&in.buf, w.Mode)
-	appendInternPlaces(&in.buf, w.Places)
-	appendInternPlaces(&in.buf, w.Excluded)
-	appendInternPlaces(&in.buf, w.Reincluded)
-	key := in.buf.String()
+	var buf strings.Builder
+	appendInternField(&buf, w.Mode)
+	appendInternPlaces(&buf, w.Places)
+	appendInternPlaces(&buf, w.Excluded)
+	appendInternPlaces(&buf, w.Reincluded)
+	key := buf.String()
 	if existing, ok := in.where[key]; ok {
 		return existing
 	}
@@ -1855,15 +1921,15 @@ func (in *wirePoolInterner) internWho(w *settle.WireWho) *settle.WireWho {
 	if in == nil {
 		return w
 	}
-	in.buf.Reset()
-	appendInternField(&in.buf, w.Mode)
-	in.buf.WriteString(strconv.Itoa(len(w.Executors)))
-	in.buf.WriteByte('[')
+	var buf strings.Builder
+	appendInternField(&buf, w.Mode)
+	buf.WriteString(strconv.Itoa(len(w.Executors)))
+	buf.WriteByte('[')
 	for _, ex := range w.Executors {
-		appendInternField(&in.buf, ex)
+		appendInternField(&buf, ex)
 	}
-	in.buf.WriteByte(']')
-	key := in.buf.String()
+	buf.WriteByte(']')
+	key := buf.String()
 	if existing, ok := in.who[key]; ok {
 		return existing
 	}
@@ -1894,19 +1960,19 @@ func (in *wirePoolInterner) internWhen(w *settle.WireWhen) *settle.WireWhen {
 	if in == nil {
 		return w
 	}
-	in.buf.Reset()
-	appendInternField(&in.buf, w.Mode)
-	appendInternField(&in.buf, w.Start)
+	var buf strings.Builder
+	appendInternField(&buf, w.Mode)
+	appendInternField(&buf, w.Start)
 	if w.End != nil {
-		in.buf.WriteByte('1')
-		appendInternField(&in.buf, w.End.Date)
-		appendInternField(&in.buf, w.End.Event)
-		appendInternField(&in.buf, w.End.Ref)
-		appendInternField(&in.buf, w.End.Label)
+		buf.WriteByte('1')
+		appendInternField(&buf, w.End.Date)
+		appendInternField(&buf, w.End.Event)
+		appendInternField(&buf, w.End.Ref)
+		appendInternField(&buf, w.End.Label)
 	} else {
-		in.buf.WriteByte('0')
+		buf.WriteByte('0')
 	}
-	key := in.buf.String()
+	key := buf.String()
 	if existing, ok := in.when[key]; ok {
 		return existing
 	}
@@ -2245,6 +2311,111 @@ func (f *fusedRecallLazy) isSlotPending(slotIdx int) bool {
 	return pending
 }
 
+func (f *fusedRecallLazy) commitWireSlotLocked(slotIdx int, id string, wireNoSend, wireHasAttach bool, wireFoldRes WireFoldResult, localAudit *WireApplicabilityAudit) {
+	if f.ws.baseTriples[slotIdx] != wireTriplePending {
+		return
+	}
+	f.ws.audit.Merge(localAudit)
+	if wireNoSend {
+		f.ws.baseTriples[slotIdx] = wireTripleNoSend
+		return
+	}
+	if wireHasAttach {
+		wa := wirePoolAttached{
+			where: f.intern.internWhere(wireFoldRes.Where),
+			who:   f.intern.internWho(wireFoldRes.Who),
+			when:  f.intern.internWhen(wireFoldRes.When),
+		}
+		f.ws.baseTriples[slotIdx] = f.intern.internTriple(f.ws, wa)
+		if !f.wireOpts.UnifiedLine && len(wireFoldRes.Raw.Deadlines) > 0 {
+			if f.ws.deadlines == nil {
+				f.ws.deadlines = make(map[string]wirePoolDeadlines)
+			}
+			f.ws.deadlines[id] = wirePoolDeadlines{
+				deadlines:     slices.Clone(wireFoldRes.Raw.Deadlines),
+				userDeadlines: wireFoldRes.UserDeadlines,
+			}
+		}
+		return
+	}
+	f.ws.baseTriples[slotIdx] = wireTripleNone
+}
+
+// resolveWireOnly evaluates only the wire triple and audit delta for slotIdx,
+// leaving any unvisited unified recall slot pending so full-pool audit queries
+// do not expand or pin unified line metadata for unvisited pages.
+func (f *fusedRecallLazy) resolveWireOnly(slotIdx int, pageCache *exitline.ClaimsReadCache) {
+	if f == nil || slotIdx < 0 || slotIdx >= len(f.ws.baseRef) {
+		return
+	}
+
+	f.mu.Lock()
+	if dupFirst, isDup := f.dupOf[slotIdx]; isDup && dupFirst >= 0 && dupFirst < len(f.ws.baseTriples) {
+		if f.ws.baseTriples[dupFirst] == wireTriplePending {
+			f.mu.Unlock()
+			f.resolveWireOnly(dupFirst, pageCache)
+			f.mu.Lock()
+		}
+		if f.ws.baseTriples[slotIdx] == wireTriplePending {
+			f.ws.baseTriples[slotIdx] = f.ws.baseTriples[dupFirst]
+		}
+	}
+	if f.ws.baseTriples[slotIdx] != wireTriplePending {
+		f.mu.Unlock()
+		return
+	}
+	f.mu.Unlock()
+
+	ci := f.ws.baseRef[slotIdx]
+	id := ci.id()
+	localEffSrc := attachPageReadCache(f.effSrc, pageCache)
+	localWireOpts := f.wireOpts
+	if f.wireOpts.Source == f.effSrc {
+		localWireOpts.Source = localEffSrc
+	} else {
+		localWireOpts.Source = attachPageReadCache(f.wireOpts.Source, pageCache)
+	}
+
+	var (
+		localAudit    WireApplicabilityAudit
+		wireNoSend    bool
+		wireHasAttach bool
+		wireFoldRes   WireFoldResult
+	)
+	if f.canFuseBase && ci.cx == nil && ci.e != nil && ci.e.Live() {
+		live := []*entry.Entry{ci.e}
+		rr := memsrcReadingFromEntriesResolved(localEffSrc, ci.e.ID, live, localWireOpts.Base.claimsContext(ci.e.ID))
+		var res WireFoldResult
+		if !rr.PerEntryCorrections {
+			res = foldResolvedReadingForWire(ci.e.ID, rr, live, localWireOpts, &localAudit, true)
+		} else {
+			inspectedClaims := inspectEntriesClaimsHealth(live, &localAudit)
+			res = foldResolvedReadingForWire(ci.e.ID, rr, live, localWireOpts, &localAudit, !inspectedClaims)
+		}
+		if res.NoSend {
+			wireNoSend = true
+		} else if res.Where != nil || res.Who != nil || res.When != nil {
+			wireHasAttach = true
+			wireFoldRes = res
+		} else if localWireOpts.Source != nil && localWireOpts.Source.Active() {
+			wEff := memsrcClaimsSource(f.st, localWireOpts.Source)
+			if evalWirePoolUnavailableFallbackToAudit(ci.e.ID, rr, localWireOpts, wEff, &localAudit) {
+				wireNoSend = true
+			}
+		}
+	} else {
+		var backingIDs []string
+		if ci.cx != nil {
+			backingIDs = ci.cx.backingIDs
+		}
+		wireNoSend, wireHasAttach, wireFoldRes = evalWirePoolItemLocal(f.st, id, ci.e, backingIDs, localWireOpts, &localAudit)
+	}
+
+	f.mu.Lock()
+	f.commitWireSlotLocked(slotIdx, id, wireNoSend, wireHasAttach, wireFoldRes, &localAudit)
+	f.mu.Unlock()
+}
+
 func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsReadCache) {
 	if f == nil || slotIdx < 0 || slotIdx >= len(f.ws.baseRef) {
 		return
@@ -2352,7 +2523,11 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 		if wantUnified {
 			computedUnified = true
 			if !isNoSend && ci.e != nil {
-				it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, localEffSrc)
+				claimsCtx := settle.ClaimsContext{}
+				if f.canFuseBase {
+					claimsCtx = localWireOpts.Base.claimsContext(ci.e.ID)
+				}
+				it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, claimsCtx, localEffSrc)
 				if f.hasPairs && localEffSrc != nil {
 					it.SideBySideNote = localEffSrc.SideBySideNoteFor(ci.e.ID, nil, localUOpts.Lang)
 				}
@@ -2362,29 +2537,8 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 	}
 
 	f.mu.Lock()
-	if wireHasResult && f.ws.baseTriples[slotIdx] == wireTriplePending {
-		f.ws.audit.Merge(&localAudit)
-		if wireNoSend {
-			f.ws.baseTriples[slotIdx] = wireTripleNoSend
-		} else if wireHasAttach {
-			wa := wirePoolAttached{
-				where: f.intern.internWhere(wireFoldRes.Where),
-				who:   f.intern.internWho(wireFoldRes.Who),
-				when:  f.intern.internWhen(wireFoldRes.When),
-			}
-			f.ws.baseTriples[slotIdx] = f.intern.internTriple(f.ws, wa)
-			if !f.wireOpts.UnifiedLine && len(wireFoldRes.Raw.Deadlines) > 0 {
-				if f.ws.deadlines == nil {
-					f.ws.deadlines = make(map[string]wirePoolDeadlines)
-				}
-				f.ws.deadlines[id] = wirePoolDeadlines{
-					deadlines:     slices.Clone(wireFoldRes.Raw.Deadlines),
-					userDeadlines: wireFoldRes.UserDeadlines,
-				}
-			}
-		} else {
-			f.ws.baseTriples[slotIdx] = wireTripleNone
-		}
+	if wireHasResult {
+		f.commitWireSlotLocked(slotIdx, id, wireNoSend, wireHasAttach, wireFoldRes, &localAudit)
 	}
 	if computedUnified && f.meta != nil && slotIdx < len(f.meta.slots) && f.meta.slots[slotIdx].flags&unifiedSlotPending != 0 {
 		f.meta.commitSlotViewLocked(slotIdx, unifiedView, &f.suffixIdx, &f.projIdx, &f.strIntern)

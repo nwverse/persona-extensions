@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -402,5 +403,169 @@ func TestProfileItemsSinglePassZeroSyntheticColdLookupAndParity(t *testing.T) {
 	}
 	if !foundProfileWorkflow {
 		t.Fatalf("expected profile:workflow entry in result, got %d entries", len(readyRes.Entries))
+	}
+}
+
+// TestCheckSynthesisSourcesRealRetierBoundaryParity verifies end-to-end on a
+// real store.Retier cold snapshot (with RefID != ID merged chains, Dead cold
+// members, mutual CycleRef cold containers, HotRefID merges into hot entries,
+// and dangling members) that CheckSynthesisSources via ready ColdClaims +
+// shared SynthesisEvalCache matches HotLookup==nil direct lookup on every
+// (ok, reason, audit) across cross-call reuse.
+func TestCheckSynthesisSourcesRealRetierBoundaryParity(t *testing.T) {
+	t.Setenv("ENKEEP_COLD_TIER", "on")
+	dir := t.TempDir()
+	const asOf = "2026-12-14"
+	const oldDay = "2026-08-05"
+
+	makeLeaf := func(id string, status entry.Status, mergedInto, validTo string) *entry.Entry {
+		ev := []entry.Evidence{{
+			Source:       entry.SrcAssistant,
+			Ref:          "chats/" + id,
+			Day:          oldDay,
+			N:            1,
+			Who:          entry.WhoSelf,
+			Role:         "user",
+			SessionClass: entry.SessionDirectHuman,
+			Authority:    entry.AuthDirectSelfStatement,
+		}}
+		cl := entry.NewClaims()
+		var ct *entry.ClaimTime
+		if validTo != "" {
+			ct = &entry.ClaimTime{U: validTo}
+		}
+		obs, err := entry.NewClaimObs(
+			entry.ClaimKey{Ss: entry.ClaimDefaulted, T: ct},
+			"", "", "chats/"+id, oldDay, false,
+			[]entry.ClaimCoord{{S: entry.SrcAssistant, Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cl.Observe(obs); err != nil {
+			t.Fatal(err)
+		}
+		cl.SetSeen(ev)
+		return &entry.Entry{
+			ID:         id,
+			Facet:      entry.Workflow,
+			Kind:       entry.KindRule,
+			Grain:      entry.Action,
+			Status:     status,
+			Origin:     entry.Behavior,
+			MergedInto: mergedInto,
+			Text:       "Synthetic real-retier boundary entry " + id,
+			First:      oldDay,
+			Last:       oldDay,
+			Count:      2,
+			Evidence:   ev,
+			Claims:     cl,
+		}
+	}
+
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Lock()
+	st.S.ActiveDays = []string{oldDay, asOf}
+
+	hotTarget := makeLeaf("synth-rt-hot-target", entry.Stable, "", "")
+	hotTarget.Last = asOf
+	coldLive := makeLeaf("synth-rt-cold-live", entry.Dormant, "", "")
+	coldExpired := makeLeaf("synth-rt-cold-expired", entry.Dormant, "", "2026-10-01")
+	coldDead := makeLeaf("synth-rt-cold-dead", entry.Retired, "", "")
+	coldMergedCold := makeLeaf("synth-rt-cold-merged-cold", entry.Retired, coldLive.ID, "")
+	coldMergedHot := makeLeaf("synth-rt-cold-merged-hot", entry.Retired, hotTarget.ID, "")
+	coldCycleA := &entry.Entry{
+		ID: "synth-rt-cycle-a", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Class,
+		Status: entry.Dormant, Origin: entry.Behavior, Text: "Synthetic cycle container A",
+		Members: []string{"synth-rt-cycle-b", coldLive.ID}, First: oldDay, Last: oldDay, Count: 2,
+	}
+	coldCycleB := &entry.Entry{
+		ID: "synth-rt-cycle-b", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Class,
+		Status: entry.Dormant, Origin: entry.Behavior, Text: "Synthetic cycle container B",
+		Members: []string{"synth-rt-cycle-a"}, First: oldDay, Last: oldDay, Count: 2,
+	}
+	hotCont := &entry.Entry{
+		ID: "synth-rt-hot-cont", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Class,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic ready boundary container",
+		Members: []string{
+			coldLive.ID, coldDead.ID, coldMergedCold.ID, coldMergedHot.ID,
+			coldCycleA.ID, coldCycleB.ID, "synth-rt-dangling",
+		},
+		First: oldDay, Last: asOf, Count: 3,
+	}
+	hotContExp := &entry.Entry{
+		ID: "synth-rt-hot-cont-exp", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Class,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic ready expired container",
+		Members: []string{coldLive.ID, coldExpired.ID},
+		First:   oldDay, Last: asOf, Count: 3,
+	}
+
+	for _, e := range []*entry.Entry{
+		hotTarget, coldLive, coldExpired, coldDead, coldMergedCold, coldMergedHot,
+		coldCycleA, coldCycleB, hotCont, hotContExp,
+	} {
+		st.S.Entries[e.ID] = e
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Retier(asOf); err != nil {
+		t.Fatal(err)
+	}
+	st.Unlock()
+	_ = st.Close()
+
+	reopened, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	if !reopened.S.Entries[hotCont.ID].MemberSummary.ColdClaimsReady() {
+		t.Fatal("expected hotCont to have ColdClaimsReady()==true after Retier")
+	}
+
+	readySrc := &exitline.ClaimsSource{
+		Mode:              exitline.ClaimsReadOn,
+		Lookup:            store.EntryLookup(reopened.S),
+		HotLookup:         store.HotEntryLookup(reopened.S),
+		CorrectionsLoaded: true,
+	}
+	directSrc := &exitline.ClaimsSource{
+		Mode:              exitline.ClaimsReadOn,
+		Lookup:            store.EntryLookup(reopened.S),
+		HotLookup:         nil,
+		CorrectionsLoaded: true,
+	}
+
+	specs := []exitline.SynthesisSourceSpec{
+		{ItemID: "ov:rt-cont-ok", SourceIDs: []string{hotCont.ID, coldLive.ID, coldDead.ID, coldMergedCold.ID, coldMergedHot.ID, coldCycleA.ID, coldCycleB.ID, "synth-rt-dangling"}},
+		{ItemID: "ov:rt-cont-exp", SourceIDs: []string{hotContExp.ID, coldLive.ID, coldExpired.ID}},
+		{ItemID: "ov:rt-solo-live", SourceIDs: []string{coldLive.ID}},
+		{ItemID: "ov:rt-solo-exp", SourceIDs: []string{coldExpired.ID}},
+		{ItemID: "ov:rt-solo-dead", SourceIDs: []string{coldDead.ID}},
+		{ItemID: "ov:rt-solo-merged-cold", SourceIDs: []string{coldMergedCold.ID}},
+		{ItemID: "ov:rt-solo-merged-hot", SourceIDs: []string{coldMergedHot.ID}},
+		{ItemID: "ov:rt-solo-cycle-a", SourceIDs: []string{coldCycleA.ID}},
+		{ItemID: "ov:rt-solo-cycle-b", SourceIDs: []string{coldCycleB.ID}},
+		{ItemID: "ov:rt-solo-dangling", SourceIDs: []string{"synth-rt-dangling"}},
+	}
+
+	sharedCache := exitline.NewSynthesisEvalCache()
+	var readyAudit, directAudit exitline.SynthesisFilterAudit
+	for _, sp := range specs {
+		rSpec := sp
+		rSpec.Cache = sharedCache
+		rOK, rReason := exitline.CheckSynthesisSources(readySrc, settle.ClaimsContext{}, asOf, rSpec, &readyAudit)
+		dOK, dReason := exitline.CheckSynthesisSources(directSrc, settle.ClaimsContext{}, asOf, sp, &directAudit)
+		if rOK != dOK || rReason != dReason {
+			t.Fatalf("spec=%s: ready=(%v,%q) != direct=(%v,%q)", sp.ItemID, rOK, rReason, dOK, dReason)
+		}
+	}
+	if !reflect.DeepEqual(readyAudit, directAudit) {
+		t.Fatalf("real-Retier SynthesisFilterAudit mismatch:\nready:  %+v\ndirect: %+v", readyAudit, directAudit)
 	}
 }
