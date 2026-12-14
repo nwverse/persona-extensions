@@ -1,5 +1,14 @@
 # enkeep-memory changelog
 
+## 0.7.47 (2026-12-14)
+
+- **Unify pass-scoped cold-tier lookup and claims read caches across live serve and offline CLI paths.**
+  - Introduce a reference-counted shared cold lookup lease (`AcquireScopedEntryLookupCache`) for concurrent readers of the same immutable state snapshot so the cold offset index is built at most once per active pass and file handles plus transient heap memory are released immediately when the final borrower exits.
+  - Mark bare default `store.EntryLookup` fallbacks with `LookupUncached` / `WithUncachedLookup` so pass-scoped cache wrappers attach `EntryLookupCache` reliably without overriding caller-supplied custom or cached lookups, and evaluate `ReadCache` and `EntryLookupCache` attachment independently.
+  - Apply pass-scoped cold lookup and dynamically sized claims read caching with deferred cleanup across live serve, page withdrawal, static export, preview, person-card export, weekly overview/synthesis passes, and offline exit commands (`exit-gate`, `review-bundle`, `exit-audit`), coalesce concurrent `exitTraces` builds with singleflight, and route `EntryAllowedInSynthesis` through `FoldForWireCached`.
+  - Add synthetic regression tests covering scoped read-cache attachment, lease reference counting and release, preview lease cleanup, and concurrent live cold-tier scan bounds.
+- Prompt versions, ruleset versions, persisted state versions, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
 ## 0.7.46 — 2026-12-14
 
 - **Protect confirmed guardrails and preserve standing and hot-slot visibility.**
