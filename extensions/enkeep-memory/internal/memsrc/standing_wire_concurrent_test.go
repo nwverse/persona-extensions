@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -373,13 +374,29 @@ func TestSharedClaimsReadCacheAcrossPoolBuildAndConcurrentRace(t *testing.T) {
 		WireReaderKey: "on|v1",
 	}
 
-	res1, counts1, err := HubPageWithContext(context.Background(), st, nil, nil, params)
+	sum := &profile.Summary{
+		Version:     profile.CurrentVersion,
+		Day:         asOf,
+		SourceCount: 1,
+		Sections: []profile.Section{{
+			Facet:       entry.Workflow,
+			Group:       "smooth",
+			SourceCount: 1,
+			Points: []profile.Point{{
+				ID:   "synth-stand-00",
+				Text: "【合成样例】图书馆整理汇总：按编号归架",
+				Last: asOf,
+			}},
+		}},
+	}
+
+	res1, counts1, err := HubPageWithContext(context.Background(), st, sum, nil, params)
 	if err != nil {
 		t.Fatalf("HubPageWithContext failed: %v", err)
 	}
 	rLen, _ := rc.Len()
 	mLen, _ := rc.MemberStats()
-	if rLen == 0 && mLen == 0 {
+	if rLen == 0 || mLen == 0 {
 		t.Fatalf("expected caller's ClaimsReadCache to be shared and populated during pool build, got readings=%d members=%d", rLen, mLen)
 	}
 	// Caller Clear immediately reclaims all transient entries.
@@ -401,7 +418,7 @@ func TestSharedClaimsReadCacheAcrossPoolBuildAndConcurrentRace(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			gotRes, gotCounts, err := HubPageWithContext(context.Background(), st, nil, nil, params)
+			gotRes, gotCounts, err := HubPageWithContext(context.Background(), st, sum, nil, params)
 			if err != nil {
 				t.Errorf("concurrent HubPageWithContext error: %v", err)
 				return

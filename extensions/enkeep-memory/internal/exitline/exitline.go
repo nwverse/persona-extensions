@@ -1577,16 +1577,12 @@ func claimsReadingCacheKey(src *ClaimsSource, id string, entries []*entry.Entry,
 	srcCtx := rc.sourceContextDigest(src)
 
 	baseKPDigest := srcCtx.kpDigest
-	customBaseKP := false
 	if len(base.KnownProjects) > 0 && (src == nil || !sameStringSliceHeader(base.KnownProjects, src.KnownProjects)) {
 		baseKPDigest = rc.trimmedStringsDigest(base.KnownProjects)
-		customBaseKP = true
 	}
 	baseMSDigest := srcCtx.msDigest
-	customBaseMS := false
 	if len(base.MainSpaceNames) > 0 && (src == nil || !sameStringSliceHeader(base.MainSpaceNames, src.MainSpaceNames)) {
 		baseMSDigest = rc.trimmedStringsDigest(base.MainSpaceNames)
-		customBaseMS = true
 	}
 	effTodoDigest := srcCtx.todoDigest
 	if len(base.TodoClosed) > 0 {
@@ -1610,9 +1606,7 @@ func claimsReadingCacheKey(src *ClaimsSource, id string, entries []*entry.Entry,
 	b = appendCacheKeyStr(b, trimmedID)
 	b = appendCacheKeyStr(b, effBaseID)
 	b = appendCacheKeyBool(b, base.PersonFact)
-	b = appendCacheKeyBool(b, customBaseKP)
 	b = append(b, baseKPDigest[:]...)
-	b = appendCacheKeyBool(b, customBaseMS)
 	b = append(b, baseMSDigest[:]...)
 	b = append(b, effTodoDigest[:]...)
 	nonNil := 0

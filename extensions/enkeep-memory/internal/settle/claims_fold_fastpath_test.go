@@ -36,7 +36,7 @@ func synthFoldGroup(
 		K:  k,
 		U: []entry.ClaimUnit{{
 			R: "chats/synth-" + id,
-			X: []entry.ClaimSpan{{I: 0, D: "2026-12-01:0"}},
+			X: []entry.ClaimUnitCoord{{I: 0, D: "2026-12-01:0"}},
 			C: changeDay,
 		}},
 		P: []entry.ClaimCoord{{S: entry.SrcAssistant, Cls: string(entry.SessionDirectHuman)}},
