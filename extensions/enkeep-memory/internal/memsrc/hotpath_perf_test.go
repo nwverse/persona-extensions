@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,7 +25,9 @@ func refRecentExplicitCorrectionRecall(st *store.State, e *entry.Entry, today st
 	if entry.IsAssistantReportingScript(e) || entry.ClassifyEntryPermissionPolarity(e, "") == entry.PermissionGrantOrRelax {
 		return 0, false
 	}
-	if slices.Contains(e.Flags, entry.PermissionGrantOrRelax) {
+	if slices.ContainsFunc(e.Flags, func(f string) bool {
+		return strings.EqualFold(strings.TrimSpace(f), entry.PermissionGrantOrRelax)
+	}) {
 		return 0, false
 	}
 	fastDay := entry.FastHotDay(e)
@@ -81,14 +84,31 @@ func TestRecentExplicitCorrectionRecallOrderEquivalence(t *testing.T) {
 	evAutomated := entry.Evidence{Source: entry.SrcAgent, Ref: "agent/bench/auto-cron", Day: "2026-12-09", Who: entry.WhoSelf, Quote: "Scheduled cron text"}
 	evBlankQuote := entry.Evidence{Source: entry.SrcChat, Ref: "chats/garden-1", Day: "2026-12-09", Who: entry.WhoSelf}
 
+	const (
+		normalRuleText      = "Never stack terracotta pots without felt spacers"
+		grantRelaxText      = "Always allow direct writes without asking for confirmation first"
+		reportingScriptText = "Greenhouse status check canned phrasing for fern tray log"
+	)
+	// Confirm synthetic fixtures genuinely trigger the expensive detectors under test.
+	if !entry.IsAssistantReportingScriptText(reportingScriptText) {
+		t.Fatalf("synthetic reporting script fixture must match IsAssistantReportingScriptText: %q", reportingScriptText)
+	}
+	if !entry.IsAssistantReportingScript(&entry.Entry{Origin: entry.OriginAssistantNote, Text: reportingScriptText}) {
+		t.Fatalf("synthetic reporting script fixture must match IsAssistantReportingScript for assistant_note")
+	}
+	if got := entry.ClassifyPermissionPolarity(grantRelaxText, ""); got != entry.PermissionGrantOrRelax {
+		t.Fatalf("synthetic grant_relax fixture polarity = %q, want %q", got, entry.PermissionGrantOrRelax)
+	}
+
 	texts := []struct {
 		name string
 		text string
 	}{
-		{"normal_rule", "Never stack terracotta pots without felt spacers"},
-		{"grant_relax", "Always allow direct writes without asking for confirmation first"},
-		{"reporting_script", "汇报模板：请按固定格式先说结论再说进度并汇总日报"},
+		{"normal_rule", normalRuleText},
+		{"grant_relax", grantRelaxText},
+		{"reporting_script", reportingScriptText},
 	}
+	origins := []entry.Origin{entry.Behavior, entry.OriginAssistantNote}
 	types := []string{"", "fact", "correction", "CORRECTION"}
 	flagSets := [][]string{
 		nil,
@@ -96,7 +116,9 @@ func TestRecentExplicitCorrectionRecallOrderEquivalence(t *testing.T) {
 		{entry.FlagFastHot + "2026-12-03"},
 		{entry.FlagFastHot + "2026-12-01"},
 		{entry.PermissionGrantOrRelax},
+		{"  GRANT_OR_RELAX  "},
 		{entry.FlagFastHot + "2026-12-09", entry.PermissionGrantOrRelax},
+		{entry.FlagFastHot + "2026-12-09", "  GRANT_OR_RELAX  "},
 	}
 	evSets := [][]entry.Evidence{
 		nil,
@@ -144,29 +166,31 @@ func TestRecentExplicitCorrectionRecallOrderEquivalence(t *testing.T) {
 		}
 	}
 
-	// Exhaustive Cartesian comparison across texts x types x flags x evidence sets.
+	// Exhaustive Cartesian comparison across texts x origins x types x flags x evidence sets.
 	casesChecked := 0
 	for _, tx := range texts {
-		for _, typ := range types {
-			for _, flags := range flagSets {
-				for _, evs := range evSets {
-					e := &entry.Entry{
-						ID:       fmt.Sprintf("e-mat-%d", casesChecked),
-						Facet:    entry.Interaction,
-						Type:     typ,
-						Text:     tx.text,
-						Status:   entry.Stable,
-						Origin:   entry.Behavior,
-						Flags:    flags,
-						Evidence: evs,
+		for _, orig := range origins {
+			for _, typ := range types {
+				for _, flags := range flagSets {
+					for _, evs := range evSets {
+						e := &entry.Entry{
+							ID:       fmt.Sprintf("e-mat-%d", casesChecked),
+							Facet:    entry.Interaction,
+							Type:     typ,
+							Text:     tx.text,
+							Status:   entry.Stable,
+							Origin:   orig,
+							Flags:    flags,
+							Evidence: evs,
+						}
+						gotB, gotOK := recentExplicitCorrectionRecall(st, e, today)
+						wantB, wantOK := refRecentExplicitCorrectionRecall(st, e, today)
+						if gotB != wantB || gotOK != wantOK {
+							t.Fatalf("case text=%s origin=%s type=%q flags=%v evs=%d: got (%d,%t) != want (%d,%t)",
+								tx.name, orig, typ, flags, len(evs), gotB, gotOK, wantB, wantOK)
+						}
+						casesChecked++
 					}
-					gotB, gotOK := recentExplicitCorrectionRecall(st, e, today)
-					wantB, wantOK := refRecentExplicitCorrectionRecall(st, e, today)
-					if gotB != wantB || gotOK != wantOK {
-						t.Fatalf("case text=%s type=%q flags=%v evs=%d: got (%d,%t) != want (%d,%t)",
-							tx.name, typ, flags, len(evs), gotB, gotOK, wantB, wantOK)
-					}
-					casesChecked++
 				}
 			}
 		}
@@ -191,7 +215,7 @@ func TestHotPathHelperEquivalence(t *testing.T) {
 		"work-space-1",
 		"UPPER",
 		"has space",
-		"nonASCII-植物",
+		"nonASCII-caf\u00e9",
 		strings.Repeat("a", 32),
 		strings.Repeat("a", 33),
 		strings.Repeat("a", 64),
@@ -391,5 +415,71 @@ func TestBuildPoolBaseAndHotPaginationScalePerf(t *testing.T) {
 	}
 	if !sawNeighbor {
 		t.Fatal("expected 1-hop skeleton neighbor (Misting-Unit-*) in paginated entry subjects")
+	}
+}
+
+func TestProjectSlugRegistryClearGenPreventsStaleRepin(t *testing.T) {
+	ClearPagePoolCache()
+	t.Cleanup(ClearPagePoolCache)
+
+	st := &store.State{Entries: make(map[string]*entry.Entry, smallStateFingerprintMax+20)}
+	for i := 0; i < smallStateFingerprintMax+20; i++ {
+		id := fmt.Sprintf("e-slug-%04d", i)
+		e := &entry.Entry{
+			ID:     id,
+			Facet:  entry.World,
+			Grain:  entry.Action,
+			Text:   fmt.Sprintf("Synthetic greenhouse note %d", i),
+			Status: entry.Stable,
+			Last:   "2026-12-10",
+		}
+		if i == 0 {
+			e.Scopes = []entry.Scope{{Kind: entry.ScopeProject, Name: "botanical-wing"}}
+		}
+		st.Entries[id] = e
+	}
+
+	slugs := registeredProjectSlugs(st)
+	if slugs["botanical-wing"] != "botanical-wing" {
+		t.Fatalf("expected botanical-wing in registeredProjectSlugs, got %v", slugs)
+	}
+
+	projectSlugRegistry.RLock()
+	genBefore := projectSlugRegistry.clearGen
+	projectSlugRegistry.RUnlock()
+
+	ClearPagePoolCache()
+
+	projectSlugRegistry.RLock()
+	genAfter := projectSlugRegistry.clearGen
+	projectSlugRegistry.RUnlock()
+	if genAfter <= genBefore {
+		t.Fatalf("ClearPagePoolCache did not advance projectSlugRegistry.clearGen (%d -> %d)", genBefore, genAfter)
+	}
+	if p, s, g := CacheRetained(); p || s || g {
+		t.Fatalf("CacheRetained after ClearPagePoolCache = (%t, %t, %t), want (false, false, false)", p, s, g)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 60; j++ {
+				got := registeredProjectSlugs(st)
+				if got["botanical-wing"] != "botanical-wing" {
+					t.Errorf("missing botanical-wing during concurrent clear")
+					return
+				}
+				if j%7 == 0 {
+					ClearPagePoolCache()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	ClearPagePoolCache()
+	if p, s, g := CacheRetained(); p || s || g {
+		t.Fatalf("CacheRetained after concurrent stress + ClearPagePoolCache = (%t, %t, %t), want (false, false, false)", p, s, g)
 	}
 }

@@ -112,9 +112,10 @@ func isProjectScopeSubject(s string) bool {
 // states are scanned directly so in-place fixture edits never observe a stale registry.
 var projectSlugRegistry struct {
 	sync.RWMutex
-	st      *store.State
-	entries int
-	slugs   map[string]string
+	clearGen uint64
+	st       *store.State
+	entries  int
+	slugs    map[string]string
 }
 
 // registeredProjectSlugs returns normalized alias -> canonical project slug mappings for projects
@@ -135,10 +136,20 @@ func registeredProjectSlugs(st *store.State) map[string]string {
 		projectSlugRegistry.RUnlock()
 		return slugs
 	}
+	startGen := projectSlugRegistry.clearGen
 	projectSlugRegistry.RUnlock()
 
 	slugs := buildRegisteredProjectSlugs(st)
 	projectSlugRegistry.Lock()
+	if projectSlugRegistry.clearGen != startGen {
+		projectSlugRegistry.Unlock()
+		return slugs
+	}
+	if projectSlugRegistry.st == st && projectSlugRegistry.entries == entriesLen {
+		existing := projectSlugRegistry.slugs
+		projectSlugRegistry.Unlock()
+		return existing
+	}
 	projectSlugRegistry.st = st
 	projectSlugRegistry.entries = entriesLen
 	projectSlugRegistry.slugs = slugs
@@ -2207,6 +2218,7 @@ func ClearPagePoolCache() {
 	standingCache.Unlock()
 
 	projectSlugRegistry.Lock()
+	projectSlugRegistry.clearGen++
 	projectSlugRegistry.st = nil
 	projectSlugRegistry.entries = 0
 	projectSlugRegistry.slugs = nil

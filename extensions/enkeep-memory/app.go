@@ -76,8 +76,10 @@ type app struct {
 	ovRefreshKey   overviewRefreshKey
 	ledMu          sync.RWMutex          // guards lazy init/reads of led across warmMemoryPoolAsync and UI/RPC goroutines
 	led            *ledger.Holder        // v0.5 rule & anti-misread guardrail ledger (ledger-state.json); nil: off
+	portraitIOMu   sync.Mutex            // serializes portrait.json disk reads/writes with snapshot swaps; never blocks portraitLoadedSnapshot()
 	portraitMu     sync.RWMutex          // protects portraitSnap and its disk/refresh tracking state
 	portraitSnap   *portrait.Portrait    // cached portrait.json snapshot for lock-free UI & memory.entries reads
+	portraitSeq    uint64                // monotonic sequence bumped on every snapshot swap or config reset for CAS validation
 	portraitDiskFP store.FileFingerprint // fingerprint of portrait.json matching portraitSnap
 	portraitHasFP  bool                  // true once portraitDiskFP has been recorded for portraitDir
 	portraitDir    string                // directory for which portraitDiskFP was recorded
@@ -122,7 +124,9 @@ type app struct {
 	pubMu                  sync.Mutex            // protects singleflight coalescing async onPublish & pool-warm workers
 	pubLatest              *store.State          // latest snapshot pending async overview/portrait refresh
 	pubNextStartup         bool                  // marks the next onPublish as the initial startup publish from init()
-	pubStartupState        *store.State          // initial startup snapshot published by init() when no recovery mutation occurred
+	pubStartupState        *store.State          // initial startup snapshot published by init() when sidecars are fresh and consistent
+	pubStartupCfgGen       uint64                // pubCfgGen captured when pubStartupState was enqueued
+	pubCfgGen              uint64                // monotonic counter bumped when UpdateConfig changes refresh-relevant settings
 	pubDirty               bool                  // true when pubLatest has not yet been picked up by runPublishWorker
 	pubRunning             bool                  // true while the single runPublishWorker goroutine is active
 	pubClosed              bool                  // set by Close()/Stop() to prevent new timers/workers during shutdown
@@ -228,6 +232,7 @@ type portraitLightRefreshKey struct {
 	asOfDay      string
 	promoteMode  string
 	s6FourFacets bool
+	recallTier1  bool
 	liveDeltaGen uint64
 }
 
@@ -361,7 +366,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		a.seedPortraitAtStart(st.S, st.Dir)
 	}
 	a.openWirePlaces(st.Dir, st.S)
-	if !claimsRecovered {
+	if !claimsRecovered && (a.readOnly || a.startupSidecarsFresh(st.Dir)) {
 		a.markNextPublishStartup()
 	}
 	a.c.Publish()
@@ -734,6 +739,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	a.mu.Lock()
 	old := a.cfg()
 	dailyAtChanged := old.DailyAt != cfg.DailyAt
+	languageChanged := old.Language != cfg.Language
 	promoteChanged := old.StandingAutoPromote != cfg.StandingAutoPromote
 	ovStandingChanged := old.OverviewStanding != cfg.OverviewStanding
 	standingProfileChanged := old.StandingProfile != cfg.StandingProfile
@@ -815,6 +821,25 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		}
 	}
 	a.mu.Unlock()
+	if applicabilityMergeChanged {
+		overview.SetExitApplicabilityMerge(a.applicabilityMergeMode())
+	}
+	refreshCfgChanged := promoteChanged || ovStandingChanged || applicabilityMergeChanged ||
+		claimsReadChanged || overviewPrincipleV2Changed || languageChanged
+	if refreshCfgChanged {
+		a.clearStartupPublishState()
+		a.portraitMu.Lock()
+		a.portraitRefOK = false
+		if applicabilityMergeChanged || claimsReadChanged {
+			a.portraitSnap = nil
+			a.portraitHasFP = false
+			a.portraitSeq++
+		}
+		a.portraitMu.Unlock()
+		a.ovRefreshMu.Lock()
+		a.ovRefreshValid = false
+		a.ovRefreshMu.Unlock()
+	}
 	if promoteChanged || ovStandingChanged || standingProfileChanged || residentBytesChanged || selfcardAtlasChanged || wireApplicabilityChanged {
 		a.invalidateMemoryCaches("config")
 	}
@@ -839,30 +864,13 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	}
 	if applicabilityMergeChanged {
 		// The cached portrait was built under the previous mode (guardrail source
-		// spaces differ between off and on), so drop it and the memory caches; the
-		// next read rebuilds under the new mode.
-		overview.SetExitApplicabilityMerge(a.applicabilityMergeMode())
-		a.portraitMu.Lock()
-		a.portraitSnap = nil
-		a.portraitHasFP = false
-		a.portraitRefOK = false
-		a.portraitMu.Unlock()
-		a.ovRefreshMu.Lock()
-		a.ovRefreshValid = false
-		a.ovRefreshMu.Unlock()
+		// spaces differ between off and on), so it was dropped above along with
+		// the memory caches; the next read rebuilds under the new mode.
 		a.invalidateMemoryCaches("config")
 		log.Printf("enkeep-memory: applicability_merge is now %s", a.applicabilityMergeMode())
 	}
 	if claimsReadChanged {
 		mode := cfg.ClaimsReadMode()
-		a.portraitMu.Lock()
-		a.portraitSnap = nil
-		a.portraitHasFP = false
-		a.portraitRefOK = false
-		a.portraitMu.Unlock()
-		a.ovRefreshMu.Lock()
-		a.ovRefreshValid = false
-		a.ovRefreshMu.Unlock()
 		a.invalidateMemoryCaches("config")
 		log.Printf("enkeep-memory: claims_read is now %s", mode)
 	}
@@ -2177,6 +2185,56 @@ func (a *app) ledgerResidentItems(st *store.State) []entry.ResidentLedgerItem {
 	return nil
 }
 
+// startupSidecarsFresh reports whether persisted overview-state.json and portrait.json are
+// both present, at least as fresh as state.json, ledger-state.json, and (when claims_read != off)
+// applicability-corrections.jsonl, and consistent with the current applicability_merge mode.
+func (a *app) startupSidecarsFresh(dir string) bool {
+	if a == nil || dir == "" {
+		return false
+	}
+	pt := a.portraitLoadedSnapshot()
+	if pt == nil {
+		return false
+	}
+	wantPreserve := a.applicabilityMergeMode() == curate.ApplicabilityMergeOn
+	if pt.PreserveGuardrailOrigin != wantPreserve {
+		return false
+	}
+	ovInfo, err := os.Stat(filepath.Join(dir, overview.File))
+	if err != nil {
+		return false
+	}
+	ptInfo, err := os.Stat(filepath.Join(dir, portrait.FileName))
+	if err != nil {
+		return false
+	}
+	ovMod := ovInfo.ModTime()
+	ptMod := ptInfo.ModTime()
+	notOlderThan := func(path string, statFn func(string) (os.FileInfo, error)) bool {
+		if statFn == nil {
+			statFn = os.Stat
+		}
+		fi, serr := statFn(path)
+		if serr != nil {
+			return errors.Is(serr, os.ErrNotExist)
+		}
+		m := fi.ModTime()
+		return !ovMod.Before(m) && !ptMod.Before(m)
+	}
+	if !notOlderThan(filepath.Join(dir, "state.json"), nil) {
+		return false
+	}
+	if !notOlderThan(filepath.Join(dir, ledger.File), nil) {
+		return false
+	}
+	if a.claimsReadMode() != curate.ClaimsReadOff {
+		if !notOlderThan(filepath.Join(dir, store.ApplicabilityCorrectionsFile), a.statCorrectionLog) {
+			return false
+		}
+	}
+	return true
+}
+
 // seedPortraitAtStart writes a first deterministic portrait.json at start-up when none exists yet. Only a missing
 // file is seeded: an existing one (a model portrait above all) is never rebuilt here, and an unreadable one is left
 // for the owner rather than overwritten.
@@ -2193,96 +2251,208 @@ func (a *app) seedPortraitAtStart(st *store.State, dir string) {
 		ApplicabilityMerge: a.applicabilityMergeMode(),
 	})
 	if pt.ConfirmedCount > 0 || pt.ProposedCount > 0 || pt.SensitiveCount > 0 || pt.BioOverview != "" {
-		if err := portrait.Save(dir, pt); err == nil {
-			if err := portrait.RecordShadowSnapshot(dir, pt, time.Now()); err != nil {
-				log.Printf("enkeep-memory: portrait shadow snapshot not written: %v", err)
-			}
+		if err := a.saveAndSetPortrait(dir, pt, true); err != nil {
+			a.setPortrait(pt)
 		}
-		a.setPortrait(pt)
 	}
 }
 
+// saveAndSetPortrait serializes saving portrait.json via SaveBytes with building its verified
+// post-rename FileFingerprint and swapping portraitSnap under portraitIOMu so concurrent reloads
+// cannot clobber a newer write or bind a mismatched fingerprint.
+func (a *app) saveAndSetPortrait(dir string, pt *portrait.Portrait, notify bool) error {
+	if a == nil || pt == nil {
+		return nil
+	}
+	a.portraitIOMu.Lock()
+	var fp store.FileFingerprint
+	hasFP := false
+	if dir != "" {
+		raw, dev, ino, err := portrait.SaveBytes(dir, pt)
+		if err != nil {
+			a.portraitIOMu.Unlock()
+			return err
+		}
+		fp = store.StatFingerprintWithHashAndIdentity(filepath.Join(dir, portrait.FileName), raw, dev, ino)
+		hasFP = fp.Exists
+		if serr := portrait.RecordShadowSnapshot(dir, pt, time.Now()); serr != nil {
+			log.Printf("enkeep-memory: portrait shadow snapshot not written: %v", serr)
+		}
+	}
+	a.swapPortraitLocked(pt, dir, fp, hasFP)
+	a.portraitIOMu.Unlock()
+	if notify {
+		a.invalidateMemoryCaches("portrait")
+		return nil
+	}
+	a.invalidateLocalMemoryCaches()
+	return nil
+}
+
+// commitRefreshedPortrait commits the result of an out-of-lock portrait.RefreshWithFingerprint
+// (such as a model-assisted refresh) under portraitIOMu, verifying that a saved file was not
+// already superseded on disk by a newer concurrent edit before swapping portraitSnap.
+func (a *app) commitRefreshedPortrait(dir string, pt *portrait.Portrait, fp store.FileFingerprint, saved bool, notify bool) {
+	if a == nil || pt == nil {
+		return
+	}
+	a.portraitIOMu.Lock()
+	swapped := false
+	if saved {
+		if dir != "" && fp.Exists && (fp.Dev != 0 || fp.Ino != 0) {
+			fi, err := os.Stat(filepath.Join(dir, portrait.FileName))
+			if err != nil {
+				a.portraitIOMu.Unlock()
+				return
+			}
+			dev, ino := store.StatIdentity(fi)
+			if dev != fp.Dev || ino != fp.Ino || fi.Size() != fp.Size {
+				// Disk moved to a newer file while the refresh ran; do not overwrite the newer state.
+				a.portraitIOMu.Unlock()
+				return
+			}
+		}
+		a.swapPortraitLocked(pt, dir, fp, fp.Exists)
+		swapped = true
+	} else {
+		a.portraitMu.Lock()
+		if a.portraitSnap == nil {
+			a.portraitSnap = pt
+			a.portraitSeq++
+			a.portraitRefOK = false
+			if fp.Exists && dir != "" {
+				a.portraitDiskFP = fp
+				a.portraitHasFP = true
+				a.portraitDir = dir
+			}
+			swapped = true
+		}
+		a.portraitMu.Unlock()
+	}
+	a.portraitIOMu.Unlock()
+	if !swapped {
+		return
+	}
+	if notify {
+		a.invalidateMemoryCaches("portrait")
+		return
+	}
+	a.invalidateLocalMemoryCaches()
+}
+
 // openPortrait loads portrait.json beside state.json if it exists and records its disk fingerprint.
-// Missing files are not an error. When already opened for the same dir and unchanged on disk, the
-// existing *portrait.Portrait pointer is preserved without re-parsing JSON.
+// Missing files are not an error. Serialized under portraitIOMu with portraitSeq CAS so concurrent
+// writes or UpdateConfig resets can never be overwritten by an older disk read.
 func (a *app) openPortrait(dir string) {
 	if dir == "" {
 		return
 	}
 	path := filepath.Join(dir, portrait.FileName)
+	a.portraitIOMu.Lock()
 	a.portraitMu.RLock()
+	startSeq := a.portraitSeq
 	hasFP := a.portraitHasFP && a.portraitDir == dir
 	prevFP := a.portraitDiskFP
 	a.portraitMu.RUnlock()
+
 	if hasFP {
 		changed, raw, nextFP, err := store.CheckFileChanged(path, prevFP)
 		if err != nil {
+			a.portraitIOMu.Unlock()
 			log.Printf("enkeep-memory: portrait state not read: %v", err)
 			return
 		}
 		if !changed {
 			a.portraitMu.Lock()
-			if a.portraitDir == dir && a.portraitDiskFP == prevFP {
+			if a.portraitSeq == startSeq && a.portraitDir == dir && a.portraitDiskFP == prevFP {
 				a.portraitDiskFP = nextFP
 			}
 			a.portraitMu.Unlock()
+			a.portraitIOMu.Unlock()
 			return
 		}
 		if !nextFP.Exists {
-			a.setPortraitWithFP(nil, dir, nextFP, true, true)
+			committed := a.commitPortraitIfSeqLocked(startSeq, nil, dir, nextFP, true)
+			a.portraitIOMu.Unlock()
+			if committed {
+				a.invalidateMemoryCaches("portrait")
+			}
 			return
 		}
 		pt, perr := portrait.ParseBytes(raw)
 		if perr != nil {
+			a.portraitIOMu.Unlock()
 			log.Printf("enkeep-memory: portrait state not read: %v", perr)
 			return
 		}
-		a.setPortraitWithFP(pt, dir, nextFP, true, true)
+		committed := a.commitPortraitIfSeqLocked(startSeq, pt, dir, nextFP, true)
+		a.portraitIOMu.Unlock()
+		if committed {
+			a.invalidateMemoryCaches("portrait")
+		}
 		return
 	}
 
 	raw, fp, err := store.ReadFileWithFingerprint(path)
 	if err != nil {
+		a.portraitIOMu.Unlock()
 		log.Printf("enkeep-memory: portrait state not read: %v", err)
 		return
 	}
 	if !fp.Exists {
 		a.portraitMu.Lock()
-		a.portraitDiskFP = fp
-		a.portraitHasFP = true
-		a.portraitDir = dir
+		if a.portraitSeq == startSeq {
+			a.portraitDiskFP = fp
+			a.portraitHasFP = true
+			a.portraitDir = dir
+		}
 		a.portraitMu.Unlock()
+		a.portraitIOMu.Unlock()
 		return
 	}
 	pt, perr := portrait.ParseBytes(raw)
 	if perr != nil {
+		a.portraitIOMu.Unlock()
 		log.Printf("enkeep-memory: portrait state not read: %v", perr)
 		return
 	}
-	prev := a.portraitLoadedSnapshot()
-	if prev == nil || pt.GeneratedAt != prev.GeneratedAt || pt.BasisHash != prev.BasisHash || pt.Mode != prev.Mode || pt.DeterministicBasisHash != prev.DeterministicBasisHash {
-		a.setPortraitWithFP(pt, dir, fp, true, true)
-		return
+	committed := a.commitPortraitIfSeqLocked(startSeq, pt, dir, fp, true)
+	a.portraitIOMu.Unlock()
+	if committed {
+		a.invalidateMemoryCaches("portrait")
 	}
-	a.portraitMu.Lock()
-	a.portraitDiskFP = fp
-	a.portraitHasFP = true
-	a.portraitDir = dir
-	a.portraitMu.Unlock()
 }
 
 // reloadPortraitFromDisk checks portrait.json against the last recorded disk fingerprint and
 // refreshes portraitSnap only when the file on disk actually changed (including creation,
 // deletion, atomic rename, or same-second overwrite). Unchanged files keep the exact pointer.
+// Serialized under portraitIOMu with portraitSeq CAS so concurrent writes or UpdateConfig resets
+// cannot suffer lost updates.
 func (a *app) reloadPortraitFromDisk(dir string) bool {
+	if a == nil || dir == "" {
+		return false
+	}
+	a.portraitIOMu.Lock()
+	changed := a.reloadPortraitFromDiskLocked(dir)
+	a.portraitIOMu.Unlock()
+	if changed {
+		a.invalidateMemoryCaches("portrait")
+	}
+	return changed
+}
+
+// reloadPortraitFromDiskLocked performs the fingerprinted disk check and snapshot swap while
+// the caller holds a.portraitIOMu. Callers must notify memory caches after unlocking portraitIOMu
+// when it returns true.
+func (a *app) reloadPortraitFromDiskLocked(dir string) bool {
 	if a == nil || dir == "" {
 		return false
 	}
 	path := filepath.Join(dir, portrait.FileName)
 	a.portraitMu.RLock()
+	startSeq := a.portraitSeq
 	hasFP := a.portraitHasFP && a.portraitDir == dir
 	prevFP := a.portraitDiskFP
-	prevSnap := a.portraitSnap
 	a.portraitMu.RUnlock()
 
 	if hasFP {
@@ -2293,23 +2463,21 @@ func (a *app) reloadPortraitFromDisk(dir string) bool {
 		}
 		if !changed {
 			a.portraitMu.Lock()
-			if a.portraitDir == dir && a.portraitDiskFP == prevFP {
+			if a.portraitSeq == startSeq && a.portraitDir == dir && a.portraitDiskFP == prevFP {
 				a.portraitDiskFP = nextFP
 			}
 			a.portraitMu.Unlock()
 			return false
 		}
 		if !nextFP.Exists {
-			a.setPortraitWithFP(nil, dir, nextFP, true, true)
-			return true
+			return a.commitPortraitIfSeqLocked(startSeq, nil, dir, nextFP, true)
 		}
 		pt, perr := portrait.ParseBytes(raw)
 		if perr != nil {
 			log.Printf("enkeep-memory: portrait reload: %v", perr)
 			return false
 		}
-		a.setPortraitWithFP(pt, dir, nextFP, true, true)
-		return true
+		return a.commitPortraitIfSeqLocked(startSeq, pt, dir, nextFP, true)
 	}
 
 	raw, fp, err := store.ReadFileWithFingerprint(path)
@@ -2319,9 +2487,11 @@ func (a *app) reloadPortraitFromDisk(dir string) bool {
 	}
 	if !fp.Exists {
 		a.portraitMu.Lock()
-		a.portraitDiskFP = fp
-		a.portraitHasFP = true
-		a.portraitDir = dir
+		if a.portraitSeq == startSeq {
+			a.portraitDiskFP = fp
+			a.portraitHasFP = true
+			a.portraitDir = dir
+		}
 		a.portraitMu.Unlock()
 		return false
 	}
@@ -2330,16 +2500,7 @@ func (a *app) reloadPortraitFromDisk(dir string) bool {
 		log.Printf("enkeep-memory: portrait reload: %v", perr)
 		return false
 	}
-	if prevSnap != nil && pt.GeneratedAt == prevSnap.GeneratedAt && pt.BasisHash == prevSnap.BasisHash && pt.Mode == prevSnap.Mode && pt.DeterministicBasisHash == prevSnap.DeterministicBasisHash {
-		a.portraitMu.Lock()
-		a.portraitDiskFP = fp
-		a.portraitHasFP = true
-		a.portraitDir = dir
-		a.portraitMu.Unlock()
-		return false
-	}
-	a.setPortraitWithFP(pt, dir, fp, true, true)
-	return true
+	return a.commitPortraitIfSeqLocked(startSeq, pt, dir, fp, true)
 }
 
 func (a *app) portraitLoadedSnapshot() *portrait.Portrait {
@@ -2355,23 +2516,19 @@ func (a *app) setPortrait(pt *portrait.Portrait) {
 }
 
 // setPortraitLocal swaps the portrait snapshot and drops local memory projections without notifying the hub.
-// It is used inside multi-store mark-wrong/restore transactions whose outer commit sends one notification.
+// It is used inside multi-store mark-wrong/restore transactions whose outer commit sends one notification,
+// and never performs an unserialized second disk read that could mismatch pointer and fingerprint.
 func (a *app) setPortraitLocal(pt *portrait.Portrait) {
-	dir := a.stateDir()
-	var fp store.FileFingerprint
-	hasFP := false
-	if dir != "" && pt != nil {
-		if _, gotFP, err := store.ReadFileWithFingerprint(filepath.Join(dir, portrait.FileName)); err == nil {
-			fp = gotFP
-			hasFP = true
-		}
-	}
-	a.setPortraitWithFP(pt, dir, fp, hasFP, false)
+	a.portraitIOMu.Lock()
+	a.swapPortraitLocked(pt, "", store.FileFingerprint{}, false)
+	a.portraitIOMu.Unlock()
+	a.invalidateLocalMemoryCaches()
 }
 
-func (a *app) setPortraitWithFP(pt *portrait.Portrait, dir string, fp store.FileFingerprint, hasFP bool, notify bool) {
+func (a *app) swapPortraitLocked(pt *portrait.Portrait, dir string, fp store.FileFingerprint, hasFP bool) {
 	a.portraitMu.Lock()
 	a.portraitSnap = pt
+	a.portraitSeq++
 	a.portraitRefOK = false
 	if hasFP && dir != "" {
 		a.portraitDiskFP = fp
@@ -2383,11 +2540,27 @@ func (a *app) setPortraitWithFP(pt *portrait.Portrait, dir string, fp store.File
 		a.portraitDir = ""
 	}
 	a.portraitMu.Unlock()
-	if notify {
-		a.invalidateMemoryCaches("portrait")
-		return
+}
+
+func (a *app) commitPortraitIfSeqLocked(startSeq uint64, pt *portrait.Portrait, dir string, fp store.FileFingerprint, hasFP bool) bool {
+	a.portraitMu.Lock()
+	defer a.portraitMu.Unlock()
+	if a.portraitSeq != startSeq {
+		return false
 	}
-	a.invalidateLocalMemoryCaches()
+	a.portraitSnap = pt
+	a.portraitSeq++
+	a.portraitRefOK = false
+	if hasFP && dir != "" {
+		a.portraitDiskFP = fp
+		a.portraitHasFP = true
+		a.portraitDir = dir
+	} else {
+		a.portraitDiskFP = store.FileFingerprint{}
+		a.portraitHasFP = false
+		a.portraitDir = ""
+	}
+	return true
 }
 
 // applicabilityMergeOnFolded counts the times the app read applicability_merge
@@ -2499,8 +2672,10 @@ func (a *app) portraitRefreshLightCore(st *store.State, checkDisk bool) {
 		return
 	}
 	dir := a.c.St.Dir
+	a.portraitIOMu.Lock()
+	reloaded := false
 	if checkDisk {
-		a.reloadPortraitFromDisk(dir)
+		reloaded = a.reloadPortraitFromDiskLocked(dir)
 	}
 	pol := a.ledgerPolicy()
 	lang := a.prefLang()
@@ -2508,11 +2683,11 @@ func (a *app) portraitRefreshLightCore(st *store.State, checkDisk bool) {
 	asOfDay := a.serviceAsOfDay()
 	liveGen := a.liveDeltaGen()
 	ledSnap := a.ledgerSnapshot()
+	recallTier1 := ledger.RecallTier1Enabled()
 
 	a.portraitMu.RLock()
+	startSeq := a.portraitSeq
 	prev := a.portraitSnap
-	hasPrevFP := a.portraitHasFP && a.portraitDir == dir
-	prevFP := a.portraitDiskFP
 	refKey := portraitLightRefreshKey{
 		st:           st,
 		led:          ledSnap,
@@ -2522,11 +2697,16 @@ func (a *app) portraitRefreshLightCore(st *store.State, checkDisk bool) {
 		asOfDay:      asOfDay,
 		promoteMode:  pol.StandingAutoPromoteMode,
 		s6FourFacets: pol.AllowS6CorroboratedFourFacets,
+		recallTier1:  recallTier1,
 		liveDeltaGen: liveGen,
 	}
 	skip := st.IsProjection() && a.portraitRefOK && a.portraitRefKey == refKey
 	a.portraitMu.RUnlock()
 	if skip {
+		a.portraitIOMu.Unlock()
+		if reloaded {
+			a.invalidateMemoryCaches("portrait")
+		}
 		return
 	}
 
@@ -2535,9 +2715,13 @@ func (a *app) portraitRefreshLightCore(st *store.State, checkDisk bool) {
 		ledItems = ledSnap.ExportResidentWithPolicy(st, asOfDay, pol)
 	}
 	if len(st.Entries) == 0 && len(ledItems) == 0 && prev == nil {
+		a.portraitIOMu.Unlock()
+		if reloaded {
+			a.invalidateMemoryCaches("portrait")
+		}
 		return
 	}
-	pt, err := portrait.Refresh(context.Background(), st, dir, portrait.RefreshOptions{
+	pt, nextFP, saved, err := portrait.RefreshWithFingerprint(context.Background(), st, dir, portrait.RefreshOptions{
 		Lang:               lang,
 		DataThrough:        latestActiveDay(st),
 		LedgerItems:        ledItems,
@@ -2546,44 +2730,57 @@ func (a *app) portraitRefreshLightCore(st *store.State, checkDisk bool) {
 		ApplicabilityMerge: appMerge,
 	})
 	if err != nil {
+		a.portraitIOMu.Unlock()
+		if reloaded {
+			a.invalidateMemoryCaches("portrait")
+		}
 		log.Printf("enkeep-memory: portrait light refresh: %v", err)
 		return
 	}
+
+	notify := reloaded
 	if pt != nil {
-		path := filepath.Join(dir, portrait.FileName)
-		diskChanged := false
-		var nextFP store.FileFingerprint
-		hasNextFP := false
-		if hasPrevFP {
-			if ch, _, nfp, cerr := store.CheckFileChanged(path, prevFP); cerr == nil {
-				diskChanged = ch
-				nextFP = nfp
-				hasNextFP = true
+		if saved {
+			if a.commitPortraitIfSeqLocked(startSeq, pt, dir, nextFP, nextFP.Exists) {
+				notify = true
 			}
-		}
-		if prev == nil || diskChanged || (!hasPrevFP && (pt.GeneratedAt != prev.GeneratedAt || pt.BasisHash != prev.BasisHash || pt.Mode != prev.Mode || pt.DeterministicBasisHash != prev.DeterministicBasisHash)) {
-			if hasNextFP {
-				a.setPortraitWithFP(pt, dir, nextFP, true, true)
-			} else {
-				a.setPortrait(pt)
+			a.portraitIOMu.Unlock()
+			if notify {
+				a.invalidateMemoryCaches("portrait")
 			}
 			return
 		}
-		if hasNextFP {
+		if prev == nil {
+			if a.commitPortraitIfSeqLocked(startSeq, pt, dir, nextFP, nextFP.Exists) {
+				notify = true
+			}
+			a.portraitIOMu.Unlock()
+			if notify {
+				a.invalidateMemoryCaches("portrait")
+			}
+			return
+		}
+		if nextFP.Exists {
 			a.portraitMu.Lock()
-			if a.portraitDir == dir && a.portraitDiskFP == prevFP {
+			if a.portraitSeq == startSeq && a.portraitSnap == prev {
 				a.portraitDiskFP = nextFP
+				a.portraitHasFP = true
+				a.portraitDir = dir
 			}
 			a.portraitMu.Unlock()
 		}
 	}
 	if st.IsProjection() {
 		a.portraitMu.Lock()
-		if a.portraitSnap == prev {
+		if a.portraitSeq == startSeq && a.portraitSnap == prev {
 			a.portraitRefKey = refKey
 			a.portraitRefOK = true
 		}
 		a.portraitMu.Unlock()
+	}
+	a.portraitIOMu.Unlock()
+	if notify {
+		a.invalidateMemoryCaches("portrait")
 	}
 }
 
@@ -2707,7 +2904,7 @@ func (a *app) runPostWeeklyPortraitRefresh(ctx context.Context, asOfDay string) 
 		st = a.c.St.ReadProjection(time.Now())
 		a.c.St.Unlock()
 	}
-	pt, err := portrait.Refresh(ctx, st, a.c.St.Dir, portrait.RefreshOptions{
+	pt, fp, saved, err := portrait.RefreshWithFingerprint(ctx, st, a.c.St.Dir, portrait.RefreshOptions{
 		Model:              a.c.Model,
 		Tier:               model.Medium,
 		Lang:               a.prefLang(),
@@ -2723,7 +2920,7 @@ func (a *app) runPostWeeklyPortraitRefresh(ctx context.Context, asOfDay string) 
 		return err
 	}
 	if pt != nil {
-		a.setPortrait(pt)
+		a.commitRefreshedPortrait(a.c.St.Dir, pt, fp, saved, true)
 		a.warmMemoryPoolAsync()
 	}
 	return nil

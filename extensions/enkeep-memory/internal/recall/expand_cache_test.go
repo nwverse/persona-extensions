@@ -286,3 +286,66 @@ func TestSkeletonIdxConcurrentRace(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+func TestSkeletonCacheClearGenPreventsStaleRepin(t *testing.T) {
+	ClearSkeletonCache()
+	t.Cleanup(ClearSkeletonCache)
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	st.Lock()
+	g := st.MutateGraph()
+	g.Nodes["n-p1"] = &store.Node{ID: "n-p1", Type: "project", Name: "Herb-House", Status: "active"}
+	g.Nodes["n-s1"] = &store.Node{ID: "n-s1", Type: "system", Name: "Vent-Sensor", Status: "active"}
+	g.Assertions["a-1"] = &store.Assertion{ID: "a-1", S: "n-p1", P: "depends_on", O: "n-s1", ValidFrom: "2026-12-01", Status: "active"}
+	g.BumpRev()
+	snap := st.ReadProjection(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	st.Unlock()
+
+	if got := SkeletonNeighbors(snap, []string{"Herb-House"}, 4); !slices.Equal(got, []string{"Vent-Sensor"}) {
+		t.Fatalf("initial neighbors = %v, want [Vent-Sensor]", got)
+	}
+	if !SkeletonCacheRetained() {
+		t.Fatal("expected SkeletonCacheRetained == true after lookup")
+	}
+
+	skelCache.mu.RLock()
+	genBefore := skelCache.clearGen
+	skelCache.mu.RUnlock()
+
+	ClearSkeletonCache()
+
+	skelCache.mu.RLock()
+	genAfter := skelCache.clearGen
+	skelCache.mu.RUnlock()
+	if genAfter <= genBefore {
+		t.Fatalf("ClearSkeletonCache did not advance clearGen (%d -> %d)", genBefore, genAfter)
+	}
+	if SkeletonCacheRetained() {
+		t.Fatal("expected SkeletonCacheRetained == false immediately after ClearSkeletonCache")
+	}
+
+	// Concurrent getSkeletonIdx vs ClearSkeletonCache race stress; final clear must leave cache empty.
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 80; j++ {
+				_ = getSkeletonIdx(snap)
+				if j%7 == 0 {
+					ClearSkeletonCache()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	ClearSkeletonCache()
+	if SkeletonCacheRetained() {
+		t.Fatal("expected SkeletonCacheRetained == false after concurrent stress + ClearSkeletonCache")
+	}
+}

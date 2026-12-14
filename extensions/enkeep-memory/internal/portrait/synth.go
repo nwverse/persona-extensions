@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -68,6 +69,14 @@ type synthOutput struct {
 // summaries with the model when BasisHash changed, guards against foreign-script contamination, ops-rule bleed,
 // and ungrounded bio exaggeration, and atomically saves portrait.json.
 func Refresh(ctx context.Context, st *store.State, dir string, o RefreshOptions) (*Portrait, error) {
+	pt, _, _, err := RefreshWithFingerprint(ctx, st, dir, o)
+	return pt, err
+}
+
+// RefreshWithFingerprint runs Refresh and also returns the verified store.FileFingerprint for
+// portrait.json along with saved=true when a new file was written to disk (saved=false when
+// the existing on-disk portrait was returned unchanged without rewriting).
+func RefreshWithFingerprint(ctx context.Context, st *store.State, dir string, o RefreshOptions) (*Portrait, store.FileFingerprint, bool, error) {
 	nowFn := o.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -75,13 +84,21 @@ func Refresh(ctx context.Context, st *store.State, dir string, o RefreshOptions)
 	now := nowFn()
 
 	var existing *Portrait
+	var existingFP store.FileFingerprint
 	if dir != "" {
-		prev, err := LoadExisting(dir)
+		raw, fp, err := store.ReadFileWithFingerprint(filepath.Join(dir, FileName))
 		if err != nil {
 			// portrait.json is there but unreadable: never replace it with a fresh deterministic build.
-			return nil, err
+			return nil, store.FileFingerprint{}, false, err
 		}
-		existing = prev
+		existingFP = fp
+		if fp.Exists {
+			prev, perr := ParseBytes(raw)
+			if perr != nil {
+				return nil, store.FileFingerprint{}, false, perr
+			}
+			existing = prev
+		}
 	}
 
 	base := Build(st, BuildOptions{
@@ -100,13 +117,13 @@ func Refresh(ctx context.Context, st *store.State, dir string, o RefreshOptions)
 	if existing == nil || existing.PreserveGuardrailOrigin == base.PreserveGuardrailOrigin {
 		if !o.Force && !needsHydrate && existing != nil && existing.BasisHash == base.BasisHash {
 			if existing.Mode == ModeModel || o.SkipModel || o.Model == nil {
-				return existing, nil
+				return existing, existingFP, false, nil
 			}
 		}
 		// A model portrait already merged with this very deterministic basis: nothing new to keep.
 		if !needsHydrate && existing != nil && existing.Mode == ModeModel && existing.DeterministicBasisHash == base.BasisHash &&
 			(o.SkipModel || o.Model == nil) {
-			return existing, nil
+			return existing, existingFP, false, nil
 		}
 	}
 
@@ -133,13 +150,18 @@ func Refresh(ctx context.Context, st *store.State, dir string, o RefreshOptions)
 	if out.PreserveGuardrailOrigin != base.PreserveGuardrailOrigin {
 		out.PreserveGuardrailOrigin = base.PreserveGuardrailOrigin // kept from a portrait saved under another mode
 	}
-	if err := Save(dir, out); err != nil {
-		return out, err
+	raw, dev, ino, err := SaveBytes(dir, out)
+	if err != nil {
+		return out, store.FileFingerprint{}, false, err
+	}
+	var savedFP store.FileFingerprint
+	if dir != "" {
+		savedFP = store.StatFingerprintWithHashAndIdentity(filepath.Join(dir, FileName), raw, dev, ino)
 	}
 	if err := RecordShadowSnapshot(dir, base, now); err != nil && o.Logf != nil {
 		o.Logf("portrait: shadow snapshot: %v", err)
 	}
-	return out, nil
+	return out, savedFP, true, nil
 }
 
 // needsQuoteHydration reports whether existing has any confirmed non-sensitive claim lacking quotes

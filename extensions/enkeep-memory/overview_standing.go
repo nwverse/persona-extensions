@@ -236,10 +236,8 @@ func (a *app) syncOverviewSingleSource(st *store.State) {
 		return
 	}
 	if mig.Stats.ClaimsNew > 0 {
-		if err := portrait.Save(dir, mig.Portrait); err != nil {
+		if err := a.saveAndSetPortrait(dir, mig.Portrait, true); err != nil {
 			log.Printf("enkeep-memory: overview single-source sync: portrait: %v", err)
-		} else {
-			a.setPortrait(mig.Portrait)
 		}
 	}
 	if n, err := ledger.AppendVersions(dir, mig.Versions); err != nil {

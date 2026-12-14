@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -109,7 +110,9 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 	case act == "portrait:refresh":
 		c.St.Lock()
 		var pt *portrait.Portrait
-		pt, err = portrait.Refresh(ctx, c.St.S, c.St.Dir, portrait.RefreshOptions{
+		var fp store.FileFingerprint
+		var saved bool
+		pt, fp, saved, err = portrait.RefreshWithFingerprint(ctx, c.St.S, c.St.Dir, portrait.RefreshOptions{
 			Lang:               a.prefLang(),
 			DataThrough:        latestActiveDay(c.St.S),
 			LedgerItems:        a.ledgerResidentItems(c.St.S),
@@ -120,7 +123,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 		})
 		c.St.Unlock()
 		if err == nil {
-			a.setPortrait(pt)
+			a.commitRefreshedPortrait(c.St.Dir, pt, fp, saved, true)
 			a.warmMemoryPoolAsync()
 			toast = t.s("已按最新已确认线索刷新我的画像", "Portrait refreshed from confirmed clues")
 		}
@@ -905,8 +908,11 @@ func (a *app) mutatePortraitLocked(fn func(st *store.State, pt *portrait.Portrai
 	if a.c == nil || a.c.St == nil {
 		return fmt.Errorf("curator not ready")
 	}
-	pt, err := portrait.LoadExisting(a.c.St.Dir)
+	dir := a.c.St.Dir
+	a.portraitIOMu.Lock()
+	pt, err := portrait.LoadExisting(dir)
 	if err != nil {
+		a.portraitIOMu.Unlock()
 		return err
 	}
 	if pt == nil {
@@ -922,18 +928,25 @@ func (a *app) mutatePortraitLocked(fn func(st *store.State, pt *portrait.Portrai
 	now := time.Now().UTC().Format(time.RFC3339)
 	changed, err := fn(a.c.St.S, pt, now)
 	if err != nil {
+		a.portraitIOMu.Unlock()
 		return err
 	}
 	if !changed {
+		a.portraitIOMu.Unlock()
 		return nil
 	}
-	if err := portrait.Save(a.c.St.Dir, pt); err != nil {
+	raw, dev, ino, err := portrait.SaveBytes(dir, pt)
+	if err != nil {
+		a.portraitIOMu.Unlock()
 		return err
 	}
-	if err := portrait.RecordShadowSnapshot(a.c.St.Dir, pt, time.Now()); err != nil {
+	fp := store.StatFingerprintWithHashAndIdentity(filepath.Join(dir, portrait.FileName), raw, dev, ino)
+	if err := portrait.RecordShadowSnapshot(dir, pt, time.Now()); err != nil {
 		a.logf("portrait shadow snapshot not written: %v", err)
 	}
-	a.setPortraitLocal(pt)
+	a.swapPortraitLocked(pt, dir, fp, fp.Exists)
+	a.portraitIOMu.Unlock()
+	a.invalidateLocalMemoryCaches()
 	a.warmMemoryPoolAsync()
 	return nil
 }

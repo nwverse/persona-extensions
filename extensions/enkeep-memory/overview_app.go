@@ -76,6 +76,27 @@ func (a *app) markNextPublishStartup() {
 	a.pubMu.Unlock()
 }
 
+func (a *app) clearStartupPublishState() {
+	if a == nil {
+		return
+	}
+	a.pubMu.Lock()
+	a.pubCfgGen++
+	a.pubNextStartup = false
+	a.pubStartupState = nil
+	a.pubMu.Unlock()
+}
+
+func (a *app) startupCfgChanged(startCfgGen uint64) bool {
+	if a == nil {
+		return false
+	}
+	a.pubMu.Lock()
+	changed := a.pubCfgGen != startCfgGen
+	a.pubMu.Unlock()
+	return changed
+}
+
 // onPublish invalidates snapshot-keyed memory caches synchronously in O(1) time (safe while the caller holds
 // c.St.Lock()) and enqueues the heavy ledger/overview/portrait/pool refresh into a lock-free, debounced,
 // singleflight background worker keeping only the latest published snapshot.
@@ -100,6 +121,7 @@ func (a *app) onPublish(st *store.State) {
 	if a.pubNextStartup {
 		a.pubNextStartup = false
 		a.pubStartupState = st
+		a.pubStartupCfgGen = a.pubCfgGen
 	} else {
 		a.pubStartupState = nil
 	}
@@ -159,12 +181,13 @@ func (a *app) runPublishWorker() {
 		gen := a.pubGenQueued
 		hook := a.onPublishRefreshHook
 		isStartup := st != nil && st == a.pubStartupState
+		startCfgGen := a.pubStartupCfgGen
 		a.pubStartupState = nil
 		a.pubLatest = nil
 		a.pubDirty = false
 		a.pubMu.Unlock()
 
-		a.runPublishRefreshWithMode(st, isStartup)
+		a.runPublishRefreshWithMode(st, isStartup, startCfgGen)
 		if hook != nil {
 			hook(st)
 		}
@@ -195,10 +218,10 @@ func (a *app) runPublishWorker() {
 }
 
 func (a *app) runPublishRefresh(st *store.State) {
-	a.runPublishRefreshWithMode(st, false)
+	a.runPublishRefreshWithMode(st, false, 0)
 }
 
-func (a *app) runPublishRefreshWithMode(st *store.State, startupInitial bool) {
+func (a *app) runPublishRefreshWithMode(st *store.State, startupInitial bool, startCfgGen uint64) {
 	if a.isClosed() || st == nil {
 		return
 	}
@@ -214,11 +237,14 @@ func (a *app) runPublishRefreshWithMode(st *store.State, startupInitial bool) {
 	if a.isClosed() {
 		return
 	}
-	// On the initial startup publish right after init() loaded persisted files,
-	// skip redundant overview/portrait refreshes when none of the sidecar files
-	// changed on disk. This preserves immutable snapshot pointers so the first
-	// memory.entries RPC and warmMemoryPoolForSnapshot coalesce in extrasSF and
-	// poolViewSF instead of racing a double build.
+	if startupInitial && a.startupCfgChanged(startCfgGen) {
+		startupInitial = false
+	}
+	// On the initial startup publish right after init() loaded fresh, config-consistent
+	// persisted files, skip redundant overview/portrait refreshes when none of the sidecar
+	// files changed on disk and no refresh-relevant UpdateConfig arrived. This preserves
+	// immutable snapshot pointers so the first memory.entries RPC and warmMemoryPoolForSnapshot
+	// coalesce in extrasSF and poolViewSF instead of racing a double build.
 	if !startupInitial || ledChanged || ovDiskChanged || ptDiskChanged {
 		a.overviewRefreshCore(st, false)
 		if a.isClosed() {
@@ -298,6 +324,17 @@ func (a *app) overviewRefresh(st *store.State) {
 	a.overviewRefreshCore(st, true)
 }
 
+// correctionLogStatForRefresh returns (size, modTimeUnixNano) of
+// applicability-corrections.jsonl whenever claimsRead is "on" or "shadow" (both
+// modes read the corrections log during overview.RefreshWithOptions). Under "off"
+// it performs zero filesystem syscalls and returns (0, 0).
+func (a *app) correctionLogStatForRefresh(claimsRead string) (int64, int64) {
+	if curate.NormalizeClaimsRead(claimsRead) == curate.ClaimsReadOff {
+		return 0, 0
+	}
+	return statCorrectionsFile(a.stateDir(), a.statCorrectionLog)
+}
+
 func (a *app) overviewRefreshCore(st *store.State, checkDisk bool) {
 	if a.readOnly || a.ov == nil || st == nil {
 		return
@@ -307,7 +344,7 @@ func (a *app) overviewRefreshCore(st *store.State, checkDisk bool) {
 	}
 	appMerge := a.applicabilityMergeMode()
 	claimsRead := a.claimsReadMode()
-	corrSize, corrMod := a.correctionLogStat(claimsRead)
+	corrSize, corrMod := a.correctionLogStatForRefresh(claimsRead)
 	key := overviewRefreshKey{
 		st:         st,
 		ov:         a.ov.Snapshot(),
@@ -475,7 +512,7 @@ func (a *app) overviewPortrait(ctx context.Context, st *store.State) {
 	if a.readOnly || st == nil || a.c == nil || a.c.St == nil || a.c.St.Dir == "" {
 		return
 	}
-	pt, err := portrait.Refresh(ctx, st, a.c.St.Dir, portrait.RefreshOptions{
+	pt, fp, saved, err := portrait.RefreshWithFingerprint(ctx, st, a.c.St.Dir, portrait.RefreshOptions{
 		Model:              a.c.Model,
 		Tier:               model.Medium,
 		Lang:               a.prefLang(),
@@ -490,7 +527,7 @@ func (a *app) overviewPortrait(ctx context.Context, st *store.State) {
 		return
 	}
 	if pt != nil {
-		a.setPortrait(pt)
+		a.commitRefreshedPortrait(a.c.St.Dir, pt, fp, saved, true)
 		a.warmMemoryPoolAsync()
 	}
 }

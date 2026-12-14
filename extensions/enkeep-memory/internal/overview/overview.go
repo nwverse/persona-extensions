@@ -431,10 +431,11 @@ func (h *Holder) updateWithGuard(actor string, allowedIDs map[string]bool, f fun
 	if err != nil {
 		return err
 	}
-	if err := writeFile(path, b); err != nil {
+	dev, ino, err := writeFileWithIdentity(path, b)
+	if err != nil {
 		return err
 	}
-	fp := store.StatFingerprintWithHash(path, b)
+	fp := store.StatFingerprintWithHashAndIdentity(path, b, dev, ino)
 	h.diskFP = fp
 	h.hasFP = fp.Exists
 	h.snap.Lock()
@@ -452,33 +453,45 @@ func writeAtomic(path string, v any) error {
 }
 
 func writeFile(path string, b []byte) error {
+	_, _, err := writeFileWithIdentity(path, b)
+	return err
+}
+
+func writeFileWithIdentity(path string, b []byte) (dev, ino uint64, err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+		return 0, 0, err
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp*")
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	tmp := f.Name()
 	if _, err := f.Write(b); err != nil {
 		f.Close()
 		os.Remove(tmp)
-		return err
+		return 0, 0, err
 	}
 	if err := f.Sync(); err != nil {
 		f.Close()
 		os.Remove(tmp)
-		return err
+		return 0, 0, err
+	}
+	if fi, serr := f.Stat(); serr == nil {
+		dev, ino = store.StatIdentity(fi)
 	}
 	if err := f.Close(); err != nil {
 		os.Remove(tmp)
-		return err
+		return 0, 0, err
 	}
 	if err := os.Chmod(tmp, 0o600); err != nil {
 		os.Remove(tmp)
-		return err
+		return 0, 0, err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return 0, 0, err
+	}
+	return dev, ino, nil
 }
 
 // SaveReport writes a report's full text: kind weekly or monthly, period its week or month.

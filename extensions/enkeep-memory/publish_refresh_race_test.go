@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -493,4 +496,486 @@ func TestPublishRefreshConcurrentNoRace(t *testing.T) {
 	}()
 	wg.Wait()
 	a.DrainPublish()
+}
+
+func TestDiskFingerprintCreateAndTruncate(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	st.S.Entries["e-init-1"] = &entry.Entry{
+		ID:     "e-init-1",
+		Facet:  entry.World,
+		Grain:  entry.Action,
+		Text:   "Greenhouse gutter barrel holds rainwater",
+		Status: entry.Stable,
+		Origin: entry.Behavior,
+		Last:   "2026-11-30",
+	}
+	if err := st.Save(); err != nil {
+		t.Fatalf("st.Save: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("st.Close: %v", err)
+	}
+
+	// Open read-only with all three sidecar files absent (Exists == false).
+	a := newApp()
+	a.readOnly = true
+	a.source = &kbsrc.Fixture{}
+	a.pubDebounce = 5 * time.Second
+	in := &ext.Init{
+		InitializeParams: wire.InitializeParams{
+			Protocol:  ext.Protocol,
+			Hub:       wire.HubInfo{Role: wire.HubRoleMember, Locale: "en", Timezone: "UTC"},
+			Extension: &wire.ExtensionInfo{ID: "enkeep-memory", DataDir: dir},
+			Config:    json.RawMessage(`{"pause_background":true}`),
+		},
+	}
+	if _, err := a.init(context.Background(), in, nil); err != nil {
+		t.Fatalf("a.init: %v", err)
+	}
+	t.Cleanup(a.Close)
+	a.DrainPublish()
+
+	if a.reloadLedgerChanged() || a.reloadOverviewChanged() || a.reloadPortraitFromDisk(dir) {
+		t.Fatal("missing sidecars must report unchanged before creation")
+	}
+
+	// 1. Exists: false -> true creation for all three sidecars.
+	ls := ledger.NewState()
+	ls.UpdatedAt = "2026-11-30"
+	ls.Rules["lr-created-1"] = &ledger.LedgerRule{
+		ID: "lr-created-1", Kind: ledger.KindRule, Scope: "global",
+		Text: "Keep garden clippers dry after rain", Status: ledger.StatusActive,
+	}
+	if err := ledger.SaveState(dir, ls); err != nil {
+		t.Fatalf("ledger.SaveState: %v", err)
+	}
+	if !a.reloadLedgerChanged() {
+		t.Fatal("ledger creation (false->true) was NOT detected")
+	}
+	if a.ledgerSnapshot().Rules["lr-created-1"] == nil {
+		t.Fatal("created ledger rule missing after reload")
+	}
+
+	ovH, err := overview.Open(dir)
+	if err != nil {
+		t.Fatalf("overview.Open: %v", err)
+	}
+	if err := ovH.Update(func(s *overview.State) (bool, error) {
+		s.Patterns["ov-created-1"] = &overview.Pattern{
+			ID: "ov-created-1", Facet: string(entry.Workflow), Kind: overview.KindPrinciple,
+			Lifecycle: overview.Core, Text: "Rinse clay saucers before winter storage",
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("ovH.Update: %v", err)
+	}
+	if !a.reloadOverviewChanged() {
+		t.Fatal("overview creation (false->true) was NOT detected")
+	}
+	if a.ov.Snapshot().Patterns["ov-created-1"] == nil {
+		t.Fatal("created overview pattern missing after reload")
+	}
+
+	pt := portrait.New("en")
+	pt.GeneratedAt = "2026-11-30T10:00:00Z"
+	pt.BioOverview = "Created synthetic garden bio."
+	pt.Normalize()
+	if err := portrait.Save(dir, pt); err != nil {
+		t.Fatalf("portrait.Save: %v", err)
+	}
+	if !a.reloadPortraitFromDisk(dir) {
+		t.Fatal("portrait creation (false->true) was NOT detected")
+	}
+	if got := a.portraitLoadedSnapshot(); got == nil || got.BioOverview != pt.BioOverview {
+		t.Fatalf("created portrait missing after reload: %+v", got)
+	}
+
+	// 2. Truncation detection: zero-byte truncation for ledger/overview, empty JSON truncation for portrait.
+	if err := os.WriteFile(filepath.Join(dir, ledger.File), nil, 0o600); err != nil {
+		t.Fatalf("truncate ledger: %v", err)
+	}
+	if !a.reloadLedgerChanged() {
+		t.Fatal("zero-byte ledger truncation was NOT detected")
+	}
+	if len(a.ledgerSnapshot().Rules) != 0 {
+		t.Fatalf("expected 0 rules after ledger truncation, got %d", len(a.ledgerSnapshot().Rules))
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, overview.File), nil, 0o600); err != nil {
+		t.Fatalf("truncate overview: %v", err)
+	}
+	if !a.reloadOverviewChanged() {
+		t.Fatal("zero-byte overview truncation was NOT detected")
+	}
+	if len(a.ov.Snapshot().Patterns) != 0 {
+		t.Fatalf("expected 0 patterns after overview truncation, got %d", len(a.ov.Snapshot().Patterns))
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, portrait.FileName), []byte("{}"), 0o600); err != nil {
+		t.Fatalf("truncate portrait: %v", err)
+	}
+	if !a.reloadPortraitFromDisk(dir) {
+		t.Fatal("portrait truncation to {} was NOT detected")
+	}
+	if got := a.portraitLoadedSnapshot(); got == nil || got.BioOverview != "" {
+		t.Fatalf("expected empty bio after portrait truncation, got %+v", got)
+	}
+}
+
+func TestPortraitConcurrentSaveAndReloadNoLostUpdate(t *testing.T) {
+	dir := seedStartupFixtureDir(t)
+	a := newApp()
+	a.source = &kbsrc.Fixture{}
+	a.pubDebounce = 5 * time.Second
+	in := &ext.Init{
+		InitializeParams: wire.InitializeParams{
+			Protocol:  ext.Protocol,
+			Hub:       wire.HubInfo{Role: wire.HubRoleMember, Locale: "en", Timezone: "UTC"},
+			Extension: &wire.ExtensionInfo{ID: "enkeep-memory", DataDir: dir},
+			Config:    json.RawMessage(`{"pause_background":true}`),
+		},
+	}
+	if _, err := a.init(context.Background(), in, nil); err != nil {
+		t.Fatalf("a.init: %v", err)
+	}
+	t.Cleanup(a.Close)
+	a.DrainPublish()
+
+	extractStep := func(pt *portrait.Portrait) int {
+		if pt == nil {
+			return -1
+		}
+		if !strings.HasPrefix(pt.BioOverview, "step-") {
+			return 0
+		}
+		n, err := strconv.Atoi(strings.TrimPrefix(pt.BioOverview, "step-"))
+		if err != nil {
+			return 0
+		}
+		return n
+	}
+
+	const totalSteps = 25
+	stop := make(chan struct{})
+	errCh := make(chan error, 8)
+	var wg sync.WaitGroup
+
+	// Concurrent disk reloaders and lock-free snapshot readers must never revert portraitSnap
+	// backward to an older disk revision while writes are in flight.
+	for r := 0; r < 4; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			maxSeen := 0
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				_ = a.reloadPortraitFromDisk(dir)
+				s := extractStep(a.portraitLoadedSnapshot())
+				if s < maxSeen {
+					errCh <- fmt.Errorf("portrait snapshot regressed from step %d to %d", maxSeen, s)
+					return
+				}
+				if s > maxSeen {
+					maxSeen = s
+				}
+			}
+		}()
+	}
+
+	// Sequential writer alternating saveAndSetPortrait and mutatePortraitLocked.
+	for step := 1; step <= totalSteps; step++ {
+		label := fmt.Sprintf("step-%03d", step)
+		if step%2 == 1 {
+			pt := portrait.New("en")
+			pt.GeneratedAt = "2026-11-30T10:00:00Z"
+			pt.Day = "2026-11-30"
+			pt.DataThrough = "2026-11-30"
+			pt.BasisHash = "synthetic-garden-basis-v1"
+			pt.BioOverview = label
+			pt.Normalize()
+			if err := a.saveAndSetPortrait(dir, pt, false); err != nil {
+				close(stop)
+				wg.Wait()
+				t.Fatalf("saveAndSetPortrait(%s): %v", label, err)
+			}
+		} else {
+			a.c.St.Lock()
+			err := a.mutatePortraitLocked(func(_ *store.State, pt *portrait.Portrait, _ string) (bool, error) {
+				pt.BioOverview = label
+				return true, nil
+			})
+			a.c.St.Unlock()
+			if err != nil {
+				close(stop)
+				wg.Wait()
+				t.Fatalf("mutatePortraitLocked(%s): %v", label, err)
+			}
+		}
+	}
+
+	close(stop)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+
+	wantFinal := fmt.Sprintf("step-%03d", totalSteps)
+	if got := a.portraitLoadedSnapshot(); got == nil || got.BioOverview != wantFinal {
+		t.Fatalf("final portraitSnap = %+v, want BioOverview=%q", got, wantFinal)
+	}
+	if a.reloadPortraitFromDisk(dir) {
+		t.Fatal("reloadPortraitFromDisk right after synchronized write reported spurious change")
+	}
+	if got := a.portraitLoadedSnapshot(); got == nil || got.BioOverview != wantFinal {
+		t.Fatalf("portraitSnap after reload = %+v, want BioOverview=%q", got, wantFinal)
+	}
+}
+
+func TestStartupPublishClearedByUpdateConfigInDebounceWindow(t *testing.T) {
+	dir := seedStartupFixtureDir(t)
+	a := newApp()
+	a.source = &kbsrc.Fixture{}
+	a.pubDebounce = 5 * time.Second
+	in := &ext.Init{
+		InitializeParams: wire.InitializeParams{
+			Protocol:  ext.Protocol,
+			Hub:       wire.HubInfo{Role: wire.HubRoleMember, Locale: "en", Timezone: "UTC"},
+			Extension: &wire.ExtensionInfo{ID: "enkeep-memory", DataDir: dir},
+			Config:    json.RawMessage(`{"pause_background":true,"claims_read":"off","standing_auto_promote":"shadow"}`),
+		},
+	}
+	if _, err := a.init(context.Background(), in, nil); err != nil {
+		t.Fatalf("a.init: %v", err)
+	}
+	t.Cleanup(a.Close)
+
+	a.pubMu.Lock()
+	hadStartup := a.pubStartupState != nil
+	a.pubMu.Unlock()
+	if !hadStartup {
+		t.Fatal("expected fresh writable startup to arm pubStartupState")
+	}
+
+	// Config change within the startup debounce window must clear pubStartupState and force
+	// the queued startup publish to execute overviewRefreshCore and portraitRefreshLightCore.
+	if err := a.UpdateConfig(json.RawMessage(`{"pause_background":true,"claims_read":"on","standing_auto_promote":"active"}`)); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+
+	a.pubMu.Lock()
+	stillStartup := a.pubStartupState != nil
+	a.pubMu.Unlock()
+	if stillStartup {
+		t.Fatal("UpdateConfig failed to clear pubStartupState")
+	}
+
+	a.DrainPublish()
+
+	a.ovRefreshMu.RLock()
+	ovValid := a.ovRefreshValid
+	ovClaims := a.ovRefreshKey.claimsRead
+	a.ovRefreshMu.RUnlock()
+	if !ovValid || ovClaims != "on" {
+		t.Fatalf("expected non-startup overviewRefreshCore under updated config, got valid=%t claimsRead=%q", ovValid, ovClaims)
+	}
+
+	a.portraitMu.RLock()
+	ptRefOK := a.portraitRefOK
+	ptPromote := a.portraitRefKey.promoteMode
+	a.portraitMu.RUnlock()
+	if !ptRefOK || ptPromote != ledger.StandingAutoPromoteActive {
+		t.Fatalf("expected non-startup portraitRefreshLightCore under updated config, got refOK=%t promote=%q", ptRefOK, ptPromote)
+	}
+}
+
+func TestWritableStartupReconcilesStaleSidecarsAndConfigMismatch(t *testing.T) {
+	t.Run("stale_overview_older_than_state", func(t *testing.T) {
+		dir := seedStartupFixtureDir(t)
+
+		// Remove backing entries from state.json so ov-garden-1 should be retired on startup refresh.
+		st, err := store.Open(dir)
+		if err != nil {
+			t.Fatalf("store.Open: %v", err)
+		}
+		delete(st.S.Entries, "e-garden-1")
+		delete(st.S.Entries, "e-garden-2")
+		if err := st.Save(); err != nil {
+			t.Fatalf("st.Save: %v", err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatalf("st.Close: %v", err)
+		}
+
+		// Explicitly backdate overview-state.json and portrait.json behind state.json.
+		staleTime := time.Now().Add(-15 * time.Second)
+		for _, name := range []string{overview.File, portrait.FileName} {
+			if err := os.Chtimes(filepath.Join(dir, name), staleTime, staleTime); err != nil {
+				t.Fatalf("Chtimes %s: %v", name, err)
+			}
+		}
+
+		a := newApp()
+		a.source = &kbsrc.Fixture{}
+		a.pubDebounce = 5 * time.Second
+		in := &ext.Init{
+			InitializeParams: wire.InitializeParams{
+				Protocol:  ext.Protocol,
+				Hub:       wire.HubInfo{Role: wire.HubRoleMember, Locale: "en", Timezone: "UTC"},
+				Extension: &wire.ExtensionInfo{ID: "enkeep-memory", DataDir: dir},
+				Config:    json.RawMessage(`{"pause_background":true}`),
+			},
+		}
+		if _, err := a.init(context.Background(), in, nil); err != nil {
+			t.Fatalf("a.init: %v", err)
+		}
+		t.Cleanup(a.Close)
+
+		a.pubMu.Lock()
+		armedStartup := a.pubStartupState != nil
+		a.pubMu.Unlock()
+		if armedStartup {
+			t.Fatal("stale sidecars older than state.json must NOT arm pubStartupState in writable mode")
+		}
+
+		a.DrainPublish()
+		p := a.ov.Snapshot().Patterns["ov-garden-1"]
+		if p != nil && p.Used() {
+			t.Fatalf("expected stale ov-garden-1 to be withdrawn/retired on writable startup, got lifecycle=%q", p.Lifecycle)
+		}
+	})
+
+	t.Run("mismatched_preserve_guardrail_origin", func(t *testing.T) {
+		dir := seedStartupFixtureDir(t)
+
+		// Persist portrait.json with PreserveGuardrailOrigin=true while starting with applicability_merge="off".
+		pt, err := portrait.LoadExisting(dir)
+		if err != nil || pt == nil {
+			t.Fatalf("portrait.LoadExisting: pt=%v err=%v", pt, err)
+		}
+		pt.PreserveGuardrailOrigin = true
+		if sec, ok := pt.Section(entry.PortraitDimGuardrails); ok {
+			sec.Claims = append(sec.Claims, portrait.PortraitClaim{
+				ID:          "pt-guardrail-1",
+				Dimension:   entry.PortraitDimGuardrails,
+				Text:        "Do not confuse autumn leaf rust with root rot",
+				Status:      entry.PortraitStatusConfirmed,
+				SourceKind:  portrait.SourceSelfStatement,
+				OriginSpace: "private",
+				UpdatedAt:   "2026-11-30T10:00:00Z",
+			})
+		}
+		pt.Normalize()
+		if err := portrait.Save(dir, pt); err != nil {
+			t.Fatalf("portrait.Save: %v", err)
+		}
+
+		a := newApp()
+		a.source = &kbsrc.Fixture{}
+		a.pubDebounce = 5 * time.Second
+		in := &ext.Init{
+			InitializeParams: wire.InitializeParams{
+				Protocol:  ext.Protocol,
+				Hub:       wire.HubInfo{Role: wire.HubRoleMember, Locale: "en", Timezone: "UTC"},
+				Extension: &wire.ExtensionInfo{ID: "enkeep-memory", DataDir: dir},
+				Config:    json.RawMessage(`{"pause_background":true,"applicability_merge":"off"}`),
+			},
+		}
+		if _, err := a.init(context.Background(), in, nil); err != nil {
+			t.Fatalf("a.init: %v", err)
+		}
+		t.Cleanup(a.Close)
+
+		a.pubMu.Lock()
+		armedStartup := a.pubStartupState != nil
+		a.pubMu.Unlock()
+		if armedStartup {
+			t.Fatal("mismatched PreserveGuardrailOrigin must NOT arm pubStartupState in writable mode")
+		}
+
+		a.DrainPublish()
+		got := a.portraitLoadedSnapshot()
+		if got == nil {
+			t.Fatal("expected refreshed portrait snapshot after writable startup reconciliation")
+		}
+		if got.PreserveGuardrailOrigin {
+			t.Fatal("expected writable startup refresh to reconcile PreserveGuardrailOrigin=false under applicability_merge=off")
+		}
+	})
+}
+
+func TestOverviewRefreshShadowCorrectionsLogAndPortraitRecallTier1Key(t *testing.T) {
+	dir := seedStartupFixtureDir(t)
+	a := newApp()
+	a.source = &kbsrc.Fixture{}
+	a.pubDebounce = 5 * time.Second
+	in := &ext.Init{
+		InitializeParams: wire.InitializeParams{
+			Protocol:  ext.Protocol,
+			Hub:       wire.HubInfo{Role: wire.HubRoleMember, Locale: "en", Timezone: "UTC"},
+			Extension: &wire.ExtensionInfo{ID: "enkeep-memory", DataDir: dir},
+			Config:    json.RawMessage(`{"pause_background":true,"claims_read":"shadow"}`),
+		},
+	}
+	if _, err := a.init(context.Background(), in, nil); err != nil {
+		t.Fatalf("a.init: %v", err)
+	}
+	t.Cleanup(a.Close)
+	a.DrainPublish()
+
+	snap, err := a.snapshotState()
+	if err != nil {
+		t.Fatalf("snapshotState: %v", err)
+	}
+
+	// 1. overviewRefreshCore under claims_read="shadow" must stat applicability-corrections.jsonl
+	//    so appending a new correction invalidates ovRefreshKey.
+	a.overviewRefresh(snap)
+	a.ovRefreshMu.RLock()
+	kBefore := a.ovRefreshKey
+	a.ovRefreshMu.RUnlock()
+	if kBefore.corrSize != 0 || kBefore.corrMod != 0 {
+		t.Fatalf("expected zero corrections stat before file exists, got size=%d mod=%d", kBefore.corrSize, kBefore.corrMod)
+	}
+
+	corrPath := filepath.Join(dir, store.ApplicabilityCorrectionsFile)
+	if err := os.WriteFile(corrPath, []byte(`{"entry_id":"e-garden-1","at":"2026-12-01T00:00:00Z"}`+"\n"), 0o600); err != nil {
+		t.Fatalf("write corrections log: %v", err)
+	}
+	a.overviewRefresh(snap)
+	a.ovRefreshMu.RLock()
+	kAfter := a.ovRefreshKey
+	a.ovRefreshMu.RUnlock()
+	if kAfter.corrSize == 0 || kAfter.corrMod == 0 {
+		t.Fatalf("overviewRefresh under claims_read=shadow failed to reflect corrections log stat: %+v", kAfter)
+	}
+
+	// 2. portraitLightRefreshKey must include ledger.RecallTier1Enabled().
+	t.Setenv(ledger.RecallTier1Env, "0")
+	a.portraitRefreshLight(snap)
+	a.portraitMu.RLock()
+	ptKeyOff := a.portraitRefKey
+	ptOKOff := a.portraitRefOK
+	a.portraitMu.RUnlock()
+	if !ptOKOff || ptKeyOff.recallTier1 {
+		t.Fatalf("expected recallTier1=false in portraitRefKey, got ok=%t key=%+v", ptOKOff, ptKeyOff)
+	}
+
+	t.Setenv(ledger.RecallTier1Env, "1")
+	a.portraitRefreshLight(snap)
+	a.portraitMu.RLock()
+	ptKeyOn := a.portraitRefKey
+	ptOKOn := a.portraitRefOK
+	a.portraitMu.RUnlock()
+	if !ptOKOn || !ptKeyOn.recallTier1 {
+		t.Fatalf("expected recallTier1=true in portraitRefKey after env toggle, got ok=%t key=%+v", ptOKOn, ptKeyOn)
+	}
 }

@@ -65,8 +65,9 @@ type adjEdge struct {
 }
 
 var skelCache struct {
-	mu  sync.RWMutex
-	idx *skeletonIdx
+	mu       sync.RWMutex
+	clearGen uint64
+	idx      *skeletonIdx
 }
 
 var (
@@ -78,6 +79,7 @@ var (
 // become eligible for GC immediately when caches are invalidated.
 func ClearSkeletonCache() {
 	skelCache.mu.Lock()
+	skelCache.clearGen++
 	skelCache.idx = nil
 	skelCache.mu.Unlock()
 }
@@ -130,11 +132,24 @@ func getSkeletonIdx(st *store.State) *skeletonIdx {
 			skelCache.mu.RUnlock()
 			return idx
 		}
+		startGen := skelCache.clearGen
 		skelCache.mu.RUnlock()
 
 		skelIdxBuilds.Add(1)
 		idx := buildSkeletonIdx(g, rev, true, nNodes, nAsserts, nMerges, 0, 0)
 		skelCache.mu.Lock()
+		if skelCache.clearGen != startGen {
+			skelCache.mu.Unlock()
+			return idx
+		}
+		if skelCache.idx != nil && skelCache.idx.g == g &&
+			skelCache.idx.sealed && skelCache.idx.rev == rev &&
+			skelCache.idx.nodes == nNodes && skelCache.idx.assertions == nAsserts &&
+			skelCache.idx.merges == nMerges {
+			existing := skelCache.idx
+			skelCache.mu.Unlock()
+			return existing
+		}
 		skelCache.idx = idx
 		skelCache.mu.Unlock()
 		return idx
@@ -151,11 +166,25 @@ func getSkeletonIdx(st *store.State) *skeletonIdx {
 		skelCache.mu.RUnlock()
 		return idx
 	}
+	startGen := skelCache.clearGen
 	skelCache.mu.RUnlock()
 
 	skelIdxBuilds.Add(1)
 	idx := buildSkeletonIdx(g, rev, false, nNodes, nAsserts, nMerges, nUndone, nArch)
 	skelCache.mu.Lock()
+	if skelCache.clearGen != startGen {
+		skelCache.mu.Unlock()
+		return idx
+	}
+	if skelCache.idx != nil && skelCache.idx.g == g &&
+		!skelCache.idx.sealed && skelCache.idx.rev == rev &&
+		skelCache.idx.nodes == nNodes && skelCache.idx.assertions == nAsserts &&
+		skelCache.idx.merges == nMerges && skelCache.idx.undone == nUndone &&
+		skelCache.idx.archived == nArch {
+		existing := skelCache.idx
+		skelCache.mu.Unlock()
+		return existing
+	}
 	skelCache.idx = idx
 	skelCache.mu.Unlock()
 	return idx

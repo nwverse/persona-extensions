@@ -147,11 +147,11 @@ func (h *Holder) Update(f func(s *State) (bool, error)) error {
 	if err != nil || !changed {
 		return err
 	}
-	b, err := saveStateBytes(h.dir, next)
+	b, dev, ino, err := saveStateBytes(h.dir, next)
 	if err != nil {
 		return err
 	}
-	fp := store.StatFingerprintWithHash(filepath.Join(h.dir, File), b)
+	fp := store.StatFingerprintWithHashAndIdentity(filepath.Join(h.dir, File), b, dev, ino)
 	h.diskFP = fp
 	h.hasFP = fp.Exists
 	h.snap.Lock()
@@ -178,13 +178,13 @@ func LoadState(dir string) (*State, error) {
 
 // SaveState atomically persists s to ledger-state.json in dir using a temp file, fsync, 0600 mode, and rename.
 func SaveState(dir string, s *State) error {
-	_, err := saveStateBytes(dir, s)
+	_, _, _, err := saveStateBytes(dir, s)
 	return err
 }
 
-func saveStateBytes(dir string, s *State) ([]byte, error) {
+func saveStateBytes(dir string, s *State) ([]byte, uint64, uint64, error) {
 	if dir == "" {
-		return nil, errors.New("ledger state dir is empty")
+		return nil, 0, 0, errors.New("ledger state dir is empty")
 	}
 	if s == nil {
 		s = NewState()
@@ -192,45 +192,49 @@ func saveStateBytes(dir string, s *State) ([]byte, error) {
 	s.init()
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
-	if err := writeAtomic(filepath.Join(dir, File), b); err != nil {
-		return nil, err
+	dev, ino, err := writeAtomic(filepath.Join(dir, File), b)
+	if err != nil {
+		return nil, 0, 0, err
 	}
-	return b, nil
+	return b, dev, ino, nil
 }
 
-func writeAtomic(path string, b []byte) error {
+func writeAtomic(path string, b []byte) (dev, ino uint64, err error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return 0, 0, err
 	}
 	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp*")
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	tmp := f.Name()
 	if _, err := f.Write(b); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
-		return err
+		return 0, 0, err
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
-		return err
+		return 0, 0, err
+	}
+	if fi, serr := f.Stat(); serr == nil {
+		dev, ino = store.StatIdentity(fi)
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmp)
-		return err
+		return 0, 0, err
 	}
 	if err := os.Chmod(tmp, 0o600); err != nil {
 		_ = os.Remove(tmp)
-		return err
+		return 0, 0, err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
-		return err
+		return 0, 0, err
 	}
-	return nil
+	return dev, ino, nil
 }
