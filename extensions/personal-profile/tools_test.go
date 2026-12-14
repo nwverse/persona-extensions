@@ -76,6 +76,40 @@ func TestVaultToolManifest(test *testing.T) {
 	exttest.CheckMCPTools(test, manifest, exttest.Serve(test, legacyProgram()))
 }
 
+func TestMCPToolSchemasHaveNoEmptyEnumStrings(t *testing.T) {
+	var spec wire.Manifest
+	if err := json.Unmarshal(authorManifest, &spec); err != nil {
+		t.Fatal(err)
+	}
+	// The hub rejects empty enum strings at install, including in nested schemas.
+	var check func(string, any)
+	check = func(path string, node any) {
+		switch v := node.(type) {
+		case map[string]any:
+			enum, _ := v["enum"].([]any)
+			for i, value := range enum {
+				if value == "" {
+					t.Errorf("%s.enum[%d] is an empty string", path, i)
+				}
+			}
+			for key, child := range v {
+				check(path+"."+key, child)
+			}
+		case []any:
+			for i, child := range v {
+				check(fmt.Sprintf("%s[%d]", path, i), child)
+			}
+		}
+	}
+	for _, tool := range spec.Contributes.McpTools {
+		var schema any
+		if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+			t.Fatalf("%s: %v", tool.ID, err)
+		}
+		check(string(tool.ID)+".input_schema", schema)
+	}
+}
+
 func lookupHost(test *testing.T, dir, key string) *exttest.Host {
 	test.Helper()
 	var run exttest.Run

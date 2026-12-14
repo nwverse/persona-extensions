@@ -96,7 +96,7 @@
             "minProperties": 1,
             "properties": {
               "name": {"type": "string"}, "alias": {"type": "string"},
-              "gender": {"type": "string", "enum": ["male", "female", ""]},
+              "gender": {"type": "string", "enum": ["male", "female"]},
               "display_name": {"type": "string", "description": "本人指定的公开称呼，默认 L1。"},
               "phone": {"type": "string"}, "purpose": {"type": "string"}, "email": {"type": "string"},
               "recipient": {"type": "string"}, "province": {"type": "string"}, "city": {"type": "string"},
