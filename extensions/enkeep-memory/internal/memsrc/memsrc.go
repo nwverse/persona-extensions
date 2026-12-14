@@ -1898,6 +1898,16 @@ func exactEntryJSONLen(x Entry) int {
 	return n
 }
 
+// jsonInvalidByteLen is what json.Marshal writes for one byte of invalid
+// UTF-8: the escape \ufffd (6 bytes) with the legacy encoder
+// (GOEXPERIMENT=nojsonv2), the replacement character itself (3 bytes) with
+// Go 1.27's default one. Measured once, so the count follows the encoder the
+// program is built with.
+var jsonInvalidByteLen = func() int {
+	b, _ := json.Marshal("\xff")
+	return len(b) - 2
+}()
+
 func jsonStringEncodedLen(s string) int {
 	n := 2 // surrounding quotes
 	for i := 0; i < len(s); {
@@ -1916,7 +1926,7 @@ func jsonStringEncodedLen(s string) int {
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		if r == utf8.RuneError && size == 1 {
-			n += 6 // \ufffd
+			n += jsonInvalidByteLen
 			i++
 			continue
 		}

@@ -155,6 +155,10 @@ func TestMemorySourceSnapshotCacheAndInvalidation(t *testing.T) {
 	}
 	a.c.Publish()
 	a.c.St.Unlock()
+	// Publish also queues the debounced background refresh, which invalidates the caches again when it runs. Wait
+	// for it, as populateSyntheticScaleApp does: a build it overtakes is rightly not cached, so a slow build (-race)
+	// would otherwise not be counted.
+	a.DrainPublish()
 
 	if _, _, err := a.memoryPage(memsrc.Params{Contribution: memorySourceID, Limit: 200, ResidentBytes: 16384}); err != nil {
 		t.Fatalf("post-publish memoryPage: %v", err)

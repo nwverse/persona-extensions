@@ -523,11 +523,9 @@ func TestExportScale500Rules10000EntriesPerformance(t *testing.T) {
 	if len(resItems) == 0 || len(allItems) != numRules {
 		t.Fatalf("unexpected export sizes: resident=%d all=%d (want all=%d)", len(resItems), len(allItems), numRules)
 	}
-	budget := 500 * time.Millisecond
-	if raceEnabled {
-		budget = 4 * time.Second
-	}
-	if elapsed > budget {
+	// The wall-clock budget holds only without the race detector: its instrumentation slows this export several
+	// times over, by an amount that depends on the machine. The scan and size checks above hold either way.
+	if budget := 500 * time.Millisecond; !raceEnabled && elapsed > budget {
 		t.Fatalf("R=%d N=%d batch export took %v (budget %v)", numRules, numEntries, elapsed, budget)
 	}
 }
