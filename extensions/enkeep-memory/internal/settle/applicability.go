@@ -1,8 +1,9 @@
 package settle
 
 import (
+	"cmp"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -461,11 +462,13 @@ func ComputeApplicability(in ApplicabilityInput) Applicability {
 	}
 	corr := replayApplicabilityCorrections(in.Corrections)
 
-	extraCitations := make([]Citation, 0, 1+len(corr.placeWidened))
+	var extraCitations []Citation
 	if seedSys := seedOriginSystem(in.Seed); seedSys != "" && !evidenceCoversSystem(in.Evidence, seedSys) {
 		extraCitations = append(extraCitations, seedCitation(in.Seed))
 	}
-	extraCitations = append(extraCitations, widenedPlaceCitations(corr.placeWidened)...)
+	if len(corr.placeWidened) > 0 {
+		extraCitations = append(extraCitations, widenedPlaceCitations(corr.placeWidened)...)
+	}
 
 	citations := buildCitations(in.Evidence, extraCitations...)
 	app := Applicability{
@@ -619,10 +622,49 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames, knownP
 	// Origin places from evidence and (only when not already covered by
 	// evidence) the seed source. These alone derive scopeSystem; correction
 	// targets never pollute scopeSystem.
-	origins := make([]Place, 0, len(in.Evidence)+1)
-	evSystems := map[string]bool{}
-	mainRoots := map[string]bool{}
+	var originsBuf [4]Place
+	var origins []Place
+	if len(in.Evidence)+1 <= len(originsBuf) {
+		origins = originsBuf[:0]
+	} else {
+		origins = make([]Place, 0, len(in.Evidence)+1)
+	}
+	onlySys := ""
+	multiSys := false
+	var evSystems map[string]bool
+	onlyMainRoot := ""
+	var mainRoots map[string]bool
 	evidenceHasEmptySystem := false
+
+	addEvSys := func(sys string) {
+		if multiSys {
+			evSystems[sys] = true
+			return
+		}
+		if onlySys == "" || onlySys == sys {
+			onlySys = sys
+			return
+		}
+		multiSys = true
+		evSystems = map[string]bool{onlySys: true, sys: true}
+	}
+	hasEvSys := func(sys string) bool {
+		if multiSys {
+			return evSystems[sys]
+		}
+		return onlySys != "" && onlySys == sys
+	}
+	addMainRoot := func(sys string) {
+		if mainRoots != nil {
+			mainRoots[sys] = true
+			return
+		}
+		if onlyMainRoot == "" || onlyMainRoot == sys {
+			onlyMainRoot = sys
+			return
+		}
+		mainRoots = map[string]bool{onlyMainRoot: true, sys: true}
+	}
 
 	for _, ev := range in.Evidence {
 		usedPlace, isMain := evidenceOriginPlace(ev, mainNames)
@@ -631,42 +673,41 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames, knownP
 		if sys == "" {
 			evidenceHasEmptySystem = true
 		} else {
-			evSystems[sys] = true
+			addEvSys(sys)
 			if isMain {
-				mainRoots[sys] = true
+				addMainRoot(sys)
 			}
 		}
 	}
-	if seedSys := seedOriginSystem(in.Seed); seedSys != "" && !evSystems[seedSys] {
+	if seedSys := seedOriginSystem(in.Seed); seedSys != "" && !hasEvSys(seedSys) {
 		// Seed origin is NOT main-conversation evidence, so it never joins
 		// mainRoots.
 		origins = append(origins, Place{System: seedSys})
-		evSystems[seedSys] = true
+		addEvSys(seedSys)
 	} else if in.Seed != nil && seedSys == "" && strings.TrimSpace(in.Seed.ID) != "" {
 		evidenceHasEmptySystem = true
 	}
 
 	scopeSystem := ""
-	if len(evSystems) == 1 {
-		for s := range evSystems {
-			scopeSystem = s
-		}
+	if !multiSys && onlySys != "" {
+		scopeSystem = onlySys
 	}
 
-	used := append([]Place{}, origins...)
+	used := origins
 	for _, w := range p.WidenedTo {
 		used = append(used, w)
 		// An explicit system-only "applies here too" target explicitly widens
 		// the whole system root.
 		if wn := explicitPlaceNode(w); wn.kind == placeKindSystemRoot {
-			mainRoots[wn.coords[0]] = true
+			addMainRoot(wn.coords[0])
 		}
 	}
 
-	baseNodes := make([]Place, 0)
-	basis := make([]string, 0)
+	var baseNodes []Place
+	var basis []string
 	baseUnlimited := false
-	evWorkspaces := evidenceWorkspaceSet(in.Evidence)
+	var evWorkspaces map[string]bool
+	evWorkspacesBuilt := false
 
 	for _, sc := range in.Scopes {
 		switch normCoord(sc.Kind) {
@@ -685,7 +726,14 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames, knownP
 				continue
 			}
 			normName := normCoord(name)
-			resolved := knownProjects[normName] || evWorkspaces[normName] || in.Seed != nil
+			resolved := knownProjects[normName] || in.Seed != nil
+			if !resolved {
+				if !evWorkspacesBuilt {
+					evWorkspaces = evidenceWorkspaceSet(in.Evidence)
+					evWorkspacesBuilt = true
+				}
+				resolved = evWorkspaces[normName]
+			}
 			if !resolved {
 				// Legacy scopesOf falls back to ScopeProject for any
 				// non-global/runtime/object text (unresolved references,
@@ -774,15 +822,21 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames, knownP
 	}
 
 	p.UsedAt = dedupPlaces(used)
-	if len(mainRoots) > 0 {
+	if mainRoots != nil {
 		roots := make([]string, 0, len(mainRoots))
 		for s := range mainRoots {
 			roots = append(roots, s)
 		}
-		sort.Strings(roots)
+		slices.Sort(roots)
 		p.MainRootSystems = roots
+	} else if onlyMainRoot != "" {
+		p.MainRootSystems = []string{onlyMainRoot}
 	}
-	p.Basis = sortedUniqueStrings(append(p.Basis, basis...))
+	if len(p.Basis) > 0 {
+		p.Basis = sortedUniqueStrings(append(p.Basis, basis...))
+	} else {
+		p.Basis = sortedUniqueStrings(basis)
+	}
 
 	baseNodes = dedupPlaces(baseNodes)
 	switch {
@@ -836,7 +890,8 @@ func computeActor(in ApplicabilityInput, corr correctionState) ActorApplicabilit
 		}
 	}
 
-	seen := make([]ActorRole, 0, len(in.Evidence))
+	var seenBuf [4]ActorRole
+	seen := seenBuf[:0]
 	for _, ev := range in.Evidence {
 		if role, ok := ActorFromSessionClass(ev.Source, ev.SessionClass); ok {
 			seen = append(seen, role)
@@ -844,18 +899,22 @@ func computeActor(in ApplicabilityInput, corr correctionState) ActorApplicabilit
 	}
 	a.SeenAt = sortedUniqueRoles(seen)
 
-	validRoles := make([]ActorRole, 0, len(in.AddressedActors))
+	var validRoles []ActorRole
 	hasUnknownAddressed := false
-	for _, raw := range in.AddressedActors {
-		r := normalizeActorRole(raw)
-		if r == "" {
-			continue
+	if len(in.AddressedActors) > 0 {
+		var roleBuf [4]ActorRole
+		validRoles = roleBuf[:0]
+		for _, raw := range in.AddressedActors {
+			r := normalizeActorRole(raw)
+			if r == "" {
+				continue
+			}
+			if !isKnownActorRole(r) {
+				hasUnknownAddressed = true
+				continue
+			}
+			validRoles = append(validRoles, r)
 		}
-		if !isKnownActorRole(r) {
-			hasUnknownAddressed = true
-			continue
-		}
-		validRoles = append(validRoles, r)
 	}
 	if hasUnknownAddressed {
 		a.Basis = append(a.Basis, "addressed_actor_unknown")
@@ -896,10 +955,10 @@ func computeActor(in ApplicabilityInput, corr correctionState) ActorApplicabilit
 
 func computeTime(in ApplicabilityInput) TimeApplicability {
 	t := TimeApplicability{Basis: []string{}}
-	basis := make([]string, 0)
+	var basis []string
 	hasBound := false
 
-	eff := &entry.ValidTime{}
+	var eff entry.ValidTime
 	if in.Vt != nil {
 		eff.F = strings.TrimSpace(in.Vt.F)
 		eff.T = strings.TrimSpace(in.Vt.T)
@@ -943,7 +1002,8 @@ func computeTime(in ApplicabilityInput) TimeApplicability {
 	} else {
 		// Keep the supplied precision (possibly empty); settle.Valid derives
 		// precision from the bounds itself (no duplicate precision logic).
-		t.Vt = eff
+		vtCopy := eff
+		t.Vt = &vtCopy
 	}
 
 	if in.TimeUnlimitedStated {
@@ -1095,14 +1155,36 @@ func citationDisplayLess(a, b Citation) bool {
 // citation coordinates of the evidence rows plus extra origins (uncovered
 // seed origins and active "applies here too" correction places).
 func buildCitations(evs []entry.Evidence, extra ...Citation) []Citation {
-	out := make([]Citation, 0, len(evs)+len(extra))
-	seen := map[string]int{}
-	add := func(c Citation) {
+	total := len(evs) + len(extra)
+	if total == 0 {
+		return []Citation{}
+	}
+	cleanCit := func(c Citation) Citation {
 		c.System = normCoord(c.System)
 		c.Place = cleanPlace(c.Place)
 		c.Day = strings.TrimSpace(c.Day)
 		c.Source = strings.TrimSpace(c.Source)
 		c.Ref = strings.TrimSpace(c.Ref)
+		return c
+	}
+	if total == 1 {
+		if len(evs) == 1 {
+			ev := evs[0]
+			return []Citation{cleanCit(Citation{
+				System: SystemOfSource(ev.Source, ev.Ref),
+				Place:  evidencePlace(ev),
+				Day:    ev.Day,
+				Source: ev.Source,
+				Ref:    ev.Ref,
+				N:      ev.N,
+			})}
+		}
+		return []Citation{cleanCit(extra[0])}
+	}
+	out := make([]Citation, 0, total)
+	seen := make(map[string]int, total)
+	add := func(c Citation) {
+		c = cleanCit(c)
 		key := citationCanonKey(c)
 		if idx, ok := seen[key]; ok {
 			if citationDisplayLess(c, out[idx]) {
@@ -1126,27 +1208,35 @@ func buildCitations(evs []entry.Evidence, extra ...Citation) []Citation {
 	for _, c := range extra {
 		add(c)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Day != out[j].Day {
-			return out[i].Day < out[j].Day
-		}
-		if out[i].System != out[j].System {
-			return out[i].System < out[j].System
-		}
-		if ki, kj := placeKey(out[i].Place), placeKey(out[j].Place); ki != kj {
-			return ki < kj
-		}
-		if si, sj := normCoord(out[i].Source), normCoord(out[j].Source); si != sj {
-			return si < sj
-		}
-		if ri, rj := normCoord(out[i].Ref), normCoord(out[j].Ref); ri != rj {
-			return ri < rj
-		}
-		if out[i].N != out[j].N {
-			return out[i].N < out[j].N
-		}
-		return citationDisplayLess(out[i], out[j])
-	})
+	if len(out) > 1 {
+		slices.SortFunc(out, func(a, b Citation) int {
+			if c := cmp.Compare(a.Day, b.Day); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(a.System, b.System); c != 0 {
+				return c
+			}
+			if c := comparePlaceCanon(a.Place, b.Place); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(normCoord(a.Source), normCoord(b.Source)); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(normCoord(a.Ref), normCoord(b.Ref)); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(a.N, b.N); c != 0 {
+				return c
+			}
+			if citationDisplayLess(a, b) {
+				return -1
+			}
+			if citationDisplayLess(b, a) {
+				return 1
+			}
+			return 0
+		})
+	}
 	return out
 }
 
@@ -1214,9 +1304,20 @@ func isKnownActorRole(r ActorRole) bool {
 }
 
 func placeKey(p Place) string {
-	return strings.Join([]string{
-		normCoord(p.System), normCoord(p.Space), normCoord(p.Project), normCoord(p.Task),
-	}, "\x1f")
+	return normCoord(p.System) + "\x1f" + normCoord(p.Space) + "\x1f" + normCoord(p.Project) + "\x1f" + normCoord(p.Task)
+}
+
+func comparePlaceCanon(a, b Place) int {
+	if c := cmp.Compare(normCoord(a.System), normCoord(b.System)); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(normCoord(a.Space), normCoord(b.Space)); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(normCoord(a.Project), normCoord(b.Project)); c != 0 {
+		return c
+	}
+	return cmp.Compare(normCoord(a.Task), normCoord(b.Task))
 }
 
 func placeEmpty(p Place) bool {
@@ -1228,33 +1329,74 @@ func placeEmpty(p Place) bool {
 // of the same canonical place so the chosen display value never depends on
 // input slice order.
 func placeDisplayLess(a, b Place) bool {
-	ka := strings.Join([]string{a.System, a.Space, a.Project, a.Task}, "\x1f")
-	kb := strings.Join([]string{b.System, b.Space, b.Project, b.Task}, "\x1f")
-	return ka < kb
+	if a.System != b.System {
+		return a.System < b.System
+	}
+	if a.Space != b.Space {
+		return a.Space < b.Space
+	}
+	if a.Project != b.Project {
+		return a.Project < b.Project
+	}
+	return a.Task < b.Task
 }
 
 // dedupPlaces deduplicates places by canonical key and returns them sorted by
 // key. Among casing variants it keeps the lexicographically smallest raw
 // representation, making output bytes independent of input order.
 func dedupPlaces(ps []Place) []Place {
-	seen := map[string]int{}
-	out := make([]Place, 0, len(ps))
-	for _, p := range ps {
-		if placeEmpty(p) {
-			continue
-		}
-		p = cleanPlace(p)
-		k := placeKey(p)
-		if idx, ok := seen[k]; ok {
-			if placeDisplayLess(p, out[idx]) {
-				out[idx] = p
-			}
-			continue
-		}
-		seen[k] = len(out)
-		out = append(out, p)
+	if len(ps) == 0 {
+		return []Place{}
 	}
-	sort.Slice(out, func(i, j int) bool { return placeKey(out[i]) < placeKey(out[j]) })
+	if len(ps) == 1 {
+		if placeEmpty(ps[0]) {
+			return []Place{}
+		}
+		return []Place{cleanPlace(ps[0])}
+	}
+	out := make([]Place, 0, len(ps))
+	if len(ps) <= 8 {
+		for _, p := range ps {
+			if placeEmpty(p) {
+				continue
+			}
+			p = cleanPlace(p)
+			found := -1
+			for i := range out {
+				if comparePlaceCanon(p, out[i]) == 0 {
+					found = i
+					break
+				}
+			}
+			if found >= 0 {
+				if placeDisplayLess(p, out[found]) {
+					out[found] = p
+				}
+				continue
+			}
+			out = append(out, p)
+		}
+	} else {
+		seen := make(map[string]int, len(ps))
+		for _, p := range ps {
+			if placeEmpty(p) {
+				continue
+			}
+			p = cleanPlace(p)
+			k := placeKey(p)
+			if idx, ok := seen[k]; ok {
+				if placeDisplayLess(p, out[idx]) {
+					out[idx] = p
+				}
+				continue
+			}
+			seen[k] = len(out)
+			out = append(out, p)
+		}
+	}
+	if len(out) > 1 {
+		slices.SortFunc(out, comparePlaceCanon)
+	}
 	return out
 }
 
@@ -1270,32 +1412,64 @@ func placeSetHasEmptySystem(sets ...[]Place) bool {
 }
 
 func sortedUniqueRoles(rs []ActorRole) []ActorRole {
-	seen := map[ActorRole]bool{}
+	if len(rs) == 0 {
+		return []ActorRole{}
+	}
+	if len(rs) == 1 {
+		r := normalizeActorRole(rs[0])
+		if r == "" {
+			return []ActorRole{}
+		}
+		return []ActorRole{r}
+	}
 	out := make([]ActorRole, 0, len(rs))
 	for _, r := range rs {
 		r = normalizeActorRole(r)
-		if r == "" || seen[r] {
+		if r == "" || slices.Contains(out, r) {
 			continue
 		}
-		seen[r] = true
 		out = append(out, r)
 	}
-	sort.Slice(out, func(i, j int) bool { return string(out[i]) < string(out[j]) })
+	if len(out) > 1 {
+		slices.Sort(out)
+	}
 	return out
 }
 
 func sortedUniqueStrings(ss []string) []string {
-	seen := map[string]bool{}
-	out := make([]string, 0, len(ss))
-	for _, s := range ss {
-		s = strings.TrimSpace(s)
-		if s == "" || seen[s] {
-			continue
-		}
-		seen[s] = true
-		out = append(out, s)
+	if len(ss) == 0 {
+		return []string{}
 	}
-	sort.Strings(out)
+	if len(ss) == 1 {
+		s := strings.TrimSpace(ss[0])
+		if s == "" {
+			return []string{}
+		}
+		return []string{s}
+	}
+	out := make([]string, 0, len(ss))
+	if len(ss) <= 8 {
+		for _, s := range ss {
+			s = strings.TrimSpace(s)
+			if s == "" || slices.Contains(out, s) {
+				continue
+			}
+			out = append(out, s)
+		}
+	} else {
+		seen := make(map[string]bool, len(ss))
+		for _, s := range ss {
+			s = strings.TrimSpace(s)
+			if s == "" || seen[s] {
+				continue
+			}
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	if len(out) > 1 {
+		slices.Sort(out)
+	}
 	return out
 }
 

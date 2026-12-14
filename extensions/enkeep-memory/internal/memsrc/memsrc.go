@@ -2408,6 +2408,14 @@ func (g *poolSFGroup[K, V]) Do(key K, fn func() V) V {
 // allowing any waiting caller to exit immediately on ctx.Done() and return
 // ctx.Err() without blocking on the in-flight build or retaining caller leases.
 func (g *poolSFGroup[K, V]) DoCtx(ctx context.Context, key K, fn func() V) (V, error) {
+	return g.DoCtxRetained(ctx, key, nil, fn)
+}
+
+// DoCtxRetained behaves like DoCtx, and when this caller initiates the
+// background build it synchronously invokes retain() before returning or
+// spawning fn, releasing the returned cleanup inside the background goroutine
+// before signaling completion.
+func (g *poolSFGroup[K, V]) DoCtxRetained(ctx context.Context, key K, retain func() func(), fn func() V) (V, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			var zero V
@@ -2422,11 +2430,18 @@ func (g *poolSFGroup[K, V]) DoCtx(ctx context.Context, key K, fn func() V) (V, e
 	if !ok {
 		c = &poolSFCall[V]{done: make(chan struct{})}
 		g.calls[key] = c
+		var release func()
+		if retain != nil {
+			release = retain()
+		}
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
 					c.panicked = true
 					c.panicVal = r
+				}
+				if release != nil {
+					release()
 				}
 				g.mu.Lock()
 				delete(g.calls, key)
@@ -2646,9 +2661,37 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 
 	// Singleflight cold build OUTSIDE pagePoolCache.mu so concurrent cache hits never block
 	// and duplicate concurrent misses coalesce into one build. The background build detaches
-	// caller-owned scoped caches and acquires its own paired lease so early caller ctx
-	// cancellation never disrupts the shared build or leaks leases.
-	pair, err := poolViewSF.DoCtx(ctx, poolViewBuildKey{st: st, key: bkey, room: room, profile: profile, nonMainVerified: nonMainVerified, unifiedKey: unifiedKey, wireAppKey: wireAppKey, wantUnifiedMeta: wantUnifiedMeta}, func() poolPair {
+	// caller-owned LookupScoped cold-FD leases (acquiring its own paired lease) while
+	// retaining a ref-counted lease on the caller's bounded ClaimsReadCache so all cold-build
+	// phases share one bounded read/member cache and still release cleanly on early ctx cancel.
+	var retainReadCaches func() func()
+	var callerRC, wireRC *exitline.ClaimsReadCache
+	if claimsSrc != nil && claimsSrc.Active() && claimsSrc.ReadCache != nil {
+		callerRC = claimsSrc.ReadCache
+	}
+	if wireOpts != nil && wireOpts.Source != nil && wireOpts.Source != claimsSrc && wireOpts.Source.Active() && wireOpts.Source.ReadCache != nil && wireOpts.Source.ReadCache != callerRC {
+		wireRC = wireOpts.Source.ReadCache
+	}
+	if callerRC != nil || wireRC != nil {
+		retainReadCaches = func() func() {
+			var rel1, rel2 func()
+			if callerRC != nil {
+				rel1 = callerRC.Retain()
+			}
+			if wireRC != nil {
+				rel2 = wireRC.Retain()
+			}
+			return func() {
+				if rel2 != nil {
+					rel2()
+				}
+				if rel1 != nil {
+					rel1()
+				}
+			}
+		}
+	}
+	pair, err := poolViewSF.DoCtxRetained(ctx, poolViewBuildKey{st: st, key: bkey, room: room, profile: profile, nonMainVerified: nonMainVerified, unifiedKey: unifiedKey, wireAppKey: wireAppKey, wantUnifiedMeta: wantUnifiedMeta}, retainReadCaches, func() poolPair {
 		// Re-check cache in case another singleflight build just installed it.
 		pagePoolCache.mu.RLock()
 		curGen := pagePoolCache.gen
@@ -2671,7 +2714,7 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 		}
 		pagePoolCache.mu.RUnlock()
 
-		bgClaimsSrc := detachScopedCachesForBackground(st, claimsSrc)
+		bgClaimsSrc := detachScopedLookupForBackground(st, claimsSrc)
 		needColdLookup := unifiedLine || wireBacking
 		bgEffSrc, bgCleanup := withScopedReadCachesForMode(st, bgClaimsSrc, needColdLookup)
 		defer bgCleanup()
@@ -2682,7 +2725,7 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 			if wo.Source == nil || wo.Source == claimsSrc {
 				wo.Source = bgEffSrc
 			} else {
-				wSrc, wCleanup := withScopedReadCachesForMode(st, detachScopedCachesForBackground(st, wo.Source), needColdLookup)
+				wSrc, wCleanup := withScopedReadCachesForMode(st, detachScopedLookupForBackground(st, wo.Source), needColdLookup)
 				defer wCleanup()
 				wo.Source = wSrc
 			}

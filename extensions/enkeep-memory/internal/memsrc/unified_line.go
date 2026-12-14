@@ -326,6 +326,24 @@ func withScopedReadCachesForMode(st *store.State, src *exitline.ClaimsSource, ne
 	}
 }
 
+// detachScopedLookupForBackground strips only caller-owned LookupScoped
+// EntryLookupCache bindings while keeping a caller-retained bounded
+// ClaimsReadCache attached so multi-phase cold builds share one read cache
+// without borrowing OS cold-FD leases across caller cancellation.
+func detachScopedLookupForBackground(st *store.State, src *exitline.ClaimsSource) *exitline.ClaimsSource {
+	if src == nil || !src.LookupScoped {
+		return src
+	}
+	cp := *src
+	if cp.HotLookup == nil && st != nil {
+		cp.HotLookup = store.HotEntryLookup(st)
+	}
+	cp.Lookup = store.EntryLookup(st)
+	cp.LookupUncached = cp.Lookup != nil
+	cp.LookupScoped = false
+	return &cp
+}
+
 // detachScopedCachesForBackground strips caller-owned pass-scoped ReadCache and
 // LookupScoped EntryLookupCache bindings from src so a detached singleflight
 // background build acquires and releases its own independent lease lifecycle

@@ -226,6 +226,10 @@ func ColdClaimMemberAllowedInSynthesis(src *ClaimsSource, cm *entry.ColdClaimMem
 	if len(src.TodoClosed) > 0 && len(ctx.TodoClosed) == 0 {
 		ctx.TodoClosed = src.TodoClosed
 	}
+	if src.ReadCache != nil && src.ReadCache.members != nil {
+		ctx.MemberCache = src.ReadCache.members
+		ctx.MemberCacheCtxDigest = memberCacheCtxDigest(src.ReadCache, ctx.KnownProjects, ctx.MainSpaceNames, ctx.TodoClosed)
+	}
 	if ctx.ID == "" {
 		ctx.ID = cid
 	}
@@ -237,26 +241,30 @@ func ColdClaimMemberAllowedInSynthesis(src *ClaimsSource, cm *entry.ColdClaimMem
 	}
 
 	perEntryCorr := src.CorrectionsLoaded
+	hasAnyCorr := perEntryCorr && (len(src.Corrections) > 0 || src.CorrectionIndex != nil)
 	groupOf := settle.DefaultCorrectionGroupID
 	if src.GroupOf != nil {
 		groupOf = src.GroupOf
 	}
-	selectCorr := func(entryID string) []settle.ClaimsCorrection {
-		if !perEntryCorr {
-			return nil
+	var selectCorr func(string) []settle.ClaimsCorrection
+	if hasAnyCorr {
+		selectCorr = func(entryID string) []settle.ClaimsCorrection {
+			return settle.SelectClaimsCorrectionsWithAliases(src.Corrections, src.CorrectionIndex, entryID, groupOf, src.CarrierAliases)
 		}
-		return settle.SelectClaimsCorrectionsWithAliases(src.Corrections, src.CorrectionIndex, entryID, groupOf, src.CarrierAliases)
 	}
 	var ownCorr []settle.ClaimsCorrection
-	if perEntryCorr && cid != "" {
+	if selectCorr != nil && cid != "" {
 		ownCorr = selectCorr(cid)
 		ctx.Corrections = ownCorr
 	}
-	childCorr := func(entryID string) []settle.ClaimsCorrection {
-		if cid != "" && strings.TrimSpace(entryID) == cid {
-			return nil
+	var childCorr func(string) []settle.ClaimsCorrection
+	if selectCorr != nil {
+		childCorr = func(entryID string) []settle.ClaimsCorrection {
+			if cid != "" && strings.TrimSpace(entryID) == cid {
+				return nil
+			}
+			return selectCorr(entryID)
 		}
-		return selectCorr(entryID)
 	}
 	var rawLookup func(string) *entry.Entry
 	if src.Lookup != nil {

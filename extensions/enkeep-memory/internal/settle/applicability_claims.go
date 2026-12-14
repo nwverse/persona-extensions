@@ -64,6 +64,12 @@ type ClaimsContext struct {
 	TodoClosed map[string]string
 	// Corrections are the entry's correction events in log order.
 	Corrections []ClaimsCorrection
+	// MemberCache optionally caches pure (zero-correction) leaf entry and cold
+	// member group readings across containers within one immutable read pass.
+	MemberCache *MemberReadCache `json:"-"`
+	// MemberCacheCtxDigest identifies the pass's (KnownProjects, MainSpaceNames,
+	// TodoClosed) context for MemberCache lookups.
+	MemberCacheCtxDigest [32]byte `json:"-"`
 }
 
 // ClaimGroupReading is one group with its computed readings.
@@ -266,6 +272,19 @@ func ClaimGroupLegacyDefaultGlobal(g entry.ClaimGroup) bool {
 // revocation cancels only reading-grade events, a user-grade
 // one any event. A revocation cancelled by a later one does not act.
 func claimResolve(cs []ClaimsCorrection) []ClaimsCorrection {
+	if len(cs) == 0 {
+		return nil
+	}
+	hasRevoke := false
+	for i := range cs {
+		if normalizeCorrectionType(cs[i].Event.Type) == ApplicabilityRevoke {
+			hasRevoke = true
+			break
+		}
+	}
+	if !hasRevoke {
+		return cs
+	}
 	byID := map[string][]int{}
 	for i, c := range cs {
 		if id := strings.TrimSpace(c.Event.ID); id != "" {
@@ -299,7 +318,13 @@ func claimResolve(cs []ClaimsCorrection) []ClaimsCorrection {
 // user-grade event always has the last word over a reading-grade one. The
 // result holds no revocation; preparing it again changes nothing.
 func claimEvents(cs []ClaimsCorrection) []ClaimsCorrection {
+	if len(cs) == 0 {
+		return nil
+	}
 	live := claimResolve(cs)
+	if len(live) == 0 {
+		return nil
+	}
 	out := make([]ClaimsCorrection, 0, len(live))
 	for _, c := range live {
 		if c.Reading {
@@ -318,7 +343,13 @@ func claimEvents(cs []ClaimsCorrection) []ClaimsCorrection {
 // all go through; a reading-grade exclusion reaches only groups the user did
 // not state directly.
 func claimGroupCorrections(g entry.ClaimGroup, cs []ClaimsCorrection) []ApplicabilityCorrection {
+	if len(cs) == 0 {
+		return nil
+	}
 	cs = claimEvents(cs)
+	if len(cs) == 0 {
+		return nil
+	}
 	out := make([]ApplicabilityCorrection, 0, len(cs))
 	for _, c := range cs {
 		if c.Reading && claimGroupDirect(g) && normalizeCorrectionType(c.Event.Type) == ApplicabilityNotHere {
@@ -463,30 +494,63 @@ func readEntryClaims(e *entry.Entry, c *entry.Claims, born string, ctx ClaimsCon
 
 func readEntryClaimsRaw(e *entry.Entry, c *entry.Claims, born string, ctx ClaimsContext, supersede bool) ClaimsReading {
 	var ev []entry.Evidence
+	personFact := ctx.PersonFact
 	if e != nil {
 		ev = e.Evidence
-		ctx.PersonFact = entryPersonFact(e)
+		personFact = entryPersonFact(e)
+		ctx.PersonFact = personFact
 	}
+	useCache := ctx.MemberCache != nil && len(ctx.Corrections) == 0 && e != nil && ctx.MemberCacheCtxDigest != ([32]byte{})
+	var cacheKey hotMemberCacheKey
+	if useCache {
+		cacheKey = hotMemberCacheKey{
+			entryPtr:   e,
+			claimsPtr:  c,
+			seedPtr:    ctx.Seed,
+			born:       born,
+			evLen:      len(ev),
+			personFact: personFact,
+			supersede:  supersede,
+			ctxDigest:  ctx.MemberCacheCtxDigest,
+		}
+		if c != nil {
+			cacheKey.claimsSeen = c.Seen
+			cacheKey.claimsLen = len(c.G)
+		}
+		if groups, fallback, hit := ctx.MemberCache.getHot(cacheKey, ctx.ID); hit {
+			return ClaimsReading{
+				ID:        ctx.ID,
+				Groups:    groups,
+				Fallback:  fallback,
+				supersede: supersede,
+			}
+		}
+	}
+	var r ClaimsReading
 	ok, why := c.ReadableFor(ev)
 	if ok {
-		return readClaims(c, ctx, supersede)
+		r = readClaims(c, ctx, supersede)
+	} else {
+		lc, err := entry.LegacyClaims(e, born)
+		if err != nil {
+			// The entry's own fields hold a value the key cannot (a date outside
+			// the domain): read those fields as before, with the global unknown.
+			ensureClaimsContextSets(&ctx)
+			in := ApplicabilityFromEntry(e, true, allEvents(ctx.Corrections), ctx.KnownProjects)
+			in.ID = ctx.ID
+			in.KnownProjectSet = ctx.KnownProjectSet
+			in.MainSpaceNames = ctx.MainSpaceNames
+			in.MainSpaceNameSet = ctx.MainSpaceNameSet
+			r = ClaimsReading{ID: ctx.ID, supersede: supersede, Fallback: ClaimsFallbackEntryFields}
+			r.Groups = []ClaimGroupReading{{Input: in, App: ComputeApplicability(in)}}
+		} else {
+			r = readClaims(lc, ctx, supersede)
+			r.Fallback = why
+		}
 	}
-	lc, err := entry.LegacyClaims(e, born)
-	if err != nil {
-		// The entry's own fields hold a value the key cannot (a date outside
-		// the domain): read those fields as before, with the global unknown.
-		ensureClaimsContextSets(&ctx)
-		in := ApplicabilityFromEntry(e, true, allEvents(ctx.Corrections), ctx.KnownProjects)
-		in.ID = ctx.ID
-		in.KnownProjectSet = ctx.KnownProjectSet
-		in.MainSpaceNames = ctx.MainSpaceNames
-		in.MainSpaceNameSet = ctx.MainSpaceNameSet
-		r := ClaimsReading{ID: ctx.ID, supersede: supersede, Fallback: ClaimsFallbackEntryFields}
-		r.Groups = []ClaimGroupReading{{Input: in, App: ComputeApplicability(in)}}
-		return r
+	if useCache {
+		ctx.MemberCache.putHot(cacheKey, r.Groups, r.Fallback, ctx.ID)
 	}
-	r := readClaims(lc, ctx, supersede)
-	r.Fallback = why
 	return r
 }
 
@@ -733,15 +797,26 @@ func dedupClaimGroupReadings(groups []ClaimGroupReading) []ClaimGroupReading {
 	return dedupClaimGroupReadingsWithHash(groups, hashClaimGroupReading)
 }
 
+var leafMemoEntry = &memberMemoEntry{}
+
+func visitedPathContains(path []string, id string) bool {
+	for _, v := range path {
+		if v == id {
+			return true
+		}
+	}
+	return false
+}
+
 func ReadClaimsMembers(members []ClaimsMember, ctx ClaimsContext) ClaimsReading {
 	ensureClaimsContextSets(&ctx)
 	r := ClaimsReading{ID: ctx.ID, supersede: ClaimsSupersession}
 	var stats memberCollectStats
-	visited := map[string]bool{}
+	var visitedBuf [claimsMemberMaxDepth + 2]string
 	entryOwn := claimResolve(ctx.Corrections)
-	memo := map[memberMemoKey]*memberMemoEntry{}
-	seenDropped := map[string]bool{}
-	collectMembers(&r, members, ctx, entryOwn, nil, 1, visited, &stats, memo, seenDropped)
+	var memo map[memberMemoKey]*memberMemoEntry
+	var seenDropped map[string]bool
+	collectMembers(&r, members, ctx, entryOwn, nil, 1, visitedBuf[:0], &stats, &memo, &seenDropped)
 	if len(r.Groups) > 1 {
 		r.Groups = dedupClaimGroupReadings(r.Groups)
 	}
@@ -771,18 +846,19 @@ func collectMembers(
 	entryOwn []ClaimsCorrection,
 	inherited []ClaimsCorrection,
 	depth int,
-	visited map[string]bool,
+	visited []string,
 	stats *memberCollectStats,
-	memo map[memberMemoKey]*memberMemoEntry,
-	seenDropped map[string]bool,
+	memoPtr *map[memberMemoKey]*memberMemoEntry,
+	seenDroppedPtr *map[string]bool,
 ) (bool, map[string]bool) {
 	if depth > claimsMemberMaxDepth {
 		return false, nil
 	}
 	anyCycle := false
+	needDesc := depth > 1
 	var allDesc map[string]bool
 	addDesc := func(id string) {
-		if id == "" {
+		if !needDesc || id == "" {
 			return
 		}
 		if allDesc == nil {
@@ -791,7 +867,7 @@ func collectMembers(
 		allDesc[id] = true
 	}
 	mergeDesc := func(src map[string]bool) {
-		if len(src) == 0 {
+		if !needDesc || len(src) == 0 {
 			return
 		}
 		if allDesc == nil {
@@ -821,30 +897,36 @@ func collectMembers(
 		if mid == "" && m.Entry != nil {
 			mid = strings.TrimSpace(m.Entry.ID)
 		}
-		if mid != "" {
-			if visited[mid] {
-				anyCycle = true
-				continue
-			}
+		if mid != "" && visitedPathContains(visited, mid) {
+			anyCycle = true
+			continue
 		}
 		// The member's events and those it inherits from its parent member
 		// are resolved in their own logs, then merged by time with the
 		// entry's own (the entry's own go after on a tie).
 		kept, dropped := memberExclusions(m.Corrections)
 		own := mergeCorrectionsByAt(kept, inherited)
-		for _, d := range dropped {
-			if !seenDropped[d] {
-				seenDropped[d] = true
-				r.MemberWidensDropped = append(r.MemberWidensDropped, d)
+		if len(dropped) > 0 {
+			seenDropped := *seenDroppedPtr
+			if seenDropped == nil {
+				seenDropped = make(map[string]bool, len(dropped))
+				*seenDroppedPtr = seenDropped
+			}
+			for _, d := range dropped {
+				if !seenDropped[d] {
+					seenDropped[d] = true
+					r.MemberWidensDropped = append(r.MemberWidensDropped, d)
+				}
 			}
 		}
 
 		var mkey memberMemoKey
 		canMemo := mid != ""
+		hasSub := len(m.Members) > 0
 		if canMemo {
 			memoDepth := 0
 			var mPtr *ClaimsMember
-			if len(m.Members) > 0 {
+			if hasSub {
 				memoDepth = depth
 				mPtr = &m.Members[0]
 			}
@@ -859,23 +941,32 @@ func collectMembers(
 				depth:      memoDepth,
 				ownCorr:    claimsCorrectionsDigest(own),
 			}
-			if cached, ok := memo[mkey]; ok {
-				conflict := false
-				for vid := range visited {
-					if cached.descendants[vid] {
-						conflict = true
-						break
+			if memo := *memoPtr; memo != nil {
+				if cached, ok := memo[mkey]; ok {
+					conflict := false
+					if len(cached.descendants) > 0 {
+						for _, vid := range visited {
+							if cached.descendants[vid] {
+								conflict = true
+								break
+							}
+						}
 					}
-				}
-				if !conflict {
-					mergeDesc(cached.descendants)
-					continue
+					if !conflict {
+						if len(cached.descendants) > 0 {
+							mergeDesc(cached.descendants)
+						} else {
+							addDesc(mid)
+						}
+						continue
+					}
 				}
 			}
 		}
 
+		nextVisited := visited
 		if mid != "" {
-			visited[mid] = true
+			nextVisited = append(visited, mid)
 		}
 		mctx := ctx
 		mctx.Corrections = mergeCorrectionsByAt(own, entryOwn)
@@ -891,8 +982,12 @@ func collectMembers(
 		baseCtx := mctx
 		baseCtx.Corrections = entryOwn
 		groups := readMember(m, mctx, r.supersede)
-		for _, g := range groups {
-			r.Groups = append(r.Groups, memberWidenWithinRange(g, baseCtx, own))
+		if len(own) == 0 {
+			r.Groups = append(r.Groups, groups...)
+		} else {
+			for _, g := range groups {
+				r.Groups = append(r.Groups, memberWidenWithinRange(g, baseCtx, own))
+			}
 		}
 		if len(groups) == 0 {
 			stats.anyLiveUnstated = true
@@ -901,23 +996,29 @@ func collectMembers(
 		// with the top-level PersonFact, not this member's.
 		var subCycle bool
 		var subDesc map[string]bool
-		if len(m.Members) > 0 {
-			subCycle, subDesc = collectMembers(r, m.Members, ctx, entryOwn, own, depth+1, visited, stats, memo, seenDropped)
-		}
-		if mid != "" {
-			delete(visited, mid)
+		if hasSub {
+			subCycle, subDesc = collectMembers(r, m.Members, ctx, entryOwn, own, depth+1, nextVisited, stats, memoPtr, seenDroppedPtr)
 		}
 		if subCycle {
 			anyCycle = true
 		}
 		var nodeDesc map[string]bool
 		if canMemo && !subCycle {
-			nodeDesc = make(map[string]bool, len(subDesc)+1)
-			nodeDesc[mid] = true
-			for k := range subDesc {
-				nodeDesc[k] = true
+			memo := *memoPtr
+			if memo == nil {
+				memo = make(map[memberMemoKey]*memberMemoEntry, max(len(members), 8))
+				*memoPtr = memo
 			}
-			memo[mkey] = &memberMemoEntry{descendants: nodeDesc}
+			if !hasSub || len(subDesc) == 0 {
+				memo[mkey] = leafMemoEntry
+			} else {
+				nodeDesc = make(map[string]bool, len(subDesc)+1)
+				nodeDesc[mid] = true
+				for k := range subDesc {
+					nodeDesc[k] = true
+				}
+				memo[mkey] = &memberMemoEntry{descendants: nodeDesc}
+			}
 		}
 		if nodeDesc != nil {
 			mergeDesc(nodeDesc)
@@ -947,8 +1048,22 @@ func readColdClaimMember(cm *entry.ColdClaimMember, ctx ClaimsContext, supersede
 	if cm == nil {
 		return nil
 	}
+	useCache := ctx.MemberCache != nil && len(ctx.Corrections) == 0 && ctx.MemberCacheCtxDigest != ([32]byte{})
+	var cacheKey coldMemberCacheKey
+	if useCache {
+		cacheKey = coldMemberCacheKey{
+			coldPtr:   cm,
+			groupsLen: len(cm.Groups),
+			supersede: supersede,
+			ctxDigest: ctx.MemberCacheCtxDigest,
+		}
+		if groups, hit := ctx.MemberCache.getCold(cacheKey, ctx.ID); hit {
+			return groups
+		}
+	}
 	ctx.PersonFact = cm.PersonFact
 	ctx.Seed = cm.Seed
+	var out []ClaimGroupReading
 	if cm.Fallback != nil {
 		ensureClaimsContextSets(&ctx)
 		in := ApplicabilityInput{
@@ -967,16 +1082,17 @@ func readColdClaimMember(cm *entry.ColdClaimMember, ctx ClaimsContext, supersede
 			MainSpaceNameSet:    ctx.MainSpaceNameSet,
 			Corrections:         allEvents(ctx.Corrections),
 		}
-		return []ClaimGroupReading{{Input: in, App: ComputeApplicability(in)}}
+		out = []ClaimGroupReading{{Input: in, App: ComputeApplicability(in)}}
+	} else if len(cm.Groups) > 0 {
+		ensureClaimsContextSets(&ctx)
+		out = make([]ClaimGroupReading, 0, len(cm.Groups))
+		for _, g := range cm.Groups {
+			in := ClaimGroupInput(g, ctx)
+			out = append(out, ClaimGroupReading{Group: g, Input: in, App: ComputeApplicability(in)})
+		}
 	}
-	if len(cm.Groups) == 0 {
-		return nil
-	}
-	ensureClaimsContextSets(&ctx)
-	out := make([]ClaimGroupReading, 0, len(cm.Groups))
-	for _, g := range cm.Groups {
-		in := ClaimGroupInput(g, ctx)
-		out = append(out, ClaimGroupReading{Group: g, Input: in, App: ComputeApplicability(in)})
+	if useCache {
+		ctx.MemberCache.putCold(cacheKey, out, ctx.ID)
 	}
 	return out
 }
@@ -988,17 +1104,26 @@ func readColdClaimMember(cm *entry.ColdClaimMember, ctx ClaimsContext, supersede
 // that range (narrowed to the base nodes below it), and a group left with no
 // node counts nowhere.
 func memberWidenWithinRange(g ClaimGroupReading, base ClaimsContext, member []ClaimsCorrection) ClaimGroupReading {
-	places := map[string]bool{}
-	roles := map[ActorRole]bool{}
+	if len(member) == 0 {
+		return g
+	}
+	var places map[string]bool
+	var roles map[ActorRole]bool
 	for _, c := range member {
 		e := c.Event
 		if normalizeCorrectionType(e.Type) != ApplicabilityHereToo || e.All {
 			continue
 		}
 		if e.Place != nil {
+			if places == nil {
+				places = map[string]bool{}
+			}
 			places[placeKey(cleanPlace(*e.Place))] = true
 		}
 		if r := normalizeActorRole(e.Actor); r != "" {
+			if roles == nil {
+				roles = map[ActorRole]bool{}
+			}
 			roles[r] = true
 		}
 	}
@@ -1093,6 +1218,12 @@ func actorWithinRange(full, base ActorApplicability, member map[ActorRole]bool) 
 // cannot be told (no time on either side, or the same time) the entry's own
 // event goes after the member's.
 func mergeCorrectionsByAt(member, own []ClaimsCorrection) []ClaimsCorrection {
+	if len(member) == 0 {
+		return own
+	}
+	if len(own) == 0 {
+		return member
+	}
 	mk, ok := correctionMergeKeys(member), correctionMergeKeys(own)
 	out := make([]ClaimsCorrection, 0, len(member)+len(own))
 	i, j := 0, 0
@@ -1132,13 +1263,22 @@ func correctionMergeKeys(cs []ClaimsCorrection) []string {
 // "applies here too" that widens nothing excluded is the member's own and is
 // not passed on.
 func memberExclusions(cs []ClaimsCorrection) ([]ClaimsCorrection, []string) {
+	if len(cs) == 0 {
+		return nil, nil
+	}
 	var user []ClaimsCorrection
 	for _, c := range cs {
 		if !c.Reading {
 			user = append(user, c)
 		}
 	}
+	if len(user) == 0 {
+		return nil, nil
+	}
 	live := claimResolve(user)
+	if len(live) == 0 {
+		return nil, nil
+	}
 	events := make([]ApplicabilityCorrection, 0, len(live))
 	for _, c := range live {
 		events = append(events, c.Event)
@@ -2257,6 +2397,9 @@ func claimLegacyLostBinding(g ClaimGroupReading) bool {
 
 // gradeEvents is the prepared log (claimEvents) of one grade only.
 func gradeEvents(cs []ClaimsCorrection, reading bool) []ApplicabilityCorrection {
+	if len(cs) == 0 {
+		return nil
+	}
 	var out []ApplicabilityCorrection
 	for _, c := range claimEvents(cs) {
 		if c.Reading == reading {
@@ -2268,7 +2411,13 @@ func gradeEvents(cs []ClaimsCorrection, reading bool) []ApplicabilityCorrection 
 
 // allEvents is the prepared log (claimEvents) of both grades.
 func allEvents(cs []ClaimsCorrection) []ApplicabilityCorrection {
+	if len(cs) == 0 {
+		return nil
+	}
 	prepared := claimEvents(cs)
+	if len(prepared) == 0 {
+		return nil
+	}
 	out := make([]ApplicabilityCorrection, 0, len(prepared))
 	for _, c := range prepared {
 		out = append(out, c.Event)

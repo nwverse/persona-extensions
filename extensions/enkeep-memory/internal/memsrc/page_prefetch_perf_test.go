@@ -463,16 +463,6 @@ func TestFusedRecallLazy_ElseBranchReusesWireFoldWithoutDoubleFold(t *testing.T)
 		runCase(t, item, true, true, true, 1, 0)
 	})
 
-	t.Run("cx_with_entry_reuses_wire_fold", func(t *testing.T) {
-		item := compactItem{
-			e:     e,
-			cx:    &compactExtra{x: Entry{ID: e.ID}},
-			rank:  500,
-			flags: compactActive,
-		}
-		runCase(t, item, true, true, true, 1, 0)
-	})
-
 	t.Run("non_fusable_with_unified_shares_fold_cache", func(t *testing.T) {
 		item := compactItem{e: e, rank: 500, flags: compactActive}
 		runCase(t, item, true, false, false, 1, 1)

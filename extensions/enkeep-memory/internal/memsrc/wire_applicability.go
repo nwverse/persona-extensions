@@ -2146,6 +2146,7 @@ func recordWirePoolAttached(ws *wirePoolState, baseIdx int, id string, res WireF
 // person entries in O(1) from cold/person_index instead of scanning the full
 // cold entries/evidence segments.
 type wirePersonColdLookup struct {
+	mu     sync.Mutex
 	st     *store.State
 	inited bool
 	loader *store.ColdPersonLoader
@@ -2155,6 +2156,8 @@ func (w *wirePersonColdLookup) lookup(id string) *entry.Entry {
 	if w == nil || w.st == nil {
 		return nil
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if !w.inited {
 		w.inited = true
 		w.loader = w.st.NewColdPersonLoader()
@@ -2166,9 +2169,174 @@ func (w *wirePersonColdLookup) lookup(id string) *entry.Entry {
 }
 
 func (w *wirePersonColdLookup) close() {
-	if w != nil && w.loader != nil {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.loader != nil {
 		w.loader.Close()
 		w.loader = nil
+	}
+}
+
+func evalWirePoolItemLocalWithPersonCold(st *store.State, id string, direct *entry.Entry, backingIDs []string, opts WireFoldOptions, personCold *wirePersonColdLookup, audit *WireApplicabilityAudit) (noSend, attached bool, res WireFoldResult) {
+	var backing []*entry.Entry
+	if direct != nil {
+		backing = []*entry.Entry{direct}
+	} else if len(backingIDs) > 0 {
+		lookup := lookupFromSource(st, opts.Source)
+		if personCold != nil && st != nil && st.HasColdStore() &&
+			(strings.HasPrefix(id, "person:fact:") || strings.HasPrefix(id, "person:portrait:")) {
+			baseLookup := lookup
+			lookup = func(eid string) *entry.Entry {
+				eid = strings.TrimSpace(eid)
+				if eid == "" {
+					return nil
+				}
+				if e := st.Entries[eid]; e != nil {
+					return e
+				}
+				if e := personCold.lookup(eid); e != nil {
+					return e
+				}
+				if baseLookup != nil {
+					return baseLookup(eid)
+				}
+				return nil
+			}
+		}
+		backing = backingEntriesOfWithLookup(st, backingIDs, lookup)
+	}
+	if len(backing) == 0 {
+		audit.NoBacking++
+		return false, false, WireFoldResult{}
+	}
+	res = FoldEntriesForWire(id, backing, opts, audit)
+	if res.NoSend {
+		return true, false, WireFoldResult{}
+	}
+	if res.Where != nil || res.Who != nil || res.When != nil {
+		return false, true, res
+	}
+	if opts.Source != nil && opts.Source.Active() {
+		effSrc := memsrcClaimsSource(st, opts.Source)
+		rr := memsrcReadingFromEntriesResolved(effSrc, id, backing, opts.Base.claimsContext(id))
+		if evalWirePoolUnavailableFallbackToAudit(id, rr, opts, effSrc, audit) {
+			return true, false, WireFoldResult{}
+		}
+	}
+	return false, false, WireFoldResult{}
+}
+
+type standingWireTask struct {
+	id         string
+	direct     *entry.Entry
+	backingIDs []string
+}
+
+type standingWireEvalResult struct {
+	noSend   bool
+	attached bool
+	foldRes  WireFoldResult
+	audit    WireApplicabilityAudit
+}
+
+// evalStandingWireItems evaluates unique standing items using up to
+// min(4, GOMAXPROCS) workers when default concurrency-safe readers are active,
+// then commits results and audit deltas in exact deterministic standing order
+// so output bytes and WireAudit match the serial baseline identically.
+func evalStandingWireItems(st *store.State, standing []item, seen map[string]int, opts WireFoldOptions, ws *wirePoolState, intern *wirePoolInterner, personCold *wirePersonColdLookup) {
+	evalStandingWireItemsWithOptions(st, standing, seen, opts, ws, intern, personCold, opts.Reader == nil)
+}
+
+func evalStandingWireItemsWithOptions(st *store.State, standing []item, seen map[string]int, opts WireFoldOptions, ws *wirePoolState, intern *wirePoolInterner, personCold *wirePersonColdLookup, allowConcurrent bool) {
+	if len(standing) == 0 {
+		return
+	}
+	tasks := make([]standingWireTask, 0, len(standing))
+	for _, it := range standing {
+		id := it.id()
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = -1
+		tasks = append(tasks, standingWireTask{
+			id:         id,
+			direct:     it.e,
+			backingIDs: it.backingIDs,
+		})
+	}
+	if len(tasks) == 0 {
+		return
+	}
+	workers := 1
+	if allowConcurrent && len(tasks) >= 4 {
+		workers = min(4, runtime.GOMAXPROCS(0))
+		if workers > len(tasks) {
+			workers = len(tasks)
+		}
+	}
+	if workers <= 1 {
+		for _, t := range tasks {
+			evalWirePoolItem(st, t.id, -1, t.direct, t.backingIDs, opts, ws, intern, personCold)
+		}
+		return
+	}
+
+	results := make([]standingWireEvalResult, len(tasks))
+	var next atomic.Int64
+	var panickedFlag atomic.Bool
+	var panicMu sync.Mutex
+	var panicked bool
+	var panicVal any
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					panickedFlag.Store(true)
+					func() {
+						panicMu.Lock()
+						defer panicMu.Unlock()
+						if !panicked {
+							panicked = true
+							panicVal = r
+						}
+					}()
+				}
+				wg.Done()
+			}()
+			for {
+				if panickedFlag.Load() {
+					return
+				}
+				k := int(next.Add(1) - 1)
+				if k >= len(tasks) {
+					return
+				}
+				t := tasks[k]
+				res := &results[k]
+				res.noSend, res.attached, res.foldRes = evalWirePoolItemLocalWithPersonCold(st, t.id, t.direct, t.backingIDs, opts, personCold, &res.audit)
+			}
+		}()
+	}
+	wg.Wait()
+	if panicked {
+		panic(panicVal)
+	}
+	for i, t := range tasks {
+		res := &results[i]
+		ws.audit.Merge(&res.audit)
+		if res.noSend {
+			recordWirePoolNoSend(ws, -1, t.id)
+		} else if res.attached {
+			recordWirePoolAttached(ws, -1, t.id, res.foldRes, opts.UnifiedLine, intern)
+		}
 	}
 }
 
@@ -2335,10 +2503,11 @@ type fusedRecallLazy struct {
 	canReuseFoldBase  bool
 	dupOf             map[int]int
 
-	intern    *wirePoolInterner
-	suffixIdx map[string]uint32
-	projIdx   map[string]uint32
-	strIntern map[string]string
+	intern             *wirePoolInterner
+	suffixIdx          map[string]uint32
+	projIdx            map[string]uint32
+	strIntern          map[string]string
+	testOnCommitLocked func(slotIdx int) // test-only hook invoked while holding mu during commit
 }
 
 func (f *fusedRecallLazy) isSlotPending(slotIdx int) bool {
@@ -2346,11 +2515,11 @@ func (f *fusedRecallLazy) isSlotPending(slotIdx int) bool {
 		return false
 	}
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	pending := f.ws.baseTriples[slotIdx] == wireTriplePending
 	if !pending && f.meta != nil && slotIdx < len(f.meta.slots) {
 		pending = f.meta.slots[slotIdx].flags&unifiedSlotPending != 0
 	}
-	f.mu.Unlock()
 	return pending
 }
 
@@ -2392,22 +2561,35 @@ func (f *fusedRecallLazy) resolveWireOnly(slotIdx int, pageCache *exitline.Claim
 		return
 	}
 
-	f.mu.Lock()
-	if dupFirst, isDup := f.dupOf[slotIdx]; isDup && dupFirst >= 0 && dupFirst < len(f.ws.baseTriples) {
-		if f.ws.baseTriples[dupFirst] == wireTriplePending {
-			f.mu.Unlock()
-			f.resolveWireOnly(dupFirst, pageCache)
+	needDup := -1
+	stillPending := func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if dupFirst, isDup := f.dupOf[slotIdx]; isDup && dupFirst >= 0 && dupFirst < len(f.ws.baseTriples) {
+			if f.ws.baseTriples[dupFirst] == wireTriplePending {
+				needDup = dupFirst
+				return false
+			}
+			if f.ws.baseTriples[slotIdx] == wireTriplePending {
+				f.ws.baseTriples[slotIdx] = f.ws.baseTriples[dupFirst]
+			}
+		}
+		return f.ws.baseTriples[slotIdx] == wireTriplePending
+	}()
+	if needDup >= 0 {
+		f.resolveWireOnly(needDup, pageCache)
+		stillPending = func() bool {
 			f.mu.Lock()
-		}
-		if f.ws.baseTriples[slotIdx] == wireTriplePending {
-			f.ws.baseTriples[slotIdx] = f.ws.baseTriples[dupFirst]
-		}
+			defer f.mu.Unlock()
+			if f.ws.baseTriples[slotIdx] == wireTriplePending {
+				f.ws.baseTriples[slotIdx] = f.ws.baseTriples[needDup]
+			}
+			return f.ws.baseTriples[slotIdx] == wireTriplePending
+		}()
 	}
-	if f.ws.baseTriples[slotIdx] != wireTriplePending {
-		f.mu.Unlock()
+	if !stillPending {
 		return
 	}
-	f.mu.Unlock()
 
 	ci := f.ws.baseRef[slotIdx]
 	id := ci.id()
@@ -2455,9 +2637,14 @@ func (f *fusedRecallLazy) resolveWireOnly(slotIdx int, pageCache *exitline.Claim
 		wireNoSend, wireHasAttach, wireFoldRes = evalWirePoolItemLocal(f.st, id, ci.e, backingIDs, localWireOpts, &localAudit)
 	}
 
-	f.mu.Lock()
-	f.commitWireSlotLocked(slotIdx, id, wireNoSend, wireHasAttach, wireFoldRes, &localAudit)
-	f.mu.Unlock()
+	func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.testOnCommitLocked != nil {
+			f.testOnCommitLocked(slotIdx)
+		}
+		f.commitWireSlotLocked(slotIdx, id, wireNoSend, wireHasAttach, wireFoldRes, &localAudit)
+	}()
 }
 
 func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsReadCache) {
@@ -2465,25 +2652,38 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 		return
 	}
 
-	f.mu.Lock()
-	if dupFirst, isDup := f.dupOf[slotIdx]; isDup && dupFirst >= 0 && dupFirst < len(f.ws.baseTriples) {
-		if f.ws.baseTriples[dupFirst] == wireTriplePending {
-			f.mu.Unlock()
-			f.resolveSlot(dupFirst, pageCache)
-			f.mu.Lock()
+	var (
+		needDup     = -1
+		wireCode    uint32
+		wantWire    bool
+		wantUnified bool
+	)
+	readSlotState := func() (pending bool) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if dupFirst, isDup := f.dupOf[slotIdx]; isDup && dupFirst >= 0 && dupFirst < len(f.ws.baseTriples) {
+			if f.ws.baseTriples[dupFirst] == wireTriplePending {
+				needDup = dupFirst
+				return false
+			}
+			if f.ws.baseTriples[slotIdx] == wireTriplePending {
+				f.ws.baseTriples[slotIdx] = f.ws.baseTriples[dupFirst]
+			}
 		}
-		if f.ws.baseTriples[slotIdx] == wireTriplePending {
-			f.ws.baseTriples[slotIdx] = f.ws.baseTriples[dupFirst]
-		}
+		wireCode = f.ws.baseTriples[slotIdx]
+		wantWire = wireCode == wireTriplePending
+		wantUnified = f.meta != nil && slotIdx < len(f.meta.slots) && f.meta.slots[slotIdx].flags&unifiedSlotPending != 0
+		return wantWire || wantUnified
 	}
-	wireCode := f.ws.baseTriples[slotIdx]
-	wantWire := wireCode == wireTriplePending
-	wantUnified := f.meta != nil && slotIdx < len(f.meta.slots) && f.meta.slots[slotIdx].flags&unifiedSlotPending != 0
-	if !wantWire && !wantUnified {
-		f.mu.Unlock()
+	hasWork := readSlotState()
+	if needDup >= 0 {
+		f.resolveSlot(needDup, pageCache)
+		needDup = -1
+		hasWork = readSlotState()
+	}
+	if !hasWork {
 		return
 	}
-	f.mu.Unlock()
 
 	ci := f.ws.baseRef[slotIdx]
 	id := ci.id()
@@ -2557,9 +2757,8 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 			unifiedView = formatUnifiedSlotView(ci.e, it, uOpts, f.enrichAppSubjects)
 		}
 	} else {
-		reuseWireFoldInElse := wantWire && wantUnified && ci.e != nil && f.canFuseBase && f.canReuseFoldBase
 		if wantWire {
-			if !wantUnified || ci.e == nil || reuseWireFoldInElse {
+			if !wantUnified || ci.e == nil {
 				localWireOpts.skipFoldCache = true
 			}
 			var backingIDs []string
@@ -2587,28 +2786,25 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 				uOpts := localUOpts
 				if !wantWire {
 					uOpts.ReadCache = nil
-				} else if reuseWireFoldInElse {
-					uOpts.ReadCache = nil
-					if wireHasAttach && (localUOpts.HubReincluded == localWireOpts.HubReincluded || len(it.Corrections) == 0) {
-						folded := wireFoldRes.Raw
-						uOpts.FoldForWire = func(_ string, _ settle.ClaimsReading, _ []settle.ClaimsCorrection, _ string, _ bool) settle.WireApplicability {
-							return folded
-						}
-					}
 				}
 				unifiedView = formatUnifiedSlotView(ci.e, it, uOpts, f.enrichAppSubjects)
 			}
 		}
 	}
 
-	f.mu.Lock()
-	if wireHasResult {
-		f.commitWireSlotLocked(slotIdx, id, wireNoSend, wireHasAttach, wireFoldRes, &localAudit)
-	}
-	if computedUnified && f.meta != nil && slotIdx < len(f.meta.slots) && f.meta.slots[slotIdx].flags&unifiedSlotPending != 0 {
-		f.meta.commitSlotViewLocked(slotIdx, unifiedView, &f.suffixIdx, &f.projIdx, &f.strIntern)
-	}
-	f.mu.Unlock()
+	func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.testOnCommitLocked != nil {
+			f.testOnCommitLocked(slotIdx)
+		}
+		if wireHasResult {
+			f.commitWireSlotLocked(slotIdx, id, wireNoSend, wireHasAttach, wireFoldRes, &localAudit)
+		}
+		if computedUnified && f.meta != nil && slotIdx < len(f.meta.slots) && f.meta.slots[slotIdx].flags&unifiedSlotPending != 0 {
+			f.meta.commitSlotViewLocked(slotIdx, unifiedView, &f.suffixIdx, &f.projIdx, &f.strIntern)
+		}
+	}()
 }
 
 // prefetchPageWindow resolves pending recall slots within the current page's
@@ -2629,26 +2825,28 @@ func (f *fusedRecallLazy) prefetchPageWindow(ctx context.Context, start, end int
 
 	limitEnd := min(end, len(f.ws.baseRef))
 	var pending []int
-	scanned := 0
-	f.mu.Lock()
-	for i := start; i < limitEnd && scanned < maxSlots; i++ {
-		ci := f.ws.baseRef[i]
-		if len(promotedIDs) > 0 && promotedIDs[ci.id()] {
-			continue
-		}
-		scanned++
-		if _, isDup := f.dupOf[i]; isDup {
-			continue
-		}
-		if f.ws.baseTriples[i] == wireTriplePending ||
-			(f.meta != nil && i < len(f.meta.slots) && f.meta.slots[i].flags&unifiedSlotPending != 0) {
-			if pending == nil {
-				pending = make([]int, 0, min(maxSlots, 64))
+	func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		scanned := 0
+		for i := start; i < limitEnd && scanned < maxSlots; i++ {
+			ci := f.ws.baseRef[i]
+			if len(promotedIDs) > 0 && promotedIDs[ci.id()] {
+				continue
 			}
-			pending = append(pending, i)
+			scanned++
+			if _, isDup := f.dupOf[i]; isDup {
+				continue
+			}
+			if f.ws.baseTriples[i] == wireTriplePending ||
+				(f.meta != nil && i < len(f.meta.slots) && f.meta.slots[i].flags&unifiedSlotPending != 0) {
+				if pending == nil {
+					pending = make([]int, 0, min(maxSlots, 64))
+				}
+				pending = append(pending, i)
+			}
 		}
-	}
-	f.mu.Unlock()
+	}()
 
 	if len(pending) < 4 {
 		return
@@ -2672,12 +2870,14 @@ func (f *fusedRecallLazy) prefetchPageWindow(ctx context.Context, start, end int
 			defer func() {
 				if r := recover(); r != nil {
 					panickedFlag.Store(true)
-					panicMu.Lock()
-					if !panicked {
-						panicked = true
-						panicVal = r
-					}
-					panicMu.Unlock()
+					func() {
+						panicMu.Lock()
+						defer panicMu.Unlock()
+						if !panicked {
+							panicked = true
+							panicVal = r
+						}
+					}()
 				}
 				wg.Done()
 			}()
@@ -2811,17 +3011,7 @@ func buildWireAndUnifiedRecallState(
 	var dupOf map[int]int
 	hasPending := false
 
-	for _, it := range standing {
-		id := it.id()
-		if id == "" {
-			continue
-		}
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = -1
-		evalWirePoolItem(st, id, -1, it.e, it.backingIDs, *wireOpts, ws, intern, &personCold)
-	}
+	evalStandingWireItems(st, standing, seen, *wireOpts, ws, intern, &personCold)
 
 	for i := 0; i < baseEnd; i++ {
 		ci := baseItems[i]
@@ -2960,17 +3150,7 @@ func buildWirePoolState(st *store.State, standing []item, baseItems []compactIte
 	personCold := wirePersonColdLookup{st: st}
 	defer personCold.close()
 
-	for _, it := range standing {
-		id := it.id()
-		if id == "" {
-			continue
-		}
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = -1
-		evalWirePoolItem(st, id, -1, it.e, it.backingIDs, opts, ws, intern, &personCold)
-	}
+	evalStandingWireItems(st, standing, seen, opts, ws, intern, &personCold)
 	for i := 0; i < baseEnd; i++ {
 		ci := baseItems[i]
 		id := ci.id()

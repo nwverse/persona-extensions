@@ -16,9 +16,17 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// Q is the canonical form for comparing a quote with its source: NFKC, lower case, with white space, punctuation,
-// symbols and zero-width characters removed.
-func Q(s string) string {
+func isFastDropBMP(r rune) bool {
+	return r == 0x3000 || r == 0x3001 || r == 0x3002 ||
+		(r >= 0x3008 && r <= 0x3011) ||
+		(r >= 0x3014 && r <= 0x301B) ||
+		(r >= 0xFF01 && r <= 0xFF0F) ||
+		(r >= 0xFF1A && r <= 0xFF20) ||
+		(r >= 0xFF3B && r <= 0xFF40) ||
+		(r >= 0xFF5B && r <= 0xFF5E)
+}
+
+func qSlow(s string) string {
 	s = norm.NFKC.String(s)
 	var b strings.Builder
 	b.Grow(len(s))
@@ -31,6 +39,117 @@ func Q(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// Q is the canonical form for comparing a quote with its source: NFKC, lower case, with white space, punctuation,
+// symbols and zero-width characters removed.
+func Q(s string) string {
+	n := len(s)
+	if n == 0 {
+		return ""
+	}
+	var stack [256]byte
+	var buf []byte
+	unchanged := true
+	for i := 0; i < n; {
+		b := s[i]
+		if b < 0x80 {
+			if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
+				if !unchanged {
+					buf = append(buf, b)
+				}
+				i++
+				continue
+			}
+			if b >= 'A' && b <= 'Z' {
+				if unchanged {
+					if n <= len(stack) {
+						buf = append(stack[:0], s[:i]...)
+					} else {
+						buf = make([]byte, i, n)
+						copy(buf, s[:i])
+					}
+					unchanged = false
+				}
+				buf = append(buf, b+('a'-'A'))
+				i++
+				continue
+			}
+			// All other ASCII bytes are control, space, punct, or symbol -> drop.
+			if unchanged {
+				if n <= len(stack) {
+					buf = append(stack[:0], s[:i]...)
+				} else {
+					buf = make([]byte, i, n)
+					copy(buf, s[:i])
+				}
+				unchanged = false
+			}
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && sz == 1 {
+			return qSlow(s)
+		}
+		if r >= 0x4E00 && r <= 0x9FFF {
+			if !unchanged {
+				buf = append(buf, s[i:i+sz]...)
+			}
+			i += sz
+			continue
+		}
+		if isFastDropBMP(r) {
+			if unchanged {
+				if n <= len(stack) {
+					buf = append(stack[:0], s[:i]...)
+				} else {
+					buf = make([]byte, i, n)
+					copy(buf, s[:i])
+				}
+				unchanged = false
+			}
+			i += sz
+			continue
+		}
+		return qSlow(s)
+	}
+	if unchanged {
+		return s
+	}
+	if len(buf) == 0 {
+		return ""
+	}
+	return string(buf)
+}
+
+// HasCanonicalContent reports whether Q(s) is non-empty without allocating a
+// canonical string for common ASCII and CJK inputs.
+func HasCanonicalContent(s string) bool {
+	n := len(s)
+	for i := 0; i < n; {
+		b := s[i]
+		if b < 0x80 {
+			if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+				return true
+			}
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && sz == 1 {
+			return qSlow(s) != ""
+		}
+		if r >= 0x4E00 && r <= 0x9FFF {
+			return true
+		}
+		if isFastDropBMP(r) {
+			i += sz
+			continue
+		}
+		return qSlow(s) != ""
+	}
+	return false
 }
 
 // ellipsis splits a quote that skips part of its line ("A……B", "A...B", "A…B").
