@@ -180,8 +180,8 @@
           "files": [
             {
               "path": "app.js",
-              "sha256": "7ac1de360719d1fcc0270692bcae2629da1d0d697aa10aa2e7824636bd6afe40",
-              "bytes": 91469
+              "sha256": "975b0217387c4ea09f8e4fcec6d609fe581487bc7334e4aa7b823865caa7507e",
+              "bytes": 96170
             },
             {
               "path": "bridge.js",
@@ -190,8 +190,8 @@
             },
             {
               "path": "i18n.js",
-              "sha256": "c8b00cfd7bd35bdaf855a1644fcbc34f17635201eaea542429e212e5b40bc655",
-              "bytes": 18174
+              "sha256": "4298d40fb7d06d38a65f3f66033d33bf67a7ca9f9daee1e6986803f1d497d07d",
+              "bytes": 19755
             },
             {
               "path": "icons.js",
@@ -205,8 +205,8 @@
             },
             {
               "path": "styles.css",
-              "sha256": "cb76e7730c3c57f0551947cddd3f8f468755355f245009a1cc0df394ebde8818",
-              "bytes": 37757
+              "sha256": "783fc827207b01314f5cbb76164525337ad47d3e6084c48b1272ef0704ee0acc",
+              "bytes": 44636
             }
           ]
         }

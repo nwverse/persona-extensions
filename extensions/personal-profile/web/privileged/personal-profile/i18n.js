@@ -6,6 +6,7 @@ export function isZhLocale(locale) {
 
 const ZH = {
   appTitle: "个人档案",
+  statusPrefix: "本地加密",
   modeHostSecret: "宿主托管密钥",
   modeManualKey: "本地加密密钥",
   modePassphrase: "主密码保护",
@@ -31,10 +32,13 @@ const ZH = {
   btnSensitivity: "密级管理",
 
   myCardTitle: "我的名片",
-  myCardEdit: "编辑名片",
+  myCardEdit: "编辑",
+  myCardEditFull: "编辑名片",
   myCardEmptyTitle: "完善我的名片",
-  myCardEmptyDesc: "设置姓名、手机、邮箱与常用收货地址，一键复制常用信息，聊天时默认仅提供脱敏摘要。",
-  myCardSetupBtn: "立即设置名片",
+  myCardEmptyDesc: "设置姓名、手机、邮箱与收货地址，常用信息一键复制，聊天仅提供脱敏摘要。",
+  myCardEmptyCompact: "完善我的名片 · 常用手机、邮箱与收货地址一键复制",
+  myCardSetupBtn: "完善我的名片",
+  myCardSetupCompactBtn: "完善名片",
   myCardAddressBtn: "默认收货地址",
   myCardAddressCustomTag: (n) => `已选 ${n} 项`,
   myCardAddressTooltip: (labels) => `包含字段：${labels.join("、")}`,
@@ -52,6 +56,16 @@ const ZH = {
   emptyListDesc: "尝试更换搜索关键词，或点击右上角新建一条个人资料。",
   emptyVaultTitle: "你的本地个人档案",
   emptyVaultDesc: "安全保存地址、发票、银行卡、证件、紧急医疗等十类资料，仅在本机加密存储。",
+  onboardingSectionTitle: "从常用资料开始",
+  onboardingFooter: "本地 AES-256-GCM 加密 · 默认仅向助手提供脱敏摘要",
+  quickTemplates: {
+    address: { title: "收货地址", desc: "快递一键复制" },
+    invoice: { title: "开票信息", desc: "抬头税号与专票" },
+    document: { title: "个人证件", desc: "护照/身份证到期提醒" },
+    bank_card: { title: "银行卡", desc: "高敏加密 · 60s 清除" },
+    contact: { title: "联系方式", desc: "常用手机与邮箱" },
+    custom: { title: "自定义资料", desc: "车牌、会员号等记录" },
+  },
   selectPromptTitle: "选择左侧条目查看详情",
   selectPromptDesc: "日常字段支持一键复制；高敏字段经生物识别或本人确认后安全写入受保护剪贴板。",
 
@@ -196,6 +210,7 @@ const ZH = {
 
 const EN = {
   appTitle: "Personal Profile",
+  statusPrefix: "Encrypted Locally",
   modeHostSecret: "Managed Key",
   modeManualKey: "Local Key",
   modePassphrase: "Passphrase Protected",
@@ -221,10 +236,13 @@ const EN = {
   btnSensitivity: "Sensitivity",
 
   myCardTitle: "My Card",
-  myCardEdit: "Edit Card",
+  myCardEdit: "Edit",
+  myCardEditFull: "Edit Card",
   myCardEmptyTitle: "Set up My Card",
-  myCardEmptyDesc: "Add your name, phone, email, and default shipping address for one-tap copy while sharing only masked summaries in chat.",
+  myCardEmptyDesc: "Add your name, phone, email, and default shipping address for one-tap copy while keeping chat summaries masked.",
+  myCardEmptyCompact: "Set up My Card · One-tap copy for phone, email, and default address",
   myCardSetupBtn: "Set up My Card",
+  myCardSetupCompactBtn: "Set up",
   myCardAddressBtn: "Default Address",
   myCardAddressCustomTag: (n) => `${n} fields`,
   myCardAddressTooltip: (labels) => `Copies: ${labels.join(", ")}`,
@@ -242,6 +260,16 @@ const EN = {
   emptyListDesc: "Try a different keyword or create a new record.",
   emptyVaultTitle: "Your Local Personal Vault",
   emptyVaultDesc: "Keep addresses, invoices, bank cards, documents, and emergency health info encrypted locally.",
+  onboardingSectionTitle: "Start with common records",
+  onboardingFooter: "Local AES-256-GCM encryption · Masked summaries in chat by default",
+  quickTemplates: {
+    address: { title: "Shipping Address", desc: "One-tap courier copy" },
+    invoice: { title: "Tax Invoice", desc: "Title, tax ID & bank" },
+    document: { title: "ID & Passport", desc: "Expiry alerts & safe store" },
+    bank_card: { title: "Bank Card", desc: "L3 vault · 60s auto-clear" },
+    contact: { title: "Contact", desc: "Everyday phone & email" },
+    custom: { title: "Custom Note", desc: "Plates, member IDs & more" },
+  },
   selectPromptTitle: "Select a record to inspect",
   selectPromptDesc: "Copy everyday L1/L2 items instantly. High-sensitivity L3 fields verify locally and auto-clear after 60 seconds.",
 

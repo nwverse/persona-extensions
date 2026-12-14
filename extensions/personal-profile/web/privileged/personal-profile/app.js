@@ -44,6 +44,15 @@ const MULTILINE_FIELD_KEYS = new Set([
 
 const DATE_FIELD_KEYS = new Set(["issue_date", "expiry_date", "birthday"]);
 
+const QUICK_START_TEMPLATES = [
+  "address",
+  "invoice",
+  "document",
+  "bank_card",
+  "contact",
+  "custom",
+];
+
 const ADDRESS_DEFAULT_COPY_FIELDS = [
   "recipient",
   "phone",
@@ -677,17 +686,15 @@ async function handleUnlockSubmit() {
 
 function buildSkeleton() {
   const shell = el("div", "pp-shell");
+  const wrap = el("div", "pp-skel-wrap");
   const top = el("div", "pp-skel");
-  top.style.height = "38px";
+  top.style.height = "34px";
   const card = el("div", "pp-skel");
-  card.style.height = "128px";
-  const grid = el("div", "pp-workbench");
-  const left = el("div", "pp-skel");
-  left.style.height = "420px";
-  const right = el("div", "pp-skel");
-  right.style.height = "420px";
-  grid.append(left, right);
-  shell.append(top, card, grid);
+  card.style.height = "72px";
+  const main = el("div", "pp-skel");
+  main.style.height = "380px";
+  wrap.append(top, card, main);
+  shell.appendChild(wrap);
   return shell;
 }
 
@@ -821,94 +828,77 @@ function buildErrorGate() {
 function buildTopbar(overview) {
   const s = t();
   const bar = el("header", "pp-topbar");
+  bar.dataset.testid = "utility-topbar";
 
-  const brand = el("div", "pp-brand");
-  const mark = el("div", "pp-brand-mark");
-  mark.appendChild(createIcon("shieldCheck", 17));
-  const title = el("h1", "pp-brand-title", s.appTitle);
+  const status = el("div", "pp-topbar-status");
+  const isPass = overview.key_mode === "passphrase";
+  const modeLabel = isPass
+    ? s.modePassphrase
+    : overview.key_mode === "host_secret"
+      ? s.modeHostSecret
+      : s.modeManualKey;
 
-  const modeLabel =
-    overview.key_mode === "passphrase"
-      ? s.modePassphrase
-      : overview.key_mode === "host_secret"
-        ? s.modeHostSecret
-        : s.modeManualKey;
-  const modePill = el(
-    "span",
-    overview.key_mode === "passphrase" ? "pp-mode-pill is-passphrase" : "pp-mode-pill"
-  );
-  modePill.append(el("span", "pp-mode-dot"), el("span", "", modeLabel));
-  brand.append(mark, title, modePill);
+  if (isPass) {
+    const lockMark = el("span", "pp-status-lock");
+    lockMark.appendChild(createIcon("lock", 13));
+    status.appendChild(lockMark);
+  } else {
+    status.appendChild(el("span", "pp-status-dot"));
+  }
+  status.appendChild(el("span", "", `${s.statusPrefix} · ${modeLabel}`));
+
+  const total = (overview.records || []).length;
+  if (total > 0) {
+    status.append(
+      el("span", "pp-status-sep", "·"),
+      el("span", "pp-status-count tabular", s.recordsCount(total))
+    );
+  }
 
   const actions = el("div", "pp-top-actions");
 
-  const subjBtn = el("button", "pp-btn");
+  const subjBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm");
   subjBtn.type = "button";
   subjBtn.dataset.action = "open-subjects";
-  subjBtn.append(createIcon("users", 15), el("span", "", s.btnSubjects));
+  subjBtn.append(createIcon("users", 14), el("span", "", s.btnSubjects));
   subjBtn.addEventListener("click", () => openSubjectsDrawer());
 
-  const secBtn = el("button", "pp-btn");
+  const secBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm");
   secBtn.type = "button";
   secBtn.dataset.action = "open-security";
-  secBtn.append(createIcon("shield", 15), el("span", "", s.btnSecurity));
+  secBtn.append(createIcon("shield", 14), el("span", "", s.btnSecurity));
   secBtn.addEventListener("click", () => openSecurityDrawer());
 
   actions.append(subjBtn, secBtn);
 
-  if (overview.key_mode === "passphrase") {
-    const lockBtn = el("button", "pp-btn");
+  if (isPass) {
+    const lockBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm");
     lockBtn.type = "button";
     lockBtn.dataset.action = "lock-vault";
-    lockBtn.append(createIcon("lock", 15), el("span", "", s.btnLock));
+    lockBtn.append(createIcon("lock", 14), el("span", "", s.btnLock));
     lockBtn.addEventListener("click", () => handleLockVault());
     actions.appendChild(lockBtn);
   }
 
-  const newBtn = el("button", "pp-btn pp-btn-primary");
+  actions.appendChild(el("span", "pp-top-divider"));
+
+  const newBtn = el("button", "pp-btn pp-btn-primary pp-btn-sm");
   newBtn.type = "button";
   newBtn.dataset.action = "new-record";
-  newBtn.append(createIcon("plus", 15), el("span", "", s.btnNew));
+  newBtn.append(createIcon("plus", 14), el("span", "", s.btnNew));
   newBtn.addEventListener("click", () => openRecordDrawer(null));
   actions.appendChild(newBtn);
 
-  bar.append(brand, actions);
+  bar.append(status, actions);
   return bar;
 }
 
-function buildMyCard(overview) {
+function collectMyCardData(overview) {
   const s = t();
   const card = overview.my_card || {};
   const fields = Array.isArray(card.fields) ? card.fields : [];
   const fieldByKey = new Map(fields.map((f) => [f.key, f]));
   const hasCardData = Boolean(card.public_summary || fields.length > 0 || card.address_id);
-
-  const section = el("section", "pp-wallet-card");
-  section.dataset.testid = "my-card";
-
-  if (!hasCardData) {
-    const top = el("div", "pp-wallet-top");
-    const ident = el("div", "pp-wallet-identity");
-    const avatar = el("div", "pp-avatar");
-    avatar.appendChild(createIcon("user", 20));
-    const meta = el("div", "pp-wallet-meta");
-    meta.append(
-      el("span", "pp-wallet-eyebrow", s.myCardTitle),
-      el("h2", "pp-wallet-name", s.myCardEmptyTitle),
-      el("p", "pp-wallet-summary", s.myCardEmptyDesc)
-    );
-    ident.append(avatar, meta);
-
-    const setupBtn = el("button", "pp-btn pp-btn-primary");
-    setupBtn.type = "button";
-    setupBtn.dataset.action = "edit-mycard";
-    setupBtn.append(createIcon("edit", 14), el("span", "", s.myCardSetupBtn));
-    setupBtn.addEventListener("click", () => openMyCardDrawer());
-
-    top.append(ident, setupBtn);
-    section.appendChild(top);
-    return section;
-  }
 
   const displayNameField = fieldByKey.get("display_name");
   const nameField = fieldByKey.get("name");
@@ -917,24 +907,14 @@ function buildMyCard(overview) {
     nameField?.display ||
     (card.public_summary ? card.public_summary.split("·")[0].trim() : s.myCardTitle);
 
-  const top = el("div", "pp-wallet-top");
-  const ident = el("div", "pp-wallet-identity");
-  const avatar = el("div", "pp-avatar", initialsOf(headline));
-  const meta = el("div", "pp-wallet-meta");
-  meta.append(
-    el("span", "pp-wallet-eyebrow", s.myCardTitle),
-    el("h2", "pp-wallet-name", headline),
-    el("p", "pp-wallet-summary mono", card.public_summary || s.myCardDefaultSubtitle)
-  );
-  ident.append(avatar, meta);
-
-  const editBtn = el("button", "pp-btn pp-btn-sm");
-  editBtn.type = "button";
-  editBtn.dataset.action = "edit-mycard";
-  editBtn.append(createIcon("edit", 14), el("span", "", s.myCardEdit));
-  editBtn.addEventListener("click", () => openMyCardDrawer());
-  top.append(ident, editBtn);
-  section.appendChild(top);
+  let secondarySummary = String(card.public_summary || "").trim();
+  if (secondarySummary && headline) {
+    const parts = secondarySummary.split(/\s*·\s*/).filter(Boolean);
+    if (parts.length > 0 && parts[0] === headline) {
+      parts.shift();
+      secondarySummary = parts.join(" · ");
+    }
+  }
 
   const quickItems = [];
   if (card.identity_id && nameField) {
@@ -1007,36 +987,188 @@ function buildMyCard(overview) {
     });
   }
 
-  if (quickItems.length > 0) {
-    const pillsRow = el("div", "pp-wallet-pills");
-    pillsRow.appendChild(el("span", "pp-wallet-pills-label", s.myCardQuickCopyLabel));
-    for (const item of quickItems) {
-      const copied = state.copiedKey === item.id;
-      const cls = [
-        "pp-copy-pill",
-        copied ? "is-copied" : "",
-        !copied && item.sensitive ? "is-sensitive" : "",
-      ]
-        .filter(Boolean)
-        .join(" ");
-      const pill = el("button", cls);
-      pill.type = "button";
-      pill.dataset.copyPill = item.id;
-      if (item.tooltip) pill.title = item.tooltip;
-      pill.appendChild(createIcon(copied ? "check" : item.sensitive ? "shieldLock" : item.icon, 14));
-      pill.appendChild(el("span", "pp-copy-pill-label", copied ? s.btnCopied : item.label));
-      if (!copied && item.customTag) {
-        pill.appendChild(el("span", "pp-copy-pill-tag tabular", item.customTag));
+  return { card, hasCardData, headline, secondarySummary, quickItems };
+}
+
+function buildCopyPill(item, showPreview = true) {
+  const s = t();
+  const copied = state.copiedKey === item.id;
+  const cls = [
+    "pp-copy-pill",
+    copied ? "is-copied" : "",
+    !copied && item.sensitive ? "is-sensitive" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const pill = el("button", cls);
+  pill.type = "button";
+  pill.dataset.copyPill = item.id;
+  if (item.tooltip) pill.title = item.tooltip;
+  pill.appendChild(createIcon(copied ? "check" : item.sensitive ? "shieldLock" : item.icon, 13));
+  pill.appendChild(el("span", "pp-copy-pill-label", copied ? s.btnCopied : item.label));
+  if (!copied && item.customTag) {
+    pill.appendChild(el("span", "pp-copy-pill-tag tabular", item.customTag));
+  }
+  if (showPreview && !copied && item.preview) {
+    pill.appendChild(el("span", "pp-copy-pill-val mono", item.preview));
+  }
+  pill.addEventListener("click", item.action);
+  return pill;
+}
+
+function buildOnboardingCanvas(overview) {
+  const s = t();
+  const scroll = el("main", "pp-onboarding-scroll");
+  scroll.dataset.testid = "onboarding-canvas";
+  const wrap = el("div", "pp-onboarding");
+
+  const protectedBanner = buildProtectedBanner();
+  if (protectedBanner) wrap.appendChild(protectedBanner);
+  const pendingBanner = buildPendingCopyBanner();
+  if (pendingBanner) wrap.appendChild(pendingBanner);
+
+  // Upper: Refined My Card Light Hairline Card
+  const { hasCardData, headline, secondarySummary, quickItems } = collectMyCardData(overview);
+  const myCard = el("section", "pp-onboard-card");
+  myCard.dataset.testid = "my-card";
+
+  if (!hasCardData) {
+    const top = el("div", "pp-onboard-card-top");
+    const ident = el("div", "pp-onboard-ident");
+    const avatar = el("div", "pp-avatar");
+    avatar.appendChild(createIcon("user", 18));
+    const meta = el("div", "pp-onboard-meta");
+    meta.append(
+      el("span", "pp-onboard-eyebrow", s.myCardTitle),
+      el("h2", "pp-onboard-title", s.myCardEmptyTitle),
+      el("p", "pp-onboard-desc", s.myCardEmptyDesc)
+    );
+    ident.append(avatar, meta);
+
+    const setupBtn = el("button", "pp-btn pp-btn-sm");
+    setupBtn.type = "button";
+    setupBtn.dataset.action = "edit-mycard";
+    setupBtn.append(createIcon("edit", 13), el("span", "", s.myCardSetupBtn));
+    setupBtn.addEventListener("click", () => openMyCardDrawer());
+
+    top.append(ident, setupBtn);
+    myCard.appendChild(top);
+  } else {
+    const top = el("div", "pp-onboard-card-top");
+    const ident = el("div", "pp-onboard-ident");
+    const avatar = el("div", "pp-avatar", initialsOf(headline));
+    const meta = el("div", "pp-onboard-meta");
+    meta.append(
+      el("span", "pp-onboard-eyebrow", s.myCardTitle),
+      el("h2", "pp-onboard-title", headline),
+      el("p", "pp-onboard-desc mono", secondarySummary || s.myCardDefaultSubtitle)
+    );
+    ident.append(avatar, meta);
+
+    const editBtn = el("button", "pp-btn pp-btn-sm");
+    editBtn.type = "button";
+    editBtn.dataset.action = "edit-mycard";
+    editBtn.append(createIcon("edit", 13), el("span", "", s.myCardEditFull));
+    editBtn.addEventListener("click", () => openMyCardDrawer());
+
+    top.append(ident, editBtn);
+    myCard.appendChild(top);
+
+    if (quickItems.length > 0) {
+      const pillsRow = el("div", "pp-onboard-pills");
+      for (const item of quickItems) {
+        pillsRow.appendChild(buildCopyPill(item, true));
       }
-      if (!copied && item.preview) {
-        pill.appendChild(el("span", "pp-copy-pill-val mono", item.preview));
-      }
-      pill.addEventListener("click", item.action);
-      pillsRow.appendChild(pill);
+      myCard.appendChild(pillsRow);
     }
-    section.appendChild(pillsRow);
+  }
+  wrap.appendChild(myCard);
+
+  // Middle: 2x3 Quick-Start Template Cards Grid
+  const quickSec = el("section", "pp-quickstart");
+  quickSec.dataset.testid = "onboarding-quickstart";
+  quickSec.appendChild(el("h3", "pp-quickstart-heading", s.onboardingSectionTitle));
+
+  const grid = el("div", "pp-template-grid");
+  for (const tplId of QUICK_START_TEMPLATES) {
+    const meta = s.quickTemplates?.[tplId] || { title: templateLabel(tplId), desc: "" };
+    const cardBtn = el("button", "pp-template-card");
+    cardBtn.type = "button";
+    cardBtn.dataset.quickTemplate = tplId;
+
+    const head = el("div", "pp-template-card-head");
+    const iconBox = el("span", "pp-template-icon");
+    iconBox.appendChild(createIcon(templateIconName(tplId), 16));
+    const plusMark = el("span", "pp-template-plus");
+    plusMark.appendChild(createIcon("plus", 14));
+    head.append(iconBox, plusMark);
+
+    const text = el("div", "pp-template-text");
+    text.append(
+      el("span", "pp-template-title", meta.title),
+      el("span", "pp-template-desc", meta.desc)
+    );
+
+    cardBtn.append(head, text);
+    cardBtn.addEventListener("click", () => openRecordDrawer(null, tplId));
+    grid.appendChild(cardBtn);
+  }
+  quickSec.appendChild(grid);
+  wrap.appendChild(quickSec);
+
+  // Bottom: Quiet Local Privacy Promise
+  const footer = el("footer", "pp-onboard-footer");
+  footer.append(createIcon("shieldCheck", 13), el("span", "", s.onboardingFooter));
+  wrap.appendChild(footer);
+
+  scroll.appendChild(wrap);
+  return scroll;
+}
+
+function buildMyCardStrip(overview) {
+  const s = t();
+  const { hasCardData, headline, secondarySummary, quickItems } = collectMyCardData(overview);
+  const section = el("section", "pp-mycard-strip");
+  section.dataset.testid = "my-card";
+
+  if (!hasCardData) {
+    const left = el("div", "pp-mycard-strip-left");
+    const avatar = el("div", "pp-avatar pp-avatar-sm");
+    avatar.appendChild(createIcon("user", 14));
+    left.append(avatar, el("span", "pp-mycard-strip-summary", s.myCardEmptyCompact));
+
+    const setupBtn = el("button", "pp-btn pp-btn-sm");
+    setupBtn.type = "button";
+    setupBtn.dataset.action = "edit-mycard";
+    setupBtn.append(createIcon("edit", 13), el("span", "", s.myCardSetupCompactBtn));
+    setupBtn.addEventListener("click", () => openMyCardDrawer());
+
+    section.append(left, setupBtn);
+    return section;
   }
 
+  const left = el("div", "pp-mycard-strip-left");
+  const avatar = el("div", "pp-avatar pp-avatar-sm", initialsOf(headline));
+  const meta = el("div", "pp-mycard-strip-meta");
+  meta.appendChild(el("span", "pp-mycard-strip-name", headline));
+  if (secondarySummary) {
+    meta.appendChild(el("span", "pp-mycard-strip-summary mono", secondarySummary));
+  }
+  left.append(avatar, meta);
+
+  const right = el("div", "pp-mycard-strip-right");
+  for (const item of quickItems) {
+    right.appendChild(buildCopyPill(item, false));
+  }
+
+  const editBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm");
+  editBtn.type = "button";
+  editBtn.dataset.action = "edit-mycard";
+  editBtn.append(createIcon("edit", 13), el("span", "", s.myCardEdit));
+  editBtn.addEventListener("click", () => openMyCardDrawer());
+  right.appendChild(editBtn);
+
+  section.append(left, right);
   return section;
 }
 
@@ -1118,9 +1250,9 @@ function buildPendingCopyBanner() {
   const s = t();
   const box = el("div", "pp-pending-banner");
   const lead = el("span", "", `${s.pendingCopyTitle} · ${state.pendingCopy.label}`);
-  const btn = el("button", "pp-btn pp-btn-primary pp-btn-sm");
+  const btn = el("button", "pp-btn pp-btn-strong pp-btn-sm");
   btn.type = "button";
-  btn.append(createIcon("copy", 14), el("span", "", s.pendingCopyAction));
+  btn.append(createIcon("copy", 13), el("span", "", s.pendingCopyAction));
   btn.addEventListener("click", async () => {
     const payload = state.pendingCopy;
     if (!payload) return;
@@ -1139,13 +1271,13 @@ function buildPendingCopyBanner() {
 
 function buildListPane(overview) {
   const s = t();
-  const pane = el("aside", "pp-card pp-list-pane");
+  const pane = el("aside", "pp-list-pane");
 
   // Search
   const searchBox = el("div", "pp-search-box");
   const searchWrap = el("div", "pp-search-wrap");
   const searchIcon = el("span", "pp-search-icon");
-  searchIcon.appendChild(createIcon("search", 15));
+  searchIcon.appendChild(createIcon("search", 14));
 
   const searchInput = document.createElement("input");
   searchInput.type = "search";
@@ -1220,25 +1352,11 @@ function populateRecordList(container) {
   container.replaceChildren();
   const s = t();
   const items = filteredRecords();
-  const allTotal = (state.overview?.records || []).length;
-
-  if (allTotal === 0) {
-    const empty = el("div", "pp-empty-state");
-    const icon = el("div", "pp-empty-icon");
-    icon.appendChild(createIcon("shieldCheck", 22));
-    const addBtn = el("button", "pp-btn pp-btn-primary");
-    addBtn.type = "button";
-    addBtn.append(createIcon("plus", 15), el("span", "", s.btnNew));
-    addBtn.addEventListener("click", () => openRecordDrawer(null));
-    empty.append(icon, el("h3", "pp-empty-title", s.emptyVaultTitle), el("p", "pp-empty-desc", s.emptyVaultDesc), addBtn);
-    container.appendChild(empty);
-    return;
-  }
 
   if (items.length === 0) {
     const empty = el("div", "pp-empty-state");
     const icon = el("div", "pp-empty-icon");
-    icon.appendChild(createIcon("search", 20));
+    icon.appendChild(createIcon("search", 18));
     empty.append(icon, el("h3", "pp-empty-title", s.emptyListTitle), el("p", "pp-empty-desc", s.emptyListDesc));
     container.appendChild(empty);
     return;
@@ -1303,31 +1421,33 @@ function buildDetailPane() {
   const pane = el("main", "pp-detail-pane");
 
   if (state.recordLoading && !state.record) {
-    const skel = el("div", "pp-card pp-detail-card");
+    const inner = el("div", "pp-detail-inner");
     const b1 = el("div", "pp-skel");
     b1.style.height = "38px";
     const b2 = el("div", "pp-skel");
-    b2.style.height = "180px";
-    skel.append(b1, b2);
-    pane.appendChild(skel);
+    b2.style.height = "220px";
+    inner.append(b1, b2);
+    pane.appendChild(inner);
     return pane;
   }
 
   const rec = state.record;
   if (!rec) {
+    const inner = el("div", "pp-detail-inner");
     const protectedBanner = buildProtectedBanner();
-    if (protectedBanner) pane.appendChild(protectedBanner);
+    if (protectedBanner) inner.appendChild(protectedBanner);
     const pendingBanner = buildPendingCopyBanner();
-    if (pendingBanner) pane.appendChild(pendingBanner);
-    const emptyCard = el("section", "pp-card pp-empty-state");
+    if (pendingBanner) inner.appendChild(pendingBanner);
+    const emptyState = el("section", "pp-empty-state");
     const icon = el("div", "pp-empty-icon");
-    icon.appendChild(createIcon("idCard", 22));
-    emptyCard.append(
+    icon.appendChild(createIcon("idCard", 20));
+    emptyState.append(
       icon,
       el("h2", "pp-empty-title", s.selectPromptTitle),
       el("p", "pp-empty-desc", s.selectPromptDesc)
     );
-    pane.appendChild(emptyCard);
+    inner.appendChild(emptyState);
+    pane.appendChild(inner);
     return pane;
   }
 
@@ -1339,31 +1459,31 @@ function buildDetailPane() {
   const backBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm");
   backBtn.type = "button";
   backBtn.dataset.action = "mobile-back";
-  backBtn.append(createIcon("chevronLeft", 18), el("span", "", s.btnBack));
+  backBtn.append(createIcon("chevronLeft", 17), el("span", "", s.btnBack));
   backBtn.addEventListener("click", () => {
     state.mobileView = "list";
     render();
   });
   const mEditBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm");
   mEditBtn.type = "button";
-  mEditBtn.append(createIcon("edit", 15), el("span", "", s.btnEdit));
+  mEditBtn.append(createIcon("edit", 14), el("span", "", s.btnEdit));
   mEditBtn.addEventListener("click", () => openRecordDrawer(rec));
   mobileBar.append(backBtn, el("span", "pp-mobile-bar-title", rec.title || templateLabel(rec.template_id)), mEditBtn);
   pane.appendChild(mobileBar);
 
-  const protectedBanner = buildProtectedBanner();
-  if (protectedBanner) pane.appendChild(protectedBanner);
-  const pendingBanner = buildPendingCopyBanner();
-  if (pendingBanner) pane.appendChild(pendingBanner);
+  // Seamless Centered Reading Column (no outer floating box shadow)
+  const inner = el("div", "pp-detail-inner");
+  inner.dataset.testid = "record-detail";
 
-  // Main Detail Card
-  const card = el("section", "pp-card pp-detail-card");
-  card.dataset.testid = "record-detail";
+  const protectedBanner = buildProtectedBanner();
+  if (protectedBanner) inner.appendChild(protectedBanner);
+  const pendingBanner = buildPendingCopyBanner();
+  if (pendingBanner) inner.appendChild(pendingBanner);
 
   const head = el("div", "pp-detail-head");
   const titleWrap = el("div", "pp-detail-title-wrap");
   const iconBox = el("div", "pp-detail-icon");
-  iconBox.appendChild(createIcon(templateIconName(rec.template_id), 20));
+  iconBox.appendChild(createIcon(templateIconName(rec.template_id), 18));
   const titleCol = el("div", "");
   titleCol.appendChild(el("h2", "pp-detail-title", rec.title || templateLabel(rec.template_id)));
 
@@ -1386,33 +1506,33 @@ function buildDetailPane() {
   titleWrap.append(iconBox, titleCol);
 
   const actions = el("div", "pp-detail-actions");
-  const pinBtn = el("button", "pp-btn pp-btn-sm");
+  const pinBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm");
   pinBtn.type = "button";
   pinBtn.dataset.action = "toggle-pin";
-  pinBtn.append(createIcon("pin", 14), el("span", "", rec.pinned ? s.btnUnpin : s.btnPin));
+  pinBtn.append(createIcon("pin", 13), el("span", "", rec.pinned ? s.btnUnpin : s.btnPin));
   pinBtn.addEventListener("click", () => handleTogglePin(rec));
 
-  const editBtn = el("button", "pp-btn pp-btn-sm");
+  const editBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm");
   editBtn.type = "button";
   editBtn.dataset.action = "edit-record";
-  editBtn.append(createIcon("edit", 14), el("span", "", s.btnEdit));
+  editBtn.append(createIcon("edit", 13), el("span", "", s.btnEdit));
   editBtn.addEventListener("click", () => openRecordDrawer(rec));
 
   const delBtn = el("button", "pp-btn pp-btn-danger pp-btn-sm");
   delBtn.type = "button";
   delBtn.dataset.action = "delete-record";
-  delBtn.append(createIcon("trash", 14), el("span", "", s.btnDelete));
+  delBtn.append(createIcon("trash", 13), el("span", "", s.btnDelete));
   delBtn.addEventListener("click", () => handleDeleteRecord(rec));
 
   actions.append(pinBtn, editBtn, delBtn);
   head.append(titleWrap, actions);
-  card.appendChild(head);
+  inner.appendChild(head);
 
-  // Quick Copy Presets
+  // Quick Copy Presets (flat, no nested container box)
   const presets = rec.presets || [];
   if (presets.length > 0) {
-    const pBox = el("div", "pp-presets-box");
-    pBox.appendChild(el("div", "pp-section-eyebrow", s.presetsTitle));
+    const pSec = el("div", "pp-presets-section");
+    pSec.appendChild(el("div", "pp-section-eyebrow", s.presetsTitle));
     const pRow = el("div", "pp-preset-row");
     for (const preset of presets) {
       const key = `preset:${rec.id}:${preset.id}`;
@@ -1426,7 +1546,7 @@ function buildDetailPane() {
       btn.type = "button";
       btn.dataset.presetId = preset.id;
       btn.append(
-        createIcon(copied ? "check" : preset.sensitive ? "shieldLock" : "copy", 14),
+        createIcon(copied ? "check" : preset.sensitive ? "shieldLock" : "copy", 13),
         el("span", "", copied ? s.btnCopied : preset.label)
       );
       btn.addEventListener("click", () => {
@@ -1438,25 +1558,25 @@ function buildDetailPane() {
       });
       pRow.appendChild(btn);
     }
-    pBox.appendChild(pRow);
-    card.appendChild(pBox);
+    pSec.appendChild(pRow);
+    inner.appendChild(pSec);
   }
 
-  // Reveal Control Bar
+  // Reveal Control Strip
   if (hasMaskedFields) {
     const revBar = el("div", revealed ? "pp-reveal-bar is-active" : "pp-reveal-bar");
     const note = el("div", "pp-reveal-note");
     note.append(
-      createIcon(revealed ? "eye" : "shield", 15),
+      createIcon(revealed ? "eye" : "shield", 14),
       el("span", "", revealed ? s.revealNotice : s.privacyCardSub(rec.max_level))
     );
-    const revBtn = el("button", revealed ? "pp-btn pp-btn-sm" : "pp-btn pp-btn-sensitive pp-btn-sm");
+    const revBtn = el("button", revealed ? "pp-btn pp-btn-sm" : rec.max_level === 3 ? "pp-btn pp-btn-sensitive pp-btn-sm" : "pp-btn pp-btn-sm");
     revBtn.type = "button";
     revBtn.dataset.action = "toggle-reveal";
-    revBtn.append(createIcon(revealed ? "eyeOff" : "eye", 14), el("span", "", revealed ? s.btnHide : s.btnReveal));
+    revBtn.append(createIcon(revealed ? "eyeOff" : "eye", 13), el("span", "", revealed ? s.btnHide : s.btnReveal));
     revBtn.addEventListener("click", () => handleRevealToggle(rec.id));
     revBar.append(note, revBtn);
-    card.appendChild(revBar);
+    inner.appendChild(revBar);
   }
 
   // Structured Fields Header + Multi-Select Copy Controls
@@ -1465,6 +1585,7 @@ function buildDetailPane() {
   const savedPref = savedCopyPreference(rec.template_id);
   const canPersistPref = rec.template_id !== "custom";
 
+  const fieldsSection = el("div", "pp-fields-section");
   const fieldsHeader = el("div", "pp-fields-header");
   const fieldsHeaderLead = el("div", "pp-fields-header-lead");
   fieldsHeaderLead.appendChild(el("span", "pp-section-eyebrow", s.fieldsTitle));
@@ -1482,13 +1603,13 @@ function buildDetailPane() {
     selectToggleBtn.dataset.action = "toggle-select-mode";
     selectToggleBtn.setAttribute("aria-pressed", inSelectMode ? "true" : "false");
     selectToggleBtn.append(
-      createIcon(inSelectMode ? "check" : "listChecks", 14),
+      createIcon(inSelectMode ? "check" : "listChecks", 13),
       el("span", "", inSelectMode ? s.btnSelectDone : s.btnSelectCopy)
     );
     selectToggleBtn.addEventListener("click", () => toggleSelectMode(rec));
     fieldsHeader.appendChild(selectToggleBtn);
   }
-  card.appendChild(fieldsHeader);
+  fieldsSection.appendChild(fieldsHeader);
 
   const selectedSet = inSelectMode ? new Set(state.selectedFields) : null;
   const allFieldKeys = recFields.map((f) => f.key);
@@ -1514,7 +1635,7 @@ function buildDetailPane() {
     if (hasSelectedL3) {
       const l3Hint = el("span", "pp-select-l3-hint");
       l3Hint.dataset.testid = "select-l3-hint";
-      l3Hint.append(createIcon("shieldLock", 13), el("span", "", s.selectL3Hint));
+      l3Hint.append(createIcon("shieldLock", 12), el("span", "", s.selectL3Hint));
       infoRow.appendChild(l3Hint);
     }
 
@@ -1525,13 +1646,13 @@ function buildDetailPane() {
       ? "pp-btn pp-btn-sm is-copied"
       : hasSelectedL3
         ? "pp-btn pp-btn-sensitive pp-btn-sm"
-        : "pp-btn pp-btn-primary pp-btn-sm";
+        : "pp-btn pp-btn-strong pp-btn-sm";
     const copySelBtn = el("button", copySelCls);
     copySelBtn.type = "button";
     copySelBtn.dataset.action = "copy-selected";
     copySelBtn.disabled = orderedSelected.length === 0;
     copySelBtn.append(
-      createIcon(copySelCopied ? "check" : hasSelectedL3 ? "shieldLock" : "copy", 14),
+      createIcon(copySelCopied ? "check" : hasSelectedL3 ? "shieldLock" : "copy", 13),
       el("span", "", copySelCopied ? s.btnCopied : s.btnCopySelected)
     );
     copySelBtn.addEventListener("click", () => {
@@ -1551,7 +1672,7 @@ function buildDetailPane() {
       savePrefBtn.type = "button";
       savePrefBtn.dataset.action = "save-copy-pref";
       savePrefBtn.disabled = orderedSelected.length === 0 || state.busyAction === "save_copy_preference";
-      savePrefBtn.append(createIcon("bookmark", 14), el("span", "", s.btnSaveCopyPref));
+      savePrefBtn.append(createIcon("bookmark", 13), el("span", "", s.btnSaveCopyPref));
       savePrefBtn.addEventListener("click", () => {
         handleSaveCopyPreference(rec.template_id, orderedSelected, rec.id);
       });
@@ -1562,7 +1683,7 @@ function buildDetailPane() {
         resetPrefBtn.type = "button";
         resetPrefBtn.dataset.action = "reset-copy-pref";
         resetPrefBtn.disabled = state.busyAction === "save_copy_preference";
-        resetPrefBtn.append(createIcon("refresh", 13), el("span", "", s.btnResetCopyPref));
+        resetPrefBtn.append(createIcon("refresh", 12), el("span", "", s.btnResetCopyPref));
         resetPrefBtn.addEventListener("click", () => {
           handleResetCopyPreference(rec.template_id, rec.id);
         });
@@ -1571,7 +1692,7 @@ function buildDetailPane() {
     }
 
     selectBar.append(infoRow, actionsRow);
-    card.appendChild(selectBar);
+    fieldsSection.appendChild(selectBar);
   }
 
   // Structured Fields
@@ -1589,7 +1710,7 @@ function buildDetailPane() {
       row.addEventListener("click", () => toggleSelectedField(field.key, rec));
 
       const box = el("span", checked ? "pp-checkbox-box is-checked" : "pp-checkbox-box");
-      if (checked) box.appendChild(createIcon("check", 12));
+      if (checked) box.appendChild(createIcon("check", 11));
       row.appendChild(box);
     }
 
@@ -1640,7 +1761,7 @@ function buildDetailPane() {
       const copyBtn = el(
         "button",
         copied
-          ? "pp-btn pp-btn-sm"
+          ? "pp-btn pp-btn-sm is-copied"
           : field.sensitive
             ? "pp-btn pp-btn-sensitive pp-btn-sm"
             : "pp-btn pp-btn-sm"
@@ -1648,7 +1769,7 @@ function buildDetailPane() {
       copyBtn.type = "button";
       copyBtn.dataset.copyField = field.key;
       copyBtn.append(
-        createIcon(copied ? "check" : field.sensitive ? "shieldLock" : "copy", 14),
+        createIcon(copied ? "check" : field.sensitive ? "shieldLock" : "copy", 13),
         el("span", "", copied ? s.btnCopied : field.sensitive ? s.btnCopySensitive : s.btnCopy)
       );
       copyBtn.addEventListener("click", () => {
@@ -1664,14 +1785,14 @@ function buildDetailPane() {
 
     fieldsList.appendChild(row);
   }
-  card.appendChild(fieldsList);
-  pane.appendChild(card);
+  fieldsSection.appendChild(fieldsList);
+  inner.appendChild(fieldsSection);
 
-  // Privacy & Sensitivity Entry Card
-  const privCard = el("section", "pp-card pp-privacy-row");
+  // Privacy & Sensitivity Entry Row (flat, no stacked card box)
+  const privRow = el("section", "pp-privacy-row");
   const privLead = el("div", "pp-privacy-lead");
   const privIcon = el("div", "pp-privacy-icon");
-  privIcon.appendChild(createIcon("sliders", 16));
+  privIcon.appendChild(createIcon("sliders", 15));
   const privText = el("div", "");
   privText.append(
     el("div", "pp-privacy-title", s.privacyCardTitle),
@@ -1682,12 +1803,13 @@ function buildDetailPane() {
   const sensBtn = el("button", "pp-btn pp-btn-sm");
   sensBtn.type = "button";
   sensBtn.dataset.action = "open-sensitivity";
-  sensBtn.append(createIcon("shield", 14), el("span", "", s.btnSensitivity));
+  sensBtn.append(createIcon("shield", 13), el("span", "", s.btnSensitivity));
   sensBtn.addEventListener("click", () => openSensitivityDrawer(rec));
 
-  privCard.append(privLead, sensBtn);
-  pane.appendChild(privCard);
+  privRow.append(privLead, sensBtn);
+  inner.appendChild(privRow);
 
+  pane.appendChild(inner);
   return pane;
 }
 
@@ -1983,11 +2105,15 @@ function renderMyCardDrawer() {
 }
 
 /* --- 2. Create / Edit Record Drawer --- */
-function openRecordDrawer(rec) {
+function openRecordDrawer(rec, initialTemplateId = "") {
   const templates = state.overview?.templates || [];
   const subjects = state.overview?.subjects || [];
   const isEdit = Boolean(rec);
-  const templateId = isEdit ? rec.template_id : templates[0]?.id || "address";
+  const templateId = isEdit
+    ? rec.template_id
+    : initialTemplateId && (templates.length === 0 || templates.some((item) => item.id === initialTemplateId))
+      ? initialTemplateId
+      : templates[0]?.id || "address";
   const revealed = isEdit && state.revealedRecordId === rec.id ? state.revealedFields : null;
 
   const values = {};
@@ -2754,6 +2880,16 @@ function render() {
     return;
   }
 
+  const isEmpty = (overview.records || []).length === 0;
+  if (isEmpty) {
+    const shell = el("div", "pp-shell is-empty-state");
+    shell.appendChild(buildTopbar(overview));
+    shell.appendChild(buildOnboardingCanvas(overview));
+    appRoot.appendChild(shell);
+    renderSheet();
+    return;
+  }
+
   const shellCls =
     state.mobileView === "detail" && state.selectedId
       ? "pp-shell is-mobile-detail"
@@ -2761,7 +2897,7 @@ function render() {
   const shell = el("div", shellCls);
 
   shell.appendChild(buildTopbar(overview));
-  shell.appendChild(buildMyCard(overview));
+  shell.appendChild(buildMyCardStrip(overview));
 
   const expiry = buildExpiryStrip(overview);
   if (expiry) shell.appendChild(expiry);
