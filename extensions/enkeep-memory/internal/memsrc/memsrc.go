@@ -1127,10 +1127,23 @@ func backfill(st *store.State, e *entry.Entry, depth int) ([]string, string) {
 // pageRenderCtx memoizes snapshot-invariant lookups lazily within a single page render call
 // so hot pagination never repeats per-entry registry locks or unsealed graph scans.
 type pageRenderCtx struct {
-	regLoaded bool
-	regSlugs  map[string]string
-	skelDone  bool
-	skel      *recall.SkeletonLookup
+	regLoaded       bool
+	regSlugs        map[string]string
+	skelDone        bool
+	skel            *recall.SkeletonLookup
+	recallTier1Done bool
+	recallTier1     bool
+}
+
+func (rc *pageRenderCtx) recallTier1Enabled() bool {
+	if rc == nil {
+		return ledger.RecallTier1Enabled()
+	}
+	if !rc.recallTier1Done {
+		rc.recallTier1 = ledger.RecallTier1Enabled()
+		rc.recallTier1Done = true
+	}
+	return rc.recallTier1
 }
 
 func (rc *pageRenderCtx) projectSlugs(st *store.State) map[string]string {
@@ -1281,7 +1294,8 @@ func subjectsWithCtx(st *store.State, e *entry.Entry, allowRecallEnrichment bool
 	// Structured scenario flags extend the few impact moments to the full closed
 	// set for non-standing recall, including Workflow and Judgement entries that
 	// carry no Impact.Moment. Standing projections never enter this path.
-	if allowRecallEnrichment && ledger.RecallTier1Enabled() {
+	recallTier1 := renderCtx.recallTier1Enabled()
+	if allowRecallEnrichment && recallTier1 {
 		for _, w := range entry.ScenarioSubjects(entry.EntryScenarioTags(e.Flags)) {
 			add(w)
 		}
@@ -1289,29 +1303,44 @@ func subjectsWithCtx(st *store.State, e *entry.Entry, allowRecallEnrichment bool
 	// Enrich user-owned rules, env_procedure / ops_runbook entries, and open project decisions with concrete
 	// tool/host/command identifiers and occasion cues so non-standing items stay
 	// 100% reachable via Hub decisions_query(tag).
-	isOpenDecision := e.Facet == entry.World && e.ValidTo == "" && !entry.IsEphemeral(e) &&
-		substantiveWorldTypes[strings.ToLower(strings.TrimSpace(e.Type))]
+	// Check the O(1) substantiveWorldTypes map before calling regex-backed entry.IsEphemeral(e).
+	isOpenDecision := e.Facet == entry.World && e.ValidTo == "" &&
+		substantiveWorldTypes[strings.ToLower(strings.TrimSpace(e.Type))] && !entry.IsEphemeral(e)
 	if isOpenDecision {
 		addEntity(e.Subject)
 		addEntity(e.Target)
 	}
-	isEnvProc := entry.IsOpsRunbookEntry(e) || e.EffectiveMemoryClass() == entry.ClassEnvProcedure
-	deepRecallSubjects := allowRecallEnrichment && ledger.RecallTier1Enabled() &&
-		(stableWorkMethodRecall(e) || substantiveWorldRecall(e))
-	if len(regular) < MaxSubjects && (((IsUserOwned(e) || isEnvProc) && (entry.KindOf(e) != "" || e.Facet == entry.Tools || isEnvProc)) || isOpenDecision || deepRecallSubjects) {
-		body := recall.Head(e) + " " + e.Exception + " " + e.Object + " " + e.Pitfall + " " + e.Fix
-		if deepRecallSubjects {
-			// Stable behavior and substantive world entries often carry their
-			// strongest retrieval identifiers in the concrete action/situation
-			// fields rather than in Object or Impact.Object alone.
-			body += " " + e.Situation + " " + e.Choice + " " + e.Impact.Action + " " + e.Impact.Object
+	opsRunbookChecked := false
+	isOpsRunbook := false
+	checkOpsRunbook := func() bool {
+		if !opsRunbookChecked {
+			isOpsRunbook = entry.IsOpsRunbookEntry(e)
+			opsRunbookChecked = true
 		}
-		enrichUserOwnedSubjects(body, add)
+		return isOpsRunbook
+	}
+	if len(regular) < MaxSubjects {
+		deepRecallSubjects := allowRecallEnrichment && recallTier1 &&
+			(stableWorkMethodRecall(e) || substantiveWorldRecall(e))
+		needEnrich := isOpenDecision || deepRecallSubjects ||
+			(IsUserOwned(e) && (entry.KindOf(e) != "" || e.Facet == entry.Tools)) ||
+			e.EffectiveMemoryClass() == entry.ClassEnvProcedure ||
+			checkOpsRunbook()
+		if needEnrich {
+			body := recall.Head(e) + " " + e.Exception + " " + e.Object + " " + e.Pitfall + " " + e.Fix
+			if deepRecallSubjects {
+				// Stable behavior and substantive world entries often carry their
+				// strongest retrieval identifiers in the concrete action/situation
+				// fields rather than in Object or Impact.Object alone.
+				body += " " + e.Situation + " " + e.Choice + " " + e.Impact.Action + " " + e.Impact.Object
+			}
+			enrichUserOwnedSubjects(body, add)
+		}
 	}
 	// 1-hop skeleton neighbors: for entity-anchored rules and ops_runbooks, attach up to 4
 	// structural 1-hop neighbor names from the entity graph so querying a related project/person/repo surfaces the rule.
 	if st != nil && st.Graph != nil && len(entityNames) > 0 && len(regular) < MaxSubjects &&
-		(entityAnchoredRule(e) || entry.IsOpsRunbookEntry(e) || (e.Facet == entry.World && entry.IsSkeletonPredicate(e.Predicate))) {
+		(entityAnchoredRule(e) || (e.Facet == entry.World && entry.IsSkeletonPredicate(e.Predicate)) || checkOpsRunbook()) {
 		for _, nb := range renderCtx.skeletonNeighbors(st, entityNames, 4) {
 			add(nb)
 		}

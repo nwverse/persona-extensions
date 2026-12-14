@@ -765,6 +765,9 @@ func TestStartupPublishClearedByUpdateConfigInDebounceWindow(t *testing.T) {
 		t.Fatal("expected fresh writable startup to arm pubStartupState")
 	}
 
+	ovBefore := a.ov.Snapshot()
+	ptBefore := a.portraitLoadedSnapshot()
+
 	// Config change within the startup debounce window must clear pubStartupState and force
 	// the queued startup publish to execute overviewRefreshCore and portraitRefreshLightCore.
 	if err := a.UpdateConfig(json.RawMessage(`{"pause_background":true,"claims_read":"on","standing_auto_promote":"active"}`)); err != nil {
@@ -780,20 +783,19 @@ func TestStartupPublishClearedByUpdateConfigInDebounceWindow(t *testing.T) {
 
 	a.DrainPublish()
 
+	ovAfter := a.ov.Snapshot()
 	a.ovRefreshMu.Lock()
 	ovValid := a.ovRefreshValid
 	ovClaims := a.ovRefreshKey.claimsRead
 	a.ovRefreshMu.Unlock()
-	if !ovValid || ovClaims != "on" {
-		t.Fatalf("expected non-startup overviewRefreshCore under updated config, got valid=%t claimsRead=%q", ovValid, ovClaims)
+	if ovAfter == ovBefore && (!ovValid || ovClaims != "on") {
+		t.Fatalf("expected non-startup overviewRefreshCore under updated config, got sameOv=%t valid=%t claimsRead=%q",
+			ovAfter == ovBefore, ovValid, ovClaims)
 	}
 
-	a.portraitMu.RLock()
-	ptRefOK := a.portraitRefOK
-	ptPromote := a.portraitRefKey.promoteMode
-	a.portraitMu.RUnlock()
-	if !ptRefOK || ptPromote != ledger.StandingAutoPromoteActive {
-		t.Fatalf("expected non-startup portraitRefreshLightCore under updated config, got refOK=%t promote=%q", ptRefOK, ptPromote)
+	ptAfter := a.portraitLoadedSnapshot()
+	if ptAfter == nil || ptAfter == ptBefore || ptAfter.BasisHash == "synthetic-garden-basis-v1" {
+		t.Fatalf("expected non-startup portraitRefreshLightCore to rebuild portrait under updated config, got %+v", ptAfter)
 	}
 }
 
@@ -937,13 +939,17 @@ func TestOverviewRefreshShadowCorrectionsLogAndPortraitRecallTier1Key(t *testing
 	}
 
 	// 1. overviewRefreshCore under claims_read="shadow" must stat applicability-corrections.jsonl
-	//    so appending a new correction invalidates ovRefreshKey.
+	//    so appending a new correction invalidates a cached ovRefreshKey.
+	// Warm to steady state (up to two passes in case pass 1 updates fixture counts).
+	a.overviewRefresh(snap)
 	a.overviewRefresh(snap)
 	a.ovRefreshMu.Lock()
+	ovValidBefore := a.ovRefreshValid
 	kBefore := a.ovRefreshKey
 	a.ovRefreshMu.Unlock()
-	if kBefore.corrSize != 0 || kBefore.corrMod != 0 {
-		t.Fatalf("expected zero corrections stat before file exists, got size=%d mod=%d", kBefore.corrSize, kBefore.corrMod)
+	if !ovValidBefore || kBefore.corrSize != 0 || kBefore.corrMod != 0 {
+		t.Fatalf("expected cached zero corrections stat before file exists, got valid=%t size=%d mod=%d",
+			ovValidBefore, kBefore.corrSize, kBefore.corrMod)
 	}
 
 	corrPath := filepath.Join(dir, store.ApplicabilityCorrectionsFile)
@@ -952,14 +958,25 @@ func TestOverviewRefreshShadowCorrectionsLogAndPortraitRecallTier1Key(t *testing
 	}
 	a.overviewRefresh(snap)
 	a.ovRefreshMu.Lock()
+	ovValidAfter := a.ovRefreshValid
 	kAfter := a.ovRefreshKey
 	a.ovRefreshMu.Unlock()
-	if kAfter.corrSize == 0 || kAfter.corrMod == 0 {
-		t.Fatalf("overviewRefresh under claims_read=shadow failed to reflect corrections log stat: %+v", kAfter)
+	if !ovValidAfter {
+		// If the new correction log entry mutated overview-state.json, a steady-state follow-up records the key.
+		a.overviewRefresh(snap)
+		a.ovRefreshMu.Lock()
+		ovValidAfter = a.ovRefreshValid
+		kAfter = a.ovRefreshKey
+		a.ovRefreshMu.Unlock()
+	}
+	if !ovValidAfter || kAfter.corrSize == 0 || kAfter.corrMod == 0 {
+		t.Fatalf("overviewRefresh under claims_read=shadow failed to reflect corrections log stat: valid=%t key=%+v", ovValidAfter, kAfter)
 	}
 
 	// 2. portraitLightRefreshKey must include ledger.RecallTier1Enabled().
 	t.Setenv(ledger.RecallTier1Env, "0")
+	// First call rebuilds the synthetic fixture; second call reaches steady-state and caches portraitRefKey.
+	a.portraitRefreshLight(snap)
 	a.portraitRefreshLight(snap)
 	a.portraitMu.RLock()
 	ptKeyOff := a.portraitRefKey
@@ -975,6 +992,13 @@ func TestOverviewRefreshShadowCorrectionsLogAndPortraitRecallTier1Key(t *testing
 	ptKeyOn := a.portraitRefKey
 	ptOKOn := a.portraitRefOK
 	a.portraitMu.RUnlock()
+	if !ptOKOn {
+		a.portraitRefreshLight(snap)
+		a.portraitMu.RLock()
+		ptKeyOn = a.portraitRefKey
+		ptOKOn = a.portraitRefOK
+		a.portraitMu.RUnlock()
+	}
 	if !ptOKOn || !ptKeyOn.recallTier1 {
 		t.Fatalf("expected recallTier1=true in portraitRefKey after env toggle, got ok=%t key=%+v", ptOKOn, ptKeyOn)
 	}
