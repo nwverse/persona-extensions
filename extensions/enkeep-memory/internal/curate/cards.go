@@ -222,7 +222,20 @@ func (c *Curator) RunCards(ctx context.Context, m model.Model, today string, run
 	calls := 0
 	seen := map[string]bool{}
 	roster := people.FocusRoster(s.Contacts, c.Config().FocusLimit(), today)
-	cacheCards := len(roster) >= 2
+	activeGroups := 0
+	counted := map[string]bool{}
+	for _, ct := range roster {
+		key := people.Key(s.PersonMerges, ct.Person)
+		if counted[key] {
+			continue
+		}
+		counted[key] = true
+		persons, _ := people.Group(s.PersonMerges, ct.Person)
+		if len(cardItems(s, persons)) > 0 {
+			activeGroups++
+		}
+	}
+	cacheCards := activeGroups >= 2
 	for _, ct := range roster {
 		key := people.Key(s.PersonMerges, ct.Person)
 		if seen[key] {
@@ -460,9 +473,16 @@ func (c *Curator) runCardsUnlocked(ctx context.Context, m model.Model, today str
 			continue
 		}
 		persons, _ := people.Group(s.PersonMerges, ct.Person)
+		if len(cardItems(s, persons)) == 0 {
+			if cp != nil {
+				cp.AddPeoplePerson(key)
+			}
+			continue
+		}
 		groups = append(groups, cardGroup{key: key, persons: persons})
 	}
 	c.St.Unlock()
+	cacheCards := len(groups) >= 2
 
 	calls := 0
 	sinceCommit := 0
@@ -498,7 +518,7 @@ func (c *Curator) runCardsUnlocked(ctx context.Context, m model.Model, today str
 		}
 		c.St.Unlock()
 
-		err := c.cardCallUnlocked(ctx, m, g.key, g.persons, ids, today, run, len(groups) >= 2)
+		err := c.cardCallUnlocked(ctx, m, g.key, g.persons, ids, today, run, cacheCards)
 
 		c.St.Lock()
 		stopUnavailable := false

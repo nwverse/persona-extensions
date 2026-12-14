@@ -36,6 +36,6 @@ func TestMapRetryNoticeMovesToUserAndSystemStaysStatic(t *testing.T) {
 		t.Fatal("retry notice is missing from the user payload")
 	}
 	if !requests[0].CacheSystem || !requests[1].CacheSystem {
-		t.Fatal("the repeated map batch kept the cache policy on both attempts")
+		t.Fatal("the repeated map batch did not keep the cache policy on both attempts")
 	}
 }

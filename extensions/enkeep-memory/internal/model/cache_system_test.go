@@ -79,6 +79,33 @@ func TestCacheSystemWireNegotiation(t *testing.T) {
 	}
 }
 
+func TestChainedCandidatesAndCacheSystemCompose(t *testing.T) {
+	var got chainParams
+	h := Hub{SupportsCandidateEffort: true, SupportsCacheSystem: true, call: func(_ context.Context, params, _ any) error {
+		got = params.(chainParams)
+		return nil
+	}}
+	_, err := h.chained(context.Background(), Request{Step: "daily", Effort: "low", CacheSystem: true},
+		[]string{"synthetic-fast", "synthetic-deep"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Models != nil || len(got.Candidates) != 2 {
+		t.Fatalf("candidate form = models %v, candidates %#v", got.Models, got.Candidates)
+	}
+	if !got.CacheSystem {
+		t.Fatal("cache_system was dropped from the candidates request")
+	}
+	b, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	if !strings.Contains(text, `"candidates":[`) || !strings.Contains(text, `"cache_system":true`) {
+		t.Fatalf("combined request missing candidates or cache_system: %s", text)
+	}
+}
+
 func TestCacheUsageResponseFields(t *testing.T) {
 	out := wire.ModelCompleteResult{Model: "synthetic", Usage: wire.ModelUsage{
 		InputTokens: 10, CacheReadInputTokens: 20, CacheCreationInputTokens: 5, OutputTokens: 7,

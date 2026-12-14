@@ -655,7 +655,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	}
 	cacheRead, cacheWrite := 0, 0
 	for _, u := range c.St.S.Usage {
-		if u.Day == day {
+		if u != nil && u.Day == day {
 			cacheRead += u.CacheRead
 			cacheWrite += u.CacheWrite
 		}
