@@ -223,13 +223,46 @@ func isSingleUncertainASR(rec Record) bool {
 	return ChannelOf(rec.Evs[0], rec.Meta) == entry.ChannelASR
 }
 
-// recordStart returns the comparable day key of a record's claim time: the
-// valid-from bound at day precision when present, otherwise the latest evidence
-// day. Empty when no date is available.
-func recordStart(rec Record) string {
-	if rec.Vt != nil && strings.TrimSpace(rec.Vt.F) != "" {
-		return truncateToPrecision(rec.Vt.F, precDay)
+// isDateBoundKey reports whether s begins with a valid YYYY, YYYY-MM, or
+// YYYY-MM-DD calendar date prefix.
+func isDateBoundKey(s string) bool {
+	s = strings.TrimSpace(s)
+	digits := func(t string) bool {
+		for i := 0; i < len(t); i++ {
+			if t[i] < '0' || t[i] > '9' {
+				return false
+			}
+		}
+		return true
 	}
+	switch {
+	case len(s) >= 10 && s[4] == '-' && s[7] == '-':
+		return digits(s[:4]) && digits(s[5:7]) && digits(s[8:10])
+	case len(s) == 7 && s[4] == '-':
+		return digits(s[:4]) && digits(s[5:7])
+	case len(s) == 4:
+		return digits(s)
+	default:
+		return false
+	}
+}
+
+// recordValidFrom returns rec's stated valid-from bound normalized to day
+// precision, or "" when rec has no valid date start bound.
+func recordValidFrom(rec Record) string {
+	if rec.Vt == nil {
+		return ""
+	}
+	f := strings.TrimSpace(rec.Vt.F)
+	if f == "" || !isDateBoundKey(f) {
+		return ""
+	}
+	return truncateToPrecision(f, precDay)
+}
+
+// recordObservedDay returns the latest evidence observation day on rec at day
+// precision, or "" when no evidence row carries a date.
+func recordObservedDay(rec Record) string {
 	latest := ""
 	for _, ev := range rec.Evs {
 		d := strings.TrimSpace(ev.Day)
@@ -241,6 +274,28 @@ func recordStart(rec Record) string {
 		}
 	}
 	return latest
+}
+
+// recordStart returns the comparable day key of a live record's claim time for
+// chronological adjudication order: the later of its valid-from bound (when
+// present) and its latest observation day. Empty when no date is available.
+//
+// Records reaching adjudication have already passed Valid(rec.Vt, asOf), so
+// valid-from <= asOf and the interval is open/active at asOf. Taking
+// max(validFrom, observedDay) preserves both bi-temporal axes:
+//   - a forward-scheduled effective date (validFrom > observedDay, now reached
+//     at asOf) orders at validFrom, when the new state took effect;
+//   - a retroactive/historical valid-from on a newer confirmation or correction
+//     (validFrom <= observedDay, e.g. from e.Vt.F or claims-derived seed
+//     effective date) orders at observedDay so an older record never overrides
+//     and closes a newer user confirmation/correction.
+func recordStart(rec Record) string {
+	vtFrom := recordValidFrom(rec)
+	obs := recordObservedDay(rec)
+	if vtFrom > obs {
+		return vtFrom
+	}
+	return obs
 }
 
 // rowClaim is one flattened evidence row with its derived channel.
@@ -268,6 +323,7 @@ type valueGroup struct {
 	indepCoords  map[indepCoord]bool
 	rep          *Record
 	start        string
+	validFrom    string
 }
 
 type indepCoord struct {
@@ -283,6 +339,7 @@ func newGroup(key, value string, rec Record) *valueGroup {
 		recIDs:      []string{rec.ID},
 		indepCoords: map[indepCoord]bool{},
 		start:       recordStart(rec),
+		validFrom:   recordValidFrom(rec),
 	}
 	r := rec
 	g.rep = &r
@@ -294,6 +351,9 @@ func (g *valueGroup) addRecord(rec Record, aliases map[string]string) {
 	g.recIDs = append(g.recIDs, rec.ID)
 	if st := recordStart(rec); st != "" && (g.start == "" || st < g.start) {
 		g.start = st
+	}
+	if vf := recordValidFrom(rec); vf != "" && (g.validFrom == "" || vf < g.validFrom) {
+		g.validFrom = vf
 	}
 	// Representative = record carrying the strongest channel row; ties keep the
 	// first. Channel aggregation happens in addRow, so rep selection is refined
@@ -376,8 +436,28 @@ func groupRecords(records []Record, aliases map[string]string) []*valueGroup {
 	return out
 }
 
+// effectiveValidFrom returns the group's earliest explicit valid-from day, or
+// its claim day when no explicit valid-from bound is present.
+func (g *valueGroup) effectiveValidFrom() string {
+	if g.validFrom != "" {
+		return g.validFrom
+	}
+	return g.start
+}
+
+// groupLaterThan reports whether a chronologically succeeds b under the
+// bi-temporal claim order (start, effectiveValidFrom).
+func groupLaterThan(a, b *valueGroup) bool {
+	if a.start != b.start {
+		return a.start > b.start
+	}
+	return a.effectiveValidFrom() > b.effectiveValidFrom()
+}
+
 // sortGroupsChronological orders groups by earliest claim time ascending, then
-// by value key, giving the deterministic claim fold order.
+// by effective valid-from ascending (so same-day retrospective intervals still
+// order from earlier to later start), then by value key, giving the
+// deterministic claim fold order.
 func sortGroupsChronological(groups []*valueGroup) []*valueGroup {
 	out := append([]*valueGroup(nil), groups...)
 	sort.SliceStable(out, func(i, j int) bool {
@@ -389,6 +469,9 @@ func sortGroupsChronological(groups []*valueGroup) []*valueGroup {
 				return true
 			}
 			return out[i].start < out[j].start
+		}
+		if vfi, vfj := out[i].effectiveValidFrom(), out[j].effectiveValidFrom(); vfi != vfj {
+			return vfi < vfj
 		}
 		return out[i].key < out[j].key
 	})
@@ -422,7 +505,7 @@ func canFlip(challenger, incumbent *valueGroup) (bool, string) {
 	}
 	// 3. Channel-order guard for a strictly lower tier.
 	if challenger.bestWeight < incumbent.bestWeight {
-		if challenger.start > incumbent.start || challenger.hasC1 {
+		if groupLaterThan(challenger, incumbent) || challenger.hasC1 {
 			return true, ""
 		}
 		return false, "lower_channel"

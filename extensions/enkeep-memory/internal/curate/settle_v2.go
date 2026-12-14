@@ -463,6 +463,29 @@ func EntryToSettleRecordWithClaimsSource(
 		vt := *claimsVt
 		rec.Vt = &vt
 	}
+	// Preserve an already-started entry-level Vt.F (with its precision/basis)
+	// when claims omitted F because NormalizeClaimKey strips F <= firstDay.
+	// Never restore a future Vt.F that claims reopened, and never restore a
+	// reopened Vt.T or an excluded-everywhere (NoSend) entry.
+	if !noSend && e.Vt != nil && strings.TrimSpace(e.Vt.F) != "" &&
+		(rec.Vt == nil || strings.TrimSpace(rec.Vt.F) == "") &&
+		(strings.TrimSpace(today) == "" || settle.Valid(&entry.ValidTime{F: strings.TrimSpace(e.Vt.F), P: e.Vt.P}, settle.TimePoint(strings.TrimSpace(today)))) {
+		if rec.Vt == nil {
+			rec.Vt = &entry.ValidTime{
+				F: strings.TrimSpace(e.Vt.F),
+				P: e.Vt.P,
+				B: e.Vt.B,
+			}
+		} else {
+			rec.Vt.F = strings.TrimSpace(e.Vt.F)
+			if strings.TrimSpace(rec.Vt.P) == "" {
+				rec.Vt.P = e.Vt.P
+			}
+			if strings.TrimSpace(rec.Vt.B) == "" {
+				rec.Vt.B = e.Vt.B
+			}
+		}
+	}
 	if end := strings.TrimSpace(e.ValidTo); end != "" {
 		bound, prec := normalizeVTBound(end)
 		if bound == "" {
