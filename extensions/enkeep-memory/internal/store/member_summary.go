@@ -1171,6 +1171,10 @@ func mapKeysSorted(m map[string]bool) []string {
 }
 
 func internMemberSummary(ms *entry.MemberSummary) {
+	internMemberSummaryWithPool(ms, nil)
+}
+
+func internMemberSummaryWithPool(ms *entry.MemberSummary, coldPool stringPool) {
 	if ms == nil {
 		return
 	}
@@ -1273,6 +1277,10 @@ func internMemberSummary(ms *entry.MemberSummary) {
 		}
 	}
 	if len(ms.ColdClaims) > 0 {
-		ms.ColdClaims = internColdClaims(ms.ColdClaims)
+		pool := coldPool
+		if pool == nil {
+			pool = make(stringPool, 16)
+		}
+		ms.ColdClaims = internColdClaimsWith(ms.ColdClaims, pool.intern)
 	}
 }

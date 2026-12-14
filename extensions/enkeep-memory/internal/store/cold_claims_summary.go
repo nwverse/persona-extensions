@@ -342,126 +342,151 @@ func internColdClaims(members []entry.ColdClaimMember) []entry.ColdClaimMember {
 	if len(members) == 0 {
 		return nil
 	}
+	pool := make(stringPool, 16)
+	return internColdClaimsWith(members, pool.intern)
+}
+
+func internColdClaimsWith(members []entry.ColdClaimMember, intern func(string) string) []entry.ColdClaimMember {
+	if len(members) == 0 {
+		return nil
+	}
+	if intern == nil {
+		pool := make(stringPool, 16)
+		intern = pool.intern
+	}
 	members = compactSlice(members)
 	for i := range members {
 		m := &members[i]
-		m.DeadCause = internStr(m.DeadCause)
+		m.RefID = intern(m.RefID)
+		m.ID = intern(m.ID)
+		m.HotRefID = intern(m.HotRefID)
+		m.DeadCause = intern(m.DeadCause)
 		if len(m.Groups) > 0 {
 			m.Groups = compactSlice(m.Groups)
 			for gi := range m.Groups {
-				internClaimGroup(&m.Groups[gi])
+				internClaimGroupWith(&m.Groups[gi], intern)
 			}
+		} else {
+			m.Groups = nil
 		}
 		if m.Seed != nil {
-			m.Seed.Source = internStr(m.Seed.Source)
-			m.Seed.Kind = internStr(m.Seed.Kind)
-			m.Seed.Category = internStr(m.Seed.Category)
-			m.Seed.Confirmed = internStr(m.Seed.Confirmed)
-			m.Seed.Effective = internStr(m.Seed.Effective)
-			m.Seed.Expiring = internStr(m.Seed.Expiring)
+			m.Seed.Source = intern(m.Seed.Source)
+			m.Seed.Kind = intern(m.Seed.Kind)
+			m.Seed.Category = intern(m.Seed.Category)
+			m.Seed.Confirmed = intern(m.Seed.Confirmed)
+			m.Seed.Effective = intern(m.Seed.Effective)
+			m.Seed.Expiring = intern(m.Seed.Expiring)
 		}
 		if fb := m.Fallback; fb != nil {
-			fb.Reach = internStr(fb.Reach)
-			fb.Horizon = internStr(fb.Horizon)
+			fb.Reach = intern(fb.Reach)
+			fb.Horizon = intern(fb.Horizon)
 			if len(fb.Scopes) > 0 {
 				fb.Scopes = compactSlice(fb.Scopes)
 				for si := range fb.Scopes {
-					fb.Scopes[si].Kind = internStr(fb.Scopes[si].Kind)
-					fb.Scopes[si].Name = internStr(fb.Scopes[si].Name)
+					fb.Scopes[si].Kind = intern(fb.Scopes[si].Kind)
+					fb.Scopes[si].Name = intern(fb.Scopes[si].Name)
 				}
+			} else {
+				fb.Scopes = nil
 			}
 			if fb.Vt != nil {
-				fb.Vt.F = internStr(fb.Vt.F)
-				fb.Vt.T = internStr(fb.Vt.T)
-				fb.Vt.P = internStr(fb.Vt.P)
-				fb.Vt.B = internStr(fb.Vt.B)
+				fb.Vt.F = intern(fb.Vt.F)
+				fb.Vt.T = intern(fb.Vt.T)
+				fb.Vt.P = intern(fb.Vt.P)
+				fb.Vt.B = intern(fb.Vt.B)
 			}
 			if len(fb.Evidence) > 0 {
 				fb.Evidence = compactSlice(fb.Evidence)
 				for ei := range fb.Evidence {
 					ev := &fb.Evidence[ei]
-					ev.Source = internStr(ev.Source)
-					ev.Ref = internStr(ev.Ref)
-					ev.Day = internStr(ev.Day)
-					ev.Who = internStr(ev.Who)
-					ev.Workspace = internStr(ev.Workspace)
-					ev.Space = internStr(ev.Space)
-					ev.SessionClass = entry.SessionClass(internStr(string(ev.SessionClass)))
-					ev.Authority = entry.SpeakerAuthority(internStr(string(ev.Authority)))
-					ev.Role = internStr(ev.Role)
-					ev.Era = internStr(ev.Era)
-					ev.Ch = entry.Channel(internStr(string(ev.Ch)))
+					ev.Source = intern(ev.Source)
+					ev.Ref = intern(ev.Ref)
+					ev.Day = intern(ev.Day)
+					ev.Who = intern(ev.Who)
+					ev.Workspace = intern(ev.Workspace)
+					ev.Space = intern(ev.Space)
+					ev.SessionClass = entry.SessionClass(intern(string(ev.SessionClass)))
+					ev.Authority = entry.SpeakerAuthority(intern(string(ev.Authority)))
+					ev.Role = intern(ev.Role)
+					ev.Era = intern(ev.Era)
+					ev.Ch = entry.Channel(intern(string(ev.Ch)))
 				}
+			} else {
+				fb.Evidence = nil
 			}
 		}
 		if len(m.Members) > 0 {
-			m.Members = internColdClaims(m.Members)
+			m.Members = internColdClaimsWith(m.Members, intern)
+		} else {
+			m.Members = nil
 		}
 	}
 	return members
 }
 
-func internClaimGroup(g *entry.ClaimGroup) {
+func internClaimGroupWith(g *entry.ClaimGroup, intern func(string) string) {
 	if g == nil {
 		return
 	}
-	g.ID = internStr(g.ID)
-	g.K.Ss = internStr(g.K.Ss)
-	g.K.B = internStr(g.K.B)
-	g.K.R = internStr(g.K.R)
-	g.K.C = internStr(g.K.C)
+	g.ID = intern(g.ID)
+	g.Sit = intern(g.Sit)
+	g.Exc = intern(g.Exc)
+	g.K.Ss = intern(g.K.Ss)
+	g.K.B = intern(g.K.B)
+	g.K.R = intern(g.K.R)
+	g.K.C = intern(g.K.C)
 	if len(g.K.Sc) > 0 {
 		g.K.Sc = compactSlice(g.K.Sc)
 		for i := range g.K.Sc {
-			g.K.Sc[i].K = internStr(g.K.Sc[i].K)
-			g.K.Sc[i].N = internStr(g.K.Sc[i].N)
+			g.K.Sc[i].K = intern(g.K.Sc[i].K)
+			g.K.Sc[i].N = intern(g.K.Sc[i].N)
 		}
+	} else {
+		g.K.Sc = nil
 	}
 	if len(g.K.To) > 0 {
 		g.K.To = compactSlice(g.K.To)
 		for i := range g.K.To {
-			g.K.To[i] = internStr(g.K.To[i])
+			g.K.To[i] = intern(g.K.To[i])
 		}
+	} else {
+		g.K.To = nil
 	}
 	if g.K.T != nil {
-		g.K.T.F = internStr(g.K.T.F)
-		g.K.T.U = internStr(g.K.T.U)
-		g.K.T.Todo = internStr(g.K.T.Todo)
-		g.K.T.H = internStr(g.K.T.H)
+		g.K.T.F = intern(g.K.T.F)
+		g.K.T.U = intern(g.K.T.U)
+		g.K.T.Todo = intern(g.K.T.Todo)
+		g.K.T.H = intern(g.K.T.H)
 	}
 	if len(g.SN) > 0 {
 		g.SN = compactSlice(g.SN)
 		for i := range g.SN {
-			g.SN[i] = internStr(g.SN[i])
+			g.SN[i] = intern(g.SN[i])
 		}
+	} else {
+		g.SN = nil
 	}
-	if len(g.P) > 0 {
-		g.P = compactSlice(g.P)
-		for i := range g.P {
-			p := &g.P[i]
-			p.S = internStr(p.S)
-			p.RK = internStr(p.RK)
-			p.T = internStr(p.T)
-			p.Sp = internStr(p.Sp)
-			p.Ws = internStr(p.Ws)
-			p.Cls = internStr(p.Cls)
-			p.Au = internStr(p.Au)
-			p.Ro = internStr(p.Ro)
-			p.Era = internStr(p.Era)
-		}
+	g.P = compactNonNilSlice(g.P)
+	for i := range g.P {
+		p := &g.P[i]
+		p.S = intern(p.S)
+		p.RK = intern(p.RK)
+		p.T = intern(p.T)
+		p.Sp = intern(p.Sp)
+		p.Ws = intern(p.Ws)
+		p.Cls = intern(p.Cls)
+		p.Au = intern(p.Au)
+		p.Ro = intern(p.Ro)
+		p.Era = intern(p.Era)
 	}
-	if len(g.U) > 0 {
-		g.U = compactSlice(g.U)
-		for i := range g.U {
-			u := &g.U[i]
-			u.R = internStr(u.R)
-			u.C = internStr(u.C)
-			if len(u.X) > 0 {
-				u.X = compactSlice(u.X)
-				for j := range u.X {
-					u.X[j].D = internStr(u.X[j].D)
-				}
-			}
+	g.U = compactNonNilSlice(g.U)
+	for i := range g.U {
+		u := &g.U[i]
+		u.R = intern(u.R)
+		u.C = intern(u.C)
+		u.X = compactNonNilSlice(u.X)
+		for j := range u.X {
+			u.X[j].D = intern(u.X[j].D)
 		}
 	}
 }

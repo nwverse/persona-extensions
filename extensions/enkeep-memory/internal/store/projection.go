@@ -18,6 +18,23 @@ func internStr(s string) string {
 	return unique.Make(s).Value()
 }
 
+// stringPool is a short-lived, load-time-only string deduplication map
+// discarded as soon as decoding or InternStrings finishes. It deduplicates
+// repeated ColdClaimMember and member-ID strings without adding permanent
+// weak-pointer/hash-trie metadata to Go's global unique table.
+type stringPool map[string]string
+
+func (p stringPool) intern(s string) string {
+	if s == "" {
+		return ""
+	}
+	if existing, ok := p[s]; ok {
+		return existing
+	}
+	p[s] = s
+	return s
+}
+
 // compactSlice shrinks oversized slice backing arrays left by json.Decoder 2x growth and clips capacity to length.
 // For omitempty slices, empty slices collapse to nil so no backing memory is retained.
 func compactSlice[S ~[]E, E any](s S) S {
@@ -182,8 +199,9 @@ func (s *State) InternStrings() {
 		s.Types[f] = compactSlice(defs)
 	}
 
+	coldPool := make(stringPool, 1024)
 	for _, e := range s.Entries {
-		InternEntry(e)
+		internEntryWithPool(e, coldPool)
 	}
 
 	for _, ct := range s.Contacts {
@@ -819,6 +837,10 @@ func internDigest(d *Digest) {
 // InternStrings applies to every entry at load time; the streaming decode applies it to each entry as it is read),
 // for entries loaded on demand from the cold tier too.
 func InternEntry(e *entry.Entry) {
+	internEntryWithPool(e, nil)
+}
+
+func internEntryWithPool(e *entry.Entry, coldPool stringPool) {
 	if e == nil {
 		return
 	}
@@ -904,6 +926,11 @@ func InternEntry(e *entry.Entry) {
 		e.ObservedUserWeeks[i] = internStr(e.ObservedUserWeeks[i])
 	}
 	e.Members = compactSlice(e.Members)
+	if coldPool != nil {
+		for i := range e.Members {
+			e.Members[i] = coldPool.intern(e.Members[i])
+		}
+	}
 	e.Counters = compactSlice(e.Counters)
 	e.Situations = compactSlice(e.Situations)
 	for i := range e.Situations {
@@ -914,7 +941,7 @@ func InternEntry(e *entry.Entry) {
 		e.Verdicts[i].Mark = internStr(e.Verdicts[i].Mark)
 		e.Verdicts[i].By = internStr(e.Verdicts[i].By)
 	}
-	internMemberSummary(e.MemberSummary)
+	internMemberSummaryWithPool(e.MemberSummary, coldPool)
 	internClaims(e.Claims)
 }
 

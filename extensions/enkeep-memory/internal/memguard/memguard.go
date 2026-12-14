@@ -44,9 +44,10 @@ const (
 	EnvGOGC = "ENKEEP_GOGC"
 	// ReclaimCooldown prevents excessive runtime.GC + debug.FreeOSMemory bursts.
 	ReclaimCooldown = 30 * time.Second
-	// PostBuildScavengeDelay coalesces back-to-back cold pool builds into one
-	// non-blocking async OS memory release pass.
-	PostBuildScavengeDelay = 250 * time.Millisecond
+	// PostBuildScavengeDelay coalesces back-to-back cold pool builds and initial
+	// page bursts into one non-blocking async OS memory release pass after callers
+	// finish releasing transient caches and buffers.
+	PostBuildScavengeDelay = 500 * time.Millisecond
 	// PostBuildScavengeCooldown throttles async post-build OS memory scavenging
 	// so rapid snapshot churn never thrashes CPU or GC.
 	PostBuildScavengeCooldown = 15 * time.Second

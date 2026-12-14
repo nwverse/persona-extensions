@@ -187,6 +187,7 @@ func (c *Curator) RenameType(f entry.Facet, from, to string) error {
 	} else {
 		s.Types[f] = append(s.Types[f], entry.TypeDef{Name: to, Origin: typeUser, Seen: seen})
 	}
+	s.InvalidateTypeRenameCache()
 	for _, id := range sortedKeys(s.Entries) {
 		e := s.Entries[id]
 		if e.Facet == f && norm.Q(e.Type) == norm.Q(from) {

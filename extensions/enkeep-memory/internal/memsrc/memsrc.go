@@ -1190,6 +1190,35 @@ type pageRenderCtx struct {
 	skel            *recall.SkeletonLookup
 	recallTier1Done bool
 	recallTier1     bool
+	typeRenames     map[entry.Facet]map[string]string
+}
+
+func (rc *pageRenderCtx) groupOf(st *store.State, e *entry.Entry) string {
+	if e == nil {
+		return ""
+	}
+	if rc == nil || st == nil || st.HasTypeRenameCache() {
+		return GroupOf(st, e)
+	}
+	name := strings.TrimSpace(e.Type)
+	if name == "" {
+		return ""
+	}
+	if rc.typeRenames == nil {
+		rc.typeRenames = make(map[entry.Facet]map[string]string, len(st.Types))
+	}
+	resolved, cached := rc.typeRenames[e.Facet]
+	if !cached {
+		resolved = store.BuildFacetTypeRenameMap(st.Types[e.Facet])
+		rc.typeRenames[e.Facet] = resolved
+	}
+	q := norm.Q(name)
+	if resolved != nil {
+		if target, hit := resolved[q]; hit {
+			q = target
+		}
+	}
+	return string(e.Facet) + ":" + q
 }
 
 func (rc *pageRenderCtx) recallTier1Enabled() bool {
@@ -1344,7 +1373,7 @@ func subjectsWithCtx(st *store.State, e *entry.Entry, allowRecallEnrichment bool
 		for _, w := range momentWords[e.Impact.Moment] {
 			add(w)
 		}
-		if g := GroupOf(st, e); g != "" && !genericTypes[e.Type] {
+		if g := renderCtx.groupOf(st, e); g != "" && !genericTypes[e.Type] {
 			add(strings.TrimPrefix(g, string(e.Facet)+":"))
 		}
 	}
@@ -1675,9 +1704,14 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			}
 		}
 	}
-	base, view, err := pagePoolViewCtx(ctx, st, sum, extras, room, hub, asOfDay, p.ExtrasGen, from != nil, profile, effectiveUnified, nonMainVerified, p.UnifiedLineSession, p.ClaimsSource, wireBacking, wireAppKey, poolWireOpts, selfCardSurfaceActive || p.SkipUnifiedMeta)
+	base, view, built, err := pagePoolViewCtx(ctx, st, sum, extras, room, hub, asOfDay, p.ExtrasGen, from != nil, profile, effectiveUnified, nonMainVerified, p.UnifiedLineSession, p.ClaimsSource, wireBacking, wireAppKey, poolWireOpts, selfCardSurfaceActive || p.SkipUnifiedMeta)
 	if err != nil {
 		return Result{}, Counts{}, err
+	}
+	if built {
+		// Schedule trailing-edge OS memory scavenging only after this page render
+		// returns and drops all transient render context and temporary buffers.
+		defer memguard.SchedulePostBuildScavenge("pool_build")
 	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -2272,8 +2306,9 @@ type poolViewBuildKey struct {
 }
 
 type poolPair struct {
-	base *poolBase
-	view *poolRoomView
+	base  *poolBase
+	view  *poolRoomView
+	built bool
 }
 
 var (
@@ -2352,14 +2387,17 @@ func unifiedLineCacheKey(unifiedLine bool, session *settle.SessionFacts) string 
 }
 
 func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions, skipUnifiedMeta bool) (*poolBase, *poolRoomView) {
-	base, view, _ := pagePoolViewCtx(context.Background(), st, sum, extras, room, hub, asOfDay, extrasGen, continuation, profile, unifiedLine, nonMainVerified, session, claimsSrc, wireBacking, wireAppKey, wireOpts, skipUnifiedMeta)
+	base, view, built, _ := pagePoolViewCtx(context.Background(), st, sum, extras, room, hub, asOfDay, extrasGen, continuation, profile, unifiedLine, nonMainVerified, session, claimsSrc, wireBacking, wireAppKey, wireOpts, skipUnifiedMeta)
+	if built {
+		memguard.SchedulePostBuildScavenge("pool_build")
+	}
 	return base, view
 }
 
-func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions, skipUnifiedMeta bool) (*poolBase, *poolRoomView, error) {
+func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions, skipUnifiedMeta bool) (*poolBase, *poolRoomView, bool, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 	}
 	profile = NormalizeStandingProfile(profile)
@@ -2387,7 +2425,7 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 							base, view := be.base, v
 							pagePoolCache.mu.RUnlock()
 							poolFastPathHits.Add(1)
-							return base, view, nil
+							return base, view, false, nil
 						}
 					}
 					break
@@ -2429,7 +2467,7 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 							}
 							pagePoolCache.mu.Unlock()
 						}
-						return base, view, nil
+						return base, view, false, nil
 					}
 				}
 				break
@@ -2557,15 +2595,12 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 			}
 		}
 		pagePoolCache.mu.Unlock()
-		if recordFast {
-			memguard.SchedulePostBuildScavenge("pool_build")
-		}
-		return poolPair{base: base, view: view}
+		return poolPair{base: base, view: view, built: recordFast}
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
-	return pair.base, pair.view, nil
+	return pair.base, pair.view, pair.built, nil
 }
 
 // buildPoolBase builds the room-independent sorted compactItem base pool (24 B/item, zero cached line strings).

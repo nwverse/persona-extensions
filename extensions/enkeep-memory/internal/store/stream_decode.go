@@ -38,7 +38,10 @@ func decodeStateStream(r io.Reader, st *State) error {
 		key, _ := kt.(string)
 		switch key {
 		case "entries":
-			if err := decodeMapStream(dec, &st.Entries, func() *entry.Entry { return nil }, InternEntry); err != nil {
+			coldPool := make(stringPool, 2048)
+			if err := decodeMapStream(dec, &st.Entries, func() *entry.Entry { return nil }, func(e *entry.Entry) {
+				internEntryWithPool(e, coldPool)
+			}); err != nil {
 				return fmt.Errorf("state.json entries: %w", err)
 			}
 			continue

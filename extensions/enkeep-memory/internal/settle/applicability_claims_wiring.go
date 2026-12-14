@@ -1054,6 +1054,45 @@ func BuildContractMembersWithHotLookup(
 	if len(tops) == 0 {
 		return nil
 	}
+	build, _ := newContractMemberBuilder(lookup, hotLookup, corrections, born, useClaims)
+	out := make([]ClaimsMember, 0, len(tops))
+	for _, e := range tops {
+		if m, ok, _, _ := build(e, 1); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// BuildColdClaimMemberWithHotLookup converts a single pre-aggregated
+// entry.ColdClaimMember subtree into a ClaimsMember using the same hot-lookup,
+// depth, and cycle-detection rules as BuildContractMembersWithHotLookup, with
+// zero cold segment I/O for non-hot descendants.
+func BuildColdClaimMemberWithHotLookup(
+	cm *entry.ColdClaimMember,
+	lookup func(string) *entry.Entry,
+	hotLookup func(string) *entry.Entry,
+	corrections func(string) []ClaimsCorrection,
+	born func(*entry.Entry) string,
+) (ClaimsMember, bool) {
+	if cm == nil {
+		return ClaimsMember{}, false
+	}
+	_, buildCold := newContractMemberBuilder(lookup, hotLookup, corrections, born, true)
+	m, ok, _, _ := buildCold(cm, 1)
+	return m, ok
+}
+
+func newContractMemberBuilder(
+	lookup func(string) *entry.Entry,
+	hotLookup func(string) *entry.Entry,
+	corrections func(string) []ClaimsCorrection,
+	born func(*entry.Entry) string,
+	useClaims bool,
+) (
+	build func(e *entry.Entry, depth int) (ClaimsMember, bool, bool, map[string]bool),
+	buildCold func(cm *entry.ColdClaimMember, depth int) (ClaimsMember, bool, bool, map[string]bool),
+) {
 	if born == nil {
 		born = entry.ClaimBirthChannel
 	}
@@ -1096,8 +1135,6 @@ func BuildContractMembersWithHotLookup(
 	}
 	memo := map[buildMemoKey]buildMemoVal{}
 	pathVisited := map[string]bool{}
-	var build func(e *entry.Entry, depth int) (ClaimsMember, bool, bool, map[string]bool)
-	var buildCold func(cm *entry.ColdClaimMember, depth int) (ClaimsMember, bool, bool, map[string]bool)
 
 	buildCold = func(cm *entry.ColdClaimMember, depth int) (ClaimsMember, bool, bool, map[string]bool) {
 		if cm == nil {
@@ -1374,13 +1411,7 @@ func BuildContractMembersWithHotLookup(
 		}
 		return m, true, cycleHit, desc
 	}
-	out := make([]ClaimsMember, 0, len(tops))
-	for _, e := range tops {
-		if m, ok, _, _ := build(e, 1); ok {
-			out = append(out, m)
-		}
-	}
-	return out
+	return build, buildCold
 }
 
 // ClaimsEffectiveValidTime is the single shared per-group time-window

@@ -138,17 +138,7 @@ type SynthesisSourceSpec struct {
 	ExpandCompositeID func(string) []string
 }
 
-// EntryAllowedInSynthesis is the single shared predicate deciding whether a
-// live curated entry may contribute to any synthesized surface (self-card
-// slots, profile/portrait summaries, or person cards) under claims_read=on.
-// Entries that are expired / not yet started, NoSend, or carry any user-grade
-// partial exclusion (where/who/when) or pure-seed limited place scope return
-// (false, reason); reading-grade-only restrictions return (true, "").
-func EntryAllowedInSynthesis(src *ClaimsSource, e *entry.Entry, base settle.ClaimsContext, asOfDay string) (bool, string) {
-	if e == nil || src == nil || !src.Active() {
-		return true, ""
-	}
-	rr := ReadingFromEntriesResolved(src, e.ID, []*entry.Entry{e}, base)
+func resolvedReadingAllowedInSynthesis(rr ResolvedReading, asOfDay string) (bool, string) {
 	if exp, notYet := settle.ClaimsAllExpired(rr.Reading, rr.Corrections, asOfDay); exp || notYet {
 		return false, string(settle.HideExpired)
 	}
@@ -163,6 +153,107 @@ func EntryAllowedInSynthesis(src *ClaimsSource, e *entry.Entry, base settle.Clai
 		return false, reason
 	}
 	return true, ""
+}
+
+// EntryAllowedInSynthesis is the single shared predicate deciding whether a
+// live curated entry may contribute to any synthesized surface (self-card
+// slots, profile/portrait summaries, or person cards) under claims_read=on.
+// Entries that are expired / not yet started, NoSend, or carry any user-grade
+// partial exclusion (where/who/when) or pure-seed limited place scope return
+// (false, reason); reading-grade-only restrictions return (true, "").
+func EntryAllowedInSynthesis(src *ClaimsSource, e *entry.Entry, base settle.ClaimsContext, asOfDay string) (bool, string) {
+	if e == nil || src == nil || !src.Active() {
+		return true, ""
+	}
+	rr := ReadingFromEntriesResolved(src, e.ID, []*entry.Entry{e}, base)
+	return resolvedReadingAllowedInSynthesis(rr, asOfDay)
+}
+
+// ColdClaimMemberAllowedInSynthesis evaluates the same synthesis predicate as
+// EntryAllowedInSynthesis directly against a pre-aggregated
+// entry.ColdClaimMember projection (zero cold segment I/O).
+func ColdClaimMemberAllowedInSynthesis(src *ClaimsSource, cm *entry.ColdClaimMember, base settle.ClaimsContext, asOfDay string) (bool, string) {
+	if cm == nil || src == nil || !src.Active() || cm.Dead || cm.CycleRef {
+		return true, ""
+	}
+	if cm.HotRefID != "" {
+		hid := strings.TrimSpace(cm.HotRefID)
+		var he *entry.Entry
+		if src.HotLookup != nil {
+			he = src.HotLookup(hid)
+		} else if src.Lookup != nil {
+			he = src.Lookup(hid)
+		}
+		if he != nil && he.Live() {
+			return EntryAllowedInSynthesis(src, he, base, asOfDay)
+		}
+		return true, ""
+	}
+	cid := strings.TrimSpace(cm.ID)
+	if cid != "" && src.HotLookup != nil {
+		if he := src.HotLookup(cid); he != nil && he.Live() {
+			return EntryAllowedInSynthesis(src, he, base, asOfDay)
+		}
+	}
+
+	ctx := base
+	ctx.Corrections = nil
+	ctx.KnownProjects, ctx.KnownProjectSet = mergeKnownProjectsForClaims(base, src)
+	ctx.MainSpaceNames, ctx.MainSpaceNameSet = mergeMainSpacesForClaims(base, src)
+	if len(src.TodoClosed) > 0 && len(ctx.TodoClosed) == 0 {
+		ctx.TodoClosed = src.TodoClosed
+	}
+	if ctx.ID == "" {
+		ctx.ID = cid
+	}
+	if ctx.Seed == nil {
+		ctx.Seed = cm.Seed
+	}
+
+	perEntryCorr := src.CorrectionsLoaded
+	groupOf := settle.DefaultCorrectionGroupID
+	if src.GroupOf != nil {
+		groupOf = src.GroupOf
+	}
+	selectCorr := func(entryID string) []settle.ClaimsCorrection {
+		if !perEntryCorr {
+			return nil
+		}
+		return settle.SelectClaimsCorrectionsWithAliases(src.Corrections, src.CorrectionIndex, entryID, groupOf, src.CarrierAliases)
+	}
+	var ownCorr []settle.ClaimsCorrection
+	if perEntryCorr && cid != "" {
+		ownCorr = selectCorr(cid)
+		ctx.Corrections = ownCorr
+	}
+	childCorr := func(entryID string) []settle.ClaimsCorrection {
+		if cid != "" && strings.TrimSpace(entryID) == cid {
+			return nil
+		}
+		return selectCorr(entryID)
+	}
+	var rawLookup func(string) *entry.Entry
+	if src.Lookup != nil {
+		rawLookup = func(entryID string) *entry.Entry {
+			return src.Lookup(strings.TrimSpace(entryID))
+		}
+	}
+	var rawHotLookup func(string) *entry.Entry
+	if src.HotLookup != nil {
+		rawHotLookup = func(entryID string) *entry.Entry {
+			return src.HotLookup(strings.TrimSpace(entryID))
+		}
+	}
+	member, ok := settle.BuildColdClaimMemberWithHotLookup(cm, rawLookup, rawHotLookup, childCorr, entry.ClaimBirthChannel)
+	if !ok {
+		return true, ""
+	}
+	rr := ResolvedReading{
+		Reading:             settle.ReadClaimsMembers([]settle.ClaimsMember{member}, ctx),
+		Corrections:         ownCorr,
+		PerEntryCorrections: perEntryCorr,
+	}
+	return resolvedReadingAllowedInSynthesis(rr, asOfDay)
 }
 
 // CheckSynthesisSources enforces the unified synthesis traceability rule under

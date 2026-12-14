@@ -129,6 +129,7 @@ func effectiveStandingProfile(opts ResidentOptions) string {
 
 type applicabilityRanked struct {
 	cand    Candidate
+	ck      candidateCoverageKey
 	tier    int    // 3=evidence_here (keep longest), 2=no_evidence_here, 1=primarily_elsewhere (evict first)
 	subtier int    // within tier 2: 1=same-system/unlocated (keep longer), 0=other-system (evict earlier)
 	tierKey string // YieldTier*
@@ -606,26 +607,20 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		}
 	}
 
-	// hardCover holds the confirmed-hard Step 0 rules and any auto-hard rule admitted
-	// in Step 1. ledgerHardCover contains only ledger-backed hard rules and is the
+	// hardCoverIdx holds the confirmed-hard Step 0 rules and any auto-hard rule admitted
+	// in Step 1. ledgerHardCoverIdx contains only ledger-backed hard rules and is the
 	// semantic cover set for non-ledger legacy overview hard contracts.
-	hardCover := append([]Candidate(nil), chosen...)
-	ledgerHardCover := make([]Candidate, 0, len(chosen))
+	hardCoverIdx := newStandingCoverageIndex(len(chosen))
+	ledgerHardCoverIdx := newStandingCoverageIndex(len(chosen))
 	for _, h := range chosen {
+		hk := newCandidateCoverageKey(h)
+		hardCoverIdx.addWithKey(h, &hk)
 		if h.FromLedger {
-			ledgerHardCover = append(ledgerHardCover, h)
+			ledgerHardCoverIdx.addWithKey(h, &hk)
 		}
 	}
-	identityCoverID := func(c Candidate, cover []Candidate) (string, bool) {
-		for _, h := range cover {
-			if sharesStandingIdentity(c, h) && h.ID != "" {
-				return h.ID, true
-			}
-		}
-		return "", false
-	}
-	coveredByHard := func(c Candidate) (string, bool) {
-		if len(hardCover) == 0 || c.IsConfirmedHard() {
+	coveredByHardWithKey := func(c Candidate, ck *candidateCoverageKey) (string, bool) {
+		if hardCoverIdx.len() == 0 || c.IsConfirmedHard() {
 			return "", false
 		}
 		// Pinned lines and every guardrail lane stay outside semantic hard-rule
@@ -639,18 +634,18 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			if c.FromLedger || !c.L1 {
 				// Ledger violation-promoted rules and fast L0 hard entries retain
 				// independent hard-budget accounting unless identity/lineage is explicit.
-				return identityCoverID(c, hardCover)
+				return hardCoverIdx.identityCoverIDWithKey(c, ck)
 			}
 			// Non-ledger L1 overview hard contracts (including legacy grandfathered
 			// ov:pattern entries) may duplicate a newer ledger hard rule in wording
 			// even when the ledger's CoveredIDs do not name the overview ID.
-			cov, covID := coveredByStanding(c, ledgerHardCover)
+			cov, covID := ledgerHardCoverIdx.coveredByWithKey(ck)
 			if !cov || covID == "" {
 				return "", false
 			}
 			return covID, true
 		}
-		cov, covID := coveredByStanding(c, hardCover)
+		cov, covID := hardCoverIdx.coveredByWithKey(ck)
 		if !cov || covID == "" {
 			return "", false
 		}
@@ -672,7 +667,8 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	ranked := make([]applicabilityRanked, 0, len(guardPool)+len(otherPool))
 	for _, pool := range [][]Candidate{guardPool, otherPool} {
 		for _, c := range pool {
-			if covID, ok := coveredByHard(c); ok {
+			ck := newCandidateCoverageKey(c)
+			if covID, ok := coveredByHardWithKey(c, &ck); ok {
 				markCovered(c, covID)
 				continue
 			}
@@ -686,6 +682,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			tier, subtier, tierKey := applicabilityEvictionTierWithFold(c, asOfDay, mainNames, cf, foldFn)
 			ranked = append(ranked, applicabilityRanked{
 				cand:    c,
+				ck:      ck,
 				tier:    tier,
 				subtier: subtier,
 				tierKey: tierKey,
@@ -700,8 +697,9 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 
 	remBudget := max(0, budget-usedBytes)
 	budgetFull := false
-	for _, r := range ranked {
-		if covID, ok := coveredByHard(r.cand); ok {
+	for i := range ranked {
+		r := &ranked[i]
+		if covID, ok := coveredByHardWithKey(r.cand, &r.ck); ok {
 			markCovered(r.cand, covID)
 			continue
 		}
@@ -722,9 +720,9 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			chosenIDs[r.cand.ID] = true
 		}
 		if r.cand.IsAutoHard() {
-			hardCover = append(hardCover, r.cand)
+			hardCoverIdx.addWithKey(r.cand, &r.ck)
 			if r.cand.FromLedger {
-				ledgerHardCover = append(ledgerHardCover, r.cand)
+				ledgerHardCoverIdx.addWithKey(r.cand, &r.ck)
 			}
 		}
 	}

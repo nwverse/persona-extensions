@@ -487,6 +487,9 @@ type State struct {
 
 	// readOnlyProjection is set on immutable CoW snapshots returned by Store.ReadProjection.
 	readOnlyProjection bool
+	// typeRenames lazily caches per-facet TypeDef rename maps on this State
+	// instance (pointer keeps State value-copyable; GC'd with State).
+	typeRenames *typeRenameCache
 }
 
 // IsProjection reports whether s is an immutable CoW snapshot returned by Store.ReadProjection.
@@ -869,6 +872,9 @@ func (s *State) init(now time.Time) {
 	}
 	if s.Types == nil {
 		s.Types = map[entry.Facet][]entry.TypeDef{}
+	}
+	if s.typeRenames == nil {
+		s.typeRenames = newTypeRenameCache()
 	}
 	if s.Contacts == nil {
 		s.Contacts = map[string]*entry.Contact{}

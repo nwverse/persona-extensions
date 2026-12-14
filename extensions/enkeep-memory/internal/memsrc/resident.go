@@ -847,6 +847,7 @@ func suppressGuardrailsByConfirmedHard(contPrimary, guardPool []Candidate) (kept
 	if len(confirmedHard) == 0 {
 		return guardPool, nil
 	}
+	hardIdx := newStandingCoverageIndexFromSlice(confirmedHard)
 	kept := make([]Candidate, 0, len(guardPool))
 	var suppressed map[string]string
 	for _, g := range guardPool {
@@ -854,13 +855,7 @@ func suppressGuardrailsByConfirmedHard(contPrimary, guardPool []Candidate) (kept
 			kept = append(kept, g)
 			continue
 		}
-		matchedHardID := ""
-		for _, h := range confirmedHard {
-			if sharesStandingIdentity(h, g) {
-				matchedHardID = h.ID
-				break
-			}
-		}
+		matchedHardID, _ := hardIdx.firstIdentityMatch(g)
 		if matchedHardID != "" {
 			if g.ID != "" {
 				if suppressed == nil {
@@ -1111,12 +1106,17 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 		guardrailSuppressedByHard = map[string]string{}
 	}
 	var allChosen []Candidate
+	allChosenIdx := newStandingCoverageIndex(len(cands))
+	addChosen := func(c Candidate) {
+		allChosen = append(allChosen, c)
+		allChosenIdx.add(c)
+	}
 
 	alike := func(c Candidate) bool {
+		if allChosenIdx.sharesIdentity(c) {
+			return true
+		}
 		for _, x := range allChosen {
-			if sharesStandingIdentity(x, c) {
-				return true
-			}
 			tx, tc := StripStandingTag(x.Text), StripStandingTag(c.Text)
 			if norm.Jaccard(tx, tc) >= sameRule {
 				return true
@@ -1176,7 +1176,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 			taken[c.ID] = true
 			chosenSlot[c.ID] = SlotBand0Hot
 			hotChosen = append(hotChosen, c)
-			allChosen = append(allChosen, c)
+			addChosen(c)
 		}
 
 		guardCap, guardMax := guardrailLimits(total)
@@ -1200,7 +1200,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 			taken[c.ID] = true
 			chosenSlot[c.ID] = SlotBand1Guardrail
 			guardChosen = append(guardChosen, c)
-			allChosen = append(allChosen, c)
+			addChosen(c)
 		}
 
 		rem := max(0, total-hotUsed-guardUsed)
@@ -1239,7 +1239,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 					continue
 				}
 				if checkCoverage {
-					if cov, _ := coveredByStanding(c, allChosen); cov {
+					if cov, _ := allChosenIdx.coveredBy(c); cov {
 						continue
 					}
 				}
@@ -1251,7 +1251,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				taken[c.ID] = true
 				chosenSlot[c.ID] = SlotBand1Profile
 				profChosen = append(profChosen, c)
-				allChosen = append(allChosen, c)
+				addChosen(c)
 			}
 		}
 
@@ -1265,7 +1265,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 					continue
 				}
 				if checkCoverage {
-					if cov, _ := coveredByStanding(c, allChosen); cov {
+					if cov, _ := allChosenIdx.coveredBy(c); cov {
 						continue
 					}
 				}
@@ -1305,7 +1305,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				taken[c.ID] = true
 				chosenSlot[c.ID] = slot
 				contChosen = append(contChosen, c)
-				allChosen = append(allChosen, c)
+				addChosen(c)
 			}
 		}
 
@@ -1319,7 +1319,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 					continue
 				}
 				if checkCoverage {
-					if cov, _ := coveredByStanding(c, allChosen); cov {
+					if cov, _ := allChosenIdx.coveredBy(c); cov {
 						continue
 					}
 				}
@@ -1343,7 +1343,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				taken[c.ID] = true
 				chosenSlot[c.ID] = SlotBand3Principle
 				princChosen = append(princChosen, c)
-				allChosen = append(allChosen, c)
+				addChosen(c)
 			}
 		}
 
@@ -1554,7 +1554,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 			taken[c.ID] = true
 			chosenSlot[c.ID] = SlotBand0Hot
 			hotChosen = append(hotChosen, c)
-			allChosen = append(allChosen, c)
+			addChosen(c)
 		}
 		if promotedFromStep0 {
 			remAlloc = scaleStandingBudget(alloc, hardNetUsed)
@@ -1589,7 +1589,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				taken[c.ID] = true
 				chosenSlot[c.ID] = SlotBand1Guardrail
 				guardChosen = append(guardChosen, c)
-				allChosen = append(allChosen, c)
+				addChosen(c)
 			}
 		}
 		fillGuardrailsV06(remAlloc.Cap1A)
@@ -1604,7 +1604,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 					continue
 				}
 				if checkCoverage {
-					if cov, _ := coveredByStanding(c, allChosen); cov {
+					if cov, _ := allChosenIdx.coveredBy(c); cov {
 						continue
 					}
 				}
@@ -1618,7 +1618,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				taken[c.ID] = true
 				chosenSlot[c.ID] = SlotBand1Profile
 				profChosen = append(profChosen, c)
-				allChosen = append(allChosen, c)
+				addChosen(c)
 			}
 		}
 		if profHasPrimary {
@@ -1631,7 +1631,9 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 		// Merge Step 0 confirmed-hard rules into contChosen head, allChosen, and lockedHard before Step 4.
 		if len(hardConfirmedChosen) > 0 {
 			contChosen = append(contChosen, hardConfirmedChosen...)
-			allChosen = append(allChosen, hardConfirmedChosen...)
+			for _, hc := range hardConfirmedChosen {
+				addChosen(hc)
+			}
 			refreshLockedHard()
 		}
 
@@ -1661,7 +1663,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 						continue
 					}
 					if checkCoverage {
-						if cov, _ := coveredByStanding(c, allChosen); cov {
+						if cov, _ := allChosenIdx.coveredBy(c); cov {
 							continue
 						}
 					}
@@ -1724,7 +1726,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 					taken[c.ID] = true
 					chosenSlot[c.ID] = slot
 					contChosen = append(contChosen, c)
-					allChosen = append(allChosen, c)
+					addChosen(c)
 				}
 			}
 			packPass(false)
@@ -1749,7 +1751,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 					continue
 				}
 				if checkCoverage {
-					if cov, _ := coveredByStanding(c, allChosen); cov {
+					if cov, _ := allChosenIdx.coveredBy(c); cov {
 						continue
 					}
 				}
@@ -1778,7 +1780,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				taken[c.ID] = true
 				chosenSlot[c.ID] = SlotBand3Principle
 				princChosen = append(princChosen, c)
-				allChosen = append(allChosen, c)
+				addChosen(c)
 			}
 		}
 		if princHasPrimary {
@@ -1859,7 +1861,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 		if hardID := suppressedByHard[c.ID]; hardID != "" {
 			return entry.ExitDispExcluded, entry.ExitReasonSupersededByHard, hardID
 		}
-		if cov, covID := coveredByStanding(c, allChosen); cov {
+		if cov, covID := allChosenIdx.coveredBy(c); cov {
 			return entry.ExitDispCoveredByStanding, "", covID
 		}
 		return entry.ExitDispRecallOnly, entry.ExitReasonBudgetFull, ""
@@ -1959,30 +1961,42 @@ func normalizeBaseLineageIDs(ids []string) []string {
 		return nil
 	}
 	out := make([]string, 0, len(ids))
-	for _, raw := range ids {
-		if b := baseLineageID(raw); b != "" && !slices.Contains(out, b) {
-			out = append(out, b)
+	if len(ids) <= 8 {
+		for _, raw := range ids {
+			if b := baseLineageID(raw); b != "" && !slices.Contains(out, b) {
+				out = append(out, b)
+			}
 		}
+		return out
+	}
+	seen := make(map[string]struct{}, len(ids))
+	for _, raw := range ids {
+		b := baseLineageID(raw)
+		if b == "" {
+			continue
+		}
+		if _, dup := seen[b]; dup {
+			continue
+		}
+		seen[b] = struct{}{}
+		out = append(out, b)
 	}
 	return out
 }
 
 func candidateLineageIDs(c Candidate) []string {
-	out := make([]string, 0, 2+len(c.CoveredIDs)+len(c.EvidenceIDs))
-	add := func(raw string) {
-		if b := baseLineageID(raw); b != "" && !slices.Contains(out, b) {
-			out = append(out, b)
-		}
+	var baseID, baseLedgerRef string
+	if c.ID != "" {
+		baseID = baseLineageID(c.ID)
 	}
-	add(c.ID)
-	add(c.LedgerRef)
-	for _, id := range c.CoveredIDs {
-		add(id)
+	if c.LedgerRef != "" {
+		baseLedgerRef = baseLineageID(c.LedgerRef)
 	}
-	for _, id := range c.EvidenceIDs {
-		add(id)
+	var covIDs []string
+	if len(c.CoveredIDs) > 0 {
+		covIDs = normalizeBaseLineageIDs(c.CoveredIDs)
 	}
-	return out
+	return buildCandidateLineageIDs(baseID, baseLedgerRef, covIDs, c.EvidenceIDs)
 }
 
 // hotSlotDuplicate reports whether a candidate is another wording or projection of a correction already
@@ -3267,19 +3281,14 @@ func coverLive(st *store.State, e *entry.Entry) bool {
 // GroupOf is the class an entry's line counts towards in the standing set: its facet and its type as the type table
 // names it now (a renamed type under its new name); "" without a type.
 func GroupOf(st *store.State, e *entry.Entry) string {
-	name := strings.TrimSpace(e.Type)
-	if name == "" {
+	if e == nil {
 		return ""
 	}
-	for i := 0; i < 8 && st != nil; i++ {
-		q := norm.Q(name)
-		j := slices.IndexFunc(st.Types[e.Facet], func(t entry.TypeDef) bool { return norm.Q(t.Name) == q })
-		if j < 0 || st.Types[e.Facet][j].Renamed == "" {
-			break
-		}
-		name = st.Types[e.Facet][j].Renamed
+	resolved, ok := st.ResolveTypeGroup(e.Facet, e.Type)
+	if !ok {
+		return ""
 	}
-	return string(e.Facet) + ":" + norm.Q(name)
+	return string(e.Facet) + ":" + resolved
 }
 
 // Quote is a line of the user's own words behind e, for recall on demand ("原话：「…」（day）"); "" when it rests on

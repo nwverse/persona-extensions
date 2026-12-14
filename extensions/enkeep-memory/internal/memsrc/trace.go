@@ -1585,13 +1585,14 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 	for _, tr := range resTraces {
 		addTrace(tr)
 	}
+	chosenIdx := newStandingCoverageIndexFromSlice(chosen)
 	for _, tr := range preTraces {
 		if tr.ExcludeReason == entry.ExitReasonBudgetFull {
 			if probe, ok := preProbes[tr.ID]; ok {
 				if len(effOpts.Tombstones) > 0 && matchesLineageTombstone(probe, effOpts.Tombstones) {
 					tr.Disposition = entry.ExitDispExcluded
 					tr.ExcludeReason = entry.ExitReasonDemotedByCounter
-				} else if cov, covID := coveredByStanding(probe, chosen); cov {
+				} else if cov, covID := chosenIdx.coveredBy(probe); cov {
 					tr.Disposition = entry.ExitDispCoveredByStanding
 					tr.CoveredBy = covID
 					tr.ExcludeReason = ""
@@ -1610,7 +1611,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		if _, exists := byID[e.ID]; exists {
 			continue
 		}
-		addTrace(classifyExcludedL0Trace(st, e, chosen, effOpts))
+		addTrace(classifyExcludedL0Trace(st, e, chosenIdx, effOpts))
 	}
 
 	outTraces := make([]entry.ExitTraceItem, 0, len(order))
@@ -1620,7 +1621,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 	return chosen, outTraces
 }
 
-func classifyExcludedL0Trace(st *store.State, e *entry.Entry, chosen []Candidate, opts CompileOptions) entry.ExitTraceItem {
+func classifyExcludedL0Trace(st *store.State, e *entry.Entry, chosenIdx *standingCoverageIndex, opts CompileOptions) entry.ExitTraceItem {
 	kind := TraceKindEntry
 	if entry.IsGuardrailExempt(e) {
 		kind = TraceKindGuardrail
@@ -1695,7 +1696,7 @@ func classifyExcludedL0Trace(st *store.State, e *entry.Entry, chosen []Candidate
 			Disposition: entry.ExitDispExcluded, ExcludeReason: entry.ExitReasonDemotedByCounter,
 		}
 	}
-	if cov, covID := coveredByStanding(probe, chosen); cov {
+	if cov, covID := chosenIdx.coveredBy(probe); cov {
 		return entry.ExitTraceItem{
 			ID: e.ID, Kind: kind, Text: preview,
 			Disposition: entry.ExitDispCoveredByStanding, CoveredBy: covID,
