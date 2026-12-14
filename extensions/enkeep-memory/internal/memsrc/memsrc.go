@@ -995,10 +995,10 @@ type cachedTagResult struct {
 // within one immutable large snapshot *store.State (len(st.Entries) > smallStateFingerprintMax).
 // Cleared by ClearPagePoolCache() and replaced automatically on snapshot switch.
 var backfillTagsCache struct {
-	mu       sync.RWMutex
-	gen      uint64
-	st       *store.State
-	vals     map[*entry.Entry]cachedTagResult
+	mu        sync.RWMutex
+	gen       uint64
+	st        *store.State
+	vals      map[*entry.Entry]cachedTagResult
 	catIntern map[string][]string
 	strIntern map[string]string
 }

@@ -891,8 +891,8 @@ func claimsReadingCacheKey(src *ClaimsSource, id string, entries []*entry.Entry,
 // names, deployment main space names, closed to-do dates, and optional active
 // side-by-side contradiction pairs.
 type ClaimsSource struct {
-	Mode               string
-	Lookup             func(id string) *entry.Entry
+	Mode   string
+	Lookup func(id string) *entry.Entry
 	// HotLookup is an optional zero-I/O hot-tier-only lookup paired with
 	// MemberSummary.ColdClaims so pre-aggregated containers resolve without
 	// opening or scanning cold segment files.

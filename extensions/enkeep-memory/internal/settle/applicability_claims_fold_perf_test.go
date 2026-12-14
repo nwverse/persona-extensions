@@ -626,7 +626,7 @@ func TestFoldForWireOnlineVsFullSelfCheckParity(t *testing.T) {
 	// Inexact false-positive / false-negative counterexamples.
 	// (a) Expired space-qualified limited group -> no FoldInexactSameNameProject.
 	rExpiredSpaceLim := ReadClaims(buildClaims(t, obsSpec{
-		key: entry.ClaimKey{Ss: entry.ClaimStated, D: true, R: entry.ReachProject, T: &entry.ClaimTime{U: "2026-12-10"}},
+		key:  entry.ClaimKey{Ss: entry.ClaimStated, D: true, R: entry.ReachProject, T: &entry.ClaimTime{U: "2026-12-10"}},
 		unit: "chats/synth-expsl", day: "2026-12-01",
 		rows: []entry.ClaimCoord{{S: "S1", Sp: "space-a", Ws: "project-p1", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
 	}), ClaimsContext{ID: "synth-exp-space-lim", KnownProjects: []string{"project-p1"}})

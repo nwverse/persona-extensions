@@ -365,7 +365,7 @@ func TestRecordingUnitAllDayFactSurvivesSettleAsCandidate(t *testing.T) {
 		"timeline": [{"from": "09:30", "to": "10:15", "kind": "outside", "title": "Queue review", "points": [%q]}]
 	}`, allDayGateClaim)
 	kb := &syntheticKB{
-		owner:   wire.KBOwner{Name: "Psi Synthex"},
+		owner: wire.KBOwner{Name: "Psi Synthex"},
 		details: map[string]wire.KBDetail{
 			"recordings/" + recID: {
 				Kind:  "recordings",

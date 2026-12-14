@@ -47,7 +47,7 @@ func seedStartupFixtureDir(t *testing.T) string {
 		First:     "2026-11-20",
 		Last:      "2026-11-30",
 		Count:     3,
-		Evidence:  []entry.Evidence{{
+		Evidence: []entry.Evidence{{
 			Source: entry.SrcChat,
 			Ref:    "chats/greenhouse-log",
 			Day:    "2026-11-30",

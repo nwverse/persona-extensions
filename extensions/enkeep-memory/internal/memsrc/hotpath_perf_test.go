@@ -68,7 +68,7 @@ func refRecentExplicitCorrectionRecall(st *store.State, e *entry.Entry, today st
 func TestRecentExplicitCorrectionRecallOrderEquivalence(t *testing.T) {
 	const today = "2026-12-10"
 	st := &store.State{
-		Entries:      map[string]*entry.Entry{},
+		Entries: map[string]*entry.Entry{},
 		SeenSessions: map[string]*store.SeenSession{
 			"bench/auto-cron": {SessionClass: entry.SessionScheduled, ByPersona: true},
 		},
@@ -330,18 +330,18 @@ func TestBuildPoolBaseAndHotPaginationScalePerf(t *testing.T) {
 		}
 		projName := fmt.Sprintf("Botanical-Bay-%04d", i%numNodes)
 		st.S.Entries[id] = &entry.Entry{
-			ID:       id,
-			Facet:    facet,
-			Grain:    entry.Action,
-			Type:     typ,
-			Text:     fmt.Sprintf("Inspect irrigation manifold and bench drainage in %s", projName),
-			Object:   projName,
-			Status:   entry.Stable,
-			Origin:   entry.Behavior,
-			Tagged:   true,
-			First:    "2026-11-01",
-			Last:     asOf,
-			Count:    2,
+			ID:     id,
+			Facet:  facet,
+			Grain:  entry.Action,
+			Type:   typ,
+			Text:   fmt.Sprintf("Inspect irrigation manifold and bench drainage in %s", projName),
+			Object: projName,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Tagged: true,
+			First:  "2026-11-01",
+			Last:   asOf,
+			Count:  2,
 			Evidence: []entry.Evidence{{
 				Source: entry.SrcChat,
 				Ref:    fmt.Sprintf("chats/bay-%d", i%13),

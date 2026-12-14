@@ -148,14 +148,14 @@ type EntryLookupCache struct {
 	maxMisses         int
 	stripInlineQuotes bool
 
-	mu        sync.Mutex
-	closed    atomic.Bool
-	hits      map[string]*entryLookupLRUNode
-	hitHead   *entryLookupLRUNode
-	hitTail   *entryLookupLRUNode
-	misses    map[string]*entryLookupMissNode
-	missHead  *entryLookupMissNode
-	missTail  *entryLookupMissNode
+	mu       sync.Mutex
+	closed   atomic.Bool
+	hits     map[string]*entryLookupLRUNode
+	hitHead  *entryLookupLRUNode
+	hitTail  *entryLookupLRUNode
+	misses   map[string]*entryLookupMissNode
+	missHead *entryLookupMissNode
+	missTail *entryLookupMissNode
 }
 
 // NewEntryLookupCache creates a pass-scoped hot+cold lookup cache owning its

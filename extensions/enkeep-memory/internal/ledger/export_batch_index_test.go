@@ -33,7 +33,7 @@ func buildParityFixture() (*State, *store.State, string) {
 		LedgerRef: "lr-hard-confirmed",
 		First:     "2026-10-01",
 		Last:      "2026-12-08",
-		Evidence:  []entry.Evidence{{
+		Evidence: []entry.Evidence{{
 			Source: entry.SrcChat,
 			Ref:    "chats/garden-a",
 			Day:    "2026-12-08",
@@ -51,7 +51,7 @@ func buildParityFixture() (*State, *store.State, string) {
 		LedgerRef: "lr-active-schemea",
 		First:     "2026-11-01",
 		Last:      "2026-12-09",
-		Evidence:  []entry.Evidence{
+		Evidence: []entry.Evidence{
 			{Source: entry.SrcChat, Ref: "chats/bench-1", Day: "2026-11-05", Who: entry.WhoSelf, Quote: "Check nozzle pressure first"},
 			{Source: entry.SrcAsk, Ref: "mail/nursery-2", Day: "2026-11-19", Who: entry.WhoSelf, Quote: "Do not mist without checking pressure"},
 			{Source: entry.SrcChat, Ref: "docs/shed-3", Day: "2026-12-03", Who: entry.WhoSelf, Quote: "Always check pressure before misting"},
@@ -67,7 +67,7 @@ func buildParityFixture() (*State, *store.State, string) {
 		LedgerRef: "lr-core-profile",
 		First:     "2026-11-02",
 		Last:      "2026-12-05",
-		Evidence:  []entry.Evidence{
+		Evidence: []entry.Evidence{
 			{Source: entry.SrcChat, Ref: "chats/notes-1", Day: "2026-11-02", Who: entry.WhoSelf, Quote: "I keep hand-drawn botanical notebooks"},
 			{Source: entry.SrcAsk, Ref: "mail/notes-2", Day: "2026-11-16", Who: entry.WhoSelf, Quote: "Hand-drawn notebooks suit me best"},
 			{Source: entry.SrcChat, Ref: "docs/notes-3", Day: "2026-12-05", Who: entry.WhoSelf, Quote: "Prefer paper notebooks to spreadsheets"},
@@ -83,7 +83,7 @@ func buildParityFixture() (*State, *store.State, string) {
 		LedgerRef: "lr-workflow-stale",
 		First:     "2026-08-01",
 		Last:      "2026-09-10",
-		Evidence:  []entry.Evidence{
+		Evidence: []entry.Evidence{
 			{Source: entry.SrcChat, Ref: "chats/lib-1", Day: "2026-08-05", Who: entry.WhoSelf, Quote: "Sort by call number first"},
 			{Source: entry.SrcAsk, Ref: "mail/lib-2", Day: "2026-08-20", Who: entry.WhoSelf, Quote: "Always sort returned books first"},
 			{Source: entry.SrcChat, Ref: "docs/lib-3", Day: "2026-09-10", Who: entry.WhoSelf, Quote: "Sort call numbers before shelving"},
@@ -100,7 +100,7 @@ func buildParityFixture() (*State, *store.State, string) {
 		Flags:     []string{entry.FlagOpsRunbook},
 		First:     "2026-11-10",
 		Last:      "2026-12-04",
-		Evidence:  []entry.Evidence{{
+		Evidence: []entry.Evidence{{
 			Source: entry.SrcChat,
 			Ref:    "chats/tools-1",
 			Day:    "2026-12-04",
@@ -123,7 +123,7 @@ func buildParityFixture() (*State, *store.State, string) {
 		Flags:     []string{"durable"},
 		First:     "2026-12-07",
 		Last:      "2026-12-08",
-		Evidence:  []entry.Evidence{{
+		Evidence: []entry.Evidence{{
 			Source:    entry.SrcChat,
 			Ref:       "chats/pottery-1",
 			Day:       "2026-12-08",
@@ -146,7 +146,7 @@ func buildParityFixture() (*State, *store.State, string) {
 		LedgerRef: "lr-scoped-proposed",
 		First:     "2026-11-10",
 		Last:      "2026-12-01",
-		Evidence:  []entry.Evidence{
+		Evidence: []entry.Evidence{
 			{Source: entry.SrcChat, Ref: "chats/arch-1", Day: "2026-11-10", Who: entry.WhoSelf, Quote: "Stamp cards in blue ink"},
 			{Source: entry.SrcChat, Ref: "chats/arch-2", Day: "2026-12-01", Who: entry.WhoSelf, Quote: "Use blue ink in archive wing"},
 		},
@@ -215,7 +215,7 @@ func buildParityFixture() (*State, *store.State, string) {
 	}
 	ls.Rules["lr-active-schemea"] = &LedgerRule{
 		ID: "lr-active-schemea", Kind: KindRule, Scope: "global", Polarity: PolarityCheck,
-		Text: "Always double-check watering nozzle pressure before misting seedlings",
+		Text:   "Always double-check watering nozzle pressure before misting seedlings",
 		Status: StatusActive, Origin: OriginExtracted, EvidenceCount: 3,
 		FirstSeen: "2026-11-05", LastEvidenceAt: "2026-12-09",
 		PermissionPolarity: PermissionRestrictOrVerify,
@@ -223,56 +223,56 @@ func buildParityFixture() (*State, *store.State, string) {
 	}
 	ls.Rules["lr-core-profile"] = &LedgerRule{
 		ID: "lr-core-profile", Kind: KindRule, Scope: "global",
-		Text: "Prefers hand-drawn botanical notebooks over spreadsheets",
+		Text:   "Prefers hand-drawn botanical notebooks over spreadsheets",
 		Status: StatusActive, Origin: OriginExtracted, EvidenceCount: 3,
 		FirstSeen: "2026-11-02", LastEvidenceAt: "2026-12-05",
 		PermissionPolarity: PermissionNeutral,
 	}
 	ls.Rules["lr-workflow-stale"] = &LedgerRule{
 		ID: "lr-workflow-stale", Kind: KindRule, Scope: "global",
-		Text: "Sort returned library books by call number before shelving",
+		Text:   "Sort returned library books by call number before shelving",
 		Status: StatusActive, Origin: OriginExtracted, EvidenceCount: 3,
 		FirstSeen: "2026-08-05", LastEvidenceAt: "2026-09-10",
 		PermissionPolarity: PermissionRestrictOrVerify,
 	}
 	ls.Rules["lr-env-proc"] = &LedgerRule{
 		ID: "lr-env-proc", Kind: KindRule, Scope: "global",
-		Text: "Run brew update on the workshop shed laptop before printing labels",
+		Text:   "Run brew update on the workshop shed laptop before printing labels",
 		Status: StatusActive, Origin: OriginExtracted, EvidenceCount: 1,
 		FirstSeen: "2026-11-10", LastEvidenceAt: "2026-12-04",
 		PermissionPolarity: PermissionRestrictOrVerify,
 	}
 	ls.Rules["lr-hot-proposed"] = &LedgerRule{
 		ID: "lr-hot-proposed", Kind: KindRule, Scope: "global", Polarity: PolarityCheck,
-		Text: "Never stack wet clay pots without felt spacers between rims",
+		Text:   "Never stack wet clay pots without felt spacers between rims",
 		Status: StatusProposed, Origin: OriginExtracted, EvidenceCount: 1,
 		FirstSeen: "2026-12-08", LastEvidenceAt: "2026-12-08",
 		PermissionPolarity: PermissionRestrictOrVerify,
 	}
 	ls.Rules["lr-scoped-proposed"] = &LedgerRule{
 		ID: "lr-scoped-proposed", Kind: KindRule, Scope: "project:botanical-archive",
-		Text: "Stamp borrowing cards in blue ink inside the archive wing",
+		Text:   "Stamp borrowing cards in blue ink inside the archive wing",
 		Status: StatusProposed, Origin: OriginExtracted, EvidenceCount: 2,
 		FirstSeen: "2026-11-10", LastEvidenceAt: "2026-12-01",
 		PermissionPolarity: PermissionRestrictOrVerify,
 	}
 	ls.Rules["lr-v07-synth"] = &LedgerRule{
 		ID: "lr-v07-synth", Kind: KindRule, Scope: "global",
-		Text: "Always dry culinary herbs in shaded racks with gentle airflow",
+		Text:   "Always dry culinary herbs in shaded racks with gentle airflow",
 		Status: StatusActive, Origin: OriginOverviewSynth, BoundClasses: []string{"e-v07-class"},
 		EvidenceCount: 3, FirstSeen: "2026-11-04", LastEvidenceAt: "2026-12-02",
 		PermissionPolarity: PermissionRestrictOrVerify,
 	}
 	ls.Rules["lr-winner"] = &LedgerRule{
 		ID: "lr-winner", Kind: KindRule, Scope: "global",
-		Text: "Confirm watering schedule before leaving greenhouse unattended",
+		Text:   "Confirm watering schedule before leaving greenhouse unattended",
 		Status: StatusActive, Origin: OriginUserAuthored, ConfirmedBy: "user",
 		SupersedesRuleID: "lr-loser", EvidenceCount: 2, FirstSeen: "2026-12-01", LastEvidenceAt: "2026-12-09",
 		PermissionPolarity: PermissionRestrictOrVerify,
 	}
 	ls.Rules["lr-loser"] = &LedgerRule{
 		ID: "lr-loser", Kind: KindRule, Scope: "global",
-		Text: "Use default watering schedule when greenhouse is unattended",
+		Text:   "Use default watering schedule when greenhouse is unattended",
 		Status: StatusActive, Origin: OriginUserAuthored, ConfirmedBy: "user",
 		EvidenceCount: 1, FirstSeen: "2026-11-01", LastEvidenceAt: "2026-11-15",
 		PermissionPolarity: PermissionRestrictOrVerify,
@@ -280,7 +280,7 @@ func buildParityFixture() (*State, *store.State, string) {
 	// Self-superseding edge case: must NOT set DemotedByConflict=true.
 	ls.Rules["lr-self-sup"] = &LedgerRule{
 		ID: "lr-self-sup", Kind: KindRule, Scope: "global",
-		Text: "Keep garden twine coiled in the dry drawer",
+		Text:   "Keep garden twine coiled in the dry drawer",
 		Status: StatusActive, Origin: OriginUserAuthored, ConfirmedBy: "user",
 		SupersedesRuleID: "lr-self-sup", EvidenceCount: 1, FirstSeen: "2026-11-20", LastEvidenceAt: "2026-12-01",
 		PermissionPolarity: PermissionRestrictOrVerify,
@@ -288,7 +288,7 @@ func buildParityFixture() (*State, *store.State, string) {
 	}
 	ls.Rules["lr-tombstoned"] = &LedgerRule{
 		ID: "lr-tombstoned", Kind: KindRule, Scope: "global",
-		Text: "Deprecated rule about soaking cedar stakes overnight",
+		Text:   "Deprecated rule about soaking cedar stakes overnight",
 		Status: StatusActive, Origin: OriginExtracted, EvidenceCount: 2,
 		FirstSeen: "2026-11-01", LastEvidenceAt: "2026-12-01",
 		PermissionPolarity: PermissionRestrictOrVerify,
@@ -497,7 +497,7 @@ func TestExportScale500Rules10000EntriesPerformance(t *testing.T) {
 			LedgerRef: ref,
 			First:     "2026-11-01",
 			Last:      "2026-12-08",
-			Evidence:  []entry.Evidence{{
+			Evidence: []entry.Evidence{{
 				Source: entry.SrcChat,
 				Ref:    fmt.Sprintf("chats/shelf-%d", i%17),
 				Day:    "2026-12-08",

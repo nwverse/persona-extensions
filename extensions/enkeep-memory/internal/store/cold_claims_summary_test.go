@@ -127,7 +127,7 @@ func TestColdClaimsSummaryRetierFullAndStreaming(t *testing.T) {
 	}
 	coldExpired := &entry.Entry{
 		ID: "synth-cold-expired", Facet: entry.Workflow, Grain: entry.Action, Status: entry.Retired,
-		Vt: &entry.ValidTime{F: "2026-01-01", T: "2026-06-01"},
+		Vt:   &entry.ValidTime{F: "2026-01-01", T: "2026-06-01"},
 		Text: "Expired cold leaf", First: oldDay, Last: oldDay, Count: 1,
 	}
 
@@ -144,15 +144,15 @@ func TestColdClaimsSummaryRetierFullAndStreaming(t *testing.T) {
 	}
 	hotEmptyOnlyDangling := &entry.Entry{
 		ID: "synth-hot-dangling-only", Facet: entry.Workflow, Grain: entry.Class, Status: entry.Stable,
-		Text: "Hot container whose only non-hot member does not exist",
+		Text:    "Hot container whose only non-hot member does not exist",
 		Members: []string{"synth-nonexistent-member"},
-		First: asOf, Last: asOf, Count: 1,
+		First:   asOf, Last: asOf, Count: 1,
 	}
 	hotAllHot := &entry.Entry{
 		ID: "synth-hot-all-hot", Facet: entry.Workflow, Grain: entry.Class, Status: entry.Stable,
-		Text: "Hot container with exclusively live hot members",
+		Text:    "Hot container with exclusively live hot members",
 		Members: []string{hotTargetLeaf.ID},
-		First: asOf, Last: asOf, Count: 1,
+		First:   asOf, Last: asOf, Count: 1,
 	}
 
 	for _, e := range []*entry.Entry{
@@ -254,9 +254,9 @@ func TestColdClaimsSummaryRetierFullAndStreaming(t *testing.T) {
 	reopened.Lock()
 	reopened.PutNewEntry(&entry.Entry{
 		ID: "synth-hot-streamed", Facet: entry.Workflow, Grain: entry.Class, Status: entry.Stable,
-		Text: "Container added before streaming retier",
+		Text:    "Container added before streaming retier",
 		Members: []string{coldMergedToCold.ID, coldDepth2.ID},
-		First: asOf, Last: asOf, Count: 2,
+		First:   asOf, Last: asOf, Count: 2,
 	})
 	if err := reopened.RetierStreaming(asOf); err != nil {
 		t.Fatalf("streaming Retier: %v", err)
