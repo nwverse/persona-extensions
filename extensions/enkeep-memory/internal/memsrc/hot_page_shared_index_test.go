@@ -232,7 +232,7 @@ func TestEnrichUserOwnedSubjectsParityWithRegex(t *testing.T) {
 
 	samples := []string{
 		"Run -foo_bar.v2 and --ab and 12345 on staging-node-01 with API and JSON!",
-		"安排 Agent 派活前先更新 STATE.md 并做门禁验收汇报",
+		"安排 Agent 派活前先更新 STATE.md 并做编译验收汇报",
 		"Plan Mode 开工后评审分歧并记录独立判断，禁止泄露 token 密钥",
 		"Pure Chinese text without ASCII identifiers: 仅检查中文匹配与标点",
 		"__leading_under -dash-start .dot.start x1 x12 a.b a_b_c THE And FoR",

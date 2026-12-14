@@ -1510,21 +1510,41 @@ var (
 		"ttl": true, "api": true, "cli": true, "url": true, "pdf": true, "json": true, "md": true,
 	}
 	uoOccasions = []struct {
-		cues []string // pre-lowercased cues matching strings.ToLower(body)
+		cues []string
 		tags []string
 	}{
-		{cues: []string{"派活", "派发", "派 agent", "安排 agent", "主管", "task_plan", "agent_start", "agent_send", "conversation_send"}, tags: []string{"派活", "dispatch"}},
+		{cues: []string{"派活", "派发", "派 Agent", "安排 Agent", "主管", "task_plan", "agent_start", "agent_send", "conversation_send"}, tags: []string{"派活", "dispatch"}},
 		{cues: []string{"汇报", "交付", "结论", "摘要", "进展", "耗时", "时间戳"}, tags: []string{"汇报", "report"}},
 		{cues: []string{"提问", "追问", "请示", "确认", "待定", "选项", "大白话", "授权卡", "卡片"}, tags: []string{"提问", "ask"}},
-		{cues: []string{"开工", "执行", "plan mode", "大纲", "框架", "方案"}, tags: []string{"开工", "task"}},
+		{cues: []string{"开工", "执行", "Plan Mode", "大纲", "框架", "方案"}, tags: []string{"开工", "task"}},
 		{cues: []string{"验收", "核实", "核对", "源头", "门禁", "测试", "编译"}, tags: []string{"验收", "门禁"}},
 		{cues: []string{"排期", "估时间", "工期", "估计交付"}, tags: []string{"排期", "估时间"}},
 		{cues: []string{"密钥", "凭据", "token", "密码管理器", "password manager", "secret_env"}, tags: []string{"密钥", "凭据"}},
 		{cues: []string{"配置", "升级", "回滚", "镜像", "备份"}, tags: []string{"配置", "升级"}},
-		{cues: []string{"待办", "todo_complete", "state.md"}, tags: []string{"待办"}},
+		{cues: []string{"待办", "todo_complete", "STATE.md"}, tags: []string{"待办"}},
 		{cues: []string{"飞书", "云文档", "多维表格"}, tags: []string{"飞书"}},
 		{cues: []string{"评审", "质疑", "分歧", "独立判断"}, tags: []string{"评审", "review"}},
 	}
+	uoOccasionsLower = func() []struct {
+		cues []string
+		tags []string
+	} {
+		out := make([]struct {
+			cues []string
+			tags []string
+		}, len(uoOccasions))
+		for i, r := range uoOccasions {
+			cues := make([]string, len(r.cues))
+			for j, c := range r.cues {
+				cues[j] = strings.ToLower(c)
+			}
+			out[i] = struct {
+				cues []string
+				tags []string
+			}{cues: cues, tags: r.tags}
+		}
+		return out
+	}()
 )
 
 func isUOIdentStart(b byte) bool {
@@ -1581,12 +1601,13 @@ func enrichUserOwnedSubjects(body string, add func(string)) {
 	}
 	lowBody := body
 	for i := 0; i < len(body); i++ {
-		if body[i] >= 'A' && body[i] <= 'Z' {
+		c := body[i]
+		if (c >= 'A' && c <= 'Z') || (c == 0xe2 && i+2 < len(body) && body[i+1] == 0x84 && body[i+2] == 0xaa) {
 			lowBody = strings.ToLower(body)
 			break
 		}
 	}
-	for _, r := range uoOccasions {
+	for _, r := range uoOccasionsLower {
 		for _, cue := range r.cues {
 			if strings.Contains(lowBody, cue) {
 				for _, t := range r.tags {

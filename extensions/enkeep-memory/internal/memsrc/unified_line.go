@@ -1002,7 +1002,7 @@ func rawFoldCanReconstructFromPalette(ws *wirePoolState, baseIdx int, id string,
 		return false
 	}
 	wa := ws.palette[code-1]
-	var gotWhereMode settle.WireMode
+	var gotWhereMode string
 	if wa.where != nil {
 		gotWhereMode = wa.where.Mode
 	}

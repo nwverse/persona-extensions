@@ -47,7 +47,7 @@ func makeSyntheticClaimGroupReading(idx int) ClaimGroupReading {
 		},
 		App: Applicability{
 			ID: fmt.Sprintf("app-%03d", idx),
-			Place: PlaceReading{
+			Place: PlaceApplicability{
 				Value:           TriLimited,
 				LimitedTo:       []Place{{System: SystemPersona, Project: fmt.Sprintf("project-synth-%02d", idx%7)}},
 				UsedAt:          []Place{{System: SystemPersona, Space: "main"}},
@@ -58,7 +58,7 @@ func makeSyntheticClaimGroupReading(idx int) ClaimGroupReading {
 				SystemUnknown:   idx%13 == 0,
 				Basis:           []string{"stated"},
 			},
-			Actor: ActorReading{
+			Actor: ActorApplicability{
 				Value:      TriLimited,
 				LimitedTo:  []ActorRole{ActorMain},
 				SeenAt:     []ActorRole{ActorMain},
@@ -67,7 +67,7 @@ func makeSyntheticClaimGroupReading(idx int) ClaimGroupReading {
 				ExcludeAll: idx%17 == 0,
 				Basis:      []string{"role"},
 			},
-			Time: TimeReading{
+			Time: TimeApplicability{
 				Value:        TriLimited,
 				Vt:           &entry.ValidTime{F: "2026-01-01", T: "2026-12-31", P: "day", B: "stated"},
 				TodoEnd:      &TodoEndRef{TodoID: fmt.Sprintf("todo-%02d", idx%5), ResolvedAt: ""},
