@@ -1926,15 +1926,27 @@ func foldForWire(r ClaimsReading, corrections []ClaimsCorrection, now string, hu
 		foldWhenFull(&w, live, corrections, now)
 		claimsFoldSelfCheck(&w, r, corrections, now)
 	} else {
-		foldWhen(&w, live, corrections, now)
+		var rCtx *claimsEvalCtx
+		getRCtx := func() *claimsEvalCtx {
+			if rCtx == nil {
+				rCtx = newClaimsEvalCtx(r)
+			}
+			return rCtx
+		}
+		getLiveCtx := func() *claimsEvalCtx {
+			if len(live.Groups) == len(r.Groups) {
+				return getRCtx()
+			}
+			return newClaimsEvalCtx(live)
+		}
+		foldWhenWithCtx(&w, live, corrections, now, getLiveCtx)
 		if !isDefaultWireUsedNodeFn() {
 			claimsFoldSelfCheck(&w, r, corrections, now)
 		} else {
 			if hubReincluded && len(w.Where.Reincluded) > 0 {
-				ctx := newClaimsEvalCtx(r)
-				claimsFoldNarrowCheck(&w, ctx, corrections, now)
+				claimsFoldNarrowCheck(&w, getRCtx(), corrections, now)
 			}
-			claimsFoldAnalyticalInexact(&w, r, live, corrections, now)
+			claimsFoldAnalyticalInexact(&w, r, live, corrections, now, getRCtx)
 		}
 	}
 	sort.Strings(w.Inexact)
@@ -2685,6 +2697,10 @@ func claimHasGuaranteedCountingGroup(r ClaimsReading) bool {
 // unique-coordinate UsedAt places and non-explicit actor roles into minimal
 // distinguishing sets while preserving exact Deadlines output when windows differ.
 func foldWhen(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrection, now string) {
+	foldWhenWithCtx(w, r, corrections, now, func() *claimsEvalCtx { return newClaimsEvalCtx(r) })
+}
+
+func foldWhenWithCtx(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrection, now string, getCtx func() *claimsEvalCtx) {
 	hasLimited := false
 	hasUnlimited := false
 	hasUnstated := false
@@ -2708,7 +2724,7 @@ func foldWhen(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrect
 			return
 		}
 	}
-	ctx := newClaimsEvalCtx(r)
+	ctx := getCtx()
 	plan := buildDistinguishingPlacePlan(ctx, corrections, now, nil)
 	actors := claimsDistinguishingActors(r)
 	var countsBuf []bool
@@ -3096,12 +3112,6 @@ func hubCoverDepth(n WirePlace, f SessionFacts, sess hubNode, mainNames map[stri
 		return hubFinest(rn.coords)
 	}
 	return -1
-}
-
-// wireWithoutExclusions is w with no excluded or reincluded node.
-func wireWithoutExclusions(w WireApplicability) WireApplicability {
-	w.Where.Excluded, w.Where.Reincluded = nil, nil
-	return w
 }
 
 // mainNamedDepth is how specifically a node one level name covers the main
@@ -3601,98 +3611,6 @@ var defaultWireUsedNodePtr = reflect.ValueOf(wireUsedNode).Pointer()
 
 func isDefaultWireUsedNodeFn() bool {
 	return wireUsedNodeFn != nil && reflect.ValueOf(wireUsedNodeFn).Pointer() == defaultWireUsedNodePtr
-}
-
-func placeSingleCoordBelowSystem(p Place) bool {
-	c := placeCoords(p)
-	if c[0] != SystemPersona {
-		return false
-	}
-	nonEmpty := 0
-	for i := 1; i <= 3; i++ {
-		if c[i] != "" {
-			nonEmpty++
-		}
-	}
-	return nonEmpty <= 1
-}
-
-// claimsFoldSelfCheckTrivial reports whether a freshly folded single-live-group
-// block is mathematically isomorphic to MatchClaims at every session (zero
-// corrections/exclusions/widenings, zero inexact flags, no external system or
-// multi-coordinate projection loss, no bare-seed origin, no bounded time
-// window), allowing foldForWire to skip the full self-check session matrix.
-func claimsFoldSelfCheckTrivial(w *WireApplicability, r, live ClaimsReading, corrections []ClaimsCorrection) bool {
-	if !isDefaultWireUsedNodeFn() {
-		return false
-	}
-	if len(r.Groups) != 1 || len(live.Groups) != 1 {
-		return false
-	}
-	if len(corrections) != 0 || len(w.Inexact) != 0 || len(w.Where.Excluded) != 0 || len(w.Where.Reincluded) != 0 || len(w.ReadingExcluded) != 0 {
-		return false
-	}
-	g := live.Groups[0]
-	a := g.App
-	if a.Place.SystemUnknown || a.Place.ExcludeAll || len(a.Place.NotApplicableAt) != 0 || len(a.Place.WidenedTo) != 0 {
-		return false
-	}
-	if a.Actor.ExcludeAll || len(a.Actor.Excluded) != 0 || len(a.Actor.WidenedTo) != 0 {
-		return false
-	}
-	if a.Time.Value == TriLimited || a.Time.Vt != nil || a.Time.TodoEnd != nil {
-		return false
-	}
-	switch a.Actor.Value {
-	case TriUnlimited, TriUnstated:
-	case TriLimited:
-		if len(a.Actor.LimitedTo) == 0 || len(a.Actor.LimitedTo) > wireMaxExecutors {
-			return false
-		}
-		for _, role := range a.Actor.LimitedTo {
-			if string(role) != string(normalizeActorRole(role)) || !isKnownActorRole(role) {
-				return false
-			}
-		}
-	default:
-		return false
-	}
-	switch a.Place.Value {
-	case TriUnlimited:
-		return w.Where.Mode == WireModeAny && len(w.Where.Places) == 0
-	case TriLimited:
-		if w.Where.Mode != WireModeLimited || len(a.Place.LimitedTo) == 0 || len(a.Place.LimitedTo) > wireMaxPlaces || len(w.Where.Places) == 0 {
-			return false
-		}
-		for _, l := range a.Place.LimitedTo {
-			if !placeSingleCoordBelowSystem(l) {
-				return false
-			}
-		}
-		return true
-	case TriUnstated:
-		if w.Where.Mode != WireModeUnstated {
-			return false
-		}
-		if len(a.Place.UsedAt) == 0 {
-			return len(a.Citations) == 0 && len(w.Where.Places) == 0
-		}
-		if len(w.Where.Places) == 0 || len(w.Where.Places) > wireMaxPlaces {
-			return false
-		}
-		mainRoots := mainRootSystemSet(a.Place.MainRootSystems)
-		for _, u := range a.Place.UsedAt {
-			if !placeSingleCoordBelowSystem(u) {
-				return false
-			}
-			if wirePlaceEmptyBelowSystem(u) && !mainRoots[SystemPersona] {
-				return false
-			}
-		}
-		return true
-	default:
-		return false
-	}
 }
 
 // claimsFoldSelfCheck compares the fold with the per-group reading at every
