@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 )
 
 func TestEntryLookupCache_Over4096CapacityLRUAndFieldIntegrity(t *testing.T) {
@@ -188,6 +189,7 @@ func TestEntryLookupCache_Over4096CapacityLRUAndFieldIntegrity(t *testing.T) {
 		ObservedSceneTypes: []string{"scene-a", "scene-b"},
 		ObservedUserWeeks:  []string{"2026-W31"},
 		ActiveDays:         []string{"2026-08-01", "2026-08-03"},
+		Situations:         []string{"during release freeze", "during schema migration"},
 	}
 	stRich := makeColdBatchFixture(t, []*entry.Entry{rich}, nil)
 	scoped, relScoped := AcquireScopedEntryLookupCache(stRich.S)
@@ -206,6 +208,9 @@ func TestEntryLookupCache_Over4096CapacityLRUAndFieldIntegrity(t *testing.T) {
 	if !reflect.DeepEqual(got.Members, rich.Members) || got.Person != rich.Person || got.Sensitive != rich.Sensitive {
 		t.Fatalf("Members/Person/Sensitive corrupted: %+v", got)
 	}
+	if !reflect.DeepEqual(got.Situations, rich.Situations) {
+		t.Fatalf("Situations stripped unexpectedly: got=%v want=%v", got.Situations, rich.Situations)
+	}
 	if got.Vt == nil || got.Vt.F != "2026-08-01" || got.Vt.T != "2026-12-31" || got.ValidFrom != "2026-08-01" {
 		t.Fatalf("ValidTime corrupted: vt=%+v validFrom=%q", got.Vt, got.ValidFrom)
 	}
@@ -220,6 +225,72 @@ func TestEntryLookupCache_Over4096CapacityLRUAndFieldIntegrity(t *testing.T) {
 	}
 	if got.Export != nil || got.ActiveDays != nil || got.ObservedSceneTypes != nil || got.ObservedUserWeeks != nil {
 		t.Fatalf("expected unused bulky fields trimmed: export=%+v activeDays=%v", got.Export, got.ActiveDays)
+	}
+
+	// Verify offline NewEntryLookupCache also preserves Situations.
+	offlineCache := NewEntryLookupCache(stRich.S)
+	defer offlineCache.Close()
+	if gotOff := offlineCache.Lookup(rich.ID); gotOff == nil || !reflect.DeepEqual(gotOff.Situations, rich.Situations) {
+		t.Fatalf("offline EntryLookupCache lost Situations: got=%v want=%v", gotOff, rich.Situations)
+	}
+
+	// Part 4: cold Persona self-fact with inline Quote and empty QuoteRef must
+	// retain ev.HasQuote()==true, entry.SelfFact()==true, and identical
+	// ReadClaimsMembers Place.Value==TriUnlimited via AcquireScopedEntryLookupCache.
+	const inlineSelfQuote = "Synthetic inline self-role statement without externalized quote ref"
+	selfFactCold := &entry.Entry{
+		ID:       "synth-cold-self-fact",
+		Facet:    entry.Persona,
+		Type:     "role",
+		Grain:    entry.Action,
+		Status:   entry.Dormant,
+		Origin:   entry.Behavior,
+		Text:     "Synthetic user role self-fact",
+		First:    "2026-08-01",
+		Last:     "2026-08-01",
+		Count:    1,
+		Leverage: &entry.Leverage{Reach: entry.ReachOneOff},
+		Evidence: []entry.Evidence{{
+			Source:       entry.SrcAssistant,
+			Ref:          "chats/synth-self-fact-1",
+			Day:          "2026-08-01",
+			Who:          entry.WhoSelf,
+			Role:         "user",
+			Workspace:    "project-alpha",
+			SessionClass: entry.SessionDirectHuman,
+			Authority:    entry.AuthDirectSelfStatement,
+			Quote:        inlineSelfQuote,
+			QuoteRef:     "",
+		}},
+	}
+	stSelf := makeColdBatchFixture(t, []*entry.Entry{selfFactCold}, nil)
+	bareCold := stSelf.S.ColdEntryByID(selfFactCold.ID)
+	if bareCold == nil || !entry.SelfFact(bareCold) {
+		t.Fatalf("baseline bare ColdEntryByID expected SelfFact=true, got %+v", bareCold)
+	}
+	scopedSelf, relSelf := AcquireScopedEntryLookupCache(stSelf.S)
+	defer relSelf()
+	cachedCold := scopedSelf.Lookup(selfFactCold.ID)
+	if cachedCold == nil {
+		t.Fatal("scopedSelf.Lookup returned nil")
+	}
+	if cachedCold.Evidence[0].Quote != "" {
+		t.Fatalf("expected inline Quote stripped on scoped cache, got %q", cachedCold.Evidence[0].Quote)
+	}
+	if wantRef := entry.QuoteRefFor(inlineSelfQuote); cachedCold.Evidence[0].QuoteRef != wantRef {
+		t.Fatalf("expected backfilled QuoteRef=%q, got %q", wantRef, cachedCold.Evidence[0].QuoteRef)
+	}
+	if !cachedCold.Evidence[0].HasQuote() || !entry.SelfFact(cachedCold) {
+		t.Fatalf("scoped cold self-fact lost quote/SelfFact invariant: HasQuote=%v SelfFact=%v, want true/true", cachedCold.Evidence[0].HasQuote(), entry.SelfFact(cachedCold))
+	}
+	bareRead := settle.ReadClaimsMembers([]settle.ClaimsMember{{ID: bareCold.ID, Entry: bareCold, Born: entry.ClaimBirthChannel(bareCold)}}, settle.ClaimsContext{ID: "synth-container"})
+	cachedRead := settle.ReadClaimsMembers([]settle.ClaimsMember{{ID: cachedCold.ID, Entry: cachedCold, Born: entry.ClaimBirthChannel(cachedCold)}}, settle.ClaimsContext{ID: "synth-container"})
+	if len(bareRead.Groups) == 0 || len(cachedRead.Groups) == 0 {
+		t.Fatalf("expected non-empty groups: bare=%d cached=%d", len(bareRead.Groups), len(cachedRead.Groups))
+	}
+	if cachedRead.Groups[0].App.Place.Value != bareRead.Groups[0].App.Place.Value || cachedRead.Groups[0].App.Place.Value != settle.TriUnlimited {
+		t.Fatalf("ReadClaimsMembers Place.Value diverged: cached=%q bare=%q want=%q",
+			cachedRead.Groups[0].App.Place.Value, bareRead.Groups[0].App.Place.Value, settle.TriUnlimited)
 	}
 }
 

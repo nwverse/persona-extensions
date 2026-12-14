@@ -1325,7 +1325,7 @@ func StandingEntriesWith(st *store.State, sum *profile.Summary, extras []Extra, 
 	room := ClampResidentBytesForProfile(p.ResidentBytes, profileName)
 	wireBacking := p.WireApplicability
 
-	effSrc, cleanupCaches := withScopedReadCachesForMode(st, p.ClaimsSource, effectiveUnified)
+	effSrc, cleanupCaches := withScopedReadCachesForMode(st, p.ClaimsSource, effectiveUnified || wireBacking)
 	defer cleanupCaches()
 
 	standingItems, _, _ := buildStandingItems(st, sum, extras, room, false, asOfDay, profileName, effectiveUnified, nonMainVerified, p.UnifiedLineSession, effSrc, wireBacking)
@@ -1347,7 +1347,7 @@ func StandingEntriesWith(st *store.State, sum *profile.Summary, extras []Extra, 
 		if wireSrc == nil || wireSrc == p.ClaimsSource {
 			wireSrc = effSrc
 		} else {
-			wSrc, wCleanup := withScopedReadCachesForMode(st, wireSrc, effectiveUnified)
+			wSrc, wCleanup := withScopedReadCachesForMode(st, wireSrc, effectiveUnified || wireBacking)
 			defer wCleanup()
 			wireSrc = wSrc
 		}
@@ -2240,7 +2240,8 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 		pagePoolCache.mu.RUnlock()
 
 		bgClaimsSrc := detachScopedCachesForBackground(st, claimsSrc)
-		bgEffSrc, bgCleanup := withScopedReadCachesForMode(st, bgClaimsSrc, unifiedLine)
+		needColdLookup := unifiedLine || wireBacking
+		bgEffSrc, bgCleanup := withScopedReadCachesForMode(st, bgClaimsSrc, needColdLookup)
 		defer bgCleanup()
 
 		var bgWireOpts *WireFoldOptions
@@ -2249,7 +2250,7 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 			if wo.Source == nil || wo.Source == claimsSrc {
 				wo.Source = bgEffSrc
 			} else {
-				wSrc, wCleanup := withScopedReadCachesForMode(st, detachScopedCachesForBackground(st, wo.Source), unifiedLine)
+				wSrc, wCleanup := withScopedReadCachesForMode(st, detachScopedCachesForBackground(st, wo.Source), needColdLookup)
 				defer wCleanup()
 				wo.Source = wSrc
 			}
@@ -2346,7 +2347,7 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 	tombstones := collectRejectedLineages(extras)
 	recallTier1On := ledger.RecallTier1Enabled()
 	coveredByRecallRule := make(map[string]bool)
-	effSrc, cleanupCaches := withScopedReadCachesForMode(st, claimsSrc, unifiedLine)
+	effSrc, cleanupCaches := withScopedReadCachesForMode(st, claimsSrc, unifiedLine || wireBacking)
 	defer cleanupCaches()
 	var recallUOpts exitline.Options
 	if unifiedLine {
@@ -2656,7 +2657,7 @@ func buildStandingItems(
 func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions, buildUnifiedMeta bool) *poolRoomView {
 	profile = NormalizeStandingProfile(profile)
 	unifiedKey := unifiedAndClaimsCacheKey(unifiedLine, session, claimsSrc)
-	effSrc, cleanupCaches := withScopedReadCachesForMode(st, claimsSrc, unifiedLine)
+	effSrc, cleanupCaches := withScopedReadCachesForMode(st, claimsSrc, unifiedLine || wireBacking)
 	defer cleanupCaches()
 
 	standingItems, promotedIDs, promotedWithheld := buildStandingItems(st, sum, extras, room, hub, asOfDay, profile, unifiedLine, nonMainVerified, session, effSrc, wireBacking)
@@ -2706,7 +2707,7 @@ func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, ex
 		if wOpts.Source == nil || wOpts.Source == claimsSrc {
 			wOpts.Source = effSrc
 		} else {
-			wSrc, wCleanup := withScopedReadCachesForMode(st, wOpts.Source, unifiedLine)
+			wSrc, wCleanup := withScopedReadCachesForMode(st, wOpts.Source, unifiedLine || wireBacking)
 			defer wCleanup()
 			wOpts.Source = wSrc
 		}

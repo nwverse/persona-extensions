@@ -3004,9 +3004,6 @@ func templateOnlyFast(st *store.State, e *entry.Entry, tpl map[string]bool) bool
 			return false
 		}
 		if ev.Quote != "" {
-			if st != nil && st.IsQuoteRedacted(entry.QuoteRefFor(ev.Quote)) {
-				return false
-			}
 			if !tpl[entry.TemplateKey(ev.Quote)] {
 				return false
 			}

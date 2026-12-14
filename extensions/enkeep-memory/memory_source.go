@@ -1264,9 +1264,9 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	if hook := a.onAfterClaimsSnapshot; hook != nil {
 		hook()
 	}
-	defer attachScopedClaimsCachesForMode(eff, &claimsIn, p.UnifiedLine)()
-	p.ClaimsSource = claimsIn.Source
 	active, reincluded := a.wireApplicabilityFlags()
+	defer attachScopedClaimsCachesForMode(eff, &claimsIn, p.UnifiedLine || active)()
+	p.ClaimsSource = claimsIn.Source
 	p.WireApplicability = active
 	p.WireHubReincluded = reincluded
 	if active {
@@ -1344,12 +1344,12 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	if hook := a.onAfterClaimsSnapshot; hook != nil {
 		hook()
 	}
-	defer attachScopedClaimsCachesForMode(eff, &claimsIn, profile == memsrc.StandingProfileApplicability)()
+	active, reincluded := a.wireApplicabilityFlags()
+	defer attachScopedClaimsCachesForMode(eff, &claimsIn, profile == memsrc.StandingProfileApplicability || active)()
 	extras, extrasGen := a.memoryExtrasWithGenAndSnapshots(eff, asOfDay, profile, memGen, claimsIn, snaps)
 	if a.isClosed() || a.c.Live.Snapshot() != snap || a.memCacheGeneration() != memGen {
 		return
 	}
-	active, reincluded := a.wireApplicabilityFlags()
 	// Keep WireApplicability intact so warm builds the wireBacking=true poolBase
 	// reused by the first self-card surface read; only gate audit board publication when
 	// selfcard_atlas is active so status lists only Hub-serving pools.
@@ -2234,8 +2234,8 @@ func (a *app) frozenSelfCardSurface(st *store.State, day string, extras []memsrc
 	snaps := a.captureCarrierSnapshots()
 	unified := a.standingProfile() == memsrc.StandingProfileApplicability
 	claimsIn := a.claimsInputForStateWithSnapshots(st, memGen, snaps, unified)
-	defer attachScopedClaimsCachesForMode(st, &claimsIn, unified)()
 	wireActive, _ := a.wireApplicabilityFlags()
+	defer attachScopedClaimsCachesForMode(st, &claimsIn, unified || wireActive)()
 	return a.frozenSelfCardSurfaceWithSnapshots(st, day, extras, memGen, claimsIn, wireActive, snaps)
 }
 

@@ -1,6 +1,7 @@
 package memsrc
 
 import (
+	"context"
 	"fmt"
 	"hash/fnv"
 	"regexp"
@@ -1715,13 +1716,23 @@ func (v *poolRoomView) lookupSelfCardWireState(ck selfCardWireCacheKey) (*wirePo
 }
 
 func (v *poolRoomView) getOrBuildSelfCardWireState(ck selfCardWireCacheKey, build func() *wirePoolState) *wirePoolState {
+	ws, _ := v.getOrBuildSelfCardWireStateCtx(context.Background(), ck, build)
+	return ws
+}
+
+func (v *poolRoomView) getOrBuildSelfCardWireStateCtx(ctx context.Context, ck selfCardWireCacheKey, build func() *wirePoolState) (*wirePoolState, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	if v == nil {
-		return build()
+		return build(), nil
 	}
 	if ws, ok := v.lookupSelfCardWireState(ck); ok {
-		return ws
+		return ws, nil
 	}
-	return v.selfCardWireSF.Do(ck, func() *wirePoolState {
+	return v.selfCardWireSF.DoCtx(ctx, ck, func() *wirePoolState {
 		if ws, ok := v.lookupSelfCardWireState(ck); ok {
 			return ws
 		}
@@ -1936,7 +1947,9 @@ func buildWireAndUnifiedRecallState(
 		recallUOpts.ReadCache = effSrc.ReadCache
 	}
 	hasPairs := effSrc != nil && len(effSrc.Pairs) > 0
-	canFuseBase := wireOpts.Reader == nil && wireOpts.Source == effSrc && wireBaseMatchesSource(wireOpts.Base, effSrc)
+	wireBaseEmpty := len(wireOpts.Base.KnownProjects) == 0 && len(wireOpts.Base.MainSpaceNames) == 0 && len(wireOpts.Base.TodoClosed) == 0
+	canFuseBase := wireOpts.Reader == nil && wireOpts.Source == effSrc &&
+		((effSrc != nil && effSrc.Active() && wireBaseMatchesSource(wireOpts.Base, effSrc)) || wireBaseEmpty)
 	canReuseFoldBase := recallUOpts.Session == nil && recallUOpts.FoldForWire == nil && wireOpts.UnifiedLine && strings.TrimSpace(recallUOpts.Now) == strings.TrimSpace(wireOpts.Now)
 
 	ws := &wirePoolState{}

@@ -233,15 +233,16 @@ func withScopedReadCachesForSize(st *store.State, src *exitline.ClaimsSource, _ 
 }
 
 // withScopedReadCachesForMode decouples EntryLookupCache lease attachment from
-// ClaimsReadCache: whenever st has a cold tier and either unifiedLine or
-// claims_read=on is active (including claims_read=shadow or fail-closed off
-// under standing_profile=applicability), a shared ref-counted EntryLookupCache
-// is mounted and released on defer, while ClaimsReadCache is attached only when
-// claims_read=on and bounded to a small container LRU.
-func withScopedReadCachesForMode(st *store.State, src *exitline.ClaimsSource, unifiedLine bool) (*exitline.ClaimsSource, func()) {
+// ClaimsReadCache: whenever st has a cold tier and needColdLookup (unifiedLine
+// or wireBacking) or claims_read=on is active (including claims_read=shadow or
+// fail-closed off under applicability or wire applicability), a shared
+// ref-counted EntryLookupCache is mounted and released on defer, while
+// ClaimsReadCache is attached only when claims_read=on and bounded to a small
+// container LRU.
+func withScopedReadCachesForMode(st *store.State, src *exitline.ClaimsSource, needColdLookup bool) (*exitline.ClaimsSource, func()) {
 	eff := memsrcClaimsSource(st, src)
 	claimsActive := eff != nil && eff.Active()
-	if !unifiedLine && !claimsActive {
+	if !needColdLookup && !claimsActive {
 		return eff, func() {}
 	}
 	needReadCache := claimsActive && eff.ReadCache == nil

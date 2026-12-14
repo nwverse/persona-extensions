@@ -120,18 +120,19 @@ func attachScopedClaimsCaches(st *store.State, claimsIn *sharedClaimsInput) func
 }
 
 // attachScopedClaimsCachesForMode decouples shared EntryLookupCache lease
-// attachment from ClaimsReadCache: whenever st has a cold tier and either
-// unifiedLine or claims_read=on is active (including claims_read=shadow or
-// fail-closed off under standing_profile=applicability), a shared ref-counted
-// EntryLookupCache is attached and released via defer, while ClaimsReadCache is
-// attached only when claims_read=on and bounded to a small container LRU.
-func attachScopedClaimsCachesForMode(st *store.State, claimsIn *sharedClaimsInput, unifiedLine bool) func() {
+// attachment from ClaimsReadCache: whenever st has a cold tier and
+// needColdLookup (unifiedLine or wireApplicability) or claims_read=on is active
+// (including claims_read=shadow or fail-closed off under applicability or wire
+// applicability), a shared ref-counted EntryLookupCache is attached and
+// released via defer, while ClaimsReadCache is attached only when
+// claims_read=on and bounded to a small container LRU.
+func attachScopedClaimsCachesForMode(st *store.State, claimsIn *sharedClaimsInput, needColdLookup bool) func() {
 	if claimsIn == nil {
 		return func() {}
 	}
 	orig := claimsIn.Source
 	claimsActive := orig != nil && orig.Active()
-	if !unifiedLine && !claimsActive {
+	if !needColdLookup && !claimsActive {
 		return func() {}
 	}
 	needLookup := st != nil && st.HasColdStore() && (orig == nil || orig.Lookup == nil || orig.LookupUncached)

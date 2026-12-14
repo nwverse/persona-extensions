@@ -201,6 +201,112 @@ func TestBuildWireAndUnifiedRecallStateParityAndInterning(t *testing.T) {
 	}
 }
 
+func TestBuildWireAndUnifiedRecallStateShadowAndOffParityWithNonEmptyWireBase(t *testing.T) {
+	t.Cleanup(ClearPagePoolCache)
+	const asOf = "2026-12-14"
+
+	for _, mode := range []string{exitline.ClaimsReadShadow, exitline.ClaimsReadOff} {
+		t.Run(mode, func(t *testing.T) {
+			st := &store.State{
+				Entries: map[string]*entry.Entry{},
+				Exits: &entry.Exits{
+					Projects: []entry.KBProject{
+						{ID: "proj-alpha", Name: "project-alpha"},
+					},
+				},
+			}
+			// Object-scoped entry whose Scope name matches KnownProjects only when
+			// KnownProjects is supplied in ClaimsContext (which legacyReadingFromEntries
+			// takes from base, not src, under claims_read=shadow/off).
+			eObjProj := &entry.Entry{
+				ID:     "synth-shadow-obj-proj",
+				Facet:  entry.Workflow,
+				Kind:   entry.KindRule,
+				Grain:  entry.Action,
+				Status: entry.Stable,
+				Origin: entry.Behavior,
+				Text:   "Synthetic object scope rule matching known project",
+				Scopes: []entry.Scope{{Kind: entry.ScopeObject, Name: "project-alpha"}},
+				First:  "2026-12-01",
+				Last:   asOf,
+				Count:  2,
+				Evidence: []entry.Evidence{{
+					Source:       entry.SrcAssistant,
+					Ref:          "chats/synth-shadow-1",
+					Day:          "2026-12-01",
+					Workspace:    "project-alpha",
+					Who:          entry.WhoSelf,
+					Role:         "user",
+					SessionClass: entry.SessionDirectHuman,
+					Authority:    entry.AuthDirectSelfStatement,
+				}},
+			}
+			st.Entries[eObjProj.ID] = eObjProj
+
+			known := []string{"project-alpha"}
+			knownSet := settle.BindKnownProjectSet(known)
+			mains := []string{"main-space"}
+			mainSet := settle.BindMainSpaceNameSet(mains)
+			todoClosed := map[string]string{"todo-closed-1": "2026-12-05"}
+
+			src := &exitline.ClaimsSource{
+				Mode:             mode,
+				Lookup:           store.EntryLookup(st),
+				KnownProjects:    known,
+				KnownProjectSet:  knownSet,
+				MainSpaceNames:   mains,
+				MainSpaceNameSet: mainSet,
+				TodoClosed:       todoClosed,
+			}
+			placeIdx := BuildWirePlaceIndex(st.Exits.Projects, nil, nil, nil)
+			wireOpts := WireFoldOptions{
+				Now:           asOf,
+				HubReincluded: true,
+				Base: WireReadingBase{
+					KnownProjects:    known,
+					KnownProjectSet:  knownSet,
+					MainSpaceNames:   mains,
+					MainSpaceNameSet: mainSet,
+					TodoClosed:       todoClosed,
+				},
+				Source:      src,
+				UnifiedLine: true,
+				PlaceIndex:  placeIdx,
+			}
+			recallUOpts := recallUnifiedLineOptions(asOf, nil)
+			recallUOpts.SuppressUnstatedTail = true
+			baseItems := []compactItem{{e: eObjProj, flags: compactActive}}
+
+			wantWire := buildWirePoolState(st, nil, baseItems, len(baseItems), nil, wireOpts)
+			wantMeta := buildUnifiedRecallMeta(baseItems, nil, wantWire, recallUOpts, src, true)
+
+			gotWire, gotMeta := buildWireAndUnifiedRecallState(st, nil, baseItems, len(baseItems), nil, &wireOpts, true, recallUOpts, src, true)
+
+			if !reflect.DeepEqual(gotWire.audit, wantWire.audit) {
+				t.Fatalf("wire audit mismatch under %s:\ngot:  %+v\nwant: %+v", mode, gotWire.audit, wantWire.audit)
+			}
+			if !reflect.DeepEqual(gotMeta.byID, wantMeta.byID) {
+				t.Fatalf("unifiedMeta mismatch under %s:\ngot:  %+v\nwant: %+v", mode, gotMeta.byID, wantMeta.byID)
+			}
+			wantEnt, wantOK := entryOfCompactUnifiedFromMeta(st, baseItems[0], wantMeta)
+			gotEnt, gotOK := entryOfCompactUnifiedFromMeta(st, baseItems[0], gotMeta)
+			if wantOK != gotOK {
+				t.Fatalf("unified ok mismatch under %s: got=%v want=%v", mode, gotOK, wantOK)
+			}
+			wantEnt, wantKeep := applyWirePoolState(wantEnt, wantWire, true)
+			gotEnt, gotKeep := applyWirePoolState(gotEnt, gotWire, true)
+			if wantKeep != gotKeep {
+				t.Fatalf("wire keep mismatch under %s: got=%v want=%v", mode, gotKeep, wantKeep)
+			}
+			wb, _ := json.Marshal(wantEnt)
+			gb, _ := json.Marshal(gotEnt)
+			if !bytes.Equal(wb, gb) {
+				t.Fatalf("JSON mismatch under %s:\ngot:  %s\nwant: %s", mode, gb, wb)
+			}
+		})
+	}
+}
+
 func TestPoolSFGroupDoCtxCancellationAndBackgroundCompletion(t *testing.T) {
 	var sf poolSFGroup[string, int]
 	started := make(chan struct{})
@@ -481,6 +587,12 @@ func TestTemplateOnlyFastParityWithTemplateOnlyWith(t *testing.T) {
 			name: "externalized_redacted_template",
 			e: &entry.Entry{Evidence: []entry.Evidence{{
 				Source: entry.SrcAgent, Who: entry.WhoSelf, QuoteRef: redactedRef,
+			}}},
+		},
+		{
+			name: "inline_redacted_template_matches_TemplateOnlyWith",
+			e: &entry.Entry{Evidence: []entry.Evidence{{
+				Source: entry.SrcAgent, Who: entry.WhoSelf, Quote: redactedQuote,
 			}}},
 		},
 		{

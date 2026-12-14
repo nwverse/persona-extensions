@@ -351,17 +351,25 @@ type SideBySidePair struct {
 
 // DefaultClaimsReadCacheMaxEntries bounds pass-scoped reading and fold caches
 // so long read passes over large states stay bounded in memory.
-const DefaultClaimsReadCacheMaxEntries = 1024
+const (
+	DefaultClaimsReadCacheMaxEntries      = 1024
+	DefaultClaimsReadCacheMaxBytes        = 8 << 20 // 8 MiB combined cap for container-mode LRU
+	defaultClaimsReadCacheMaxReadingBytes = 6 << 20
+	defaultClaimsReadCacheMaxFoldBytes    = 2 << 20
+)
 
 type claimsLRUNode[K comparable, V any] struct {
 	key  K
 	val  V
+	size int
 	prev *claimsLRUNode[K, V]
 	next *claimsLRUNode[K, V]
 }
 
 type claimsLRU[K comparable, V any] struct {
 	maxEntries int
+	maxBytes   int
+	curBytes   int
 	items      map[K]*claimsLRUNode[K, V]
 	head       *claimsLRUNode[K, V]
 	tail       *claimsLRUNode[K, V]
@@ -381,25 +389,40 @@ func (l *claimsLRU[K, V]) get(key K) (V, bool) {
 	return node.val, true
 }
 
-func (l *claimsLRU[K, V]) put(key K, val V) {
+func (l *claimsLRU[K, V]) put(key K, val V, size int) {
 	if l.maxEntries <= 0 {
+		return
+	}
+	if size < 0 {
+		size = 0
+	}
+	if l.maxBytes > 0 && size > l.maxBytes {
 		return
 	}
 	if l.items == nil {
 		l.items = make(map[K]*claimsLRUNode[K, V], min(l.maxEntries, 64))
 	}
 	if node, ok := l.items[key]; ok {
+		l.curBytes += size - node.size
 		node.val = val
+		node.size = size
 		l.moveToFront(node)
+		l.evict()
 		return
 	}
-	node := &claimsLRUNode[K, V]{key: key, val: val}
+	node := &claimsLRUNode[K, V]{key: key, val: val, size: size}
 	l.items[key] = node
+	l.curBytes += size
 	l.pushFront(node)
-	for len(l.items) > l.maxEntries && l.tail != nil {
+	l.evict()
+}
+
+func (l *claimsLRU[K, V]) evict() {
+	for l.tail != nil && ((l.maxEntries > 0 && len(l.items) > l.maxEntries) || (l.maxBytes > 0 && l.curBytes > l.maxBytes)) {
 		old := l.tail
 		l.remove(old)
 		delete(l.items, old.key)
+		l.curBytes -= old.size
 	}
 }
 
@@ -407,10 +430,37 @@ func (l *claimsLRU[K, V]) clear() {
 	l.items = nil
 	l.head = nil
 	l.tail = nil
+	l.curBytes = 0
 }
 
 func (l *claimsLRU[K, V]) len() int {
 	return len(l.items)
+}
+
+func estimateResolvedReadingBytes(rr ResolvedReading) int {
+	n := 256 + len(rr.Reading.ID) + len(rr.Reading.NoGroupReason) + len(rr.Reading.Fallback)
+	n += len(rr.Reading.MemberWidensDropped) * 32
+	n += len(rr.Corrections) * 256
+	for i := range rr.Reading.Groups {
+		g := &rr.Reading.Groups[i]
+		n += 512 + len(g.Group.ID) + len(g.Group.Sit) + len(g.Group.Exc)
+		n += len(g.Group.K.Sc)*48 + len(g.Group.SN)*32
+		n += len(g.Group.P)*128 + len(g.Group.U)*64
+		n += len(g.App.Citations) * 96
+		n += (len(g.App.Place.LimitedTo) + len(g.App.Place.UsedAt) + len(g.App.Place.NotApplicableAt) + len(g.App.Place.WidenedTo)) * 128
+		n += len(g.App.Place.Basis) * 24
+	}
+	return n
+}
+
+func estimateWireApplicabilityBytes(w settle.WireApplicability) int {
+	n := 256 + len(w.NoSendReason)
+	n += (len(w.Where.Places) + len(w.Where.Excluded) + len(w.Where.Reincluded) + len(w.ReadingExcluded) + len(w.ReadingReincluded)) * 96
+	n += len(w.Who.Executors) * 24
+	n += len(w.Deadlines) * 192
+	n += (len(w.Inexact) + len(w.Violations)) * 32
+	n += len(w.ReincludedParents) * 128
+	return n
 }
 
 func (l *claimsLRU[K, V]) pushFront(n *claimsLRUNode[K, V]) {
@@ -490,8 +540,10 @@ func NewClaimsReadCache(maxEntries int) *ClaimsReadCache {
 // NewContainerClaimsReadCache constructs a bounded pass-scoped LRU
 // ClaimsReadCache restricted to shared multi-entry carriers and member
 // containers (len(entries) > 1 or EntryIsMemberContainer, and multi-group wire
-// folds) so single-entry leaves never pin or evict hot shared containers during
-// full-pool passes. maxEntries <= 0 uses DefaultClaimsReadCacheMaxEntries.
+// folds), capped by both entry count (<= DefaultClaimsReadCacheMaxEntries) and
+// estimated heap bytes (<= DefaultClaimsReadCacheMaxBytes) so large multi-group
+// containers cannot spike transient live heap. maxEntries <= 0 uses
+// DefaultClaimsReadCacheMaxEntries.
 func NewContainerClaimsReadCache(maxEntries int) *ClaimsReadCache {
 	if maxEntries <= 0 {
 		maxEntries = DefaultClaimsReadCacheMaxEntries
@@ -499,9 +551,28 @@ func NewContainerClaimsReadCache(maxEntries int) *ClaimsReadCache {
 	if maxEntries > DefaultClaimsReadCacheMaxEntries {
 		maxEntries = DefaultClaimsReadCacheMaxEntries
 	}
+	return newClaimsReadCacheWithBudget(maxEntries, defaultClaimsReadCacheMaxReadingBytes, defaultClaimsReadCacheMaxFoldBytes, true)
+}
+
+func newClaimsReadCacheWithBudget(maxEntries, maxReadingBytes, maxFoldBytes int, containersOnly bool) *ClaimsReadCache {
 	c := NewClaimsReadCache(maxEntries)
-	c.containersOnly = true
+	c.containersOnly = containersOnly
+	c.readings.maxBytes = maxReadingBytes
+	c.folds.maxBytes = maxFoldBytes
 	return c
+}
+
+// Bytes reports the current estimated heap bytes held by cached readings and
+// folds in c.
+func (c *ClaimsReadCache) Bytes() (readingsBytes, foldsBytes int) {
+	if c == nil {
+		return 0, 0
+	}
+	c.mu.Lock()
+	readingsBytes = c.readings.curBytes
+	foldsBytes = c.folds.curBytes
+	c.mu.Unlock()
+	return readingsBytes, foldsBytes
 }
 
 // Clear drops all cached readings and folds so callers can reclaim transient
@@ -684,8 +755,10 @@ func (c *ClaimsReadCache) FoldForWireWithHit(cacheID string, r settle.ClaimsRead
 
 	w := settle.FoldForWire(r, corrections, now, hubReincluded)
 
+	cloned := cloneWireApplicability(w)
+	sz := estimateWireApplicabilityBytes(cloned)
 	c.mu.Lock()
-	c.folds.put(key, cloneWireApplicability(w))
+	c.folds.put(key, cloned, sz)
 	c.mu.Unlock()
 	return w, false
 }
@@ -1126,8 +1199,10 @@ func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.E
 
 				rr := trimResolvedReadingInput(readingFromEntriesInternal(src, id, entries, base, true))
 
+				cloned := cloneResolvedReading(rr)
+				sz := estimateResolvedReadingBytes(cloned)
 				rc.mu.Lock()
-				rc.readings.put(key, cloneResolvedReading(rr))
+				rc.readings.put(key, cloned, sz)
 				rc.mu.Unlock()
 				return rr
 			}

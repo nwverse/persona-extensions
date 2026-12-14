@@ -73,8 +73,12 @@ type entryLookupMissNode struct {
 // trimColdEntryForLookupCache produces a lightweight read-only projection of a
 // cold entry for EntryLookupCache, retaining every field consumed by claims
 // reading, merge-chain resolution, sensitivity/category checks, valid-time
-// backfills, and evidence provenance/digest verification while dropping
-// large unused prose fields and redundant quote text copies.
+// backfills, exit-audit condition checks (including Situations), and evidence
+// provenance/digest verification while dropping large unused prose fields and
+// redundant quote text copies. When stripInlineQuotes is true and an evidence
+// row carries an inline Quote without a QuoteRef, QuoteRef is backfilled with
+// entry.QuoteRefFor(Quote) before clearing Quote so ev.HasQuote() and
+// entry.SelfFact(e) remain invariant.
 func trimColdEntryForLookupCache(e *entry.Entry, stripInlineQuotes bool) *entry.Entry {
 	if e == nil {
 		return nil
@@ -90,7 +94,6 @@ func trimColdEntryForLookupCache(e *entry.Entry, stripInlineQuotes bool) *entry.
 	cp.Pitfall = ""
 	cp.Fix = ""
 	cp.Default = ""
-	cp.Situations = nil
 	if len(cp.Evidence) > 0 {
 		needEvCopy := false
 		for i := range cp.Evidence {
@@ -104,6 +107,9 @@ func trimColdEntryForLookupCache(e *entry.Entry, stripInlineQuotes bool) *entry.
 			copy(evs, cp.Evidence)
 			for i := range evs {
 				if evs[i].Quote != "" && (stripInlineQuotes || evs[i].QuoteRef != "") {
+					if evs[i].QuoteRef == "" {
+						evs[i].QuoteRef = entry.QuoteRefFor(evs[i].Quote)
+					}
 					evs[i].Quote = ""
 				}
 			}

@@ -154,3 +154,130 @@ func TestClaimsReadCache_ContainerLRUAndConcurrency(t *testing.T) {
 		t.Fatalf("post-concurrency LRU bounds violated: (%d, %d)", rLen, fLen)
 	}
 }
+
+func TestClaimsReadCache_ByteBudgetEvictionAndOversizedSkip(t *testing.T) {
+	t.Setenv(ClaimsReadEnv, "")
+
+	if DefaultClaimsReadCacheMaxBytes > 8<<20 {
+		t.Fatalf("DefaultClaimsReadCacheMaxBytes = %d, want <= %d", DefaultClaimsReadCacheMaxBytes, 8<<20)
+	}
+	def := NewContainerClaimsReadCache(0)
+	if def.readings.maxBytes <= 0 || def.folds.maxBytes <= 0 || def.readings.maxBytes+def.folds.maxBytes > DefaultClaimsReadCacheMaxBytes {
+		t.Fatalf("default container cache byte budgets (%d + %d) exceed DefaultClaimsReadCacheMaxBytes (%d)",
+			def.readings.maxBytes, def.folds.maxBytes, DefaultClaimsReadCacheMaxBytes)
+	}
+
+	makeLeaf := func(id, project string) *entry.Entry {
+		ev := []entry.Evidence{{
+			Source: "S1", Ref: "chats/" + id, Day: "2026-12-01",
+			Workspace: project, Who: entry.WhoSelf, Role: "user",
+			SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+		}}
+		c := entry.NewClaims()
+		obs, err := entry.NewClaimObs(
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: project}}, Ss: entry.ClaimStated, D: true},
+			"", "", "chats/"+id, "2026-12-01", false,
+			[]entry.ClaimCoord{{S: "S1", Ws: project, Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Observe(obs); err != nil {
+			t.Fatal(err)
+		}
+		c.SetSeen(ev)
+		return &entry.Entry{
+			ID: id, Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+			Status: entry.Stable, Origin: entry.Behavior,
+			Text: "Synthetic byte-budget leaf " + id, Evidence: ev, Claims: c,
+		}
+	}
+
+	byID := map[string]*entry.Entry{}
+	var containers []*entry.Entry
+	for i := 0; i < 6; i++ {
+		mA := makeLeaf(fmt.Sprintf("synth-bb-leaf-%d-a", i), fmt.Sprintf("project-bb-a-%d", i))
+		mB := makeLeaf(fmt.Sprintf("synth-bb-leaf-%d-b", i), fmt.Sprintf("project-bb-b-%d", i))
+		cls := &entry.Entry{
+			ID:      fmt.Sprintf("synth-bb-cls-%d", i),
+			Facet:   entry.Workflow,
+			Kind:    entry.KindRule,
+			Grain:   entry.Class,
+			Status:  entry.Stable,
+			Origin:  entry.Behavior,
+			Text:    fmt.Sprintf("Synthetic byte-budget container %d", i),
+			Members: []string{mA.ID, mB.ID},
+		}
+		byID[mA.ID] = mA
+		byID[mB.ID] = mB
+		byID[cls.ID] = cls
+		containers = append(containers, cls)
+	}
+
+	// Measure one container reading & fold size so we can configure a tight budget
+	// holding at most ~2 containers even though maxEntries=1024.
+	probeSrc := &ClaimsSource{
+		Mode:              ClaimsReadOn,
+		Lookup:            func(id string) *entry.Entry { return byID[id] },
+		CorrectionsLoaded: true,
+	}
+	sampleRR := ReadingFromEntriesResolved(probeSrc, containers[0].ID, []*entry.Entry{containers[0]}, settle.ClaimsContext{})
+	sampleFold := settle.FoldForWire(sampleRR.Reading, sampleRR.Corrections, "2026-12-15", true)
+	oneReadBytes := estimateResolvedReadingBytes(sampleRR)
+	oneFoldBytes := estimateWireApplicabilityBytes(sampleFold)
+	if oneReadBytes <= 0 || oneFoldBytes <= 0 {
+		t.Fatalf("expected positive estimated sizes, got read=%d fold=%d", oneReadBytes, oneFoldBytes)
+	}
+
+	readBudget := oneReadBytes*2 + oneReadBytes/2
+	foldBudget := oneFoldBytes*2 + oneFoldBytes/2
+	rc := newClaimsReadCacheWithBudget(1024, readBudget, foldBudget, true)
+	src := &ClaimsSource{
+		Mode:              ClaimsReadOn,
+		Lookup:            func(id string) *entry.Entry { return byID[id] },
+		CorrectionsLoaded: true,
+		ReadCache:         rc,
+	}
+
+	for _, cls := range containers {
+		rr := ReadingFromEntriesResolved(src, cls.ID, []*entry.Entry{cls}, settle.ClaimsContext{})
+		_ = FoldForWireCached(src, cls.ID, rr.Reading, rr.Corrections, "2026-12-15", true)
+	}
+
+	rLen, fLen := rc.Len()
+	rBytes, fBytes := rc.Bytes()
+	if rBytes > readBudget || fBytes > foldBudget {
+		t.Fatalf("byte budget exceeded: readings=%d/%d folds=%d/%d", rBytes, readBudget, fBytes, foldBudget)
+	}
+	if rLen == 0 || rLen > 2 || fLen == 0 || fLen > 2 {
+		t.Fatalf("expected byte budget to evict down to [1,2] items despite maxEntries=1024, got readings=%d folds=%d", rLen, fLen)
+	}
+
+	// Oversized single entry (> readBudget) must be skipped without evicting existing entries.
+	var bigMembers []string
+	for i := 0; i < 8; i++ {
+		m := makeLeaf(fmt.Sprintf("synth-bb-big-%d", i), fmt.Sprintf("project-bb-big-%d", i))
+		byID[m.ID] = m
+		bigMembers = append(bigMembers, m.ID)
+	}
+	bigCls := &entry.Entry{
+		ID:      "synth-bb-huge-container",
+		Facet:   entry.Workflow,
+		Kind:    entry.KindRule,
+		Grain:   entry.Class,
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Text:    "Synthetic oversized container",
+		Members: bigMembers,
+	}
+	byID[bigCls.ID] = bigCls
+
+	rLenBefore, _ := rc.Len()
+	rBytesBefore, _ := rc.Bytes()
+	_ = ReadingFromEntriesResolved(src, bigCls.ID, []*entry.Entry{bigCls}, settle.ClaimsContext{})
+	rLenAfter, _ := rc.Len()
+	rBytesAfter, _ := rc.Bytes()
+	if rLenAfter != rLenBefore || rBytesAfter != rBytesBefore {
+		t.Fatalf("oversized entry mutated cache state: len %d->%d bytes %d->%d", rLenBefore, rLenAfter, rBytesBefore, rBytesAfter)
+	}
+}

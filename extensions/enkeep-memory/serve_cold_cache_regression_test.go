@@ -425,3 +425,104 @@ func TestApplicabilityProfileShadowAndFailClosedOffUseScopedColdCache(t *testing
 		})
 	}
 }
+
+func TestLegacyProfileWireApplicabilityShadowAndOffUseScopedColdCache(t *testing.T) {
+	const coldCount = 24
+	const asOf = "2026-12-14"
+
+	for _, mode := range []string{curate.ClaimsReadShadow, curate.ClaimsReadOff} {
+		t.Run("legacy_wire_"+mode, func(t *testing.T) {
+			reopened, dir := openSyntheticColdState(t, coldCount, asOf)
+
+			ls := ledger.NewState()
+			ovH, err := overview.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < coldCount; i++ {
+				cid := fmt.Sprintf("cold-member-%03d", i)
+				rid := fmt.Sprintf("lr-legacy-wire-%03d", i)
+				ls.Rules[rid] = &ledger.LedgerRule{
+					ID:          rid,
+					Status:      ledger.StatusActive,
+					Text:        fmt.Sprintf("Synthetic legacy wire rule %03d", i),
+					EvidenceIDs: []string{cid},
+				}
+			}
+			if err := ledger.SaveState(dir, ls); err != nil {
+				t.Fatal(err)
+			}
+			ledH, err := ledger.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := ovH.Update(func(s *overview.State) (bool, error) {
+				for i := 0; i < 6; i++ {
+					cid := fmt.Sprintf("cold-member-%03d", i)
+					pid := fmt.Sprintf("ov:legacy-wire-pat-%03d", i)
+					s.Patterns[pid] = &overview.Pattern{
+						ID:           pid,
+						Facet:        string(entry.Workflow),
+						Kind:         overview.KindPrinciple,
+						Lifecycle:    overview.Core,
+						Text:         fmt.Sprintf("Synthetic legacy wire pattern %03d", i),
+						EvidenceIDs:  []string{cid},
+						ScenesCount:  3,
+						SourcesCount: 2,
+						UniqueQuotes: 2,
+						LastEvidence: asOf,
+					}
+				}
+				return true, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			var scans atomic.Int64
+			a := &app{
+				c: &curate.Curator{
+					St: reopened,
+					Cfg: curate.Config{
+						ClaimsRead:        mode,
+						StandingProfile:   memsrc.StandingProfileLegacy,
+						WireApplicability: true,
+						ResidentBytes:     memsrc.MaxResidentBytes,
+					},
+					Live: &curate.Live{},
+				},
+				ov:      ovH,
+				led:     ledH,
+				dataDir: dir,
+			}
+			a.setHubCapabilities([]string{
+				wire.HubCapabilityMemoryApplicability,
+				wire.HubCapabilityMemoryApplicabilityReincluded,
+			})
+			a.c.Publish()
+			snap := a.c.Live.Snapshot()
+			if snap == nil || snap.State == nil {
+				t.Fatal("expected published snapshot")
+			}
+			snap.State.ColdScanHook = func() { scans.Add(1) }
+
+			res, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
+				Contribution:  memorySourceID,
+				Limit:         50,
+				ResidentBytes: memsrc.MaxResidentBytes,
+				AsOfDay:       asOf,
+			})
+			if err != nil {
+				t.Fatalf("memoryPageCtx(legacy+wire+%s) failed: %v", mode, err)
+			}
+			if len(res.Entries) == 0 {
+				t.Fatalf("memoryPageCtx(legacy+wire+%s) returned empty entries", mode)
+			}
+			if got := scans.Load(); got > 1 {
+				t.Fatalf("ColdScanHook calls under legacy + wire + %s = %d, want <= 1", mode, got)
+			}
+			if refs := store.ScopedEntryLookupLeaseRefs(snap.State); refs != 0 {
+				t.Fatalf("ScopedEntryLookupLeaseRefs after legacy+wire+%s = %d, want 0", mode, refs)
+			}
+		})
+	}
+}
