@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -316,14 +317,23 @@ func TestColdClaimsSummarySeedStripAndUserRejectedColdLeaf(t *testing.T) {
 		seededCold.ID:   seededCold,
 		rejectedCold.ID: rejectedCold,
 	}
-	claims, ready := buildColdClaimsForContainer(parent, hotSet, hotEntries, func(id string) *entry.Entry {
+	claims := buildColdClaimsForContainer(parent, hotSet, func(id string) *entry.Entry {
 		if e := hotEntries[id]; e != nil {
 			return e
 		}
 		return coldMap[id]
 	})
-	if !ready || len(claims) != 2 {
-		t.Fatalf("expected ready with 2 cold claims, got ready=%v len=%d", ready, len(claims))
+	if len(claims) != 2 {
+		t.Fatalf("expected 2 cold claims, got len=%d", len(claims))
+	}
+	rawJSON, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatalf("marshal cold claims: %v", err)
+	}
+	if strings.Contains(string(rawJSON), "ALPHA_PROSE_ONLY") ||
+		strings.Contains(string(rawJSON), "SEED_PROSE_SHOULD_BE_STRIPPED") ||
+		strings.Contains(string(rawJSON), "REJECTED_PROSE_ONLY") {
+		t.Fatalf("cold leaf prose or Seed.Text leaked into serialized ColdClaims: %s", rawJSON)
 	}
 	ms := &entry.MemberSummary{ColdClaimsVersion: entry.ColdClaimsSummaryVersion, ColdClaims: claims}
 	sm := ms.ColdClaimByRef(seededCold.ID)
