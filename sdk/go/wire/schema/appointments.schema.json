@@ -13,9 +13,9 @@
     "appointments.status": {"from": "program", "params": "AppointmentStatusParams", "result": "AppointmentCallStatus"}
   },
   "$defs": {
-    "AppointmentRef": {"type": "string", "x-id": "AppointmentRef", "pattern": "^[A-Za-z0-9._:-]{1,128}$", "description": "The program's reference, private to this installation."},
+    "AppointmentRef": {"type": "string", "x-id": "AppointmentRef", "pattern": "^[A-Za-z0-9._:-]{1,128}$", "description": "The program's reference, private to this installation. Keep it across moves and use a fresh one after cancellation."},
     "AppointmentBinding": {"type": "string", "x-id": "AppointmentBinding", "minLength": 1, "maxLength": 128, "description": "Opaque host-issued booking handle, not a to-do ID."},
-    "AppointmentApprovalID": {"type": "string", "x-id": "AppointmentApprovalID", "minLength": 1, "maxLength": 128, "description": "The owner's confirmation card for this exact request."},
+    "AppointmentApprovalID": {"type": "string", "x-id": "AppointmentApprovalID", "minLength": 1, "maxLength": 128, "description": "The owner's confirmation card or a single-use host authorization for this exact request."},
     "AppointmentState": {"type": "string", "x-enum": "closed", "enum": ["absent", "pending", "booked", "done", "cancelled"]},
     "AppointmentQuery": {
       "type": "object", "additionalProperties": false, "required": ["external_ref"],
@@ -56,6 +56,7 @@
       "type": "object", "additionalProperties": false, "required": ["external_ref", "binding", "expected_due_at"],
       "properties": {
         "external_ref": {"$ref": "#/$defs/AppointmentRef"},
+        "navigation_ref": {"$ref": "#/$defs/AppointmentRef", "description": "Optional navigation target within the program. Never grants access to an appointment."},
         "binding": {"$ref": "#/$defs/AppointmentBinding"},
         "expected_due_at": {"type": "string", "format": "date-time"}
       }
@@ -65,7 +66,7 @@
     "AppointmentRingOutcome": {"type": "string", "x-enum": "closed", "enum": ["pending", "accepted", "quiet", "busy", "no_device"]},
     "AppointmentCallState": {"type": "string", "x-enum": "closed", "enum": ["ringing", "answered", "missed", "ended"]},
     "AppointmentRingParams": {
-      "description": "For review calls use the ISO week as the appointment reference. Automatic admission is once in [due, due + 10 minutes). Manual requests require a fresh owner decision: repeat with the returned approval_id. The optional conversation brief is never attributed to the owner.",
+      "description": "Automatic admission is once in [due, due + 10 minutes). Manual requests require a fresh owner decision: repeat with the returned approval_id. The optional conversation brief is never attributed to the owner.",
       "type": "object", "additionalProperties": false, "required": ["occurrence", "mode"],
       "properties": {
         "occurrence": {"$ref": "#/$defs/AppointmentOccurrence"},
@@ -102,6 +103,7 @@
       "type": "object", "additionalProperties": false, "required": ["state"],
       "properties": {
         "state": {"$ref": "#/$defs/AppointmentState"},
+        "external_ref": {"$ref": "#/$defs/AppointmentRef"},
         "approval_id": {"$ref": "#/$defs/AppointmentApprovalID"},
         "binding": {"$ref": "#/$defs/AppointmentBinding"},
         "due_at": {"type": "string", "format": "date-time"}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -434,6 +435,26 @@ func (c *HubHTTPClient) SendNotify(ctx context.Context, req NotifyRequest) (Noti
 		return NotifyResult{}, err
 	}
 	return res, nil
+}
+
+func (h *Hub) RuntimeInfo(ctx context.Context) (wire.HubInfo, error) {
+	return callHub[wire.HubInfo](ctx, h, "hub.context", struct{}{})
+}
+
+func (c *HubHTTPClient) SendOccurrence(ctx context.Context, hub *Hub, req NotifyRequest) error {
+	info, err := hub.RuntimeInfo(ctx)
+	if err != nil {
+		return err
+	}
+	switch {
+	case slices.Contains(info.Capabilities, "notify_occurrences"):
+		_, err := c.SendNotify(ctx, req)
+		return err
+	case slices.Contains(info.Capabilities, "notify_compat"):
+		return hub.Call(ctx, "notify.compat", req, nil)
+	default:
+		return errors.New("notification occurrences unavailable")
+	}
 }
 
 // --- To-dos (scopes: todos.read, todos.write) ---

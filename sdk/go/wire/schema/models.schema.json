@@ -74,6 +74,7 @@
       "additionalProperties": false,
       "not": {"required": ["models", "candidates"]},
       "properties": {
+        "cache_system": {"type": "boolean", "description": "With hub capability model_cache_system, request an ephemeral cache breakpoint on the full nonempty system prompt including any rendered JSON schema. Only applies to Messages providers. Defaults to false."},
         "system": {"type": "string", "description": "The system prompt."},
         "messages": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/ModelMessage"}},
         "max_tokens": {"type": "integer", "minimum": 0, "maximum": 64000, "description": "Room for the answer; 0 is 4096. Connections speaking the Responses API are sent none."},

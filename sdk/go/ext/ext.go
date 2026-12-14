@@ -134,6 +134,14 @@ func (h *Hub) Invalidate(contribution string) error {
 	return h.Notify("ui.invalidate", params)
 }
 
+// Busy tells the hub how many long-lived sessions the program serves that the hub cannot see (a media session in
+// another service, for example; 0 when none). While the last count is above zero, the hub's automatic upgrades and idle
+// stops wait; a count holds for 30 minutes, so report again well within that while sessions go on. The count ends with
+// the process. Hubs without host.busy ignore it.
+func (h *Hub) Busy(sessions int) error {
+	return h.Notify("host.busy", map[string]int{"sessions": max(sessions, 0)})
+}
+
 // Serve serves prog on in / out until the hub closes them (the program should then exit) or ctx ends.
 func Serve(ctx context.Context, in io.Reader, out io.Writer, prog Program) error {
 	ctx, cancel := context.WithCancel(ctx)

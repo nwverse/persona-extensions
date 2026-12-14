@@ -83,6 +83,27 @@ func TestValidateExamples(t *testing.T) {
 	}
 }
 
+func TestSpeechProviderWire(t *testing.T) {
+	for definition, value := range map[string]any{
+		"SpeechProvider":    SpeechProvider{Credential: "token", MeetingTranscription: "listen"},
+		"SpeechInfo":        SpeechInfo{Protocol: 1, Rate: 24000},
+		"SpeechSpeakParams": SpeechSpeakParams{Text: "hello", Voice: "default", Lang: "en"},
+	} {
+		raw, err := json.Marshal(value)
+		if err != nil || ValidateJSON(definition, raw) != nil {
+			t.Errorf("%s: %s: %v", definition, raw, err)
+		}
+	}
+	for _, raw := range []string{`{}`, `{"text":" "}`, `{"text":"ok","token":"value"}`, `{"text":"` + strings.Repeat("a", 1001) + `"}`} {
+		if ValidateJSON("SpeechSpeakParams", []byte(raw)) == nil {
+			t.Fatalf("invalid speech request accepted: %.48s", raw)
+		}
+	}
+	if ValidateJSON("SpeechProvider", []byte(`{"credential":"token","value":"literal"}`)) == nil {
+		t.Fatal("a credential reference carried a value")
+	}
+}
+
 // maxProperties and uniqueItems hold (#4012): the invalid examples fail on them, one value or entry fewer holds.
 func TestValidateMaxPropertiesAndUniqueItems(t *testing.T) {
 	values := map[string]string{}

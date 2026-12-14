@@ -268,6 +268,7 @@ func (h *Hub) KBOwner(ctx context.Context) (wire.KBOwner, error) {
 // Model configuration, which the user chooses; no key and no budget. With JSONSchema the result's JSON has the answer
 // decoded. Errors carry wire.ModelErrorCode* or permission_denied; model_paused (wire.ModelPause) is worth trying
 // again after its until, model_refused (wire.ModelRefusal) is not: the same input is declined again.
+// With wire.HubCapabilityModelCacheSystem, set CacheSystem to request caching of a stable system prompt.
 // With wire.HubCapabilityModelCandidateEffort, use Candidates in place of Models to set each model's effort.
 // The result and failed attempts report only explicitly requested levels that took effect.
 func (h *Hub) ModelComplete(ctx context.Context, p wire.ModelCompleteParams) (wire.ModelCompleteResult, error) {
@@ -321,6 +322,14 @@ func (h *Hub) MachinesPairLink(ctx context.Context, p wire.MachinesPairLinkParam
 // machines.pair; #12798).
 func (h *Hub) MachinesStatus(ctx context.Context, p wire.MachinesStatusParams) (wire.MachinesStatusResult, error) {
 	return callHub[wire.MachinesStatusResult](ctx, h, "machines.status", p)
+}
+
+func (h *Hub) MachineUsageSnapshot(ctx context.Context, params wire.MachineUsageParams) (wire.MachineUsageSnapshot, error) {
+	return callHub[wire.MachineUsageSnapshot](ctx, h, "machines.usage_snapshot", params)
+}
+
+func (h *Hub) RunReview(ctx context.Context, params wire.ReviewRunParams) (wire.ReviewRunResult, error) {
+	return callHub[wire.ReviewRunResult](ctx, h, "review.run", params)
 }
 
 // BrowserMachines lists computers that have a browser backend enabled (permission browser.run; #12866).

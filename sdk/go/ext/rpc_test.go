@@ -233,6 +233,9 @@ func TestHubEvents(t *testing.T) {
 		{func() error { return hub.Badge("inbox", "", "") }, "ui.badge", `{"contribution":"inbox"}`},
 		{func() error { return hub.Invalidate("home") }, "ui.invalidate", `{"contribution":"home"}`},
 		{func() error { return hub.Invalidate("") }, "ui.invalidate", `{}`},
+		{func() error { return hub.Busy(2) }, "host.busy", `{"sessions":2}`},
+		{func() error { return hub.Busy(0) }, "host.busy", `{"sessions":0}`},
+		{func() error { return hub.Busy(-1) }, "host.busy", `{"sessions":0}`},
 	} {
 		if err := c.send(); err != nil {
 			t.Fatal(err)

@@ -376,20 +376,32 @@ func stripAssistantFields(v *View, keepPageNavigation bool) []string {
 		drop("needs_look")
 		v.NeedsLook = false
 	}
-	if v.Search != nil && assistantOnlyAction(&v.Search.Action, keepPageNavigation) {
+	filterViewActions(v, func(action *Action) bool {
+		if !assistantOnlyAction(action, keepPageNavigation) {
+			return false
+		}
 		drop("assistant_action")
+		return true
+	}, func() { drop("html") })
+	return dropped
+}
+
+func StripCopyActions(v *View) {
+	filterViewActions(v, func(action *Action) bool { return action != nil && action.Copy != nil }, nil)
+}
+
+func filterViewActions(v *View, remove func(*Action) bool, dropHTML func()) {
+	if v.Search != nil && remove(&v.Search.Action) {
 		v.Search = nil
 	}
-	if v.Filter != nil && assistantOnlyAction(&v.Filter.Action, keepPageNavigation) {
-		drop("assistant_action")
+	if v.Filter != nil && remove(&v.Filter.Action) {
 		v.Filter = nil
 	}
 	filterRowActions := func(in []RowAction) []RowAction {
 		var out []RowAction
 		changed := false
 		for i := range in {
-			if assistantOnlyAction(&in[i].Action, keepPageNavigation) {
-				drop("assistant_action")
+			if remove(&in[i].Action) {
 				if !changed {
 					out = append([]RowAction(nil), in[:i]...)
 					changed = true
@@ -409,8 +421,7 @@ func stripAssistantFields(v *View, keepPageNavigation bool) []string {
 		var out []ComposerButton
 		changed := false
 		for i := range in {
-			if assistantOnlyAction(&in[i].Action, keepPageNavigation) {
-				drop("assistant_action")
+			if remove(&in[i].Action) {
 				if !changed {
 					out = append([]ComposerButton(nil), in[:i]...)
 					changed = true
@@ -426,8 +437,7 @@ func stripAssistantFields(v *View, keepPageNavigation bool) []string {
 		}
 		return out, true
 	}
-	if v.Tabs != nil && assistantOnlyAction(&v.Tabs.Action, keepPageNavigation) {
-		drop("assistant_action")
+	if v.Tabs != nil && remove(&v.Tabs.Action) {
 		v.Tabs = nil
 	}
 	if v.Review != nil {
@@ -438,8 +448,7 @@ func stripAssistantFields(v *View, keepPageNavigation bool) []string {
 				v.Review.Buttons = kept
 			}
 		}
-		if v.Review != nil && assistantOnlyAction(v.Review.Discard, keepPageNavigation) {
-			drop("assistant_action")
+		if v.Review != nil && remove(v.Review.Discard) {
 			v.Review.Discard = nil
 		}
 	}
@@ -447,29 +456,25 @@ func stripAssistantFields(v *View, keepPageNavigation bool) []string {
 	for i := range v.Sections {
 		s := &v.Sections[i]
 		hadItems := len(s.Items) > 0
-		if s.More != nil && assistantOnlyAction(&s.More.Action, keepPageNavigation) {
-			drop("assistant_action")
+		if s.More != nil && remove(&s.More.Action) {
 			s.More = nil
 		}
-		if s.Link != nil && assistantOnlyAction(&s.Link.Action, keepPageNavigation) {
-			drop("assistant_action")
+		if s.Link != nil && remove(&s.Link.Action) {
 			s.Link = nil
 		}
 		items := make([]Component, 0, len(s.Items))
 		for _, e := range s.Items {
-			if e.Type == "html" {
-				drop("html")
+			if e.Type == "html" && dropHTML != nil {
+				dropHTML()
 				continue
 			}
-			if assistantOnlyAction(e.Action, keepPageNavigation) {
-				drop("assistant_action")
+			if remove(e.Action) {
 				if e.Type == "button" || e.Type == "segmented" {
 					continue
 				}
 				e.Action = nil
 			}
-			if e.Button != nil && assistantOnlyAction(&e.Button.Action, keepPageNavigation) {
-				drop("assistant_action")
+			if e.Button != nil && remove(&e.Button.Action) {
 				e.Button = nil
 			}
 			if kept, changed := filterComposerButtons(e.Buttons); changed {
@@ -479,72 +484,61 @@ func stripAssistantFields(v *View, keepPageNavigation bool) []string {
 				e.Buttons = kept
 			}
 			for _, ap := range []**Action{&e.Expand, &e.Load, &e.Comment, &e.Reply, &e.Context, &e.MarkViewed, &e.Draft, &e.Navigate} {
-				if assistantOnlyAction(*ap, keepPageNavigation) {
-					drop("assistant_action")
+				if remove(*ap) {
 					*ap = nil
 				}
 			}
-			if e.Control != nil && assistantOnlyAction(&e.Control.Action, keepPageNavigation) {
-				drop("assistant_action")
+			if e.Control != nil && remove(&e.Control.Action) {
 				e.Control = nil
 			}
 			e.Actions = filterRowActions(e.Actions)
 			for k := range e.Crumbs {
-				if assistantOnlyAction(e.Crumbs[k].Action, keepPageNavigation) {
-					drop("assistant_action")
+				if remove(e.Crumbs[k].Action) {
 					e.Crumbs[k].Action = nil
 				}
 			}
 			for k := range e.Tiles {
 				t := &e.Tiles[k]
-				if assistantOnlyAction(t.Action, keepPageNavigation) {
-					drop("assistant_action")
+				if remove(t.Action) {
 					t.Action = nil
 				}
-				if t.Control != nil && assistantOnlyAction(&t.Control.Action, keepPageNavigation) {
-					drop("assistant_action")
+				if t.Control != nil && remove(&t.Control.Action) {
 					t.Control = nil
 				}
 				t.Actions = filterRowActions(t.Actions)
 			}
-			// a graph's nodes keep their place; only their assistant-only action goes
+			// a graph's nodes keep their place; only their action goes
 			for k := range e.Nodes {
-				if assistantOnlyAction(e.Nodes[k].Action, keepPageNavigation) {
-					drop("assistant_action")
+				if remove(e.Nodes[k].Action) {
 					e.Nodes[k].Action = nil
 				}
 			}
 			// and so do a scene's pins
 			for k := range e.Pins {
-				if assistantOnlyAction(e.Pins[k].Action, keepPageNavigation) {
-					drop("assistant_action")
+				if remove(e.Pins[k].Action) {
 					e.Pins[k].Action = nil
 				}
 			}
 			// and a map's markers
 			for k := range e.Markers {
-				if assistantOnlyAction(e.Markers[k].Action, keepPageNavigation) {
-					drop("assistant_action")
+				if remove(e.Markers[k].Action) {
 					e.Markers[k].Action = nil
 				}
 			}
 			for k := range e.Threads {
-				if assistantOnlyAction(e.Threads[k].Reply, keepPageNavigation) {
-					drop("assistant_action")
+				if remove(e.Threads[k].Reply) {
 					e.Threads[k].Reply = nil
 				}
-				if assistantOnlyAction(e.Threads[k].Resolve, keepPageNavigation) {
-					drop("assistant_action")
+				if remove(e.Threads[k].Resolve) {
 					e.Threads[k].Resolve = nil
 				}
 			}
 			items = append(items, e)
 		}
 		s.Items = items
-		if !hadItems || len(items) > 0 || s.Footer != "" || s.More != nil {
+		if !hadItems || len(items) > 0 || s.Footer != "" || s.More != nil || s.Link != nil {
 			sections = append(sections, *s)
 		}
 	}
 	v.Sections = sections
-	return dropped
 }
