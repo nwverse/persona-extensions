@@ -428,11 +428,8 @@ func TestWireOffShadowTrimsResolvedInputAndSingleItemFormatParity(t *testing.T) 
 	if gotWire != nil || gotMeta == nil {
 		t.Fatalf("wire=off expected nil wireState and non-nil unifiedMeta, got wire=%v meta=%v", gotWire, gotMeta)
 	}
-	if len(gotMeta.projSets) != 1 {
-		t.Fatalf("expected repeated project sets to intern to 1 shared slice, got %d", len(gotMeta.projSets))
-	}
-	if len(gotMeta.suffixes) > 1 {
-		t.Fatalf("expected identical citation/condition suffixes to intern to <=1 string, got %d (%v)", len(gotMeta.suffixes), gotMeta.suffixes)
+	if len(gotMeta.projSets) != 0 {
+		t.Fatalf("expected lazy unifiedRecallMeta to defer project-set interning before page access, got %d", len(gotMeta.projSets))
 	}
 	for i, ci := range items {
 		entCached, okCached := entryOfCompactUnifiedFromMetaAt(st, ci, i, gotMeta)
@@ -445,6 +442,12 @@ func TestWireOffShadowTrimsResolvedInputAndSingleItemFormatParity(t *testing.T) 
 		if !bytes.Equal(bc, bd) {
 			t.Fatalf("wire=off shadow JSON mismatch for %s:\ncached: %s\ndirect: %s", ci.id(), bc, bd)
 		}
+	}
+	if len(gotMeta.projSets) != 1 {
+		t.Fatalf("expected repeated project sets to intern to 1 shared slice after lazy resolution, got %d", len(gotMeta.projSets))
+	}
+	if len(gotMeta.suffixes) > 1 {
+		t.Fatalf("expected identical citation/condition suffixes to intern to <=1 string, got %d (%v)", len(gotMeta.suffixes), gotMeta.suffixes)
 	}
 }
 

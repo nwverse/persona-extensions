@@ -360,9 +360,9 @@ func TestCarrierShapedGroupsDoNotScanColdTier(t *testing.T) {
 			}
 		}
 	}
-	if scans != 1 {
+	if scans != 0 {
 		releaseProbe()
-		t.Fatalf("point-lookup cold index scans = %d, want 1", scans)
+		t.Fatalf("point-lookup cold index scans = %d, want 0 (sparse entries_index active)", scans)
 	}
 	if len(lookupIDs) != 3 {
 		releaseProbe()
