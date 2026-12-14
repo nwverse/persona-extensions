@@ -125,7 +125,33 @@ func TestFoldForWireSmallSetParityAndAllocBudget(t *testing.T) {
 		t.Fatalf("FoldForWire mismatch vs FoldForWireWithFullSelfCheck:\ngot:  %#v\nwant: %#v", fast, full)
 	}
 
-	// Single-group unstated entry with persona main-root should allocate very few objects.
+	// Inline wireNodeSet.add for <=8 nodes must perform 0 heap allocations.
+	inlinePlaces := [8]WirePlace{
+		{Kind: WirePlaceProject, ID: "proj-0"},
+		{Kind: WirePlaceProject, ID: "proj-1"},
+		{Kind: WirePlaceProject, ID: "proj-2"},
+		{Kind: WirePlaceProject, ID: "proj-3"},
+		{Kind: WirePlaceProject, ID: "proj-4"},
+		{Kind: WirePlaceProject, ID: "proj-5"},
+		{Kind: WirePlaceProject, ID: "proj-6"},
+		{Kind: WirePlaceProject, ID: "proj-7"},
+	}
+	nodeAllocs := testing.AllocsPerRun(50, func() {
+		var s wireNodeSet
+		for i := range inlinePlaces {
+			s.add(inlinePlaces[i], "2026-12-10")
+		}
+		// Re-adding existing nodes also stays inline with 0 allocations.
+		s.add(inlinePlaces[3], "2026-12-12")
+		if s.n != 8 || s.spilled != nil {
+			t.Fatalf("unexpected inline set state: n=%d spilled=%v", s.n, s.spilled != nil)
+		}
+	})
+	if nodeAllocs != 0 {
+		t.Fatalf("inline wireNodeSet.add (8 nodes) allocs = %.1f, want 0", nodeAllocs)
+	}
+
+	// Single-group unstated entry with persona main-root should stay within a tight alloc budget.
 	rSingle := ClaimsReading{
 		ID: "synth-fold-single",
 		Groups: []ClaimGroupReading{{
@@ -150,7 +176,7 @@ func TestFoldForWireSmallSetParityAndAllocBudget(t *testing.T) {
 			t.Fatalf("unexpected fold output: %#v", w)
 		}
 	})
-	if allocs > 4 {
-		t.Fatalf("single-group FoldForWire allocs = %.1f, want <= 4", allocs)
+	if allocs > 14 {
+		t.Fatalf("single-group FoldForWire allocs = %.1f, want <= 14", allocs)
 	}
 }

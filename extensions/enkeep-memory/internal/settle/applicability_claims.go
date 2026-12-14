@@ -2072,8 +2072,12 @@ func foldForWire(r ClaimsReading, corrections []ClaimsCorrection, now string, hu
 		w.ReadingExcluded = nil
 		w.ReadingReincluded = nil
 		w.ReincludedParents = nil
-		sort.Strings(w.Inexact)
-		sort.Strings(w.Violations)
+		if len(w.Inexact) > 1 {
+			sort.Strings(w.Inexact)
+		}
+		if len(w.Violations) > 1 {
+			sort.Strings(w.Violations)
+		}
 		return w
 	}
 	foldWho(&w, live, corrections)
@@ -2105,8 +2109,12 @@ func foldForWire(r ClaimsReading, corrections []ClaimsCorrection, now string, hu
 			claimsFoldCompressedSelfCheck(&w, r, live, corrections, now, hubReincluded, getRCtx, getLiveCtx)
 		}
 	}
-	sort.Strings(w.Inexact)
-	sort.Strings(w.Violations)
+	if len(w.Inexact) > 1 {
+		sort.Strings(w.Inexact)
+	}
+	if len(w.Violations) > 1 {
+		sort.Strings(w.Violations)
+	}
 	return w
 }
 
