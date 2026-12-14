@@ -950,22 +950,6 @@ func cloneGraph(g *Graph) *Graph {
 	return out
 }
 
-// internDone interns a ledger Done record's repeated strings and compacts its Shown slice
-// (used by both streaming decode and InternStrings idempotently).
-func internDone(d *Done) {
-	if d == nil {
-		return
-	}
-	d.Step = internStr(d.Step)
-	d.Chat = internStr(d.Chat)
-	d.Day = internStr(d.Day)
-	d.Prompt = internStr(d.Prompt)
-	d.Ruleset = internStr(d.Ruleset)
-	d.Part = internStr(d.Part)
-	d.Tier = internStr(d.Tier)
-	d.Shown = compactSlice(d.Shown)
-}
-
 // internDigest interns a digest's strings and compacts its slices (InternStrings, and the streaming decode per digest).
 func internDigest(d *Digest) {
 	if d == nil {

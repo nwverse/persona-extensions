@@ -617,12 +617,17 @@ func (s *Store) resetDoneOverlay() {
 }
 
 func internDone(d *Done) {
+	if d == nil {
+		return
+	}
 	d.Step = internStr(d.Step)
 	d.Chat = internStr(d.Chat)
 	d.Day = internStr(d.Day)
 	d.Prompt = internStr(d.Prompt)
 	d.Ruleset = internStr(d.Ruleset)
+	d.Part = internStr(d.Part)
 	d.Tier = internStr(d.Tier)
+	d.Shown = compactSlice(d.Shown)
 }
 
 // saveDoneIndexIfLoaded persists overlay Done writes at Save() checkpoints. Under the byte-offset

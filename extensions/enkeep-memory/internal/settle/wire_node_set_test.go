@@ -96,7 +96,7 @@ func TestFoldForWireSmallSetParityAndAllocBudget(t *testing.T) {
 		return ClaimGroupReading{
 			Group: entry.ClaimGroup{
 				K: entry.ClaimKey{Ss: entry.ClaimStated, D: true, Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: proj}}},
-				U: []entry.ClaimUnit{{R: "chats/" + proj, F: day, L: day, N: 1}},
+				U: []entry.ClaimUnit{{R: "chats/" + proj, X: []entry.ClaimUnitCoord{{I: 0, D: day + ":0"}}}},
 			},
 			App: Applicability{
 				Place: PlaceApplicability{
@@ -131,7 +131,7 @@ func TestFoldForWireSmallSetParityAndAllocBudget(t *testing.T) {
 		Groups: []ClaimGroupReading{{
 			Group: entry.ClaimGroup{
 				K: entry.ClaimKey{Ss: entry.ClaimDefaulted},
-				U: []entry.ClaimUnit{{R: "chats/single", F: "2026-12-10", L: "2026-12-10", N: 1}},
+				U: []entry.ClaimUnit{{R: "chats/single", X: []entry.ClaimUnitCoord{{I: 0, D: "2026-12-10:0"}}}},
 			},
 			App: Applicability{
 				Place: PlaceApplicability{
