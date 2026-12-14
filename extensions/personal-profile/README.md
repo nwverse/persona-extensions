@@ -6,7 +6,7 @@ Personal Profile (个人档案) stores ten types of personal records in a single
 
 For edits, `personalprofile_prepare_draft` stages one record in memory. You can omit the title, let the extension fill a missing city postal code offline, or supply multiple custom entries. Review the masked preview and approve `personalprofile_commit_draft` on your phone to save it.
 
-Configure `vault_key` once in the extension settings as 32 random bytes encoded in 64 hexadecimal digits. Keep an independent backup outside Persona and off the device. Never put the key in chat.
+Persona automatically provisions a key for a new passwordless vault on supported hosts. For manual setup or older hosts, configure `vault_key` in the extension settings as 32 random bytes encoded in 64 hexadecimal digits. Keep an independent backup outside Persona and off the device. Never put the key in chat.
 
 - [Setup, security boundaries and usage](../../docs/extensions/personal-profile.md)
 - [Installation](../../docs/installation.md)

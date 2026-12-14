@@ -73,7 +73,7 @@ func TestVaultToolManifest(test *testing.T) {
 		}
 		delete(allowed, tool.ID)
 	}
-	exttest.CheckMCPTools(test, manifest, exttest.Serve(test, program()))
+	exttest.CheckMCPTools(test, manifest, exttest.Serve(test, legacyProgram()))
 }
 
 func lookupHost(test *testing.T, dir, key string) *exttest.Host {
@@ -82,9 +82,10 @@ func lookupHost(test *testing.T, dir, key string) *exttest.Host {
 	if binary := os.Getenv("PERSONAL_PROFILE_BIN"); binary != "" {
 		run = exttest.Program(test, binary)
 	} else {
-		run = exttest.Serve(test, program())
+		run = exttest.Serve(test, legacyProgram())
 	}
 	return exttest.StartWith(test, manifest, run, func(init *wire.InitializeParams) {
+		init.Granted.Secrets = nil
 		init.Extension.DataDir = dir
 		init.Secrets = map[string]string{"vault_key": key}
 	})

@@ -21,10 +21,11 @@
     }
   },
   "activation_events": ["on_call"],
+  "permissions": {"secrets": {"keys": ["vault_key"]}},
   "secrets": [{
     "name": "vault_key",
     "title": "本地加密密钥",
-    "description": "免密模式使用 32 字节随机密钥，以 64 位十六进制填写一次。请在设备和 Persona 之外独立备份，切勿发到聊天中。启用主密码后，此密钥不能解锁当前资料库。"
+    "description": "新资料库默认由宿主自动托管密钥。旧版宿主或手动管理时，请填写 64 位十六进制密钥（32 字节随机值）。请在设备和 Persona 之外独立备份，切勿发到聊天中。启用主密码后，此密钥不能解锁当前资料库。"
   }],
   "contributes": {
     "skills": [{"id": "personal-profile", "dir": "skills/personal-profile"}],

@@ -4,7 +4,7 @@
   "secrets": {
     "vault_key": {
       "title": "Local encryption key",
-      "description": "For passwordless access to Personal Profile, enter 32 random bytes as 64 hexadecimal digits. Keep a separate backup outside Persona and off this device. Never share the key in chat. Once you enable a master passphrase, this key can no longer unlock the current file."
+      "description": "Persona manages the key for new vaults by default. On older hosts or for manual setup, enter 32 random bytes as 64 hexadecimal digits. Keep a separate backup outside Persona and off this device. Never share the key in chat. Once you enable a master passphrase, this key can no longer unlock the current file."
     }
   },
   "ui": {"personal-profile": "Personal Profile"}

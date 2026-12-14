@@ -538,7 +538,7 @@ func TestDraftRejectsPolicyCredentialsAndSubstitution(test *testing.T) {
 func TestDraftRequiresHostRequestID(test *testing.T) {
 	app := newVaultApp()
 	dir := test.TempDir()
-	app.configure(dir, testVaultKey, "en")
+	app.configure(test.Context(), dir, testVaultKey, "en", nil)
 	result, err := app.callTool(test.Context(), json.RawMessage(`{"contribution":"personalprofile_prepare_draft","args":`+createArgs+`}`))
 	if err != nil {
 		test.Fatal(err)
@@ -648,7 +648,7 @@ func (file *pausedStore) Save(version uint64, payload []byte) (uint64, error) {
 func TestDraftPostalPrefillConflictsWithConcurrentEdit(test *testing.T) {
 	dir := test.TempDir()
 	owner, version := seedLookup(test, dir, testVaultKey)
-	open := openVault(dir, testVaultKey)
+	open := openVault(test.Context(), dir, testVaultKey, nil)
 	loads := 0
 	open.service = vault.NewService(&pausedStore{Store: open.store, beforeLoad: func() {
 		loads++
@@ -674,7 +674,7 @@ func TestToolLockDuringAccess(test *testing.T) {
 	dir := test.TempDir()
 	seedLookup(test, dir, testVaultKey)
 	app := newVaultApp()
-	app.configure(dir, testVaultKey, "en")
+	app.configure(test.Context(), dir, testVaultKey, "en", nil)
 	const passphrase = "test-lock-during-access"
 	if err := app.enablePassphrase(passphrase); err != nil {
 		test.Fatal(err)
@@ -771,7 +771,7 @@ func TestDraftUncertainSaveRequiresReconciliation(test *testing.T) {
 	}
 	fault := &lostAckStore{Store: file}
 	app := &vaultApp{state: openResult{service: vault.NewService(fault), status: vaultReady}}
-	prog := program()
+	prog := legacyProgram()
 	prog.Namespaces[ext.MCPToolsNamespace] = app.mcpTools()
 	host := exttest.Start(test, manifest, exttest.Serve(test, prog))
 	args, _ := prepare(test, host, updateArgs, version)

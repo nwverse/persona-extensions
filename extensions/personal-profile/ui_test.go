@@ -1065,6 +1065,7 @@ func TestSecuritySettingsEnableChangeDisablePassphrase(t *testing.T) {
 	noKeyApp := newVaultApp()
 	var noKeyDir string
 	noKeyHost := exttest.StartWith(t, manifest, exttest.Serve(t, programWithApp(noKeyApp)), func(params *wire.InitializeParams) {
+		params.Granted.Secrets = nil
 		noKeyDir = params.Extension.DataDir
 		st, err := store.Open(noKeyDir, testVaultKey)
 		if err != nil {
@@ -1136,9 +1137,9 @@ func TestRefreshPreservesSessionAndReplacementLocksOldStore(test *testing.T) {
 			test.Fatal("expected an unlocked session before replacement")
 		}
 		if replace == "reload" {
-			app.reload()
+			app.reload(test.Context())
 		} else {
-			app.configure(page.dataDir, testVaultKey, "en")
+			app.configure(test.Context(), page.dataDir, testVaultKey, "en", nil)
 		}
 		if !old.store.IsLocked() {
 			test.Errorf("%s retained the old KEK", replace)

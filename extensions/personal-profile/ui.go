@@ -86,6 +86,7 @@ type vaultApp struct {
 	mu         sync.Mutex
 	dataDir    string
 	vaultKey   string
+	hub        *ext.Hub
 	locale     string
 	state      openResult
 	lastActive time.Time
@@ -115,28 +116,29 @@ func (app *vaultApp) lockTimeout() time.Duration {
 	return idleLockTimeout
 }
 
-func (app *vaultApp) configure(dataDir, vaultKey, locale string) {
+func (app *vaultApp) configure(ctx context.Context, dataDir, vaultKey, locale string, hub *ext.Hub) {
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	app.dataDir = dataDir
 	app.vaultKey = vaultKey
+	app.hub = hub
 	app.locale = locale
-	app.reloadLocked()
+	app.reloadLocked(ctx)
 }
 
-func (app *vaultApp) reload() openResult {
+func (app *vaultApp) reload(ctx context.Context) openResult {
 	app.mu.Lock()
 	defer app.mu.Unlock()
-	return app.reloadLocked()
+	return app.reloadLocked(ctx)
 }
 
-func (app *vaultApp) reloadLocked() openResult {
+func (app *vaultApp) reloadLocked(ctx context.Context) openResult {
 	if app.state.store != nil {
 		app.state.store.Lock()
 	}
 	app.lastActive = time.Time{}
 	app.autoLocked = false
-	app.state = openVault(app.dataDir, app.vaultKey)
+	app.state = openVault(ctx, app.dataDir, app.vaultKey, app.hub)
 	return app.state
 }
 
@@ -171,10 +173,10 @@ func (app *vaultApp) wasAutoLocked() bool {
 	return app.autoLocked
 }
 
-func (app *vaultApp) configuredKeyStatus() keyStatus {
+func (app *vaultApp) canUseKey() bool {
 	app.mu.Lock()
 	defer app.mu.Unlock()
-	return checkKey(app.vaultKey)
+	return checkKey(app.vaultKey) == keyReady || app.hub != nil
 }
 
 func (app *vaultApp) unlock(passphrase string) (openResult, error) {
@@ -236,16 +238,17 @@ func (app *vaultApp) changePassphrase(curPass, newPass string) error {
 	return app.finishRotationLocked(err)
 }
 
-func (app *vaultApp) disablePassphrase(curPass string) error {
+func (app *vaultApp) disablePassphrase(ctx context.Context, curPass string) error {
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	if app.state.status != vaultReady || app.state.store == nil || app.state.store.KeyMode() != store.KeyModePassphrase || app.state.store.IsLocked() {
 		return store.ErrLocked
 	}
-	if checkKey(app.vaultKey) != keyReady {
+	key := resolveKey(ctx, app.vaultKey, app.hub, true)
+	if checkKey(key) != keyReady {
 		return errVaultKeyNotConfigured
 	}
-	_, err := app.state.store.DisablePassphrase(curPass, app.vaultKey)
+	_, err := app.state.store.DisablePassphrase(curPass, key)
 	return app.finishRotationLocked(err)
 }
 
@@ -273,7 +276,7 @@ func (app *vaultApp) render(_ context.Context, request *ext.UIRequest) (*wire.Vi
 	return app.renderState(open, request, st, l), nil
 }
 
-func (app *vaultApp) action(_ context.Context, request *ext.UIRequest) (*wire.ActionResult, error) {
+func (app *vaultApp) action(ctx context.Context, request *ext.UIRequest) (*wire.ActionResult, error) {
 	open, defaultLocale := app.snapshot()
 	l := langFor(cmp.Or(request.Locale, defaultLocale, "zh-Hans"))
 
@@ -285,7 +288,7 @@ func (app *vaultApp) action(_ context.Context, request *ext.UIRequest) (*wire.Ac
 	}
 
 	if request.Action == "refresh" && open.status != vaultReady {
-		open = app.reload()
+		open = app.reload(ctx)
 	} else if open.status != vaultReady || open.service == nil {
 		return nil, &ext.Error{Code: "invalid", Message: "Vault is not ready"}
 	}
@@ -383,7 +386,7 @@ func (app *vaultApp) action(_ context.Context, request *ext.UIRequest) (*wire.Ac
 		toast = app.handleChangePassphrase(request, &st, l)
 	case "disable_passphrase":
 		st.Screen = screenSecurity
-		toast = app.handleDisablePassphrase(request, &st, l)
+		toast = app.handleDisablePassphrase(ctx, request, &st, l)
 	case "pick_template":
 		st.Screen = screenRecordForm
 		st.ID = ""
@@ -1534,7 +1537,6 @@ func expiryAlertsSection(alerts []vault.ExpiryAlert, l uiLang) wire.Section {
 
 func (app *vaultApp) renderSecurityView(open openResult, owner vault.OwnerState, st *pageState, l uiLang) (string, []wire.Section) {
 	passphraseMode := open.store != nil && open.store.KeyMode() == store.KeyModePassphrase
-	keySt := app.configuredKeyStatus()
 
 	var sections []wire.Section
 	if st.Notice != "" {
@@ -1576,7 +1578,7 @@ func (app *vaultApp) renderSecurityView(open openResult, owner vault.OwnerState,
 			Type:     wire.ComponentHeader,
 			Key:      "sec-header",
 			Title:    l.t("当前为免密模式（vault_key）", "Key mode active (vault_key)"),
-			Subtitle: l.t("由扩展设置中的 32 字节随机密钥解封本地数据密钥（DEK），适合高频日常使用", "Unlocked by the 32-byte random vault_key in extension settings for frictionless daily use"),
+			Subtitle: l.t("由宿主托管或手动配置的 32 字节随机密钥解封本地数据密钥（DEK），适合高频日常使用", "Unlocked by the 32-byte random vault_key managed by Persona or configured manually"),
 			Facts: []wire.Fact{
 				{Label: l.t("保护模式", "Protection"), Value: l.t("免密模式（vault_key）", "Key mode (vault_key)")},
 				{Label: l.t("自动锁定", "Auto-lock"), Value: l.t("启用主密码后开启（15 分钟）", "Active after enabling passphrase (15m)")},
@@ -1745,7 +1747,7 @@ func (app *vaultApp) renderSecurityView(open openResult, owner vault.OwnerState,
 		},
 	})
 
-	if keySt != keyReady {
+	if !app.canUseKey() {
 		noKeyBadge := wire.Badge{Text: l.t("需先配置 vault_key", "vault_key required"), Tone: wire.ToneCaution}
 		sections = append(sections, wire.Section{
 			Key:   "sec-disable",
@@ -1775,7 +1777,7 @@ func (app *vaultApp) renderSecurityView(open openResult, owner vault.OwnerState,
 		Title: l.t("关闭主密码并切回免密模式", "Disable passphrase (switch to key mode)"),
 		Icon:  wire.NavIconUnlock,
 		Footer: l.t(
-			"切回免密模式将轮换数据密钥并改用扩展设置中的 vault_key 加密；15 分钟自动锁定将停止。",
+			"切回免密模式将轮换数据密钥并改用宿主托管或手动配置的 vault_key 加密；15 分钟自动锁定将停止。",
 			"Switching to key mode rotates the DEK and wraps it with your configured vault_key; 15-minute idle auto-lock will stop.",
 		),
 		Items: []wire.Component{
@@ -1784,7 +1786,7 @@ func (app *vaultApp) renderSecurityView(open openResult, owner vault.OwnerState,
 				Key:       "sec-dis-warn",
 				Icon:      wire.NavIconWarning,
 				IconColor: "amber",
-				Title:     l.t("将改由扩展设置中的 vault_key 自动解锁", "Will unlock automatically using vault_key"),
+				Title:     l.t("将改由宿主托管或手动配置的 vault_key 自动解锁", "Will unlock automatically using vault_key"),
 				Subtitle: l.t(
 					"关闭主密码后，资料库将用全新的数据密钥重加密并由当前 vault_key 托管，不再需要输入主密码。",
 					"Disabling the passphrase re-encrypts the vault with a new DEK wrapped by your configured vault_key.",
@@ -1935,8 +1937,8 @@ func (app *vaultApp) handleChangePassphrase(request *ext.UIRequest, st *pageStat
 	return l.t("主密码已更新", "Passphrase updated")
 }
 
-func (app *vaultApp) handleDisablePassphrase(request *ext.UIRequest, st *pageState, l uiLang) string {
-	if app.configuredKeyStatus() != keyReady {
+func (app *vaultApp) handleDisablePassphrase(ctx context.Context, request *ext.UIRequest, st *pageState, l uiLang) string {
+	if !app.canUseKey() {
 		st.Notice = l.t(
 			"未检测到有效的 64 位十六进制 vault_key。请先在「设置 › 扩展 › 个人档案」中配置有效的 vault_key 后再关闭主密码。",
 			"No valid 64-character hexadecimal vault_key is configured. Configure vault_key in Settings › Extensions › Personal Profile first.",
@@ -1958,7 +1960,7 @@ func (app *vaultApp) handleDisablePassphrase(request *ext.UIRequest, st *pageSta
 		st.NoticeTone = wire.ToneCaution
 		return ""
 	}
-	if err := app.disablePassphrase(curPass); err != nil {
+	if err := app.disablePassphrase(ctx, curPass); err != nil {
 		switch {
 		case errors.Is(err, store.ErrDirSync):
 			st.Notice = l.t(

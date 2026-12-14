@@ -6,6 +6,10 @@
 
 ## Set up passwordless access
 
+Open Personal Profile on a host with managed secrets. A new passwordless vault gets a random 32-byte key stored by Persona for this installation. The encrypted file alone is **not** a portable backup. Before moving to another installation, enable a master passphrase and back up the newly encrypted file. Existing manual keys take precedence. Do not replace a working key with a new one in settings.
+
+For an older host without the secrets callbacks, or to choose a manual key before first use, follow these steps.
+
 1. Generate 32 random bytes with a trusted local generator, for example `openssl rand -hex 32`. Do not use a password or paste the result into chat.
 2. **Keep an independent backup of the key** in a secure location outside Persona and off this device. Automatic upgrade snapshots do not include Manager secrets. A passwordless vault cannot be recovered without its key.
 3. In **Settings › Extensions › Personal Profile**, enter the 64 hexadecimal digits in **Local encryption key** (`vault_key`) and save. Persona Manager stores the secret encrypted and supplies it to the local process at initialization.

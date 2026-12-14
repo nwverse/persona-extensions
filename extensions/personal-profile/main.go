@@ -31,8 +31,11 @@ func programWithApp(app *vaultApp) ext.Program {
 	}
 	return ext.Program{
 		ID: spec.ID, Version: spec.Version, Manifest: manifest,
-		Init: func(_ context.Context, init *ext.Init, _ *ext.Hub) (map[string]any, error) {
-			app.configure(init.Info().DataDir, init.Secrets["vault_key"], init.Hub.Locale)
+		Init: func(ctx context.Context, init *ext.Init, hub *ext.Hub) (map[string]any, error) {
+			if init.Granted.Secrets == nil {
+				hub = nil
+			}
+			app.configure(ctx, init.Info().DataDir, init.Secrets["vault_key"], init.Hub.Locale, hub)
 			return nil, nil
 		},
 		UI:         map[string]ext.Page{spec.ID: {Render: app.render, Action: app.action}},

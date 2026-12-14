@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/vault"
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 type keyStatus int
@@ -57,11 +61,42 @@ type openResult struct {
 	service     *vault.Service
 }
 
+// Only a new vault (or an explicit switch out of passphrase mode) can
+// provision a key. A replacement key cannot recover existing ciphertext.
+func resolveKey(ctx context.Context, manual string, hub *ext.Hub, create bool) string {
+	if checkKey(manual) == keyReady || hub == nil {
+		return manual
+	}
+	secrets := hub.Secrets()
+	entry, err := secrets.Get(ctx, "vault_key")
+	if err != nil {
+		return ""
+	}
+	if entry.Exists || !create {
+		return entry.Value
+	}
+	var key [32]byte
+	rand.Read(key[:])
+	candidate := hex.EncodeToString(key[:])
+	result, err := secrets.PutIfAbsent(ctx, "vault_key", candidate)
+	if err != nil {
+		return ""
+	}
+	if result.Created {
+		return candidate
+	}
+	entry, err = secrets.Get(ctx, "vault_key")
+	if err != nil || !entry.Exists {
+		return ""
+	}
+	return entry.Value
+}
+
 // openVault opens the encrypted vault strictly fail-closed.
 // It inspects whether vault.pv already exists before touching the filesystem, never creates or overwrites
 // ciphertext when the key is missing/invalid/wrong or the file is corrupted, and verifies snapshot integrity.
 // When vault.pv is protected by an Argon2id master passphrase, it opens in a locked state without requiring vault_key.
-func openVault(dataDir, keyHex string) openResult {
+func openVault(ctx context.Context, dataDir, keyHex string, hub *ext.Hub) openResult {
 	var vaultExists bool
 	if dataDir != "" {
 		if _, err := os.Lstat(filepath.Join(dataDir, "vault.pv")); err == nil {
@@ -83,6 +118,7 @@ func openVault(dataDir, keyHex string) openResult {
 			return openResult{status: vaultLockedPassphrase, vaultExists: true, store: st}
 		}
 	}
+	keyHex = resolveKey(ctx, keyHex, hub, !vaultExists && dataDir != "")
 	switch checkKey(keyHex) {
 	case keyMissing:
 		if vaultExists {
