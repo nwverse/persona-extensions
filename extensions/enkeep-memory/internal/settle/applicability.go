@@ -1163,6 +1163,37 @@ func citationsHaveEmptySystem(cs []Citation) bool {
 // trimmed, case-folded and whitespace-collapsed. Display values are preserved
 // on the structs; keys and comparisons use the normalized form.
 func normCoord(s string) string {
+	if s == "" {
+		return ""
+	}
+	// Fast path: already-normalized ASCII strings (trimmed, lowercase, single
+	// ASCII spaces, no tabs/newlines/non-ASCII) return without allocation.
+	prevSpace := true
+	allClean := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 || (c >= 'A' && c <= 'Z') {
+			allClean = false
+			break
+		}
+		switch c {
+		case ' ':
+			if prevSpace {
+				allClean = false
+			}
+			prevSpace = true
+		case '\t', '\n', '\v', '\f', '\r':
+			allClean = false
+		default:
+			prevSpace = false
+		}
+		if !allClean {
+			break
+		}
+	}
+	if allClean && !prevSpace {
+		return s
+	}
 	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ")
 }
 

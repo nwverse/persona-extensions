@@ -287,8 +287,8 @@ func TestEntryAllowedInSynthesisUsesFoldForWireCache(t *testing.T) {
 		t.Fatalf("first EntryAllowedInSynthesis = (%v, %q), want (true, \"\")", ok1, reason1)
 	}
 	readings1, folds1 := rc.Len()
-	if readings1 == 0 || folds1 == 0 {
-		t.Fatalf("expected EntryAllowedInSynthesis to populate ReadCache (readings=%d, folds=%d), want both > 0", readings1, folds1)
+	if readings1 == 0 || folds1 != 0 {
+		t.Fatalf("expected EntryAllowedInSynthesis to populate readings cache without running FoldForWire (readings=%d, folds=%d), want readings>0 folds=0", readings1, folds1)
 	}
 
 	ok2, reason2 := exitline.EntryAllowedInSynthesis(src, e, base, "2026-12-14")
@@ -296,8 +296,8 @@ func TestEntryAllowedInSynthesisUsesFoldForWireCache(t *testing.T) {
 		t.Fatalf("second EntryAllowedInSynthesis = (%v, %q), want (true, \"\")", ok2, reason2)
 	}
 	readings2, folds2 := rc.Len()
-	if readings2 != readings1 || folds2 != folds1 {
-		t.Fatalf("expected second EntryAllowedInSynthesis to reuse cached entries (readings %d->%d, folds %d->%d)",
+	if readings2 != readings1 || folds2 != 0 {
+		t.Fatalf("expected second EntryAllowedInSynthesis to reuse cached readings without invoking FoldForWire (readings %d->%d, folds %d->%d)",
 			readings1, readings2, folds1, folds2)
 	}
 }

@@ -152,9 +152,8 @@ func EntryAllowedInSynthesis(src *ClaimsSource, e *entry.Entry, base settle.Clai
 	if exp, notYet := settle.ClaimsAllExpired(rr.Reading, rr.Corrections, asOfDay); exp || notYet {
 		return false, string(settle.HideExpired)
 	}
-	w := FoldForWireCached(src, e.ID, rr.Reading, rr.Corrections, asOfDay, true)
-	if w.NoSend {
-		reason := strings.TrimSpace(w.NoSendReason)
+	if noSend, reason := settle.CheckFoldNoSend(rr.Reading, rr.Corrections, true); noSend {
+		reason = strings.TrimSpace(reason)
 		if reason == "" {
 			reason = settle.FoldNoSendExcludedEverywhere
 		}

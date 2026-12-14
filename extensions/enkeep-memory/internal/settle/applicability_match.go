@@ -266,6 +266,183 @@ func matchApplicability(a Applicability, f SessionFacts, renderNote bool) MatchR
 	return r
 }
 
+// matchApplicabilityPrecomputed evaluates a against a pre-normalized session
+// using precomputed placeNodes from pg, avoiding repeated normCoord,
+// mainRootSystemSet, and (when needCitations is false) cloneCitations work.
+func matchApplicabilityPrecomputed(
+	a Applicability,
+	pg *precomputedGroup,
+	f SessionFacts,
+	sessNode placeNode,
+	actor ActorRole,
+	evalCite bool,
+	needCitations bool,
+	renderNote bool,
+) MatchResult {
+	var r MatchResult
+	r.Shown = true
+	if needCitations {
+		r.Citations = cloneCitations(a.Citations)
+	}
+	sessSysUnknown := sessNode.kind == placeKindSystemUnknown
+
+	placeUnverified := a.Place.SystemUnknown || sessSysUnknown
+	actorUnverified := false
+
+	// --- Place correction exclusions (hard evidence) ---
+	if a.Place.ExcludeAll {
+		lifted := false
+		unknownLift := false
+		for _, wn := range pg.widenedTo {
+			if placeSameLine(wn, sessNode) {
+				lifted = true
+				break
+			}
+			if placeIndeterminate(wn, sessNode) {
+				unknownLift = true
+			}
+		}
+		if !lifted {
+			if unknownLift {
+				placeUnverified = true
+			} else {
+				return hiddenResult(r, HidePlaceCorrected,
+					"corrected as not applicable at every place")
+			}
+		}
+	}
+	for i, xn := range pg.notApplicableAt {
+		switch {
+		case placeCovers(xn, sessNode):
+			lifted, unknownLift := widenedLiftsExclusionNodes(xn, pg.widenedTo, sessNode)
+			if lifted {
+				continue
+			}
+			if unknownLift {
+				placeUnverified = true
+				continue
+			}
+			return hiddenResult(r, HidePlaceCorrected,
+				"corrected as not applicable at "+placeLabel(a.Place.NotApplicableAt[i]))
+		case placeIndeterminate(xn, sessNode):
+			placeUnverified = true
+		}
+	}
+
+	// --- Positive place constraint ---
+	if a.Place.Value == TriLimited && len(pg.limitedTo) > 0 {
+		matched := false
+		unknown := false
+		for _, cn := range pg.limitedTo {
+			if placeSameLine(cn, sessNode) {
+				matched = true
+				break
+			}
+			if placeIndeterminate(cn, sessNode) {
+				unknown = true
+			}
+		}
+		if !matched {
+			if unknown {
+				placeUnverified = true
+			} else {
+				return hiddenResult(r, HidePlaceMismatch,
+					"current place "+placeLabel(f.Place)+" is not on the entry's limited place line")
+			}
+		}
+	}
+
+	// --- Actor dimension ---
+	if a.Actor.ExcludeAll {
+		switch {
+		case len(a.Actor.WidenedTo) == 0:
+			return hiddenResult(r, HideActorCorrected,
+				"corrected as not applicable for every actor")
+		case actor == "":
+			actorUnverified = true
+		case !roleIn(actor, a.Actor.WidenedTo):
+			return hiddenResult(r, HideActorCorrected,
+				"corrected as not applicable for every actor")
+		}
+	}
+	if len(a.Actor.Excluded) > 0 {
+		switch {
+		case actor == "":
+			actorUnverified = true
+		case roleIn(actor, a.Actor.Excluded):
+			return hiddenResult(r, HideActorCorrected,
+				"corrected as not applicable for actor "+string(actor))
+		}
+	}
+	if a.Actor.Value == TriLimited && len(a.Actor.LimitedTo) > 0 {
+		switch {
+		case actor == "":
+			actorUnverified = true
+		case !roleIn(actor, a.Actor.LimitedTo):
+			return hiddenResult(r, HideActorMismatch,
+				"current actor "+actorLabel(actor)+" is outside the limited actors ["+rolesLabel(a.Actor.LimitedTo)+"]")
+		}
+	}
+
+	// --- Time dimension (reuses the locked half-open primitive) ---
+	if active, why := timeDimensionActive(a.Time, f.Now); !active {
+		return hiddenResult(r, HideExpired, why)
+	}
+
+	// --- Citation tail for the unstated place reach, per session ---
+	if evalCite && a.Place.Value == TriUnstated && (len(a.Citations) > 0 || len(pg.usedAt) > 0) {
+		if citationEvidencedHereNodes(pg.usedAt, sessNode) {
+			r.Cite = false
+			r.CiteReason = CiteReasonEvidencedHere
+			r.CitationNote = ""
+		} else {
+			r.Cite = true
+			r.CiteReason = CiteReasonUnstatedOrigin
+			if len(a.Citations) > 0 {
+				if renderNote {
+					r.CitationNote = RenderCitationNote(a.Citations)
+				}
+			} else if needCitations || renderNote {
+				synth := citationsFromPlaces(a.Place.UsedAt)
+				r.Citations = synth
+				if renderNote {
+					r.CitationNote = RenderCitationNote(synth)
+				}
+			}
+		}
+	}
+
+	r.PlaceUnverified = placeUnverified
+	r.ActorUnverified = actorUnverified
+	return r
+}
+
+// widenedLiftsExclusionNodes is widenedLiftsExclusion operating on precomputed
+// explicit placeNodes.
+func widenedLiftsExclusionNodes(xn placeNode, widened []placeNode, sessNode placeNode) (lifted bool, unknownLift bool) {
+	for _, wn := range widened {
+		if placeCompare(xn, wn) != placeRelAncestor {
+			continue
+		}
+		if placeCovers(wn, sessNode) {
+			return true, false
+		}
+		if placeIndeterminate(wn, sessNode) {
+			unknownLift = true
+		}
+	}
+	return false, unknownLift
+}
+
+func citationEvidencedHereNodes(usedAt []placeNode, sessNode placeNode) bool {
+	for _, un := range usedAt {
+		if placeCovers(un, sessNode) {
+			return true
+		}
+	}
+	return false
+}
+
 // widenedLiftsExclusion checks whether an active narrower widening in widened
 // overrides exclusion xn for sessNode. By the correction-replay invariant, any
 // w remaining in WidenedTo with placeCompare(xn, wn) == placeRelAncestor was

@@ -513,15 +513,22 @@ func ReadingUserPartialExclusionReasons(r ClaimsReading, corrections []ClaimsCor
 		hasUserBoundedWindow := false
 		anyActive := false
 		anyInactive := false
-	sessionScan:
-		for _, p := range claimCandidateSessions(live, corrections) {
-			for _, actor := range claimCheckActorsList {
+		ctx := newClaimsEvalCtx(live)
+		plan := buildDistinguishingPlacePlan(ctx, corrections, now, nil)
+		actors := claimsDistinguishingActors(live)
+		var countsBuf []bool
+		var resBuf []MatchResult
+		coversBuf := make([]bool, len(live.Groups))
+		scanPlace := func(p Place) bool {
+			for _, actor := range actors {
+				normActor := normalizeSessionActor(actor)
 				sbuf, sn := claimSessionsForBuf(p, actor, now)
 				for si := 0; si < sn; si++ {
 					f := sbuf[si]
-					counts, _ := claimCounting(live, f)
+					sessNode := sessionPlaceNode(f)
+					countsBuf, resBuf = claimCountingPrecomputed(ctx, f, sessNode, normActor, false, false, countsBuf, resBuf)
 					shown := false
-					for _, c := range counts {
+					for _, c := range countsBuf {
 						if c {
 							shown = true
 							break
@@ -530,9 +537,9 @@ func ReadingUserPartialExclusionReasons(r ClaimsReading, corrections []ClaimsCor
 					if !shown {
 						continue
 					}
-					wIdx, nIdx := claimTimeChoose(live, sessionPlaceNode(f), counts)
+					wIdx, nIdx := claimTimeChoosePrecomputed(ctx, sessNode, countsBuf, coversBuf)
 					uw := WireWhen{Mode: WireModeUnstated}
-					if wIdx >= 0 && !(nIdx >= 0 && Valid(&entry.ValidTime{F: live.Groups[nIdx].Group.LastDay()}, tp)) {
+					if wIdx >= 0 && !(nIdx >= 0 && Valid(&entry.ValidTime{F: ctx.groups[nIdx].lastDay}, tp)) {
 						if claimGroupRestrictionGrade(live.Groups[wIdx].Group, claimDimWhen) == claimGradeUser {
 							uw = wireWhenOf(live.Groups[wIdx].App.Time)
 							if uw.Mode == WireModeLimited {
@@ -556,8 +563,23 @@ func ReadingUserPartialExclusionReasons(r ClaimsReading, corrections []ClaimsCor
 					}
 					if hasUserBoundedWindow && anyActive && anyInactive {
 						hasUserWhen = true
-						break sessionScan
+						return true
 					}
+				}
+			}
+			return false
+		}
+		done := false
+		for _, p := range plan.anchors {
+			if scanPlace(p) {
+				done = true
+				break
+			}
+		}
+		if !done {
+			for i := range plan.classes {
+				if scanPlace(plan.classes[i].rep) {
+					break
 				}
 			}
 		}
@@ -597,10 +619,9 @@ func ExportPrecheckReading(r ClaimsReading, corrections []ClaimsCorrection, now 
 			return true, FoldNoSendNoGroups
 		}
 	}
-	w := FoldForWire(r, corrections, now, true)
-	if w.NoSend {
-		if w.NoSendReason != "" {
-			return true, w.NoSendReason
+	if noSend, reason := CheckFoldNoSend(r, corrections, true); noSend {
+		if reason != "" {
+			return true, reason
 		}
 		return true, FoldNoSendExcludedEverywhere
 	}
@@ -1020,14 +1041,22 @@ func ClaimsEffectiveValidTime(r ClaimsReading, corrections []ClaimsCorrection, n
 		return nil, false, false
 	}
 	var windows []WireWhen
-	for _, p := range claimCandidateSessions(r, corrections) {
-		for _, actor := range claimCheckActorsList {
+	ctx := newClaimsEvalCtx(r)
+	plan := buildDistinguishingPlacePlan(ctx, corrections, now, nil)
+	actors := claimsDistinguishingActors(r)
+	var countsBuf []bool
+	var resBuf []MatchResult
+	coversBuf := make([]bool, len(r.Groups))
+	evalPlace := func(p Place) {
+		for _, actor := range actors {
+			normActor := normalizeSessionActor(actor)
 			sbuf, sn := claimSessionsForBuf(p, actor, now)
 			for si := 0; si < sn; si++ {
 				f := sbuf[si]
-				counts, _ := claimCounting(r, f)
+				sessNode := sessionPlaceNode(f)
+				countsBuf, resBuf = claimCountingPrecomputed(ctx, f, sessNode, normActor, false, false, countsBuf, resBuf)
 				shown := false
-				for _, c := range counts {
+				for _, c := range countsBuf {
 					if c {
 						shown = true
 						break
@@ -1036,9 +1065,15 @@ func ClaimsEffectiveValidTime(r ClaimsReading, corrections []ClaimsCorrection, n
 				if !shown {
 					continue
 				}
-				windows = append(windows, claimEffectiveWindowAtWithCounts(r, f, counts))
+				windows = append(windows, claimEffectiveWindowAtPrecomputed(ctx, f, sessNode, countsBuf, coversBuf))
 			}
 		}
+	}
+	for _, p := range plan.anchors {
+		evalPlace(p)
+	}
+	for i := range plan.classes {
+		evalPlace(plan.classes[i].rep)
 	}
 	if len(windows) == 0 {
 		return nil, false, false

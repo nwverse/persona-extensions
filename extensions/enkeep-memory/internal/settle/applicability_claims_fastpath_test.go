@@ -23,14 +23,7 @@ func withClaimPerfCounters(t *testing.T) (counting, selfCheck *atomic.Int64) {
 }
 
 func foldWithFullSelfCheckReference(r ClaimsReading, corrections []ClaimsCorrection, now string, hubReincluded bool) WireApplicability {
-	w := FoldForWire(r, corrections, now, hubReincluded)
-	ref := w
-	ref.Inexact = append([]string(nil), w.Inexact...)
-	ref.Violations = append([]string(nil), w.Violations...)
-	claimsFoldSelfCheck(&ref, r, corrections, now)
-	sort.Strings(ref.Inexact)
-	sort.Strings(ref.Violations)
-	return ref
+	return FoldForWireWithFullSelfCheck(r, corrections, now, hubReincluded)
 }
 
 func TestFoldForWire_FastPathZeroSessionEnum(t *testing.T) {
@@ -155,15 +148,24 @@ func TestFoldForWire_FastPathZeroSessionEnum(t *testing.T) {
 
 	selfCheck.Store(0)
 	wMulti := FoldForWire(multi, nil, now15, true)
-	if n := selfCheck.Load(); n == 0 {
-		t.Fatal("multi-group FoldForWire must run full claimsFoldSelfCheck")
+	if n := selfCheck.Load(); n != 0 {
+		t.Fatalf("online multi-group FoldForWire full self-check calls = %d, want 0", n)
 	}
 	if len(wMulti.Violations) != 0 {
 		t.Fatalf("multi-group FoldForWire violations = %v, want empty", wMulti.Violations)
 	}
+	selfCheck.Store(0)
+	wMultiRef := FoldForWireWithFullSelfCheck(multi, nil, now15, true)
+	if n := selfCheck.Load(); n == 0 {
+		t.Fatal("FoldForWireWithFullSelfCheck must run full claimsFoldSelfCheck")
+	}
+	if !reflect.DeepEqual(wMulti, wMultiRef) {
+		t.Fatalf("multi-group online FoldForWire diverged from FoldForWireWithFullSelfCheck:\ngot: %+v\nref: %+v", wMulti, wMultiRef)
+	}
 
-	// Complex single-group cases must not bypass full self-check.
-	t.Run("complex cases retain full self-check", func(t *testing.T) {
+	// Complex single-group cases stay off the full session matrix online while
+	// matching FoldForWireWithFullSelfCheck field-for-field.
+	t.Run("complex cases skip full self-check online with exact parity", func(t *testing.T) {
 		// 1. User place exclusion correction.
 		exclPlace := Place{System: SystemPersona, Project: "project-staging"}
 		corrs := []ClaimsCorrection{{
@@ -182,11 +184,19 @@ func TestFoldForWire_FastPathZeroSessionEnum(t *testing.T) {
 		}), ClaimsContext{ID: "synth-fp-c1", Corrections: corrs})
 		selfCheck.Store(0)
 		wExcl := FoldForWire(rExcl, corrs, now15, true)
-		if selfCheck.Load() == 0 {
-			t.Fatal("single group with correction must run full self-check")
+		if selfCheck.Load() != 0 {
+			t.Fatal("online FoldForWire with non-reincluded correction must not run full self-check")
 		}
 		if len(wExcl.Violations) != 0 {
 			t.Fatalf("correction fold violations = %v", wExcl.Violations)
+		}
+		selfCheck.Store(0)
+		wExclRef := FoldForWireWithFullSelfCheck(rExcl, corrs, now15, true)
+		if selfCheck.Load() == 0 {
+			t.Fatal("FoldForWireWithFullSelfCheck with correction must run full self-check")
+		}
+		if !reflect.DeepEqual(wExcl, wExclRef) {
+			t.Fatalf("correction fold diverged:\ngot: %+v\nref: %+v", wExcl, wExclRef)
 		}
 
 		// 2. Space + project multi-coordinate origin must still report cite_node_without_space.
@@ -198,14 +208,17 @@ func TestFoldForWire_FastPathZeroSessionEnum(t *testing.T) {
 		}), ClaimsContext{ID: "synth-fp-c2", KnownProjects: []string{"project-build"}})
 		selfCheck.Store(0)
 		wSP := FoldForWire(rSpaceProj, nil, now15, true)
-		if selfCheck.Load() == 0 {
-			t.Fatal("space+project origin must run full self-check")
+		if selfCheck.Load() != 0 {
+			t.Fatal("online space+project origin must not run full self-check")
 		}
 		if !hasReason(wSP.Inexact, FoldInexactCiteNodeWithoutSpace) {
 			t.Fatalf("space+project origin inexact = %v, want %s", wSP.Inexact, FoldInexactCiteNodeWithoutSpace)
 		}
+		if ref := FoldForWireWithFullSelfCheck(rSpaceProj, nil, now15, true); !reflect.DeepEqual(wSP, ref) {
+			t.Fatalf("space+project origin diverged:\ngot: %+v\nref: %+v", wSP, ref)
+		}
 
-		// 3. External system origin must run full self-check.
+		// 3. External system origin must keep external_system_widened_inside without full self-check.
 		rExt := readOne(t, buildClaims(t, obsSpec{
 			key:  entry.ClaimKey{Ss: entry.ClaimStated},
 			unit: "threads/synth-fp-c3",
@@ -214,14 +227,17 @@ func TestFoldForWire_FastPathZeroSessionEnum(t *testing.T) {
 		}), ClaimsContext{ID: "synth-fp-c3"})
 		selfCheck.Store(0)
 		wExt := FoldForWire(rExt, nil, now15, true)
-		if selfCheck.Load() == 0 {
-			t.Fatal("external system origin must run full self-check")
+		if selfCheck.Load() != 0 {
+			t.Fatal("online external system origin must not run full self-check")
 		}
 		if !hasReason(wExt.Inexact, FoldInexactExternalInner) {
 			t.Fatalf("external system origin inexact = %v, want %s", wExt.Inexact, FoldInexactExternalInner)
 		}
+		if ref := FoldForWireWithFullSelfCheck(rExt, nil, now15, true); !reflect.DeepEqual(wExt, ref) {
+			t.Fatalf("external system origin diverged:\ngot: %+v\nref: %+v", wExt, ref)
+		}
 
-		// 4. Limited time window must run full self-check and keep exact window.
+		// 4. Limited time window must keep exact window without full self-check.
 		// Use a start date strictly after the sighting day so ClaimKey normalization preserves F.
 		rTimed := readOne(t, buildClaims(t, obsSpec{
 			key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{F: "2026-12-05", U: "2026-12-31"}},
@@ -231,11 +247,14 @@ func TestFoldForWire_FastPathZeroSessionEnum(t *testing.T) {
 		}), ClaimsContext{ID: "synth-fp-c4"})
 		selfCheck.Store(0)
 		wTimed := FoldForWire(rTimed, nil, now15, true)
-		if selfCheck.Load() == 0 {
-			t.Fatal("TriLimited group must run full self-check")
+		if selfCheck.Load() != 0 {
+			t.Fatal("online TriLimited group must not run full self-check")
 		}
 		if wTimed.When.Mode != WireModeLimited || wTimed.When.Start != "2026-12-05" || wTimed.When.End == nil || wTimed.When.End.Date != "2026-12-31" {
 			t.Fatalf("TriLimited fold when = %+v", wTimed.When)
+		}
+		if ref := FoldForWireWithFullSelfCheck(rTimed, nil, now15, true); !reflect.DeepEqual(wTimed, ref) {
+			t.Fatalf("TriLimited fold diverged:\ngot: %+v\nref: %+v", wTimed, ref)
 		}
 	})
 }
