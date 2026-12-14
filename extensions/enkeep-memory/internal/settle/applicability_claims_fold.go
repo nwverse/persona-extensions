@@ -16,6 +16,7 @@ type precomputedGroup struct {
 	notApplicableAt []placeNode
 	widenedTo       []placeNode
 	usedAt          []placeNode
+	mainRoots       map[string]bool
 	mainSpaceNames  map[string]bool
 	direct          bool
 	lastDay         string
@@ -61,11 +62,13 @@ func newClaimsEvalCtx(r ClaimsReading) *claimsEvalCtx {
 				pg.widenedTo[j] = explicitPlaceNode(w)
 			}
 		}
+		if len(pa.MainRootSystems) > 0 {
+			pg.mainRoots = mainRootSystemSet(pa.MainRootSystems)
+		}
 		if len(pa.UsedAt) > 0 {
-			mainRoots := mainRootSystemSet(pa.MainRootSystems)
 			pg.usedAt = make([]placeNode, len(pa.UsedAt))
 			for j, u := range pa.UsedAt {
-				pg.usedAt[j] = usedPlaceNode(u, mainRoots)
+				pg.usedAt[j] = usedPlaceNode(u, pg.mainRoots)
 			}
 		}
 		if len(pa.NotApplicableAt) > 0 {
@@ -453,6 +456,10 @@ func CheckFoldNoSend(r ClaimsReading, corrections []ClaimsCorrection, hubReinclu
 //   - otherwise, every explicitly referenced known role, plus at most one
 //     representative unreferenced known role, plus the unknown empty role "".
 func claimsDistinguishingActors(r ClaimsReading) []ActorRole {
+	return claimsDistinguishingActorsForWire(r, nil)
+}
+
+func claimsDistinguishingActorsForWire(r ClaimsReading, w *WireApplicability) []ActorRole {
 	hasConstraint := false
 	var explicit [4]bool // main, leader, worker, background
 	mark := func(role ActorRole) {
@@ -480,6 +487,12 @@ func claimsDistinguishingActors(r ClaimsReading) []ActorRole {
 		}
 		for _, x := range aa.WidenedTo {
 			mark(x)
+		}
+	}
+	if w != nil && w.Who.Mode == WireModeLimited && len(w.Who.Executors) > 0 {
+		hasConstraint = true
+		for _, e := range w.Who.Executors {
+			mark(ActorRole(e))
 		}
 	}
 	if !hasConstraint {
@@ -568,7 +581,8 @@ func ownerOfCoord(m map[string]map[string]int, sys, val string) int {
 
 func groupPlaceConstraintSig(pa PlaceApplicability) string {
 	if pa.Value == TriUnstated && !pa.ExcludeAll && !pa.SystemUnknown &&
-		len(pa.LimitedTo) == 0 && len(pa.NotApplicableAt) == 0 && len(pa.WidenedTo) == 0 {
+		len(pa.LimitedTo) == 0 && len(pa.NotApplicableAt) == 0 && len(pa.WidenedTo) == 0 &&
+		len(pa.MainRootSystems) == 0 {
 		return "U"
 	}
 	var b strings.Builder
@@ -590,6 +604,24 @@ func groupPlaceConstraintSig(pa PlaceApplicability) string {
 	if len(pa.WidenedTo) > 0 {
 		b.WriteString("|W:")
 		b.WriteString(placeSetKey(pa.WidenedTo))
+	}
+	if len(pa.MainRootSystems) > 0 {
+		ms := make([]string, 0, len(pa.MainRootSystems))
+		for _, s := range pa.MainRootSystems {
+			if ns := normCoord(s); ns != "" {
+				ms = append(ms, ns)
+			}
+		}
+		if len(ms) > 0 {
+			sort.Strings(ms)
+			b.WriteString("|MR:")
+			for i, s := range ms {
+				if i > 0 {
+					b.WriteByte(',')
+				}
+				b.WriteString(s)
+			}
+		}
 	}
 	return b.String()
 }
@@ -642,25 +674,61 @@ func coordSigOf(m map[string]map[string]string, sys, val string) string {
 	return m[sys][val]
 }
 
+func markCoordShape(m map[string]map[string]uint8, sys, val string, mask byte) {
+	if sys == "" || val == "" {
+		return
+	}
+	sub := m[sys]
+	if sub == nil {
+		sub = make(map[string]uint8)
+		m[sys] = sub
+	}
+	sub[val] |= uint8(1) << mask
+}
+
+func coordShapeOf(m map[string]map[string]uint8, sys, val string) uint8 {
+	if sys == "" || val == "" {
+		return 0
+	}
+	return m[sys][val]
+}
+
 // buildDistinguishingPlacePlan partitions claimCandidateSessions(ctx.r, corrections)
 // (plus any extraAnchors such as w.Where.Places for self-check) into exact anchor
 // places (evaluated individually) and equivalence classes of non-anchor UsedAt
 // places (where every member of a class is mathematically guaranteed to yield
-// the identical counting set and winning time window for every actor).
-//
-// Invariants matching claimCandidateSessions exactly:
-//   - systems is populated from group places only (plus default SystemPersona),
-//     never from corrections or extraAnchors;
-//   - Place{System: s} is added only via withAncestors when a group or correction
-//     names a place in system s (never unconditionally for default SystemPersona);
-//   - places are deduplicated in exact claimCandidateSessions order (UsedAt,
-//     LimitedTo, NotApplicableAt, WidenedTo per group, then corrections, then
-//     per-system unrelated, then extraAnchors) so display casing is identical.
+// the identical counting set, citation status, and winning time window for
+// every actor).
 func buildDistinguishingPlacePlan(
 	ctx *claimsEvalCtx,
 	corrections []ClaimsCorrection,
 	now string,
 	extraAnchors []Place,
+) distinguishingPlacePlan {
+	return buildDistinguishingPlacePlanEx(ctx, corrections, now, extraAnchors, nil, false)
+}
+
+// buildDistinguishingPlacePlanEx is buildDistinguishingPlacePlan with optional
+// coordinate-only anchors (extraCoordPlaces, e.g. w.Where.Excluded,
+// w.Where.Reincluded, and mainNames, which refine equivalence classes without
+// adding candidate places or systems) and selfCheckTruncated (which refines
+// otherSpace classes when w.Where.Places is cap-truncated).
+//
+// Invariants matching claimCandidateSessions exactly:
+//   - systems is populated from group places only (plus default SystemPersona),
+//     never from corrections, extraAnchors, or extraCoordPlaces;
+//   - Place{System: s} is added only via withAncestors when a group or correction
+//     names a place in system s (never unconditionally for default SystemPersona);
+//   - places are deduplicated in exact claimCandidateSessions order (UsedAt,
+//     LimitedTo, NotApplicableAt, WidenedTo per group, then corrections, then
+//     per-system unrelated, then extraAnchors) so display casing is identical.
+func buildDistinguishingPlacePlanEx(
+	ctx *claimsEvalCtx,
+	corrections []ClaimsCorrection,
+	now string,
+	extraAnchors []Place,
+	extraCoordPlaces []Place,
+	selfCheckTruncated bool,
 ) distinguishingPlacePlan {
 	systems := map[string]bool{SystemPersona: true}
 	anchorSpaces := map[string]map[string]bool{}
@@ -672,6 +740,9 @@ func buildDistinguishingPlacePlan(
 	usedSpaceSig := map[string]map[string]string{}
 	usedProjectSig := map[string]map[string]string{}
 	usedTaskSig := map[string]map[string]string{}
+	usedSpaceShape := map[string]map[string]uint8{}
+	usedProjectShape := map[string]map[string]uint8{}
+	usedTaskShape := map[string]map[string]uint8{}
 	usedProjectEmptySpace := map[string]map[string]bool{}
 	usedTaskEmptySpace := map[string]map[string]bool{}
 	sysHasRootGroup := map[string]bool{}
@@ -722,6 +793,9 @@ func buildDistinguishingPlacePlan(
 		}
 	}
 	for _, p := range extraAnchors {
+		markAnchorCoords(p, false)
+	}
+	for _, p := range extraCoordPlaces {
 		markAnchorCoords(p, false)
 	}
 
@@ -792,6 +866,10 @@ func buildDistinguishingPlacePlan(
 			markCoordSig(usedSpaceSig, c[0], c[1], sigForCoord)
 			markCoordSig(usedProjectSig, c[0], c[2], sigForCoord)
 			markCoordSig(usedTaskSig, c[0], c[3], sigForCoord)
+			mask := placeCoordMask(c)
+			markCoordShape(usedSpaceShape, c[0], c[1], mask)
+			markCoordShape(usedProjectShape, c[0], c[2], mask)
+			markCoordShape(usedTaskShape, c[0], c[3], mask)
 			if c[1] == "" {
 				addCoordSet(usedProjectEmptySpace, c[0], c[2])
 				addCoordSet(usedTaskEmptySpace, c[0], c[3])
@@ -878,6 +956,31 @@ func buildDistinguishingPlacePlan(
 						addAnchor(q)
 						return
 					}
+					if selfCheckTruncated {
+						var oSig string
+						var oShape uint8
+						if qc[3] != "" {
+							oSig = coordSigOf(usedTaskSig, sys, qc[3])
+							oShape = coordShapeOf(usedTaskShape, sys, qc[3])
+						} else {
+							oSig = coordSigOf(usedProjectSig, sys, qc[2])
+							oShape = coordShapeOf(usedProjectShape, sys, qc[2])
+						}
+						if oSig == "" || oSig == "\x00mixed" {
+							addAnchor(q)
+							return
+						}
+						sharedPr := ""
+						if qc[3] != "" && qc[2] != "" && ownerOfCoord(usedProjectOwner, sys, qc[2]) != owner {
+							sharedPr = qc[2]
+						}
+						seen[qk] = true
+						ck := "other\x1f" + sys + "\x1f" + sharedPr + "\x1f" +
+							strconv.Itoa(int(placeCoordMask(qc))) + "\x1f" +
+							strconv.Itoa(int(oShape)) + "\x1f" + oSig
+						addToClass(ck, q)
+						return
+					}
 					seen[qk] = true
 					ck := "other\x1f" + sys + "\x1f" + strconv.Itoa(int(placeCoordMask(qc)))
 					addToClass(ck, q)
@@ -887,16 +990,20 @@ func buildDistinguishingPlacePlan(
 				finest := finestLevel(qc)
 				var finestAnchor bool
 				var finestSig string
+				var finestShape uint8
 				switch finest {
 				case 1:
 					finestAnchor = hasCoordSet(anchorSpaces, sys, qc[1])
 					finestSig = coordSigOf(usedSpaceSig, sys, qc[1])
+					finestShape = coordShapeOf(usedSpaceShape, sys, qc[1])
 				case 2:
 					finestAnchor = hasCoordSet(anchorProjects, sys, qc[2])
 					finestSig = coordSigOf(usedProjectSig, sys, qc[2])
+					finestShape = coordShapeOf(usedProjectShape, sys, qc[2])
 				case 3:
 					finestAnchor = hasCoordSet(anchorTasks, sys, qc[3])
 					finestSig = coordSigOf(usedTaskSig, sys, qc[3])
+					finestShape = coordShapeOf(usedTaskShape, sys, qc[3])
 				default:
 					addAnchor(q)
 					return
@@ -926,7 +1033,8 @@ func buildDistinguishingPlacePlan(
 				}
 				seen[qk] = true
 				ck := "used\x1f" + sys + "\x1f" + sharedSp + "\x1f" + sharedPr + "\x1f" +
-					strconv.Itoa(int(placeCoordMask(qc))) + "\x1f" + sig
+					strconv.Itoa(int(placeCoordMask(qc))) + "\x1f" +
+					strconv.Itoa(int(finestShape)) + "\x1f" + sig
 				addToClass(ck, q)
 			})
 		}
@@ -1101,27 +1209,397 @@ func wireWhereCitePrecomputed(pw *precomputedWire, sess hubNode) bool {
 }
 
 // ---------------------------------------------------------------------------
-// Online minimal narrowing check and exact targeted Inexact derivation
+// Online trivial fast-path and equivalence-class compressed self-check
 // ---------------------------------------------------------------------------
 
-// claimsFoldNarrowCheck verifies only the narrowing invariant (and the
-// same-name-project other-space exception) over the compressed distinguishing
-// place set (aligned strictly with claimSelfCheckPlaces: only w.Where.Places
-// are added as extra anchors) and explicit actor set. Called online only when
-// hubReincluded is true and w.Where.Reincluded is non-empty, deciding whether
-// FoldForWire must downgrade to hubReincluded=false.
-func claimsFoldNarrowCheck(w *WireApplicability, ctx *claimsEvalCtx, corrections []ClaimsCorrection, now string) {
-	mainNames := claimReadingMainNames(ctx.r)
-	pw := newPrecomputedWire(*w)
-	var extra []Place
-	for _, n := range w.Where.Places {
-		extra = append(extra, wireNodePlace(n))
+// claimsFoldIsTrivialSingleGroup reports whether a single-group fold is
+// provably exact at every candidate session with zero session probes (no
+// corrections, exclusions, widenings, time limits, or lossy wire projections).
+func claimsFoldIsTrivialSingleGroup(w *WireApplicability, r, live ClaimsReading, corrections []ClaimsCorrection) bool {
+	if !isDefaultWireUsedNodeFn() || len(r.Groups) != 1 || len(live.Groups) != 1 {
+		return false
 	}
-	plan := buildDistinguishingPlacePlan(ctx, corrections, now, extra)
-	actors := claimsDistinguishingActors(ctx.r)
+	if len(corrections) != 0 || len(w.Where.Excluded) != 0 || len(w.Where.Reincluded) != 0 ||
+		len(w.ReadingExcluded) != 0 || len(w.Inexact) != 0 {
+		return false
+	}
+	g := live.Groups[0]
+	pa := g.App.Place
+	aa := g.App.Actor
+	ta := g.App.Time
+	if pa.ExcludeAll || len(pa.NotApplicableAt) != 0 || len(pa.WidenedTo) != 0 || pa.SystemUnknown {
+		return false
+	}
+	if aa.ExcludeAll || len(aa.Excluded) != 0 || len(aa.WidenedTo) != 0 {
+		return false
+	}
+	if ta.Value == TriLimited {
+		return false
+	}
+	if aa.Value == TriLimited {
+		if len(aa.LimitedTo) == 0 || w.Who.Mode != WireModeLimited || len(w.Who.Executors) == 0 {
+			return false
+		}
+		for _, role := range aa.LimitedTo {
+			if !isKnownActorRole(role) {
+				return false
+			}
+		}
+	} else if w.Who.Mode == WireModeLimited {
+		return false
+	}
+	switch pa.Value {
+	case TriUnlimited:
+		return w.Where.Mode == WireModeAny
+	case TriLimited:
+		if w.Where.Mode != WireModeLimited || len(pa.LimitedTo) == 0 || len(pa.LimitedTo) > wireMaxPlaces || len(w.Where.Places) == 0 {
+			return false
+		}
+		for _, l := range pa.LimitedTo {
+			c := placeCoords(l)
+			if c[0] != SystemPersona || c[1] != "" || (c[2] != "" && c[3] != "") {
+				return false
+			}
+		}
+		return true
+	default: // TriUnstated
+		if w.Where.Mode != WireModeUnstated || len(pa.UsedAt) == 0 || len(pa.UsedAt) > wireMaxPlaces || len(w.Where.Places) == 0 {
+			return false
+		}
+		var mainRoots map[string]bool
+		if len(pa.MainRootSystems) > 0 {
+			mainRoots = mainRootSystemSet(pa.MainRootSystems)
+		}
+		for _, u := range pa.UsedAt {
+			c := placeCoords(u)
+			if c[0] != SystemPersona || c[1] != "" || (c[2] != "" && c[3] != "") {
+				return false
+			}
+			if c[2] == "" && c[3] == "" && !mainRoots[SystemPersona] {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+func wirePlaceMatchesUnspacedPrecomputed(pw *precomputedWire, hubSess hubNode) bool {
+	for i, n := range pw.w.Where.Places {
+		if n.Kind != WirePlaceProject && n.Kind != WirePlaceTask {
+			continue
+		}
+		switch hubCompare(pw.places[i], hubSess) {
+		case hubPlaceEqual, hubPlaceAncestor:
+			return true
+		}
+	}
+	return false
+}
+
+func wireGroupSuppressesAtPrecomputed(pg *precomputedGroup, g ClaimGroupReading, mode string, inPlaces map[string]bool, hubSess hubNode) bool {
+	a := g.App
+	if mode == WireModeAny {
+		return a.Place.Value == TriUnlimited
+	}
+	if mode != WireModeUnstated {
+		return false
+	}
+	covers := func(n WirePlace) bool {
+		return inPlaces[wirePlaceKey(n)] && wireNodeCoversSession(n, hubSess)
+	}
+	if a.Place.Value == TriLimited && !claimGroupSystemUnknown(a) {
+		for _, l := range a.Place.LimitedTo {
+			if n, _, ok := wireLimitNode(l); ok && covers(n) {
+				return true
+			}
+		}
+	}
+	if a.Place.Value == TriUnstated || (a.Place.Value == TriLimited && claimGroupSystemUnknown(a)) {
+		for _, u := range a.Place.UsedAt {
+			if n, ok := wireUsedNodeFn(u, pg.mainRoots); ok && covers(n) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func claimGroupTruncatedCoverPrecomputed(pg *precomputedGroup, g ClaimGroupReading, hubSess hubNode) bool {
+	a := g.App
+	if a.Place.Value == TriLimited && !claimGroupSystemUnknown(a) {
+		for _, l := range a.Place.LimitedTo {
+			if n, _, ok := wireLimitNode(l); ok && wireNodeCoversSession(n, hubSess) {
+				return true
+			}
+		}
+		return false
+	}
+	if a.Place.Value == TriUnstated || (a.Place.Value == TriLimited && claimGroupSystemUnknown(a)) {
+		for _, u := range a.Place.UsedAt {
+			if n, ok := wireUsedNodeFn(u, pg.mainRoots); ok && wireNodeCoversSession(n, hubSess) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func claimMissingCiteInexactPrecomputed(
+	w *WireApplicability,
+	pw *precomputedWire,
+	ctx *claimsEvalCtx,
+	inPlaces map[string]bool,
+	allUnrep bool,
+	facts liveWireFacts,
+	p Place,
+	f SessionFacts,
+	hubSess hubNode,
+	normActor ActorRole,
+	otherSpace bool,
+	counts []bool,
+	results []MatchResult,
+	auxCounts *[]bool,
+	auxRes *[]MatchResult,
+	coversBuf []bool,
+) (string, bool) {
+	if otherSpace && w.Where.Mode == WireModeUnstated && wirePlaceMatchesUnspacedPrecomputed(pw, hubSess) {
+		fNoSpace := f
+		fNoSpace.Place.Space = ""
+		var resNoSpace MatchResult
+		resNoSpace, *auxCounts, *auxRes = matchClaimsPrecomputed(ctx, fNoSpace, sessionPlaceNode(fNoSpace), normActor, true, *auxCounts, *auxRes, coversBuf)
+		if resNoSpace.Shown && !resNoSpace.Cite {
+			return FoldInexactCiteNodeWithoutSpace, true
+		}
+	}
+	if sys := normCoord(p.System); sys != SystemPersona && w.Where.Mode == WireModeUnstated &&
+		facts.externalUsedSystems[sys] && wirePlacesHasSystem(w.Where.Places, wireSystemID(sys)) {
+		return FoldInexactExternalInner, true
+	}
+	if w.Where.Mode == WireModeUnstated && len(w.Where.Places) == 0 && allUnrep {
+		return "", true
+	}
+	bestIdx := -1
+	var bestRes MatchResult
+	for i := range ctx.r.Groups {
+		if !counts[i] {
+			continue
+		}
+		if bestIdx < 0 || claimResultBetter(results[i], bestRes) {
+			bestIdx = i
+			bestRes = results[i]
+		}
+	}
+	bestUnverified := claimResultUnverified(bestRes)
+	var bestActorKey string
+	if bestIdx >= 0 {
+		bestActorKey = claimActorKey(ctx.r.Groups[bestIdx].App)
+	}
+	matched := false
+	for i, g := range ctx.r.Groups {
+		if !claimGroupLive(g) {
+			continue
+		}
+		if counts[i] && claimResultUnverified(results[i]) <= bestUnverified {
+			continue
+		}
+		if !wireGroupSuppressesAtPrecomputed(&ctx.groups[i], g, w.Where.Mode, inPlaces, hubSess) {
+			continue
+		}
+		matched = true
+		if claimSuppressIsActorPlaceCoupled(counts[i], g.App, results[i], bestIdx >= 0, bestActorKey, bestRes) {
+			return FoldInexactActorPlace, true
+		}
+	}
+	if matched {
+		return "", true
+	}
+	return "", false
+}
+
+func claimExtraCiteInexactPrecomputed(
+	w *WireApplicability,
+	liveCtx *claimsEvalCtx,
+	sameAsR bool,
+	truncated bool,
+	facts liveWireFacts,
+	f SessionFacts,
+	sess placeNode,
+	hubSess hubNode,
+	normActor ActorRole,
+	rCounts []bool,
+	rResults []MatchResult,
+	auxCounts *[]bool,
+	auxRes *[]MatchResult,
+) (string, bool) {
+	if w.Where.Mode != WireModeUnstated {
+		return "", false
+	}
+	var counts []bool
+	var results []MatchResult
+	if sameAsR {
+		counts = rCounts
+		results = rResults
+	} else {
+		*auxCounts, *auxRes = claimCountingPrecomputed(liveCtx, f, sess, normActor, true, false, *auxCounts, *auxRes)
+		counts = *auxCounts
+		results = *auxRes
+	}
+	foundNoCite := false
+	usedTruncated := false
+	usedSysUnknown := false
+	for i, g := range liveCtx.r.Groups {
+		if !counts[i] || results[i].Cite {
+			continue
+		}
+		foundNoCite = true
+		a := g.App
+		pg := &liveCtx.groups[i]
+		switch a.Place.Value {
+		case TriUnlimited:
+			return "", false
+		case TriLimited:
+			if claimGroupSystemUnknown(a) {
+				if citationEvidencedHereNodes(pg.usedAt, sess) {
+					if truncated && claimGroupTruncatedCoverPrecomputed(pg, g, hubSess) {
+						usedTruncated = true
+						continue
+					}
+					return "", false
+				}
+				usedSysUnknown = true
+				continue
+			}
+			if truncated && claimGroupTruncatedCoverPrecomputed(pg, g, hubSess) {
+				usedTruncated = true
+				continue
+			}
+			if !facts.anyUnstated && !truncated {
+				return "", false
+			}
+			for _, ln := range pg.limitedTo {
+				if placeCovers(ln, sess) {
+					return "", false
+				}
+			}
+		case TriUnstated:
+			if truncated && claimGroupTruncatedCoverPrecomputed(pg, g, hubSess) {
+				usedTruncated = true
+				continue
+			}
+			if len(a.Citations) == 0 && len(a.Place.UsedAt) == 0 {
+				continue
+			}
+			return "", false
+		}
+	}
+	if !foundNoCite {
+		return "", false
+	}
+	if usedTruncated {
+		return FoldInexactTooManyPlaces, true
+	}
+	if usedSysUnknown {
+		return FoldInexactSystemUnknown, true
+	}
+	return "", true
+}
+
+// claimsFoldCompressedSelfCheck executes the exact same static and per-session
+// verification as claimsFoldSelfCheck, but over the equivalence-class compressed
+// distinguishing place plan (aligned strictly with claimSelfCheckPlaces: only
+// w.Where.Places are added as extra anchors; w.Where.Excluded, w.Where.Reincluded,
+// and mainNames refine equivalence classes without adding candidate places) and
+// distinguishing actor set. This preserves 100% parity with claimsFoldSelfCheck
+// on Inexact, Violations, and hubReincluded narrowing downgrades without the
+// exhaustive O(P * 5 * G) session scan.
+func claimsFoldCompressedSelfCheck(
+	w *WireApplicability,
+	r, live ClaimsReading,
+	corrections []ClaimsCorrection,
+	now string,
+	hubReincluded bool,
+	getRCtx func() *claimsEvalCtx,
+	getLiveCtx func() *claimsEvalCtx,
+) {
+	ctx := getRCtx()
+	sameAsR := len(live.Groups) == len(r.Groups)
+	var liveCtx *claimsEvalCtx
+	ensureLiveCtx := func() *claimsEvalCtx {
+		if sameAsR {
+			return ctx
+		}
+		if liveCtx == nil {
+			liveCtx = getLiveCtx()
+		}
+		return liveCtx
+	}
+
+	if w.Where.Mode == WireModeLimited {
+		lc := ensureLiveCtx()
+		for _, n := range w.Where.Places {
+			nn := explicitPlaceNode(wireNodePlace(n))
+			on := false
+			for i, g := range lc.r.Groups {
+				if g.App.Place.Value != TriLimited {
+					continue
+				}
+				for _, ln := range lc.groups[i].limitedTo {
+					if placeSameLine(ln, nn) {
+						on = true
+						break
+					}
+				}
+				if on {
+					break
+				}
+			}
+			if !on {
+				addViolation(w, FoldViolationOffLine)
+			}
+		}
+	}
+	for _, n := range w.ReadingExcluded {
+		if claimDirectCarryAt(live, wireNodePlace(n)) != directCarryNone {
+			addViolation(w, FoldViolationReadingDirect)
+		}
+	}
+
+	mainNames := claimReadingMainNames(r)
+	facts := computeLiveWireFacts(live)
+	truncated := wireWhereTruncated(w.Where, facts)
+	allUnrep := w.Where.Mode == WireModeUnstated && len(w.Where.Places) == 0 && claimLiveOriginsAllUnrepresentable(live)
+	pw := newPrecomputedWire(*w)
+
+	inPlaces := make(map[string]bool, len(w.Where.Places))
+	extraAnchors := make([]Place, 0, len(w.Where.Places))
+	for _, n := range w.Where.Places {
+		inPlaces[wirePlaceKey(n)] = true
+		extraAnchors = append(extraAnchors, wireNodePlace(n))
+	}
+	extraCoordPlaces := make([]Place, 0, len(w.Where.Excluded)+len(w.Where.Reincluded)+len(mainNames))
+	for _, n := range w.Where.Excluded {
+		extraCoordPlaces = append(extraCoordPlaces, wireNodePlace(n))
+	}
+	for _, n := range w.Where.Reincluded {
+		extraCoordPlaces = append(extraCoordPlaces, wireNodePlace(n))
+	}
+	for mn := range mainNames {
+		if mn != "" {
+			extraCoordPlaces = append(extraCoordPlaces, Place{System: SystemPersona, Space: mn})
+		}
+	}
+
+	plan := buildDistinguishingPlacePlanEx(ctx, corrections, now, extraAnchors, extraCoordPlaces, truncated)
+	actors := claimsDistinguishingActorsForWire(r, w)
+	stopOnNarrower := hubReincluded && len(w.Where.Reincluded) > 0
+
 	var countsBuf []bool
 	var resBuf []MatchResult
+	var auxCounts []bool
+	var auxRes []MatchResult
 	coversBuf := make([]bool, len(ctx.r.Groups))
+	wider := false
+	citeInexact := false
 
 	checkPlace := func(p Place) bool {
 		otherSpace := normCoord(p.Space) == claimsOtherSpace
@@ -1132,21 +1610,56 @@ func claimsFoldNarrowCheck(w *WireApplicability, ctx *claimsEvalCtx, corrections
 				f := sbuf[si]
 				hubSess := hubSessionNode(f)
 				got := wireMatchPrecomputed(&pw, f, hubSess, mainNames, false)
-				if got {
-					continue
-				}
 				sessNode := sessionPlaceNode(f)
 				var wantRes MatchResult
-				wantRes, countsBuf, resBuf = matchClaimsPrecomputed(ctx, f, sessNode, normActor, false, countsBuf, resBuf, coversBuf)
-				if !wantRes.Shown {
-					continue
-				}
-				if otherSpace && wireMatchPrecomputed(&pw, f, hubSess, mainNames, true) {
+				wantRes, countsBuf, resBuf = matchClaimsPrecomputed(ctx, f, sessNode, normActor, true, countsBuf, resBuf, coversBuf)
+				want := wantRes.Shown
+				switch {
+				case got == want:
+					if !got {
+						continue
+					}
+					gotCite := wireWhereCitePrecomputed(&pw, hubSess)
+					wantCite := wantRes.Cite
+					switch {
+					case gotCite == wantCite:
+					case wantCite:
+						if reason, ok := claimMissingCiteInexactPrecomputed(
+							w, &pw, ctx, inPlaces, allUnrep, facts, p, f, hubSess, normActor, otherSpace,
+							countsBuf, resBuf, &auxCounts, &auxRes, coversBuf,
+						); ok {
+							if reason != "" {
+								addInexact(w, reason)
+							} else {
+								citeInexact = true
+							}
+						} else {
+							addViolation(w, FoldViolationCiteMismatch)
+						}
+					default:
+						if reason, ok := claimExtraCiteInexactPrecomputed(
+							w, ensureLiveCtx(), sameAsR, truncated, facts, f, sessNode, hubSess, normActor,
+							countsBuf, resBuf, &auxCounts, &auxRes,
+						); ok {
+							if reason != "" {
+								addInexact(w, reason)
+							} else {
+								citeInexact = true
+							}
+						} else {
+							addViolation(w, FoldViolationCiteMismatch)
+						}
+					}
+				case otherSpace && (!want || wireMatchPrecomputed(&pw, f, hubSess, mainNames, true)):
 					addInexact(w, FoldInexactSameNameProject)
-					continue
+				case want:
+					addViolation(w, FoldViolationNarrower)
+					if stopOnNarrower {
+						return true
+					}
+				default:
+					wider = true
 				}
-				addViolation(w, FoldViolationNarrower)
-				return true
 			}
 		}
 		return false
@@ -1162,554 +1675,9 @@ func claimsFoldNarrowCheck(w *WireApplicability, ctx *claimsEvalCtx, corrections
 			return
 		}
 	}
-}
-
-func hasInexactReason(w *WireApplicability, reason string) bool {
-	for _, r := range w.Inexact {
-		if r == reason {
-			return true
-		}
-	}
-	return false
-}
-
-// readingHasUnconditionalMainRoot reports whether live contains a group that
-// counts unconditionally across SystemPersona with zero unverified dimensions
-// and Cite=false (so no session in SystemPersona can ever produce Cite=true).
-func readingHasUnconditionalMainRoot(live ClaimsReading) bool {
-	for _, g := range live.Groups {
-		pa := g.App.Place
-		aa := g.App.Actor
-		if pa.Value != TriUnstated || pa.ExcludeAll || pa.SystemUnknown || len(pa.NotApplicableAt) > 0 {
-			continue
-		}
-		if aa.Value == TriLimited || aa.ExcludeAll || len(aa.Excluded) > 0 {
-			continue
-		}
-		if len(pa.MainRootSystems) == 0 {
-			continue
-		}
-		hasPersonaRoot := false
-		for _, s := range pa.MainRootSystems {
-			if normCoord(s) == SystemPersona {
-				hasPersonaRoot = true
-				break
-			}
-		}
-		if !hasPersonaRoot {
-			continue
-		}
-		for _, u := range pa.UsedAt {
-			if normCoord(u.System) == SystemPersona && wirePlaceEmptyBelowSystem(u) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// claimsFoldAnalyticalInexact derives, without a full session matrix, the
-// structural Inexact labels that claimsFoldSelfCheck would detect on the online
-// FoldForWire path. Trivial entries execute zero session probes; when a
-// structural trigger is present, targeted probes reuse a single lazily built
-// claimsEvalCtx and match claimsFoldSelfCheck's exact predicates.
-func claimsFoldAnalyticalInexact(
-	w *WireApplicability,
-	r, live ClaimsReading,
-	corrections []ClaimsCorrection,
-	now string,
-	getCtx func() *claimsEvalCtx,
-) {
-	var (
-		pwReady    bool
-		pw         precomputedWire
-		mainNames  map[string]bool
-		actors     []ActorRole
-		countsBuf  []bool
-		resBuf     []MatchResult
-		coversBuf  []bool
-	)
-	ensureEval := func() *claimsEvalCtx {
-		ctx := getCtx()
-		if !pwReady {
-			pw = newPrecomputedWire(*w)
-			mainNames = claimReadingMainNames(r)
-			actors = claimsDistinguishingActors(r)
-			coversBuf = make([]bool, len(r.Groups))
-			pwReady = true
-		}
-		return ctx
-	}
-
-	// 1. Single-space limited or excluded project/task in SystemPersona drops
-	// its space coordinate on the wire -> verify exact otherSpace carry/hide
-	// divergence (matching claimsFoldSelfCheck line 3613) -> FoldInexactSameNameProject.
-	if !hasInexactReason(w, FoldInexactSameNameProject) {
-		var otherCands []Place
-		seenOther := map[string]bool{}
-		addOther := func(p Place) {
-			c := placeCoords(p)
-			if c[0] != SystemPersona || c[1] == "" || (c[2] == "" && c[3] == "") {
-				return
-			}
-			// Match claimCandidateSessions withAncestors otherSpace generation.
-			if c[2] != "" {
-				o := Place{System: SystemPersona, Space: claimsOtherSpace, Project: p.Project}
-				ok := placeKey(o)
-				if !seenOther[ok] {
-					seenOther[ok] = true
-					otherCands = append(otherCands, o)
-				}
-			}
-			if c[3] != "" {
-				o := Place{System: SystemPersona, Space: claimsOtherSpace, Project: p.Project, Task: p.Task}
-				ok := placeKey(o)
-				if !seenOther[ok] {
-					seenOther[ok] = true
-					otherCands = append(otherCands, o)
-				}
-			}
-		}
-		if w.Where.Mode == WireModeLimited {
-			for _, g := range live.Groups {
-				if g.App.Place.Value != TriLimited {
-					continue
-				}
-				for _, l := range g.App.Place.LimitedTo {
-					addOther(l)
-				}
-			}
-		}
-		if len(w.Where.Excluded) > 0 && len(corrections) > 0 {
-			exclKeys := make(map[string]bool, len(w.Where.Excluded))
-			for _, x := range w.Where.Excluded {
-				if x.Kind == WirePlaceProject || x.Kind == WirePlaceTask {
-					exclKeys[wirePlaceKey(x)] = true
-				}
-			}
-			if len(exclKeys) > 0 {
-				all := replayApplicabilityCorrections(allEvents(corrections))
-				for _, p := range all.placeExcluded {
-					if n, ok := wireFinest(p); ok && exclKeys[wirePlaceKey(n)] {
-						addOther(p)
-					}
-				}
-			}
-		}
-		if len(otherCands) > 0 {
-			ctx := ensureEval()
-		sameNameLoop:
-			for _, o := range otherCands {
-				for _, a := range actors {
-					normActor := normalizeSessionActor(a)
-					f := SessionFacts{Place: o, Actor: a, Now: now}
-					hubSess := hubSessionNode(f)
-					got := wireMatchPrecomputed(&pw, f, hubSess, mainNames, false)
-					var res MatchResult
-					res, countsBuf, resBuf = matchClaimsPrecomputed(ctx, f, sessionPlaceNode(f), normActor, false, countsBuf, resBuf, coversBuf)
-					want := res.Shown
-					if got != want && (!want || wireMatchPrecomputed(&pw, f, hubSess, mainNames, true)) {
-						addInexact(w, FoldInexactSameNameProject)
-						break sameNameLoop
-					}
-				}
-			}
-		}
-	}
-
-	// 2. Unstated provenance node for a space-qualified project/task omits its
-	// space coordinate -> FoldInexactCiteNodeWithoutSpace.
-	// Short-circuit in O(G) when an unconditional SystemPersona main root
-	// suppresses citations across the whole system.
-	if !hasInexactReason(w, FoldInexactCiteNodeWithoutSpace) && w.Where.Mode == WireModeUnstated && len(w.Where.Places) > 0 {
-		wireKeys := make(map[string]bool, len(w.Where.Places))
-		for _, n := range w.Where.Places {
-			if n.Kind == WirePlaceProject || n.Kind == WirePlaceTask {
-				wireKeys[wirePlaceKey(n)] = true
-			}
-		}
-		if len(wireKeys) > 0 && !readingHasUnconditionalMainRoot(live) {
-			var candidates []Place
-			seenCand := map[string]bool{}
-			addCand := func(p Place) {
-				c := placeCoords(p)
-				if c[0] != SystemPersona || c[1] == "" || (c[2] == "" && c[3] == "") {
-					return
-				}
-				n, ok := wireFinest(p)
-				if !ok || !wireKeys[wirePlaceKey(n)] {
-					return
-				}
-				o := Place{System: SystemPersona, Space: claimsOtherSpace, Project: p.Project, Task: p.Task}
-				okKey := placeKey(o)
-				if !seenCand[okKey] {
-					seenCand[okKey] = true
-					candidates = append(candidates, o)
-				}
-			}
-			for _, g := range live.Groups {
-				a := g.App
-				if a.Place.Value == TriLimited && !claimGroupSystemUnknown(a) {
-					for _, l := range a.Place.LimitedTo {
-						addCand(l)
-					}
-				} else if a.Place.Value == TriUnstated || (a.Place.Value == TriLimited && claimGroupSystemUnknown(a)) {
-					for _, u := range a.Place.UsedAt {
-						addCand(u)
-					}
-				}
-			}
-			if len(candidates) > 0 {
-				ctx := ensureEval()
-			candLoop:
-				for _, o := range candidates {
-					for _, a := range actors {
-						normActor := normalizeSessionActor(a)
-						f := SessionFacts{Place: o, Actor: a, Now: now}
-						hubSess := hubSessionNode(f)
-						if !wireMatchPrecomputed(&pw, f, hubSess, mainNames, false) || wireWhereCitePrecomputed(&pw, hubSess) {
-							continue
-						}
-						var res MatchResult
-						res, countsBuf, resBuf = matchClaimsPrecomputed(ctx, f, sessionPlaceNode(f), normActor, true, countsBuf, resBuf, coversBuf)
-						if !res.Shown || !res.Cite {
-							continue
-						}
-						fNoSpace := f
-						fNoSpace.Place.Space = ""
-						var resNoSpace MatchResult
-						resNoSpace, countsBuf, resBuf = matchClaimsPrecomputed(ctx, fNoSpace, sessionPlaceNode(fNoSpace), normActor, true, countsBuf, resBuf, coversBuf)
-						if resNoSpace.Shown && !resNoSpace.Cite {
-							addInexact(w, FoldInexactCiteNodeWithoutSpace)
-							break candLoop
-						}
-					}
-				}
-			}
-		}
-	}
-
-	// 3. Actor-coupled unstated provenance: multiple actor keys across live
-	// groups where a restricted-actor group's wire provenance node suppresses a
-	// tail that an unrestricted or competing actor wants -> FoldInexactActorPlace.
-	if !hasInexactReason(w, FoldInexactActorPlace) && len(live.Groups) > 1 && w.Where.Mode == WireModeUnstated && len(w.Where.Places) > 0 {
-		actorKeys := map[string]bool{}
-		for _, g := range live.Groups {
-			actorKeys[claimActorKey(g.App)] = true
-		}
-		if len(actorKeys) > 1 {
-			wireKeys := make(map[string]bool, len(w.Where.Places))
-			for _, n := range w.Where.Places {
-				wireKeys[wirePlaceKey(n)] = true
-			}
-			// Collect geometric cover nodes of unconditional actor-unrestricted
-			// live groups so ancestor coverage (e.g. Space covering Space+Project)
-			// is recognized accurately without false positives.
-			var unrestrictedNodes []placeNode
-			for _, g := range live.Groups {
-				aa := g.App.Actor
-				pa := g.App.Place
-				if aa.Value == TriLimited || aa.ExcludeAll || len(aa.Excluded) > 0 {
-					continue
-				}
-				if pa.ExcludeAll || len(pa.NotApplicableAt) > 0 || g.App.Time.Value == TriLimited {
-					continue
-				}
-				var mainRoots map[string]bool
-				if len(pa.MainRootSystems) > 0 {
-					mainRoots = mainRootSystemSet(pa.MainRootSystems)
-				}
-				for _, u := range pa.UsedAt {
-					un := usedPlaceNode(u, mainRoots)
-					if un.kind == placeKindSystemRoot || un.kind == placeKindConcrete {
-						unrestrictedNodes = append(unrestrictedNodes, un)
-					}
-				}
-			}
-			coveredByUnrestricted := func(p Place) bool {
-				pn := explicitPlaceNode(p)
-				for _, un := range unrestrictedNodes {
-					if placeCovers(un, pn) {
-						return true
-					}
-				}
-				return false
-			}
-			var actorCands []Place
-			seenActorCand := map[string]bool{}
-			for _, g := range live.Groups {
-				aa := g.App.Actor
-				if aa.Value != TriLimited && !aa.ExcludeAll && len(aa.Excluded) == 0 {
-					continue
-				}
-				pa := g.App.Place
-				var mainRoots map[string]bool
-				if len(pa.MainRootSystems) > 0 {
-					mainRoots = mainRootSystemSet(pa.MainRootSystems)
-				}
-				for _, u := range pa.UsedAt {
-					n, ok := wireUsedNodeFn(u, mainRoots)
-					if !ok || !wireKeys[wirePlaceKey(n)] {
-						continue
-					}
-					p := cleanPlace(u)
-					if coveredByUnrestricted(p) {
-						continue
-					}
-					pk := placeKey(p)
-					if !seenActorCand[pk] {
-						seenActorCand[pk] = true
-						actorCands = append(actorCands, p)
-					}
-				}
-			}
-			if len(actorCands) > 0 {
-				ctx := ensureEval()
-			actorPlaceLoop:
-				for _, p := range actorCands {
-					for _, a := range actors {
-						normActor := normalizeSessionActor(a)
-						sbuf, sn := claimSessionsForBuf(p, a, now)
-						for si := 0; si < sn; si++ {
-							f := sbuf[si]
-							hubSess := hubSessionNode(f)
-							if !wireMatchPrecomputed(&pw, f, hubSess, mainNames, false) || wireWhereCitePrecomputed(&pw, hubSess) {
-								continue
-							}
-							sessNode := sessionPlaceNode(f)
-							countsBuf, resBuf = claimCountingPrecomputed(ctx, f, sessNode, normActor, true, false, countsBuf, resBuf)
-							bestIdx := -1
-							var bestRes MatchResult
-							for i := range ctx.r.Groups {
-								if !countsBuf[i] {
-									continue
-								}
-								if bestIdx < 0 || claimResultBetter(resBuf[i], bestRes) {
-									bestIdx = i
-									bestRes = resBuf[i]
-								}
-							}
-							if bestIdx < 0 || !bestRes.Cite {
-								continue
-							}
-							if active, _ := claimTimeActivePrecomputed(ctx, sessNode, now, countsBuf, coversBuf); !active {
-								continue
-							}
-							bestUnverified := claimResultUnverified(bestRes)
-							bestActorKey := claimActorKey(ctx.r.Groups[bestIdx].App)
-							for i, g := range ctx.r.Groups {
-								if !claimGroupLive(g) {
-									continue
-								}
-								if countsBuf[i] && claimResultUnverified(resBuf[i]) <= bestUnverified {
-									continue
-								}
-								if !wireGroupSuppressesAt(g, w.Where, f) {
-									continue
-								}
-								if claimSuppressIsActorPlaceCoupled(countsBuf[i], g.App, resBuf[i], true, bestActorKey, bestRes) {
-									addInexact(w, FoldInexactActorPlace)
-									break actorPlaceLoop
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-
-	// 4. Fallback inexact reasons (recorded only when no more specific reason
-	// was already added, matching claimsFoldSelfCheck lines 3627-3632).
-	if len(w.Inexact) > 0 {
-		return
-	}
-
-	wider := false
-	citeInexact := false
-
-	// Collect candidate probe places for 4a (supersession across all systems,
-	// or group/member-level place/actor exclusions not expressed on wire).
-	var widerCands []Place
-	seenWider := map[string]bool{}
-	addWiderCand := func(p Place) {
-		p = cleanPlace(p)
-		if normCoord(p.System) == "" {
-			return
-		}
-		k := placeKey(p)
-		if !seenWider[k] {
-			seenWider[k] = true
-			widerCands = append(widerCands, p)
-		}
-	}
-	collectAllSystems := func() []string {
-		sysMap := map[string]bool{SystemPersona: true}
-		for _, g := range r.Groups {
-			pa := g.App.Place
-			for _, set := range [][]Place{pa.UsedAt, pa.LimitedTo, pa.NotApplicableAt, pa.WidenedTo} {
-				for _, p := range set {
-					if s := normCoord(p.System); s != "" {
-						sysMap[s] = true
-					}
-				}
-			}
-		}
-		out := make([]string, 0, len(sysMap))
-		for s := range sysMap {
-			out = append(out, s)
-		}
-		sort.Strings(out)
-		return out
-	}
-
-	hasGroupExclusion := false
-	for _, g := range r.Groups {
-		pa := g.App.Place
-		aa := g.App.Actor
-		if pa.ExcludeAll || len(pa.NotApplicableAt) > 0 || aa.ExcludeAll || len(aa.Excluded) > 0 {
-			hasGroupExclusion = true
-			for _, x := range pa.NotApplicableAt {
-				addWiderCand(x)
-				if normCoord(x.System) != "" {
-					addWiderCand(Place{System: x.System})
-				}
-			}
-		}
-	}
-	needAllSysUnrelated := false
-	if r.supersede && len(r.Groups) >= 2 {
-		ctx := ensureEval()
-		if ctx.supersedeLimitedByCond != nil {
-			needAllSysUnrelated = true
-		}
-	}
-	if hasGroupExclusion {
-		for _, g := range r.Groups {
-			if g.App.Place.ExcludeAll || g.App.Actor.ExcludeAll || len(g.App.Actor.Excluded) > 0 {
-				needAllSysUnrelated = true
-				break
-			}
-		}
-	}
-	if needAllSysUnrelated {
-		for _, sys := range collectAllSystems() {
-			addWiderCand(Place{System: sys, Project: claimsUnrelatedPlace})
-		}
-	}
-
-	if len(widerCands) > 0 {
-		ctx := ensureEval()
-	widerLoop:
-		for _, p := range widerCands {
-			for _, a := range actors {
-				normActor := normalizeSessionActor(a)
-				sbuf, sn := claimSessionsForBuf(p, a, now)
-				for si := 0; si < sn; si++ {
-					f := sbuf[si]
-					hubSess := hubSessionNode(f)
-					got := wireMatchPrecomputed(&pw, f, hubSess, mainNames, false)
-					if !got {
-						continue
-					}
-					var res MatchResult
-					res, countsBuf, resBuf = matchClaimsPrecomputed(ctx, f, sessionPlaceNode(f), normActor, true, countsBuf, resBuf, coversBuf)
-					if !res.Shown {
-						wider = true
-						break widerLoop
-					}
-					if wireWhereCitePrecomputed(&pw, hubSess) != res.Cite {
-						citeInexact = true
-					}
-				}
-			}
-		}
-	}
-	if wider {
+	if wider && len(w.Inexact) == 0 {
 		addInexact(w, FoldInexactWider)
-		return
 	}
-
-	if !citeInexact && w.Where.Mode == WireModeUnstated {
-		// 4b. Bare seed / all unrepresentable origins: verify at an unrelated
-		// session that both sides carry while reading wants Cite=true and wire
-		// omits places (Cite=false).
-		if len(w.Where.Places) == 0 && claimLiveOriginsAllUnrepresentable(live) {
-			hasCiteSource := false
-			for _, g := range live.Groups {
-				if g.App.Place.Value == TriUnstated && (len(g.App.Citations) > 0 || len(g.App.Place.UsedAt) > 0) {
-					hasCiteSource = true
-					break
-				}
-			}
-			if hasCiteSource {
-				ctx := ensureEval()
-			bareSeedLoop:
-				for _, sys := range collectAllSystems() {
-					p := Place{System: sys, Project: claimsUnrelatedPlace}
-					for _, a := range actors {
-						normActor := normalizeSessionActor(a)
-						f := SessionFacts{Place: p, Actor: a, Now: now}
-						hubSess := hubSessionNode(f)
-						if !wireMatchPrecomputed(&pw, f, hubSess, mainNames, false) {
-							continue
-						}
-						var res MatchResult
-						res, countsBuf, resBuf = matchClaimsPrecomputed(ctx, f, sessionPlaceNode(f), normActor, true, countsBuf, resBuf, coversBuf)
-						if res.Shown && res.Cite && !wireWhereCitePrecomputed(&pw, hubSess) {
-							citeInexact = true
-							break bareSeedLoop
-						}
-					}
-				}
-			}
-		}
-
-		// 4c. Mixed TriLimited + TriUnstated folded as unstated: verify at the
-		// system root session (MainConversation=true) that both sides carry
-		// while the limited group suppresses the tail and the wire cites.
-		if !citeInexact {
-			var mixedSystems []string
-			seenSys := map[string]bool{}
-			for _, g := range live.Groups {
-				if g.App.Place.Value != TriLimited || claimGroupSystemUnknown(g.App) {
-					continue
-				}
-				for _, l := range g.App.Place.LimitedTo {
-					sys := normCoord(l.System)
-					if sys != "" && !wirePlaceEmptyBelowSystem(l) && !wirePlacesHasSystem(w.Where.Places, wireSystemID(sys)) && !seenSys[sys] {
-						seenSys[sys] = true
-						mixedSystems = append(mixedSystems, sys)
-					}
-				}
-			}
-			if len(mixedSystems) > 0 {
-				ctx := ensureEval()
-			mixedLoop:
-				for _, sys := range mixedSystems {
-					p := Place{System: sys}
-					for _, a := range actors {
-						normActor := normalizeSessionActor(a)
-						sbuf, sn := claimSessionsForBuf(p, a, now)
-						for si := 0; si < sn; si++ {
-							f := sbuf[si]
-							hubSess := hubSessionNode(f)
-							if !wireMatchPrecomputed(&pw, f, hubSess, mainNames, false) {
-								continue
-							}
-							var res MatchResult
-							res, countsBuf, resBuf = matchClaimsPrecomputed(ctx, f, sessionPlaceNode(f), normActor, true, countsBuf, resBuf, coversBuf)
-							if res.Shown && !res.Cite && wireWhereCitePrecomputed(&pw, hubSess) {
-								citeInexact = true
-								break mixedLoop
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-
 	if citeInexact && len(w.Inexact) == 0 {
 		addInexact(w, FoldInexactCiteDiffers)
 	}

@@ -1846,9 +1846,10 @@ func addViolation(w *WireApplicability, reason string) {
 // redone as for false.
 //
 // For online paths, FoldForWire runs equivalence-class compressed foldWhen and
-// checks narrowing over the minimal distinguishing place/actor set only when
-// hubReincluded && len(w.Where.Reincluded) > 0. Offline audits and parity tests
-// may invoke FoldForWireWithFullSelfCheck to run the exhaustive session matrix.
+// an equivalence-class compressed self-check over the minimal distinguishing
+// place/actor set (skipping session probes entirely for trivial single-group
+// entries). Offline audits and parity tests may invoke
+// FoldForWireWithFullSelfCheck to run the exhaustive session matrix.
 func FoldForWire(r ClaimsReading, corrections []ClaimsCorrection, now string, hubReincluded bool) WireApplicability {
 	w := foldForWire(r, corrections, now, hubReincluded, false)
 	if hubReincluded && len(w.Where.Reincluded) > 0 && hasViolation(w, FoldViolationNarrower) {
@@ -1927,6 +1928,7 @@ func foldForWire(r ClaimsReading, corrections []ClaimsCorrection, now string, hu
 		claimsFoldSelfCheck(&w, r, corrections, now)
 	} else {
 		var rCtx *claimsEvalCtx
+		var liveCtx *claimsEvalCtx
 		getRCtx := func() *claimsEvalCtx {
 			if rCtx == nil {
 				rCtx = newClaimsEvalCtx(r)
@@ -1937,16 +1939,16 @@ func foldForWire(r ClaimsReading, corrections []ClaimsCorrection, now string, hu
 			if len(live.Groups) == len(r.Groups) {
 				return getRCtx()
 			}
-			return newClaimsEvalCtx(live)
+			if liveCtx == nil {
+				liveCtx = newClaimsEvalCtx(live)
+			}
+			return liveCtx
 		}
 		foldWhenWithCtx(&w, live, corrections, now, getLiveCtx)
 		if !isDefaultWireUsedNodeFn() {
 			claimsFoldSelfCheck(&w, r, corrections, now)
-		} else {
-			if hubReincluded && len(w.Where.Reincluded) > 0 {
-				claimsFoldNarrowCheck(&w, getRCtx(), corrections, now)
-			}
-			claimsFoldAnalyticalInexact(&w, r, live, corrections, now, getRCtx)
+		} else if !claimsFoldIsTrivialSingleGroup(&w, r, live, corrections) {
+			claimsFoldCompressedSelfCheck(&w, r, live, corrections, now, hubReincluded, getRCtx, getLiveCtx)
 		}
 	}
 	sort.Strings(w.Inexact)

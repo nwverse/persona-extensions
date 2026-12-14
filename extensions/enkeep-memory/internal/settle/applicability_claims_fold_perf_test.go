@@ -472,13 +472,15 @@ func makeUserExclusions(prefix string, count int) []ClaimsCorrection {
 
 func TestFoldForWireOnlineVsFullSelfCheckParity(t *testing.T) {
 	type parityCase struct {
-		name              string
-		reading           ClaimsReading
-		corrections       []ClaimsCorrection
-		now               string
-		expectNarrowFlip  bool
-		expectNoSend      bool
-		expectNoSendCause string
+		name                 string
+		reading              ClaimsReading
+		corrections          []ClaimsCorrection
+		now                  string
+		expectNarrowFlip     bool
+		expectNoSend         bool
+		expectNoSendCause    string
+		allowStaticViolation bool
+		expectReincKept      bool
 	}
 
 	cGlobal := buildClaims(t, obsSpec{
@@ -649,11 +651,16 @@ func TestFoldForWireOnlineVsFullSelfCheckParity(t *testing.T) {
 		obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated, To: []string{string(ActorWorker)}}, unit: "agents/synth-suda2", day: "2026-12-02", rows: []entry.ClaimCoord{agentRow("project-a")}},
 	), ClaimsContext{ID: "synth-same-used-diff-actors"})
 
-	// (d) Unrestricted ancestor Space:space-a + ActorMain child Space:space-a/project-p1 -> no FoldInexactActorPlace.
+	// (d) Unrestricted ancestor Space:space-a + ActorMain child Space:space-a/project-p1,
+	// plus an unspaced ancestor project-a covering ActorMain child project-a/task-1.
 	rAncestorActorCover := ReadClaims(buildClaims(t,
 		obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated}, unit: "chats/synth-aac1", day: "2026-12-01", rows: []entry.ClaimCoord{{S: "S1", Sp: "space-a", Cls: string(entry.SessionDirectHuman), Ro: "user"}}},
 		obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated, To: []string{string(ActorMain)}}, unit: "chats/synth-aac2", day: "2026-12-02", rows: []entry.ClaimCoord{{S: "S1", Sp: "space-a", Ws: "project-p1", Cls: string(entry.SessionDirectHuman), Ro: "user"}}},
 	), ClaimsContext{ID: "synth-ancestor-actor-cover"})
+	rAncestorRootActorCover := ReadClaims(buildClaims(t,
+		obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated}, unit: "chats/synth-arc1", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()}},
+		obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated, To: []string{string(ActorMain)}}, unit: "chats/synth-arc2", day: "2026-12-02", rows: []entry.ClaimCoord{wsRow("project-p1")}},
+	), ClaimsContext{ID: "synth-ancestor-root-actor-cover"})
 
 	// (e) Member-level NotApplicableAt not in top-level corrections -> FoldInexactWider.
 	rMemberExclOnly := ReadClaimsMembers([]ClaimsMember{{
@@ -764,10 +771,12 @@ func TestFoldForWireOnlineVsFullSelfCheckParity(t *testing.T) {
 			expectNarrowFlip: true,
 		},
 		{
-			name:        "reading_space_project_task_excl_cross_space_no_false_downgrade",
-			reading:     rReadingTaskCrossSpace,
-			corrections: corrReadingTaskNoDowngrade,
-			now:         now15,
+			name:                 "reading_space_project_task_excl_cross_space_no_false_downgrade",
+			reading:              rReadingTaskCrossSpace,
+			corrections:          corrReadingTaskNoDowngrade,
+			now:                  now15,
+			allowStaticViolation: true,
+			expectReincKept:      true,
 		},
 		{
 			name: "multi_actor_coupled_with_exclusion",
@@ -895,6 +904,11 @@ func TestFoldForWireOnlineVsFullSelfCheckParity(t *testing.T) {
 			now:     now15,
 		},
 		{
+			name:    "ancestor_root_covers_child_actor_no_inexact",
+			reading: rAncestorRootActorCover,
+			now:     now15,
+		},
+		{
 			name:    "member_level_exclusion_reports_wider_inexact",
 			reading: rMemberExclOnly,
 			now:     now15,
@@ -960,8 +974,17 @@ func TestFoldForWireOnlineVsFullSelfCheckParity(t *testing.T) {
 						hubReinc, got.ReadingExcluded, got.ReadingReincluded, got.ReincludedParents,
 						want.ReadingExcluded, want.ReadingReincluded, want.ReincludedParents)
 				}
-				if len(got.Violations) != 0 || len(want.Violations) != 0 {
+				if !reflect.DeepEqual(got.Violations, want.Violations) {
+					t.Fatalf("hubReinc=%v Violations mismatch:\ngot:  %v\nwant: %v", hubReinc, got.Violations, want.Violations)
+				}
+				if hasViolation(got, FoldViolationNarrower) {
+					t.Fatalf("hubReinc=%v unexpected narrowing violation: %v", hubReinc, got.Violations)
+				}
+				if !tc.allowStaticViolation && (len(got.Violations) != 0 || len(want.Violations) != 0) {
 					t.Fatalf("hubReinc=%v unexpected violations: got=%v want=%v", hubReinc, got.Violations, want.Violations)
+				}
+				if tc.expectReincKept && hubReinc && len(got.Where.Reincluded) == 0 {
+					t.Fatalf("hubReinc=true expected Reincluded preserved without false narrowing downgrade, got %+v", got.Where)
 				}
 
 				// Verify CheckFoldNoSend matches FoldForWire 100%.
