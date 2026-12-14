@@ -359,7 +359,8 @@ const (
 	v06BitAdhocShell
 	v06BitStepChecklist
 	v06BitExplicitCorrection
-	v06BitAdhocDate // synthesized from inline year check or digit + month
+	// Synthesized from inline year check or digit + month.
+	v06BitAdhocDate
 
 	v06AdhocBitAll = v06BitAdhocIncident | v06BitAdhocCommit | v06BitAdhocDate |
 		v06BitAdhocShell | v06BitStepChecklist | v06BitExplicitCorrection
@@ -462,8 +463,10 @@ const (
 	skelBitProgress
 	skelBitGenericHR
 	skelBitGenericNameless
-	skelBitTime    // synthesized from digit + time cues
-	skelBitPRIssue // synthesized from #digit or digit + PR/issue word
+	// Synthesized from digit + time cues.
+	skelBitTime
+	// Synthesized from #digit or digit + PR/issue word.
+	skelBitPRIssue
 
 	skelBitAll = skelBitTime | skelBitMeeting | skelBitPRIssue | skelBitProgress |
 		skelBitGenericHR | skelBitGenericNameless

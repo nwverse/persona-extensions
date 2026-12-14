@@ -244,7 +244,6 @@ func TestFusedRecallLazy_SkipsFoldCacheHashAndParallelPrefetchMatchesSerial(t *t
 		return pages, audit
 	}
 
-	// 2. Serial baseline (GOMAXPROCS=1) vs parallel prefetch (GOMAXPROCS>=4) full pagination byte parity.
 	// This test intentionally does not call t.Parallel() because it toggles process-wide GOMAXPROCS.
 	prevProcs := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(prevProcs)
@@ -300,10 +299,14 @@ func TestFusedRecallLazy_SkipsFoldCacheHashAndParallelPrefetchMatchesSerial(t *t
 	}
 }
 
-// TestFusedRecallLazy_ElseBranchReusesWireFoldWithoutDoubleFold verifies that a
-// non-live recall entry (which takes the resolveSlot else-branch with both
-// wantWire and wantUnified enabled) folds only once by reusing wireFoldRes.Raw
-// for unified formatting, with 0 writes to pageCache.folds.
+// TestFusedRecallLazy_ElseBranchReusesWireFoldWithoutDoubleFold verifies the
+// resolveSlot else-branch skipFoldCache and wire-fold reuse invariants:
+//   - container slot (ci.cx != nil, ci.e == nil) skips pageCache.folds and folds once;
+//   - slot with ci.cx != nil && ci.e != nil and fusable base folds once, skips
+//     pageCache.folds, and reuses wireFoldRes.Raw for unified formatting;
+//   - non-fusable base (canFuseBase == false) uses pageCache.folds when wantUnified
+//     is true so unified formatting hits the fold cache, and skips pageCache.folds
+//     when wantUnified is false.
 func TestFusedRecallLazy_ElseBranchReusesWireFoldWithoutDoubleFold(t *testing.T) {
 	const asOf = "2026-12-14"
 	ev := []entry.Evidence{{
@@ -335,19 +338,16 @@ func TestFusedRecallLazy_ElseBranchReusesWireFoldWithoutDoubleFold(t *testing.T)
 	}
 	cl.SetSeen(ev)
 
-	// Non-empty ValidTo makes e.Live() == false (while still unexpired relative to
-	// asOf) so resolveSlot enters the else branch with both wantWire and wantUnified.
 	e := &entry.Entry{
-		ID:       "synth-else-nonlive",
+		ID:       "synth-else-live",
 		Facet:    entry.Workflow,
 		Kind:     entry.KindRule,
 		Grain:    entry.Action,
 		Status:   entry.Stable,
 		Origin:   entry.Behavior,
-		Text:     "Synthetic non-live garden rule for single-fold reuse check",
+		Text:     "Synthetic garden rule for resolveSlot else-branch reuse check",
 		First:    asOf,
 		Last:     asOf,
-		ValidTo:  "2027-01-01",
 		Count:    2,
 		Evidence: ev,
 		Claims:   cl,
@@ -367,61 +367,100 @@ func TestFusedRecallLazy_ElseBranchReusesWireFoldWithoutDoubleFold(t *testing.T)
 		KnownProjects:     known,
 		KnownProjectSet:   knownSet,
 	}
-	baseItems := []compactItem{{e: e, rank: 500, flags: compactActive}}
-	ws := newWirePoolState(baseItems, len(baseItems))
-	ws.baseTriples[0] = wireTriplePending
-	meta := &unifiedRecallMeta{
-		baseRef: baseItems,
-		slots:   []unifiedRecallSlot{{flags: unifiedSlotPending}},
-	}
-	fused := &fusedRecallLazy{
-		st:   st,
-		ws:   ws,
-		meta: meta,
-		wireOpts: WireFoldOptions{
-			Now:           asOf,
-			HubReincluded: true,
-			Base:          WireReadingBase{KnownProjects: known, KnownProjectSet: knownSet},
-			Source:        src,
-			UnifiedLine:   true,
-			PlaceIndex:    BuildWirePlaceIndex(st.Exits.Projects, nil, nil, nil),
-		},
-		effSrc: src,
-		uOpts: exitline.Options{
-			Now:                  asOf,
-			MaxBytes:             MaxText,
-			HubReincluded:        true,
-			SuppressUnstatedTail: true,
-		},
-		canFuseBase:      true,
-		canReuseFoldBase: true,
-		intern:           newWirePoolInterner(),
-	}
-	ws.lazy = fused
-	meta.fused = fused
+	placeIdx := BuildWirePlaceIndex(st.Exits.Projects, nil, nil, nil)
 
-	var foldCount atomic.Int64
-	restoreHook := setTestFoldForWireHook(func() { foldCount.Add(1) })
-	defer restoreHook()
+	runCase := func(t *testing.T, item compactItem, wantUnified, canFuseBase, canReuseFoldBase bool, wantFolds int64, wantCacheFolds int) {
+		t.Helper()
+		baseItems := []compactItem{item}
+		ws := newWirePoolState(baseItems, len(baseItems))
+		ws.baseTriples[0] = wireTriplePending
+		var meta *unifiedRecallMeta
+		if wantUnified {
+			meta = &unifiedRecallMeta{
+				baseRef: baseItems,
+				slots:   []unifiedRecallSlot{{flags: unifiedSlotPending}},
+			}
+		}
+		fused := &fusedRecallLazy{
+			st:   st,
+			ws:   ws,
+			meta: meta,
+			wireOpts: WireFoldOptions{
+				Now:           asOf,
+				HubReincluded: true,
+				Base:          WireReadingBase{KnownProjects: known, KnownProjectSet: knownSet},
+				Source:        src,
+				UnifiedLine:   true,
+				PlaceIndex:    placeIdx,
+			},
+			effSrc: src,
+			uOpts: exitline.Options{
+				Now:                  asOf,
+				MaxBytes:             MaxText,
+				HubReincluded:        true,
+				SuppressUnstatedTail: true,
+			},
+			canFuseBase:      canFuseBase,
+			canReuseFoldBase: canReuseFoldBase,
+			intern:           newWirePoolInterner(),
+		}
+		ws.lazy = fused
+		if meta != nil {
+			meta.fused = fused
+		}
 
-	pageCache := exitline.NewContainerClaimsReadCache(32)
-	defer pageCache.Clear()
+		var foldCount atomic.Int64
+		restoreHook := setTestFoldForWireHook(func() { foldCount.Add(1) })
+		defer restoreHook()
 
-	fused.resolveSlot(0, pageCache)
+		pageCache := exitline.NewContainerClaimsReadCache(32)
+		defer pageCache.Clear()
 
-	if got := foldCount.Load(); got != 1 {
-		t.Fatalf("else-branch resolveSlot folded %d times, want 1 (wire fold reused for unified formatting)", got)
+		fused.resolveSlot(0, pageCache)
+
+		if got := foldCount.Load(); got != wantFolds {
+			t.Fatalf("resolveSlot folded %d times, want %d", got, wantFolds)
+		}
+		_, foldsLen := pageCache.Len()
+		if foldsLen != wantCacheFolds {
+			t.Fatalf("resolveSlot wrote %d entries to pageCache.folds, want %d", foldsLen, wantCacheFolds)
+		}
+		if ws.baseTriples[0] == wireTriplePending {
+			t.Fatal("wire slot remained pending after resolveSlot")
+		}
+		if meta != nil && meta.slots[0].flags&unifiedSlotPending != 0 {
+			t.Fatal("unified slot remained pending after resolveSlot")
+		}
 	}
-	_, foldsLen := pageCache.Len()
-	if foldsLen != 0 {
-		t.Fatalf("else-branch resolveSlot wrote %d entries to pageCache.folds, want 0", foldsLen)
-	}
-	if ws.baseTriples[0] == wireTriplePending {
-		t.Fatal("wire slot remained pending after resolveSlot")
-	}
-	if meta.slots[0].flags&unifiedSlotPending != 0 {
-		t.Fatal("unified slot remained pending after resolveSlot")
-	}
+
+	t.Run("container_cx_skips_fold_cache", func(t *testing.T) {
+		item := compactItem{
+			cx:    &compactExtra{x: Extra{ID: "synth-cx-1"}, backingIDs: []string{e.ID}},
+			rank:  500,
+			flags: compactActive,
+		}
+		runCase(t, item, true, true, true, 1, 0)
+	})
+
+	t.Run("cx_with_entry_reuses_wire_fold", func(t *testing.T) {
+		item := compactItem{
+			e:     e,
+			cx:    &compactExtra{x: Extra{ID: e.ID}},
+			rank:  500,
+			flags: compactActive,
+		}
+		runCase(t, item, true, true, true, 1, 0)
+	})
+
+	t.Run("non_fusable_with_unified_shares_fold_cache", func(t *testing.T) {
+		item := compactItem{e: e, rank: 500, flags: compactActive}
+		runCase(t, item, true, false, false, 1, 1)
+	})
+
+	t.Run("non_fusable_without_unified_skips_fold_cache", func(t *testing.T) {
+		item := compactItem{e: e, rank: 500, flags: compactActive}
+		runCase(t, item, false, false, false, 1, 0)
+	})
 }
 
 // TestFusedRecallLazy_PrefetchWorkerPanicPropagatesToCaller verifies that a
