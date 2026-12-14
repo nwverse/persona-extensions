@@ -161,26 +161,24 @@ func TestPeoplePortraitExportAndPoolBuildZeroColdScan(t *testing.T) {
 	}
 
 	// Append user-grade exclusions for the two blocked cold entries.
-	ev1 := settle.ApplicabilityLogEvent{
-		V:     settle.ApplicabilityLogVersion,
-		At:    "2026-12-10T10:00:00Z",
-		Type:  settle.ApplicabilityNotHere,
-		Group: "maple-cold-fact-blocked",
-		All:   true,
-		By:    settle.ApplicabilityByUser,
-		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Ref: "main:1", Day: "2026-12-10"},
-	}
-	ev1.ID = settle.ApplicabilityLogEventID(ev1)
-	ev2 := settle.ApplicabilityLogEvent{
-		V:     settle.ApplicabilityLogVersion,
-		At:    "2026-12-10T10:01:00Z",
-		Type:  settle.ApplicabilityNotHere,
-		Group: "cedar-cold-nonperson-blocked",
-		All:   true,
-		By:    settle.ApplicabilityByUser,
-		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Ref: "main:2", Day: "2026-12-10"},
-	}
-	ev2.ID = settle.ApplicabilityLogEventID(ev2)
+	ev1 := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-10T10:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "maple-cold-fact-blocked",
+		Dimension: settle.CorrectionDimensionPlace,
+		All:       true,
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "main:1", Day: "2026-12-10", N: 1},
+	})
+	ev2 := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-10T10:01:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "cedar-cold-nonperson-blocked",
+		Dimension: settle.CorrectionDimensionPlace,
+		All:       true,
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "main:2", Day: "2026-12-10", N: 1},
+	})
 	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev1, ev2}); err != nil {
 		t.Fatalf("AppendApplicabilityCorrections: %v", err)
 	}
