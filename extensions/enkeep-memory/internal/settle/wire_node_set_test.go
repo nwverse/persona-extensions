@@ -156,7 +156,7 @@ func TestFoldForWireSmallSetParity(t *testing.T) {
 
 func TestFoldForWireSmallSetAllocBudget(t *testing.T) {
 	if raceEnabled {
-		t.Skip("allocation limits are inflated under -race; enforced in scripts/ci.sh limits step")
+		t.Skip("allocation limits are inflated under -race; enforced in non-race test runs")
 	}
 
 	// Inline wireNodeSet.add for <=8 nodes must perform 0 heap allocations.

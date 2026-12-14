@@ -122,8 +122,6 @@ if [ -z "$PKG_ID" ] || [ "$PKG_ID" = enkeep-memory ]; then
   go -C extensions/enkeep-memory test -count=1 -run '^TestFoldWorkSkipsInputAllocForNonEditTools$' ./internal/hubapi/
   go -C extensions/enkeep-memory test -count=1 -run '^TestGatherFoldBytesBoundedAllocation$' ./internal/signals/
   go -C extensions/enkeep-memory test -count=1 -run '^TestDigSegmentBytesBoundedAllocation$' ./internal/signals/
-  go -C extensions/enkeep-memory test -count=1 -run '^TestResidentWithinBigramDedupAllocBound$' ./internal/memsrc/
-  go -C extensions/enkeep-memory test -count=1 -run '^TestFoldForWireSmallSetAllocBudget$' ./internal/settle/
   go -C extensions/enkeep-memory test -count=1 -run '^(TestProbeYieldedRecall_IndexedParity|TestExitAudit_SharedReadAndLookupCacheParity|TestExitAuditProbeYieldedRecallSummaryIsTextFree|TestExitAuditApplicabilityYieldStatsAndCeilingMismatchGuard|TestExitAuditProbeYieldedRecallOverviewCarrierIDsAndMultiPlace)$' .
 else
   echo "limits: enkeep-memory-only tests not selected for $PKG_ID"

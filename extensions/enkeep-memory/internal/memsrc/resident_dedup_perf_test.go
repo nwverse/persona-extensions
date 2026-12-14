@@ -246,7 +246,7 @@ func TestResidentWithinBigramDedupParity(t *testing.T) {
 
 func TestResidentWithinBigramDedupAllocBound(t *testing.T) {
 	if raceEnabled {
-		t.Skip("allocation limits are inflated under -race; enforced in scripts/ci.sh limits step")
+		t.Skip("allocation limits are inflated under -race; enforced in non-race test runs")
 	}
 	cands := makeSyntheticDedupCands(45, 90, 60)
 
