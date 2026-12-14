@@ -82,8 +82,8 @@ func TestManifestAndHandshake(t *testing.T) {
 	if spec.ID != "personal-profile" || spec.Engines == nil || spec.Engines.ExtensionProtocol != 1 {
 		t.Fatal("expected personal-profile with extension protocol 1")
 	}
-	if spec.Version != "0.2.0" || spec.Engines.Persona != ">=202612071708" {
-		t.Fatalf("expected 0.2.0 to require Hub support for MCP tool sensitivity, got %s on %s", spec.Version, spec.Engines.Persona)
+	if spec.Version != "0.3.0" || spec.Engines.Persona != ">=202612071708" {
+		t.Fatalf("expected 0.3.0 to require Hub support for MCP tool sensitivity, got %s on %s", spec.Version, spec.Engines.Persona)
 	}
 	if spec.Runtime == nil || spec.Runtime.Mode != "process" || spec.Runtime.RPC != "stdio" || !slices.Equal(spec.ActivationEvents, []string{"on_call"}) {
 		t.Fatal("expected an on-demand local process speaking protocol 1 over stdio")
@@ -98,8 +98,8 @@ func TestManifestAndHandshake(t *testing.T) {
 		t.Fatal("expected a navigation page and a declarative fallback")
 	}
 	page := spec.Contributes.UI[0]
-	if page.Placement != wire.PlacementNavPage || page.ID != spec.ID || page.Icon != "lock" || page.Title != spec.Name || spec.Name != "个人档案" {
-		t.Fatal("expected the Personal Profile navigation page with its lock icon")
+	if page.Placement != wire.PlacementNavPage || page.ID != spec.ID || page.Icon != "lock" || page.Title != spec.Name || spec.Name != "个人档案" || page.FallbackUI != "declarative" || page.WebBundle == nil {
+		t.Fatal("expected the Personal Profile navigation page with lock icon, fallback_ui, and web_bundle")
 	}
 	init := exttest.Check(t, manifest, exttest.Serve(t, legacyProgram()))
 	if init.Contributes != nil {
@@ -134,7 +134,7 @@ func TestFailClosedMissingInvalidWrongAndCorruptedVault(t *testing.T) {
 				}
 			})
 			params := wire.UIParams{
-				Contribution: "personal-profile", Placement: wire.PlacementNavPage, Size: wire.SizeFull,
+				Contribution: "declarative", Placement: wire.PlacementExtensionPage, Size: wire.SizeFull,
 				UIVersion: 6, Locale: tc.locale, ViewerDeviceID: viewer,
 			}
 			var view wire.View
@@ -247,7 +247,7 @@ func TestFailClosedMissingInvalidWrongAndCorruptedVault(t *testing.T) {
 				}
 			})
 			params := wire.UIParams{
-				Contribution: "personal-profile", Placement: wire.PlacementNavPage, Size: wire.SizeFull,
+				Contribution: "declarative", Placement: wire.PlacementExtensionPage, Size: wire.SizeFull,
 				UIVersion: 6, Locale: tc.locale, ViewerDeviceID: viewer,
 			}
 			var view wire.View
@@ -330,7 +330,7 @@ func TestPassphraseProbeUnlockManualAndIdleAutoLock(t *testing.T) {
 
 	uiParams := func(action string, values map[string]string, state string) wire.UIParams {
 		return wire.UIParams{
-			Contribution: "personal-profile", Placement: wire.PlacementNavPage, Size: wire.SizeFull,
+			Contribution: "declarative", Placement: wire.PlacementExtensionPage, Size: wire.SizeFull,
 			UIVersion: 6, Locale: "zh-Hans", ViewerDeviceID: viewer,
 			Action: action, Values: values, State: state,
 		}

@@ -97,9 +97,11 @@ Version `0.1.2` changes the extension ID to `personal-profile` and keeps the min
 
 The encrypted `vault.pv` format is unchanged. Existing backups still open with the key or master passphrase used when they were made.
 
-## Rich WebUI v2 integration contract
+## Rich WebUI v2 workbench and integration contract
 
-Both pages use the same declarative renderer and action handler. The navigation page also registers [read-only queries](../../extensions/personal-profile/bundle.go). The SDK dispatches `BundleAction` before declarative actions. Register the [bundle handler](../../extensions/personal-profile/bundle_action.go) on `personal-profile` only when shipping the privileged bundle with `fallback_ui: "declarative"`. Keep `declarative` free of bundle handlers.
+Starting in `0.3.0`, the `personal-profile` navigation page ships a sealed privileged Rich WebUI v2 bundle under [web/privileged/personal-profile/](../../extensions/personal-profile/web/privileged/personal-profile/) with `fallback_ui: "declarative"`. The navigation page binds [read-only queries](../../extensions/personal-profile/bundle.go) and [bundle actions](../../extensions/personal-profile/bundle_action.go) (`BundleAction`), while the `declarative` extension page stays purely declarative for fallback and older clients.
+
+The manifest declares `verify: "biometric_or_confirm"` for `copy_sensitive` and `reveal_sensitive`, and `confirm: true, destructive: true` for `delete_record` and `delete_subject`. The workbench consumes host `--p-*` theme tokens with live light/dark switching, keeps L3 reveals in memory only (cleared on record switch, invalidation, or lock), and never writes to browser storage.
 
 ### Queries
 
@@ -125,4 +127,4 @@ Use the latest vault `version` for every edit or deletion. A successful write re
 | `reveal_sensitive` | Send one `id`. Display the returned `data.fields` map only for this reveal. Discard it on dismissal or lock. |
 | `security_action` | Send `operation` (`enable_passphrase`, `change_passphrase` or `disable_passphrase`) and `confirmed: true`. Change and disable require `current_passphrase`. Enable and change require matching `new_passphrase` and `confirm_passphrase`. |
 
-Before enabling the bundle, declare `verify: "biometric_or_confirm"` for **both** sensitive copy and reveal. The host performs the challenge. The extension checks the host-supplied viewer device ID on plaintext operations. Never log, cache or persist passphrases, clipboard payloads or reveal results.
+The host owns verification challenges for `copy_sensitive` and `reveal_sensitive`, and automatically consumes one-use `protected_copy` references into the system clipboard with a 60-second expiry. The extension checks the host-supplied viewer device ID on plaintext operations and never logs, caches, or persists passphrases, clipboard payloads, or reveal results.

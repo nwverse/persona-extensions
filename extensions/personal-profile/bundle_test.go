@@ -1,9 +1,15 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -189,12 +195,9 @@ func TestBundleRegistration(t *testing.T) {
 	p := programWithApp(app)
 	page := p.UI["personal-profile"]
 	fallback := p.UI["declarative"]
-	if page.BundleAction != nil || page.Query == nil || page.Action == nil || fallback.BundleAction != nil || fallback.Query != nil || fallback.Action == nil || fallback.Render == nil {
-		t.Fatal("both pages must remain declarative until the privileged bundle ships")
+	if page.BundleAction == nil || page.Query == nil || fallback.BundleAction != nil || fallback.Query != nil || fallback.Action == nil || fallback.Render == nil {
+		t.Fatal("navigation page must bind BundleAction and Query while declarative stays fallback-only")
 	}
-	// Simulate the PR 2 switch through SDK dispatch without changing the manifest.
-	page.BundleAction = app.bundleAction
-	p.UI["personal-profile"] = page
 	h := exttest.StartWith(t, manifest, exttest.Serve(t, p), func(init *wire.InitializeParams) { init.Secrets = map[string]string{"vault_key": testVaultKey} })
 	var result wire.UIQueryResult
 	query := wire.UIQueryParams{Contribution: "personal-profile", Query: "overview", Placement: wire.PlacementNavPage, Size: wire.SizeFull, UIVersion: 18, Locale: "zh-Hans"}
@@ -205,6 +208,115 @@ func TestBundleRegistration(t *testing.T) {
 	action := wire.UIParams{Contribution: query.Contribution, Placement: query.Placement, Size: query.Size, UIVersion: 18, Action: "save_mycard", Params: json.RawMessage(`{"version":0,"name":"Sample"}`), ViewerDeviceID: testDeviceID}
 	if err := h.Call("ui.action", action, &receipt); err != nil || !strings.Contains(string(receipt.Data), `"version":1`) {
 		t.Fatal("action RPC", err)
+	}
+	// Verify L3 copy_sensitive and reveal_sensitive through RPC dispatch on the navigation page.
+	create := wire.UIParams{Contribution: query.Contribution, Placement: query.Placement, Size: query.Size, UIVersion: 18, Action: "save_record", Params: json.RawMessage(`{"version":1,"template_id":"bank_card","fields":{"account_alias":"Savings","card_number":"6222000011118888"}}`), ViewerDeviceID: testDeviceID}
+	var created wire.UIBundleActionResult
+	if err := h.Call("ui.action", create, &created); err != nil {
+		t.Fatal("save_record RPC", err)
+	}
+	var createdRec bundleReceipt
+	if err := json.Unmarshal(created.Data, &createdRec); err != nil || createdRec.ID == "" {
+		t.Fatalf("bad save_record receipt: %s", created.Data)
+	}
+	copyReq := wire.UIParams{Contribution: query.Contribution, Placement: query.Placement, Size: query.Size, UIVersion: 18, Action: "copy_sensitive", Params: json.RawMessage(fmt.Sprintf(`{"id":%q,"field":"card_number"}`, createdRec.ID)), ViewerDeviceID: testDeviceID}
+	var copyRes wire.UIBundleActionResult
+	if err := h.Call("ui.action", copyReq, &copyRes); err != nil || copyRes.ProtectedCopy == nil || copyRes.ProtectedCopy.Value != "6222000011118888" || copyRes.ProtectedCopy.ClearAfterSeconds != 60 || len(copyRes.Data) != 0 {
+		t.Fatalf("copy_sensitive RPC mismatch: %+v, err=%v", copyRes, err)
+	}
+	revealReq := wire.UIParams{Contribution: query.Contribution, Placement: query.Placement, Size: query.Size, UIVersion: 18, Action: "reveal_sensitive", Params: json.RawMessage(fmt.Sprintf(`{"id":%q}`, createdRec.ID)), ViewerDeviceID: testDeviceID}
+	var revealRes wire.UIBundleActionResult
+	if err := h.Call("ui.action", revealReq, &revealRes); err != nil || !strings.Contains(string(revealRes.Data), "6222000011118888") {
+		t.Fatalf("reveal_sensitive RPC mismatch: %+v, err=%v", revealRes, err)
+	}
+}
+
+func TestManifestWebBundleFilesMatchDisk(t *testing.T) {
+	var m wire.Manifest
+	if err := json.Unmarshal(manifest, &m); err != nil {
+		t.Fatalf("unmarshal manifest: %v", err)
+	}
+	var page *wire.UIItem
+	for i := range m.Contributes.UI {
+		if m.Contributes.UI[i].ID == "personal-profile" {
+			page = &m.Contributes.UI[i]
+			break
+		}
+	}
+	if page == nil || page.WebBundle == nil {
+		t.Fatal("missing personal-profile web_bundle declaration in manifest")
+	}
+	wb := page.WebBundle
+	if page.FallbackUI != "declarative" || wb.Tier != wire.WebBundleTierPrivileged || wb.Entry != "index.html" {
+		t.Fatalf("unexpected web_bundle header: fallback=%q tier=%q entry=%q", page.FallbackUI, wb.Tier, wb.Entry)
+	}
+	wantQueries := []string{"overview", "record"}
+	if !slices.Equal(wb.AllowedQueries, wantQueries) {
+		t.Fatalf("allowed_queries mismatch: got %v, want %v", wb.AllowedQueries, wantQueries)
+	}
+	wantActions := []string{
+		"copy_bundle", "copy_field", "copy_sensitive",
+		"delete_record", "delete_subject",
+		"lock", "reveal_sensitive",
+		"save_mycard", "save_record", "save_subject",
+		"security_action", "unlock", "update_sensitivity",
+	}
+	if !slices.Equal(wb.AllowedActions, wantActions) {
+		t.Fatalf("allowed_actions mismatch: got %v, want %v", wb.AllowedActions, wantActions)
+	}
+	for _, sensitiveAction := range []string{"copy_sensitive", "reveal_sensitive"} {
+		meta, ok := wb.ActionMetadata[sensitiveAction]
+		if !ok || meta.Verify != wire.WebBundleVerificationBiometricOrConfirm {
+			t.Fatalf("action_metadata[%q] must require biometric_or_confirm, got %+v", sensitiveAction, meta)
+		}
+	}
+	for _, destructiveAction := range []string{"delete_record", "delete_subject"} {
+		meta, ok := wb.ActionMetadata[destructiveAction]
+		if !ok || !meta.Confirm || !meta.Destructive {
+			t.Fatalf("action_metadata[%q] must require confirm+destructive, got %+v", destructiveAction, meta)
+		}
+	}
+	bundleRoot := filepath.Join("web", string(wb.Tier), page.ID)
+	var actual []wire.WebBundleFile
+	var totalBytes int64
+	err := filepath.WalkDir(bundleRoot, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(bundleRoot, path)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(data)
+		totalBytes += int64(len(data))
+		actual = append(actual, wire.WebBundleFile{
+			Path:   filepath.ToSlash(rel),
+			Sha256: hex.EncodeToString(sum[:]),
+			Bytes:  int64(len(data)),
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", bundleRoot, err)
+	}
+	slices.SortFunc(actual, func(a, b wire.WebBundleFile) int {
+		return strings.Compare(a.Path, b.Path)
+	})
+	if !slices.Equal(wb.Files, actual) {
+		t.Fatalf("manifest web_bundle.files mismatch:\nmanifest: %+v\ndisk:     %+v", wb.Files, actual)
+	}
+	if !slices.ContainsFunc(actual, func(f wire.WebBundleFile) bool { return f.Path == wb.Entry }) {
+		t.Fatalf("entry %q not present in web_bundle.files", wb.Entry)
+	}
+	if totalBytes > 2097152 {
+		t.Fatalf("web_bundle exceeds 2 MiB budget: %d bytes", totalBytes)
 	}
 }
 

@@ -57,7 +57,7 @@ func startVaultHostWithApp(t *testing.T, app *vaultApp, locale, vaultKey string,
 func (h *uiHarness) render() *wire.View {
 	h.t.Helper()
 	params := wire.UIParams{
-		Contribution: "personal-profile", Placement: wire.PlacementNavPage, Size: wire.SizeFull,
+		Contribution: "declarative", Placement: wire.PlacementExtensionPage, Size: wire.SizeFull,
 		UIVersion: 6, Locale: h.locale, ViewerDeviceID: h.viewer, State: h.state,
 	}
 	var view wire.View
@@ -72,7 +72,7 @@ func (h *uiHarness) render() *wire.View {
 func (h *uiHarness) act(action string, values map[string]string) (*wire.ActionResult, *wire.View) {
 	h.t.Helper()
 	params := wire.UIParams{
-		Contribution: "personal-profile", Placement: wire.PlacementNavPage, Size: wire.SizeFull,
+		Contribution: "declarative", Placement: wire.PlacementExtensionPage, Size: wire.SizeFull,
 		UIVersion: 6, Locale: h.locale, ViewerDeviceID: h.viewer, State: h.state,
 		Action: action, Values: values,
 	}
@@ -878,7 +878,7 @@ func TestFullCRUDVersionConflictAndDeleteGuards(t *testing.T) {
 	// Unknown action returns RPC invalid error.
 	var rpcErr *ext.Error
 	err = h.host.Call("ui.action", wire.UIParams{
-		Contribution: "personal-profile", Placement: wire.PlacementNavPage, Size: wire.SizeFull,
+		Contribution: "declarative", Placement: wire.PlacementExtensionPage, Size: wire.SizeFull,
 		UIVersion: 6, Action: "unsupported_action", ViewerDeviceID: testDeviceID,
 	}, nil)
 	if !errors.As(err, &rpcErr) || rpcErr.Code != "invalid" {

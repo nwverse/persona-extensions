@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "personal-profile",
   "name": "个人档案",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "replaces": "personal-vault",
   "icon": "assets/icon.png",
   "description": "在本地加密保存地址、联系人、证件等十类资料，可选主密码和空闲锁定。查看名片摘要和证件到期提醒。助手每次查看 L2 明文或保存资料都需本人在手机上确认，不改变密级。",
@@ -132,7 +132,84 @@
       }
     }],
     "ui": [
-      {"id": "personal-profile", "title": "个人档案", "placement": "nav_page", "icon": "lock"},
+      {
+        "id": "personal-profile",
+        "title": "个人档案",
+        "placement": "nav_page",
+        "icon": "lock",
+        "fallback_ui": "declarative",
+        "web_bundle": {
+          "tier": "privileged",
+          "entry": "index.html",
+          "allowed_queries": [
+            "overview",
+            "record"
+          ],
+          "allowed_actions": [
+            "copy_bundle",
+            "copy_field",
+            "copy_sensitive",
+            "delete_record",
+            "delete_subject",
+            "lock",
+            "reveal_sensitive",
+            "save_mycard",
+            "save_record",
+            "save_subject",
+            "security_action",
+            "unlock",
+            "update_sensitivity"
+          ],
+          "action_metadata": {
+            "copy_sensitive": {
+              "verify": "biometric_or_confirm"
+            },
+            "delete_record": {
+              "confirm": true,
+              "destructive": true
+            },
+            "delete_subject": {
+              "confirm": true,
+              "destructive": true
+            },
+            "reveal_sensitive": {
+              "verify": "biometric_or_confirm"
+            }
+          },
+          "files": [
+            {
+              "path": "app.js",
+              "sha256": "a8854852407816eee1fb2fd0662e69711d98c320a94f0ce5df582ed529cc00f8",
+              "bytes": 75154
+            },
+            {
+              "path": "bridge.js",
+              "sha256": "df4a325d1b00e37cdbfa8f9f768c6e21c5c3ef2a1a64b1d46b8411d94bab16f6",
+              "bytes": 6590
+            },
+            {
+              "path": "i18n.js",
+              "sha256": "ba95506a1a7c4db3271a024da0170b818319f01489962606a9d121f32f0c13b7",
+              "bytes": 16053
+            },
+            {
+              "path": "icons.js",
+              "sha256": "a9bf39290833fd4c82fcb83fe7d5fcf2764056cf5cddefbf0f9392de91c2b8b5",
+              "bytes": 5943
+            },
+            {
+              "path": "index.html",
+              "sha256": "30dc9cd9bb3de8a3b1ebbb497f9305a0da665e48cd5801adff2ae7fb61d213d4",
+              "bytes": 528
+            },
+            {
+              "path": "styles.css",
+              "sha256": "725ddcb450078c3e4ceb034487bc38a6eec7d63203e83886ae1b4ed49c010ade",
+              "bytes": 31810
+            }
+          ]
+        }
+      },
       {"id": "declarative", "title": "个人档案", "placement": "extension_page"}
     ]
   }

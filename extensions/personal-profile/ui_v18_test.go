@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -69,7 +70,7 @@ func TestNativeCopyAndLegacyFallback(t *testing.T) {
 func TestEditSheetRoundTrip(t *testing.T) {
 	h := startVaultHost(t, "en", seedSampleVault(t))
 	for _, action := range []string{"nav:mycard_edit", "nav:record_edit:rec_addr", "side:record_new"} {
-		p := wire.UIParams{Contribution: "personal-profile", Placement: wire.PlacementNavPage, Size: wire.SizeFull, UIVersion: 18, ViewerDeviceID: testDeviceID, Action: action, State: ext.EncodeState(pageState{Query: "work"})}
+		p := wire.UIParams{Contribution: "declarative", Placement: wire.PlacementExtensionPage, Size: wire.SizeFull, UIVersion: 18, ViewerDeviceID: testDeviceID, Action: action, State: ext.EncodeState(pageState{Query: "work"})}
 		var res wire.ActionResult
 		if err := h.host.Call("ui.action", p, &res); err != nil || res.Push == nil || res.Push.UI != "declarative" || res.Push.Presentation != wire.PushPresentationSheet || res.View != nil {
 			t.Fatalf("open %s: %v", action, err)
@@ -121,5 +122,60 @@ func TestEditSheetRoundTrip(t *testing.T) {
 		if err := h.host.Call("ui.action", p, &res); err != nil || !res.Pop {
 			t.Fatalf("cancel should return to parent: %v", err)
 		}
+	}
+}
+
+func TestCustomEntriesRowActionsCap(t *testing.T) {
+	const totalEntries = wire.RowsWithActionsMost + 25
+	var lines []string
+	for i := 1; i <= totalEntries; i++ {
+		lines = append(lines, fmt.Sprintf("Item %03d: Value %03d", i, i))
+	}
+	h := startVaultHost(t, "en", func(svc *vault.Service) {
+		v, err := svc.Save(vault.ActorOwnerUI, 0, vault.Change{
+			Subject: &vault.Subject{ID: "subj_self", Kind: vault.Person, Title: "Sample User"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.Save(vault.ActorOwnerUI, v, vault.Change{
+			Record: &vault.Record{
+				ID: "rec_many", TemplateID: "custom", SubjectID: "subj_self", Title: "Large Custom",
+				Fields: map[string]string{
+					"category": "Directory",
+					"label_1":  "Primary",
+					"value_1":  "Alpha",
+					"entries":  strings.Join(lines, "\n"),
+				},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	p := wire.UIParams{
+		Contribution: "declarative", Placement: wire.PlacementExtensionPage, Size: wire.SizeFull,
+		UIVersion: 18, ViewerDeviceID: testDeviceID, State: ext.EncodeState(pageState{Screen: screenRecord, ID: "rec_many"}),
+	}
+	var view wire.View
+	if err := h.host.Call("ui.render", p, &view); err != nil {
+		t.Fatal(err)
+	}
+	assertValidView(t, &view)
+	var rowsWithActions, entryRows int
+	for _, sec := range view.Sections {
+		for _, item := range sec.Items {
+			if len(item.Actions) > 0 {
+				rowsWithActions++
+			}
+			if strings.HasPrefix(item.Key, "rfield-entry-") {
+				entryRows++
+			}
+		}
+	}
+	if entryRows != totalEntries {
+		t.Fatalf("expected all %d entry rows rendered, got %d", totalEntries, entryRows)
+	}
+	if rowsWithActions != wire.RowsWithActionsMost {
+		t.Fatalf("expected row copy actions capped at %d, got %d", wire.RowsWithActionsMost, rowsWithActions)
 	}
 }
