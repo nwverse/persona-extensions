@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"unsafe"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
@@ -504,6 +505,110 @@ func TestSummaryEntryLookupCacheTrimParityAndByteBudgetEviction(t *testing.T) {
 			}},
 		}
 
+		// 2b. Tagged non-work-method leaf (Tagged: true, len(Members) == 0)
+		// exercising the cp.Tagged && len(cp.Members) == 0 prose-trim branch.
+		personaTaggedColdID := "synth-bud-persona-tagged"
+		coldIDs = append(coldIDs, personaTaggedColdID)
+		s.S.Entries[personaTaggedColdID] = &entry.Entry{
+			ID:       personaTaggedColdID,
+			Facet:    entry.Persona,
+			Kind:     entry.KindTrait,
+			Grain:    entry.Action,
+			Status:   entry.Dormant,
+			Origin:   entry.Behavior,
+			Tagged:   true,
+			Text:     "Synthetic tagged personal routine note",
+			Why:      longProse,
+			Pitfall:  longProse,
+			Fix:      longProse,
+			Rejected: longProse,
+			Object:   "unused-tagged-object",
+			First:    oldDay,
+			Last:     oldDay,
+			Count:    2,
+			Evidence: []entry.Evidence{{
+				Source:       entry.SrcAssistant,
+				Ref:          "agents/node-budget/ses-human",
+				Day:          oldDay,
+				N:            1,
+				Who:          entry.WhoSelf,
+				Role:         "user",
+				Authority:    entry.AuthDirectSelfStatement,
+				SessionClass: entry.SessionDirectHuman,
+				Quote:        "Tagged personal synthetic quote",
+			}},
+		}
+
+		// 2c. People cold members with non-empty SourceRev, QuoteRef (externalized
+		// by Retier), and Reported/ReportedBy to verify People TailQuotes parity.
+		peopleColdID1 := "synth-bud-people-01"
+		peopleColdID2 := "synth-bud-people-02"
+		coldIDs = append(coldIDs, peopleColdID1, peopleColdID2)
+		s.S.Entries[peopleColdID1] = &entry.Entry{
+			ID:       peopleColdID1,
+			Facet:    entry.People,
+			Kind:     entry.KindTrait,
+			Grain:    entry.Action,
+			Part:     entry.PartFact,
+			Person:   "person:synth-x",
+			Status:   entry.Dormant,
+			Origin:   entry.Behavior,
+			Text:     "Synthetic person coordinate note one",
+			First:    oldDay,
+			Last:     oldDay,
+			Count:    2,
+			Evidence: []entry.Evidence{{
+				Source:         entry.SrcRecording,
+				Ref:            "recordings/synth-rec-01",
+				Day:            oldDay,
+				N:              1,
+				Speaker:        "Alex Synth",
+				Who:            "person:synth-rep",
+				Role:           "other",
+				Reported:       true,
+				ReportedBy:     "person:synth-rep",
+				Space:          "space-orchard",
+				SourceRev:      "rev-rec-001",
+				MinutesVersion: 2,
+				Ch:             entry.ChannelASR,
+				Era:            entry.EraHistory,
+				Authority:      entry.AuthDirectSelfStatement,
+				SessionClass:   entry.SessionDirectHuman,
+				Quote:          "Synthetic recorded fact about person x number one",
+			}},
+		}
+		s.S.Entries[peopleColdID2] = &entry.Entry{
+			ID:       peopleColdID2,
+			Facet:    entry.People,
+			Kind:     entry.KindTrait,
+			Grain:    entry.Action,
+			Part:     entry.PartFact,
+			Person:   "person:synth-x",
+			Status:   entry.Dormant,
+			Origin:   entry.Behavior,
+			Text:     "Synthetic person coordinate note two",
+			First:    oldDay,
+			Last:     oldDay,
+			Count:    2,
+			Evidence: []entry.Evidence{{
+				Source:       entry.SrcRecording,
+				Ref:          "recordings/synth-rec-02",
+				Day:          oldDay,
+				N:            2,
+				Speaker:      "Morgan Synth",
+				Who:          entry.WhoSelf,
+				Role:         "user",
+				Reported:     true,
+				ReportedBy:   "person:synth-rep-2",
+				Space:        "space-orchard",
+				SourceRev:    "rev-rec-002",
+				Ch:           entry.ChannelASR,
+				Authority:    entry.AuthDirectSelfStatement,
+				SessionClass: entry.SessionDirectHuman,
+				Quote:        "Synthetic recorded fact about person x number two",
+			}},
+		}
+
 		// 3. Single oversized cold entry exceeding the test cache maxBytes.
 		oversizedID = "synth-bud-oversized"
 		coldIDs = append(coldIDs, oversizedID)
@@ -532,11 +637,14 @@ func TestSummaryEntryLookupCacheTrimParityAndByteBudgetEviction(t *testing.T) {
 		}
 
 		// Hot containers referencing work-method leaves (including oversized),
-		// an Abstract container reading ActiveDays/Observed*, and a Persona container.
+		// an Abstract container reading ActiveDays/Observed*, Persona containers
+		// (untagged + tagged leaf), and a People card container with SourceRev.
 		contWM := "synth-bud-cont-wm"
 		contAbstract := "synth-bud-cont-abs"
 		contPersona := "synth-bud-cont-persona"
-		containerIDs = []string{contWM, contAbstract, contPersona}
+		contPersonaTagged := "synth-bud-cont-persona-tagged"
+		contPeople := "synth-bud-cont-people"
+		containerIDs = []string{contWM, contAbstract, contPersona, contPersonaTagged, contPeople}
 		s.S.Entries[contWM] = &entry.Entry{
 			ID:      contWM,
 			Facet:   entry.Interaction,
@@ -575,6 +683,34 @@ func TestSummaryEntryLookupCacheTrimParityAndByteBudgetEviction(t *testing.T) {
 			First:   oldDay,
 			Last:    asOf,
 			Count:   2,
+		}
+		s.S.Entries[contPersonaTagged] = &entry.Entry{
+			ID:      contPersonaTagged,
+			Facet:   entry.Persona,
+			Kind:    entry.KindTrait,
+			Grain:   entry.Class,
+			Status:  entry.Stable,
+			Origin:  entry.Behavior,
+			Text:    "Synthetic tagged persona container",
+			Members: []string{personaTaggedColdID},
+			First:   oldDay,
+			Last:    asOf,
+			Count:   2,
+		}
+		s.S.Entries[contPeople] = &entry.Entry{
+			ID:      contPeople,
+			Facet:   entry.People,
+			Kind:    entry.KindTrait,
+			Grain:   entry.Class,
+			Part:    entry.PartFact,
+			Person:  "person:synth-x",
+			Status:  entry.Stable,
+			Origin:  entry.Behavior,
+			Text:    "Synthetic people card container",
+			Members: []string{peopleColdID1, peopleColdID2},
+			First:   oldDay,
+			Last:    asOf,
+			Count:   4,
 		}
 
 		if err := s.Save(); err != nil {
@@ -634,7 +770,7 @@ func TestSummaryEntryLookupCacheTrimParityAndByteBudgetEviction(t *testing.T) {
 			h.S.ColdScanHook = func() { coldScans.Add(1) }
 
 			const maxEntries = 64
-			const maxBytes = 8 * 1024 // 8 KiB strict byte cap (triggers byte eviction well before maxEntries; oversizedID > 30 KiB)
+			const maxBytes = 16 * 1024 // 16 KiB strict byte cap (triggers byte eviction well before maxEntries; oversizedID > 30 KiB)
 			cache := newSummaryEntryLookupCacheWithBudget(h.S, maxEntries, maxBytes)
 
 			// 1. Walk all cold IDs + oversized entry and verify strict caps & eviction.
@@ -655,13 +791,29 @@ func TestSummaryEntryLookupCacheTrimParityAndByteBudgetEviction(t *testing.T) {
 					sawEviction = true
 				}
 				prevLen = cache.Len()
-				// Work-method entries must have dropped prose fields while preserving hydrate slices.
+				// Work-method entries and tagged non-work-method leaves must drop
+				// unused prose fields while preserving hydrate slices & SourceRev.
 				if strings.HasPrefix(id, "synth-bud-wm-") {
 					if e.Why != "" || e.Pitfall != "" || e.Fix != "" || e.Default != "" || e.Rejected != "" {
 						t.Fatalf("%s: expected work-method prose fields trimmed on %q", tc.name, id)
 					}
 					if len(e.ActiveDays) == 0 || len(e.ObservedUserWeeks) == 0 || len(e.ObservedSceneTypes) == 0 {
 						t.Fatalf("%s: expected hydrate metadata preserved on %q", tc.name, id)
+					}
+				}
+				if id == "synth-bud-persona-tagged" {
+					if e.Why != "" || e.Pitfall != "" || e.Fix != "" || e.Rejected != "" || e.Object != "" {
+						t.Fatalf("%s: expected tagged non-work-method leaf prose fields trimmed on %q", tc.name, id)
+					}
+				}
+				if id == "synth-bud-persona-untagged" {
+					if e.Why == "" {
+						t.Fatalf("%s: expected untagged non-work-method leaf Why preserved on %q", tc.name, id)
+					}
+				}
+				if strings.HasPrefix(id, "synth-bud-people-") {
+					if len(e.Evidence) == 0 || e.Evidence[0].SourceRev == "" {
+						t.Fatalf("%s: expected Evidence.SourceRev preserved on %q", tc.name, id)
 					}
 				}
 			}
@@ -693,6 +845,19 @@ func TestSummaryEntryLookupCacheTrimParityAndByteBudgetEviction(t *testing.T) {
 				if !reflect.DeepEqual(gotMS, wantMS) {
 					t.Fatalf("%s: container %s trimmed-cache MemberSummary mismatch:\ngot:  %+v\nwant: %+v", tc.name, cid, gotMS, wantMS)
 				}
+				if cid == "synth-bud-cont-people" {
+					if gotMS == nil || gotMS.People == nil || len(gotMS.People.TailQuotes) < 2 {
+						t.Fatalf("%s: expected people container TailQuotes >= 2, got %+v", tc.name, gotMS)
+					}
+					for i, tq := range gotMS.People.TailQuotes {
+						if tq.SourceRev == "" {
+							t.Fatalf("%s: people TailQuotes[%d].SourceRev unexpectedly empty: %+v", tc.name, i, tq)
+						}
+						if tq.SourceRev != wantMS.People.TailQuotes[i].SourceRev {
+							t.Fatalf("%s: people TailQuotes[%d].SourceRev=%q != want %q", tc.name, i, tq.SourceRev, wantMS.People.TailQuotes[i].SourceRev)
+						}
+					}
+				}
 				if cache.Bytes() > maxBytes || cache.Len() > maxEntries {
 					t.Fatalf("%s: budget exceeded during container %s rebuild: len=%d/%d bytes=%d/%d",
 						tc.name, cid, cache.Len(), maxEntries, cache.Bytes(), maxBytes)
@@ -713,5 +878,183 @@ func TestSummaryEntryLookupCacheTrimParityAndByteBudgetEviction(t *testing.T) {
 				t.Fatalf("%s: %d open cold FDs leaked after Close, want 0", tc.name, openFDs)
 			}
 		})
+	}
+}
+
+// TestTrimColdEntryForSummaryCacheQuoteDedupAndParity directly exercises the
+// un-externalized (Quote != "" && QuoteRef != "") deduplication branch in
+// trimColdEntryForSummaryCache (both live sidecar hits and redacted tombstones)
+// along with inline-only Quote preservation, SourceRev preservation, exact
+// unsafe.Sizeof byte estimation, and MemberSummary parity.
+func TestTrimColdEntryForSummaryCacheQuoteDedupAndParity(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+
+	const asOf = "2026-12-14"
+	const oldDay = "2026-08-05"
+	qLive := "Synthetic externalized live quote text for dedup branch"
+	qRedacted := "Synthetic redacted quote text for dedup branch"
+	qInlineOnly := "Synthetic inline-only quote without sidecar ref"
+	refLive := entry.QuoteRefFor(qLive)
+	refRedacted := entry.QuoteRefFor(qRedacted)
+
+	qs := s.ensureQuoteSidecar()
+	if _, err := qs.AppendBatch(map[string]string{
+		refLive:     qLive,
+		refRedacted: qRedacted,
+	}); err != nil {
+		t.Fatalf("AppendBatch: %v", err)
+	}
+	if _, err := qs.AppendRedactions([]QuoteRedactionTombstone{{
+		QuoteRef: refRedacted,
+		Reason:   "synthetic-redaction",
+		Redacted: true,
+		At:       asOf + "T00:00:00Z",
+	}}); err != nil {
+		t.Fatalf("AppendRedactions: %v", err)
+	}
+
+	rawCold := &entry.Entry{
+		ID:       "synth-dedup-cold-people",
+		Facet:    entry.People,
+		Kind:     entry.KindTrait,
+		Grain:    entry.Action,
+		Part:     entry.PartFact,
+		Person:   "person:synth-dedup",
+		Status:   entry.Dormant,
+		Origin:   entry.Behavior,
+		Text:     "Synthetic people cold leaf with duplicate inline quotes",
+		User:     &entry.UserEdit{Text: "User edited text", At: asOf + "T00:00:00Z"},
+		Seed:     &entry.SeedInfo{Source: "synthetic", ID: "seed-1", Kind: "fact", Text: "Seed text payload"},
+		Vt:       &entry.ValidTime{F: oldDay, P: entry.VTPrecDay, B: entry.VTBasisStated},
+		Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: "long", Principle: "synthetic"},
+		Flags:    []string{"flag-alpha"},
+		First:    oldDay,
+		Last:     oldDay,
+		Count:    3,
+		Evidence: []entry.Evidence{
+			{
+				Source:       entry.SrcRecording,
+				Ref:          "recordings/synth-dedup-1",
+				Day:          oldDay,
+				N:            1,
+				Speaker:      "Jordan Synth",
+				Who:          "person:synth-rep",
+				Role:         "other",
+				Reported:     true,
+				ReportedBy:   "person:synth-rep",
+				Space:        "space-main",
+				SourceRev:    "rev-dedup-1",
+				Ch:           entry.ChannelASR,
+				Era:          entry.EraHistory,
+				Quote:        qLive,
+				QuoteRef:     refLive,
+				Authority:    entry.AuthDirectSelfStatement,
+				SessionClass: entry.SessionDirectHuman,
+			},
+			{
+				Source:       entry.SrcAssistant,
+				Ref:          "chats/synth-dedup-2",
+				Day:          oldDay,
+				N:            2,
+				Who:          entry.WhoSelf,
+				Role:         "user",
+				SourceRev:    "rev-inline-2",
+				Quote:        qInlineOnly,
+				Authority:    entry.AuthDirectSelfStatement,
+				SessionClass: entry.SessionDirectHuman,
+			},
+			{
+				Source:       entry.SrcRecording,
+				Ref:          "recordings/synth-dedup-3",
+				Day:          oldDay,
+				N:            3,
+				Who:          entry.WhoSelf,
+				Role:         "user",
+				SourceRev:    "rev-redact-3",
+				Quote:        qRedacted,
+				QuoteRef:     refRedacted,
+				Authority:    entry.AuthDirectSelfStatement,
+				SessionClass: entry.SessionDirectHuman,
+			},
+		},
+	}
+
+	trimmed := trimColdEntryForSummaryCache(s.S, rawCold)
+	if trimmed == nil || len(trimmed.Evidence) != 3 {
+		t.Fatalf("unexpected trimmed entry: %+v", trimmed)
+	}
+	// 1. Live sidecar-backed evidence: inline Quote cleared, QuoteRef & SourceRev kept, QuoteOf identical.
+	if trimmed.Evidence[0].Quote != "" || trimmed.Evidence[0].QuoteRef != refLive || trimmed.Evidence[0].SourceRev != "rev-dedup-1" {
+		t.Fatalf("ev[0] dedup mismatch: %+v", trimmed.Evidence[0])
+	}
+	if got, want := s.S.QuoteOf(trimmed.Evidence[0]), s.S.QuoteOf(rawCold.Evidence[0]); got != want || got != qLive {
+		t.Fatalf("ev[0] QuoteOf mismatch: got=%q want=%q", got, want)
+	}
+	// 2. Inline-only evidence (no QuoteRef): Quote and SourceRev preserved intact.
+	if trimmed.Evidence[1].Quote != qInlineOnly || trimmed.Evidence[1].SourceRev != "rev-inline-2" {
+		t.Fatalf("ev[1] inline preservation mismatch: %+v", trimmed.Evidence[1])
+	}
+	if got, want := s.S.QuoteOf(trimmed.Evidence[1]), s.S.QuoteOf(rawCold.Evidence[1]); got != want || got != qInlineOnly {
+		t.Fatalf("ev[1] QuoteOf mismatch: got=%q want=%q", got, want)
+	}
+	// 3. Redacted sidecar-backed evidence: inline Quote cleared, SourceRev kept, QuoteOf remains empty.
+	if trimmed.Evidence[2].Quote != "" || trimmed.Evidence[2].QuoteRef != refRedacted || trimmed.Evidence[2].SourceRev != "rev-redact-3" {
+		t.Fatalf("ev[2] redacted dedup mismatch: %+v", trimmed.Evidence[2])
+	}
+	if got, want := s.S.QuoteOf(trimmed.Evidence[2]), s.S.QuoteOf(rawCold.Evidence[2]); got != want || got != "" {
+		t.Fatalf("ev[2] QuoteOf mismatch: got=%q want=%q", got, want)
+	}
+
+	// 4. MemberSummary on a hot People container must be 100% field-identical.
+	hotCont := &entry.Entry{
+		ID:      "synth-dedup-hot-people-cont",
+		Facet:   entry.People,
+		Kind:    entry.KindTrait,
+		Grain:   entry.Class,
+		Part:    entry.PartFact,
+		Person:  "person:synth-dedup",
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Text:    "Synthetic people container for quote dedup parity",
+		Members: []string{rawCold.ID},
+		First:   oldDay,
+		Last:    asOf,
+		Count:   3,
+	}
+	s.S.Entries[hotCont.ID] = hotCont
+	hotMap := map[string]bool{hotCont.ID: true}
+	getMerges := func() []entry.PersonMerge { return nil }
+
+	gotMS := buildEntryMemberSummaryWith(s.S, hotMap, hotCont, getMerges, func(id string) *entry.Entry {
+		if id == rawCold.ID {
+			return trimmed
+		}
+		return s.S.Entries[id]
+	})
+	wantMS := buildEntryMemberSummaryWith(s.S, hotMap, hotCont, getMerges, func(id string) *entry.Entry {
+		if id == rawCold.ID {
+			return rawCold
+		}
+		return s.S.Entries[id]
+	})
+	if !reflect.DeepEqual(gotMS, wantMS) {
+		t.Fatalf("quote-dedup MemberSummary mismatch:\ngot:  %+v\nwant: %+v", gotMS, wantMS)
+	}
+	if gotMS == nil || gotMS.People == nil || len(gotMS.People.TailQuotes) != 2 {
+		t.Fatalf("expected 2 live TailQuotes (live + inline, redacted skipped), got %+v", gotMS)
+	}
+	if gotMS.People.TailQuotes[0].SourceRev != "rev-dedup-1" || gotMS.People.TailQuotes[1].SourceRev != "rev-inline-2" {
+		t.Fatalf("expected preserved SourceRev in TailQuotes, got %+v", gotMS.People.TailQuotes)
+	}
+
+	// 5. Verify estimateEntryCacheBytes accounts for full struct sizes and retained fields.
+	minFloor := int(unsafe.Sizeof(entry.Entry{})) + 96 + len(trimmed.Evidence)*int(unsafe.Sizeof(entry.Evidence{}))
+	if gotBytes := estimateEntryCacheBytes(trimmed); gotBytes <= minFloor {
+		t.Fatalf("estimateEntryCacheBytes(trimmed)=%d, want > struct floor %d", gotBytes, minFloor)
 	}
 }

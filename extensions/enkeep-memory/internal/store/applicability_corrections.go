@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
@@ -87,8 +88,8 @@ func HotEntryLookup(st *State) func(string) *entry.Entry {
 const (
 	defaultEntryLookupCacheCap        = 16384
 	defaultEntryLookupMissCap         = 32768
-	summaryEntryLookupCacheMaxEntries = 1024
-	summaryEntryLookupCacheMaxBytes   = 4 << 20 // 4 MiB hard cap for MemberSummary rebuild passes
+	summaryEntryLookupCacheMaxEntries = 4096
+	summaryEntryLookupCacheMaxBytes   = 4 << 20 // 4 MiB primary byte cap for MemberSummary rebuild passes
 )
 
 type entryLookupLRUNode struct {
@@ -188,15 +189,11 @@ func trimColdEntryForSummaryCache(st *State, e *entry.Entry) *entry.Entry {
 		cp.Rejected = ""
 		cp.Object = ""
 	}
-	if len(cp.Evidence) > 0 {
+	if len(cp.Evidence) > 0 && st != nil && st.quotes != nil {
 		needEvCopy := false
 		for i := range cp.Evidence {
 			ev := cp.Evidence[i]
-			if ev.SourceRev != "" {
-				needEvCopy = true
-				break
-			}
-			if ev.Quote != "" && ev.QuoteRef != "" && st != nil && st.quotes != nil {
+			if ev.Quote != "" && ev.QuoteRef != "" {
 				needEvCopy = true
 				break
 			}
@@ -205,8 +202,7 @@ func trimColdEntryForSummaryCache(st *State, e *entry.Entry) *entry.Entry {
 			evs := make([]entry.Evidence, len(cp.Evidence))
 			copy(evs, cp.Evidence)
 			for i := range evs {
-				evs[i].SourceRev = ""
-				if evs[i].Quote != "" && evs[i].QuoteRef != "" && st != nil && st.quotes != nil {
+				if evs[i].Quote != "" && evs[i].QuoteRef != "" {
 					if st.quotes.IsRedacted(evs[i].QuoteRef) {
 						if evs[i].QuoteRef == entry.QuoteRefFor(evs[i].Quote) {
 							evs[i].Quote = ""
@@ -226,19 +222,42 @@ func estimateEntryCacheBytes(e *entry.Entry) int {
 	if e == nil {
 		return 0
 	}
-	// Base struct + LRU node + map slot overhead.
-	n := 512 +
-		len(e.ID) + len(e.Text) + len(e.Situation) + len(e.Choice) +
-		len(e.Rejected) + len(e.Why) + len(e.Exception) + len(e.Object) +
-		len(e.Pitfall) + len(e.Fix) + len(e.Default) + len(e.Person) +
-		len(e.OriginSpace) + len(e.First) + len(e.Last) + len(e.ValidFrom) +
-		len(e.ValidTo) + len(e.MergedInto) + len(e.LedgerRef) +
-		len(e.Sensitive) + len(e.Domain) + len(e.Type) + len(e.Kind) +
-		len(e.MemoryClass) + len(e.MemoryClassV06) + len(e.TrustLevel)
+	// Exact Entry struct size + LRU node + map slot overhead + retained string/slice payloads.
+	n := int(unsafe.Sizeof(entry.Entry{})) + 96 +
+		len(e.ID) + len(e.Facet) + len(e.Grain) + len(e.Text) +
+		len(e.Situation) + len(e.Choice) + len(e.Rejected) + len(e.Why) +
+		len(e.Exception) + len(e.Object) + len(e.Pitfall) + len(e.Fix) +
+		len(e.Default) + len(e.Person) + len(e.Part) + len(e.OriginSpace) +
+		len(e.First) + len(e.Last) + len(e.Status) + len(e.StatusAt) +
+		len(e.Effective) + len(e.ValidFrom) + len(e.ValidTo) + len(e.Origin) +
+		len(e.MergedInto) + len(e.LedgerRef) + len(e.Sensitive) + len(e.Domain) +
+		len(e.Type) + len(e.Kind) + len(e.Clock) + len(e.MemoryClass) +
+		len(e.MemoryClassV06) + len(e.TrustLevel)
+	if e.User != nil {
+		n += int(unsafe.Sizeof(entry.UserEdit{})) + len(e.User.Text) + len(e.User.At)
+	}
+	if e.Seed != nil {
+		n += int(unsafe.Sizeof(entry.SeedInfo{})) +
+			len(e.Seed.Source) + len(e.Seed.ID) + len(e.Seed.Kind) +
+			len(e.Seed.Category) + len(e.Seed.Confirmed) + len(e.Seed.Effective) +
+			len(e.Seed.Expiring) + len(e.Seed.Imported) + len(e.Seed.Text)
+	}
+	if e.Vt != nil {
+		n += int(unsafe.Sizeof(entry.ValidTime{})) +
+			len(e.Vt.F) + len(e.Vt.T) + len(e.Vt.P) + len(e.Vt.B)
+	}
+	if e.Leverage != nil {
+		n += int(unsafe.Sizeof(entry.Leverage{})) +
+			len(e.Leverage.Reach) + len(e.Leverage.Horizon) + len(e.Leverage.Principle) +
+			len(e.Leverage.Dimension) + len(e.Leverage.Hint)
+	}
 	for _, s := range e.Members {
 		n += 16 + len(s)
 	}
 	for _, s := range e.Counters {
+		n += 16 + len(s)
+	}
+	for _, s := range e.Flags {
 		n += 16 + len(s)
 	}
 	for _, s := range e.ActiveDays {
@@ -251,21 +270,24 @@ func estimateEntryCacheBytes(e *entry.Entry) int {
 		n += 16 + len(s)
 	}
 	for _, sc := range e.Scopes {
-		n += 32 + len(sc.Kind) + len(sc.Name)
+		n += int(unsafe.Sizeof(entry.Scope{})) + len(sc.Kind) + len(sc.Name)
 	}
 	for _, c := range e.Categories {
-		n += 32 + len(c.Name) + len(c.By)
+		n += int(unsafe.Sizeof(entry.Category{})) + len(c.Name) + len(c.By)
 	}
 	for _, s := range e.CatsRemoved {
 		n += 16 + len(s)
 	}
 	for _, v := range e.Verdicts {
-		n += 64 + len(v.By) + len(v.Mark) + len(v.At) + len(v.Note)
+		n += int(unsafe.Sizeof(entry.Verdict{})) + len(v.By) + len(v.Mark) + len(v.At) + len(v.Note)
 	}
 	for _, ev := range e.Evidence {
-		n += 192 + len(ev.Source) + len(ev.Ref) + len(ev.Day) + len(ev.Quote) +
-			len(ev.QuoteRef) + len(ev.Workspace) + len(ev.Who) + len(ev.Role) +
-			len(ev.Authority) + len(ev.SessionClass) + len(ev.SourceRev)
+		n += int(unsafe.Sizeof(entry.Evidence{})) +
+			len(ev.Source) + len(ev.Ref) + len(ev.Day) + len(ev.Speaker) +
+			len(ev.Who) + len(ev.Role) + len(ev.Quote) + len(ev.QuoteRef) +
+			len(ev.SessionClass) + len(ev.Authority) + len(ev.ReportedBy) +
+			len(ev.Workspace) + len(ev.Space) + len(ev.SourceRev) +
+			len(ev.Ch) + len(ev.Era)
 	}
 	if e.Claims != nil {
 		n += 48 + len(e.Claims.Seen)
