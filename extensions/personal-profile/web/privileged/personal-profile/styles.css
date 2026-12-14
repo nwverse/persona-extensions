@@ -405,6 +405,8 @@ textarea:focus-visible,
   align-items: center;
   gap: 7px;
   min-height: 34px;
+  max-width: 100%;
+  min-width: 0;
   padding: 5px 12px;
   border-radius: 999px;
   border: 1px solid var(--border);
@@ -413,6 +415,28 @@ textarea:focus-visible,
   font-size: 12.5px;
   font-weight: 500;
   transition: background-color 120ms ease, border-color 120ms ease, transform 90ms ease;
+}
+
+.pp-copy-pill-label {
+  flex-shrink: 0;
+}
+
+.pp-copy-pill-tag {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.pp-copy-pill.is-sensitive .pp-copy-pill-tag {
+  background: color-mix(in srgb, var(--orange) 16%, transparent);
+  color: var(--orange);
 }
 
 .pp-copy-pill:hover {
@@ -439,6 +463,7 @@ textarea:focus-visible,
 .pp-copy-pill-val {
   color: var(--ink-3);
   font-weight: 400;
+  min-width: 0;
   max-width: 148px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -950,12 +975,115 @@ textarea:focus-visible,
   color: var(--orange);
 }
 
+.pp-btn.is-select-active {
+  background: var(--accent-tint);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  color: var(--accent-ink);
+}
+
+.pp-btn.is-select-active:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 54%, var(--border));
+}
+
+.pp-btn.is-copied {
+  background: var(--green-tint);
+  border-color: color-mix(in srgb, var(--green) 36%, var(--border));
+  color: var(--green);
+}
+
+/* Fields Header & Multi-Select Copy Bar */
+.pp-fields-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: -6px;
+}
+
+.pp-fields-header-lead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.pp-pref-dot-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pp-select-bar {
+  padding: 10px 13px;
+  border-radius: var(--radius-control);
+  background: var(--inset);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.pp-select-bar.has-l3 {
+  border-color: color-mix(in srgb, var(--orange) 36%, var(--border));
+  background: color-mix(in srgb, var(--orange-tint) 42%, var(--inset));
+}
+
+.pp-select-bar-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.pp-select-count {
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--ink);
+}
+
+.pp-select-l3-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--orange-tint);
+  border: 1px solid color-mix(in srgb, var(--orange) 28%, var(--border));
+  color: var(--orange);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.pp-select-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 /* Structured Field Rows */
 .pp-fields-list {
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   overflow: hidden;
   background: var(--surface);
+}
+
+.pp-fields-list.is-select-mode {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
 }
 
 .pp-field-row {
@@ -965,6 +1093,47 @@ textarea:focus-visible,
   justify-content: space-between;
   gap: 14px;
   border-bottom: 1px solid var(--border);
+}
+
+.pp-field-row.is-selectable {
+  width: 100%;
+  min-height: 54px;
+  text-align: left;
+  justify-content: flex-start;
+  cursor: pointer;
+  transition: background-color 110ms ease, box-shadow 110ms ease;
+}
+
+.pp-field-row.is-selectable:hover {
+  background: var(--hover);
+}
+
+.pp-field-row.is-selectable.is-checked {
+  background: color-mix(in srgb, var(--accent-tint) 62%, var(--surface));
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.pp-field-row.is-selectable.is-checked:hover {
+  background: color-mix(in srgb, var(--accent-tint) 84%, var(--surface));
+}
+
+.pp-checkbox-box {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.pp-checkbox-box.is-checked {
+  background: var(--accent);
+  border-color: var(--accent);
 }
 
 .pp-field-row:last-child {
@@ -1495,6 +1664,94 @@ textarea:focus-visible,
   justify-content: flex-end;
 }
 
+/* My Card Address Copy Field Picker */
+.pp-pref-section {
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pp-pref-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pp-pref-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.pp-link-btn {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--accent-ink);
+  padding: 2px 6px;
+  border-radius: 6px;
+  transition: background-color 110ms ease;
+}
+
+.pp-link-btn:hover {
+  background: var(--accent-tint);
+}
+
+.pp-chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.pp-field-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 11px 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--inset);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.pp-field-chip:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.pp-field-chip.is-selected {
+  background: var(--accent-tint);
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--border));
+  color: var(--accent-ink);
+  font-weight: 550;
+}
+
+.pp-chip-mark {
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pp-field-chip.is-selected .pp-chip-mark {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
 /* Skeleton Loader */
 .pp-skel {
   border-radius: 8px;
@@ -1650,6 +1907,42 @@ textarea:focus-visible,
     align-items: center;
     flex-wrap: wrap;
     gap: 10px;
+  }
+
+  .pp-field-row.is-selectable {
+    flex-wrap: nowrap;
+    min-height: 56px;
+    gap: 12px;
+  }
+
+  .pp-field-row.is-selectable .pp-field-main {
+    min-width: 0;
+  }
+
+  .pp-field-chip {
+    min-height: 44px;
+    padding: 0 14px 0 11px;
+    font-size: 13.5px;
+  }
+
+  .pp-link-btn {
+    min-height: 36px;
+    padding: 0 8px;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .pp-select-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pp-select-bar-actions {
+    width: 100%;
+  }
+
+  .pp-select-bar-actions .pp-btn {
+    flex: 1 1 auto;
   }
 
   .pp-field-main {

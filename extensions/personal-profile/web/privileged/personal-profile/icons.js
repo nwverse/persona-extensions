@@ -154,6 +154,17 @@ const ICONS = {
     ["path", { d: "M20 12a8 8 0 1 1-2.3-5.6" }],
     ["path", { d: "M20 4.5V10h-5.5" }],
   ],
+  listChecks: [
+    ["path", { d: "M4 7.5l1.6 1.6L8.5 6" }],
+    ["path", { d: "M11.5 7.5H20" }],
+    ["path", { d: "M4 13l1.6 1.6L8.5 11.5" }],
+    ["path", { d: "M11.5 13H20" }],
+    ["path", { d: "M4 18.5l1.6 1.6L8.5 17" }],
+    ["path", { d: "M11.5 18.5H20" }],
+  ],
+  bookmark: [
+    ["path", { d: "M6 4.5h12a1 1 0 0 1 1 1v14.5l-7-4.2L5 20V5.5a1 1 0 0 1 1-1z" }],
+  ],
 };
 
 export function createIcon(name, size = 16, extraClass = "") {

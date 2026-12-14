@@ -44,6 +44,15 @@ const MULTILINE_FIELD_KEYS = new Set([
 
 const DATE_FIELD_KEYS = new Set(["issue_date", "expiry_date", "birthday"]);
 
+const ADDRESS_DEFAULT_COPY_FIELDS = [
+  "recipient",
+  "phone",
+  "province",
+  "city",
+  "district",
+  "detail",
+];
+
 const state = {
   loading: true,
   loadError: "",
@@ -53,6 +62,9 @@ const state = {
   record: null,
   revealedRecordId: "",
   revealedFields: null, // Ephemeral in-memory map only; cleared on switch/lock/invalidate
+  selectMode: false,
+  selectRecordId: "",
+  selectedFields: [],
   search: "",
   filter: "all", // "all" | "pinned" | template_id
   mobileView: "list", // "list" | "detail"
@@ -94,6 +106,103 @@ function clearEphemeralSecrets() {
     clearTimeout(pendingCopyTimer);
     pendingCopyTimer = null;
   }
+}
+
+function exitSelectMode() {
+  state.selectMode = false;
+  state.selectRecordId = "";
+  state.selectedFields = [];
+}
+
+function savedCopyPreference(templateId) {
+  const pref = state.overview?.copy_preferences?.[templateId];
+  return Array.isArray(pref) && pref.length > 0 ? pref : null;
+}
+
+function arraysEqual(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function resolveOrderedSelection(allKeys, selectedSet, savedPref) {
+  const out = [];
+  const seen = new Set();
+  if (Array.isArray(savedPref)) {
+    for (const key of savedPref) {
+      if (selectedSet.has(key) && !seen.has(key)) {
+        out.push(key);
+        seen.add(key);
+      }
+    }
+  }
+  for (const key of allKeys) {
+    if (selectedSet.has(key) && !seen.has(key)) {
+      out.push(key);
+      seen.add(key);
+    }
+  }
+  return out;
+}
+
+function addressTemplateFields() {
+  const s = t();
+  const tpl = (state.overview?.templates || []).find((item) => item.id === "address");
+  if (tpl && Array.isArray(tpl.fields) && tpl.fields.length > 0) {
+    return tpl.fields.map((f) => ({ key: f.key, label: f.label }));
+  }
+  return [
+    { key: "recipient", label: s.addrFieldRecipient },
+    { key: "phone", label: s.addrFieldPhone },
+    { key: "province", label: s.addrFieldProvince },
+    { key: "city", label: s.addrFieldCity },
+    { key: "district", label: s.addrFieldDistrict },
+    { key: "detail", label: s.addrFieldDetail },
+    { key: "postal_code", label: s.addrFieldPostalCode },
+    { key: "address_type", label: s.addrFieldAddressType },
+  ];
+}
+
+function defaultSelectionForRecord(rec) {
+  const existingKeys = (rec?.fields || []).map((f) => f.key);
+  const existingSet = new Set(existingKeys);
+  const saved = savedCopyPreference(rec?.template_id);
+  if (saved) {
+    const matched = saved.filter((k) => existingSet.has(k));
+    if (matched.length > 0) return matched;
+  }
+  if (rec?.template_id === "address") {
+    const delivery = ADDRESS_DEFAULT_COPY_FIELDS.filter((k) => existingSet.has(k));
+    if (delivery.length > 0) return delivery;
+  }
+  return existingKeys.slice();
+}
+
+function toggleSelectMode(rec) {
+  if (!rec || !(rec.fields || []).length) return;
+  if (state.selectMode && state.selectRecordId === rec.id) {
+    exitSelectMode();
+  } else {
+    state.selectMode = true;
+    state.selectRecordId = rec.id;
+    state.selectedFields = defaultSelectionForRecord(rec);
+  }
+  render();
+}
+
+function toggleSelectedField(key, rec) {
+  if (!state.selectMode || !rec || state.selectRecordId !== rec.id) return;
+  const set = new Set(state.selectedFields);
+  if (set.has(key)) {
+    set.delete(key);
+  } else {
+    set.add(key);
+  }
+  const allKeys = (rec.fields || []).map((f) => f.key);
+  state.selectedFields = resolveOrderedSelection(allKeys, set, savedCopyPreference(rec.template_id));
+  render();
 }
 
 function clearProtectedCountdown() {
@@ -261,6 +370,7 @@ async function loadOverview(preferredId = "") {
     if (data.status !== "ready") {
       clearEphemeralSecrets();
       clearProtectedCountdown();
+      exitSelectMode();
       state.selectedId = "";
       state.record = null;
       state.drawer = null;
@@ -279,6 +389,9 @@ async function loadOverview(preferredId = "") {
             : "";
 
     state.selectedId = targetId;
+    if (state.selectMode && state.selectRecordId !== targetId) {
+      exitSelectMode();
+    }
     if (!targetId) {
       state.record = null;
       state.mobileView = "list";
@@ -309,6 +422,16 @@ async function loadRecord(id, { keepReveal = false } = {}) {
     if (seq !== recordSeq) return;
     state.record = rec;
     state.recordLoading = false;
+    if (state.selectMode) {
+      if (state.selectRecordId === rec.id) {
+        const allKeys = (rec.fields || []).map((f) => f.key);
+        const existingSet = new Set(allKeys);
+        const nextSet = new Set(state.selectedFields.filter((k) => existingSet.has(k)));
+        state.selectedFields = resolveOrderedSelection(allKeys, nextSet, savedCopyPreference(rec.template_id));
+      } else {
+        exitSelectMode();
+      }
+    }
     render();
   } catch (err) {
     if (seq !== recordSeq) return;
@@ -327,6 +450,7 @@ async function selectRecord(id, openMobileDetail = false) {
     state.revealedRecordId = "";
     state.revealedFields = null;
     state.pendingCopy = null;
+    exitSelectMode();
   }
   state.selectedId = id;
   if (openMobileDetail && isNarrowViewport()) {
@@ -440,6 +564,7 @@ async function handleDeleteRecord(rec) {
       id: rec.id,
     });
     clearEphemeralSecrets();
+    exitSelectMode();
     state.selectedId = "";
     state.record = null;
     state.mobileView = "list";
@@ -453,12 +578,67 @@ async function handleDeleteRecord(rec) {
   }
 }
 
+async function handleSaveCopyPreference(templateId, fields, recordId = "") {
+  const s = t();
+  if (!state.overview || templateId === "custom" || !Array.isArray(fields) || fields.length === 0) {
+    return;
+  }
+  state.busyAction = "save_copy_preference";
+  render();
+  try {
+    const res = await invokeAction("save_copy_preference", {
+      version: state.overview.version,
+      template_id: templateId,
+      fields,
+    });
+    state.busyAction = "";
+    showToast(res.toast || s.copyPrefSaved);
+    await loadOverview(recordId || state.selectedId);
+  } catch (err) {
+    state.busyAction = "";
+    if (err?.code === "conflict" || err?.code === "locked") {
+      await loadOverview(recordId || state.selectedId);
+    }
+    showToast(mapActionError(err), true);
+    render();
+  }
+}
+
+async function handleResetCopyPreference(templateId, recordId = "") {
+  const s = t();
+  if (!state.overview || templateId === "custom") return;
+  state.busyAction = "save_copy_preference";
+  render();
+  try {
+    const res = await invokeAction("save_copy_preference", {
+      version: state.overview.version,
+      template_id: templateId,
+      fields: [],
+    });
+    state.busyAction = "";
+    showToast(res.toast || s.copyPrefReset);
+    await loadOverview(recordId || state.selectedId);
+    if (state.selectMode && state.record && state.record.template_id === templateId) {
+      state.selectedFields = defaultSelectionForRecord(state.record);
+      render();
+    }
+  } catch (err) {
+    state.busyAction = "";
+    if (err?.code === "conflict" || err?.code === "locked") {
+      await loadOverview(recordId || state.selectedId);
+    }
+    showToast(mapActionError(err), true);
+    render();
+  }
+}
+
 async function handleLockVault() {
   const s = t();
   try {
     const res = await invokeAction("lock", {});
     clearEphemeralSecrets();
     clearProtectedCountdown();
+    exitSelectMode();
     state.drawer = null;
     showToast(res.toast || s.btnLock);
     await loadOverview();
@@ -801,16 +981,29 @@ function buildMyCard(overview) {
   if (card.address_id) {
     const addrSummary = (overview.records || []).find((r) => r.id === card.address_id);
     const addrSensitive = Boolean(card.address_sensitive);
+    const addrCopyFields =
+      Array.isArray(card.address_copy_fields) && card.address_copy_fields.length > 0
+        ? card.address_copy_fields
+        : null;
+    const addrParams = addrCopyFields
+      ? { id: card.address_id, fields: addrCopyFields }
+      : { id: card.address_id, recipe: "delivery_full" };
+    const hasCustomAddrPref = Boolean(savedCopyPreference("address"));
+    const addrSpecsByKey = new Map(addressTemplateFields().map((f) => [f.key, f.label]));
+    const tooltipKeys = addrCopyFields || ADDRESS_DEFAULT_COPY_FIELDS;
+    const tooltipLabels = tooltipKeys.map((k) => addrSpecsByKey.get(k) || k);
     quickItems.push({
       id: "card-address",
       icon: "mapPin",
       label: s.myCardAddressBtn,
       preview: addrSummary?.preview || "",
       sensitive: addrSensitive,
+      tooltip: s.myCardAddressTooltip(tooltipLabels),
+      customTag: hasCustomAddrPref && addrCopyFields ? s.myCardAddressCustomTag(addrCopyFields.length) : "",
       action: () =>
         addrSensitive
-          ? handleSensitiveCopy({ id: card.address_id, recipe: "delivery_full" }, "card-address", s.myCardAddressBtn)
-          : handleOrdinaryCopy("copy_bundle", { id: card.address_id, recipe: "delivery_full" }, "card-address", s.myCardAddressBtn),
+          ? handleSensitiveCopy(addrParams, "card-address", s.myCardAddressBtn)
+          : handleOrdinaryCopy("copy_bundle", addrParams, "card-address", s.myCardAddressBtn),
     });
   }
 
@@ -829,8 +1022,12 @@ function buildMyCard(overview) {
       const pill = el("button", cls);
       pill.type = "button";
       pill.dataset.copyPill = item.id;
+      if (item.tooltip) pill.title = item.tooltip;
       pill.appendChild(createIcon(copied ? "check" : item.sensitive ? "shieldLock" : item.icon, 14));
-      pill.appendChild(el("span", "", copied ? s.btnCopied : item.label));
+      pill.appendChild(el("span", "pp-copy-pill-label", copied ? s.btnCopied : item.label));
+      if (!copied && item.customTag) {
+        pill.appendChild(el("span", "pp-copy-pill-tag tabular", item.customTag));
+      }
       if (!copied && item.preview) {
         pill.appendChild(el("span", "pp-copy-pill-val mono", item.preview));
       }
@@ -1262,11 +1459,139 @@ function buildDetailPane() {
     card.appendChild(revBar);
   }
 
+  // Structured Fields Header + Multi-Select Copy Controls
+  const recFields = rec.fields || [];
+  const inSelectMode = state.selectMode && state.selectRecordId === rec.id && recFields.length > 0;
+  const savedPref = savedCopyPreference(rec.template_id);
+  const canPersistPref = rec.template_id !== "custom";
+
+  const fieldsHeader = el("div", "pp-fields-header");
+  const fieldsHeaderLead = el("div", "pp-fields-header-lead");
+  fieldsHeaderLead.appendChild(el("span", "pp-section-eyebrow", s.fieldsTitle));
+  if (canPersistPref && savedPref) {
+    fieldsHeaderLead.appendChild(el("span", "pp-pref-dot-tag", s.copyPrefSavedTag));
+  }
+  fieldsHeader.appendChild(fieldsHeaderLead);
+
+  if (recFields.length > 0) {
+    const selectToggleBtn = el(
+      "button",
+      inSelectMode ? "pp-btn pp-btn-sm is-select-active" : "pp-btn pp-btn-sm"
+    );
+    selectToggleBtn.type = "button";
+    selectToggleBtn.dataset.action = "toggle-select-mode";
+    selectToggleBtn.setAttribute("aria-pressed", inSelectMode ? "true" : "false");
+    selectToggleBtn.append(
+      createIcon(inSelectMode ? "check" : "listChecks", 14),
+      el("span", "", inSelectMode ? s.btnSelectDone : s.btnSelectCopy)
+    );
+    selectToggleBtn.addEventListener("click", () => toggleSelectMode(rec));
+    fieldsHeader.appendChild(selectToggleBtn);
+  }
+  card.appendChild(fieldsHeader);
+
+  const selectedSet = inSelectMode ? new Set(state.selectedFields) : null;
+  const allFieldKeys = recFields.map((f) => f.key);
+  const orderedSelected = inSelectMode
+    ? resolveOrderedSelection(allFieldKeys, selectedSet, savedPref)
+    : [];
+
+  if (inSelectMode) {
+    const fieldByKey = new Map(recFields.map((f) => [f.key, f]));
+    const hasSelectedL3 = orderedSelected.some((k) => {
+      const f = fieldByKey.get(k);
+      return Boolean(f && (f.sensitive || f.level === 3));
+    });
+
+    const selectBar = el("div", hasSelectedL3 ? "pp-select-bar has-l3" : "pp-select-bar");
+    selectBar.dataset.testid = "select-copy-bar";
+
+    const infoRow = el("div", "pp-select-bar-info");
+    const countEl = el("span", "pp-select-count tabular", s.selectCount(orderedSelected.length));
+    countEl.dataset.testid = "select-count";
+    infoRow.appendChild(countEl);
+
+    if (hasSelectedL3) {
+      const l3Hint = el("span", "pp-select-l3-hint");
+      l3Hint.dataset.testid = "select-l3-hint";
+      l3Hint.append(createIcon("shieldLock", 13), el("span", "", s.selectL3Hint));
+      infoRow.appendChild(l3Hint);
+    }
+
+    const actionsRow = el("div", "pp-select-bar-actions");
+    const copySelKey = `custom-select:${rec.id}`;
+    const copySelCopied = state.copiedKey === copySelKey;
+    const copySelCls = copySelCopied
+      ? "pp-btn pp-btn-sm is-copied"
+      : hasSelectedL3
+        ? "pp-btn pp-btn-sensitive pp-btn-sm"
+        : "pp-btn pp-btn-primary pp-btn-sm";
+    const copySelBtn = el("button", copySelCls);
+    copySelBtn.type = "button";
+    copySelBtn.dataset.action = "copy-selected";
+    copySelBtn.disabled = orderedSelected.length === 0;
+    copySelBtn.append(
+      createIcon(copySelCopied ? "check" : hasSelectedL3 ? "shieldLock" : "copy", 14),
+      el("span", "", copySelCopied ? s.btnCopied : s.btnCopySelected)
+    );
+    copySelBtn.addEventListener("click", () => {
+      if (orderedSelected.length === 0) return;
+      const label = rec.title || templateLabel(rec.template_id);
+      const params = { id: rec.id, fields: orderedSelected };
+      if (hasSelectedL3) {
+        handleSensitiveCopy(params, copySelKey, label);
+      } else {
+        handleOrdinaryCopy("copy_bundle", params, copySelKey, label);
+      }
+    });
+    actionsRow.appendChild(copySelBtn);
+
+    if (canPersistPref) {
+      const savePrefBtn = el("button", "pp-btn pp-btn-sm");
+      savePrefBtn.type = "button";
+      savePrefBtn.dataset.action = "save-copy-pref";
+      savePrefBtn.disabled = orderedSelected.length === 0 || state.busyAction === "save_copy_preference";
+      savePrefBtn.append(createIcon("bookmark", 14), el("span", "", s.btnSaveCopyPref));
+      savePrefBtn.addEventListener("click", () => {
+        handleSaveCopyPreference(rec.template_id, orderedSelected, rec.id);
+      });
+      actionsRow.appendChild(savePrefBtn);
+
+      if (savedPref) {
+        const resetPrefBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm");
+        resetPrefBtn.type = "button";
+        resetPrefBtn.dataset.action = "reset-copy-pref";
+        resetPrefBtn.disabled = state.busyAction === "save_copy_preference";
+        resetPrefBtn.append(createIcon("refresh", 13), el("span", "", s.btnResetCopyPref));
+        resetPrefBtn.addEventListener("click", () => {
+          handleResetCopyPreference(rec.template_id, rec.id);
+        });
+        actionsRow.appendChild(resetPrefBtn);
+      }
+    }
+
+    selectBar.append(infoRow, actionsRow);
+    card.appendChild(selectBar);
+  }
+
   // Structured Fields
-  const fieldsList = el("div", "pp-fields-list");
-  for (const field of rec.fields || []) {
-    const row = el("div", "pp-field-row");
+  const fieldsList = el("div", inSelectMode ? "pp-fields-list is-select-mode" : "pp-fields-list");
+  for (const field of recFields) {
+    const checked = inSelectMode && selectedSet.has(field.key);
+    const row = inSelectMode
+      ? el("button", checked ? "pp-field-row is-selectable is-checked" : "pp-field-row is-selectable")
+      : el("div", "pp-field-row");
     row.dataset.fieldKey = field.key;
+    if (inSelectMode) {
+      row.type = "button";
+      row.setAttribute("role", "checkbox");
+      row.setAttribute("aria-checked", checked ? "true" : "false");
+      row.addEventListener("click", () => toggleSelectedField(field.key, rec));
+
+      const box = el("span", checked ? "pp-checkbox-box is-checked" : "pp-checkbox-box");
+      if (checked) box.appendChild(createIcon("check", 12));
+      row.appendChild(box);
+    }
 
     const main = el("div", "pp-field-main");
     const meta = el("div", "pp-field-meta");
@@ -1306,33 +1631,37 @@ function buildDetailPane() {
       main.appendChild(el("div", valCls, displayVal));
     }
 
-    const rowActions = el("div", "pp-field-actions");
-    const feedbackKey = `field:${rec.id}:${field.key}`;
-    const copied = state.copiedKey === feedbackKey;
-    const copyBtn = el(
-      "button",
-      copied
-        ? "pp-btn pp-btn-sm"
-        : field.sensitive
-          ? "pp-btn pp-btn-sensitive pp-btn-sm"
-          : "pp-btn pp-btn-sm"
-    );
-    copyBtn.type = "button";
-    copyBtn.dataset.copyField = field.key;
-    copyBtn.append(
-      createIcon(copied ? "check" : field.sensitive ? "shieldLock" : "copy", 14),
-      el("span", "", copied ? s.btnCopied : field.sensitive ? s.btnCopySensitive : s.btnCopy)
-    );
-    copyBtn.addEventListener("click", () => {
-      if (field.sensitive) {
-        handleSensitiveCopy({ id: rec.id, field: field.key }, feedbackKey, field.label);
-      } else {
-        handleOrdinaryCopy("copy_field", { id: rec.id, field: field.key }, feedbackKey, field.label);
-      }
-    });
-    rowActions.appendChild(copyBtn);
+    if (inSelectMode) {
+      row.appendChild(main);
+    } else {
+      const rowActions = el("div", "pp-field-actions");
+      const feedbackKey = `field:${rec.id}:${field.key}`;
+      const copied = state.copiedKey === feedbackKey;
+      const copyBtn = el(
+        "button",
+        copied
+          ? "pp-btn pp-btn-sm"
+          : field.sensitive
+            ? "pp-btn pp-btn-sensitive pp-btn-sm"
+            : "pp-btn pp-btn-sm"
+      );
+      copyBtn.type = "button";
+      copyBtn.dataset.copyField = field.key;
+      copyBtn.append(
+        createIcon(copied ? "check" : field.sensitive ? "shieldLock" : "copy", 14),
+        el("span", "", copied ? s.btnCopied : field.sensitive ? s.btnCopySensitive : s.btnCopy)
+      );
+      copyBtn.addEventListener("click", () => {
+        if (field.sensitive) {
+          handleSensitiveCopy({ id: rec.id, field: field.key }, feedbackKey, field.label);
+        } else {
+          handleOrdinaryCopy("copy_field", { id: rec.id, field: field.key }, feedbackKey, field.label);
+        }
+      });
+      rowActions.appendChild(copyBtn);
+      row.append(main, rowActions);
+    }
 
-    row.append(main, rowActions);
     fieldsList.appendChild(row);
   }
   card.appendChild(fieldsList);
@@ -1417,6 +1746,7 @@ function openMyCardDrawer() {
     const f = byKey.get(key);
     return f ? f.display : "";
   };
+  const savedAddrPref = savedCopyPreference("address");
   state.drawer = {
     kind: "mycard",
     saving: false,
@@ -1436,6 +1766,9 @@ function openMyCardDrawer() {
       phone: initPlaceholder("phone"),
       email: initPlaceholder("email"),
     },
+    addrPrefInitial: savedAddrPref ? savedAddrPref.slice() : null,
+    addrPrefSelected: savedAddrPref ? savedAddrPref.slice() : ADDRESS_DEFAULT_COPY_FIELDS.slice(),
+    addrPrefResetToDefault: false,
   };
   renderSheet();
 }
@@ -1497,6 +1830,67 @@ function renderMyCardDrawer() {
 
   body.appendChild(grid);
 
+  // Default Shipping Address Quick-Copy Field Picker
+  const addrSpecs = addressTemplateFields();
+  const allAddrKeys = addrSpecs.map((f) => f.key);
+  const selectedAddrSet = new Set(d.addrPrefSelected);
+  const orderedAddrSelection = d.addrPrefResetToDefault
+    ? ADDRESS_DEFAULT_COPY_FIELDS.slice()
+    : resolveOrderedSelection(allAddrKeys, selectedAddrSet, d.addrPrefInitial);
+  const isDefaultAddrSelection = arraysEqual(orderedAddrSelection, ADDRESS_DEFAULT_COPY_FIELDS);
+
+  const prefSection = el("div", "pp-pref-section");
+  prefSection.dataset.testid = "mycard-addr-pref";
+
+  const prefHead = el("div", "pp-pref-head");
+  prefHead.appendChild(el("span", "pp-label", s.myCardAddrPrefTitle));
+
+  if ((d.addrPrefInitial !== null && !d.addrPrefResetToDefault) || !isDefaultAddrSelection) {
+    const resetLink = el("button", "pp-link-btn", s.btnResetCopyPref);
+    resetLink.type = "button";
+    resetLink.dataset.action = "mycard-reset-addr-pref";
+    resetLink.addEventListener("click", () => {
+      d.addrPrefSelected = ADDRESS_DEFAULT_COPY_FIELDS.slice();
+      d.addrPrefResetToDefault = true;
+      d.error = "";
+      renderSheet();
+    });
+    prefHead.appendChild(resetLink);
+  }
+  prefSection.appendChild(prefHead);
+  prefSection.appendChild(el("p", "pp-pref-desc tabular", s.myCardAddrPrefDesc(orderedAddrSelection.length)));
+
+  const chipGroup = el("div", "pp-chip-group");
+  chipGroup.setAttribute("role", "group");
+  chipGroup.setAttribute("aria-label", s.myCardAddrPrefTitle);
+
+  for (const spec of addrSpecs) {
+    const active = selectedAddrSet.has(spec.key);
+    const chip = el("button", active ? "pp-field-chip is-selected" : "pp-field-chip");
+    chip.type = "button";
+    chip.dataset.addrChip = spec.key;
+    chip.setAttribute("role", "checkbox");
+    chip.setAttribute("aria-checked", active ? "true" : "false");
+    const mark = el("span", "pp-chip-mark");
+    if (active) mark.appendChild(createIcon("check", 11));
+    chip.append(mark, el("span", "", spec.label));
+    chip.addEventListener("click", () => {
+      const next = new Set(d.addrPrefSelected);
+      if (next.has(spec.key)) {
+        next.delete(spec.key);
+      } else {
+        next.add(spec.key);
+      }
+      d.addrPrefSelected = resolveOrderedSelection(allAddrKeys, next, d.addrPrefInitial);
+      d.addrPrefResetToDefault = false;
+      d.error = "";
+      renderSheet();
+    });
+    chipGroup.appendChild(chip);
+  }
+  prefSection.appendChild(chipGroup);
+  body.appendChild(prefSection);
+
   const cancelBtn = el("button", "pp-btn", s.btnCancel);
   cancelBtn.type = "button";
   cancelBtn.addEventListener("click", closeDrawer);
@@ -1506,26 +1900,74 @@ function renderMyCardDrawer() {
   saveBtn.dataset.action = "save-mycard";
   saveBtn.disabled = d.saving;
   saveBtn.addEventListener("click", async () => {
-    const payload = { version: state.overview.version };
-    let changed = 0;
+    const payload = {};
+    let cardChanged = 0;
     for (const key of ["name", "gender", "display_name", "phone", "email"]) {
       if (d.touched[key]) {
         payload[key] = d.values[key];
-        changed += 1;
+        cardChanged += 1;
       }
     }
-    if (changed === 0) {
+
+    const currentSelected = d.addrPrefResetToDefault
+      ? ADDRESS_DEFAULT_COPY_FIELDS.slice()
+      : resolveOrderedSelection(allAddrKeys, new Set(d.addrPrefSelected), d.addrPrefInitial);
+    if (currentSelected.length === 0) {
+      d.error = s.copyPrefEmptyError;
+      renderSheet();
+      return;
+    }
+
+    let prefChanged = false;
+    let prefPayloadFields = null;
+    if (d.addrPrefResetToDefault) {
+      if (d.addrPrefInitial !== null) {
+        prefChanged = true;
+        prefPayloadFields = [];
+      }
+    } else if (d.addrPrefInitial === null) {
+      if (!arraysEqual(currentSelected, ADDRESS_DEFAULT_COPY_FIELDS)) {
+        prefChanged = true;
+        prefPayloadFields = currentSelected;
+      }
+    } else if (!arraysEqual(currentSelected, d.addrPrefInitial)) {
+      prefChanged = true;
+      prefPayloadFields = currentSelected;
+    }
+
+    if (cardChanged === 0 && !prefChanged) {
       d.error = s.formNoChanges;
       renderSheet();
       return;
     }
+
     d.saving = true;
     d.error = "";
     renderSheet();
     try {
-      const res = await invokeAction("save_mycard", payload);
+      let version = state.overview.version;
+      let lastToast = "";
+      if (cardChanged > 0) {
+        const res = await invokeAction("save_mycard", { ...payload, version });
+        if (typeof res?.data?.version === "number") {
+          version = res.data.version;
+        } else {
+          const fresh = await queryOverview();
+          if (typeof fresh?.version === "number") version = fresh.version;
+        }
+        lastToast = res?.toast || s.btnSave;
+        d.touched = {};
+      }
+      if (prefChanged) {
+        const res = await invokeAction("save_copy_preference", {
+          version,
+          template_id: "address",
+          fields: prefPayloadFields,
+        });
+        lastToast = res?.toast || lastToast || (prefPayloadFields.length === 0 ? s.copyPrefReset : s.copyPrefSaved);
+      }
       closeDrawer();
-      showToast(res.toast || s.btnSave);
+      showToast(lastToast || s.btnSave);
       await loadOverview(state.selectedId);
     } catch (err) {
       d.saving = false;
