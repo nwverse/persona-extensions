@@ -2,6 +2,7 @@ package memsrc
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -141,6 +142,22 @@ func TestGroupOf_RenameChainsCyclesNFKCFacetIsolationAndShadowing(t *testing.T) 
 	if got := GroupOf(stFile.S, &entry.Entry{Facet: entry.Tools, Type: "Hammer"}); got != "tools:mallet" {
 		stFile.Unlock()
 		t.Fatalf("after invalidate got %q, want tools:mallet", got)
+	}
+
+	// Equal-length slice replacement across GC cycles must miss cache via typed
+	// *entry.TypeDef first-element pointer without explicit invalidation.
+	for i := 0; i < 32; i++ {
+		target := fmt.Sprintf("TargetTool%02d", i)
+		stFile.S.Types[entry.Tools] = []entry.TypeDef{
+			{Name: "Hammer", Renamed: target},
+			{Name: "Chisel", Renamed: ""},
+		}
+		runtime.GC()
+		want := "tools:" + norm.Q(target)
+		if got := GroupOf(stFile.S, &entry.Entry{Facet: entry.Tools, Type: "Hammer"}); got != want {
+			stFile.Unlock()
+			t.Fatalf("iter %d equal-length slice replacement got %q, want %q", i, got, want)
+		}
 	}
 	stFile.Unlock()
 }

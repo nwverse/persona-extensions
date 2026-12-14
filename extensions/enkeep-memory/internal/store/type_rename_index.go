@@ -1,7 +1,6 @@
 package store
 
 import (
-	"reflect"
 	"strings"
 	"sync"
 
@@ -12,7 +11,7 @@ import (
 const maxTypeRenameHops = 8
 
 type facetRenameEntry struct {
-	ptr      uintptr
+	first    *entry.TypeDef    // typed pointer to &defs[0] prevents GC address reuse (ABA)
 	len      int
 	resolved map[string]string // norm.Q(oldName) -> norm.Q(finalTarget); nil when facet has no renames
 }
@@ -31,8 +30,8 @@ func buildFacetRenameEntry(defs []entry.TypeDef) facetRenameEntry {
 		return facetRenameEntry{}
 	}
 	fe := facetRenameEntry{
-		ptr: reflect.ValueOf(defs).Pointer(),
-		len: len(defs),
+		first: &defs[0],
+		len:   len(defs),
 	}
 	hasRename := false
 	for i := range defs {
@@ -115,12 +114,12 @@ func (s *State) ResolveTypeGroup(facet entry.Facet, rawType string) (string, boo
 		return norm.Q(name), true
 	}
 	if c := s.typeRenames; c != nil {
-		ptr := reflect.ValueOf(defs).Pointer()
+		first := &defs[0]
 		n := len(defs)
 		c.mu.RLock()
 		fe, ok := c.byFacet[facet]
 		c.mu.RUnlock()
-		if !ok || fe.ptr != ptr || fe.len != n {
+		if !ok || fe.first != first || fe.len != n {
 			fe = buildFacetRenameEntry(defs)
 			c.mu.Lock()
 			if c.byFacet == nil {

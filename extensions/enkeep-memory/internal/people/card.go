@@ -994,6 +994,24 @@ func checkDeferredSynthesisSources(
 				if cm.Dead || cm.CycleRef || (cm.RefID != "" && cm.RefID != cm.ID) {
 					continue
 				}
+				if cm.HotRefID != "" {
+					hid := strings.TrimSpace(cm.HotRefID)
+					var he *entry.Entry
+					if in.Entries != nil {
+						he = in.Entries[hid]
+					}
+					if he == nil && claimsSrc.HotLookup != nil {
+						he = claimsSrc.HotLookup(hid)
+					}
+					if he == nil || !he.Live() {
+						continue
+					}
+					resolved++
+					if ok, reason := exitline.EntryAllowedInSynthesis(claimsSrc, he, in.ClaimsBase, in.Today); !ok {
+						return false, reason
+					}
+					continue
+				}
 				resolved++
 				if ok, reason := exitline.ColdClaimMemberAllowedInSynthesis(claimsSrc, cm, in.ClaimsBase, in.Today); !ok {
 					return false, reason

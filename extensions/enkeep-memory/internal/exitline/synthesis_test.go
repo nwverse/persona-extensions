@@ -106,3 +106,107 @@ func TestEntryAllowedInSynthesisUsesCheckFoldNoSendWithoutFoldCache(t *testing.T
 		t.Fatalf("over-32 exclusions entry = (%v, %q), want (false, %q)", ok, reason, settle.FoldNoSendUserExclusionsOver32)
 	}
 }
+
+func TestColdClaimMemberAllowedInSynthesis_UnstatedPersonFactParity(t *testing.T) {
+	// Unstated core-profile leaf entry (no Claims groups, no Evidence, PersonFact=true)
+	// vs its ColdClaimMember projection must produce identical synthesis decisions
+	// across no-correction, partial place-exclusion, and global exclusion cases.
+	hotLeaf := &entry.Entry{
+		ID:          "synth-pf-leaf",
+		Text:        "Synthetic core profile leaf note",
+		Facet:       entry.Persona,
+		Grain:       entry.Action,
+		MemoryClass: entry.ClassCoreProfile,
+		Origin:      entry.Behavior,
+		Status:      entry.Stable,
+		First:       "2026-12-01",
+		Last:        "2026-12-10",
+		Count:       1,
+	}
+	coldLeaf := &entry.ColdClaimMember{
+		ID:         hotLeaf.ID,
+		PersonFact: true,
+	}
+
+	// Non-person unstated leaf for contrast.
+	hotPlain := &entry.Entry{
+		ID:     "synth-plain-leaf",
+		Text:   "Synthetic workflow leaf note",
+		Facet:  entry.Workflow,
+		Grain:  entry.Action,
+		Origin: entry.Behavior,
+		Status: entry.Stable,
+		First:  "2026-12-01",
+		Last:   "2026-12-10",
+		Count:  1,
+	}
+	coldPlain := &entry.ColdClaimMember{
+		ID:         hotPlain.ID,
+		PersonFact: false,
+	}
+
+	makePlaceNotHere := func(groupID string) settle.ApplicabilityLogEvent {
+		return settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-11T00:00:00Z",
+			Type:      settle.ApplicabilityNotHere,
+			Group:     groupID,
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/synth-pf-1", Day: "2026-12-11", N: 1},
+		})
+	}
+	makeAllNotHere := func(groupID string) settle.ApplicabilityLogEvent {
+		return settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-11T00:01:00Z",
+			Type:      settle.ApplicabilityNotHere,
+			Group:     groupID,
+			Dimension: settle.CorrectionDimensionPlace,
+			All:       true,
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/synth-pf-2", Day: "2026-12-11", N: 1},
+		})
+	}
+
+	cases := []struct {
+		name  string
+		hot   *entry.Entry
+		cold  *entry.ColdClaimMember
+		corrs []settle.ApplicabilityLogEvent
+	}{
+		{name: "person_fact_clean", hot: hotLeaf, cold: coldLeaf},
+		{name: "person_fact_partial_place_excl", hot: hotLeaf, cold: coldLeaf, corrs: []settle.ApplicabilityLogEvent{makePlaceNotHere(hotLeaf.ID)}},
+		{name: "person_fact_all_excl", hot: hotLeaf, cold: coldLeaf, corrs: []settle.ApplicabilityLogEvent{makeAllNotHere(hotLeaf.ID)}},
+		{name: "plain_clean", hot: hotPlain, cold: coldPlain},
+		{name: "plain_partial_place_excl", hot: hotPlain, cold: coldPlain, corrs: []settle.ApplicabilityLogEvent{makePlaceNotHere(hotPlain.ID)}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &ClaimsSource{
+				Mode:              ClaimsReadOn,
+				Corrections:       tc.corrs,
+				CorrectionIndex:   settle.NewApplicabilityCorrectionIndex(tc.corrs),
+				CorrectionsLoaded: true,
+				KnownProjects:     []string{"project-orchard"},
+			}
+			hotOK, hotReason := EntryAllowedInSynthesis(src, tc.hot, settle.ClaimsContext{}, "2026-12-15")
+			coldOK, coldReason := ColdClaimMemberAllowedInSynthesis(src, tc.cold, settle.ClaimsContext{}, "2026-12-15")
+			if coldOK != hotOK || coldReason != hotReason {
+				t.Fatalf("%s: ColdClaimMemberAllowedInSynthesis=(%v,%q) != EntryAllowedInSynthesis=(%v,%q)",
+					tc.name, coldOK, coldReason, hotOK, hotReason)
+			}
+		})
+	}
+
+	// Verify the underlying synthetic unstated group actually carries PersonFact=true
+	// (base place unlimited) for the cold person-fact leaf.
+	member, ok := settle.BuildColdClaimMemberWithHotLookup(coldLeaf, nil, nil, nil, entry.ClaimBirthChannel)
+	if !ok {
+		t.Fatal("expected BuildColdClaimMemberWithHotLookup to succeed")
+	}
+	reading := settle.ReadClaimsMembers([]settle.ClaimsMember{member}, settle.ClaimsContext{ID: coldLeaf.ID, PersonFact: coldLeaf.PersonFact})
+	if len(reading.Groups) != 1 || !reading.Groups[0].Input.PersonFact || !reading.Groups[0].Applicability.Place.Unlimited {
+		t.Fatalf("expected unstated person-fact cold leaf to produce PersonFact=true unlimited place, got %+v", reading.Groups)
+	}
+}

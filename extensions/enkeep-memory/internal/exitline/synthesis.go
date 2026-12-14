@@ -209,6 +209,9 @@ func ColdClaimMemberAllowedInSynthesis(src *ClaimsSource, cm *entry.ColdClaimMem
 	if ctx.Seed == nil {
 		ctx.Seed = cm.Seed
 	}
+	if !cm.Container {
+		ctx.PersonFact = cm.PersonFact
+	}
 
 	perEntryCorr := src.CorrectionsLoaded
 	groupOf := settle.DefaultCorrectionGroupID

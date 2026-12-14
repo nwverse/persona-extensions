@@ -18,6 +18,7 @@ package exitline
 
 import (
 	"crypto/sha256"
+	"hash"
 	"reflect"
 	"slices"
 	"sort"
@@ -511,13 +512,25 @@ func isSharedOrContainerEntries(entries []*entry.Entry) bool {
 	return false
 }
 
-const maxClaimsContextDigestEntries = 64
+const (
+	maxClaimsContextDigestEntries = 64
+	// smallClaimsDigestInlineLimit is the size threshold at or below which
+	// slice/map context digests are computed directly on stack instead of
+	// cached by header identity, avoiding stale hits on in-place updates and
+	// GC address reuse for small or short-lived collections.
+	smallClaimsDigestInlineLimit = 16
+)
 
 type stringSliceDigestKey struct {
-	ptr   uintptr
-	len   int
-	first string
-	last  string
+	first    *string // typed pointer to &ss[0] keeps backing array live while cached
+	len      int
+	firstVal string
+	lastVal  string
+}
+
+type cachedStringSliceDigest struct {
+	digest [32]byte
+	ref    []string // strong reference preventing GC address reuse while cached
 }
 
 type aliasMapDigestKey struct {
@@ -526,16 +539,26 @@ type aliasMapDigestKey struct {
 	corrVer string
 }
 
+type cachedAliasMapDigest struct {
+	digest [32]byte
+	ref    map[string][]settle.CorrectionAlias // strong reference preventing GC address reuse while cached
+}
+
 type todoMapDigestKey struct {
 	ptr uintptr
 	len int
+}
+
+type cachedTodoMapDigest struct {
+	digest [32]byte
+	ref    map[string]string // strong reference preventing GC address reuse while cached
 }
 
 type sourceContextDigestKey struct {
 	corrLoaded     bool
 	corrVersion    string
 	corrLen        int
-	corrPtr        uintptr
+	corrFirst      *settle.ApplicabilityLogEvent
 	corrFirstID    string
 	corrFirstAt    string
 	corrFirstGroup string
@@ -544,19 +567,10 @@ type sourceContextDigestKey struct {
 	corrLastAt     string
 	corrLastGroup  string
 	corrLastType   settle.ApplicabilityCorrectionType
-	corrIdxPtr     uintptr
-	aliasPtr       uintptr
-	aliasLen       int
-	kpPtr          uintptr
-	kpLen          int
-	kpFirst        string
-	kpLast         string
-	msPtr          uintptr
-	msLen          int
-	msFirst        string
-	msLast         string
-	todoPtr        uintptr
-	todoLen        int
+	corrIdx        *settle.ApplicabilityCorrectionIndex
+	aliasDigest    [32]byte
+	kpDigest       [32]byte
+	msDigest       [32]byte
 }
 
 type cachedSourceContextDigest struct {
@@ -571,6 +585,10 @@ type cachedSourceContextDigest struct {
 // immutable snapshot. Callers create one per pass, attach it to a pass-local
 // ClaimsSource, and discard or Clear it when the pass finishes (never sharing
 // across mutating snapshots).
+//
+// Contract (matching settle.BoundStringSet): callers must not mutate large
+// (> 16 elements) slices or maps such as KnownProjects in place while a
+// ClaimsReadCache is active; assign a new slice/map or call Clear instead.
 type ClaimsReadCache struct {
 	mu             sync.Mutex
 	maxEntries     int
@@ -581,11 +599,11 @@ type ClaimsReadCache struct {
 	digestMu     sync.RWMutex
 	lastSrcValid bool
 	lastSrcKey   sourceContextDigestKey
-	lastSrcVal   cachedSourceContextDigest
-	srcDigests   map[sourceContextDigestKey]cachedSourceContextDigest
-	sliceDigests map[stringSliceDigestKey][32]byte
-	aliasDigests map[aliasMapDigestKey][32]byte
-	todoDigests  map[todoMapDigestKey][32]byte
+	lastSrcVal   [32]byte
+	srcDigests   map[sourceContextDigestKey][32]byte
+	sliceDigests map[stringSliceDigestKey]cachedStringSliceDigest
+	aliasDigests map[aliasMapDigestKey]cachedAliasMapDigest
+	todoDigests  map[todoMapDigestKey]cachedTodoMapDigest
 }
 
 // NewClaimsReadCache constructs a bounded pass-scoped LRU ClaimsReadCache.
@@ -653,7 +671,7 @@ func (c *ClaimsReadCache) Clear() {
 	c.digestMu.Lock()
 	c.lastSrcValid = false
 	c.lastSrcKey = sourceContextDigestKey{}
-	c.lastSrcVal = cachedSourceContextDigest{}
+	c.lastSrcVal = [32]byte{}
 	c.srcDigests = nil
 	c.sliceDigests = nil
 	c.aliasDigests = nil
@@ -703,16 +721,27 @@ func computeTrimmedStringsDigest(ss []string) [32]byte {
 	if len(ss) == 0 {
 		return emptyCacheCollectionDigest
 	}
-	h := sha256.New()
+	var h hash.Hash
 	var scratch [512]byte
 	buf := appendCacheKeyInt(scratch[:0], len(ss))
-	for _, s := range ss {
-		ts := strings.TrimSpace(s)
-		if len(buf)+len(ts)+24 > cap(buf) {
+	flush := func() {
+		if len(buf) > 0 {
+			if h == nil {
+				h = sha256.New()
+			}
 			_, _ = h.Write(buf)
 			buf = buf[:0]
 		}
+	}
+	for _, s := range ss {
+		ts := strings.TrimSpace(s)
+		if len(buf)+len(ts)+24 > cap(buf) {
+			flush()
+		}
 		if len(ts)+24 > cap(buf) {
+			if h == nil {
+				h = sha256.New()
+			}
 			var hdr [24]byte
 			hb := strconv.AppendInt(hdr[:0], int64(len(ts)), 10)
 			hb = append(hb, ':')
@@ -723,9 +752,10 @@ func computeTrimmedStringsDigest(ss []string) [32]byte {
 		}
 		buf = appendCacheKeyStr(buf, ts)
 	}
-	if len(buf) > 0 {
-		_, _ = h.Write(buf)
+	if h == nil {
+		return sha256.Sum256(buf)
 	}
+	flush()
 	var sum [32]byte
 	h.Sum(sum[:0])
 	return sum
@@ -735,16 +765,25 @@ func computeCarrierAliasesDigest(aliases map[string][]settle.CorrectionAlias) [3
 	if len(aliases) == 0 {
 		return emptyCacheCollectionDigest
 	}
-	keys := make([]string, 0, len(aliases))
+	var keyBuf [smallClaimsDigestInlineLimit]string
+	var keys []string
+	if len(aliases) <= len(keyBuf) {
+		keys = keyBuf[:0]
+	} else {
+		keys = make([]string, 0, len(aliases))
+	}
 	for k := range aliases {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
-	h := sha256.New()
+	slices.Sort(keys)
+	var h hash.Hash
 	var scratch [512]byte
 	buf := appendCacheKeyInt(scratch[:0], len(aliases))
 	flush := func() {
 		if len(buf) > 0 {
+			if h == nil {
+				h = sha256.New()
+			}
 			_, _ = h.Write(buf)
 			buf = buf[:0]
 		}
@@ -754,6 +793,9 @@ func computeCarrierAliasesDigest(aliases map[string][]settle.CorrectionAlias) [3
 			flush()
 		}
 		if len(s)+24 > cap(buf) {
+			if h == nil {
+				h = sha256.New()
+			}
 			var hdr [24]byte
 			hb := strconv.AppendInt(hdr[:0], int64(len(s)), 10)
 			hb = append(hb, ':')
@@ -776,6 +818,9 @@ func computeCarrierAliasesDigest(aliases map[string][]settle.CorrectionAlias) [3
 			writeStr(string(a.Kind))
 		}
 	}
+	if h == nil {
+		return sha256.Sum256(buf)
+	}
 	flush()
 	var sum [32]byte
 	h.Sum(sum[:0])
@@ -786,16 +831,25 @@ func computeTodoClosedDigest(todoClosed map[string]string) [32]byte {
 	if len(todoClosed) == 0 {
 		return emptyCacheCollectionDigest
 	}
-	keys := make([]string, 0, len(todoClosed))
+	var keyBuf [smallClaimsDigestInlineLimit]string
+	var keys []string
+	if len(todoClosed) <= len(keyBuf) {
+		keys = keyBuf[:0]
+	} else {
+		keys = make([]string, 0, len(todoClosed))
+	}
 	for k := range todoClosed {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
-	h := sha256.New()
+	slices.Sort(keys)
+	var h hash.Hash
 	var scratch [512]byte
 	buf := appendCacheKeyInt(scratch[:0], len(todoClosed))
 	flush := func() {
 		if len(buf) > 0 {
+			if h == nil {
+				h = sha256.New()
+			}
 			_, _ = h.Write(buf)
 			buf = buf[:0]
 		}
@@ -805,6 +859,9 @@ func computeTodoClosedDigest(todoClosed map[string]string) [32]byte {
 			flush()
 		}
 		if len(s)+24 > cap(buf) {
+			if h == nil {
+				h = sha256.New()
+			}
 			var hdr [24]byte
 			hb := strconv.AppendInt(hdr[:0], int64(len(s)), 10)
 			hb = append(hb, ':')
@@ -819,6 +876,9 @@ func computeTodoClosedDigest(todoClosed map[string]string) [32]byte {
 		writeStr(k)
 		writeStr(todoClosed[k])
 	}
+	if h == nil {
+		return sha256.Sum256(buf)
+	}
 	flush()
 	var sum [32]byte
 	h.Sum(sum[:0])
@@ -830,29 +890,32 @@ func makeStringSliceDigestKey(ss []string) stringSliceDigestKey {
 		return stringSliceDigestKey{}
 	}
 	return stringSliceDigestKey{
-		ptr:   reflect.ValueOf(ss).Pointer(),
-		len:   len(ss),
-		first: ss[0],
-		last:  ss[len(ss)-1],
+		first:    &ss[0],
+		len:      len(ss),
+		firstVal: ss[0],
+		lastVal:  ss[len(ss)-1],
 	}
 }
 
-func makeSourceContextDigestKey(src *ClaimsSource) sourceContextDigestKey {
+func makeSourceContextDigestKey(src *ClaimsSource, aliasDigest, kpDigest, msDigest [32]byte) sourceContextDigestKey {
 	if src == nil {
-		return sourceContextDigestKey{}
+		return sourceContextDigestKey{
+			aliasDigest: aliasDigest,
+			kpDigest:    kpDigest,
+			msDigest:    msDigest,
+		}
 	}
 	k := sourceContextDigestKey{
 		corrLoaded:  src.CorrectionsLoaded,
 		corrVersion: src.CorrectionsVersion,
 		corrLen:     len(src.Corrections),
-		aliasLen:    len(src.CarrierAliases),
-		kpLen:       len(src.KnownProjects),
-		msLen:       len(src.MainSpaceNames),
-		todoLen:     len(src.TodoClosed),
+		aliasDigest: aliasDigest,
+		kpDigest:    kpDigest,
+		msDigest:    msDigest,
 	}
 	if src.CorrectionsLoaded && src.CorrectionsVersion == "" {
 		if len(src.Corrections) > 0 {
-			k.corrPtr = reflect.ValueOf(src.Corrections).Pointer()
+			k.corrFirst = &src.Corrections[0]
 			first := src.Corrections[0]
 			last := src.Corrections[len(src.Corrections)-1]
 			k.corrFirstID = first.ID
@@ -864,24 +927,8 @@ func makeSourceContextDigestKey(src *ClaimsSource) sourceContextDigestKey {
 			k.corrLastGroup = last.Group
 			k.corrLastType = last.Type
 		} else if src.CorrectionIndex != nil {
-			k.corrIdxPtr = reflect.ValueOf(src.CorrectionIndex).Pointer()
+			k.corrIdx = src.CorrectionIndex
 		}
-	}
-	if len(src.CarrierAliases) > 0 {
-		k.aliasPtr = reflect.ValueOf(src.CarrierAliases).Pointer()
-	}
-	if len(src.KnownProjects) > 0 {
-		k.kpPtr = reflect.ValueOf(src.KnownProjects).Pointer()
-		k.kpFirst = src.KnownProjects[0]
-		k.kpLast = src.KnownProjects[len(src.KnownProjects)-1]
-	}
-	if len(src.MainSpaceNames) > 0 {
-		k.msPtr = reflect.ValueOf(src.MainSpaceNames).Pointer()
-		k.msFirst = src.MainSpaceNames[0]
-		k.msLast = src.MainSpaceNames[len(src.MainSpaceNames)-1]
-	}
-	if len(src.TodoClosed) > 0 {
-		k.todoPtr = reflect.ValueOf(src.TodoClosed).Pointer()
 	}
 	return k
 }
@@ -890,23 +937,23 @@ func (c *ClaimsReadCache) trimmedStringsDigest(ss []string) [32]byte {
 	if len(ss) == 0 {
 		return emptyCacheCollectionDigest
 	}
-	if c == nil {
+	if c == nil || len(ss) <= smallClaimsDigestInlineLimit {
 		return computeTrimmedStringsDigest(ss)
 	}
 	k := makeStringSliceDigestKey(ss)
 	c.digestMu.RLock()
-	if d, ok := c.sliceDigests[k]; ok {
+	if entry, ok := c.sliceDigests[k]; ok {
 		c.digestMu.RUnlock()
-		return d
+		return entry.digest
 	}
 	c.digestMu.RUnlock()
 
 	d := computeTrimmedStringsDigest(ss)
 	c.digestMu.Lock()
 	if c.sliceDigests == nil || len(c.sliceDigests) >= maxClaimsContextDigestEntries {
-		c.sliceDigests = make(map[stringSliceDigestKey][32]byte, 8)
+		c.sliceDigests = make(map[stringSliceDigestKey]cachedStringSliceDigest, 8)
 	}
-	c.sliceDigests[k] = d
+	c.sliceDigests[k] = cachedStringSliceDigest{digest: d, ref: ss}
 	c.digestMu.Unlock()
 	return d
 }
@@ -915,7 +962,7 @@ func (c *ClaimsReadCache) carrierAliasesDigest(aliases map[string][]settle.Corre
 	if len(aliases) == 0 {
 		return emptyCacheCollectionDigest
 	}
-	if c == nil {
+	if c == nil || len(aliases) <= smallClaimsDigestInlineLimit {
 		return computeCarrierAliasesDigest(aliases)
 	}
 	k := aliasMapDigestKey{
@@ -924,18 +971,18 @@ func (c *ClaimsReadCache) carrierAliasesDigest(aliases map[string][]settle.Corre
 		corrVer: corrVer,
 	}
 	c.digestMu.RLock()
-	if d, ok := c.aliasDigests[k]; ok {
+	if entry, ok := c.aliasDigests[k]; ok {
 		c.digestMu.RUnlock()
-		return d
+		return entry.digest
 	}
 	c.digestMu.RUnlock()
 
 	d := computeCarrierAliasesDigest(aliases)
 	c.digestMu.Lock()
 	if c.aliasDigests == nil || len(c.aliasDigests) >= maxClaimsContextDigestEntries {
-		c.aliasDigests = make(map[aliasMapDigestKey][32]byte, 8)
+		c.aliasDigests = make(map[aliasMapDigestKey]cachedAliasMapDigest, 8)
 	}
-	c.aliasDigests[k] = d
+	c.aliasDigests[k] = cachedAliasMapDigest{digest: d, ref: aliases}
 	c.digestMu.Unlock()
 	return d
 }
@@ -944,7 +991,7 @@ func (c *ClaimsReadCache) todoClosedDigest(todoClosed map[string]string) [32]byt
 	if len(todoClosed) == 0 {
 		return emptyCacheCollectionDigest
 	}
-	if c == nil {
+	if c == nil || len(todoClosed) <= smallClaimsDigestInlineLimit {
 		return computeTodoClosedDigest(todoClosed)
 	}
 	k := todoMapDigestKey{
@@ -952,38 +999,23 @@ func (c *ClaimsReadCache) todoClosedDigest(todoClosed map[string]string) [32]byt
 		len: len(todoClosed),
 	}
 	c.digestMu.RLock()
-	if d, ok := c.todoDigests[k]; ok {
+	if entry, ok := c.todoDigests[k]; ok {
 		c.digestMu.RUnlock()
-		return d
+		return entry.digest
 	}
 	c.digestMu.RUnlock()
 
 	d := computeTodoClosedDigest(todoClosed)
 	c.digestMu.Lock()
 	if c.todoDigests == nil || len(c.todoDigests) >= maxClaimsContextDigestEntries {
-		c.todoDigests = make(map[todoMapDigestKey][32]byte, 8)
+		c.todoDigests = make(map[todoMapDigestKey]cachedTodoMapDigest, 8)
 	}
-	c.todoDigests[k] = d
+	c.todoDigests[k] = cachedTodoMapDigest{digest: d, ref: todoClosed}
 	c.digestMu.Unlock()
 	return d
 }
 
 func (c *ClaimsReadCache) sourceContextDigest(src *ClaimsSource) cachedSourceContextDigest {
-	sKey := makeSourceContextDigestKey(src)
-	if c != nil {
-		c.digestMu.RLock()
-		if c.lastSrcValid && c.lastSrcKey == sKey {
-			v := c.lastSrcVal
-			c.digestMu.RUnlock()
-			return v
-		}
-		if v, ok := c.srcDigests[sKey]; ok {
-			c.digestMu.RUnlock()
-			return v
-		}
-		c.digestMu.RUnlock()
-	}
-
 	var (
 		kpDigest    = emptyCacheCollectionDigest
 		msDigest    = emptyCacheCollectionDigest
@@ -996,6 +1028,30 @@ func (c *ClaimsReadCache) sourceContextDigest(src *ClaimsSource) cachedSourceCon
 		aliasDigest = c.carrierAliasesDigest(src.CarrierAliases, src.CorrectionsVersion)
 		todoDigest = c.todoClosedDigest(src.TodoClosed)
 	}
+	sKey := makeSourceContextDigestKey(src, aliasDigest, kpDigest, msDigest)
+	if c != nil {
+		c.digestMu.RLock()
+		if c.lastSrcValid && c.lastSrcKey == sKey {
+			srcDigest := c.lastSrcVal
+			c.digestMu.RUnlock()
+			return cachedSourceContextDigest{
+				sourceDigest: srcDigest,
+				kpDigest:     kpDigest,
+				msDigest:     msDigest,
+				todoDigest:   todoDigest,
+			}
+		}
+		if srcDigest, ok := c.srcDigests[sKey]; ok {
+			c.digestMu.RUnlock()
+			return cachedSourceContextDigest{
+				sourceDigest: srcDigest,
+				kpDigest:     kpDigest,
+				msDigest:     msDigest,
+				todoDigest:   todoDigest,
+			}
+		}
+		c.digestMu.RUnlock()
+	}
 
 	var scratch [512]byte
 	b := scratch[:0]
@@ -1005,7 +1061,7 @@ func (c *ClaimsReadCache) sourceContextDigest(src *ClaimsSource) cachedSourceCon
 		b = appendCacheKeyInt(b, len(src.Corrections))
 		if src.CorrectionsLoaded && src.CorrectionsVersion == "" {
 			if len(src.Corrections) > 0 {
-				b = appendCacheKeyUintptr(b, sKey.corrPtr)
+				b = appendCacheKeyUintptr(b, reflect.ValueOf(src.Corrections).Pointer())
 				b = appendCacheKeyStr(b, sKey.corrFirstID)
 				b = appendCacheKeyStr(b, sKey.corrFirstAt)
 				b = appendCacheKeyStr(b, sKey.corrFirstGroup)
@@ -1014,8 +1070,8 @@ func (c *ClaimsReadCache) sourceContextDigest(src *ClaimsSource) cachedSourceCon
 				b = appendCacheKeyStr(b, sKey.corrLastAt)
 				b = appendCacheKeyStr(b, sKey.corrLastGroup)
 				b = appendCacheKeyStr(b, string(sKey.corrLastType))
-			} else if sKey.corrIdxPtr != 0 {
-				b = appendCacheKeyUintptr(b, sKey.corrIdxPtr)
+			} else if src.CorrectionIndex != nil {
+				b = appendCacheKeyUintptr(b, reflect.ValueOf(src.CorrectionIndex).Pointer())
 			}
 		}
 	}
@@ -1023,24 +1079,24 @@ func (c *ClaimsReadCache) sourceContextDigest(src *ClaimsSource) cachedSourceCon
 	b = append(b, kpDigest[:]...)
 	b = append(b, msDigest[:]...)
 
-	val := cachedSourceContextDigest{
-		sourceDigest: sha256.Sum256(b),
+	srcDigest := sha256.Sum256(b)
+	if c != nil {
+		c.digestMu.Lock()
+		if c.srcDigests == nil || len(c.srcDigests) >= maxClaimsContextDigestEntries {
+			c.srcDigests = make(map[sourceContextDigestKey][32]byte, 8)
+		}
+		c.srcDigests[sKey] = srcDigest
+		c.lastSrcKey = sKey
+		c.lastSrcVal = srcDigest
+		c.lastSrcValid = true
+		c.digestMu.Unlock()
+	}
+	return cachedSourceContextDigest{
+		sourceDigest: srcDigest,
 		kpDigest:     kpDigest,
 		msDigest:     msDigest,
 		todoDigest:   todoDigest,
 	}
-	if c != nil {
-		c.digestMu.Lock()
-		if c.srcDigests == nil || len(c.srcDigests) >= maxClaimsContextDigestEntries {
-			c.srcDigests = make(map[sourceContextDigestKey]cachedSourceContextDigest, 8)
-		}
-		c.srcDigests[sKey] = val
-		c.lastSrcKey = sKey
-		c.lastSrcVal = val
-		c.lastSrcValid = true
-		c.digestMu.Unlock()
-	}
-	return val
 }
 
 func trimResolvedReadingInput(rr ResolvedReading) ResolvedReading {

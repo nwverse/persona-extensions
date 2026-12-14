@@ -530,6 +530,9 @@ func (l *ColdPersonLoader) ForPerson(persons []string, aliasTokens map[string]bo
 // person_index byte offsets without scanning the full cold entries or evidence
 // segments. Returns nil with zero disk I/O when id is not indexed as a person
 // entry.
+//
+// Not safe for concurrent use: callers must confine each ColdPersonLoader to a
+// single goroutine for the duration of one pass.
 func (l *ColdPersonLoader) LookupByID(id string) *entry.Entry {
 	if l == nil || l.cs == nil {
 		return nil

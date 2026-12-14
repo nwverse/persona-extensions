@@ -2,6 +2,7 @@ package exitline
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -328,6 +329,107 @@ func TestIsNormalizedMainSpaceNames(t *testing.T) {
 	for _, tc := range cases {
 		if got := isNormalizedMainSpaceNames(tc.names); got != tc.want {
 			t.Errorf("isNormalizedMainSpaceNames(%q) = %v, want %v", tc.names, got, tc.want)
+		}
+	}
+}
+
+func TestClaimsReadingCacheKey_InPlaceSmallMutationsAndShortLivedGCNoCollision(t *testing.T) {
+	rc := NewClaimsReadCache(64)
+	e := &entry.Entry{ID: "synth-mut-1", Status: entry.Stable}
+	kp := []string{"alpha-proj", "middle-proj", "omega-proj"}
+	ms := []string{"hall-a", "hall-mid", "hall-z"}
+	tc := map[string]string{"todo-1": "2026-12-01"}
+	aliases := map[string][]settle.CorrectionAlias{
+		"synth-mut-1": {{From: "synth-old-a", Kind: settle.CorrectionAliasMerged}},
+	}
+	src := &ClaimsSource{
+		Mode:               ClaimsReadOn,
+		CorrectionsLoaded:  true,
+		CorrectionsVersion: "v1:mut",
+		CarrierAliases:     aliases,
+		KnownProjects:      kp,
+		MainSpaceNames:     ms,
+		TodoClosed:         tc,
+		ReadCache:          rc,
+	}
+	base := settle.ClaimsContext{
+		ID:             e.ID,
+		KnownProjects:  kp,
+		MainSpaceNames: ms,
+		TodoClosed:     tc,
+	}
+
+	k0, ok := claimsReadingCacheKey(src, e.ID, []*entry.Entry{e}, base)
+	if !ok {
+		t.Fatal("expected valid baseline key")
+	}
+
+	// 1. In-place mid-slice mutation on small KnownProjects and MainSpaceNames
+	// (same pointer, same len, same first/last) must immediately change the key.
+	kp[1] = "middle-proj-updated"
+	kKP, ok := claimsReadingCacheKey(src, e.ID, []*entry.Entry{e}, base)
+	if !ok || kKP == k0 {
+		t.Fatalf("in-place small KnownProjects mid-element mutation hit stale key: %x", kKP)
+	}
+	ms[1] = "hall-mid-updated"
+	kMS, ok := claimsReadingCacheKey(src, e.ID, []*entry.Entry{e}, base)
+	if !ok || kMS == kKP {
+		t.Fatalf("in-place small MainSpaceNames mid-element mutation hit stale key: %x", kMS)
+	}
+
+	// 2. In-place value update on small TodoClosed and CarrierAliases (same map
+	// pointer, same len, same CorrectionsVersion) must immediately change the key.
+	tc["todo-1"] = "2026-12-11"
+	kTC, ok := claimsReadingCacheKey(src, e.ID, []*entry.Entry{e}, base)
+	if !ok || kTC == kMS {
+		t.Fatalf("in-place small TodoClosed value update hit stale key: %x", kTC)
+	}
+	aliases["synth-mut-1"][0].From = "synth-old-b"
+	kAl, ok := claimsReadingCacheKey(src, e.ID, []*entry.Entry{e}, base)
+	if !ok || kAl == kTC {
+		t.Fatalf("in-place small CarrierAliases value update hit stale key: %x", kAl)
+	}
+
+	// 3. Repeated short-lived base.TodoClosed maps (both small <=16 and large >16)
+	// across runtime.GC() cycles must produce distinct keys matching uncached keys.
+	uncachedSrc := *src
+	uncachedSrc.ReadCache = nil
+	seenSmall := make(map[[32]byte]int, 64)
+	for i := 0; i < 64; i++ {
+		ephemeral := map[string]string{"todo-ephemeral": fmt.Sprintf("2026-12-%02d", (i%28)+1) + fmt.Sprintf("-%d", i)}
+		ctx := settle.ClaimsContext{ID: e.ID, KnownProjects: kp, MainSpaceNames: ms, TodoClosed: ephemeral}
+		kCached, ok1 := claimsReadingCacheKey(src, e.ID, []*entry.Entry{e}, ctx)
+		kUncached, ok2 := claimsReadingCacheKey(&uncachedSrc, e.ID, []*entry.Entry{e}, ctx)
+		if !ok1 || !ok2 || kCached != kUncached {
+			t.Fatalf("small ephemeral TodoClosed iter %d mismatch: cached=%x uncached=%x", i, kCached, kUncached)
+		}
+		if prev, dup := seenSmall[kCached]; dup {
+			t.Fatalf("small ephemeral TodoClosed iter %d collided with iter %d", i, prev)
+		}
+		seenSmall[kCached] = i
+		if i%8 == 0 {
+			runtime.GC()
+		}
+	}
+
+	seenLarge := make(map[[32]byte]int, 40)
+	for i := 0; i < 40; i++ {
+		largeTodo := make(map[string]string, 20)
+		for j := 0; j < 20; j++ {
+			largeTodo[fmt.Sprintf("todo-l-%02d", j)] = fmt.Sprintf("2026-11-%02d-%d", (j%28)+1, i)
+		}
+		ctx := settle.ClaimsContext{ID: e.ID, KnownProjects: kp, MainSpaceNames: ms, TodoClosed: largeTodo}
+		kCached, ok1 := claimsReadingCacheKey(src, e.ID, []*entry.Entry{e}, ctx)
+		kUncached, ok2 := claimsReadingCacheKey(&uncachedSrc, e.ID, []*entry.Entry{e}, ctx)
+		if !ok1 || !ok2 || kCached != kUncached {
+			t.Fatalf("large ephemeral TodoClosed iter %d mismatch: cached=%x uncached=%x", i, kCached, kUncached)
+		}
+		if prev, dup := seenLarge[kCached]; dup {
+			t.Fatalf("large ephemeral TodoClosed iter %d collided with iter %d", i, prev)
+		}
+		seenLarge[kCached] = i
+		if i%5 == 0 {
+			runtime.GC()
 		}
 	}
 }
