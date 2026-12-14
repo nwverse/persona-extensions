@@ -482,7 +482,7 @@ func TestSummaryEntryLookupCacheTrimParityAndByteBudgetEviction(t *testing.T) {
 		s.S.Entries[personaColdID] = &entry.Entry{
 			ID:     personaColdID,
 			Facet:  entry.Persona,
-			Kind:   entry.KindFact,
+			Kind:   entry.KindTrait,
 			Grain:  entry.Action,
 			Status: entry.Dormant,
 			Origin: entry.Behavior,
@@ -566,7 +566,7 @@ func TestSummaryEntryLookupCacheTrimParityAndByteBudgetEviction(t *testing.T) {
 		s.S.Entries[contPersona] = &entry.Entry{
 			ID:      contPersona,
 			Facet:   entry.Persona,
-			Kind:    entry.KindFact,
+			Kind:    entry.KindTrait,
 			Grain:   entry.Class,
 			Status:  entry.Stable,
 			Origin:  entry.Behavior,
@@ -633,8 +633,8 @@ func TestSummaryEntryLookupCacheTrimParityAndByteBudgetEviction(t *testing.T) {
 			var coldScans atomic.Int64
 			h.S.ColdScanHook = func() { coldScans.Add(1) }
 
-			const maxEntries = 12
-			const maxBytes = 16 * 1024 // 16 KiB strict byte cap (oversizedID is > 30 KiB)
+			const maxEntries = 64
+			const maxBytes = 8 * 1024 // 8 KiB strict byte cap (triggers byte eviction well before maxEntries; oversizedID > 30 KiB)
 			cache := newSummaryEntryLookupCacheWithBudget(h.S, maxEntries, maxBytes)
 
 			// 1. Walk all cold IDs + oversized entry and verify strict caps & eviction.
@@ -665,8 +665,8 @@ func TestSummaryEntryLookupCacheTrimParityAndByteBudgetEviction(t *testing.T) {
 					}
 				}
 			}
-			if !sawEviction {
-				t.Fatalf("%s: expected LRU budget eviction across %d cold entries (len=%d bytes=%d)", tc.name, len(coldIDs), cache.Len(), cache.Bytes())
+			if !sawEviction || cache.Len() >= maxEntries {
+				t.Fatalf("%s: expected byte-budget LRU eviction across %d cold entries (len=%d/%d bytes=%d/%d)", tc.name, len(coldIDs), cache.Len(), maxEntries, cache.Bytes(), maxBytes)
 			}
 
 			// 2. Oversized single entry must be returned cleanly without being pinned in cache.
