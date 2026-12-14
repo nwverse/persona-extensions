@@ -309,32 +309,48 @@ func TestFusedRecallLazy_SkipsFoldCacheHashAndParallelPrefetchMatchesSerial(t *t
 //     when wantUnified is false.
 func TestFusedRecallLazy_ElseBranchReusesWireFoldWithoutDoubleFold(t *testing.T) {
 	const asOf = "2026-12-14"
-	ev := []entry.Evidence{{
-		Source:       entry.SrcAssistant,
-		Ref:          "chats/synth-else-1",
-		Day:          asOf,
-		N:            1,
-		Workspace:    "project-maple",
-		Who:          entry.WhoSelf,
-		Role:         "user",
-		SessionClass: entry.SessionDirectHuman,
-		Authority:    entry.AuthDirectSelfStatement,
-	}}
-	cl := entry.NewClaims()
-	obs, err := entry.NewClaimObs(
-		entry.ClaimKey{
-			Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-maple"}},
-			Ss: entry.ClaimStated,
-			D:  true,
+	ev := []entry.Evidence{
+		{
+			Source:       entry.SrcAssistant,
+			Ref:          "chats/synth-else-1",
+			Day:          asOf,
+			N:            1,
+			Workspace:    "project-maple",
+			Who:          entry.WhoSelf,
+			Role:         "user",
+			SessionClass: entry.SessionDirectHuman,
+			Authority:    entry.AuthDirectSelfStatement,
 		},
-		"", "", "chats/synth-else-1", asOf, false,
-		[]entry.ClaimCoord{{S: entry.SrcAssistant, Ws: "project-maple", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
-	)
-	if err != nil {
-		t.Fatal(err)
+		{
+			Source:       entry.SrcAssistant,
+			Ref:          "chats/synth-else-2",
+			Day:          asOf,
+			N:            1,
+			Workspace:    "project-cedar",
+			Who:          entry.WhoSelf,
+			Role:         "user",
+			SessionClass: entry.SessionDirectHuman,
+			Authority:    entry.AuthDirectSelfStatement,
+		},
 	}
-	if _, err := cl.Observe(obs); err != nil {
-		t.Fatal(err)
+	cl := entry.NewClaims()
+	for i, proj := range []string{"project-maple", "project-cedar"} {
+		ref := fmt.Sprintf("chats/synth-else-%d", i+1)
+		obs, err := entry.NewClaimObs(
+			entry.ClaimKey{
+				Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: proj}},
+				Ss: entry.ClaimStated,
+				D:  true,
+			},
+			"", "", ref, asOf, false,
+			[]entry.ClaimCoord{{S: entry.SrcAssistant, Ws: proj, Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cl.Observe(obs); err != nil {
+			t.Fatal(err)
+		}
 	}
 	cl.SetSeen(ev)
 
@@ -355,9 +371,14 @@ func TestFusedRecallLazy_ElseBranchReusesWireFoldWithoutDoubleFold(t *testing.T)
 	st := &store.State{
 		ActiveDays: []string{asOf},
 		Entries:    map[string]*entry.Entry{e.ID: e},
-		Exits:      &entry.Exits{Projects: []entry.KBProject{{ID: "proj-maple", Name: "project-maple"}}},
+		Exits: &entry.Exits{
+			Projects: []entry.KBProject{
+				{ID: "proj-maple", Name: "project-maple"},
+				{ID: "proj-cedar", Name: "project-cedar"},
+			},
+		},
 	}
-	known := []string{"project-maple"}
+	known := []string{"project-maple", "project-cedar"}
 	knownSet := settle.BindKnownProjectSet(known)
 	src := &exitline.ClaimsSource{
 		Mode:              exitline.ClaimsReadOn,
