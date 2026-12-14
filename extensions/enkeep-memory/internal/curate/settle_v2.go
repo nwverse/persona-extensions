@@ -463,26 +463,32 @@ func EntryToSettleRecordWithClaimsSource(
 		vt := *claimsVt
 		rec.Vt = &vt
 	}
-	// Preserve an already-started entry-level Vt.F (with its precision/basis)
-	// when claims omitted F because NormalizeClaimKey strips F <= firstDay.
-	// Never restore a future Vt.F that claims reopened, and never restore a
-	// reopened Vt.T or an excluded-everywhere (NoSend) entry.
-	if !noSend && e.Vt != nil && strings.TrimSpace(e.Vt.F) != "" &&
-		(rec.Vt == nil || strings.TrimSpace(rec.Vt.F) == "") &&
-		(strings.TrimSpace(today) == "" || settle.Valid(&entry.ValidTime{F: strings.TrimSpace(e.Vt.F), P: e.Vt.P}, settle.TimePoint(strings.TrimSpace(today)))) {
-		if rec.Vt == nil {
-			rec.Vt = &entry.ValidTime{
-				F: strings.TrimSpace(e.Vt.F),
-				P: e.Vt.P,
-				B: e.Vt.B,
-			}
-		} else {
-			rec.Vt.F = strings.TrimSpace(e.Vt.F)
-			if strings.TrimSpace(rec.Vt.P) == "" {
-				rec.Vt.P = e.Vt.P
-			}
-			if strings.TrimSpace(rec.Vt.B) == "" {
-				rec.Vt.B = e.Vt.B
+	// Preserve an already-started entry-level Vt.F when claims omitted F
+	// because NormalizeClaimKey strips F <= firstDay. Evaluate against the
+	// entry's own earliest evidence day (never today) and skip member
+	// containers so a reopened future Vt.F never resurrects on later days,
+	// historical AsOf queries retain Vt.F, and containers never leak their
+	// own entry-level Vt.F. When rec.Vt already carries a claims-derived
+	// upper bound (Vt.T), never overwrite rec.Vt.P with a coarser e.Vt.P.
+	if !noSend && !settle.EntryIsMemberContainer(e) && e.Vt != nil {
+		if f := strings.TrimSpace(e.Vt.F); f != "" && (rec.Vt == nil || strings.TrimSpace(rec.Vt.F) == "") {
+			if obsDay := entryFirstEvidenceDay(e); obsDay != "" &&
+				settle.Valid(&entry.ValidTime{F: f, P: e.Vt.P}, settle.TimePoint(obsDay)) {
+				if rec.Vt == nil {
+					rec.Vt = &entry.ValidTime{
+						F: f,
+						P: e.Vt.P,
+						B: e.Vt.B,
+					}
+				} else {
+					rec.Vt.F = f
+					if strings.TrimSpace(rec.Vt.T) == "" && strings.TrimSpace(rec.Vt.P) == "" {
+						rec.Vt.P = e.Vt.P
+					}
+					if strings.TrimSpace(rec.Vt.B) == "" {
+						rec.Vt.B = e.Vt.B
+					}
+				}
 			}
 		}
 	}
@@ -501,6 +507,29 @@ func EntryToSettleRecordWithClaimsSource(
 		}
 	}
 	return rec, vtMismatch
+}
+
+// entryFirstEvidenceDay returns the earliest valid calendar date among e's
+// evidence rows, matching the firstDay basis of entry.LegacyClaims.
+func entryFirstEvidenceDay(e *entry.Entry) string {
+	if e == nil {
+		return ""
+	}
+	first := ""
+	for _, ev := range e.Evidence {
+		d := strings.TrimSpace(ev.Day)
+		if len(d) > 10 && (d[10] == 'T' || d[10] == ' ') {
+			d = d[:10]
+		}
+		bound, _ := normalizeVTBound(d)
+		if bound == "" {
+			continue
+		}
+		if first == "" || bound < first {
+			first = bound
+		}
+	}
+	return first
 }
 
 func validTimeBoundsEqual(a, b *entry.ValidTime) bool {

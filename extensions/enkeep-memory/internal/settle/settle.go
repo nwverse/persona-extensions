@@ -223,8 +223,9 @@ func isSingleUncertainASR(rec Record) bool {
 	return ChannelOf(rec.Evs[0], rec.Meta) == entry.ChannelASR
 }
 
-// isDateBoundKey reports whether s begins with a valid YYYY, YYYY-MM, or
-// YYYY-MM-DD calendar date prefix.
+// isDateBoundKey reports whether s is a valid YYYY, YYYY-MM, or YYYY-MM-DD
+// calendar date (or a YYYY-MM-DD date-time prefix), checking month (01..12)
+// and day (01..31) ranges to match entry.claimDateShape.
 func isDateBoundKey(s string) bool {
 	s = strings.TrimSpace(s)
 	digits := func(t string) bool {
@@ -237,9 +238,15 @@ func isDateBoundKey(s string) bool {
 	}
 	switch {
 	case len(s) >= 10 && s[4] == '-' && s[7] == '-':
-		return digits(s[:4]) && digits(s[5:7]) && digits(s[8:10])
+		if len(s) > 10 && s[10] != 'T' && s[10] != ' ' {
+			return false
+		}
+		return digits(s[:4]) &&
+			digits(s[5:7]) && s[5:7] >= "01" && s[5:7] <= "12" &&
+			digits(s[8:10]) && s[8:10] >= "01" && s[8:10] <= "31"
 	case len(s) == 7 && s[4] == '-':
-		return digits(s[:4]) && digits(s[5:7])
+		return digits(s[:4]) &&
+			digits(s[5:7]) && s[5:7] >= "01" && s[5:7] <= "12"
 	case len(s) == 4:
 		return digits(s)
 	default:
@@ -260,15 +267,16 @@ func recordValidFrom(rec Record) string {
 	return truncateToPrecision(f, precDay)
 }
 
-// recordObservedDay returns the latest evidence observation day on rec at day
-// precision, or "" when no evidence row carries a date.
+// recordObservedDay returns the latest valid evidence observation day on rec
+// normalized to day precision, or "" when no evidence row carries a valid date.
 func recordObservedDay(rec Record) string {
 	latest := ""
 	for _, ev := range rec.Evs {
 		d := strings.TrimSpace(ev.Day)
-		if len(d) >= 10 {
-			d = d[:10]
+		if !isDateBoundKey(d) {
+			continue
 		}
+		d = truncateToPrecision(d, precDay)
 		if d > latest {
 			latest = d
 		}
@@ -401,11 +409,13 @@ func (g *valueGroup) addRow(rc rowClaim) {
 func (g *valueGroup) confirmed() bool { return g.bestWeight >= entry.ChannelTyped.Weight() }
 
 // successionStart returns the ValidTo for a closure produced by this winner:
-// the representative record's stated valid-from when present (the exact
-// Succeed(old,new) write), else the group's earliest comparable claim day.
+// the representative record's stated valid-from when present and valid (the
+// exact Succeed(old,new) write), else the group's earliest comparable claim day.
 func (g *valueGroup) successionStart() string {
-	if g.rep != nil && g.rep.Vt != nil && strings.TrimSpace(g.rep.Vt.F) != "" {
-		return strings.TrimSpace(g.rep.Vt.F)
+	if g.rep != nil && g.rep.Vt != nil {
+		if f := strings.TrimSpace(g.rep.Vt.F); f != "" && isDateBoundKey(f) {
+			return f
+		}
 	}
 	return g.start
 }
@@ -455,8 +465,10 @@ func groupLaterThan(a, b *valueGroup) bool {
 }
 
 // sortGroupsChronological orders groups by earliest claim time ascending, then
-// by effective valid-from ascending (so same-day retrospective intervals still
-// order from earlier to later start), then by value key, giving the
+// places same-day C1 corrections after non-C1 groups (so a direct correction
+// carrying a retroactive valid-from is not closed by a same-day C0/C2 record),
+// then by effective valid-from ascending (so same-day retrospective intervals
+// still order from earlier to later start), then by value key, giving the
 // deterministic claim fold order.
 func sortGroupsChronological(groups []*valueGroup) []*valueGroup {
 	out := append([]*valueGroup(nil), groups...)
@@ -469,6 +481,9 @@ func sortGroupsChronological(groups []*valueGroup) []*valueGroup {
 				return true
 			}
 			return out[i].start < out[j].start
+		}
+		if out[i].hasC1 != out[j].hasC1 {
+			return !out[i].hasC1
 		}
 		if vfi, vfj := out[i].effectiveValidFrom(), out[j].effectiveValidFrom(); vfi != vfj {
 			return vfi < vfj

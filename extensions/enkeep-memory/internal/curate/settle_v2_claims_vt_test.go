@@ -188,9 +188,11 @@ func TestRunSettleV2ClaimsReadSeedCorrectionDoesNotFlipBack(t *testing.T) {
 }
 
 // TestEntryToSettleRecordWithClaimsSourcePreservesStartedEntryVtF verifies that
-// claims_read=on preserves an already-started entry-level Vt.F (which
-// NormalizeClaimKey strips from claims keys when F <= firstDay), while never
-// restoring a reopened future Vt.F or overriding a NoSend exclusion.
+// claims_read=on preserves an already-started entry-level Vt.F (evaluated
+// against the entry's own earliest evidence day), never overwrites a finer
+// claims-derived Vt.T precision with a coarser e.Vt.P, never resurrects a
+// reopened future Vt.F on later or empty today values, never leaks a container
+// entry's own Vt.F, and never overrides a NoSend exclusion.
 func TestEntryToSettleRecordWithClaimsSourcePreservesStartedEntryVtF(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{}}
 
@@ -235,26 +237,203 @@ func TestEntryToSettleRecordWithClaimsSourcePreservesStartedEntryVtF(t *testing.
 	reopenedFuture.Vt = &entry.ValidTime{F: "2027-06-01", P: entry.VTPrecDay, B: entry.VTBasisStated}
 	st.Entries[reopenedFuture.ID] = reopenedFuture
 
+	makeCoarseStartDayEnd := func(id, startF, startP string) *entry.Entry {
+		e := synthClaimsEntry(t, id, "Synthetic coarse start with day-precision claims end.", []entry.Evidence{
+			{Source: "S1", Ref: "chats/" + id + "-a", Day: "2026-01-15", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement},
+			{Source: "S1", Ref: "chats/" + id + "-b", Day: "2026-01-20", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement},
+		}, []struct {
+			key  entry.ClaimKey
+			unit string
+			day  string
+			rows []entry.ClaimCoord
+		}{
+			{
+				key:  entry.ClaimKey{Ss: entry.ClaimStated, D: true},
+				unit: "chats/" + id + "-a", day: "2026-01-15",
+				rows: []entry.ClaimCoord{{S: "S1", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+			},
+			{
+				key:  entry.ClaimKey{Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{U: "2026-12-10"}},
+				unit: "chats/" + id + "-b", day: "2026-01-20",
+				rows: []entry.ClaimCoord{{S: "S1", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+			},
+		})
+		e.Kind = entry.KindState
+		e.Subject = "self"
+		e.Predicate = "career.employer"
+		e.Target = "Harbor Loom"
+		e.Vt = &entry.ValidTime{F: startF, P: startP, B: entry.VTBasisStated}
+		st.Entries[e.ID] = e
+		return e
+	}
+	yearStartDayEnd := makeCoarseStartDayEnd("synth-vt-year-f-day-t", "2024", entry.VTPrecYear)
+	monthStartDayEnd := makeCoarseStartDayEnd("synth-vt-month-f-day-t", "2024-06", entry.VTPrecMonth)
+
+	leafMember := &entry.Entry{
+		ID: "synth-vt-member-leaf", Facet: entry.Persona, Grain: entry.Action,
+		Kind: entry.KindState, Status: entry.Stable, Origin: entry.SelfReport,
+		Subject: "self", Predicate: "career.employer", Target: "Meadow Works",
+		Text:  "Synthetic member leaf without Vt",
+		First: "2026-12-05", Last: "2026-12-05",
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/synth-vt-member-leaf", Day: "2026-12-05",
+			Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+		}},
+	}
+	containerEntry := &entry.Entry{
+		ID: "synth-vt-container", Facet: entry.Persona, Grain: entry.Class,
+		Members: []string{leafMember.ID},
+		Kind:    entry.KindState, Status: entry.Stable, Origin: entry.SelfReport,
+		Subject: "self", Predicate: "career.employer", Target: "Meadow Works",
+		Text:  "Synthetic container with stale entry-level Vt.F",
+		First: "2026-12-05", Last: "2026-12-05",
+		Vt: &entry.ValidTime{F: "2024-06", P: entry.VTPrecMonth, B: entry.VTBasisStated},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/synth-vt-container", Day: "2026-12-05",
+			Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+		}},
+	}
+	st.Entries[leafMember.ID] = leafMember
+	st.Entries[containerEntry.ID] = containerEntry
+
+	noSendEntry := &entry.Entry{
+		ID: "synth-vt-nosend", Facet: entry.Persona, Grain: entry.Action,
+		Kind: entry.KindState, Status: entry.Stable, Origin: entry.SelfReport,
+		Subject: "self", Predicate: "career.employer", Target: "Pinewood Press",
+		Text:   "Synthetic globally excluded employer entry",
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		First:  "2026-12-01", Last: "2026-12-01",
+		Vt: &entry.ValidTime{F: "2024-06", P: entry.VTPrecMonth, B: entry.VTBasisStated},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/synth-vt-nosend", Day: "2026-12-01",
+			Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+		}},
+	}
+	st.Entries[noSendEntry.ID] = noSendEntry
+
 	src := BuildClaimsSource(st, ClaimsReadOn, nil, nil, true, nil, nil)
 
-	resStarted, ok := ResolveEntrySlot(started)
-	if !ok {
-		t.Fatal("ResolveEntrySlot failed on started")
-	}
-	recStarted, _ := EntryToSettleRecordWithClaimsSource(started, resStarted, "2026-12-14", ClaimsReadOn, src)
-	if recStarted.Vt == nil || recStarted.Vt.F != "2024-06" || recStarted.Vt.P != entry.VTPrecMonth || recStarted.Vt.B != entry.VTBasisStated {
-		t.Fatalf("already-started entry Vt.F must be preserved under claims_read=on, got %+v", recStarted.Vt)
-	}
+	t.Run("already-started entry Vt.F preserved at current and historical AsOf", func(t *testing.T) {
+		resStarted, ok := ResolveEntrySlot(started)
+		if !ok {
+			t.Fatal("ResolveEntrySlot failed on started")
+		}
+		recNow, _ := EntryToSettleRecordWithClaimsSource(started, resStarted, "2026-12-14", ClaimsReadOn, src)
+		if recNow.Vt == nil || recNow.Vt.F != "2024-06" || recNow.Vt.P != entry.VTPrecMonth || recNow.Vt.B != entry.VTBasisStated {
+			t.Fatalf("already-started entry Vt.F must be preserved under claims_read=on, got %+v", recNow.Vt)
+		}
+		recHist, _ := EntryToSettleRecordWithClaimsSource(started, resStarted, "2023-01-01", ClaimsReadOn, src)
+		if recHist.Vt == nil || recHist.Vt.F != "2024-06" {
+			t.Fatalf("historical AsOf must still preserve started Vt.F=2024-06, got %+v", recHist.Vt)
+		}
+		if settle.Valid(recHist.Vt, settle.TimePoint("2023-01-01")) {
+			t.Fatalf("historical AsOf 2023-01-01 must not treat Vt.F=2024-06 as active: vt=%+v", recHist.Vt)
+		}
+	})
 
-	resFuture, ok := ResolveEntrySlot(reopenedFuture)
-	if !ok {
-		t.Fatal("ResolveEntrySlot failed on reopenedFuture")
-	}
-	recFuture, _ := EntryToSettleRecordWithClaimsSource(reopenedFuture, resFuture, "2026-12-14", ClaimsReadOn, src)
-	if recFuture.Vt != nil {
-		t.Fatalf("reopened future Vt.F must not be restored under claims_read=on, got %+v", recFuture.Vt)
-	}
-	if !settle.Valid(recFuture.Vt, settle.TimePoint("2026-12-14")) {
-		t.Fatal("reopened future record must be valid at 2026-12-14")
-	}
+	t.Run("coarse entry Vt.P never overrides finer claims-derived Vt.T precision", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			e        *entry.Entry
+			wantF    string
+			checkDay string
+		}{
+			{"year start + day end at 2026-02-01", yearStartDayEnd, "2024", "2026-02-01"},
+			{"year start + day end at 2026-12-05", yearStartDayEnd, "2024", "2026-12-05"},
+			{"month start + day end at 2026-12-05", monthStartDayEnd, "2024-06", "2026-12-05"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				res, ok := ResolveEntrySlot(tc.e)
+				if !ok {
+					t.Fatal("ResolveEntrySlot failed")
+				}
+				rec, _ := EntryToSettleRecordWithClaimsSource(tc.e, res, tc.checkDay, ClaimsReadOn, src)
+				if rec.Vt == nil || rec.Vt.F != tc.wantF || rec.Vt.T != "2026-12-10" || rec.Vt.P != "" {
+					t.Fatalf("unexpected Vt = %+v, want F=%s T=2026-12-10 P=\"\"", rec.Vt, tc.wantF)
+				}
+				if !settle.Valid(rec.Vt, settle.TimePoint(tc.checkDay)) {
+					t.Fatalf("record must remain Valid at %s, got vt=%+v", tc.checkDay, rec.Vt)
+				}
+				if settle.Valid(rec.Vt, settle.TimePoint("2026-12-10")) {
+					t.Fatalf("record must expire at exclusive end 2026-12-10, got vt=%+v", rec.Vt)
+				}
+				if settle.Valid(rec.Vt, settle.TimePoint("2023-12-31")) {
+					t.Fatalf("record must not be valid before start %s, got vt=%+v", tc.wantF, rec.Vt)
+				}
+			})
+		}
+	})
+
+	t.Run("reopened future Vt.F never resurrects at later or empty today and never overrides newer value", func(t *testing.T) {
+		resFuture, ok := ResolveEntrySlot(reopenedFuture)
+		if !ok {
+			t.Fatal("ResolveEntrySlot failed on reopenedFuture")
+		}
+		for _, day := range []string{"2026-12-14", "2027-06-02", ""} {
+			recFuture, _ := EntryToSettleRecordWithClaimsSource(reopenedFuture, resFuture, day, ClaimsReadOn, src)
+			if recFuture.Vt != nil {
+				t.Fatalf("today=%q: reopened future Vt.F must not resurrect, got %+v", day, recFuture.Vt)
+			}
+			if day != "" && !settle.Valid(recFuture.Vt, settle.TimePoint(day)) {
+				t.Fatalf("today=%q: reopened future record must remain valid", day)
+			}
+		}
+		recFutureLater, _ := EntryToSettleRecordWithClaimsSource(reopenedFuture, resFuture, "2027-06-02", ClaimsReadOn, src)
+		newerRec := settle.Record{
+			ID: "synth-vt-newer-2027-01", Slot: resFuture.Slot, Value: "Alder Studio", Kind: entry.KindState,
+			Evs: []entry.Evidence{{
+				Source: entry.SrcAssistant, Ref: "chats/synth-rf-newer", Day: "2027-01-15",
+				Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+				Authority: entry.AuthDirectSelfStatement, Chg: true,
+			}},
+		}
+		dec := settle.Settle(settle.Input{
+			Slot:    resFuture.Slot,
+			Spec:    resFuture.Spec,
+			Records: []settle.Record{recFutureLater, newerRec},
+			AsOf:    "2027-06-02",
+		})
+		if len(dec.Current) != 1 || dec.Current[0].RecordID != newerRec.ID {
+			t.Fatalf("reopened future entry must not time-warp ahead of 2027-01 value: current=%+v closed=%+v", dec.Current, dec.Closed)
+		}
+	})
+
+	t.Run("member container never leaks its own stale entry-level Vt.F", func(t *testing.T) {
+		if !settle.EntryIsMemberContainer(containerEntry) {
+			t.Fatal("precondition failed: containerEntry must satisfy EntryIsMemberContainer")
+		}
+		resCls, ok := ResolveEntrySlot(containerEntry)
+		if !ok {
+			t.Fatal("ResolveEntrySlot failed on containerEntry")
+		}
+		recCls, _ := EntryToSettleRecordWithClaimsSource(containerEntry, resCls, "2026-12-14", ClaimsReadOn, src)
+		if recCls.Vt != nil {
+			t.Fatalf("container entry must not leak its own Vt.F, got %+v", recCls.Vt)
+		}
+	})
+
+	t.Run("NoSend excluded-everywhere entry never restores e.Vt.F", func(t *testing.T) {
+		corrEv := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
+			Group: noSendEntry.ID, Dimension: settle.CorrectionDimensionPlace, All: true,
+			By:    settle.ApplicabilityByUser,
+			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/synth-vt-nosend", Day: "2026-12-02", N: 1},
+		})
+		corrLog := []settle.ApplicabilityLogEvent{corrEv}
+		corrIdx := settle.NewApplicabilityCorrectionIndex(corrLog)
+		srcNoSend := BuildClaimsSource(st, ClaimsReadOn, corrLog, corrIdx, true, nil, nil)
+
+		resNoSend, ok := ResolveEntrySlot(noSendEntry)
+		if !ok {
+			t.Fatal("ResolveEntrySlot failed on noSendEntry")
+		}
+		recNoSend, _ := EntryToSettleRecordWithClaimsSource(noSendEntry, resNoSend, "2026-12-14", ClaimsReadOn, srcNoSend)
+		if recNoSend.Vt == nil || recNoSend.Vt.F != "" || recNoSend.Vt.T != "2026-12-14" {
+			t.Fatalf("NoSend entry must keep only exclusive end T=2026-12-14 without Vt.F, got %+v", recNoSend.Vt)
+		}
+		if settle.Valid(recNoSend.Vt, settle.TimePoint("2026-12-14")) {
+			t.Fatalf("NoSend entry must not be valid at today: %+v", recNoSend.Vt)
+		}
+	})
 }
