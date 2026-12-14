@@ -389,8 +389,8 @@ func validFacet(s string) bool {
 	return true
 }
 
-// validSpace matches spaceRe (`^[a-z0-9][a-z0-9-]{0,63}$`) with a pure ASCII byte scan.
-func validSpace(s string) bool {
+// isValidSpace matches spaceRe (`^[a-z0-9][a-z0-9-]{0,63}$`) with a pure ASCII byte scan.
+func isValidSpace(s string) bool {
 	n := len(s)
 	if n == 0 || n > 64 {
 		return false
@@ -3418,7 +3418,7 @@ func clipDay(ts string) string {
 
 func validSpace(space string) string {
 	space = strings.TrimSpace(space)
-	if spaceRe.MatchString(space) {
+	if isValidSpace(space) {
 		return space
 	}
 	return ""
@@ -4712,7 +4712,7 @@ func entryOfWithCtx(st *store.State, it item, renderCtx *pageRenderCtx) Entry {
 		x.Facet = f
 	}
 	cats, space, _ := Tags(st, e)
-	if validSpace(space) {
+	if isValidSpace(space) {
 		x.OriginSpace = space
 	}
 	x.Categories = cats[:min(len(cats), MaxCats)]

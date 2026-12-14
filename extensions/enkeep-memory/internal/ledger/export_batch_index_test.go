@@ -51,8 +51,8 @@ func buildParityFixture() (*State, *store.State, string) {
 		Last:      "2026-12-09",
 		Evidence:  []entry.Evidence{
 			{Source: entry.SrcChat, Ref: "chats/bench-1", Day: "2026-11-05", Who: entry.WhoSelf, Quote: "Check nozzle pressure first"},
-			{Source: entry.SrcMail, Ref: "mail/nursery-2", Day: "2026-11-19", Who: entry.WhoSelf, Quote: "Do not mist without checking pressure"},
-			{Source: entry.SrcDoc, Ref: "docs/shed-3", Day: "2026-12-03", Who: entry.WhoSelf, Quote: "Always check pressure before misting"},
+			{Source: entry.SrcAsk, Ref: "mail/nursery-2", Day: "2026-11-19", Who: entry.WhoSelf, Quote: "Do not mist without checking pressure"},
+			{Source: entry.SrcChat, Ref: "docs/shed-3", Day: "2026-12-03", Who: entry.WhoSelf, Quote: "Always check pressure before misting"},
 		},
 	}
 	st.Entries["e-core-profile"] = &entry.Entry{
@@ -67,8 +67,8 @@ func buildParityFixture() (*State, *store.State, string) {
 		Last:      "2026-12-05",
 		Evidence:  []entry.Evidence{
 			{Source: entry.SrcChat, Ref: "chats/notes-1", Day: "2026-11-02", Who: entry.WhoSelf, Quote: "I keep hand-drawn botanical notebooks"},
-			{Source: entry.SrcMail, Ref: "mail/notes-2", Day: "2026-11-16", Who: entry.WhoSelf, Quote: "Hand-drawn notebooks suit me best"},
-			{Source: entry.SrcDoc, Ref: "docs/notes-3", Day: "2026-12-05", Who: entry.WhoSelf, Quote: "Prefer paper notebooks to spreadsheets"},
+			{Source: entry.SrcAsk, Ref: "mail/notes-2", Day: "2026-11-16", Who: entry.WhoSelf, Quote: "Hand-drawn notebooks suit me best"},
+			{Source: entry.SrcChat, Ref: "docs/notes-3", Day: "2026-12-05", Who: entry.WhoSelf, Quote: "Prefer paper notebooks to spreadsheets"},
 		},
 	}
 	st.Entries["e-workflow-stale"] = &entry.Entry{
@@ -83,8 +83,8 @@ func buildParityFixture() (*State, *store.State, string) {
 		Last:      "2026-09-10",
 		Evidence:  []entry.Evidence{
 			{Source: entry.SrcChat, Ref: "chats/lib-1", Day: "2026-08-05", Who: entry.WhoSelf, Quote: "Sort by call number first"},
-			{Source: entry.SrcMail, Ref: "mail/lib-2", Day: "2026-08-20", Who: entry.WhoSelf, Quote: "Always sort returned books first"},
-			{Source: entry.SrcDoc, Ref: "docs/lib-3", Day: "2026-09-10", Who: entry.WhoSelf, Quote: "Sort call numbers before shelving"},
+			{Source: entry.SrcAsk, Ref: "mail/lib-2", Day: "2026-08-20", Who: entry.WhoSelf, Quote: "Always sort returned books first"},
+			{Source: entry.SrcChat, Ref: "docs/lib-3", Day: "2026-09-10", Who: entry.WhoSelf, Quote: "Sort call numbers before shelving"},
 		},
 	}
 	st.Entries["e-env-proc"] = &entry.Entry{
@@ -154,14 +154,14 @@ func buildParityFixture() (*State, *store.State, string) {
 		Text: "Keep herb drying racks shaded from midday sun", Domain: entry.Life,
 		Evidence: []entry.Evidence{
 			{Source: entry.SrcChat, Ref: "chats/herbs-1", Day: "2026-11-04", Who: entry.WhoSelf, Quote: "Keep herb racks shaded"},
-			{Source: entry.SrcMail, Ref: "mail/herbs-2", Day: "2026-11-18", Who: entry.WhoSelf, Quote: "Never dry herbs in direct sun"},
+			{Source: entry.SrcAsk, Ref: "mail/herbs-2", Day: "2026-11-18", Who: entry.WhoSelf, Quote: "Never dry herbs in direct sun"},
 		},
 	}
 	st.Entries["e-v07-leaf-2"] = &entry.Entry{
 		ID: "e-v07-leaf-2", Facet: entry.Interaction, Grain: entry.Action, Status: entry.Stable, Origin: entry.Behavior,
 		Text: "Rotate herb drying racks daily for even airflow", Domain: entry.Work,
 		Evidence: []entry.Evidence{
-			{Source: entry.SrcDoc, Ref: "docs/herbs-3", Day: "2026-12-02", Who: entry.WhoSelf, Quote: "Rotate drying racks in shade"},
+			{Source: entry.SrcChat, Ref: "docs/herbs-3", Day: "2026-12-02", Who: entry.WhoSelf, Quote: "Rotate drying racks in shade"},
 		},
 	}
 	st.Entries["e-v07-class"] = &entry.Entry{

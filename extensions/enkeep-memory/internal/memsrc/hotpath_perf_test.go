@@ -206,8 +206,8 @@ func TestHotPathHelperEquivalence(t *testing.T) {
 		if validFacet(s) != facetRe.MatchString(s) {
 			t.Fatalf("validFacet(%q) = %t, want %t", s, validFacet(s), facetRe.MatchString(s))
 		}
-		if validSpace(s) != spaceRe.MatchString(s) {
-			t.Fatalf("validSpace(%q) = %t, want %t", s, validSpace(s), spaceRe.MatchString(s))
+		if isValidSpace(s) != spaceRe.MatchString(s) {
+			t.Fatalf("isValidSpace(%q) = %t, want %t", s, isValidSpace(s), spaceRe.MatchString(s))
 		}
 	}
 
