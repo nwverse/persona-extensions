@@ -251,10 +251,10 @@ func estimateEntryCacheBytes(e *entry.Entry) int {
 		n += 16 + len(s)
 	}
 	for _, sc := range e.Scopes {
-		n += 48 + len(sc.Kind) + len(sc.Name) + len(sc.Origin)
+		n += 32 + len(sc.Kind) + len(sc.Name)
 	}
 	for _, c := range e.Categories {
-		n += 48 + len(c.Name) + len(c.By) + len(c.At)
+		n += 32 + len(c.Name) + len(c.By)
 	}
 	for _, s := range e.CatsRemoved {
 		n += 16 + len(s)

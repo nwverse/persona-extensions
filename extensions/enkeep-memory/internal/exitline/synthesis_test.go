@@ -277,7 +277,7 @@ func TestSynthesisEvalCacheOnlyCachesContextIndependentDecisions(t *testing.T) {
 	coldCycleA := makeEntry("synth-se-cold-cycle-a", entry.Retired, "", "")
 	coldCycleA.Members = []string{"synth-se-cold-cycle-b"}
 
-	hotContainer := &entry.Entry{
+	hotContainerOK := &entry.Entry{
 		ID:      "synth-se-hot-cont",
 		Facet:   entry.Workflow,
 		Kind:    entry.KindRule,
@@ -288,12 +288,11 @@ func TestSynthesisEvalCacheOnlyCachesContextIndependentDecisions(t *testing.T) {
 		First:   oldDay,
 		Last:    asOf,
 		Count:   3,
-		Members: []string{coldLive.ID, coldExpired.ID, coldDead.ID, coldMergedToCold.ID, coldMergedToHot.ID, coldCycleA.ID, "synth-se-dangling"},
+		Members: []string{coldLive.ID, coldDead.ID, coldMergedToCold.ID, coldMergedToHot.ID, coldCycleA.ID, "synth-se-dangling"},
 		MemberSummary: &entry.MemberSummary{
 			ColdClaimsVersion: entry.ColdClaimsSummaryVersion,
 			ColdClaims: []entry.ColdClaimMember{
 				{ID: coldLive.ID, Groups: coldLive.Claims.G},
-				{ID: coldExpired.ID, Groups: coldExpired.Claims.G},
 				{ID: coldDead.ID, Dead: true},
 				{ID: coldLive.ID, RefID: coldMergedToCold.ID, Groups: coldLive.Claims.G},
 				{ID: hotTarget.ID, RefID: coldMergedToHot.ID, HotRefID: hotTarget.ID},
@@ -301,22 +300,44 @@ func TestSynthesisEvalCacheOnlyCachesContextIndependentDecisions(t *testing.T) {
 			},
 		},
 	}
+	hotContainerExpired := &entry.Entry{
+		ID:      "synth-se-hot-cont-exp",
+		Facet:   entry.Workflow,
+		Kind:    entry.KindRule,
+		Grain:   entry.Class,
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Text:    "Synthetic ready expired container",
+		First:   oldDay,
+		Last:    asOf,
+		Count:   3,
+		Members: []string{coldLive.ID, coldExpired.ID},
+		MemberSummary: &entry.MemberSummary{
+			ColdClaimsVersion: entry.ColdClaimsSummaryVersion,
+			ColdClaims: []entry.ColdClaimMember{
+				{ID: coldLive.ID, Groups: coldLive.Claims.G},
+				{ID: coldExpired.ID, Groups: coldExpired.Claims.G},
+			},
+		},
+	}
 
 	hotEntries := map[string]*entry.Entry{
-		hotTarget.ID:     hotTarget,
-		hotDeadTarget.ID: hotDeadTarget,
-		hotContainer.ID:  hotContainer,
+		hotTarget.ID:           hotTarget,
+		hotDeadTarget.ID:       hotDeadTarget,
+		hotContainerOK.ID:      hotContainerOK,
+		hotContainerExpired.ID: hotContainerExpired,
 	}
 	allEntries := map[string]*entry.Entry{
-		hotTarget.ID:        hotTarget,
-		hotDeadTarget.ID:    hotDeadTarget,
-		hotContainer.ID:     hotContainer,
-		coldLive.ID:         coldLive,
-		coldExpired.ID:      coldExpired,
-		coldDead.ID:         coldDead,
-		coldMergedToCold.ID: coldMergedToCold,
-		coldMergedToHot.ID:  coldMergedToHot,
-		coldCycleA.ID:       coldCycleA,
+		hotTarget.ID:           hotTarget,
+		hotDeadTarget.ID:       hotDeadTarget,
+		hotContainerOK.ID:      hotContainerOK,
+		hotContainerExpired.ID: hotContainerExpired,
+		coldLive.ID:            coldLive,
+		coldExpired.ID:         coldExpired,
+		coldDead.ID:            coldDead,
+		coldMergedToCold.ID:    coldMergedToCold,
+		coldMergedToHot.ID:     coldMergedToHot,
+		coldCycleA.ID:          coldCycleA,
 	}
 
 	readySrc := &ClaimsSource{
@@ -337,11 +358,11 @@ func TestSynthesisEvalCacheOnlyCachesContextIndependentDecisions(t *testing.T) {
 	specs := []SynthesisSourceSpec{
 		{
 			ItemID:    "ov:container-ok",
-			SourceIDs: []string{hotContainer.ID, coldLive.ID, coldDead.ID, coldMergedToCold.ID, coldMergedToHot.ID, coldCycleA.ID, "synth-se-dangling"},
+			SourceIDs: []string{hotContainerOK.ID, coldLive.ID, coldDead.ID, coldMergedToCold.ID, coldMergedToHot.ID, coldCycleA.ID, "synth-se-dangling"},
 		},
 		{
 			ItemID:    "ov:container-expired",
-			SourceIDs: []string{hotContainer.ID, coldLive.ID, coldExpired.ID},
+			SourceIDs: []string{hotContainerExpired.ID, coldLive.ID, coldExpired.ID},
 		},
 		{
 			ItemID:    "ov:standalone-cold-live",
@@ -391,8 +412,8 @@ func TestSynthesisEvalCacheOnlyCachesContextIndependentDecisions(t *testing.T) {
 	if !ok || reason != "" {
 		t.Fatalf("container-ok ready check = (%v, %q), want (true, \"\")", ok, reason)
 	}
-	if _, cached := isoCache.entries[hotContainer.ID]; !cached {
-		t.Fatalf("expected hot container %q to be cached via HotLookup", hotContainer.ID)
+	if _, cached := isoCache.entries[hotContainerOK.ID]; !cached {
+		t.Fatalf("expected hot container %q to be cached via HotLookup", hotContainerOK.ID)
 	}
 	for _, projID := range []string{coldLive.ID, coldDead.ID, coldMergedToCold.ID, coldMergedToHot.ID, coldCycleA.ID, "synth-se-dangling"} {
 		if _, cached := isoCache.entries[projID]; cached {

@@ -407,7 +407,7 @@ func TestProfileItemsSinglePassZeroSyntheticColdLookupAndParity(t *testing.T) {
 }
 
 // TestCheckSynthesisSourcesRealRetierBoundaryParity verifies end-to-end on a
-// real store.Retier cold snapshot (with RefID != ID merged chains, Dead cold
+// synthetic store.Retier cold fixture (with RefID != ID merged chains, Dead cold
 // members, mutual CycleRef cold containers, HotRefID merges into hot entries,
 // and dangling members) that CheckSynthesisSources via ready ColdClaims +
 // shared SynthesisEvalCache matches HotLookup==nil direct lookup on every
