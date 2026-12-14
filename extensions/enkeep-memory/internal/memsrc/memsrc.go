@@ -1981,6 +1981,9 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 				goto done
 			}
 		}
+		if remaining := limit - len(res.Entries); remaining > 0 && wireState != nil && wireState.lazy != nil {
+			wireState.lazy.prefetchPageWindow(ctx, 0, view.baseEnd, view.promotedIDs, remaining+1, ensurePageReadCache)
+		}
 		for i := 0; i < view.baseEnd; i++ {
 			if ctx != nil {
 				if err := ctx.Err(); err != nil {
@@ -2001,6 +2004,9 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 		}
 	} else {
 		startBase := sort.Search(view.baseEnd, func(i int) bool { return before(*from, base.items[i].key()) })
+		if wireState != nil && wireState.lazy != nil {
+			wireState.lazy.prefetchPageWindow(ctx, startBase, view.baseEnd, view.promotedIDs, limit+1, ensurePageReadCache)
+		}
 		for i := startBase; i < view.baseEnd; i++ {
 			if ctx != nil {
 				if err := ctx.Err(); err != nil {
@@ -2807,7 +2813,24 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 		if active {
 			flags |= compactActive
 		}
-		cx := &compactExtra{x: *it.x, last: it.last, backingIDs: it.backingIDs}
+		x := *it.x
+		if cap(x.Categories) > len(x.Categories) {
+			cp := make([]string, len(x.Categories))
+			copy(cp, x.Categories)
+			x.Categories = cp
+		}
+		if cap(x.Subjects) > len(x.Subjects) {
+			cp := make([]string, len(x.Subjects))
+			copy(cp, x.Subjects)
+			x.Subjects = cp
+		}
+		backing := it.backingIDs
+		if cap(backing) > len(backing) {
+			cp := make([]string, len(backing))
+			copy(cp, backing)
+			backing = cp
+		}
+		cx := &compactExtra{x: x, last: it.last, backingIDs: backing}
 		items = append(items, compactItem{cx: cx, rank: int32(it.rank), flags: flags})
 		return true
 	}
@@ -2922,6 +2945,11 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 		trimmed := make([]compactItem, len(items))
 		copy(trimmed, items)
 		items = trimmed
+	}
+	if cap(profileIDs) > len(profileIDs) {
+		trimmed := make([]string, len(profileIDs))
+		copy(trimmed, profileIDs)
+		profileIDs = trimmed
 	}
 	var renderIdx *sharedPageRenderIndex
 	if len(st.Entries) > smallStateFingerprintMax {

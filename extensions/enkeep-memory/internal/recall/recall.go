@@ -302,7 +302,7 @@ func namesWithSkeleton(st *store.State, idx *skeletonIdx, e *entry.Entry) []stri
 			out = append(out, clean)
 		}
 		if idx != nil && q != "" {
-			for _, id := range idx.byNorm[q] {
+			for _, id := range idx.byNormIDs(q) {
 				if cn := graphNodeName(idx.g, id); cn != "" {
 					if cq := norm.Q(cn); cq != "" && !seen[cq] {
 						seen[cq] = true
@@ -934,7 +934,7 @@ func cleanEntityRefWithSkeleton(st *store.State, skel *skeletonIdx, raw string) 
 	}
 	clean := graph.CanonicalName(raw, "")
 	if skel != nil && clean != "" {
-		if ids := skel.byNorm[norm.Q(clean)]; len(ids) == 1 {
+		if ids := skel.byNormIDs(norm.Q(clean)); len(ids) == 1 {
 			if cn := graphNodeName(skel.g, ids[0]); cn != "" {
 				return cn
 			}
@@ -1456,13 +1456,14 @@ func expandEntitiesWithIndex(idx *Index, q Query, qq string, words []string, tod
 
 		// 1. Structural skeleton edges from st.Graph.
 		if skel != nil && ent.nodeID != "" {
+			edges := skel.adjEdges(ent.nodeID)
 			inDeps := 0
-			for _, ae := range skel.adj[ent.nodeID] {
+			for _, ae := range edges {
 				if ae.edge.Predicate == "depends_on" && ent.norms[norm.Q(ae.edge.To)] && !ent.norms[norm.Q(ae.edge.From)] {
 					inDeps++
 				}
 			}
-			for _, ae := range skel.adj[ent.nodeID] {
+			for _, ae := range edges {
 				if inDeps > 2 && ae.edge.Predicate == "depends_on" && ent.norms[norm.Q(ae.edge.To)] && !ent.norms[norm.Q(ae.edge.From)] {
 					continue
 				}

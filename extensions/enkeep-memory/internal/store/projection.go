@@ -152,6 +152,18 @@ func (s *State) InternStrings() {
 		p.Evidence = internStoreEvidence(p.Evidence)
 	}
 	s.Applied = compactNonNilSlice(s.Applied)
+	for _, ap := range s.Applied {
+		if ap == nil {
+			continue
+		}
+		ap.Run = internStr(ap.Run)
+		ap.Kind = internStr(ap.Kind)
+		ap.Entity = internStr(ap.Entity)
+		ap.Before = compactNonNilSlice(ap.Before)
+		ap.After = compactNonNilSlice(ap.After)
+		ap.Update = compactNonNilSlice(ap.Update)
+		ap.Free = compactSlice(ap.Free)
+	}
 	s.Runs = compactNonNilSlice(s.Runs)
 	for _, r := range s.Runs {
 		if r == nil {
@@ -274,6 +286,125 @@ func (s *State) InternStrings() {
 		g.Merges = compactNonNilSlice(g.Merges)
 	}
 
+	for _, d := range s.Done {
+		internDone(d)
+	}
+	for _, tg := range s.Triage {
+		if tg == nil {
+			continue
+		}
+		tg.Chat = internStr(tg.Chat)
+		tg.Admit = internStr(tg.Admit)
+		tg.Category = internStr(tg.Category)
+	}
+	for k, v := range s.Samples {
+		s.Samples[k] = compactNonNilSlice(v)
+	}
+	for _, hr := range s.SessionHistory {
+		if hr == nil {
+			continue
+		}
+		hr.Gaps = compactSlice(hr.Gaps)
+		for i := range hr.Gaps {
+			hr.Gaps[i].Machine = internStr(hr.Gaps[i].Machine)
+			hr.Gaps[i].Source = internStr(hr.Gaps[i].Source)
+			hr.Gaps[i].Runtime = internStr(hr.Gaps[i].Runtime)
+			hr.Gaps[i].Reason = internStr(hr.Gaps[i].Reason)
+		}
+	}
+	for _, ss := range s.SeenSessions {
+		if ss == nil {
+			continue
+		}
+		ss.Agent = internStr(ss.Agent)
+		ss.Project = internStr(ss.Project)
+		ss.First = internStr(ss.First)
+		ss.Last = internStr(ss.Last)
+		ss.SessionClass = entry.SessionClass(internStr(string(ss.SessionClass)))
+		ss.EmptyReason = internStr(ss.EmptyReason)
+		ss.Cwd = internStr(ss.Cwd)
+		ss.FirstMsgOrigin = internStr(ss.FirstMsgOrigin)
+		ss.FirstMsgRelay = internStr(ss.FirstMsgRelay)
+		ss.SessionClassReason = internStr(ss.SessionClassReason)
+	}
+	for _, j := range s.Judgements {
+		if j == nil {
+			continue
+		}
+		j.Dimension = internStr(j.Dimension)
+		j.Confidence = internStr(j.Confidence)
+		j.Chat = internStr(j.Chat)
+		j.Day = internStr(j.Day)
+		j.Pattern = internStr(j.Pattern)
+		j.Counter = internStr(j.Counter)
+		j.Filed = internStr(j.Filed)
+		j.Prompt = internStr(j.Prompt)
+		j.Ruleset = internStr(j.Ruleset)
+		j.Evidence = internStoreEvidence(j.Evidence)
+		j.Flags = compactSlice(j.Flags)
+		for i := range j.Flags {
+			j.Flags[i] = internStr(j.Flags[i])
+		}
+	}
+	for _, r := range s.Rules {
+		if r == nil {
+			continue
+		}
+		r.Scope = internStr(r.Scope)
+		r.Status = internStr(r.Status)
+		r.FirstSeen = internStr(r.FirstSeen)
+		r.LastSeen = internStr(r.LastSeen)
+		r.Evidence = internStoreEvidence(r.Evidence)
+		r.Days = compactNonNilSlice(r.Days)
+		for i := range r.Days {
+			r.Days[i] = internStr(r.Days[i])
+		}
+		r.Flags = compactSlice(r.Flags)
+		for i := range r.Flags {
+			r.Flags[i] = internStr(r.Flags[i])
+		}
+	}
+	for _, p := range s.Patterns {
+		if p == nil {
+			continue
+		}
+		p.Dimension = internStr(p.Dimension)
+		p.Status = internStr(p.Status)
+		p.Trait = internStr(p.Trait)
+		p.FirstSeen = internStr(p.FirstSeen)
+		p.LastSeen = internStr(p.LastSeen)
+		p.Members = compactSlice(p.Members)
+		p.Days = compactSlice(p.Days)
+		for i := range p.Days {
+			p.Days[i] = internStr(p.Days[i])
+		}
+		p.Weeks = compactSlice(p.Weeks)
+		for i := range p.Weeks {
+			p.Weeks[i] = internStr(p.Weeks[i])
+		}
+		p.Chats = compactSlice(p.Chats)
+		for i := range p.Chats {
+			p.Chats[i] = internStr(p.Chats[i])
+		}
+		p.Counters = compactSlice(p.Counters)
+		p.Prior = compactSlice(p.Prior)
+		for i := range p.Prior {
+			p.Prior[i].Chat = internStr(p.Prior[i].Chat)
+			p.Prior[i].Day = internStr(p.Prior[i].Day)
+			p.Prior[i].Speaker = internStr(p.Prior[i].Speaker)
+			p.Prior[i].Role = internStr(p.Prior[i].Role)
+		}
+	}
+	for _, tr := range s.Traits {
+		if tr == nil {
+			continue
+		}
+		tr.Status = internStr(tr.Status)
+		tr.FirstSeen = internStr(tr.FirstSeen)
+		tr.LastSeen = internStr(tr.LastSeen)
+		tr.Patterns = compactSlice(tr.Patterns)
+		tr.Open = compactSlice(tr.Open)
+	}
 	for _, d := range s.Digests {
 		internDigest(d)
 	}
@@ -817,6 +948,22 @@ func cloneGraph(g *Graph) *Graph {
 		}
 	}
 	return out
+}
+
+// internDone interns a ledger Done record's repeated strings and compacts its Shown slice
+// (used by both streaming decode and InternStrings idempotently).
+func internDone(d *Done) {
+	if d == nil {
+		return
+	}
+	d.Step = internStr(d.Step)
+	d.Chat = internStr(d.Chat)
+	d.Day = internStr(d.Day)
+	d.Prompt = internStr(d.Prompt)
+	d.Ruleset = internStr(d.Ruleset)
+	d.Part = internStr(d.Part)
+	d.Tier = internStr(d.Tier)
+	d.Shown = compactSlice(d.Shown)
 }
 
 // internDigest interns a digest's strings and compacts its slices (InternStrings, and the streaming decode per digest).

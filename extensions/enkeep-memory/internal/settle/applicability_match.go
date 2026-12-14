@@ -485,9 +485,16 @@ func cloneCitations(cs []Citation) []Citation {
 	return out
 }
 
+// mainRootPersonaOnly is an immutable shared map for the common single-system
+// Persona main-root case so hot folding avoids per-group map allocations.
+var mainRootPersonaOnly = map[string]bool{SystemPersona: true}
+
 func mainRootSystemSet(systems []string) map[string]bool {
 	if len(systems) == 0 {
 		return nil
+	}
+	if len(systems) == 1 && normCoord(systems[0]) == SystemPersona {
+		return mainRootPersonaOnly
 	}
 	out := make(map[string]bool, len(systems))
 	for _, s := range systems {

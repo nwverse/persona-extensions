@@ -485,6 +485,11 @@ func (a *app) cachedPersonPortraits(st *store.State, key personPortraitsCacheKey
 		a.memCacheMu.RUnlock()
 
 		items := exportPersonPortraitsFromStateWithClaims(st, key.today, key.focusLimit, key.lang, key.dualChannel, claimsIn, nil)
+		if cap(items) > len(items) {
+			trimmed := make([]entry.PersonPortraitExport, len(items))
+			copy(trimmed, items)
+			items = trimmed
+		}
 
 		a.memCacheMu.Lock()
 		// Store only if no invalidation occurred while building.
@@ -951,6 +956,11 @@ func (a *app) buildExtrasWithSnapshots(st *store.State, includeAllLedger bool, a
 		}
 		if len(tombstones) > 0 {
 			extras = append(extras, memsrc.LineageTombstoneExtras(tombstones)...)
+		}
+		if cap(extras) > len(extras) {
+			trimmed := make([]memsrc.Extra, len(extras))
+			copy(trimmed, extras)
+			extras = trimmed
 		}
 
 		a.memCacheMu.Lock()

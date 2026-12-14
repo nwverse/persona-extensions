@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"hash/fnv"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -601,6 +603,12 @@ type WireFoldOptions struct {
 	// UnifiedLine reports whether the caller already formats per-group deadlines
 	// through exitline (so the non-unified deadlines clause append does not run).
 	UnifiedLine bool
+
+	// skipFoldCache bypasses ClaimsReadCache.FoldForWireWithHit (and its SHA-256
+	// reading hash + cache clone) for unique per-slot lazy resolutions whose
+	// folded output is cached directly on the slot, while keeping container
+	// ReadingFromEntriesResolved caching intact on Source.ReadCache.
+	skipFoldCache bool
 }
 
 // WireFoldResult is the output of folding one entry or reading for wire delivery.
@@ -721,7 +729,13 @@ func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []se
 			audit.addUnreadable(r.Fallback)
 		}
 	}
-	w := memsrcFoldForWire(opts.Source, id, r, corrections, opts.Now, opts.HubReincluded)
+	var w settle.WireApplicability
+	if opts.skipFoldCache {
+		recordFoldForWire(1)
+		w = settle.FoldForWire(r, corrections, opts.Now, opts.HubReincluded)
+	} else {
+		w = memsrcFoldForWire(opts.Source, id, r, corrections, opts.Now, opts.HubReincluded)
+	}
 	exclDropUserGrade := false
 	if !w.NoSend && len(w.Violations) == 0 && slices.Contains(w.Inexact, settle.FoldInexactExclusionDrop) {
 		exclDropUserGrade = droppedPlaceExclusionIsUserGrade(r, corrections, opts, w)
@@ -1588,6 +1602,17 @@ func (ws *wirePoolState) finish() {
 	if !ws.basePopulated && ws.lazy == nil {
 		ws.baseTriples = nil
 		ws.baseRef = nil
+	} else if len(ws.baseTriples) > 0 {
+		ws.baseTriples = slices.Clip(ws.baseTriples)
+	}
+	if len(ws.audit.NoSendIDs) > 0 {
+		ws.audit.NoSendIDs = slices.Clip(ws.audit.NoSendIDs)
+	}
+	if len(ws.audit.AlignedNoSendIDs) > 0 {
+		ws.audit.AlignedNoSendIDs = slices.Clip(ws.audit.AlignedNoSendIDs)
+	}
+	if len(ws.audit.UserExclusionsOver32IDs) > 0 {
+		ws.audit.UserExclusionsOver32IDs = slices.Clip(ws.audit.UserExclusionsOver32IDs)
 	}
 }
 
@@ -2194,7 +2219,13 @@ func evalWirePoolUnavailableFallbackToAudit(id string, rr exitline.ResolvedReadi
 		audit.recordNoSend(id, string(settle.HideExpired))
 		return true
 	}
-	w := memsrcFoldForWire(effSrc, id, rr.Reading, rr.Corrections, opts.Now, opts.HubReincluded)
+	var w settle.WireApplicability
+	if opts.skipFoldCache {
+		recordFoldForWire(1)
+		w = settle.FoldForWire(rr.Reading, rr.Corrections, opts.Now, opts.HubReincluded)
+	} else {
+		w = memsrcFoldForWire(effSrc, id, rr.Reading, rr.Corrections, opts.Now, opts.HubReincluded)
+	}
 	if w.NoSend {
 		reason := w.NoSendReason
 		if reason == "" {
@@ -2370,6 +2401,7 @@ func (f *fusedRecallLazy) resolveWireOnly(slotIdx int, pageCache *exitline.Claim
 	id := ci.id()
 	localEffSrc := attachPageReadCache(f.effSrc, pageCache)
 	localWireOpts := f.wireOpts
+	localWireOpts.skipFoldCache = true
 	if f.wireOpts.Source == f.effSrc {
 		localWireOpts.Source = localEffSrc
 	} else {
@@ -2445,6 +2477,7 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 	id := ci.id()
 	localEffSrc := attachPageReadCache(f.effSrc, pageCache)
 	localWireOpts := f.wireOpts
+	localWireOpts.skipFoldCache = true
 	if f.wireOpts.Source == f.effSrc {
 		localWireOpts.Source = localEffSrc
 	} else {
@@ -2466,6 +2499,10 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 	)
 
 	if wantWire && wantUnified && f.canFuseBase && ci.cx == nil && ci.e != nil && ci.e.Live() {
+		// Unique recall slot results are cached directly on the slot and rawFold is
+		// passed straight into unified formatting below, so bypass fold-cache SHA-256
+		// hashing while keeping container ReadingFromEntriesResolved caching on localEffSrc.
+		localWireOpts.skipFoldCache = true
 		live := []*entry.Entry{ci.e}
 		rr := memsrcReadingFromEntriesResolved(localEffSrc, ci.e.ID, live, localWireOpts.Base.claimsContext(ci.e.ID))
 		var res WireFoldResult
@@ -2498,6 +2535,7 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 				it.SideBySideNote = localEffSrc.SideBySideNoteFor(ci.e.ID, nil, localUOpts.Lang)
 			}
 			uOpts := localUOpts
+			uOpts.ReadCache = nil
 			useWireFold := f.canReuseFoldBase && rawFold != nil && (localUOpts.HubReincluded == localWireOpts.HubReincluded || len(rr.Corrections) == 0)
 			if useWireFold {
 				folded := *rawFold
@@ -2509,6 +2547,9 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 		}
 	} else {
 		if wantWire {
+			if !wantUnified {
+				localWireOpts.skipFoldCache = true
+			}
 			var backingIDs []string
 			if ci.cx != nil {
 				backingIDs = ci.cx.backingIDs
@@ -2531,7 +2572,11 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 				if f.hasPairs && localEffSrc != nil {
 					it.SideBySideNote = localEffSrc.SideBySideNoteFor(ci.e.ID, nil, localUOpts.Lang)
 				}
-				unifiedView = formatUnifiedSlotView(ci.e, it, localUOpts, f.enrichAppSubjects)
+				uOpts := localUOpts
+				if !wantWire {
+					uOpts.ReadCache = nil
+				}
+				unifiedView = formatUnifiedSlotView(ci.e, it, uOpts, f.enrichAppSubjects)
 			}
 		}
 	}
@@ -2544,6 +2589,76 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 		f.meta.commitSlotViewLocked(slotIdx, unifiedView, &f.suffixIdx, &f.projIdx, &f.strIntern)
 	}
 	f.mu.Unlock()
+}
+
+// prefetchPageWindow resolves pending recall slots within the current page's
+// bounded candidate window [start, end) (at most maxSlots non-promoted entries)
+// using up to min(4, GOMAXPROCS) workers so first-visit pagination parallelizes
+// independent slot folds without eagerly expanding unvisited pages.
+func (f *fusedRecallLazy) prefetchPageWindow(ctx context.Context, start, end int, promotedIDs map[string]bool, maxSlots int, ensurePageCache func() *exitline.ClaimsReadCache) {
+	if f == nil || maxSlots <= 1 || start >= end {
+		return
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
+	workers := min(4, runtime.GOMAXPROCS(0))
+	if workers <= 1 {
+		return
+	}
+
+	limitEnd := min(end, len(f.ws.baseRef))
+	var pending []int
+	scanned := 0
+	f.mu.Lock()
+	for i := start; i < limitEnd && scanned < maxSlots; i++ {
+		ci := f.ws.baseRef[i]
+		if len(promotedIDs) > 0 && promotedIDs[ci.id()] {
+			continue
+		}
+		scanned++
+		if _, isDup := f.dupOf[i]; isDup {
+			continue
+		}
+		if f.ws.baseTriples[i] == wireTriplePending ||
+			(f.meta != nil && i < len(f.meta.slots) && f.meta.slots[i].flags&unifiedSlotPending != 0) {
+			if pending == nil {
+				pending = make([]int, 0, min(maxSlots, 64))
+			}
+			pending = append(pending, i)
+		}
+	}
+	f.mu.Unlock()
+
+	if len(pending) < 4 {
+		return
+	}
+	var pageCache *exitline.ClaimsReadCache
+	if ensurePageCache != nil {
+		pageCache = ensurePageCache()
+	}
+	if workers > len(pending) {
+		workers = len(pending)
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			for {
+				if ctx != nil && ctx.Err() != nil {
+					return
+				}
+				k := int(next.Add(1) - 1)
+				if k >= len(pending) {
+					return
+				}
+				f.resolveSlot(pending[k], pageCache)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // evalWirePoolItemWithReading folds an already-resolved live entry reading once

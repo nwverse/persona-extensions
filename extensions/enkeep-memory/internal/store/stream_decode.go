@@ -50,6 +50,11 @@ func decodeStateStream(r io.Reader, st *State) error {
 				return fmt.Errorf("state.json digests: %w", err)
 			}
 			continue
+		case "done":
+			if err := decodeMapStream(dec, &st.Done, func() *Done { return nil }, internDone); err != nil {
+				return fmt.Errorf("state.json done: %w", err)
+			}
+			continue
 		}
 		i, ok := idx.exact[key]
 		if !ok {

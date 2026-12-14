@@ -1783,49 +1783,168 @@ func wireNodePlace(n WirePlace) Place {
 	}
 }
 
+const wireNodeSetInlineCap = 8
+
+type wirePlaceKeyStruct struct {
+	kind string
+	id   string
+}
+
+type wireNodeEntry struct {
+	place WirePlace
+	last  string
+}
+
+// wireNodeSet deduplicates WirePlace nodes while preserving insertion order and
+// tracking the newest last day per node. Small sets (<= 8 unique nodes) stay
+// inline with zero map or key-string allocations and spill lazily to a map
+// once the inline capacity is exceeded.
 type wireNodeSet struct {
-	order []WirePlace
-	last  map[string]string
-	seen  map[string]bool
+	inline [wireNodeSetInlineCap]wireNodeEntry
+	n      int
+	extra  []wireNodeEntry
+	idx    map[wirePlaceKeyStruct]int
 }
 
 func newWireNodeSet() *wireNodeSet {
-	return &wireNodeSet{seen: map[string]bool{}, last: map[string]string{}}
+	return &wireNodeSet{}
+}
+
+func (s *wireNodeSet) entries() []wireNodeEntry {
+	if s.idx != nil {
+		return s.extra
+	}
+	return s.inline[:s.n]
 }
 
 func (s *wireNodeSet) add(n WirePlace, day string) {
-	k := wirePlaceKey(n)
-	if !s.seen[k] {
-		s.seen[k] = true
-		s.order = append(s.order, n)
+	if s.idx == nil {
+		for i := 0; i < s.n; i++ {
+			e := &s.inline[i]
+			if e.place.Kind == n.Kind && e.place.ID == n.ID {
+				if day > e.last {
+					e.last = day
+				}
+				return
+			}
+		}
+		if s.n < wireNodeSetInlineCap {
+			s.inline[s.n] = wireNodeEntry{place: n, last: day}
+			s.n++
+			return
+		}
+		s.extra = make([]wireNodeEntry, s.n+1, wireNodeSetInlineCap*2)
+		copy(s.extra, s.inline[:s.n])
+		s.idx = make(map[wirePlaceKeyStruct]int, wireNodeSetInlineCap*2)
+		for i := 0; i < s.n; i++ {
+			s.idx[wirePlaceKeyStruct{kind: s.inline[i].place.Kind, id: s.inline[i].place.ID}] = i
+		}
+		s.extra[s.n] = wireNodeEntry{place: n, last: day}
+		s.idx[wirePlaceKeyStruct{kind: n.Kind, id: n.ID}] = s.n
+		return
 	}
-	if day > s.last[k] {
-		s.last[k] = day
+	k := wirePlaceKeyStruct{kind: n.Kind, id: n.ID}
+	if i, ok := s.idx[k]; ok {
+		if day > s.extra[i].last {
+			s.extra[i].last = day
+		}
+		return
 	}
+	s.idx[k] = len(s.extra)
+	s.extra = append(s.extra, wireNodeEntry{place: n, last: day})
 }
 
 // sorted returns the nodes, system nodes first, then newest last day first,
 // then by kind and id; and whether it had to drop nodes beyond the limit.
 func (s *wireNodeSet) sorted(limit int) ([]WirePlace, bool) {
-	out := append([]WirePlace{}, s.order...)
-	sort.SliceStable(out, func(i, j int) bool {
-		si, sj := out[i].Kind == WirePlaceSystem, out[j].Kind == WirePlaceSystem
+	src := s.entries()
+	if len(src) == 0 {
+		return []WirePlace{}, false
+	}
+	if len(src) == 1 {
+		return []WirePlace{src[0].place}, false
+	}
+	var stackBuf [wireNodeSetInlineCap]wireNodeEntry
+	var work []wireNodeEntry
+	if len(src) <= len(stackBuf) {
+		work = stackBuf[:len(src)]
+		copy(work, src)
+	} else {
+		work = append([]wireNodeEntry(nil), src...)
+	}
+	sort.SliceStable(work, func(i, j int) bool {
+		pi, pj := work[i].place, work[j].place
+		si, sj := pi.Kind == WirePlaceSystem, pj.Kind == WirePlaceSystem
 		if si != sj {
 			return si
 		}
-		li, lj := s.last[wirePlaceKey(out[i])], s.last[wirePlaceKey(out[j])]
-		if li != lj {
-			return li > lj
+		if work[i].last != work[j].last {
+			return work[i].last > work[j].last
 		}
-		if out[i].Kind != out[j].Kind {
-			return wireKindRank(out[i].Kind) < wireKindRank(out[j].Kind)
+		if pi.Kind != pj.Kind {
+			return wireKindRank(pi.Kind) < wireKindRank(pj.Kind)
 		}
-		return out[i].ID < out[j].ID
+		return pi.ID < pj.ID
 	})
-	if limit > 0 && len(out) > limit {
-		return out[:limit], true
+	dropped := false
+	n := len(work)
+	if limit > 0 && n > limit {
+		n = limit
+		dropped = true
 	}
-	return out, false
+	out := make([]WirePlace, n)
+	for i := 0; i < n; i++ {
+		out[i] = work[i].place
+	}
+	return out, dropped
+}
+
+type projectSpaceEntry struct {
+	proj  string
+	space string
+}
+
+// projectSpaceTracker detects whether any single Persona project appears under
+// more than one distinct space without allocating maps in the common <= 4 case.
+type projectSpaceTracker struct {
+	inline   [4]projectSpaceEntry
+	n        int
+	multi    bool
+	overflow map[string]string
+}
+
+func (t *projectSpaceTracker) note(p Place) {
+	if t.multi || normCoord(p.System) != SystemPersona || strings.TrimSpace(p.Project) == "" {
+		return
+	}
+	k := normCoord(p.Project)
+	sp := normCoord(p.Space)
+	if t.overflow == nil {
+		for i := 0; i < t.n; i++ {
+			if t.inline[i].proj == k {
+				if t.inline[i].space != sp {
+					t.multi = true
+				}
+				return
+			}
+		}
+		if t.n < len(t.inline) {
+			t.inline[t.n] = projectSpaceEntry{proj: k, space: sp}
+			t.n++
+			return
+		}
+		t.overflow = make(map[string]string, 8)
+		for i := 0; i < t.n; i++ {
+			t.overflow[t.inline[i].proj] = t.inline[i].space
+		}
+	}
+	if prev, ok := t.overflow[k]; ok {
+		if prev != sp {
+			t.multi = true
+		}
+		return
+	}
+	t.overflow[k] = sp
 }
 
 func sortWirePlaces(ps []WirePlace) []WirePlace {
@@ -2028,19 +2147,9 @@ func claimLiveGroups(r ClaimsReading) ClaimsReading {
 
 func foldWhere(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrection, hubReincluded bool) {
 	anyUnlimited, anyUnstated := false, false
-	limitNodes := newWireNodeSet()
-	usedNodes := newWireNodeSet()
-	projectSpaces := map[string]map[string]bool{}
-	notePlace := func(p Place) {
-		if normCoord(p.System) != SystemPersona || strings.TrimSpace(p.Project) == "" {
-			return
-		}
-		k := normCoord(p.Project)
-		if projectSpaces[k] == nil {
-			projectSpaces[k] = map[string]bool{}
-		}
-		projectSpaces[k][normCoord(p.Space)] = true
-	}
+	var limitNodes wireNodeSet
+	var usedNodes wireNodeSet
+	var projectSpaces projectSpaceTracker
 	for _, g := range r.Groups {
 		a := g.App
 		day := g.Group.LastDay()
@@ -2062,7 +2171,7 @@ func foldWhere(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrec
 				if external && !wirePlaceEmptyBelowSystem(l) {
 					addInexact(w, FoldInexactExternalInner)
 				}
-				notePlace(l)
+				projectSpaces.note(l)
 				limitNodes.add(n, day)
 			}
 		default:
@@ -2071,23 +2180,21 @@ func foldWhere(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrec
 		// Only groups the wire reads as unstated lend their provenance to the
 		// citation places: a limited group carries without a tail only on its
 		// own line, which its limit nodes already cover.
-		if a.Place.Value == TriUnstated || (a.Place.Value == TriLimited && claimGroupSystemUnknown(a)) {
+		if (a.Place.Value == TriUnstated || (a.Place.Value == TriLimited && claimGroupSystemUnknown(a))) && len(a.Place.UsedAt) > 0 {
 			mainRoots := mainRootSystemSet(a.Place.MainRootSystems)
 			for _, u := range a.Place.UsedAt {
 				if n, ok := wireUsedNodeFn(u, mainRoots); ok {
 					if sys := normCoord(u.System); sys != SystemPersona && (!wirePlaceEmptyBelowSystem(u) || !mainRoots[sys]) {
 						addInexact(w, FoldInexactExternalInner)
 					}
-					notePlace(u)
+					projectSpaces.note(u)
 					usedNodes.add(n, day)
 				}
 			}
 		}
 	}
-	for _, spaces := range projectSpaces {
-		if len(spaces) > 1 {
-			addInexact(w, FoldInexactSameNameProject)
-		}
+	if projectSpaces.multi {
+		addInexact(w, FoldInexactSameNameProject)
 	}
 
 	switch {
@@ -2097,8 +2204,8 @@ func foldWhere(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrec
 		w.Where.Mode = WireModeUnstated
 		// The limited groups' nodes join the citation places: those groups
 		// carry there without a tail.
-		for _, n := range limitNodes.order {
-			usedNodes.add(n, limitNodes.last[wirePlaceKey(n)])
+		for _, e := range limitNodes.entries() {
+			usedNodes.add(e.place, e.last)
 		}
 		places, dropped := usedNodes.sorted(wireMaxPlaces)
 		if dropped {
@@ -2112,8 +2219,8 @@ func foldWhere(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrec
 			// with the limit nodes as citation places like any unstated fold.
 			addInexact(w, FoldInexactTooManyPlaces)
 			w.Where.Mode = WireModeUnstated
-			for _, n := range limitNodes.order {
-				usedNodes.add(n, limitNodes.last[wirePlaceKey(n)])
+			for _, e := range limitNodes.entries() {
+				usedNodes.add(e.place, e.last)
 			}
 			ps, _ := usedNodes.sorted(wireMaxPlaces)
 			w.Where.Places = ps
@@ -2408,13 +2515,16 @@ func claimDirectCarryAt(r ClaimsReading, x Place) directCarry {
 
 func foldWho(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrection) {
 	anyUnlimited, anyUnstated := false, false
-	roles := map[ActorRole]bool{}
+	var roles map[ActorRole]bool
 	for _, g := range r.Groups {
 		a := g.App.Actor
 		switch a.Value {
 		case TriUnlimited:
 			anyUnlimited = true
 		case TriLimited:
+			if len(a.LimitedTo) > 0 && roles == nil {
+				roles = make(map[ActorRole]bool, len(a.LimitedTo))
+			}
 			for _, x := range a.LimitedTo {
 				roles[x] = true
 			}
@@ -2453,6 +2563,26 @@ func foldWho(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrecti
 		}
 	}
 	if len(r.Groups) <= 1 {
+		return
+	}
+	// Fast check: when every group shares the same actor applicability (the common
+	// case where every group is unstated with empty LimitedTo), len(actors) == 1
+	// so the (place, actor) cross-product check below can never trigger.
+	firstActorVal := r.Groups[0].App.Actor.Value
+	firstActorLim := r.Groups[0].App.Actor.LimitedTo
+	sameActor := true
+	for i := 1; i < len(r.Groups); i++ {
+		act := r.Groups[i].App.Actor
+		if act.Value != firstActorVal || len(act.LimitedTo) != len(firstActorLim) {
+			sameActor = false
+			break
+		}
+		if len(firstActorLim) > 0 {
+			sameActor = false
+			break
+		}
+	}
+	if sameActor {
 		return
 	}
 	// Place and actor are folded separately: when groups differ in both, the
