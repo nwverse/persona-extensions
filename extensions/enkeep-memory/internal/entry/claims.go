@@ -702,29 +702,6 @@ func ClaimGroupID(k ClaimKey) string {
 	return ClaimGroupIDPrefix + string(hexBuf[:])
 }
 
-func claimKeyEqual(a, b ClaimKey) bool {
-	if a.Ss != b.Ss || a.D != b.D || a.B != b.B || a.R != b.R || a.C != b.C {
-		return false
-	}
-	if len(a.Sc) != len(b.Sc) || len(a.To) != len(b.To) {
-		return false
-	}
-	for i := range a.Sc {
-		if a.Sc[i] != b.Sc[i] {
-			return false
-		}
-	}
-	for i := range a.To {
-		if a.To[i] != b.To[i] {
-			return false
-		}
-	}
-	if a.T == nil || b.T == nil {
-		return a.T == b.T
-	}
-	return *a.T == *b.T
-}
-
 func cleanClaimCoord(c ClaimCoord) ClaimCoord {
 	return ClaimCoord{
 		S:   strings.TrimSpace(c.S),
