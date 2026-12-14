@@ -32,7 +32,7 @@ func TestBuildWireAndUnifiedRecallStateParityAndInterning(t *testing.T) {
 		}}
 		c := entry.NewClaims()
 		var sc []entry.ClaimScope
-		ss := entry.ClaimUnstated
+		ss := entry.ClaimDefaulted
 		if project != "" {
 			sc = []entry.ClaimScope{{K: entry.ScopeProject, N: project}}
 			ss = entry.ClaimStated
