@@ -160,7 +160,63 @@ func TestPeoplePortraitExportAndPoolBuildZeroColdScan(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Append user-grade exclusions for the two blocked cold entries.
+	// Phase 1 (no cold-entry corrections): full online memoryPageCtx must do
+	// ZERO cold segment scans and ZERO cold lookups end-to-end (covering both
+	// ExportPersonPortraitsWithIndex and wire_applicability person:fact/portrait
+	// backing resolution via ColdPersonLoader).
+	tiered0, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var phase1Scans, phase1Lookups atomic.Int64
+	app0 := &app{
+		c: &curate.Curator{
+			St: tiered0,
+			Cfg: curate.Config{
+				ClaimsRead:                curate.ClaimsReadOn,
+				StandingProfile:           memsrc.StandingProfileApplicability,
+				WireApplicability:         true,
+				ResidentBytes:             memsrc.ApplicabilityMaxResidentBytes,
+				PeoplePortraitDualChannel: true,
+			},
+			Live: &curate.Live{},
+		},
+		dataDir: dir,
+	}
+	app0.setHubCapabilities([]string{
+		wire.HubCapabilityMemoryApplicability,
+		wire.HubCapabilityMemoryApplicabilityReincluded,
+	})
+	app0.c.Publish()
+	snap0 := app0.c.Live.Snapshot()
+	if snap0 == nil || snap0.State == nil {
+		_ = tiered0.Close()
+		t.Fatal("expected published snapshot in phase 1")
+	}
+	snap0.State.ColdScanHook = func() { phase1Scans.Add(1) }
+	snap0.State.ColdLookupHook = func(string) { phase1Lookups.Add(1) }
+	res0, _, err := app0.memoryPageCtx(context.Background(), memsrc.Params{
+		Contribution:  memorySourceID,
+		Limit:         200,
+		ResidentBytes: memsrc.ApplicabilityMaxResidentBytes,
+		AsOfDay:       asOf,
+	})
+	_ = tiered0.Close()
+	if err != nil {
+		t.Fatalf("phase 1 memoryPageCtx failed: %v", err)
+	}
+	if len(res0.Entries) == 0 {
+		t.Fatal("expected non-empty phase 1 memory.entries result")
+	}
+	if got := phase1Scans.Load(); got != 0 {
+		t.Fatalf("phase 1 online memoryPageCtx triggered %d ColdScanHook calls, want 0", got)
+	}
+	if got := phase1Lookups.Load(); got != 0 {
+		t.Fatalf("phase 1 online memoryPageCtx triggered %d ColdLookupHook calls, want 0", got)
+	}
+	memsrc.ClearPagePoolCache()
+
+	// Phase 2: Append user-grade exclusions for the two blocked cold entries.
 	ev1 := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
 		At:        "2026-12-10T10:00:00Z",
 		Type:      settle.ApplicabilityNotHere,
@@ -222,19 +278,27 @@ func TestPeoplePortraitExportAndPoolBuildZeroColdScan(t *testing.T) {
 		t.Fatalf("ExportPersonPortraitsWithIndex triggered %d ColdLookupHook calls, want 0", got)
 	}
 
-	// 2. Full online memoryPageCtx build (person portraits + standing + wire + unified recall) == 0 cold scans.
+	// 2. Full online memoryPageCtx build with cold-targeted corrections: after
+	// carrier alias resolution inspects the cold correction groups, the entire
+	// portrait export + extras + standing compile + wire applicability + unified
+	// recall build must trigger 0 ColdScanHook and 0 ColdLookupHook calls.
 	a := &app{
 		c: &curate.Curator{
 			St: tiered,
 			Cfg: curate.Config{
-				ClaimsRead:        curate.ClaimsReadOn,
-				StandingProfile:   memsrc.StandingProfileApplicability,
-				WireApplicability: true,
-				ResidentBytes:     memsrc.ApplicabilityMaxResidentBytes,
+				ClaimsRead:                curate.ClaimsReadOn,
+				StandingProfile:           memsrc.StandingProfileApplicability,
+				WireApplicability:         true,
+				ResidentBytes:             memsrc.ApplicabilityMaxResidentBytes,
+				PeoplePortraitDualChannel: true,
 			},
 			Live: &curate.Live{},
 		},
 		dataDir: dir,
+		onAfterClaimsSnapshot: func() {
+			scans.Store(0)
+			lookups.Store(0)
+		},
 	}
 	a.setHubCapabilities([]string{
 		wire.HubCapabilityMemoryApplicability,
@@ -261,10 +325,10 @@ func TestPeoplePortraitExportAndPoolBuildZeroColdScan(t *testing.T) {
 		t.Fatal("expected non-empty memory.entries result")
 	}
 	if got := scans.Load(); got != 0 {
-		t.Fatalf("online memoryPageCtx with cold person entries triggered %d ColdScanHook calls, want 0", got)
+		t.Fatalf("post-claims online memoryPageCtx with cold person entries triggered %d ColdScanHook calls, want 0", got)
 	}
 	if got := lookups.Load(); got != 0 {
-		t.Fatalf("online memoryPageCtx with cold person entries triggered %d ColdLookupHook calls, want 0", got)
+		t.Fatalf("post-claims online memoryPageCtx with cold person entries triggered %d ColdLookupHook calls, want 0", got)
 	}
 
 	// 3. Compare tiered portraits + audit against fully rehydrated (all-hot) reference state.

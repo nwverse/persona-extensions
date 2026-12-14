@@ -1933,12 +1933,64 @@ func recordWirePoolAttached(ws *wirePoolState, baseIdx int, id string, res WireF
 	}
 }
 
-func evalWirePoolItem(st *store.State, id string, baseIdx int, direct *entry.Entry, backingIDs []string, opts WireFoldOptions, ws *wirePoolState, intern *wirePoolInterner) {
+// wirePersonColdLookup lazily opens a pass-scoped ColdPersonLoader so wire
+// folding for person:fact:* / person:portrait:* backing IDs resolves cold
+// person entries in O(1) from cold/person_index instead of scanning the full
+// cold entries/evidence segments.
+type wirePersonColdLookup struct {
+	st     *store.State
+	inited bool
+	loader *store.ColdPersonLoader
+}
+
+func (w *wirePersonColdLookup) lookup(id string) *entry.Entry {
+	if w == nil || w.st == nil {
+		return nil
+	}
+	if !w.inited {
+		w.inited = true
+		w.loader = w.st.NewColdPersonLoader()
+	}
+	if w.loader == nil {
+		return nil
+	}
+	return w.loader.LookupByID(id)
+}
+
+func (w *wirePersonColdLookup) close() {
+	if w != nil && w.loader != nil {
+		w.loader.Close()
+		w.loader = nil
+	}
+}
+
+func evalWirePoolItem(st *store.State, id string, baseIdx int, direct *entry.Entry, backingIDs []string, opts WireFoldOptions, ws *wirePoolState, intern *wirePoolInterner, personCold *wirePersonColdLookup) {
 	var backing []*entry.Entry
 	if direct != nil {
 		backing = []*entry.Entry{direct}
 	} else if len(backingIDs) > 0 {
-		backing = backingEntriesOfWithLookup(st, backingIDs, lookupFromSource(st, opts.Source))
+		lookup := lookupFromSource(st, opts.Source)
+		if personCold != nil && st != nil && st.HasColdStore() &&
+			(strings.HasPrefix(id, "person:fact:") || strings.HasPrefix(id, "person:portrait:")) {
+			baseLookup := lookup
+			lookup = func(eid string) *entry.Entry {
+				eid = strings.TrimSpace(eid)
+				if eid == "" {
+					return nil
+				}
+				if e := st.Entries[eid]; e != nil {
+					return e
+				}
+				if e := personCold.lookup(eid); e != nil {
+					return e
+				}
+				if baseLookup != nil {
+					return baseLookup(eid)
+				}
+				return nil
+			}
+		}
+		backing = backingEntriesOfWithLookup(st, backingIDs, lookup)
 	}
 	if len(backing) == 0 {
 		ws.audit.NoBacking++
@@ -2095,6 +2147,8 @@ func buildWireAndUnifiedRecallState(
 
 	ws := newWirePoolState(baseItems, baseEnd)
 	intern := newWirePoolInterner()
+	personCold := wirePersonColdLookup{st: st}
+	defer personCold.close()
 	seen := make(map[string]int, len(standing)+baseEnd)
 	metaBuilder := newUnifiedMetaBuilder(baseItems[:baseEnd])
 
@@ -2107,7 +2161,7 @@ func buildWireAndUnifiedRecallState(
 			continue
 		}
 		seen[id] = -1
-		evalWirePoolItem(st, id, -1, it.e, it.backingIDs, *wireOpts, ws, intern)
+		evalWirePoolItem(st, id, -1, it.e, it.backingIDs, *wireOpts, ws, intern, &personCold)
 	}
 
 	for i := 0; i < baseEnd; i++ {
@@ -2152,7 +2206,7 @@ func buildWireAndUnifiedRecallState(
 			if ci.cx != nil {
 				backingIDs = ci.cx.backingIDs
 			}
-			evalWirePoolItem(st, id, i, ci.e, backingIDs, *wireOpts, ws, intern)
+			evalWirePoolItem(st, id, i, ci.e, backingIDs, *wireOpts, ws, intern, &personCold)
 		}
 		if wantUnified && !ws.isNoSendAt(i, ci.e.ID) {
 			it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, effSrc)
@@ -2170,6 +2224,8 @@ func buildWirePoolState(st *store.State, standing []item, baseItems []compactIte
 	seen := make(map[string]int, len(standing)+baseEnd)
 	ws := newWirePoolState(baseItems, baseEnd)
 	intern := newWirePoolInterner()
+	personCold := wirePersonColdLookup{st: st}
+	defer personCold.close()
 
 	for _, it := range standing {
 		id := it.id()
@@ -2180,7 +2236,7 @@ func buildWirePoolState(st *store.State, standing []item, baseItems []compactIte
 			continue
 		}
 		seen[id] = -1
-		evalWirePoolItem(st, id, -1, it.e, it.backingIDs, opts, ws, intern)
+		evalWirePoolItem(st, id, -1, it.e, it.backingIDs, opts, ws, intern, &personCold)
 	}
 	for i := 0; i < baseEnd; i++ {
 		ci := baseItems[i]
@@ -2202,7 +2258,7 @@ func buildWirePoolState(st *store.State, standing []item, baseItems []compactIte
 		if ci.cx != nil {
 			backingIDs = ci.cx.backingIDs
 		}
-		evalWirePoolItem(st, id, i, ci.e, backingIDs, opts, ws, intern)
+		evalWirePoolItem(st, id, i, ci.e, backingIDs, opts, ws, intern, &personCold)
 	}
 	ws.finish()
 	return ws
@@ -2214,6 +2270,8 @@ func buildSelfCardWirePoolState(st *store.State, selfCardItems []item, baseItems
 	seen := make(map[string]int, len(selfCardItems)+baseEnd)
 	ws := newWirePoolState(baseItems, baseEnd)
 	intern := newWirePoolInterner()
+	personCold := wirePersonColdLookup{st: st}
+	defer personCold.close()
 
 	for _, it := range selfCardItems {
 		id := it.id()
@@ -2228,7 +2286,7 @@ func buildSelfCardWirePoolState(st *store.State, selfCardItems []item, baseItems
 		if st != nil {
 			direct = st.Entries[id]
 		}
-		evalWirePoolItem(st, id, -1, direct, it.backingIDs, opts, ws, intern)
+		evalWirePoolItem(st, id, -1, direct, it.backingIDs, opts, ws, intern, &personCold)
 	}
 	for i := 0; i < baseEnd; i++ {
 		ci := baseItems[i]
@@ -2250,7 +2308,7 @@ func buildSelfCardWirePoolState(st *store.State, selfCardItems []item, baseItems
 		if ci.cx != nil {
 			backingIDs = ci.cx.backingIDs
 		}
-		evalWirePoolItem(st, id, i, ci.e, backingIDs, opts, ws, intern)
+		evalWirePoolItem(st, id, i, ci.e, backingIDs, opts, ws, intern, &personCold)
 	}
 	ws.finish()
 	return ws

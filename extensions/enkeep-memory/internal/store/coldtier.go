@@ -449,6 +449,8 @@ type ColdPersonLoader struct {
 	cs        *segColdStore
 	byPerson  map[string][]coldPersonLoc
 	byNorm    map[string][]coldPersonLoc
+	byID      map[string]coldPersonLoc
+	byIDCache map[string]*entry.Entry
 	entryFile *os.File
 	evFile    *os.File
 }
@@ -524,6 +526,57 @@ func (l *ColdPersonLoader) ForPerson(persons []string, aliasTokens map[string]bo
 	return out
 }
 
+// LookupByID resolves a single cold person entry by ID using the in-memory
+// person_index byte offsets without scanning the full cold entries or evidence
+// segments. Returns nil with zero disk I/O when id is not indexed as a person
+// entry.
+func (l *ColdPersonLoader) LookupByID(id string) *entry.Entry {
+	if l == nil || l.cs == nil {
+		return nil
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	if l.byID == nil {
+		l.byID = make(map[string]coldPersonLoc, len(l.byPerson)*2)
+		for _, locs := range l.byPerson {
+			for _, loc := range locs {
+				if loc.ID != "" {
+					if _, exists := l.byID[loc.ID]; !exists {
+						l.byID[loc.ID] = loc
+					}
+				}
+			}
+		}
+		for _, locs := range l.byNorm {
+			for _, loc := range locs {
+				if loc.ID != "" {
+					if _, exists := l.byID[loc.ID]; !exists {
+						l.byID[loc.ID] = loc
+					}
+				}
+			}
+		}
+	}
+	if cached, ok := l.byIDCache[id]; ok {
+		return cached
+	}
+	loc, ok := l.byID[id]
+	if !ok {
+		return nil
+	}
+	out, err := l.cs.readEntriesByLocs([]coldPersonLoc{loc}, l.entryFile, l.evFile)
+	if err != nil || len(out) == 0 {
+		return nil
+	}
+	if l.byIDCache == nil {
+		l.byIDCache = make(map[string]*entry.Entry, 16)
+	}
+	l.byIDCache[id] = out[0]
+	return out[0]
+}
+
 // Close releases open file handles and references held by l.
 func (l *ColdPersonLoader) Close() {
 	if l == nil {
@@ -539,6 +592,8 @@ func (l *ColdPersonLoader) Close() {
 	}
 	l.byPerson = nil
 	l.byNorm = nil
+	l.byID = nil
+	l.byIDCache = nil
 }
 
 type coldEntryOffset struct {
