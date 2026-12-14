@@ -167,14 +167,14 @@ func TestEnsureProvenanceCacheLocked_BoundedColdScansParityAndZeroFDLeak(t *test
 			"node-synth/ses-human": {SessionClass: entry.SessionDirectHuman},
 		}
 
-		makeColdLeaf := func(id, facetText, quote, ref string) *entry.Entry {
+		makeColdLeaf := func(id, facetText, quote, ref string, sessClass entry.SessionClass) *entry.Entry {
 			return &entry.Entry{
 				ID:      id,
 				Facet:   entry.Interaction,
 				Kind:    entry.KindRule,
 				Grain:   entry.Action,
 				Status:  entry.Dormant,
-				Origin:  entry.SelfReport,
+				Origin:  entry.Behavior,
 				Text:    facetText,
 				Why:     "Synthetic why rationale for " + id,
 				Pitfall: "Synthetic pitfall note for " + id,
@@ -190,7 +190,7 @@ func TestEnsureProvenanceCacheLocked_BoundedColdScansParityAndZeroFDLeak(t *test
 					Who:          entry.WhoSelf,
 					Role:         "user",
 					Authority:    entry.AuthDirectSelfStatement,
-					SessionClass: entry.SessionDirectHuman,
+					SessionClass: sessClass,
 					Quote:        quote,
 				}},
 			}
@@ -198,10 +198,10 @@ func TestEnsureProvenanceCacheLocked_BoundedColdScansParityAndZeroFDLeak(t *test
 
 		// Shared cold leaves, depth-2 cold grandchild + cold parent container,
 		// cold counter, and dead cold entry.
-		coldLeafA := makeColdLeaf("synth-prov-cold-a", "Prefer concise changelogs", "Always keep changelog bullets short", "agents/node-synth/ses-human")
-		coldLeafB := makeColdLeaf("synth-prov-cold-b", "Avoid noisy wrappers", "Skip redundant wrapper logs", "agents/node-synth/ses-human")
-		coldLeafAuto := makeColdLeaf("synth-prov-cold-auto", "Automated prompt echo", "Dispatched task boilerplate", "agents/node-synth/ses-auto")
-		coldGrandLeaf := makeColdLeaf("synth-prov-cold-grand", "Verify checksums before upload", "Double check sha256 before publishing", "agents/node-synth/ses-human")
+		coldLeafA := makeColdLeaf("synth-prov-cold-a", "Prefer concise changelogs", "Always keep changelog bullets short", "agents/node-synth/ses-human", entry.SessionDirectHuman)
+		coldLeafB := makeColdLeaf("synth-prov-cold-b", "Avoid noisy wrappers", "Skip redundant wrapper logs", "agents/node-synth/ses-human", entry.SessionDirectHuman)
+		coldLeafAuto := makeColdLeaf("synth-prov-cold-auto", "Automated prompt echo", "Dispatched task boilerplate", "agents/node-synth/ses-auto", "")
+		coldGrandLeaf := makeColdLeaf("synth-prov-cold-grand", "Verify checksums before upload", "Double check sha256 before publishing", "agents/node-synth/ses-human", entry.SessionDirectHuman)
 		coldMidContainer := &entry.Entry{
 			ID:      "synth-prov-cold-mid",
 			Facet:   entry.Interaction,
@@ -215,29 +215,30 @@ func TestEnsureProvenanceCacheLocked_BoundedColdScansParityAndZeroFDLeak(t *test
 			Last:    oldDay,
 			Count:   2,
 		}
-		coldCounterLive := makeColdLeaf("synth-prov-cold-ctr-live", "Counter example keeping verbose output", "Exception when debugging trace failures", "agents/node-synth/ses-human")
+		coldCounterLive := makeColdLeaf("synth-prov-cold-ctr-live", "Counter example keeping verbose output", "Exception when debugging trace failures", "agents/node-synth/ses-human", entry.SessionDirectHuman)
 		coldCounterDead := &entry.Entry{
 			ID:     "synth-prov-cold-ctr-dead",
 			Facet:  entry.Interaction,
 			Kind:   entry.KindRule,
 			Grain:  entry.Action,
 			Status: entry.Retired,
+			Origin: entry.Behavior,
 			Text:   "Retired counter example",
 			First:  oldDay,
 			Last:   oldDay,
 			Count:  1,
 		}
 		coldDeadMember := &entry.Entry{
-			ID:      "synth-prov-cold-dead",
-			Facet:   entry.Interaction,
-			Kind:    entry.KindRule,
-			Grain:   entry.Action,
-			Status:  entry.Retired,
-			Deleted: true,
-			Text:    "Deleted cold member",
-			First:   oldDay,
-			Last:    oldDay,
-			Count:   1,
+			ID:     "synth-prov-cold-dead",
+			Facet:  entry.Interaction,
+			Kind:   entry.KindRule,
+			Grain:  entry.Action,
+			Status: entry.Retired,
+			Origin: entry.Behavior,
+			Text:   "Retired cold member",
+			First:  oldDay,
+			Last:   oldDay,
+			Count:  1,
 		}
 
 		for _, e := range []*entry.Entry{
@@ -268,16 +269,10 @@ func TestEnsureProvenanceCacheLocked_BoundedColdScansParityAndZeroFDLeak(t *test
 			}
 		}
 
-		// Force ProvenanceCacheVersion back to 0 so EnsureProvenanceCacheLocked runs Pass 1+2.
-		s.S.ProvenanceCacheVersion = 0
 		if err := s.Save(); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.Retier(asOf); err != nil {
-			t.Fatal(err)
-		}
-		s.S.ProvenanceCacheVersion = 0
-		if err := s.Save(); err != nil {
 			t.Fatal(err)
 		}
 		s.Unlock()
