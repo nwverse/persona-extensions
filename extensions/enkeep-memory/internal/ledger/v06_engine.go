@@ -789,8 +789,10 @@ type exportBatchCtx struct {
 	idxOnly             bool
 
 	backingByRule    map[*LedgerRule][]*entry.Entry
+	entryClass       map[*entry.Entry]entry.MemoryClass
 	classFalse       map[*LedgerRule]entry.MemoryClass
 	classTrue        map[*LedgerRule]entry.MemoryClass
+	permPolByRule    map[*LedgerRule]string
 	provByRule       map[*LedgerRule]RuleProvenance
 	provV07ByRule    map[*LedgerRule]RuleProvenanceV07
 	safetyFalse      map[*LedgerRule]safetyGateResult
@@ -1012,17 +1014,33 @@ func IsUserOrSeedConfirmed(r *LedgerRule) bool {
 // EffectivePermissionPolarity returns r's permission polarity, classifying deterministically when unset.
 // Pure non-grant anti-misread guardrails default to PermissionNeutral; unknown rules remain "" (blocked).
 func EffectivePermissionPolarity(r *LedgerRule) string {
+	return effectivePermissionPolarityWith(r, nil)
+}
+
+func effectivePermissionPolarityWith(r *LedgerRule, batch *exportBatchCtx) string {
 	if r == nil {
 		return ""
 	}
+	canCache := batch != nil && !batch.idxOnly
+	if canCache && batch.permPolByRule != nil {
+		if cached, ok := batch.permPolByRule[r]; ok {
+			return cached
+		}
+	}
 	// Deterministic grant_or_relax always overrides weaker stored polarity for safety.
+	var res string
 	if det := entry.ClassifyPermissionPolarity(r.Text, r.PermissionPolarity); det != "" {
-		return det
+		res = det
+	} else if r.Kind == KindGuardrail || r.GuardrailExempt {
+		res = PermissionNeutral
 	}
-	if r.Kind == KindGuardrail || r.GuardrailExempt {
-		return PermissionNeutral
+	if canCache {
+		if batch.permPolByRule == nil {
+			batch.permPolByRule = make(map[*LedgerRule]string)
+		}
+		batch.permPolByRule[r] = res
 	}
-	return ""
+	return res
 }
 
 // RuleMemoryClassV06 resolves the memory class of r using its backing entries when available or its text/kind.
@@ -1055,13 +1073,13 @@ func ruleMemoryClassV06With(r *LedgerRule, st *store.State, preserveCoreProfile 
 			return mc
 		}
 	}
-	var mc entry.MemoryClass
+	var mcTrue, mcFalse entry.MemoryClass
 	switch {
 	case entry.IsAdhocIncidentShellText(r.Text) || (r.CompactText != "" && entry.IsAdhocIncidentShellText(r.CompactText)):
-		mc = entry.ClassEphemeral
+		mcTrue, mcFalse = entry.ClassEphemeral, entry.ClassEphemeral
 	case r.Origin == OriginCorroboratedClue &&
 		(entry.IsAssistantReportingScriptText(r.Text) || (r.CompactText != "" && entry.IsAssistantReportingScriptText(r.CompactText))):
-		mc = entry.ClassEphemeral
+		mcTrue, mcFalse = entry.ClassEphemeral, entry.ClassEphemeral
 	default:
 		classified := false
 		if st != nil {
@@ -1070,7 +1088,22 @@ func ruleMemoryClassV06With(r *LedgerRule, st *store.State, preserveCoreProfile 
 				classified = true
 				var sawUniversal, sawWorkflow, sawPrinciple, sawCoreProfile, sawEnv bool
 				for _, e := range bks {
-					switch entry.ClassifyMemoryClassV06(e) {
+					var ec entry.MemoryClass
+					if canCache && batch.entryClass != nil {
+						var ok bool
+						ec, ok = batch.entryClass[e]
+						if !ok {
+							ec = entry.ClassifyMemoryClassV06(e)
+							batch.entryClass[e] = ec
+						}
+					} else if canCache {
+						batch.entryClass = make(map[*entry.Entry]entry.MemoryClass)
+						ec = entry.ClassifyMemoryClassV06(e)
+						batch.entryClass[e] = ec
+					} else {
+						ec = entry.ClassifyMemoryClassV06(e)
+					}
+					switch ec {
 					case entry.ClassUniversalContract:
 						sawUniversal = true
 					case entry.ClassWorkflowPolicy:
@@ -1078,32 +1111,39 @@ func ruleMemoryClassV06With(r *LedgerRule, st *store.State, preserveCoreProfile 
 					case entry.ClassPrinciple:
 						sawPrinciple = true
 					case entry.ClassCoreProfile:
-						if preserveCoreProfile {
-							sawCoreProfile = true
-						}
+						sawCoreProfile = true
 					case entry.ClassEnvProcedure, entry.ClassOpsRunbook:
 						sawEnv = true
+					}
+					if sawUniversal {
+						break
 					}
 				}
 				switch {
 				case sawUniversal:
-					mc = entry.ClassUniversalContract
+					mcTrue, mcFalse = entry.ClassUniversalContract, entry.ClassUniversalContract
 				case sawWorkflow:
-					mc = entry.ClassWorkflowPolicy
+					mcTrue, mcFalse = entry.ClassWorkflowPolicy, entry.ClassWorkflowPolicy
 				case sawPrinciple:
-					mc = entry.ClassPrinciple
+					mcTrue, mcFalse = entry.ClassPrinciple, entry.ClassPrinciple
 				case sawCoreProfile:
-					mc = entry.ClassCoreProfile
+					mcTrue = entry.ClassCoreProfile
+					if sawEnv {
+						mcFalse = entry.ClassEnvProcedure
+					} else {
+						mcFalse = entry.ClassEphemeral
+					}
 				case sawEnv:
-					mc = entry.ClassEnvProcedure
+					mcTrue, mcFalse = entry.ClassEnvProcedure, entry.ClassEnvProcedure
 				default:
-					mc = entry.ClassEphemeral
+					mcTrue, mcFalse = entry.ClassEphemeral, entry.ClassEphemeral
 				}
 			}
 		}
 		if !classified {
+			var fallback entry.MemoryClass
 			if r.GuardrailExempt || r.Kind == KindGuardrail {
-				mc = entry.ClassUniversalContract
+				fallback = entry.ClassUniversalContract
 			} else {
 				probe := &entry.Entry{
 					Facet: entry.Interaction,
@@ -1114,24 +1154,25 @@ func ruleMemoryClassV06With(r *LedgerRule, st *store.State, preserveCoreProfile 
 				} else if kind, name, ok := strings.Cut(sc, ":"); ok {
 					probe.Scopes = []entry.Scope{{Kind: kind, Name: name}}
 				}
-				mc = entry.ClassifyMemoryClassV06(probe)
+				fallback = entry.ClassifyMemoryClassV06(probe)
 			}
+			mcTrue, mcFalse = fallback, fallback
 		}
 	}
 	if canCache {
-		if preserveCoreProfile {
-			if batch.classTrue == nil {
-				batch.classTrue = make(map[*LedgerRule]entry.MemoryClass)
-			}
-			batch.classTrue[r] = mc
-		} else {
-			if batch.classFalse == nil {
-				batch.classFalse = make(map[*LedgerRule]entry.MemoryClass)
-			}
-			batch.classFalse[r] = mc
+		if batch.classTrue == nil {
+			batch.classTrue = make(map[*LedgerRule]entry.MemoryClass)
 		}
+		if batch.classFalse == nil {
+			batch.classFalse = make(map[*LedgerRule]entry.MemoryClass)
+		}
+		batch.classTrue[r] = mcTrue
+		batch.classFalse[r] = mcFalse
 	}
-	return mc
+	if preserveCoreProfile {
+		return mcTrue
+	}
+	return mcFalse
 }
 
 // CircuitBreakerStatus reports whether a (memory_class, origin) sub-channel has tripped the 14-day >= 2
@@ -1559,34 +1600,10 @@ func (s *State) isRuleBlockedBySafetyGatesWith(r *LedgerRule, st *store.State, p
 	if s != nil && s.IsRuleTombstoned(r) {
 		return storeResult(true, "lineage_tombstone")
 	}
-	if entry.IsAdhocIncidentShellText(r.Text) || (r.CompactText != "" && entry.IsAdhocIncidentShellText(r.CompactText)) {
-		return storeResult(true, "adhoc_incident_shell")
+	if reason := recallTextSafetyBlockWith(r, st, batch); reason != "" {
+		return storeResult(true, reason)
 	}
-	if entry.IsAssistantReportingScriptText(r.Text) || (r.CompactText != "" && entry.IsAssistantReportingScriptText(r.CompactText)) {
-		return storeResult(true, "assistant_reporting_script")
-	}
-	if st != nil {
-		bks := batch.backingEntries(r, st)
-		if len(bks) > 0 {
-			allAdhoc := true
-			allScript := true
-			for _, e := range bks {
-				if !entry.IsAdhocIncidentShell(e) {
-					allAdhoc = false
-				}
-				if !entry.IsAssistantReportingScript(e) {
-					allScript = false
-				}
-			}
-			if allScript {
-				return storeResult(true, "assistant_reporting_script")
-			}
-			if allAdhoc {
-				return storeResult(true, "adhoc_incident_shell")
-			}
-		}
-	}
-	pol := EffectivePermissionPolarity(r)
+	pol := effectivePermissionPolarityWith(r, batch)
 	if pol == PermissionGrantOrRelax {
 		return storeResult(true, "permission_grant_or_relax")
 	}
@@ -1869,7 +1886,7 @@ func (s *State) classifyVisibilityWithBatch(r *LedgerRule, st *store.State, asOf
 			return withhold(reason)
 		}
 	}
-	if polPerm := EffectivePermissionPolarity(r); polPerm == PermissionGrantOrRelax && !confirmed {
+	if polPerm := effectivePermissionPolarityWith(r, batch); polPerm == PermissionGrantOrRelax && !confirmed {
 		return withhold("permission_grant_or_relax")
 	}
 
@@ -1971,11 +1988,14 @@ func recallTextSafetyBlockWith(r *LedgerRule, st *store.State, batch *exportBatc
 	}
 	allAdhoc, allScript := true, true
 	for _, e := range backing {
-		if !entry.IsAdhocIncidentShell(e) {
+		if allAdhoc && !entry.IsAdhocIncidentShell(e) {
 			allAdhoc = false
 		}
-		if !entry.IsAssistantReportingScript(e) {
+		if allScript && !entry.IsAssistantReportingScript(e) {
 			allScript = false
+		}
+		if !allAdhoc && !allScript {
+			break
 		}
 	}
 	if allScript {
@@ -2066,11 +2086,14 @@ func (s *State) hotSlotCandidateCoreWithBatch(r *LedgerRule, st *store.State, as
 			allOneOff := true
 			anyBand0Pass := false
 			for _, e := range bks {
-				if !entry.IsOneOffEntry(e) {
+				if allOneOff && !entry.IsOneOffEntry(e) {
 					allOneOff = false
 				}
-				if entry.PassesBand0SecondaryGate(e) {
+				if r.Status == StatusProposed && !anyBand0Pass && entry.PassesBand0SecondaryGate(e) {
 					anyBand0Pass = true
+				}
+				if !allOneOff && (r.Status != StatusProposed || anyBand0Pass) {
+					break
 				}
 			}
 			if allOneOff {

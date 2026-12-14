@@ -247,7 +247,7 @@ func toResidentItemWithBatch(s *State, st *store.State, r *LedgerRule, asOfDay s
 		StandingDisqualifiedReason: standingDisqualifiedReason,
 		HotSlotEligible:            hotEligible,
 		RankScore:                  rankScoreWith(s, r, st, asOfDay, batch),
-		PermissionPolarity:         EffectivePermissionPolarity(r),
+		PermissionPolarity:         effectivePermissionPolarityWith(r, batch),
 		SupersedesRuleID:           r.SupersedesRuleID,
 		DemotedByConflict:          isSupersededByLiveRuleWith(s, r.ID, batch),
 		MemoryClassV06:             string(ruleMemoryClassV06With(r, st, preserveCoreProfile, batch)),

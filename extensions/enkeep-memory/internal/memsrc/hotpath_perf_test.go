@@ -66,8 +66,8 @@ func TestRecentExplicitCorrectionRecallOrderEquivalence(t *testing.T) {
 	const today = "2026-12-10"
 	st := &store.State{
 		Entries:      map[string]*entry.Entry{},
-		SeenSessions: map[string]store.SessionMeta{
-			"chats/auto-cron": {Ref: "chats/auto-cron", Automated: true},
+		SeenSessions: map[string]*store.SeenSession{
+			"bench/auto-cron": {SessionClass: entry.SessionScheduled, ByPersona: true},
 		},
 	}
 
@@ -78,7 +78,7 @@ func TestRecentExplicitCorrectionRecallOrderEquivalence(t *testing.T) {
 	evOwnerFuture := entry.Evidence{Source: entry.SrcChat, Ref: "chats/garden-1", Day: "2026-12-12", Who: entry.WhoSelf, Quote: "Future dated quote"}
 	evHistory := entry.Evidence{Source: entry.SrcChat, Ref: "chats/garden-1", Day: "2026-12-09", Who: entry.WhoSelf, Era: entry.EraHistory, Quote: "Historical archive quote"}
 	evOtherWho := entry.Evidence{Source: entry.SrcChat, Ref: "chats/garden-1", Day: "2026-12-09", Who: "person:neighbor", Quote: "Neighbor quote"}
-	evAutomated := entry.Evidence{Source: entry.SrcChat, Ref: "chats/auto-cron", Day: "2026-12-09", Who: entry.WhoSelf, Quote: "Scheduled cron text"}
+	evAutomated := entry.Evidence{Source: entry.SrcAgent, Ref: "agent/bench/auto-cron", Day: "2026-12-09", Who: entry.WhoSelf, Quote: "Scheduled cron text"}
 	evBlankQuote := entry.Evidence{Source: entry.SrcChat, Ref: "chats/garden-1", Day: "2026-12-09", Who: entry.WhoSelf}
 
 	texts := []struct {
@@ -331,7 +331,7 @@ func TestBuildPoolBaseAndHotPaginationScalePerf(t *testing.T) {
 	st.Unlock()
 
 	t0 := time.Now()
-	p1, err := HubPageWith(snap, nil, Params{
+	p1, _, err := HubPageWith(snap, nil, nil, Params{
 		Contribution:  "memory",
 		Limit:         200,
 		ResidentBytes: 4096,
@@ -361,7 +361,7 @@ func TestBuildPoolBaseAndHotPaginationScalePerf(t *testing.T) {
 	sawNeighbor := false
 	tHot := time.Now()
 	for page := 2; page < 2+hotPages; page++ {
-		res, err := HubPageWith(snap, nil, Params{
+		res, _, err := HubPageWith(snap, nil, nil, Params{
 			Contribution:  "memory",
 			Limit:         200,
 			After:         cursor,
