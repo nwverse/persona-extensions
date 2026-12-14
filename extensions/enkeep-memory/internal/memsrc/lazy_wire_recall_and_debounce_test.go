@@ -459,8 +459,10 @@ func TestPaginationActivityDebouncesPostBuildScavenge(t *testing.T) {
 	defer restore()
 
 	const asOf = "2026-12-14"
-	st := &store.State{Entries: make(map[string]*entry.Entry, 60)}
-	for i := 0; i < 60; i++ {
+	// Exceed smallStateFingerprintMax (64) so pagePoolViewCtx takes the production
+	// cold-build path that schedules post-build scavenging.
+	st := &store.State{Entries: make(map[string]*entry.Entry, 80)}
+	for i := 0; i < 80; i++ {
 		id := fmt.Sprintf("synth-deb-%03d", i)
 		st.Entries[id] = &entry.Entry{
 			ID:     id,

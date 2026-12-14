@@ -493,12 +493,68 @@ func backingEntriesOf(st *store.State, ids []string) []*entry.Entry {
 	return backingEntriesOfWithLookup(st, ids, nil)
 }
 
+func coldClaimMembersHaveCycle(ms []entry.ColdClaimMember) bool {
+	for i := range ms {
+		if ms[i].CycleRef || (len(ms[i].Members) > 0 && coldClaimMembersHaveCycle(ms[i].Members)) {
+			return true
+		}
+	}
+	return false
+}
+
 func backingEntriesOfWithLookup(st *store.State, ids []string, lookup func(string) *entry.Entry) []*entry.Entry {
 	if st == nil || len(ids) == 0 {
 		return nil
 	}
 	if lookup == nil {
 		lookup = store.EntryLookup(st)
+	}
+	// Pre-collect non-hot descendant IDs already covered by live, cycle-free
+	// hot containers in ids whose MemberSummary.ColdClaims projection is ready,
+	// avoiding redundant cold segment reads for descendants that downstream
+	// ContractTopEntriesWithHotLookup contracts away.
+	var coveredCold map[string]bool
+	if len(ids) > 1 && st.HasColdStore() {
+		var markColdDescendants func(ms []entry.ColdClaimMember)
+		markColdDescendants = func(ms []entry.ColdClaimMember) {
+			for i := range ms {
+				cm := &ms[i]
+				if ref := strings.TrimSpace(cm.MemberRefID()); ref != "" && st.Entries[ref] == nil {
+					coveredCold[ref] = true
+				}
+				if cid := strings.TrimSpace(cm.ID); cid != "" && st.Entries[cid] == nil {
+					coveredCold[cid] = true
+				}
+				if len(cm.Members) > 0 {
+					markColdDescendants(cm.Members)
+				}
+			}
+		}
+		for _, rawID := range ids {
+			id := strings.TrimSpace(rawID)
+			if id == "" {
+				continue
+			}
+			he := st.Entries[id]
+			if he == nil || !he.Live() || !he.MemberSummary.ColdClaimsReady() || coldClaimMembersHaveCycle(he.MemberSummary.ColdClaims) {
+				continue
+			}
+			for _, rawMid := range he.Members {
+				mid := strings.TrimSpace(rawMid)
+				if mid != "" && st.Entries[mid] == nil {
+					if coveredCold == nil {
+						coveredCold = make(map[string]bool, len(he.Members))
+					}
+					coveredCold[mid] = true
+				}
+			}
+			if len(he.MemberSummary.ColdClaims) > 0 {
+				if coveredCold == nil {
+					coveredCold = make(map[string]bool, len(he.MemberSummary.ColdClaims))
+				}
+				markColdDescendants(he.MemberSummary.ColdClaims)
+			}
+		}
 	}
 	out := make([]*entry.Entry, 0, len(ids))
 	seen := make(map[string]bool, len(ids))
@@ -508,6 +564,9 @@ func backingEntriesOfWithLookup(st *store.State, ids []string, lookup func(strin
 			continue
 		}
 		seen[id] = true
+		if coveredCold[id] {
+			continue
+		}
 		if e := lookup(id); e != nil && e.Live() {
 			out = append(out, e)
 		}

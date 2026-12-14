@@ -162,6 +162,7 @@ type EntryLookupCache struct {
 	maxEntries        int
 	maxMisses         int
 	stripInlineQuotes bool
+	preserveFull      bool
 
 	mu       sync.Mutex
 	closed   atomic.Bool
@@ -202,6 +203,17 @@ func newScopedEntryLookupCache(st *State) *EntryLookupCache {
 	c := NewEntryLookupCache(st)
 	if c != nil {
 		c.stripInlineQuotes = true
+	}
+	return c
+}
+
+// newFullEntryLookupCache creates a pass-scoped hot+cold lookup cache that
+// preserves untrimmed cold entries (including Why/Pitfall/Fix/Default/Rejected
+// and inline Evidence quotes) for MemberSummary rebuild passes.
+func newFullEntryLookupCache(st *State) *EntryLookupCache {
+	c := NewEntryLookupCache(st)
+	if c != nil {
+		c.preserveFull = true
 	}
 	return c
 }
@@ -449,7 +461,7 @@ func (c *EntryLookupCache) Lookup(id string) *entry.Entry {
 	} else if c.st.HasColdStore() {
 		e = c.st.ColdEntryByID(id)
 	}
-	if e != nil {
+	if e != nil && !c.preserveFull {
 		e = trimColdEntryForLookupCache(e, stripQuotes)
 	}
 
