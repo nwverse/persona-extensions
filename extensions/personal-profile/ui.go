@@ -2226,6 +2226,15 @@ func (app *vaultApp) renderRecordDetail(
 
 func buildCleanFieldRows(fields []vault.FieldInfo, revealed, native bool, l uiLang) []wire.Component {
 	var items []wire.Component
+	actionRows := 0
+	attachCopy := func(row *wire.Component, text string, level vault.Sensitivity) {
+		if !native || actionRows >= wire.RowsWithActionsMost {
+			return
+		}
+		if addRowCopy(row, text, level, l) {
+			actionRows++
+		}
+	}
 	for i := 0; i < len(fields); i++ {
 		f := fields[i]
 		val := f.MaskedValue
@@ -2242,12 +2251,12 @@ func buildCleanFieldRows(fields []vault.FieldInfo, revealed, native bool, l uiLa
 					Title: pair.label,
 					Value: pair.value,
 				})
-				if native && idx < len(plain) {
+				if idx < len(plain) {
 					value := plain[idx].value
 					if !revealed && f.EffectiveSensitivity == vault.L3 {
 						value = f.PlainValue
 					}
-					addRowCopy(&items[len(items)-1], value, f.EffectiveSensitivity, l)
+					attachCopy(&items[len(items)-1], value, f.EffectiveSensitivity)
 				}
 			}
 			continue
@@ -2268,9 +2277,7 @@ func buildCleanFieldRows(fields []vault.FieldInfo, revealed, native bool, l uiLa
 				Title: cmp.Or(labelVal, l.fieldLabel(f.Key, f.Label)),
 				Value: nextVal,
 			})
-			if native {
-				addRowCopy(&items[len(items)-1], next.PlainValue, next.EffectiveSensitivity, l)
-			}
+			attachCopy(&items[len(items)-1], next.PlainValue, next.EffectiveSensitivity)
 			i++
 			continue
 		}
@@ -2283,9 +2290,7 @@ func buildCleanFieldRows(fields []vault.FieldInfo, revealed, native bool, l uiLa
 			Title: l.fieldLabel(f.Key, f.Label),
 			Value: val,
 		})
-		if native {
-			addRowCopy(&items[len(items)-1], f.PlainValue, f.EffectiveSensitivity, l)
-		}
+		attachCopy(&items[len(items)-1], f.PlainValue, f.EffectiveSensitivity)
 	}
 	return items
 }
@@ -2312,6 +2317,9 @@ func buildChatSummaryPreview(svc *vault.Service, r vault.RecordInfo, l uiLang) s
 		return l.t("默认仅返回脱敏摘要", "Masked summary in chat by default")
 	}
 	summary = strings.ReplaceAll(summary, "\n", " · ")
+	if runes := []rune(summary); len(runes) > 360 {
+		summary = string(runes[:359]) + "…"
+	}
 	if hasL3 {
 		summary += l.t(" · 机密字段仅本机可见", " · secret fields local only")
 	}

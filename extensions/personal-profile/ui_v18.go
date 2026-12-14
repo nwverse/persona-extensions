@@ -45,10 +45,12 @@ func copyAction(id, text string, level vault.Sensitivity, l uiLang) *wire.Action
 	return &wire.Action{ID: "copy:" + id, Copy: copy}
 }
 
-func addRowCopy(row *wire.Component, text string, level vault.Sensitivity, l uiLang) {
+func addRowCopy(row *wire.Component, text string, level vault.Sensitivity, l uiLang) bool {
 	if action := copyAction(row.Key, text, level, l); action != nil {
 		row.Actions = []wire.RowAction{{Title: l.t("复制", "Copy"), Action: *action}}
+		return true
 	}
+	return false
 }
 
 func nativeCopyEnabled(request *ext.UIRequest) bool {
