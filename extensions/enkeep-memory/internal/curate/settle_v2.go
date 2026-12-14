@@ -141,10 +141,10 @@ type coreSlotAlias struct {
 // than in structured Subject/Predicate fields; the structured slot: flag and
 // Subject+Predicate paths in ResolveEntrySlot remain the primary routes.
 var coreSlotAliases = []coreSlotAlias{
-	{"姓名", "identity.name", true}, {"全名", "identity.name", true}, {"真实姓名", "identity.name", true},
+	{"真实姓名", "identity.name", true}, {"全名", "identity.name", true}, {"姓名", "identity.name", true},
 	{"real name", "identity.name", false}, {"my name is", "identity.name", false},
 	{"别名", "identity.aliases", true}, {"昵称", "identity.aliases", true}, {"曾用名", "identity.aliases", true}, {"英文名", "identity.aliases", true},
-	{"出生年份", "bio.birth_year", true}, {"出生年", "bio.birth_year", true}, {"出生于", "bio.birth_year", true}, {"出生年月", "bio.birth_year", true},
+	{"出生年月", "bio.birth_year", true}, {"出生年份", "bio.birth_year", true}, {"出生年", "bio.birth_year", true}, {"出生于", "bio.birth_year", true},
 	{"birth year", "bio.birth_year", false}, {"born in", "bio.birth_year", false},
 	{"家乡", "bio.hometown", true}, {"老家", "bio.hometown", true}, {"籍贯", "bio.hometown", true}, {"故乡", "bio.hometown", true},
 	{"hometown", "bio.hometown", false},
@@ -194,7 +194,7 @@ func slotValueOf(e *entry.Entry) string {
 	if v := strings.TrimSpace(e.Target); v != "" {
 		return settle.NormalizeValue(v, nil)
 	}
-	return settle.NormalizeValue(e.Text, nil)
+	return settle.NormalizeValue(e.Shown(), nil)
 }
 
 func finalizeSlotResolution(key string, e *entry.Entry) SlotResolution {
@@ -231,25 +231,6 @@ func finalizeSlotResolution(key string, e *entry.Entry) SlotResolution {
 // stricter than a substring lookup: a mention must have a self-profile
 // subject/prefix and an explicit value boundary, otherwise an ordinary World
 // narrative about another entity could be mistaken for the user's core slot.
-
-// latinTokenMatch is a small word-boundary matcher for ASCII alias tokens.
-func latinTokenMatch(signal, token string) bool {
-	idx := 0
-	for {
-		i := strings.Index(signal[idx:], token)
-		if i < 0 {
-			return false
-		}
-		start := idx + i
-		end := start + len(token)
-		beforeOK := start == 0 || !isLatinWordChar(signal[start-1])
-		afterOK := end >= len(signal) || !isLatinWordChar(signal[end])
-		if beforeOK && afterOK {
-			return true
-		}
-		idx = end
-	}
-}
 
 func isLatinWordChar(b byte) bool {
 	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' || b == '-'

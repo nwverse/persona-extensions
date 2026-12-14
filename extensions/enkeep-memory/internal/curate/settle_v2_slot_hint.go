@@ -11,9 +11,7 @@ package curate
 //
 // This file keeps the fallback deterministic and high precision:
 //   - the entry must not carry another explicit Person/Subject owner;
-//   - for a text-only match, the phrase must sit in a self-profile prefix and
-//     have an explicit value boundary (copula/colon, a verb that directly owns
-//     its object, or an ASCII/quoted value in CJK text);
+//   - a text-only match needs a self-owned clause and an explicit value boundary;
 //   - the extracted value, not the whole statement, becomes the slot value.
 //
 // Structured slot: flags and Subject+Predicate resolution bypass these guards.
@@ -56,15 +54,16 @@ var tokenValueAliases = map[string]bool{
 }
 
 const (
-	maxWeakSlotValueRunes = 80
-	maxSeedConnectorGap   = 24
-	weakClauseDelimiters  = "，。；！？、,.!?;\n\r"
-	weakPrefixPunctuation = " \t\r\n\"'“”‘’()（）[]【】"
+	maxWeakSlotValueRunes      = 80
+	maxSeedConnectorGap        = 24
+	maxImplicitASCIIValueRunes = 32
+	weakClausePunctuation      = "，。；！？、,!?;\n\r"
+	weakLeadingValueConnectors = " \t\r\n：:=-—"
 )
 
 var weakSelfPrefixPhrases = []string{
 	"我的", "本人的", "自己的", "用户的", "我们的",
-	"本人", "自己", "用户", "我们", "我",
+	"本人", "自己", "用户", "我们", "我", "俺",
 	"当前", "目前", "现在", "如今", "现阶段", "近期", "最近",
 	"主要", "一直", "正", "在", "的", "则", "还", "也", "就", "已", "经",
 }
@@ -77,8 +76,9 @@ var weakGapPhrases = []string{
 
 var weakSelfPrefixWords = map[string]bool{
 	"i": true, "me": true, "my": true, "mine": true, "myself": true,
-	"we": true, "our": true, "ours": true, "user": true, "s": true,
-	"am": true, "current": true, "currently": true, "present": true, "now": true,
+	"we": true, "our": true, "ours": true, "user": true,
+	"am": true, "m": true, "is": true, "was": true, "were": true,
+	"current": true, "currently": true, "present": true, "now": true,
 }
 
 var weakGapWords = map[string]bool{
@@ -87,8 +87,41 @@ var weakGapWords = map[string]bool{
 	"still": true, "about": true, "around": true, "approximately": true,
 }
 
-var weakCJKConnectors = []string{"是", "为", "即", "叫", "：", ":", "=", "——"}
-var weakLatinConnectors = []string{" is ", " are ", " was ", " were ", ": ", " = "}
+var weakCJKConnectors = []string{
+	"叫做", "是：", "是:", "为：", "为:",
+	"是", "为", "即", "叫", "：", ":", "=", "——",
+}
+
+// Past-tense copulas are intentionally absent: a former employer/role must
+// not overwrite the present value. "born in" is a direct-value alias, so
+// "I was born in ..." is handled by the prefix words above.
+var weakLatinConnectors = []string{" is: ", " is:", " is ", " are ", ": ", " = "}
+
+var weakSelfMarkersCJK = []string{"本人", "自己", "用户", "我", "俺"}
+var weakSelfMarkersLatin = map[string]bool{
+	"i": true, "me": true, "my": true, "mine": true, "myself": true,
+	"we": true, "our": true, "ours": true, "user": true,
+}
+
+var weakOtherMarkersCJK = []string{
+	"他们", "她们", "对方", "他人", "别人", "某人",
+	"同事", "朋友", "员工", "负责人", "创始人", "老板", "客户", "候选人",
+	"他", "她",
+}
+
+var weakOtherMarkersLatin = map[string]bool{
+	"colleague": true, "colleagues": true, "friend": true, "friends": true,
+	"he": true, "she": true, "they": true, "them": true, "their": true,
+	"theirs": true, "his": true, "her": true, "hers": true,
+	"other": true, "others": true, "someone": true, "somebody": true,
+}
+
+var weakStatusNegations = []string{"不是", "并非", "并未", "尚未", "还没", "没有"}
+
+var weakAbbreviationDots = map[string]bool{
+	"sr": true, "mr": true, "mrs": true, "ms": true, "dr": true,
+	"prof": true, "st": true,
+}
 
 // coreSlotHint preserves the original boolean helper for package tests and
 // callers that only need the slot name.
@@ -120,46 +153,48 @@ func matchCoreSlotHint(e *entry.Entry) (coreSlotHintMatch, bool) {
 		return coreSlotHintMatch{}, false
 	}
 
-	type signal struct {
-		value  string
-		isText bool
-	}
-	signals := make([]signal, 0, len(e.Categories)+3)
-	signals = append(signals, signal{value: strings.ToLower(e.Type)})
-	for _, c := range e.Categories {
-		signals = append(signals, signal{value: strings.ToLower(c.Name)})
-	}
-	for _, f := range e.Flags {
-		if strings.HasPrefix(f, "portrait_dim:") {
-			signals = append(signals, signal{value: strings.ToLower(strings.TrimPrefix(f, "portrait_dim:"))})
+	// Machine-readable signals have priority over free text. Scan all of them
+	// for every alias before falling back to any textual occurrence.
+	for _, a := range coreSlotAliases {
+		token := strings.ToLower(a.token)
+		if _, found := findAliasToken(strings.ToLower(e.Type), token, a.cjk, 0); found {
+			return coreSlotHintMatch{Slot: a.slot}, true
+		}
+		for _, c := range e.Categories {
+			if _, found := findAliasToken(strings.ToLower(c.Name), token, a.cjk, 0); found {
+				return coreSlotHintMatch{Slot: a.slot}, true
+			}
+		}
+		for _, f := range e.Flags {
+			if !strings.HasPrefix(f, "portrait_dim:") {
+				continue
+			}
+			dim := strings.ToLower(strings.TrimPrefix(f, "portrait_dim:"))
+			if _, found := findAliasToken(dim, token, a.cjk, 0); found {
+				return coreSlotHintMatch{Slot: a.slot}, true
+			}
 		}
 	}
-	lowerText := lowerASCII(e.Text)
-	signals = append(signals, signal{value: lowerText, isText: true})
+
+	shown := e.Shown()
+	lowerShown := lowerASCII(shown)
 	highTrust := weakHintHighTrust(e)
 	explicitSelf := weakHintExplicitSelfSubject(e)
 	var seedFallback *coreSlotHintMatch
 
 	for _, a := range coreSlotAliases {
 		token := strings.ToLower(a.token)
-		for _, sig := range signals {
-			if _, found := findAliasToken(sig.value, token, a.cjk, 0); !found {
-				continue
-			}
-			if !sig.isText {
-				// A machine-readable type/category/portrait dimension is already an
-				// explicit slot identity; only free text needs the profile guard.
-				return coreSlotHintMatch{Slot: a.slot}, true
-			}
-			if value, ok := extractWeakTextValue(e.Text, lowerText, a, highTrust, explicitSelf); ok {
-				return coreSlotHintMatch{Slot: a.slot, Value: value}, true
-			}
-			if highTrust && seedFallback == nil {
-				// Imported/confirmed profile seeds may use a sentence shape the
-				// extractor does not know. Prefer a parseable later alias, but keep
-				// the first high-trust match as the legacy full-text fallback.
-				seedFallback = &coreSlotHintMatch{Slot: a.slot}
-			}
+		if _, found := findAliasToken(lowerShown, token, a.cjk, 0); !found {
+			continue
+		}
+		if value, ok := extractWeakTextValue(shown, lowerShown, a, highTrust, explicitSelf); ok {
+			return coreSlotHintMatch{Slot: a.slot, Value: value}, true
+		}
+		if highTrust && seedFallback == nil {
+			// Imported/confirmed profile seeds may use a sentence shape the
+			// extractor does not know. Prefer a parseable later alias, but keep
+			// the first high-trust match as the legacy full-text fallback.
+			seedFallback = &coreSlotHintMatch{Slot: a.slot}
 		}
 	}
 	if seedFallback != nil {
@@ -181,8 +216,8 @@ func weakHintSubjectAllowed(e *entry.Entry) bool {
 
 // weakHintExplicitSelfSubject reports that the structured envelope already
 // attributes the statement to the user. That is stronger than a lexical
-// first-person prefix, so the extractor still requires a value boundary but
-// does not reject an otherwise odd narrative prefix.
+// first-person prefix, but explicit other-person wording in the clause is still
+// rejected by extractWeakTextValue.
 func weakHintExplicitSelfSubject(e *entry.Entry) bool {
 	subject := strings.TrimSpace(e.Subject)
 	return subject != "" && slotNamespace(subject) == "self"
@@ -218,8 +253,7 @@ func lowerASCII(s string) string {
 }
 
 // findAliasToken returns the byte index of the next alias occurrence. Latin
-// tokens require the same word boundaries as the original matcher; CJK tokens
-// are substring matched.
+// tokens require word boundaries; CJK tokens are substring matched.
 func findAliasToken(signal, token string, cjk bool, from int) (int, bool) {
 	if from < 0 || from > len(signal) {
 		return 0, false
@@ -254,39 +288,59 @@ func extractWeakTextValue(original, lower string, a coreSlotAlias, highTrust, ex
 		tokenEnd := idx + len(token)
 		from = tokenEnd
 
-		clauseStart := 0
-		if cut := strings.LastIndexAny(lower[:idx], weakClauseDelimiters); cut >= 0 {
-			clauseStart = cut + 1
-		}
-		clauseEnd := len(lower)
-		if cut := strings.IndexAny(lower[tokenEnd:], weakClauseDelimiters); cut >= 0 {
-			clauseEnd = tokenEnd + cut
-		}
-		if !highTrust && !explicitSelf && !weakPrefixAllowed(original[clauseStart:idx], a.cjk) {
+		clauseStart, priorClause := weakClauseStartAndPrior(lower, idx)
+		prefix := original[clauseStart:idx]
+		if hasOtherSubjectMarker(prefix, a.cjk) {
 			continue
 		}
-
-		prefix := lower[clauseStart:idx]
-		if token == "已婚" && strings.Contains(prefix, "不是") {
+		if !highTrust && !explicitSelf && !weakPrefixAllowed(prefix, a.cjk) {
 			continue
 		}
+		if clauseStart > 0 && !hasSelfMarker(prefix, a.cjk) {
+			// A later clause with an omitted subject is ambiguous. Noun
+			// attributes require an explicit self/user subject; direct
+			// predicates may omit it only when the preceding clause did not
+			// introduce another person.
+			if !directValueAliases[token] && !tokenValueAliases[token] {
+				continue
+			}
+			if hasOtherSubjectMarker(priorClause, a.cjk) {
+				continue
+			}
+		}
 
-		suffix := original[tokenEnd:clauseEnd]
-		suffixLower := lower[tokenEnd:clauseEnd]
-		if value, ok := weakValueFromSuffix(suffix, suffixLower, a, highTrust); ok {
+		if value, ok := weakValueFromSuffix(original, lower, prefix, token, tokenEnd, a, highTrust); ok {
 			return value, true
 		}
 	}
 	return "", false
 }
 
-func weakValueFromSuffix(suffix, suffixLower string, a coreSlotAlias, highTrust bool) (string, bool) {
-	token := strings.ToLower(a.token)
+func weakValueFromSuffix(original, lower, prefix, token string, tokenEnd int, a coreSlotAlias, highTrust bool) (string, bool) {
+	clauseEnd := weakClauseEnd(lower, tokenEnd)
+	suffix := original[tokenEnd:clauseEnd]
+	suffixLower := lower[tokenEnd:clauseEnd]
+
 	if tokenValueAliases[token] {
+		prefixLower := strings.ToLower(prefix)
+		for _, neg := range weakStatusNegations {
+			if strings.Contains(prefixLower, neg) {
+				return "", false
+			}
+		}
+		if !tokenStatusSuffixAllowed(suffix) {
+			return "", false
+		}
 		return token, true
 	}
 	if directValueAliases[token] {
-		return cleanWeakValue(strings.TrimLeft(suffix, " \t\r\n：:=-—于在"))
+		v := strings.TrimLeft(suffix, weakLeadingValueConnectors)
+		if token == "现居" {
+			// "现居于 <place>" is grammatical; 出生于/住在 already contain
+			// their own preposition and must not strip a place's first rune.
+			v = strings.TrimPrefix(v, "于")
+		}
+		return cleanWeakValue(v)
 	}
 
 	connectors := weakCJKConnectors
@@ -298,6 +352,9 @@ func weakValueFromSuffix(suffix, suffixLower string, a coreSlotAlias, highTrust 
 			if !strings.HasPrefix(suffixLower[pos:], conn) {
 				continue
 			}
+			if !weakConnectorAllowedAt(suffixLower, conn, pos) {
+				continue
+			}
 			gap := suffixLower[:pos]
 			if highTrust {
 				if utf8.RuneCountInString(gap) > maxSeedConnectorGap {
@@ -306,41 +363,163 @@ func weakValueFromSuffix(suffix, suffixLower string, a coreSlotAlias, highTrust 
 			} else if !weakGapAllowed(gap, a.cjk) {
 				continue
 			}
-			valueStart := pos + len(conn)
-			return cleanWeakValue(suffix[valueStart:])
+			value := suffix[pos+len(conn):]
+			if weakEnglishNegatedValue(value) {
+				continue
+			}
+			if cleaned, ok := cleanWeakValue(value); ok {
+				return cleaned, true
+			}
 		}
 	}
 
 	// Chinese profile notes sometimes place an ASCII level identifier or a
 	// quoted role phrase directly after the attribute without a copula. Accept
-	// only that value-shaped prefix, not an arbitrary following noun such as
-	// a framework, adjustment or compensation topic.
+	// only paired quoted text or a short ASCII identifier phrase, never an
+	// arbitrary following Chinese sentence.
 	if a.cjk {
-		trimmed := strings.TrimLeft(suffix, " \t")
-		if trimmed != "" {
-			r, _ := utf8.DecodeRuneInString(trimmed)
-			if r == '"' || r == '\'' || r == '“' || r == '‘' || isASCIIAlphaNumeric(r) {
-				return cleanWeakValue(trimmed)
-			}
+		trimmed := strings.TrimSpace(suffix)
+		if inner, ok := pairedQuoteInner(trimmed); ok {
+			return cleanWeakValue(inner)
+		}
+		if shortASCIIValue(trimmed) {
+			return cleanWeakValue(trimmed)
 		}
 	}
 	return "", false
 }
 
-func isASCIIAlphaNumeric(r rune) bool {
-	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+func tokenStatusSuffixAllowed(suffix string) bool {
+	t := strings.TrimSpace(suffix)
+	if t == "" {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(t)
+	if unicode.IsSpace(r) || unicode.IsPunct(r) {
+		return true
+	}
+	for _, p := range []string{"了", "状态", "的状态"} {
+		if strings.HasPrefix(t, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func weakConnectorAllowedAt(s, conn string, pos int) bool {
+	if conn != "是" && conn != "为" && conn != "即" && conn != "叫" {
+		return true
+	}
+	_, nextSize := utf8.DecodeRuneInString(s[pos:])
+	next := ""
+	if pos+nextSize < len(s) {
+		r, _ := utf8.DecodeRuneInString(s[pos+nextSize:])
+		next = string(r)
+	}
+	prev := ""
+	if pos > 0 {
+		r, _ := utf8.DecodeLastRuneInString(s[:pos])
+		prev = string(r)
+	}
+	switch conn {
+	case "是":
+		if next == "否" || next == "不" || prev == "不" {
+			return false
+		}
+	case "为":
+		if next == "何" || next == "什" || prev == "作" || prev == "成" || prev == "因" {
+			return false
+		}
+	case "即":
+		if next == "将" || prev == "立" {
+			return false
+		}
+	case "叫":
+		// Let the longer "叫做" connector win when both are present.
+		if next == "做" {
+			return false
+		}
+	}
+	return true
+}
+
+func weakEnglishNegatedValue(value string) bool {
+	v := strings.ToLower(strings.TrimSpace(value))
+	return strings.HasPrefix(v, "not ") || strings.HasPrefix(v, "no longer ")
+}
+
+func pairedQuoteInner(s string) (string, bool) {
+	pairs := [][2]string{{"“", "”"}, {"‘", "’"}, {"\"", "\""}, {"'", "'"}}
+	for _, p := range pairs {
+		if !strings.HasPrefix(s, p[0]) {
+			continue
+		}
+		rest := s[len(p[0]):]
+		if i := strings.Index(rest, p[1]); i >= 0 {
+			inner := strings.TrimSpace(rest[:i])
+			if inner != "" {
+				return inner, true
+			}
+		}
+		return "", false
+	}
+	return "", false
+}
+
+func shortASCIIValue(s string) bool {
+	if s == "" || utf8.RuneCountInString(s) > maxImplicitASCIIValueRunes {
+		return false
+	}
+	hasLetterOrDigit := false
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			hasLetterOrDigit = true
+		case strings.ContainsRune("_-. /", r):
+		default:
+			return false
+		}
+	}
+	return hasLetterOrDigit
 }
 
 func cleanWeakValue(raw string) (string, bool) {
 	v := strings.TrimSpace(raw)
-	v = strings.Trim(v, weakPrefixPunctuation)
+	v = strings.TrimLeft(v, weakLeadingValueConnectors)
 	v = strings.TrimSpace(v)
-	v = strings.TrimPrefix(v, "的")
+	v = stripMatchedOuterPairs(v)
 	v = strings.TrimSpace(v)
 	if v == "" || utf8.RuneCountInString(v) > maxWeakSlotValueRunes {
 		return "", false
 	}
+	if !strings.ContainsFunc(v, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
+		return "", false
+	}
 	return v, true
+}
+
+// stripMatchedOuterPairs removes only complete, matching outer pairs. An
+// unmatched closing bracket or quote is preserved instead of being shaved off.
+func stripMatchedOuterPairs(s string) string {
+	pairs := [][2]string{
+		{"“", "”"}, {"‘", "’"}, {"\"", "\""}, {"'", "'"},
+		{"（", "）"}, {"(", ")"}, {"【", "】"}, {"[", "]"},
+	}
+	for {
+		changed := false
+		s = strings.TrimSpace(s)
+		for _, p := range pairs {
+			if len(s) <= len(p[0])+len(p[1]) || !strings.HasPrefix(s, p[0]) || !strings.HasSuffix(s, p[1]) {
+				continue
+			}
+			s = strings.TrimSpace(s[len(p[0]) : len(s)-len(p[1])])
+			changed = true
+			break
+		}
+		if !changed {
+			return s
+		}
+	}
 }
 
 func weakPrefixAllowed(prefix string, cjk bool) bool {
@@ -355,6 +534,42 @@ func weakGapAllowed(gap string, cjk bool) bool {
 		return weakCJKResidual(gap, weakGapPhrases) == ""
 	}
 	return weakWordsAllowed(gap, weakGapWords)
+}
+
+func hasSelfMarker(s string, cjk bool) bool {
+	if cjk {
+		for _, m := range weakSelfMarkersCJK {
+			if strings.Contains(s, m) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, w := range weakWords(s) {
+		if weakSelfMarkersLatin[w] {
+			return true
+		}
+	}
+	return false
+}
+
+func hasOtherSubjectMarker(s string, cjk bool) bool {
+	if cjk {
+		// "其他" contains the single-character marker "他" but is not a person.
+		s = strings.ReplaceAll(s, "其他", "")
+		for _, m := range weakOtherMarkersCJK {
+			if strings.Contains(s, m) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, w := range weakWords(s) {
+		if weakOtherMarkersLatin[w] {
+			return true
+		}
+	}
+	return false
 }
 
 func weakCJKResidual(s string, phrases []string) string {
@@ -377,13 +592,82 @@ func weakCJKResidual(s string, phrases []string) string {
 }
 
 func weakWordsAllowed(s string, allowed map[string]bool) bool {
-	words := strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	})
-	for _, w := range words {
+	for _, w := range weakWords(s) {
 		if !allowed[w] {
 			return false
 		}
 	}
 	return true
+}
+
+func weakWords(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+}
+
+// weakClauseStartAndPrior returns the start byte of the clause containing idx
+// and the text of the immediately preceding clause. All returned offsets are
+// UTF-8 boundaries.
+func weakClauseStartAndPrior(s string, idx int) (int, string) {
+	cut, size := weakLastBoundaryBefore(s, idx)
+	if cut < 0 {
+		return 0, ""
+	}
+	start := cut + size
+	prevCut, prevSize := weakLastBoundaryBefore(s, cut)
+	prevStart := 0
+	if prevCut >= 0 {
+		prevStart = prevCut + prevSize
+	}
+	return start, s[prevStart:cut]
+}
+
+func weakClauseEnd(s string, from int) int {
+	for i, r := range s[from:] {
+		pos := from + i
+		if strings.ContainsRune(weakClausePunctuation, r) || r == '.' && weakDotIsBoundary(s, pos) {
+			return pos
+		}
+	}
+	return len(s)
+}
+
+func weakLastBoundaryBefore(s string, limit int) (cut, size int) {
+	cut = -1
+	for i, r := range s[:limit] {
+		if strings.ContainsRune(weakClausePunctuation, r) {
+			cut, size = i, utf8.RuneLen(r)
+			continue
+		}
+		if r == '.' && weakDotIsBoundary(s, i) {
+			cut, size = i, 1
+		}
+	}
+	return cut, size
+}
+
+// weakDotIsBoundary treats a period as a sentence boundary only at the end of
+// the text or before whitespace, and never inside common honorific
+// abbreviations such as "Sr. Engineer".
+func weakDotIsBoundary(s string, pos int) bool {
+	if pos > 0 {
+		start := pos
+		for start > 0 {
+			r, size := utf8.DecodeLastRuneInString(s[:start])
+			if !unicode.IsLetter(r) {
+				break
+			}
+			start -= size
+		}
+		word := strings.ToLower(s[start:pos])
+		if weakAbbreviationDots[word] {
+			return false
+		}
+	}
+	if pos+1 >= len(s) {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(s[pos+1:])
+	return unicode.IsSpace(r)
 }
