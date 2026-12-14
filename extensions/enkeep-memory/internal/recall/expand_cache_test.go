@@ -349,3 +349,72 @@ func TestSkeletonCacheClearGenPreventsStaleRepin(t *testing.T) {
 		t.Fatal("expected SkeletonCacheRetained == false after concurrent stress + ClearSkeletonCache")
 	}
 }
+
+func TestSkeletonNeighborsPreNormalizedParityAndLowAlloc(t *testing.T) {
+	ClearSkeletonCache()
+	t.Cleanup(ClearSkeletonCache)
+
+	g := &store.Graph{
+		Nodes: map[string]*store.Node{
+			"n-hub-a": {ID: "n-hub-a", Type: "project", Name: "Orchard-Main", Status: "active"},
+			"n-hub-b": {ID: "n-hub-b", Type: "project", Name: "Greenhouse-West", Status: "active"},
+			"n-gen":   {ID: "n-gen", Type: "system", Name: "system", Status: "active"}, // generic stop word
+			"n-me":    {ID: "me", Type: "person", Name: "用户", Status: "active"},
+		},
+		Assertions: map[string]*store.Assertion{},
+	}
+	// Attach 80 neighbors (including parallel predicates, self/generic edges,
+	// and overlapping neighbors shared between n-hub-a and n-hub-b).
+	for i := 0; i < 80; i++ {
+		nid := fmt.Sprintf("n-nb-%03d", i)
+		name := fmt.Sprintf("Service-Node-%03d", i)
+		g.Nodes[nid] = &store.Node{ID: nid, Type: "system", Name: name, Status: "active"}
+		g.Assertions[fmt.Sprintf("a-a1-%03d", i)] = &store.Assertion{
+			ID: fmt.Sprintf("a-a1-%03d", i), S: "n-hub-a", P: "depends_on", O: nid, ValidFrom: "2026-12-01", Status: "active",
+		}
+		// Parallel edge to same neighbor tests deduplication.
+		g.Assertions[fmt.Sprintf("a-a2-%03d", i)] = &store.Assertion{
+			ID: fmt.Sprintf("a-a2-%03d", i), S: "n-hub-a", P: "owns", O: nid, ValidFrom: "2026-12-02", Status: "active",
+		}
+		if i%2 == 0 {
+			g.Assertions[fmt.Sprintf("a-b-%03d", i)] = &store.Assertion{
+				ID: fmt.Sprintf("a-b-%03d", i), S: "n-hub-b", P: "depends_on", O: nid, ValidFrom: "2026-12-03", Status: "active",
+			}
+		}
+	}
+	g.Assertions["a-gen"] = &store.Assertion{ID: "a-gen", S: "n-hub-a", P: "depends_on", O: "n-gen", Status: "active"}
+	g.Assertions["a-me"] = &store.Assertion{ID: "a-me", S: "n-hub-a", P: "owns", O: "me", Status: "active"}
+	g.Assertions["a-cross"] = &store.Assertion{ID: "a-cross", S: "n-hub-a", P: "depends_on", O: "n-hub-b", Status: "active"}
+
+	st := &store.State{Graph: g}
+	lookup := NewSkeletonLookup(st)
+	if lookup == nil {
+		t.Fatal("expected non-nil SkeletonLookup")
+	}
+
+	// Single matched node: excludes generic, excludes "me", includes n-hub-b ("Greenhouse-West") first lexicographically.
+	got1 := lookup.Neighbors([]string{"Orchard-Main"}, 4)
+	want1 := []string{"Greenhouse-West", "Service-Node-000", "Service-Node-001", "Service-Node-002"}
+	if !slices.Equal(got1, want1) {
+		t.Fatalf("single-node Neighbors = %v, want %v", got1, want1)
+	}
+
+	// Self-exclusion when a neighbor name is itself passed in entityNames.
+	gotSelf := lookup.Neighbors([]string{"Orchard-Main", "Greenhouse-West", "Service-Node-000"}, 4)
+	wantSelf := []string{"Service-Node-001", "Service-Node-002", "Service-Node-003", "Service-Node-004"}
+	if !slices.Equal(gotSelf, wantSelf) {
+		t.Fatalf("multi-node self-excluded Neighbors = %v, want %v", gotSelf, wantSelf)
+	}
+
+	// Single-node fast path over an 80-neighbor (160-edge) hub must stay O(limit) allocations,
+	// never re-normalizing all 160 edges per call.
+	allocs := testing.AllocsPerRun(200, func() {
+		res := lookup.Neighbors([]string{"Orchard-Main"}, 4)
+		if len(res) != 4 {
+			t.Fatalf("unexpected len %d", len(res))
+		}
+	})
+	if allocs > 6 {
+		t.Fatalf("single-node Neighbors over 160-edge hub allocated %.1f times/op, want <= 6", allocs)
+	}
+}

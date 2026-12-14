@@ -130,14 +130,18 @@ func TestBuildWireAndUnifiedRecallStateParityAndInterning(t *testing.T) {
 	wantWire := buildWirePoolState(st, standing, baseItems, len(baseItems), promotedIDs, wireOpts)
 	wantMeta := buildUnifiedRecallMeta(baseItems, promotedIDs, wantWire, recallUOpts, src, true)
 
-	// Single-pass fused build.
+	// Single-pass fused build (hot-ready recall slots stay pending until visited).
 	gotWire, gotMeta := buildWireAndUnifiedRecallState(st, standing, baseItems, len(baseItems), promotedIDs, &wireOpts, true, recallUOpts, src, true)
-
-	if !reflect.DeepEqual(gotWire.audit, wantWire.audit) {
-		t.Fatalf("wire audit mismatch:\ngot:  %+v\nwant: %+v", gotWire.audit, wantWire.audit)
+	if !gotWire.hasLazy() {
+		t.Fatal("expected hot-ready recall slots to stay lazy on fused build")
 	}
+
 	if !reflect.DeepEqual(gotMeta.materializeMap(), wantMeta.materializeMap()) {
 		t.Fatalf("unifiedMeta mismatch:\ngot:  %+v\nwant: %+v", gotMeta.materializeMap(), wantMeta.materializeMap())
+	}
+	gotWire.materializeAll(nil)
+	if gotAudit := gotWire.cloneAudit(); !reflect.DeepEqual(gotAudit, wantWire.audit) {
+		t.Fatalf("wire audit mismatch:\ngot:  %+v\nwant: %+v", gotAudit, wantWire.audit)
 	}
 	if !gotWire.isNoSend(eExcl.ID) {
 		t.Fatalf("expected %s to be marked noSend", eExcl.ID)
@@ -282,11 +286,12 @@ func TestBuildWireAndUnifiedRecallStateShadowAndOffParityWithNonEmptyWireBase(t 
 
 			gotWire, gotMeta := buildWireAndUnifiedRecallState(st, nil, baseItems, len(baseItems), nil, &wireOpts, true, recallUOpts, src, true)
 
-			if !reflect.DeepEqual(gotWire.audit, wantWire.audit) {
-				t.Fatalf("wire audit mismatch under %s:\ngot:  %+v\nwant: %+v", mode, gotWire.audit, wantWire.audit)
-			}
 			if !reflect.DeepEqual(gotMeta.materializeMap(), wantMeta.materializeMap()) {
 				t.Fatalf("unifiedMeta mismatch under %s:\ngot:  %+v\nwant: %+v", mode, gotMeta.materializeMap(), wantMeta.materializeMap())
+			}
+			gotWire.materializeAll(nil)
+			if gotAudit := gotWire.cloneAudit(); !reflect.DeepEqual(gotAudit, wantWire.audit) {
+				t.Fatalf("wire audit mismatch under %s:\ngot:  %+v\nwant: %+v", mode, gotAudit, wantWire.audit)
 			}
 			wantEnt, wantOK := entryOfCompactUnifiedFromMeta(st, baseItems[0], wantMeta)
 			gotEnt, gotOK := entryOfCompactUnifiedFromMeta(st, baseItems[0], gotMeta)

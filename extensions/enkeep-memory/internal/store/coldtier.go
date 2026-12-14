@@ -548,7 +548,7 @@ func (l *ColdPersonLoader) LookupByID(id string) *entry.Entry {
 		return nil
 	}
 	id = strings.TrimSpace(id)
-	if id == "" {
+	if id == "" || IsSyntheticCarrierID(id) {
 		return nil
 	}
 	if l.byID == nil {
@@ -768,7 +768,7 @@ func (l *ColdEntryBatchLookup) Lookup(id string) *entry.Entry {
 		return nil
 	}
 	id = strings.TrimSpace(id)
-	if id == "" {
+	if id == "" || IsSyntheticCarrierID(id) {
 		return nil
 	}
 	l.mu.Lock()
@@ -883,6 +883,10 @@ func (s *State) ColdEntriesForPerson(persons []string, aliasTokens map[string]bo
 // ColdEntryByID resolves a single entry from the cold tier on demand (nil when absent or no cold tier exists).
 func (s *State) ColdEntryByID(id string) *entry.Entry {
 	if s == nil || s.coldStore == nil || id == "" {
+		return nil
+	}
+	id = strings.TrimSpace(id)
+	if id == "" || IsSyntheticCarrierID(id) {
 		return nil
 	}
 	if s.ColdLookupHook != nil {

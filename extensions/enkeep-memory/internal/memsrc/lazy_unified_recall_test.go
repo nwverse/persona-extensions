@@ -15,10 +15,11 @@ import (
 )
 
 // TestLazyUnifiedRecall_ZeroNonPage1FormatLineAndByteExactParity verifies that
-// buildWireAndUnifiedRecallState avoids eager FormatLine calls on non-page-1
-// recall items during page 1 while remaining 100% byte-for-byte identical to
-// the eager 2-pass reference across standing, page 1, page 2, and page 3, with
-// zero FoldForWire calls on warm continuation pages and race-free concurrency.
+// buildWireAndUnifiedRecallState defers both wire folding and FormatLine on
+// unvisited recall items during page 1 while remaining 100% byte-for-byte
+// identical to the eager 2-pass reference across standing, page 1, page 2, and
+// page 3, with zero FoldForWire/FormatLine calls on repeat continuation pages
+// and race-free concurrency.
 func TestLazyUnifiedRecall_ZeroNonPage1FormatLineAndByteExactParity(t *testing.T) {
 	t.Cleanup(ClearPagePoolCache)
 	const asOf = "2026-12-14"
@@ -160,7 +161,7 @@ func TestLazyUnifiedRecall_ZeroNonPage1FormatLineAndByteExactParity(t *testing.T
 		WireSource:        src,
 	}
 
-	// Track FormatLine invocations during page 1.
+	// Track FormatLine and FoldForWire invocations during page 1.
 	var fmtMu sync.Mutex
 	formattedOnP1 := map[string]int{}
 	restoreFmt := setTestFormatLineHook(func(id string) {
@@ -168,8 +169,11 @@ func TestLazyUnifiedRecall_ZeroNonPage1FormatLineAndByteExactParity(t *testing.T
 		formattedOnP1[id]++
 		fmtMu.Unlock()
 	})
+	var p1Folds atomic.Int64
+	restoreP1Fold := setTestFoldForWireHook(func() { p1Folds.Add(1) })
 
 	p1, _, err := HubPageWith(st, nil, nil, baseParams)
+	restoreP1Fold()
 	restoreFmt()
 	if err != nil {
 		t.Fatalf("p1 error: %v", err)
@@ -177,8 +181,13 @@ func TestLazyUnifiedRecall_ZeroNonPage1FormatLineAndByteExactParity(t *testing.T
 	if len(p1.Entries) != 20 || !p1.HasMore || p1.After == "" {
 		t.Fatalf("unexpected p1: entries=%d hasMore=%v", len(p1.Entries), p1.HasMore)
 	}
+	// Page 1 must fold only standing + page-1 + lookahead entries (O(limit)), never all 115 recall entries.
+	if got := p1Folds.Load(); got > 35 {
+		t.Fatalf("page 1 triggered %d FoldForWire calls for 115 entries (limit=20), want <= 35", got)
+	}
 
-	// Warm continuation pages p2 and p3 must trigger 0 FoldForWire calls.
+	// First visits to p2 and p3 evaluate only their own visited slots (<= 1 fold/visited slot),
+	// and repeat visits to p2 and p3 must trigger 0 FoldForWire and 0 FormatLine calls.
 	var warmFolds atomic.Int64
 	restoreFold := setTestFoldForWireHook(func() { warmFolds.Add(1) })
 	defer restoreFold()
@@ -195,8 +204,35 @@ func TestLazyUnifiedRecall_ZeroNonPage1FormatLineAndByteExactParity(t *testing.T
 	if err != nil {
 		t.Fatalf("p3 error: %v", err)
 	}
+	maxFirstVisitFolds := int64(len(p2.Entries) + len(p3.Entries) + 6)
+	if got := warmFolds.Load(); got > maxFirstVisitFolds {
+		t.Fatalf("first-visit p2 & p3 triggered %d FoldForWire calls, want <= %d", got, maxFirstVisitFolds)
+	}
+
+	warmFolds.Store(0)
+	var repeatFormats atomic.Int64
+	restoreRepeatFmt := setTestFormatLineHook(func(string) { repeatFormats.Add(1) })
+	p2Repeat, _, err := HubPageWith(st, nil, nil, p2Params)
+	if err != nil {
+		t.Fatalf("p2 repeat error: %v", err)
+	}
+	p3Repeat, _, err := HubPageWith(st, nil, nil, p3Params)
+	restoreRepeatFmt()
+	if err != nil {
+		t.Fatalf("p3 repeat error: %v", err)
+	}
 	if got := warmFolds.Load(); got != 0 {
-		t.Fatalf("warm p2 & p3 triggered %d FoldForWire calls, want 0", got)
+		t.Fatalf("repeat p2 & p3 triggered %d FoldForWire calls, want 0", got)
+	}
+	if got := repeatFormats.Load(); got != 0 {
+		t.Fatalf("repeat p2 & p3 triggered %d FormatLine calls, want 0", got)
+	}
+	for label, pair := range map[string][2]Result{"p2": {p2, p2Repeat}, "p3": {p3, p3Repeat}} {
+		b1, _ := json.Marshal(pair[0])
+		b2, _ := json.Marshal(pair[1])
+		if !bytes.Equal(b1, b2) {
+			t.Fatalf("%s repeat diverged from first visit", label)
+		}
 	}
 
 	// Hard assertion: page 1 must NEVER invoke FormatLine for non-page-1 recall entries

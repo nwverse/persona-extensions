@@ -56,6 +56,14 @@ type skeletonIdx struct {
 	byNorm map[string][]string
 	// adj maps resolved node id to its sorted 1-hop skeleton edges (from, predicate, to, validFrom, otherID, otherName).
 	adj map[string][]adjEdge
+	// neighbors maps resolved node id to pre-normalized, deduplicated,
+	// non-generic 1-hop neighbor display names sorted ascending by name.
+	neighbors map[string][]skeletonNeighbor
+}
+
+type skeletonNeighbor struct {
+	norm string
+	name string
 }
 
 type adjEdge struct {
@@ -316,6 +324,44 @@ func buildSkeletonIdx(g *store.Graph, rev uint64, sealed bool, nNodes, nAsserts,
 			return ai.otherID < aj.otherID
 		})
 	}
+	idx.neighbors = make(map[string][]skeletonNeighbor, len(idx.adj))
+	normByName := make(map[string]string, len(idx.adj))
+	for id, edges := range idx.adj {
+		var best map[string]string
+		for _, ae := range edges {
+			if ae.otherID == "me" || ae.otherName == "" || ae.otherName == "用户" {
+				continue
+			}
+			oq, cached := normByName[ae.otherName]
+			if !cached {
+				oq = graph.NormKey(ae.otherName, "")
+				normByName[ae.otherName] = oq
+			}
+			if oq == "" || isGenericOrHexEntity(oq) {
+				continue
+			}
+			if best == nil {
+				best = make(map[string]string, 4)
+			}
+			if prev, ok := best[oq]; !ok || ae.otherName < prev {
+				best[oq] = ae.otherName
+			}
+		}
+		if len(best) == 0 {
+			continue
+		}
+		nbs := make([]skeletonNeighbor, 0, len(best))
+		for nq, name := range best {
+			nbs = append(nbs, skeletonNeighbor{norm: nq, name: name})
+		}
+		sort.Slice(nbs, func(i, j int) bool {
+			if nbs[i].name != nbs[j].name {
+				return nbs[i].name < nbs[j].name
+			}
+			return nbs[i].norm < nbs[j].norm
+		})
+		idx.neighbors[id] = nbs
+	}
 	return idx
 }
 
@@ -370,10 +416,18 @@ func SkeletonNeighbors(st *store.State, entityNames []string, limit int) []strin
 }
 
 func skeletonNeighborsFromIdx(idx *skeletonIdx, entityNames []string, limit int) []string {
-	var selfNorm map[string]bool
-	var seen map[string]string
-	for _, name := range entityNames {
+	var normBuf [8]string
+	var norms []string
+	if len(entityNames) <= len(normBuf) {
+		norms = normBuf[:len(entityNames)]
+	} else {
+		norms = make([]string, len(entityNames))
+	}
+	var matchedIDBuf [4]string
+	matchedIDs := matchedIDBuf[:0]
+	for i, name := range entityNames {
 		q := graph.NormKey(name, "")
+		norms[i] = q
 		if q == "" || isGenericOrHexEntity(q) {
 			continue
 		}
@@ -381,29 +435,68 @@ func skeletonNeighborsFromIdx(idx *skeletonIdx, entityNames []string, limit int)
 		if len(ids) == 0 {
 			continue
 		}
-		if selfNorm == nil {
-			selfNorm = make(map[string]bool, len(entityNames))
-			for _, sn := range entityNames {
-				if sq := graph.NormKey(sn, ""); sq != "" {
-					selfNorm[sq] = true
-				}
+		for _, id := range ids {
+			if len(idx.neighbors[id]) == 0 {
+				continue
+			}
+			if !slices.Contains(matchedIDs, id) {
+				matchedIDs = append(matchedIDs, id)
 			}
 		}
-		for _, id := range ids {
-			for _, ae := range idx.adj[id] {
-				if ae.otherID == "me" || ae.otherName == "" || ae.otherName == "用户" {
-					continue
-				}
-				oq := graph.NormKey(ae.otherName, "")
-				if oq == "" || isGenericOrHexEntity(oq) || selfNorm[oq] {
-					continue
-				}
-				if seen == nil {
-					seen = make(map[string]string)
-				}
-				if prev, ok := seen[oq]; !ok || ae.otherName < prev {
-					seen[oq] = ae.otherName
-				}
+	}
+	if len(matchedIDs) == 0 {
+		return nil
+	}
+	var selfNormSet map[string]bool
+	if len(norms) > len(normBuf) {
+		selfNormSet = make(map[string]bool, len(norms))
+		for _, sq := range norms {
+			if sq != "" {
+				selfNormSet[sq] = true
+			}
+		}
+	}
+	isSelfNorm := func(oq string) bool {
+		if selfNormSet != nil {
+			return selfNormSet[oq]
+		}
+		for _, sq := range norms {
+			if sq == oq {
+				return true
+			}
+		}
+		return false
+	}
+	// Single matched node fast path: idx.neighbors[id] is pre-deduplicated by
+	// normalized key and sorted ascending by display name.
+	if len(matchedIDs) == 1 {
+		nbs := idx.neighbors[matchedIDs[0]]
+		var out []string
+		for _, nb := range nbs {
+			if isSelfNorm(nb.norm) {
+				continue
+			}
+			if out == nil {
+				out = make([]string, 0, min(limit, len(nbs)))
+			}
+			out = append(out, nb.name)
+			if len(out) == limit {
+				break
+			}
+		}
+		return out
+	}
+	var seen map[string]string
+	for _, id := range matchedIDs {
+		for _, nb := range idx.neighbors[id] {
+			if isSelfNorm(nb.norm) {
+				continue
+			}
+			if seen == nil {
+				seen = make(map[string]string, min(limit*2, 16))
+			}
+			if prev, ok := seen[nb.norm]; !ok || nb.name < prev {
+				seen[nb.norm] = nb.name
 			}
 		}
 	}

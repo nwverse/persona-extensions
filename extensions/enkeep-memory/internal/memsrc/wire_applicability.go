@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -1484,7 +1485,7 @@ func FoldEntriesForWire(id string, entries []*entry.Entry, opts WireFoldOptions,
 
 	reader := opts.Reader
 	if reader == nil {
-		reader = exitline.ReadingFromEntriesResolved
+		reader = memsrcReadingFromEntriesResolved
 	}
 	rr := reader(opts.Source, id, live, opts.Base.claimsContext(id))
 	if !rr.PerEntryCorrections {
@@ -1507,8 +1508,9 @@ type wirePoolAttached struct {
 }
 
 const (
-	wireTripleNone   uint32 = 0
-	wireTripleNoSend uint32 = ^uint32(0)
+	wireTripleNone    uint32 = 0
+	wireTriplePending uint32 = ^uint32(0) - 1
+	wireTripleNoSend  uint32 = ^uint32(0)
 )
 
 // wirePoolState holds the snapshot-scoped, palette-compacted wire applicability
@@ -1517,7 +1519,9 @@ const (
 // (4 B/entry, 0 GC scan pointers), while standing items use standingIdx.
 // Palette triples and all nested WirePlace/WireWhen strings are interned during
 // build so steady-state heap stays compact while serialized JSON remains
-// byte-identical.
+// byte-identical. When lazy is non-nil, unvisited recall slots marked
+// wireTriplePending are resolved lazily per page together with unifiedRecallMeta
+// under lazy.mu so page 1 avoids folding tens of thousands of unvisited items.
 type wirePoolState struct {
 	palette       []wirePoolAttached
 	baseTriples   []uint32
@@ -1526,6 +1530,7 @@ type wirePoolState struct {
 	standingIdx   map[string]uint32
 	deadlines     map[string]wirePoolDeadlines
 	audit         WireApplicabilityAudit
+	lazy          *fusedRecallLazy
 }
 
 func newWirePoolState(baseItems []compactItem, baseEnd int) *wirePoolState {
@@ -1541,16 +1546,111 @@ func (ws *wirePoolState) finish() {
 	if ws == nil {
 		return
 	}
-	if len(ws.palette) > 0 {
+	if ws.lazy == nil && len(ws.palette) > 0 {
 		ws.palette = slices.Clip(ws.palette)
 	}
-	if !ws.basePopulated {
+	if !ws.basePopulated && ws.lazy == nil {
 		ws.baseTriples = nil
 		ws.baseRef = nil
 	}
 }
 
-func (ws *wirePoolState) tripleCodeAt(baseIdx int, id string) uint32 {
+func (ws *wirePoolState) hasLazy() bool {
+	return ws != nil && ws.lazy != nil
+}
+
+func (ws *wirePoolState) isSlotPending(baseIdx int) bool {
+	if ws == nil || ws.lazy == nil {
+		return false
+	}
+	return ws.lazy.isSlotPending(baseIdx)
+}
+
+func (ws *wirePoolState) cloneAudit() WireApplicabilityAudit {
+	if ws == nil {
+		return WireApplicabilityAudit{}
+	}
+	if ws.lazy != nil {
+		ws.lazy.mu.Lock()
+		cp := ws.audit.Clone()
+		ws.lazy.mu.Unlock()
+		return cp
+	}
+	return ws.audit.Clone()
+}
+
+func (ws *wirePoolState) materializeAll(pageCache *exitline.ClaimsReadCache) {
+	if ws == nil || ws.lazy == nil {
+		return
+	}
+	for i := range ws.baseRef {
+		ws.lazy.resolveSlot(i, pageCache)
+	}
+}
+
+func (ws *wirePoolState) lookupSlot(baseIdx int, id string, needDeadlines bool) (code uint32, wa wirePoolAttached, wd wirePoolDeadlines, hasDL bool) {
+	if ws == nil {
+		return wireTripleNone, wirePoolAttached{}, wirePoolDeadlines{}, false
+	}
+	if ws.lazy == nil {
+		code = ws.tripleCodeAtUnlocked(baseIdx, id)
+		if code != wireTripleNone && code != wireTripleNoSend && int(code) <= len(ws.palette) {
+			wa = ws.palette[code-1]
+		}
+		if needDeadlines && len(ws.deadlines) > 0 {
+			wd, hasDL = ws.deadlines[id]
+		}
+		return code, wa, wd, hasDL
+	}
+
+	slotIdx := -1
+	if baseIdx >= 0 && baseIdx < len(ws.baseTriples) && baseIdx < len(ws.baseRef) && ws.baseRef[baseIdx].id() == id {
+		slotIdx = baseIdx
+	} else {
+		if len(ws.standingIdx) > 0 {
+			if c, ok := ws.standingIdx[id]; ok {
+				code = c
+			}
+		}
+		if code == wireTripleNone && len(ws.baseTriples) > 0 {
+			for i := range ws.baseRef {
+				if ws.baseRef[i].id() == id {
+					slotIdx = i
+					break
+				}
+			}
+		}
+	}
+
+	if slotIdx >= 0 {
+		ws.lazy.mu.Lock()
+		pending := ws.baseTriples[slotIdx] == wireTriplePending
+		ws.lazy.mu.Unlock()
+		if pending {
+			ws.lazy.resolveSlot(slotIdx, nil)
+		}
+	}
+
+	ws.lazy.mu.Lock()
+	if slotIdx >= 0 {
+		code = ws.baseTriples[slotIdx]
+		if code == wireTripleNone && len(ws.standingIdx) > 0 {
+			if c, ok := ws.standingIdx[id]; ok {
+				code = c
+			}
+		}
+	}
+	if code != wireTripleNone && code != wireTripleNoSend && code != wireTriplePending && int(code) <= len(ws.palette) {
+		wa = ws.palette[code-1]
+	}
+	if needDeadlines && len(ws.deadlines) > 0 {
+		wd, hasDL = ws.deadlines[id]
+	}
+	ws.lazy.mu.Unlock()
+	return code, wa, wd, hasDL
+}
+
+func (ws *wirePoolState) tripleCodeAtUnlocked(baseIdx int, id string) uint32 {
 	if ws == nil {
 		return wireTripleNone
 	}
@@ -1580,6 +1680,11 @@ func (ws *wirePoolState) tripleCodeAt(baseIdx int, id string) uint32 {
 	return wireTripleNone
 }
 
+func (ws *wirePoolState) tripleCodeAt(baseIdx int, id string) uint32 {
+	code, _, _, _ := ws.lookupSlot(baseIdx, id, false)
+	return code
+}
+
 func (ws *wirePoolState) isNoSendAt(baseIdx int, id string) bool {
 	return ws.tripleCodeAt(baseIdx, id) == wireTripleNoSend
 }
@@ -1589,11 +1694,11 @@ func (ws *wirePoolState) isNoSend(id string) bool {
 }
 
 func (ws *wirePoolState) lookupAttached(id string) (wirePoolAttached, bool) {
-	code := ws.tripleCodeAt(-1, id)
-	if code == wireTripleNone || code == wireTripleNoSend || int(code) > len(ws.palette) {
+	code, wa, _, _ := ws.lookupSlot(-1, id, false)
+	if code == wireTripleNone || code == wireTripleNoSend || code == wireTriplePending {
 		return wirePoolAttached{}, false
 	}
-	return ws.palette[code-1], true
+	return wa, true
 }
 
 func (ws *wirePoolState) setCode(baseIdx int, id string, code uint32) {
@@ -2010,18 +2115,17 @@ func evalWirePoolItem(st *store.State, id string, baseIdx int, direct *entry.Ent
 	// with user-grade exclusions go out bare without triples.
 	if opts.Source != nil && opts.Source.Active() {
 		effSrc := memsrcClaimsSource(st, opts.Source)
-		rr := exitline.ReadingFromEntriesResolved(effSrc, id, backing, opts.Base.claimsContext(id))
+		rr := memsrcReadingFromEntriesResolved(effSrc, id, backing, opts.Base.claimsContext(id))
 		evalWirePoolUnavailableFallback(id, baseIdx, rr, opts, effSrc, ws)
 	}
 }
 
-func evalWirePoolUnavailableFallback(id string, baseIdx int, rr exitline.ResolvedReading, opts WireFoldOptions, effSrc *exitline.ClaimsSource, ws *wirePoolState) bool {
+func evalWirePoolUnavailableFallbackToAudit(id string, rr exitline.ResolvedReading, opts WireFoldOptions, effSrc *exitline.ClaimsSource, audit *WireApplicabilityAudit) bool {
 	if !rr.PerEntryCorrections {
 		return false
 	}
 	if exp, notYet := settle.ClaimsAllExpired(rr.Reading, rr.Corrections, opts.Now); exp || notYet {
-		ws.audit.recordNoSend(id, string(settle.HideExpired))
-		recordWirePoolNoSend(ws, baseIdx, id)
+		audit.recordNoSend(id, string(settle.HideExpired))
 		return true
 	}
 	w := memsrcFoldForWire(effSrc, id, rr.Reading, rr.Corrections, opts.Now, opts.HubReincluded)
@@ -2030,16 +2134,262 @@ func evalWirePoolUnavailableFallback(id string, baseIdx int, rr exitline.Resolve
 		if reason == "" {
 			reason = WireNoSendFold
 		}
-		ws.audit.recordNoSend(id, reason)
-		recordWirePoolNoSend(ws, baseIdx, id)
+		audit.recordNoSend(id, reason)
 		return true
 	}
 	if reasons := settle.ReadingUserPartialExclusionReasons(rr.Reading, rr.Corrections, opts.Now); len(reasons) > 0 {
-		ws.audit.recordNoSendReasons(id, reasons...)
-		recordWirePoolNoSend(ws, baseIdx, id)
+		audit.recordNoSendReasons(id, reasons...)
 		return true
 	}
 	return false
+}
+
+func evalWirePoolUnavailableFallback(id string, baseIdx int, rr exitline.ResolvedReading, opts WireFoldOptions, effSrc *exitline.ClaimsSource, ws *wirePoolState) bool {
+	if !evalWirePoolUnavailableFallbackToAudit(id, rr, opts, effSrc, &ws.audit) {
+		return false
+	}
+	recordWirePoolNoSend(ws, baseIdx, id)
+	return true
+}
+
+func evalWirePoolItemLocal(st *store.State, id string, direct *entry.Entry, backingIDs []string, opts WireFoldOptions, audit *WireApplicabilityAudit) (noSend, attached bool, res WireFoldResult) {
+	var backing []*entry.Entry
+	if direct != nil {
+		backing = []*entry.Entry{direct}
+	} else if len(backingIDs) > 0 {
+		lookup := lookupFromSource(st, opts.Source)
+		backing = backingEntriesOfWithLookup(st, backingIDs, lookup)
+	}
+	if len(backing) == 0 {
+		audit.NoBacking++
+		return false, false, WireFoldResult{}
+	}
+	res = FoldEntriesForWire(id, backing, opts, audit)
+	if res.NoSend {
+		return true, false, WireFoldResult{}
+	}
+	if res.Where != nil || res.Who != nil || res.When != nil {
+		return false, true, res
+	}
+	if opts.Source != nil && opts.Source.Active() {
+		effSrc := memsrcClaimsSource(st, opts.Source)
+		rr := memsrcReadingFromEntriesResolved(effSrc, id, backing, opts.Base.claimsContext(id))
+		if evalWirePoolUnavailableFallbackToAudit(id, rr, opts, effSrc, audit) {
+			return true, false, WireFoldResult{}
+		}
+	}
+	return false, false, WireFoldResult{}
+}
+
+func attachPageReadCache(src *exitline.ClaimsSource, cache *exitline.ClaimsReadCache) *exitline.ClaimsSource {
+	if src == nil || cache == nil || !src.Active() || src.ReadCache != nil {
+		return src
+	}
+	cp := *src
+	cp.ReadCache = cache
+	return &cp
+}
+
+func extraHasColdOrUnreadyBacking(st *store.State, backingIDs []string) bool {
+	if st == nil || !st.HasColdStore() || len(backingIDs) == 0 {
+		return false
+	}
+	for _, rawID := range backingIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" || store.IsSyntheticCarrierID(id) {
+			continue
+		}
+		e := st.Entries[id]
+		if e == nil || !e.Live() || entryHasUnreadyColdMembers(st, e) {
+			return true
+		}
+	}
+	return false
+}
+
+// fusedRecallLazy coordinates per-page lazy evaluation for BOTH wirePoolState
+// and unifiedRecallMeta under a single mutex mu (deadlock-free, -race-safe).
+// Detached read-only source handles avoid retaining pass caches or cold FDs,
+// while each page optionally supplies a short-lived pageReadCache cleared on
+// page return.
+type fusedRecallLazy struct {
+	mu                sync.Mutex
+	st                *store.State
+	ws                *wirePoolState
+	meta              *unifiedRecallMeta
+	wireOpts          WireFoldOptions
+	effSrc            *exitline.ClaimsSource
+	uOpts             exitline.Options
+	hasPairs          bool
+	enrichAppSubjects bool
+	canFuseBase       bool
+	canReuseFoldBase  bool
+	dupOf             map[int]int
+
+	intern    *wirePoolInterner
+	suffixIdx map[string]uint32
+	projIdx   map[string]uint32
+	strIntern map[string]string
+}
+
+func (f *fusedRecallLazy) isSlotPending(slotIdx int) bool {
+	if f == nil || slotIdx < 0 || slotIdx >= len(f.ws.baseTriples) {
+		return false
+	}
+	f.mu.Lock()
+	pending := f.ws.baseTriples[slotIdx] == wireTriplePending
+	if !pending && f.meta != nil && slotIdx < len(f.meta.slots) {
+		pending = f.meta.slots[slotIdx].flags&unifiedSlotPending != 0
+	}
+	f.mu.Unlock()
+	return pending
+}
+
+func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsReadCache) {
+	if f == nil || slotIdx < 0 || slotIdx >= len(f.ws.baseRef) {
+		return
+	}
+
+	f.mu.Lock()
+	if dupFirst, isDup := f.dupOf[slotIdx]; isDup && dupFirst >= 0 && dupFirst < len(f.ws.baseTriples) {
+		if f.ws.baseTriples[dupFirst] == wireTriplePending {
+			f.mu.Unlock()
+			f.resolveSlot(dupFirst, pageCache)
+			f.mu.Lock()
+		}
+		if f.ws.baseTriples[slotIdx] == wireTriplePending {
+			f.ws.baseTriples[slotIdx] = f.ws.baseTriples[dupFirst]
+		}
+	}
+	wireCode := f.ws.baseTriples[slotIdx]
+	wantWire := wireCode == wireTriplePending
+	wantUnified := f.meta != nil && slotIdx < len(f.meta.slots) && f.meta.slots[slotIdx].flags&unifiedSlotPending != 0
+	if !wantWire && !wantUnified {
+		f.mu.Unlock()
+		return
+	}
+	f.mu.Unlock()
+
+	ci := f.ws.baseRef[slotIdx]
+	id := ci.id()
+	localEffSrc := attachPageReadCache(f.effSrc, pageCache)
+	localWireOpts := f.wireOpts
+	if f.wireOpts.Source == f.effSrc {
+		localWireOpts.Source = localEffSrc
+	} else {
+		localWireOpts.Source = attachPageReadCache(f.wireOpts.Source, pageCache)
+	}
+	localUOpts := f.uOpts
+	if pageCache != nil && localUOpts.ReadCache == nil {
+		localUOpts.ReadCache = pageCache
+	}
+
+	var (
+		localAudit      WireApplicabilityAudit
+		wireHasResult   bool
+		wireNoSend      bool
+		wireHasAttach   bool
+		wireFoldRes     WireFoldResult
+		computedUnified bool
+		unifiedView     resolvedUnifiedSlotView
+	)
+
+	if wantWire && wantUnified && f.canFuseBase && ci.cx == nil && ci.e != nil && ci.e.Live() {
+		live := []*entry.Entry{ci.e}
+		rr := memsrcReadingFromEntriesResolved(localEffSrc, ci.e.ID, live, localWireOpts.Base.claimsContext(ci.e.ID))
+		var res WireFoldResult
+		if !rr.PerEntryCorrections {
+			res = foldResolvedReadingForWire(ci.e.ID, rr, live, localWireOpts, &localAudit, true)
+		} else {
+			inspectedClaims := inspectEntriesClaimsHealth(live, &localAudit)
+			res = foldResolvedReadingForWire(ci.e.ID, rr, live, localWireOpts, &localAudit, !inspectedClaims)
+		}
+		wireHasResult = true
+		var rawFold *settle.WireApplicability
+		if res.NoSend {
+			wireNoSend = true
+		} else if res.Where != nil || res.Who != nil || res.When != nil {
+			wireHasAttach = true
+			wireFoldRes = res
+			raw := res.Raw
+			rawFold = &raw
+		} else if localWireOpts.Source != nil && localWireOpts.Source.Active() {
+			wEff := memsrcClaimsSource(f.st, localWireOpts.Source)
+			if evalWirePoolUnavailableFallbackToAudit(ci.e.ID, rr, localWireOpts, wEff, &localAudit) {
+				wireNoSend = true
+			}
+		}
+
+		computedUnified = true
+		if !wireNoSend && !isFastPlainUnifiedRecall(ci.e, rr, rawFold, localUOpts, f.hasPairs, f.enrichAppSubjects, f.canReuseFoldBase, localWireOpts.HubReincluded) {
+			it := entryToExitItemWithResolvedReading(ci.e, "", "", exitline.Identity{}, rr)
+			if f.hasPairs && localEffSrc != nil {
+				it.SideBySideNote = localEffSrc.SideBySideNoteFor(ci.e.ID, nil, localUOpts.Lang)
+			}
+			uOpts := localUOpts
+			useWireFold := f.canReuseFoldBase && rawFold != nil && (localUOpts.HubReincluded == localWireOpts.HubReincluded || len(rr.Corrections) == 0)
+			if useWireFold {
+				folded := *rawFold
+				uOpts.FoldForWire = func(_ string, _ settle.ClaimsReading, _ []settle.ClaimsCorrection, _ string, _ bool) settle.WireApplicability {
+					return folded
+				}
+			}
+			unifiedView = formatUnifiedSlotView(ci.e, it, uOpts, f.enrichAppSubjects)
+		}
+	} else {
+		if wantWire {
+			var backingIDs []string
+			if ci.cx != nil {
+				backingIDs = ci.cx.backingIDs
+			}
+			wireNoSend, wireHasAttach, wireFoldRes = evalWirePoolItemLocal(f.st, id, ci.e, backingIDs, localWireOpts, &localAudit)
+			wireHasResult = true
+		}
+		isNoSend := wireNoSend
+		if !wantWire {
+			isNoSend = wireCode == wireTripleNoSend || (wireCode == wireTripleNone && len(f.ws.standingIdx) > 0 && f.ws.standingIdx[id] == wireTripleNoSend)
+		}
+		if wantUnified {
+			computedUnified = true
+			if !isNoSend && ci.e != nil {
+				it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, localEffSrc)
+				if f.hasPairs && localEffSrc != nil {
+					it.SideBySideNote = localEffSrc.SideBySideNoteFor(ci.e.ID, nil, localUOpts.Lang)
+				}
+				unifiedView = formatUnifiedSlotView(ci.e, it, localUOpts, f.enrichAppSubjects)
+			}
+		}
+	}
+
+	f.mu.Lock()
+	if wireHasResult && f.ws.baseTriples[slotIdx] == wireTriplePending {
+		f.ws.audit.Merge(&localAudit)
+		if wireNoSend {
+			f.ws.baseTriples[slotIdx] = wireTripleNoSend
+		} else if wireHasAttach {
+			wa := wirePoolAttached{
+				where: f.intern.internWhere(wireFoldRes.Where),
+				who:   f.intern.internWho(wireFoldRes.Who),
+				when:  f.intern.internWhen(wireFoldRes.When),
+			}
+			f.ws.baseTriples[slotIdx] = f.intern.internTriple(f.ws, wa)
+			if !f.wireOpts.UnifiedLine && len(wireFoldRes.Raw.Deadlines) > 0 {
+				if f.ws.deadlines == nil {
+					f.ws.deadlines = make(map[string]wirePoolDeadlines)
+				}
+				f.ws.deadlines[id] = wirePoolDeadlines{
+					deadlines:     slices.Clone(wireFoldRes.Raw.Deadlines),
+					userDeadlines: wireFoldRes.UserDeadlines,
+				}
+			}
+		} else {
+			f.ws.baseTriples[slotIdx] = wireTripleNone
+		}
+	}
+	if computedUnified && f.meta != nil && slotIdx < len(f.meta.slots) && f.meta.slots[slotIdx].flags&unifiedSlotPending != 0 {
+		f.meta.commitSlotViewLocked(slotIdx, unifiedView, &f.suffixIdx, &f.projIdx, &f.strIntern)
+	}
+	f.mu.Unlock()
 }
 
 // evalWirePoolItemWithReading folds an already-resolved live entry reading once
@@ -2151,19 +2501,7 @@ func buildWireAndUnifiedRecallState(
 	defer personCold.close()
 	seen := make(map[string]int, len(standing)+baseEnd)
 	metaBuilder := newUnifiedMetaBuilder(baseItems[:baseEnd])
-	detachedOpts := recallUOpts
-	detachedOpts.ReadCache = nil
-	detachedOpts.FoldForWire = nil
-	metaBuilder.meta.lazy = &unifiedLazyContext{
-		st:                st,
-		opts:              detachedOpts,
-		effSrc:            detachScopedCachesForBackground(st, effSrc),
-		hasPairs:          hasPairs,
-		enrichAppSubjects: enrichAppSubjects,
-		wireState:         ws,
-		wireBase:          wireOpts.Base,
-		canFuseBase:       canFuseBase,
-	}
+	var dupOf map[int]int
 	hasPending := false
 
 	for _, it := range standing {
@@ -2190,15 +2528,54 @@ func buildWireAndUnifiedRecallState(
 		if wantWire {
 			seen[id] = i
 		} else if alreadySeen && firstIdx >= 0 && firstIdx < len(ws.baseTriples) && i < len(ws.baseTriples) {
-			if code := ws.baseTriples[firstIdx]; code != wireTripleNone {
-				ws.baseTriples[i] = code
+			if prevCode := ws.baseTriples[firstIdx]; prevCode == wireTriplePending {
+				if dupOf == nil {
+					dupOf = make(map[int]int)
+				}
+				dupOf[i] = firstIdx
+				ws.baseTriples[i] = wireTriplePending
+				ws.basePopulated = true
+				hasPending = true
+			} else if prevCode != wireTripleNone {
+				ws.baseTriples[i] = prevCode
 				ws.basePopulated = true
 			}
 		}
 
+		// Evaluate eagerly only items that require pass-scoped cold lookups or a
+		// custom caller-supplied WireReader. All hot-ready recall entries stay
+		// pending and are resolved lazily in a single fused wire+unified pass on
+		// the page that actually visits them (O(limit) instead of O(N) on page 1).
+		mustEager := wireOpts.Reader != nil
+		if !mustEager {
+			if ci.cx == nil && ci.e != nil {
+				mustEager = !ci.e.Live() || entryHasUnreadyColdMembers(st, ci.e)
+			} else if ci.cx != nil {
+				mustEager = len(ci.cx.backingIDs) == 0 || extraHasColdOrUnreadyBacking(st, ci.cx.backingIDs)
+			} else {
+				mustEager = true
+			}
+		}
+		if !mustEager && (wantWire || wantUnified) {
+			if wantWire {
+				ws.baseTriples[i] = wireTriplePending
+				ws.basePopulated = true
+			}
+			if wantUnified {
+				wireKnownNoSend := !wantWire && (ws.baseTriples[i] == wireTripleNoSend ||
+					(alreadySeen && firstIdx == -1 && len(ws.standingIdx) > 0 && ws.standingIdx[id] == wireTripleNoSend))
+				if !wireKnownNoSend {
+					metaBuilder.ensureSlots()
+					metaBuilder.meta.slots[i] = unifiedRecallSlot{flags: unifiedSlotPending}
+				}
+			}
+			hasPending = true
+			continue
+		}
+
 		if wantWire && wantUnified && canFuseBase && ci.e.Live() {
 			live := []*entry.Entry{ci.e}
-			rr := exitline.ReadingFromEntriesResolved(effSrc, ci.e.ID, live, wireOpts.Base.claimsContext(ci.e.ID))
+			rr := memsrcReadingFromEntriesResolved(effSrc, ci.e.ID, live, wireOpts.Base.claimsContext(ci.e.ID))
 			noSend, rawFold := evalWirePoolItemWithReading(st, ci.e.ID, i, live, rr, *wireOpts, ws, intern)
 			if noSend {
 				continue
@@ -2207,20 +2584,15 @@ func buildWireAndUnifiedRecallState(
 				continue
 			}
 			useWireFold := canReuseFoldBase && rawFold != nil && (recallUOpts.HubReincluded == wireOpts.HubReincluded || len(rr.Corrections) == 0)
-			if entryHasUnreadyColdMembers(st, ci.e) {
-				it := entryToExitItemWithResolvedReading(ci.e, "", "", exitline.Identity{}, rr)
-				uOpts := recallUOpts
-				if useWireFold {
-					folded := *rawFold
-					uOpts.FoldForWire = func(_ string, _ settle.ClaimsReading, _ []settle.ClaimsCorrection, _ string, _ bool) settle.WireApplicability {
-						return folded
-					}
+			it := entryToExitItemWithResolvedReading(ci.e, "", "", exitline.Identity{}, rr)
+			uOpts := recallUOpts
+			if useWireFold {
+				folded := *rawFold
+				uOpts.FoldForWire = func(_ string, _ settle.ClaimsReading, _ []settle.ClaimsCorrection, _ string, _ bool) settle.WireApplicability {
+					return folded
 				}
-				recordUnifiedRecallEntry(metaBuilder, i, ci.e, it, uOpts, effSrc, hasPairs, enrichAppSubjects)
-				continue
 			}
-			metaBuilder.markPending(i, true, useWireFold, rawFold, ws, ci.e.ID)
-			hasPending = true
+			recordUnifiedRecallEntry(metaBuilder, i, ci.e, it, uOpts, effSrc, hasPairs, enrichAppSubjects)
 			continue
 		}
 
@@ -2232,19 +2604,42 @@ func buildWireAndUnifiedRecallState(
 			evalWirePoolItem(st, id, i, ci.e, backingIDs, *wireOpts, ws, intern, &personCold)
 		}
 		if wantUnified && !ws.isNoSendAt(i, ci.e.ID) {
-			if entryHasUnreadyColdMembers(st, ci.e) {
-				it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, effSrc)
-				recordUnifiedRecallEntry(metaBuilder, i, ci.e, it, recallUOpts, effSrc, hasPairs, enrichAppSubjects)
-				continue
-			}
-			metaBuilder.markPending(i, false, false, nil, ws, ci.e.ID)
-			hasPending = true
+			it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, effSrc)
+			recordUnifiedRecallEntry(metaBuilder, i, ci.e, it, recallUOpts, effSrc, hasPairs, enrichAppSubjects)
 		}
 	}
-	ws.finish()
-	if !hasPending {
-		metaBuilder.meta.lazy = nil
+	if hasPending {
+		detachedEffSrc := detachScopedCachesForBackground(st, effSrc)
+		detachedWireOpts := *wireOpts
+		if wireOpts.Source == effSrc {
+			detachedWireOpts.Source = detachedEffSrc
+		} else {
+			detachedWireOpts.Source = detachScopedCachesForBackground(st, wireOpts.Source)
+		}
+		detachedUOpts := recallUOpts
+		detachedUOpts.ReadCache = nil
+		detachedUOpts.FoldForWire = nil
+		fused := &fusedRecallLazy{
+			st:                st,
+			ws:                ws,
+			meta:              metaBuilder.meta,
+			wireOpts:          detachedWireOpts,
+			effSrc:            detachedEffSrc,
+			uOpts:             detachedUOpts,
+			hasPairs:          hasPairs,
+			enrichAppSubjects: enrichAppSubjects,
+			canFuseBase:       canFuseBase,
+			canReuseFoldBase:  canReuseFoldBase,
+			dupOf:             dupOf,
+			intern:            intern,
+			suffixIdx:         metaBuilder.suffixIdx,
+			projIdx:           metaBuilder.projIdx,
+			strIntern:         metaBuilder.strIntern,
+		}
+		ws.lazy = fused
+		metaBuilder.meta.fused = fused
 	}
+	ws.finish()
 	return ws, metaBuilder.finish()
 }
 
@@ -2353,14 +2748,13 @@ func applyWirePoolStateAt(ent Entry, ws *wirePoolState, baseIdx int, unifiedLine
 	if ws == nil {
 		return ent, true
 	}
-	code := ws.tripleCodeAt(baseIdx, ent.ID)
+	code, wa, wd, hasDL := ws.lookupSlot(baseIdx, ent.ID, !unifiedLine)
 	if code == wireTripleNoSend {
 		return Entry{}, false
 	}
-	if code == wireTripleNone || int(code) > len(ws.palette) {
+	if code == wireTripleNone || code == wireTriplePending {
 		return ent, true
 	}
-	wa := ws.palette[code-1]
 	if wa.where != nil {
 		ent.Where = cloneWireWhere(*wa.where)
 	}
@@ -2377,18 +2771,16 @@ func applyWirePoolStateAt(ent Entry, ws *wirePoolState, baseIdx int, unifiedLine
 	// text is shortened to fit MaxText, and user-grade clause overflow omits the
 	// entry whole (already guarded in finalizeFoldedWire and enforced defensively
 	// here). UnifiedLine already renders per-group deadlines.
-	if !unifiedLine && len(ws.deadlines) > 0 {
-		if wd, hasDL := ws.deadlines[ent.ID]; hasDL && len(wd.deadlines) > 0 {
-			if clause := exitline.FormatWireDeadlinesClause(wd.deadlines, ""); clause != "" {
-				if !strings.Contains(ent.Text, clause) {
-					budget := MaxText - utf8.RuneCountInString(clause)
-					if budget <= 0 {
-						if wd.userDeadlines {
-							return Entry{}, false
-						}
-					} else {
-						ent.Text = clip(ent.Text, budget) + clause
+	if !unifiedLine && hasDL && len(wd.deadlines) > 0 {
+		if clause := exitline.FormatWireDeadlinesClause(wd.deadlines, ""); clause != "" {
+			if !strings.Contains(ent.Text, clause) {
+				budget := MaxText - utf8.RuneCountInString(clause)
+				if budget <= 0 {
+					if wd.userDeadlines {
+						return Entry{}, false
 					}
+				} else {
+					ent.Text = clip(ent.Text, budget) + clause
 				}
 			}
 		}

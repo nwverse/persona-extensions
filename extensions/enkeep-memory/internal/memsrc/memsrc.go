@@ -1707,7 +1707,7 @@ func StandingEntriesWith(st *store.State, sum *profile.Summary, extras []Extra, 
 	effSrc, cleanupCaches := withScopedReadCachesForMode(st, p.ClaimsSource, effectiveUnified || wireBacking)
 	defer cleanupCaches()
 
-	standingItems, _, _ := buildStandingItems(st, sum, extras, room, false, asOfDay, profileName, effectiveUnified, nonMainVerified, p.UnifiedLineSession, effSrc, wireBacking)
+	standingItems, _, _ := buildStandingItems(st, extras, nil, room, false, asOfDay, profileName, effectiveUnified, nonMainVerified, p.UnifiedLineSession, effSrc, wireBacking)
 	if len(standingItems) == 0 {
 		return nil, nil
 	}
@@ -1772,6 +1772,10 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			return Result{}, Counts{}, err
 		}
 	}
+	// Keep any pending post-build scavenge timer paused while pagination is in
+	// flight and reset its quiet window on exit so back-to-back pages never
+	// collide with forced GC/FreeOSMemory.
+	defer memguard.BeginPostBuildActivity()()
 	var from *key
 	if p.After != "" {
 		b, err := base64.RawURLEncoding.DecodeString(p.After)
@@ -1903,6 +1907,54 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 		}
 	}
 	renderCtx := newPageRenderCtx(base)
+	var pageReadCache *exitline.ClaimsReadCache
+	ensurePageReadCache := func() *exitline.ClaimsReadCache {
+		if pageReadCache == nil {
+			pageReadCache = exitline.NewContainerClaimsReadCache(128)
+		}
+		return pageReadCache
+	}
+	defer func() {
+		if pageReadCache != nil {
+			pageReadCache.Clear()
+		}
+	}()
+	resolveBaseEntry := func(i int, ci compactItem) (Entry, bool) {
+		if wireState != nil && wireState.lazy != nil {
+			if wireState.lazy.isSlotPending(i) {
+				wireState.lazy.resolveSlot(i, ensurePageReadCache())
+			}
+			if wireState.isNoSendAt(i, ci.id()) {
+				return Entry{}, false
+			}
+		}
+		var ent Entry
+		if effectiveUnified {
+			var ok bool
+			if view.unifiedMeta != nil {
+				var cache *exitline.ClaimsReadCache
+				if view.unifiedMeta.isSlotPending(i) {
+					cache = ensurePageReadCache()
+				}
+				ent, ok = entryOfCompactUnifiedFromMetaAtWithCtxCache(st, ci, i, view.unifiedMeta, &renderCtx, cache)
+			} else {
+				ent, ok = entryOfCompactUnifiedWithProfileCtx(st, ci, recallUOpts, p.ClaimsSource, profile == StandingProfileApplicability, &renderCtx)
+			}
+			if !ok {
+				return Entry{}, false
+			}
+		} else {
+			ent = entryOfCompactWithCtx(st, ci, &renderCtx)
+		}
+		if wireState != nil {
+			var keep bool
+			ent, keep = applyWirePoolStateAt(ent, wireState, i, effectiveUnified)
+			if !keep {
+				return Entry{}, false
+			}
+		}
+		return ent, true
+	}
 	// Virtual sequence: [view.standing..., base.items[0..view.baseEnd) \ view.promotedIDs].
 	// Standing items always have S=true and strictly precede all base.items (S=false).
 	if from == nil || from.S {
@@ -1939,26 +1991,9 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			if len(view.promotedIDs) > 0 && view.promotedIDs[ci.id()] {
 				continue
 			}
-			var ent Entry
-			if effectiveUnified {
-				var ok bool
-				if view.unifiedMeta != nil {
-					ent, ok = entryOfCompactUnifiedFromMetaAtWithCtx(st, ci, i, view.unifiedMeta, &renderCtx)
-				} else {
-					ent, ok = entryOfCompactUnifiedWithProfileCtx(st, ci, recallUOpts, p.ClaimsSource, profile == StandingProfileApplicability, &renderCtx)
-				}
-				if !ok {
-					continue
-				}
-			} else {
-				ent = entryOfCompactWithCtx(st, ci, &renderCtx)
-			}
-			if wireState != nil {
-				var keep bool
-				ent, keep = applyWirePoolStateAt(ent, wireState, i, effectiveUnified)
-				if !keep {
-					continue
-				}
+			ent, ok := resolveBaseEntry(i, ci)
+			if !ok {
+				continue
 			}
 			if !emit(ent, ci.key()) {
 				goto done
@@ -1976,26 +2011,9 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			if len(view.promotedIDs) > 0 && view.promotedIDs[ci.id()] {
 				continue
 			}
-			var ent Entry
-			if effectiveUnified {
-				var ok bool
-				if view.unifiedMeta != nil {
-					ent, ok = entryOfCompactUnifiedFromMetaAtWithCtx(st, ci, i, view.unifiedMeta, &renderCtx)
-				} else {
-					ent, ok = entryOfCompactUnifiedWithProfileCtx(st, ci, recallUOpts, p.ClaimsSource, profile == StandingProfileApplicability, &renderCtx)
-				}
-				if !ok {
-					continue
-				}
-			} else {
-				ent = entryOfCompactWithCtx(st, ci, &renderCtx)
-			}
-			if wireState != nil {
-				var keep bool
-				ent, keep = applyWirePoolStateAt(ent, wireState, i, effectiveUnified)
-				if !keep {
-					continue
-				}
+			ent, ok := resolveBaseEntry(i, ci)
+			if !ok {
+				continue
 			}
 			if !emit(ent, ci.key()) {
 				goto done
@@ -2016,7 +2034,10 @@ done:
 	}
 	counts := view.counts
 	if wireState != nil {
-		snapAudit := wireState.audit.Clone()
+		if p.WireAudit != nil && wireState.hasLazy() {
+			wireState.materializeAll(ensurePageReadCache())
+		}
+		snapAudit := wireState.cloneAudit()
 		counts.WireAudit = &snapAudit
 		if p.WireAudit != nil {
 			*p.WireAudit = snapAudit.Clone()
@@ -2234,6 +2255,7 @@ type poolBaseKey struct {
 type poolBase struct {
 	key             poolBaseKey
 	items           []compactItem
+	profileIDs      []string
 	withheldCurated int
 	withheldExtra   int
 	renderIdx       *sharedPageRenderIndex
@@ -2833,7 +2855,11 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 			flags: flags,
 		})
 	}
+	var profileIDs []string
 	for _, pit := range profileItems(st, sum, extras, tombstones, asOfDay, effSrc, nil) {
+		if id := pit.id(); id != "" {
+			profileIDs = append(profileIDs, id)
+		}
 		addSynthetic(pit)
 	}
 	for _, x := range extras {
@@ -2903,6 +2929,7 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 	}
 	return &poolBase{
 		items:           items,
+		profileIDs:      profileIDs,
 		withheldCurated: withheldCurated,
 		withheldExtra:   withheldExtra,
 		renderIdx:       renderIdx,
@@ -2933,8 +2960,8 @@ func normalizeExtraEntry(st *store.State, x Extra, seenIDs map[string]bool) (Ent
 
 func buildStandingItems(
 	st *store.State,
-	sum *profile.Summary,
 	extras []Extra,
+	profileIDs []string,
 	room int,
 	hub bool,
 	asOfDay, profile string,
@@ -2989,9 +3016,12 @@ func buildStandingItems(
 			})
 		}
 
-		// Record any profile item IDs (typically <= 16) so later synthetic layers respect precedence.
-		for _, pit := range profileItems(st, sum, extras, tombstones, asOfDay, effSrc, nil) {
-			if id := pit.id(); id != "" {
+		// Record profile item IDs already computed for poolBase so later synthetic
+		// layers respect precedence without recomputing profileItems. When called
+		// without a poolBase (StandingEntriesWith), normalizeExtraEntry,
+		// ledgerItemID, and portraitClaimID already forbid the "profile:" prefix.
+		for _, id := range profileIDs {
+			if id != "" {
 				taken[id] = true
 			}
 		}
@@ -3074,7 +3104,7 @@ func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, ex
 	effSrc, cleanupCaches := withScopedReadCachesForMode(st, claimsSrc, unifiedLine || wireBacking)
 	defer cleanupCaches()
 
-	standingItems, promotedIDs, promotedWithheld := buildStandingItems(st, sum, extras, room, hub, asOfDay, profile, unifiedLine, nonMainVerified, session, effSrc, wireBacking)
+	standingItems, promotedIDs, promotedWithheld := buildStandingItems(st, extras, base.profileIDs, room, hub, asOfDay, profile, unifiedLine, nonMainVerified, session, effSrc, wireBacking)
 
 	var n Counts
 	if hub {
@@ -4606,7 +4636,23 @@ func profileTextMatchesTombstone(text string, tombstones []entry.LineageTombston
 // exitline.CheckSynthesisSources rule, cached summary prose is deterministically rebuilt from kept points whenever
 // any point drops (or model overview may reflect untraceable Recent), and untraceable Recent highlights are omitted
 // and counted on synthAudit.
+var testProfileItemsHook atomic.Pointer[func()]
+
+func setTestProfileItemsHook(fn func()) func() {
+	var p *func()
+	if fn != nil {
+		p = &fn
+	}
+	prev := testProfileItemsHook.Swap(p)
+	return func() {
+		testProfileItemsHook.Store(prev)
+	}
+}
+
 func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombstones []entry.LineageTombstone, asOfDay string, claimsSrc *exitline.ClaimsSource, synthAudit *exitline.SynthesisFilterAudit) []item {
+	if fn := testProfileItemsHook.Load(); fn != nil && *fn != nil {
+		(*fn)()
+	}
 	if sum == nil || sum.SourceCount == 0 {
 		return nil
 	}
@@ -4617,7 +4663,21 @@ func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombsto
 
 	effSrc := memsrcClaimsSource(st, claimsSrc)
 	synthActive := effSrc != nil && effSrc.Active()
-	var expandPatternID func(string) []string
+	var (
+		expandPatternID func(string) []string
+		evalCache       *exitline.SynthesisEvalCache
+		pointCache      map[string]struct {
+			ok     bool
+			reason string
+		}
+	)
+	if synthActive {
+		evalCache = exitline.NewSynthesisEvalCache()
+		pointCache = make(map[string]struct {
+			ok     bool
+			reason string
+		}, 32)
+	}
 	if synthActive && len(extras) > 0 {
 		patternBacking := make(map[string][]string, len(extras)*2)
 		for _, x := range extras {
@@ -4649,11 +4709,27 @@ func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombsto
 		if !synthActive {
 			return true
 		}
-		ok, _ := exitline.CheckSynthesisSources(effSrc, settle.ClaimsContext{}, asOfDay, exitline.SynthesisSourceSpec{
+		pid := strings.TrimSpace(pt.ID)
+		if pid != "" {
+			if cached, hit := pointCache[pid]; hit {
+				if !cached.ok && synthAudit != nil {
+					synthAudit.Record(cached.reason, pt.ID)
+				}
+				return cached.ok
+			}
+		}
+		ok, reason := exitline.CheckSynthesisSources(effSrc, settle.ClaimsContext{}, asOfDay, exitline.SynthesisSourceSpec{
 			ItemID:            pt.ID,
 			SourceIDs:         []string{pt.ID},
 			ExpandCompositeID: expandPatternID,
+			Cache:             evalCache,
 		}, synthAudit)
+		if pid != "" {
+			pointCache[pid] = struct {
+				ok     bool
+				reason string
+			}{ok: ok, reason: reason}
+		}
 		return ok
 	}
 

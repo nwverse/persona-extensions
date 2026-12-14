@@ -27,6 +27,7 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
+	"weak"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
@@ -555,34 +556,37 @@ type cachedTodoMapDigest struct {
 	ref    map[string]string // strong reference preventing GC address reuse while cached
 }
 
+// readingDigestBox memoizes the 32-byte fold digest for one immutable cached
+// ClaimsReading without retaining any reference to the reading or its Groups
+// slice. All clones derived from the same cached reading share one box.
 type readingDigestBox struct {
 	once   sync.Once
 	digest [32]byte
-	source settle.ClaimsReading // immutable cached copy; zero when precomputed
 }
 
-func (b *readingDigestBox) get() [32]byte {
+func (b *readingDigestBox) get(r settle.ClaimsReading) [32]byte {
 	b.once.Do(func() {
-		b.digest = settle.ClaimsReadingFoldHash(b.source)
+		b.digest = settle.ClaimsReadingFoldHash(r)
 	})
 	return b.digest
 }
 
+// corrDigestBox memoizes the 32-byte fold digest for one immutable cached
+// []ClaimsCorrection slice without retaining any strong reference to the slice.
 type corrDigestBox struct {
 	once   sync.Once
 	digest [32]byte
-	source []settle.ClaimsCorrection // immutable cached copy; nil when precomputed
 }
 
-func (b *corrDigestBox) get() [32]byte {
+func (b *corrDigestBox) get(cs []settle.ClaimsCorrection) [32]byte {
 	b.once.Do(func() {
-		b.digest = settle.ClaimsCorrectionsHash(b.source)
+		b.digest = settle.ClaimsCorrectionsHash(cs)
 	})
 	return b.digest
 }
 
 type readingFoldDigestKey struct {
-	groupsFirst   *settle.ClaimGroupReading // typed pointer + strong ref below prevents GC ABA
+	groupsFirst   weak.Pointer[settle.ClaimGroupReading] // weak ref: zero GC retention and immune to GC address reuse (ABA)
 	groupsLen     int
 	id            string
 	noGroupReason string
@@ -602,31 +606,21 @@ type readingFoldDigestKey struct {
 	lastTimeVal   settle.TriState
 }
 
-type cachedReadingFoldDigest struct {
-	box *readingDigestBox
-	ref []settle.ClaimGroupReading // strong reference preventing GC address reuse while cached
-}
-
 type corrFoldDigestKey struct {
-	first      *settle.ClaimsCorrection // typed pointer + strong ref below prevents GC ABA
-	len        int
-	firstRead  bool
-	firstID    string
-	firstAt    string
-	firstType  settle.ApplicabilityCorrectionType
-	firstDim   settle.CorrectionDimension
-	firstAll   bool
-	lastRead   bool
-	lastID     string
-	lastAt     string
-	lastType   settle.ApplicabilityCorrectionType
-	lastDim    settle.CorrectionDimension
-	lastAll    bool
-}
-
-type cachedCorrFoldDigest struct {
-	box *corrDigestBox
-	ref []settle.ClaimsCorrection // strong reference preventing GC address reuse while cached
+	first     weak.Pointer[settle.ClaimsCorrection] // weak ref: zero GC retention and immune to GC address reuse (ABA)
+	len       int
+	firstRead bool
+	firstID   string
+	firstAt   string
+	firstType settle.ApplicabilityCorrectionType
+	firstDim  settle.CorrectionDimension
+	firstAll  bool
+	lastRead  bool
+	lastID    string
+	lastAt    string
+	lastType  settle.ApplicabilityCorrectionType
+	lastDim   settle.CorrectionDimension
+	lastAll   bool
 }
 
 type cachedResolvedReading struct {
@@ -673,9 +667,9 @@ type cachedSourceContextDigest struct {
 // (> 16 elements) slices or maps such as KnownProjects in place while a
 // ClaimsReadCache is active, nor mutate elements of returned Reading.Groups
 // or Corrections slices in place (clone the slice before modifying, or call
-// Clear). Fold digest caching keys on typed slice-element pointers plus strong
-// slice references, length, and boundary element digests under this read-only
-// pass contract.
+// Clear). Fold digest caching keys on runtime weak pointers to slice backing
+// elements plus length and boundary fields under this read-only pass contract,
+// so fold digest entries never retain evicted readings or bypass byte budgets.
 type ClaimsReadCache struct {
 	mu             sync.Mutex
 	maxEntries     int
@@ -691,8 +685,8 @@ type ClaimsReadCache struct {
 	sliceDigests       map[stringSliceDigestKey]cachedStringSliceDigest
 	aliasDigests       map[aliasMapDigestKey]cachedAliasMapDigest
 	todoDigests        map[todoMapDigestKey]cachedTodoMapDigest
-	readingFoldDigests map[readingFoldDigestKey]cachedReadingFoldDigest
-	corrFoldDigests    map[corrFoldDigestKey]cachedCorrFoldDigest
+	readingFoldDigests map[readingFoldDigestKey]*readingDigestBox
+	corrFoldDigests    map[corrFoldDigestKey]*corrDigestBox
 }
 
 // NewClaimsReadCache constructs a bounded pass-scoped LRU ClaimsReadCache.
@@ -1278,7 +1272,7 @@ func makeReadingFoldDigestKey(r settle.ClaimsReading) readingFoldDigestKey {
 	first := &r.Groups[0]
 	last := &r.Groups[len(r.Groups)-1]
 	return readingFoldDigestKey{
-		groupsFirst:   first,
+		groupsFirst:   weak.Make(first),
 		groupsLen:     len(r.Groups),
 		id:            r.ID,
 		noGroupReason: r.NoGroupReason,
@@ -1303,7 +1297,7 @@ func makeCorrFoldDigestKey(cs []settle.ClaimsCorrection) corrFoldDigestKey {
 	first := &cs[0]
 	last := &cs[len(cs)-1]
 	return corrFoldDigestKey{
-		first:     first,
+		first:     weak.Make(first),
 		len:       len(cs),
 		firstRead: first.Reading,
 		firstID:   first.Event.ID,
@@ -1320,6 +1314,42 @@ func makeCorrFoldDigestKey(cs []settle.ClaimsCorrection) corrFoldDigestKey {
 	}
 }
 
+func (c *ClaimsReadCache) ensureReadingFoldDigestsCapLocked() {
+	if c.readingFoldDigests == nil {
+		c.readingFoldDigests = make(map[readingFoldDigestKey]*readingDigestBox, 16)
+		return
+	}
+	if len(c.readingFoldDigests) < maxClaimsFoldDigestEntries {
+		return
+	}
+	for k := range c.readingFoldDigests {
+		if k.groupsFirst.Value() == nil {
+			delete(c.readingFoldDigests, k)
+		}
+	}
+	if len(c.readingFoldDigests) >= maxClaimsFoldDigestEntries {
+		c.readingFoldDigests = make(map[readingFoldDigestKey]*readingDigestBox, 16)
+	}
+}
+
+func (c *ClaimsReadCache) ensureCorrFoldDigestsCapLocked() {
+	if c.corrFoldDigests == nil {
+		c.corrFoldDigests = make(map[corrFoldDigestKey]*corrDigestBox, 16)
+		return
+	}
+	if len(c.corrFoldDigests) < maxClaimsFoldDigestEntries {
+		return
+	}
+	for k := range c.corrFoldDigests {
+		if k.first.Value() == nil {
+			delete(c.corrFoldDigests, k)
+		}
+	}
+	if len(c.corrFoldDigests) >= maxClaimsFoldDigestEntries {
+		c.corrFoldDigests = make(map[corrFoldDigestKey]*corrDigestBox, 16)
+	}
+}
+
 func (c *ClaimsReadCache) bindResolvedReadingDigests(rr ResolvedReading, readingBox *readingDigestBox, corrBox *corrDigestBox) {
 	if c == nil {
 		return
@@ -1329,20 +1359,22 @@ func (c *ClaimsReadCache) bindResolvedReadingDigests(rr ResolvedReading, reading
 	if !bindReading && !bindCorr {
 		return
 	}
+	var rk readingFoldDigestKey
+	if bindReading {
+		rk = makeReadingFoldDigestKey(rr.Reading)
+	}
+	var ck corrFoldDigestKey
+	if bindCorr {
+		ck = makeCorrFoldDigestKey(rr.Corrections)
+	}
 	c.digestMu.Lock()
 	if bindReading {
-		if c.readingFoldDigests == nil || len(c.readingFoldDigests) >= maxClaimsFoldDigestEntries {
-			c.readingFoldDigests = make(map[readingFoldDigestKey]cachedReadingFoldDigest, 16)
-		}
-		k := makeReadingFoldDigestKey(rr.Reading)
-		c.readingFoldDigests[k] = cachedReadingFoldDigest{box: readingBox, ref: rr.Reading.Groups}
+		c.ensureReadingFoldDigestsCapLocked()
+		c.readingFoldDigests[rk] = readingBox
 	}
 	if bindCorr {
-		if c.corrFoldDigests == nil || len(c.corrFoldDigests) >= maxClaimsFoldDigestEntries {
-			c.corrFoldDigests = make(map[corrFoldDigestKey]cachedCorrFoldDigest, 16)
-		}
-		k := makeCorrFoldDigestKey(rr.Corrections)
-		c.corrFoldDigests[k] = cachedCorrFoldDigest{box: corrBox, ref: rr.Corrections}
+		c.ensureCorrFoldDigestsCapLocked()
+		c.corrFoldDigests[ck] = corrBox
 	}
 	c.digestMu.Unlock()
 }
@@ -1353,10 +1385,9 @@ func (c *ClaimsReadCache) readingFoldHash(r settle.ClaimsReading) [32]byte {
 	}
 	k := makeReadingFoldDigestKey(r)
 	c.digestMu.RLock()
-	if entry, ok := c.readingFoldDigests[k]; ok {
-		box := entry.box
+	if box, ok := c.readingFoldDigests[k]; ok {
 		c.digestMu.RUnlock()
-		return box.get()
+		return box.get(r)
 	}
 	c.digestMu.RUnlock()
 
@@ -1364,15 +1395,12 @@ func (c *ClaimsReadCache) readingFoldHash(r settle.ClaimsReading) [32]byte {
 	box := &readingDigestBox{digest: d}
 	box.once.Do(func() {})
 	c.digestMu.Lock()
-	if c.readingFoldDigests == nil || len(c.readingFoldDigests) >= maxClaimsFoldDigestEntries {
-		c.readingFoldDigests = make(map[readingFoldDigestKey]cachedReadingFoldDigest, 16)
-	}
+	c.ensureReadingFoldDigestsCapLocked()
 	if existing, ok := c.readingFoldDigests[k]; ok {
-		existingBox := existing.box
 		c.digestMu.Unlock()
-		return existingBox.get()
+		return existing.get(r)
 	}
-	c.readingFoldDigests[k] = cachedReadingFoldDigest{box: box, ref: r.Groups}
+	c.readingFoldDigests[k] = box
 	c.digestMu.Unlock()
 	return d
 }
@@ -1386,10 +1414,9 @@ func (c *ClaimsReadCache) correctionsFoldHash(corrections []settle.ClaimsCorrect
 	}
 	k := makeCorrFoldDigestKey(corrections)
 	c.digestMu.RLock()
-	if entry, ok := c.corrFoldDigests[k]; ok {
-		box := entry.box
+	if box, ok := c.corrFoldDigests[k]; ok {
 		c.digestMu.RUnlock()
-		return box.get()
+		return box.get(corrections)
 	}
 	c.digestMu.RUnlock()
 
@@ -1397,15 +1424,12 @@ func (c *ClaimsReadCache) correctionsFoldHash(corrections []settle.ClaimsCorrect
 	box := &corrDigestBox{digest: d}
 	box.once.Do(func() {})
 	c.digestMu.Lock()
-	if c.corrFoldDigests == nil || len(c.corrFoldDigests) >= maxClaimsFoldDigestEntries {
-		c.corrFoldDigests = make(map[corrFoldDigestKey]cachedCorrFoldDigest, 16)
-	}
+	c.ensureCorrFoldDigestsCapLocked()
 	if existing, ok := c.corrFoldDigests[k]; ok {
-		existingBox := existing.box
 		c.digestMu.Unlock()
-		return existingBox.get()
+		return existing.get(corrections)
 	}
-	c.corrFoldDigests[k] = cachedCorrFoldDigest{box: box, ref: corrections}
+	c.corrFoldDigests[k] = box
 	c.digestMu.Unlock()
 	return d
 }
@@ -1935,23 +1959,25 @@ func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.E
 
 				rr := trimResolvedReadingInput(readingFromEntriesInternal(src, id, entries, base, true))
 
-				cloned := cloneResolvedReading(rr)
 				var readingBox *readingDigestBox
 				var corrBox *corrDigestBox
-				if len(cloned.Reading.Groups) > 1 {
-					readingBox = &readingDigestBox{source: cloned.Reading}
+				if len(rr.Reading.Groups) > 1 {
+					readingBox = &readingDigestBox{}
 				}
-				if len(cloned.Corrections) > 0 {
-					corrBox = &corrDigestBox{source: cloned.Corrections}
+				if len(rr.Corrections) > 0 {
+					corrBox = &corrDigestBox{}
 				}
-				sz := estimateResolvedReadingBytes(cloned)
-				rc.mu.Lock()
-				rc.readings.put(key, cachedResolvedReading{
-					rr:         cloned,
-					readingBox: readingBox,
-					corrBox:    corrBox,
-				}, sz)
-				rc.mu.Unlock()
+				sz := estimateResolvedReadingBytes(rr)
+				if rc.readings.maxBytes <= 0 || sz <= rc.readings.maxBytes {
+					cloned := cloneResolvedReading(rr)
+					rc.mu.Lock()
+					rc.readings.put(key, cachedResolvedReading{
+						rr:         cloned,
+						readingBox: readingBox,
+						corrBox:    corrBox,
+					}, sz)
+					rc.mu.Unlock()
+				}
 				rc.bindResolvedReadingDigests(rr, readingBox, corrBox)
 				return rr
 			}

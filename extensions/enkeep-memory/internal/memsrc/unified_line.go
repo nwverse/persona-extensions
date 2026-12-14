@@ -187,6 +187,27 @@ func wrapFormatLineOpts(opts exitline.Options) exitline.Options {
 	return opts
 }
 
+var testReadResolvedHook atomic.Pointer[func(string)]
+
+func setTestReadResolvedHook(fn func(string)) func() {
+	var next *func(string)
+	if fn != nil {
+		f := fn
+		next = &f
+	}
+	prev := testReadResolvedHook.Swap(next)
+	return func() {
+		testReadResolvedHook.Store(prev)
+	}
+}
+
+func memsrcReadingFromEntriesResolved(src *exitline.ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) exitline.ResolvedReading {
+	if fp := testReadResolvedHook.Load(); fp != nil && *fp != nil {
+		(*fp)(id)
+	}
+	return exitline.ReadingFromEntriesResolved(src, id, entries, base)
+}
+
 var testFormatLineHook atomic.Pointer[func(string)]
 
 func setTestFormatLineHook(fn func(string)) func() {
@@ -862,6 +883,7 @@ type unifiedRecallMeta struct {
 
 	lazyMu sync.Mutex
 	lazy   *unifiedLazyContext
+	fused  *fusedRecallLazy
 }
 
 type unifiedMetaBuilder struct {
@@ -945,11 +967,13 @@ func (b *unifiedMetaBuilder) finish() *unifiedRecallMeta {
 		return &unifiedRecallMeta{}
 	}
 	m := b.meta
-	if len(m.suffixes) > 0 {
-		m.suffixes = slices.Clip(m.suffixes)
-	}
-	if len(m.projSets) > 0 {
-		m.projSets = slices.Clip(m.projSets)
+	if m.lazy == nil && m.fused == nil {
+		if len(m.suffixes) > 0 {
+			m.suffixes = slices.Clip(m.suffixes)
+		}
+		if len(m.projSets) > 0 {
+			m.projSets = slices.Clip(m.projSets)
+		}
 	}
 	if m.lazy != nil {
 		m.lazy.suffixIdx = b.suffixIdx
@@ -997,11 +1021,10 @@ func rawFoldCanReconstructFromPalette(ws *wirePoolState, baseIdx int, id string,
 	if ws == nil || rawFold.NoSend || len(rawFold.Deadlines) > 0 {
 		return false
 	}
-	code := ws.tripleCodeAt(baseIdx, id)
-	if code == wireTripleNone || code == wireTripleNoSend || int(code) > len(ws.palette) {
+	code, wa, _, _ := ws.lookupSlot(baseIdx, id, false)
+	if code == wireTripleNone || code == wireTripleNoSend || code == wireTriplePending {
 		return false
 	}
-	wa := ws.palette[code-1]
 	var gotWhereMode string
 	if wa.where != nil {
 		gotWhereMode = wa.where.Mode
@@ -1028,11 +1051,10 @@ func reconstructWireFoldForSlot(lz *unifiedLazyContext, slotIdx int, id string) 
 	if lz.wireState == nil {
 		return settle.WireApplicability{}, false
 	}
-	code := lz.wireState.tripleCodeAt(slotIdx, id)
-	if code == wireTripleNone || code == wireTripleNoSend || int(code) > len(lz.wireState.palette) {
+	code, wa, _, _ := lz.wireState.lookupSlot(slotIdx, id, false)
+	if code == wireTripleNone || code == wireTripleNoSend || code == wireTriplePending {
 		return settle.WireApplicability{}, false
 	}
-	wa := lz.wireState.palette[code-1]
 	var out settle.WireApplicability
 	if wa.where != nil {
 		out.Where.Mode = wa.where.Mode
@@ -1122,58 +1144,109 @@ func entryHasUnreadyColdMembers(st *store.State, e *entry.Entry) bool {
 	return e.MemberSummary == nil || !e.MemberSummary.ColdClaimsReady()
 }
 
-func (m *unifiedRecallMeta) internStrLocked(s string) string {
+func (m *unifiedRecallMeta) internStrMapLocked(strIntern *map[string]string, s string) string {
 	if s == "" {
 		return ""
 	}
-	if existing, ok := m.lazy.strIntern[s]; ok {
+	if existing, ok := (*strIntern)[s]; ok {
 		return existing
 	}
-	if m.lazy.strIntern == nil {
-		m.lazy.strIntern = make(map[string]string, 32)
+	if *strIntern == nil {
+		*strIntern = make(map[string]string, 32)
 	}
 	cp := strings.Clone(s)
-	m.lazy.strIntern[cp] = cp
+	(*strIntern)[cp] = cp
 	return cp
 }
 
-func (m *unifiedRecallMeta) internSuffixLocked(s string) uint32 {
+func (m *unifiedRecallMeta) internSuffixMapLocked(suffixIdx *map[string]uint32, s string) uint32 {
 	if s == "" {
 		return 0
 	}
-	if idx, ok := m.lazy.suffixIdx[s]; ok {
+	if idx, ok := (*suffixIdx)[s]; ok {
 		return idx
 	}
-	if m.lazy.suffixIdx == nil {
-		m.lazy.suffixIdx = make(map[string]uint32, 64)
+	if *suffixIdx == nil {
+		*suffixIdx = make(map[string]uint32, 64)
 	}
 	cp := strings.Clone(s)
 	m.suffixes = append(m.suffixes, cp)
 	idx := uint32(len(m.suffixes))
-	m.lazy.suffixIdx[cp] = idx
+	(*suffixIdx)[cp] = idx
 	return idx
 }
 
-func (m *unifiedRecallMeta) internProjSetLocked(bare []string) uint32 {
+func (m *unifiedRecallMeta) internProjSetMapLocked(projIdx *map[string]uint32, strIntern *map[string]string, bare []string) uint32 {
 	if len(bare) == 0 {
 		return 0
 	}
 	key := lengthPrefixedStringsKey(bare)
-	if idx, ok := m.lazy.projIdx[key]; ok {
+	if idx, ok := (*projIdx)[key]; ok {
 		return idx
 	}
-	if m.lazy.projIdx == nil {
-		m.lazy.projIdx = make(map[string]uint32, 32)
+	if *projIdx == nil {
+		*projIdx = make(map[string]uint32, 32)
 	}
 	interned := make([]string, len(bare))
 	for i, p := range bare {
-		interned[i] = m.internStrLocked(p)
+		interned[i] = m.internStrMapLocked(strIntern, p)
 	}
 	interned = interned[:len(interned):len(interned)]
 	m.projSets = append(m.projSets, interned)
 	idx := uint32(len(m.projSets))
-	m.lazy.projIdx[key] = idx
+	(*projIdx)[key] = idx
 	return idx
+}
+
+func (m *unifiedRecallMeta) commitSlotViewLocked(
+	slotIdx int,
+	computed resolvedUnifiedSlotView,
+	suffixIdx *map[string]uint32,
+	projIdx *map[string]uint32,
+	strIntern *map[string]string,
+) unifiedRecallSlot {
+	var newSlot unifiedRecallSlot
+	if computed.dropped {
+		newSlot.flags = unifiedSlotDropped
+	} else {
+		if computed.useOverride {
+			newSlot.flags |= unifiedSlotOverride
+			if m.overrides == nil {
+				m.overrides = make(map[int32]string)
+			}
+			m.overrides[int32(slotIdx)] = computed.overrideText
+		} else if computed.suffix != "" {
+			newSlot.suffixIdx = m.internSuffixMapLocked(suffixIdx, computed.suffix)
+		}
+		if len(computed.projBare) > 0 {
+			newSlot.projIdx = m.internProjSetMapLocked(projIdx, strIntern, computed.projBare)
+		}
+	}
+	m.slots[slotIdx] = newSlot
+	return newSlot
+}
+
+func formatUnifiedSlotView(e *entry.Entry, it exitline.Item, opts exitline.Options, enrichAppSubjects bool) resolvedUnifiedSlotView {
+	res := memsrcFormatLine(it, opts)
+	var computed resolvedUnifiedSlotView
+	if res.Dropped || res.Text == "" {
+		computed.dropped = true
+		return computed
+	}
+	base := entryBasePlainBody(e)
+	if res.Text != base {
+		if strings.HasPrefix(res.Text, base) {
+			computed.suffix = res.Text[len(base):]
+		} else {
+			computed.useOverride = true
+			computed.overrideText = res.Text
+		}
+	}
+	if enrichAppSubjects {
+		bare, _ := extractRecallProjectSubjects(it.Reading)
+		computed.projBare = bare
+	}
+	return computed
 }
 
 type resolvedUnifiedSlotView struct {
@@ -1184,9 +1257,50 @@ type resolvedUnifiedSlotView struct {
 	projBare     []string
 }
 
+func (m *unifiedRecallMeta) hasLazy() bool {
+	return m != nil && (m.lazy != nil || m.fused != nil)
+}
+
+func (m *unifiedRecallMeta) isSlotPending(slotIdx int) bool {
+	if m == nil || slotIdx < 0 || slotIdx >= len(m.slots) {
+		return false
+	}
+	if m.fused != nil {
+		return m.fused.isSlotPending(slotIdx)
+	}
+	if m.lazy == nil {
+		return false
+	}
+	m.lazyMu.Lock()
+	pending := m.slots[slotIdx].flags&unifiedSlotPending != 0
+	m.lazyMu.Unlock()
+	return pending
+}
+
 func (m *unifiedRecallMeta) resolveSlotView(slotIdx int, e *entry.Entry) resolvedUnifiedSlotView {
+	return m.resolveSlotViewWithCache(slotIdx, e, nil)
+}
+
+func (m *unifiedRecallMeta) resolveSlotViewWithCache(slotIdx int, e *entry.Entry, pageCache *exitline.ClaimsReadCache) resolvedUnifiedSlotView {
 	if m == nil || slotIdx < 0 || slotIdx >= len(m.slots) {
 		return resolvedUnifiedSlotView{}
+	}
+	if m.fused != nil {
+		m.fused.mu.Lock()
+		slot := m.slots[slotIdx]
+		if slot.flags&unifiedSlotPending == 0 {
+			v := m.extractSlotViewLocked(slotIdx, slot)
+			m.fused.mu.Unlock()
+			return v
+		}
+		m.fused.mu.Unlock()
+
+		m.fused.resolveSlot(slotIdx, pageCache)
+
+		m.fused.mu.Lock()
+		v := m.extractSlotViewLocked(slotIdx, m.slots[slotIdx])
+		m.fused.mu.Unlock()
+		return v
 	}
 	if m.lazy == nil {
 		return m.extractSlotViewLocked(slotIdx, m.slots[slotIdx])
@@ -1209,11 +1323,15 @@ func (m *unifiedRecallMeta) resolveSlotView(slotIdx int, e *entry.Entry) resolve
 	if useWireBase {
 		ctx = lz.wireBase.claimsContext(e.ID)
 	}
-	it := entryToExitItemWithResolvedSource(e, "", "", exitline.Identity{}, ctx, lz.effSrc)
-	if lz.hasPairs && lz.effSrc != nil {
-		it.SideBySideNote = lz.effSrc.SideBySideNoteFor(e.ID, nil, lz.opts.Lang)
+	localSrc := attachPageReadCache(lz.effSrc, pageCache)
+	it := entryToExitItemWithResolvedSource(e, "", "", exitline.Identity{}, ctx, localSrc)
+	if lz.hasPairs && localSrc != nil {
+		it.SideBySideNote = localSrc.SideBySideNoteFor(e.ID, nil, lz.opts.Lang)
 	}
 	uOpts := lz.opts
+	if pageCache != nil && uOpts.ReadCache == nil {
+		uOpts.ReadCache = pageCache
+	}
 	if useWireFold {
 		if folded, ok := reconstructWireFoldForSlot(lz, slotIdx, e.ID); ok {
 			uOpts.FoldForWire = func(_ string, _ settle.ClaimsReading, _ []settle.ClaimsCorrection, _ string, _ bool) settle.WireApplicability {
@@ -1221,25 +1339,7 @@ func (m *unifiedRecallMeta) resolveSlotView(slotIdx int, e *entry.Entry) resolve
 			}
 		}
 	}
-	res := memsrcFormatLine(it, uOpts)
-	var computed resolvedUnifiedSlotView
-	if res.Dropped || res.Text == "" {
-		computed.dropped = true
-	} else {
-		base := entryBasePlainBody(e)
-		if res.Text != base {
-			if strings.HasPrefix(res.Text, base) {
-				computed.suffix = res.Text[len(base):]
-			} else {
-				computed.useOverride = true
-				computed.overrideText = res.Text
-			}
-		}
-		if lz.enrichAppSubjects {
-			bare, _ := extractRecallProjectSubjects(it.Reading)
-			computed.projBare = bare
-		}
-	}
+	computed := formatUnifiedSlotView(e, it, uOpts, lz.enrichAppSubjects)
 
 	m.lazyMu.Lock()
 	if cur := m.slots[slotIdx]; cur.flags&unifiedSlotPending == 0 {
@@ -1247,24 +1347,7 @@ func (m *unifiedRecallMeta) resolveSlotView(slotIdx int, e *entry.Entry) resolve
 		m.lazyMu.Unlock()
 		return v
 	}
-	var newSlot unifiedRecallSlot
-	if computed.dropped {
-		newSlot.flags = unifiedSlotDropped
-	} else {
-		if computed.useOverride {
-			newSlot.flags |= unifiedSlotOverride
-			if m.overrides == nil {
-				m.overrides = make(map[int32]string)
-			}
-			m.overrides[int32(slotIdx)] = computed.overrideText
-		} else if computed.suffix != "" {
-			newSlot.suffixIdx = m.internSuffixLocked(computed.suffix)
-		}
-		if len(computed.projBare) > 0 {
-			newSlot.projIdx = m.internProjSetLocked(computed.projBare)
-		}
-	}
-	m.slots[slotIdx] = newSlot
+	newSlot := m.commitSlotViewLocked(slotIdx, computed, &m.lazy.suffixIdx, &m.lazy.projIdx, &m.lazy.strIntern)
 	v := m.extractSlotViewLocked(slotIdx, newSlot)
 	m.lazyMu.Unlock()
 	return v
@@ -1481,6 +1564,10 @@ func buildUnifiedRecallMetaLazy(st *store.State, items []compactItem, promotedID
 }
 
 func entryOfCompactUnifiedFromMetaAtWithCtx(st *store.State, ci compactItem, baseIdx int, meta *unifiedRecallMeta, renderCtx *pageRenderCtx) (Entry, bool) {
+	return entryOfCompactUnifiedFromMetaAtWithCtxCache(st, ci, baseIdx, meta, renderCtx, nil)
+}
+
+func entryOfCompactUnifiedFromMetaAtWithCtxCache(st *store.State, ci compactItem, baseIdx int, meta *unifiedRecallMeta, renderCtx *pageRenderCtx, pageCache *exitline.ClaimsReadCache) (Entry, bool) {
 	if ci.cx != nil {
 		return ci.cx.x, true
 	}
@@ -1497,7 +1584,7 @@ func entryOfCompactUnifiedFromMetaAtWithCtx(st *store.State, ci compactItem, bas
 	}
 	var view resolvedUnifiedSlotView
 	if slotIdx >= 0 {
-		view = meta.resolveSlotView(slotIdx, ci.e)
+		view = meta.resolveSlotViewWithCache(slotIdx, ci.e, pageCache)
 	}
 	if view.dropped {
 		return Entry{}, false

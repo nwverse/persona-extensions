@@ -212,9 +212,9 @@ func (c *segColdStore) openSparseEntriesIndex() (*os.File, []coldIndexBlock, err
 		}
 		return f, nil, nil
 	}
-	if recordCount == 0 {
+	if recordCount == 0 || blockCount > recordCount || uint64(blockCount)*(coldEntriesIndexDirHdrSize+1) > uint64(dirLen) {
 		_ = f.Close()
-		return nil, nil, errors.New("cold tier: zero record count for non-empty entries_index")
+		return nil, nil, errors.New("cold tier: invalid entries_index block or record count")
 	}
 
 	rawDir := make([]byte, dirLen)
@@ -405,7 +405,7 @@ func (c *segColdStore) hasValidEntriesIndex() bool {
 	if blockCount == 0 {
 		return dirLen == 0 && recordCount == 0 && dirOff == coldEntriesIndexHeaderSize
 	}
-	return recordCount > 0
+	return recordCount > 0 && blockCount <= recordCount && uint64(blockCount)*(coldEntriesIndexDirHdrSize+1) <= uint64(dirLen)
 }
 
 // lookupEntrySparse resolves one cold entry (with evidence when present) using

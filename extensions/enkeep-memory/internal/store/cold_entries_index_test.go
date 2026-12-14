@@ -433,4 +433,34 @@ func TestColdEntriesSparseIndex_CorruptOverflowAndRecordCountFallback(t *testing
 	if gotCount := binary.LittleEndian.Uint32(buf.Bytes()[8:12]); gotCount != 1 {
 		t.Fatalf("writeColdEntriesIndex recordCount = %d, want 1 (oversized lengths skipped)", gotCount)
 	}
+
+	// Case 6: corrupt blockCount > recordCount or blockCount*(dirHdr+1) > dirLen
+	// must be rejected before allocating the blocks slice.
+	seg.Bytes = origSegBytes
+	hugeBlockBytes := append([]byte(nil), origBytes...)
+	binary.LittleEndian.PutUint32(hugeBlockBytes[12:16], 0x7fffffff)
+	if err := os.WriteFile(idxPath, hugeBlockBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st.S.HasColdEntriesIndex() {
+		t.Fatal("expected HasColdEntriesIndex=false for oversized blockCount")
+	}
+	if _, _, err := cs.openSparseEntriesIndex(); err == nil {
+		t.Fatal("expected openSparseEntriesIndex to reject oversized blockCount")
+	}
+	// Also reject blockCount <= recordCount when blockCount*(dirHdr+1) > dirLen.
+	overDirBytes := append([]byte(nil), origBytes...)
+	dirLen := binary.LittleEndian.Uint32(overDirBytes[len(overDirBytes)-8 : len(overDirBytes)-4])
+	badBlocks := dirLen/(coldEntriesIndexDirHdrSize+1) + 2
+	binary.LittleEndian.PutUint32(overDirBytes[8:12], badBlocks+10)
+	binary.LittleEndian.PutUint32(overDirBytes[12:16], badBlocks)
+	if err := os.WriteFile(idxPath, overDirBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st.S.HasColdEntriesIndex() {
+		t.Fatal("expected HasColdEntriesIndex=false when blockCount*(dirHdr+1) > dirLen")
+	}
+	if _, _, err := cs.openSparseEntriesIndex(); err == nil {
+		t.Fatal("expected openSparseEntriesIndex to reject blockCount*(dirHdr+1) > dirLen")
+	}
 }

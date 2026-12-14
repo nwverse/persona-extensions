@@ -44,10 +44,11 @@ const (
 	EnvGOGC = "ENKEEP_GOGC"
 	// ReclaimCooldown prevents excessive runtime.GC + debug.FreeOSMemory bursts.
 	ReclaimCooldown = 30 * time.Second
-	// PostBuildScavengeDelay coalesces back-to-back cold pool builds and initial
-	// page bursts into one non-blocking async OS memory release pass after callers
-	// finish releasing transient caches and buffers.
-	PostBuildScavengeDelay = 500 * time.Millisecond
+	// PostBuildScavengeDelay coalesces back-to-back cold pool builds and active
+	// pagination bursts into a single async GC + FreeOSMemory pass once traffic
+	// stays quiet for 1.5s, keeping hot continuation pages free of STW pauses
+	// while still reclaiming freed spans shortly after the last page completes.
+	PostBuildScavengeDelay = 1500 * time.Millisecond
 	// PostBuildScavengeCooldown throttles async post-build OS memory scavenging
 	// so rapid snapshot churn never thrashes CPU or GC.
 	PostBuildScavengeCooldown = 15 * time.Second
@@ -115,6 +116,8 @@ var (
 	postBuildMu       sync.Mutex
 	postBuildTimer    *time.Timer
 	postBuildPending  bool
+	postBuildPhase    string
+	postBuildBusy     int
 	postBuildLastRun  time.Time
 	postBuildActive   int
 	postBuildIdle     chan struct{}
@@ -674,13 +677,86 @@ func defaultPostBuildScavenge(_ string) {
 	debug.FreeOSMemory()
 }
 
+func armPostBuildTimerLocked() {
+	if !postBuildPending || postBuildBusy > 0 {
+		return
+	}
+	delay := postBuildDelay
+	if delay < 0 {
+		delay = 0
+	}
+	postBuildGen++
+	gen := postBuildGen
+	phase := postBuildPhase
+	if postBuildTimer != nil {
+		postBuildTimer.Stop()
+	}
+	postBuildTimer = time.AfterFunc(delay, func() {
+		runPostBuildScavenge(gen, phase)
+	})
+}
+
+// BeginPostBuildActivity marks an active hot pagination/read request in flight,
+// pausing any pending post-build scavenge countdown until every in-flight
+// request completes, then restarting a fresh quiet-window timer on exit.
+// Callers must invoke the returned function (idempotent; safe with defer).
+func BeginPostBuildActivity() func() {
+	postBuildMu.Lock()
+	postBuildBusy++
+	if postBuildPending {
+		postBuildGen++
+		if postBuildTimer != nil {
+			postBuildTimer.Stop()
+			postBuildTimer = nil
+		}
+	}
+	postBuildMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			postBuildMu.Lock()
+			if postBuildBusy > 0 {
+				postBuildBusy--
+			}
+			if postBuildBusy == 0 && postBuildPending {
+				armPostBuildTimerLocked()
+			}
+			postBuildMu.Unlock()
+		})
+	}
+}
+
+// DeferPostBuildScavenge resets the quiet-window timer when a post-build
+// scavenge is already pending, preventing back-to-back pagination requests
+// from colliding with a forced GC. Returns true when a pending timer was
+// deferred, or false when no scavenge was pending.
+func DeferPostBuildScavenge() bool {
+	postBuildMu.Lock()
+	if !postBuildPending {
+		postBuildMu.Unlock()
+		return false
+	}
+	if postBuildBusy > 0 {
+		postBuildGen++
+		if postBuildTimer != nil {
+			postBuildTimer.Stop()
+			postBuildTimer = nil
+		}
+	} else {
+		armPostBuildTimerLocked()
+	}
+	postBuildMu.Unlock()
+	return true
+}
+
 // SchedulePostBuildScavenge queues a trailing-edge debounced, cooldown-throttled,
 // non-blocking async GC + debug.FreeOSMemory pass after a cold pool build releases
 // transient heap spans, returning freed pages to the OS without stalling hot RPCs.
-// Back-to-back calls within PostBuildScavengeDelay reset the timer so scavenging
-// runs after the burst settles. Returns true when a new pending timer was created,
-// or false when debounced into an already-pending timer or throttled by
-// PostBuildScavengeCooldown.
+// Back-to-back calls or pagination activity within PostBuildScavengeDelay reset
+// the quiet timer so scavenging runs only after the burst settles. Returns true
+// when a new pending scavenge was queued, or false when debounced into an
+// already-pending scavenge or throttled by PostBuildScavengeCooldown.
 func SchedulePostBuildScavenge(phase string) bool {
 	mu.Lock()
 	now := nowFn()
@@ -691,20 +767,18 @@ func SchedulePostBuildScavenge(phase string) bool {
 		postBuildMu.Unlock()
 		return false
 	}
-	delay := postBuildDelay
-	if delay < 0 {
-		delay = 0
-	}
 	alreadyPending := postBuildPending
-	postBuildGen++
-	gen := postBuildGen
-	if postBuildTimer != nil {
-		postBuildTimer.Stop()
-	}
 	postBuildPending = true
-	postBuildTimer = time.AfterFunc(delay, func() {
-		runPostBuildScavenge(gen, phase)
-	})
+	postBuildPhase = phase
+	if postBuildBusy > 0 {
+		postBuildGen++
+		if postBuildTimer != nil {
+			postBuildTimer.Stop()
+			postBuildTimer = nil
+		}
+	} else {
+		armPostBuildTimerLocked()
+	}
 	postBuildMu.Unlock()
 	return !alreadyPending
 }
@@ -719,8 +793,16 @@ func runPostBuildScavenge(gen uint64, phase string) {
 		postBuildMu.Unlock()
 		return
 	}
+	if postBuildBusy > 0 {
+		// An active read started concurrently with timer delivery; keep pending
+		// so the request's completion arms a fresh quiet window.
+		postBuildTimer = nil
+		postBuildMu.Unlock()
+		return
+	}
 	postBuildTimer = nil
 	postBuildPending = false
+	postBuildPhase = ""
 	if !postBuildLastRun.IsZero() && now.Sub(postBuildLastRun) < postBuildCooldown {
 		postBuildMu.Unlock()
 		return
@@ -754,6 +836,7 @@ func StopPostBuildScavenge() {
 	postBuildMu.Lock()
 	postBuildGen++
 	postBuildPending = false
+	postBuildPhase = ""
 	if postBuildTimer != nil {
 		postBuildTimer.Stop()
 		postBuildTimer = nil
@@ -772,6 +855,33 @@ func ResetPostBuildScavengeForTest() {
 	postBuildMu.Lock()
 	postBuildLastRun = time.Time{}
 	postBuildMu.Unlock()
+}
+
+// SetPostBuildScavengeForTest temporarily overrides post-build scavenge delay,
+// cooldown, and callback for deterministic cross-package tests without waiting
+// for the production quiet delay. Always defer the returned restore closure.
+func SetPostBuildScavengeForTest(delay, cooldown time.Duration, fn func(string)) func() {
+	StopPostBuildScavenge()
+	postBuildMu.Lock()
+	origDelay := postBuildDelay
+	origCooldown := postBuildCooldown
+	origFree := postBuildFreeFn
+	postBuildDelay = delay
+	postBuildCooldown = cooldown
+	postBuildLastRun = time.Time{}
+	if fn != nil {
+		postBuildFreeFn = fn
+	}
+	postBuildMu.Unlock()
+	return func() {
+		StopPostBuildScavenge()
+		postBuildMu.Lock()
+		postBuildDelay = origDelay
+		postBuildCooldown = origCooldown
+		postBuildFreeFn = origFree
+		postBuildLastRun = time.Time{}
+		postBuildMu.Unlock()
+	}
 }
 
 // ParseProcStatus extracts VmRSS, VmHWM, and VmSwap (in bytes) from Linux /proc/self/status text.

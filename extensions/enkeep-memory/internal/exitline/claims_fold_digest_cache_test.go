@@ -3,9 +3,13 @@ package exitline
 import (
 	"fmt"
 	"reflect"
+	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+	"weak"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
@@ -206,4 +210,168 @@ func TestClaimsFoldCacheKey_ReusesDigestDistinguishesAllInputsAndRaceFree(t *tes
 	if leftover != 0 {
 		t.Fatalf("Clear did not release fold digest caches: leftover=%d", leftover)
 	}
+}
+
+func TestClaimsFoldDigestCache_EvictedLargeReadingsReclaimedUnderByteBudget(t *testing.T) {
+	t.Setenv(ClaimsReadEnv, "")
+
+	const (
+		totalContainers = 600
+		groupsPerItem   = 32
+		trackCount      = 500
+	)
+
+	// Build a prototype reading/corrections size to size a strict byte budget
+	// holding at most ~4 multi-group readings at once.
+	protoParent, protoEntries, protoCorr := buildMultiGroupContainerForFoldCacheTest(t, groupsPerItem)
+	protoKnown := make([]string, 0, 12)
+	for i := 0; i < 12; i++ {
+		protoKnown = append(protoKnown, fmt.Sprintf("project-synth-%02d", i))
+	}
+	protoKnownSet := settle.BindKnownProjectSet(protoKnown)
+	probeSrc := &ClaimsSource{
+		Mode:              ClaimsReadOn,
+		Lookup:            func(id string) *entry.Entry { return protoEntries[id] },
+		Corrections:       protoCorr,
+		CorrectionIndex:   settle.NewApplicabilityCorrectionIndex(protoCorr),
+		CorrectionsLoaded: true,
+		KnownProjects:     protoKnown,
+		KnownProjectSet:   protoKnownSet,
+	}
+	sampleRR := ReadingFromEntriesResolved(probeSrc, protoParent.ID, []*entry.Entry{protoParent}, settle.ClaimsContext{})
+	oneBytes := estimateResolvedReadingBytes(sampleRR)
+	readBudget := oneBytes * 4
+	foldBudget := 256 << 10
+
+	cache := newClaimsReadCacheWithBudget(DefaultClaimsReadCacheMaxEntries, readBudget, foldBudget, true)
+	defer cache.Clear()
+
+	var cleanedReadings atomic.Int64
+	var cleanedCorrs atomic.Int64
+	weakGroups := make([]weak.Pointer[settle.ClaimGroupReading], 0, trackCount)
+	weakClonedGroups := make([]weak.Pointer[settle.ClaimGroupReading], 0, trackCount)
+	weakCorrs := make([]weak.Pointer[settle.ClaimsCorrection], 0, trackCount)
+
+	makeSyntheticReading := func(idx int) (settle.ClaimsReading, []settle.ClaimsCorrection) {
+		r := sampleRR.Reading
+		r.ID = fmt.Sprintf("synth-reclaim-container-%04d", idx)
+		groups := make([]settle.ClaimGroupReading, len(sampleRR.Reading.Groups))
+		copy(groups, sampleRR.Reading.Groups)
+		groups[0].Group.ID = fmt.Sprintf("grp-first-%04d", idx)
+		groups[len(groups)-1].Group.ID = fmt.Sprintf("grp-last-%04d", idx)
+		r.Groups = groups
+
+		corrs := make([]settle.ClaimsCorrection, len(sampleRR.Corrections))
+		copy(corrs, sampleRR.Corrections)
+		corrs[0].Event.ID = fmt.Sprintf("corr-ev-%04d", idx)
+		return r, corrs
+	}
+
+	// Stream 600 large multi-group readings through cache.readings + FoldForWireWithHit.
+	// Every reading is cloned into the byte-budgeted LRU (which evicts older items
+	// once curBytes > readBudget) and folded twice to verify hit parity.
+	for i := 0; i < totalContainers; i++ {
+		func(idx int) {
+			r, corrs := makeSyntheticReading(idx)
+			rr := ResolvedReading{
+				Reading:             r,
+				Corrections:         corrs,
+				PerEntryCorrections: true,
+			}
+			readingBox := &readingDigestBox{}
+			corrBox := &corrDigestBox{}
+			var key [32]byte
+			key[0] = byte(idx >> 8)
+			key[1] = byte(idx)
+			cloned := cloneResolvedReading(rr)
+			cache.mu.Lock()
+			cache.readings.put(key, cachedResolvedReading{
+				rr:         cloned,
+				readingBox: readingBox,
+				corrBox:    corrBox,
+			}, estimateResolvedReadingBytes(cloned))
+			cache.mu.Unlock()
+			cache.bindResolvedReadingDigests(rr, readingBox, corrBox)
+
+			w1, hit1 := cache.FoldForWireWithHit(r.ID, r, corrs, "2026-12-14", true)
+			w2, hit2 := cache.FoldForWireWithHit(r.ID, r, corrs, "2026-12-14", true)
+			if hit1 || !hit2 || !reflect.DeepEqual(w1, w2) {
+				t.Fatalf("idx=%d fold hit/parity failure: hit1=%v hit2=%v", idx, hit1, hit2)
+			}
+			if idx < trackCount {
+				weakGroups = append(weakGroups, weak.Make(&r.Groups[0]))
+				weakClonedGroups = append(weakClonedGroups, weak.Make(&cloned.Reading.Groups[0]))
+				weakCorrs = append(weakCorrs, weak.Make(&corrs[0]))
+				runtime.AddCleanup(&r.Groups[0], func(c *atomic.Int64) { c.Add(1) }, &cleanedReadings)
+				runtime.AddCleanup(&corrs[0], func(c *atomic.Int64) { c.Add(1) }, &cleanedCorrs)
+			}
+		}(i)
+	}
+
+	rBytes, fBytes := cache.Bytes()
+	if rBytes > readBudget || fBytes > foldBudget {
+		t.Fatalf("cache byte budget exceeded: readings=%d/%d folds=%d/%d", rBytes, readBudget, fBytes, foldBudget)
+	}
+
+	// Evicted readings/corrections must be fully reclaimable by GC without Clear().
+	countLive := func() (int, int, int) {
+		g, cg, c := 0, 0, 0
+		for _, wp := range weakGroups {
+			if wp.Value() != nil {
+				g++
+			}
+		}
+		for _, wp := range weakClonedGroups {
+			if wp.Value() != nil {
+				cg++
+			}
+		}
+		for _, wp := range weakCorrs {
+			if wp.Value() != nil {
+				c++
+			}
+		}
+		return g, cg, c
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		runtime.GC()
+		runtime.Gosched()
+		lg, lcg, lc := countLive()
+		if lg == 0 && lcg == 0 && lc == 0 && cleanedReadings.Load() == trackCount && cleanedCorrs.Load() == trackCount {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	liveGroups, liveClonedGroups, liveCorrs := countLive()
+	if liveGroups != 0 || liveClonedGroups != 0 || liveCorrs != 0 {
+		t.Fatalf("evicted slices retained after GC: liveGroups=%d/%d liveClonedGroups=%d/%d liveCorrs=%d/%d",
+			liveGroups, trackCount, liveClonedGroups, trackCount, liveCorrs, trackCount)
+	}
+	if cleanedReadings.Load() < trackCount || cleanedCorrs.Load() < trackCount {
+		t.Fatalf("expected cleanups for all %d evicted slices, got readings=%d corrs=%d", trackCount, cleanedReadings.Load(), cleanedCorrs.Load())
+	}
+
+	// Verify concurrent FoldForWireWithHit + GC under -race stays exact and race-free.
+	liveR, liveCorrsSlice := makeSyntheticReading(9999)
+	wantLive := settle.FoldForWire(liveR, liveCorrsSlice, "2026-12-14", true)
+	var wg sync.WaitGroup
+	for g := 0; g < 6; g++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 30; i++ {
+				got, _ := cache.FoldForWireWithHit(liveR.ID, liveR, liveCorrsSlice, "2026-12-14", true)
+				if !reflect.DeepEqual(got, wantLive) {
+					t.Errorf("worker %d iter %d: concurrent fold mismatch", worker, i)
+					return
+				}
+				if worker == 0 && i == 15 {
+					runtime.GC()
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
 }

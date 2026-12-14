@@ -33,6 +33,18 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 )
 
+// IsSyntheticCarrierID reports whether id belongs to a colon-namespaced
+// synthetic carrier domain (overview, profile, portrait, person, or ledger
+// fallback) synthesized from other artifacts and never stored as a native
+// curated entry in the cold segment store.
+func IsSyntheticCarrierID(id string) bool {
+	return strings.HasPrefix(id, "ov:") ||
+		strings.HasPrefix(id, "profile:") ||
+		strings.HasPrefix(id, "portrait:") ||
+		strings.HasPrefix(id, "person:") ||
+		strings.HasPrefix(id, "ledger:")
+}
+
 // EntryLookup returns the single canonical hot+cold entry lookup for st,
 // shared across exits, retirement, slot settlement, overview promotion, and
 // offline audits so live member expansion always sees the same entries.
@@ -47,6 +59,9 @@ func EntryLookup(st *State) func(string) *entry.Entry {
 		}
 		if e := st.Entries[id]; e != nil {
 			return e
+		}
+		if IsSyntheticCarrierID(id) {
+			return nil
 		}
 		return st.ColdEntryByID(id)
 	}
@@ -404,6 +419,9 @@ func (c *EntryLookupCache) Lookup(id string) *entry.Entry {
 	}
 	if e := c.st.Entries[id]; e != nil {
 		return e
+	}
+	if IsSyntheticCarrierID(id) {
+		return nil
 	}
 	c.mu.Lock()
 	if c.closed.Load() {

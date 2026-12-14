@@ -121,6 +121,26 @@ func (a *SynthesisFilterAudit) Merge(other *SynthesisFilterAudit) {
 	sort.Strings(a.ExcludedIDs)
 }
 
+type synthEntryEval struct {
+	live   bool
+	ok     bool
+	reason string
+}
+
+// SynthesisEvalCache memoizes per-entry synthesis allow/deny decisions within
+// a single read pass (for example, profileItems) so repeated references to the
+// same backing entry or container member across points avoid redundant claims
+// evaluations. Callers must keep a cache pass-local and pair it with a fixed
+// (src, base, asOfDay) tuple.
+type SynthesisEvalCache struct {
+	entries map[string]synthEntryEval
+}
+
+// NewSynthesisEvalCache returns an empty pass-local synthesis evaluation cache.
+func NewSynthesisEvalCache() *SynthesisEvalCache {
+	return &SynthesisEvalCache{entries: make(map[string]synthEntryEval, 64)}
+}
+
 // SynthesisSourceSpec describes one synthesized output item for the unified
 // claims_read=on synthesis filter:
 //   - SourceIDs are the item's explicitly recorded backing entry IDs;
@@ -129,13 +149,16 @@ func (a *SynthesisFilterAudit) Merge(other *SynthesisFilterAudit) {
 //   - UserAuthored marks text written or edited directly by the user (not
 //     synthesized), which emits normally unless the item itself is excluded;
 //   - ExpandCompositeID optionally expands a composite ID (such as an overview
-//     pattern ID) into its backing curated entry IDs.
+//     pattern ID) into its backing curated entry IDs;
+//   - Cache optionally memoizes per-entry synthesis decisions across calls in
+//     the same read pass.
 type SynthesisSourceSpec struct {
 	ItemID            string
 	SourceIDs         []string
 	FallbackInputIDs  []string
 	UserAuthored      bool
 	ExpandCompositeID func(string) []string
+	Cache             *SynthesisEvalCache
 }
 
 func resolvedReadingAllowedInSynthesis(rr ResolvedReading, asOfDay string) (bool, string) {
@@ -318,14 +341,154 @@ func CheckSynthesisSources(
 		audit.Record(SynthesisReasonUntraceable, spec.ItemID)
 		return false, SynthesisReasonUntraceable
 	}
+	var (
+		coldIndexBuilt bool
+		coldClaims     map[string]*entry.ColdClaimMember
+		coldCovered    map[string]bool
+	)
+	ensureColdIndex := func() {
+		if coldIndexBuilt {
+			return
+		}
+		coldIndexBuilt = true
+		if src.HotLookup == nil || len(ids) <= 1 {
+			return
+		}
+		var indexMembers func(ms []entry.ColdClaimMember, top bool)
+		indexMembers = func(ms []entry.ColdClaimMember, top bool) {
+			for i := range ms {
+				cm := &ms[i]
+				ref := strings.TrimSpace(cm.MemberRefID())
+				if ref != "" {
+					if cm.CycleRef {
+						if top {
+							if coldClaims == nil {
+								coldClaims = make(map[string]*entry.ColdClaimMember, len(ms))
+							}
+							if _, exists := coldClaims[ref]; !exists {
+								coldClaims[ref] = cm
+							}
+						}
+					} else {
+						if coldClaims == nil {
+							coldClaims = make(map[string]*entry.ColdClaimMember, len(ms))
+						}
+						if prev, exists := coldClaims[ref]; !exists || prev.CycleRef {
+							coldClaims[ref] = cm
+						}
+					}
+				}
+				if len(cm.Members) > 0 {
+					indexMembers(cm.Members, false)
+				}
+			}
+		}
+		for _, cid := range ids {
+			he := src.HotLookup(cid)
+			if he == nil || !he.Live() || !he.MemberSummary.ColdClaimsReady() {
+				continue
+			}
+			for _, rawMid := range he.Members {
+				mid := strings.TrimSpace(rawMid)
+				if mid == "" || src.HotLookup(mid) != nil {
+					continue
+				}
+				if coldCovered == nil {
+					coldCovered = make(map[string]bool, len(he.Members))
+				}
+				coldCovered[mid] = true
+			}
+			if len(he.MemberSummary.ColdClaims) > 0 {
+				indexMembers(he.MemberSummary.ColdClaims, true)
+			}
+		}
+	}
+
+	recordEval := func(id string, ev synthEntryEval) {
+		if spec.Cache != nil {
+			if spec.Cache.entries == nil {
+				spec.Cache.entries = make(map[string]synthEntryEval, 64)
+			}
+			spec.Cache.entries[id] = ev
+		}
+	}
+
 	resolved := 0
 	for _, id := range ids {
+		if spec.Cache != nil {
+			if ev, cached := spec.Cache.entries[id]; cached {
+				if !ev.live {
+					continue
+				}
+				resolved++
+				if !ev.ok {
+					audit.Record(ev.reason, spec.ItemID)
+					return false, ev.reason
+				}
+				continue
+			}
+		}
+
+		if src.HotLookup != nil {
+			if he := src.HotLookup(id); he != nil {
+				if !he.Live() {
+					recordEval(id, synthEntryEval{})
+					continue
+				}
+				resolved++
+				ok, reason := EntryAllowedInSynthesis(src, he, base, asOfDay)
+				recordEval(id, synthEntryEval{live: true, ok: ok, reason: reason})
+				if !ok {
+					audit.Record(reason, spec.ItemID)
+					return false, reason
+				}
+				continue
+			}
+			ensureColdIndex()
+			if cm := coldClaims[id]; cm != nil {
+				if cm.Dead || cm.CycleRef || (cm.RefID != "" && cm.RefID != cm.ID) {
+					recordEval(id, synthEntryEval{})
+					continue
+				}
+				if cm.HotRefID != "" {
+					hRef := src.HotLookup(strings.TrimSpace(cm.HotRefID))
+					if hRef == nil || !hRef.Live() {
+						recordEval(id, synthEntryEval{})
+						continue
+					}
+					resolved++
+					ok, reason := EntryAllowedInSynthesis(src, hRef, base, asOfDay)
+					recordEval(id, synthEntryEval{live: true, ok: ok, reason: reason})
+					if !ok {
+						audit.Record(reason, spec.ItemID)
+						return false, reason
+					}
+					continue
+				}
+				resolved++
+				ok, reason := ColdClaimMemberAllowedInSynthesis(src, cm, base, asOfDay)
+				recordEval(id, synthEntryEval{live: true, ok: ok, reason: reason})
+				if !ok {
+					audit.Record(reason, spec.ItemID)
+					return false, reason
+				}
+				continue
+			}
+			if coldCovered[id] {
+				recordEval(id, synthEntryEval{})
+				continue
+			}
+		}
+
 		e := src.Lookup(id)
 		if e == nil || !e.Live() {
+			recordEval(id, synthEntryEval{})
 			continue
 		}
 		resolved++
-		if ok, reason := EntryAllowedInSynthesis(src, e, base, asOfDay); !ok {
+		ok, reason := EntryAllowedInSynthesis(src, e, base, asOfDay)
+		recordEval(id, synthEntryEval{live: true, ok: ok, reason: reason})
+		if !ok {
 			audit.Record(reason, spec.ItemID)
 			return false, reason
 		}

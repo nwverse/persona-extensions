@@ -209,3 +209,60 @@ func TestPostBuildScavengeZeroDelayYieldingConcurrency(t *testing.T) {
 		t.Fatal("expected at least one scavenge callback execution under zero-delay stress")
 	}
 }
+
+func TestPostBuildScavengeQuietDebounceAndActivitySuppression(t *testing.T) {
+	if PostBuildScavengeDelay < 1500*time.Millisecond {
+		t.Fatalf("PostBuildScavengeDelay = %s, want >= 1.5s to stay clear of pagination bursts", PostBuildScavengeDelay)
+	}
+
+	var runs atomic.Int32
+	doneCh := make(chan string, 4)
+	restore := SetPostBuildScavengeForTest(70*time.Millisecond, 0, func(phase string) {
+		runs.Add(1)
+		doneCh <- phase
+	})
+	defer restore()
+
+	// DeferPostBuildScavenge is a no-op when nothing is pending.
+	if DeferPostBuildScavenge() {
+		t.Fatal("DeferPostBuildScavenge must return false when no scavenge is pending")
+	}
+
+	// Simulate page 1: BeginPostBuildActivity wraps the request and schedules scavenge on return.
+	endP1 := BeginPostBuildActivity()
+	if !SchedulePostBuildScavenge("pool_build") {
+		t.Fatal("expected SchedulePostBuildScavenge to queue pending scavenge during p1")
+	}
+	// While p1 is still in flight, scavenge must NEVER fire even past the configured delay.
+	select {
+	case phase := <-doneCh:
+		t.Fatalf("scavenge fired while p1 activity was still active: %q", phase)
+	case <-time.After(110 * time.Millisecond):
+	}
+	endP1()
+
+	// Simulate back-to-back p2 and p3 arriving every 35ms (< 70ms delay);
+	// scavenge must stay deferred throughout continuous pagination.
+	for i := 0; i < 4; i++ {
+		time.Sleep(35 * time.Millisecond)
+		endPage := BeginPostBuildActivity()
+		time.Sleep(15 * time.Millisecond)
+		endPage()
+		if got := runs.Load(); got != 0 {
+			t.Fatalf("scavenge fired during active pagination burst at step %d", i)
+		}
+	}
+
+	// Once traffic settles for >= 70ms, scavenge must fire reliably once.
+	select {
+	case phase := <-doneCh:
+		if phase != "pool_build" {
+			t.Fatalf("got phase=%q, want pool_build", phase)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("timed out waiting for quiet-window post-build scavenge after last page")
+	}
+	if got := runs.Load(); got != 1 {
+		t.Fatalf("quiet-window scavenge runs = %d, want 1", got)
+	}
+}
