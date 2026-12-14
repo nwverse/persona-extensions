@@ -484,6 +484,19 @@ func TestPeopleCardDeferredSummaryHotRefIDMissingOrDeadUntraceable(t *testing.T)
 		ClaimsAudit: audit,
 	}
 
+	// Directly verify checkDeferredSynthesisSources does not increment resolved
+	// for a missing or dead HotRefID target, and allows a live HotRefID target.
+	claimsSrc := peopleClaimsSource(in, nil)
+	if ok, reason := checkDeferredSynthesisSources(in, claimsSrc, sumMissing, nil, nil, nil); ok || reason != exitline.SynthesisReasonUntraceable {
+		t.Fatalf("checkDeferredSynthesisSources(missing HotRefID) = (%v, %q), want (false, %q)", ok, reason, exitline.SynthesisReasonUntraceable)
+	}
+	if ok, reason := checkDeferredSynthesisSources(in, claimsSrc, sumDead, nil, nil, nil); ok || reason != exitline.SynthesisReasonUntraceable {
+		t.Fatalf("checkDeferredSynthesisSources(dead HotRefID) = (%v, %q), want (false, %q)", ok, reason, exitline.SynthesisReasonUntraceable)
+	}
+	if ok, reason := checkDeferredSynthesisSources(in, claimsSrc, sumLive, nil, nil, nil); !ok || reason != "" {
+		t.Fatalf("checkDeferredSynthesisSources(live HotRefID) = (%v, %q), want (true, \"\")", ok, reason)
+	}
+
 	exp := ExportPersonPortraitsWithIndex(NewCardIndex(in), 5, "en")
 	byPerson := map[string]entry.PersonPortraitExport{}
 	for _, ex := range exp {
@@ -493,12 +506,12 @@ func TestPeopleCardDeferredSummaryHotRefIDMissingOrDeadUntraceable(t *testing.T)
 		t.Fatalf("missing HotRefID summary must be omitted as untraceable, got %q", got)
 	}
 	if got := byPerson["person:hr2"].PortraitSummary; got != "" {
-		t.Fatalf("dead HotRefID summary must be omitted as untraceable, got %q", got)
+		t.Fatalf("dead HotRefID summary must be omitted, got %q", got)
 	}
 	if got := byPerson["person:hr3"].PortraitSummary; got == "" {
 		t.Fatalf("live HotRefID summary must emit, got empty")
 	}
-	if audit.ByReason[exitline.SynthesisReasonUntraceable] != 2 {
-		t.Fatalf("expected 2 untraceable suppressions, got ByReason=%+v", audit.ByReason)
+	if audit.ByReason[exitline.SynthesisReasonUntraceable] != 1 || audit.Total != 2 {
+		t.Fatalf("expected 2 total suppressions including 1 untraceable, got total=%d ByReason=%+v", audit.Total, audit.ByReason)
 	}
 }

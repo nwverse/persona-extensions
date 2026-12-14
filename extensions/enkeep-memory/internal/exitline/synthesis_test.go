@@ -206,7 +206,7 @@ func TestColdClaimMemberAllowedInSynthesis_UnstatedPersonFactParity(t *testing.T
 		t.Fatal("expected BuildColdClaimMemberWithHotLookup to succeed")
 	}
 	reading := settle.ReadClaimsMembers([]settle.ClaimsMember{member}, settle.ClaimsContext{ID: coldLeaf.ID, PersonFact: coldLeaf.PersonFact})
-	if len(reading.Groups) != 1 || !reading.Groups[0].Input.PersonFact || !reading.Groups[0].Applicability.Place.Unlimited {
+	if len(reading.Groups) != 1 || !reading.Groups[0].Input.PersonFact || reading.Groups[0].App.Place.Value != settle.TriUnlimited {
 		t.Fatalf("expected unstated person-fact cold leaf to produce PersonFact=true unlimited place, got %+v", reading.Groups)
 	}
 }
