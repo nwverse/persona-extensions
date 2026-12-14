@@ -142,6 +142,59 @@ func TestBundleMaskedQueries(t *testing.T) {
 	}
 }
 
+func TestBundleMyCardAddressSensitivity(t *testing.T) {
+	const want = "Sample 00012345678 甲省乙市丙区示例路"
+	for _, tc := range []struct {
+		field     string
+		sensitive bool
+	}{
+		{"postal_code", false},
+		{"detail", true},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			app := testBundle(t, nil)
+			open, _ := app.snapshot()
+			id, version, err := open.service.EditRecord(vault.ActorOwnerUI, 0, vault.RecordEdit{
+				TemplateID: "address",
+				Fields: map[string]string{
+					"recipient": "Sample", "phone": "00012345678",
+					"province": "甲省", "city": "乙市", "district": "丙区",
+					"detail": "示例路", "postal_code": "000000",
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustAction(t, app, "update_sensitivity", fmt.Sprintf(`{"version":%d,"id":%q,"field":%q,"level":3}`, version, id, tc.field))
+
+			var o bundleOverview
+			if err := json.Unmarshal([]byte(queryData(t, app, "overview", "{}")), &o); err != nil {
+				t.Fatal(err)
+			}
+			if len(o.Records) != 1 || o.MyCard.AddressID != id || o.Records[0].MaxLevel != vault.L3 {
+				t.Fatal("expected a default address with an L3 field")
+			}
+			if o.MyCard.AddressSensitive != tc.sensitive {
+				t.Fatalf("address_sensitive = %t, want %t", o.MyCard.AddressSensitive, tc.sensitive)
+			}
+			params := fmt.Sprintf(`{"id":%q,"recipe":"delivery_full"}`, id)
+			if tc.sensitive {
+				rejectAction(t, app, "copy_bundle", params, "sensitive")
+				res := mustAction(t, app, "copy_sensitive", params)
+				if res.ProtectedCopy == nil || res.ProtectedCopy.Value != want || res.Data != nil {
+					t.Fatal("expected protected delivery copy only")
+				}
+				return
+			}
+			res := mustAction(t, app, "copy_bundle", params)
+			var data struct{ Text string }
+			if json.Unmarshal(res.Data, &data) != nil || data.Text != want || res.ProtectedCopy != nil {
+				t.Fatal("expected ordinary delivery text without the postal code")
+			}
+		})
+	}
+}
+
 func TestBundleCopyAndReveal(t *testing.T) {
 	app := testBundle(t, seedSampleVault(t))
 	for _, tc := range []struct{ name, params, want string }{

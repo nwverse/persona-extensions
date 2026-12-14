@@ -800,7 +800,7 @@ function buildMyCard(overview) {
   }
   if (card.address_id) {
     const addrSummary = (overview.records || []).find((r) => r.id === card.address_id);
-    const addrSensitive = addrSummary?.max_level === 3;
+    const addrSensitive = Boolean(card.address_sensitive);
     quickItems.push({
       id: "card-address",
       icon: "mapPin",

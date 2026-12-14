@@ -30,11 +30,12 @@ type bundleOverview struct {
 }
 
 type bundleCard struct {
-	PublicSummary string        `json:"public_summary"`
-	IdentityID    string        `json:"identity_id,omitempty"`
-	ContactID     string        `json:"contact_id,omitempty"`
-	AddressID     string        `json:"address_id,omitempty"`
-	Fields        []bundleField `json:"fields"`
+	PublicSummary    string        `json:"public_summary"`
+	IdentityID       string        `json:"identity_id,omitempty"`
+	ContactID        string        `json:"contact_id,omitempty"`
+	AddressID        string        `json:"address_id,omitempty"`
+	AddressSensitive bool          `json:"address_sensitive,omitempty"`
+	Fields           []bundleField `json:"fields"`
 }
 
 type bundleSummary struct {
@@ -205,6 +206,15 @@ func (app *vaultApp) bundleOverview(open openResult, l uiLang) (bundleOverview, 
 	}
 	card := data.Card
 	o.MyCard = &bundleCard{PublicSummary: card.PublicSummary, IdentityID: card.IdentityID, ContactID: card.ContactID, AddressID: card.AddressID}
+	if card.AddressID != "" {
+		address, _ := findRecord(data.Records, card.AddressID)
+		for _, preset := range projectRecord(data.OwnerState, address, l).Presets {
+			if preset.ID == "delivery_full" {
+				o.MyCard.AddressSensitive = preset.Sensitive
+				break
+			}
+		}
+	}
 	for _, key := range []string{"name", "gender", "display_name", "phone", "email"} {
 		if f, ok := cardField(data.OwnerState, card, key); ok {
 			o.MyCard.Fields = append(o.MyCard.Fields, projectField(f, l))
