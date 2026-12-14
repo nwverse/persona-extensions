@@ -153,6 +153,7 @@
             "delete_subject",
             "lock",
             "reveal_sensitive",
+            "save_copy_preference",
             "save_mycard",
             "save_record",
             "save_subject",

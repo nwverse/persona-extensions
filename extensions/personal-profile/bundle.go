@@ -17,25 +17,27 @@ import (
 // Keep read-only DTOs separate from the owner/editor models. Queries can run
 // without a gesture and never request Reveal, even on a paired device.
 type bundleOverview struct {
-	Status       string              `json:"status"`
-	KeyMode      string              `json:"key_mode"`
-	Locale       string              `json:"locale"`
-	Version      uint64              `json:"version"`
-	MyCard       *bundleCard         `json:"my_card,omitempty"`
-	Counts       map[string]int      `json:"counts"`
-	Records      []bundleSummary     `json:"records"`
-	ExpiryAlerts []vault.ExpiryAlert `json:"expiry_alerts"`
-	Subjects     []vault.Subject     `json:"subjects"`
-	Templates    []bundleTemplate    `json:"templates"`
+	Status          string              `json:"status"`
+	KeyMode         string              `json:"key_mode"`
+	Locale          string              `json:"locale"`
+	Version         uint64              `json:"version"`
+	CopyPreferences map[string][]string `json:"copy_preferences,omitempty"`
+	MyCard          *bundleCard         `json:"my_card,omitempty"`
+	Counts          map[string]int      `json:"counts"`
+	Records         []bundleSummary     `json:"records"`
+	ExpiryAlerts    []vault.ExpiryAlert `json:"expiry_alerts"`
+	Subjects        []vault.Subject     `json:"subjects"`
+	Templates       []bundleTemplate    `json:"templates"`
 }
 
 type bundleCard struct {
-	PublicSummary    string        `json:"public_summary"`
-	IdentityID       string        `json:"identity_id,omitempty"`
-	ContactID        string        `json:"contact_id,omitempty"`
-	AddressID        string        `json:"address_id,omitempty"`
-	AddressSensitive bool          `json:"address_sensitive,omitempty"`
-	Fields           []bundleField `json:"fields"`
+	PublicSummary     string        `json:"public_summary"`
+	IdentityID        string        `json:"identity_id,omitempty"`
+	ContactID         string        `json:"contact_id,omitempty"`
+	AddressID         string        `json:"address_id,omitempty"`
+	AddressCopyFields []string      `json:"address_copy_fields,omitempty"`
+	AddressSensitive  bool          `json:"address_sensitive,omitempty"`
+	Fields            []bundleField `json:"fields"`
 }
 
 type bundleSummary struct {
@@ -192,6 +194,7 @@ func (app *vaultApp) bundleOverview(open openResult, l uiLang) (bundleOverview, 
 		return o, err
 	}
 	o.Version, o.Subjects, o.ExpiryAlerts = data.Version, data.Subjects, data.Alerts
+	o.CopyPreferences = data.CopyPreferences
 	for _, t := range vault.RecordTemplates() {
 		template := bundleTemplate{ID: t.ID, Label: l.templateName(t.ID)}
 		for _, f := range t.Fields {
@@ -208,12 +211,7 @@ func (app *vaultApp) bundleOverview(open openResult, l uiLang) (bundleOverview, 
 	o.MyCard = &bundleCard{PublicSummary: card.PublicSummary, IdentityID: card.IdentityID, ContactID: card.ContactID, AddressID: card.AddressID}
 	if card.AddressID != "" {
 		address, _ := findRecord(data.Records, card.AddressID)
-		for _, preset := range projectRecord(data.OwnerState, address, l).Presets {
-			if preset.ID == "delivery_full" {
-				o.MyCard.AddressSensitive = preset.Sensitive
-				break
-			}
-		}
+		o.MyCard.AddressCopyFields, o.MyCard.AddressSensitive = projectAddressCopy(address, data.CopyPreferences["address"])
 	}
 	for _, key := range []string{"name", "gender", "display_name", "phone", "email"} {
 		if f, ok := cardField(data.OwnerState, card, key); ok {
@@ -236,11 +234,47 @@ func recordSummary(r vault.RecordInfo) bundleSummary {
 	return bundleSummary{ID: r.ID, TemplateID: r.TemplateID, SubjectID: r.SubjectID, Title: r.Title, Pinned: r.Pinned, Preview: strings.Join(preview, " · "), MaxLevel: r.MaxSensitivity}
 }
 
+func requiresProtectedCopy(level vault.Sensitivity) bool {
+	return level == vault.L3
+}
+
+func projectAddressCopy(address vault.RecordInfo, preference []string) ([]string, bool) {
+	byKey := make(map[string]vault.FieldInfo)
+	bySemantic := make(map[string]vault.FieldInfo)
+	for _, f := range address.Fields {
+		byKey[f.Key] = f
+		bySemantic[f.Semantic] = f
+	}
+	if fields, sensitive := projectCopyFields(preference, byKey); len(fields) > 0 {
+		return fields, sensitive
+	}
+	// Keep the populated parts of delivery_full even on incomplete addresses.
+	for _, recipe := range vault.Recipes() {
+		if recipe.ID == "delivery_full" {
+			return projectCopyFields(recipe.Fields, bySemantic)
+		}
+	}
+	return nil, false
+}
+
+func projectCopyFields(keys []string, available map[string]vault.FieldInfo) ([]string, bool) {
+	var fields []string
+	var level vault.Sensitivity
+	for _, key := range keys {
+		if f, ok := available[key]; ok {
+			fields = append(fields, f.Key)
+			level = max(level, f.EffectiveSensitivity)
+		}
+	}
+	return fields, requiresProtectedCopy(level)
+}
+
 func projectField(f vault.FieldInfo, l uiLang) bundleField {
+	sensitive := requiresProtectedCopy(f.EffectiveSensitivity)
 	return bundleField{
 		Key: f.Key, Label: l.fieldLabel(f.Key, f.Label), Level: f.EffectiveSensitivity,
 		Display:  cmp.Or(f.PublicValue, f.MaskedValue),
-		Copyable: f.EffectiveSensitivity < vault.L3, Sensitive: f.EffectiveSensitivity == vault.L3,
+		Copyable: !sensitive, Sensitive: sensitive,
 	}
 }
 
@@ -254,11 +288,7 @@ func projectRecord(owner vault.OwnerState, r vault.RecordInfo, l uiLang) bundleR
 	}
 	for _, recipe := range r.AvailableRecipes {
 		preset := bundlePreset{ID: recipe.ID, Label: l.recipeLabel(recipe.ID)}
-		for _, key := range recipe.Fields {
-			f := bySemantic[key]
-			preset.Fields = append(preset.Fields, f.Key)
-			preset.Sensitive = preset.Sensitive || f.EffectiveSensitivity == vault.L3
-		}
+		preset.Fields, preset.Sensitive = projectCopyFields(recipe.Fields, bySemantic)
 		out.Presets = append(out.Presets, preset)
 	}
 	return out

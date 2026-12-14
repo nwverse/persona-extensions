@@ -195,6 +195,80 @@ func TestBundleMyCardAddressSensitivity(t *testing.T) {
 	}
 }
 
+func TestBundleMyCardAddressCopyPreference(t *testing.T) {
+	app := testBundle(t, nil)
+	mustAction(t, app, "save_record", `{"version":0,"template_id":"address","fields":{
+		"recipient":"Sample","phone":"00012345678","province":"甲省","city":"乙市",
+		"district":"丙区","detail":"示例路","postal_code":"000000"}}`)
+	overview := func() bundleOverview {
+		t.Helper()
+		var o bundleOverview
+		if err := json.Unmarshal([]byte(queryData(t, app, "overview", "{}")), &o); err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	delivery := []string{"recipient", "phone", "province", "city", "district", "detail"}
+	withPostal := append(slices.Clone(delivery), "postal_code")
+	const text = "Sample 00012345678 甲省乙市丙区示例路"
+	save := func(preferred []string) {
+		t.Helper()
+		fields, err := json.Marshal(preferred)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustAction(t, app, "save_copy_preference", fmt.Sprintf(`{"version":%d,"template_id":"address","fields":%s}`, overview().Version, fields))
+	}
+	check := func(preferred, effective []string, sensitive bool, want string) {
+		t.Helper()
+		o := overview()
+		card := o.MyCard
+		if !slices.Equal(o.CopyPreferences["address"], preferred) || !slices.Equal(card.AddressCopyFields, effective) || card.AddressSensitive != sensitive {
+			t.Fatalf("preferences %v, fields %v, sensitive %t", o.CopyPreferences, card.AddressCopyFields, card.AddressSensitive)
+		}
+		fields, err := json.Marshal(card.AddressCopyFields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		params := fmt.Sprintf(`{"id":%q,"fields":%s}`, card.AddressID, fields)
+		if sensitive {
+			rejectAction(t, app, "copy_bundle", params, "sensitive")
+			res := mustAction(t, app, "copy_sensitive", params)
+			if c := res.ProtectedCopy; c == nil || c.Value != want || c.ClearAfterSeconds != 60 || res.Data != nil {
+				t.Fatal("expected protected address copy only")
+			}
+			return
+		}
+		res := mustAction(t, app, "copy_bundle", params)
+		var data struct{ Text string }
+		if json.Unmarshal(res.Data, &data) != nil || data.Text != want || res.ProtectedCopy != nil {
+			t.Fatalf("ordinary address copy = %q, want %q", data.Text, want)
+		}
+	}
+	check(nil, delivery, false, text)
+	save(withPostal)
+	check(withPostal, withPostal, false, text+" 000000")
+	o := overview()
+	mustAction(t, app, "update_sensitivity", fmt.Sprintf(`{"version":%d,"id":%q,"field":"postal_code","level":3}`, o.Version, o.MyCard.AddressID))
+	check(withPostal, withPostal, true, text+" 000000")
+
+	partial := []string{"detail", "address_type", "city"}
+	save(partial)
+	check(partial, []string{"detail", "city"}, false, "乙市示例路")
+	save(withPostal)
+	check(withPostal, withPostal, true, text+" 000000")
+	save([]string{})
+	check(nil, delivery, false, text)
+	if overview().CopyPreferences != nil {
+		t.Fatal("reset should omit copy_preferences")
+	}
+	save([]string{"address_type"})
+	check([]string{"address_type"}, delivery, false, text)
+	o = overview()
+	mustAction(t, app, "save_record", fmt.Sprintf(`{"version":%d,"id":%q,"fields":{"phone":""}}`, o.Version, o.MyCard.AddressID))
+	check([]string{"address_type"}, []string{"recipient", "province", "city", "district", "detail"}, false, "Sample 甲省乙市丙区示例路")
+}
+
 func TestBundleCopyAndReveal(t *testing.T) {
 	app := testBundle(t, seedSampleVault(t))
 	for _, tc := range []struct{ name, params, want string }{
@@ -282,6 +356,23 @@ func TestBundleRegistration(t *testing.T) {
 	if err := h.Call("ui.action", revealReq, &revealRes); err != nil || !strings.Contains(string(revealRes.Data), "6222000011118888") {
 		t.Fatalf("reveal_sensitive RPC mismatch: %+v, err=%v", revealRes, err)
 	}
+	action.Action = "save_copy_preference"
+	action.Params = json.RawMessage(`{"version":2,"template_id":"bank_card","fields":["account_alias","card_number"]}`)
+	var saved wire.UIBundleActionResult
+	if err := h.Call("ui.action", action, &saved); err != nil {
+		t.Fatal("save_copy_preference RPC", err)
+	}
+	var data bundleReceipt
+	if json.Unmarshal(saved.Data, &data) != nil || data.Version != 3 || saved.Toast == "" || !slices.Equal(data.Invalidate, []string{"overview"}) {
+		t.Fatalf("bad preference receipt: %+v", saved)
+	}
+	if err := h.Call("ui.query", query, &result); err != nil {
+		t.Fatal(err)
+	}
+	var o bundleOverview
+	if json.Unmarshal(result.Data, &o) != nil || o.Version != data.Version || !slices.Equal(o.CopyPreferences["bank_card"], []string{"account_alias", "card_number"}) {
+		t.Fatalf("preference did not round trip: %v", o.CopyPreferences)
+	}
 }
 
 func TestManifestWebBundleFilesMatchDisk(t *testing.T) {
@@ -311,7 +402,7 @@ func TestManifestWebBundleFilesMatchDisk(t *testing.T) {
 		"copy_bundle", "copy_field", "copy_sensitive",
 		"delete_record", "delete_subject",
 		"lock", "reveal_sensitive",
-		"save_mycard", "save_record", "save_subject",
+		"save_copy_preference", "save_mycard", "save_record", "save_subject",
 		"security_action", "unlock", "update_sensitivity",
 	}
 	if !slices.Equal(wb.AllowedActions, wantActions) {
@@ -473,7 +564,7 @@ func TestBundleSecurityAndIdleLock(t *testing.T) {
 	if res, err := app.bundleQuery(t.Context(), &ext.QueryRequest{UIQueryParams: wire.UIQueryParams{Query: "record", Params: json.RawMessage(`{"id":"any"}`)}}); res != nil || err == nil {
 		t.Fatal("locked record query")
 	}
-	for _, name := range []string{"save_mycard", "copy_sensitive", "copy_bundle", "reveal_sensitive", "delete_record", "security_action"} {
+	for _, name := range []string{"save_mycard", "save_copy_preference", "copy_sensitive", "copy_bundle", "reveal_sensitive", "delete_record", "security_action"} {
 		rejectAction(t, app, name, "{}", "locked")
 	}
 	rejectAction(t, app, "unlock", `{"passphrase":"test-pass-bad"}`, "invalid_key")
@@ -497,6 +588,8 @@ func TestBundleRejectsMalformedAndOversizedRequests(t *testing.T) {
 	for _, tc := range [][2]string{
 		{"unknown", "{}"}, {"save_record", "null"}, {"delete_record", "{}"}, {"delete_subject", "{}"}, {"save_subject", "{}"},
 		{"save_mycard", `{"name":"Test","name":"Test"}`},
+		{"save_copy_preference", `{"version":0,"template_id":"address"}`},
+		{"save_copy_preference", `{"version":0,"template_id":"custom","fields":["entries"]}`},
 		{"save_record", `{"template_id":"contact","fields":{"email":"test@example.com"},"sensitivity":1}`},
 		{"copy_field", `{"id":"id","field":"name","recipe":"phone_only"}`},
 		{"copy_bundle", `{"id":"id","fields":["phone"],"recipe":"phone_only"}`},

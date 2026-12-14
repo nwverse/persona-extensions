@@ -67,10 +67,11 @@ type ProfileInfo struct {
 
 // OwnerState is a read-only snapshot projected for the owner UI.
 type OwnerState struct {
-	Version  uint64        `json:"version"`
-	Subjects []Subject     `json:"subjects"`
-	Records  []RecordInfo  `json:"records"`
-	Profiles []ProfileInfo `json:"profiles"`
+	Version         uint64              `json:"version"`
+	Subjects        []Subject           `json:"subjects"`
+	Records         []RecordInfo        `json:"records"`
+	Profiles        []ProfileInfo       `json:"profiles"`
+	CopyPreferences map[string][]string `json:"copy_preferences,omitempty"`
 }
 
 // DeleteTarget identifies the single subject, record, or profile to remove.
@@ -130,7 +131,10 @@ func (service *Service) Overview(actor Actor, now time.Time, withinDays int) (Ow
 }
 
 func (state *snapshot) ownerState(version uint64, reveal bool) (OwnerState, error) {
-	out := OwnerState{Version: version}
+	out := OwnerState{Version: version, CopyPreferences: maps.Clone(state.CopyPreferences)}
+	for id, fields := range out.CopyPreferences {
+		out.CopyPreferences[id] = slices.Clone(fields)
+	}
 	for _, subject := range state.Subjects {
 		out.Subjects = append(out.Subjects, subject)
 	}

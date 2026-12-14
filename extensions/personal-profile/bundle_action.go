@@ -60,8 +60,9 @@ type securityParams struct {
 }
 
 type bundleReceipt struct {
-	ID      string `json:"id,omitempty"`
-	Version uint64 `json:"version"`
+	ID         string   `json:"id,omitempty"`
+	Version    uint64   `json:"version"`
+	Invalidate []string `json:"invalidate,omitempty"`
 }
 
 type revealResult struct {
@@ -162,6 +163,17 @@ func bundleWrite(svc *vault.Service, r *ext.UIRequest) (bundleReceipt, error) {
 	var result bundleReceipt
 	var err error
 	switch r.Action {
+	case "save_copy_preference":
+		var p struct {
+			Version    uint64   `json:"version"`
+			TemplateID string   `json:"template_id"`
+			Fields     []string `json:"fields"`
+		}
+		if !bundleParams(r.Params, &p) || p.Fields == nil {
+			return result, vault.ErrInvalid
+		}
+		result.Version, err = svc.SetCopyPreference(vault.ActorOwnerUI, p.Version, p.TemplateID, p.Fields)
+		result.Invalidate = []string{"overview"}
 	case "save_mycard":
 		var p cardParams
 		if !bundleParams(r.Params, &p) {
@@ -260,7 +272,7 @@ func bundleCopy(svc *vault.Service, r *ext.UIRequest, l uiLang) (*wire.UIBundleA
 	if err != nil {
 		return nil, bundleError(err)
 	}
-	if proj.Sensitivity == vault.L3 {
+	if requiresProtectedCopy(proj.Sensitivity) {
 		if r.Action != "copy_sensitive" {
 			return nil, &ext.Error{Code: "sensitive", Message: l.t("含高敏字段，请使用 copy_sensitive", "Use copy_sensitive for selections containing L3 fields.")}
 		}
