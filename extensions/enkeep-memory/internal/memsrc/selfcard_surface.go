@@ -519,7 +519,7 @@ func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBas
 		}
 	}
 
-	var renderCtx pageRenderCtx
+	renderCtx := newPageRenderCtx(base)
 	if from == nil || from.S {
 		startStand := 0
 		if from != nil {

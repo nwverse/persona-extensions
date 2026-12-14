@@ -1181,9 +1181,57 @@ func backfill(st *store.State, e *entry.Entry, depth int) ([]string, string) {
 	return cats, space
 }
 
+// sharedPageRenderIndex holds immutable, read-only per-snapshot lookup indexes
+// attached to one poolBase so paginated memory.entries reads share project slug
+// resolution, 1-hop skeleton graph lookup, and fallback type rename maps across
+// pages without per-page full-state scans or global uncollected maps. It is
+// collected automatically when the owning poolBase is replaced or cleared.
+type sharedPageRenderIndex struct {
+	recallTier1 bool
+
+	regOnce  sync.Once
+	regSlugs map[string]string
+
+	skelOnce sync.Once
+	skel     *recall.SkeletonLookup
+
+	renameOnce  sync.Once
+	typeRenames map[entry.Facet]map[string]string
+}
+
+func (idx *sharedPageRenderIndex) projectSlugs(st *store.State) map[string]string {
+	idx.regOnce.Do(func() {
+		idx.regSlugs = registeredProjectSlugs(st)
+	})
+	return idx.regSlugs
+}
+
+func (idx *sharedPageRenderIndex) skeletonNeighbors(st *store.State, entityNames []string, limit int) []string {
+	idx.skelOnce.Do(func() {
+		idx.skel = recall.NewSkeletonLookup(st)
+	})
+	return idx.skel.Neighbors(entityNames, limit)
+}
+
+func (idx *sharedPageRenderIndex) typeRenameMap(st *store.State, facet entry.Facet) map[string]string {
+	idx.renameOnce.Do(func() {
+		if st == nil || len(st.Types) == 0 {
+			return
+		}
+		m := make(map[entry.Facet]map[string]string, len(st.Types))
+		for f, defs := range st.Types {
+			m[f] = store.BuildFacetTypeRenameMap(defs)
+		}
+		idx.typeRenames = m
+	})
+	return idx.typeRenames[facet]
+}
+
 // pageRenderCtx memoizes snapshot-invariant lookups lazily within a single page render call
-// so hot pagination never repeats per-entry registry locks or unsealed graph scans.
+// (or delegates to the poolBase's shared immutable index for large snapshots) so hot
+// pagination never repeats per-page registry, graph, or type-rename scans.
 type pageRenderCtx struct {
+	shared          *sharedPageRenderIndex
 	regLoaded       bool
 	regSlugs        map[string]string
 	skelDone        bool
@@ -1191,6 +1239,13 @@ type pageRenderCtx struct {
 	recallTier1Done bool
 	recallTier1     bool
 	typeRenames     map[entry.Facet]map[string]string
+}
+
+func newPageRenderCtx(base *poolBase) pageRenderCtx {
+	if base != nil && base.renderIdx != nil {
+		return pageRenderCtx{shared: base.renderIdx}
+	}
+	return pageRenderCtx{}
 }
 
 func (rc *pageRenderCtx) groupOf(st *store.State, e *entry.Entry) string {
@@ -1204,13 +1259,19 @@ func (rc *pageRenderCtx) groupOf(st *store.State, e *entry.Entry) string {
 	if name == "" {
 		return ""
 	}
-	if rc.typeRenames == nil {
-		rc.typeRenames = make(map[entry.Facet]map[string]string, len(st.Types))
-	}
-	resolved, cached := rc.typeRenames[e.Facet]
-	if !cached {
-		resolved = store.BuildFacetTypeRenameMap(st.Types[e.Facet])
-		rc.typeRenames[e.Facet] = resolved
+	var resolved map[string]string
+	if rc.shared != nil {
+		resolved = rc.shared.typeRenameMap(st, e.Facet)
+	} else {
+		if rc.typeRenames == nil {
+			rc.typeRenames = make(map[entry.Facet]map[string]string, len(st.Types))
+		}
+		var cached bool
+		resolved, cached = rc.typeRenames[e.Facet]
+		if !cached {
+			resolved = store.BuildFacetTypeRenameMap(st.Types[e.Facet])
+			rc.typeRenames[e.Facet] = resolved
+		}
 	}
 	q := norm.Q(name)
 	if resolved != nil {
@@ -1225,6 +1286,9 @@ func (rc *pageRenderCtx) recallTier1Enabled() bool {
 	if rc == nil {
 		return ledger.RecallTier1Enabled()
 	}
+	if rc.shared != nil {
+		return rc.shared.recallTier1
+	}
 	if !rc.recallTier1Done {
 		rc.recallTier1 = ledger.RecallTier1Enabled()
 		rc.recallTier1Done = true
@@ -1236,6 +1300,9 @@ func (rc *pageRenderCtx) projectSlugs(st *store.State) map[string]string {
 	if rc == nil {
 		return registeredProjectSlugs(st)
 	}
+	if rc.shared != nil {
+		return rc.shared.projectSlugs(st)
+	}
 	if !rc.regLoaded {
 		rc.regSlugs = registeredProjectSlugs(st)
 		rc.regLoaded = true
@@ -1246,6 +1313,9 @@ func (rc *pageRenderCtx) projectSlugs(st *store.State) map[string]string {
 func (rc *pageRenderCtx) skeletonNeighbors(st *store.State, entityNames []string, limit int) []string {
 	if rc == nil {
 		return recall.SkeletonNeighbors(st, entityNames, limit)
+	}
+	if rc.shared != nil {
+		return rc.shared.skeletonNeighbors(st, entityNames, limit)
 	}
 	if !rc.skelDone {
 		rc.skel = recall.NewSkeletonLookup(st)
@@ -1435,16 +1505,15 @@ func subjectsWithCtx(st *store.State, e *entry.Entry, allowRecallEnrichment bool
 }
 
 var (
-	uoIdentRe   = regexp.MustCompile(`[A-Za-z0-9][A-Za-z0-9_.-]{2,}`)
 	uoIdentStop = map[string]bool{
 		"the": true, "and": true, "for": true, "not": true, "all": true, "true": true, "false": true,
 		"ttl": true, "api": true, "cli": true, "url": true, "pdf": true, "json": true, "md": true,
 	}
 	uoOccasions = []struct {
-		cues []string
+		cues []string // pre-lowercased cues matching strings.ToLower(body)
 		tags []string
 	}{
-		{cues: []string{"派活", "派发", "派 Agent", "安排 Agent", "主管", "task_plan", "agent_start", "agent_send", "conversation_send"}, tags: []string{"派活", "dispatch"}},
+		{cues: []string{"派活", "派发", "派 agent", "安排 agent", "主管", "task_plan", "agent_start", "agent_send", "conversation_send"}, tags: []string{"派活", "dispatch"}},
 		{cues: []string{"汇报", "交付", "结论", "摘要", "进展", "耗时", "时间戳"}, tags: []string{"汇报", "report"}},
 		{cues: []string{"提问", "追问", "请示", "确认", "待定", "选项", "大白话", "授权卡", "卡片"}, tags: []string{"提问", "ask"}},
 		{cues: []string{"开工", "执行", "plan mode", "大纲", "框架", "方案"}, tags: []string{"开工", "task"}},
@@ -1452,37 +1521,74 @@ var (
 		{cues: []string{"排期", "估时间", "工期", "估计交付"}, tags: []string{"排期", "估时间"}},
 		{cues: []string{"密钥", "凭据", "token", "密码管理器", "password manager", "secret_env"}, tags: []string{"密钥", "凭据"}},
 		{cues: []string{"配置", "升级", "回滚", "镜像", "备份"}, tags: []string{"配置", "升级"}},
-		{cues: []string{"待办", "todo_complete", "STATE.md"}, tags: []string{"待办"}},
+		{cues: []string{"待办", "todo_complete", "state.md"}, tags: []string{"待办"}},
 		{cues: []string{"飞书", "云文档", "多维表格"}, tags: []string{"飞书"}},
 		{cues: []string{"评审", "质疑", "分歧", "独立判断"}, tags: []string{"评审", "review"}},
 	}
 )
 
+func isUOIdentStart(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+func isUOIdentCont(b byte) bool {
+	return isUOIdentStart(b) || b == '_' || b == '.' || b == '-'
+}
+
+func isUOStopWordFold(s string) bool {
+	if len(s) > 5 {
+		return false
+	}
+	var buf [5]byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		buf[i] = c
+	}
+	return uoIdentStop[string(buf[:len(s)])]
+}
+
 func enrichUserOwnedSubjects(body string, add func(string)) {
-	for _, m := range uoIdentRe.FindAllString(body, -1) {
-		m = strings.Trim(m, ".-_")
-		if len(m) < 3 {
+	n := len(body)
+	for i := 0; i < n; {
+		if !isUOIdentStart(body[i]) {
+			i++
 			continue
 		}
-		low := strings.ToLower(m)
-		if uoIdentStop[low] {
-			continue
+		j := i + 1
+		for j < n && isUOIdentCont(body[j]) {
+			j++
 		}
-		hasLetter := false
-		for i := 0; i < len(low); i++ {
-			if low[i] >= 'a' && low[i] <= 'z' {
-				hasLetter = true
-				break
+		if j-i >= 3 {
+			m := strings.Trim(body[i:j], ".-_")
+			if len(m) >= 3 && !isUOStopWordFold(m) {
+				hasLetter := false
+				for k := 0; k < len(m); k++ {
+					c := m[k]
+					if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+						hasLetter = true
+						break
+					}
+				}
+				if hasLetter {
+					add(m)
+				}
 			}
 		}
-		if hasLetter {
-			add(m)
+		i = j
+	}
+	lowBody := body
+	for i := 0; i < len(body); i++ {
+		if body[i] >= 'A' && body[i] <= 'Z' {
+			lowBody = strings.ToLower(body)
+			break
 		}
 	}
-	lowBody := strings.ToLower(body)
 	for _, r := range uoOccasions {
 		for _, cue := range r.cues {
-			if strings.Contains(lowBody, strings.ToLower(cue)) {
+			if strings.Contains(lowBody, cue) {
 				for _, t := range r.tags {
 					add(t)
 				}
@@ -1773,7 +1879,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			wireState = buildWirePoolState(st, view.standing, base.items, view.baseEnd, view.promotedIDs, *wireOpts)
 		}
 	}
-	var renderCtx pageRenderCtx
+	renderCtx := newPageRenderCtx(base)
 	// Virtual sequence: [view.standing..., base.items[0..view.baseEnd) \ view.promotedIDs].
 	// Standing items always have S=true and strictly precede all base.items (S=false).
 	if from == nil || from.S {
@@ -2107,6 +2213,7 @@ type poolBase struct {
 	items           []compactItem
 	withheldCurated int
 	withheldExtra   int
+	renderIdx       *sharedPageRenderIndex
 }
 
 // poolRoomView holds the small per-room standing overlay (typically 20-100 items) over a shared poolBase.
@@ -2767,10 +2874,15 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 		copy(trimmed, items)
 		items = trimmed
 	}
+	var renderIdx *sharedPageRenderIndex
+	if len(st.Entries) > smallStateFingerprintMax {
+		renderIdx = &sharedPageRenderIndex{recallTier1: recallTier1On}
+	}
 	return &poolBase{
 		items:           items,
 		withheldCurated: withheldCurated,
 		withheldExtra:   withheldExtra,
+		renderIdx:       renderIdx,
 	}
 }
 

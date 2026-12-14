@@ -880,6 +880,34 @@ func (s *Store) retierStreamingLocked(asOf string) error {
 	}
 	man.Segments = append(man.Segments, piSeg)
 
+	// 6. Entries sparse ID index segment for O(log B) cold point lookups without full-segment scans.
+	idxRecs := make([]coldEntriesIndexRecord, 0, len(entryLoc))
+	for id, er := range entryLoc {
+		rec := coldEntriesIndexRecord{
+			id:       id,
+			entryOff: er.off,
+			entryLen: er.n,
+		}
+		if vr, ok := evLoc[id]; ok {
+			rec.evOff = vr.off
+			rec.evLen = vr.n
+		}
+		idxRecs = append(idxRecs, rec)
+	}
+	sort.Slice(idxRecs, func(i, j int) bool { return idxRecs[i].id < idxRecs[j].id })
+	idxSeg, idxFresh, err := s.writeColdSegment(coldKindEntriesIndex, gen, len(idxRecs), oldMan.segment(coldKindEntriesIndex), func(w io.Writer) error {
+		return writeColdEntriesIndex(w, idxRecs)
+	})
+	if err != nil {
+		cleanup()
+		return err
+	}
+	if idxFresh {
+		created = append(created, filepath.Join(s.coldDir(), idxSeg.File))
+		rep.Rewritten = append(rep.Rewritten, coldKindEntriesIndex)
+	}
+	man.Segments = append(man.Segments, idxSeg)
+
 	unchanged := oldMan != nil && oldMan.Version == ColdFormatVersion && len(rep.Rewritten) == 0
 	if unchanged {
 		man = oldMan

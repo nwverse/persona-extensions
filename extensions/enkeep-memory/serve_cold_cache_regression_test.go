@@ -133,10 +133,10 @@ func TestAttachScopedClaimsCachesLifecycleAndIdempotence(t *testing.T) {
 			}
 		}
 	}
-	if got := scans.Load(); got != 1 {
+	if got := scans.Load(); got != 0 {
 		cleanupInner()
 		cleanupOuter()
-		t.Fatalf("ColdScanHook calls = %d, want 1", got)
+		t.Fatalf("ColdScanHook calls with persisted entries_index = %d, want 0", got)
 	}
 
 	cleanupInner()
@@ -251,8 +251,8 @@ func TestServeMemoryPageColdCacheBoundedScansAndConcurrency(t *testing.T) {
 	snap.State.ColdScanHook = func() { scans.Add(1) }
 
 	runConcurrentPages()
-	if got := scans.Load(); got != 1 {
-		t.Fatalf("legacy ColdScanHook during %d concurrent requests over %d cold entries = %d, want exactly 1",
+	if got := scans.Load(); got != 0 {
+		t.Fatalf("indexed legacy-ColdClaims ColdScanHook during %d concurrent requests over %d cold entries = %d, want 0",
 			workers, coldCount, got)
 	}
 	if refs := store.ScopedEntryLookupLeaseRefs(snap.State); refs != 0 {
@@ -286,8 +286,8 @@ func TestServeMemoryPageColdCacheBoundedScansAndConcurrency(t *testing.T) {
 		}()
 	}
 	traceWG.Wait()
-	if got := scans.Load(); got != 1 {
-		t.Fatalf("concurrent exitTraces triggered %d ColdScanHook calls, want exactly 1", got)
+	if got := scans.Load(); got != 0 {
+		t.Fatalf("concurrent exitTraces with persisted entries_index triggered %d ColdScanHook calls, want 0", got)
 	}
 	if refs := store.ScopedEntryLookupLeaseRefs(reopened.S); refs != 0 {
 		t.Fatalf("ScopedEntryLookupLeaseRefs after exitTraces = %d, want 0", refs)

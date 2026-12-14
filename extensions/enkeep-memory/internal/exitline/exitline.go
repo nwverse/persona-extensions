@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -554,6 +555,88 @@ type cachedTodoMapDigest struct {
 	ref    map[string]string // strong reference preventing GC address reuse while cached
 }
 
+type readingDigestBox struct {
+	once   sync.Once
+	digest [32]byte
+	source settle.ClaimsReading // immutable cached copy; zero when precomputed
+}
+
+func (b *readingDigestBox) get() [32]byte {
+	b.once.Do(func() {
+		b.digest = settle.ClaimsReadingFoldHash(b.source)
+	})
+	return b.digest
+}
+
+type corrDigestBox struct {
+	once   sync.Once
+	digest [32]byte
+	source []settle.ClaimsCorrection // immutable cached copy; nil when precomputed
+}
+
+func (b *corrDigestBox) get() [32]byte {
+	b.once.Do(func() {
+		b.digest = settle.ClaimsCorrectionsHash(b.source)
+	})
+	return b.digest
+}
+
+type readingFoldDigestKey struct {
+	groupsFirst   *settle.ClaimGroupReading // typed pointer + strong ref below prevents GC ABA
+	groupsLen     int
+	id            string
+	noGroupReason string
+	fallback      string
+	supersede     bool
+	firstGroupID  string
+	firstAppID    string
+	firstPlaceVal settle.TriState
+	firstPlaceEx  bool
+	firstActorVal settle.TriState
+	firstTimeVal  settle.TriState
+	lastGroupID   string
+	lastAppID     string
+	lastPlaceVal  settle.TriState
+	lastPlaceEx   bool
+	lastActorVal  settle.TriState
+	lastTimeVal   settle.TriState
+}
+
+type cachedReadingFoldDigest struct {
+	box *readingDigestBox
+	ref []settle.ClaimGroupReading // strong reference preventing GC address reuse while cached
+}
+
+type corrFoldDigestKey struct {
+	first      *settle.ClaimsCorrection // typed pointer + strong ref below prevents GC ABA
+	len        int
+	firstRead  bool
+	firstID    string
+	firstAt    string
+	firstType  settle.ApplicabilityCorrectionType
+	firstDim   settle.CorrectionDimension
+	firstAll   bool
+	lastRead   bool
+	lastID     string
+	lastAt     string
+	lastType   settle.ApplicabilityCorrectionType
+	lastDim    settle.CorrectionDimension
+	lastAll    bool
+}
+
+type cachedCorrFoldDigest struct {
+	box *corrDigestBox
+	ref []settle.ClaimsCorrection // strong reference preventing GC address reuse while cached
+}
+
+type cachedResolvedReading struct {
+	rr         ResolvedReading
+	readingBox *readingDigestBox // shared across clones of this cached reading
+	corrBox    *corrDigestBox    // shared across clones when len(Corrections) > 0
+}
+
+const maxClaimsFoldDigestEntries = 512
+
 type sourceContextDigestKey struct {
 	corrLoaded     bool
 	corrVersion    string
@@ -593,17 +676,19 @@ type ClaimsReadCache struct {
 	mu             sync.Mutex
 	maxEntries     int
 	containersOnly bool
-	readings       claimsLRU[[32]byte, ResolvedReading]
+	readings       claimsLRU[[32]byte, cachedResolvedReading]
 	folds          claimsLRU[[32]byte, settle.WireApplicability]
 
-	digestMu     sync.RWMutex
-	lastSrcValid bool
-	lastSrcKey   sourceContextDigestKey
-	lastSrcVal   [32]byte
-	srcDigests   map[sourceContextDigestKey][32]byte
-	sliceDigests map[stringSliceDigestKey]cachedStringSliceDigest
-	aliasDigests map[aliasMapDigestKey]cachedAliasMapDigest
-	todoDigests  map[todoMapDigestKey]cachedTodoMapDigest
+	digestMu           sync.RWMutex
+	lastSrcValid       bool
+	lastSrcKey         sourceContextDigestKey
+	lastSrcVal         [32]byte
+	srcDigests         map[sourceContextDigestKey][32]byte
+	sliceDigests       map[stringSliceDigestKey]cachedStringSliceDigest
+	aliasDigests       map[aliasMapDigestKey]cachedAliasMapDigest
+	todoDigests        map[todoMapDigestKey]cachedTodoMapDigest
+	readingFoldDigests map[readingFoldDigestKey]cachedReadingFoldDigest
+	corrFoldDigests    map[corrFoldDigestKey]cachedCorrFoldDigest
 }
 
 // NewClaimsReadCache constructs a bounded pass-scoped LRU ClaimsReadCache.
@@ -614,7 +699,7 @@ func NewClaimsReadCache(maxEntries int) *ClaimsReadCache {
 	}
 	return &ClaimsReadCache{
 		maxEntries: maxEntries,
-		readings:   claimsLRU[[32]byte, ResolvedReading]{maxEntries: maxEntries},
+		readings:   claimsLRU[[32]byte, cachedResolvedReading]{maxEntries: maxEntries},
 		folds:      claimsLRU[[32]byte, settle.WireApplicability]{maxEntries: maxEntries},
 	}
 }
@@ -676,6 +761,8 @@ func (c *ClaimsReadCache) Clear() {
 	c.sliceDigests = nil
 	c.aliasDigests = nil
 	c.todoDigests = nil
+	c.readingFoldDigests = nil
+	c.corrFoldDigests = nil
 	c.digestMu.Unlock()
 }
 
@@ -1183,15 +1270,153 @@ func cloneWireApplicability(w settle.WireApplicability) settle.WireApplicability
 	return w
 }
 
-func claimsFoldCacheKey(cacheID string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, now string, hubReincluded bool) [32]byte {
+func makeReadingFoldDigestKey(r settle.ClaimsReading) readingFoldDigestKey {
+	first := &r.Groups[0]
+	last := &r.Groups[len(r.Groups)-1]
+	return readingFoldDigestKey{
+		groupsFirst:   first,
+		groupsLen:     len(r.Groups),
+		id:            r.ID,
+		noGroupReason: r.NoGroupReason,
+		fallback:      r.Fallback,
+		supersede:     r.SupersedeEnabled(),
+		firstGroupID:  first.Group.ID,
+		firstAppID:    first.App.ID,
+		firstPlaceVal: first.App.Place.Value,
+		firstPlaceEx:  first.App.Place.ExcludeAll,
+		firstActorVal: first.App.Actor.Value,
+		firstTimeVal:  first.App.Time.Value,
+		lastGroupID:   last.Group.ID,
+		lastAppID:     last.App.ID,
+		lastPlaceVal:  last.App.Place.Value,
+		lastPlaceEx:   last.App.Place.ExcludeAll,
+		lastActorVal:  last.App.Actor.Value,
+		lastTimeVal:   last.App.Time.Value,
+	}
+}
+
+func makeCorrFoldDigestKey(cs []settle.ClaimsCorrection) corrFoldDigestKey {
+	first := &cs[0]
+	last := &cs[len(cs)-1]
+	return corrFoldDigestKey{
+		first:     first,
+		len:       len(cs),
+		firstRead: first.Reading,
+		firstID:   first.Event.ID,
+		firstAt:   first.Event.At,
+		firstType: first.Event.Type,
+		firstDim:  first.Event.Dimension,
+		firstAll:  first.Event.All,
+		lastRead:  last.Reading,
+		lastID:    last.Event.ID,
+		lastAt:    last.Event.At,
+		lastType:  last.Event.Type,
+		lastDim:   last.Event.Dimension,
+		lastAll:   last.Event.All,
+	}
+}
+
+func (c *ClaimsReadCache) bindResolvedReadingDigests(rr ResolvedReading, readingBox *readingDigestBox, corrBox *corrDigestBox) {
+	if c == nil {
+		return
+	}
+	bindReading := readingBox != nil && len(rr.Reading.Groups) > 1
+	bindCorr := corrBox != nil && len(rr.Corrections) > 0
+	if !bindReading && !bindCorr {
+		return
+	}
+	c.digestMu.Lock()
+	if bindReading {
+		if c.readingFoldDigests == nil || len(c.readingFoldDigests) >= maxClaimsFoldDigestEntries {
+			c.readingFoldDigests = make(map[readingFoldDigestKey]cachedReadingFoldDigest, 16)
+		}
+		k := makeReadingFoldDigestKey(rr.Reading)
+		c.readingFoldDigests[k] = cachedReadingFoldDigest{box: readingBox, ref: rr.Reading.Groups}
+	}
+	if bindCorr {
+		if c.corrFoldDigests == nil || len(c.corrFoldDigests) >= maxClaimsFoldDigestEntries {
+			c.corrFoldDigests = make(map[corrFoldDigestKey]cachedCorrFoldDigest, 16)
+		}
+		k := makeCorrFoldDigestKey(rr.Corrections)
+		c.corrFoldDigests[k] = cachedCorrFoldDigest{box: corrBox, ref: rr.Corrections}
+	}
+	c.digestMu.Unlock()
+}
+
+func (c *ClaimsReadCache) readingFoldHash(r settle.ClaimsReading) [32]byte {
+	if c == nil || len(r.Groups) <= 1 {
+		return settle.ClaimsReadingFoldHash(r)
+	}
+	k := makeReadingFoldDigestKey(r)
+	c.digestMu.RLock()
+	if entry, ok := c.readingFoldDigests[k]; ok {
+		box := entry.box
+		c.digestMu.RUnlock()
+		return box.get()
+	}
+	c.digestMu.RUnlock()
+
+	d := settle.ClaimsReadingFoldHash(r)
+	box := &readingDigestBox{digest: d}
+	box.once.Do(func() {})
+	c.digestMu.Lock()
+	if c.readingFoldDigests == nil || len(c.readingFoldDigests) >= maxClaimsFoldDigestEntries {
+		c.readingFoldDigests = make(map[readingFoldDigestKey]cachedReadingFoldDigest, 16)
+	}
+	if existing, ok := c.readingFoldDigests[k]; ok {
+		existingBox := existing.box
+		c.digestMu.Unlock()
+		return existingBox.get()
+	}
+	c.readingFoldDigests[k] = cachedReadingFoldDigest{box: box, ref: r.Groups}
+	c.digestMu.Unlock()
+	return d
+}
+
+func (c *ClaimsReadCache) correctionsFoldHash(corrections []settle.ClaimsCorrection) [32]byte {
+	if len(corrections) == 0 {
+		return settle.ClaimsCorrectionsHash(nil)
+	}
+	if c == nil {
+		return settle.ClaimsCorrectionsHash(corrections)
+	}
+	k := makeCorrFoldDigestKey(corrections)
+	c.digestMu.RLock()
+	if entry, ok := c.corrFoldDigests[k]; ok {
+		box := entry.box
+		c.digestMu.RUnlock()
+		return box.get()
+	}
+	c.digestMu.RUnlock()
+
+	d := settle.ClaimsCorrectionsHash(corrections)
+	box := &corrDigestBox{digest: d}
+	box.once.Do(func() {})
+	c.digestMu.Lock()
+	if c.corrFoldDigests == nil || len(c.corrFoldDigests) >= maxClaimsFoldDigestEntries {
+		c.corrFoldDigests = make(map[corrFoldDigestKey]cachedCorrFoldDigest, 16)
+	}
+	if existing, ok := c.corrFoldDigests[k]; ok {
+		existingBox := existing.box
+		c.digestMu.Unlock()
+		return existingBox.get()
+	}
+	c.corrFoldDigests[k] = cachedCorrFoldDigest{box: box, ref: corrections}
+	c.digestMu.Unlock()
+	return d
+}
+
+func (c *ClaimsReadCache) claimsFoldCacheKey(cacheID string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, now string, hubReincluded bool) [32]byte {
 	var stackBuf [256]byte
 	b := stackBuf[:0]
 	b = appendCacheKeyStr(b, cacheID)
 	b = appendCacheKeyStr(b, strings.TrimSpace(now))
 	// hubReincluded only affects foldExcluded, which returns immediately when len(corrections) == 0.
 	b = appendCacheKeyBool(b, hubReincluded && len(corrections) > 0)
-	b = appendCacheKeyStr(b, settle.ClaimsReadingFoldDigest(r))
-	b = appendCacheKeyStr(b, settle.ClaimsCorrectionsDigest(corrections))
+	rh := c.readingFoldHash(r)
+	b = append(b, rh[:]...)
+	ch := c.correctionsFoldHash(corrections)
+	b = append(b, ch[:]...)
 	return sha256.Sum256(b)
 }
 
@@ -1211,7 +1436,7 @@ func (c *ClaimsReadCache) FoldForWireWithHit(cacheID string, r settle.ClaimsRead
 	if c.containersOnly && len(r.Groups) <= 1 {
 		return settle.FoldForWire(r, corrections, now, hubReincluded), false
 	}
-	key := claimsFoldCacheKey(cacheID, r, corrections, now, hubReincluded)
+	key := c.claimsFoldCacheKey(cacheID, r, corrections, now, hubReincluded)
 
 	c.mu.Lock()
 	if w, ok := c.folds.get(key); ok {
@@ -1690,17 +1915,32 @@ func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.E
 				rc.mu.Lock()
 				if cached, hit := rc.readings.get(key); hit {
 					rc.mu.Unlock()
-					return cloneResolvedReading(cached)
+					out := cloneResolvedReading(cached.rr)
+					rc.bindResolvedReadingDigests(out, cached.readingBox, cached.corrBox)
+					return out
 				}
 				rc.mu.Unlock()
 
 				rr := trimResolvedReadingInput(readingFromEntriesInternal(src, id, entries, base, true))
 
 				cloned := cloneResolvedReading(rr)
+				var readingBox *readingDigestBox
+				var corrBox *corrDigestBox
+				if len(cloned.Reading.Groups) > 1 {
+					readingBox = &readingDigestBox{source: cloned.Reading}
+				}
+				if len(cloned.Corrections) > 0 {
+					corrBox = &corrDigestBox{source: cloned.Corrections}
+				}
 				sz := estimateResolvedReadingBytes(cloned)
 				rc.mu.Lock()
-				rc.readings.put(key, cloned, sz)
+				rc.readings.put(key, cachedResolvedReading{
+					rr:         cloned,
+					readingBox: readingBox,
+					corrBox:    corrBox,
+				}, sz)
 				rc.mu.Unlock()
+				rc.bindResolvedReadingDigests(rr, readingBox, corrBox)
 				return rr
 			}
 		}
@@ -1910,6 +2150,9 @@ var knownLeadingTags = []string{
 // StripLeadingTag removes any known leading standing tag from s.
 func StripLeadingTag(s string) string {
 	s = strings.TrimSpace(s)
+	if len(s) == 0 || s[0] != '[' {
+		return s
+	}
 	for {
 		stripped := false
 		for _, tag := range knownLeadingTags {
@@ -1919,7 +2162,7 @@ func StripLeadingTag(s string) string {
 				break
 			}
 		}
-		if !stripped {
+		if !stripped || len(s) == 0 || s[0] != '[' {
 			return s
 		}
 	}
@@ -3855,6 +4098,55 @@ func normalizeLang(lang string) string {
 }
 
 func cleanText(s string) string {
+	n := len(s)
+	if n == 0 {
+		return ""
+	}
+	// Fast zero-allocation scan: most stored lines are already single-spaced
+	// trimmed text without control whitespace or consecutive spaces.
+	prevSpace := true // rejects leading space too
+	clean := true
+	for i := 0; i < n; {
+		b := s[i]
+		if b < 0x80 {
+			if b == ' ' {
+				if prevSpace {
+					clean = false
+					break
+				}
+				prevSpace = true
+			} else if b <= 0x20 || b == 0x7f {
+				// \t, \n, \v, \f, \r are <= 0x20; treat other control chars conservatively via fallback only if space.
+				if b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' {
+					clean = false
+					break
+				}
+				prevSpace = false
+			} else {
+				prevSpace = false
+			}
+			i++
+			continue
+		}
+		// UTF-8 multibyte: Unicode whitespace only exists under lead bytes
+		// 0xC2 (U+0085, U+00A0), 0xE1 (U+1680), 0xE2 (U+2000..U+202F, U+205F),
+		// and 0xE3 (U+3000). Skip common CJK bytes (0xE4..0xE9) directly.
+		if b == 0xC2 || b == 0xE1 || b == 0xE2 || b == 0xE3 {
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsSpace(r) {
+				clean = false
+				break
+			}
+			prevSpace = false
+			i += sz
+			continue
+		}
+		prevSpace = false
+		i++
+	}
+	if clean && !prevSpace {
+		return s
+	}
 	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
 }
 

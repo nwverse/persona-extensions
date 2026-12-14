@@ -730,23 +730,7 @@ func ClaimsReadingFoldDigest(r ClaimsReading) string {
 }
 
 func dedupClaimGroupReadings(groups []ClaimGroupReading) []ClaimGroupReading {
-	if len(groups) < 2 {
-		return groups
-	}
-	seen := make(map[string]struct{}, len(groups))
-	out := make([]ClaimGroupReading, 0, len(groups))
-	var b strings.Builder
-	for _, g := range groups {
-		b.Reset()
-		writeClaimGroupReadingKey(&b, g)
-		k := b.String()
-		if _, dup := seen[k]; dup {
-			continue
-		}
-		seen[k] = struct{}{}
-		out = append(out, g)
-	}
-	return out
+	return dedupClaimGroupReadingsWithHash(groups, hashClaimGroupReading)
 }
 
 func ReadClaimsMembers(members []ClaimsMember, ctx ClaimsContext) ClaimsReading {

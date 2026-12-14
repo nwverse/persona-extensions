@@ -32,6 +32,9 @@ type BackfillColdClaimsReport struct {
 	ContainersCleared         int  `json:"containers_cleared,omitempty"`
 	ColdMembersSummarized     int  `json:"cold_members_summarized"`
 	StateWritten              bool `json:"state_written"`
+	HasColdEntriesIndex       bool `json:"has_cold_entries_index"`
+	ColdEntriesIndexNeeded    bool `json:"cold_entries_index_needed"`
+	ColdEntriesIndexBuilt     bool `json:"cold_entries_index_built"`
 }
 
 // containerNeedsColdClaimsSummary reports whether root is a class/abstract member
@@ -661,15 +664,31 @@ func BackfillColdClaimsState(st *State, opts BackfillColdClaimsOptions) Backfill
 }
 
 // BackfillColdClaims populates MemberSummary.ColdClaims on hot member containers
-// without triggering cold re-tiering or modifying cold segment files, and writes
-// state.json atomically via SaveHotStateOnly only when at least one container
-// changed (0 writes on idempotent re-run). Call with the store lock held.
+// and atomically builds a missing persisted sparse cold entries_index segment
+// without triggering cold re-tiering or modifying existing cold data segments.
+// It writes state.json atomically via SaveHotStateOnly only when at least one
+// container changed (0 writes on idempotent re-run). Call with the store lock held.
 func (s *Store) BackfillColdClaims(opts BackfillColdClaimsOptions) (BackfillColdClaimsReport, error) {
 	if s == nil || s.S == nil {
 		return BackfillColdClaimsReport{DryRun: opts.DryRun, Force: opts.Force, TargetVersion: entry.ColdClaimsSummaryVersion}, nil
 	}
 	if !opts.DryRun {
 		s.reconcileDirtyColdClaimsLocked()
+	}
+	var idxHas, idxNeeded, idxBuilt bool
+	if s.cold != nil && !s.coldLoaded {
+		var err error
+		idxHas, idxNeeded, idxBuilt, err = s.ensureColdEntriesIndexLocked(opts.DryRun, opts.Force)
+		if err != nil {
+			return BackfillColdClaimsReport{
+				DryRun:                 opts.DryRun,
+				Force:                  opts.Force,
+				TargetVersion:          entry.ColdClaimsSummaryVersion,
+				HasColdStore:           true,
+				HasColdEntriesIndex:    idxHas,
+				ColdEntriesIndexNeeded: idxNeeded,
+			}, err
+		}
 	}
 	var backfillDirtied []string
 	var mutate func(string) *entry.Entry
@@ -684,6 +703,11 @@ func (s *Store) BackfillColdClaims(opts BackfillColdClaimsOptions) (BackfillCold
 		}
 	}
 	rep := backfillColdClaimsWithMutator(s.S, opts, mutate)
+	if s.cold != nil && !s.coldLoaded {
+		rep.HasColdEntriesIndex = idxHas
+		rep.ColdEntriesIndexNeeded = idxNeeded
+		rep.ColdEntriesIndexBuilt = idxBuilt
+	}
 	if !opts.DryRun && (rep.ContainersUpdated > 0 || rep.ContainersCleared > 0) {
 		s.skipColdClaimsReconcile = true
 		wrote, err := s.SaveHotStateOnly()
@@ -712,6 +736,10 @@ func backfillColdClaimsWithMutator(st *State, opts BackfillColdClaimsOptions, mu
 		return rep
 	}
 	rep.HasColdStore = st.HasColdStore()
+	if rep.HasColdStore {
+		rep.HasColdEntriesIndex = st.HasColdEntriesIndex()
+		rep.ColdEntriesIndexNeeded = !rep.HasColdEntriesIndex || opts.Force
+	}
 	rep.HotEntriesScanned = len(st.Entries)
 
 	hot := make(map[string]bool, len(st.Entries))

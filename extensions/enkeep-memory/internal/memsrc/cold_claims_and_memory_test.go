@@ -310,8 +310,11 @@ func TestColdClaimsOnlineZeroColdIOAndByteForByteParity(t *testing.T) {
 	if readyScans.Load() != 0 || readyLookups.Load() != 0 {
 		t.Fatalf("pre-aggregated online cold build must perform 0 cold segment I/O, got ColdScanHook=%d ColdLookupHook=%d", readyScans.Load(), readyLookups.Load())
 	}
-	if legacyScans.Load() == 0 || legacyLookups.Load() == 0 {
-		t.Fatalf("expected legacy ColdClaimsVersion==0 fallback to read cold segments, got scans=%d lookups=%d", legacyScans.Load(), legacyLookups.Load())
+	if legacyLookups.Load() == 0 {
+		t.Fatalf("expected legacy ColdClaimsVersion==0 fallback to lookup cold entries, got scans=%d lookups=%d", legacyScans.Load(), legacyLookups.Load())
+	}
+	if legacyScans.Load() != 0 {
+		t.Fatalf("expected persisted entries_index to serve legacy ColdClaimsVersion==0 lookups with 0 full scans, got scans=%d lookups=%d", legacyScans.Load(), legacyLookups.Load())
 	}
 }
 

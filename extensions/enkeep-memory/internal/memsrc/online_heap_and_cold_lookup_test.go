@@ -430,7 +430,7 @@ func TestHubPageWithContextCancelDetachesBackgroundLease(t *testing.T) {
 	buildStarted := make(chan struct{})
 	releaseBuild := make(chan struct{})
 	var onceStart sync.Once
-	reopened.S.ColdScanHook = func() {
+	reopened.S.ColdLookupHook = func(string) {
 		onceStart.Do(func() {
 			close(buildStarted)
 			<-releaseBuild

@@ -110,8 +110,8 @@ func TestAcquireScopedEntryLookupCacheConcurrentAndIdempotentRelease(t *testing.
 		t.Fatal(err)
 	}
 
-	if got := scans.Load(); got != 1 {
-		t.Fatalf("concurrent ColdScanHook calls = %d, want exactly 1", got)
+	if got := scans.Load(); got != 0 {
+		t.Fatalf("indexed concurrent ColdScanHook calls = %d, want 0", got)
 	}
 
 	// Repeated release calls by one borrower must be idempotent and must not

@@ -2127,7 +2127,7 @@ func buildWireAndUnifiedRecallState(
 		return nil, nil
 	}
 	if wireOpts == nil {
-		return nil, buildUnifiedRecallMeta(baseItems[:baseEnd], promotedIDs, nil, recallUOpts, effSrc, enrichAppSubjects)
+		return nil, buildUnifiedRecallMetaLazy(st, baseItems[:baseEnd], promotedIDs, nil, recallUOpts, effSrc, enrichAppSubjects)
 	}
 	if !buildUnified {
 		return buildWirePoolState(st, standing, baseItems, baseEnd, promotedIDs, *wireOpts), nil
@@ -2151,6 +2151,20 @@ func buildWireAndUnifiedRecallState(
 	defer personCold.close()
 	seen := make(map[string]int, len(standing)+baseEnd)
 	metaBuilder := newUnifiedMetaBuilder(baseItems[:baseEnd])
+	detachedOpts := recallUOpts
+	detachedOpts.ReadCache = nil
+	detachedOpts.FoldForWire = nil
+	metaBuilder.meta.lazy = &unifiedLazyContext{
+		st:                st,
+		opts:              detachedOpts,
+		effSrc:            detachScopedCachesForBackground(st, effSrc),
+		hasPairs:          hasPairs,
+		enrichAppSubjects: enrichAppSubjects,
+		wireState:         ws,
+		wireBase:          wireOpts.Base,
+		canFuseBase:       canFuseBase,
+	}
+	hasPending := false
 
 	for _, it := range standing {
 		id := it.id()
@@ -2189,15 +2203,24 @@ func buildWireAndUnifiedRecallState(
 			if noSend {
 				continue
 			}
-			it := entryToExitItemWithResolvedReading(ci.e, "", "", exitline.Identity{}, rr)
-			uOpts := recallUOpts
-			if canReuseFoldBase && rawFold != nil && (recallUOpts.HubReincluded == wireOpts.HubReincluded || len(rr.Corrections) == 0) {
-				folded := *rawFold
-				uOpts.FoldForWire = func(_ string, _ settle.ClaimsReading, _ []settle.ClaimsCorrection, _ string, _ bool) settle.WireApplicability {
-					return folded
-				}
+			if isFastPlainUnifiedRecall(ci.e, rr, rawFold, recallUOpts, hasPairs, enrichAppSubjects, canReuseFoldBase, wireOpts.HubReincluded) {
+				continue
 			}
-			recordUnifiedRecallEntry(metaBuilder, i, ci.e, it, uOpts, effSrc, hasPairs, enrichAppSubjects)
+			useWireFold := canReuseFoldBase && rawFold != nil && (recallUOpts.HubReincluded == wireOpts.HubReincluded || len(rr.Corrections) == 0)
+			if entryHasUnreadyColdMembers(st, ci.e) {
+				it := entryToExitItemWithResolvedReading(ci.e, "", "", exitline.Identity{}, rr)
+				uOpts := recallUOpts
+				if useWireFold {
+					folded := *rawFold
+					uOpts.FoldForWire = func(_ string, _ settle.ClaimsReading, _ []settle.ClaimsCorrection, _ string, _ bool) settle.WireApplicability {
+						return folded
+					}
+				}
+				recordUnifiedRecallEntry(metaBuilder, i, ci.e, it, uOpts, effSrc, hasPairs, enrichAppSubjects)
+				continue
+			}
+			metaBuilder.markPending(i, true, useWireFold, rawFold, ws, ci.e.ID)
+			hasPending = true
 			continue
 		}
 
@@ -2209,11 +2232,19 @@ func buildWireAndUnifiedRecallState(
 			evalWirePoolItem(st, id, i, ci.e, backingIDs, *wireOpts, ws, intern, &personCold)
 		}
 		if wantUnified && !ws.isNoSendAt(i, ci.e.ID) {
-			it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, effSrc)
-			recordUnifiedRecallEntry(metaBuilder, i, ci.e, it, recallUOpts, effSrc, hasPairs, enrichAppSubjects)
+			if entryHasUnreadyColdMembers(st, ci.e) {
+				it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, effSrc)
+				recordUnifiedRecallEntry(metaBuilder, i, ci.e, it, recallUOpts, effSrc, hasPairs, enrichAppSubjects)
+				continue
+			}
+			metaBuilder.markPending(i, false, false, nil, ws, ci.e.ID)
+			hasPending = true
 		}
 	}
 	ws.finish()
+	if !hasPending {
+		metaBuilder.meta.lazy = nil
+	}
 	return ws, metaBuilder.finish()
 }
 

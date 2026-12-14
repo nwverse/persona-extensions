@@ -92,6 +92,16 @@ func SkeletonCacheRetained() bool {
 	return retained
 }
 
+// SkeletonIndexBuilds returns the monotonic count of 1-hop skeleton index builds.
+func SkeletonIndexBuilds() int64 {
+	return skelIdxBuilds.Load()
+}
+
+// SkeletonGraphCountScans returns the monotonic count of unsealed graph count scans.
+func SkeletonGraphCountScans() int64 {
+	return skelGraphCountScans.Load()
+}
+
 func graphSnapshotCounts(g *store.Graph) (nodes, assertions, merges, undone, archived int) {
 	skelGraphCountScans.Add(1)
 	nodes = len(g.Nodes)

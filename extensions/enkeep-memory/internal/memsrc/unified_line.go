@@ -7,7 +7,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
@@ -184,7 +187,24 @@ func wrapFormatLineOpts(opts exitline.Options) exitline.Options {
 	return opts
 }
 
+var testFormatLineHook atomic.Pointer[func(string)]
+
+func setTestFormatLineHook(fn func(string)) func() {
+	var next *func(string)
+	if fn != nil {
+		f := fn
+		next = &f
+	}
+	prev := testFormatLineHook.Swap(next)
+	return func() {
+		testFormatLineHook.Store(prev)
+	}
+}
+
 func memsrcFormatLine(it exitline.Item, opts exitline.Options) exitline.LineResult {
+	if fp := testFormatLineHook.Load(); fp != nil && *fp != nil {
+		(*fp)(it.ID)
+	}
 	return exitline.FormatLine(it, wrapFormatLineOpts(opts))
 }
 
@@ -316,6 +336,72 @@ func lookupFromSource(st *store.State, src *exitline.ClaimsSource) func(string) 
 	return store.EntryLookup(st)
 }
 
+func isAlreadyCleanPlainText(s string) bool {
+	n := len(s)
+	if n == 0 {
+		return false
+	}
+	prevSpace := true
+	for i := 0; i < n; {
+		b := s[i]
+		if b < 0x80 {
+			if b == ' ' {
+				if prevSpace {
+					return false
+				}
+				prevSpace = true
+			} else if b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' {
+				return false
+			} else {
+				prevSpace = false
+			}
+			i++
+			continue
+		}
+		if b == 0xC2 || b == 0xE1 || b == 0xE2 || b == 0xE3 {
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsSpace(r) {
+				return false
+			}
+			prevSpace = false
+			i += sz
+			continue
+		}
+		prevSpace = false
+		i++
+	}
+	return !prevSpace
+}
+
+func cleanPlainWhitespace(s string) string {
+	if s == "" {
+		return ""
+	}
+	if isAlreadyCleanPlainText(s) {
+		return s
+	}
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func hasNonPunctWordChar(s string) bool {
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < 0x80 {
+			if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+				return true
+			}
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return true
+		}
+		i += sz
+	}
+	return false
+}
+
 func entryBasePlainBody(e *entry.Entry) string {
 	if e == nil {
 		return ""
@@ -332,7 +418,7 @@ func entryBasePlainBody(e *entry.Entry) string {
 		}
 		line = "原则：" + strings.TrimRight(p, "。.") + "（如 " + strings.TrimRight(ex, "。.") + "）"
 	}
-	return strings.Join(strings.Fields(StripStandingTag(line)), " ")
+	return cleanPlainWhitespace(StripStandingTag(line))
 }
 
 func entryToExitItem(e *entry.Entry, lane, prefix string, identity exitline.Identity, ctx settle.ClaimsContext) exitline.Item {
@@ -722,32 +808,60 @@ type unifiedRecallEntryMeta struct {
 }
 
 const (
-	unifiedSlotDropped  uint8 = 1 << 0
-	unifiedSlotOverride uint8 = 1 << 1
+	unifiedSlotDropped     uint8 = 1 << 0
+	unifiedSlotOverride    uint8 = 1 << 1
+	unifiedSlotPending     uint8 = 1 << 2
+	unifiedSlotUseWireFold uint8 = 1 << 3
+	unifiedSlotUseWireBase uint8 = 1 << 4
 )
 
 // unifiedRecallSlot is a 12-byte, pointer-free descriptor parallel to
 // unifiedRecallMeta.baseRef (zero GC scan pointers):
 //   - suffixIdx == 0 means no suffix; otherwise suffixes[suffixIdx-1]
 //   - projIdx == 0 means no extra project subjects; otherwise projSets[projIdx-1]
-//   - flags marks dropped items and sparse non-prefix override texts.
+//   - flags marks dropped items, sparse non-prefix override texts, and
+//     per-page lazily evaluated entries (unifiedSlotPending).
 type unifiedRecallSlot struct {
 	suffixIdx uint32
 	projIdx   uint32
 	flags     uint8
 }
 
-// unifiedRecallMeta is an immutable compact table attached to a cached
-// poolRoomView when unified-line formatting is active. Warm pagination reads
-// in O(1) by base index from the pointer-free slots array and deduplicated
-// intern tables without invoking ReadingFromEntriesResolved, FoldForWire, or
-// cold-store scans.
+// unifiedLazyContext holds lightweight, cache-detached read-only state needed
+// to resolve unifiedSlotPending recall entries lazily on demand when a page
+// actually emits them (200 items/page instead of eagerly formatting 20K+ items
+// during page 1 pool construction).
+type unifiedLazyContext struct {
+	st                *store.State
+	opts              exitline.Options
+	effSrc            *exitline.ClaimsSource
+	hasPairs          bool
+	enrichAppSubjects bool
+	wireState         *wirePoolState
+	wireBase          WireReadingBase
+	canFuseBase       bool
+	pendingRawFolds   map[int32]settle.WireApplicability
+
+	// Intern tables owned under unifiedRecallMeta.lazyMu for lazily resolved slots.
+	suffixIdx map[string]uint32
+	projIdx   map[string]uint32
+	strIntern map[string]string
+}
+
+// unifiedRecallMeta is a compact table attached to a cached poolRoomView when
+// unified-line formatting is active. Plain entries resolve in O(1) without
+// formatting; conditional or complex recall entries marked unifiedSlotPending
+// are formatted lazily per page and memoized into slots under lazyMu without
+// retaining pass-scoped caches or open cold file handles.
 type unifiedRecallMeta struct {
 	slots     []unifiedRecallSlot
 	baseRef   []compactItem
 	suffixes  []string
 	projSets  [][]string
 	overrides map[int32]string
+
+	lazyMu sync.Mutex
+	lazy   *unifiedLazyContext
 }
 
 type unifiedMetaBuilder struct {
@@ -837,7 +951,340 @@ func (b *unifiedMetaBuilder) finish() *unifiedRecallMeta {
 	if len(m.projSets) > 0 {
 		m.projSets = slices.Clip(m.projSets)
 	}
+	if m.lazy != nil {
+		m.lazy.suffixIdx = b.suffixIdx
+		m.lazy.projIdx = b.projIdx
+		m.lazy.strIntern = b.strIntern
+	}
 	return m
+}
+
+func (b *unifiedMetaBuilder) markPending(idx int, useWireBase, useWireFold bool, rawFold *settle.WireApplicability, ws *wirePoolState, id string) {
+	if idx < 0 || idx >= len(b.items) {
+		return
+	}
+	b.ensureSlots()
+	flags := unifiedSlotPending
+	if useWireBase {
+		flags |= unifiedSlotUseWireBase
+	}
+	if useWireFold && rawFold != nil {
+		flags |= unifiedSlotUseWireFold
+		if b.meta.lazy != nil && !rawFoldCanReconstructFromPalette(ws, idx, id, *rawFold) {
+			if b.meta.lazy.pendingRawFolds == nil {
+				b.meta.lazy.pendingRawFolds = make(map[int32]settle.WireApplicability, 16)
+			}
+			b.meta.lazy.pendingRawFolds[int32(idx)] = *rawFold
+		}
+	}
+	b.meta.slots[idx] = unifiedRecallSlot{flags: flags}
+}
+
+func wireWhenEqual(a, b settle.WireWhen) bool {
+	if a.Mode != b.Mode || a.Start != b.Start {
+		return false
+	}
+	if (a.End == nil) != (b.End == nil) {
+		return false
+	}
+	if a.End != nil && *a.End != *b.End {
+		return false
+	}
+	return true
+}
+
+func rawFoldCanReconstructFromPalette(ws *wirePoolState, baseIdx int, id string, rawFold settle.WireApplicability) bool {
+	if ws == nil || rawFold.NoSend || len(rawFold.Deadlines) > 0 {
+		return false
+	}
+	code := ws.tripleCodeAt(baseIdx, id)
+	if code == wireTripleNone || code == wireTripleNoSend || int(code) > len(ws.palette) {
+		return false
+	}
+	wa := ws.palette[code-1]
+	var gotWhereMode settle.WireMode
+	if wa.where != nil {
+		gotWhereMode = wa.where.Mode
+	}
+	if gotWhereMode != rawFold.Where.Mode {
+		return false
+	}
+	var gotWhen settle.WireWhen
+	if wa.when != nil {
+		gotWhen = *wa.when
+	}
+	return wireWhenEqual(gotWhen, rawFold.When)
+}
+
+func reconstructWireFoldForSlot(lz *unifiedLazyContext, slotIdx int, id string) (settle.WireApplicability, bool) {
+	if lz == nil {
+		return settle.WireApplicability{}, false
+	}
+	if len(lz.pendingRawFolds) > 0 {
+		if raw, ok := lz.pendingRawFolds[int32(slotIdx)]; ok {
+			return raw, true
+		}
+	}
+	if lz.wireState == nil {
+		return settle.WireApplicability{}, false
+	}
+	code := lz.wireState.tripleCodeAt(slotIdx, id)
+	if code == wireTripleNone || code == wireTripleNoSend || int(code) > len(lz.wireState.palette) {
+		return settle.WireApplicability{}, false
+	}
+	wa := lz.wireState.palette[code-1]
+	var out settle.WireApplicability
+	if wa.where != nil {
+		out.Where.Mode = wa.where.Mode
+	}
+	if wa.when != nil {
+		out.When = *wa.when
+	}
+	return out, true
+}
+
+// isFastPlainUnifiedRecall conservatively detects recall entries that are
+// mathematically guaranteed to format with zero suffix, zero override, zero
+// extra project subjects, and Dropped==false, avoiding FormatLine/BodyKey
+// allocation during page-1 pool construction AND on warm pagination.
+func isFastPlainUnifiedRecall(
+	e *entry.Entry,
+	rr exitline.ResolvedReading,
+	rawFold *settle.WireApplicability,
+	opts exitline.Options,
+	hasPairs bool,
+	enrichAppSubjects bool,
+	canReuseFoldBase bool,
+	wireHubReincluded bool,
+) bool {
+	if e == nil || !e.Live() || hasPairs || opts.Session != nil || !canReuseFoldBase || rawFold == nil {
+		return false
+	}
+	if opts.HubReincluded != wireHubReincluded && len(rr.Corrections) > 0 {
+		return false
+	}
+	if rawFold.NoSend || len(rawFold.Deadlines) > 0 {
+		return false
+	}
+	if opts.Now != "" && rawFold.When.End != nil {
+		return false
+	}
+	if !opts.SuppressUnstatedTail && rawFold.Where.Mode == settle.WireModeUnstated {
+		return false
+	}
+	if strings.TrimSpace(e.Situation) != "" {
+		return false
+	}
+	if e.User == nil && (e.Export == nil || e.Export.User == "") && strings.TrimSpace(e.Exception) != "" {
+		return false
+	}
+	if e.Principle() != "" && entry.KindOf(e) == entry.KindUnderstanding && e.User == nil && e.Facet != entry.Persona {
+		return false
+	}
+	for i := range rr.Reading.Groups {
+		g := &rr.Reading.Groups[i]
+		if g.App.Place.SystemUnknown || g.App.Place.ExcludeAll ||
+			len(g.App.Place.LimitedTo) > 0 || len(g.App.Place.NotApplicableAt) > 0 {
+			return false
+		}
+		if g.App.Actor.ExcludeAll || len(g.App.Actor.LimitedTo) > 0 || len(g.App.Actor.Excluded) > 0 {
+			return false
+		}
+		if g.App.Time.Vt != nil || g.App.Time.TodoEnd != nil ||
+			strings.TrimSpace(g.App.Time.RoughHorizon) != "" ||
+			strings.TrimSpace(g.App.Time.SeedExpiring) != "" {
+			return false
+		}
+		if strings.TrimSpace(g.Group.Sit) != "" || strings.TrimSpace(g.Group.Exc) != "" {
+			return false
+		}
+	}
+	if enrichAppSubjects {
+		// Already guaranteed len(LimitedTo) == 0 for every group above.
+	}
+	rawLine := recall.Head(e)
+	if len(rawLine) == 0 || rawLine[0] == '[' {
+		return false
+	}
+	if opts.MaxBytes > 0 && len(rawLine) > opts.MaxBytes {
+		return false
+	}
+	if !isAlreadyCleanPlainText(rawLine) || !hasNonPunctWordChar(rawLine) {
+		return false
+	}
+	return true
+}
+
+func entryHasUnreadyColdMembers(st *store.State, e *entry.Entry) bool {
+	if st == nil || !st.HasColdStore() || e == nil || len(e.Members) == 0 {
+		return false
+	}
+	return e.MemberSummary == nil || !e.MemberSummary.ColdClaimsReady()
+}
+
+func (m *unifiedRecallMeta) internStrLocked(s string) string {
+	if s == "" {
+		return ""
+	}
+	if existing, ok := m.lazy.strIntern[s]; ok {
+		return existing
+	}
+	if m.lazy.strIntern == nil {
+		m.lazy.strIntern = make(map[string]string, 32)
+	}
+	cp := strings.Clone(s)
+	m.lazy.strIntern[cp] = cp
+	return cp
+}
+
+func (m *unifiedRecallMeta) internSuffixLocked(s string) uint32 {
+	if s == "" {
+		return 0
+	}
+	if idx, ok := m.lazy.suffixIdx[s]; ok {
+		return idx
+	}
+	if m.lazy.suffixIdx == nil {
+		m.lazy.suffixIdx = make(map[string]uint32, 64)
+	}
+	cp := strings.Clone(s)
+	m.suffixes = append(m.suffixes, cp)
+	idx := uint32(len(m.suffixes))
+	m.lazy.suffixIdx[cp] = idx
+	return idx
+}
+
+func (m *unifiedRecallMeta) internProjSetLocked(bare []string) uint32 {
+	if len(bare) == 0 {
+		return 0
+	}
+	key := lengthPrefixedStringsKey(bare)
+	if idx, ok := m.lazy.projIdx[key]; ok {
+		return idx
+	}
+	if m.lazy.projIdx == nil {
+		m.lazy.projIdx = make(map[string]uint32, 32)
+	}
+	interned := make([]string, len(bare))
+	for i, p := range bare {
+		interned[i] = m.internStrLocked(p)
+	}
+	interned = interned[:len(interned):len(interned)]
+	m.projSets = append(m.projSets, interned)
+	idx := uint32(len(m.projSets))
+	m.lazy.projIdx[key] = idx
+	return idx
+}
+
+type resolvedUnifiedSlotView struct {
+	dropped      bool
+	useOverride  bool
+	overrideText string
+	suffix       string
+	projBare     []string
+}
+
+func (m *unifiedRecallMeta) resolveSlotView(slotIdx int, e *entry.Entry) resolvedUnifiedSlotView {
+	if m == nil || slotIdx < 0 || slotIdx >= len(m.slots) {
+		return resolvedUnifiedSlotView{}
+	}
+	if m.lazy == nil {
+		return m.extractSlotViewLocked(slotIdx, m.slots[slotIdx])
+	}
+	m.lazyMu.Lock()
+	slot := m.slots[slotIdx]
+	if slot.flags&unifiedSlotPending == 0 {
+		v := m.extractSlotViewLocked(slotIdx, slot)
+		m.lazyMu.Unlock()
+		return v
+	}
+	lz := m.lazy
+	useWireFold := slot.flags&unifiedSlotUseWireFold != 0
+	useWireBase := slot.flags&unifiedSlotUseWireBase != 0
+	m.lazyMu.Unlock()
+
+	// Compute unified-line formatting outside lazyMu so concurrent page readers
+	// do not serialize on formatting work.
+	var ctx settle.ClaimsContext
+	if useWireBase {
+		ctx = lz.wireBase.claimsContext(e.ID)
+	}
+	it := entryToExitItemWithResolvedSource(e, "", "", exitline.Identity{}, ctx, lz.effSrc)
+	if lz.hasPairs && lz.effSrc != nil {
+		it.SideBySideNote = lz.effSrc.SideBySideNoteFor(e.ID, nil, lz.opts.Lang)
+	}
+	uOpts := lz.opts
+	if useWireFold {
+		if folded, ok := reconstructWireFoldForSlot(lz, slotIdx, e.ID); ok {
+			uOpts.FoldForWire = func(_ string, _ settle.ClaimsReading, _ []settle.ClaimsCorrection, _ string, _ bool) settle.WireApplicability {
+				return folded
+			}
+		}
+	}
+	res := memsrcFormatLine(it, uOpts)
+	var computed resolvedUnifiedSlotView
+	if res.Dropped || res.Text == "" {
+		computed.dropped = true
+	} else {
+		base := entryBasePlainBody(e)
+		if res.Text != base {
+			if strings.HasPrefix(res.Text, base) {
+				computed.suffix = res.Text[len(base):]
+			} else {
+				computed.useOverride = true
+				computed.overrideText = res.Text
+			}
+		}
+		if lz.enrichAppSubjects {
+			bare, _ := extractRecallProjectSubjects(it.Reading)
+			computed.projBare = bare
+		}
+	}
+
+	m.lazyMu.Lock()
+	if cur := m.slots[slotIdx]; cur.flags&unifiedSlotPending == 0 {
+		v := m.extractSlotViewLocked(slotIdx, cur)
+		m.lazyMu.Unlock()
+		return v
+	}
+	var newSlot unifiedRecallSlot
+	if computed.dropped {
+		newSlot.flags = unifiedSlotDropped
+	} else {
+		if computed.useOverride {
+			newSlot.flags |= unifiedSlotOverride
+			if m.overrides == nil {
+				m.overrides = make(map[int32]string)
+			}
+			m.overrides[int32(slotIdx)] = computed.overrideText
+		} else if computed.suffix != "" {
+			newSlot.suffixIdx = m.internSuffixLocked(computed.suffix)
+		}
+		if len(computed.projBare) > 0 {
+			newSlot.projIdx = m.internProjSetLocked(computed.projBare)
+		}
+	}
+	m.slots[slotIdx] = newSlot
+	v := m.extractSlotViewLocked(slotIdx, newSlot)
+	m.lazyMu.Unlock()
+	return v
+}
+
+func (m *unifiedRecallMeta) extractSlotViewLocked(slotIdx int, slot unifiedRecallSlot) resolvedUnifiedSlotView {
+	if slot.flags&unifiedSlotDropped != 0 {
+		return resolvedUnifiedSlotView{dropped: true}
+	}
+	var v resolvedUnifiedSlotView
+	if slot.flags&unifiedSlotOverride != 0 {
+		v.useOverride = true
+		v.overrideText = m.overrides[int32(slotIdx)]
+	} else if slot.suffixIdx > 0 && int(slot.suffixIdx) <= len(m.suffixes) {
+		v.suffix = m.suffixes[slot.suffixIdx-1]
+	}
+	if slot.projIdx > 0 && int(slot.projIdx) <= len(m.projSets) {
+		v.projBare = m.projSets[slot.projIdx-1]
+	}
+	return v
 }
 
 func (m *unifiedRecallMeta) indexOf(ci compactItem) int {
@@ -857,26 +1304,26 @@ func (m *unifiedRecallMeta) materializeMap() map[string]unifiedRecallEntryMeta {
 		return nil
 	}
 	var out map[string]unifiedRecallEntryMeta
-	for i, slot := range m.slots {
-		if slot == (unifiedRecallSlot{}) {
-			continue
-		}
+	for i := range m.slots {
 		if i >= len(m.baseRef) || m.baseRef[i].e == nil {
 			continue
 		}
+		v := m.resolveSlotView(i, m.baseRef[i].e)
+		if !v.dropped && !v.useOverride && v.suffix == "" && len(v.projBare) == 0 {
+			continue
+		}
 		var em unifiedRecallEntryMeta
-		if slot.flags&unifiedSlotDropped != 0 {
+		if v.dropped {
 			em.dropped = true
 		} else {
-			if slot.flags&unifiedSlotOverride != 0 {
-				em.overrideText = m.overrides[int32(i)]
-			} else if slot.suffixIdx > 0 && int(slot.suffixIdx) <= len(m.suffixes) {
-				em.suffix = m.suffixes[slot.suffixIdx-1]
+			if v.useOverride {
+				em.overrideText = v.overrideText
+			} else if v.suffix != "" {
+				em.suffix = v.suffix
 			}
-			if slot.projIdx > 0 && int(slot.projIdx) <= len(m.projSets) {
-				bare := m.projSets[slot.projIdx-1]
-				em.extraBare = slices.Clone(bare)
-				em.extraScoped = scopedSubjectsForProjects(bare)
+			if len(v.projBare) > 0 {
+				em.extraBare = slices.Clone(v.projBare)
+				em.extraScoped = scopedSubjectsForProjects(v.projBare)
 			}
 		}
 		if out == nil {
@@ -984,6 +1431,55 @@ func entryOfCompactUnifiedFromMetaAt(st *store.State, ci compactItem, baseIdx in
 	return entryOfCompactUnifiedFromMetaAtWithCtx(st, ci, baseIdx, meta, nil)
 }
 
+func buildUnifiedRecallMetaLazy(st *store.State, items []compactItem, promotedIDs map[string]bool, wireState *wirePoolState, opts exitline.Options, effSrc *exitline.ClaimsSource, enrichAppSubjects bool) *unifiedRecallMeta {
+	if opts.MaxBytes <= 0 {
+		opts.MaxBytes = MaxText
+	}
+	detachedOpts := opts
+	detachedOpts.ReadCache = nil
+	detachedOpts.FoldForWire = nil
+	detachedSrc := detachScopedCachesForBackground(st, effSrc)
+	hasPairs := effSrc != nil && len(effSrc.Pairs) > 0
+
+	builder := newUnifiedMetaBuilder(items)
+	builder.meta.lazy = &unifiedLazyContext{
+		st:                st,
+		opts:              detachedOpts,
+		effSrc:            detachedSrc,
+		hasPairs:          hasPairs,
+		enrichAppSubjects: enrichAppSubjects,
+		wireState:         wireState,
+	}
+	eagerOpts := opts
+	if eagerOpts.ReadCache == nil && effSrc != nil && effSrc.ReadCache != nil {
+		eagerOpts.ReadCache = effSrc.ReadCache
+	}
+	hasPending := false
+	for i := range items {
+		ci := items[i]
+		if ci.cx != nil || ci.e == nil {
+			continue
+		}
+		if len(promotedIDs) > 0 && promotedIDs[ci.e.ID] {
+			continue
+		}
+		if wireState != nil && wireState.isNoSendAt(i, ci.e.ID) {
+			continue
+		}
+		if entryHasUnreadyColdMembers(st, ci.e) {
+			it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, effSrc)
+			recordUnifiedRecallEntry(builder, i, ci.e, it, eagerOpts, effSrc, hasPairs, enrichAppSubjects)
+			continue
+		}
+		builder.markPending(i, false, false, nil, wireState, ci.e.ID)
+		hasPending = true
+	}
+	if !hasPending {
+		builder.meta.lazy = nil
+	}
+	return builder.finish()
+}
+
 func entryOfCompactUnifiedFromMetaAtWithCtx(st *store.State, ci compactItem, baseIdx int, meta *unifiedRecallMeta, renderCtx *pageRenderCtx) (Entry, bool) {
 	if ci.cx != nil {
 		return ci.cx.x, true
@@ -992,27 +1488,27 @@ func entryOfCompactUnifiedFromMetaAtWithCtx(st *store.State, ci compactItem, bas
 		return Entry{}, false
 	}
 	slotIdx := -1
-	var slot unifiedRecallSlot
 	if meta != nil && len(meta.slots) > 0 {
 		if baseIdx >= 0 && baseIdx < len(meta.slots) && baseIdx < len(meta.baseRef) && meta.baseRef[baseIdx].e == ci.e {
 			slotIdx = baseIdx
 		} else {
 			slotIdx = meta.indexOf(ci)
 		}
-		if slotIdx >= 0 {
-			slot = meta.slots[slotIdx]
-		}
 	}
-	if slot.flags&unifiedSlotDropped != 0 {
+	var view resolvedUnifiedSlotView
+	if slotIdx >= 0 {
+		view = meta.resolveSlotView(slotIdx, ci.e)
+	}
+	if view.dropped {
 		return Entry{}, false
 	}
 	var text string
-	if slot.flags&unifiedSlotOverride != 0 && slotIdx >= 0 {
-		text = meta.overrides[int32(slotIdx)]
+	if view.useOverride {
+		text = view.overrideText
 	} else {
 		text = entryBasePlainBody(ci.e)
-		if slot.suffixIdx > 0 && int(slot.suffixIdx) <= len(meta.suffixes) {
-			text += meta.suffixes[slot.suffixIdx-1]
+		if view.suffix != "" {
+			text += view.suffix
 		}
 	}
 	if text == "" {
@@ -1024,11 +1520,10 @@ func entryOfCompactUnifiedFromMetaAtWithCtx(st *store.State, ci compactItem, bas
 		text:        text,
 		forceActive: ci.flags&compactActive != 0,
 	}, renderCtx)
-	if slot.projIdx > 0 && int(slot.projIdx) <= len(meta.projSets) {
-		bare := meta.projSets[slot.projIdx-1]
-		scoped := scopedSubjectsForProjects(bare)
-		if len(bare) > 0 || len(scoped) > 0 {
-			ent.Subjects = collectBoundedSubjects(ent.Subjects, bare, scoped)
+	if len(view.projBare) > 0 {
+		scoped := scopedSubjectsForProjects(view.projBare)
+		if len(view.projBare) > 0 || len(scoped) > 0 {
+			ent.Subjects = collectBoundedSubjects(ent.Subjects, view.projBare, scoped)
 		}
 	}
 	return ent, true

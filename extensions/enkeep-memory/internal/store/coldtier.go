@@ -289,6 +289,9 @@ func (c *segColdStore) LookupEntry(id string) (*entry.Entry, bool, error) {
 	if c == nil || id == "" {
 		return nil, false, nil
 	}
+	if e, found, usedSparse, err := c.lookupEntrySparse(id); usedSparse {
+		return e, found, err
+	}
 	prefix := []byte(`{"id":` + jsonString(id) + `,`)
 	var found *entry.Entry
 	err := c.streamSegment(coldKindEntries, false, func(line []byte) error {
@@ -607,17 +610,23 @@ type coldEntryOffset struct {
 }
 
 // ColdEntryBatchLookup is a short-lived, pass-scoped, concurrency-safe cold
-// entry reader. On the first Lookup it scans the cold entries and evidence
-// segments once to build a compact byte-offset index, then serves every
-// subsequent hit via O(1) ReadAt and every missing ID via an O(1) negative
-// check with zero disk I/O. Call Close when the pass finishes to release all
-// open file handles and transient index memory (zero steady-state RAM).
+// entry reader. When the cold tier carries a persisted entries_index segment,
+// it loads only the compact sparse block directory (~32-64 KB for 40K entries)
+// and resolves each ID with one small block ReadAt plus entry ReadAt without
+// scanning the full cold segments. For legacy snapshots without entries_index,
+// it falls back to a single lazy full-segment offset index build. Call Close
+// when the pass finishes to release all open file handles and transient index
+// memory (zero steady-state RAM).
 type ColdEntryBatchLookup struct {
 	st        *State
 	cs        *segColdStore
 	mu        sync.Mutex
 	initDone  bool
 	closed    bool
+	useSparse bool
+	idxFile   *os.File
+	idxBlocks []coldIndexBlock
+	idxBuf    []byte
 	offsets   map[string]coldEntryOffset
 	fallback  map[string]*entry.Entry
 	entryFile *os.File
@@ -634,6 +643,61 @@ func (s *State) NewColdEntryBatchLookup() *ColdEntryBatchLookup {
 	}
 	cs, _ := s.coldStore.(*segColdStore)
 	return &ColdEntryBatchLookup{st: s, cs: cs}
+}
+
+func (l *ColdEntryBatchLookup) openSparseIndexLocked() bool {
+	if l.cs == nil || l.cs.man == nil || l.cs.man.segment(coldKindEntriesIndex) == nil {
+		return false
+	}
+	entSeg := l.cs.man.segment(coldKindEntries)
+	if entSeg == nil {
+		return false
+	}
+	idxFile, blocks, err := l.cs.openSparseEntriesIndex()
+	if err != nil {
+		return false
+	}
+	ef, err := os.Open(l.cs.path(entSeg))
+	if err != nil {
+		_ = idxFile.Close()
+		return false
+	}
+	l.idxFile = idxFile
+	l.idxBlocks = blocks
+	l.entryFile = ef
+	l.useSparse = true
+	l.initDone = true
+	return true
+}
+
+func (l *ColdEntryBatchLookup) ensureInitLocked() {
+	if l.initDone {
+		return
+	}
+	if l.openSparseIndexLocked() {
+		return
+	}
+	l.buildIndexLocked()
+}
+
+func (l *ColdEntryBatchLookup) lookupOffsetLocked(id string) (coldEntryOffset, bool) {
+	if l.useSparse {
+		return lookupInSparseEntriesIndex(l.idxFile, l.idxBlocks, id, &l.idxBuf)
+	}
+	loc, ok := l.offsets[id]
+	return loc, ok
+}
+
+func (l *ColdEntryBatchLookup) ensureEvidenceFileLocked() *os.File {
+	if l.evFile != nil || l.cs == nil || l.cs.man == nil {
+		return l.evFile
+	}
+	if evSeg := l.cs.man.segment(coldKindEvidence); evSeg != nil {
+		if f, err := os.Open(l.cs.path(evSeg)); err == nil {
+			l.evFile = f
+		}
+	}
+	return l.evFile
 }
 
 func (l *ColdEntryBatchLookup) buildIndexLocked() {
@@ -727,9 +791,9 @@ func (l *ColdEntryBatchLookup) Lookup(id string) *entry.Entry {
 		return l.fallback[id]
 	}
 	if !l.initDone {
-		l.buildIndexLocked()
+		l.ensureInitLocked()
 	}
-	loc, ok := l.offsets[id]
+	loc, ok := l.lookupOffsetLocked(id)
 	if !ok || loc.entryLen <= 0 || loc.entryLen > coldSegMaxLine || l.entryFile == nil {
 		return nil
 	}
@@ -746,13 +810,17 @@ func (l *ColdEntryBatchLookup) Lookup(id string) *entry.Entry {
 	if err := json.Unmarshal(bytes.TrimSpace(l.buf[:n]), e); err != nil || e.ID != id {
 		return nil
 	}
-	if loc.evLen > 0 && loc.evLen <= coldSegMaxLine && l.evFile != nil {
+	if loc.evLen > 0 && loc.evLen <= coldSegMaxLine {
+		evFile := l.ensureEvidenceFileLocked()
+		if evFile == nil {
+			return nil
+		}
 		if cap(l.buf) < loc.evLen {
 			l.buf = make([]byte, loc.evLen)
 		} else {
 			l.buf = l.buf[:loc.evLen]
 		}
-		n, err := l.evFile.ReadAt(l.buf, loc.evOff)
+		n, err := evFile.ReadAt(l.buf, loc.evOff)
 		if err != nil || n != loc.evLen {
 			return nil
 		}
@@ -773,6 +841,13 @@ func (l *ColdEntryBatchLookup) Close() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.closed = true
+	l.useSparse = false
+	if l.idxFile != nil {
+		_ = l.idxFile.Close()
+		l.idxFile = nil
+	}
+	l.idxBlocks = nil
+	l.idxBuf = nil
 	if l.entryFile != nil {
 		_ = l.entryFile.Close()
 		l.entryFile = nil
@@ -806,7 +881,7 @@ func (s *State) ColdEntryByID(id string) *entry.Entry {
 	if s.ColdLookupHook != nil {
 		s.ColdLookupHook(id)
 	}
-	if s.ColdScanHook != nil {
+	if s.ColdScanHook != nil && !s.HasColdEntriesIndex() {
 		s.ColdScanHook()
 	}
 	e, ok, err := s.coldStore.LookupEntry(id)
@@ -1635,6 +1710,26 @@ func (s *Store) retierLocked(asOf string) error {
 				}
 			}
 			return nil
+		}},
+		{coldKindEntriesIndex, len(coldEntries), func(w io.Writer) error {
+			recs := make([]coldEntriesIndexRecord, 0, len(coldEntries))
+			for _, e := range coldEntries {
+				er, ok := entryLoc[e.ID]
+				if !ok {
+					continue
+				}
+				rec := coldEntriesIndexRecord{
+					id:       e.ID,
+					entryOff: er.off,
+					entryLen: er.n,
+				}
+				if vr, ok := evLoc[e.ID]; ok {
+					rec.evOff = vr.off
+					rec.evLen = vr.n
+				}
+				recs = append(recs, rec)
+			}
+			return writeColdEntriesIndex(w, recs)
 		}},
 	}
 	evRecords := 0

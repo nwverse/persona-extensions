@@ -111,8 +111,8 @@ func RunBackfillColdClaimsCLI(opts BackfillColdClaimsCLIOptions) (store.Backfill
 		mode = "dry-run"
 	}
 	fmt.Fprintf(opts.Out,
-		"backfill-cold-claims (%s): target_v=%d has_cold=%v scanned=%d eligible=%d already_ready=%d updated=%d empty=%d cleared=%d nodes=%d written=%v\n",
-		mode, rep.TargetVersion, rep.HasColdStore, rep.HotEntriesScanned,
+		"backfill-cold-claims (%s): target_v=%d has_cold=%v cold_index=%v index_needed=%v index_built=%v scanned=%d eligible=%d already_ready=%d updated=%d empty=%d cleared=%d nodes=%d written=%v\n",
+		mode, rep.TargetVersion, rep.HasColdStore, rep.HasColdEntriesIndex, rep.ColdEntriesIndexNeeded, rep.ColdEntriesIndexBuilt, rep.HotEntriesScanned,
 		rep.ContainersEligible, rep.ContainersAlreadyReady, rep.ContainersUpdated,
 		rep.ContainersEmptyColdClaims, rep.ContainersCleared, rep.ColdMembersSummarized,
 		rep.StateWritten,
