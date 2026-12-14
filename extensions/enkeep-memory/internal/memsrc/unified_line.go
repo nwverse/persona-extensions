@@ -770,6 +770,10 @@ func buildUnifiedRecallMeta(items []compactItem, promotedIDs map[string]bool, wi
 }
 
 func entryOfCompactUnifiedFromMeta(st *store.State, ci compactItem, meta *unifiedRecallMeta) (Entry, bool) {
+	return entryOfCompactUnifiedFromMetaWithCtx(st, ci, meta, nil)
+}
+
+func entryOfCompactUnifiedFromMetaWithCtx(st *store.State, ci compactItem, meta *unifiedRecallMeta, renderCtx *pageRenderCtx) (Entry, bool) {
 	if ci.cx != nil {
 		return ci.cx.x, true
 	}
@@ -796,12 +800,12 @@ func entryOfCompactUnifiedFromMeta(st *store.State, ci compactItem, meta *unifie
 	if text == "" {
 		return Entry{}, false
 	}
-	ent := entryOf(st, item{
+	ent := entryOfWithCtx(st, item{
 		e:           ci.e,
 		rank:        int(ci.rank),
 		text:        text,
 		forceActive: ci.flags&compactActive != 0,
-	})
+	}, renderCtx)
 	if hasMeta && (len(em.extraBare) > 0 || len(em.extraScoped) > 0) {
 		ent.Subjects = collectBoundedSubjects(ent.Subjects, em.extraBare, em.extraScoped)
 	}
@@ -817,6 +821,10 @@ func entryOfCompactUnifiedWithSource(st *store.State, ci compactItem, opts exitl
 }
 
 func entryOfCompactUnifiedWithProfile(st *store.State, ci compactItem, opts exitline.Options, src *exitline.ClaimsSource, enrichAppSubjects bool) (Entry, bool) {
+	return entryOfCompactUnifiedWithProfileCtx(st, ci, opts, src, enrichAppSubjects, nil)
+}
+
+func entryOfCompactUnifiedWithProfileCtx(st *store.State, ci compactItem, opts exitline.Options, src *exitline.ClaimsSource, enrichAppSubjects bool, renderCtx *pageRenderCtx) (Entry, bool) {
 	if ci.cx != nil {
 		return ci.cx.x, true
 	}
@@ -831,12 +839,12 @@ func entryOfCompactUnifiedWithProfile(st *store.State, ci compactItem, opts exit
 	if res.Dropped || res.Text == "" {
 		return Entry{}, false
 	}
-	ent := entryOf(st, item{
+	ent := entryOfWithCtx(st, item{
 		e:           ci.e,
 		rank:        int(ci.rank),
 		text:        res.Text,
 		forceActive: ci.flags&compactActive != 0,
-	})
+	}, renderCtx)
 	if enrichAppSubjects {
 		ent = enrichRecallProjectSubjects(ent, it.Reading)
 	}

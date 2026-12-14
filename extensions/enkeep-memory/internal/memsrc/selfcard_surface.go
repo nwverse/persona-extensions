@@ -519,6 +519,7 @@ func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBas
 		}
 	}
 
+	var renderCtx pageRenderCtx
 	if from == nil || from.S {
 		startStand := 0
 		if from != nil {
@@ -531,7 +532,7 @@ func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBas
 				}
 			}
 			it := selfCardItems[i]
-			ent := entryOf(st, it)
+			ent := entryOfWithCtx(st, it, &renderCtx)
 			if wireState != nil {
 				var keep bool
 				ent, keep = applyWirePoolState(ent, wireState, effectiveUnified)
@@ -553,7 +554,7 @@ func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBas
 			if skipBase(ci.id()) {
 				continue
 			}
-			ent := entryOfCompact(st, ci)
+			ent := entryOfCompactWithCtx(st, ci, &renderCtx)
 			if wireState != nil {
 				var keep bool
 				ent, keep = applyWirePoolState(ent, wireState, effectiveUnified)
@@ -577,7 +578,7 @@ func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBas
 			if skipBase(ci.id()) {
 				continue
 			}
-			ent := entryOfCompact(st, ci)
+			ent := entryOfCompactWithCtx(st, ci, &renderCtx)
 			if wireState != nil {
 				var keep bool
 				ent, keep = applyWirePoolState(ent, wireState, effectiveUnified)

@@ -3272,7 +3272,8 @@ func GroupOf(st *store.State, e *entry.Entry) string {
 		return ""
 	}
 	for i := 0; i < 8 && st != nil; i++ {
-		j := slices.IndexFunc(st.Types[e.Facet], func(t entry.TypeDef) bool { return norm.Q(t.Name) == norm.Q(name) })
+		q := norm.Q(name)
+		j := slices.IndexFunc(st.Types[e.Facet], func(t entry.TypeDef) bool { return norm.Q(t.Name) == q })
 		if j < 0 || st.Types[e.Facet][j].Renamed == "" {
 			break
 		}

@@ -986,6 +986,16 @@ func (p *Portrait) ConfirmAllHighConfidenceSelfStatements(now string) int {
 	return n
 }
 
+// ParseBytes decodes a portrait.json payload and normalizes its canonical sections.
+func ParseBytes(raw []byte) (*Portrait, error) {
+	var p Portrait
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	p.Normalize()
+	return &p, nil
+}
+
 // Load reads portrait.json from dir. When the file is missing it smoothly initializes and returns an empty 10-dimension Portrait.
 func Load(dir string) (*Portrait, error) {
 	if dir == "" {
@@ -998,12 +1008,7 @@ func Load(dir string) (*Portrait, error) {
 	if err != nil {
 		return nil, err
 	}
-	var p Portrait
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return nil, err
-	}
-	p.Normalize()
-	return &p, nil
+	return ParseBytes(raw)
 }
 
 // LoadExisting reads portrait.json from dir and returns (nil, nil) when the file does not exist.
@@ -1018,12 +1023,7 @@ func LoadExisting(dir string) (*Portrait, error) {
 	if err != nil {
 		return nil, err
 	}
-	var p Portrait
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return nil, err
-	}
-	p.Normalize()
-	return &p, nil
+	return ParseBytes(raw)
 }
 
 // Exists reports whether portrait.json is present in dir, readable or not.

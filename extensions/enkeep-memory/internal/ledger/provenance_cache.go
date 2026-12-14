@@ -57,6 +57,13 @@ func ensureProvenanceCache(ls *State, st *store.State, force bool) ProvenanceCac
 	}
 	sort.Strings(ids)
 
+	var backingIdx *backingEntryIndex
+	var idxBatch *exportBatchCtx
+	if st != nil {
+		idxBatch = newIndexOnlyBatchCtx(ls, st, "", DefaultPolicy())
+		backingIdx = idxBatch.backingIdx
+	}
+
 	for _, id := range ids {
 		r := ls.Rules[id]
 		if r == nil {
@@ -80,20 +87,20 @@ func ensureProvenanceCache(ls *State, st *store.State, force bool) ProvenanceCac
 		r.PromotionBasis = nil
 
 		if st != nil {
-			HydrateRule(r, st)
+			hydrateRuleWithIndex(r, st, backingIdx)
 		}
 
 		pbChanged := false
 		if oldPB != nil {
 			rebuilt := &PromotionBasis{Method: oldPB.Method}
-			if st != nil && len(backingEntriesForRule(r, st)) > 0 {
+			if st != nil && len(backingEntriesForRuleWithIndex(r, st, backingIdx)) > 0 {
 				if len(r.BoundClasses) > 0 {
 					v07 := CollectRuleProvenanceV07(r, st)
 					rebuilt.ISOWeeks = len(v07.UserWeeks)
 					rebuilt.SceneTypes = slices.Clone(v07.SceneTypes)
 					rebuilt.QuoteIDs = slices.Clone(v07.QuoteIDs)
 				} else {
-					prov := CollectRuleProvenance(r, st)
+					prov := collectRuleProvenanceWith(r, st, idxBatch)
 					rebuilt.ISOWeeks = len(prov.UserWeeks)
 					rebuilt.SceneTypes = slices.Clone(prov.SceneTypes)
 					rebuilt.QuoteIDs = slices.Clone(prov.QuoteIDs)

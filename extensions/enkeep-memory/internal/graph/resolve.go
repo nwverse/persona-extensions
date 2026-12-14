@@ -87,6 +87,13 @@ func ResolveAndMergeAt(ctx context.Context, st *store.State, m model.Model, toda
 	if g.Assertions == nil {
 		g.Assertions = map[string]*store.Assertion{}
 	}
+	defer func() {
+		if rep.ArchivedTasks > 0 || rep.ArchivedAbout > 0 || rep.ArchivedSameCircle > 0 ||
+			rep.PrefixedCleaned > 0 || rep.MisfiledPersonRetyped > 0 || rep.TotalMerged > 0 ||
+			rep.DedupedCollabEdges > 0 {
+			g.BumpRev()
+		}
+	}()
 	b := &Builder{G: g, Today: today}
 
 	// Capture original display names and prefixed flags before stripping type: prefixes.

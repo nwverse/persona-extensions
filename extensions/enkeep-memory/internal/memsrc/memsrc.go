@@ -111,7 +111,7 @@ func isProjectScopeSubject(s string) bool {
 // projectSlugRegistry memoizes the named projects registered in one large immutable state. Small mutable
 // states are scanned directly so in-place fixture edits never observe a stale registry.
 var projectSlugRegistry struct {
-	sync.Mutex
+	sync.RWMutex
 	st      *store.State
 	entries int
 	slugs   map[string]string
@@ -128,15 +128,21 @@ func registeredProjectSlugs(st *store.State) map[string]string {
 	if len(st.Entries) <= smallStateFingerprintMax {
 		return buildRegisteredProjectSlugs(st)
 	}
-	projectSlugRegistry.Lock()
-	defer projectSlugRegistry.Unlock()
-	if projectSlugRegistry.st == st && projectSlugRegistry.entries == len(st.Entries) {
-		return projectSlugRegistry.slugs
+	entriesLen := len(st.Entries)
+	projectSlugRegistry.RLock()
+	if projectSlugRegistry.st == st && projectSlugRegistry.entries == entriesLen {
+		slugs := projectSlugRegistry.slugs
+		projectSlugRegistry.RUnlock()
+		return slugs
 	}
+	projectSlugRegistry.RUnlock()
+
 	slugs := buildRegisteredProjectSlugs(st)
+	projectSlugRegistry.Lock()
 	projectSlugRegistry.st = st
-	projectSlugRegistry.entries = len(st.Entries)
+	projectSlugRegistry.entries = entriesLen
 	projectSlugRegistry.slugs = slugs
+	projectSlugRegistry.Unlock()
 	return slugs
 }
 
@@ -344,6 +350,63 @@ var (
 	facetRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 	spaceRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 )
+
+// validEntryID matches idRe (`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`) with a pure ASCII byte scan.
+func validEntryID(s string) bool {
+	n := len(s)
+	if n == 0 || n > 128 {
+		return false
+	}
+	c := s[0]
+	if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+		return false
+	}
+	for i := 1; i < n; i++ {
+		c = s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// validFacet matches facetRe (`^[a-z][a-z0-9_]{0,31}$`) with a pure ASCII byte scan.
+func validFacet(s string) bool {
+	n := len(s)
+	if n == 0 || n > 32 {
+		return false
+	}
+	c := s[0]
+	if !(c >= 'a' && c <= 'z') {
+		return false
+	}
+	for i := 1; i < n; i++ {
+		c = s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// validSpace matches spaceRe (`^[a-z0-9][a-z0-9-]{0,63}$`) with a pure ASCII byte scan.
+func validSpace(s string) bool {
+	n := len(s)
+	if n == 0 || n > 64 {
+		return false
+	}
+	c := s[0]
+	if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+		return false
+	}
+	for i := 1; i < n; i++ {
+		c = s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 // item is a pooled entry with its order key: a curated entry (e), or one made elsewhere in the extension (x):
 // the profile summary's, the overview's, the ledger's, or the portrait's. Used for the small per-room standing
@@ -630,21 +693,26 @@ const (
 // recall pool even when its lifecycle status is still candidate. It never promotes the entry to standing;
 // the returned rank bonus decays linearly across the seven-day window.
 func recentExplicitCorrectionRecall(st *store.State, e *entry.Entry, asOfDay string) (int, bool) {
-	asOfDay, _ = resolveAsOf(asOfDay)
+	return recentExplicitCorrectionRecallResolved(st, e, asOfDay, false)
+}
+
+func recentExplicitCorrectionRecallResolved(st *store.State, e *entry.Entry, asOfDay string, asOfResolved bool) (int, bool) {
 	if e == nil || !e.Live() || e.Status == entry.Dormant || e.Inferred ||
-		entry.IsAssistantNote(e.Origin) || entry.IsAssistantReportingScript(e) {
-		return 0, false
-	}
-	if entry.ClassifyEntryPermissionPolarity(e, "") == entry.PermissionGrantOrRelax ||
-		slices.ContainsFunc(e.Flags, func(f string) bool {
-			return strings.EqualFold(strings.TrimSpace(f), entry.PermissionGrantOrRelax)
-		}) {
+		entry.IsAssistantNote(e.Origin) || len(e.Evidence) == 0 {
 		return 0, false
 	}
 	fastDay := entry.FastHotDay(e)
 	isCorrection := strings.EqualFold(strings.TrimSpace(e.Type), "correction")
 	if fastDay == "" && !isCorrection {
 		return 0, false
+	}
+	if slices.ContainsFunc(e.Flags, func(f string) bool {
+		return strings.EqualFold(strings.TrimSpace(f), entry.PermissionGrantOrRelax)
+	}) {
+		return 0, false
+	}
+	if !asOfResolved {
+		asOfDay, _ = resolveAsOf(asOfDay)
 	}
 
 	age := recentCorrectionWindowDays + 1
@@ -675,6 +743,11 @@ func recentExplicitCorrectionRecall(st *store.State, e *entry.Entry, asOfDay str
 		consider(fastDay)
 	}
 	if age > recentCorrectionWindowDays {
+		return 0, false
+	}
+	// Run expensive Unicode regex polarity/script guards only after all O(1) eligibility
+	// and 7-day owner-quote freshness checks pass.
+	if entry.IsAssistantReportingScript(e) || entry.ClassifyEntryPermissionPolarity(e, "") == entry.PermissionGrantOrRelax {
 		return 0, false
 	}
 	bonus := recentCorrectionMaxBonus * (recentCorrectionWindowDays - age) / recentCorrectionWindowDays
@@ -714,14 +787,25 @@ func RankAsOf(e *entry.Entry, asOfDay string) int {
 		return 1000
 	}
 	active := Status(e) == "active"
+	return rankAsOfResolved(e, asOfDay, false, nowFn(), active, ledger.RecallTier1Enabled())
+}
+
+func rankAsOfResolved(e *entry.Entry, asOfDay string, asOfResolved bool, weakNow time.Time, active bool, recallTier1On bool) int {
+	if e.Pinned {
+		return 1000
+	}
 	if active && entry.IsOpsRunbookEntry(e) {
 		base := 840 + min(100, entry.Score(e))
-		today, _ := resolveAsOf(asOfDay)
+		today := asOfDay
+		if !asOfResolved {
+			today, _ = resolveAsOf(asOfDay)
+		}
 		w := entry.OpsRunbookWeightForKnown(e, today)
 		return max(0, min(940, int(float64(base)*w)))
 	}
 	r := entry.Score(e) * 9
-	if IsWeakRelation(e) {
+	weak := IsWeakRelationAsOf(e, weakNow)
+	if weak {
 		r = min(r, 9)
 	} else if active && IsUserOwned(e) && entry.KindOf(e) != "" {
 		r = max(r, 820)
@@ -732,15 +816,15 @@ func RankAsOf(e *entry.Entry, asOfDay string) int {
 		// so decisions_query surfaces actionable rules first within Hub's 3,072 B truncation window.
 		r = min(r, 450)
 	}
-	if ledger.RecallTier1Enabled() && active && !IsWeakRelation(e) {
+	if recallTier1On && active && !weak {
 		// Durable behavior-backed methodology and substantive world facts were
 		// previously stranded in the weak-fact rank band. Keep them below ledger
 		// rules but above transient status, skeleton, and filler entries.
-		if stableWorkMethodRecall(e) {
-			r = max(r, 720)
+		if r < 720 && stableWorkMethodRecall(e) {
+			r = 720
 		}
-		if substantiveWorldRecall(e) {
-			r = max(r, 620)
+		if r < 620 && substantiveWorldRecall(e) {
+			r = 620
 		}
 	}
 	return max(0, min(891, r))
@@ -752,7 +836,7 @@ func stableRecallEntry(e *entry.Entry) bool {
 }
 
 func stableWorkMethodRecall(e *entry.Entry) bool {
-	if !stableRecallEntry(e) {
+	if e == nil {
 		return false
 	}
 	switch e.Facet {
@@ -760,20 +844,25 @@ func stableWorkMethodRecall(e *entry.Entry) bool {
 	default:
 		return false
 	}
-	return e.Origin == entry.Behavior || IsUserOwned(e)
+	if e.Origin != entry.Behavior && !IsUserOwned(e) {
+		return false
+	}
+	return stableRecallEntry(e)
 }
 
 func substantiveWorldRecall(e *entry.Entry) bool {
-	if !stableRecallEntry(e) || e.Facet != entry.World {
+	if e == nil || e.Facet != entry.World || e.Status != entry.Stable || !e.Live() {
 		return false
 	}
 	typ := strings.ToLower(strings.TrimSpace(e.Type))
 	pred := strings.ToLower(strings.TrimSpace(e.Predicate))
-	if substantiveWorldTypes[typ] || substantiveWorldTypes[pred] || typ == "evaluation" || pred == "evaluation" {
-		return true
+	qualifies := substantiveWorldTypes[typ] || substantiveWorldTypes[pred] || typ == "evaluation" || pred == "evaluation" ||
+		(!entry.IsSkeletonPredicate(e.Predicate) && e.Origin == entry.Behavior &&
+			(strings.TrimSpace(e.Object) != "" || strings.TrimSpace(e.Impact.Object) != ""))
+	if !qualifies {
+		return false
 	}
-	return !entry.IsSkeletonPredicate(e.Predicate) && e.Origin == entry.Behavior &&
-		(strings.TrimSpace(e.Object) != "" || strings.TrimSpace(e.Impact.Object) != "")
+	return strings.TrimSpace(e.Text) != "" && !entry.IsEphemeral(e)
 }
 
 // entityAnchoredRule says whether e is a rule or decision explicitly anchored to a person, project, machine or tool
@@ -1024,18 +1113,53 @@ func backfill(st *store.State, e *entry.Entry, depth int) ([]string, string) {
 	return cats, space
 }
 
+// pageRenderCtx memoizes snapshot-invariant lookups lazily within a single page render call
+// so hot pagination never repeats per-entry registry locks or unsealed graph scans.
+type pageRenderCtx struct {
+	regLoaded bool
+	regSlugs  map[string]string
+	skelDone  bool
+	skel      *recall.SkeletonLookup
+}
+
+func (rc *pageRenderCtx) projectSlugs(st *store.State) map[string]string {
+	if rc == nil {
+		return registeredProjectSlugs(st)
+	}
+	if !rc.regLoaded {
+		rc.regSlugs = registeredProjectSlugs(st)
+		rc.regLoaded = true
+	}
+	return rc.regSlugs
+}
+
+func (rc *pageRenderCtx) skeletonNeighbors(st *store.State, entityNames []string, limit int) []string {
+	if rc == nil {
+		return recall.SkeletonNeighbors(st, entityNames, limit)
+	}
+	if !rc.skelDone {
+		rc.skel = recall.NewSkeletonLookup(st)
+		rc.skelDone = true
+	}
+	return rc.skel.Neighbors(entityNames, limit)
+}
+
 // Subjects are the names whose mention brings the entry in: the person of a card, its object, the person or project
 // its impact is for, its scopes' names (plus "scope:project:<slug>" markers for ScopeProject, preserving bare names),
 // skeleton endpoints, occasion words, and 1-hop skeleton neighbors (up to MaxSubjects, reserving 1 slot for
 // scope:project:<slug> via collectBoundedSubjects).
 func Subjects(st *store.State, e *entry.Entry) []string {
-	return subjects(st, e, true)
+	return subjectsWithCtx(st, e, true, nil)
 }
 
 // subjects is the shared projection. allowRecallEnrichment is false for a
 // permanent-standing wire entry so the opt-in recall identifier extraction
 // cannot change the standing set's bytes.
 func subjects(st *store.State, e *entry.Entry, allowRecallEnrichment bool) []string {
+	return subjectsWithCtx(st, e, allowRecallEnrichment, nil)
+}
+
+func subjectsWithCtx(st *store.State, e *entry.Entry, allowRecallEnrichment bool, renderCtx *pageRenderCtx) []string {
 	var regular []string
 	var projectScopeTags []string
 	var entityNames []string
@@ -1105,7 +1229,7 @@ func subjects(st *store.State, e *entry.Entry, allowRecallEnrichment bool) []str
 	if !hasNamedProjectScope && !hasGlobalScope && st != nil {
 		// An object/scope entity that exactly names a project already registered in this state
 		// inherits the project-scope marker. Unknown object words never become project scopes.
-		registered := registeredProjectSlugs(st)
+		registered := renderCtx.projectSlugs(st)
 		if len(registered) > 0 {
 			objectNames := make([]string, 0, len(e.Scopes)+2)
 			for _, sc := range e.Scopes {
@@ -1177,7 +1301,7 @@ func subjects(st *store.State, e *entry.Entry, allowRecallEnrichment bool) []str
 	// structural 1-hop neighbor names from the entity graph so querying a related project/person/repo surfaces the rule.
 	if st != nil && st.Graph != nil && len(entityNames) > 0 && len(regular) < MaxSubjects &&
 		(entityAnchoredRule(e) || entry.IsOpsRunbookEntry(e) || (e.Facet == entry.World && entry.IsSkeletonPredicate(e.Predicate))) {
-		for _, nb := range recall.SkeletonNeighbors(st, entityNames, 4) {
+		for _, nb := range renderCtx.skeletonNeighbors(st, entityNames, 4) {
 			add(nb)
 		}
 	}
@@ -1368,9 +1492,10 @@ func StandingEntriesWith(st *store.State, sum *profile.Summary, extras []Extra, 
 		}
 	}
 
+	var renderCtx pageRenderCtx
 	out := make([]Entry, 0, len(standingItems))
 	for _, it := range standingItems {
-		ent := entryOf(st, it)
+		ent := entryOfWithCtx(st, it, &renderCtx)
 		if wireState != nil {
 			var keep bool
 			ent, keep = applyWirePoolState(ent, wireState, effectiveUnified)
@@ -1517,6 +1642,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			wireState = buildWirePoolState(st, view.standing, base.items, view.baseEnd, view.promotedIDs, *wireOpts)
 		}
 	}
+	var renderCtx pageRenderCtx
 	// Virtual sequence: [view.standing..., base.items[0..view.baseEnd) \ view.promotedIDs].
 	// Standing items always have S=true and strictly precede all base.items (S=false).
 	if from == nil || from.S {
@@ -1531,7 +1657,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 				}
 			}
 			it := view.standing[i]
-			ent := entryOf(st, it)
+			ent := entryOfWithCtx(st, it, &renderCtx)
 			if wireState != nil {
 				var keep bool
 				ent, keep = applyWirePoolState(ent, wireState, effectiveUnified)
@@ -1557,15 +1683,15 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			if effectiveUnified {
 				var ok bool
 				if view.unifiedMeta != nil {
-					ent, ok = entryOfCompactUnifiedFromMeta(st, ci, view.unifiedMeta)
+					ent, ok = entryOfCompactUnifiedFromMetaWithCtx(st, ci, view.unifiedMeta, &renderCtx)
 				} else {
-					ent, ok = entryOfCompactUnifiedWithProfile(st, ci, recallUOpts, p.ClaimsSource, profile == StandingProfileApplicability)
+					ent, ok = entryOfCompactUnifiedWithProfileCtx(st, ci, recallUOpts, p.ClaimsSource, profile == StandingProfileApplicability, &renderCtx)
 				}
 				if !ok {
 					continue
 				}
 			} else {
-				ent = entryOfCompact(st, ci)
+				ent = entryOfCompactWithCtx(st, ci, &renderCtx)
 			}
 			if wireState != nil {
 				var keep bool
@@ -1594,15 +1720,15 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			if effectiveUnified {
 				var ok bool
 				if view.unifiedMeta != nil {
-					ent, ok = entryOfCompactUnifiedFromMeta(st, ci, view.unifiedMeta)
+					ent, ok = entryOfCompactUnifiedFromMetaWithCtx(st, ci, view.unifiedMeta, &renderCtx)
 				} else {
-					ent, ok = entryOfCompactUnifiedWithProfile(st, ci, recallUOpts, p.ClaimsSource, profile == StandingProfileApplicability)
+					ent, ok = entryOfCompactUnifiedWithProfileCtx(st, ci, recallUOpts, p.ClaimsSource, profile == StandingProfileApplicability, &renderCtx)
 				}
 				if !ok {
 					continue
 				}
 			} else {
-				ent = entryOfCompact(st, ci)
+				ent = entryOfCompactWithCtx(st, ci, &renderCtx)
 			}
 			if wireState != nil {
 				var keep bool
@@ -2105,11 +2231,11 @@ func CacheRetained() (poolState, standingState, skeletonGraph bool) {
 	standingState = standingCache.st != nil || len(standingCache.set) > 0
 	standingCache.Unlock()
 
-	projectSlugRegistry.Lock()
+	projectSlugRegistry.RLock()
 	if projectSlugRegistry.st != nil || len(projectSlugRegistry.slugs) > 0 {
 		poolState = true
 	}
-	projectSlugRegistry.Unlock()
+	projectSlugRegistry.RUnlock()
 
 	skeletonGraph = recall.SkeletonCacheRetained()
 	return poolState, standingState, skeletonGraph
@@ -2386,30 +2512,35 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 		return true
 	}
 
+	resolvedAsOf, _ := resolveAsOf(asOfDay)
+	weakNow := nowFn()
+	tombstoneIdx := newTombstoneMatcher(tombstones)
+
 	for _, e := range st.Entries {
-		if !Pageable(st, e) || !idRe.MatchString(e.ID) {
+		if !Pageable(st, e) || !validEntryID(e.ID) {
 			continue
 		}
 		line := strings.TrimSpace(recall.Line(e))
 		if line == "" {
 			continue
 		}
-		if isEntryTombstoned(e, line, tombstones) {
+		if tombstoneIdx != nil && tombstoneIdx.matchesEntry(e, line) {
 			continue
 		}
 		if claimsOn && !claimsRecallAllowEntryResolved(e, asOfDay, session, effSrc) {
 			continue
 		}
 		seenIDs[e.ID] = true
-		rank := RankAsOf(e, asOfDay)
-		recallBonus, recallVisible := recentExplicitCorrectionRecall(st, e, asOfDay)
-		if recallVisible {
-			rank = min(recentCorrectionRankCap, rank+recallBonus)
-		}
-		active := Status(e) == "active" || recallVisible
+		baseActive := Status(e) == "active"
+		recallBonus, recallVisible := recentExplicitCorrectionRecallResolved(st, e, resolvedAsOf, true)
+		active := baseActive || recallVisible
 		if hub && !active {
 			withheldCurated++
 			continue
+		}
+		rank := rankAsOfResolved(e, resolvedAsOf, true, weakNow, baseActive, recallTier1On)
+		if recallVisible {
+			rank = min(recentCorrectionRankCap, rank+recallBonus)
 		}
 		var flags uint8
 		if active {
@@ -2852,6 +2983,84 @@ func tombstonesFingerprint(list []entry.LineageTombstone) [16]byte {
 	var out [16]byte
 	h.Sum(out[:0])
 	return out
+}
+
+type tombstoneMatcher struct {
+	ledgerRefs map[string]struct{}
+	evIDs      map[string]struct{}
+	textFPs    map[string]struct{}
+}
+
+func newTombstoneMatcher(tombstones []entry.LineageTombstone) *tombstoneMatcher {
+	if len(tombstones) == 0 {
+		return nil
+	}
+	m := &tombstoneMatcher{}
+	for _, ts := range tombstones {
+		if ref := strings.TrimSpace(ts.LedgerRef); ref != "" {
+			if m.ledgerRefs == nil {
+				m.ledgerRefs = make(map[string]struct{}, len(tombstones))
+			}
+			m.ledgerRefs[ref] = struct{}{}
+		}
+		for _, id := range ts.EvidenceIDs {
+			if id != "" {
+				if m.evIDs == nil {
+					m.evIDs = make(map[string]struct{}, len(tombstones)*2)
+				}
+				m.evIDs[id] = struct{}{}
+			}
+		}
+		if ts.TextFingerprint != "" {
+			if m.textFPs == nil {
+				m.textFPs = make(map[string]struct{}, len(tombstones))
+			}
+			m.textFPs[ts.TextFingerprint] = struct{}{}
+		}
+	}
+	return m
+}
+
+func (m *tombstoneMatcher) matchesEntry(e *entry.Entry, line string) bool {
+	if m == nil || e == nil {
+		return false
+	}
+	if len(m.ledgerRefs) > 0 {
+		if ref := strings.TrimSpace(e.LedgerRef); ref != "" {
+			if _, ok := m.ledgerRefs[ref]; ok {
+				return true
+			}
+		}
+	}
+	if len(m.evIDs) > 0 {
+		if id := strings.TrimSpace(e.ID); id != "" {
+			if _, ok := m.evIDs[id]; ok {
+				return true
+			}
+		}
+		for _, mid := range e.Members {
+			if mid = strings.TrimSpace(mid); mid != "" {
+				if _, ok := m.evIDs[mid]; ok {
+					return true
+				}
+			}
+		}
+	}
+	if len(m.textFPs) > 0 {
+		if lineQ := norm.Q(line); lineQ != "" {
+			if _, ok := m.textFPs[lineQ]; ok {
+				return true
+			}
+		}
+		if e.Text != line {
+			if textQ := norm.Q(e.Text); textQ != "" {
+				if _, ok := m.textFPs[textQ]; ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func isEntryTombstoned(e *entry.Entry, line string, tombstones []entry.LineageTombstone) bool {
@@ -4446,6 +4655,10 @@ func filterPortraitBioOverview(
 }
 
 func entryOfCompact(st *store.State, ci compactItem) Entry {
+	return entryOfCompactWithCtx(st, ci, nil)
+}
+
+func entryOfCompactWithCtx(st *store.State, ci compactItem, renderCtx *pageRenderCtx) Entry {
 	if ci.cx != nil {
 		x := ci.cx.x
 		if x.Standing {
@@ -4453,16 +4666,20 @@ func entryOfCompact(st *store.State, ci compactItem) Entry {
 		}
 		return x
 	}
-	return entryOf(st, item{
+	return entryOfWithCtx(st, item{
 		e:           ci.e,
 		rank:        int(ci.rank),
 		forceActive: ci.flags&compactActive != 0,
-	})
+	}, renderCtx)
 }
 
 // entryOf is what the protocol carries of an entry, with its categories and space (Tags). A space slug the protocol
 // would refuse is left out; the entry's categories still grade it.
 func entryOf(st *store.State, it item) Entry {
+	return entryOfWithCtx(st, it, nil)
+}
+
+func entryOfWithCtx(st *store.State, it item, renderCtx *pageRenderCtx) Entry {
 	if it.x != nil {
 		x := *it.x
 		if it.standing || it.forceActive || x.Standing {
@@ -4490,12 +4707,12 @@ func entryOf(st *store.State, it item) Entry {
 		status = "active"
 	}
 	x := Entry{ID: e.ID, Text: clip(text, MaxText), Status: status, Standing: it.standing,
-		Rank: it.rank, Subjects: subjects(st, e, !it.standing)}
-	if f := string(e.Facet); facetRe.MatchString(f) {
+		Rank: it.rank, Subjects: subjectsWithCtx(st, e, !it.standing, renderCtx)}
+	if f := string(e.Facet); validFacet(f) {
 		x.Facet = f
 	}
 	cats, space, _ := Tags(st, e)
-	if spaceRe.MatchString(space) {
+	if validSpace(space) {
 		x.OriginSpace = space
 	}
 	x.Categories = cats[:min(len(cats), MaxCats)]

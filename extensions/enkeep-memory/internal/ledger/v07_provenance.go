@@ -289,6 +289,26 @@ func CollectRuleProvenanceV07(r *LedgerRule, st *store.State) RuleProvenanceV07 
 	return CollectLeafProvenanceV07(st, RuleRootIDs(r))
 }
 
+func collectRuleProvenanceV07With(r *LedgerRule, st *store.State, batch *exportBatchCtx) RuleProvenanceV07 {
+	if r == nil {
+		return RuleProvenanceV07{}
+	}
+	canCache := batch != nil && !batch.idxOnly && batch.st == st
+	if canCache && batch.provV07ByRule != nil {
+		if cached, ok := batch.provV07ByRule[r]; ok {
+			return cached
+		}
+	}
+	p := CollectRuleProvenanceV07(r, st)
+	if canCache {
+		if batch.provV07ByRule == nil {
+			batch.provV07ByRule = make(map[*LedgerRule]RuleProvenanceV07)
+		}
+		batch.provV07ByRule[r] = p
+	}
+	return p
+}
+
 // CollectLeafProvenanceV07 computes the same-source provenance of the leaves under roots.
 func CollectLeafProvenanceV07(st *store.State, roots []string) RuleProvenanceV07 {
 	var p RuleProvenanceV07
@@ -453,11 +473,15 @@ func (s *State) MeetsSchemeAV07(r *LedgerRule, st *store.State, asOfDay string) 
 }
 
 func (s *State) meetsSchemeAV07(r *LedgerRule, st *store.State, asOfDay string, preserveCoreProfile bool) (bool, *PromotionBasis, string) {
-	if blocked, reason := s.isRuleBlockedBySafetyGates(r, st, preserveCoreProfile); blocked {
+	return s.meetsSchemeAV07With(r, st, asOfDay, preserveCoreProfile, nil)
+}
+
+func (s *State) meetsSchemeAV07With(r *LedgerRule, st *store.State, asOfDay string, preserveCoreProfile bool, batch *exportBatchCtx) (bool, *PromotionBasis, string) {
+	if blocked, reason := s.isRuleBlockedBySafetyGatesWith(r, st, preserveCoreProfile, batch); blocked {
 		return false, nil, reason
 	}
-	mc := ruleMemoryClassV06(r, st, preserveCoreProfile)
-	cb := s.CircuitBreakerFor(mc, r.Origin, asOfDay)
+	mc := ruleMemoryClassV06With(r, st, preserveCoreProfile, batch)
+	cb := s.circuitBreakerForWith(mc, r.Origin, asOfDay, batch)
 	minWeeks := SchemeAMinISOWeeks + cb.ISOWeeksBoost
 	minScenes := SchemeAMinSceneTypes + cb.SceneTypesBoost
 
@@ -477,7 +501,7 @@ func (s *State) meetsSchemeAV07(r *LedgerRule, st *store.State, asOfDay string, 
 		cp.QuoteIDs = slices.Clone(b.QuoteIDs)
 		return true, &cp, ""
 	}
-	prov := CollectRuleProvenanceV07(r, st)
+	prov := collectRuleProvenanceV07With(r, st, batch)
 	if prov.Quotes < SchemeAMinNonS6Quotes {
 		return false, nil, "no_non_s6_user_quote"
 	}

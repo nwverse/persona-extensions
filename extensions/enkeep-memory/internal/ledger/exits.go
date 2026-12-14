@@ -32,13 +32,17 @@ func (s *State) ExportResidentAsOf(asOfDay string) []entry.ResidentLedgerItem {
 // []entry.ResidentLedgerItem under pol. Legacy StatusActive rules failing strict standing eligibility are exported with
 // StandingDisqualified=true so they stay in recall while being excluded from permanent standing.
 func (s *State) ExportResidentWithPolicy(st *store.State, asOfDay string, pol Policy) []entry.ResidentLedgerItem {
+	if s == nil || len(s.Rules) == 0 {
+		return nil
+	}
 	pol = pol.Normalized()
 	asOf := dayPrefix(asOfDay)
 	if asOf == "" {
 		asOf = latestStateDay(s)
 	}
-	return exportFilteredWith(s, st, asOf, pol, func(r *LedgerRule) bool {
-		return s.keepResidentExportRule(r, st, asOf, pol, false)
+	batch := newExportBatchCtx(s, st, asOf, pol, false)
+	return exportFilteredWithBatch(s, st, asOf, pol, false, batch, func(r *LedgerRule) bool {
+		return s.keepResidentExportRuleWith(r, st, asOf, pol, false, batch)
 	})
 }
 
@@ -47,21 +51,29 @@ func (s *State) ExportResidentWithPolicy(st *store.State, asOfDay string, pol Po
 // Band 0 hot-slot rule. When enabled it admits every tier accepted by the unified
 // visibility classifier, including qualified non-global proposed rules.
 func (s *State) keepResidentExportRule(r *LedgerRule, st *store.State, asOf string, pol Policy, preserveCoreProfile bool) bool {
+	return s.keepResidentExportRuleWith(r, st, asOf, pol, preserveCoreProfile, nil)
+}
+
+func (s *State) keepResidentExportRuleWith(r *LedgerRule, st *store.State, asOf string, pol Policy, preserveCoreProfile bool, batch *exportBatchCtx) bool {
 	if r == nil || r.MergedInto != "" || strings.TrimSpace(r.EffectiveText()) == "" {
 		return false
 	}
 	if s.IsRuleTombstoned(r) {
 		return false
 	}
-	if !RecallTier1Enabled() {
+	recallTier1 := RecallTier1Enabled()
+	if batch != nil {
+		recallTier1 = batch.recallTier1
+	}
+	if !recallTier1 {
 		if r.Status.StandingEligible() {
 			return true
 		}
 		// High-start corrections in active mode enter Band 0 hot slot (7d TTL)
 		// with StandingDisqualified=true and HotSlotEligible=true (never permanent standing).
-		return r.Status == StatusProposed && s.hotSlotEligible(r, st, asOf, pol, preserveCoreProfile)
+		return r.Status == StatusProposed && s.hotSlotEligibleWith(r, st, asOf, pol, preserveCoreProfile, batch)
 	}
-	vis := s.classifyVisibilityWithOptions(r, st, asOf, pol, preserveCoreProfile)
+	vis := s.classifyVisibilityWithBatch(r, st, asOf, pol, preserveCoreProfile, batch)
 	return vis.RecallEligible
 }
 
@@ -69,16 +81,20 @@ func (s *State) keepResidentExportRule(r *LedgerRule, st *store.State, asOf stri
 // (user/seed-confirmed or passing multi-week/multi-scene eligibility; excluding legacy non-qualifying StatusActive rules,
 // tombstoned rules, grant_or_relax rules, and shadow-held auto-promotions).
 func (s *State) ExportStandingAsOf(st *store.State, asOfDay string, pol Policy) []entry.ResidentLedgerItem {
+	if s == nil || len(s.Rules) == 0 {
+		return nil
+	}
 	pol = pol.Normalized()
 	asOf := dayPrefix(asOfDay)
 	if asOf == "" {
 		asOf = latestStateDay(s)
 	}
-	return exportFilteredWith(s, st, asOf, pol, func(r *LedgerRule) bool {
+	batch := newExportBatchCtx(s, st, asOf, pol, false)
+	return exportFilteredWithBatch(s, st, asOf, pol, false, batch, func(r *LedgerRule) bool {
 		if r.MergedInto != "" || strings.TrimSpace(r.EffectiveText()) == "" {
 			return false
 		}
-		return s.StandingQualified(r, st, asOf, pol)
+		return s.standingQualifiedWithBatch(r, st, asOf, pol, batch)
 	})
 }
 
@@ -105,12 +121,16 @@ func (s *State) ExportAllAsOf(asOfDay string) []entry.ResidentLedgerItem {
 
 // ExportAllWithPolicy projects all unmerged non-retired rules as of asOfDay under pol.
 func (s *State) ExportAllWithPolicy(st *store.State, asOfDay string, pol Policy) []entry.ResidentLedgerItem {
+	if s == nil || len(s.Rules) == 0 {
+		return nil
+	}
 	pol = pol.Normalized()
 	asOf := dayPrefix(asOfDay)
 	if asOf == "" {
 		asOf = latestStateDay(s)
 	}
-	return exportFilteredWith(s, st, asOf, pol, func(r *LedgerRule) bool {
+	batch := newExportBatchCtx(s, st, asOf, pol, false)
+	return exportFilteredWithBatch(s, st, asOf, pol, false, batch, func(r *LedgerRule) bool {
 		return r.MergedInto == "" && r.Status != StatusRetired && strings.TrimSpace(r.EffectiveText()) != ""
 	})
 }
@@ -123,13 +143,24 @@ func exportFilteredWithOptions(s *State, st *store.State, asOf string, pol Polic
 	if s == nil || len(s.Rules) == 0 {
 		return nil
 	}
+	batch := newExportBatchCtx(s, st, asOf, pol, preserveCoreProfile)
+	return exportFilteredWithBatch(s, st, asOf, pol, preserveCoreProfile, batch, keep)
+}
+
+func exportFilteredWithBatch(s *State, st *store.State, asOf string, pol Policy, preserveCoreProfile bool, batch *exportBatchCtx, keep func(*LedgerRule) bool) []entry.ResidentLedgerItem {
+	if s == nil || len(s.Rules) == 0 {
+		return nil
+	}
 	rules := s.Sorted(keep)
 	if len(rules) == 0 {
 		return nil
 	}
+	if batch == nil {
+		batch = newExportBatchCtx(s, st, asOf, pol, preserveCoreProfile)
+	}
 	out := make([]entry.ResidentLedgerItem, 0, len(rules))
 	for _, r := range rules {
-		out = append(out, toResidentItemWithOptions(s, st, r, asOf, pol, preserveCoreProfile))
+		out = append(out, toResidentItemWithBatch(s, st, r, asOf, pol, preserveCoreProfile, batch))
 	}
 	return out
 }
@@ -139,6 +170,10 @@ func toResidentItemWith(s *State, st *store.State, r *LedgerRule, asOfDay string
 }
 
 func toResidentItemWithOptions(s *State, st *store.State, r *LedgerRule, asOfDay string, pol Policy, preserveCoreProfile bool) entry.ResidentLedgerItem {
+	return toResidentItemWithBatch(s, st, r, asOfDay, pol, preserveCoreProfile, nil)
+}
+
+func toResidentItemWithBatch(s *State, st *store.State, r *LedgerRule, asOfDay string, pol Policy, preserveCoreProfile bool, batch *exportBatchCtx) entry.ResidentLedgerItem {
 	compact := strings.TrimSpace(r.CompactText)
 	if compact == "" {
 		if poles := compactPolesText(r.Poles); poles != "" {
@@ -166,7 +201,7 @@ func toResidentItemWithOptions(s *State, st *store.State, r *LedgerRule, asOfDay
 	standingDisqualifiedReason := ""
 	if r.Status.StandingEligible() {
 		var qualified bool
-		qualified, standingDisqualifiedReason = s.standingQualifiedWithReason(r, st, asOfDay, pol, preserveCoreProfile)
+		qualified, standingDisqualifiedReason = s.standingQualifiedWithReasonWith(r, st, asOfDay, pol, preserveCoreProfile, batch)
 		standingDisqualified = !qualified
 		if qualified {
 			standingDisqualifiedReason = ""
@@ -182,7 +217,7 @@ func toResidentItemWithOptions(s *State, st *store.State, r *LedgerRule, asOfDay
 	default:
 		standingDisqualifiedReason = ""
 	}
-	hotEligible := s.hotSlotEligible(r, st, asOfDay, pol, preserveCoreProfile)
+	hotEligible := s.hotSlotEligibleWith(r, st, asOfDay, pol, preserveCoreProfile, batch)
 
 	item := entry.ResidentLedgerItem{
 		ID:                         r.ID,
@@ -211,14 +246,18 @@ func toResidentItemWithOptions(s *State, st *store.State, r *LedgerRule, asOfDay
 		StandingDisqualified:       standingDisqualified,
 		StandingDisqualifiedReason: standingDisqualifiedReason,
 		HotSlotEligible:            hotEligible,
-		RankScore:                  RankScore(s, r, st, asOfDay),
+		RankScore:                  rankScoreWith(s, r, st, asOfDay, batch),
 		PermissionPolarity:         EffectivePermissionPolarity(r),
 		SupersedesRuleID:           r.SupersedesRuleID,
-		DemotedByConflict:          IsSupersededByLiveRule(s, r.ID),
-		MemoryClassV06:             string(ruleMemoryClassV06(r, st, preserveCoreProfile)),
+		DemotedByConflict:          isSupersededByLiveRuleWith(s, r.ID, batch),
+		MemoryClassV06:             string(ruleMemoryClassV06With(r, st, preserveCoreProfile, batch)),
 	}
-	if RecallTier1Enabled() {
-		vis := s.classifyVisibilityWithOptions(r, st, asOfDay, pol, preserveCoreProfile)
+	recallTier1 := RecallTier1Enabled()
+	if batch != nil {
+		recallTier1 = batch.recallTier1
+	}
+	if recallTier1 {
+		vis := s.classifyVisibilityWithBatch(r, st, asOfDay, pol, preserveCoreProfile, batch)
 		// Keep the permanent-standing projection byte-identical: tier 2/3 active
 		// and hard rules gain no additive carrier fields. Proposed rules and
 		// recall-active legacy rules are never standing winners and may carry
@@ -234,7 +273,7 @@ func toResidentItemWithOptions(s *State, st *store.State, r *LedgerRule, asOfDay
 			}
 		}
 		if vis.Tier == VisibilityTier1RecallActive && !item.HotSlotEligible {
-			proj := projectLedgerBacking(r, st)
+			proj := projectLedgerBackingWith(r, st, batch)
 			item.BackingFacet = proj.Facet
 			item.Subjects = proj.MergeSubjects(item.Subjects)
 			if item.Situation == "" {

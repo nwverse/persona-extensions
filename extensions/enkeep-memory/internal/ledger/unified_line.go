@@ -86,16 +86,20 @@ func FormatRuleLine(st *store.State, r *LedgerRule, ctx settle.ClaimsContext, op
 // rules strictly within the same routing lane and keeping the strongest
 // identity via exitline.IdentityStronger).
 func (s *State) FormatResidentLines(st *store.State, asOfDay string, pol Policy, opts ExportOptions) []FormattedRule {
+	if s == nil || len(s.Rules) == 0 {
+		return nil
+	}
 	pol = pol.Normalized()
 	asOf := dayPrefix(asOfDay)
 	if asOf == "" {
 		asOf = latestStateDay(s)
 	}
+	batch := newExportBatchCtx(s, st, asOf, pol, opts.PreserveCoreProfileClass)
 	return formatFilteredUnified(s, st, asOf, opts, func(r *LedgerRule) bool {
-		return s.keepResidentExportRule(r, st, asOf, pol, opts.PreserveCoreProfileClass)
+		return s.keepResidentExportRuleWith(r, st, asOf, pol, opts.PreserveCoreProfileClass, batch)
 	}, func(r *LedgerRule) bool {
 		// Band 0 hot-slot winners keep their legacy carrier situation/exception.
-		return !s.hotSlotEligible(r, st, asOf, pol, opts.PreserveCoreProfileClass)
+		return !s.hotSlotEligibleWith(r, st, asOf, pol, opts.PreserveCoreProfileClass, batch)
 	})
 }
 
@@ -123,18 +127,22 @@ func (s *State) ExportResidentWithOptions(st *store.State, asOfDay string, pol P
 	if !opts.UnifiedLine && !opts.PreserveCoreProfileClass {
 		return s.ExportResidentWithPolicy(st, asOfDay, pol)
 	}
+	if s == nil || len(s.Rules) == 0 {
+		return nil
+	}
 	pol = pol.Normalized()
 	asOf := dayPrefix(asOfDay)
 	if asOf == "" {
 		asOf = latestStateDay(s)
 	}
+	batch := newExportBatchCtx(s, st, asOf, pol, opts.PreserveCoreProfileClass)
 	keep := func(r *LedgerRule) bool {
-		return s.keepResidentExportRule(r, st, asOf, pol, opts.PreserveCoreProfileClass)
+		return s.keepResidentExportRuleWith(r, st, asOf, pol, opts.PreserveCoreProfileClass, batch)
 	}
 	if !opts.UnifiedLine {
-		return exportFilteredWithOptions(s, st, asOf, pol, opts.PreserveCoreProfileClass, keep)
+		return exportFilteredWithBatch(s, st, asOf, pol, opts.PreserveCoreProfileClass, batch, keep)
 	}
-	return exportRawUnifiedCarrier(s, st, asOf, pol, opts.PreserveCoreProfileClass, keep)
+	return exportRawUnifiedCarrierWithBatch(s, st, asOf, pol, opts.PreserveCoreProfileClass, batch, keep)
 }
 
 // ExportAllWithOptions projects all unmerged non-retired ledger rules into the
@@ -146,18 +154,22 @@ func (s *State) ExportAllWithOptions(st *store.State, asOfDay string, pol Policy
 	if !opts.UnifiedLine && !opts.PreserveCoreProfileClass {
 		return s.ExportAllWithPolicy(st, asOfDay, pol)
 	}
+	if s == nil || len(s.Rules) == 0 {
+		return nil
+	}
 	pol = pol.Normalized()
 	asOf := dayPrefix(asOfDay)
 	if asOf == "" {
 		asOf = latestStateDay(s)
 	}
+	batch := newExportBatchCtx(s, st, asOf, pol, opts.PreserveCoreProfileClass)
 	keep := func(r *LedgerRule) bool {
 		return r.MergedInto == "" && r.Status != StatusRetired && strings.TrimSpace(r.EffectiveText()) != ""
 	}
 	if !opts.UnifiedLine {
-		return exportFilteredWithOptions(s, st, asOf, pol, opts.PreserveCoreProfileClass, keep)
+		return exportFilteredWithBatch(s, st, asOf, pol, opts.PreserveCoreProfileClass, batch, keep)
 	}
-	return exportRawUnifiedCarrier(s, st, asOf, pol, opts.PreserveCoreProfileClass, keep)
+	return exportRawUnifiedCarrierWithBatch(s, st, asOf, pol, opts.PreserveCoreProfileClass, batch, keep)
 }
 
 // ExportResidentWithOptions returns resident-eligible carrier items from the
@@ -176,13 +188,25 @@ func exportRawUnifiedCarrier(s *State, st *store.State, asOf string, pol Policy,
 	if s == nil || len(s.Rules) == 0 {
 		return nil
 	}
+	batch := newExportBatchCtx(s, st, asOf, pol, preserveCoreProfile)
+	return exportRawUnifiedCarrierWithBatch(s, st, asOf, pol, preserveCoreProfile, batch, keep)
+}
+
+func exportRawUnifiedCarrierWithBatch(s *State, st *store.State, asOf string, pol Policy, preserveCoreProfile bool, batch *exportBatchCtx, keep func(*LedgerRule) bool) []entry.ResidentLedgerItem {
+	if s == nil || len(s.Rules) == 0 {
+		return nil
+	}
 	rules := s.Sorted(keep)
 	if len(rules) == 0 {
 		return nil
 	}
+	if batch == nil {
+		batch = newExportBatchCtx(s, st, asOf, pol, preserveCoreProfile)
+	}
+	recallTier1 := batch.recallTier1
 	out := make([]entry.ResidentLedgerItem, 0, len(rules))
 	for _, r := range rules {
-		item := toResidentItemWithOptions(s, st, r, asOf, pol, preserveCoreProfile)
+		item := toResidentItemWithBatch(s, st, r, asOf, pol, preserveCoreProfile, batch)
 		// Preserve full raw Text, raw Exception, and raw structured Poles; keep
 		// CompactText strictly as the rule's own curated compact wording.
 		item.Text = strings.TrimSpace(r.Text)
@@ -190,7 +214,7 @@ func exportRawUnifiedCarrier(s *State, st *store.State, asOf string, pol Policy,
 			item.Text = strings.TrimSpace(r.EffectiveText())
 		}
 		item.CompactText = strings.TrimSpace(r.CompactText)
-		if exc := strings.TrimSpace(r.Exception); exc != "" || !RecallTier1Enabled() {
+		if exc := strings.TrimSpace(r.Exception); exc != "" || !recallTier1 {
 			item.Exception = exc
 		}
 		item.Poles = rawLedgerPoles(r.Poles)
@@ -366,11 +390,15 @@ type ledgerBackingProjection struct {
 }
 
 func projectLedgerBacking(r *LedgerRule, st *store.State) ledgerBackingProjection {
+	return projectLedgerBackingWith(r, st, nil)
+}
+
+func projectLedgerBackingWith(r *LedgerRule, st *store.State, batch *exportBatchCtx) ledgerBackingProjection {
 	var out ledgerBackingProjection
 	if r == nil {
 		return out
 	}
-	backing := backingEntriesForRule(r, st)
+	backing := batch.backingEntries(r, st)
 	facetCounts := make(map[string]int)
 	subjects := make([]string, 0, entryMaxSubjects)
 	seenSubjects := make(map[string]bool)

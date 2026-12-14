@@ -357,6 +357,7 @@ func (c *Curator) apply(ctx context.Context, p *store.Proposal, action string, a
 				}
 			}
 		}
+		g.BumpRev()
 	case "graph_merge":
 		b := &graph.Builder{G: c.St.MutateGraph(), Today: c.today()}
 		if err := b.Merge(ch.From, ch.Into, p.ID); err != nil {
@@ -1704,6 +1705,7 @@ func (c *Curator) forgetWithStatus(from func(ref string) bool) (removed int, sta
 					stateChanged = true
 				}
 			}
+			mg.BumpRev()
 		}
 	}
 	// The attribution checks quote the source's lines; the intersection list counted its dealings. A contact the

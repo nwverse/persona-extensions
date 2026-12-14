@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -44,6 +45,8 @@ type EntityContext struct {
 // skeletonIdx caches the 1-hop structural skeleton adjacency of a store.Graph snapshot for O(1) neighbor lookup.
 type skeletonIdx struct {
 	g          *store.Graph
+	rev        uint64
+	sealed     bool
 	nodes      int
 	assertions int
 	merges     int
@@ -62,9 +65,14 @@ type adjEdge struct {
 }
 
 var skelCache struct {
-	mu  sync.Mutex
+	mu  sync.RWMutex
 	idx *skeletonIdx
 }
+
+var (
+	skelGraphCountScans atomic.Int64
+	skelIdxBuilds       atomic.Int64
+)
 
 // ClearSkeletonCache drops the cached 1-hop skeleton graph index so old *store.Graph snapshots
 // become eligible for GC immediately when caches are invalidated.
@@ -76,13 +84,14 @@ func ClearSkeletonCache() {
 
 // SkeletonCacheRetained reports whether skelCache currently holds a cached graph snapshot pointer.
 func SkeletonCacheRetained() bool {
-	skelCache.mu.Lock()
+	skelCache.mu.RLock()
 	retained := skelCache.idx != nil && skelCache.idx.g != nil
-	skelCache.mu.Unlock()
+	skelCache.mu.RUnlock()
 	return retained
 }
 
 func graphSnapshotCounts(g *store.Graph) (nodes, assertions, merges, undone, archived int) {
+	skelGraphCountScans.Add(1)
 	nodes = len(g.Nodes)
 	assertions = len(g.Assertions)
 	merges = len(g.Merges)
@@ -92,12 +101,12 @@ func graphSnapshotCounts(g *store.Graph) (nodes, assertions, merges, undone, arc
 		}
 	}
 	for _, n := range g.Nodes {
-		if n != nil && (n.Status == "archived" || n.MergedInto != "") {
+		if n != nil && (n.Status == "archived" || n.Status == "not_entity" || n.MergedInto != "") {
 			archived++
 		}
 	}
 	for _, a := range g.Assertions {
-		if a != nil && a.Status == "archived" {
+		if a != nil && a.Status != "active" && a.Status != "candidate" {
 			archived++
 		}
 	}
@@ -109,19 +118,43 @@ func getSkeletonIdx(st *store.State) *skeletonIdx {
 		return nil
 	}
 	g := st.Graph
+	rev, sealed := g.SnapshotToken()
+	if sealed {
+		nNodes, nAsserts, nMerges := len(g.Nodes), len(g.Assertions), len(g.Merges)
+		skelCache.mu.RLock()
+		if skelCache.idx != nil && skelCache.idx.g == g &&
+			skelCache.idx.sealed && skelCache.idx.rev == rev &&
+			skelCache.idx.nodes == nNodes && skelCache.idx.assertions == nAsserts &&
+			skelCache.idx.merges == nMerges {
+			idx := skelCache.idx
+			skelCache.mu.RUnlock()
+			return idx
+		}
+		skelCache.mu.RUnlock()
+
+		skelIdxBuilds.Add(1)
+		idx := buildSkeletonIdx(g, rev, true, nNodes, nAsserts, nMerges, 0, 0)
+		skelCache.mu.Lock()
+		skelCache.idx = idx
+		skelCache.mu.Unlock()
+		return idx
+	}
+
 	nNodes, nAsserts, nMerges, nUndone, nArch := graphSnapshotCounts(g)
-	skelCache.mu.Lock()
+	skelCache.mu.RLock()
 	if skelCache.idx != nil && skelCache.idx.g == g &&
+		!skelCache.idx.sealed && skelCache.idx.rev == rev &&
 		skelCache.idx.nodes == nNodes && skelCache.idx.assertions == nAsserts &&
 		skelCache.idx.merges == nMerges && skelCache.idx.undone == nUndone &&
 		skelCache.idx.archived == nArch {
 		idx := skelCache.idx
-		skelCache.mu.Unlock()
+		skelCache.mu.RUnlock()
 		return idx
 	}
-	skelCache.mu.Unlock()
+	skelCache.mu.RUnlock()
 
-	idx := buildSkeletonIdx(g, nNodes, nAsserts, nMerges, nUndone, nArch)
+	skelIdxBuilds.Add(1)
+	idx := buildSkeletonIdx(g, rev, false, nNodes, nAsserts, nMerges, nUndone, nArch)
 	skelCache.mu.Lock()
 	skelCache.idx = idx
 	skelCache.mu.Unlock()
@@ -135,9 +168,11 @@ func isActiveGraphNode(n *store.Node) bool {
 	return !graph.IsDisallowedNodeType(n.Type)
 }
 
-func buildSkeletonIdx(g *store.Graph, nNodes, nAsserts, nMerges, nUndone, nArch int) *skeletonIdx {
+func buildSkeletonIdx(g *store.Graph, rev uint64, sealed bool, nNodes, nAsserts, nMerges, nUndone, nArch int) *skeletonIdx {
 	idx := &skeletonIdx{
 		g:          g,
+		rev:        rev,
+		sealed:     sealed,
 		nodes:      nNodes,
 		assertions: nAsserts,
 		merges:     nMerges,
@@ -257,6 +292,30 @@ func graphNodeName(g *store.Graph, id string) string {
 	return ""
 }
 
+// SkeletonLookup holds a snapshot-scoped handle to the resolved 1-hop skeleton index so batch
+// callers (such as a single memory.entries page loop) resolve getSkeletonIdx at most once per page.
+type SkeletonLookup struct {
+	idx *skeletonIdx
+}
+
+// NewSkeletonLookup resolves and pins the 1-hop skeleton index for st once.
+func NewSkeletonLookup(st *store.State) *SkeletonLookup {
+	idx := getSkeletonIdx(st)
+	if idx == nil {
+		return nil
+	}
+	return &SkeletonLookup{idx: idx}
+}
+
+// Neighbors returns up to limit distinct 1-hop structural skeleton neighbor display names
+// for entityNames, matching SkeletonNeighbors without re-validating st.Graph.
+func (l *SkeletonLookup) Neighbors(entityNames []string, limit int) []string {
+	if l == nil || l.idx == nil || limit <= 0 || len(entityNames) == 0 {
+		return nil
+	}
+	return skeletonNeighborsFromIdx(l.idx, entityNames, limit)
+}
+
 // SkeletonNeighbors returns up to limit distinct 1-hop structural skeleton neighbor display names
 // for the given entity names using st.Graph, sorted lexicographically before truncation for full determinism.
 // Used by memsrc.Subjects to index entity-anchored rules.
@@ -268,19 +327,30 @@ func SkeletonNeighbors(st *store.State, entityNames []string, limit int) []strin
 	if idx == nil {
 		return nil
 	}
-	selfNorm := map[string]bool{}
-	for _, name := range entityNames {
-		if q := graph.NormKey(name, ""); q != "" {
-			selfNorm[q] = true
-		}
-	}
-	seen := map[string]string{}
+	return skeletonNeighborsFromIdx(idx, entityNames, limit)
+}
+
+func skeletonNeighborsFromIdx(idx *skeletonIdx, entityNames []string, limit int) []string {
+	var selfNorm map[string]bool
+	var seen map[string]string
 	for _, name := range entityNames {
 		q := graph.NormKey(name, "")
 		if q == "" || isGenericOrHexEntity(q) {
 			continue
 		}
-		for _, id := range idx.byNorm[q] {
+		ids := idx.byNorm[q]
+		if len(ids) == 0 {
+			continue
+		}
+		if selfNorm == nil {
+			selfNorm = make(map[string]bool, len(entityNames))
+			for _, sn := range entityNames {
+				if sq := graph.NormKey(sn, ""); sq != "" {
+					selfNorm[sq] = true
+				}
+			}
+		}
+		for _, id := range ids {
 			for _, ae := range idx.adj[id] {
 				if ae.otherID == "me" || ae.otherName == "" || ae.otherName == "用户" {
 					continue
@@ -288,6 +358,9 @@ func SkeletonNeighbors(st *store.State, entityNames []string, limit int) []strin
 				oq := graph.NormKey(ae.otherName, "")
 				if oq == "" || isGenericOrHexEntity(oq) || selfNorm[oq] {
 					continue
+				}
+				if seen == nil {
+					seen = make(map[string]string)
 				}
 				if prev, ok := seen[oq]; !ok || ae.otherName < prev {
 					seen[oq] = ae.otherName

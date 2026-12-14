@@ -484,6 +484,14 @@ type State struct {
 	// They are never serialized and never affect returned entries.
 	ColdLookupHook func(id string) `json:"-"`
 	ColdScanHook   func()          `json:"-"`
+
+	// readOnlyProjection is set on immutable CoW snapshots returned by Store.ReadProjection.
+	readOnlyProjection bool
+}
+
+// IsProjection reports whether s is an immutable CoW snapshot returned by Store.ReadProjection.
+func (s *State) IsProjection() bool {
+	return s != nil && s.readOnlyProjection
 }
 
 // AttachQuoteSidecar attaches a read-only QuoteSidecar at path to s (used by offline loaders so QuoteOf resolves

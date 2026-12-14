@@ -279,6 +279,10 @@ func (s *Store) PublishedGen() uint64 {
 func (s *Store) ReadProjection(now time.Time) *State {
 	s.publishedGen++
 	out := s.S.ReadProjection(now)
+	out.readOnlyProjection = true
+	if out.Graph != nil {
+		out.Graph.SealSnapshot()
+	}
 	// When v3 Items live in items-v3.json sidecar, never pin transiently loaded Items into Live.snap.
 	if s.HasItemsSidecar() {
 		out.Items = map[string]*Item{}
@@ -332,6 +336,7 @@ func (s *Store) MutateGraph() *Graph {
 	if s.S.Graph == nil {
 		s.S.Graph = &Graph{}
 		s.S.Graph.init()
+		s.S.Graph.BumpRev()
 		if s.publishedGen > 0 {
 			s.graphGen = s.publishedGen + 1
 		}
@@ -339,9 +344,11 @@ func (s *Store) MutateGraph() *Graph {
 	}
 	if s.publishedGen == 0 || s.graphGen > s.publishedGen {
 		s.S.Graph.init()
+		s.S.Graph.BumpRev()
 		return s.S.Graph
 	}
 	s.S.Graph = cloneGraph(s.S.Graph)
+	s.S.Graph.BumpRev()
 	s.graphGen = s.publishedGen + 1
 	return s.S.Graph
 }
