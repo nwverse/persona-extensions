@@ -91,9 +91,9 @@ func TestColdClaimsSummaryRetierFullAndStreaming(t *testing.T) {
 	coldLegacyLeaf := makeSynthColdClaimEntry(t, "synth-leaf-legacy", entry.Dormant, oldDay, "project-cedar", "Synthetic legacy leaf prose", false)
 	coldLegacyLeaf.MemoryClass = entry.ClassCoreProfile
 
-	// 3. Cold leaf whose LegacyClaims freeze is refused due to out-of-domain date -> ColdClaimFallback.
+	// 3. Cold leaf whose LegacyClaims freeze is refused due to non-ISO date -> ColdClaimFallback.
 	coldFallbackLeaf := makeSynthColdClaimEntry(t, "synth-leaf-fallback", entry.Dormant, oldDay, "project-birch", "Synthetic fallback leaf prose", false)
-	coldFallbackLeaf.Vt = &entry.ValidTime{F: "1999-01-01", T: "2026-12-31"}
+	coldFallbackLeaf.Vt = &entry.ValidTime{F: "Q3-2026", T: "2026-12-31"}
 
 	// 4. Nested cold containers depth 2..6 + depth 7 leaf (beyond ColdClaimsMaxDepth=6) + cold->hot pointer.
 	hotTargetLeaf := makeSynthColdClaimEntry(t, "synth-hot-leaf-in-cold", entry.Stable, asOf, "project-maple", "Hot leaf reached through cold container", true)
@@ -258,7 +258,7 @@ func TestColdClaimsSummaryRetierFullAndStreaming(t *testing.T) {
 		Members: []string{coldMergedToCold.ID, coldDepth2.ID},
 		First: asOf, Last: asOf, Count: 2,
 	})
-	if err := reopened.Retier(asOf); err != nil {
+	if err := reopened.RetierStreaming(asOf); err != nil {
 		t.Fatalf("streaming Retier: %v", err)
 	}
 	reopened.Unlock()

@@ -86,7 +86,7 @@ func buildSyntheticTieredClaimsState(t *testing.T) (dir string, asOf string, cor
 	leafLegacy := makeLeaf("synth-cc-leaf-legacy", entry.Dormant, oldDay, "project-cedar", "Synthetic cedar legacy cold leaf", false)
 	leafLegacy.MemoryClass = entry.ClassCoreProfile
 	leafFallback := makeLeaf("synth-cc-leaf-fb", entry.Dormant, oldDay, "project-birch", "Synthetic birch fallback leaf", false)
-	leafFallback.Vt = &entry.ValidTime{F: "1998-05-01", T: "2026-12-31"}
+	leafFallback.Vt = &entry.ValidTime{F: "Q3-2026", T: "2026-12-31"}
 	leafTime := makeLeaf("synth-cc-leaf-time", entry.Dormant, oldDay, "project-maple", "Synthetic time bounded leaf", false)
 	leafTime.Vt = &entry.ValidTime{F: "2026-08-01", T: "2026-12-20"}
 
