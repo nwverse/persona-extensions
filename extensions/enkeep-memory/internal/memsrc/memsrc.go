@@ -1602,7 +1602,9 @@ func enrichUserOwnedSubjects(body string, add func(string)) {
 	lowBody := body
 	for i := 0; i < len(body); i++ {
 		c := body[i]
-		if (c >= 'A' && c <= 'Z') || (c == 0xe2 && i+2 < len(body) && body[i+1] == 0x84 && body[i+2] == 0xaa) {
+		if (c >= 'A' && c <= 'Z') ||
+			(c == 0xc4 && i+1 < len(body) && body[i+1] == 0xb0) || // U+0130 'İ' -> 'i'
+			(c == 0xe2 && i+2 < len(body) && body[i+1] == 0x84 && body[i+2] == 0xaa) { // U+212A 'K' -> 'k'
 			lowBody = strings.ToLower(body)
 			break
 		}

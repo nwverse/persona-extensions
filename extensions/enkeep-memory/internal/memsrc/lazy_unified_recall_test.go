@@ -306,3 +306,133 @@ func TestLazyUnifiedRecall_ZeroNonPage1FormatLineAndByteExactParity(t *testing.T
 	}
 	wg.Wait()
 }
+
+// TestLazyUnifiedRecall_FullWidthStandingTagParity verifies that entries prefixed
+// with full-width standing tags stripped by StripStandingTag (including degenerate
+// cases whose stripped body has an empty BodyKey) never bypass FormatLine via
+// isFastPlainUnifiedRecall and match the eager FormatLine path byte-for-byte.
+func TestLazyUnifiedRecall_FullWidthStandingTagParity(t *testing.T) {
+	t.Cleanup(ClearPagePoolCache)
+	const asOf = "2026-12-14"
+
+	cases := []struct {
+		id         string
+		text       string
+		wantDrop   bool
+		wantSubstr string
+	}{
+		{id: "synth-fw-drop-punct", text: "【硬】---", wantDrop: true},
+		{id: "synth-fw-drop-nested", text: "【硬】[硬]", wantDrop: true},
+		{id: "synth-fw-drop-boundary", text: "【边界】...", wantDrop: true},
+		{id: "synth-fw-keep-boundary", text: "【边界】Always check synthetic checksums", wantDrop: false, wantSubstr: "Always check synthetic checksums"},
+		{id: "synth-fw-keep-guardrail", text: "【护栏】Synthetic guardrail boundary", wantDrop: false, wantSubstr: "Synthetic guardrail boundary"},
+		{id: "synth-fw-keep-profile", text: "【画像】Synthetic profile cue", wantDrop: false, wantSubstr: "Synthetic profile cue"},
+		{id: "synth-fw-keep-principle", text: "【原则】Synthetic workflow principle", wantDrop: false, wantSubstr: "Synthetic workflow principle"},
+		{id: "synth-fw-keep-hard", text: "【硬】Synthetic hard guideline", wantDrop: false, wantSubstr: "Synthetic hard guideline"},
+	}
+
+	st := &store.State{
+		Entries: make(map[string]*entry.Entry, len(cases)),
+		Exits:   &entry.Exits{},
+	}
+	items := make([]compactItem, 0, len(cases))
+	for _, tc := range cases {
+		ev := []entry.Evidence{{
+			Source:       entry.SrcAssistant,
+			Ref:          "chats/" + tc.id,
+			Day:          "2026-12-01",
+			Who:          entry.WhoSelf,
+			Role:         "user",
+			SessionClass: entry.SessionDirectHuman,
+			Authority:    entry.AuthDirectSelfStatement,
+		}}
+		cl := entry.NewClaims()
+		obs, err := entry.NewClaimObs(
+			entry.ClaimKey{Ss: entry.ClaimDefaulted},
+			"", "", "chats/"+tc.id, "2026-12-01", false,
+			[]entry.ClaimCoord{{S: entry.SrcAssistant, Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cl.Observe(obs); err != nil {
+			t.Fatal(err)
+		}
+		cl.SetSeen(ev)
+		e := &entry.Entry{
+			ID:       tc.id,
+			Facet:    entry.Workflow,
+			Kind:     entry.KindRule,
+			Grain:    entry.Action,
+			Status:   entry.Stable,
+			Origin:   entry.Behavior,
+			Text:     tc.text,
+			First:    "2026-12-01",
+			Last:     asOf,
+			Count:    2,
+			Evidence: ev,
+			Claims:   cl,
+		}
+		st.Entries[tc.id] = e
+		items = append(items, compactItem{e: e, flags: compactActive})
+	}
+
+	src := &exitline.ClaimsSource{
+		Mode:              exitline.ClaimsReadOn,
+		Lookup:            store.EntryLookup(st),
+		HotLookup:         store.HotEntryLookup(st),
+		CorrectionsLoaded: true,
+	}
+	wireOpts := &WireFoldOptions{
+		Now:           asOf,
+		HubReincluded: true,
+		Source:        src,
+		UnifiedLine:   true,
+	}
+	uOpts := recallUnifiedLineOptions(asOf, nil)
+	uOpts.SuppressUnstatedTail = true
+
+	// Verify isFastPlainUnifiedRecall rejects every full-width standing tag prefix.
+	rawFold := settle.WireApplicability{Where: settle.WireWhere{Mode: settle.WireModeUnstated}}
+	for _, ci := range items {
+		rr := exitline.ReadingFromEntriesResolved(src, ci.e.ID, []*entry.Entry{ci.e}, settle.ClaimsContext{ID: ci.e.ID})
+		if isFastPlainUnifiedRecall(ci.e, rr, &rawFold, uOpts, false, true, true, true) {
+			t.Fatalf("isFastPlainUnifiedRecall(%q) = true, want false", ci.e.Text)
+		}
+	}
+
+	lazyWire, lazyMeta := buildWireAndUnifiedRecallState(st, nil, items, len(items), nil, wireOpts, true, uOpts, src, true)
+	eagerWire := buildWirePoolState(st, nil, items, len(items), nil, *wireOpts)
+	eagerMeta := buildUnifiedRecallMeta(items, nil, eagerWire, uOpts, src, true)
+
+	for i, tc := range cases {
+		ci := items[i]
+		gotEnt, gotOK := entryOfCompactUnifiedFromMetaAt(st, ci, i, lazyMeta)
+		if gotOK {
+			gotEnt, gotOK = applyWirePoolStateAt(gotEnt, lazyWire, i, true)
+		}
+		wantEnt, wantOK := entryOfCompactUnifiedFromMetaAt(st, ci, i, eagerMeta)
+		if wantOK {
+			wantEnt, wantOK = applyWirePoolStateAt(wantEnt, eagerWire, i, true)
+		}
+		if gotOK != wantOK {
+			t.Fatalf("case %s (%q): lazy ok=%v, eager ok=%v", tc.id, tc.text, gotOK, wantOK)
+		}
+		if tc.wantDrop && gotOK {
+			t.Fatalf("case %s (%q): expected drop, got emitted entry %+v", tc.id, tc.text, gotEnt)
+		}
+		if !tc.wantDrop && !gotOK {
+			t.Fatalf("case %s (%q): expected emit, got dropped", tc.id, tc.text)
+		}
+		if gotOK {
+			gb, _ := json.Marshal(gotEnt)
+			wb, _ := json.Marshal(wantEnt)
+			if !bytes.Equal(gb, wb) {
+				t.Fatalf("case %s (%q) byte mismatch:\ngot:  %s\nwant: %s", tc.id, tc.text, gb, wb)
+			}
+			if tc.wantSubstr != "" && !bytes.Contains(gb, []byte(tc.wantSubstr)) {
+				t.Fatalf("case %s (%q) missing %q in %s", tc.id, tc.text, tc.wantSubstr, gb)
+			}
+		}
+	}
+}

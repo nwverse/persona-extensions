@@ -671,7 +671,11 @@ type cachedSourceContextDigest struct {
 //
 // Contract (matching settle.BoundStringSet): callers must not mutate large
 // (> 16 elements) slices or maps such as KnownProjects in place while a
-// ClaimsReadCache is active; assign a new slice/map or call Clear instead.
+// ClaimsReadCache is active, nor mutate elements of returned Reading.Groups
+// or Corrections slices in place (clone the slice before modifying, or call
+// Clear). Fold digest caching keys on typed slice-element pointers plus strong
+// slice references, length, and boundary element digests under this read-only
+// pass contract.
 type ClaimsReadCache struct {
 	mu             sync.Mutex
 	maxEntries     int
@@ -1907,6 +1911,14 @@ func mergeMainSpacesForClaims(base settle.ClaimsContext, src *ClaimsSource) ([]s
 	return norm, settle.BindMainSpaceNameSet(norm)
 }
 
+// ReadingFromEntriesResolved computes (or retrieves from src.ReadCache) the
+// resolved claims reading and corrections for entries under src.
+//
+// Pass-scoped read-only contract: when src.ReadCache is active, callers must
+// treat elements of the returned Reading.Groups and Corrections slices as
+// immutable for the lifetime of the pass (clone a slice before mutating any
+// element in place) so cached fold digests stay exact without re-hashing every
+// group on repeated FoldForWire calls.
 func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) ResolvedReading {
 	if src != nil && src.ReadCache != nil && src.EffectiveMode() == ClaimsReadOn {
 		rc := src.ReadCache

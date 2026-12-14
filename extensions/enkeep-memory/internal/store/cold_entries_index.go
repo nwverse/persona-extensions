@@ -51,7 +51,7 @@ func writeColdEntriesIndex(w io.Writer, recs []coldEntriesIndexRecord) error {
 	needSort := false
 	for i := range recs {
 		r := recs[i]
-		if r.id == "" || len(r.id) > 0xFFFF || r.entryLen <= 0 || r.entryOff < 0 || r.evLen < 0 || r.evOff < 0 {
+		if r.id == "" || len(r.id) > 0xFFFF || r.entryLen <= 0 || r.entryLen > coldSegMaxLine || r.entryOff < 0 || r.evLen < 0 || r.evLen > coldSegMaxLine || r.evOff < 0 {
 			continue
 		}
 		if len(clean) > 0 && r.id < clean[len(clean)-1].id {
@@ -182,6 +182,7 @@ func (c *segColdStore) openSparseEntriesIndex() (*os.File, []coldIndexBlock, err
 	}
 	ver := binary.LittleEndian.Uint16(hdr[4:6])
 	blkSize := binary.LittleEndian.Uint16(hdr[6:8])
+	recordCount := binary.LittleEndian.Uint32(hdr[8:12])
 	blockCount := binary.LittleEndian.Uint32(hdr[12:16])
 	if ver != coldEntriesIndexVersion || blkSize == 0 {
 		_ = f.Close()
@@ -199,17 +200,21 @@ func (c *segColdStore) openSparseEntriesIndex() (*os.File, []coldIndexBlock, err
 	}
 	dirOff := int64(binary.LittleEndian.Uint64(footer[0:8]))
 	dirLen := binary.LittleEndian.Uint32(footer[8:12])
-	if dirOff < coldEntriesIndexHeaderSize || dirLen > coldSegMaxLine || dirOff+int64(dirLen)+coldEntriesIndexFooterSize != fileSize {
+	if dirOff < coldEntriesIndexHeaderSize || dirOff > fileSize-coldEntriesIndexFooterSize || dirLen > coldSegMaxLine || int64(dirLen) != fileSize-coldEntriesIndexFooterSize-dirOff {
 		_ = f.Close()
 		return nil, nil, errors.New("cold tier: corrupt entries_index directory bounds")
 	}
 
 	if blockCount == 0 {
-		if dirLen != 0 {
+		if dirLen != 0 || recordCount != 0 || dirOff != coldEntriesIndexHeaderSize {
 			_ = f.Close()
-			return nil, nil, errors.New("cold tier: non-empty directory for zero blocks")
+			return nil, nil, errors.New("cold tier: inconsistent empty entries_index header/footer")
 		}
 		return f, nil, nil
+	}
+	if recordCount == 0 {
+		_ = f.Close()
+		return nil, nil, errors.New("cold tier: zero record count for non-empty entries_index")
 	}
 
 	rawDir := make([]byte, dirLen)
@@ -233,7 +238,7 @@ func (c *segColdStore) openSparseEntriesIndex() (*os.File, []coldIndexBlock, err
 			_ = f.Close()
 			return nil, nil, errors.New("cold tier: truncated entries_index directory key")
 		}
-		if bOff < coldEntriesIndexHeaderSize || bLen == 0 || bLen > coldSegMaxLine || bOff+int64(bLen) > dirOff {
+		if bOff < coldEntriesIndexHeaderSize || bOff > dirOff || bLen == 0 || bLen > coldSegMaxLine || int64(bLen) > dirOff-bOff {
 			_ = f.Close()
 			return nil, nil, errors.New("cold tier: invalid entries_index block range")
 		}
@@ -383,6 +388,8 @@ func (c *segColdStore) hasValidEntriesIndex() bool {
 		binary.LittleEndian.Uint16(hdr[6:8]) == 0 {
 		return false
 	}
+	recordCount := binary.LittleEndian.Uint32(hdr[8:12])
+	blockCount := binary.LittleEndian.Uint32(hdr[12:16])
 	var footer [coldEntriesIndexFooterSize]byte
 	if n, err := f.ReadAt(footer[:], fileSize-coldEntriesIndexFooterSize); err != nil || n != len(footer) {
 		return false
@@ -392,7 +399,13 @@ func (c *segColdStore) hasValidEntriesIndex() bool {
 	}
 	dirOff := int64(binary.LittleEndian.Uint64(footer[0:8]))
 	dirLen := binary.LittleEndian.Uint32(footer[8:12])
-	return dirOff >= coldEntriesIndexHeaderSize && dirLen <= coldSegMaxLine && dirOff+int64(dirLen)+coldEntriesIndexFooterSize == fileSize
+	if dirOff < coldEntriesIndexHeaderSize || dirOff > fileSize-coldEntriesIndexFooterSize || dirLen > coldSegMaxLine || int64(dirLen) != fileSize-coldEntriesIndexFooterSize-dirOff {
+		return false
+	}
+	if blockCount == 0 {
+		return dirLen == 0 && recordCount == 0 && dirOff == coldEntriesIndexHeaderSize
+	}
+	return recordCount > 0
 }
 
 // lookupEntrySparse resolves one cold entry (with evidence when present) using

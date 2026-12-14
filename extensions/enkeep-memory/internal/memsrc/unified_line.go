@@ -1103,7 +1103,7 @@ func isFastPlainUnifiedRecall(
 		// Already guaranteed len(LimitedTo) == 0 for every group above.
 	}
 	rawLine := recall.Head(e)
-	if len(rawLine) == 0 || rawLine[0] == '[' {
+	if len(rawLine) == 0 || rawLine[0] == '[' || StripStandingTag(rawLine) != rawLine {
 		return false
 	}
 	if opts.MaxBytes > 0 && len(rawLine) > opts.MaxBytes {

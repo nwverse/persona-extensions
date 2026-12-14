@@ -236,6 +236,7 @@ func TestEnrichUserOwnedSubjectsParityWithRegex(t *testing.T) {
 		"Plan Mode 开工后评审分歧并记录独立判断，禁止泄露 token 密钥",
 		"Pure Chinese text without ASCII identifiers: 仅检查中文匹配与标点",
 		"__leading_under -dash-start .dot.start x1 x12 a.b a_b_c THE And FoR",
+		"conversat\u0130on_send and to\u212Aen trigger unicode lowercase cues",
 	}
 	for _, s := range samples {
 		var got []string

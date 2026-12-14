@@ -292,6 +292,13 @@ func (c *segColdStore) LookupEntry(id string) (*entry.Entry, bool, error) {
 	if e, found, usedSparse, err := c.lookupEntrySparse(id); usedSparse {
 		return e, found, err
 	}
+	return c.lookupEntryFullScan(id)
+}
+
+func (c *segColdStore) lookupEntryFullScan(id string) (*entry.Entry, bool, error) {
+	if c == nil || id == "" {
+		return nil, false, nil
+	}
 	prefix := []byte(`{"id":` + jsonString(id) + `,`)
 	var found *entry.Entry
 	err := c.streamSegment(coldKindEntries, false, func(line []byte) error {
@@ -881,7 +888,23 @@ func (s *State) ColdEntryByID(id string) *entry.Entry {
 	if s.ColdLookupHook != nil {
 		s.ColdLookupHook(id)
 	}
-	if s.ColdScanHook != nil && !s.HasColdEntriesIndex() {
+	if cs, ok := s.coldStore.(*segColdStore); ok && cs != nil {
+		if e, found, usedSparse, err := cs.lookupEntrySparse(id); usedSparse {
+			if err != nil || !found {
+				return nil
+			}
+			return e
+		}
+		if s.ColdScanHook != nil {
+			s.ColdScanHook()
+		}
+		e, found, err := cs.lookupEntryFullScan(id)
+		if err != nil || !found {
+			return nil
+		}
+		return e
+	}
+	if s.ColdScanHook != nil {
 		s.ColdScanHook()
 	}
 	e, ok, err := s.coldStore.LookupEntry(id)

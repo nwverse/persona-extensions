@@ -1,8 +1,11 @@
 package store
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -278,5 +281,156 @@ func TestBackfillColdClaims_BuildsMissingColdEntriesIndexIdempotently(t *testing
 	}
 	if scans.Load() != 0 {
 		t.Fatalf("expected 0 ColdScanHook calls after index backfill, got %d", scans.Load())
+	}
+}
+
+func TestColdEntriesSparseIndex_CorruptOverflowAndRecordCountFallback(t *testing.T) {
+	t.Setenv("ENKEEP_COLD_TIER", "on")
+	const asOf = "2026-12-15"
+
+	coldEntries := make([]*entry.Entry, 0, 8)
+	for i := 0; i < 8; i++ {
+		id := fmt.Sprintf("synth-corrupt-%03d", i)
+		coldEntries = append(coldEntries, &entry.Entry{
+			ID:     id,
+			Facet:  entry.Workflow,
+			Kind:   entry.KindRule,
+			Grain:  entry.Action,
+			Status: entry.Dormant,
+			Origin: entry.Behavior,
+			Text:   fmt.Sprintf("Synthetic corrupt fallback rule %03d", i),
+			First:  "2026-07-01",
+			Last:   "2026-07-05",
+			Count:  1,
+		})
+	}
+	st := makeColdBatchFixture(t, coldEntries, []*entry.Entry{{
+		ID: "synth-corrupt-hot", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic hot anchor",
+		First: "2026-12-01", Last: asOf, Count: 2,
+	}})
+
+	cs := st.S.coldStore.(*segColdStore)
+	seg := cs.man.segment(coldKindEntriesIndex)
+	if seg == nil {
+		t.Fatal("expected entries_index segment in manifest")
+	}
+	idxPath := cs.path(seg)
+	origBytes, err := os.ReadFile(idxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirOff := int64(binary.LittleEndian.Uint64(origBytes[len(origBytes)-coldEntriesIndexFooterSize : len(origBytes)-coldEntriesIndexFooterSize+8]))
+
+	var scans atomic.Int64
+	st.S.ColdScanHook = func() { scans.Add(1) }
+
+	// Case 1: Valid header/footer, but directory block offset overflows int64 when added to bLen.
+	overflowBytes := append([]byte(nil), origBytes...)
+	binary.LittleEndian.PutUint64(overflowBytes[dirOff:dirOff+8], uint64(math.MaxInt64-10))
+	binary.LittleEndian.PutUint32(overflowBytes[dirOff+8:dirOff+12], 100)
+	if err := os.WriteFile(idxPath, overflowBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := cs.openSparseEntriesIndex(); err == nil {
+		t.Fatal("expected openSparseEntriesIndex to reject int64-overflowing block range")
+	}
+	batch1 := st.S.NewColdEntryBatchLookup()
+	if got := batch1.Lookup("synth-corrupt-003"); got == nil || got.ID != "synth-corrupt-003" {
+		batch1.Close()
+		t.Fatalf("batch fallback lookup after bOff overflow failed: %+v", got)
+	}
+	batch1.Close()
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("batch fallback ColdScanHook = %d, want 1", got)
+	}
+	// ColdEntryByID must also fall back cleanly AND record the scan via ColdScanHook
+	// even though header/footer magic remained intact.
+	if got := st.S.ColdEntryByID("synth-corrupt-005"); got == nil || got.ID != "synth-corrupt-005" {
+		t.Fatalf("ColdEntryByID fallback lookup after directory corruption failed: %+v", got)
+	}
+	if got := scans.Load(); got != 2 {
+		t.Fatalf("ColdEntryByID fallback ColdScanHook total = %d, want 2", got)
+	}
+
+	// Case 2: blockCount > 0 with recordCount == 0 in header.
+	zeroRecBytes := append([]byte(nil), origBytes...)
+	binary.LittleEndian.PutUint32(zeroRecBytes[8:12], 0)
+	if err := os.WriteFile(idxPath, zeroRecBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st.S.HasColdEntriesIndex() {
+		t.Fatal("expected HasColdEntriesIndex=false when blockCount>0 and recordCount==0")
+	}
+	if _, _, err := cs.openSparseEntriesIndex(); err == nil {
+		t.Fatal("expected openSparseEntriesIndex to reject blockCount>0 with recordCount==0")
+	}
+	scans.Store(0)
+	batch2 := st.S.NewColdEntryBatchLookup()
+	if got := batch2.Lookup("synth-corrupt-001"); got == nil || got.ID != "synth-corrupt-001" {
+		batch2.Close()
+		t.Fatalf("batch fallback lookup after zero recordCount failed: %+v", got)
+	}
+	batch2.Close()
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("zero recordCount fallback ColdScanHook = %d, want 1", got)
+	}
+
+	// Case 3: blockCount == 0 and dirLen == 0, but recordCount != 0 (32-byte empty shell).
+	origSegBytes := seg.Bytes
+	t.Cleanup(func() { seg.Bytes = origSegBytes })
+
+	emptyBadRec := make([]byte, coldEntriesIndexHeaderSize+coldEntriesIndexFooterSize)
+	copy(emptyBadRec[0:4], coldEntriesIndexMagic)
+	binary.LittleEndian.PutUint16(emptyBadRec[4:6], coldEntriesIndexVersion)
+	binary.LittleEndian.PutUint16(emptyBadRec[6:8], coldEntriesIndexBlockTarget)
+	binary.LittleEndian.PutUint32(emptyBadRec[8:12], 5) // inconsistent non-zero recordCount
+	binary.LittleEndian.PutUint32(emptyBadRec[12:16], 0)
+	binary.LittleEndian.PutUint64(emptyBadRec[16:24], uint64(coldEntriesIndexHeaderSize))
+	binary.LittleEndian.PutUint32(emptyBadRec[24:28], 0)
+	copy(emptyBadRec[28:32], coldEntriesIndexMagic)
+	seg.Bytes = int64(len(emptyBadRec))
+	if err := os.WriteFile(idxPath, emptyBadRec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st.S.HasColdEntriesIndex() {
+		t.Fatal("expected HasColdEntriesIndex=false for blockCount==0 with recordCount!=0")
+	}
+	if _, _, err := cs.openSparseEntriesIndex(); err == nil {
+		t.Fatal("expected openSparseEntriesIndex to reject blockCount==0 with recordCount!=0")
+	}
+
+	// Case 4: blockCount == 0, dirLen == 0, recordCount == 0, but dirOff != coldEntriesIndexHeaderSize.
+	emptyBadOff := make([]byte, coldEntriesIndexHeaderSize+16+coldEntriesIndexFooterSize)
+	copy(emptyBadOff[0:4], coldEntriesIndexMagic)
+	binary.LittleEndian.PutUint16(emptyBadOff[4:6], coldEntriesIndexVersion)
+	binary.LittleEndian.PutUint16(emptyBadOff[6:8], coldEntriesIndexBlockTarget)
+	binary.LittleEndian.PutUint32(emptyBadOff[8:12], 0)
+	binary.LittleEndian.PutUint32(emptyBadOff[12:16], 0)
+	binary.LittleEndian.PutUint64(emptyBadOff[32:40], uint64(coldEntriesIndexHeaderSize+16))
+	binary.LittleEndian.PutUint32(emptyBadOff[40:44], 0)
+	copy(emptyBadOff[44:48], coldEntriesIndexMagic)
+	seg.Bytes = int64(len(emptyBadOff))
+	if err := os.WriteFile(idxPath, emptyBadOff, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st.S.HasColdEntriesIndex() {
+		t.Fatal("expected HasColdEntriesIndex=false for blockCount==0 with dirOff!=headerSize")
+	}
+	if _, _, err := cs.openSparseEntriesIndex(); err == nil {
+		t.Fatal("expected openSparseEntriesIndex to reject blockCount==0 with dirOff!=headerSize")
+	}
+
+	// Case 5: writeColdEntriesIndex skips oversized entry/evidence lengths (> coldSegMaxLine).
+	var buf bytes.Buffer
+	if err := writeColdEntriesIndex(&buf, []coldEntriesIndexRecord{
+		{id: "synth-too-big-entry", entryOff: 0, entryLen: coldSegMaxLine + 1},
+		{id: "synth-too-big-ev", entryOff: 0, entryLen: 32, evOff: 0, evLen: coldSegMaxLine + 1},
+		{id: "synth-valid-rec", entryOff: 0, entryLen: 64, evOff: 0, evLen: 16},
+	}); err != nil {
+		t.Fatalf("writeColdEntriesIndex failed: %v", err)
+	}
+	if gotCount := binary.LittleEndian.Uint32(buf.Bytes()[8:12]); gotCount != 1 {
+		t.Fatalf("writeColdEntriesIndex recordCount = %d, want 1 (oversized lengths skipped)", gotCount)
 	}
 }
