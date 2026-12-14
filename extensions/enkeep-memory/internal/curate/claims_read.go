@@ -41,6 +41,7 @@ func BuildClaimsSource(
 	return &exitline.ClaimsSource{
 		Mode:              ClaimsReadOn,
 		Lookup:            store.EntryLookup(st),
+		LookupUncached:    st != nil,
 		Corrections:       corrLog,
 		CorrectionIndex:   corrIdx,
 		CorrectionsLoaded: corrLoaded,
@@ -273,6 +274,7 @@ func AuditClaimsState(st *store.State, corrLog []settle.ApplicabilityLogEvent, o
 		readCache := exitline.NewClaimsReadCache(0)
 		defer readCache.Clear()
 		src.Lookup = lookupCache.Func()
+		src.LookupUncached = false
 		src.ReadCache = readCache
 	}
 	ids := sortedKeys(st.Entries)

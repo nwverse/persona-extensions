@@ -848,6 +848,7 @@ func (a *app) withdraw(ctx context.Context) {
 		projects = sub.Exits.Projects
 	}
 	claimsIn := a.claimsInputForWithdrawal(&sub, s)
+	defer attachScopedClaimsCaches(&sub, &claimsIn)()
 	rep, err := exits.Compile(ctx, &sub, exits.Options{Dir: c.St.Dir, Lang: lang, Loc: c.Loc, Hub: c.Hub, Run: "page", Projects: projects,
 		ClaimsSource: claimsIn.Source, ClaimsBase: claimsIn.Base,
 		Event: func(ev entry.Event) { _ = c.St.AppendEvents(ev) }, MutateEntry: localMut, Logf: a.logf})

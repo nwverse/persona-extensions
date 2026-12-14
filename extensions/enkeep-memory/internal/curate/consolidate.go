@@ -1209,6 +1209,7 @@ func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]
 		readCache = exitline.NewClaimsReadCache(0)
 		defer readCache.Clear()
 		claimsSrcOn.Lookup = lookupCache.Func()
+		claimsSrcOn.LookupUncached = false
 		claimsSrcOn.ReadCache = readCache
 	}
 	c.noteApplicabilityMergeCoercion(run)

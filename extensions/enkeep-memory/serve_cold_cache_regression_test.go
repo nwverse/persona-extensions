@@ -9,13 +9,16 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 func openSyntheticColdState(t *testing.T, count int, asOf string) (*store.Store, string) {
 	t.Helper()
+	t.Cleanup(memsrc.ClearPagePoolCache)
 	dir := t.TempDir()
 	stFile, err := store.Open(dir)
 	if err != nil {
@@ -101,6 +104,10 @@ func TestAttachScopedClaimsCachesLifecycleAndIdempotence(t *testing.T) {
 		cleanupOuter()
 		t.Fatal("expected LookupUncached=false and non-nil ReadCache after attachScopedClaimsCaches")
 	}
+	if refs := store.ScopedEntryLookupLeaseRefs(reopened.S); refs != 1 {
+		cleanupOuter()
+		t.Fatalf("ScopedEntryLookupLeaseRefs = %d, want 1", refs)
+	}
 
 	// Second call must be a no-op reusing the same cached ClaimsSource.
 	cachedSrc := claimsIn.Source
@@ -130,6 +137,9 @@ func TestAttachScopedClaimsCachesLifecycleAndIdempotence(t *testing.T) {
 	cleanupInner()
 	cleanupOuter()
 
+	if refs := store.ScopedEntryLookupLeaseRefs(reopened.S); refs != 0 {
+		t.Fatalf("ScopedEntryLookupLeaseRefs after cleanup = %d, want 0", refs)
+	}
 	if claimsIn.Source != origSrc {
 		t.Fatal("expected cleanup to restore original ClaimsSource")
 	}
@@ -168,24 +178,29 @@ func TestServeMemoryPageColdCacheBoundedScansAndConcurrency(t *testing.T) {
 		wire.HubCapabilityMemoryApplicabilityReincluded,
 	})
 	a.c.Publish()
-
-	params := memsrc.Params{
-		Contribution:  memorySourceID,
-		Limit:         50,
-		ResidentBytes: memsrc.ApplicabilityMaxResidentBytes,
-		AsOfDay:       asOf,
+	snap := a.c.Live.Snapshot()
+	if snap == nil || snap.State == nil {
+		t.Fatal("expected published snapshot")
 	}
+	snap.State.ColdScanHook = func() { scans.Add(1) }
 
-	// Concurrent cold requests must stay bounded in O(1) cold scans rather than
-	// degrading to O(N) full cold-segment scans per entry.
+	// Concurrent cold requests (including heterogeneous Limit values) must share
+	// the single ref-counted cold offset index and scan the cold segment once.
 	const workers = 4
+	limits := []int{20, 30, 40, 50}
 	var wg sync.WaitGroup
 	errs := make(chan error, workers)
 	for i := 0; i < workers; i++ {
+		lim := limits[i]
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			res, _, err := a.memoryPageCtx(context.Background(), params)
+			res, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
+				Contribution:  memorySourceID,
+				Limit:         lim,
+				ResidentBytes: memsrc.ApplicabilityMaxResidentBytes,
+				AsOfDay:       asOf,
+			})
 			if err != nil {
 				errs <- err
 				return
@@ -201,18 +216,85 @@ func TestServeMemoryPageColdCacheBoundedScansAndConcurrency(t *testing.T) {
 		t.Fatalf("concurrent memoryPageCtx failed: %v", err)
 	}
 
-	coldPhaseScans := scans.Load()
-	if coldPhaseScans > workers {
-		t.Fatalf("ColdScanHook during %d concurrent requests over %d cold entries = %d, want <= %d (O(1) per pass, not O(N))",
-			workers, coldCount, coldPhaseScans, workers)
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("ColdScanHook during %d concurrent requests over %d cold entries = %d, want exactly 1",
+			workers, coldCount, got)
+	}
+	if refs := store.ScopedEntryLookupLeaseRefs(snap.State); refs != 0 {
+		t.Fatalf("ScopedEntryLookupLeaseRefs after concurrent memoryPageCtx = %d, want 0", refs)
 	}
 
 	// Subsequent warm page reads must hit the cached pool with zero cold scans.
 	scans.Store(0)
-	if _, _, err := a.memoryPageCtx(context.Background(), params); err != nil {
+	if _, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
+		Contribution:  memorySourceID,
+		Limit:         50,
+		ResidentBytes: memsrc.ApplicabilityMaxResidentBytes,
+		AsOfDay:       asOf,
+	}); err != nil {
 		t.Fatalf("warm memoryPageCtx failed: %v", err)
 	}
 	if warmScans := scans.Load(); warmScans != 0 {
 		t.Fatalf("warm memoryPageCtx triggered %d ColdScanHook calls, want 0", warmScans)
+	}
+
+	// Concurrent exitTraces must coalesce via singleflight and release leases.
+	scans.Store(0)
+	var traceWG sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		traceWG.Add(1)
+		go func() {
+			defer traceWG.Done()
+			_, _ = a.exitTraces(reopened.S)
+		}()
+	}
+	traceWG.Wait()
+	if got := scans.Load(); got > 1 {
+		t.Fatalf("concurrent exitTraces triggered %d ColdScanHook calls, want <= 1", got)
+	}
+	if refs := store.ScopedEntryLookupLeaseRefs(reopened.S); refs != 0 {
+		t.Fatalf("ScopedEntryLookupLeaseRefs after exitTraces = %d, want 0", refs)
+	}
+}
+
+func TestEntryAllowedInSynthesisUsesFoldForWireCache(t *testing.T) {
+	rc := exitline.NewClaimsReadCache(64)
+	defer rc.Clear()
+
+	src := &exitline.ClaimsSource{
+		Mode:      exitline.ClaimsReadOn,
+		ReadCache: rc,
+	}
+	e := &entry.Entry{
+		ID:     "synth-entry-001",
+		Text:   "Always keep release notes concise",
+		Facet:  entry.Workflow,
+		Kind:   entry.KindRule,
+		Grain:  entry.Action,
+		Origin: entry.Behavior,
+		Status: entry.Stable,
+		First:  "2026-12-10",
+		Last:   "2026-12-14",
+		Count:  1,
+	}
+	base := settle.ClaimsContext{}
+
+	ok1, reason1 := exitline.EntryAllowedInSynthesis(src, e, base, "2026-12-14")
+	if !ok1 || reason1 != "" {
+		t.Fatalf("first EntryAllowedInSynthesis = (%v, %q), want (true, \"\")", ok1, reason1)
+	}
+	readings1, folds1 := rc.Len()
+	if readings1 == 0 || folds1 == 0 {
+		t.Fatalf("expected EntryAllowedInSynthesis to populate ReadCache (readings=%d, folds=%d), want both > 0", readings1, folds1)
+	}
+
+	ok2, reason2 := exitline.EntryAllowedInSynthesis(src, e, base, "2026-12-14")
+	if !ok2 || reason2 != "" {
+		t.Fatalf("second EntryAllowedInSynthesis = (%v, %q), want (true, \"\")", ok2, reason2)
+	}
+	readings2, folds2 := rc.Len()
+	if readings2 != readings1 || folds2 != folds1 {
+		t.Fatalf("expected second EntryAllowedInSynthesis to reuse cached entries (readings %d->%d, folds %d->%d)",
+			readings1, readings2, folds1, folds2)
 	}
 }

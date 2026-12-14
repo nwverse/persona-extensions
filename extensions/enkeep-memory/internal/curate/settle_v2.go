@@ -695,6 +695,7 @@ func (c *Curator) RunSettleV2(day string, run *store.Run) (*SettleV2Report, erro
 			defer lookupCache.Close()
 			if claimsSrc != nil {
 				claimsSrc.Lookup = lookupCache.Func()
+				claimsSrc.LookupUncached = false
 			}
 		}
 	}

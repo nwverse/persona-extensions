@@ -231,6 +231,11 @@ func (g *sfGroup[K, V]) Do(key K, fn func() V) V {
 type (
 	personPortraitsSF = sfGroup[personPortraitsCacheKey, []entry.PersonPortraitExport]
 	extrasBuildSF     = sfGroup[extrasCacheKey, []memsrc.Extra]
+	exitTraceResult   struct {
+		cands  []memsrc.Candidate
+		traces []entry.ExitTraceItem
+	}
+	exitTraceBuildSF = sfGroup[exitTraceCacheKey, exitTraceResult]
 )
 
 type memorySourceCache struct {
@@ -257,6 +262,7 @@ type memorySourceCache struct {
 	aliasFP          string
 	aliasBuilds      uint64
 	aliasSF          sfGroup[carrierAliasCacheKey, carrierAliasResult]
+	exitTraceSF      exitTraceBuildSF
 }
 
 // invalidateLocalMemoryCaches drops every process-local projection of memory.entries without sending a hub
@@ -1169,27 +1175,38 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	}
 	a.memCacheMu.RUnlock()
 
-	extras := a.buildExtrasWithSnapshots(eff, true, asOfDay, isApp, isApp, memGen, claimsIn, snaps)
-	allocMode := ""
-	if profile != memsrc.StandingProfileLegacy {
-		allocMode = profile
-	}
-	compileOpts := newResidentCompileOptions(asOfDay, allocMode, claimsIn)
-	if isApp {
-		compileOpts.WireApplicabilityActive = a.wireApplicabilityActive()
-	}
-	cands, traces := memsrc.CompileResidentWithOptions(eff, extras, room, compileOpts)
-	traces = a.attachLedgerTombstoneExitTraces(eff, snaps.led, asOfDay, isApp, claimsIn, traces)
+	res := a.memCache.exitTraceSF.Do(ek, func() exitTraceResult {
+		a.memCacheMu.RLock()
+		if a.memCache.exitValid && a.memCache.exitKey == ek {
+			cands, traces := a.memCache.exitCands, a.memCache.exitTraces
+			a.memCacheMu.RUnlock()
+			return exitTraceResult{cands: cands, traces: traces}
+		}
+		a.memCacheMu.RUnlock()
 
-	a.memCacheMu.Lock()
-	if a.memCache.gen == memGen {
-		a.memCache.exitKey = ek
-		a.memCache.exitCands = cands
-		a.memCache.exitTraces = traces
-		a.memCache.exitValid = true
-	}
-	a.memCacheMu.Unlock()
-	return cands, traces
+		extras := a.buildExtrasWithSnapshots(eff, true, asOfDay, isApp, isApp, memGen, claimsIn, snaps)
+		allocMode := ""
+		if profile != memsrc.StandingProfileLegacy {
+			allocMode = profile
+		}
+		compileOpts := newResidentCompileOptions(asOfDay, allocMode, claimsIn)
+		if isApp {
+			compileOpts.WireApplicabilityActive = a.wireApplicabilityActive()
+		}
+		cands, traces := memsrc.CompileResidentWithOptions(eff, extras, room, compileOpts)
+		traces = a.attachLedgerTombstoneExitTraces(eff, snaps.led, asOfDay, isApp, claimsIn, traces)
+
+		a.memCacheMu.Lock()
+		if a.memCache.gen == memGen {
+			a.memCache.exitKey = ek
+			a.memCache.exitCands = cands
+			a.memCache.exitTraces = traces
+			a.memCache.exitValid = true
+		}
+		a.memCacheMu.Unlock()
+		return exitTraceResult{cands: cands, traces: traces}
+	})
+	return res.cands, res.traces
 }
 
 // memoryPage is one page from the snapshot, with the pool's counts; not_ready before the first snapshot. It is the hub's
@@ -2209,6 +2226,7 @@ func (a *app) frozenSelfCardSurface(st *store.State, day string, extras []memsrc
 	snaps := a.captureCarrierSnapshots()
 	unified := a.standingProfile() == memsrc.StandingProfileApplicability
 	claimsIn := a.claimsInputForStateWithSnapshots(st, memGen, snaps, unified)
+	defer attachScopedClaimsCaches(st, &claimsIn)()
 	wireActive, _ := a.wireApplicabilityFlags()
 	return a.frozenSelfCardSurfaceWithSnapshots(st, day, extras, memGen, claimsIn, wireActive, snaps)
 }

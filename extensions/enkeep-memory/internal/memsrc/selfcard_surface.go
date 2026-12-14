@@ -501,13 +501,20 @@ func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBas
 
 	var wireState *wirePoolState
 	if wireOpts != nil {
+		buildWire := func() *wirePoolState {
+			effWire := *wireOpts
+			if effWire.Source != nil {
+				wSrc, wCleanup := withScopedReadCaches(st, effWire.Source)
+				defer wCleanup()
+				effWire.Source = wSrc
+			}
+			return buildSelfCardWirePoolState(st, selfCardItems, base.items, view.baseEnd, skipBase, effWire)
+		}
 		if selfCardWireKey != "" {
 			ck := selfCardWireCacheKey{selfCardHash: selfCardSurfaceFingerprint(selfCardSurface), wireAppKey: selfCardWireKey}
-			wireState = view.getOrBuildSelfCardWireState(ck, func() *wirePoolState {
-				return buildSelfCardWirePoolState(st, selfCardItems, base.items, view.baseEnd, skipBase, *wireOpts)
-			})
+			wireState = view.getOrBuildSelfCardWireState(ck, buildWire)
 		} else {
-			wireState = buildSelfCardWirePoolState(st, selfCardItems, base.items, view.baseEnd, skipBase, *wireOpts)
+			wireState = buildWire()
 		}
 	}
 

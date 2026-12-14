@@ -1382,6 +1382,7 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 		readCache = exitline.NewClaimsReadCache(0)
 		defer readCache.Clear()
 		claimsSrcOn.Lookup = lookupCache.Func()
+		claimsSrcOn.LookupUncached = false
 		claimsSrcOn.ReadCache = readCache
 	}
 

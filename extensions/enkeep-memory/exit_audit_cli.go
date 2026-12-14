@@ -596,6 +596,7 @@ func runExitAuditWithLoadedState(o exitAuditOpts, st *store.State, dir string, u
 				shadowOn.CorrectionsVersion = shadowOn.Source.CorrectionsVersion
 				if useSharedCaches {
 					shadowOn.Source.Lookup = lookupFn
+					shadowOn.Source.LookupUncached = false
 					shadowOn.Source.ReadCache = readCache
 				}
 			}

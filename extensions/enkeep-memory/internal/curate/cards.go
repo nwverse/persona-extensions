@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/convsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
@@ -1026,10 +1027,10 @@ func (c *Curator) cardInput(today string) people.Input {
 // On a corrupt or unreadable correction log under claims_read=on, it returns
 // (in, false) without applying a partial prefix so read-only accessors fall back
 // fail-closed to off while persistent KB writeback skips proposing unfiltered pages.
-func (c *Curator) cardInputWithClaims(today string, audit *people.ClaimsFilterAudit) (people.Input, bool) {
+func (c *Curator) cardInputWithClaims(today string, audit *people.ClaimsFilterAudit) (people.Input, bool, func()) {
 	in := c.cardInput(today)
 	if c.Config().ClaimsReadMode() != ClaimsReadOn {
-		return in, true
+		return in, true, func() {}
 	}
 	s := c.St.S
 	var loaded []settle.ApplicabilityLogEvent
@@ -1039,12 +1040,22 @@ func (c *Curator) cardInputWithClaims(today string, audit *people.ClaimsFilterAu
 		if !ok {
 			cnt, stopped, reason := store.FormatApplicabilityLogIssues(issues, lerr)
 			c.logf("people cards: applicability-corrections.jsonl unreadable (issues=%d stopped=%t reason=%s); falling back to claims_read=off", cnt, stopped, reason)
-			return in, false
+			return in, false, func() {}
 		}
 		loaded = evs
 		corrIdx = settle.NewApplicabilityCorrectionIndex(evs)
 	}
 	src := BuildClaimsSource(s, ClaimsReadOn, loaded, corrIdx, true, nil, nil)
+	var releaseLC func()
+	if s != nil && s.HasColdStore() {
+		var lc *store.EntryLookupCache
+		lc, releaseLC = store.AcquireScopedEntryLookupCache(s)
+		src.Lookup = lc.Func()
+		src.LookupUncached = false
+		in.ColdEntryByID = lc.Func()
+	}
+	rc := exitline.NewClaimsReadCache(0)
+	src.ReadCache = rc
 	in.ClaimsSource = src
 	in.ClaimsBase = settle.ClaimsContext{
 		KnownProjects:    src.KnownProjects,
@@ -1053,7 +1064,13 @@ func (c *Curator) cardInputWithClaims(today string, audit *people.ClaimsFilterAu
 		MainSpaceNameSet: src.MainSpaceNameSet,
 	}
 	in.ClaimsAudit = audit
-	return in, true
+	cleanup := func() {
+		rc.Clear()
+		if releaseLC != nil {
+			releaseLC()
+		}
+	}
+	return in, true, cleanup
 }
 
 // SetPersonFocus promotes a contact into the Focus Roster (focus=true) or explicitly excludes it (focus=false).
@@ -1152,14 +1169,16 @@ func (c *Curator) CreateLocalPerson(name string, aliases []string) (string, erro
 // PersonCards lists the cards in the intersection list's order, merged groups once. Call it with the store's lock
 // held.
 func (c *Curator) PersonCards(today string) []people.Summary {
-	in, _ := c.cardInputWithClaims(today, nil)
+	in, _, cleanup := c.cardInputWithClaims(today, nil)
+	defer cleanup()
 	return people.List(in)
 }
 
 // PersonCard is one person's card (the merged group's when they are in one): the five parts, the counts and the
 // tip for the inbox, kept apart from the evaluation and inferred lines. Call it with the store's lock held.
 func (c *Curator) PersonCard(person, today string) *people.Card {
-	in, _ := c.cardInputWithClaims(today, nil)
+	in, _, cleanup := c.cardInputWithClaims(today, nil)
+	defer cleanup()
 	return people.BuildCard(in, person)
 }
 
@@ -1170,7 +1189,8 @@ func (c *Curator) PersonTip(person string) string {
 	if !entry.On(s.Switches, entry.K14People) || !entry.On(s.Switches, entry.K15Inferred) {
 		return ""
 	}
-	in, _ := c.cardInputWithClaims(c.today(), nil)
+	in, _, cleanup := c.cardInputWithClaims(c.today(), nil)
+	defer cleanup()
 	return people.BuildCard(in, person).Advice
 }
 
@@ -1422,7 +1442,8 @@ func (c *Curator) proposePeopleWithKnown(today string, k *known, loadKnown func(
 	}
 	seen := map[string]bool{}
 	var claimsAudit people.ClaimsFilterAudit
-	in, claimsOK := c.cardInputWithClaims(today, &claimsAudit)
+	in, claimsOK, cleanupClaims := c.cardInputWithClaims(today, &claimsAudit)
+	defer cleanupClaims()
 	if !claimsOK {
 		run.Counts["people_writeback_skipped_log_unreadable"]++
 		c.logf("propose people skipped: applicability-corrections.jsonl unreadable under claims_read=on (skipped=%d)", run.Counts["people_writeback_skipped_log_unreadable"])

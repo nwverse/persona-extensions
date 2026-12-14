@@ -196,7 +196,7 @@ func memsrcClaimsSource(st *store.State, src *exitline.ClaimsSource) *exitline.C
 	if st == nil {
 		return src
 	}
-	out := src.WithLookup(store.EntryLookup(st))
+	out := src.WithUncachedLookup(store.EntryLookup(st))
 	if out != nil {
 		needKP := len(out.KnownProjects) == 0 && st.Exits != nil && len(st.Exits.Projects) > 0
 		needKPSet := (needKP || len(out.KnownProjects) > 0) && !out.KnownProjectSet.ValidFor(out.KnownProjects)
@@ -248,9 +248,10 @@ func withScopedReadCachesForSize(st *store.State, src *exitline.ClaimsSource, si
 		rc = exitline.NewClaimsReadCache(maxEntries)
 		cp.ReadCache = rc
 	}
-	var lc *store.EntryLookupCache
+	var releaseLC func()
 	if needLookupCache {
-		lc = store.NewEntryLookupCache(st)
+		var lc *store.EntryLookupCache
+		lc, releaseLC = store.AcquireScopedEntryLookupCache(st)
 		cp.Lookup = lc.Func()
 		cp.LookupUncached = false
 	}
@@ -258,8 +259,8 @@ func withScopedReadCachesForSize(st *store.State, src *exitline.ClaimsSource, si
 		if rc != nil {
 			rc.Clear()
 		}
-		if lc != nil {
-			lc.Close()
+		if releaseLC != nil {
+			releaseLC()
 		}
 	}
 }

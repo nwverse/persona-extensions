@@ -89,6 +89,71 @@ func NewEntryLookupCache(st *State) *EntryLookupCache {
 	}
 }
 
+type scopedLookupLease struct {
+	cache *EntryLookupCache
+	refs  int
+}
+
+var (
+	scopedLookupLeasesMu sync.Mutex
+	scopedLookupLeases   = map[*State]*scopedLookupLease{}
+)
+
+// AcquireScopedEntryLookupCache borrows a reference-counted, pass-scoped
+// EntryLookupCache shared across concurrent readers of the same immutable
+// State snapshot. The underlying cold offset index is built at most once while
+// any lease is active; when the last borrower calls release, the cache is
+// closed immediately so open file handles and transient index memory are freed
+// with zero steady-state heap retention.
+func AcquireScopedEntryLookupCache(st *State) (*EntryLookupCache, func()) {
+	if st == nil {
+		return nil, func() {}
+	}
+	scopedLookupLeasesMu.Lock()
+	lease, ok := scopedLookupLeases[st]
+	if !ok {
+		lease = &scopedLookupLease{cache: NewEntryLookupCache(st)}
+		scopedLookupLeases[st] = lease
+	}
+	lease.refs++
+	cache := lease.cache
+	scopedLookupLeasesMu.Unlock()
+
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			var toClose *EntryLookupCache
+			scopedLookupLeasesMu.Lock()
+			if cur, exists := scopedLookupLeases[st]; exists && cur == lease {
+				cur.refs--
+				if cur.refs <= 0 {
+					delete(scopedLookupLeases, st)
+					toClose = cur.cache
+				}
+			}
+			scopedLookupLeasesMu.Unlock()
+			if toClose != nil {
+				toClose.Close()
+			}
+		})
+	}
+	return cache, release
+}
+
+// ScopedEntryLookupLeaseRefs reports the current active lease count for st
+// (0 when no pass holds a scoped lookup cache for st).
+func ScopedEntryLookupLeaseRefs(st *State) int {
+	if st == nil {
+		return 0
+	}
+	scopedLookupLeasesMu.Lock()
+	defer scopedLookupLeasesMu.Unlock()
+	if lease := scopedLookupLeases[st]; lease != nil {
+		return lease.refs
+	}
+	return 0
+}
+
 // EntryLookupWithBatch returns a hot+cold lookup function backed by batch
 // (which remains owned by the caller) with bounded per-pass decoded-entry and
 // negative caches.

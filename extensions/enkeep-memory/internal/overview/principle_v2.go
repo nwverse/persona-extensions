@@ -1444,7 +1444,8 @@ func (r *Runner) gatePrincipleV2(st *store.State, p *Pattern, live []string, t t
 	}
 	// Breadth gate: cross-project/source OR explicit unlimited place OR
 	// same-project across >=2 distinct normalized sub-situations.
-	claimsMode, claimsSrc := r.passClaimsSource(st)
+	claimsMode, claimsSrc, cleanupClaims := r.passClaimsSource(st)
+	defer cleanupClaims()
 	unlimited, _ := patternHasExplicitUnlimitedPlaceWithMode(st, live, claimsMode, claimsSrc)
 	subSits := principleSubSituations(st, p, live, t)
 	if !t.crossScene() && !unlimited && len(subSits) < MinPrincipleSubSituations {

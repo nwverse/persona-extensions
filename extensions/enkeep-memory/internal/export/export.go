@@ -91,7 +91,8 @@ type compiler struct {
 	// madeTexts, set by Preview only, maps an entry id to the texts its lines were given.
 	madeTexts map[string][]string
 	// claimsSrc caches the lookup-equipped ClaimsSource for this compile pass when active.
-	claimsSrc *exitline.ClaimsSource
+	claimsSrc     *exitline.ClaimsSource
+	claimsCleanup []func()
 	// claimsCache caches per-entry resolved reading and session-independent precheck
 	// across all exit files and project aliases in one single-threaded compile/preview pass.
 	claimsCache map[*entry.Entry]compilerClaimsEntry
@@ -116,13 +117,26 @@ func (c *compiler) claimsSource() *exitline.ClaimsSource {
 	if c.claimsSrc != nil {
 		return c.claimsSrc
 	}
-	src := c.o.ClaimsSource.WithLookup(store.EntryLookup(c.st))
+	src := c.o.ClaimsSource.WithUncachedLookup(store.EntryLookup(c.st))
 	if src != nil {
+		needLookup := c.st != nil && c.st.HasColdStore() && (src.Lookup == nil || src.LookupUncached)
+		needRead := src.ReadCache == nil
 		needKP := len(src.KnownProjects) == 0 && len(c.o.Projects) > 0
 		needKPSet := (needKP || len(src.KnownProjects) > 0) && !src.KnownProjectSet.ValidFor(src.KnownProjects)
 		needMSSet := len(src.MainSpaceNames) > 0 && !src.MainSpaceNameSet.ValidFor(src.MainSpaceNames)
-		if needKP || needKPSet || needMSSet {
+		if needLookup || needRead || needKP || needKPSet || needMSSet {
 			cp := *src
+			if needLookup {
+				lc, rel := store.AcquireScopedEntryLookupCache(c.st)
+				cp.Lookup = lc.Func()
+				cp.LookupUncached = false
+				c.claimsCleanup = append(c.claimsCleanup, rel)
+			}
+			if needRead {
+				rc := exitline.NewClaimsReadCache(0)
+				cp.ReadCache = rc
+				c.claimsCleanup = append(c.claimsCleanup, rc.Clear)
+			}
 			if needKP {
 				cp.KnownProjects = settle.KnownProjectsFromKB(c.o.Projects)
 			}
@@ -137,6 +151,14 @@ func (c *compiler) claimsSource() *exitline.ClaimsSource {
 	}
 	c.claimsSrc = src
 	return src
+}
+
+func (c *compiler) closeClaimsCaches() {
+	for i := len(c.claimsCleanup) - 1; i >= 0; i-- {
+		c.claimsCleanup[i]()
+	}
+	c.claimsCleanup = nil
+	c.claimsSrc = nil
 }
 
 func (c *compiler) claimsToday() string {
@@ -276,6 +298,7 @@ func (c *compiler) mutateEntry(id string) *entry.Entry {
 func Compile(ctx context.Context, st *store.State, o Options) (*Report, error) {
 	c := &compiler{o: o, st: st, fw: fixed(o.Lang),
 		rep: &Report{Files: map[string]FileReport{}, Sections: map[string]int{}, SecLines: map[string]int{}}}
+	defer c.closeClaimsCaches()
 	c.indexProjects()
 	if st.Exits == nil {
 		st.Exits = &entry.Exits{}

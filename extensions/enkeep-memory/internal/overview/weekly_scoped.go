@@ -66,7 +66,8 @@ func (r *Runner) beginPeriodic(s *State, run *Run, cutoff string) (*Runner, map[
 // shadow snapshot is appended with count/ID-only telemetry.
 func (r *Runner) endPeriodic(st *store.State, s *State, run *Run, startUsed map[string]bool, pass, cutoff, now string) {
 	mode := r.applicabilityMergeMode()
-	claimsMode, claimsSrc := r.passClaimsSource(st)
+	claimsMode, claimsSrc, cleanupClaims := r.passClaimsSource(st)
+	defer cleanupClaims()
 	if mode == ApplicabilityMergeOn {
 		day := dayOfStamp(now)
 		for _, p := range s.Sorted(nil) {
@@ -242,7 +243,8 @@ func (r *Runner) synthesizeScoped(ctx context.Context, st *store.State, s *State
 func (r *Runner) settleScoped(st *store.State, run *Run, byID map[string]*Pattern, local map[string]map[string]string,
 	verdicts map[string]counterVerdict, end, cutoff, now string) {
 	pass, day := passOf(run), dayOfStamp(now)
-	claimsMode, claimsSrc := r.passClaimsSource(st)
+	claimsMode, claimsSrc, cleanupClaims := r.passClaimsSource(st)
+	defer cleanupClaims()
 	pids := make([]string, 0, len(byID))
 	for pid := range byID {
 		pids = append(pids, pid)
@@ -382,7 +384,8 @@ func evaluateScopedGateWithClaims(st *store.State, p *Pattern, cutoff, claimsMod
 }
 
 func (r *Runner) recountScopedFor(st *store.State, p *Pattern, cutoff string) {
-	claimsMode, claimsSrc := r.passClaimsSource(st)
+	claimsMode, claimsSrc, cleanupClaims := r.passClaimsSource(st)
+	defer cleanupClaims()
 	recountScopedWithClaims(st, p, cutoff, claimsMode, claimsSrc)
 }
 

@@ -98,6 +98,7 @@ func exitsCmd(args []string) error {
 	}
 	claimsIn := buildSharedClaimsInput(st, stateDir, claimsRead, nil, nil, false)
 	attachCarrierAliasesToClaimsInput(&claimsIn, st, offlineExitSources{}, false, true)
+	defer attachScopedClaimsCaches(st, &claimsIn)()
 	var ps []entry.KBProject
 	if *projects != "" {
 		raw, err := os.ReadFile(*projects)

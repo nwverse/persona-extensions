@@ -121,4 +121,27 @@ func TestWithScopedReadCachesWrapsUncachedLookup(t *testing.T) {
 	if gotScans := scans.Load(); gotScans != 1 {
 		t.Fatalf("case 2 ColdScanHook calls = %d, want 1", gotScans)
 	}
+
+	// Case 3: caller provides an explicit custom Lookup (LookupUncached=false);
+	// withScopedReadCachesForSize must preserve it and never overwrite it.
+	scans.Store(0)
+	var customCalls atomic.Int64
+	customSrc := &exitline.ClaimsSource{
+		Mode: exitline.ClaimsReadOn,
+		Lookup: func(id string) *entry.Entry {
+			customCalls.Add(1)
+			return &entry.Entry{ID: id}
+		},
+	}
+	eff3, cleanup3 := withScopedReadCachesForSize(reopened.S, customSrc, 64)
+	defer cleanup3()
+	if got := eff3.Lookup("cold-entry-000"); got == nil || got.ID != "cold-entry-000" {
+		t.Fatalf("case 3 custom lookup returned %v, want entry", got)
+	}
+	if customCalls.Load() != 1 {
+		t.Fatalf("case 3 custom Lookup calls = %d, want 1", customCalls.Load())
+	}
+	if gotScans := scans.Load(); gotScans != 0 {
+		t.Fatalf("case 3 ColdScanHook calls = %d, want 0 (custom lookup must not be replaced)", gotScans)
+	}
 }

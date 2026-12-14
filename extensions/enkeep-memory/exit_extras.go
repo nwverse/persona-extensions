@@ -125,15 +125,22 @@ func attachScopedClaimsCaches(st *store.State, claimsIn *sharedClaimsInput) func
 		return func() {}
 	}
 	cp := *orig
-	var lc *store.EntryLookupCache
+	var releaseLC func()
 	if needLookup {
-		lc = store.NewEntryLookupCache(st)
+		var lc *store.EntryLookupCache
+		lc, releaseLC = store.AcquireScopedEntryLookupCache(st)
 		cp.Lookup = lc.Func()
 		cp.LookupUncached = false
 	}
 	var rc *exitline.ClaimsReadCache
 	if needRead {
-		rc = exitline.NewClaimsReadCache(0)
+		maxEntries := exitline.DefaultClaimsReadCacheMaxEntries
+		if st != nil {
+			if want := len(st.Entries) + 64; want > maxEntries {
+				maxEntries = min(want, memsrc.HubPoolMost+256)
+			}
+		}
+		rc = exitline.NewClaimsReadCache(maxEntries)
 		cp.ReadCache = rc
 	}
 	claimsIn.Source = &cp
@@ -142,8 +149,8 @@ func attachScopedClaimsCaches(st *store.State, claimsIn *sharedClaimsInput) func
 		if rc != nil {
 			rc.Clear()
 		}
-		if lc != nil {
-			lc.Close()
+		if releaseLC != nil {
+			releaseLC()
 		}
 	}
 }

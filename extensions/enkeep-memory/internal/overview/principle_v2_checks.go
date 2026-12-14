@@ -490,7 +490,8 @@ func prevShadowWeeklyPrincipleIDs(dir, currentPeriod string) map[string]bool {
 func (r *Runner) evaluatePrincipleV2Checks(st *store.State, p *Pattern, cutoff string, protectedSubjects, prevWeekIDs map[string]bool) PrincipleV2MechanicalChecks {
 	live := liveIDs(st, followMerges(st, p.EvidenceIDs))
 	t := count(st, live, cutoff)
-	claimsMode, claimsSrc := r.passClaimsSource(st)
+	claimsMode, claimsSrc, cleanupClaims := r.passClaimsSource(st)
+	defer cleanupClaims()
 	unlimited, _ := patternHasExplicitUnlimitedPlaceWithMode(st, live, claimsMode, claimsSrc)
 	subSits := principleSubSituations(st, p, live, t)
 
