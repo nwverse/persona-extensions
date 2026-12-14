@@ -1,0 +1,218 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona/sdk/go/wire"
+)
+
+func openSyntheticColdState(t *testing.T, count int, asOf string) (*store.Store, string) {
+	t.Helper()
+	dir := t.TempDir()
+	stFile, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stFile.Lock()
+	for i := 0; i < count; i++ {
+		cid := fmt.Sprintf("cold-member-%03d", i)
+		stFile.S.Entries[cid] = &entry.Entry{
+			ID:     cid,
+			Text:   fmt.Sprintf("Archived member observation %03d for workspace alpha", i),
+			Facet:  entry.Workflow,
+			Kind:   entry.KindRule,
+			Grain:  entry.Action,
+			Origin: entry.Behavior,
+			Status: entry.Dormant,
+			First:  "2026-08-01",
+			Last:   "2026-08-05",
+			Count:  1,
+		}
+		hid := fmt.Sprintf("hot-class-%03d", i)
+		stFile.S.Entries[hid] = &entry.Entry{
+			ID:      hid,
+			Text:    fmt.Sprintf("Prefer concise status updates for module %03d", i),
+			Facet:   entry.World,
+			Kind:    entry.KindState,
+			Origin:  entry.Behavior,
+			Grain:   entry.Class,
+			Members: []string{cid},
+			Status:  entry.Stable,
+			First:   asOf,
+			Last:    asOf,
+			Count:   1,
+		}
+	}
+	stFile.S.ActiveDays = []string{asOf}
+	if err := stFile.Save(); err != nil {
+		stFile.Unlock()
+		t.Fatal(err)
+	}
+	if err := stFile.Retier(asOf); err != nil {
+		stFile.Unlock()
+		t.Fatal(err)
+	}
+	stFile.Unlock()
+	if err := stFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	if !reopened.S.HasColdStore() {
+		t.Fatal("expected cold store after Retier")
+	}
+	return reopened, dir
+}
+
+func TestAttachScopedClaimsCachesLifecycleAndIdempotence(t *testing.T) {
+	const coldCount = 20
+	reopened, dir := openSyntheticColdState(t, coldCount, "2026-12-14")
+
+	var scans atomic.Int64
+	reopened.S.ColdScanHook = func() { scans.Add(1) }
+
+	claimsIn := buildSharedClaimsInput(reopened.S, dir, curate.ClaimsReadOn, nil, nil, false)
+	if claimsIn.Source == nil || !claimsIn.Source.Active() {
+		t.Fatalf("expected active ClaimsSource, got %+v", claimsIn.Source)
+	}
+	origSrc := claimsIn.Source
+	if !origSrc.LookupUncached || origSrc.ReadCache != nil {
+		t.Fatalf("fresh buildSharedClaimsInput should mark bare lookup uncached and not pre-attach long-lived caches")
+	}
+
+	cleanupOuter := attachScopedClaimsCaches(reopened.S, &claimsIn)
+	if claimsIn.Source == origSrc {
+		cleanupOuter()
+		t.Fatal("expected attachScopedClaimsCaches to attach caches on a shallow copy")
+	}
+	if claimsIn.Source.LookupUncached || claimsIn.Source.ReadCache == nil {
+		cleanupOuter()
+		t.Fatal("expected LookupUncached=false and non-nil ReadCache after attachScopedClaimsCaches")
+	}
+
+	// Second call must be a no-op reusing the same cached ClaimsSource.
+	cachedSrc := claimsIn.Source
+	cleanupInner := attachScopedClaimsCaches(reopened.S, &claimsIn)
+	if claimsIn.Source != cachedSrc {
+		cleanupInner()
+		cleanupOuter()
+		t.Fatal("nested attachScopedClaimsCaches should reuse existing pass-scoped caches")
+	}
+
+	for round := 0; round < 2; round++ {
+		for i := 0; i < coldCount; i++ {
+			id := fmt.Sprintf("cold-member-%03d", i)
+			if got := claimsIn.Source.Lookup(id); got == nil || got.ID != id {
+				cleanupInner()
+				cleanupOuter()
+				t.Fatalf("round %d lookup(%q) = %v, want entry", round, id, got)
+			}
+		}
+	}
+	if got := scans.Load(); got != 1 {
+		cleanupInner()
+		cleanupOuter()
+		t.Fatalf("ColdScanHook calls = %d, want 1", got)
+	}
+
+	cleanupInner()
+	cleanupOuter()
+
+	if claimsIn.Source != origSrc {
+		t.Fatal("expected cleanup to restore original ClaimsSource")
+	}
+	if !origSrc.LookupUncached || origSrc.ReadCache != nil {
+		t.Fatal("original ClaimsSource was mutated")
+	}
+	// Closed pass-scoped lookup must not retain open handles or serve stale entries.
+	if got := cachedSrc.Lookup("cold-member-000"); got != nil {
+		t.Fatalf("closed pass-scoped lookup returned %v, want nil", got)
+	}
+}
+
+func TestServeMemoryPageColdCacheBoundedScansAndConcurrency(t *testing.T) {
+	const coldCount = 30
+	asOf := "2026-12-14"
+	reopened, dir := openSyntheticColdState(t, coldCount, asOf)
+
+	var scans atomic.Int64
+	reopened.S.ColdScanHook = func() { scans.Add(1) }
+
+	a := &app{
+		c: &curate.Curator{
+			St: reopened,
+			Cfg: curate.Config{
+				ClaimsRead:        curate.ClaimsReadOn,
+				StandingProfile:   memsrc.StandingProfileApplicability,
+				WireApplicability: true,
+				ResidentBytes:     memsrc.ApplicabilityMaxResidentBytes,
+			},
+			Live: &curate.Live{},
+		},
+		dataDir: dir,
+	}
+	a.setHubCapabilities([]string{
+		wire.HubCapabilityMemoryApplicability,
+		wire.HubCapabilityMemoryApplicabilityReincluded,
+	})
+	a.c.Publish()
+
+	params := memsrc.Params{
+		Contribution:  memorySourceID,
+		Limit:         50,
+		ResidentBytes: memsrc.ApplicabilityMaxResidentBytes,
+		AsOfDay:       asOf,
+	}
+
+	// Concurrent cold requests must stay bounded in O(1) cold scans rather than
+	// degrading to O(N) full cold-segment scans per entry.
+	const workers = 4
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, _, err := a.memoryPageCtx(context.Background(), params)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if len(res.Entries) == 0 {
+				errs <- fmt.Errorf("expected non-empty memory.entries result")
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent memoryPageCtx failed: %v", err)
+	}
+
+	coldPhaseScans := scans.Load()
+	if coldPhaseScans > workers {
+		t.Fatalf("ColdScanHook during %d concurrent requests over %d cold entries = %d, want <= %d (O(1) per pass, not O(N))",
+			workers, coldCount, coldPhaseScans, workers)
+	}
+
+	// Subsequent warm page reads must hit the cached pool with zero cold scans.
+	scans.Store(0)
+	if _, _, err := a.memoryPageCtx(context.Background(), params); err != nil {
+		t.Fatalf("warm memoryPageCtx failed: %v", err)
+	}
+	if warmScans := scans.Load(); warmScans != 0 {
+		t.Fatalf("warm memoryPageCtx triggered %d ColdScanHook calls, want 0", warmScans)
+	}
+}

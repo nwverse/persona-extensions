@@ -229,24 +229,35 @@ func withScopedReadCaches(st *store.State, src *exitline.ClaimsSource) (*exitlin
 
 func withScopedReadCachesForSize(st *store.State, src *exitline.ClaimsSource, sizeHint int) (*exitline.ClaimsSource, func()) {
 	eff := memsrcClaimsSource(st, src)
-	if eff == nil || !eff.Active() || eff.ReadCache != nil {
+	if eff == nil || !eff.Active() {
+		return eff, func() {}
+	}
+	needReadCache := eff.ReadCache == nil
+	needLookupCache := st != nil && st.HasColdStore() && (src == nil || src.Lookup == nil || src.LookupUncached)
+	if !needReadCache && !needLookupCache {
 		return eff, func() {}
 	}
 	cp := *eff
-	maxEntries := exitline.DefaultClaimsReadCacheMaxEntries
-	if sizeHint > maxEntries {
-		const maxPassReadCacheEntries = 131072
-		maxEntries = min(sizeHint, maxPassReadCacheEntries)
+	var rc *exitline.ClaimsReadCache
+	if needReadCache {
+		maxEntries := exitline.DefaultClaimsReadCacheMaxEntries
+		if sizeHint > maxEntries {
+			const maxPassReadCacheEntries = 131072
+			maxEntries = min(sizeHint, maxPassReadCacheEntries)
+		}
+		rc = exitline.NewClaimsReadCache(maxEntries)
+		cp.ReadCache = rc
 	}
-	rc := exitline.NewClaimsReadCache(maxEntries)
-	cp.ReadCache = rc
 	var lc *store.EntryLookupCache
-	if st != nil && st.HasColdStore() && (src == nil || src.Lookup == nil) {
+	if needLookupCache {
 		lc = store.NewEntryLookupCache(st)
 		cp.Lookup = lc.Func()
+		cp.LookupUncached = false
 	}
 	return &cp, func() {
-		rc.Clear()
+		if rc != nil {
+			rc.Clear()
+		}
 		if lc != nil {
 			lc.Close()
 		}

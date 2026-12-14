@@ -19,7 +19,6 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
@@ -284,6 +283,7 @@ func runExitGateWithClaims(statePath, claimsReadFlag, lang, today string) (*mems
 
 	claimsIn := buildSharedClaimsInput(st, dir, claimsRead, nil, nil, false)
 	attachCarrierAliasesToClaimsInput(&claimsIn, st, src, false, true)
+	defer attachScopedClaimsCaches(st, &claimsIn)()
 	coreCands := exitGateCandidatesWithClaims(st, src, today, lang, claimsIn)
 	slotInputs := selfCardSlotInputsFromStateWithSharedClaims(st, dir, today, claimsIn, nil)
 	atlasIn := buildSelfCardAtlasInput(st, ov, ledState, lang)
@@ -635,14 +635,7 @@ func generateReviewBundleWithProfileOptions(stateDir, outDir, lang string, resid
 	if isApp {
 		attachActivePairs(dir, &claimsIn)
 	}
-	lookupCache := store.NewEntryLookupCache(st)
-	defer lookupCache.Close()
-	readCache := exitline.NewClaimsReadCache(0)
-	defer readCache.Clear()
-	if claimsIn.Source != nil {
-		claimsIn.Source.Lookup = lookupCache.Func()
-		claimsIn.Source.ReadCache = readCache
-	}
+	defer attachScopedClaimsCaches(st, &claimsIn)()
 
 	cardIdx := people.NewCardIndex(offlinePeopleInputWithClaims(st, today, claimsIn, nil))
 	ppExports := offlinePersonPortraitsWithClaims(st, cardIdx, today, lang, claimsIn, nil)

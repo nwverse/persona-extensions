@@ -687,6 +687,11 @@ func claimsReadingCacheKey(src *ClaimsSource, id string, entries []*entry.Entry,
 type ClaimsSource struct {
 	Mode               string
 	Lookup             func(id string) *entry.Entry
+	// LookupUncached marks that Lookup is a bare uncached fallback (such as
+	// store.EntryLookup) rather than a caller-supplied custom or cached lookup.
+	// Scoped pass helpers wrap cold lookups in a pass-scoped EntryLookupCache
+	// whenever Lookup is nil or LookupUncached is true.
+	LookupUncached     bool
 	Corrections        []settle.ApplicabilityLogEvent
 	CorrectionIndex    *settle.ApplicabilityCorrectionIndex
 	CorrectionsLoaded  bool

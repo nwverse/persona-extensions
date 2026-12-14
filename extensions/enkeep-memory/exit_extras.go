@@ -95,6 +95,59 @@ func loadOfflineExitSources(dir string) (offlineExitSources, error) {
 	return offlineExitSources{Overview: ovHolder.Snapshot(), Ledger: ls, Portrait: pt}, nil
 }
 
+// coldEntryLookupForClaims returns the claims source's lookup callback when
+// available (allowing callers to share a pass-scoped EntryLookupCache), falling
+// back to st.ColdEntryByID.
+func coldEntryLookupForClaims(st *store.State, claimsIn sharedClaimsInput) func(string) *entry.Entry {
+	if claimsIn.Source != nil && claimsIn.Source.Lookup != nil {
+		return claimsIn.Source.Lookup
+	}
+	if st == nil {
+		return nil
+	}
+	return st.ColdEntryByID
+}
+
+// attachScopedClaimsCaches attaches a pass-scoped EntryLookupCache (when st has
+// an unloaded cold tier and Lookup is not already cached) and ClaimsReadCache
+// onto a shallow copy of claimsIn.Source. Callers must defer the returned
+// cleanup function so transient cold offset indexes, open file handles, and
+// read caches are released as soon as the pass finishes without retaining
+// steady-state heap memory.
+func attachScopedClaimsCaches(st *store.State, claimsIn *sharedClaimsInput) func() {
+	if claimsIn == nil || claimsIn.Source == nil || !claimsIn.Source.Active() {
+		return func() {}
+	}
+	orig := claimsIn.Source
+	needLookup := st != nil && st.HasColdStore() && (orig.Lookup == nil || orig.LookupUncached)
+	needRead := orig.ReadCache == nil
+	if !needLookup && !needRead {
+		return func() {}
+	}
+	cp := *orig
+	var lc *store.EntryLookupCache
+	if needLookup {
+		lc = store.NewEntryLookupCache(st)
+		cp.Lookup = lc.Func()
+		cp.LookupUncached = false
+	}
+	var rc *exitline.ClaimsReadCache
+	if needRead {
+		rc = exitline.NewClaimsReadCache(0)
+		cp.ReadCache = rc
+	}
+	claimsIn.Source = &cp
+	return func() {
+		claimsIn.Source = orig
+		if rc != nil {
+			rc.Clear()
+		}
+		if lc != nil {
+			lc.Close()
+		}
+	}
+}
+
 // offlinePeopleInputWithClaims is the people card input an offline command
 // builds from the state.
 func offlinePeopleInputWithClaims(st *store.State, today string, claimsIn sharedClaimsInput, audit *people.ClaimsFilterAudit) people.Input {
@@ -109,7 +162,7 @@ func offlinePeopleInputWithClaims(st *store.State, today string, claimsIn shared
 		QuoteHint:     st.QuoteHintLookup(),
 		Today:         today,
 		ColdForPerson: st.ColdEntriesForPerson,
-		ColdEntryByID: st.ColdEntryByID,
+		ColdEntryByID: coldEntryLookupForClaims(st, claimsIn),
 		ClaimsSource:  claimsIn.Source,
 		ClaimsBase:    claimsIn.Base,
 		ClaimsAudit:   audit,
@@ -361,6 +414,7 @@ func buildSharedClaimsInputWithStat(
 		out.Source = &exitline.ClaimsSource{
 			Mode:             out.Mode,
 			Lookup:           lookup,
+			LookupUncached:   lookup != nil,
 			GroupOf:          settle.DefaultCorrectionGroupID,
 			KnownProjects:    known,
 			KnownProjectSet:  knownSet,
@@ -373,6 +427,7 @@ func buildSharedClaimsInputWithStat(
 	out.Source = &exitline.ClaimsSource{
 		Mode:               exitline.ClaimsReadOn,
 		Lookup:             lookup,
+		LookupUncached:     lookup != nil,
 		Corrections:        out.Corrections,
 		CorrectionIndex:    out.CorrectionsIndex,
 		CorrectionsLoaded:  out.CorrectionsLoaded,
@@ -426,6 +481,7 @@ func buildSharedClaimsInputFromLog(
 		out.Source = &exitline.ClaimsSource{
 			Mode:             mode,
 			Lookup:           lookup,
+			LookupUncached:   lookup != nil,
 			GroupOf:          settle.DefaultCorrectionGroupID,
 			KnownProjects:    known,
 			KnownProjectSet:  knownSet,
@@ -438,6 +494,7 @@ func buildSharedClaimsInputFromLog(
 	out.Source = &exitline.ClaimsSource{
 		Mode:               exitline.ClaimsReadOn,
 		Lookup:             lookup,
+		LookupUncached:     lookup != nil,
 		Corrections:        log,
 		CorrectionIndex:    idx,
 		CorrectionsLoaded:  true,

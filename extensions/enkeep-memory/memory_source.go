@@ -379,7 +379,7 @@ func exportPersonPortraitsFromStateWithClaims(st *store.State, today string, foc
 		QuoteHint:     st.QuoteHintLookup(),
 		Today:         today,
 		ColdForPerson: st.ColdEntriesForPerson,
-		ColdEntryByID: st.ColdEntryByID,
+		ColdEntryByID: coldEntryLookupForClaims(st, claimsIn),
 		ClaimsSource:  claimsIn.Source,
 		ClaimsBase:    claimsIn.Base,
 		ClaimsAudit:   audit,
@@ -869,6 +869,8 @@ func (a *app) buildExtrasWithSnapshots(st *store.State, includeAllLedger bool, a
 		}
 		a.memCacheMu.RUnlock()
 
+		defer attachScopedClaimsCaches(st, &claimsIn)()
+
 		var extras []memsrc.Extra
 		if ov != nil {
 			recallOnly := key.ovStanding == curate.OverviewStandingSingle
@@ -1155,6 +1157,7 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	if hook := a.onAfterClaimsSnapshot; hook != nil {
 		hook()
 	}
+	defer attachScopedClaimsCaches(eff, &claimsIn)()
 	extrasKey, _, _, _, _ := a.buildExtrasKeyWithSnapshots(eff, true, asOfDay, isApp, isApp, memGen, claimsIn, snaps)
 	ek := exitTraceCacheKey{extrasKey: extrasKey, room: room, profile: profile}
 
@@ -1236,6 +1239,7 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	if hook := a.onAfterClaimsSnapshot; hook != nil {
 		hook()
 	}
+	defer attachScopedClaimsCaches(eff, &claimsIn)()
 	p.ClaimsSource = claimsIn.Source
 	active, reincluded := a.wireApplicabilityFlags()
 	p.WireApplicability = active
@@ -1315,6 +1319,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	if hook := a.onAfterClaimsSnapshot; hook != nil {
 		hook()
 	}
+	defer attachScopedClaimsCaches(eff, &claimsIn)()
 	extras, extrasGen := a.memoryExtrasWithGenAndSnapshots(eff, asOfDay, profile, memGen, claimsIn, snaps)
 	if a.isClosed() || a.c.Live.Snapshot() != snap || a.memCacheGeneration() != memGen {
 		return
