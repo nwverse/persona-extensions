@@ -143,8 +143,8 @@ func TestFoldForWireSmallSetParityAndAllocBudget(t *testing.T) {
 		}
 		// Re-adding existing nodes also stays inline with 0 allocations.
 		s.add(inlinePlaces[3], "2026-12-12")
-		if s.n != 8 || s.spilled != nil {
-			t.Fatalf("unexpected inline set state: n=%d spilled=%v", s.n, s.spilled != nil)
+		if s.n != 8 || s.idx != nil {
+			t.Fatalf("unexpected inline set state: n=%d spilled=%v", s.n, s.idx != nil)
 		}
 	})
 	if nodeAllocs != 0 {
