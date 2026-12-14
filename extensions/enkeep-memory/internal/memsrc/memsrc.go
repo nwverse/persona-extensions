@@ -1681,7 +1681,7 @@ func jsonStringEncodedLen(s string) int {
 		b := s[i]
 		if b < utf8.RuneSelf {
 			switch {
-			case b == '\\' || b == '"' || b == '\n' || b == '\r' || b == '\t':
+			case b == '\\' || b == '"' || b == '\n' || b == '\r' || b == '\t' || b == '\b' || b == '\f':
 				n += 2
 			case b < 0x20 || b == '<' || b == '>' || b == '&':
 				n += 6 // \u00xx (escapeHTML is true for json.Marshal)

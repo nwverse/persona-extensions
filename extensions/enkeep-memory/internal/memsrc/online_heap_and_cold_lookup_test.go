@@ -32,11 +32,13 @@ func TestBuildWireAndUnifiedRecallStateParityAndInterning(t *testing.T) {
 		}}
 		c := entry.NewClaims()
 		var sc []entry.ClaimScope
+		ss := entry.ClaimUnstated
 		if project != "" {
 			sc = []entry.ClaimScope{{K: entry.ScopeProject, N: project}}
+			ss = entry.ClaimStated
 		}
 		obs, err := entry.NewClaimObs(
-			entry.ClaimKey{Sc: sc, Ss: entry.ClaimStated, D: project != ""},
+			entry.ClaimKey{Sc: sc, Ss: ss, D: project != ""},
 			"", "", "chats/"+id, "2026-12-01", false,
 			[]entry.ClaimCoord{{S: "S1", Ws: project, Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
 		)
@@ -172,14 +174,20 @@ func TestBuildWireAndUnifiedRecallStateParityAndInterning(t *testing.T) {
 	// Verify constant/value interning in wirePoolState.
 	waU1 := gotWire.byID[eUnstated1.ID]
 	waU2 := gotWire.byID[eUnstated2.ID]
-	if waU1.where != wireWhereUnstated || waU2.where != wireWhereUnstated {
-		t.Fatalf("expected unstated Where to intern to singleton: got %p / %p vs %p", waU1.where, waU2.where, wireWhereUnstated)
+	if waU1.where == nil || waU1.where != waU2.where {
+		t.Fatalf("expected identical unstated Where pointers to be interned: %p vs %p", waU1.where, waU2.where)
+	}
+	if waU1.where.Mode == settle.WireModeUnstated && len(waU1.where.Places) == 0 && waU1.where != wireWhereUnstated {
+		t.Fatalf("expected pure unstated Where to intern to singleton: got %p vs %p", waU1.where, wireWhereUnstated)
 	}
 	if waU1.who != wireWhoUnstated || waU2.who != wireWhoUnstated {
 		t.Fatalf("expected unstated Who to intern to singleton")
 	}
 	if waU1.when != wireWhenUnstated || waU2.when != wireWhenUnstated {
 		t.Fatalf("expected unstated When to intern to singleton")
+	}
+	if intern := newWirePoolInterner(); intern.internWhere(&settle.WireWhere{Mode: settle.WireModeUnstated}) != wireWhereUnstated {
+		t.Fatal("wirePoolInterner did not intern pure unstated WireWhere to package singleton")
 	}
 	waA1 := gotWire.byID[eAlpha1.ID]
 	waA2 := gotWire.byID[eAlpha2.ID]
@@ -226,8 +234,10 @@ func TestPoolSFGroupDoCtxCancellationAndBackgroundCompletion(t *testing.T) {
 	}
 
 	// A second caller joining while background build is still running receives the completed value once unblocked.
+	secondEntering := make(chan struct{})
 	valCh := make(chan int, 1)
 	go func() {
+		close(secondEntering)
 		v, err := sf.DoCtx(context.Background(), "build-key", func() int {
 			runs.Add(1)
 			return 99
@@ -239,6 +249,8 @@ func TestPoolSFGroupDoCtxCancellationAndBackgroundCompletion(t *testing.T) {
 		valCh <- v
 	}()
 
+	<-secondEntering
+	time.Sleep(50 * time.Millisecond)
 	close(release)
 	<-finished
 
