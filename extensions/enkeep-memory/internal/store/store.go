@@ -690,8 +690,9 @@ type Store struct {
 	coldErr    error
 	coldStart  bool
 	coldSaving bool
-	coldDirty  map[string]bool
-	lastRetier *ColdRetierReport
+	coldDirty               map[string]bool
+	skipColdClaimsReconcile bool
+	lastRetier              *ColdRetierReport
 
 	// ColdRetierHook runs inside retierLocked and retierStreamingLocked right before writing
 	// cold segments so tests can observe or pause cold-tier re-tiering deterministically.
@@ -1014,6 +1015,7 @@ func (s *Store) SaveHotStateOnly() (bool, error) {
 // If the process crashes between step 4 and step 5, re-processing those daily units on restart is
 // idempotent because items, entries, digests, ledger sightings, and per-key rejections deduplicate.
 func (s *Store) saveStateFileLocked() error {
+	s.reconcileDirtyColdClaimsLocked()
 	if err := s.FlushEvents(); err != nil {
 		return err
 	}

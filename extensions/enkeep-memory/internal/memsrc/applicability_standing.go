@@ -975,11 +975,11 @@ func extractRecallProjectSubjects(reading *settle.ClaimsReading) (bare []string,
 	for _, gr := range reading.Groups {
 		for _, lp := range gr.App.Place.LimitedTo {
 			proj := strings.TrimSpace(lp.Project)
-			if proj == "" {
+			if proj == "" || slices.Contains(bare, proj) {
 				continue
 			}
 			bare = append(bare, proj)
-			if ps := ProjectScopeSubject(proj); ps != "" {
+			if ps := ProjectScopeSubject(proj); ps != "" && !slices.Contains(scoped, ps) {
 				scoped = append(scoped, ps)
 			}
 		}

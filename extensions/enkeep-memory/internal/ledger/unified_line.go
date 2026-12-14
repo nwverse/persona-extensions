@@ -270,7 +270,7 @@ func ruleToExitItemWithProjection(st *store.State, r *LedgerRule, ctx settle.Cla
 	}
 	backing := ledgerBackingEntriesWithLookup(st, r.BaseEvidenceIDs(), lookup)
 	if len(backing) > 0 {
-		effSrc := src.WithUncachedLookup(store.EntryLookup(st))
+		effSrc := src.WithUncachedLookup(store.EntryLookup(st)).WithHotLookup(store.HotEntryLookup(st))
 		res := exitline.ReadingFromEntriesResolved(effSrc, r.ID, backing, ctx)
 		item.Reading = &res.Reading
 		item.Corrections = res.Corrections

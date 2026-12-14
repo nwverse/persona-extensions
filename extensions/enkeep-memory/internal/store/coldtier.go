@@ -1936,3 +1936,39 @@ func Load(path string) (*State, error) {
 	}
 	return st, nil
 }
+
+// LoadHotReadOnly decodes state.json strictly read-only without merging the
+// cold tier into st.Entries or clearing MemberSummary, while attaching the
+// on-disk cold store (when present) for on-demand lookups. It creates no
+// directories and writes nothing to disk.
+func LoadHotReadOnly(path string) (*State, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	st := &State{}
+	decErr := decodeStateStream(bufio.NewReaderSize(f, stateStreamBufSize), st)
+	closeErr := f.Close()
+	if decErr != nil {
+		return nil, decErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	if err := checkMinReaderVersion(st.MinReaderVersion); err != nil {
+		return nil, err
+	}
+	st.InternStrings()
+	qPath := filepath.Join(filepath.Dir(path), QuotesSidecarFile)
+	if _, err := os.Stat(qPath); err == nil {
+		st.AttachQuoteSidecar(qPath)
+	}
+	if st.Entries == nil {
+		return st, nil
+	}
+	s := &Store{Dir: filepath.Dir(path), S: st, NoEvents: true}
+	if err := s.openColdTier(); err != nil {
+		return nil, err
+	}
+	return st, nil
+}

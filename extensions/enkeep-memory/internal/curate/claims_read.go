@@ -41,6 +41,7 @@ func BuildClaimsSource(
 	return &exitline.ClaimsSource{
 		Mode:              ClaimsReadOn,
 		Lookup:            store.EntryLookup(st),
+		HotLookup:         store.HotEntryLookup(st),
 		LookupUncached:    st != nil,
 		Corrections:       corrLog,
 		CorrectionIndex:   corrIdx,
@@ -416,14 +417,78 @@ func entryHasMemberUserExclusions(st *store.State, lookup func(string) *entry.En
 		lookup = store.EntryLookup(st)
 	}
 	visited := map[string]bool{e.ID: true}
-	var walk func(ids []string, depth int) bool
-	walk = func(ids []string, depth int) bool {
+	hasUserExcl := func(id string) bool {
+		for _, c := range corrIdx.SelectWithAliases(id, groupOf, aliases) {
+			if !c.Reading && c.Event.Type == settle.ApplicabilityNotHere {
+				return true
+			}
+		}
+		return false
+	}
+	var walkCold func(members []entry.ColdClaimMember, depth int) bool
+	walkCold = func(members []entry.ColdClaimMember, depth int) bool {
 		if depth > 2 {
 			return false
 		}
-		for _, id := range ids {
+		for i := range members {
+			cm := &members[i]
+			if cm.Dead {
+				continue
+			}
+			cid := strings.TrimSpace(cm.ID)
+			if cid == "" || visited[cid] {
+				continue
+			}
+			visited[cid] = true
+			if hasUserExcl(cid) {
+				return true
+			}
+			if len(cm.Members) > 0 && walkCold(cm.Members, depth+1) {
+				return true
+			}
+		}
+		return false
+	}
+	var walk func(parent *entry.Entry, depth int) bool
+	walk = func(parent *entry.Entry, depth int) bool {
+		if parent == nil || depth > 2 {
+			return false
+		}
+		useCold := parent.MemberSummary.ColdClaimsReady()
+		for _, id := range parent.Members {
 			id = strings.TrimSpace(id)
 			if id == "" || visited[id] {
+				continue
+			}
+			if useCold {
+				if he := st.Entries[id]; he != nil {
+					visited[id] = true
+					if !he.Live() {
+						continue
+					}
+					if hasUserExcl(he.ID) {
+						return true
+					}
+					if len(he.Members) > 0 && walk(he, depth+1) {
+						return true
+					}
+					continue
+				}
+				if cm := parent.MemberSummary.ColdClaimByRef(id); cm != nil {
+					if cm.Dead {
+						continue
+					}
+					cid := strings.TrimSpace(cm.ID)
+					if cid != "" && !visited[cid] {
+						visited[cid] = true
+						if hasUserExcl(cid) {
+							return true
+						}
+						if len(cm.Members) > 0 && walkCold(cm.Members, depth+1) {
+							return true
+						}
+					}
+				}
 				continue
 			}
 			visited[id] = true
@@ -431,18 +496,16 @@ func entryHasMemberUserExclusions(st *store.State, lookup func(string) *entry.En
 			if m == nil || !m.Live() {
 				continue
 			}
-			for _, c := range corrIdx.SelectWithAliases(m.ID, groupOf, aliases) {
-				if !c.Reading && c.Event.Type == settle.ApplicabilityNotHere {
-					return true
-				}
+			if hasUserExcl(m.ID) {
+				return true
 			}
-			if len(m.Members) > 0 && walk(m.Members, depth+1) {
+			if len(m.Members) > 0 && walk(m, depth+1) {
 				return true
 			}
 		}
 		return false
 	}
-	return walk(e.Members, 1)
+	return walk(e, 1)
 }
 
 func shadowProbeSessions(st *store.State, lookup func(string) *entry.Entry, e *entry.Entry, corrIdx *settle.ApplicabilityCorrectionIndex, aliases map[string][]settle.CorrectionAlias, groupOf func(string) string, now string) []settle.SessionFacts {
@@ -486,14 +549,63 @@ func shadowProbeSessions(st *store.State, lookup func(string) *entry.Entry, e *e
 			lookup = store.EntryLookup(st)
 		}
 		visited := map[string]bool{e.ID: true}
-		var walk func(ids []string, depth int)
-		walk = func(ids []string, depth int) {
+		var walkCold func(members []entry.ColdClaimMember, depth int)
+		walkCold = func(members []entry.ColdClaimMember, depth int) {
 			if depth > 2 {
 				return
 			}
-			for _, mid := range ids {
+			for i := range members {
+				cm := &members[i]
+				if cm.Dead {
+					continue
+				}
+				cid := strings.TrimSpace(cm.ID)
+				if cid == "" || visited[cid] {
+					continue
+				}
+				visited[cid] = true
+				addCorrPlaces(cid)
+				if len(cm.Members) > 0 {
+					walkCold(cm.Members, depth+1)
+				}
+			}
+		}
+		var walk func(parent *entry.Entry, depth int)
+		walk = func(parent *entry.Entry, depth int) {
+			if parent == nil || depth > 2 {
+				return
+			}
+			useCold := parent.MemberSummary.ColdClaimsReady()
+			for _, mid := range parent.Members {
 				mid = strings.TrimSpace(mid)
 				if mid == "" || visited[mid] {
+					continue
+				}
+				if useCold {
+					if he := st.Entries[mid]; he != nil {
+						visited[mid] = true
+						if !he.Live() {
+							continue
+						}
+						addCorrPlaces(he.ID)
+						if len(he.Members) > 0 {
+							walk(he, depth+1)
+						}
+						continue
+					}
+					if cm := parent.MemberSummary.ColdClaimByRef(mid); cm != nil {
+						if cm.Dead {
+							continue
+						}
+						cid := strings.TrimSpace(cm.ID)
+						if cid != "" && !visited[cid] {
+							visited[cid] = true
+							addCorrPlaces(cid)
+							if len(cm.Members) > 0 {
+								walkCold(cm.Members, depth+1)
+							}
+						}
+					}
 					continue
 				}
 				visited[mid] = true
@@ -503,11 +615,11 @@ func shadowProbeSessions(st *store.State, lookup func(string) *entry.Entry, e *e
 				}
 				addCorrPlaces(m.ID)
 				if len(m.Members) > 0 {
-					walk(m.Members, depth+1)
+					walk(m, depth+1)
 				}
 			}
 		}
-		walk(e.Members, 1)
+		walk(e, 1)
 	}
 	sort.Slice(places, func(i, j int) bool {
 		ki := places[i].System + "\x1f" + places[i].Space + "\x1f" + places[i].Project + "\x1f" + places[i].Task

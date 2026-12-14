@@ -136,8 +136,8 @@ func TestBuildWireAndUnifiedRecallStateParityAndInterning(t *testing.T) {
 	if !reflect.DeepEqual(gotWire.audit, wantWire.audit) {
 		t.Fatalf("wire audit mismatch:\ngot:  %+v\nwant: %+v", gotWire.audit, wantWire.audit)
 	}
-	if !reflect.DeepEqual(gotMeta.byID, wantMeta.byID) {
-		t.Fatalf("unifiedMeta mismatch:\ngot:  %+v\nwant: %+v", gotMeta.byID, wantMeta.byID)
+	if !reflect.DeepEqual(gotMeta.materializeMap(), wantMeta.materializeMap()) {
+		t.Fatalf("unifiedMeta mismatch:\ngot:  %+v\nwant: %+v", gotMeta.materializeMap(), wantMeta.materializeMap())
 	}
 	if !gotWire.isNoSend(eExcl.ID) {
 		t.Fatalf("expected %s to be marked noSend", eExcl.ID)
@@ -172,10 +172,10 @@ func TestBuildWireAndUnifiedRecallStateParityAndInterning(t *testing.T) {
 	}
 
 	// Verify constant/value interning in wirePoolState.
-	waU1 := gotWire.byID[eUnstated1.ID]
-	waU2 := gotWire.byID[eUnstated2.ID]
-	if waU1.where == nil || waU1.where != waU2.where {
-		t.Fatalf("expected identical unstated Where pointers to be interned: %p vs %p", waU1.where, waU2.where)
+	waU1, okU1 := gotWire.lookupAttached(eUnstated1.ID)
+	waU2, okU2 := gotWire.lookupAttached(eUnstated2.ID)
+	if !okU1 || !okU2 || waU1.where == nil || waU1.where != waU2.where {
+		t.Fatalf("expected identical unstated Where pointers to be interned: %v/%v %p vs %p", okU1, okU2, waU1.where, waU2.where)
 	}
 	if waU1.where.Mode == settle.WireModeUnstated && len(waU1.where.Places) == 0 && waU1.where != wireWhereUnstated {
 		t.Fatalf("expected pure unstated Where to intern to singleton: got %p vs %p", waU1.where, wireWhereUnstated)
@@ -189,10 +189,10 @@ func TestBuildWireAndUnifiedRecallStateParityAndInterning(t *testing.T) {
 	if intern := newWirePoolInterner(); intern.internWhere(&settle.WireWhere{Mode: settle.WireModeUnstated}) != wireWhereUnstated {
 		t.Fatal("wirePoolInterner did not intern pure unstated WireWhere to package singleton")
 	}
-	waA1 := gotWire.byID[eAlpha1.ID]
-	waA2 := gotWire.byID[eAlpha2.ID]
-	if waA1.where == nil || waA1.where != waA2.where {
-		t.Fatalf("expected identical project-alpha WireWhere pointers to be interned: %p vs %p", waA1.where, waA2.where)
+	waA1, okA1 := gotWire.lookupAttached(eAlpha1.ID)
+	waA2, okA2 := gotWire.lookupAttached(eAlpha2.ID)
+	if !okA1 || !okA2 || waA1.where == nil || waA1.where != waA2.where {
+		t.Fatalf("expected identical project-alpha WireWhere pointers to be interned: %v/%v %p vs %p", okA1, okA2, waA1.where, waA2.where)
 	}
 	// Mutating an entry returned by applyWirePoolState must never mutate the interned singleton.
 	applied, keep := applyWirePoolState(Entry{ID: eAlpha1.ID, Text: "x", Status: "active"}, gotWire, true)
@@ -285,8 +285,8 @@ func TestBuildWireAndUnifiedRecallStateShadowAndOffParityWithNonEmptyWireBase(t 
 			if !reflect.DeepEqual(gotWire.audit, wantWire.audit) {
 				t.Fatalf("wire audit mismatch under %s:\ngot:  %+v\nwant: %+v", mode, gotWire.audit, wantWire.audit)
 			}
-			if !reflect.DeepEqual(gotMeta.byID, wantMeta.byID) {
-				t.Fatalf("unifiedMeta mismatch under %s:\ngot:  %+v\nwant: %+v", mode, gotMeta.byID, wantMeta.byID)
+			if !reflect.DeepEqual(gotMeta.materializeMap(), wantMeta.materializeMap()) {
+				t.Fatalf("unifiedMeta mismatch under %s:\ngot:  %+v\nwant: %+v", mode, gotMeta.materializeMap(), wantMeta.materializeMap())
 			}
 			wantEnt, wantOK := entryOfCompactUnifiedFromMeta(st, baseItems[0], wantMeta)
 			gotEnt, gotOK := entryOfCompactUnifiedFromMeta(st, baseItems[0], gotMeta)

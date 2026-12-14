@@ -1506,23 +1506,100 @@ type wirePoolAttached struct {
 	when  *settle.WireWhen
 }
 
-// wirePoolState holds the snapshot-scoped, deduplicated wire applicability
-// folding results and audit counts built once per pool snapshot. Shared
-// immutable pointers for Where/Who/When are interned during build so steady-state
-// heap stays compact while serialized JSON remains byte-identical.
+const (
+	wireTripleNone   uint32 = 0
+	wireTripleNoSend uint32 = ^uint32(0)
+)
+
+// wirePoolState holds the snapshot-scoped, palette-compacted wire applicability
+// folding results and audit counts built once per pool snapshot. Base pool
+// entries are indexed by position in the pointer-free baseTriples slice
+// (4 B/entry, 0 GC scan pointers), while standing items use standingIdx.
+// Palette triples and all nested WirePlace/WireWhen strings are interned during
+// build so steady-state heap stays compact while serialized JSON remains
+// byte-identical.
 type wirePoolState struct {
-	byID      map[string]wirePoolAttached
-	noSend    map[string]struct{}
-	deadlines map[string]wirePoolDeadlines
-	audit     WireApplicabilityAudit
+	palette       []wirePoolAttached
+	baseTriples   []uint32
+	baseRef       []compactItem
+	basePopulated bool
+	standingIdx   map[string]uint32
+	deadlines     map[string]wirePoolDeadlines
+	audit         WireApplicabilityAudit
+}
+
+func newWirePoolState(baseItems []compactItem, baseEnd int) *wirePoolState {
+	ws := &wirePoolState{}
+	if baseEnd > 0 && baseEnd <= len(baseItems) {
+		ws.baseRef = baseItems[:baseEnd]
+		ws.baseTriples = make([]uint32, baseEnd)
+	}
+	return ws
+}
+
+func (ws *wirePoolState) finish() {
+	if ws == nil {
+		return
+	}
+	if len(ws.palette) > 0 {
+		ws.palette = slices.Clip(ws.palette)
+	}
+	if !ws.basePopulated {
+		ws.baseTriples = nil
+		ws.baseRef = nil
+	}
+}
+
+func (ws *wirePoolState) tripleCodeAt(baseIdx int, id string) uint32 {
+	if ws == nil {
+		return wireTripleNone
+	}
+	if baseIdx >= 0 && baseIdx < len(ws.baseTriples) && baseIdx < len(ws.baseRef) && ws.baseRef[baseIdx].id() == id {
+		if code := ws.baseTriples[baseIdx]; code != wireTripleNone {
+			return code
+		}
+	}
+	if len(ws.standingIdx) > 0 {
+		if code, ok := ws.standingIdx[id]; ok {
+			return code
+		}
+	}
+	if baseIdx < 0 && len(ws.baseTriples) > 0 {
+		for i := range ws.baseRef {
+			if ws.baseRef[i].id() == id {
+				return ws.baseTriples[i]
+			}
+		}
+	}
+	return wireTripleNone
+}
+
+func (ws *wirePoolState) isNoSendAt(baseIdx int, id string) bool {
+	return ws.tripleCodeAt(baseIdx, id) == wireTripleNoSend
 }
 
 func (ws *wirePoolState) isNoSend(id string) bool {
-	if ws == nil || len(ws.noSend) == 0 {
-		return false
+	return ws.tripleCodeAt(-1, id) == wireTripleNoSend
+}
+
+func (ws *wirePoolState) lookupAttached(id string) (wirePoolAttached, bool) {
+	code := ws.tripleCodeAt(-1, id)
+	if code == wireTripleNone || code == wireTripleNoSend || int(code) > len(ws.palette) {
+		return wirePoolAttached{}, false
 	}
-	_, ok := ws.noSend[id]
-	return ok
+	return ws.palette[code-1], true
+}
+
+func (ws *wirePoolState) setCode(baseIdx int, id string, code uint32) {
+	if baseIdx >= 0 && baseIdx < len(ws.baseTriples) {
+		ws.baseTriples[baseIdx] = code
+		ws.basePopulated = true
+		return
+	}
+	if ws.standingIdx == nil {
+		ws.standingIdx = make(map[string]uint32, 32)
+	}
+	ws.standingIdx[id] = code
 }
 
 // Package-level immutable singletons for the dominant mode-only wire blocks.
@@ -1538,17 +1615,52 @@ var (
 )
 
 // wirePoolInterner deduplicates repeated immutable WireWhere/WireWho/WireWhen
-// values across a single wirePoolState build and is discarded immediately once
-// the build completes (zero steady-state overhead).
+// values, nested strings, and combined palette triples across a single
+// wirePoolState build and is discarded immediately once the build completes
+// (zero steady-state overhead).
 type wirePoolInterner struct {
-	where map[string]*settle.WireWhere
-	who   map[string]*settle.WireWho
-	when  map[string]*settle.WireWhen
-	buf   strings.Builder
+	where   map[string]*settle.WireWhere
+	who     map[string]*settle.WireWho
+	when    map[string]*settle.WireWhen
+	triples map[wirePoolAttached]uint32
+	strs    map[string]string
+	buf     strings.Builder
 }
 
 func newWirePoolInterner() *wirePoolInterner {
 	return &wirePoolInterner{}
+}
+
+func (in *wirePoolInterner) internStr(s string) string {
+	if in == nil || s == "" {
+		return s
+	}
+	if existing, ok := in.strs[s]; ok {
+		return existing
+	}
+	if in.strs == nil {
+		in.strs = make(map[string]string, 64)
+	}
+	cp := strings.Clone(s)
+	in.strs[cp] = cp
+	return cp
+}
+
+func (in *wirePoolInterner) internTriple(ws *wirePoolState, wa wirePoolAttached) uint32 {
+	if in != nil {
+		if idx, ok := in.triples[wa]; ok {
+			return idx
+		}
+		if in.triples == nil {
+			in.triples = make(map[wirePoolAttached]uint32, 32)
+		}
+	}
+	ws.palette = append(ws.palette, wa)
+	idx := uint32(len(ws.palette))
+	if in != nil {
+		in.triples[wa] = idx
+	}
+	return idx
 }
 
 func appendInternField(b *strings.Builder, s string) {
@@ -1597,6 +1709,22 @@ func (in *wirePoolInterner) internWhere(w *settle.WireWhere) *settle.WireWhere {
 		in.where = make(map[string]*settle.WireWhere)
 	}
 	cp := cloneWireWhere(*w)
+	cp.Mode = in.internStr(cp.Mode)
+	for i := range cp.Places {
+		cp.Places[i].Kind = in.internStr(cp.Places[i].Kind)
+		cp.Places[i].ID = in.internStr(cp.Places[i].ID)
+		cp.Places[i].Name = in.internStr(cp.Places[i].Name)
+	}
+	for i := range cp.Excluded {
+		cp.Excluded[i].Kind = in.internStr(cp.Excluded[i].Kind)
+		cp.Excluded[i].ID = in.internStr(cp.Excluded[i].ID)
+		cp.Excluded[i].Name = in.internStr(cp.Excluded[i].Name)
+	}
+	for i := range cp.Reincluded {
+		cp.Reincluded[i].Kind = in.internStr(cp.Reincluded[i].Kind)
+		cp.Reincluded[i].ID = in.internStr(cp.Reincluded[i].ID)
+		cp.Reincluded[i].Name = in.internStr(cp.Reincluded[i].Name)
+	}
 	in.where[key] = cp
 	return cp
 }
@@ -1632,6 +1760,10 @@ func (in *wirePoolInterner) internWho(w *settle.WireWho) *settle.WireWho {
 		in.who = make(map[string]*settle.WireWho)
 	}
 	cp := cloneWireWho(*w)
+	cp.Mode = in.internStr(cp.Mode)
+	for i := range cp.Executors {
+		cp.Executors[i] = in.internStr(cp.Executors[i])
+	}
 	in.who[key] = cp
 	return cp
 }
@@ -1671,6 +1803,14 @@ func (in *wirePoolInterner) internWhen(w *settle.WireWhen) *settle.WireWhen {
 		in.when = make(map[string]*settle.WireWhen)
 	}
 	cp := cloneWireWhen(*w)
+	cp.Mode = in.internStr(cp.Mode)
+	cp.Start = in.internStr(cp.Start)
+	if cp.End != nil {
+		cp.End.Date = in.internStr(cp.End.Date)
+		cp.End.Event = in.internStr(cp.End.Event)
+		cp.End.Ref = in.internStr(cp.End.Ref)
+		cp.End.Label = in.internStr(cp.End.Label)
+	}
 	in.when[key] = cp
 	return cp
 }
@@ -1765,22 +1905,17 @@ func (v *poolRoomView) getOrBuildSelfCardWireStateCtx(ctx context.Context, ck se
 	})
 }
 
-func recordWirePoolNoSend(ws *wirePoolState, id string) {
-	if ws.noSend == nil {
-		ws.noSend = make(map[string]struct{})
-	}
-	ws.noSend[id] = struct{}{}
+func recordWirePoolNoSend(ws *wirePoolState, baseIdx int, id string) {
+	ws.setCode(baseIdx, id, wireTripleNoSend)
 }
 
-func recordWirePoolAttached(ws *wirePoolState, id string, res WireFoldResult, unifiedLine bool, intern *wirePoolInterner) {
-	if ws.byID == nil {
-		ws.byID = make(map[string]wirePoolAttached)
-	}
-	ws.byID[id] = wirePoolAttached{
+func recordWirePoolAttached(ws *wirePoolState, baseIdx int, id string, res WireFoldResult, unifiedLine bool, intern *wirePoolInterner) {
+	wa := wirePoolAttached{
 		where: intern.internWhere(res.Where),
 		who:   intern.internWho(res.Who),
 		when:  intern.internWhen(res.When),
 	}
+	ws.setCode(baseIdx, id, intern.internTriple(ws, wa))
 	if !unifiedLine && len(res.Raw.Deadlines) > 0 {
 		if ws.deadlines == nil {
 			ws.deadlines = make(map[string]wirePoolDeadlines)
@@ -1792,7 +1927,7 @@ func recordWirePoolAttached(ws *wirePoolState, id string, res WireFoldResult, un
 	}
 }
 
-func evalWirePoolItem(st *store.State, id string, direct *entry.Entry, backingIDs []string, opts WireFoldOptions, ws *wirePoolState, intern *wirePoolInterner) {
+func evalWirePoolItem(st *store.State, id string, baseIdx int, direct *entry.Entry, backingIDs []string, opts WireFoldOptions, ws *wirePoolState, intern *wirePoolInterner) {
 	var backing []*entry.Entry
 	if direct != nil {
 		backing = []*entry.Entry{direct}
@@ -1805,11 +1940,11 @@ func evalWirePoolItem(st *store.State, id string, direct *entry.Entry, backingID
 	}
 	res := FoldEntriesForWire(id, backing, opts, &ws.audit)
 	if res.NoSend {
-		recordWirePoolNoSend(ws, id)
+		recordWirePoolNoSend(ws, baseIdx, id)
 		return
 	}
 	if res.Where != nil || res.Who != nil || res.When != nil {
-		recordWirePoolAttached(ws, id, res, opts.UnifiedLine, intern)
+		recordWirePoolAttached(ws, baseIdx, id, res, opts.UnifiedLine, intern)
 		return
 	}
 	// If claims_read=on and this item could not carry wire triples for any
@@ -1818,17 +1953,17 @@ func evalWirePoolItem(st *store.State, id string, direct *entry.Entry, backingID
 	if opts.Source != nil && opts.Source.Active() {
 		effSrc := memsrcClaimsSource(st, opts.Source)
 		rr := exitline.ReadingFromEntriesResolved(effSrc, id, backing, opts.Base.claimsContext(id))
-		evalWirePoolUnavailableFallback(id, rr, opts, effSrc, ws)
+		evalWirePoolUnavailableFallback(id, baseIdx, rr, opts, effSrc, ws)
 	}
 }
 
-func evalWirePoolUnavailableFallback(id string, rr exitline.ResolvedReading, opts WireFoldOptions, effSrc *exitline.ClaimsSource, ws *wirePoolState) bool {
+func evalWirePoolUnavailableFallback(id string, baseIdx int, rr exitline.ResolvedReading, opts WireFoldOptions, effSrc *exitline.ClaimsSource, ws *wirePoolState) bool {
 	if !rr.PerEntryCorrections {
 		return false
 	}
 	if exp, notYet := settle.ClaimsAllExpired(rr.Reading, rr.Corrections, opts.Now); exp || notYet {
 		ws.audit.recordNoSend(id, string(settle.HideExpired))
-		recordWirePoolNoSend(ws, id)
+		recordWirePoolNoSend(ws, baseIdx, id)
 		return true
 	}
 	w := memsrcFoldForWire(effSrc, id, rr.Reading, rr.Corrections, opts.Now, opts.HubReincluded)
@@ -1838,12 +1973,12 @@ func evalWirePoolUnavailableFallback(id string, rr exitline.ResolvedReading, opt
 			reason = WireNoSendFold
 		}
 		ws.audit.recordNoSend(id, reason)
-		recordWirePoolNoSend(ws, id)
+		recordWirePoolNoSend(ws, baseIdx, id)
 		return true
 	}
 	if reasons := settle.ReadingUserPartialExclusionReasons(rr.Reading, rr.Corrections, opts.Now); len(reasons) > 0 {
 		ws.audit.recordNoSendReasons(id, reasons...)
-		recordWirePoolNoSend(ws, id)
+		recordWirePoolNoSend(ws, baseIdx, id)
 		return true
 	}
 	return false
@@ -1854,7 +1989,7 @@ func evalWirePoolUnavailableFallback(id string, rr exitline.ResolvedReading, opt
 // with a pointer to the raw FoldForWire output when computed, so single-pass
 // callers can reuse both rr and rawFold without pinning readings in a full-pool
 // cache.
-func evalWirePoolItemWithReading(st *store.State, id string, live []*entry.Entry, rr exitline.ResolvedReading, opts WireFoldOptions, ws *wirePoolState, intern *wirePoolInterner) (noSend bool, rawFold *settle.WireApplicability) {
+func evalWirePoolItemWithReading(st *store.State, id string, baseIdx int, live []*entry.Entry, rr exitline.ResolvedReading, opts WireFoldOptions, ws *wirePoolState, intern *wirePoolInterner) (noSend bool, rawFold *settle.WireApplicability) {
 	var res WireFoldResult
 	if !rr.PerEntryCorrections {
 		res = foldResolvedReadingForWire(id, rr, live, opts, &ws.audit, true)
@@ -1863,17 +1998,17 @@ func evalWirePoolItemWithReading(st *store.State, id string, live []*entry.Entry
 		res = foldResolvedReadingForWire(id, rr, live, opts, &ws.audit, !inspectedClaims)
 	}
 	if res.NoSend {
-		recordWirePoolNoSend(ws, id)
+		recordWirePoolNoSend(ws, baseIdx, id)
 		return true, nil
 	}
 	if res.Where != nil || res.Who != nil || res.When != nil {
-		recordWirePoolAttached(ws, id, res, opts.UnifiedLine, intern)
+		recordWirePoolAttached(ws, baseIdx, id, res, opts.UnifiedLine, intern)
 		raw := res.Raw
 		return false, &raw
 	}
 	if opts.Source != nil && opts.Source.Active() {
 		effSrc := memsrcClaimsSource(st, opts.Source)
-		if evalWirePoolUnavailableFallback(id, rr, opts, effSrc, ws) {
+		if evalWirePoolUnavailableFallback(id, baseIdx, rr, opts, effSrc, ws) {
 			return true, nil
 		}
 	}
@@ -1952,10 +2087,10 @@ func buildWireAndUnifiedRecallState(
 		((effSrc != nil && effSrc.Active() && wireBaseMatchesSource(wireOpts.Base, effSrc)) || wireBaseEmpty)
 	canReuseFoldBase := recallUOpts.Session == nil && recallUOpts.FoldForWire == nil && wireOpts.UnifiedLine && strings.TrimSpace(recallUOpts.Now) == strings.TrimSpace(wireOpts.Now)
 
-	ws := &wirePoolState{}
+	ws := newWirePoolState(baseItems, baseEnd)
 	intern := newWirePoolInterner()
 	seen := make(map[string]bool, len(standing)+baseEnd)
-	meta := &unifiedRecallMeta{}
+	metaBuilder := newUnifiedMetaBuilder(baseItems[:baseEnd])
 
 	for _, it := range standing {
 		id := it.id()
@@ -1963,7 +2098,7 @@ func buildWireAndUnifiedRecallState(
 			continue
 		}
 		seen[id] = true
-		evalWirePoolItem(st, id, it.e, it.backingIDs, *wireOpts, ws, intern)
+		evalWirePoolItem(st, id, -1, it.e, it.backingIDs, *wireOpts, ws, intern)
 	}
 
 	for i := 0; i < baseEnd; i++ {
@@ -1981,7 +2116,7 @@ func buildWireAndUnifiedRecallState(
 		if wantWire && wantUnified && canFuseBase && ci.e.Live() {
 			live := []*entry.Entry{ci.e}
 			rr := exitline.ReadingFromEntriesResolved(effSrc, ci.e.ID, live, wireOpts.Base.claimsContext(ci.e.ID))
-			noSend, rawFold := evalWirePoolItemWithReading(st, ci.e.ID, live, rr, *wireOpts, ws, intern)
+			noSend, rawFold := evalWirePoolItemWithReading(st, ci.e.ID, i, live, rr, *wireOpts, ws, intern)
 			if noSend {
 				continue
 			}
@@ -1993,7 +2128,7 @@ func buildWireAndUnifiedRecallState(
 					return folded
 				}
 			}
-			recordUnifiedRecallEntry(meta, ci.e, it, uOpts, effSrc, hasPairs, enrichAppSubjects)
+			recordUnifiedRecallEntry(metaBuilder, i, ci.e, it, uOpts, effSrc, hasPairs, enrichAppSubjects)
 			continue
 		}
 
@@ -2002,22 +2137,23 @@ func buildWireAndUnifiedRecallState(
 			if ci.cx != nil {
 				backingIDs = ci.cx.backingIDs
 			}
-			evalWirePoolItem(st, id, ci.e, backingIDs, *wireOpts, ws, intern)
+			evalWirePoolItem(st, id, i, ci.e, backingIDs, *wireOpts, ws, intern)
 		}
-		if wantUnified && !ws.isNoSend(ci.e.ID) {
+		if wantUnified && !ws.isNoSendAt(i, ci.e.ID) {
 			it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, effSrc)
-			recordUnifiedRecallEntry(meta, ci.e, it, recallUOpts, effSrc, hasPairs, enrichAppSubjects)
+			recordUnifiedRecallEntry(metaBuilder, i, ci.e, it, recallUOpts, effSrc, hasPairs, enrichAppSubjects)
 		}
 	}
-	return ws, meta
+	ws.finish()
+	return ws, metaBuilder.finish()
 }
 
 // buildWirePoolState evaluates every unique item in a poolRoomView snapshot
 // exactly once so multi-page reads and repeated Hub requests share one
-// deduplicated audit and one folded map without recounting entries.
+// deduplicated audit and one folded table without recounting entries.
 func buildWirePoolState(st *store.State, standing []item, baseItems []compactItem, baseEnd int, promotedIDs map[string]bool, opts WireFoldOptions) *wirePoolState {
 	seen := make(map[string]bool, len(standing)+baseEnd)
-	ws := &wirePoolState{}
+	ws := newWirePoolState(baseItems, baseEnd)
 	intern := newWirePoolInterner()
 
 	for _, it := range standing {
@@ -2026,7 +2162,7 @@ func buildWirePoolState(st *store.State, standing []item, baseItems []compactIte
 			continue
 		}
 		seen[id] = true
-		evalWirePoolItem(st, id, it.e, it.backingIDs, opts, ws, intern)
+		evalWirePoolItem(st, id, -1, it.e, it.backingIDs, opts, ws, intern)
 	}
 	for i := 0; i < baseEnd; i++ {
 		ci := baseItems[i]
@@ -2039,8 +2175,9 @@ func buildWirePoolState(st *store.State, standing []item, baseItems []compactIte
 		if ci.cx != nil {
 			backingIDs = ci.cx.backingIDs
 		}
-		evalWirePoolItem(st, id, ci.e, backingIDs, opts, ws, intern)
+		evalWirePoolItem(st, id, i, ci.e, backingIDs, opts, ws, intern)
 	}
+	ws.finish()
 	return ws
 }
 
@@ -2048,7 +2185,7 @@ func buildWirePoolState(st *store.State, standing []item, baseItems []compactIte
 // snapshot once, producing the same deduplicated audit semantics as buildWirePoolState.
 func buildSelfCardWirePoolState(st *store.State, selfCardItems []item, baseItems []compactItem, baseEnd int, skipBase func(string) bool, opts WireFoldOptions) *wirePoolState {
 	seen := make(map[string]bool, len(selfCardItems)+baseEnd)
-	ws := &wirePoolState{}
+	ws := newWirePoolState(baseItems, baseEnd)
 	intern := newWirePoolInterner()
 
 	for _, it := range selfCardItems {
@@ -2061,7 +2198,7 @@ func buildSelfCardWirePoolState(st *store.State, selfCardItems []item, baseItems
 		if st != nil {
 			direct = st.Entries[id]
 		}
-		evalWirePoolItem(st, id, direct, it.backingIDs, opts, ws, intern)
+		evalWirePoolItem(st, id, -1, direct, it.backingIDs, opts, ws, intern)
 	}
 	for i := 0; i < baseEnd; i++ {
 		ci := baseItems[i]
@@ -2074,22 +2211,28 @@ func buildSelfCardWirePoolState(st *store.State, selfCardItems []item, baseItems
 		if ci.cx != nil {
 			backingIDs = ci.cx.backingIDs
 		}
-		evalWirePoolItem(st, id, ci.e, backingIDs, opts, ws, intern)
+		evalWirePoolItem(st, id, i, ci.e, backingIDs, opts, ws, intern)
 	}
+	ws.finish()
 	return ws
 }
 
 func applyWirePoolState(ent Entry, ws *wirePoolState, unifiedLine bool) (Entry, bool) {
+	return applyWirePoolStateAt(ent, ws, -1, unifiedLine)
+}
+
+func applyWirePoolStateAt(ent Entry, ws *wirePoolState, baseIdx int, unifiedLine bool) (Entry, bool) {
 	if ws == nil {
 		return ent, true
 	}
-	if ws.isNoSend(ent.ID) {
+	code := ws.tripleCodeAt(baseIdx, ent.ID)
+	if code == wireTripleNoSend {
 		return Entry{}, false
 	}
-	wa, ok := ws.byID[ent.ID]
-	if !ok {
+	if code == wireTripleNone || int(code) > len(ws.palette) {
 		return ent, true
 	}
+	wa := ws.palette[code-1]
 	if wa.where != nil {
 		ent.Where = cloneWireWhere(*wa.where)
 	}

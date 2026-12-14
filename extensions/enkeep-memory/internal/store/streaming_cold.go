@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 )
 
 // DefaultColdStreamBatchSize bounds how many cold entries are decoded and held per streaming batch during
@@ -538,11 +539,19 @@ func (s *Store) retierStreamingLocked(asOf string) error {
 	// Identify entries transitioning cold->hot (must be faulted into hot s.S.Entries) and hot->cold.
 	coldToHot := map[string]bool{}
 	coldMemberTree := map[string][]string{} // sparse Members of cold non-action entries for dirty-parent checks
+	coldMergedInto := map[string]string{}   // sparse MergedInto of cold non-live entries for merge-chain checks
 	if err := s.S.StreamColdEntries(false, func(e *entry.Entry) error {
 		if !coldSet[e.ID] {
 			coldToHot[e.ID] = true
-		} else if len(e.Members) > 0 {
-			coldMemberTree[e.ID] = slices.Clone(e.Members)
+		} else {
+			if len(e.Members) > 0 {
+				coldMemberTree[e.ID] = slices.Clone(e.Members)
+			}
+			if !e.Live() {
+				if m := strings.TrimSpace(e.MergedInto); m != "" {
+					coldMergedInto[e.ID] = m
+				}
+			}
 		}
 		return nil
 	}); err != nil {
@@ -562,6 +571,11 @@ func (s *Store) retierStreamingLocked(asOf string) error {
 			hotToColdSet[id] = true
 			if len(e.Members) > 0 {
 				coldMemberTree[id] = slices.Clone(e.Members)
+			}
+			if !e.Live() {
+				if m := strings.TrimSpace(e.MergedInto); m != "" {
+					coldMergedInto[id] = m
+				}
 			}
 		}
 	}
@@ -902,7 +916,7 @@ func (s *Store) retierStreamingLocked(asOf string) error {
 	for id := range coldToHot {
 		changedIDs[id] = true
 	}
-	if err := s.materializeMemberSummariesStreamingLocked(hot, coldSet, coldMemberTree, changedIDs, newCold); err != nil {
+	if err := s.materializeMemberSummariesStreamingLocked(hot, coldSet, coldMemberTree, coldMergedInto, changedIDs, newCold); err != nil {
 		return err
 	}
 
@@ -958,6 +972,7 @@ func (s *Store) retierStreamingLocked(asOf string) error {
 func (s *Store) materializeMemberSummariesStreamingLocked(
 	hot, coldSet map[string]bool,
 	coldMemberTree map[string][]string,
+	coldMergedInto map[string]string,
 	changedIDs map[string]bool,
 	newCold *segColdStore,
 ) error {
@@ -972,14 +987,17 @@ func (s *Store) materializeMemberSummariesStreamingLocked(
 		return allMerges
 	}
 
-	// Helper: inspect a hot parent's depth-3 Members & direct Counters using hot map + sparse coldMemberTree.
-	inspectParent := func(root *entry.Entry) (hasCold bool, dirty bool, coldDeps []string) {
+	// Helper: inspect a hot parent's Members (depth-3 for legacy summaries and up
+	// to ColdClaimsMaxDepth-1 + merge chains for member containers) and Counters.
+	inspectParent := func(root *entry.Entry) (hasCold bool, needsColdClaims bool, dirty bool, coldDeps []string) {
 		if changedIDs[root.ID] {
 			dirty = true
 		}
+		isContainer := settle.EntryIsMemberContainer(root)
+		needsColdClaims = containerNeedsColdClaimsSummary(root, hot, st.Entries)
 		depSeen := map[string]bool{}
 		addDep := func(id string) {
-			if !depSeen[id] {
+			if id != "" && !depSeen[id] {
 				depSeen[id] = true
 				coldDeps = append(coldDeps, id)
 			}
@@ -997,7 +1015,20 @@ func (s *Store) materializeMemberSummariesStreamingLocked(
 			}
 		}
 		if len(root.Members) == 0 {
-			return hasCold, dirty, coldDeps
+			return hasCold, needsColdClaims, dirty, coldDeps
+		}
+		maxDepth := 3
+		if isContainer && entry.ColdClaimsMaxDepth-1 > maxDepth {
+			maxDepth = entry.ColdClaimsMaxDepth - 1
+		}
+		mergedTarget := func(id string) string {
+			if e := st.Entries[id]; e != nil {
+				if e.Live() {
+					return ""
+				}
+				return strings.TrimSpace(e.MergedInto)
+			}
+			return coldMergedInto[id]
 		}
 		type qitem struct {
 			id    string
@@ -1005,10 +1036,39 @@ func (s *Store) materializeMemberSummariesStreamingLocked(
 		}
 		seen := map[string]bool{root.ID: true}
 		q := []qitem{{id: root.ID, depth: 0}}
+		traceMergeChain := func(startID string, nextDepth int) {
+			nextID := mergedTarget(startID)
+			if nextID == "" {
+				return
+			}
+			mseen := map[string]bool{startID: true}
+			for hops := 0; hops < coldClaimsMaxMergeHops && nextID != "" && !mseen[nextID]; hops++ {
+				mseen[nextID] = true
+				if changedIDs[nextID] {
+					dirty = true
+				}
+				if coldSet[nextID] {
+					hasCold = true
+					addDep(nextID)
+				} else if st.Entries[nextID] == nil {
+					break
+				}
+				tgt := mergedTarget(nextID)
+				if tgt == "" {
+					// Reached terminal target of merge chain; if it has members, inspect them too.
+					if !seen[nextID] && nextDepth < maxDepth {
+						seen[nextID] = true
+						q = append(q, qitem{id: nextID, depth: nextDepth})
+					}
+					break
+				}
+				nextID = tgt
+			}
+		}
 		for len(q) > 0 {
 			cur := q[0]
 			q = q[1:]
-			if cur.depth >= 3 {
+			if cur.depth >= maxDepth {
 				continue
 			}
 			var mids []string
@@ -1019,7 +1079,8 @@ func (s *Store) materializeMemberSummariesStreamingLocked(
 			} else if cm, ok := coldMemberTree[cur.id]; ok {
 				mids = cm
 			}
-			for _, mid := range mids {
+			for _, rawMid := range mids {
+				mid := strings.TrimSpace(rawMid)
 				if mid == "" || seen[mid] {
 					continue
 				}
@@ -1033,12 +1094,15 @@ func (s *Store) materializeMemberSummariesStreamingLocked(
 				} else if st.Entries[mid] == nil {
 					continue
 				}
-				if cur.depth+1 < 3 {
+				if isContainer {
+					traceMergeChain(mid, cur.depth+1)
+				}
+				if cur.depth+1 < maxDepth {
 					q = append(q, qitem{id: mid, depth: cur.depth + 1})
 				}
 			}
 		}
-		return hasCold, dirty, coldDeps
+		return hasCold, needsColdClaims, dirty, coldDeps
 	}
 
 	type dirtyParent struct {
@@ -1059,14 +1123,16 @@ func (s *Store) materializeMemberSummariesStreamingLocked(
 		if e == nil {
 			continue
 		}
-		hasCold, dirty, coldDeps := inspectParent(e)
-		if !hasCold {
+		hasCold, needsColdClaims, dirty, coldDeps := inspectParent(e)
+		if !hasCold && !needsColdClaims {
 			if e.MemberSummary != nil {
 				s.MutateEntry(id).MemberSummary = nil
 			}
 			continue
 		}
-		if dirty || e.MemberSummary == nil || (e.Facet == entry.People && e.Grain != entry.Action) {
+		coldClaimsStale := (needsColdClaims && !e.MemberSummary.ColdClaimsReady()) ||
+			(!needsColdClaims && e.MemberSummary != nil && e.MemberSummary.ColdClaimsVersion != 0)
+		if dirty || e.MemberSummary == nil || coldClaimsStale || (e.Facet == entry.People && e.Grain != entry.Action) {
 			toRefresh = append(toRefresh, dirtyParent{id: id, coldDeps: coldDeps})
 		}
 	}

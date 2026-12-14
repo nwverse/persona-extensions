@@ -52,6 +52,23 @@ func EntryLookup(st *State) func(string) *entry.Entry {
 	}
 }
 
+// HotEntryLookup returns a zero-I/O hot-tier-only entry lookup for st.
+// Online readers pair this with MemberSummary.ColdClaims so hot containers
+// whose cold members are pre-aggregated never touch cold segment files, even
+// when a member reference is dangling or missing.
+func HotEntryLookup(st *State) func(string) *entry.Entry {
+	if st == nil {
+		return nil
+	}
+	return func(id string) *entry.Entry {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return nil
+		}
+		return st.Entries[id]
+	}
+}
+
 const (
 	defaultEntryLookupCacheCap = 16384
 	defaultEntryLookupMissCap  = 32768

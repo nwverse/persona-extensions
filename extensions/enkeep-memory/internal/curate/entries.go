@@ -1002,16 +1002,27 @@ func applyEventPatch(s *store.State, e *entry.Entry, ev *entry.Event, p *entry.E
 	}
 	if p.MembersClear {
 		e.Members = nil
+		e.InvalidateColdClaimsSummary()
 	} else if len(p.MembersSet) > 0 {
 		e.Members = slices.Clone(p.MembersSet)
+		e.InvalidateColdClaimsSummary()
 	} else {
+		membersChanged := false
 		if len(p.MembersDel) > 0 {
+			before := len(e.Members)
 			e.Members = deleteFuncNil(e.Members, func(x string) bool { return slices.Contains(p.MembersDel, x) })
+			if len(e.Members) != before {
+				membersChanged = true
+			}
 		}
 		for _, id := range p.MembersAdd {
 			if !slices.Contains(e.Members, id) {
 				e.Members = append(e.Members, id)
+				membersChanged = true
 			}
+		}
+		if membersChanged {
+			e.InvalidateColdClaimsSummary()
 		}
 	}
 	if len(p.CountersDel) > 0 {
@@ -1177,6 +1188,9 @@ func (c *Curator) forgetEntriesWithDropped(from func(ref string) bool) (removed 
 		}
 		e = c.mutateEntry(id)
 		e.Members = deleteFuncNil(e.Members, func(x string) bool { return dropped[x] })
+		if hasDropMember {
+			e.InvalidateColdClaimsSummary()
+		}
 		e.Counters = deleteFuncNil(e.Counters, func(x string) bool { return dropped[x] })
 		if hasDropParent {
 			e.Parent = ""
@@ -1535,6 +1549,7 @@ func (c *Curator) File(actionID, classID, run string) error {
 	if !slices.Contains(k.Members, actionID) {
 		k.Members = append(k.Members, actionID)
 		addedMember = true
+		k.InvalidateColdClaimsSummary()
 	}
 	hadCounter := slices.Contains(k.Counters, actionID)
 	k.Counters = deleteFuncNil(k.Counters, func(x string) bool { return x == actionID })
@@ -1615,6 +1630,7 @@ func (c *Curator) detach(a *entry.Entry, run string) {
 	}
 	now := c.stamp()
 	k.Members = deleteFuncNil(k.Members, func(x string) bool { return x == a.ID })
+	k.InvalidateColdClaimsSummary()
 	recountWithMode(c.St.S, k, c.applicabilityMergeMode())
 	k.Updated = now
 	c.commitPatchAt(entry.EvFile, k, a.ID, "unfiled", run, now, &entry.EventPatch{
@@ -1699,6 +1715,7 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 		if !slices.Contains(into.Members, id) {
 			into.Members = append(into.Members, id)
 			intoPatch.MembersAdd = append(intoPatch.MembersAdd, id)
+			into.InvalidateColdClaimsSummary()
 		}
 	}
 	for _, id := range from.Counters {
@@ -1749,6 +1766,7 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 				x.Members = append(x.Members, intoID)
 				add = []string{intoID}
 			}
+			x.InvalidateColdClaimsSummary()
 			c.commitPatch(entry.EvMerge, x, intoID, "member merged", run, &entry.EventPatch{
 				MembersDel:  []string{fromID},
 				MembersAdd:  add,
@@ -1834,6 +1852,9 @@ func (c *Curator) Unmerge(id, run string) error {
 			}
 		}
 		into.Members = deleteFuncNil(into.Members, func(x string) bool { return slices.Contains(e.Members, x) })
+		if len(delMembers) > 0 {
+			into.InvalidateColdClaimsSummary()
+		}
 		into.Counters = deleteFuncNil(into.Counters, func(x string) bool { return slices.Contains(e.Counters, x) })
 		for _, m := range e.Members {
 			if x := s.Entries[m]; x != nil && x.Parent == into.ID {

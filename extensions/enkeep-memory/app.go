@@ -462,6 +462,7 @@ func (a *app) Close() {
 		// Stops the debounce timer and briefly drains an in-flight notification on every return
 		// path, including the early shutdown-timeout returns below.
 		defer a.memoryNotify.close()
+		defer memguard.StopPostBuildScavenge()
 		totalWait := a.shutdownTotalWaitDuration()
 		deadline := time.Now().Add(totalWait)
 

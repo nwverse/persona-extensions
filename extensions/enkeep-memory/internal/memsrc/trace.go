@@ -193,6 +193,23 @@ func collectV05Views(extras []Extra) v05Views {
 	return v
 }
 
+// normalizeLineageIDs strips "@ref@day" sighting suffixes and deduplicates raw
+// IDs without flattening class/abstract containers into their members, so
+// claims_read=on can expand containers via MemberSummary.ColdClaims without
+// touching cold segment files.
+func normalizeLineageIDs(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, r := range raw {
+		if b := baseLineageID(r); b != "" && !slices.Contains(out, b) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
 // expandLineageIDs normalizes raw IDs (stripping "@ref@day" sighting suffixes) and performs 1-hop
 // abstract->members expansion against st.Entries so lineage coverage penetrates consolidated L0 entries.
 func expandLineageIDs(st *store.State, raw []string) []string {
@@ -902,6 +919,11 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				continue
 			}
 			claimEvIDs := expandLineageIDs(st, cl.EvidenceIDs)
+			claimReadingIDs := normalizeLineageIDs(cl.EvidenceIDs)
+			claimItemBacking := claimEvIDs
+			if effOpts.ClaimsSource.Active() {
+				claimItemBacking = claimReadingIDs
+			}
 			claimLedgerRef := extractLedgerRefFromIDs(claimEvIDs)
 			if dim == entry.PortraitDimGuardrails {
 				exempt := cl.GuardrailExempt || entry.CanExemptGuardrail(&entry.Entry{Facet: entry.Persona, Type: entry.LedgerKindGuardrail, Text: text, GuardrailExempt: true})
@@ -914,7 +936,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				}
 				var line string
 				if effOpts.UnifiedLine {
-					it := portraitClaimToExitItemWithResolvedSource(st, id, BucketGuardrail, GuardrailTag, cl, claimEvIDs, effOpts.UnifiedLineContext, effSrc)
+					it := portraitClaimToExitItemWithResolvedSource(st, id, BucketGuardrail, GuardrailTag, cl, claimItemBacking, effOpts.UnifiedLineContext, effSrc)
 					if strings.TrimSpace(it.Body) == "" {
 						continue
 					}
@@ -947,6 +969,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 					Score:           138,
 					Days:            max(1, len(cl.EvidenceIDs)),
 					Last:            lastDay,
+					ReadingIDs:      claimReadingIDs,
 					CoveredIDs:      claimEvIDs,
 					EvidenceIDs:     claimEvIDs,
 					LedgerRef:       claimLedgerRef,
@@ -984,7 +1007,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				// Under StandingProfileApplicability, basic identity stays standing and
 				// confirmed non-sensitive personal details remain standing until non-main
 				// entity recall is verified (without legacy 400 B / 350 B micro-caps).
-				it := portraitClaimToExitItemWithResolvedSource(st, id, BucketProfile, ProfileTag, cl, claimEvIDs, effOpts.UnifiedLineContext, effSrc)
+				it := portraitClaimToExitItemWithResolvedSource(st, id, BucketProfile, ProfileTag, cl, claimItemBacking, effOpts.UnifiedLineContext, effSrc)
 				if strings.TrimSpace(it.Body) == "" {
 					continue
 				}
@@ -1028,6 +1051,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 					Score:          score,
 					Days:           max(1, len(cl.EvidenceIDs)),
 					Last:           lastDay,
+					ReadingIDs:     claimReadingIDs,
 					CoveredIDs:     claimEvIDs,
 					EvidenceIDs:    claimEvIDs,
 					LedgerRef:      claimLedgerRef,
@@ -1045,7 +1069,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				var line string
 				prelimDropped := false
 				if effOpts.UnifiedLine {
-					it := portraitClaimToExitItemWithResolvedSource(st, id, BucketProfile, ProfileTag, cl, claimEvIDs, effOpts.UnifiedLineContext, effSrc)
+					it := portraitClaimToExitItemWithResolvedSource(st, id, BucketProfile, ProfileTag, cl, claimItemBacking, effOpts.UnifiedLineContext, effSrc)
 					if strings.TrimSpace(it.Body) == "" {
 						continue
 					}
@@ -1094,6 +1118,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 					Score:         135 - identityUsedCount,
 					Days:          max(1, len(cl.EvidenceIDs)),
 					Last:          lastDay,
+					ReadingIDs:    claimReadingIDs,
 					CoveredIDs:    claimEvIDs,
 					EvidenceIDs:   claimEvIDs,
 					LedgerRef:     claimLedgerRef,
@@ -1104,7 +1129,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				var line string
 				prelimDropped := false
 				if effOpts.UnifiedLine {
-					it := portraitClaimToExitItemWithResolvedSource(st, id, BucketProfile, ProfileTag, cl, claimEvIDs, effOpts.UnifiedLineContext, effSrc)
+					it := portraitClaimToExitItemWithResolvedSource(st, id, BucketProfile, ProfileTag, cl, claimItemBacking, effOpts.UnifiedLineContext, effSrc)
 					if strings.TrimSpace(it.Body) == "" {
 						continue
 					}
@@ -1153,6 +1178,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 					Score:         125 - commUsedCount,
 					Days:          max(1, len(cl.EvidenceIDs)),
 					Last:          lastDay,
+					ReadingIDs:    claimReadingIDs,
 					CoveredIDs:    claimEvIDs,
 					EvidenceIDs:   claimEvIDs,
 					LedgerRef:     claimLedgerRef,
@@ -1477,9 +1503,11 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 	cands = append(cands, guardCands...)
 	cands = append(cands, l1Cands...)
 	cands = append(cands, coldCands...)
+	hotCands, guardCands, l1Cands, coldCands = nil, nil, nil, nil
 
 	if effOpts.UnifiedLine {
 		cands = mergeUnifiedCandidates(cands, unifiedItems, effOpts, asOfDay, recordPre)
+		unifiedItems = nil
 	} else if effOpts.ClaimsSource.Active() {
 		cands = filterClaimsCandidates(st, cands, effOpts, asOfDay, recordPre)
 	}

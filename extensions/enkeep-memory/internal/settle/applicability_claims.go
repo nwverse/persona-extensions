@@ -142,6 +142,11 @@ type ClaimsMember struct {
 	Entry  *entry.Entry
 	Born   string
 	Claims *entry.Claims
+	// ColdSummary carries a pre-aggregated cold leaf projection from
+	// MemberSummary.ColdClaims so online container reads produce byte-identical
+	// ClaimGroupReadings without touching cold segment files. Never set on
+	// container nodes (which populate Members instead).
+	ColdSummary *entry.ColdClaimMember
 	// Dead marks a deleted, merged, wrong-marked, or expired member; it is skipped.
 	Dead bool
 	// DeadCause classifies why Dead is true: DeadCauseUserRejected ("user_rejected"),
@@ -513,6 +518,7 @@ type memberMemoKey struct {
 	id         string
 	entryPtr   *entry.Entry
 	claimsPtr  *entry.Claims
+	coldPtr    *entry.ColdClaimMember
 	born       string
 	membersLen int
 	membersPtr *ClaimsMember
@@ -862,6 +868,7 @@ func collectMembers(
 				id:         mid,
 				entryPtr:   m.Entry,
 				claimsPtr:  m.Claims,
+				coldPtr:    m.ColdSummary,
 				born:       m.Born,
 				membersLen: len(m.Members),
 				membersPtr: mPtr,
@@ -893,6 +900,9 @@ func collectMembers(
 			// seed or whether the parent is a fact about the user.
 			mctx.Seed = m.Entry.Seed
 			mctx.PersonFact = entryPersonFact(m.Entry)
+		} else if m.ColdSummary != nil {
+			mctx.Seed = m.ColdSummary.Seed
+			mctx.PersonFact = m.ColdSummary.PersonFact
 		}
 		baseCtx := mctx
 		baseCtx.Corrections = entryOwn
@@ -935,15 +945,56 @@ func collectMembers(
 	return anyCycle, allDesc
 }
 
-// readMember reads one member's groups (see ClaimsMember.Entry).
+// readMember reads one member's groups (see ClaimsMember.Entry and ColdSummary).
 func readMember(m ClaimsMember, ctx ClaimsContext, supersede bool) []ClaimGroupReading {
 	if m.Entry != nil {
 		return readEntryClaimsRaw(m.Entry, m.Claims, m.Born, ctx, supersede).Groups
+	}
+	if m.ColdSummary != nil {
+		return readColdClaimMember(m.ColdSummary, ctx, supersede)
 	}
 	if m.Claims == nil || m.Claims.Rejected() || m.Claims.V < 1 || m.Claims.V > entry.ClaimsVersion || !m.Claims.GroupsWellFormed() {
 		return nil
 	}
 	return readClaims(m.Claims, ctx, supersede).Groups
+}
+
+func readColdClaimMember(cm *entry.ColdClaimMember, ctx ClaimsContext, supersede bool) []ClaimGroupReading {
+	if cm == nil {
+		return nil
+	}
+	ctx.PersonFact = cm.PersonFact
+	ctx.Seed = cm.Seed
+	if cm.Fallback != nil {
+		ensureClaimsContextSets(&ctx)
+		in := ApplicabilityInput{
+			ID:                  ctx.ID,
+			Scopes:              cm.Fallback.Scopes,
+			PersonFact:          cm.PersonFact,
+			Evidence:            cm.Fallback.Evidence,
+			Seed:                cm.Seed,
+			Vt:                  cm.Fallback.Vt,
+			Reach:               cm.Fallback.Reach,
+			Horizon:             cm.Fallback.Horizon,
+			LegacyDefaultGlobal: true,
+			KnownProjects:       ctx.KnownProjects,
+			KnownProjectSet:     ctx.KnownProjectSet,
+			MainSpaceNames:      ctx.MainSpaceNames,
+			MainSpaceNameSet:    ctx.MainSpaceNameSet,
+			Corrections:         allEvents(ctx.Corrections),
+		}
+		return []ClaimGroupReading{{Input: in, App: ComputeApplicability(in)}}
+	}
+	if len(cm.Groups) == 0 {
+		return nil
+	}
+	ensureClaimsContextSets(&ctx)
+	out := make([]ClaimGroupReading, 0, len(cm.Groups))
+	for _, g := range cm.Groups {
+		in := ClaimGroupInput(g, ctx)
+		out = append(out, ClaimGroupReading{Group: g, Input: in, App: ComputeApplicability(in)})
+	}
+	return out
 }
 
 // memberWidenWithinRange keeps a member's "applies here too" from adding

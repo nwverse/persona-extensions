@@ -196,7 +196,7 @@ func memsrcClaimsSource(st *store.State, src *exitline.ClaimsSource) *exitline.C
 	if st == nil {
 		return src
 	}
-	out := src.WithUncachedLookup(store.EntryLookup(st))
+	out := src.WithUncachedLookup(store.EntryLookup(st)).WithHotLookup(store.HotEntryLookup(st))
 	if out != nil {
 		needKP := len(out.KnownProjects) == 0 && st.Exits != nil && len(st.Exits.Projects) > 0
 		needKPSet := (needKP || len(out.KnownProjects) > 0) && !out.KnownProjectSet.ValidFor(out.KnownProjects)
@@ -259,6 +259,9 @@ func withScopedReadCachesForMode(st *store.State, src *exitline.ClaimsSource, ne
 			GroupOf: settle.DefaultCorrectionGroupID,
 		}
 	}
+	if cp.HotLookup == nil && st != nil {
+		cp.HotLookup = store.HotEntryLookup(st)
+	}
 	var rc *exitline.ClaimsReadCache
 	if needReadCache {
 		rc = exitline.NewContainerClaimsReadCache(exitline.DefaultClaimsReadCacheMaxEntries)
@@ -295,6 +298,9 @@ func detachScopedCachesForBackground(st *store.State, src *exitline.ClaimsSource
 	}
 	cp := *src
 	cp.ReadCache = nil
+	if cp.HotLookup == nil && st != nil {
+		cp.HotLookup = store.HotEntryLookup(st)
+	}
 	if cp.LookupScoped {
 		cp.Lookup = store.EntryLookup(st)
 		cp.LookupUncached = cp.Lookup != nil
@@ -612,8 +618,13 @@ func formatOverviewRecallUnifiedWithResolvedSource(st *store.State, x Extra, opt
 	if opts.ReadCache == nil && effSrc != nil && effSrc.ReadCache != nil {
 		opts.ReadCache = effSrc.ReadCache
 	}
-	covIDs := expandLineageIDs(st, mergeUniqueStrings(x.CoveredIDs, x.Evidence))
-	it := overviewExtraToExitItemWithResolvedSource(st, x.Entry.ID, "", x.Prefix, x, covIDs, settle.ClaimsContext{}, effSrc)
+	rawIDs := mergeUniqueStrings(x.CoveredIDs, x.Evidence)
+	covIDs := expandLineageIDs(st, rawIDs)
+	itemBacking := covIDs
+	if effSrc.Active() {
+		itemBacking = normalizeLineageIDs(rawIDs)
+	}
+	it := overviewExtraToExitItemWithResolvedSource(st, x.Entry.ID, "", x.Prefix, x, itemBacking, settle.ClaimsContext{}, effSrc)
 	if effSrc != nil && len(effSrc.Pairs) > 0 {
 		it.SideBySideNote = effSrc.SideBySideNoteFor(x.Entry.ID, covIDs, opts.Lang)
 	}
@@ -642,7 +653,11 @@ func formatLedgerRecallUnifiedReadingResolved(st *store.State, id string, r entr
 		opts.ReadCache = effSrc.ReadCache
 	}
 	covIDs := expandLineageIDs(st, r.CoveredIDs)
-	it := ledgerItemToExitItemWithResolvedSource(st, id, "", "", r, covIDs, settle.ClaimsContext{}, effSrc)
+	itemBacking := covIDs
+	if effSrc.Active() {
+		itemBacking = normalizeLineageIDs(r.CoveredIDs)
+	}
+	it := ledgerItemToExitItemWithResolvedSource(st, id, "", "", r, itemBacking, settle.ClaimsContext{}, effSrc)
 	if effSrc != nil && len(effSrc.Pairs) > 0 {
 		it.SideBySideNote = effSrc.SideBySideNoteFor(id, covIDs, opts.Lang)
 	}
@@ -681,7 +696,11 @@ func formatPortraitClaimRecallUnifiedWithResolvedSource(st *store.State, cl entr
 		opts.ReadCache = effSrc.ReadCache
 	}
 	evIDs := expandLineageIDs(st, cl.EvidenceIDs)
-	it := portraitClaimToExitItemWithResolvedSource(st, cl.ID, "", "", cl, evIDs, settle.ClaimsContext{}, effSrc)
+	itemBacking := evIDs
+	if effSrc.Active() {
+		itemBacking = normalizeLineageIDs(cl.EvidenceIDs)
+	}
+	it := portraitClaimToExitItemWithResolvedSource(st, cl.ID, "", "", cl, itemBacking, settle.ClaimsContext{}, effSrc)
 	res := memsrcFormatLine(it, opts)
 	if res.Dropped || res.Text == "" {
 		return "", false
@@ -689,12 +708,11 @@ func formatPortraitClaimRecallUnifiedWithResolvedSource(st *store.State, cl entr
 	return res.Text, true
 }
 
-// unifiedRecallEntryMeta holds only the sparse delta between an entry's
-// plain in-memory body (entryBasePlainBody) and its unified-line formatted
+// unifiedRecallEntryMeta holds the unpacked delta between an entry's plain
+// in-memory body (entryBasePlainBody) and its unified-line formatted
 // representation, plus any project subjects derived from its applicability
-// reading. Entries whose formatted text equals entryBasePlainBody and carry no
-// extra subjects or drops are omitted from unifiedRecallMeta.byID so steady-state
-// RAM stays bounded even for tens of thousands of entries.
+// reading. Retained storage uses the compact pointer-free slot table on
+// unifiedRecallMeta.
 type unifiedRecallEntryMeta struct {
 	dropped      bool
 	suffix       string
@@ -703,43 +721,236 @@ type unifiedRecallEntryMeta struct {
 	extraScoped  []string
 }
 
-// unifiedRecallMeta is an immutable sparse table attached to a cached
-// poolRoomView when unified-line formatting is active. Warm pagination reads
-// exclusively from this table + the in-memory entry without invoking
-// ReadingFromEntriesResolved, FoldForWire, or cold-store scans.
-type unifiedRecallMeta struct {
-	byID map[string]unifiedRecallEntryMeta
+const (
+	unifiedSlotDropped  uint8 = 1 << 0
+	unifiedSlotOverride uint8 = 1 << 1
+)
+
+// unifiedRecallSlot is a 12-byte, pointer-free descriptor parallel to
+// unifiedRecallMeta.baseRef (zero GC scan pointers):
+//   - suffixIdx == 0 means no suffix; otherwise suffixes[suffixIdx-1]
+//   - projIdx == 0 means no extra project subjects; otherwise projSets[projIdx-1]
+//   - flags marks dropped items and sparse non-prefix override texts.
+type unifiedRecallSlot struct {
+	suffixIdx uint32
+	projIdx   uint32
+	flags     uint8
 }
 
-func recordUnifiedRecallEntry(meta *unifiedRecallMeta, e *entry.Entry, it exitline.Item, opts exitline.Options, effSrc *exitline.ClaimsSource, hasPairs, enrichAppSubjects bool) {
+// unifiedRecallMeta is an immutable compact table attached to a cached
+// poolRoomView when unified-line formatting is active. Warm pagination reads
+// in O(1) by base index from the pointer-free slots array and deduplicated
+// intern tables without invoking ReadingFromEntriesResolved, FoldForWire, or
+// cold-store scans.
+type unifiedRecallMeta struct {
+	slots     []unifiedRecallSlot
+	baseRef   []compactItem
+	suffixes  []string
+	projSets  [][]string
+	overrides map[int32]string
+}
+
+type unifiedMetaBuilder struct {
+	meta      *unifiedRecallMeta
+	items     []compactItem
+	suffixIdx map[string]uint32
+	projIdx   map[string]uint32
+	strIntern map[string]string
+}
+
+func newUnifiedMetaBuilder(items []compactItem) *unifiedMetaBuilder {
+	return &unifiedMetaBuilder{
+		meta:  &unifiedRecallMeta{},
+		items: items,
+	}
+}
+
+func (b *unifiedMetaBuilder) ensureSlots() {
+	if b.meta.slots == nil && len(b.items) > 0 {
+		b.meta.slots = make([]unifiedRecallSlot, len(b.items))
+		b.meta.baseRef = b.items
+	}
+}
+
+func (b *unifiedMetaBuilder) internStr(s string) string {
+	if s == "" {
+		return ""
+	}
+	if existing, ok := b.strIntern[s]; ok {
+		return existing
+	}
+	if b.strIntern == nil {
+		b.strIntern = make(map[string]string, 32)
+	}
+	cp := strings.Clone(s)
+	b.strIntern[cp] = cp
+	return cp
+}
+
+func (b *unifiedMetaBuilder) internSuffix(s string) uint32 {
+	if s == "" {
+		return 0
+	}
+	if idx, ok := b.suffixIdx[s]; ok {
+		return idx
+	}
+	if b.suffixIdx == nil {
+		b.suffixIdx = make(map[string]uint32, 64)
+	}
+	cp := strings.Clone(s)
+	b.meta.suffixes = append(b.meta.suffixes, cp)
+	idx := uint32(len(b.meta.suffixes))
+	b.suffixIdx[cp] = idx
+	return idx
+}
+
+func (b *unifiedMetaBuilder) internProjSet(bare []string) uint32 {
+	if len(bare) == 0 {
+		return 0
+	}
+	var key string
+	if len(bare) == 1 {
+		key = bare[0]
+	} else {
+		key = strings.Join(bare, "\x1f")
+	}
+	if idx, ok := b.projIdx[key]; ok {
+		return idx
+	}
+	if b.projIdx == nil {
+		b.projIdx = make(map[string]uint32, 32)
+	}
+	interned := make([]string, len(bare))
+	for i, p := range bare {
+		interned[i] = b.internStr(p)
+	}
+	b.meta.projSets = append(b.meta.projSets, interned)
+	idx := uint32(len(b.meta.projSets))
+	if len(interned) == 1 {
+		b.projIdx[interned[0]] = idx
+	} else {
+		b.projIdx[key] = idx
+	}
+	return idx
+}
+
+func (b *unifiedMetaBuilder) finish() *unifiedRecallMeta {
+	if b == nil || b.meta == nil {
+		return &unifiedRecallMeta{}
+	}
+	m := b.meta
+	if len(m.suffixes) > 0 {
+		m.suffixes = slices.Clip(m.suffixes)
+	}
+	if len(m.projSets) > 0 {
+		m.projSets = slices.Clip(m.projSets)
+	}
+	return m
+}
+
+func (m *unifiedRecallMeta) indexOf(ci compactItem) int {
+	if m == nil || len(m.slots) == 0 || ci.e == nil {
+		return -1
+	}
+	for i := range m.baseRef {
+		if m.baseRef[i].e == ci.e || (m.baseRef[i].e != nil && m.baseRef[i].e.ID == ci.e.ID) {
+			return i
+		}
+	}
+	return -1
+}
+
+func (m *unifiedRecallMeta) materializeMap() map[string]unifiedRecallEntryMeta {
+	if m == nil || len(m.slots) == 0 {
+		return nil
+	}
+	var out map[string]unifiedRecallEntryMeta
+	for i, slot := range m.slots {
+		if slot == (unifiedRecallSlot{}) {
+			continue
+		}
+		if i >= len(m.baseRef) || m.baseRef[i].e == nil {
+			continue
+		}
+		var em unifiedRecallEntryMeta
+		if slot.flags&unifiedSlotDropped != 0 {
+			em.dropped = true
+		} else {
+			if slot.flags&unifiedSlotOverride != 0 {
+				em.overrideText = m.overrides[int32(i)]
+			} else if slot.suffixIdx > 0 && int(slot.suffixIdx) <= len(m.suffixes) {
+				em.suffix = m.suffixes[slot.suffixIdx-1]
+			}
+			if slot.projIdx > 0 && int(slot.projIdx) <= len(m.projSets) {
+				bare := m.projSets[slot.projIdx-1]
+				em.extraBare = slices.Clone(bare)
+				em.extraScoped = scopedSubjectsForProjects(bare)
+			}
+		}
+		if out == nil {
+			out = make(map[string]unifiedRecallEntryMeta)
+		}
+		out[m.baseRef[i].e.ID] = em
+	}
+	return out
+}
+
+func scopedSubjectsForProjects(bare []string) []string {
+	if len(bare) == 0 {
+		return nil
+	}
+	scoped := make([]string, 0, len(bare))
+	for _, proj := range bare {
+		if ps := ProjectScopeSubject(proj); ps != "" && !slices.Contains(scoped, ps) {
+			scoped = append(scoped, ps)
+		}
+	}
+	if len(scoped) == 0 {
+		return nil
+	}
+	return scoped
+}
+
+func recordUnifiedRecallEntry(b *unifiedMetaBuilder, idx int, e *entry.Entry, it exitline.Item, opts exitline.Options, effSrc *exitline.ClaimsSource, hasPairs, enrichAppSubjects bool) {
 	if hasPairs {
 		it.SideBySideNote = effSrc.SideBySideNoteFor(e.ID, nil, opts.Lang)
 	}
 	res := memsrcFormatLine(it, opts)
 	if res.Dropped || res.Text == "" {
-		if meta.byID == nil {
-			meta.byID = make(map[string]unifiedRecallEntryMeta)
+		b.ensureSlots()
+		if idx >= 0 && idx < len(b.meta.slots) {
+			b.meta.slots[idx] = unifiedRecallSlot{flags: unifiedSlotDropped}
 		}
-		meta.byID[e.ID] = unifiedRecallEntryMeta{dropped: true}
 		return
 	}
 	base := entryBasePlainBody(e)
-	var em unifiedRecallEntryMeta
+	var slot unifiedRecallSlot
+	var overrideText string
 	if res.Text != base {
 		if strings.HasPrefix(res.Text, base) {
-			em.suffix = strings.Clone(res.Text[len(base):])
+			slot.suffixIdx = b.internSuffix(res.Text[len(base):])
 		} else {
-			em.overrideText = res.Text
+			slot.flags |= unifiedSlotOverride
+			overrideText = res.Text
 		}
 	}
 	if enrichAppSubjects {
-		em.extraBare, em.extraScoped = extractRecallProjectSubjects(it.Reading)
-	}
-	if em.suffix != "" || em.overrideText != "" || len(em.extraBare) > 0 || len(em.extraScoped) > 0 {
-		if meta.byID == nil {
-			meta.byID = make(map[string]unifiedRecallEntryMeta)
+		bare, _ := extractRecallProjectSubjects(it.Reading)
+		if len(bare) > 0 {
+			slot.projIdx = b.internProjSet(bare)
 		}
-		meta.byID[e.ID] = em
+	}
+	if slot != (unifiedRecallSlot{}) {
+		b.ensureSlots()
+		if idx >= 0 && idx < len(b.meta.slots) {
+			b.meta.slots[idx] = slot
+			if slot.flags&unifiedSlotOverride != 0 {
+				if b.meta.overrides == nil {
+					b.meta.overrides = make(map[int32]string)
+				}
+				b.meta.overrides[int32(idx)] = overrideText
+			}
+		}
 	}
 }
 
@@ -750,7 +961,7 @@ func buildUnifiedRecallMeta(items []compactItem, promotedIDs map[string]bool, wi
 	if opts.ReadCache == nil && effSrc != nil && effSrc.ReadCache != nil {
 		opts.ReadCache = effSrc.ReadCache
 	}
-	meta := &unifiedRecallMeta{}
+	builder := newUnifiedMetaBuilder(items)
 	hasPairs := effSrc != nil && len(effSrc.Pairs) > 0
 	for i := range items {
 		ci := items[i]
@@ -760,41 +971,56 @@ func buildUnifiedRecallMeta(items []compactItem, promotedIDs map[string]bool, wi
 		if len(promotedIDs) > 0 && promotedIDs[ci.e.ID] {
 			continue
 		}
-		if wireState != nil && wireState.isNoSend(ci.e.ID) {
+		if wireState != nil && wireState.isNoSendAt(i, ci.e.ID) {
 			continue
 		}
 		it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, effSrc)
-		recordUnifiedRecallEntry(meta, ci.e, it, opts, effSrc, hasPairs, enrichAppSubjects)
+		recordUnifiedRecallEntry(builder, i, ci.e, it, opts, effSrc, hasPairs, enrichAppSubjects)
 	}
-	return meta
+	return builder.finish()
 }
 
 func entryOfCompactUnifiedFromMeta(st *store.State, ci compactItem, meta *unifiedRecallMeta) (Entry, bool) {
-	return entryOfCompactUnifiedFromMetaWithCtx(st, ci, meta, nil)
+	return entryOfCompactUnifiedFromMetaAtWithCtx(st, ci, -1, meta, nil)
 }
 
 func entryOfCompactUnifiedFromMetaWithCtx(st *store.State, ci compactItem, meta *unifiedRecallMeta, renderCtx *pageRenderCtx) (Entry, bool) {
+	return entryOfCompactUnifiedFromMetaAtWithCtx(st, ci, -1, meta, renderCtx)
+}
+
+func entryOfCompactUnifiedFromMetaAt(st *store.State, ci compactItem, baseIdx int, meta *unifiedRecallMeta) (Entry, bool) {
+	return entryOfCompactUnifiedFromMetaAtWithCtx(st, ci, baseIdx, meta, nil)
+}
+
+func entryOfCompactUnifiedFromMetaAtWithCtx(st *store.State, ci compactItem, baseIdx int, meta *unifiedRecallMeta, renderCtx *pageRenderCtx) (Entry, bool) {
 	if ci.cx != nil {
 		return ci.cx.x, true
 	}
 	if ci.e == nil {
 		return Entry{}, false
 	}
-	var em unifiedRecallEntryMeta
-	var hasMeta bool
-	if meta != nil && meta.byID != nil {
-		em, hasMeta = meta.byID[ci.e.ID]
+	slotIdx := -1
+	var slot unifiedRecallSlot
+	if meta != nil && len(meta.slots) > 0 {
+		if baseIdx >= 0 && baseIdx < len(meta.slots) && baseIdx < len(meta.baseRef) && meta.baseRef[baseIdx].e == ci.e {
+			slotIdx = baseIdx
+		} else {
+			slotIdx = meta.indexOf(ci)
+		}
+		if slotIdx >= 0 {
+			slot = meta.slots[slotIdx]
+		}
 	}
-	if hasMeta && em.dropped {
+	if slot.flags&unifiedSlotDropped != 0 {
 		return Entry{}, false
 	}
 	var text string
-	if hasMeta && em.overrideText != "" {
-		text = em.overrideText
+	if slot.flags&unifiedSlotOverride != 0 && slotIdx >= 0 {
+		text = meta.overrides[int32(slotIdx)]
 	} else {
 		text = entryBasePlainBody(ci.e)
-		if hasMeta && em.suffix != "" {
-			text += em.suffix
+		if slot.suffixIdx > 0 && int(slot.suffixIdx) <= len(meta.suffixes) {
+			text += meta.suffixes[slot.suffixIdx-1]
 		}
 	}
 	if text == "" {
@@ -806,8 +1032,12 @@ func entryOfCompactUnifiedFromMetaWithCtx(st *store.State, ci compactItem, meta 
 		text:        text,
 		forceActive: ci.flags&compactActive != 0,
 	}, renderCtx)
-	if hasMeta && (len(em.extraBare) > 0 || len(em.extraScoped) > 0) {
-		ent.Subjects = collectBoundedSubjects(ent.Subjects, em.extraBare, em.extraScoped)
+	if slot.projIdx > 0 && int(slot.projIdx) <= len(meta.projSets) {
+		bare := meta.projSets[slot.projIdx-1]
+		scoped := scopedSubjectsForProjects(bare)
+		if len(bare) > 0 || len(scoped) > 0 {
+			ent.Subjects = collectBoundedSubjects(ent.Subjects, bare, scoped)
+		}
 	}
 	return ent, true
 }
@@ -927,6 +1157,7 @@ func mergeUnifiedCandidates(
 	}
 
 	results, stats := memsrcFormatLines(uniqueItems, uOpts)
+	uniqueItems = nil
 	if effOpts.UnifiedLineAudit != nil {
 		effOpts.UnifiedLineAudit.Merge(stats)
 	}

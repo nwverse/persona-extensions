@@ -64,7 +64,7 @@ func (s *Store) materializeMemberSummariesLocked(hot map[string]bool) {
 		if e == nil {
 			continue
 		}
-		if !hasColdMemberOrCounterWith(lookup, hot, e) {
+		if !hasColdMemberOrCounterWith(lookup, hot, e) && !containerNeedsColdClaimsSummary(e, hot, st.Entries) {
 			if e.MemberSummary != nil {
 				s.MutateEntry(id).MemberSummary = nil
 			}
@@ -246,6 +246,15 @@ func buildEntryMemberSummaryWith(st *State, hot map[string]bool, e *entry.Entry,
 	// 6. Ledger provenance & hydration & class scoring projection (direct cold members).
 	if (e.Grain == entry.Class || e.Grain == entry.Abstract) && hasDirectColdMember(lookup, hot, e) {
 		ms.Ledger = buildLedgerMemberSummary(st, hot, e, lookup)
+	}
+
+	// 7. Cold-member applicability claims projection (up to ColdClaimsMaxDepth).
+	// Always stamp ColdClaimsVersion when root is a container with any non-hot
+	// direct member or hot dead merge chain leaving hot, so online readers
+	// distinguish a computed-empty container from an uncomputed legacy snapshot.
+	if containerNeedsColdClaimsSummary(e, hot, st.Entries) {
+		ms.ColdClaimsVersion = entry.ColdClaimsSummaryVersion
+		ms.ColdClaims = buildColdClaimsForContainer(e, hot, lookup)
 	}
 
 	return ms
@@ -1262,5 +1271,8 @@ func internMemberSummary(ms *entry.MemberSummary) {
 				h.DomainEvents[i].Domain = internStr(h.DomainEvents[i].Domain)
 			}
 		}
+	}
+	if len(ms.ColdClaims) > 0 {
+		ms.ColdClaims = internColdClaims(ms.ColdClaims)
 	}
 }

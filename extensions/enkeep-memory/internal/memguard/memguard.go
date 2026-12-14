@@ -44,6 +44,12 @@ const (
 	EnvGOGC = "ENKEEP_GOGC"
 	// ReclaimCooldown prevents excessive runtime.GC + debug.FreeOSMemory bursts.
 	ReclaimCooldown = 30 * time.Second
+	// PostBuildScavengeDelay coalesces back-to-back cold pool builds into one
+	// non-blocking async OS memory release pass.
+	PostBuildScavengeDelay = 250 * time.Millisecond
+	// PostBuildScavengeCooldown throttles async post-build OS memory scavenging
+	// so rapid snapshot churn never thrashes CPU or GC.
+	PostBuildScavengeCooldown = 15 * time.Second
 	// HeadroomEvalCooldown throttles continuous live-heap headroom checks on batch/stage paths.
 	HeadroomEvalCooldown = 2 * time.Second
 	// EnvMemoryLimitMiB overrides the soft memory limit when set to an integer >= MinLimitMiB.
@@ -104,6 +110,16 @@ var (
 	nowFn              = time.Now
 	sampleHeapFn       = defaultSampleHeapAndNonHeap
 	readHostMemFn      = readHostMemoryBytes
+
+	postBuildMu       sync.Mutex
+	postBuildTimer    *time.Timer
+	postBuildPending  bool
+	postBuildLastRun  time.Time
+	postBuildWG       sync.WaitGroup
+	postBuildGen      uint64
+	postBuildDelay    = PostBuildScavengeDelay
+	postBuildCooldown = PostBuildScavengeCooldown
+	postBuildFreeFn   = defaultPostBuildScavenge
 )
 
 // ComputeLimit resolves the soft memory limit bytes and its provenance label from env, config, and cgroup bytes.
@@ -649,6 +665,85 @@ func Reclaim(phase string) bool {
 	}
 	ensureHeadroom(ms.HeapAlloc, nonHeap)
 	return true
+}
+
+func defaultPostBuildScavenge(_ string) {
+	runtime.GC()
+	debug.FreeOSMemory()
+}
+
+// SchedulePostBuildScavenge queues a coalesced, cooldown-throttled, non-blocking
+// async GC + debug.FreeOSMemory pass after a cold pool build releases transient
+// heap spans, returning freed pages to the OS without stalling hot RPCs.
+// Returns true when a new scavenge timer was scheduled, or false when coalesced
+// into an already-pending timer or throttled by PostBuildScavengeCooldown.
+func SchedulePostBuildScavenge(phase string) bool {
+	mu.Lock()
+	now := nowFn()
+	mu.Unlock()
+
+	postBuildMu.Lock()
+	if postBuildPending {
+		postBuildMu.Unlock()
+		return false
+	}
+	if !postBuildLastRun.IsZero() && now.Sub(postBuildLastRun) < postBuildCooldown {
+		postBuildMu.Unlock()
+		return false
+	}
+	postBuildPending = true
+	gen := postBuildGen
+	delay := postBuildDelay
+	if delay < 0 {
+		delay = 0
+	}
+	postBuildTimer = time.AfterFunc(delay, func() {
+		runPostBuildScavenge(gen, phase)
+	})
+	postBuildMu.Unlock()
+	return true
+}
+
+func runPostBuildScavenge(gen uint64, phase string) {
+	mu.Lock()
+	now := nowFn()
+	mu.Unlock()
+
+	postBuildMu.Lock()
+	if postBuildGen != gen || !postBuildPending {
+		postBuildMu.Unlock()
+		return
+	}
+	postBuildTimer = nil
+	postBuildPending = false
+	if !postBuildLastRun.IsZero() && now.Sub(postBuildLastRun) < postBuildCooldown {
+		postBuildMu.Unlock()
+		return
+	}
+	postBuildLastRun = now
+	fn := postBuildFreeFn
+	postBuildWG.Add(1)
+	postBuildMu.Unlock()
+
+	defer postBuildWG.Done()
+	if fn != nil {
+		fn(phase)
+	}
+}
+
+// StopPostBuildScavenge cancels any pending post-build scavenge timer and waits
+// for any currently executing scavenge pass to finish. Safe to call repeatedly
+// during shutdown or test cleanup.
+func StopPostBuildScavenge() {
+	postBuildMu.Lock()
+	postBuildGen++
+	postBuildPending = false
+	if postBuildTimer != nil {
+		postBuildTimer.Stop()
+		postBuildTimer = nil
+	}
+	postBuildMu.Unlock()
+	postBuildWG.Wait()
 }
 
 // ParseProcStatus extracts VmRSS, VmHWM, and VmSwap (in bytes) from Linux /proc/self/status text.

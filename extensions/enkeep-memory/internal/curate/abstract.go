@@ -450,6 +450,7 @@ func (c *Curator) keepAbstract(a, into *entry.Entry, today string, run *store.Ru
 			if !slices.Contains(into.Members, id) {
 				into.Members = append(into.Members, id)
 				patch.MembersAdd = append(patch.MembersAdd, id)
+				into.InvalidateColdClaimsSummary()
 			}
 		}
 		for _, sit := range a.Situations {

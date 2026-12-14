@@ -154,6 +154,9 @@ func attachScopedClaimsCachesForMode(st *store.State, claimsIn *sharedClaimsInpu
 			TodoClosed:       claimsIn.Base.TodoClosed,
 		}
 	}
+	if cp.HotLookup == nil && st != nil {
+		cp.HotLookup = store.HotEntryLookup(st)
+	}
 	var releaseLC func()
 	if needLookup {
 		var lc *store.EntryLookupCache
@@ -450,6 +453,7 @@ func buildSharedClaimsInputWithStat(
 		out.Source = &exitline.ClaimsSource{
 			Mode:             out.Mode,
 			Lookup:           lookup,
+			HotLookup:        store.HotEntryLookup(st),
 			LookupUncached:   lookup != nil,
 			GroupOf:          settle.DefaultCorrectionGroupID,
 			KnownProjects:    known,
@@ -463,6 +467,7 @@ func buildSharedClaimsInputWithStat(
 	out.Source = &exitline.ClaimsSource{
 		Mode:               exitline.ClaimsReadOn,
 		Lookup:             lookup,
+		HotLookup:          store.HotEntryLookup(st),
 		LookupUncached:     lookup != nil,
 		Corrections:        out.Corrections,
 		CorrectionIndex:    out.CorrectionsIndex,
@@ -517,6 +522,7 @@ func buildSharedClaimsInputFromLog(
 		out.Source = &exitline.ClaimsSource{
 			Mode:             mode,
 			Lookup:           lookup,
+			HotLookup:        store.HotEntryLookup(st),
 			LookupUncached:   lookup != nil,
 			GroupOf:          settle.DefaultCorrectionGroupID,
 			KnownProjects:    known,
@@ -530,6 +536,7 @@ func buildSharedClaimsInputFromLog(
 	out.Source = &exitline.ClaimsSource{
 		Mode:               exitline.ClaimsReadOn,
 		Lookup:             lookup,
+		HotLookup:          store.HotEntryLookup(st),
 		LookupUncached:     lookup != nil,
 		Corrections:        log,
 		CorrectionIndex:    idx,

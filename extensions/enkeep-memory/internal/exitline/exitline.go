@@ -869,6 +869,11 @@ func claimsReadingCacheKey(src *ClaimsSource, id string, entries []*entry.Entry,
 			writeCacheKeyStr(&b, e.Claims.Seen)
 			writeCacheKeyInt(&b, len(e.Claims.G))
 		}
+		writeCacheKeyUintptr(&b, reflect.ValueOf(e.MemberSummary).Pointer())
+		if e.MemberSummary != nil {
+			writeCacheKeyInt(&b, e.MemberSummary.ColdClaimsVersion)
+			writeCacheKeyInt(&b, len(e.MemberSummary.ColdClaims))
+		}
 		nonNil++
 	}
 	if nonNil == 0 {
@@ -888,6 +893,10 @@ func claimsReadingCacheKey(src *ClaimsSource, id string, entries []*entry.Entry,
 type ClaimsSource struct {
 	Mode               string
 	Lookup             func(id string) *entry.Entry
+	// HotLookup is an optional zero-I/O hot-tier-only lookup paired with
+	// MemberSummary.ColdClaims so pre-aggregated containers resolve without
+	// opening or scanning cold segment files.
+	HotLookup func(id string) *entry.Entry
 	// LookupUncached marks that Lookup is a bare uncached fallback (such as
 	// store.EntryLookup) rather than a caller-supplied custom or cached lookup.
 	// Scoped pass helpers wrap cold lookups in a pass-scoped EntryLookupCache
@@ -1034,6 +1043,17 @@ func (s *ClaimsSource) WithUncachedLookup(fn func(id string) *entry.Entry) *Clai
 	cp := *s
 	cp.Lookup = fn
 	cp.LookupUncached = true
+	return &cp
+}
+
+// WithHotLookup returns a ClaimsSource carrying fn as HotLookup when s is
+// non-nil and its HotLookup is unset.
+func (s *ClaimsSource) WithHotLookup(fn func(id string) *entry.Entry) *ClaimsSource {
+	if fn == nil || s == nil || s.HotLookup != nil {
+		return s
+	}
+	cp := *s
+	cp.HotLookup = fn
 	return &cp
 }
 
@@ -1208,11 +1228,7 @@ func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.E
 			}
 		}
 	}
-	rr := readingFromEntriesInternal(src, id, entries, base, true)
-	if src.EffectiveMode() == ClaimsReadOn {
-		return trimResolvedReadingInput(rr)
-	}
-	return rr
+	return trimResolvedReadingInput(readingFromEntriesInternal(src, id, entries, base, true))
 }
 
 func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext, clearBaseCorrections bool) ResolvedReading {
@@ -1254,6 +1270,12 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 	if src != nil && src.Lookup != nil {
 		rawLookup = func(entryID string) *entry.Entry {
 			return src.Lookup(strings.TrimSpace(entryID))
+		}
+	}
+	var rawHotLookup func(string) *entry.Entry
+	if src != nil && src.HotLookup != nil {
+		rawHotLookup = func(entryID string) *entry.Entry {
+			return src.HotLookup(strings.TrimSpace(entryID))
 		}
 	}
 
@@ -1315,7 +1337,7 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 	// Contract flattened class/abstract + member lists so a member covered by a
 	// container present in live is evaluated only under its container (inheriting
 	// container exclusions) and never a second time bare.
-	live = settle.ContractTopEntries(live, rawLookup)
+	live = settle.ContractTopEntriesWithHotLookup(live, rawLookup, rawHotLookup)
 
 	if len(live) == 1 && len(deadMembers) == 0 && (strings.TrimSpace(id) == "" || strings.TrimSpace(id) == strings.TrimSpace(live[0].ID)) {
 		e := live[0]
@@ -1332,7 +1354,7 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 		if id != "" {
 			entryCtx.ID = id
 		}
-		if settle.EntryIsMemberContainer(e) && rawLookup != nil {
+		if settle.EntryIsMemberContainer(e) && (rawLookup != nil || rawHotLookup != nil || e.MemberSummary.ColdClaimsReady()) {
 			rootID := strings.TrimSpace(e.ID)
 			childCorr := func(entryID string) []settle.ClaimsCorrection {
 				if rootID != "" && strings.TrimSpace(entryID) == rootID {
@@ -1343,7 +1365,7 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 			// A class/abstract container is read exclusively from its members
 			// (never from its own entry-level fields), using the same depth and
 			// cycle-detection contract as multi-entry carriers.
-			members := settle.BuildContractMembers([]*entry.Entry{e}, rawLookup, childCorr, entry.ClaimBirthChannel, true)
+			members := settle.BuildContractMembersWithHotLookup([]*entry.Entry{e}, rawLookup, rawHotLookup, childCorr, entry.ClaimBirthChannel, true)
 			return ResolvedReading{
 				Reading:             settle.ReadClaimsMembers(members, entryCtx),
 				Corrections:         ownCorr,
@@ -1363,7 +1385,7 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 		ctx.Corrections = ownCorr
 	}
 	ctx.ID = id
-	members := settle.BuildContractMembers(live, rawLookup, selectCorr, entry.ClaimBirthChannel, true)
+	members := settle.BuildContractMembersWithHotLookup(live, rawLookup, rawHotLookup, selectCorr, entry.ClaimBirthChannel, true)
 	if len(deadMembers) > 0 {
 		members = append(members, deadMembers...)
 	}
@@ -1451,13 +1473,29 @@ func BodyKey(body string) string {
 	return norm.Q(StripLeadingTag(cleanText(body)))
 }
 
-// FormatLine formats a single Item through the unified formatting pipeline.
+// FormatLine formats a single Item through the unified formatting pipeline
+// without allocating multi-item grouping maps or bucket slices.
 func FormatLine(item Item, opts Options) LineResult {
-	res, _ := FormatLines([]Item{item}, opts)
-	if len(res) == 0 {
-		return LineResult{ID: item.ID, Dropped: true, DropReason: DropEmptyBody}
+	lane := strings.TrimSpace(item.Lane)
+	key := BodyKey(item.Body)
+	if key == "" {
+		var merged []string
+		if id := strings.TrimSpace(item.ID); id != "" {
+			merged = []string{id}
+		}
+		return LineResult{
+			ID:         item.ID,
+			MergedIDs:  merged,
+			Lane:       lane,
+			Identity:   item.Identity,
+			Dropped:    true,
+			DropReason: DropEmptyBody,
+		}
 	}
-	return res[0]
+	var single [1]Item
+	single[0] = item
+	r, _ := formatBucket(lane, key, single[:], opts)
+	return r
 }
 
 // FormatLines evaluates, merges same-body items, and formats a sequence of Items
@@ -1624,8 +1662,16 @@ type conditionVariant struct {
 
 func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult, string) {
 	lang := normalizeLang(opts.Lang)
-	evals := make([]evaluatedItem, 0, len(items))
+	var evalsBuf [1]evaluatedItem
+	var activeBuf [1]evaluatedItem
+	var evals []evaluatedItem
 	var active []evaluatedItem
+	if len(items) <= len(evalsBuf) {
+		evals = evalsBuf[:0]
+		active = activeBuf[:0]
+	} else {
+		evals = make([]evaluatedItem, 0, len(items))
+	}
 	firstHide := ""
 
 	for _, it := range items {
@@ -1707,14 +1753,15 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult,
 	missingCarrierSit := false
 	var mergedCitations []settle.Citation
 	var sideNotes []string
-	seenSideNotes := map[string]bool{}
+	var seenSideNotes map[string]bool
 	var carrierSits []string
-	seenCarrierSits := map[string]bool{}
+	var seenCarrierSits map[string]bool
 	var carrierPoles []Pole
-	seenCarrierPoles := map[string]bool{}
+	var seenCarrierPoles map[string]bool
 	var carrierExcs []carrierException
-	seenCarrierExcs := map[string]int{}
+	var seenCarrierExcs map[string]int
 	var allVariants []conditionVariant
+	singleActive := len(active) == 1
 
 	for _, ev := range active {
 		if ev.citeKnown {
@@ -1738,45 +1785,97 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult,
 		if ev.actorUnverified {
 			res.ActorUnverified = true
 		}
-		mergedCitations = append(mergedCitations, ev.citations...)
+		if len(ev.citations) > 0 {
+			if singleActive {
+				mergedCitations = ev.citations
+			} else {
+				mergedCitations = append(mergedCitations, ev.citations...)
+			}
+		}
 		if sn := cleanText(ev.item.SideBySideNote); sn != "" {
 			k := norm.Q(sn)
-			if k != "" && !seenSideNotes[k] {
-				seenSideNotes[k] = true
-				sideNotes = append(sideNotes, sn)
+			if k != "" {
+				if singleActive {
+					sideNotes = append(sideNotes, sn)
+				} else {
+					if seenSideNotes == nil {
+						seenSideNotes = map[string]bool{}
+					}
+					if !seenSideNotes[k] {
+						seenSideNotes[k] = true
+						sideNotes = append(sideNotes, sn)
+					}
+				}
 			}
 		}
 		if ev.carrierSit != "" {
 			k := norm.Q(ev.carrierSit)
-			if k != "" && !seenCarrierSits[k] {
-				seenCarrierSits[k] = true
-				carrierSits = append(carrierSits, ev.carrierSit)
+			if k != "" {
+				if singleActive {
+					carrierSits = append(carrierSits, ev.carrierSit)
+				} else {
+					if seenCarrierSits == nil {
+						seenCarrierSits = map[string]bool{}
+					}
+					if !seenCarrierSits[k] {
+						seenCarrierSits[k] = true
+						carrierSits = append(carrierSits, ev.carrierSit)
+					}
+				}
 			}
 		}
-		for _, p := range ev.itemPoles {
-			k := norm.Q(p.Context) + "\x1f" + norm.Q(p.Choice)
-			if k != "\x1f" && !seenCarrierPoles[k] {
-				seenCarrierPoles[k] = true
-				carrierPoles = append(carrierPoles, p)
+		if len(ev.itemPoles) > 0 {
+			if singleActive && len(ev.itemPoles) == 1 {
+				p := ev.itemPoles[0]
+				if norm.Q(p.Context) != "" || norm.Q(p.Choice) != "" {
+					carrierPoles = ev.itemPoles
+				}
+			} else {
+				if seenCarrierPoles == nil {
+					seenCarrierPoles = make(map[string]bool, len(ev.itemPoles))
+				}
+				for _, p := range ev.itemPoles {
+					k := norm.Q(p.Context) + "\x1f" + norm.Q(p.Choice)
+					if k != "\x1f" && !seenCarrierPoles[k] {
+						seenCarrierPoles[k] = true
+						carrierPoles = append(carrierPoles, p)
+					}
+				}
 			}
 		}
 		if ev.itemExc != "" {
 			k := norm.Q(ev.itemExc)
 			if k != "" {
-				if idx, ok := seenCarrierExcs[k]; ok {
-					if carrierExcs[idx].origin == "" && ev.itemExcOrigin != "" {
-						carrierExcs[idx].origin = ev.itemExcOrigin
-					}
-				} else {
-					seenCarrierExcs[k] = len(carrierExcs)
+				if singleActive {
 					carrierExcs = append(carrierExcs, carrierException{
 						text:   ev.itemExc,
 						origin: ev.itemExcOrigin,
 					})
+				} else {
+					if seenCarrierExcs == nil {
+						seenCarrierExcs = map[string]int{}
+					}
+					if idx, ok := seenCarrierExcs[k]; ok {
+						if carrierExcs[idx].origin == "" && ev.itemExcOrigin != "" {
+							carrierExcs[idx].origin = ev.itemExcOrigin
+						}
+					} else {
+						seenCarrierExcs[k] = len(carrierExcs)
+						carrierExcs = append(carrierExcs, carrierException{
+							text:   ev.itemExc,
+							origin: ev.itemExcOrigin,
+						})
+					}
 				}
 			}
 		}
-		allVariants = append(allVariants, ev.variants...)
+		if len(ev.variants) > 0 {
+			if singleActive {
+				allVariants = ev.variants
+			} else {
+				allVariants = append(allVariants, ev.variants...)
+			}
+		}
 	}
 	res.MissingCarrierSituation = missingCarrierSit
 
