@@ -315,6 +315,40 @@ class RealTest(unittest.TestCase):
         from larkx_persona.real import normalize
         return [normalize(m, self.media.extract_resource_key) for m in self.decoders.decode_push_messages(raw)]
 
+    def test_calendar_card_on_push_and_position_history(self):
+        from larkx_persona import calendar_card
+        from larkx.client import LarkClient
+        with mock.patch.object(self.decoders, "decode_message_content", self.decoders.decode_message_content):
+            calendar_card.install()
+            calendar_card.install()
+            card = self.full_lark.entities.GeneralCalendarContent()
+            card.calendarType = card.RSVP_CARD
+            info = card.rsvpCardInfo
+            info.cardStatus = info.UPDATED
+            event = info.basicEventInfo
+            event.summary = "Team sync"
+            event.description = "hidden"
+            event.startTime, event.endTime = 1704067200, 1704070800
+            event.startTimezone = "Asia/Shanghai"
+            event.meetingRooms.extend(["Room A", "Room A"])
+            wire = card.SerializeToString()
+            raw = self.frame([self.message("1", 18, wire), self.message("2", 18, b"\xff"),
+                              self.message("3", 4, self.text("hello"))])
+            rows = {m["id"]: m["text"] for m in self.normalized(raw)}
+            expected = "[日程已更新] Team sync\n2024-01-01 08:00–09:00 Asia/Shanghai\nRoom A"
+            self.assertEqual(rows, {"1": expected, "2": calendar_card.FALLBACK, "3": "hello"})
+            client = mock.Mock()
+            client.api.return_value = {"messages": {"42": {"type": 18, "content": wire, "id": "1"}}}
+            client.is_thread_chat.return_value = False
+            self.assertEqual(LarkClient.pull_history(client, "6001", [42])[0]["content"], expected)
+            info.cardStatus = info.INVALID
+            self.assertEqual(calendar_card._summary(card), "[日程卡片已失效] Team sync")
+            card.ClearField("rsvpCardInfo")
+            card.eventCard.CopyFrom(event)
+            card.eventCard.isAllDay = True
+            card.eventCard.endTime = 1704240000
+            self.assertIn("2024-01-01 至 2024-01-02 全天", calendar_card._summary(card))
+
     def test_chat_info_uses_the_pinned_chat_setting_presence(self):
         L = self.full_lark
         chat_fields = L.entities.Chat.DESCRIPTOR.fields_by_name

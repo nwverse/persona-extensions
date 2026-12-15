@@ -11,7 +11,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import outbound, transport
+from . import calendar_card, outbound, transport
 from .hooks import delivery_id
 from .real import SendPreparationError, SendRejectedError, UploadError, parse_markdown_rich_text
 from .wire import RpcError
@@ -1295,7 +1295,11 @@ class Connector:
                 if m.get("chat") != chat or not m.get("id") or not first <= pos < end:
                     continue
                 # Keep media, replies and reactions addressable without replaying old events.
-                if not self.store.message(m["id"]):
+                existing = self.store.message(m["id"])
+                if (existing and m.get("type") == "GENERAL_CALENDAR" and existing["text"] == calendar_card.PLACEHOLDER
+                        and m.get("text") and m["text"] != calendar_card.PLACEHOLDER):
+                    self.store.repair_calendar(m, calendar_card.PLACEHOLDER)
+                if not existing:
                     mine = bool(self._account_id) and m.get("sender") == self._account_id
                     # Never fan out to one network lookup per sender on a history page.
                     name = "我" if mine else self.store.name(m.get("sender") or "") or UNKNOWN_SENDER

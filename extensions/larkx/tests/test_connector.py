@@ -236,6 +236,19 @@ class ConnectorTest(unittest.TestCase):
         self.assertEqual(lookup(["m1"]), {})
         self.assertEqual(self.c.store.message("m1")["text"], "hi[表情]")
 
+    def test_history_repairs_only_calendar_placeholders_without_new_events(self):
+        self.sign_in()
+        for i, kind in enumerate(("GENERAL_CALENDAR", "TEXT", "GENERAL_CALENDAR"), 1):
+            self.c.on_message(message(str(i), "c1", i, msg_type=kind,
+                                      text="[GENERAL_CALENDAR类型消息]" if i < 3 else "original"))
+        self.backend.older = {i: message(str(i), "c1", i, msg_type="GENERAL_CALENDAR", text="[日程] Team sync")
+                              for i in range(1, 4)}
+        for _ in range(2):
+            page = self.c._history("c1", None, 50)
+            self.assertEqual([m["text"] for m in page["messages"]],
+                             ["[日程] Team sync", "[GENERAL_CALENDAR类型消息]", "original"])
+        self.assertEqual(len(self.c.store.after(0, 10)), 3)
+
     def test_history_cursor_skips_gaps_without_replaying_old_events(self):
         self.sign_in()
         self.c.on_message(message("latest", "c1", 101))

@@ -755,6 +755,8 @@ class RealBackend:
         logger.add(sys.stderr, level="ERROR", format="larkx: {level} {name}:{function}:{line}")
         import larkx
         from larkx import media
+        from . import calendar_card
+        calendar_card.install()
         self._lark = larkx
         self._extract_key = media.extract_resource_key
 
