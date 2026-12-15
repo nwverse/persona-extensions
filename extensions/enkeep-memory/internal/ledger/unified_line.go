@@ -675,9 +675,9 @@ var genericScopeNames = map[string]struct{}{
 	"default": {}, "defaults": {},
 	"general": {},
 	"tool":    {}, "tools": {},
-	"work":    {},
-	"object":  {}, "objects": {},
-	"global":  {},
+	"work":   {},
+	"object": {}, "objects": {},
+	"global": {},
 }
 
 func isLedgerProjectScopeSubject(s string) bool {

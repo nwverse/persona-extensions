@@ -450,7 +450,7 @@ func splitCompoundWords(s string) []string {
 	raw := strings.FieldsFunc(s, isSecondaryCompoundSep)
 	out := make([]string, 0, len(raw))
 	for _, w := range raw {
-		w = strings.Trim(w, `"'`+"`")
+		w = strings.Trim(w, "\"'`")
 		if w == "" || strings.Trim(w, "-<>=") == "" {
 			continue
 		}
