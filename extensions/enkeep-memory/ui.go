@@ -12,13 +12,14 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
-	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
+
+const reviewPriority = "priority"
 
 // page is the main page's state.
 type page struct {
@@ -28,7 +29,7 @@ type page struct {
 	Facet string `json:"facet,omitempty"` // the facets tab's facet
 	Check string `json:"check,omitempty"` // the check page's part: u1…u8, f1
 	Sub   string `json:"sub,omitempty"`   // the check part's card (U7) or source (U8), or list pagination offset
-	Show  string `json:"show,omitempty"`  // "reported": a card with its reported-only lines unfolded; or rulebook filter
+	Show  string `json:"show,omitempty"`  // "reported": a card with its reported-only lines unfolded; rulebook filter, or "priority" on Review
 	Query string `json:"q,omitempty"`     // people tab or rulebook search query
 	FB    string `json:"fb,omitempty"`    // transient in-memory feedback ID for managed rulebook actions
 }
@@ -67,6 +68,43 @@ func button(title, id, confirm string) wire.Component {
 	return wire.Component{Type: wire.ComponentButton, Title: title, Action: &wire.Action{ID: id, Confirm: confirm}}
 }
 
+// The SDK registers legacy push actions on rows, but does not visit grid tiles.
+// Convert navigation grids before returning the view for UI v1/v2.
+func legacyNavigationRows(v *wire.View, version int) {
+	for i := range v.Sections {
+		sec := &v.Sections[i]
+		for j := len(sec.Items) - 1; j >= 0; j-- {
+			c := &sec.Items[j]
+			if c.Type != wire.ComponentGrid {
+				continue
+			}
+			rows := make([]wire.Component, 0, len(c.Tiles))
+			for _, tile := range c.Tiles {
+				action := tile.Action
+				// Old clients keep sending actions to the original contribution.
+				if legacyUI(version) && action != nil && action.Push != nil && action.Push.UI == "enkeep-memory-health" {
+					action = ext.Open(action.ID, "", page{Tab: tabStart, Open: "health"}, tile.Title)
+				}
+				rows = append(rows, row(tile.Title, tile.Subtitle, tile.Badge, action))
+			}
+			sec.Items = slices.Replace(sec.Items, j, j+1, rows...)
+		}
+	}
+}
+
+// UI v1 drops the segmented control that the host creates from Tabs.
+func legacyHomeLinks(t tr) wire.Section {
+	sec := wire.Section{}
+	for _, tab := range barTabs(t) {
+		if tab.Value != tabStart {
+			sec.Items = append(sec.Items, row(tab.Title, "", nil, ext.Open("open:tab:"+tab.Value, "", page{Tab: tab.Value}, tab.Title)))
+		}
+	}
+	return sec
+}
+
+func legacyUI(version int) bool { return version > 0 && version < 3 }
+
 func (a *app) home(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
 	var s page
 	if err := r.DecodeState(&s); err != nil {
@@ -81,18 +119,23 @@ func (a *app) home(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
 	t := a.lang(r)
 	var v *wire.View
 	switch {
+	case legacyUI(r.UIVersion) && s.Open == "health":
+		var err error
+		v, err = a.health(ctx, r)
+		if err != nil {
+			return nil, err
+		}
 	case s.Open != "" && a.v4Opens(s.Open):
 		v = a.v4Open(ctx, t, s)
 	case s.Open == "" && s.Tab == tabRulebooks:
 		v = a.rulebooksPage(ctx, t, s)
 	case s.Open == "" && a.v4Tab(s.Tab):
 		v = a.v4List(ctx, t, s)
-		// The switches, the reports and the older pages are opened on top of the start page (moreSection): no bar.
+		// Only the four top-level tabs draw the bar; check, settings, reports and older
+		// pages are opened from the manage page and keep their own navigation. The bar
+		// carries no count badge by design (see barTabs).
 		if bar := barTabs(t); slices.ContainsFunc(bar, func(x wire.Tab) bool { return x.Value == s.Tab }) {
 			v.Tabs = &wire.Tabs{Name: "tab", Value: s.Tab, Items: bar, Action: wire.Action{ID: "tab"}}
-			if n := len(a.pending()); n > 0 {
-				v.Tabs.Items[len(bar)-1].Badge = fmt.Sprint(n) // 待确认
-			}
 		}
 	case strings.HasPrefix(s.Open, "K-"):
 		v = a.proposalPage(s)
@@ -107,15 +150,31 @@ func (a *app) home(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
 	case s.Open != "":
 		v = a.runPage(s)
 	default:
-		v = a.listPage(s)
+		v = a.listPage(t, s)
 		v.Tabs = &wire.Tabs{Name: "tab", Value: s.Tab, Items: tabsFor(a.cfg().Graph), Action: wire.Action{ID: "tab"}}
-		if n := len(a.pending()); n > 0 {
-			v.Tabs.Items[0].Badge = fmt.Sprint(n)
-		}
 	}
 	v.State = ext.EncodeState(s)
-	if r.UIVersion > 0 && r.UIVersion < 3 && s.Open != "" {
-		v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{button(t.s("返回", "Back"), "back", "")}})
+	if r.UIVersion < 3 {
+		legacyNavigationRows(v, r.UIVersion)
+	}
+	if legacyUI(r.UIVersion) {
+		switch {
+		case s.Open != "":
+			var actions []wire.Component
+			if s.Open == "health" {
+				actions = append(actions, button(t.s("刷新结果", "Refresh results"), "health:refresh", ""))
+			}
+			actions = append(actions, button(t.s("返回", "Back"), "back", ""))
+			v.Sections = append(v.Sections, wire.Section{Items: actions})
+		case s.Tab == tabFacets && s.Facet != "":
+			v.Sections = slices.Insert(v.Sections, 0, wire.Section{Items: []wire.Component{button(t.s("返回分类概览", "Back to topics"), "back", "")}})
+		case s.Tab == tabStart:
+			if r.UIVersion == 1 {
+				v.Sections = append(v.Sections, legacyHomeLinks(t))
+			}
+		case r.UIVersion == 1 || v.Tabs == nil || !a.v4Tab(s.Tab):
+			v.Sections = slices.Insert(v.Sections, 0, wire.Section{Items: []wire.Component{button(t.s("返回首页", "Back to home"), "back", "")}})
+		}
 	}
 	return v, nil
 }
@@ -131,7 +190,30 @@ func (a *app) read() (*store.State, func()) {
 	return st, done
 }
 
-func (a *app) listPage(s page) *wire.View {
+// Filter before pagination and markShown. The batch action applies to the whole
+// queue, including deferred proposals, so it belongs only on the unfiltered page.
+func reviewProposals(st *store.State, show string) ([]*store.Proposal, int) {
+	if show == reviewPriority {
+		return proposalPriority(st), 0
+	}
+	var pending []*store.Proposal
+	highLev := 0
+	for _, p := range st.Proposals {
+		if p == nil {
+			continue
+		}
+		if p.Status != "pending" && p.Status != "later" && p.Status != "blocked" && p.Status != "held" && !(p.Status == "auto" && !p.Acked) {
+			continue
+		}
+		if (p.Status == "pending" || p.Status == "later") && curate.IsHighLeverageKind(p.Kind) {
+			highLev++
+		}
+		pending = append(pending, p)
+	}
+	return pending, highLev
+}
+
+func (a *app) listPage(t tr, s page) *wire.View {
 	c := a.c
 	v := &wire.View{Title: "enkeep 记忆"}
 	var rows []wire.Component
@@ -161,16 +243,13 @@ func (a *app) listPage(s page) *wire.View {
 		const reviewPerPage = 100
 		switch s.Tab {
 		case "review":
-			var pending []*store.Proposal
-			highLev := 0
-			for _, p := range st.Proposals {
-				if p.Status != "pending" && p.Status != "later" && p.Status != "blocked" && p.Status != "held" && !(p.Status == "auto" && !p.Acked) {
-					continue
-				}
-				if (p.Status == "pending" || p.Status == "later") && curate.IsHighLeverageKind(p.Kind) {
-					highLev++
-				}
-				pending = append(pending, p)
+			pending, highLev := reviewProposals(st, s.Show)
+			if s.Show == reviewPriority {
+				v.Title = t.s("建议先看", "Review first")
+				all := t.s("查看全部待确认", "View all proposals")
+				v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{
+					row(all, "", nil, ext.Open("open:review:all", "", page{Tab: tabReview}, all)),
+				}})
 			}
 			if highLev > 0 {
 				v.Sections = append(v.Sections, wire.Section{
@@ -183,25 +262,35 @@ func (a *app) listPage(s page) *wire.View {
 			}
 			from := 0
 			fmt.Sscan(s.Sub, &from)
-			from = max(0, min(from, len(pending)))
+			if from < 0 || from >= len(pending) {
+				from = 0
+			}
 			to := min(len(pending), from+reviewPerPage)
 			for _, p := range pending[from:to] {
 				title := short(p.Title, 60)
 				if title == "" {
 					title = p.ID
 				}
-				rows = append(rows, wire.Component{Type: wire.ComponentRow, Title: title, Subtitle: curate.ProposalKinds[p.Kind].Title + " · " + p.ID,
-					Badge: &wire.Badge{Text: statusLabel[p.Status], Tone: riskTone[p.Risk]}, Action: ext.Open("open:"+p.ID, "", page{Tab: s.Tab, Open: p.ID}, p.ID)})
+				label, status := curate.ProposalKinds[p.Kind].Title, statusLabel[p.Status]
+				if s.Show == reviewPriority {
+					status = t.s("待确认", "Pending")
+					label = t.s("可能影响今后的回答", "May affect future answers")
+					if p.Risk == "high" {
+						label = t.s("高风险", "High risk")
+					}
+				}
+				dst := page{Tab: s.Tab, Open: p.ID, Show: s.Show, Sub: s.Sub}
+				rows = append(rows, row(title, label+" · "+p.ID, &wire.Badge{Text: status, Tone: riskTone[p.Risk]}, ext.Open("open:"+p.ID, "", dst, p.ID)))
 				if p.Shown == "" {
 					shown = append(shown, p.ID)
 				}
 			}
 			if to < len(pending) {
-				rows = append(rows, wire.Component{Type: wire.ComponentRow, Title: fmt.Sprintf("后面 %d 条", len(pending)-to),
-					Action: ext.Open("open:review:more", "", page{Tab: s.Tab, Sub: fmt.Sprint(to)}, "待确认")})
+				rows = append(rows, wire.Component{Type: wire.ComponentRow, Title: t.f("后面 %d 条", "%d more", len(pending)-to),
+					Action: ext.Open("open:review:more", "", page{Tab: s.Tab, Show: s.Show, Sub: fmt.Sprint(to)}, t.s("待确认", "Review"))})
 			}
 			if len(pending) > reviewPerPage || from > 0 {
-				sectionTitle = fmt.Sprintf("第 %d–%d 条，共 %d 条", from+1, to, len(pending))
+				sectionTitle = t.f("第 %d–%d 条，共 %d 条", "%d–%d of %d", from+1, to, len(pending))
 			}
 		case "fact", "practice", "knowledge":
 			class := s.Tab
@@ -269,7 +358,7 @@ func (a *app) listPage(s page) *wire.View {
 	}()
 	a.markShown(shown) // expiry counts from the day a proposal was first shown
 	if len(rows) == 0 {
-		rows = append(rows, wire.Component{Type: wire.ComponentEmpty, Title: "这里还没有东西"})
+		rows = append(rows, wire.Component{Type: wire.ComponentEmpty, Title: t.s("这里还没有东西", "Nothing here yet")})
 	}
 	v.Sections = append(v.Sections, wire.Section{Title: sectionTitle, Items: rows})
 	return v
@@ -537,12 +626,20 @@ func (a *app) runPage(s page) *wire.View {
 func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult, error) {
 	var s page
 	_ = r.DecodeState(&s)
+	if legacyUI(r.UIVersion) && s.Open == "health" && r.Action != "back" {
+		if r.Action == "health:refresh" {
+			// The trial invalidates the standalone Health contribution, not this embedded view.
+			v, err := a.home(ctx, r)
+			return &wire.ActionResult{View: v}, err
+		}
+		return a.healthAction(ctx, r)
+	}
 	c := a.c
 	toast := ""
 	var err error
 	// Everything but moving around or Hub-only rulebook operations changes local state.json, which a run holds for
 	// minutes: say so instead of waiting (the hub gives up after 20 seconds), and take a new snapshot after the change.
-	changes := r.Action != "tab" && r.Action != "back" && r.Action != "facet" && r.Action != "check" && r.Action != "people:search" && !isRulebookAction(r.Action)
+	changes := r.Action != "tab" && r.Action != "back" && r.Action != "facet" && r.Action != "facet:chart" && r.Action != "check" && r.Action != "people:search" && !isRulebookAction(r.Action)
 	t := a.lang(r)
 	if p, busy := c.Live.Progress(); changes && busy {
 		return &wire.ActionResult{Toast: progressText(p, time.Now()) + t.s("。跑完再改；现在看到的是上次整理完的结果。", ". Change it after the run; what you see is the last finished result.")}, nil
@@ -555,9 +652,21 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 	case handled:
 		toast, err = v4toast, v4err
 	case act == "tab":
-		s.Tab, s.Sub, s.Open, s.FB = r.Values["tab"], "", "", ""
+		if s.Tab == tabReview && s.Show == reviewPriority {
+			s.Show = ""
+		}
+		s.Tab, s.Facet, s.Sub, s.Open, s.FB = r.Values["tab"], "", "", "", ""
 	case act == "back":
-		s.Open, s.FB = "", ""
+		switch {
+		case s.Open == "health" && legacyUI(r.UIVersion):
+			s = page{Tab: tabStart, Open: "manage"}
+		case s.Open != "":
+			s.Open, s.FB = "", ""
+		case s.Tab == tabFacets && s.Facet != "":
+			s.Facet, s.Sub = "", ""
+		default:
+			s = page{Tab: tabStart}
+		}
 	case act == "mem:confirm" || act == "mem:reject":
 		mark := map[bool]string{true: curate.ActRight, false: curate.ActWrong}[act == "mem:confirm"]
 		memID := strings.TrimPrefix(s.Open, "e:")
@@ -634,10 +743,7 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 	return &wire.ActionResult{View: v, Toast: toast}, nil
 }
 
-// today is the overview card (0.2.0-beta.38): per facet the entries that may go out to the assistant (stable, live,
-// not sensitive: the exits' own gate), named as the plugin page names the facets; then the pending proposals and the
-// last daily pass (a stat grid holds six at most). It used to count the old items (facts, practices, knowledge with
-// status active or established), which the current curation no longer fills: "ways of working" and "knowledge" read 0.
+// today shows the priority count and update day with a link to Home.
 func (a *app) today(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
 	if a.c == nil {
 		return &wire.View{Sections: []wire.Section{{Items: []wire.Component{secondary("还没准备好")}}}}, nil
@@ -645,44 +751,7 @@ func (a *app) today(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
 	t := a.lang(r)
 	st, done := a.read()
 	defer done()
-	var facets []wire.Stat // a stat grid holds at most six: the facets in one, the rest in a second
-	for f, n := range exportableCounts(st) {
-		facets = append(facets, wire.Stat{Label: t.facetLabel(facetsShown[f]), Value: fmt.Sprint(n)})
-	}
-	last := t.s("还没运行过", "not run yet")
-	for i := len(st.Runs) - 1; i >= 0; i-- {
-		if st.Runs[i].Kind == "daily" {
-			last = st.Runs[i].Period
-			break
-		}
-	}
-	more := []wire.Stat{{Label: t.s("待确认", "To confirm"), Value: fmt.Sprint(pendingProposals(st))},
-		{Label: t.s("最近一次日级", "Last daily pass"), Value: last}}
-	return &wire.View{Sections: []wire.Section{{Items: []wire.Component{
-		{Type: wire.ComponentStatGrid, Stats: facets},
-		{Type: wire.ComponentStatGrid, Stats: more},
-	}}}}, nil
-}
-
-// exportableCounts are the entries per facet (in facetsShown's order) that may go out to the assistant.
-func exportableCounts(st *store.State) []int {
-	out := make([]int, len(facetsShown))
-	for _, e := range st.Entries {
-		if i := slices.Index(facetsShown, e.Facet); i >= 0 && exits.Usable(st, e) {
-			out[i]++
-		}
-	}
-	return out
-}
-
-func pendingProposals(st *store.State) int {
-	n := 0
-	for _, p := range st.Proposals {
-		if p.Status == "pending" || p.Status == "later" {
-			n++
-		}
-	}
-	return n
+	return a.todayCard(t, st, r.UIVersion), nil
 }
 
 // health is the settings-side page: who "I" am, the latest triage funnel, run buttons.

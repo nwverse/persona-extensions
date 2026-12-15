@@ -1,5 +1,18 @@
 # enkeep-memory changelog
 
+## 0.7.49 (2026-12-15)
+
+- **Redesign the first-run information architecture (PR 1: navigation, home, topics, manage).**
+  - Reduce the top bar from five sections to four: Home, Topics, People, Review. The counted navigation badge is removed from the bar and the sidebar badge is actively cleared (including stale counts left by older builds); Home and the overview card count only priority proposals. Review first filters before pagination and starts expiry only for displayed proposals. Users can switch back to the full list.
+  - Rebuild Home around a concise "How I understand you" header with the last-updated day, a two-tile visual entry grid for My portrait and Assistant rules, the single high-impact review reminder, the conditional first-run questions, and the historical backfill progress. The skipped first-run card no longer stays on Home; zero managed rulebooks no longer render an empty Home card.
+  - Add the Topics overview: a stacked bar chart of established vs learning entries per facet with a count/share segmented switch, with both shares zero for empty topics. Topic cards open the individual lists. Collaboration preferences opens the summary with its refresh action. UI v1/v2 receive navigation rows on Home, Topics and Manage. UI v1 also has Home links for the three other tabs. UI v1/v2 can return from lists and settings and refresh trial results on the embedded Health page. UI v3 and later use native back navigation from topic lists.
+  - Add Manage memory (`page_manage.go`) collecting initial preferences, curation scope, accuracy checks, recent insights, assistant rules, managed rulebooks, memory health, run history, older pages, and the full source/delivery diagnostics previously stacked on Home.
+  - Keep every legacy route value resolvable (`check`, `switches`, `reports`, `older`, `rulebooks`, `manage`, `overview`, `ledger`, `profile`, `onboarding` and deep links).
+  - Reword page-facing ledger and overview copy away from engineering jargon (hard rule / violation-to-promote / shadow gate) into plain bilingual wording (required / everyday / mismatches / preview only). Internal persisted statuses, export markers and audit values are unchanged.
+  - Compact the overview card to one header plus a stat grid with the priority count and update date, and an open row for UI v3+ (UI v1/v2 use the manifest link to keep the full page outside the card); the last-updated stat now uses the latest completed non-dry daily run or a saved profile summary. An in-memory summary created at startup does not count as a run.
+  - Add regression tests for the four-tab bar without badges, legacy route compatibility, Home structure/copy, Manage entries, the Topics chart and cards, chart mode switching, and overview-card limits.
+- Prompt versions, ruleset versions, persisted state versions, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
 ## 0.7.48 (2026-12-15)
 
 - **Preserve bi-temporal claim ordering in `settle_v2` under `claims_read`.**

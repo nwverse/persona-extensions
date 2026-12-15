@@ -297,8 +297,8 @@ func (a *app) rulebooksHeroSection(ctx context.Context, t tr) wire.Section {
 	cat := a.loadRulebookCatalog(tctx)
 	return a.buildRulebooksEntrySection(t, cat,
 		t.s("托管规矩集", "Managed rulebooks"),
-		t.s("直通 Hub 权威账本的通用规矩集：支持去重替代链、硬行数/字节预算门禁与只读视图渲染，与本地个人记忆严格隔离。",
-			"Generic managed rulebooks stored in the Hub ledger with supersede chains, hard line/byte budgets, and read-only Markdown views, strictly isolated from local personal memory."),
+		t.s("由 Hub 统一维护的通用规则集：有更新替代关系、行数和篇幅限制，只读取展示，与你的个人记忆分开保存。",
+			"Generic rule sets maintained by the Hub, with update chains, line and length limits, and read-only views; kept separate from your personal memory."),
 		false,
 	)
 }

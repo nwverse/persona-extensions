@@ -72,8 +72,8 @@ func (a *app) ledgerPageCtx(ctx context.Context, t tr, st *store.State) *wire.Vi
 		traceByID[trItem.ID] = trItem
 	}
 
-	meta := t.f("硬规则 %d · 生效 %d · 待确认 %d · 已降级 %d · 违规待转硬 %d · 当前常驻总计 %d 条",
-		"Hard %d · Active %d · Proposed %d · Demoted %d · Promote-hard due %d · Standing total %d",
+	meta := t.f("必须遵守 %d · 日常要求 %d · 待确认 %d · 暂停 %d · 建议改为必须遵守 %d · 常驻记忆共 %d 条",
+		"Required %d · Everyday %d · To confirm %d · Paused %d · Promotion due %d · Standing total %d",
 		hard, active, proposed, demoted, promoteDue, len(cands))
 	if ls.MappedAt != "" {
 		meta += t.f(" · 最近映射 %s", " · last mapped %s", ls.MappedAt)
@@ -105,7 +105,7 @@ func (a *app) ledgerPageCtx(ctx context.Context, t tr, st *store.State) *wire.Vi
 			t.f("证据 %d", "ev %d", r.EvidenceCount),
 		}
 		if r.ViolationCount > 0 || r.RecentViol14d > 0 {
-			subParts = append(subParts, t.f("违规 %d（近14天 %d）", "viol %d (14d %d)", r.ViolationCount, r.RecentViol14d))
+			subParts = append(subParts, t.f("不符合 %d（近14天 %d）", "mismatches %d (14d %d)", r.ViolationCount, r.RecentViol14d))
 		}
 		if r.CounterCount > 0 {
 			subParts = append(subParts, t.f("反例 %d", "counter %d", r.CounterCount))
@@ -142,8 +142,8 @@ func (a *app) ledgerPageCtx(ctx context.Context, t tr, st *store.State) *wire.Vi
 	}
 	v.Sections = append(v.Sections, wire.Section{
 		Title: t.f("规则与边界账本（%d）", "Rules & guardrails (%d)", len(rules)),
-		Footer: t.s("Clock A 规则不因静默天数自动休眠；点开任意一条可确认、升硬、降级、编辑锁定或标错移出。",
-			"Clock A rules never turn dormant from quiet days; open any rule to confirm, promote to Hard, demote, edit/lock, or retire."),
+		Footer: t.s("规则不会因为最近没提到而自动失效；点开任意一条可以确认、改为必须遵守、暂停、编辑锁定或标记有误。",
+			"Rules do not expire just because they are not mentioned recently; open any rule to confirm, mark required, pause, edit/lock, or retire it."),
 		Items: ruleRows,
 	})
 
@@ -184,9 +184,9 @@ func (a *app) ledgerPageCtx(ctx context.Context, t tr, st *store.State) *wire.Vi
 		traceRows = append(traceRows, secondary(t.s("当前没有被排除在常驻之外的重要条目。", "No important non-standing items to report right now.")))
 	}
 	v.Sections = append(v.Sections, wire.Section{
-		Title: t.f("常驻出口审计 · Top-20 未进常驻重要条目（%d）", "ExitTrace · Top-20 non-standing important items (%d)", len(topExcl)),
-		Footer: t.s("精确解释每条重要规则、画像或人物条目为何未进入本轮常驻（预算、场景隔离、反例降级、待确认等）。",
-			"Explains why important rules, portrait claims, or person portraits are not in the standing block (budget, scene-gating, counter-demotion, pending confirm, etc.)."),
+		Title: t.f("没有放进常驻记忆的重要条目（已展示 %d 条，最多 20 条）", "Important items left out of standing memory (showing %d, up to 20)", len(topExcl)),
+		Footer: t.s("说明每条重要规则、画像或人物条目为什么没有进入本轮常驻记忆（篇幅、使用场景限制、反例、待确认等）。",
+			"Explains why important rules, portrait claims, or person portraits are not in the standing block (length, scene limits, counter-evidence, pending confirm, etc.)."),
 		Items: traceRows,
 	})
 	return v
@@ -194,7 +194,7 @@ func (a *app) ledgerPageCtx(ctx context.Context, t tr, st *store.State) *wire.Vi
 
 func ledgerRuleBadge(t tr, r *ledger.LedgerRule, ti entry.ExitTraceItem) *wire.Badge {
 	if rulePendingHardPromotion(r) {
-		return &wire.Badge{Text: t.s("违规待转硬", "Promote hard?"), Tone: wire.ToneDanger}
+		return &wire.Badge{Text: t.s("建议改为必须遵守", "Make required?"), Tone: wire.ToneDanger}
 	}
 	if ti.Disposition == entry.ExitDispStanding {
 		if r.Status == ledger.StatusHard {
@@ -210,7 +210,7 @@ func ledgerRuleBadge(t tr, r *ledger.LedgerRule, ti entry.ExitTraceItem) *wire.B
 	case ledger.StatusProposed:
 		return &wire.Badge{Text: t.s("待确认", "Proposed"), Tone: wire.ToneCaution}
 	case ledger.StatusDemoted:
-		return &wire.Badge{Text: t.s("已降级", "Demoted"), Tone: wire.ToneCaution}
+		return &wire.Badge{Text: t.ledgerStatusLabel(r.Status), Tone: wire.ToneCaution}
 	default:
 		return &wire.Badge{Text: t.ledgerStatusLabel(r.Status), Tone: wire.ToneNeutral}
 	}
@@ -240,7 +240,7 @@ func (a *app) ledgerRulePage(t tr, st *store.State, id string) *wire.View {
 		t.ledgerStatusLabel(r.Status),
 		t.s("范围 ", "scope ") + r.Scope,
 		t.f("累计证据 %d（%d 天）", "evidence %d (%d days)", r.EvidenceCount, len(r.DistinctDays)),
-		t.f("违规 %d（近14天 %d）", "violations %d (14d %d)", r.ViolationCount, r.RecentViol14d),
+		t.f("不符合 %d（近14天 %d）", "mismatches %d (14d %d)", r.ViolationCount, r.RecentViol14d),
 		t.f("反例 %d", "counters %d", r.CounterCount),
 	}
 	if r.Polarity != "" {
@@ -267,8 +267,8 @@ func (a *app) ledgerRulePage(t tr, st *store.State, id string) *wire.View {
 		info = append(info, secondary(t.s("已由你编辑锁定，后续自动整理不会覆盖正文。", "Locked by your edit; automated passes will not overwrite it.")))
 	}
 	if rulePendingHardPromotion(r) {
-		info = append(info, toned(t.s("这条规则近期反复被违规，建议升级为 [硬] 硬规则进入高优常驻槽。",
-			"Repeated recent violations detected; consider promoting to a [Hard] rule for top standing priority."), wire.ToneDanger))
+		info = append(info, toned(t.s("最近多次没有按这条要求做，可以把它设为必须遵守，回答时会优先考虑。",
+			"Repeated mismatches recently; consider marking this required so it takes priority in answers."), wire.ToneDanger))
 	}
 	_, traces := a.exitTraces(st)
 	for _, ti := range traces {
@@ -296,17 +296,17 @@ func (a *app) ledgerRulePage(t tr, st *store.State, id string) *wire.View {
 		acts = append(acts, button(t.s("确认生效", "Confirm active"), "ledger:confirm:"+r.ID, ""))
 	}
 	if r.Status != ledger.StatusHard && r.Status != ledger.StatusRetired {
-		acts = append(acts, button(t.s("升为硬规则 [硬]", "Promote to Hard"), "ledger:promote:"+r.ID, ""))
+		acts = append(acts, button(t.s("设为必须遵守", "Mark as required"), "ledger:promote:"+r.ID, ""))
 	}
 	if r.Status == ledger.StatusHard {
 		if isViolationPromotedHard(r) {
-			acts = append(acts, button(t.s("一键降级（撤销再犯升格，回到生效）", "Step down (undo escalation, back to active)"), "ledger:unhard:"+r.ID, ""))
+			acts = append(acts, button(t.s("改回日常要求（撤销自动调整）", "Back to everyday (undo automatic adjustment)"), "ledger:unhard:"+r.ID, ""))
 		} else {
-			acts = append(acts, button(t.s("撤出硬规则（回到生效）", "Remove hard status (back to active)"), "ledger:unhard:"+r.ID, ""))
+			acts = append(acts, button(t.s("取消必须遵守（回到日常要求）", "Remove required status (back to everyday)"), "ledger:unhard:"+r.ID, ""))
 		}
 	}
 	if r.Status == ledger.StatusActive || r.Status == ledger.StatusHard {
-		acts = append(acts, button(t.s("降级（撤出常驻）", "Demote (out of standing)"), "ledger:demote:"+r.ID, ""))
+		acts = append(acts, button(t.s("暂停使用（移出优先记忆）", "Pause (out of priority memory)"), "ledger:demote:"+r.ID, ""))
 	}
 	if r.Status != ledger.StatusRetired {
 		acts = append(acts, button(t.s("标错 / 移出账本", "Mark wrong / Retire"), "ledger:retire:"+r.ID,

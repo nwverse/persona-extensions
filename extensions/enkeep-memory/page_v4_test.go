@@ -135,28 +135,61 @@ func TestV4PagesBothLanguages(t *testing.T) {
 	}
 	sv, zh := render(t, a, page{Tab: tabStart}, "zh-Hans")
 	for _, sec := range sv.Sections {
-		if sec.Title == "起步" {
+		if sec.Title == "首页" {
 			t.Error("a section is titled as the first tab")
 		}
 	}
-	for _, want := range []string{"等 hub（H2）", "没授权", "助手电脑离线", "等 hub（H1）", "三个问题", "① 和 AI 的交互", "⑤′ 有来往的人",
-		"「deploy」看到过", "没有 Agent 会话", "本周读了多少、挖了几段"} {
+	// The redesigned home carries the summary, the two primary entries and the manage link;
+	// source diagnostics and the facet list moved to manage/topics.
+	for _, want := range []string{"助手如何理解我", "我的画像", "助手规则", "管理记忆", "近期回顾"} {
 		if !strings.Contains(zh, want) {
-			t.Errorf("the start page does not say %q", want)
+			t.Errorf("the home page does not say %q", want)
 		}
 	}
-	// The section under the tabs is not titled as the first tab is, and no row repeats "还差 1 次".
-	if strings.Contains(zh, "离成条目最近") || !strings.Contains(zh, "各方面进度") || !strings.Contains(zh, "观察中") {
-		t.Errorf("start page heading or rows: %s", zh)
+	for _, gone := range []string{"各方面进度", "本周读了多少、挖了几段", "等 hub（H2）", "首次引导的回答"} {
+		if strings.Contains(zh, gone) {
+			t.Errorf("the home page still carries low-frequency content %q", gone)
+		}
 	}
 	_, en := render(t, a, page{Tab: tabStart}, "en-US")
-	for _, want := range []string{"waiting for the hub (H2)", "not granted", "the assistant's computer is offline", "Facets at a glance", "Three questions"} {
+	for _, want := range []string{"How I understand you", "About me", "Assistant rules", "Manage memory"} {
 		if !strings.Contains(en, want) {
-			t.Errorf("the English start page does not say %q", want)
+			t.Errorf("the English home page does not say %q", want)
 		}
 	}
-	if strings.Contains(en, "已定") || strings.Contains(en, "来源") {
-		t.Errorf("Chinese left on the English start page: %s", en)
+	if strings.Contains(en, "已定") || strings.Contains(en, "各方面进度") {
+		t.Errorf("Chinese left on the English home page: %s", en)
+	}
+	// Sources and delivery diagnostics remain reachable on the manage page.
+	_, manageZH := render(t, a, page{Tab: tabStart, Open: "manage"}, "zh-Hans")
+	for _, want := range []string{"等 hub（H2）", "没授权", "助手电脑离线", "等 hub（H1）", "本周读了多少、挖了几段", "来源", "送到助手那里了没有"} {
+		if !strings.Contains(manageZH, want) {
+			t.Errorf("the manage page does not say %q", want)
+		}
+	}
+	_, manageEN := render(t, a, page{Tab: tabStart, Open: "manage"}, "en")
+	for _, want := range []string{"waiting for the hub (H2)", "not granted", "the assistant's computer is offline"} {
+		if !strings.Contains(manageEN, want) {
+			t.Errorf("the English manage page does not say %q", want)
+		}
+	}
+	// The topics overview carries the chart, the mode switch and exact counts/cards.
+	_, topicsZH := render(t, a, page{Tab: tabFacets}, "zh-Hans")
+	for _, want := range []string{"六类记忆分布", "已确定", "仍在观察", "按分类查看", "①"} {
+		if !strings.Contains(topicsZH, want) {
+			t.Errorf("the topics overview does not say %q", want)
+		}
+	}
+	_, topicsEN := render(t, a, page{Tab: tabFacets}, "en")
+	if !strings.Contains(topicsEN, "Memory across six topics") || !strings.Contains(topicsEN, "Established") {
+		t.Errorf("the English topics overview is incomplete: %s", topicsEN)
+	}
+	// The per-facet list still carries the detailed notes and the old wording.
+	_, facetZH := render(t, a, page{Tab: tabFacets, Facet: string(entry.Interaction)}, "zh-Hans")
+	for _, want := range []string{"① 和 AI 的交互", "没有 Agent 会话"} {
+		if !strings.Contains(facetZH, want) {
+			t.Errorf("the facet list does not say %q", want)
+		}
 	}
 	// The card: facts, inferred lines labelled with little evidence, the reported-only line folded until opened.
 	_, card := render(t, a, page{Tab: tabPeople, Open: "card:person:lark-u2"}, "zh-Hans")
@@ -184,8 +217,13 @@ func TestOnboarding(t *testing.T) {
 		t.Fatalf("skip not kept: %+v", ob)
 	}
 	_, start := render(t, a, s, "zh-Hans")
-	if !strings.Contains(start, "首次引导的回答") || strings.Contains(start, "三个问题（都可以跳过）") {
-		t.Errorf("skipped questions are asked again: %s", start)
+	// A skipped onboarding leaves the home page; the answer page and manage entry remain.
+	if strings.Contains(start, "让助手更了解你") || strings.Contains(start, "三个问题（都可以跳过）") {
+		t.Errorf("skipped questions stay on the home page: %s", start)
+	}
+	_, manage := render(t, a, page{Tab: tabStart, Open: "manage"}, "zh-Hans")
+	if !strings.Contains(manage, "初始偏好") {
+		t.Errorf("the manage page lost the initial-preferences entry: %s", manage)
 	}
 	// Only question 2.
 	op := page{Tab: tabStart, Open: "onboarding"}

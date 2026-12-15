@@ -188,9 +188,9 @@ func v05UIApp(t *testing.T) (*app, string, string) {
 func TestV05StartPortraitLedgerPeoplePagesBothLanguages(t *testing.T) {
 	a, claimID, ruleID := v05UIApp(t)
 
-	// 1. Verify 5-tab barTabs invariant.
-	if got := barTabs(trOf("zh-Hans")); len(got) != 5 {
-		t.Fatalf("barTabs must stay strictly 5 tabs, got %d", len(got))
+	// 1. Verify the redesigned 4-tab barTabs invariant.
+	if got := barTabs(trOf("zh-Hans")); len(got) != 4 {
+		t.Fatalf("barTabs must be the four top-level tabs, got %d", len(got))
 	}
 
 	// 2. Render all v0.5 pages in zh-Hans & en and verify wire.CheckView passes on every single one.
@@ -216,23 +216,26 @@ func TestV05StartPortraitLedgerPeoplePagesBothLanguages(t *testing.T) {
 		}
 	}
 
-	// 3. Start Hero Sections assertions.
+	// 3. Redesigned home: summary header and the two primary entry cards.
 	_, startZH := render(t, a, page{Tab: tabStart}, "zh-Hans")
 	for _, want := range []string{
-		"我的画像（我是谁与防误读边界）",
+		"助手如何理解我",
 		"一位耐心的社区果园修枝人",
-		"边界 1 条 · 画像 2 条 · 待确认 1",
-		"协作规矩与定期总览",
-		"规则与边界账本",
-		"硬规则 1 · 生效 1 · 违规待转硬 1",
-		"定期跨事总览（Overview）",
-		"协作偏好与六面概览",
+		"我的画像",
+		"助手规则",
+		"近期回顾",
+		"管理记忆",
 	} {
 		if !strings.Contains(startZH, want) {
 			t.Errorf("start tab missing %q", want)
 		}
 	}
-
+	// The old engineering-wording hero stack must no longer be on the home page.
+	for _, gone := range []string{"我的画像（我是谁与防误读边界）", "协作规矩与定期总览", "硬规则 1 · 生效 1", "违规待转硬", "定期跨事总览（Overview）"} {
+		if strings.Contains(startZH, gone) {
+			t.Errorf("start tab still shows old wording/section %q", gone)
+		}
+	}
 	// 4. Portrait page 4-block structure & scene-gating footer.
 	_, portZH := render(t, a, page{Tab: tabStart, Open: "portrait"}, "zh-Hans")
 	for _, want := range []string{
@@ -257,9 +260,9 @@ func TestV05StartPortraitLedgerPeoplePagesBothLanguages(t *testing.T) {
 	// 5. Ledger page shows rules, violation counts, and ExitTrace Top-20.
 	_, ledZH := render(t, a, page{Tab: tabStart, Open: "ledger"}, "zh-Hans")
 	for _, want := range []string{
-		"[硬]",
-		"违规 3（近14天 2）",
-		"常驻出口审计 · Top-20 未进常驻重要条目",
+		"[必须]",
+		"不符合 3（近14天 2）",
+		"没有放进常驻记忆的重要条目",
 		"lr-prop-1",
 	} {
 		if !strings.Contains(ledZH, want) {
@@ -356,7 +359,7 @@ func TestV05UIActionLoops(t *testing.T) {
 
 	// Ledger actions: promote, edit, demote, confirm, retire, map.
 	res, _ = act(t, a, page{Tab: tabStart, Open: "lr:" + ruleID}, "ledger:promote:"+ruleID, nil, "zh-Hans")
-	if !strings.Contains(res.Toast, "硬规则") {
+	if !strings.Contains(res.Toast, "必须遵守") {
 		t.Fatalf("ledger:promote toast = %q", res.Toast)
 	}
 	if r := a.ledgerSnapshot().Rules[ruleID]; r == nil || r.Status != ledger.StatusHard {

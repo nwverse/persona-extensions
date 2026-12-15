@@ -161,8 +161,8 @@ func TestHardPortraitRejectDoesNotRetireConfirmedHardRule(t *testing.T) {
 	a.setPortrait(pt)
 
 	res, _ := act(t, a, page{Tab: tabStart, Open: "pt:" + claimID}, "portrait:reject:"+claimID, nil, "en")
-	if !strings.Contains(res.Toast, "confirmed hard rule") {
-		t.Fatalf("toast = %q, want confirmed-hard isolation notice", res.Toast)
+	if !strings.Contains(res.Toast, "confirmed required rule") {
+		t.Fatalf("toast = %q, want confirmed-required isolation notice", res.Toast)
 	}
 
 	lsAfter := a.ledgerSnapshot()

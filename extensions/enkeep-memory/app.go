@@ -1800,28 +1800,15 @@ func (a *app) flushPendingDirtyRecordings() {
 	}
 }
 
+// badge clears the sidebar count. The redesign stopped advertising the raw pending
+// total (hundreds of items created cleanup anxiety); the home page shows only the small
+// high-impact set. Clearing an empty string also removes a badge written by an older
+// version, so upgrade users do not keep the old number.
 func (a *app) badge() {
 	if a.hub == nil {
 		return
 	}
-	n := len(a.pending())
-	text := ""
-	if n > 0 {
-		text = fmt.Sprint(n)
-	}
-	_ = a.hub.Badge("enkeep-memory", text, "")
-}
-
-func (a *app) pending() []*store.Proposal {
-	st, done := a.read()
-	defer done()
-	var out []*store.Proposal
-	for _, p := range st.Proposals {
-		if p.Status == "pending" || p.Status == "later" {
-			out = append(out, p)
-		}
-	}
-	return out
+	_ = a.hub.Badge("enkeep-memory", "", "")
 }
 
 // event: kb.forgotten coalesces bursts in a 5-second debounce window before removing derived records;

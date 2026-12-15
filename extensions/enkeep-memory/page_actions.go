@@ -53,6 +53,15 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 	case act == "facet":
 		s.Facet, s.Sub, s.Open, s.FB = values["facet"], "", "", ""
 		return "", true, nil
+	case act == "facet:chart":
+		// The topics overview chart's count/share switch stays on the overview.
+		if values["chart_mode"] == chartModeShare {
+			s.Class = chartModeShare
+		} else {
+			s.Class = chartModeCount
+		}
+		s.Facet, s.Sub, s.Open = "", "", ""
+		return "", true, nil
 	case act == "check":
 		s.Check, s.Sub, s.Open, s.FB = values["check"], "", "", ""
 		return "", true, nil
@@ -95,7 +104,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 			st.Onboarding.Skipped = true
 			return false, nil
 		})
-		toast, s.Open = t.s("跳过了；以后在「起步」里还能回答", "Skipped; you can still answer under Start"), ""
+		toast, s.Open = t.s("已跳过。以后可在「管理记忆 → 初始偏好」中回答。", "Skipped. You can answer later in Manage memory → Initial preferences."), ""
 	case act == "profile:refresh":
 		c.St.Lock()
 		lang := c.Config().Language
@@ -223,7 +232,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 			a.invalidateMemoryCaches("mark_wrong")
 			a.warmMemoryPoolAsync()
 			if isolatedHard {
-				toast = t.s("该条目关联已确认硬规矩，仅移出画像；如需撤销请到规则页操作", "This claim is linked to a confirmed hard rule and was removed from the portrait only. To retire the rule, use the rules page.")
+				toast = t.s("这条内容关联一条已确认的必须遵守规则，所以只从画像移除；如需取消规则请到助手规则页", "This claim is linked to a confirmed required rule and was removed from the portrait only. To change the rule, use the rules page.")
 			} else {
 				toast = t.s("已移出画像", "Removed from portrait")
 			}
@@ -353,14 +362,14 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 			case "confirm":
 				toast = t.s("规则已确认生效", "Rule confirmed active")
 			case "promote":
-				toast = t.s("已升级为 [硬] 硬规则，优先进入常驻", "Promoted to [Hard] rule for top standing priority")
+				toast = t.s("已设为必须遵守，回答时会优先考虑", "Marked required; it takes priority in answers")
 			case "demote":
-				toast = t.s("已降级并撤出常驻", "Rule demoted out of standing")
+				toast = t.s("已暂停，不再优先使用", "Paused; it no longer takes priority")
 			case "unhard":
 				if wasViolationEscalated {
-					toast = t.s("已撤销再犯升格，回到生效", "Escalation undone; the rule is active again")
+					toast = t.s("已改回日常要求", "Back to an everyday requirement")
 				} else {
-					toast = t.s("已撤出硬规则，回到生效", "Removed hard status; the rule is active again")
+					toast = t.s("已取消必须遵守，回到日常要求", "Removed required status; back to everyday")
 				}
 			case "retire":
 				toast = t.s("已标错并移出账本", "Rule retired from ledger")

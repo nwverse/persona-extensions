@@ -14,10 +14,15 @@ func TestProfilePageBlankUser(t *testing.T) {
 	a.c.Publish()
 	a.c.St.Unlock()
 
-	// Start page shows both My Portrait Hero and the renamed collaboration & six-facet overview row with 0/6 facets.
+	// The home page keeps the About-me entry; the collaboration preferences page remains
+	// reachable through the profile route even though the old hero row moved off home.
 	_, rawStart := render(t, a, page{Tab: tabStart}, "zh-Hans")
-	if !strings.Contains(rawStart, "我的画像（我是谁与防误读边界）") || !strings.Contains(rawStart, "协作偏好与六面概览") || !strings.Contains(rawStart, "已覆盖 0/6 面") {
-		t.Fatalf("start page missing hero/profile rows: %s", rawStart)
+	if !strings.Contains(rawStart, "我的画像") || !strings.Contains(rawStart, "助手规则") {
+		t.Fatalf("start page missing the two primary entries: %s", rawStart)
+	}
+	_, rawProfile := render(t, a, page{Tab: tabStart, Open: "profile"}, "zh-Hans")
+	if !strings.Contains(rawProfile, "协作偏好与六面概览") {
+		t.Fatalf("profile page lost its title: %s", rawProfile)
 	}
 
 	// Subpage renders cleanly in both zh-Hans and en.

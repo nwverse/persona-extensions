@@ -87,7 +87,7 @@ func (a *app) overviewPage(t tr) *wire.View {
 			}
 			sub := t.f("%d 个场景 · %d 处证据 · %d 周", "%d scenes · %d sources · %d weeks", p.ScenesCount, p.SourcesCount, len(p.ActiveWeeks))
 			if p.Hard {
-				sub = t.s("[硬] 硬规矩", "[Hard] hard rule") + " · " + sub
+				sub = t.s("必须遵守", "Required") + " · " + sub
 			}
 			if p.Exception != "" {
 				sub = t.s("例外：", "Unless: ") + p.Exception + " · " + sub
@@ -98,11 +98,11 @@ func (a *app) overviewPage(t tr) *wire.View {
 			items = append(items, row(short(p.Text, 120), sub, lifecycleBadge(t, p.Lifecycle), nil))
 			if p.Used() && p.KindOf() == overview.KindContract {
 				if !p.Hard || p.HardSource == overview.HardSourceNone || p.HardSource == overview.HardSourceLegacyGrandfathered {
-					items = append(items, button(t.s("标为硬规矩", "Mark as hard rule"), "overview:hard:"+p.ID, ""))
+					items = append(items, button(t.s("设为必须遵守", "Mark as required"), "overview:hard:"+p.ID, ""))
 				}
 				if p.Hard {
-					items = append(items, button(t.s("撤出硬规矩", "Remove hard status"), "overview:unhard:"+p.ID,
-						t.s("撤出硬规矩后保留在用状态，不再作为红线优先常驻，确定？", "Remove hard priority while keeping this contract active?")))
+					items = append(items, button(t.s("取消必须遵守", "Remove required status"), "overview:unhard:"+p.ID,
+						t.s("取消后仍保留这条要求的日常使用，只是不再优先，确定？", "Keep this requirement in everyday use but stop prioritising it?")))
 				}
 			}
 		}

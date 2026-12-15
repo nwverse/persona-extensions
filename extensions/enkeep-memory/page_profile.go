@@ -23,29 +23,13 @@ func (a *app) profileSnapshot(st *store.State) *profile.Summary {
 	return profile.BuildWith(st, a.c.ProfileInput, time.Now(), lang)
 }
 
-// profileCard is kept as a helper for the collaboration & six-facet overview entry row.
-func (a *app) profileCard(t tr, st *store.State) wire.Section {
-	sum := a.profileSnapshot(st)
-	sub := t.s("还没有攒够稳定条目：日常对话或答完「三个问题」后会自动生成，无需导入外部画像。",
-		"Not enough settled entries yet: builds from your own chats or first-run answers, no external seed needed.")
-	badge := &wire.Badge{Text: t.f("已覆盖 %d/6 面", "%d/6 facets", sum.CoveredCount), Tone: wire.ToneNeutral}
-	if sum.CoveredCount > 0 {
-		badge.Tone = wire.TonePositive
-		if sum.Overview != "" {
-			sub = short(sum.Overview, 64)
-		} else {
-			sub = t.f("基于 %d 条稳定条目汇总，点开查看协作偏好与六面概览", "Summarized from %d settled entries; open for the full overview", sum.SourceCount)
-		}
-	}
-	return wire.Section{
-		Title: t.s("协作偏好与六面概览", "Collaboration preferences & six-facet overview"),
-		Footer: t.s("汇总六个方面的协作偏好、工具习惯与稳定条目；人像综述与防误读边界请见「我的画像」。",
-			"Summarizes settled entries across all six facets for collaboration preferences; see \"My portrait\" for who you are and anti-misread guardrails."),
-		Items: []wire.Component{
-			row(t.s("协作偏好与六面概览", "Collaboration preferences & six-facet overview"), sub, badge,
-				ext.Open("open:profile", "", page{Tab: tabStart, Open: "profile"}, t.s("协作偏好与六面概览", "Collaboration & six-facet overview"))),
-		},
-	}
+// profileCard keeps the collaboration summary reachable from Topics.
+func profileCard(t tr) wire.Section {
+	title := t.s("协作偏好", "Collaboration preferences")
+	return wire.Section{Items: []wire.Component{
+		row(title, t.s("查看或刷新协作偏好汇总", "View or refresh the summary"), nil,
+			ext.Open("open:profile", "", page{Tab: tabFacets, Open: "profile"}, title)),
+	}}
 }
 
 // Points shown under a facet's description, and the characters of a point's one-line title.
@@ -88,8 +72,8 @@ func (a *app) profilePage(t tr, st *store.State, sum *profile.Summary) *wire.Vie
 			Title: t.s("协作偏好与六面概览", "Collaboration preferences & six-facet overview"),
 			Items: []wire.Component{
 				empty(t.s("还没有足够的稳定条目来生成六面概览", "Not enough settled entries for a six-facet overview yet")),
-				secondary(t.s("空白新用户无需导入外部画像：随着日常对话、Agent 协作或在「起步」里回答三个问题，六个方面的协作偏好会自动长出来。",
-					"No external profile seed is needed: as you chat, work with agents, or answer the three first-run questions, all six facets fill in by themselves.")),
+				secondary(t.s("空白新用户无需导入外部画像：随着日常对话、Agent 协作或在「管理记忆」的「初始偏好」中回答三个问题，六个方面的协作偏好会自动长出来。",
+					"No external profile seed is needed: as you chat, work with agents, or answer the questions in Manage memory → Initial preferences, all six facets fill in by themselves.")),
 			},
 		})
 		return v
