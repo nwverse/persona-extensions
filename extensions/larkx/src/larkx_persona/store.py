@@ -94,6 +94,15 @@ class Store:
             json.dumps(m.get("mentions") or [], ensure_ascii=False), m.get("markdown") or "",
             1 if m.get("in_topic") else 0, int(history_only)) > 0
 
+    def repair_card(self, m, previous):
+        self._do("UPDATE messages SET text=? WHERE chat=? AND id=? AND position=? AND type='CARD' AND text=?",
+                 m["text"], m["chat"], m["id"], m["position"], previous)
+
+    def repair_calendar(self, m, placeholder):
+        self._do("UPDATE messages SET text=? WHERE chat=? AND id=? AND position=?"
+                 " AND type='GENERAL_CALENDAR' AND text=?",
+                 m["text"], m["chat"], m["id"], m["position"], placeholder)
+
     def touch_chat(self, chat, kind, at):
         self._do("INSERT INTO chats (id, kind, last_at) VALUES (?, ?, ?)"
                  " ON CONFLICT (id) DO UPDATE SET last_at = MAX(last_at, excluded.last_at), kind = excluded.kind", chat, kind, at)

@@ -31,7 +31,17 @@ type page struct {
 	Sub   string `json:"sub,omitempty"`   // the check part's card (U7) or source (U8), or list pagination offset
 	Show  string `json:"show,omitempty"`  // "reported": a card with its reported-only lines unfolded; rulebook filter, or "priority" on Review
 	Query string `json:"q,omitempty"`     // people tab or rulebook search query
-	FB    string `json:"fb,omitempty"`    // transient in-memory feedback ID for managed rulebook actions
+	FB    string `json:"fb,omitempty"`    // transient in-memory feedback ID for managed rulebook or review batch actions
+	// PR 2 review queue. Batch is "" (group list), "select" (multi-choice picker)
+	// or "confirm" (change list before apply). The selected ids and their content
+	// fingerprints live in an in-memory session keyed by BID: the 16 KiB state cap
+	// cannot hold a fingerprint per proposal for a long queue.
+	Batch       string `json:"batch,omitempty"`
+	BID         string `json:"bid,omitempty"`
+	TID         string `json:"tid,omitempty"` // one-shot confirm ticket for the current confirm step
+	BatchAct    string `json:"bact,omitempty"`
+	ReturnGroup string `json:"rg,omitempty"`
+	BaseSub     string `json:"bsub,omitempty"`
 }
 
 var allTabs = []wire.Tab{{Value: "review", Title: "待确认"}, {Value: "rules", Title: "规矩"}, {Value: "judgement", Title: "思路"}, {Value: "memory", Title: "记忆"},
@@ -130,7 +140,7 @@ func (a *app) home(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
 	case s.Open == "" && s.Tab == tabRulebooks:
 		v = a.rulebooksPage(ctx, t, s)
 	case s.Open == "" && a.v4Tab(s.Tab):
-		v = a.v4List(ctx, t, s)
+		v = a.v4List(ctx, t, &s, r.UIVersion)
 		// Only the four top-level tabs draw the bar; check, settings, reports and older
 		// pages are opened from the manage page and keep their own navigation. The bar
 		// carries no count badge by design (see barTabs).
@@ -138,7 +148,7 @@ func (a *app) home(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
 			v.Tabs = &wire.Tabs{Name: "tab", Value: s.Tab, Items: bar, Action: wire.Action{ID: "tab"}}
 		}
 	case strings.HasPrefix(s.Open, "K-"):
-		v = a.proposalPage(s)
+		v = a.proposalPage(t, s)
 	case strings.HasPrefix(s.Open, "i-"):
 		v = a.itemPage(s)
 	case strings.HasPrefix(s.Open, "n-") || s.Open == "me":
@@ -190,30 +200,13 @@ func (a *app) read() (*store.State, func()) {
 	return st, done
 }
 
-// Filter before pagination and markShown. The batch action applies to the whole
-// queue, including deferred proposals, so it belongs only on the unfiltered page.
-func reviewProposals(st *store.State, show string) ([]*store.Proposal, int) {
-	if show == reviewPriority {
-		return proposalPriority(st), 0
-	}
-	var pending []*store.Proposal
-	highLev := 0
-	for _, p := range st.Proposals {
-		if p == nil {
-			continue
-		}
-		if p.Status != "pending" && p.Status != "later" && p.Status != "blocked" && p.Status != "held" && !(p.Status == "auto" && !p.Acked) {
-			continue
-		}
-		if (p.Status == "pending" || p.Status == "later") && curate.IsHighLeverageKind(p.Kind) {
-			highLev++
-		}
-		pending = append(pending, p)
-	}
-	return pending, highLev
-}
-
 func (a *app) listPage(t tr, s page) *wire.View {
+	// The review queue lives in page_review.go (groups, explicit batch, in-place
+	// paging). Every route reaches reviewPage via v4List; keep this fallback for
+	// direct callers that still name the old path.
+	if s.Tab == tabReview {
+		return a.reviewPage(t, &s, 6)
+	}
 	c := a.c
 	v := &wire.View{Title: "enkeep 记忆"}
 	var rows []wire.Component
@@ -242,56 +235,6 @@ func (a *app) listPage(t tr, s page) *wire.View {
 		}
 		const reviewPerPage = 100
 		switch s.Tab {
-		case "review":
-			pending, highLev := reviewProposals(st, s.Show)
-			if s.Show == reviewPriority {
-				v.Title = t.s("建议先看", "Review first")
-				all := t.s("查看全部待确认", "View all proposals")
-				v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{
-					row(all, "", nil, ext.Open("open:review:all", "", page{Tab: tabReview}, all)),
-				}})
-			}
-			if highLev > 0 {
-				v.Sections = append(v.Sections, wire.Section{
-					Title:  fmt.Sprintf("高杠杆快捷确认（%d 条）", highLev),
-					Footer: "每周至多推 5 条高杠杆确认（规则升硬、防误读边界、画像假设、冲突合并）；点下方按钮可一键按建议放行。",
-					Items: []wire.Component{
-						button(fmt.Sprintf("全部按建议放行（最多 %d 条）", min(highLev, curate.HighLeverageWeeklyCap)), "review:batch_high_leverage", ""),
-					},
-				})
-			}
-			from := 0
-			fmt.Sscan(s.Sub, &from)
-			if from < 0 || from >= len(pending) {
-				from = 0
-			}
-			to := min(len(pending), from+reviewPerPage)
-			for _, p := range pending[from:to] {
-				title := short(p.Title, 60)
-				if title == "" {
-					title = p.ID
-				}
-				label, status := curate.ProposalKinds[p.Kind].Title, statusLabel[p.Status]
-				if s.Show == reviewPriority {
-					status = t.s("待确认", "Pending")
-					label = t.s("可能影响今后的回答", "May affect future answers")
-					if p.Risk == "high" {
-						label = t.s("高风险", "High risk")
-					}
-				}
-				dst := page{Tab: s.Tab, Open: p.ID, Show: s.Show, Sub: s.Sub}
-				rows = append(rows, row(title, label+" · "+p.ID, &wire.Badge{Text: status, Tone: riskTone[p.Risk]}, ext.Open("open:"+p.ID, "", dst, p.ID)))
-				if p.Shown == "" {
-					shown = append(shown, p.ID)
-				}
-			}
-			if to < len(pending) {
-				rows = append(rows, wire.Component{Type: wire.ComponentRow, Title: t.f("后面 %d 条", "%d more", len(pending)-to),
-					Action: ext.Open("open:review:more", "", page{Tab: s.Tab, Show: s.Show, Sub: fmt.Sprint(to)}, t.s("待确认", "Review"))})
-			}
-			if len(pending) > reviewPerPage || from > 0 {
-				sectionTitle = t.f("第 %d–%d 条，共 %d 条", "%d–%d of %d", from+1, to, len(pending))
-			}
 		case "fact", "practice", "knowledge":
 			class := s.Tab
 			if class == "knowledge" {
@@ -380,7 +323,7 @@ func evidenceItems(ev []store.Evidence) []wire.Component {
 	return out
 }
 
-func (a *app) proposalPage(s page) *wire.View {
+func (a *app) proposalPage(t tr, s page) *wire.View {
 	st, done := a.read()
 	defer done()
 	p := st.Proposal(s.Open)
@@ -405,6 +348,11 @@ func (a *app) proposalPage(s page) *wire.View {
 	}
 	var ch curate.Change
 	_ = json.Unmarshal(p.Change, &ch)
+	if p.Kind == "remove_alias" || p.Kind == "graph_merge" {
+		for _, part := range chunks(proposalChangeSummary(t, p), wire.StringMost) {
+			info = append(info, secondary(part))
+		}
+	}
 	if ch.PinLine != "" {
 		info = append(info, wire.Component{Type: wire.ComponentField, Name: "pin", Label: "写成", Kind: wire.FieldKindText, Value: short(ch.PinLine, 1900)})
 	}
@@ -637,9 +585,15 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 	c := a.c
 	toast := ""
 	var err error
+	// popDetail is set when a proposal detail decision finishes and the modern
+	// host should close the pushed detail layer and redraw the list below. v3+
+	// Pop keeps the navigation stack at two levels no matter how many items are
+	// decided in a row (the clients cap the stack at eight). v1/v2 have no
+	// real push and stay on the in-place redraw below.
+	popDetail := false
 	// Everything but moving around or Hub-only rulebook operations changes local state.json, which a run holds for
 	// minutes: say so instead of waiting (the hub gives up after 20 seconds), and take a new snapshot after the change.
-	changes := r.Action != "tab" && r.Action != "back" && r.Action != "facet" && r.Action != "facet:chart" && r.Action != "check" && r.Action != "people:search" && !isRulebookAction(r.Action)
+	changes := r.Action != "tab" && r.Action != "back" && r.Action != "facet" && r.Action != "facet:chart" && r.Action != "check" && r.Action != "people:search" && !isRulebookAction(r.Action) && !isReviewBrowseAction(r.Action)
 	t := a.lang(r)
 	if p, busy := c.Live.Progress(); changes && busy {
 		return &wire.ActionResult{Toast: progressText(p, time.Now()) + t.s("。跑完再改；现在看到的是上次整理完的结果。", ". Change it after the run; what you see is the last finished result.")}, nil
@@ -649,6 +603,11 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 	}
 	v4toast, handled, v4err := a.v4Action(ctx, &s, r.Action, r.Values, t)
 	published := false
+	if !handled && r.Action != "" {
+		if rtoast, rh, rerr := a.reviewAction(ctx, &s, r, t); rh {
+			v4toast, v4err, handled = rtoast, rerr, true
+		}
+	}
 	switch act := r.Action; {
 	case handled:
 		toast, err = v4toast, v4err
@@ -657,6 +616,13 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 			s.Show = ""
 		}
 		s.Tab, s.Facet, s.Sub, s.Open, s.FB = r.Values["tab"], "", "", "", ""
+		if s.BID != "" {
+			a.dropReviewBatch(s.BID)
+		}
+		if s.TID != "" {
+			a.dropReviewTicket(s.TID)
+		}
+		s.Batch, s.BID, s.TID, s.BatchAct, s.ReturnGroup, s.BaseSub = "", "", "", "", "", ""
 	case act == "back":
 		switch {
 		case s.Open == "health" && legacyUI(r.UIVersion):
@@ -731,6 +697,14 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 		toast, err = c.Decide(ctx, s.Open, act, r.Values["pin"])
 		if err == nil && act != "right" && act != "wrong" {
 			s.Open = ""
+			// Modern hosts (UI v3+) push the detail layer via action.push. Pop it
+			// after a terminal decision so the list below redraws and the stack
+			// returns to depth one; deciding eight proposals in a row must not
+			// reach the clients' eight-level cap. v1/v2 draw the returned view in
+			// place and never had a real push.
+			if r.UIVersion >= 3 {
+				popDetail = true
+			}
 		}
 	}
 	if changes {
@@ -746,6 +720,12 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 	}
 	if err != nil {
 		return &wire.ActionResult{Toast: err.Error()}, nil
+	}
+	if popDetail {
+		// Pop closes the pushed detail and the host redraws the list below it.
+		// No View is needed: the Pop semantics are "go back and draw the page
+		// below again". The SDK rewrites this into an in-place render for v1/v2.
+		return &wire.ActionResult{Pop: true, Toast: toast}, nil
 	}
 	r.State = ext.EncodeState(s)
 	v, verr := a.home(ctx, r)

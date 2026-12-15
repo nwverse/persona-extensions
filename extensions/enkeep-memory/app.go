@@ -152,12 +152,21 @@ type app struct {
 	rbFB                   map[string]*rbFeedback // feedback id -> structured write feedback (never persisted to disk)
 	rbFBOrder              []string               // FIFO order for bounded feedback eviction
 	rbFBSeq                uint64                 // monotonic feedback id sequence
-	rbJobsMu               sync.Mutex             // protects rulebook-jobs worker lifecycle
-	rbJobsExecMu           sync.Mutex             // serializes rulebook-jobs pending directory execution
-	rbJobsClosed           bool                   // set by Close() before waiting on rbJobsWG
-	rbJobsCancel           context.CancelFunc     // cancels active rulebook-jobs polling goroutine
-	rbJobsWG               sync.WaitGroup         // tracks active rulebook-jobs polling goroutine
-	rbJobsInterval         time.Duration          // defaults to rulebookJobPollInterval (5s); overridable in tests
+	reviewFBMu             sync.Mutex             // protects transient review batch result banners
+	reviewFB               map[string]*reviewFeedback
+	reviewFBOrder          []string
+	reviewFBSeq            uint64
+	reviewBatchMu          sync.Mutex                     // protects review batch selection sessions and one-shot confirm tickets
+	reviewBatch            map[string]*reviewBatchSession // selection token -> cross-page checks and rendered-page snapshots
+	reviewBatchOrder       []string
+	reviewTickets          map[string]*reviewConfirmTicket // one-shot confirmation token -> immutable action/id/fingerprint snapshot
+	reviewTicketsOrder     []string
+	rbJobsMu               sync.Mutex         // protects rulebook-jobs worker lifecycle
+	rbJobsExecMu           sync.Mutex         // serializes rulebook-jobs pending directory execution
+	rbJobsClosed           bool               // set by Close() before waiting on rbJobsWG
+	rbJobsCancel           context.CancelFunc // cancels active rulebook-jobs polling goroutine
+	rbJobsWG               sync.WaitGroup     // tracks active rulebook-jobs polling goroutine
+	rbJobsInterval         time.Duration      // defaults to rulebookJobPollInterval (5s); overridable in tests
 	mainSessionResolver    func(context.Context) (string, error)
 
 	appWarnMu      sync.Mutex

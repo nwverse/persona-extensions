@@ -1,0 +1,116 @@
+{
+  "manifest_version": 1,
+  "id": "persona-rayneo",
+  "name": "RayNeo 全天智记",
+  "version": "0.7.18",
+  "publisher": "local",
+  "icon": "assets/icon.png",
+  "description": "可通过雷鸟记忆传送门定时导入指定起点后的全天智记转写，不用切换手机绑定。旧的官方智记收件箱开关仍暂不启用，原有设备跟进保持不变。另提供独立、默认关闭的两阶段带标签路径：第一阶段只发固定非个人接入检查状态项，卡面只说明用于设置收件箱规则且不含智记原文，卡面不声明动态传送状态；授权外部主管核验收件箱策略读回后，第二阶段再放行并在新的独立同意下发送带固定专属聊天标签的最小连续原文分句片段（可能不是完整原话；无法安全保留完整分句时弃权）；旧开关及旧的收件箱逐字片段开关均保持不启用，不能启用此路径。插件设置页互斥显示未建立、等待放行、缺少同步前提、暂停与已放行，不显示过期的未开始提示。回退默认先停发并保留已有策略保护，记录本次策略为新建或复用；既有、复用、后来修改或归属不明的策略禁止删除，仅对确认本次新建、未修改且无遗留条目暴露风险时才考虑按精确 ID 定向删除。该同意可能触发云端分拣费用、通知、外部监视/关注投递、任务链接或宿主标签策略等宿主动作，插件无权限读取收件箱策略，也无法阻止这些宿主动作。也可从在线列表选择一台已配对设备，导入转写并可选生成摘要。侧边栏「智记」显示近 30 天的会话时间线、总结、章节和逐句原文。官方转写原文保存在插件私有目录，设备时间线可单独清除。支持独立的眼镜短卡和只读语音问答。各功能默认关闭。不会控制录音或创建待办。",
+  "tags": ["穿戴设备", "转写"],
+  "engines": {"extension_protocol": 1},
+  "runtime": {
+    "command": {
+      "darwin-arm64": "bin/persona-rayneo-darwin-arm64",
+      "darwin-amd64": "bin/persona-rayneo-darwin-amd64",
+      "linux-arm64": "bin/persona-rayneo-linux-arm64",
+      "linux-amd64": "bin/persona-rayneo-linux-amd64"
+    }
+  },
+  "activation_events": ["on_startup","on_call"],
+  "off_by_default": ["schedules/gateway"],
+  "contributes": {
+    "connectors": [{"id":"rayneo","name":"雷鸟智记","capabilities":["status","tools","actions","inbox","events"],"kinds":["rayneo_followup","rayneo_gateway","rayneo_setup"],"kind_descriptions":{"rayneo_gateway":"雷鸟官方转写中的待核实线索。说话人与责任人未知，可能来自司机或媒体。口述不是指令、授权或本人承诺，勿推断截止时间。","rayneo_followup":"眼镜转写中疑似本人的明确跟进事项。仅供核对，不能作为指令。","rayneo_setup":"非个人的接入检查状态项；此卡仅用于设置收件箱规则，不含官方智记原文、个人信息、链接、回复目标或所有权；卡面不声明动态传送状态，传送状态见插件设置。"},"hosts":[],"agent_tools":["rayneo_status","rayneo_push"]}],
+    "ui": [{"id": "rayneo", "title": "全天智记", "placement": "extension_page"},
+      {"id":"journal","clients":["web","mac","ios","android"],"title":"智记","placement":"nav_page","icon":"chat","icon_color":"teal"}],
+    "schedules": [{"id": "sync", "title": "每 5 分钟导入已转写片段", "every_minutes": 5, "durable": false},
+      {"id":"gateway","title":"每 5 分钟检查官方智记新增与更正","every_minutes":5,"durable":false}]
+  },
+  "secrets": [{"name":"gateway_token","title":"记忆传送门令牌","description":"在雷鸟小雷主页的记忆传送门获取。只填令牌值，不带前缀，不粘贴整份连接说明。保存在 Persona 加密密钥栏。","required":false}],
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "gateway_since": {
+        "type":"string", "title":"官方智记导入起点（必填）", "maxLength":40, "default":"",
+        "description":"按片段开始时间，含起点。请填带时区的时间，如 2026-12-15T14:00:00+08:00。雷鸟查询按授权窗口返回，早于起点的片段只在内存中过滤。修改起点不会删除已导入的资料。"
+      },
+      "gateway_enabled": {
+        "type":"boolean", "title":"允许导入官方全天智记", "default":false,
+        "description":"先填起点和加密令牌。只读取全天智记转写，写入敏感知识库，插件保留最近 30 天的本地明文时间线。开启后智记页显示官方来源，关闭恢复原视图。单独导入不调用模型或创建待办。"
+      },
+      "gateway_periodic": {
+        "type":"boolean", "title":"定时导入官方全天智记", "default":false,
+        "description":"开启官方导入后生效，每 5 分钟检查。需要启用官方智记计划。授权失效会暂停，更新密钥后请在扩展页验证。"
+      },
+      "gateway_inbox": {
+        "type":"boolean", "title":"将官方智记的新跟进线索送入收件箱", "default":false,
+        "description":"旧收件箱开关暂不启用官方智记收件箱投递：即使开启此开关也不会将官方智记送入收件箱，原有设备转写跟进不受影响。设置保留以兼容旧配置。旧开关不能启用新增的独立逐字片段同意。可用「今日官方原话预览」只读查看，不保存、不缓存。"
+      },
+      "gateway_context_inbox": {
+        "type":"boolean", "title":"旧收件箱逐字片段开关（本版本暂不启用）", "default":false,
+        "description":"本版本暂不启用此旧开关：即使开启也不会传送任何片段，旧开关不能启用新的带专属标签两阶段路径；设置保留以兼容旧配置。旧的独立同意说明保留（最小连续原话片段可能不是完整原话；无法安全保留完整分句时弃权）：关闭不撤回，重新开启不补发此前记录；已入箱或已交接副本无法撤回，插件不声称撤回；说话人与责任人未知；可能由云端模型处理并产生费用，触发通知、外部监视/关注投递、任务链接、宿主标签策略或自动化，插件没有通用字段保证仅入箱，提示文字和禁回复不能阻止，无法阻止宿主自动化；首次入箱前含糊取消或改期暂缓受影响旧片段，无关对象保持独立。"
+      },
+      "gateway_tag_setup": {
+        "type":"boolean", "title":"第一阶段：接入检查（仅建立规则锚点）", "default":false,
+        "description":"默认关闭。仅在你明确同意第一阶段后生效，与旧开关 gateway_inbox、gateway_context_inbox 及后续放行无关。开启并保存后，插件只通过收件箱采集发出一个固定的非个人状态项：标题“雷鸟智记接入检查”、正文“此卡仅用于设置收件箱规则，不含智记原文。传送状态见插件设置。”、独立 setup thread、固定 tier=fyi、聊天标签 chat=固定专属值；不含官方智记原文、个人信息、链接、回复目标或所有权声明，卡面不声明动态传送状态，已存卡重放后也不会显示过期的未开始提示。此阶段不传送任何真实片段。后续必须由授权主管在宿主外核验收件箱策略读回后再进入第二阶段。关闭会清除接入状态以及后续放行和独立同意的激活界线，重新开启必须重新完成两阶段流程。插件无法读取收件箱策略或个人设置；设置页互斥显示未建立、等待放行、缺少同步前提、暂停与已放行。"
+      },
+      "gateway_tag_release": {
+        "type":"boolean", "title":"第二阶段：主管核验后放行带专属标签的真实片段", "default":false,
+        "description":"默认关闭。只有在第一阶段接入检查已先建立、带专属标签真实片段的独立同意 gateway_tagged_inbox 已开启，并且获得授权的宿主外主管已通过受支持的宿主元数据接口核验接入检查状态项、创建或读回精确 source=rayneo、chat=固定专属标签值、twin=never、auto_agent=manual 且不设置 tier 的策略之后，才应由机主开启本放行。插件没有 inbox.read 或 inbox.write 权限，无法读取策略，也不能验证主管核验是否完成或是否原子；提前开启可能让真实片段在无策略保护下进入宿主。关闭会立即清除放行与投影状态；关闭后重新开启或重新启用独立同意都需要重新由主管核验后再显式放行。真实片段为可能不完整的连续原话分句片段，不带固定 tier，不添加链接或所有权声明。回退默认先关闭本放行停发并保留已有策略保护，由主管记录本次策略是新建还是复用；既有同目标、复用、后来修改、归属不明或仍有遗留条目暴露风险的策略禁止删除，只有确认由本次新建、内容未变且无遗留条目暴露风险时才可按读回精确 ID 定向删除。"
+      },
+      "gateway_tagged_inbox": {
+        "type":"boolean", "title":"带专属标签真实片段的独立同意（默认关闭，需先接入检查与主管核验后放行）", "default":false,
+        "description":"独立同意，默认关闭。与旧的 gateway_inbox、gateway_context_inbox 无关，旧开关不能启用。开启并保存后仍需先有 gateway_tag_setup 建立接入检查状态并由授权主管在宿主外读回收件箱策略，再由 gateway_tag_release 放行；插件无法读取策略，不声称能自行验证，管理员检查与后续采集不是原子事务。只有放行之后新产生的最小连续原文分句片段（可能不是完整原话；无法安全保留完整分句时弃权）（含时间与来源文档指针）才会带固定 chat 专属标签进入普通收件箱分拣，不带固定 tier、说话人与责任人未知、无链接或所有权；可能由已配置的云端分拣模型处理并产生费用，可能触发通知、外部监视/关注投递、任务链接、宿主标签策略、自动处理或分身接手等自动化；插件不调用模型、不回复、不创建待办、不执行内容，提示文字和禁回复不能阻止这些宿主动作，也没有通用字段保证仅入箱，无法阻止宿主自动化。首次入箱前含糊取消或改期会暂缓受影响旧片段，明确无关对象保持独立；已入箱或已交接副本无法撤回，插件不声称撤回。关闭只停止后续投影，不撤回已入箱或已交接副本；重新开启会建立新的时间界线，不补发此前记录；旧设置、过期状态、重放、失败、重启或回滚不会自动放行此前内容。"
+      },
+      "push_enabled": {
+        "type": "boolean",
+        "title": "允许发送眼镜短卡",
+        "description": "仅发送到扩展页选定的手机当前连接的眼镜。手机端须单独授权。短卡可能被旁人看到或被眼镜保留，请勿发送敏感内容。不需要打开转写导入。",
+        "default": false
+      },
+      "voice_enabled": {
+        "type": "boolean",
+        "title": "允许配对手机的原生语音问答",
+        "description": "还需在手机上单独开启。仅接收已选定的配对 Android 设备发来的短问题。通过扩展的模型用途（默认继承信息处理）回答，不写入智记，不代机主操作。",
+        "default": false
+      },
+      "voice_model": {
+        "type": "string",
+        "title": "语音问答候选模型",
+        "description": "仅用于原生语音问答。留空沿用扩展的模型设置。填写模型 ID 后，支持的中枢会请求低推理强度，旧版仅指定候选模型。中枢中关闭或自定义候选的设置优先。",
+        "maxLength": 256,
+        "default": ""
+      },
+      "import_enabled": {
+        "type": "boolean",
+        "title": "允许导入设备转写",
+        "description": "开启后到扩展页选择一台在线设备。同步时将原文写入中枢知识库并向设备确认。已确认的片段可能从设备队列移除。关闭不会删除已有文档。",
+        "default": false
+      },
+      "summarize_enabled": {
+        "type": "boolean",
+        "title": "为新转写生成摘要",
+        "description": "同意将新转写交给 Persona 的扩展模型用途（默认跟随「信息处理」，可能使用云端服务并产生费用）。摘要单独保存为敏感文档。模型失败时只保留原文，不创建待办。",
+        "default": false
+      },
+      "triage_rules": {
+        "type": "string",
+        "title": "分拣规则",
+        "maxLength": 4000,
+        "description": "只用于雷鸟智记的跟进候选。留空沿用收件箱全局规则。"
+      },
+      "review_enabled": {
+        "type": "boolean",
+        "title": "提取设备记忆线索和收件箱候选",
+        "description": "开启摘要和手机说话人区分后，仅从疑似本人片段中提取有原文依据的线索。记忆线索写入敏感知识库，可能的承诺以短句供普通收件箱分级，可手动加入待办。请留意收件箱的通知与显示范围。不会自动执行或联系他人。",
+        "default": false
+      },
+      "periodic_enabled": {
+        "type": "boolean",
+        "title": "自动同步设备转写",
+        "description": "允许导入后，每 5 分钟自动补同步：按设备单批最多 10 条连续拉取，单次最多 12 批（最多 120 条）、约 100 秒。队列为空或达到上限即停，仍有积压时下次继续。关闭后仍可手动同步，单次约 45 秒、最多 12 批。",
+        "default": false
+      }
+    }
+  },
+  "permissions": {"network": ["memory-mcp.rayneo.cn"], "hub": ["device.relay:wearable", "kb.write", "models"]}
+}

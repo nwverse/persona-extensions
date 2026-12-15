@@ -2532,5 +2532,23 @@
         "TXT"
       ]
     }
+  },
+  "persona-rayneo": {
+    "en": {
+      "name": "RayNeo Daily Memory",
+      "description": "Imports RayNeo daily memory transcripts from a chosen start time through the official RayNeo memory portal, without switching phone bindings. Also supports paired-device import, summaries, a 30-day timeline, glasses short cards and read-only voice Q&A. An off-by-default two-stage tagged inbox path sends a fixed non-personal setup item; after external policy verification and separate consent it releases minimal clauses under a fixed chat tag. Old inbox switches stay off. Cloud triage may incur fees or trigger host actions the plugin cannot read or block. All features are off by default.",
+      "tags": [
+        "Wearables",
+        "Transcription"
+      ]
+    },
+    "ja": {
+      "name": "RayNeo 全天メモリー",
+      "description": "雷鳥の公式メモリーポータルから、指定した開始時刻以降の全天メモリー文字起こしを定期取り込みします。スマホのペアリング切り替えは不要です。ペアリング済みデバイスからの取り込み、要約、30 日間のタイムライン、グラスのショートカード、読み取り専用の音声 Q&A にも対応します。既定でオフの 2 段階タグ付き受信箱経路は、第 1 段階で固定の非個人セットアップ項目のみを送信し、外部監督者によるポリシー確認と別途の同意の後、固定チャットタグで最小の連続原文節を解放します。旧受信箱スイッチは無効のままです。クラウド分類により費用や通知、プラグインが読み取れないホストポリシーが発生する場合があります。すべて既定でオフです。",
+      "tags": [
+        "ウェアラブル",
+        "文字起こし"
+      ]
+    }
   }
 }

@@ -11,7 +11,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import outbound, transport
+from . import calendar_card, outbound, transport
 from .hooks import delivery_id
 from .real import SendPreparationError, SendRejectedError, UploadError, parse_markdown_rich_text
 from .wire import RpcError
@@ -58,7 +58,7 @@ META_ARCHIVE_AT = "archive_seen_at"
 CATCH_UP_CHATS = 30
 CATCH_UP_MESSAGES = 50
 # The hub is told at most this often that something moved.
-CHANGED_SECONDS = 3
+CHANGED_SECONDS = 0.2
 # Trying a saved sign-in again when Feishu cannot be reached; how long sign-in waits for the connection.
 RESTORE_RETRY_SECONDS = 30
 LINK_WAIT_SECONDS = 5
@@ -264,6 +264,9 @@ class Connector:
         self._lock = threading.Lock()
         # Serialize backend authentication changes; logout also cancels startup restoration before taking this lock.
         self._session_lock = threading.RLock()
+        # History may wait on the network independently of sends. Authentication
+        # transitions take both locks in this order so no call spans two logins.
+        self._history_lock = threading.RLock()
         self._restore_cancel = threading.Event()
         self.messaging = False
         self._account_id = ""
@@ -282,6 +285,7 @@ class Connector:
         # with the roster cache and guarded by the same _account_gen.
         self._member_counts = {}
         self._account_gen = 0
+        self._recent_history = {}
         self._unreachable = False
         self._last_event = 0.0
         self._last_sync = 0.0
@@ -338,7 +342,7 @@ class Connector:
                 saved = None
         while saved and not self._restore_cancel.is_set():
             try:
-                with self._session_lock:
+                with self._session_lock, self._history_lock:
                     if self._restore_cancel.is_set():
                         break
                     account = self.backend.restore(saved)
@@ -1256,7 +1260,7 @@ class Connector:
             rows = self.store.messages(chat, 0, _limit(args, 20))
             return {"text": "\n".join(_message_line(m) for m in rows) or "这个会话还没有消息。"}
         if name == "larkx_history":
-            with self._session_lock:
+            with self._history_lock:
                 self._need_signed_in()
                 return {"text": json.dumps(self._history(_required(args, "chat"), args.get("before"), _limit(args, 50)), ensure_ascii=False)}
         if name == "larkx_message_emotions":
@@ -1290,12 +1294,32 @@ class Connector:
         first = max(1, end - limit)
         page = {}
         if first < end:
-            for m in self.backend.history(chat, list(range(first, end))):
+            # Reuse only positions verified in this session for a short time. Keep gaps
+            # eligible for a later pull and never extend freshness just by reading.
+            now = time.monotonic()
+            recent = self._recent_history.get((self._account_gen, chat), {})
+            verified = {}
+            if recent:
+                for row in self.store.messages(chat, end, limit):
+                    pos = row["position"]
+                    mid, until = recent.get(pos, ("", 0))
+                    if pos >= first and row["id"] == mid and until > now:
+                        page[pos] = _archive_message(row)
+                        verified[pos] = (mid, until)
+            missing = [pos for pos in range(first, end) if pos not in page]
+            for m in self.backend.history(chat, missing) if missing else ():
                 pos = m.get("position") or 0
-                if m.get("chat") != chat or not m.get("id") or not first <= pos < end:
+                if m.get("chat") != chat or not m.get("id") or pos not in missing:
                     continue
                 # Keep media, replies and reactions addressable without replaying old events.
-                if not self.store.message(m["id"]):
+                existing = self.store.message(m["id"])
+                if (existing and m.get("type") == "GENERAL_CALENDAR" and existing["text"] == calendar_card.PLACEHOLDER
+                        and m.get("text") and m["text"] != calendar_card.PLACEHOLDER):
+                    self.store.repair_calendar(m, calendar_card.PLACEHOLDER)
+                if (existing and existing["type"] == m.get("type") == "CARD" and '{"' in existing["text"]
+                        and m.get("text", "").startswith("[卡片] ") and '{"' not in m["text"]):
+                    self.store.repair_card(m, existing["text"])
+                if not existing:
                     mine = bool(self._account_id) and m.get("sender") == self._account_id
                     # Never fan out to one network lookup per sender on a history page.
                     name = "我" if mine else self.store.name(m.get("sender") or "") or UNKNOWN_SENDER
@@ -1303,6 +1327,10 @@ class Connector:
                 row = self._same_chat_message(chat, m["id"])
                 if row and row["position"] == pos:
                     page[pos] = _archive_message(row)
+                    verified[pos] = (row["id"], now + 30)
+            if len(self._recent_history) >= 64:
+                self._recent_history.pop(next(iter(self._recent_history)))
+            self._recent_history[(self._account_gen, chat)] = verified
         return {"chat": chat, "messages": [page[k] for k in sorted(page)], "before": first if first > 1 else 0}
 
     def _message_emotions(self, chat, ids, include_mine=False):
@@ -1908,7 +1936,7 @@ class Connector:
             raise RpcError("运行环境没装好：" + self._boot_error[:200])
         # An explicit QR sign-in supersedes the saved startup session, even while its restore is retrying.
         self._restore_cancel.set()
-        with self._session_lock:
+        with self._session_lock, self._history_lock:
             return self._login_step(p)
 
     def _login_step(self, p):
@@ -1948,7 +1976,7 @@ class Connector:
 
     def logout(self, _):
         self._restore_cancel.set()
-        with self._session_lock:
+        with self._session_lock, self._history_lock:
             self._stop.set()
             self.backend.logout()
             self.hub.call(SECRETS + "delete", {"contribution": ID})

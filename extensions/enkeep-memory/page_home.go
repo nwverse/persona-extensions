@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -23,20 +22,9 @@ import (
 // proposalPriority is the small set worth a person's attention on the home page and the
 // overview card. It is the union of the four high-leverage kinds and high-risk proposals,
 // so a proposal is counted once even when both hold. Later (shelved) proposals never join.
+// It is the Priority group of the shared review classification.
 func proposalPriority(st *store.State) []*store.Proposal {
-	var out []*store.Proposal
-	if st == nil {
-		return out
-	}
-	for _, p := range st.Proposals {
-		if p == nil || p.Status != "pending" {
-			continue
-		}
-		if curate.IsHighLeverageKind(p.Kind) || p.Risk == "high" {
-			out = append(out, p)
-		}
-	}
-	return out
+	return reviewGroupsClassify(st).Priority
 }
 
 // lastDailyDay skips previews and unfinished runs, as Curator.Publish does.

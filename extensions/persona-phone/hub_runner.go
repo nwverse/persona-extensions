@@ -2138,8 +2138,11 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 		if execAction == "input_text" && !actRes.OK {
 			unconfirmedInputs[planned.Text] = true
 			// A rejection or missing acknowledgement is not permission to type again.
+			// Keep the phone's concrete rejection reason (snapshot mismatch, refused gate,
+			// unsupported field, ...) so the run record shows why entry was unconfirmed.
+			// addEventLocked scrubs under the lock, so do not call mt.scrub here (self-deadlock).
 			mt.mu.Lock()
-			mt.addEventLocked(step, "action_failed", "input_text: manual check required")
+			mt.addEventLocked(step, "action_failed", inputTextFailureSummary(actRes))
 			mt.mu.Unlock()
 			if !r.waitPhoneResume(ctx, mt, dev, bridge, step, "waiting_on_phone", "hand_to_user", mt.text().checkText, obs.TopPackage, nil, "inline") {
 				return
@@ -2867,6 +2870,21 @@ func imeBlocksTap(action string, params map[string]any, obs screenObserveRespons
 		return !found || !(el.Clickable || el.Editable)
 	}
 	return false
+}
+
+// inputTextFailureSummary records why the phone could not confirm entry. The stable prefix stays
+// so existing run readers and tests keep matching "manual check required"; the phone's concrete
+// reason is appended instead of being discarded. The caller stores it through addEventLocked,
+// which scrubs secrets under the task lock.
+func inputTextFailureSummary(res screenActionResponse) string {
+	const prefix = "input_text: manual check required"
+	reason := strings.TrimSpace(firstNonEmpty(res.Detail, res.Error))
+	if reason == "" {
+		return prefix
+	}
+	// The phone appends a compact window-topology diagnostic for target-build failures; keep enough
+	// room for it while still bounding event size.
+	return prefix + ": " + clipText(reason, 480)
 }
 
 // Ref-less entry is only safe when the phone can check the live editor.

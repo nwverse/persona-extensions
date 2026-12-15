@@ -236,6 +236,54 @@ class ConnectorTest(unittest.TestCase):
         self.assertEqual(lookup(["m1"]), {})
         self.assertEqual(self.c.store.message("m1")["text"], "hi[表情]")
 
+    def test_history_reuses_verified_positions_and_repairs_legacy_cards(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1, msg_type="CARD", text='[卡片] Example {"body":'))
+        self.backend.older = {1: message("m1", "c1", 1, msg_type="CARD", text="[卡片] Example\\nComplete")}
+        with mock.patch.object(self.backend, "history", wraps=self.backend.history) as pull:
+            self.assertIn("Complete", self.c._history("c1", None, 50)["messages"][0]["text"])
+            self.assertIn("Complete", self.c._history("c1", None, 50)["messages"][0]["text"])
+            self.assertEqual(pull.call_count, 1)
+            self.c.on_message(message("m2", "c1", 2))
+            self.c._history("c1", None, 50)
+            pull.assert_called_with("c1", [2])
+            self.c._account_gen += 1
+            self.c._history("c1", None, 50)
+            pull.assert_called_with("c1", [1, 2])
+
+    def test_history_does_not_hold_send_lock(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        started, release = threading.Event(), threading.Event()
+        def wait(chat, positions):
+            started.set()
+            release.wait(3)
+            return []
+        with mock.patch.object(self.backend, "history", wait):
+            worker = threading.Thread(target=self.c.tools_call, args=({"name": "larkx_history", "args": {"chat": "c1"}},))
+            worker.start()
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertTrue(self.c._session_lock.acquire(timeout=0.5))
+                self.c._session_lock.release()
+                self.assertFalse(self.c._history_lock.acquire(blocking=False))
+            finally:
+                release.set()
+                worker.join(3)
+
+    def test_history_repairs_only_calendar_placeholders_without_new_events(self):
+        self.sign_in()
+        for i, kind in enumerate(("GENERAL_CALENDAR", "TEXT", "GENERAL_CALENDAR"), 1):
+            self.c.on_message(message(str(i), "c1", i, msg_type=kind,
+                                      text="[GENERAL_CALENDAR类型消息]" if i < 3 else "original"))
+        self.backend.older = {i: message(str(i), "c1", i, msg_type="GENERAL_CALENDAR", text="[日程] Team sync")
+                              for i in range(1, 4)}
+        for _ in range(2):
+            page = self.c._history("c1", None, 50)
+            self.assertEqual([m["text"] for m in page["messages"]],
+                             ["[日程] Team sync", "[GENERAL_CALENDAR类型消息]", "original"])
+        self.assertEqual(len(self.c.store.after(0, 10)), 3)
+
     def test_history_cursor_skips_gaps_without_replaying_old_events(self):
         self.sign_in()
         self.c.on_message(message("latest", "c1", 101))
@@ -1716,6 +1764,20 @@ class ConnectorTest(unittest.TestCase):
 class NormalizeTest(unittest.TestCase):
     def key(self, msg_type, data):
         return data.get("key", "")
+
+    def test_card_uses_full_body_and_visible_links(self):
+        raw = {"header": {"property": {"title": {"property": {"content": "Build"}}}},
+               "body": {"elements": [{"tag": "div", "property": {"fields": [
+                   {"text": {"tag": "markdown", "property": {"elements": [
+                       {"tag": "plain_text", "property": {"content": "x" * 2200}},
+                       {"tag": "link", "property": {"content": "Report", "url": {"url": "https://example.org/report"}}},
+                       {"tag": "button", "property": {"text": "Hidden", "url": "javascript:bad"}}]}}}]}}]}}
+        m = normalize({"msg_type_name": "CARD", "content": "[卡片] Preview",
+                       "content_data": {"jsonCard": json.dumps(raw)}}, self.key)
+        self.assertTrue(m["text"].startswith("[卡片] Build"))
+        self.assertIn("[Report](https://example.org/report)", m["text"])
+        self.assertNotIn("javascript:", m["text"])
+        self.assertNotIn('"property"', m["text"])
 
     def test_a_text(self):
         m = normalize({"msg_id": "1", "chat_id": "2", "chat_type": 1, "position": "7", "from_id": "3", "msg_type": 4, "msg_type_name": "TEXT",

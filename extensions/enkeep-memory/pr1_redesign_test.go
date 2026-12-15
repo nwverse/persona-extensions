@@ -461,7 +461,9 @@ func TestPR1PriorityOnlyMarksDisplayedProposals(t *testing.T) {
 	if st.Proposal("K-risk-000").Shown != "" {
 		t.Fatal("home started expiry")
 	}
-	first, raw := render(t, a, pr1Destination(t, home, "open:review"), "en")
+	// Home opens the priority group through a pushed row (a legal one-level push).
+	priorityState := pr1Destination(t, home, "open:review")
+	first, raw := render(t, a, priorityState, "en")
 	if first.Title != "Review first" || strings.Contains(raw, "review:batch_high_leverage") || strings.Contains(raw, "K-normal") || strings.Contains(raw, "K-later") || strings.Contains(raw, "K-kind") {
 		t.Fatal("unexpected first page or global batch action")
 	}
@@ -470,7 +472,12 @@ func TestPR1PriorityOnlyMarksDisplayedProposals(t *testing.T) {
 			t.Fatalf("first page %s shown=%q", p.ID, p.Shown)
 		}
 	}
-	next, _ := render(t, a, pr1Destination(t, first, "open:review:more"), "en")
+	// PR 2 paging is an in-place action carrying the group forward.
+	_, nextState := act(t, a, priorityState, "review:next", nil, "en")
+	if nextState.Show != reviewPriority || nextState.Sub != "100" {
+		t.Fatalf("paging lost priority: %+v", nextState)
+	}
+	next, _ := render(t, a, nextState, "en")
 	detail := pr1Destination(t, next, "open:K-kind")
 	if detail.Show != "priority" || detail.Sub != "100" || st.Proposal("K-kind").Shown == "" {
 		t.Fatalf("paging lost priority: %+v", detail)
@@ -484,14 +491,18 @@ func TestPR1PriorityOnlyMarksDisplayedProposals(t *testing.T) {
 			t.Fatalf("unrelated %s marked shown", p.ID)
 		}
 	}
-	_, switched := act(t, a, pr1Destination(t, first, "open:review:more"), "tab", map[string]string{"tab": tabStart}, "en")
+	_, switched := act(t, a, nextState, "tab", map[string]string{"tab": tabStart}, "en")
 	if switched.Show != "" || switched.Sub != "" {
 		t.Fatalf("tab retained priority state: %+v", switched)
 	}
-	all := pr1Destination(t, next, "open:review:all")
-	_, raw = render(t, a, all, "en")
-	if all.Tab != tabReview || all.Show != "" || all.Sub != "" || !strings.Contains(raw, "K-normal-000") {
-		t.Fatalf("cannot return to all: %+v", all)
+	// The priority page's "view all" row now switches groups in place.
+	_, allState := act(t, a, nextState, reviewGroupAction+":"+reviewGroupAll, nil, "en")
+	allView, raw := render(t, a, allState, "en")
+	if allState.Tab != tabReview || allState.Show != reviewGroupAll || allState.Sub != "" || !strings.Contains(raw, "K-normal-000") {
+		t.Fatalf("cannot return to all: %+v", allState)
+	}
+	if allView.Title != "Review" {
+		t.Fatalf("all group title = %q", allView.Title)
 	}
 }
 

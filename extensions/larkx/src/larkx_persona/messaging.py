@@ -97,7 +97,8 @@ def timeline(c, chat, q):
         first = number(q["after"]) + 1
         end = min(end, first + limit)
     if first < end:
-        c._history(chat, end, end - first)
+        with c._history_lock:
+            c._history(chat, end, end - first)
     rows = [m for m in c.store.messages(chat, end, limit) if first <= m["position"] < end]
     meta = c._message_emotions(chat, [m["id"] for m in rows], True) if rows else {}
     out = {"account": "", "messages": [message(c, m, meta.get(m["id"], {})) for m in rows],

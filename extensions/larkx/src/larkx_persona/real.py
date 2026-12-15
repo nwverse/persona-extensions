@@ -480,6 +480,9 @@ def normalize(msg, extract_key):
     data = msg.get("content_data") or {}
     key = extract_key(msg_type, data) if isinstance(data, dict) else ""
     text = msg.get("content") or ""
+    if name == "CARD" and isinstance(data, dict):
+        from .cards import summary
+        text = summary(data, text)
     mentions = _mentions(data, text)
     post = name == "POST"
     rich = data.get("richText") if name in ("TEXT", "POST") and isinstance(data, dict) else None
@@ -755,6 +758,8 @@ class RealBackend:
         logger.add(sys.stderr, level="ERROR", format="larkx: {level} {name}:{function}:{line}")
         import larkx
         from larkx import media
+        from . import calendar_card
+        calendar_card.install()
         self._lark = larkx
         self._extract_key = media.extract_resource_key
 
