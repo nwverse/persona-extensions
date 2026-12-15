@@ -191,6 +191,8 @@ type side struct {
 	// Read: per session, the last seq of a folded page read and the day it was read for; the next day reads on
 	// from there (after_seq), keeping some items before it for context.
 	Read map[string]Cursor `json:"read,omitempty"`
+	// ReadRefusals keeps items failures separately from the successful read cursors.
+	ReadRefusals map[string]readRefusal `json:"read_refusals,omitempty"`
 	// Refused: correction candidates that were still refused at single-item batch size, keyed by refusedKey
 	// (derived solely from session, seq, and timestamp — never from message text) so a later rerun recognizes
 	// them as unjudged without storing or hashing any message content.

@@ -44,6 +44,8 @@ type session struct {
 
 func (s *session) inDay(it hubapi.Item) bool { return !it.At.Before(s.start) && it.At.Before(s.end) }
 
+func sessionRef(s hubapi.Session) string { return "agents/" + s.Machine + "/" + s.ID }
+
 // contextSeqs: how far before the last day's end a folded page is read again, for the words around early hits.
 const contextSeqs = 60
 
@@ -97,13 +99,25 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 		}
 		return true
 	}
-	sessions, err := o.Hub.Sessions(ctx, g.Start)
+	live, err := o.Hub.Sessions(ctx, g.Start)
 	if !missing("sessions", err) {
-		// S4 must scan history too: the live list only holds each runtime's recent sessions (often the
-		// last 7 days / 80 rows), so a session archived or expired before a backfill/rerun is absent from
-		// it. Merge sessions.history (the same merge sources.agentEntries does), deduplicated by
-		// machine/session id with live rows first. A hub without History, or a history read that fails,
-		// degrades to the live list and never interrupts the live scan.
+		// The live list projects logical conversations at their root machine/session.
+		// Keep its row when history repeats that address. History also lists archived
+		// and inactive sessions, including physical segments with no root mapping.
+		sessions := make([]hubapi.Session, 0, len(live))
+		listed := make(map[string]int, len(live))
+		for _, s := range live {
+			ref := sessionRef(s)
+			if i, seen := listed[ref]; seen {
+				if s.Updated.After(sessions[i].Updated) {
+					sessions[i] = s
+				}
+				continue
+			}
+			listed[ref] = len(sessions)
+			sessions = append(sessions, s)
+		}
+		liveCount := len(sessions)
 		if hh, ok := o.Hub.(hubapi.HistoryHub); ok {
 			h, herr := hh.History(ctx, g.Start, time.Time{})
 			switch {
@@ -114,26 +128,35 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 				g.Missing = append(g.Missing, "history: "+herr.Error())
 				o.logf("signals: history: %v", herr)
 			default:
-				seen := make(map[string]bool, len(sessions)+len(h.Sessions))
-				for _, s := range sessions {
-					seen[s.Machine+"/"+s.ID] = true
-				}
-				for _, hs := range h.Sessions {
-					key := hs.Machine + "/" + hs.ID
-					if seen[key] {
+				for _, s := range h.Sessions {
+					ref := sessionRef(s)
+					if i, seen := listed[ref]; seen {
+						// A switched root can inherit the active segment's start.
+						// The history row at the same address can date it earlier.
+						if sessions[i].ExecutionMachine != "" && !s.Started.IsZero() && s.Started.Before(sessions[i].Started) {
+							sessions[i].Started = s.Started
+						}
 						continue
 					}
-					seen[key] = true
-					sessions = append(sessions, hs)
+					listed[ref] = len(sessions)
+					sessions = append(sessions, s)
 				}
 			}
 		}
 		sort.Slice(sessions, func(i, j int) bool { return sessions[i].Started.Before(sessions[j].Started) })
+		now := o.now()
 		for _, s := range sessions {
 			if s.Updated.Before(g.Start) || !s.Started.Before(g.End) {
 				continue
 			}
-			ref := "agents/" + s.Machine + "/" + s.ID
+			ref := sessionRef(s)
+			fromLive := listed[ref] < liveCount // positions in listed describe the pre-sort merge
+			what := "items " + ref
+			if r := sd.ReadRefusals[ref]; r.shouldSkip(s, fromLive, now) {
+				g.Missing = append(g.Missing, what+": "+r.Reason)
+				continue
+			}
+			delete(sd.ReadRefusals, ref)
 			q := hubapi.ItemsQuery{Fold: true}
 			if c, ok := sd.Read[ref]; ok && c.Day < day {
 				q.After = max(0, c.Seq-contextSeqs) // read on from the last day, with some words before for context
@@ -154,9 +177,16 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 			} else {
 				items, err = o.Hub.Items(ctx, s.Machine, s.ID, q)
 			}
-			if missing("items "+s.ID, err) {
+			if err != nil {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
+				}
+				if reason, permanent := hubapi.ItemsFailure(err); reason != "" {
+					sd.recordReadRefusal(ref, s, fromLive, reason, permanent, o.now())
+					g.Missing = append(g.Missing, what+": "+reason)
+					o.logf("signals: %s: %s", what, reason)
+				} else {
+					missing(what, err)
 				}
 				continue
 			}

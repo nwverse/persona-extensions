@@ -1,5 +1,9 @@
 # enkeep-memory changelog
 
+## 0.7.50 (2026-12-15)
+
+- Read each listed conversation root once per signals pass. Remember item-read refusals across passes, retry changed sources, and back off briefly when a runtime is away or a session identity is ambiguous.
+
 ## 0.7.49 (2026-12-15)
 
 - **Redesign the first-run information architecture (PR 1: navigation, home, topics, manage).**
