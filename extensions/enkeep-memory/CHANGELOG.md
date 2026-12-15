@@ -1,5 +1,19 @@
 # enkeep-memory changelog
 
+## 0.7.51 (2026-12-15)
+
+- **Narrowly admit concrete external work decisions and commitments from all-day recordings.**
+  - Allow genuine all-day recordings to release concrete external work decisions and commitments while keeping strict sensitivity checks and unit-context guards intact.
+- **Enable qualified Tier 1 ledger rule recall by default and harden backing projection.**
+  - Turn on qualified Tier 1 ledger rule recall visibility by default with hardened lossless backing projection, while keeping unconfirmed permission-granting or permission-relaxing rules withheld.
+- **Balance applicability standing budgets and close same-day recall and notification gaps.**
+  - Bound guardrail and profile lanes so principles, core portrait, active rules, and Band 0 hot slots remain visible under standing budget pressure, and close same-day recall and notification gaps.
+- **Canonicalize project scope matching and harden project scope enrichment.**
+  - Canonicalize project scope aliases without re-injecting raw alias scope markers, enforce `blockProjectScopes` across ledger recall enrichment, align generic project names (`main`) and compound directory/tool stopwords, fail closed on cross-field multi-project and universal-place entries, and compact the project slug index and hot-path allocations.
+- **Bound standing situations, separate rune and UTF-8 byte caps, and pre-exclude wire `NoSend` candidates.**
+  - Bound enumerated free-text situations with recall pointers, separate protocol rune limits (recall) from UTF-8 byte caps (standing) with rune-safe truncation and staged compaction instead of dropping lines, pre-exclude wire `NoSend` candidates before deducting standing budget across hub, trace, and CLI paths, and replace sticky early-stop with bounded same-class tail skipping.
+- Prompt versions, ruleset versions, persisted `State.Version` and ledger schema versions, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
 ## 0.7.50 (2026-12-15)
 
 - Read each listed conversation root once per signals pass. Remember item-read refusals across passes, retry changed sources, and back off briefly when a runtime is away or a session identity is ambiguous.
