@@ -72,13 +72,19 @@ func TestAllDayExternalWorkFactControlledRelease(t *testing.T) {
 	tests := []struct {
 		name       string
 		about      string
+		kind       string
 		mutateUnit func(*Unit)
 	}{
-		{name: "unknown project uses item gate", about: "Nebula Queue"},
-		{name: "known world entity uses world gate", about: "projects/px"},
+		{name: "unknown project status uses item gate", about: "Nebula Queue", kind: "status"},
+		{name: "unknown project dependency uses item gate", about: "Nebula Queue", kind: "dependency"},
+		{name: "unknown project decision uses item gate", about: "Nebula Queue", kind: "decision"},
+		{name: "unknown project commitment uses item gate", about: "Nebula Queue", kind: "commitment"},
+		{name: "known third-party commitment uses item gate", about: "people/pa", kind: "commitment"},
+		{name: "known world entity uses world gate", about: "projects/px", kind: "status"},
 		{
 			name:  "wearable source is also all day",
 			about: "Nebula Queue",
+			kind:  "decision",
 			mutateUnit: func(u *Unit) {
 				u.Meta.Kind = "memo"
 				u.Meta.Source = "wearable"
@@ -93,6 +99,9 @@ func TestAllDayExternalWorkFactControlledRelease(t *testing.T) {
 			}
 			it := newAllDayGateItem()
 			it.About = tc.about
+			if tc.kind != "" {
+				it.Kind = tc.kind
+			}
 
 			c, run := ingestAllDayGateCase(t, u, it)
 			if code := rejected(c, it.Claim); code != "" {
@@ -104,6 +113,9 @@ func TestAllDayExternalWorkFactControlledRelease(t *testing.T) {
 			}
 			if si.Status != "candidate" {
 				t.Errorf("store item status = %q, want candidate", si.Status)
+			}
+			if ownKept(si) {
+				t.Error("unattributed all-day work fact must never satisfy ownKept")
 			}
 			e := entryWith(c, it.Claim)
 			if e == nil {
@@ -153,6 +165,9 @@ func TestAllDayExternalWorkFactControlledRelease(t *testing.T) {
 			if settled.Status != entry.Candidate {
 				t.Errorf("settled entry status = %q, want %q", settled.Status, entry.Candidate)
 			}
+			if oneShot(settled) {
+				t.Error("reported_by_other all-day work fact must not satisfy oneShot")
+			}
 			if export.Usable(c.St.S, settled) {
 				t.Error("settled all-day external fact became export-usable")
 			}
@@ -178,6 +193,22 @@ func TestAllDayControlledReleaseKeepsNegativeGates(t *testing.T) {
 			want: RejRecordingSelfFactNoSelfSpeaker,
 		},
 		{
+			name: "owner decision without self speaker still blocked by gate two",
+			mutateItem: func(it *schema.Item) {
+				it.About = "Psi Synthex"
+				it.Kind = "decision"
+			},
+			want: RejRecordingSelfFactNoSelfSpeaker,
+		},
+		{
+			name: "owner commitment without self speaker still blocked by gate two",
+			mutateItem: func(it *schema.Item) {
+				it.About = "self"
+				it.Kind = "commitment"
+			},
+			want: RejRecordingSelfFactNoSelfSpeaker,
+		},
+		{
 			name: "sensitive fact keeps the old owner gate",
 			mutateItem: func(it *schema.Item) {
 				it.Sensitive = "health"
@@ -192,9 +223,49 @@ func TestAllDayControlledReleaseKeepsNegativeGates(t *testing.T) {
 			want: verify.NotAboutOwner,
 		},
 		{
-			name: "decision is not an objective world kind",
+			name: "subjective evaluation is not an objective work fact",
 			mutateItem: func(it *schema.Item) {
+				it.Kind = "evaluation"
+			},
+			want: verify.NotAboutOwner,
+		},
+		{
+			name: "subjectless decision chatter is not released",
+			mutateItem: func(it *schema.Item) {
+				it.About = ""
 				it.Kind = "decision"
+			},
+			want: verify.NotAboutOwner,
+		},
+		{
+			name: "subjectless status chatter is not released",
+			mutateItem: func(it *schema.Item) {
+				it.About = "   "
+				it.Kind = "status"
+			},
+			want: verify.NotAboutOwner,
+		},
+		{
+			name: "generic team subject is not released",
+			mutateItem: func(it *schema.Item) {
+				it.About = "team"
+				it.Kind = "decision"
+			},
+			want: verify.NotAboutOwner,
+		},
+		{
+			name: "generic discussion subject is not released",
+			mutateItem: func(it *schema.Item) {
+				it.About = "discussion"
+				it.Kind = "status"
+			},
+			want: verify.NotAboutOwner,
+		},
+		{
+			name: "generic group placeholder subject is not released",
+			mutateItem: func(it *schema.Item) {
+				it.About = "大家"
+				it.Kind = "commitment"
 			},
 			want: verify.NotAboutOwner,
 		},
@@ -210,6 +281,14 @@ func TestAllDayControlledReleaseKeepsNegativeGates(t *testing.T) {
 			mutateItem: func(it *schema.Item) {
 				it.Sensitive = ""
 				it.Claim = "Nebula Queue salary review changed the rollout window."
+			},
+			want: verify.NotAboutOwner,
+		},
+		{
+			name: "implicit finance payload in impact object is not released",
+			mutateItem: func(it *schema.Item) {
+				it.Sensitive = ""
+				it.ImpactObject = "credit card statement"
 			},
 			want: verify.NotAboutOwner,
 		},
@@ -259,11 +338,31 @@ func TestAllDayControlledReleaseKeepsNegativeGates(t *testing.T) {
 			want: verify.NotAboutOwner,
 		},
 		{
-			name:   "ordinary group chat unchanged",
+			name:   "ordinary group chat status unchanged",
 			ref:    "chats/synth-group-gate-01",
 			entity: "chats",
 			kind:   "group",
 			want:   verify.NotAboutOwner,
+		},
+		{
+			name:   "ordinary group chat decision unchanged",
+			ref:    "chats/synth-group-gate-02",
+			entity: "chats",
+			kind:   "group",
+			mutateItem: func(it *schema.Item) {
+				it.Kind = "decision"
+			},
+			want: verify.NotAboutOwner,
+		},
+		{
+			name:   "ordinary group chat commitment unchanged",
+			ref:    "chats/synth-group-gate-03",
+			entity: "chats",
+			kind:   "group",
+			mutateItem: func(it *schema.Item) {
+				it.Kind = "commitment"
+			},
+			want: verify.NotAboutOwner,
 		},
 		{
 			name:   "meeting entity with day kind is not all day",
@@ -329,6 +428,29 @@ func TestItemGateAllDayContextFailClosedAndClassScope(t *testing.T) {
 	ctx := itemGateContext{allDayRecording: true}
 	if got := itemGateWithOptions(w, store.Fact, it, ev, nil, false, ctx); got != "" {
 		t.Fatalf("gate with all-day context = %q, want release", got)
+	}
+	for _, kind := range []string{"decision", "commitment", "dependency"} {
+		typed := it
+		typed.Kind = kind
+		if got := itemGateWithOptions(w, store.Fact, typed, ev, nil, false, ctx); got != "" {
+			t.Errorf("kind %s with all-day context = %q, want release", kind, got)
+		}
+		if got := itemGateWithOptions(w, store.Fact, typed, ev, nil, false); got != verify.NotAboutOwner {
+			t.Errorf("kind %s without context = %q, want fail-closed %q", kind, got, verify.NotAboutOwner)
+		}
+	}
+	evalItem := it
+	evalItem.Kind = "evaluation"
+	if got := itemGateWithOptions(w, store.Fact, evalItem, ev, nil, false, ctx); got != verify.NotAboutOwner {
+		t.Errorf("evaluation kind released with %q, want %q", got, verify.NotAboutOwner)
+	}
+	for _, badAbout := range []string{"", "   ", "team", "meeting", "work", "discussion", "x", "大家"} {
+		vague := it
+		vague.Kind = "decision"
+		vague.About = badAbout
+		if got := itemGateWithOptions(w, store.Fact, vague, ev, nil, false, ctx); got != verify.NotAboutOwner {
+			t.Errorf("vague about %q released with %q, want %q", badAbout, got, verify.NotAboutOwner)
+		}
 	}
 	for _, class := range []string{store.Practice, store.Knowledge} {
 		if got := itemGateWithOptions(w, class, it, ev, nil, false, ctx); got != verify.NotAboutOwner {
@@ -419,5 +541,140 @@ func TestRecordingUnitAllDayFactSurvivesSettleAsCandidate(t *testing.T) {
 	}
 	if export.Usable(c.St.S, e) {
 		t.Fatal("reported_by_other recording fact must not be export-usable after settle")
+	}
+}
+
+func TestAllDayRecordingBlocksObservationsAndKeepsGroupChatGate(t *testing.T) {
+	// Part 1: Unattributed all-day recording observations (personal preferences, judgements,
+	// interaction rules) and rules remain blocked and never elevate lines to WhoSelf.
+	u := newAllDayGateUnit("recordings/synth-allday-obs-01", "recordings", "day")
+	c, _ := newCurator(t, nil, "shadow")
+	c.Cfg.Language = "en"
+	d := triage.Decision{Chat: u.Ref, Shown: map[int]bool{1: true}, Tier: triage.TierOwn}
+
+	prefText := "Prefers scheduling metadata compaction inside maintenance windows."
+	judgeText := "Moves metadata compaction into the maintenance window before rollout."
+	interText := "Always verify the Nebula Queue maintenance window before answering."
+	out := schema.DailyOutput{
+		Observations: []schema.Observation{
+			{
+				Facet:      string(entry.Persona),
+				Text:       prefText,
+				Domain:     entry.Work,
+				Confidence: "high",
+				Impact:     schema.ObsImpact{Moment: "every_turn", Action: "schedule maintenance work during off-peak windows"},
+				Evidence:   []schema.Evidence{{N: 1, Quote: allDayGateClaim}},
+			},
+			{
+				Facet:      string(entry.Judgement),
+				Text:       judgeText,
+				Situation:  "scheduling metadata compaction",
+				Choice:     "move compaction into the maintenance window",
+				Domain:     entry.Work,
+				Confidence: "high",
+				Impact:     schema.ObsImpact{Moment: "task_start", Action: "check maintenance window timing before compaction", Object: "Nebula Queue"},
+				Evidence:   []schema.Evidence{{N: 1, Quote: allDayGateClaim}},
+			},
+			{
+				Facet:      string(entry.Interaction),
+				Text:       interText,
+				Situation:  "answering Nebula Queue rollout questions",
+				Choice:     "check the maintenance window schedule first",
+				Domain:     entry.Work,
+				Confidence: "high",
+				Impact:     schema.ObsImpact{Moment: "every_turn", Action: "check maintenance window timing before replying"},
+				Evidence:   []schema.Evidence{{N: 1, Quote: allDayGateClaim}},
+			},
+		},
+		Rules: []schema.Rule{
+			{
+				Text:       "Always check the Nebula Queue maintenance window before deploying.",
+				Scope:      "global",
+				Hard:       true,
+				Durable:    true,
+				Confidence: "high",
+				Evidence:   []schema.Evidence{{N: 1, Quote: allDayGateClaim}},
+			},
+		},
+	}
+	run := d8ingest(t, c, u, d, out, nil)
+	if got := obsRejected(c, prefText); got != obsNotSelf {
+		t.Errorf("persona observation rejection = %q, want %q (all=%+v)", got, obsNotSelf, c.St.S.Rejections)
+	}
+	if got := obsRejected(c, judgeText); got != obsNotSelf {
+		t.Errorf("judgement observation rejection = %q, want %q (all=%+v)", got, obsNotSelf, c.St.S.Rejections)
+	}
+	if got := obsRejected(c, interText); got != obsNotToAI {
+		t.Errorf("interaction observation rejection = %q, want %q (all=%+v)", got, obsNotToAI, c.St.S.Rejections)
+	}
+	if len(c.St.S.Entries) != 0 {
+		t.Errorf("all-day observations persisted %d entries, want 0", len(c.St.S.Entries))
+	}
+	if len(c.St.S.Rules) != 0 {
+		t.Errorf("all-day recording created %d rules, want 0", len(c.St.S.Rules))
+	}
+	if run.Counts["ledger_recorded"] != 0 {
+		t.Errorf("ledger_recorded = %d, want 0", run.Counts["ledger_recorded"])
+	}
+	if u.Who[1] == entry.WhoSelf {
+		t.Error("unattributed all-day line was mutated to WhoSelf")
+	}
+
+	// Part 2: Ordinary multi-person group chat keeps NOT_ABOUT_OWNER rules unchanged:
+	// unfiled topics stay blocked while known k.topics still release via k.release.
+	k := d8known()
+	k.k7 = true
+	k.k7group = true
+	k.projects["porbit"] = "OrbitSync"
+	k.byName[norm.Q("OrbitSync")] = []string{"projects/porbit"}
+	k.topics = []string{"OrbitSync"}
+
+	groupUnit := &Unit{
+		Ref:    "chats/synth-group-reg-01",
+		Entity: "chats",
+		Day:    "2026-12-13",
+		Meta:   kbsrc.Meta{ID: "synth-group-reg-01", Kind: "group", People: []string{"pa", "pb"}},
+		Lines: []norm.Line{
+			{N: 1, Speaker: "Kappa Samplo", Body: allDayGateClaim},
+			{N: 2, Speaker: "Pulsar Fauxley", Body: "OrbitSync moved shard compaction into the nightly window."},
+		},
+		Who: map[int]string{1: "person:pa", 2: "person:pb"},
+	}
+	gd := triage.Decision{Chat: groupUnit.Ref, Shown: map[int]bool{1: true, 2: true}, Tier: triage.TierEngaged}
+	cGroup, _ := newCurator(t, nil, "shadow")
+	cGroup.Cfg.Language = "en"
+
+	unfiledDecision := newAllDayGateItem()
+	unfiledDecision.Kind = "decision"
+	knownTopicStatus := schema.Item{
+		About:        "projects/porbit",
+		Kind:         "status",
+		Claim:        "OrbitSync moved shard compaction into the nightly window.",
+		Moment:       "kb_lookup",
+		Impact:       "check the OrbitSync nightly schedule before running compaction",
+		ImpactObject: "OrbitSync",
+		Domain:       entry.Work,
+		Confidence:   "high",
+		Evidence:     []schema.Evidence{{N: 2, Quote: "OrbitSync moved shard compaction into the nightly window."}},
+	}
+	raw, _ := json.Marshal(schema.DailyOutput{
+		Summary: []schema.Point{},
+		Facts:   []schema.Item{unfiledDecision, knownTopicStatus},
+	})
+	gRun := &store.Run{ID: "run-group-reg", Counts: map[string]int{}}
+	gDone := &store.Done{Key: "k-" + groupUnit.Ref, Prompt: schema.DailyPrompt, Day: groupUnit.Day}
+	cGroup.ingest(cGroup.builder(groupUnit.Day, nil), groupUnit, gd, []string{"Psi Synthex"}, k, string(raw), gDone, gRun, nil)
+
+	if got := rejected(cGroup, unfiledDecision.Claim); got != verify.NotAboutOwner {
+		t.Errorf("group chat unfiled decision rejection = %q, want %q", got, verify.NotAboutOwner)
+	}
+	if kept(cGroup, unfiledDecision.Claim) || entryWith(cGroup, unfiledDecision.Claim) != nil {
+		t.Error("group chat unfiled decision must not be persisted")
+	}
+	if code := rejected(cGroup, knownTopicStatus.Claim); code != "" {
+		t.Errorf("group chat known-topic status rejected with %q, want release via k.release", code)
+	}
+	if !kept(cGroup, knownTopicStatus.Claim) {
+		t.Error("group chat known-topic status should still be kept via k.release")
 	}
 }

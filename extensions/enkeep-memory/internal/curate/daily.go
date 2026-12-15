@@ -1740,8 +1740,9 @@ const selfUnverified = "SELF_UNVERIFIED"
 //   - for a fact or a piece of knowledge about the user's world (5.4, K7): the other side of a direct chat (said to
 //     the user), or a line of a group, mail or thread whose content names one of the user's projects or its alias
 //     (K7.group);
-//   - for a non-sensitive work-domain WorldKinds fact from a genuine all-day recording: an unattributed other line,
-//     after the recording self-fact gate and subject to the narrow meeting exclusion;
+//   - for a non-sensitive work-domain objective world fact (WorldKinds plus external work decision/commitment) with
+//     a concrete non-owner subject from a genuine all-day recording: an unattributed other line, after the recording
+//     self-fact gate and subject to the narrow meeting exclusion;
 //   - for a structured mail billing/finance fact that passed finance triage and carries CatFinance: a non-quoted
 //     sender line of the mail (never assistant or agent-draft).
 //
@@ -1826,14 +1827,15 @@ func isMeetingRecordingKind(kind string) bool {
 
 // allDayExternalWorkFact is the narrow release for objective external work facts from an all-day recording. It does
 // not replace gate ②: owner-about items are excluded here as well, so calling a gate directly cannot bypass the
-// self-speaker requirement. Only WorldKinds status/relationship/dependency facts with domain=work and no explicit or
-// payload-derived sensitive category qualify; decisions, commitments, practices, knowledge and life-domain material
-// keep the old rules.
+// self-speaker requirement. Qualifying items must be non-sensitive work-domain facts of an objective work-world kind
+// (schema.WorldKinds plus external work decision and commitment) naming a concrete non-owner subject (a known KB
+// entity or a distinctive non-generic work topic/system/tool). Subjective evaluations, subjectless or generic-subject
+// chatter, practices, knowledge, observations, sensitive payloads, and life-domain material keep the stricter rules.
 func allDayExternalWorkFact(w *verify.Window, class string, it schema.Item, k *known, sensitive []string, allDay bool) bool {
 	if !allDay || w == nil || class != store.Fact || isMeetingRecordingKind(w.Kind) {
 		return false
 	}
-	if !slices.Contains(schema.WorldKinds, strings.ToLower(strings.TrimSpace(it.Kind))) {
+	if !isAllDayExternalWorkKind(it.Kind) {
 		return false
 	}
 	if !strings.EqualFold(strings.TrimSpace(it.Domain), entry.Work) {
@@ -1842,11 +1844,73 @@ func allDayExternalWorkFact(w *verify.Window, class string, it schema.Item, k *k
 	if strings.TrimSpace(it.Sensitive) != "" || len(sensitive) > 0 {
 		return false
 	}
-	if len(entry.PayloadCategories(entry.World, it.Claim, it.Impact)) > 0 ||
-		voice.Finance(it.Claim) || voice.Finance(it.Impact) {
+	if len(entry.PayloadCategories(entry.World, it.Claim, it.Impact, it.About, it.ImpactObject)) > 0 ||
+		voice.Finance(it.Claim) || voice.Finance(it.Impact) ||
+		voice.Finance(it.About) || voice.Finance(it.ImpactObject) {
 		return false
 	}
-	return !aboutRefersToOwnerWithKnown(it.About, k, w.Owner)
+	if aboutRefersToOwnerWithKnown(it.About, k, w.Owner) {
+		return false
+	}
+	return allDayConcreteWorkSubject(it.About, k)
+}
+
+// isAllDayExternalWorkKind reports whether kind is an objective external work-world fact kind eligible for
+// controlled all-day recording release: schema.WorldKinds plus external work decisions and commitments.
+// Subjective evaluations remain excluded without a verified owner voiceprint.
+func isAllDayExternalWorkKind(kind string) bool {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	return slices.Contains(schema.WorldKinds, k) || k == "decision" || k == "commitment"
+}
+
+var allDayGenericSubjects = map[string]bool{
+	"all": true, "allday": true, "alldayrecording": true, "anyone": true,
+	"call": true, "chat": true, "chats": true, "colleague": true, "colleagues": true,
+	"commitment": true, "company": true, "coworker": true, "coworkers": true,
+	"daily": true, "dailyrecap": true, "day": true, "decision": true, "discussion": true,
+	"everyone": true, "general": true, "group": true, "issue": true,
+	"misc": true, "na": true, "none": true, "note": true, "notes": true,
+	"office": true, "other": true, "others": true, "people": true, "person": true,
+	"plan": true, "recap": true, "recording": true, "recordings": true,
+	"somebody": true, "someone": true, "staff": true, "status": true, "summary": true,
+	"sync": true, "task": true, "tasks": true, "them": true, "themeeting": true,
+	"theproject": true, "theteam": true, "they": true, "thismeeting": true,
+	"thisproject": true, "today": true, "topic": true, "unknown": true,
+	"update": true, "updates": true, "work": true,
+	"一般": true, "事项": true, "事情": true, "今天": true, "他人": true, "任务": true,
+	"会议": true, "公司": true, "全天": true, "全天录音": true, "其他": true, "决定": true,
+	"决策": true, "办公室": true, "同事": true, "同步": true, "团队": true, "大家": true,
+	"小组": true, "工作": true, "当天": true, "录音": true, "承诺": true, "旁人": true,
+	"无": true, "日常": true, "杂项": true, "某人": true, "有人": true, "未知": true,
+	"沟通": true, "状态": true, "纪要": true, "聊天": true, "讨论": true, "计划": true,
+	"进展": true, "闲聊": true, "摘要": true, "别人": true,
+}
+
+// allDayConcreteWorkSubject reports whether about identifies a concrete non-generic external work subject:
+// either a known KB entity (project/person by id or name) or a distinctive non-generic work topic/system/tool.
+// Subjectless items and generic chatter placeholders are rejected.
+func allDayConcreteWorkSubject(about string, k *known) bool {
+	about = strings.TrimSpace(about)
+	if about == "" {
+		return false
+	}
+	if aboutKnown(k, about) {
+		return true
+	}
+	if kind, id, ok := strings.Cut(about, ":"); ok && (kind == "person" || kind == "project") {
+		id = strings.TrimSpace(id)
+		if k != nil && ((kind == "person" && k.people[id] != "") || (kind == "project" && k.projects[id] != "")) {
+			return true
+		}
+		about = id
+	} else if kind, id, ok := strings.Cut(about, "/"); ok && (kind == "people" || kind == "projects") {
+		about = strings.TrimSpace(id)
+	}
+	q := norm.Q(about)
+	if q == "" || allDayGenericSubjects[q] {
+		return false
+	}
+	return distinctiveName(about)
 }
 
 // selfOff: the user's lines in this window may not teach ③④⑥ (a weak kb.owner, a group or mail).
