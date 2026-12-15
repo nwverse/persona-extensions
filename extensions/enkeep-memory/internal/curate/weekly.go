@@ -1004,6 +1004,13 @@ func (c *Curator) consolidateItemsUnlocked(ctx context.Context, m model.Model, w
 	if len(jobs) == 0 {
 		return nil
 	}
+	modelJobs := 0
+	for i := range jobs {
+		if jobs[i].needModel {
+			modelJobs++
+		}
+	}
+	cacheWeekly := model.BatchCache("weekly", modelJobs >= 2)
 
 	// Execute model calls completely lock-free.
 	for i := range jobs {
@@ -1017,7 +1024,7 @@ func (c *Curator) consolidateItemsUnlocked(ctx context.Context, m model.Model, w
 			continue
 		}
 		resp, merr := m.Complete(ctx, model.Request{Step: "weekly", Tier: tier(c.Config().WeeklyTier), System: prompts.Weekly,
-			User: jobs[i].reqBody, MaxTokens: 4000, Schema: prompts.WeeklySchema})
+			User: jobs[i].reqBody, MaxTokens: 4000, Schema: prompts.WeeklySchema, CacheSystem: cacheWeekly})
 		if merr != nil {
 			jobs[i].modelErr = merr
 		} else if uerr := json.Unmarshal([]byte(resp.Text), &jobs[i].out); uerr != nil {

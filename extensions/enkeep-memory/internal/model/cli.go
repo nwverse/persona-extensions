@@ -164,7 +164,7 @@ func (c CLI) run(ctx context.Context, mdl string, r Request) (Response, error) {
 	}
 	u := out.Usage
 	return Response{Text: text, Model: mdl, InTokens: u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens,
-		OutTokens: u.OutputTokens}, nil
+		OutTokens: u.OutputTokens, CacheReadTokens: u.CacheReadInputTokens, CacheWriteTokens: u.CacheCreationInputTokens}, nil
 }
 
 func tail(s string, n int) string {

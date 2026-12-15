@@ -25,7 +25,7 @@ import (
 func serveSteam(t testing.TB, a *app, client *http.Client, now func() time.Time) exttest.Run {
 	t.Helper()
 	run := exttest.Serve(t, a.program(client, now))
-	t.Cleanup(a.work.close)
+	t.Cleanup(a.work.Close)
 	return run
 }
 
@@ -43,7 +43,7 @@ func TestManifestAndTranslations(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	const release = "0.3.42"
+	const release = "0.3.43"
 	if m.Version != release || version != release {
 		t.Fatalf("manifest version = %q, runtime version = %q, want %q", m.Version, version, release)
 	}
@@ -59,7 +59,8 @@ func TestManifestAndTranslations(t *testing.T) {
 		t.Fatalf("invalid memory source contribution: %+v", sources)
 	}
 	c := m.Contributes.Connectors[0]
-	if c.ID != extensionID || !slices.Equal(c.Capabilities, []string{"status", "tools", "events", "inbox", "fallback"}) ||
+	if c.ID != extensionID || !slices.Equal(c.Capabilities, []string{"status", "tools", "actions", "events", "inbox", "fallback"}) ||
+		!slices.Equal(c.ConfirmAlways, []string{workspaceApplyName}) ||
 		!slices.Equal(c.Hosts, []string{storeHost, "steamcommunity.com"}) || !slices.Equal(c.AgentTools, []string{"steam_*"}) ||
 		!slices.Equal(c.Kinds, []string{wishlistPriceKind, wishlistGiveawayKind, wishlistReleaseKind, wishlistDemoKind, wishlistRoundupKind}) ||
 		!slices.Equal(m.ActivationEvents, []string{wire.ActivationEventOnStartup}) {
@@ -195,7 +196,7 @@ func TestManifestSettingsLayout(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if want := ">=202612041932"; m.Engines.Persona != want {
+	if want := ">=202612130046"; m.Engines.Persona != want {
 		t.Errorf("engines.persona = %q, want %q", m.Engines.Persona, want)
 	}
 	wantSections := map[string]string{
@@ -320,13 +321,15 @@ func TestSteamToolFeatureGateMatrix(t *testing.T) {
 		t.Run(fmt.Sprintf("discovery=%t/friends=%t", tc.discovery, tc.friends), func(t *testing.T) {
 			f := newFakeSteam(t, time.Second)
 			dir := t.TempDir()
-			settings := fmt.Sprintf(`"discovery_tools_enabled":%t,"friends_radar_enabled":%t,"inbox_events_enabled":false`, tc.discovery, tc.friends)
+			requireStoreOK(t, NewBacklogStore(dir).Set(fixtureID, firstApp, BacklogEntry{Status: BacklogPlaying, Rating: 5}))
+			settings := fmt.Sprintf(`"discovery_tools_enabled":%t,"friends_radar_enabled":%t,"inbox_events_enabled":false,"memory_export_enabled":false`, tc.discovery, tc.friends)
 			h := startInboxTestHost(t, f, &app{}, time.Now, dir, "en", settings)
 			h.Answer("model.complete", func(json.RawMessage) (any, error) {
 				t.Error("listing tools or invoking gated features called a model")
 				return nil, ext.Unsupported("The test hub has no model.")
 			})
 
+			assertEmptyMemory(t, memoryAnswer(t, h, 100, ""))
 			p := wire.ConnectorParams{Contribution: extensionID}
 			var list wire.ConnectorTools
 			if err := h.Call("connector.tools.list", p, &list); err != nil {
@@ -490,7 +493,7 @@ func TestProtocolTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"steam_profile", "steam_recent_games", "steam_library", "steam_achievements", "steam_wishlist",
-		"steam_achievement_hunter", "steam_game_news", wishlistDealsName, playtimeRecapName, storageStatsName,
+		"steam_achievement_hunter", "steam_game_news", wishlistDealsName, playtimeRecapName, storageStatsName, workspaceReadName,
 		"steam_backlog_summary", "steam_backlog_mark", "steam_tonight_pick", "steam_pick_game",
 		"steam_topic_list", "steam_topic_get", "steam_topic_context", "steam_topic_upsert", "steam_topic_delete", "steam_mahjong_analyze",
 		"steam_store_tags", "steam_store_search", "steam_game_details"}
@@ -540,9 +543,10 @@ func TestProtocolTools(t *testing.T) {
 			t.Errorf("%s accepted invalid arguments: %v", tc.name, err)
 		}
 	}
-	var e *ext.Error
-	if err := h.Call("connector.actions.list", wire.ConnectorParams{Contribution: extensionID}, nil); !errors.As(err, &e) || e.Code != wire.ErrorCodeUnknownMethod {
-		t.Fatalf("write namespace was enabled: %v", err)
+	var actions wire.ConnectorTools
+	if err := h.Call("connector.actions.list", wire.ConnectorParams{Contribution: extensionID}, &actions); err != nil || len(actions.Tools) != 1 ||
+		actions.Tools[0].Name != workspaceApplyName || !json.Valid(actions.Tools[0].InputSchema) || slices.Contains(names, workspaceApplyName) {
+		t.Fatalf("unexpected Steam write surface: %+v, %v", actions, err)
 	}
 }
 

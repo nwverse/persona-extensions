@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/convsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
@@ -221,7 +222,22 @@ func (c *Curator) RunCards(ctx context.Context, m model.Model, today string, run
 	}
 	calls := 0
 	seen := map[string]bool{}
-	for _, ct := range people.FocusRoster(s.Contacts, c.Config().FocusLimit(), today) {
+	roster := people.FocusRoster(s.Contacts, c.Config().FocusLimit(), today)
+	activeGroups := 0
+	counted := map[string]bool{}
+	for _, ct := range roster {
+		key := people.Key(s.PersonMerges, ct.Person)
+		if counted[key] {
+			continue
+		}
+		counted[key] = true
+		persons, _ := people.Group(s.PersonMerges, ct.Person)
+		if len(cardItems(s, persons)) > 0 {
+			activeGroups++
+		}
+	}
+	cacheCards := activeGroups >= 2
+	for _, ct := range roster {
 		key := people.Key(s.PersonMerges, ct.Person)
 		if seen[key] {
 			continue
@@ -244,7 +260,7 @@ func (c *Curator) RunCards(ctx context.Context, m model.Model, today string, run
 			run.Counts["cards_actions_waiting"] += len(items) - cardActions
 			items = items[:cardActions]
 		}
-		err := c.cardCall(ctx, m, key, persons, items, today, run)
+		err := c.cardCall(ctx, m, key, persons, items, today, run, cacheCards)
 		switch {
 		case errors.Is(err, model.ErrUnavailable):
 			run.Notes = append(run.Notes, "画像卡：模型不可用，留到下次整理")
@@ -326,10 +342,10 @@ func (c *Curator) buildCardRequestLocked(key string, persons []string, items []*
 }
 
 // cardCall folds one group's actions into its card with one call (halves on a refusal).
-func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, persons []string, items []*entry.Entry, today string, run *store.Run) error {
+func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, persons []string, items []*entry.Entry, today string, run *store.Run, cacheSystem ...bool) error {
 	body, lineIDs, itemIDs := c.buildCardRequestLocked(key, persons, items, today)
 	resp, err := m.Complete(ctx, model.Request{Step: "cards", Tier: model.Small, System: cardsPrompt, User: body,
-		MaxTokens: cardMaxTokens, Schema: cardsSchema})
+		MaxTokens: cardMaxTokens, Schema: cardsSchema, CacheSystem: model.BatchCache("cards", len(cacheSystem) > 0 && cacheSystem[0])})
 	if cause, ok := model.SplitCauseOf(err); ok {
 		if cause == model.SplitCauseRefused {
 			run.Counts["cards_refused"]++
@@ -346,10 +362,10 @@ func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, perso
 			return nil
 		}
 		half := len(items) / 2
-		if err := c.cardCall(ctx, m, key, persons, items[:half], today, run); err != nil {
+		if err := c.cardCall(ctx, m, key, persons, items[:half], today, run, cacheSystem...); err != nil {
 			return err
 		}
-		return c.cardCall(ctx, m, key, persons, items[half:], today, run)
+		return c.cardCall(ctx, m, key, persons, items[half:], today, run, cacheSystem...)
 	}
 	if err != nil {
 		return err
@@ -364,7 +380,7 @@ func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, perso
 }
 
 // cardCallUnlocked runs cardCall without holding c.St.Lock() across m.Complete.
-func (c *Curator) cardCallUnlocked(ctx context.Context, m model.Model, key string, persons []string, itemIDs []string, today string, run *store.Run) error {
+func (c *Curator) cardCallUnlocked(ctx context.Context, m model.Model, key string, persons []string, itemIDs []string, today string, run *store.Run, cacheSystem ...bool) error {
 	c.St.Lock()
 	var live []*entry.Entry
 	liveIDs := make([]string, 0, len(itemIDs))
@@ -382,7 +398,7 @@ func (c *Curator) cardCallUnlocked(ctx context.Context, m model.Model, key strin
 	c.St.Unlock()
 
 	resp, err := m.Complete(ctx, model.Request{Step: "cards", Tier: model.Small, System: cardsPrompt, User: body,
-		MaxTokens: cardMaxTokens, Schema: cardsSchema})
+		MaxTokens: cardMaxTokens, Schema: cardsSchema, CacheSystem: model.BatchCache("cards", len(cacheSystem) > 0 && cacheSystem[0])})
 	if cause, ok := model.SplitCauseOf(err); ok {
 		c.St.Lock()
 		if cause == model.SplitCauseRefused {
@@ -406,10 +422,10 @@ func (c *Curator) cardCallUnlocked(ctx context.Context, m model.Model, key strin
 		}
 		c.St.Unlock()
 		half := len(liveIDs) / 2
-		if err := c.cardCallUnlocked(ctx, m, key, persons, liveIDs[:half], today, run); err != nil {
+		if err := c.cardCallUnlocked(ctx, m, key, persons, liveIDs[:half], today, run, cacheSystem...); err != nil {
 			return err
 		}
-		return c.cardCallUnlocked(ctx, m, key, persons, liveIDs[half:], today, run)
+		return c.cardCallUnlocked(ctx, m, key, persons, liveIDs[half:], today, run, cacheSystem...)
 	}
 	if err != nil {
 		return err
@@ -458,9 +474,16 @@ func (c *Curator) runCardsUnlocked(ctx context.Context, m model.Model, today str
 			continue
 		}
 		persons, _ := people.Group(s.PersonMerges, ct.Person)
+		if len(cardItems(s, persons)) == 0 {
+			if cp != nil {
+				cp.AddPeoplePerson(key)
+			}
+			continue
+		}
 		groups = append(groups, cardGroup{key: key, persons: persons})
 	}
 	c.St.Unlock()
+	cacheCards := len(groups) >= 2
 
 	calls := 0
 	sinceCommit := 0
@@ -496,7 +519,7 @@ func (c *Curator) runCardsUnlocked(ctx context.Context, m model.Model, today str
 		}
 		c.St.Unlock()
 
-		err := c.cardCallUnlocked(ctx, m, g.key, g.persons, ids, today, run)
+		err := c.cardCallUnlocked(ctx, m, g.key, g.persons, ids, today, run, cacheCards)
 
 		c.St.Lock()
 		stopUnavailable := false
@@ -986,7 +1009,7 @@ func (c *Curator) cardInput(today string) people.Input {
 	due, overdue := CommitmentsDue(s, today)
 	in := people.Input{Entries: s.Entries, Contacts: s.Contacts, Merges: s.PersonMerges, Switches: s.Switches, Rhythm: s.Rhythm,
 		Today: today, Names: func(p string) string { return c.personName(speaker.PersonID(p)) },
-		QuoteOf: s.QuoteOf, ColdForPerson: s.ColdEntriesForPerson, ColdEntryByID: s.ColdEntryByID,
+		QuoteOf: s.QuoteOf, QuoteHint: s.QuoteHintLookup(), ColdForPerson: s.ColdEntriesForPerson, ColdEntryByID: s.ColdEntryByID,
 		Due: map[string]bool{}, Overdue: map[string]bool{}}
 	for _, e := range due {
 		in.Due[e.ID] = true
@@ -1004,10 +1027,10 @@ func (c *Curator) cardInput(today string) people.Input {
 // On a corrupt or unreadable correction log under claims_read=on, it returns
 // (in, false) without applying a partial prefix so read-only accessors fall back
 // fail-closed to off while persistent KB writeback skips proposing unfiltered pages.
-func (c *Curator) cardInputWithClaims(today string, audit *people.ClaimsFilterAudit) (people.Input, bool) {
+func (c *Curator) cardInputWithClaims(today string, audit *people.ClaimsFilterAudit) (people.Input, bool, func()) {
 	in := c.cardInput(today)
 	if c.Config().ClaimsReadMode() != ClaimsReadOn {
-		return in, true
+		return in, true, func() {}
 	}
 	s := c.St.S
 	var loaded []settle.ApplicabilityLogEvent
@@ -1017,12 +1040,22 @@ func (c *Curator) cardInputWithClaims(today string, audit *people.ClaimsFilterAu
 		if !ok {
 			cnt, stopped, reason := store.FormatApplicabilityLogIssues(issues, lerr)
 			c.logf("people cards: applicability-corrections.jsonl unreadable (issues=%d stopped=%t reason=%s); falling back to claims_read=off", cnt, stopped, reason)
-			return in, false
+			return in, false, func() {}
 		}
 		loaded = evs
 		corrIdx = settle.NewApplicabilityCorrectionIndex(evs)
 	}
 	src := BuildClaimsSource(s, ClaimsReadOn, loaded, corrIdx, true, nil, nil)
+	var releaseLC func()
+	if s != nil && s.HasColdStore() {
+		var lc *store.EntryLookupCache
+		lc, releaseLC = store.AcquireScopedEntryLookupCache(s)
+		src.Lookup = lc.Func()
+		src.LookupUncached = false
+		in.ColdEntryByID = lc.Func()
+	}
+	rc := exitline.NewClaimsReadCache(0)
+	src.ReadCache = rc
 	in.ClaimsSource = src
 	in.ClaimsBase = settle.ClaimsContext{
 		KnownProjects:    src.KnownProjects,
@@ -1031,7 +1064,13 @@ func (c *Curator) cardInputWithClaims(today string, audit *people.ClaimsFilterAu
 		MainSpaceNameSet: src.MainSpaceNameSet,
 	}
 	in.ClaimsAudit = audit
-	return in, true
+	cleanup := func() {
+		rc.Clear()
+		if releaseLC != nil {
+			releaseLC()
+		}
+	}
+	return in, true, cleanup
 }
 
 // SetPersonFocus promotes a contact into the Focus Roster (focus=true) or explicitly excludes it (focus=false).
@@ -1130,14 +1169,16 @@ func (c *Curator) CreateLocalPerson(name string, aliases []string) (string, erro
 // PersonCards lists the cards in the intersection list's order, merged groups once. Call it with the store's lock
 // held.
 func (c *Curator) PersonCards(today string) []people.Summary {
-	in, _ := c.cardInputWithClaims(today, nil)
+	in, _, cleanup := c.cardInputWithClaims(today, nil)
+	defer cleanup()
 	return people.List(in)
 }
 
 // PersonCard is one person's card (the merged group's when they are in one): the five parts, the counts and the
 // tip for the inbox, kept apart from the evaluation and inferred lines. Call it with the store's lock held.
 func (c *Curator) PersonCard(person, today string) *people.Card {
-	in, _ := c.cardInputWithClaims(today, nil)
+	in, _, cleanup := c.cardInputWithClaims(today, nil)
+	defer cleanup()
 	return people.BuildCard(in, person)
 }
 
@@ -1148,7 +1189,8 @@ func (c *Curator) PersonTip(person string) string {
 	if !entry.On(s.Switches, entry.K14People) || !entry.On(s.Switches, entry.K15Inferred) {
 		return ""
 	}
-	in, _ := c.cardInputWithClaims(c.today(), nil)
+	in, _, cleanup := c.cardInputWithClaims(c.today(), nil)
+	defer cleanup()
 	return people.BuildCard(in, person).Advice
 }
 
@@ -1400,7 +1442,8 @@ func (c *Curator) proposePeopleWithKnown(today string, k *known, loadKnown func(
 	}
 	seen := map[string]bool{}
 	var claimsAudit people.ClaimsFilterAudit
-	in, claimsOK := c.cardInputWithClaims(today, &claimsAudit)
+	in, claimsOK, cleanupClaims := c.cardInputWithClaims(today, &claimsAudit)
+	defer cleanupClaims()
 	if !claimsOK {
 		run.Counts["people_writeback_skipped_log_unreadable"]++
 		c.logf("propose people skipped: applicability-corrections.jsonl unreadable under claims_read=on (skipped=%d)", run.Counts["people_writeback_skipped_log_unreadable"])

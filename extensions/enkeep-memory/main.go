@@ -51,6 +51,20 @@
 //	enkeep-memory state-digest-diff -before FILE -after FILE
 //	                                       compare two state-digest files and check zero-regression invariants
 //	                                       (loads both digest files into memory; same soft limit and env override)
+//	enkeep-memory session-backfill -state DIR [-dry-run] [-observations FILE] [-recompute-provenance=true] [-json]
+//	                                       idempotent SeenSessions classification backfill and provenance-cache recompute
+//	                                       (content-free output; never modifies Entry.Evidence)
+//	enkeep-memory backfill-cold-claims -state DIR [-dry-run | -check] [-force] [-json]
+//	                                       idempotent backfill of MemberSummary.ColdClaims on hot containers without
+//	                                       altering cold-tier partitioning (atomic state.json write only on change)
+//	enkeep-memory hard-violation-shadow -state DIR [-as-of YYYY-MM-DD] [-promote shadow|active] [-json=true]
+//	                                       read-only, content-free in-memory recomputation of hot-tier ledger violations
+//	                                       under correction-only semantics and core15 seat diffing (zero disk writes)
+//	enkeep-memory backfill-rule-meta -state DIR [-apply | -dry-run] [-batch-size 25] [-limit N] [-effort minimal]
+//	                                       [-cache FILE] [-model M] [-json]
+//	                                       one-off content-hash-checkpointed backfill of ledger situation/scenario tags
+//	                                       and vague compact wording plus stable unmapped workflow/judgement entry metadata;
+//	                                       preview by default, user-edited wording is never overwritten
 package main
 
 import (
@@ -187,6 +201,34 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "state-digest-diff" {
 		if err := stateDigestDiffCmd(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "enkeep-memory state-digest-diff:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "session-backfill" {
+		if err := sessionBackfillCmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory session-backfill:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "backfill-cold-claims" {
+		if err := backfillColdClaimsCmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory backfill-cold-claims:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "backfill-rule-meta" {
+		if err := ruleBackfillCmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory backfill-rule-meta:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "hard-violation-shadow" {
+		if err := hardViolationShadowCmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory hard-violation-shadow:", err)
 			os.Exit(1)
 		}
 		return
@@ -328,9 +370,10 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) > 1 && os.Args[1] == "hard-restore" {
-		if err := hardRestoreCmd(os.Args[2:]); err != nil {
-			fmt.Fprintln(os.Stderr, "enkeep-memory hard-restore:", err)
+	if len(os.Args) > 1 && (os.Args[1] == "hard-restore" || os.Args[1] == "hard-review") {
+		cmd := map[string]func([]string) error{"hard-restore": hardRestoreCmd, "hard-review": hardReviewCmd}[os.Args[1]]
+		if err := cmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory "+os.Args[1]+":", err)
 			os.Exit(1)
 		}
 		return

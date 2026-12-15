@@ -120,6 +120,97 @@ func TestServe(t *testing.T) {
 	}
 }
 
+func TestWebBundleCalls(t *testing.T) {
+	client := start(t, Program{ID: "example", Version: "1.0.0", UI: map[string]Page{
+		"legacy": {Action: func(_ context.Context, request *UIRequest) (*wire.ActionResult, error) {
+			if request.Action == "copy" {
+				return &ActionResult{ProtectedCopy: &ProtectedCopy{Value: "example"}}, nil
+			}
+			return &wire.ActionResult{Toast: request.Values["name"]}, nil
+		}},
+		"page": {
+			Query: func(_ context.Context, request *QueryRequest) (*wire.UIQueryResult, error) {
+				if request.Hub == nil || request.Query != "list" || request.ViewerDeviceID != "dev_001122334455" {
+					return nil, errors.New("missing query context")
+				}
+				return &wire.UIQueryResult{Data: request.Params}, nil
+			},
+			BundleAction: func(_ context.Context, request *UIRequest) (*wire.UIBundleActionResult, error) {
+				if request.Action == "copy" {
+					return &wire.UIBundleActionResult{ProtectedCopy: &wire.ProtectedCopy{Value: "example"}}, nil
+				}
+				return &wire.UIBundleActionResult{Toast: request.Values["name"], Data: request.Params}, nil
+			},
+		},
+	}})
+	client.call("initialize", json.RawMessage(`{"protocol":1,"extension":{"id":"example","version":"1.0.0"}}`))
+	params := json.RawMessage(`{"ids":[1,2],"enabled":false}`)
+	query := wire.UIQueryParams{Contribution: "page", Query: "list", Params: params, ViewerDeviceID: "dev_001122334455"}
+	if reply := client.call("ui.query", query); reply.Error != nil || string(reply.Result) != `{"data":`+string(params)+`}` {
+		t.Fatalf("query: %s, %v", reply.Result, reply.Error)
+	}
+	query.Contribution = "legacy"
+	if reply := client.call("ui.query", query); reply.Error == nil || reply.Error.Code != "unknown_method" {
+		t.Fatalf("query reached a legacy page: %+v", reply)
+	}
+	action := wire.UIParams{Contribution: "page", Action: "update", Values: map[string]string{"name": "ok"}, Params: params}
+	if reply := client.call("ui.action", action); reply.Error != nil || string(reply.Result) != `{"toast":"ok","data":`+string(params)+`}` {
+		t.Fatalf("action: %s, %v", reply.Result, reply.Error)
+	}
+	action.Contribution = "legacy"
+	if reply := client.call("ui.action", action); reply.Error != nil || string(reply.Result) != `{"toast":"ok"}` {
+		t.Fatalf("legacy action: %s, %v", reply.Result, reply.Error)
+	}
+	for _, page := range []string{"page", "legacy"} {
+		action.Contribution, action.Action = page, "copy"
+		if reply := client.call("ui.action", action); reply.Error != nil || string(reply.Result) != `{"protected_copy":{"value":"example"}}` {
+			t.Fatalf("%s: copy-only reply fell through to render", page)
+		}
+	}
+}
+
+func TestConversationAction(t *testing.T) {
+	intent := wire.ConversationIntent{Scope: "checklist", ObjectRef: "obj_7f2a"}
+	client := start(t, Program{ID: "example", Version: "1.0.0", UI: map[string]Page{"lists": {
+		Render: func(context.Context, *UIRequest) (*wire.View, error) {
+			return nil, errors.New("unexpected render")
+		},
+		Action: func(_ context.Context, request *UIRequest) (*wire.ActionResult, error) {
+			if len(request.ConversationPresentations) != 1 || request.ConversationPresentations[0] != wire.WorkspacePresentationPage {
+				return nil, errors.New("missing presentation capability")
+			}
+			result := &wire.ActionResult{Conversation: &intent}
+			switch request.Action {
+			case "url":
+				result.OpenURL = "https://example.com/"
+			case "push":
+				result.Push = &wire.Push{UI: "lists"}
+			case "pop":
+				result.Pop = true
+			case "invalid":
+				result.Conversation = &wire.ConversationIntent{Scope: "checklist", ObjectRef: "invalid"}
+			}
+			return result, nil
+		},
+	}}})
+	client.call("initialize", map[string]any{"protocol": 1, "extension": map[string]any{"id": "example", "version": "1.0.0"}})
+	params := wire.UIParams{Contribution: "lists", Action: "discuss", ConversationPresentations: []wire.WorkspacePresentation{wire.WorkspacePresentationPage}}
+	for _, version := range []int{7, 2} {
+		params.UIVersion = version
+		answer := client.call("ui.action", params)
+		var result wire.ActionResult
+		if answer.Error != nil || json.Unmarshal(answer.Result, &result) != nil || result.View != nil || result.Conversation == nil || *result.Conversation != intent {
+			t.Fatalf("version %d: %s, %v", version, answer.Result, answer.Error)
+		}
+	}
+	for _, action := range []string{"url", "push", "pop", "invalid"} {
+		params.Action = action
+		if answer := client.call("ui.action", params); answer.Error == nil || answer.Error.Code != "invalid" {
+			t.Fatalf("%s should fail before legacy navigation: %s, %v", action, answer.Result, answer.Error)
+		}
+	}
+}
+
 // An app before UI version 3 does not know push and pop: it calls ui.action with the action's id, and gets the pushed
 // page in place of this one; a newer app gets the push as written.
 func TestPushForOlderApps(t *testing.T) {

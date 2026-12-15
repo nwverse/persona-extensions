@@ -406,12 +406,13 @@ func (c *Curator) runMergeClasses(ctx context.Context, m model.Model, today stri
 				return
 			}
 			resp, err := m.Complete(ctx, model.Request{
-				Step:      "merge",
-				Tier:      model.Medium,
-				System:    mergePrompt,
-				User:      wave[i].reqBody,
-				MaxTokens: mergeMaxTokens,
-				Schema:    mergeSchema,
+				Step:        "merge",
+				Tier:        model.Medium,
+				System:      mergePrompt,
+				User:        wave[i].reqBody,
+				MaxTokens:   mergeMaxTokens,
+				Schema:      mergeSchema,
+				CacheSystem: model.BatchCache("merge", len(plan.batches) >= 2),
 			})
 			results[i] = batchResult{resp: resp, err: err}
 		})

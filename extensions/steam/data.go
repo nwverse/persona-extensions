@@ -82,17 +82,17 @@ func newSteamData(cfg config, key, dir string, httpClient *http.Client, cache ca
 		stores:      newSteamStores(dir),
 		backlog:     NewBacklogStore(dir),
 	}
-	d.wishes.mergeStale = mergeStaleWishlist
+	d.wishes.MergeStale = mergeStaleWishlist
 	if cfg.CountryCode == "" {
 		// Older profile snapshots can still supply stale presence during the first region lookup.
-		d.profile.isFresh = func(p *player) bool { return p.ProfileCountry != nil }
+		d.profile.IsFresh = func(p *player) bool { return p.ProfileCountry != nil }
 	}
 	if cfg.FriendsRadarEnabled {
 		d.friendList = newSlot[friendRoster](cache, "friend_list.json")
 		d.friendState = newSlot[[]player](cache, "friend_state.json")
 	} else {
-		cache.disk.remove("friend_list.json", cache.disk.generation())
-		cache.disk.remove("friend_state.json", cache.disk.generation())
+		cache.disk.Remove("friend_list.json", cache.disk.Generation())
+		cache.disk.Remove("friend_state.json", cache.disk.Generation())
 	}
 	return d
 }
@@ -113,9 +113,9 @@ func (d *steamData) account(ctx context.Context, ttl time.Duration, refresh bool
 	if issue := d.keyReadIssue(); issue != "" {
 		return reading[player]{Issue: issue}
 	}
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	defer func() {
-		if out.Issue != problemCanceled && d.cache.disk.generation() == epoch {
+		if out.Issue != problemCanceled && d.cache.disk.Generation() == epoch {
 			d.lastAccount.Store(&out)
 		}
 	}()
@@ -138,7 +138,7 @@ func (d *steamData) account(ctx context.Context, ttl time.Duration, refresh bool
 
 func (d *steamData) resolveVanity(ctx context.Context, refresh bool) reading[string] {
 	name := d.config.SteamID
-	return d.vanity.read(ctx, name, vanityTTL, refresh, func(ctx context.Context) (*string, problem) {
+	return d.vanity.Read(ctx, name, vanityTTL, refresh, func(ctx context.Context) (*string, problem) {
 		return d.client.resolve(ctx, name)
 	})
 }
@@ -153,7 +153,7 @@ func (d *steamData) confirmedAccountID(ctx context.Context, refresh bool) (strin
 		return d.config.SteamID, ""
 	}
 	name := d.config.SteamID
-	r := d.vanity.readThrough(ctx, name, vanityTTL, refresh, 0, func(ctx context.Context) (*string, problem) {
+	r := d.vanity.ReadThrough(ctx, name, vanityTTL, refresh, 0, func(ctx context.Context) (*string, problem) {
 		return d.client.resolve(ctx, name)
 	})
 	if r.Data == nil {
@@ -163,7 +163,7 @@ func (d *steamData) confirmedAccountID(ctx context.Context, refresh bool) (strin
 }
 
 func (d *steamData) readPlayer(ctx context.Context, id string, ttl time.Duration, refresh bool) reading[player] {
-	return d.profile.read(ctx, id, ttl, refresh, func(ctx context.Context) (*player, problem) {
+	return d.profile.Read(ctx, id, ttl, refresh, func(ctx context.Context) (*player, problem) {
 		return d.client.profile(ctx, id)
 	})
 }
@@ -204,7 +204,7 @@ func (d *steamData) ownedGames(ctx context.Context, p reading[player], refresh b
 }
 
 func (d *steamData) recentGames(ctx context.Context, p reading[player], refresh bool) reading[gameList] {
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	result := d.readGames(ctx, p, d.recent, recentTTL, refresh, true)
 	if ctx.Value(viewReadKey{}) == true {
 		d.prewarmRecent(result.Data, epoch)
@@ -217,15 +217,15 @@ func (d *steamData) readGames(ctx context.Context, p reading[player], slot *cach
 	if issue != "" {
 		return reading[gameList]{Issue: issue}
 	}
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	prewarm := recent && ctx.Value(viewReadKey{}) == true
-	return slot.read(ctx, id, ttl, refresh, func(ctx context.Context) (*gameList, problem) {
+	return slot.Read(ctx, id, ttl, refresh, func(ctx context.Context) (*gameList, problem) {
 		list, issue := d.client.games(ctx, id, recent)
 		if prewarm && issue == "" {
 			d.prewarmRecent(list, epoch)
 		}
 		if !recent && issue == "" && list != nil && !list.Truncated && d.canObserve(id, p) {
-			snapshot := snapshotPlaytime(list, slot.now())
+			snapshot := snapshotPlaytime(list, slot.Now())
 			_ = d.stores.playtime.Record(id, snapshot)
 		}
 		return list, issue
@@ -239,7 +239,7 @@ func (d *steamData) canObserve(id string, p reading[player]) bool {
 	if p.Issue != "" || !d.config.steamIDIsVanity {
 		return p.Issue == ""
 	}
-	confirmed := d.vanity.peek(d.config.SteamID, vanityTTL-time.Nanosecond)
+	confirmed := d.vanity.Peek(d.config.SteamID, vanityTTL-time.Nanosecond)
 	return confirmed != nil && *confirmed == id
 }
 
@@ -254,15 +254,15 @@ func (d *steamData) wishlistWithCountry(ctx context.Context, p reading[player], 
 	if issue != "" {
 		return reading[wishList]{Issue: issue}, country
 	}
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	prewarm := ctx.Value(viewReadKey{}) == true
-	r := d.wishes.read(ctx, id+"/"+country+"/"+language, wishlistTTL, refresh, func(ctx context.Context) (*wishList, problem) {
+	r := d.wishes.Read(ctx, id+"/"+country+"/"+language, wishlistTTL, refresh, func(ctx context.Context) (*wishList, problem) {
 		list, issue := d.client.wishlist(ctx, id, country, language)
 		if prewarm {
 			d.prewarmWishlist(list, epoch)
 		}
 		if list != nil && issue != problemCanceled && d.canObserve(id, p) {
-			at, quotes := d.wishes.now(), wishlistQuotes(list)
+			at, quotes := d.wishes.Now(), wishlistQuotes(list)
 			_ = d.stores.prices.Observe(id, country, at, quotes)
 		}
 		return list, issue

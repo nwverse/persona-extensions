@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/prompts"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/relay"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/verify"
 )
@@ -102,7 +103,7 @@ func dig(ctx context.Context, o *Options, st *store.State, g *gathered, hits []h
 	decideErrs := make([]error, len(order))
 	parallel(ctx, o.Workers, len(order), func(i int) {
 		hs := bySession[order[i]]
-		d, err := decide(ctx, o, hs[0].sess, hs)
+		d, err := decide(ctx, o, hs[0].sess, hs, len(order) >= 2)
 		if err != nil && !errors.Is(err, model.ErrPaused) {
 			o.logf("signals: dig decision %s: %v", order[i], err)
 		}
@@ -138,7 +139,9 @@ func dig(ctx context.Context, o *Options, st *store.State, g *gathered, hits []h
 		}
 	}
 	// The stretches read and asked about (concurrently), then kept in order (Observe is single-threaded).
-	parallel(ctx, o.Workers, len(jobs), func(i int) { jobs[i].got = ask(ctx, o, jobs[i].h.sess, jobs[i].h, jobs[i].rec) })
+	parallel(ctx, o.Workers, len(jobs), func(i int) {
+		jobs[i].got = ask(ctx, o, jobs[i].h.sess, jobs[i].h, jobs[i].rec, len(jobs) >= 2)
+	})
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -158,7 +161,7 @@ func dig(ctx context.Context, o *Options, st *store.State, g *gathered, hits []h
 			}
 		}
 		rec.Bytes = got.bytes
-		rec.Entries = keepMined(o, st, j.h.sess, rec, got)
+		rec.Entries = keepMined(o, st, j.h.sess, rec, got, res)
 		j.got.shown = nil
 		j.got.entries = nil
 		res.SegmentBytes += got.bytes
@@ -343,7 +346,8 @@ func page(s *session, seqs []int) []pageLine {
 	return out
 }
 
-func decide(ctx context.Context, o *Options, s *session, hs []hit) (map[int]decision, error) {
+func decide(ctx context.Context, o *Options, s *session, hs []hit, multiple ...bool) (map[int]decision, error) {
+	cache := len(multiple) > 0 && multiple[0]
 	type inHit struct {
 		H      int    `json:"h"`
 		Signal string `json:"signal"`
@@ -363,7 +367,7 @@ func decide(ctx context.Context, o *Options, s *session, hs []hit) (map[int]deci
 	in.Page = page(s, seqs)
 	user, _ := json.Marshal(in)
 	resp, err := o.Model.Complete(ctx, model.Request{Step: "signals_dig", Tier: o.Tier, System: prompts.Dig, User: string(user),
-		MaxTokens: 4000, Schema: prompts.DigSchema})
+		MaxTokens: 4000, Schema: prompts.DigSchema, CacheSystem: model.BatchCache("signals_dig", cache)})
 	if err != nil {
 		return nil, err
 	}
@@ -462,7 +466,8 @@ type minedAnswer struct {
 }
 
 // ask reads the dig's stretch (the only unfolded read) and asks what it teaches. Safe to run concurrently.
-func ask(ctx context.Context, o *Options, s *session, h hit, rec *entry.Dig) minedAnswer {
+func ask(ctx context.Context, o *Options, s *session, h hit, rec *entry.Dig, multiple ...bool) minedAnswer {
+	cache := len(multiple) > 0 && multiple[0]
 	items, err := o.Hub.Items(ctx, s.Machine, s.ID, hubapi.ItemsQuery{From: rec.FromSeq, Through: rec.ThruSeq})
 	if err != nil {
 		return minedAnswer{err: fmt.Errorf("read failed: %w", err)}
@@ -521,7 +526,7 @@ func ask(ctx context.Context, o *Options, s *session, h hit, rec *entry.Dig) min
 	}{Language: o.Lang, UserWord: norm.UserWord(o.Lang), Signal: h.Signal, Hit: h.What, Title: s.Title, Words: ctxLines, Calls: cs}
 	user, _ := json.Marshal(in)
 	resp, err := o.Model.Complete(ctx, model.Request{Step: "signals_mine", Tier: o.Tier, System: prompts.Mine, User: string(user),
-		MaxTokens: 3000, Schema: prompts.MineSchema})
+		MaxTokens: 3000, Schema: prompts.MineSchema, CacheSystem: model.BatchCache("signals_mine", cache)})
 	if err != nil {
 		if !errors.Is(err, model.ErrPaused) {
 			o.logf("signals: mine %s: %v", rec.ID, err)
@@ -545,14 +550,20 @@ func ask(ctx context.Context, o *Options, s *session, h hit, rec *entry.Dig) min
 }
 
 // keepMined checks what a dig taught and keeps the entries that pass, through Observe. It returns the entries made
-// or seen again.
-func keepMined(o *Options, st *store.State, s *session, rec *entry.Dig, got minedAnswer) []string {
+// or seen again, and records any demoted non-owner correction reasons in res.
+func keepMined(o *Options, st *store.State, s *session, rec *entry.Dig, got minedAnswer, res *Result) []string {
 	var ids []string
 	for _, m := range got.entries {
-		e, why := toEntry(o, st, s, rec, m, got.shown)
+		e, why, demoteReason := toEntryWithDemote(o, st, s, rec, m, got.shown)
 		if e == nil {
 			o.logf("signals: mine %s: dropped (%s)", rec.ID, why)
 			continue
+		}
+		if demoteReason != "" && res != nil {
+			if res.DemotedCorrectionsByReason == nil {
+				res.DemotedCorrectionsByReason = map[string]int{}
+			}
+			res.DemotedCorrectionsByReason[demoteReason]++
 		}
 		if o.Observe == nil {
 			continue
@@ -567,34 +578,39 @@ func keepMined(o *Options, st *store.State, s *session, rec *entry.Dig, got mine
 // toEntry checks a mined entry and makes it: anchored to an item the model was shown (the quote must be in it), the
 // user's own words for ① and ④, a named object for ②, in the target language, no credential anywhere.
 func toEntry(o *Options, st *store.State, s *session, rec *entry.Dig, m mined, shown map[int]hubapi.Item) (*entry.Entry, string) {
+	e, why, _ := toEntryWithDemote(o, st, s, rec, m, shown)
+	return e, why
+}
+
+func toEntryWithDemote(o *Options, st *store.State, s *session, rec *entry.Dig, m mined, shown map[int]hubapi.Item) (*entry.Entry, string, string) {
 	f := entry.Facet(m.Facet)
 	if f != entry.Tools && f != entry.Interaction && f != entry.Workflow {
-		return nil, "facet"
+		return nil, "facet", ""
 	}
 	text := strings.TrimSpace(m.Text)
 	if text == "" {
-		return nil, "empty"
+		return nil, "empty", ""
 	}
 	for _, x := range []string{text, m.Pitfall, m.Fix, m.Choice, m.Object, m.Situation, m.Why} {
 		if verify.Secret(x) {
-			return nil, "secret"
+			return nil, "secret", ""
 		}
 	}
 	if !norm.InLanguage(text, o.Lang) {
-		return nil, "language"
+		return nil, "language", ""
 	}
 	it, ok := shown[m.Seq]
 	if !ok || strings.TrimSpace(m.Quote) == "" || !strings.Contains(squash(verify.Redact(it.Text)), squash(m.Quote)) {
-		return nil, "quote"
+		return nil, "quote", ""
 	}
 	if (f == entry.Interaction || f == entry.Workflow) && it.Kind != kUser {
-		return nil, "not the user's words"
+		return nil, "not the user's words", ""
 	}
 	if f == entry.Tools && strings.TrimSpace(m.Object) == "" {
-		return nil, "no object"
+		return nil, "no object", ""
 	}
 	if f == entry.Tools && m.Pitfall == "" && m.Fix == "" && m.Choice == "" && !slices.Contains([]string{"approach", "boundary", "ask"}, m.Kind) {
-		return nil, "a fact, not a way of working"
+		return nil, "a fact, not a way of working", ""
 	}
 	src, role, who := entry.SrcTools, "tool", ""
 	switch it.Kind {
@@ -620,19 +636,69 @@ func toEntry(o *Options, st *store.State, s *session, rec *entry.Dig, m mined, s
 	if !it.At.IsZero() {
 		day = it.At.In(o.loc()).Format("2006-01-02")
 	}
-	e := &entry.Entry{Facet: f, Grain: entry.Action, Type: m.Type, Text: text, Situation: m.Situation, Choice: m.Choice,
+	hint := st.QuoteHint(s.Ref)
+	cls := s.SessionClass
+	if !cls.Valid() {
+		cls = hint.SessionClass
+	}
+	ev := entry.Evidence{
+		Source:       src,
+		Ref:          s.Ref,
+		Day:          day,
+		Seq:          it.Seq,
+		Who:          who,
+		Role:         role,
+		Quote:        cut(verify.Redact(m.Quote), 200),
+		SessionClass: cls,
+	}
+	entryType := m.Type
+	demoted := false
+	demoteReason := ""
+	flags := []string{"dig:" + rec.ID, "signal:" + rec.Signal}
+	if it.Kind == kUser {
+		automated := s.ByPersona ||
+			cls == entry.SessionDispatchedTask ||
+			cls == entry.SessionScheduled ||
+			relay.Classify(it.Text) != relay.None ||
+			entry.IsAutomatedOwnerQuote(ev, hint, entry.ProfileDefault)
+		switch {
+		case automated:
+			ev.Authority = entry.AuthAutomatedDispatch
+			if strings.EqualFold(entryType, "correction") {
+				entryType = "observation"
+				demoted = true
+				demoteReason = "automated_session"
+				flags = append(flags, "demoted:"+demoteReason)
+			}
+		case !entry.IsOwnerQuote(ev, hint, entry.ProfileDefault):
+			ev.Authority = entry.AuthAIInferred
+			if strings.EqualFold(entryType, "correction") {
+				entryType = "observation"
+				demoted = true
+				demoteReason = "non_owner_quote"
+				flags = append(flags, "demoted:"+demoteReason)
+			}
+		case strings.EqualFold(entryType, "correction") && cls != entry.SessionMetaDev:
+			ev.Authority = entry.AuthDirectSelfCorrection
+		default:
+			ev.Authority = entry.AuthDirectSelfStatement
+		}
+	}
+	e := &entry.Entry{Facet: f, Grain: entry.Action, Type: entryType, Text: text, Situation: m.Situation, Choice: m.Choice,
 		Why: m.Why, Object: strings.TrimSpace(m.Object), Pitfall: m.Pitfall, Fix: m.Fix, Impact: imp,
-		Evidence: []entry.Evidence{{Source: src, Ref: s.Ref, Day: day, Seq: it.Seq, Who: who, Role: role, Quote: cut(verify.Redact(m.Quote), 200)}},
-		Flags:    []string{"dig:" + rec.ID, "signal:" + rec.Signal}}
+		Evidence: []entry.Evidence{ev},
+		Flags:    flags}
 	if f == entry.Tools {
-		e.Type = firstNonEmpty(m.Type, m.Kind)
+		if !demoted {
+			e.Type = firstNonEmpty(m.Type, m.Kind)
+		}
 		e.Scopes = []entry.Scope{{Kind: entry.ScopeObject, Name: e.Object}}
-		if entry.On(st.Switches, entry.K8AutoEffective) {
+		if !demoted && entry.On(st.Switches, entry.K8AutoEffective) {
 			// Shown by the tool results themselves: one sighting is enough, and K8 makes it effective at once.
 			e.Status = entry.Stable
 		}
 	}
-	return e, ""
+	return e, "", demoteReason
 }
 
 func firstNonEmpty(xs ...string) string {

@@ -858,7 +858,7 @@ func TestFoldReadingForWireNoSend(t *testing.T) {
 		audit.NoSendReasons[settle.FoldNoSendExcludedEverywhere] != 1 {
 		t.Errorf("audit counts = %+v, want Evaluated=2 NoSend=2 Attached=0 no_groups=1 excluded_everywhere=1", audit)
 	}
-	wantIDs := []string{"synth-empty", "e-orchard-excluded-all"}
+	wantIDs := []string{"e-orchard-excluded-all", "synth-empty"}
 	if !reflect.DeepEqual(audit.NoSendIDs, wantIDs) {
 		t.Errorf("audit.NoSendIDs = %v, want %v", audit.NoSendIDs, wantIDs)
 	}

@@ -98,6 +98,7 @@ func exitsCmd(args []string) error {
 	}
 	claimsIn := buildSharedClaimsInput(st, stateDir, claimsRead, nil, nil, false)
 	attachCarrierAliasesToClaimsInput(&claimsIn, st, offlineExitSources{}, false, true)
+	defer attachScopedClaimsCaches(st, &claimsIn)()
 	var ps []entry.KBProject
 	if *projects != "" {
 		raw, err := os.ReadFile(*projects)
@@ -283,6 +284,7 @@ func runExitGateWithClaims(statePath, claimsReadFlag, lang, today string) (*mems
 
 	claimsIn := buildSharedClaimsInput(st, dir, claimsRead, nil, nil, false)
 	attachCarrierAliasesToClaimsInput(&claimsIn, st, src, false, true)
+	defer attachScopedClaimsCaches(st, &claimsIn)()
 	coreCands := exitGateCandidatesWithClaims(st, src, today, lang, claimsIn)
 	slotInputs := selfCardSlotInputsFromStateWithSharedClaims(st, dir, today, claimsIn, nil)
 	atlasIn := buildSelfCardAtlasInput(st, ov, ledState, lang)
@@ -592,6 +594,7 @@ func generateReviewBundleWithProfileOptions(stateDir, outDir, lang string, resid
 	if err != nil {
 		return nil, fmt.Errorf("read state: %w", err)
 	}
+	st.Digests = nil
 	if today == "" {
 		if len(st.ActiveDays) > 0 {
 			today = st.ActiveDays[len(st.ActiveDays)-1]
@@ -633,6 +636,7 @@ func generateReviewBundleWithProfileOptions(stateDir, outDir, lang string, resid
 	if isApp {
 		attachActivePairs(dir, &claimsIn)
 	}
+	defer attachScopedClaimsCaches(st, &claimsIn)()
 
 	cardIdx := people.NewCardIndex(offlinePeopleInputWithClaims(st, today, claimsIn, nil))
 	ppExports := offlinePersonPortraitsWithClaims(st, cardIdx, today, lang, claimsIn, nil)
@@ -676,7 +680,7 @@ func generateReviewBundleWithProfileOptions(stateDir, outDir, lang string, resid
 		return nil, fmt.Errorf("render coldstart-v04.md: %w", err)
 	}
 	// 7. v05-acceptance.md (Ledger + Portrait + Focus People + ExitTrace Top-20)
-	v05MD := renderV05AcceptanceWithClaims(st, ov, ledState, ptExisting, ppExports, residentBytes, lang, today, pol, sum, claimsIn)
+	v05MD := renderV05AcceptanceWithClaims(st, ov, ledState, ptExisting, ppExports, residentBytes, standingProfile, lang, today, pol, sum, claimsIn)
 
 	artifacts := []struct {
 		name string
@@ -720,7 +724,7 @@ func collectStandingEntriesWithExtrasAndClaims(st *store.State, prof *profile.Su
 func collectStandingEntriesWithProfile(st *store.State, prof *profile.Summary, extras []memsrc.Extra, residentBytes int, standingProfile string, asOfDay string, claimsIn sharedClaimsInput) ([]memsrc.Entry, error) {
 	standingProfile = memsrc.NormalizeStandingProfile(standingProfile)
 	isApp := standingProfile == memsrc.StandingProfileApplicability
-	res, _, err := memsrc.PageWith(st, prof, extras, memsrc.Params{
+	return memsrc.StandingEntriesWith(st, prof, extras, memsrc.Params{
 		Contribution:      memorySourceID,
 		Limit:             memsrc.MaxLimit,
 		ResidentBytes:     residentBytes,
@@ -738,16 +742,6 @@ func collectStandingEntriesWithProfile(st *store.State, prof *profile.Summary, e
 			TodoClosed:       claimsIn.Base.TodoClosed,
 		},
 	})
-	if err != nil {
-		return nil, err
-	}
-	var standing []memsrc.Entry
-	for _, e := range res.Entries {
-		if e.Standing {
-			standing = append(standing, e)
-		}
-	}
-	return standing, nil
 }
 
 func classifyStandingSection(e memsrc.Entry, ov *overview.State) string {
@@ -1387,7 +1381,7 @@ func renderColdstartV04(st *store.State, residentBytes int, lang, today string, 
 	return b.String(), nil
 }
 
-func renderV05AcceptanceWithClaims(st *store.State, ov *overview.State, ls *ledger.State, ptExisting *portrait.Portrait, ppExports []entry.PersonPortraitExport, residentBytes int, lang, today string, pol ledger.Policy, sum *ReviewBundleSummary, claimsIn sharedClaimsInput) string {
+func renderV05AcceptanceWithClaims(st *store.State, ov *overview.State, ls *ledger.State, ptExisting *portrait.Portrait, ppExports []entry.PersonPortraitExport, residentBytes int, standingProfile, lang, today string, pol ledger.Policy, sum *ReviewBundleSummary, claimsIn sharedClaimsInput) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# v0.5 全链路验收报告（v05-acceptance · %s）\n\n", residentRoomLabel(residentBytes))
 
@@ -1432,14 +1426,45 @@ func renderV05AcceptanceWithClaims(st *store.State, ov *overview.State, ls *ledg
 	sum.FocusPeopleCount = len(focus)
 	sum.PersonPortraitsExported = len(ppExports)
 
-	traceExtras := overview.ExitsWithState(overview.ExitStateFor(st, false), ov)
+	standingProfile = memsrc.NormalizeStandingProfile(standingProfile)
+	isApp := standingProfile == memsrc.StandingProfileApplicability
+
+	var traceExtras []memsrc.Extra
+	if isApp {
+		traceExtras = overview.ExitsWithOptions(overview.ExitStateFor(st, true), ov, overview.ExitOptions{
+			UnifiedLine:  true,
+			ClaimsCtx:    claimsIn.Base,
+			ClaimsSource: claimsIn.Source,
+		})
+	} else {
+		traceExtras = overview.ExitsWithState(overview.ExitStateFor(st, false), ov)
+	}
 	{
 		var carrier memsrc.Extra
-		if items := ls.ExportAllWithPolicy(st, today, pol); len(items) > 0 {
+		if isApp {
+			lOpts := ledger.ExportOptions{
+				UnifiedLine:              true,
+				PreserveCoreProfileClass: true,
+				ClaimsCtx:                claimsIn.Base,
+				ClaimsSource:             claimsIn.Source,
+			}
+			if items := ls.ExportAllWithOptions(st, today, pol, lOpts); len(items) > 0 {
+				carrier.LedgerItems = items
+			}
+		} else if items := ls.ExportAllWithPolicy(st, today, pol); len(items) > 0 {
 			carrier.LedgerItems = items
 		}
 		if pt != nil {
-			pv := pt.ExportView()
+			var pv entry.PortraitExportView
+			if isApp {
+				pv = pt.ExportViewWithOptions(st, portrait.ExportOptions{
+					UnifiedLine:  true,
+					ClaimsCtx:    claimsIn.Base,
+					ClaimsSource: claimsIn.Source,
+				})
+			} else {
+				pv = pt.ExportView()
+			}
 			if pv.BioOverview != "" || len(pv.Claims) > 0 {
 				carrier.Portrait = &pv
 			}
@@ -1451,7 +1476,19 @@ func renderV05AcceptanceWithClaims(st *store.State, ov *overview.State, ls *ledg
 			traceExtras = append(traceExtras, carrier)
 		}
 	}
-	cands, traces := memsrc.CompileResidentWithOptions(st, traceExtras, residentBytes, newResidentCompileOptions(today, "", claimsIn))
+	allocMode := ""
+	switch standingProfile {
+	case memsrc.StandingProfileCore15:
+		allocMode = memsrc.StandingProfileCore15
+	case memsrc.StandingProfileApplicability:
+		allocMode = memsrc.StandingProfileApplicability
+	}
+	compileOpts := newResidentCompileOptions(today, allocMode, claimsIn)
+	if isApp {
+		compileOpts.UnifiedLine = true
+		compileOpts.WireApplicabilityActive = true
+	}
+	cands, traces := memsrc.CompileResidentWithOptions(st, traceExtras, residentBytes, compileOpts)
 	topExcl := memsrc.TopExcludedTraces(traces, 20)
 	if sum != nil {
 		sum.exitTraceLines = makeExitTraceIDLines(traces, cands)

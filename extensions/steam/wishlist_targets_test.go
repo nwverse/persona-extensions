@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -151,9 +152,9 @@ func TestParsePriceUnitsAndFormatting(t *testing.T) {
 		{"42949672.95", math.MaxUint32},
 	}
 	for _, tc := range valid {
-		got, ok := parsePriceUnits(tc.input)
+		got, ok := market.ParseUnits(tc.input)
 		if !ok || got != tc.want {
-			t.Errorf("parsePriceUnits(%q) = (%d, %t), want (%d, true)", tc.input, got, ok, tc.want)
+			t.Errorf("market.ParseUnits(%q) = (%d, %t), want (%d, true)", tc.input, got, ok, tc.want)
 		}
 	}
 
@@ -163,8 +164,8 @@ func TestParsePriceUnitsAndFormatting(t *testing.T) {
 		"1e2", "42949672.96", "999999999999",
 	}
 	for _, input := range invalid {
-		if got, ok := parsePriceUnits(input); ok {
-			t.Errorf("parsePriceUnits(%q) unexpectedly accepted -> %d", input, got)
+		if got, ok := market.ParseUnits(input); ok {
+			t.Errorf("market.ParseUnits(%q) unexpectedly accepted -> %d", input, got)
 		}
 	}
 

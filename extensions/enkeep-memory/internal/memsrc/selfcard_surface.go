@@ -457,7 +457,8 @@ func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBas
 		}
 	}
 	limit := min(max(p.Limit, 1), MaxLimit)
-	res := Result{Entries: []Entry{}, Tagged: true, StandingBytes: Core15TotalBudgetBytes}
+	effectiveUnified := p.UnifiedLine || NormalizeStandingProfile(p.StandingProfile) == StandingProfileApplicability
+	res := Result{Entries: make([]Entry, 0, min(limit, 64)), Tagged: true, StandingBytes: Core15TotalBudgetBytes}
 
 	selfCardItems := make([]item, 0, len(selfCardSurface.Entries))
 	selfCardIDs := make(map[string]bool, len(selfCardSurface.Entries))
@@ -470,6 +471,7 @@ func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBas
 	sort.Slice(selfCardItems, func(i, j int) bool { return before(selfCardItems[i].key(), selfCardItems[j].key()) })
 
 	size := 64
+	emittedKeys := make([]key, 0, min(limit, 64))
 	emit := func(x Entry, k key) bool {
 		if hub {
 			x.Subjects = Core15WeldSubjects(x.Subjects)
@@ -478,17 +480,14 @@ func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBas
 			res.HasMore = true
 			return false
 		}
-		b, _ := json.Marshal(x)
-		if size+len(b)+1 > MaxBytes && len(res.Entries) > 0 {
+		entryLen := exactEntryJSONLen(x)
+		if size+entryLen+1 > MaxBytes && len(res.Entries) > 0 {
 			res.HasMore = true
 			return false
 		}
-		size += len(b) + 1
+		size += entryLen + 1
 		res.Entries = append(res.Entries, x)
-		kb, _ := json.Marshal(k)
-		if a := base64.RawURLEncoding.EncodeToString(kb); len(a) <= MaxAfter {
-			res.After = a
-		}
+		emittedKeys = append(emittedKeys, k)
 		return true
 	}
 
@@ -501,16 +500,26 @@ func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBas
 
 	var wireState *wirePoolState
 	if wireOpts != nil {
+		buildWire := func() *wirePoolState {
+			effWire := *wireOpts
+			wSrc, wCleanup := withScopedReadCachesForMode(st, detachScopedCachesForBackground(st, effWire.Source), true)
+			defer wCleanup()
+			effWire.Source = wSrc
+			return buildSelfCardWirePoolState(st, selfCardItems, base.items, view.baseEnd, skipBase, effWire)
+		}
 		if selfCardWireKey != "" {
 			ck := selfCardWireCacheKey{selfCardHash: selfCardSurfaceFingerprint(selfCardSurface), wireAppKey: selfCardWireKey}
-			wireState = view.getOrBuildSelfCardWireState(ck, func() *wirePoolState {
-				return buildSelfCardWirePoolState(st, selfCardItems, base.items, view.baseEnd, skipBase, *wireOpts)
-			})
+			var err error
+			wireState, err = view.getOrBuildSelfCardWireStateCtx(ctx, ck, buildWire)
+			if err != nil {
+				return Result{}, Counts{}, err
+			}
 		} else {
-			wireState = buildSelfCardWirePoolState(st, selfCardItems, base.items, view.baseEnd, skipBase, *wireOpts)
+			wireState = buildWire()
 		}
 	}
 
+	renderCtx := newPageRenderCtx(base)
 	if from == nil || from.S {
 		startStand := 0
 		if from != nil {
@@ -523,10 +532,10 @@ func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBas
 				}
 			}
 			it := selfCardItems[i]
-			ent := entryOf(st, it)
+			ent := entryOfWithCtx(st, it, &renderCtx)
 			if wireState != nil {
 				var keep bool
-				ent, keep = applyWirePoolState(ent, wireState, p.UnifiedLine)
+				ent, keep = applyWirePoolState(ent, wireState, effectiveUnified)
 				if !keep {
 					continue
 				}
@@ -545,10 +554,10 @@ func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBas
 			if skipBase(ci.id()) {
 				continue
 			}
-			ent := entryOfCompact(st, ci)
+			ent := entryOfCompactWithCtx(st, ci, &renderCtx)
 			if wireState != nil {
 				var keep bool
-				ent, keep = applyWirePoolState(ent, wireState, p.UnifiedLine)
+				ent, keep = applyWirePoolStateAt(ent, wireState, i, effectiveUnified)
 				if !keep {
 					continue
 				}
@@ -569,10 +578,10 @@ func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBas
 			if skipBase(ci.id()) {
 				continue
 			}
-			ent := entryOfCompact(st, ci)
+			ent := entryOfCompactWithCtx(st, ci, &renderCtx)
 			if wireState != nil {
 				var keep bool
-				ent, keep = applyWirePoolState(ent, wireState, p.UnifiedLine)
+				ent, keep = applyWirePoolStateAt(ent, wireState, i, effectiveUnified)
 				if !keep {
 					continue
 				}
@@ -585,6 +594,14 @@ func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBas
 done:
 	if !res.HasMore {
 		res.After = ""
+	} else {
+		for i := len(emittedKeys) - 1; i >= 0; i-- {
+			kb, _ := json.Marshal(emittedKeys[i])
+			if a := base64.RawURLEncoding.EncodeToString(kb); len(a) <= MaxAfter {
+				res.After = a
+				break
+			}
+		}
 	}
 
 	var n Counts

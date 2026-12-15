@@ -1304,7 +1304,10 @@ func TestOverviewPrincipleV2SynthesisReusesNonS6UserQuoteFilter(t *testing.T) {
 	if res.Err != nil {
 		t.Fatalf("ShadowWeeklyPrincipleV2: %v", res.Err)
 	}
-	if res.Run.Counts["synth_filtered_non_user_quote"] < 2 {
+	// bad-bot and bad-mem (S6) are now rejected upstream by the unified isUserQuote
+	// filter in candidates(), while bad-seed is filtered by filterNonS6UserQuoteCandidates
+	// before synth_v2. All three polluted candidates must be absent from synthTexts.
+	if res.Run.Counts["synth_filtered_non_user_quote"] < 1 {
 		t.Fatalf("expected non-user-quote candidates filtered before synth_v2, counts=%v", res.Run.Counts)
 	}
 	for _, txt := range synthTexts {

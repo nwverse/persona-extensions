@@ -13,6 +13,8 @@ import (
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
+
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
 )
 
 const (
@@ -71,17 +73,17 @@ func (s *publicStoreService) fetchRichStorePage(ctx context.Context, appID uint3
 		return out
 	}
 	language = storePageLanguage(language)
-	epoch := s.disk.generation()
+	epoch := s.disk.Generation()
 	app := appIDText(appID)
 	var reads sync.WaitGroup
 	reads.Go(func() {
 		supplement, cancel := context.WithTimeout(ctx, detailSupplementBudget)
 		defer cancel()
-		out.Reviews = s.reviews.read(supplement, language+"/"+app, richReviewsTTL, refresh, func(ctx context.Context) (*storeReviewSummary, problem) {
+		out.Reviews = s.reviews.Read(supplement, language+"/"+app, richReviewsTTL, refresh, func(ctx context.Context) (*storeReviewSummary, problem) {
 			return s.loadStoreReviews(ctx, appID, language)
 		})
 	})
-	out.Detail = s.richDetails.read(ctx, country+"/"+language+"/"+app, publicStoreDetailTTL, refresh, func(ctx context.Context) (*richStoreDetail, problem) {
+	out.Detail = s.richDetails.Read(ctx, country+"/"+language+"/"+app, publicStoreDetailTTL, refresh, func(ctx context.Context) (*richStoreDetail, problem) {
 		return s.loadRichStoreDetail(ctx, appID, country, language)
 	})
 	if s.images != nil && out.Detail.Data != nil {
@@ -388,11 +390,11 @@ func (s *publicStoreService) storePrice(p *storePriceOverview, country string) (
 	price := &storePrice{
 		Currency:        normalizeCurrency(p.Currency, country),
 		Final:           *p.Final,
-		DiscountPercent: clampDiscount(p.Discount),
+		DiscountPercent: market.ClampDiscount(p.Discount),
 		FinalFormatted:  s.client.text(p.FinalFormatted),
 	}
 	if price.DiscountPercent == 0 {
-		price.DiscountPercent = computeDiscountPercent(p.Initial, price.Final)
+		price.DiscountPercent = market.DiscountPercent(p.Initial, price.Final)
 	}
 	if price.FinalFormatted == "" {
 		price.FinalFormatted = formatCurrencyAmount(price.Currency, price.Final)
@@ -432,9 +434,9 @@ func (s *publicStoreService) fetchRegionalPrices(ctx context.Context, appID uint
 	})
 	out := make([]regionalPriceReading, len(results))
 	for i, result := range results {
-		quote := result.value
-		if result.issue != "" {
-			quote.Issue = result.issue
+		quote := result.Value
+		if result.Issue != "" {
+			quote.Issue = result.Issue
 		}
 		out[i] = regionalPriceReading{countries[i], quote}
 	}
@@ -446,7 +448,7 @@ func (s *publicStoreService) fetchRegionalPrice(ctx context.Context, appID uint3
 		return reading[storeRegionalPrice]{Issue: problemBadCall}
 	}
 	key := country + "/" + language + "/" + appIDText(appID)
-	return s.regionalPrices.read(ctx, key, regionalPricesTTL, refresh, func(ctx context.Context) (*storeRegionalPrice, problem) {
+	return s.regionalPrices.Read(ctx, key, regionalPricesTTL, refresh, func(ctx context.Context) (*storeRegionalPrice, problem) {
 		ctx, cancel := context.WithTimeout(ctx, publicStoreTimeout)
 		defer cancel()
 		return s.loadRegionalPrice(ctx, appID, country, language)

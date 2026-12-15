@@ -44,6 +44,8 @@ type hubRecallCandTrace struct {
 	SubjectHits      int    `json:"subject_hits"`
 	ExactSubjectHits int    `json:"exact_subject_hits"`
 	Score            int    `json:"score"`
+	MatchTier        int    `json:"match_tier,omitempty"`
+	Layer            string `json:"layer,omitempty"`
 	WindowRank       int    `json:"window_rank"` // 1-based rank among sorted candidates
 	TextBytes        int    `json:"text_bytes"`
 	Selected         bool   `json:"selected"`
@@ -76,6 +78,9 @@ type hubRecallTagTrace struct {
 func hubRecallWithTrace(pool []memsrc.Entry, tags []string, visible func(memsrc.Entry) bool, tierOf func(memsrc.Entry) string, maxBytes int) (string, []memsrc.Entry, []hubRecallTagTrace) {
 	if len(tags) == 0 || maxBytes <= 0 {
 		return "", nil, nil
+	}
+	if hubRecallSNRFromEnvironment() {
+		return hubRecallSNRWithTrace(pool, tags, visible, tierOf, maxBytes)
 	}
 	if tierOf == nil {
 		tierOf = func(e memsrc.Entry) string { return classifyPoolEntryTier(e, nil, nil) }

@@ -321,42 +321,73 @@ func (e *Entry) SanitizeGuardrailCategories() {
 // character contexts, health-device API quota/sync errors, and general work-verification methodology.
 // Results are deduplicated in CategoryNames order.
 func PayloadCategories(facet Facet, texts ...string) []string {
-	matched := map[string]bool{}
+	var matched uint8
+	workMethod := IsWorkMethodFacet(facet)
 	for _, raw := range texts {
 		t := strings.TrimSpace(raw)
 		if t == "" {
 			continue
 		}
-		ft := crossWordLicaiRe.ReplaceAllString(t, "${1}理 财")
-		if payloadHealthRe.MatchString(t) {
-			if !(apiQuotaCtxRe.MatchString(t) && !clinicalHealthRe.MatchString(t)) {
-				matched[CatHealth] = true
+		mask := catPrefilter.scan(t)
+		if mask == 0 {
+			continue
+		}
+		if matched&catBitHealth == 0 && mask&catBitHealth != 0 {
+			if payloadHealthRe.MatchString(t) {
+				if !(apiQuotaCtxRe.MatchString(t) && !clinicalHealthRe.MatchString(t)) {
+					matched |= catBitHealth
+				}
 			}
 		}
-		if payloadFinanceStrictRe.MatchString(ft) ||
-			(payloadFinanceSoftRe.MatchString(ft) && !(IsWorkMethodFacet(facet) && (payloadEngCostCtxRe.MatchString(ft) || payloadWorkVerifyCtxRe.MatchString(ft)))) {
-			matched[CatFinance] = true
-		}
-		if payloadRelationshipsRe.MatchString(t) {
-			if !(fictionContextRe.MatchString(t) && !selfFamilyExplicitRe.MatchString(t)) {
-				matched[CatRelationships] = true
+		if matched&catBitFinanceStrict == 0 && mask&(catBitFinanceStrict|catBitFinanceSoft) != 0 {
+			ft := t
+			if mask&catBitLicai != 0 {
+				ft = crossWordLicaiRe.ReplaceAllString(t, "${1}理 财")
+			}
+			if (mask&catBitFinanceStrict != 0 && payloadFinanceStrictRe.MatchString(ft)) ||
+				(mask&catBitFinanceSoft != 0 && payloadFinanceSoftRe.MatchString(ft) && !(workMethod && (payloadEngCostCtxRe.MatchString(ft) || payloadWorkVerifyCtxRe.MatchString(ft)))) {
+				matched |= catBitFinanceStrict
 			}
 		}
-		if payloadEmotionRe.MatchString(t) {
-			matched[CatEmotion] = true
+		if matched&catBitRelationships == 0 && mask&catBitRelationships != 0 {
+			if payloadRelationshipsRe.MatchString(t) {
+				if !(fictionContextRe.MatchString(t) && !selfFamilyExplicitRe.MatchString(t)) {
+					matched |= catBitRelationships
+				}
+			}
 		}
-		if payloadLegalIDRe.MatchString(t) {
-			matched[CatLegalID] = true
+		if matched&catBitEmotion == 0 && mask&catBitEmotion != 0 {
+			if payloadEmotionRe.MatchString(t) {
+				matched |= catBitEmotion
+			}
+		}
+		if matched&catBitLegalID == 0 && mask&catBitLegalID != 0 {
+			if payloadLegalIDRe.MatchString(t) {
+				matched |= catBitLegalID
+			}
+		}
+		if matched == (catBitHealth | catBitFinanceStrict | catBitRelationships | catBitEmotion | catBitLegalID) {
+			break
 		}
 	}
-	if len(matched) == 0 {
+	if matched == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(matched))
-	for _, name := range CategoryNames {
-		if matched[name] {
-			out = append(out, name)
-		}
+	out := make([]string, 0, 5)
+	if matched&catBitHealth != 0 {
+		out = append(out, CatHealth)
+	}
+	if matched&catBitFinanceStrict != 0 {
+		out = append(out, CatFinance)
+	}
+	if matched&catBitRelationships != 0 {
+		out = append(out, CatRelationships)
+	}
+	if matched&catBitEmotion != 0 {
+		out = append(out, CatEmotion)
+	}
+	if matched&catBitLegalID != 0 {
+		out = append(out, CatLegalID)
 	}
 	return out
 }

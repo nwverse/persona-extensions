@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -83,9 +84,20 @@ func RefreshWithOptions(st *store.State, s *State, now time.Time, opts RefreshOp
 					To:         Retired,
 					HardBefore: p.Hard,
 					HardAfter:  p.Hard,
-					Reason:     "evidence_gone_needs_review",
+					Reason:     hardGoneAuditReason(st, p),
 				}))
 			}
+		case p.HardSource != HardSourceNone && GoneByUser(st, p):
+			log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+				Layer:      "overview",
+				ID:         p.ID,
+				Op:         "hard_guard_blocked",
+				From:       p.Lifecycle,
+				To:         Retired,
+				HardBefore: p.Hard,
+				HardAfter:  p.Hard,
+				Reason:     "evidence_user_deleted_needs_review",
+			}))
 		case p.Used() && p.Gate != "":
 			if p.HardSource == HardSourceNone {
 				p.Withdrawn, p.Lifecycle, p.Reason = p.Lifecycle, Candidate, "evidence withdrawn: "+p.Gate
@@ -106,7 +118,9 @@ func RefreshWithOptions(st *store.State, s *State, now time.Time, opts RefreshOp
 		s.Refreshed = stamp(now)
 	}
 	if sx != nil || claimsMode != curate.ClaimsReadOff {
-		effClaims, claimsSrc := loadOverviewClaimsSource(st, opts.StateDir, claimsMode, opts.Logf)
+		lookupCache := store.NewEntryLookupCache(st)
+		defer lookupCache.Close()
+		effClaims, claimsSrc := loadOverviewClaimsSourceWithLookup(st, opts.StateDir, claimsMode, opts.Logf, lookupCache.Func())
 		if sx != nil || effClaims != curate.ClaimsReadOff {
 			snap := shadowSnapshotWithClaims(st, s, startUsed, sx, "overview_refresh", "", stamp(now), "", mode, effClaims, claimsSrc)
 			if err := writeOverviewShadow(opts.StateDir, snap, true); err != nil && opts.Logf != nil {
@@ -125,7 +139,15 @@ func RefreshWithOptions(st *store.State, s *State, now time.Time, opts RefreshOp
 // counter-example review does that) and get no suggestion.
 func refreshScoped(st *store.State, s *State, now time.Time, opts RefreshOptions) bool {
 	r := &Runner{StateDir: opts.StateDir, Logf: opts.Logf, ApplicabilityMerge: ApplicabilityMergeOn, ClaimsRead: opts.ClaimsRead}
-	claimsMode, claimsSrc := loadOverviewClaimsSource(st, opts.StateDir, r.claimsReadMode(), opts.Logf)
+	claimsMode := r.claimsReadMode()
+	var lookupCache *store.EntryLookupCache
+	if claimsMode != curate.ClaimsReadOff {
+		lookupCache = store.NewEntryLookupCache(st)
+		defer lookupCache.Close()
+	}
+	// Func is nil-safe, so the off path does not allocate a pass-scoped
+	// cold-entry cache; loading stops before a claims source needs the lookup.
+	claimsMode, claimsSrc := loadOverviewClaimsSourceWithLookup(st, opts.StateDir, claimsMode, opts.Logf, lookupCache.Func())
 	var startUsed map[string]bool
 	if claimsMode != curate.ClaimsReadOff {
 		startUsed = usedSet(s)
@@ -163,9 +185,20 @@ func refreshScoped(st *store.State, s *State, now time.Time, opts RefreshOptions
 						To:         Retired,
 						HardBefore: p.Hard,
 						HardAfter:  p.Hard,
-						Reason:     "evidence_gone_needs_review",
+						Reason:     hardGoneAuditReason(st, p),
 					}))
 				}
+			case p.HardSource != HardSourceNone && GoneByUser(st, p):
+				log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+					Layer:      "overview",
+					ID:         p.ID,
+					Op:         "hard_guard_blocked",
+					From:       p.Lifecycle,
+					To:         Retired,
+					HardBefore: p.Hard,
+					HardAfter:  p.Hard,
+					Reason:     "evidence_user_deleted_needs_review",
+				}))
 			case p.Used() && p.Gate != "":
 				if p.HardSource == HardSourceNone {
 					p.Withdrawn, p.Lifecycle, p.Reason = p.Lifecycle, Candidate, "evidence withdrawn: "+p.Gate
@@ -210,9 +243,20 @@ func refreshScoped(st *store.State, s *State, now time.Time, opts RefreshOptions
 						To:         Retired,
 						HardBefore: p.Hard,
 						HardAfter:  p.Hard,
-						Reason:     "evidence_gone_needs_review",
+						Reason:     hardGoneAuditReason(st, p),
 					}))
 				}
+			} else if p.HardSource != HardSourceNone && GoneByUser(st, p) {
+				log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+					Layer:      "overview",
+					ID:         p.ID,
+					Op:         "hard_guard_blocked",
+					From:       p.Lifecycle,
+					To:         Retired,
+					HardBefore: p.Hard,
+					HardAfter:  p.Hard,
+					Reason:     "evidence_user_deleted_needs_review",
+				}))
 			}
 		}
 		if !samePattern(&before, p) {
@@ -245,6 +289,54 @@ func gone(st *store.State, p *Pattern) bool {
 		}
 	}
 	return true
+}
+
+// entryUserRemoved reports whether e was explicitly marked wrong or deleted by the user:
+//   - its latest user verdict has By == "user" && Mark == "wrong"; or
+//   - e.Deleted is true and st.Tombstones records a matching user tombstone.
+//
+// Non-user deletions (e.g. Deleted without a user tombstone, missing entries, or model/assistant
+// verdicts) return false so automatic cleanups are never misclassified as explicit user removal.
+func entryUserRemoved(st *store.State, e *entry.Entry) bool {
+	if st == nil || e == nil {
+		return false
+	}
+	for i := len(e.Verdicts) - 1; i >= 0; i-- {
+		if e.Verdicts[i].By == "user" {
+			if e.Verdicts[i].Mark == "wrong" {
+				return true
+			}
+			break
+		}
+	}
+	if e.Deleted {
+		key := norm.Q(e.Person + e.Text)
+		return slices.ContainsFunc(st.Tombstones, func(t entry.Tombstone) bool {
+			return t.Facet == e.Facet && t.Key == key
+		})
+	}
+	return false
+}
+
+// GoneByUser reports whether every evidence entry backing p was explicitly marked wrong
+// or deleted by the user (with a matching tombstone in st.Tombstones).
+func GoneByUser(st *store.State, p *Pattern) bool {
+	if st == nil || p == nil || len(p.EvidenceIDs) == 0 {
+		return false
+	}
+	for _, id := range p.EvidenceIDs {
+		if !entryUserRemoved(st, st.Entries[id]) {
+			return false
+		}
+	}
+	return true
+}
+
+func hardGoneAuditReason(st *store.State, p *Pattern) string {
+	if GoneByUser(st, p) {
+		return "evidence_user_deleted_needs_review"
+	}
+	return "evidence_gone_needs_review"
 }
 
 // samePattern compares what Refresh may change.

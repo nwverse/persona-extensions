@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/relay"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/sources"
 )
 
 // Item kinds of the hub's session items (hubapi.Item.Kind).
@@ -30,11 +31,15 @@ const (
 // words before them, for context).
 type session struct {
 	hubapi.Session
-	Ref    string // "agents/<machine>/<session>"
-	Source string // S1 for the assistant's own session, S3 for other agents
-	Items  []hubapi.Item
-	start  time.Time
-	end    time.Time
+	Ref                string             // "agents/<machine>/<session>"
+	Source             string             // S1 for the assistant's own session, S3 for other agents
+	SessionClass       entry.SessionClass // structural session class for S3 agent sessions
+	SessionClassReason string
+	FirstMsgOrigin     string
+	FirstMsgRelay      string
+	Items              []hubapi.Item
+	start              time.Time
+	end                time.Time
 }
 
 func (s *session) inDay(it hubapi.Item) bool { return !it.At.Before(s.start) && it.At.Before(s.end) }
@@ -162,6 +167,13 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 			}
 			ss := &session{Session: s, Ref: ref, Source: src, Items: items, start: g.Start, end: g.End}
 			sort.SliceStable(ss.Items, func(i, j int) bool { return ss.Items[i].Seq < ss.Items[j].Seq })
+			if !s.Assistant {
+				det := sources.ClassifyAgentSessionDetailed(s, ss.Items)
+				ss.SessionClass = det.Class
+				ss.SessionClassReason = det.Reason
+				ss.FirstMsgOrigin = det.FirstMsgOrigin
+				ss.FirstMsgRelay = det.FirstMsgRelay
+			}
 			g.Sessions = append(g.Sessions, ss)
 			last := sd.Read[ref].Seq
 			for _, it := range items {
@@ -212,15 +224,17 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 
 // msg is one message of the user's: a session's user text, or an answer on a card.
 type msg struct {
-	Source  string
-	Ref     string
-	Session string // the session's ref, for "in different sessions"
-	Seq     int
-	At      time.Time
-	Text    string
-	Prior   string // the AI's line before it, or the card's question
-	Card    bool
-	Relayed bool // the user's words relayed in a task prompt, verified by the hub's ledger
+	Source       string
+	Ref          string
+	Session      string // the session's ref, for "in different sessions"
+	Seq          int
+	At           time.Time
+	Text         string
+	Prior        string // the AI's line before it, or the card's question
+	Card         bool
+	Relayed      bool // the user's words relayed in a task prompt, verified by the hub's ledger
+	SessionClass entry.SessionClass
+	Authority    entry.SpeakerAuthority
 }
 
 // userMsgs lists the day's messages by the user. Texts the hub marks as not the user's (injected, relayed,
@@ -240,6 +254,7 @@ func (g *gathered) userMsgs() []msg {
 	var claims []claim
 	for _, s := range g.Sessions {
 		prior := ""
+		autoSession := s.ByPersona || s.SessionClass == entry.SessionDispatchedTask || s.SessionClass == entry.SessionScheduled
 		for _, it := range s.Items {
 			switch it.Kind {
 			case kAgent:
@@ -248,8 +263,9 @@ func (g *gathered) userMsgs() []msg {
 				if !s.inDay(it) || strings.TrimSpace(it.Text) == "" {
 					continue
 				}
-				if s.ByPersona || relay.Classify(it.Text) != relay.None {
-					if s.ByPersona || relay.Classify(it.Text) == relay.Persona {
+				rc := relay.Classify(it.Text)
+				if autoSession || rc != relay.None {
+					if s.ByPersona || s.SessionClass == entry.SessionDispatchedTask || rc == relay.Persona {
 						for _, q := range relay.Quotes(it.Text) {
 							claims = append(claims, claim{s, it, cut(prior, 300), q})
 						}
@@ -260,7 +276,16 @@ func (g *gathered) userMsgs() []msg {
 				if own == "" {
 					continue
 				}
-				out = append(out, msg{Source: s.Source, Ref: s.Ref, Session: s.Ref, Seq: it.Seq, At: it.At, Text: own, Prior: cut(prior, 300)})
+				out = append(out, msg{
+					Source:       s.Source,
+					Ref:          s.Ref,
+					Session:      s.Ref,
+					Seq:          it.Seq,
+					At:           it.At,
+					Text:         own,
+					Prior:        cut(prior, 300),
+					SessionClass: s.SessionClass,
+				})
 			}
 		}
 	}
@@ -280,7 +305,18 @@ func (g *gathered) userMsgs() []msg {
 		}
 		for _, c := range claims {
 			if has(g.Ledger, c.q) && !has(ownTexts, c.q) {
-				out = append(out, msg{Source: c.s.Source, Ref: c.s.Ref, Session: c.s.Ref, Seq: c.it.Seq, At: c.it.At, Text: c.q, Prior: c.prior, Relayed: true})
+				out = append(out, msg{
+					Source:       c.s.Source,
+					Ref:          c.s.Ref,
+					Session:      c.s.Ref,
+					Seq:          c.it.Seq,
+					At:           c.it.At,
+					Text:         c.q,
+					Prior:        c.prior,
+					Relayed:      true,
+					SessionClass: c.s.SessionClass,
+					Authority:    entry.AuthAutomatedDispatch,
+				})
 				ownTexts = append(ownTexts, c.q)
 			}
 		}

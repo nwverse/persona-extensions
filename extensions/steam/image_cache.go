@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/cache"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -17,13 +18,13 @@ func (p *imageProxy) serve(ctx context.Context, ref string) (*wire.UIImage, erro
 		return nil, invalid("Invalid Steam image reference.")
 	}
 	key := candidates.cacheKey(candidates.urls[0])
-	name := keyedCacheName(imageCacheDir, key)
+	name := cache.KeyedName(imageCacheDir, key)
 	p.mu.Lock()
 	p.syncLocked()
 	if entry, ok := p.cachedLocked(key); ok && candidates.epoch == p.epoch {
 		p.refreshImageLocked(key, candidates, entry)
 		p.mu.Unlock()
-		p.disk.touch(name, candidates.epoch)
+		p.disk.Touch(name, candidates.epoch)
 		return p.imageAnswer(entry)
 	}
 	if flight := p.inFlight[key]; flight != nil {
@@ -86,7 +87,7 @@ func (p *imageProxy) refreshImageLocked(key string, candidates imageCandidates, 
 		return
 	}
 	flight := &imageFlight{done: make(chan struct{})}
-	if p.work.start(func(ctx context.Context) {
+	if p.work.jobs().Start(func(ctx context.Context) {
 		entry, updatedKey := p.fetchImage(ctx, candidates)
 		if entry.miss == nil {
 			p.saveImage(updatedKey, candidates.epoch, entry)
@@ -109,19 +110,19 @@ func (p *imageProxy) refreshImageLocked(key string, candidates imageCandidates, 
 }
 
 func (p *imageProxy) readDiskImage(name string, epoch uint64) cachedImage {
-	raw := p.disk.read(name, epoch)
+	raw := p.disk.Read(name, epoch)
 	if len(raw) <= 8 {
 		return cachedImage{}
 	}
 	at := time.Unix(0, int64(binary.BigEndian.Uint64(raw)))
 	entry := cachedImage{fetchedAt: at}
 	if !p.imageUsable(entry) {
-		p.disk.remove(name, epoch)
+		p.disk.Remove(name, epoch)
 		return cachedImage{}
 	}
 	checked, err := wire.CheckImage(ext.Image("", raw[8:], 0))
 	if err != nil {
-		p.disk.remove(name, epoch)
+		p.disk.Remove(name, epoch)
 		return cachedImage{}
 	}
 	entry.data, entry.mime = checked.Data, checked.Mime
@@ -149,7 +150,7 @@ func (p *imageProxy) saveImage(key string, epoch uint64, entry cachedImage) {
 		raw := make([]byte, 8, 8+len(entry.data))
 		binary.BigEndian.PutUint64(raw, uint64(entry.fetchedAt.UnixNano()))
 		raw = append(raw, entry.data...)
-		p.disk.write(keyedCacheName(imageCacheDir, key), epoch, raw)
+		p.disk.Write(cache.KeyedName(imageCacheDir, key), epoch, raw)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()

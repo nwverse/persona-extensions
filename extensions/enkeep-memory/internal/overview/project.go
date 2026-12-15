@@ -51,19 +51,13 @@ type evid struct {
 }
 
 // isUserQuote reports whether ev carries a usable quote by the user themselves (never reported speech, another person,
-// or an assistant/bot turn). Unresolved Who ("") is accepted for legacy/test fixtures unless Role marks it non-user.
+// an assistant/bot turn, S6 assistant note, or automated/dispatched/scheduled session). Unresolved Who ("") is accepted
+// for legacy/test fixtures unless excluded by entry.IsExcludedOwnerQuoteAllowSeed.
 func isUserQuote(st *store.State, ev entry.Evidence) bool {
-	if strings.TrimSpace(st.QuoteOf(ev)) == "" || ev.Reported {
+	if strings.TrimSpace(st.QuoteOf(ev)) == "" {
 		return false
 	}
-	if ev.Who != "" && ev.Who != entry.WhoSelf {
-		return false
-	}
-	switch ev.Role {
-	case "assistant", "agent_draft", "bot":
-		return false
-	}
-	return true
+	return !entry.IsExcludedOwnerQuoteAllowSeed(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault)
 }
 
 // contractHardCue mirrors entry.hardCue for cross-entry L1 contract hard-rule detection.
@@ -352,7 +346,7 @@ func contractHard(st *store.State, ids []string, cutoff string) (hard bool, viol
 			if ev.Day == "" || (cutoff != "" && ev.Day >= cutoff) {
 				continue
 			}
-			if ev.Who != entry.WhoSelf || ev.Reported {
+			if ev.Who != entry.WhoSelf || entry.IsExcludedOwnerQuoteAllowSeed(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				continue
 			}
 			if isCorr {

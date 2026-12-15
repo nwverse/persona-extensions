@@ -237,7 +237,7 @@ func TestReviewBundleHonoursPromoteMode(t *testing.T) {
 // as compileStanding chose it; in shadow mode the ledger never marks it hot, so it stays a plain candidate.
 func TestHubPageCarriesHotSlotRule(t *testing.T) {
 	st, ls := pr7Fixture()
-	standing := func(mode string, hub bool) map[string]bool {
+	standing := func(mode string, hub bool) map[string]memsrc.Entry {
 		extras := []memsrc.Extra{{LedgerItems: ls.ExportResidentWithPolicy(st, "", ledgerPolicyFor(mode))}}
 		p := memsrc.Params{Contribution: memorySourceID, Limit: memsrc.MaxLimit, ResidentBytes: 4096}
 		page := memsrc.PageWith
@@ -248,19 +248,34 @@ func TestHubPageCarriesHotSlotRule(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out := map[string]bool{}
+		out := map[string]memsrc.Entry{}
 		for _, e := range res.Entries {
 			if e.Standing {
-				out[e.ID] = true
+				out[e.ID] = e
 			}
 		}
 		return out
 	}
 	for _, hub := range []bool{false, true} {
-		if got := standing("active", hub); !got["lr-hot"] || !got["lr-scheme-a"] || got["lr-legacy"] {
-			t.Fatalf("active (hub=%v) standing = %v; want lr-hot and lr-scheme-a, never lr-legacy", hub, got)
+		got := standing("active", hub)
+		if _, ok := got["lr-hot"]; !ok {
+			t.Fatalf("active (hub=%v) standing lacks lr-hot: %v", hub, got)
 		}
-		if got := standing("shadow", hub); got["lr-hot"] || got["lr-scheme-a"] || got["lr-legacy"] {
+		if _, ok := got["lr-scheme-a"]; !ok {
+			t.Fatalf("active (hub=%v) standing lacks lr-scheme-a: %v", hub, got)
+		}
+		if _, ok := got["lr-legacy"]; ok {
+			t.Fatalf("active (hub=%v) standing must never carry lr-legacy: %v", hub, got)
+		}
+		for id, e := range got {
+			if e.Status != "active" {
+				t.Errorf("active (hub=%v) standing %s has wire status %q, want active", hub, id, e.Status)
+			}
+		}
+		if e := got["lr-hot"]; e.Status != "active" {
+			t.Fatalf("active (hub=%v) proposed hot-slot rule status = %q, want active", hub, e.Status)
+		}
+		if got := standing("shadow", hub); got["lr-hot"].ID != "" || got["lr-scheme-a"].ID != "" || got["lr-legacy"].ID != "" {
 			t.Fatalf("shadow (hub=%v) standing = %v; want none of the automatic rules", hub, got)
 		}
 	}

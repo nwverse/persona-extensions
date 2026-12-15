@@ -2,13 +2,13 @@
   "manifest_version": 1,
   "id": "steam",
   "name": "Steam",
-  "version": "0.3.42",
+  "version": "0.3.43",
   "icon": "assets/icon.png",
   "description": "Research Steam Store games, check public wishlist prices, and set local price targets. Add a personal Steam Web API key for read-only access to your library, recent playtime, achievements, and optional Friends Radar and gaming profile memory.",
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/blob/main/docs/extensions/steam.md",
   "tags": ["Steam", "游戏", "成就", "愿望单"],
-  "engines": {"persona": ">=202612041932", "plugin_protocol": 1},
+  "engines": {"persona": ">=202612130046", "plugin_protocol": 1},
   "runtime": {
     "command": {
       "linux-amd64": "bin/steam-linux-amd64",
@@ -18,14 +18,19 @@
     }
   },
   "activation_events": ["on_startup"],
+  "conversation_scopes": [
+    {"id": "collection", "ui": ["steam"], "prompts": ["steam-collection-discuss"], "operations": ["read", "propose_update"]},
+    {"id": "guide", "ui": ["steam"], "prompts": ["steam-guide-discuss"], "operations": ["read", "propose_update"]}
+  ],
   "off_by_default": ["skills/steam-game-discovery", "skills/steam-game-guide"],
   "contributes": {
     "connectors": [{
       "id": "steam",
       "name": "Steam",
-      "capabilities": ["status", "tools", "events", "inbox", "fallback"],
+      "capabilities": ["status", "tools", "actions", "events", "inbox", "fallback"],
       "hosts": ["store.steampowered.com", "steamcommunity.com"],
       "agent_tools": ["steam_*"],
+      "confirm_always": ["steam_workspace_apply"],
       "kinds": ["wishlist_price", "wishlist_giveaway", "wishlist_release", "wishlist_demo", "wishlist_sale_roundup"]
     }],
     "memory_sources": [{
@@ -108,10 +113,22 @@
     ],
     "prompts": [
       {
+        "id": "steam-collection-discuss",
+        "kind": "quick",
+        "title": "讨论这份 Steam 游戏清单",
+        "text": "请用 steam_workspace_read 读取当前绑定的清单，结合场景偏好帮我调整候选。只通过 steam_workspace_apply 提议增量变更，等我审批，不改私人备注或全局偏好。没有绑定时请先问我想讨论哪份清单，只给建议。"
+      },
+      {
+        "id": "steam-guide-discuss",
+        "kind": "quick",
+        "title": "讨论这份 Steam 攻略与 Wiki",
+        "text": "请用 steam_workspace_read 读取当前绑定攻略的可见内容，遵守剧透边界。只通过 steam_workspace_apply 提议章节或 Wiki 词条增量变更，等我审批，不改私人笔记或进度。没有绑定时请先询问游戏与进度，只给建议。"
+      },
+      {
         "id": "steam-game-recommend",
         "kind": "quick",
         "title": "AI 发现 Steam 商店新游戏",
-        "text": "请用 steam-game-discovery 技能搜索 Steam 商店，结合我的游戏库、游玩历史、评分和愿望单，按类型、心情、预算和平台（含 Steam Deck）推荐 3–5 款游戏，排除已拥有的游戏。偏好不全时，先根据可用的游戏库信息推荐，再请我补充。若调研工具不可用或返回 discovery_disabled，请停止调研，提示我在 Steam 扩展中开启 discovery_tools_enabled 和该技能。"
+        "text": "请用 steam-game-discovery 技能搜索 Steam 商店，结合我的游戏库、游玩历史、评分和愿望单，按类型、心情、预算和平台（含 Steam Deck）推荐 3–5 款游戏，排除已拥有的游戏。偏好不全时，先根据可用的游戏库信息推荐，再请我补充。若当前对话无法使用技能或工具，请停止调研并说明限制。仅在返回 discovery_disabled 时提示我开启 Steam 扩展的 discovery_tools_enabled。"
       },
       {
         "id": "steam-library-recommend",

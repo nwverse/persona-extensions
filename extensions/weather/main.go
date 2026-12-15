@@ -32,6 +32,7 @@ var about = func() (m struct{ ID, Version string }) {
 const (
 	navUI       = "weather"
 	pageUI      = "page"
+	studioUI    = "studio"
 	connectorID = "weather"
 )
 
@@ -40,8 +41,12 @@ func main() { ext.Main(program(newApp())) }
 func program(a *app) ext.Program {
 	return ext.Program{
 		ID: about.ID, Version: about.Version, Manifest: manifest,
-		Init:       a.init,
-		UI:         map[string]ext.Page{navUI: {Render: a.render, Action: a.action}, pageUI: {Render: a.render, Action: a.action}},
+		Init: a.init,
+		UI: map[string]ext.Page{
+			navUI:    {Render: a.render, Action: a.action},
+			pageUI:   {Render: a.render, Action: a.action},
+			studioUI: {Render: a.render, Query: a.studioQuery, BundleAction: a.studioAction},
+		},
 		Namespaces: map[string]ext.Handler{"connector": a.connector},
 	}
 }

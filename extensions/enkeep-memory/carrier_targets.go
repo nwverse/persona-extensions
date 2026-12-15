@@ -288,76 +288,34 @@ func collectActiveCarrierGroups(st, ovSt *store.State, src offlineExitSources) m
 	return out
 }
 
-// newCarrierResolutionLookup prefetches the cold entries that the distinct
-// log groups and their carrier backing IDs can need in one stream, then serves
-// the whole transition pass from hot state, that batch, or a small memo for
-// merge-chain targets. Carrier-shaped IDs never enter the entry lookup.
-func newCarrierResolutionLookup(st, ovSt *store.State, src offlineExitSources, groups []string) func(string) *entry.Entry {
+// newCarrierResolutionLookup returns an on-demand hot+cold entry lookup backed
+// by a shared pass-scoped EntryLookupCache lease (instead of streaming entire
+// cold segments via ColdEntriesByIDSet). Carrier-shaped IDs and hot entries
+// never touch the cold tier, and callers must defer the returned release func.
+func newCarrierResolutionLookup(st *store.State) (func(string) *entry.Entry, func()) {
 	if st == nil {
-		return nil
+		return nil, func() {}
 	}
-	interest := map[string]bool{}
-	add := func(id string) {
-		if id = strings.TrimSpace(id); id != "" && !isCarrierShapedID(id) {
-			interest[id] = true
-		}
-	}
-	addLedgerBacking := func(id string) {
-		if src.Ledger != nil {
-			if r := src.Ledger.Rules[id]; r != nil {
-				for _, eid := range r.BaseEvidenceIDs() {
-					add(eid)
-				}
+	if !st.HasColdStore() {
+		return func(id string) *entry.Entry {
+			id = strings.TrimSpace(id)
+			if id == "" || isCarrierShapedID(id) {
+				return nil
 			}
-		}
+			return st.Entries[id]
+		}, func() {}
 	}
-	addOverviewBacking := func(id string) {
-		if src.Overview == nil || !strings.HasPrefix(id, "ov:") {
-			return
-		}
-		if base, _, ok := parseOverviewCarrierID(id); ok {
-			if p := src.Overview.Patterns[base]; p != nil {
-				for _, eid := range overviewCarrierBackingIDs(p) {
-					add(eid)
-				}
-			}
-		}
-	}
-	hot := func(id string) *entry.Entry { return st.Entries[id] }
-	for _, g := range groups {
-		add(g)
-		addLedgerBacking(g)
-		addOverviewBacking(g)
-		// Resolve the chain against memory-only state first. This finds the
-		// terminal carrier without reading cold backing entries; only that
-		// terminal's backing IDs join the batch.
-		tgt := resolveCarrierTarget(g, st, ovSt, src, hot)
-		if succ := strings.TrimSpace(tgt.mergedInto); succ != "" {
-			add(succ)
-			addLedgerBacking(succ)
-			addOverviewBacking(succ)
-		}
-	}
-	cold := st.ColdEntriesByIDSet(interest)
-	base := store.EntryLookup(st)
-	memo := map[string]*entry.Entry{}
+	lc, release := store.AcquireScopedEntryLookupCache(st)
 	return func(id string) *entry.Entry {
+		id = strings.TrimSpace(id)
+		if id == "" || isCarrierShapedID(id) {
+			return nil
+		}
 		if e := st.Entries[id]; e != nil {
 			return e
 		}
-		if e := cold[id]; e != nil {
-			return e
-		}
-		if interest[id] {
-			return nil
-		}
-		if e, ok := memo[id]; ok {
-			return e
-		}
-		e := base(id)
-		memo[id] = e
-		return e
-	}
+		return lc.Lookup(id)
+	}, release
 }
 
 // resolveCarrierTransitionsAndAliases inspects only the distinct group keys
@@ -390,7 +348,8 @@ func resolveCarrierTransitionsAndAliases(
 		groups = append(groups, g)
 	}
 	sort.Strings(groups)
-	lookup := newCarrierResolutionLookup(st, ovSt, src, groups)
+	lookup, releaseLookup := newCarrierResolutionLookup(st)
+	defer releaseLookup()
 
 	var transitions map[string]exitaudit.CarrierTransition
 	var aliasByTarget map[string]map[string]settle.CorrectionAliasKind

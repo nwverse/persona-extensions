@@ -289,6 +289,11 @@ func TestLegacyDefaultsAndByteIdenticalUnselectedProfile(t *testing.T) {
 }
 
 func TestExitAuditApplicabilityYieldStatsAndCeilingMismatchGuard(t *testing.T) {
+	// The yielded-recall probe this exit audit runs classifies entries with regexps, which the race detector slows
+	// many times over (about 85 s against 5 s); scripts/ci.sh's limits step runs it without -race instead.
+	if raceEnabled {
+		t.Skip("race detector on: checked by scripts/ci.sh's limits step without -race")
+	}
 	memsrc.ClearPagePoolCache()
 	dir := buildLargeApplicabilityAuditFixture(t)
 

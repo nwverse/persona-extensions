@@ -336,7 +336,7 @@ func TestManifestValidationAndDeviceRelaySchema(t *testing.T) {
 	if err := wire.Validate("Manifest", json.RawMessage(manifest)); err != nil {
 		t.Fatalf("packaged manifest failed schema validation: %v", err)
 	}
-	if about.ID != "persona-phone" || about.Version != "0.4.6" {
+	if about.ID != "persona-phone" || about.Version != "0.4.9" {
 		t.Fatalf("unexpected manifest id/version: %+v", about)
 	}
 
@@ -879,7 +879,7 @@ func TestOTPAutoLoginFillAndConsumeRedaction(t *testing.T) {
 		hub.onCall = func(_ context.Context, p wire.DeviceRelayCallParams, payload phoneControlRelayPayload) (wire.DeviceRelayCallResult, error) {
 			switch payload.Op {
 			case phoneControlOpSession:
-				return okCallResult(p, screenSessionResponse{TaskID: "ok"}), nil
+				return okCallResult(p, screenSessionResponse{TaskID: "ok", OverlayControl: overlayControlState{ResumedFromPhone: true}}), nil
 			case phoneControlOpObserve:
 				return okCallResult(p, screenObserveResponse{
 					SnapshotID:   "snap_otp_2",
@@ -907,11 +907,8 @@ func TestOTPAutoLoginFillAndConsumeRedaction(t *testing.T) {
 					"consumed":         true,
 				}), nil
 			case phoneControlOpAction:
-				return okCallResult(p, screenActionResponse{
-					OK:        true,
-					Detail:    "Typed " + rawOTP + " into @e1",
-					UIChanged: true,
-				}), nil
+				t.Error("raw OTP must never reach input_text")
+				return okCallResult(p, screenActionResponse{}), nil
 			default:
 				return okCallResult(p, map[string]any{}), nil
 			}

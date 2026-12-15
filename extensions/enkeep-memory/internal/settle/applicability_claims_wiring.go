@@ -90,6 +90,13 @@ func EntryIsMemberContainer(e *entry.Entry) bool {
 // resolution). Entries beyond claimsMemberMaxDepth from retained roots are
 // preserved so deep chains are never over-pruned.
 func ContractTopEntries(tops []*entry.Entry, lookup func(string) *entry.Entry) []*entry.Entry {
+	return ContractTopEntriesWithHotLookup(tops, lookup, nil)
+}
+
+// ContractTopEntriesWithHotLookup is ContractTopEntries with an optional
+// hot-tier-only lookup paired with MemberSummary.ColdClaims so containers with
+// ready ColdClaims projections never touch cold segment files.
+func ContractTopEntriesWithHotLookup(tops []*entry.Entry, lookup, hotLookup func(string) *entry.Entry) []*entry.Entry {
 	if len(tops) < 2 {
 		return tops
 	}
@@ -116,32 +123,64 @@ func ContractTopEntries(tops []*entry.Entry, lookup func(string) *entry.Entry) [
 		}
 		return uniq
 	}
+	rawCache := make(map[string]*entry.Entry, len(uniq))
 	resolveRaw := func(id string) *entry.Entry {
 		id = strings.TrimSpace(id)
 		if id == "" {
 			return nil
 		}
+		if e, ok := rawCache[id]; ok {
+			return e
+		}
+		var e *entry.Entry
 		if lookup != nil {
-			if e := lookup(id); e != nil {
+			e = lookup(id)
+		}
+		if e == nil {
+			e = topByID[id]
+		}
+		rawCache[id] = e
+		return e
+	}
+	liveCache := make(map[string]*entry.Entry, len(uniq))
+	resolveLive := func(id string) *entry.Entry {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return nil
+		}
+		if e, ok := liveCache[id]; ok {
+			return e
+		}
+		e := resolveRaw(id)
+		var out *entry.Entry
+		if e != nil {
+			if e.Live() {
+				out = e
+			} else if resolved, ok := ResolveEntryMergeChain(e, resolveRaw); ok && resolved != nil && resolved.Live() {
+				out = resolved
+			}
+		}
+		liveCache[id] = out
+		return out
+	}
+	resolveHotRaw := func(id string) *entry.Entry {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return nil
+		}
+		if hotLookup != nil {
+			if e := hotLookup(id); e != nil {
 				return e
 			}
 		}
 		return topByID[id]
 	}
-	resolveLive := func(id string) *entry.Entry {
-		e := resolveRaw(id)
-		if e == nil {
-			return nil
-		}
-		if e.Live() {
-			return e
-		}
-		resolved, ok := ResolveEntryMergeChain(e, resolveRaw)
-		if ok && resolved != nil && resolved.Live() {
-			return resolved
-		}
-		return nil
+
+	type topDescKey struct {
+		id    string
+		depth int
 	}
+	descMemo := map[topDescKey]map[string]bool{}
 
 	desc := make([]map[string]bool, len(uniq))
 	for i, root := range uniq {
@@ -154,15 +193,139 @@ func ContractTopEntries(tops []*entry.Entry, lookup func(string) *entry.Entry) [
 		if rootID != "" {
 			pathVisited[rootID] = true
 		}
-		var walk func(cur *entry.Entry, depth int)
-		walk = func(cur *entry.Entry, depth int) {
+		var walk func(cur *entry.Entry, depth int) (map[string]bool, bool)
+		var walkCold func(cm *entry.ColdClaimMember, depth int, localFound map[string]bool) bool
+		walkLiveChild := func(child *entry.Entry, depth int, localFound map[string]bool) bool {
+			if child == nil {
+				return false
+			}
+			cid := strings.TrimSpace(child.ID)
+			if cid == "" {
+				return false
+			}
+			if pathVisited[cid] {
+				return true
+			}
+			found[cid] = true
+			localFound[cid] = true
+			if EntryIsMemberContainer(child) && depth < claimsMemberMaxDepth {
+				pathVisited[cid] = true
+				subFound, subCycle := walk(child, depth)
+				delete(pathVisited, cid)
+				for sid := range subFound {
+					localFound[sid] = true
+				}
+				return subCycle
+			}
+			return false
+		}
+		walkCold = func(cm *entry.ColdClaimMember, depth int, localFound map[string]bool) bool {
+			if cm == nil || cm.Dead {
+				return false
+			}
+			if cm.CycleRef {
+				return true
+			}
+			if cm.HotRefID != "" {
+				var child *entry.Entry
+				if hotLookup != nil {
+					if he := resolveHotRaw(cm.HotRefID); he != nil {
+						if he.Live() {
+							child = he
+						} else if res, ok, inHot := resolveHotMergeChain(he, resolveHotRaw); inHot {
+							if ok && res != nil && res.Live() {
+								child = res
+							}
+						} else {
+							child = resolveLive(cm.HotRefID)
+						}
+					}
+				} else {
+					child = resolveLive(cm.HotRefID)
+				}
+				return walkLiveChild(child, depth, localFound)
+			}
+			if hotLookup != nil && cm.ID != "" {
+				if he := resolveHotRaw(cm.ID); he != nil {
+					var child *entry.Entry
+					if he.Live() {
+						child = he
+					} else if res, ok, inHot := resolveHotMergeChain(he, resolveHotRaw); inHot {
+						if ok && res != nil && res.Live() {
+							child = res
+						}
+					} else {
+						child = resolveLive(cm.ID)
+					}
+					return walkLiveChild(child, depth, localFound)
+				}
+			}
+			cid := strings.TrimSpace(cm.ID)
+			if cid == "" {
+				return false
+			}
+			if pathVisited[cid] {
+				return true
+			}
+			found[cid] = true
+			localFound[cid] = true
+			cycleHit := false
+			if cm.Container && depth < claimsMemberMaxDepth {
+				pathVisited[cid] = true
+				for k := range cm.Members {
+					if walkCold(&cm.Members[k], depth+1, localFound) {
+						cycleHit = true
+					}
+				}
+				delete(pathVisited, cid)
+			}
+			return cycleHit
+		}
+		walk = func(cur *entry.Entry, depth int) (map[string]bool, bool) {
 			if depth >= claimsMemberMaxDepth || cur == nil || !EntryIsMemberContainer(cur) {
-				return
+				return nil, false
 			}
 			curID := strings.TrimSpace(cur.ID)
+			var mkey topDescKey
+			if curID != "" {
+				mkey = topDescKey{id: curID, depth: depth}
+				if cached, ok := descMemo[mkey]; ok {
+					conflict := false
+					for pid := range pathVisited {
+						if pid != curID && cached[pid] {
+							conflict = true
+							break
+						}
+					}
+					if !conflict {
+						for id := range cached {
+							found[id] = true
+						}
+						return cached, false
+					}
+				}
+			}
+			localFound := make(map[string]bool)
+			cycleHit := false
 			seenSibling := map[string]bool{}
 			if curID != "" {
 				seenSibling[curID] = true
+			}
+			useColdSummary := cur.MemberSummary.ColdClaimsReady()
+			var coldByRef map[string]*entry.ColdClaimMember
+			if useColdSummary && len(cur.MemberSummary.ColdClaims) > 8 {
+				coldByRef = make(map[string]*entry.ColdClaimMember, len(cur.MemberSummary.ColdClaims))
+				for k := range cur.MemberSummary.ColdClaims {
+					if ref := cur.MemberSummary.ColdClaims[k].MemberRefID(); ref != "" {
+						coldByRef[ref] = &cur.MemberSummary.ColdClaims[k]
+					}
+				}
+			}
+			findCold := func(ref string) *entry.ColdClaimMember {
+				if coldByRef != nil {
+					return coldByRef[ref]
+				}
+				return cur.MemberSummary.ColdClaimByRef(ref)
 			}
 			for _, rawID := range cur.Members {
 				mid := strings.TrimSpace(rawID)
@@ -170,21 +333,56 @@ func ContractTopEntries(tops []*entry.Entry, lookup func(string) *entry.Entry) [
 					continue
 				}
 				seenSibling[mid] = true
-				child := resolveLive(mid)
-				if child == nil {
-					continue
+				if useColdSummary {
+					if hotLookup != nil {
+						if he := resolveHotRaw(mid); he != nil {
+							if he.Live() {
+								if walkLiveChild(he, depth+1, localFound) {
+									cycleHit = true
+								}
+								continue
+							}
+							if res, ok, inHot := resolveHotMergeChain(he, resolveHotRaw); inHot {
+								if ok && res != nil && res.Live() {
+									if walkLiveChild(res, depth+1, localFound) {
+										cycleHit = true
+									}
+								}
+								continue
+							}
+							if cm := findCold(mid); cm != nil {
+								if walkCold(cm, depth+1, localFound) {
+									cycleHit = true
+								}
+								continue
+							}
+							if walkLiveChild(resolveLive(mid), depth+1, localFound) {
+								cycleHit = true
+							}
+							continue
+						}
+						if cm := findCold(mid); cm != nil {
+							if walkCold(cm, depth+1, localFound) {
+								cycleHit = true
+							}
+						}
+						continue
+					}
+					if cm := findCold(mid); cm != nil {
+						if walkCold(cm, depth+1, localFound) {
+							cycleHit = true
+						}
+						continue
+					}
 				}
-				cid := strings.TrimSpace(child.ID)
-				if cid == "" || pathVisited[cid] {
-					continue
-				}
-				found[cid] = true
-				if EntryIsMemberContainer(child) && depth+1 < claimsMemberMaxDepth {
-					pathVisited[cid] = true
-					walk(child, depth+1)
-					delete(pathVisited, cid)
+				if walkLiveChild(resolveLive(mid), depth+1, localFound) {
+					cycleHit = true
 				}
 			}
+			if curID != "" && !cycleHit {
+				descMemo[mkey] = localFound
+			}
+			return localFound, cycleHit
 		}
 		walk(root, 1)
 		if len(found) > 0 {
@@ -349,8 +547,11 @@ func ReadingUserPartialExclusionReasons(r ClaimsReading, corrections []ClaimsCor
 	if len(live.Groups) == 0 {
 		return nil
 	}
-	user := replayApplicabilityCorrections(gradeEvents(corrections, false))
-	all := replayApplicabilityCorrections(allEvents(corrections))
+	var user, all correctionState
+	if len(corrections) > 0 {
+		user = replayApplicabilityCorrections(gradeEvents(corrections, false))
+		all = replayApplicabilityCorrections(allEvents(corrections))
+	}
 
 	var reasons []string
 	addReason := func(reason string) {
@@ -363,10 +564,13 @@ func ReadingUserPartialExclusionReasons(r ClaimsReading, corrections []ClaimsCor
 	// inherited), plus pure seed group limited to concrete places when no live
 	// group makes the reading unlimited.
 	hasUserWhere := len(user.placeExcluded) > 0 || user.placeExcludeAll
-	readingOnlyPlaces := make(map[string]bool)
-	for k := range all.placeExcluded {
-		if _, isUser := user.placeExcluded[k]; !isUser {
-			readingOnlyPlaces[k] = true
+	var readingOnlyPlaces map[string]bool
+	if len(all.placeExcluded) > 0 {
+		readingOnlyPlaces = make(map[string]bool, len(all.placeExcluded))
+		for k := range all.placeExcluded {
+			if _, isUser := user.placeExcluded[k]; !isUser {
+				readingOnlyPlaces[k] = true
+			}
 		}
 	}
 	readingOnlyPlaceAll := all.placeExcludeAll && !user.placeExcludeAll
@@ -398,10 +602,13 @@ func ReadingUserPartialExclusionReasons(r ClaimsReading, corrections []ClaimsCor
 	// 2. Who: any active user-grade actor exclusion (own log or member-
 	// inherited). Group keys carry no actor exclusions.
 	hasUserWho := len(user.actorExcluded) > 0 || user.actorExcludeAll
-	readingOnlyActors := make(map[ActorRole]bool)
-	for role := range all.actorExcluded {
-		if !user.actorExcluded[role] {
-			readingOnlyActors[role] = true
+	var readingOnlyActors map[ActorRole]bool
+	if len(all.actorExcluded) > 0 {
+		readingOnlyActors = make(map[ActorRole]bool, len(all.actorExcluded))
+		for role := range all.actorExcluded {
+			if !user.actorExcluded[role] {
+				readingOnlyActors[role] = true
+			}
 		}
 	}
 	readingOnlyActorAll := all.actorExcludeAll && !user.actorExcludeAll
@@ -430,29 +637,51 @@ func ReadingUserPartialExclusionReasons(r ClaimsReading, corrections []ClaimsCor
 	//       applies everywhere right now and emits normally; when all are
 	//       inactive, ClaimsAllExpired handles it locally).
 	hasUserWhen := false
+	hasUserLimitedTime := false
 	for _, g := range live.Groups {
-		if claimGroupRestrictionGrade(g.Group, claimDimWhen) == claimGradeUser &&
-			g.App.Time.TodoEnd != nil && strings.TrimSpace(g.App.Time.TodoEnd.ResolvedAt) == "" {
-			hasUserWhen = true
-			break
+		if claimGroupRestrictionGrade(g.Group, claimDimWhen) == claimGradeUser {
+			if g.App.Time.TodoEnd != nil && strings.TrimSpace(g.App.Time.TodoEnd.ResolvedAt) == "" {
+				hasUserWhen = true
+				break
+			}
+			if g.App.Time.Value == TriLimited {
+				hasUserLimitedTime = true
+			}
 		}
 	}
 	now = strings.TrimSpace(now)
-	if !hasUserWhen && now != "" {
+	if !hasUserWhen && hasUserLimitedTime && now != "" {
 		tp := TimePoint(now)
 		hasUserBoundedWindow := false
 		anyActive := false
 		anyInactive := false
-		for _, p := range claimCandidateSessions(live, corrections) {
-			for _, actor := range claimCheckActors() {
-				for _, f := range claimSessionsFor(p, actor, now) {
-					if !claimsShownIgnoringTime(live, f) {
+		ctx := newClaimsEvalCtx(live)
+		plan := buildDistinguishingPlacePlan(ctx, corrections, now, nil)
+		actors := claimsDistinguishingActors(live)
+		var countsBuf []bool
+		var resBuf []MatchResult
+		coversBuf := make([]bool, len(live.Groups))
+		scanPlace := func(p Place) bool {
+			for _, actor := range actors {
+				normActor := normalizeSessionActor(actor)
+				sbuf, sn := claimSessionsForBuf(p, actor, now)
+				for si := 0; si < sn; si++ {
+					f := sbuf[si]
+					sessNode := sessionPlaceNode(f)
+					countsBuf, resBuf = claimCountingPrecomputed(ctx, f, sessNode, normActor, false, false, countsBuf, resBuf)
+					shown := false
+					for _, c := range countsBuf {
+						if c {
+							shown = true
+							break
+						}
+					}
+					if !shown {
 						continue
 					}
-					counts, _ := claimCounting(live, f)
-					wIdx, nIdx := claimTimeChoose(live, sessionPlaceNode(f), counts)
+					wIdx, nIdx := claimTimeChoosePrecomputed(ctx, sessNode, countsBuf, coversBuf)
 					uw := WireWhen{Mode: WireModeUnstated}
-					if wIdx >= 0 && !(nIdx >= 0 && Valid(&entry.ValidTime{F: live.Groups[nIdx].Group.LastDay()}, tp)) {
+					if wIdx >= 0 && !(nIdx >= 0 && Valid(&entry.ValidTime{F: ctx.groups[nIdx].lastDay}, tp)) {
 						if claimGroupRestrictionGrade(live.Groups[wIdx].Group, claimDimWhen) == claimGradeUser {
 							uw = wireWhenOf(live.Groups[wIdx].App.Time)
 							if uw.Mode == WireModeLimited {
@@ -474,6 +703,25 @@ func ReadingUserPartialExclusionReasons(r ClaimsReading, corrections []ClaimsCor
 					} else {
 						anyInactive = true
 					}
+					if hasUserBoundedWindow && anyActive && anyInactive {
+						hasUserWhen = true
+						return true
+					}
+				}
+			}
+			return false
+		}
+		done := false
+		for _, p := range plan.anchors {
+			if scanPlace(p) {
+				done = true
+				break
+			}
+		}
+		if !done {
+			for i := range plan.classes {
+				if scanPlace(plan.classes[i].rep) {
+					break
 				}
 			}
 		}
@@ -513,10 +761,9 @@ func ExportPrecheckReading(r ClaimsReading, corrections []ClaimsCorrection, now 
 			return true, FoldNoSendNoGroups
 		}
 	}
-	w := FoldForWire(r, corrections, now, true)
-	if w.NoSend {
-		if w.NoSendReason != "" {
-			return true, w.NoSendReason
+	if noSend, reason := CheckFoldNoSend(r, corrections, true); noSend {
+		if reason != "" {
+			return true, reason
 		}
 		return true, FoldNoSendExcludedEverywhere
 	}
@@ -726,6 +973,48 @@ func ResolveEntryMergeChain(e *entry.Entry, lookup func(string) *entry.Entry) (*
 	return nil, false
 }
 
+// resolveHotMergeChain follows e.MergedInto strictly inside hotLookup.
+// It returns inHot=true when the chain terminates (live, terminal dead, cycle,
+// or hop limit) without ever stepping onto a non-hot ID, and inHot=false as
+// soon as a target ID is absent from hotLookup.
+func resolveHotMergeChain(e *entry.Entry, hotLookup func(string) *entry.Entry) (resolved *entry.Entry, ok bool, inHot bool) {
+	if e == nil {
+		return nil, false, true
+	}
+	if e.Live() {
+		return e, true, true
+	}
+	nextID := strings.TrimSpace(e.MergedInto)
+	if nextID == "" {
+		return e, true, true
+	}
+	if hotLookup == nil {
+		return nil, false, false
+	}
+	seen := map[string]bool{}
+	if id := strings.TrimSpace(e.ID); id != "" {
+		seen[id] = true
+	}
+	for hops := 0; hops < maxEntryMergeHops; hops++ {
+		if nextID == "" || seen[nextID] {
+			return nil, false, true
+		}
+		seen[nextID] = true
+		cur := hotLookup(nextID)
+		if cur == nil {
+			return nil, false, false
+		}
+		if cur.Live() {
+			return cur, true, true
+		}
+		nextID = strings.TrimSpace(cur.MergedInto)
+		if nextID == "" {
+			return cur, true, true
+		}
+	}
+	return nil, false, true
+}
+
 // BuildContractMembers constructs the ClaimsMember tree for a line or container
 // resting on tops, shared by exitline, exitaudit.ContractMembers, and
 // applicability-import so every reader obeys one exact contract:
@@ -745,82 +1034,484 @@ func BuildContractMembers(
 	born func(*entry.Entry) string,
 	useClaims bool,
 ) []ClaimsMember {
+	return BuildContractMembersWithHotLookup(tops, lookup, nil, corrections, born, useClaims)
+}
+
+// BuildContractMembersWithHotLookup is BuildContractMembers with an optional
+// hot-tier-only lookup. When useClaims is true and a container carries a ready
+// MemberSummary.ColdClaims projection, non-hot members are resolved directly
+// from MemberSummary.ColdClaims (and hot members from hotLookup) with zero
+// calls to lookup (zero cold segment I/O). Uncomputed legacy containers
+// (ColdClaimsVersion == 0) fall back transparently to lookup.
+func BuildContractMembersWithHotLookup(
+	tops []*entry.Entry,
+	lookup func(string) *entry.Entry,
+	hotLookup func(string) *entry.Entry,
+	corrections func(string) []ClaimsCorrection,
+	born func(*entry.Entry) string,
+	useClaims bool,
+) []ClaimsMember {
 	if len(tops) == 0 {
 		return nil
 	}
+	// Fast zero-map path for a single live non-container entry.
+	if len(tops) == 1 {
+		e := tops[0]
+		if e == nil {
+			return nil
+		}
+		if e.Live() && !EntryIsMemberContainer(e) {
+			if born == nil {
+				born = entry.ClaimBirthChannel
+			}
+			var mc []ClaimsCorrection
+			if corrections != nil {
+				mc = corrections(e.ID)
+			}
+			m := ClaimsMember{
+				ID:          strings.TrimSpace(e.ID),
+				Entry:       e,
+				Born:        born(e),
+				Corrections: mc,
+			}
+			if useClaims {
+				m.Claims = e.Claims
+			}
+			return []ClaimsMember{m}
+		}
+	}
+	build, _ := newContractMemberBuilder(lookup, hotLookup, corrections, born, useClaims, len(tops) > 1)
+	out := make([]ClaimsMember, 0, len(tops))
+	for _, e := range tops {
+		if m, ok, _, _ := build(e, 1); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// BuildColdClaimMemberWithHotLookup converts a single pre-aggregated
+// entry.ColdClaimMember subtree into a ClaimsMember using the same hot-lookup,
+// depth, and cycle-detection rules as BuildContractMembersWithHotLookup, with
+// zero cold segment I/O for non-hot descendants.
+func BuildColdClaimMemberWithHotLookup(
+	cm *entry.ColdClaimMember,
+	lookup func(string) *entry.Entry,
+	hotLookup func(string) *entry.Entry,
+	corrections func(string) []ClaimsCorrection,
+	born func(*entry.Entry) string,
+) (ClaimsMember, bool) {
+	if cm == nil {
+		return ClaimsMember{}, false
+	}
+	_, buildCold := newContractMemberBuilder(lookup, hotLookup, corrections, born, true, false)
+	m, ok, _, _ := buildCold(cm, 1, false)
+	return m, ok
+}
+
+func newContractMemberBuilder(
+	lookup func(string) *entry.Entry,
+	hotLookup func(string) *entry.Entry,
+	corrections func(string) []ClaimsCorrection,
+	born func(*entry.Entry) string,
+	useClaims bool,
+	multiTop bool,
+) (
+	build func(e *entry.Entry, depth int) (ClaimsMember, bool, bool, map[string]bool),
+	buildCold func(cm *entry.ColdClaimMember, depth int, hostResident bool) (ClaimsMember, bool, bool, map[string]bool),
+) {
 	if born == nil {
 		born = entry.ClaimBirthChannel
 	}
-	pathVisited := map[string]bool{}
-	var build func(e *entry.Entry, depth int) (ClaimsMember, bool)
-	build = func(e *entry.Entry, depth int) (ClaimsMember, bool) {
+	var lookupMemo map[string]*entry.Entry
+	var cachedLookup func(string) *entry.Entry
+	if lookup != nil {
+		cachedLookup = func(id string) *entry.Entry {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				return nil
+			}
+			if lookupMemo != nil {
+				if e, ok := lookupMemo[id]; ok {
+					return e
+				}
+			}
+			e := lookup(id)
+			if lookupMemo == nil {
+				lookupMemo = make(map[string]*entry.Entry, 8)
+			}
+			lookupMemo[id] = e
+			return e
+		}
+	}
+	var corrMemo map[string][]ClaimsCorrection
+	cachedCorrectionsForContainer := func(id string) []ClaimsCorrection {
+		if corrections == nil {
+			return nil
+		}
+		if corrMemo != nil {
+			if c, ok := corrMemo[id]; ok {
+				return c
+			}
+		}
+		c := corrections(id)
+		if corrMemo == nil {
+			corrMemo = make(map[string][]ClaimsCorrection, 4)
+		}
+		corrMemo[id] = c
+		return c
+	}
+
+	type buildMemoKey struct {
+		id    string
+		depth int
+	}
+	type buildMemoVal struct {
+		member      ClaimsMember
+		descendants map[string]bool
+	}
+	var memo map[buildMemoKey]buildMemoVal
+	var pathBuf [claimsMemberMaxDepth + 2]string
+	pathVisited := pathBuf[:0]
+	inPath := func(id string) bool {
+		for _, pid := range pathVisited {
+			if pid == id {
+				return true
+			}
+		}
+		return false
+	}
+	hasDescConflict := func(desc map[string]bool) bool {
+		if len(desc) == 0 {
+			return false
+		}
+		for _, pid := range pathVisited {
+			if desc[pid] {
+				return true
+			}
+		}
+		return false
+	}
+
+	buildCold = func(cm *entry.ColdClaimMember, depth int, hostResident bool) (ClaimsMember, bool, bool, map[string]bool) {
+		if cm == nil {
+			return ClaimsMember{}, false, false, nil
+		}
+		if cm.CycleRef {
+			return ClaimsMember{}, false, true, nil
+		}
+		if cm.Dead {
+			return ClaimsMember{
+				ID:        strings.TrimSpace(cm.ID),
+				Dead:      true,
+				DeadCause: cm.DeadCause,
+			}, true, false, nil
+		}
+		if cm.HotRefID != "" {
+			var he *entry.Entry
+			if hotLookup != nil {
+				he = hotLookup(cm.HotRefID)
+			} else if cachedLookup != nil {
+				he = cachedLookup(cm.HotRefID)
+			}
+			if he == nil {
+				return ClaimsMember{}, false, false, nil
+			}
+			return build(he, depth)
+		}
+		cid := strings.TrimSpace(cm.ID)
+		if hotLookup != nil && cid != "" {
+			if he := hotLookup(cid); he != nil {
+				return build(he, depth)
+			}
+		}
+		if cid != "" {
+			if inPath(cid) {
+				return ClaimsMember{}, false, true, nil
+			}
+			if memo != nil {
+				memoDepth := 0
+				if cm.Container {
+					memoDepth = depth
+				}
+				if cached, ok := memo[buildMemoKey{id: cid, depth: memoDepth}]; ok && !hasDescConflict(cached.descendants) {
+					return cached.member, true, false, cached.descendants
+				}
+			}
+		}
+		if !cm.Container {
+			var mc []ClaimsCorrection
+			if corrections != nil {
+				mc = corrections(cid)
+			}
+			m := ClaimsMember{ID: cid, Corrections: mc, ColdSummary: cm, ColdSummaryResident: hostResident}
+			if cid != "" && (multiTop || depth > 2 || memo != nil) {
+				if memo == nil {
+					memo = make(map[buildMemoKey]buildMemoVal, 8)
+				}
+				memo[buildMemoKey{id: cid, depth: 0}] = buildMemoVal{member: m}
+			}
+			return m, true, false, nil
+		}
+		if cid != "" {
+			pathVisited = append(pathVisited, cid)
+			defer func() { pathVisited = pathVisited[:len(pathVisited)-1] }()
+		}
+		m := ClaimsMember{ID: cid, Corrections: cachedCorrectionsForContainer(cid)}
+		cycleHit := false
+		needDesc := multiTop || depth > 1
+		var desc map[string]bool
+		if needDesc && cid != "" {
+			desc = map[string]bool{cid: true}
+		}
+		if depth < claimsMemberMaxDepth && len(cm.Members) > 0 {
+			m.Members = make([]ClaimsMember, 0, len(cm.Members))
+			for i := range cm.Members {
+				child, ok, subCycle, subDesc := buildCold(&cm.Members[i], depth+1, hostResident)
+				if subCycle {
+					cycleHit = true
+				}
+				if ok {
+					m.Members = append(m.Members, child)
+					if needDesc {
+						if len(subDesc) > 0 {
+							if desc == nil {
+								desc = make(map[string]bool, len(subDesc))
+							}
+							for did := range subDesc {
+								desc[did] = true
+							}
+						} else if child.ID != "" {
+							if desc == nil {
+								desc = map[string]bool{}
+							}
+							desc[child.ID] = true
+						}
+					}
+				}
+			}
+		}
+		if cid != "" && !cycleHit && needDesc {
+			if memo == nil {
+				memo = make(map[buildMemoKey]buildMemoVal, 8)
+			}
+			memo[buildMemoKey{id: cid, depth: depth}] = buildMemoVal{member: m, descendants: desc}
+		}
+		return m, true, cycleHit, desc
+	}
+
+	build = func(e *entry.Entry, depth int) (ClaimsMember, bool, bool, map[string]bool) {
 		if e == nil {
-			return ClaimsMember{}, false
+			return ClaimsMember{}, false, false, nil
 		}
 		if !e.Live() {
-			resolved, ok := ResolveEntryMergeChain(e, lookup)
+			if hotLookup != nil {
+				if res, ok, inHot := resolveHotMergeChain(e, hotLookup); inHot {
+					if !ok || res == nil {
+						return ClaimsMember{ID: strings.TrimSpace(e.ID), Dead: true}, true, false, nil
+					}
+					if !res.Live() {
+						return ClaimsMember{
+							ID:        strings.TrimSpace(res.ID),
+							Dead:      true,
+							DeadCause: DeadCauseOfEntry(res),
+						}, true, false, nil
+					}
+					e = res
+					goto resolvedLive
+				}
+			}
+			resolved, ok := ResolveEntryMergeChain(e, cachedLookup)
 			if !ok || resolved == nil {
-				return ClaimsMember{ID: strings.TrimSpace(e.ID), Dead: true}, true
+				return ClaimsMember{ID: strings.TrimSpace(e.ID), Dead: true}, true, false, nil
 			}
 			if !resolved.Live() {
 				return ClaimsMember{
 					ID:        strings.TrimSpace(resolved.ID),
 					Dead:      true,
 					DeadCause: DeadCauseOfEntry(resolved),
-				}, true
+				}, true, false, nil
 			}
 			e = resolved
 		}
+	resolvedLive:
 		id := strings.TrimSpace(e.ID)
+		isContainer := EntryIsMemberContainer(e)
 		if id != "" {
-			if pathVisited[id] {
-				return ClaimsMember{}, false
+			if inPath(id) {
+				return ClaimsMember{}, false, true, nil
 			}
-			pathVisited[id] = true
-			defer delete(pathVisited, id)
+			if memo != nil {
+				memoDepth := 0
+				if isContainer {
+					memoDepth = depth
+				}
+				if cached, ok := memo[buildMemoKey{id: id, depth: memoDepth}]; ok && !hasDescConflict(cached.descendants) {
+					return cached.member, true, false, cached.descendants
+				}
+			}
 		}
-		var mc []ClaimsCorrection
-		if corrections != nil {
-			mc = corrections(e.ID)
-		}
-		m := ClaimsMember{ID: id, Corrections: mc}
-		if !EntryIsMemberContainer(e) {
-			m.Entry = e
-			m.Born = born(e)
+		if !isContainer {
+			var mc []ClaimsCorrection
+			if corrections != nil {
+				mc = corrections(e.ID)
+			}
+			m := ClaimsMember{ID: id, Corrections: mc, Entry: e, Born: born(e)}
 			if useClaims {
 				m.Claims = e.Claims
 			}
-			return m, true
+			if id != "" && (multiTop || depth > 2 || memo != nil) {
+				if memo == nil {
+					memo = make(map[buildMemoKey]buildMemoVal, 8)
+				}
+				memo[buildMemoKey{id: id, depth: 0}] = buildMemoVal{member: m}
+			}
+			return m, true, false, nil
 		}
-		if depth < claimsMemberMaxDepth && lookup != nil {
-			seenSibling := map[string]bool{}
-			if id != "" {
-				seenSibling[id] = true
+		if id != "" {
+			pathVisited = append(pathVisited, id)
+			defer func() { pathVisited = pathVisited[:len(pathVisited)-1] }()
+		}
+		m := ClaimsMember{ID: id, Corrections: cachedCorrectionsForContainer(e.ID)}
+		cycleHit := false
+		needDesc := multiTop || depth > 1
+		var desc map[string]bool
+		if needDesc && id != "" {
+			desc = map[string]bool{id: true}
+		}
+		useColdSummary := useClaims && e.MemberSummary.ColdClaimsReady()
+		hostResident := useColdSummary && hotLookup != nil && id != "" && hotLookup(id) == e
+		if depth < claimsMemberMaxDepth && len(e.Members) > 0 && (cachedLookup != nil || hotLookup != nil || useColdSummary) {
+			m.Members = make([]ClaimsMember, 0, len(e.Members))
+			var coldByRef map[string]*entry.ColdClaimMember
+			if useColdSummary && len(e.MemberSummary.ColdClaims) > 8 {
+				coldByRef = make(map[string]*entry.ColdClaimMember, len(e.MemberSummary.ColdClaims))
+				for i := range e.MemberSummary.ColdClaims {
+					if ref := e.MemberSummary.ColdClaims[i].MemberRefID(); ref != "" {
+						coldByRef[ref] = &e.MemberSummary.ColdClaims[i]
+					}
+				}
+			}
+			findCold := func(ref string) *entry.ColdClaimMember {
+				if coldByRef != nil {
+					return coldByRef[ref]
+				}
+				return e.MemberSummary.ColdClaimByRef(ref)
+			}
+			addChild := func(child ClaimsMember, ok, subCycle bool, subDesc map[string]bool) {
+				if subCycle {
+					cycleHit = true
+				}
+				if ok {
+					m.Members = append(m.Members, child)
+					if needDesc {
+						if len(subDesc) > 0 {
+							if desc == nil {
+								desc = make(map[string]bool, len(subDesc))
+							}
+							for did := range subDesc {
+								desc[did] = true
+							}
+						} else if child.ID != "" {
+							if desc == nil {
+								desc = map[string]bool{}
+							}
+							desc[child.ID] = true
+						}
+					}
+				}
+			}
+			var seenSiblingMap map[string]bool
+			var seenSiblingSmall [8]string
+			seenSiblingSmallN := 0
+			if len(e.Members) > len(seenSiblingSmall) {
+				seenSiblingMap = make(map[string]bool, len(e.Members)+1)
+				if id != "" {
+					seenSiblingMap[id] = true
+				}
+			}
+			isSeenSibling := func(sid string) bool {
+				if sid == id {
+					return true
+				}
+				if seenSiblingMap != nil {
+					if seenSiblingMap[sid] {
+						return true
+					}
+					seenSiblingMap[sid] = true
+					return false
+				}
+				for i := 0; i < seenSiblingSmallN; i++ {
+					if seenSiblingSmall[i] == sid {
+						return true
+					}
+				}
+				seenSiblingSmall[seenSiblingSmallN] = sid
+				seenSiblingSmallN++
+				return false
 			}
 			for _, sid := range e.Members {
 				sid = strings.TrimSpace(sid)
-				if sid == "" || seenSibling[sid] {
+				if sid == "" || isSeenSibling(sid) {
 					continue
 				}
-				seenSibling[sid] = true
-				se := lookup(sid)
+				if useColdSummary {
+					if hotLookup != nil {
+						if he := hotLookup(sid); he != nil {
+							if he.Live() {
+								addChild(build(he, depth+1))
+								continue
+							}
+							if res, ok, inHot := resolveHotMergeChain(he, hotLookup); inHot {
+								if !ok || res == nil {
+									addChild(ClaimsMember{ID: strings.TrimSpace(he.ID), Dead: true}, true, false, nil)
+								} else if !res.Live() {
+									addChild(ClaimsMember{
+										ID:        strings.TrimSpace(res.ID),
+										Dead:      true,
+										DeadCause: DeadCauseOfEntry(res),
+									}, true, false, nil)
+								} else {
+									addChild(build(res, depth+1))
+								}
+								continue
+							}
+							if cm := findCold(sid); cm != nil {
+								addChild(buildCold(cm, depth+1, hostResident))
+								continue
+							}
+							addChild(build(he, depth+1))
+							continue
+						}
+						if cm := findCold(sid); cm != nil {
+							addChild(buildCold(cm, depth+1, hostResident))
+						}
+						continue
+					}
+					if cm := findCold(sid); cm != nil {
+						addChild(buildCold(cm, depth+1, hostResident))
+						continue
+					}
+				}
+				if cachedLookup == nil {
+					continue
+				}
+				se := cachedLookup(sid)
 				if se == nil {
 					continue
 				}
-				if child, ok := build(se, depth+1); ok {
-					m.Members = append(m.Members, child)
-				}
+				addChild(build(se, depth+1))
 			}
 		}
-		return m, true
-	}
-	out := make([]ClaimsMember, 0, len(tops))
-	for _, e := range tops {
-		if m, ok := build(e, 1); ok {
-			out = append(out, m)
+		if id != "" && !cycleHit && needDesc {
+			if memo == nil {
+				memo = make(map[buildMemoKey]buildMemoVal, 8)
+			}
+			memo[buildMemoKey{id: id, depth: depth}] = buildMemoVal{member: m, descendants: desc}
 		}
+		return m, true, cycleHit, desc
 	}
-	return out
+	return build, buildCold
 }
 
 // ClaimsEffectiveValidTime is the single shared per-group time-window
@@ -858,12 +1549,22 @@ func ClaimsEffectiveValidTime(r ClaimsReading, corrections []ClaimsCorrection, n
 		return nil, false, false
 	}
 	var windows []WireWhen
-	for _, p := range claimCandidateSessions(r, corrections) {
-		for _, actor := range claimCheckActors() {
-			for _, f := range claimSessionsFor(p, actor, now) {
-				counts, _ := claimCounting(r, f)
+	ctx := newClaimsEvalCtx(r)
+	plan := buildDistinguishingPlacePlan(ctx, corrections, now, nil)
+	actors := claimsDistinguishingActors(r)
+	var countsBuf []bool
+	var resBuf []MatchResult
+	coversBuf := make([]bool, len(r.Groups))
+	evalPlace := func(p Place) {
+		for _, actor := range actors {
+			normActor := normalizeSessionActor(actor)
+			sbuf, sn := claimSessionsForBuf(p, actor, now)
+			for si := 0; si < sn; si++ {
+				f := sbuf[si]
+				sessNode := sessionPlaceNode(f)
+				countsBuf, resBuf = claimCountingPrecomputed(ctx, f, sessNode, normActor, false, false, countsBuf, resBuf)
 				shown := false
-				for _, c := range counts {
+				for _, c := range countsBuf {
 					if c {
 						shown = true
 						break
@@ -872,9 +1573,15 @@ func ClaimsEffectiveValidTime(r ClaimsReading, corrections []ClaimsCorrection, n
 				if !shown {
 					continue
 				}
-				windows = append(windows, claimEffectiveWindowAtWithCounts(r, f, counts))
+				windows = append(windows, claimEffectiveWindowAtPrecomputed(ctx, f, sessNode, countsBuf, coversBuf))
 			}
 		}
+	}
+	for _, p := range plan.anchors {
+		evalPlace(p)
+	}
+	for i := range plan.classes {
+		evalPlace(plan.classes[i].rep)
 	}
 	if len(windows) == 0 {
 		return nil, false, false

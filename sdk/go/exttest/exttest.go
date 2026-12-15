@@ -82,6 +82,9 @@ func Check(t testing.TB, manifest []byte, run Run, config ...json.RawMessage) wi
 	defer cancel()
 	h := newHub(run)
 	h.manifest = &m // what it declares is granted here
+	if len(config) > 0 {
+		h.config = slices.Clone(config[0])
+	}
 	go h.serve(ctx)
 	defer func() {
 		for _, p := range h.takeProblems() {

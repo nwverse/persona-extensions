@@ -666,7 +666,7 @@ func hydrateQuotes(st *store.State, prov ledger.RuleProvenanceV07, n int) []port
 			continue
 		}
 		for _, e := range leaf.Evidence {
-			if dayPrefix(e.Day) != ev.Day || strings.TrimSpace(e.Ref) != ev.Ref || !entry.IsNonS6UserQuoteEvidence(e) {
+			if dayPrefix(e.Day) != ev.Day || strings.TrimSpace(e.Ref) != ev.Ref || !entry.IsOwnerQuote(e, st.QuoteHint(e.Ref), entry.ProfileDefault) {
 				continue
 			}
 			q := strings.TrimSpace(st.QuoteOf(e))

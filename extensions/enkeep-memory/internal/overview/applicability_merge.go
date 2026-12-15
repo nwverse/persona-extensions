@@ -102,25 +102,53 @@ func (r *Runner) claimsReadMode() string {
 	return resolveClaimsRead(r.ClaimsRead)
 }
 
-// passClaimsSource returns the fail-closed claims mode and O(1) indexed source
-// for this runner pass, loading applicability-corrections.jsonl at most once
-// per (state, stateDir, rawMode) on the pass-scoped Runner copy.
-func (r *Runner) passClaimsSource(st *store.State) (string, *exitline.ClaimsSource) {
+// passClaimsSource returns the fail-closed claims mode, an O(1) indexed source
+// equipped with pass-scoped cold lookup and claims read caches, and a cleanup
+// function callers must defer so transient caches are released at pass end.
+func (r *Runner) passClaimsSource(st *store.State) (string, *exitline.ClaimsSource, func()) {
+	var mode string
+	var base *exitline.ClaimsSource
 	if r == nil {
-		return loadOverviewClaimsSource(st, "", resolveClaimsRead(""), nil)
+		mode, base = loadOverviewClaimsSource(st, "", resolveClaimsRead(""), nil)
+	} else {
+		raw := r.claimsReadMode()
+		if r.passClaimsOK && r.passClaimsSt == st && r.passClaimsDir == r.StateDir && r.passClaimsRaw == raw {
+			mode, base = r.passClaimsMode, r.passClaimsSrc
+		} else {
+			mode, base = loadOverviewClaimsSource(st, r.StateDir, raw, r.logf)
+			r.passClaimsSt = st
+			r.passClaimsDir = r.StateDir
+			r.passClaimsRaw = raw
+			r.passClaimsMode = mode
+			r.passClaimsSrc = base
+			r.passClaimsOK = true
+		}
 	}
-	raw := r.claimsReadMode()
-	if r.passClaimsOK && r.passClaimsSt == st && r.passClaimsDir == r.StateDir && r.passClaimsRaw == raw {
-		return r.passClaimsMode, r.passClaimsSrc
+	if base == nil || !base.Active() {
+		return mode, base, func() {}
 	}
-	mode, src := loadOverviewClaimsSource(st, r.StateDir, raw, r.logf)
-	r.passClaimsSt = st
-	r.passClaimsDir = r.StateDir
-	r.passClaimsRaw = raw
-	r.passClaimsMode = mode
-	r.passClaimsSrc = src
-	r.passClaimsOK = true
-	return mode, src
+	cp := *base
+	var releaseLC func()
+	if st != nil && st.HasColdStore() && (cp.Lookup == nil || cp.LookupUncached) {
+		var lc *store.EntryLookupCache
+		lc, releaseLC = store.AcquireScopedEntryLookupCache(st)
+		cp.Lookup = lc.Func()
+		cp.LookupUncached = false
+	}
+	var rc *exitline.ClaimsReadCache
+	if cp.ReadCache == nil {
+		rc = exitline.NewClaimsReadCache(0)
+		cp.ReadCache = rc
+	}
+	cleanup := func() {
+		if rc != nil {
+			rc.Clear()
+		}
+		if releaseLC != nil {
+			releaseLC()
+		}
+	}
+	return mode, &cp, cleanup
 }
 
 // loadOverviewClaimsSource loads applicability-corrections.jsonl fail-closed
@@ -129,12 +157,21 @@ func (r *Runner) passClaimsSource(st *store.State) (string, *exitline.ClaimsSour
 // falls back to claims_read=off for this pass so promotion never acts on a
 // partial log.
 func loadOverviewClaimsSource(st *store.State, dir, claimsMode string, logf func(string, ...any)) (string, *exitline.ClaimsSource) {
+	return loadOverviewClaimsSourceWithLookup(st, dir, claimsMode, logf, nil)
+}
+
+func loadOverviewClaimsSourceWithLookup(st *store.State, dir, claimsMode string, logf func(string, ...any), lookup func(string) *entry.Entry) (string, *exitline.ClaimsSource) {
 	mode := curate.NormalizeClaimsRead(claimsMode)
 	if mode == curate.ClaimsReadOff {
 		return curate.ClaimsReadOff, nil
 	}
 	if strings.TrimSpace(dir) == "" {
-		return mode, curate.BuildClaimsSource(st, curate.ClaimsReadOn, nil, nil, true, nil, nil)
+		src := curate.BuildClaimsSource(st, curate.ClaimsReadOn, nil, nil, true, nil, nil)
+		if src != nil && lookup != nil {
+			src.Lookup = lookup
+			src.LookupUncached = false
+		}
+		return mode, src
 	}
 	loaded, issues, ok, err := store.LoadApplicabilityCorrectionsStrict(dir)
 	if !ok {
@@ -145,7 +182,12 @@ func loadOverviewClaimsSource(st *store.State, dir, claimsMode string, logf func
 		return curate.ClaimsReadOff, nil
 	}
 	corrIdx := settlepkg.NewApplicabilityCorrectionIndex(loaded)
-	return mode, curate.BuildClaimsSource(st, curate.ClaimsReadOn, loaded, corrIdx, true, nil, nil)
+	src := curate.BuildClaimsSource(st, curate.ClaimsReadOn, loaded, corrIdx, true, nil, nil)
+	if src != nil && lookup != nil {
+		src.Lookup = lookup
+		src.LookupUncached = false
+	}
+	return mode, src
 }
 
 func (r *Runner) applicabilityMergeMode() string {
@@ -409,6 +451,9 @@ func patternHasExplicitUnlimitedPlaceWithMode(st *store.State, ids []string, cla
 	}
 	useClaims := curate.NormalizeClaimsRead(claimsMode) == curate.ClaimsReadOn
 	lookup := store.EntryLookup(st)
+	if claimsSrc != nil && claimsSrc.Lookup != nil {
+		lookup = claimsSrc.Lookup
+	}
 	seen := 0
 	allUnlimited := true
 	var dropped []string
@@ -623,7 +668,7 @@ func evidenceOfCurrent(st *store.State, e *entry.Entry, cutoff string) []evid {
 				qk = norm.Q(q)
 			}
 			out = append(out, evid{entry: x.ID, key: ev.Ref + "@" + ev.Day, day: ev.Day, group: sourceGroup(ev.Source),
-				quoted: uq, self: uq && ev.Who == entry.WhoSelf, quoteKey: qk})
+				quoted: uq, self: uq && ev.Who == entry.WhoSelf && !entry.IsExcludedOwnerQuoteAllowSeed(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault), quoteKey: qk})
 		}
 		if depth >= 2 {
 			return

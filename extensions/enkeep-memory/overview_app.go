@@ -65,6 +65,38 @@ func (a *app) openOverview(dir string) {
 	a.c.ProfileInput = overview.OverviewBackedProvider{Snapshot: h.Snapshot}
 }
 
+// markNextPublishStartup marks the immediately following onPublish call as the initial
+// startup publish emitted by init() after loading persisted state/ledger/overview/portrait.
+func (a *app) markNextPublishStartup() {
+	if a == nil {
+		return
+	}
+	a.pubMu.Lock()
+	a.pubNextStartup = true
+	a.pubMu.Unlock()
+}
+
+func (a *app) clearStartupPublishState() {
+	if a == nil {
+		return
+	}
+	a.pubMu.Lock()
+	a.pubCfgGen++
+	a.pubNextStartup = false
+	a.pubStartupState = nil
+	a.pubMu.Unlock()
+}
+
+func (a *app) startupCfgChanged(startCfgGen uint64) bool {
+	if a == nil {
+		return false
+	}
+	a.pubMu.Lock()
+	changed := a.pubCfgGen != startCfgGen
+	a.pubMu.Unlock()
+	return changed
+}
+
 // onPublish invalidates snapshot-keyed memory caches synchronously in O(1) time (safe while the caller holds
 // c.St.Lock()) and enqueues the heavy ledger/overview/portrait/pool refresh into a lock-free, debounced,
 // singleflight background worker keeping only the latest published snapshot.
@@ -72,15 +104,26 @@ func (a *app) onPublish(st *store.State) {
 	if active, _ := a.wireApplicabilityFlags(); active {
 		a.syncWirePlaceIndexProjectsSync(st)
 	}
-	a.invalidateMemoryCaches()
+	// Publish runs after the primary state save; this also covers daily/weekly checkpoints and
+	// people/contact writes that change the memory projection.
+	a.invalidateMemoryCaches("curate")
 	if a == nil || st == nil {
 		return
 	}
 	a.cancelIdleReclaim()
 	a.pubMu.Lock()
 	if a.pubClosed {
+		a.pubNextStartup = false
+		a.pubStartupState = nil
 		a.pubMu.Unlock()
 		return
+	}
+	if a.pubNextStartup {
+		a.pubNextStartup = false
+		a.pubStartupState = st
+		a.pubStartupCfgGen = a.pubCfgGen
+	} else {
+		a.pubStartupState = nil
 	}
 	a.pubLatest = st
 	a.pubDirty = true
@@ -137,11 +180,14 @@ func (a *app) runPublishWorker() {
 		st := a.pubLatest
 		gen := a.pubGenQueued
 		hook := a.onPublishRefreshHook
+		isStartup := st != nil && st == a.pubStartupState
+		startCfgGen := a.pubStartupCfgGen
+		a.pubStartupState = nil
 		a.pubLatest = nil
 		a.pubDirty = false
 		a.pubMu.Unlock()
 
-		a.runPublishRefresh(st)
+		a.runPublishRefreshWithMode(st, isStartup, startCfgGen)
 		if hook != nil {
 			hook(st)
 		}
@@ -172,26 +218,67 @@ func (a *app) runPublishWorker() {
 }
 
 func (a *app) runPublishRefresh(st *store.State) {
+	a.runPublishRefreshWithMode(st, false, 0)
+}
+
+func (a *app) runPublishRefreshWithMode(st *store.State, startupInitial bool, startCfgGen uint64) {
 	if a.isClosed() || st == nil {
 		return
 	}
-	a.reloadLedger()
+	ledChanged := a.reloadLedgerChanged()
 	if a.isClosed() {
 		return
 	}
-	a.overviewRefresh(st)
+	ovDiskChanged := a.reloadOverviewChanged()
 	if a.isClosed() {
 		return
 	}
-	a.portraitRefreshLight(st)
+	ptDiskChanged := a.reloadPortraitFromDisk(a.stateDir())
 	if a.isClosed() {
 		return
+	}
+	if startupInitial && a.startupCfgChanged(startCfgGen) {
+		startupInitial = false
+	}
+	// On the initial startup publish right after init() loaded fresh, config-consistent
+	// persisted files, skip redundant overview/portrait refreshes when none of the sidecar
+	// files changed on disk and no refresh-relevant UpdateConfig arrived. This preserves
+	// immutable snapshot pointers so the first memory.entries RPC and warmMemoryPoolForSnapshot
+	// coalesce in extrasSF and poolViewSF instead of racing a double build.
+	if !startupInitial || ledChanged || ovDiskChanged || ptDiskChanged {
+		a.overviewRefreshCore(st, false)
+		if a.isClosed() {
+			return
+		}
+		a.portraitRefreshLightCore(st, false)
+		if a.isClosed() {
+			return
+		}
 	}
 	a.syncWirePlaceIndexForState(st)
 	if a.isClosed() {
 		return
 	}
 	a.warmMemoryPoolForSnapshot(st)
+}
+
+func (a *app) reloadOverviewChanged() bool {
+	if a == nil || a.ov == nil {
+		return false
+	}
+	reloaded, err := a.ov.Reload()
+	if err != nil {
+		log.Printf("enkeep-memory: overview reload: %v", err)
+		return false
+	}
+	if reloaded {
+		a.ovRefreshMu.Lock()
+		a.ovRefreshValid = false
+		a.ovRefreshMu.Unlock()
+		a.invalidateMemoryCaches("curate")
+		return true
+	}
+	return false
 }
 
 // DrainPublish flushes any debounced or in-flight async onPublish refresh and waits for it to finish.
@@ -234,8 +321,45 @@ func (a *app) DrainPublish() {
 
 // overviewRefresh is L3 on a published snapshot.
 func (a *app) overviewRefresh(st *store.State) {
+	a.overviewRefreshCore(st, true)
+}
+
+// correctionLogStatForRefresh returns (size, modTimeUnixNano) of
+// applicability-corrections.jsonl whenever claimsRead is "on" or "shadow" (both
+// modes read the corrections log during overview.RefreshWithOptions). Under "off"
+// it performs zero filesystem syscalls and returns (0, 0).
+func (a *app) correctionLogStatForRefresh(claimsRead string) (int64, int64) {
+	if curate.NormalizeClaimsRead(claimsRead) == curate.ClaimsReadOff {
+		return 0, 0
+	}
+	return statCorrectionsFile(a.stateDir(), a.statCorrectionLog)
+}
+
+func (a *app) overviewRefreshCore(st *store.State, checkDisk bool) {
 	if a.readOnly || a.ov == nil || st == nil {
 		return
+	}
+	if checkDisk {
+		a.reloadOverviewChanged()
+	}
+	appMerge := a.applicabilityMergeMode()
+	claimsRead := a.claimsReadMode()
+	corrSize, corrMod := a.correctionLogStatForRefresh(claimsRead)
+	key := overviewRefreshKey{
+		st:         st,
+		ov:         a.ov.Snapshot(),
+		appMerge:   appMerge,
+		claimsRead: claimsRead,
+		corrSize:   corrSize,
+		corrMod:    corrMod,
+	}
+	if st.IsProjection() {
+		a.ovRefreshMu.Lock()
+		skip := a.ovRefreshValid && a.ovRefreshKey == key
+		a.ovRefreshMu.Unlock()
+		if skip {
+			return
+		}
 	}
 	stateDir := ""
 	if a.c != nil && a.c.St != nil {
@@ -244,8 +368,8 @@ func (a *app) overviewRefresh(st *store.State) {
 	changed := false
 	err := a.ov.Update(func(s *overview.State) (bool, error) {
 		changed = overview.RefreshWithOptions(st, s, time.Now(), overview.RefreshOptions{
-			ApplicabilityMerge: a.applicabilityMergeMode(),
-			ClaimsRead:         a.claimsReadMode(),
+			ApplicabilityMerge: appMerge,
+			ClaimsRead:         claimsRead,
 			StateDir:           stateDir,
 			Logf:               a.logf,
 		})
@@ -256,7 +380,17 @@ func (a *app) overviewRefresh(st *store.State) {
 		return
 	}
 	if changed {
-		a.invalidateMemoryCaches()
+		a.ovRefreshMu.Lock()
+		a.ovRefreshValid = false
+		a.ovRefreshMu.Unlock()
+		a.invalidateMemoryCaches("curate")
+		return
+	}
+	if st.IsProjection() && a.ov.Snapshot() == key.ov {
+		a.ovRefreshMu.Lock()
+		a.ovRefreshKey = key
+		a.ovRefreshValid = true
+		a.ovRefreshMu.Unlock()
 	}
 }
 
@@ -361,6 +495,9 @@ func (a *app) commit(ctx context.Context, n *overview.State) error {
 	if err != nil {
 		return err
 	}
+	// Holder.Update has durably persisted the overview state. Notify even when legacy refresh/portrait work
+	// below reports "unchanged" or skips, because the explicit patterns themselves feed memory.entries.
+	a.invalidateMemoryCaches("curate")
 	if st, err := a.snapshotState(); err == nil {
 		a.syncOverviewSingleSource(st) // v0.7 single mode: new patterns reach the standing set through the ledger
 		a.overviewRefresh(st)
@@ -375,7 +512,7 @@ func (a *app) overviewPortrait(ctx context.Context, st *store.State) {
 	if a.readOnly || st == nil || a.c == nil || a.c.St == nil || a.c.St.Dir == "" {
 		return
 	}
-	pt, err := portrait.Refresh(ctx, st, a.c.St.Dir, portrait.RefreshOptions{
+	pt, fp, saved, err := portrait.RefreshWithFingerprint(ctx, st, a.c.St.Dir, portrait.RefreshOptions{
 		Model:              a.c.Model,
 		Tier:               model.Medium,
 		Lang:               a.prefLang(),
@@ -390,7 +527,7 @@ func (a *app) overviewPortrait(ctx context.Context, st *store.State) {
 		return
 	}
 	if pt != nil {
-		a.setPortrait(pt)
+		a.commitRefreshedPortrait(a.c.St.Dir, pt, fp, saved, true)
 		a.warmMemoryPoolAsync()
 	}
 }

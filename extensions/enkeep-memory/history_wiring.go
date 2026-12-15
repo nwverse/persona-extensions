@@ -101,10 +101,12 @@ func (a *app) historyLaneCaller(hl curate.HistoryLaneConfig) history.ContractCal
 	var transport model.Model
 	if a.hub != nil && a.c != nil {
 		laneHub := model.Hub{
-			H:         a.hub,
-			Extension: a.c.Extension,
-			Route:     historyLaneRoute(hl, curRt),
-			Limit:     lim,
+			H:                       a.hub,
+			Extension:               a.c.Extension,
+			Route:                   historyLaneRoute(hl, curRt),
+			Limit:                   lim,
+			SupportsCandidateEffort: model.SupportsCandidateEffort(a.hubCapabilities()),
+			SupportsCacheSystem:     model.SupportsCacheSystem(a.hubCapabilities()),
 		}
 		transport = laneHub
 	}

@@ -58,6 +58,7 @@ func Preview(ctx context.Context, st *store.State, o Options) ([]PreviewFile, er
 	}
 	c := &compiler{o: o, st: st, fw: fixed(o.Lang), madeTexts: map[string][]string{},
 		rep: &Report{Files: map[string]FileReport{}, Sections: map[string]int{}, SecLines: map[string]int{}}}
+	defer c.closeClaimsCaches()
 	c.indexProjects()
 	c.never = c.neverLines()
 	p := c.plan()

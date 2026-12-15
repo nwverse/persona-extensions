@@ -1,15 +1,91 @@
 package store
 
-import "sort"
+import (
+	"sort"
+	"sync/atomic"
+)
+
+const graphSealedBit uint64 = 1 << 63
 
 // Graph is the entity and relation graph: nodes that point at knowledge-base entities where there is one, and
 // assertions (typed, dated, cited relations) between them. Nothing is overwritten: a change is a new assertion
 // that supersedes the old one, a removal is a status, a merge is a record that can be undone.
 type Graph struct {
+	// rev tracks in-place mutation revisions and CoW snapshot sealing for O(1) derived-index validation.
+	// Kept first for 64-bit atomic alignment; accessed exclusively via sync/atomic.
+	// Bit 63 marks a CoW-published immutable snapshot (Store.ReadProjection / SealSnapshot).
+	// Bits 0..62 carry a monotonic revision bumped by BumpRev on mutations. Zero means an unsealed
+	// struct literal (&Graph{...}) with no tracked revision.
+	rev        uint64
 	Nodes      map[string]*Node      `json:"nodes"`
 	Assertions map[string]*Assertion `json:"assertions"`
 	Merges     []*MergeRec           `json:"merges"`
 	NextNode   int                   `json:"next_node"`
+}
+
+// Rev returns the graph's current mutation revision (excluding the snapshot-sealed bit).
+func (g *Graph) Rev() uint64 {
+	if g == nil {
+		return 0
+	}
+	return atomic.LoadUint64(&g.rev) &^ graphSealedBit
+}
+
+// Sealed reports whether g has been published as an immutable CoW snapshot via Store.ReadProjection
+// or SealSnapshot. Once sealed, Store.MutateGraph clones g before mutating instead of writing in place.
+func (g *Graph) Sealed() bool {
+	if g == nil {
+		return false
+	}
+	return atomic.LoadUint64(&g.rev)&graphSealedBit != 0
+}
+
+// SnapshotToken atomically returns g's current (rev, sealed) pair for O(1) derived-index validation.
+func (g *Graph) SnapshotToken() (rev uint64, sealed bool) {
+	if g == nil {
+		return 0, false
+	}
+	v := atomic.LoadUint64(&g.rev)
+	return v &^ graphSealedBit, v&graphSealedBit != 0
+}
+
+// BumpRev advances g's mutation revision and clears any snapshot-sealed bit so derived caches
+// invalidate immediately on in-place graph writes.
+func (g *Graph) BumpRev() uint64 {
+	if g == nil {
+		return 0
+	}
+	for {
+		old := atomic.LoadUint64(&g.rev)
+		next := ((old &^ graphSealedBit) + 1) &^ graphSealedBit
+		if next == 0 {
+			next = 1
+		}
+		if atomic.CompareAndSwapUint64(&g.rev, old, next) {
+			return next
+		}
+	}
+}
+
+// SealSnapshot marks g as an immutable published snapshot (idempotent and concurrent-safe).
+// When rev is 0 it assigns revision 1 alongside the sealed bit so SnapshotToken is non-zero.
+func (g *Graph) SealSnapshot() uint64 {
+	if g == nil {
+		return 0
+	}
+	for {
+		old := atomic.LoadUint64(&g.rev)
+		if old&graphSealedBit != 0 {
+			return old &^ graphSealedBit
+		}
+		rev := old &^ graphSealedBit
+		if rev == 0 {
+			rev = 1
+		}
+		if atomic.CompareAndSwapUint64(&g.rev, old, rev|graphSealedBit) {
+			return rev
+		}
+	}
 }
 
 // Node is an entity.

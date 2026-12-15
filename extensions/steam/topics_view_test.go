@@ -53,6 +53,8 @@ func TestTopicComposeURLMatchesManifestPrompts(t *testing.T) {
 		text string
 	}{
 		{gameRecommendPromptID, gameRecommendPromptText},
+		{collectionDiscussPrompt, collectionDiscussText},
+		{guideDiscussPrompt, guideDiscussText},
 		{libraryRecommendPromptID, libraryRecommendPromptText},
 		{topicBuildPromptID, topicBuildPromptText},
 		{topicRefreshPromptID, topicRefreshPromptText},
@@ -372,7 +374,7 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 }
 
 func TestGuideReadingLoop(t *testing.T) {
-	for _, version := range []int{12, 15} {
+	for _, version := range []int{12, 14, 15} {
 		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
 			dir := t.TempDir()
 			fake := newFakeSteam(t, time.Second)
@@ -403,7 +405,19 @@ func TestGuideReadingLoop(t *testing.T) {
 			}
 			guide := open(today, focus.Actions[0].Action.ID)
 			contains(t, findComponentByKey(guide, "topic-section-md-"+id).Text, "ryanmen")
-			guide = open(guide, topicSelectSectionPrefix+"1")
+			panels := []string{"topic-section-md-" + id, "topic-table-0", "topic-drills-stats", "topic-delete-" + id}
+			for index, tab := range []string{topicViewSections, topicViewTables, topicViewDrills, topicViewSources} {
+				panel := guide
+				if version < 15 {
+					panel = detailActionView(t, application, nav, guide, topicViewAction, map[string]string{topicViewField: tab})
+					requireStoreOK(t, checkDSLVersion(panel, version))
+				}
+				shown := visibleDSLKeys(t, panel, map[string]any{topicViewModelKey: tab}, panels...)
+				if len(shown) != 1 || shown[0] != panels[index] {
+					t.Fatalf("%s: visible guide content %v", tab, shown)
+				}
+			}
+			guide = open(guide, topicActionID(t, guide, "topic-sec-pick-1"))
 			readAt := now()
 			advance(time.Minute)
 			if version == 15 {
@@ -550,7 +564,7 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 		Date:  now().Add(time.Minute).Unix(),
 		URL:   "https://store.steampowered.com/news/app/100/view/9001",
 	}}
-	a.publicData.news.read(context.Background(), fmt.Sprintf("%d/true/false", firstApp), newsTTL, false, func(context.Context) (*[]gameNewsItem, problem) {
+	a.publicData.news.Read(context.Background(), fmt.Sprintf("%d/true/false", firstApp), newsTTL, false, func(context.Context) (*[]gameNewsItem, problem) {
 		return &newerNews, ""
 	})
 
@@ -604,12 +618,12 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 			}
 
 			// 1. Guide/Sections mode: switch from section 0 to section 1.
-			detail = act(t, h, nav, detail, topicSelectSectionPrefix+"0", nil)
+			detail = act(t, h, nav, detail, topicActionID(t, detail, "topic-sec-pick-0"), nil)
 			md0 := findComponentByKey(detail, "topic-section-md-"+appIDText(firstApp))
 			if md0 == nil || md0.Type != wire.ComponentMarkdown || !strings.Contains(md0.Text, "Manage energy") {
 				t.Fatalf("expected first section markdown, got %+v", md0)
 			}
-			sec1View := act(t, h, nav, detail, topicSelectSectionPrefix+"1", nil)
+			sec1View := act(t, h, nav, detail, topicActionID(t, detail, "topic-sec-pick-1"), nil)
 			checkPublicStoreView(t, sec1View)
 			md1 := findComponentByKey(sec1View, "topic-section-md-"+appIDText(firstApp))
 			if md1 == nil || !strings.Contains(md1.Text, "Slime Boss") {
@@ -682,7 +696,7 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 
 	// Answer Q1 wrongly (choice 1 instead of 0).
 	advance(time.Minute)
-	wrongRes := actionResult(t, h, navEN, drillsView, topicDrillAnswerPrefix+"1", nil)
+	wrongRes := actionResult(t, h, navEN, drillsView, topicActionID(t, drillsView, "topic-drill-choice-1"), nil)
 	if wrongRes.View == nil || wrongRes.Toast != english.topics.drillWrongToast {
 		t.Fatalf("unexpected wrong drill result: %+v", wrongRes)
 	}
@@ -701,13 +715,13 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 	}
 
 	// Advance to Q2 via Next button and answer correctly (choice 1).
-	q2View := act(t, h, navEN, *wrongRes.View, topicDrillNextAction, nil)
+	q2View := act(t, h, navEN, *wrongRes.View, topicActionID(t, *wrongRes.View, "topic-drill-next"), nil)
 	checkPublicStoreView(t, q2View)
 	if findComponentByKey(q2View, "topic-drill-feedback") != nil {
 		t.Fatal("advancing to Q2 should clear previous feedback")
 	}
 	advance(time.Minute)
-	rightRes := actionResult(t, h, navEN, q2View, topicDrillAnswerPrefix+"1", nil)
+	rightRes := actionResult(t, h, navEN, q2View, topicActionID(t, q2View, "topic-drill-choice-1"), nil)
 	if rightRes.View == nil || rightRes.Toast != english.topics.drillCorrectToast {
 		t.Fatalf("unexpected correct drill result: %+v", rightRes)
 	}
@@ -730,7 +744,7 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 	}
 
 	// Test Prev button and Refresh with AI loop (writes ActiveTopicContext with patch note and opens exact refresh URL).
-	backQ1 := act(t, h, navEN, *rightRes.View, topicDrillPrevAction, nil)
+	backQ1 := act(t, h, navEN, *rightRes.View, topicActionID(t, *rightRes.View, "topic-drill-prev"), nil)
 	if s := findComponentByKey(backQ1, "topic-drills-stats"); s == nil || s.Stats[0].Value != "1 / 2" {
 		t.Fatalf("prev drill did not return to Q1: %+v", s)
 	}
@@ -1048,7 +1062,7 @@ func TestGuideFreshnessUsesContentTimeAndCachedOfficialUpdates(t *testing.T) {
 				return view
 			}
 			cache := func(scope, title string, date int64) {
-				application.publicData.news.read(t.Context(), id+scope, newsTTL, true, func(context.Context) (*[]gameNewsItem, problem) {
+				application.publicData.news.Read(t.Context(), id+scope, newsTTL, true, func(context.Context) (*[]gameNewsItem, problem) {
 					return &[]gameNewsItem{{AppID: firstApp, Title: title, Date: date}}, ""
 				})
 			}

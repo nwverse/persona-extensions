@@ -97,7 +97,7 @@ func TestRichStorePageLoadsDetailsAndReviewsInParallel(t *testing.T) {
 		t.Fatalf("rich details did not register the screenshot: %q %+v", ref, target)
 	}
 
-	fixture.work.close()
+	fixture.work.Close()
 	restarted := &app{}
 	startCacheHost(t, restarted, f.http, "", dir, `{}`, now)
 	cached := restarted.publicStore.fetchRichStorePage(t.Context(), firstApp, "HK", "tchinese", false)
@@ -124,7 +124,7 @@ func TestRichStoreReviewSWRAndRedirect(t *testing.T) {
 	dir := t.TempDir()
 	var work cacheWork
 	work.init(t.Context(), nil)
-	t.Cleanup(work.close)
+	t.Cleanup(work.Close)
 	s := newPublicStoreService(f.http, cacheEnv{disk: newCacheDisk(dir, config{}.cacheLimit()), work: &work, now: now})
 	initial := s.fetchRichStorePage(t.Context(), firstApp, "US", "english", false)
 	checkCached(t, "rich detail", initial.Detail)
@@ -299,7 +299,7 @@ func TestRegionalPricesDistinguishFreeFromMissingAndRefresh(t *testing.T) {
 	now, advance := syntheticClock()
 	var work cacheWork
 	work.init(context.Background(), nil)
-	t.Cleanup(work.close)
+	t.Cleanup(work.Close)
 	s := newPublicStoreService(f.http, cacheEnv{disk: newCacheDisk(t.TempDir(), config{}.cacheLimit()), work: &work, now: now})
 	prices := s.fetchRegionalPrices(t.Context(), firstApp, "english", nil, false)
 	if len(prices) != 4 {

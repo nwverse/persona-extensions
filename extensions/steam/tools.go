@@ -47,6 +47,7 @@ var tools = slices.Concat([]wire.ConnectorTool{
 	wishlistDealsTool,
 	playtimeRecapTool,
 	storageStatsTool,
+	workspaceReadTool,
 }, backlogTools, topicTools)
 
 type listArgs struct {
@@ -166,7 +167,17 @@ func (a *app) connector(ctx context.Context, method string, params json.RawMessa
 		}
 		return wire.ConnectorTools{Tools: listed}, nil
 	case "tools.call":
-		return a.callTool(ctx, call.Name, call.Args)
+		return a.callTool(ctx, call)
+	case "actions.list":
+		return wire.ConnectorTools{Tools: []wire.ConnectorTool{workspaceApplyTool}}, nil
+	case "actions.describe":
+		return a.workspaceAction(ctx, call, nil)
+	case "actions.do":
+		var execute wire.ConnectorDoParams
+		if json.Unmarshal(params, &execute) != nil || execute.RequestID == "" || execute.ApprovalMode != "" || execute.ApprovalToken != "" {
+			return nil, invalid("Expected a host-approved workspace request.")
+		}
+		return a.workspaceAction(ctx, call, &execute)
 	case "inbox.collect":
 		return a.collectWishlistInbox(), nil
 	default:
@@ -196,6 +207,9 @@ func (a *app) status() wire.ConnectorStatus {
 			out.Account = p.Data.Name
 		}
 	}
+	if _, account, ok := a.collectionScopeLocal(); ok && validSteamID(account) && out.Account == "" {
+		out.Account = workspaceAccountLabel(account)
+	}
 	return out
 }
 
@@ -207,9 +221,12 @@ func (d *steamData) toolAccount(ctx context.Context, out map[string]any, t *text
 	return p
 }
 
-func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (wire.ConnectorCallResult, error) {
+func (a *app) callTool(ctx context.Context, call wire.ConnectorCallParams) (wire.ConnectorCallResult, error) {
+	name, raw := call.Name, call.Args
 	const badPaging = "Use an offset from 0 to 20000 and a limit from 1 to 50."
 	switch name {
+	case workspaceReadName:
+		return encodeSteamTool(a.workspaceRead(ctx, call))
 	case topicListTool, topicGetTool, topicContextTool, topicUpsertTool, topicDeleteTool, mahjongTool:
 		return encodeTopicTool(a.callTopicTool(name, raw))
 	case storageStatsName:

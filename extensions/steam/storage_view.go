@@ -25,6 +25,10 @@ var essentialRowOrder = []storageRowSpec{
 	{key: "inbox", icon: wire.NavIconMail, preferItems: true},
 	{key: "history", icon: wire.NavIconClock, preferItems: true},
 	{key: "topics", icon: wire.NavIconDoc, preferItems: true},
+	{key: "collections", icon: wire.NavIconList, preferItems: true},
+	{key: "preferences", icon: wire.NavIconPerson, preferItems: true},
+	{key: "guides", icon: wire.NavIconDoc, preferItems: true},
+	{key: "workspace", icon: wire.NavIconLink, preferItems: false},
 }
 
 var cacheRowOrder = []storageRowSpec{

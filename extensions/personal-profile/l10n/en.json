@@ -1,0 +1,11 @@
+{
+  "name": "Personal Profile",
+  "description": "Keep ten types of records encrypted locally, with an optional master passphrase and idle lock. Check My Card summaries and document expiry dates. Approve each one-time L2 disclosure or assistant edit on your phone without changing sensitivity levels.",
+  "secrets": {
+    "vault_key": {
+      "title": "Local encryption key",
+      "description": "Persona manages the key for new vaults by default. On older hosts or for manual setup, enter 32 random bytes as 64 hexadecimal digits. Keep a separate backup outside Persona and off this device. Never share the key in chat. Once you enable a master passphrase, this key can no longer unlock the current file."
+    }
+  },
+  "ui": {"personal-profile": "Personal Profile", "declarative": "Personal Profile"}
+}

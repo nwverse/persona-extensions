@@ -156,9 +156,10 @@ type extrasCacheKey struct {
 }
 
 type exitTraceCacheKey struct {
-	extrasKey extrasCacheKey
-	room      int
-	profile   string // standing profile (legacy | core15 | applicability)
+	extrasKey  extrasCacheKey
+	room       int
+	profile    string // standing profile (legacy | core15 | applicability)
+	wireActive bool
 }
 
 // carrierSnapshots bundles immutable overview and ledger snapshots captured
@@ -231,6 +232,11 @@ func (g *sfGroup[K, V]) Do(key K, fn func() V) V {
 type (
 	personPortraitsSF = sfGroup[personPortraitsCacheKey, []entry.PersonPortraitExport]
 	extrasBuildSF     = sfGroup[extrasCacheKey, []memsrc.Extra]
+	exitTraceResult   struct {
+		cands  []memsrc.Candidate
+		traces []entry.ExitTraceItem
+	}
+	exitTraceBuildSF = sfGroup[exitTraceCacheKey, exitTraceResult]
 )
 
 type memorySourceCache struct {
@@ -257,9 +263,13 @@ type memorySourceCache struct {
 	aliasFP          string
 	aliasBuilds      uint64
 	aliasSF          sfGroup[carrierAliasCacheKey, carrierAliasResult]
+	exitTraceSF      exitTraceBuildSF
 }
 
-func (a *app) invalidateMemoryCaches() {
+// invalidateLocalMemoryCaches drops every process-local projection of memory.entries without sending a hub
+// notification. Internal write steps that run before the primary state save/publish use this while holding the
+// store lock; the outer committed operation then calls invalidateMemoryCaches after the durable commit.
+func (a *app) invalidateLocalMemoryCaches() {
 	if a == nil {
 		return
 	}
@@ -293,6 +303,25 @@ func (a *app) invalidateMemoryCaches() {
 	a.selfCardFreezeCache = nil
 	a.selfCardFreezeMu.Unlock()
 	a.clearWireApplicabilityAudit()
+}
+
+// invalidateMemoryCaches drops local projections and then asks the hub to drop its cached read. Callers invoke
+// it only after the underlying durable write (state save/publish, live-delta append, ledger/overview/portrait
+// sidecar save, or an applied configuration change) has completed. The optional reason is a short stable label
+// for the hub event; the first one wins. The hub notification is coalesced and asynchronous, so this stays O(1)
+// and safe to call while the caller holds the store lock.
+func (a *app) invalidateMemoryCaches(reason ...string) {
+	if a == nil {
+		return
+	}
+	a.invalidateLocalMemoryCaches()
+	why := ""
+	if len(reason) > 0 {
+		why = reason[0]
+	}
+	// All local caches are invalidated before the hub event is queued. The notifier never calls
+	// Hub.Notify synchronously and never propagates a delivery failure.
+	a.notifyMemoryChanged(why)
 }
 
 func (a *app) liveDeltaGen() uint64 {
@@ -346,6 +375,11 @@ func exportPersonPortraitsFromStateWithClaims(st *store.State, today string, foc
 	if st == nil || len(st.Contacts) == 0 || !entry.On(st.Switches, entry.K14People) {
 		return nil
 	}
+	coldForPerson := st.ColdEntriesForPerson
+	if loader := st.NewColdPersonLoader(); loader != nil {
+		defer loader.Close()
+		coldForPerson = loader.ForPerson
+	}
 	in := people.Input{
 		Entries:       st.Entries,
 		Contacts:      st.Contacts,
@@ -354,9 +388,10 @@ func exportPersonPortraitsFromStateWithClaims(st *store.State, today string, foc
 		Switches:      st.Switches,
 		Rhythm:        st.Rhythm,
 		QuoteOf:       st.QuoteOf,
+		QuoteHint:     st.QuoteHintLookup(),
 		Today:         today,
-		ColdForPerson: st.ColdEntriesForPerson,
-		ColdEntryByID: st.ColdEntryByID,
+		ColdForPerson: coldForPerson,
+		ColdEntryByID: coldEntryLookupForClaims(st, claimsIn),
 		ClaimsSource:  claimsIn.Source,
 		ClaimsBase:    claimsIn.Base,
 		ClaimsAudit:   audit,
@@ -450,6 +485,11 @@ func (a *app) cachedPersonPortraits(st *store.State, key personPortraitsCacheKey
 		a.memCacheMu.RUnlock()
 
 		items := exportPersonPortraitsFromStateWithClaims(st, key.today, key.focusLimit, key.lang, key.dualChannel, claimsIn, nil)
+		if cap(items) > len(items) {
+			trimmed := make([]entry.PersonPortraitExport, len(items))
+			copy(trimmed, items)
+			items = trimmed
+		}
 
 		a.memCacheMu.Lock()
 		// Store only if no invalidation occurred while building.
@@ -846,6 +886,8 @@ func (a *app) buildExtrasWithSnapshots(st *store.State, includeAllLedger bool, a
 		}
 		a.memCacheMu.RUnlock()
 
+		defer attachScopedClaimsCachesForMode(st, &claimsIn, unifiedLine)()
+
 		var extras []memsrc.Extra
 		if ov != nil {
 			recallOnly := key.ovStanding == curate.OverviewStandingSingle
@@ -914,6 +956,11 @@ func (a *app) buildExtrasWithSnapshots(st *store.State, includeAllLedger bool, a
 		}
 		if len(tombstones) > 0 {
 			extras = append(extras, memsrc.LineageTombstoneExtras(tombstones)...)
+		}
+		if cap(extras) > len(extras) {
+			trimmed := make([]memsrc.Extra, len(extras))
+			copy(trimmed, extras)
+			extras = trimmed
 		}
 
 		a.memCacheMu.Lock()
@@ -1132,8 +1179,9 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	if hook := a.onAfterClaimsSnapshot; hook != nil {
 		hook()
 	}
+	wireActive := isApp && a.wireApplicabilityActive()
 	extrasKey, _, _, _, _ := a.buildExtrasKeyWithSnapshots(eff, true, asOfDay, isApp, isApp, memGen, claimsIn, snaps)
-	ek := exitTraceCacheKey{extrasKey: extrasKey, room: room, profile: profile}
+	ek := exitTraceCacheKey{extrasKey: extrasKey, room: room, profile: profile, wireActive: wireActive}
 
 	a.memCacheMu.RLock()
 	if a.memCache.exitValid && a.memCache.exitKey == ek {
@@ -1143,27 +1191,40 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	}
 	a.memCacheMu.RUnlock()
 
-	extras := a.buildExtrasWithSnapshots(eff, true, asOfDay, isApp, isApp, memGen, claimsIn, snaps)
-	allocMode := ""
-	if profile != memsrc.StandingProfileLegacy {
-		allocMode = profile
-	}
-	compileOpts := newResidentCompileOptions(asOfDay, allocMode, claimsIn)
-	if isApp {
-		compileOpts.WireApplicabilityActive = a.wireApplicabilityActive()
-	}
-	cands, traces := memsrc.CompileResidentWithOptions(eff, extras, room, compileOpts)
-	traces = a.attachLedgerTombstoneExitTraces(eff, snaps.led, asOfDay, isApp, claimsIn, traces)
+	res := a.memCache.exitTraceSF.Do(ek, func() exitTraceResult {
+		a.memCacheMu.RLock()
+		if a.memCache.exitValid && a.memCache.exitKey == ek {
+			cands, traces := a.memCache.exitCands, a.memCache.exitTraces
+			a.memCacheMu.RUnlock()
+			return exitTraceResult{cands: cands, traces: traces}
+		}
+		a.memCacheMu.RUnlock()
 
-	a.memCacheMu.Lock()
-	if a.memCache.gen == memGen {
-		a.memCache.exitKey = ek
-		a.memCache.exitCands = cands
-		a.memCache.exitTraces = traces
-		a.memCache.exitValid = true
-	}
-	a.memCacheMu.Unlock()
-	return cands, traces
+		defer attachScopedClaimsCachesForMode(eff, &claimsIn, isApp)()
+
+		extras := a.buildExtrasWithSnapshots(eff, true, asOfDay, isApp, isApp, memGen, claimsIn, snaps)
+		allocMode := ""
+		if profile != memsrc.StandingProfileLegacy {
+			allocMode = profile
+		}
+		compileOpts := newResidentCompileOptions(asOfDay, allocMode, claimsIn)
+		if isApp {
+			compileOpts.WireApplicabilityActive = wireActive
+		}
+		cands, traces := memsrc.CompileResidentWithOptions(eff, extras, room, compileOpts)
+		traces = a.attachLedgerTombstoneExitTraces(eff, snaps.led, asOfDay, isApp, claimsIn, traces)
+
+		a.memCacheMu.Lock()
+		if a.memCache.gen == memGen {
+			a.memCache.exitKey = ek
+			a.memCache.exitCands = cands
+			a.memCache.exitTraces = traces
+			a.memCache.exitValid = true
+		}
+		a.memCacheMu.Unlock()
+		return exitTraceResult{cands: cands, traces: traces}
+	})
+	return res.cands, res.traces
 }
 
 // memoryPage is one page from the snapshot, with the pool's counts; not_ready before the first snapshot. It is the hub's
@@ -1213,8 +1274,9 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	if hook := a.onAfterClaimsSnapshot; hook != nil {
 		hook()
 	}
-	p.ClaimsSource = claimsIn.Source
 	active, reincluded := a.wireApplicabilityFlags()
+	defer attachScopedClaimsCachesForMode(eff, &claimsIn, p.UnifiedLine || active)()
+	p.ClaimsSource = claimsIn.Source
 	p.WireApplicability = active
 	p.WireHubReincluded = reincluded
 	if active {
@@ -1292,11 +1354,12 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	if hook := a.onAfterClaimsSnapshot; hook != nil {
 		hook()
 	}
+	active, reincluded := a.wireApplicabilityFlags()
+	defer attachScopedClaimsCachesForMode(eff, &claimsIn, profile == memsrc.StandingProfileApplicability || active)()
 	extras, extrasGen := a.memoryExtrasWithGenAndSnapshots(eff, asOfDay, profile, memGen, claimsIn, snaps)
-	if a.isClosed() || a.c.Live.Snapshot() != snap {
+	if a.isClosed() || a.c.Live.Snapshot() != snap || a.memCacheGeneration() != memGen {
 		return
 	}
-	active, reincluded := a.wireApplicabilityFlags()
 	// Keep WireApplicability intact so warm builds the wireBacking=true poolBase
 	// reused by the first self-card surface read; only gate audit board publication when
 	// selfcard_atlas is active so status lists only Hub-serving pools.
@@ -1329,6 +1392,9 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		} else {
 			wp.WireReaderKey = claimsIn.Mode + "|" + claimsIn.CorrectionsVersion
 		}
+	}
+	if a.isClosed() || a.c.Live.Snapshot() != snap || a.memCacheGeneration() != memGen {
+		return
 	}
 	_, counts, err := memsrc.HubPageWith(eff, snap.Profile, extras, wp)
 	if err == nil && active && !selfCardServing && counts.WireAudit != nil {
@@ -2179,6 +2245,7 @@ func (a *app) frozenSelfCardSurface(st *store.State, day string, extras []memsrc
 	unified := a.standingProfile() == memsrc.StandingProfileApplicability
 	claimsIn := a.claimsInputForStateWithSnapshots(st, memGen, snaps, unified)
 	wireActive, _ := a.wireApplicabilityFlags()
+	defer attachScopedClaimsCachesForMode(st, &claimsIn, unified || wireActive)()
 	return a.frozenSelfCardSurfaceWithSnapshots(st, day, extras, memGen, claimsIn, wireActive, snaps)
 }
 

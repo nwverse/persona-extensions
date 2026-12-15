@@ -128,6 +128,10 @@ func Install(terms []string) { active.Store(Compile(terms)) }
 // Active returns the installed matcher, or nil when no terms are installed.
 func Active() *regexp.Regexp { return active.Load() }
 
+// Swap replaces the process-wide active matcher with re and returns the
+// previous matcher so callers and tests can restore prior state unconditionally.
+func Swap(re *regexp.Regexp) *regexp.Regexp { return active.Swap(re) }
+
 // Match reports whether s contains an installed term; with none installed it is always false.
 func Match(s string) bool {
 	re := active.Load()

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 func TestWebStoreCountryFromProfile(t *testing.T) {
@@ -45,7 +47,7 @@ func TestWebStoreCountryRefreshesOlderProfileSnapshot(t *testing.T) {
 	raw, _ := json.Marshal(cacheRecord[player]{
 		Scope: fixtureID, At: now(), Data: &player{SteamID: fixtureID, Name: "Cached Pilot", Public: true},
 	})
-	newCacheDisk(dir, config{}.cacheLimit()).write("profile.json", 0, raw)
+	newCacheDisk(dir, config{}.cacheLimit()).Write("profile.json", 0, raw)
 	f.reply(playerPath, http.StatusServiceUnavailable, "")
 	d := f.data(dir, fixtureID, "", now)
 	if got := d.storeCountry(t.Context(), ""); got != "US" {
@@ -147,7 +149,7 @@ func TestAutomaticStoreCountryScopesWishlistInbox(t *testing.T) {
 			t.Errorf("Inbox wrote the wrong quote for %s: %+v", country, quote)
 		}
 	}
-	out, err := a.callTool(t.Context(), wishlistDealsName, nil)
+	out, err := a.callTool(t.Context(), wire.ConnectorCallParams{Name: wishlistDealsName})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -17,6 +17,9 @@ func newV036TestApp(t *testing.T, requireConfirm bool) (*app, *fakeDeviceRelayHu
 	hub := newFakeDeviceRelayHub(makeV033RelayDevice("dev_demo_1", "ExamplePhone Alpha", "EX-ALPHA1"))
 	a := newApp()
 	a.runner.overlayPollMs = 15 * time.Millisecond
+	// Keep the real (short) grace for existing integration tests; deterministic
+	// terminal-ack tests inject a fake notifyScheduler instead.
+	a.runner.terminalGrace = 25 * time.Millisecond
 	if _, err := a.initWithHub(context.Background(), testInitPayload(t, t.TempDir(), map[string]any{"require_confirmation": requireConfirm}), hub); err != nil {
 		t.Fatalf("initWithHub: %v", err)
 	}
@@ -233,7 +236,10 @@ func TestV036HandbackSuppressedWhenActiveWaiterPresent(t *testing.T) {
 	// Start an active wait_task while in waiting_on_phone.
 	waitDone := make(chan remoteTask, 1)
 	go func() {
-		rt, _, _ := a.runner.wait(context.Background(), dev.id, task.TaskID, 5)
+		// The waiter is the origin conversation, so it may suppress the duplicate
+		// handback wake while it is blocked in wait_task.
+		waitCtx := withOriginConversationID(context.Background(), "conv-waiter-1")
+		rt, _, _ := a.runner.wait(waitCtx, dev.id, task.TaskID, 5)
 		waitDone <- rt
 	}()
 

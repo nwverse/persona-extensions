@@ -49,10 +49,10 @@ func TestValueCoverageDSL(t *testing.T) {
 	for _, version := range []int{12, 14, 15} {
 		nav := dslNav(version, "zh-Hans")
 		view := viewAnswer(t, host, nav)
-		steam.publicStore.details.read(t.Context(), "US/english/coverage", publicStoreDetailTTL, false, func(context.Context) (*publicStoreGameDetail, problem) {
+		steam.publicStore.details.Read(t.Context(), "US/english/coverage", publicStoreDetailTTL, false, func(context.Context) (*publicStoreGameDetail, problem) {
 			return &publicStoreGameDetail{AppID: firstApp, Price: &storePrice{Currency: "EUR", Final: 999}}, ""
 		})
-		steam.publicStore.details.read(t.Context(), "US/english/free", publicStoreDetailTTL, false, func(context.Context) (*publicStoreGameDetail, problem) {
+		steam.publicStore.details.Read(t.Context(), "US/english/free", publicStoreDetailTTL, false, func(context.Context) (*publicStoreGameDetail, problem) {
 			return &publicStoreGameDetail{AppID: secondApp, IsFree: true}, ""
 		})
 		insights := detailActionView(t, steam, nav, view, recapAction, nil)

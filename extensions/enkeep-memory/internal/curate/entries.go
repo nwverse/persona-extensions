@@ -187,7 +187,7 @@ func blockedUntrustedAgentAuthority(s *store.State, e *entry.Entry) bool {
 	if e.Facet != entry.Persona && e.Facet != entry.Workflow && e.Facet != entry.Judgement && e.Facet != entry.People {
 		return false
 	}
-	if allBlockedAgentSessions(e) {
+	if allBlockedAgentSessions(s, e) {
 		return true
 	}
 	if !entry.IsUntrustedAgentOnly(e) {
@@ -198,11 +198,12 @@ func blockedUntrustedAgentAuthority(s *store.State, e *entry.Entry) bool {
 	}
 	// Judgement from coding_agent / legacy S3/S4 requires explicit direct WhoSelf correction evidence.
 	for _, ev := range e.Evidence {
-		if ev.SessionClass == entry.SessionDispatchedTask || ev.SessionClass == entry.SessionMetaDev || ev.SessionClass == entry.SessionScheduled || ev.Authority == entry.AuthAutomatedDispatch {
+		hint := s.QuoteHint(ev.Ref)
+		if entry.IsExcludedOwnerQuote(ev, hint, entry.ProfileDefault) || ev.SessionClass == entry.SessionMetaDev || hint.SessionClass == entry.SessionMetaDev {
 			continue
 		}
 		if ev.Who == entry.WhoSelf && (ev.Role == "" || ev.Role == voice.RoleUser) {
-			if ev.Authority == entry.AuthDirectSelfCorrection || strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "" || fastCue.MatchString(s.QuoteOf(ev)) {
+			if ev.Authority == entry.AuthDirectSelfCorrection || strings.EqualFold(e.Type, "correction") || fastCue.MatchString(s.QuoteOf(ev)) {
 				return false
 			}
 		}
@@ -210,7 +211,7 @@ func blockedUntrustedAgentAuthority(s *store.State, e *entry.Entry) bool {
 	return true
 }
 
-func allBlockedAgentSessions(e *entry.Entry) bool {
+func allBlockedAgentSessions(s *store.State, e *entry.Entry) bool {
 	if e == nil || len(e.Evidence) == 0 {
 		return false
 	}
@@ -218,9 +219,16 @@ func allBlockedAgentSessions(e *entry.Entry) bool {
 		if ev.Authority == entry.AuthUserConfirmedSeed {
 			return false
 		}
+		hint := s.QuoteHint(ev.Ref)
+		if entry.IsAutomatedOwnerQuote(ev, hint, entry.ProfileDefault) {
+			continue
+		}
 		switch ev.SessionClass {
 		case entry.SessionDispatchedTask, entry.SessionMetaDev, entry.SessionScheduled:
 		default:
+			if hint.SessionClass == entry.SessionMetaDev {
+				continue
+			}
 			return false
 		}
 	}
@@ -349,7 +357,7 @@ func (c *Curator) observePrimaryWithClaimsLocked(e *entry.Entry, run string, che
 	if c.fastObsSink != nil && len(rawObs) > 0 {
 		c.fastObsSink[id] = append(c.fastObsSink[id], rawObs...)
 	}
-	entry.AccumulateObservedProvenance(e, e.Evidence)
+	entry.AccumulateObservedProvenance(e, e.Evidence, c.quoteHintLookup())
 	recountOwn(e)
 	e.Updated = now
 	c.putNewEntry(e)
@@ -429,7 +437,7 @@ func mergeSightingDeltaCoreWithOpts(c *Curator, old, e *entry.Entry, day string,
 		hostSnap, incomingSnap, shadowSnapOK = c.cloneEntriesForShadow(runID, old, e)
 	}
 
-	mergeSighting(old, e, day)
+	mergeSighting(old, e, day, c.quoteHintLookup())
 	if withScopes {
 		old.Scopes, old.ScopeDefaulted = accumulateScopesForMode(mode, oldParty, newParty)
 	}
@@ -506,8 +514,15 @@ func mergeSightingDeltaCoreWithOpts(c *Curator, old, e *entry.Entry, day string,
 	return p
 }
 
+func (c *Curator) quoteHintLookup() entry.SessionHintLookup {
+	if c == nil || c.St == nil || c.St.S == nil {
+		return nil
+	}
+	return c.St.S.QuoteHint
+}
+
 // mergeSighting adds a new sighting's evidence and count (one per session and day).
-func mergeSighting(old, e *entry.Entry, day string) {
+func mergeSighting(old, e *entry.Entry, day string, hints entry.SessionHintLookup) {
 	seen := map[string]bool{}
 	lines := map[string]bool{}
 	for _, ev := range old.Evidence {
@@ -526,7 +541,7 @@ func mergeSighting(old, e *entry.Entry, day string) {
 	}
 	// Persist ObservedSceneTypes and ObservedUserWeeks monotonically BEFORE trimEvidence(maxEvidence=60)
 	// so old high-frequency rules never lose cross-week/cross-scene provenance when older evidence lines rotate out.
-	entry.AccumulateObservedProvenance(old, e.Evidence)
+	entry.AccumulateObservedProvenance(old, e.Evidence, hints)
 	for _, sc := range e.ObservedSceneTypes {
 		if sc != "" && !slices.Contains(old.ObservedSceneTypes, sc) {
 			old.ObservedSceneTypes = append(old.ObservedSceneTypes, sc)
@@ -739,7 +754,7 @@ func recountWithMode(s *store.State, e *entry.Entry, mode string) {
 	for _, id := range e.Members {
 		if m := s.Entries[id]; m != nil {
 			memberParties = append(memberParties, scopePartyOf(m))
-			entry.AccumulateObservedProvenance(e, m.Evidence)
+			entry.AccumulateObservedProvenance(e, m.Evidence, s.QuoteHintLookup())
 			for _, sc := range m.ObservedSceneTypes {
 				if sc != "" && !slices.Contains(e.ObservedSceneTypes, sc) {
 					e.ObservedSceneTypes = append(e.ObservedSceneTypes, sc)
@@ -753,7 +768,7 @@ func recountWithMode(s *store.State, e *entry.Entry, mode string) {
 		}
 	}
 	e.Scopes, e.ScopeDefaulted = accumulateScopesForMode(mode, scopePartyOf(e), memberParties...)
-	entry.AccumulateObservedProvenance(e, e.Evidence)
+	entry.AccumulateObservedProvenance(e, e.Evidence, s.QuoteHintLookup())
 	sort.Strings(e.ObservedSceneTypes)
 	sort.Strings(e.ObservedUserWeeks)
 	if e.Facet == entry.World && e.Predicate != "" {
@@ -987,16 +1002,27 @@ func applyEventPatch(s *store.State, e *entry.Entry, ev *entry.Event, p *entry.E
 	}
 	if p.MembersClear {
 		e.Members = nil
+		e.InvalidateColdClaimsSummary()
 	} else if len(p.MembersSet) > 0 {
 		e.Members = slices.Clone(p.MembersSet)
+		e.InvalidateColdClaimsSummary()
 	} else {
+		membersChanged := false
 		if len(p.MembersDel) > 0 {
+			before := len(e.Members)
 			e.Members = deleteFuncNil(e.Members, func(x string) bool { return slices.Contains(p.MembersDel, x) })
+			if len(e.Members) != before {
+				membersChanged = true
+			}
 		}
 		for _, id := range p.MembersAdd {
 			if !slices.Contains(e.Members, id) {
 				e.Members = append(e.Members, id)
+				membersChanged = true
 			}
+		}
+		if membersChanged {
+			e.InvalidateColdClaimsSummary()
 		}
 	}
 	if len(p.CountersDel) > 0 {
@@ -1162,6 +1188,9 @@ func (c *Curator) forgetEntriesWithDropped(from func(ref string) bool) (removed 
 		}
 		e = c.mutateEntry(id)
 		e.Members = deleteFuncNil(e.Members, func(x string) bool { return dropped[x] })
+		if hasDropMember {
+			e.InvalidateColdClaimsSummary()
+		}
 		e.Counters = deleteFuncNil(e.Counters, func(x string) bool { return dropped[x] })
 		if hasDropParent {
 			e.Parent = ""
@@ -1520,6 +1549,7 @@ func (c *Curator) File(actionID, classID, run string) error {
 	if !slices.Contains(k.Members, actionID) {
 		k.Members = append(k.Members, actionID)
 		addedMember = true
+		k.InvalidateColdClaimsSummary()
 	}
 	hadCounter := slices.Contains(k.Counters, actionID)
 	k.Counters = deleteFuncNil(k.Counters, func(x string) bool { return x == actionID })
@@ -1600,6 +1630,7 @@ func (c *Curator) detach(a *entry.Entry, run string) {
 	}
 	now := c.stamp()
 	k.Members = deleteFuncNil(k.Members, func(x string) bool { return x == a.ID })
+	k.InvalidateColdClaimsSummary()
 	recountWithMode(c.St.S, k, c.applicabilityMergeMode())
 	k.Updated = now
 	c.commitPatchAt(entry.EvFile, k, a.ID, "unfiled", run, now, &entry.EventPatch{
@@ -1684,6 +1715,7 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 		if !slices.Contains(into.Members, id) {
 			into.Members = append(into.Members, id)
 			intoPatch.MembersAdd = append(intoPatch.MembersAdd, id)
+			into.InvalidateColdClaimsSummary()
 		}
 	}
 	for _, id := range from.Counters {
@@ -1734,6 +1766,7 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 				x.Members = append(x.Members, intoID)
 				add = []string{intoID}
 			}
+			x.InvalidateColdClaimsSummary()
 			c.commitPatch(entry.EvMerge, x, intoID, "member merged", run, &entry.EventPatch{
 				MembersDel:  []string{fromID},
 				MembersAdd:  add,
@@ -1819,6 +1852,9 @@ func (c *Curator) Unmerge(id, run string) error {
 			}
 		}
 		into.Members = deleteFuncNil(into.Members, func(x string) bool { return slices.Contains(e.Members, x) })
+		if len(delMembers) > 0 {
+			into.InvalidateColdClaimsSummary()
+		}
 		into.Counters = deleteFuncNil(into.Counters, func(x string) bool { return slices.Contains(e.Counters, x) })
 		for _, m := range e.Members {
 			if x := s.Entries[m]; x != nil && x.Parent == into.ID {

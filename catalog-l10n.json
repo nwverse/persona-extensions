@@ -2429,6 +2429,26 @@
       ]
     }
   },
+  "personal-profile": {
+    "en": {
+      "name": "Personal Profile",
+      "description": "Keep ten types of records encrypted locally, with an optional master passphrase and idle lock. Check My Card summaries and document expiry dates. Approve each one-time L2 disclosure or assistant edit on your phone without changing sensitivity levels.",
+      "tags": [
+        "Personal information",
+        "Privacy",
+        "Local"
+      ]
+    },
+    "ja": {
+      "name": "個人プロフィール",
+      "description": "住所や連絡先、身分証など10種類の情報をローカルで暗号化して保存します。マスターパスフレーズと自動ロックを設定でき、プロフィールの概要や身分証の有効期限を確認できます。L2 の内容をそのまま表示する場合やアシスタントが情報を保存する場合は、毎回スマートフォンで承認します。機密レベルは変わりません。",
+      "tags": [
+        "個人情報",
+        "プライバシー",
+        "ローカル"
+      ]
+    }
+  },
   "persona-phone": {
     "en": {
       "name": "Persona Phone Control",
@@ -2470,6 +2490,24 @@
         "口調",
         "スタイル",
         "アシスタント"
+      ]
+    }
+  },
+  "avatar2d": {
+    "en": {
+      "name": "2D Avatar",
+      "description": "Draws a talking 2D avatar from a character pack on the hub's CPU, as the avatar service of the Realtime Voice extension; no GPU needed. Needs this extension's sandbox off, since Realtime Voice connects to the port it listens on locally. On first use it fetches OpenH264 2.7.0 from Cisco and verifies it; a local copy of the library can be set instead.",
+      "tags": [
+        "Avatar",
+        "Voice"
+      ]
+    },
+    "ja": {
+      "name": "2D アバター",
+      "description": "キャラクターパックから話す 2D アバターを hub の CPU で描画し、リアルタイム音声拡張のアバターサービスになります。GPU は不要です。リアルタイム音声がローカルで待ち受けるポートに接続するため、この拡張のサンドボックスをオフにする必要があります。初回利用時に Cisco から OpenH264 2.7.0 を取得して検証します。ローカルのライブラリファイルを指定することもできます。",
+      "tags": [
+        "アバター",
+        "音声"
       ]
     }
   }

@@ -55,6 +55,10 @@
         "node": {"$ref": "#/$defs/NodeRuntime"},
         "activation_events": {"type": "array", "items": {"$ref": "#/$defs/ActivationEvent"}},
         "contributes": {"$ref": "#/$defs/Contributes"},
+        "conversation_scopes": {
+          "description": "Extension-local scopes for conversation intents. IDs must be unique; UI and quick prompt references must belong to this installation.",
+          "type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "workspace.schema.json#/$defs/ConversationScope"}
+        },
         "off_by_default": {"description": "Contributions (\"<point>/<id>\") that start switched off: at install, and at an upgrade the ones the version before did not have (docs \"Contribution switches\"). Not a connector or a channel bound to one (their switch is the connector's). Hubs before it refuse the manifest.", "type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9_.-]+/[a-z0-9][a-z0-9_-]*$"}},
         "depends": {
           "description": "Extensions it needs installed and on (docs \"Dependencies\"): while one is missing, off or too old it waits in needs_setup.",
@@ -82,6 +86,9 @@
         "upgrade": {"$ref": "#/$defs/UpgradeSpec"}
       },
       "required": ["manifest_version", "id", "name", "version"],
+      "allOf": [{"properties": {"configuration": {"properties": {
+        "x-speech-provider": {"$ref": "transcription.schema.json#/$defs/SpeechProvider"}
+      }}}}],
       "anyOf": [
         {"not": {"anyOf": [{"required": ["runtime"]}, {"required": ["node"]}]}},
         {"required": ["engines"], "properties": {"engines": {"anyOf": [{"required": ["extension_protocol"]}, {"required": ["plugin_protocol"]}]}}}
@@ -369,7 +376,7 @@
         "network": {"type": "array", "items": {"$ref": "#/$defs/NetworkEntry"}},
         "hub_api": {"type": "boolean", "description": "The old way: the hub's full token. With hub scopes, the scopes win."},
         "hub": {"type": "array", "description": "The scopes of the hub's API it calls: its token opens their routes only.",
-          "items": {"type": "string", "pattern": "^(kb\\.read|kb\\.write|kb\\.put_speaker_turns|kb\\.read_recording_audio|kb\\.regenerate_recap|kb\\.import_status|sent\\.read|inbox\\.read|inbox\\.write|agents\\.read|agents\\.attention|agents\\.control|agents\\.archive_idle|agents\\.permission_mode|machines\\.read|machines\\.pair|launchers\\.read|browser\\.run|notify|push\\.grading|assistant\\.ask|spaces|assistant\\.read|assistant\\.memory\\.read|assistant\\.entries\\.read|assistant\\.entries\\.write|style\\.read|style\\.write|todos\\.read|todos\\.write|tasks\\.schedule|decisions\\.raise|bots\\.feishu\\.identity|bots\\.feishu\\.handoff|leaders\\.read|leaders\\.write|assistant\\.dispatch_policy|assistant\\.start_defaults|dispatch.guard|models|transcription|market\\.refresh_own|assistant\\.events|conversations\\.quiet_write|lark\\.messages\\.read|health\\.archive\\.read|extensions\\.call:[a-z0-9][a-z0-9_-]{0,31}|device\\.relay:[a-z0-9][a-z0-9_-]{0,31})$"}},
+          "items": {"type": "string", "pattern": "^(kb\\.read|kb\\.write|kb\\.put_speaker_turns|kb\\.read_recording_audio|kb\\.ack_recording_audio|kb\\.regenerate_recap|kb\\.import_status|sent\\.read|inbox\\.read|inbox\\.write|agents\\.read|agents\\.attention|agents\\.control|agents\\.archive_idle|agents\\.permission_mode|machines\\.read|machines\\.pair|machines\\.usage\\.read|review\\.run|speech\\.provide|launchers\\.read|browser\\.run|activity\\.read:(owner_activity|owner_words|agent_conclusions|owner_agent_words|chat_days|project_activity|meeting_minutes)|notify|push\\.grading|assistant\\.ask|spaces|assistant\\.read|assistant\\.memory\\.read|assistant\\.entries\\.read|assistant\\.entries\\.write|style\\.read|style\\.write|appointments\\.read|appointments\\.manage|appointments\\.call|todos\\.read|todos\\.write|tasks\\.schedule|decisions\\.raise|bots\\.feishu\\.identity|bots\\.feishu\\.handoff|leaders\\.read|leaders\\.write|assistant\\.dispatch_policy|assistant\\.start_defaults|dispatch.guard|models|transcription|market\\.refresh_own|assistant\\.events|conversations\\.quiet_write|lark\\.messages\\.read|health\\.archive\\.read|extensions\\.call:[a-z0-9][a-z0-9_-]{0,31}|device\\.relay:[a-z0-9][a-z0-9_-]{0,31})$"}},
         "launcher_keys": {"type": "boolean"},
         "gh_login": {"type": "boolean", "description": "It asks the hub for the GitHub token of a computer's gh login (the one the user picks for the GitHub connector), held in its memory only."},
         "usage_gateways": {"type": "boolean", "description": "It reads the account list of the account-pool gateways in the hub's usage sources (usage.gateway_accounts): accounts, status and quota windows, never a key."},
@@ -378,6 +385,7 @@
         "meeting_audio": {"type": "boolean", "description": "The manager asks this extension over its local HTTP socket to stream decoded meeting audio into the meeting recording capture port, and supplies per-meeting endpoints when requested. Needed by contributes.meeting_audio."},
         "error_reports": {"type": "boolean", "description": "It receives the error and crash reports of the hub and the user's devices, scrubbed (no message text, tokens, user names, machine names or IP addresses). Needed by contributes.error_reports."},
         "storage": {"$ref": "#/$defs/StoragePermission"},
+        "secrets": {"$ref": "#/$defs/SecretsPermission"},
         "auth_relay": {"type": "boolean", "description": "It is handed the authorization links the user's Agents stop at (only links its contributes.auth_relay names, printed by the Agent's own command) to complete them with the account it is signed in with. Needed by contributes.auth_relay."}
       }
     },
@@ -398,6 +406,15 @@
         }
       },
       "required": ["sites"]
+    },
+    "SecretsPermission": {
+      "description": "Read, write and delete only these exact installation-owned secret names. No wildcards, user-supplied credentials or business storage access.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "keys": {"type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)*$"}}
+      },
+      "required": ["keys"]
     },
     "StoragePermission": {
       "description": "Default-deny installation-scoped business data, separate from credentials. Only declared logical keys or literal prefixes ending in *; no filesystem, SQL, hub or network access. CAS and transactions use existing RPC limits and host quotas. Queue and blob methods additionally require their flags.",
@@ -1417,25 +1434,33 @@
       }
     },
     "WebBundleTier": {
-      "description": "Static pages have no action bridge. Privileged pages may declare named extension actions.",
+      "description": "Static pages have no data or action bridge. Privileged pages may declare named queries and actions.",
       "type": "string",
       "x-enum": "closed",
       "enum": ["static", "privileged"]
     },
     "WebBundle": {
       "description": "Verified files for a full page, contained in web/<tier>/<page id>/ within the extension package.",
+      "x-limits": {
+        "page_bytes_most": 2097152,
+        "payload_bytes_most": 13631488,
+        "action_bytes_most": 16384,
+        "query_request_bytes_most": 65536,
+        "query_response_bytes_most": 524288
+      },
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "tier": {"$ref": "#/$defs/WebBundleTier"},
         "entry": {"$ref": "#/$defs/WebBundlePath", "pattern": "\\.[hH][tT][mM][lL]?$", "description": "A listed .html or .htm entry relative to the page directory."},
-        "files": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/WebBundleFile"}, "description": "Every file in the page directory, in ascending path order with each path listed once."},
+        "files": {"type": "array", "minItems": 1, "maxItems": 256, "uniqueItems": true, "items": {"$ref": "#/$defs/WebBundleFile"}, "description": "Every sealed HTML, script, stylesheet, image, font or JSON file, in ascending path order with each path listed once."},
         "allowed_actions": {"type": "array", "uniqueItems": true, "items": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"}, "description": "Privileged only. Exact extension action names that the page may request."},
+        "allowed_queries": {"type": "array", "uniqueItems": true, "items": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"}, "description": "Privileged only. Exact read-only queries the page may run without a user gesture."},
         "action_metadata": {"type": "object", "additionalProperties": {"$ref": "#/$defs/WebBundleActionMetadata"}, "description": "Privileged only. Optional confirmation requirements keyed by allowed action name."}
       },
       "required": ["tier", "entry", "files"],
       "anyOf": [
-        {"properties": {"tier": {"const": "static"}}, "not": {"anyOf": [{"required": ["allowed_actions"]}, {"required": ["action_metadata"]}]}},
+        {"properties": {"tier": {"const": "static"}}, "not": {"anyOf": [{"required": ["allowed_actions"]}, {"required": ["allowed_queries"]}, {"required": ["action_metadata"]}]}},
         {"properties": {"tier": {"const": "privileged"}}}
       ]
     },
@@ -1444,8 +1469,13 @@
       "additionalProperties": false,
       "properties": {
         "confirm": {"type": "boolean", "description": "Persona asks the user for confirmation before invoking the action."},
-        "destructive": {"type": "boolean", "description": "Persona asks for destructive confirmation before invoking the action."}
+        "destructive": {"type": "boolean", "description": "Persona asks for destructive confirmation before invoking the action."},
+        "verify": {"$ref": "#/$defs/WebBundleVerification"}
       }
+    },
+    "WebBundleVerification": {
+      "description": "The host must verify this action. Only biometric_or_confirm permits owner confirmation without biometrics.",
+      "type": "string", "x-enum": "closed", "enum": ["biometric", "biometric_or_confirm"]
     },
     "WebBundlePath": {
       "description": "A relative path made of URL-unreserved characters and slash separators. Each segment ends in a character other than a dot.",
@@ -1458,7 +1488,7 @@
       "properties": {
         "path": {"$ref": "#/$defs/WebBundlePath"},
         "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-        "bytes": {"type": "integer", "x-go-type": "int64", "minimum": 0, "maximum": 209715200}
+        "bytes": {"type": "integer", "x-go-type": "int64", "minimum": 0, "maximum": 2097152}
       },
       "required": ["path", "sha256", "bytes"]
     },

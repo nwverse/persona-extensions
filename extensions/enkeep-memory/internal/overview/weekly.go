@@ -110,7 +110,7 @@ func (r *Runner) lang() string {
 }
 
 // call asks one question on the named models and decodes the answer into out.
-func (r *Runner) call(ctx context.Context, run *Run, step string, tier model.Tier, system string, schema []byte, in any, maxTok int, out any) error {
+func (r *Runner) call(ctx context.Context, run *Run, step string, tier model.Tier, system string, schema []byte, in any, maxTok int, out any, multiple ...bool) error {
 	body, _ := json.Marshal(in)
 	var models []string
 	if tier == model.Medium {
@@ -118,8 +118,9 @@ func (r *Runner) call(ctx context.Context, run *Run, step string, tier model.Tie
 	} else {
 		models = union(nil, r.Short, r.Long)
 	}
+	multi := len(multiple) > 0 && multiple[0]
 	resp, err := r.M.Complete(ctx, model.Request{Step: "overview_" + step, Tier: tier, System: system, User: string(body),
-		MaxTokens: maxTok, Schema: schema, Models: models})
+		MaxTokens: maxTok, Schema: schema, Models: models, CacheSystem: model.BatchCache("overview_"+step, multi)})
 	run.Calls++
 	if err != nil {
 		return err
@@ -524,7 +525,7 @@ func (r *Runner) synthesize(ctx context.Context, st *store.State, s *State, run 
 				Choice: clip(p.Choice, 80), Exception: clip(p.Exception, 80)})
 		}
 		var out synthOutput
-		err := r.call(ctx, run, "synth", model.Medium, synthPrompt, synthSchema, in, synthMaxTokens, &out)
+		err := r.call(ctx, run, "synth", model.Medium, synthPrompt, synthSchema, in, synthMaxTokens, &out, len(batches) >= 2)
 		if cause, ok := model.SplitCauseOf(err); ok {
 			if cause == model.SplitCauseRefused {
 				run.Counts["synth_refused"]++

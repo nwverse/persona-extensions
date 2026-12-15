@@ -132,10 +132,11 @@ func IsEphemeral(e *Entry) bool {
 	if text == "" {
 		return false
 	}
-	return ephemeralTimeRe.MatchString(text) ||
-		ephemeralMeetingCallRe.MatchString(text) ||
-		ephemeralPRIssueRe.MatchString(text) ||
-		ephemeralProgressRe.MatchString(text)
+	mask := scanSkeletonPrefilter(text)
+	return (mask&skelBitTime != 0 && ephemeralTimeRe.MatchString(text)) ||
+		(mask&skelBitMeeting != 0 && ephemeralMeetingCallRe.MatchString(text)) ||
+		(mask&skelBitPRIssue != 0 && ephemeralPRIssueRe.MatchString(text)) ||
+		(mask&skelBitProgress != 0 && ephemeralProgressRe.MatchString(text))
 }
 
 // IsGenericPersonName reports whether a non-empty person display name is a generic role/pronoun placeholder
@@ -169,7 +170,8 @@ func IsGenericPeopleNoise(e *Entry, contactName string) bool {
 	if text == "" {
 		return false
 	}
-	if e.Person == "" && genericNamelessSubjectRe.MatchString(text) {
+	mask := scanSkeletonPrefilter(text)
+	if e.Person == "" && mask&skelBitGenericNameless != 0 && genericNamelessSubjectRe.MatchString(text) {
 		return true
 	}
 	t := strings.ToLower(strings.TrimSpace(e.Type))
@@ -177,10 +179,10 @@ func IsGenericPeopleNoise(e *Entry, contactName string) bool {
 	if contactName != "" && !IsGenericPersonName(contactName) && (t == "role" || t == "relation" || t == "responsibility") {
 		return false
 	}
-	if genericHRNoiseRe.MatchString(text) {
+	if mask&skelBitGenericHR != 0 && genericHRNoiseRe.MatchString(text) {
 		return true
 	}
-	if contactName == "" && genericNamelessSubjectRe.MatchString(text) {
+	if contactName == "" && mask&skelBitGenericNameless != 0 && genericNamelessSubjectRe.MatchString(text) {
 		return true
 	}
 	return false

@@ -1,6 +1,10 @@
 package main
 
-import "time"
+import (
+	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
+)
 
 type problem string
 
@@ -76,21 +80,12 @@ type achievementProgress struct {
 	Total    int    `json:"total"`
 }
 
-type storePrice struct {
-	Currency        string `json:"currency"`
-	Final           uint32 `json:"final"`
-	FinalFormatted  string `json:"final_formatted,omitempty"`
-	DiscountPercent int    `json:"discount_percent"`
-}
-
-type wishItem struct {
-	AppID        uint32      `json:"appid"`
-	Priority     uint32      `json:"priority"`
-	Name         string      `json:"name,omitempty"`
-	IsFree       bool        `json:"is_free,omitempty"`
-	PriceChecked bool        `json:"price_checked"`
-	Price        *storePrice `json:"price,omitempty"`
-}
+type storePrice = market.Price
+type wishItem = market.WishItem
+type WishlistTarget = market.WishlistTarget
+type PriceQuote = market.PriceQuote
+type PriceSample = market.PriceSample
+type PriceHistory = market.PriceHistory
 
 type wishList struct {
 	Items      []wishItem                 `json:"items"`

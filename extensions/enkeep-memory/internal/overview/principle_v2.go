@@ -636,7 +636,7 @@ func (r *Runner) synthesizePrincipleV2(ctx context.Context, st *store.State, s *
 				Choice: clip(p.Choice, 80), Exception: clip(p.Exception, 80)})
 		}
 		var out synthOutputV2
-		err := r.call(ctx, run, "synth", model.Medium, synthV2Prompt, synthV2Schema, in, synthMaxTokens, &out)
+		err := r.call(ctx, run, "synth", model.Medium, synthV2Prompt, synthV2Schema, in, synthMaxTokens, &out, len(batches) >= 2)
 		if cause, ok := model.SplitCauseOf(err); ok {
 			if cause == model.SplitCauseRefused {
 				run.Counts["synth_refused"]++
@@ -801,7 +801,7 @@ func (r *Runner) syncContractsPrincipleV2(ctx context.Context, st *store.State, 
 		}
 
 		var out contractOutputV2
-		err := r.call(ctx, run, "contracts", model.Medium, contractsV2Prompt, contractsV2Schema, in, contractMaxTokens, &out)
+		err := r.call(ctx, run, "contracts", model.Medium, contractsV2Prompt, contractsV2Schema, in, contractMaxTokens, &out, len(universalRules) > contractBatchSize)
 		if cause, ok := model.SplitCauseOf(err); ok {
 			skippedBatches++
 			if cause == model.SplitCauseRefused {
@@ -1444,7 +1444,8 @@ func (r *Runner) gatePrincipleV2(st *store.State, p *Pattern, live []string, t t
 	}
 	// Breadth gate: cross-project/source OR explicit unlimited place OR
 	// same-project across >=2 distinct normalized sub-situations.
-	claimsMode, claimsSrc := r.passClaimsSource(st)
+	claimsMode, claimsSrc, cleanupClaims := r.passClaimsSource(st)
+	defer cleanupClaims()
 	unlimited, _ := patternHasExplicitUnlimitedPlaceWithMode(st, live, claimsMode, claimsSrc)
 	subSits := principleSubSituations(st, p, live, t)
 	if !t.crossScene() && !unlimited && len(subSits) < MinPrincipleSubSituations {

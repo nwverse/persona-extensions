@@ -189,6 +189,7 @@ type screenObserveResponse struct {
 	UsingVirtualDisplay     bool                `json:"using_virtual_display"`
 	HasPasswordField        bool                `json:"has_password_field"`
 	ImeVisible              *bool               `json:"ime_visible,omitempty"`
+	ImeBounds               [][]int             `json:"ime_bounds,omitempty"` // display pixels, [left, top, right, bottom) per IME window
 	WindowDiagnostics       string              `json:"window_diagnostics,omitempty"`
 	HandoverMode            string              `json:"handover_mode,omitempty"`
 	UIHash                  int64               `json:"ui_hash"`

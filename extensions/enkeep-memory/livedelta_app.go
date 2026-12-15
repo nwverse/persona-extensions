@@ -21,7 +21,7 @@ func (a *app) ensureLiveDeltaHooks() {
 	}
 	a.deltaHooksOnce.Do(func() {
 		a.c.SetLiveDeltaHooks(
-			func() { a.invalidateMemoryCaches() },
+			func() { a.invalidateMemoryCaches("delta") },
 			a.onLiveDeltaTombstoneLocked,
 			a.onLiveDeltaRestoreLocked,
 		)
@@ -192,7 +192,9 @@ func (a *app) onLiveDeltaRestoreLocked(ev store.LiveDeltaEvent) {
 	_ = a.mutatePortraitLocked(func(_ *store.State, pt *portrait.Portrait, _ string) (bool, error) {
 		return pt.RemoveLineageTombstone(ledgerRef, evIDs, textFP) > 0, nil
 	})
-	a.invalidateMemoryCaches()
+	// Runs inside the primary drain transaction: drop local projections only. The outer caller notifies after
+	// state.json has been saved and published successfully.
+	a.invalidateLocalMemoryCaches()
 }
 
 // buildLiveDeltaTombstoneEvents resolves target lineages strictly lock-free (never acquiring c.runMu or c.St.Lock())
@@ -403,7 +405,7 @@ func (a *app) drainLiveDeltaPrimaryLocked(ctx context.Context) error {
 	if err := a.c.TruncateLiveDeltaAfterPublish(drainSeq); err != nil {
 		return err
 	}
-	a.invalidateMemoryCaches()
+	a.invalidateMemoryCaches("delta")
 	a.warmMemoryPoolAsync()
 	if a.hub != nil {
 		_ = a.hub.Invalidate("enkeep-memory")

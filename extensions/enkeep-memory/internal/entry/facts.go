@@ -13,11 +13,17 @@ var selfFactTypes = []string{"role", "responsibility", "situation", "current_wor
 // SelfFact: a ⑥ entry stating a fact about the user (role, responsibility, situation, current work, a goal, the
 // background) in the user's own words: a line by the user, not a bare agreement. It needs no second sighting; a view,
 // a value, a preference or a habit does.
+//
+// Evidence-local pure helper (zero external SessionQuoteHint): enforces the unified
+// ClassifyOwnerQuote predicate on ev fields without store access; SeenSession-only
+// correction metadata requires a store-backed caller.
 func SelfFact(e *Entry) bool {
 	if e.Facet != Persona || e.Inferred || !slices.Contains(selfFactTypes, strings.ToLower(strings.TrimSpace(e.Type))) {
 		return false
 	}
-	return slices.ContainsFunc(e.Evidence, func(x Evidence) bool { return x.Who == WhoSelf && x.Role == "user" && x.HasQuote() })
+	return slices.ContainsFunc(e.Evidence, func(x Evidence) bool {
+		return x.Who == WhoSelf && IsOwnerQuote(x, SessionQuoteHint{}, ProfileDefault) && x.HasQuote()
+	})
 }
 
 // PersonFact: a ⑤′ fact or commitment about someone, on that person's own line or the user's (not only what others

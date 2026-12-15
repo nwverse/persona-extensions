@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	xnorm "golang.org/x/text/unicode/norm"
@@ -255,6 +254,29 @@ func ClaimRefKind(ref string) string {
 // n, seq, joined by "\x1f"), the lines sorted bytewise and joined by "\n".
 // Reordering the rows or padding a field with white space keeps the digest.
 func ClaimsSeenDigest(ev []Evidence) string {
+	var hexBuf [16]byte
+	if len(ev) == 0 {
+		sum := sha256.Sum256(nil)
+		hex.Encode(hexBuf[:], sum[:8])
+		return ClaimsSeenPrefix + string(hexBuf[:])
+	}
+	if len(ev) == 1 {
+		e := ev[0]
+		var stack [256]byte
+		b := stack[:0]
+		b = append(b, strings.TrimSpace(e.Source)...)
+		b = append(b, '\x1f')
+		b = append(b, strings.TrimSpace(e.Ref)...)
+		b = append(b, '\x1f')
+		b = append(b, strings.TrimSpace(e.Day)...)
+		b = append(b, '\x1f')
+		b = strconv.AppendInt(b, int64(e.N), 10)
+		b = append(b, '\x1f')
+		b = strconv.AppendInt(b, int64(e.Seq), 10)
+		sum := sha256.Sum256(b)
+		hex.Encode(hexBuf[:], sum[:8])
+		return ClaimsSeenPrefix + string(hexBuf[:])
+	}
 	lines := make([]string, 0, len(ev))
 	for _, e := range ev {
 		lines = append(lines, strings.TrimSpace(e.Source)+"\x1f"+strings.TrimSpace(e.Ref)+"\x1f"+
@@ -262,7 +284,8 @@ func ClaimsSeenDigest(ev []Evidence) string {
 	}
 	sort.Strings(lines)
 	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
-	return ClaimsSeenPrefix + hex.EncodeToString(sum[:])[:16]
+	hex.Encode(hexBuf[:], sum[:8])
+	return ClaimsSeenPrefix + string(hexBuf[:])
 }
 
 // ReadableFor reports whether the stored groups may be read for an entry with
@@ -433,57 +456,82 @@ func NormalizeClaimKey(k ClaimKey, day string) (ClaimKey, []string, error) {
 		orig string
 	}
 	var scopes []named
-	seen := map[ClaimScope]bool{}
-	for _, sc := range k.Sc {
-		kind := ClaimName(sc.K)
-		if !claimScopeKindKnown(kind) {
-			continue
+	if len(k.Sc) > 0 {
+		scopes = make([]named, 0, len(k.Sc))
+		var seen map[ClaimScope]bool
+		if len(k.Sc) > 1 {
+			seen = make(map[ClaimScope]bool, len(k.Sc))
 		}
-		s := ClaimScope{K: kind}
-		orig := ""
-		if kind != ScopeGlobal {
-			s.N = ClaimName(sc.N)
-			if s.N == "" {
+		for _, sc := range k.Sc {
+			kind := ClaimName(sc.K)
+			if !claimScopeKindKnown(kind) {
 				continue
 			}
-			orig = strings.TrimSpace(sc.N)
+			s := ClaimScope{K: kind}
+			orig := ""
+			if kind != ScopeGlobal {
+				s.N = ClaimName(sc.N)
+				if s.N == "" {
+					continue
+				}
+				orig = strings.TrimSpace(sc.N)
+			}
+			if seen != nil {
+				if seen[s] {
+					continue
+				}
+				seen[s] = true
+			}
+			scopes = append(scopes, named{s, orig})
 		}
-		if seen[s] {
-			continue
+		if len(scopes) > 1 {
+			sort.SliceStable(scopes, func(i, j int) bool {
+				if scopes[i].s.K != scopes[j].s.K {
+					return scopes[i].s.K < scopes[j].s.K
+				}
+				return scopes[i].s.N < scopes[j].s.N
+			})
 		}
-		seen[s] = true
-		scopes = append(scopes, named{s, orig})
 	}
-	sort.SliceStable(scopes, func(i, j int) bool {
-		if scopes[i].s.K != scopes[j].s.K {
-			return scopes[i].s.K < scopes[j].s.K
-		}
-		return scopes[i].s.N < scopes[j].s.N
-	})
 	var names []string
 	differs := false
-	for _, n := range scopes {
-		out.Sc = append(out.Sc, n.s)
-		names = append(names, n.orig)
-		if n.orig != n.s.N {
-			differs = true
+	if len(scopes) > 0 {
+		out.Sc = make([]ClaimScope, 0, len(scopes))
+		for _, n := range scopes {
+			out.Sc = append(out.Sc, n.s)
+			if n.orig != n.s.N {
+				differs = true
+			}
 		}
-	}
-	if !differs {
-		names = nil
+		if differs {
+			names = make([]string, len(scopes))
+			for i, n := range scopes {
+				names[i] = n.orig
+			}
+		}
 	}
 
-	roles := map[string]bool{}
-	for _, r := range k.To {
-		switch v := ClaimName(r); v {
-		case "main", "leader", "worker", "background":
-			roles[v] = true
+	if len(k.To) > 0 {
+		var roles [4]bool
+		for _, r := range k.To {
+			switch ClaimName(r) {
+			case "background":
+				roles[0] = true
+			case "leader":
+				roles[1] = true
+			case "main":
+				roles[2] = true
+			case "worker":
+				roles[3] = true
+			}
+		}
+		roleNames := [4]string{"background", "leader", "main", "worker"}
+		for i, ok := range roles {
+			if ok {
+				out.To = append(out.To, roleNames[i])
+			}
 		}
 	}
-	for r := range roles {
-		out.To = append(out.To, r)
-	}
-	sort.Strings(out.To)
 
 	if k.T != nil {
 		f, okF := claimKeyDate(k.T.F)
@@ -649,7 +697,9 @@ func writeClaimString(b *bytes.Buffer, s string) {
 // ClaimGroupID is the id of a normalized key.
 func ClaimGroupID(k ClaimKey) string {
 	sum := sha256.Sum256(CanonicalClaimKey(k))
-	return ClaimGroupIDPrefix + hex.EncodeToString(sum[:])[:16]
+	var hexBuf [16]byte
+	hex.Encode(hexBuf[:], sum[:8])
+	return ClaimGroupIDPrefix + string(hexBuf[:])
 }
 
 func cleanClaimCoord(c ClaimCoord) ClaimCoord {
@@ -682,21 +732,96 @@ func claimCoordSortKey(c ClaimCoord) string {
 
 const claimDayLayout = "2006-01-02"
 
+func claimDaysInMonth(y, m int) int {
+	switch m {
+	case 2:
+		if y%4 == 0 && (y%100 != 0 || y%400 == 0) {
+			return 29
+		}
+		return 28
+	case 4, 6, 9, 11:
+		return 30
+	default:
+		return 31
+	}
+}
+
 // claimDayNum is the day number (days since 1970-01-01) of a calendar day;
 // ok is false for anything that is not a valid YYYY-MM-DD.
 func claimDayNum(s string) (int, bool) {
-	if len(s) != 10 {
+	if len(s) != 10 || s[4] != '-' || s[7] != '-' {
 		return 0, false
 	}
-	t, err := time.Parse(claimDayLayout, s)
-	if err != nil || t.Format(claimDayLayout) != s {
+	for _, idx := range [8]int{0, 1, 2, 3, 5, 6, 8, 9} {
+		if s[idx] < '0' || s[idx] > '9' {
+			return 0, false
+		}
+	}
+	y := int(s[0]-'0')*1000 + int(s[1]-'0')*100 + int(s[2]-'0')*10 + int(s[3]-'0')
+	m := int(s[5]-'0')*10 + int(s[6]-'0')
+	d := int(s[8]-'0')*10 + int(s[9]-'0')
+	if m < 1 || m > 12 || d < 1 || d > claimDaysInMonth(y, m) {
 		return 0, false
 	}
-	return int(t.Unix() / 86400), true
+	if m <= 2 {
+		y--
+	}
+	var era int
+	if y >= 0 {
+		era = y / 400
+	} else {
+		era = (y - 399) / 400
+	}
+	yoe := y - era*400
+	var mp int
+	if m > 2 {
+		mp = m - 3
+	} else {
+		mp = m + 9
+	}
+	doy := (153*mp+2)/5 + d - 1
+	doe := yoe*365 + yoe/4 - yoe/100 + doy
+	return era*146097 + doe - 719468, true
 }
 
 func claimDayOf(n int) string {
-	return time.Unix(int64(n)*86400, 0).UTC().Format(claimDayLayout)
+	z := n + 719468
+	var era int
+	if z >= 0 {
+		era = z / 146097
+	} else {
+		era = (z - 146096) / 146097
+	}
+	doe := z - era*146097
+	yoe := (doe - doe/1460 + doe/36524 - doe/146096) / 365
+	y := yoe + era*400
+	doy := doe - (365*yoe + yoe/4 - yoe/100)
+	mp := (5*doy + 2) / 153
+	d := doy - (153*mp+2)/5 + 1
+	var m int
+	if mp < 10 {
+		m = mp + 3
+	} else {
+		m = mp - 9
+	}
+	if m <= 2 {
+		y++
+	}
+	if y >= 0 && y <= 9999 {
+		var buf [10]byte
+		buf[0] = byte('0' + (y/1000)%10)
+		buf[1] = byte('0' + (y/100)%10)
+		buf[2] = byte('0' + (y/10)%10)
+		buf[3] = byte('0' + y%10)
+		buf[4] = '-'
+		buf[5] = byte('0' + m/10)
+		buf[6] = byte('0' + m%10)
+		buf[7] = '-'
+		buf[8] = byte('0' + d/10)
+		buf[9] = byte('0' + d%10)
+		return string(buf[:])
+	}
+	return fmt.Sprintf("%04d-%02d-%02d", y, m, d)
 }
 
 // claimMaxDayNum is 9999-12-31, the last day a day set may hold.
@@ -837,7 +962,15 @@ func decodeClaimDays(s string) (claimDays, bool) {
 	}
 	var out claimDays
 	prevEnd := -2
-	for i, run := range strings.Split(tail, ",") {
+	rest := tail
+	for i := 0; ; i++ {
+		var run string
+		comma := strings.IndexByte(rest, ',')
+		if comma < 0 {
+			run = rest
+		} else {
+			run = rest[:comma]
+		}
 		a, b := run, ""
 		ranged := false
 		if x, y, cut := strings.Cut(run, "-"); cut {
@@ -861,8 +994,72 @@ func decodeClaimDays(s string) (claimDays, bool) {
 		}
 		out = append(out, [2]int{base + lo, base + hi})
 		prevEnd = hi
+		if comma < 0 {
+			break
+		}
+		rest = rest[comma+1:]
 	}
 	return out, true
+}
+
+// claimDaysBounds validates a canonical day set with zero allocations and
+// returns its (first, last) day numbers when non-empty.
+func claimDaysBounds(s string) (first, last int, nonEmpty bool) {
+	if s == "" {
+		return 0, 0, false
+	}
+	head, tail, ok := strings.Cut(s, ":")
+	if !ok || tail == "" {
+		return 0, 0, false
+	}
+	base, ok := claimDayNum(head)
+	if !ok {
+		return 0, 0, false
+	}
+	if tail == "0" {
+		if base > claimMaxDayNum {
+			return 0, 0, false
+		}
+		return base, base, true
+	}
+	prevEnd := -2
+	rest := tail
+	for i := 0; ; i++ {
+		var run string
+		comma := strings.IndexByte(rest, ',')
+		if comma < 0 {
+			run = rest
+		} else {
+			run = rest[:comma]
+		}
+		a, b := run, ""
+		ranged := false
+		if x, y, cut := strings.Cut(run, "-"); cut {
+			a, b, ranged = x, y, true
+		}
+		lo, ok := claimOffset(a)
+		if !ok {
+			return 0, 0, false
+		}
+		hi := lo
+		if ranged {
+			if hi, ok = claimOffset(b); !ok || hi <= lo {
+				return 0, 0, false
+			}
+		}
+		if (i == 0 && lo != 0) || (i > 0 && lo <= prevEnd+1) {
+			return 0, 0, false
+		}
+		if base+hi > claimMaxDayNum {
+			return 0, 0, false
+		}
+		prevEnd = hi
+		if comma < 0 {
+			break
+		}
+		rest = rest[comma+1:]
+	}
+	return base, base + prevEnd, true
 }
 
 // mustClaimDays decodes a day set a write path relies on; a malformed one
@@ -942,59 +1139,157 @@ func (g *ClaimGroup) Sightings() int {
 	return n
 }
 
-// groupDays is the union of every unit's days.
-func (g *ClaimGroup) groupDays() claimDays {
-	var d claimDays
-	for _, u := range g.U {
-		d = d.union(unitDays(u))
-	}
-	return d
-}
-
 // LastDay is the latest day the group was seen ("" when it has none).
 func (g *ClaimGroup) LastDay() string {
-	d := g.groupDays()
-	if len(d) == 0 {
+	has := false
+	best := 0
+	singleDayStr := ""
+	for _, u := range g.U {
+		for _, x := range u.X {
+			lo, hi, ok := claimDaysBounds(x.D)
+			if !ok {
+				continue
+			}
+			if !has || hi > best {
+				has = true
+				best = hi
+				if lo == hi && len(x.D) >= 10 {
+					singleDayStr = x.D[:10]
+				} else {
+					singleDayStr = ""
+				}
+			}
+		}
+	}
+	if !has {
 		return ""
 	}
-	return claimDayOf(d[len(d)-1][1])
+	if singleDayStr != "" {
+		return singleDayStr
+	}
+	return claimDayOf(best)
 }
 
 // FirstDay is the earliest day the group was seen ("" when it has none).
 func (g *ClaimGroup) FirstDay() string {
-	d := g.groupDays()
-	if len(d) == 0 {
+	has := false
+	best := 0
+	bestStr := ""
+	for _, u := range g.U {
+		for _, x := range u.X {
+			lo, _, ok := claimDaysBounds(x.D)
+			if !ok {
+				continue
+			}
+			if !has || lo < best {
+				has = true
+				best = lo
+				if len(x.D) >= 10 {
+					bestStr = x.D[:10]
+				} else {
+					bestStr = ""
+				}
+			}
+		}
+	}
+	if !has {
 		return ""
 	}
-	return claimDayOf(d[0][0])
+	if bestStr != "" {
+		return bestStr
+	}
+	return claimDayOf(best)
 }
 
 // CoordDays are the first and last days coordinate i was seen ("" when none).
 func (g *ClaimGroup) CoordDays(i int) (string, string) {
-	var d claimDays
+	has := false
+	minD, maxD := 0, 0
+	minStr, maxStr := "", ""
 	for _, u := range g.U {
 		for _, x := range u.X {
-			if x.I == i {
-				d = d.union(mustClaimDays(x.D))
+			if x.I != i {
+				continue
+			}
+			lo, hi, ok := claimDaysBounds(x.D)
+			if !ok {
+				continue
+			}
+			if !has {
+				has = true
+				minD, maxD = lo, hi
+				if len(x.D) >= 10 {
+					minStr = x.D[:10]
+					if lo == hi {
+						maxStr = minStr
+					}
+				}
+				continue
+			}
+			if lo < minD {
+				minD = lo
+				if len(x.D) >= 10 {
+					minStr = x.D[:10]
+				} else {
+					minStr = ""
+				}
+			}
+			if hi > maxD {
+				maxD = hi
+				if lo == hi && len(x.D) >= 10 {
+					maxStr = x.D[:10]
+				} else {
+					maxStr = ""
+				}
 			}
 		}
 	}
-	if len(d) == 0 {
+	if !has {
 		return "", ""
 	}
-	return claimDayOf(d[0][0]), claimDayOf(d[len(d)-1][1])
+	if minStr == "" {
+		minStr = claimDayOf(minD)
+	}
+	if maxD == minD {
+		return minStr, minStr
+	}
+	if maxStr == "" {
+		maxStr = claimDayOf(maxD)
+	}
+	return minStr, maxStr
 }
 
 // ChangeDay is the earliest day a sighting of the group carried the change
 // mark ("" when none did).
 func (g *ClaimGroup) ChangeDay() string {
-	best := ""
+	has := false
+	best := 0
+	bestStr := ""
 	for _, u := range g.U {
-		if d := mustClaimDays(u.C); len(d) > 0 {
-			best = minDay(best, claimDayOf(d[0][0]))
+		if u.C == "" {
+			continue
+		}
+		lo, _, ok := claimDaysBounds(u.C)
+		if !ok {
+			continue
+		}
+		if !has || lo < best {
+			has = true
+			best = lo
+			if len(u.C) >= 10 {
+				bestStr = u.C[:10]
+			} else {
+				bestStr = ""
+			}
 		}
 	}
-	return best
+	if !has {
+		return ""
+	}
+	if bestStr != "" {
+		return bestStr
+	}
+	return claimDayOf(best)
 }
 
 func minDay(a, b string) string {
@@ -1396,7 +1691,14 @@ func mergeGroupInto(g *ClaimGroup, b ClaimGroup) {
 // form, and the change days a subset of the unit's days; Tr is not negative.
 func claimGroupWellFormed(g ClaimGroup) bool {
 	nk, _, err := NormalizeClaimKey(g.K, "")
-	if err != nil || ClaimGroupID(nk) != g.ID || g.ID != ClaimGroupID(g.K) {
+	if err != nil {
+		return false
+	}
+	if !claimKeyEqual(nk, g.K) {
+		if ClaimGroupID(nk) != g.ID || g.ID != ClaimGroupID(g.K) {
+			return false
+		}
+	} else if ClaimGroupID(nk) != g.ID {
 		return false
 	}
 	if g.Tr < 0 {

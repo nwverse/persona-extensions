@@ -388,3 +388,295 @@ func TestAliasTombstoneFingerprint(t *testing.T) {
 		t.Fatalf("alias surface value must hit the canonical fingerprint tombstone: %+v", d.Dropped)
 	}
 }
+
+// TestBiTemporalOrderingRetroactiveAndHistoricalIntervals verifies that live
+// single-slot adjudication orders records by max(valid_from, observed_day) with
+// effective valid-from tie-breaking:
+//   - a newer user confirmation or correction carrying a retroactive/historical
+//     valid_from beats an older assertion instead of being time-warped behind it;
+//   - fuse guards still hold for untagged lower-channel challengers;
+//   - forward-scheduled valid_from bounds still take effect at their boundary;
+//   - same-day retrospective records still order by valid_from ascending;
+//   - ended historical review intervals stay excluded at today while resolving
+//     normally at past AsOf points.
+func TestBiTemporalOrderingRetroactiveAndHistoricalIntervals(t *testing.T) {
+	slot := "self|career.employer"
+
+	t.Run("newer confirm with retroactive valid_from beats older confirm", func(t *testing.T) {
+		oldSeed := Record{
+			ID: "synth-bt-old-c0", Slot: slot, Value: "Northwind Orchard", Kind: entry.KindState,
+			Evs: []entry.Evidence{r1SeedC0("2026-11-03")},
+		}
+		newSeed := Record{
+			ID: "synth-bt-new-c0", Slot: slot, Value: "Sunridge Nursery", Kind: entry.KindState,
+			Vt:  &entry.ValidTime{F: "2024-06", P: entry.VTPrecMonth, B: entry.VTBasisStated},
+			Evs: []entry.Evidence{r1SeedC0("2026-12-05")},
+		}
+		d := Settle(Input{Slot: slot, AsOf: "2026-12-14", Records: []Record{oldSeed, newSeed}})
+		if len(d.Current) != 1 || d.Current[0].RecordID != newSeed.ID || d.Current[0].Value != "Sunridge Nursery" {
+			t.Fatalf("current = %+v, want %s (Sunridge Nursery)", d.Current, newSeed.ID)
+		}
+		if !hasClosed(d, oldSeed.ID, "2024-06") || len(d.Closed) != 1 {
+			t.Fatalf("closed = %+v, want only %s closed at 2024-06", d.Closed, oldSeed.ID)
+		}
+		if len(d.Disputed) != 0 {
+			t.Fatalf("unexpected disputes: %+v", d.Disputed)
+		}
+	})
+
+	t.Run("newer C1 correction with retroactive valid_from beats older C0 confirm", func(t *testing.T) {
+		oldSeed := Record{
+			ID: "synth-bt-old-seed", Slot: slot, Value: "Northwind Orchard", Kind: entry.KindState,
+			Evs: []entry.Evidence{r1SeedC0("2026-11-03")},
+		}
+		corr := Record{
+			ID: "synth-bt-new-c1", Slot: slot, Value: "Sunridge Nursery", Kind: entry.KindState,
+			Vt:  &entry.ValidTime{F: "2024-06", P: entry.VTPrecMonth, B: entry.VTBasisStated},
+			Evs: []entry.Evidence{r1CorrectionSelf("chats/synth-bt-c1", "2026-12-05", 2)},
+		}
+		d := Settle(Input{Slot: slot, AsOf: "2026-12-14", Records: []Record{oldSeed, corr}})
+		if len(d.Current) != 1 || d.Current[0].RecordID != corr.ID || d.Current[0].Value != "Sunridge Nursery" {
+			t.Fatalf("current = %+v, want %s", d.Current, corr.ID)
+		}
+		if !hasClosed(d, oldSeed.ID, "2024-06") || len(d.Closed) != 1 {
+			t.Fatalf("closed = %+v, want only %s", d.Closed, oldSeed.ID)
+		}
+	})
+
+	t.Run("newer lone C2 without change cue remains blocked by fuse", func(t *testing.T) {
+		oldSeed := Record{
+			ID: "synth-bt-fuse-old", Slot: slot, Value: "Northwind Orchard", Kind: entry.KindState,
+			Evs: []entry.Evidence{r1SeedC0("2026-11-03")},
+		}
+		loneC2 := Record{
+			ID: "synth-bt-fuse-c2", Slot: slot, Value: "Sunridge Nursery", Kind: entry.KindState,
+			Vt:  &entry.ValidTime{F: "2024-06", P: entry.VTPrecMonth, B: entry.VTBasisStated},
+			Evs: []entry.Evidence{r1TypedSelf("chats/synth-bt-c2", "2026-12-05", 1, false)},
+		}
+		d := Settle(Input{Slot: slot, AsOf: "2026-12-14", Records: []Record{oldSeed, loneC2}})
+		if len(d.Current) != 1 || d.Current[0].RecordID != oldSeed.ID {
+			t.Fatalf("lone C2 must not flip C0: current=%+v", d.Current)
+		}
+		if len(d.Closed) != 0 {
+			t.Fatalf("expected no closures: %+v", d.Closed)
+		}
+		if len(d.Disputed) != 1 || d.Disputed[0].Reason != "fuse_not_met" {
+			t.Fatalf("expected fuse_not_met dispute: %+v", d.Disputed)
+		}
+	})
+
+	t.Run("forward-scheduled valid_from takes effect on boundary and succeeds interim record", func(t *testing.T) {
+		scheduled := Record{
+			ID: "synth-bt-scheduled", Slot: slot, Value: "Sunridge Nursery", Kind: entry.KindState,
+			Vt:  &entry.ValidTime{F: "2026-12-01", P: entry.VTPrecDay, B: entry.VTBasisStated},
+			Evs: []entry.Evidence{r1TypedSelf("chats/synth-bt-sched", "2026-11-01", 1, true)},
+		}
+		interim := Record{
+			ID: "synth-bt-interim", Slot: slot, Value: "Northwind Orchard", Kind: entry.KindState,
+			Evs: []entry.Evidence{r1SeedC0("2026-11-15")},
+		}
+		before := Settle(Input{Slot: slot, AsOf: "2026-11-20", Records: []Record{scheduled, interim}})
+		if len(before.Current) != 1 || before.Current[0].RecordID != interim.ID {
+			t.Fatalf("before scheduled boundary current = %+v, want %s", before.Current, interim.ID)
+		}
+		after := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{scheduled, interim}})
+		if len(after.Current) != 1 || after.Current[0].RecordID != scheduled.ID {
+			t.Fatalf("after scheduled boundary current = %+v, want %s", after.Current, scheduled.ID)
+		}
+		if !hasClosed(after, interim.ID, "2026-12-01") {
+			t.Fatalf("after scheduled boundary closed = %+v, want %s at 2026-12-01", after.Closed, interim.ID)
+		}
+	})
+
+	t.Run("same-day retrospective records order by valid_from ascending", func(t *testing.T) {
+		earlier := Record{
+			ID: "synth-bt-same-early", Slot: slot, Value: "Zeta Foundry", Kind: entry.KindState,
+			Vt: &entry.ValidTime{F: "2022-01", P: entry.VTPrecMonth, B: entry.VTBasisStated},
+			Evs: []entry.Evidence{{
+				Source: "seed", Ref: "seed/synth-archive/same-early", Day: "2026-12-05",
+				Who: entry.WhoSelf, Role: "user", Authority: entry.AuthUserConfirmedSeed,
+			}},
+		}
+		later := Record{
+			ID: "synth-bt-same-late", Slot: slot, Value: "Alpha Workshop", Kind: entry.KindState,
+			Vt: &entry.ValidTime{F: "2025-06", P: entry.VTPrecMonth, B: entry.VTBasisStated},
+			Evs: []entry.Evidence{{
+				Source: "seed", Ref: "seed/synth-archive/same-late", Day: "2026-12-05",
+				Who: entry.WhoSelf, Role: "user", Authority: entry.AuthUserConfirmedSeed,
+			}},
+		}
+		d := Settle(Input{Slot: slot, AsOf: "2026-12-14", Records: []Record{later, earlier}})
+		if len(d.Current) != 1 || d.Current[0].RecordID != later.ID || d.Current[0].Value != "Alpha Workshop" {
+			t.Fatalf("same-day retrospective current = %+v, want %s (Alpha Workshop)", d.Current, later.ID)
+		}
+		if !hasClosed(d, earlier.ID, "2025-06") {
+			t.Fatalf("same-day retrospective closed = %+v, want %s at 2025-06", d.Closed, earlier.ID)
+		}
+	})
+
+	t.Run("ended historical review does not overwrite current and resolves at past AsOf", func(t *testing.T) {
+		current := Record{
+			ID: "synth-bt-cur", Slot: slot, Value: "Sunridge Nursery", Kind: entry.KindState,
+			Vt:  &entry.ValidTime{F: "2026-03", P: entry.VTPrecMonth, B: entry.VTBasisStated},
+			Evs: []entry.Evidence{r1TypedSelf("chats/synth-bt-cur", "2026-03-02", 1, false)},
+		}
+		pastReview := Record{
+			ID: "synth-bt-past", Slot: slot, Value: "Cedar Mill", Kind: entry.KindState,
+			Vt:  &entry.ValidTime{F: "2021-01", T: "2026-03", P: entry.VTPrecMonth, B: entry.VTBasisStated},
+			Evs: []entry.Evidence{r1SeedC0("2026-12-05")},
+		}
+		nowDec := Settle(Input{Slot: slot, AsOf: "2026-12-14", Records: []Record{current, pastReview}})
+		if len(nowDec.Current) != 1 || nowDec.Current[0].RecordID != current.ID {
+			t.Fatalf("today current = %+v, want %s", nowDec.Current, current.ID)
+		}
+		if len(nowDec.Closed) != 0 || len(nowDec.Disputed) != 0 {
+			t.Fatalf("ended historical review must not close or dispute current: closed=%+v disputed=%+v", nowDec.Closed, nowDec.Disputed)
+		}
+		pastDec := Settle(Input{Slot: slot, AsOf: "2024-06-01", Records: []Record{current, pastReview}})
+		if len(pastDec.Current) != 1 || pastDec.Current[0].RecordID != pastReview.ID {
+			t.Fatalf("past AsOf current = %+v, want %s", pastDec.Current, pastReview.ID)
+		}
+	})
+
+	t.Run("non-date valid_from string is ignored by recordValidFrom", func(t *testing.T) {
+		rec := Record{
+			ID: "synth-bt-bad-vt", Slot: slot, Value: "Sunridge Nursery",
+			Vt:  &entry.ValidTime{F: "ongoing"},
+			Evs: []entry.Evidence{r1SeedC0("2026-12-05")},
+		}
+		if got := recordValidFrom(rec); got != "" {
+			t.Fatalf("recordValidFrom(ongoing) = %q, want empty", got)
+		}
+		if got := recordStart(rec); got != "2026-12-05" {
+			t.Fatalf("recordStart(ongoing) = %q, want 2026-12-05", got)
+		}
+		grp := newGroup("sunridge nursery", "Sunridge Nursery", rec)
+		if got := grp.successionStart(); got != "2026-12-05" {
+			t.Fatalf("successionStart(ongoing) = %q, want 2026-12-05", got)
+		}
+	})
+
+	t.Run("mixed precision evidence day, calendar bounds, and invalid valid_from do not leak", func(t *testing.T) {
+		for _, valid := range []string{"2026", "2026-01", "2026-12", "2026-12-05", "2026-12-05T08:00:00Z", "2026-12-05 08:00:00"} {
+			if !isDateBoundKey(valid) {
+				t.Fatalf("isDateBoundKey(%q) = false, want true", valid)
+			}
+		}
+		for _, invalid := range []string{"", "ongoing", "unknown", "2026-00", "2026-13", "2026-01-00", "2026-01-32", "2026-13-01", "2026-12-05xyz"} {
+			if isDateBoundKey(invalid) {
+				t.Fatalf("isDateBoundKey(%q) = true, want false", invalid)
+			}
+		}
+
+		monthEv := Record{
+			ID: "synth-bt-month-ev", Slot: slot, Value: "Northwind Orchard", Kind: entry.KindState,
+			Evs: []entry.Evidence{{
+				Source: "seed", Ref: "seed/synth-archive/month-ev", Day: "2026-01",
+				Who: entry.WhoSelf, Role: "user", Authority: entry.AuthUserConfirmedSeed,
+			}},
+		}
+		monthVt := Record{
+			ID: "synth-bt-month-vt", Slot: slot, Value: "Sunridge Nursery", Kind: entry.KindState,
+			Vt: &entry.ValidTime{F: "2026-01", P: entry.VTPrecMonth, B: entry.VTBasisStated},
+			Evs: []entry.Evidence{{
+				Source: "seed", Ref: "seed/synth-archive/month-vt", Day: "2026-01",
+				Who: entry.WhoSelf, Role: "user", Authority: entry.AuthUserConfirmedSeed,
+			}},
+		}
+		if got := recordObservedDay(monthEv); got != "2026-01-01" {
+			t.Fatalf("recordObservedDay(2026-01) = %q, want 2026-01-01", got)
+		}
+		if got := recordStart(monthEv); got != "2026-01-01" {
+			t.Fatalf("recordStart(monthEv) = %q, want 2026-01-01", got)
+		}
+		if got := recordStart(monthVt); got != "2026-01-01" {
+			t.Fatalf("recordStart(monthVt) = %q, want 2026-01-01", got)
+		}
+
+		mixedBadDay := Record{
+			ID: "synth-bt-mixed-bad-day", Slot: slot, Value: "Sunridge Nursery", Kind: entry.KindState,
+			Evs: []entry.Evidence{
+				{Source: "seed", Ref: "seed/synth-archive/bad", Day: "unknown", Who: entry.WhoSelf, Role: "user", Authority: entry.AuthUserConfirmedSeed},
+				{Source: "seed", Ref: "seed/synth-archive/good", Day: "2026-12-05", Who: entry.WhoSelf, Role: "user", Authority: entry.AuthUserConfirmedSeed},
+			},
+		}
+		if got := recordObservedDay(mixedBadDay); got != "2026-12-05" {
+			t.Fatalf("recordObservedDay(unknown + 2026-12-05) = %q, want 2026-12-05", got)
+		}
+		onlyBadDay := Record{
+			ID: "synth-bt-only-bad-day", Slot: slot, Value: "Sunridge Nursery", Kind: entry.KindState,
+			Evs: []entry.Evidence{
+				{Source: "seed", Ref: "seed/synth-archive/bad1", Day: "unknown", Who: entry.WhoSelf, Role: "user", Authority: entry.AuthUserConfirmedSeed},
+				{Source: "seed", Ref: "seed/synth-archive/bad2", Day: "2026-13-01", Who: entry.WhoSelf, Role: "user", Authority: entry.AuthUserConfirmedSeed},
+			},
+		}
+		if got := recordObservedDay(onlyBadDay); got != "" {
+			t.Fatalf("recordObservedDay(invalid only) = %q, want empty", got)
+		}
+
+		oldRec := Record{
+			ID: "synth-bt-badvt-old", Slot: slot, Value: "Northwind Orchard", Kind: entry.KindState,
+			Evs: []entry.Evidence{{
+				Source: "seed", Ref: "seed/synth-archive/badvt-old", Day: "2026-11-03",
+				Who: entry.WhoSelf, Role: "user", Authority: entry.AuthUserConfirmedSeed,
+			}},
+		}
+		// Out-of-range calendar Vt.F ("1999-13") passes Valid lexicographically
+		// against 2026-12-14, so successionStart must reject it and fall back to
+		// the winner's valid observed day rather than leaking it into Closed.ValidTo.
+		newBadVt := Record{
+			ID: "synth-bt-badvt-new", Slot: slot, Value: "Sunridge Nursery", Kind: entry.KindState,
+			Vt: &entry.ValidTime{F: "1999-13"},
+			Evs: []entry.Evidence{{
+				Source: "seed", Ref: "seed/synth-archive/badvt-new", Day: "2026-12-05",
+				Who: entry.WhoSelf, Role: "user", Authority: entry.AuthUserConfirmedSeed,
+			}},
+		}
+		d := Settle(Input{Slot: slot, AsOf: "2026-12-14", Records: []Record{oldRec, newBadVt}})
+		if len(d.Current) != 1 || d.Current[0].RecordID != newBadVt.ID {
+			t.Fatalf("current = %+v, want %s", d.Current, newBadVt.ID)
+		}
+		if !hasClosed(d, oldRec.ID, "2026-12-05") || len(d.Closed) != 1 {
+			t.Fatalf("closed = %+v, want %s closed at 2026-12-05 (not invalid Vt.F)", d.Closed, oldRec.ID)
+		}
+	})
+
+	t.Run("same-day C1 correction with historical valid_from beats same-day C0 regardless of lexical order", func(t *testing.T) {
+		pairs := []struct {
+			name    string
+			c0Value string
+			c1Value string
+		}{
+			{"c1 lexically smaller than c0", "Zeta Orchard", "Alpha Nursery"},
+			{"c1 lexically larger than c0", "Alpha Orchard", "Zeta Nursery"},
+		}
+		for _, tc := range pairs {
+			t.Run(tc.name, func(t *testing.T) {
+				c0 := Record{
+					ID: "synth-bt-sameday-c0", Slot: slot, Value: tc.c0Value, Kind: entry.KindState,
+					Evs: []entry.Evidence{{
+						Source: "seed", Ref: "seed/synth-archive/sameday-c0", Day: "2026-12-05",
+						Who: entry.WhoSelf, Role: "user", Authority: entry.AuthUserConfirmedSeed,
+					}},
+				}
+				c1 := Record{
+					ID: "synth-bt-sameday-c1", Slot: slot, Value: tc.c1Value, Kind: entry.KindState,
+					Vt:  &entry.ValidTime{F: "2024-06", P: entry.VTPrecMonth, B: entry.VTBasisStated},
+					Evs: []entry.Evidence{r1CorrectionSelf("chats/synth-bt-sameday-c1", "2026-12-05", 2)},
+				}
+				for _, recs := range [][]Record{{c0, c1}, {c1, c0}} {
+					d := Settle(Input{Slot: slot, AsOf: "2026-12-14", Records: recs})
+					if len(d.Current) != 1 || d.Current[0].RecordID != c1.ID || d.Current[0].Value != tc.c1Value {
+						t.Fatalf("same-day C1 current = %+v, want %s (%s)", d.Current, c1.ID, tc.c1Value)
+					}
+					if !hasClosed(d, c0.ID, "2024-06") || len(d.Closed) != 1 {
+						t.Fatalf("same-day C1 closed = %+v, want %s at 2024-06", d.Closed, c0.ID)
+					}
+					if len(d.Disputed) != 0 {
+						t.Fatalf("unexpected disputes: %+v", d.Disputed)
+					}
+				}
+			})
+		}
+	})
+}

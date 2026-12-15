@@ -664,6 +664,7 @@ func (a *app) peopleCardInput(st *store.State, today string) people.Input {
 		Switches:    st.Switches,
 		Rhythm:      st.Rhythm,
 		QuoteOf:     st.QuoteOf,
+		QuoteHint:   st.QuoteHintLookup(),
 		Today:       today,
 		Names: func(p string) string {
 			if ct := st.Contacts[p]; ct != nil && ct.Name != "" {

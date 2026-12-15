@@ -81,7 +81,7 @@ func TestGameTopicContextReadsPersistedCache(t *testing.T) {
 	}
 	contains(t, toolAnswer(t, h, "steam_library", `{}`), "Synthetic Adventure")
 	contains(t, toolAnswer(t, h, "steam_achievements", fmt.Sprintf(`{"appid":%d}`, firstApp)), `"unlocked":2`)
-	first.work.close()
+	first.work.Close()
 
 	paths := []string{vanityPath, playerPath, ownedPath, recentPath, achievementsPath}
 	hits := make(map[string]int)

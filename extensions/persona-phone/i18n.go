@@ -232,6 +232,7 @@ func textsFor(locale string) *texts {
 // reason) and records as its progress and its cancel or failure reason. The language is the hub user's
 // (initialize's hub.locale); the phone does not report its own.
 type runTexts struct {
+	enteringText, checkText                                string
 	startingTask, waitingPrevious, connected, readingState string
 	readingScreen, emptyScreenCheck, visionCheck, planning string
 	done, taskDone, needMoreInfo, waitingAnswerPrefix      string
@@ -249,6 +250,7 @@ type runTexts struct {
 
 var runLocales = map[string]*runTexts{
 	"en": {
+		enteringText: "Entering text", checkText: "Check the field and finish typing on the phone.",
 		startingTask:             "Starting the phone task over the Persona Hub link...",
 		waitingPrevious:          "Waiting for the previous phone task to finish",
 		connected:                "Connected to the Persona Hub model, starting",
@@ -288,6 +290,7 @@ var runLocales = map[string]*runTexts{
 		failOtherFmt:             "phone %s failed: %v",
 	},
 	"zh-Hans": {
+		enteringText: "正在输入文字", checkText: "无法确认输入结果，请在手机上核对并补全后交回控制。",
 		startingTask:             "正在通过 Persona Hub 加密长连接启动手机任务...",
 		waitingPrevious:          "正在等待前一个手机任务完成",
 		connected:                "已连接 Persona Hub 模型，开始执行",
@@ -327,6 +330,7 @@ var runLocales = map[string]*runTexts{
 		failOtherFmt:             "手机端执行 %s 失败：%v",
 	},
 	"ja": {
+		enteringText: "テキストを入力中", checkText: "スマホで入力欄を確認し、必要なら入力して操作を戻してください。",
 		startingTask:             "Persona Hub の暗号化接続でスマホのタスクを開始しています...",
 		waitingPrevious:          "前のスマホのタスクの完了を待っています",
 		connected:                "Persona Hub のモデルに接続しました。開始します",

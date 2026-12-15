@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -36,12 +37,14 @@ const (
 // evidence tier. Yielded entries remain in non-standing recall with their
 // subjects intact. All fields are text-free (counts and sorted unique IDs only).
 type StandingYieldStats struct {
-	PrimarilyElsewhere int                 `json:"primarily_elsewhere"`
-	NoEvidenceHere     int                 `json:"no_evidence_here"`
-	EvidenceHere       int                 `json:"evidence_here"`
-	YieldedIDsByTier   map[string][]string `json:"yielded_ids_by_tier,omitempty"`
-	HardYielded        int                 `json:"hard_yielded"`
-	UsedBytes          int                 `json:"used_bytes"`
+	PrimarilyElsewhere   int                 `json:"primarily_elsewhere"`
+	NoEvidenceHere       int                 `json:"no_evidence_here"`
+	EvidenceHere         int                 `json:"evidence_here"`
+	YieldedIDsByTier     map[string][]string `json:"yielded_ids_by_tier,omitempty"`
+	HardYielded          int                 `json:"hard_yielded"`
+	ConfirmedHardYielded int                 `json:"confirmed_hard_yielded"`
+	AutoHardYielded      int                 `json:"auto_hard_yielded"`
+	UsedBytes            int                 `json:"used_bytes"`
 }
 
 // Total returns the total number of candidates yielded due to the byte budget.
@@ -68,7 +71,7 @@ func (s *StandingYieldStats) Clone() *StandingYieldStats {
 	return &cp
 }
 
-func (s *StandingYieldStats) record(tierKey, id string, isHard bool) {
+func (s *StandingYieldStats) record(tierKey, id string, confirmedHard, autoHard bool) {
 	if s == nil {
 		return
 	}
@@ -80,8 +83,12 @@ func (s *StandingYieldStats) record(tierKey, id string, isHard bool) {
 	case YieldTierEvidenceHere:
 		s.EvidenceHere++
 	}
-	if isHard {
+	if confirmedHard {
 		s.HardYielded++
+		s.ConfirmedHardYielded++
+	} else if autoHard {
+		s.HardYielded++
+		s.AutoHardYielded++
 	}
 	if id != "" {
 		if s.YieldedIDsByTier == nil {
@@ -122,6 +129,7 @@ func effectiveStandingProfile(opts ResidentOptions) string {
 
 type applicabilityRanked struct {
 	cand    Candidate
+	ck      candidateCoverageKey
 	tier    int    // 3=evidence_here (keep longest), 2=no_evidence_here, 1=primarily_elsewhere (evict first)
 	subtier int    // within tier 2: 1=same-system/unlocated (keep longer), 0=other-system (evict earlier)
 	tierKey string // YieldTier*
@@ -129,20 +137,31 @@ type applicabilityRanked struct {
 }
 
 func isConfirmedGuardrail(c Candidate) bool {
-	return c.bucket() == BucketGuardrail && (c.UserOwned || c.SeedConfirmed || c.GuardrailExempt)
+	b := c.bucket()
+	if b == BucketGuardrail {
+		return c.UserOwned || c.SeedConfirmed || c.GuardrailExempt
+	}
+	// A pinned exempt guardrail can be transported in the hot bucket. Do not
+	// promote proposed hot guardrails or unrelated exempt profile boundaries.
+	return b == BucketHot && c.Pinned && c.GuardrailExempt
 }
 
+// standingImportanceClass ranks long-term authority above transient heat. Confirmed
+// guardrails outrank unconfirmed hot observations so a burst of recent entries cannot
+// crowd the user's anti-misread boundaries out of the standing budget.
 func standingImportanceClass(c Candidate) int {
 	b := c.bucket()
 	switch {
 	case c.Pinned:
 		return 6
-	case b == BucketHot:
+	case isConfirmedGuardrail(c):
 		return 5
-	case c.IsAutoHard() || isConfirmedGuardrail(c):
+	case c.IsAutoHard() && (b != BucketHot || c.FromLedger):
 		return 4
-	case (b == BucketContract && (c.UserOwned || c.SeedConfirmed)) || c.BasicIdentity:
+	case ((b == BucketContract || b == BucketHot) && (c.UserOwned || c.SeedConfirmed)) || c.BasicIdentity:
 		return 3
+	case b == BucketHot:
+		return 2
 	case b == BucketContract:
 		return 2
 	case b == BucketPrinciple || b == BucketProfile || b == BucketGuardrail:
@@ -181,12 +200,12 @@ func applicabilityRetentionLess(a, b applicabilityRanked) bool {
 }
 
 func isMainRootSpace(space string, mainNames []string) bool {
-	sp := strings.ToLower(strings.TrimSpace(space))
+	sp := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(space))), " ")
 	if sp == "" || sp == "main" {
 		return true
 	}
 	for _, m := range mainNames {
-		if strings.EqualFold(strings.TrimSpace(m), sp) {
+		if strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(m))), " ") == sp {
 			return true
 		}
 	}
@@ -215,7 +234,82 @@ func wirePlaceCoversCurrentRoot(p settle.WirePlace, mainNames []string) bool {
 	}
 }
 
-// applicabilityEvictionTier classifies c strictly by its evidence tier
+func claimGroupIsLive(g settle.ClaimGroupReading) bool {
+	if g.App.Place.ExcludeAll && len(g.App.Place.WidenedTo) == 0 {
+		return false
+	}
+	if g.App.Actor.ExcludeAll && len(g.App.Actor.WidenedTo) == 0 {
+		return false
+	}
+	return true
+}
+
+func readingGroupSystemUnknown(a settle.Applicability) bool {
+	if a.Place.SystemUnknown {
+		return true
+	}
+	for _, lp := range a.Place.LimitedTo {
+		if strings.TrimSpace(lp.System) == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func applicabilityEvictionTierUnstated(r settle.ClaimsReading, mainNames []string) (tier int, subtier int, tierKey string) {
+	sawRootHere := false
+	sawPersonaNonRoot := false
+	sawOtherSystem := false
+	for _, gr := range r.Groups {
+		if gr.App.Place.Value == settle.TriUnlimited {
+			return 3, 1, YieldTierEvidenceHere
+		}
+		for _, ms := range gr.App.Place.MainRootSystems {
+			if strings.EqualFold(strings.TrimSpace(ms), settle.SystemPersona) {
+				sawRootHere = true
+			}
+		}
+		for _, up := range gr.App.Place.UsedAt {
+			sys := strings.ToLower(strings.TrimSpace(up.System))
+			if sys == "" {
+				continue
+			}
+			if sys != settle.SystemPersona {
+				sawOtherSystem = true
+				continue
+			}
+			if strings.TrimSpace(up.Project) != "" || strings.TrimSpace(up.Task) != "" || !isMainRootSpace(up.Space, mainNames) {
+				sawPersonaNonRoot = true
+			}
+		}
+		for _, ct := range gr.App.Citations {
+			sys := strings.ToLower(strings.TrimSpace(ct.System))
+			if sys == "" {
+				sys = strings.ToLower(strings.TrimSpace(ct.Place.System))
+			}
+			if sys == "" {
+				continue
+			}
+			if sys != settle.SystemPersona {
+				sawOtherSystem = true
+				continue
+			}
+			if strings.TrimSpace(ct.Place.Project) != "" || strings.TrimSpace(ct.Place.Task) != "" || !isMainRootSpace(ct.Place.Space, mainNames) {
+				sawPersonaNonRoot = true
+			}
+		}
+	}
+	if sawRootHere {
+		return 3, 1, YieldTierEvidenceHere
+	}
+	// External-system-only unstated origins yield before same-system or unlocated unstated origins.
+	if sawOtherSystem && !sawPersonaNonRoot {
+		return 2, 0, YieldTierNoEvidenceHere
+	}
+	return 2, 1, YieldTierNoEvidenceHere
+}
+
+// applicabilityEvictionTier documents the evidence tiers used to order candidates
 // (higher tier/subtier is retained longer within an importance class):
 //   - tier 3 (evidence_here): unlimited place reach, limited reach covering the
 //     current system root, or unstated reach with current-system root provenance.
@@ -225,10 +319,45 @@ func wirePlaceCoversCurrentRoot(p settle.WirePlace, mainNames []string) bool {
 //   - tier 1 (primarily_elsewhere): positively limited solely to subordinate
 //     projects, non-main spaces, tasks, or another system.
 //
+// applicabilityEvictionTierWithFold additionally gives confirmed guardrails the
+// Tier 3 floor unless they are primarily elsewhere or explicitly excluded everywhere.
+func applicabilityEvictionTier(c Candidate, asOfDay string, mainNames []string) (tier int, subtier int, tierKey string) {
+	return applicabilityEvictionTierWithFold(c, asOfDay, mainNames, nil, nil)
+}
+
+// applicabilityEvictionTierWithFold applies the evidence-tier contract and the
+// confirmed-guardrail floor. A confirmed guardrail whose reach is not positively
+// limited to subordinate places is retained as evidence_here: its authority is
+// explicit even when the reading lacks main-conversation provenance. Guardrails
+// explicitly limited to other projects/systems remain primarily_elsewhere, and
+// excluded-everywhere readings keep the ordinary classification path because the
+// admission gates exclude them before budget selection.
+func applicabilityEvictionTierWithFold(
+	c Candidate,
+	asOfDay string,
+	mainNames []string,
+	cachedFold *settle.WireApplicability,
+	foldFn func() settle.WireApplicability,
+) (tier int, subtier int, tierKey string) {
+	tier, subtier, tierKey = applicabilityEvictionTierRaw(c, asOfDay, mainNames, cachedFold, foldFn)
+	if tier != 1 && isConfirmedGuardrail(c) &&
+		!isExcludedEverywhereReading(c.ApplicabilityReading, c.ApplicabilityCorrections, asOfDay) {
+		return 3, 1, YieldTierEvidenceHere
+	}
+	return tier, subtier, tierKey
+}
+
+// applicabilityEvictionTierRaw classifies c strictly by its reading evidence.
 // Confirmed-hard ledger rules pack independently in Step 0 before tail yielding
 // so an inferred subordinate WireModeLimited annotation never demotes them out
 // of the main conversation.
-func applicabilityEvictionTier(c Candidate, asOfDay string, mainNames []string) (tier int, subtier int, tierKey string) {
+func applicabilityEvictionTierRaw(
+	c Candidate,
+	asOfDay string,
+	mainNames []string,
+	cachedFold *settle.WireApplicability,
+	foldFn func() settle.WireApplicability,
+) (tier int, subtier int, tierKey string) {
 	if c.ApplicabilityReading == nil || len(c.ApplicabilityReading.Groups) == 0 {
 		if sc := strings.TrimSpace(c.Scope); sc != "" && !strings.EqualFold(sc, "global") {
 			return 1, 0, YieldTierPrimarilyElsewhere
@@ -236,7 +365,74 @@ func applicabilityEvictionTier(c Candidate, asOfDay string, mainNames []string) 
 		return 3, 1, YieldTierEvidenceHere
 	}
 	r := *c.ApplicabilityReading
-	w := settle.FoldForWire(r, c.ApplicabilityCorrections, asOfDay, false)
+
+	// Exact O(G) fast paths when no cached fold is already present.
+	if cachedFold == nil {
+		if r.NoGroupReason == settle.NoGroupUserRejected || r.NoGroupReason == settle.NoGroupExpired {
+			return applicabilityEvictionTierUnstated(r, mainNames)
+		}
+		hasLive := false
+		anyUnlimited := false
+		anyUnstated := false
+		totalLimited := 0
+		totalExcl := len(c.ApplicabilityCorrections)
+		for _, gr := range r.Groups {
+			if !claimGroupIsLive(gr) {
+				continue
+			}
+			hasLive = true
+			totalExcl += len(gr.App.Place.NotApplicableAt)
+			switch {
+			case gr.App.Place.Value == settle.TriUnlimited:
+				anyUnlimited = true
+			case gr.App.Place.Value == settle.TriLimited && readingGroupSystemUnknown(gr.App):
+				anyUnstated = true
+			case gr.App.Place.Value == settle.TriLimited:
+				totalLimited += len(gr.App.Place.LimitedTo)
+			default:
+				anyUnstated = true
+			}
+		}
+		if !hasLive {
+			// FoldForWire sets NoSend with empty Where.Mode -> default (unstated) branch.
+			return applicabilityEvictionTierUnstated(r, mainNames)
+		}
+		const wireLimitCap = 32
+		if anyUnlimited && totalExcl <= wireLimitCap {
+			// foldWhere produces WireModeAny and foldExcluded cannot overflow 32 exclusions.
+			return 3, 1, YieldTierEvidenceHere
+		}
+		if !anyUnlimited && anyUnstated {
+			// Whether foldExcluded overflows or not, Where.Mode is WireModeUnstated or "",
+			// both of which enter the default (unstated) branch.
+			return applicabilityEvictionTierUnstated(r, mainNames)
+		}
+		if !anyUnlimited && !anyUnstated && totalLimited <= wireLimitCap && totalExcl <= wireLimitCap {
+			// Every live group is TriLimited with known systems and bounded places/exclusions,
+			// so foldWhere strictly produces WireModeLimited whose WirePlace root-coverage
+			// matches placeCoversCurrentRoot on LimitedTo.
+			for _, gr := range r.Groups {
+				if gr.App.Place.Value == settle.TriUnlimited {
+					return 3, 1, YieldTierEvidenceHere
+				}
+				for _, lp := range gr.App.Place.LimitedTo {
+					if placeCoversCurrentRoot(lp, mainNames) {
+						return 3, 1, YieldTierEvidenceHere
+					}
+				}
+			}
+			return 1, 0, YieldTierPrimarilyElsewhere
+		}
+	}
+
+	var w settle.WireApplicability
+	if cachedFold != nil {
+		w = *cachedFold
+	} else if foldFn != nil {
+		w = foldFn()
+	} else {
+		w = memsrcFoldForWire(nil, c.ID, r, c.ApplicabilityCorrections, asOfDay, false)
+	}
 
 	switch w.Where.Mode {
 	case settle.WireModeAny:
@@ -261,56 +457,7 @@ func applicabilityEvictionTier(c Candidate, asOfDay string, mainNames []string) 
 		return 1, 0, YieldTierPrimarilyElsewhere
 
 	default: // WireModeUnstated
-		sawRootHere := false
-		sawPersonaNonRoot := false
-		sawOtherSystem := false
-		for _, gr := range r.Groups {
-			if gr.App.Place.Value == settle.TriUnlimited {
-				return 3, 1, YieldTierEvidenceHere
-			}
-			for _, ms := range gr.App.Place.MainRootSystems {
-				if strings.EqualFold(strings.TrimSpace(ms), settle.SystemPersona) {
-					sawRootHere = true
-				}
-			}
-			for _, up := range gr.App.Place.UsedAt {
-				sys := strings.ToLower(strings.TrimSpace(up.System))
-				if sys == "" {
-					continue
-				}
-				if sys != settle.SystemPersona {
-					sawOtherSystem = true
-					continue
-				}
-				if strings.TrimSpace(up.Project) != "" || strings.TrimSpace(up.Task) != "" || !isMainRootSpace(up.Space, mainNames) {
-					sawPersonaNonRoot = true
-				}
-			}
-			for _, ct := range gr.App.Citations {
-				sys := strings.ToLower(strings.TrimSpace(ct.System))
-				if sys == "" {
-					sys = strings.ToLower(strings.TrimSpace(ct.Place.System))
-				}
-				if sys == "" {
-					continue
-				}
-				if sys != settle.SystemPersona {
-					sawOtherSystem = true
-					continue
-				}
-				if strings.TrimSpace(ct.Place.Project) != "" || strings.TrimSpace(ct.Place.Task) != "" || !isMainRootSpace(ct.Place.Space, mainNames) {
-					sawPersonaNonRoot = true
-				}
-			}
-		}
-		if sawRootHere {
-			return 3, 1, YieldTierEvidenceHere
-		}
-		// External-system-only unstated origins yield before same-system or unlocated unstated origins.
-		if sawOtherSystem && !sawPersonaNonRoot {
-			return 2, 0, YieldTierNoEvidenceHere
-		}
-		return 2, 1, YieldTierNoEvidenceHere
+		return applicabilityEvictionTierUnstated(r, mainNames)
 	}
 }
 
@@ -322,6 +469,8 @@ func applicabilityEvictionTier(c Candidate, asOfDay string, mainNames []string) 
 //     across standing profiles (no category-based quiet decay).
 //   - Non-ledger guardrails sharing standing identity with a confirmed-hard
 //     ledger rule are suppressed via suppressGuardrailsByConfirmedHard.
+//   - Remaining candidates covered by an admitted hard rule fold before budget
+//     accounting with ExitDispCoveredByStanding and the covering rule ID.
 //   - Confirmed-hard ledger rules pack independently in Step 0 in sortContracts
 //     order without entering the tail-yielding loop; any unexpected absence
 //     (including total budget overflow) emits a text-free hard_absent_alert log.
@@ -348,6 +497,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	blockedForeignSystem := map[string]bool{}
 	movedPersonalDetail := map[string]bool{}
 	yieldedTierByID := map[string]string{}
+	coveredByHardID := map[string]string{}
 
 	seenID := map[string]bool{}
 	allInput := make([]Candidate, 0, len(cands))
@@ -355,6 +505,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	var confirmedHardPool []Candidate
 	var guardPool []Candidate
 	var otherPool []Candidate
+	cachedFolds := map[string]settle.WireApplicability{}
 
 	for _, c := range cands {
 		if strings.TrimSpace(c.Text) == "" {
@@ -395,11 +546,13 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 
 		// Entries positively limited solely to a foreign system never belong
 		// in this system's per-turn standing set.
-		if isForeignSystemOnlyReading(c.ApplicabilityReading, c.ApplicabilityCorrections, asOfDay) {
+		if foreign, folded, hasFold := isForeignSystemOnlyReadingWithFold(c.ApplicabilityReading, c.ApplicabilityCorrections, asOfDay, opts.ClaimsSource, c.ID); foreign {
 			if c.ID != "" {
 				blockedForeignSystem[c.ID] = true
 			}
 			continue
+		} else if hasFold && c.ID != "" {
+			cachedFolds[itemLaneKey(c.ID, c.Bucket)] = folded
 		}
 
 		// Personal detail retention gate: keep confirmed non-sensitive personal
@@ -443,6 +596,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		if usedBytes+size > budget {
 			if opts.YieldStats != nil {
 				opts.YieldStats.HardYielded++
+				opts.YieldStats.ConfirmedHardYielded++
 			}
 			continue
 		}
@@ -453,16 +607,82 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		}
 	}
 
+	// hardCoverIdx holds the confirmed-hard Step 0 rules and any auto-hard rule admitted
+	// in Step 1. ledgerHardCoverIdx contains only ledger-backed hard rules and is the
+	// semantic cover set for non-ledger legacy overview hard contracts.
+	hardCoverIdx := newStandingCoverageIndex(len(chosen))
+	ledgerHardCoverIdx := newStandingCoverageIndex(len(chosen))
+	for _, h := range chosen {
+		hk := newCandidateCoverageKey(h)
+		hardCoverIdx.addWithKey(h, &hk)
+		if h.FromLedger {
+			ledgerHardCoverIdx.addWithKey(h, &hk)
+		}
+	}
+	coveredByHardWithKey := func(c Candidate, ck *candidateCoverageKey) (string, bool) {
+		if hardCoverIdx.len() == 0 || c.IsConfirmedHard() {
+			return "", false
+		}
+		// Pinned lines and every guardrail lane stay outside semantic hard-rule
+		// folding. Non-ledger guardrail identity suppression is handled separately
+		// by suppressGuardrailsByConfirmedHard, and ledger guardrails must never be
+		// silently absorbed through a shared backing evidence ID.
+		if c.Pinned || isConfirmedGuardrail(c) || c.Bucket == BucketGuardrail {
+			return "", false
+		}
+		if c.IsAutoHard() {
+			if c.FromLedger || !c.L1 {
+				// Ledger violation-promoted rules and fast L0 hard entries retain
+				// independent hard-budget accounting unless identity/lineage is explicit.
+				return hardCoverIdx.identityCoverIDWithKey(c, ck)
+			}
+			// Non-ledger L1 overview hard contracts (including legacy grandfathered
+			// ov:pattern entries) may duplicate a newer ledger hard rule in wording
+			// even when the ledger's CoveredIDs do not name the overview ID.
+			cov, covID := ledgerHardCoverIdx.coveredByWithKey(ck)
+			if !cov || covID == "" {
+				return "", false
+			}
+			return covID, true
+		}
+		cov, covID := hardCoverIdx.coveredByWithKey(ck)
+		if !cov || covID == "" {
+			return "", false
+		}
+		return covID, true
+	}
+	markCovered := func(c Candidate, covID string) {
+		if c.ID != "" {
+			coveredByHardID[c.ID] = covID
+		}
+	}
+
 	// Step 1: Rank remaining non-confirmed-hard candidates by importance class first,
-	// then evidence tier/subtier, then score/days/last/ID, and reverse-evict whole
-	// lines from the weakest tail until wire bytes fit within remaining budget.
-	remBudget := max(0, budget-usedBytes)
+	// then evidence tier/subtier, then score/days/last/ID. Coverage by an already
+	// standing hard rule is folded before tier evaluation and budget accounting.
+	// Whole lines are admitted in rank order; the first uncovered candidate that no
+	// longer fits ends admission, and that candidate plus every lower-ranked uncovered
+	// candidate yields to recall. This is the same prefix boundary as reverse-evicting
+	// the weakest tail until wire bytes fit, without truncating any line.
 	ranked := make([]applicabilityRanked, 0, len(guardPool)+len(otherPool))
 	for _, pool := range [][]Candidate{guardPool, otherPool} {
 		for _, c := range pool {
-			tier, subtier, tierKey := applicabilityEvictionTier(c, asOfDay, mainNames)
+			ck := newCandidateCoverageKey(c)
+			if covID, ok := coveredByHardWithKey(c, &ck); ok {
+				markCovered(c, covID)
+				continue
+			}
+			var cf *settle.WireApplicability
+			if w, ok := cachedFolds[itemLaneKey(c.ID, c.Bucket)]; ok {
+				cf = &w
+			}
+			foldFn := func() settle.WireApplicability {
+				return memsrcFoldForWire(opts.ClaimsSource, c.ID, *c.ApplicabilityReading, c.ApplicabilityCorrections, asOfDay, false)
+			}
+			tier, subtier, tierKey := applicabilityEvictionTierWithFold(c, asOfDay, mainNames, cf, foldFn)
 			ranked = append(ranked, applicabilityRanked{
 				cand:    c,
+				ck:      ck,
 				tier:    tier,
 				subtier: subtier,
 				tierKey: tierKey,
@@ -475,29 +695,35 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		return applicabilityRetentionLess(ranked[i], ranked[j])
 	})
 
-	rankedBytes := 0
-	for _, r := range ranked {
-		rankedBytes += r.size
-	}
-	keepCount := len(ranked)
-	for keepCount > 0 && rankedBytes > remBudget {
-		evicted := ranked[keepCount-1]
-		rankedBytes -= evicted.size
-		keepCount--
-		if opts.YieldStats != nil {
-			opts.YieldStats.record(evicted.tierKey, evicted.cand.ID, evicted.cand.IsConfirmedHard() || evicted.cand.IsAutoHard())
+	remBudget := max(0, budget-usedBytes)
+	budgetFull := false
+	for i := range ranked {
+		r := &ranked[i]
+		if covID, ok := coveredByHardWithKey(r.cand, &r.ck); ok {
+			markCovered(r.cand, covID)
+			continue
 		}
-		if evicted.cand.ID != "" {
-			yieldedTierByID[evicted.cand.ID] = evicted.tierKey
+		if budgetFull || r.size > remBudget {
+			budgetFull = true
+			if opts.YieldStats != nil {
+				opts.YieldStats.record(r.tierKey, r.cand.ID, r.cand.IsConfirmedHard(), r.cand.IsAutoHard())
+			}
+			if r.cand.ID != "" {
+				yieldedTierByID[r.cand.ID] = r.tierKey
+			}
+			continue
 		}
-	}
-
-	for i := 0; i < keepCount; i++ {
-		c := ranked[i].cand
-		chosen = append(chosen, c)
-		usedBytes += ranked[i].size
-		if c.ID != "" {
-			chosenIDs[c.ID] = true
+		chosen = append(chosen, r.cand)
+		usedBytes += r.size
+		remBudget -= r.size
+		if r.cand.ID != "" {
+			chosenIDs[r.cand.ID] = true
+		}
+		if r.cand.IsAutoHard() {
+			hardCoverIdx.addWithKey(r.cand, &r.ck)
+			if r.cand.FromLedger {
+				ledgerHardCoverIdx.addWithKey(r.cand, &r.ck)
+			}
 		}
 	}
 	if opts.YieldStats != nil {
@@ -520,6 +746,9 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		}
 		if hardID := guardrailSuppressedByHard[c.ID]; hardID != "" {
 			return entry.ExitDispCoveredByStanding, entry.ExitReasonSupersededByHard, hardID
+		}
+		if covID := coveredByHardID[c.ID]; covID != "" {
+			return entry.ExitDispCoveredByStanding, entry.ExitReasonSupersededByHard, covID
 		}
 		if yieldedTierByID[c.ID] != "" {
 			return entry.ExitDispRecallOnly, entry.ExitReasonBudgetFull, ""
@@ -596,51 +825,68 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 
 // isExcludedEverywhereReading reports whether r folds to NoSend with
 // FoldNoSendExcludedEverywhere (all groups explicitly excluded everywhere).
-func isExcludedEverywhereReading(r *settle.ClaimsReading, corrs []settle.ClaimsCorrection, asOfDay string) bool {
+func isExcludedEverywhereReading(r *settle.ClaimsReading, _ []settle.ClaimsCorrection, _ string) bool {
 	if r == nil || len(r.Groups) == 0 {
 		return false
 	}
-	w := settle.FoldForWire(*r, corrs, asOfDay, false)
-	return w.NoSend && w.NoSendReason == settle.FoldNoSendExcludedEverywhere
+	if r.NoGroupReason == settle.NoGroupUserRejected || r.NoGroupReason == settle.NoGroupExpired {
+		return false
+	}
+	for _, gr := range r.Groups {
+		if claimGroupIsLive(gr) {
+			return false
+		}
+	}
+	return true
 }
 
 // isForeignSystemOnlyReading reports whether r is positively limited solely to
 // external system(s) with no current-system (persona), unlimited, or unstated
 // group, so it cannot apply in any session of the current system.
 func isForeignSystemOnlyReading(r *settle.ClaimsReading, corrs []settle.ClaimsCorrection, asOfDay string) bool {
+	foreign, _, _ := isForeignSystemOnlyReadingWithFold(r, corrs, asOfDay, nil, "")
+	return foreign
+}
+
+func isForeignSystemOnlyReadingWithFold(
+	r *settle.ClaimsReading,
+	corrs []settle.ClaimsCorrection,
+	asOfDay string,
+	src *exitline.ClaimsSource,
+	cacheID string,
+) (bool, settle.WireApplicability, bool) {
 	if r == nil || len(r.Groups) == 0 {
-		return false
+		return false, settle.WireApplicability{}, false
 	}
-	w := settle.FoldForWire(*r, corrs, asOfDay, false)
-	if w.Where.Mode != settle.WireModeLimited {
-		return false
-	}
+	// Exact O(G) pre-filter: unless every live group is TriLimited solely to
+	// external systems, FoldForWire is never needed.
 	sawLiveGroup := false
 	for _, gr := range r.Groups {
-		if gr.App.Place.ExcludeAll && len(gr.App.Place.WidenedTo) == 0 {
-			continue
-		}
-		if gr.App.Actor.ExcludeAll && len(gr.App.Actor.WidenedTo) == 0 {
+		if !claimGroupIsLive(gr) {
 			continue
 		}
 		sawLiveGroup = true
 		if gr.App.Place.Value != settle.TriLimited {
-			return false
+			return false, settle.WireApplicability{}, false
 		}
 		for _, lp := range gr.App.Place.LimitedTo {
 			sys := strings.ToLower(strings.TrimSpace(lp.System))
 			if sys == "" || sys == settle.SystemPersona {
-				return false
+				return false, settle.WireApplicability{}, false
 			}
 		}
 		for _, wp := range gr.App.Place.WidenedTo {
 			sys := strings.ToLower(strings.TrimSpace(wp.System))
 			if sys == "" || sys == settle.SystemPersona {
-				return false
+				return false, settle.WireApplicability{}, false
 			}
 		}
 	}
-	return sawLiveGroup
+	if !sawLiveGroup {
+		return false, settle.WireApplicability{}, false
+	}
+	w := memsrcFoldForWire(src, cacheID, *r, corrs, asOfDay, false)
+	return w.Where.Mode == settle.WireModeLimited, w, true
 }
 
 // ledgerBackedOnlyByCoreProfile reports whether coveredIDs resolve to at least
@@ -648,10 +894,16 @@ func isForeignSystemOnlyReading(r *settle.ClaimsReading, corrs []settle.ClaimsCo
 // ClassCoreProfile (so StandingProfileApplicability keeps core-profile-backed
 // ledger rules eligible instead of treating them as ClassEphemeral).
 func ledgerBackedOnlyByCoreProfile(st *store.State, coveredIDs []string) bool {
+	return ledgerBackedOnlyByCoreProfileWithLookup(st, coveredIDs, nil)
+}
+
+func ledgerBackedOnlyByCoreProfileWithLookup(st *store.State, coveredIDs []string, lookup func(string) *entry.Entry) bool {
 	if st == nil || len(coveredIDs) == 0 {
 		return false
 	}
-	lookup := store.EntryLookup(st)
+	if lookup == nil {
+		lookup = store.EntryLookup(st)
+	}
 	seen := make(map[string]bool, len(coveredIDs))
 	found := false
 	for _, raw := range coveredIDs {
@@ -714,28 +966,31 @@ func isPersonalDetailEntry(e *entry.Entry) bool {
 	return e.Status == entry.Stable || entry.IsTrueUserOwned(e) || isSeedConfirmedEntry(e)
 }
 
+func extractRecallProjectSubjects(reading *settle.ClaimsReading) (bare []string, scoped []string) {
+	if reading == nil || len(reading.Groups) == 0 {
+		return nil, nil
+	}
+	for _, gr := range reading.Groups {
+		for _, lp := range gr.App.Place.LimitedTo {
+			proj := strings.TrimSpace(lp.Project)
+			if proj == "" || slices.Contains(bare, proj) {
+				continue
+			}
+			bare = append(bare, proj)
+			if ps := ProjectScopeSubject(proj); ps != "" && !slices.Contains(scoped, ps) {
+				scoped = append(scoped, ps)
+			}
+		}
+	}
+	return bare, scoped
+}
+
 // enrichRecallProjectSubjects ensures any project slugs present in reading's
 // LimitedTo places are attached to ent.Subjects (both bare slug and
 // scope:project:<slug>) so entries yielded from the main standing list remain
 // reachable via entity-triggered recall when that project is named or dispatched.
 func enrichRecallProjectSubjects(ent Entry, reading *settle.ClaimsReading) Entry {
-	if reading == nil || len(reading.Groups) == 0 {
-		return ent
-	}
-	var bare []string
-	var scoped []string
-	for _, gr := range reading.Groups {
-		for _, lp := range gr.App.Place.LimitedTo {
-			proj := strings.TrimSpace(lp.Project)
-			if proj == "" {
-				continue
-			}
-			bare = append(bare, proj)
-			if ps := ProjectScopeSubject(proj); ps != "" {
-				scoped = append(scoped, ps)
-			}
-		}
-	}
+	bare, scoped := extractRecallProjectSubjects(reading)
 	if len(bare) == 0 && len(scoped) == 0 {
 		return ent
 	}

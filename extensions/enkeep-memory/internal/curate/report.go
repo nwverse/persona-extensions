@@ -36,6 +36,13 @@ func (c *Curator) dailyReport(day string, run *store.Run, f store.Funnel) string
 	for _, t := range f.Tokens {
 		totalTok += t
 	}
+	cacheRead, cacheWrite := 0, 0
+	for _, u := range c.St.S.Usage {
+		if u != nil && u.Day == day {
+			cacheRead += u.CacheRead
+			cacheWrite += u.CacheWrite
+		}
+	}
 	fmt.Fprintf(&b, "## 分拣\n\n%d 个「条目 × 日」（所有来源一条流水线），约 %d token；读了 %d 个。\n\n", total, totalTok, f.Admitted)
 	b.WriteString("| 规则 → 结论 | 个数 |\n| --- | --- |\n")
 	for _, k := range sortedKeys(f.Chats) {
@@ -65,6 +72,9 @@ func (c *Curator) dailyReport(day string, run *store.Run, f store.Funnel) string
 		run.Counts["passed"], run.Counts["flagged"], run.Counts["rejected"],
 		run.Counts["graph_new"], run.Counts["graph_duplicate"], run.Counts["graph_superseded"], run.Counts["graph_conflict"],
 		run.Counts["model_calls"], run.Tokens)
+	if cacheRead > 0 || cacheWrite > 0 {
+		fmt.Fprintf(&b, "模型缓存：读 %d token，写 %d token（已包含在上述输入 token 内）。\n", cacheRead, cacheWrite)
+	}
 	if codes := c.rejectionCounts(day); len(codes) > 0 {
 		b.WriteString("\n拒绝原因：")
 		for _, k := range verify.RejectCodes {

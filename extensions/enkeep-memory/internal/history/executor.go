@@ -721,6 +721,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 				oc.Error = rerr.Error()
 				return oc
 			}
+			req.Multiple = len(ranked) >= 2
 			release, gerr := gate.Acquire(ctx)
 			if gerr != nil {
 				oc.Status = "error"

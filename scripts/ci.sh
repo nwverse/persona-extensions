@@ -113,14 +113,16 @@ step test
 for m in $modules; do go -C "$m" test -race -timeout=20m ./...; done
 
 step limits
-# Time and allocation limits the race detector's instrumentation would break: those tests skip them under -race
-# (raceEnabled) and are run here without it, limits unchanged. They belong to enkeep-memory only.
+# Time and allocation limits the race detector's instrumentation would break, and parity checks it slows past the test
+# step's -timeout: those tests skip them under -race (raceEnabled) and are run here without it, limits unchanged. They
+# belong to enkeep-memory only.
 if [ -z "$PKG_ID" ] || [ "$PKG_ID" = enkeep-memory ]; then
-  go -C extensions/enkeep-memory test -count=1 -run '^TestFoldNearDuplicatesAndSupersedeLargePoolParityAndSpeed$' ./internal/recall/
+  go -C extensions/enkeep-memory test -count=1 -run '^(TestFoldNearDuplicatesAndSupersedeLargePoolParityAndSpeed|TestProbeYieldedRecall_IndexedParity)$' ./internal/recall/
   go -C extensions/enkeep-memory test -count=1 -run '^TestEncodeStateStreamingNoValueSliceBoxing$' ./internal/store/
   go -C extensions/enkeep-memory test -count=1 -run '^TestFoldWorkSkipsInputAllocForNonEditTools$' ./internal/hubapi/
   go -C extensions/enkeep-memory test -count=1 -run '^TestGatherFoldBytesBoundedAllocation$' ./internal/signals/
   go -C extensions/enkeep-memory test -count=1 -run '^TestDigSegmentBytesBoundedAllocation$' ./internal/signals/
+  go -C extensions/enkeep-memory test -count=1 -run '^(TestProbeYieldedRecall_IndexedParity|TestExitAudit_SharedReadAndLookupCacheParity|TestExitAuditProbeYieldedRecallSummaryIsTextFree|TestExitAuditApplicabilityYieldStatsAndCeilingMismatchGuard|TestExitAuditProbeYieldedRecallOverviewCarrierIDsAndMultiPlace)$' .
 else
   echo "limits: enkeep-memory-only tests not selected for $PKG_ID"
 fi

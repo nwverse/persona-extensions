@@ -195,10 +195,13 @@ func IsAdhocIncidentShellText(text string) bool {
 	if t == "" {
 		return false
 	}
-	if adhocNumberedIncidentRe.MatchString(t) || adhocCommitHashRe.MatchString(t) || adhocShellPhraseRe.MatchString(t) {
+	mask := scanV06AdhocPrefilter(t)
+	if (mask&v06BitAdhocIncident != 0 && adhocNumberedIncidentRe.MatchString(t)) ||
+		(mask&v06BitAdhocCommit != 0 && adhocCommitHashRe.MatchString(t)) ||
+		(mask&v06BitAdhocShell != 0 && adhocShellPhraseRe.MatchString(t)) {
 		return true
 	}
-	if adhocDateRe.MatchString(t) && adhocFailureCueRe.MatchString(t) {
+	if mask&v06BitAdhocDate != 0 && adhocDateRe.MatchString(t) && adhocFailureCueRe.MatchString(t) {
 		return true
 	}
 	return false
@@ -227,7 +230,9 @@ func IsAssistantReportingScriptText(text string) bool {
 	if t == "" {
 		return false
 	}
-	return assistantScriptENRe.MatchString(t) || assistantScriptZHRe.MatchString(t)
+	mask := assistantScriptPrefilter.scan(t)
+	return (mask&scriptBitEN != 0 && assistantScriptENRe.MatchString(t)) ||
+		(mask&scriptBitZH != 0 && assistantScriptZHRe.MatchString(t))
 }
 
 // IsAssistantReportingScript reports whether e is an S6 assistant_note containing canned reporting phrasing.
@@ -249,28 +254,30 @@ func IsAssistantReportingScript(e *Entry) bool {
 func ClassifyPermissionPolarity(text, llmHint string) string {
 	t := strings.TrimSpace(text)
 	hint := NormalizePermissionPolarity(llmHint)
+	var mask uint16
+	if t != "" {
+		mask = permPolarityPrefilter.scan(t)
+	}
 
 	// 1. Hard deterministic grant_or_relax detection (clause-aware so prohibitions like
 	// "Never force-push without confirmation" are recognized as restrict_or_verify, not grants).
-	if t != "" {
+	if t != "" && mask&(permBitGrantRelax|permBitGrantAction) != 0 {
 		hasGrant := false
-		for _, clause := range clauseSplitRe.Split(t, -1) {
-			c := strings.TrimSpace(clause)
-			if c == "" {
-				continue
+		forEachPermClause(t, func(c string) bool {
+			if mask&permBitForbidSkip != 0 && forbidSkipConfirmRe.MatchString(c) {
+				return true
 			}
-			if forbidSkipConfirmRe.MatchString(c) {
-				continue
-			}
-			if grantRelaxConfirmRe.MatchString(c) {
+			if mask&permBitGrantRelax != 0 && grantRelaxConfirmRe.MatchString(c) {
 				hasGrant = true
-				break
+				return false
 			}
-			if grantActionRe.MatchString(c) && !prohibitActionGuardRe.MatchString(c) {
+			if mask&permBitGrantAction != 0 && grantActionRe.MatchString(c) &&
+				!(mask&permBitProhibitGuard != 0 && prohibitActionGuardRe.MatchString(c)) {
 				hasGrant = true
-				break
+				return false
 			}
-		}
+			return true
+		})
 		if hasGrant {
 			return PermissionGrantOrRelax
 		}
@@ -283,14 +290,17 @@ func ClassifyPermissionPolarity(text, llmHint string) string {
 
 	// 3. Deterministic fallback for restrict_or_verify vs neutral communication/style rules.
 	if t != "" {
-		if forbidSkipConfirmRe.MatchString(t) || prohibitActionGuardRe.MatchString(t) || restrictVerifyRe.MatchString(t) ||
-			(redactVerbRe.MatchString(t) && !redactRelaxRe.MatchString(t)) {
+		if (mask&permBitForbidSkip != 0 && forbidSkipConfirmRe.MatchString(t)) ||
+			(mask&permBitProhibitGuard != 0 && prohibitActionGuardRe.MatchString(t)) ||
+			(mask&permBitRestrictVerify != 0 && restrictVerifyRe.MatchString(t)) ||
+			(mask&permBitRedactVerb != 0 && redactVerbRe.MatchString(t) &&
+				!(mask&permBitRedactRelax != 0 && redactRelaxRe.MatchString(t))) {
 			return PermissionRestrictOrVerify
 		}
-		if permSensitiveTopicRe.MatchString(t) {
+		if mask&permBitSensitiveTopic != 0 && permSensitiveTopicRe.MatchString(t) {
 			return ""
 		}
-		if neutralStyleRe.MatchString(t) {
+		if mask&permBitNeutralStyle != 0 && neutralStyleRe.MatchString(t) {
 			return PermissionNeutral
 		}
 	}
@@ -301,8 +311,17 @@ func ClassifyPermissionPolarity(text, llmHint string) string {
 
 // ClassifyEntryPermissionPolarity classifies e's permission polarity across its payload texts.
 func ClassifyEntryPermissionPolarity(e *Entry, llmHint string) string {
+	return ClassifyEntryPermissionPolarityWith(e, llmHint, ClassifyPermissionPolarity)
+}
+
+// ClassifyEntryPermissionPolarityWith classifies e's permission polarity across its payload texts,
+// delegating the text-level polarity check to classify (defaulting to ClassifyPermissionPolarity).
+func ClassifyEntryPermissionPolarityWith(e *Entry, llmHint string, classify func(text, hint string) string) string {
 	if e == nil {
 		return NormalizePermissionPolarity(llmHint)
+	}
+	if classify == nil {
+		classify = ClassifyPermissionPolarity
 	}
 	joined := strings.TrimSpace(e.Shown())
 	if joined == "" {
@@ -311,7 +330,7 @@ func ClassifyEntryPermissionPolarity(e *Entry, llmHint string) string {
 	if e.Choice != "" && !strings.Contains(joined, e.Choice) {
 		joined = strings.TrimSpace(joined + " " + e.Choice)
 	}
-	if pol := ClassifyPermissionPolarity(joined, llmHint); pol != "" {
+	if pol := classify(joined, llmHint); pol != "" {
 		return pol
 	}
 	if IsGuardrailExempt(e) {
@@ -382,8 +401,11 @@ func ClassifyMemoryClassV06(e *Entry) MemoryClass {
 		if strings.TrimSpace(txt) == "" {
 			continue
 		}
-		if opsRunbookCommandRe.MatchString(txt) || opsRunbookInfraRe.MatchString(txt) ||
-			opsRunbookZHRe.MatchString(txt) || opsterms.Match(txt) {
+		mask := opsPrefilter.scan(txt)
+		if (mask&opsBitCommand != 0 && opsRunbookCommandRe.MatchString(txt)) ||
+			(mask&opsBitInfra != 0 && opsRunbookInfraRe.MatchString(txt)) ||
+			(mask&opsBitZH != 0 && opsRunbookZHRe.MatchString(txt)) ||
+			opsterms.Match(txt) {
 			return ClassEnvProcedure
 		}
 	}
@@ -412,7 +434,7 @@ func ClassifyMemoryClassV06(e *Entry) MemoryClass {
 
 	// Sequential "step 1 -> step 2 -> step 3" procedural checklists stay recall-only env_procedure (BRIEF.md:11).
 	for _, txt := range e.PayloadTexts() {
-		if stepChecklistRe.MatchString(txt) {
+		if scanV06AdhocPrefilter(txt)&v06BitStepChecklist != 0 && stepChecklistRe.MatchString(txt) {
 			return ClassEnvProcedure
 		}
 	}
@@ -482,7 +504,7 @@ func IsExplicitCorrectionText(text string) bool {
 	if t == "" {
 		return false
 	}
-	return explicitCorrectionRe.MatchString(t)
+	return scanV06AdhocPrefilter(t)&v06BitExplicitCorrection != 0 && explicitCorrectionRe.MatchString(t)
 }
 
 // ISOWeekOfDay converts a YYYY-MM-DD (or RFC 3339 prefix) date string into its ISO week ("2026-W47"),
@@ -500,40 +522,30 @@ func ISOWeekOfDay(day string) string {
 	return fmt.Sprintf("%04d-W%02d", y, w)
 }
 
-// IsNonS6UserQuoteEvidence reports whether ev is a genuine non-S6, non-seed, non-reported direct user quote
-// eligible to count toward distinct user ISO weeks and non-S6 quote corroboration.
+// IsNonS6UserQuoteEvidence is a zero-hint compatibility wrapper around
+// IsOwnerQuote(..., ProfileDefault). Production callers should pass a session
+// hint lookup via IsOwnerQuote / ClassifyOwnerQuote directly.
 func IsNonS6UserQuoteEvidence(ev Evidence) bool {
-	if ev.Reported {
-		return false
-	}
-	src := strings.TrimSpace(ev.Source)
-	ref := strings.TrimSpace(ev.Ref)
-	if src == SrcMemory || strings.EqualFold(src, "seed") || strings.HasPrefix(strings.ToLower(ref), "seed") {
-		return false
-	}
-	if ev.Authority == AuthAutomatedDispatch || ev.SessionClass == SessionScheduled {
-		return false
-	}
-	if strings.EqualFold(strings.TrimSpace(ev.Role), "user") {
-		return true
-	}
-	return ev.Authority == AuthDirectSelfStatement || ev.Authority == AuthDirectSelfCorrection
+	return IsOwnerQuote(ev, SessionQuoteHint{}, ProfileDefault)
 }
 
 // SceneTypeOfEvidence deterministically maps one non-S6 Evidence item onto the v0.6 SceneType taxonomy.
 // Returns "" for S6, seed, reported, automated, or S3/S4/S5 entries with empty SessionClass.
+// Callers with store access should prefer SceneTypeOfEvidenceWithHint so session-hint
+// automated exclusions stay aligned with ClassifyOwnerQuote.
 func SceneTypeOfEvidence(ev Evidence) string {
-	if ev.Reported {
+	return SceneTypeOfEvidenceWithHint(ev, SessionQuoteHint{})
+}
+
+// SceneTypeOfEvidenceWithHint maps ev onto the v0.6 SceneType taxonomy using the
+// unified owner-quote hard-exclusion and automated-dispatch rules (co-sourced
+// with ClassifyOwnerQuote so provenance-cache recomputation strips automated scene types).
+func SceneTypeOfEvidenceWithHint(ev Evidence, hint SessionQuoteHint) string {
+	if isHardNotOwner(ev) || isStrongAutomatedSignal(ev, hint) {
 		return ""
 	}
 	src := strings.TrimSpace(ev.Source)
 	ref := strings.TrimSpace(ev.Ref)
-	if src == SrcMemory || strings.EqualFold(src, "seed") || strings.HasPrefix(strings.ToLower(ref), "seed") {
-		return ""
-	}
-	if ev.Authority == AuthAutomatedDispatch || ev.SessionClass == SessionScheduled {
-		return ""
-	}
 	if src == SrcAssistant || strings.HasPrefix(ref, "chats/persona") {
 		return SceneAssistantChat
 	}
@@ -544,10 +556,10 @@ func SceneTypeOfEvidence(ev Evidence) string {
 		switch ev.SessionClass {
 		case SessionDirectHuman:
 			return SceneHumanSession
-		case SessionCodingAgent, SessionDispatchedTask, SessionMetaDev:
+		case SessionCodingAgent, SessionMetaDev:
 			return SceneAgentWorkflow
 		default:
-			return "" // conservative default: empty SessionClass yields no SceneType
+			return "" // conservative default: empty or dispatched/scheduled SessionClass yields no SceneType
 		}
 	}
 	if src == SrcChat {
@@ -561,18 +573,19 @@ func SceneTypeOfEvidence(ev Evidence) string {
 
 // AccumulateObservedProvenance monotonically unions SceneTypes and non-S6 user ISO weeks from evs into
 // e.ObservedSceneTypes and e.ObservedUserWeeks so they survive curate's 60-line Evidence trimming.
-func AccumulateObservedProvenance(e *Entry, evs []Evidence) {
+func AccumulateObservedProvenance(e *Entry, evs []Evidence, hints SessionHintLookup) {
 	if e == nil || len(evs) == 0 {
 		return
 	}
 	scenesChanged := false
 	weeksChanged := false
 	for _, ev := range evs {
-		if st := SceneTypeOfEvidence(ev); st != "" && !slices.Contains(e.ObservedSceneTypes, st) {
+		hint := LookupSessionHint(hints, ev.Ref)
+		if st := SceneTypeOfEvidenceWithHint(ev, hint); st != "" && !slices.Contains(e.ObservedSceneTypes, st) {
 			e.ObservedSceneTypes = append(e.ObservedSceneTypes, st)
 			scenesChanged = true
 		}
-		if IsNonS6UserQuoteEvidence(ev) {
+		if IsOwnerQuote(ev, hint, ProfileDefault) {
 			if w := ISOWeekOfDay(ev.Day); w != "" && !slices.Contains(e.ObservedUserWeeks, w) {
 				e.ObservedUserWeeks = append(e.ObservedUserWeeks, w)
 				weeksChanged = true

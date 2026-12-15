@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"os"
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
@@ -53,6 +55,79 @@ func DefaultPolicy() Policy {
 		AllowS6CorroboratedFourFacets: true,
 	}
 }
+
+// Recall visibility rollout switches. Both names are accepted; the explicit
+// recall-eligibility name is read last so it can force a rollback in an emergency.
+// The zero/unset value is off, preserving the legacy export byte-for-byte.
+const (
+	RecallTier1Env    = "ENKEEP_LEDGER_RECALL_TIER1"
+	RecallEligibleEnv = "ENKEEP_LEDGER_RECALL_ELIGIBLE"
+)
+
+// RecallTier1Enabled reports whether qualified non-standing rules may enter the
+// on-demand recall pool. It is read per export and per ranking call so tests and
+// a supervised process can toggle it without rebuilding.
+func RecallTier1Enabled() bool {
+	enabled := false
+	for _, name := range []string{RecallTier1Env, RecallEligibleEnv} {
+		raw, present := os.LookupEnv(name)
+		if !present {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "1", "true", "on", "yes", "enabled":
+			enabled = true
+		case "0", "false", "off", "no", "disabled":
+			enabled = false
+		}
+	}
+	return enabled
+}
+
+// RuleVisibilityTier is the single four-level visibility classification for a
+// ledger rule. Tier 0 never leaves the extension; Tier 1 is recall-only; Tier 2 is
+// a standing candidate; Tier 3 is confirmed or safety-qualified hard.
+type RuleVisibilityTier int
+
+const (
+	VisibilityTier0Withheld RuleVisibilityTier = iota
+	VisibilityTier1RecallActive
+	VisibilityTier2StandingCandidate
+	VisibilityTier3Hard
+)
+
+// Short aliases keep call sites readable without introducing a second state machine.
+const (
+	Tier0Withheld          = VisibilityTier0Withheld
+	Tier1RecallActive      = VisibilityTier1RecallActive
+	Tier2StandingCandidate = VisibilityTier2StandingCandidate
+	Tier3Hard              = VisibilityTier3Hard
+
+	VisibilityWithheld          = VisibilityTier0Withheld
+	VisibilityRecallActive      = VisibilityTier1RecallActive
+	VisibilityStandingCandidate = VisibilityTier2StandingCandidate
+	VisibilityHard              = VisibilityTier3Hard
+)
+
+// VisibilityResult is the authoritative classification plus the existing policy
+// decisions that callers need for standing, hot-slot, and recall projection.
+type VisibilityResult struct {
+	Tier                 RuleVisibilityTier
+	VisibilityTier       RuleVisibilityTier // duplicate of Tier for explicit callers
+	Reason               string
+	ExcludeReason        string
+	RecallQualified      bool // passes the Tier 1 evidence predicate
+	RecallEligible       bool // admitted to on-demand recall at Tier 1 or above
+	StandingQualified    bool
+	StandingDisqualified bool
+	HotSlotEligible      bool
+}
+
+// Withheld reports whether the rule must not enter any export or recall pool.
+func (v VisibilityResult) Withheld() bool { return v.Tier == VisibilityTier0Withheld }
+
+// RecallActive reports whether the rule belongs to the non-standing recall tier.
+func (v VisibilityResult) RecallActive() bool { return v.Tier == VisibilityTier1RecallActive }
 
 // NormalizeStandingAutoPromoteMode normalizes s to "active" or "shadow" (defaulting conservatively to "shadow").
 func NormalizeStandingAutoPromoteMode(s string) string {
@@ -500,7 +575,7 @@ func hasDistinctCrossDomainEvents(st *store.State, items []*entry.Entry, classRo
 		recordedEv := false
 		for _, ev := range item.Evidence {
 			if ev.Reported || ev.Source == entry.SrcMemory ||
-				ev.Authority == entry.AuthAutomatedDispatch || ev.SessionClass == entry.SessionScheduled {
+				entry.IsAutomatedOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				continue
 			}
 			d := dayPrefix(ev.Day)
@@ -591,13 +666,14 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 		}
 		for _, ev := range item.Evidence {
 			addDay(ev.Day)
-			if entry.IsNonS6UserQuoteEvidence(ev) {
+			hint := st.QuoteHint(ev.Ref)
+			if entry.IsOwnerQuote(ev, hint, entry.ProfileDefault) {
 				addWeek(entry.ISOWeekOfDay(ev.Day))
 			}
-			addScene(entry.SceneTypeOfEvidence(ev))
+			addScene(entry.SceneTypeOfEvidenceWithHint(ev, hint))
 			ws := strings.TrimSpace(ev.Workspace)
 			if ws != "" && ev.Source != entry.SrcMemory && !ev.Reported &&
-				ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled {
+				!entry.IsAutomatedOwnerQuote(ev, hint, entry.ProfileDefault) {
 				workspaces[ws] = true
 			}
 		}
@@ -660,8 +736,137 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 	return len(r.HydratedDays) != prevDays || len(r.HydratedWeeks) != prevWeeks || len(r.HydratedSceneTypes) != prevScenes
 }
 
+// backingFullPoolScans counts full-pool O(N) scans inside backingEntriesForRuleWithIndex
+// (inspected by unit tests to ensure batch exports never fall back to O(R*N) pool scans).
+var backingFullPoolScans atomic.Int64
+
+// backingEntryIndex maps non-empty e.LedgerRef -> []*entry.Entry built in a single O(N) pass.
+type backingEntryIndex struct {
+	byRef map[string][]*entry.Entry
+}
+
+func buildBackingEntryIndex(st *store.State) *backingEntryIndex {
+	if st == nil {
+		return nil
+	}
+	if len(st.Entries) == 0 {
+		return &backingEntryIndex{}
+	}
+	byRef := make(map[string][]*entry.Entry)
+	for _, e := range st.Entries {
+		if e == nil || e.LedgerRef == "" {
+			continue
+		}
+		byRef[e.LedgerRef] = append(byRef[e.LedgerRef], e)
+	}
+	return &backingEntryIndex{byRef: byRef}
+}
+
+type safetyGateResult struct {
+	blocked bool
+	reason  string
+}
+
+type standingResult struct {
+	qualified bool
+	reason    string
+}
+
+// exportBatchCtx holds read-only per-batch lookup indices and per-rule memoization tables
+// constructed once at the start of a batch export (ExportResident*, ExportAll*, ExportStanding*,
+// Format*Lines) to eliminate O(R*N) full-pool scans and repeated regex/provenance evaluation.
+// When idxOnly is true (used by mutating passes like EvaluateAutoPromotionsBounded), only the
+// read-only st.Entries LedgerRef index is used and per-rule results are not memoized.
+type exportBatchCtx struct {
+	s                   *State
+	st                  *store.State
+	backingIdx          *backingEntryIndex
+	superseded          map[string]bool
+	asOf                string
+	pol                 Policy
+	preserveCoreProfile bool
+	recallTier1         bool
+	idxOnly             bool
+
+	backingByRule    map[*LedgerRule][]*entry.Entry
+	entryClass       map[*entry.Entry]entry.MemoryClass
+	classFalse       map[*LedgerRule]entry.MemoryClass
+	classTrue        map[*LedgerRule]entry.MemoryClass
+	permPolByRule    map[*LedgerRule]string
+	provByRule       map[*LedgerRule]RuleProvenance
+	provV07ByRule    map[*LedgerRule]RuleProvenanceV07
+	safetyFalse      map[*LedgerRule]safetyGateResult
+	safetyTrue       map[*LedgerRule]safetyGateResult
+	textSafetyByRule map[*LedgerRule]string
+	cbByChannel      map[string]CircuitBreakerStatus
+	standingByRule   map[*LedgerRule]standingResult
+	hotByRule        map[*LedgerRule]bool
+	visByRule        map[*LedgerRule]VisibilityResult
+}
+
+func newExportBatchCtx(s *State, st *store.State, asOf string, pol Policy, preserveCoreProfile bool) *exportBatchCtx {
+	b := &exportBatchCtx{
+		s:                   s,
+		st:                  st,
+		backingIdx:          buildBackingEntryIndex(st),
+		asOf:                dayPrefix(asOf),
+		pol:                 pol.Normalized(),
+		preserveCoreProfile: preserveCoreProfile,
+		recallTier1:         RecallTier1Enabled(),
+	}
+	if s != nil && len(s.Rules) > 0 {
+		sup := make(map[string]bool)
+		for _, other := range s.Rules {
+			if other == nil || other.MergedInto != "" || !other.Status.Live() {
+				continue
+			}
+			if other.SupersedesRuleID != "" && other.SupersedesRuleID != other.ID {
+				sup[other.SupersedesRuleID] = true
+			}
+		}
+		b.superseded = sup
+	}
+	return b
+}
+
+func newIndexOnlyBatchCtx(s *State, st *store.State, asOf string, pol Policy) *exportBatchCtx {
+	return &exportBatchCtx{
+		s:           s,
+		st:          st,
+		backingIdx:  buildBackingEntryIndex(st),
+		asOf:        dayPrefix(asOf),
+		pol:         pol.Normalized(),
+		recallTier1: RecallTier1Enabled(),
+		idxOnly:     true,
+	}
+}
+
+func (b *exportBatchCtx) backingEntries(r *LedgerRule, st *store.State) []*entry.Entry {
+	if r == nil || st == nil {
+		return nil
+	}
+	if b == nil || b.st != st {
+		return backingEntriesForRule(r, st)
+	}
+	if b.idxOnly {
+		return backingEntriesForRuleWithIndex(r, st, b.backingIdx)
+	}
+	if b.backingByRule == nil {
+		b.backingByRule = make(map[*LedgerRule][]*entry.Entry)
+	} else if cached, ok := b.backingByRule[r]; ok {
+		return cached
+	}
+	out := backingEntriesForRuleWithIndex(r, st, b.backingIdx)
+	b.backingByRule[r] = out
+	return out
+}
+
 // backingEntriesForRule collects unique L0 entries referenced by r.EvidenceIDs, r.ViolationIDs, or e.LedgerRef==r.ID.
 func backingEntriesForRule(r *LedgerRule, st *store.State) []*entry.Entry {
+	return backingEntriesForRuleWithIndex(r, st, nil)
+}
+
+func backingEntriesForRuleWithIndex(r *LedgerRule, st *store.State, idx *backingEntryIndex) []*entry.Entry {
 	if r == nil || st == nil {
 		return nil
 	}
@@ -683,9 +888,16 @@ func backingEntriesForRule(r *LedgerRule, st *store.State) []*entry.Entry {
 	for _, vid := range r.ViolationIDs {
 		add(vid)
 	}
-	for _, e := range st.Entries {
-		if e != nil && e.LedgerRef == r.ID {
+	if idx != nil && r.ID != "" {
+		for _, e := range idx.byRef[r.ID] {
 			add(e.ID)
+		}
+	} else {
+		backingFullPoolScans.Add(1)
+		for _, e := range st.Entries {
+			if e != nil && e.LedgerRef == r.ID {
+				add(e.ID)
+			}
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
@@ -694,10 +906,14 @@ func backingEntriesForRule(r *LedgerRule, st *store.State) []*entry.Entry {
 
 // HydrateRule hydrates r from all backing L0 entries in st without mutating DistinctDays or counts (N-1).
 func HydrateRule(r *LedgerRule, st *store.State) bool {
+	return hydrateRuleWithIndex(r, st, nil)
+}
+
+func hydrateRuleWithIndex(r *LedgerRule, st *store.State, idx *backingEntryIndex) bool {
 	if r == nil || st == nil {
 		return false
 	}
-	roots := backingEntriesForRule(r, st)
+	roots := backingEntriesForRuleWithIndex(r, st, idx)
 	changed := false
 	var allExpanded []*entry.Entry
 	var classRoots []*entry.Entry
@@ -711,7 +927,7 @@ func HydrateRule(r *LedgerRule, st *store.State) bool {
 			for _, ev := range item.Evidence {
 				ws := strings.TrimSpace(ev.Workspace)
 				if ws != "" && ev.Source != entry.SrcMemory && !ev.Reported &&
-					ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled {
+					!entry.IsAutomatedOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 					workspaces[ws] = true
 				}
 			}
@@ -751,6 +967,15 @@ func HydrateRule(r *LedgerRule, st *store.State) bool {
 		r.HydratedSceneTypes = addSortedUnique(r.HydratedSceneTypes, entry.SceneMultiWorkspace)
 		changed = true
 	}
+	// Fill a missing polarity once from the rule's own wording when the recall
+	// rollout is active. Grant wording stays fail-closed; unknown wording remains
+	// empty and continues to be blocked by the existing standing/hot gates.
+	if RecallTier1Enabled() && strings.TrimSpace(r.PermissionPolarity) == "" {
+		if pol := EffectivePermissionPolarity(r); pol != "" {
+			r.PermissionPolarity = pol
+			changed = true
+		}
+	}
 	return changed
 }
 
@@ -759,9 +984,10 @@ func HydrateState(s *State, st *store.State) int {
 	if s == nil || st == nil {
 		return 0
 	}
+	idx := buildBackingEntryIndex(st)
 	n := 0
 	for _, r := range s.Sorted(func(r *LedgerRule) bool { return r.MergedInto == "" && r.Status.Live() }) {
-		if HydrateRule(r, st) {
+		if hydrateRuleWithIndex(r, st, idx) {
 			n++
 		}
 	}
@@ -788,17 +1014,33 @@ func IsUserOrSeedConfirmed(r *LedgerRule) bool {
 // EffectivePermissionPolarity returns r's permission polarity, classifying deterministically when unset.
 // Pure non-grant anti-misread guardrails default to PermissionNeutral; unknown rules remain "" (blocked).
 func EffectivePermissionPolarity(r *LedgerRule) string {
+	return effectivePermissionPolarityWith(r, nil)
+}
+
+func effectivePermissionPolarityWith(r *LedgerRule, batch *exportBatchCtx) string {
 	if r == nil {
 		return ""
 	}
+	canCache := batch != nil && !batch.idxOnly
+	if canCache && batch.permPolByRule != nil {
+		if cached, ok := batch.permPolByRule[r]; ok {
+			return cached
+		}
+	}
 	// Deterministic grant_or_relax always overrides weaker stored polarity for safety.
+	var res string
 	if det := entry.ClassifyPermissionPolarity(r.Text, r.PermissionPolarity); det != "" {
-		return det
+		res = det
+	} else if r.Kind == KindGuardrail || r.GuardrailExempt {
+		res = PermissionNeutral
 	}
-	if r.Kind == KindGuardrail || r.GuardrailExempt {
-		return PermissionNeutral
+	if canCache {
+		if batch.permPolByRule == nil {
+			batch.permPolByRule = make(map[*LedgerRule]string)
+		}
+		batch.permPolByRule[r] = res
 	}
-	return ""
+	return res
 }
 
 // RuleMemoryClassV06 resolves the memory class of r using its backing entries when available or its text/kind.
@@ -814,65 +1056,123 @@ func RuleMemoryClassV06PreservingCoreProfile(r *LedgerRule, st *store.State) ent
 }
 
 func ruleMemoryClassV06(r *LedgerRule, st *store.State, preserveCoreProfile bool) entry.MemoryClass {
+	return ruleMemoryClassV06With(r, st, preserveCoreProfile, nil)
+}
+
+func ruleMemoryClassV06With(r *LedgerRule, st *store.State, preserveCoreProfile bool, batch *exportBatchCtx) entry.MemoryClass {
 	if r == nil {
 		return ""
 	}
-	if entry.IsAdhocIncidentShellText(r.Text) || (r.CompactText != "" && entry.IsAdhocIncidentShellText(r.CompactText)) {
-		return entry.ClassEphemeral
-	}
-	if r.Origin == OriginCorroboratedClue &&
-		(entry.IsAssistantReportingScriptText(r.Text) || (r.CompactText != "" && entry.IsAssistantReportingScriptText(r.CompactText))) {
-		return entry.ClassEphemeral
-	}
-	if st != nil {
-		bks := backingEntriesForRule(r, st)
-		if len(bks) > 0 {
-			var sawUniversal, sawWorkflow, sawPrinciple, sawCoreProfile, sawEnv bool
-			for _, e := range bks {
-				switch entry.ClassifyMemoryClassV06(e) {
-				case entry.ClassUniversalContract:
-					sawUniversal = true
-				case entry.ClassWorkflowPolicy:
-					sawWorkflow = true
-				case entry.ClassPrinciple:
-					sawPrinciple = true
-				case entry.ClassCoreProfile:
-					if preserveCoreProfile {
-						sawCoreProfile = true
-					}
-				case entry.ClassEnvProcedure, entry.ClassOpsRunbook:
-					sawEnv = true
-				}
+	canCache := batch != nil && !batch.idxOnly && batch.st == st
+	if canCache {
+		if preserveCoreProfile {
+			if mc, ok := batch.classTrue[r]; ok {
+				return mc
 			}
-			switch {
-			case sawUniversal:
-				return entry.ClassUniversalContract
-			case sawWorkflow:
-				return entry.ClassWorkflowPolicy
-			case sawPrinciple:
-				return entry.ClassPrinciple
-			case sawCoreProfile:
-				return entry.ClassCoreProfile
-			case sawEnv:
-				return entry.ClassEnvProcedure
-			default:
-				return entry.ClassEphemeral
-			}
+		} else if mc, ok := batch.classFalse[r]; ok {
+			return mc
 		}
 	}
-	if r.GuardrailExempt || r.Kind == KindGuardrail {
-		return entry.ClassUniversalContract
+	var mcTrue, mcFalse entry.MemoryClass
+	switch {
+	case entry.IsAdhocIncidentShellText(r.Text) || (r.CompactText != "" && entry.IsAdhocIncidentShellText(r.CompactText)):
+		mcTrue, mcFalse = entry.ClassEphemeral, entry.ClassEphemeral
+	case r.Origin == OriginCorroboratedClue &&
+		(entry.IsAssistantReportingScriptText(r.Text) || (r.CompactText != "" && entry.IsAssistantReportingScriptText(r.CompactText))):
+		mcTrue, mcFalse = entry.ClassEphemeral, entry.ClassEphemeral
+	default:
+		classified := false
+		if st != nil {
+			bks := batch.backingEntries(r, st)
+			if len(bks) > 0 {
+				classified = true
+				var sawUniversal, sawWorkflow, sawPrinciple, sawCoreProfile, sawEnv bool
+				for _, e := range bks {
+					var ec entry.MemoryClass
+					if canCache && batch.entryClass != nil {
+						var ok bool
+						ec, ok = batch.entryClass[e]
+						if !ok {
+							ec = entry.ClassifyMemoryClassV06(e)
+							batch.entryClass[e] = ec
+						}
+					} else if canCache {
+						batch.entryClass = make(map[*entry.Entry]entry.MemoryClass)
+						ec = entry.ClassifyMemoryClassV06(e)
+						batch.entryClass[e] = ec
+					} else {
+						ec = entry.ClassifyMemoryClassV06(e)
+					}
+					switch ec {
+					case entry.ClassUniversalContract:
+						sawUniversal = true
+					case entry.ClassWorkflowPolicy:
+						sawWorkflow = true
+					case entry.ClassPrinciple:
+						sawPrinciple = true
+					case entry.ClassCoreProfile:
+						sawCoreProfile = true
+					case entry.ClassEnvProcedure, entry.ClassOpsRunbook:
+						sawEnv = true
+					}
+					if sawUniversal {
+						break
+					}
+				}
+				switch {
+				case sawUniversal:
+					mcTrue, mcFalse = entry.ClassUniversalContract, entry.ClassUniversalContract
+				case sawWorkflow:
+					mcTrue, mcFalse = entry.ClassWorkflowPolicy, entry.ClassWorkflowPolicy
+				case sawPrinciple:
+					mcTrue, mcFalse = entry.ClassPrinciple, entry.ClassPrinciple
+				case sawCoreProfile:
+					mcTrue = entry.ClassCoreProfile
+					if sawEnv {
+						mcFalse = entry.ClassEnvProcedure
+					} else {
+						mcFalse = entry.ClassEphemeral
+					}
+				case sawEnv:
+					mcTrue, mcFalse = entry.ClassEnvProcedure, entry.ClassEnvProcedure
+				default:
+					mcTrue, mcFalse = entry.ClassEphemeral, entry.ClassEphemeral
+				}
+			}
+		}
+		if !classified {
+			var fallback entry.MemoryClass
+			if r.GuardrailExempt || r.Kind == KindGuardrail {
+				fallback = entry.ClassUniversalContract
+			} else {
+				probe := &entry.Entry{
+					Facet: entry.Interaction,
+					Text:  r.Text,
+				}
+				if sc := normalizeScope(r.Scope); sc == "global" {
+					probe.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
+				} else if kind, name, ok := strings.Cut(sc, ":"); ok {
+					probe.Scopes = []entry.Scope{{Kind: kind, Name: name}}
+				}
+				fallback = entry.ClassifyMemoryClassV06(probe)
+			}
+			mcTrue, mcFalse = fallback, fallback
+		}
 	}
-	probe := &entry.Entry{
-		Facet: entry.Interaction,
-		Text:  r.Text,
+	if canCache {
+		if batch.classTrue == nil {
+			batch.classTrue = make(map[*LedgerRule]entry.MemoryClass)
+		}
+		if batch.classFalse == nil {
+			batch.classFalse = make(map[*LedgerRule]entry.MemoryClass)
+		}
+		batch.classTrue[r] = mcTrue
+		batch.classFalse[r] = mcFalse
 	}
-	if sc := normalizeScope(r.Scope); sc == "global" {
-		probe.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
-	} else if kind, name, ok := strings.Cut(sc, ":"); ok {
-		probe.Scopes = []entry.Scope{{Kind: kind, Name: name}}
+	if preserveCoreProfile {
+		return mcTrue
 	}
-	return entry.ClassifyMemoryClassV06(probe)
+	return mcFalse
 }
 
 // CircuitBreakerStatus reports whether a (memory_class, origin) sub-channel has tripped the 14-day >= 2
@@ -953,25 +1253,62 @@ func (s *State) CircuitBreakerFor(memClass entry.MemoryClass, origin, asOfDay st
 	return st
 }
 
+func (s *State) circuitBreakerForWith(memClass entry.MemoryClass, origin, asOfDay string, batch *exportBatchCtx) CircuitBreakerStatus {
+	if batch != nil && !batch.idxOnly && batch.s == s && dayPrefix(asOfDay) == batch.asOf {
+		mc := string(memClass)
+		if mc == "" {
+			mc = string(entry.ClassUniversalContract)
+		}
+		orig := strings.TrimSpace(origin)
+		if orig == "" {
+			orig = OriginExtracted
+		}
+		channel := mc + "|" + orig
+		if batch.cbByChannel != nil {
+			if cached, ok := batch.cbByChannel[channel]; ok {
+				return cached
+			}
+		}
+		res := s.CircuitBreakerFor(memClass, origin, asOfDay)
+		if batch.cbByChannel == nil {
+			batch.cbByChannel = make(map[string]CircuitBreakerStatus)
+		}
+		batch.cbByChannel[channel] = res
+		return res
+	}
+	return s.CircuitBreakerFor(memClass, origin, asOfDay)
+}
+
 // RuleProvenance summarizes deduplicated evidence provenance used by MeetsSchemeA, Recall, Hot Slot, and RankScore.
 type RuleProvenance struct {
-	Days              []string
-	UserWeeks         []string
-	SceneTypes        []string
-	QuoteIDs          []string
-	NonS6UserQuotes   int
-	DedupEventCount   int // deduplicated by (BaseEntryID, day) across evidence + violations
-	HighStart         bool
-	FromS6            bool
-	StableBacking     bool
-	LatestActivityDay string
+	Days               []string
+	UserWeeks          []string
+	SceneTypes         []string
+	QuoteIDs           []string
+	NonS6UserQuotes    int
+	DedupEventCount    int // deduplicated by (BaseEntryID, day) across evidence + violations
+	HighStart          bool
+	FromS6             bool
+	StableBacking      bool
+	StableBackingCount int
+	LatestActivityDay  string
 }
 
 // CollectRuleProvenance aggregates hydrated and live backing provenance for r without mutating r.
 func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
+	return collectRuleProvenanceWith(r, st, nil)
+}
+
+func collectRuleProvenanceWith(r *LedgerRule, st *store.State, batch *exportBatchCtx) RuleProvenance {
 	var p RuleProvenance
 	if r == nil {
 		return p
+	}
+	canCache := batch != nil && !batch.idxOnly && batch.st == st
+	if canCache && batch.provByRule != nil {
+		if cached, ok := batch.provByRule[r]; ok {
+			return cached
+		}
 	}
 	p.FromS6 = r.Origin == OriginCorroboratedClue
 	p.Days = addSortedUnique(nil, r.DistinctDays...)
@@ -1017,7 +1354,7 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 	}
 
 	// Inspect backing entries in st (1-hop abstract->members and 1-hop class->leaf quotes without 2-hop drilldown).
-	roots := backingEntriesForRule(r, st)
+	roots := batch.backingEntries(r, st)
 	var allExpanded []*entry.Entry
 	var classRoots []*entry.Entry
 	workspaces := map[string]bool{}
@@ -1031,6 +1368,9 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 		}
 		if root.Status == entry.Stable {
 			p.StableBacking = true
+			if root.Live() {
+				p.StableBackingCount++
+			}
 		}
 		if strings.EqualFold(root.Type, "correction") {
 			p.HighStart = true
@@ -1058,7 +1398,7 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 					leafDays[dp] = true
 					addPair(item.ID, dp)
 				}
-				if entry.IsNonS6UserQuoteEvidence(ev) {
+				if entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 					qh := entry.QuoteNormHash(norm.Q(st.QuoteOf(ev)))
 					key := quoteDedupKey(ev.Day, ev.Ref, qh)
 					if key == "" || !seenQuoteKey[key] {
@@ -1081,12 +1421,13 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 						p.HighStart = true
 					}
 				}
-				if sc := entry.SceneTypeOfEvidence(ev); sc != "" {
+				hint := st.QuoteHint(ev.Ref)
+				if sc := entry.SceneTypeOfEvidenceWithHint(ev, hint); sc != "" {
 					leafScenes[sc] = true
 				}
 				ws := strings.TrimSpace(ev.Workspace)
 				if ws != "" && ev.Source != entry.SrcMemory && !ev.Reported &&
-					ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled {
+					!entry.IsAutomatedOwnerQuote(ev, hint, entry.ProfileDefault) {
 					workspaces[ws] = true
 				}
 			}
@@ -1197,6 +1538,12 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 	if len(p.Days) > 0 && p.Days[len(p.Days)-1] > p.LatestActivityDay {
 		p.LatestActivityDay = p.Days[len(p.Days)-1]
 	}
+	if canCache {
+		if batch.provByRule == nil {
+			batch.provByRule = make(map[*LedgerRule]RuleProvenance)
+		}
+		batch.provByRule[r] = p
+	}
 	return p
 }
 
@@ -1214,59 +1561,65 @@ func (s *State) IsRuleBlockedBySafetyGates(r *LedgerRule, st *store.State) (bool
 }
 
 func (s *State) isRuleBlockedBySafetyGates(r *LedgerRule, st *store.State, preserveCoreProfile bool) (bool, string) {
+	return s.isRuleBlockedBySafetyGatesWith(r, st, preserveCoreProfile, nil)
+}
+
+func (s *State) isRuleBlockedBySafetyGatesWith(r *LedgerRule, st *store.State, preserveCoreProfile bool, batch *exportBatchCtx) (bool, string) {
+	canCache := batch != nil && !batch.idxOnly && batch.s == s && batch.st == st && r != nil
+	if canCache {
+		if preserveCoreProfile {
+			if cached, ok := batch.safetyTrue[r]; ok {
+				return cached.blocked, cached.reason
+			}
+		} else if cached, ok := batch.safetyFalse[r]; ok {
+			return cached.blocked, cached.reason
+		}
+	}
+	storeResult := func(blocked bool, reason string) (bool, string) {
+		if canCache {
+			if preserveCoreProfile {
+				if batch.safetyTrue == nil {
+					batch.safetyTrue = make(map[*LedgerRule]safetyGateResult)
+				}
+				batch.safetyTrue[r] = safetyGateResult{blocked: blocked, reason: reason}
+			} else {
+				if batch.safetyFalse == nil {
+					batch.safetyFalse = make(map[*LedgerRule]safetyGateResult)
+				}
+				batch.safetyFalse[r] = safetyGateResult{blocked: blocked, reason: reason}
+			}
+		}
+		return blocked, reason
+	}
 	if r == nil || r.MergedInto != "" || r.Status == StatusRetired || r.Status == StatusDemoted {
-		return true, "inactive"
+		return storeResult(true, "inactive")
 	}
 	if r.Origin == OriginSeedHypothesis {
-		return true, "seed_hypothesis"
+		return storeResult(true, "seed_hypothesis")
 	}
 	if s != nil && s.IsRuleTombstoned(r) {
-		return true, "lineage_tombstone"
+		return storeResult(true, "lineage_tombstone")
 	}
-	if entry.IsAdhocIncidentShellText(r.Text) || (r.CompactText != "" && entry.IsAdhocIncidentShellText(r.CompactText)) {
-		return true, "adhoc_incident_shell"
+	if reason := recallTextSafetyBlockWith(r, st, batch); reason != "" {
+		return storeResult(true, reason)
 	}
-	if entry.IsAssistantReportingScriptText(r.Text) || (r.CompactText != "" && entry.IsAssistantReportingScriptText(r.CompactText)) {
-		return true, "assistant_reporting_script"
-	}
-	if st != nil {
-		bks := backingEntriesForRule(r, st)
-		if len(bks) > 0 {
-			allAdhoc := true
-			allScript := true
-			for _, e := range bks {
-				if !entry.IsAdhocIncidentShell(e) {
-					allAdhoc = false
-				}
-				if !entry.IsAssistantReportingScript(e) {
-					allScript = false
-				}
-			}
-			if allScript {
-				return true, "assistant_reporting_script"
-			}
-			if allAdhoc {
-				return true, "adhoc_incident_shell"
-			}
-		}
-	}
-	pol := EffectivePermissionPolarity(r)
+	pol := effectivePermissionPolarityWith(r, batch)
 	if pol == PermissionGrantOrRelax {
-		return true, "permission_grant_or_relax"
+		return storeResult(true, "permission_grant_or_relax")
 	}
 	if !IsUserOrSeedConfirmed(r) && !entry.IsPermissionPolarityAllowedForAutoStanding(pol) {
-		return true, "permission_polarity_unknown"
+		return storeResult(true, "permission_polarity_unknown")
 	}
 	if normalizeScope(r.Scope) != "global" {
-		return true, "non_global_scope"
+		return storeResult(true, "non_global_scope")
 	}
 	if !r.GuardrailExempt && !IsUserOrSeedConfirmed(r) {
-		mc := ruleMemoryClassV06(r, st, preserveCoreProfile)
+		mc := ruleMemoryClassV06With(r, st, preserveCoreProfile, batch)
 		if mc == entry.ClassEnvProcedure || mc == entry.ClassOpsRunbook || mc == entry.ClassEphemeral {
-			return true, string(mc)
+			return storeResult(true, string(mc))
 		}
 	}
-	return false, ""
+	return storeResult(false, "")
 }
 
 // MeetsSchemeA evaluates the automatic standing promotion gate (safety gates, S6 corroboration, and circuit breaker):
@@ -1281,19 +1634,23 @@ func (s *State) MeetsSchemeA(r *LedgerRule, st *store.State, asOfDay string) (bo
 }
 
 func (s *State) meetsSchemeA(r *LedgerRule, st *store.State, asOfDay string, preserveCoreProfile bool) (bool, *PromotionBasis, string) {
+	return s.meetsSchemeAWith(r, st, asOfDay, preserveCoreProfile, nil)
+}
+
+func (s *State) meetsSchemeAWith(r *LedgerRule, st *store.State, asOfDay string, preserveCoreProfile bool, batch *exportBatchCtx) (bool, *PromotionBasis, string) {
 	if UsesV07Provenance(r) {
 		// v0.7: rules handed over by the overview or re-bound from an abstract entry count same-source leaf evidence.
-		return s.meetsSchemeAV07(r, st, asOfDay, preserveCoreProfile)
+		return s.meetsSchemeAV07With(r, st, asOfDay, preserveCoreProfile, batch)
 	}
-	if blocked, reason := s.isRuleBlockedBySafetyGates(r, st, preserveCoreProfile); blocked {
+	if blocked, reason := s.isRuleBlockedBySafetyGatesWith(r, st, preserveCoreProfile, batch); blocked {
 		return false, nil, reason
 	}
-	mc := ruleMemoryClassV06(r, st, preserveCoreProfile)
-	cb := s.CircuitBreakerFor(mc, r.Origin, asOfDay)
+	mc := ruleMemoryClassV06With(r, st, preserveCoreProfile, batch)
+	cb := s.circuitBreakerForWith(mc, r.Origin, asOfDay, batch)
 	minWeeks := SchemeAMinISOWeeks + cb.ISOWeeksBoost
 	minScenes := SchemeAMinSceneTypes + cb.SceneTypesBoost
 
-	prov := CollectRuleProvenance(r, st)
+	prov := collectRuleProvenanceWith(r, st, batch)
 	if prov.NonS6UserQuotes < SchemeAMinNonS6Quotes {
 		return false, nil, "no_non_s6_user_quote"
 	}
@@ -1331,7 +1688,19 @@ func (s *State) meetsSchemeA(r *LedgerRule, st *store.State, asOfDay string, pre
 //   - Legacy StatusActive / evidence_auto rules MUST satisfy MeetsSchemeA (otherwise they remain StatusActive
 //     in recall and hot-slot layers, but are excluded from permanent standing).
 func (s *State) StandingQualified(r *LedgerRule, st *store.State, asOfDay string, pol Policy) bool {
-	return s.standingQualified(r, st, asOfDay, pol, false)
+	return s.standingQualifiedWithBatch(r, st, asOfDay, pol, nil)
+}
+
+func (s *State) standingQualifiedWithBatch(r *LedgerRule, st *store.State, asOfDay string, pol Policy, batch *exportBatchCtx) bool {
+	recallTier1 := RecallTier1Enabled()
+	if batch != nil {
+		recallTier1 = batch.recallTier1
+	}
+	if recallTier1 {
+		return s.classifyVisibilityWithBatch(r, st, asOfDay, pol, false, batch).StandingQualified
+	}
+	qualified, _ := s.standingQualifiedWithReasonWith(r, st, asOfDay, pol, false, batch)
+	return qualified
 }
 
 func (s *State) standingQualified(r *LedgerRule, st *store.State, asOfDay string, pol Policy, preserveCoreProfile bool) bool {
@@ -1345,52 +1714,85 @@ func (s *State) standingQualified(r *LedgerRule, st *store.State, asOfDay string
 //     non-reporting direct user quote. Corroboration breadth, the 60-day decay, and shadow blocking do not apply.
 //   - Non-hard active rules: unchanged MeetsSchemeA and shadow checks.
 func (s *State) standingQualifiedWithReason(r *LedgerRule, st *store.State, asOfDay string, pol Policy, preserveCoreProfile bool) (bool, string) {
+	return s.standingQualifiedWithReasonWith(r, st, asOfDay, pol, preserveCoreProfile, nil)
+}
+
+func (s *State) standingQualifiedWithReasonWith(r *LedgerRule, st *store.State, asOfDay string, pol Policy, preserveCoreProfile bool, batch *exportBatchCtx) (bool, string) {
+	canCache := batch != nil && !batch.idxOnly && batch.s == s && batch.st == st && r != nil &&
+		batch.asOf == dayPrefix(asOfDay) && batch.pol == pol.Normalized() && batch.preserveCoreProfile == preserveCoreProfile
+	if canCache && batch.standingByRule != nil {
+		if cached, ok := batch.standingByRule[r]; ok {
+			return cached.qualified, cached.reason
+		}
+	}
+	storeResult := func(qualified bool, reason string) (bool, string) {
+		if canCache {
+			if batch.standingByRule == nil {
+				batch.standingByRule = make(map[*LedgerRule]standingResult)
+			}
+			batch.standingByRule[r] = standingResult{qualified: qualified, reason: reason}
+		}
+		return qualified, reason
+	}
 	if r == nil || r.MergedInto != "" || !r.Status.StandingEligible() {
-		return false, "inactive"
+		return storeResult(false, "inactive")
 	}
 	if s != nil && s.IsRuleTombstoned(r) {
-		return false, entry.ExitReasonLedgerTombstoned
+		return storeResult(false, entry.ExitReasonLedgerTombstoned)
 	}
 	if IsConfirmedHardRule(r) {
-		return true, ""
+		return storeResult(true, "")
 	}
 	if IsAutoHardRule(r) {
-		if blocked, _ := s.isRuleBlockedBySafetyGates(r, st, preserveCoreProfile); blocked {
-			return false, entry.ExitReasonAutoHardSafetyBlocked
+		if blocked, _ := s.isRuleBlockedBySafetyGatesWith(r, st, preserveCoreProfile, batch); blocked {
+			return storeResult(false, entry.ExitReasonAutoHardSafetyBlocked)
 		}
 		if UsesV07Provenance(r) {
 			if st != nil {
-				if CollectRuleProvenanceV07(r, st).Quotes < 1 {
-					return false, entry.ExitReasonAutoHardNoUserQuote
+				if collectRuleProvenanceV07With(r, st, batch).Quotes < 1 {
+					return storeResult(false, entry.ExitReasonAutoHardNoUserQuote)
 				}
 			} else if r.PromotionBasis == nil || len(r.PromotionBasis.QuoteIDs) < 1 {
-				return false, entry.ExitReasonAutoHardNoUserQuote
+				return storeResult(false, entry.ExitReasonAutoHardNoUserQuote)
 			}
-		} else if CollectRuleProvenance(r, st).NonS6UserQuotes < 1 {
-			return false, entry.ExitReasonAutoHardNoUserQuote
+		} else if collectRuleProvenanceWith(r, st, batch).NonS6UserQuotes < 1 {
+			return storeResult(false, entry.ExitReasonAutoHardNoUserQuote)
 		}
-		return true, ""
+		return storeResult(true, "")
 	}
 	if IsUserOrSeedConfirmed(r) {
-		return true, ""
+		return storeResult(true, "")
 	}
 	// Shadow mode blocks newly auto-promoted rules from standing; legacy evidence_auto rules
 	// failing MeetsSchemeA are also excluded below.
-	ok, _, reason := s.meetsSchemeA(r, st, asOfDay, preserveCoreProfile)
+	ok, _, reason := s.meetsSchemeAWith(r, st, asOfDay, preserveCoreProfile, batch)
 	if !ok {
-		return false, reason
+		return storeResult(false, reason)
 	}
 	if pol.IsShadow() && r.PromotionBasis != nil && r.PromotionBasis.Method == PromotionMethod1107Strict {
-		return false, entry.ExitReasonPendingUserConfirm
+		return storeResult(false, entry.ExitReasonPendingUserConfirm)
 	}
-	return true, ""
+	return storeResult(true, "")
 }
 
-// RecallEligible reports whether r has taken effect in the recall pool under the Tier 1 model:
-//   - Confirmed or active/hard rules (not tombstoned/adhoc/S6-script);
-//   - High-start user correction: effective immediately on sighting 1 (Day 1 cold-start);
-//   - Medium-start rule: effective once it recurs across >= 2 distinct ISO weeks.
+// RecallEligible reports whether r may enter the on-demand recall pool. With the
+// rollout switch off it preserves the historical predicate exactly. When enabled
+// it delegates to the single visibility classifier and its fail-closed floor.
 func (s *State) RecallEligible(r *LedgerRule, st *store.State) bool {
+	if !RecallTier1Enabled() {
+		return s.legacyRecallEligible(r, st)
+	}
+	asOf := ""
+	if s != nil {
+		asOf = latestStateDay(s)
+	}
+	if asOf == "" && r != nil {
+		asOf = dayPrefix(r.LastEvidenceAt)
+	}
+	return s.ClassifyVisibility(r, st, asOf, DefaultPolicy()).RecallEligible
+}
+
+func (s *State) legacyRecallEligible(r *LedgerRule, st *store.State) bool {
 	if r == nil || r.MergedInto != "" || r.Status == StatusRetired || r.Status == StatusDemoted {
 		return false
 	}
@@ -1416,6 +1818,208 @@ func (s *State) RecallEligible(r *LedgerRule, st *store.State) bool {
 	return len(prov.UserWeeks) >= RecallMediumMinISOWeeks
 }
 
+// ClassifyVisibility is the package-level form without ledger tombstone state.
+// Use the State method when lineage tombstones must be honored.
+func ClassifyVisibility(r *LedgerRule, st *store.State, asOfDay string, pol Policy) VisibilityResult {
+	return (*State)(nil).classifyVisibilityWithOptions(r, st, asOfDay, pol, false)
+}
+
+// ClassifyVisibility assigns exactly one visibility tier and records the existing
+// standing/hot-slot decisions for the same rule and policy.
+func (s *State) ClassifyVisibility(r *LedgerRule, st *store.State, asOfDay string, pol Policy) VisibilityResult {
+	return s.classifyVisibilityWithOptions(r, st, asOfDay, pol, false)
+}
+
+func (s *State) classifyVisibilityWithOptions(r *LedgerRule, st *store.State, asOfDay string, pol Policy, preserveCoreProfile bool) VisibilityResult {
+	return s.classifyVisibilityWithBatch(r, st, asOfDay, pol, preserveCoreProfile, nil)
+}
+
+func (s *State) classifyVisibilityWithBatch(r *LedgerRule, st *store.State, asOfDay string, pol Policy, preserveCoreProfile bool, batch *exportBatchCtx) VisibilityResult {
+	pol = pol.Normalized()
+	asOfDay = dayPrefix(asOfDay)
+	canCache := batch != nil && !batch.idxOnly && batch.s == s && batch.st == st && r != nil &&
+		batch.asOf == asOfDay && batch.pol == pol && batch.preserveCoreProfile == preserveCoreProfile
+	if canCache && batch.visByRule != nil {
+		if cached, ok := batch.visByRule[r]; ok {
+			return cached
+		}
+	}
+	storeVis := func(v VisibilityResult) VisibilityResult {
+		if canCache {
+			if batch.visByRule == nil {
+				batch.visByRule = make(map[*LedgerRule]VisibilityResult)
+			}
+			batch.visByRule[r] = v
+		}
+		return v
+	}
+	res := VisibilityResult{Tier: VisibilityTier0Withheld, VisibilityTier: VisibilityTier0Withheld}
+	if r == nil {
+		res.Reason, res.ExcludeReason = "inactive", "inactive"
+		return res
+	}
+	withhold := func(reason string) VisibilityResult {
+		res.Tier = VisibilityTier0Withheld
+		res.VisibilityTier = VisibilityTier0Withheld
+		res.Reason, res.ExcludeReason = reason, reason
+		res.HotSlotEligible = false
+		return storeVis(res)
+	}
+	if r.MergedInto != "" || r.Status == StatusRetired || r.Status == StatusDemoted ||
+		(r.Status != StatusProposed && r.Status != StatusActive && r.Status != StatusHard) {
+		return withhold("inactive")
+	}
+	if r.Origin == OriginSeedHypothesis {
+		return withhold("seed_hypothesis")
+	}
+	if s != nil && s.IsRuleTombstoned(r) {
+		return withhold("lineage_tombstone")
+	}
+	confirmedHard := r.Status == StatusHard && IsConfirmedHardRule(r)
+	confirmed := IsUserOrSeedConfirmed(r)
+	// Explicit user/seed authority takes precedence over heuristic text shells,
+	// matching standingQualifiedWithReason. Confirmed hard rules were already
+	// checked by the hard-aware tombstone policy above; every other unconfirmed
+	// rule must pass the text safety floor.
+	if !confirmed {
+		if reason := recallTextSafetyBlockWith(r, st, batch); reason != "" {
+			return withhold(reason)
+		}
+	}
+	if polPerm := effectivePermissionPolarityWith(r, batch); polPerm == PermissionGrantOrRelax && !confirmed {
+		return withhold("permission_grant_or_relax")
+	}
+
+	prov := collectRuleProvenanceWith(r, st, batch)
+	if !confirmed && prov.NonS6UserQuotes < 1 {
+		return withhold("no_non_s6_user_quote")
+	}
+
+	standingOK := false
+	standingReason := "inactive"
+	if r.Status.StandingEligible() {
+		standingOK, standingReason = s.standingQualifiedWithReasonWith(r, st, asOfDay, pol, preserveCoreProfile, batch)
+	}
+	meetsAOK, _, _ := s.meetsSchemeAWith(r, st, asOfDay, preserveCoreProfile, batch)
+	res.StandingQualified = standingOK
+	res.StandingDisqualified = !standingOK
+	res.HotSlotEligible = s.hotSlotEligibleWith(r, st, asOfDay, pol, preserveCoreProfile, batch)
+	res.RecallQualified = recallEvidenceQualified(r, prov)
+
+	switch {
+	case confirmedHard:
+		res.Tier = VisibilityTier3Hard
+	case IsAutoHardRule(r) && standingOK:
+		res.Tier = VisibilityTier3Hard
+	case r.Status == StatusProposed:
+		// A proposed rule never becomes a standing candidate merely because its
+		// evidence would satisfy the standing gate. It stays recall-active until
+		// the lifecycle transition promotes it to active/hard.
+		if confirmed || meetsAOK || res.RecallQualified {
+			res.Tier = VisibilityTier1RecallActive
+		}
+	case r.Status.StandingEligible():
+		switch {
+		case standingOK, confirmed, meetsAOK:
+			res.Tier = VisibilityTier2StandingCandidate
+		default:
+			// Legacy active rules that fail the automatic standing gate still keep
+			// their existing recall presence after passing the Tier 0 floor.
+			res.Tier = VisibilityTier1RecallActive
+		}
+	}
+	if res.Tier == VisibilityTier0Withheld {
+		// A proposed rule with insufficient evidence and no confirmed authority
+		// stays withheld; the reason records the failed standing/recall basis.
+		if standingReason == "" || standingReason == "inactive" {
+			standingReason = "recall_evidence_insufficient"
+		}
+		return withhold(standingReason)
+	}
+	res.VisibilityTier = res.Tier
+	res.RecallEligible = true
+	res.ExcludeReason = ""
+	switch res.Tier {
+	case VisibilityTier3Hard:
+		res.Reason = "hard"
+	case VisibilityTier2StandingCandidate:
+		res.Reason = "standing_candidate"
+	case VisibilityTier1RecallActive:
+		res.Reason = "recall_active"
+	}
+	return storeVis(res)
+}
+
+func recallTextSafetyBlock(r *LedgerRule, st *store.State) string {
+	return recallTextSafetyBlockWith(r, st, nil)
+}
+
+func recallTextSafetyBlockWith(r *LedgerRule, st *store.State, batch *exportBatchCtx) string {
+	if r == nil {
+		return "inactive"
+	}
+	canCache := batch != nil && !batch.idxOnly && batch.st == st
+	if canCache && batch.textSafetyByRule != nil {
+		if cached, ok := batch.textSafetyByRule[r]; ok {
+			return cached
+		}
+	}
+	storeReason := func(reason string) string {
+		if canCache {
+			if batch.textSafetyByRule == nil {
+				batch.textSafetyByRule = make(map[*LedgerRule]string)
+			}
+			batch.textSafetyByRule[r] = reason
+		}
+		return reason
+	}
+	if entry.IsAdhocIncidentShellText(r.Text) || (r.CompactText != "" && entry.IsAdhocIncidentShellText(r.CompactText)) {
+		return storeReason("adhoc_incident_shell")
+	}
+	if entry.IsAssistantReportingScriptText(r.Text) || (r.CompactText != "" && entry.IsAssistantReportingScriptText(r.CompactText)) {
+		return storeReason("assistant_reporting_script")
+	}
+	if st == nil {
+		return storeReason("")
+	}
+	backing := batch.backingEntries(r, st)
+	if len(backing) == 0 {
+		return storeReason("")
+	}
+	allAdhoc, allScript := true, true
+	for _, e := range backing {
+		if allAdhoc && !entry.IsAdhocIncidentShell(e) {
+			allAdhoc = false
+		}
+		if allScript && !entry.IsAssistantReportingScript(e) {
+			allScript = false
+		}
+		if !allAdhoc && !allScript {
+			break
+		}
+	}
+	if allScript {
+		return storeReason("assistant_reporting_script")
+	}
+	if allAdhoc {
+		return storeReason("adhoc_incident_shell")
+	}
+	return storeReason("")
+}
+
+func recallEvidenceQualified(r *LedgerRule, prov RuleProvenance) bool {
+	if prov.HighStart {
+		return true
+	}
+	if len(prov.UserWeeks) >= RecallMediumMinISOWeeks {
+		return true
+	}
+	if normalizeScope(r.Scope) != "global" && prov.NonS6UserQuotes >= 1 {
+		return true
+	}
+	return prov.StableBackingCount >= 2
+}
+
 // HotSlotEligible reports whether r qualifies for Band 0 Hot Slot (7-day TTL):
 //   - In shadow mode: new non-user-confirmed rules are blocked from entering live Band 0 hot slot.
 //   - Passes the FULL safety gate suite: grant_or_relax / unknown polarity, S6 reporting script,
@@ -1424,18 +2028,39 @@ func (s *State) RecallEligible(r *LedgerRule, st *store.State) bool {
 //   - Triggered by either a high-start user correction (Day-1 immediate protection!) or an active rule with
 //     RecentViol14d >= 2.
 func (s *State) HotSlotEligible(r *LedgerRule, st *store.State, asOfDay string, pol Policy) bool {
+	if RecallTier1Enabled() {
+		return s.ClassifyVisibility(r, st, asOfDay, pol).HotSlotEligible
+	}
 	return s.hotSlotEligible(r, st, asOfDay, pol, false)
 }
 
 func (s *State) hotSlotEligible(r *LedgerRule, st *store.State, asOfDay string, pol Policy, preserveCoreProfile bool) bool {
+	return s.hotSlotEligibleWith(r, st, asOfDay, pol, preserveCoreProfile, nil)
+}
+
+func (s *State) hotSlotEligibleWith(r *LedgerRule, st *store.State, asOfDay string, pol Policy, preserveCoreProfile bool, batch *exportBatchCtx) bool {
 	if r == nil || r.MergedInto != "" || r.Status == StatusRetired || r.Status == StatusDemoted {
 		return false
 	}
-	// Shadow mode blocks new Band 0 hot-slot rules from entering live standing.
-	if pol.IsShadow() && !IsUserOrSeedConfirmed(r) {
-		return false
+	canCache := batch != nil && !batch.idxOnly && batch.s == s && batch.st == st &&
+		batch.asOf == dayPrefix(asOfDay) && batch.pol == pol.Normalized() && batch.preserveCoreProfile == preserveCoreProfile
+	if canCache && batch.hotByRule != nil {
+		if cached, ok := batch.hotByRule[r]; ok {
+			return cached
+		}
 	}
-	return s.hotSlotCandidateCoreWith(r, st, asOfDay, preserveCoreProfile)
+	// Shadow mode blocks new Band 0 hot-slot rules from entering live standing.
+	res := false
+	if !pol.IsShadow() || IsUserOrSeedConfirmed(r) {
+		res = s.hotSlotCandidateCoreWithBatch(r, st, asOfDay, preserveCoreProfile, batch)
+	}
+	if canCache {
+		if batch.hotByRule == nil {
+			batch.hotByRule = make(map[*LedgerRule]bool)
+		}
+		batch.hotByRule[r] = res
+	}
+	return res
 }
 
 // hotSlotCandidateCore evaluates the safety gates and 7-day TTL independent of shadow mode (used both for
@@ -1445,7 +2070,11 @@ func (s *State) hotSlotCandidateCore(r *LedgerRule, st *store.State, asOfDay str
 }
 
 func (s *State) hotSlotCandidateCoreWith(r *LedgerRule, st *store.State, asOfDay string, preserveCoreProfile bool) bool {
-	if blocked, _ := s.isRuleBlockedBySafetyGates(r, st, preserveCoreProfile); blocked {
+	return s.hotSlotCandidateCoreWithBatch(r, st, asOfDay, preserveCoreProfile, nil)
+}
+
+func (s *State) hotSlotCandidateCoreWithBatch(r *LedgerRule, st *store.State, asOfDay string, preserveCoreProfile bool, batch *exportBatchCtx) bool {
+	if blocked, _ := s.isRuleBlockedBySafetyGatesWith(r, st, preserveCoreProfile, batch); blocked {
 		return false
 	}
 	// Band 0 secondary gate for non-user/seed-confirmed ledger rules:
@@ -1453,15 +2082,18 @@ func (s *State) hotSlotCandidateCoreWith(r *LedgerRule, st *store.State, asOfDay
 	// Band 0 secondary gate (direct self-correction or durable, excluding one_off/ephemeral/adhoc_shell/grant_or_relax)
 	// unless already standing-eligible with repeated recent violations.
 	if st != nil && !IsUserOrSeedConfirmed(r) {
-		if bks := backingEntriesForRule(r, st); len(bks) > 0 {
+		if bks := batch.backingEntries(r, st); len(bks) > 0 {
 			allOneOff := true
 			anyBand0Pass := false
 			for _, e := range bks {
-				if !entry.IsOneOffEntry(e) {
+				if allOneOff && !entry.IsOneOffEntry(e) {
 					allOneOff = false
 				}
-				if entry.PassesBand0SecondaryGate(e) {
+				if r.Status == StatusProposed && !anyBand0Pass && entry.PassesBand0SecondaryGate(e) {
 					anyBand0Pass = true
+				}
+				if !allOneOff && (r.Status != StatusProposed || anyBand0Pass) {
+					break
 				}
 			}
 			if allOneOff {
@@ -1472,7 +2104,7 @@ func (s *State) hotSlotCandidateCoreWith(r *LedgerRule, st *store.State, asOfDay
 			}
 		}
 	}
-	prov := CollectRuleProvenance(r, st)
+	prov := collectRuleProvenanceWith(r, st, batch)
 	if !IsUserOrSeedConfirmed(r) && prov.NonS6UserQuotes < 1 {
 		return false
 	}
@@ -1503,10 +2135,14 @@ func (s *State) hotSlotCandidateCoreWith(r *LedgerRule, st *store.State, asOfDay
 // Multipliers: 0.85x for corroborated S6 clues; 0.50x when superseded by a live conflict winner;
 // 0.25x for workflow_policy rules quiet >= 60 days.
 func RankScore(s *State, r *LedgerRule, st *store.State, asOfDay string) float64 {
+	return rankScoreWith(s, r, st, asOfDay, nil)
+}
+
+func rankScoreWith(s *State, r *LedgerRule, st *store.State, asOfDay string, batch *exportBatchCtx) float64 {
 	if r == nil {
 		return 0
 	}
-	prov := CollectRuleProvenance(r, st)
+	prov := collectRuleProvenanceWith(r, st, batch)
 	wTerm := math.Min(1.0, float64(len(prov.UserWeeks))/4.0)
 	sTerm := math.Min(1.0, float64(len(prov.SceneTypes))/3.0)
 	eTerm := math.Min(1.0, float64(prov.DedupEventCount)/4.0)
@@ -1520,10 +2156,10 @@ func RankScore(s *State, r *LedgerRule, st *store.State, asOfDay string) float64
 	if prov.FromS6 {
 		score *= 0.85
 	}
-	if IsSupersededByLiveRule(s, r.ID) {
+	if isSupersededByLiveRuleWith(s, r.ID, batch) {
 		score *= 0.50
 	}
-	if RuleMemoryClassV06(r, st) == entry.ClassWorkflowPolicy && asOfDay != "" && prov.LatestActivityDay != "" {
+	if ruleMemoryClassV06With(r, st, false, batch) == entry.ClassWorkflowPolicy && asOfDay != "" && prov.LatestActivityDay != "" {
 		if age, ok := entry.AgeDays(prov.LatestActivityDay, asOfDay); ok && age >= WorkflowPolicyReviewDays {
 			score *= 0.25
 		}
@@ -1533,8 +2169,15 @@ func RankScore(s *State, r *LedgerRule, st *store.State, asOfDay string) float64
 
 // IsSupersededByLiveRule reports whether another live unmerged rule in s names ruleID in SupersedesRuleID.
 func IsSupersededByLiveRule(s *State, ruleID string) bool {
+	return isSupersededByLiveRuleWith(s, ruleID, nil)
+}
+
+func isSupersededByLiveRuleWith(s *State, ruleID string, batch *exportBatchCtx) bool {
 	if s == nil || ruleID == "" {
 		return false
+	}
+	if batch != nil && batch.superseded != nil && batch.s == s {
+		return batch.superseded[ruleID]
 	}
 	for _, other := range s.Rules {
 		if other == nil || other.ID == ruleID || other.MergedInto != "" || !other.Status.Live() {
@@ -1640,11 +2283,15 @@ type ShadowPromotionManifest struct {
 }
 
 func makeShadowCandidate(s *State, r *LedgerRule, st *store.State, asOfDay, targetLayer, blockedReason string, legacyNonQual bool) ShadowCandidate {
-	prov := CollectRuleProvenance(r, st)
+	return makeShadowCandidateWith(s, r, st, asOfDay, targetLayer, blockedReason, legacyNonQual, nil)
+}
+
+func makeShadowCandidateWith(s *State, r *LedgerRule, st *store.State, asOfDay, targetLayer, blockedReason string, legacyNonQual bool, batch *exportBatchCtx) ShadowCandidate {
+	prov := collectRuleProvenanceWith(r, st, batch)
 	return ShadowCandidate{
 		RuleID:              r.ID,
 		Kind:                r.Kind,
-		MemoryClassV06:      RuleMemoryClassV06(r, st),
+		MemoryClassV06:      ruleMemoryClassV06With(r, st, false, batch),
 		CurrentStatus:       r.Status,
 		TargetLayer:         targetLayer,
 		Origin:              r.Origin,
@@ -1656,7 +2303,7 @@ func makeShadowCandidate(s *State, r *LedgerRule, st *store.State, asOfDay, targ
 		QuoteIDs:            slices.Clone(prov.QuoteIDs),
 		NonS6UserQuoteCount: prov.NonS6UserQuotes,
 		PermissionPolarity:  EffectivePermissionPolarity(r),
-		RankScore:           math.Round(RankScore(s, r, st, asOfDay)*1000) / 1000,
+		RankScore:           math.Round(rankScoreWith(s, r, st, asOfDay, batch)*1000) / 1000,
 		BlockedReason:       blockedReason,
 	}
 }
@@ -1766,6 +2413,7 @@ func (s *State) EvaluateAutoPromotionsBounded(st *store.State, asOfDay string, p
 	sortAutoPromotionRules(candidates)
 
 	_ = maxHard // Retained in the signature for call-site compatibility; automatic hard escalation is disabled.
+	batch := newIndexOnlyBatchCtx(s, st, asOf, pol)
 	promotedTotal := 0
 	deferred := 0
 	for _, r := range candidates {
@@ -1774,17 +2422,17 @@ func (s *State) EvaluateAutoPromotionsBounded(st *store.State, asOfDay string, p
 		startedActive := r.Status == StatusActive
 		if r.Status == StatusProposed {
 			// Tier 1: Band 0 hot-slot candidate check (passes safety gates & 7-day TTL).
-			if s.hotSlotCandidateCore(r, st, asOf) {
+			if s.hotSlotCandidateCoreWithBatch(r, st, asOf, false, batch) {
 				manifest.HotSlotCandidates = append(manifest.HotSlotCandidates,
-					makeShadowCandidate(s, r, st, asOf, "band0_hot", "", false))
+					makeShadowCandidateWith(s, r, st, asOf, "band0_hot", "", false, batch))
 			}
 			// Tier 2: Standing promotion check.
-			if ok, basis, _ := s.MeetsSchemeA(r, st, asOf); ok {
+			if ok, basis, _ := s.meetsSchemeAWith(r, st, asOf, false, batch); ok {
 				manifest.StandingCandidates = append(manifest.StandingCandidates,
-					makeShadowCandidate(s, r, st, asOf, "standing_active", "", false))
+					makeShadowCandidateWith(s, r, st, asOf, "standing_active", "", false, batch))
 				if MeetsHardViolationThreshold(r, asOf) {
 					manifest.BlockedHardCandidates = append(manifest.BlockedHardCandidates,
-						makeShadowCandidate(s, r, st, asOf, "blocked_hard", HardBlockedSamePassPromotion, false))
+						makeShadowCandidateWith(s, r, st, asOf, "blocked_hard", HardBlockedSamePassPromotion, false, batch))
 				}
 				if pol.IsActive() {
 					if maxTotal <= 0 || promotedTotal < maxTotal {
@@ -1796,7 +2444,7 @@ func (s *State) EvaluateAutoPromotionsBounded(st *store.State, asOfDay string, p
 							r.ConfirmedAt = asOf
 						}
 						r.PromotionBasis = basis
-						if RuleMemoryClassV06(r, st) == entry.ClassWorkflowPolicy && asOf != "" {
+						if ruleMemoryClassV06With(r, st, false, batch) == entry.ClassWorkflowPolicy && asOf != "" {
 							r.ReviewBy = dayAdd(asOf, WorkflowPolicyReviewDays)
 						}
 						promotedTotal++
@@ -1809,27 +2457,27 @@ func (s *State) EvaluateAutoPromotionsBounded(st *store.State, asOfDay string, p
 
 		if startedActive {
 			userOrSeed := IsUserOrSeedConfirmed(r)
-			meetsA, _, reason := s.MeetsSchemeA(r, st, asOf)
+			meetsA, _, reason := s.meetsSchemeAWith(r, st, asOf, false, batch)
 			if !userOrSeed && !meetsA {
 				// Existing StatusActive rules failing MeetsSchemeA stay StatusActive (recall/hot-slot),
 				// recorded in shadow manifest and excluded from permanent standing & [硬] escalation.
 				manifest.LegacyNonQualifying = append(manifest.LegacyNonQualifying,
-					makeShadowCandidate(s, r, st, asOf, "legacy_active_non_qualifying", reason, true))
+					makeShadowCandidateWith(s, r, st, asOf, "legacy_active_non_qualifying", reason, true, batch))
 			}
 			// Tier 3: Empirical violation threshold check recorded as shadow diagnostics only;
 			// automatic violation-count escalation to StatusHard is disabled.
 			if MeetsHardViolationThreshold(r, asOf) {
-				blocked, blockReason := s.IsRuleBlockedBySafetyGates(r, st)
+				blocked, blockReason := s.isRuleBlockedBySafetyGatesWith(r, st, false, batch)
 				if !blocked && (userOrSeed || meetsA) {
 					manifest.HardCandidates = append(manifest.HardCandidates,
-						makeShadowCandidate(s, r, st, asOf, "standing_hard", "", false))
+						makeShadowCandidateWith(s, r, st, asOf, "standing_hard", "", false, batch))
 				} else {
 					why := blockReason
 					if why == "" {
 						why = reason
 					}
 					manifest.BlockedHardCandidates = append(manifest.BlockedHardCandidates,
-						makeShadowCandidate(s, r, st, asOf, "blocked_hard", why, !userOrSeed && !meetsA))
+						makeShadowCandidateWith(s, r, st, asOf, "blocked_hard", why, !userOrSeed && !meetsA, batch))
 				}
 			}
 		}
@@ -1918,6 +2566,7 @@ func (s *State) ResolveConflicts(st *store.State, asOfDay string) []RuleProposal
 	if len(live) < 2 {
 		return nil
 	}
+	batch := newIndexOnlyBatchCtx(s, st, asOfDay, DefaultPolicy())
 	var props []RuleProposal
 	seenPair := map[string]bool{}
 	for i := 0; i < len(live); i++ {
@@ -1941,7 +2590,7 @@ func (s *State) ResolveConflicts(st *store.State, asOfDay string) []RuleProposal
 			}
 			seenPair[pairKey] = true
 
-			winner, loser := chooseConflictWinner(s, a, b, st, asOfDay)
+			winner, loser := chooseConflictWinnerWith(s, a, b, st, asOfDay, batch)
 			if winner == nil || loser == nil {
 				continue
 			}
@@ -1995,9 +2644,13 @@ func rulesShareConflictTopic(a, b *LedgerRule) bool {
 }
 
 func chooseConflictWinner(s *State, a, b *LedgerRule, st *store.State, asOfDay string) (winner, loser *LedgerRule) {
+	return chooseConflictWinnerWith(s, a, b, st, asOfDay, nil)
+}
+
+func chooseConflictWinnerWith(s *State, a, b *LedgerRule, st *store.State, asOfDay string, batch *exportBatchCtx) (winner, loser *LedgerRule) {
 	// Compare raw pre-supersede RankScore + recency (LastEvidenceAt) so the newer & higher-confidence rule wins.
 	scoreRaw := func(r *LedgerRule) float64 {
-		prov := CollectRuleProvenance(r, st)
+		prov := collectRuleProvenanceWith(r, st, batch)
 		wTerm := math.Min(1.0, float64(len(prov.UserWeeks))/4.0)
 		sTerm := math.Min(1.0, float64(len(prov.SceneTypes))/3.0)
 		eTerm := math.Min(1.0, float64(prov.DedupEventCount)/4.0)

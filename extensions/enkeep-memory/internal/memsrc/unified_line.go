@@ -7,6 +7,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
@@ -125,11 +129,115 @@ func ResidentTextUnified(e *entry.Entry, prefix string, ctx settle.ClaimsContext
 	return exitline.FormatLine(entryToExitItem(e, "", prefix, exitline.Identity{}, ctx), opts)
 }
 
+var testFoldHook atomic.Pointer[func()]
+
+func setTestFoldForWireHook(fn func()) func() {
+	var next *func()
+	if fn != nil {
+		f := fn
+		next = &f
+	}
+	prev := testFoldHook.Swap(next)
+	return func() {
+		testFoldHook.Store(prev)
+	}
+}
+
+func recordFoldForWire(n int) {
+	if n <= 0 {
+		return
+	}
+	fp := testFoldHook.Load()
+	if fp != nil && *fp != nil {
+		fn := *fp
+		for i := 0; i < n; i++ {
+			fn()
+		}
+	}
+}
+
+func memsrcFoldForWire(src *exitline.ClaimsSource, cacheID string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, now string, hubReincluded bool) settle.WireApplicability {
+	if src != nil && src.ReadCache != nil && cacheID != "" {
+		w, hit := src.ReadCache.FoldForWireWithHit(cacheID, r, corrections, now, hubReincluded)
+		if !hit {
+			recordFoldForWire(1)
+		}
+		return w
+	}
+	recordFoldForWire(1)
+	return settle.FoldForWire(r, corrections, now, hubReincluded)
+}
+
+func wrapFormatLineOpts(opts exitline.Options) exitline.Options {
+	if opts.Session != nil || opts.FoldForWire != nil || testFoldHook.Load() == nil {
+		return opts
+	}
+	rc := opts.ReadCache
+	opts.FoldForWire = func(id string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, now string, hubReincluded bool) settle.WireApplicability {
+		if rc != nil && id != "" {
+			w, hit := rc.FoldForWireWithHit(id, r, corrections, now, hubReincluded)
+			if !hit {
+				recordFoldForWire(1)
+			}
+			return w
+		}
+		recordFoldForWire(1)
+		return settle.FoldForWire(r, corrections, now, hubReincluded)
+	}
+	return opts
+}
+
+var testReadResolvedHook atomic.Pointer[func(string)]
+
+func setTestReadResolvedHook(fn func(string)) func() {
+	var next *func(string)
+	if fn != nil {
+		f := fn
+		next = &f
+	}
+	prev := testReadResolvedHook.Swap(next)
+	return func() {
+		testReadResolvedHook.Store(prev)
+	}
+}
+
+func memsrcReadingFromEntriesResolved(src *exitline.ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) exitline.ResolvedReading {
+	if fp := testReadResolvedHook.Load(); fp != nil && *fp != nil {
+		(*fp)(id)
+	}
+	return exitline.ReadingFromEntriesResolved(src, id, entries, base)
+}
+
+var testFormatLineHook atomic.Pointer[func(string)]
+
+func setTestFormatLineHook(fn func(string)) func() {
+	var next *func(string)
+	if fn != nil {
+		f := fn
+		next = &f
+	}
+	prev := testFormatLineHook.Swap(next)
+	return func() {
+		testFormatLineHook.Store(prev)
+	}
+}
+
+func memsrcFormatLine(it exitline.Item, opts exitline.Options) exitline.LineResult {
+	if fp := testFormatLineHook.Load(); fp != nil && *fp != nil {
+		(*fp)(it.ID)
+	}
+	return exitline.FormatLine(it, wrapFormatLineOpts(opts))
+}
+
+func memsrcFormatLines(items []exitline.Item, opts exitline.Options) ([]exitline.LineResult, exitline.AuditStats) {
+	return exitline.FormatLines(items, wrapFormatLineOpts(opts))
+}
+
 func memsrcClaimsSource(st *store.State, src *exitline.ClaimsSource) *exitline.ClaimsSource {
 	if st == nil {
 		return src
 	}
-	out := src.WithLookup(store.EntryLookup(st))
+	out := src.WithUncachedLookup(store.EntryLookup(st)).WithHotLookup(store.HotEntryLookup(st))
 	if out != nil {
 		needKP := len(out.KnownProjects) == 0 && st.Exits != nil && len(st.Exits.Projects) > 0
 		needKPSet := (needKP || len(out.KnownProjects) > 0) && !out.KnownProjectSet.ValidFor(out.KnownProjects)
@@ -151,11 +259,221 @@ func memsrcClaimsSource(st *store.State, src *exitline.ClaimsSource) *exitline.C
 	return out
 }
 
+// withScopedReadCaches attaches a pass-scoped container ClaimsReadCache (when
+// claims_read=on) and a pass-scoped EntryLookupCache (when st has an unloaded
+// cold tier and the caller did not supply an explicit custom Lookup) onto a
+// shallow copy of the resolved ClaimsSource without mutating the caller's
+// ClaimsSource or leaking caches into long-lived pool structures. Callers must
+// defer the returned cleanup function.
+func withScopedReadCaches(st *store.State, src *exitline.ClaimsSource) (*exitline.ClaimsSource, func()) {
+	return withScopedReadCachesForMode(st, src, st != nil && st.HasColdStore())
+}
+
+func withScopedReadCachesForSize(st *store.State, src *exitline.ClaimsSource, _ int) (*exitline.ClaimsSource, func()) {
+	return withScopedReadCachesForMode(st, src, st != nil && st.HasColdStore())
+}
+
+// withScopedReadCachesForMode decouples EntryLookupCache lease attachment from
+// ClaimsReadCache: whenever st has a cold tier and needColdLookup (unifiedLine
+// or wireBacking) or claims_read=on is active (including claims_read=shadow or
+// fail-closed off under applicability or wire applicability), a shared
+// ref-counted EntryLookupCache is mounted and released on defer, while
+// ClaimsReadCache is attached only when claims_read=on and bounded to a small
+// container LRU.
+func withScopedReadCachesForMode(st *store.State, src *exitline.ClaimsSource, needColdLookup bool) (*exitline.ClaimsSource, func()) {
+	eff := memsrcClaimsSource(st, src)
+	claimsActive := eff != nil && eff.Active()
+	if !needColdLookup && !claimsActive {
+		return eff, func() {}
+	}
+	needReadCache := claimsActive && eff.ReadCache == nil
+	needLookupCache := st != nil && st.HasColdStore() && (src == nil || src.Lookup == nil || src.LookupUncached)
+	if !needReadCache && !needLookupCache {
+		return eff, func() {}
+	}
+	var cp exitline.ClaimsSource
+	if eff != nil {
+		cp = *eff
+	} else {
+		cp = exitline.ClaimsSource{
+			Mode:    exitline.ClaimsReadOff,
+			GroupOf: settle.DefaultCorrectionGroupID,
+		}
+	}
+	if cp.HotLookup == nil && st != nil {
+		cp.HotLookup = store.HotEntryLookup(st)
+	}
+	var rc *exitline.ClaimsReadCache
+	if needReadCache {
+		rc = exitline.NewContainerClaimsReadCache(exitline.DefaultClaimsReadCacheMaxEntries)
+		cp.ReadCache = rc
+	}
+	var releaseLC func()
+	if needLookupCache {
+		var lc *store.EntryLookupCache
+		lc, releaseLC = store.AcquireScopedEntryLookupCache(st)
+		cp.Lookup = lc.Func()
+		cp.LookupUncached = false
+		cp.LookupScoped = true
+	}
+	return &cp, func() {
+		if rc != nil {
+			rc.Clear()
+		}
+		if releaseLC != nil {
+			releaseLC()
+		}
+	}
+}
+
+// detachScopedLookupForBackground strips only caller-owned LookupScoped
+// EntryLookupCache bindings while keeping a caller-retained bounded
+// ClaimsReadCache attached so multi-phase cold builds share one read cache
+// without borrowing OS cold-FD leases across caller cancellation.
+func detachScopedLookupForBackground(st *store.State, src *exitline.ClaimsSource) *exitline.ClaimsSource {
+	if src == nil || !src.LookupScoped {
+		return src
+	}
+	cp := *src
+	if cp.HotLookup == nil && st != nil {
+		cp.HotLookup = store.HotEntryLookup(st)
+	}
+	cp.Lookup = store.EntryLookup(st)
+	cp.LookupUncached = cp.Lookup != nil
+	cp.LookupScoped = false
+	return &cp
+}
+
+// detachScopedCachesForBackground strips caller-owned pass-scoped ReadCache and
+// LookupScoped EntryLookupCache bindings from src so a detached singleflight
+// background build acquires and releases its own independent lease lifecycle
+// even if the initiating caller cancels its context early.
+func detachScopedCachesForBackground(st *store.State, src *exitline.ClaimsSource) *exitline.ClaimsSource {
+	if src == nil {
+		return nil
+	}
+	if src.ReadCache == nil && !src.LookupScoped {
+		return src
+	}
+	cp := *src
+	cp.ReadCache = nil
+	if cp.HotLookup == nil && st != nil {
+		cp.HotLookup = store.HotEntryLookup(st)
+	}
+	if cp.LookupScoped {
+		cp.Lookup = store.EntryLookup(st)
+		cp.LookupUncached = cp.Lookup != nil
+		cp.LookupScoped = false
+	}
+	return &cp
+}
+
+func lookupFromSource(st *store.State, src *exitline.ClaimsSource) func(string) *entry.Entry {
+	if src != nil && src.Lookup != nil {
+		return src.Lookup
+	}
+	return store.EntryLookup(st)
+}
+
+func isAlreadyCleanPlainText(s string) bool {
+	n := len(s)
+	if n == 0 {
+		return false
+	}
+	prevSpace := true
+	for i := 0; i < n; {
+		b := s[i]
+		if b < 0x80 {
+			if b == ' ' {
+				if prevSpace {
+					return false
+				}
+				prevSpace = true
+			} else if b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' {
+				return false
+			} else {
+				prevSpace = false
+			}
+			i++
+			continue
+		}
+		if b == 0xC2 || b == 0xE1 || b == 0xE2 || b == 0xE3 {
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsSpace(r) {
+				return false
+			}
+			prevSpace = false
+			i += sz
+			continue
+		}
+		prevSpace = false
+		i++
+	}
+	return !prevSpace
+}
+
+func cleanPlainWhitespace(s string) string {
+	if s == "" {
+		return ""
+	}
+	if isAlreadyCleanPlainText(s) {
+		return s
+	}
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func hasNonPunctWordChar(s string) bool {
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < 0x80 {
+			if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+				return true
+			}
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return true
+		}
+		i += sz
+	}
+	return false
+}
+
+func entryBasePlainBody(e *entry.Entry) string {
+	if e == nil {
+		return ""
+	}
+	line := strings.TrimSpace(recall.Head(e))
+	sit := strings.TrimSpace(e.Situation)
+	if p := e.Principle(); p != "" && entry.KindOf(e) == entry.KindUnderstanding && e.User == nil && e.Facet != entry.Persona {
+		ex := strings.TrimSpace(e.Choice)
+		if sit != "" && ex != "" {
+			ex = sit + "：" + ex
+		}
+		if ex == "" {
+			ex = line
+		}
+		line = "原则：" + strings.TrimRight(p, "。.") + "（如 " + strings.TrimRight(ex, "。.") + "）"
+	}
+	return cleanPlainWhitespace(StripStandingTag(line))
+}
+
 func entryToExitItem(e *entry.Entry, lane, prefix string, identity exitline.Identity, ctx settle.ClaimsContext) exitline.Item {
 	return entryToExitItemWithSource(nil, e, lane, prefix, identity, ctx, nil)
 }
 
 func entryToExitItemWithSource(st *store.State, e *entry.Entry, lane, prefix string, identity exitline.Identity, ctx settle.ClaimsContext, src *exitline.ClaimsSource) exitline.Item {
+	return entryToExitItemWithResolvedSource(e, lane, prefix, identity, ctx, memsrcClaimsSource(st, src))
+}
+
+func entryToExitItemWithResolvedSource(e *entry.Entry, lane, prefix string, identity exitline.Identity, ctx settle.ClaimsContext, effSrc *exitline.ClaimsSource) exitline.Item {
+	res := exitline.ReadingFromEntriesResolved(effSrc, e.ID, []*entry.Entry{e}, ctx)
+	return entryToExitItemWithResolvedReading(e, lane, prefix, identity, res)
+}
+
+func entryToExitItemWithResolvedReading(e *entry.Entry, lane, prefix string, identity exitline.Identity, res exitline.ResolvedReading) exitline.Item {
 	line := strings.TrimSpace(recall.Head(e))
 	sit := strings.TrimSpace(e.Situation)
 	if p := e.Principle(); p != "" && entry.KindOf(e) == entry.KindUnderstanding && e.User == nil && e.Facet != entry.Persona {
@@ -173,8 +491,6 @@ func entryToExitItemWithSource(st *store.State, e *entry.Entry, lane, prefix str
 	if e.User != nil || (e.Export != nil && e.Export.User != "") {
 		exc = ""
 	}
-	effSrc := memsrcClaimsSource(st, src)
-	res := exitline.ReadingFromEntriesResolved(effSrc, e.ID, []*entry.Entry{e}, ctx)
 	return exitline.Item{
 		ID:                   e.ID,
 		Lane:                 lane,
@@ -192,10 +508,72 @@ func entryToExitItemWithSource(st *store.State, e *entry.Entry, lane, prefix str
 }
 
 func backingEntriesOf(st *store.State, ids []string) []*entry.Entry {
+	return backingEntriesOfWithLookup(st, ids, nil)
+}
+
+func coldClaimMembersHaveCycle(ms []entry.ColdClaimMember) bool {
+	for i := range ms {
+		if ms[i].CycleRef || (len(ms[i].Members) > 0 && coldClaimMembersHaveCycle(ms[i].Members)) {
+			return true
+		}
+	}
+	return false
+}
+
+func backingEntriesOfWithLookup(st *store.State, ids []string, lookup func(string) *entry.Entry) []*entry.Entry {
 	if st == nil || len(ids) == 0 {
 		return nil
 	}
-	lookup := store.EntryLookup(st)
+	if lookup == nil {
+		lookup = store.EntryLookup(st)
+	}
+	// Pre-collect non-hot descendant IDs already covered by live, cycle-free
+	// hot containers in ids whose MemberSummary.ColdClaims projection is ready,
+	// avoiding redundant cold segment reads for descendants that downstream
+	// ContractTopEntriesWithHotLookup contracts away.
+	var coveredCold map[string]bool
+	if len(ids) > 1 && st.HasColdStore() {
+		var markColdDescendants func(ms []entry.ColdClaimMember)
+		markColdDescendants = func(ms []entry.ColdClaimMember) {
+			for i := range ms {
+				cm := &ms[i]
+				if ref := strings.TrimSpace(cm.MemberRefID()); ref != "" && st.Entries[ref] == nil {
+					coveredCold[ref] = true
+				}
+				if cid := strings.TrimSpace(cm.ID); cid != "" && st.Entries[cid] == nil {
+					coveredCold[cid] = true
+				}
+				if len(cm.Members) > 0 {
+					markColdDescendants(cm.Members)
+				}
+			}
+		}
+		for _, rawID := range ids {
+			id := strings.TrimSpace(rawID)
+			if id == "" {
+				continue
+			}
+			he := st.Entries[id]
+			if he == nil || !he.Live() || !he.MemberSummary.ColdClaimsReady() || coldClaimMembersHaveCycle(he.MemberSummary.ColdClaims) {
+				continue
+			}
+			for _, rawMid := range he.Members {
+				mid := strings.TrimSpace(rawMid)
+				if mid != "" && st.Entries[mid] == nil {
+					if coveredCold == nil {
+						coveredCold = make(map[string]bool, len(he.Members))
+					}
+					coveredCold[mid] = true
+				}
+			}
+			if len(he.MemberSummary.ColdClaims) > 0 {
+				if coveredCold == nil {
+					coveredCold = make(map[string]bool, len(he.MemberSummary.ColdClaims))
+				}
+				markColdDescendants(he.MemberSummary.ColdClaims)
+			}
+		}
+	}
 	out := make([]*entry.Entry, 0, len(ids))
 	seen := make(map[string]bool, len(ids))
 	for _, id := range ids {
@@ -204,6 +582,9 @@ func backingEntriesOf(st *store.State, ids []string) []*entry.Entry {
 			continue
 		}
 		seen[id] = true
+		if coveredCold[id] {
+			continue
+		}
 		if e := lookup(id); e != nil && e.Live() {
 			out = append(out, e)
 		}
@@ -239,6 +620,10 @@ func ledgerItemToExitItem(st *store.State, id, lane, prefix string, r entry.Resi
 }
 
 func ledgerItemToExitItemWithSource(st *store.State, id, lane, prefix string, r entry.ResidentLedgerItem, coveredIDs []string, ctx settle.ClaimsContext, src *exitline.ClaimsSource) exitline.Item {
+	return ledgerItemToExitItemWithResolvedSource(st, id, lane, prefix, r, coveredIDs, ctx, memsrcClaimsSource(st, src))
+}
+
+func ledgerItemToExitItemWithResolvedSource(st *store.State, id, lane, prefix string, r entry.ResidentLedgerItem, coveredIDs []string, ctx settle.ClaimsContext, effSrc *exitline.ClaimsSource) exitline.Item {
 	body := strings.TrimSpace(r.Text)
 	if body == "" {
 		body = r.EffectiveText()
@@ -255,8 +640,8 @@ func ledgerItemToExitItemWithSource(st *store.State, id, lane, prefix string, r 
 		ProtectedCore:        r.Status == entry.LedgerStatusHard || r.Kind == entry.LedgerKindGuardrail,
 		IsConfirmedHard:      r.IsConfirmedHard(),
 	}
-	if backing := backingEntriesOf(st, coveredIDs); len(backing) > 0 {
-		res := exitline.ReadingFromEntriesResolved(memsrcClaimsSource(st, src), id, backing, ctx)
+	if backing := backingEntriesOfWithLookup(st, coveredIDs, lookupFromSource(st, effSrc)); len(backing) > 0 {
+		res := exitline.ReadingFromEntriesResolved(effSrc, id, backing, ctx)
 		item.Reading = &res.Reading
 		item.Corrections = res.Corrections
 	} else if sc := exitline.HumanScopeLabel(r.Scope); sc != "" {
@@ -281,6 +666,10 @@ func portraitClaimToExitItem(st *store.State, id, lane, prefix string, cl entry.
 }
 
 func portraitClaimToExitItemWithSource(st *store.State, id, lane, prefix string, cl entry.PortraitExportClaim, evidenceIDs []string, ctx settle.ClaimsContext, src *exitline.ClaimsSource) exitline.Item {
+	return portraitClaimToExitItemWithResolvedSource(st, id, lane, prefix, cl, evidenceIDs, ctx, memsrcClaimsSource(st, src))
+}
+
+func portraitClaimToExitItemWithResolvedSource(st *store.State, id, lane, prefix string, cl entry.PortraitExportClaim, evidenceIDs []string, ctx settle.ClaimsContext, effSrc *exitline.ClaimsSource) exitline.Item {
 	ident := exitline.Identity{
 		Tier:   exitline.IdentityNormal,
 		Status: exitline.StatusActive,
@@ -302,8 +691,8 @@ func portraitClaimToExitItemWithSource(st *store.State, id, lane, prefix string,
 		ProtectedCore:        (lane == BucketGuardrail && cl.Status == entry.PortraitStatusConfirmed) || cl.Dimension == entry.PortraitDimIdentityStage,
 		IsConfirmedHard:      false,
 	}
-	if backing := backingEntriesOf(st, evidenceIDs); len(backing) > 0 {
-		res := exitline.ReadingFromEntriesResolved(memsrcClaimsSource(st, src), id, backing, ctx)
+	if backing := backingEntriesOfWithLookup(st, evidenceIDs, lookupFromSource(st, effSrc)); len(backing) > 0 {
+		res := exitline.ReadingFromEntriesResolved(effSrc, id, backing, ctx)
 		item.Reading = &res.Reading
 		item.Corrections = res.Corrections
 	}
@@ -315,6 +704,10 @@ func overviewExtraToExitItem(st *store.State, id, lane, prefix string, x Extra, 
 }
 
 func overviewExtraToExitItemWithSource(st *store.State, id, lane, prefix string, x Extra, coveredIDs []string, ctx settle.ClaimsContext, src *exitline.ClaimsSource) exitline.Item {
+	return overviewExtraToExitItemWithResolvedSource(st, id, lane, prefix, x, coveredIDs, ctx, memsrcClaimsSource(st, src))
+}
+
+func overviewExtraToExitItemWithResolvedSource(st *store.State, id, lane, prefix string, x Extra, coveredIDs []string, ctx settle.ClaimsContext, effSrc *exitline.ClaimsSource) exitline.Item {
 	ident := exitline.Identity{
 		Tier:   exitline.IdentityNormal,
 		Status: exitline.StatusActive,
@@ -349,8 +742,8 @@ func overviewExtraToExitItemWithSource(st *store.State, id, lane, prefix string,
 		ProtectedCore:        x.Hard || x.GuardrailExempt,
 		IsConfirmedHard:      false,
 	}
-	if backing := backingEntriesOf(st, coveredIDs); len(backing) > 0 {
-		res := exitline.ReadingFromEntriesResolved(memsrcClaimsSource(st, src), id, backing, ctx)
+	if backing := backingEntriesOfWithLookup(st, coveredIDs, lookupFromSource(st, effSrc)); len(backing) > 0 {
+		res := exitline.ReadingFromEntriesResolved(effSrc, id, backing, ctx)
 		item.Reading = &res.Reading
 		item.Corrections = res.Corrections
 	}
@@ -399,15 +792,27 @@ func formatOverviewRecallUnified(st *store.State, x Extra, opts exitline.Options
 }
 
 func formatOverviewRecallUnifiedWithSource(st *store.State, x Extra, opts exitline.Options, src *exitline.ClaimsSource) (string, bool) {
+	return formatOverviewRecallUnifiedWithResolvedSource(st, x, opts, memsrcClaimsSource(st, src))
+}
+
+func formatOverviewRecallUnifiedWithResolvedSource(st *store.State, x Extra, opts exitline.Options, effSrc *exitline.ClaimsSource) (string, bool) {
 	if strings.TrimSpace(x.Body) == "" && strings.TrimSpace(x.Entry.Text) == "" {
 		return "", false
 	}
-	covIDs := expandLineageIDs(st, mergeUniqueStrings(x.CoveredIDs, x.Evidence))
-	it := overviewExtraToExitItemWithSource(st, x.Entry.ID, "", x.Prefix, x, covIDs, settle.ClaimsContext{}, src)
-	if src != nil && len(src.Pairs) > 0 {
-		it.SideBySideNote = src.SideBySideNoteFor(x.Entry.ID, covIDs, opts.Lang)
+	if opts.ReadCache == nil && effSrc != nil && effSrc.ReadCache != nil {
+		opts.ReadCache = effSrc.ReadCache
 	}
-	res := exitline.FormatLine(it, opts)
+	rawIDs := mergeUniqueStrings(x.CoveredIDs, x.Evidence)
+	covIDs := expandLineageIDs(st, rawIDs)
+	itemBacking := covIDs
+	if effSrc.Active() {
+		itemBacking = normalizeLineageIDsForClaims(st, rawIDs)
+	}
+	it := overviewExtraToExitItemWithResolvedSource(st, x.Entry.ID, "", x.Prefix, x, itemBacking, settle.ClaimsContext{}, effSrc)
+	if effSrc != nil && len(effSrc.Pairs) > 0 {
+		it.SideBySideNote = effSrc.SideBySideNoteFor(x.Entry.ID, covIDs, opts.Lang)
+	}
+	res := memsrcFormatLine(it, opts)
 	if res.Dropped || res.Text == "" {
 		return "", false
 	}
@@ -424,12 +829,23 @@ func formatLedgerRecallUnifiedWithSource(st *store.State, id string, r entry.Res
 }
 
 func formatLedgerRecallUnifiedReading(st *store.State, id string, r entry.ResidentLedgerItem, opts exitline.Options, src *exitline.ClaimsSource) (string, *settle.ClaimsReading, bool) {
-	covIDs := expandLineageIDs(st, r.CoveredIDs)
-	it := ledgerItemToExitItemWithSource(st, id, "", "", r, covIDs, settle.ClaimsContext{}, src)
-	if src != nil && len(src.Pairs) > 0 {
-		it.SideBySideNote = src.SideBySideNoteFor(id, covIDs, opts.Lang)
+	return formatLedgerRecallUnifiedReadingResolved(st, id, r, opts, memsrcClaimsSource(st, src))
+}
+
+func formatLedgerRecallUnifiedReadingResolved(st *store.State, id string, r entry.ResidentLedgerItem, opts exitline.Options, effSrc *exitline.ClaimsSource) (string, *settle.ClaimsReading, bool) {
+	if opts.ReadCache == nil && effSrc != nil && effSrc.ReadCache != nil {
+		opts.ReadCache = effSrc.ReadCache
 	}
-	res := exitline.FormatLine(it, opts)
+	covIDs := expandLineageIDs(st, r.CoveredIDs)
+	itemBacking := covIDs
+	if effSrc.Active() {
+		itemBacking = normalizeLineageIDsForClaims(st, r.CoveredIDs)
+	}
+	it := ledgerItemToExitItemWithResolvedSource(st, id, "", "", r, itemBacking, settle.ClaimsContext{}, effSrc)
+	if effSrc != nil && len(effSrc.Pairs) > 0 {
+		it.SideBySideNote = effSrc.SideBySideNoteFor(id, covIDs, opts.Lang)
+	}
+	res := memsrcFormatLine(it, opts)
 	if res.Dropped || res.Text == "" {
 		return "", nil, false
 	}
@@ -456,13 +872,825 @@ func formatPortraitClaimRecallUnified(st *store.State, cl entry.PortraitExportCl
 }
 
 func formatPortraitClaimRecallUnifiedWithSource(st *store.State, cl entry.PortraitExportClaim, opts exitline.Options, src *exitline.ClaimsSource) (string, bool) {
+	return formatPortraitClaimRecallUnifiedWithResolvedSource(st, cl, opts, memsrcClaimsSource(st, src))
+}
+
+func formatPortraitClaimRecallUnifiedWithResolvedSource(st *store.State, cl entry.PortraitExportClaim, opts exitline.Options, effSrc *exitline.ClaimsSource) (string, bool) {
+	if opts.ReadCache == nil && effSrc != nil && effSrc.ReadCache != nil {
+		opts.ReadCache = effSrc.ReadCache
+	}
 	evIDs := expandLineageIDs(st, cl.EvidenceIDs)
-	it := portraitClaimToExitItemWithSource(st, cl.ID, "", "", cl, evIDs, settle.ClaimsContext{}, src)
-	res := exitline.FormatLine(it, opts)
+	itemBacking := evIDs
+	if effSrc.Active() {
+		itemBacking = normalizeLineageIDsForClaims(st, cl.EvidenceIDs)
+	}
+	it := portraitClaimToExitItemWithResolvedSource(st, cl.ID, "", "", cl, itemBacking, settle.ClaimsContext{}, effSrc)
+	res := memsrcFormatLine(it, opts)
 	if res.Dropped || res.Text == "" {
 		return "", false
 	}
 	return res.Text, true
+}
+
+// unifiedRecallEntryMeta holds the unpacked delta between an entry's plain
+// in-memory body (entryBasePlainBody) and its unified-line formatted
+// representation, plus any project subjects derived from its applicability
+// reading. Retained storage uses the compact pointer-free slot table on
+// unifiedRecallMeta.
+type unifiedRecallEntryMeta struct {
+	dropped      bool
+	suffix       string
+	overrideText string
+	extraBare    []string
+	extraScoped  []string
+}
+
+const (
+	unifiedSlotDropped     uint8 = 1 << 0
+	unifiedSlotOverride    uint8 = 1 << 1
+	unifiedSlotPending     uint8 = 1 << 2
+	unifiedSlotUseWireFold uint8 = 1 << 3
+	unifiedSlotUseWireBase uint8 = 1 << 4
+)
+
+// unifiedRecallSlot is a 12-byte, pointer-free descriptor parallel to
+// unifiedRecallMeta.baseRef (zero GC scan pointers):
+//   - suffixIdx == 0 means no suffix; otherwise suffixes[suffixIdx-1]
+//   - projIdx == 0 means no extra project subjects; otherwise projSets[projIdx-1]
+//   - flags marks dropped items, sparse non-prefix override texts, and
+//     per-page lazily evaluated entries (unifiedSlotPending).
+type unifiedRecallSlot struct {
+	suffixIdx uint32
+	projIdx   uint32
+	flags     uint8
+}
+
+// unifiedLazyContext holds lightweight, cache-detached read-only state needed
+// to resolve unifiedSlotPending recall entries lazily on demand when a page
+// actually emits them (200 items/page instead of eagerly formatting 20K+ items
+// during page 1 pool construction).
+type unifiedLazyContext struct {
+	st                *store.State
+	opts              exitline.Options
+	effSrc            *exitline.ClaimsSource
+	hasPairs          bool
+	enrichAppSubjects bool
+	wireState         *wirePoolState
+	wireBase          WireReadingBase
+	canFuseBase       bool
+	pendingRawFolds   map[int32]settle.WireApplicability
+
+	// Intern tables owned under unifiedRecallMeta.lazyMu for lazily resolved slots.
+	suffixIdx map[string]uint32
+	projIdx   map[string]uint32
+	strIntern map[string]string
+}
+
+// unifiedRecallMeta is a compact table attached to a cached poolRoomView when
+// unified-line formatting is active. Plain entries resolve in O(1) without
+// formatting; conditional or complex recall entries marked unifiedSlotPending
+// are formatted lazily per page and memoized into slots under lazyMu without
+// retaining pass-scoped caches or open cold file handles.
+type unifiedRecallMeta struct {
+	slots     []unifiedRecallSlot
+	baseRef   []compactItem
+	suffixes  []string
+	projSets  [][]string
+	overrides map[int32]string
+
+	lazyMu sync.Mutex
+	lazy   *unifiedLazyContext
+	fused  *fusedRecallLazy
+}
+
+type unifiedMetaBuilder struct {
+	meta      *unifiedRecallMeta
+	items     []compactItem
+	suffixIdx map[string]uint32
+	projIdx   map[string]uint32
+	strIntern map[string]string
+}
+
+func newUnifiedMetaBuilder(items []compactItem) *unifiedMetaBuilder {
+	return &unifiedMetaBuilder{
+		meta:  &unifiedRecallMeta{},
+		items: items,
+	}
+}
+
+func (b *unifiedMetaBuilder) ensureSlots() {
+	if b.meta.slots == nil && len(b.items) > 0 {
+		b.meta.slots = make([]unifiedRecallSlot, len(b.items))
+		b.meta.baseRef = b.items
+	}
+}
+
+func (b *unifiedMetaBuilder) internStr(s string) string {
+	if s == "" {
+		return ""
+	}
+	if existing, ok := b.strIntern[s]; ok {
+		return existing
+	}
+	if b.strIntern == nil {
+		b.strIntern = make(map[string]string, 32)
+	}
+	cp := strings.Clone(s)
+	b.strIntern[cp] = cp
+	return cp
+}
+
+func (b *unifiedMetaBuilder) internSuffix(s string) uint32 {
+	if s == "" {
+		return 0
+	}
+	if idx, ok := b.suffixIdx[s]; ok {
+		return idx
+	}
+	if b.suffixIdx == nil {
+		b.suffixIdx = make(map[string]uint32, 64)
+	}
+	cp := strings.Clone(s)
+	b.meta.suffixes = append(b.meta.suffixes, cp)
+	idx := uint32(len(b.meta.suffixes))
+	b.suffixIdx[cp] = idx
+	return idx
+}
+
+func (b *unifiedMetaBuilder) internProjSet(bare []string) uint32 {
+	if len(bare) == 0 {
+		return 0
+	}
+	key := lengthPrefixedStringsKey(bare)
+	if idx, ok := b.projIdx[key]; ok {
+		return idx
+	}
+	if b.projIdx == nil {
+		b.projIdx = make(map[string]uint32, 32)
+	}
+	interned := make([]string, len(bare))
+	for i, p := range bare {
+		interned[i] = b.internStr(p)
+	}
+	interned = interned[:len(interned):len(interned)]
+	b.meta.projSets = append(b.meta.projSets, interned)
+	idx := uint32(len(b.meta.projSets))
+	b.projIdx[key] = idx
+	return idx
+}
+
+func (b *unifiedMetaBuilder) finish() *unifiedRecallMeta {
+	if b == nil || b.meta == nil {
+		return &unifiedRecallMeta{}
+	}
+	m := b.meta
+	if m.lazy == nil && m.fused == nil {
+		if len(m.suffixes) > 0 {
+			m.suffixes = slices.Clip(m.suffixes)
+		}
+		if len(m.projSets) > 0 {
+			m.projSets = slices.Clip(m.projSets)
+		}
+	}
+	if m.lazy != nil {
+		m.lazy.suffixIdx = b.suffixIdx
+		m.lazy.projIdx = b.projIdx
+		m.lazy.strIntern = b.strIntern
+	}
+	return m
+}
+
+func (b *unifiedMetaBuilder) markPending(idx int, useWireBase, useWireFold bool, rawFold *settle.WireApplicability, ws *wirePoolState, id string) {
+	if idx < 0 || idx >= len(b.items) {
+		return
+	}
+	b.ensureSlots()
+	flags := unifiedSlotPending
+	if useWireBase {
+		flags |= unifiedSlotUseWireBase
+	}
+	if useWireFold && rawFold != nil {
+		flags |= unifiedSlotUseWireFold
+		if b.meta.lazy != nil && !rawFoldCanReconstructFromPalette(ws, idx, id, *rawFold) {
+			if b.meta.lazy.pendingRawFolds == nil {
+				b.meta.lazy.pendingRawFolds = make(map[int32]settle.WireApplicability, 16)
+			}
+			b.meta.lazy.pendingRawFolds[int32(idx)] = *rawFold
+		}
+	}
+	b.meta.slots[idx] = unifiedRecallSlot{flags: flags}
+}
+
+func wireWhenEqual(a, b settle.WireWhen) bool {
+	if a.Mode != b.Mode || a.Start != b.Start {
+		return false
+	}
+	if (a.End == nil) != (b.End == nil) {
+		return false
+	}
+	if a.End != nil && *a.End != *b.End {
+		return false
+	}
+	return true
+}
+
+func rawFoldCanReconstructFromPalette(ws *wirePoolState, baseIdx int, id string, rawFold settle.WireApplicability) bool {
+	if ws == nil || rawFold.NoSend || len(rawFold.Deadlines) > 0 {
+		return false
+	}
+	code, wa, _, _ := ws.lookupSlot(baseIdx, id, false)
+	if code == wireTripleNone || code == wireTripleNoSend || code == wireTriplePending {
+		return false
+	}
+	var gotWhereMode string
+	if wa.where != nil {
+		gotWhereMode = wa.where.Mode
+	}
+	if gotWhereMode != rawFold.Where.Mode {
+		return false
+	}
+	var gotWhen settle.WireWhen
+	if wa.when != nil {
+		gotWhen = *wa.when
+	}
+	return wireWhenEqual(gotWhen, rawFold.When)
+}
+
+func reconstructWireFoldForSlot(lz *unifiedLazyContext, slotIdx int, id string) (settle.WireApplicability, bool) {
+	if lz == nil {
+		return settle.WireApplicability{}, false
+	}
+	if len(lz.pendingRawFolds) > 0 {
+		if raw, ok := lz.pendingRawFolds[int32(slotIdx)]; ok {
+			return raw, true
+		}
+	}
+	if lz.wireState == nil {
+		return settle.WireApplicability{}, false
+	}
+	code, wa, _, _ := lz.wireState.lookupSlot(slotIdx, id, false)
+	if code == wireTripleNone || code == wireTripleNoSend || code == wireTriplePending {
+		return settle.WireApplicability{}, false
+	}
+	var out settle.WireApplicability
+	if wa.where != nil {
+		out.Where.Mode = wa.where.Mode
+	}
+	if wa.when != nil {
+		out.When = *wa.when
+	}
+	return out, true
+}
+
+// isFastPlainUnifiedRecall conservatively detects recall entries that are
+// mathematically guaranteed to format with zero suffix, zero override, zero
+// extra project subjects, and Dropped==false, avoiding FormatLine/BodyKey
+// allocation during page-1 pool construction AND on warm pagination.
+func isFastPlainUnifiedRecall(
+	e *entry.Entry,
+	rr exitline.ResolvedReading,
+	rawFold *settle.WireApplicability,
+	opts exitline.Options,
+	hasPairs bool,
+	enrichAppSubjects bool,
+	canReuseFoldBase bool,
+	wireHubReincluded bool,
+) bool {
+	if e == nil || !e.Live() || hasPairs || opts.Session != nil || !canReuseFoldBase || rawFold == nil {
+		return false
+	}
+	if opts.HubReincluded != wireHubReincluded && len(rr.Corrections) > 0 {
+		return false
+	}
+	if rawFold.NoSend || len(rawFold.Deadlines) > 0 {
+		return false
+	}
+	if opts.Now != "" && rawFold.When.End != nil {
+		return false
+	}
+	if !opts.SuppressUnstatedTail && rawFold.Where.Mode == settle.WireModeUnstated {
+		return false
+	}
+	if strings.TrimSpace(e.Situation) != "" {
+		return false
+	}
+	if e.User == nil && (e.Export == nil || e.Export.User == "") && strings.TrimSpace(e.Exception) != "" {
+		return false
+	}
+	if e.Principle() != "" && entry.KindOf(e) == entry.KindUnderstanding && e.User == nil && e.Facet != entry.Persona {
+		return false
+	}
+	for i := range rr.Reading.Groups {
+		g := &rr.Reading.Groups[i]
+		if g.App.Place.SystemUnknown || g.App.Place.ExcludeAll ||
+			len(g.App.Place.LimitedTo) > 0 || len(g.App.Place.NotApplicableAt) > 0 {
+			return false
+		}
+		if g.App.Actor.ExcludeAll || len(g.App.Actor.LimitedTo) > 0 || len(g.App.Actor.Excluded) > 0 {
+			return false
+		}
+		if g.App.Time.Vt != nil || g.App.Time.TodoEnd != nil ||
+			strings.TrimSpace(g.App.Time.RoughHorizon) != "" ||
+			strings.TrimSpace(g.App.Time.SeedExpiring) != "" {
+			return false
+		}
+		if strings.TrimSpace(g.Group.Sit) != "" || strings.TrimSpace(g.Group.Exc) != "" {
+			return false
+		}
+	}
+	if enrichAppSubjects {
+		// Already guaranteed len(LimitedTo) == 0 for every group above.
+	}
+	rawLine := recall.Head(e)
+	if len(rawLine) == 0 || rawLine[0] == '[' || StripStandingTag(rawLine) != rawLine {
+		return false
+	}
+	if opts.MaxBytes > 0 && len(rawLine) > opts.MaxBytes {
+		return false
+	}
+	if !isAlreadyCleanPlainText(rawLine) || !hasNonPunctWordChar(rawLine) {
+		return false
+	}
+	return true
+}
+
+func entryHasUnreadyColdMembers(st *store.State, e *entry.Entry) bool {
+	if st == nil || !st.HasColdStore() || e == nil || len(e.Members) == 0 {
+		return false
+	}
+	return e.MemberSummary == nil || !e.MemberSummary.ColdClaimsReady()
+}
+
+func (m *unifiedRecallMeta) internStrMapLocked(strIntern *map[string]string, s string) string {
+	if s == "" {
+		return ""
+	}
+	if existing, ok := (*strIntern)[s]; ok {
+		return existing
+	}
+	if *strIntern == nil {
+		*strIntern = make(map[string]string, 32)
+	}
+	cp := strings.Clone(s)
+	(*strIntern)[cp] = cp
+	return cp
+}
+
+func (m *unifiedRecallMeta) internSuffixMapLocked(suffixIdx *map[string]uint32, s string) uint32 {
+	if s == "" {
+		return 0
+	}
+	if idx, ok := (*suffixIdx)[s]; ok {
+		return idx
+	}
+	if *suffixIdx == nil {
+		*suffixIdx = make(map[string]uint32, 64)
+	}
+	cp := strings.Clone(s)
+	m.suffixes = append(m.suffixes, cp)
+	idx := uint32(len(m.suffixes))
+	(*suffixIdx)[cp] = idx
+	return idx
+}
+
+func (m *unifiedRecallMeta) internProjSetMapLocked(projIdx *map[string]uint32, strIntern *map[string]string, bare []string) uint32 {
+	if len(bare) == 0 {
+		return 0
+	}
+	key := lengthPrefixedStringsKey(bare)
+	if idx, ok := (*projIdx)[key]; ok {
+		return idx
+	}
+	if *projIdx == nil {
+		*projIdx = make(map[string]uint32, 32)
+	}
+	interned := make([]string, len(bare))
+	for i, p := range bare {
+		interned[i] = m.internStrMapLocked(strIntern, p)
+	}
+	interned = interned[:len(interned):len(interned)]
+	m.projSets = append(m.projSets, interned)
+	idx := uint32(len(m.projSets))
+	(*projIdx)[key] = idx
+	return idx
+}
+
+func (m *unifiedRecallMeta) commitSlotViewLocked(
+	slotIdx int,
+	computed resolvedUnifiedSlotView,
+	suffixIdx *map[string]uint32,
+	projIdx *map[string]uint32,
+	strIntern *map[string]string,
+) unifiedRecallSlot {
+	var newSlot unifiedRecallSlot
+	if computed.dropped {
+		newSlot.flags = unifiedSlotDropped
+	} else {
+		if computed.useOverride {
+			newSlot.flags |= unifiedSlotOverride
+			if m.overrides == nil {
+				m.overrides = make(map[int32]string)
+			}
+			m.overrides[int32(slotIdx)] = computed.overrideText
+		} else if computed.suffix != "" {
+			newSlot.suffixIdx = m.internSuffixMapLocked(suffixIdx, computed.suffix)
+		}
+		if len(computed.projBare) > 0 {
+			newSlot.projIdx = m.internProjSetMapLocked(projIdx, strIntern, computed.projBare)
+		}
+	}
+	m.slots[slotIdx] = newSlot
+	return newSlot
+}
+
+func formatUnifiedSlotView(e *entry.Entry, it exitline.Item, opts exitline.Options, enrichAppSubjects bool) resolvedUnifiedSlotView {
+	res := memsrcFormatLine(it, opts)
+	var computed resolvedUnifiedSlotView
+	if res.Dropped || res.Text == "" {
+		computed.dropped = true
+		return computed
+	}
+	base := entryBasePlainBody(e)
+	if res.Text != base {
+		if strings.HasPrefix(res.Text, base) {
+			computed.suffix = res.Text[len(base):]
+		} else {
+			computed.useOverride = true
+			computed.overrideText = res.Text
+		}
+	}
+	if enrichAppSubjects {
+		bare, _ := extractRecallProjectSubjects(it.Reading)
+		computed.projBare = bare
+	}
+	return computed
+}
+
+type resolvedUnifiedSlotView struct {
+	dropped      bool
+	useOverride  bool
+	overrideText string
+	suffix       string
+	projBare     []string
+}
+
+func (m *unifiedRecallMeta) hasLazy() bool {
+	return m != nil && (m.lazy != nil || m.fused != nil)
+}
+
+func (m *unifiedRecallMeta) isSlotPending(slotIdx int) bool {
+	if m == nil || slotIdx < 0 || slotIdx >= len(m.slots) {
+		return false
+	}
+	if m.fused != nil {
+		return m.fused.isSlotPending(slotIdx)
+	}
+	if m.lazy == nil {
+		return false
+	}
+	m.lazyMu.Lock()
+	pending := m.slots[slotIdx].flags&unifiedSlotPending != 0
+	m.lazyMu.Unlock()
+	return pending
+}
+
+func (m *unifiedRecallMeta) resolveSlotView(slotIdx int, e *entry.Entry) resolvedUnifiedSlotView {
+	return m.resolveSlotViewWithCache(slotIdx, e, nil)
+}
+
+func (m *unifiedRecallMeta) resolveSlotViewWithCache(slotIdx int, e *entry.Entry, pageCache *exitline.ClaimsReadCache) resolvedUnifiedSlotView {
+	if m == nil || slotIdx < 0 || slotIdx >= len(m.slots) {
+		return resolvedUnifiedSlotView{}
+	}
+	if m.fused != nil {
+		m.fused.mu.Lock()
+		slot := m.slots[slotIdx]
+		if slot.flags&unifiedSlotPending == 0 {
+			v := m.extractSlotViewLocked(slotIdx, slot)
+			m.fused.mu.Unlock()
+			return v
+		}
+		m.fused.mu.Unlock()
+
+		m.fused.resolveSlot(slotIdx, pageCache)
+
+		m.fused.mu.Lock()
+		v := m.extractSlotViewLocked(slotIdx, m.slots[slotIdx])
+		m.fused.mu.Unlock()
+		return v
+	}
+	if m.lazy == nil {
+		return m.extractSlotViewLocked(slotIdx, m.slots[slotIdx])
+	}
+	m.lazyMu.Lock()
+	slot := m.slots[slotIdx]
+	if slot.flags&unifiedSlotPending == 0 {
+		v := m.extractSlotViewLocked(slotIdx, slot)
+		m.lazyMu.Unlock()
+		return v
+	}
+	lz := m.lazy
+	useWireFold := slot.flags&unifiedSlotUseWireFold != 0
+	useWireBase := slot.flags&unifiedSlotUseWireBase != 0
+	m.lazyMu.Unlock()
+
+	// Compute unified-line formatting outside lazyMu so concurrent page readers
+	// do not serialize on formatting work.
+	var ctx settle.ClaimsContext
+	if useWireBase {
+		ctx = lz.wireBase.claimsContext(e.ID)
+	}
+	localSrc := attachPageReadCache(lz.effSrc, pageCache)
+	it := entryToExitItemWithResolvedSource(e, "", "", exitline.Identity{}, ctx, localSrc)
+	if lz.hasPairs && localSrc != nil {
+		it.SideBySideNote = localSrc.SideBySideNoteFor(e.ID, nil, lz.opts.Lang)
+	}
+	uOpts := lz.opts
+	if pageCache != nil && uOpts.ReadCache == nil {
+		uOpts.ReadCache = pageCache
+	}
+	if useWireFold {
+		if folded, ok := reconstructWireFoldForSlot(lz, slotIdx, e.ID); ok {
+			uOpts.FoldForWire = func(_ string, _ settle.ClaimsReading, _ []settle.ClaimsCorrection, _ string, _ bool) settle.WireApplicability {
+				return folded
+			}
+		}
+	}
+	computed := formatUnifiedSlotView(e, it, uOpts, lz.enrichAppSubjects)
+
+	m.lazyMu.Lock()
+	if cur := m.slots[slotIdx]; cur.flags&unifiedSlotPending == 0 {
+		v := m.extractSlotViewLocked(slotIdx, cur)
+		m.lazyMu.Unlock()
+		return v
+	}
+	newSlot := m.commitSlotViewLocked(slotIdx, computed, &m.lazy.suffixIdx, &m.lazy.projIdx, &m.lazy.strIntern)
+	v := m.extractSlotViewLocked(slotIdx, newSlot)
+	m.lazyMu.Unlock()
+	return v
+}
+
+func (m *unifiedRecallMeta) extractSlotViewLocked(slotIdx int, slot unifiedRecallSlot) resolvedUnifiedSlotView {
+	if slot.flags&unifiedSlotDropped != 0 {
+		return resolvedUnifiedSlotView{dropped: true}
+	}
+	var v resolvedUnifiedSlotView
+	if slot.flags&unifiedSlotOverride != 0 {
+		v.useOverride = true
+		v.overrideText = m.overrides[int32(slotIdx)]
+	} else if slot.suffixIdx > 0 && int(slot.suffixIdx) <= len(m.suffixes) {
+		v.suffix = m.suffixes[slot.suffixIdx-1]
+	}
+	if slot.projIdx > 0 && int(slot.projIdx) <= len(m.projSets) {
+		v.projBare = m.projSets[slot.projIdx-1]
+	}
+	return v
+}
+
+func (m *unifiedRecallMeta) indexOf(ci compactItem) int {
+	if m == nil || len(m.slots) == 0 || ci.e == nil {
+		return -1
+	}
+	for i := range m.baseRef {
+		if m.baseRef[i].e == ci.e || (m.baseRef[i].e != nil && m.baseRef[i].e.ID == ci.e.ID) {
+			return i
+		}
+	}
+	return -1
+}
+
+func (m *unifiedRecallMeta) materializeMap() map[string]unifiedRecallEntryMeta {
+	if m == nil || len(m.slots) == 0 {
+		return nil
+	}
+	var out map[string]unifiedRecallEntryMeta
+	for i := range m.slots {
+		if i >= len(m.baseRef) || m.baseRef[i].e == nil {
+			continue
+		}
+		v := m.resolveSlotView(i, m.baseRef[i].e)
+		if !v.dropped && !v.useOverride && v.suffix == "" && len(v.projBare) == 0 {
+			continue
+		}
+		var em unifiedRecallEntryMeta
+		if v.dropped {
+			em.dropped = true
+		} else {
+			if v.useOverride {
+				em.overrideText = v.overrideText
+			} else if v.suffix != "" {
+				em.suffix = v.suffix
+			}
+			if len(v.projBare) > 0 {
+				em.extraBare = slices.Clone(v.projBare)
+				em.extraScoped = scopedSubjectsForProjects(v.projBare)
+			}
+		}
+		if out == nil {
+			out = make(map[string]unifiedRecallEntryMeta)
+		}
+		out[m.baseRef[i].e.ID] = em
+	}
+	return out
+}
+
+func scopedSubjectsForProjects(bare []string) []string {
+	if len(bare) == 0 {
+		return nil
+	}
+	scoped := make([]string, 0, len(bare))
+	for _, proj := range bare {
+		if ps := ProjectScopeSubject(proj); ps != "" && !slices.Contains(scoped, ps) {
+			scoped = append(scoped, ps)
+		}
+	}
+	if len(scoped) == 0 {
+		return nil
+	}
+	return scoped
+}
+
+func recordUnifiedRecallEntry(b *unifiedMetaBuilder, idx int, e *entry.Entry, it exitline.Item, opts exitline.Options, effSrc *exitline.ClaimsSource, hasPairs, enrichAppSubjects bool) {
+	if hasPairs {
+		it.SideBySideNote = effSrc.SideBySideNoteFor(e.ID, nil, opts.Lang)
+	}
+	res := memsrcFormatLine(it, opts)
+	if res.Dropped || res.Text == "" {
+		b.ensureSlots()
+		if idx >= 0 && idx < len(b.meta.slots) {
+			b.meta.slots[idx] = unifiedRecallSlot{flags: unifiedSlotDropped}
+		}
+		return
+	}
+	base := entryBasePlainBody(e)
+	var slot unifiedRecallSlot
+	var overrideText string
+	if res.Text != base {
+		if strings.HasPrefix(res.Text, base) {
+			slot.suffixIdx = b.internSuffix(res.Text[len(base):])
+		} else {
+			slot.flags |= unifiedSlotOverride
+			overrideText = res.Text
+		}
+	}
+	if enrichAppSubjects {
+		bare, _ := extractRecallProjectSubjects(it.Reading)
+		if len(bare) > 0 {
+			slot.projIdx = b.internProjSet(bare)
+		}
+	}
+	if slot != (unifiedRecallSlot{}) {
+		b.ensureSlots()
+		if idx >= 0 && idx < len(b.meta.slots) {
+			b.meta.slots[idx] = slot
+			if slot.flags&unifiedSlotOverride != 0 {
+				if b.meta.overrides == nil {
+					b.meta.overrides = make(map[int32]string)
+				}
+				b.meta.overrides[int32(idx)] = overrideText
+			}
+		}
+	}
+}
+
+func buildUnifiedRecallMeta(items []compactItem, promotedIDs map[string]bool, wireState *wirePoolState, opts exitline.Options, effSrc *exitline.ClaimsSource, enrichAppSubjects bool) *unifiedRecallMeta {
+	if opts.MaxBytes <= 0 {
+		opts.MaxBytes = MaxText
+	}
+	if opts.ReadCache == nil && effSrc != nil && effSrc.ReadCache != nil {
+		opts.ReadCache = effSrc.ReadCache
+	}
+	builder := newUnifiedMetaBuilder(items)
+	hasPairs := effSrc != nil && len(effSrc.Pairs) > 0
+	for i := range items {
+		ci := items[i]
+		if ci.cx != nil || ci.e == nil {
+			continue
+		}
+		if len(promotedIDs) > 0 && promotedIDs[ci.e.ID] {
+			continue
+		}
+		if wireState != nil && wireState.isNoSendAt(i, ci.e.ID) {
+			continue
+		}
+		it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, effSrc)
+		recordUnifiedRecallEntry(builder, i, ci.e, it, opts, effSrc, hasPairs, enrichAppSubjects)
+	}
+	return builder.finish()
+}
+
+func entryOfCompactUnifiedFromMeta(st *store.State, ci compactItem, meta *unifiedRecallMeta) (Entry, bool) {
+	return entryOfCompactUnifiedFromMetaAtWithCtx(st, ci, -1, meta, nil)
+}
+
+func entryOfCompactUnifiedFromMetaWithCtx(st *store.State, ci compactItem, meta *unifiedRecallMeta, renderCtx *pageRenderCtx) (Entry, bool) {
+	return entryOfCompactUnifiedFromMetaAtWithCtx(st, ci, -1, meta, renderCtx)
+}
+
+func entryOfCompactUnifiedFromMetaAt(st *store.State, ci compactItem, baseIdx int, meta *unifiedRecallMeta) (Entry, bool) {
+	return entryOfCompactUnifiedFromMetaAtWithCtx(st, ci, baseIdx, meta, nil)
+}
+
+func buildUnifiedRecallMetaLazy(st *store.State, items []compactItem, promotedIDs map[string]bool, wireState *wirePoolState, opts exitline.Options, effSrc *exitline.ClaimsSource, enrichAppSubjects bool) *unifiedRecallMeta {
+	if opts.MaxBytes <= 0 {
+		opts.MaxBytes = MaxText
+	}
+	detachedOpts := opts
+	detachedOpts.ReadCache = nil
+	detachedOpts.FoldForWire = nil
+	detachedSrc := detachScopedCachesForBackground(st, effSrc)
+	hasPairs := effSrc != nil && len(effSrc.Pairs) > 0
+
+	builder := newUnifiedMetaBuilder(items)
+	builder.meta.lazy = &unifiedLazyContext{
+		st:                st,
+		opts:              detachedOpts,
+		effSrc:            detachedSrc,
+		hasPairs:          hasPairs,
+		enrichAppSubjects: enrichAppSubjects,
+		wireState:         wireState,
+	}
+	eagerOpts := opts
+	if eagerOpts.ReadCache == nil && effSrc != nil && effSrc.ReadCache != nil {
+		eagerOpts.ReadCache = effSrc.ReadCache
+	}
+	hasPending := false
+	for i := range items {
+		ci := items[i]
+		if ci.cx != nil || ci.e == nil {
+			continue
+		}
+		if len(promotedIDs) > 0 && promotedIDs[ci.e.ID] {
+			continue
+		}
+		if wireState != nil && wireState.isNoSendAt(i, ci.e.ID) {
+			continue
+		}
+		if entryHasUnreadyColdMembers(st, ci.e) {
+			it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, effSrc)
+			recordUnifiedRecallEntry(builder, i, ci.e, it, eagerOpts, effSrc, hasPairs, enrichAppSubjects)
+			continue
+		}
+		builder.markPending(i, false, false, nil, wireState, ci.e.ID)
+		hasPending = true
+	}
+	if !hasPending {
+		builder.meta.lazy = nil
+	}
+	return builder.finish()
+}
+
+func entryOfCompactUnifiedFromMetaAtWithCtx(st *store.State, ci compactItem, baseIdx int, meta *unifiedRecallMeta, renderCtx *pageRenderCtx) (Entry, bool) {
+	return entryOfCompactUnifiedFromMetaAtWithCtxCache(st, ci, baseIdx, meta, renderCtx, nil)
+}
+
+func entryOfCompactUnifiedFromMetaAtWithCtxCache(st *store.State, ci compactItem, baseIdx int, meta *unifiedRecallMeta, renderCtx *pageRenderCtx, pageCache *exitline.ClaimsReadCache) (Entry, bool) {
+	if ci.cx != nil {
+		return ci.cx.x, true
+	}
+	if ci.e == nil {
+		return Entry{}, false
+	}
+	slotIdx := -1
+	if meta != nil && len(meta.slots) > 0 {
+		if baseIdx >= 0 && baseIdx < len(meta.slots) && baseIdx < len(meta.baseRef) && meta.baseRef[baseIdx].e == ci.e {
+			slotIdx = baseIdx
+		} else {
+			slotIdx = meta.indexOf(ci)
+		}
+	}
+	var view resolvedUnifiedSlotView
+	if slotIdx >= 0 {
+		view = meta.resolveSlotViewWithCache(slotIdx, ci.e, pageCache)
+	}
+	if view.dropped {
+		return Entry{}, false
+	}
+	var text string
+	if view.useOverride {
+		text = view.overrideText
+	} else {
+		text = entryBasePlainBody(ci.e)
+		if view.suffix != "" {
+			text += view.suffix
+		}
+	}
+	if text == "" {
+		return Entry{}, false
+	}
+	ent := entryOfWithCtx(st, item{
+		e:           ci.e,
+		rank:        int(ci.rank),
+		text:        text,
+		forceActive: ci.flags&compactActive != 0,
+	}, renderCtx)
+	if len(view.projBare) > 0 {
+		scoped := scopedSubjectsForProjects(view.projBare)
+		if len(view.projBare) > 0 || len(scoped) > 0 {
+			ent.Subjects = collectBoundedSubjects(ent.Subjects, view.projBare, scoped)
+		}
+	}
+	return ent, true
 }
 
 func entryOfCompactUnified(st *store.State, ci compactItem, opts exitline.Options) (Entry, bool) {
@@ -474,6 +1702,10 @@ func entryOfCompactUnifiedWithSource(st *store.State, ci compactItem, opts exitl
 }
 
 func entryOfCompactUnifiedWithProfile(st *store.State, ci compactItem, opts exitline.Options, src *exitline.ClaimsSource, enrichAppSubjects bool) (Entry, bool) {
+	return entryOfCompactUnifiedWithProfileCtx(st, ci, opts, src, enrichAppSubjects, nil)
+}
+
+func entryOfCompactUnifiedWithProfileCtx(st *store.State, ci compactItem, opts exitline.Options, src *exitline.ClaimsSource, enrichAppSubjects bool, renderCtx *pageRenderCtx) (Entry, bool) {
 	if ci.cx != nil {
 		return ci.cx.x, true
 	}
@@ -484,15 +1716,16 @@ func entryOfCompactUnifiedWithProfile(st *store.State, ci compactItem, opts exit
 	if src != nil && len(src.Pairs) > 0 {
 		it.SideBySideNote = src.SideBySideNoteFor(ci.e.ID, nil, opts.Lang)
 	}
-	res := exitline.FormatLine(it, opts)
+	res := memsrcFormatLine(it, opts)
 	if res.Dropped || res.Text == "" {
 		return Entry{}, false
 	}
-	ent := entryOf(st, item{
-		e:    ci.e,
-		rank: int(ci.rank),
-		text: res.Text,
-	})
+	ent := entryOfWithCtx(st, item{
+		e:           ci.e,
+		rank:        int(ci.rank),
+		text:        res.Text,
+		forceActive: ci.flags&compactActive != 0,
+	}, renderCtx)
 	if enrichAppSubjects {
 		ent = enrichRecallProjectSubjects(ent, it.Reading)
 	}
@@ -518,6 +1751,9 @@ func mergeUnifiedCandidates(
 		return cands
 	}
 	uOpts := effectiveUnifiedLineOptions(effOpts, asOfDay)
+	if uOpts.ReadCache == nil && effOpts.ClaimsSource != nil && effOpts.ClaimsSource.ReadCache != nil {
+		uOpts.ReadCache = effOpts.ClaimsSource.ReadCache
+	}
 	isAppProfile := effectiveStandingProfile(effOpts) == StandingProfileApplicability
 	if isAppProfile && effOpts.WireApplicabilityActive && uOpts.Session == nil {
 		uOpts.SuppressUnstatedTail = true
@@ -571,7 +1807,8 @@ func mergeUnifiedCandidates(
 		uniqueItems = append(uniqueItems, it)
 	}
 
-	results, stats := exitline.FormatLines(uniqueItems, uOpts)
+	results, stats := memsrcFormatLines(uniqueItems, uOpts)
+	uniqueItems = nil
 	if effOpts.UnifiedLineAudit != nil {
 		effOpts.UnifiedLineAudit.Merge(stats)
 	}
@@ -579,6 +1816,7 @@ func mergeUnifiedCandidates(
 	emittedText := make(map[string]string, len(results))
 	emittedIdentity := make(map[string]exitline.Identity, len(results))
 	absorbedInto := make(map[string]string)
+	absorbedPrimaryID := make(map[string]string)
 	droppedReason := make(map[string]string, len(partialDropped))
 	for k, reason := range partialDropped {
 		droppedReason[k] = reason
@@ -599,7 +1837,9 @@ func mergeUnifiedCandidates(
 		emittedIdentity[pk] = r.Identity
 		for _, id := range r.MergedIDs {
 			if id != "" && id != r.ID {
-				absorbedInto[itemLaneKey(id, r.Lane)] = pk
+				ak := itemLaneKey(id, r.Lane)
+				absorbedInto[ak] = pk
+				absorbedPrimaryID[ak] = r.ID
 			}
 		}
 	}
@@ -657,7 +1897,17 @@ func mergeUnifiedCandidates(
 			}
 			continue
 		}
-		if _, absorbed := absorbedInto[k]; absorbed {
+		if primaryID, absorbed := absorbedPrimaryID[k]; absorbed {
+			if !tracedDrop[c.ID] && recordPre != nil {
+				tracedDrop[c.ID] = true
+				recordPre(entry.ExitTraceItem{
+					ID:          c.ID,
+					Kind:        c.TraceKind,
+					Text:        tracePreview(c.Text),
+					Disposition: entry.ExitDispCoveredByStanding,
+					CoveredBy:   primaryID,
+				})
+			}
 			continue
 		}
 		text, ok := emittedText[k]
@@ -825,7 +2075,9 @@ func filterClaimsCandidates(
 	if len(cands) == 0 || st == nil {
 		return cands
 	}
-	effSrc := memsrcClaimsSource(st, effOpts.ClaimsSource)
+	effSrc, cleanup := withScopedReadCaches(st, effOpts.ClaimsSource)
+	defer cleanup()
+	lookup := lookupFromSource(st, effSrc)
 	var sess *settle.SessionFacts
 	if effOpts.UnifiedLineOptions != nil {
 		sess = effOpts.UnifiedLineOptions.Session
@@ -838,16 +2090,16 @@ func filterClaimsCandidates(
 		if e := st.Entries[c.ID]; e != nil && e.Live() {
 			backing = []*entry.Entry{e}
 		} else if len(c.ReadingIDs) > 0 {
-			backing = backingEntriesOf(st, c.ReadingIDs)
+			backing = backingEntriesOfWithLookup(st, c.ReadingIDs, lookup)
 		} else if ids := mergeUniqueStrings(c.CoveredIDs, c.EvidenceIDs); len(ids) > 0 {
-			backing = backingEntriesOf(st, ids)
+			backing = backingEntriesOfWithLookup(st, ids, lookup)
 		}
 		if len(backing) == 0 {
 			out = append(out, c)
 			continue
 		}
 		res := exitline.ReadingFromEntriesResolved(effSrc, c.ID, backing, effOpts.UnifiedLineContext)
-		dropReason := claimsDropReason(res, asOfDay, sess, omitPartial, effOpts.UnifiedLineAudit, c.ID)
+		dropReason := claimsDropReasonWithSource(effSrc, res, asOfDay, sess, omitPartial, effOpts.UnifiedLineAudit, c.ID)
 		if dropReason != "" {
 			if !tracedDrop[c.ID] {
 				tracedDrop[c.ID] = true
@@ -867,6 +2119,10 @@ func filterClaimsCandidates(
 }
 
 func claimsDropReason(res exitline.ResolvedReading, asOfDay string, sess *settle.SessionFacts, omitPartialUserExcl bool, audit *exitline.AuditStats, id string) string {
+	return claimsDropReasonWithSource(nil, res, asOfDay, sess, omitPartialUserExcl, audit, id)
+}
+
+func claimsDropReasonWithSource(effSrc *exitline.ClaimsSource, res exitline.ResolvedReading, asOfDay string, sess *settle.SessionFacts, omitPartialUserExcl bool, audit *exitline.AuditStats, id string) string {
 	if sess != nil {
 		m := settle.MatchClaims(res.Reading, *sess)
 		if !m.Shown {
@@ -877,7 +2133,7 @@ func claimsDropReason(res exitline.ResolvedReading, asOfDay string, sess *settle
 	if expired, notYet := settle.ClaimsAllExpired(res.Reading, res.Corrections, asOfDay); expired || notYet {
 		return entry.ExitReasonApplicabilityExpired
 	}
-	w := settle.FoldForWire(res.Reading, res.Corrections, asOfDay, false)
+	w := memsrcFoldForWire(effSrc, id, res.Reading, res.Corrections, asOfDay, false)
 	if audit != nil {
 		if w.NoSendReason == settle.FoldNoSendUserExclusionsOver32 {
 			audit.UserExclusionsOver32++
@@ -921,23 +2177,169 @@ func claimsDropReason(res exitline.ResolvedReading, asOfDay string, sess *settle
 }
 
 func claimsRecallAllowEntry(st *store.State, e *entry.Entry, asOfDay string, sess *settle.SessionFacts, src *exitline.ClaimsSource) bool {
-	if e == nil || !src.Active() {
+	return claimsRecallAllowEntryResolved(e, asOfDay, sess, memsrcClaimsSource(st, src))
+}
+
+func claimsRecallAllowEntryResolved(e *entry.Entry, asOfDay string, sess *settle.SessionFacts, effSrc *exitline.ClaimsSource) bool {
+	if e == nil || !effSrc.Active() {
 		return true
 	}
-	res := exitline.ReadingFromEntriesResolved(memsrcClaimsSource(st, src), e.ID, []*entry.Entry{e}, settle.ClaimsContext{})
-	return claimsDropReason(res, asOfDay, sess, true, nil, e.ID) == ""
+	res := exitline.ReadingFromEntriesResolved(effSrc, e.ID, []*entry.Entry{e}, settle.ClaimsContext{})
+	return claimsDropReasonWithSource(effSrc, res, asOfDay, sess, true, nil, e.ID) == ""
 }
 
 func claimsRecallAllowBacking(st *store.State, id string, ids []string, asOfDay string, sess *settle.SessionFacts, src *exitline.ClaimsSource) bool {
-	if st == nil || !src.Active() {
+	return claimsRecallAllowBackingResolved(st, id, ids, asOfDay, sess, memsrcClaimsSource(st, src))
+}
+
+func claimsRecallAllowBackingResolved(st *store.State, id string, ids []string, asOfDay string, sess *settle.SessionFacts, effSrc *exitline.ClaimsSource) bool {
+	if st == nil || !effSrc.Active() {
 		return true
 	}
-	backing := backingEntriesOf(st, ids)
+	backing := backingEntriesOfWithLookup(st, ids, lookupFromSource(st, effSrc))
 	if len(backing) == 0 {
 		return true
 	}
-	res := exitline.ReadingFromEntriesResolved(memsrcClaimsSource(st, src), id, backing, settle.ClaimsContext{})
-	return claimsDropReason(res, asOfDay, sess, true, nil, id) == ""
+	res := exitline.ReadingFromEntriesResolved(effSrc, id, backing, settle.ClaimsContext{})
+	return claimsDropReasonWithSource(effSrc, res, asOfDay, sess, true, nil, id) == ""
+}
+
+// WireUnavailableDropAudit accumulates count- and ID-only telemetry (never raw
+// entry text) for memory.entries candidates that would be omitted under
+// claims_read=on when wire applicability triples cannot be delivered to the Hub.
+// Callers running an existing pass over st.Entries (such as curate.AuditClaimsState)
+// can feed each live entry into RecordEntry and then call FinishExtras to avoid
+// a redundant second full scan of st.Entries.
+type WireUnavailableDropAudit struct {
+	st       *store.State
+	asOfDay  string
+	src      *exitline.ClaimsSource
+	total    int
+	byReason map[string]int
+	ids      []string
+	seen     map[string]bool
+}
+
+// NewWireUnavailableDropAudit initializes a single-pass wire-unavailable drop
+// accumulator over st at asOfDay.
+func NewWireUnavailableDropAudit(st *store.State, asOfDay string, src *exitline.ClaimsSource) *WireUnavailableDropAudit {
+	return &WireUnavailableDropAudit{
+		st:       st,
+		asOfDay:  asOfDay,
+		src:      src,
+		byReason: map[string]int{},
+		seen:     map[string]bool{},
+	}
+}
+
+func (a *WireUnavailableDropAudit) active() bool {
+	return a != nil && a.st != nil && a.src != nil && a.src.Active()
+}
+
+func (a *WireUnavailableDropAudit) record(reason, id string) {
+	id = strings.TrimSpace(id)
+	if id == "" || a.seen[id] {
+		return
+	}
+	a.seen[id] = true
+	a.byReason[reason]++
+	a.ids = append(a.ids, id)
+	a.total++
+}
+
+// RecordEntry evaluates one live st.Entries item using an already-computed
+// reading, own corrections, wire fold, and user partial-exclusion verdict from
+// a caller's primary pass. The drop audit always applies the hubReincluded=false
+// assumption; when the supplied fold used a different assumption, it is recomputed.
+func (a *WireUnavailableDropAudit) RecordEntry(e *entry.Entry, reading settle.ClaimsReading, ownCorr []settle.ClaimsCorrection, w settle.WireApplicability, hubReincluded bool, hasPartial bool, partialReason string) {
+	if !a.active() || e == nil || !Pageable(a.st, e) || !idRe.MatchString(e.ID) {
+		return
+	}
+	if strings.TrimSpace(recall.Line(e)) == "" {
+		return
+	}
+	id := strings.TrimSpace(e.ID)
+	if id == "" || a.seen[id] {
+		return
+	}
+	if exp, notYet := settle.ClaimsAllExpired(reading, ownCorr, a.asOfDay); exp || notYet {
+		a.record(string(settle.HideExpired), e.ID)
+		return
+	}
+	if hubReincluded {
+		w = memsrcFoldForWire(a.src, e.ID, reading, ownCorr, a.asOfDay, false)
+	}
+	if w.NoSend {
+		reason := w.NoSendReason
+		if reason == "" {
+			reason = settle.FoldNoSendExcludedEverywhere
+		}
+		a.record(reason, e.ID)
+		return
+	}
+	if hasPartial {
+		a.record(partialReason, e.ID)
+	}
+}
+
+// FinishExtras evaluates only extras, ledger rules, and portrait claims and
+// returns the merged, sorted count- and ID-only audit results.
+func (a *WireUnavailableDropAudit) FinishExtras(extras []Extra) (total int, byReason map[string]int, ids []string) {
+	if !a.active() {
+		return 0, nil, nil
+	}
+	effSrc, cleanup := withScopedReadCaches(a.st, a.src)
+	defer cleanup()
+	lookup := lookupFromSource(a.st, effSrc)
+	check := func(id string, backing []*entry.Entry) {
+		if len(backing) == 0 || a.seen[strings.TrimSpace(id)] {
+			return
+		}
+		res := exitline.ReadingFromEntriesResolved(effSrc, id, backing, settle.ClaimsContext{})
+		if exp, notYet := settle.ClaimsAllExpired(res.Reading, res.Corrections, a.asOfDay); exp || notYet {
+			a.record(string(settle.HideExpired), id)
+			return
+		}
+		w := memsrcFoldForWire(effSrc, id, res.Reading, res.Corrections, a.asOfDay, false)
+		if w.NoSend {
+			reason := w.NoSendReason
+			if reason == "" {
+				reason = settle.FoldNoSendExcludedEverywhere
+			}
+			a.record(reason, id)
+			return
+		}
+		if hasPartial, reason := settle.ReadingHasUserPartialExclusion(res.Reading, res.Corrections, a.asOfDay); hasPartial {
+			a.record(reason, id)
+		}
+	}
+	views := collectV05Views(extras)
+	for _, x := range extras {
+		if strings.TrimSpace(x.Entry.ID) == "" {
+			continue
+		}
+		check(x.Entry.ID, backingEntriesOfWithLookup(a.st, mergeUniqueStrings(x.CoveredIDs, x.Evidence), lookup))
+	}
+	for _, r := range views.ledger {
+		if id := strings.TrimSpace(r.ID); id != "" {
+			check(id, backingEntriesOfWithLookup(a.st, r.CoveredIDs, lookup))
+		}
+	}
+	for _, pv := range views.portrait {
+		if pv == nil {
+			continue
+		}
+		for _, cl := range pv.Claims {
+			if id := strings.TrimSpace(cl.ID); id != "" {
+				check(id, backingEntriesOfWithLookup(a.st, cl.EvidenceIDs, lookup))
+			}
+		}
+	}
+	sort.Strings(a.ids)
+	if len(a.byReason) == 0 {
+		return a.total, nil, a.ids
+	}
+	return a.total, a.byReason, a.ids
 }
 
 // AuditWireUnavailableDrops reports count- and ID-only telemetry (never raw
@@ -949,41 +2351,9 @@ func AuditWireUnavailableDrops(st *store.State, extras []Extra, asOfDay string, 
 	if st == nil || src == nil || !src.Active() {
 		return 0, nil, nil
 	}
-	effSrc := memsrcClaimsSource(st, src)
-	byReason = map[string]int{}
-	seen := map[string]bool{}
-	record := func(reason, id string) {
-		id = strings.TrimSpace(id)
-		if id == "" || seen[id] {
-			return
-		}
-		seen[id] = true
-		byReason[reason]++
-		ids = append(ids, id)
-		total++
-	}
-	check := func(id string, backing []*entry.Entry) {
-		if len(backing) == 0 || seen[strings.TrimSpace(id)] {
-			return
-		}
-		res := exitline.ReadingFromEntriesResolved(effSrc, id, backing, settle.ClaimsContext{})
-		if exp, notYet := settle.ClaimsAllExpired(res.Reading, res.Corrections, asOfDay); exp || notYet {
-			record(string(settle.HideExpired), id)
-			return
-		}
-		w := settle.FoldForWire(res.Reading, res.Corrections, asOfDay, false)
-		if w.NoSend {
-			reason := w.NoSendReason
-			if reason == "" {
-				reason = settle.FoldNoSendExcludedEverywhere
-			}
-			record(reason, id)
-			return
-		}
-		if hasPartial, reason := settle.ReadingHasUserPartialExclusion(res.Reading, res.Corrections, asOfDay); hasPartial {
-			record(reason, id)
-		}
-	}
+	effSrc, cleanup := withScopedReadCaches(st, src)
+	defer cleanup()
+	acc := NewWireUnavailableDropAudit(st, asOfDay, effSrc)
 	entryIDs := make([]string, 0, len(st.Entries))
 	for id := range st.Entries {
 		entryIDs = append(entryIDs, id)
@@ -997,35 +2367,23 @@ func AuditWireUnavailableDrops(st *store.State, extras []Extra, asOfDay string, 
 		if strings.TrimSpace(recall.Line(e)) == "" {
 			continue
 		}
-		check(e.ID, []*entry.Entry{e})
-	}
-	views := collectV05Views(extras)
-	for _, x := range extras {
-		if strings.TrimSpace(x.Entry.ID) == "" {
+		if acc.seen[strings.TrimSpace(e.ID)] {
 			continue
 		}
-		check(x.Entry.ID, backingEntriesOf(st, mergeUniqueStrings(x.CoveredIDs, x.Evidence)))
-	}
-	for _, r := range views.ledger {
-		if id := strings.TrimSpace(r.ID); id != "" {
-			check(id, backingEntriesOf(st, r.CoveredIDs))
-		}
-	}
-	for _, pv := range views.portrait {
-		if pv == nil {
+		res := exitline.ReadingFromEntriesResolved(effSrc, e.ID, []*entry.Entry{e}, settle.ClaimsContext{})
+		if exp, notYet := settle.ClaimsAllExpired(res.Reading, res.Corrections, asOfDay); exp || notYet {
+			acc.record(string(settle.HideExpired), e.ID)
 			continue
 		}
-		for _, cl := range pv.Claims {
-			if id := strings.TrimSpace(cl.ID); id != "" {
-				check(id, backingEntriesOf(st, cl.EvidenceIDs))
-			}
+		w := memsrcFoldForWire(effSrc, e.ID, res.Reading, res.Corrections, asOfDay, false)
+		var hasPartial bool
+		var partialReason string
+		if !w.NoSend {
+			hasPartial, partialReason = settle.ReadingHasUserPartialExclusion(res.Reading, res.Corrections, asOfDay)
 		}
+		acc.RecordEntry(e, res.Reading, res.Corrections, w, false, hasPartial, partialReason)
 	}
-	sort.Strings(ids)
-	if len(byReason) == 0 {
-		byReason = nil
-	}
-	return total, byReason, ids
+	return acc.FinishExtras(extras)
 }
 
 // AuditSynthesisDrops evaluates profile summaries and portrait views through
@@ -1036,9 +2394,11 @@ func AuditSynthesisDrops(st *store.State, sum *profile.Summary, extras []Extra, 
 	if st == nil || src == nil || !src.Active() {
 		return audit
 	}
+	effSrc, cleanup := withScopedReadCaches(st, src)
+	defer cleanup()
 	tombstones := collectRejectedLineages(extras)
-	_ = profileItems(st, sum, extras, tombstones, asOfDay, src, &audit)
+	_ = profileItems(st, sum, extras, tombstones, asOfDay, effSrc, &audit)
 	views := collectV05Views(extras)
-	_ = portraitPoolItemsWithAudit(st, views.portrait, nil, nil, false, exitline.Options{}, asOfDay, nil, src, false, &audit)
+	_ = portraitPoolItemsWithAudit(st, views.portrait, nil, nil, false, exitline.Options{}, asOfDay, nil, effSrc, false, &audit)
 	return audit
 }

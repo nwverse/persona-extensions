@@ -438,6 +438,7 @@ func hashLongTailPersonCards(st *store.State, day, lang string) string {
 		Switches:      st.Switches,
 		Rhythm:        st.Rhythm,
 		QuoteOf:       st.QuoteOf,
+		QuoteHint:     st.QuoteHintLookup(),
 		Today:         day,
 		ColdForPerson: st.ColdEntriesForPerson,
 		ColdEntryByID: st.ColdEntryByID,

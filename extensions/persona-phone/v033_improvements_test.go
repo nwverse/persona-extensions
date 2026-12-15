@@ -52,8 +52,8 @@ func TestV033ManifestConciseAndPreferredModels(t *testing.T) {
 	if err := json.Unmarshal(manifest, &parsed); err != nil {
 		t.Fatalf("parse manifest: %v", err)
 	}
-	if parsed.Version != "0.4.6" {
-		t.Fatalf("expected version 0.4.6, got %s", parsed.Version)
+	if parsed.Version != "0.4.9" {
+		t.Fatalf("expected version 0.4.9, got %s", parsed.Version)
 	}
 	if n := utf8.RuneCountInString(parsed.Description); n > 100 {
 		t.Fatalf("description should be concise (<=100 runes), got %d: %s", n, parsed.Description)
@@ -85,8 +85,8 @@ func TestV033NormalizeActionParamsRefAndEditableFallback(t *testing.T) {
 		t.Fatalf("expected @e1, got %v", p1["ref"])
 	}
 	p2 := normalizeActionParams("input_text", map[string]any{"ref": "e2", "text": "55501000"}, obs)
-	if p2["ref"] != "@e3" {
-		t.Fatalf("expected editable fallback @e3, got %v", p2["ref"])
+	if p2["ref"] != "@e2" {
+		t.Fatalf("expected named ref @e2, got %v", p2["ref"])
 	}
 	p3 := normalizeActionParams("input_text", map[string]any{"text": "55501000"}, obs)
 	if p3["ref"] != "@e3" {
@@ -290,16 +290,16 @@ func TestFillVerificationCodeKeepsANamedFieldThatCannotTakeText(t *testing.T) {
 	if fill["ref"] != "@e2" {
 		t.Fatalf("fill_verification_code must keep the named field, got %v", fill["ref"])
 	}
-	// Without a named field, or for ordinary text, the only editable field is still used.
+	// Only an unnamed verification fill may infer the sole editable field.
 	if got := normalizeActionParams("fill_verification_code", map[string]any{}, obs); got["ref"] != "@e1" {
 		t.Fatalf("expected the only editable field without a ref, got %v", got["ref"])
 	}
-	if got := normalizeActionParams("input_text", map[string]any{"ref": "@e2", "text": "hello"}, obs); got["ref"] != "@e1" {
-		t.Fatalf("expected input_text to keep its editable fallback, got %v", got["ref"])
+	if got := normalizeActionParams("input_text", map[string]any{"ref": "@e2", "text": "hello"}, obs); got["ref"] != "@e2" {
+		t.Fatalf("expected input_text to keep the named field, got %v", got["ref"])
 	}
-	// A focused editable field still wins, as before.
+	// Even a focused field cannot replace a named target.
 	obs.Elements[0].Focused = true
-	if got := normalizeActionParams("fill_verification_code", map[string]any{"ref": "@e2"}, obs); got["ref"] != "@e1" {
-		t.Fatalf("expected the focused field, got %v", got["ref"])
+	if got := normalizeActionParams("fill_verification_code", map[string]any{"ref": "@e2"}, obs); got["ref"] != "@e2" {
+		t.Fatalf("expected the named field, got %v", got["ref"])
 	}
 }

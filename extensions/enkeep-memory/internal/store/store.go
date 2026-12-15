@@ -338,13 +338,16 @@ type RerunBase struct {
 	Usable []string `json:"usable"`
 }
 
-// Usage is tokens by day and step.
+// Usage is tokens by day and step. In includes cache reads and writes for backwards-compatible totals; the
+// cache fields separate those portions for hit-rate observation.
 type Usage struct {
-	Day   string `json:"day"`
-	Step  string `json:"step"`
-	In    int    `json:"in"`
-	Out   int    `json:"out"`
-	Calls int    `json:"calls"`
+	Day        string `json:"day"`
+	Step       string `json:"step"`
+	In         int    `json:"in"`
+	Out        int    `json:"out"`
+	Calls      int    `json:"calls"`
+	CacheRead  int    `json:"cache_read,omitempty"`
+	CacheWrite int    `json:"cache_write,omitempty"`
 }
 
 // State is everything.
@@ -461,6 +464,12 @@ type State struct {
 	ForgetEpoch             uint64            `json:"forget_epoch,omitempty"`
 	ForgottenSources        map[string]uint64 `json:"forgotten_sources,omitempty"`
 	AuthoritativeReadEpochs map[string]uint64 `json:"authoritative_read_epochs,omitempty"`
+	// Independent migration/cache versions (never bump State.Version):
+	// SessionBackfillVersion tracks historical SeenSessions backfill passes;
+	// ProvenanceCacheVersion tracks one-shot recomputation of
+	// Entry.ObservedUserWeeks, Entry.ObservedSceneTypes, and MemberSummary.
+	SessionBackfillVersion int `json:"session_backfill_version,omitempty"`
+	ProvenanceCacheVersion int `json:"provenance_cache_version,omitempty"`
 
 	// quotes resolves externalized entry.Evidence.QuoteRef on demand from quotes-v3.jsonl (never serialized).
 	quotes *QuoteSidecar
@@ -475,6 +484,17 @@ type State struct {
 	// They are never serialized and never affect returned entries.
 	ColdLookupHook func(id string) `json:"-"`
 	ColdScanHook   func()          `json:"-"`
+
+	// readOnlyProjection is set on immutable CoW snapshots returned by Store.ReadProjection.
+	readOnlyProjection bool
+	// typeRenames lazily caches per-facet TypeDef rename maps on this State
+	// instance (pointer keeps State value-copyable; GC'd with State).
+	typeRenames *typeRenameCache
+}
+
+// IsProjection reports whether s is an immutable CoW snapshot returned by Store.ReadProjection.
+func (s *State) IsProjection() bool {
+	return s != nil && s.readOnlyProjection
 }
 
 // AttachQuoteSidecar attaches a read-only QuoteSidecar at path to s (used by offline loaders so QuoteOf resolves
@@ -561,6 +581,11 @@ type SeenSession struct {
 	ItemsRead    int                `json:"items_read,omitempty"`
 	Truncated    bool               `json:"truncated,omitempty"`
 	EmptyReason  string             `json:"empty_reason,omitempty"`
+	// Session provenance metadata (all optional/omitempty for backward JSON compatibility).
+	Cwd                string `json:"cwd,omitempty"`
+	FirstMsgOrigin     string `json:"first_msg_origin,omitempty"`     // "user" | "notice" | ""
+	FirstMsgRelay      string `json:"first_msg_relay,omitempty"`      // "persona_strong" | "persona_weak" | ""
+	SessionClassReason string `json:"session_class_reason,omitempty"` // sticky_by / classification reason code
 }
 
 // HasReadIssue reports whether this session recorded a read error, page truncation, or an empty-content read
@@ -661,15 +686,16 @@ type Store struct {
 	// Cold tier (coldtier.go, streaming_cold.go): the committed generation, whether it is loaded into S, the passes
 	// holding it, the sidecar keep hook, the last re-tiering error and report, and dirty hot ids mutated while cold
 	// stayed unloaded.
-	cold       *segColdStore
-	coldLoaded bool
-	coldRefs   int
-	coldKeep   ColdKeepFunc
-	coldErr    error
-	coldStart  bool
-	coldSaving bool
-	coldDirty  map[string]bool
-	lastRetier *ColdRetierReport
+	cold                    *segColdStore
+	coldLoaded              bool
+	coldRefs                int
+	coldKeep                ColdKeepFunc
+	coldErr                 error
+	coldStart               bool
+	coldSaving              bool
+	coldDirty               map[string]bool
+	skipColdClaimsReconcile bool
+	lastRetier              *ColdRetierReport
 
 	// ColdRetierHook runs inside retierLocked and retierStreamingLocked right before writing
 	// cold segments so tests can observe or pause cold-tier re-tiering deterministically.
@@ -847,6 +873,9 @@ func (s *State) init(now time.Time) {
 	if s.Types == nil {
 		s.Types = map[entry.Facet][]entry.TypeDef{}
 	}
+	if s.typeRenames == nil {
+		s.typeRenames = newTypeRenameCache()
+	}
 	if s.Contacts == nil {
 		s.Contacts = map[string]*entry.Contact{}
 	}
@@ -992,6 +1021,7 @@ func (s *Store) SaveHotStateOnly() (bool, error) {
 // If the process crashes between step 4 and step 5, re-processing those daily units on restart is
 // idempotent because items, entries, digests, ledger sightings, and per-key rejections deduplicate.
 func (s *Store) saveStateFileLocked() error {
+	s.reconcileDirtyColdClaimsLocked()
 	if err := s.FlushEvents(); err != nil {
 		return err
 	}
@@ -1315,15 +1345,23 @@ func writeJSONAtomic(path string, v any) error {
 
 // Record keeps token usage by day and step (model.Usage). It takes no lock: runs hold the store's.
 func (s *Store) Record(day, step string, in, out int) {
+	s.RecordCache(day, step, in, out, 0, 0)
+}
+
+// RecordCache keeps token usage and its cache portions by day and step (model.CacheUsage).
+func (s *Store) RecordCache(day, step string, in, out, cacheRead, cacheWrite int) {
 	for _, u := range s.S.Usage {
 		if u.Day == day && u.Step == step {
 			u.In += in
 			u.Out += out
+			u.CacheRead += cacheRead
+			u.CacheWrite += cacheWrite
 			u.Calls++
 			return
 		}
 	}
-	s.S.Usage = append(s.S.Usage, &Usage{Day: day, Step: step, In: in, Out: out, Calls: 1})
+	s.S.Usage = append(s.S.Usage, &Usage{Day: day, Step: step, In: in, Out: out, Calls: 1,
+		CacheRead: cacheRead, CacheWrite: cacheWrite})
 }
 
 // ItemsBy returns items in a stable order (by last seen, newest first).

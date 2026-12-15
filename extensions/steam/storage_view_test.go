@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/cache"
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/collection"
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/workspace"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -103,6 +106,7 @@ func TestStorageViewBilingualBreakdownAndClearFlow(t *testing.T) {
 				"Inbox alert state",
 				"Price & playtime history",
 				"Saved game topics",
+				"Game collections", "Player preferences", "Living guides & Wiki", "Collaboration references",
 			},
 			cacheTitles: []string{
 				"Covers & avatars",
@@ -133,6 +137,7 @@ func TestStorageViewBilingualBreakdownAndClearFlow(t *testing.T) {
 				"收件箱提醒状态",
 				"价格与游玩历史",
 				"游戏专题",
+				"游戏清单", "玩家偏好", "活攻略与 Wiki", "协作引用",
 			},
 			cacheTitles: []string{
 				"封面与头像图片",
@@ -176,14 +181,25 @@ func TestStorageViewBilingualBreakdownAndClearFlow(t *testing.T) {
 				}
 			}
 
-			// Populate rebuildable disk caches across groups.
-			epoch := a.cache.disk.generation()
-			a.cache.disk.write("profile.json", epoch, bytes.Repeat([]byte("a"), 2048))
-			a.cache.disk.write("wishlist.json", epoch, bytes.Repeat([]byte("w"), 3072))
-			a.cache.disk.write(keyedCacheName("news", "k1"), epoch, bytes.Repeat([]byte("n"), 1536))
-			a.cache.disk.write(keyedCacheName("store_highlights", "US/english"), epoch, bytes.Repeat([]byte("s"), 4096))
-			a.cache.disk.write(imageCacheDir+"/cover1", epoch, bytes.Repeat([]byte("i"), 8192))
-			a.cache.disk.write(artworkFile, epoch, []byte(`[{"app_id":100}]`))
+			owner, target := collectionRef(t, fixtureID, "keep")
+			store := newCollectionStore(dir)
+			createCollection(t, store, target)
+			createGuideFixture(t, NewGuideStore(dir), owner)
+			_, _, err := store.applyGlobal(owner, target, workspace.Edit[collection.RuleChange]{RequestID: "like", Operation: collection.RuleChange{Rule: collection.Like, Tag: "RPG"}}, collectionOwner)
+			requireStoreOK(t, err)
+			intent, err := a.refs.issue(target, "summary", now())
+			requireStoreOK(t, err)
+			_, err = workspaceRPC(t, a, "actions.describe", wire.WorkspaceApplyRequest{Scope: intent.Scope, ObjectRef: intent.ObjectRef, RequestID: "pending", BaseRevision: 1, ApprovalSummary: "Add a game",
+				Operations: []wire.WorkspaceChange{{Op: "add_entry", EntryID: "game_42", Text: "Local co-op"}}})
+			requireStoreOK(t, err)
+
+			epoch := a.cache.disk.Generation()
+			a.cache.disk.Write("profile.json", epoch, bytes.Repeat([]byte("a"), 2048))
+			a.cache.disk.Write("wishlist.json", epoch, bytes.Repeat([]byte("w"), 3072))
+			a.cache.disk.Write(cache.KeyedName("news", "k1"), epoch, bytes.Repeat([]byte("n"), 1536))
+			a.cache.disk.Write(cache.KeyedName("store_highlights", "US/english"), epoch, bytes.Repeat([]byte("s"), 4096))
+			a.cache.disk.Write(imageCacheDir+"/cover1", epoch, bytes.Repeat([]byte("i"), 8192))
+			a.cache.disk.Write(artworkFile, epoch, []byte(`[{"app_id":100}]`))
 
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			overview := viewAnswer(t, h, nav)
@@ -193,7 +209,7 @@ func TestStorageViewBilingualBreakdownAndClearFlow(t *testing.T) {
 			}
 
 			essentialBefore := map[string][]byte{}
-			for _, name := range []string{"backlog.json", "wishlist-targets.json", "events.json", "prices.json", topicSnapshotName + ".json"} {
+			for _, name := range []string{"backlog.json", "wishlist-targets.json", "events.json", "prices.json", topicSnapshotName + ".json", "collections.json", "preferences.json", "guides-v2.json", "workspace-refs.json", "workspace-proposals.json"} {
 				raw, err := os.ReadFile(filepath.Join(dir, storeDirectory, name))
 				if err != nil {
 					t.Fatalf("read essential file %s: %v", name, err)
@@ -245,10 +261,9 @@ func TestStorageViewBilingualBreakdownAndClearFlow(t *testing.T) {
 				t.Fatal("storage view missing Clear cache, Adjust cache limit, or Back button")
 			}
 
-			// Verify deterministic Essential Data rows (5 groups).
 			essItems := storageView.Sections[1].Items
-			if len(essItems) != 5 {
-				t.Fatalf("essential section rows = %d, want 5", len(essItems))
+			if len(essItems) != len(tc.essentialTitles) {
+				t.Fatalf("essential section rows = %d, want %d", len(essItems), len(tc.essentialTitles))
 			}
 			for i, wantTitle := range tc.essentialTitles {
 				if essItems[i].Title != wantTitle {

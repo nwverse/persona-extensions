@@ -18,6 +18,23 @@ func internStr(s string) string {
 	return unique.Make(s).Value()
 }
 
+// stringPool is a short-lived, load-time-only string deduplication map
+// discarded as soon as decoding or InternStrings finishes. It deduplicates
+// repeated ColdClaimMember and member-ID strings without adding permanent
+// weak-pointer/hash-trie metadata to Go's global unique table.
+type stringPool map[string]string
+
+func (p stringPool) intern(s string) string {
+	if s == "" {
+		return ""
+	}
+	if existing, ok := p[s]; ok {
+		return existing
+	}
+	p[s] = s
+	return s
+}
+
 // compactSlice shrinks oversized slice backing arrays left by json.Decoder 2x growth and clips capacity to length.
 // For omitempty slices, empty slices collapse to nil so no backing memory is retained.
 func compactSlice[S ~[]E, E any](s S) S {
@@ -135,6 +152,18 @@ func (s *State) InternStrings() {
 		p.Evidence = internStoreEvidence(p.Evidence)
 	}
 	s.Applied = compactNonNilSlice(s.Applied)
+	for _, ap := range s.Applied {
+		if ap == nil {
+			continue
+		}
+		ap.Run = internStr(ap.Run)
+		ap.Kind = internStr(ap.Kind)
+		ap.Entity = internStr(ap.Entity)
+		ap.Before = compactNonNilSlice(ap.Before)
+		ap.After = compactNonNilSlice(ap.After)
+		ap.Update = compactNonNilSlice(ap.Update)
+		ap.Free = compactSlice(ap.Free)
+	}
 	s.Runs = compactNonNilSlice(s.Runs)
 	for _, r := range s.Runs {
 		if r == nil {
@@ -182,8 +211,9 @@ func (s *State) InternStrings() {
 		s.Types[f] = compactSlice(defs)
 	}
 
+	coldPool := make(stringPool, 1024)
 	for _, e := range s.Entries {
-		InternEntry(e)
+		internEntryWithPool(e, coldPool)
 	}
 
 	for _, ct := range s.Contacts {
@@ -256,6 +286,125 @@ func (s *State) InternStrings() {
 		g.Merges = compactNonNilSlice(g.Merges)
 	}
 
+	for _, d := range s.Done {
+		internDone(d)
+	}
+	for _, tg := range s.Triage {
+		if tg == nil {
+			continue
+		}
+		tg.Chat = internStr(tg.Chat)
+		tg.Admit = internStr(tg.Admit)
+		tg.Category = internStr(tg.Category)
+	}
+	for k, v := range s.Samples {
+		s.Samples[k] = compactNonNilSlice(v)
+	}
+	for _, hr := range s.SessionHistory {
+		if hr == nil {
+			continue
+		}
+		hr.Gaps = compactSlice(hr.Gaps)
+		for i := range hr.Gaps {
+			hr.Gaps[i].Machine = internStr(hr.Gaps[i].Machine)
+			hr.Gaps[i].Source = internStr(hr.Gaps[i].Source)
+			hr.Gaps[i].Runtime = internStr(hr.Gaps[i].Runtime)
+			hr.Gaps[i].Reason = internStr(hr.Gaps[i].Reason)
+		}
+	}
+	for _, ss := range s.SeenSessions {
+		if ss == nil {
+			continue
+		}
+		ss.Agent = internStr(ss.Agent)
+		ss.Project = internStr(ss.Project)
+		ss.First = internStr(ss.First)
+		ss.Last = internStr(ss.Last)
+		ss.SessionClass = entry.SessionClass(internStr(string(ss.SessionClass)))
+		ss.EmptyReason = internStr(ss.EmptyReason)
+		ss.Cwd = internStr(ss.Cwd)
+		ss.FirstMsgOrigin = internStr(ss.FirstMsgOrigin)
+		ss.FirstMsgRelay = internStr(ss.FirstMsgRelay)
+		ss.SessionClassReason = internStr(ss.SessionClassReason)
+	}
+	for _, j := range s.Judgements {
+		if j == nil {
+			continue
+		}
+		j.Dimension = internStr(j.Dimension)
+		j.Confidence = internStr(j.Confidence)
+		j.Chat = internStr(j.Chat)
+		j.Day = internStr(j.Day)
+		j.Pattern = internStr(j.Pattern)
+		j.Counter = internStr(j.Counter)
+		j.Filed = internStr(j.Filed)
+		j.Prompt = internStr(j.Prompt)
+		j.Ruleset = internStr(j.Ruleset)
+		j.Evidence = internStoreEvidence(j.Evidence)
+		j.Flags = compactSlice(j.Flags)
+		for i := range j.Flags {
+			j.Flags[i] = internStr(j.Flags[i])
+		}
+	}
+	for _, r := range s.Rules {
+		if r == nil {
+			continue
+		}
+		r.Scope = internStr(r.Scope)
+		r.Status = internStr(r.Status)
+		r.FirstSeen = internStr(r.FirstSeen)
+		r.LastSeen = internStr(r.LastSeen)
+		r.Evidence = internStoreEvidence(r.Evidence)
+		r.Days = compactNonNilSlice(r.Days)
+		for i := range r.Days {
+			r.Days[i] = internStr(r.Days[i])
+		}
+		r.Flags = compactSlice(r.Flags)
+		for i := range r.Flags {
+			r.Flags[i] = internStr(r.Flags[i])
+		}
+	}
+	for _, p := range s.Patterns {
+		if p == nil {
+			continue
+		}
+		p.Dimension = internStr(p.Dimension)
+		p.Status = internStr(p.Status)
+		p.Trait = internStr(p.Trait)
+		p.FirstSeen = internStr(p.FirstSeen)
+		p.LastSeen = internStr(p.LastSeen)
+		p.Members = compactSlice(p.Members)
+		p.Days = compactSlice(p.Days)
+		for i := range p.Days {
+			p.Days[i] = internStr(p.Days[i])
+		}
+		p.Weeks = compactSlice(p.Weeks)
+		for i := range p.Weeks {
+			p.Weeks[i] = internStr(p.Weeks[i])
+		}
+		p.Chats = compactSlice(p.Chats)
+		for i := range p.Chats {
+			p.Chats[i] = internStr(p.Chats[i])
+		}
+		p.Counters = compactSlice(p.Counters)
+		p.Prior = compactSlice(p.Prior)
+		for i := range p.Prior {
+			p.Prior[i].Chat = internStr(p.Prior[i].Chat)
+			p.Prior[i].Day = internStr(p.Prior[i].Day)
+			p.Prior[i].Speaker = internStr(p.Prior[i].Speaker)
+			p.Prior[i].Role = internStr(p.Prior[i].Role)
+		}
+	}
+	for _, tr := range s.Traits {
+		if tr == nil {
+			continue
+		}
+		tr.Status = internStr(tr.Status)
+		tr.FirstSeen = internStr(tr.FirstSeen)
+		tr.LastSeen = internStr(tr.LastSeen)
+		tr.Patterns = compactSlice(tr.Patterns)
+		tr.Open = compactSlice(tr.Open)
+	}
 	for _, d := range s.Digests {
 		internDigest(d)
 	}
@@ -279,6 +428,10 @@ func (s *Store) PublishedGen() uint64 {
 func (s *Store) ReadProjection(now time.Time) *State {
 	s.publishedGen++
 	out := s.S.ReadProjection(now)
+	out.readOnlyProjection = true
+	if out.Graph != nil {
+		out.Graph.SealSnapshot()
+	}
 	// When v3 Items live in items-v3.json sidecar, never pin transiently loaded Items into Live.snap.
 	if s.HasItemsSidecar() {
 		out.Items = map[string]*Item{}
@@ -332,6 +485,7 @@ func (s *Store) MutateGraph() *Graph {
 	if s.S.Graph == nil {
 		s.S.Graph = &Graph{}
 		s.S.Graph.init()
+		s.S.Graph.BumpRev()
 		if s.publishedGen > 0 {
 			s.graphGen = s.publishedGen + 1
 		}
@@ -339,9 +493,11 @@ func (s *Store) MutateGraph() *Graph {
 	}
 	if s.publishedGen == 0 || s.graphGen > s.publishedGen {
 		s.S.Graph.init()
+		s.S.Graph.BumpRev()
 		return s.S.Graph
 	}
 	s.S.Graph = cloneGraph(s.S.Graph)
+	s.S.Graph.BumpRev()
 	s.graphGen = s.publishedGen + 1
 	return s.S.Graph
 }
@@ -468,6 +624,8 @@ func (s *State) ReadProjection(now time.Time) *State {
 		ForgetEpoch:             s.ForgetEpoch,
 		ForgottenSources:        maps.Clone(s.ForgottenSources),
 		AuthoritativeReadEpochs: maps.Clone(s.AuthoritativeReadEpochs),
+		SessionBackfillVersion:  s.SessionBackfillVersion,
+		ProvenanceCacheVersion:  s.ProvenanceCacheVersion,
 		Readings:                slices.Clone(s.Readings),
 		Exits:                   CloneExits(s.Exits),
 		Contacts:                s.Contacts,
@@ -810,6 +968,10 @@ func internDigest(d *Digest) {
 // InternStrings applies to every entry at load time; the streaming decode applies it to each entry as it is read),
 // for entries loaded on demand from the cold tier too.
 func InternEntry(e *entry.Entry) {
+	internEntryWithPool(e, nil)
+}
+
+func internEntryWithPool(e *entry.Entry, coldPool stringPool) {
 	if e == nil {
 		return
 	}
@@ -895,6 +1057,11 @@ func InternEntry(e *entry.Entry) {
 		e.ObservedUserWeeks[i] = internStr(e.ObservedUserWeeks[i])
 	}
 	e.Members = compactSlice(e.Members)
+	if coldPool != nil {
+		for i := range e.Members {
+			e.Members[i] = coldPool.intern(e.Members[i])
+		}
+	}
 	e.Counters = compactSlice(e.Counters)
 	e.Situations = compactSlice(e.Situations)
 	for i := range e.Situations {
@@ -905,7 +1072,7 @@ func InternEntry(e *entry.Entry) {
 		e.Verdicts[i].Mark = internStr(e.Verdicts[i].Mark)
 		e.Verdicts[i].By = internStr(e.Verdicts[i].By)
 	}
-	internMemberSummary(e.MemberSummary)
+	internMemberSummaryWithPool(e.MemberSummary, coldPool)
 	internClaims(e.Claims)
 }
 

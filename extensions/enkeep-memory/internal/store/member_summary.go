@@ -64,7 +64,7 @@ func (s *Store) materializeMemberSummariesLocked(hot map[string]bool) {
 		if e == nil {
 			continue
 		}
-		if !hasColdMemberOrCounterWith(lookup, hot, e) {
+		if !hasColdMemberOrCounterWith(lookup, hot, e) && !containerNeedsColdClaimsSummary(e, hot, st.Entries) {
 			if e.MemberSummary != nil {
 				s.MutateEntry(id).MemberSummary = nil
 			}
@@ -248,6 +248,15 @@ func buildEntryMemberSummaryWith(st *State, hot map[string]bool, e *entry.Entry,
 		ms.Ledger = buildLedgerMemberSummary(st, hot, e, lookup)
 	}
 
+	// 7. Cold-member applicability claims projection (up to ColdClaimsMaxDepth).
+	// Always stamp ColdClaimsVersion when root is a container with any non-hot
+	// direct member or hot dead merge chain leaving hot, so online readers
+	// distinguish a computed-empty container from an uncomputed legacy snapshot.
+	if containerNeedsColdClaimsSummary(e, hot, st.Entries) {
+		ms.ColdClaimsVersion = entry.ColdClaimsSummaryVersion
+		ms.ColdClaims = buildColdClaimsForContainer(e, hot, lookup)
+	}
+
 	return ms
 }
 
@@ -414,11 +423,11 @@ func buildPortraitMemberQuotes(st *State, hot map[string]bool, root *entry.Entry
 				continue
 			}
 			tier := -1
+			hint := st.QuoteHint(ev.Ref)
 			switch {
-			case entry.IsNonS6UserQuoteEvidence(ev):
+			case entry.IsOwnerQuote(ev, hint, entry.ProfileDefault):
 				tier = 0
-			case !ev.Reported && ev.Source != entry.SrcMemory &&
-				ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled &&
+			case !entry.IsExcludedOwnerQuoteAllowSeed(ev, hint, entry.ProfileDefault) &&
 				(ev.Authority == entry.AuthUserConfirmedSeed || ev.Who == entry.WhoSelf || e.Origin == entry.SelfReport):
 				tier = 1
 			default:
@@ -716,7 +725,7 @@ func buildPeopleMemberSummary(st *State, e *entry.Entry, merges []entry.PersonMe
 		if strings.TrimSpace(st.QuoteOf(ev)) == "" {
 			continue
 		}
-		if part == entry.PartUserEval && ev.Who != entry.WhoSelf {
+		if part == entry.PartUserEval && (ev.Who != entry.WhoSelf || entry.IsExcludedOwnerQuoteAllowSeed(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault)) {
 			continue
 		}
 		cp := ev
@@ -735,17 +744,10 @@ func buildPeopleMemberSummary(st *State, e *entry.Entry, merges []entry.PersonMe
 // --- 5. Overview summary mirroring overview.evidenceOf / contractHard / countCorrectionsInRange ---
 
 func summaryOverviewUserQuote(st *State, ev entry.Evidence) bool {
-	if strings.TrimSpace(st.QuoteOf(ev)) == "" || ev.Reported {
+	if strings.TrimSpace(st.QuoteOf(ev)) == "" {
 		return false
 	}
-	if ev.Who != "" && ev.Who != entry.WhoSelf {
-		return false
-	}
-	switch ev.Role {
-	case "assistant", "agent_draft", "bot":
-		return false
-	}
-	return true
+	return !entry.IsExcludedOwnerQuoteAllowSeed(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault)
 }
 
 func summarySourceGroup(code string) string {
@@ -846,7 +848,7 @@ func buildOverviewMemberSummary(st *State, hot map[string]bool, root *entry.Entr
 					strings.EqualFold(x.Type, "correction")
 				if isCorrHard {
 					for _, ev := range x.Evidence {
-						if ev.Day == "" || ev.Who != entry.WhoSelf || ev.Reported {
+						if ev.Day == "" || ev.Who != entry.WhoSelf || entry.IsExcludedOwnerQuoteAllowSeed(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 							continue
 						}
 						corrDays[ev.Day] = true
@@ -860,11 +862,7 @@ func buildOverviewMemberSummary(st *State, hot map[string]bool, root *entry.Entr
 				(strings.EqualFold(x.Type, "correction") || entry.FastHotDay(x) != "")
 			if isCorrViol {
 				for _, ev := range x.Evidence {
-					if ev.Day == "" || ev.Reported || (ev.Who != "" && ev.Who != entry.WhoSelf) {
-						continue
-					}
-					switch ev.Role {
-					case "assistant", "agent_draft", "bot":
+					if ev.Day == "" || entry.IsExcludedOwnerQuoteAllowSeed(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 						continue
 					}
 					corrRefs[ev.Ref+"@"+ev.Day] = true
@@ -962,7 +960,7 @@ func buildLedgerMemberSummary(st *State, hot map[string]bool, root *entry.Entry,
 				(strings.EqualFold(m.Type, "correction") || entry.FastHotDay(m) != "")
 			seenLeafKey := map[string]bool{}
 			for _, ev := range m.Evidence {
-				if !entry.IsNonS6UserQuoteEvidence(ev) {
+				if !entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 					continue
 				}
 				d := summaryDayPrefix(ev.Day)
@@ -980,7 +978,7 @@ func buildLedgerMemberSummary(st *State, hot map[string]bool, root *entry.Entry,
 					Day:       d,
 					Ref:       ref,
 					LeafID:    m.ID,
-					SceneType: entry.SceneTypeOfEvidence(ev),
+					SceneType: entry.SceneTypeOfEvidenceWithHint(ev, st.QuoteHint(ev.Ref)),
 					Domain:    m.Domain,
 					Workspace: strings.TrimSpace(ev.Workspace),
 					QuoteRef:  ev.QuoteRef,
@@ -1071,7 +1069,7 @@ func buildAbstractHydrateSummary(st *State, hot map[string]bool, root *entry.Ent
 				days[dp] = true
 				dayPairs[m.ID+"|"+dp] = true
 			}
-			if entry.IsNonS6UserQuoteEvidence(ev) {
+			if entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				nonS6Quotes++
 				if w := entry.ISOWeekOfDay(ev.Day); w != "" {
 					weeks[w] = true
@@ -1087,17 +1085,18 @@ func buildAbstractHydrateSummary(st *State, hot map[string]bool, root *entry.Ent
 					highStart = true
 				}
 			}
-			if sc := entry.SceneTypeOfEvidence(ev); sc != "" {
+			hint := st.QuoteHint(ev.Ref)
+			if sc := entry.SceneTypeOfEvidenceWithHint(ev, hint); sc != "" {
 				scenes[sc] = true
 			}
 			ws := strings.TrimSpace(ev.Workspace)
 			if ws != "" && ev.Source != entry.SrcMemory && !ev.Reported &&
-				ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled {
+				!entry.IsAutomatedOwnerQuote(ev, hint, entry.ProfileDefault) {
 				workspaces[ws] = true
 			}
 			if (m.Domain == entry.Work || m.Domain == entry.Life) &&
 				!ev.Reported && ev.Source != entry.SrcMemory &&
-				ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled {
+				!entry.IsAutomatedOwnerQuote(ev, hint, entry.ProfileDefault) {
 				d := summaryDayPrefix(ev.Day)
 				ref := strings.TrimSpace(ev.Ref)
 				nq := norm.Q(st.QuoteOf(ev))
@@ -1172,6 +1171,10 @@ func mapKeysSorted(m map[string]bool) []string {
 }
 
 func internMemberSummary(ms *entry.MemberSummary) {
+	internMemberSummaryWithPool(ms, nil)
+}
+
+func internMemberSummaryWithPool(ms *entry.MemberSummary, coldPool stringPool) {
 	if ms == nil {
 		return
 	}
@@ -1272,5 +1275,12 @@ func internMemberSummary(ms *entry.MemberSummary) {
 				h.DomainEvents[i].Domain = internStr(h.DomainEvents[i].Domain)
 			}
 		}
+	}
+	if len(ms.ColdClaims) > 0 {
+		pool := coldPool
+		if pool == nil {
+			pool = make(stringPool, 16)
+		}
+		ms.ColdClaims = internColdClaimsWith(ms.ColdClaims, pool.intern)
 	}
 }

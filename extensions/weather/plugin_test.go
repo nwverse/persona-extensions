@@ -41,12 +41,13 @@ func TestManifestMatchesTheCode(t *testing.T) {
 				ID                  string
 				Capabilities, Hosts []string
 			}
-			UI []struct{ ID, Placement, Icon string }
+			UI []wire.UIItem
 		}
 		Configuration struct {
 			Properties map[string]json.RawMessage
 		}
 		Permissions struct{ Network []string }
+		Secrets     []json.RawMessage
 	}
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
@@ -63,9 +64,21 @@ func TestManifestMatchesTheCode(t *testing.T) {
 			t.Fatalf("host %q not in hosts %v or network %v", host, m.Contributes.Connectors[0].Hosts, m.Permissions.Network)
 		}
 	}
-	if u := m.Contributes.UI; len(u) != 2 || u[0].ID != navUI || u[0].Placement != wire.PlacementNavPage || u[0].Icon != "gauge" ||
-		u[1].ID != pageUI || u[1].Placement != wire.PlacementPluginPage {
+	if u := m.Contributes.UI; len(u) != 3 ||
+		u[0].ID != navUI || u[0].Placement != wire.PlacementNavPage || u[0].Icon != "gauge" ||
+		u[1].ID != pageUI || u[1].Placement != wire.PlacementPluginPage ||
+		u[2].ID != studioUI || u[2].Placement != wire.PlacementExtensionPage || u[2].FallbackUI != pageUI || len(u[2].Clients) != 0 {
 		t.Fatalf("ui %+v", u)
+	}
+	bundle := m.Contributes.UI[2].WebBundle
+	if bundle == nil || bundle.Tier != wire.WebBundleTierPrivileged || bundle.Entry != "index.html" ||
+		!slices.Equal(bundle.AllowedQueries, []string{studioQuerySnapshot}) ||
+		!slices.Equal(bundle.AllowedActions, []string{studioActionRefresh}) ||
+		len(bundle.ActionMetadata) != 0 || len(bundle.Files) == 0 {
+		t.Fatalf("studio web_bundle %+v", bundle)
+	}
+	if len(m.Secrets) != 0 {
+		t.Fatalf("weather must remain low-sensitivity without secrets, got %d", len(m.Secrets))
 	}
 	for _, p := range []string{"linux-amd64", "linux-arm64", "darwin-arm64", "darwin-amd64"} {
 		if m.Runtime.Command[p] != "bin/weather-"+p {

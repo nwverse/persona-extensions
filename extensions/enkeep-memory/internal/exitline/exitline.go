@@ -17,11 +17,17 @@
 package exitline
 
 import (
+	"crypto/sha256"
+	"hash"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"unicode"
 	"unicode/utf8"
+	"weak"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
@@ -198,6 +204,14 @@ type Options struct {
 	KeepHidden bool
 	// NoMergeSameBody disables grouping items with identical normalized bodies.
 	NoMergeSameBody bool
+	// ReadCache optionally supplies a pass-scoped ClaimsReadCache so
+	// session-agnostic formatting reuses cached FoldForWire results. Callers
+	// must only attach a short-lived cache scoped to one immutable pass.
+	ReadCache *ClaimsReadCache
+	// FoldForWire optionally overrides session-agnostic folding (used only when
+	// Session == nil). When nil, ReadCache.FoldForWire (if ReadCache != nil and
+	// item ID is non-empty) or settle.FoldForWire is used.
+	FoldForWire func(id string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, now string, hubReincluded bool) settle.WireApplicability
 }
 
 // LineResult is the rendered line and audit metadata for one emitted or dropped item/group.
@@ -338,6 +352,1326 @@ type SideBySidePair struct {
 	Note string
 }
 
+// DefaultClaimsReadCacheMaxEntries bounds pass-scoped reading and fold caches
+// so long read passes over large states stay bounded in memory.
+const (
+	DefaultClaimsReadCacheMaxEntries      = 1024
+	defaultClaimsReadCacheMaxReadingBytes = 4 << 20
+	defaultClaimsReadCacheMaxFoldBytes    = 1 << 20
+	defaultClaimsReadCacheMaxMemberBytes  = 3 << 19 // 1.5 MiB
+	// DefaultClaimsReadCacheMaxBytes is the combined cap for container-mode
+	// reading LRU (4 MiB) + fold LRU (1 MiB) + member leaf cache (1.5 MiB).
+	DefaultClaimsReadCacheMaxBytes = defaultClaimsReadCacheMaxReadingBytes + defaultClaimsReadCacheMaxFoldBytes + defaultClaimsReadCacheMaxMemberBytes
+)
+
+type claimsLRUNode[K comparable, V any] struct {
+	key  K
+	val  V
+	size int
+	prev *claimsLRUNode[K, V]
+	next *claimsLRUNode[K, V]
+}
+
+type claimsLRU[K comparable, V any] struct {
+	maxEntries int
+	maxBytes   int
+	curBytes   int
+	items      map[K]*claimsLRUNode[K, V]
+	head       *claimsLRUNode[K, V]
+	tail       *claimsLRUNode[K, V]
+}
+
+func (l *claimsLRU[K, V]) get(key K) (V, bool) {
+	if l.items == nil {
+		var zero V
+		return zero, false
+	}
+	node, ok := l.items[key]
+	if !ok {
+		var zero V
+		return zero, false
+	}
+	l.moveToFront(node)
+	return node.val, true
+}
+
+func (l *claimsLRU[K, V]) put(key K, val V, size int) {
+	if l.maxEntries <= 0 {
+		return
+	}
+	if size < 0 {
+		size = 0
+	}
+	if l.maxBytes > 0 && size > l.maxBytes {
+		return
+	}
+	if l.items == nil {
+		l.items = make(map[K]*claimsLRUNode[K, V], min(l.maxEntries, 64))
+	}
+	if node, ok := l.items[key]; ok {
+		l.curBytes += size - node.size
+		node.val = val
+		node.size = size
+		l.moveToFront(node)
+		l.evict()
+		return
+	}
+	node := &claimsLRUNode[K, V]{key: key, val: val, size: size}
+	l.items[key] = node
+	l.curBytes += size
+	l.pushFront(node)
+	l.evict()
+}
+
+func (l *claimsLRU[K, V]) evict() {
+	for l.tail != nil && ((l.maxEntries > 0 && len(l.items) > l.maxEntries) || (l.maxBytes > 0 && l.curBytes > l.maxBytes)) {
+		old := l.tail
+		l.remove(old)
+		delete(l.items, old.key)
+		l.curBytes -= old.size
+	}
+}
+
+func (l *claimsLRU[K, V]) clear() {
+	l.items = nil
+	l.head = nil
+	l.tail = nil
+	l.curBytes = 0
+}
+
+func (l *claimsLRU[K, V]) len() int {
+	return len(l.items)
+}
+
+func estimateResolvedReadingBytes(rr ResolvedReading) int {
+	n := 256 + len(rr.Reading.ID) + len(rr.Reading.NoGroupReason) + len(rr.Reading.Fallback)
+	n += len(rr.Reading.MemberWidensDropped) * 32
+	n += len(rr.Corrections) * 256
+	for i := range rr.Reading.Groups {
+		g := &rr.Reading.Groups[i]
+		n += 512 + len(g.Group.ID) + len(g.Group.Sit) + len(g.Group.Exc)
+		n += len(g.Group.K.Sc)*48 + len(g.Group.SN)*32
+		n += len(g.Group.P)*128 + len(g.Group.U)*64
+		n += len(g.App.Citations) * 96
+		n += (len(g.App.Place.LimitedTo) + len(g.App.Place.UsedAt) + len(g.App.Place.NotApplicableAt) + len(g.App.Place.WidenedTo)) * 128
+		n += len(g.App.Place.Basis) * 24
+	}
+	return n
+}
+
+func estimateWireApplicabilityBytes(w settle.WireApplicability) int {
+	n := 256 + len(w.NoSendReason)
+	n += (len(w.Where.Places) + len(w.Where.Excluded) + len(w.Where.Reincluded) + len(w.ReadingExcluded) + len(w.ReadingReincluded)) * 96
+	n += len(w.Who.Executors) * 24
+	n += len(w.Deadlines) * 192
+	n += (len(w.Inexact) + len(w.Violations)) * 32
+	n += len(w.ReincludedParents) * 128
+	return n
+}
+
+func (l *claimsLRU[K, V]) pushFront(n *claimsLRUNode[K, V]) {
+	n.prev = nil
+	n.next = l.head
+	if l.head != nil {
+		l.head.prev = n
+	} else {
+		l.tail = n
+	}
+	l.head = n
+}
+
+func (l *claimsLRU[K, V]) remove(n *claimsLRUNode[K, V]) {
+	if n.prev != nil {
+		n.prev.next = n.next
+	} else {
+		l.head = n.next
+	}
+	if n.next != nil {
+		n.next.prev = n.prev
+	} else {
+		l.tail = n.prev
+	}
+	n.prev = nil
+	n.next = nil
+}
+
+func (l *claimsLRU[K, V]) moveToFront(n *claimsLRUNode[K, V]) {
+	if l.head == n {
+		return
+	}
+	l.remove(n)
+	l.pushFront(n)
+}
+
+func isSharedOrContainerEntries(entries []*entry.Entry) bool {
+	liveOrNonNil := 0
+	for _, e := range entries {
+		if e == nil {
+			continue
+		}
+		liveOrNonNil++
+		if liveOrNonNil > 1 || settle.EntryIsMemberContainer(e) {
+			return true
+		}
+	}
+	return false
+}
+
+const (
+	maxClaimsContextDigestEntries = 64
+	// smallClaimsDigestInlineLimit is the size threshold at or below which
+	// slice/map context digests are computed directly on stack instead of
+	// cached by header identity, avoiding stale hits on in-place updates and
+	// GC address reuse for small or short-lived collections.
+	smallClaimsDigestInlineLimit = 16
+)
+
+type stringSliceDigestKey struct {
+	first    *string // typed pointer to &ss[0] keeps backing array live while cached
+	len      int
+	firstVal string
+	lastVal  string
+}
+
+type cachedStringSliceDigest struct {
+	digest [32]byte
+	ref    []string // strong reference preventing GC address reuse while cached
+}
+
+type aliasMapDigestKey struct {
+	ptr     uintptr
+	len     int
+	corrVer string
+}
+
+type cachedAliasMapDigest struct {
+	digest [32]byte
+	ref    map[string][]settle.CorrectionAlias // strong reference preventing GC address reuse while cached
+}
+
+type todoMapDigestKey struct {
+	ptr uintptr
+	len int
+}
+
+type cachedTodoMapDigest struct {
+	digest [32]byte
+	ref    map[string]string // strong reference preventing GC address reuse while cached
+}
+
+// readingDigestBox memoizes the 32-byte fold digest for one immutable cached
+// ClaimsReading without retaining any reference to the reading or its Groups
+// slice. All clones derived from the same cached reading share one box.
+type readingDigestBox struct {
+	once   sync.Once
+	digest [32]byte
+}
+
+func (b *readingDigestBox) get(r settle.ClaimsReading) [32]byte {
+	b.once.Do(func() {
+		b.digest = settle.ClaimsReadingFoldHash(r)
+	})
+	return b.digest
+}
+
+// corrDigestBox memoizes the 32-byte fold digest for one immutable cached
+// []ClaimsCorrection slice without retaining any strong reference to the slice.
+type corrDigestBox struct {
+	once   sync.Once
+	digest [32]byte
+}
+
+func (b *corrDigestBox) get(cs []settle.ClaimsCorrection) [32]byte {
+	b.once.Do(func() {
+		b.digest = settle.ClaimsCorrectionsHash(cs)
+	})
+	return b.digest
+}
+
+type readingFoldDigestKey struct {
+	groupsFirst   weak.Pointer[settle.ClaimGroupReading] // weak ref: zero GC retention and immune to GC address reuse (ABA)
+	groupsLen     int
+	id            string
+	noGroupReason string
+	fallback      string
+	supersede     bool
+	firstGroupID  string
+	firstAppID    string
+	firstPlaceVal settle.TriState
+	firstPlaceEx  bool
+	firstActorVal settle.TriState
+	firstTimeVal  settle.TriState
+	lastGroupID   string
+	lastAppID     string
+	lastPlaceVal  settle.TriState
+	lastPlaceEx   bool
+	lastActorVal  settle.TriState
+	lastTimeVal   settle.TriState
+}
+
+type corrFoldDigestKey struct {
+	first     weak.Pointer[settle.ClaimsCorrection] // weak ref: zero GC retention and immune to GC address reuse (ABA)
+	len       int
+	firstRead bool
+	firstID   string
+	firstAt   string
+	firstType settle.ApplicabilityCorrectionType
+	firstDim  settle.CorrectionDimension
+	firstAll  bool
+	lastRead  bool
+	lastID    string
+	lastAt    string
+	lastType  settle.ApplicabilityCorrectionType
+	lastDim   settle.CorrectionDimension
+	lastAll   bool
+}
+
+type cachedResolvedReading struct {
+	rr         ResolvedReading
+	readingBox *readingDigestBox // shared across clones of this cached reading
+	corrBox    *corrDigestBox    // shared across clones when len(Corrections) > 0
+}
+
+const maxClaimsFoldDigestEntries = 512
+
+type sourceContextDigestKey struct {
+	corrLoaded     bool
+	corrVersion    string
+	corrLen        int
+	corrFirst      *settle.ApplicabilityLogEvent
+	corrFirstID    string
+	corrFirstAt    string
+	corrFirstGroup string
+	corrFirstType  settle.ApplicabilityCorrectionType
+	corrLastID     string
+	corrLastAt     string
+	corrLastGroup  string
+	corrLastType   settle.ApplicabilityCorrectionType
+	corrIdx        *settle.ApplicabilityCorrectionIndex
+	aliasDigest    [32]byte
+	kpDigest       [32]byte
+	msDigest       [32]byte
+}
+
+type cachedSourceContextDigest struct {
+	sourceDigest [32]byte
+	kpDigest     [32]byte
+	msDigest     [32]byte
+	todoDigest   [32]byte
+}
+
+// ClaimsReadCache is a short-lived, pass-scoped, concurrency-safe bounded LRU
+// cache for ReadingFromEntriesResolved and FoldForWire results over one
+// immutable snapshot. Callers create one per pass, attach it to a pass-local
+// ClaimsSource, and discard or Clear it when the pass finishes (never sharing
+// across mutating snapshots).
+//
+// Contract (matching settle.BoundStringSet): callers must not mutate large
+// (> 16 elements) slices or maps such as KnownProjects in place while a
+// ClaimsReadCache is active, nor mutate elements of returned Reading.Groups
+// or Corrections slices in place (clone the slice before modifying, or call
+// Clear). Fold digest caching keys on runtime weak pointers to slice backing
+// elements plus length and boundary fields under this read-only pass contract,
+// so fold digest entries never retain evicted readings or bypass byte budgets.
+type ClaimsReadCache struct {
+	mu             sync.Mutex
+	maxEntries     int
+	containersOnly bool
+	leases         int
+	clearPending   bool
+	readings       claimsLRU[[32]byte, cachedResolvedReading]
+	folds          claimsLRU[[32]byte, settle.WireApplicability]
+	members        *settle.MemberReadCache
+
+	digestMu           sync.RWMutex
+	lastSrcValid       bool
+	lastSrcKey         sourceContextDigestKey
+	lastSrcVal         [32]byte
+	srcDigests         map[sourceContextDigestKey][32]byte
+	sliceDigests       map[stringSliceDigestKey]cachedStringSliceDigest
+	aliasDigests       map[aliasMapDigestKey]cachedAliasMapDigest
+	todoDigests        map[todoMapDigestKey]cachedTodoMapDigest
+	readingFoldDigests map[readingFoldDigestKey]*readingDigestBox
+	corrFoldDigests    map[corrFoldDigestKey]*corrDigestBox
+}
+
+// NewClaimsReadCache constructs a bounded pass-scoped LRU ClaimsReadCache.
+// Non-hot callers using NewClaimsReadCache leave the member leaf cache disabled.
+// maxEntries <= 0 uses DefaultClaimsReadCacheMaxEntries.
+func NewClaimsReadCache(maxEntries int) *ClaimsReadCache {
+	if maxEntries <= 0 {
+		maxEntries = DefaultClaimsReadCacheMaxEntries
+	}
+	return &ClaimsReadCache{
+		maxEntries: maxEntries,
+		readings:   claimsLRU[[32]byte, cachedResolvedReading]{maxEntries: maxEntries},
+		folds:      claimsLRU[[32]byte, settle.WireApplicability]{maxEntries: maxEntries},
+	}
+}
+
+// NewContainerClaimsReadCache constructs a bounded pass-scoped LRU
+// ClaimsReadCache restricted to shared multi-entry carriers and member
+// containers (len(entries) > 1 or EntryIsMemberContainer, and multi-group wire
+// folds), capped by both entry count (<= DefaultClaimsReadCacheMaxEntries) and
+// estimated heap bytes (<= DefaultClaimsReadCacheMaxBytes) so large multi-group
+// containers cannot spike transient live heap. Its resident-only member leaf
+// cache scales proportionally with maxEntries (e.g. 128 -> <= 256 entries /
+// 512 KiB; 1024 -> <= 2048 entries / 1.5 MiB). maxEntries <= 0 uses
+// DefaultClaimsReadCacheMaxEntries.
+func NewContainerClaimsReadCache(maxEntries int) *ClaimsReadCache {
+	if maxEntries <= 0 {
+		maxEntries = DefaultClaimsReadCacheMaxEntries
+	}
+	if maxEntries > DefaultClaimsReadCacheMaxEntries {
+		maxEntries = DefaultClaimsReadCacheMaxEntries
+	}
+	return newClaimsReadCacheWithBudget(maxEntries, defaultClaimsReadCacheMaxReadingBytes, defaultClaimsReadCacheMaxFoldBytes, true)
+}
+
+func newClaimsReadCacheWithBudget(maxEntries, maxReadingBytes, maxFoldBytes int, containersOnly bool) *ClaimsReadCache {
+	c := NewClaimsReadCache(maxEntries)
+	c.containersOnly = containersOnly
+	c.readings.maxBytes = maxReadingBytes
+	c.folds.maxBytes = maxFoldBytes
+	if containersOnly {
+		memberEntries := min(settle.DefaultMemberReadCacheMaxEntries, maxEntries*2)
+		memberBytes := min(defaultClaimsReadCacheMaxMemberBytes, memberEntries*2048)
+		c.members = settle.NewMemberReadCache(memberEntries, memberBytes)
+	}
+	return c
+}
+
+// Retain increments the external lease count on c so a detached background
+// builder can safely share c even if the initiating caller cancels and invokes
+// Clear early. Callers must invoke the returned release function (safe to call
+// multiple times); when the final lease releases after Clear was requested, c
+// clears immediately so no transient state is retained across requests.
+func (c *ClaimsReadCache) Retain() func() {
+	if c == nil {
+		return func() {}
+	}
+	c.mu.Lock()
+	c.leases++
+	c.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			if c.leases > 0 {
+				c.leases--
+			}
+			shouldClear := c.leases == 0 && c.clearPending
+			if shouldClear {
+				c.clearPending = false
+				c.clearDataLocked()
+			}
+			c.mu.Unlock()
+			if shouldClear {
+				c.clearDigests()
+			}
+		})
+	}
+}
+
+func (c *ClaimsReadCache) clearDataLocked() {
+	c.readings.clear()
+	c.folds.clear()
+	if c.members != nil {
+		c.members.Clear()
+	}
+}
+
+func (c *ClaimsReadCache) clearDigests() {
+	c.digestMu.Lock()
+	c.lastSrcValid = false
+	c.lastSrcKey = sourceContextDigestKey{}
+	c.lastSrcVal = [32]byte{}
+	c.srcDigests = nil
+	c.sliceDigests = nil
+	c.aliasDigests = nil
+	c.todoDigests = nil
+	c.readingFoldDigests = nil
+	c.corrFoldDigests = nil
+	c.digestMu.Unlock()
+}
+
+// MemberStats reports the current entry count and estimated bytes held in c's
+// bounded sub-member reading cache.
+func (c *ClaimsReadCache) MemberStats() (entries, bytes int) {
+	if c == nil || c.members == nil {
+		return 0, 0
+	}
+	return c.members.Len(), c.members.Bytes()
+}
+
+// MemberLimits reports the configured entry-count and byte caps of c's bounded
+// sub-member reading cache (0, 0 when disabled).
+func (c *ClaimsReadCache) MemberLimits() (maxEntries, maxBytes int) {
+	if c == nil || c.members == nil {
+		return 0, 0
+	}
+	return c.members.Limits()
+}
+
+// Bytes reports the current estimated heap bytes held by cached readings and
+// folds in c.
+func (c *ClaimsReadCache) Bytes() (readingsBytes, foldsBytes int) {
+	if c == nil {
+		return 0, 0
+	}
+	c.mu.Lock()
+	readingsBytes = c.readings.curBytes
+	foldsBytes = c.folds.curBytes
+	c.mu.Unlock()
+	return readingsBytes, foldsBytes
+}
+
+// Clear drops all cached readings and folds so callers can reclaim transient
+// memory or invalidate after a mutation. If active Retain leases exist, the
+// clear is deferred until the final lease is released.
+func (c *ClaimsReadCache) Clear() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.leases > 0 {
+		c.clearPending = true
+		c.mu.Unlock()
+		return
+	}
+	c.clearPending = false
+	c.clearDataLocked()
+	c.mu.Unlock()
+	c.clearDigests()
+}
+
+// Len reports the number of cached readings and folded wire blocks held by c.
+func (c *ClaimsReadCache) Len() (readings, folds int) {
+	if c == nil {
+		return 0, 0
+	}
+	c.mu.Lock()
+	readings = c.readings.len()
+	folds = c.folds.len()
+	c.mu.Unlock()
+	return readings, folds
+}
+
+var emptyCacheCollectionDigest = sha256.Sum256([]byte("0;"))
+
+func appendCacheKeyStr(b []byte, s string) []byte {
+	b = strconv.AppendInt(b, int64(len(s)), 10)
+	b = append(b, ':')
+	b = append(b, s...)
+	return append(b, ';')
+}
+
+func appendCacheKeyBool(b []byte, v bool) []byte {
+	if v {
+		return append(b, '1', ';')
+	}
+	return append(b, '0', ';')
+}
+
+func appendCacheKeyInt(b []byte, v int) []byte {
+	b = strconv.AppendInt(b, int64(v), 10)
+	return append(b, ';')
+}
+
+func appendCacheKeyUintptr(b []byte, v uintptr) []byte {
+	b = strconv.AppendUint(b, uint64(v), 16)
+	return append(b, ';')
+}
+
+func computeTrimmedStringsDigest(ss []string) [32]byte {
+	if len(ss) == 0 {
+		return emptyCacheCollectionDigest
+	}
+	var h hash.Hash
+	var scratch [512]byte
+	buf := appendCacheKeyInt(scratch[:0], len(ss))
+	flush := func() {
+		if len(buf) > 0 {
+			if h == nil {
+				h = sha256.New()
+			}
+			_, _ = h.Write(buf)
+			buf = buf[:0]
+		}
+	}
+	for _, s := range ss {
+		ts := strings.TrimSpace(s)
+		if len(buf)+len(ts)+24 > cap(buf) {
+			flush()
+		}
+		if len(ts)+24 > cap(buf) {
+			if h == nil {
+				h = sha256.New()
+			}
+			var hdr [24]byte
+			hb := strconv.AppendInt(hdr[:0], int64(len(ts)), 10)
+			hb = append(hb, ':')
+			_, _ = h.Write(hb)
+			_, _ = h.Write([]byte(ts))
+			_, _ = h.Write([]byte{';'})
+			continue
+		}
+		buf = appendCacheKeyStr(buf, ts)
+	}
+	if h == nil {
+		return sha256.Sum256(buf)
+	}
+	flush()
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum
+}
+
+func computeCarrierAliasesDigest(aliases map[string][]settle.CorrectionAlias) [32]byte {
+	if len(aliases) == 0 {
+		return emptyCacheCollectionDigest
+	}
+	var keyBuf [smallClaimsDigestInlineLimit]string
+	var keys []string
+	if len(aliases) <= len(keyBuf) {
+		keys = keyBuf[:0]
+	} else {
+		keys = make([]string, 0, len(aliases))
+	}
+	for k := range aliases {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var h hash.Hash
+	var scratch [512]byte
+	buf := appendCacheKeyInt(scratch[:0], len(aliases))
+	flush := func() {
+		if len(buf) > 0 {
+			if h == nil {
+				h = sha256.New()
+			}
+			_, _ = h.Write(buf)
+			buf = buf[:0]
+		}
+	}
+	writeStr := func(s string) {
+		if len(buf)+len(s)+24 > cap(buf) {
+			flush()
+		}
+		if len(s)+24 > cap(buf) {
+			if h == nil {
+				h = sha256.New()
+			}
+			var hdr [24]byte
+			hb := strconv.AppendInt(hdr[:0], int64(len(s)), 10)
+			hb = append(hb, ':')
+			_, _ = h.Write(hb)
+			_, _ = h.Write([]byte(s))
+			_, _ = h.Write([]byte{';'})
+			return
+		}
+		buf = appendCacheKeyStr(buf, s)
+	}
+	for _, k := range keys {
+		writeStr(k)
+		list := aliases[k]
+		if len(buf)+24 > cap(buf) {
+			flush()
+		}
+		buf = appendCacheKeyInt(buf, len(list))
+		for _, a := range list {
+			writeStr(a.From)
+			writeStr(string(a.Kind))
+		}
+	}
+	if h == nil {
+		return sha256.Sum256(buf)
+	}
+	flush()
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum
+}
+
+func computeTodoClosedDigest(todoClosed map[string]string) [32]byte {
+	if len(todoClosed) == 0 {
+		return emptyCacheCollectionDigest
+	}
+	var keyBuf [smallClaimsDigestInlineLimit]string
+	var keys []string
+	if len(todoClosed) <= len(keyBuf) {
+		keys = keyBuf[:0]
+	} else {
+		keys = make([]string, 0, len(todoClosed))
+	}
+	for k := range todoClosed {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var h hash.Hash
+	var scratch [512]byte
+	buf := appendCacheKeyInt(scratch[:0], len(todoClosed))
+	flush := func() {
+		if len(buf) > 0 {
+			if h == nil {
+				h = sha256.New()
+			}
+			_, _ = h.Write(buf)
+			buf = buf[:0]
+		}
+	}
+	writeStr := func(s string) {
+		if len(buf)+len(s)+24 > cap(buf) {
+			flush()
+		}
+		if len(s)+24 > cap(buf) {
+			if h == nil {
+				h = sha256.New()
+			}
+			var hdr [24]byte
+			hb := strconv.AppendInt(hdr[:0], int64(len(s)), 10)
+			hb = append(hb, ':')
+			_, _ = h.Write(hb)
+			_, _ = h.Write([]byte(s))
+			_, _ = h.Write([]byte{';'})
+			return
+		}
+		buf = appendCacheKeyStr(buf, s)
+	}
+	for _, k := range keys {
+		writeStr(k)
+		writeStr(todoClosed[k])
+	}
+	if h == nil {
+		return sha256.Sum256(buf)
+	}
+	flush()
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum
+}
+
+func makeStringSliceDigestKey(ss []string) stringSliceDigestKey {
+	if len(ss) == 0 {
+		return stringSliceDigestKey{}
+	}
+	return stringSliceDigestKey{
+		first:    &ss[0],
+		len:      len(ss),
+		firstVal: ss[0],
+		lastVal:  ss[len(ss)-1],
+	}
+}
+
+func makeSourceContextDigestKey(src *ClaimsSource, aliasDigest, kpDigest, msDigest [32]byte) sourceContextDigestKey {
+	if src == nil {
+		return sourceContextDigestKey{
+			aliasDigest: aliasDigest,
+			kpDigest:    kpDigest,
+			msDigest:    msDigest,
+		}
+	}
+	k := sourceContextDigestKey{
+		corrLoaded:  src.CorrectionsLoaded,
+		corrVersion: src.CorrectionsVersion,
+		corrLen:     len(src.Corrections),
+		aliasDigest: aliasDigest,
+		kpDigest:    kpDigest,
+		msDigest:    msDigest,
+	}
+	if src.CorrectionsLoaded && src.CorrectionsVersion == "" {
+		if len(src.Corrections) > 0 {
+			k.corrFirst = &src.Corrections[0]
+			first := src.Corrections[0]
+			last := src.Corrections[len(src.Corrections)-1]
+			k.corrFirstID = first.ID
+			k.corrFirstAt = first.At
+			k.corrFirstGroup = first.Group
+			k.corrFirstType = first.Type
+			k.corrLastID = last.ID
+			k.corrLastAt = last.At
+			k.corrLastGroup = last.Group
+			k.corrLastType = last.Type
+		} else if src.CorrectionIndex != nil {
+			k.corrIdx = src.CorrectionIndex
+		}
+	}
+	return k
+}
+
+func (c *ClaimsReadCache) trimmedStringsDigest(ss []string) [32]byte {
+	if len(ss) == 0 {
+		return emptyCacheCollectionDigest
+	}
+	if c == nil || len(ss) <= smallClaimsDigestInlineLimit {
+		return computeTrimmedStringsDigest(ss)
+	}
+	k := makeStringSliceDigestKey(ss)
+	c.digestMu.RLock()
+	if entry, ok := c.sliceDigests[k]; ok {
+		c.digestMu.RUnlock()
+		return entry.digest
+	}
+	c.digestMu.RUnlock()
+
+	d := computeTrimmedStringsDigest(ss)
+	c.digestMu.Lock()
+	if c.sliceDigests == nil || len(c.sliceDigests) >= maxClaimsContextDigestEntries {
+		c.sliceDigests = make(map[stringSliceDigestKey]cachedStringSliceDigest, 8)
+	}
+	c.sliceDigests[k] = cachedStringSliceDigest{digest: d, ref: ss}
+	c.digestMu.Unlock()
+	return d
+}
+
+func (c *ClaimsReadCache) carrierAliasesDigest(aliases map[string][]settle.CorrectionAlias, corrVer string) [32]byte {
+	if len(aliases) == 0 {
+		return emptyCacheCollectionDigest
+	}
+	if c == nil || len(aliases) <= smallClaimsDigestInlineLimit {
+		return computeCarrierAliasesDigest(aliases)
+	}
+	k := aliasMapDigestKey{
+		ptr:     reflect.ValueOf(aliases).Pointer(),
+		len:     len(aliases),
+		corrVer: corrVer,
+	}
+	c.digestMu.RLock()
+	if entry, ok := c.aliasDigests[k]; ok {
+		c.digestMu.RUnlock()
+		return entry.digest
+	}
+	c.digestMu.RUnlock()
+
+	d := computeCarrierAliasesDigest(aliases)
+	c.digestMu.Lock()
+	if c.aliasDigests == nil || len(c.aliasDigests) >= maxClaimsContextDigestEntries {
+		c.aliasDigests = make(map[aliasMapDigestKey]cachedAliasMapDigest, 8)
+	}
+	c.aliasDigests[k] = cachedAliasMapDigest{digest: d, ref: aliases}
+	c.digestMu.Unlock()
+	return d
+}
+
+func (c *ClaimsReadCache) todoClosedDigest(todoClosed map[string]string) [32]byte {
+	if len(todoClosed) == 0 {
+		return emptyCacheCollectionDigest
+	}
+	if c == nil || len(todoClosed) <= smallClaimsDigestInlineLimit {
+		return computeTodoClosedDigest(todoClosed)
+	}
+	k := todoMapDigestKey{
+		ptr: reflect.ValueOf(todoClosed).Pointer(),
+		len: len(todoClosed),
+	}
+	c.digestMu.RLock()
+	if entry, ok := c.todoDigests[k]; ok {
+		c.digestMu.RUnlock()
+		return entry.digest
+	}
+	c.digestMu.RUnlock()
+
+	d := computeTodoClosedDigest(todoClosed)
+	c.digestMu.Lock()
+	if c.todoDigests == nil || len(c.todoDigests) >= maxClaimsContextDigestEntries {
+		c.todoDigests = make(map[todoMapDigestKey]cachedTodoMapDigest, 8)
+	}
+	c.todoDigests[k] = cachedTodoMapDigest{digest: d, ref: todoClosed}
+	c.digestMu.Unlock()
+	return d
+}
+
+func memberCacheCtxDigest(rc *ClaimsReadCache, knownProjects, mainSpaceNames []string, todoClosed map[string]string) [32]byte {
+	kp := rc.trimmedStringsDigest(knownProjects)
+	ms := rc.trimmedStringsDigest(mainSpaceNames)
+	td := rc.todoClosedDigest(todoClosed)
+	var buf [96]byte
+	copy(buf[0:32], kp[:])
+	copy(buf[32:64], ms[:])
+	copy(buf[64:96], td[:])
+	return sha256.Sum256(buf[:])
+}
+
+func (c *ClaimsReadCache) sourceContextDigest(src *ClaimsSource) cachedSourceContextDigest {
+	var (
+		kpDigest    = emptyCacheCollectionDigest
+		msDigest    = emptyCacheCollectionDigest
+		aliasDigest = emptyCacheCollectionDigest
+		todoDigest  = emptyCacheCollectionDigest
+	)
+	if src != nil {
+		kpDigest = c.trimmedStringsDigest(src.KnownProjects)
+		msDigest = c.trimmedStringsDigest(src.MainSpaceNames)
+		aliasDigest = c.carrierAliasesDigest(src.CarrierAliases, src.CorrectionsVersion)
+		todoDigest = c.todoClosedDigest(src.TodoClosed)
+	}
+	sKey := makeSourceContextDigestKey(src, aliasDigest, kpDigest, msDigest)
+	if c != nil {
+		c.digestMu.RLock()
+		if c.lastSrcValid && c.lastSrcKey == sKey {
+			srcDigest := c.lastSrcVal
+			c.digestMu.RUnlock()
+			return cachedSourceContextDigest{
+				sourceDigest: srcDigest,
+				kpDigest:     kpDigest,
+				msDigest:     msDigest,
+				todoDigest:   todoDigest,
+			}
+		}
+		if srcDigest, ok := c.srcDigests[sKey]; ok {
+			c.digestMu.RUnlock()
+			return cachedSourceContextDigest{
+				sourceDigest: srcDigest,
+				kpDigest:     kpDigest,
+				msDigest:     msDigest,
+				todoDigest:   todoDigest,
+			}
+		}
+		c.digestMu.RUnlock()
+	}
+
+	var scratch [512]byte
+	b := scratch[:0]
+	if src != nil {
+		b = appendCacheKeyBool(b, src.CorrectionsLoaded)
+		b = appendCacheKeyStr(b, src.CorrectionsVersion)
+		b = appendCacheKeyInt(b, len(src.Corrections))
+		if src.CorrectionsLoaded && src.CorrectionsVersion == "" {
+			if len(src.Corrections) > 0 {
+				b = appendCacheKeyUintptr(b, reflect.ValueOf(src.Corrections).Pointer())
+				b = appendCacheKeyStr(b, sKey.corrFirstID)
+				b = appendCacheKeyStr(b, sKey.corrFirstAt)
+				b = appendCacheKeyStr(b, sKey.corrFirstGroup)
+				b = appendCacheKeyStr(b, string(sKey.corrFirstType))
+				b = appendCacheKeyStr(b, sKey.corrLastID)
+				b = appendCacheKeyStr(b, sKey.corrLastAt)
+				b = appendCacheKeyStr(b, sKey.corrLastGroup)
+				b = appendCacheKeyStr(b, string(sKey.corrLastType))
+			} else if src.CorrectionIndex != nil {
+				b = appendCacheKeyUintptr(b, reflect.ValueOf(src.CorrectionIndex).Pointer())
+			}
+		}
+	}
+	b = append(b, aliasDigest[:]...)
+	b = append(b, kpDigest[:]...)
+	b = append(b, msDigest[:]...)
+
+	srcDigest := sha256.Sum256(b)
+	if c != nil {
+		c.digestMu.Lock()
+		if c.srcDigests == nil || len(c.srcDigests) >= maxClaimsContextDigestEntries {
+			c.srcDigests = make(map[sourceContextDigestKey][32]byte, 8)
+		}
+		c.srcDigests[sKey] = srcDigest
+		c.lastSrcKey = sKey
+		c.lastSrcVal = srcDigest
+		c.lastSrcValid = true
+		c.digestMu.Unlock()
+	}
+	return cachedSourceContextDigest{
+		sourceDigest: srcDigest,
+		kpDigest:     kpDigest,
+		msDigest:     msDigest,
+		todoDigest:   todoDigest,
+	}
+}
+
+func trimResolvedReadingInput(rr ResolvedReading) ResolvedReading {
+	if len(rr.Reading.Groups) == 0 {
+		return rr
+	}
+	groups := make([]settle.ClaimGroupReading, len(rr.Reading.Groups))
+	for i, g := range rr.Reading.Groups {
+		g.Input = settle.ApplicabilityInput{
+			PersonFact:       g.Input.PersonFact,
+			MainSpaceNames:   g.Input.MainSpaceNames,
+			MainSpaceNameSet: g.Input.MainSpaceNameSet,
+		}
+		groups[i] = g
+	}
+	rr.Reading.Groups = groups
+	return rr
+}
+
+func cloneResolvedReading(rr ResolvedReading) ResolvedReading {
+	if rr.Reading.Groups != nil {
+		groups := make([]settle.ClaimGroupReading, len(rr.Reading.Groups))
+		for i, g := range rr.Reading.Groups {
+			g.Input = settle.ApplicabilityInput{
+				PersonFact:       g.Input.PersonFact,
+				MainSpaceNames:   g.Input.MainSpaceNames,
+				MainSpaceNameSet: g.Input.MainSpaceNameSet,
+			}
+			groups[i] = g
+		}
+		rr.Reading.Groups = groups
+	}
+	if rr.Reading.MemberWidensDropped != nil {
+		rr.Reading.MemberWidensDropped = slices.Clone(rr.Reading.MemberWidensDropped)
+	}
+	if rr.Corrections != nil {
+		corrs := make([]settle.ClaimsCorrection, len(rr.Corrections))
+		for i, c := range rr.Corrections {
+			if c.Event.Place != nil {
+				p := *c.Event.Place
+				c.Event.Place = &p
+			}
+			corrs[i] = c
+		}
+		rr.Corrections = corrs
+	}
+	return rr
+}
+
+func cloneWireWhen(w settle.WireWhen) settle.WireWhen {
+	if w.End != nil {
+		end := *w.End
+		w.End = &end
+	}
+	return w
+}
+
+func cloneWireApplicability(w settle.WireApplicability) settle.WireApplicability {
+	w.Where.Places = slices.Clone(w.Where.Places)
+	w.Where.Excluded = slices.Clone(w.Where.Excluded)
+	w.Where.Reincluded = slices.Clone(w.Where.Reincluded)
+	w.Who.Executors = slices.Clone(w.Who.Executors)
+	w.When = cloneWireWhen(w.When)
+	if w.Deadlines != nil {
+		dl := make([]settle.WireDeadline, len(w.Deadlines))
+		for i, d := range w.Deadlines {
+			d.When = cloneWireWhen(d.When)
+			dl[i] = d
+		}
+		w.Deadlines = dl
+	}
+	w.Inexact = slices.Clone(w.Inexact)
+	w.Violations = slices.Clone(w.Violations)
+	w.ReadingExcluded = slices.Clone(w.ReadingExcluded)
+	w.ReadingReincluded = slices.Clone(w.ReadingReincluded)
+	if w.ReincludedParents != nil {
+		rp := make([]settle.WireReincludeParent, len(w.ReincludedParents))
+		for i, p := range w.ReincludedParents {
+			p.Excluded = slices.Clone(p.Excluded)
+			rp[i] = p
+		}
+		w.ReincludedParents = rp
+	}
+	return w
+}
+
+func makeReadingFoldDigestKey(r settle.ClaimsReading) readingFoldDigestKey {
+	first := &r.Groups[0]
+	last := &r.Groups[len(r.Groups)-1]
+	return readingFoldDigestKey{
+		groupsFirst:   weak.Make(first),
+		groupsLen:     len(r.Groups),
+		id:            r.ID,
+		noGroupReason: r.NoGroupReason,
+		fallback:      r.Fallback,
+		supersede:     r.SupersedeEnabled(),
+		firstGroupID:  first.Group.ID,
+		firstAppID:    first.App.ID,
+		firstPlaceVal: first.App.Place.Value,
+		firstPlaceEx:  first.App.Place.ExcludeAll,
+		firstActorVal: first.App.Actor.Value,
+		firstTimeVal:  first.App.Time.Value,
+		lastGroupID:   last.Group.ID,
+		lastAppID:     last.App.ID,
+		lastPlaceVal:  last.App.Place.Value,
+		lastPlaceEx:   last.App.Place.ExcludeAll,
+		lastActorVal:  last.App.Actor.Value,
+		lastTimeVal:   last.App.Time.Value,
+	}
+}
+
+func makeCorrFoldDigestKey(cs []settle.ClaimsCorrection) corrFoldDigestKey {
+	first := &cs[0]
+	last := &cs[len(cs)-1]
+	return corrFoldDigestKey{
+		first:     weak.Make(first),
+		len:       len(cs),
+		firstRead: first.Reading,
+		firstID:   first.Event.ID,
+		firstAt:   first.Event.At,
+		firstType: first.Event.Type,
+		firstDim:  first.Event.Dimension,
+		firstAll:  first.Event.All,
+		lastRead:  last.Reading,
+		lastID:    last.Event.ID,
+		lastAt:    last.Event.At,
+		lastType:  last.Event.Type,
+		lastDim:   last.Event.Dimension,
+		lastAll:   last.Event.All,
+	}
+}
+
+func (c *ClaimsReadCache) ensureReadingFoldDigestsCapLocked() {
+	if c.readingFoldDigests == nil {
+		c.readingFoldDigests = make(map[readingFoldDigestKey]*readingDigestBox, 16)
+		return
+	}
+	if len(c.readingFoldDigests) < maxClaimsFoldDigestEntries {
+		return
+	}
+	for k := range c.readingFoldDigests {
+		if k.groupsFirst.Value() == nil {
+			delete(c.readingFoldDigests, k)
+		}
+	}
+	if len(c.readingFoldDigests) >= maxClaimsFoldDigestEntries {
+		c.readingFoldDigests = make(map[readingFoldDigestKey]*readingDigestBox, 16)
+	}
+}
+
+func (c *ClaimsReadCache) ensureCorrFoldDigestsCapLocked() {
+	if c.corrFoldDigests == nil {
+		c.corrFoldDigests = make(map[corrFoldDigestKey]*corrDigestBox, 16)
+		return
+	}
+	if len(c.corrFoldDigests) < maxClaimsFoldDigestEntries {
+		return
+	}
+	for k := range c.corrFoldDigests {
+		if k.first.Value() == nil {
+			delete(c.corrFoldDigests, k)
+		}
+	}
+	if len(c.corrFoldDigests) >= maxClaimsFoldDigestEntries {
+		c.corrFoldDigests = make(map[corrFoldDigestKey]*corrDigestBox, 16)
+	}
+}
+
+func (c *ClaimsReadCache) bindResolvedReadingDigests(rr ResolvedReading, readingBox *readingDigestBox, corrBox *corrDigestBox) {
+	if c == nil {
+		return
+	}
+	bindReading := readingBox != nil && len(rr.Reading.Groups) > 1
+	bindCorr := corrBox != nil && len(rr.Corrections) > 0
+	if !bindReading && !bindCorr {
+		return
+	}
+	var rk readingFoldDigestKey
+	if bindReading {
+		rk = makeReadingFoldDigestKey(rr.Reading)
+	}
+	var ck corrFoldDigestKey
+	if bindCorr {
+		ck = makeCorrFoldDigestKey(rr.Corrections)
+	}
+	c.digestMu.Lock()
+	if bindReading {
+		c.ensureReadingFoldDigestsCapLocked()
+		c.readingFoldDigests[rk] = readingBox
+	}
+	if bindCorr {
+		c.ensureCorrFoldDigestsCapLocked()
+		c.corrFoldDigests[ck] = corrBox
+	}
+	c.digestMu.Unlock()
+}
+
+func (c *ClaimsReadCache) readingFoldHash(r settle.ClaimsReading) [32]byte {
+	if c == nil || len(r.Groups) <= 1 {
+		return settle.ClaimsReadingFoldHash(r)
+	}
+	k := makeReadingFoldDigestKey(r)
+	c.digestMu.RLock()
+	if box, ok := c.readingFoldDigests[k]; ok {
+		c.digestMu.RUnlock()
+		return box.get(r)
+	}
+	c.digestMu.RUnlock()
+
+	d := settle.ClaimsReadingFoldHash(r)
+	box := &readingDigestBox{digest: d}
+	box.once.Do(func() {})
+	c.digestMu.Lock()
+	c.ensureReadingFoldDigestsCapLocked()
+	if existing, ok := c.readingFoldDigests[k]; ok {
+		c.digestMu.Unlock()
+		return existing.get(r)
+	}
+	c.readingFoldDigests[k] = box
+	c.digestMu.Unlock()
+	return d
+}
+
+func (c *ClaimsReadCache) correctionsFoldHash(corrections []settle.ClaimsCorrection) [32]byte {
+	if len(corrections) == 0 {
+		return settle.ClaimsCorrectionsHash(nil)
+	}
+	if c == nil {
+		return settle.ClaimsCorrectionsHash(corrections)
+	}
+	k := makeCorrFoldDigestKey(corrections)
+	c.digestMu.RLock()
+	if box, ok := c.corrFoldDigests[k]; ok {
+		c.digestMu.RUnlock()
+		return box.get(corrections)
+	}
+	c.digestMu.RUnlock()
+
+	d := settle.ClaimsCorrectionsHash(corrections)
+	box := &corrDigestBox{digest: d}
+	box.once.Do(func() {})
+	c.digestMu.Lock()
+	c.ensureCorrFoldDigestsCapLocked()
+	if existing, ok := c.corrFoldDigests[k]; ok {
+		c.digestMu.Unlock()
+		return existing.get(corrections)
+	}
+	c.corrFoldDigests[k] = box
+	c.digestMu.Unlock()
+	return d
+}
+
+func (c *ClaimsReadCache) claimsFoldCacheKey(cacheID string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, now string, hubReincluded bool) [32]byte {
+	var stackBuf [256]byte
+	b := stackBuf[:0]
+	b = appendCacheKeyStr(b, cacheID)
+	b = appendCacheKeyStr(b, strings.TrimSpace(now))
+	// hubReincluded only affects foldExcluded, which returns immediately when len(corrections) == 0.
+	b = appendCacheKeyBool(b, hubReincluded && len(corrections) > 0)
+	rh := c.readingFoldHash(r)
+	b = append(b, rh[:]...)
+	ch := c.correctionsFoldHash(corrections)
+	b = append(b, ch[:]...)
+	return sha256.Sum256(b)
+}
+
+// FoldForWire folds r at now using c when non-nil and cacheID is non-empty,
+// falling back directly to settle.FoldForWire otherwise.
+func (c *ClaimsReadCache) FoldForWire(cacheID string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, now string, hubReincluded bool) settle.WireApplicability {
+	w, _ := c.FoldForWireWithHit(cacheID, r, corrections, now, hubReincluded)
+	return w
+}
+
+// FoldForWireWithHit folds r at now using c when non-nil and cacheID is
+// non-empty, reporting whether the result came from the cache.
+func (c *ClaimsReadCache) FoldForWireWithHit(cacheID string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, now string, hubReincluded bool) (settle.WireApplicability, bool) {
+	if c == nil || cacheID == "" {
+		return settle.FoldForWire(r, corrections, now, hubReincluded), false
+	}
+	if c.containersOnly && len(r.Groups) <= 1 {
+		return settle.FoldForWire(r, corrections, now, hubReincluded), false
+	}
+	key := c.claimsFoldCacheKey(cacheID, r, corrections, now, hubReincluded)
+
+	c.mu.Lock()
+	if w, ok := c.folds.get(key); ok {
+		c.mu.Unlock()
+		return cloneWireApplicability(w), true
+	}
+	c.mu.Unlock()
+
+	w := settle.FoldForWire(r, corrections, now, hubReincluded)
+
+	cloned := cloneWireApplicability(w)
+	sz := estimateWireApplicabilityBytes(cloned)
+	c.mu.Lock()
+	c.folds.put(key, cloned, sz)
+	c.mu.Unlock()
+	return w, false
+}
+
+// FoldForWireCached folds r through src.ReadCache when attached, and falls
+// back directly to settle.FoldForWire when src or src.ReadCache is nil.
+func FoldForWireCached(src *ClaimsSource, cacheID string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, now string, hubReincluded bool) settle.WireApplicability {
+	if src == nil || src.ReadCache == nil {
+		return settle.FoldForWire(r, corrections, now, hubReincluded)
+	}
+	return src.ReadCache.FoldForWire(cacheID, r, corrections, now, hubReincluded)
+}
+
+func claimsReadingCacheKey(src *ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) ([32]byte, bool) {
+	if base.Seed != nil || len(entries) == 0 {
+		return [32]byte{}, false
+	}
+	var rc *ClaimsReadCache
+	if src != nil {
+		rc = src.ReadCache
+	}
+	srcCtx := rc.sourceContextDigest(src)
+
+	baseKPDigest := srcCtx.kpDigest
+	if len(base.KnownProjects) > 0 && (src == nil || !sameStringSliceHeader(base.KnownProjects, src.KnownProjects)) {
+		baseKPDigest = rc.trimmedStringsDigest(base.KnownProjects)
+	}
+	baseMSDigest := srcCtx.msDigest
+	if len(base.MainSpaceNames) > 0 && (src == nil || !sameStringSliceHeader(base.MainSpaceNames, src.MainSpaceNames)) {
+		baseMSDigest = rc.trimmedStringsDigest(base.MainSpaceNames)
+	}
+	effTodoDigest := srcCtx.todoDigest
+	if len(base.TodoClosed) > 0 {
+		if src != nil && len(base.TodoClosed) == len(src.TodoClosed) &&
+			reflect.ValueOf(base.TodoClosed).Pointer() == reflect.ValueOf(src.TodoClosed).Pointer() {
+			effTodoDigest = srcCtx.todoDigest
+		} else {
+			effTodoDigest = rc.todoClosedDigest(base.TodoClosed)
+		}
+	}
+
+	trimmedID := strings.TrimSpace(id)
+	effBaseID := ""
+	if trimmedID == "" {
+		effBaseID = strings.TrimSpace(base.ID)
+	}
+
+	var stackBuf [512]byte
+	b := stackBuf[:0]
+	b = append(b, srcCtx.sourceDigest[:]...)
+	b = appendCacheKeyStr(b, trimmedID)
+	b = appendCacheKeyStr(b, effBaseID)
+	b = appendCacheKeyBool(b, base.PersonFact)
+	b = append(b, baseKPDigest[:]...)
+	b = append(b, baseMSDigest[:]...)
+	b = append(b, effTodoDigest[:]...)
+	nonNil := 0
+	for _, e := range entries {
+		if e == nil {
+			continue
+		}
+		eid := strings.TrimSpace(e.ID)
+		if eid == "" {
+			return [32]byte{}, false
+		}
+		b = appendCacheKeyStr(b, eid)
+		b = appendCacheKeyStr(b, string(e.Status))
+		b = appendCacheKeyStr(b, strings.TrimSpace(e.MergedInto))
+		b = appendCacheKeyBool(b, e.Deleted)
+		b = appendCacheKeyStr(b, strings.TrimSpace(e.ValidFrom))
+		b = appendCacheKeyStr(b, strings.TrimSpace(e.ValidTo))
+		b = appendCacheKeyInt(b, len(e.Verdicts))
+		if n := len(e.Verdicts); n > 0 {
+			b = appendCacheKeyStr(b, e.Verdicts[n-1].Mark)
+		}
+		b = appendCacheKeyInt(b, len(e.Scopes))
+		b = appendCacheKeyInt(b, len(e.Members))
+		if len(e.Members) > 0 {
+			b = appendCacheKeyUintptr(b, reflect.ValueOf(e.Members).Pointer())
+		}
+		b = appendCacheKeyInt(b, len(e.Evidence))
+		b = appendCacheKeyUintptr(b, reflect.ValueOf(e.Claims).Pointer())
+		if e.Claims != nil {
+			b = appendCacheKeyInt(b, e.Claims.V)
+			b = appendCacheKeyStr(b, e.Claims.Seen)
+			b = appendCacheKeyInt(b, len(e.Claims.G))
+		}
+		b = appendCacheKeyUintptr(b, reflect.ValueOf(e.MemberSummary).Pointer())
+		if e.MemberSummary != nil {
+			b = appendCacheKeyInt(b, e.MemberSummary.ColdClaimsVersion)
+			b = appendCacheKeyInt(b, len(e.MemberSummary.ColdClaims))
+		}
+		nonNil++
+	}
+	if nonNil == 0 {
+		return [32]byte{}, false
+	}
+	b = appendCacheKeyInt(b, nonNil)
+	return sha256.Sum256(b), true
+}
+
 // ClaimsSource supplies explicit per-entry claims resolution inputs when
 // claims_read is "on": the resolved mode for this request/pass snapshot, a
 // state entry lookup for two-level member expansion, the append-only
@@ -346,8 +1680,22 @@ type SideBySidePair struct {
 // names, deployment main space names, closed to-do dates, and optional active
 // side-by-side contradiction pairs.
 type ClaimsSource struct {
-	Mode               string
-	Lookup             func(id string) *entry.Entry
+	Mode   string
+	Lookup func(id string) *entry.Entry
+	// HotLookup is an optional zero-I/O hot-tier-only lookup paired with
+	// MemberSummary.ColdClaims so pre-aggregated containers resolve without
+	// opening or scanning cold segment files.
+	HotLookup func(id string) *entry.Entry
+	// LookupUncached marks that Lookup is a bare uncached fallback (such as
+	// store.EntryLookup) rather than a caller-supplied custom or cached lookup.
+	// Scoped pass helpers wrap cold lookups in a pass-scoped EntryLookupCache
+	// whenever Lookup is nil or LookupUncached is true.
+	LookupUncached bool
+	// LookupScoped marks that Lookup was attached by a pass-scoped
+	// EntryLookupCache whose lease is released when that caller's pass returns.
+	// Detached background builds that can outlive a caller's context must
+	// re-acquire their own scoped lease instead of borrowing this Lookup.
+	LookupScoped       bool
 	Corrections        []settle.ApplicabilityLogEvent
 	CorrectionIndex    *settle.ApplicabilityCorrectionIndex
 	CorrectionsLoaded  bool
@@ -371,6 +1719,10 @@ type ClaimsSource struct {
 	TodoClosed       map[string]string
 	Pairs            []SideBySidePair
 	PairVersion      string
+	// ReadCache is an optional pass-scoped read cache shared across repeated
+	// ReadingFromEntriesResolved and FoldForWireCached calls over one immutable
+	// snapshot. Leave nil for zero-value uncached behavior.
+	ReadCache *ClaimsReadCache
 }
 
 // AttachCarrierAliases is the single entry point for adding resolved carrier
@@ -452,8 +1804,8 @@ func (s *ClaimsSource) Active() bool {
 	return s.EffectiveMode() == ClaimsReadOn
 }
 
-// WithLookup returns a ClaimsSource carrying fn as Lookup when s is non-nil
-// and its Lookup is unset. When s is nil it returns nil.
+// WithLookup returns a ClaimsSource carrying fn as Lookup (marked cached/custom)
+// when s is non-nil and its Lookup is unset. When s is nil it returns nil.
 func (s *ClaimsSource) WithLookup(fn func(id string) *entry.Entry) *ClaimsSource {
 	if fn == nil || s == nil {
 		return s
@@ -463,6 +1815,34 @@ func (s *ClaimsSource) WithLookup(fn func(id string) *entry.Entry) *ClaimsSource
 	}
 	cp := *s
 	cp.Lookup = fn
+	cp.LookupUncached = false
+	return &cp
+}
+
+// WithUncachedLookup returns a ClaimsSource carrying fn as a bare uncached
+// fallback Lookup (LookupUncached=true) when s is non-nil and its Lookup is
+// unset, ensuring downstream scoped cache helpers still wrap cold lookups.
+func (s *ClaimsSource) WithUncachedLookup(fn func(id string) *entry.Entry) *ClaimsSource {
+	if fn == nil || s == nil {
+		return s
+	}
+	if s.Lookup != nil {
+		return s
+	}
+	cp := *s
+	cp.Lookup = fn
+	cp.LookupUncached = true
+	return &cp
+}
+
+// WithHotLookup returns a ClaimsSource carrying fn as HotLookup when s is
+// non-nil and its HotLookup is unset.
+func (s *ClaimsSource) WithHotLookup(fn func(id string) *entry.Entry) *ClaimsSource {
+	if fn == nil || s == nil || s.HotLookup != nil {
+		return s
+	}
+	cp := *s
+	cp.HotLookup = fn
 	return &cp
 }
 
@@ -498,7 +1878,7 @@ func ReadingFromEntryWithClaims(e *entry.Entry, c *entry.Claims, base settle.Cla
 // legacy entry adapter. Callers needing claims_read-aware reading must call
 // ReadingFromEntriesResolved with an explicit ClaimsSource.
 func ReadingFromEntries(id string, entries []*entry.Entry, base settle.ClaimsContext) settle.ClaimsReading {
-	return readingFromEntriesInternal(nil, id, entries, base, false).Reading
+	return trimResolvedReadingInput(readingFromEntriesInternal(nil, id, entries, base, false)).Reading
 }
 
 // ReadingFromEntriesResolved resolves one or more live backing entries into a
@@ -523,13 +1903,44 @@ func sameStringSliceHeader(a, b []string) bool {
 	return &a[0] == &b[0]
 }
 
+func isNormalizedSingleSpaceLower(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	if s[0] == ' ' || s[len(s)-1] == ' ' {
+		return false
+	}
+	prevSpace := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch >= 0x80 {
+			return s == strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ")
+		}
+		if ch >= 'A' && ch <= 'Z' {
+			return false
+		}
+		if ch == ' ' {
+			if prevSpace {
+				return false
+			}
+			prevSpace = true
+			continue
+		}
+		if ch == '\t' || ch == '\n' || ch == '\r' || ch == '\v' || ch == '\f' {
+			return false
+		}
+		prevSpace = false
+	}
+	return true
+}
+
 func isNormalizedMainSpaceNames(names []string) bool {
 	if len(names) == 0 {
 		return false
 	}
 	prev := ""
 	for i, s := range names {
-		if s == "" || s != strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ") {
+		if !isNormalizedSingleSpaceLower(s) {
 			return false
 		}
 		if i > 0 && s <= prev {
@@ -614,8 +2025,55 @@ func mergeMainSpacesForClaims(base settle.ClaimsContext, src *ClaimsSource) ([]s
 	return norm, settle.BindMainSpaceNameSet(norm)
 }
 
+// ReadingFromEntriesResolved computes (or retrieves from src.ReadCache) the
+// resolved claims reading and corrections for entries under src.
+//
+// Pass-scoped read-only contract: when src.ReadCache is active, callers must
+// treat elements of the returned Reading.Groups and Corrections slices as
+// immutable for the lifetime of the pass (clone a slice before mutating any
+// element in place) so cached fold digests stay exact without re-hashing every
+// group on repeated FoldForWire calls.
 func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) ResolvedReading {
-	return readingFromEntriesInternal(src, id, entries, base, true)
+	if src != nil && src.ReadCache != nil && src.EffectiveMode() == ClaimsReadOn {
+		rc := src.ReadCache
+		if !rc.containersOnly || isSharedOrContainerEntries(entries) {
+			if key, ok := claimsReadingCacheKey(src, id, entries, base); ok {
+				rc.mu.Lock()
+				if cached, hit := rc.readings.get(key); hit {
+					rc.mu.Unlock()
+					out := cloneResolvedReading(cached.rr)
+					rc.bindResolvedReadingDigests(out, cached.readingBox, cached.corrBox)
+					return out
+				}
+				rc.mu.Unlock()
+
+				rr := trimResolvedReadingInput(readingFromEntriesInternal(src, id, entries, base, true))
+
+				var readingBox *readingDigestBox
+				var corrBox *corrDigestBox
+				if len(rr.Reading.Groups) > 1 {
+					readingBox = &readingDigestBox{}
+				}
+				if len(rr.Corrections) > 0 {
+					corrBox = &corrDigestBox{}
+				}
+				sz := estimateResolvedReadingBytes(rr)
+				if rc.readings.maxBytes <= 0 || sz <= rc.readings.maxBytes {
+					cloned := cloneResolvedReading(rr)
+					rc.mu.Lock()
+					rc.readings.put(key, cachedResolvedReading{
+						rr:         cloned,
+						readingBox: readingBox,
+						corrBox:    corrBox,
+					}, sz)
+					rc.mu.Unlock()
+				}
+				rc.bindResolvedReadingDigests(rr, readingBox, corrBox)
+				return rr
+			}
+		}
+	}
+	return trimResolvedReadingInput(readingFromEntriesInternal(src, id, entries, base, true))
 }
 
 func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext, clearBaseCorrections bool) ResolvedReading {
@@ -641,17 +2099,30 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 	if src != nil && len(src.TodoClosed) > 0 && len(ctx.TodoClosed) == 0 {
 		ctx.TodoClosed = src.TodoClosed
 	}
+	if src != nil && src.ReadCache != nil && src.ReadCache.members != nil && src.HotLookup != nil {
+		hotLookup := src.HotLookup
+		ctx.MemberCache = src.ReadCache.members
+		ctx.MemberCacheCtxDigest = memberCacheCtxDigest(src.ReadCache, ctx.KnownProjects, ctx.MainSpaceNames, ctx.TodoClosed)
+		ctx.MemberCacheResident = func(e *entry.Entry) bool {
+			if e == nil {
+				return false
+			}
+			eid := strings.TrimSpace(e.ID)
+			return eid != "" && hotLookup(eid) == e
+		}
+	}
 
 	perEntryCorr := src != nil && src.CorrectionsLoaded
+	hasAnyCorr := perEntryCorr && (len(src.Corrections) > 0 || src.CorrectionIndex != nil)
 	groupOf := settle.DefaultCorrectionGroupID
 	if src != nil && src.GroupOf != nil {
 		groupOf = src.GroupOf
 	}
-	selectCorr := func(entryID string) []settle.ClaimsCorrection {
-		if !perEntryCorr {
-			return nil
+	var selectCorr func(string) []settle.ClaimsCorrection
+	if hasAnyCorr {
+		selectCorr = func(entryID string) []settle.ClaimsCorrection {
+			return settle.SelectClaimsCorrectionsWithAliases(src.Corrections, src.CorrectionIndex, entryID, groupOf, src.CarrierAliases)
 		}
-		return settle.SelectClaimsCorrectionsWithAliases(src.Corrections, src.CorrectionIndex, entryID, groupOf, src.CarrierAliases)
 	}
 	var rawLookup func(string) *entry.Entry
 	if src != nil && src.Lookup != nil {
@@ -659,33 +2130,48 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 			return src.Lookup(strings.TrimSpace(entryID))
 		}
 	}
+	var rawHotLookup func(string) *entry.Entry
+	if src != nil && src.HotLookup != nil {
+		rawHotLookup = func(entryID string) *entry.Entry {
+			return src.HotLookup(strings.TrimSpace(entryID))
+		}
+	}
 
 	var live []*entry.Entry
 	var deadMembers []settle.ClaimsMember
-	seenLive := map[string]bool{}
+	var seenLive map[string]bool
+	if len(entries) > 1 {
+		seenLive = make(map[string]bool, len(entries))
+	}
 	for _, e := range entries {
 		if e == nil {
 			continue
 		}
 		if e.Live() {
-			eid := strings.TrimSpace(e.ID)
-			if eid == "" || !seenLive[eid] {
+			if seenLive != nil {
+				eid := strings.TrimSpace(e.ID)
 				if eid != "" {
+					if seenLive[eid] {
+						continue
+					}
 					seenLive[eid] = true
 				}
-				live = append(live, e)
 			}
+			live = append(live, e)
 			continue
 		}
 		resolved, ok := settle.ResolveEntryMergeChain(e, rawLookup)
 		if ok && resolved != nil && resolved.Live() {
-			rid := strings.TrimSpace(resolved.ID)
-			if rid == "" || !seenLive[rid] {
+			if seenLive != nil {
+				rid := strings.TrimSpace(resolved.ID)
 				if rid != "" {
+					if seenLive[rid] {
+						continue
+					}
 					seenLive[rid] = true
 				}
-				live = append(live, resolved)
 			}
+			live = append(live, resolved)
 			continue
 		}
 		cause := ""
@@ -703,7 +2189,7 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 			return ResolvedReading{Reading: settle.ClaimsReading{ID: id}}
 		}
 		var ownCorr []settle.ClaimsCorrection
-		if perEntryCorr {
+		if selectCorr != nil {
 			ownCorr = selectCorr(id)
 			ctx.Corrections = ownCorr
 		}
@@ -718,7 +2204,9 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 	// Contract flattened class/abstract + member lists so a member covered by a
 	// container present in live is evaluated only under its container (inheriting
 	// container exclusions) and never a second time bare.
-	live = settle.ContractTopEntries(live, rawLookup)
+	if len(live) > 1 {
+		live = settle.ContractTopEntriesWithHotLookup(live, rawLookup, rawHotLookup)
+	}
 
 	if len(live) == 1 && len(deadMembers) == 0 && (strings.TrimSpace(id) == "" || strings.TrimSpace(id) == strings.TrimSpace(live[0].ID)) {
 		e := live[0]
@@ -727,7 +2215,7 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 			corrTarget = strings.TrimSpace(id)
 		}
 		var ownCorr []settle.ClaimsCorrection
-		if perEntryCorr {
+		if selectCorr != nil {
 			ownCorr = selectCorr(corrTarget)
 			ctx.Corrections = ownCorr
 		}
@@ -735,24 +2223,31 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 		if id != "" {
 			entryCtx.ID = id
 		}
-		if settle.EntryIsMemberContainer(e) && rawLookup != nil {
-			rootID := strings.TrimSpace(e.ID)
-			childCorr := func(entryID string) []settle.ClaimsCorrection {
-				if rootID != "" && strings.TrimSpace(entryID) == rootID {
-					return nil
+		if settle.EntryIsMemberContainer(e) && (rawLookup != nil || rawHotLookup != nil || e.MemberSummary.ColdClaimsReady()) {
+			var childCorr func(string) []settle.ClaimsCorrection
+			if selectCorr != nil {
+				rootID := strings.TrimSpace(e.ID)
+				childCorr = func(entryID string) []settle.ClaimsCorrection {
+					if rootID != "" && strings.TrimSpace(entryID) == rootID {
+						return nil
+					}
+					return selectCorr(entryID)
 				}
-				return selectCorr(entryID)
 			}
 			// A class/abstract container is read exclusively from its members
 			// (never from its own entry-level fields), using the same depth and
 			// cycle-detection contract as multi-entry carriers.
-			members := settle.BuildContractMembers([]*entry.Entry{e}, rawLookup, childCorr, entry.ClaimBirthChannel, true)
+			members := settle.BuildContractMembersWithHotLookup([]*entry.Entry{e}, rawLookup, rawHotLookup, childCorr, entry.ClaimBirthChannel, true)
 			return ResolvedReading{
 				Reading:             settle.ReadClaimsMembers(members, entryCtx),
 				Corrections:         ownCorr,
 				PerEntryCorrections: perEntryCorr,
 			}
 		}
+		// Top-level single non-container entries bypass MemberCache so
+		// one-shot leaf reads never crowd out shared container sub-members.
+		entryCtx.MemberCache = nil
+		entryCtx.MemberCacheResident = nil
 		return ResolvedReading{
 			Reading:             settle.ReadEntryClaims(e, e.Claims, entry.ClaimBirthChannel(e), entryCtx),
 			Corrections:         ownCorr,
@@ -761,12 +2256,12 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 	}
 
 	var ownCorr []settle.ClaimsCorrection
-	if perEntryCorr {
+	if selectCorr != nil {
 		ownCorr = selectCorr(id)
 		ctx.Corrections = ownCorr
 	}
 	ctx.ID = id
-	members := settle.BuildContractMembers(live, rawLookup, selectCorr, entry.ClaimBirthChannel, true)
+	members := settle.BuildContractMembersWithHotLookup(live, rawLookup, rawHotLookup, selectCorr, entry.ClaimBirthChannel, true)
 	if len(deadMembers) > 0 {
 		members = append(members, deadMembers...)
 	}
@@ -814,6 +2309,9 @@ var knownLeadingTags = []string{
 // StripLeadingTag removes any known leading standing tag from s.
 func StripLeadingTag(s string) string {
 	s = strings.TrimSpace(s)
+	if len(s) == 0 || s[0] != '[' {
+		return s
+	}
 	for {
 		stripped := false
 		for _, tag := range knownLeadingTags {
@@ -823,7 +2321,7 @@ func StripLeadingTag(s string) string {
 				break
 			}
 		}
-		if !stripped {
+		if !stripped || len(s) == 0 || s[0] != '[' {
 			return s
 		}
 	}
@@ -854,13 +2352,31 @@ func BodyKey(body string) string {
 	return norm.Q(StripLeadingTag(cleanText(body)))
 }
 
-// FormatLine formats a single Item through the unified formatting pipeline.
+// FormatLine formats a single Item through the unified formatting pipeline
+// without allocating multi-item grouping maps or bucket slices.
 func FormatLine(item Item, opts Options) LineResult {
-	res, _ := FormatLines([]Item{item}, opts)
-	if len(res) == 0 {
-		return LineResult{ID: item.ID, Dropped: true, DropReason: DropEmptyBody}
+	lane := strings.TrimSpace(item.Lane)
+	cleaned := cleanText(item.Body)
+	stripped := StripLeadingTag(cleaned)
+	key := norm.Q(stripped)
+	if key == "" {
+		var merged []string
+		if id := strings.TrimSpace(item.ID); id != "" {
+			merged = []string{id}
+		}
+		return LineResult{
+			ID:         item.ID,
+			MergedIDs:  merged,
+			Lane:       lane,
+			Identity:   item.Identity,
+			Dropped:    true,
+			DropReason: DropEmptyBody,
+		}
 	}
-	return res[0]
+	var single [1]Item
+	single[0] = item
+	r, _ := formatBucketWithPrecleaned(lane, key, single[:], opts, cleaned, cleaned == stripped)
+	return r
 }
 
 // FormatLines evaluates, merges same-body items, and formats a sequence of Items
@@ -1026,9 +2542,21 @@ type conditionVariant struct {
 }
 
 func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult, string) {
+	return formatBucketWithPrecleaned(lane, bodyKey, items, opts, "", false)
+}
+
+func formatBucketWithPrecleaned(lane, bodyKey string, items []Item, opts Options, precleanedSingle string, precleanedMatchesKey bool) (LineResult, string) {
 	lang := normalizeLang(opts.Lang)
-	evals := make([]evaluatedItem, 0, len(items))
+	var evalsBuf [1]evaluatedItem
+	var activeBuf [1]evaluatedItem
+	var evals []evaluatedItem
 	var active []evaluatedItem
+	if len(items) <= len(evalsBuf) {
+		evals = evalsBuf[:0]
+		active = activeBuf[:0]
+	} else {
+		evals = make([]evaluatedItem, 0, len(items))
+	}
 	firstHide := ""
 
 	for _, it := range items {
@@ -1080,16 +2608,25 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult,
 
 	// Pick display prefix (strongest identity / highest prefix priority) and body.
 	prefix := active[bestIdx].item.Prefix
-	body := cleanText(active[bestIdx].item.Body)
+	var body string
+	bodyMatchesKey := false
+	if len(items) == 1 && precleanedSingle != "" {
+		body = precleanedSingle
+		bodyMatchesKey = precleanedMatchesKey
+	} else {
+		body = cleanText(active[bestIdx].item.Body)
+	}
 	for _, ev := range active {
 		prefix = preferredPrefix(prefix, ev.item.Prefix)
 		if body == "" {
 			body = cleanText(ev.item.Body)
+			bodyMatchesKey = false
 		}
 	}
 	// Avoid duplicating a leading tag if Prefix already provides one and Body begins with it.
 	if prefix != "" && strings.HasPrefix(body, strings.TrimSpace(prefix)) {
 		body = strings.TrimSpace(strings.TrimPrefix(body, strings.TrimSpace(prefix)))
+		bodyMatchesKey = false
 	}
 	if body == "" {
 		res.Dropped = true
@@ -1110,14 +2647,15 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult,
 	missingCarrierSit := false
 	var mergedCitations []settle.Citation
 	var sideNotes []string
-	seenSideNotes := map[string]bool{}
+	var seenSideNotes map[string]bool
 	var carrierSits []string
-	seenCarrierSits := map[string]bool{}
+	var seenCarrierSits map[string]bool
 	var carrierPoles []Pole
-	seenCarrierPoles := map[string]bool{}
+	var seenCarrierPoles map[string]bool
 	var carrierExcs []carrierException
-	seenCarrierExcs := map[string]int{}
+	var seenCarrierExcs map[string]int
 	var allVariants []conditionVariant
+	singleActive := len(active) == 1
 
 	for _, ev := range active {
 		if ev.citeKnown {
@@ -1141,31 +2679,74 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult,
 		if ev.actorUnverified {
 			res.ActorUnverified = true
 		}
-		mergedCitations = append(mergedCitations, ev.citations...)
+		if len(ev.citations) > 0 {
+			if singleActive {
+				mergedCitations = ev.citations
+			} else {
+				mergedCitations = append(mergedCitations, ev.citations...)
+			}
+		}
 		if sn := cleanText(ev.item.SideBySideNote); sn != "" {
-			k := norm.Q(sn)
-			if k != "" && !seenSideNotes[k] {
-				seenSideNotes[k] = true
-				sideNotes = append(sideNotes, sn)
+			if singleActive {
+				if norm.HasCanonicalContent(sn) {
+					sideNotes = append(sideNotes, sn)
+				}
+			} else if k := norm.Q(sn); k != "" {
+				if seenSideNotes == nil {
+					seenSideNotes = map[string]bool{}
+				}
+				if !seenSideNotes[k] {
+					seenSideNotes[k] = true
+					sideNotes = append(sideNotes, sn)
+				}
 			}
 		}
 		if ev.carrierSit != "" {
-			k := norm.Q(ev.carrierSit)
-			if k != "" && !seenCarrierSits[k] {
-				seenCarrierSits[k] = true
-				carrierSits = append(carrierSits, ev.carrierSit)
+			if singleActive {
+				if norm.HasCanonicalContent(ev.carrierSit) {
+					carrierSits = append(carrierSits, ev.carrierSit)
+				}
+			} else if k := norm.Q(ev.carrierSit); k != "" {
+				if seenCarrierSits == nil {
+					seenCarrierSits = map[string]bool{}
+				}
+				if !seenCarrierSits[k] {
+					seenCarrierSits[k] = true
+					carrierSits = append(carrierSits, ev.carrierSit)
+				}
 			}
 		}
-		for _, p := range ev.itemPoles {
-			k := norm.Q(p.Context) + "\x1f" + norm.Q(p.Choice)
-			if k != "\x1f" && !seenCarrierPoles[k] {
-				seenCarrierPoles[k] = true
-				carrierPoles = append(carrierPoles, p)
+		if len(ev.itemPoles) > 0 {
+			if singleActive && len(ev.itemPoles) == 1 {
+				p := ev.itemPoles[0]
+				if norm.HasCanonicalContent(p.Context) || norm.HasCanonicalContent(p.Choice) {
+					carrierPoles = ev.itemPoles
+				}
+			} else {
+				if seenCarrierPoles == nil {
+					seenCarrierPoles = make(map[string]bool, len(ev.itemPoles))
+				}
+				for _, p := range ev.itemPoles {
+					k := norm.Q(p.Context) + "\x1f" + norm.Q(p.Choice)
+					if k != "\x1f" && !seenCarrierPoles[k] {
+						seenCarrierPoles[k] = true
+						carrierPoles = append(carrierPoles, p)
+					}
+				}
 			}
 		}
 		if ev.itemExc != "" {
-			k := norm.Q(ev.itemExc)
-			if k != "" {
+			if singleActive {
+				if norm.HasCanonicalContent(ev.itemExc) {
+					carrierExcs = append(carrierExcs, carrierException{
+						text:   ev.itemExc,
+						origin: ev.itemExcOrigin,
+					})
+				}
+			} else if k := norm.Q(ev.itemExc); k != "" {
+				if seenCarrierExcs == nil {
+					seenCarrierExcs = map[string]int{}
+				}
 				if idx, ok := seenCarrierExcs[k]; ok {
 					if carrierExcs[idx].origin == "" && ev.itemExcOrigin != "" {
 						carrierExcs[idx].origin = ev.itemExcOrigin
@@ -1179,7 +2760,13 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult,
 				}
 			}
 		}
-		allVariants = append(allVariants, ev.variants...)
+		if len(ev.variants) > 0 {
+			if singleActive {
+				allVariants = ev.variants
+			} else {
+				allVariants = append(allVariants, ev.variants...)
+			}
+		}
 	}
 	res.MissingCarrierSituation = missingCarrierSit
 
@@ -1191,7 +2778,11 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult,
 		}
 	}
 
-	protected := renderProtectedBlock(body, allVariants, carrierSits, carrierPoles, carrierExcs, sideNotes, res.PlaceUnverified, res.ActorUnverified, lang)
+	knownQBody := ""
+	if bodyMatchesKey {
+		knownQBody = bodyKey
+	}
+	protected := renderProtectedBlock(body, knownQBody, allVariants, carrierSits, carrierPoles, carrierExcs, sideNotes, res.PlaceUnverified, res.ActorUnverified, lang)
 	core := prefix + body + protected
 
 	var citeParts []string
@@ -1350,8 +2941,16 @@ func evaluateItem(it Item, opts Options, lang string) evaluatedItem {
 		return ev
 	}
 
-	// Session-agnostic mode: fold via settle.FoldForWire.
-	wire := settle.FoldForWire(r, it.Corrections, opts.Now, opts.HubReincluded)
+	// Session-agnostic mode: fold via opts.FoldForWire, opts.ReadCache, or settle.FoldForWire.
+	var wire settle.WireApplicability
+	switch {
+	case opts.FoldForWire != nil:
+		wire = opts.FoldForWire(it.ID, r, it.Corrections, opts.Now, opts.HubReincluded)
+	case opts.ReadCache != nil && it.ID != "":
+		wire = opts.ReadCache.FoldForWire(it.ID, r, it.Corrections, opts.Now, opts.HubReincluded)
+	default:
+		wire = settle.FoldForWire(r, it.Corrections, opts.Now, opts.HubReincluded)
+	}
 	ev.inexact = append([]string(nil), wire.Inexact...)
 	ev.violations = append([]string(nil), wire.Violations...)
 	ev.noSendReason = wire.NoSendReason
@@ -1682,6 +3281,7 @@ func carrierExcCovers(excs []carrierException, text string) bool {
 
 func renderProtectedBlock(
 	body string,
+	knownQBody string,
 	rawVariants []conditionVariant,
 	carrierSits []string,
 	carrierPoles []Pole,
@@ -1691,37 +3291,48 @@ func renderProtectedBlock(
 	actorUnverified bool,
 	lang string,
 ) string {
+	excMatcher := bodyExcMatcher{
+		body:       body,
+		bodyClean:  true,
+		qBody:      knownQBody,
+		qBodyReady: knownQBody != "",
+	}
 	var keptCarrierExcs []carrierException
 	for _, ex := range carrierExcs {
-		if ex.text != "" && !bodyAlreadyContainsException(body, ex.text) {
+		if ex.text != "" && !excMatcher.contains(ex.text) {
 			keptCarrierExcs = append(keptCarrierExcs, ex)
 		}
 	}
 
 	var conditional []conditionVariant
-	seenVar := map[string]bool{}
+	var seenVar map[string]bool
 	hasUnconditional := false
+	dedupVariants := len(rawVariants) > 1
 
 	for _, v := range rawVariants {
 		// Suppress exact exception duplicate only when body already embeds an explicit
 		// exception cue + text or when carrier-level exception already covers it.
-		if v.exception != "" && (bodyAlreadyContainsException(body, v.exception) || carrierExcCovers(keptCarrierExcs, v.exception)) {
+		if v.exception != "" && (excMatcher.contains(v.exception) || carrierExcCovers(keptCarrierExcs, v.exception)) {
 			v.exception = ""
 		}
 		if variantIsEmpty(v) {
 			hasUnconditional = true
 			continue
 		}
-		k := variantKey(v)
-		if seenVar[k] {
-			continue
+		if dedupVariants {
+			k := variantKey(v)
+			if seenVar == nil {
+				seenVar = make(map[string]bool, len(rawVariants))
+			} else if seenVar[k] {
+				continue
+			}
+			seenVar[k] = true
 		}
-		seenVar[k] = true
 		conditional = append(conditional, v)
 	}
 
 	addCarrierExc := func(text string) {
-		if text == "" || bodyAlreadyContainsException(body, text) || carrierExcCovers(keptCarrierExcs, text) {
+		if text == "" || excMatcher.contains(text) || carrierExcCovers(keptCarrierExcs, text) {
 			return
 		}
 		keptCarrierExcs = append(keptCarrierExcs, carrierException{text: text})
@@ -2279,29 +3890,97 @@ func variantKey(v conditionVariant) string {
 	return b.String()
 }
 
-func bodyAlreadyContainsException(body, exc string) bool {
-	qBody, qExc := norm.Q(body), norm.Q(exc)
+// toLowerASCIIFast returns strings.ToLower(s) with zero allocations when s
+// contains only already-lowercase ASCII, CJK Unified Ideographs (U+4E00..U+9FFF),
+// and caseless CJK/fullwidth punctuation, or performs single-pass ASCII folding
+// without unicode.ToLower table lookups when no non-ASCII cased rune appears.
+func toLowerASCIIFast(s string) string {
+	n := len(s)
+	hasUpperASCII := false
+	for i := 0; i < n; {
+		b := s[i]
+		if b < 0x80 {
+			if b >= 'A' && b <= 'Z' {
+				hasUpperASCII = true
+			}
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && sz == 1 {
+			return strings.ToLower(s)
+		}
+		if (r >= 0x4E00 && r <= 0x9FFF) ||
+			(r >= 0x3000 && r <= 0x303F) ||
+			(r >= 0xFF00 && r <= 0xFF20) ||
+			(r >= 0xFF3B && r <= 0xFF65) {
+			i += sz
+			continue
+		}
+		return strings.ToLower(s)
+	}
+	if !hasUpperASCII {
+		return s
+	}
+	buf := make([]byte, n)
+	for i := 0; i < n; i++ {
+		b := s[i]
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		buf[i] = b
+	}
+	return string(buf)
+}
+
+type bodyExcMatcher struct {
+	body           string
+	bodyClean      bool
+	qBody          string
+	qBodyReady     bool
+	lowerBody      string
+	lowerBodyReady bool
+}
+
+func (m *bodyExcMatcher) contains(exc string) bool {
+	qExc := norm.Q(exc)
 	if qExc == "" {
 		return false
 	}
-	if qBody == qExc {
+	if !m.qBodyReady {
+		m.qBody = norm.Q(m.body)
+		m.qBodyReady = true
+	}
+	if m.qBody == qExc {
 		return true
 	}
 	// Only suppress when the exception text directly follows a cue word (or
 	// directly precedes "除外") and ends on a clause boundary. If ambiguous,
 	// keep the exception intact so no genuine exception is ever dropped.
-	lowerBody := strings.ToLower(cleanText(body))
-	lowerExc := strings.ToLower(cleanText(exc))
+	if !m.lowerBodyReady {
+		if m.bodyClean {
+			m.lowerBody = toLowerASCIIFast(m.body)
+		} else {
+			m.lowerBody = toLowerASCIIFast(cleanText(m.body))
+		}
+		m.lowerBodyReady = true
+	}
+	lowerExc := toLowerASCIIFast(cleanText(exc))
 	if lowerExc == "" {
 		return false
 	}
-	if excMatchesAfterCue(lowerBody, lowerExc) {
+	if excMatchesAfterCue(m.lowerBody, lowerExc) {
 		return true
 	}
-	if !strings.HasSuffix(lowerExc, "除外") && excMatchesBeforeSuffix(lowerBody, lowerExc, "除外") {
+	if !strings.HasSuffix(lowerExc, "除外") && excMatchesBeforeSuffix(m.lowerBody, lowerExc, "除外") {
 		return true
 	}
 	return false
+}
+
+func bodyAlreadyContainsException(body, exc string) bool {
+	m := bodyExcMatcher{body: body}
+	return m.contains(exc)
 }
 
 func isClauseBoundary(r rune) bool {
@@ -2674,6 +4353,55 @@ func normalizeLang(lang string) string {
 }
 
 func cleanText(s string) string {
+	n := len(s)
+	if n == 0 {
+		return ""
+	}
+	// Fast zero-allocation scan: most stored lines are already single-spaced
+	// trimmed text without control whitespace or consecutive spaces.
+	prevSpace := true // rejects leading space too
+	clean := true
+	for i := 0; i < n; {
+		b := s[i]
+		if b < 0x80 {
+			if b == ' ' {
+				if prevSpace {
+					clean = false
+					break
+				}
+				prevSpace = true
+			} else if b <= 0x20 || b == 0x7f {
+				// \t, \n, \v, \f, \r are <= 0x20; treat other control chars conservatively via fallback only if space.
+				if b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' {
+					clean = false
+					break
+				}
+				prevSpace = false
+			} else {
+				prevSpace = false
+			}
+			i++
+			continue
+		}
+		// UTF-8 multibyte: Unicode whitespace only exists under lead bytes
+		// 0xC2 (U+0085, U+00A0), 0xE1 (U+1680), 0xE2 (U+2000..U+202F, U+205F),
+		// and 0xE3 (U+3000). Skip common CJK bytes (0xE4..0xE9) directly.
+		if b == 0xC2 || b == 0xE1 || b == 0xE2 || b == 0xE3 {
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsSpace(r) {
+				clean = false
+				break
+			}
+			prevSpace = false
+			i += sz
+			continue
+		}
+		prevSpace = false
+		i++
+	}
+	if clean && !prevSpace {
+		return s
+	}
 	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
 }
 

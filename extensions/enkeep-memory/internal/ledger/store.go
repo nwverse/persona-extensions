@@ -6,26 +6,51 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
 // Holder manages the in-memory snapshot and atomic persistence of ledger-state.json.
 // Snapshot reads never block on writes: mutations operate on a clone, persist atomically, and swap in.
 type Holder struct {
-	mu   sync.Mutex
-	dir  string
-	snap struct {
+	mu     sync.Mutex
+	dir    string
+	diskFP store.FileFingerprint
+	hasFP  bool
+	snap   struct {
 		sync.RWMutex
 		s *State
 	}
 }
 
+func parseStateBytes(raw []byte) (*State, error) {
+	s := NewState()
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, s); err != nil {
+			return nil, err
+		}
+	}
+	s.init()
+	return s, nil
+}
+
 // Open loads ledger-state.json from dir. A missing file initializes an empty State without error.
 func Open(dir string) (*Holder, error) {
-	s, err := LoadState(dir)
+	h := &Holder{dir: dir}
+	if dir == "" {
+		h.snap.s = NewState()
+		return h, nil
+	}
+	raw, fp, err := store.ReadFileWithFingerprint(filepath.Join(dir, File))
 	if err != nil {
 		return nil, err
 	}
-	h := &Holder{dir: dir}
+	s, err := parseStateBytes(raw)
+	if err != nil {
+		return nil, err
+	}
+	h.diskFP = fp
+	h.hasFP = true
 	h.snap.s = s
 	return h, nil
 }
@@ -52,6 +77,8 @@ func (h *Holder) Snapshot() *State {
 }
 
 // Reload refreshes the holder's in-memory snapshot from ledger-state.json on disk.
+// When the file on disk has not changed since the last load or write, the existing
+// immutable *State pointer is preserved without re-parsing JSON or allocating a new state.
 // A missing file refreshes cleanly to an empty State without error.
 func (h *Holder) Reload() error {
 	if h == nil {
@@ -59,10 +86,44 @@ func (h *Holder) Reload() error {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	s, err := LoadState(h.dir)
+	if h.dir == "" {
+		h.snap.Lock()
+		if h.snap.s == nil {
+			h.snap.s = NewState()
+		}
+		h.snap.Unlock()
+		return nil
+	}
+	path := filepath.Join(h.dir, File)
+	if h.hasFP {
+		changed, raw, nextFP, err := store.CheckFileChanged(path, h.diskFP)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			h.diskFP = nextFP
+			return nil
+		}
+		s, err := parseStateBytes(raw)
+		if err != nil {
+			return err
+		}
+		h.diskFP = nextFP
+		h.snap.Lock()
+		h.snap.s = s
+		h.snap.Unlock()
+		return nil
+	}
+	raw, fp, err := store.ReadFileWithFingerprint(path)
 	if err != nil {
 		return err
 	}
+	s, err := parseStateBytes(raw)
+	if err != nil {
+		return err
+	}
+	h.diskFP = fp
+	h.hasFP = true
 	h.snap.Lock()
 	h.snap.s = s
 	h.snap.Unlock()
@@ -86,9 +147,13 @@ func (h *Holder) Update(f func(s *State) (bool, error)) error {
 	if err != nil || !changed {
 		return err
 	}
-	if err := SaveState(h.dir, next); err != nil {
+	b, dev, ino, err := saveStateBytes(h.dir, next)
+	if err != nil {
 		return err
 	}
+	fp := store.StatFingerprintWithHashAndIdentity(filepath.Join(h.dir, File), b, dev, ino)
+	h.diskFP = fp
+	h.hasFP = fp.Exists
 	h.snap.Lock()
 	h.snap.s = next
 	h.snap.Unlock()
@@ -108,20 +173,18 @@ func LoadState(dir string) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := NewState()
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, s); err != nil {
-			return nil, err
-		}
-	}
-	s.init()
-	return s, nil
+	return parseStateBytes(raw)
 }
 
 // SaveState atomically persists s to ledger-state.json in dir using a temp file, fsync, 0600 mode, and rename.
 func SaveState(dir string, s *State) error {
+	_, _, _, err := saveStateBytes(dir, s)
+	return err
+}
+
+func saveStateBytes(dir string, s *State) ([]byte, uint64, uint64, error) {
 	if dir == "" {
-		return errors.New("ledger state dir is empty")
+		return nil, 0, 0, errors.New("ledger state dir is empty")
 	}
 	if s == nil {
 		s = NewState()
@@ -129,42 +192,49 @@ func SaveState(dir string, s *State) error {
 	s.init()
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
-		return err
+		return nil, 0, 0, err
 	}
-	return writeAtomic(filepath.Join(dir, File), b)
+	dev, ino, err := writeAtomic(filepath.Join(dir, File), b)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return b, dev, ino, nil
 }
 
-func writeAtomic(path string, b []byte) error {
+func writeAtomic(path string, b []byte) (dev, ino uint64, err error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return 0, 0, err
 	}
 	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp*")
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	tmp := f.Name()
 	if _, err := f.Write(b); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
-		return err
+		return 0, 0, err
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
-		return err
+		return 0, 0, err
+	}
+	if fi, serr := f.Stat(); serr == nil {
+		dev, ino = store.StatIdentity(fi)
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmp)
-		return err
+		return 0, 0, err
 	}
 	if err := os.Chmod(tmp, 0o600); err != nil {
 		_ = os.Remove(tmp)
-		return err
+		return 0, 0, err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
-		return err
+		return 0, 0, err
 	}
-	return nil
+	return dev, ino, nil
 }

@@ -184,6 +184,7 @@ func focusPeopleGroups(st *store.State, day string) []focusPersonGroup {
 		Switches:    st.Switches,
 		Rhythm:      st.Rhythm,
 		QuoteOf:     st.QuoteOf,
+		QuoteHint:   st.QuoteHintLookup(),
 		Today:       day,
 	}
 	idx := people.NewCardIndex(in)

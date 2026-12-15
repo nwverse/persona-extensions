@@ -610,12 +610,13 @@ func hubAssembleTurnContext(req hubTurnContextRequest, ledger *hubTurnRecallLedg
 // --- Turn Deduplication Ledger ---
 
 type hubTurnSessionSlot struct {
-	session   string
-	mu        sync.Mutex
-	turnGen   uint64
-	delivered map[string]bool
-	normTexts map[string]bool
-	lastSeq   uint64
+	session    string
+	mu         sync.Mutex
+	turnGen    uint64
+	delivered  map[string]bool
+	normTexts  map[string]bool
+	tier1Bytes int
+	lastSeq    uint64
 }
 
 // hubTurnRecallLedger mirrors Hub's TurnRecallLedger:
@@ -642,6 +643,7 @@ func newHubTurnRecallLedger(maxSessions int) *hubTurnRecallLedger {
 }
 
 func (l *hubTurnRecallLedger) getOrCreateSlot(session string) *hubTurnSessionSlot {
+	session = strings.TrimSpace(session)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.seq++
@@ -674,7 +676,8 @@ func (l *hubTurnRecallLedger) getOrCreateSlot(session string) *hubTurnSessionSlo
 
 // SessionGen returns the current turn generation for session (0 if unknown).
 func (l *hubTurnRecallLedger) SessionGen(session string) uint64 {
-	if l == nil || strings.TrimSpace(session) == "" {
+	session = strings.TrimSpace(session)
+	if l == nil || session == "" {
 		return 0
 	}
 	l.mu.Lock()
@@ -701,7 +704,8 @@ func (l *hubTurnRecallLedger) SessionCount() int {
 // BeginTurn starts a new turn for session, incrementing turnGen and seeding the delivered set
 // with Context()'s delivered IDs and normalized texts. Ack and RecoveryOnly are strict no-ops.
 func (l *hubTurnRecallLedger) BeginTurn(session string, ack, recoveryOnly bool, contextIDs, contextNormTexts []string) uint64 {
-	if l == nil || strings.TrimSpace(session) == "" {
+	session = strings.TrimSpace(session)
+	if l == nil || session == "" {
 		return 0
 	}
 	if ack || recoveryOnly {
@@ -723,6 +727,7 @@ func (l *hubTurnRecallLedger) BeginTurn(session string, ack, recoveryOnly bool, 
 			slot.normTexts[nt] = true
 		}
 	}
+	slot.tier1Bytes = 0
 	return slot.turnGen
 }
 
@@ -737,6 +742,7 @@ type hubRecallRequest struct {
 	Pool             []memsrc.Entry
 	Visible          func(memsrc.Entry) bool
 	MaxBytes         int // defaults to hubRecallMaxBytes (3,072 B); never stepped down
+	SNREnabled       *bool
 }
 
 // hubRecallCallResult captures one decisions_query call's selected entries and diagnostics.
@@ -780,6 +786,14 @@ func (l *hubTurnRecallLedger) RecallWithLedger(req hubRecallRequest) hubRecallCa
 	}
 	if len(req.Pool) == 0 {
 		return res
+	}
+
+	snrEnabled := hubRecallSNRFromEnvironment()
+	if req.SNREnabled != nil {
+		snrEnabled = *req.SNREnabled
+	}
+	if snrEnabled && (len(terms) > 0 || projSlug != "" || projName != "") {
+		return l.recallWithLedgerSNR(req, maxBytes, vis, projSlug, projName, res)
 	}
 
 	var slot *hubTurnSessionSlot

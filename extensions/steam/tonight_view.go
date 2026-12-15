@@ -163,7 +163,7 @@ func tonightPicksSection(
 
 func (a *app) tonightPage(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
 	meta := uiReqMetaFrom(ctx)
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	budget := st.TonightBudget
 	if !validTonightBudget(budget) {
 		budget = tonightBudget2h
@@ -247,12 +247,12 @@ func (a *app) tonightPage(ctx context.Context, d *steamData, t *text, st pageSta
 	games := backlogGames(owned.Data, recent, entries)
 	pool := newTonightPool(games, entries)
 
-	// Build bottom actions section (shuffle + AI library picker when library is non-empty).
+	// Build bottom actions section (shuffle + backlog collection bridge + AI library picker when library is non-empty).
 	buildActionsSection := func(useLocalBindings bool) *wire.Section {
 		if len(owned.Data.Games) == 0 {
 			return nil
 		}
-		items := make([]wire.Component, 0, 2)
+		items := make([]wire.Component, 0, 3)
 		if len(games) > tonightViewLimit {
 			shuffleAction := &wire.Action{ID: tonightShuffleAction}
 			if useLocalBindings {
@@ -265,7 +265,10 @@ func (a *app) tonightPage(ctx context.Context, d *steamData, t *text, st pageSta
 				Action: shuffleAction,
 			})
 		}
-		items = append(items, aiComposeRow(t, t.tonight.recommend, libraryRecommendAction))
+		items = append(items,
+			a.backlogCollectionRow(d, t, "tonight-backlog-collection"),
+			aiComposeRow(t, t.tonight.recommend, libraryRecommendAction),
+		)
 		return &wire.Section{
 			Key:   "tonight-actions",
 			Title: t.tonight.actionsSection,

@@ -5,11 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/local"
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
 )
 
 const (
@@ -20,22 +21,13 @@ const (
 	problemWishlistTargetStore problem = "wishlist_target_store_unavailable"
 )
 
-// WishlistTarget stores an optional watch and/or a threshold in Steam minor currency units.
-type WishlistTarget struct {
-	AppID     uint32    `json:"appid"`
-	Watched   bool      `json:"watched,omitempty"`
-	Currency  string    `json:"currency"`
-	MaxUnits  uint32    `json:"max_units"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
-
 // WishlistTargetStore persists per-account wishlist target prices atomically under steam-store-v1.
 type WishlistTargetStore struct {
-	file *snapshotFile[WishlistTarget]
+	file *local.File[WishlistTarget]
 }
 
 func NewWishlistTargetStore(dataDir string) *WishlistTargetStore {
-	return &WishlistTargetStore{file: newSnapshotFile[WishlistTarget](dataDir, "wishlist-targets")}
+	return &WishlistTargetStore{file: local.New[WishlistTarget](dataDir, "wishlist-targets")}
 }
 
 func validTargetScope(scope string) bool {
@@ -49,34 +41,6 @@ func wishlistTargetStoreKey(steamID string, appID uint32) (string, error) {
 	return steamID + "/" + appIDText(appID), nil
 }
 
-func validCurrencyCode(code string) bool {
-	if len(code) != 3 {
-		return false
-	}
-	for i := range 3 {
-		if code[i] < 'A' || code[i] > 'Z' {
-			return false
-		}
-	}
-	return true
-}
-
-func validateWishlistTarget(target WishlistTarget) error {
-	if target.AppID == 0 {
-		return errors.New("wishlist target requires a positive AppID")
-	}
-	if !validCurrencyCode(target.Currency) {
-		return errors.New("wishlist target requires a three-letter uppercase currency code")
-	}
-	if target.MaxUnits == 0 && !target.Watched {
-		return errors.New("wishlist target price must be positive")
-	}
-	if !validSnapshotTime(target.UpdatedAt) {
-		return errors.New("wishlist target requires an updated timestamp")
-	}
-	return nil
-}
-
 func (s *WishlistTargetStore) Get(steamID string, appID uint32) (WishlistTarget, bool, error) {
 	key, err := wishlistTargetStoreKey(steamID, appID)
 	if err != nil {
@@ -84,7 +48,7 @@ func (s *WishlistTargetStore) Get(steamID string, appID uint32) (WishlistTarget,
 	}
 	var target WishlistTarget
 	var exists bool
-	err = s.file.view(func(entries map[string]WishlistTarget) {
+	err = s.file.View(func(entries map[string]WishlistTarget) {
 		target, exists = entries[key]
 	})
 	if err != nil || !exists {
@@ -93,7 +57,7 @@ func (s *WishlistTargetStore) Get(steamID string, appID uint32) (WishlistTarget,
 	if target.AppID == 0 {
 		target.AppID = appID
 	}
-	if err := validateWishlistTarget(target); err != nil {
+	if err := target.Validate(); err != nil {
 		return WishlistTarget{}, false, err
 	}
 	return target, true, nil
@@ -106,7 +70,7 @@ func (s *WishlistTargetStore) List(steamID string) (map[uint32]WishlistTarget, e
 	prefix := steamID + "/"
 	out := make(map[uint32]WishlistTarget)
 	var invalidErr error
-	err := s.file.view(func(entries map[string]WishlistTarget) {
+	err := s.file.View(func(entries map[string]WishlistTarget) {
 		for key, target := range entries {
 			idText, ok := strings.CutPrefix(key, prefix)
 			if !ok {
@@ -119,7 +83,7 @@ func (s *WishlistTargetStore) List(steamID string) (map[uint32]WishlistTarget, e
 			if target.AppID == 0 {
 				target.AppID = uint32(appID)
 			}
-			if validateWishlistTarget(target) != nil || target.AppID != uint32(appID) {
+			if target.Validate() != nil || target.AppID != uint32(appID) {
 				invalidErr = errors.New("invalid Steam wishlist target record")
 				return
 			}
@@ -137,7 +101,7 @@ func (s *WishlistTargetStore) List(steamID string) (map[uint32]WishlistTarget, e
 
 func (s *WishlistTargetStore) Set(steamID string, target WishlistTarget) error {
 	target.UpdatedAt = target.UpdatedAt.UTC()
-	if err := validateWishlistTarget(target); err != nil {
+	if err := target.Validate(); err != nil {
 		return err
 	}
 	return s.edit(steamID, target.AppID, func(WishlistTarget) (*WishlistTarget, error) {
@@ -157,7 +121,7 @@ func (s *WishlistTargetStore) ClearAccount(steamID string) error {
 		return errors.New("wishlist targets require a SteamID64 or public scope")
 	}
 	prefix := steamID + "/"
-	return s.file.update(func(entries map[string]WishlistTarget) (bool, error) {
+	return s.file.Update(func(entries map[string]WishlistTarget) (bool, error) {
 		changed := false
 		for key := range entries {
 			if strings.HasPrefix(key, prefix) {
@@ -175,7 +139,7 @@ func (s *WishlistTargetStore) edit(steamID string, appID uint32, change func(Wis
 		return err
 	}
 	prefix := steamID + "/"
-	return s.file.update(func(entries map[string]WishlistTarget) (bool, error) {
+	return s.file.Update(func(entries map[string]WishlistTarget) (bool, error) {
 		current, exists := entries[key]
 		next, err := change(current)
 		if err != nil {
@@ -188,7 +152,7 @@ func (s *WishlistTargetStore) edit(steamID string, appID uint32, change func(Wis
 		target := *next
 		target.AppID = appID
 		target.UpdatedAt = target.UpdatedAt.UTC()
-		if err := validateWishlistTarget(target); err != nil {
+		if err := target.Validate(); err != nil {
 			return false, err
 		}
 		if !exists {
@@ -210,86 +174,19 @@ func (s *WishlistTargetStore) edit(steamID string, appID uint32, change func(Wis
 	})
 }
 
-// parsePriceUnits parses a positive decimal amount with up to two fractional
-// digits into Steam's hundredths currency units using exact integer arithmetic.
-func parsePriceUnits(input string) (uint32, bool) {
-	s := strings.TrimSpace(input)
-	if s == "" {
-		return 0, false
-	}
-	wholePart, fracPart, hasDot := strings.Cut(s, ".")
-	if wholePart == "" || (hasDot && (fracPart == "" || len(fracPart) > 2)) {
-		return 0, false
-	}
-	if strings.ContainsRune(fracPart, '.') {
-		return 0, false
-	}
-	for i := range len(wholePart) {
-		if wholePart[i] < '0' || wholePart[i] > '9' {
-			return 0, false
-		}
-	}
-	for i := range len(fracPart) {
-		if fracPart[i] < '0' || fracPart[i] > '9' {
-			return 0, false
-		}
-	}
-	whole, err := strconv.ParseUint(wholePart, 10, 64)
-	if err != nil || whole > math.MaxUint32/100 {
-		return 0, false
-	}
-	var frac uint64
-	switch len(fracPart) {
-	case 1:
-		frac = uint64(fracPart[0]-'0') * 10
-	case 2:
-		frac = uint64(fracPart[0]-'0')*10 + uint64(fracPart[1]-'0')
-	}
-	total := whole*100 + frac
-	if total == 0 || total > math.MaxUint32 {
-		return 0, false
-	}
-	return uint32(total), true
-}
-
 func formatPriceInput(units uint32) string {
 	return fmt.Sprintf("%d.%02d", units/100, units%100)
 }
 
 func formatCurrencyAmount(currency string, units uint32) string {
-	amount := formatPriceInput(units)
-	switch currency {
-	case "CNY":
-		return "¥" + amount
-	case "USD":
-		return "$" + amount
-	case "EUR":
-		return "€" + amount
-	case "GBP":
-		return "£" + amount
-	case "HKD":
-		return "HK$" + amount
-	case "TWD":
-		return "NT$" + amount
-	case "KRW":
-		return "₩" + amount
-	default:
-		if currency == "" {
-			return amount
-		}
-		return currency + " " + amount
-	}
+	return formatCurrencyUnits64(currency, uint64(units))
 }
 
 func wishlistTargetCurrency(price *storePrice, country string) string {
-	if price != nil && validCurrencyCode(price.Currency) {
+	if price != nil && market.ValidCurrency(price.Currency) {
 		return price.Currency
 	}
 	return storeCurrency(country)
-}
-
-func (target WishlistTarget) metBy(price *storePrice) bool {
-	return target.MaxUnits > 0 && price != nil && price.Currency == target.Currency && price.Final <= target.MaxUnits
 }
 
 // resolvedWishlistTargets combines per-account local targets with any legacy

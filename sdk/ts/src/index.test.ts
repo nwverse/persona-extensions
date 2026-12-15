@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { componentPage, connect, decodeState, encodeState, ExtError, image, isWidget, open, values, type Program } from "./index.ts";
+import { componentPage, connect, decodeState, encodeState, ExtError, Hub, image, isWidget, open, usageMachineID, values, type Program } from "./index.ts";
 import { View } from "./components.ts";
-import { inboxScopeChannelID, inboxScopeLocalID, inboxScopeMachineID, inboxScopeSessionID } from "./wire.ts";
+import type { SpeechInfo, SpeechProvider, SpeechSpeakParams } from "./wire.ts";
+import { conversationScopeID, inboxScopeChannelID, inboxScopeLocalID, inboxScopeMachineID, inboxScopeSessionID, reviewTicket, workspaceObjectRef } from "./wire.ts";
 
 // A hub's end of connect(): send a request, wait for its answer.
 function harness(prog: Program) {
@@ -44,6 +45,49 @@ const prog = (): Program => ({
   },
 });
 
+test("machine usage sends only the selected computer and preserves truncation", async () => {
+  const hub = new Hub((line) => {
+    const frame = JSON.parse(line);
+    expect(frame.method).toBe("machines.usage_snapshot");
+    expect(frame.params).toEqual({ machine_id: "here" });
+    hub.answer({ id: frame.id, result: { as_of: "2026-01-01T00:00:00Z", entries: [], truncated: true } });
+  });
+  const snapshot = await hub.machineUsageSnapshot({ machine_id: usageMachineID("here") });
+  expect(snapshot.truncated).toBe(true);
+});
+
+test("review sends only the invocation ticket, instructions and token limit", async () => {
+  const request = { ticket: reviewTicket("ab".repeat(16)), instructions: "Identify risks", max_output_tokens: 1024 };
+  const hub = new Hub((line) => {
+    const frame = JSON.parse(line);
+    expect(frame.method).toBe("review.run");
+    expect(frame.params).toEqual(request);
+    hub.answer({ id: frame.id, result: { snapshot: { kind: "plan", content_hash: "sha256:" + "a".repeat(64), files: [] },
+      text: "Check rollback", truncated: false, provider: "example", model: "review", used: 1, limit: 10, resets_at: "2026-01-01T00:00:00Z" } });
+  });
+  const result = await hub.runReview(request);
+  expect(result.snapshot.kind).toBe("plan");
+  expect(result.text).toBe("Check rollback");
+});
+
+test("a speech provider receives the named secret separately from ordinary preferences", async () => {
+  const provider: SpeechProvider = { credential: "token", meeting_transcription: "listen" };
+  const request: SpeechSpeakParams = { text: "hello", lang: "en" };
+  const info: SpeechInfo = { protocol: 1, rate: 24000 };
+  const { call, sent } = harness({ ...prog(), init(init) {
+    expect(init.granted.hub).toEqual(["speech.provide"]);
+    expect(init.active?.transcription).toEqual([provider.meeting_transcription!]);
+    expect(init.secrets?.[provider.credential]).toBe("test-value");
+    expect(init.config).toEqual({ read_answers: true });
+    expect(init.hub.token).toBeUndefined();
+  } });
+  const reply = await call("initialize", { protocol: info.protocol, extension: { id: "example", version: "1.0.0" },
+    hub: { build: 1 }, granted: { hub: ["speech.provide"], network: ["speech.example.com"] }, active: { transcription: ["listen"] },
+    config: { read_answers: true }, secrets: { token: "test-value" } });
+  expect(reply.error).toBeUndefined();
+  expect(JSON.stringify([sent, request])).not.toContain("test-value");
+});
+
 test("the protocol", async () => {
   const { call } = harness(prog());
   expect((await call("ping")).error.code).toBe("not_initialized");
@@ -58,6 +102,44 @@ test("the protocol", async () => {
   expect((await call("ui.action", { contribution: "home", action: "toast" })).result).toEqual({ toast: "好" });
   expect((await call("other.method")).error.code).toBe("unknown_method");
   expect((await call("manifest")).error.code).toBe("unknown_method");
+});
+
+test("Web bundle queries and data-only actions never fall through to render", async () => {
+  const { call } = harness({ ...prog(), ui: { ...prog().ui, page: {
+    render: () => { throw new Error("unexpected render"); },
+    query: ({ query, params, platform }) => ({ data: { query, params, platform } }),
+    action: ({ params, values }) => ({ data: values ? [params, values] : params ?? null }),
+  } } });
+  await call("initialize", { protocol: 1, extension: { id: "example", version: "1.0.0" } });
+  const params = { ids: [1, 2], enabled: false };
+  const request = { contribution: "page", params, platform: "ios" };
+  expect((await call("ui.query", { ...request, query: "list" })).result).toEqual({ data: { query: "list", params, platform: "ios" } });
+  expect((await call("ui.query", { ...request, contribution: "home" })).error.code).toBe("unknown_method");
+  expect((await call("ui.query", { ...request, contribution: "missing" })).error.code).toBe("no_contribution");
+  expect((await call("ui.action", { ...request, action: "update", values: { name: "ok" } })).result).toEqual({ data: [params, { name: "ok" }] });
+  expect((await call("ui.action", { ...request, action: "update", params: false })).result).toEqual({ data: false });
+});
+
+test("a host-only protected copy does not render the page again", async () => {
+  const protected_copy = { value: "example", clear_after_seconds: 10, label: "Code", toast: "Copied" };
+  const { call } = harness({ ...prog(), ui: { page: {
+    render: () => { throw new Error("unexpected render"); },
+    action: () => ({ protected_copy }),
+  } } });
+  await call("initialize", { protocol: 1, extension: { id: "example", version: "1.0.0" } });
+  expect((await call("ui.action", { contribution: "page", action: "copy" })).result).toEqual({ protected_copy });
+});
+
+test("a conversation is an action result, not a request to render or navigate again", async () => {
+  const conversation = { scope: conversationScopeID("checklist"), object_ref: workspaceObjectRef("obj_7f2a") };
+  const { call } = harness({ ...prog(), ui: { home: {
+    render: () => { throw new Error("unexpected render"); },
+    action: (request) => request.action === "both" ? { conversation, pop: true } : { conversation },
+  } } });
+  await call("initialize", { protocol: 1, extension: { id: "example", version: "1.0.0" } });
+  const params = { contribution: "home", ui_version: 2, conversation_presentations: ["page"] };
+  expect((await call("ui.action", { ...params, action: "discuss" })).result).toEqual({ conversation });
+  expect((await call("ui.action", { ...params, action: "both" })).error.code).toBe("invalid");
 });
 
 test("manifest goes out without tags or source-only artwork", async () => {
@@ -355,6 +437,9 @@ test("events to the hub", () => {
     [() => conn.hub.invalidate("home"), { event: "ui.invalidate", params: { contribution: "home" } }],
     [() => conn.hub.invalidate(""), { event: "ui.invalidate", params: {} }],
     [() => conn.hub.invalidate(), { event: "ui.invalidate", params: {} }],
+    [() => conn.hub.busy(2), { event: "host.busy", params: { sessions: 2 } }],
+    [() => conn.hub.busy(0), { event: "host.busy", params: { sessions: 0 } }],
+    [() => conn.hub.busy(-1), { event: "host.busy", params: { sessions: 0 } }],
   ];
   for (const [send, want] of cases) {
     send();

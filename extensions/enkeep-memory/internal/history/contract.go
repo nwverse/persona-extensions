@@ -36,6 +36,9 @@ type ContractRequest struct {
 	UserJSON  string          `json:"user_json"`
 	Schema    json.RawMessage `json:"schema"`
 	MaxTokens int             `json:"max_tokens"`
+	// Multiple reports that this execution has at least two selected units. The adapter uses it together with
+	// the step's cache policy; a single-unit run leaves the cache breakpoint off.
+	Multiple bool `json:"-"`
 	// Identity fields for logging/report correlation (not sent separately).
 	Chat string `json:"-"`
 	Day  string `json:"-"`
@@ -60,8 +63,8 @@ type ModelContractCaller struct {
 	// Curator's model is untouched. Empty inherits the configured route.
 	LaneModel string
 	// Effort is the optional reasoning-effort hint ("low"|"medium"|"high") passed
-	// on model.Request. The current model.complete wire has no per-call effort
-	// field, so model.Hub does not send it yet (see model.Request.Effort).
+	// on model.Request. A capable hub sends it on each candidate of the lane's
+	// model.complete chain; older hubs keep the legacy models request.
 	Effort string
 	// Tier overrides the call tier; zero defaults to model.Small (the daily
 	// digest class per model.Request documentation).
@@ -88,7 +91,7 @@ func (c *ModelContractCaller) CallContract(ctx context.Context, req ContractRequ
 		User:      req.UserJSON,
 		MaxTokens: maxTokens,
 		Schema:    req.Schema,
-		Effort:    c.Effort,
+		Effort:    c.Effort, CacheSystem: model.BatchCache(req.Step, req.Multiple),
 	}
 	// A dedicated lane model is an explicit single-candidate chain: the Hub tries
 	// exactly that model via model.complete's "models" field and never falls back

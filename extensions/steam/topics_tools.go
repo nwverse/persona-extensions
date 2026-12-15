@@ -92,25 +92,25 @@ func (d *steamData) enrichTopicContext(out *topicContextResult) {
 	}
 	appID, id := out.Context.AppID, d.config.SteamID
 	if d.config.steamIDIsVanity {
-		resolved := d.vanity.peek(id, vanityTTL)
+		resolved := d.vanity.Peek(id, vanityTTL)
 		if resolved == nil || !validSteamID(*resolved) {
 			return
 		}
 		id = *resolved
 	}
-	if profile := d.profile.peek(id, maxStaleAge); profile == nil || !profile.Public || profile.SteamID != id {
+	if profile := d.profile.Peek(id, maxStaleAge); profile == nil || !profile.Public || profile.SteamID != id {
 		return
 	}
 	key := id + "/" + appIDText(appID)
-	progress := d.progress.peek(key, maxStaleAge)
+	progress := d.progress.Peek(key, maxStaleAge)
 	if progress == nil {
-		if history := d.hunter.peek(key, maxStaleAge); history != nil && history.Achievements != nil {
+		if history := d.hunter.Peek(key, maxStaleAge); history != nil && history.Achievements != nil {
 			progress = history.progress(appID)
 		}
 	}
-	summary := summarizeGame(appID, out.Context.GameName, d.library.peek(id, maxStaleAge), nil, progress, nil)
+	summary := summarizeGame(appID, out.Context.GameName, d.library.Peek(id, maxStaleAge), nil, progress, nil)
 	if summary.Playtime == nil {
-		summary.Playtime = d.recent.peek(id, maxStaleAge).playtimeFor(appID)
+		summary.Playtime = d.recent.Peek(id, maxStaleAge).playtimeFor(appID)
 	}
 	if summary.Playtime != nil {
 		out.Playtime = new(gameForTool(*summary.Playtime, 0))

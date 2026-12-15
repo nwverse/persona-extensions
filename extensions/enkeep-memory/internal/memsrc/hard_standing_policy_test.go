@@ -172,14 +172,18 @@ func TestPayloadFirstDirtyTagsAndBodySensitiveCase2(t *testing.T) {
 }
 
 // TestConfirmedHardDualBucketHotFullStillStandsInBand2 verifies that when the same confirmed-hard
-// rule appears in both hotPool and contPrimary while Band 0 is already filled by 4 pinned lines,
+// rule appears in both hotPool and contPrimary while Band 0 is already filled by 8 pinned lines,
 // Step 0 still admits the confirmed-hard rule into SlotBand2Hard without dropping it.
 func TestConfirmedHardDualBucketHotFullStillStandsInBand2(t *testing.T) {
 	cands := []Candidate{
-		{ID: "i-pin-1", Bucket: BucketHot, Pinned: true, UserOwned: true, Score: 200, Text: "Pinned library desk rule alpha: return archive keys before closing."},
-		{ID: "i-pin-2", Bucket: BucketHot, Pinned: true, UserOwned: true, Score: 199, Text: "Pinned kitchen stove rule beta: shut off the pilot valve after roasting."},
-		{ID: "i-pin-3", Bucket: BucketHot, Pinned: true, UserOwned: true, Score: 198, Text: "Pinned greenhouse rule gamma: latch the glass skylights during wind gusts."},
-		{ID: "i-pin-4", Bucket: BucketHot, Pinned: true, UserOwned: true, Score: 197, Text: "Pinned workshop rule delta: unplug the band saw before changing blades."},
+		{ID: "i-pin-1", Bucket: BucketHot, Pinned: true, UserOwned: true, Score: 200, Text: "Return archive keys before closing the library desk."},
+		{ID: "i-pin-2", Bucket: BucketHot, Pinned: true, UserOwned: true, Score: 199, Text: "Shut the pilot valve after roasting kitchen grain."},
+		{ID: "i-pin-3", Bucket: BucketHot, Pinned: true, UserOwned: true, Score: 198, Text: "Latch glass skylights during greenhouse wind gusts."},
+		{ID: "i-pin-4", Bucket: BucketHot, Pinned: true, UserOwned: true, Score: 197, Text: "Unplug the band saw before changing workshop blades."},
+		{ID: "i-pin-5", Bucket: BucketHot, Pinned: true, UserOwned: true, Score: 196, Text: "Label flour sacks with the exact milling date."},
+		{ID: "i-pin-6", Bucket: BucketHot, Pinned: true, UserOwned: true, Score: 195, Text: "Verify checksums before moving backup tapes."},
+		{ID: "i-pin-7", Bucket: BucketHot, Pinned: true, UserOwned: true, Score: 194, Text: "Drain irrigation lines before the earliest frost."},
+		{ID: "i-pin-8", Bucket: BucketHot, Pinned: true, UserOwned: true, Score: 193, Text: "Lock lens cabinets after evening studio shoots."},
 		{
 			ID: "lr-hot000001", Bucket: BucketHot, Kind: entry.KindRules, L1: true, FromLedger: true,
 			Hard: true, Origin: "seed_confirmed", ConfirmedBy: "seed", HardReason: "seed_hard",
@@ -198,17 +202,19 @@ func TestConfirmedHardDualBucketHotFullStillStandsInBand2(t *testing.T) {
 	})
 
 	hotCount := 0
+	var hotIDs []string
 	foundHard := false
 	for _, c := range chosen {
 		if c.Bucket == BucketHot {
 			hotCount++
+			hotIDs = append(hotIDs, c.ID)
 		}
 		if c.ID == "lr-hot000001" {
 			foundHard = true
 		}
 	}
-	if hotCount != 4 {
-		t.Fatalf("expected 4 pinned hot-slot lines, got %d", hotCount)
+	if hotCount != 8 {
+		t.Fatalf("expected 8 pinned hot-slot lines, got %d: %v", hotCount, hotIDs)
 	}
 	if !foundHard {
 		t.Fatal("confirmed-hard rule lr-hot000001 must stand in Band 2 even when Band 0 is full")

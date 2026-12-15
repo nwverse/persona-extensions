@@ -234,12 +234,18 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	var admitted []triage.Decision
 	modelDown := false
 	var downErr error // the hub's answer when the model was unavailable
+	aiCalls := 0
+	for i := range decisions {
+		if decisions[i].Action == triage.AI {
+			aiCalls++
+		}
+	}
 	for i := range decisions {
 		d := &decisions[i]
 		u := byRef[d.Chat]
 		if d.Action == triage.AI {
 			live.progress(func(p *Progress) { p.Done, p.Unit = i+1, u.Meta.Name })
-			c.aiTriage(ctx, m, u, d, owner, run, &modelDown, &downErr)
+			c.aiTriage(ctx, m, u, d, owner, run, &modelDown, &downErr, aiCalls >= 2)
 		}
 		funnel.Chats[d.Rule+"→"+d.Action]++
 		funnel.Tokens[d.Action] += d.Tokens
@@ -393,7 +399,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 				}
 				wpSkippedBefore := countDailySkipped(run.Refusals)
 				err = c.batch("daily", u, wp.d, wp.part, wp.depth, run, func(d triage.Decision, part string) error {
-					return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon, stageLedger, wp.matchedKey, wp.missingRaw, wp.unparsedRaw, &cachedParts)
+					return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon, stageLedger, wp.matchedKey, wp.missingRaw, wp.unparsedRaw, &cachedParts, len(admitted) >= 2)
 				})
 				if pw != nil {
 					pw.Advance(partSeq)
@@ -647,6 +653,16 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			run.Tokens += u.In + u.Out
 		}
 	}
+	cacheRead, cacheWrite := 0, 0
+	for _, u := range c.St.S.Usage {
+		if u != nil && u.Day == day {
+			cacheRead += u.CacheRead
+			cacheWrite += u.CacheWrite
+		}
+	}
+	if cacheRead > 0 || cacheWrite > 0 {
+		c.logf("daily %s model cache read=%d write=%d", day, cacheRead, cacheWrite)
+	}
 	run.Finished = c.now().UTC().Format(time.RFC3339)
 	run.Report = c.dailyReport(day, run, funnel)
 	c.St.S.Runs = append(c.St.S.Runs, run)
@@ -689,7 +705,7 @@ func sourceOf(u *Unit) string {
 
 // aiTriage asks the model about a unit the rules could not place, unless a tag for the same signals is less than a
 // week old. Without a model (or when its answer fails the checks) the unit is kept for the week, not dropped.
-func (c *Curator) aiTriage(ctx context.Context, m model.Model, u *Unit, d *triage.Decision, owner []string, run *store.Run, down *bool, why *error) {
+func (c *Curator) aiTriage(ctx context.Context, m model.Model, u *Unit, d *triage.Decision, owner []string, run *store.Run, down *bool, why *error, cacheSystem ...bool) {
 	fp := triage.Fingerprint(triage.Chat{Meta: u.Meta}, *d)
 	if t := c.St.S.Triage[u.Ref]; t != nil && t.Fingerprint == fp && t.At >= addDays(u.Day, -7) {
 		c.applyTag(u, d, t.Admit, t.Category, t.Reason+"（缓存）")
@@ -707,7 +723,7 @@ func (c *Curator) aiTriage(ctx context.Context, m model.Model, u *Unit, d *triag
 		in.Lines = append(in.Lines, schema.MsgLine{N: l.N, Time: l.Time, Speaker: l.Speaker, Text: l.Body})
 	}
 	resp, err := m.Complete(ctx, model.Request{Step: "triage", Tier: tier(c.Config().DailyTier), System: prompts.Triage,
-		User: schema.Must(in), MaxTokens: 4000, Schema: prompts.TriageSchema})
+		User: schema.Must(in), MaxTokens: 4000, Schema: prompts.TriageSchema, CacheSystem: model.BatchCache("triage", len(cacheSystem) > 0 && cacheSystem[0])})
 	if err != nil {
 		if errors.Is(err, model.ErrUnavailable) {
 			*down, *why = true, err
@@ -1340,10 +1356,10 @@ func (c *Curator) digestWithTrack(ctx context.Context, m model.Model, b *graph.B
 }
 
 func (c *Curator) digestWithTrackAndLexicon(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon *string) error {
-	return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, k, run, recTrack, sharedLexicon, nil, "", false, false, nil)
+	return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, k, run, recTrack, sharedLexicon, nil, "", false, false, nil, false)
 }
 
-func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon, sharedLedger *string, matchedKey string, missingAlreadyCounted, unparsedAlreadyCounted bool, cachedOut *[]dailyCachedPart) error {
+func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon, sharedLedger *string, matchedKey string, missingAlreadyCounted, unparsedAlreadyCounted bool, cachedOut *[]dailyCachedPart, multipleUnits bool) error {
 	countedMissing := missingAlreadyCounted
 	countedUnparsed := unparsedAlreadyCounted
 	if matchedKey != "" {
@@ -1370,6 +1386,7 @@ func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Mode
 		}
 	}
 	req, key := c.digestRequestWithLexiconAndLedger(b, u, d, owner, k, sharedLexicon, sharedLedger)
+	req.CacheSystem = model.BatchCache("daily", multipleUnits)
 	cached, doneOK, doneErr := c.St.DoneGet(key)
 	if doneErr != nil {
 		return doneErr
@@ -1610,15 +1627,22 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 				}
 			}
 			if rej == "" && class == store.Fact {
+				rej = recordingFactAboutOwnerGateWithKnown(u, k, it, ev, owner)
+			}
+			if rej == "" && class == store.Fact {
 				sens = ensureFinancePayloadCategory(it, sens)
 			}
 			allowFinanceMail := class == store.Fact && slices.Contains(sens, entry.CatFinance) && isFinanceTriagedMail(c.St.S, u, d)
 			if rej == "" {
+				gateCtx := itemGateContext{
+					allDayRecording: isAllDayRecordingForExternalWorkGate(u),
+					sensitive:       sens,
+				}
 				if class == store.Fact && schema.DailyAtLeast(done.Prompt, 8) && slices.Contains(schema.WorldKinds, it.Kind) &&
 					(tier == "" || tier == triage.TierOwn || tier == triage.TierEngaged) && aboutKnown(k, it.About) {
-					rej = worldGateWithOptions(w, it, ev, k, allowFinanceMail) // a fact about the user's world (5.4)
+					rej = worldGateWithOptions(w, it, ev, k, allowFinanceMail, gateCtx) // a fact about the user's world (5.4)
 				} else {
-					rej = itemGateWithOptions(w, class, it, ev, k, allowFinanceMail)
+					rej = itemGateWithOptions(w, class, it, ev, k, allowFinanceMail, gateCtx)
 				}
 			}
 			if rej == "" && (tier == triage.TierEngaged || tier == triage.TierCode) && class != store.Fact && !ownLine(w, ev) {
@@ -1716,6 +1740,8 @@ const selfUnverified = "SELF_UNVERIFIED"
 //   - for a fact or a piece of knowledge about the user's world (5.4, K7): the other side of a direct chat (said to
 //     the user), or a line of a group, mail or thread whose content names one of the user's projects or its alias
 //     (K7.group);
+//   - for a non-sensitive work-domain WorldKinds fact from a genuine all-day recording: an unattributed other line,
+//     after the recording self-fact gate and subject to the narrow meeting exclusion;
 //   - for a structured mail billing/finance fact that passed finance triage and carries CatFinance: a non-quoted
 //     sender line of the mail (never assistant or agent-draft).
 //
@@ -1725,7 +1751,22 @@ func itemGate(w *verify.Window, class string, it schema.Item, ev []store.Evidenc
 	return itemGateWithOptions(w, class, it, ev, k, false)
 }
 
-func itemGateWithOptions(w *verify.Window, class string, it schema.Item, ev []store.Evidence, k *known, allowFinanceMail bool) string {
+// itemGateContext carries unit facts that verify.Window does not retain. The daily ingest path always supplies it;
+// omitting it fails closed because a Window's kind alone cannot distinguish an ambient day recording from a
+// conventional meeting captured by the same wearable.
+type itemGateContext struct {
+	allDayRecording bool
+	sensitive       []string
+}
+
+func itemGateWithOptions(w *verify.Window, class string, it schema.Item, ev []store.Evidence, k *known, allowFinanceMail bool, ctx ...itemGateContext) string {
+	allDayRecording := false
+	var sensitive []string
+	if len(ctx) > 0 {
+		allDayRecording = ctx[0].allDayRecording
+		sensitive = ctx[0].sensitive
+	}
+	allDayWorkFact := allDayExternalWorkFact(w, class, it, k, sensitive, allDayRecording)
 	// What it rests on: the user's own words, saying something of their own (not only "好" to what was said), or a
 	// person addressing the user by name. The assistant, an agent's draft or a bot is never the source, even when it
 	// names the user or the user agreed to it (except automated billing/bank mail senders for triaged CatFinance facts).
@@ -1744,6 +1785,10 @@ func itemGateWithOptions(w *verify.Window, class string, it schema.Item, ev []st
 			return ""
 		case role == voice.RoleOther && voice.Mentions(l.Body, w.Owner):
 			return ""
+		case role == voice.RoleOther && allDayWorkFact && !voice.Agreement(e.Quote):
+			// An ambient recording has no voiceprint and does not address the owner by name. Once gate ② has kept
+			// owner-about facts out, a non-sensitive external work fact may rest on one of its unattributed lines.
+			return ""
 		case role == voice.RoleOther && class != store.Practice && k.release(w, it, l, e):
 			return ""
 		case allowFinanceMail && w.Kind == "mail" && class == store.Fact &&
@@ -1760,6 +1805,48 @@ func itemGateWithOptions(w *verify.Window, class string, it schema.Item, ev []st
 		return verify.AssistantSource
 	}
 	return verify.NotAboutOwner
+}
+
+// isAllDayRecordingForExternalWorkGate is deliberately narrower than speaker.IsAllDayRecording. A wearable can
+// capture a conventional meeting; source and tag markers alone must not relax that meeting's owner gate.
+func isAllDayRecordingForExternalWorkGate(u *Unit) bool {
+	if u == nil || u.Entity != "recordings" || isMeetingRecordingKind(u.Meta.Kind) {
+		return false
+	}
+	return speaker.IsAllDayRecording(speakerUnit(u))
+}
+
+func isMeetingRecordingKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "meeting", "meetings":
+		return true
+	}
+	return false
+}
+
+// allDayExternalWorkFact is the narrow release for objective external work facts from an all-day recording. It does
+// not replace gate ②: owner-about items are excluded here as well, so calling a gate directly cannot bypass the
+// self-speaker requirement. Only WorldKinds status/relationship/dependency facts with domain=work and no explicit or
+// payload-derived sensitive category qualify; decisions, commitments, practices, knowledge and life-domain material
+// keep the old rules.
+func allDayExternalWorkFact(w *verify.Window, class string, it schema.Item, k *known, sensitive []string, allDay bool) bool {
+	if !allDay || w == nil || class != store.Fact || isMeetingRecordingKind(w.Kind) {
+		return false
+	}
+	if !slices.Contains(schema.WorldKinds, strings.ToLower(strings.TrimSpace(it.Kind))) {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(it.Domain), entry.Work) {
+		return false
+	}
+	if strings.TrimSpace(it.Sensitive) != "" || len(sensitive) > 0 {
+		return false
+	}
+	if len(entry.PayloadCategories(entry.World, it.Claim, it.Impact)) > 0 ||
+		voice.Finance(it.Claim) || voice.Finance(it.Impact) {
+		return false
+	}
+	return !aboutRefersToOwnerWithKnown(it.About, k, w.Owner)
 }
 
 // selfOff: the user's lines in this window may not teach ③④⑥ (a weak kb.owner, a group or mail).
@@ -1815,8 +1902,8 @@ func worldGate(w *verify.Window, it schema.Item, ev []store.Evidence, k *known) 
 	return worldGateWithOptions(w, it, ev, k, false)
 }
 
-func worldGateWithOptions(w *verify.Window, it schema.Item, ev []store.Evidence, k *known, allowFinanceMail bool) string {
-	return itemGateWithOptions(w, store.Fact, it, ev, k, allowFinanceMail)
+func worldGateWithOptions(w *verify.Window, it schema.Item, ev []store.Evidence, k *known, allowFinanceMail bool, ctx ...itemGateContext) string {
+	return itemGateWithOptions(w, store.Fact, it, ev, k, allowFinanceMail, ctx...)
 }
 
 // sourced keeps the evidence an entry rests on: the user's and other people's lines. The assistant's, agents' and
@@ -2501,6 +2588,12 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 		}
 		if ls == nil {
 			ls = c.loadLedger()
+			if run == nil || !run.DryRun {
+				c.St.EnsureProvenanceCacheLocked()
+				if lr := ledger.EnsureProvenanceCache(ls, c.St.S); !lr.Skipped {
+					changed = true
+				}
+			}
 		}
 		if href != "" && e.LedgerRef == "" {
 			e = c.mutateEntry(id)
@@ -2514,7 +2607,7 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 		}
 		sightingID := ledger.CanonicalSightingID(e.ID, uDay, uRef)
 		quote := latestEntryQuote(c.St.S, e, uRef, uDay)
-		matchedEv := latestEntryEvidence(e, uRef, uDay)
+		matchedEv := latestEntryEvidence(c.St.S, e, uRef, uDay)
 		isViol := entry.IsWorkMethodFacet(e.Facet) &&
 			strings.EqualFold(e.Type, "correction")
 		origin := ledger.OriginExtracted
@@ -2543,7 +2636,11 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 				break
 			}
 		}
-		ar := ledger.RecordWithPolicy(ls, ledger.ObservationEvent{
+		hintRef := matchedEv.Ref
+		if hintRef == "" {
+			hintRef = uRef
+		}
+		obsEv := ledger.ObservationEvent{
 			EntryID:            sightingID,
 			LedgerRef:          e.LedgerRef,
 			Rel:                hrel,
@@ -2565,12 +2662,17 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 			SessionClass:       matchedEv.SessionClass,
 			Authority:          matchedEv.Authority,
 			Role:               matchedEv.Role,
+			Who:                matchedEv.Who,
+			Reported:           matchedEv.Reported,
+			SessionHint:        c.St.S.QuoteHint(hintRef),
 			Workspace:          matchedEv.Workspace,
 			Domain:             e.Domain,
 			MemoryClassV06:     entry.ClassifyMemoryClassV06(e),
 			PermissionPolarity: entry.ClassifyEntryPermissionPolarity(e, ""),
 			IsAdhocShell:       entry.IsAdhocIncidentShell(e),
-		}, uDay, c.Config().LedgerPolicy())
+		}
+		ledger.PopulateExplicitHardCue(c.St.S, e, &obsEv)
+		ar := ledger.RecordWithStorePolicy(ls, c.St.S, obsEv, uDay, c.Config().LedgerPolicy())
 		if ar.RuleID == "" || ar.Tombstoned {
 			continue
 		}
@@ -2597,7 +2699,8 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 			}
 		}
 		for _, rp := range ar.Proposals {
-			if pid := c.proposeLedgerAction(rp, e); pid != "" && run != nil && run.Counts != nil {
+			beforeProps := len(c.St.S.Proposals)
+			if pid := c.proposeLedgerAction(rp, e); pid != "" && len(c.St.S.Proposals) > beforeProps && run != nil && run.Counts != nil {
 				run.Counts["ledger_proposals"]++
 			}
 		}
@@ -2607,7 +2710,7 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 	}
 }
 
-func latestEntryEvidence(e *entry.Entry, ref, day string) entry.Evidence {
+func latestEntryEvidence(st *store.State, e *entry.Entry, ref, day string) entry.Evidence {
 	if e == nil || len(e.Evidence) == 0 {
 		return entry.Evidence{}
 	}
@@ -2618,8 +2721,9 @@ func latestEntryEvidence(e *entry.Entry, ref, day string) entry.Evidence {
 		}
 	}
 	for i := len(e.Evidence) - 1; i >= 0; i-- {
-		if entry.IsNonS6UserQuoteEvidence(e.Evidence[i]) {
-			return e.Evidence[i]
+		ev := e.Evidence[i]
+		if entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
+			return ev
 		}
 	}
 	return e.Evidence[len(e.Evidence)-1]
@@ -2744,7 +2848,7 @@ func isRecordingUnit(u *Unit) bool {
 	case "recording", "recordings":
 		return true
 	}
-	return false
+	return speaker.IsAllDayRecording(speakerUnit(u))
 }
 
 func (c *Curator) beginRecordingDigest(ctx context.Context, u *Unit) *recordingDigestTrack {

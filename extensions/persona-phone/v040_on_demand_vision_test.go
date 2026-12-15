@@ -240,14 +240,14 @@ func TestV040OnDemandVisionTriggersAndHistoryStripping(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	saw720 := false
+	saw1440 := false
 	for _, req := range observeReqs {
-		if req.IncludeScreenshot && req.ScreenshotMaxEdge == 720 && req.ScreenshotQuality == 65 {
-			saw720 = true
+		if req.IncludeScreenshot && req.ScreenshotMaxEdge == 1440 && req.ScreenshotQuality == 65 {
+			saw1440 = true
 		}
 	}
-	if !saw720 {
-		t.Fatalf("expected on-demand 720px JPEG screenshot observe on calendar screen, reqs=%+v", observeReqs)
+	if !saw1440 {
+		t.Fatalf("expected on-demand 1440px JPEG screenshot observe on calendar screen, reqs=%+v", observeReqs)
 	}
 	if len(modelCalls) != 2 {
 		t.Fatalf("modelCalls = %d, want 2", len(modelCalls))
@@ -269,7 +269,7 @@ func TestV040OnDemandVisionTriggersAndHistoryStripping(t *testing.T) {
 		}
 	}
 
-	rec, ok, err := a.runner.export("dev_demo_2", taskID)
+	rec, ok, err := a.runner.export("dev_demo_2", taskID, "")
 	if !ok || err != nil {
 		t.Fatalf("export: ok=%t err=%v", ok, err)
 	}
@@ -471,7 +471,7 @@ func TestV040GracefulFallbackWhenModelDoesNotSupportImageInput(t *testing.T) {
 				t.Fatalf("imageCounts = %v, want [1 0 0]", gotImgCounts)
 			}
 
-			rec, ok, err := a.runner.export("dev_demo_2", taskID)
+			rec, ok, err := a.runner.export("dev_demo_2", taskID, "")
 			if !ok || err != nil {
 				t.Fatalf("export: ok=%t err=%v", ok, err)
 			}

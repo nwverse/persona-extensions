@@ -86,6 +86,9 @@ func (a *app) overviewPage(t tr) *wire.View {
 				break
 			}
 			sub := t.f("%d 个场景 · %d 处证据 · %d 周", "%d scenes · %d sources · %d weeks", p.ScenesCount, p.SourcesCount, len(p.ActiveWeeks))
+			if p.Hard {
+				sub = t.s("[硬] 硬规矩", "[Hard] hard rule") + " · " + sub
+			}
 			if p.Exception != "" {
 				sub = t.s("例外：", "Unless: ") + p.Exception + " · " + sub
 			}
@@ -93,6 +96,15 @@ func (a *app) overviewPage(t tr) *wire.View {
 				sub += " · " + strings.Join(p.Categories, "/")
 			}
 			items = append(items, row(short(p.Text, 120), sub, lifecycleBadge(t, p.Lifecycle), nil))
+			if p.Used() && p.KindOf() == overview.KindContract {
+				if !p.Hard || p.HardSource == overview.HardSourceNone || p.HardSource == overview.HardSourceLegacyGrandfathered {
+					items = append(items, button(t.s("标为硬规矩", "Mark as hard rule"), "overview:hard:"+p.ID, ""))
+				}
+				if p.Hard {
+					items = append(items, button(t.s("撤出硬规矩", "Remove hard status"), "overview:unhard:"+p.ID,
+						t.s("撤出硬规矩后保留在用状态，不再作为红线优先常驻，确定？", "Remove hard priority while keeping this contract active?")))
+				}
+			}
 		}
 		if len(items) == 0 {
 			items = append(items, secondary(t.s("还没有：数据攒够跨场景的证据后会出现", "None yet: they appear once evidence spans scenes")))

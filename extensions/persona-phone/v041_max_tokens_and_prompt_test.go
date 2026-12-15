@@ -196,7 +196,7 @@ func TestV041MaxTokensCutOffAutoRetryWith8192(t *testing.T) {
 		t.Fatalf("first max_tokens retry should retain screenshot, got image parts=%d", imgCount)
 	}
 
-	rec, ok, err := a.runner.export("dev_demo_1", taskID)
+	rec, ok, err := a.runner.export("dev_demo_1", taskID, "")
 	if !ok || err != nil {
 		t.Fatalf("export(%s): ok=%t err=%v", taskID, ok, err)
 	}
@@ -292,7 +292,7 @@ func TestV041MaxTokensDoubleCutOffVisionFallsBackToTextOnly(t *testing.T) {
 		t.Fatalf("text-only fallback prompt should mention scroll and @eN anchor guidance, got: %s", lastMsg.Content)
 	}
 
-	rec, ok, err := a.runner.export("dev_demo_1", taskID)
+	rec, ok, err := a.runner.export("dev_demo_1", taskID, "")
 	if !ok || err != nil {
 		t.Fatalf("export(%s): ok=%t err=%v", taskID, ok, err)
 	}
@@ -334,7 +334,7 @@ func TestV041SystemPromptForbidsPressHomeBeforeLaunchAppAndManifestVersion(t *te
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatalf("parse persona-extension.json: %v", err)
 	}
-	if manifest.ID != "persona-phone" || manifest.Version != "0.4.6" {
-		t.Fatalf("manifest = %+v, want persona-phone 0.4.6", manifest)
+	if manifest.ID != "persona-phone" || manifest.Version != "0.4.9" {
+		t.Fatalf("manifest = %+v, want persona-phone 0.4.9", manifest)
 	}
 }

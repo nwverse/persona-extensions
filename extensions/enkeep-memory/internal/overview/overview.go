@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
 // File is the overview's state, in the extension's data directory.
@@ -296,31 +297,91 @@ func (s *State) Sorted(keep func(*Pattern) bool) []*Pattern {
 // Holder keeps the overview's state and its file. Snapshot never waits for a run: a change is made on a copy, saved,
 // then swapped in.
 type Holder struct {
-	mu   sync.Mutex // one change at a time
-	dir  string
-	snap struct {
+	mu     sync.Mutex // one change at a time
+	dir    string
+	diskFP store.FileFingerprint
+	hasFP  bool
+	snap   struct {
 		sync.RWMutex
 		s *State
 	}
 }
 
-// Open reads dir's overview state; a missing file is an empty state.
-func Open(dir string) (*Holder, error) {
-	h := &Holder{dir: dir}
+func parseOverviewBytes(raw []byte) (*State, error) {
 	s := newState()
-	raw, err := os.ReadFile(filepath.Join(dir, File))
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
-		return nil, err
-	default:
+	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, s); err != nil {
 			return nil, err
 		}
 		s = s.clone()
 	}
+	return s, nil
+}
+
+// Open reads dir's overview state; a missing file is an empty state.
+func Open(dir string) (*Holder, error) {
+	h := &Holder{dir: dir}
+	if dir == "" {
+		h.snap.s = newState()
+		return h, nil
+	}
+	raw, fp, err := store.ReadFileWithFingerprint(filepath.Join(dir, File))
+	if err != nil {
+		return nil, err
+	}
+	s, err := parseOverviewBytes(raw)
+	if err != nil {
+		return nil, err
+	}
+	h.diskFP = fp
+	h.hasFP = true
 	h.snap.s = s
 	return h, nil
+}
+
+// Reload refreshes the holder from overview-state.json on disk only when the file
+// changed relative to the last loaded or saved fingerprint. When unchanged, it keeps
+// the existing immutable *State pointer with zero allocations and returns (false, nil).
+func (h *Holder) Reload() (bool, error) {
+	if h == nil || h.dir == "" {
+		return false, nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	path := filepath.Join(h.dir, File)
+	if h.hasFP {
+		changed, raw, nextFP, err := store.CheckFileChanged(path, h.diskFP)
+		if err != nil {
+			return false, err
+		}
+		if !changed {
+			h.diskFP = nextFP
+			return false, nil
+		}
+		s, err := parseOverviewBytes(raw)
+		if err != nil {
+			return false, err
+		}
+		h.diskFP = nextFP
+		h.snap.Lock()
+		h.snap.s = s
+		h.snap.Unlock()
+		return true, nil
+	}
+	raw, fp, err := store.ReadFileWithFingerprint(path)
+	if err != nil {
+		return false, err
+	}
+	s, err := parseOverviewBytes(raw)
+	if err != nil {
+		return false, err
+	}
+	h.diskFP = fp
+	h.hasFP = true
+	h.snap.Lock()
+	h.snap.s = s
+	h.snap.Unlock()
+	return true, nil
 }
 
 // Dir is where the file and the reports are.
@@ -365,9 +426,18 @@ func (h *Holder) updateWithGuard(actor string, allowedIDs map[string]bool, f fun
 		return err
 	}
 	applyHardGuardWithActor(prev, n, actor, allowedIDs, log.Printf)
-	if err := writeAtomic(filepath.Join(h.dir, File), n); err != nil {
+	path := filepath.Join(h.dir, File)
+	b, err := json.MarshalIndent(n, "", " ")
+	if err != nil {
 		return err
 	}
+	dev, ino, err := writeFileWithIdentity(path, b)
+	if err != nil {
+		return err
+	}
+	fp := store.StatFingerprintWithHashAndIdentity(path, b, dev, ino)
+	h.diskFP = fp
+	h.hasFP = fp.Exists
 	h.snap.Lock()
 	h.snap.s = n
 	h.snap.Unlock()
@@ -383,33 +453,45 @@ func writeAtomic(path string, v any) error {
 }
 
 func writeFile(path string, b []byte) error {
+	_, _, err := writeFileWithIdentity(path, b)
+	return err
+}
+
+func writeFileWithIdentity(path string, b []byte) (dev, ino uint64, err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+		return 0, 0, err
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp*")
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	tmp := f.Name()
 	if _, err := f.Write(b); err != nil {
 		f.Close()
 		os.Remove(tmp)
-		return err
+		return 0, 0, err
 	}
 	if err := f.Sync(); err != nil {
 		f.Close()
 		os.Remove(tmp)
-		return err
+		return 0, 0, err
+	}
+	if fi, serr := f.Stat(); serr == nil {
+		dev, ino = store.StatIdentity(fi)
 	}
 	if err := f.Close(); err != nil {
 		os.Remove(tmp)
-		return err
+		return 0, 0, err
 	}
 	if err := os.Chmod(tmp, 0o600); err != nil {
 		os.Remove(tmp)
-		return err
+		return 0, 0, err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return 0, 0, err
+	}
+	return dev, ino, nil
 }
 
 // SaveReport writes a report's full text: kind weekly or monthly, period its week or month.

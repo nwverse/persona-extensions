@@ -103,12 +103,12 @@ func TestColdTierV2PersonIndexAndOnDemandCardParity(t *testing.T) {
 	if man == nil || man.Version != ColdFormatVersion {
 		t.Fatalf("manifest version = %+v, want v%d", man, ColdFormatVersion)
 	}
-	// Verify v2 has exactly the 4 v1 segments plus person_index (no extra segments).
+	// Verify v2 has the 4 v1 segments plus person_index and entries_index.
 	var kinds []string
 	for _, seg := range man.Segments {
 		kinds = append(kinds, seg.Kind)
 	}
-	wantKinds := []string{coldKindEntries, coldKindEvidence, coldKindDigests, coldKindTemplate, coldKindPersonIndex}
+	wantKinds := []string{coldKindEntries, coldKindEvidence, coldKindDigests, coldKindTemplate, coldKindPersonIndex, coldKindEntriesIndex}
 	if !slices.Equal(kinds, wantKinds) {
 		t.Fatalf("v2 segments = %v, want %v", kinds, wantKinds)
 	}

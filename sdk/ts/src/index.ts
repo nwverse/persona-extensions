@@ -2,6 +2,7 @@ import { extensionEnv, hubEnv } from './compat.js';
 import { ExactJSON } from './exact-json.ts';
 export { ExactJSON, JSONIntegerError } from './exact-json.ts';
 export { ExtensionStorage, storageBytes, storageValue } from './storage.ts';
+export { Secrets } from './secrets.ts';
 // Persona extension SDK for TypeScript (docs/extensions/extensions.md "Writing extensions: SDK, templates and command line"): an extension program's side of
 // the process protocol, for Bun. Build the program with `bun build --compile` into one executable per platform:
 // the package holds only that, and the hub needs no runtime.
@@ -14,7 +15,7 @@ import { PageBridge, isComponentPage, componentSnapshot, type ComponentPage } fr
 export { componentPage } from "./page-bridge.ts";
 
 export type * from "./wire.ts";
-export { COMPONENT_TYPES, ERROR_CODES, TONES } from "./wire.ts";
+export { COMPONENT_TYPES, ERROR_CODES, TONES, usageMachineID } from "./wire.ts";
 
 /** The version of the process protocol this SDK speaks. */
 export const PROTOCOL = 1;
@@ -63,11 +64,14 @@ export function withExactParams(handler: ExactHandler): Handler {
 }
 
 
+export type UIActionResult = wire.ActionResult & wire.UIBundleActionResult;
+
 /** One ui contribution: what it draws, and what its buttons do. */
 export interface Page {
   render(req: UIRequest): wire.View | Promise<wire.View>;
   /** Nothing (or an empty result) draws the page again, with req.state as the action left it. */
-  action?(req: UIRequest): wire.ActionResult | void | Promise<wire.ActionResult | void>;
+  action?(req: UIRequest): UIActionResult | void | Promise<UIActionResult | void>;
+  query?(req: QueryRequest): wire.UIQueryResult | Promise<wire.UIQueryResult>;
   /** Serves a picture the page drew by ref (UI version 6: an image's src, a row's thumbnail or avatar, a tile's
    * image), fetched by the hub for the apps: image() makes the answer. Absent answers unknown_method. */
   image?(req: ImageRequest): wire.UIImage | Promise<wire.UIImage>;
@@ -80,6 +84,10 @@ export interface UIRequest extends wire.UIParams {
   transport?: "snapshot" | "stream";
   /** Mounted root factory lifetime; disposal or suspension aborts pending preparation. */
   signal?: AbortSignal;
+}
+
+export interface QueryRequest extends wire.UIQueryParams {
+  hub: Hub;
 }
 
 /** A ui.image: the ref, the contribution that drew it, the pixel width the app wants (0: any), and the hub to call. */
@@ -321,6 +329,14 @@ export class Hub {
     });
   }
 
+  machineUsageSnapshot(params: wire.MachineUsageParams): Promise<wire.MachineUsageSnapshot> {
+    return this.call<wire.MachineUsageSnapshot>("machines.usage_snapshot", params);
+  }
+
+  runReview(params: wire.ReviewRunParams): Promise<wire.ReviewRunResult> {
+    return this.call<wire.ReviewRunResult>("review.run", params);
+  }
+
   /** Sends the hub an event (connector.changed, …). */
   notify(event: string, params: unknown = {}) {
     if (!this.closed) this.write(JSON.stringify({ event, params }));
@@ -334,6 +350,15 @@ export class Hub {
   /** Tells the apps a ui contribution's data changed ("" is all of this extension's): the pages on screen draw again. */
   invalidate(contribution = "") {
     this.notify("ui.invalidate", contribution ? { contribution } : {});
+  }
+
+  /**
+   * How many long-lived sessions the program serves that the hub cannot see (a media session in another service, for
+   * example; 0 when none). While the last count is above zero, the hub's automatic upgrades and idle stops wait; a count
+   * holds for 30 minutes, so report again well within that while sessions go on. The count ends with the process.
+   */
+  busy(sessions: number) {
+    this.notify("host.busy", { sessions: Math.max(0, Math.floor(sessions) || 0) });
   }
 
   /** @internal */
@@ -482,7 +507,10 @@ export function connect(prog: Program, write: Write) {
       }
       return h(rest, params ?? {});
     }
-    if (ns === "ui" && prog.ui) return ui(rest, params ?? {});
+    if (ns === "ui" && prog.ui) {
+      if (rest === "query") return query(params);
+      return ui(rest, params ?? {});
+    }
     if (ns === "shortcut" && prog.shortcuts) {
       if (rest !== "run") throw unknownMethod(method);
       const p = params ?? {};
@@ -561,6 +589,13 @@ export function connect(prog: Program, write: Write) {
     return older(req) ? forOlder(v, contribution) : v;
   }
 
+  async function query(params: wire.UIQueryParams): Promise<wire.UIQueryResult> {
+    const page = own(prog.ui, params?.contribution);
+    if (!page) throw noContribution(String(params?.contribution ?? ""));
+    if (isComponentPage(page) || !page.query) throw unknownMethod("ui.query");
+    return page.query({ ...params, hub });
+  }
+
   async function serveImage(params: wire.UIImageParams): Promise<unknown> {
     const page = own(prog.ui, params?.contribution);
     if (!page || isComponentPage(page)) throw noContribution(String(params?.contribution ?? ""));
@@ -582,7 +617,10 @@ export function connect(prog: Program, write: Write) {
     }
     const res = await page.action?.(req);
     // UI version 5: lines, or components in place (an empty items: done, nothing to draw again), as the Go SDK.
-    if (res && (res.view || res.toast || res.open_url || res.push || res.pop || res.lines || res.items)) {
+    if (res && (res.protected_copy || res.data !== undefined || res.view || res.toast || res.open_url || res.push || res.pop || res.conversation || res.lines || res.items)) {
+      if (res.conversation && (res.open_url !== undefined || res.push !== undefined || res.pop !== undefined)) {
+        throw new ExtError("A conversation cannot accompany other navigation", "invalid");
+      }
       if (!older(req)) return res;
       if (res.push) return { view: await draw(req, res.push.ui || req.contribution, res.push.state ?? ""), ...(res.toast ? { toast: res.toast } : {}) };
       if (res.pop) return { view: await draw(req, req.contribution, ""), ...(res.toast ? { toast: res.toast } : {}) };

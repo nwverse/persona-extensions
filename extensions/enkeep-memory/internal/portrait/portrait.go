@@ -31,6 +31,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
 const (
@@ -986,6 +987,16 @@ func (p *Portrait) ConfirmAllHighConfidenceSelfStatements(now string) int {
 	return n
 }
 
+// ParseBytes decodes a portrait.json payload and normalizes its canonical sections.
+func ParseBytes(raw []byte) (*Portrait, error) {
+	var p Portrait
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	p.Normalize()
+	return &p, nil
+}
+
 // Load reads portrait.json from dir. When the file is missing it smoothly initializes and returns an empty 10-dimension Portrait.
 func Load(dir string) (*Portrait, error) {
 	if dir == "" {
@@ -998,12 +1009,7 @@ func Load(dir string) (*Portrait, error) {
 	if err != nil {
 		return nil, err
 	}
-	var p Portrait
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return nil, err
-	}
-	p.Normalize()
-	return &p, nil
+	return ParseBytes(raw)
 }
 
 // LoadExisting reads portrait.json from dir and returns (nil, nil) when the file does not exist.
@@ -1018,12 +1024,7 @@ func LoadExisting(dir string) (*Portrait, error) {
 	if err != nil {
 		return nil, err
 	}
-	var p Portrait
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return nil, err
-	}
-	p.Normalize()
-	return &p, nil
+	return ParseBytes(raw)
 }
 
 // Exists reports whether portrait.json is present in dir, readable or not.
@@ -1037,33 +1038,47 @@ func Exists(dir string) bool {
 
 // Save atomically persists p to portrait.json inside dir using a temporary file and rename.
 func Save(dir string, p *Portrait) error {
+	_, _, _, err := SaveBytes(dir, p)
+	return err
+}
+
+// SaveBytes atomically persists p to portrait.json inside dir and returns the serialized JSON bytes
+// together with the temporary file's (dev, ino) captured before close/rename so callers can build a
+// verified post-rename store.FileFingerprint without re-reading the file from disk.
+func SaveBytes(dir string, p *Portrait) (raw []byte, dev, ino uint64, err error) {
 	if dir == "" || p == nil {
-		return nil
+		return nil, 0, 0, nil
 	}
 	p.Normalize()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return nil, 0, 0, err
 	}
 	b, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
-		return err
+		return nil, 0, 0, err
 	}
 	path := filepath.Join(dir, FileName)
 	tmp, err := os.CreateTemp(dir, ".portrait-*")
 	if err != nil {
-		return err
+		return nil, 0, 0, err
 	}
 	defer os.Remove(tmp.Name())
 	if _, err := tmp.Write(b); err != nil {
 		tmp.Close()
-		return err
+		return nil, 0, 0, err
 	}
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
-		return err
+		return nil, 0, 0, err
+	}
+	if fi, serr := tmp.Stat(); serr == nil {
+		dev, ino = store.StatIdentity(fi)
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return nil, 0, 0, err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return nil, 0, 0, err
+	}
+	return b, dev, ino, nil
 }

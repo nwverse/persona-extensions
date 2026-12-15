@@ -935,7 +935,9 @@ func (a *app) markWrongTool(ctx context.Context, raw json.RawMessage) (string, e
 	if err != nil {
 		return "", err
 	}
-	a.invalidateMemoryCaches()
+	// The live-delta append is durable, so exits can suppress these entries even while the primary
+	// state lock is held. Invalidating here notifies the hub without waiting for the primary commit.
+	a.invalidateMemoryCaches("delta")
 
 	// Step 2: Non-blocking primary commit when idle; otherwise leave LiveDelta active (<1s exit suppression)
 	// and schedule background drain once the active Daily/Weekly pass releases runMu/St.Lock().
@@ -979,7 +981,7 @@ func (a *app) markWrongTool(ctx context.Context, raw json.RawMessage) (string, e
 	unlock()
 
 	if len(marked) > 0 {
-		a.invalidateMemoryCaches()
+		a.invalidateMemoryCaches("mark_wrong")
 		a.warmMemoryPoolAsync()
 	}
 	var b strings.Builder

@@ -141,12 +141,16 @@ func (c *Curator) Migrate() (MigrateReport, error) {
 				claimsBase, _, claimsSkip = prepareHostClaimsForMutation(old, c.claimsReread)
 			}
 			prevCount := old.Count
-			mergeSighting(old, e, e.First)
+			mergeSighting(old, e, e.First, s.QuoteHintLookup())
 			old.Count = max(old.Count, max(prevCount, e.Count))
 			if old.Claims != nil && !claimsSkip {
 				_, _ = finishSightingClaims(old, e, claimsBase, false)
 			}
+			beforeMembers := len(old.Members)
 			old.Members = append(old.Members, slices.DeleteFunc(e.Members, func(x string) bool { return slices.Contains(old.Members, x) })...)
+			if len(old.Members) != beforeMembers {
+				old.InvalidateColdClaimsSummary()
+			}
 			old.Flags = appendFlag(old.Flags, flagLegacy+legacy)
 			old.Pinned = old.Pinned || e.Pinned
 			c.commit(entry.EvObserve, old, "", "migrated", run)

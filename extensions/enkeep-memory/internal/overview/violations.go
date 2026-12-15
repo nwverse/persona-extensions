@@ -124,11 +124,7 @@ func countCorrectionsInRange(st *store.State, ids []string, from, to string) (re
 				if ev.Day == "" || (from != "" && ev.Day < from) || (to != "" && ev.Day > to) {
 					continue
 				}
-				if ev.Reported || (ev.Who != "" && ev.Who != entry.WhoSelf) {
-					continue
-				}
-				switch ev.Role {
-				case "assistant", "agent_draft", "bot":
+				if entry.IsExcludedOwnerQuoteAllowSeed(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 					continue
 				}
 				key := ev.Ref + "@" + ev.Day

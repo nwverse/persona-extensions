@@ -535,7 +535,9 @@ func RunMigrateV05Phase1(st *store.State, today string, focusLimit int) MigrateV
 	}
 	focusLimit = people.NormalizeFocusLimit(focusLimit)
 
-	// 1. Classify legacy SeenSessions and backfill non-dispatched S3 Evidence authority/SessionClass.
+	// 1. Classify legacy SeenSessions when strong structural signals are present;
+	// unknown sessions stay unclassified (never defaulted to direct_human) so
+	// unverified S3 sessions cannot be elevated into direct owner statements.
 	for _, sid := range sortedKeys(st.SeenSessions) {
 		ss := st.SeenSessions[sid]
 		if ss == nil || ss.SessionClass.Valid() {
@@ -549,8 +551,9 @@ func RunMigrateV05Phase1(st *store.State, today string, focusLimit int) MigrateV
 		case v05MetaDevRe.MatchString(ss.Title + " " + ss.Project):
 			ss.SessionClass = entry.SessionMetaDev
 		default:
-			ss.SessionClass = entry.SessionDirectHuman
-			rep.S3SessionsHuman++
+			// Unknown session provenance: leave SessionClass empty rather than
+			// assuming direct_human.
+			continue
 		}
 		rep.S3SessionsClassified++
 	}
@@ -562,6 +565,9 @@ func RunMigrateV05Phase1(st *store.State, today string, focusLimit int) MigrateV
 			continue
 		}
 		// 1b. Backfill historical S3 evidence using SeenSessions classification.
+		// Only already-classified sessions propagate SessionClass; automated
+		// sessions receive AuthAutomatedDispatch, while direct_human sessions
+		// only receive direct authority when not excluded by ClassifyOwnerQuote.
 		for i := range e.Evidence {
 			ev := &e.Evidence[i]
 			if ev.Source != entry.SrcAgent {
@@ -585,7 +591,10 @@ func RunMigrateV05Phase1(st *store.State, today string, focusLimit int) MigrateV
 			if ev.Authority == "" {
 				switch cls {
 				case entry.SessionDirectHuman:
-					if !ev.Reported && (ev.Who == entry.WhoSelf || ev.Role == voice.RoleUser || ev.Role == "") && relay.Classify(st.QuoteOf(*ev)) == relay.None {
+					hint := st.QuoteHint(ev.Ref)
+					if !entry.IsExcludedOwnerQuote(*ev, hint, entry.ProfileDefault) &&
+						(ev.Who == entry.WhoSelf || ev.Role == voice.RoleUser || ev.Role == "") &&
+						relay.Classify(st.QuoteOf(*ev)) == relay.None {
 						if (e.Facet == entry.Interaction || e.Facet == entry.Tools) && strings.EqualFold(e.Type, "correction") {
 							ev.Authority = entry.AuthDirectSelfCorrection
 						} else {

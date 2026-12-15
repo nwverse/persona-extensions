@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/cache"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -65,7 +66,7 @@ func TestArtworkPrewarmBatchesTheRecentAndWishlistAndSurvivesRestart(t *testing.
 	seed := &app{}
 	startCacheHost(t, seed, client, f.key, dir, cfg, now)
 	seed.snapshot(t.Context(), "english", false, true)
-	seed.work.close()
+	seed.work.Close()
 
 	first := &app{}
 	h := startCacheHost(t, first, client, f.key, dir, cfg, now)
@@ -105,7 +106,7 @@ func TestArtworkPrewarmBatchesTheRecentAndWishlistAndSurvivesRestart(t *testing.
 			t.Fatalf("image %q did not resolve via the official CDN: %v / %v", ref, err, validation)
 		}
 	}
-	first.work.close()
+	first.work.Close()
 	if f.hit(storeBrowsePath) != 2 || len(assetIDs) != 0 {
 		t.Fatalf("expected one wishlist read and one artwork batch, got %d StoreBrowse calls", f.hit(storeBrowsePath))
 	}
@@ -210,15 +211,15 @@ func TestDiskImageCacheEvictsLeastRecentlyUsedAtEntryLimit(t *testing.T) {
 	for i := range entryLimit {
 		p.saveImage(fmt.Sprint(i), 0, image)
 	}
-	first := keyedCacheName(imageCacheDir, "0")
-	second := keyedCacheName(imageCacheDir, "1")
+	first := cache.KeyedName(imageCacheDir, "0")
+	second := cache.KeyedName(imageCacheDir, "1")
 	if got := p.readDiskImage(first, 0); !bytes.Equal(got.data, image.data) {
 		t.Fatal("old image was absent when touching it")
 	}
 	p.disk = newCacheDisk(dir, config{}.cacheLimit())
 	p.saveImage("new", 0, image)
-	if part := p.disk.breakdown()[imageCacheDir]; part.Files != entryLimit ||
-		p.disk.read(first, 0) == nil || p.disk.read(second, 0) != nil {
+	if part := cacheBreakdown(p.disk)[imageCacheDir]; part.Files != entryLimit ||
+		p.disk.Read(first, 0) == nil || p.disk.Read(second, 0) != nil {
 		t.Fatalf("disk LRU did not survive restart: %+v", part)
 	}
 }
@@ -229,20 +230,20 @@ func TestDiskImagesShareGlobalByteBudget(t *testing.T) {
 	disk := newCacheDisk(dir, limit)
 	payload := make([]byte, 1<<20)
 	for i := range 66 {
-		disk.write(keyedCacheName(imageCacheDir, fmt.Sprint(i)), 0, payload)
+		disk.Write(cache.KeyedName(imageCacheDir, fmt.Sprint(i)), 0, payload)
 	}
-	disk.write("profile.json", 0, make([]byte, 2<<20))
-	if part := disk.breakdown()[imageCacheDir]; part.Bytes != 66<<20 || part.Files != 66 {
+	disk.Write("profile.json", 0, make([]byte, 2<<20))
+	if part := cacheBreakdown(disk)[imageCacheDir]; part.Bytes != 66<<20 || part.Files != 66 {
 		t.Fatalf("images should be able to use more than 64 MiB of the shared budget: %+v", part)
 	}
 
-	first := keyedCacheName(imageCacheDir, "0")
-	second := keyedCacheName(imageCacheDir, "1")
-	disk.touch(first, 0)
+	first := cache.KeyedName(imageCacheDir, "0")
+	second := cache.KeyedName(imageCacheDir, "1")
+	disk.Touch(first, 0)
 	disk = newCacheDisk(dir, limit)
-	disk.write("wishlist.json", 0, payload)
-	if disk.size != limit || disk.read(second, 0) != nil || len(disk.read(first, 0)) != len(payload) ||
-		len(disk.read("profile.json", 0)) != 2<<20 || len(disk.read("wishlist.json", 0)) != len(payload) {
+	disk.Write("wishlist.json", 0, payload)
+	if disk.Size() != limit || disk.Read(second, 0) != nil || len(disk.Read(first, 0)) != len(payload) ||
+		len(disk.Read("profile.json", 0)) != 2<<20 || len(disk.Read("wishlist.json", 0)) != len(payload) {
 		t.Fatal("wishlist data should share the budget and evict the oldest image")
 	}
 }
@@ -277,7 +278,7 @@ func TestDiskImageStaleWhileRevalidateAfterThirtyDays(t *testing.T) {
 	var work cacheWork
 	events := make(chan string, 4)
 	work.init(t.Context(), func(id string) error { events <- id; return nil })
-	t.Cleanup(work.close)
+	t.Cleanup(work.Close)
 	second := newImageProxy(cdn.client, now)
 	second.disk, second.work = newCacheDisk(dir, config{}.cacheLimit()), &work
 	assertImage := func(img *wire.UIImage, err error, data []byte) {

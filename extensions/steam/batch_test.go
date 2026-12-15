@@ -17,11 +17,11 @@ func TestRunBatchesDeadlineKeepsSiblingResults(t *testing.T) {
 		}
 		return batch[0], ""
 	})
-	if ctx.Err() != nil || len(got) != len(items) || got[0].issue != problemTimeout {
+	if ctx.Err() != nil || len(got) != len(items) || got[0].Issue != problemTimeout {
 		t.Fatalf("the hung batch should time out before its parent: %+v, parent %v", got, ctx.Err())
 	}
 	for i, result := range got[1:] {
-		if result.value != items[i+1] || result.issue != "" {
+		if result.Value != items[i+1] || result.Issue != "" {
 			t.Fatalf("unexpected result from sibling batch %d: %+v", i+1, result)
 		}
 	}

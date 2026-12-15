@@ -752,21 +752,31 @@ func entryOrMembersAllHistory(st *store.State, e *entry.Entry, depth int) bool {
 }
 
 // evidenceIsDirectUser reports whether one evidence row is a live (non-history,
-// non-reported) direct human user statement. In agent/coding sessions
-// (SrcAgent / S3), bare Who==WhoSelf is not trusted without an explicit
-// direct-user authority or SessionDirectHuman classification.
+// non-reported, non-automated) direct human user statement. Evidence-local pure helper:
+// evaluates evidence-local provenance via entry.IsExcludedOwnerQuoteAllowSeed without a
+// store.State lookup. In agent/coding sessions (SrcAgent / S3), bare Who==WhoSelf
+// is not trusted without an explicit direct-user authority or SessionDirectHuman
+// classification.
 func evidenceIsDirectUser(ev entry.Evidence) bool {
-	if ev.Era == entry.EraHistory || ev.Reported {
+	return evidenceIsDirectUserWithHint(ev, entry.SessionQuoteHint{})
+}
+
+func evidenceIsDirectUserWithHint(ev entry.Evidence, hint entry.SessionQuoteHint) bool {
+	if ev.Era == entry.EraHistory || entry.IsExcludedOwnerQuoteAllowSeed(ev, hint, entry.ProfileDefault) {
+		return false
+	}
+	if ev.SessionClass.IsUntrusted() || hint.SessionClass.IsUntrusted() {
 		return false
 	}
 	if ev.Authority.IsDirectUser() {
 		return true
 	}
-	if ev.SessionClass.IsUntrusted() {
-		return false
-	}
 	if strings.EqualFold(strings.TrimSpace(ev.Source), entry.SrcAgent) {
-		return ev.SessionClass == entry.SessionDirectHuman && ev.Who == entry.WhoSelf
+		cls := ev.SessionClass
+		if !cls.Valid() {
+			cls = hint.SessionClass
+		}
+		return cls == entry.SessionDirectHuman && ev.Who == entry.WhoSelf
 	}
 	return ev.Who == entry.WhoSelf
 }

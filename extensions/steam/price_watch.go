@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/cache"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -30,53 +31,76 @@ func (d *steamData) setPriceWatch(scope string, appID uint32, currency string, e
 	})
 }
 
-func (d *steamData) localWatches(ctx context.Context, scope, country, language string, profile reading[player], wishes reading[wishList], refresh bool) reading[wishList] {
-	targets, err := d.stores.targets.List(scope)
-	if err != nil {
-		return reading[wishList]{Issue: problemWishlistTargetStore}
-	}
+func watchIDs(targets map[uint32]WishlistTarget) []uint32 {
 	var ids []uint32
 	for id, target := range targets {
 		if target.Watched {
 			ids = append(ids, id)
 		}
 	}
+	slices.Sort(ids)
+	return ids
+}
+
+func activeWatchIDs(targets map[uint32]WishlistTarget, wishes *wishList, wishesFresh bool, library *gameList, libraryFresh bool, onConfirmed func(uint32)) []uint32 {
+	ids := watchIDs(targets)
 	if len(ids) == 0 {
-		return reading[wishList]{}
+		return nil
 	}
 	duplicates := make(map[uint32]bool)
-	if wishes.Data != nil {
-		for _, item := range wishes.Data.Items {
-			duplicates[item.AppID] = !wishes.Stale
+	if wishes != nil {
+		for _, item := range wishes.Items {
+			duplicates[item.AppID] = wishesFresh
 		}
 	}
-	if d.hasKey() && profile.Data != nil {
-		readCtx, cancel := context.WithTimeout(ctx, detailSupplementBudget)
-		library := d.ownedGames(readCtx, profile, refresh)
-		cancel()
-		if library.Data != nil && !library.Stale {
-			for _, game := range library.Data.Games {
-				duplicates[game.AppID] = true
-			}
+	if library != nil && libraryFresh {
+		for _, game := range library.Games {
+			duplicates[game.AppID] = true
 		}
 	}
-	ids = slices.DeleteFunc(ids, func(id uint32) bool {
+	return slices.DeleteFunc(ids, func(id uint32) bool {
 		confirmed, duplicate := duplicates[id]
-		if confirmed {
-			_ = d.setPriceWatch(scope, id, "", false)
+		if confirmed && onConfirmed != nil {
+			onConfirmed(id)
 		}
 		return duplicate
 	})
+}
+
+func watchCacheKey(scope, country, language string, ids []uint32) string {
+	return cache.KeyedName("watch", fmt.Sprintf("%s/%s/%s/%v", scope, country, language, ids))
+}
+
+func (d *steamData) localWatches(ctx context.Context, scope, country, language string, profile reading[player], wishes reading[wishList], refresh bool) reading[wishList] {
+	targets, err := d.stores.targets.List(scope)
+	if err != nil {
+		return reading[wishList]{Issue: problemWishlistTargetStore}
+	}
+	if len(watchIDs(targets)) == 0 {
+		return reading[wishList]{}
+	}
+	var library reading[gameList]
+	if d.hasKey() && profile.Data != nil {
+		readCtx, cancel := context.WithTimeout(ctx, detailSupplementBudget)
+		library = d.ownedGames(readCtx, profile, refresh)
+		cancel()
+	}
+	ids := activeWatchIDs(targets, wishes.Data, !wishes.Stale, library.Data, !library.Stale, func(id uint32) {
+		_ = d.setPriceWatch(scope, id, "", false)
+	})
 	if len(ids) == 0 {
 		return reading[wishList]{}
 	}
-	slices.Sort(ids)
-	key := keyedCacheName("watch", fmt.Sprintf("%s/%s/%s/%v", scope, country, language, ids))
-	refresh = refresh && d.storeBrowse.peek(key, retryDelay) == nil
-	read := d.storeBrowse.read(ctx, key, wishlistTTL, refresh, func(ctx context.Context) (*map[uint32]storeBrowseItem, problem) {
+	key := watchCacheKey(scope, country, language, ids)
+	refresh = refresh && d.storeBrowse.Peek(key, retryDelay) == nil
+	read := d.storeBrowse.Read(ctx, key, wishlistTTL, refresh, func(ctx context.Context) (*map[uint32]storeBrowseItem, problem) {
 		items, issue := d.client.browseStore(ctx, ids, country, language, storeDataRequest{BestPurchase: true, Release: true, Assets: true})
 		return &items, issue
 	})
+	return d.watchQuotes(ids, country, read)
+}
+
+func (d *steamData) watchQuotes(ids []uint32, country string, read reading[map[uint32]storeBrowseItem]) reading[wishList] {
 	list := &wishList{Total: len(ids)}
 	for _, id := range ids {
 		list.Items = append(list.Items, wishItem{AppID: id})

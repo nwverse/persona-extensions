@@ -141,10 +141,10 @@ type coreSlotAlias struct {
 // than in structured Subject/Predicate fields; the structured slot: flag and
 // Subject+Predicate paths in ResolveEntrySlot remain the primary routes.
 var coreSlotAliases = []coreSlotAlias{
-	{"姓名", "identity.name", true}, {"全名", "identity.name", true}, {"真实姓名", "identity.name", true},
+	{"真实姓名", "identity.name", true}, {"全名", "identity.name", true}, {"姓名", "identity.name", true},
 	{"real name", "identity.name", false}, {"my name is", "identity.name", false},
 	{"别名", "identity.aliases", true}, {"昵称", "identity.aliases", true}, {"曾用名", "identity.aliases", true}, {"英文名", "identity.aliases", true},
-	{"出生年份", "bio.birth_year", true}, {"出生年", "bio.birth_year", true}, {"出生于", "bio.birth_year", true}, {"出生年月", "bio.birth_year", true},
+	{"出生年月", "bio.birth_year", true}, {"出生年份", "bio.birth_year", true}, {"出生年", "bio.birth_year", true}, {"出生于", "bio.birth_year", true},
 	{"birth year", "bio.birth_year", false}, {"born in", "bio.birth_year", false},
 	{"家乡", "bio.hometown", true}, {"老家", "bio.hometown", true}, {"籍贯", "bio.hometown", true}, {"故乡", "bio.hometown", true},
 	{"hometown", "bio.hometown", false},
@@ -194,7 +194,7 @@ func slotValueOf(e *entry.Entry) string {
 	if v := strings.TrimSpace(e.Target); v != "" {
 		return settle.NormalizeValue(v, nil)
 	}
-	return settle.NormalizeValue(e.Text, nil)
+	return settle.NormalizeValue(e.Shown(), nil)
 }
 
 func finalizeSlotResolution(key string, e *entry.Entry) SlotResolution {
@@ -227,81 +227,10 @@ func finalizeSlotResolution(key string, e *entry.Entry) SlotResolution {
 	return res
 }
 
-// coreSlotHint applies the static alias table to machine-readable entry
-// signals. It only considers self-facing facets (Persona/World): the core table
-// is the user's self table, and work-method facets must not be pulled into it
-// by coincidental vocabulary (e.g. "编程语言"). It is the WEAK text fallback
-// only: explicit slot: flags and structured Subject/Predicate are resolved
-// before this function and bypass these guards. Pure opinions/evaluations and
-// model-inferred readings are excluded from weak alias guessing so a viewpoint
-// sentence containing a generic attribute word can never be dragged into a
-// fuse-protected single-value core slot.
-func coreSlotHint(e *entry.Entry) (string, bool) {
-	if e.Facet != entry.Persona && e.Facet != entry.World {
-		return "", false
-	}
-	// Lifecycle kinds that never belong to the core-slot settlement channel.
-	if e.Kind == entry.KindRule || e.Kind == entry.KindTrait {
-		return "", false
-	}
-	// High-noise inferred/opinion material: only explicit structure may bind it
-	// to a core slot.
-	if e.Inferred || e.Part == entry.PartInferred {
-		return "", false
-	}
-	if e.Facet == entry.Persona && strings.Contains(strings.ToLower(strings.TrimSpace(e.Type)), "value") {
-		return "", false
-	}
-	var signal strings.Builder
-	signal.WriteString(" ")
-	signal.WriteString(strings.ToLower(e.Type))
-	signal.WriteString(" ")
-	for _, c := range e.Categories {
-		signal.WriteString(" ")
-		signal.WriteString(strings.ToLower(c.Name))
-	}
-	for _, f := range e.Flags {
-		if strings.HasPrefix(f, "portrait_dim:") {
-			signal.WriteString(" ")
-			signal.WriteString(strings.ToLower(strings.TrimPrefix(f, "portrait_dim:")))
-		}
-	}
-	signal.WriteString(" ")
-	signal.WriteString(strings.ToLower(e.Text))
-	sig := signal.String()
-	for _, a := range coreSlotAliases {
-		token := strings.ToLower(a.token)
-		if a.cjk {
-			if strings.Contains(sig, token) {
-				return a.slot, true
-			}
-			continue
-		}
-		if latinTokenMatch(sig, token) {
-			return a.slot, true
-		}
-	}
-	return "", false
-}
-
-// latinTokenMatch is a small word-boundary matcher for ASCII alias tokens.
-func latinTokenMatch(signal, token string) bool {
-	idx := 0
-	for {
-		i := strings.Index(signal[idx:], token)
-		if i < 0 {
-			return false
-		}
-		start := idx + i
-		end := start + len(token)
-		beforeOK := start == 0 || !isLatinWordChar(signal[start-1])
-		afterOK := end >= len(signal) || !isLatinWordChar(signal[end])
-		if beforeOK && afterOK {
-			return true
-		}
-		idx = end
-	}
-}
+// Weak text alias matching lives in settle_v2_slot_hint.go. It is deliberately
+// stricter than a substring lookup: a mention must have a self-profile
+// subject/prefix and an explicit value boundary, otherwise an ordinary World
+// narrative about another entity could be mistaken for the user's core slot.
 
 func isLatinWordChar(b byte) bool {
 	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' || b == '-'
@@ -329,8 +258,16 @@ func ResolveEntrySlot(e *entry.Entry) (SlotResolution, bool) {
 		}
 		return finalizeSlotResolution(key, e), true
 	}
-	if bare, ok := coreSlotHint(e); ok {
-		return finalizeSlotResolution("self|"+bare, e), true
+	if hint, ok := matchCoreSlotHint(e); ok {
+		res := finalizeSlotResolution("self|"+hint.Slot, e)
+		// A weak text mention supplies the attribute phrase, not the whole
+		// statement. Use the extracted value unless the entry already carries an
+		// explicit Target; high-trust seeds without a parseable value retain the
+		// legacy full-text fallback inside finalizeSlotResolution.
+		if hint.Value != "" && strings.TrimSpace(e.Target) == "" {
+			res.Value = settle.NormalizeValue(hint.Value, nil)
+		}
+		return res, true
 	}
 	return SlotResolution{}, false
 }
@@ -526,6 +463,35 @@ func EntryToSettleRecordWithClaimsSource(
 		vt := *claimsVt
 		rec.Vt = &vt
 	}
+	// Preserve an already-started entry-level Vt.F when claims omitted F
+	// because NormalizeClaimKey strips F <= firstDay. Evaluate against the
+	// entry's own earliest evidence day (never today) and skip member
+	// containers so a reopened future Vt.F never resurrects on later days,
+	// historical AsOf queries retain Vt.F, and containers never leak their
+	// own entry-level Vt.F. When rec.Vt already carries a claims-derived
+	// upper bound (Vt.T), never overwrite rec.Vt.P with a coarser e.Vt.P.
+	if !noSend && !settle.EntryIsMemberContainer(e) && e.Vt != nil {
+		if f := strings.TrimSpace(e.Vt.F); f != "" && (rec.Vt == nil || strings.TrimSpace(rec.Vt.F) == "") {
+			if obsDay := entryFirstEvidenceDay(e); obsDay != "" &&
+				settle.Valid(&entry.ValidTime{F: f, P: e.Vt.P}, settle.TimePoint(obsDay)) {
+				if rec.Vt == nil {
+					rec.Vt = &entry.ValidTime{
+						F: f,
+						P: e.Vt.P,
+						B: e.Vt.B,
+					}
+				} else {
+					rec.Vt.F = f
+					if strings.TrimSpace(rec.Vt.T) == "" && strings.TrimSpace(rec.Vt.P) == "" {
+						rec.Vt.P = e.Vt.P
+					}
+					if strings.TrimSpace(rec.Vt.B) == "" {
+						rec.Vt.B = e.Vt.B
+					}
+				}
+			}
+		}
+	}
 	if end := strings.TrimSpace(e.ValidTo); end != "" {
 		bound, prec := normalizeVTBound(end)
 		if bound == "" {
@@ -541,6 +507,29 @@ func EntryToSettleRecordWithClaimsSource(
 		}
 	}
 	return rec, vtMismatch
+}
+
+// entryFirstEvidenceDay returns the earliest valid calendar date among e's
+// evidence rows, matching the firstDay basis of entry.LegacyClaims.
+func entryFirstEvidenceDay(e *entry.Entry) string {
+	if e == nil {
+		return ""
+	}
+	first := ""
+	for _, ev := range e.Evidence {
+		d := strings.TrimSpace(ev.Day)
+		if len(d) > 10 && (d[10] == 'T' || d[10] == ' ') {
+			d = d[:10]
+		}
+		bound, _ := normalizeVTBound(d)
+		if bound == "" {
+			continue
+		}
+		if first == "" || bound < first {
+			first = bound
+		}
+	}
+	return first
 }
 
 func validTimeBoundsEqual(a, b *entry.ValidTime) bool {
@@ -754,6 +743,12 @@ func (c *Curator) RunSettleV2(day string, run *store.Run) (*SettleV2Report, erro
 		} else {
 			corrIdx := settle.NewApplicabilityCorrectionIndex(loaded)
 			claimsSrc = BuildClaimsSource(c.St.S, ClaimsReadOn, loaded, corrIdx, true, nil, nil)
+			lookupCache := store.NewEntryLookupCache(c.St.S)
+			defer lookupCache.Close()
+			if claimsSrc != nil {
+				claimsSrc.Lookup = lookupCache.Func()
+				claimsSrc.LookupUncached = false
+			}
 		}
 	}
 

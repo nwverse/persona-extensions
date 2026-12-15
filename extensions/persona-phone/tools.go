@@ -385,7 +385,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		if st.runner == nil {
 			return "", errNotFound
 		}
-		task, ok := st.runner.get(devID, id)
+		task, ok := st.runner.readStatus(devID, id, originConversationIDFrom(ctx))
 		if !ok {
 			return "", fmt.Errorf("%w: task %s", errNotFound, id)
 		}
@@ -499,7 +499,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		if st.runner == nil {
 			return "", errNotFound
 		}
-		rec, ok, eerr := st.runner.export(devID, id)
+		rec, ok, eerr := st.runner.export(devID, id, originConversationIDFrom(ctx))
 		if !ok {
 			return "", fmt.Errorf("%w: task %s", errNotFound, id)
 		}

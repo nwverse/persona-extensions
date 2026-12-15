@@ -1100,6 +1100,36 @@ class RealBackend:
     def history(self, chat, positions):
         return [normalize(m, self._extract_key) for m in self._client.pull_history(chat, positions)]
 
+    def messages_by_ids(self, chat, ids):
+        """Messages of chat by their ids (messages.PullMessagesByIdsRequest), decoded the way history decodes them;
+        one the server does not return, or one of another chat, is left out."""
+        ids = [str(x).strip() for x in dict.fromkeys(ids) if x and str(x).strip() not in ("", "0")]
+        if not ids:
+            return []
+        from larkx.proto import decoders
+        response = self._client.api("messages.PullMessagesByIdsRequest", {"messageIds": ids})
+        found = (response or {}).get("messages") or []
+        if isinstance(found, dict):
+            found = list(found.values())
+        thread_chat = self._client.is_thread_chat(chat)
+        out = []
+        for v in found:
+            if not isinstance(v, dict) or str(v.get("chatId") or v.get("channelId") or "") != str(chat):
+                continue
+            message_type = decoders.enum_to_int(v.get("type", 0))
+            chat_type = decoders.enum_to_int(v.get("chatType", 0))
+            summary, data = decoders.decode_message_content(message_type, v.get("content", b""))
+            root_id = v.get("rootId") or ""
+            scope, anchor = decoders.resolve_scope(v.get("id"), message_type, chat_type, root_id, v.get("threadId") or "",
+                                                   thread_chat)
+            out.append(normalize({
+                "msg_id": v.get("id"), "msg_type": message_type,
+                "msg_type_name": decoders.MSG_TYPE_NAMES.get(message_type, str(message_type)), "from_id": v.get("fromId"),
+                "chat_id": str(chat), "chat_type": chat_type, "scope": scope, "anchor": anchor, "at_me": False,
+                "root_id": root_id, "parent_id": v.get("parentId") or "", "position": v.get("position") or 0,
+                "create_time": v.get("createTime"), "content": summary, "content_data": data}, self._extract_key))
+        return out
+
     def chat_info(self, chat):
         return _chat_info(self._client.get_chat_info(chat))
 

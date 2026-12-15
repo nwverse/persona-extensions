@@ -41,6 +41,8 @@ func BuildClaimsSource(
 	return &exitline.ClaimsSource{
 		Mode:              ClaimsReadOn,
 		Lookup:            store.EntryLookup(st),
+		HotLookup:         store.HotEntryLookup(st),
+		LookupUncached:    st != nil,
 		Corrections:       corrLog,
 		CorrectionIndex:   corrIdx,
 		CorrectionsLoaded: corrLoaded,
@@ -96,6 +98,17 @@ type ClaimsAuditOptions struct {
 	// resolver and render-state snapshot as the rest of the audit.
 	CarrierAliases          map[string][]settle.CorrectionAlias
 	CarrierAliasFingerprint string
+	// ClaimsSource optionally supplies a pre-built, pass-scoped ClaimsSource
+	// (with its own EntryLookupCache and ClaimsReadCache) shared across
+	// multiple read-only audit stages over one immutable snapshot.
+	ClaimsSource *exitline.ClaimsSource
+	// OnEntryEvaluated, when non-nil, is invoked once per live entry in
+	// st.Entries with its resolved reading, own corrections, folded wire
+	// applicability, the hubReincluded assumption used for that fold, and user
+	// partial-exclusion decision so callers can reuse the single pass without
+	// rescanning st.Entries. Consumers that require one fixed fold assumption
+	// must refold when hubReincluded does not match it.
+	OnEntryEvaluated func(e *entry.Entry, reading settle.ClaimsReading, ownCorr []settle.ClaimsCorrection, wire settle.WireApplicability, hubReincluded bool, hasPartial bool, partialReason string)
 }
 
 // ClaimsAuditSummary summarizes per-group claims health, fold audit counters,
@@ -155,6 +168,7 @@ type ClaimsShadowEntryDiff struct {
 
 func compareEntryClaimsShadowWithReading(
 	st *store.State,
+	src *exitline.ClaimsSource,
 	e *entry.Entry,
 	reading settle.ClaimsReading,
 	ownCorr []settle.ClaimsCorrection,
@@ -170,7 +184,7 @@ func compareEntryClaimsShadowWithReading(
 	if len(reading.MemberWidensDropped) > 0 {
 		diff.MemberWidensDropped = slices.Clone(reading.MemberWidensDropped)
 	}
-	diff.Wire = settle.FoldForWire(reading, ownCorr, opts.Now, opts.HubReincluded)
+	diff.Wire = exitline.FoldForWireCached(src, e.ID, reading, ownCorr, opts.Now, opts.HubReincluded)
 
 	var legacyCorr []settle.ApplicabilityCorrection
 	if len(ownCorr) > 0 {
@@ -185,7 +199,11 @@ func compareEntryClaimsShadowWithReading(
 	legacyIn.MainSpaceNameSet = mainNameSet
 	legacyApp := settle.ComputeApplicability(legacyIn)
 
-	sessions := shadowProbeSessions(st, e, corrIdx, opts.CarrierAliases, groupOf, opts.Now)
+	var lookup func(string) *entry.Entry
+	if src != nil {
+		lookup = src.Lookup
+	}
+	sessions := shadowProbeSessions(st, lookup, e, corrIdx, opts.CarrierAliases, groupOf, opts.Now)
 	mainSess := settle.SessionFacts{
 		Place:            settle.Place{System: settle.SystemPersona},
 		MainConversation: true,
@@ -198,7 +216,7 @@ func compareEntryClaimsShadowWithReading(
 		diff.LegacyMainSpaceExclusionMissed = true
 	}
 
-	hasMemberExcl := entryHasMemberUserExclusions(st, e, corrIdx, opts.CarrierAliases, groupOf)
+	hasMemberExcl := entryHasMemberUserExclusions(st, lookup, e, corrIdx, opts.CarrierAliases, groupOf)
 	for _, f := range sessions {
 		leg := settle.Match(legacyApp, f)
 		cl := settle.MatchClaims(reading, f)
@@ -236,9 +254,30 @@ func AuditClaimsState(st *store.State, corrLog []settle.ApplicabilityLogEvent, o
 	}
 	mainNames := settle.NormalizeMainSpaceNames(opts.MainSpaceNames)
 	corrIdx := settle.NewApplicabilityCorrectionIndex(corrLog)
-	src := BuildClaimsSource(st, ClaimsReadOn, corrLog, corrIdx, true, mainNames, opts.TodoClosed)
-	src.GroupOf = groupOf
-	src.AttachCarrierAliases(opts.CarrierAliases, opts.CarrierAliasFingerprint)
+	var src *exitline.ClaimsSource
+	if opts.ClaimsSource != nil && opts.ClaimsSource.Active() {
+		src = opts.ClaimsSource
+		if src.CorrectionIndex != nil && len(corrLog) == 0 {
+			corrIdx = src.CorrectionIndex
+		}
+		if opts.GroupOf == nil && src.GroupOf != nil {
+			groupOf = src.GroupOf
+		}
+		if len(opts.CarrierAliases) == 0 && len(src.CarrierAliases) > 0 {
+			opts.CarrierAliases = src.CarrierAliases
+		}
+	} else {
+		src = BuildClaimsSource(st, ClaimsReadOn, corrLog, corrIdx, true, mainNames, opts.TodoClosed)
+		src.GroupOf = groupOf
+		src.AttachCarrierAliases(opts.CarrierAliases, opts.CarrierAliasFingerprint)
+		lookupCache := store.NewEntryLookupCache(st)
+		defer lookupCache.Close()
+		readCache := exitline.NewClaimsReadCache(0)
+		defer readCache.Clear()
+		src.Lookup = lookupCache.Func()
+		src.LookupUncached = false
+		src.ReadCache = readCache
+	}
 	ids := sortedKeys(st.Entries)
 	for _, id := range ids {
 		e := st.Entries[id]
@@ -280,17 +319,22 @@ func AuditClaimsState(st *store.State, corrLog []settle.ApplicabilityLogEvent, o
 			}
 		}
 
-		d := compareEntryClaimsShadowWithReading(st, e, reading, ownCorr, corrIdx, groupOf, src.MainSpaceNames, src.MainSpaceNameSet, src.KnownProjects, src.KnownProjectSet, opts)
+		d := compareEntryClaimsShadowWithReading(st, src, e, reading, ownCorr, corrIdx, groupOf, src.MainSpaceNames, src.MainSpaceNameSet, src.KnownProjects, src.KnownProjectSet, opts)
 		if len(d.MemberWidensDropped) > 0 {
 			sum.MemberWidensDropped[id] = d.MemberWidensDropped
 		}
+		var hasPartial bool
+		var partialReason string
 		if d.Wire.NoSend {
 			sum.NoSendCount++
 			sum.NoSendIDs = append(sum.NoSendIDs, id)
-		} else if hasPartial, reason := settle.ReadingHasUserPartialExclusion(reading, ownCorr, opts.Now); hasPartial {
+		} else if hasPartial, partialReason = settle.ReadingHasUserPartialExclusion(reading, ownCorr, opts.Now); hasPartial {
 			sum.UserPartialExclusionCount++
-			sum.UserPartialExclusionByReason[reason]++
+			sum.UserPartialExclusionByReason[partialReason]++
 			sum.UserPartialExclusionIDs = append(sum.UserPartialExclusionIDs, id)
+		}
+		if opts.OnEntryEvaluated != nil {
+			opts.OnEntryEvaluated(e, reading, ownCorr, d.Wire, opts.HubReincluded, hasPartial, partialReason)
 		}
 		if d.Wire.NoSendReason == settle.FoldNoSendUserExclusionsOver32 {
 			sum.UserExclusionsOver32Count++
@@ -365,20 +409,120 @@ func legacyExcludesMainSpace(pa settle.PlaceApplicability, mainNames []string) b
 	return false
 }
 
-func entryHasMemberUserExclusions(st *store.State, e *entry.Entry, corrIdx *settle.ApplicabilityCorrectionIndex, aliases map[string][]settle.CorrectionAlias, groupOf func(string) string) bool {
+func entryHasMemberUserExclusions(st *store.State, lookup func(string) *entry.Entry, e *entry.Entry, corrIdx *settle.ApplicabilityCorrectionIndex, aliases map[string][]settle.CorrectionAlias, groupOf func(string) string) bool {
 	if st == nil || e == nil || len(e.Members) == 0 || corrIdx == nil {
 		return false
 	}
-	lookup := store.EntryLookup(st)
+	if lookup == nil {
+		lookup = store.EntryLookup(st)
+	}
 	visited := map[string]bool{e.ID: true}
-	var walk func(ids []string, depth int) bool
-	walk = func(ids []string, depth int) bool {
+	hasUserExcl := func(id string) bool {
+		for _, c := range corrIdx.SelectWithAliases(id, groupOf, aliases) {
+			if !c.Reading && c.Event.Type == settle.ApplicabilityNotHere {
+				return true
+			}
+		}
+		return false
+	}
+	var walkCold func(members []entry.ColdClaimMember, depth int) bool
+	var walk func(parent *entry.Entry, depth int) bool
+	walkCold = func(members []entry.ColdClaimMember, depth int) bool {
 		if depth > 2 {
 			return false
 		}
-		for _, id := range ids {
+		for i := range members {
+			cm := &members[i]
+			// RefID != "" means the direct member was non-live and resolved via
+			// merge chain; legacy lookup skips !m.Live() directly without chasing
+			// MergedInto, so stay 100% equivalent across ColdClaimsVersion 0 and 1.
+			if cm.Dead || cm.CycleRef || cm.RefID != "" {
+				continue
+			}
+			if cm.HotRefID != "" {
+				hid := strings.TrimSpace(cm.HotRefID)
+				if hid == "" || visited[hid] {
+					continue
+				}
+				visited[hid] = true
+				he := st.Entries[hid]
+				if he == nil || !he.Live() {
+					continue
+				}
+				if hasUserExcl(he.ID) {
+					return true
+				}
+				if len(he.Members) > 0 && walk(he, depth+1) {
+					return true
+				}
+				continue
+			}
+			cid := strings.TrimSpace(cm.ID)
+			if cid == "" || visited[cid] {
+				continue
+			}
+			visited[cid] = true
+			if hasUserExcl(cid) {
+				return true
+			}
+			if len(cm.Members) > 0 && walkCold(cm.Members, depth+1) {
+				return true
+			}
+		}
+		return false
+	}
+	walk = func(parent *entry.Entry, depth int) bool {
+		if parent == nil || depth > 2 {
+			return false
+		}
+		useCold := parent.MemberSummary.ColdClaimsReady()
+		for _, id := range parent.Members {
 			id = strings.TrimSpace(id)
 			if id == "" || visited[id] {
+				continue
+			}
+			if useCold {
+				visited[id] = true
+				if he := st.Entries[id]; he != nil {
+					if !he.Live() {
+						continue
+					}
+					if hasUserExcl(he.ID) {
+						return true
+					}
+					if len(he.Members) > 0 && walk(he, depth+1) {
+						return true
+					}
+					continue
+				}
+				if cm := parent.MemberSummary.ColdClaimByRef(id); cm != nil {
+					if cm.Dead || cm.CycleRef || cm.RefID != "" {
+						continue
+					}
+					if cm.HotRefID != "" {
+						he := st.Entries[strings.TrimSpace(cm.HotRefID)]
+						if he == nil || !he.Live() {
+							continue
+						}
+						if hasUserExcl(he.ID) {
+							return true
+						}
+						if len(he.Members) > 0 && walk(he, depth+1) {
+							return true
+						}
+						continue
+					}
+					cid := strings.TrimSpace(cm.ID)
+					if cid != "" {
+						visited[cid] = true
+						if hasUserExcl(cid) {
+							return true
+						}
+						if len(cm.Members) > 0 && walkCold(cm.Members, depth+1) {
+							return true
+						}
+					}
+				}
 				continue
 			}
 			visited[id] = true
@@ -386,21 +530,19 @@ func entryHasMemberUserExclusions(st *store.State, e *entry.Entry, corrIdx *sett
 			if m == nil || !m.Live() {
 				continue
 			}
-			for _, c := range corrIdx.SelectWithAliases(m.ID, groupOf, aliases) {
-				if !c.Reading && c.Event.Type == settle.ApplicabilityNotHere {
-					return true
-				}
+			if hasUserExcl(m.ID) {
+				return true
 			}
-			if len(m.Members) > 0 && walk(m.Members, depth+1) {
+			if len(m.Members) > 0 && walk(m, depth+1) {
 				return true
 			}
 		}
 		return false
 	}
-	return walk(e.Members, 1)
+	return walk(e, 1)
 }
 
-func shadowProbeSessions(st *store.State, e *entry.Entry, corrIdx *settle.ApplicabilityCorrectionIndex, aliases map[string][]settle.CorrectionAlias, groupOf func(string) string, now string) []settle.SessionFacts {
+func shadowProbeSessions(st *store.State, lookup func(string) *entry.Entry, e *entry.Entry, corrIdx *settle.ApplicabilityCorrectionIndex, aliases map[string][]settle.CorrectionAlias, groupOf func(string) string, now string) []settle.SessionFacts {
 	seen := map[string]bool{}
 	var places []settle.Place
 	addPlace := func(p settle.Place) {
@@ -437,16 +579,94 @@ func shadowProbeSessions(st *store.State, e *entry.Entry, corrIdx *settle.Applic
 	}
 	addCorrPlaces(e.ID)
 	if st != nil && len(e.Members) > 0 {
-		lookup := store.EntryLookup(st)
+		if lookup == nil {
+			lookup = store.EntryLookup(st)
+		}
 		visited := map[string]bool{e.ID: true}
-		var walk func(ids []string, depth int)
-		walk = func(ids []string, depth int) {
+		var walkCold func(members []entry.ColdClaimMember, depth int)
+		var walk func(parent *entry.Entry, depth int)
+		walkCold = func(members []entry.ColdClaimMember, depth int) {
 			if depth > 2 {
 				return
 			}
-			for _, mid := range ids {
+			for i := range members {
+				cm := &members[i]
+				if cm.Dead || cm.CycleRef || cm.RefID != "" {
+					continue
+				}
+				if cm.HotRefID != "" {
+					hid := strings.TrimSpace(cm.HotRefID)
+					if hid == "" || visited[hid] {
+						continue
+					}
+					visited[hid] = true
+					he := st.Entries[hid]
+					if he == nil || !he.Live() {
+						continue
+					}
+					addCorrPlaces(he.ID)
+					if len(he.Members) > 0 {
+						walk(he, depth+1)
+					}
+					continue
+				}
+				cid := strings.TrimSpace(cm.ID)
+				if cid == "" || visited[cid] {
+					continue
+				}
+				visited[cid] = true
+				addCorrPlaces(cid)
+				if len(cm.Members) > 0 {
+					walkCold(cm.Members, depth+1)
+				}
+			}
+		}
+		walk = func(parent *entry.Entry, depth int) {
+			if parent == nil || depth > 2 {
+				return
+			}
+			useCold := parent.MemberSummary.ColdClaimsReady()
+			for _, mid := range parent.Members {
 				mid = strings.TrimSpace(mid)
 				if mid == "" || visited[mid] {
+					continue
+				}
+				if useCold {
+					visited[mid] = true
+					if he := st.Entries[mid]; he != nil {
+						if !he.Live() {
+							continue
+						}
+						addCorrPlaces(he.ID)
+						if len(he.Members) > 0 {
+							walk(he, depth+1)
+						}
+						continue
+					}
+					if cm := parent.MemberSummary.ColdClaimByRef(mid); cm != nil {
+						if cm.Dead || cm.CycleRef || cm.RefID != "" {
+							continue
+						}
+						if cm.HotRefID != "" {
+							he := st.Entries[strings.TrimSpace(cm.HotRefID)]
+							if he == nil || !he.Live() {
+								continue
+							}
+							addCorrPlaces(he.ID)
+							if len(he.Members) > 0 {
+								walk(he, depth+1)
+							}
+							continue
+						}
+						cid := strings.TrimSpace(cm.ID)
+						if cid != "" {
+							visited[cid] = true
+							addCorrPlaces(cid)
+							if len(cm.Members) > 0 {
+								walkCold(cm.Members, depth+1)
+							}
+						}
+					}
 					continue
 				}
 				visited[mid] = true
@@ -456,11 +676,11 @@ func shadowProbeSessions(st *store.State, e *entry.Entry, corrIdx *settle.Applic
 				}
 				addCorrPlaces(m.ID)
 				if len(m.Members) > 0 {
-					walk(m.Members, depth+1)
+					walk(m, depth+1)
 				}
 			}
 		}
-		walk(e.Members, 1)
+		walk(e, 1)
 	}
 	sort.Slice(places, func(i, j int) bool {
 		ki := places[i].System + "\x1f" + places[i].Space + "\x1f" + places[i].Project + "\x1f" + places[i].Task

@@ -32,16 +32,15 @@ func TestGameSummaryMembershipAndProgress(t *testing.T) {
 }
 
 func TestTopicCapabilitySeparatesSavedContentFromAI(t *testing.T) {
-	ready := aiCapability{ToolsEnabled: true, Skill: skillPublished}
 	game := GameSummary{AppID: 10}
-	if capability := game.topicCapability(ready); capability.Saved || !capability.CanBuild || capability.CanRefresh {
+	if capability := game.topicCapability(aiCollaborative); capability.Saved || !capability.CanBuild || capability.CanRefresh {
 		t.Fatalf("unbuilt topic: %+v", capability)
 	}
 	game.Topic = &GameTopicSummary{AppID: 10}
-	if capability := game.topicCapability(ready); !capability.Saved || capability.CanBuild || !capability.CanRefresh {
+	if capability := game.topicCapability(aiCollaborative); !capability.Saved || capability.CanBuild || !capability.CanRefresh {
 		t.Fatalf("saved topic: %+v", capability)
 	}
-	for _, guide := range []aiCapability{{ToolsEnabled: true, Skill: skillOff}, {ToolsEnabled: true}, {Skill: skillPublished}} {
+	for _, guide := range []AIAvailability{aiSkillOff, aiUnknown, aiLocalReady, aiHostRestricted, aiOffline, aiUnsupported} {
 		if capability := game.topicCapability(guide); !capability.Saved || capability.CanBuild || capability.CanRefresh || capability.Guide != guide {
 			t.Fatalf("reading a saved topic must not require AI: %+v", capability)
 		}
@@ -97,7 +96,7 @@ func TestOfferEvaluationObservedLows(t *testing.T) {
 	first := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	var history PriceHistory
 	observe := func(at time.Time, final uint32) OfferEvaluation {
-		history.observe(PriceSample{At: at, PriceQuote: PriceQuote{Currency: "USD", Final: final}})
+		history.Observe(PriceSample{At: at, PriceQuote: PriceQuote{Currency: "USD", Final: final}})
 		return game.evaluateOffer(&storePrice{Currency: "USD", Final: final}, nil, history, at, "US", true)
 	}
 	if initial := observe(first, 800); initial.RecordedLow == nil || initial.NewLow || initial.TiedLow || initial.Monitored {

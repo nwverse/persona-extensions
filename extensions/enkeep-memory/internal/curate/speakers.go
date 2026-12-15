@@ -122,7 +122,11 @@ func (c *Curator) personName(id string) string {
 
 // speakerUnit is what resolution sees of a unit.
 func speakerUnit(u *Unit) speaker.Unit {
-	return speaker.Unit{Entity: u.Entity, Source: unitSource(u), Kind: u.Meta.Kind, ID: u.Meta.ID, Tags: u.Meta.Tags, Lines: u.Lines}
+	src := unitSource(u)
+	if u.Entity == "recordings" && strings.TrimSpace(u.Meta.Source) != "" {
+		src = u.Meta.Source
+	}
+	return speaker.Unit{Entity: u.Entity, Source: src, Kind: u.Meta.Kind, ID: u.Meta.ID, Tags: u.Meta.Tags, Lines: u.Lines}
 }
 
 // attribute resolves a unit's speakers into u.Who (and says why in u.WhoWhy), and marks a unit whose user lines may

@@ -59,11 +59,23 @@ type ObservationEvent struct {
 	SessionClass       entry.SessionClass     // direct_human | coding_agent | dispatched_task | meta_dev | scheduled
 	Authority          entry.SpeakerAuthority // direct_self_statement | direct_self_correction | ...
 	Role               string                 // user | assistant | ...
+	Who                string                 // WhoSelf | person:<id> | ""
+	Reported           bool                   // true when third-party reported speech
+	SessionHint        entry.SessionQuoteHint // optional pre-resolved session hint when st is nil
 	Workspace          string                 // optional workspace identifier
 	Domain             string                 // work | life
 	MemoryClassV06     entry.MemoryClass      // universal_contract | workflow_policy | env_procedure | ephemeral
 	PermissionPolarity string                 // grant_or_relax | restrict_or_verify | neutral
 	IsAdhocShell       bool                   // true when flagged as one-off incident shell
+
+	// Explicit hard-rule cue provenance (shared across AccountFromEntry, map, and daily paths).
+	// Emits a PropRulePromoteHard proposal (never StatusHard directly) only when all three
+	// conditions hold: strict direct owner quote + root entry + independent explicitHardCue,
+	// and the target rule clears IsRuleBlockedBySafetyGates.
+	ExplicitHardCue         bool
+	ExplicitHardCueRoot     bool
+	ExplicitHardCueQuote    string
+	explicitHardCueVerified bool
 }
 
 // AccountResult reports what Record changed and any high-leverage confirmation proposals generated.
@@ -90,6 +102,152 @@ func Record(s *State, ev ObservationEvent, asOfDay string) AccountResult {
 //     ineligible to eligible (leaving pre-existing eligible backlog rules for bounded batch re-evaluation).
 func RecordWithPolicy(s *State, ev ObservationEvent, asOfDay string, pol Policy) AccountResult {
 	return recordObservationWithPolicy(s, nil, nil, ev, asOfDay, pol)
+}
+
+// RecordWithStorePolicy is like RecordWithPolicy, supplying st so safety gates
+// and session-hint lookups see the same store state across direct Record, map,
+// and AccountFromEntry entry points without double-hydrating entries.
+func RecordWithStorePolicy(s *State, st *store.State, ev ObservationEvent, asOfDay string, pol Policy) AccountResult {
+	return recordObservationWithPolicy(s, st, nil, ev, asOfDay, pol)
+}
+
+// isChildMemberInStore reports whether id is listed as a member of any live
+// parent entry in st.
+func isChildMemberInStore(st *store.State, id string) bool {
+	if st == nil || strings.TrimSpace(id) == "" {
+		return false
+	}
+	for _, other := range st.Entries {
+		if other == nil || !other.Live() || other.ID == id {
+			continue
+		}
+		if slices.Contains(other.Members, id) {
+			return true
+		}
+	}
+	return false
+}
+
+func isRootEntryInStore(st *store.State, e *entry.Entry) bool {
+	if !entry.IsRootEntryForExplicitHardCue(e) {
+		return false
+	}
+	return !isChildMemberInStore(st, e.ID)
+}
+
+// PopulateExplicitHardCue evaluates the three-condition explicit hard-rule cue
+// check on e (strict direct owner quote + root entry + independent
+// explicitHardCue) and writes the result into ev so daily, map, and
+// AccountFromEntry share one exact predicate.
+func PopulateExplicitHardCue(st *store.State, e *entry.Entry, ev *ObservationEvent) {
+	if ev == nil {
+		return
+	}
+	ev.ExplicitHardCue = false
+	ev.ExplicitHardCueRoot = false
+	ev.ExplicitHardCueQuote = ""
+	ev.explicitHardCueVerified = false
+	if !isRootEntryInStore(st, e) {
+		return
+	}
+	ev.ExplicitHardCueRoot = true
+	var lookup entry.SessionHintLookup
+	var quoteOf func(entry.Evidence) string
+	if st != nil {
+		lookup = st.QuoteHintLookup()
+		quoteOf = st.QuoteOf
+	}
+	if q, ok := entry.FindRootEntryExplicitHardCue(e, lookup, quoteOf); ok {
+		ev.ExplicitHardCue = true
+		ev.ExplicitHardCueQuote = q
+		ev.explicitHardCueVerified = true
+	}
+}
+
+func (s *State) isPromoteHardBlocked(r *LedgerRule, st *store.State, evMemClass entry.MemoryClass) (bool, string) {
+	if blocked, reason := s.IsRuleBlockedBySafetyGates(r, st); blocked {
+		return true, reason
+	}
+	if !r.GuardrailExempt && !IsUserOrSeedConfirmed(r) {
+		switch evMemClass {
+		case entry.ClassEnvProcedure, entry.ClassOpsRunbook, entry.ClassEphemeral:
+			return true, string(evMemClass)
+		}
+	}
+	return false, ""
+}
+
+func resolveExplicitHardCueProposal(st *store.State, hydrateEntry *entry.Entry, ev ObservationEvent) (string, bool) {
+	if hydrateEntry != nil && !isRootEntryInStore(st, hydrateEntry) {
+		return "", false
+	}
+	if !ev.ExplicitHardCueRoot {
+		return "", false
+	}
+	if ev.ExplicitHardCue {
+		q := strings.TrimSpace(ev.ExplicitHardCueQuote)
+		if q == "" {
+			q = strings.TrimSpace(ev.Quote)
+		}
+		if !entry.MatchesExplicitHardCue(q) {
+			return "", false
+		}
+		if ev.explicitHardCueVerified {
+			return q, true
+		}
+		hint := ev.SessionHint
+		if st != nil && strings.TrimSpace(ev.Scene) != "" {
+			if stHint := st.QuoteHint(ev.Scene); stHint != (entry.SessionQuoteHint{}) {
+				hint = stHint
+			}
+		}
+		eRow := entry.Evidence{
+			Source:       ev.Source,
+			Ref:          ev.Scene,
+			Day:          ev.Day,
+			Who:          ev.Who,
+			Role:         ev.Role,
+			Reported:     ev.Reported,
+			SessionClass: ev.SessionClass,
+			Authority:    ev.Authority,
+		}
+		if entry.ExplicitHardCueEvidenceHit(eRow, hint, q) {
+			return q, true
+		}
+		return "", false
+	}
+	// Fallback for direct Record/RecordWithPolicy callers that supply root + strict
+	// evidence metadata on ObservationEvent without calling PopulateExplicitHardCue.
+	if hydrateEntry != nil {
+		return "", false
+	}
+	q := strings.TrimSpace(ev.ExplicitHardCueQuote)
+	if q == "" {
+		q = strings.TrimSpace(ev.Quote)
+	}
+	if q == "" {
+		return "", false
+	}
+	hint := ev.SessionHint
+	if st != nil && strings.TrimSpace(ev.Scene) != "" {
+		if stHint := st.QuoteHint(ev.Scene); stHint != (entry.SessionQuoteHint{}) {
+			hint = stHint
+		}
+	}
+	eRow := entry.Evidence{
+		Source:       ev.Source,
+		Ref:          ev.Scene,
+		Day:          ev.Day,
+		Who:          ev.Who,
+		Role:         ev.Role,
+		Reported:     ev.Reported,
+		SessionClass: ev.SessionClass,
+		Authority:    ev.Authority,
+	}
+	if entry.ExplicitHardCueEvidenceHit(eRow, hint, q) {
+		return q, true
+	}
+	return "", false
 }
 
 func (s *State) standingPromotionEligible(r *LedgerRule, st *store.State, asOf string) (bool, *PromotionBasis) {
@@ -267,7 +425,7 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 		if r.Polarity == "" && rulePol != "" {
 			r.Polarity = rulePol
 		}
-		if r.Exception == "" && strings.TrimSpace(ev.Exception) != "" {
+		if !r.UserEdited && r.Exception == "" && strings.TrimSpace(ev.Exception) != "" {
 			r.Exception = strings.TrimSpace(ev.Exception)
 		}
 		if !r.UserEdited && r.CompactText == "" && strings.TrimSpace(ev.CompactText) != "" {
@@ -353,7 +511,7 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 			r.DistinctScenes = addSortedUnique(r.DistinctScenes, scene)
 		}
 		r.ViolationEvents = appendSighting(r.ViolationEvents, SightingEvent{ID: vid, Day: day, Quote: clipRunes(ev.Quote, 140)})
-		accumulateEventHydration(r, ev, day, scene)
+		accumulateEventHydration(r, st.QuoteHintLookup(), ev, day, scene)
 	default: // RelReinforce
 		eid := resolveLegacySightingID(r.EvidenceIDs, r.DistinctDays, r.DistinctScenes, baseEntryID, day, scene, evID)
 		r.EvidenceIDs = addUnique(r.EvidenceIDs, eid)
@@ -370,7 +528,7 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 		if scene != "" {
 			r.DistinctScenes = addSortedUnique(r.DistinctScenes, scene)
 		}
-		accumulateEventHydration(r, ev, day, scene)
+		accumulateEventHydration(r, st.QuoteHintLookup(), ev, day, scene)
 	}
 
 	if hydrateEntry != nil {
@@ -420,18 +578,22 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 			Day:    asOf,
 		})
 	}
+	promoteHardEmitted := false
 	if rel == RelViolation {
 		if r.Status != StatusHard && r.Status != StatusRetired {
 			if MeetsHardViolationThreshold(r, asOf) {
-				res.Proposals = append(res.Proposals, RuleProposal{
-					Kind:   PropRulePromoteHard,
-					RuleID: r.ID,
-					Title:  "升级为硬红线规则：" + clipRunes(r.EffectiveText(), 48),
-					Detail: fmt.Sprintf("近 14 天违规 %d 次（累计 %d 次 / %d 天），建议升级为【硬】规则并优先进入常驻。",
-						r.RecentViol14d, r.ViolationCount, len(r.ViolationDays)),
-					Quotes: recentViolationQuotes(r, 3),
-					Day:    asOf,
-				})
+				if blocked, _ := s.isPromoteHardBlocked(r, st, ev.MemoryClassV06); !blocked {
+					res.Proposals = append(res.Proposals, RuleProposal{
+						Kind:   PropRulePromoteHard,
+						RuleID: r.ID,
+						Title:  "升级为硬红线规则：" + clipRunes(r.EffectiveText(), 48),
+						Detail: fmt.Sprintf("近 14 天违规 %d 次（累计 %d 次 / %d 天），建议升级为【硬】规则并优先进入常驻。",
+							r.RecentViol14d, r.ViolationCount, len(r.ViolationDays)),
+						Quotes: recentViolationQuotes(r, 3),
+						Day:    asOf,
+					})
+					promoteHardEmitted = true
+				}
 			}
 		} else if r.Status == StatusHard && r.RecentViol14d >= PromoteHardRecentViol {
 			res.Proposals = append(res.Proposals, RuleProposal{
@@ -442,6 +604,20 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 				Quotes: recentViolationQuotes(r, 3),
 				Day:    asOf,
 			})
+		}
+	}
+	if !promoteHardEmitted && r.Status != StatusHard && r.Status != StatusRetired {
+		if cueQuote, ok := resolveExplicitHardCueProposal(st, hydrateEntry, ev); ok {
+			if blocked, _ := s.isPromoteHardBlocked(r, st, ev.MemoryClassV06); !blocked {
+				res.Proposals = append(res.Proposals, RuleProposal{
+					Kind:   PropRulePromoteHard,
+					RuleID: r.ID,
+					Title:  "升级为硬红线规则：" + clipRunes(r.EffectiveText(), 48),
+					Detail: fmt.Sprintf("本人直接原话在根条目中明确提出硬规则信号（%s），建议升级为【硬】规则并优先进入常驻。", r.ID),
+					Quotes: nonEmptySlice(clipRunes(cueQuote, 140)),
+					Day:    asOf,
+				})
+			}
 		}
 	}
 
@@ -468,7 +644,7 @@ func resolveLegacySightingID(existingIDs, existingDays, existingScenes []string,
 
 // accumulateEventHydration merges non-S6 user-quote ISO week and SceneType metadata carried on ev
 // into r's v0.6 Hydrated* sets during real-time Record() calls.
-func accumulateEventHydration(r *LedgerRule, ev ObservationEvent, day, scene string) {
+func accumulateEventHydration(r *LedgerRule, hints entry.SessionHintLookup, ev ObservationEvent, day, scene string) {
 	if r == nil {
 		return
 	}
@@ -480,14 +656,20 @@ func accumulateEventHydration(r *LedgerRule, ev ObservationEvent, day, scene str
 		Ref:          scene,
 		Day:          day,
 		Role:         ev.Role,
+		Who:          ev.Who,
+		Reported:     ev.Reported,
 		Authority:    ev.Authority,
 		SessionClass: ev.SessionClass,
 		Workspace:    ev.Workspace,
 	}
-	if sc := entry.SceneTypeOfEvidence(obsEv); sc != "" {
+	hint := ev.SessionHint
+	if hint == (entry.SessionQuoteHint{}) {
+		hint = entry.LookupSessionHint(hints, scene)
+	}
+	if sc := entry.SceneTypeOfEvidenceWithHint(obsEv, hint); sc != "" {
 		r.HydratedSceneTypes = addSortedUnique(r.HydratedSceneTypes, sc)
 	}
-	if entry.IsNonS6UserQuoteEvidence(obsEv) {
+	if entry.IsOwnerQuote(obsEv, hint, entry.ProfileDefault) {
 		if w := entry.ISOWeekOfDay(day); w != "" {
 			r.HydratedWeeks = addSortedUnique(r.HydratedWeeks, w)
 		}
@@ -945,7 +1127,7 @@ func AccountFromEntryWithPolicy(s *State, st *store.State, e *entry.Entry, rel, 
 	foundLatestEv := false
 	for i := len(e.Evidence) - 1; i >= 0; i-- {
 		ev := e.Evidence[i]
-		if !foundLatestEv && entry.IsNonS6UserQuoteEvidence(ev) {
+		if !foundLatestEv && entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 			latestEv = ev
 			foundLatestEv = true
 		}
@@ -971,7 +1153,7 @@ func AccountFromEntryWithPolicy(s *State, st *store.State, e *entry.Entry, rel, 
 		strings.EqualFold(e.Type, "correction")
 	hard := (e.Seed != nil && e.Seed.Hard && origin == OriginSeedConfirmed) || e.Pinned
 
-	return recordObservationWithPolicy(s, st, e, ObservationEvent{
+	obs := ObservationEvent{
 		EntryID:            e.ID,
 		LedgerRef:          e.LedgerRef,
 		Rel:                rel,
@@ -993,12 +1175,17 @@ func AccountFromEntryWithPolicy(s *State, st *store.State, e *entry.Entry, rel, 
 		SessionClass:       latestEv.SessionClass,
 		Authority:          latestEv.Authority,
 		Role:               latestEv.Role,
+		Who:                latestEv.Who,
+		Reported:           latestEv.Reported,
+		SessionHint:        st.QuoteHint(latestEv.Ref),
 		Workspace:          latestEv.Workspace,
 		Domain:             e.Domain,
 		MemoryClassV06:     entry.ClassifyMemoryClassV06(e),
 		PermissionPolarity: entry.ClassifyEntryPermissionPolarity(e, ""),
 		IsAdhocShell:       entry.IsAdhocIncidentShell(e),
-	}, asOfDay, pol)
+	}
+	PopulateExplicitHardCue(st, e, &obs)
+	return recordObservationWithPolicy(s, st, e, obs, asOfDay, pol)
 }
 
 // AbsorbSeed absorbs a seed rule or guardrail into the ledger under the v0.5 two-tier seed protocol:
@@ -1215,7 +1402,7 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 		if keep.Polarity == "" && d.Polarity != "" {
 			keep.Polarity = d.Polarity
 		}
-		if keep.Exception == "" && d.Exception != "" {
+		if !keep.UserEdited && keep.Exception == "" && d.Exception != "" {
 			keep.Exception = d.Exception
 		}
 		if len(keep.Poles) == 0 && len(d.Poles) > 0 {
@@ -1241,7 +1428,7 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 			keep.CompactText = ct
 		}
 	}
-	if ex := strings.TrimSpace(exception); ex != "" && keep.Exception == "" {
+	if ex := strings.TrimSpace(exception); ex != "" && keep.Exception == "" && !keep.UserEdited {
 		keep.Exception = ex
 	}
 	if ps := cleanPoles(poles); len(ps) == 2 {
@@ -1326,7 +1513,7 @@ func hasNonS6UserQuoteForEntry(st *store.State, e *entry.Entry) bool {
 			return true
 		}
 		for _, ev := range item.Evidence {
-			if entry.IsNonS6UserQuoteEvidence(ev) {
+			if entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				return true
 			}
 		}

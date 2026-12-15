@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/cache"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -270,8 +271,8 @@ type imageProxy struct {
 	artOrder        []uint32
 	artworkInFlight map[uint32]*artworkFlight
 	artPending      map[uint32]struct{}
-	artPrewarm      cacheBatch
-	artSave         cacheBatch
+	artPrewarm      cache.Batch
+	artSave         cache.Batch
 	cache           map[string]cachedImage
 	order           []string // oldest first for LRU eviction
 	bytes           int
@@ -374,7 +375,7 @@ func (p *imageProxy) resolveCandidates(ref string) (imageCandidates, bool) {
 		p.mu.Unlock()
 		candidates := imageCandidates{appID: appID, capsule: capsule, ref: kind + ":" + id, epoch: epoch}
 		if storePath != "" {
-			p.disk.touch(artworkFile, epoch)
+			p.disk.Touch(artworkFile, epoch)
 			candidates.urls = append(candidates.urls, assetCDNBase+"/"+storePath)
 		}
 		if path := standardCapsulePath(appID); capsule && path != storePath {
@@ -397,7 +398,7 @@ func (p *imageProxy) resolveCandidates(ref string) (imageCandidates, bool) {
 		p.mu.Unlock()
 		for _, path := range paths {
 			if path != "" && ref == appScreenshotRef(appID, path) {
-				p.disk.touch(artworkFile, epoch)
+				p.disk.Touch(artworkFile, epoch)
 				return imageCandidates{ref: ref, epoch: epoch, urls: []string{assetCDNBase + "/" + path}}, true
 			}
 		}
@@ -407,7 +408,7 @@ func (p *imageProxy) resolveCandidates(ref string) (imageCandidates, bool) {
 		if !validAvatarHash(value) || value != strings.ToLower(value) {
 			return imageCandidates{}, false
 		}
-		return imageCandidates{ref: ref, epoch: p.disk.generation(), urls: []string{
+		return imageCandidates{ref: ref, epoch: p.disk.Generation(), urls: []string{
 			avatarCDNBase + "/" + value + "_full.jpg",
 			avatarCDNBase + "/" + value + "_medium.jpg",
 		}}, true

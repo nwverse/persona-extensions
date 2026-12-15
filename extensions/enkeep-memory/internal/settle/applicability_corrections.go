@@ -92,15 +92,6 @@ type correctionState struct {
 	basis []string
 }
 
-func newCorrectionState() correctionState {
-	return correctionState{
-		placeExcluded: map[string]Place{},
-		placeWidened:  map[string]widenedPlaceRecord{},
-		actorExcluded: map[ActorRole]bool{},
-		actorWidened:  map[ActorRole]bool{},
-	}
-}
-
 // cleanPlace normalizes the system key (lower-cased) and trims display
 // whitespace on the remaining coordinates while preserving their casing.
 func cleanPlace(p Place) Place {
@@ -145,6 +136,19 @@ func normalizeCorrectionType(t ApplicabilityCorrectionType) ApplicabilityCorrect
 // therefore does not cancel its own target. A Revoke only cancels targets whose
 // events strictly precede it in the log.
 func resolveRevokedIndices(events []ApplicabilityCorrection) map[int]bool {
+	if len(events) == 0 {
+		return nil
+	}
+	hasRevoke := false
+	for i := range events {
+		if normalizeCorrectionType(events[i].Type) == ApplicabilityRevoke {
+			hasRevoke = true
+			break
+		}
+	}
+	if !hasRevoke {
+		return nil
+	}
 	indicesByID := make(map[string][]int, len(events))
 	for i, e := range events {
 		if id := strings.TrimSpace(e.ID); id != "" {
@@ -186,7 +190,10 @@ func resolveRevokedIndices(events []ApplicabilityCorrection) map[int]bool {
 //     exclusions, and sets ExcludeAll so no contradictory Unlimited+ExcludeAll
 //     state can ever be produced.
 func replayApplicabilityCorrections(events []ApplicabilityCorrection) correctionState {
-	st := newCorrectionState()
+	if len(events) == 0 {
+		return correctionState{}
+	}
+	var st correctionState
 	revoked := resolveRevokedIndices(events)
 
 	for i, e := range events {
@@ -212,14 +219,17 @@ func replayApplicabilityCorrections(events []ApplicabilityCorrection) correction
 				if e.All {
 					st.actorExcludeAll = true
 					st.actorUnlimited = false
-					st.actorWidened = map[ActorRole]bool{}
-					st.actorExcluded = map[ActorRole]bool{}
+					st.actorWidened = nil
+					st.actorExcluded = nil
 					continue
 				}
 				if r := normalizeActorRole(e.Actor); r != "" {
 					if !isKnownActorRole(r) {
 						st.basis = append(st.basis, "actor_correction_role_unknown")
 						continue
+					}
+					if st.actorExcluded == nil {
+						st.actorExcluded = map[ActorRole]bool{}
 					}
 					st.actorExcluded[r] = true
 					delete(st.actorWidened, r)
@@ -229,19 +239,24 @@ func replayApplicabilityCorrections(events []ApplicabilityCorrection) correction
 			if e.All {
 				st.placeExcludeAll = true
 				st.placeUnlimited = false
-				st.placeWidened = map[string]widenedPlaceRecord{}
-				st.placeExcluded = map[string]Place{}
+				st.placeWidened = nil
+				st.placeExcluded = nil
 				continue
 			}
 			if e.Place != nil {
 				p := cleanPlace(*e.Place)
 				k := placeKey(p)
+				if st.placeExcluded == nil {
+					st.placeExcluded = map[string]Place{}
+				}
 				st.placeExcluded[k] = p
 				delete(st.placeWidened, k)
-				pn := explicitPlaceNode(p)
-				for wk, wr := range st.placeWidened {
-					if placeCovers(pn, explicitPlaceNode(wr.place)) {
-						delete(st.placeWidened, wk)
+				if len(st.placeWidened) > 0 {
+					pn := explicitPlaceNode(p)
+					for wk, wr := range st.placeWidened {
+						if placeCovers(pn, explicitPlaceNode(wr.place)) {
+							delete(st.placeWidened, wk)
+						}
 					}
 				}
 			}
@@ -252,7 +267,7 @@ func replayApplicabilityCorrections(events []ApplicabilityCorrection) correction
 					if e.DirectUser {
 						st.actorUnlimited = true
 						st.actorExcludeAll = false
-						st.actorExcluded = map[ActorRole]bool{}
+						st.actorExcluded = nil
 					} else {
 						st.basis = append(st.basis, "actor_global_here_too_not_direct")
 					}
@@ -264,6 +279,9 @@ func replayApplicabilityCorrections(events []ApplicabilityCorrection) correction
 						continue
 					}
 					delete(st.actorExcluded, r)
+					if st.actorWidened == nil {
+						st.actorWidened = map[ActorRole]bool{}
+					}
 					st.actorWidened[r] = true
 				}
 				continue
@@ -272,7 +290,7 @@ func replayApplicabilityCorrections(events []ApplicabilityCorrection) correction
 				if e.DirectUser {
 					st.placeUnlimited = true
 					st.placeExcludeAll = false
-					st.placeExcluded = map[string]Place{}
+					st.placeExcluded = nil
 				} else {
 					st.basis = append(st.basis, "place_global_here_too_not_direct")
 				}
@@ -282,11 +300,16 @@ func replayApplicabilityCorrections(events []ApplicabilityCorrection) correction
 				p := cleanPlace(*e.Place)
 				k := placeKey(p)
 				delete(st.placeExcluded, k)
-				pn := explicitPlaceNode(p)
-				for ek, ep := range st.placeExcluded {
-					if placeCovers(pn, explicitPlaceNode(ep)) {
-						delete(st.placeExcluded, ek)
+				if len(st.placeExcluded) > 0 {
+					pn := explicitPlaceNode(p)
+					for ek, ep := range st.placeExcluded {
+						if placeCovers(pn, explicitPlaceNode(ep)) {
+							delete(st.placeExcluded, ek)
+						}
 					}
+				}
+				if st.placeWidened == nil {
+					st.placeWidened = map[string]widenedPlaceRecord{}
 				}
 				st.placeWidened[k] = widenedPlaceRecord{
 					place: p,
@@ -312,11 +335,16 @@ func replayApplicabilityCorrections(events []ApplicabilityCorrection) correction
 		}
 	}
 
-	st.basis = sortedUniqueStrings(st.basis)
+	if len(st.basis) > 0 {
+		st.basis = sortedUniqueStrings(st.basis)
+	}
 	return st
 }
 
 func placeMapValues(m map[string]Place) []Place {
+	if len(m) == 0 {
+		return nil
+	}
 	out := make([]Place, 0, len(m))
 	for _, p := range m {
 		out = append(out, p)
@@ -325,6 +353,9 @@ func placeMapValues(m map[string]Place) []Place {
 }
 
 func widenedPlaceValues(m map[string]widenedPlaceRecord) []Place {
+	if len(m) == 0 {
+		return nil
+	}
 	out := make([]Place, 0, len(m))
 	for _, wr := range m {
 		out = append(out, wr.place)
@@ -333,6 +364,9 @@ func widenedPlaceValues(m map[string]widenedPlaceRecord) []Place {
 }
 
 func widenedPlaceCitations(m map[string]widenedPlaceRecord) []Citation {
+	if len(m) == 0 {
+		return nil
+	}
 	out := make([]Citation, 0, len(m))
 	for _, wr := range m {
 		if placeEmpty(wr.place) {
@@ -358,6 +392,9 @@ func widenedPlaceCitations(m map[string]widenedPlaceRecord) []Citation {
 }
 
 func actorMapKeys(m map[ActorRole]bool) []ActorRole {
+	if len(m) == 0 {
+		return nil
+	}
 	out := make([]ActorRole, 0, len(m))
 	for r := range m {
 		out = append(out, r)

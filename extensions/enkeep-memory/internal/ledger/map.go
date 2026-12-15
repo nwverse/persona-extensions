@@ -29,14 +29,17 @@ var mapScopedPrompt string
 var mapSchema []byte
 
 // MapPromptVersion identifies the ledger mapping prompt version.
-const MapPromptVersion = "ledger_map/1"
+const MapPromptVersion = "ledger_map/2"
 
 const (
 	defaultMapMaxCandidates = 120
 	defaultMapBatchSize     = 15
 	defaultMapMaxTokens     = 12000
 	defaultMapExistingCap   = 80
+	defaultMapEffort        = "low"
 	compactMaxRunes         = 65
+	mapSituationMaxRunes    = 160
+	mapCounterMaxRunes      = 160
 )
 
 // errUnreadableMapAnswer marks a model reply whose JSON cannot be parsed (for example,
@@ -46,9 +49,13 @@ var errUnreadableMapAnswer = errors.New("ledger_map: answer not readable")
 
 // MapOptions configures a weekly or initial bootstrap ledger.Map pass.
 type MapOptions struct {
-	Model              model.Model // nil runs deterministic offline mapping and compaction
-	Tier               model.Tier  // defaults to model.Medium
-	Lang               string      // defaults to "zh-Hans"
+	Model model.Model // nil runs deterministic offline mapping and compaction
+	Tier  model.Tier  // defaults to model.Medium
+	// Effort is forwarded as model.Request.Effort and defaults to "low". It takes effect only on a
+	// candidate-chain call whose hub advertises model_candidate_effort. Purpose-model calls and older
+	// hubs omit the wire field, so leaving the default does not change their request shape.
+	Effort             string
+	Lang               string // defaults to "zh-Hans"
 	Now                func() time.Time
 	AsOfDay            string  // YYYY-MM-DD; defaults to now UTC date
 	MaxCandidates      int     // defaults to 120
@@ -82,14 +89,16 @@ type MapResult struct {
 
 type (
 	mapExistingRule struct {
-		ID          string `json:"id"`
-		Kind        string `json:"kind"`
-		Scope       string `json:"scope"`
-		Polarity    string `json:"polarity,omitempty"`
-		Text        string `json:"text"`
-		CompactText string `json:"compact_text,omitempty"`
-		Exception   string `json:"exception,omitempty"`
-		UserEdited  bool   `json:"user_edited,omitempty"`
+		ID           string   `json:"id"`
+		Kind         string   `json:"kind"`
+		Scope        string   `json:"scope"`
+		Polarity     string   `json:"polarity,omitempty"`
+		Text         string   `json:"text"`
+		CompactText  string   `json:"compact_text,omitempty"`
+		Exception    string   `json:"exception,omitempty"`
+		Situation    string   `json:"situation,omitempty"`
+		ScenarioTags []string `json:"scenario_tags,omitempty"`
+		UserEdited   bool     `json:"user_edited,omitempty"`
 	}
 	mapCandidateEntry struct {
 		ID          string   `json:"id"`
@@ -105,38 +114,46 @@ type (
 		Quotes      []string `json:"quotes,omitempty"`
 	}
 	mapInput struct {
-		Language   string              `json:"language"`
-		Existing   []mapExistingRule   `json:"existing"`
-		Candidates []mapCandidateEntry `json:"candidates"`
+		Language    string              `json:"language"`
+		Existing    []mapExistingRule   `json:"existing"`
+		Candidates  []mapCandidateEntry `json:"candidates"`
+		RetryNotice string              `json:"retry_notice,omitempty"`
 	}
 	mapAssignment struct {
-		EntryID            string `json:"entry_id"`
-		Action             string `json:"action"` // attach | new | skip
-		RuleID             string `json:"rule_id,omitempty"`
-		Rel                string `json:"rel,omitempty"`
-		Kind               string `json:"kind,omitempty"`
-		Scope              string `json:"scope,omitempty"`
-		Polarity           string `json:"polarity,omitempty"`
-		Text               string `json:"text,omitempty"`
-		CompactText        string `json:"compact_text,omitempty"`
-		Exception          string `json:"exception,omitempty"`
-		Poles              []Pole `json:"poles,omitempty"`
-		MemoryClass        string `json:"memory_class,omitempty"`        // v0.6: universal_contract | workflow_policy | env_procedure | ephemeral
-		PermissionPolarity string `json:"permission_polarity,omitempty"` // v0.6: grant_or_relax | restrict_or_verify | neutral
-		IsAdhocShell       bool   `json:"is_adhoc_shell,omitempty"`      // v0.6: true for one-off incident/troubleshooting shells
+		EntryID            string   `json:"entry_id"`
+		Action             string   `json:"action"` // attach | new | skip
+		RuleID             string   `json:"rule_id,omitempty"`
+		Rel                string   `json:"rel,omitempty"`
+		Kind               string   `json:"kind,omitempty"`
+		Scope              string   `json:"scope,omitempty"`
+		Polarity           string   `json:"polarity,omitempty"`
+		Text               string   `json:"text,omitempty"`
+		CompactText        string   `json:"compact_text,omitempty"`
+		Exception          string   `json:"exception,omitempty"`
+		Situation          string   `json:"situation,omitempty"`
+		ScenarioTags       []string `json:"scenario_tags,omitempty"`
+		CounterAction      string   `json:"counter_action,omitempty"`
+		Poles              []Pole   `json:"poles,omitempty"`
+		MemoryClass        string   `json:"memory_class,omitempty"`        // v0.6: universal_contract | workflow_policy | env_procedure | ephemeral
+		PermissionPolarity string   `json:"permission_polarity,omitempty"` // v0.6: grant_or_relax | restrict_or_verify | neutral
+		IsAdhocShell       bool     `json:"is_adhoc_shell,omitempty"`      // v0.6: true for one-off incident/troubleshooting shells
 	}
 	mapMerge struct {
-		KeepID      string   `json:"keep_id"`
-		DropIDs     []string `json:"drop_ids"`
-		Text        string   `json:"text,omitempty"`
-		CompactText string   `json:"compact_text,omitempty"`
-		Exception   string   `json:"exception,omitempty"`
-		Poles       []Pole   `json:"poles,omitempty"`
-		Reason      string   `json:"reason"`
+		KeepID       string   `json:"keep_id"`
+		DropIDs      []string `json:"drop_ids"`
+		Text         string   `json:"text,omitempty"`
+		CompactText  string   `json:"compact_text,omitempty"`
+		Exception    string   `json:"exception,omitempty"`
+		Situation    string   `json:"situation,omitempty"`
+		ScenarioTags []string `json:"scenario_tags,omitempty"`
+		Poles        []Pole   `json:"poles,omitempty"`
+		Reason       string   `json:"reason"`
 	}
 	mapCompact struct {
-		RuleID      string `json:"rule_id"`
-		CompactText string `json:"compact_text"`
+		RuleID       string   `json:"rule_id"`
+		CompactText  string   `json:"compact_text"`
+		Situation    string   `json:"situation,omitempty"`
+		ScenarioTags []string `json:"scenario_tags,omitempty"`
 	}
 	mapOutput struct {
 		Mappings []mapAssignment `json:"mappings"`
@@ -183,6 +200,10 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 	if tier == "" {
 		tier = model.Medium
 	}
+	effort := strings.TrimSpace(opt.Effort)
+	if effort == "" {
+		effort = defaultMapEffort
+	}
 
 	pol := DefaultPolicy()
 	if opt.Policy != nil {
@@ -208,6 +229,11 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		res.SkippedUnchanged = true
 		return res, nil
 	}
+
+	// T0 lock: snapshot every user-edited rule before accounting/merge code runs, then restore the
+	// four protected wording fields even if a lower-level helper fills an empty exception or compact.
+	lockedFields := snapshotUserEditedRuleFields(s)
+	defer lockedFields.restore(s)
 
 	recordLink := func(e *entry.Entry, ruleID string) {
 		if e == nil || ruleID == "" {
@@ -238,6 +264,12 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 			res.Created++
 		} else if ar.Matched {
 			res.Attached++
+		}
+		if r := s.Resolve(ar.RuleID); r != nil {
+			situation := clipRunes(strings.TrimSpace(e.Situation), mapSituationMaxRunes)
+			applyRuleMeta(r, situation, nil)
+			enrichSharpenProposals(ar.Proposals, r, situation,
+				clipRunes(strings.TrimSpace(e.Rejected), mapCounterMaxRunes))
 		}
 		res.Proposals = append(res.Proposals, ar.Proposals...)
 	}
@@ -273,6 +305,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				shadowCol.flush(opt.StateDir, now(), opt.Logf)
 			}
 		}
+		lockedFields.restore(s)
 		finalizeMapState(st, s, sig, asOf, pol, res, opt.Logf)
 		return res, nil
 	}
@@ -282,8 +315,12 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 
 	// Model-assisted mapping & curation in bounded batches with adaptive halving
 	// and deterministic single-entry fallback when a reply is truncated or unreadable.
+	cacheSystem := false
 	var processBatch func(batch []*entry.Entry) error
 	processBatch = func(batch []*entry.Entry) error {
+		// Restore after every batch (including adaptive recursive splits) so a protected value
+		// cannot leak into the next batch's existing-rule input before the final restore.
+		defer lockedFields.restore(s)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -296,14 +333,16 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				break
 			}
 			in.Existing = append(in.Existing, mapExistingRule{
-				ID:          r.ID,
-				Kind:        string(r.Kind),
-				Scope:       r.Scope,
-				Polarity:    r.Polarity,
-				Text:        clipRunes(r.Text, 180),
-				CompactText: clipRunes(r.CompactText, 100),
-				Exception:   clipRunes(r.Exception, 100),
-				UserEdited:  r.UserEdited,
+				ID:           r.ID,
+				Kind:         string(r.Kind),
+				Scope:        r.Scope,
+				Polarity:     r.Polarity,
+				Text:         clipRunes(r.Text, 180),
+				CompactText:  clipRunes(r.CompactText, 100),
+				Exception:    clipRunes(r.Exception, 100),
+				Situation:    clipRunes(r.Situation, 120),
+				ScenarioTags: entry.NormalizeScenarioTags(r.ScenarioTags),
+				UserEdited:   r.UserEdited,
 			})
 		}
 		for _, e := range batch {
@@ -324,7 +363,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 			})
 		}
 
-		out, contaminated, err := callMapWithPurityGuard(ctx, opt.Model, tier, lang, in, maxTok, mode == ApplicabilityMergeOn, res)
+		out, contaminated, err := callMapWithPurityGuard(ctx, opt.Model, tier, effort, lang, in, maxTok, mode == ApplicabilityMergeOn, res, cacheSystem)
 		res.ScriptContaminated += contaminated
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -399,6 +438,10 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				if r := s.Resolve(m.RuleID); r != nil && r.Status != StatusRetired {
 					probe := *e
 					probe.LedgerRef = r.ID
+					mc, mcOK := entry.ParseMemoryClassV06(m.MemoryClass)
+					if mcOK {
+						entry.ApplyMemoryClassV06(&probe, mc)
+					}
 					ar := AccountFromEntryWithPolicy(s, st, &probe, rel, asOf, pol)
 					if ar.Tombstoned {
 						res.Skipped++
@@ -408,20 +451,43 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 					if ar.RuleID != "" {
 						targetID = ar.RuleID
 					}
-					if tr := s.Resolve(targetID); tr != nil && tr.PermissionPolarity != PermissionGrantOrRelax {
+					tr := s.Resolve(targetID)
+					if tr != nil && tr.PermissionPolarity != PermissionGrantOrRelax {
 						if pp := entry.ClassifyPermissionPolarity(tr.Text, m.PermissionPolarity); pp != "" {
 							if pp != PermissionGrantOrRelax || !grantHintBlockedByRestriction(tr.PermissionPolarity, tr.Text) {
 								tr.PermissionPolarity = pp
 							}
 						}
 					}
-					if !opt.ReadOnlyEntries {
-						if mc, ok := entry.ParseMemoryClassV06(m.MemoryClass); ok {
-							entry.ApplyMemoryClassV06(e, mc)
+					situation := cleanModelText(m.Situation, e.Situation, lang, &res.ScriptContaminated)
+					situation = clipRunes(situation, mapSituationMaxRunes)
+					counterAction := cleanModelText(m.CounterAction, e.Rejected, lang, &res.ScriptContaminated)
+					counterAction = clipRunes(counterAction, mapCounterMaxRunes)
+					if tr != nil {
+						applyRuleMeta(tr, situation, m.ScenarioTags)
+					}
+					if !opt.ReadOnlyEntries && mcOK {
+						entry.ApplyMemoryClassV06(e, mc)
+					}
+					effectiveMC := mc
+					if !mcOK {
+						effectiveMC = entry.ClassifyMemoryClassV06(&probe)
+					}
+					if tr != nil && len(ar.Proposals) > 0 {
+						if blocked, _ := s.isPromoteHardBlocked(tr, st, effectiveMC); blocked {
+							filtered := ar.Proposals[:0]
+							for _, p := range ar.Proposals {
+								if p.Kind == PropRulePromoteHard {
+									continue
+								}
+								filtered = append(filtered, p)
+							}
+							ar.Proposals = filtered
 						}
 					}
 					recordLink(e, targetID)
 					res.Attached++
+					enrichSharpenProposals(ar.Proposals, tr, situation, counterAction)
 					res.Proposals = append(res.Proposals, ar.Proposals...)
 				} else {
 					res.Skipped++
@@ -466,7 +532,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				if pp := resolveObservationPermissionPolarity("", text, m.PermissionPolarity); pp != "" {
 					ev.PermissionPolarity = pp
 				}
-				ar := RecordWithPolicy(s, ev, asOf, pol)
+				ar := RecordWithStorePolicy(s, st, ev, asOf, pol)
 				if ar.Tombstoned {
 					res.Skipped++
 					continue
@@ -475,6 +541,12 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 					recordLink(e, ar.RuleID)
 					if r := s.Resolve(ar.RuleID); r != nil {
 						HydrateFromEntry(r, st, e)
+						situation := cleanModelText(m.Situation, e.Situation, lang, &res.ScriptContaminated)
+						situation = clipRunes(situation, mapSituationMaxRunes)
+						counterAction := cleanModelText(m.CounterAction, e.Rejected, lang, &res.ScriptContaminated)
+						counterAction = clipRunes(counterAction, mapCounterMaxRunes)
+						applyRuleMeta(r, situation, m.ScenarioTags)
+						enrichSharpenProposals(ar.Proposals, r, situation, counterAction)
 					}
 					if !opt.ReadOnlyEntries && mcOK {
 						entry.ApplyMemoryClassV06(e, mc)
@@ -498,6 +570,8 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 			if keep == nil || keep.Status == StatusRetired {
 				continue
 			}
+			situation := cleanModelText(mg.Situation, "", lang, &res.ScriptContaminated)
+			applyRuleMeta(keep, clipRunes(situation, mapSituationMaxRunes), mg.ScenarioTags)
 			if mode == ApplicabilityMergeOn {
 				// Never auto-rewrite Poles without user reconciliation; emit PropRuleReconcile instead.
 				if len(mg.Poles) > 0 {
@@ -568,10 +642,17 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 			}
 		}
 
-		// Apply curated compact text updates (never overwriting T0 UserEdited rules).
+		// Apply curated compact text updates (never overwriting T0 UserEdited rules). Metadata is
+		// handled first so a user-edited or hard rule can still receive missing scenario tags without
+		// making its wording writable.
 		for _, cp := range out.Compacts {
 			r := s.Resolve(cp.RuleID)
-			if r == nil || r.Status == StatusRetired || r.UserEdited || r.Status == StatusHard {
+			if r == nil || r.Status == StatusRetired {
+				continue
+			}
+			situation := cleanModelText(cp.Situation, "", lang, &res.ScriptContaminated)
+			applyRuleMeta(r, clipRunes(situation, mapSituationMaxRunes), cp.ScenarioTags)
+			if r.UserEdited || r.Status == StatusHard {
 				continue
 			}
 			ct := cleanModelText(cp.CompactText, "", lang, &res.ScriptContaminated)
@@ -598,8 +679,11 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		// One compact/merge-only pass over existing rules.
 		batches = [][]*entry.Entry{nil}
 	}
+	cacheSystem = model.BatchCache("ledger_map", len(batches) >= 2)
 	for _, batch := range batches {
-		if err := processBatch(batch); err != nil {
+		err := processBatch(batch)
+		lockedFields.restore(s)
+		if err != nil {
 			return res, err
 		}
 	}
@@ -775,12 +859,13 @@ func needsRehydration(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 			if dp := dayPrefix(ev.Day); dp != "" && !slices.Contains(r.HydratedDays, dp) {
 				return true
 			}
-			if entry.IsNonS6UserQuoteEvidence(ev) {
+			hint := st.QuoteHint(ev.Ref)
+			if entry.IsOwnerQuote(ev, hint, entry.ProfileDefault) {
 				if w := entry.ISOWeekOfDay(ev.Day); w != "" && !slices.Contains(r.HydratedWeeks, w) {
 					return true
 				}
 			}
-			if sc := entry.SceneTypeOfEvidence(ev); sc != "" && !slices.Contains(r.HydratedSceneTypes, sc) {
+			if sc := entry.SceneTypeOfEvidenceWithHint(ev, hint); sc != "" && !slices.Contains(r.HydratedSceneTypes, sc) {
 				return true
 			}
 		}
@@ -971,8 +1056,7 @@ func mapSignature(cands []*entry.Entry, s *State) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-func callMapWithPurityGuard(ctx context.Context, m model.Model, tier model.Tier, lang string, in mapInput, maxTok int, useScopedPrompt bool, res *MapResult) (mapOutput, int, error) {
-	body, _ := json.Marshal(in)
+func callMapWithPurityGuard(ctx context.Context, m model.Model, tier model.Tier, effort, lang string, in mapInput, maxTok int, useScopedPrompt bool, res *MapResult, cacheSystem bool) (mapOutput, int, error) {
 	var out mapOutput
 	contaminated := 0
 	for attempt := 0; attempt < 2; attempt++ {
@@ -983,16 +1067,21 @@ func callMapWithPurityGuard(ctx context.Context, m model.Model, tier model.Tier,
 		if useScopedPrompt {
 			sys = mapScopedPrompt
 		}
+		attemptIn := in
 		if attempt == 1 {
-			sys += "\n\nCRITICAL RETRY: Your previous answer contained foreign script contamination. Write strictly in " + lang + " with zero stray Cyrillic, Arabic, Thai, Hangul, or other unexpected scripts."
+			// Keep System byte-identical on retries; the correction belongs to the varying User payload.
+			attemptIn.RetryNotice = "CRITICAL RETRY: Your previous answer contained foreign script contamination. Write strictly in " + lang + " with zero stray Cyrillic, Arabic, Thai, Hangul, or other unexpected scripts."
 		}
+		body, _ := json.Marshal(attemptIn)
 		resp, err := m.Complete(ctx, model.Request{
-			Step:      "ledger_map",
-			Tier:      tier,
-			System:    sys,
-			User:      string(body),
-			MaxTokens: maxTok,
-			Schema:    mapSchema,
+			Step:        "ledger_map",
+			Tier:        tier,
+			System:      sys,
+			User:        string(body),
+			MaxTokens:   maxTok,
+			Schema:      mapSchema,
+			Effort:      effort,
+			CacheSystem: cacheSystem,
 		})
 		res.Calls++
 		if err != nil {
@@ -1012,17 +1101,19 @@ func callMapWithPurityGuard(ctx context.Context, m model.Model, tier model.Tier,
 
 func outputHasScriptContamination(out mapOutput, lang string) bool {
 	for _, m := range out.Mappings {
-		if norm.HasScriptContamination(m.Text, lang) || norm.HasScriptContamination(m.CompactText, lang) {
+		if norm.HasScriptContamination(m.Text, lang) || norm.HasScriptContamination(m.CompactText, lang) ||
+			norm.HasScriptContamination(m.Situation, lang) || norm.HasScriptContamination(m.CounterAction, lang) {
 			return true
 		}
 	}
 	for _, mg := range out.Merges {
-		if norm.HasScriptContamination(mg.Text, lang) || norm.HasScriptContamination(mg.CompactText, lang) {
+		if norm.HasScriptContamination(mg.Text, lang) || norm.HasScriptContamination(mg.CompactText, lang) ||
+			norm.HasScriptContamination(mg.Situation, lang) {
 			return true
 		}
 	}
 	for _, cp := range out.Compacts {
-		if norm.HasScriptContamination(cp.CompactText, lang) {
+		if norm.HasScriptContamination(cp.CompactText, lang) || norm.HasScriptContamination(cp.Situation, lang) {
 			return true
 		}
 	}
@@ -1041,6 +1132,108 @@ func cleanModelText(candidate, fallback, lang string, contaminated *int) string 
 		return strings.TrimSpace(fallback)
 	}
 	return candidate
+}
+
+// applyRuleMeta fills missing trigger metadata without replacing curated wording. Existing valid
+// tags are preserved (and deterministically normalized/capped); model tags are used only when the
+// rule has none. A user-edited rule additionally keeps its Situation untouched; its tags may only
+// be supplemented when empty.
+func applyRuleMeta(r *LedgerRule, situation string, tags []string) {
+	if r == nil {
+		return
+	}
+	existing := entry.NormalizeScenarioTags(r.ScenarioTags)
+	if len(existing) > 0 {
+		r.ScenarioTags = existing
+	} else {
+		r.ScenarioTags = entry.NormalizeScenarioTags(tags)
+		if len(r.ScenarioTags) == 0 {
+			r.ScenarioTags = nil
+		}
+	}
+	if r.UserEdited || strings.TrimSpace(r.Situation) != "" {
+		return
+	}
+	if sit := strings.TrimSpace(situation); sit != "" {
+		r.Situation = clipRunes(sit, mapSituationMaxRunes)
+	}
+}
+
+type userEditedRuleFields struct {
+	id        string
+	text      string
+	compact   string
+	situation string
+	exception string
+}
+
+type userEditedRuleSnapshot []userEditedRuleFields
+
+func snapshotUserEditedRuleFields(s *State) userEditedRuleSnapshot {
+	if s == nil {
+		return nil
+	}
+	var out userEditedRuleSnapshot
+	for _, r := range s.Rules {
+		if r == nil || !r.UserEdited {
+			continue
+		}
+		out = append(out, userEditedRuleFields{
+			id: r.ID, text: r.Text, compact: r.CompactText,
+			situation: r.Situation, exception: r.Exception,
+		})
+	}
+	return out
+}
+
+func (snap userEditedRuleSnapshot) restore(s *State) {
+	if s == nil {
+		return
+	}
+	for _, f := range snap {
+		r := s.Rules[f.id]
+		if r == nil || !r.UserEdited {
+			continue
+		}
+		r.Text = f.text
+		r.CompactText = f.compact
+		r.Situation = f.situation
+		r.Exception = f.exception
+	}
+}
+
+// enrichSharpenProposals appends a non-binding trigger/counter-action draft to high-frequency
+// sharpen suggestions. It changes only proposal text: the rule itself and every user-edited field
+// stay untouched, and the user still confirms any wording change separately.
+func enrichSharpenProposals(props []RuleProposal, r *LedgerRule, situation, counterAction string) {
+	if r == nil || r.ViolationCount < 2 {
+		return
+	}
+	sit := strings.TrimSpace(r.Situation)
+	if sit == "" {
+		sit = strings.TrimSpace(situation)
+	}
+	counter := strings.TrimSpace(counterAction)
+	if sit == "" && counter == "" {
+		return
+	}
+	for i := range props {
+		if props[i].Kind != PropRuleSharpen {
+			continue
+		}
+		var add strings.Builder
+		if sit != "" && !strings.Contains(props[i].Detail, "触发情境：") {
+			add.WriteString("\n触发情境：")
+			add.WriteString(clipRunes(sit, mapSituationMaxRunes))
+		}
+		if counter != "" && !strings.Contains(props[i].Detail, "反例动作草稿：") {
+			add.WriteString("\n反例动作草稿：")
+			add.WriteString(clipRunes(counter, mapCounterMaxRunes))
+		}
+		if add.Len() > 0 {
+			props[i].Detail = strings.TrimSpace(props[i].Detail) + add.String()
+		}
+	}
 }
 
 func ensureDeterministicCompacts(s *State) int {
@@ -1086,7 +1279,7 @@ func buildEventFromEntry(st *store.State, e *entry.Entry, kind RuleKind, scope, 
 	foundLatestEv := false
 	for i := len(e.Evidence) - 1; i >= 0; i-- {
 		ev := e.Evidence[i]
-		if !foundLatestEv && entry.IsNonS6UserQuoteEvidence(ev) {
+		if !foundLatestEv && entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 			latestEv = ev
 			foundLatestEv = true
 		}
@@ -1110,7 +1303,7 @@ func buildEventFromEntry(st *store.State, e *entry.Entry, kind RuleKind, scope, 
 	}
 	isViolation := entry.IsWorkMethodFacet(e.Facet) &&
 		strings.EqualFold(e.Type, "correction")
-	return ObservationEvent{
+	obs := ObservationEvent{
 		EntryID:            e.ID,
 		LedgerRef:          e.LedgerRef,
 		Rel:                rel,
@@ -1134,12 +1327,17 @@ func buildEventFromEntry(st *store.State, e *entry.Entry, kind RuleKind, scope, 
 		SessionClass:       latestEv.SessionClass,
 		Authority:          latestEv.Authority,
 		Role:               latestEv.Role,
+		Who:                latestEv.Who,
+		Reported:           latestEv.Reported,
+		SessionHint:        st.QuoteHint(latestEv.Ref),
 		Workspace:          latestEv.Workspace,
 		Domain:             e.Domain,
 		MemoryClassV06:     entry.ClassifyMemoryClassV06(e),
 		PermissionPolarity: entry.ClassifyEntryPermissionPolarity(e, ""),
 		IsAdhocShell:       entry.IsAdhocIncidentShell(e),
 	}
+	PopulateExplicitHardCue(st, e, &obs)
+	return obs
 }
 
 func entryQuotes(st *store.State, e *entry.Entry, limit int) []string {

@@ -33,7 +33,7 @@ func (a *app) changeAchievementPin(ctx context.Context, request *ext.UIRequest, 
 	if account != state.BacklogAccount {
 		return nil, invalid(text.backlog.accountChanged)
 	}
-	history := a.hunter.peek(account+"/"+appIDText(state.AppID), maxStaleAge)
+	history := a.hunter.Peek(account+"/"+appIDText(state.AppID), maxStaleAge)
 	states := achievementPersonalRead{legacy: history}.states()
 	var name string
 	for id, item := range states {
@@ -63,13 +63,18 @@ func (a *app) changeAchievementPin(ctx context.Context, request *ext.UIRequest, 
 	return &wire.ActionResult{View: a.accountPage(ctx, a.steamData, text, state, false)}, nil
 }
 
-func (store *BacklogStore) activePins(account string, appID uint32, pins []string, states map[string]achievementState) []string {
+func pendingAchievementPins(pins []string, states map[string]achievementState) []string {
 	var active []string
 	for _, name := range pins {
 		if state, found := states[name]; found && !state.unlocked {
 			active = append(active, name)
 		}
 	}
+	return active
+}
+
+func (store *BacklogStore) activePins(account string, appID uint32, pins []string, states map[string]achievementState) []string {
+	active := pendingAchievementPins(pins, states)
 	unlocked := func(name string) bool { return states[name].unlocked }
 	if slices.ContainsFunc(pins, unlocked) {
 		_ = store.edit(account, appID, func(entry BacklogEntry) (*BacklogEntry, error) {

@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"slices"
 	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
 )
 
 type GameSummary struct {
@@ -74,7 +76,7 @@ func (summary GameSummary) evaluateOffer(price *storePrice, target *WishlistTarg
 	offer := OfferEvaluation{Price: price, Currency: wishlistTargetCurrency(price, country)}
 	if target != nil && target.MaxUnits > 0 && target.AppID == summary.AppID {
 		offer.Target = target
-		offer.TargetMet = target.metBy(price)
+		offer.TargetMet = target.MetBy(price)
 		offer.CurrencyMismatch = offer.Currency != target.Currency
 		offer.Monitored = !offer.CurrencyMismatch && inboxEnabled && (target.Watched || summary.InWishlist != nil && *summary.InWishlist)
 	}
@@ -90,37 +92,19 @@ func (summary GameSummary) evaluateOffer(price *storePrice, target *WishlistTarg
 		offer.SampleStart = samples[0].At
 		offer.SampleEnd = samples[len(samples)-1].At
 	}
-	low := history.latestLow(price, asOf)
-	offer.NewLow, offer.TiedLow = low == newLow, low == tiedLow
+	low := history.LatestLow(price, asOf)
+	offer.NewLow, offer.TiedLow = low == market.NewLow, low == market.TiedLow
 	return offer
-}
-
-type skillState uint8
-
-const (
-	skillUnknown skillState = iota
-	skillOff
-	skillPublished
-	skillUnavailable
-)
-
-type aiCapability struct {
-	ToolsEnabled bool
-	Skill        skillState
-}
-
-func (capability aiCapability) ready() bool {
-	return capability.ToolsEnabled && capability.Skill == skillPublished
 }
 
 type TopicCapability struct {
 	Saved      bool
-	Guide      aiCapability
+	Guide      AIAvailability
 	CanBuild   bool
 	CanRefresh bool
 }
 
-func (summary GameSummary) topicCapability(guide aiCapability) TopicCapability {
+func (summary GameSummary) topicCapability(guide AIAvailability) TopicCapability {
 	saved := summary.Topic != nil
-	return TopicCapability{Saved: saved, Guide: guide, CanBuild: !saved && guide.ready(), CanRefresh: saved && guide.ready()}
+	return TopicCapability{Saved: saved, Guide: guide, CanBuild: !saved && guide == aiCollaborative, CanRefresh: saved && guide == aiCollaborative}
 }

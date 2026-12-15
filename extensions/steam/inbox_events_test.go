@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/local"
 	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -618,7 +619,7 @@ func TestWishlistInboxReadsSliceFourCursors(t *testing.T) {
 	now := fixtureObservationAt
 	key, err := eventCursorKey(fixtureID, "sale", "fixture-legacy", "fixture-window")
 	requireStoreOK(t, err)
-	raw, err := json.Marshal(snapshotRecord[time.Time]{Version: storeVersion, Entries: map[string]time.Time{key: now.Add(-time.Hour)}})
+	raw, err := json.Marshal(local.Record[time.Time]{Version: local.Version, Entries: map[string]time.Time{key: now.Add(-time.Hour)}})
 	requireStoreOK(t, err)
 	requireStoreOK(t, os.Mkdir(filepath.Join(dir, storeDirectory), 0o700))
 	requireStoreOK(t, os.WriteFile(filepath.Join(dir, storeDirectory, "events.json"), raw, 0o600))

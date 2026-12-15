@@ -80,7 +80,7 @@ func (d *steamData) groupGames(ctx context.Context, shared []sharedGame, country
 	var missing []int
 	for index, game := range games {
 		key := country + "/" + language + "/" + appIDText(game.AppID)
-		if cached := d.publicStore.richDetails.peek(key, publicStoreDetailTTL); cached != nil && len(cached.Categories) > 0 {
+		if cached := d.publicStore.richDetails.Peek(key, publicStoreDetailTTL); cached != nil && len(cached.Categories) > 0 {
 			info := classifyPlayerCategories(storeCategoryIDs(cached.Categories))
 			if info.status != coopUnknown {
 				games[index].CoopSupport, games[index].Categories = info.status, info.categories
@@ -98,8 +98,8 @@ func (d *steamData) groupGames(ctx context.Context, shared []sharedGame, country
 		return classifyPlayerCategories(detail.Data.CategoryIDs), ""
 	})
 	for index, read := range reads {
-		if read.value.status != "" {
-			games[missing[index]].CoopSupport, games[missing[index]].Categories = read.value.status, read.value.categories
+		if read.Value.status != "" {
+			games[missing[index]].CoopSupport, games[missing[index]].Categories = read.Value.status, read.Value.categories
 		}
 	}
 	return games
@@ -213,7 +213,7 @@ func (a *app) friendCoopPage(ctx context.Context, d *steamData, t *text, st page
 			item.Action.ValueBindings = list.Link.Action.ValueBindings
 		}
 		if a.images != nil {
-			a.images.prewarmArtwork(artwork, d.cache.disk.generation())
+			a.images.prewarmArtwork(artwork, d.cache.disk.Generation())
 		}
 	}
 	view.Sections = []wire.Section{summary, list}

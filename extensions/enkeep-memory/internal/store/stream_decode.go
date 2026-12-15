@@ -38,13 +38,21 @@ func decodeStateStream(r io.Reader, st *State) error {
 		key, _ := kt.(string)
 		switch key {
 		case "entries":
-			if err := decodeMapStream(dec, &st.Entries, func() *entry.Entry { return nil }, InternEntry); err != nil {
+			coldPool := make(stringPool, 2048)
+			if err := decodeMapStream(dec, &st.Entries, func() *entry.Entry { return nil }, func(e *entry.Entry) {
+				internEntryWithPool(e, coldPool)
+			}); err != nil {
 				return fmt.Errorf("state.json entries: %w", err)
 			}
 			continue
 		case "digests":
 			if err := decodeMapStream(dec, &st.Digests, func() *Digest { return nil }, internDigest); err != nil {
 				return fmt.Errorf("state.json digests: %w", err)
+			}
+			continue
+		case "done":
+			if err := decodeMapStream(dec, &st.Done, func() *Done { return nil }, internDone); err != nil {
+				return fmt.Errorf("state.json done: %w", err)
 			}
 			continue
 		}

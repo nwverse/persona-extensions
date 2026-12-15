@@ -249,8 +249,10 @@ var generic = []string{"周会", "例会", "这个需求", "这个项目", "项�
 
 // EnsureMe makes the owner's node.
 func (b *Builder) EnsureMe() {
+	mutated := false
 	if b.G.Nodes[Me] == nil {
 		b.G.Nodes[Me] = &store.Node{ID: Me, Type: "person", Name: "我", Status: "active", Created: b.Today, LastSeen: b.Today}
+		mutated = true
 	}
 	n := b.G.Nodes[Me]
 	// Generic words the hub may list as the owner's name ("用户", "owner") are never aliases: every "用户" in a
@@ -258,7 +260,11 @@ func (b *Builder) EnsureMe() {
 	for _, o := range voice.Names(b.Owner) {
 		if !hasAlias(n, o) {
 			n.Aliases = append(n.Aliases, store.Alias{Name: o, From: "owner"})
+			mutated = true
 		}
+	}
+	if mutated {
+		b.G.BumpRev()
 	}
 }
 
@@ -286,6 +292,7 @@ func (b *Builder) Seed(typ, ref, name string, aliases []string) string {
 		n := b.G.Nodes[id]
 		if !slices.Contains(n.Refs, ref) {
 			n.Refs = append(n.Refs, ref)
+			b.G.BumpRev()
 		}
 		return id
 	}
@@ -301,6 +308,7 @@ func (b *Builder) Seed(typ, ref, name string, aliases []string) string {
 			n.Aliases = append(n.Aliases, store.Alias{Name: ca, From: "kb"})
 		}
 	}
+	b.G.BumpRev()
 	return id
 }
 
@@ -308,6 +316,7 @@ func (b *Builder) newNode(typ, name, status string) string {
 	b.G.NextNode++
 	id := fmt.Sprintf("n-%s-%d", typ, b.G.NextNode)
 	b.G.Nodes[id] = &store.Node{ID: id, Type: typ, Name: name, Status: status, Created: b.Today, LastSeen: b.Today}
+	b.G.BumpRev()
 	return id
 }
 
@@ -392,6 +401,7 @@ func (b *Builder) Resolve(surface, typ, knownID string, ev *store.Evidence) (str
 	}
 	id := b.newNode(typ, clean, "candidate")
 	b.G.Nodes[id].Aliases = []store.Alias{{Name: clean, Evidence: ev, From: "extract"}}
+	b.G.BumpRev()
 	return id, true
 }
 
@@ -411,6 +421,7 @@ func (b *Builder) ResolveConditional(surface, typ string, sessions int, hasStruc
 	}
 	id := b.newNode(typ, clean, "candidate")
 	b.G.Nodes[id].Aliases = []store.Alias{{Name: clean, Evidence: ev, From: "extract"}}
+	b.G.BumpRev()
 	return id, true
 }
 
@@ -488,6 +499,7 @@ func (b *Builder) Add(s, p, o string, attrs map[string]string, when string, ev [
 			a.Status = "active"
 		}
 		b.promote(a)
+		b.G.BumpRev()
 		return id, "duplicate"
 	}
 	a = &store.Assertion{ID: id, S: s, P: p, O: o, Attrs: attrs, ValidFrom: valid, Observed: day, Confidence: conf,
@@ -524,6 +536,7 @@ func (b *Builder) Add(s, p, o string, attrs map[string]string, when string, ev [
 			}
 		}
 	}
+	b.G.BumpRev()
 	return id, outcome
 }
 
@@ -564,6 +577,9 @@ func (b *Builder) Age(today string, days int, before func(day string, days int) 
 			staled++
 		}
 	}
+	if staled > 0 {
+		b.G.BumpRev()
+	}
 	return staled
 }
 
@@ -590,6 +606,7 @@ func (b *Builder) Merge(from, into, proposal string) error {
 		}
 	}
 	b.G.Merges = append(b.G.Merges, &store.MergeRec{From: from, Into: into, At: b.Today, Proposal: proposal})
+	b.G.BumpRev()
 	return nil
 }
 
@@ -606,6 +623,7 @@ func (b *Builder) Unmerge(from string) error {
 				tag := "merge:" + from
 				tn.Aliases = slices.DeleteFunc(tn.Aliases, func(a store.Alias) bool { return a.From == tag })
 			}
+			b.G.BumpRev()
 			return nil
 		}
 	}

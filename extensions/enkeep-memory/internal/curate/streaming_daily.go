@@ -446,8 +446,10 @@ func (c *Curator) consolidateStreamingExec(ctx context.Context, m model.Model, d
 	if !lockStore {
 		workers = max(1, c.Workers)
 	}
+	multipleFacets := len(jobs) >= 2
 	parallel(jctx, workers, len(jobs), func(i int) {
 		ids := jobs[i].ids
+		batchNo := 0
 		for len(ids) > 0 && jctx.Err() == nil {
 			if checkPause && c.BackgroundPaused() {
 				j.setStop(ErrBackgroundPaused)
@@ -477,7 +479,8 @@ func (c *Curator) consolidateStreamingExec(ctx context.Context, m model.Model, d
 			rem = append(rem, ids[nextIdx:]...)
 			j.unlockState()
 			ids = rem
-			if err := j.judgeIDsStreaming(jctx, jobs[i].f, batchIDs, batch, recalled); err != nil {
+			cacheMore := multipleFacets || batchNo > 0 || len(rem) > 0
+			if err := j.judgeIDsStreaming(jctx, jobs[i].f, batchIDs, batch, recalled, cacheMore); err != nil {
 				switch {
 				case errors.Is(err, ErrBackgroundPaused):
 					j.setStop(ErrBackgroundPaused)
@@ -493,6 +496,7 @@ func (c *Curator) consolidateStreamingExec(ctx context.Context, m model.Model, d
 					j.unlockState()
 				}
 			}
+			batchNo++
 		}
 	})
 	stop := j.getStop()
@@ -709,7 +713,8 @@ func consBatchWithRecall(as []*entry.Entry, recalled map[string][]*entry.Entry) 
 	return as
 }
 
-func (j *consJudge) judgeIDsStreaming(ctx context.Context, f entry.Facet, batchIDs []string, preloaded []*entry.Entry, preRecalled map[string][]*entry.Entry) error {
+func (j *consJudge) judgeIDsStreaming(ctx context.Context, f entry.Facet, batchIDs []string, preloaded []*entry.Entry, preRecalled map[string][]*entry.Entry, multiple ...bool) error {
+	cache := len(multiple) > 0 && multiple[0]
 	if j.checkPause && j.c.BackgroundPaused() {
 		return ErrBackgroundPaused
 	}
@@ -784,7 +789,7 @@ func (j *consJudge) judgeIDsStreaming(ctx context.Context, f entry.Facet, batchI
 	j.unlockState()
 
 	resp, err := j.m.Complete(ctx, model.Request{Step: "consolidate", Tier: model.Small, System: consolidatePrompt, User: string(body),
-		MaxTokens: consolidateMaxTokens, Schema: consolidateSchema})
+		MaxTokens: consolidateMaxTokens, Schema: consolidateSchema, CacheSystem: model.BatchCache("consolidate", cache)})
 	if cause, ok := model.SplitCauseOf(err); ok {
 		j.lockState()
 		if cause == model.SplitCauseRefused {
@@ -809,10 +814,10 @@ func (j *consJudge) judgeIDsStreaming(ctx context.Context, f entry.Facet, batchI
 		}
 		j.unlockState()
 		half := len(liveIDs) / 2
-		if err := j.judgeIDsStreaming(ctx, f, liveIDs[:half], nil, nil); err != nil {
+		if err := j.judgeIDsStreaming(ctx, f, liveIDs[:half], nil, nil, multiple...); err != nil {
 			return err
 		}
-		return j.judgeIDsStreaming(ctx, f, liveIDs[half:], nil, nil)
+		return j.judgeIDsStreaming(ctx, f, liveIDs[half:], nil, nil, multiple...)
 	}
 	if err != nil {
 		return err
@@ -1370,6 +1375,16 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 	} else if claimsMode != ClaimsReadOff {
 		claimsSrcOn = BuildClaimsSource(s, ClaimsReadOn, nil, nil, true, nil, nil)
 	}
+	var readCache *exitline.ClaimsReadCache
+	if claimsSrcOn != nil {
+		lookupCache := store.NewEntryLookupCache(s)
+		defer lookupCache.Close()
+		readCache = exitline.NewClaimsReadCache(0)
+		defer readCache.Clear()
+		claimsSrcOn.Lookup = lookupCache.Func()
+		claimsSrcOn.LookupUncached = false
+		claimsSrcOn.ReadCache = readCache
+	}
 
 	// Step 1: discover which cold entry IDs are referenced by any hot or cold Class/Abstract's Members/Counters.
 	wantedIDs := map[string]bool{}
@@ -1465,6 +1480,9 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 			recountWithMode(s, e, mode)
 			t = tally(s, e)
 			recounted = true
+			if readCache != nil {
+				readCache.Clear()
+			}
 		}
 		var d Decision
 		var ask bool
@@ -1513,9 +1531,15 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 		if d.Status != e.Status {
 			run.Counts["status_"+string(d.Status)]++
 			c.setStatusWithPatch(e, d.Status, d.Why, run.ID, patch)
+			if readCache != nil {
+				readCache.Clear()
+			}
 		} else if patch != nil {
 			patch.KeepUpdated = true
 			c.commitPatch(entry.EvStatus, e, "", "ask_dormant", run.ID, patch)
+			if readCache != nil {
+				readCache.Clear()
+			}
 		}
 	}
 

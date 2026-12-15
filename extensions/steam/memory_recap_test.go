@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -332,8 +333,17 @@ func TestMemoryEntriesCachedProfileAndPagination(t *testing.T) {
 		t.Fatal("reading the on-disk game cache contacted Steam")
 	}
 	// Assembly can read while the same slots are occupied by foreground requests.
-	a.library.gate <- struct{}{}
-	defer func() { <-a.library.gate }()
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		a.library.Read(t.Context(), fixtureID, libraryTTL, true, func(context.Context) (*gameList, problem) {
+			close(started)
+			<-release
+			return nil, problemCanceled
+		})
+	}()
+	defer func() { close(release); receiveCache(t, done) }()
+	receiveCache(t, started)
 	_ = memoryAnswer(t, h, 500, "")
 }
 

@@ -958,6 +958,11 @@ func TestExitAuditZeroCarrierEventsByteIdenticalWithSidecars(t *testing.T) {
 }
 
 func TestExitAuditProbeYieldedRecallSummaryIsTextFree(t *testing.T) {
+	// The yielded-recall probe this exit audit runs classifies entries with regexps, which the race detector slows
+	// many times over (about 280 s against 16 s); scripts/ci.sh's limits step runs it without -race instead.
+	if raceEnabled {
+		t.Skip("race detector on: checked by scripts/ci.sh's limits step without -race")
+	}
 	memsrc.ClearPagePoolCache()
 	dir := t.TempDir()
 	stH, err := store.Open(dir)
@@ -1135,6 +1140,11 @@ func TestExitAuditProbeYieldedRecallSummaryIsTextFree(t *testing.T) {
 }
 
 func TestExitAuditProbeYieldedRecallOverviewCarrierIDsAndMultiPlace(t *testing.T) {
+	// The yielded-recall probe this exit audit runs classifies entries with regexps, which the race detector slows
+	// many times over (about 50 s against 3 s); scripts/ci.sh's limits step runs it without -race instead.
+	if raceEnabled {
+		t.Skip("race detector on: checked by scripts/ci.sh's limits step without -race")
+	}
 	memsrc.ClearPagePoolCache()
 	dir := t.TempDir()
 	stH, err := store.Open(dir)
