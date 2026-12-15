@@ -170,7 +170,10 @@ test("long identifiers, creators, large result sets, and empty tz stay within Ch
           assert.ok(!keys.has(item.key), `duplicate item key ${item.key}`);
           keys.add(item.key);
         }
-        if (item.type === "text") assert.ok(Array.from(item.text).length <= 2000, `text too long: ${Array.from(item.text).length}`);
+        if (item.type === "text") {
+          assert.ok(typeof item.text === "string");
+          assert.ok(Array.from(item.text).length <= 2000, `text too long: ${Array.from(item.text).length}`);
+        }
         if (item.type === "link") assert.ok(Array.from(item.url).length <= 2000, `url too long`);
       }
     }
@@ -215,7 +218,10 @@ test("long identifiers, creators, large result sets, and empty tz stay within Ch
             assert.ok(!directKeys.has(item.key), `duplicate direct item key ${item.key}`);
             directKeys.add(item.key);
           }
-          if (item.type === "text") assert.ok(Array.from(item.text).length <= 2000, `direct text too long: ${Array.from(item.text).length}`);
+          if (item.type === "text") {
+            assert.ok(typeof item.text === "string");
+            assert.ok(Array.from(item.text).length <= 2000, `direct text too long: ${Array.from(item.text).length}`);
+          }
           if (item.type === "field" && item.value) assert.ok(Array.from(item.value).length <= 2000, `direct field value too long`);
         }
       }

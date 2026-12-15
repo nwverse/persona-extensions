@@ -59,9 +59,18 @@ test("long Unicode topics, recent replies, duplicate IDs and text components fit
   f.put("/replies/show.json?topic_id=1", rawReplies(50, 3000));
   const view = await snapshotPage(s).render({ contribution: "topics", placement: "plugin_page", size: "", ui_version: 5, hub: new Hub(() => {}), state: encodeState({ l: "hot", t: "1", a: false }) });
   assert.equal(length(view.title!), 201);
-  assert.equal(view.sections[0].items.reduce((n, item) => n + (item.type === "text" && item.style === "body" ? length(item.text!) : 0), 0), 12001);
+  assert.equal(view.sections[0].items.reduce((n, item) => {
+    if (item.type !== "text" || item.style !== "body") return n;
+    assert.ok(typeof item.text === "string");
+    return n + length(item.text);
+  }, 0), 12001);
   assert.ok(JSON.stringify(view).includes("#31 fixture-user-31")); assert.ok(JSON.stringify(view).includes("#50 fixture-user-50")); assert.ok(!JSON.stringify(view).includes("#30 fixture-user-30"));
-  for (const item of view.sections.flatMap(s => s.items)) if (item.type === "text") assert.ok(length(item.text!) <= 1901);
+  for (const item of view.sections.flatMap(s => s.items)) {
+    if (item.type === "text") {
+      assert.ok(typeof item.text === "string");
+      assert.ok(length(item.text) <= 1901);
+    }
+  }
   assert.ok(!JSON.stringify(view).includes("DO-NOT-PROJECT-PROFILE"));
   f.put("/topics/hot.json", [rawTopic(1), rawTopic(1)]);
   const renderer = new Renderer({ authorize: () => false });

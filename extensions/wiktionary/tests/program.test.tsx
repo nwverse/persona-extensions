@@ -133,7 +133,10 @@ test("large multilingual entries stay within CheckView item, text, key, URL, and
       if (section.key) assert.ok(Array.from(section.key).length <= 128, `section key too long: ${section.key.length}`);
       for (const item of section.items) {
         if (item.key) assert.ok(Array.from(item.key).length <= 128, `item key too long: ${item.key.length}`);
-        if (item.type === "text") assert.ok(Array.from(item.text).length <= 2000, `text too long: ${Array.from(item.text).length}`);
+        if (item.type === "text") {
+          assert.ok(typeof item.text === "string");
+          assert.ok(Array.from(item.text).length <= 2000, `text too long: ${Array.from(item.text).length}`);
+        }
         if (item.type === "link") assert.equal(item.url, "https://en.wiktionary.org/wiki/100%25");
       }
     }

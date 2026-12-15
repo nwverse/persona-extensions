@@ -170,6 +170,7 @@ test("long metadata, out-of-range thumbnail dimensions, empty searches, and larg
           keys.add(item.key);
         }
         if (item.type === "text") {
+          assert.ok(typeof item.text === "string");
           assert.ok(Array.from(item.text).length >= 1 && Array.from(item.text).length <= 2000, `text runes out of range: ${Array.from(item.text).length}`);
           assert.ok(!/[\ud800-\udfff]/u.test(item.text), "text contains lone surrogate");
         }
@@ -234,7 +235,10 @@ test("long metadata, out-of-range thumbnail dimensions, empty searches, and larg
             assert.ok(!directKeys.has(item.key), `duplicate direct item key ${item.key}`);
             directKeys.add(item.key);
           }
-          if (item.type === "text") assert.ok(Array.from(item.text).length <= 2000);
+          if (item.type === "text") {
+            assert.ok(typeof item.text === "string");
+            assert.ok(Array.from(item.text).length <= 2000);
+          }
           if (item.type === "field" && item.value) assert.ok(Array.from(item.value).length <= 2000);
           if (item.type === "image") {
             assert.ok(Array.from(item.alt).length >= 1 && Array.from(item.alt).length <= 200);

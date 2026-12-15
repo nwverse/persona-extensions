@@ -103,7 +103,10 @@ test("page enforces CheckView text, item, key, state and frame budgets", () => {
       assert.ok(typeof item.key === "string" && Array.from(item.key).length <= 128);
       assert.equal(seenKeys.has(item.key), false);
       seenKeys.add(item.key);
-      if (item.type === "text") assert.ok(Array.from(item.text).length <= 2000);
+      if (item.type === "text") {
+        assert.ok(typeof item.text === "string");
+        assert.ok(Array.from(item.text).length <= 2000);
+      }
     }
   }
 
