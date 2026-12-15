@@ -444,3 +444,91 @@ func TestLedgerRuleToExitItemFlags(t *testing.T) {
 		})
 	}
 }
+
+func TestCanonicalScopeNameRejectsGenericWorkspaceWordsAndCollapsesWhitespace(t *testing.T) {
+	generic := []string{
+		"project", "projects",
+		"runtime", "runtimes",
+		"workspace", "workspaces",
+		"repo", "repos", "repository", "repositories",
+		"system", "systems",
+		"default", "defaults",
+		"general",
+		"tool", "tools",
+		"work",
+		"object", "objects",
+		"global",
+		"project:workspace",
+		"scope:project:repositories",
+		"  RUNTIME  ",
+	}
+	for _, raw := range generic {
+		if got := canonicalScopeName(raw); got != "" {
+			t.Errorf("canonicalScopeName(%q) = %q, want empty", raw, got)
+		}
+		if terms := ledgerScopeSubjects("project:" + raw); len(terms) != 0 {
+			t.Errorf("ledgerScopeSubjects(%q) = %v, want empty", "project:"+raw, terms)
+		}
+	}
+	if got := canonicalScopeName("  Orchard   App \t "); got != "orchard app" {
+		t.Errorf("canonicalScopeName whitespace collapse = %q, want %q", got, "orchard app")
+	}
+}
+
+func TestGlobalRuleDoesNotInheritProjectScopeFromBackingEntries(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{
+		"e-local-backing": {
+			ID:     "e-local-backing",
+			Facet:  entry.Workflow,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Text:   "Verify synthetic migration logs before cutting over orchard-app.",
+			Object: "orchard-app",
+			Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-app"}},
+		},
+	}}
+	globalRule := &LedgerRule{
+		ID:          "lr-global-guard",
+		Kind:        KindRule,
+		Scope:       "global",
+		Text:        "Always verify synthetic migration logs before cutover.",
+		Status:      StatusProposed,
+		EvidenceIDs: []string{"e-local-backing"},
+	}
+	proj := projectLedgerBacking(globalRule, st)
+	for _, s := range proj.InheritedSubjects {
+		low := strings.ToLower(s)
+		if strings.HasPrefix(low, "scope:project:") || strings.HasPrefix(low, "project:") {
+			t.Fatalf("global rule inherited project-scoped subject %q from backing: %v", s, proj.InheritedSubjects)
+		}
+	}
+	merged := proj.MergeSubjects([]string{"migration-check", "scope:project:orchard-app", "scope:project:workspace"})
+	for _, s := range merged {
+		if strings.HasPrefix(strings.ToLower(s), "scope:project:") {
+			t.Fatalf("global rule MergeSubjects retained project scope marker %q: %v", s, merged)
+		}
+	}
+
+	scopedRule := &LedgerRule{
+		ID:          "lr-scoped-keep",
+		Kind:        KindRule,
+		Scope:       "project:orchard-app",
+		Text:        "Verify synthetic migration logs before orchard-app cutover.",
+		Status:      StatusProposed,
+		EvidenceIDs: []string{"e-local-backing"},
+	}
+	scopedProj := projectLedgerBacking(scopedRule, st)
+	scopedMerged := scopedProj.MergeSubjects([]string{"scope:project:workspace"})
+	foundOrchard := false
+	for _, s := range scopedMerged {
+		if s == "scope:project:workspace" {
+			t.Fatalf("generic scope:project:workspace leaked through MergeSubjects: %v", scopedMerged)
+		}
+		if s == "scope:project:orchard-app" {
+			foundOrchard = true
+		}
+	}
+	if !foundOrchard {
+		t.Fatalf("scoped rule missing scope:project:orchard-app after MergeSubjects: %v", scopedMerged)
+	}
+}

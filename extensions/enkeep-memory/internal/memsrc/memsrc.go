@@ -67,9 +67,18 @@ var genericProjectSlugs = map[string]struct{}{
 	"global": {},
 }
 
+// collapseSpaces trims leading/trailing whitespace and collapses internal whitespace runs to a single space.
+func collapseSpaces(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	return strings.Join(strings.Fields(s), " ")
+}
+
 // NormalizeProjectSlug canonicalizes a project scope name to match Hub normalizeRecallProject
-// (trim, strip any leading project:/scope:project: prefixes, lowercase). Generic workspace
-// words yield "" because they are not named projects.
+// (trim, strip any leading project:/scope:project: prefixes, collapse internal whitespace, lowercase).
+// Generic workspace words yield "" because they are not named projects.
 func NormalizeProjectSlug(raw string) string {
 	s := strings.TrimSpace(raw)
 	for {
@@ -80,7 +89,7 @@ func NormalizeProjectSlug(raw string) string {
 		case strings.HasPrefix(low, "project:"):
 			s = strings.TrimSpace(s[len("project:"):])
 		default:
-			s = strings.ToLower(strings.TrimSpace(s))
+			s = collapseSpaces(strings.ToLower(s))
 			if s == "" {
 				return ""
 			}
@@ -228,9 +237,9 @@ func buildRegisteredProjectSlugs(st *store.State) map[string]string {
 	return slugs
 }
 
-// normalizeProjectEntitySlug canonicalizes an object/entity reference for exact matching against
-// the registered project set. Entity prefixes are accepted because Object and ScopeObject values
-// may carry them; ordinary free text is not shortened or fuzzy matched.
+// normalizeProjectEntitySlug canonicalizes an object/entity reference for matching against
+// the registered project set. Entity prefixes are accepted because Object, ScopeObject, and
+// ScopeRuntime values may carry them; ordinary free text is not shortened or fuzzy matched.
 func normalizeProjectEntitySlug(raw string) string {
 	s := strings.TrimSpace(raw)
 	prefixes := []string{ProjectScopePrefix, "project:", "object:", "system:", "runtime:"}
@@ -248,6 +257,395 @@ func normalizeProjectEntitySlug(raw string) string {
 		}
 		s = strings.TrimSpace(s[len(matched):])
 	}
+}
+
+func hasProjectScopePrefix(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	return len(trimmed) >= len(ProjectScopePrefix) &&
+		strings.EqualFold(trimmed[:len(ProjectScopePrefix)], ProjectScopePrefix)
+}
+
+func collapseProjectSep(s string, sep byte) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	lastSep := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == ' ' || c == '-' || c == '_' {
+			if !lastSep {
+				b.WriteByte(sep)
+				lastSep = true
+			}
+			continue
+		}
+		b.WriteByte(c)
+		lastSep = false
+	}
+	out := b.String()
+	if len(out) > 0 && out[len(out)-1] == sep {
+		out = out[:len(out)-1]
+	}
+	return out
+}
+
+// lookupRegisteredExact resolves raw against registered via exact match or space/hyphen/underscore
+// separator normalization. When multiple separator variants hit distinct canonical projects, it
+// reports ambiguous=true so callers fail closed.
+func lookupRegisteredExact(raw string, registered map[string]string) (canonical string, matched bool, ambiguous bool) {
+	slug := NormalizeProjectSlug(raw)
+	if slug == "" || len(registered) == 0 {
+		return "", false, false
+	}
+	if c, ok := registered[slug]; ok && c != "" {
+		return c, true, false
+	}
+	if !strings.ContainsAny(slug, " -_") {
+		return "", false, false
+	}
+	var found string
+	for _, sep := range []byte{'-', ' ', '_'} {
+		v := collapseProjectSep(slug, sep)
+		if v == "" || v == slug {
+			continue
+		}
+		if _, generic := genericProjectSlugs[v]; generic {
+			continue
+		}
+		c, ok := registered[v]
+		if !ok || c == "" {
+			continue
+		}
+		if found == "" {
+			found = c
+		} else if found != c {
+			return "", false, true
+		}
+	}
+	if found != "" {
+		return found, true, false
+	}
+	return "", false, false
+}
+
+// canonicalRegisteredProjectSlug normalizes a ScopeProject or ledger project: name and maps known
+// aliases to their canonical registered slug. Unregistered names and empty registries fall back to
+// their own normalized slug so explicit project scopes remain backward-compatible; generic words yield "".
+func canonicalRegisteredProjectSlug(raw string, registered map[string]string) string {
+	slug := NormalizeProjectSlug(raw)
+	if slug == "" {
+		return ""
+	}
+	if len(registered) > 0 {
+		if c, ok, amb := lookupRegisteredExact(slug, registered); ok && !amb {
+			return c
+		}
+	}
+	return slug
+}
+
+// lookupCompoundProjectToken resolves a boundary-delimited candidate token inside a compound
+// object name against registered. Generic words and single-rune tokens are rejected so compound
+// matching never locks onto one-character fragments or workspace placeholders.
+func lookupCompoundProjectToken(cand string, registered map[string]string) (canonical string, matched bool, ambiguous bool) {
+	norm := NormalizeProjectSlug(cand)
+	if norm == "" || utf8.RuneCountInString(norm) < 2 {
+		return "", false, false
+	}
+	return lookupRegisteredExact(norm, registered)
+}
+
+type projectSpan struct {
+	start     int
+	end       int
+	canonical string
+}
+
+// filterMaximalProjectSpans discards any matched span strictly contained inside a longer matched span,
+// preventing a shorter registered project prefix from falsely conflicting with a longer registered
+// project covering the same tokens.
+func filterMaximalProjectSpans(spans []projectSpan) []projectSpan {
+	if len(spans) <= 1 {
+		return spans
+	}
+	out := make([]projectSpan, 0, len(spans))
+	for i, a := range spans {
+		contained := false
+		for j, b := range spans {
+			if i == j {
+				continue
+			}
+			if b.start <= a.start && a.end <= b.end && (b.start < a.start || a.end < b.end) {
+				contained = true
+				break
+			}
+		}
+		if !contained {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func splitCompoundIdentParts(seg string) []string {
+	return strings.FieldsFunc(seg, func(r rune) bool {
+		return r == '-' || r == '_'
+	})
+}
+
+func matchCompoundIdentToken(seg string, registered map[string]string) (canonicals []string, ambiguous bool) {
+	seg = strings.TrimSpace(seg)
+	if seg == "" {
+		return nil, false
+	}
+	if len(seg) > 4 && strings.HasSuffix(seg, ".git") {
+		seg = seg[:len(seg)-4]
+	}
+	if c, ok, amb := lookupCompoundProjectToken(seg, registered); amb {
+		return nil, true
+	} else if ok {
+		return []string{c}, false
+	}
+	parts := splitCompoundIdentParts(seg)
+	if len(parts) <= 1 {
+		return nil, false
+	}
+	const maxSpanParts = 6
+	var spans []projectSpan
+	for i := 0; i < len(parts); i++ {
+		limit := min(len(parts), i+maxSpanParts)
+		for j := i; j < limit; j++ {
+			if i == 0 && j == len(parts)-1 {
+				continue
+			}
+			cand := strings.Join(parts[i:j+1], "-")
+			c, ok, amb := lookupCompoundProjectToken(cand, registered)
+			if amb {
+				return nil, true
+			}
+			if ok {
+				spans = append(spans, projectSpan{start: i, end: j, canonical: c})
+			}
+		}
+	}
+	spans = filterMaximalProjectSpans(spans)
+	for _, sp := range spans {
+		if !slices.Contains(canonicals, sp.canonical) {
+			canonicals = append(canonicals, sp.canonical)
+		}
+	}
+	return canonicals, len(canonicals) > 1
+}
+
+func isSecondaryCompoundSep(r rune) bool {
+	switch r {
+	case ' ', '\t', '\n', '\r', ',', ';', '|', '(', ')', '[', ']', '{', '}',
+		'（', '）', '【', '】', '、', '，', '；', '+', '&', '→', '—', '–', '·':
+		return true
+	default:
+		return false
+	}
+}
+
+func splitCompoundWords(s string) []string {
+	raw := strings.FieldsFunc(s, isSecondaryCompoundSep)
+	out := make([]string, 0, len(raw))
+	for _, w := range raw {
+		w = strings.Trim(w, `"'`+"`")
+		if w == "" || strings.Trim(w, "-<>=") == "" {
+			continue
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
+func scanCompoundWords(words []string, registered map[string]string) (spans []projectSpan, canonicals []string, ambiguous bool) {
+	const maxSpanWords = 5
+	for i := 0; i < len(words); i++ {
+		limit := min(len(words), i+maxSpanWords)
+		for j := i; j < limit; j++ {
+			if i == j {
+				cs, amb := matchCompoundIdentToken(words[i], registered)
+				if amb {
+					return nil, nil, true
+				}
+				for _, c := range cs {
+					spans = append(spans, projectSpan{start: i, end: i, canonical: c})
+				}
+				continue
+			}
+			cand := strings.Join(words[i:j+1], " ")
+			c, ok, amb := lookupCompoundProjectToken(cand, registered)
+			if amb {
+				return nil, nil, true
+			}
+			if ok {
+				spans = append(spans, projectSpan{start: i, end: j, canonical: c})
+			}
+		}
+	}
+	spans = filterMaximalProjectSpans(spans)
+	for _, sp := range spans {
+		if !slices.Contains(canonicals, sp.canonical) {
+			canonicals = append(canonicals, sp.canonical)
+		}
+	}
+	return spans, canonicals, len(canonicals) > 1
+}
+
+func splitStructuralSegments(slug string) []string {
+	normalized := strings.ReplaceAll(slug, " - ", "|")
+	normalized = strings.ReplaceAll(normalized, " — ", "|")
+	normalized = strings.ReplaceAll(normalized, " – ", "|")
+	return strings.FieldsFunc(normalized, func(r rune) bool {
+		return r == '/' || r == '\\' || r == ':' || r == '|'
+	})
+}
+
+// matchRegisteredProjectSlug resolves an object, runtime, or world entity reference to a single
+// canonical registered project slug. It supports exact matches, space/hyphen/underscore variants,
+// and single-project compound names delimited by /, \, :, -, _, or leading space-separated prefixes.
+// It fails closed ("") on empty/generic inputs, person: references, non-boundary substrings,
+// ordinary free text, or any compound referencing two or more distinct registered projects.
+func matchRegisteredProjectSlug(raw string, registered map[string]string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(registered) == 0 {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "person:") {
+		return ""
+	}
+	slug := normalizeProjectEntitySlug(trimmed)
+	if slug == "" {
+		return ""
+	}
+	if c, ok, amb := lookupRegisteredExact(slug, registered); amb {
+		return ""
+	} else if ok {
+		return c
+	}
+
+	hasStructuralSep := strings.ContainsAny(slug, "/\\:|") ||
+		strings.Contains(slug, " - ") ||
+		strings.Contains(slug, " — ") ||
+		strings.Contains(slug, " – ")
+	if hasStructuralSep {
+		segments := splitStructuralSegments(slug)
+		var allFound []string
+		var anchoredFound []string
+		for _, seg := range segments {
+			words := splitCompoundWords(seg)
+			if len(words) == 0 {
+				continue
+			}
+			spans, canonicals, amb := scanCompoundWords(words, registered)
+			if amb {
+				return ""
+			}
+			for _, c := range canonicals {
+				if !slices.Contains(allFound, c) {
+					allFound = append(allFound, c)
+				}
+			}
+			if len(allFound) > 1 {
+				return ""
+			}
+			if len(words) == 1 {
+				for _, c := range canonicals {
+					if !slices.Contains(anchoredFound, c) {
+						anchoredFound = append(anchoredFound, c)
+					}
+				}
+			} else if len(words) <= 6 {
+				for _, sp := range spans {
+					if sp.start == 0 && !slices.Contains(anchoredFound, sp.canonical) {
+						anchoredFound = append(anchoredFound, sp.canonical)
+					}
+				}
+			}
+		}
+		if len(allFound) != 1 || len(anchoredFound) != 1 || allFound[0] != anchoredFound[0] {
+			return ""
+		}
+		return anchoredFound[0]
+	}
+
+	words := splitCompoundWords(slug)
+	if len(words) == 0 {
+		return ""
+	}
+	spans, canonicals, amb := scanCompoundWords(words, registered)
+	if amb || len(canonicals) != 1 {
+		return ""
+	}
+	if len(words) == 1 {
+		return canonicals[0]
+	}
+	if len(words) > 6 {
+		return ""
+	}
+	for _, sp := range spans {
+		if sp.start == 0 && sp.canonical == canonicals[0] {
+			return canonicals[0]
+		}
+	}
+	return ""
+}
+
+func stripProjectScopeSubjects(subjs []string) []string {
+	if len(subjs) == 0 {
+		return subjs
+	}
+	needsFilter := false
+	for _, s := range subjs {
+		if hasProjectScopePrefix(s) {
+			needsFilter = true
+			break
+		}
+	}
+	if !needsFilter {
+		return subjs
+	}
+	out := make([]string, 0, len(subjs))
+	for _, s := range subjs {
+		if hasProjectScopePrefix(s) {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func canonicalizeLedgerRuleSubjects(subjs []string, isGlobal bool, registered map[string]string) []string {
+	if len(subjs) == 0 {
+		return subjs
+	}
+	needsRewrite := false
+	for _, s := range subjs {
+		if hasProjectScopePrefix(s) {
+			needsRewrite = true
+			break
+		}
+	}
+	if !needsRewrite {
+		return subjs
+	}
+	out := make([]string, 0, len(subjs))
+	for _, s := range subjs {
+		if !hasProjectScopePrefix(s) {
+			out = append(out, s)
+			continue
+		}
+		if isGlobal {
+			continue
+		}
+		if canonical := canonicalRegisteredProjectSlug(s, registered); canonical != "" {
+			if ps := ProjectScopeSubject(canonical); ps != "" {
+				out = append(out, ps)
+			}
+		}
+	}
+	return out
 }
 
 // Params is memory.entries' parameters (wire.MemoryEntriesParams; local until the SDK copy carries the types).
@@ -1536,6 +1934,17 @@ func subjectsWithCtx(st *store.State, e *entry.Entry, allowRecallEnrichment bool
 	if o := strings.TrimSpace(e.Impact.Object); utf8.RuneCountInString(o) <= 24 {
 		addEntity(o)
 	}
+	var registered map[string]string
+	var regLoaded bool
+	getRegistered := func() map[string]string {
+		if !regLoaded {
+			regLoaded = true
+			if st != nil {
+				registered = renderCtx.projectSlugs(st)
+			}
+		}
+		return registered
+	}
 	for _, sc := range e.Scopes {
 		if sc.Kind == entry.ScopeGlobal {
 			hasGlobalScope = true
@@ -1543,33 +1952,35 @@ func subjectsWithCtx(st *store.State, e *entry.Entry, allowRecallEnrichment bool
 		}
 		addEntity(sc.Name)
 		if sc.Kind == entry.ScopeProject {
-			if ps := ProjectScopeSubject(sc.Name); ps != "" {
-				if !slices.Contains(projectScopeTags, ps) {
-					projectScopeTags = append(projectScopeTags, ps)
+			if canonical := canonicalRegisteredProjectSlug(sc.Name, getRegistered()); canonical != "" {
+				if ps := ProjectScopeSubject(canonical); ps != "" {
+					if !slices.Contains(projectScopeTags, ps) {
+						projectScopeTags = append(projectScopeTags, ps)
+					}
+					hasNamedProjectScope = true
 				}
-				hasNamedProjectScope = true
 			}
 		}
 	}
 	if !hasNamedProjectScope && !hasGlobalScope && st != nil {
-		// An object/scope entity that exactly names a project already registered in this state
-		// inherits the project-scope marker. Unknown object words never become project scopes.
-		registered := renderCtx.projectSlugs(st)
-		if len(registered) > 0 {
-			objectNames := make([]string, 0, len(e.Scopes)+2)
+		// An object, runtime, or world entity reference that uniquely identifies a project already
+		// registered in this state inherits the project-scope marker. Unknown words, generic terms,
+		// non-boundary substrings, and multi-project compounds fail closed.
+		reg := getRegistered()
+		if len(reg) > 0 {
+			objectNames := make([]string, 0, len(e.Scopes)+4)
 			for _, sc := range e.Scopes {
-				if sc.Kind == entry.ScopeObject {
+				if sc.Kind == entry.ScopeObject || sc.Kind == entry.ScopeRuntime {
 					objectNames = append(objectNames, sc.Name)
 				}
 			}
 			objectNames = append(objectNames, e.Object, e.Impact.Object)
+			if e.Facet == entry.World {
+				objectNames = append(objectNames, e.Subject, e.Target)
+			}
 			for _, raw := range objectNames {
-				slug := normalizeProjectEntitySlug(raw)
-				if slug == "" {
-					continue
-				}
-				canonical, ok := registered[slug]
-				if !ok {
+				canonical := matchRegisteredProjectSlug(raw, reg)
+				if canonical == "" {
 					continue
 				}
 				if ps := ProjectScopeSubject(canonical); ps != "" && !slices.Contains(projectScopeTags, ps) {
@@ -4178,6 +4589,17 @@ func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerIte
 	effSrc := memsrcClaimsSource(st, claimsSrc)
 	recallTier1On := ledger.RecallTier1Enabled()
 	resolvedAsOf, _ := resolveAsOf(asOfDay)
+	var registered map[string]string
+	var regLoaded bool
+	getRegistered := func() map[string]string {
+		if !regLoaded {
+			regLoaded = true
+			if st != nil {
+				registered = registeredProjectSlugs(st)
+			}
+		}
+		return registered
+	}
 	out := make([]item, 0, len(items))
 	localSeen := map[string]bool{}
 	for _, r := range items {
@@ -4275,36 +4697,72 @@ func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerIte
 
 		var scopeTags []string
 		var projectScopeTags []string
-		if sc := strings.TrimSpace(r.Scope); sc != "" && !strings.EqualFold(sc, "global") {
+		sc := strings.TrimSpace(r.Scope)
+		isGlobal := sc == "" || strings.EqualFold(sc, "global")
+		if !isGlobal {
 			scLower := strings.ToLower(sc)
 			isProjectScope := strings.HasPrefix(scLower, "project:") || strings.HasPrefix(scLower, ProjectScopePrefix)
+			isRuntimeOrObjectScope := strings.HasPrefix(scLower, "runtime:") || strings.HasPrefix(scLower, "object:")
 			bare := sc
-			for _, p := range []string{ProjectScopePrefix, "project:", "runtime:", "object:"} {
-				if len(bare) >= len(p) && strings.EqualFold(bare[:len(p)], p) {
-					bare = strings.TrimSpace(bare[len(p):])
+			for {
+				low := strings.ToLower(bare)
+				stripped := false
+				for _, p := range []string{ProjectScopePrefix, "project:", "runtime:", "object:"} {
+					if strings.HasPrefix(low, p) {
+						bare = strings.TrimSpace(bare[len(p):])
+						stripped = true
+						break
+					}
+				}
+				if !stripped {
+					break
 				}
 			}
 			if bare != "" {
 				scopeTags = append(scopeTags, bare)
 				if isProjectScope {
-					if ps := ProjectScopeSubject(bare); ps != "" {
-						projectScopeTags = append(projectScopeTags, ps)
+					if canonical := canonicalRegisteredProjectSlug(bare, getRegistered()); canonical != "" {
+						if ps := ProjectScopeSubject(canonical); ps != "" {
+							projectScopeTags = append(projectScopeTags, ps)
+						}
+					}
+				} else if isRuntimeOrObjectScope {
+					if canonical := matchRegisteredProjectSlug(bare, getRegistered()); canonical != "" {
+						if ps := ProjectScopeSubject(canonical); ps != "" {
+							projectScopeTags = append(projectScopeTags, ps)
+						}
 					}
 				}
 			}
 		}
 		var enriched []string
 		enrichUserOwnedSubjects(rawText+" "+r.Exception, func(s string) { enriched = append(enriched, s) })
+		ruleSubjects := r.Subjects
+		if len(r.Subjects) > 0 {
+			for _, s := range r.Subjects {
+				if hasProjectScopePrefix(s) {
+					var reg map[string]string
+					if !isGlobal {
+						reg = getRegistered()
+					}
+					ruleSubjects = canonicalizeLedgerRuleSubjects(r.Subjects, isGlobal, reg)
+					break
+				}
+			}
+		}
 		var scenarioWords []string
 		var backingSubjects []string
-		legacySubjects := collectBoundedSubjects(r.Subjects, scopeTags, enriched, projectScopeTags)
+		legacySubjects := collectBoundedSubjects(ruleSubjects, scopeTags, enriched, projectScopeTags)
 		var subjs []string
 		if tier1 {
 			scenarioWords = entry.ScenarioSubjects(r.ScenarioTags)
 			backingSubjects = backingSubjectsForLedger(st, r.CoveredIDs)
-			// Authoring tags and explicit scope/rule terms take precedence over
-			// potentially long backing-derived lists.
-			subjs = collectBoundedSubjects(scenarioWords, scopeTags, r.Subjects, enriched, backingSubjects, projectScopeTags)
+			if isGlobal {
+				backingSubjects = stripProjectScopeSubjects(backingSubjects)
+			}
+			// Explicit project scope tags precede backing-derived subjects so backing entries
+			// cannot crowd out or hijack the reserved project-scope slot.
+			subjs = collectBoundedSubjects(scenarioWords, scopeTags, projectScopeTags, ruleSubjects, enriched, backingSubjects)
 		} else {
 			subjs = legacySubjects
 		}

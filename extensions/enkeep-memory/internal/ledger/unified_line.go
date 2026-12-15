@@ -388,6 +388,7 @@ type ledgerBackingProjection struct {
 	Action            string
 	Exception         string
 	InheritedSubjects []string
+	GlobalScope       bool
 }
 
 func projectLedgerBacking(r *LedgerRule, st *store.State) ledgerBackingProjection {
@@ -400,12 +401,16 @@ func projectLedgerBackingWith(r *LedgerRule, st *store.State, batch *exportBatch
 		return out
 	}
 	backing := batch.backingEntries(r, st)
+	isGlobal := normalizeScope(r.Scope) == "global"
 	facetCounts := make(map[string]int)
 	subjects := make([]string, 0, entryMaxSubjects)
 	seenSubjects := make(map[string]bool)
 	addSubject := func(raw string) {
 		raw = strings.TrimSpace(raw)
 		if raw == "" || len(raw) > entryMaxSubjectBytes {
+			return
+		}
+		if isGlobal && strings.HasPrefix(strings.ToLower(raw), "scope:project:") {
 			return
 		}
 		key := strings.ToLower(raw)
@@ -428,6 +433,9 @@ func projectLedgerBackingWith(r *LedgerRule, st *store.State, batch *exportBatch
 		addSubject(e.Object)
 		addSubject(e.Impact.Object)
 		for _, scope := range e.Scopes {
+			if isGlobal && strings.EqualFold(strings.TrimSpace(scope.Kind), entry.ScopeProject) {
+				continue
+			}
 			for _, term := range entryScopeSubjects(scope) {
 				addSubject(term)
 			}
@@ -445,6 +453,7 @@ func projectLedgerBackingWith(r *LedgerRule, st *store.State, batch *exportBatch
 	out.Action = shortestBackingAction(effectiveBody, backing)
 	out.Exception = uniqueBackingException(effectiveBody, backing)
 	out.InheritedSubjects = subjects
+	out.GlobalScope = isGlobal
 	return out
 }
 
@@ -455,15 +464,17 @@ func (p ledgerBackingProjection) MergeSubjects(base []string) []string {
 	candidates = append(candidates, base)
 	candidates = append(candidates, p.InheritedSubjects)
 	reserved := ""
-	for _, list := range candidates {
-		for _, s := range list {
-			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(s)), "scope:project:") {
-				reserved = strings.TrimSpace(s)
+	if !p.GlobalScope {
+		for _, list := range candidates {
+			for _, s := range list {
+				if isLedgerProjectScopeSubject(s) {
+					reserved = "scope:project:" + canonicalScopeName(s)
+					break
+				}
+			}
+			if reserved != "" {
 				break
 			}
-		}
-		if reserved != "" {
-			break
 		}
 	}
 	out := make([]string, 0, entryMaxSubjects)
@@ -474,7 +485,17 @@ func (p ledgerBackingProjection) MergeSubjects(base []string) []string {
 		if raw == "" || len(raw) > entryMaxSubjectBytes || len(out) >= entryMaxSubjects {
 			return
 		}
-		isProject := strings.HasPrefix(strings.ToLower(raw), "scope:project:")
+		hasPrefix := strings.HasPrefix(strings.ToLower(raw), "scope:project:")
+		if hasPrefix && p.GlobalScope {
+			return
+		}
+		isProject := hasPrefix && canonicalScopeName(raw) != ""
+		if hasPrefix && !isProject {
+			return
+		}
+		if isProject {
+			raw = "scope:project:" + canonicalScopeName(raw)
+		}
 		if !isProject && reserved != "" && !hasProject && len(out) >= entryMaxSubjects-1 {
 			return
 		}
@@ -643,8 +664,31 @@ func splitScopeToken(token string) (kind, name string) {
 	return "", token
 }
 
-// canonicalScopeName strips nested scope prefixes and rejects placeholders that
-// would otherwise produce markers such as scope:project:global.
+// genericScopeNames mirrors memsrc.genericProjectSlugs so ledger subject projection
+// rejects workspace placeholder names directly instead of relying on downstream filtering.
+var genericScopeNames = map[string]struct{}{
+	"project": {}, "projects": {},
+	"runtime": {}, "runtimes": {},
+	"workspace": {}, "workspaces": {},
+	"repo": {}, "repos": {}, "repository": {}, "repositories": {},
+	"system": {}, "systems": {},
+	"default": {}, "defaults": {},
+	"general": {},
+	"tool":    {}, "tools": {},
+	"work":    {},
+	"object":  {}, "objects": {},
+	"global":  {},
+}
+
+func isLedgerProjectScopeSubject(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	return len(trimmed) > len("scope:project:") &&
+		strings.EqualFold(trimmed[:len("scope:project:")], "scope:project:") &&
+		canonicalScopeName(trimmed) != ""
+}
+
+// canonicalScopeName strips nested scope prefixes, collapses internal whitespace, and rejects
+// generic workspace placeholders that would otherwise produce noisy scope markers.
 func canonicalScopeName(raw string) string {
 	s := strings.TrimSpace(raw)
 	for i := 0; i < 6; i++ {
@@ -661,13 +705,14 @@ func canonicalScopeName(raw string) string {
 			break
 		}
 	}
-	s = strings.ToLower(strings.TrimSpace(s))
-	switch s {
-	case "", "global", "project", "runtime", "object":
+	s = strings.ToLower(strings.Join(strings.Fields(s), " "))
+	if s == "" {
 		return ""
-	default:
-		return s
 	}
+	if _, generic := genericScopeNames[s]; generic {
+		return ""
+	}
+	return s
 }
 
 func scopeTerms(kind, name string) []string {
