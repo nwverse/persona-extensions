@@ -221,9 +221,33 @@
         "type": "string",
         "title": "给访客助手的本人说明",
         "section": "advanced",
-        "description": "最多 2000 字，可选。仅作为这项访客会话的附加规则或说明，不会开放其他数据或权限。",
+        "description": "最多 2000 字，可选。全局默认规则，仅作为这项访客会话的附加规则或说明，不会开放其他数据或权限；某位访客另有规则时以访客规则为准。",
         "maxLength": 2000,
         "default": ""
+      },
+      "guest_dm_readonly_tools": {
+        "type": "boolean",
+        "title": "开放普通只读工具档",
+        "section": "channel",
+        "description": "开启后，获准访客可以实时查询知识库（kb_list/kb_get/kb_search）、任务与待办（task_list/task_get/todo_list/todo_get）以及 Agent 列表和详情（agents_list/agent_read）。这些工具全部只读；写入、执行、外发、邮件、设置和密钥工具一律不开放。项目范围与回答边界仍由提示词和访客规则约束。",
+        "default": false
+      },
+      "guest_dm_visitor_rules": {
+        "type": "array",
+        "title": "按访客的规则文本",
+        "section": "advanced",
+        "description": "最多 32 条，每条精确对应一个发送者 ID（可再限定私聊 ID）。rules 为该访客专属的回答规则，最多 2000 字；匹配时优先于全局“给访客助手的本人说明”，未配置的访客仍使用全局说明。chat_id 留空表示对该发送者的所有私聊生效。",
+        "maxItems": 32,
+        "items": {
+          "type": "object",
+          "required": ["sender_id", "rules"],
+          "properties": {
+            "sender_id": {"type": "string", "title": "访客发送者 ID", "maxLength": 128},
+            "chat_id": {"type": "string", "title": "私聊 ID（可留空）", "maxLength": 128},
+            "rules": {"type": "string", "title": "该访客的规则文本", "maxLength": 2000}
+          }
+        },
+        "default": []
       },
       "guest_dm_review": {
         "type": "string",

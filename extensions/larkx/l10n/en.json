@@ -1,0 +1,27 @@
+{
+  "configuration": {
+    "guest_dm_owner_note": {
+      "title": "Owner instructions for the guest assistant",
+      "description": "Up to 2000 characters, optional. A global default boundary for every private-DM guest; it grants no data or permission by itself. A per-visitor rule, when present, takes precedence."
+    },
+    "guest_dm_readonly_tools": {
+      "title": "Enable the standard read-only tool tier",
+      "description": "When on, allowed visitors can query the live knowledge base (kb_list/kb_get/kb_search), tasks and to-dos (task_list/task_get/todo_list/todo_get), and the owner's Agents (agents_list/agent_read). Every tool is read-only; write, execute, outbound, mail, settings and secret tools are never exposed. Project scope and answer boundaries stay enforced by the prompt and visitor rules."
+    },
+    "guest_dm_visitor_rules": {
+      "title": "Per-visitor rules",
+      "description": "Up to 32 entries, each matching one exact sender ID (and optionally one direct-chat ID). Rules is that visitor's answer boundary, up to 2000 characters; it overrides the global owner note. Visitors without an entry keep using the global note. An empty chat ID applies the rules to all direct chats of that sender.",
+      "properties": {
+        "sender_id": {
+          "title": "Visitor sender ID"
+        },
+        "chat_id": {
+          "title": "Direct chat ID (optional)"
+        },
+        "rules": {
+          "title": "Rules text for this visitor"
+        }
+      }
+    }
+  }
+}

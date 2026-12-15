@@ -34,6 +34,8 @@ class ManifestTest(unittest.TestCase):
             "guest_dm_memory_files": "advanced",
             "guest_dm_main_chat_summaries": "advanced",
             "guest_dm_owner_note": "advanced",
+            "guest_dm_readonly_tools": "channel",
+            "guest_dm_visitor_rules": "advanced",
             "guest_dm_review": "advanced",
             "guest_dm_on_review_error": "advanced",
             "guest_dm_per_sender_hourly": "advanced",
