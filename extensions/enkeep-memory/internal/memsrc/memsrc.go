@@ -2765,8 +2765,15 @@ func StandingEntriesWith(st *store.State, sum *profile.Summary, extras []Extra, 
 		}
 	}
 
-	standingItems, _, _ := buildStandingItems(st, extras, nil, room, false, asOfDay, profileName, effectiveUnified, nonMainVerified, p.UnifiedLineSession, effSrc, wireBacking, wireAppKey, standWireOpts)
+	standingItems, _, _, preAudit := buildStandingItems(st, extras, nil, room, false, asOfDay, profileName, effectiveUnified, nonMainVerified, p.UnifiedLineSession, effSrc, wireBacking, wireAppKey, standWireOpts)
 	if len(standingItems) == 0 {
+		if wireOpts != nil && p.WireAudit != nil {
+			if preAudit != nil {
+				*p.WireAudit = preAudit.Clone()
+			} else {
+				*p.WireAudit = WireApplicabilityAudit{}
+			}
+		}
 		return nil, nil
 	}
 
@@ -2775,6 +2782,9 @@ func StandingEntriesWith(st *store.State, sum *profile.Summary, extras []Extra, 
 		wireState = buildWirePoolState(st, standingItems, nil, 0, nil, *wireOpts)
 		if p.WireAudit != nil {
 			*p.WireAudit = wireState.audit.Clone()
+			if preAudit != nil {
+				p.WireAudit.Merge(preAudit)
+			}
 		}
 	}
 
@@ -3557,6 +3567,7 @@ func ClearPagePoolCache() {
 	standingCache.st = nil
 	standingCache.key = ""
 	standingCache.set = nil
+	standingCache.preAudit = nil
 	standingCache.Unlock()
 
 	projectSlugRegistry.Lock()
@@ -3582,7 +3593,7 @@ func CacheRetained() (poolState, standingState, skeletonGraph bool) {
 	backfillTagsCache.mu.RUnlock()
 
 	standingCache.Lock()
-	standingState = standingCache.st != nil || len(standingCache.set) > 0
+	standingState = standingCache.st != nil || len(standingCache.set) > 0 || standingCache.preAudit != nil
 	standingCache.Unlock()
 
 	projectSlugRegistry.RLock()
@@ -4079,11 +4090,11 @@ func buildStandingItems(
 	wireBacking bool,
 	wireAppKey string,
 	wireOpts *WireFoldOptions,
-) ([]item, map[string]bool, int) {
+) ([]item, map[string]bool, int, *WireApplicabilityAudit) {
 	profile = NormalizeStandingProfile(profile)
 	views := collectV05Views(extras)
 	tombstones := collectRejectedLineages(extras)
-	stand := standingSet(st, extras, room, asOfDay, profile, unifiedLine, nonMainVerified, session, effSrc, wireBacking, wireAppKey, wireOpts)
+	stand, preAudit := standingSet(st, extras, room, asOfDay, profile, unifiedLine, nonMainVerified, session, effSrc, wireBacking, wireAppKey, wireOpts)
 
 	var standingItems []item
 	var promotedIDs map[string]bool
@@ -4225,7 +4236,7 @@ func buildStandingItems(
 
 		sort.Slice(standingItems, func(i, j int) bool { return before(standingItems[i].key(), standingItems[j].key()) })
 	}
-	return standingItems, promotedIDs, promotedWithheld
+	return standingItems, promotedIDs, promotedWithheld, preAudit
 }
 
 // buildPoolRoomView computes the small room-specific standing overlay and exact Counts over a shared poolBase.
@@ -4248,7 +4259,7 @@ func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, ex
 		fusedWireOpts = &wOpts
 	}
 
-	standingItems, promotedIDs, promotedWithheld := buildStandingItems(st, extras, base.profileIDs, room, hub, asOfDay, profile, unifiedLine, nonMainVerified, session, effSrc, wireBacking, wireAppKey, fusedWireOpts)
+	standingItems, promotedIDs, promotedWithheld, _ := buildStandingItems(st, extras, base.profileIDs, room, hub, asOfDay, profile, unifiedLine, nonMainVerified, session, effSrc, wireBacking, wireAppKey, fusedWireOpts)
 
 	var n Counts
 	if hub {
@@ -6418,13 +6429,14 @@ type standing struct {
 // mark, a delete: the light refresh) is a new state and works it out again.
 var standingCache struct {
 	sync.Mutex
-	st  *store.State
-	key string
-	set map[string]standing
+	st       *store.State
+	key      string
+	set      map[string]standing
+	preAudit *WireApplicabilityAudit
 }
 
 // standingSet is the standing set of st and the overview/v0.5 extras (Resident), by id.
-func standingSet(st *store.State, extras []Extra, room int, asOfDay string, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions) map[string]standing {
+func standingSet(st *store.State, extras []Extra, room int, asOfDay string, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions) (map[string]standing, *WireApplicabilityAudit) {
 	profile = NormalizeStandingProfile(profile)
 	asOf, _ := resolveAsOf(asOfDay)
 	unifiedKey := unifiedAndClaimsCacheKey(unifiedLine, session, claimsSrc)
@@ -6472,11 +6484,11 @@ func standingSet(st *store.State, extras []Extra, room int, asOfDay string, prof
 	standingCache.Lock()
 	defer standingCache.Unlock()
 	if standingCache.st == st && standingCache.key == key {
-		return standingCache.set
+		return standingCache.set, standingCache.preAudit
 	}
-	set := workStandingSet(st, extras, room, asOf, profile, unifiedLine, nonMainVerified, session, claimsSrc, wireBacking, wireOpts)
-	standingCache.st, standingCache.key, standingCache.set = st, key, set
-	return set
+	set, preAudit := workStandingSet(st, extras, room, asOf, profile, unifiedLine, nonMainVerified, session, claimsSrc, wireBacking, wireOpts)
+	standingCache.st, standingCache.key, standingCache.set, standingCache.preAudit = st, key, set, preAudit
+	return set, preAudit
 }
 
 // ResidentMostFor is how many lines a room holds: ResidentMost for the default, one more per 120 bytes beyond it.
@@ -6487,9 +6499,13 @@ func ResidentMostFor(room int) int {
 	return ResidentMost + (room-ResidentBytes)/120
 }
 
-func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireOpts *WireFoldOptions) map[string]standing {
+func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireOpts *WireFoldOptions) (map[string]standing, *WireApplicabilityAudit) {
 	profile = NormalizeStandingProfile(profile)
+	var preAuditBuf WireApplicabilityAudit
 	opts := CompileOptions{AsOfDay: asOfDay, UnifiedLine: unifiedLine, ClaimsSource: claimsSrc, WireApplicabilityActive: wireBacking, WireFoldOptions: wireOpts, NonMainEntityRecallVerified: nonMainVerified}
+	if wireBacking && wireOpts != nil && profile == StandingProfileApplicability {
+		opts.wirePreExcludeAudit = &preAuditBuf
+	}
 	if claimsSrc != nil {
 		opts.UnifiedLineContext = settle.ClaimsContext{
 			KnownProjects:  claimsSrc.KnownProjects,
@@ -6512,6 +6528,11 @@ func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile
 		opts.UnifiedLine = true
 	}
 	chosen, _ := compileStandingWithOptions(st, extras, room, false, opts)
+	var preAudit *WireApplicabilityAudit
+	if preAuditBuf.NoSend > 0 {
+		cp := preAuditBuf.Clone()
+		preAudit = &cp
+	}
 	out := make(map[string]standing, len(chosen))
 	if profile == StandingProfileCore15 {
 		// Assign ranks in selector priority order (descending) so the page's standing-first rank
@@ -6519,7 +6540,7 @@ func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile
 		for i, c := range chosen {
 			out[c.ID] = standing{rank: Core15RankBase - i, text: c.Text}
 		}
-		return out
+		return out, preAudit
 	}
 	if profile == StandingProfileApplicability {
 		// Assign ranks in descending retention-priority order so the hub standing
@@ -6527,7 +6548,7 @@ func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile
 		for i, c := range chosen {
 			out[c.ID] = standing{rank: max(1, ApplicabilityRankBase-i), text: c.Text}
 		}
-		return out
+		return out, preAudit
 	}
 	hotCount := 0
 	for _, c := range chosen {
@@ -6546,5 +6567,5 @@ func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile
 			standIdx++
 		}
 	}
-	return out
+	return out, preAudit
 }

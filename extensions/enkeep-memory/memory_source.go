@@ -156,10 +156,11 @@ type extrasCacheKey struct {
 }
 
 type exitTraceCacheKey struct {
-	extrasKey  extrasCacheKey
-	room       int
-	profile    string // standing profile (legacy | core15 | applicability)
-	wireActive bool
+	extrasKey   extrasCacheKey
+	room        int
+	profile     string // standing profile (legacy | core15 | applicability)
+	wireActive  bool
+	wireFoldKey string
 }
 
 // carrierSnapshots bundles immutable overview and ledger snapshots captured
@@ -1155,6 +1156,28 @@ func (a *app) traceExtras(st *store.State) []memsrc.Extra {
 	return a.buildExtras(st, true, a.serviceAsOfDay())
 }
 
+func (a *app) wireFoldOptionsForState(st *store.State, asOfDay string, unifiedLine, reincluded bool, claimsIn sharedClaimsInput) (*memsrc.WireFoldOptions, string) {
+	reader := a.wireReader
+	readerKey := a.wireReaderKey
+	if reader == nil && readerKey == "" && claimsIn.Source != nil {
+		readerKey = claimsIn.Mode + "|" + claimsIn.CorrectionsVersion
+	}
+	if reader != nil && readerKey == "" {
+		return nil, ""
+	}
+	placeIdx := a.wirePlaceIndexSnapshot()
+	if placeIdx == nil {
+		placeIdx = buildOfflineWirePlaceIndex(st, nil, nil)
+	}
+	wo := buildResidentWireFoldOptions(st, asOfDay, unifiedLine, reincluded, "", claimsIn, placeIdx, reader, readerKey)
+	reincFlag := "0"
+	if reincluded {
+		reincFlag = "1"
+	}
+	key := reincFlag + "|" + placeIdx.Version + "|" + readerKey
+	return wo, key
+}
+
 // exitTraces compiles the current standing set and deterministic ExitTrace without taking the store lock,
 // cached per immutable snapshot + resident budget so ledgerPage / ledgerRulePage return rapidly.
 func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTraceItem) {
@@ -1179,9 +1202,15 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	if hook := a.onAfterClaimsSnapshot; hook != nil {
 		hook()
 	}
-	wireActive := isApp && a.wireApplicabilityActive()
+	rawWireActive, reincluded := a.wireApplicabilityFlags()
+	wireActive := isApp && rawWireActive
+	var wireFoldOpts *memsrc.WireFoldOptions
+	wireFoldKey := ""
+	if wireActive {
+		wireFoldOpts, wireFoldKey = a.wireFoldOptionsForState(eff, asOfDay, isApp, reincluded, claimsIn)
+	}
 	extrasKey, _, _, _, _ := a.buildExtrasKeyWithSnapshots(eff, true, asOfDay, isApp, isApp, memGen, claimsIn, snaps)
-	ek := exitTraceCacheKey{extrasKey: extrasKey, room: room, profile: profile, wireActive: wireActive}
+	ek := exitTraceCacheKey{extrasKey: extrasKey, room: room, profile: profile, wireActive: wireActive, wireFoldKey: wireFoldKey}
 
 	a.memCacheMu.RLock()
 	if a.memCache.exitValid && a.memCache.exitKey == ek {
@@ -1210,6 +1239,9 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 		compileOpts := newResidentCompileOptions(asOfDay, allocMode, claimsIn)
 		if isApp {
 			compileOpts.WireApplicabilityActive = wireActive
+			if wireActive {
+				compileOpts.WireFoldOptions = wireFoldOpts
+			}
 		}
 		cands, traces := memsrc.CompileResidentWithOptions(eff, extras, room, compileOpts)
 		traces = a.attachLedgerTombstoneExitTraces(eff, snaps.led, asOfDay, isApp, claimsIn, traces)
@@ -2261,7 +2293,9 @@ func (a *app) frozenSelfCardSurfaceWithSnapshots(st *store.State, day string, ex
 		corrMod = claimsIn.CorrectionsModNano
 		corrVer = claimsIn.CorrectionsVersion
 		if wireActive {
-			wireTag = "|w1"
+			_, reincluded := a.wireApplicabilityFlags()
+			_, wfKey := a.wireFoldOptionsForState(st, day, false, reincluded, claimsIn)
+			wireTag = "|w1|" + wfKey
 		}
 	}
 	cacheKey := day + "|" + strconv.Itoa(corrSeq) + "|" + strconv.FormatUint(memGen, 10) + "|" + crMode + "|" + strconv.FormatInt(corrSize, 10) + "|" + strconv.FormatInt(corrMod, 10) + "|" + corrVer + wireTag
@@ -2293,6 +2327,10 @@ func (a *app) compileAndFreezeSelfCardSurfaceWithSnapshots(st *store.State, day 
 	atlasIn := buildSelfCardAtlasInput(st, snaps.ov, snaps.led, lang)
 	compileOpts := newResidentCompileOptions(day, memsrc.StandingProfileCore15, claimsIn)
 	compileOpts.WireApplicabilityActive = wireActive
+	if wireActive {
+		_, reincluded := a.wireApplicabilityFlags()
+		compileOpts.WireFoldOptions, _ = a.wireFoldOptionsForState(st, day, compileOpts.UnifiedLine, reincluded, claimsIn)
+	}
 	coreCands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.Core15TotalBudgetBytes, compileOpts)
 	surf := memsrc.CompileSelfCardSurface(memsrc.SurfaceCompileInput{
 		AsOfDay:        day,

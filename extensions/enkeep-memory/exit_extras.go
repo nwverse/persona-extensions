@@ -652,3 +652,46 @@ func newResidentCompileOptions(asOfDay, allocMode string, claimsIn sharedClaimsI
 	}
 	return opts
 }
+
+// buildOfflineWirePlaceIndex constructs a deterministic WirePlaceIndex from the
+// saved project list (or st.Exits.Projects when projectsOverride is nil) and an
+// optional offline wire-places sidecar snapshot.
+func buildOfflineWirePlaceIndex(st *store.State, projectsOverride []entry.KBProject, sidecar *wirePlacesSidecar) *memsrc.WirePlaceIndex {
+	projects := projectsOverride
+	if projects == nil && st != nil && st.Exits != nil {
+		projects = st.Exits.Projects
+	}
+	var sessions map[string]memsrc.WireSessionPlace
+	var conversations map[string]memsrc.WireConversationPlace
+	if sidecar != nil {
+		sessions = sidecar.Sessions
+		conversations = sidecar.Conversations
+	}
+	return memsrc.BuildWirePlaceIndex(projects, nil, sessions, conversations)
+}
+
+// buildResidentWireFoldOptions constructs memsrc.WireFoldOptions matching the
+// Hub memory.entries paging path so exitTraces, offline CLI exits, exit-audit,
+// and self-card compilation share identical wire NoSend pre-exclusion inputs.
+func buildResidentWireFoldOptions(st *store.State, asOfDay string, unifiedLine, hubReincluded bool, expectedSystemID string, claimsIn sharedClaimsInput, placeIndex *memsrc.WirePlaceIndex, reader memsrc.WireEntriesReader, readerKey string) *memsrc.WireFoldOptions {
+	if placeIndex == nil {
+		placeIndex = buildOfflineWirePlaceIndex(st, nil, nil)
+	}
+	return &memsrc.WireFoldOptions{
+		Now:                 asOfDay,
+		HubReincluded:       hubReincluded,
+		ExpectedHubSystemID: expectedSystemID,
+		Base: memsrc.WireReadingBase{
+			KnownProjects:    claimsIn.Base.KnownProjects,
+			KnownProjectSet:  claimsIn.Base.KnownProjectSet,
+			MainSpaceNames:   claimsIn.Base.MainSpaceNames,
+			MainSpaceNameSet: claimsIn.Base.MainSpaceNameSet,
+			TodoClosed:       claimsIn.Base.TodoClosed,
+		},
+		Source:      claimsIn.Source,
+		Reader:      reader,
+		ReaderKey:   readerKey,
+		UnifiedLine: unifiedLine,
+		PlaceIndex:  placeIndex,
+	}
+}

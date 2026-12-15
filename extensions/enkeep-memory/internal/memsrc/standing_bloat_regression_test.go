@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
@@ -41,8 +42,12 @@ func synthSizedLine(id string, totalWithOverhead int) string {
 
 func TestStandingWireNoSendPreExcludedAndHubReincludedAndAudit(t *testing.T) {
 	const asOf = "2026-12-14"
+	activeSrc := &exitline.ClaimsSource{
+		Mode:              exitline.ClaimsReadOn,
+		CorrectionsLoaded: true,
+	}
 
-	t.Run("direct_resident_pre_excludes_no_send_and_respects_hub_reincluded", func(t *testing.T) {
+	t.Run("direct_resident_pre_excludes_no_send_dedups_id_and_respects_hub_reincluded", func(t *testing.T) {
 		actorCorrs := []settle.ClaimsCorrection{{
 			Event: settle.ApplicabilityCorrection{
 				ID:         "corr-synth-actor",
@@ -76,6 +81,10 @@ func TestStandingWireNoSendPreExcludedAndHubReincludedAndAudit(t *testing.T) {
 			ApplicabilityReading:     &actorReading,
 			ApplicabilityCorrections: actorCorrs,
 		}
+		// Duplicate-ID hot candidate must not double-count WireNoSend.
+		actorNoSendHot := actorNoSend
+		actorNoSendHot.Bucket = BucketHot
+
 		reincCorrs := []settle.ClaimsCorrection{
 			{
 				Event: settle.ApplicabilityCorrection{
@@ -134,7 +143,7 @@ func TestStandingWireNoSendPreExcludedAndHubReincludedAndAudit(t *testing.T) {
 			Text:                 HardTag + "Check kiln vent damper before starting glaze cycle",
 			ApplicabilityReading: synthUnlimitedCandidateReading("synth-keep-kiln"),
 		}
-		cands := []Candidate{actorNoSend, reincCand, keepCand}
+		cands := []Candidate{actorNoSendHot, actorNoSend, reincCand, keepCand}
 
 		var logBuf bytes.Buffer
 		prevOut := log.Writer()
@@ -146,15 +155,16 @@ func TestStandingWireNoSendPreExcludedAndHubReincludedAndAudit(t *testing.T) {
 			StandingProfile:         StandingProfileApplicability,
 			AsOfDay:                 asOf,
 			UnifiedLine:             true,
+			ClaimsSource:            activeSrc,
 			WireApplicabilityActive: true,
-			WireFoldOptions:         &WireFoldOptions{Now: asOf, HubReincluded: false, UnifiedLine: true},
+			WireFoldOptions:         &WireFoldOptions{Now: asOf, HubReincluded: false, Source: activeSrc, UnifiedLine: true},
 			YieldStats:              &statsOff,
 		})
 		if len(chosenOff) != 1 || chosenOff[0].ID != keepCand.ID {
 			t.Fatalf("HubReincluded=false chosen=%+v, want only %s", chosenOff, keepCand.ID)
 		}
 		if statsOff.WireNoSend != 2 {
-			t.Fatalf("HubReincluded=false WireNoSend=%d, want 2", statsOff.WireNoSend)
+			t.Fatalf("HubReincluded=false WireNoSend=%d, want 2 (deduplicated by ID)", statsOff.WireNoSend)
 		}
 		if wantUsed := len(keepCand.Text) + residentOverhead; statsOff.UsedBytes != wantUsed {
 			t.Fatalf("HubReincluded=false UsedBytes=%d, want %d (NoSend must consume zero budget)", statsOff.UsedBytes, wantUsed)
@@ -179,8 +189,9 @@ func TestStandingWireNoSendPreExcludedAndHubReincludedAndAudit(t *testing.T) {
 			StandingProfile:         StandingProfileApplicability,
 			AsOfDay:                 asOf,
 			UnifiedLine:             true,
+			ClaimsSource:            activeSrc,
 			WireApplicabilityActive: true,
-			WireFoldOptions:         &WireFoldOptions{Now: asOf, HubReincluded: true, UnifiedLine: true},
+			WireFoldOptions:         &WireFoldOptions{Now: asOf, HubReincluded: true, Source: activeSrc, UnifiedLine: true},
 			YieldStats:              &statsOn,
 		})
 		gotIDs := make([]string, 0, len(chosenOn))
@@ -193,9 +204,34 @@ func TestStandingWireNoSendPreExcludedAndHubReincludedAndAudit(t *testing.T) {
 		if !slices.Contains(gotIDs, reincCand.ID) || !slices.Contains(gotIDs, keepCand.ID) || slices.Contains(gotIDs, actorNoSend.ID) {
 			t.Fatalf("HubReincluded=true chosen IDs = %v, want [%s, %s] without %s", gotIDs, reincCand.ID, keepCand.ID, actorNoSend.ID)
 		}
+
+		// Without an active ClaimsSource with CorrectionsLoaded=true, pre-exclusion stays inert (matches export).
+		for _, tc := range []struct {
+			name string
+			src  *exitline.ClaimsSource
+			wo   *WireFoldOptions
+		}{
+			{name: "nil_src_and_nil_wo", src: nil, wo: nil},
+			{name: "nil_src_with_wo", src: nil, wo: &WireFoldOptions{Now: asOf, UnifiedLine: true}},
+			{name: "corrections_not_loaded", src: &exitline.ClaimsSource{Mode: exitline.ClaimsReadOn, CorrectionsLoaded: false}, wo: &WireFoldOptions{Now: asOf, UnifiedLine: true}},
+		} {
+			var stInert StandingYieldStats
+			chosenInert, _ := ResidentWithinWithOptions([]Candidate{actorNoSend, keepCand}, 1600, 0, ResidentOptions{
+				StandingProfile:         StandingProfileApplicability,
+				AsOfDay:                 asOf,
+				UnifiedLine:             true,
+				ClaimsSource:            tc.src,
+				WireApplicabilityActive: true,
+				WireFoldOptions:         tc.wo,
+				YieldStats:              &stInert,
+			})
+			if stInert.WireNoSend != 0 || len(chosenInert) != 2 {
+				t.Fatalf("%s: expected pre-exclusion inert, got WireNoSend=%d chosen=%d", tc.name, stInert.WireNoSend, len(chosenInert))
+			}
+		}
 	})
 
-	t.Run("end_to_end_hub_page_and_standing_entries_parity_with_unaligned_place", func(t *testing.T) {
+	t.Run("end_to_end_hub_page_and_standing_entries_parity_with_wire_audit", func(t *testing.T) {
 		ClearPagePoolCache()
 		mainCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
 		globalKey := entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true}
@@ -269,12 +305,14 @@ func TestStandingWireNoSendPreExcludedAndHubReincludedAndAudit(t *testing.T) {
 			t.Fatalf("HubPageWith standing IDs = %v, want [%s]", pageStandingIDs, keepEntry.ID)
 		}
 		if audit.NoSend != 1 || !slices.Contains(audit.NoSendIDs, noSendEntry.ID) {
-			t.Fatalf("WireAudit must still count pre-excluded NoSend entry: %+v", audit)
+			t.Fatalf("HubPageWith WireAudit must count pre-excluded NoSend entry: %+v", audit)
 		}
 
-		paramsNoAudit := params
-		paramsNoAudit.WireAudit = nil
-		standEntries, err := StandingEntriesWith(st, nil, nil, paramsNoAudit)
+		// StandingEntriesWith must also record pre-excluded NoSend entries in its non-nil WireAudit.
+		var standAudit WireApplicabilityAudit
+		paramsStand := params
+		paramsStand.WireAudit = &standAudit
+		standEntries, err := StandingEntriesWith(st, nil, nil, paramsStand)
 		if err != nil {
 			t.Fatalf("StandingEntriesWith error: %v", err)
 		}
@@ -285,7 +323,147 @@ func TestStandingWireNoSendPreExcludedAndHubReincludedAndAudit(t *testing.T) {
 		if !slices.Equal(standIDs, pageStandingIDs) {
 			t.Fatalf("StandingEntriesWith IDs = %v, want parity with HubPageWith %v", standIDs, pageStandingIDs)
 		}
+		if standAudit.NoSend != 1 || !slices.Contains(standAudit.NoSendIDs, noSendEntry.ID) || len(standAudit.NoSendReasons) == 0 {
+			t.Fatalf("StandingEntriesWith WireAudit missing pre-excluded NoSend: %+v", standAudit)
+		}
+
+		// When every candidate is pre-excluded (empty standingItems), StandingEntriesWith still populates WireAudit.
+		ClearPagePoolCache()
+		stOnly := &store.State{
+			Entries:    map[string]*entry.Entry{noSendEntry.ID: noSendEntry},
+			ActiveDays: []string{"2026-12-13", asOf},
+			Exits:      st.Exits,
+		}
+		srcOnly := synthAppClaimsSource(stOnly, known, corrLog, nil)
+		var emptyStandAudit WireApplicabilityAudit
+		paramsOnly := paramsStand
+		paramsOnly.ClaimsSource = srcOnly
+		paramsOnly.WireSource = srcOnly
+		paramsOnly.WireAudit = &emptyStandAudit
+		gotOnly, err := StandingEntriesWith(stOnly, nil, nil, paramsOnly)
+		if err != nil {
+			t.Fatalf("StandingEntriesWith(all NoSend) error: %v", err)
+		}
+		if len(gotOnly) != 0 || emptyStandAudit.NoSend != 1 || !slices.Contains(emptyStandAudit.NoSendIDs, noSendEntry.ID) {
+			t.Fatalf("all-NoSend StandingEntriesWith = (len=%d audit=%+v), want len=0 NoSend=1", len(gotOnly), emptyStandAudit)
+		}
 	})
+
+	t.Run("dead_backing_only_matches_export_no_backing_no_send_false", func(t *testing.T) {
+		ClearPagePoolCache()
+		mainCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
+		globalKey := entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true}
+
+		child := synthAppRuleEntry(t, "synth-child-live",
+			"Check cedar bench latch before closing greenhouse",
+			"", "", "2026-12-12", globalKey, mainCoord)
+		deadContainer := synthAppRuleEntry(t, "synth-dead-parent",
+			"Check cedar bench latch before closing greenhouse",
+			"", "", "2026-12-11", globalKey, mainCoord)
+		deadContainer.Status = entry.Retired
+		deadContainer.Members = []string{child.ID}
+
+		st := &store.State{
+			Entries:    map[string]*entry.Entry{child.ID: child, deadContainer.ID: deadContainer},
+			ActiveDays: []string{"2026-12-11", "2026-12-12", asOf},
+		}
+		corrLog := []settle.ApplicabilityLogEvent{
+			settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+				At:        "2026-12-12T10:00:00Z",
+				Type:      settle.ApplicabilityNotHere,
+				Group:     child.ID,
+				Dimension: settle.CorrectionDimensionActor,
+				Actor:     settle.ActorBackground,
+				By:        settle.ApplicabilityByUser,
+				Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-dead", Day: "2026-12-12", N: 1},
+			}),
+		}
+		extras := []Extra{{
+			LedgerItems: []entry.ResidentLedgerItem{{
+				ID:             "synth-ledger-dead-bk",
+				Kind:           entry.LedgerKindRule,
+				Scope:          "global",
+				Polarity:       "check",
+				Text:           "Verify cedar bench latch before closing greenhouse",
+				CompactText:    "Verify cedar bench latch before closing greenhouse",
+				Status:         entry.LedgerStatusHard,
+				Origin:         "user_authored",
+				ConfirmedBy:    "user",
+				HardReason:     "user_confirmed",
+				EvidenceCount:  1,
+				CoveredIDs:     []string{deadContainer.ID},
+				LastEvidenceAt: "2026-12-12",
+				UserEdited:     true,
+			}},
+		}}
+		src := synthAppClaimsSource(st, nil, corrLog, nil)
+		placeIdx := BuildWirePlaceIndex(nil, nil, nil, nil)
+		var ys StandingYieldStats
+		cands, _ := CompileResidentWithOptions(st, extras, ApplicabilityMaxResidentBytes, CompileOptions{
+			StandingProfile:         StandingProfileApplicability,
+			AsOfDay:                 asOf,
+			UnifiedLine:             true,
+			ClaimsSource:            src,
+			WireApplicabilityActive: true,
+			WireFoldOptions:         &WireFoldOptions{Now: asOf, Source: src, UnifiedLine: true, PlaceIndex: placeIdx},
+			YieldStats:              &ys,
+		})
+		foundLedger := false
+		for _, c := range cands {
+			if c.ID == "synth-ledger-dead-bk" {
+				foundLedger = true
+			}
+		}
+		if !foundLedger {
+			t.Fatalf("ledger rule whose raw CoveredIDs are all retired must not be pre-excluded (export returns NoBacking): cands=%+v", cands)
+		}
+	})
+}
+
+func TestStandingByteCapVsRecallRuneCapEndToEnd(t *testing.T) {
+	cjk2000 := strings.Repeat("确", 2000)
+
+	// Recall options enforce protocol 4,096 runes only (MaxUTF8Bytes=0).
+	recallOpts := recallUnifiedLineOptions("2026-12-14", nil)
+	if recallOpts.MaxBytes != MaxText || recallOpts.MaxUTF8Bytes != 0 {
+		t.Fatalf("recallUnifiedLineOptions = %+v, want MaxBytes=%d MaxUTF8Bytes=0", recallOpts, MaxText)
+	}
+	resRecall := exitline.FormatLine(exitline.Item{ID: "synth-rec", Body: cjk2000}, recallOpts)
+	if resRecall.Dropped || resRecall.Text != cjk2000 {
+		t.Fatalf("recall formatter dropped 2,000-rune CJK line: dropped=%v len=%d", resRecall.Dropped, len(resRecall.Text))
+	}
+
+	// Standing merge enforces both MaxText runes and MaxText UTF-8 bytes without dropping non-protected or non-confirmed protected lines.
+	cands := []Candidate{
+		{ID: "synth-st-reg", Bucket: BucketPrinciple, Text: cjk2000, Score: 10, Last: "2026-12-14"},
+		{ID: "synth-st-guard", Bucket: BucketGuardrail, GuardrailExempt: true, Text: GuardrailTag + "Keep kiln log", Score: 20, Last: "2026-12-14"},
+	}
+	itemsByKey := map[string]exitline.Item{
+		itemLaneKey("synth-st-reg", BucketPrinciple): {
+			ID:   "synth-st-reg",
+			Lane: BucketPrinciple,
+			Body: cjk2000,
+		},
+		itemLaneKey("synth-st-guard", BucketGuardrail): {
+			ID:                   "synth-st-guard",
+			Lane:                 BucketGuardrail,
+			Identity:             exitline.Identity{Tier: exitline.IdentityGuardrail, Status: exitline.StatusActive},
+			Prefix:               GuardrailTag + " ",
+			Body:                 "Keep kiln log",
+			Exception:            cjk2000,
+			IsSynthesizedCarrier: true,
+			ProtectedCore:        true,
+		},
+	}
+	out := mergeUnifiedCandidates(cands, itemsByKey, CompileOptions{UnifiedLine: true}, "2026-12-14", func(entry.ExitTraceItem) {})
+	if len(out) != 2 {
+		t.Fatalf("standing merge dropped byte-only overflow candidates: got %d, want 2", len(out))
+	}
+	for _, c := range out {
+		if len(c.Text) > MaxText || !utf8.ValidString(c.Text) {
+			t.Fatalf("standing candidate %s exceeded %d UTF-8 bytes or split rune: len=%d valid=%v", c.ID, MaxText, len(c.Text), utf8.ValidString(c.Text))
+		}
+	}
 }
 
 func TestApplicabilityTailPackingSkipsOversizedAndCapsConsecutiveSkips(t *testing.T) {

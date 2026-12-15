@@ -485,6 +485,16 @@ func runExitAuditWithLoadedState(o exitAuditOpts, st *store.State, dir string, u
 		Actor:            settle.ActorMain,
 		Now:              today,
 	}
+	var wirePlaces *wirePlacesSidecar
+	var wirePlacesStatus string
+	var wirePlacesErr error
+	if wireHubActive {
+		auditRefTime := time.Now().UTC()
+		if parsedDay, perr := time.Parse("2006-01-02", today); perr == nil {
+			auditRefTime = parsedDay.Add(24 * time.Hour)
+		}
+		wirePlaces, wirePlacesStatus, wirePlacesErr = loadWirePlacesSidecarStatusAt(dir, auditRefTime)
+	}
 	var personAudit people.ClaimsFilterAudit
 	var extras []memsrc.Extra
 	var cands []memsrc.Candidate
@@ -501,6 +511,10 @@ func runExitAuditWithLoadedState(o exitAuditOpts, st *store.State, dir string, u
 		compileOpts := newResidentCompileOptions(today, mode, claimsIn)
 		compileOpts.UnifiedLine = true
 		compileOpts.WireApplicabilityActive = wireHubActive
+		if wireHubActive {
+			wirePlaceIdx := buildOfflineWirePlaceIndex(st, nil, wirePlaces)
+			compileOpts.WireFoldOptions = buildResidentWireFoldOptions(st, today, true, memsrc.HubSupportsWireReincluded(wireHubCaps), "", claimsIn, wirePlaceIdx, nil, "")
+		}
 		compileOpts.NonMainEntityRecallVerified = o.NonMainRecallVerified
 		compileOpts.YieldStats = &ys
 		compileOpts.UnifiedLineAudit = &lineAudit
@@ -510,6 +524,9 @@ func runExitAuditWithLoadedState(o exitAuditOpts, st *store.State, dir string, u
 			HubReincluded: memsrc.HubSupportsWireReincluded(wireHubCaps),
 		}
 		if wireHubActive {
+			// Render from the main-conversation perspective; explicit WireFoldOptions
+			// above still pre-excludes Hub-level wire NoSend candidates so budget and
+			// YieldStats.WireNoSend stay aligned with HubPageWith.
 			uOpts.Session = &facts
 		}
 		compileOpts.UnifiedLineOptions = &uOpts
@@ -537,16 +554,6 @@ func runExitAuditWithLoadedState(o exitAuditOpts, st *store.State, dir string, u
 	wireRoom := room
 	if isApp {
 		wireRoom = memsrc.ApplicabilityMaxResidentBytes
-	}
-	var wirePlaces *wirePlacesSidecar
-	var wirePlacesStatus string
-	var wirePlacesErr error
-	if wireHubActive {
-		auditRefTime := time.Now().UTC()
-		if parsedDay, perr := time.Parse("2006-01-02", today); perr == nil {
-			auditRefTime = parsedDay.Add(24 * time.Hour)
-		}
-		wirePlaces, wirePlacesStatus, wirePlacesErr = loadWirePlacesSidecarStatusAt(dir, auditRefTime)
 	}
 	wireAssumptions, wireAudit := exitAuditWireApplicabilityWithOptions(st, extras, today, wireRoom, mode, isApp, o.NonMainRecallVerified, claimsIn, wireHubCaps, wirePlaces, carrierAliases)
 	if wireAssumptions != nil && wireHubActive {

@@ -753,26 +753,18 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 
 	checkWireNoSend := false
 	var wireOpts WireFoldOptions
-	if opts.WireApplicabilityActive && (opts.UnifiedLineOptions == nil || opts.UnifiedLineOptions.Session == nil) {
-		if opts.WireFoldOptions != nil {
-			wireOpts = *opts.WireFoldOptions
-			if wireOpts.Now == "" {
-				wireOpts.Now = asOfDay
-			}
-			src := wireOpts.Source
-			if src == nil {
-				src = opts.ClaimsSource
-			}
-			sameSrc := wireOpts.Source == nil || opts.ClaimsSource == nil || wireOpts.Source == opts.ClaimsSource
-			if wireOpts.Reader == nil && sameSrc && (src == nil || (src.Active() && src.CorrectionsLoaded)) {
-				wireOpts.Source = src
-				checkWireNoSend = true
-			}
-		} else if opts.ClaimsSource == nil {
-			wireOpts = WireFoldOptions{
-				Now:         asOfDay,
-				UnifiedLine: opts.UnifiedLine,
-			}
+	if opts.WireApplicabilityActive && opts.WireFoldOptions != nil {
+		wireOpts = *opts.WireFoldOptions
+		if wireOpts.Now == "" {
+			wireOpts.Now = asOfDay
+		}
+		src := wireOpts.Source
+		if src == nil {
+			src = opts.ClaimsSource
+		}
+		sameSrc := wireOpts.Source == nil || (opts.ClaimsSource != nil && wireOpts.Source == opts.ClaimsSource)
+		if wireOpts.Reader == nil && sameSrc && src != nil && src.Active() && src.CorrectionsLoaded {
+			wireOpts.Source = src
 			checkWireNoSend = true
 		}
 	}
@@ -829,36 +821,55 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 
 		// Pre-exclude entries that wire applicability will omit (NoSend) so they
 		// never consume standing budget before export drops them. Reuse the same
-		// wire-folding helpers as export so the decision stays single-sourced.
+		// live-backing resolution and folding entrypoints as evalWirePoolItemCore.
 		if checkWireNoSend && readingMayBeWireNoSend(c.ApplicabilityReading, c.ApplicabilityCorrections) {
-			var backing []*entry.Entry
-			if wireOpts.PlaceIndex != nil && opts.wireBackingFn != nil && readingMayNeedWireAlignBacking(c.ApplicabilityReading, c.ApplicabilityCorrections) {
-				backing = opts.wireBackingFn(c)
-			}
 			wireID := strings.TrimSpace(c.ID)
 			if wireID == "" {
 				wireID = strings.TrimSpace(c.ApplicabilityReading.ID)
 			}
+			var itemAudit WireApplicabilityAudit
+			var auditPtr *WireApplicabilityAudit
+			if opts.wirePreExcludeAudit != nil {
+				auditPtr = &itemAudit
+			}
 			var wRes WireFoldResult
-			if hasFold && !wireOpts.HubReincluded {
+			evaluatedWire := false
+			if opts.wireBackingFn != nil {
+				liveBacking := opts.wireBackingFn(c)
+				if len(liveBacking) > 0 {
+					wRes = FoldEntriesForWire(wireID, liveBacking, wireOpts, auditPtr)
+					evaluatedWire = true
+				}
+			} else if hasFold && !wireOpts.HubReincluded {
 				exclDropUserGrade := false
 				if !folded.NoSend && len(folded.Violations) == 0 && slices.Contains(folded.Inexact, settle.FoldInexactExclusionDrop) {
 					exclDropUserGrade = droppedPlaceExclusionIsUserGrade(*c.ApplicabilityReading, c.ApplicabilityCorrections, wireOpts, folded)
 				}
-				wRes = finalizeFoldedWireWithContext(wireID, *c.ApplicabilityReading, c.ApplicabilityCorrections, folded, backing, exclDropUserGrade, wireOpts, nil)
+				if auditPtr != nil {
+					auditPtr.Evaluated++
+				}
+				wRes = finalizeFoldedWireWithContext(wireID, *c.ApplicabilityReading, c.ApplicabilityCorrections, folded, nil, exclDropUserGrade, wireOpts, auditPtr)
+				evaluatedWire = true
 			} else {
-				wRes = foldReadingForWire(wireID, *c.ApplicabilityReading, c.ApplicabilityCorrections, backing, wireOpts, nil, false)
+				wRes = foldReadingForWire(wireID, *c.ApplicabilityReading, c.ApplicabilityCorrections, nil, wireOpts, auditPtr, false)
+				evaluatedWire = true
 			}
-			if wRes.NoSend {
+			if evaluatedWire && wRes.NoSend {
+				alreadyBlocked := c.ID != "" && blockedWireNoSend[c.ID]
 				if c.ID != "" {
 					blockedWireNoSend[c.ID] = true
 				}
-				if opts.YieldStats != nil {
-					opts.YieldStats.WireNoSend++
+				if !alreadyBlocked {
+					if opts.YieldStats != nil {
+						opts.YieldStats.WireNoSend++
+					}
+					if auditPtr != nil {
+						opts.wirePreExcludeAudit.Merge(auditPtr)
+					}
 				}
 				continue
 			}
-			if c.ID != "" && !wireOpts.HubReincluded {
+			if evaluatedWire && c.ID != "" && !wireOpts.HubReincluded {
 				cachedFolds[itemLaneKey(c.ID, c.Bucket)] = wRes.Raw
 			}
 		}
@@ -1546,29 +1557,6 @@ func readingMayBeWireNoSend(r *settle.ClaimsReading, corrs []settle.ClaimsCorrec
 			return true
 		}
 		if gr.App.Time.Value == settle.TriLimited {
-			return true
-		}
-	}
-	return false
-}
-
-// readingMayNeedWireAlignBacking reports whether wire place-node alignment can
-// depend on backing evidence (resolveProjectFromEvidence) to decide NoSend.
-func readingMayNeedWireAlignBacking(r *settle.ClaimsReading, corrs []settle.ClaimsCorrection) bool {
-	if r == nil {
-		return false
-	}
-	if len(corrs) > 0 {
-		return true
-	}
-	for _, gr := range r.Groups {
-		if !claimGroupIsLive(gr) {
-			continue
-		}
-		if gr.App.Place.ExcludeAll || len(gr.App.Place.NotApplicableAt) > 0 || len(gr.App.Place.WidenedTo) > 0 {
-			return true
-		}
-		if gr.App.Place.Value == settle.TriLimited && claimGroupIsSeedOnly(gr.Group) {
 			return true
 		}
 	}

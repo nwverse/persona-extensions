@@ -164,8 +164,15 @@ func exitsCmd(args []string) error {
 		compileOpts := newResidentCompileOptions(today, listMode, claimsIn)
 		var yieldStats memsrc.StandingYieldStats
 		if isApp {
+			refTime := time.Now().UTC()
+			if parsedDay, perr := time.Parse("2006-01-02", today); perr == nil {
+				refTime = parsedDay.Add(24 * time.Hour)
+			}
+			wirePlaces, _, _ := loadWirePlacesSidecarStatusAt(stateDir, refTime)
+			placeIdx := buildOfflineWirePlaceIndex(st, ps, wirePlaces)
 			compileOpts.UnifiedLine = true
 			compileOpts.WireApplicabilityActive = true
+			compileOpts.WireFoldOptions = buildResidentWireFoldOptions(st, today, true, true, "", claimsIn, placeIdx, nil, "")
 			compileOpts.NonMainEntityRecallVerified = *nonMainVerified
 			compileOpts.YieldStats = &yieldStats
 		}
@@ -186,9 +193,15 @@ func exitsCmd(args []string) error {
 		}
 		wireBytes := memsrc.StandingWireBytes(cands)
 		if isApp {
-			fmt.Printf("standing (%s): %d lines, %d/%d bytes (yielded: primarily_elsewhere=%d no_evidence_here=%d evidence_here=%d)\n",
-				listName, len(cands), wireBytes, listRoom,
-				yieldStats.PrimarilyElsewhere, yieldStats.NoEvidenceHere, yieldStats.EvidenceHere)
+			if yieldStats.WireNoSend > 0 {
+				fmt.Printf("standing (%s): %d lines, %d/%d bytes (yielded: primarily_elsewhere=%d no_evidence_here=%d evidence_here=%d wire_no_send=%d)\n",
+					listName, len(cands), wireBytes, listRoom,
+					yieldStats.PrimarilyElsewhere, yieldStats.NoEvidenceHere, yieldStats.EvidenceHere, yieldStats.WireNoSend)
+			} else {
+				fmt.Printf("standing (%s): %d lines, %d/%d bytes (yielded: primarily_elsewhere=%d no_evidence_here=%d evidence_here=%d)\n",
+					listName, len(cands), wireBytes, listRoom,
+					yieldStats.PrimarilyElsewhere, yieldStats.NoEvidenceHere, yieldStats.EvidenceHere)
+			}
 		} else {
 			fmt.Printf("standing (%s): %d lines, %d/%d bytes\n", listName, len(cands), wireBytes, listRoom)
 		}
@@ -1485,8 +1498,10 @@ func renderV05AcceptanceWithClaims(st *store.State, ov *overview.State, ls *ledg
 	}
 	compileOpts := newResidentCompileOptions(today, allocMode, claimsIn)
 	if isApp {
+		placeIdx := buildOfflineWirePlaceIndex(st, nil, nil)
 		compileOpts.UnifiedLine = true
 		compileOpts.WireApplicabilityActive = true
+		compileOpts.WireFoldOptions = buildResidentWireFoldOptions(st, today, true, true, "", claimsIn, placeIdx, nil, "")
 	}
 	cands, traces := memsrc.CompileResidentWithOptions(st, traceExtras, residentBytes, compileOpts)
 	topExcl := memsrc.TopExcludedTraces(traces, 20)

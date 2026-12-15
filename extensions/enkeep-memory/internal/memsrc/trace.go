@@ -531,6 +531,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		YieldStats:                  opts.YieldStats,
 		classifyCache:               &classifyCache,
 		wireBackingFn:               opts.wireBackingFn,
+		wirePreExcludeAudit:         opts.wirePreExcludeAudit,
 	}
 	if effOpts.AllocMode == "" {
 		effOpts.AllocMode = views.allocMode
@@ -555,19 +556,35 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			wo.Source = effSrc
 		}
 		effOpts.WireFoldOptions = &wo
-		if wo.PlaceIndex != nil && effOpts.wireBackingFn == nil {
+		if effOpts.wireBackingFn == nil {
 			effOpts.wireBackingFn = func(c Candidate) []*entry.Entry {
 				if !c.L1 && !c.FromLedger {
-					if e := lookup(c.ID); e != nil {
+					e := lookup(c.ID)
+					if e != nil && e.Live() {
 						return []*entry.Entry{e}
 					}
 					return nil
 				}
-				ids := c.ReadingIDs
-				if len(ids) == 0 {
-					ids = mergeUniqueStrings(c.CoveredIDs, c.EvidenceIDs)
+				var ids []string
+				if c.wireBackingSet {
+					ids = c.wireBackingIDs
+				} else {
+					ids = c.ReadingIDs
+					if len(ids) == 0 {
+						ids = mergeUniqueStrings(c.CoveredIDs, c.EvidenceIDs)
+					}
 				}
-				return backingEntriesOfWithLookup(st, ids, lookup)
+				if len(ids) == 0 {
+					return nil
+				}
+				resolved := backingEntriesOfWithLookup(st, ids, lookup)
+				live := resolved[:0]
+				for _, e := range resolved {
+					if e != nil && e.Live() {
+						live = append(live, e)
+					}
+				}
+				return live
 			}
 		}
 	}
@@ -579,6 +596,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		if !isAppProfile {
 			prelimUnifiedOpts = effectiveUnifiedLineOptions(effOpts, asOfDay)
 			prelimUnifiedOpts.MaxBytes = 0
+			prelimUnifiedOpts.MaxUTF8Bytes = 0
 			prelimUnifiedOpts.KeepHidden = true
 		}
 	}
@@ -800,6 +818,8 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			Last:               lastDay,
 			CoveredIDs:         expandedCov,
 			ReadingIDs:         readingIDs,
+			wireBackingIDs:     r.CoveredIDs,
+			wireBackingSet:     true,
 			ViolationCount:     r.ViolationCount,
 			RecentViol14d:      r.RecentViol14d,
 			GuardrailExempt:    r.GuardrailExempt || bucket == BucketGuardrail,
@@ -1019,6 +1039,8 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 					Days:            max(1, len(cl.EvidenceIDs)),
 					Last:            lastDay,
 					ReadingIDs:      claimReadingIDs,
+					wireBackingIDs:  cl.EvidenceIDs,
+					wireBackingSet:  true,
 					CoveredIDs:      claimEvIDs,
 					EvidenceIDs:     claimEvIDs,
 					LedgerRef:       claimLedgerRef,
@@ -1101,6 +1123,8 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 					Days:           max(1, len(cl.EvidenceIDs)),
 					Last:           lastDay,
 					ReadingIDs:     claimReadingIDs,
+					wireBackingIDs: cl.EvidenceIDs,
+					wireBackingSet: true,
 					CoveredIDs:     claimEvIDs,
 					EvidenceIDs:    claimEvIDs,
 					LedgerRef:      claimLedgerRef,
@@ -1156,23 +1180,25 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				}
 				inCands[id] = true
 				l1Cands = append(l1Cands, Candidate{
-					ID:            id,
-					Text:          line,
-					Kind:          entry.KindUnderstanding,
-					Bucket:        BucketProfile,
-					Facet:         string(entry.Persona),
-					L1:            true,
-					UserOwned:     cl.SourceKind == "user_edited" || cl.SourceKind == "self_statement",
-					SeedConfirmed: cl.SourceKind == "seed_confirmed",
-					Score:         135 - identityUsedCount,
-					Days:          max(1, len(cl.EvidenceIDs)),
-					Last:          lastDay,
-					ReadingIDs:    claimReadingIDs,
-					CoveredIDs:    claimEvIDs,
-					EvidenceIDs:   claimEvIDs,
-					LedgerRef:     claimLedgerRef,
-					Subjects:      slices.Clone(cl.Subjects),
-					TraceKind:     TraceKindPortraitClaim,
+					ID:             id,
+					Text:           line,
+					Kind:           entry.KindUnderstanding,
+					Bucket:         BucketProfile,
+					Facet:          string(entry.Persona),
+					L1:             true,
+					UserOwned:      cl.SourceKind == "user_edited" || cl.SourceKind == "self_statement",
+					SeedConfirmed:  cl.SourceKind == "seed_confirmed",
+					Score:          135 - identityUsedCount,
+					Days:           max(1, len(cl.EvidenceIDs)),
+					Last:           lastDay,
+					ReadingIDs:     claimReadingIDs,
+					wireBackingIDs: cl.EvidenceIDs,
+					wireBackingSet: true,
+					CoveredIDs:     claimEvIDs,
+					EvidenceIDs:    claimEvIDs,
+					LedgerRef:      claimLedgerRef,
+					Subjects:       slices.Clone(cl.Subjects),
+					TraceKind:      TraceKindPortraitClaim,
 				})
 			case entry.PortraitDimCommunicationCognition:
 				var line string
@@ -1216,23 +1242,25 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				}
 				inCands[id] = true
 				l1Cands = append(l1Cands, Candidate{
-					ID:            id,
-					Text:          line,
-					Kind:          entry.KindUnderstanding,
-					Bucket:        BucketProfile,
-					Facet:         string(entry.Persona),
-					L1:            true,
-					UserOwned:     cl.SourceKind == "user_edited" || cl.SourceKind == "self_statement",
-					SeedConfirmed: cl.SourceKind == "seed_confirmed",
-					Score:         125 - commUsedCount,
-					Days:          max(1, len(cl.EvidenceIDs)),
-					Last:          lastDay,
-					ReadingIDs:    claimReadingIDs,
-					CoveredIDs:    claimEvIDs,
-					EvidenceIDs:   claimEvIDs,
-					LedgerRef:     claimLedgerRef,
-					Subjects:      slices.Clone(cl.Subjects),
-					TraceKind:     TraceKindPortraitClaim,
+					ID:             id,
+					Text:           line,
+					Kind:           entry.KindUnderstanding,
+					Bucket:         BucketProfile,
+					Facet:          string(entry.Persona),
+					L1:             true,
+					UserOwned:      cl.SourceKind == "user_edited" || cl.SourceKind == "self_statement",
+					SeedConfirmed:  cl.SourceKind == "seed_confirmed",
+					Score:          125 - commUsedCount,
+					Days:           max(1, len(cl.EvidenceIDs)),
+					Last:           lastDay,
+					ReadingIDs:     claimReadingIDs,
+					wireBackingIDs: cl.EvidenceIDs,
+					wireBackingSet: true,
+					CoveredIDs:     claimEvIDs,
+					EvidenceIDs:    claimEvIDs,
+					LedgerRef:      claimLedgerRef,
+					Subjects:       slices.Clone(cl.Subjects),
+					TraceKind:      TraceKindPortraitClaim,
 				})
 			default:
 				// values_beliefs, thinking_decision, non_work_interests stay in on-demand recall (portrait:<dim>).
@@ -1378,6 +1406,8 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			Last:            x.Last,
 			Polarity:        x.Polarity,
 			ReadingIDs:      readingIDs,
+			wireBackingIDs:  x.Evidence,
+			wireBackingSet:  true,
 			Dimension:       x.Dimension,
 			Group:           x.Group,
 			CoveredIDs:      covIDs,

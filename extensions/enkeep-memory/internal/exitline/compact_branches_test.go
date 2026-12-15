@@ -310,8 +310,8 @@ func TestProtectedCarrierMemberSituationsBenignSoftCapAndCuePrecision(t *testing
 	if !strings.Contains(softCapRes.Text, mustKeepClause) {
 		t.Fatalf("protected soft-cap dropped mustKeep clause %q: %q", mustKeepClause, softCapRes.Text)
 	}
-	if !strings.Contains(softCapRes.Text, "(11 situations total)") {
-		t.Fatalf("non-prohibitive protected over-cap list should emit counted summary suffix: %q", softCapRes.Text)
+	if !strings.Contains(softCapRes.Text, "(11 situations total; see recall)") {
+		t.Fatalf("non-prohibitive protected over-cap list should emit counted summary suffix with recall pointer: %q", softCapRes.Text)
 	}
 	if strings.Contains(softCapRes.Text, "stage 09") {
 		t.Fatalf("non-prohibitive protected over-cap list leaked trailing benign stage: %q", softCapRes.Text)
@@ -334,8 +334,8 @@ func TestProtectedCarrierMemberSituationsBenignSoftCapAndCuePrecision(t *testing
 	if !strings.Contains(prohibLongRes.Text, mustKeepClause) {
 		t.Fatalf("prohibitive bounded line dropped mustKeep clause %q: %q", mustKeepClause, prohibLongRes.Text)
 	}
-	if !strings.Contains(prohibLongRes.Text, "(11 situations total)") {
-		t.Fatalf("prohibitive over-cap line should emit counted summary suffix: %q", prohibLongRes.Text)
+	if !strings.Contains(prohibLongRes.Text, "(11 situations total; see recall)") {
+		t.Fatalf("prohibitive over-cap line should emit counted summary suffix with recall pointer: %q", prohibLongRes.Text)
 	}
 	if strings.Contains(prohibLongRes.Text, "stage 09") {
 		t.Fatalf("prohibitive over-cap line leaked trailing benign stage: %q", prohibLongRes.Text)

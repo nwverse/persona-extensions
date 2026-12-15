@@ -52,19 +52,26 @@ func mapUnifiedDropReason(reason string) string {
 	}
 }
 
-// effectiveUnifiedLineOptions resolves exitline.Options from CompileOptions.
-// When MaxBytes is unset (0), MaxText is used so condition clauses and
-// exceptions are never clipped by legacy 240-360 byte caps.
+// effectiveUnifiedLineOptions resolves exitline.Options for standing compilation.
+// When MaxBytes is unset (0), MaxText (runes) is used; when MaxUTF8Bytes is
+// unset (0) and the caller did not set a tighter rune cap, MaxText (UTF-8
+// bytes) is also enforced so standing lines stay bounded in wire bytes without
+// dropping multi-byte lines that fit within the protocol rune cap.
 func effectiveUnifiedLineOptions(opts CompileOptions, asOfDay string) exitline.Options {
 	var out exitline.Options
+	callerMaxRunes := 0
 	if opts.UnifiedLineOptions != nil {
 		out = *opts.UnifiedLineOptions
+		callerMaxRunes = out.MaxBytes
 	}
 	if out.Now == "" {
 		out.Now = asOfDay
 	}
 	if out.MaxBytes <= 0 {
 		out.MaxBytes = MaxText
+	}
+	if out.MaxUTF8Bytes <= 0 && (callerMaxRunes <= 0 || callerMaxRunes >= MaxText) {
+		out.MaxUTF8Bytes = MaxText
 	}
 	return out
 }
@@ -857,12 +864,13 @@ func logHardLineProtectedTrimmed(res exitline.LineResult) {
 	if !res.HardLineProtectedTrimmed || strings.TrimSpace(res.ID) == "" {
 		return
 	}
+	isHard := res.Identity.Tier == exitline.IdentityHard
 	log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
 		Layer:      "memsrc",
 		ID:         res.ID,
 		Op:         "hard_line_protected_trimmed",
-		HardBefore: true,
-		HardAfter:  true,
+		HardBefore: isHard,
+		HardAfter:  isHard,
 		Reason:     "protected_clauses_exceed_4096",
 	}))
 }
