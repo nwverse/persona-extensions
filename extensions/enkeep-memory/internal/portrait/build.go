@@ -1274,6 +1274,11 @@ func claimFromLedgerItemWithOrigin(st *store.State, lr entry.ResidentLedgerItem,
 	if lr.Status == entry.LedgerStatusDemoted || lr.Status == entry.LedgerStatusRetired {
 		return PortraitClaim{}, 0, 0, false
 	}
+	// Tier 1 recall-only proposed rules stay in memory.entries on-demand recall
+	// and never sync into portrait.json unless they qualify for the Band 0 hot slot.
+	if lr.Status == entry.LedgerStatusProposed && lr.VisibilityTier == 1 && !lr.HotSlotEligible {
+		return PortraitClaim{}, 0, 0, false
+	}
 	text := cleanLine(lr.EffectiveText())
 	if text == "" {
 		return PortraitClaim{}, 0, 0, false

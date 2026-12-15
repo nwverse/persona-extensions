@@ -441,11 +441,24 @@ func TestStandingAutoPromoteSwitch(t *testing.T) {
 	if shadow.HotSlotEligible(shadow.Rules["lr-hot"], nil, "2026-10-23", pol) {
 		t.Fatal("shadow: a new rule entered the Band 0 hot slot")
 	}
-	for _, it := range shadow.ExportResidentWithPolicy(nil, "2026-10-23", pol) {
+	for _, it := range shadow.ExportStandingAsOf(nil, "2026-10-23", pol) {
 		if it.ID == "lr-prop-a" || it.ID == "lr-hot" {
-			t.Fatalf("shadow: %s exported as resident", it.ID)
+			t.Fatalf("shadow: %s exported as permanent standing", it.ID)
 		}
 	}
+	for _, it := range shadow.ExportResidentWithPolicy(nil, "2026-10-23", pol) {
+		if (it.ID == "lr-prop-a" || it.ID == "lr-hot") && (it.HotSlotEligible || !it.StandingDisqualified) {
+			t.Fatalf("shadow: %s leaked into standing/hot-slot: %+v", it.ID, it)
+		}
+	}
+	t.Run("shadow_tier1_disabled", func(t *testing.T) {
+		t.Setenv(ledger.RecallTier1Env, "0")
+		for _, it := range shadow.ExportResidentWithPolicy(nil, "2026-10-23", pol) {
+			if it.ID == "lr-prop-a" || it.ID == "lr-hot" {
+				t.Fatalf("shadow with Tier 1 disabled: %s exported as resident", it.ID)
+			}
+		}
+	})
 	if len(m.StandingCandidates) != 1 || len(m.HardCandidates) != 1 || len(m.HotSlotCandidates) != 1 {
 		t.Fatalf("shadow manifest standing=%d hard=%d hot=%d", len(m.StandingCandidates), len(m.HardCandidates), len(m.HotSlotCandidates))
 	}

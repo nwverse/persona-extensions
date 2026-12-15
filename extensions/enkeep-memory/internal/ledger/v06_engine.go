@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -56,32 +57,45 @@ func DefaultPolicy() Policy {
 	}
 }
 
-// Recall visibility rollout switches. Both names are accepted; the explicit
-// recall-eligibility name is read last so it can force a rollback in an emergency.
-// The zero/unset value is off, preserving the legacy export byte-for-byte.
+// Recall visibility rollout switches. Tier 1 on-demand recall is enabled by
+// default; setting either variable to "0", "false", "off", "no", or "disabled"
+// rolls back to legacy Tier 2/3-only exports without rebuilding. Disable always
+// takes precedence when both variables are set.
 const (
 	RecallTier1Env    = "ENKEEP_LEDGER_RECALL_TIER1"
 	RecallEligibleEnv = "ENKEEP_LEDGER_RECALL_ELIGIBLE"
 )
 
+var recallTier1UnknownWarned sync.Map
+
 // RecallTier1Enabled reports whether qualified non-standing rules may enter the
-// on-demand recall pool. It is read per export and per ranking call so tests and
-// a supervised process can toggle it without rebuilding.
+// on-demand recall pool. It defaults to true, treats any disable value on either
+// rollout switch as rollback-wins, warns once per unrecognized non-empty value,
+// and is read per export and per ranking call so tests and supervised processes
+// can toggle it without rebuilding.
 func RecallTier1Enabled() bool {
-	enabled := false
+	disabled := false
 	for _, name := range []string{RecallTier1Env, RecallEligibleEnv} {
 		raw, present := os.LookupEnv(name)
 		if !present {
 			continue
 		}
-		switch strings.ToLower(strings.TrimSpace(raw)) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		switch strings.ToLower(trimmed) {
 		case "1", "true", "on", "yes", "enabled":
-			enabled = true
 		case "0", "false", "off", "no", "disabled":
-			enabled = false
+			disabled = true
+		default:
+			key := name + "=" + trimmed
+			if _, seen := recallTier1UnknownWarned.LoadOrStore(key, true); !seen {
+				log.Printf("enkeep-memory: unrecognized %s value %q (expected 0/false/off or 1/true/on); keeping default", name, trimmed)
+			}
 		}
 	}
-	return enabled
+	return !disabled
 }
 
 // RuleVisibilityTier is the single four-level visibility classification for a
@@ -726,9 +740,16 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 		r.HydratedSceneTypes = mergeSortedUnique(r.HydratedSceneTypes, sceneSet)
 	}
 
-	// Preserve deterministic permission polarity if unset on rule.
-	if r.PermissionPolarity == "" {
-		if pol := entry.ClassifyEntryPermissionPolarity(e, ""); pol != "" {
+	// Fail-closed permission polarity union: any grant_or_relax cue on the rule
+	// itself or on the backing entry locks the rule to grant_or_relax regardless
+	// of rollout switch state. Only when neither grants permission do we fill an
+	// empty polarity from the rule's own wording first, then the backing entry.
+	if ruleOwnHasGrantPolarity(r) || backingEntryHasGrantPolarity(e) {
+		r.PermissionPolarity = PermissionGrantOrRelax
+	} else if strings.TrimSpace(r.PermissionPolarity) == "" {
+		if rulePol := classifyRuleOwnNonGrantPolarity(r); rulePol != "" {
+			r.PermissionPolarity = rulePol
+		} else if pol := entry.ClassifyEntryPermissionPolarity(e, ""); pol != "" {
 			r.PermissionPolarity = pol
 		}
 	}
@@ -913,8 +934,9 @@ func hydrateRuleWithIndex(r *LedgerRule, st *store.State, idx *backingEntryIndex
 	if r == nil || st == nil {
 		return false
 	}
-	roots := backingEntriesForRuleWithIndex(r, st, idx)
 	changed := false
+	prevPol := r.PermissionPolarity
+	roots := backingEntriesForRuleWithIndex(r, st, idx)
 	var allExpanded []*entry.Entry
 	var classRoots []*entry.Entry
 	workspaces := map[string]bool{}
@@ -967,14 +989,18 @@ func hydrateRuleWithIndex(r *LedgerRule, st *store.State, idx *backingEntryIndex
 		r.HydratedSceneTypes = addSortedUnique(r.HydratedSceneTypes, entry.SceneMultiWorkspace)
 		changed = true
 	}
-	// Fill a missing polarity once from the rule's own wording when the recall
-	// rollout is active. Grant wording stays fail-closed; unknown wording remains
-	// empty and continues to be blocked by the existing standing/hot gates.
-	if RecallTier1Enabled() && strings.TrimSpace(r.PermissionPolarity) == "" {
-		if pol := EffectivePermissionPolarity(r); pol != "" {
+	// Enforce fail-closed grant union even when roots is empty or when a weaker
+	// polarity was already stored; backfill empty polarity from the rule's own
+	// wording when Tier 1 recall is active.
+	if ruleOwnHasGrantPolarity(r) || anyBackingEntryHasGrantPolarity(roots) {
+		r.PermissionPolarity = PermissionGrantOrRelax
+	} else if RecallTier1Enabled() && strings.TrimSpace(r.PermissionPolarity) == "" {
+		if pol := classifyRuleOwnNonGrantPolarity(r); pol != "" {
 			r.PermissionPolarity = pol
-			changed = true
 		}
+	}
+	if r.PermissionPolarity != prevPol {
+		changed = true
 	}
 	return changed
 }
@@ -1012,27 +1038,91 @@ func IsUserOrSeedConfirmed(r *LedgerRule) bool {
 }
 
 // EffectivePermissionPolarity returns r's permission polarity, classifying deterministically when unset.
+// Any grant_or_relax cue across Text, CompactText, Exception, or Situation locks to PermissionGrantOrRelax.
 // Pure non-grant anti-misread guardrails default to PermissionNeutral; unknown rules remain "" (blocked).
 func EffectivePermissionPolarity(r *LedgerRule) string {
-	return effectivePermissionPolarityWith(r, nil)
+	return effectivePermissionPolarityWith(r, nil, nil)
 }
 
-func effectivePermissionPolarityWith(r *LedgerRule, batch *exportBatchCtx) string {
+func ruleOwnHasGrantPolarity(r *LedgerRule) bool {
+	if r == nil {
+		return false
+	}
+	if NormalizePermissionPolarity(r.PermissionPolarity) == PermissionGrantOrRelax {
+		return true
+	}
+	for _, field := range []string{r.Text, r.CompactText, r.Exception, r.Situation} {
+		if strings.TrimSpace(field) != "" && entry.ClassifyPermissionPolarity(field, "") == PermissionGrantOrRelax {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyRuleOwnNonGrantPolarity(r *LedgerRule) string {
 	if r == nil {
 		return ""
 	}
-	canCache := batch != nil && !batch.idxOnly
+	if det := entry.ClassifyPermissionPolarity(r.Text, r.PermissionPolarity); det != "" {
+		return det
+	}
+	if strings.TrimSpace(r.CompactText) != "" {
+		if det := entry.ClassifyPermissionPolarity(r.CompactText, ""); det != "" {
+			return det
+		}
+	}
+	if r.Kind == KindGuardrail || r.GuardrailExempt {
+		return PermissionNeutral
+	}
+	return ""
+}
+
+func backingEntryHasGrantPolarity(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	if entry.ClassifyEntryPermissionPolarity(e, "") == PermissionGrantOrRelax {
+		return true
+	}
+	for _, field := range []string{e.Exception, e.Situation, e.Impact.Action} {
+		if strings.TrimSpace(field) != "" && entry.ClassifyPermissionPolarity(field, "") == PermissionGrantOrRelax {
+			return true
+		}
+	}
+	for _, sit := range e.Situations {
+		if strings.TrimSpace(sit) != "" && entry.ClassifyPermissionPolarity(sit, "") == PermissionGrantOrRelax {
+			return true
+		}
+	}
+	return false
+}
+
+func anyBackingEntryHasGrantPolarity(backing []*entry.Entry) bool {
+	for _, e := range backing {
+		if backingEntryHasGrantPolarity(e) {
+			return true
+		}
+	}
+	return false
+}
+
+func effectivePermissionPolarityWith(r *LedgerRule, st *store.State, batch *exportBatchCtx) string {
+	if r == nil {
+		return ""
+	}
+	canCache := batch != nil && !batch.idxOnly && batch.st == st
 	if canCache && batch.permPolByRule != nil {
 		if cached, ok := batch.permPolByRule[r]; ok {
 			return cached
 		}
 	}
-	// Deterministic grant_or_relax always overrides weaker stored polarity for safety.
+	// Fail-closed grant union across all rule text fields and all backing entries
+	// always overrides weaker stored polarity or guardrail defaults.
 	var res string
-	if det := entry.ClassifyPermissionPolarity(r.Text, r.PermissionPolarity); det != "" {
-		res = det
-	} else if r.Kind == KindGuardrail || r.GuardrailExempt {
-		res = PermissionNeutral
+	if ruleOwnHasGrantPolarity(r) || (st != nil && anyBackingEntryHasGrantPolarity(batch.backingEntries(r, st))) {
+		res = PermissionGrantOrRelax
+	} else {
+		res = classifyRuleOwnNonGrantPolarity(r)
 	}
 	if canCache {
 		if batch.permPolByRule == nil {
@@ -1603,7 +1693,7 @@ func (s *State) isRuleBlockedBySafetyGatesWith(r *LedgerRule, st *store.State, p
 	if reason := recallTextSafetyBlockWith(r, st, batch); reason != "" {
 		return storeResult(true, reason)
 	}
-	pol := effectivePermissionPolarityWith(r, batch)
+	pol := effectivePermissionPolarityWith(r, st, batch)
 	if pol == PermissionGrantOrRelax {
 		return storeResult(true, "permission_grant_or_relax")
 	}
@@ -1853,7 +1943,11 @@ func (s *State) classifyVisibilityWithBatch(r *LedgerRule, st *store.State, asOf
 		}
 		return v
 	}
-	res := VisibilityResult{Tier: VisibilityTier0Withheld, VisibilityTier: VisibilityTier0Withheld}
+	res := VisibilityResult{
+		Tier:                 VisibilityTier0Withheld,
+		VisibilityTier:       VisibilityTier0Withheld,
+		StandingDisqualified: true,
+	}
 	if r == nil {
 		res.Reason, res.ExcludeReason = "inactive", "inactive"
 		return res
@@ -1862,6 +1956,8 @@ func (s *State) classifyVisibilityWithBatch(r *LedgerRule, st *store.State, asOf
 		res.Tier = VisibilityTier0Withheld
 		res.VisibilityTier = VisibilityTier0Withheld
 		res.Reason, res.ExcludeReason = reason, reason
+		res.StandingQualified = false
+		res.StandingDisqualified = true
 		res.HotSlotEligible = false
 		return storeVis(res)
 	}
@@ -1886,12 +1982,27 @@ func (s *State) classifyVisibilityWithBatch(r *LedgerRule, st *store.State, asOf
 			return withhold(reason)
 		}
 	}
-	if polPerm := effectivePermissionPolarityWith(r, batch); polPerm == PermissionGrantOrRelax && !confirmed {
+	if polPerm := effectivePermissionPolarityWith(r, st, batch); polPerm == PermissionGrantOrRelax && !confirmed {
 		return withhold("permission_grant_or_relax")
 	}
 
 	prov := collectRuleProvenanceWith(r, st, batch)
-	if !confirmed && prov.NonS6UserQuotes < 1 {
+	nonS6Quotes := prov.NonS6UserQuotes
+	var v07Prov RuleProvenanceV07
+	useV07 := UsesV07Provenance(r)
+	if useV07 {
+		if st != nil {
+			v07Prov = collectRuleProvenanceV07With(r, st, batch)
+			nonS6Quotes = v07Prov.Quotes
+			prov.UserWeeks = v07Prov.UserWeeks
+		} else if r.PromotionBasis != nil {
+			nonS6Quotes = len(r.PromotionBasis.QuoteIDs)
+		} else {
+			nonS6Quotes = 0
+		}
+		prov.NonS6UserQuotes = nonS6Quotes
+	}
+	if !confirmed && nonS6Quotes < 1 {
 		return withhold("no_non_s6_user_quote")
 	}
 
@@ -1904,7 +2015,7 @@ func (s *State) classifyVisibilityWithBatch(r *LedgerRule, st *store.State, asOf
 	res.StandingQualified = standingOK
 	res.StandingDisqualified = !standingOK
 	res.HotSlotEligible = s.hotSlotEligibleWith(r, st, asOfDay, pol, preserveCoreProfile, batch)
-	res.RecallQualified = recallEvidenceQualified(r, prov)
+	res.RecallQualified = recallEvidenceQualifiedWithV07(r, prov, useV07, v07Prov)
 
 	switch {
 	case confirmedHard:
@@ -2020,6 +2131,22 @@ func recallEvidenceQualified(r *LedgerRule, prov RuleProvenance) bool {
 	return prov.StableBackingCount >= 2
 }
 
+func recallEvidenceQualifiedWithV07(r *LedgerRule, prov RuleProvenance, useV07 bool, v07Prov RuleProvenanceV07) bool {
+	if !useV07 {
+		return recallEvidenceQualified(r, prov)
+	}
+	if r != nil && (r.ViolationCount > 0 || r.LastViolationAt != "" || entry.IsExplicitCorrectionText(r.Text)) {
+		return true
+	}
+	if len(prov.UserWeeks) >= RecallMediumMinISOWeeks {
+		return true
+	}
+	if normalizeScope(r.Scope) != "global" && prov.NonS6UserQuotes >= 1 {
+		return true
+	}
+	return len(v07Prov.Leaves) >= 2
+}
+
 // HotSlotEligible reports whether r qualifies for Band 0 Hot Slot (7-day TTL):
 //   - In shadow mode: new non-user-confirmed rules are blocked from entering live Band 0 hot slot.
 //   - Passes the FULL safety gate suite: grant_or_relax / unknown polarity, S6 reporting script,
@@ -2105,7 +2232,17 @@ func (s *State) hotSlotCandidateCoreWithBatch(r *LedgerRule, st *store.State, as
 		}
 	}
 	prov := collectRuleProvenanceWith(r, st, batch)
-	if !IsUserOrSeedConfirmed(r) && prov.NonS6UserQuotes < 1 {
+	nonS6Quotes := prov.NonS6UserQuotes
+	if UsesV07Provenance(r) {
+		if st != nil {
+			nonS6Quotes = collectRuleProvenanceV07With(r, st, batch).Quotes
+		} else if r.PromotionBasis != nil {
+			nonS6Quotes = len(r.PromotionBasis.QuoteIDs)
+		} else {
+			nonS6Quotes = 0
+		}
+	}
+	if !IsUserOrSeedConfirmed(r) && nonS6Quotes < 1 {
 		return false
 	}
 	asOf := dayPrefix(asOfDay)
@@ -2302,7 +2439,7 @@ func makeShadowCandidateWith(s *State, r *LedgerRule, st *store.State, asOfDay, 
 		SceneTypes:          slices.Clone(prov.SceneTypes),
 		QuoteIDs:            slices.Clone(prov.QuoteIDs),
 		NonS6UserQuoteCount: prov.NonS6UserQuotes,
-		PermissionPolarity:  EffectivePermissionPolarity(r),
+		PermissionPolarity:  effectivePermissionPolarityWith(r, st, batch),
 		RankScore:           math.Round(rankScoreWith(s, r, st, asOfDay, batch)*1000) / 1000,
 		BlockedReason:       blockedReason,
 	}

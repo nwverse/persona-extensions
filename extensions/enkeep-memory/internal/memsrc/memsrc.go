@@ -866,10 +866,13 @@ func substantiveWorldRecall(e *entry.Entry) bool {
 	if e == nil || e.Facet != entry.World || e.Status != entry.Stable || !e.Live() {
 		return false
 	}
+	if e.Predicate != "" && entry.IsSkeletonPredicate(e.Predicate) && !IsUserOwned(e) {
+		return false
+	}
 	typ := strings.ToLower(strings.TrimSpace(e.Type))
 	pred := strings.ToLower(strings.TrimSpace(e.Predicate))
 	qualifies := substantiveWorldTypes[typ] || substantiveWorldTypes[pred] || typ == "evaluation" || pred == "evaluation" ||
-		(!entry.IsSkeletonPredicate(e.Predicate) && e.Origin == entry.Behavior &&
+		(e.Origin == entry.Behavior &&
 			(strings.TrimSpace(e.Object) != "" || strings.TrimSpace(e.Impact.Object) != ""))
 	if !qualifies {
 		return false
@@ -1330,6 +1333,14 @@ func (rc *pageRenderCtx) skeletonNeighbors(st *store.State, entityNames []string
 // scope:project:<slug> via collectBoundedSubjects).
 func Subjects(st *store.State, e *entry.Entry) []string {
 	return subjectsWithCtx(st, e, true, nil)
+}
+
+// BaseSubjects returns e's canonical subjects without opt-in recall enrichment
+// (scenario flags and deep behavior/world identifier extraction). Standing
+// projections and persisted overview patterns use this so enabling recall
+// enrichment cannot alter standing wire bytes or crowd out project scope markers.
+func BaseSubjects(st *store.State, e *entry.Entry) []string {
+	return subjectsWithCtx(st, e, false, nil)
 }
 
 // subjects is the shared projection. allowRecallEnrichment is false for a

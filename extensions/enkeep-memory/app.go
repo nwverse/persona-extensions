@@ -2176,12 +2176,29 @@ func (a *app) serviceAsOfDay() string {
 	return prevDay(a.localDay())
 }
 
-// ledgerResidentItems projects the ledger for portrait builds exactly as memory_source.go projects it for the
-// resident exit: st backs each rule's provenance (user quotes counted by MeetsSchemeA, scene types, high-start corrections) so
-// StandingQualified and HotSlotEligible agree with the live exit under the same policy.
+// filterPortraitLedgerItems strips non-hot Tier 1 recall-only proposed rules
+// before syncing into portrait.json so portrait claims and ProposedCount only
+// reflect Tier 2/3 rules and Band 0 hot-slot winners.
+func filterPortraitLedgerItems(items []entry.ResidentLedgerItem) []entry.ResidentLedgerItem {
+	if len(items) == 0 {
+		return items
+	}
+	out := make([]entry.ResidentLedgerItem, 0, len(items))
+	for _, it := range items {
+		if it.Status == entry.LedgerStatusProposed && !it.HotSlotEligible {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+// ledgerResidentItems projects the ledger for portrait builds: st backs each rule's provenance
+// (user quotes counted by MeetsSchemeA, scene types, high-start corrections) while non-hot
+// Tier 1 recall-only proposed rules stay out of portrait.json.
 func (a *app) ledgerResidentItems(st *store.State) []entry.ResidentLedgerItem {
 	if ls := a.ledgerSnapshot(); ls != nil {
-		return ls.ExportResidentWithPolicy(st, a.serviceAsOfDay(), a.ledgerPolicy())
+		return filterPortraitLedgerItems(ls.ExportResidentWithPolicy(st, a.serviceAsOfDay(), a.ledgerPolicy()))
 	}
 	return nil
 }
@@ -2713,7 +2730,7 @@ func (a *app) portraitRefreshLightCore(st *store.State, checkDisk bool) {
 
 	var ledItems []entry.ResidentLedgerItem
 	if ledSnap != nil {
-		ledItems = ledSnap.ExportResidentWithPolicy(st, asOfDay, pol)
+		ledItems = filterPortraitLedgerItems(ledSnap.ExportResidentWithPolicy(st, asOfDay, pol))
 	}
 	if len(st.Entries) == 0 && len(ledItems) == 0 && prev == nil {
 		a.portraitIOMu.Unlock()

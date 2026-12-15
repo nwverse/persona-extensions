@@ -525,3 +525,59 @@ func TestPersistenceSmoothInitAtomicSaveAndUserDecisions(t *testing.T) {
 		t.Fatal("user-edited claim text did not survive Refresh")
 	}
 }
+
+func TestBuildSkipsTier1NonHotProposedLedgerItems(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	p := Build(st, BuildOptions{
+		Now:         now,
+		Lang:        "en",
+		DataThrough: "2026-12-12",
+		LedgerItems: []entry.ResidentLedgerItem{
+			{
+				ID:                   "lg-tier1-proposed",
+				Kind:                 entry.LedgerKindGuardrail,
+				Scope:                "global",
+				Text:                 "Do not equate quiet copper-loom sensors with idle kilns.",
+				Status:               entry.LedgerStatusProposed,
+				StandingDisqualified: true,
+				RecallQualified:      true,
+				VisibilityTier:       1,
+				HotSlotEligible:      false,
+				LastEvidenceAt:       "2026-12-10",
+			},
+			{
+				ID:              "lg-band0-hot",
+				Kind:            entry.LedgerKindGuardrail,
+				Scope:           "global",
+				Text:            "Do not treat amber-kiln preheat pause as completion.",
+				Status:          entry.LedgerStatusProposed,
+				VisibilityTier:  1,
+				HotSlotEligible: true,
+				LastEvidenceAt:  "2026-12-11",
+			},
+			{
+				ID:             "lg-active-guard",
+				Kind:           entry.LedgerKindGuardrail,
+				Scope:          "global",
+				Text:           "Do not assume dry glaze dust means the batch is cured.",
+				Status:         entry.LedgerStatusActive,
+				LastEvidenceAt: "2026-12-09",
+			},
+		},
+	})
+	var texts []string
+	for _, cl := range p.AllClaims() {
+		texts = append(texts, cl.Text)
+	}
+	joined := strings.Join(texts, "\n")
+	if strings.Contains(joined, "quiet copper-loom sensors") {
+		t.Fatalf("non-hot Tier 1 proposed guardrail leaked into portrait: %v", texts)
+	}
+	if !strings.Contains(joined, "amber-kiln preheat pause") {
+		t.Errorf("Band 0 hot-slot guardrail missing from portrait: %v", texts)
+	}
+	if !strings.Contains(joined, "dry glaze dust") {
+		t.Errorf("confirmed active guardrail missing from portrait: %v", texts)
+	}
+}

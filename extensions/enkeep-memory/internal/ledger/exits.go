@@ -247,7 +247,7 @@ func toResidentItemWithBatch(s *State, st *store.State, r *LedgerRule, asOfDay s
 		StandingDisqualifiedReason: standingDisqualifiedReason,
 		HotSlotEligible:            hotEligible,
 		RankScore:                  rankScoreWith(s, r, st, asOfDay, batch),
-		PermissionPolarity:         effectivePermissionPolarityWith(r, batch),
+		PermissionPolarity:         effectivePermissionPolarityWith(r, st, batch),
 		SupersedesRuleID:           r.SupersedesRuleID,
 		DemotedByConflict:          isSupersededByLiveRuleWith(s, r.ID, batch),
 		MemoryClassV06:             string(ruleMemoryClassV06With(r, st, preserveCoreProfile, batch)),
@@ -276,11 +276,11 @@ func toResidentItemWithBatch(s *State, st *store.State, r *LedgerRule, asOfDay s
 			proj := projectLedgerBackingWith(r, st, batch)
 			item.BackingFacet = proj.Facet
 			item.Subjects = proj.MergeSubjects(item.Subjects)
-			if item.Situation == "" {
+			if item.Situation == "" && !r.UserEdited {
 				item.Situation = proj.Situation
 			}
 			item.Action = proj.Action
-			if item.Exception == "" {
+			if item.Exception == "" && !r.UserEdited {
 				item.Exception = proj.Exception
 			}
 		}

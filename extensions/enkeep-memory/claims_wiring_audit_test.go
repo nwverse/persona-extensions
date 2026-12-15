@@ -1304,6 +1304,7 @@ func TestShadowModeByteIdenticalHandWrittenLiteralMemoryEntries(t *testing.T) {
 // exclusion that takes effect under on.
 func TestShadowModeByteIdenticalLedgerOverviewPortraitLiteral(t *testing.T) {
 	t.Setenv(curate.ClaimsReadEnv, "")
+	t.Setenv(ledger.RecallTier1Env, "0")
 	dir := t.TempDir()
 	st, err := store.Open(dir)
 	if err != nil {

@@ -422,6 +422,7 @@ var legacyBaselineOnWireOff = legacyBaselineArtifacts{
 // for the default legacy profile against the previous-release literals.
 func TestLegacyMainBaselineByteIdentical(t *testing.T) {
 	t.Setenv(memsrc.StandingProfileEnv, "")
+	t.Setenv(ledger.RecallTier1Env, "0")
 	dir := buildLegacyBaselineFixture(t)
 
 	cases := []struct {

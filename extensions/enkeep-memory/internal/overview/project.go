@@ -678,17 +678,42 @@ func effectiveCategories(st *store.State, p *Pattern) []string {
 	return out
 }
 
-// subjects are the names that bring a pattern in: its evidence's (memsrc.Subjects), at most MaxSubjects.
+// subjects are the names that bring a pattern in: its evidence's base subjects
+// (memsrc.BaseSubjects, without recall-only enrichment), at most MaxSubjects,
+// reserving slots for every member's project scope marker so later entries'
+// scope:project:* tags are never crowded out.
 func subjects(st *store.State, ids []string) []string {
-	var out []string
+	perEntry := make([][]string, 0, len(ids))
+	var projectScopes []string
+	seenProj := make(map[string]bool)
 	for _, id := range ids {
 		e := st.Entries[id]
 		if e == nil {
 			continue
 		}
-		for _, s := range memsrc.Subjects(st, e) {
-			if len(out) < memsrc.MaxSubjects && !slices.Contains(out, s) {
-				out = append(out, s)
+		subjs := memsrc.BaseSubjects(st, e)
+		perEntry = append(perEntry, subjs)
+		for _, s := range subjs {
+			if strings.HasPrefix(s, memsrc.ProjectScopePrefix) && !seenProj[s] {
+				seenProj[s] = true
+				projectScopes = append(projectScopes, s)
+			}
+		}
+	}
+	remainingProj := len(projectScopes)
+	var out []string
+	for _, subjs := range perEntry {
+		for _, s := range subjs {
+			if len(out) >= memsrc.MaxSubjects || slices.Contains(out, s) {
+				continue
+			}
+			isProj := strings.HasPrefix(s, memsrc.ProjectScopePrefix)
+			if !isProj && len(out)+remainingProj >= memsrc.MaxSubjects {
+				continue
+			}
+			out = append(out, s)
+			if isProj {
+				remainingProj--
 			}
 		}
 	}

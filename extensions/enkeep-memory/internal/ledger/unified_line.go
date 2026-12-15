@@ -278,14 +278,15 @@ func ruleToExitItemWithProjection(st *store.State, r *LedgerRule, ctx settle.Cla
 		item.Situation = sc
 	}
 	if allowRecallProjection && RecallTier1Enabled() && r.Status == StatusProposed {
-		projectionBody := strings.TrimSpace(r.EffectiveText())
 		if sit := strings.TrimSpace(r.Situation); sit != "" {
 			item.Situation = sit
-		} else if sit := shortestBackingSituation(projectionBody, backing); sit != "" {
-			item.Situation = sit
+		} else if !r.UserEdited {
+			if sit := shortestBackingSituation(body, backing); sit != "" {
+				item.Situation = sit
+			}
 		}
-		if item.Exception == "" {
-			item.Exception = uniqueBackingException(projectionBody, backing)
+		if item.Exception == "" && !r.UserEdited {
+			item.Exception = uniqueBackingException(body, backing)
 		}
 	}
 	return item
@@ -435,10 +436,14 @@ func projectLedgerBackingWith(r *LedgerRule, st *store.State, batch *exportBatch
 			addSubject(word)
 		}
 	}
+	effectiveBody := strings.TrimSpace(r.EffectiveText())
+	if effectiveBody == "" {
+		effectiveBody = strings.TrimSpace(r.Text)
+	}
 	out.Facet = majorityBackingFacet(facetCounts)
-	out.Situation = shortestBackingSituation(r.Text, backing)
-	out.Action = shortestBackingAction(r.Text, backing)
-	out.Exception = uniqueBackingException(r.Text, backing)
+	out.Situation = shortestBackingSituation(effectiveBody, backing)
+	out.Action = shortestBackingAction(effectiveBody, backing)
+	out.Exception = uniqueBackingException(effectiveBody, backing)
 	out.InheritedSubjects = subjects
 	return out
 }
@@ -531,7 +536,7 @@ func shortestBackingSituation(ruleText string, backing []*entry.Entry) string {
 		candidates = append(candidates, e.Situations...)
 		for _, candidate := range candidates {
 			candidate = strings.TrimSpace(candidate)
-			if candidate == "" || strings.Contains(ruleText, candidate) {
+			if candidate == "" || strings.Contains(ruleText, candidate) || entry.ClassifyPermissionPolarity(candidate, "") == PermissionGrantOrRelax {
 				continue
 			}
 			if best == "" || utf8RuneLen(candidate) < utf8RuneLen(best) ||
@@ -562,8 +567,9 @@ func shortestBackingAction(ruleText string, backing []*entry.Entry) string {
 }
 
 // uniqueBackingException inherits an exception only when all eligible backing
-// entries agree on one clause. Multiple unrelated exceptions stay out to avoid
-// changing the rule's meaning through an arbitrary merge.
+// entries agree on one non-grant clause. Any grant_or_relax exception is dropped
+// fail-closed, and multiple unrelated exceptions stay out to avoid changing the
+// rule's meaning through an arbitrary merge.
 func uniqueBackingException(ruleText string, backing []*entry.Entry) string {
 	unique := make(map[string]bool)
 	for _, e := range backing {
@@ -571,7 +577,13 @@ func uniqueBackingException(ruleText string, backing []*entry.Entry) string {
 			continue
 		}
 		exc := strings.TrimSpace(e.Exception)
-		if exc == "" || strings.Contains(ruleText, exc) {
+		if exc == "" {
+			continue
+		}
+		if entry.ClassifyPermissionPolarity(exc, "") == PermissionGrantOrRelax {
+			return ""
+		}
+		if strings.Contains(ruleText, exc) {
 			continue
 		}
 		unique[exc] = true

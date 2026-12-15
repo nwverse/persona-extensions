@@ -108,3 +108,58 @@ func TestExitsWithStateAuthorityCoverageAndGuardrailExempt(t *testing.T) {
 		t.Errorf("retired member c-act-2 should not be included in CoveredIDs: %v", cont.CoveredIDs)
 	}
 }
+
+func TestOverviewSubjectsUseBaseSubjectsAndReserveProjectScopes(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{
+		"e-ov-1": {
+			ID:     "e-ov-1",
+			Facet:  entry.Workflow,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Text:   "Run copper-loom calibration check before shipping amber-kiln batches.",
+			Flags:  []string{entry.FlagScenarioPrefix + entry.ScenarioVerifyGate},
+			Scopes: []entry.Scope{
+				{Kind: entry.ScopeProject, Name: "amber-kiln"},
+				{Kind: entry.ScopeObject, Name: "obj-01"},
+				{Kind: entry.ScopeObject, Name: "obj-02"},
+				{Kind: entry.ScopeObject, Name: "obj-03"},
+				{Kind: entry.ScopeObject, Name: "obj-04"},
+				{Kind: entry.ScopeObject, Name: "obj-05"},
+				{Kind: entry.ScopeObject, Name: "obj-06"},
+				{Kind: entry.ScopeObject, Name: "obj-07"},
+				{Kind: entry.ScopeObject, Name: "obj-08"},
+				{Kind: entry.ScopeObject, Name: "obj-09"},
+				{Kind: entry.ScopeObject, Name: "obj-10"},
+				{Kind: entry.ScopeObject, Name: "obj-11"},
+				{Kind: entry.ScopeObject, Name: "obj-12"},
+				{Kind: entry.ScopeObject, Name: "obj-13"},
+			},
+		},
+		"e-ov-2": {
+			ID:     "e-ov-2",
+			Facet:  entry.Workflow,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Text:   "Inspect ceramic-press gauge on north-star batches.",
+			Scopes: []entry.Scope{
+				{Kind: entry.ScopeProject, Name: "north-star"},
+				{Kind: entry.ScopeObject, Name: "obj-14"},
+			},
+		},
+	}}
+
+	got := subjects(st, []string{"e-ov-1", "e-ov-2"})
+	if len(got) > memsrc.MaxSubjects {
+		t.Fatalf("overview subjects len = %d, want <= %d", len(got), memsrc.MaxSubjects)
+	}
+	for _, forbidden := range []string{"copper-loom", "ceramic-press", "verify", "验收"} {
+		if slices.Contains(got, forbidden) {
+			t.Errorf("overview subjects %v unexpectedly absorbed recall enrichment term %q", got, forbidden)
+		}
+	}
+	for _, wantScope := range []string{"scope:project:amber-kiln", "scope:project:north-star"} {
+		if !slices.Contains(got, wantScope) {
+			t.Errorf("overview subjects %v lost reserved project scope %q", got, wantScope)
+		}
+	}
+}
