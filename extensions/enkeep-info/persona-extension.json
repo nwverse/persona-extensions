@@ -2,9 +2,9 @@
   "manifest_version": 1,
   "id": "enkeep-info",
   "name": "Enkeep 信息获取",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "icon": "assets/icon.png",
-  "description": "只读查询 Enkeep 中可访问的空间、会话元数据和少量可见消息：不提供侧栏、后台同步、写入、运行时控制或附件下载。访问令牌加密保存在 hub，只作为 Bearer 令牌发往你配置的 Enkeep 实例。",
+  "description": "只读搜索和查询 Enkeep 中可访问的空间、会话元数据与可见消息：不提供侧栏、后台同步、写入、运行时控制或附件下载。访问令牌加密保存在 hub，只作为 Bearer 令牌发往你配置的 Enkeep 实例。",
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/enkeep-info/README.md",
   "tags": ["Enkeep", "信息查询", "会话", "只读"],
@@ -26,7 +26,8 @@
       "agent_tools": [
         "enkeepinfo_spaces",
         "enkeepinfo_sessions",
-        "enkeepinfo_session_messages"
+        "enkeepinfo_session_messages",
+        "enkeepinfo_search"
       ]
     }]
   },

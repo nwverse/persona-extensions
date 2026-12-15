@@ -190,7 +190,7 @@ func TestManifestHasOnlyStatusAndToolsCapabilities(t *testing.T) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m["id"] != "enkeep-info" || m["version"] != "0.1.2" {
+	if m["id"] != "enkeep-info" || m["version"] != "0.2.0" {
 		t.Fatalf("identity = %v %v", m["id"], m["version"])
 	}
 	for _, key := range []string{"memory_sources", "prompts", "skills"} {
@@ -221,7 +221,7 @@ func TestManifestHasOnlyStatusAndToolsCapabilities(t *testing.T) {
 			t.Fatalf("connector must omit %s", key)
 		}
 	}
-	wantTools := []any{toolSpaces, toolSessions, toolMessages}
+	wantTools := []any{toolSpaces, toolSessions, toolMessages, toolSearch}
 	if got := connector["agent_tools"]; !reflect.DeepEqual(got, wantTools) {
 		t.Fatalf("agent_tools = %#v, want %#v", got, wantTools)
 	}
@@ -255,8 +255,8 @@ func TestManifestHasOnlyStatusAndToolsCapabilities(t *testing.T) {
 }
 
 func TestAgentToolsMatchRegisteredReadOnlyTools(t *testing.T) {
-	if len(readTools) != 3 {
-		t.Fatalf("readTools has %d entries, want 3", len(readTools))
+	if len(readTools) != 4 {
+		t.Fatalf("readTools has %d entries, want 4", len(readTools))
 	}
 	raw, err := os.ReadFile("persona-extension.json")
 	if err != nil {
@@ -302,7 +302,7 @@ func TestToolsListExcludesActionsAndWrites(t *testing.T) {
 	if err := json.Unmarshal(raw, &listed); err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Tools) != 3 {
+	if len(listed.Tools) != 4 {
 		t.Fatalf("tools.list returned %d tools", len(listed.Tools))
 	}
 	for _, method := range []string{"actions.list", "actions.describe", "actions.do", "session.start", "runtime.hello"} {
@@ -905,4 +905,337 @@ func TestStatusPingAcceptsNullExpiryAndOmitsTokenMetadata(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"expires_at":"2027-06-05T20:00:00.000Z"}`), &decoded); err != nil || decoded.ExpiresAt == nil {
 		t.Fatalf("string expires_at not accepted: %v %#v", err, decoded.ExpiresAt)
 	}
+}
+
+func TestSearchMapsOnlyFixedResultFieldsAndTrimsQuery(t *testing.T) {
+	log := newRequestLog()
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		log.add(r)
+		if r.URL.Path != infoSearchPath {
+			t.Errorf("path = %q, want %q", r.URL.Path, infoSearchPath)
+			http.NotFound(w, r)
+			return
+		}
+		query := r.URL.Query()
+		if got := query.Get("q"); got != "项目 plan OR *:" {
+			t.Errorf("q = %q, want trimmed literal query", got)
+		}
+		if got := query.Get("limit"); got != "20" {
+			t.Errorf("limit = %q, want default 20", got)
+		}
+		if _, ok := query["space_id"]; ok {
+			t.Error("space_id must be omitted when not supplied")
+		}
+		if _, ok := query["session_id"]; ok {
+			t.Error("session_id must be omitted when not supplied")
+		}
+		if len(query) != 2 {
+			t.Errorf("query has unexpected parameters: %v", query)
+		}
+		writeData(w, http.StatusOK, map[string]any{
+			"items": []any{
+				map[string]any{
+					"message_id":    testMessageID,
+					"session_id":    testSessionID,
+					"space_id":      testSpaceID,
+					"space_name":    "Synthetic Space",
+					"session_title": "Synthetic Session",
+					"role":          "user",
+					"created_at":    testTime,
+					"snippet":       "Visible match around 项目 plan",
+					"content":       "FULL_CONTENT_MARKER_MUST_NOT_APPEAR",
+					"thinking":      "THINKING_MARKER_MUST_NOT_APPEAR",
+					"score":         99.5,
+				},
+				map[string]any{
+					"message_id":    "msg_00000000000000000000000000000002",
+					"session_id":    testSessionID,
+					"space_id":      testSpaceID,
+					"space_name":    "Synthetic Space",
+					"session_title": nil,
+					"role":          "assistant",
+					"created_at":    testTime,
+					"snippet":       "Second visible match",
+					"metadata":      "METADATA_MARKER_MUST_NOT_APPEAR",
+				},
+				map[string]any{
+					"message_id":    "msg_00000000000000000000000000000003",
+					"session_id":    testSessionID,
+					"space_id":      testSpaceID,
+					"space_name":    "Synthetic Space",
+					"session_title": "Ignored Role",
+					"role":          "system",
+					"created_at":    testTime,
+					"snippet":       "SYSTEM_SEARCH_MARKER_MUST_NOT_APPEAR",
+				},
+			},
+		})
+	})
+	a := newTestApp(t, srv.URL, testInfoToken)
+	text, err := callTool(t, a, toolSearch, `{"q":"  项目 plan OR *:  "}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"message_id: " + testMessageID,
+		"session_id: " + testSessionID,
+		"space_id: " + testSpaceID,
+		"space_name: Synthetic Space",
+		"session_title: Synthetic Session",
+		"role: user",
+		"created_at: " + testTime,
+		"Visible match around 项目 plan",
+		"Second visible match",
+		"session_title: (untitled)",
+		untrustedNotice[:40],
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("search output missing %q:\n%s", want, text)
+		}
+	}
+	for _, forbidden := range []string{
+		"FULL_CONTENT_MARKER", "THINKING_MARKER", "METADATA_MARKER",
+		"SYSTEM_SEARCH_MARKER", "Ignored Role", "score",
+	} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("search output leaked %q:\n%s", forbidden, text)
+		}
+	}
+	requests := log.snapshot()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(requests))
+	}
+	req := requests[0]
+	if req.Method != http.MethodGet || req.Authorization != "Bearer "+testInfoToken ||
+		req.Cookie != "" || req.Origin != "" {
+		t.Fatalf("search request transport invariants changed: %#v", req)
+	}
+	if strings.Contains(req.RawQuery, testInfoToken) {
+		t.Fatalf("token leaked into search query %q", req.RawQuery)
+	}
+}
+
+func TestSearchForwardsShortLiteralLimitAndFilters(t *testing.T) {
+	log := newRequestLog()
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		log.add(r)
+		query := r.URL.Query()
+		checks := map[string]string{
+			"q":          "ab",
+			"limit":      "7",
+			"space_id":   testSpaceID,
+			"session_id": testSessionID,
+		}
+		for key, want := range checks {
+			if got := query.Get(key); got != want {
+				t.Errorf("%s = %q, want %q", key, got, want)
+			}
+		}
+		if len(query) != len(checks) {
+			t.Errorf("query = %v, want exactly %v", query, checks)
+		}
+		writeData(w, http.StatusOK, map[string]any{"items": []any{}})
+	})
+	a := newTestApp(t, srv.URL, testInfoToken)
+	args := fmt.Sprintf(`{"q":"ab","limit":7,"space_id":%q,"session_id":%q}`, testSpaceID, testSessionID)
+	text, err := callTool(t, a, toolSearch, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "No visible messages matched this search") {
+		t.Fatalf("empty search output = %q", text)
+	}
+	if log.count() != 1 {
+		t.Fatalf("requests = %d, want 1", log.count())
+	}
+}
+
+func TestSearchValidatesQueryLimitAndFiltersBeforeRequest(t *testing.T) {
+	log := newRequestLog()
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		log.add(r)
+		writeData(w, http.StatusOK, map[string]any{"items": []any{}})
+	})
+	a := newTestApp(t, srv.URL, testInfoToken)
+	invalid := []struct {
+		name string
+		args map[string]any
+	}{
+		{"missing q", map[string]any{}},
+		{"null q", map[string]any{"q": nil}},
+		{"empty q", map[string]any{"q": ""}},
+		{"whitespace q", map[string]any{"q": " \t\n "}},
+		{"NUL q", map[string]any{"q": "ab\x00cd"}},
+		{"too many runes", map[string]any{"q": strings.Repeat("界", maxSearchQueryRunes+1)}},
+		{"zero limit", map[string]any{"q": "ab", "limit": 0}},
+		{"negative limit", map[string]any{"q": "ab", "limit": -1}},
+		{"limit above maximum", map[string]any{"q": "ab", "limit": 51}},
+		{"fractional limit", map[string]any{"q": "ab", "limit": 1.5}},
+		{"string limit", map[string]any{"q": "ab", "limit": "20"}},
+		{"invalid space", map[string]any{"q": "ab", "space_id": "../private"}},
+		{"overlong space", map[string]any{"q": "ab", "space_id": strings.Repeat("a", maxIDChars+1)}},
+		{"empty session", map[string]any{"q": "ab", "session_id": ""}},
+		{"invalid session path", map[string]any{"q": "ab", "session_id": "a/b"}},
+		{"overlong session", map[string]any{"q": "ab", "session_id": strings.Repeat("a", maxIDChars+1)}},
+		{"unknown field", map[string]any{"q": "ab", "cursor": "cursor_1"}},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := callTool(t, a, toolSearch, string(raw)); err == nil {
+				t.Fatalf("accepted invalid search arguments %s", raw)
+			}
+		})
+	}
+	if got := log.count(); got != 0 {
+		t.Fatalf("invalid arguments triggered %d HTTP requests", got)
+	}
+
+	valid := []map[string]any{
+		{"q": strings.Repeat("界", maxSearchQueryRunes)},
+		{"q": "  ok  ", "limit": 1, "space_id": testSpaceID},
+		{"q": "ab", "limit": 50, "session_id": testSessionID},
+	}
+	for _, args := range valid {
+		raw, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := callTool(t, a, toolSearch, string(raw)); err != nil {
+			t.Fatalf("valid search arguments %s rejected: %v", raw, err)
+		}
+	}
+	if got := log.count(); got != len(valid) {
+		t.Fatalf("valid arguments made %d requests, want %d", got, len(valid))
+	}
+}
+
+func TestSearchErrorMappingAndIndexDegradation(t *testing.T) {
+	statusCode := http.StatusServiceUnavailable
+	errorCode := "INFO_SEARCH_UNAVAILABLE"
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == infoSpacesPath {
+			writeData(w, http.StatusOK, emptySpaces())
+			return
+		}
+		writeAPIError(w, statusCode, errorCode, "RAW_SEARCH_ERROR_MARKER "+testInfoToken)
+	})
+	a := newTestApp(t, srv.URL, testInfoToken)
+	cases := []struct {
+		status int
+		code   string
+		kind   string
+	}{
+		{http.StatusBadRequest, "VALIDATION_ERROR", kindValidation},
+		{http.StatusBadRequest, "TEST_ERROR", kindRejected},
+		{http.StatusUnauthorized, "UNAUTHORIZED", kindUnauthorized},
+		{http.StatusForbidden, "FORBIDDEN", kindForbidden},
+		{http.StatusNotFound, "NOT_FOUND", kindNotFound},
+		{http.StatusTooManyRequests, "RATE_LIMITED", kindRateLimited},
+		{http.StatusServiceUnavailable, "INFO_SEARCH_UNAVAILABLE", kindSearchUnavailable},
+		{http.StatusServiceUnavailable, "INTERNAL_ERROR", kindUpstream},
+	}
+	for _, tc := range cases {
+		statusCode = tc.status
+		errorCode = tc.code
+		_, err := callTool(t, a, toolSearch, `{"q":"QMARKER7"}`)
+		if err == nil || errorKind(err) != tc.kind {
+			t.Fatalf("status %d code %s: err=%v kind=%q, want %q",
+				tc.status, tc.code, err, errorKind(err), tc.kind)
+		}
+		if strings.Contains(err.Error(), "RAW_SEARCH_ERROR_MARKER") ||
+			strings.Contains(err.Error(), testInfoToken) || strings.Contains(err.Error(), "QMARKER7") {
+			t.Fatalf("search error echoed untrusted details: %v", err)
+		}
+		if tc.code == "INFO_SEARCH_UNAVAILABLE" {
+			if !strings.Contains(err.Error(), "search index is temporarily unavailable") ||
+				!strings.Contains(err.Error(), "other Enkeep info tools remain available") {
+				t.Fatalf("503 degradation message is not explicit: %v", err)
+			}
+		}
+	}
+
+	statusCode = http.StatusServiceUnavailable
+	errorCode = "INFO_SEARCH_UNAVAILABLE"
+	if _, err := callTool(t, a, toolSearch, `{"q":"QMARKER7"}`); errorKind(err) != kindSearchUnavailable {
+		t.Fatalf("search 503 err = %v", err)
+	}
+	if _, err := callTool(t, a, toolSpaces, `{}`); err != nil {
+		t.Fatalf("spaces must remain usable after search index degradation: %v", err)
+	}
+}
+
+func TestValidationErrorClassificationIsScopedToSearch(t *testing.T) {
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "RAW_VALIDATION_MARKER")
+	})
+	a := newTestApp(t, srv.URL, testInfoToken)
+	if _, err := a.client.spaces(t.Context(), 50, ""); errorKind(err) != kindRejected {
+		t.Fatalf("existing spaces 400 classification changed: err=%v kind=%q", err, errorKind(err))
+	}
+	if _, err := callTool(t, a, toolSearch, `{"q":"QMARKER7"}`); errorKind(err) != kindValidation {
+		t.Fatalf("search 400 err=%v kind=%q, want %q", err, errorKind(err), kindValidation)
+	}
+}
+
+func TestSearchRedirectIsNotFollowed(t *testing.T) {
+	targetLog := newRequestLog()
+	target := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		targetLog.add(r)
+		writeData(w, http.StatusOK, map[string]any{"items": []any{}})
+	})
+	redirectLog := newRequestLog()
+	redirect := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		redirectLog.add(r)
+		w.Header().Set("Location", target.URL+infoSearchPath)
+		w.WriteHeader(http.StatusFound)
+	})
+	a := newTestApp(t, redirect.URL, testInfoToken)
+	_, err := callTool(t, a, toolSearch, `{"q":"QMARKER7"}`)
+	if errorKind(err) != kindRedirect {
+		t.Fatalf("search redirect err = %v kind=%q, want %q", err, errorKind(err), kindRedirect)
+	}
+	if targetLog.count() != 0 {
+		t.Fatalf("redirect target received %d search requests", targetLog.count())
+	}
+	if redirectLog.count() != 1 {
+		t.Fatalf("configured origin received %d requests, want 1", redirectLog.count())
+	}
+}
+
+func TestSearchRejectsOversizedPageAndInvalidResultIDs(t *testing.T) {
+	t.Run("too many items", func(t *testing.T) {
+		srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+			items := make([]any, maxPageItems+1)
+			for i := range items {
+				items[i] = map[string]any{}
+			}
+			writeData(w, http.StatusOK, map[string]any{"items": items})
+		})
+		a := newTestApp(t, srv.URL, testInfoToken)
+		_, err := callTool(t, a, toolSearch, `{"q":"QMARKER7"}`)
+		if errorKind(err) != kindTooManyItems {
+			t.Fatalf("err = %v kind=%q, want %q", err, errorKind(err), kindTooManyItems)
+		}
+	})
+
+	t.Run("invalid result ID", func(t *testing.T) {
+		srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+			writeData(w, http.StatusOK, map[string]any{"items": []any{map[string]any{
+				"message_id": "../not-an-id",
+				"session_id": testSessionID,
+				"space_id":   testSpaceID,
+				"role":       "user",
+				"snippet":    "Visible text",
+			}}})
+		})
+		a := newTestApp(t, srv.URL, testInfoToken)
+		_, err := callTool(t, a, toolSearch, `{"q":"QMARKER7"}`)
+		if errorKind(err) != kindInvalidResponse {
+			t.Fatalf("err = %v kind=%q, want %q", err, errorKind(err), kindInvalidResponse)
+		}
+	})
 }

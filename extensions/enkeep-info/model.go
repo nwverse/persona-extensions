@@ -66,6 +66,21 @@ type messagesPage struct {
 	NextBefore *string   `json:"next_before"`
 }
 
+type searchResult struct {
+	MessageID    string  `json:"message_id"`
+	SessionID    string  `json:"session_id"`
+	SpaceID      string  `json:"space_id"`
+	SpaceName    string  `json:"space_name"`
+	SessionTitle *string `json:"session_title"`
+	Role         string  `json:"role"`
+	CreatedAt    string  `json:"created_at"`
+	Snippet      string  `json:"snippet"`
+}
+
+type searchPage struct {
+	Items []searchResult `json:"items"`
+}
+
 func (p messagesPage) validate(requestedSessionID string) error {
 	if len(p.Items) > maxPageItems {
 		return errTooManyItems
@@ -78,6 +93,13 @@ func (p messagesPage) validate(requestedSessionID string) error {
 	}
 	if p.HasMore && (p.NextBefore == nil || *p.NextBefore == "") {
 		return errInvalidResponse
+	}
+	return nil
+}
+
+func (p searchPage) validate() error {
+	if len(p.Items) > maxPageItems {
+		return errTooManyItems
 	}
 	return nil
 }

@@ -28,6 +28,7 @@ const (
 	infoPingPath     = "/api/v1/info/ping"
 	infoSpacesPath   = "/api/v1/info/spaces"
 	infoSessionsPath = "/api/v1/info/sessions"
+	infoSearchPath   = "/api/v1/info/search"
 )
 
 var (
@@ -36,38 +37,42 @@ var (
 )
 
 var (
-	errNotConfigured   = errors.New("Enkeep info is not configured; set the instance URL and info token")
-	errCredential      = errors.New("Enkeep rejected the info token; replace it in extension settings")
-	errScope           = errors.New("the info token does not have permission for this Enkeep information")
-	errNotFound        = errors.New("the requested Enkeep information was not found or is not visible")
-	errRateLimited     = errors.New("Enkeep rate limited this request; try again later")
-	errUnavailable     = errors.New("Enkeep info is unavailable; try again later")
-	errTimeout         = errors.New("the Enkeep info request timed out")
-	errCanceled        = errors.New("the Enkeep info request was canceled")
-	errRedirect        = errors.New("Enkeep returned a redirect; redirects are not followed")
-	errInvalidResponse = errors.New("Enkeep returned an invalid information response")
-	errResponseLarge   = errors.New("Enkeep returned more than 4 MiB of data")
-	errTooManyItems    = errors.New("Enkeep returned more than 50 items in one page")
-	errRejected        = errors.New("Enkeep rejected the information request")
-	errUpstream        = errors.New("Enkeep info is temporarily unavailable because the upstream server failed")
+	errNotConfigured     = errors.New("Enkeep info is not configured; set the instance URL and info token")
+	errCredential        = errors.New("Enkeep rejected the info token; replace it in extension settings")
+	errScope             = errors.New("the info token does not have permission for this Enkeep information")
+	errNotFound          = errors.New("the requested Enkeep information was not found or is not visible")
+	errRateLimited       = errors.New("Enkeep rate limited this request; try again later")
+	errUnavailable       = errors.New("Enkeep info is unavailable; try again later")
+	errTimeout           = errors.New("the Enkeep info request timed out")
+	errCanceled          = errors.New("the Enkeep info request was canceled")
+	errRedirect          = errors.New("Enkeep returned a redirect; redirects are not followed")
+	errInvalidResponse   = errors.New("Enkeep returned an invalid information response")
+	errResponseLarge     = errors.New("Enkeep returned more than 4 MiB of data")
+	errTooManyItems      = errors.New("Enkeep returned more than 50 items in one page")
+	errRejected          = errors.New("Enkeep rejected the information request")
+	errAPIValidation     = errors.New("Enkeep rejected the request parameters; check the tool arguments")
+	errSearchUnavailable = errors.New("Enkeep search index is temporarily unavailable; the other Enkeep info tools remain available")
+	errUpstream          = errors.New("Enkeep info is temporarily unavailable because the upstream server failed")
 )
 
 const (
-	kindNotConfigured   = "not_configured"
-	kindUnauthorized    = "unauthorized"
-	kindForbidden       = "forbidden"
-	kindNotFound        = "not_found"
-	kindRateLimited     = "rate_limited"
-	kindUnavailable     = "unavailable"
-	kindTimeout         = "timeout"
-	kindCanceled        = "canceled"
-	kindRedirect        = "redirect_blocked"
-	kindInvalidResponse = "invalid_response"
-	kindResponseLarge   = "response_too_large"
-	kindTooManyItems    = "too_many_items"
-	kindRejected        = "rejected"
-	kindUpstream        = "upstream_unavailable"
-	kindUnknown         = "error"
+	kindNotConfigured     = "not_configured"
+	kindUnauthorized      = "unauthorized"
+	kindForbidden         = "forbidden"
+	kindNotFound          = "not_found"
+	kindRateLimited       = "rate_limited"
+	kindUnavailable       = "unavailable"
+	kindTimeout           = "timeout"
+	kindCanceled          = "canceled"
+	kindRedirect          = "redirect_blocked"
+	kindInvalidResponse   = "invalid_response"
+	kindResponseLarge     = "response_too_large"
+	kindTooManyItems      = "too_many_items"
+	kindRejected          = "rejected"
+	kindValidation        = "validation_error"
+	kindSearchUnavailable = "search_unavailable"
+	kindUpstream          = "upstream_unavailable"
+	kindUnknown           = "error"
 )
 
 type retryAfterError struct {
@@ -182,6 +187,33 @@ func (c *client) sessionMessages(ctx context.Context, sessionID string, limit in
 	return out, nil
 }
 
+type searchQuery struct {
+	Query     string
+	SpaceID   string
+	SessionID string
+	Limit     int
+}
+
+func (c *client) search(ctx context.Context, in searchQuery) (searchPage, error) {
+	query := url.Values{}
+	query.Set("q", in.Query)
+	query.Set("limit", strconv.Itoa(in.Limit))
+	if in.SpaceID != "" {
+		query.Set("space_id", in.SpaceID)
+	}
+	if in.SessionID != "" {
+		query.Set("session_id", in.SessionID)
+	}
+	var out searchPage
+	if err := c.do(ctx, infoSearchPath, query, &out); err != nil {
+		return out, err
+	}
+	if err := out.validate(); err != nil {
+		return searchPage{}, err
+	}
+	return out, nil
+}
+
 type responseEnvelope struct {
 	Success bool            `json:"success"`
 	Data    json.RawMessage `json:"data"`
@@ -221,6 +253,19 @@ func (c *client) do(ctx context.Context, path string, query url.Values, out any)
 		return errResponseLarge
 	}
 
+	errorCode := ""
+	if res.StatusCode >= http.StatusBadRequest {
+		var envelope struct {
+			Success bool `json:"success"`
+			Error   struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(data, &envelope); err == nil && !envelope.Success {
+			errorCode = envelope.Error.Code
+		}
+	}
+
 	switch {
 	case res.StatusCode >= 200 && res.StatusCode < 300:
 		var envelope responseEnvelope
@@ -240,12 +285,18 @@ func (c *client) do(ctx context.Context, path string, query url.Values, out any)
 		return errScope
 	case res.StatusCode == http.StatusNotFound:
 		return errNotFound
+	case res.StatusCode == http.StatusBadRequest && path == infoSearchPath &&
+		errorCode == "VALIDATION_ERROR":
+		return errAPIValidation
 	case res.StatusCode == http.StatusRequestTimeout:
 		return errTimeout
 	case res.StatusCode == http.StatusTooManyRequests:
 		return rateLimitError(res)
 	case res.StatusCode >= 300 && res.StatusCode < 400:
 		return errRedirect
+	case res.StatusCode == http.StatusServiceUnavailable && path == infoSearchPath &&
+		errorCode == "INFO_SEARCH_UNAVAILABLE":
+		return errSearchUnavailable
 	case res.StatusCode >= 500:
 		return errUpstream
 	default:
@@ -317,6 +368,10 @@ func errorKind(err error) string {
 		return kindTooManyItems
 	case errors.Is(err, errRejected):
 		return kindRejected
+	case errors.Is(err, errAPIValidation):
+		return kindValidation
+	case errors.Is(err, errSearchUnavailable):
+		return kindSearchUnavailable
 	case errors.Is(err, errUpstream):
 		return kindUpstream
 	default:
