@@ -69,9 +69,14 @@ func (a *app) v4Open(ctx context.Context, t tr, s page) *wire.View {
 	return &wire.View{Title: t.s("不见了", "Gone"), Sections: []wire.Section{{Items: []wire.Component{empty(t.s("这一页不见了", "This page is gone"))}}}}
 }
 
-// v4List draws a v4 tab. The review and reports tabs are the older pages' own.
-func (a *app) v4List(ctx context.Context, t tr, s page) *wire.View {
-	if s.Tab == tabReview || s.Tab == tabReports {
+// v4List draws a v4 tab. The review queue has its PR 2 page (groups, batch, paging);
+// the reports tab keeps the older listPage.
+func (a *app) v4List(ctx context.Context, t tr, state *page, uiVersion int) *wire.View {
+	if state.Tab == tabReview {
+		return a.reviewPage(t, state, uiVersion)
+	}
+	s := *state
+	if s.Tab == tabReports {
 		return a.listPage(t, s)
 	}
 	st, done := a.read()

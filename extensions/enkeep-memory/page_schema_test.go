@@ -34,19 +34,24 @@ func TestReviewTabOver300ProposalsSchemaAndPaging(t *testing.T) {
 	a.c.St.Unlock()
 
 	v0, _ := render(t, a, page{Tab: tabReview}, "zh-Hans")
-	var nextState page
-	foundMore := false
-	for _, act := range wire.Actions(v0) {
-		if act.ID == "open:review:more" && act.Push != nil {
-			foundMore = true
-			if err := json.Unmarshal([]byte(act.Push.State), &nextState); err != nil {
-				t.Fatalf("decode review next state: %v", err)
+	// PR 2 paging is an in-place plain action, never a pushed "more" row: the next
+	// button carries review:next and the offset moves through action state.
+	var nextBtn *wire.Component
+	for i := range v0.Sections {
+		for j := range v0.Sections[i].Items {
+			c := &v0.Sections[i].Items[j]
+			if c.Action != nil && c.Action.ID == "review:next" {
+				nextBtn = c
 			}
 		}
 	}
-	if !foundMore {
-		t.Fatalf("expected pagination row on review tab with 450 pending proposals")
+	if nextBtn == nil {
+		t.Fatalf("expected in-place next-page action on review tab with 450 pending proposals")
 	}
+	if nextBtn.Action.Push != nil {
+		t.Fatalf("pager must not push: %+v", nextBtn.Action)
+	}
+	_, nextState := act(t, a, page{Tab: tabReview}, "review:next", nil, "zh-Hans")
 	if nextState.Sub != "100" {
 		t.Fatalf("expected next review offset 100, got %q", nextState.Sub)
 	}

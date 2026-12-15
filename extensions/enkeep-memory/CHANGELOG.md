@@ -1,5 +1,14 @@
 # enkeep-memory changelog
 
+## 0.7.51 (2026-12-15)
+
+- Review now groups suggestions into All, Priority, Normal, Later and Records. Home, the overview card and Review share counts. Shelved items stay out of priority reminders. Blocked, held and unread automatic decisions appear in Records. Only rows displayed on the current page start their first-shown timer.
+- In Normal, select pending pins and mail updates across pages of 20. The picker reads the SDK multichoice JSON array, ignores duplicate and off-page IDs, and warns when candidates change or move. Confirmation lists selected changes, including the actual text to pin and mail settings. Deleted and shelved selections are skipped.
+- Review alias deletions and graph merges individually, with the aliases or both node IDs shown in the detail. Profile changes, member removal, conflicts and shadow-period knowledge base proposals also stay out of ordinary batch review.
+- Confirm or dismiss using a single-use snapshot valid for 15 minutes. Each write checks eligibility and the content fingerprint under the store lock. A stale detail cannot overwrite a completed decision. Feedback distinguishes applied, skipped, blocked and failed items using the current store state after each write.
+- Group, selection and confirmation pages update in place. The picker adjusts its offset when the list shrinks and restores the original list position on cancel or completion. UI v3+ closes a decided detail with native Pop. UI v1/v2 redraw in place. Cached review links and the earlier high-leverage action remain supported.
+- SDK tests exercise UI v1, v2, v3, v4 and v6 from Home through selection on two pages, confirmation and execution. UI v1 uses the legacy navigation row. Tests simulate the host's toggle collection for versions below 6. They do not run the host's Fit pass or native clients.
+
 ## 0.7.50 (2026-12-15)
 
 - Read each listed conversation root once per signals pass. Remember item-read refusals across passes, retry changed sources, and back off briefly when a runtime is away or a session identity is ambiguous.
