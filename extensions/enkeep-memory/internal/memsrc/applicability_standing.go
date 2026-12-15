@@ -148,15 +148,47 @@ func numericSignature(s string) string {
 	return strings.Join(parts, ",")
 }
 
+var hotSlotProhibitiveTokens = map[string]bool{
+	"never": true, "forbid": true, "forbids": true, "forbidden": true,
+	"forbidding": true, "prohibit": true, "prohibits": true,
+	"prohibited": true, "prohibiting": true, "cannot": true,
+	"avoid": true, "ban": true, "banned": true, "refuse": true,
+}
+
 func hotSlotHasProhibitiveCue(text string) bool {
 	t := StripStandingTag(text)
+	if strings.ContainsAny(t, "\u2018\u2019") {
+		t = strings.ReplaceAll(t, "\u2019", "'")
+		t = strings.ReplaceAll(t, "\u2018", "'")
+	}
+	start := -1
+	for i := 0; i <= len(t); i++ {
+		var b byte
+		if i < len(t) {
+			b = t[i]
+		}
+		isWord := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '\''
+		if isWord {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if start >= 0 {
+			tok := strings.Trim(strings.ToLower(t[start:i]), "'")
+			if hotSlotProhibitiveTokens[tok] || (len(tok) >= 4 && strings.HasSuffix(tok, "n't")) {
+				return true
+			}
+			start = -1
+		}
+	}
 	lower := strings.ToLower(t)
-	for _, kw := range []string{"do not ", "must not ", "should not ", "don't ", "never ", "forbid", "prohibit", "cannot ", "can't ", "avoid "} {
+	for _, kw := range []string{"do not ", "must not ", "should not "} {
 		if strings.Contains(lower, kw) {
 			return true
 		}
 	}
-	for _, kw := range []string{"禁止", "严禁", "不得", "不要", "不许", "不可", "不能", "切勿", "勿", "别", "避免"} {
+	for _, kw := range []string{"禁止", "严禁", "不得", "不要", "不许", "不可", "不能", "切勿", "请勿", "勿在", "勿用", "勿将", "勿把", "别再", "千万别", "杜绝", "避免", "严防"} {
 		if strings.Contains(t, kw) {
 			return true
 		}
@@ -888,9 +920,9 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 
 	// Step 1: Protected Band 0 Hot Slot reservation for non-pinned hot-lane
 	// entries (up to hotSlotLimits(budget): 8 seats / 1,600 B at >= 12 KB),
-	// deduplicated by canonical text, shared lineage, and semantic bigram
-	// similarity so guardrails or high-volume main lanes can never crowd out
-	// recent corrections.
+	// deduplicated by canonical text, direct standing identity / CoveredIDs
+	// absorption, and polarity-compatible semantic bigram similarity so
+	// guardrails or high-volume main lanes can never crowd out recent corrections.
 	hotCapBytes, hotCapCount := hotSlotLimits(budget)
 	hotRanked := make([]applicabilityRanked, 0, len(hotPool))
 	for _, c := range hotPool {
@@ -960,8 +992,9 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	// then evidence tier/subtier, then score/days/last/ID. Coverage by an already
 	// standing hard rule is folded before tier evaluation and budget accounting.
 	// Confirmed guardrails pack up to a primary budget/count quota during this pass
-	// so principles, contracts, and core profile retain stable room; excess guardrails
-	// spill back in Step 3 if unused budget remains after all other lanes.
+	// so principles, contracts, and core profile retain stable room; deferred
+	// confirmed guardrails flush before non-floor class 0-1 entries, and any
+	// remaining primary overflow spills back in Step 3 if unused budget remains.
 	ranked := make([]applicabilityRanked, 0, len(guardPool)+len(otherPool))
 	for _, pool := range [][]Candidate{guardPool, otherPool} {
 		for _, c := range pool {

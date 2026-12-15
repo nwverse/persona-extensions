@@ -691,6 +691,60 @@ func TestRecent7DayLedgerProposedCorrectionRecallBoostAndSafetyFloor(t *testing.
 		"bk-adhoc":    makeBacking("bk-adhoc", "2026-12-14", "correction", "Build #404 failed on the synthetic worker due to an expired certificate"),
 		"bk-ordinary": makeBacking("bk-ordinary", "2026-12-14", "rule", "Log kiln ambient humidity during morning checks"),
 	}}
+	st.Entries["bk-durable-fasthot-old-quote"] = &entry.Entry{
+		ID:     "bk-durable-fasthot-old-quote",
+		Facet:  entry.Workflow,
+		Type:   "durable",
+		Status: entry.Candidate,
+		Origin: entry.Behavior,
+		Text:   "Keep clay glaze jars sealed between workshop sessions",
+		First:  "2025-05-10",
+		Last:   asOf,
+		Flags:  []string{"durable", entry.FlagFastHot + asOf},
+		Tagged: true,
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/bk-durable-old", Day: "2025-05-10",
+			Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+			Authority: entry.AuthDirectSelfStatement,
+			Quote:     "Keep clay glaze jars sealed between workshop sessions",
+		}},
+	}
+	st.Entries["bk-durable-fasthot-fresh-stmt"] = &entry.Entry{
+		ID:     "bk-durable-fasthot-fresh-stmt",
+		Facet:  entry.Workflow,
+		Type:   "durable",
+		Status: entry.Candidate,
+		Origin: entry.Behavior,
+		Text:   "Keep wooden kiln paddles dry on the top rack",
+		First:  asOf,
+		Last:   asOf,
+		Flags:  []string{"durable", entry.FlagFastHot + asOf},
+		Tagged: true,
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/bk-durable-stmt", Day: asOf,
+			Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+			Authority: entry.AuthDirectSelfStatement,
+			Quote:     "Keep wooden kiln paddles dry on the top rack",
+		}},
+	}
+	st.Entries["bk-durable-fasthot-fresh-corr"] = &entry.Entry{
+		ID:     "bk-durable-fasthot-fresh-corr",
+		Facet:  entry.Workflow,
+		Type:   "durable",
+		Status: entry.Candidate,
+		Origin: entry.Behavior,
+		Text:   "Check copper kiln thermocouple leads before morning firing",
+		First:  asOf,
+		Last:   asOf,
+		Flags:  []string{"durable", entry.FlagFastHot + asOf},
+		Tagged: true,
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/bk-durable-corr", Day: asOf,
+			Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+			Authority: entry.AuthDirectSelfCorrection,
+			Quote:     "Check copper kiln thermocouple leads before morning firing",
+		}},
+	}
 
 	mkRule := func(id, backingID, text string) entry.ResidentLedgerItem {
 		return entry.ResidentLedgerItem{
@@ -720,9 +774,15 @@ func TestRecent7DayLedgerProposedCorrectionRecallBoostAndSafetyFloor(t *testing.
 	rOldViolOrdinary := mkRule("lr-old-viol-ordinary", "bk-ordinary", "Log kiln ambient humidity during morning checks")
 	rOldViolOrdinary.ViolationCount = 2
 	rOldViolOrdinary.LastViolationAt = "2026-10-01"
+	// Durable fast_hot with an old quote or ordinary statement must NOT trigger the boost;
+	// durable fast_hot with a fresh (0..7d) AuthDirectSelfCorrection quote DOES trigger it.
+	rDurableOldQuote := mkRule("lr-durable-fasthot-old", "bk-durable-fasthot-old-quote", "Keep clay glaze jars sealed between workshop sessions")
+	rDurableFreshStmt := mkRule("lr-durable-fasthot-stmt", "bk-durable-fasthot-fresh-stmt", "Keep wooden kiln paddles dry on the top rack")
+	rDurableFreshCorr := mkRule("lr-durable-fasthot-corr", "bk-durable-fasthot-fresh-corr", "Check copper kiln thermocouple leads before morning firing")
 
 	extras := []Extra{{LedgerItems: []entry.ResidentLedgerItem{
 		rDay0, rDay4, rDay7, rDay9, rGrantBacking, rAdhocRule, rOldViolOrdinary,
+		rDurableOldQuote, rDurableFreshStmt, rDurableFreshCorr,
 	}}}
 
 	res, _, err := HubPageWith(st, nil, extras, Params{
@@ -764,6 +824,18 @@ func TestRecent7DayLedgerProposedCorrectionRecallBoostAndSafetyFloor(t *testing.
 	if byID[rOldViolOrdinary.ID].Rank != byID[rDay9.ID].Rank {
 		t.Fatalf("old violation + fresh non-correction quote must not trigger boost: got %d, want base %d",
 			byID[rOldViolOrdinary.ID].Rank, byID[rDay9.ID].Rank)
+	}
+	if byID[rDurableOldQuote.ID].Rank != byID[rDay9.ID].Rank {
+		t.Fatalf("durable fast_hot + old owner quote must not trigger boost: got %d, want base %d",
+			byID[rDurableOldQuote.ID].Rank, byID[rDay9.ID].Rank)
+	}
+	if byID[rDurableFreshStmt.ID].Rank != byID[rDay9.ID].Rank {
+		t.Fatalf("durable fast_hot + ordinary statement quote must not trigger boost: got %d, want base %d",
+			byID[rDurableFreshStmt.ID].Rank, byID[rDay9.ID].Rank)
+	}
+	if byID[rDurableFreshCorr.ID].Rank <= byID[rDay9.ID].Rank || byID[rDurableFreshCorr.ID].Rank > recentLedgerCorrectionRankCap {
+		t.Fatalf("durable fast_hot + fresh direct_self_correction rank = %d, want (%d, %d]",
+			byID[rDurableFreshCorr.ID].Rank, byID[rDay9.ID].Rank, recentLedgerCorrectionRankCap)
 	}
 	if byID[rGrantBacking.ID].Rank > 895 {
 		t.Fatalf("grant_or_relax backing must fail-closed block recent-correction boost, got rank=%d", byID[rGrantBacking.ID].Rank)
@@ -946,6 +1018,17 @@ func TestApplicabilityBand0DedupRecencyPolarityNumeralsAndConfirmedGuardrailSpil
 	}
 	if sigA, sigB := numericSignature("synthetic limit \u4e09 retries"), numericSignature("synthetic limit \u4e94 retries"); sigA == sigB {
 		t.Fatalf("CJK numeral signatures collided: %q vs %q", sigA, sigB)
+	}
+	if hotSlotPolarityCompatible(
+		Candidate{ID: "pol-pos-curly", Text: "Always archive synthetic pottery shipment manifests"},
+		Candidate{ID: "pol-neg-curly", Text: "Don\u2019t archive synthetic pottery shipment manifests"},
+	) {
+		t.Fatalf("curly-apostrophe negation must be polarity-incompatible with affirmative wording")
+	}
+	if hotSlotHasProhibitiveCue("Wrap every synthetic code block cleanly") ||
+		hotSlotHasProhibitiveCue("Check \u7279\u522b kiln batch totals") ||
+		hotSlotHasProhibitiveCue("Sort \u5206\u522b ceramic trays") {
+		t.Fatalf("hotSlotHasProhibitiveCue falsely flagged ordinary wording")
 	}
 
 	// 2. Confirmed guardrail overflow (class 5) spills back BEFORE non-floor class 1

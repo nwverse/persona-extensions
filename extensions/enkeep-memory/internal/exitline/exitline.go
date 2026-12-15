@@ -2782,7 +2782,7 @@ func formatBucketWithPrecleaned(lane, bodyKey string, items []Item, opts Options
 	if bodyMatchesKey {
 		knownQBody = bodyKey
 	}
-	protected := renderProtectedBlock(body, knownQBody, allVariants, carrierSits, carrierPoles, carrierExcs, sideNotes, res.PlaceUnverified, res.ActorUnverified, protectedCore, lang)
+	protected := renderProtectedBlock(body, knownQBody, allVariants, carrierSits, carrierPoles, carrierExcs, sideNotes, res.PlaceUnverified, res.ActorUnverified, protectedCore || isConfirmedHard, lang)
 	core := prefix + body + protected
 
 	var citeParts []string
@@ -3017,31 +3017,51 @@ func applyNoGroupSituation(ev *evaluatedItem, v *conditionVariant, itemSit, lang
 	if itemSit == "" {
 		return
 	}
-	noCompact := ev.item.ProtectedCore || ev.item.IsConfirmedHard || isProhibitiveRuleBody(ev.item.Body)
+	prohibitive := isProhibitiveRuleBody(ev.item.Body)
+	protected := ev.item.ProtectedCore || ev.item.IsConfirmedHard
+	var rendered string
+	switch {
+	case prohibitive:
+		rendered = itemSit
+	case protected:
+		rendered = formatProtectedOwnSituation(itemSit, lang)
+	default:
+		rendered = compactOwnSituation(itemSit, lang)
+	}
 	if ev.item.IsSynthesizedCarrier {
-		if noCompact {
-			ev.carrierSit = itemSit
-		} else {
-			ev.carrierSit = compactOwnSituation(itemSit, lang)
-		}
+		ev.carrierSit = rendered
 		return
 	}
-	if noCompact {
-		v.situation = itemSit
-	} else {
-		v.situation = compactOwnSituation(itemSit, lang)
-	}
+	v.situation = rendered
 }
 
 func applyItemSituations(ev *evaluatedItem, groups []settle.ClaimGroupReading, itemSit, lang string) {
-	noCompact := ev.item.ProtectedCore || ev.item.IsConfirmedHard || isProhibitiveRuleBody(ev.item.Body)
+	prohibitive := isProhibitiveRuleBody(ev.item.Body)
+	protected := ev.item.ProtectedCore || ev.item.IsConfirmedHard
+	formatOwn := func(sit string) string {
+		switch {
+		case prohibitive:
+			return sit
+		case protected:
+			return formatProtectedOwnSituation(sit, lang)
+		default:
+			return compactOwnSituation(sit, lang)
+		}
+	}
+	formatList := func(sits []string) string {
+		switch {
+		case prohibitive:
+			return joinUniqueSituations(sits, lang)
+		case protected:
+			return formatProtectedSituations(sits, lang)
+		default:
+			return compactSituations(sits, true, lang)
+		}
+	}
+
 	if ev.item.IsSynthesizedCarrier {
 		if itemSit != "" {
-			if noCompact {
-				ev.carrierSit = itemSit
-			} else {
-				ev.carrierSit = compactOwnSituation(itemSit, lang)
-			}
+			ev.carrierSit = formatOwn(itemSit)
 			return
 		}
 		var memberSits []string
@@ -3053,7 +3073,7 @@ func applyItemSituations(ev *evaluatedItem, groups []settle.ClaimGroupReading, i
 		if len(memberSits) == 0 {
 			return
 		}
-		ev.carrierSit = compactSituations(memberSits, true, lang)
+		ev.carrierSit = formatList(memberSits)
 		if ev.item.ProtectedCore &&
 			(ev.item.IsConfirmedHard ||
 				ev.item.Identity.Tier == IdentityHard ||
@@ -3064,10 +3084,7 @@ func applyItemSituations(ev *evaluatedItem, groups []settle.ClaimGroupReading, i
 	}
 
 	if itemSit != "" {
-		ownSit := itemSit
-		if !noCompact {
-			ownSit = compactOwnSituation(itemSit, lang)
-		}
+		ownSit := formatOwn(itemSit)
 		if len(ev.variants) == 1 {
 			ev.variants[0].situation = ownSit
 			ev.variants[0].unconditional = variantIsEmpty(ev.variants[0])
@@ -3100,11 +3117,103 @@ func applyItemSituations(ev *evaluatedItem, groups []settle.ClaimGroupReading, i
 		}
 		return
 	}
-	if noCompact {
-		ev.carrierSit = joinUniqueSituations(groupSits, lang)
-	} else {
-		ev.carrierSit = compactSituations(groupSits, true, lang)
+	ev.carrierSit = formatList(groupSits)
+}
+
+func formatProtectedOwnSituation(itemSit, lang string) string {
+	parts := splitClauseParts(itemSit)
+	if len(parts) <= 1 {
+		return itemSit
 	}
+	sep := "；"
+	if lang == "en" {
+		sep = "; "
+	}
+	var benign []string
+	seen := map[string]bool{}
+	for _, p := range parts {
+		k := norm.Q(p)
+		if k == "" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		if !clauseHasRestrictionOrException(p) {
+			benign = append(benign, p)
+		}
+	}
+	if len(benign) <= protectedBenignSitMinClauses || utf8.RuneCountInString(strings.Join(benign, sep)) <= protectedBenignSitSoftLimitRunes {
+		return itemSit
+	}
+	return formatProtectedSituations(parts, lang)
+}
+
+// formatProtectedSituations preserves every restrictive/exception clause verbatim
+// on non-prohibitive protected lines and keeps all benign positive situations
+// unless there are >3 benign clauses totaling >400 runes, in which case leading
+// benign clauses are kept with an explicit recall pointer (never rewritten to
+// "N situations total").
+func formatProtectedSituations(raws []string, lang string) string {
+	var ordered []string
+	var mustKeep []string
+	var benign []string
+	seen := map[string]bool{}
+	for _, raw := range raws {
+		s := cleanText(raw)
+		if s == "" {
+			continue
+		}
+		k := norm.Q(s)
+		if k == "" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		ordered = append(ordered, s)
+		if clauseHasRestrictionOrException(s) {
+			mustKeep = append(mustKeep, s)
+		} else {
+			benign = append(benign, s)
+		}
+	}
+	if len(ordered) == 0 {
+		return ""
+	}
+	sep := "；"
+	if lang == "en" {
+		sep = "; "
+	}
+	if len(benign) <= protectedBenignSitMinClauses || utf8.RuneCountInString(strings.Join(benign, sep)) <= protectedBenignSitSoftLimitRunes {
+		return strings.Join(ordered, sep)
+	}
+	sepRunes := utf8.RuneCountInString(sep)
+	keptBenign := make([]string, 0, len(benign))
+	usedRunes := 0
+	for i, s := range benign {
+		rlen := utf8.RuneCountInString(s)
+		add := rlen
+		if i > 0 {
+			add += sepRunes
+		}
+		if i > 0 && usedRunes+add > protectedBenignSitSoftLimitRunes {
+			break
+		}
+		keptBenign = append(keptBenign, s)
+		usedRunes += add
+		if len(keptBenign) >= len(benign)-1 {
+			break
+		}
+	}
+	omitted := len(benign) - len(keptBenign)
+	out := make([]string, 0, len(mustKeep)+len(keptBenign)+1)
+	out = append(out, mustKeep...)
+	out = append(out, keptBenign...)
+	if omitted > 0 {
+		if lang == "en" {
+			out = append(out, "+"+strconv.Itoa(omitted)+" more in recall")
+		} else {
+			out = append(out, "另有 "+strconv.Itoa(omitted)+" 项见召回")
+		}
+	}
+	return strings.Join(out, sep)
 }
 
 func joinUniqueSituations(raws []string, lang string) string {
@@ -3423,10 +3532,15 @@ func renderProtectedBlock(
 		keptCarrierExcs = append(keptCarrierExcs, carrierException{text: text})
 	}
 
-	allowCompact := !protectedCore && !isProhibitiveRuleBody(body)
+	prohibitive := isProhibitiveRuleBody(body)
+	allowCompact := !protectedCore && !prohibitive
 	if allowCompact && len(carrierSits) > 2 {
 		if compacted := compactSituations(carrierSits, true, lang); compacted != "" {
 			carrierSits = []string{compacted}
+		}
+	} else if protectedCore && !prohibitive && len(carrierSits) > protectedBenignSitMinClauses {
+		if bounded := formatProtectedSituations(carrierSits, lang); bounded != "" {
+			carrierSits = []string{bounded}
 		}
 	}
 
@@ -3879,44 +3993,55 @@ func truncateRunes(s string, maxRunes int) string {
 }
 
 const (
-	maxRenderedPositiveBranches = 3
-	maxRenderedPlacesOrActors   = 3
+	maxRenderedPositiveBranches      = 3
+	maxRenderedPlacesOrActors        = 3
+	protectedBenignSitMinClauses     = 3
+	protectedBenignSitSoftLimitRunes = 400
 )
 
 var (
 	restrictionCueTokens = map[string]bool{
-		"not": true, "unless": true, "except": true, "excepting": true,
+		"not": true, "no": true, "nor": true, "unless": true,
+		"except": true, "excepting": true, "outside": true,
 		"only": true, "never": true, "forbid": true, "forbids": true,
 		"forbidden": true, "forbidding": true, "prohibit": true, "prohibits": true,
 		"prohibited": true, "prohibiting": true, "without": true,
-		"don't": true, "cannot": true, "can't": true, "mustn't": true,
-		"shouldn't": true, "avoid": true, "refuse": true, "waive": true,
+		"cannot": true, "avoid": true, "refuse": true, "waive": true,
 		"waives": true, "waived": true, "waiving": true, "override": true,
 		"overrides": true, "overridden": true, "ban": true, "banned": true,
-		"block": true, "blocked": true, "exclude": true, "excluding": true,
-		"excluded": true,
+		"exclude": true, "excluding": true, "excluded": true,
 	}
 	prohibitiveBodyTokens = map[string]bool{
 		"never": true, "forbid": true, "forbids": true, "forbidden": true,
 		"forbidding": true, "prohibit": true, "prohibits": true,
-		"prohibited": true, "prohibiting": true, "don't": true,
-		"cannot": true, "can't": true, "mustn't": true, "shouldn't": true,
-		"avoid": true, "ban": true, "banned": true, "block": true,
-		"blocked": true, "refuse": true,
+		"prohibited": true, "prohibiting": true, "cannot": true,
+		"avoid": true, "ban": true, "banned": true, "refuse": true,
 	}
 	restrictionCueZH = []string{
-		"除非", "不在", "不适用", "不用于", "除了", "除外",
+		"除非", "不在", "不适用", "不用于", "除了", "除外", "以外", "之外", "例外",
+		"未经", "无需", "没有", "非",
 		"仅限", "仅在", "只限", "只在", "禁止", "严禁",
-		"不许", "不要", "不得", "不可", "不能", "切勿",
-		"避免", "免除", "豁免", "勿", "别",
+		"不许", "不要", "不得", "不可", "不能",
+		"切勿", "请勿", "勿在", "勿用", "勿将", "勿把", "别再", "千万别",
+		"避免", "免除", "豁免",
 	}
 	prohibitiveBodyZH = []string{
 		"禁止", "严禁", "不得", "不要", "不许", "不可",
-		"不能", "切勿", "杜绝", "勿", "别", "避免", "严防",
+		"不能", "切勿", "请勿", "勿在", "勿用", "勿将", "勿把",
+		"别再", "千万别", "杜绝", "避免", "严防",
 	}
 )
 
-func hasAnyASCIIWord(s string, dict map[string]bool) bool {
+func normalizeApostrophes(s string) string {
+	if !strings.ContainsAny(s, "\u2018\u2019") {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\u2019", "'")
+	return strings.ReplaceAll(s, "\u2018", "'")
+}
+
+func hasAnyASCIIWord(s string, dict map[string]bool, matchContractionNT bool) bool {
+	s = normalizeApostrophes(s)
 	start := -1
 	for i := 0; i <= len(s); i++ {
 		var b byte
@@ -3932,7 +4057,7 @@ func hasAnyASCIIWord(s string, dict map[string]bool) bool {
 		}
 		if start >= 0 {
 			tok := strings.Trim(strings.ToLower(s[start:i]), "'")
-			if dict[tok] {
+			if dict[tok] || (matchContractionNT && len(tok) >= 4 && strings.HasSuffix(tok, "n't")) {
 				return true
 			}
 			start = -1
@@ -3948,7 +4073,10 @@ func clauseHasRestrictionOrException(s string) bool {
 	if s == "" {
 		return false
 	}
-	if hasAnyASCIIWord(s, restrictionCueTokens) {
+	if hasAnyASCIIWord(s, restrictionCueTokens, true) {
+		return true
+	}
+	if strings.Contains(strings.ToLower(s), "other than") {
 		return true
 	}
 	for _, kw := range restrictionCueZH {
@@ -3965,7 +4093,7 @@ func isProhibitiveRuleBody(body string) bool {
 	if body == "" {
 		return false
 	}
-	if hasAnyASCIIWord(body, prohibitiveBodyTokens) {
+	if hasAnyASCIIWord(body, prohibitiveBodyTokens, true) {
 		return true
 	}
 	lower := strings.ToLower(body)

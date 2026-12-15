@@ -1012,6 +1012,102 @@ func TestV07SingleLeafDirectCorrectionQualifiesTier1AndRespectsGrantFloor(t *tes
 		t.Fatalf("history-era single-leaf proposed rule = %+v, want Tier 0 withheld", visHist)
 	}
 
+	// Non-history correction leaf older than DirectCorrectionRecallWindowDays (90d)
+	// must NOT set HasDirectCorrection as of asOf or unlock Tier 1 recall.
+	staleLeaf := &entry.Entry{
+		ID:       "e-v07-stale-corr-leaf",
+		Facet:    entry.Workflow,
+		Grain:    entry.Action,
+		Type:     "correction",
+		Status:   entry.Candidate,
+		Origin:   entry.Behavior,
+		Text:     "Label synthetic glaze sample jars before shelving.",
+		First:    "2026-08-01",
+		Last:     "2026-08-01",
+		Evidence: []entry.Evidence{recallOwnerEvidence("2026-08-01")},
+	}
+	staleClass := &entry.Entry{
+		ID:      "c-v07-stale-corr-class",
+		Facet:   entry.Workflow,
+		Grain:   entry.Class,
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Text:    "Stale glaze sample labeling",
+		Members: []string{staleLeaf.ID},
+	}
+	st.Entries[staleLeaf.ID] = staleLeaf
+	st.Entries[staleClass.ID] = staleClass
+	staleRule := &LedgerRule{
+		ID:                 "lr-v07-stale-corr",
+		Kind:               KindRule,
+		Scope:              "global",
+		Polarity:           PolarityCheck,
+		Text:               "Label synthetic glaze sample jars before shelving.",
+		Status:             StatusProposed,
+		Origin:             OriginExtracted,
+		PermissionPolarity: PermissionRestrictOrVerify,
+		BoundClasses:       []string{staleClass.ID},
+		EvidenceIDs:        []string{staleClass.ID},
+		LastEvidenceAt:     "2026-08-01",
+	}
+	s.Rules[staleRule.ID] = staleRule
+	provStaleAsOf := CollectRuleProvenanceV07AsOf(staleRule, st, asOf)
+	if provStaleAsOf.HasDirectCorrection {
+		t.Fatalf(">90d correction leaf must not set HasDirectCorrection asOf %s: %+v", asOf, provStaleAsOf)
+	}
+	if CollectRuleProvenanceV07(staleRule, st).HasFreshDirectCorrection(asOf) {
+		t.Fatalf(">90d correction leaf must fail HasFreshDirectCorrection(%s)", asOf)
+	}
+	visStale := s.ClassifyVisibility(staleRule, st, asOf, recallTestPolicy())
+	if visStale.Tier != VisibilityTier0Withheld {
+		t.Fatalf(">90d single-leaf correction proposed rule = %+v, want Tier 0 withheld", visStale)
+	}
+
+	// Exactly 90 days old (2026-09-15 -> 2026-12-14) stays inside the window.
+	edgeLeaf := &entry.Entry{
+		ID:       "e-v07-edge90-corr-leaf",
+		Facet:    entry.Workflow,
+		Grain:    entry.Action,
+		Type:     "correction",
+		Status:   entry.Candidate,
+		Origin:   entry.Behavior,
+		Text:     "Weigh synthetic clay slips before pouring molds.",
+		First:    "2026-09-15",
+		Last:     "2026-09-15",
+		Evidence: []entry.Evidence{recallOwnerEvidence("2026-09-15")},
+	}
+	edgeClass := &entry.Entry{
+		ID:      "c-v07-edge90-corr-class",
+		Facet:   entry.Workflow,
+		Grain:   entry.Class,
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Text:    "Boundary-age clay slip checks",
+		Members: []string{edgeLeaf.ID},
+	}
+	st.Entries[edgeLeaf.ID] = edgeLeaf
+	st.Entries[edgeClass.ID] = edgeClass
+	edgeRule := &LedgerRule{
+		ID:                 "lr-v07-edge90-corr",
+		Kind:               KindRule,
+		Scope:              "global",
+		Polarity:           PolarityCheck,
+		Text:               "Weigh synthetic clay slips before pouring molds.",
+		Status:             StatusProposed,
+		Origin:             OriginExtracted,
+		PermissionPolarity: PermissionRestrictOrVerify,
+		BoundClasses:       []string{edgeClass.ID},
+		EvidenceIDs:        []string{edgeClass.ID},
+		LastEvidenceAt:     "2026-09-15",
+	}
+	s.Rules[edgeRule.ID] = edgeRule
+	if !CollectRuleProvenanceV07AsOf(edgeRule, st, asOf).HasDirectCorrection {
+		t.Fatalf("90d boundary correction leaf should still set HasDirectCorrection asOf %s", asOf)
+	}
+	if visEdge := s.ClassifyVisibility(edgeRule, st, asOf, recallTestPolicy()); visEdge.Tier != VisibilityTier1RecallActive {
+		t.Fatalf("90d boundary single-leaf correction proposed rule = %+v, want Tier 1 recall-active", visEdge)
+	}
+
 	// Durable fast_hot non-correction entry must NOT set HighStart or enter Band 0
 	// HotSlotEligible under the legacy rollback switch.
 	durFast := &entry.Entry{

@@ -696,9 +696,12 @@ func Status(e *entry.Entry) string {
 }
 
 const (
-	recentCorrectionWindowDays    = 7
-	recentCorrectionMaxBonus      = 120
-	recentCorrectionRankCap       = 945
+	recentCorrectionWindowDays = 7
+	recentCorrectionMaxBonus   = 120
+	recentCorrectionRankCap    = 945
+	// recentLedgerCorrectionRankCap bounds boosted Tier 1 proposed ledger rules
+	// strictly below default active (910), guardrail (935), and hard (945) ranks
+	// while still outranking baseline Tier 1 proposed items (860..895).
 	recentLedgerCorrectionRankCap = 905
 )
 
@@ -833,21 +836,17 @@ func recentLedgerCorrectionRecallBonus(st *store.State, r entry.ResidentLedgerIt
 				age = a
 			}
 		}
-		hasOwnerQuote := false
 		for _, ev := range e.Evidence {
 			if !isDirectOwnerQuoteRow(st, ev) {
 				continue
 			}
-			hasOwnerQuote = true
-			if isCorr {
+			// Only fresh (0..7d) owner-quoted correction evidence qualifies:
+			// type=="correction" rows, or fast_hot entries carrying a fresh
+			// direct_self_correction owner quote (durable fast_hot + stale/ordinary
+			// quotes never earn the correction boost).
+			if isCorr || (!ev.Reported && ev.Authority == entry.AuthDirectSelfCorrection) {
 				consider(ev.Day)
 			}
-		}
-		if !hasOwnerQuote {
-			continue
-		}
-		if fastDay != "" {
-			consider(fastDay)
 		}
 		if age <= recentCorrectionWindowDays {
 			freshCandidates = append(freshCandidates, freshBacking{e: e, age: age})

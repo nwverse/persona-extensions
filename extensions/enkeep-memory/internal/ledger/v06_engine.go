@@ -2010,7 +2010,7 @@ func (s *State) classifyVisibilityWithBatch(r *LedgerRule, st *store.State, asOf
 	res.StandingQualified = standingOK
 	res.StandingDisqualified = !standingOK
 	res.HotSlotEligible = s.hotSlotEligibleWith(r, st, asOfDay, pol, preserveCoreProfile, batch)
-	res.RecallQualified = recallEvidenceQualifiedWithV07(r, prov, useV07, v07Prov)
+	res.RecallQualified = recallEvidenceQualifiedWithV07(r, prov, useV07, v07Prov, asOfDay)
 
 	switch {
 	case confirmedHard:
@@ -2126,11 +2126,11 @@ func recallEvidenceQualified(r *LedgerRule, prov RuleProvenance) bool {
 	return prov.StableBackingCount >= 2
 }
 
-func recallEvidenceQualifiedWithV07(r *LedgerRule, prov RuleProvenance, useV07 bool, v07Prov RuleProvenanceV07) bool {
+func recallEvidenceQualifiedWithV07(r *LedgerRule, prov RuleProvenance, useV07 bool, v07Prov RuleProvenanceV07, asOfDay string) bool {
 	if !useV07 {
 		return recallEvidenceQualified(r, prov)
 	}
-	if v07Prov.HasDirectCorrection {
+	if v07Prov.HasFreshDirectCorrection(asOfDay) {
 		return true
 	}
 	if r != nil && (r.ViolationCount > 0 || r.LastViolationAt != "" || entry.IsExplicitCorrectionText(r.Text)) {

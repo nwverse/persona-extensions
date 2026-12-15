@@ -780,17 +780,43 @@ func TestCarrierEmptySituationFallbackAndMissingFlag(t *testing.T) {
 	if !res.MissingCarrierSituation {
 		t.Fatalf("expected MissingCarrierSituation=true for confirmed-hard carrier with empty own situation")
 	}
-	wantSit := "适用：发布；排障 等 5 种情形"
-	if !strings.Contains(res.Text, wantSit) {
-		t.Fatalf("carrier fallback situation must match exact shortest-2 lexicographic order %q: got %q", wantSit, res.Text)
+	if strings.Contains(res.Text, "种情形") {
+		t.Fatalf("protected confirmed-hard carrier must not silently fold member situations into summary count: got %q", res.Text)
 	}
-	for _, omitted := range []string{"夜间巡检值班时", "季度容灾切换测试时", "跨集群配置变更审批时"} {
-		if strings.Contains(res.Text, omitted) {
-			t.Fatalf("longer member situation %q should not appear: %q", omitted, res.Text)
+	if strings.Count(res.Text, "排障") != 1 {
+		t.Fatalf("duplicate member situation must be deduplicated: got %q", res.Text)
+	}
+	for _, want := range []string{"跨集群配置变更审批时", "排障", "夜间巡检值班时", "发布", "季度容灾切换测试时"} {
+		if !strings.Contains(res.Text, want) {
+			t.Fatalf("protected confirmed-hard carrier lost member situation %q: got %q", want, res.Text)
 		}
 	}
 	if !slices.Equal(stats.MissingCarrierSituationIDs, []string{"lr-empty-sit"}) {
 		t.Fatalf("MissingCarrierSituationIDs = %v, want [lr-empty-sit]", stats.MissingCarrierSituationIDs)
+	}
+
+	// Non-protected carriers without own Situation retain the shortest-2 lexicographic fallback.
+	nonProtResults, _ := FormatLines([]Item{{
+		ID:                   "lr-empty-sit-nonprot",
+		Prefix:               "[契约] ",
+		Body:                 "变更上线前先备份配置快照",
+		Situation:            "",
+		IsSynthesizedCarrier: true,
+		ProtectedCore:        false,
+		IsConfirmedHard:      false,
+		Reading:              &r,
+	}}, Options{Now: "2026-12-10"})
+	if len(nonProtResults) != 1 || nonProtResults[0].Dropped {
+		t.Fatalf("unexpected non-protected result: %+v", nonProtResults)
+	}
+	wantSit := "适用：发布；排障 等 5 种情形"
+	if !strings.Contains(nonProtResults[0].Text, wantSit) {
+		t.Fatalf("non-protected carrier fallback situation must match exact shortest-2 lexicographic order %q: got %q", wantSit, nonProtResults[0].Text)
+	}
+	for _, omitted := range []string{"夜间巡检值班时", "季度容灾切换测试时", "跨集群配置变更审批时"} {
+		if strings.Contains(nonProtResults[0].Text, omitted) {
+			t.Fatalf("longer member situation %q should not appear on non-protected carrier: %q", omitted, nonProtResults[0].Text)
+		}
 	}
 
 	// Auto-hard and confirmed/active guardrail carriers also set MissingCarrierSituation=true,
