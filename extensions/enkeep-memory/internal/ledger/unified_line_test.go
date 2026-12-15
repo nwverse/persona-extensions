@@ -458,7 +458,9 @@ func TestCanonicalScopeNameRejectsGenericProjectWordsPreservesRuntimeObjectTerms
 		"work",
 		"object", "objects",
 		"global",
+		"main",
 		"project:workspace",
+		"project:main",
 		"scope:project:repositories",
 		"  RUNTIME  ",
 	}

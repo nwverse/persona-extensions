@@ -5,10 +5,13 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -513,10 +516,10 @@ func TestScopeRuntimeAndWorldSubjectTargetProjection(t *testing.T) {
 			want:    nil,
 		},
 		{
-			name:    "two_endpoint_relation_tags_both_endpoints_not_third",
+			name:    "two_endpoint_relation_fail_closed",
 			subject: "orchard-app",
 			target:  "kiln-service",
-			want:    []string{"scope:project:orchard-app", "scope:project:kiln-service"},
+			want:    nil,
 		},
 	}
 	for _, tc := range worldCases {
@@ -764,5 +767,573 @@ func TestSharedPageRenderIndexMemoizesProjectMatchesBounded(t *testing.T) {
 	shared.matchMu.RUnlock()
 	if size > maxProjectMatchMemo {
 		t.Fatalf("shared match memo size = %d, exceeded cap %d", size, maxProjectMatchMemo)
+	}
+}
+
+func makeSyntheticProjectClaims(t *testing.T, e *entry.Entry, key entry.ClaimKey, coord entry.ClaimCoord, day string) *entry.Claims {
+	t.Helper()
+	cl := entry.NewClaims()
+	obs, err := entry.NewClaimObs(key, "", "", "chats/"+e.ID, day, false, []entry.ClaimCoord{coord})
+	if err != nil {
+		t.Fatalf("NewClaimObs(%s): %v", e.ID, err)
+	}
+	if _, err := cl.Observe(obs); err != nil {
+		t.Fatalf("Observe(%s): %v", e.ID, err)
+	}
+	cl.SetSeen(e.Evidence)
+	return cl
+}
+
+func TestRecallProjectSubjectEnrichmentCanonicalizesAliasesAndFiltersGenerics(t *testing.T) {
+	t.Cleanup(ClearPagePoolCache)
+	st := syntheticProjectRegistryState()
+	idx := buildProjectSlugIndex(st)
+
+	reading := &settle.ClaimsReading{
+		Groups: []settle.ClaimGroupReading{
+			{App: settle.Applicability{Place: settle.PlaceApplicability{
+				Value: settle.TriLimited,
+				LimitedTo: []settle.Place{
+					{Project: "orchard-legacy"},
+					{Project: "Orchard App"},
+					{Project: "orchard_app"},
+					{Project: "global"},
+					{Project: "main"},
+					{Project: "workspace"},
+					{Project: "project:main"},
+					{Project: "copper-kettle"},
+				},
+			}}},
+		},
+	}
+
+	bare, scoped := extractRecallProjectSubjectsWithIndex(reading, idx)
+	wantBare := []string{"orchard-legacy", "Orchard App", "orchard_app", "copper-kettle"}
+	if !slices.Equal(bare, wantBare) {
+		t.Fatalf("extractRecallProjectSubjectsWithIndex bare = %v, want %v", bare, wantBare)
+	}
+	wantScoped := []string{"scope:project:orchard-app", "scope:project:copper-kettle"}
+	if !slices.Equal(scoped, wantScoped) {
+		t.Fatalf("extractRecallProjectSubjectsWithIndex scoped = %v, want %v", scoped, wantScoped)
+	}
+	if gotScoped := scopedSubjectsForProjectsWithIndex(bare, idx); !slices.Equal(gotScoped, wantScoped) {
+		t.Fatalf("scopedSubjectsForProjectsWithIndex = %v, want %v", gotScoped, wantScoped)
+	}
+
+	enriched := enrichRecallProjectSubjectsWithIndex(Entry{
+		ID:       "e-enrich-alias",
+		Subjects: []string{"orchard-legacy", "scope:project:orchard-app"},
+	}, reading, idx)
+	if markers := projectMarkersIn(enriched.Subjects); !slices.Equal(markers, wantScoped) {
+		t.Fatalf("enrichRecallProjectSubjectsWithIndex markers = %v, want %v", markers, wantScoped)
+	}
+
+	// Verify both eager unified emission and lazy/meta unified emission emit a single canonical marker
+	// for an explicit aliased ScopeProject entry without re-injecting the raw alias.
+	const asOf = "2026-12-14"
+	aliasEntry := &entry.Entry{
+		ID:     "e-unified-alias",
+		Facet:  entry.Workflow,
+		Kind:   entry.KindRule,
+		Grain:  entry.Action,
+		Status: entry.Stable,
+		Origin: entry.Behavior,
+		Text:   "Verify synthetic orchard-legacy pressure gauges before startup.",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-legacy"}},
+		First:  "2026-12-01",
+		Last:   asOf,
+		Count:  2,
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/e-unified-alias", Day: "2026-12-01",
+			Workspace: "orchard-legacy", Who: entry.WhoSelf, Role: "user",
+			SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+		}},
+	}
+	aliasEntry.Claims = makeSyntheticProjectClaims(t, aliasEntry,
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "orchard-legacy"}}, Ss: entry.ClaimStated, D: true},
+		entry.ClaimCoord{S: entry.SrcAssistant, Ws: "orchard-legacy", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"},
+		"2026-12-01",
+	)
+	st.Entries[aliasEntry.ID] = aliasEntry
+
+	known := []string{"orchard-legacy", "orchard-app", "kiln-service", "main"}
+	src := &exitline.ClaimsSource{
+		Mode:            exitline.ClaimsReadOn,
+		Lookup:          store.EntryLookup(st),
+		HotLookup:       store.HotEntryLookup(st),
+		KnownProjects:   known,
+		KnownProjectSet: settle.BindKnownProjectSet(known),
+		MainSpaceNames:  []string{"main"},
+	}
+	uOpts := recallUnifiedLineOptions(asOf, nil)
+	ci := compactItem{e: aliasEntry, flags: compactActive}
+
+	eagerEnt, ok := entryOfCompactUnifiedWithProfileCtx(st, ci, uOpts, src, true, nil)
+	if !ok {
+		t.Fatal("eager entryOfCompactUnifiedWithProfileCtx returned !ok")
+	}
+	if markers := projectMarkersIn(eagerEnt.Subjects); !slices.Equal(markers, []string{"scope:project:orchard-app"}) {
+		t.Fatalf("eager unified alias markers = %v, want [scope:project:orchard-app]", markers)
+	}
+
+	lazyMeta := buildUnifiedRecallMetaLazy(st, []compactItem{ci}, nil, nil, uOpts, src, true)
+	lazyEnt, ok := entryOfCompactUnifiedFromMetaAtWithCtxCache(st, ci, 0, lazyMeta, nil, nil)
+	if !ok {
+		t.Fatal("lazy entryOfCompactUnifiedFromMetaAtWithCtxCache returned !ok")
+	}
+	if markers := projectMarkersIn(lazyEnt.Subjects); !slices.Equal(markers, []string{"scope:project:orchard-app"}) {
+		t.Fatalf("lazy unified alias markers = %v, want [scope:project:orchard-app]", markers)
+	}
+	if mat := lazyMeta.materializeMapWithIndex(buildProjectSlugIndex(st)); !slices.Equal(mat[aliasEntry.ID].extraScoped, []string{"scope:project:orchard-app"}) {
+		t.Fatalf("materializeMapWithIndex extraScoped = %v, want [scope:project:orchard-app]", mat[aliasEntry.ID].extraScoped)
+	}
+
+	eagerMeta := buildUnifiedRecallMeta([]compactItem{ci}, nil, nil, uOpts, src, true)
+	metaEnt, ok := entryOfCompactUnifiedFromMetaAtWithCtxCache(st, ci, 0, eagerMeta, nil, nil)
+	if !ok {
+		t.Fatal("eager-meta entryOfCompactUnifiedFromMetaAtWithCtxCache returned !ok")
+	}
+	if markers := projectMarkersIn(metaEnt.Subjects); !slices.Equal(markers, []string{"scope:project:orchard-app"}) {
+		t.Fatalf("eager-meta unified alias markers = %v, want [scope:project:orchard-app]", markers)
+	}
+}
+
+func TestLedgerBlockProjectScopesPreventsRecallEnrichmentBypass(t *testing.T) {
+	t.Cleanup(ClearPagePoolCache)
+	t.Setenv(ledger.RecallTier1Env, "1")
+	const asOf = "2026-12-14"
+	st := syntheticProjectRegistryState()
+
+	makeBacking := func(id string, key entry.ClaimKey, ws string) *entry.Entry {
+		e := &entry.Entry{
+			ID: id, Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+			Status: entry.Stable, Origin: entry.SelfReport,
+			Text:  "Synthetic backing rule " + id,
+			First: "2026-12-01",
+			Last:  asOf,
+			Count: 2,
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant, Ref: "chats/" + id, Day: "2026-12-01",
+				Workspace: ws, Who: entry.WhoSelf, Role: "user",
+				SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+				Quote: "Synthetic backing rule " + id,
+			}},
+		}
+		e.Claims = makeSyntheticProjectClaims(t, e, key,
+			entry.ClaimCoord{S: entry.SrcAssistant, Ws: ws, Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"},
+			"2026-12-01",
+		)
+		st.Entries[id] = e
+		return e
+	}
+
+	bkLimited := makeBacking("e-bk-limited",
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "orchard-legacy"}}, Ss: entry.ClaimStated, D: true},
+		"orchard-legacy",
+	)
+	bkUniversal := makeBacking("e-bk-universal",
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		"",
+	)
+	known := []string{"orchard-legacy", "orchard-app", "kiln-service", "main"}
+	src := &exitline.ClaimsSource{
+		Mode:            exitline.ClaimsReadOn,
+		Lookup:          store.EntryLookup(st),
+		HotLookup:       store.HotEntryLookup(st),
+		KnownProjects:   known,
+		KnownProjectSet: settle.BindKnownProjectSet(known),
+		MainSpaceNames:  []string{"main"},
+	}
+
+	items := []entry.ResidentLedgerItem{
+		{
+			ID: "lr-global-active-mixed", Kind: entry.LedgerKindRule, Scope: "global",
+			Text: "Always keep synthetic checklist items concise across contexts.", Status: entry.LedgerStatusActive,
+			CoveredIDs: []string{bkUniversal.ID, bkLimited.ID},
+		},
+		{
+			ID: "lr-global-tier1-proposed", Kind: entry.LedgerKindRule, Scope: "global",
+			Text: "Always confirm synthetic rollback toggles before rollout.", Status: entry.LedgerStatusProposed,
+			RecallQualified: true, VisibilityTier: int(ledger.VisibilityTier1RecallActive),
+			CoveredIDs: []string{bkLimited.ID},
+		},
+		{
+			ID: "lr-project-global-limited", Kind: entry.LedgerKindRule, Scope: "project:global",
+			Text: "Always archive synthetic release notes after verification.", Status: entry.LedgerStatusActive,
+			CoveredIDs: []string{bkLimited.ID},
+		},
+		{
+			ID: "lr-project-main-limited", Kind: entry.LedgerKindRule, Scope: "project:main",
+			Text: "Always record synthetic bench numbers before shutdown.", Status: entry.LedgerStatusActive,
+			CoveredIDs: []string{bkLimited.ID},
+		},
+		{
+			ID: "lr-runtime-universal-reading", Kind: entry.LedgerKindRule, Scope: "runtime:orchard-app",
+			Text: "Always redact synthetic credentials before copying logs.", Status: entry.LedgerStatusProposed,
+			RecallQualified: true, VisibilityTier: int(ledger.VisibilityTier1RecallActive),
+			CoveredIDs: []string{bkUniversal.ID},
+		},
+		{
+			ID: "lr-project-alias-enriched", Kind: entry.LedgerKindRule, Scope: "project:orchard-legacy",
+			Text: "Verify synthetic orchard-legacy checksum before tagging.", Status: entry.LedgerStatusActive,
+			CoveredIDs: []string{bkLimited.ID},
+		},
+	}
+
+	uOpts := recallUnifiedLineOptions(asOf, nil)
+	pool := ledgerPoolItemsWithUnified(st, items, nil, map[string]bool{}, true, uOpts, asOf, nil, src, true, true)
+
+	for _, id := range []string{
+		"lr-global-active-mixed",
+		"lr-global-tier1-proposed",
+		"lr-project-global-limited",
+		"lr-project-main-limited",
+		"lr-runtime-universal-reading",
+	} {
+		got := poolEntryByID(t, pool, id)
+		if markers := projectMarkersIn(got.Subjects); len(markers) != 0 {
+			t.Errorf("%s leaked project scope markers %v despite global/generic/universal guard", id, markers)
+		}
+	}
+	aliased := poolEntryByID(t, pool, "lr-project-alias-enriched")
+	if markers := projectMarkersIn(aliased.Subjects); !slices.Equal(markers, []string{"scope:project:orchard-app"}) {
+		t.Fatalf("lr-project-alias-enriched markers = %v, want single [scope:project:orchard-app]", markers)
+	}
+}
+
+func TestMainGenericDirectoryStopwordsCrossFieldAndUniversalGuards(t *testing.T) {
+	t.Cleanup(ClearPagePoolCache)
+	st := syntheticProjectRegistryState()
+	st.Exits.Projects = append(st.Exits.Projects,
+		entry.KBProject{ID: "main", Name: "Main", Aliases: []string{"orphan-main-alias"}},
+		entry.KBProject{ID: "lantern-tools", Name: "Lantern Tools", Aliases: []string{"scripts", "script", "bin", "cmd", "pkg", "internal", "src", "ops", "ci", "cd", "assets", "static", "public", "private", "tmp", "temp", "log", "logs", "cache", "backup", "backups"}},
+		entry.KBProject{ID: "catalog-alpha", Name: "Shared Display"},
+		entry.KBProject{ID: "catalog-beta", Name: "Shared Display"},
+	)
+	st.Entries["e-self-host"] = &entry.Entry{
+		ID:     "e-self-host",
+		Facet:  entry.Workflow,
+		Status: entry.Stable,
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "sample-host"}},
+	}
+
+	// 1. "main" is blocked as a generic project slug everywhere.
+	for _, raw := range []string{"main", "MAIN", "project:main", "scope:project:main"} {
+		if got := NormalizeProjectSlug(raw); got != "" {
+			t.Errorf("NormalizeProjectSlug(%q) = %q, want empty", raw, got)
+		}
+	}
+	if markers := projectMarkersIn(Subjects(st, &entry.Entry{
+		ID: "e-main-scope", Facet: entry.Workflow, Status: entry.Stable,
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "main"}},
+	})); len(markers) != 0 {
+		t.Fatalf("ScopeProject(main) emitted %v, want empty", markers)
+	}
+
+	// 2. Directory/tool stopwords (including "scripts") do not lock compound paths, while an explicit
+	// ScopeProject still canonicalizes and a real project path containing /scripts still resolves cleanly.
+	for _, raw := range []string{
+		"acme/scripts", "scripts/check.sh", "script/check.sh",
+		"acme/bin", "acme/cmd", "acme/pkg", "acme/internal", "acme/src",
+		"acme/ops", "acme/ci", "acme/cd", "acme/assets", "acme/static",
+		"acme/public", "acme/private", "acme/tmp", "acme/temp",
+		"acme/log", "acme/logs", "acme/cache", "acme/backup", "acme/backups",
+		"scripts-helper",
+	} {
+		if markers := projectMarkersIn(Subjects(st, &entry.Entry{
+			ID: "e-stop-" + raw, Facet: entry.Tools, Status: entry.Stable,
+			Scopes: []entry.Scope{{Kind: entry.ScopeObject, Name: raw}},
+		})); len(markers) != 0 {
+			t.Errorf("compound stopword ScopeObject(%q) unexpectedly emitted %v", raw, markers)
+		}
+	}
+	if markers := projectMarkersIn(Subjects(st, &entry.Entry{
+		ID: "e-explicit-scripts", Facet: entry.Workflow, Status: entry.Stable,
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "scripts"}},
+	})); !slices.Equal(markers, []string{"scope:project:lantern-tools"}) {
+		t.Fatalf("explicit ScopeProject(scripts) markers = %v, want [scope:project:lantern-tools]", markers)
+	}
+	if markers := projectMarkersIn(Subjects(st, &entry.Entry{
+		ID: "e-proj-with-scripts", Facet: entry.Tools, Status: entry.Stable,
+		Scopes: []entry.Scope{{Kind: entry.ScopeObject, Name: "orchard-app/scripts/check.sh"}},
+	})); !slices.Equal(markers, []string{"scope:project:orchard-app"}) {
+		t.Fatalf("orchard-app/scripts/check.sh markers = %v, want [scope:project:orchard-app]", markers)
+	}
+
+	// 3. Self-registered separator variants must NOT match, while exact direct self match stays intact.
+	for _, raw := range []string{"sample_host", "sample host", "sample-host/logs", "sample-host-worker"} {
+		if markers := projectMarkersIn(Subjects(st, &entry.Entry{
+			ID: "e-self-var-" + raw, Facet: entry.Tools, Status: entry.Stable,
+			Scopes: []entry.Scope{{Kind: entry.ScopeRuntime, Name: raw}},
+		})); len(markers) != 0 {
+			t.Errorf("self-registered variant ScopeRuntime(%q) unexpectedly emitted %v", raw, markers)
+		}
+	}
+	if markers := projectMarkersIn(Subjects(st, &entry.Entry{
+		ID: "e-self-exact", Facet: entry.Tools, Status: entry.Stable,
+		Scopes: []entry.Scope{{Kind: entry.ScopeRuntime, Name: "sample-host"}},
+	})); !slices.Equal(markers, []string{"scope:project:sample-host"}) {
+		t.Fatalf("exact direct self-registered ScopeRuntime(sample-host) = %v, want [scope:project:sample-host]", markers)
+	}
+
+	// 4. Cross-field multi-project and single-field ambiguity fail closed; same project across fields succeeds.
+	crossCases := []struct {
+		name  string
+		entry *entry.Entry
+		want  []string
+	}{
+		{
+			name: "scope_object_and_runtime_conflict",
+			entry: &entry.Entry{
+				ID: "e-xf-1", Facet: entry.Tools, Status: entry.Stable,
+				Scopes: []entry.Scope{
+					{Kind: entry.ScopeObject, Name: "orchard-app"},
+					{Kind: entry.ScopeRuntime, Name: "kiln-service"},
+				},
+			},
+			want: nil,
+		},
+		{
+			name: "scope_object_and_impact_object_conflict",
+			entry: &entry.Entry{
+				ID: "e-xf-2", Facet: entry.Tools, Status: entry.Stable,
+				Scopes: []entry.Scope{{Kind: entry.ScopeObject, Name: "acme/orchard-app"}},
+				Impact: entry.Impact{Object: "kiln-legacy"},
+			},
+			want: nil,
+		},
+		{
+			name: "object_and_ambiguous_compound_conflict",
+			entry: &entry.Entry{
+				ID: "e-xf-3", Facet: entry.Tools, Status: entry.Stable,
+				Object: "orchard-app",
+				Scopes: []entry.Scope{{Kind: entry.ScopeObject, Name: "orchard-app/kiln-service"}},
+			},
+			want: nil,
+		},
+		{
+			name: "object_and_ambiguous_registry_name",
+			entry: &entry.Entry{
+				ID: "e-xf-4", Facet: entry.Tools, Status: entry.Stable,
+				Object: "orchard-app",
+				Scopes: []entry.Scope{{Kind: entry.ScopeObject, Name: "Shared Display"}},
+			},
+			want: nil,
+		},
+		{
+			name: "same_canonical_alias_across_fields",
+			entry: &entry.Entry{
+				ID: "e-xf-same", Facet: entry.Tools, Status: entry.Stable,
+				Object: "orchard-legacy",
+				Scopes: []entry.Scope{{Kind: entry.ScopeRuntime, Name: "acme/orchard_app"}},
+			},
+			want: []string{"scope:project:orchard-app"},
+		},
+	}
+	for _, tc := range crossCases {
+		t.Run("cross_"+tc.name, func(t *testing.T) {
+			if got := projectMarkersIn(Subjects(st, tc.entry)); !slices.Equal(got, tc.want) {
+				t.Fatalf("%s markers = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+
+	// 5. Over-long structural segment (>12 words) and over-long single token (>16 parts) fail closed,
+	// including when paired with a valid single-project field.
+	longSegWithSecond := "kiln-service: migrate the shared queue config over to orchard-app after the synthetic review finishes"
+	longSegSingle := "kiln-service: migrate the shared queue config carefully after the synthetic weekly review finishes completely"
+	longToken := "kiln-service-p01-p02-p03-p04-p05-p06-p07-p08-p09-p10-p11-p12-p13-p14-p15"
+	for _, raw := range []string{longSegWithSecond, longSegSingle, longToken} {
+		if markers := projectMarkersIn(Subjects(st, &entry.Entry{
+			ID: "e-long", Facet: entry.World, Type: "fact", Status: entry.Stable,
+			Subject: raw,
+		})); len(markers) != 0 {
+			t.Errorf("over-long World.Subject(%q) emitted %v, want empty", raw, markers)
+		}
+		if markers := projectMarkersIn(Subjects(st, &entry.Entry{
+			ID: "e-long-xf", Facet: entry.Tools, Status: entry.Stable,
+			Object: "orchard-app",
+			Scopes: []entry.Scope{{Kind: entry.ScopeObject, Name: raw}},
+		})); len(markers) != 0 {
+			t.Errorf("over-long cross-field ScopeObject(%q) emitted %v, want empty", raw, markers)
+		}
+	}
+
+	// 6. Universal / global entries must not be locked to a single project from example ScopeObject.
+	const asOf = "2026-12-14"
+	if markers := projectMarkersIn(Subjects(st, &entry.Entry{
+		ID: "e-proj-global-obj", Facet: entry.Tools, Status: entry.Stable,
+		Scopes: []entry.Scope{
+			{Kind: entry.ScopeProject, Name: "global"},
+			{Kind: entry.ScopeObject, Name: "acme/orchard-app"},
+		},
+	})); len(markers) != 0 {
+		t.Fatalf("ScopeProject(global) + ScopeObject emitted %v, want empty", markers)
+	}
+
+	globalClaimsEntry := &entry.Entry{
+		ID: "e-global-claims-obj", Facet: entry.Tools, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.SelfReport,
+		Text:   "Always quote wildcard arguments in shell scripts.",
+		Scopes: []entry.Scope{{Kind: entry.ScopeObject, Name: "acme/orchard-app"}},
+		First:  "2026-12-01",
+		Last:   asOf,
+		Count:  2,
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/e-global-claims-obj", Day: "2026-12-01",
+			Who: entry.WhoSelf, Role: "user",
+			SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+		}},
+	}
+	globalClaimsEntry.Claims = makeSyntheticProjectClaims(t, globalClaimsEntry,
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		entry.ClaimCoord{S: entry.SrcAssistant, Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"},
+		"2026-12-01",
+	)
+	if markers := projectMarkersIn(Subjects(st, globalClaimsEntry)); len(markers) != 0 {
+		t.Fatalf("explicit global Claims + ScopeObject emitted %v, want empty", markers)
+	}
+
+	// Entry without ScopeGlobal whose ClaimsReading has where.mode="any" (via user everywhere correction)
+	// must also stay unlocked across both direct and lazy unified paths (including fast-plain fused path).
+	widenedEntry := &entry.Entry{
+		ID: "e-widened-any-obj", Facet: entry.Tools, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior,
+		Text:   "Verify synthetic archive checksums before unpacking.",
+		Scopes: []entry.Scope{{Kind: entry.ScopeObject, Name: "acme/orchard-app"}},
+		First:  "2026-12-01",
+		Last:   asOf,
+		Count:  2,
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/e-widened-any-obj", Day: "2026-12-01",
+			Who: entry.WhoSelf, Role: "user",
+			SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+		}},
+	}
+	st.Entries[widenedEntry.ID] = widenedEntry
+	corrLog := []settle.ApplicabilityLogEvent{
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-05T00:00:00Z",
+			Type:      settle.ApplicabilityHereToo,
+			All:       true,
+			Group:     settle.DefaultCorrectionGroupID(widenedEntry.ID),
+			Dimension: settle.CorrectionDimensionPlace,
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/e-widened-any-obj", Day: "2026-12-05", N: 1},
+		}),
+	}
+	src := &exitline.ClaimsSource{
+		Mode:              exitline.ClaimsReadOn,
+		Lookup:            store.EntryLookup(st),
+		HotLookup:         store.HotEntryLookup(st),
+		Corrections:       corrLog,
+		CorrectionIndex:   settle.NewApplicabilityCorrectionIndex(corrLog),
+		CorrectionsLoaded: true,
+		KnownProjects:     []string{"orchard-app"},
+		MainSpaceNames:    []string{"main"},
+	}
+	uOpts := recallUnifiedLineOptions(asOf, nil)
+	uOpts.SuppressUnstatedTail = true
+	ci := compactItem{e: widenedEntry, flags: compactActive}
+
+	if directEnt, ok := entryOfCompactUnifiedWithProfileCtx(st, ci, uOpts, src, true, nil); !ok {
+		t.Fatal("direct widened entry returned !ok")
+	} else if markers := projectMarkersIn(directEnt.Subjects); len(markers) != 0 {
+		t.Fatalf("direct where.mode=any entry emitted %v, want empty", markers)
+	}
+	wireOpts := WireFoldOptions{
+		Now:           asOf,
+		HubReincluded: true,
+		Source:        src,
+		UnifiedLine:   true,
+		PlaceIndex:    BuildWirePlaceIndex(st.Exits.Projects, nil, nil, nil),
+	}
+	ws, fusedMeta := buildWireAndUnifiedRecallState(st, nil, []compactItem{ci}, 1, nil, &wireOpts, true, uOpts, src, true)
+	if fusedEnt, ok := entryOfCompactUnifiedFromMetaAtWithCtxCache(st, ci, 0, fusedMeta, nil, nil); !ok {
+		t.Fatal("fused widened entry returned !ok")
+	} else {
+		fusedEnt, keep := applyWirePoolStateAt(fusedEnt, ws, 0, true)
+		if !keep {
+			t.Fatal("fused widened entry unexpectedly dropped")
+		}
+		if fusedEnt.Where == nil || fusedEnt.Where.Mode != settle.WireModeAny {
+			t.Fatalf("fused widened entry Where = %+v, want mode=any", fusedEnt.Where)
+		}
+		if markers := projectMarkersIn(fusedEnt.Subjects); len(markers) != 0 {
+			t.Fatalf("fused where.mode=any entry emitted %v, want empty", markers)
+		}
+	}
+
+	// Universal check returns false when a live LimitedTo project constraint is present.
+	mixedReading := &settle.ClaimsReading{
+		Groups: []settle.ClaimGroupReading{
+			{App: settle.Applicability{Place: settle.PlaceApplicability{Value: settle.TriUnlimited}}},
+			{App: settle.Applicability{Place: settle.PlaceApplicability{Value: settle.TriLimited, LimitedTo: []settle.Place{{Project: "orchard-app"}}}}},
+		},
+	}
+	if readingIsUniversalPlace(mixedReading) {
+		t.Fatal("readingIsUniversalPlace returned true despite LimitedTo project constraint")
+	}
+}
+
+func TestSharedPageRenderIndexMatchProjectSlugConcurrent(t *testing.T) {
+	t.Cleanup(ClearPagePoolCache)
+	st := syntheticProjectRegistryState()
+	for i := 0; i <= smallStateFingerprintMax+8; i++ {
+		id := fmt.Sprintf("e-conc-%03d", i)
+		st.Entries[id] = &entry.Entry{ID: id, Status: entry.Stable, Facet: entry.Tools}
+	}
+	shared := &sharedPageRenderIndex{}
+
+	const (
+		workers   = 16
+		perWorker = 400
+	)
+	var wg sync.WaitGroup
+	errCh := make(chan string, workers)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(workerID int) {
+			defer wg.Done()
+			for i := 0; i < perWorker; i++ {
+				if got := shared.matchProjectSlug(st, "acme/orchard-legacy"); got != "orchard-app" {
+					errCh <- fmt.Sprintf("worker %d hit=%q want orchard-app", workerID, got)
+					return
+				}
+				if res := shared.matchProjectSlugResult(st, "orchard-app/kiln-service"); res.canonical != "" || !res.ambiguous {
+					errCh <- fmt.Sprintf("worker %d ambiguous=%+v want canonical=\"\" ambiguous=true", workerID, res)
+					return
+				}
+				if got := shared.matchProjectSlug(st, fmt.Sprintf("unreg-concurrent-%02d-%04d", workerID, i)); got != "" {
+					errCh <- fmt.Sprintf("worker %d miss=%q want empty", workerID, got)
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errCh)
+	for msg := range errCh {
+		t.Fatal(msg)
+	}
+
+	shared.matchMu.RLock()
+	size := len(shared.matchMem)
+	shared.matchMu.RUnlock()
+	if size != maxProjectMatchMemo {
+		t.Fatalf("concurrent match memo size = %d, want capped at %d", size, maxProjectMatchMemo)
+	}
+	// After saturation, brand-new uncached keys still compute accurately without growing matchMem.
+	if got := shared.matchProjectSlug(st, "acme/velvet-loom"); got != "velvet-loom" {
+		t.Fatalf("post-saturation match = %q, want velvet-loom", got)
+	}
+	if res := shared.matchProjectSlugResult(st, "kiln-service/velvet-loom"); res.canonical != "" || !res.ambiguous {
+		t.Fatalf("post-saturation ambiguous = %+v, want canonical=\"\" ambiguous=true", res)
+	}
+	shared.matchMu.RLock()
+	afterSize := len(shared.matchMem)
+	shared.matchMu.RUnlock()
+	if afterSize != maxProjectMatchMemo {
+		t.Fatalf("post-saturation match memo grew to %d, want %d", afterSize, maxProjectMatchMemo)
 	}
 }

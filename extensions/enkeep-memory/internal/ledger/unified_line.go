@@ -817,6 +817,7 @@ var genericScopeNames = map[string]struct{}{
 	"work":   {},
 	"object": {}, "objects": {},
 	"global": {},
+	"main":   {},
 }
 
 // GenericProjectScopeNames returns a sorted copy of the generic project-scope placeholder

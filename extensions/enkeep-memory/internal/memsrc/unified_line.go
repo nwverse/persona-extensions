@@ -906,11 +906,12 @@ type unifiedRecallEntryMeta struct {
 }
 
 const (
-	unifiedSlotDropped     uint8 = 1 << 0
-	unifiedSlotOverride    uint8 = 1 << 1
-	unifiedSlotPending     uint8 = 1 << 2
-	unifiedSlotUseWireFold uint8 = 1 << 3
-	unifiedSlotUseWireBase uint8 = 1 << 4
+	unifiedSlotDropped        uint8 = 1 << 0
+	unifiedSlotOverride       uint8 = 1 << 1
+	unifiedSlotPending        uint8 = 1 << 2
+	unifiedSlotUseWireFold    uint8 = 1 << 3
+	unifiedSlotUseWireBase    uint8 = 1 << 4
+	unifiedSlotUniversalPlace uint8 = 1 << 5
 )
 
 // unifiedRecallSlot is a 12-byte, pointer-free descriptor parallel to
@@ -1171,6 +1172,9 @@ func isFastPlainUnifiedRecall(
 	if !opts.SuppressUnstatedTail && rawFold.Where.Mode == settle.WireModeUnstated {
 		return false
 	}
+	if rawFold.Where.Mode == settle.WireModeAny && entryHasInferredProjectCandidate(e) {
+		return false
+	}
 	if strings.TrimSpace(e.Situation) != "" {
 		return false
 	}
@@ -1298,6 +1302,9 @@ func (m *unifiedRecallMeta) commitSlotViewLocked(
 		if len(computed.projBare) > 0 {
 			newSlot.projIdx = m.internProjSetMapLocked(projIdx, strIntern, computed.projBare)
 		}
+		if computed.universalPlace {
+			newSlot.flags |= unifiedSlotUniversalPlace
+		}
 	}
 	m.slots[slotIdx] = newSlot
 	return newSlot
@@ -1323,15 +1330,19 @@ func formatUnifiedSlotView(e *entry.Entry, it exitline.Item, opts exitline.Optio
 		bare, _ := extractRecallProjectSubjects(it.Reading)
 		computed.projBare = bare
 	}
+	if readingIsUniversalPlace(it.Reading) && entryHasInferredProjectCandidate(e) {
+		computed.universalPlace = true
+	}
 	return computed
 }
 
 type resolvedUnifiedSlotView struct {
-	dropped      bool
-	useOverride  bool
-	overrideText string
-	suffix       string
-	projBare     []string
+	dropped        bool
+	useOverride    bool
+	universalPlace bool
+	overrideText   string
+	suffix         string
+	projBare       []string
 }
 
 func (m *unifiedRecallMeta) hasLazy() bool {
@@ -1444,6 +1455,7 @@ func (m *unifiedRecallMeta) extractSlotViewLocked(slotIdx int, slot unifiedRecal
 	if slot.projIdx > 0 && int(slot.projIdx) <= len(m.projSets) {
 		v.projBare = m.projSets[slot.projIdx-1]
 	}
+	v.universalPlace = slot.flags&unifiedSlotUniversalPlace != 0
 	return v
 }
 
@@ -1460,6 +1472,10 @@ func (m *unifiedRecallMeta) indexOf(ci compactItem) int {
 }
 
 func (m *unifiedRecallMeta) materializeMap() map[string]unifiedRecallEntryMeta {
+	return m.materializeMapWithIndex(nil)
+}
+
+func (m *unifiedRecallMeta) materializeMapWithIndex(idx *projectSlugIndex) map[string]unifiedRecallEntryMeta {
 	if m == nil || len(m.slots) == 0 {
 		return nil
 	}
@@ -1482,8 +1498,10 @@ func (m *unifiedRecallMeta) materializeMap() map[string]unifiedRecallEntryMeta {
 				em.suffix = v.suffix
 			}
 			if len(v.projBare) > 0 {
-				em.extraBare = slices.Clone(v.projBare)
-				em.extraScoped = scopedSubjectsForProjects(v.projBare)
+				em.extraBare, em.extraScoped = recallProjectSubjectsFromNames(v.projBare, idx)
+			}
+			if !v.useOverride && v.suffix == "" && len(em.extraBare) == 0 && len(em.extraScoped) == 0 {
+				continue
 			}
 		}
 		if out == nil {
@@ -1495,12 +1513,20 @@ func (m *unifiedRecallMeta) materializeMap() map[string]unifiedRecallEntryMeta {
 }
 
 func scopedSubjectsForProjects(bare []string) []string {
+	return scopedSubjectsForProjectsWithIndex(bare, nil)
+}
+
+func scopedSubjectsForProjectsWithIndex(bare []string, idx *projectSlugIndex) []string {
 	if len(bare) == 0 {
 		return nil
 	}
 	scoped := make([]string, 0, len(bare))
 	for _, proj := range bare {
-		if ps := ProjectScopeSubject(proj); ps != "" && !slices.Contains(scoped, ps) {
+		canonical := canonicalRegisteredProjectSlug(proj, idx)
+		if canonical == "" {
+			continue
+		}
+		if ps := ProjectScopeSubject(canonical); ps != "" && !slices.Contains(scoped, ps) {
 			scoped = append(scoped, ps)
 		}
 	}
@@ -1538,6 +1564,9 @@ func recordUnifiedRecallEntry(b *unifiedMetaBuilder, idx int, e *entry.Entry, it
 		if len(bare) > 0 {
 			slot.projIdx = b.internProjSet(bare)
 		}
+	}
+	if readingIsUniversalPlace(it.Reading) && entryHasInferredProjectCandidate(e) {
+		slot.flags |= unifiedSlotUniversalPlace
 	}
 	if slot != (unifiedRecallSlot{}) {
 		b.ensureSlots()
@@ -1678,16 +1707,20 @@ func entryOfCompactUnifiedFromMetaAtWithCtxCache(st *store.State, ci compactItem
 	if text == "" {
 		return Entry{}, false
 	}
-	ent := entryOfWithCtx(st, item{
+	ent := entryOfWithCtxOpts(st, item{
 		e:           ci.e,
 		rank:        int(ci.rank),
 		text:        text,
 		forceActive: ci.flags&compactActive != 0,
-	}, renderCtx)
+	}, renderCtx, !view.universalPlace)
 	if len(view.projBare) > 0 {
-		scoped := scopedSubjectsForProjects(view.projBare)
-		if len(view.projBare) > 0 || len(scoped) > 0 {
-			ent.Subjects = collectBoundedSubjects(ent.Subjects, view.projBare, scoped)
+		var projIdx *projectSlugIndex
+		if st != nil {
+			projIdx = renderCtx.projectIndex(st)
+		}
+		bare, scoped := recallProjectSubjectsFromNames(view.projBare, projIdx)
+		if len(bare) > 0 || len(scoped) > 0 {
+			ent.Subjects = collectBoundedSubjects(ent.Subjects, bare, scoped)
 		}
 	}
 	return ent, true
@@ -1720,14 +1753,18 @@ func entryOfCompactUnifiedWithProfileCtx(st *store.State, ci compactItem, opts e
 	if res.Dropped || res.Text == "" {
 		return Entry{}, false
 	}
-	ent := entryOfWithCtx(st, item{
+	ent := entryOfWithCtxOpts(st, item{
 		e:           ci.e,
 		rank:        int(ci.rank),
 		text:        res.Text,
 		forceActive: ci.flags&compactActive != 0,
-	}, renderCtx)
-	if enrichAppSubjects {
-		ent = enrichRecallProjectSubjects(ent, it.Reading)
+	}, renderCtx, !readingIsUniversalPlace(it.Reading))
+	if enrichAppSubjects && readingHasLimitedProject(it.Reading) {
+		var projIdx *projectSlugIndex
+		if st != nil {
+			projIdx = renderCtx.projectIndex(st)
+		}
+		ent = enrichRecallProjectSubjectsWithIndex(ent, it.Reading, projIdx)
 	}
 	return ent, true
 }
