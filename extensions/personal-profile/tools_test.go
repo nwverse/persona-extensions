@@ -464,6 +464,13 @@ func TestLookupExtendedTemplatePolicy(test *testing.T) {
 		lookupCall(test, host, fmt.Sprintf(`{"record_id":"health","fields":[%q]}`, field), "forbidden")
 	}
 	const bank = `{"profile_id":"pay","fields":["bank"]}`
+	if lookupCall(test, host, bank, "") != "Pine Bank" {
+		test.Fatal("expected bank to default to L1")
+	}
+	version, err = owner.SetSensitivity(vault.ActorOwnerUI, version, vault.SensitivityChange{RecordID: "card", FieldKey: "bank", Level: vault.L2})
+	if err != nil {
+		test.Fatal(err)
+	}
 	for _, args := range []string{bank, `{"record_id":"health","recipe":"emerg_card"}`, `{"record_id":"health","recipe":"emergency_card"}`} {
 		text := lookupCall(test, host, args, "")
 		assertRedacted(test, text)

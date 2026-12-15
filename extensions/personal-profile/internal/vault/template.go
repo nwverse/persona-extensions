@@ -32,7 +32,8 @@ type Template struct {
 
 func defaultSensitivity(semantic string) Sensitivity {
 	switch semantic {
-	case "display_name", "alias", "title", "company_address", "account_alias", "category", "label_1", "label_2", "label_3":
+	case "display_name", "alias", "title", "company_address", "account_alias", "category", "label_1", "label_2", "label_3",
+		"doc_type", "bank", "card_type", "address_type", "purpose", "service_type", "provider", "relation":
 		return L1
 	case "national_id", "passport", "bank_card", "bank_account", "card_number", "doc_number", "blood_type", "allergies", "medical_notes":
 		return L3

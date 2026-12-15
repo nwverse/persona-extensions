@@ -39,6 +39,24 @@ func (state *snapshot) primaryRecord(template string) Record {
 	return primary
 }
 
+// PrimaryCardIDs returns the backing identity and contact record IDs for My Card
+// using the same selection precedence as MyCard().
+func (owner OwnerState) PrimaryCardIDs() (identityID, contactID string) {
+	pick := func(template string) string {
+		var best RecordInfo
+		for _, record := range owner.Records {
+			if record.SubjectID != selfID || record.TemplateID != template {
+				continue
+			}
+			if best.ID == "" || (record.Pinned && !best.Pinned) || (record.Pinned == best.Pinned && record.ID < best.ID) {
+				best = record
+			}
+		}
+		return best.ID
+	}
+	return pick("identity"), pick("contact")
+}
+
 func (service *Service) MyCard() (MyCard, error) {
 	state, version, err := service.load()
 	if err != nil {

@@ -17,13 +17,14 @@ func TestDeriveTitlesOnlyWhenBlank(t *testing.T) {
 		{"identity", map[string]string{"display_name": "小王"}, "小王"},
 		{"address", map[string]string{"address_type": "家", "detail": "示例街"}, "家"},
 		{"address", map[string]string{"district": "西湖区", "detail": "示例街19号"}, "西湖区示例街19号"},
-		{"bank_card", map[string]string{"bank": "民生银行", "card_type": "借记卡", "card_number": "123456789012"}, "民生银行 借记卡 ****9012"},
+		{"bank_card", map[string]string{"bank": "民生银行", "card_type": "借记卡", "card_number": "123456789012"}, "民生银行 · 借记卡"},
+		{"bank_card", map[string]string{"bank": "招商银行", "account_alias": "工资卡", "card_type": "借记卡", "card_number": "123456789012"}, "招商银行 · 工资卡"},
 		{"document", map[string]string{"doc_type": "护照"}, "护照"},
 		{"invoice", map[string]string{"title": "公司"}, "公司"},
 		{"contact", map[string]string{"purpose": "工作", "phone": "13812345678"}, "工作"},
 		{"contact", map[string]string{"phone": "13812345678"}, "138****5678"},
 		{"key_contact", map[string]string{"name": "家人"}, "家人"},
-		{"utility_account", map[string]string{"service_type": "电费", "provider": "电力公司"}, "电费 电力公司"},
+		{"utility_account", map[string]string{"service_type": "电费", "provider": "电力公司"}, "电费 · 电力公司"},
 		{"custom", map[string]string{"category": "爱好", "entries": "运动: 篮球"}, "爱好"},
 		{"custom", map[string]string{"entries": "\n 运动：篮球\n城市: 苏州"}, "运动"},
 		{"custom", map[string]string{"label_1": "编号", "value_1": "9527"}, "编号"},
@@ -123,5 +124,60 @@ func TestMyCardRefreshesOnlyAutomaticTitles(t *testing.T) {
 	}
 	if got := state.primaryRecord("contact"); got.Title != "139****9999" || !got.AutoTitle {
 		t.Fatalf("automatic title not refreshed: %+v", got)
+	}
+}
+
+func TestMaskedOwnerTitlesDistinguishDocumentsCardsAndLegacyGenericTitles(t *testing.T) {
+	service := NewService(&memoryStore{})
+	version := save(t, service, 0, Change{Subject: &Subject{"self", Person, "本人"}})
+	for _, rec := range []Record{
+		{ID: "doc_id", SubjectID: "self", TemplateID: "document", Fields: map[string]string{"doc_type": "居民身份证", "doc_number": "110101199001014444"}},
+		{ID: "doc_pass", SubjectID: "self", TemplateID: "document", Fields: map[string]string{"doc_type": "护照", "doc_number": "E12345678"}},
+		{ID: "doc_legacy", SubjectID: "self", TemplateID: "document", Title: "证件", Fields: map[string]string{"doc_type": "驾驶证", "doc_number": "D12345678"}},
+		{ID: "doc_custom", SubjectID: "self", TemplateID: "document", Title: "旧护照", Fields: map[string]string{"doc_type": "护照", "doc_number": "E99998888"}},
+		{ID: "card_alias", SubjectID: "self", TemplateID: "bank_card", Fields: map[string]string{"bank": "招商银行", "account_alias": "工资卡", "card_type": "借记卡", "card_number": "6225880100004321"}},
+		{ID: "card_type", SubjectID: "self", TemplateID: "bank_card", Fields: map[string]string{"bank": "招商银行", "card_type": "储蓄卡", "card_number": "6225880100001111"}},
+		{ID: "addr_work", SubjectID: "self", TemplateID: "address", Fields: map[string]string{"address_type": "公司", "detail": "秘密街道88号"}},
+		{ID: "util_power", SubjectID: "self", TemplateID: "utility_account", Fields: map[string]string{"service_type": "电费", "provider": "国家电网", "account_number": "900123456789"}},
+		{ID: "kc_spouse", SubjectID: "self", TemplateID: "key_contact", Fields: map[string]string{"name": "林某某", "relation": "配偶", "phone": "13812345678"}},
+	} {
+		version = save(t, service, version, Change{Record: &rec})
+	}
+	masked, err := service.InspectOwner(ActorOwnerUI, View{Channel: ChannelOwnerUI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, r := range masked.Records {
+		got[r.ID] = r.Title
+	}
+	want := map[string]string{
+		"doc_id":     "居民身份证",
+		"doc_pass":   "护照",
+		"doc_legacy": "驾驶证",
+		"doc_custom": "旧护照",
+		"card_alias": "招商银行 · 工资卡",
+		"card_type":  "招商银行 · 储蓄卡",
+		"addr_work":  "公司",
+		"util_power": "电费 · 国家电网",
+		"kc_spouse":  "配偶",
+	}
+	for id, expected := range want {
+		if got[id] != expected {
+			t.Errorf("%s: masked title = %q, want %q", id, got[id], expected)
+		}
+	}
+	// Raising doc_type to L2 must hide it from the masked title immediately.
+	if _, err := service.SetSensitivity(ActorOwnerUI, version, SensitivityChange{RecordID: "doc_id", FieldKey: "doc_type", Level: L2}); err != nil {
+		t.Fatal(err)
+	}
+	masked, err = service.InspectOwner(ActorOwnerUI, View{Channel: ChannelOwnerUI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range masked.Records {
+		if r.ID == "doc_id" && r.Title != "证件" {
+			t.Fatalf("raised doc_type leaked into masked title: %q", r.Title)
+		}
 	}
 }

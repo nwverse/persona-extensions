@@ -65,10 +65,17 @@ type bundleReceipt struct {
 	Invalidate []string `json:"invalidate,omitempty"`
 }
 
+type revealParams struct {
+	ID    string `json:"id"`
+	Scope string `json:"scope"`
+}
+
 type revealResult struct {
-	ID      string            `json:"id"`
-	Version uint64            `json:"version"`
-	Fields  map[string]string `json:"fields"`
+	ID            string            `json:"id,omitempty"`
+	Scope         string            `json:"scope,omitempty"`
+	Version       uint64            `json:"version"`
+	Fields        map[string]string `json:"fields"`
+	SensitiveKeys []string          `json:"sensitive_keys,omitempty"`
 }
 
 func actionData(data any, toast string) (*wire.UIBundleActionResult, error) {
@@ -119,8 +126,10 @@ func (app *vaultApp) bundleAction(ctx context.Context, r *ext.UIRequest) (*wire.
 		result = &wire.UIBundleActionResult{Toast: l.t("安全设置已更新", "Security settings updated")}
 	case "copy_field", "copy_bundle", "copy_sensitive":
 		result, err = bundleCopy(open.service, r, l)
+	case "reveal_ordinary":
+		result, err = bundleReveal(open.service, r, false)
 	case "reveal_sensitive":
-		result, err = bundleReveal(open.service, r)
+		result, err = bundleReveal(open.service, r, true)
 	default:
 		var receipt bundleReceipt
 		receipt, err = bundleWrite(open.service, r)
@@ -289,22 +298,45 @@ func bundleCopy(svc *vault.Service, r *ext.UIRequest, l uiLang) (*wire.UIBundleA
 	}{proj.Text}, l.t("已复制", "Copied"))
 }
 
-func bundleReveal(svc *vault.Service, r *ext.UIRequest) (*wire.UIBundleActionResult, error) {
-	var p recordID
-	if !bundleParams(r.Params, &p) || p.ID == "" {
+func bundleReveal(svc *vault.Service, r *ext.UIRequest, allowSensitive bool) (*wire.UIBundleActionResult, error) {
+	var p revealParams
+	if !bundleParams(r.Params, &p) {
+		return nil, bundleError(vault.ErrInvalid)
+	}
+	switch {
+	case p.ID != "" && p.Scope == "":
+	case p.ID == "" && p.Scope == "my_card":
+	default:
 		return nil, bundleError(vault.ErrInvalid)
 	}
 	owner, err := svc.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI, Reveal: true, ViewerDeviceID: string(r.ViewerDeviceID)})
 	if err != nil {
 		return nil, bundleError(err)
 	}
+	out := revealResult{ID: p.ID, Scope: p.Scope, Version: owner.Version, Fields: map[string]string{}}
+	include := func(f vault.FieldInfo) {
+		if !allowSensitive && f.EffectiveSensitivity > vault.L2 {
+			out.SensitiveKeys = append(out.SensitiveKeys, f.Key)
+			return
+		}
+		out.Fields[f.Key] = f.PlainValue
+	}
+	if p.Scope == "my_card" {
+		identityID, contactID := owner.PrimaryCardIDs()
+		card := vault.MyCard{IdentityID: identityID, ContactID: contactID}
+		for _, key := range []string{"name", "gender", "display_name", "phone", "email"} {
+			if f, ok := cardField(owner, card, key); ok {
+				include(f)
+			}
+		}
+		return actionData(out, "")
+	}
 	record, ok := findRecord(owner.Records, p.ID)
 	if !ok {
 		return nil, bundleError(vault.ErrNotFound)
 	}
-	out := revealResult{ID: p.ID, Version: owner.Version, Fields: map[string]string{}}
 	for _, f := range record.Fields {
-		out.Fields[f.Key] = f.PlainValue
+		include(f)
 	}
 	return actionData(out, "")
 }

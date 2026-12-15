@@ -85,7 +85,7 @@ func regionSummary(province, city, maskedPostal string) string {
 
 func maskedSummary(fields []field) string {
 	var province, city, maskedPostal string
-	var hasName, hasCard bool
+	var hasName bool
 	for _, item := range fields {
 		if item.level == L3 {
 			continue
@@ -93,8 +93,6 @@ func maskedSummary(fields []field) string {
 		switch item.spec.Semantic {
 		case "name":
 			hasName = true
-		case "card_type", "card_number":
-			hasCard = true
 		case "province":
 			province = item.value
 		case "city":
@@ -126,10 +124,10 @@ func maskedSummary(fields []field) string {
 			if hasRegion {
 				continue
 			}
-		case "doc_type", "card_type", "issuing_authority", "expiry_date":
+		case "issuing_authority", "expiry_date":
 			value = item.value
-		case "bank":
-			if hasCard {
+		case "doc_type", "card_type", "bank", "address_type", "purpose", "service_type", "provider", "relation":
+			if item.level == L1 {
 				value = item.value
 			}
 		}

@@ -401,12 +401,15 @@ func TestManifestWebBundleFilesMatchDisk(t *testing.T) {
 	wantActions := []string{
 		"copy_bundle", "copy_field", "copy_sensitive",
 		"delete_record", "delete_subject",
-		"lock", "reveal_sensitive",
+		"lock", "reveal_ordinary", "reveal_sensitive",
 		"save_copy_preference", "save_mycard", "save_record", "save_subject",
 		"security_action", "unlock", "update_sensitivity",
 	}
 	if !slices.Equal(wb.AllowedActions, wantActions) {
 		t.Fatalf("allowed_actions mismatch: got %v, want %v", wb.AllowedActions, wantActions)
+	}
+	if meta, ok := wb.ActionMetadata["reveal_ordinary"]; ok && meta.Verify != "" {
+		t.Fatalf("reveal_ordinary must not require verify metadata, got %+v", meta)
 	}
 	for _, sensitiveAction := range []string{"copy_sensitive", "reveal_sensitive"} {
 		meta, ok := wb.ActionMetadata[sensitiveAction]
@@ -564,7 +567,7 @@ func TestBundleSecurityAndIdleLock(t *testing.T) {
 	if res, err := app.bundleQuery(t.Context(), &ext.QueryRequest{UIQueryParams: wire.UIQueryParams{Query: "record", Params: json.RawMessage(`{"id":"any"}`)}}); res != nil || err == nil {
 		t.Fatal("locked record query")
 	}
-	for _, name := range []string{"save_mycard", "save_copy_preference", "copy_sensitive", "copy_bundle", "reveal_sensitive", "delete_record", "security_action"} {
+	for _, name := range []string{"save_mycard", "save_copy_preference", "copy_sensitive", "copy_bundle", "reveal_ordinary", "reveal_sensitive", "delete_record", "security_action"} {
 		rejectAction(t, app, name, "{}", "locked")
 	}
 	rejectAction(t, app, "unlock", `{"passphrase":"test-pass-bad"}`, "invalid_key")
@@ -624,7 +627,7 @@ func TestBundleLockDuringRead(t *testing.T) {
 	if err := app.enablePassphrase(pass); err != nil {
 		t.Fatal(err)
 	}
-	for _, action := range []string{"overview", "record", "copy_field", "copy_sensitive", "reveal_sensitive"} {
+	for _, action := range []string{"overview", "record", "copy_field", "copy_sensitive", "reveal_ordinary", "reveal_sensitive"} {
 		t.Run(action, func(t *testing.T) {
 			app.state.service = vault.NewService(lockAfterRead{app.state.store, app.lockNow})
 			switch action {
@@ -640,6 +643,8 @@ func TestBundleLockDuringRead(t *testing.T) {
 				rejectAction(t, app, action, `{"id":"rec_phone","field":"phone"}`, "locked")
 			case "copy_sensitive":
 				rejectAction(t, app, action, `{"id":"rec_inv","field":"bank_account"}`, "locked")
+			case "reveal_ordinary":
+				rejectAction(t, app, action, `{"id":"rec_inv"}`, "locked")
 			case "reveal_sensitive":
 				rejectAction(t, app, action, `{"id":"rec_inv"}`, "locked")
 			}
@@ -647,5 +652,137 @@ func TestBundleLockDuringRead(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestBundleRevealOrdinaryAndMyCard(t *testing.T) {
+	app := testBundle(t, seedSampleVault(t))
+	open, _ := app.snapshot()
+	owner, err := open.service.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := open.service.Save(vault.ActorOwnerUI, owner.Version, vault.Change{Record: &vault.Record{
+		ID: "doc_id", SubjectID: "subj_self", TemplateID: "document",
+		Fields: map[string]string{
+			"doc_type": "居民身份证", "holder_name": "张三", "doc_number": "110101199001014444", "expiry_date": "2035-06-01",
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. scope: my_card returns L1/L2 plaintext and no sensitive_keys.
+	cardRes := mustAction(t, app, "reveal_ordinary", `{"scope":"my_card"}`)
+	var cardData revealResult
+	if err := json.Unmarshal(cardRes.Data, &cardData); err != nil {
+		t.Fatal(err)
+	}
+	if cardData.Scope != "my_card" || cardData.Version != version || cardData.Fields["name"] != "示例收件人" || cardData.Fields["gender"] != "male" || cardData.Fields["phone"] != "00012345678" || len(cardData.SensitiveKeys) != 0 {
+		t.Fatalf("unexpected my_card reveal_ordinary: %+v", cardData)
+	}
+
+	// 2. Pure L2 record returns full plaintext with empty sensitive_keys.
+	addrRes := mustAction(t, app, "reveal_ordinary", `{"id":"rec_addr"}`)
+	var addrData revealResult
+	if err := json.Unmarshal(addrRes.Data, &addrData); err != nil {
+		t.Fatal(err)
+	}
+	if addrData.ID != "rec_addr" || addrData.Fields["recipient"] != "示例收件人" || addrData.Fields["detail"] != "示例路42号8楼" || len(addrData.SensitiveKeys) != 0 {
+		t.Fatalf("unexpected address reveal_ordinary: %+v", addrData)
+	}
+
+	// 3. Mixed record with L3 strictly excludes L3 plaintext and reports sensitive_keys.
+	docRes := mustAction(t, app, "reveal_ordinary", `{"id":"doc_id"}`)
+	if strings.Contains(string(docRes.Data), "110101199001014444") {
+		t.Fatalf("reveal_ordinary leaked L3 doc_number: %s", docRes.Data)
+	}
+	var docData revealResult
+	if err := json.Unmarshal(docRes.Data, &docData); err != nil {
+		t.Fatal(err)
+	}
+	if docData.Fields["doc_type"] != "居民身份证" || docData.Fields["holder_name"] != "张三" || docData.Fields["expiry_date"] != "2035-06-01" || !slices.Equal(docData.SensitiveKeys, []string{"doc_number"}) {
+		t.Fatalf("unexpected doc reveal_ordinary: %+v", docData)
+	}
+
+	// 4. Raising an L2 field to L3 causes reveal_ordinary to immediately exclude it (on both records and my_card).
+	version, err = open.service.SetSensitivity(vault.ActorOwnerUI, version, vault.SensitivityChange{RecordID: "doc_id", FieldKey: "holder_name", Level: vault.L3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err = open.service.SetSensitivity(vault.ActorOwnerUI, version, vault.SensitivityChange{RecordID: "rec_phone", FieldKey: "phone", Level: vault.L3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	docRes = mustAction(t, app, "reveal_ordinary", `{"id":"doc_id"}`)
+	if strings.Contains(string(docRes.Data), "张三") || strings.Contains(string(docRes.Data), "110101199001014444") {
+		t.Fatalf("reveal_ordinary leaked upgraded L3 field: %s", docRes.Data)
+	}
+	docData = revealResult{}
+	if err := json.Unmarshal(docRes.Data, &docData); err != nil || !slices.Equal(docData.SensitiveKeys, []string{"holder_name", "doc_number"}) {
+		t.Fatalf("expected holder_name and doc_number in sensitive_keys: %+v, err=%v", docData, err)
+	}
+
+	cardRes = mustAction(t, app, "reveal_ordinary", `{"scope":"my_card"}`)
+	if strings.Contains(string(cardRes.Data), "00012345678") {
+		t.Fatalf("reveal_ordinary leaked upgraded L3 my_card phone: %s", cardRes.Data)
+	}
+	cardData = revealResult{}
+	if err := json.Unmarshal(cardRes.Data, &cardData); err != nil || !slices.Equal(cardData.SensitiveKeys, []string{"phone"}) || cardData.Fields["name"] != "示例收件人" {
+		t.Fatalf("unexpected my_card reveal_ordinary after L3 upgrade: %+v, err=%v", cardData, err)
+	}
+
+	// 5. reveal_sensitive supports scope: my_card to unlock upgraded L3 card fields.
+	sensCardRes := mustAction(t, app, "reveal_sensitive", `{"scope":"my_card"}`)
+	var sensCardData revealResult
+	if err := json.Unmarshal(sensCardRes.Data, &sensCardData); err != nil || sensCardData.Fields["phone"] != "00012345678" || sensCardData.Fields["name"] != "示例收件人" {
+		t.Fatalf("unexpected my_card reveal_sensitive: %+v, err=%v", sensCardData, err)
+	}
+
+	// 6. Invalid parameters and untrusted devices are rejected.
+	for _, bad := range []string{`{}`, `{"scope":"other"}`, `{"id":"doc_id","scope":"my_card"}`, `{"id":"doc_id","viewer_device_id":"dev_0123456789ab"}`} {
+		rejectAction(t, app, "reveal_ordinary", bad, "invalid")
+	}
+	rejectAction(t, app, "reveal_ordinary", `{"id":"missing"}`, "not_found")
+	if res, err := runAction(t, app, "reveal_ordinary", `{"id":"doc_id"}`, ""); res != nil || err == nil {
+		t.Fatal("reveal_ordinary allowed empty device")
+	}
+	if res, err := runAction(t, app, "reveal_ordinary", `{"scope":"my_card"}`, "bad-device"); res != nil || err == nil {
+		t.Fatal("reveal_ordinary allowed invalid device")
+	}
+}
+
+func TestBundleOverviewLocaleAndClearTitles(t *testing.T) {
+	app := testBundle(t, nil)
+	for _, tc := range []struct{ input, want string }{
+		{"zh-Hans", "zh-Hans"},
+		{"zh-CN", "zh-Hans"},
+		{"ja", "ja"},
+		{"ja-JP", "ja"},
+		{"en", "en"},
+		{"en-US", "en"},
+	} {
+		res, err := app.bundleQuery(t.Context(), &ext.QueryRequest{UIQueryParams: wire.UIQueryParams{Query: "overview", Params: json.RawMessage(`{}`), Locale: tc.input, ViewerDeviceID: testDeviceID}})
+		if err != nil {
+			t.Fatalf("locale %q: %v", tc.input, err)
+		}
+		var o bundleOverview
+		if err := json.Unmarshal(res.Data, &o); err != nil || o.Locale != tc.want {
+			t.Fatalf("locale %q: got %q, want %q", tc.input, o.Locale, tc.want)
+		}
+	}
+	mustAction(t, app, "save_record", `{"version":0,"template_id":"document","fields":{"doc_type":"居民身份证","doc_number":"110101199001014444"}}`)
+	mustAction(t, app, "save_record", `{"version":1,"template_id":"document","fields":{"doc_type":"护照","doc_number":"E12345678"}}`)
+	mustAction(t, app, "save_record", `{"version":2,"template_id":"bank_card","fields":{"bank":"招商银行","card_type":"储蓄卡","card_number":"6225880100004321"}}`)
+	var o bundleOverview
+	if err := json.Unmarshal([]byte(queryData(t, app, "overview", "{}")), &o); err != nil {
+		t.Fatal(err)
+	}
+	byTitle := map[string]bundleSummary{}
+	for _, r := range o.Records {
+		byTitle[r.Title] = r
+	}
+	if byTitle["居民身份证"].Preview != "****4444" || byTitle["护照"].Preview != "****5678" || byTitle["招商银行 · 储蓄卡"].Preview != "****4321" {
+		t.Fatalf("unexpected overview titles/previews: %+v", o.Records)
 	}
 }

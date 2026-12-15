@@ -6,6 +6,7 @@ import (
 	"context"
 	json "encoding/json/v2"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/personal-profile/internal/store"
@@ -129,14 +130,15 @@ func bundleError(err error) error {
 
 func (app *vaultApp) bundleQuery(_ context.Context, r *ext.QueryRequest) (*wire.UIQueryResult, error) {
 	open, locale := app.snapshot()
-	l := langFor(cmp.Or(r.Locale, locale, "zh-Hans"))
+	rawLocale := cmp.Or(r.Locale, locale, "zh-Hans")
+	l := langFor(rawLocale)
 	var result any
 	switch r.Query {
 	case "overview":
 		if !bundleParams(r.Params, &struct{}{}) {
 			return nil, bundleError(vault.ErrInvalid)
 		}
-		o, err := app.bundleOverview(open, l)
+		o, err := app.bundleOverview(open, l, rawLocale)
 		if err != nil {
 			return nil, bundleError(err)
 		}
@@ -172,8 +174,20 @@ func (app *vaultApp) bundleQuery(_ context.Context, r *ext.QueryRequest) (*wire.
 	return &wire.UIQueryResult{Data: data}, nil
 }
 
-func (app *vaultApp) bundleOverview(open openResult, l uiLang) (bundleOverview, error) {
-	o := bundleOverview{Status: "needs_key", KeyMode: "manual_key", Locale: l.t("zh-Hans", "en"), Counts: map[string]int{}}
+func bundleLocale(raw string) string {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	switch {
+	case strings.HasPrefix(lower, "zh"):
+		return "zh-Hans"
+	case strings.HasPrefix(lower, "ja"):
+		return "ja"
+	default:
+		return "en"
+	}
+}
+
+func (app *vaultApp) bundleOverview(open openResult, l uiLang, rawLocale string) (bundleOverview, error) {
+	o := bundleOverview{Status: "needs_key", KeyMode: "manual_key", Locale: bundleLocale(rawLocale), Counts: map[string]int{}}
 	if open.status == vaultLockedPassphrase {
 		o.Status = "locked_passphrase"
 		o.KeyMode = "passphrase"
@@ -223,9 +237,17 @@ func (app *vaultApp) bundleOverview(open openResult, l uiLang) (bundleOverview, 
 
 func recordSummary(r vault.RecordInfo) bundleSummary {
 	var preview []string
+	add := func(val string) {
+		if val == "" || val == "****" || (r.Title != "" && strings.Contains(r.Title, val)) || slices.Contains(preview, val) {
+			return
+		}
+		preview = append(preview, val)
+	}
 	for _, f := range r.Fields {
 		if f.MaskedValue != "****" {
-			preview = append(preview, f.MaskedValue)
+			add(f.MaskedValue)
+		} else if f.PublicValue != "" {
+			add(f.PublicValue)
 		}
 		if len(preview) == 2 {
 			break

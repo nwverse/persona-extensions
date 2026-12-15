@@ -1,12 +1,39 @@
 package vault
 
-import (
-	"cmp"
-	"strings"
-)
+import "cmp"
+
+func genericTemplateTitle(templateID string) string {
+	switch templateID {
+	case "identity":
+		return "身份信息"
+	case "contact":
+		return "联系方式"
+	case "address":
+		return "地址"
+	case "invoice":
+		return "发票抬头"
+	case "bank_card":
+		return "银行卡"
+	case "document":
+		return "证件"
+	case "utility_account":
+		return "生活缴费"
+	case "key_contact":
+		return "重要联系人"
+	case "emergency_health":
+		return "紧急健康"
+	case "custom":
+		return "自定义"
+	default:
+		return ""
+	}
+}
 
 func (record Record) ownerTitle(reveal bool) string {
-	if record.AutoTitle && !reveal {
+	if record.AutoTitle {
+		return record.derivedTitle(!reveal)
+	}
+	if !reveal && record.Title == genericTemplateTitle(record.TemplateID) {
 		return record.derivedTitle(true)
 	}
 	return record.Title
@@ -34,14 +61,20 @@ func (record Record) derivedTitle(masked bool) string {
 	case "invoice":
 		return cmp.Or(values["title"], "发票抬头")
 	case "bank_card":
-		bank := strings.TrimSpace(values["bank"] + " " + values["card_type"])
-		return cmp.Or(strings.TrimSpace(bank+" "+maskedNumber(values["card_number"], LastFour)), "银行卡")
+		detail := cmp.Or(values["account_alias"], values["card_type"])
+		if values["bank"] != "" && detail != "" && values["bank"] != detail {
+			return values["bank"] + " · " + detail
+		}
+		return cmp.Or(values["bank"], detail, maskedNumber(values["card_number"], LastFour), "银行卡")
 	case "document":
 		return cmp.Or(values["doc_type"], "证件")
 	case "utility_account":
-		return cmp.Or(strings.TrimSpace(values["service_type"]+" "+values["provider"]), "生活缴费")
+		if values["service_type"] != "" && values["provider"] != "" {
+			return values["service_type"] + " · " + values["provider"]
+		}
+		return cmp.Or(values["service_type"], values["provider"], "生活缴费")
 	case "key_contact":
-		return cmp.Or(values["name"], "重要联系人")
+		return cmp.Or(values["name"], values["relation"], "重要联系人")
 	case "emergency_health":
 		return "紧急健康"
 	case "custom":
