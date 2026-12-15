@@ -1070,10 +1070,11 @@ class RealBackend:
         """Takes the user's reaction key off a message (DELETE_REACTION)."""
         self._reaction(26, "DeleteReactionRequest", msg_id, key)
 
-    def reaction_counts(self, msg_ids):
-        """Only aggregate reactions for the requested messages, without fetching participant lists."""
+    def reaction_counts(self, msg_ids, mine=None):
+        """Only request membership when the caller wants the signed-in user's own keys."""
+        me = str(self._auth.user_id) if mine is not None else None
         ids = set(msg_ids)
-        resp = self._client.api("reactions.PullReactionsRequest", {"messageIds": list(msg_ids), "fetchUsers": False})
+        resp = self._client.api("reactions.PullReactionsRequest", {"messageIds": list(msg_ids), "fetchUsers": mine is not None})
         out = {}
         for item in (resp or {}).get("messageReactions") or []:
             mid = str(item.get("messageId") or "")
@@ -1084,6 +1085,8 @@ class RealBackend:
                 count = reaction.get("count")
                 if re.fullmatch(r"[a-zA-Z0-9_+-]{1,64}", key) and type(count) is int and count > 0:
                     out.setdefault(mid, {})[key] = count
+                    if me and me in (str(uid) for uid in reaction.get("userIds") or []):
+                        mine.setdefault(mid, []).append(key)
         return out
 
     def owner_reactions(self, msg_ids):

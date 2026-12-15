@@ -236,6 +236,49 @@ class ConnectorTest(unittest.TestCase):
         self.assertEqual(lookup(["m1"]), {})
         self.assertEqual(self.c.store.message("m1")["text"], "hi[表情]")
 
+    def test_history_cursor_skips_gaps_without_replaying_old_events(self):
+        self.sign_in()
+        self.c.on_message(message("latest", "c1", 101))
+        self.backend.older = {54: message("old", "c1", 54), 55: message("other", "c2", 55)}
+
+        def page(**args):
+            return json.loads(self.c.tools_call({"name": "larkx_history", "args": dict(chat="c1", **args)})["text"])
+
+        first = page()
+        self.assertEqual(first["before"], 52)
+        self.assertEqual([m["id"] for m in first["messages"]], ["old"])
+        self.assertEqual(page(before=52)["before"], 2)
+        self.assertEqual(page(before=2)["before"], 0)
+        self.assertEqual([m["id"] for m in self.c.store.after(0, 10)], ["latest"])
+        self.assertIsNotNone(self.c.store.message("old"))
+        self.assertIsNone(self.c.store.message("other"))
+        self.assertEqual(self.c.store.prune(time.time() + 120, upto_seq=0), 1)
+        self.assertIsNone(self.c.store.message("old"))
+        self.assertIsNotNone(self.c.store.message("latest"))
+        for invalid in (0, 103, "1", True):
+            with self.assertRaises(RpcError):
+                page(before=invalid)
+
+    def test_react_requires_chat_and_confirmation_and_verifies_the_result(self):
+        args = {"chat": "c1", "message_id": "m1", "key": "OK", "active": True}
+        p = {"name": "larkx_react", "args": args, "request_id": "r1"}
+        with self.assertRaises(RpcError):
+            self.c.actions_do(p)
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        for invalid in ({"chat": "c2"}, {"active": 1}, {"key": "bad key"}, {"message_id": "m2"}):
+            with self.assertRaises(RpcError):
+                self.c.actions_do(dict(p, args=dict(args, **invalid)))
+        self.assertIn("OK", self.c.actions_describe(p)["summary"])
+        self.assertEqual(self.backend.reactions, [])
+        self.backend.owner_reacted["m1"] = ["OK"]
+        self.assertEqual(self.c.actions_do(p), self.c.actions_do(p))
+        self.backend.owner_reacted.clear()
+        self.c.actions_do(dict(p, args=dict(args, active=False), request_id="r2"))
+        self.assertEqual(self.backend.reactions, [("+", "m1", "OK"), ("-", "m1", "OK")])
+        with self.assertRaises(RpcError):
+            self.c.actions_do(dict(p, request_id="r3"))
+
     def test_my_reaction_on_the_last_message_is_reported_as_evidence(self):
         self.sign_in()
         self.c.on_message(message("m1", "c1", 1, text="收到请回复"))

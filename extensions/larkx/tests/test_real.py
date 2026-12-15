@@ -231,6 +231,11 @@ class OwnerReactionsTest(unittest.TestCase):
         backend._client.api.assert_called_once_with(
             "reactions.PullReactionsRequest", {"messageIds": ["m1"], "fetchUsers": False})
 
+        backend._auth = mock.Mock(user_id="u")
+        mine = {}
+        self.assertEqual(backend.reaction_counts(["m1"], mine), {"m1": {"OK": 2}})
+        self.assertEqual(mine, {"m1": ["OK"]})
+
     def test_only_the_users_current_reactions_count(self):
         backend = RealBackend(ROOT, "", "test")
         backend._auth = mock.Mock(user_id=7001)

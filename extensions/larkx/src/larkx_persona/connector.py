@@ -134,6 +134,11 @@ ACTIONS = [
      "description": "Send a Feishu message to a chat as the user themself, not a bot. To really @ a person or bot, pass their id and exact name from larkx_members or larkx_search in mentions and write @name in text; @name alone is ordinary text. image and file send a local picture or file (absolute path) as messages of their own after the text. The user confirms the full text and each file's name, type and size on the phone first; nothing is uploaded before that."},
     {"name": "larkx_send_dm", "input_schema": SEND_DM_SCHEMA,
      "description": "Send a Feishu direct message to a person as the user themself, not a bot. image and file send a local picture or file (absolute path) as messages of their own after the text. The user confirms the full text and each file's name, type and size on the phone first; nothing is uploaded before that."},
+    {"name": "larkx_react", "description": "Add or remove the signed-in user's reaction on a known message after confirmation.",
+     "input_schema": {"type": "object", "properties": {
+         "chat": {"type": "string"}, "message_id": {"type": "string"},
+         "key": {"type": "string", "pattern": "^[a-zA-Z0-9_+-]{1,64}$"}, "active": {"type": "boolean"}},
+         "required": ["chat", "message_id", "key", "active"]}},
 ]
 TOOLS = [
     {"name": "larkx_status", "description": "Say whether the user's Feishu account is signed in and its messages are being received.",
@@ -146,9 +151,14 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {
          "chat": {"type": "string"},
          "limit": {"type": "integer", "minimum": 1, "maximum": 50}}, "required": ["chat"]}},
+    {"name": "larkx_history", "description": "Read up to 50 older timeline positions in a known chat, oldest first. Pass the returned before cursor to continue.",
+     "input_schema": {"type": "object", "properties": {
+         "chat": {"type": "string"}, "before": {"type": "integer", "minimum": 1},
+         "limit": {"type": "integer", "minimum": 1, "maximum": 50}}, "required": ["chat"]}},
     {"name": "larkx_message_emotions", "description": "Read inline emotion keys and aggregate reaction counts for up to 50 locally known messages in one chat. Returns JSON by message id. No participant identities.",
      "input_schema": {"type": "object", "properties": {
          "chat": {"type": "string"},
+         "include_mine": {"type": "boolean", "description": "Include the signed-in user’s own reaction keys."},
          "message_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 50}},
          "required": ["chat", "message_ids"]}},
     {"name": "larkx_members", "description": "List members and bots of a Feishu group chat with their numeric ids and exact display names for real @ mentions.",
@@ -1240,9 +1250,13 @@ class Connector:
             chat = _required(args, "chat")
             rows = self.store.messages(chat, 0, _limit(args, 20))
             return {"text": "\n".join(_message_line(m) for m in rows) or "这个会话还没有消息。"}
+        if name == "larkx_history":
+            with self._session_lock:
+                self._need_signed_in()
+                return {"text": json.dumps(self._history(_required(args, "chat"), args.get("before"), _limit(args, 50)), ensure_ascii=False)}
         if name == "larkx_message_emotions":
             self._need_signed_in()
-            return {"text": json.dumps(self._message_emotions(_required(args, "chat"), args.get("message_ids")))}
+            return {"text": json.dumps(self._message_emotions(_required(args, "chat"), args.get("message_ids"), args.get("include_mine") is True))}
         if name == "larkx_members":
             self._need_signed_in()
             chat = _required(args, "chat")
@@ -1259,7 +1273,34 @@ class Connector:
             return {"text": "\n".join("%s  %s〔%s〕" % (r["id"], r["title"], r["type"]) for r in found) or "没有找到。"}
         raise RpcError("没有这个工具：%s" % name)
 
-    def _message_emotions(self, chat, ids):
+    def _history(self, chat, before, limit):
+        if not self.store.chat(chat):
+            raise RpcError("Unknown chat.", "invalid_params")
+        newest = self.store.newest_position(chat)
+        if newest <= 0:
+            newest = int((self.backend.chat_info(chat) or {}).get("last_position") or 0)
+        end = newest + 1 if before is None else before
+        if type(end) is not int or not 1 <= end <= newest + 1:
+            raise RpcError("Invalid history cursor.", "invalid_params")
+        first = max(1, end - limit)
+        page = {}
+        if first < end:
+            for m in self.backend.history(chat, list(range(first, end))):
+                pos = m.get("position") or 0
+                if m.get("chat") != chat or not m.get("id") or not first <= pos < end:
+                    continue
+                # Keep media, replies and reactions addressable without replaying old events.
+                if not self.store.message(m["id"]):
+                    mine = bool(self._account_id) and m.get("sender") == self._account_id
+                    # Never fan out to one network lookup per sender on a history page.
+                    name = "我" if mine else self.store.name(m.get("sender") or "") or UNKNOWN_SENDER
+                    self.store.add_message(m, "" if m.get("type") == "SYSTEM" else name, mine, history_only=True)
+                row = self._same_chat_message(chat, m["id"])
+                if row and row["position"] == pos:
+                    page[pos] = _archive_message(row)
+        return {"chat": chat, "messages": [page[k] for k in sorted(page)], "before": first if first > 1 else 0}
+
+    def _message_emotions(self, chat, ids, include_mine=False):
         if (not isinstance(ids, list) or not 1 <= len(ids) <= THREAD_MOST
                 or not all(isinstance(i, str) and i and i.strip() == i for i in ids)):
             raise RpcError("Expected 1–50 message ids.", "invalid_params")
@@ -1289,9 +1330,13 @@ class Connector:
                 out[mid] = {"inline": keys}
         if hasattr(self.backend, "reaction_counts"):
             try:
-                for mid, counts in self.backend.reaction_counts(list(rows)).items():
+                mine = {}
+                counts_by_id = self.backend.reaction_counts(list(rows), mine) if include_mine else self.backend.reaction_counts(list(rows))
+                for mid, counts in counts_by_id.items():
                     if mid in rows and counts:
                         out.setdefault(mid, {})["reactions"] = counts
+                        if mine.get(mid):
+                            out[mid]["mine"] = [k for k in mine[mid] if k in counts]
             except Exception as e:
                 self._log("reading reaction counts failed: %s" % type(e).__name__)
         return out
@@ -1305,8 +1350,23 @@ class Connector:
     def actions_list(self, _):
         return {"tools": ACTIONS}
 
+    def _reaction_target(self, args):
+        self._need_signed_in()
+        chat, mid, kind = (_required(args, k) for k in ("chat", "message_id", "key"))
+        row = self._same_chat_message(chat, mid)
+        if (not row or row["id"] != mid or row["type"] == "SYSTEM" or type(args.get("active")) is not bool
+                or not re.fullmatch(r"[a-zA-Z0-9_+-]{1,64}", kind)):
+            raise RpcError("Invalid reaction target.", "invalid_params")
+        return row, kind, args["active"]
+
     def actions_describe(self, p):
         name, args = p.get("name"), p.get("args") or {}
+        if name == "larkx_react":
+            row, kind, active = self._reaction_target(args)
+            title = _title(self.store.chat(row["chat"]))
+            summary = "以你本人的身份在『%s』%s表情回应 %s\n消息：%s 的「%s」" % (
+                title, "添加" if active else "取消", kind, row["sender_name"], row["text"][:200])
+            return {"action": {"name": name, "visible": title}, "summary": summary}
         text, specs = _content(args)
         quoted = ""
         if name == "larkx_send":
@@ -1391,6 +1451,22 @@ class Connector:
         # Each request's send runs at most once, keyed on its id: without one, every later send would read as that one.
         request_id = _required(p, "request_id")
         key = "action:" + request_id
+        if name == "larkx_react":
+            with self._session_lock:
+                row, kind, active = self._reaction_target(args)
+                mid = row["id"]
+                done = self._claim(key)
+                if done:
+                    return {"text": done}
+                (self.backend.react if active else self.backend.unreact)(mid, kind)
+                # HTTP success alone does not confirm the gateway applied the change.
+                current = self.backend.owner_reactions([mid]).get(mid)
+                if current is None or (kind in current) != active:
+                    raise RpcError("Reaction change not confirmed.")
+                self.store.set_owner_reactions(mid, current, time.time())
+                result = "Reaction added" if active else "Reaction removed"
+                self.store.finish_send(key, result)
+                return {"text": result}
         if name == "larkx_send":
             chat = _required(args, "chat")
             text, specs = _content(args)

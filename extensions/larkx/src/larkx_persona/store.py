@@ -53,6 +53,8 @@ class Store:
         # Older messages have no explicit thread-membership signal; treat them as non-topic unless normalized with one.
         if "in_topic" not in columns:
             self._db.execute("ALTER TABLE messages ADD COLUMN in_topic INTEGER NOT NULL DEFAULT 0")
+        if "history_only" not in columns:
+            self._db.execute("ALTER TABLE messages ADD COLUMN history_only INTEGER NOT NULL DEFAULT 0")
         # Older chats have no verified mute state. Keep their existing inbox behavior until a refresh succeeds.
         columns = {r["name"] for r in self._db.execute("PRAGMA table_info(chats)")}
         if "mute" not in columns:
@@ -81,16 +83,16 @@ class Store:
             self._db.commit()
             return cur.rowcount
 
-    def add_message(self, m, sender_name, mine):
+    def add_message(self, m, sender_name, mine, *, history_only=False):
         """Keeps a message once; True when it is new."""
         return self._do(
-            "INSERT OR IGNORE INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent, at_me, media, mentions, markdown, in_topic)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent, at_me, media, mentions, markdown, in_topic, history_only)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             m["id"], m["chat"], m.get("position") or 0, m.get("sender") or "", sender_name, 1 if mine else 0,
             m.get("type") or "", m.get("text") or "", m.get("at") or 0, m.get("root") or "", m.get("parent") or "",
             1 if m.get("at_me") else 0, json.dumps(m.get("media") or [], ensure_ascii=False),
             json.dumps(m.get("mentions") or [], ensure_ascii=False), m.get("markdown") or "",
-            1 if m.get("in_topic") else 0) > 0
+            1 if m.get("in_topic") else 0, int(history_only)) > 0
 
     def touch_chat(self, chat, kind, at):
         self._do("INSERT INTO chats (id, kind, last_at) VALUES (?, ?, ?)"
@@ -134,10 +136,10 @@ class Store:
                 SELECT m.seq, m.position, m.at,
                     CASE WHEN m.root NOT IN ('', '0') THEN m.root
                          WHEN EXISTS (SELECT 1 FROM messages AS reply
-                                      WHERE reply.chat = m.chat AND reply.root = m.id
+                                      WHERE reply.history_only = 0 AND reply.chat = m.chat AND reply.root = m.id
                                         AND reply.root NOT IN ('', '0') AND reply.type != 'SYSTEM') THEN m.id
                          ELSE '' END AS topic
-                FROM messages AS m WHERE m.chat = ? AND m.at >= ? AND m.type != 'SYSTEM'
+                FROM messages AS m WHERE m.history_only = 0 AND m.chat = ? AND m.at >= ? AND m.type != 'SYSTEM'
             ), ranked AS (
                 SELECT seq, topic, ROW_NUMBER() OVER (
                     PARTITION BY topic ORDER BY at DESC, seq DESC
@@ -164,12 +166,12 @@ class Store:
         return (row or {}).get("p") or 0
 
     def newest_position(self, chat):
-        row = self._one("SELECT MAX(position) AS p FROM messages WHERE chat = ?", chat)
+        row = self._one("SELECT MAX(position) AS p FROM messages WHERE history_only = 0 AND chat = ?", chat)
         return (row or {}).get("p") or 0
 
     def after(self, seq, limit):
         """Up to limit messages kept after row seq, in the order they were kept."""
-        return [_message(r) for r in self._all("SELECT * FROM messages WHERE seq > ? ORDER BY seq LIMIT ?", seq, limit)]
+        return [_message(r) for r in self._all("SELECT * FROM messages WHERE history_only = 0 AND seq > ? ORDER BY seq LIMIT ?", seq, limit)]
 
     def get_meta(self, key, default=""):
         row = self._one("SELECT value FROM meta WHERE key = ?", key)
@@ -180,12 +182,12 @@ class Store:
                  key, str(value))
 
     def prune(self, before_at, upto_seq=None):
-        """Deletes messages from before before_at (bounded by seq <= upto_seq when given); returns how many went."""
+        """Prune expired rows. Only live rows need to wait for their archive cursor."""
         with self._lock:
             if upto_seq is None:
                 cur = self._db.execute("DELETE FROM messages WHERE at < ?", (before_at,))
             else:
-                cur = self._db.execute("DELETE FROM messages WHERE at < ? AND seq <= ?", (before_at, upto_seq))
+                cur = self._db.execute("DELETE FROM messages WHERE at < ? AND (history_only = 1 OR seq <= ?)", (before_at, upto_seq))
             gone = cur.rowcount
             self._db.execute("DELETE FROM reactions WHERE id NOT IN (SELECT id FROM messages)")
             self._db.commit()
