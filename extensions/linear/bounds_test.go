@@ -17,16 +17,13 @@ func TestListFilteredCountLongKeysAndDedup(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"data": map[string]any{
-				"viewer": map[string]any{
-					"id": "u1",
-					"assignedIssues": map[string]any{
-						"nodes": []map[string]any{
-							{"id": longID, "identifier": "ENG-1", "title": "Match one", "state": map[string]any{"id": "s1", "name": "In Progress", "type": "started"}, "team": map[string]any{"id": "t1", "key": "ENG", "name": "Engineering"}},
-							{"id": longID, "identifier": "ENG-1", "title": "Match duplicate", "state": map[string]any{"id": "s1", "name": "In Progress", "type": "started"}, "team": map[string]any{"id": "t1", "key": "ENG", "name": "Engineering"}},
-							{"id": "other-1", "identifier": "ENG-2", "title": "Unrelated", "state": map[string]any{"id": "s1", "name": "In Progress", "type": "started"}, "team": map[string]any{"id": "t1", "key": "ENG", "name": "Engineering"}},
-						},
-						"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""},
+				"issues": map[string]any{
+					"nodes": []map[string]any{
+						{"id": longID, "identifier": "ENG-1", "title": "Match one", "state": map[string]any{"id": "s1", "name": "In Progress", "type": "started"}, "team": map[string]any{"id": "t1", "key": "ENG", "name": "Engineering"}},
+						{"id": longID, "identifier": "ENG-1", "title": "Match duplicate", "state": map[string]any{"id": "s1", "name": "In Progress", "type": "started"}, "team": map[string]any{"id": "t1", "key": "ENG", "name": "Engineering"}},
+						{"id": "other-1", "identifier": "ENG-2", "title": "Unrelated", "state": map[string]any{"id": "s1", "name": "In Progress", "type": "started"}, "team": map[string]any{"id": "t1", "key": "ENG", "name": "Engineering"}},
 					},
+					"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""},
 				},
 			},
 		})
@@ -45,8 +42,17 @@ func TestListFilteredCountLongKeysAndDedup(t *testing.T) {
 	if err := wire.CheckView(v); err != nil {
 		t.Fatalf("CheckView(list): %v", err)
 	}
-	if v.Sections[0].Title != "1 active issues" {
-		t.Fatalf("section title = %q, want filtered count %q", v.Sections[0].Title, "1 active issues")
+	// The legacy query moved into the server-side filter; duplicates collapse; the long key is bounded.
+	if v.Search == nil || v.Search.Value != "Match" || v.Tabs == nil || v.Tabs.Items[0].Badge != "2" {
+		t.Fatalf("search %+v tabs %+v", v.Search, v.Tabs)
+	}
+	if got := v.Sections[1].Title; got != "In Progress · 2" {
+		t.Fatalf("section title = %q, want the deduplicated count", got)
+	}
+	for _, it := range v.Sections[1].Items {
+		if len(it.Key) > 128 {
+			t.Fatalf("key %d bytes", len(it.Key))
+		}
 	}
 
 	// 120-rune CJK query accepted; >200-rune query rejected.
@@ -73,7 +79,7 @@ func TestDetailViewBoundsEmptyDescBadURLAndComments(t *testing.T) {
 	item.State.Name = "Started"
 	item.State.Type = "started"
 	item.Assignee = &user{DisplayName: strings.Repeat("u", 2500)}
-	v := detailView(req, pageState{IssueID: "i1", Mode: "detail"}, item)
+	v := detailView(req, pageState{IssueID: "i1", Mode: "detail"}, item, nil, workspace{})
 	if err := wire.CheckView(v); err != nil {
 		t.Fatalf("detailView bad URL / empty desc / long fields: %v", err)
 	}
@@ -92,7 +98,7 @@ func TestDetailViewBoundsEmptyDescBadURLAndComments(t *testing.T) {
 			Body: "line 1\nline 2\nline 3",
 		})
 	}
-	v2 := detailView(req, pageState{IssueID: "i2", Mode: "detail"}, item2)
+	v2 := detailView(req, pageState{IssueID: "i2", Mode: "detail"}, item2, nil, workspace{})
 	if err := wire.CheckView(v2); err != nil {
 		t.Fatalf("detailView 320-line desc + 80 comments: %v", err)
 	}

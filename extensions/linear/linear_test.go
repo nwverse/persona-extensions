@@ -137,7 +137,7 @@ func newFakeLinear(t *testing.T) *fakeLinear {
 		switch {
 		case strings.Contains(req.Query, "query Assigned"):
 			fmt.Fprint(w, `{"data":{"viewer":{"assignedIssues":{"nodes":[{"id":"issue-uuid-1","identifier":"ENG-123","title":"Review offline reading","priority":2,"url":"https://linear.app/example/issue/ENG-123","dueDate":"2026-11-15","updatedAt":"2026-11-09T10:00:00Z","state":{"id":"state-started","name":"In Progress","type":"started"},"team":{"id":"team-eng","key":"ENG","name":"Engineering"},"assignee":{"id":"user-1","name":"Example User","displayName":"Example User"},"project":{"id":"project-reader","name":"Reader"}}],"pageInfo":{"hasNextPage":true,"endCursor":"cursor-next"}}}}}`)
-		case strings.Contains(req.Query, "query Issue"):
+		case strings.Contains(req.Query, "query Issue("):
 			fmt.Fprint(w, `{"data":{"issue":{"id":"issue-uuid-1","identifier":"ENG-123","title":"Review offline reading","description":"Keep article context and notes together.","priority":2,"url":"https://linear.app/example/issue/ENG-123","dueDate":"2026-11-15","createdAt":"2026-11-01T10:00:00Z","updatedAt":"2026-11-09T10:00:00Z","state":{"id":"state-started","name":"In Progress","type":"started"},"team":{"id":"team-eng","key":"ENG","name":"Engineering"},"assignee":{"id":"user-1","displayName":"Example User"},"comments":{"nodes":[{"id":"comment-1","body":"Please preserve the reading context.","createdAt":"2026-11-09T11:00:00Z","user":{"id":"user-2","displayName":"Reviewer"}}]}}}}`)
 		case strings.Contains(req.Query, "query Teams"):
 			fmt.Fprint(w, `{"data":{"teams":{"nodes":[{"id":"team-eng","key":"ENG","name":"Engineering","states":{"nodes":[{"id":"state-started","name":"In Progress","type":"started","position":1},{"id":"state-done","name":"Done","type":"completed","position":2}],"pageInfo":{"hasNextPage":true,"endCursor":"eng-states-2"}}},{"id":"team-design","key":"DES","name":"Design","states":{"nodes":[{"id":"design-done","name":"Done","type":"completed","position":2}]}}]}}}`)
@@ -147,6 +147,30 @@ func newFakeLinear(t *testing.T) *fakeLinear {
 				return
 			}
 			fmt.Fprint(w, `{"data":{"team":{"states":{"nodes":[{"id":"state-late","name":"Late Review","type":"started","position":51}],"pageInfo":{"hasNextPage":false,"endCursor":"eng-states-3"}}}}}`)
+		case strings.Contains(req.Query, "query Issues"):
+			if req.Variables["after"] == "cursor-next" {
+				fmt.Fprint(w, `{"data":{"issues":{"nodes":[`+fakeIssueJSON("issue-uuid-3", "ENG-125", "Second page issue", "state-started", "In Progress", "started", 3)+`],"pageInfo":{"hasNextPage":false}}}}`)
+				return
+			}
+			fmt.Fprint(w, `{"data":{"issues":{"nodes":[`+fakeIssueJSON("issue-uuid-1", "ENG-123", "Review offline reading", "state-started", "In Progress", "started", 2)+`,`+fakeIssueJSON("issue-uuid-2", "ENG-124", "Plan reading list", "state-todo", "Todo", "unstarted", 1)+`],"pageInfo":{"hasNextPage":true,"endCursor":"cursor-next"}}}}`)
+		case strings.Contains(req.Query, "query Projects"):
+			fmt.Fprint(w, `{"data":{"projects":{"nodes":[`+fakeProjectJSON("project-reader", "Reader rewrite with a deliberately long project name that must never be truncated", "ps-started", "In Progress", "started", "2026-11-01", "2027-02-15", 0.45)+`,`+fakeProjectJSON("project-home", "阅读实验室", "ps-planned", "Planned", "planned", "", "2027-01-20", 0)+`,`+fakeProjectJSON("project-nodates", "Field notes 2026", "ps-backlog", "Backlog", "backlog", "", "", 0)+`],"pageInfo":{"hasNextPage":false}}}}`)
+		case strings.Contains(req.Query, "query Project("):
+			fmt.Fprint(w, `{"data":{"project":`+strings.TrimSuffix(fakeProjectJSON("project-reader", "Reader rewrite", "ps-started", "In Progress", "started", "2026-11-01", "2027-02-15", 0.45), "}")+`,"content":"## Goal\nShip **offline** reading.","projectMilestones":{"nodes":[{"id":"ms-1","name":"Beta","targetDate":"2026-12-20","progress":0.5}]},"issues":{"nodes":[`+fakeIssueJSON("issue-uuid-1", "ENG-123", "Review offline reading", "state-started", "In Progress", "started", 2)+`]}}}}`)
+		case strings.Contains(req.Query, "query Meta"):
+			fmt.Fprint(w, `{"data":{"viewer":{"id":"user-1","name":"Example User","displayName":"Example User"},"projectStatuses":{"nodes":[{"id":"ps-backlog","name":"Backlog","type":"backlog","position":0},{"id":"ps-planned","name":"Planned","type":"planned","position":1},{"id":"ps-started","name":"In Progress","type":"started","position":2},{"id":"ps-paused","name":"Paused","type":"paused","position":3},{"id":"ps-completed","name":"Completed","type":"completed","position":4},{"id":"ps-canceled","name":"Canceled","type":"canceled","position":5}]},"users":{"nodes":[{"id":"user-1","name":"Example User","displayName":"Example User"},{"id":"user-2","name":"Reviewer","displayName":"Reviewer"}]},"issueLabels":{"nodes":[{"id":"label-bug","name":"Bug","team":{"id":"team-eng","name":"Engineering"}},{"id":"label-docs","name":"Docs"}]},"projects":{"nodes":[{"id":"project-reader","name":"Reader"}]},"cycles":{"nodes":[{"id":"cycle-7","number":7,"name":"","startsAt":"2026-12-07T00:00:00Z","endsAt":"2026-12-21T00:00:00Z","progress":0.3,"team":{"id":"team-eng","name":"Engineering"}},{"id":"cycle-design","number":2,"name":"Design 2","team":{"id":"team-design","name":"Design"}}]},"initiatives":{"nodes":[{"id":"init-1","name":"Reading 2027","status":"Active"}]}}}`)
+		case strings.Contains(req.Query, "query Cycles"):
+			fmt.Fprint(w, `{"data":{"cycles":{"nodes":[{"id":"cycle-7","number":7,"startsAt":"2026-12-07T00:00:00Z","endsAt":"2026-12-21T00:00:00Z","progress":0.3,"team":{"id":"team-eng","name":"Engineering"}}]}}}`)
+		case strings.Contains(req.Query, "query Initiatives"):
+			fmt.Fprint(w, `{"data":{"initiatives":{"nodes":[{"id":"init-1","name":"Reading 2027","status":"Active","targetDate":"2027-06-30","owner":{"id":"user-1","displayName":"Example User"},"projects":{"nodes":[{"id":"project-reader","name":"Reader"}]}}]}}}`)
+		case strings.Contains(req.Query, "mutation ProjectCreate"):
+			fmt.Fprint(w, `{"data":{"projectCreate":{"success":true,"project":{"id":"project-new","name":"New project","url":"https://linear.app/example/project/new"}}}}`)
+		case strings.Contains(req.Query, "mutation ProjectUpdate"):
+			fmt.Fprint(w, `{"data":{"projectUpdate":{"success":true,"project":{"id":"project-reader","name":"Reader"}}}}`)
+		case strings.Contains(req.Query, "mutation InitiativeLink"):
+			fmt.Fprint(w, `{"data":{"initiativeToProjectCreate":{"success":true}}}`)
+		case strings.Contains(req.Query, "mutation MilestoneCreate"):
+			fmt.Fprint(w, `{"data":{"projectMilestoneCreate":{"success":true,"projectMilestone":{"id":"ms-new","name":"GA"}}}}`)
 		case strings.Contains(req.Query, "mutation Create"):
 			fmt.Fprint(w, `{"data":{"issueCreate":{"success":true,"issue":{"id":"issue-new","identifier":"ENG-124","title":"New issue","url":"https://linear.app/example/issue/ENG-124"}}}}`)
 		case strings.Contains(req.Query, "mutation Update"):
@@ -159,6 +183,14 @@ func newFakeLinear(t *testing.T) *fakeLinear {
 	}))
 	t.Cleanup(f.srv.Close)
 	return f
+}
+
+func fakeIssueJSON(id, ident, title, stateID, stateName, stateType string, priority int) string {
+	return fmt.Sprintf(`{"id":%q,"identifier":%q,"title":%q,"priority":%d,"url":"https://linear.app/example/issue/%s","dueDate":"2026-12-01","updatedAt":"2026-12-09T10:00:00Z","state":{"id":%q,"name":%q,"type":%q},"team":{"id":"team-eng","key":"ENG","name":"Engineering"},"assignee":{"id":"user-1","displayName":"Example User"},"project":{"id":"project-reader","name":"Reader"},"cycle":{"id":"cycle-7","number":7},"labels":{"nodes":[{"id":"label-bug","name":"Bug"}]}}`, id, ident, title, priority, ident, stateID, stateName, stateType)
+}
+
+func fakeProjectJSON(id, name, statusID, statusName, statusType, start, target string, progress float64) string {
+	return fmt.Sprintf(`{"id":%q,"name":%q,"description":"Synthetic project","url":"https://linear.app/example/project/%s","health":"atRisk","progress":%g,"startDate":%q,"targetDate":%q,"status":{"id":%q,"name":%q,"type":%q},"lead":{"id":"user-1","displayName":"Example User"},"teams":{"nodes":[{"id":"team-eng","key":"ENG","name":"Engineering"}]},"initiatives":{"nodes":[{"id":"init-1","name":"Reading 2027"}]}}`, id, name, id, progress, start, target, statusID, statusName, statusType)
 }
 
 func (f *fakeLinear) app() *app {
@@ -183,8 +215,8 @@ func TestManifest(t *testing.T) {
 	if !slices.Equal(m.Permissions.Network, []string{"api.linear.app"}) {
 		t.Fatal(m.Permissions.Network)
 	}
-	if len(m.Contributes.Connectors[0].ConfirmAlways) != 3 {
-		t.Fatal("create, update and comment must be confirmed")
+	if len(m.Contributes.Connectors[0].ConfirmAlways) != 6 {
+		t.Fatal("every write must be confirmed")
 	}
 }
 
@@ -418,32 +450,50 @@ func TestLocalizedViewsAndCreateReview(t *testing.T) {
 func TestDetailBounds(t *testing.T) {
 	var item issue
 	item.Identifier, item.Title, item.Description, item.URL = "ENG-1", "Title", strings.Repeat("context ", 2000), "https://linear.app/example/ENG-1"
-	v := detailView(&ext.UIRequest{UIParams: wire.UIParams{Locale: "en", UIVersion: 6}}, pageState{IssueID: "issue-uuid-1", Mode: "detail"}, item)
+	v := detailView(&ext.UIRequest{UIParams: wire.UIParams{Locale: "en", UIVersion: 6}}, pageState{IssueID: "issue-uuid-1", Mode: "detail"}, item, nil, workspace{})
 	if err := wire.CheckView(v); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestPageCarriesForwardCursor(t *testing.T) {
+func TestPageLoadMoreAppendsNextPage(t *testing.T) {
 	f := newFakeLinear(t)
 	a := f.app()
-	r := &ext.UIRequest{UIParams: wire.UIParams{Locale: "en", UIVersion: 6}}
+	r := &ext.UIRequest{UIParams: wire.UIParams{Locale: "en", UIVersion: 18}}
 	v, err := a.render(t.Context(), r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.State, r.Action = v.State, "more"
-	res, err := a.action(t.Context(), r)
-	if err != nil {
+	if err := wire.CheckView(v); err != nil {
 		t.Fatal(err)
 	}
-	if res.View == nil || !strings.Contains(res.View.State, "cursor-next") {
-		t.Fatal("next page cursor was not carried forward")
+	if v.Sections[len(v.Sections)-1].More == nil {
+		t.Fatal("no Load more on a page with a next cursor")
+	}
+	r.State, r.Action = v.State, "more"
+	res, err := a.action(t.Context(), r)
+	if err != nil || res.View == nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(res.View)
+	for _, want := range []string{"ENG-123", "ENG-125"} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("%s missing after Load more", want)
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.requests) != 2 || f.requests[1].Variables["after"] != "cursor-next" {
-		t.Fatal(f.requests)
+	var afters []any
+	for _, req := range f.requests {
+		if strings.Contains(req.Query, "query Issues") {
+			afters = append(afters, req.Variables["after"])
+			if filter, _ := req.Variables["filter"].(map[string]any); filter["assignee"] == nil {
+				t.Fatal("My issues did not filter by the current user")
+			}
+		}
+	}
+	if len(afters) != 2 || afters[0] != nil || afters[1] != "cursor-next" {
+		t.Fatalf("first page should be cached and the next read with its cursor: %v", afters)
 	}
 }
 

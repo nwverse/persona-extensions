@@ -17,7 +17,7 @@ const apiURL = "https://api.linear.app/graphql"
 var (
 	errToken       = errors.New("Linear rejected the personal API key; replace it in extension settings")
 	errUnavailable = errors.New("Linear could not be reached; try again later")
-	errNotFound    = errors.New("Linear could not find that issue")
+	errNotFound    = errors.New("Linear could not find that item")
 	errRateLimited = errors.New("Linear rate limit reached; try again later")
 )
 
@@ -75,7 +75,7 @@ func (c *client) call(ctx context.Context, query string, variables map[string]an
 		return errors.New("Linear returned invalid JSON")
 	}
 	if len(envelope.Errors) > 0 {
-		return errors.New("Linear rejected the operation: " + clipText(envelope.Errors[0].Message, 200))
+		return graphError(envelope)
 	}
 	if out == nil {
 		return nil
@@ -89,7 +89,7 @@ func (c *client) call(ctx context.Context, query string, variables map[string]an
 const assignedQuery = `query Assigned($after: String) {
   viewer {
     assignedIssues(first: 50, after: $after, filter: { state: { type: { nin: ["completed", "canceled"] } } }, orderBy: updatedAt) {
-      nodes { id identifier title priority url dueDate updatedAt state { id name type } team { id key name } assignee { id name displayName } project { id name } }
+      nodes { ` + issueListFields + ` }
       pageInfo { hasNextPage endCursor }
     }
   }
@@ -105,8 +105,12 @@ func (c *client) assigned(ctx context.Context, cursor string) (connection[issue]
 
 const issueQuery = `query Issue($id: String!) {
   issue(id: $id) {
-    id identifier title description priority url dueDate createdAt updatedAt
-    state { id name type } team { id key name } assignee { id name displayName } project { id name }
+    id identifier title description priority estimate url branchName dueDate createdAt updatedAt
+    state { id name type color } team { id key name } assignee { id name displayName } project { id name }
+    cycle { id number name startsAt endsAt } projectMilestone { id name } parent { id identifier title }
+    labels(first: 20) { nodes { id name color } }
+    children(first: 50) { nodes { id identifier title priority state { id name type color } assignee { id name displayName } } }
+    attachments(first: 20) { nodes { id title subtitle url sourceType } }
     comments(first: 50) { nodes { id body createdAt user { id name displayName } } }
   }
 }`
