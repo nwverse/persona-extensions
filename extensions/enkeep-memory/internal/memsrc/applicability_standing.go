@@ -64,9 +64,9 @@ const (
 
 	// Bounded tail-packing parameters for Step 2/Step 3: when an oversized
 	// candidate does not fit mainRem, skip it and keep probing subsequent
-	// smaller candidates in retention order instead of stopping the band early,
-	// while capping consecutive skips so deep lower-tier entries are not pulled
-	// across a wide overflow tail.
+	// smaller candidates within the same importance class in retention order
+	// instead of stopping the band early, while capping consecutive skips so
+	// deep lower-tier entries are not pulled across a wide overflow tail.
 	applicabilityMinTailBytes = 32
 	applicabilityMaxTailSkips = 32
 )
@@ -1136,8 +1136,12 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	var overflowConfirmedGuardrails []applicabilityRanked
 	var overflowPrimary []applicabilityRanked
 	mainSkips := 0
+	overflowClass := -1
 	mainExhausted := func() bool {
 		return mainSkips >= applicabilityMaxTailSkips || (mainSkips > 0 && mainRem < applicabilityMinTailBytes)
+	}
+	mainExhaustedFor := func(class int) bool {
+		return mainExhausted() || (overflowClass >= 0 && class < overflowClass)
 	}
 	flushedConfirmedGuardrails := false
 
@@ -1152,18 +1156,22 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		sort.SliceStable(overflowConfirmedGuardrails, func(i, j int) bool {
 			return applicabilityRetentionLess(overflowConfirmedGuardrails[i], overflowConfirmedGuardrails[j])
 		})
+		priorOverflow := overflowClass >= 0
 		for idx := range overflowConfirmedGuardrails {
 			gr := overflowConfirmedGuardrails[idx]
 			if covID, ok := coveredByHardWithKey(gr.cand, &gr.ck); ok {
 				markCovered(gr.cand, covID)
 				continue
 			}
-			if mainExhausted() {
+			if priorOverflow || mainExhausted() {
 				recordYield(gr)
 				continue
 			}
 			if gr.size > mainRem {
 				mainSkips++
+				if overflowClass < 0 {
+					overflowClass = standingImportanceClass(gr.cand)
+				}
 				recordYield(gr)
 				continue
 			}
@@ -1176,12 +1184,13 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 
 	for i := range ranked {
 		r := ranked[i]
+		curClass := standingImportanceClass(r.cand)
 		isFloor := r.cand.ID != "" && (prinFloorIDs[r.cand.ID] || profFloorIDs[r.cand.ID])
 		isBasicProf := r.cand.Bucket == BucketProfile && r.cand.BasicIdentity && !r.cand.Pinned
 		// Once all class >= 2 candidates have packed, spill deferred user-confirmed
 		// guardrails (class 5) into remaining spare budget before admitting
 		// non-floor class 0-1 entries.
-		if !isFloor && !flushedConfirmedGuardrails && standingImportanceClass(r.cand) <= 1 {
+		if !isFloor && !flushedConfirmedGuardrails && curClass <= 1 {
 			flushConfirmedGuardrails()
 		}
 		if covID, ok := coveredByHardWithKey(r.cand, &r.ck); ok {
@@ -1209,7 +1218,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			continue
 		}
 		if r.cand.Bucket == BucketGuardrail && !r.cand.Pinned {
-			if mainExhausted() {
+			if mainExhaustedFor(curClass) {
 				recordYield(r)
 				continue
 			}
@@ -1223,6 +1232,9 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			}
 			if r.size > mainRem {
 				mainSkips++
+				if overflowClass < 0 {
+					overflowClass = curClass
+				}
 				recordYield(r)
 				continue
 			}
@@ -1234,7 +1246,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			continue
 		}
 		if isBasicProf {
-			if mainExhausted() {
+			if mainExhaustedFor(curClass) {
 				recordYield(r)
 				continue
 			}
@@ -1244,6 +1256,9 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			}
 			if r.size > mainRem {
 				mainSkips++
+				if overflowClass < 0 {
+					overflowClass = curClass
+				}
 				recordYield(r)
 				continue
 			}
@@ -1254,12 +1269,15 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			basicProfUsedCount++
 			continue
 		}
-		if mainExhausted() {
+		if mainExhaustedFor(curClass) {
 			recordYield(r)
 			continue
 		}
 		if r.size > mainRem {
 			mainSkips++
+			if overflowClass < 0 {
+				overflowClass = curClass
+			}
 			recordYield(r)
 			continue
 		}
@@ -1281,18 +1299,22 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	sort.SliceStable(overflowPrimary, func(i, j int) bool {
 		return applicabilityRetentionLess(overflowPrimary[i], overflowPrimary[j])
 	})
+	priorSpillOverflow := overflowClass >= 0
 	for i := range overflowPrimary {
 		r := overflowPrimary[i]
 		if covID, ok := coveredByHardWithKey(r.cand, &r.ck); ok {
 			markCovered(r.cand, covID)
 			continue
 		}
-		if mainExhausted() {
+		if priorSpillOverflow || mainExhaustedFor(standingImportanceClass(r.cand)) {
 			recordYield(r)
 			continue
 		}
 		if r.size > mainRem {
 			mainSkips++
+			if overflowClass < 0 {
+				overflowClass = standingImportanceClass(r.cand)
+			}
 			recordYield(r)
 			continue
 		}

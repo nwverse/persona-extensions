@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -42,63 +43,83 @@ func TestStandingWireNoSendPreExcludedAndHubReincludedAndAudit(t *testing.T) {
 	const asOf = "2026-12-14"
 
 	t.Run("direct_resident_pre_excludes_no_send_and_respects_hub_reincluded", func(t *testing.T) {
+		actorCorrs := []settle.ClaimsCorrection{{
+			Event: settle.ApplicabilityCorrection{
+				ID:         "corr-synth-actor",
+				At:         "2026-12-10",
+				Type:       settle.ApplicabilityNotHere,
+				Dimension:  settle.CorrectionDimensionActor,
+				Actor:      settle.ActorBackground,
+				DirectUser: true,
+			},
+		}}
+		actorEntry := synthWireEntry(
+			"synth-nosend-actor",
+			"Confirm kiln vent latch before unloading stoneware",
+			entry.ScopeGlobal, "",
+			[]entry.Evidence{{Source: entry.SrcAbout, Ref: "about/kiln-actor", Day: "2026-12-01"}},
+		)
+		actorEntry.Origin = entry.SelfReport
+		actorReading := exitline.ReadingFromEntries(actorEntry.ID, []*entry.Entry{actorEntry}, settle.ClaimsContext{ID: actorEntry.ID, Corrections: actorCorrs})
+
 		actorNoSend := Candidate{
-			ID:                   "synth-nosend-actor",
-			Bucket:               BucketContract,
-			L1:                   true,
-			FromLedger:           true,
-			Hard:                 true,
-			Origin:               "user_authored",
-			UserOwned:            true,
-			Score:                100,
-			Last:                 asOf,
-			Text:                 HardTag + synthSizedLine("synth-nosend-actor", 800-len(HardTag)),
-			ApplicabilityReading: synthUnlimitedCandidateReading("synth-nosend-actor"),
-			ApplicabilityCorrections: []settle.ClaimsCorrection{{
+			ID:                       actorEntry.ID,
+			Bucket:                   BucketContract,
+			L1:                       true,
+			FromLedger:               true,
+			Hard:                     true,
+			Origin:                   "user_authored",
+			UserOwned:                true,
+			Score:                    100,
+			Last:                     asOf,
+			Text:                     HardTag + synthSizedLine(actorEntry.ID, 800-len(HardTag)),
+			ApplicabilityReading:     &actorReading,
+			ApplicabilityCorrections: actorCorrs,
+		}
+		reincCorrs := []settle.ClaimsCorrection{
+			{
 				Event: settle.ApplicabilityCorrection{
-					ID:         "corr-synth-actor",
+					ID:         "corr-synth-space-excl",
 					At:         "2026-12-10",
 					Type:       settle.ApplicabilityNotHere,
-					Dimension:  settle.CorrectionDimensionActor,
-					Actor:      settle.ActorBackground,
+					Dimension:  settle.CorrectionDimensionPlace,
+					Place:      &settle.Place{System: settle.SystemPersona, Space: "botanical"},
 					DirectUser: true,
 				},
-			}},
-		}
-		reincCand := Candidate{
-			ID:                   "synth-nosend-reinc",
-			Bucket:               BucketContract,
-			L1:                   true,
-			FromLedger:           true,
-			Hard:                 true,
-			Origin:               "user_authored",
-			UserOwned:            true,
-			Score:                95,
-			Last:                 asOf,
-			Text:                 HardTag + synthSizedLine("synth-nosend-reinc", 800-len(HardTag)),
-			ApplicabilityReading: synthUnlimitedCandidateReading("synth-nosend-reinc"),
-			ApplicabilityCorrections: []settle.ClaimsCorrection{
-				{
-					Event: settle.ApplicabilityCorrection{
-						ID:         "corr-synth-space-excl",
-						At:         "2026-12-10",
-						Type:       settle.ApplicabilityNotHere,
-						Dimension:  settle.CorrectionDimensionPlace,
-						Place:      &settle.Place{System: settle.SystemPersona, Space: "botanical"},
-						DirectUser: true,
-					},
-				},
-				{
-					Event: settle.ApplicabilityCorrection{
-						ID:         "corr-synth-proj-reinc",
-						At:         "2026-12-11",
-						Type:       settle.ApplicabilityHereToo,
-						Dimension:  settle.CorrectionDimensionPlace,
-						Place:      &settle.Place{System: settle.SystemPersona, Space: "botanical", Project: "orchard-alpha"},
-						DirectUser: true,
-					},
+			},
+			{
+				Event: settle.ApplicabilityCorrection{
+					ID:         "corr-synth-proj-reinc",
+					At:         "2026-12-11",
+					Type:       settle.ApplicabilityHereToo,
+					Dimension:  settle.CorrectionDimensionPlace,
+					Place:      &settle.Place{System: settle.SystemPersona, Space: "botanical", Project: "orchard-alpha"},
+					DirectUser: true,
 				},
 			},
+		}
+		reincEntry := synthWireEntry(
+			"synth-nosend-reinc",
+			"Measure potting soil moisture before misting seedlings",
+			entry.ScopeGlobal, "",
+			[]entry.Evidence{{Source: entry.SrcAbout, Ref: "about/botanical-01", Day: "2026-12-01"}},
+		)
+		reincEntry.Origin = entry.SelfReport
+		reincReading := exitline.ReadingFromEntries(reincEntry.ID, []*entry.Entry{reincEntry}, settle.ClaimsContext{ID: reincEntry.ID, Corrections: reincCorrs})
+
+		reincCand := Candidate{
+			ID:                       reincEntry.ID,
+			Bucket:                   BucketContract,
+			L1:                       true,
+			FromLedger:               true,
+			Hard:                     true,
+			Origin:                   "user_authored",
+			UserOwned:                true,
+			Score:                    95,
+			Last:                     asOf,
+			Text:                     HardTag + synthSizedLine(reincEntry.ID, 800-len(HardTag)),
+			ApplicabilityReading:     &reincReading,
+			ApplicabilityCorrections: reincCorrs,
 		}
 		keepCand := Candidate{
 			ID:                   "synth-keep-kiln",
@@ -331,6 +352,37 @@ func TestApplicabilityTailPackingSkipsOversizedAndCapsConsecutiveSkips(t *testin
 		}
 		if stats.Total() != applicabilityMaxTailSkips+3 {
 			t.Fatalf("yielded = %d, want %d", stats.Total(), applicabilityMaxTailSkips+3)
+		}
+	})
+
+	t.Run("does_not_cross_into_lower_importance_class", func(t *testing.T) {
+		cands := []Candidate{
+			{
+				ID:                   "synth-cls3-fit",
+				Bucket:               BucketContract,
+				UserOwned:            true,
+				Score:                100,
+				Last:                 asOf,
+				Text:                 synthSizedLine("synth-cls3-fit", 700),
+				ApplicabilityReading: synthUnlimitedCandidateReading("synth-cls3-fit"),
+			},
+			{
+				ID:                   "synth-cls3-overflow",
+				Bucket:               BucketContract,
+				UserOwned:            true,
+				Score:                90,
+				Last:                 asOf,
+				Text:                 synthSizedLine("synth-cls3-overflow", 400),
+				ApplicabilityReading: synthUnlimitedCandidateReading("synth-cls3-overflow"),
+			},
+			makePrinciple("synth-cls1-small", 50, 100),
+		}
+		chosen, _ := ResidentWithinWithOptions(cands, 1000, 0, ResidentOptions{
+			StandingProfile: StandingProfileApplicability,
+			AsOfDay:         asOf,
+		})
+		if len(chosen) != 1 || chosen[0].ID != "synth-cls3-fit" {
+			t.Fatalf("lower importance class must not steal leftover budget after higher class overflows: chosen=%+v", chosen)
 		}
 	})
 }

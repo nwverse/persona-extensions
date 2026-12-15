@@ -140,7 +140,7 @@ func TestProhibitiveAndProtectedCarrierSituationsBoundedAndNoDoubleSuffix(t *tes
 			Reading:              rB,
 		},
 	}, Options{Now: "2026-12-14", Lang: "en", MaxBytes: 4096})
-	var emitted Result
+	var emitted LineResult
 	emittedCount := 0
 	for _, r := range merged {
 		if !r.Dropped {
