@@ -1,4 +1,5 @@
 // Personal Profile — Privileged Rich WebUI v2 Workbench
+// Approved Titanium-Minimal (Apple Card + macOS Passwords) single-canvas workspace.
 // Zero external dependencies, pure DOM construction, memory-only ephemeral state.
 
 import {
@@ -9,7 +10,7 @@ import {
   subscribeInvalidate,
   subscribeTheme,
 } from "./bridge.js";
-import { createI18n, isZhLocale } from "./i18n.js";
+import { createI18n, htmlLangForLocale } from "./i18n.js";
 import { createIcon, templateIconName } from "./icons.js";
 
 const appRoot = document.getElementById("app");
@@ -49,7 +50,7 @@ const QUICK_START_TEMPLATES = [
   "invoice",
   "document",
   "bank_card",
-  "contact",
+  "emergency_health",
   "custom",
 ];
 
@@ -66,22 +67,22 @@ const state = {
   loading: true,
   loadError: "",
   overview: null,
-  selectedId: "",
+  inspectorId: "", // Record ID currently shown in the slide-over Inspector drawer
   recordLoading: false,
   record: null,
+  recordCache: new Map(), // Ephemeral masked record cache; cleared on lock/invalidate/reload
   revealedRecordId: "",
-  revealedFields: null, // Ephemeral in-memory map only; cleared on switch/lock/invalidate
+  revealedFields: null, // Ephemeral in-memory map only; cleared on close/switch/lock/invalidate
   selectMode: false,
   selectRecordId: "",
   selectedFields: [],
   search: "",
   filter: "all", // "all" | "pinned" | template_id
-  mobileView: "list", // "list" | "detail"
   busyAction: "",
   copiedKey: "",
   pendingCopy: null, // { text, label } fallback for strict single-gesture hosts
   protectedCopy: null, // { label, expiresAt, totalSeconds }
-  drawer: null, // { kind, ... }
+  drawer: null, // Active modal form: { kind: "mycard" | "record" | "sensitivity" | "subjects" | "security", ... }
   theme: { dark: false, vars: {} },
   unlockError: "",
   unlockPass: "",
@@ -94,6 +95,8 @@ let pendingCopyTimer = null;
 let toastTimer = null;
 let loadSeq = 0;
 let recordSeq = 0;
+let renderedInspectorId = "";
+let renderedDrawerKind = "";
 
 function t() {
   return createI18n(state.overview?.locale || "zh-Hans");
@@ -111,6 +114,7 @@ function clearEphemeralSecrets() {
   state.revealedFields = null;
   state.pendingCopy = null;
   state.unlockPass = "";
+  state.recordCache.clear();
   if (pendingCopyTimer) {
     clearTimeout(pendingCopyTimer);
     pendingCopyTimer = null;
@@ -198,7 +202,7 @@ function toggleSelectMode(rec) {
     state.selectRecordId = rec.id;
     state.selectedFields = defaultSelectionForRecord(rec);
   }
-  render();
+  renderSheet();
 }
 
 function toggleSelectedField(key, rec) {
@@ -211,7 +215,7 @@ function toggleSelectedField(key, rec) {
   }
   const allKeys = (rec.fields || []).map((f) => f.key);
   state.selectedFields = resolveOrderedSelection(allKeys, set, savedCopyPreference(rec.template_id));
-  render();
+  renderSheet();
 }
 
 function clearProtectedCountdown() {
@@ -241,12 +245,16 @@ function startProtectedCountdown(label, seconds = 60) {
       render();
       return;
     }
-    const bar = document.getElementById("pp-protected-countdown");
-    if (bar) {
-      const titleEl = bar.querySelector("[data-pc-title]");
-      const fillEl = bar.querySelector("[data-pc-fill]");
-      if (titleEl) titleEl.textContent = t().protectedCopyTitle(left);
-      if (fillEl) fillEl.style.width = `${Math.max(0, Math.min(100, (left / state.protectedCopy.totalSeconds) * 100))}%`;
+    const bars = document.querySelectorAll("[data-protected-countdown]");
+    if (bars.length > 0) {
+      const pct = Math.max(0, Math.min(100, (left / state.protectedCopy.totalSeconds) * 100));
+      const text = t().protectedCopyTitle(state.protectedCopy.label, left);
+      bars.forEach((bar) => {
+        const titleEl = bar.querySelector("[data-pc-title]");
+        const fillEl = bar.querySelector("[data-pc-fill]");
+        if (titleEl) titleEl.textContent = text;
+        if (fillEl) fillEl.style.width = `${pct}%`;
+      });
     } else {
       render();
     }
@@ -277,13 +285,17 @@ function flashCopiedKey(key) {
 function showToast(message, isError = false) {
   if (!message) return;
   toastRoot.replaceChildren();
-  const item = el("div", isError ? "pp-toast is-error" : "pp-toast", message);
+  const item = el("div", isError ? "pp-toast is-error" : "pp-toast");
+  if (!isError) {
+    item.appendChild(createIcon("check", 13));
+  }
+  item.appendChild(el("span", "", message));
   toastRoot.appendChild(item);
   requestAnimationFrame(() => item.classList.add("is-visible"));
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     item.classList.remove("is-visible");
-  }, 2600);
+  }, 2400);
 }
 
 function mapActionError(err) {
@@ -298,10 +310,6 @@ function mapActionError(err) {
   return err?.message || s.errGeneric;
 }
 
-function isNarrowViewport() {
-  return typeof window !== "undefined" && window.innerWidth < 860;
-}
-
 function templateLabel(templateId) {
   const list = state.overview?.templates || [];
   const found = list.find((item) => item.id === templateId);
@@ -312,20 +320,6 @@ function subjectTitle(subjectId) {
   const list = state.overview?.subjects || [];
   const found = list.find((item) => item.id === subjectId);
   return found ? found.title : "";
-}
-
-function initialsOf(text) {
-  const clean = String(text || "").trim();
-  if (!clean) return "ID";
-  const chars = Array.from(clean);
-  if (/[\u4e00-\u9fff]/.test(chars[0])) {
-    return chars[0];
-  }
-  const parts = clean.split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return (parts[0][0] + parts[1][0]).toUpperCase();
-  }
-  return clean.slice(0, 2).toUpperCase();
 }
 
 function parseEntryLines(text) {
@@ -344,28 +338,77 @@ function parseEntryLines(text) {
   return out;
 }
 
+// Pure My Card backing records (identity & contact) are folded into the top Titanium card
+// on the default unfiltered list, while remaining searchable and accessible via category filter.
+// Default shipping address (my_card.address_id) always stays in the vault list.
+function cardBackingIdSet(overview) {
+  const card = overview?.my_card || {};
+  const ids = new Set();
+  if (card.identity_id) ids.add(card.identity_id);
+  if (card.contact_id) ids.add(card.contact_id);
+  return ids;
+}
+
+function vaultRecords(overview) {
+  const records = overview?.records || [];
+  const backing = cardBackingIdSet(overview);
+  return records.filter((rec) => !backing.has(rec.id));
+}
+
 function filteredRecords() {
-  const records = state.overview?.records || [];
+  const overview = state.overview;
+  const all = overview?.records || [];
+  const backing = cardBackingIdSet(overview);
   const q = state.search.trim().toLowerCase();
-  return records.filter((rec) => {
-    if (state.filter === "pinned" && !rec.pinned) return false;
-    if (state.filter !== "all" && state.filter !== "pinned" && rec.template_id !== state.filter) {
-      return false;
+
+  return all.filter((rec) => {
+    if (q) {
+      if (state.filter === "pinned" && !rec.pinned) return false;
+      if (state.filter !== "all" && state.filter !== "pinned" && rec.template_id !== state.filter) {
+        return false;
+      }
+      const hay = [
+        rec.title,
+        rec.preview,
+        templateLabel(rec.template_id),
+        subjectTitle(rec.subject_id),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
     }
-    if (!q) return true;
-    const hay = [
-      rec.title,
-      rec.preview,
-      templateLabel(rec.template_id),
-      subjectTitle(rec.subject_id),
-    ]
-      .join(" ")
-      .toLowerCase();
-    return hay.includes(q);
+    if (state.filter === "all") {
+      return !backing.has(rec.id);
+    }
+    if (state.filter === "pinned") {
+      return Boolean(rec.pinned);
+    }
+    return rec.template_id === state.filter;
   });
 }
 
-async function loadOverview(preferredId = "") {
+function expiryAlertMap(overview) {
+  const map = new Map();
+  for (const alert of overview?.expiry_alerts || []) {
+    if (alert.record_id && !map.has(alert.record_id)) {
+      map.set(alert.record_id, alert);
+    }
+  }
+  return map;
+}
+
+function formatExpiryDays(alert) {
+  const s = t();
+  if (alert.days_left < 0) return s.expiryExpired(alert.days_left);
+  if (alert.days_left === 0) return s.expiryToday;
+  return s.expiryDays(alert.days_left);
+}
+
+/* ============================================================
+   Data Loading & Actions
+   ============================================================ */
+
+async function loadOverview(preferredInspectorId = "") {
   const seq = ++loadSeq;
   try {
     const data = await queryOverview();
@@ -373,14 +416,16 @@ async function loadOverview(preferredId = "") {
     state.overview = data;
     state.loading = false;
     state.loadError = "";
-    document.title = createI18n(data?.locale || "zh-Hans").appTitle;
-    document.documentElement.lang = isZhLocale(data?.locale) ? "zh-CN" : "en";
+    state.recordCache.clear();
+    const locale = data?.locale || "zh-Hans";
+    document.title = createI18n(locale).appTitle;
+    document.documentElement.lang = htmlLangForLocale(locale);
 
     if (data.status !== "ready") {
       clearEphemeralSecrets();
       clearProtectedCountdown();
       exitSelectMode();
-      state.selectedId = "";
+      state.inspectorId = "";
       state.record = null;
       state.drawer = null;
       render();
@@ -388,27 +433,36 @@ async function loadOverview(preferredId = "") {
     }
 
     const records = data.records || [];
-    const targetId =
-      preferredId && records.some((r) => r.id === preferredId)
-        ? preferredId
-        : state.selectedId && records.some((r) => r.id === state.selectedId)
-          ? state.selectedId
-          : records.length > 0
-            ? records[0].id
-            : "";
+    const nonCard = vaultRecords(data);
+    // Reset stale category filter if no matching records remain
+    if (state.filter !== "all" && state.filter !== "pinned") {
+      const stillHas = records.some((r) => r.template_id === state.filter);
+      if (!stillHas) state.filter = "all";
+    } else if (state.filter === "pinned" && !records.some((r) => r.pinned)) {
+      state.filter = "all";
+    }
+    if (nonCard.length === 0 && state.filter === "all") {
+      // Keep filter cleanly on "all"
+    }
 
-    state.selectedId = targetId;
-    if (state.selectMode && state.selectRecordId !== targetId) {
+    const nextInspectorId =
+      preferredInspectorId && records.some((r) => r.id === preferredInspectorId)
+        ? preferredInspectorId
+        : state.inspectorId && records.some((r) => r.id === state.inspectorId)
+          ? state.inspectorId
+          : "";
+
+    state.inspectorId = nextInspectorId;
+    if (state.selectMode && state.selectRecordId !== nextInspectorId) {
       exitSelectMode();
     }
-    if (!targetId) {
+    if (!nextInspectorId) {
       state.record = null;
-      state.mobileView = "list";
       render();
       return;
     }
     render();
-    await loadRecord(targetId, { keepReveal: false });
+    await loadRecord(nextInspectorId, { keepReveal: true });
   } catch (err) {
     if (seq !== loadSeq) return;
     state.loading = false;
@@ -425,11 +479,12 @@ async function loadRecord(id, { keepReveal = false } = {}) {
     state.revealedFields = null;
   }
   state.recordLoading = true;
-  render();
+  renderSheet();
   try {
     const rec = await queryRecord(id);
     if (seq !== recordSeq) return;
     state.record = rec;
+    state.recordCache.set(rec.id, rec);
     state.recordLoading = false;
     if (state.selectMode) {
       if (state.selectRecordId === rec.id) {
@@ -441,7 +496,7 @@ async function loadRecord(id, { keepReveal = false } = {}) {
         exitSelectMode();
       }
     }
-    render();
+    renderSheet();
   } catch (err) {
     if (seq !== recordSeq) return;
     state.recordLoading = false;
@@ -450,23 +505,109 @@ async function loadRecord(id, { keepReveal = false } = {}) {
       return;
     }
     showToast(mapActionError(err), true);
-    render();
+    renderSheet();
   }
 }
 
-async function selectRecord(id, openMobileDetail = false) {
-  if (state.selectedId !== id) {
+async function openInspector(id) {
+  if (!id) return;
+  if (state.inspectorId !== id) {
     state.revealedRecordId = "";
     state.revealedFields = null;
     state.pendingCopy = null;
     exitSelectMode();
   }
-  state.selectedId = id;
-  if (openMobileDetail && isNarrowViewport()) {
-    state.mobileView = "detail";
+  state.inspectorId = id;
+  if (state.recordCache.has(id)) {
+    state.record = state.recordCache.get(id);
+  } else if (state.record?.id !== id) {
+    state.record = null;
   }
-  render();
+  renderSheet();
   await loadRecord(id);
+}
+
+function closeInspector() {
+  state.inspectorId = "";
+  state.record = null;
+  state.recordLoading = false;
+  state.revealedRecordId = "";
+  state.revealedFields = null;
+  exitSelectMode();
+  renderSheet();
+}
+
+async function handleRowQuickCopy(rec) {
+  const s = t();
+  const feedbackKey = `row:${rec.id}`;
+  const card = state.overview?.my_card || {};
+  const label = rec.title || templateLabel(rec.template_id);
+
+  // Fast path for default shipping address: use projected copy fields directly
+  if (card.address_id && card.address_id === rec.id) {
+    const addrCopyFields =
+      Array.isArray(card.address_copy_fields) && card.address_copy_fields.length > 0
+        ? card.address_copy_fields
+        : null;
+    const params = addrCopyFields
+      ? { id: rec.id, fields: addrCopyFields }
+      : { id: rec.id, recipe: "delivery_full" };
+    if (card.address_sensitive) {
+      await handleSensitiveCopy(params, feedbackKey, label);
+    } else {
+      await handleOrdinaryCopy("copy_bundle", params, feedbackKey, label);
+    }
+    return;
+  }
+
+  try {
+    let detail = state.recordCache.get(rec.id);
+    if (!detail) {
+      detail = await queryRecord(rec.id);
+      state.recordCache.set(rec.id, detail);
+    }
+    const savedPref = savedCopyPreference(detail.template_id);
+    if (savedPref) {
+      const existing = new Set((detail.fields || []).map((f) => f.key));
+      const matched = savedPref.filter((k) => existing.has(k));
+      if (matched.length > 0) {
+        const hasSensitive = (detail.fields || []).some((f) => matched.includes(f.key) && f.sensitive);
+        const params = { id: detail.id, fields: matched };
+        if (hasSensitive) {
+          await handleSensitiveCopy(params, feedbackKey, label);
+        } else {
+          await handleOrdinaryCopy("copy_bundle", params, feedbackKey, label);
+        }
+        return;
+      }
+    }
+    const primary = (detail.presets || [])[0];
+    if (primary) {
+      const params = { id: detail.id, recipe: primary.id };
+      if (primary.sensitive) {
+        await handleSensitiveCopy(params, feedbackKey, primary.label || label);
+      } else {
+        await handleOrdinaryCopy("copy_bundle", params, feedbackKey, primary.label || label);
+      }
+      return;
+    }
+    const firstField = (detail.fields || [])[0];
+    if (firstField) {
+      const params = { id: detail.id, field: firstField.key };
+      if (firstField.sensitive) {
+        await handleSensitiveCopy(params, feedbackKey, firstField.label || label);
+      } else {
+        await handleOrdinaryCopy("copy_field", params, feedbackKey, firstField.label || label);
+      }
+      return;
+    }
+    showToast(s.errGeneric, true);
+  } catch (err) {
+    if (err?.code === "locked") {
+      await loadOverview();
+    }
+    showToast(mapActionError(err), true);
+  }
 }
 
 async function handleOrdinaryCopy(actionName, params, feedbackKey, label) {
@@ -526,7 +667,7 @@ async function handleRevealToggle(recordId) {
   if (state.revealedRecordId === recordId && state.revealedFields) {
     state.revealedRecordId = "";
     state.revealedFields = null;
-    render();
+    renderSheet();
     return;
   }
   try {
@@ -535,7 +676,7 @@ async function handleRevealToggle(recordId) {
     if (fields && typeof fields === "object") {
       state.revealedRecordId = recordId;
       state.revealedFields = fields;
-      render();
+      renderSheet();
     }
   } catch (err) {
     if (err?.code === "locked") {
@@ -556,10 +697,10 @@ async function handleTogglePin(rec) {
       pinned: !rec.pinned,
     });
     showToast(res.toast || (rec.pinned ? s.btnUnpin : s.btnPin));
-    await loadOverview(rec.id);
+    await loadOverview(state.inspectorId);
   } catch (err) {
     if (err?.code === "conflict" || err?.code === "locked") {
-      await loadOverview(rec.id);
+      await loadOverview(state.inspectorId);
     }
     showToast(mapActionError(err), true);
   }
@@ -574,14 +715,15 @@ async function handleDeleteRecord(rec) {
     });
     clearEphemeralSecrets();
     exitSelectMode();
-    state.selectedId = "";
-    state.record = null;
-    state.mobileView = "list";
+    if (state.inspectorId === rec.id) {
+      state.inspectorId = "";
+      state.record = null;
+    }
     showToast(res.toast || s.btnDelete);
     await loadOverview();
   } catch (err) {
     if (err?.code === "conflict" || err?.code === "locked") {
-      await loadOverview(rec.id);
+      await loadOverview(state.inspectorId);
     }
     showToast(mapActionError(err), true);
   }
@@ -593,7 +735,7 @@ async function handleSaveCopyPreference(templateId, fields, recordId = "") {
     return;
   }
   state.busyAction = "save_copy_preference";
-  render();
+  renderSheet();
   try {
     const res = await invokeAction("save_copy_preference", {
       version: state.overview.version,
@@ -602,14 +744,14 @@ async function handleSaveCopyPreference(templateId, fields, recordId = "") {
     });
     state.busyAction = "";
     showToast(res.toast || s.copyPrefSaved);
-    await loadOverview(recordId || state.selectedId);
+    await loadOverview(recordId || state.inspectorId);
   } catch (err) {
     state.busyAction = "";
     if (err?.code === "conflict" || err?.code === "locked") {
-      await loadOverview(recordId || state.selectedId);
+      await loadOverview(recordId || state.inspectorId);
     }
     showToast(mapActionError(err), true);
-    render();
+    renderSheet();
   }
 }
 
@@ -617,7 +759,7 @@ async function handleResetCopyPreference(templateId, recordId = "") {
   const s = t();
   if (!state.overview || templateId === "custom") return;
   state.busyAction = "save_copy_preference";
-  render();
+  renderSheet();
   try {
     const res = await invokeAction("save_copy_preference", {
       version: state.overview.version,
@@ -626,18 +768,18 @@ async function handleResetCopyPreference(templateId, recordId = "") {
     });
     state.busyAction = "";
     showToast(res.toast || s.copyPrefReset);
-    await loadOverview(recordId || state.selectedId);
+    await loadOverview(recordId || state.inspectorId);
     if (state.selectMode && state.record && state.record.template_id === templateId) {
       state.selectedFields = defaultSelectionForRecord(state.record);
-      render();
+      renderSheet();
     }
   } catch (err) {
     state.busyAction = "";
     if (err?.code === "conflict" || err?.code === "locked") {
-      await loadOverview(recordId || state.selectedId);
+      await loadOverview(recordId || state.inspectorId);
     }
     showToast(mapActionError(err), true);
-    render();
+    renderSheet();
   }
 }
 
@@ -648,6 +790,8 @@ async function handleLockVault() {
     clearEphemeralSecrets();
     clearProtectedCountdown();
     exitSelectMode();
+    state.inspectorId = "";
+    state.record = null;
     state.drawer = null;
     showToast(res.toast || s.btnLock);
     await loadOverview();
@@ -681,42 +825,40 @@ async function handleUnlockSubmit() {
 }
 
 /* ============================================================
-   Render: Skeleton, Gates (Locked / Needs Key / Error)
+   Render: Skeleton & Gates (Locked / Needs Key / Error)
    ============================================================ */
 
 function buildSkeleton() {
-  const shell = el("div", "pp-shell");
-  const wrap = el("div", "pp-skel-wrap");
-  const top = el("div", "pp-skel");
-  top.style.height = "34px";
-  const card = el("div", "pp-skel");
-  card.style.height = "72px";
-  const main = el("div", "pp-skel");
-  main.style.height = "380px";
+  const wrap = el("div", "skel-wrap");
+  const top = el("div", "skel");
+  top.style.height = "46px";
+  const card = el("div", "skel");
+  card.style.height = "152px";
+  const main = el("div", "skel");
+  main.style.height = "280px";
   wrap.append(top, card, main);
-  shell.appendChild(wrap);
-  return shell;
+  return wrap;
 }
 
 function buildLockedGate() {
   const s = t();
-  const wrap = el("div", "pp-gate-wrap");
-  const card = el("section", "pp-gate-card");
+  const wrap = el("div", "gate-wrap");
+  const card = el("section", "gate-card");
 
-  const emblem = el("div", "pp-gate-emblem");
-  emblem.appendChild(createIcon("lock", 24));
+  const emblem = el("div", "gate-emblem");
+  emblem.appendChild(createIcon("lock", 22));
 
-  const title = el("h1", "pp-gate-title", s.lockedTitle);
-  const sub = el("p", "pp-gate-sub", s.lockedSub);
+  const title = el("h1", "gate-title", s.lockedTitle);
+  const sub = el("p", "gate-sub", s.lockedSub);
 
-  const group = el("div", "pp-input-group");
-  const label = el("label", "pp-label", s.lockedPassLabel);
+  const group = el("div", "form-field");
+  const label = el("label", "form-label", s.lockedPassLabel);
   label.htmlFor = "pp-unlock-input";
 
-  const secretWrap = el("div", "pp-secret-wrap");
+  const secretWrap = el("div", "secret-wrap");
   const input = document.createElement("input");
   input.id = "pp-unlock-input";
-  input.className = "pp-input";
+  input.className = "form-input";
   input.type = state.unlockVisible ? "text" : "password";
   input.autocomplete = "off";
   input.spellcheck = false;
@@ -731,14 +873,14 @@ function buildLockedGate() {
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      unlockBtn.focus();
+      handleUnlockSubmit();
     }
   });
 
-  const toggleBtn = el("button", "pp-secret-toggle");
+  const toggleBtn = el("button", "secret-toggle");
   toggleBtn.type = "button";
-  toggleBtn.setAttribute("aria-label", state.unlockVisible ? s.btnHide : s.btnReveal);
-  toggleBtn.appendChild(createIcon(state.unlockVisible ? "eyeOff" : "eye", 16));
+  toggleBtn.setAttribute("aria-label", state.unlockVisible ? s.btnHide : s.btnRevealPlain);
+  toggleBtn.appendChild(createIcon(state.unlockVisible ? "eyeOff" : "eye", 15));
   toggleBtn.addEventListener("click", () => {
     state.unlockVisible = !state.unlockVisible;
     render();
@@ -747,13 +889,13 @@ function buildLockedGate() {
   secretWrap.append(input, toggleBtn);
   group.append(label, secretWrap);
 
-  const unlockBtn = el("button", "pp-btn pp-btn-primary");
+  const unlockBtn = el("button", "btn btn-primary");
   unlockBtn.type = "button";
   unlockBtn.dataset.action = "unlock";
   unlockBtn.disabled = state.busyAction === "unlock";
-  unlockBtn.style.height = "42px";
+  unlockBtn.style.height = "40px";
   unlockBtn.append(
-    createIcon("unlock", 16),
+    createIcon("unlock", 15),
     el("span", "", state.busyAction === "unlock" ? s.lockedUnlocking : s.lockedUnlockBtn)
   );
   unlockBtn.addEventListener("click", () => {
@@ -762,32 +904,32 @@ function buildLockedGate() {
 
   card.append(emblem, title, sub);
   if (state.unlockError) {
-    card.append(el("div", "pp-error-box", state.unlockError));
+    card.append(el("div", "form-error-box", state.unlockError));
   }
-  card.append(group, unlockBtn, el("div", "pp-gate-footer", s.lockedFooter));
+  card.append(group, unlockBtn, el("div", "gate-footer", s.lockedFooter));
   wrap.appendChild(card);
   return wrap;
 }
 
 function buildNeedsKeyGate() {
   const s = t();
-  const wrap = el("div", "pp-gate-wrap");
-  const card = el("section", "pp-gate-card");
+  const wrap = el("div", "gate-wrap");
+  const card = el("section", "gate-card");
 
-  const emblem = el("div", "pp-gate-emblem");
-  emblem.appendChild(createIcon("key", 24));
+  const emblem = el("div", "gate-emblem");
+  emblem.appendChild(createIcon("key", 22));
 
-  const title = el("h1", "pp-gate-title", s.needsKeyTitle);
-  const sub = el("p", "pp-gate-sub", s.needsKeySub);
+  const title = el("h1", "gate-title", s.needsKeyTitle);
+  const sub = el("p", "gate-sub", s.needsKeySub);
 
-  const list = el("ol", "pp-gate-steps");
+  const list = el("ol", "gate-steps");
   for (const step of [s.needsKeyStep1, s.needsKeyStep2, s.needsKeyStep3]) {
     list.appendChild(el("li", "", step));
   }
 
-  const retryBtn = el("button", "pp-btn pp-btn-primary");
+  const retryBtn = el("button", "btn btn-primary");
   retryBtn.type = "button";
-  retryBtn.style.height = "42px";
+  retryBtn.style.height = "40px";
   retryBtn.append(createIcon("refresh", 15), el("span", "", s.btnRetry));
   retryBtn.addEventListener("click", () => {
     state.loading = true;
@@ -802,14 +944,15 @@ function buildNeedsKeyGate() {
 
 function buildErrorGate() {
   const s = t();
-  const wrap = el("div", "pp-gate-wrap");
-  const card = el("section", "pp-gate-card");
-  const emblem = el("div", "pp-gate-emblem");
-  emblem.appendChild(createIcon("alert", 24));
-  const title = el("h1", "pp-gate-title", s.appTitle);
-  const sub = el("p", "pp-gate-sub", state.loadError || s.errGeneric);
-  const retryBtn = el("button", "pp-btn pp-btn-primary");
+  const wrap = el("div", "gate-wrap");
+  const card = el("section", "gate-card");
+  const emblem = el("div", "gate-emblem");
+  emblem.appendChild(createIcon("alert", 22));
+  const title = el("h1", "gate-title", s.appTitle);
+  const sub = el("p", "gate-sub", state.loadError || s.errGeneric);
+  const retryBtn = el("button", "btn btn-primary");
   retryBtn.type = "button";
+  retryBtn.style.height = "40px";
   retryBtn.append(createIcon("refresh", 15), el("span", "", s.btnRetry));
   retryBtn.addEventListener("click", () => {
     state.loading = true;
@@ -822,389 +965,8 @@ function buildErrorGate() {
 }
 
 /* ============================================================
-   Render: Ready Workspace
+   Render: Shared Protected Clipboard & Pending Copy Pills
    ============================================================ */
-
-function buildTopbar(overview) {
-  const s = t();
-  const bar = el("header", "pp-topbar");
-  bar.dataset.testid = "utility-topbar";
-
-  const status = el("div", "pp-topbar-status");
-  const isPass = overview.key_mode === "passphrase";
-  const modeLabel = isPass
-    ? s.modePassphrase
-    : overview.key_mode === "host_secret"
-      ? s.modeHostSecret
-      : s.modeManualKey;
-
-  if (isPass) {
-    const lockMark = el("span", "pp-status-lock");
-    lockMark.appendChild(createIcon("lock", 13));
-    status.appendChild(lockMark);
-  } else {
-    status.appendChild(el("span", "pp-status-dot"));
-  }
-  status.appendChild(el("span", "", `${s.statusPrefix} · ${modeLabel}`));
-
-  const total = (overview.records || []).length;
-  if (total > 0) {
-    status.append(
-      el("span", "pp-status-sep", "·"),
-      el("span", "pp-status-count tabular", s.recordsCount(total))
-    );
-  }
-
-  const actions = el("div", "pp-top-actions");
-
-  const subjBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm");
-  subjBtn.type = "button";
-  subjBtn.dataset.action = "open-subjects";
-  subjBtn.append(createIcon("users", 14), el("span", "", s.btnSubjects));
-  subjBtn.addEventListener("click", () => openSubjectsDrawer());
-
-  const secBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm");
-  secBtn.type = "button";
-  secBtn.dataset.action = "open-security";
-  secBtn.append(createIcon("shield", 14), el("span", "", s.btnSecurity));
-  secBtn.addEventListener("click", () => openSecurityDrawer());
-
-  actions.append(subjBtn, secBtn);
-
-  if (isPass) {
-    const lockBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm");
-    lockBtn.type = "button";
-    lockBtn.dataset.action = "lock-vault";
-    lockBtn.append(createIcon("lock", 14), el("span", "", s.btnLock));
-    lockBtn.addEventListener("click", () => handleLockVault());
-    actions.appendChild(lockBtn);
-  }
-
-  actions.appendChild(el("span", "pp-top-divider"));
-
-  const newBtn = el("button", "pp-btn pp-btn-primary pp-btn-sm");
-  newBtn.type = "button";
-  newBtn.dataset.action = "new-record";
-  newBtn.append(createIcon("plus", 14), el("span", "", s.btnNew));
-  newBtn.addEventListener("click", () => openRecordDrawer(null));
-  actions.appendChild(newBtn);
-
-  bar.append(status, actions);
-  return bar;
-}
-
-function collectMyCardData(overview) {
-  const s = t();
-  const card = overview.my_card || {};
-  const fields = Array.isArray(card.fields) ? card.fields : [];
-  const fieldByKey = new Map(fields.map((f) => [f.key, f]));
-  const hasCardData = Boolean(card.public_summary || fields.length > 0 || card.address_id);
-
-  const displayNameField = fieldByKey.get("display_name");
-  const nameField = fieldByKey.get("name");
-  const headline =
-    displayNameField?.display ||
-    nameField?.display ||
-    (card.public_summary ? card.public_summary.split("·")[0].trim() : s.myCardTitle);
-
-  let secondarySummary = String(card.public_summary || "").trim();
-  if (secondarySummary && headline) {
-    const parts = secondarySummary.split(/\s*·\s*/).filter(Boolean);
-    if (parts.length > 0 && parts[0] === headline) {
-      parts.shift();
-      secondarySummary = parts.join(" · ");
-    }
-  }
-
-  const quickItems = [];
-  if (card.identity_id && nameField) {
-    quickItems.push({
-      id: "card-name",
-      icon: "user",
-      label: nameField.label || s.fieldName,
-      preview: nameField.display,
-      sensitive: Boolean(nameField.sensitive),
-      action: () =>
-        nameField.sensitive
-          ? handleSensitiveCopy({ id: card.identity_id, field: "name" }, "card-name", nameField.label)
-          : handleOrdinaryCopy("copy_field", { id: card.identity_id, field: "name" }, "card-name", nameField.label),
-    });
-  }
-  const phoneField = fieldByKey.get("phone");
-  if (card.contact_id && phoneField) {
-    quickItems.push({
-      id: "card-phone",
-      icon: "phone",
-      label: phoneField.label || s.fieldPhone,
-      preview: phoneField.display,
-      sensitive: Boolean(phoneField.sensitive),
-      action: () =>
-        phoneField.sensitive
-          ? handleSensitiveCopy({ id: card.contact_id, field: "phone" }, "card-phone", phoneField.label)
-          : handleOrdinaryCopy("copy_field", { id: card.contact_id, field: "phone" }, "card-phone", phoneField.label),
-    });
-  }
-  const emailField = fieldByKey.get("email");
-  if (card.contact_id && emailField) {
-    quickItems.push({
-      id: "card-email",
-      icon: "mail",
-      label: emailField.label || s.fieldEmail,
-      preview: emailField.display,
-      sensitive: Boolean(emailField.sensitive),
-      action: () =>
-        emailField.sensitive
-          ? handleSensitiveCopy({ id: card.contact_id, field: "email" }, "card-email", emailField.label)
-          : handleOrdinaryCopy("copy_field", { id: card.contact_id, field: "email" }, "card-email", emailField.label),
-    });
-  }
-  if (card.address_id) {
-    const addrSummary = (overview.records || []).find((r) => r.id === card.address_id);
-    const addrSensitive = Boolean(card.address_sensitive);
-    const addrCopyFields =
-      Array.isArray(card.address_copy_fields) && card.address_copy_fields.length > 0
-        ? card.address_copy_fields
-        : null;
-    const addrParams = addrCopyFields
-      ? { id: card.address_id, fields: addrCopyFields }
-      : { id: card.address_id, recipe: "delivery_full" };
-    const hasCustomAddrPref = Boolean(savedCopyPreference("address"));
-    const addrSpecsByKey = new Map(addressTemplateFields().map((f) => [f.key, f.label]));
-    const tooltipKeys = addrCopyFields || ADDRESS_DEFAULT_COPY_FIELDS;
-    const tooltipLabels = tooltipKeys.map((k) => addrSpecsByKey.get(k) || k);
-    quickItems.push({
-      id: "card-address",
-      icon: "mapPin",
-      label: s.myCardAddressBtn,
-      preview: addrSummary?.preview || "",
-      sensitive: addrSensitive,
-      tooltip: s.myCardAddressTooltip(tooltipLabels),
-      customTag: hasCustomAddrPref && addrCopyFields ? s.myCardAddressCustomTag(addrCopyFields.length) : "",
-      action: () =>
-        addrSensitive
-          ? handleSensitiveCopy(addrParams, "card-address", s.myCardAddressBtn)
-          : handleOrdinaryCopy("copy_bundle", addrParams, "card-address", s.myCardAddressBtn),
-    });
-  }
-
-  return { card, hasCardData, headline, secondarySummary, quickItems };
-}
-
-function buildCopyPill(item, showPreview = true) {
-  const s = t();
-  const copied = state.copiedKey === item.id;
-  const cls = [
-    "pp-copy-pill",
-    copied ? "is-copied" : "",
-    !copied && item.sensitive ? "is-sensitive" : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-  const pill = el("button", cls);
-  pill.type = "button";
-  pill.dataset.copyPill = item.id;
-  if (item.tooltip) pill.title = item.tooltip;
-  pill.appendChild(createIcon(copied ? "check" : item.sensitive ? "shieldLock" : item.icon, 13));
-  pill.appendChild(el("span", "pp-copy-pill-label", copied ? s.btnCopied : item.label));
-  if (!copied && item.customTag) {
-    pill.appendChild(el("span", "pp-copy-pill-tag tabular", item.customTag));
-  }
-  if (showPreview && !copied && item.preview) {
-    pill.appendChild(el("span", "pp-copy-pill-val mono", item.preview));
-  }
-  pill.addEventListener("click", item.action);
-  return pill;
-}
-
-function buildOnboardingCanvas(overview) {
-  const s = t();
-  const scroll = el("main", "pp-onboarding-scroll");
-  scroll.dataset.testid = "onboarding-canvas";
-  const wrap = el("div", "pp-onboarding");
-
-  const protectedBanner = buildProtectedBanner();
-  if (protectedBanner) wrap.appendChild(protectedBanner);
-  const pendingBanner = buildPendingCopyBanner();
-  if (pendingBanner) wrap.appendChild(pendingBanner);
-
-  // Upper: Refined My Card Light Hairline Card
-  const { hasCardData, headline, secondarySummary, quickItems } = collectMyCardData(overview);
-  const myCard = el("section", "pp-onboard-card");
-  myCard.dataset.testid = "my-card";
-
-  if (!hasCardData) {
-    const top = el("div", "pp-onboard-card-top");
-    const ident = el("div", "pp-onboard-ident");
-    const avatar = el("div", "pp-avatar");
-    avatar.appendChild(createIcon("user", 18));
-    const meta = el("div", "pp-onboard-meta");
-    meta.append(
-      el("span", "pp-onboard-eyebrow", s.myCardTitle),
-      el("h2", "pp-onboard-title", s.myCardEmptyTitle),
-      el("p", "pp-onboard-desc", s.myCardEmptyDesc)
-    );
-    ident.append(avatar, meta);
-
-    const setupBtn = el("button", "pp-btn pp-btn-sm");
-    setupBtn.type = "button";
-    setupBtn.dataset.action = "edit-mycard";
-    setupBtn.append(createIcon("edit", 13), el("span", "", s.myCardSetupBtn));
-    setupBtn.addEventListener("click", () => openMyCardDrawer());
-
-    top.append(ident, setupBtn);
-    myCard.appendChild(top);
-  } else {
-    const top = el("div", "pp-onboard-card-top");
-    const ident = el("div", "pp-onboard-ident");
-    const avatar = el("div", "pp-avatar", initialsOf(headline));
-    const meta = el("div", "pp-onboard-meta");
-    meta.append(
-      el("span", "pp-onboard-eyebrow", s.myCardTitle),
-      el("h2", "pp-onboard-title", headline),
-      el("p", "pp-onboard-desc mono", secondarySummary || s.myCardDefaultSubtitle)
-    );
-    ident.append(avatar, meta);
-
-    const editBtn = el("button", "pp-btn pp-btn-sm");
-    editBtn.type = "button";
-    editBtn.dataset.action = "edit-mycard";
-    editBtn.append(createIcon("edit", 13), el("span", "", s.myCardEditFull));
-    editBtn.addEventListener("click", () => openMyCardDrawer());
-
-    top.append(ident, editBtn);
-    myCard.appendChild(top);
-
-    if (quickItems.length > 0) {
-      const pillsRow = el("div", "pp-onboard-pills");
-      for (const item of quickItems) {
-        pillsRow.appendChild(buildCopyPill(item, true));
-      }
-      myCard.appendChild(pillsRow);
-    }
-  }
-  wrap.appendChild(myCard);
-
-  // Middle: 2x3 Quick-Start Template Cards Grid
-  const quickSec = el("section", "pp-quickstart");
-  quickSec.dataset.testid = "onboarding-quickstart";
-  quickSec.appendChild(el("h3", "pp-quickstart-heading", s.onboardingSectionTitle));
-
-  const grid = el("div", "pp-template-grid");
-  for (const tplId of QUICK_START_TEMPLATES) {
-    const meta = s.quickTemplates?.[tplId] || { title: templateLabel(tplId), desc: "" };
-    const cardBtn = el("button", "pp-template-card");
-    cardBtn.type = "button";
-    cardBtn.dataset.quickTemplate = tplId;
-
-    const head = el("div", "pp-template-card-head");
-    const iconBox = el("span", "pp-template-icon");
-    iconBox.appendChild(createIcon(templateIconName(tplId), 16));
-    const plusMark = el("span", "pp-template-plus");
-    plusMark.appendChild(createIcon("plus", 14));
-    head.append(iconBox, plusMark);
-
-    const text = el("div", "pp-template-text");
-    text.append(
-      el("span", "pp-template-title", meta.title),
-      el("span", "pp-template-desc", meta.desc)
-    );
-
-    cardBtn.append(head, text);
-    cardBtn.addEventListener("click", () => openRecordDrawer(null, tplId));
-    grid.appendChild(cardBtn);
-  }
-  quickSec.appendChild(grid);
-  wrap.appendChild(quickSec);
-
-  // Bottom: Quiet Local Privacy Promise
-  const footer = el("footer", "pp-onboard-footer");
-  footer.append(createIcon("shieldCheck", 13), el("span", "", s.onboardingFooter));
-  wrap.appendChild(footer);
-
-  scroll.appendChild(wrap);
-  return scroll;
-}
-
-function buildMyCardStrip(overview) {
-  const s = t();
-  const { hasCardData, headline, secondarySummary, quickItems } = collectMyCardData(overview);
-  const section = el("section", "pp-mycard-strip");
-  section.dataset.testid = "my-card";
-
-  if (!hasCardData) {
-    const left = el("div", "pp-mycard-strip-left");
-    const avatar = el("div", "pp-avatar pp-avatar-sm");
-    avatar.appendChild(createIcon("user", 14));
-    left.append(avatar, el("span", "pp-mycard-strip-summary", s.myCardEmptyCompact));
-
-    const setupBtn = el("button", "pp-btn pp-btn-sm");
-    setupBtn.type = "button";
-    setupBtn.dataset.action = "edit-mycard";
-    setupBtn.append(createIcon("edit", 13), el("span", "", s.myCardSetupCompactBtn));
-    setupBtn.addEventListener("click", () => openMyCardDrawer());
-
-    section.append(left, setupBtn);
-    return section;
-  }
-
-  const left = el("div", "pp-mycard-strip-left");
-  const avatar = el("div", "pp-avatar pp-avatar-sm", initialsOf(headline));
-  const meta = el("div", "pp-mycard-strip-meta");
-  meta.appendChild(el("span", "pp-mycard-strip-name", headline));
-  if (secondarySummary) {
-    meta.appendChild(el("span", "pp-mycard-strip-summary mono", secondarySummary));
-  }
-  left.append(avatar, meta);
-
-  const right = el("div", "pp-mycard-strip-right");
-  for (const item of quickItems) {
-    right.appendChild(buildCopyPill(item, false));
-  }
-
-  const editBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm");
-  editBtn.type = "button";
-  editBtn.dataset.action = "edit-mycard";
-  editBtn.append(createIcon("edit", 13), el("span", "", s.myCardEdit));
-  editBtn.addEventListener("click", () => openMyCardDrawer());
-  right.appendChild(editBtn);
-
-  section.append(left, right);
-  return section;
-}
-
-function buildExpiryStrip(overview) {
-  const alerts = overview.expiry_alerts || [];
-  if (alerts.length === 0) return null;
-  const s = t();
-  const hasExpired = alerts.some((a) => a.status === "expired" || a.days_left < 0);
-  const strip = el("div", hasExpired ? "pp-expiry-strip has-expired" : "pp-expiry-strip");
-  strip.dataset.testid = "expiry-strip";
-
-  const lead = el("div", "pp-expiry-lead");
-  lead.append(createIcon("clock", 15), el("span", "", `${s.expiryHeading} (${alerts.length})`));
-
-  const chips = el("div", "pp-expiry-chips");
-  for (const alert of alerts) {
-    const chip = el("button", "pp-expiry-chip");
-    chip.type = "button";
-    const docName = alert.doc_type || alert.title;
-    const daysText =
-      alert.days_left < 0
-        ? s.expiryExpired(alert.days_left)
-        : alert.days_left === 0
-          ? s.expiryToday
-          : s.expiryDays(alert.days_left);
-    chip.append(
-      el("span", "", docName),
-      el("span", alert.days_left < 0 ? "pp-expiry-tag is-expired tabular" : "pp-expiry-tag tabular", daysText)
-    );
-    chip.addEventListener("click", () => selectRecord(alert.record_id, true));
-    chips.appendChild(chip);
-  }
-
-  strip.append(lead, chips);
-  return strip;
-}
 
 function buildProtectedBanner() {
   if (!state.protectedCopy) return null;
@@ -1212,47 +974,47 @@ function buildProtectedBanner() {
   const left = Math.max(0, Math.ceil((state.protectedCopy.expiresAt - Date.now()) / 1000));
   const pct = Math.max(0, Math.min(100, (left / state.protectedCopy.totalSeconds) * 100));
 
-  const box = el("div", "pp-protected-banner");
-  box.id = "pp-protected-countdown";
+  const box = el("div", "protected-pill");
+  box.dataset.protectedCountdown = "1";
   box.dataset.testid = "protected-countdown";
 
-  const lead = el("div", "pp-protected-lead");
-  const iconWrap = el("div", "pp-protected-icon");
-  iconWrap.appendChild(createIcon("shieldCheck", 16));
-  const textCol = el("div", "");
-  const title = el("div", "pp-protected-title tabular", s.protectedCopyTitle(left));
+  const lead = el("div", "protected-pill-left");
+  lead.appendChild(createIcon("lock", 13));
+  const title = el("span", "tabular", s.protectedCopyTitle(state.protectedCopy.label, left));
   title.dataset.pcTitle = "1";
-  const sub = el("div", "pp-protected-sub", s.protectedCopySub);
-  textCol.append(title, sub);
-  lead.append(iconWrap, textCol);
+  lead.appendChild(title);
 
-  const closeBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm pp-btn-icon-only");
-  closeBtn.type = "button";
-  closeBtn.setAttribute("aria-label", s.btnClose);
-  closeBtn.appendChild(createIcon("x", 15));
-  closeBtn.addEventListener("click", () => {
-    clearProtectedCountdown();
-    render();
-  });
-
-  const track = el("div", "pp-protected-bar-track");
-  const fill = el("div", "pp-protected-bar-fill");
+  const right = el("div", "protected-pill-right");
+  const track = el("div", "protected-bar-track");
+  const fill = el("div", "protected-bar-fill");
   fill.dataset.pcFill = "1";
   fill.style.width = `${pct}%`;
   track.appendChild(fill);
 
-  box.append(lead, closeBtn, track);
+  const clearBtn = el("button", "btn btn-xs", s.protectedCopyClear);
+  clearBtn.type = "button";
+  clearBtn.addEventListener("click", () => {
+    clearProtectedCountdown();
+    render();
+  });
+
+  right.append(track, clearBtn);
+  box.append(lead, right);
   return box;
 }
 
 function buildPendingCopyBanner() {
   if (!state.pendingCopy) return null;
   const s = t();
-  const box = el("div", "pp-pending-banner");
-  const lead = el("span", "", `${s.pendingCopyTitle} · ${state.pendingCopy.label}`);
-  const btn = el("button", "pp-btn pp-btn-strong pp-btn-sm");
+  const box = el("div", "protected-pill");
+  box.dataset.testid = "pending-copy-banner";
+
+  const lead = el("div", "protected-pill-left");
+  lead.append(createIcon("copy", 13), el("span", "", `${s.pendingCopyTitle} · ${state.pendingCopy.label}`));
+
+  const btn = el("button", "btn btn-primary btn-xs");
   btn.type = "button";
-  btn.append(createIcon("copy", 13), el("span", "", s.pendingCopyAction));
+  btn.append(createIcon("copy", 12), el("span", "", s.pendingCopyAction));
   btn.addEventListener("click", async () => {
     const payload = state.pendingCopy;
     if (!payload) return;
@@ -1265,288 +1027,597 @@ function buildPendingCopyBanner() {
     }
     render();
   });
+
   box.append(lead, btn);
   return box;
 }
 
-function buildListPane(overview) {
-  const s = t();
-  const pane = el("aside", "pp-list-pane");
+/* ============================================================
+   Render: Unified Continuous Titanium Canvas (0 -> 1 -> N)
+   ============================================================ */
 
-  // Search
-  const searchBox = el("div", "pp-search-box");
-  const searchWrap = el("div", "pp-search-wrap");
-  const searchIcon = el("span", "pp-search-icon");
+function buildCanvasHeader(overview) {
+  const s = t();
+  const header = el("header", "ti-header");
+  header.dataset.testid = "canvas-header";
+
+  const left = el("div", "ti-header-left");
+  left.appendChild(el("h1", "ti-title", s.appTitle));
+
+  const sub = el("div", "ti-sub");
+  const isPass = overview.key_mode === "passphrase";
+  const modeLabel = isPass
+    ? s.modePassphrase
+    : overview.key_mode === "host_secret"
+      ? s.modeHostSecret
+      : s.modeManualKey;
+
+  const secBtn = el("button", "ti-sub-btn");
+  secBtn.type = "button";
+  secBtn.dataset.action = "open-security";
+  if (isPass) {
+    const lockMark = el("span", "secure-lock-icon");
+    lockMark.appendChild(createIcon("lock", 12));
+    secBtn.appendChild(lockMark);
+  } else {
+    secBtn.appendChild(el("span", "secure-dot"));
+  }
+  secBtn.appendChild(el("span", "", `${s.statusPrefix} · ${modeLabel}`));
+  secBtn.addEventListener("click", () => openSecurityDrawer());
+  sub.appendChild(secBtn);
+
+  if (isPass) {
+    sub.appendChild(el("span", "ti-sub-sep", "·"));
+    const lockBtn = el("button", "ti-sub-link");
+    lockBtn.type = "button";
+    lockBtn.dataset.action = "lock-vault";
+    lockBtn.append(createIcon("lock", 12), el("span", "", s.btnLock));
+    lockBtn.addEventListener("click", () => handleLockVault());
+    sub.appendChild(lockBtn);
+  }
+
+  const subjectsCount = (overview.subjects || []).length;
+  sub.appendChild(el("span", "ti-sub-sep", "·"));
+  const subjBtn = el("button", "ti-sub-link tabular", s.btnSubjectsCount(subjectsCount));
+  subjBtn.type = "button";
+  subjBtn.dataset.action = "open-subjects";
+  subjBtn.addEventListener("click", () => openSubjectsDrawer());
+  sub.appendChild(subjBtn);
+
+  left.appendChild(sub);
+
+  const controls = el("div", "ti-controls");
+  const searchWrap = el("div", "pill-search");
+  const searchIcon = el("span", "pill-search-icon");
   searchIcon.appendChild(createIcon("search", 14));
 
   const searchInput = document.createElement("input");
   searchInput.type = "search";
   searchInput.id = "pp-search-input";
-  searchInput.className = "pp-search-input";
   searchInput.placeholder = s.searchPlaceholder;
   searchInput.value = state.search;
-  const clearBtn = el("button", "pp-search-clear");
+  searchInput.setAttribute("aria-label", s.searchPlaceholder);
+
+  const clearBtn = el("button", "pill-search-clear");
   clearBtn.type = "button";
   clearBtn.id = "pp-search-clear";
   clearBtn.hidden = !state.search;
   clearBtn.setAttribute("aria-label", s.searchClear);
-  clearBtn.appendChild(createIcon("x", 14));
+  clearBtn.appendChild(createIcon("x", 13));
   clearBtn.addEventListener("click", () => {
     state.search = "";
     searchInput.value = "";
     clearBtn.hidden = true;
-    renderRecordListOnly();
+    renderVaultSectionOnly();
     searchInput.focus();
   });
 
   searchInput.addEventListener("input", (e) => {
     state.search = e.target.value;
     clearBtn.hidden = !state.search;
-    renderRecordListOnly();
+    renderVaultSectionOnly();
   });
+
   searchWrap.append(searchIcon, searchInput, clearBtn);
-  searchBox.appendChild(searchWrap);
-  pane.appendChild(searchBox);
 
-  // Category filter pills
-  const records = overview.records || [];
-  const pinnedCount = records.filter((r) => r.pinned).length;
-  const counts = overview.counts || {};
+  const newBtn = el("button", "btn btn-primary btn-sm");
+  newBtn.type = "button";
+  newBtn.dataset.action = "new-record";
+  newBtn.append(createIcon("plus", 14), el("span", "", s.btnNew));
+  newBtn.addEventListener("click", () => openRecordDrawer(null));
 
-  const filters = [
-    { id: "all", label: s.filterAll, count: records.length },
-  ];
+  controls.append(searchWrap, newBtn);
+  header.append(left, controls);
+  return header;
+}
+
+function buildTitaniumMyCard(overview) {
+  const s = t();
+  const card = overview.my_card || {};
+  const fields = Array.isArray(card.fields) ? card.fields : [];
+  const fieldByKey = new Map(fields.map((f) => [f.key, f]));
+  const hasCardData = Boolean(card.public_summary || fields.length > 0 || card.address_id);
+
+  const displayNameField = fieldByKey.get("display_name");
+  const nameField = fieldByKey.get("name");
+  const phoneField = fieldByKey.get("phone");
+  const emailField = fieldByKey.get("email");
+
+  const headline =
+    displayNameField?.display ||
+    nameField?.display ||
+    (card.public_summary ? card.public_summary.split("·")[0].trim() : s.myCardTitle);
+
+  const section = el("section", "titanium-card");
+  section.dataset.testid = "my-card";
+
+  // Top row — STRICTLY NO AVATAR / MONOGRAM
+  const top = el("div", "ti-card-top");
+  const ident = el("div", "ti-card-ident");
+  ident.append(
+    el("h2", "ti-card-name", hasCardData ? headline : s.myCardEmptyTitle),
+    el("div", "ti-card-caption", hasCardData ? s.myCardCaption : s.myCardEmptyDesc)
+  );
+
+  const editBtn = el("button", hasCardData ? "btn btn-ghost btn-sm" : "btn btn-primary btn-sm");
+  editBtn.type = "button";
+  editBtn.dataset.action = "edit-mycard";
+  editBtn.append(createIcon("edit", 13), el("span", "", hasCardData ? s.myCardEditFull : s.myCardSetupBtn));
+  editBtn.addEventListener("click", () => openMyCardDrawer());
+
+  top.append(ident, editBtn);
+  section.appendChild(top);
+
+  if (!hasCardData) {
+    return section;
+  }
+
+  // Borderless 3-column flush quick-copy grid (Phone, Email, Default Address)
+  const grid = el("div", "ti-card-grid");
+
+  const buildSlot = ({ pillId, label, value, sensitive, tooltip, emptyText, onCopy, onEmpty }) => {
+    const isEmpty = !value;
+    const isCopied = !isEmpty && state.copiedKey === pillId;
+    const cell = el("button", isCopied ? "ti-cell is-copied" : "ti-cell");
+    cell.type = "button";
+    if (!isEmpty && pillId) cell.dataset.copyPill = pillId;
+    if (tooltip) cell.title = tooltip;
+
+    const kRow = el("span", "ti-cell-k");
+    kRow.appendChild(el("span", "ti-cell-k-label", label));
+
+    const hint = el("span", "ti-cell-hint");
+    if (isEmpty) {
+      hint.textContent = s.btnAddInline;
+    } else if (isCopied) {
+      hint.append(createIcon("check", 12), el("span", "", s.btnCopied));
+    } else {
+      hint.append(
+        createIcon(sensitive ? "lock" : "copy", 12),
+        el("span", "", sensitive ? s.btnCopySensitive : s.btnCopy)
+      );
+    }
+    kRow.appendChild(hint);
+
+    const vRow = el("span", isEmpty ? "ti-cell-v is-muted" : "ti-cell-v mono", isEmpty ? emptyText : value);
+    cell.append(kRow, vRow);
+    cell.addEventListener("click", isEmpty ? onEmpty : onCopy);
+    return cell;
+  };
+
+  // Slot 1: Phone
+  grid.appendChild(
+    buildSlot({
+      pillId: "card-phone",
+      label: phoneField?.label || s.fieldPhone,
+      value: card.contact_id && phoneField ? phoneField.display : "",
+      sensitive: Boolean(phoneField?.sensitive),
+      emptyText: s.myCardPhoneEmpty,
+      onCopy: () =>
+        phoneField.sensitive
+          ? handleSensitiveCopy({ id: card.contact_id, field: "phone" }, "card-phone", phoneField.label || s.fieldPhone)
+          : handleOrdinaryCopy("copy_field", { id: card.contact_id, field: "phone" }, "card-phone", phoneField.label || s.fieldPhone),
+      onEmpty: () => openMyCardDrawer(),
+    })
+  );
+
+  // Slot 2: Email
+  grid.appendChild(
+    buildSlot({
+      pillId: "card-email",
+      label: emailField?.label || s.fieldEmail,
+      value: card.contact_id && emailField ? emailField.display : "",
+      sensitive: Boolean(emailField?.sensitive),
+      emptyText: s.myCardEmailEmpty,
+      onCopy: () =>
+        emailField.sensitive
+          ? handleSensitiveCopy({ id: card.contact_id, field: "email" }, "card-email", emailField.label || s.fieldEmail)
+          : handleOrdinaryCopy("copy_field", { id: card.contact_id, field: "email" }, "card-email", emailField.label || s.fieldEmail),
+      onEmpty: () => openMyCardDrawer(),
+    })
+  );
+
+  // Slot 3: Default Shipping Address
+  const addrSummary = card.address_id ? (overview.records || []).find((r) => r.id === card.address_id) : null;
+  const addrCopyFields =
+    Array.isArray(card.address_copy_fields) && card.address_copy_fields.length > 0
+      ? card.address_copy_fields
+      : null;
+  const addrParams = card.address_id
+    ? addrCopyFields
+      ? { id: card.address_id, fields: addrCopyFields }
+      : { id: card.address_id, recipe: "delivery_full" }
+    : null;
+  const addrSensitive = Boolean(card.address_sensitive);
+  const addrSpecsByKey = new Map(addressTemplateFields().map((f) => [f.key, f.label]));
+  const effectiveKeys = addrCopyFields || ADDRESS_DEFAULT_COPY_FIELDS;
+  const tooltipLabels = effectiveKeys.map((k) => addrSpecsByKey.get(k) || k);
+
+  grid.appendChild(
+    buildSlot({
+      pillId: "card-address",
+      label: card.address_id ? s.myCardAddressSlotLabel(effectiveKeys.length) : s.myCardAddressBtn,
+      value: card.address_id ? addrSummary?.preview || addrSummary?.title || s.myCardAddressBtn : "",
+      sensitive: addrSensitive,
+      tooltip: card.address_id ? s.myCardAddressTooltip(tooltipLabels) : "",
+      emptyText: s.myCardAddressEmpty,
+      onCopy: () =>
+        addrSensitive
+          ? handleSensitiveCopy(addrParams, "card-address", s.myCardAddressBtn)
+          : handleOrdinaryCopy("copy_bundle", addrParams, "card-address", s.myCardAddressBtn),
+      onEmpty: () => openRecordDrawer(null, "address"),
+    })
+  );
+
+  section.appendChild(grid);
+  return section;
+}
+
+function buildVaultSection(overview) {
+  const container = el("div", "ti-vault-section");
+  container.id = "pp-vault-section";
+  populateVaultSection(container, overview);
+  return container;
+}
+
+function populateVaultSection(container, overview) {
+  container.replaceChildren();
+  const s = t();
+  const nonCard = vaultRecords(overview);
+  const allRecords = overview.records || [];
+  const visible = filteredRecords();
+  const q = state.search.trim();
+  const alerts = overview.expiry_alerts || [];
+  const alertByRecord = expiryAlertMap(overview);
+
+  // Quiet segmented category filter strip + compact amber expiry pill on right
+  const catRow = el("div", "ti-cat-row");
+  const tabs = el("div", "ti-tabs");
+  tabs.setAttribute("role", "tablist");
+
+  const filterDefs = [{ id: "all", label: s.filterAll, count: nonCard.length }];
+  const pinnedCount = allRecords.filter((r) => r.pinned).length;
   if (pinnedCount > 0) {
-    filters.push({ id: "pinned", label: s.filterPinned, count: pinnedCount });
+    filterDefs.push({ id: "pinned", label: s.filterPinned, count: pinnedCount });
   }
   for (const tpl of overview.templates || []) {
-    if ((counts[tpl.id] || 0) > 0) {
-      filters.push({ id: tpl.id, label: tpl.label, count: counts[tpl.id] });
+    const cnt = nonCard.filter((r) => r.template_id === tpl.id).length;
+    if (cnt > 0) {
+      filterDefs.push({ id: tpl.id, label: tpl.label, count: cnt });
     }
   }
 
-  const filterStrip = el("div", "pp-filter-strip");
-  filterStrip.setAttribute("role", "group");
-  for (const f of filters) {
-    const pill = el("button", "pp-filter-pill");
-    pill.type = "button";
-    pill.dataset.filter = f.id;
-    pill.setAttribute("aria-pressed", state.filter === f.id ? "true" : "false");
-    pill.append(el("span", "", f.label), el("span", "pp-filter-count tabular", f.count));
-    pill.addEventListener("click", () => {
+  for (const f of filterDefs) {
+    const active = state.filter === f.id;
+    const tab = el("button", active ? "ti-tab is-active" : "ti-tab");
+    tab.type = "button";
+    tab.dataset.filter = f.id;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-selected", active ? "true" : "false");
+    tab.append(el("span", "", f.label), el("span", "ti-tab-num tabular", f.count));
+    tab.addEventListener("click", () => {
       state.filter = f.id;
-      render();
+      populateVaultSection(container, overview);
     });
-    filterStrip.appendChild(pill);
+    tabs.appendChild(tab);
   }
-  pane.appendChild(filterStrip);
+  catRow.appendChild(tabs);
 
-  const listWrap = el("div", "pp-record-list");
-  listWrap.id = "pp-record-list";
-  populateRecordList(listWrap);
-  pane.appendChild(listWrap);
-  return pane;
-}
+  if (alerts.length > 0) {
+    const first = alerts[0];
+    const isExpired = first.days_left < 0;
+    const pill = el("button", isExpired ? "status-tag is-red ti-expiry-pill" : "status-tag is-amber ti-expiry-pill");
+    pill.type = "button";
+    pill.dataset.testid = "expiry-strip";
+    const docName = first.doc_type || first.title;
+    const extra = alerts.length > 1 ? ` +${alerts.length - 1}` : "";
+    pill.append(
+      createIcon("clock", 12),
+      el("span", "tabular", `${docName} · ${formatExpiryDays(first)}${extra}`)
+    );
+    pill.addEventListener("click", () => openInspector(first.record_id));
+    catRow.appendChild(pill);
+  }
 
-function populateRecordList(container) {
-  container.replaceChildren();
-  const s = t();
-  const items = filteredRecords();
+  container.appendChild(catRow);
 
-  if (items.length === 0) {
-    const empty = el("div", "pp-empty-state");
-    const icon = el("div", "pp-empty-icon");
-    icon.appendChild(createIcon("search", 18));
-    empty.append(icon, el("h3", "pp-empty-title", s.emptyListTitle), el("p", "pp-empty-desc", s.emptyListDesc));
+  // Records list OR Search empty OR 6 light dashed quick-start template tiles
+  if (visible.length > 0) {
+    const list = el("div", "grouped-list");
+    list.dataset.testid = "record-list";
+    const showSubject = (overview.subjects || []).length > 1;
+
+    for (const rec of visible) {
+      const row = el("div", "grouped-row");
+      row.dataset.recordId = rec.id;
+      row.setAttribute("role", "button");
+      row.tabIndex = 0;
+
+      const left = el("div", "grouped-row-left");
+      const iconChip = el("span", "icon-chip");
+      iconChip.appendChild(createIcon(templateIconName(rec.template_id), 16));
+
+      const textCol = el("div", "grouped-row-text");
+      const titleRow = el("div", "grouped-row-title");
+      titleRow.appendChild(el("span", "grouped-row-title-text", rec.title || templateLabel(rec.template_id)));
+
+      if (rec.pinned) {
+        const pinMark = el("span", "grouped-row-pin");
+        pinMark.appendChild(createIcon("pin", 12));
+        titleRow.appendChild(pinMark);
+      }
+
+      const recAlert = alertByRecord.get(rec.id);
+      if (recAlert) {
+        const tag = el("span", recAlert.days_left < 0 ? "status-tag is-red tabular" : "status-tag is-amber tabular");
+        tag.append(createIcon("clock", 11), el("span", "", s.expiryShortDays(recAlert.days_left)));
+        titleRow.appendChild(tag);
+      }
+
+      if (rec.max_level === 3) {
+        const l3Tag = el("span", "status-tag");
+        l3Tag.append(createIcon("lock", 11), el("span", "", s.rowNeedsVerify));
+        titleRow.appendChild(l3Tag);
+      }
+
+      const subParts = [];
+      if (rec.preview) subParts.push(rec.preview);
+      else subParts.push(templateLabel(rec.template_id));
+      if (showSubject) {
+        const sTitle = subjectTitle(rec.subject_id);
+        if (sTitle) subParts.push(sTitle);
+      }
+      const subRow = el("div", "grouped-row-sub mono", subParts.join(" · "));
+
+      textCol.append(titleRow, subRow);
+      left.append(iconChip, textCol);
+
+      const right = el("div", "grouped-row-right");
+      const copyKey = `row:${rec.id}`;
+      const isCopied = state.copiedKey === copyKey;
+      const quickLabel = s.rowQuickCopy[rec.template_id] || s.rowQuickCopy.default;
+      const copyBtn = el("button", isCopied ? "btn btn-soft btn-xs row-copy-hover is-copied" : "btn btn-soft btn-xs row-copy-hover");
+      copyBtn.type = "button";
+      copyBtn.dataset.action = "row-quick-copy";
+      copyBtn.append(
+        createIcon(isCopied ? "check" : rec.max_level === 3 ? "lock" : "copy", 12),
+        el("span", "", isCopied ? s.btnCopied : quickLabel)
+      );
+      copyBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        handleRowQuickCopy(rec);
+      });
+
+      const chev = el("span", "row-chevron");
+      chev.appendChild(createIcon("chevronRight", 14));
+
+      right.append(copyBtn, chev);
+      row.append(left, right);
+
+      row.addEventListener("click", () => openInspector(rec.id));
+      row.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openInspector(rec.id);
+        }
+      });
+
+      list.appendChild(row);
+    }
+
+    container.appendChild(list);
+    return;
+  }
+
+  if (q) {
+    const empty = el("div", "grouped-list");
+    empty.appendChild(el("div", "grouped-empty", s.emptySearchText(q)));
     container.appendChild(empty);
     return;
   }
 
-  const pinned = items.filter((r) => r.pinned);
-  const rest = items.filter((r) => !r.pinned);
+  if (nonCard.length === 0 && state.filter === "all") {
+    const grid = el("div", "ti-add-grid");
+    grid.dataset.testid = "quick-templates-grid";
+    for (const tplId of QUICK_START_TEMPLATES) {
+      const meta = s.quickTemplates?.[tplId] || { title: templateLabel(tplId), desc: "" };
+      const tile = el("button", "ti-add-tile");
+      tile.type = "button";
+      tile.dataset.quickTemplate = tplId;
 
-  const appendRow = (rec) => {
-    const selected = rec.id === state.selectedId;
-    const row = el("button", selected ? "pp-record-item is-selected" : "pp-record-item");
-    row.type = "button";
-    row.dataset.recordId = rec.id;
+      const head = el("div", "ti-add-tile-head");
+      const iconBox = el("span", "icon-chip sm");
+      iconBox.appendChild(createIcon(templateIconName(tplId), 15));
+      head.append(iconBox, createIcon("plus", 14));
 
-    const iconWrap = el("div", "pp-item-icon");
-    iconWrap.appendChild(createIcon(templateIconName(rec.template_id), 16));
-
-    const body = el("div", "pp-item-body");
-    const top = el("div", "pp-item-top");
-    top.appendChild(el("span", "pp-item-title", rec.title || templateLabel(rec.template_id)));
-
-    const badges = el("span", "pp-item-badges");
-    if (rec.pinned) badges.appendChild(createIcon("pin", 12));
-    if (rec.max_level === 3) {
-      const sh = el("span", "pp-shield-dot");
-      sh.appendChild(createIcon("shieldLock", 13));
-      badges.appendChild(sh);
+      tile.append(
+        head,
+        el("div", "ti-add-tile-title", meta.title),
+        el("div", "ti-add-tile-desc", meta.desc)
+      );
+      tile.addEventListener("click", () => openRecordDrawer(null, tplId));
+      grid.appendChild(tile);
     }
-    top.appendChild(badges);
+    container.appendChild(grid);
+    return;
+  }
 
-    const preview = el(
-      "span",
-      "pp-item-preview mono",
-      rec.preview || templateLabel(rec.template_id)
-    );
-    body.append(top, preview);
+  const empty = el("div", "grouped-list");
+  empty.appendChild(el("div", "grouped-empty", s.emptyFilterTitle));
+  container.appendChild(empty);
+}
 
-    row.append(iconWrap, body);
-    row.addEventListener("click", () => selectRecord(rec.id, true));
-    container.appendChild(row);
-  };
-
-  if (pinned.length > 0 && state.filter === "all" && !state.search.trim()) {
-    container.appendChild(el("div", "pp-list-group-label", `${s.sectionPinned} · ${pinned.length}`));
-    for (const rec of pinned) appendRow(rec);
-    if (rest.length > 0) {
-      container.appendChild(el("div", "pp-list-group-label", `${s.sectionAll} · ${rest.length}`));
-      for (const rec of rest) appendRow(rec);
-    }
-  } else {
-    for (const rec of items) appendRow(rec);
+function renderVaultSectionOnly() {
+  const container = document.getElementById("pp-vault-section");
+  if (container && state.overview) {
+    populateVaultSection(container, state.overview);
   }
 }
 
-function renderRecordListOnly() {
-  const listEl = document.getElementById("pp-record-list");
-  if (listEl) populateRecordList(listEl);
-}
+/* ============================================================
+   Render: Slide-Over Inspector Drawer (460px / 100% Mobile)
+   ============================================================ */
 
-function buildDetailPane() {
+function renderInspectorDrawer() {
+  if (!state.inspectorId) return null;
   const s = t();
-  const pane = el("main", "pp-detail-pane");
 
-  if (state.recordLoading && !state.record) {
-    const inner = el("div", "pp-detail-inner");
-    const b1 = el("div", "pp-skel");
-    b1.style.height = "38px";
-    const b2 = el("div", "pp-skel");
-    b2.style.height = "220px";
-    inner.append(b1, b2);
-    pane.appendChild(inner);
-    return pane;
-  }
-
-  const rec = state.record;
-  if (!rec) {
-    const inner = el("div", "pp-detail-inner");
-    const protectedBanner = buildProtectedBanner();
-    if (protectedBanner) inner.appendChild(protectedBanner);
-    const pendingBanner = buildPendingCopyBanner();
-    if (pendingBanner) inner.appendChild(pendingBanner);
-    const emptyState = el("section", "pp-empty-state");
-    const icon = el("div", "pp-empty-icon");
-    icon.appendChild(createIcon("idCard", 20));
-    emptyState.append(
-      icon,
-      el("h2", "pp-empty-title", s.selectPromptTitle),
-      el("p", "pp-empty-desc", s.selectPromptDesc)
-    );
-    inner.appendChild(emptyState);
-    pane.appendChild(inner);
-    return pane;
-  }
-
-  const revealed = state.revealedRecordId === rec.id && state.revealedFields;
-  const hasMaskedFields = (rec.fields || []).some((f) => f.level >= 2);
-
-  // Mobile sticky back bar (always pinned to top on mobile detail view)
-  const mobileBar = el("div", "pp-mobile-bar");
-  const backBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm");
-  backBtn.type = "button";
-  backBtn.dataset.action = "mobile-back";
-  backBtn.append(createIcon("chevronLeft", 17), el("span", "", s.btnBack));
-  backBtn.addEventListener("click", () => {
-    state.mobileView = "list";
-    render();
+  const backdrop = el("div", "drawer-backdrop");
+  backdrop.dataset.testid = "inspector-backdrop";
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) closeInspector();
   });
-  const mEditBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm");
-  mEditBtn.type = "button";
-  mEditBtn.append(createIcon("edit", 14), el("span", "", s.btnEdit));
-  mEditBtn.addEventListener("click", () => openRecordDrawer(rec));
-  mobileBar.append(backBtn, el("span", "pp-mobile-bar-title", rec.title || templateLabel(rec.template_id)), mEditBtn);
-  pane.appendChild(mobileBar);
 
-  // Seamless Centered Reading Column (no outer floating box shadow)
-  const inner = el("div", "pp-detail-inner");
-  inner.dataset.testid = "record-detail";
+  const panel = el("aside", "drawer-panel");
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-modal", "true");
+  panel.dataset.testid = "record-detail";
+
+  const rec = state.record && state.record.id === state.inspectorId ? state.record : null;
+  const summaryFallback = (state.overview?.records || []).find((r) => r.id === state.inspectorId);
+  const tplId = rec?.template_id || summaryFallback?.template_id || "custom";
+  const titleText = rec?.title || summaryFallback?.title || templateLabel(tplId);
+  const subjText = rec?.subject?.title || subjectTitle(summaryFallback?.subject_id || "");
+
+  // Drawer Header
+  const head = el("div", "drawer-head");
+  const headLeft = el("div", "drawer-head-left");
+  const iconBox = el("span", "icon-chip");
+  iconBox.appendChild(createIcon(templateIconName(tplId), 16));
+
+  const titleCol = el("div", "drawer-title-col");
+  titleCol.appendChild(el("h3", "drawer-title", titleText));
+  const metaParts = [templateLabel(tplId)];
+  if (subjText) metaParts.push(subjText);
+  titleCol.appendChild(el("div", "drawer-meta", metaParts.join(" · ")));
+  headLeft.append(iconBox, titleCol);
+
+  const headActs = el("div", "drawer-head-actions");
+  if (rec) {
+    const pinBtn = el("button", rec.pinned ? "btn btn-ghost btn-icon is-pinned" : "btn btn-ghost btn-icon");
+    pinBtn.type = "button";
+    pinBtn.title = rec.pinned ? s.btnUnpin : s.btnPin;
+    pinBtn.setAttribute("aria-label", rec.pinned ? s.btnUnpin : s.btnPin);
+    pinBtn.dataset.action = "toggle-pin";
+    pinBtn.appendChild(createIcon("pin", 14));
+    pinBtn.addEventListener("click", () => handleTogglePin(rec));
+
+    const editBtn = el("button", "btn btn-ghost btn-icon");
+    editBtn.type = "button";
+    editBtn.title = s.btnEdit;
+    editBtn.setAttribute("aria-label", s.btnEdit);
+    editBtn.dataset.action = "edit-record";
+    editBtn.appendChild(createIcon("edit", 14));
+    editBtn.addEventListener("click", () => openRecordDrawer(rec));
+
+    const delBtn = el("button", "btn btn-danger btn-icon");
+    delBtn.type = "button";
+    delBtn.title = s.btnDelete;
+    delBtn.setAttribute("aria-label", s.btnDelete);
+    delBtn.dataset.action = "delete-record";
+    delBtn.appendChild(createIcon("trash", 14));
+    delBtn.addEventListener("click", () => handleDeleteRecord(rec));
+
+    headActs.append(pinBtn, editBtn, delBtn);
+  }
+
+  const closeBtn = el("button", "btn btn-ghost btn-icon");
+  closeBtn.type = "button";
+  closeBtn.title = s.btnClose;
+  closeBtn.setAttribute("aria-label", s.btnClose);
+  closeBtn.dataset.action = "close-inspector";
+  closeBtn.appendChild(createIcon("x", 15));
+  closeBtn.addEventListener("click", closeInspector);
+  headActs.appendChild(closeBtn);
+
+  head.append(headLeft, headActs);
+  panel.appendChild(head);
+
+  // Drawer Body
+  const body = el("div", "drawer-body");
+
+  if (!rec) {
+    const sk1 = el("div", "skel");
+    sk1.style.height = "40px";
+    const sk2 = el("div", "skel");
+    sk2.style.height = "210px";
+    body.append(sk1, sk2);
+    panel.appendChild(body);
+    backdrop.appendChild(panel);
+    return backdrop;
+  }
 
   const protectedBanner = buildProtectedBanner();
-  if (protectedBanner) inner.appendChild(protectedBanner);
+  if (protectedBanner) body.appendChild(protectedBanner);
   const pendingBanner = buildPendingCopyBanner();
-  if (pendingBanner) inner.appendChild(pendingBanner);
+  if (pendingBanner) body.appendChild(pendingBanner);
 
-  const head = el("div", "pp-detail-head");
-  const titleWrap = el("div", "pp-detail-title-wrap");
-  const iconBox = el("div", "pp-detail-icon");
-  iconBox.appendChild(createIcon(templateIconName(rec.template_id), 18));
-  const titleCol = el("div", "");
-  titleCol.appendChild(el("h2", "pp-detail-title", rec.title || templateLabel(rec.template_id)));
+  const revealed = state.revealedRecordId === rec.id && state.revealedFields;
+  const recFields = rec.fields || [];
+  const hasMaskedFields = recFields.some((f) => f.level >= 2);
 
-  const subRow = el("div", "pp-detail-sub");
-  subRow.appendChild(el("span", "", templateLabel(rec.template_id)));
-  if (rec.subject?.title) {
-    subRow.append(el("span", "", "·"), el("span", "", rec.subject.title));
+  // Single Consolidated Privacy & Reveal Bar (Eliminates duplicate L2 protection notices)
+  const privBar = el("div", revealed ? "privacy-bar is-revealed" : "privacy-bar");
+  privBar.dataset.testid = "privacy-bar";
+
+  const privLeft = el("div", "privacy-bar-left");
+  privLeft.appendChild(createIcon(revealed ? "eye" : "shield", 14));
+  privLeft.appendChild(el("span", "", revealed ? s.revealNotice : s.privacyBarDesc(rec.max_level)));
+
+  if (!revealed) {
+    const adjustBtn = el("button", "privacy-adjust-link", s.btnAdjust);
+    adjustBtn.type = "button";
+    adjustBtn.dataset.action = "open-sensitivity";
+    adjustBtn.addEventListener("click", () => openSensitivityDrawer(rec));
+    privLeft.appendChild(adjustBtn);
   }
-  const maxBadge = el(
-    "span",
-    rec.max_level === 3
-      ? "pp-level-badge is-l3"
-      : rec.max_level === 2
-        ? "pp-level-badge is-l2"
-        : "pp-level-badge is-l1",
-    rec.max_level === 3 ? s.level3Desc : rec.max_level === 2 ? s.level2Desc : s.level1Desc
-  );
-  subRow.appendChild(maxBadge);
-  titleCol.appendChild(subRow);
-  titleWrap.append(iconBox, titleCol);
+  privBar.appendChild(privLeft);
 
-  const actions = el("div", "pp-detail-actions");
-  const pinBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm");
-  pinBtn.type = "button";
-  pinBtn.dataset.action = "toggle-pin";
-  pinBtn.append(createIcon("pin", 13), el("span", "", rec.pinned ? s.btnUnpin : s.btnPin));
-  pinBtn.addEventListener("click", () => handleTogglePin(rec));
+  if (hasMaskedFields) {
+    const revBtn = el("button", "btn btn-xs");
+    revBtn.type = "button";
+    revBtn.dataset.action = "toggle-reveal";
+    revBtn.append(
+      createIcon(revealed ? "eyeOff" : "eye", 12),
+      el("span", "", revealed ? s.btnHide : rec.max_level >= 3 ? s.btnReveal : s.btnRevealPlain)
+    );
+    revBtn.addEventListener("click", () => handleRevealToggle(rec.id));
+    privBar.appendChild(revBtn);
+  }
+  body.appendChild(privBar);
 
-  const editBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm");
-  editBtn.type = "button";
-  editBtn.dataset.action = "edit-record";
-  editBtn.append(createIcon("edit", 13), el("span", "", s.btnEdit));
-  editBtn.addEventListener("click", () => openRecordDrawer(rec));
-
-  const delBtn = el("button", "pp-btn pp-btn-danger pp-btn-sm");
-  delBtn.type = "button";
-  delBtn.dataset.action = "delete-record";
-  delBtn.append(createIcon("trash", 13), el("span", "", s.btnDelete));
-  delBtn.addEventListener("click", () => handleDeleteRecord(rec));
-
-  actions.append(pinBtn, editBtn, delBtn);
-  head.append(titleWrap, actions);
-  inner.appendChild(head);
-
-  // Quick Copy Presets (flat, no nested container box)
+  // Quick Copy Presets (only when > 1 field and presets exist)
   const presets = rec.presets || [];
-  if (presets.length > 0) {
-    const pSec = el("div", "pp-presets-section");
-    pSec.appendChild(el("div", "pp-section-eyebrow", s.presetsTitle));
-    const pRow = el("div", "pp-preset-row");
+  if (presets.length > 0 && recFields.length > 1) {
+    const presetRow = el("div", "drawer-presets");
     for (const preset of presets) {
       const key = `preset:${rec.id}:${preset.id}`;
       const copied = state.copiedKey === key;
-      const cls = copied
-        ? "pp-copy-pill is-copied"
-        : preset.sensitive
-          ? "pp-copy-pill is-sensitive"
-          : "pp-copy-pill";
-      const btn = el("button", cls);
+      const btn = el("button", copied ? "btn btn-soft btn-sm is-copied" : "btn btn-soft btn-sm");
       btn.type = "button";
       btn.dataset.presetId = preset.id;
       btn.append(
-        createIcon(copied ? "check" : preset.sensitive ? "shieldLock" : "copy", 13),
+        createIcon(copied ? "check" : preset.sensitive ? "lock" : "copy", 12),
         el("span", "", copied ? s.btnCopied : preset.label)
       );
       btn.addEventListener("click", () => {
@@ -1556,60 +1627,38 @@ function buildDetailPane() {
           handleOrdinaryCopy("copy_bundle", { id: rec.id, recipe: preset.id }, key, preset.label);
         }
       });
-      pRow.appendChild(btn);
+      presetRow.appendChild(btn);
     }
-    pSec.appendChild(pRow);
-    inner.appendChild(pSec);
+    body.appendChild(presetRow);
   }
 
-  // Reveal Control Strip
-  if (hasMaskedFields) {
-    const revBar = el("div", revealed ? "pp-reveal-bar is-active" : "pp-reveal-bar");
-    const note = el("div", "pp-reveal-note");
-    note.append(
-      createIcon(revealed ? "eye" : "shield", 14),
-      el("span", "", revealed ? s.revealNotice : s.privacyCardSub(rec.max_level))
-    );
-    const revBtn = el("button", revealed ? "pp-btn pp-btn-sm" : rec.max_level === 3 ? "pp-btn pp-btn-sensitive pp-btn-sm" : "pp-btn pp-btn-sm");
-    revBtn.type = "button";
-    revBtn.dataset.action = "toggle-reveal";
-    revBtn.append(createIcon(revealed ? "eyeOff" : "eye", 13), el("span", "", revealed ? s.btnHide : s.btnReveal));
-    revBtn.addEventListener("click", () => handleRevealToggle(rec.id));
-    revBar.append(note, revBtn);
-    inner.appendChild(revBar);
-  }
-
-  // Structured Fields Header + Multi-Select Copy Controls
-  const recFields = rec.fields || [];
+  // Borderless Property Group Fields + Multi-Select Copy Toggle
   const inSelectMode = state.selectMode && state.selectRecordId === rec.id && recFields.length > 0;
   const savedPref = savedCopyPreference(rec.template_id);
   const canPersistPref = rec.template_id !== "custom";
 
-  const fieldsSection = el("div", "pp-fields-section");
-  const fieldsHeader = el("div", "pp-fields-header");
-  const fieldsHeaderLead = el("div", "pp-fields-header-lead");
-  fieldsHeaderLead.appendChild(el("span", "pp-section-eyebrow", s.fieldsTitle));
+  const fieldsWrap = el("div", "");
+  const fieldsHead = el("div", "drawer-fields-head");
+  const fieldsLabel = el("span", "drawer-fields-label");
+  fieldsLabel.appendChild(el("span", "", s.fieldsTitle));
   if (canPersistPref && savedPref) {
-    fieldsHeaderLead.appendChild(el("span", "pp-pref-dot-tag", s.copyPrefSavedTag));
+    fieldsLabel.appendChild(el("span", "", `· ${s.copyPrefSavedTag}`));
   }
-  fieldsHeader.appendChild(fieldsHeaderLead);
+  fieldsHead.appendChild(fieldsLabel);
 
-  if (recFields.length > 0) {
-    const selectToggleBtn = el(
-      "button",
-      inSelectMode ? "pp-btn pp-btn-sm is-select-active" : "pp-btn pp-btn-sm"
-    );
-    selectToggleBtn.type = "button";
-    selectToggleBtn.dataset.action = "toggle-select-mode";
-    selectToggleBtn.setAttribute("aria-pressed", inSelectMode ? "true" : "false");
-    selectToggleBtn.append(
-      createIcon(inSelectMode ? "check" : "listChecks", 13),
+  if (recFields.length > 1) {
+    const selToggle = el("button", inSelectMode ? "btn btn-xs btn-primary" : "btn btn-xs btn-ghost");
+    selToggle.type = "button";
+    selToggle.dataset.action = "toggle-select-mode";
+    selToggle.setAttribute("aria-pressed", inSelectMode ? "true" : "false");
+    selToggle.append(
+      createIcon("listChecks", 12),
       el("span", "", inSelectMode ? s.btnSelectDone : s.btnSelectCopy)
     );
-    selectToggleBtn.addEventListener("click", () => toggleSelectMode(rec));
-    fieldsHeader.appendChild(selectToggleBtn);
+    selToggle.addEventListener("click", () => toggleSelectMode(rec));
+    fieldsHead.appendChild(selToggle);
   }
-  fieldsSection.appendChild(fieldsHeader);
+  fieldsWrap.appendChild(fieldsHead);
 
   const selectedSet = inSelectMode ? new Set(state.selectedFields) : null;
   const allFieldKeys = recFields.map((f) => f.key);
@@ -1617,6 +1666,90 @@ function buildDetailPane() {
     ? resolveOrderedSelection(allFieldKeys, selectedSet, savedPref)
     : [];
 
+  const propGroup = el("div", "op-prop-group");
+  for (const field of recFields) {
+    const plainText = revealed && typeof revealed[field.key] === "string" ? revealed[field.key] : null;
+    const displayVal = plainText !== null ? plainText : field.display;
+    const isMono = MONO_FIELD_KEYS.has(field.key);
+
+    const buildValueNode = () => {
+      if (field.key === "entries") {
+        const subList = el("div", "pp-entries-sublist");
+        for (const pair of parseEntryLines(displayVal)) {
+          const line = el("div", "pp-entry-line");
+          line.append(
+            el("span", "pp-entry-k", pair.k),
+            el("span", plainText === null && field.level >= 2 ? "pp-entry-v mono" : "pp-entry-v", pair.v)
+          );
+          subList.appendChild(line);
+        }
+        return subList;
+      }
+      return el("div", isMono ? "op-prop-val mono" : "op-prop-val", displayVal);
+    };
+
+    if (inSelectMode) {
+      const checked = selectedSet.has(field.key);
+      const row = el("button", "op-prop-row");
+      row.type = "button";
+      row.dataset.fieldKey = field.key;
+      row.setAttribute("role", "checkbox");
+      row.setAttribute("aria-checked", checked ? "true" : "false");
+
+      const left = el("div", "op-prop-select-left");
+      const checkBox = el("span", checked ? "field-check is-on" : "field-check");
+      if (checked) checkBox.appendChild(createIcon("check", 11));
+
+      const main = el("div", "op-prop-main");
+      const lbl = el("div", "op-prop-label");
+      lbl.appendChild(el("span", "", field.label));
+      if (field.level >= 3) {
+        lbl.appendChild(el("span", "status-tag op-prop-l3-tag", s.level3Short));
+      }
+      main.append(lbl, buildValueNode());
+      left.append(checkBox, main);
+      row.appendChild(left);
+      row.addEventListener("click", () => toggleSelectedField(field.key, rec));
+      propGroup.appendChild(row);
+    } else {
+      const feedbackKey = `field:${rec.id}:${field.key}`;
+      const copied = state.copiedKey === feedbackKey;
+      const row = el("button", "op-prop-row");
+      row.type = "button";
+      row.dataset.fieldKey = field.key;
+      row.dataset.copyField = field.key;
+
+      const main = el("div", "op-prop-main");
+      const lbl = el("div", "op-prop-label");
+      lbl.appendChild(el("span", "", field.label));
+      if (field.level >= 3) {
+        lbl.appendChild(el("span", "status-tag op-prop-l3-tag", s.level3Short));
+      }
+      main.append(lbl, buildValueNode());
+
+      const copyHint = el("span", copied ? "op-prop-copy is-copied" : "op-prop-copy");
+      copyHint.append(
+        createIcon(copied ? "check" : field.sensitive ? "lock" : "copy", 12),
+        el("span", "", copied ? s.btnCopied : field.sensitive ? s.btnCopySensitive : s.btnCopy)
+      );
+
+      row.append(main, copyHint);
+      row.addEventListener("click", () => {
+        if (field.sensitive) {
+          handleSensitiveCopy({ id: rec.id, field: field.key }, feedbackKey, field.label);
+        } else {
+          handleOrdinaryCopy("copy_field", { id: rec.id, field: field.key }, feedbackKey, field.label);
+        }
+      });
+      propGroup.appendChild(row);
+    }
+  }
+
+  fieldsWrap.appendChild(propGroup);
+  body.appendChild(fieldsWrap);
+  panel.appendChild(body);
+
+  // Floating Dark Multi-Select Dock (sticky at bottom of Inspector drawer)
   if (inSelectMode) {
     const fieldByKey = new Map(recFields.map((f) => [f.key, f]));
     const hasSelectedL3 = orderedSelected.some((k) => {
@@ -1624,37 +1757,52 @@ function buildDetailPane() {
       return Boolean(f && (f.sensitive || f.level === 3));
     });
 
-    const selectBar = el("div", hasSelectedL3 ? "pp-select-bar has-l3" : "pp-select-bar");
-    selectBar.dataset.testid = "select-copy-bar";
+    const dock = el("div", "multiselect-dock");
+    dock.dataset.testid = "select-copy-bar";
 
-    const infoRow = el("div", "pp-select-bar-info");
-    const countEl = el("span", "pp-select-count tabular", s.selectCount(orderedSelected.length));
+    const info = el("div", "multiselect-dock-info");
+    const countEl = el("span", "multiselect-dock-count tabular", s.selectCountOf(orderedSelected.length, recFields.length));
     countEl.dataset.testid = "select-count";
-    infoRow.appendChild(countEl);
+    info.appendChild(countEl);
 
     if (hasSelectedL3) {
-      const l3Hint = el("span", "pp-select-l3-hint");
+      const l3Hint = el("span", "multiselect-dock-l3");
       l3Hint.dataset.testid = "select-l3-hint";
-      l3Hint.append(createIcon("shieldLock", 12), el("span", "", s.selectL3Hint));
-      infoRow.appendChild(l3Hint);
+      l3Hint.append(createIcon("lock", 11), el("span", "", s.selectL3Hint));
+      info.appendChild(l3Hint);
     }
 
-    const actionsRow = el("div", "pp-select-bar-actions");
+    const acts = el("div", "multiselect-dock-actions");
+    if (canPersistPref) {
+      if (savedPref) {
+        const resetBtn = el("button", "ms-btn", s.btnResetCopyPref);
+        resetBtn.type = "button";
+        resetBtn.dataset.action = "reset-copy-pref";
+        resetBtn.disabled = state.busyAction === "save_copy_preference";
+        resetBtn.addEventListener("click", () => handleResetCopyPreference(rec.template_id, rec.id));
+        acts.appendChild(resetBtn);
+      }
+
+      const savePrefBtn = el("button", "ms-btn", s.btnSaveCopyPref);
+      savePrefBtn.type = "button";
+      savePrefBtn.dataset.action = "save-copy-pref";
+      savePrefBtn.disabled = orderedSelected.length === 0 || state.busyAction === "save_copy_preference";
+      savePrefBtn.addEventListener("click", () => handleSaveCopyPreference(rec.template_id, orderedSelected, rec.id));
+      acts.appendChild(savePrefBtn);
+    }
+
     const copySelKey = `custom-select:${rec.id}`;
     const copySelCopied = state.copiedKey === copySelKey;
-    const copySelCls = copySelCopied
-      ? "pp-btn pp-btn-sm is-copied"
-      : hasSelectedL3
-        ? "pp-btn pp-btn-sensitive pp-btn-sm"
-        : "pp-btn pp-btn-strong pp-btn-sm";
-    const copySelBtn = el("button", copySelCls);
+    const copySelBtn = el("button", "ms-btn is-solid");
     copySelBtn.type = "button";
     copySelBtn.dataset.action = "copy-selected";
     copySelBtn.disabled = orderedSelected.length === 0;
-    copySelBtn.append(
-      createIcon(copySelCopied ? "check" : hasSelectedL3 ? "shieldLock" : "copy", 13),
-      el("span", "", copySelCopied ? s.btnCopied : s.btnCopySelected)
-    );
+    if (hasSelectedL3 && !copySelCopied) {
+      copySelBtn.appendChild(createIcon("lock", 11));
+    } else if (copySelCopied) {
+      copySelBtn.appendChild(createIcon("check", 11));
+    }
+    copySelBtn.appendChild(el("span", "", copySelCopied ? s.btnCopied : s.btnCopySelected));
     copySelBtn.addEventListener("click", () => {
       if (orderedSelected.length === 0) return;
       const label = rec.title || templateLabel(rec.template_id);
@@ -1665,156 +1813,18 @@ function buildDetailPane() {
         handleOrdinaryCopy("copy_bundle", params, copySelKey, label);
       }
     });
-    actionsRow.appendChild(copySelBtn);
+    acts.appendChild(copySelBtn);
 
-    if (canPersistPref) {
-      const savePrefBtn = el("button", "pp-btn pp-btn-sm");
-      savePrefBtn.type = "button";
-      savePrefBtn.dataset.action = "save-copy-pref";
-      savePrefBtn.disabled = orderedSelected.length === 0 || state.busyAction === "save_copy_preference";
-      savePrefBtn.append(createIcon("bookmark", 13), el("span", "", s.btnSaveCopyPref));
-      savePrefBtn.addEventListener("click", () => {
-        handleSaveCopyPreference(rec.template_id, orderedSelected, rec.id);
-      });
-      actionsRow.appendChild(savePrefBtn);
-
-      if (savedPref) {
-        const resetPrefBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm");
-        resetPrefBtn.type = "button";
-        resetPrefBtn.dataset.action = "reset-copy-pref";
-        resetPrefBtn.disabled = state.busyAction === "save_copy_preference";
-        resetPrefBtn.append(createIcon("refresh", 12), el("span", "", s.btnResetCopyPref));
-        resetPrefBtn.addEventListener("click", () => {
-          handleResetCopyPreference(rec.template_id, rec.id);
-        });
-        actionsRow.appendChild(resetPrefBtn);
-      }
-    }
-
-    selectBar.append(infoRow, actionsRow);
-    fieldsSection.appendChild(selectBar);
+    dock.append(info, acts);
+    panel.appendChild(dock);
   }
 
-  // Structured Fields
-  const fieldsList = el("div", inSelectMode ? "pp-fields-list is-select-mode" : "pp-fields-list");
-  for (const field of recFields) {
-    const checked = inSelectMode && selectedSet.has(field.key);
-    const row = inSelectMode
-      ? el("button", checked ? "pp-field-row is-selectable is-checked" : "pp-field-row is-selectable")
-      : el("div", "pp-field-row");
-    row.dataset.fieldKey = field.key;
-    if (inSelectMode) {
-      row.type = "button";
-      row.setAttribute("role", "checkbox");
-      row.setAttribute("aria-checked", checked ? "true" : "false");
-      row.addEventListener("click", () => toggleSelectedField(field.key, rec));
-
-      const box = el("span", checked ? "pp-checkbox-box is-checked" : "pp-checkbox-box");
-      if (checked) box.appendChild(createIcon("check", 11));
-      row.appendChild(box);
-    }
-
-    const main = el("div", "pp-field-main");
-    const meta = el("div", "pp-field-meta");
-    meta.appendChild(el("span", "pp-field-label", field.label));
-
-    const lvCls =
-      field.level === 3
-        ? "pp-level-badge is-l3"
-        : field.level === 2
-          ? "pp-level-badge is-l2"
-          : "pp-level-badge is-l1";
-    const lvText =
-      field.level === 3 ? s.level3Short : field.level === 2 ? s.level2Short : s.level1Short;
-    const badge = el("span", lvCls);
-    if (field.level === 3) badge.appendChild(createIcon("shieldLock", 10));
-    badge.appendChild(el("span", "", lvText));
-    meta.appendChild(badge);
-    main.appendChild(meta);
-
-    const plainText = revealed && typeof revealed[field.key] === "string" ? revealed[field.key] : null;
-    const displayVal = plainText !== null ? plainText : field.display;
-    const isMasked = plainText === null && field.level >= 2;
-    const isMono = MONO_FIELD_KEYS.has(field.key);
-
-    if (field.key === "entries") {
-      const subList = el("div", "pp-entries-sublist");
-      for (const pair of parseEntryLines(displayVal)) {
-        const line = el("div", "pp-entry-line");
-        line.append(el("span", "pp-entry-k", pair.k), el("span", isMasked ? "pp-entry-v mono" : "pp-entry-v", pair.v));
-        subList.appendChild(line);
-      }
-      main.appendChild(subList);
-    } else {
-      const valCls = ["pp-field-value", isMono ? "mono" : "", isMasked ? "is-masked" : ""]
-        .filter(Boolean)
-        .join(" ");
-      main.appendChild(el("div", valCls, displayVal));
-    }
-
-    if (inSelectMode) {
-      row.appendChild(main);
-    } else {
-      const rowActions = el("div", "pp-field-actions");
-      const feedbackKey = `field:${rec.id}:${field.key}`;
-      const copied = state.copiedKey === feedbackKey;
-      const copyBtn = el(
-        "button",
-        copied
-          ? "pp-btn pp-btn-sm is-copied"
-          : field.sensitive
-            ? "pp-btn pp-btn-sensitive pp-btn-sm"
-            : "pp-btn pp-btn-sm"
-      );
-      copyBtn.type = "button";
-      copyBtn.dataset.copyField = field.key;
-      copyBtn.append(
-        createIcon(copied ? "check" : field.sensitive ? "shieldLock" : "copy", 13),
-        el("span", "", copied ? s.btnCopied : field.sensitive ? s.btnCopySensitive : s.btnCopy)
-      );
-      copyBtn.addEventListener("click", () => {
-        if (field.sensitive) {
-          handleSensitiveCopy({ id: rec.id, field: field.key }, feedbackKey, field.label);
-        } else {
-          handleOrdinaryCopy("copy_field", { id: rec.id, field: field.key }, feedbackKey, field.label);
-        }
-      });
-      rowActions.appendChild(copyBtn);
-      row.append(main, rowActions);
-    }
-
-    fieldsList.appendChild(row);
-  }
-  fieldsSection.appendChild(fieldsList);
-  inner.appendChild(fieldsSection);
-
-  // Privacy & Sensitivity Entry Row (flat, no stacked card box)
-  const privRow = el("section", "pp-privacy-row");
-  const privLead = el("div", "pp-privacy-lead");
-  const privIcon = el("div", "pp-privacy-icon");
-  privIcon.appendChild(createIcon("sliders", 15));
-  const privText = el("div", "");
-  privText.append(
-    el("div", "pp-privacy-title", s.privacyCardTitle),
-    el("div", "pp-privacy-desc", s.privacyCardSub(rec.max_level))
-  );
-  privLead.append(privIcon, privText);
-
-  const sensBtn = el("button", "pp-btn pp-btn-sm");
-  sensBtn.type = "button";
-  sensBtn.dataset.action = "open-sensitivity";
-  sensBtn.append(createIcon("shield", 13), el("span", "", s.btnSensitivity));
-  sensBtn.addEventListener("click", () => openSensitivityDrawer(rec));
-
-  privRow.append(privLead, sensBtn);
-  inner.appendChild(privRow);
-
-  pane.appendChild(inner);
-  return pane;
+  backdrop.appendChild(panel);
+  return backdrop;
 }
 
 /* ============================================================
-   Drawers: My Card, Record Create/Edit, Sensitivity, Subjects, Security
+   Modal Sheets: My Card, Record Create/Edit, Sensitivity, Subjects, Security
    ============================================================ */
 
 function closeDrawer() {
@@ -1822,41 +1832,40 @@ function closeDrawer() {
   renderSheet();
 }
 
-function buildSheetShell(titleText, bodyNode, footerButtons = []) {
+function buildModalShell(titleText, bodyNode, footerButtons = []) {
   const s = t();
-  const backdrop = el("div", "pp-backdrop");
+  const backdrop = el("div", "modal-backdrop");
   backdrop.addEventListener("click", (e) => {
     if (e.target === backdrop) closeDrawer();
   });
 
-  const sheet = el("div", "pp-sheet");
-  sheet.setAttribute("role", "dialog");
-  sheet.setAttribute("aria-modal", "true");
+  const modal = el("div", "modal-box");
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
 
-  const head = el("div", "pp-sheet-head");
-  head.appendChild(el("h2", "pp-sheet-title", titleText));
-  const closeBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm pp-btn-icon-only");
+  const head = el("div", "modal-head");
+  head.appendChild(el("h2", "modal-title", titleText));
+  const closeBtn = el("button", "btn btn-ghost btn-icon");
   closeBtn.type = "button";
   closeBtn.setAttribute("aria-label", s.btnClose);
-  closeBtn.appendChild(createIcon("x", 16));
+  closeBtn.appendChild(createIcon("x", 15));
   closeBtn.addEventListener("click", closeDrawer);
   head.appendChild(closeBtn);
 
-  const body = el("div", "pp-sheet-body");
+  const body = el("div", "modal-body");
   body.appendChild(bodyNode);
 
-  sheet.append(head, body);
-
+  modal.append(head, body);
   if (footerButtons.length > 0) {
-    const foot = el("div", "pp-sheet-foot");
+    const foot = el("div", "modal-foot");
     for (const btn of footerButtons) foot.appendChild(btn);
-    sheet.appendChild(foot);
+    modal.appendChild(foot);
   }
-  backdrop.appendChild(sheet);
+  backdrop.appendChild(modal);
   return backdrop;
 }
 
-/* --- 1. Edit My Card Drawer --- */
+/* --- 1. Edit My Card Modal --- */
 function openMyCardDrawer() {
   const fields = state.overview?.my_card?.fields || [];
   const byKey = new Map(fields.map((f) => [f.key, f]));
@@ -1874,7 +1883,6 @@ function openMyCardDrawer() {
     saving: false,
     error: "",
     touched: {},
-    cleared: {},
     values: {
       name: initVal("name"),
       gender: initVal("gender"),
@@ -1900,15 +1908,15 @@ function renderMyCardDrawer() {
   const d = state.drawer;
   const body = document.createDocumentFragment();
 
-  if (d.error) body.appendChild(el("div", "pp-error-box", d.error));
-  body.appendChild(el("div", "pp-hint-box", s.drawerMyCardHint));
+  if (d.error) body.appendChild(el("div", "form-error-box", d.error));
+  body.appendChild(el("div", "form-hint-box", s.drawerMyCardHint));
 
-  const grid = el("div", "pp-field-grid");
+  const grid = el("div", "form-grid-2");
   const addTextField = (key, label, full = false) => {
-    const grp = el("div", full ? "pp-input-group is-full" : "pp-input-group");
-    grp.appendChild(el("label", "pp-label", label));
+    const grp = el("div", full ? "form-field is-full" : "form-field");
+    grp.appendChild(el("label", "form-label", label));
     const inp = document.createElement("input");
-    inp.className = key === "phone" ? "pp-input mono" : "pp-input";
+    inp.className = key === "phone" || key === "email" ? "form-input mono" : "form-input";
     inp.dataset.mycardField = key;
     inp.value = d.values[key] || "";
     inp.placeholder = d.placeholders[key] || "";
@@ -1922,11 +1930,10 @@ function renderMyCardDrawer() {
 
   addTextField("name", s.fieldName);
 
-  // Gender select
-  const gGrp = el("div", "pp-input-group");
-  gGrp.appendChild(el("label", "pp-label", s.fieldGender));
+  const gGrp = el("div", "form-field");
+  gGrp.appendChild(el("label", "form-label", s.fieldGender));
   const gSel = document.createElement("select");
-  gSel.className = "pp-select";
+  gSel.className = "form-select";
   gSel.dataset.mycardField = "gender";
   for (const [val, lbl] of [
     ["", s.genderUnset],
@@ -1952,7 +1959,7 @@ function renderMyCardDrawer() {
 
   body.appendChild(grid);
 
-  // Default Shipping Address Quick-Copy Field Picker
+  // Default Shipping Address Quick-Copy Field Picker (8 fields)
   const addrSpecs = addressTemplateFields();
   const allAddrKeys = addrSpecs.map((f) => f.key);
   const selectedAddrSet = new Set(d.addrPrefSelected);
@@ -1961,14 +1968,14 @@ function renderMyCardDrawer() {
     : resolveOrderedSelection(allAddrKeys, selectedAddrSet, d.addrPrefInitial);
   const isDefaultAddrSelection = arraysEqual(orderedAddrSelection, ADDRESS_DEFAULT_COPY_FIELDS);
 
-  const prefSection = el("div", "pp-pref-section");
+  const prefSection = el("div", "pref-section");
   prefSection.dataset.testid = "mycard-addr-pref";
 
-  const prefHead = el("div", "pp-pref-head");
-  prefHead.appendChild(el("span", "pp-label", s.myCardAddrPrefTitle));
+  const prefHead = el("div", "pref-head");
+  prefHead.appendChild(el("span", "form-label", s.myCardAddrPrefTitle));
 
   if ((d.addrPrefInitial !== null && !d.addrPrefResetToDefault) || !isDefaultAddrSelection) {
-    const resetLink = el("button", "pp-link-btn", s.btnResetCopyPref);
+    const resetLink = el("button", "form-link-btn", s.btnResetCopyPref);
     resetLink.type = "button";
     resetLink.dataset.action = "mycard-reset-addr-pref";
     resetLink.addEventListener("click", () => {
@@ -1980,22 +1987,21 @@ function renderMyCardDrawer() {
     prefHead.appendChild(resetLink);
   }
   prefSection.appendChild(prefHead);
-  prefSection.appendChild(el("p", "pp-pref-desc tabular", s.myCardAddrPrefDesc(orderedAddrSelection.length)));
+  prefSection.appendChild(el("p", "form-sub-desc tabular", s.myCardAddrPrefDesc(orderedAddrSelection.length)));
 
-  const chipGroup = el("div", "pp-chip-group");
+  const chipGroup = el("div", "chip-picker");
   chipGroup.setAttribute("role", "group");
   chipGroup.setAttribute("aria-label", s.myCardAddrPrefTitle);
 
   for (const spec of addrSpecs) {
     const active = selectedAddrSet.has(spec.key);
-    const chip = el("button", active ? "pp-field-chip is-selected" : "pp-field-chip");
+    const chip = el("button", active ? "pick-chip is-active" : "pick-chip");
     chip.type = "button";
     chip.dataset.addrChip = spec.key;
     chip.setAttribute("role", "checkbox");
     chip.setAttribute("aria-checked", active ? "true" : "false");
-    const mark = el("span", "pp-chip-mark");
-    if (active) mark.appendChild(createIcon("check", 11));
-    chip.append(mark, el("span", "", spec.label));
+    if (active) chip.appendChild(createIcon("check", 11));
+    chip.appendChild(el("span", "", spec.label));
     chip.addEventListener("click", () => {
       const next = new Set(d.addrPrefSelected);
       if (next.has(spec.key)) {
@@ -2013,11 +2019,11 @@ function renderMyCardDrawer() {
   prefSection.appendChild(chipGroup);
   body.appendChild(prefSection);
 
-  const cancelBtn = el("button", "pp-btn", s.btnCancel);
+  const cancelBtn = el("button", "btn btn-sm", s.btnCancel);
   cancelBtn.type = "button";
   cancelBtn.addEventListener("click", closeDrawer);
 
-  const saveBtn = el("button", "pp-btn pp-btn-primary", d.saving ? s.btnSaving : s.btnSave);
+  const saveBtn = el("button", "btn btn-primary btn-sm", d.saving ? s.btnSaving : s.btnSave);
   saveBtn.type = "button";
   saveBtn.dataset.action = "save-mycard";
   saveBtn.disabled = d.saving;
@@ -2090,21 +2096,21 @@ function renderMyCardDrawer() {
       }
       closeDrawer();
       showToast(lastToast || s.btnSave);
-      await loadOverview(state.selectedId);
+      await loadOverview(state.inspectorId);
     } catch (err) {
       d.saving = false;
       d.error = mapActionError(err);
       if (err?.code === "conflict" || err?.code === "locked") {
-        await loadOverview(state.selectedId);
+        await loadOverview(state.inspectorId);
       }
       renderSheet();
     }
   });
 
-  return buildSheetShell(s.drawerMyCardTitle, body, [cancelBtn, saveBtn]);
+  return buildModalShell(s.drawerMyCardTitle, body, [cancelBtn, saveBtn]);
 }
 
-/* --- 2. Create / Edit Record Drawer --- */
+/* --- 2. Create / Edit Record Modal --- */
 function openRecordDrawer(rec, initialTemplateId = "") {
   const templates = state.overview?.templates || [];
   const subjects = state.overview?.subjects || [];
@@ -2163,16 +2169,15 @@ function renderRecordDrawer() {
   const currentTpl = templates.find((item) => item.id === d.templateId) || templates[0];
   const body = document.createDocumentFragment();
 
-  if (d.error) body.appendChild(el("div", "pp-error-box", d.error));
-  if (d.isEdit) body.appendChild(el("div", "pp-hint-box", s.formEditMaskedHint));
+  if (d.error) body.appendChild(el("div", "form-error-box", d.error));
+  if (d.isEdit) body.appendChild(el("div", "form-hint-box", s.formEditMaskedHint));
 
-  const metaGrid = el("div", "pp-field-grid");
+  const metaGrid = el("div", "form-grid-2");
 
-  // Template selector (only editable when creating)
-  const tplGrp = el("div", "pp-input-group");
-  tplGrp.appendChild(el("label", "pp-label", s.formTemplate));
+  const tplGrp = el("div", "form-field");
+  tplGrp.appendChild(el("label", "form-label", s.formTemplate));
   const tplSel = document.createElement("select");
-  tplSel.className = "pp-select";
+  tplSel.className = "form-select";
   tplSel.dataset.recordField = "template_id";
   tplSel.disabled = d.isEdit;
   for (const tpl of templates) {
@@ -2192,11 +2197,10 @@ function renderRecordDrawer() {
   tplGrp.appendChild(tplSel);
   metaGrid.appendChild(tplGrp);
 
-  // Subject selector
-  const subjGrp = el("div", "pp-input-group");
-  subjGrp.appendChild(el("label", "pp-label", s.formSubject));
+  const subjGrp = el("div", "form-field");
+  subjGrp.appendChild(el("label", "form-label", s.formSubject));
   const subjSel = document.createElement("select");
-  subjSel.className = "pp-select";
+  subjSel.className = "form-select";
   subjSel.dataset.recordField = "subject_id";
   for (const subj of subjects) {
     const opt = document.createElement("option");
@@ -2211,11 +2215,10 @@ function renderRecordDrawer() {
   subjGrp.appendChild(subjSel);
   metaGrid.appendChild(subjGrp);
 
-  // Optional title
-  const titleGrp = el("div", "pp-input-group is-full");
-  titleGrp.appendChild(el("label", "pp-label", s.formTitle));
+  const titleGrp = el("div", "form-field is-full");
+  titleGrp.appendChild(el("label", "form-label", s.formTitle));
   const titleInp = document.createElement("input");
-  titleInp.className = "pp-input";
+  titleInp.className = "form-input";
   titleInp.dataset.recordField = "title";
   titleInp.value = d.title;
   titleInp.placeholder = s.formTitlePlaceholder;
@@ -2227,8 +2230,7 @@ function renderRecordDrawer() {
   metaGrid.appendChild(titleGrp);
   body.appendChild(metaGrid);
 
-  // Pin toggle
-  const pinRow = el("label", "pp-check-row");
+  const pinRow = el("label", "form-check-row");
   const pinBox = document.createElement("input");
   pinBox.type = "checkbox";
   pinBox.checked = d.pinned;
@@ -2238,10 +2240,8 @@ function renderRecordDrawer() {
   pinRow.append(pinBox, el("span", "", s.formPinned));
   body.appendChild(pinRow);
 
-  // Template Fields
-  const fieldGrid = el("div", "pp-field-grid");
+  const fieldGrid = el("div", "form-grid-2");
   const specs = (currentTpl?.fields || []).filter((spec) => {
-    // Hide legacy label_1..3 / value_1..3 on new custom records; keep if editing existing ones
     if (d.templateId === "custom" && /^(label|value)_[1-3]$/.test(spec.key)) {
       return Boolean(d.existingKeys[spec.key]);
     }
@@ -2250,27 +2250,19 @@ function renderRecordDrawer() {
 
   for (const spec of specs) {
     const isFull = MULTILINE_FIELD_KEYS.has(spec.key) || spec.key === "title" || spec.key === "display_name";
-    const grp = el("div", isFull ? "pp-input-group is-full" : "pp-input-group");
-    const head = el("div", "pp-input-head");
+    const grp = el("div", isFull ? "form-field is-full" : "form-field");
+    const head = el("div", "form-field-head");
 
-    const labelRow = el("div", "pp-field-meta");
-    labelRow.appendChild(el("label", "pp-label", spec.label));
-    const defCls =
-      spec.default_level === 3
-        ? "pp-level-badge is-l3"
-        : spec.default_level === 2
-          ? "pp-level-badge is-l2"
-          : "pp-level-badge is-l1";
-    labelRow.appendChild(el("span", defCls, `L${spec.default_level}`));
+    const labelRow = el("div", "form-label-row");
+    labelRow.appendChild(el("label", "form-label", spec.label));
+    if (spec.default_level >= 3) {
+      labelRow.appendChild(el("span", "status-tag op-prop-l3-tag", `L${spec.default_level}`));
+    }
     head.appendChild(labelRow);
 
     if (d.isEdit && d.existingKeys[spec.key]) {
-      const clearBtn = el("button", "pp-btn pp-btn-quiet pp-btn-sm", d.cleared[spec.key] ? s.formUndoClear : s.formClearField);
+      const clearBtn = el("button", "form-link-btn", d.cleared[spec.key] ? s.formUndoClear : s.formClearField);
       clearBtn.type = "button";
-      clearBtn.style.height = "24px";
-      clearBtn.style.minHeight = "24px";
-      clearBtn.style.padding = "0 6px";
-      clearBtn.style.fontSize = "11.5px";
       clearBtn.addEventListener("click", () => {
         d.cleared[spec.key] = !d.cleared[spec.key];
         if (d.cleared[spec.key]) {
@@ -2285,7 +2277,7 @@ function renderRecordDrawer() {
 
     if (spec.key === "gender") {
       const sel = document.createElement("select");
-      sel.className = "pp-select";
+      sel.className = "form-select";
       sel.dataset.fieldInput = spec.key;
       for (const [val, lbl] of [
         ["", s.genderUnset],
@@ -2306,7 +2298,7 @@ function renderRecordDrawer() {
       grp.appendChild(sel);
     } else if (MULTILINE_FIELD_KEYS.has(spec.key)) {
       const ta = document.createElement("textarea");
-      ta.className = spec.key === "entries" ? "pp-textarea mono" : "pp-textarea";
+      ta.className = spec.key === "entries" ? "form-textarea mono" : "form-textarea";
       ta.dataset.fieldInput = spec.key;
       ta.disabled = Boolean(d.cleared[spec.key]);
       ta.value = d.values[spec.key] || "";
@@ -2321,11 +2313,11 @@ function renderRecordDrawer() {
       });
       grp.appendChild(ta);
       if (spec.key === "entries") {
-        grp.appendChild(el("div", "pp-privacy-desc", s.formEntriesHint));
+        grp.appendChild(el("p", "form-sub-desc", s.formEntriesHint));
       }
     } else {
       const inp = document.createElement("input");
-      inp.className = MONO_FIELD_KEYS.has(spec.key) ? "pp-input mono" : "pp-input";
+      inp.className = MONO_FIELD_KEYS.has(spec.key) ? "form-input mono" : "form-input";
       inp.dataset.fieldInput = spec.key;
       inp.disabled = Boolean(d.cleared[spec.key]);
       inp.value = d.values[spec.key] || "";
@@ -2342,11 +2334,11 @@ function renderRecordDrawer() {
   }
   body.appendChild(fieldGrid);
 
-  const cancelBtn = el("button", "pp-btn", s.btnCancel);
+  const cancelBtn = el("button", "btn btn-sm", s.btnCancel);
   cancelBtn.type = "button";
   cancelBtn.addEventListener("click", closeDrawer);
 
-  const saveBtn = el("button", "pp-btn pp-btn-primary", d.saving ? s.btnSaving : s.btnSave);
+  const saveBtn = el("button", "btn btn-primary btn-sm", d.saving ? s.btnSaving : s.btnSave);
   saveBtn.type = "button";
   saveBtn.dataset.action = "save-record";
   saveBtn.disabled = d.saving;
@@ -2403,28 +2395,29 @@ function renderRecordDrawer() {
     try {
       const res = await invokeAction("save_record", payload);
       const savedId = res?.data?.id || d.recordId;
+      const keepInspector = d.isEdit && state.inspectorId === savedId ? savedId : "";
       closeDrawer();
       showToast(res.toast || s.btnSave);
-      await loadOverview(savedId);
+      await loadOverview(keepInspector);
     } catch (err) {
       d.saving = false;
       d.error = mapActionError(err);
       if (err?.code === "conflict" || err?.code === "locked") {
-        await loadOverview(d.recordId);
+        await loadOverview(state.inspectorId);
       }
       renderSheet();
     }
   });
 
-  return buildSheetShell(d.isEdit ? s.drawerEditRecord : s.drawerNewRecord, body, [cancelBtn, saveBtn]);
+  return buildModalShell(d.isEdit ? s.drawerEditRecord : s.drawerNewRecord, body, [cancelBtn, saveBtn]);
 }
 
-/* --- 3. Sensitivity Control Drawer --- */
+/* --- 3. Sensitivity Control Modal --- */
 function openSensitivityDrawer(rec) {
   state.drawer = {
     kind: "sensitivity",
     recordId: rec.id,
-    pendingConfirm: null, // { field, level, label }
+    pendingConfirm: null,
     error: "",
     busy: false,
   };
@@ -2474,23 +2467,23 @@ function renderSensitivityDrawer() {
   if (!rec) return null;
 
   const body = document.createDocumentFragment();
-  body.appendChild(el("div", "pp-hint-box", s.drawerSensitivitySub));
-  if (d.error) body.appendChild(el("div", "pp-error-box", d.error));
+  body.appendChild(el("div", "form-hint-box", s.drawerSensitivitySub));
+  if (d.error) body.appendChild(el("div", "form-error-box", d.error));
 
   if (d.pendingConfirm) {
-    const panel = el("div", "pp-confirm-panel");
+    const panel = el("div", "confirm-panel");
     panel.append(
-      el("div", "pp-confirm-panel-title", s.sensConfirmTitle),
-      el("div", "pp-confirm-panel-body", s.sensConfirmBody)
+      el("div", "confirm-panel-title", s.sensConfirmTitle),
+      el("div", "confirm-panel-body", s.sensConfirmBody)
     );
-    const acts = el("div", "pp-confirm-panel-actions");
-    const cCancel = el("button", "pp-btn pp-btn-sm", s.btnCancel);
+    const acts = el("div", "confirm-panel-actions");
+    const cCancel = el("button", "btn btn-xs", s.btnCancel);
     cCancel.type = "button";
     cCancel.addEventListener("click", () => {
       d.pendingConfirm = null;
       renderSheet();
     });
-    const cOk = el("button", "pp-btn pp-btn-primary pp-btn-sm", s.sensConfirmBtn);
+    const cOk = el("button", "btn btn-primary btn-xs", s.sensConfirmBtn);
     cOk.type = "button";
     cOk.dataset.action = "confirm-l1";
     cOk.addEventListener("click", () => {
@@ -2509,11 +2502,11 @@ function renderSensitivityDrawer() {
   ];
 
   const makeRow = (label, currentVal, fieldKey, currentEffective) => {
-    const row = el("div", "pp-drawer-row");
-    row.appendChild(el("span", "pp-label", label));
-    const pills = el("div", "pp-sens-pills");
+    const row = el("div", "drawer-list-row");
+    row.appendChild(el("span", "form-label", label));
+    const pills = el("div", "sens-pills");
     for (const ch of levelChoices) {
-      const btn = el("button", ch.l3 ? "pp-sens-pill is-l3" : "pp-sens-pill", ch.label);
+      const btn = el("button", ch.l3 ? "sens-pill is-l3" : "sens-pill", ch.label);
       btn.type = "button";
       btn.disabled = d.busy;
       btn.setAttribute("aria-pressed", currentVal === ch.val ? "true" : "false");
@@ -2531,25 +2524,25 @@ function renderSensitivityDrawer() {
     return row;
   };
 
-  const recList = el("div", "pp-drawer-list");
-  recList.appendChild(makeRow(s.sensRecordRow, rec.level || 0, "", rec.max_level));
-  body.appendChild(recList);
+  const recGroup = el("div", "op-prop-group");
+  recGroup.appendChild(makeRow(s.sensRecordRow, rec.level || 0, "", rec.max_level));
+  body.appendChild(recGroup);
 
-  body.appendChild(el("div", "pp-section-eyebrow", s.sensFieldsHeading));
-  const fieldList = el("div", "pp-drawer-list");
+  body.appendChild(el("div", "form-section-eyebrow", s.sensFieldsHeading));
+  const fieldGroup = el("div", "op-prop-group");
   for (const f of rec.fields || []) {
-    fieldList.appendChild(makeRow(f.label, f.level, f.key, f.level));
+    fieldGroup.appendChild(makeRow(f.label, f.level, f.key, f.level));
   }
-  body.appendChild(fieldList);
+  body.appendChild(fieldGroup);
 
-  const closeBtn = el("button", "pp-btn", s.btnClose);
+  const closeBtn = el("button", "btn btn-primary btn-sm", s.btnClose);
   closeBtn.type = "button";
   closeBtn.addEventListener("click", closeDrawer);
 
-  return buildSheetShell(s.drawerSensitivityTitle, body, [closeBtn]);
+  return buildModalShell(s.drawerSensitivityTitle, body, [closeBtn]);
 }
 
-/* --- 4. Subjects Drawer --- */
+/* --- 4. Subjects Modal --- */
 function openSubjectsDrawer() {
   state.drawer = {
     kind: "subjects",
@@ -2568,20 +2561,20 @@ function renderSubjectsDrawer() {
   const subjects = state.overview?.subjects || [];
   const body = document.createDocumentFragment();
 
-  body.appendChild(el("div", "pp-hint-box", s.drawerSubjectsSub));
-  if (d.error) body.appendChild(el("div", "pp-error-box", d.error));
+  body.appendChild(el("div", "form-hint-box", s.drawerSubjectsSub));
+  if (d.error) body.appendChild(el("div", "form-error-box", d.error));
 
-  const list = el("div", "pp-drawer-list");
+  const list = el("div", "op-prop-group");
   for (const subj of subjects) {
-    const row = el("div", "pp-drawer-row");
-    const left = el("div", "pp-field-meta");
+    const row = el("div", "drawer-list-row");
+    const left = el("div", "drawer-list-row-left");
     left.append(
       createIcon(subj.kind === "organization" ? "building" : "user", 15),
       el("span", "", subj.title),
-      el("span", "pp-level-badge is-l2", subj.kind === "organization" ? s.subjectKindOrg : s.subjectKindPerson)
+      el("span", "status-tag", subj.kind === "organization" ? s.subjectKindOrg : s.subjectKindPerson)
     );
-    const right = el("div", "pp-field-actions");
-    const editBtn = el("button", "pp-btn pp-btn-sm", s.btnEdit);
+    const right = el("div", "drawer-list-row-right");
+    const editBtn = el("button", "btn btn-ghost btn-xs", s.btnEdit);
     editBtn.type = "button";
     editBtn.addEventListener("click", () => {
       d.editId = subj.id;
@@ -2590,7 +2583,7 @@ function renderSubjectsDrawer() {
       d.error = "";
       renderSheet();
     });
-    const delBtn = el("button", "pp-btn pp-btn-danger pp-btn-sm", s.btnDelete);
+    const delBtn = el("button", "btn btn-danger btn-xs", s.btnDelete);
     delBtn.type = "button";
     delBtn.addEventListener("click", async () => {
       d.saving = true;
@@ -2603,7 +2596,7 @@ function renderSubjectsDrawer() {
         });
         d.saving = false;
         showToast(res.toast || s.btnDelete);
-        await loadOverview(state.selectedId);
+        await loadOverview(state.inspectorId);
         renderSheet();
       } catch (err) {
         d.saving = false;
@@ -2617,14 +2610,13 @@ function renderSubjectsDrawer() {
   }
   body.appendChild(list);
 
-  // Add / Edit Subject Box
-  body.appendChild(el("div", "pp-section-eyebrow", d.editId ? s.subjectEditTitle : s.subjectAddTitle));
-  const formGrid = el("div", "pp-field-grid");
+  body.appendChild(el("div", "form-section-eyebrow", d.editId ? s.subjectEditTitle : s.subjectAddTitle));
+  const formGrid = el("div", "form-grid-2");
 
-  const kindGrp = el("div", "pp-input-group");
-  kindGrp.appendChild(el("label", "pp-label", s.formTemplate));
+  const kindGrp = el("div", "form-field");
+  kindGrp.appendChild(el("label", "form-label", s.formTemplate));
   const kindSel = document.createElement("select");
-  kindSel.className = "pp-select";
+  kindSel.className = "form-select";
   for (const [val, lbl] of [
     ["person", s.subjectKindPerson],
     ["organization", s.subjectKindOrg],
@@ -2640,10 +2632,10 @@ function renderSubjectsDrawer() {
   });
   kindGrp.appendChild(kindSel);
 
-  const nameGrp = el("div", "pp-input-group");
-  nameGrp.appendChild(el("label", "pp-label", s.subjectTitleLabel));
+  const nameGrp = el("div", "form-field");
+  nameGrp.appendChild(el("label", "form-label", s.subjectTitleLabel));
   const nameInp = document.createElement("input");
-  nameInp.className = "pp-input";
+  nameInp.className = "form-input";
   nameInp.value = d.title;
   nameInp.placeholder = s.subjectTitlePlaceholder;
   nameInp.addEventListener("input", (e) => {
@@ -2653,7 +2645,7 @@ function renderSubjectsDrawer() {
   formGrid.append(kindGrp, nameGrp);
   body.appendChild(formGrid);
 
-  const saveSubjBtn = el("button", "pp-btn pp-btn-primary", d.saving ? s.btnSaving : d.editId ? s.btnSave : s.subjectAddBtn);
+  const saveSubjBtn = el("button", "btn btn-primary btn-sm", d.saving ? s.btnSaving : d.editId ? s.btnSave : s.subjectAddBtn);
   saveSubjBtn.type = "button";
   saveSubjBtn.disabled = d.saving;
   saveSubjBtn.addEventListener("click", async () => {
@@ -2678,7 +2670,7 @@ function renderSubjectsDrawer() {
       d.editId = "";
       d.title = "";
       showToast(res.toast || s.btnSave);
-      await loadOverview(state.selectedId);
+      await loadOverview(state.inspectorId);
       renderSheet();
     } catch (err) {
       d.saving = false;
@@ -2687,14 +2679,14 @@ function renderSubjectsDrawer() {
     }
   });
 
-  const closeBtn = el("button", "pp-btn", s.btnClose);
+  const closeBtn = el("button", "btn btn-sm", s.btnClose);
   closeBtn.type = "button";
   closeBtn.addEventListener("click", closeDrawer);
 
-  return buildSheetShell(s.drawerSubjectsTitle, body, [closeBtn, saveSubjBtn]);
+  return buildModalShell(s.drawerSubjectsTitle, body, [closeBtn, saveSubjBtn]);
 }
 
-/* --- 5. Security & Passphrase Drawer --- */
+/* --- 5. Security & Passphrase Modal --- */
 function openSecurityDrawer() {
   const isPass = state.overview?.key_mode === "passphrase";
   state.drawer = {
@@ -2722,25 +2714,25 @@ function renderSecurityDrawer() {
       ? s.modeHostSecret
       : s.modeManualKey;
 
-  const statusRow = el("div", "pp-drawer-list");
-  const r = el("div", "pp-drawer-row");
-  r.append(el("span", "pp-label", s.securityCurrentMode), el("span", "pp-mode-pill", modeLabel));
-  statusRow.appendChild(r);
-  body.appendChild(statusRow);
+  const statusGroup = el("div", "op-prop-group");
+  const r = el("div", "drawer-list-row");
+  r.append(el("span", "form-label", s.securityCurrentMode), el("span", "status-tag", modeLabel));
+  statusGroup.appendChild(r);
+  body.appendChild(statusGroup);
 
   if (isPass) {
-    const lockNowBtn = el("button", "pp-btn");
+    const lockNowBtn = el("button", "btn btn-sm");
     lockNowBtn.type = "button";
-    lockNowBtn.append(createIcon("lock", 15), el("span", "", s.securityLockNowBtn));
+    lockNowBtn.append(createIcon("lock", 14), el("span", "", s.securityLockNowBtn));
     lockNowBtn.addEventListener("click", () => handleLockVault());
     body.appendChild(lockNowBtn);
 
-    const tabs = el("div", "pp-seg-tabs");
+    const tabs = el("div", "seg-tabs");
     for (const [op, label] of [
       ["change_passphrase", s.securityChangeTab],
       ["disable_passphrase", s.securityDisableTab],
     ]) {
-      const btn = el("button", "pp-seg-btn", label);
+      const btn = el("button", "seg-btn", label);
       btn.type = "button";
       btn.setAttribute("aria-pressed", d.op === op ? "true" : "false");
       btn.addEventListener("click", () => {
@@ -2752,16 +2744,16 @@ function renderSecurityDrawer() {
     }
     body.appendChild(tabs);
   } else {
-    body.appendChild(el("div", "pp-section-eyebrow", s.securityEnableTab));
+    body.appendChild(el("div", "form-section-eyebrow", s.securityEnableTab));
   }
 
-  if (d.error) body.appendChild(el("div", "pp-error-box", d.error));
+  if (d.error) body.appendChild(el("div", "form-error-box", d.error));
 
   const addSecretInput = (labelText, key) => {
-    const grp = el("div", "pp-input-group");
-    grp.appendChild(el("label", "pp-label", labelText));
+    const grp = el("div", "form-field");
+    grp.appendChild(el("label", "form-label", labelText));
     const inp = document.createElement("input");
-    inp.className = "pp-input";
+    inp.className = "form-input";
     inp.type = "password";
     inp.autocomplete = "off";
     inp.value = d[key] || "";
@@ -2780,7 +2772,7 @@ function renderSecurityDrawer() {
     addSecretInput(s.securityConfirmPass, "confirm");
   }
 
-  const checkRow = el("label", "pp-check-row");
+  const checkRow = el("label", "form-check-row");
   const cb = document.createElement("input");
   cb.type = "checkbox";
   cb.checked = d.confirmed;
@@ -2790,11 +2782,11 @@ function renderSecurityDrawer() {
   checkRow.append(cb, el("span", "", s.securityConfirmCheck));
   body.appendChild(checkRow);
 
-  const cancelBtn = el("button", "pp-btn", s.btnCancel);
+  const cancelBtn = el("button", "btn btn-sm", s.btnCancel);
   cancelBtn.type = "button";
   cancelBtn.addEventListener("click", closeDrawer);
 
-  const applyBtn = el("button", "pp-btn pp-btn-primary", d.saving ? s.btnSaving : s.securitySubmitBtn);
+  const applyBtn = el("button", "btn btn-primary btn-sm", d.saving ? s.btnSaving : s.securitySubmitBtn);
   applyBtn.type = "button";
   applyBtn.disabled = d.saving;
   applyBtn.addEventListener("click", async () => {
@@ -2829,7 +2821,7 @@ function renderSecurityDrawer() {
       const res = await invokeAction("security_action", payload);
       closeDrawer();
       showToast(res.toast || s.btnSave);
-      await loadOverview(state.selectedId);
+      await loadOverview(state.inspectorId);
     } catch (err) {
       d.saving = false;
       d.error = mapActionError(err);
@@ -2837,19 +2829,52 @@ function renderSecurityDrawer() {
     }
   });
 
-  return buildSheetShell(s.drawerSecurityTitle, body, [cancelBtn, applyBtn]);
+  return buildModalShell(s.drawerSecurityTitle, body, [cancelBtn, applyBtn]);
 }
 
 function renderSheet() {
+  const prevInspectorScroll = sheetRoot.querySelector(".drawer-body")?.scrollTop || 0;
+  const prevModalScroll = sheetRoot.querySelector(".modal-body")?.scrollTop || 0;
+
   sheetRoot.replaceChildren();
-  if (!state.drawer) return;
-  let node = null;
-  if (state.drawer.kind === "mycard") node = renderMyCardDrawer();
-  else if (state.drawer.kind === "record") node = renderRecordDrawer();
-  else if (state.drawer.kind === "sensitivity") node = renderSensitivityDrawer();
-  else if (state.drawer.kind === "subjects") node = renderSubjectsDrawer();
-  else if (state.drawer.kind === "security") node = renderSecurityDrawer();
-  if (node) sheetRoot.appendChild(node);
+  const nextInspectorId = state.overview?.status === "ready" ? state.inspectorId : "";
+  if (nextInspectorId) {
+    const inspector = renderInspectorDrawer();
+    if (inspector) {
+      if (nextInspectorId !== renderedInspectorId) {
+        inspector.classList.add("is-entering");
+      }
+      sheetRoot.appendChild(inspector);
+      const body = inspector.querySelector(".drawer-body");
+      if (body && nextInspectorId === renderedInspectorId && prevInspectorScroll > 0) {
+        body.scrollTop = prevInspectorScroll;
+      }
+    }
+  }
+  renderedInspectorId = nextInspectorId;
+
+  const nextDrawerKind = state.drawer ? state.drawer.kind : "";
+  if (!state.drawer) {
+    renderedDrawerKind = "";
+    return;
+  }
+  let modal = null;
+  if (state.drawer.kind === "mycard") modal = renderMyCardDrawer();
+  else if (state.drawer.kind === "record") modal = renderRecordDrawer();
+  else if (state.drawer.kind === "sensitivity") modal = renderSensitivityDrawer();
+  else if (state.drawer.kind === "subjects") modal = renderSubjectsDrawer();
+  else if (state.drawer.kind === "security") modal = renderSecurityDrawer();
+  if (modal) {
+    if (nextDrawerKind !== renderedDrawerKind) {
+      modal.classList.add("is-entering");
+    }
+    sheetRoot.appendChild(modal);
+    const body = modal.querySelector(".modal-body");
+    if (body && nextDrawerKind === renderedDrawerKind && prevModalScroll > 0) {
+      body.scrollTop = prevModalScroll;
+    }
+  }
+  renderedDrawerKind = nextDrawerKind;
 }
 
 /* ============================================================
@@ -2857,6 +2882,9 @@ function renderSheet() {
    ============================================================ */
 
 function render() {
+  const prevScroll = appRoot.querySelector(".ti-scroll");
+  const scrollTop = prevScroll ? prevScroll.scrollTop : 0;
+
   appRoot.replaceChildren();
   if (state.loading) {
     appRoot.appendChild(buildSkeleton());
@@ -2880,33 +2908,25 @@ function render() {
     return;
   }
 
-  const isEmpty = (overview.records || []).length === 0;
-  if (isEmpty) {
-    const shell = el("div", "pp-shell is-empty-state");
-    shell.appendChild(buildTopbar(overview));
-    shell.appendChild(buildOnboardingCanvas(overview));
-    appRoot.appendChild(shell);
-    renderSheet();
-    return;
-  }
+  // Unified Continuous Centered Titanium Canvas (identical skeleton for 0, My Card only, and 1..N records)
+  const scroll = el("div", "ti-scroll");
+  scroll.dataset.testid = "titanium-canvas";
+  const wrap = el("div", "ti-wrap");
 
-  const shellCls =
-    state.mobileView === "detail" && state.selectedId
-      ? "pp-shell is-mobile-detail"
-      : "pp-shell is-mobile-list";
-  const shell = el("div", shellCls);
+  wrap.appendChild(buildCanvasHeader(overview));
 
-  shell.appendChild(buildTopbar(overview));
-  shell.appendChild(buildMyCardStrip(overview));
+  const protectedBanner = buildProtectedBanner();
+  if (protectedBanner) wrap.appendChild(protectedBanner);
+  const pendingBanner = buildPendingCopyBanner();
+  if (pendingBanner) wrap.appendChild(pendingBanner);
 
-  const expiry = buildExpiryStrip(overview);
-  if (expiry) shell.appendChild(expiry);
+  wrap.appendChild(buildTitaniumMyCard(overview));
+  wrap.appendChild(buildVaultSection(overview));
 
-  const workbench = el("div", "pp-workbench");
-  workbench.append(buildListPane(overview), buildDetailPane());
-  shell.appendChild(workbench);
+  scroll.appendChild(wrap);
+  appRoot.appendChild(scroll);
+  if (scrollTop > 0) scroll.scrollTop = scrollTop;
 
-  appRoot.appendChild(shell);
   renderSheet();
 }
 
@@ -2916,11 +2936,15 @@ function init() {
   });
   subscribeInvalidate(() => {
     clearEphemeralSecrets();
-    loadOverview(state.selectedId);
+    loadOverview(state.inspectorId);
   });
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && state.drawer) {
-      closeDrawer();
+    if (e.key === "Escape") {
+      if (state.drawer) {
+        closeDrawer();
+      } else if (state.inspectorId) {
+        closeInspector();
+      }
     }
   });
   window.addEventListener("pagehide", () => {
