@@ -366,17 +366,28 @@ func TestMemberReadCache_SkipsColdDecodedAndTrimsInputParity(t *testing.T) {
 		}
 	}
 
-	// 6. Hot key sensitivity: mutating entry fields (ValidTo/Status/Scopes) must not return stale cached readings.
+	// 6. Hot key sensitivity: mutating entry fields (ValidFrom/Scopes) must not return stale cached readings.
 	legacyLeaf := makeSynthLeafEntry("synth-hotkey-legacy", "orchard-north", day)
-	legacyLeaf.Claims = nil // force LegacyClaims path that depends on Scopes / ValidTo
+	legacyLeaf.Claims = nil // force LegacyClaims path that depends on Scopes / ValidFrom
 	legacyLeaf.Scopes = []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-north"}}
 	hotMap[legacyLeaf.ID] = legacyLeaf
 	legacyMembers := []ClaimsMember{{ID: legacyLeaf.ID, Entry: legacyLeaf, Born: entry.ClaimBirthChannel(legacyLeaf)}}
 	rBefore := ReadClaimsMembers(legacyMembers, makeCtx("hotkey-1", true, true))
-	legacyLeaf.ValidTo = "2026-12-20"
-	rAfter := ReadClaimsMembers(legacyMembers, makeCtx("hotkey-1", true, true))
-	if reflect.DeepEqual(rBefore.Groups[0].App.Time, rAfter.Groups[0].App.Time) {
-		t.Fatalf("expected hot key to distinguish ValidTo change, got identical Time=%+v", rAfter.Groups[0].App.Time)
+	if len(rBefore.Groups) == 0 {
+		t.Fatalf("expected non-empty groups for legacyLeaf before mutation")
+	}
+	legacyLeaf.ValidFrom = "2026-12-10"
+	rAfterVF := ReadClaimsMembers(legacyMembers, makeCtx("hotkey-1", true, true))
+	if len(rAfterVF.Groups) == 0 {
+		t.Fatalf("expected non-empty groups for legacyLeaf after ValidFrom mutation")
+	}
+	if reflect.DeepEqual(rBefore.Groups[0].App.Time, rAfterVF.Groups[0].App.Time) {
+		t.Fatalf("expected hot key to distinguish ValidFrom change, got identical Time=%+v", rAfterVF.Groups[0].App.Time)
+	}
+	legacyLeaf.Scopes = append(legacyLeaf.Scopes, entry.Scope{Kind: entry.ScopeProject, Name: "library-east"})
+	rAfterScopes := ReadClaimsMembers(legacyMembers, makeCtx("hotkey-1", true, true))
+	if len(rAfterScopes.Groups) == 0 || len(rAfterScopes.Groups[0].App.Place.LimitedTo) != 2 {
+		t.Fatalf("expected hot key to distinguish Scopes length change, got %+v", rAfterScopes.Groups)
 	}
 }
 
