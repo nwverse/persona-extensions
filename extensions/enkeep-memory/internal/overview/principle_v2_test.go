@@ -1049,6 +1049,129 @@ func TestOverviewPrincipleV2ParaphraseMaxConfig(t *testing.T) {
 	}
 }
 
+func TestOverviewPrincipleV2ShadowTimeoutConfig(t *testing.T) {
+	if DefaultPrincipleV2ShadowTimeout != 12*time.Minute {
+		t.Fatalf("DefaultPrincipleV2ShadowTimeout = %v, want 12m", DefaultPrincipleV2ShadowTimeout)
+	}
+
+	t.Run("default_when_unset", func(t *testing.T) {
+		t.Setenv(PrincipleV2ShadowTimeoutEnv, "")
+		var logged []string
+		got := resolvePrincipleV2ShadowTimeout(0, func(format string, args ...any) {
+			logged = append(logged, fmt.Sprintf(format, args...))
+		})
+		if got != 12*time.Minute {
+			t.Fatalf("unset timeout = %v, want 12m", got)
+		}
+		if len(logged) != 0 {
+			t.Fatalf("unexpected log on unset env: %v", logged)
+		}
+	})
+
+	t.Run("runner_override_precedes_env", func(t *testing.T) {
+		t.Setenv(PrincipleV2ShadowTimeoutEnv, "8m")
+		r := &Runner{PrincipleV2ShadowTimeout: 45 * time.Second}
+		if got := resolvePrincipleV2ShadowTimeout(r.PrincipleV2ShadowTimeout, nil); got != 45*time.Second {
+			t.Fatalf("runner override = %v, want 45s", got)
+		}
+		sctx, cancel, skipped := deriveShadowContext(context.Background(), r.PrincipleV2ShadowTimeout, nil)
+		if skipped {
+			t.Fatalf("expected shadow context not to be skipped")
+		}
+		defer cancel()
+		dl, ok := sctx.Deadline()
+		if !ok {
+			t.Fatalf("expected deadline on derived shadow context")
+		}
+		rem := time.Until(dl)
+		if rem <= 30*time.Second || rem > 46*time.Second {
+			t.Fatalf("derived timeout remaining = %v, want ~45s", rem)
+		}
+	})
+
+	t.Run("env_positive_duration_applies", func(t *testing.T) {
+		t.Setenv(PrincipleV2ShadowTimeoutEnv, " 7m30s ")
+		if got := resolvePrincipleV2ShadowTimeout(0, nil); got != 7*time.Minute+30*time.Second {
+			t.Fatalf("env timeout = %v, want 7m30s", got)
+		}
+		sctx, cancel, skipped := deriveShadowContext(context.Background(), 0, nil)
+		if skipped {
+			t.Fatalf("expected shadow context not to be skipped")
+		}
+		defer cancel()
+		dl, ok := sctx.Deadline()
+		if !ok {
+			t.Fatalf("expected deadline on derived shadow context")
+		}
+		rem := time.Until(dl)
+		if rem <= 7*time.Minute || rem > 7*time.Minute+31*time.Second {
+			t.Fatalf("derived env timeout remaining = %v, want ~7m30s", rem)
+		}
+	})
+
+	t.Run("invalid_zero_negative_env_falls_back_to_default", func(t *testing.T) {
+		for _, bad := range []string{"not-a-duration", "0", "0s", "-5s", "-2m"} {
+			t.Setenv(PrincipleV2ShadowTimeoutEnv, bad)
+			var logged []string
+			got := resolvePrincipleV2ShadowTimeout(0, func(format string, args ...any) {
+				logged = append(logged, fmt.Sprintf(format, args...))
+			})
+			if got != DefaultPrincipleV2ShadowTimeout {
+				t.Fatalf("invalid env %q = %v, want fallback %v", bad, got, DefaultPrincipleV2ShadowTimeout)
+			}
+			if len(logged) != 1 || !strings.Contains(logged[0], PrincipleV2ShadowTimeoutEnv) {
+				t.Fatalf("invalid env %q expected one warning log naming %s, got %v", bad, PrincipleV2ShadowTimeoutEnv, logged)
+			}
+		}
+	})
+
+	t.Run("earlier_parent_deadline_is_honored", func(t *testing.T) {
+		t.Setenv(PrincipleV2ShadowTimeoutEnv, "15m")
+
+		// Default/env path caps to half the remaining parent budget and never exceeds parent deadline.
+		parent, parentCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer parentCancel()
+		parentDL, _ := parent.Deadline()
+
+		sctx, cancel, skipped := deriveShadowContext(parent, 0, nil)
+		if skipped {
+			t.Fatalf("expected shadow context not to be skipped with 20s parent budget")
+		}
+		defer cancel()
+		childDL, ok := sctx.Deadline()
+		if !ok {
+			t.Fatalf("expected deadline on derived shadow context")
+		}
+		if childDL.After(parentDL) {
+			t.Fatalf("derived deadline %v relaxed parent deadline %v", childDL, parentDL)
+		}
+
+		// Explicit runner timeout also never relaxes an earlier parent deadline.
+		shortParent, shortCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer shortCancel()
+		shortParentDL, _ := shortParent.Deadline()
+
+		sctx2, cancel2, skipped2 := deriveShadowContext(shortParent, 5*time.Minute, nil)
+		if skipped2 {
+			t.Fatalf("expected explicit timeout not to be skipped")
+		}
+		defer cancel2()
+		childDL2, ok := sctx2.Deadline()
+		if !ok {
+			t.Fatalf("expected deadline on derived shadow context")
+		}
+		if childDL2.After(shortParentDL) {
+			t.Fatalf("explicit timeout deadline %v relaxed parent deadline %v", childDL2, shortParentDL)
+		}
+
+		// Default/env path skips when parent remaining budget is at or below the safety floor.
+		_, _, skipped3 := deriveShadowContext(shortParent, 0, nil)
+		if !skipped3 {
+			t.Fatalf("expected shadow context to be skipped when parent remaining budget <= %v", principleV2ShadowMinParentRemain)
+		}
+	})
+}
+
 func TestOverviewPrincipleV2ReconcileAndMonthlyBranchByKindAndProtect(t *testing.T) {
 	st := pv2WeeklyFixture()
 	// Add workflow actions for a second principle in a different facet (cross-domain monthly merge).
