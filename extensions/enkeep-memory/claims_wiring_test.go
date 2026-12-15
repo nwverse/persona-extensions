@@ -730,7 +730,7 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 	// including profile:overview and profile:interaction with zero profile skips).
 	const wantBaseJSON = `{"entries":[` +
 		`{"id":"synth-wa-global","text":"Keep terracotta pots stacked by diameter","facet":"interaction","status":"active","standing":true,"rank":989,"subjects":["Keep","terracotta","pots","stacked","diameter"]},` +
-		`{"id":"synth-wa-proj","text":"Latch roof vents before evening misting","facet":"interaction","status":"active","standing":true,"rank":988,"subjects":["project-greenhouse","scope:project:project-greenhouse"]},` +
+		`{"id":"synth-wa-proj","text":"Latch roof vents before evening misting","facet":"interaction","status":"active","standing":true,"rank":988,"subjects":["project-greenhouse","scope:project:kb-gh"]},` +
 		`{"id":"profile:overview","text":"用户侧写汇总（我是怎样的人）：和 AI 协作：Keep terracotta pots stacked by diameter。","facet":"persona","status":"active","rank":995,"subjects":["用户侧写","我是怎样的人","关于我","profile","summary"]},` +
 		`{"id":"profile:interaction","text":"用户侧写·和AI交互：Keep terracotta pots stacked by diameter；Latch roof vents before evening misting。","facet":"interaction","status":"active","rank":990,"subjects":["用户侧写","和AI交互","偏好","规矩","interaction","project-greenhouse"]}` +
 		`],"tagged":true,"has_more":false}`
@@ -768,7 +768,7 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 	// and MUST be omitted from BOTH curated entries AND synthesized profile:*
 	// items (no profile:* skips!), while eProj remains emitted with zero wire triples.
 	const wantOnNoWireJSON = `{"entries":[` +
-		`{"id":"synth-wa-proj","text":"Latch roof vents before evening misting","facet":"interaction","status":"active","standing":true,"rank":989,"subjects":["project-greenhouse","scope:project:project-greenhouse"]},` +
+		`{"id":"synth-wa-proj","text":"Latch roof vents before evening misting","facet":"interaction","status":"active","standing":true,"rank":989,"subjects":["project-greenhouse","scope:project:kb-gh"]},` +
 		`{"id":"profile:overview","text":"用户侧写汇总（我是怎样的人）：Latch roof vents before evening misting。","facet":"persona","status":"active","rank":995,"subjects":["用户侧写","我是怎样的人","关于我","profile","summary"]},` +
 		`{"id":"profile:interaction","text":"用户侧写·和AI交互：Latch roof vents before evening misting。","facet":"interaction","status":"active","rank":990,"subjects":["用户侧写","和AI交互","偏好","规矩","interaction","project-greenhouse"]}` +
 		`],"tagged":true,"has_more":false}`
