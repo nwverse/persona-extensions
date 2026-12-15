@@ -1239,8 +1239,13 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 		compileOpts := newResidentCompileOptions(asOfDay, allocMode, claimsIn)
 		if isApp {
 			compileOpts.WireApplicabilityActive = wireActive
-			if wireActive {
-				compileOpts.WireFoldOptions = wireFoldOpts
+			if wireActive && wireFoldOpts != nil {
+				// Re-bind Source to the scoped claimsIn.Source created above so
+				// WireFoldOptions.Source matches compileOpts.ClaimsSource and
+				// shares its per-pass read cache.
+				wo := *wireFoldOpts
+				wo.Source = claimsIn.Source
+				compileOpts.WireFoldOptions = &wo
 			}
 		}
 		cands, traces := memsrc.CompileResidentWithOptions(eff, extras, room, compileOpts)
