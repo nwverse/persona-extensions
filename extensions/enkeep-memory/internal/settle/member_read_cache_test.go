@@ -359,8 +359,8 @@ func TestMemberReadCache_SkipsColdDecodedAndTrimsInputParity(t *testing.T) {
 		{Place: Place{System: SystemPersona}, MainConversation: true, Actor: ActorMain, Now: day},
 	}
 	for _, s := range sessions {
-		mGot := MatchClaims(gotHit, nil, s)
-		mWant := MatchClaims(wantUncached, nil, s)
+		mGot := MatchClaims(gotHit, s)
+		mWant := MatchClaims(wantUncached, s)
 		if !reflect.DeepEqual(mGot, mWant) {
 			t.Fatalf("MatchClaims mismatch for session %+v:\ngot:  %+v\nwant: %+v", s, mGot, mWant)
 		}
