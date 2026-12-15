@@ -491,6 +491,12 @@ type ResidentOptions struct {
 	// claims_read=on, context-unaware exits omit entries carrying user-grade
 	// partial exclusions (where/who/when) so those exclusions are never breached.
 	WireApplicabilityActive bool
+	// WireFoldOptions, when non-nil alongside WireApplicabilityActive, carries
+	// the exact Hub wire-folding inputs (HubReincluded, ExpectedHubSystemID,
+	// PlaceIndex, Source, Reader) so standing selection pre-excludes wire
+	// NoSend candidates before deducting standing budget using the same helper
+	// as wire export.
+	WireFoldOptions *WireFoldOptions
 	// NonMainEntityRecallVerified reports whether entity-triggered recall has been
 	// verified outside the main conversation. While false (the default under
 	// StandingProfileApplicability), non-sensitive confirmed personal detail items
@@ -504,6 +510,9 @@ type ResidentOptions struct {
 	// classifyCache is an optional pass-scoped cache created inside
 	// compileStandingWithOptions and discarded on return (never retained).
 	classifyCache *standingClassifyCache
+	// wireBackingFn resolves live backing entries for a candidate when
+	// PlaceIndex alignment runs during standing wire-NoSend pre-exclusion.
+	wireBackingFn func(Candidate) []*entry.Entry
 }
 
 type polarityTextKey struct {

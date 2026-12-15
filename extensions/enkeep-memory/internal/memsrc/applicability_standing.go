@@ -61,6 +61,14 @@ const (
 	// identical numeric signatures and compatible rule polarity before folding
 	// a Band 0 candidate as a semantic duplicate.
 	hotSlotSemanticDedupThreshold = 0.65
+
+	// Bounded tail-packing parameters for Step 2/Step 3: when an oversized
+	// candidate does not fit mainRem, skip it and keep probing subsequent
+	// smaller candidates in retention order instead of stopping the band early,
+	// while capping consecutive skips so deep lower-tier entries are not pulled
+	// across a wide overflow tail.
+	applicabilityMinTailBytes = 32
+	applicabilityMaxTailSkips = 32
 )
 
 func applicabilityGuardrailPrimaryLimits(budget int) (maxBytes, maxCount int) {
@@ -263,6 +271,7 @@ type StandingYieldStats struct {
 	HardYielded          int                 `json:"hard_yielded"`
 	ConfirmedHardYielded int                 `json:"confirmed_hard_yielded"`
 	AutoHardYielded      int                 `json:"auto_hard_yielded"`
+	WireNoSend           int                 `json:"wire_no_send,omitempty"`
 	UsedBytes            int                 `json:"used_bytes"`
 }
 
@@ -709,8 +718,10 @@ func applicabilityEvictionTierRaw(
 //   - Whole lines yield from the weakest tail until wire bytes fit within the
 //     remaining budget, and yielded IDs/counts are recorded on opts.YieldStats.
 //   - No 15-item cap and no legacy four-band percentage slicing.
-//   - Protected lines and prohibitive scope clauses are never truncated or
-//     compacted; condition clauses stay whole.
+//   - Protected lines keep core body text, exceptions, and scope boundaries
+//     whole while enumerated free-text situations are summarized with bounded
+//     count/byte caps; candidates that resolve to wire NoSend are pre-excluded
+//     before deducting standing budget.
 //   - Non-sensitive personal details remain standing while
 //     !opts.NonMainEntityRecallVerified, and move to recall_only once verified.
 func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTrace bool, opts ResidentOptions) ([]Candidate, []entry.ExitTraceItem) {
@@ -725,6 +736,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	blockedAdmitCoveredBy := map[string]string{}
 	blockedExcludedEverywhere := map[string]bool{}
 	blockedForeignSystem := map[string]bool{}
+	blockedWireNoSend := map[string]bool{}
 	movedPersonalDetail := map[string]bool{}
 	yieldedTierByID := map[string]string{}
 	coveredByHardID := map[string]string{}
@@ -738,6 +750,32 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	var guardPool []Candidate
 	var otherPool []Candidate
 	cachedFolds := map[string]settle.WireApplicability{}
+
+	checkWireNoSend := false
+	var wireOpts WireFoldOptions
+	if opts.WireApplicabilityActive && (opts.UnifiedLineOptions == nil || opts.UnifiedLineOptions.Session == nil) {
+		if opts.WireFoldOptions != nil {
+			wireOpts = *opts.WireFoldOptions
+			if wireOpts.Now == "" {
+				wireOpts.Now = asOfDay
+			}
+			src := wireOpts.Source
+			if src == nil {
+				src = opts.ClaimsSource
+			}
+			sameSrc := wireOpts.Source == nil || opts.ClaimsSource == nil || wireOpts.Source == opts.ClaimsSource
+			if wireOpts.Reader == nil && sameSrc && (src == nil || (src.Active() && src.CorrectionsLoaded)) {
+				wireOpts.Source = src
+				checkWireNoSend = true
+			}
+		} else if opts.ClaimsSource == nil {
+			wireOpts = WireFoldOptions{
+				Now:         asOfDay,
+				UnifiedLine: opts.UnifiedLine,
+			}
+			checkWireNoSend = true
+		}
+	}
 
 	for _, c := range cands {
 		if strings.TrimSpace(c.Text) == "" {
@@ -778,13 +816,51 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 
 		// Entries positively limited solely to a foreign system never belong
 		// in this system's per-turn standing set.
-		if foreign, folded, hasFold := isForeignSystemOnlyReadingWithFold(c.ApplicabilityReading, c.ApplicabilityCorrections, asOfDay, opts.ClaimsSource, c.ID); foreign {
+		foreign, folded, hasFold := isForeignSystemOnlyReadingWithFold(c.ApplicabilityReading, c.ApplicabilityCorrections, asOfDay, opts.ClaimsSource, c.ID)
+		if foreign {
 			if c.ID != "" {
 				blockedForeignSystem[c.ID] = true
 			}
 			continue
-		} else if hasFold && c.ID != "" {
+		}
+		if hasFold && c.ID != "" {
 			cachedFolds[itemLaneKey(c.ID, c.Bucket)] = folded
+		}
+
+		// Pre-exclude entries that wire applicability will omit (NoSend) so they
+		// never consume standing budget before export drops them. Reuse the same
+		// wire-folding helpers as export so the decision stays single-sourced.
+		if checkWireNoSend && readingMayBeWireNoSend(c.ApplicabilityReading, c.ApplicabilityCorrections) {
+			var backing []*entry.Entry
+			if wireOpts.PlaceIndex != nil && opts.wireBackingFn != nil && readingMayNeedWireAlignBacking(c.ApplicabilityReading, c.ApplicabilityCorrections) {
+				backing = opts.wireBackingFn(c)
+			}
+			wireID := strings.TrimSpace(c.ID)
+			if wireID == "" {
+				wireID = strings.TrimSpace(c.ApplicabilityReading.ID)
+			}
+			var wRes WireFoldResult
+			if hasFold && !wireOpts.HubReincluded {
+				exclDropUserGrade := false
+				if !folded.NoSend && len(folded.Violations) == 0 && slices.Contains(folded.Inexact, settle.FoldInexactExclusionDrop) {
+					exclDropUserGrade = droppedPlaceExclusionIsUserGrade(*c.ApplicabilityReading, c.ApplicabilityCorrections, wireOpts, folded)
+				}
+				wRes = finalizeFoldedWireWithContext(wireID, *c.ApplicabilityReading, c.ApplicabilityCorrections, folded, backing, exclDropUserGrade, wireOpts, nil)
+			} else {
+				wRes = foldReadingForWire(wireID, *c.ApplicabilityReading, c.ApplicabilityCorrections, backing, wireOpts, nil, false)
+			}
+			if wRes.NoSend {
+				if c.ID != "" {
+					blockedWireNoSend[c.ID] = true
+				}
+				if opts.YieldStats != nil {
+					opts.YieldStats.WireNoSend++
+				}
+				continue
+			}
+			if c.ID != "" && !wireOpts.HubReincluded {
+				cachedFolds[itemLaneKey(c.ID, c.Bucket)] = wRes.Raw
+			}
 		}
 
 		// Personal detail retention gate: keep confirmed non-sensitive personal
@@ -1059,7 +1135,10 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	mainChosen := make([]applicabilityRanked, 0, len(ranked))
 	var overflowConfirmedGuardrails []applicabilityRanked
 	var overflowPrimary []applicabilityRanked
-	mainFull := false
+	mainSkips := 0
+	mainExhausted := func() bool {
+		return mainSkips >= applicabilityMaxTailSkips || (mainSkips > 0 && mainRem < applicabilityMinTailBytes)
+	}
 	flushedConfirmedGuardrails := false
 
 	flushConfirmedGuardrails := func() {
@@ -1079,13 +1158,18 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 				markCovered(gr.cand, covID)
 				continue
 			}
-			if mainFull || gr.size > mainRem {
-				mainFull = true
+			if mainExhausted() {
+				recordYield(gr)
+				continue
+			}
+			if gr.size > mainRem {
+				mainSkips++
 				recordYield(gr)
 				continue
 			}
 			mainChosen = append(mainChosen, gr)
 			mainRem -= gr.size
+			mainSkips = 0
 		}
 		overflowConfirmedGuardrails = nil
 	}
@@ -1105,6 +1189,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			if isFloor {
 				floorReserved -= r.size
 				mainRem += r.size
+				mainSkips = 0
 			}
 			continue
 		}
@@ -1124,7 +1209,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			continue
 		}
 		if r.cand.Bucket == BucketGuardrail && !r.cand.Pinned {
-			if mainFull {
+			if mainExhausted() {
 				recordYield(r)
 				continue
 			}
@@ -1137,18 +1222,19 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 				continue
 			}
 			if r.size > mainRem {
-				mainFull = true
+				mainSkips++
 				recordYield(r)
 				continue
 			}
 			mainChosen = append(mainChosen, r)
 			mainRem -= r.size
+			mainSkips = 0
 			guardUsedBytes += r.size
 			guardUsedCount++
 			continue
 		}
 		if isBasicProf {
-			if mainFull {
+			if mainExhausted() {
 				recordYield(r)
 				continue
 			}
@@ -1157,23 +1243,29 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 				continue
 			}
 			if r.size > mainRem {
-				mainFull = true
+				mainSkips++
 				recordYield(r)
 				continue
 			}
 			mainChosen = append(mainChosen, r)
 			mainRem -= r.size
+			mainSkips = 0
 			basicProfUsedBytes += r.size
 			basicProfUsedCount++
 			continue
 		}
-		if mainFull || r.size > mainRem {
-			mainFull = true
+		if mainExhausted() {
+			recordYield(r)
+			continue
+		}
+		if r.size > mainRem {
+			mainSkips++
 			recordYield(r)
 			continue
 		}
 		mainChosen = append(mainChosen, r)
 		mainRem -= r.size
+		mainSkips = 0
 		if r.cand.IsAutoHard() {
 			hardCoverIdx.addWithKey(r.cand, &r.ck)
 			if r.cand.FromLedger {
@@ -1189,20 +1281,24 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	sort.SliceStable(overflowPrimary, func(i, j int) bool {
 		return applicabilityRetentionLess(overflowPrimary[i], overflowPrimary[j])
 	})
-	spillFull := mainFull
 	for i := range overflowPrimary {
 		r := overflowPrimary[i]
 		if covID, ok := coveredByHardWithKey(r.cand, &r.ck); ok {
 			markCovered(r.cand, covID)
 			continue
 		}
-		if spillFull || r.size > mainRem {
-			spillFull = true
+		if mainExhausted() {
+			recordYield(r)
+			continue
+		}
+		if r.size > mainRem {
+			mainSkips++
 			recordYield(r)
 			continue
 		}
 		mainChosen = append(mainChosen, r)
 		mainRem -= r.size
+		mainSkips = 0
 	}
 
 	nonStep0 := make([]applicabilityRanked, 0, len(mainChosen)+len(hotChosen))
@@ -1228,7 +1324,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		if d := blockedAdmitDisp[c.ID]; d != "" {
 			return d, blockedAdmitReason[c.ID], blockedAdmitCoveredBy[c.ID]
 		}
-		if blockedExcludedEverywhere[c.ID] {
+		if blockedExcludedEverywhere[c.ID] || blockedWireNoSend[c.ID] {
 			return entry.ExitDispExcluded, entry.ExitReasonApplicabilityNoSend, ""
 		}
 		if blockedForeignSystem[c.ID] {
@@ -1260,7 +1356,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 				continue
 			}
 			checkedAbsent[c.ID] = true
-			if blockedExcludedEverywhere[c.ID] {
+			if blockedExcludedEverywhere[c.ID] || blockedWireNoSend[c.ID] {
 				continue
 			}
 			disp, reason, covBy := resolveExclusion(c)
@@ -1383,6 +1479,78 @@ func isForeignSystemOnlyReadingWithFold(
 	}
 	w := memsrcFoldForWire(src, cacheID, *r, corrs, asOfDay, false)
 	return w.Where.Mode == settle.WireModeLimited, w, true
+}
+
+func claimGroupIsSeedOnly(g entry.ClaimGroup) bool {
+	if g.K.B == entry.ClaimBornSeedConfirmed || g.K.B == entry.ClaimBornSeedOther {
+		return true
+	}
+	if len(g.P) == 0 {
+		return false
+	}
+	for _, p := range g.P {
+		if !strings.HasPrefix(p.RK, "seed/") {
+			return false
+		}
+	}
+	return true
+}
+
+// readingMayBeWireNoSend is an exact O(G) pre-filter for foldReadingForWire:
+// readings without corrections, exclusions, time bounds, actor limits, or
+// pure-seed place limits (and with at least one live group or unstated
+// no-group reason) never resolve to NoSend at wire export.
+func readingMayBeWireNoSend(r *settle.ClaimsReading, corrs []settle.ClaimsCorrection) bool {
+	if r == nil {
+		return false
+	}
+	if len(corrs) > 0 || r.NoGroupReason == settle.NoGroupUserRejected || r.NoGroupReason == settle.NoGroupExpired {
+		return true
+	}
+	if len(r.Groups) == 0 {
+		return r.NoGroupReason != settle.NoGroupUnstated
+	}
+	for _, gr := range r.Groups {
+		if !claimGroupIsLive(gr) {
+			return true
+		}
+		if gr.App.Place.ExcludeAll || len(gr.App.Place.NotApplicableAt) > 0 || len(gr.App.Place.WidenedTo) > 0 {
+			return true
+		}
+		if gr.App.Place.Value == settle.TriLimited && claimGroupIsSeedOnly(gr.Group) {
+			return true
+		}
+		if gr.App.Actor.ExcludeAll || len(gr.App.Actor.Excluded) > 0 || gr.App.Actor.Value == settle.TriLimited {
+			return true
+		}
+		if gr.App.Time.Value == settle.TriLimited {
+			return true
+		}
+	}
+	return false
+}
+
+// readingMayNeedWireAlignBacking reports whether wire place-node alignment can
+// depend on backing evidence (resolveProjectFromEvidence) to decide NoSend.
+func readingMayNeedWireAlignBacking(r *settle.ClaimsReading, corrs []settle.ClaimsCorrection) bool {
+	if r == nil {
+		return false
+	}
+	if len(corrs) > 0 {
+		return true
+	}
+	for _, gr := range r.Groups {
+		if !claimGroupIsLive(gr) {
+			continue
+		}
+		if gr.App.Place.ExcludeAll || len(gr.App.Place.NotApplicableAt) > 0 || len(gr.App.Place.WidenedTo) > 0 {
+			return true
+		}
+		if gr.App.Place.Value == settle.TriLimited && claimGroupIsSeedOnly(gr.Group) {
+			return true
+		}
+	}
+	return false
 }
 
 // ledgerBackedOnlyByCoreProfile reports whether coveredIDs resolve to at least

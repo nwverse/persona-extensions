@@ -530,6 +530,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		NonMainEntityRecallVerified: opts.NonMainEntityRecallVerified,
 		YieldStats:                  opts.YieldStats,
 		classifyCache:               &classifyCache,
+		wireBackingFn:               opts.wireBackingFn,
 	}
 	if effOpts.AllocMode == "" {
 		effOpts.AllocMode = views.allocMode
@@ -548,6 +549,28 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 	defer cleanupCaches()
 	effOpts.ClaimsSource = effSrc
 	lookup := lookupFromSource(st, effSrc)
+	if opts.WireFoldOptions != nil {
+		wo := *opts.WireFoldOptions
+		if wo.Source == nil || wo.Source == opts.ClaimsSource {
+			wo.Source = effSrc
+		}
+		effOpts.WireFoldOptions = &wo
+		if wo.PlaceIndex != nil && effOpts.wireBackingFn == nil {
+			effOpts.wireBackingFn = func(c Candidate) []*entry.Entry {
+				if !c.L1 && !c.FromLedger {
+					if e := lookup(c.ID); e != nil {
+						return []*entry.Entry{e}
+					}
+					return nil
+				}
+				ids := c.ReadingIDs
+				if len(ids) == 0 {
+					ids = mergeUniqueStrings(c.CoveredIDs, c.EvidenceIDs)
+				}
+				return backingEntriesOfWithLookup(st, ids, lookup)
+			}
+		}
+	}
 
 	var unifiedItems map[string]exitline.Item
 	var prelimUnifiedOpts exitline.Options

@@ -269,9 +269,9 @@ func TestProtectedCarrierMemberSituationsBenignSoftCapAndCuePrecision(t *testing
 		}
 	}
 
-	// 3. Non-prohibitive protected line with >400 runes (>3 clauses) of benign
-	// situations plus a restrictive mustKeep clause keeps mustKeep verbatim and
-	// appends an explicit "+N more in recall" marker instead of "situations total".
+	// 3. Non-prohibitive protected line with >3 clauses exceeding the inline
+	// byte cap plus a restrictive mustKeep clause keeps mustKeep verbatim and
+	// bounds the enumerated list with a counted summary suffix.
 	longGroups := make([]settle.ClaimGroupReading, 0, 11)
 	for i := 0; i < 10; i++ {
 		longGroups = append(longGroups, settle.ClaimGroupReading{
@@ -310,14 +310,15 @@ func TestProtectedCarrierMemberSituationsBenignSoftCapAndCuePrecision(t *testing
 	if !strings.Contains(softCapRes.Text, mustKeepClause) {
 		t.Fatalf("protected soft-cap dropped mustKeep clause %q: %q", mustKeepClause, softCapRes.Text)
 	}
-	if !strings.Contains(softCapRes.Text, "more in recall") {
-		t.Fatalf("non-prohibitive protected >400-rune benign list should emit explicit recall pointer: %q", softCapRes.Text)
+	if !strings.Contains(softCapRes.Text, "(11 situations total)") {
+		t.Fatalf("non-prohibitive protected over-cap list should emit counted summary suffix: %q", softCapRes.Text)
 	}
-	if strings.Contains(softCapRes.Text, "situations total") {
-		t.Fatalf("protected soft-cap must never rewrite to situations total: %q", softCapRes.Text)
+	if strings.Contains(softCapRes.Text, "stage 09") {
+		t.Fatalf("non-prohibitive protected over-cap list leaked trailing benign stage: %q", softCapRes.Text)
 	}
 
-	// 4. Prohibitive line with the same >400-rune situation list never folds any clause.
+	// 4. Prohibitive protected line with the same oversized situation list also
+	// bounds enumerated situations with a counted summary while preserving mustKeep.
 	prohibLongRes := FormatLine(Item{
 		ID:                   "lg-prohib-long-never-fold",
 		Prefix:               "[Guardrail] ",
@@ -330,14 +331,14 @@ func TestProtectedCarrierMemberSituationsBenignSoftCapAndCuePrecision(t *testing
 	if prohibLongRes.Dropped {
 		t.Fatalf("prohibitive long line dropped: %+v", prohibLongRes)
 	}
-	if strings.Contains(prohibLongRes.Text, "more in recall") || strings.Contains(prohibLongRes.Text, "situations total") {
-		t.Fatalf("prohibitive line must never fold situation clauses: %q", prohibLongRes.Text)
+	if !strings.Contains(prohibLongRes.Text, mustKeepClause) {
+		t.Fatalf("prohibitive bounded line dropped mustKeep clause %q: %q", mustKeepClause, prohibLongRes.Text)
 	}
-	for i := 0; i < 10; i++ {
-		want := fmt.Sprintf("stage %02d", i)
-		if !strings.Contains(prohibLongRes.Text, want) {
-			t.Fatalf("prohibitive line lost situation %q: %q", want, prohibLongRes.Text)
-		}
+	if !strings.Contains(prohibLongRes.Text, "(11 situations total)") {
+		t.Fatalf("prohibitive over-cap line should emit counted summary suffix: %q", prohibLongRes.Text)
+	}
+	if strings.Contains(prohibLongRes.Text, "stage 09") {
+		t.Fatalf("prohibitive over-cap line leaked trailing benign stage: %q", prohibLongRes.Text)
 	}
 
 	// 5. Curly apostrophes, n't contractions, and newly added English/CJK negation
