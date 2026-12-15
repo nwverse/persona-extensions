@@ -480,6 +480,9 @@ def normalize(msg, extract_key):
     data = msg.get("content_data") or {}
     key = extract_key(msg_type, data) if isinstance(data, dict) else ""
     text = msg.get("content") or ""
+    if name == "CARD" and isinstance(data, dict):
+        from .cards import summary
+        text = summary(data, text)
     mentions = _mentions(data, text)
     post = name == "POST"
     rich = data.get("richText") if name in ("TEXT", "POST") and isinstance(data, dict) else None
