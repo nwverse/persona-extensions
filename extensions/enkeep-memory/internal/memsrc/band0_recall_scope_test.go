@@ -245,7 +245,8 @@ func TestSubjectsAddProjectScopeOnlyForRegisteredNamedProjects(t *testing.T) {
 		}
 	}
 
-	// Conflicting graph aliases resolve deterministically by source priority and canonical name.
+	// Conflicting same-priority graph aliases are marked ambiguous ("") deterministically rather than
+	// silently picking one competing project.
 	graphState := &store.State{
 		Entries: map[string]*entry.Entry{},
 		Graph: &store.Graph{Nodes: map[string]*store.Node{
@@ -255,8 +256,8 @@ func TestSubjectsAddProjectScopeOnlyForRegisteredNamedProjects(t *testing.T) {
 	}
 	for i := 0; i < 10; i++ {
 		slugs := buildRegisteredProjectSlugs(graphState)
-		if slugs["shared-alias"] != "alpha-project" {
-			t.Fatalf("conflicting graph alias canonical = %q, want alpha-project", slugs["shared-alias"])
+		if canonical, exists := slugs["shared-alias"]; !exists || canonical != "" {
+			t.Fatalf("conflicting graph alias = (%q, exists=%v), want empty ambiguity sentinel", canonical, exists)
 		}
 	}
 

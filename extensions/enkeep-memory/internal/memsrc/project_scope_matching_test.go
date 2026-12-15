@@ -3,6 +3,7 @@ package memsrc
 import (
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 
@@ -65,6 +66,18 @@ func TestNormalizeProjectSlugCollapsesInternalWhitespace(t *testing.T) {
 	}
 }
 
+func TestGenericProjectBlocklistMatchesLedgerExport(t *testing.T) {
+	want := make([]string, 0, len(genericProjectSlugs))
+	for k := range genericProjectSlugs {
+		want = append(want, k)
+	}
+	sort.Strings(want)
+	got := ledger.GenericProjectScopeNames()
+	if !slices.Equal(got, want) {
+		t.Fatalf("ledger.GenericProjectScopeNames() = %v, want %v", got, want)
+	}
+}
+
 func TestScopeProjectAndLedgerAliasCanonicalization(t *testing.T) {
 	st := syntheticProjectRegistryState()
 
@@ -88,6 +101,29 @@ func TestScopeProjectAndLedgerAliasCanonicalization(t *testing.T) {
 		t.Fatalf("aliased ScopeProject dropped bare name: %v", got)
 	}
 
+	// Live entry persisted in st.Entries with separator variant "orchard_app" still canonicalizes
+	// against the authoritative KB project "orchard-app" instead of being shadowed by self-registration.
+	underscoreEntry := &entry.Entry{
+		ID:     "e-underscore-scope",
+		Facet:  entry.Workflow,
+		Status: entry.Stable,
+		Text:   "Check synthetic valve calibration in orchard_app.",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard_app"}},
+	}
+	st.Entries[underscoreEntry.ID] = underscoreEntry
+	if markers := projectMarkersIn(Subjects(st, underscoreEntry)); !slices.Equal(markers, []string{"scope:project:orchard-app"}) {
+		t.Fatalf("persisted separator-variant ScopeProject markers = %v, want [scope:project:orchard-app]", markers)
+	}
+	compoundUnderscore := &entry.Entry{
+		ID:     "e-underscore-compound",
+		Facet:  entry.Tools,
+		Status: entry.Stable,
+		Scopes: []entry.Scope{{Kind: entry.ScopeObject, Name: "orchard_app/docs"}},
+	}
+	if markers := projectMarkersIn(Subjects(st, compoundUnderscore)); !slices.Equal(markers, []string{"scope:project:orchard-app"}) {
+		t.Fatalf("compound separator-variant markers = %v, want [scope:project:orchard-app]", markers)
+	}
+
 	// Internal whitespace and display-name form map to canonical slug as well.
 	spacedEntry := &entry.Entry{
 		ID:     "e-spaced-scope",
@@ -95,6 +131,7 @@ func TestScopeProjectAndLedgerAliasCanonicalization(t *testing.T) {
 		Status: entry.Stable,
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "  Orchard   App \t "}},
 	}
+	st.Entries[spacedEntry.ID] = spacedEntry
 	gotSpaced := Subjects(st, spacedEntry)
 	if !slices.Contains(gotSpaced, "scope:project:orchard-app") {
 		t.Fatalf("spaced ScopeProject subjects = %v, want scope:project:orchard-app", gotSpaced)
@@ -171,13 +208,125 @@ func TestScopeProjectAndLedgerAliasCanonicalization(t *testing.T) {
 	}
 }
 
+func TestRegistrySamePriorityAmbiguityFailsClosedAndFallsBack(t *testing.T) {
+	// 1. KB duplicate Name conflict: two KB rows share display name "Catalog".
+	kbNameConflict := &store.State{
+		Entries: map[string]*entry.Entry{},
+		Exits: &entry.Exits{
+			Projects: []entry.KBProject{
+				{ID: "catalog-alpha", Name: "Catalog"},
+				{ID: "catalog-beta", Name: "Catalog"},
+				{ID: "catalog-gamma", Name: "Catalog"},
+			},
+		},
+	}
+	explicitDupName := &entry.Entry{
+		ID:     "e-dup-name",
+		Facet:  entry.Workflow,
+		Status: entry.Stable,
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "Catalog"}},
+	}
+	if markers := projectMarkersIn(Subjects(kbNameConflict, explicitDupName)); !slices.Equal(markers, []string{"scope:project:catalog"}) {
+		t.Fatalf("KB duplicate-name ScopeProject markers = %v, want fallback [scope:project:catalog]", markers)
+	}
+	for _, raw := range []string{"Catalog", "acme/catalog", "catalog/docs", "catalog-cli"} {
+		e := &entry.Entry{
+			ID:     "e-dup-obj-" + raw,
+			Facet:  entry.Tools,
+			Status: entry.Stable,
+			Scopes: []entry.Scope{{Kind: entry.ScopeObject, Name: raw}},
+		}
+		if markers := projectMarkersIn(Subjects(kbNameConflict, e)); len(markers) != 0 {
+			t.Fatalf("KB duplicate-name ScopeObject(%q) unexpectedly locked: %v", raw, markers)
+		}
+	}
+
+	// 2. KB alias conflict: three KB rows share alias "shared-legacy" (never revives after conflict).
+	kbAliasConflict := &store.State{
+		Entries: map[string]*entry.Entry{},
+		Exits: &entry.Exits{
+			Projects: []entry.KBProject{
+				{ID: "orchard-app", Name: "Orchard App", Aliases: []string{"shared-legacy"}},
+				{ID: "kiln-service", Name: "Kiln Service", Aliases: []string{"shared-legacy"}},
+				{ID: "velvet-loom", Name: "Velvet Loom", Aliases: []string{"shared-legacy"}},
+			},
+		},
+	}
+	explicitDupAlias := &entry.Entry{
+		ID:     "e-dup-alias",
+		Facet:  entry.Workflow,
+		Status: entry.Stable,
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "shared-legacy"}},
+	}
+	if markers := projectMarkersIn(Subjects(kbAliasConflict, explicitDupAlias)); !slices.Equal(markers, []string{"scope:project:shared-legacy"}) {
+		t.Fatalf("KB conflicting-alias ScopeProject markers = %v, want fallback [scope:project:shared-legacy]", markers)
+	}
+	for _, raw := range []string{"shared-legacy", "acme/shared-legacy", "shared-legacy/docs"} {
+		e := &entry.Entry{
+			ID:     "e-dup-alias-obj-" + raw,
+			Facet:  entry.Tools,
+			Status: entry.Stable,
+			Scopes: []entry.Scope{{Kind: entry.ScopeObject, Name: raw}},
+		}
+		if markers := projectMarkersIn(Subjects(kbAliasConflict, e)); len(markers) != 0 {
+			t.Fatalf("KB conflicting-alias ScopeObject(%q) unexpectedly locked: %v", raw, markers)
+		}
+	}
+
+	// 3. Graph alias conflict: two project nodes share "graph-shared".
+	graphConflict := &store.State{
+		Entries: map[string]*entry.Entry{},
+		Graph: &store.Graph{Nodes: map[string]*store.Node{
+			"node-a": {Type: entry.ScopeProject, Name: "alpha-studio", Aliases: []store.Alias{{Name: "graph-shared"}}},
+			"node-b": {Type: entry.ScopeProject, Name: "bravo-studio", Aliases: []store.Alias{{Name: "graph-shared"}}},
+		}},
+	}
+	explicitGraphAlias := &entry.Entry{
+		ID:     "e-graph-alias",
+		Facet:  entry.Workflow,
+		Status: entry.Stable,
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "graph-shared"}},
+	}
+	if markers := projectMarkersIn(Subjects(graphConflict, explicitGraphAlias)); !slices.Equal(markers, []string{"scope:project:graph-shared"}) {
+		t.Fatalf("graph conflicting-alias ScopeProject markers = %v, want fallback [scope:project:graph-shared]", markers)
+	}
+	if markers := projectMarkersIn(Subjects(graphConflict, &entry.Entry{
+		ID: "e-graph-compound", Facet: entry.Tools, Status: entry.Stable,
+		Scopes: []entry.Scope{{Kind: entry.ScopeObject, Name: "acme/graph-shared"}},
+	})); len(markers) != 0 {
+		t.Fatalf("graph conflicting-alias compound unexpectedly locked: %v", markers)
+	}
+
+	// Stronger priority (KB priority 0) cleanly overrides lower-priority graph ambiguity (priority 2).
+	graphConflict.Exits = &entry.Exits{
+		Projects: []entry.KBProject{{ID: "kb-winner", Name: "KB Winner", Aliases: []string{"graph-shared"}}},
+	}
+	if markers := projectMarkersIn(Subjects(graphConflict, explicitGraphAlias)); !slices.Equal(markers, []string{"scope:project:kb-winner"}) {
+		t.Fatalf("KB priority-0 override over graph conflict = %v, want [scope:project:kb-winner]", markers)
+	}
+}
+
 func TestCompoundObjectMatchingPositiveAndFailClosedNegativeCases(t *testing.T) {
 	st := syntheticProjectRegistryState()
-	// Add a short project name and an overlapping prefix project to test strict boundary rules.
+	// Add short (<4 rune) "art", >=4 rune "loom", overlapping "orchard", and common technical words
+	// ("docker", "linux", "prod", "docs", "api") to verify strict boundary, length, and stopword guards.
 	st.Exits.Projects = append(st.Exits.Projects,
 		entry.KBProject{ID: "art", Name: "Art"},
+		entry.KBProject{ID: "loom", Name: "Loom"},
 		entry.KBProject{ID: "orchard", Name: "Orchard"},
+		entry.KBProject{ID: "docker", Name: "Docker"},
+		entry.KBProject{ID: "linux", Name: "Linux"},
+		entry.KBProject{ID: "prod", Name: "Prod"},
+		entry.KBProject{ID: "docs", Name: "Docs"},
+		entry.KBProject{ID: "api", Name: "API"},
 	)
+	// Also register a priority-1-only live ScopeProject (not in KB or Graph).
+	st.Entries["e-self-only"] = &entry.Entry{
+		ID:     "e-self-only",
+		Facet:  entry.Workflow,
+		Status: entry.Stable,
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "self-only-proj"}},
+	}
 
 	positive := []struct {
 		name string
@@ -192,8 +341,8 @@ func TestCompoundObjectMatchingPositiveAndFailClosedNegativeCases(t *testing.T) 
 		{name: "space_module", raw: "orchard-app worker", want: "scope:project:orchard-app"},
 		{name: "space_multiword_proj", raw: "Orchard App release pipeline", want: "scope:project:orchard-app"},
 		{name: "space_paren_env", raw: "orchard-app (staging)", want: "scope:project:orchard-app"},
-		{name: "hyphen_suffix", raw: "orchard-app-cli", want: "scope:project:orchard-app"},
-		{name: "hyphen_prefix", raw: "staging-orchard-app", want: "scope:project:orchard-app"},
+		{name: "hyphen_prefix_anchored", raw: "orchard-app-cli", want: "scope:project:orchard-app"},
+		{name: "hyphen_multipart_tail_anchored", raw: "staging-orchard-app", want: "scope:project:orchard-app"},
 		{name: "underscore_suffix", raw: "orchard-app_worker", want: "scope:project:orchard-app"},
 		{name: "colon_suffix", raw: "orchard-app:deploy", want: "scope:project:orchard-app"},
 		{name: "colon_prefix", raw: "deploy:orchard-app", want: "scope:project:orchard-app"},
@@ -202,8 +351,10 @@ func TestCompoundObjectMatchingPositiveAndFailClosedNegativeCases(t *testing.T) 
 		{name: "alias_in_org_repo", raw: "acme/orchard-legacy", want: "scope:project:orchard-app"},
 		{name: "alias_in_subpath", raw: "orchard-legacy/docs", want: "scope:project:orchard-app"},
 		{name: "same_project_alias_and_canonical", raw: "orchard-legacy/orchard-app", want: "scope:project:orchard-app"},
-		{name: "short_proj_with_slash_boundary", raw: "acme/art", want: "scope:project:art"},
-		{name: "short_proj_with_hyphen_boundary", raw: "art-cli", want: "scope:project:art"},
+		{name: "short_lt4_whole_slash_segment", raw: "acme/art", want: "scope:project:art"},
+		{name: "short_ge4_hyphen_part0_anchored", raw: "loom-cli", want: "scope:project:loom"},
+		{name: "exact_stopword_unaffected", raw: "docker", want: "scope:project:docker"},
+		{name: "exact_self_registered_unaffected", raw: "self-only-proj", want: "scope:project:self-only-proj"},
 	}
 	for _, tc := range positive {
 		t.Run("positive_"+tc.name, func(t *testing.T) {
@@ -236,6 +387,30 @@ func TestCompoundObjectMatchingPositiveAndFailClosedNegativeCases(t *testing.T) 
 		{name: "multi_slash_and_tail", raw: "orchard-app/docs for kiln-service"},
 		{name: "multi_alias_cross", raw: "orchard-legacy/kiln-legacy"},
 
+		// Short (<4 rune) sub-fragments and unanchored hyphen/underscore compounds must never lock.
+		{name: "short_lt4_state_of_the_art", raw: "state-of-the-art"},
+		{name: "short_lt4_pop_art", raw: "pop-art"},
+		{name: "short_lt4_smart_art", raw: "smart-art"},
+		{name: "short_lt4_art_deco", raw: "art-deco"},
+		{name: "short_lt4_art_cli", raw: "art-cli"},
+		{name: "short_lt4_docs_art_history_notes", raw: "docs/art-history/notes"},
+		{name: "unanchored_single_tail_loom", raw: "pop-loom"},
+		{name: "unanchored_middle_loom", raw: "my-loom-worker"},
+		{name: "unanchored_path_tail_loom", raw: "notes/pop-loom/draft"},
+		{name: "unanchored_middle_multipart", raw: "my-orchard-app-cli"},
+
+		// Compound stopwords must never lock compound objects even when registered in KB.
+		{name: "stopword_docker_compose", raw: "docker-compose"},
+		{name: "stopword_my_linux_notes", raw: "my-linux-notes"},
+		{name: "stopword_prod_cutover", raw: "blue-green-prod-cutover"},
+		{name: "stopword_acme_docs", raw: "acme/docs"},
+		{name: "stopword_api_gateway", raw: "api-gateway"},
+
+		// Priority-1 self-registered ScopeProject must not drive compound matching.
+		{name: "self_registered_org_repo", raw: "acme/self-only-proj"},
+		{name: "self_registered_hyphen_cli", raw: "self-only-proj-cli"},
+		{name: "self_registered_space_worker", raw: "self-only-proj worker"},
+
 		// Non-boundary substrings must never match short project "art".
 		{name: "substring_startup", raw: "startup"},
 		{name: "substring_cart", raw: "cart"},
@@ -249,9 +424,10 @@ func TestCompoundObjectMatchingPositiveAndFailClosedNegativeCases(t *testing.T) 
 		{name: "generic_runtime_worker", raw: "runtime-worker"},
 		{name: "generic_system_tools", raw: "system:tools"},
 
-		// Ordinary free text must never match.
+		// Ordinary free text and >6 word phrases must never match.
 		{name: "free_text_middle", raw: "work inside orchard-app today"},
 		{name: "free_text_after_colon", raw: "note: work inside orchard-app today"},
+		{name: "free_text_over_six_words", raw: "orchard-app release notes prepared for the whole quarterly team review"},
 	}
 	for _, tc := range negative {
 		t.Run("negative_"+tc.name, func(t *testing.T) {
@@ -271,7 +447,6 @@ func TestCompoundObjectMatchingPositiveAndFailClosedNegativeCases(t *testing.T) 
 func TestScopeRuntimeAndWorldSubjectTargetProjection(t *testing.T) {
 	st := syntheticProjectRegistryState()
 
-	// ScopeRuntime exact, alias, and single-project compound resolve to canonical marker.
 	rtCases := []struct {
 		name        string
 		runtimeName string
@@ -299,7 +474,6 @@ func TestScopeRuntimeAndWorldSubjectTargetProjection(t *testing.T) {
 		})
 	}
 
-	// World entry Subject / Target projection and cross-project isolation.
 	worldCases := []struct {
 		name    string
 		subject string
@@ -369,7 +543,7 @@ func TestLedgerDefensiveScopeGuardsAndSlotPriority(t *testing.T) {
 	st := syntheticProjectRegistryState()
 
 	// Backing entry scoped to kiln-service with enough subjects to saturate MaxSubjects.
-	backing := &entry.Entry{
+	backingKiln := &entry.Entry{
 		ID:     "e-kiln-backing",
 		Facet:  entry.Workflow,
 		Status: entry.Stable,
@@ -379,12 +553,39 @@ func TestLedgerDefensiveScopeGuardsAndSlotPriority(t *testing.T) {
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "kiln-service"}},
 	}
 	for i := 0; i < MaxSubjects; i++ {
-		backing.Scopes = append(backing.Scopes, entry.Scope{
+		backingKiln.Scopes = append(backingKiln.Scopes, entry.Scope{
 			Kind: entry.ScopeObject,
 			Name: fmt.Sprintf("backing-tag-%02d", i),
 		})
 	}
-	st.Entries[backing.ID] = backing
+	backingOrchardA := &entry.Entry{
+		ID:     "e-orchard-backing-a",
+		Facet:  entry.Workflow,
+		Status: entry.Stable,
+		Origin: entry.Behavior,
+		Text:   "Check orchard-app calibration before batch start.",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-app"}},
+	}
+	backingOrchardB := &entry.Entry{
+		ID:     "e-orchard-backing-b",
+		Facet:  entry.Workflow,
+		Status: entry.Stable,
+		Origin: entry.Behavior,
+		Text:   "Archive orchard-app logs after batch end.",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-legacy"}},
+	}
+	backingUnscoped := &entry.Entry{
+		ID:     "e-unscoped-backing",
+		Facet:  entry.Tools,
+		Status: entry.Stable,
+		Origin: entry.Behavior,
+		Text:   "Verify batch-daemon heartbeat file.",
+		Object: "batch-daemon",
+	}
+	st.Entries[backingKiln.ID] = backingKiln
+	st.Entries[backingOrchardA.ID] = backingOrchardA
+	st.Entries[backingOrchardB.ID] = backingOrchardB
+	st.Entries[backingUnscoped.ID] = backingUnscoped
 
 	items := []entry.ResidentLedgerItem{
 		{
@@ -422,11 +623,43 @@ func TestLedgerDefensiveScopeGuardsAndSlotPriority(t *testing.T) {
 			Status:          entry.LedgerStatusProposed,
 			RecallQualified: true,
 			VisibilityTier:  int(ledger.VisibilityTier1RecallActive),
-			CoveredIDs:      []string{backing.ID},
+			CoveredIDs:      []string{backingKiln.ID},
 			Subjects:        []string{"rollback-check", "scope:project:kiln-service"},
 		},
 		{
-			ID:              "lr-slot-priority",
+			ID:              "lr-project-global-no-inherit",
+			Kind:            entry.LedgerKindRule,
+			Scope:           "project:global",
+			Text:            "Keep synthetic global rule independent of backing project tags.",
+			Status:          entry.LedgerStatusProposed,
+			RecallQualified: true,
+			VisibilityTier:  int(ledger.VisibilityTier1RecallActive),
+			CoveredIDs:      []string{backingKiln.ID},
+			Subjects:        []string{"scope:project:kiln-service"},
+		},
+		{
+			ID:              "lr-scope-project-global-no-inherit",
+			Kind:            entry.LedgerKindRule,
+			Scope:           "scope:project:global",
+			Text:            "Keep explicit global opt-out rule independent of backing project tags.",
+			Status:          entry.LedgerStatusProposed,
+			RecallQualified: true,
+			VisibilityTier:  int(ledger.VisibilityTier1RecallActive),
+			CoveredIDs:      []string{backingKiln.ID},
+			Subjects:        []string{"scope:project:kiln-service"},
+		},
+		{
+			ID:              "lr-generic-project-no-inherit",
+			Kind:            entry.LedgerKindRule,
+			Scope:           "project:workspace",
+			Text:            "Generic workspace project scope must never inherit backing project markers.",
+			Status:          entry.LedgerStatusProposed,
+			RecallQualified: true,
+			VisibilityTier:  int(ledger.VisibilityTier1RecallActive),
+			CoveredIDs:      []string{backingOrchardA.ID, backingKiln.ID},
+		},
+		{
+			ID:              "lr-slot-priority-no-foreign",
 			Kind:            entry.LedgerKindRule,
 			Scope:           "project:orchard-app",
 			Text:            "Archive synthetic build logs before tagging orchard-app.",
@@ -434,7 +667,39 @@ func TestLedgerDefensiveScopeGuardsAndSlotPriority(t *testing.T) {
 			RecallQualified: true,
 			VisibilityTier:  int(ledger.VisibilityTier1RecallActive),
 			ScenarioTags:    []string{entry.ScenarioVerifyGate},
-			CoveredIDs:      []string{backing.ID},
+			CoveredIDs:      []string{backingKiln.ID},
+			Subjects:        []string{"scope:project:kiln-service"},
+		},
+		{
+			ID:              "lr-runtime-mixed-backing",
+			Kind:            entry.LedgerKindRule,
+			Scope:           "runtime:batch-daemon",
+			Text:            "Inspect batch-daemon metrics across mixed backing entries.",
+			Status:          entry.LedgerStatusProposed,
+			RecallQualified: true,
+			VisibilityTier:  int(ledger.VisibilityTier1RecallActive),
+			CoveredIDs:      []string{backingUnscoped.ID, backingKiln.ID},
+			Subjects:        []string{"scope:project:kiln-service"},
+		},
+		{
+			ID:              "lr-runtime-conflict-backing",
+			Kind:            entry.LedgerKindRule,
+			Scope:           "runtime:batch-daemon",
+			Text:            "Inspect batch-daemon logs across two distinct projects.",
+			Status:          entry.LedgerStatusProposed,
+			RecallQualified: true,
+			VisibilityTier:  int(ledger.VisibilityTier1RecallActive),
+			CoveredIDs:      []string{backingOrchardA.ID, backingKiln.ID},
+		},
+		{
+			ID:              "lr-runtime-unanimous-backing",
+			Kind:            entry.LedgerKindRule,
+			Scope:           "runtime:batch-daemon",
+			Text:            "Inspect batch-daemon logs when every backing entry belongs to one project.",
+			Status:          entry.LedgerStatusProposed,
+			RecallQualified: true,
+			VisibilityTier:  int(ledger.VisibilityTier1RecallActive),
+			CoveredIDs:      []string{backingOrchardA.ID, backingOrchardB.ID},
 		},
 	}
 
@@ -450,21 +715,54 @@ func TestLedgerDefensiveScopeGuardsAndSlotPriority(t *testing.T) {
 		t.Fatalf("object:<org/repo> ledger rule markers = %v, want [scope:project:orchard-app]", markers)
 	}
 
-	rtUnreg := poolEntryByID(t, pool, "lr-runtime-unregistered")
-	if markers := projectMarkersIn(rtUnreg.Subjects); len(markers) != 0 {
-		t.Fatalf("unregistered runtime ledger rule emitted markers %v, want empty", markers)
+	for _, id := range []string{
+		"lr-runtime-unregistered",
+		"lr-global-no-inherit",
+		"lr-project-global-no-inherit",
+		"lr-scope-project-global-no-inherit",
+		"lr-generic-project-no-inherit",
+		"lr-runtime-mixed-backing",
+		"lr-runtime-conflict-backing",
+	} {
+		got := poolEntryByID(t, pool, id)
+		if markers := projectMarkersIn(got.Subjects); len(markers) != 0 {
+			t.Errorf("%s unexpectedly carried project scope markers %v, want empty", id, markers)
+		}
 	}
 
-	globalRule := poolEntryByID(t, pool, "lr-global-no-inherit")
-	if markers := projectMarkersIn(globalRule.Subjects); len(markers) != 0 {
-		t.Fatalf("global ledger rule inherited project scope markers %v, want empty", markers)
-	}
-
-	slotRule := poolEntryByID(t, pool, "lr-slot-priority")
+	slotRule := poolEntryByID(t, pool, "lr-slot-priority-no-foreign")
 	if len(slotRule.Subjects) > MaxSubjects {
 		t.Fatalf("slot-priority subjects len = %d, want <= %d", len(slotRule.Subjects), MaxSubjects)
 	}
-	if !slices.Contains(slotRule.Subjects, "scope:project:orchard-app") {
-		t.Fatalf("rule projectScopeTags crowded out by backingSubjects: %v", slotRule.Subjects)
+	if markers := projectMarkersIn(slotRule.Subjects); !slices.Equal(markers, []string{"scope:project:orchard-app"}) {
+		t.Fatalf("scoped rule markers = %v, want only [scope:project:orchard-app] without foreign backing marker", markers)
+	}
+
+	unanimousRule := poolEntryByID(t, pool, "lr-runtime-unanimous-backing")
+	if markers := projectMarkersIn(unanimousRule.Subjects); !slices.Equal(markers, []string{"scope:project:orchard-app"}) {
+		t.Fatalf("unanimous-backing runtime rule markers = %v, want [scope:project:orchard-app]", markers)
+	}
+}
+
+func TestSharedPageRenderIndexMemoizesProjectMatchesBounded(t *testing.T) {
+	st := syntheticProjectRegistryState()
+	shared := &sharedPageRenderIndex{}
+	if got := shared.matchProjectSlug(st, "acme/orchard-app"); got != "orchard-app" {
+		t.Fatalf("first match = %q, want orchard-app", got)
+	}
+	if got := shared.matchProjectSlug(st, "acme/orchard-app"); got != "orchard-app" {
+		t.Fatalf("memoized match = %q, want orchard-app", got)
+	}
+	if got := shared.matchProjectSlug(st, "orchard-app/kiln-service"); got != "" {
+		t.Fatalf("multi-project match = %q, want empty", got)
+	}
+	for i := 0; i < maxProjectMatchMemo+32; i++ {
+		_ = shared.matchProjectSlug(st, fmt.Sprintf("unregistered-item-%05d", i))
+	}
+	shared.matchMu.RLock()
+	size := len(shared.matchMem)
+	shared.matchMu.RUnlock()
+	if size > maxProjectMatchMemo {
+		t.Fatalf("shared match memo size = %d, exceeded cap %d", size, maxProjectMatchMemo)
 	}
 }
