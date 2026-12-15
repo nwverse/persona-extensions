@@ -15,7 +15,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-func setupMemoryChangedWritePathApp(t *testing.T) (*app, *store.Store, func() []memoryChangedParams) {
+func setupMemoryChangedWritePathApp(t *testing.T) (*app, *store.Store, func() []memoryChangedParams, func() int) {
 	t.Helper()
 	a, st := toolApp(t)
 	a.c.Live = &curate.Live{}
@@ -24,6 +24,13 @@ func setupMemoryChangedWritePathApp(t *testing.T) (*app, *store.Store, func() []
 
 	var mu sync.Mutex
 	var events []memoryChangedParams
+	publishCount := 0
+	a.c.OnPublish = func(pubSt *store.State) {
+		mu.Lock()
+		publishCount++
+		mu.Unlock()
+		a.onPublish(pubSt)
+	}
 	a.memoryNotify.debounce = time.Hour
 	a.memoryNotify.maxWait = time.Hour
 	a.memoryNotify.setSender(func(p memoryChangedParams) error {
@@ -45,7 +52,14 @@ func setupMemoryChangedWritePathApp(t *testing.T) (*app, *store.Store, func() []
 		mu.Unlock()
 		return out
 	}
-	return a, st, flushAndTake
+	takePublishes := func() int {
+		mu.Lock()
+		n := publishCount
+		publishCount = 0
+		mu.Unlock()
+		return n
+	}
+	return a, st, flushAndTake, takePublishes
 }
 
 func assertNotifiedMonotonic(t *testing.T, label string, events []memoryChangedParams, lastGen *uint64) {
@@ -66,7 +80,7 @@ func assertNotifiedMonotonic(t *testing.T, label string, events []memoryChangedP
 
 func TestMemoryChangedAllWritePathsEmitNotifications(t *testing.T) {
 	ctx := context.Background()
-	a, st, flush := setupMemoryChangedWritePathApp(t)
+	a, st, flush, takePublishes := setupMemoryChangedWritePathApp(t)
 	var lastGen uint64
 
 	const (
@@ -187,7 +201,8 @@ func TestMemoryChangedAllWritePathsEmitNotifications(t *testing.T) {
 	}
 	assertNotifiedMonotonic(t, "v4Action(ledger:retire)", flush(), &lastGen)
 
-	// 9. UI page action mem:confirm.
+	// 9. UI page action mem:confirm (must Publish exactly once, not twice).
+	_ = takePublishes()
 	req := &ext.UIRequest{
 		UIParams: wire.UIParams{
 			Action: "mem:confirm",
@@ -196,6 +211,9 @@ func TestMemoryChangedAllWritePathsEmitNotifications(t *testing.T) {
 	}
 	if _, err := a.homeAction(ctx, req); err != nil {
 		t.Fatalf("ui homeAction mem:confirm: %v", err)
+	}
+	if pubs := takePublishes(); pubs != 1 {
+		t.Fatalf("ui.homeAction(mem:confirm) published %d times, want 1", pubs)
 	}
 	assertNotifiedMonotonic(t, "ui.homeAction(mem:confirm)", flush(), &lastGen)
 

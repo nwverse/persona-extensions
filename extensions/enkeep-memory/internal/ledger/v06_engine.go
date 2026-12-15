@@ -1457,7 +1457,7 @@ func collectRuleProvenanceWith(r *LedgerRule, st *store.State, batch *exportBatc
 				p.StableBackingCount++
 			}
 		}
-		if strings.EqualFold(root.Type, "correction") || entry.FastHotDay(root) != "" {
+		if strings.EqualFold(root.Type, "correction") {
 			p.HighStart = true
 		}
 		for _, item := range expandEntryForHydration(st, root) {

@@ -320,6 +320,7 @@ func CollectLeafProvenanceV07(st *store.State, roots []string) RuleProvenanceV07
 	workspaces := map[string]bool{}
 	for _, leaf := range leaves {
 		contributed := false
+		hasNonHistoryEv := false
 		for _, ev := range leaf.Evidence {
 			if !entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				continue
@@ -335,6 +336,9 @@ func CollectLeafProvenanceV07(st *store.State, roots []string) RuleProvenanceV07
 			}
 			seen[key] = true
 			contributed = true
+			if !strings.EqualFold(strings.TrimSpace(ev.Era), entry.EraHistory) {
+				hasNonHistoryEv = true
+			}
 			sc := entry.SceneTypeOfEvidenceWithHint(ev, st.QuoteHint(ev.Ref))
 			p.Events = append(p.Events, LeafEvent{Day: d, Ref: ref, LeafID: leaf.ID, SceneType: sc})
 			p.Days = addSortedUnique(p.Days, d)
@@ -360,7 +364,7 @@ func CollectLeafProvenanceV07(st *store.State, roots []string) RuleProvenanceV07
 			if leaf.Domain != "" {
 				domains[leaf.Domain] = true
 			}
-			if strings.EqualFold(strings.TrimSpace(leaf.Type), "correction") || entry.FastHotDay(leaf) != "" {
+			if hasNonHistoryEv && strings.EqualFold(strings.TrimSpace(leaf.Type), "correction") {
 				p.HasDirectCorrection = true
 			}
 		}
@@ -404,9 +408,6 @@ func CollectLeafProvenanceV07(st *store.State, roots []string) RuleProvenanceV07
 				}
 				if q.Domain != "" {
 					domains[q.Domain] = true
-				}
-				if q.IsCorr {
-					p.HasDirectCorrection = true
 				}
 				return true
 			})

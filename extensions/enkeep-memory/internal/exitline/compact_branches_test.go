@@ -45,11 +45,11 @@ func TestSynthesizedCarrierCompactsVerboseBranchesAndPreservesExclusions(t *test
 	reading := settle.ClaimsReading{ID: "lg-verbose-branches", Groups: groups}
 
 	res := FormatLine(Item{
-		ID:                   "lg-verbose-branches",
-		Prefix:               "[Guardrail] ",
+		ID:                   "lr-verbose-branches",
+		Prefix:               "[Rule] ",
 		Body:                 "Verify kiln glaze batch cards before assigning shelf numbers",
 		IsSynthesizedCarrier: true,
-		ProtectedCore:        true,
+		ProtectedCore:        false,
 		Reading:              &reading,
 	}, Options{Now: "2026-12-14", Lang: "en"})
 	if res.Dropped {
@@ -89,12 +89,12 @@ func TestRenderAppliesCompactsManyPositivePlacesAndCarrierSituations(t *testing.
 		}},
 	}
 	res := FormatLine(Item{
-		ID:                   "lg-many-places",
-		Prefix:               "[Guardrail] ",
+		ID:                   "lr-many-places",
+		Prefix:               "[Rule] ",
 		Body:                 "Inspect cedar drying racks before stacking trays",
 		Situation:            "autumn harvest; winter storage; spring thaw; summer misting",
 		IsSynthesizedCarrier: true,
-		ProtectedCore:        true,
+		ProtectedCore:        false,
 		Reading:              &reading,
 	}, Options{Now: "2026-12-14", Lang: "en"})
 	if res.Dropped {
@@ -107,5 +107,96 @@ func TestRenderAppliesCompactsManyPositivePlacesAndCarrierSituations(t *testing.
 	}
 	if strings.Contains(res.Text, "orchard-07") {
 		t.Fatalf("omitted positive place leaked into compacted line: %q", res.Text)
+	}
+}
+
+func TestProtectedCoreAndProhibitiveAndExceptionClausesNeverCompact(t *testing.T) {
+	// 1. ProtectedCore guardrail with 8 limited places and 3-clause situation carrying
+	// an explicit "unless" exception must keep every place and clause verbatim.
+	places := make([]settle.Place, 0, 8)
+	for i := 0; i < 8; i++ {
+		places = append(places, settle.Place{System: settle.SystemPersona, Project: fmt.Sprintf("kiln-bay-%02d", i)})
+	}
+	reading := settle.ClaimsReading{
+		ID: "lg-protected-full",
+		Groups: []settle.ClaimGroupReading{{
+			App: settle.Applicability{
+				Place: settle.PlaceApplicability{Value: settle.TriLimited, LimitedTo: places},
+				Actor: settle.ActorApplicability{Value: settle.TriUnlimited},
+				Time:  settle.TimeApplicability{Value: settle.TriUnlimited},
+			},
+		}},
+	}
+	const conjSit = "deploying to production; not during incident response; unless the owner explicitly waives review"
+	protRes := FormatLine(Item{
+		ID:                   "lg-protected-full",
+		Prefix:               "[Guardrail] ",
+		Body:                 "Check synthetic checksum manifests before releasing firmware",
+		Situation:            conjSit,
+		IsSynthesizedCarrier: true,
+		ProtectedCore:        true,
+		Reading:              &reading,
+	}, Options{Now: "2026-12-14", Lang: "en"})
+	if protRes.Dropped {
+		t.Fatalf("protected guardrail dropped unexpectedly: %+v", protRes)
+	}
+	for i := 0; i < 8; i++ {
+		wantPlace := fmt.Sprintf("kiln-bay-%02d", i)
+		if !strings.Contains(protRes.Text, wantPlace) {
+			t.Fatalf("protected guardrail truncated place %q: %q", wantPlace, protRes.Text)
+		}
+	}
+	for _, wantClause := range []string{"deploying to production", "not during incident response", "unless the owner explicitly waives review"} {
+		if !strings.Contains(protRes.Text, wantClause) {
+			t.Fatalf("protected guardrail lost situation clause %q: %q", wantClause, protRes.Text)
+		}
+	}
+	if strings.Contains(protRes.Text, "situations total") || strings.Contains(protRes.Text, "places total") {
+		t.Fatalf("protected guardrail must never be summarized: %q", protRes.Text)
+	}
+
+	// 2. Non-protected rule with 3 conjunctive clauses containing "not" and "unless"
+	// must keep all 3 clauses verbatim and never rewrite conjunction into "situations total".
+	nonProtExcRes := FormatLine(Item{
+		ID:                   "lr-nonprot-unless",
+		Prefix:               "[Rule] ",
+		Body:                 "Archive synthetic kiln logs before rotating storage drums",
+		Situation:            conjSit,
+		IsSynthesizedCarrier: true,
+		ProtectedCore:        false,
+	}, Options{Now: "2026-12-14", Lang: "en"})
+	if nonProtExcRes.Dropped {
+		t.Fatalf("non-protected exception line dropped: %+v", nonProtExcRes)
+	}
+	for _, wantClause := range []string{"deploying to production", "not during incident response", "unless the owner explicitly waives review"} {
+		if !strings.Contains(nonProtExcRes.Text, wantClause) {
+			t.Fatalf("non-protected line lost exception/negation clause %q: %q", wantClause, nonProtExcRes.Text)
+		}
+	}
+	if strings.Contains(nonProtExcRes.Text, "situations total") {
+		t.Fatalf("conjunctive clause with unless/not was rewritten to situations total: %q", nonProtExcRes.Text)
+	}
+
+	// 3. Non-protected prohibitive rule with 8 limited places must retain all 8 places
+	// so the prohibition scope is never silently narrowed.
+	prohibRes := FormatLine(Item{
+		ID:                   "lr-prohib-8places",
+		Prefix:               "[Rule] ",
+		Body:                 "Never trigger automated kiln purge during active firing cycles",
+		IsSynthesizedCarrier: true,
+		ProtectedCore:        false,
+		Reading:              &reading,
+	}, Options{Now: "2026-12-14", Lang: "en"})
+	if prohibRes.Dropped {
+		t.Fatalf("prohibitive line dropped: %+v", prohibRes)
+	}
+	for i := 0; i < 8; i++ {
+		wantPlace := fmt.Sprintf("kiln-bay-%02d", i)
+		if !strings.Contains(prohibRes.Text, wantPlace) {
+			t.Fatalf("prohibitive rule narrowed place scope (missing %q): %q", wantPlace, prohibRes.Text)
+		}
+	}
+	if strings.Contains(prohibRes.Text, "places total") {
+		t.Fatalf("prohibitive rule place list must not be truncated: %q", prohibRes.Text)
 	}
 }

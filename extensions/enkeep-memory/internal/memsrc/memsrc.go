@@ -696,9 +696,10 @@ func Status(e *entry.Entry) string {
 }
 
 const (
-	recentCorrectionWindowDays = 7
-	recentCorrectionMaxBonus   = 120
-	recentCorrectionRankCap    = 945
+	recentCorrectionWindowDays    = 7
+	recentCorrectionMaxBonus      = 120
+	recentCorrectionRankCap       = 945
+	recentLedgerCorrectionRankCap = 905
 )
 
 // recentExplicitCorrectionRecall admits a fresh, directly quoted self-correction to the non-standing
@@ -771,6 +772,10 @@ func recentExplicitCorrectionRecallResolved(st *store.State, e *entry.Entry, asO
 // for a Tier 1 proposed ledger rule backed by a fresh direct owner-quoted
 // correction, while enforcing the fail-closed Tier 0 safety floor across rule
 // fields and every live backing entry.
+//
+// Performance: performs only O(1) freshness and owner-quote checks first and
+// returns immediately when no backing entry has a fresh (0..7d) direct
+// correction, avoiding Unicode regex polarity/shell scans on the common path.
 func recentLedgerCorrectionRecallBonus(st *store.State, r entry.ResidentLedgerItem, asOfDay string, asOfResolved bool) (int, bool) {
 	if st == nil || len(r.CoveredIDs) == 0 {
 		return 0, false
@@ -781,20 +786,18 @@ func recentLedgerCorrectionRecallBonus(st *store.State, r entry.ResidentLedgerIt
 	if strings.EqualFold(strings.TrimSpace(r.PermissionPolarity), entry.PermissionGrantOrRelax) {
 		return 0, false
 	}
-	for _, field := range []string{r.Text, r.CompactText, r.Exception, r.Situation} {
-		if strings.TrimSpace(field) != "" && entry.ClassifyPermissionPolarity(field, "") == entry.PermissionGrantOrRelax {
-			return 0, false
-		}
-	}
-	rawText := r.EffectiveText()
-	if entry.IsAdhocIncidentShellText(rawText) || entry.IsAssistantReportingScriptText(rawText) {
-		return 0, false
-	}
 	if !asOfResolved {
 		asOfDay, _ = resolveAsOf(asOfDay)
 	}
-	ruleCorrectionSignal := r.HotSlotEligible || r.ViolationCount > 0 || r.LastViolationAt != "" || entry.IsExplicitCorrectionText(rawText)
-	bestAge := recentCorrectionWindowDays + 1
+
+	// Pass 1 (O(1) only): collect live backing entries and check whether any
+	// backing entry carries a fresh (0..7d) direct owner-quoted correction.
+	type freshBacking struct {
+		e   *entry.Entry
+		age int
+	}
+	var liveBacking []*entry.Entry
+	var freshCandidates []freshBacking
 	seen := make(map[string]bool, len(r.CoveredIDs))
 	for _, rawID := range r.CoveredIDs {
 		id := baseLineageID(rawID)
@@ -806,21 +809,18 @@ func recentLedgerCorrectionRecallBonus(st *store.State, r entry.ResidentLedgerIt
 		if e == nil || !e.Live() {
 			continue
 		}
-		// Fail-closed polarity union: any grant_or_relax backing entry blocks the boost.
 		if slices.ContainsFunc(e.Flags, func(f string) bool {
 			return strings.EqualFold(strings.TrimSpace(f), entry.PermissionGrantOrRelax)
-		}) || entry.ClassifyEntryPermissionPolarity(e, "") == entry.PermissionGrantOrRelax {
+		}) {
 			return 0, false
 		}
+		liveBacking = append(liveBacking, e)
 		if e.Status == entry.Dormant || e.Inferred || entry.IsAssistantNote(e.Origin) || len(e.Evidence) == 0 {
 			continue
 		}
 		fastDay := entry.FastHotDay(e)
-		isCorr := fastDay != "" || strings.EqualFold(strings.TrimSpace(e.Type), "correction")
-		if !isCorr && !ruleCorrectionSignal {
-			continue
-		}
-		if entry.IsAdhocIncidentShell(e) || entry.IsAssistantReportingScript(e) {
+		isCorr := strings.EqualFold(strings.TrimSpace(e.Type), "correction")
+		if fastDay == "" && !isCorr {
 			continue
 		}
 		age := recentCorrectionWindowDays + 1
@@ -839,7 +839,9 @@ func recentLedgerCorrectionRecallBonus(st *store.State, r entry.ResidentLedgerIt
 				continue
 			}
 			hasOwnerQuote = true
-			consider(ev.Day)
+			if isCorr {
+				consider(ev.Day)
+			}
 		}
 		if !hasOwnerQuote {
 			continue
@@ -847,8 +849,38 @@ func recentLedgerCorrectionRecallBonus(st *store.State, r entry.ResidentLedgerIt
 		if fastDay != "" {
 			consider(fastDay)
 		}
-		if age < bestAge {
-			bestAge = age
+		if age <= recentCorrectionWindowDays {
+			freshCandidates = append(freshCandidates, freshBacking{e: e, age: age})
+		}
+	}
+	if len(freshCandidates) == 0 {
+		return 0, false
+	}
+
+	// Pass 2 (only when a fresh 0..7d direct correction exists): enforce the
+	// full fail-closed Tier 0 safety floor across rule fields and every live
+	// backing entry.
+	for _, field := range []string{r.Text, r.CompactText, r.Exception, r.Situation} {
+		if strings.TrimSpace(field) != "" && entry.ClassifyPermissionPolarity(field, "") == entry.PermissionGrantOrRelax {
+			return 0, false
+		}
+	}
+	rawText := r.EffectiveText()
+	if entry.IsAdhocIncidentShellText(rawText) || entry.IsAssistantReportingScriptText(rawText) {
+		return 0, false
+	}
+	for _, e := range liveBacking {
+		if entry.ClassifyEntryPermissionPolarity(e, "") == entry.PermissionGrantOrRelax {
+			return 0, false
+		}
+	}
+	bestAge := recentCorrectionWindowDays + 1
+	for _, fc := range freshCandidates {
+		if entry.IsAdhocIncidentShell(fc.e) || entry.IsAssistantReportingScript(fc.e) {
+			continue
+		}
+		if fc.age < bestAge {
+			bestAge = fc.age
 		}
 	}
 	if bestAge > recentCorrectionWindowDays {
@@ -859,8 +891,8 @@ func recentLedgerCorrectionRecallBonus(st *store.State, r entry.ResidentLedgerIt
 }
 
 // isDirectOwnerQuoteRow applies the shared owner-attribution guard to one evidence row.
-// Historical backfill, blank quotes, unresolved speakers, reported/inferred material and
-// automated sessions never qualify.
+// Historical backfill, blank quotes, unresolved or non-self speakers, mismatched roles,
+// reported/inferred material, and automated sessions never qualify.
 func isDirectOwnerQuoteRow(st *store.State, ev entry.Evidence) bool {
 	if strings.EqualFold(strings.TrimSpace(ev.Era), entry.EraHistory) {
 		return false
@@ -868,14 +900,21 @@ func isDirectOwnerQuoteRow(st *store.State, ev entry.Evidence) bool {
 	if strings.TrimSpace(ev.Quote) == "" && strings.TrimSpace(ev.QuoteRef) == "" {
 		return false
 	}
+	if ev.Who != entry.WhoSelf {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(ev.Role), "other") {
+		return false
+	}
 	hint := st.QuoteHint(ev.Ref)
 	if entry.IsExcludedOwnerQuote(ev, hint, entry.ProfileDefault) {
 		return false
 	}
-	if ev.Who == entry.WhoSelf {
-		return true
+	if strings.TrimSpace(ev.Source) == entry.SrcAgent &&
+		strings.Contains(strings.ToLower(strings.TrimSpace(ev.Ref)), "enkeep.ses_") {
+		return entry.IsOwnerQuote(ev, hint, entry.ProfileDefault)
 	}
-	return entry.IsOwnerQuote(ev, hint, entry.ProfileDefault)
+	return true
 }
 
 // Rank orders entries by how much they matter (0 to 940; pinned 1000), not by how new they are:
@@ -4217,8 +4256,12 @@ func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerIte
 			score := min(1, max(0, r.RankScore))
 			rank = 860 + int(35*score+0.5)
 			if status == entry.LedgerStatusProposed {
-				if bonus, ok := recentLedgerCorrectionRecallBonus(st, r, resolvedAsOf, true); ok && bonus > 0 {
-					rank = min(recentCorrectionRankCap, rank+bonus)
+				if bonus, ok := recentLedgerCorrectionRecallBonus(st, r, resolvedAsOf, true); ok && bonus > 0 && rank < recentLedgerCorrectionRankCap {
+					scaled := (recentLedgerCorrectionRankCap - rank) * bonus / recentCorrectionMaxBonus
+					if scaled == 0 {
+						scaled = 1
+					}
+					rank = min(recentLedgerCorrectionRankCap, rank+scaled)
 				}
 			}
 		case status == entry.LedgerStatusHard:

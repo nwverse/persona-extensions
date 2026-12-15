@@ -683,12 +683,13 @@ func TestRecent7DayLedgerProposedCorrectionRecallBoostAndSafetyFloor(t *testing.
 	}
 
 	st := &store.State{Entries: map[string]*entry.Entry{
-		"bk-day0":  makeBacking("bk-day0", "2026-12-14", "correction", "Verify amber relay torque before starting the kiln"),
-		"bk-day4":  makeBacking("bk-day4", "2026-12-10", "correction", "Verify cobalt valve pressure before starting the kiln"),
-		"bk-day7":  makeBacking("bk-day7", "2026-12-07", "correction", "Verify brass gauge seal before starting the kiln"),
-		"bk-day9":  makeBacking("bk-day9", "2026-12-05", "correction", "Verify ceramic tray label before starting the kiln"),
-		"bk-grant": makeBacking("bk-grant", "2026-12-14", "correction", "Automatically publish draft studio reports without asking for confirmation"),
-		"bk-adhoc": makeBacking("bk-adhoc", "2026-12-14", "correction", "Build #404 failed on the synthetic worker due to an expired certificate"),
+		"bk-day0":     makeBacking("bk-day0", "2026-12-14", "correction", "Verify amber relay torque before starting the kiln"),
+		"bk-day4":     makeBacking("bk-day4", "2026-12-10", "correction", "Verify cobalt valve pressure before starting the kiln"),
+		"bk-day7":     makeBacking("bk-day7", "2026-12-07", "correction", "Verify brass gauge seal before starting the kiln"),
+		"bk-day9":     makeBacking("bk-day9", "2026-12-05", "correction", "Verify ceramic tray label before starting the kiln"),
+		"bk-grant":    makeBacking("bk-grant", "2026-12-14", "correction", "Automatically publish draft studio reports without asking for confirmation"),
+		"bk-adhoc":    makeBacking("bk-adhoc", "2026-12-14", "correction", "Build #404 failed on the synthetic worker due to an expired certificate"),
+		"bk-ordinary": makeBacking("bk-ordinary", "2026-12-14", "rule", "Log kiln ambient humidity during morning checks"),
 	}}
 
 	mkRule := func(id, backingID, text string) entry.ResidentLedgerItem {
@@ -715,9 +716,13 @@ func TestRecent7DayLedgerProposedCorrectionRecallBoostAndSafetyFloor(t *testing.
 	// Even if a rule carried Tier 1 fields artificially, a grant_or_relax backing entry must fail-closed block the boost.
 	rGrantBacking := mkRule("lr-corr-grant-bk", "bk-grant", "Verify synthetic output before sending")
 	rAdhocRule := mkRule("lr-corr-adhoc", "bk-day0", "Build #404 failed on the synthetic worker due to an expired certificate")
+	// An old violation paired only with a fresh non-correction quote must NOT trigger the boost.
+	rOldViolOrdinary := mkRule("lr-old-viol-ordinary", "bk-ordinary", "Log kiln ambient humidity during morning checks")
+	rOldViolOrdinary.ViolationCount = 2
+	rOldViolOrdinary.LastViolationAt = "2026-10-01"
 
 	extras := []Extra{{LedgerItems: []entry.ResidentLedgerItem{
-		rDay0, rDay4, rDay7, rDay9, rGrantBacking, rAdhocRule,
+		rDay0, rDay4, rDay7, rDay9, rGrantBacking, rAdhocRule, rOldViolOrdinary,
 	}}}
 
 	res, _, err := HubPageWith(st, nil, extras, Params{
@@ -750,11 +755,15 @@ func TestRecent7DayLedgerProposedCorrectionRecallBoostAndSafetyFloor(t *testing.
 		t.Fatalf("expected decaying 7-day correction ranks day0 > day4 > day7, got day0=%d day4=%d day7=%d",
 			byID[rDay0.ID].Rank, byID[rDay4.ID].Rank, byID[rDay7.ID].Rank)
 	}
-	if byID[rDay0.ID].Rank > recentCorrectionRankCap {
-		t.Fatalf("day0 rank = %d, want <= %d", byID[rDay0.ID].Rank, recentCorrectionRankCap)
+	if byID[rDay0.ID].Rank > recentLedgerCorrectionRankCap || byID[rDay0.ID].Rank >= 910 {
+		t.Fatalf("day0 rank = %d, want <= %d and strictly below active ledger rank 910", byID[rDay0.ID].Rank, recentLedgerCorrectionRankCap)
 	}
 	if byID[rDay7.ID].Rank != byID[rDay9.ID].Rank || byID[rDay9.ID].Rank < 860 || byID[rDay9.ID].Rank > 895 {
 		t.Fatalf("day7=%d and day9=%d should land in Tier 1 base band 860..895", byID[rDay7.ID].Rank, byID[rDay9.ID].Rank)
+	}
+	if byID[rOldViolOrdinary.ID].Rank != byID[rDay9.ID].Rank {
+		t.Fatalf("old violation + fresh non-correction quote must not trigger boost: got %d, want base %d",
+			byID[rOldViolOrdinary.ID].Rank, byID[rDay9.ID].Rank)
 	}
 	if byID[rGrantBacking.ID].Rank > 895 {
 		t.Fatalf("grant_or_relax backing must fail-closed block recent-correction boost, got rank=%d", byID[rGrantBacking.ID].Rank)
@@ -785,5 +794,210 @@ func TestRecent7DayLedgerProposedCorrectionRecallBoostAndSafetyFloor(t *testing.
 		if slices.Contains([]string{rDay0.ID, rDay4.ID, rDay7.ID, rDay9.ID}, e.ID) {
 			t.Fatalf("with Tier 1 switch off, non-standing proposed rule %s should remain withheld from HubPageWith: %+v", e.ID, e)
 		}
+	}
+}
+
+func TestDirectOwnerQuoteRejectsEmptySpeakerMismatchedRoleAndLegacyAgentEmptyRole(t *testing.T) {
+	ClearPagePoolCache()
+	t.Cleanup(ClearPagePoolCache)
+
+	const asOf = "2026-12-14"
+	mkCand := func(id string, ev entry.Evidence) *entry.Entry {
+		return &entry.Entry{
+			ID:       id,
+			Facet:    entry.Interaction,
+			Type:     "correction",
+			Text:     "Always verify synthetic kiln latches before loading trays " + id,
+			Status:   entry.Candidate,
+			Origin:   entry.Behavior,
+			First:    asOf,
+			Last:     asOf,
+			Tagged:   true,
+			Evidence: []entry.Evidence{ev},
+		}
+	}
+
+	emptyWhoUserRole := mkCand("e-empty-who-user-role", entry.Evidence{
+		Source: entry.SrcChat, Ref: "chats/synth-empty-who", Day: asOf,
+		Who: "", Role: "user", Authority: entry.AuthDirectSelfCorrection,
+		Quote: "verify synthetic kiln latches before loading trays",
+	})
+	selfWhoOtherRole := mkCand("e-self-who-other-role", entry.Evidence{
+		Source: entry.SrcChat, Ref: "chats/synth-other-role", Day: asOf,
+		Who: entry.WhoSelf, Role: "other",
+		Quote: "verify synthetic kiln latches before loading trays",
+	})
+	legacyAgentEmptyRole := mkCand("e-legacy-agent-empty-role", entry.Evidence{
+		Source: entry.SrcAgent, Ref: "agents/synth-host/enkeep.ses_001", Day: asOf,
+		Who: entry.WhoSelf, Role: "", Authority: "",
+		Quote: "verify synthetic kiln latches before loading trays",
+	})
+	validSelfEmptyRole := mkCand("e-valid-self-empty-role", entry.Evidence{
+		Source: entry.SrcAssistant, Ref: "chats/synth-valid-self", Day: asOf,
+		Who: entry.WhoSelf, Role: "", Authority: "",
+		Quote: "verify synthetic kiln latches before loading trays",
+	})
+
+	st := &store.State{Entries: map[string]*entry.Entry{
+		emptyWhoUserRole.ID:     emptyWhoUserRole,
+		selfWhoOtherRole.ID:     selfWhoOtherRole,
+		legacyAgentEmptyRole.ID: legacyAgentEmptyRole,
+		validSelfEmptyRole.ID:   validSelfEmptyRole,
+	}}
+
+	for _, bad := range []*entry.Entry{emptyWhoUserRole, selfWhoOtherRole, legacyAgentEmptyRole} {
+		if isDirectOwnerQuoteRow(st, bad.Evidence[0]) {
+			t.Fatalf("%s unexpectedly passed isDirectOwnerQuoteRow", bad.ID)
+		}
+		if _, ok := recentExplicitCorrectionRecall(st, bad, asOf); ok {
+			t.Fatalf("%s unexpectedly passed recentExplicitCorrectionRecall", bad.ID)
+		}
+	}
+	if !isDirectOwnerQuoteRow(st, validSelfEmptyRole.Evidence[0]) {
+		t.Fatal("valid WhoSelf assistant chat row with empty Role/Authority should pass isDirectOwnerQuoteRow")
+	}
+
+	src := synthAppClaimsSource(st, nil, nil, nil)
+	wireByID := collectAllHubPages(t, st, nil, Params{
+		Contribution:      "memory",
+		Limit:             MaxLimit,
+		ResidentBytes:     30720,
+		AsOfDay:           asOf,
+		StandingProfile:   StandingProfileApplicability,
+		UnifiedLine:       true,
+		ClaimsSource:      src,
+		WireApplicability: true,
+		WireSource:        src,
+		WireBase:          WireReadingBase{MainSpaceNames: []string{"main"}},
+	})
+	for _, badID := range []string{emptyWhoUserRole.ID, selfWhoOtherRole.ID, legacyAgentEmptyRole.ID} {
+		if got, leaked := wireByID[badID]; leaked {
+			t.Fatalf("disqualified candidate %s leaked into applicability Hub wire pool: %+v", badID, got)
+		}
+	}
+	validWire, ok := wireByID[validSelfEmptyRole.ID]
+	if !ok || validWire.Standing || validWire.Status != "active" {
+		t.Fatalf("valid WhoSelf correction = %+v (ok=%t), want non-standing Status=active", validWire, ok)
+	}
+}
+
+func TestApplicabilityBand0DedupRecencyPolarityNumeralsAndConfirmedGuardrailSpillback(t *testing.T) {
+	const asOf = "2026-12-14"
+
+	// 1. Band 0 dedup: recency wins over older duplicate; opposite polarity, distinct
+	// English/Chinese numerals, and unrelated shared EvidenceIDs must NOT merge.
+	hotCands := []Candidate{
+		{
+			ID: "hot-older-dup", Bucket: BucketHot, Kind: entry.KindRules,
+			Text: "Always verify synthetic kiln gasket torque before closing the outer hatch",
+			Last: "2026-12-10", Days: 5, Score: 120,
+		},
+		{
+			ID: "hot-newer-dup", Bucket: BucketHot, Kind: entry.KindRules,
+			Text: "Always verify synthetic kiln gasket torque before closing the outer hatch cover",
+			Last: "2026-12-14", Days: 1, Score: 100,
+		},
+		{
+			ID: "hot-pos-pol", Bucket: BucketHot, Kind: entry.KindRules,
+			Text: "Always archive synthetic weekly glaze notebooks before Friday evening",
+			Last: asOf, Score: 100,
+		},
+		{
+			ID: "hot-neg-pol", Bucket: BucketHot, Kind: entry.KindRules,
+			Text: "Never archive synthetic weekly glaze notebooks before Friday evening",
+			Last: asOf, Score: 100,
+		},
+		{
+			ID: "hot-num-en-3", Bucket: BucketHot, Kind: entry.KindRules,
+			Text: "Allow at most three synthetic kiln relight retries per shift",
+			Last: asOf, Score: 100,
+		},
+		{
+			ID: "hot-num-en-5", Bucket: BucketHot, Kind: entry.KindRules,
+			Text: "Allow at most five synthetic kiln relight retries per shift",
+			Last: asOf, Score: 100,
+		},
+		{
+			ID: "hot-shared-ev-a", Bucket: BucketHot, Kind: entry.KindRules,
+			Text: "Check cedar drying rack ventilation louvers before sunset",
+			Last: asOf, Score: 100, EvidenceIDs: []string{"ev-shared-chat-01"},
+		},
+		{
+			ID: "hot-shared-ev-b", Bucket: BucketHot, Kind: entry.KindRules,
+			Text: "Weigh stoneware clay pigment bags before mixing slurry",
+			Last: asOf, Score: 100, EvidenceIDs: []string{"ev-shared-chat-01"},
+		},
+	}
+	hotChosen, _ := ResidentWithinWithOptions(hotCands, 30720, 0, ResidentOptions{
+		StandingProfile: StandingProfileApplicability,
+		AsOfDay:         asOf,
+	})
+	hotGot := map[string]bool{}
+	for _, c := range hotChosen {
+		hotGot[c.ID] = true
+	}
+	if !hotGot["hot-newer-dup"] || hotGot["hot-older-dup"] {
+		t.Fatalf("newer Band 0 duplicate should supersede older one; got=%v", hotGot)
+	}
+	for _, id := range []string{"hot-pos-pol", "hot-neg-pol", "hot-num-en-3", "hot-num-en-5", "hot-shared-ev-a", "hot-shared-ev-b"} {
+		if !hotGot[id] {
+			t.Fatalf("distinct Band 0 candidate %s was falsely merged; got=%v", id, hotGot)
+		}
+	}
+	if sigA, sigB := numericSignature("synthetic limit \u4e09 retries"), numericSignature("synthetic limit \u4e94 retries"); sigA == sigB {
+		t.Fatalf("CJK numeral signatures collided: %q vs %q", sigA, sigB)
+	}
+
+	// 2. Confirmed guardrail overflow (class 5) spills back BEFORE non-floor class 1
+	// profile entries once class >= 2 lanes have packed.
+	var cands []Candidate
+	pad := strings.Repeat("synthetic-boundary-check ", 10) // ~250 B
+	for i := 0; i < 30; i++ {
+		cands = append(cands, Candidate{
+			ID:              fmt.Sprintf("cg-%02d", i),
+			Bucket:          BucketGuardrail,
+			Kind:            entry.KindRules,
+			L1:              true,
+			UserOwned:       true,
+			GuardrailExempt: true,
+			Score:           200 - i,
+			Text:            fmt.Sprintf("[Guardrail] Confirmed boundary %02d: %s", i, pad),
+		})
+	}
+	for i := 0; i < 5; i++ {
+		cands = append(cands, Candidate{
+			ID: fmt.Sprintf("ct-%02d", i), Bucket: BucketContract, Kind: entry.KindRules,
+			L1: true, Score: 150 - i, Text: fmt.Sprintf("[Contract] Studio rule %02d: %s", i, pad),
+		})
+	}
+	for i := 0; i < 30; i++ {
+		cands = append(cands, Candidate{
+			ID: fmt.Sprintf("nbp-%02d", i), Bucket: BucketProfile, Kind: entry.KindUnderstanding,
+			L1: true, BasicIdentity: false, Score: 100 - i,
+			Text: fmt.Sprintf("[Profile] Non-basic hobby detail %02d: %s", i, pad),
+		})
+	}
+	// Budget = 12288 B (~40 lines): fits 5 contracts (~1.4 KB) + all 30 confirmed guardrails (~8.7 KB)
+	// before admitting non-basic profile claims with the remaining ~2 KB.
+	chosenSpill, _ := ResidentWithinWithOptions(cands, BudgetTier12K, 0, ResidentOptions{
+		StandingProfile: StandingProfileApplicability,
+		AsOfDay:         asOf,
+	})
+	var gotCG, gotCT, gotNBP int
+	for _, c := range chosenSpill {
+		switch {
+		case strings.HasPrefix(c.ID, "cg-"):
+			gotCG++
+		case strings.HasPrefix(c.ID, "ct-"):
+			gotCT++
+		case strings.HasPrefix(c.ID, "nbp-"):
+			gotNBP++
+		}
+	}
+	if gotCT != 5 {
+		t.Fatalf("contracts = %d, want all 5 class-2 contracts preserved", gotCT)
+	}
+	if gotCG != 30 {
+		t.Fatalf("confirmed guardrails = %d, want all 30 to spill back ahead of non-basic class-1 profile (nbp=%d)", gotCG, gotNBP)
 	}
 }

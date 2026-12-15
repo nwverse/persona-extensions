@@ -962,4 +962,91 @@ func TestV07SingleLeafDirectCorrectionQualifiesTier1AndRespectsGrantFloor(t *tes
 	if visGrant.Tier != VisibilityTier0Withheld || visGrant.RecallEligible || visGrant.StandingQualified {
 		t.Fatalf("v07 grant_or_relax rule = %+v, want Tier 0 withheld", visGrant)
 	}
+
+	// History-era backfill correction must NOT unlock Tier 1 HasDirectCorrection.
+	histEv := recallOwnerEvidence("2025-02-10")
+	histEv.Era = entry.EraHistory
+	histLeaf := &entry.Entry{
+		ID:       "e-v07-hist-corr-leaf",
+		Facet:    entry.Workflow,
+		Grain:    entry.Action,
+		Type:     "correction",
+		Status:   entry.Candidate,
+		Origin:   entry.Behavior,
+		Text:     "Check amber kiln archive records before sealing crates.",
+		First:    "2025-02-10",
+		Last:     "2025-02-10",
+		Evidence: []entry.Evidence{histEv},
+	}
+	histClass := &entry.Entry{
+		ID:      "c-v07-hist-corr-class",
+		Facet:   entry.Workflow,
+		Grain:   entry.Class,
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Text:    "Historical kiln archive checks",
+		Members: []string{histLeaf.ID},
+	}
+	st.Entries[histLeaf.ID] = histLeaf
+	st.Entries[histClass.ID] = histClass
+	histRule := &LedgerRule{
+		ID:                 "lr-v07-hist-corr",
+		Kind:               KindRule,
+		Scope:              "global",
+		Polarity:           PolarityCheck,
+		Text:               "Check amber kiln archive records before sealing crates.",
+		Status:             StatusProposed,
+		Origin:             OriginExtracted,
+		PermissionPolarity: PermissionRestrictOrVerify,
+		BoundClasses:       []string{histClass.ID},
+		EvidenceIDs:        []string{histClass.ID},
+		LastEvidenceAt:     "2025-02-10",
+	}
+	s.Rules[histRule.ID] = histRule
+	provHist := CollectRuleProvenanceV07(histRule, st)
+	if provHist.HasDirectCorrection {
+		t.Fatalf("history-era correction leaf must not set HasDirectCorrection: %+v", provHist)
+	}
+	visHist := s.ClassifyVisibility(histRule, st, asOf, recallTestPolicy())
+	if visHist.Tier != VisibilityTier0Withheld {
+		t.Fatalf("history-era single-leaf proposed rule = %+v, want Tier 0 withheld", visHist)
+	}
+
+	// Durable fast_hot non-correction entry must NOT set HighStart or enter Band 0
+	// HotSlotEligible under the legacy rollback switch.
+	durFast := &entry.Entry{
+		ID:       "e-durable-fasthot",
+		Facet:    entry.Workflow,
+		Grain:    entry.Action,
+		Type:     "rule",
+		Status:   entry.Candidate,
+		Origin:   entry.Behavior,
+		Text:     "Record synthetic drying shelf humidity before storing clay.",
+		First:    asOf,
+		Last:     asOf,
+		Flags:    []string{"durable", entry.FlagFastHot + asOf},
+		Evidence: []entry.Evidence{recallOwnerEvidence(asOf)},
+	}
+	st.Entries[durFast.ID] = durFast
+	durRule := &LedgerRule{
+		ID:                 "lr-durable-fasthot",
+		Kind:               KindRule,
+		Scope:              "global",
+		Polarity:           PolarityCheck,
+		Text:               "Record synthetic drying shelf humidity before storing clay.",
+		Status:             StatusProposed,
+		Origin:             OriginExtracted,
+		PermissionPolarity: PermissionRestrictOrVerify,
+		EvidenceIDs:        []string{durFast.ID},
+		LastEvidenceAt:     asOf,
+	}
+	s.Rules[durRule.ID] = durRule
+	provDur := CollectRuleProvenance(durRule, st)
+	if provDur.HighStart {
+		t.Fatalf("durable non-correction fast_hot entry must not set HighStart: %+v", provDur)
+	}
+	t.Setenv(RecallTier1Env, "0")
+	if s.HotSlotEligible(durRule, st, asOf, recallTestPolicy()) {
+		t.Fatal("durable non-correction fast_hot proposed rule must not qualify for Band 0 HotSlotEligible with rollback switch off")
+	}
 }

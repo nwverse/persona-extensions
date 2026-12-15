@@ -2782,7 +2782,7 @@ func formatBucketWithPrecleaned(lane, bodyKey string, items []Item, opts Options
 	if bodyMatchesKey {
 		knownQBody = bodyKey
 	}
-	protected := renderProtectedBlock(body, knownQBody, allVariants, carrierSits, carrierPoles, carrierExcs, sideNotes, res.PlaceUnverified, res.ActorUnverified, lang)
+	protected := renderProtectedBlock(body, knownQBody, allVariants, carrierSits, carrierPoles, carrierExcs, sideNotes, res.PlaceUnverified, res.ActorUnverified, protectedCore, lang)
 	core := prefix + body + protected
 
 	var citeParts []string
@@ -3017,17 +3017,31 @@ func applyNoGroupSituation(ev *evaluatedItem, v *conditionVariant, itemSit, lang
 	if itemSit == "" {
 		return
 	}
+	noCompact := ev.item.ProtectedCore || ev.item.IsConfirmedHard || isProhibitiveRuleBody(ev.item.Body)
 	if ev.item.IsSynthesizedCarrier {
-		ev.carrierSit = compactOwnSituation(itemSit, lang)
+		if noCompact {
+			ev.carrierSit = itemSit
+		} else {
+			ev.carrierSit = compactOwnSituation(itemSit, lang)
+		}
 		return
 	}
-	v.situation = compactOwnSituation(itemSit, lang)
+	if noCompact {
+		v.situation = itemSit
+	} else {
+		v.situation = compactOwnSituation(itemSit, lang)
+	}
 }
 
 func applyItemSituations(ev *evaluatedItem, groups []settle.ClaimGroupReading, itemSit, lang string) {
+	noCompact := ev.item.ProtectedCore || ev.item.IsConfirmedHard || isProhibitiveRuleBody(ev.item.Body)
 	if ev.item.IsSynthesizedCarrier {
 		if itemSit != "" {
-			ev.carrierSit = compactOwnSituation(itemSit, lang)
+			if noCompact {
+				ev.carrierSit = itemSit
+			} else {
+				ev.carrierSit = compactOwnSituation(itemSit, lang)
+			}
 			return
 		}
 		var memberSits []string
@@ -3050,7 +3064,10 @@ func applyItemSituations(ev *evaluatedItem, groups []settle.ClaimGroupReading, i
 	}
 
 	if itemSit != "" {
-		ownSit := compactOwnSituation(itemSit, lang)
+		ownSit := itemSit
+		if !noCompact {
+			ownSit = compactOwnSituation(itemSit, lang)
+		}
 		if len(ev.variants) == 1 {
 			ev.variants[0].situation = ownSit
 			ev.variants[0].unconditional = variantIsEmpty(ev.variants[0])
@@ -3083,18 +3100,14 @@ func applyItemSituations(ev *evaluatedItem, groups []settle.ClaimGroupReading, i
 		}
 		return
 	}
-	ev.carrierSit = compactSituations(groupSits, true, lang)
-}
-
-func compactOwnSituation(itemSit, lang string) string {
-	parts := splitClauseParts(itemSit)
-	if len(parts) <= 1 {
-		return itemSit
+	if noCompact {
+		ev.carrierSit = joinUniqueSituations(groupSits, lang)
+	} else {
+		ev.carrierSit = compactSituations(groupSits, true, lang)
 	}
-	return compactSituations(parts, false, lang)
 }
 
-func compactSituations(raws []string, alwaysSort bool, lang string) string {
+func joinUniqueSituations(raws []string, lang string) string {
 	var uniq []string
 	seen := map[string]bool{}
 	for _, raw := range raws {
@@ -3112,26 +3125,97 @@ func compactSituations(raws []string, alwaysSort bool, lang string) string {
 	if len(uniq) == 0 {
 		return ""
 	}
-	if alwaysSort || len(uniq) > 2 {
-		sort.Slice(uniq, func(i, j int) bool {
-			ri, rj := utf8.RuneCountInString(uniq[i]), utf8.RuneCountInString(uniq[j])
-			if ri != rj {
-				return ri < rj
-			}
-			return uniq[i] < uniq[j]
-		})
+	sep := "；"
+	if lang == "en" {
+		sep = "; "
+	}
+	return strings.Join(uniq, sep)
+}
+
+func compactOwnSituation(itemSit, lang string) string {
+	parts := splitClauseParts(itemSit)
+	if len(parts) <= 1 {
+		return itemSit
+	}
+	// Never compact or rewrite conjunctive single-item clauses when any clause
+	// carries a negation, exception, or scope restriction.
+	for _, part := range parts {
+		if clauseHasRestrictionOrException(part) {
+			return itemSit
+		}
+	}
+	return compactSituations(parts, false, lang)
+}
+
+func compactSituations(raws []string, alwaysSort bool, lang string) string {
+	var mustKeep []string
+	var benign []string
+	seen := map[string]bool{}
+	for _, raw := range raws {
+		s := cleanText(raw)
+		if s == "" {
+			continue
+		}
+		k := norm.Q(s)
+		if k == "" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		if clauseHasRestrictionOrException(s) {
+			mustKeep = append(mustKeep, s)
+		} else {
+			benign = append(benign, s)
+		}
+	}
+	total := len(mustKeep) + len(benign)
+	if total == 0 {
+		return ""
 	}
 	sep := "；"
 	if lang == "en" {
 		sep = "; "
 	}
-	if len(uniq) <= 2 {
-		return strings.Join(uniq, sep)
+	if len(mustKeep) > 0 {
+		if len(benign) <= 2 {
+			all := make([]string, 0, total)
+			all = append(all, mustKeep...)
+			all = append(all, benign...)
+			return strings.Join(all, sep)
+		}
+		sort.Slice(benign, func(i, j int) bool {
+			ri, rj := utf8.RuneCountInString(benign[i]), utf8.RuneCountInString(benign[j])
+			if ri != rj {
+				return ri < rj
+			}
+			return benign[i] < benign[j]
+		})
+		out := make([]string, 0, len(mustKeep)+3)
+		out = append(out, mustKeep...)
+		out = append(out, benign[0], benign[1])
+		omitted := len(benign) - 2
+		if lang == "en" {
+			out = append(out, "+"+strconv.Itoa(omitted)+" more")
+		} else {
+			out = append(out, "另有 "+strconv.Itoa(omitted)+" 项")
+		}
+		return strings.Join(out, sep)
+	}
+	if alwaysSort || len(benign) > 2 {
+		sort.Slice(benign, func(i, j int) bool {
+			ri, rj := utf8.RuneCountInString(benign[i]), utf8.RuneCountInString(benign[j])
+			if ri != rj {
+				return ri < rj
+			}
+			return benign[i] < benign[j]
+		})
+	}
+	if len(benign) <= 2 {
+		return strings.Join(benign, sep)
 	}
 	if lang == "en" {
-		return uniq[0] + "; " + uniq[1] + " (" + strconv.Itoa(len(uniq)) + " situations total)"
+		return benign[0] + "; " + benign[1] + " (" + strconv.Itoa(len(benign)) + " situations total)"
 	}
-	return uniq[0] + "；" + uniq[1] + " 等 " + strconv.Itoa(len(uniq)) + " 种情形"
+	return benign[0] + "；" + benign[1] + " 等 " + strconv.Itoa(len(benign)) + " 种情形"
 }
 
 func splitClauseParts(s string) []string {
@@ -3289,6 +3373,7 @@ func renderProtectedBlock(
 	sideNotes []string,
 	placeUnverified bool,
 	actorUnverified bool,
+	protectedCore bool,
 	lang string,
 ) string {
 	excMatcher := bodyExcMatcher{
@@ -3338,7 +3423,8 @@ func renderProtectedBlock(
 		keptCarrierExcs = append(keptCarrierExcs, carrierException{text: text})
 	}
 
-	if len(carrierSits) > 2 {
+	allowCompact := !protectedCore && !isProhibitiveRuleBody(body)
+	if allowCompact && len(carrierSits) > 2 {
 		if compacted := compactSituations(carrierSits, true, lang); compacted != "" {
 			carrierSits = []string{compacted}
 		}
@@ -3356,7 +3442,7 @@ func renderProtectedBlock(
 		}
 	case 1:
 		v := conditional[0]
-		applies := renderAppliesParts(v, lang)
+		applies := renderAppliesParts(v, lang, allowCompact)
 		if hasUnconditional {
 			if len(applies) == 0 && v.exception != "" {
 				if len(carrierSits) > 0 {
@@ -3377,7 +3463,7 @@ func renderProtectedBlock(
 					appliesLbl = "Applies: "
 					barSep = " | "
 				}
-				compact := renderVariantCompact(v, lang)
+				compact := renderVariantCompact(v, lang, allowCompact)
 				if compact != "" {
 					sections = append(sections, appliesLbl+generalLbl+barSep+compact)
 				}
@@ -3434,7 +3520,7 @@ func renderProtectedBlock(
 				addCarrierExc(v.exception)
 			}
 		} else {
-			branches := compactConditionalBranches(hasUnconditional, conditional, lang)
+			branches := compactConditionalBranches(hasUnconditional, conditional, lang, allowCompact)
 			if len(branches) > 0 {
 				if lang == "en" {
 					sections = append(sections, "Applies: "+strings.Join(branches, " | "))
@@ -3515,8 +3601,8 @@ func renderProtectedBlock(
 	return "（" + strings.Join(sections, "；") + "）"
 }
 
-func renderVariantCompact(v conditionVariant, lang string) string {
-	parts := renderAppliesParts(v, lang)
+func renderVariantCompact(v conditionVariant, lang string, allowListCompact bool) string {
+	parts := renderAppliesParts(v, lang, allowListCompact)
 	if v.exception != "" {
 		if lang == "en" {
 			parts = append(parts, "except: "+v.exception)
@@ -3797,19 +3883,132 @@ const (
 	maxRenderedPlacesOrActors   = 3
 )
 
+var (
+	restrictionCueTokens = map[string]bool{
+		"not": true, "unless": true, "except": true, "excepting": true,
+		"only": true, "never": true, "forbid": true, "forbids": true,
+		"forbidden": true, "forbidding": true, "prohibit": true, "prohibits": true,
+		"prohibited": true, "prohibiting": true, "without": true,
+		"don't": true, "cannot": true, "can't": true, "mustn't": true,
+		"shouldn't": true, "avoid": true, "refuse": true, "waive": true,
+		"waives": true, "waived": true, "waiving": true, "override": true,
+		"overrides": true, "overridden": true, "ban": true, "banned": true,
+		"block": true, "blocked": true, "exclude": true, "excluding": true,
+		"excluded": true,
+	}
+	prohibitiveBodyTokens = map[string]bool{
+		"never": true, "forbid": true, "forbids": true, "forbidden": true,
+		"forbidding": true, "prohibit": true, "prohibits": true,
+		"prohibited": true, "prohibiting": true, "don't": true,
+		"cannot": true, "can't": true, "mustn't": true, "shouldn't": true,
+		"avoid": true, "ban": true, "banned": true, "block": true,
+		"blocked": true, "refuse": true,
+	}
+	restrictionCueZH = []string{
+		"除非", "不在", "不适用", "不用于", "除了", "除外",
+		"仅限", "仅在", "只限", "只在", "禁止", "严禁",
+		"不许", "不要", "不得", "不可", "不能", "切勿",
+		"避免", "免除", "豁免", "勿", "别",
+	}
+	prohibitiveBodyZH = []string{
+		"禁止", "严禁", "不得", "不要", "不许", "不可",
+		"不能", "切勿", "杜绝", "勿", "别", "避免", "严防",
+	}
+)
+
+func hasAnyASCIIWord(s string, dict map[string]bool) bool {
+	start := -1
+	for i := 0; i <= len(s); i++ {
+		var b byte
+		if i < len(s) {
+			b = s[i]
+		}
+		isWord := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '\''
+		if isWord {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if start >= 0 {
+			tok := strings.Trim(strings.ToLower(s[start:i]), "'")
+			if dict[tok] {
+				return true
+			}
+			start = -1
+		}
+	}
+	return false
+}
+
+// clauseHasRestrictionOrException reports whether free-text s contains a
+// negation, exception, or restrictive scope cue that must never be dropped or
+// rewritten during compaction.
+func clauseHasRestrictionOrException(s string) bool {
+	if s == "" {
+		return false
+	}
+	if hasAnyASCIIWord(s, restrictionCueTokens) {
+		return true
+	}
+	for _, kw := range restrictionCueZH {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// isProhibitiveRuleBody reports whether body expresses a prohibition whose
+// place/actor scope lists define the ban boundary and must never be truncated.
+func isProhibitiveRuleBody(body string) bool {
+	if body == "" {
+		return false
+	}
+	if hasAnyASCIIWord(body, prohibitiveBodyTokens) {
+		return true
+	}
+	lower := strings.ToLower(body)
+	if strings.Contains(lower, "do not ") || strings.Contains(lower, "must not ") || strings.Contains(lower, "should not ") {
+		return true
+	}
+	for _, kw := range prohibitiveBodyZH {
+		if strings.Contains(body, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 // compactConditionalBranches formats multiple condition variants side-by-side while
-// keeping every exclusion/exception branch explicit and bounding long lists of
-// positive-only scope/time branches so a single synthesized line cannot bloat the
-// standing budget.
-func compactConditionalBranches(hasUnconditional bool, conditional []conditionVariant, lang string) []string {
+// keeping every exclusion/exception/restrictive branch explicit. Protected or
+// prohibitive lines are never compacted.
+func compactConditionalBranches(hasUnconditional bool, conditional []conditionVariant, lang string, allowCompact bool) []string {
+	if !allowCompact {
+		branches := make([]string, 0, 1+len(conditional))
+		if hasUnconditional {
+			if lang == "en" {
+				branches = append(branches, "general")
+			} else {
+				branches = append(branches, "通用")
+			}
+		}
+		for _, v := range conditional {
+			if c := renderVariantCompact(v, lang, false); c != "" {
+				branches = append(branches, c)
+			}
+		}
+		return branches
+	}
 	var mustKeep []string
 	var positive []string
 	for _, v := range conditional {
-		c := renderVariantCompact(v, lang)
+		c := renderVariantCompact(v, lang, true)
 		if c == "" {
 			continue
 		}
-		if len(v.excludedPlaces) > 0 || len(v.excludedActors) > 0 || v.exception != "" {
+		if len(v.excludedPlaces) > 0 || len(v.excludedActors) > 0 || v.exception != "" ||
+			clauseHasRestrictionOrException(v.situation) {
 			mustKeep = append(mustKeep, c)
 		} else {
 			positive = append(positive, c)
@@ -3829,7 +4028,7 @@ func compactConditionalBranches(hasUnconditional bool, conditional []conditionVa
 	}
 	if len(positive) <= posCap {
 		for _, v := range conditional {
-			if c := renderVariantCompact(v, lang); c != "" {
+			if c := renderVariantCompact(v, lang, true); c != "" {
 				branches = append(branches, c)
 			}
 		}
@@ -3875,13 +4074,21 @@ func formatCompactPositiveList(items []string, sep, zhSuffix, enSuffix, lang str
 	return head + " 等 " + strconv.Itoa(len(cp)) + " " + zhSuffix
 }
 
-func renderAppliesParts(v conditionVariant, lang string) []string {
+func renderAppliesParts(v conditionVariant, lang string, allowListCompact bool) []string {
 	var parts []string
 	if len(v.places) > 0 {
 		if lang == "en" {
-			parts = append(parts, "only in "+formatCompactPositiveList(v.places, ", ", "处", "places total", lang))
+			list := strings.Join(v.places, ", ")
+			if allowListCompact {
+				list = formatCompactPositiveList(v.places, ", ", "处", "places total", lang)
+			}
+			parts = append(parts, "only in "+list)
 		} else {
-			parts = append(parts, "仅限"+formatCompactPositiveList(v.places, "、", "处", "places total", lang))
+			list := strings.Join(v.places, "、")
+			if allowListCompact {
+				list = formatCompactPositiveList(v.places, "、", "处", "places total", lang)
+			}
+			parts = append(parts, "仅限"+list)
 		}
 	}
 	if len(v.excludedPlaces) > 0 {
@@ -3901,9 +4108,17 @@ func renderAppliesParts(v conditionVariant, lang string) []string {
 	}
 	if len(v.actors) > 0 {
 		if lang == "en" {
-			parts = append(parts, "for "+formatCompactPositiveList(v.actors, ", ", "类对象", "actors total", lang))
+			list := strings.Join(v.actors, ", ")
+			if allowListCompact {
+				list = formatCompactPositiveList(v.actors, ", ", "类对象", "actors total", lang)
+			}
+			parts = append(parts, "for "+list)
 		} else {
-			parts = append(parts, "仅限"+formatCompactPositiveList(v.actors, "、", "类对象", "actors total", lang))
+			list := strings.Join(v.actors, "、")
+			if allowListCompact {
+				list = formatCompactPositiveList(v.actors, "、", "类对象", "actors total", lang)
+			}
+			parts = append(parts, "仅限"+list)
 		}
 	}
 	if len(v.excludedActors) > 0 {

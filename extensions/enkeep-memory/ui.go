@@ -648,6 +648,7 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 		ctx = withOwnerUIToken(ctx, tok)
 	}
 	v4toast, handled, v4err := a.v4Action(ctx, &s, r.Action, r.Values, t)
+	published := false
 	switch act := r.Action; {
 	case handled:
 		toast, err = v4toast, v4err
@@ -676,6 +677,7 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 			err = c.St.Save()
 			if err == nil {
 				c.Publish()
+				published = true
 				toast = map[bool]string{true: "确认了", false: "标了不对：这一条撤出所有出口，留作反例"}[act == "mem:confirm"]
 			}
 		}
@@ -735,7 +737,7 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 		// Portrait-only edits/confirmations already persist portrait.json, update a.portraitSnap,
 		// and warm the memory pool; skipping a.publish() avoids triggering portraitRefreshLight(st)
 		// which would rebuild or downgrade a model-synthesized portrait.json right after a user edit.
-		if !strings.HasPrefix(r.Action, "portrait:") {
+		if !published && !strings.HasPrefix(r.Action, "portrait:") {
 			if !a.publish() && err == nil {
 				a.invalidateMemoryCaches("curate")
 			}
