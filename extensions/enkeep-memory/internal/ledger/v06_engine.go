@@ -1457,7 +1457,7 @@ func collectRuleProvenanceWith(r *LedgerRule, st *store.State, batch *exportBatc
 				p.StableBackingCount++
 			}
 		}
-		if strings.EqualFold(root.Type, "correction") {
+		if strings.EqualFold(root.Type, "correction") || entry.FastHotDay(root) != "" {
 			p.HighStart = true
 		}
 		for _, item := range expandEntryForHydration(st, root) {
@@ -2129,6 +2129,9 @@ func recallEvidenceQualified(r *LedgerRule, prov RuleProvenance) bool {
 func recallEvidenceQualifiedWithV07(r *LedgerRule, prov RuleProvenance, useV07 bool, v07Prov RuleProvenanceV07) bool {
 	if !useV07 {
 		return recallEvidenceQualified(r, prov)
+	}
+	if v07Prov.HasDirectCorrection {
+		return true
 	}
 	if r != nil && (r.ViolationCount > 0 || r.LastViolationAt != "" || entry.IsExplicitCorrectionText(r.Text)) {
 		return true

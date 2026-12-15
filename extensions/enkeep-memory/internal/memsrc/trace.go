@@ -1397,7 +1397,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 	for id := range st.Entries {
 		entryIDs = append(entryIDs, id)
 	}
-	if wantTrace {
+	if wantTrace || effOpts.UnifiedLine {
 		sort.Strings(entryIDs)
 	}
 	needCold := !hasMainProfile || !hasMainPrinciple || !hasMainContract

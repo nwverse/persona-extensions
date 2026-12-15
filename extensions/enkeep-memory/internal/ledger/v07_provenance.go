@@ -101,15 +101,16 @@ type LeafEvent struct {
 
 // RuleProvenanceV07 is the same-source provenance of a rule: every count below comes from Events.
 type RuleProvenanceV07 struct {
-	Days              []string    `json:"days,omitempty"`
-	UserWeeks         []string    `json:"user_weeks,omitempty"`
-	SceneTypes        []string    `json:"scene_types,omitempty"`
-	QuoteIDs          []string    `json:"quote_ids,omitempty"` // capped at MaxPromotionQuoteIDs
-	Quotes            int         `json:"quotes"`              // = len(Events): one per (day, ref) user line
-	Events            []LeafEvent `json:"events,omitempty"`
-	Leaves            []string    `json:"leaves,omitempty"`        // leaf entries that contributed at least one event
-	AbstractRefs      []string    `json:"abstract_refs,omitempty"` // abstract roots met and NOT inherited
-	LatestActivityDay string      `json:"latest_activity_day,omitempty"`
+	Days                []string    `json:"days,omitempty"`
+	UserWeeks           []string    `json:"user_weeks,omitempty"`
+	SceneTypes          []string    `json:"scene_types,omitempty"`
+	QuoteIDs            []string    `json:"quote_ids,omitempty"` // capped at MaxPromotionQuoteIDs
+	Quotes              int         `json:"quotes"`              // = len(Events): one per (day, ref) user line
+	Events              []LeafEvent `json:"events,omitempty"`
+	Leaves              []string    `json:"leaves,omitempty"`        // leaf entries that contributed at least one event
+	AbstractRefs        []string    `json:"abstract_refs,omitempty"` // abstract roots met and NOT inherited
+	LatestActivityDay   string      `json:"latest_activity_day,omitempty"`
+	HasDirectCorrection bool        `json:"-"`
 }
 
 // classLeafQuote is one non-S6 direct user-quote event drawn from a live non-abstract
@@ -359,6 +360,9 @@ func CollectLeafProvenanceV07(st *store.State, roots []string) RuleProvenanceV07
 			if leaf.Domain != "" {
 				domains[leaf.Domain] = true
 			}
+			if strings.EqualFold(strings.TrimSpace(leaf.Type), "correction") || entry.FastHotDay(leaf) != "" {
+				p.HasDirectCorrection = true
+			}
 		}
 	}
 	// Supplement with cold direct leaf events projected on hot Class roots (MemberSummary).
@@ -400,6 +404,9 @@ func CollectLeafProvenanceV07(st *store.State, roots []string) RuleProvenanceV07
 				}
 				if q.Domain != "" {
 					domains[q.Domain] = true
+				}
+				if q.IsCorr {
+					p.HasDirectCorrection = true
 				}
 				return true
 			})

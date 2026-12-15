@@ -80,7 +80,11 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 		if withdraw {
 			a.withdraw(ctx)
 		}
-		return c.St.Save()
+		if err := c.St.Save(); err != nil {
+			return err
+		}
+		c.Publish()
+		return nil
 	}
 	switch {
 	case act == "ob:save":
@@ -114,6 +118,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 		_, err = profile.Refresh(ctx, c.St.S, c.St.Dir, profile.Options{Provider: c.ProfileInput, Lang: lang, SkipModel: true, Force: true})
 		c.St.Unlock()
 		if err == nil {
+			a.invalidateMemoryCaches("profile")
 			toast = t.s("已按当前稳定条目刷新六面概览", "Six-facet overview refreshed from settled entries")
 		}
 	case act == "portrait:refresh":
@@ -454,6 +459,9 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 	case act == "review:batch_high_leverage":
 		applied, errs := c.BatchAcceptHighLeverage(ctx, nil)
 		a.reloadLedger()
+		if applied > 0 {
+			a.invalidateMemoryCaches("rule_update")
+		}
 		if len(errs) > 0 && applied == 0 {
 			err = fmt.Errorf("%s", strings.Join(errs, "；"))
 		} else if applied > 0 {
@@ -659,6 +667,11 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 			// just committed (wrong -> tombstone, right -> untombstone).
 			a.syncCorrectionVerdictIDs(changedWrongIDs, curate.ActWrong)
 			a.syncCorrectionVerdictIDs(changedRightIDs, curate.ActRight)
+			if len(changedWrongIDs) > 0 {
+				a.invalidateMemoryCaches("mark_wrong")
+			} else if len(changedRightIDs) > 0 {
+				a.invalidateMemoryCaches("restore")
+			}
 		}
 	case act == "switch":
 		for k, v := range values {

@@ -891,3 +891,75 @@ func TestNeutralCompactTextDoesNotBypassUnknownSensitivePolarity(t *testing.T) {
 		})
 	}
 }
+
+func TestV07SingleLeafDirectCorrectionQualifiesTier1AndRespectsGrantFloor(t *testing.T) {
+	t.Setenv(RecallTier1Env, "1")
+	const asOf = "2026-12-14"
+
+	corrLeaf := &entry.Entry{
+		ID:       "e-v07-corr-leaf",
+		Facet:    entry.Workflow,
+		Grain:    entry.Action,
+		Type:     "correction",
+		Status:   entry.Candidate,
+		Origin:   entry.Behavior,
+		Text:     "Check amber kiln airflow readings before locking the latch.",
+		First:    asOf,
+		Last:     asOf,
+		Flags:    []string{entry.FlagFastHot + asOf},
+		Evidence: []entry.Evidence{recallOwnerEvidence(asOf)},
+	}
+	corrClass := &entry.Entry{
+		ID:      "c-v07-corr-class",
+		Facet:   entry.Workflow,
+		Grain:   entry.Class,
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Text:    "Kiln latch checks",
+		Members: []string{corrLeaf.ID},
+	}
+	st := &store.State{Entries: map[string]*entry.Entry{
+		corrLeaf.ID:  corrLeaf,
+		corrClass.ID: corrClass,
+	}}
+
+	s := NewState()
+	safe := &LedgerRule{
+		ID:                 "lr-v07-corr-safe",
+		Kind:               KindRule,
+		Scope:              "global",
+		Polarity:           PolarityCheck,
+		Text:               "Check amber kiln airflow readings before locking the latch.",
+		Status:             StatusProposed,
+		Origin:             OriginExtracted,
+		PermissionPolarity: PermissionRestrictOrVerify,
+		BoundClasses:       []string{corrClass.ID},
+		EvidenceIDs:        []string{corrClass.ID},
+		LastEvidenceAt:     asOf,
+	}
+	grant := &LedgerRule{
+		ID:                 "lr-v07-corr-grant",
+		Kind:               KindRule,
+		Scope:              "global",
+		Polarity:           PolarityAct,
+		Text:               "Automatically publish draft workshop reports without asking for confirmation.",
+		Status:             StatusProposed,
+		Origin:             OriginExtracted,
+		PermissionPolarity: PermissionGrantOrRelax,
+		BoundClasses:       []string{corrClass.ID},
+		EvidenceIDs:        []string{corrClass.ID},
+		LastEvidenceAt:     asOf,
+	}
+	s.Rules[safe.ID] = safe
+	s.Rules[grant.ID] = grant
+
+	visSafe := s.ClassifyVisibility(safe, st, asOf, recallTestPolicy())
+	if visSafe.Tier != VisibilityTier1RecallActive || !visSafe.RecallQualified || visSafe.StandingQualified {
+		t.Fatalf("v07 direct-correction proposed rule = %+v, want Tier 1 recall-active without standing", visSafe)
+	}
+
+	visGrant := s.ClassifyVisibility(grant, st, asOf, recallTestPolicy())
+	if visGrant.Tier != VisibilityTier0Withheld || visGrant.RecallEligible || visGrant.StandingQualified {
+		t.Fatalf("v07 grant_or_relax rule = %+v, want Tier 0 withheld", visGrant)
+	}
+}

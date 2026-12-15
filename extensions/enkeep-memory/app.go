@@ -1598,14 +1598,16 @@ func (a *app) costLine(period string) {
 	}
 }
 
-// publish takes a new snapshot for the pages after the user changed something. A run that took the lock meanwhile
-// takes its own when it ends: no waiting for it here.
-func (a *app) publish() {
+// publish takes a new snapshot for the pages after the user changed something and returns whether
+// the lock was free to publish immediately. A run that took the lock meanwhile takes its own when
+// it ends: no waiting for it here.
+func (a *app) publish() bool {
 	if !a.c.St.TryLock() {
-		return
+		return false
 	}
 	a.c.Publish()
 	a.c.St.Unlock()
+	return true
 }
 
 // markShown records displayed proposals' first-shown date without blocking a UI render on a running pass.
@@ -2042,6 +2044,8 @@ func (a *app) releaseProfiles(ctx context.Context) {
 	if a.c.ReleaseProfiles() > 0 {
 		if err := a.c.St.Save(); err != nil {
 			log.Printf("enkeep-memory: release person profiles: %v", err)
+		} else {
+			a.c.Publish()
 		}
 	}
 }
@@ -3293,6 +3297,9 @@ func (a *app) handleHubMarkWrong(ctx context.Context, eventID, recordID, text, r
 			a.scheduleLiveDeltaDrain()
 			ref, evIDs := fallbackSpec()
 			a.syncLedgerRejection(ref, evIDs, text, "hub_mark_wrong", today, reason, "")
+			if len(appended) == 0 {
+				a.invalidateMemoryCaches("mark_wrong")
+			}
 		}
 	} else {
 		ref, evIDs := fallbackSpec()

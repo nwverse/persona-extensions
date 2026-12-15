@@ -1294,7 +1294,9 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 		if err := a.c.Undo(ctx, appliedID); err != nil {
 			return "", a.busy(err)
 		}
-		a.publish()
+		if !a.publish() {
+			a.invalidateMemoryCaches("curate")
+		}
 		msg := fmt.Sprintf("Undone person_card writeback %s.", appliedID)
 		if a.c.AutoApplyTripped("person_card") {
 			msg += " Circuit breaker tripped: " + a.c.AutoApplyBreakerWarning("person_card")

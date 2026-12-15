@@ -3018,7 +3018,7 @@ func applyNoGroupSituation(ev *evaluatedItem, v *conditionVariant, itemSit, lang
 		return
 	}
 	if ev.item.IsSynthesizedCarrier {
-		ev.carrierSit = itemSit
+		ev.carrierSit = compactOwnSituation(itemSit, lang)
 		return
 	}
 	v.situation = compactOwnSituation(itemSit, lang)
@@ -3027,7 +3027,7 @@ func applyNoGroupSituation(ev *evaluatedItem, v *conditionVariant, itemSit, lang
 func applyItemSituations(ev *evaluatedItem, groups []settle.ClaimGroupReading, itemSit, lang string) {
 	if ev.item.IsSynthesizedCarrier {
 		if itemSit != "" {
-			ev.carrierSit = itemSit
+			ev.carrierSit = compactOwnSituation(itemSit, lang)
 			return
 		}
 		var memberSits []string
@@ -3338,6 +3338,12 @@ func renderProtectedBlock(
 		keptCarrierExcs = append(keptCarrierExcs, carrierException{text: text})
 	}
 
+	if len(carrierSits) > 2 {
+		if compacted := compactSituations(carrierSits, true, lang); compacted != "" {
+			carrierSits = []string{compacted}
+		}
+	}
+
 	var sections []string
 	switch len(conditional) {
 	case 0:
@@ -3428,19 +3434,7 @@ func renderProtectedBlock(
 				addCarrierExc(v.exception)
 			}
 		} else {
-			branches := make([]string, 0, len(conditional)+1)
-			if hasUnconditional {
-				if lang == "en" {
-					branches = append(branches, "general")
-				} else {
-					branches = append(branches, "通用")
-				}
-			}
-			for _, v := range conditional {
-				if c := renderVariantCompact(v, lang); c != "" {
-					branches = append(branches, c)
-				}
-			}
+			branches := compactConditionalBranches(hasUnconditional, conditional, lang)
 			if len(branches) > 0 {
 				if lang == "en" {
 					sections = append(sections, "Applies: "+strings.Join(branches, " | "))
@@ -3732,6 +3726,7 @@ func renderTrimmedProtectedClauses(clauses []protectedClause, lang string) strin
 			notes = append(notes, c.text)
 		}
 	}
+
 	var sections []string
 	if len(excls) > 0 || len(others) > 0 {
 		applies := make([]string, 0, len(excls)+len(others))
@@ -3797,13 +3792,96 @@ func truncateRunes(s string, maxRunes int) string {
 	return s
 }
 
+const (
+	maxRenderedPositiveBranches = 3
+	maxRenderedPlacesOrActors   = 3
+)
+
+// compactConditionalBranches formats multiple condition variants side-by-side while
+// keeping every exclusion/exception branch explicit and bounding long lists of
+// positive-only scope/time branches so a single synthesized line cannot bloat the
+// standing budget.
+func compactConditionalBranches(hasUnconditional bool, conditional []conditionVariant, lang string) []string {
+	var mustKeep []string
+	var positive []string
+	for _, v := range conditional {
+		c := renderVariantCompact(v, lang)
+		if c == "" {
+			continue
+		}
+		if len(v.excludedPlaces) > 0 || len(v.excludedActors) > 0 || v.exception != "" {
+			mustKeep = append(mustKeep, c)
+		} else {
+			positive = append(positive, c)
+		}
+	}
+	posCap := maxRenderedPositiveBranches
+	if hasUnconditional {
+		posCap = 2
+	}
+	branches := make([]string, 0, 1+len(mustKeep)+min(len(positive), posCap)+1)
+	if hasUnconditional {
+		if lang == "en" {
+			branches = append(branches, "general")
+		} else {
+			branches = append(branches, "通用")
+		}
+	}
+	if len(positive) <= posCap {
+		for _, v := range conditional {
+			if c := renderVariantCompact(v, lang); c != "" {
+				branches = append(branches, c)
+			}
+		}
+		return branches
+	}
+	branches = append(branches, mustKeep...)
+	sort.Slice(positive, func(i, j int) bool {
+		ri, rj := utf8.RuneCountInString(positive[i]), utf8.RuneCountInString(positive[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return positive[i] < positive[j]
+	})
+	keep := min(2, len(positive))
+	branches = append(branches, positive[:keep]...)
+	omitted := len(positive) - keep
+	if omitted > 0 {
+		if lang == "en" {
+			branches = append(branches, "+"+strconv.Itoa(omitted)+" more conditions")
+		} else {
+			branches = append(branches, "另有 "+strconv.Itoa(omitted)+" 种适用情形")
+		}
+	}
+	return branches
+}
+
+func formatCompactPositiveList(items []string, sep, zhSuffix, enSuffix, lang string) string {
+	if len(items) <= maxRenderedPlacesOrActors {
+		return strings.Join(items, sep)
+	}
+	cp := append([]string(nil), items...)
+	sort.Slice(cp, func(i, j int) bool {
+		ri, rj := utf8.RuneCountInString(cp[i]), utf8.RuneCountInString(cp[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return cp[i] < cp[j]
+	})
+	head := strings.Join(cp[:maxRenderedPlacesOrActors], sep)
+	if lang == "en" {
+		return head + " (" + strconv.Itoa(len(cp)) + " " + enSuffix + ")"
+	}
+	return head + " 等 " + strconv.Itoa(len(cp)) + " " + zhSuffix
+}
+
 func renderAppliesParts(v conditionVariant, lang string) []string {
 	var parts []string
 	if len(v.places) > 0 {
 		if lang == "en" {
-			parts = append(parts, "only in "+strings.Join(v.places, ", "))
+			parts = append(parts, "only in "+formatCompactPositiveList(v.places, ", ", "处", "places total", lang))
 		} else {
-			parts = append(parts, "仅限"+strings.Join(v.places, "、"))
+			parts = append(parts, "仅限"+formatCompactPositiveList(v.places, "、", "处", "places total", lang))
 		}
 	}
 	if len(v.excludedPlaces) > 0 {
@@ -3823,9 +3901,9 @@ func renderAppliesParts(v conditionVariant, lang string) []string {
 	}
 	if len(v.actors) > 0 {
 		if lang == "en" {
-			parts = append(parts, "for "+strings.Join(v.actors, ", "))
+			parts = append(parts, "for "+formatCompactPositiveList(v.actors, ", ", "类对象", "actors total", lang))
 		} else {
-			parts = append(parts, "仅限"+strings.Join(v.actors, "、"))
+			parts = append(parts, "仅限"+formatCompactPositiveList(v.actors, "、", "类对象", "actors total", lang))
 		}
 	}
 	if len(v.excludedActors) > 0 {
