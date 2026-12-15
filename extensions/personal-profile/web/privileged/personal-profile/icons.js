@@ -83,6 +83,29 @@ const ICONS = {
   chevronRight: [
     ["path", { d: "M9 6l6 6-6 6" }],
   ],
+  chevronDown: [
+    ["path", { d: "M6 9l6 6 6-6" }],
+  ],
+  arrowLeft: [
+    ["path", { d: "M19 12H5" }],
+    ["path", { d: "M11 6l-6 6 6 6" }],
+  ],
+  menu: [
+    ["path", { d: "M4 7h16" }],
+    ["path", { d: "M4 12h16" }],
+    ["path", { d: "M4 17h16" }],
+  ],
+  layers: [
+    ["path", { d: "M12 3l9 4.5-9 4.5-9-4.5L12 3z" }],
+    ["path", { d: "M3 12l9 4.5 9-4.5" }],
+    ["path", { d: "M3 16.5l9 4.5 9-4.5" }],
+  ],
+  card: [
+    ["rect", { x: 2.5, y: 4.5, width: 19, height: 15, rx: 2.5 }],
+    ["path", { d: "M6.5 9.5h5" }],
+    ["path", { d: "M6.5 13.5h8" }],
+    ["path", { d: "M6.5 16h3.5" }],
+  ],
   user: [
     ["circle", { cx: 12, cy: 8, r: 3.5 }],
     ["path", { d: "M5 20a7 7 0 0 1 14 0" }],

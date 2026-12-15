@@ -64,31 +64,33 @@ export function invokeAction(name, params = {}) {
   }
   return Promise.resolve()
     .then(runner)
-    .then((res) => {
-      if (!res || typeof res !== "object") {
-        return { toast: "", data: null, copied: false, protectedCopyApplied: false, label: "" };
+    .then(
+      (res) => {
+        if (!res || typeof res !== "object") {
+          return { toast: "", data: null, copied: false, protectedCopyApplied: false, label: "" };
+        }
+        return {
+          toast: typeof res.toast === "string" ? res.toast : "",
+          data: "data" in res ? res.data : null,
+          copied: Boolean(res.copied),
+          protectedCopyApplied: Boolean(res.protectedCopyApplied || res.protected_copy_applied),
+          label: typeof res.label === "string" ? res.label : "",
+        };
+      },
+      (e) => {
+        throw normalizeError(e);
       }
-      return {
-        toast: typeof res.toast === "string" ? res.toast : "",
-        data: "data" in res ? res.data : null,
-        copied: Boolean(res.copied),
-        protectedCopyApplied: Boolean(res.protectedCopyApplied || res.protected_copy_applied),
-        label: typeof res.label === "string" ? res.label : "",
-      };
-    }, (e) => {
-      throw normalizeError(e);
-    });
+    );
 }
 
 // Writes ordinary (L1/L2) plaintext to the host clipboard with no auto-clear timer.
-// On strict single-gesture hosts where an async bridge action already consumed the click,
-// this returns { ok: false, needsGesture: true } so the UI can offer a fresh one-tap copy pill.
+// Invokes the underlying clipboard API synchronously inside the caller's click stack
+// so strict single-gesture hosts receive an active user gesture when plaintext is already known.
 export function copyText(text) {
   const persona = getPersona();
   if (persona?.clipboard && typeof persona.clipboard.copy === "function") {
-    return Promise.resolve()
-      .then(() => persona.clipboard.copy(text))
-      .then(
+    try {
+      return Promise.resolve(persona.clipboard.copy(text)).then(
         () => ({ ok: true, needsGesture: false }),
         (err) => {
           const msg = String(err?.message || err || "");
@@ -98,12 +100,24 @@ export function copyText(text) {
           return { ok: false, needsGesture: false, error: msg };
         }
       );
+    } catch (err) {
+      const msg = String(err?.message || err || "");
+      return Promise.resolve({
+        ok: false,
+        needsGesture: /gesture|denied/i.test(msg),
+        error: msg,
+      });
+    }
   }
   if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-    return navigator.clipboard.writeText(text).then(
-      () => ({ ok: true, needsGesture: false }),
-      (err) => ({ ok: false, needsGesture: true, error: String(err?.message || err || "") })
-    );
+    try {
+      return Promise.resolve(navigator.clipboard.writeText(text)).then(
+        () => ({ ok: true, needsGesture: false }),
+        (err) => ({ ok: false, needsGesture: true, error: String(err?.message || err || "") })
+      );
+    } catch (err) {
+      return Promise.resolve({ ok: false, needsGesture: true, error: String(err?.message || err || "") });
+    }
   }
   return Promise.resolve({ ok: false, needsGesture: false, error: "Clipboard unavailable" });
 }
@@ -133,9 +147,10 @@ export function applyThemeSnapshot(theme) {
 export function subscribeTheme(onChange) {
   const persona = getPersona();
   if (!persona?.theme) {
-    const mq = typeof window !== "undefined" && window.matchMedia
-      ? window.matchMedia("(prefers-color-scheme: dark)")
-      : null;
+    const mq =
+      typeof window !== "undefined" && window.matchMedia
+        ? window.matchMedia("(prefers-color-scheme: dark)")
+        : null;
     const initial = { dark: Boolean(mq?.matches), vars: {} };
     applyThemeSnapshot(initial);
     onChange(initial);
