@@ -211,10 +211,10 @@ func estimateMemberGroupsBytes(groups []ClaimGroupReading) int {
 		n += (len(g.App.Place.MainRootSystems) + len(g.App.Place.Basis) + len(g.App.Actor.Basis) + len(g.App.Time.Basis)) * stringHeaderSize
 		n += (len(g.App.Actor.LimitedTo) + len(g.App.Actor.SeenAt) + len(g.App.Actor.Excluded) + len(g.App.Actor.WidenedTo)) * actorRoleSize
 		if g.App.Time.Vt != nil {
-			n += validTimeSize + len(g.App.Time.Vt.From) + len(g.App.Time.Vt.To)
+			n += validTimeSize + len(g.App.Time.Vt.F) + len(g.App.Time.Vt.T) + len(g.App.Time.Vt.P) + len(g.App.Time.Vt.B)
 		}
 		if g.App.Time.TodoEnd != nil {
-			n += todoEndRefSize + len(g.App.Time.TodoEnd.TodoID) + len(g.App.Time.TodoEnd.ClosedAt)
+			n += todoEndRefSize + len(g.App.Time.TodoEnd.TodoID) + len(g.App.Time.TodoEnd.ResolvedAt)
 		}
 	}
 	return n
