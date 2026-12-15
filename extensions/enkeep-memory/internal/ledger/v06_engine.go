@@ -1066,11 +1066,6 @@ func classifyRuleOwnNonGrantPolarity(r *LedgerRule) string {
 	if det := entry.ClassifyPermissionPolarity(r.Text, r.PermissionPolarity); det != "" {
 		return det
 	}
-	if strings.TrimSpace(r.CompactText) != "" {
-		if det := entry.ClassifyPermissionPolarity(r.CompactText, ""); det != "" {
-			return det
-		}
-	}
 	if r.Kind == KindGuardrail || r.GuardrailExempt {
 		return PermissionNeutral
 	}

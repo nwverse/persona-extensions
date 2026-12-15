@@ -838,3 +838,56 @@ func TestRuleToExitItemDedupMatchesRenderedText(t *testing.T) {
 		t.Fatalf("duplicated exception already present in rendered r.Text: %q", item.Exception)
 	}
 }
+
+func TestNeutralCompactTextDoesNotBypassUnknownSensitivePolarity(t *testing.T) {
+	const sensitiveText = "Publish the weekly amber-kiln digest to the shared channel once drafted."
+	const neutralCompact = "Summarize the weekly amber-kiln digest once drafted."
+
+	backing := &entry.Entry{
+		ID:       "e-sens-compact",
+		Facet:    entry.Interaction,
+		Status:   entry.Stable,
+		Origin:   entry.Behavior,
+		Text:     sensitiveText,
+		Evidence: []entry.Evidence{recallOwnerEvidence("2026-12-01")},
+	}
+	st := &store.State{Entries: map[string]*entry.Entry{backing.ID: backing}}
+
+	for _, envVal := range []string{"0", "1"} {
+		t.Run("env="+envVal, func(t *testing.T) {
+			t.Setenv(RecallTier1Env, envVal)
+			makeRule := func() *LedgerRule {
+				r := recallTestRule("lr-sens-compact", sensitiveText, "global", "")
+				r.CompactText = neutralCompact
+				r.EvidenceIDs = []string{backing.ID}
+				return r
+			}
+
+			r := makeRule()
+			s := NewState()
+			s.Rules[r.ID] = r
+			if blocked, reason := s.IsRuleBlockedBySafetyGates(r, st); !blocked || reason != "permission_polarity_unknown" {
+				t.Fatalf("pre-hydrate IsRuleBlockedBySafetyGates = (%t, %q), want (true, permission_polarity_unknown)", blocked, reason)
+			}
+
+			HydrateFromEntry(r, st, backing)
+			if r.PermissionPolarity != "" {
+				t.Fatalf("HydrateFromEntry stored polarity = %q, want empty", r.PermissionPolarity)
+			}
+			if blocked, reason := s.IsRuleBlockedBySafetyGates(r, st); !blocked || reason != "permission_polarity_unknown" {
+				t.Fatalf("post-HydrateFromEntry IsRuleBlockedBySafetyGates = (%t, %q), want (true, permission_polarity_unknown)", blocked, reason)
+			}
+
+			rFull := makeRule()
+			HydrateRule(rFull, st)
+			if rFull.PermissionPolarity != "" {
+				t.Fatalf("HydrateRule stored polarity = %q, want empty", rFull.PermissionPolarity)
+			}
+			sFull := NewState()
+			sFull.Rules[rFull.ID] = rFull
+			if blocked, reason := sFull.IsRuleBlockedBySafetyGates(rFull, st); !blocked || reason != "permission_polarity_unknown" {
+				t.Fatalf("post-HydrateRule IsRuleBlockedBySafetyGates = (%t, %q), want (true, permission_polarity_unknown)", blocked, reason)
+			}
+		})
+	}
+}
