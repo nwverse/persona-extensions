@@ -61,6 +61,23 @@ func TestDirectTextTargetAndPrompt(t *testing.T) {
 	}
 }
 
+func TestInputTextFailureSummaryKeepsPrefixAndPhoneReason(t *testing.T) {
+	got := inputTextFailureSummary(screenActionResponse{OK: false, Detail: "Text target unavailable or changed; hand to user"})
+	if !strings.HasPrefix(got, "input_text: manual check required") {
+		t.Fatalf("stable prefix lost: %q", got)
+	}
+	if !strings.Contains(got, "Text target unavailable or changed") {
+		t.Fatalf("phone reason dropped: %q", got)
+	}
+	got = inputTextFailureSummary(screenActionResponse{OK: false, Error: "ACTION_SET_TEXT rejected and IME commit unverified"})
+	if !strings.Contains(got, "IME commit unverified") {
+		t.Fatalf("error field not used as fallback: %q", got)
+	}
+	if plain := inputTextFailureSummary(screenActionResponse{OK: false}); plain != "input_text: manual check required" {
+		t.Fatalf("empty reason should stay prefix-only, got %q", plain)
+	}
+}
+
 func TestDirectTextWholeStringOrHandoff(t *testing.T) {
 	const query = "样例 A🔎"
 	for _, scenario := range []string{"accepted", "legacy refusal", "repeat after handoff", "keyboard tap"} {
