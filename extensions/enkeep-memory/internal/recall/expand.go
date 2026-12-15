@@ -1107,6 +1107,9 @@ type hopCand struct {
 }
 
 func isAnchoredRuleOrDecision(e *entry.Entry) bool {
+	if e == nil || isUnverifiedReportedCandidate(e) {
+		return false
+	}
 	if entry.IsOpsRunbookEntry(e) {
 		return true
 	}

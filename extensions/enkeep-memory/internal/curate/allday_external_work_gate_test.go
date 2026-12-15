@@ -678,3 +678,332 @@ func TestAllDayRecordingBlocksObservationsAndKeepsGroupChatGate(t *testing.T) {
 		t.Error("group chat known-topic status should still be kept via k.release")
 	}
 }
+
+func TestAllDayExternalWorkBlocksOwnerInclusiveSubjects(t *testing.T) {
+	owner := []string{"Psi Synthex", "墨尘"}
+	k := d8known()
+
+	// All first-person, collective, and owner-name-fragment subjects must be rejected across kinds.
+	blockedSubjects := []string{
+		"我们",
+		"咱们",
+		"我方",
+		"我这边",
+		"我们组",
+		"我们团队",
+		"本组",
+		"our team",
+		"my team",
+		"my manager",
+		"OurTeam",
+		"MyManager",
+		"Psi",
+		"Psi 的团队",
+		"Psi团队",
+		"Psi's team",
+		"Synthex Ops",
+		"PsiSynthex组",
+		"墨尘团队",
+	}
+	for _, kind := range []string{"decision", "commitment", "status"} {
+		for _, about := range blockedSubjects {
+			t.Run(kind+"_"+about, func(t *testing.T) {
+				u := newAllDayGateUnit("recordings/synth-allday-owner-inc-01", "recordings", "day")
+				it := newAllDayGateItem()
+				it.About = about
+				it.Kind = kind
+
+				c, _ := newCurator(t, nil, "shadow")
+				c.Cfg.Language = "en"
+				d := triage.Decision{Chat: u.Ref, Shown: map[int]bool{1: true}, Tier: triage.TierOwn}
+				raw, _ := json.Marshal(schema.DailyOutput{Summary: []schema.Point{}, Facts: []schema.Item{it}})
+				run := &store.Run{ID: "run-owner-inc", Counts: map[string]int{}}
+				done := &store.Done{Key: "k-" + u.Ref, Prompt: schema.DailyPrompt, Day: u.Day}
+				c.ingest(c.builder(u.Day, nil), u, d, owner, k, string(raw), done, run, nil)
+
+				got := rejected(c, it.Claim)
+				if got != verify.NotAboutOwner && got != RejRecordingSelfFactNoSelfSpeaker {
+					t.Errorf("owner-inclusive subject %q (%s) rejection = %q, want %q or %q", about, kind, got, verify.NotAboutOwner, RejRecordingSelfFactNoSelfSpeaker)
+				}
+				if kept(c, it.Claim) || entryWith(c, it.Claim) != nil {
+					t.Errorf("owner-inclusive subject %q (%s) must not be persisted", about, kind)
+				}
+			})
+		}
+	}
+
+	// Non-false-positive controls: valid external work subsystems containing "my"/"our"/"psi" substrings.
+	for _, allowed := range []string{"MySQL Cluster", "Source Gateway", "Epsilon Service"} {
+		t.Run("allowed_"+allowed, func(t *testing.T) {
+			u := newAllDayGateUnit("recordings/synth-allday-control-01", "recordings", "day")
+			it := newAllDayGateItem()
+			it.About = allowed
+			it.Kind = "decision"
+
+			c, _ := newCurator(t, nil, "shadow")
+			c.Cfg.Language = "en"
+			d := triage.Decision{Chat: u.Ref, Shown: map[int]bool{1: true}, Tier: triage.TierOwn}
+			raw, _ := json.Marshal(schema.DailyOutput{Summary: []schema.Point{}, Facts: []schema.Item{it}})
+			run := &store.Run{ID: "run-control", Counts: map[string]int{}}
+			done := &store.Done{Key: "k-" + u.Ref, Prompt: schema.DailyPrompt, Day: u.Day}
+			c.ingest(c.builder(u.Day, nil), u, d, owner, k, string(raw), done, run, nil)
+
+			if code := rejected(c, it.Claim); code != "" {
+				t.Errorf("valid external subsystem %q rejected with %q", allowed, code)
+			}
+			if !kept(c, it.Claim) {
+				t.Errorf("valid external subsystem %q should be kept", allowed)
+			}
+		})
+	}
+}
+
+func TestAllDayExternalWorkTypedEntityRefBoundaries(t *testing.T) {
+	owner := []string{"Psi Synthex"}
+	k := d8known()
+	k.people["p-owner-1"] = "Psi Synthex"
+
+	// Unknown or generic typed refs must be rejected regardless of casing or separator.
+	for _, badRef := range []string{
+		"Person:unknown",
+		"PEOPLE/everyone",
+		"person/someone",
+		"people:misc",
+		"person:jdoe",
+		"people/p_1234",
+		"project/none",
+		"Project:none",
+		"PEOPLE/",
+		"person:",
+	} {
+		t.Run("reject_unknown_"+badRef, func(t *testing.T) {
+			u := newAllDayGateUnit("recordings/synth-allday-ref-bad-01", "recordings", "day")
+			it := newAllDayGateItem()
+			it.About = badRef
+			it.Kind = "decision"
+
+			c, _ := newCurator(t, nil, "shadow")
+			c.Cfg.Language = "en"
+			d := triage.Decision{Chat: u.Ref, Shown: map[int]bool{1: true}, Tier: triage.TierOwn}
+			raw, _ := json.Marshal(schema.DailyOutput{Summary: []schema.Point{}, Facts: []schema.Item{it}})
+			run := &store.Run{ID: "run-ref-bad", Counts: map[string]int{}}
+			done := &store.Done{Key: "k-" + u.Ref, Prompt: schema.DailyPrompt, Day: u.Day}
+			c.ingest(c.builder(u.Day, nil), u, d, owner, k, string(raw), done, run, nil)
+
+			if got := rejected(c, it.Claim); got != verify.NotAboutOwner {
+				t.Errorf("unknown/generic ref %q rejection = %q, want %q", badRef, got, verify.NotAboutOwner)
+			}
+			if kept(c, it.Claim) || entryWith(c, it.Claim) != nil {
+				t.Errorf("unknown/generic ref %q must not be persisted", badRef)
+			}
+		})
+	}
+
+	// Owner person refs must be blocked by gate two regardless of casing or separator.
+	for _, ownerRef := range []string{
+		"PEOPLE/p-owner-1",
+		"Person:p-owner-1",
+		"person/p-owner-1",
+		"people:p-owner-1",
+		"Person:self",
+		"PEOPLE/本人",
+	} {
+		t.Run("gate2_owner_"+ownerRef, func(t *testing.T) {
+			u := newAllDayGateUnit("recordings/synth-allday-ref-owner-01", "recordings", "day")
+			it := newAllDayGateItem()
+			it.About = ownerRef
+			it.Kind = "decision"
+
+			c, _ := newCurator(t, nil, "shadow")
+			c.Cfg.Language = "en"
+			d := triage.Decision{Chat: u.Ref, Shown: map[int]bool{1: true}, Tier: triage.TierOwn}
+			raw, _ := json.Marshal(schema.DailyOutput{Summary: []schema.Point{}, Facts: []schema.Item{it}})
+			run := &store.Run{ID: "run-ref-owner", Counts: map[string]int{}}
+			done := &store.Done{Key: "k-" + u.Ref, Prompt: schema.DailyPrompt, Day: u.Day}
+			c.ingest(c.builder(u.Day, nil), u, d, owner, k, string(raw), done, run, nil)
+
+			if got := rejected(c, it.Claim); got != RejRecordingSelfFactNoSelfSpeaker {
+				t.Errorf("owner ref %q rejection = %q, want %q", ownerRef, got, RejRecordingSelfFactNoSelfSpeaker)
+			}
+			if kept(c, it.Claim) || entryWith(c, it.Claim) != nil {
+				t.Errorf("owner ref %q must not be persisted", ownerRef)
+			}
+		})
+	}
+
+	// Known non-owner KB refs must be admitted regardless of casing or separator.
+	for _, goodRef := range []string{
+		"Person:pa",
+		"PEOPLE/pa",
+		"people:pa",
+		"Project:px",
+		"PROJECTS/px",
+		"project:px",
+	} {
+		t.Run("allow_known_"+goodRef, func(t *testing.T) {
+			u := newAllDayGateUnit("recordings/synth-allday-ref-ok-01", "recordings", "day")
+			it := newAllDayGateItem()
+			it.About = goodRef
+			it.Kind = "decision"
+
+			c, _ := newCurator(t, nil, "shadow")
+			c.Cfg.Language = "en"
+			d := triage.Decision{Chat: u.Ref, Shown: map[int]bool{1: true}, Tier: triage.TierOwn}
+			raw, _ := json.Marshal(schema.DailyOutput{Summary: []schema.Point{}, Facts: []schema.Item{it}})
+			run := &store.Run{ID: "run-ref-ok", Counts: map[string]int{}}
+			done := &store.Done{Key: "k-" + u.Ref, Prompt: schema.DailyPrompt, Day: u.Day}
+			c.ingest(c.builder(u.Day, nil), u, d, owner, k, string(raw), done, run, nil)
+
+			if code := rejected(c, it.Claim); code != "" {
+				t.Errorf("known ref %q rejected with %q", goodRef, code)
+			}
+			if !kept(c, it.Claim) {
+				t.Errorf("known ref %q should be persisted", goodRef)
+			}
+		})
+	}
+}
+
+func TestAllDayExternalWorkBlocksSensitiveWhyAndQuote(t *testing.T) {
+	tests := []struct {
+		name       string
+		mutateUnit func(*Unit)
+		mutateItem func(*schema.Item)
+	}{
+		{
+			name: "surface work claim with sensitive health why",
+			mutateItem: func(it *schema.Item) {
+				it.Kind = "decision"
+				it.Why = "Delayed because the lead engineer experienced insomnia symptoms."
+			},
+		},
+		{
+			name: "surface work claim with sensitive finance why",
+			mutateItem: func(it *schema.Item) {
+				it.Kind = "decision"
+				it.Why = "Aligned with the quarterly salary payroll freeze."
+			},
+		},
+		{
+			name: "surface work claim with sensitive health quote",
+			mutateUnit: func(u *Unit) {
+				u.Lines[0].Body = "Nebula Queue moved metadata compaction into the maintenance window after discussing insomnia symptoms."
+			},
+			mutateItem: func(it *schema.Item) {
+				it.Kind = "decision"
+				it.Evidence[0].Quote = "Nebula Queue moved metadata compaction into the maintenance window after discussing insomnia symptoms."
+			},
+		},
+		{
+			name: "surface work claim with sensitive finance quote",
+			mutateUnit: func(u *Unit) {
+				u.Lines[0].Body = "Nebula Queue moved metadata compaction into the maintenance window after checking wire transfer balance."
+			},
+			mutateItem: func(it *schema.Item) {
+				it.Kind = "decision"
+				it.Evidence[0].Quote = "Nebula Queue moved metadata compaction into the maintenance window after checking wire transfer balance."
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			u := newAllDayGateUnit("recordings/synth-allday-sens-01", "recordings", "day")
+			if tc.mutateUnit != nil {
+				tc.mutateUnit(u)
+			}
+			it := newAllDayGateItem()
+			if tc.mutateItem != nil {
+				tc.mutateItem(&it)
+			}
+
+			c, _ := ingestAllDayGateCase(t, u, it)
+			if got := rejected(c, it.Claim); got != verify.NotAboutOwner {
+				t.Errorf("rejection = %q, want %q (all=%+v)", got, verify.NotAboutOwner, c.St.S.Rejections)
+			}
+			if kept(c, it.Claim) || entryWith(c, it.Claim) != nil {
+				t.Error("sensitive why/quote all-day fact must not be persisted")
+			}
+		})
+	}
+}
+
+func TestAllDayExternalWorkFactTwoDayCorroborationSettlesWithoutStandingLeak(t *testing.T) {
+	c, _ := newCurator(t, nil, "shadow")
+	c.Cfg.Language = "en"
+
+	// Day 1: single ambient sighting stays Candidate and is not export-usable.
+	u1 := newAllDayGateUnit("recordings/synth-allday-day1", "recordings", "day")
+	u1.Day = "2026-12-13"
+	d1 := triage.Decision{Chat: u1.Ref, Shown: map[int]bool{1: true}, Tier: triage.TierOwn}
+	it1 := newAllDayGateItem()
+	it1.Kind = "decision"
+
+	run1 := d8ingest(t, c, u1, d1, schema.DailyOutput{Facts: []schema.Item{it1}}, nil)
+	c.MarkActive(u1.Day)
+	c.settleAll(u1.Day, run1)
+
+	e := entryWith(c, it1.Claim)
+	if e == nil {
+		t.Fatal("day 1 entry not persisted")
+	}
+	if e.Status != entry.Candidate {
+		t.Fatalf("day 1 settled status = %q, want %q", e.Status, entry.Candidate)
+	}
+	if oneShot(e) {
+		t.Fatal("single ambient recording quote must not satisfy oneShot")
+	}
+	if export.Usable(c.St.S, e) {
+		t.Fatal("single-day ambient candidate must not be export-usable")
+	}
+
+	// Day 2: independent corroboration on a second active day settles via ordinary frequency rules,
+	// while preserving reported_by_other provenance and never leaking into rules/ledger/non-world facets.
+	u2 := newAllDayGateUnit("recordings/synth-allday-day2", "recordings", "day")
+	u2.Day = "2026-12-14"
+	d2 := triage.Decision{Chat: u2.Ref, Shown: map[int]bool{1: true}, Tier: triage.TierOwn}
+	it2 := newAllDayGateItem()
+	it2.Kind = "decision"
+
+	run2 := d8ingest(t, c, u2, d2, schema.DailyOutput{Facts: []schema.Item{it2}}, nil)
+	c.MarkActive(u2.Day)
+	c.settleAll(u2.Day, run2)
+
+	settled := entryWith(c, it2.Claim)
+	if settled == nil {
+		t.Fatal("day 2 entry not found after settle")
+	}
+	if settled.Status != entry.Stable {
+		t.Errorf("two-day corroborated status = %q, want %q", settled.Status, entry.Stable)
+	}
+	if !export.Usable(c.St.S, settled) {
+		t.Error("two-day corroborated world entry should become export-usable under ordinary settle rules")
+	}
+	if settled.Facet != entry.World || settled.Domain != entry.Work {
+		t.Errorf("settled facet/domain = %q/%q, want %q/%q", settled.Facet, settled.Domain, entry.World, entry.Work)
+	}
+	if settled.LedgerRef != "" {
+		t.Errorf("settled ambient entry acquired ledger ref %q", settled.LedgerRef)
+	}
+	if len(settled.Evidence) < 2 {
+		t.Fatalf("settled evidence len = %d, want >= 2", len(settled.Evidence))
+	}
+	for _, ev := range settled.Evidence {
+		if ev.Who == entry.WhoSelf {
+			t.Error("ambient evidence must never become WhoSelf after two-day settle")
+		}
+		if ev.Authority != entry.AuthReportedByOther || !ev.Reported {
+			t.Errorf("ambient evidence authority/reported = %q/%v, want %q/true", ev.Authority, ev.Reported, entry.AuthReportedByOther)
+		}
+		if ch := entry.ChannelOf(ev, entry.UnitMeta{Kind: "recordings"}); ch.Weight() > entry.ChannelASR.Weight() {
+			t.Errorf("ambient evidence channel = %q, above C3 ASR ceiling", ch)
+		}
+	}
+	if run2.Counts["ledger_recorded"] != 0 || len(c.St.S.Rules) != 0 {
+		t.Errorf("two-day ambient fact leaked into rules/ledger: ledger_recorded=%d rules=%d", run2.Counts["ledger_recorded"], len(c.St.S.Rules))
+	}
+	for _, other := range c.St.S.Entries {
+		if other.Facet != entry.World {
+			t.Errorf("unexpected non-world facet %q after two-day ambient settle", other.Facet)
+		}
+	}
+}

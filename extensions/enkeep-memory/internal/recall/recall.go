@@ -420,10 +420,26 @@ func entryAuthorityWeight(e *entry.Entry) int {
 	return 60
 }
 
+// isUnverifiedReportedCandidate reports whether e is a non-Stable, non-pinned, non-user-edited entry whose
+// evidence is exclusively reported or third-party attributed (such as an uncorroborated all-day ambient
+// recording candidate). Such entries must not supersede older facts in recall or be pulled in as anchored
+// decisions during entity expansion.
+func isUnverifiedReportedCandidate(e *entry.Entry) bool {
+	if e == nil || e.Status == entry.Stable || e.Pinned || e.User != nil || len(e.Evidence) == 0 {
+		return false
+	}
+	for _, ev := range e.Evidence {
+		if !ev.Reported && ev.Authority != entry.AuthReportedByOther {
+			return false
+		}
+	}
+	return true
+}
+
 // isDecisionOrDurable reports whether e represents a decision or durable rule/declaration that should supersede
 // older facts on the same topic.
 func isDecisionOrDurable(e *entry.Entry, text string) bool {
-	if e == nil {
+	if e == nil || isUnverifiedReportedCandidate(e) {
 		return false
 	}
 	t := strings.ToLower(strings.TrimSpace(e.Type))

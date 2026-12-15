@@ -1767,7 +1767,7 @@ func itemGateWithOptions(w *verify.Window, class string, it schema.Item, ev []st
 		allDayRecording = ctx[0].allDayRecording
 		sensitive = ctx[0].sensitive
 	}
-	allDayWorkFact := allDayExternalWorkFact(w, class, it, k, sensitive, allDayRecording)
+	allDayWorkFact := allDayExternalWorkFact(w, class, it, ev, k, sensitive, allDayRecording)
 	// What it rests on: the user's own words, saying something of their own (not only "好" to what was said), or a
 	// person addressing the user by name. The assistant, an agent's draft or a bot is never the source, even when it
 	// names the user or the user agreed to it (except automated billing/bank mail senders for triaged CatFinance facts).
@@ -1826,12 +1826,13 @@ func isMeetingRecordingKind(kind string) bool {
 }
 
 // allDayExternalWorkFact is the narrow release for objective external work facts from an all-day recording. It does
-// not replace gate ②: owner-about items are excluded here as well, so calling a gate directly cannot bypass the
-// self-speaker requirement. Qualifying items must be non-sensitive work-domain facts of an objective work-world kind
-// (schema.WorldKinds plus external work decision and commitment) naming a concrete non-owner subject (a known KB
-// entity or a distinctive non-generic work topic/system/tool). Subjective evaluations, subjectless or generic-subject
-// chatter, practices, knowledge, observations, sensitive payloads, and life-domain material keep the stricter rules.
-func allDayExternalWorkFact(w *verify.Window, class string, it schema.Item, k *known, sensitive []string, allDay bool) bool {
+// not replace gate ②: owner-about and owner-inclusive items are excluded here as well, so calling a gate directly
+// cannot bypass the self-speaker requirement. Qualifying items must be non-sensitive work-domain facts of an objective
+// work-world kind (schema.WorldKinds plus external work decision and commitment) naming a concrete non-owner subject
+// (a known KB entity or a distinctive non-generic work topic/system/tool). Subjective evaluations, subjectless or
+// generic-subject chatter, owner-inclusive collective subjects, unknown person refs, practices, knowledge,
+// observations, sensitive payloads (including Why and cited quotes), and life-domain material keep the stricter rules.
+func allDayExternalWorkFact(w *verify.Window, class string, it schema.Item, ev []store.Evidence, k *known, sensitive []string, allDay bool) bool {
 	if !allDay || w == nil || class != store.Fact || isMeetingRecordingKind(w.Kind) {
 		return false
 	}
@@ -1844,15 +1845,111 @@ func allDayExternalWorkFact(w *verify.Window, class string, it schema.Item, k *k
 	if strings.TrimSpace(it.Sensitive) != "" || len(sensitive) > 0 {
 		return false
 	}
-	if len(entry.PayloadCategories(entry.World, it.Claim, it.Impact, it.About, it.ImpactObject)) > 0 ||
-		voice.Finance(it.Claim) || voice.Finance(it.Impact) ||
-		voice.Finance(it.About) || voice.Finance(it.ImpactObject) {
+	texts := make([]string, 0, 5+len(ev))
+	texts = append(texts, it.Claim, it.Impact, it.About, it.ImpactObject, it.Why)
+	for _, e := range ev {
+		texts = append(texts, e.Quote)
+	}
+	if len(entry.PayloadCategories(entry.World, texts...)) > 0 {
 		return false
 	}
-	if aboutRefersToOwnerWithKnown(it.About, k, w.Owner) {
+	for _, t := range texts {
+		if voice.Finance(t) {
+			return false
+		}
+	}
+	if aboutIncludesOwner(it.About, k, w.Owner) {
 		return false
 	}
 	return allDayConcreteWorkSubject(it.About, k)
+}
+
+// asciiWordTokens splits s into lowercased ASCII alphanumeric tokens separated by any non-ASCII-alnum rune,
+// so phrases like "our team", "my-manager", "Psi's team", and "Psi团队" yield clean word tokens without
+// matching unrelated words like "mysql" or "epsilon".
+func asciiWordTokens(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !(r < utf8.RuneSelf && ((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')))
+	})
+}
+
+func hasHanRune(s string) bool {
+	for _, r := range s {
+		if r >= 0x4e00 && r <= 0x9fff {
+			return true
+		}
+	}
+	return false
+}
+
+// aboutIncludesOwner reports whether about directly refers to or includes the owner: direct owner/self labels,
+// first-person or collective subjects ("我们", "咱们", "我方", "我这边", "本组", "our team", "my team",
+// "my manager", ...), or phrases containing any non-generic owner name, alias, or name token.
+func aboutIncludesOwner(about string, k *known, owner []string) bool {
+	if aboutRefersToOwnerWithKnown(about, k, owner) {
+		return true
+	}
+	s := strings.TrimSpace(about)
+	if s == "" {
+		return false
+	}
+	if kind, id, ok := parseTypedEntityRef(s); ok && kind == "people" {
+		if id != "" && k != nil {
+			if name := strings.TrimSpace(k.people[id]); name != "" && aboutIncludesOwner(name, nil, owner) {
+				return true
+			}
+		}
+		s = id
+	}
+	q := norm.Q(s)
+	if q == "" {
+		return false
+	}
+	for _, marker := range []string{"我", "咱", "自己", "本人", "本组", "本团队", "本部门", "本司", "主人", "机主"} {
+		if strings.Contains(q, marker) {
+			return true
+		}
+	}
+	switch q {
+	case "ourteam", "myteam", "mymanager", "ourgroup", "mygroup",
+		"ourorg", "myorg", "myboss", "ourlead", "mylead", "ourside", "myside":
+		return true
+	}
+	tokens := asciiWordTokens(s)
+	if len(tokens) > 0 {
+		switch tokens[0] {
+		case "my", "our", "ours", "we", "us", "me", "i", "self", "myself", "ourselves":
+			return true
+		}
+		for _, tok := range tokens {
+			switch tok {
+			case "my", "our", "ours", "myself", "ourselves":
+				return true
+			}
+		}
+	}
+	for _, o := range owner {
+		if strings.TrimSpace(o) == "" || voice.Generic(o) {
+			continue
+		}
+		oq := norm.Q(o)
+		if oq == "" {
+			continue
+		}
+		if hasHanRune(oq) {
+			if utf8.RuneCountInString(oq) >= 2 && strings.Contains(q, oq) {
+				return true
+			}
+		} else if len(oq) >= 4 && strings.Contains(q, oq) {
+			return true
+		}
+		for _, ot := range asciiWordTokens(o) {
+			if len(ot) >= 3 && !voice.Generic(ot) && slices.Contains(tokens, ot) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isAllDayExternalWorkKind reports whether kind is an objective external work-world fact kind eligible for
@@ -1887,24 +1984,26 @@ var allDayGenericSubjects = map[string]bool{
 }
 
 // allDayConcreteWorkSubject reports whether about identifies a concrete non-generic external work subject:
-// either a known KB entity (project/person by id or name) or a distinctive non-generic work topic/system/tool.
-// Subjectless items and generic chatter placeholders are rejected.
+// a known KB entity (person/project by case-insensitive "/" or ":" ref, or by name) or a distinctive non-generic
+// work topic/system/tool. Unknown person/people references, subjectless items, and generic placeholders are rejected.
 func allDayConcreteWorkSubject(about string, k *known) bool {
 	about = strings.TrimSpace(about)
 	if about == "" {
 		return false
 	}
-	if aboutKnown(k, about) {
-		return true
-	}
-	if kind, id, ok := strings.Cut(about, ":"); ok && (kind == "person" || kind == "project") {
-		id = strings.TrimSpace(id)
-		if k != nil && ((kind == "person" && k.people[id] != "") || (kind == "project" && k.projects[id] != "")) {
+	if kind, id, ok := parseTypedEntityRef(about); ok {
+		if id == "" {
+			return false
+		}
+		if kind == "people" {
+			return k != nil && k.people[id] != ""
+		}
+		if k != nil && k.projects[id] != "" {
 			return true
 		}
 		about = id
-	} else if kind, id, ok := strings.Cut(about, "/"); ok && (kind == "people" || kind == "projects") {
-		about = strings.TrimSpace(id)
+	} else if aboutKnown(k, about) {
+		return true
 	}
 	q := norm.Q(about)
 	if q == "" || allDayGenericSubjects[q] {
