@@ -265,6 +265,7 @@ class Connector:
         # Serialize backend authentication changes; logout also cancels startup restoration before taking this lock.
         self._session_lock = threading.RLock()
         self._restore_cancel = threading.Event()
+        self.messaging = False
         self._account_id = ""
         self._account = ""
         self._signed_in = False
@@ -381,6 +382,8 @@ class Connector:
             self._members_cache = {}
             self._member_counts = {}
             self._account_gen += 1
+        if self.messaging and not self.store.get_meta("messaging_owner"):
+            self.store.set_meta("messaging_owner", self._account_id)
         self._stop.set()
         self._stop = threading.Event()
         self._linked.clear()
@@ -1196,6 +1199,8 @@ class Connector:
                             self.hub.emit("connector.changed", {"contribution": ID, "scope": scope})
                         except Exception:
                             return
+                    if self.messaging:
+                        self.hub.emit("messaging.changed", {"source": ID})
                     if self._close_event.wait(CHANGED_SECONDS):
                         return
                 self._prune()

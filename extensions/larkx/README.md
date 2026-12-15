@@ -2,6 +2,14 @@
 
 Use Feishu as yourself through [LarkAgentX](https://github.com/cv-cat/LarkAgentX). Sign in to the Feishu web client with a QR code, receive every message over its long connection into the inbox and the knowledge base, and send as yourself after you confirm the full text on the phone. Write `/agent <what to do>` in any chat to hand it to the assistant. The answer is posted as you and marked as an AI answer. The **/agent 触发前缀** (`agent_prefix`) setting changes the trigger prefix. It must start with a single `/` and be 2–32 characters with no whitespace, control characters or colons. A blank or invalid value keeps `/agent`. The **/agent 回复末尾** (`agent_reply_suffix`) setting changes the closing line. A blank suffix or one shorter than 4 characters keeps the default. The extension runs as a Python program.
 
+## Persona Messages
+
+Enable **Messages** in Persona settings and select the Feishu source. The existing connector signs in and supplies the chat archive. The host renders the conversation list, timeline, composer, previews and reaction controls. The plugin serves the standard messaging routes only on the private Unix socket provided by the hub. Connector-only hosts can still run over stdio.
+
+The source offers text, in-chat quoted replies, image/file uploads and reactions for known chats. The signed-in device must authorize writes. Attachments are separate messages. The timeline covers main-chat positions. It does not report remote read state, list topic replies, or supply unread counts. A local archive belongs to one account. Use separate data directories for different accounts. The agent confirmation policy for connector actions is unchanged.
+
+## Installation notes
+
 Read this before installing:
 
 - **Hub compatibility.** larkx 0.4.22 requires Persona Hub build `202611250000` or later and groups settings into connection, channel, inbox, and advanced sections. The official catalog keeps larkx 0.4.1 available for earlier Hubs.

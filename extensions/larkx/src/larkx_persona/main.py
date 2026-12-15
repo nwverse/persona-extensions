@@ -88,6 +88,7 @@ class Plugin:
             self.connector.retention_days = normalize_retention_days(config.get("message_retention_days"))
             self.connector.hooks = Hooks.from_config(config, params.get("secrets"), hub.log)
             self.connector.private_dirs = (data_dir,)
+            self.connector.messaging = bool(os.environ.get("PERSONA_EXTENSION_SOCKET"))
             self.connector.start()
         return {"protocol": PROTOCOL, "id": self.manifest["id"], "version": self.manifest["version"], "contributes": self.manifest["contributes"]}
 
@@ -111,7 +112,18 @@ def main():
     sys.stdout = sys.stderr
     plugin = Plugin(manifest, make_backend)
     plugin.peer = Peer(stdin, stdout, plugin.handle)
-    plugin.peer.serve()
+    # Connector-only hosts need no socket. Persona supplies its own private
+    # Unix socket, never a TCP listener or an address from extension settings.
+    path = os.environ.get("PERSONA_EXTENSION_SOCKET")
+    if path:
+        from .messaging import start
+        server = start(plugin, path)
+    try:
+        plugin.peer.serve()
+    finally:
+        if path:
+            server.shutdown()
+            server.server_close()
     # The hub closed stdin: let history writes finish before the data directory is cleaned up.
     if plugin.connector is not None:
         plugin.connector.close()

@@ -113,6 +113,9 @@ class Store:
         like = "%" + query + "%"
         return self._all("SELECT * FROM chats WHERE name LIKE ? ORDER BY last_at DESC LIMIT ?", like, limit)
 
+    def chat_page(self, offset, limit):
+        return self._all("SELECT * FROM chats ORDER BY last_at DESC, id LIMIT ? OFFSET ?", limit, offset)
+
     def chats_since(self, at, limit):
         return self._all("SELECT * FROM chats WHERE last_at >= ? ORDER BY last_at DESC LIMIT ?", at, limit)
 
