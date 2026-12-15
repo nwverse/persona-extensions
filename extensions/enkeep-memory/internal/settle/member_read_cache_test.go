@@ -376,7 +376,7 @@ func TestMemberReadCache_SkipsColdDecodedAndTrimsInputParity(t *testing.T) {
 	if len(rBefore.Groups) == 0 {
 		t.Fatalf("expected non-empty groups for legacyLeaf before mutation")
 	}
-	legacyLeaf.ValidFrom = "2026-12-10"
+	legacyLeaf.ValidFrom = "2026-12-20"
 	rAfterVF := ReadClaimsMembers(legacyMembers, makeCtx("hotkey-1", true, true))
 	if len(rAfterVF.Groups) == 0 {
 		t.Fatalf("expected non-empty groups for legacyLeaf after ValidFrom mutation")
