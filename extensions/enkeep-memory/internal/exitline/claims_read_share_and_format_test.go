@@ -277,3 +277,176 @@ func TestToLowerASCIIFastAndFormatLineParityAndAllocs(t *testing.T) {
 		t.Fatalf("toLowerASCIIFast(already lowercase ASCII+CJK) allocs = %.1f, want 0", allocs)
 	}
 }
+
+func TestClaimsReadCache_PageScalingNonHotDisableAndColdResidencyGate(t *testing.T) {
+	// 1. Non-hot NewClaimsReadCache disables MemberReadCache.
+	nonHot := NewClaimsReadCache(0)
+	if me, mb := nonHot.MemberLimits(); me != 0 || mb != 0 {
+		t.Fatalf("NewClaimsReadCache(0).MemberLimits() = (%d, %d), want (0, 0)", me, mb)
+	}
+
+	// 2. Request-level NewContainerClaimsReadCache(0) uses 4 MiB + 1 MiB + 1.5 MiB = 6.5 MiB.
+	reqCache := NewContainerClaimsReadCache(0)
+	if me, mb := reqCache.MemberLimits(); me != settle.DefaultMemberReadCacheMaxEntries || mb != defaultClaimsReadCacheMaxMemberBytes {
+		t.Fatalf("request-level MemberLimits() = (%d, %d), want (%d, %d)",
+			me, mb, settle.DefaultMemberReadCacheMaxEntries, defaultClaimsReadCacheMaxMemberBytes)
+	}
+	if reqCache.readings.maxBytes != 4<<20 || reqCache.folds.maxBytes != 1<<20 {
+		t.Fatalf("request-level LRU budgets = (%d, %d), want (4MiB, 1MiB)", reqCache.readings.maxBytes, reqCache.folds.maxBytes)
+	}
+	if reqCache.readings.maxBytes+reqCache.folds.maxBytes+defaultClaimsReadCacheMaxMemberBytes != DefaultClaimsReadCacheMaxBytes {
+		t.Fatalf("total budget mismatch: %d != %d",
+			reqCache.readings.maxBytes+reqCache.folds.maxBytes+defaultClaimsReadCacheMaxMemberBytes, DefaultClaimsReadCacheMaxBytes)
+	}
+
+	// 3. Page-level NewContainerClaimsReadCache(128) scales member cache to <= 256 entries / <= 512 KiB.
+	pageCache := NewContainerClaimsReadCache(128)
+	if me, mb := pageCache.MemberLimits(); me <= 0 || me > 256 || mb <= 0 || mb > 512<<10 {
+		t.Fatalf("page-level MemberLimits() = (%d, %d), want entries in (0,256] and bytes in (0,512KiB]", me, mb)
+	}
+
+	// 4. Cold-decoded single entries, resident single entries, and cold-decoded containers must not enter MemberReadCache,
+	//    while resident containers cache resident hot leaves and resident ColdClaims with exact uncached parity.
+	const day = "2026-12-14"
+	makeEntry := func(id, proj, text string) *entry.Entry {
+		ev := []entry.Evidence{{
+			Source:       entry.SrcAssistant,
+			Ref:          "chats/synth-" + id,
+			Day:          day,
+			N:            1,
+			Workspace:    proj,
+			Who:          entry.WhoSelf,
+			Role:         "user",
+			SessionClass: entry.SessionDirectHuman,
+			Authority:    entry.AuthDirectSelfStatement,
+		}}
+		cl := entry.NewClaims()
+		obs, err := entry.NewClaimObs(
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: proj}}, Ss: entry.ClaimStated, D: true},
+			"", "", "chats/synth-"+id, day, false,
+			[]entry.ClaimCoord{{S: entry.SrcAssistant, Ws: proj, Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cl.Observe(obs); err != nil {
+			t.Fatal(err)
+		}
+		cl.SetSeen(ev)
+		return &entry.Entry{
+			ID:       id,
+			Facet:    entry.Workflow,
+			Kind:     entry.KindRule,
+			Grain:    entry.Action,
+			Status:   entry.Stable,
+			Origin:   entry.Behavior,
+			Text:     text,
+			First:    day,
+			Last:     day,
+			Count:    1,
+			Evidence: ev,
+			Claims:   cl,
+		}
+	}
+
+	resLeaf := makeEntry("synth-gate-res-leaf", "orchard-north", "【合成样例】果园常驻热叶条目")
+	coldLeaf := makeEntry("synth-gate-cold-leaf", "library-east", "【合成样例】图书馆冷解码单条目")
+	coldMemberSample := makeEntry("synth-gate-cold-member", "kitchen-west", "【合成样例】厨房冷投影成员")
+
+	coldContainer := &entry.Entry{
+		ID:      "synth-gate-cold-container",
+		Facet:   entry.Workflow,
+		Kind:    entry.KindRule,
+		Grain:   entry.Class,
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Text:    "【合成样例】冷解码容器条目",
+		First:   day,
+		Last:    day,
+		Count:   2,
+		Members: []string{coldLeaf.ID, coldMemberSample.ID},
+		MemberSummary: &entry.MemberSummary{
+			ColdClaimsVersion: entry.ColdClaimsSummaryVersion,
+			ColdClaims: []entry.ColdClaimMember{{
+				ID:     coldMemberSample.ID,
+				Groups: coldMemberSample.Claims.G,
+			}},
+		},
+	}
+	resContainer := &entry.Entry{
+		ID:      "synth-gate-res-container",
+		Facet:   entry.Workflow,
+		Kind:    entry.KindRule,
+		Grain:   entry.Class,
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Text:    "【合成样例】果园常驻热容器条目",
+		First:   day,
+		Last:    day,
+		Count:   2,
+		Members: []string{resLeaf.ID, coldMemberSample.ID},
+		MemberSummary: &entry.MemberSummary{
+			ColdClaimsVersion: entry.ColdClaimsSummaryVersion,
+			ColdClaims: []entry.ColdClaimMember{{
+				ID:     coldMemberSample.ID,
+				Groups: coldMemberSample.Claims.G,
+			}},
+		},
+	}
+
+	hotMap := map[string]*entry.Entry{
+		resLeaf.ID:      resLeaf,
+		resContainer.ID: resContainer,
+	}
+	allMap := map[string]*entry.Entry{
+		resLeaf.ID:       resLeaf,
+		resContainer.ID:  resContainer,
+		coldLeaf.ID:      coldLeaf,
+		coldContainer.ID: coldContainer,
+	}
+	known := []string{"orchard-north", "library-east", "kitchen-west"}
+	rc := NewContainerClaimsReadCache(128)
+	defer rc.Clear()
+	srcCached := &ClaimsSource{
+		Mode:              ClaimsReadOn,
+		Lookup:            func(id string) *entry.Entry { return allMap[id] },
+		HotLookup:         func(id string) *entry.Entry { return hotMap[id] },
+		CorrectionsLoaded: true,
+		KnownProjects:     known,
+		KnownProjectSet:   settle.BindKnownProjectSet(known),
+		MainSpaceNames:    []string{"main"},
+		MainSpaceNameSet:  settle.BindMainSpaceNameSet([]string{"main"}),
+		ReadCache:         rc,
+	}
+	srcUncached := *srcCached
+	srcUncached.ReadCache = nil
+
+	// Cold top-level leaf, resident top-level leaf, and cold-decoded container must all keep MemberStats == (0, 0).
+	for _, tc := range []struct {
+		name string
+		e    *entry.Entry
+	}{
+		{"cold_single_leaf", coldLeaf},
+		{"resident_single_leaf", resLeaf},
+		{"cold_decoded_container", coldContainer},
+	} {
+		got := ReadingFromEntriesResolved(srcCached, tc.e.ID, []*entry.Entry{tc.e}, settle.ClaimsContext{})
+		want := ReadingFromEntriesResolved(&srcUncached, tc.e.ID, []*entry.Entry{tc.e}, settle.ClaimsContext{})
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: cached vs uncached reading mismatch", tc.name)
+		}
+		if mLen, mBytes := rc.MemberStats(); mLen != 0 || mBytes != 0 {
+			t.Fatalf("%s: expected MemberStats=(0,0), got (%d,%d)", tc.name, mLen, mBytes)
+		}
+	}
+
+	// Resident container populates MemberReadCache with its resident hot leaf + resident ColdClaims and matches uncached baseline.
+	gotRes := ReadingFromEntriesResolved(srcCached, resContainer.ID, []*entry.Entry{resContainer}, settle.ClaimsContext{})
+	wantRes := ReadingFromEntriesResolved(&srcUncached, resContainer.ID, []*entry.Entry{resContainer}, settle.ClaimsContext{})
+	if !reflect.DeepEqual(gotRes, wantRes) {
+		t.Fatalf("resident container cached vs uncached reading mismatch")
+	}
+	if mLen, mBytes := rc.MemberStats(); mLen != 2 || mBytes <= 0 {
+		t.Fatalf("resident container expected MemberStats=(2, >0), got (%d, %d)", mLen, mBytes)
+	}
+}

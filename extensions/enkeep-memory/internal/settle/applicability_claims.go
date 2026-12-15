@@ -64,12 +64,19 @@ type ClaimsContext struct {
 	TodoClosed map[string]string
 	// Corrections are the entry's correction events in log order.
 	Corrections []ClaimsCorrection
-	// MemberCache optionally caches pure (zero-correction) leaf entry and cold
-	// member group readings across containers within one immutable read pass.
+	// MemberCache optionally caches pure (zero-correction) resident hot member
+	// and resident-host cold member group readings across containers within one
+	// immutable read pass. Callers must guarantee snapshot immutability for the
+	// pass lifetime and must not mutate nested slices of returned readings.
 	MemberCache *MemberReadCache `json:"-"`
 	// MemberCacheCtxDigest identifies the pass's (KnownProjects, MainSpaceNames,
 	// TodoClosed) context for MemberCache lookups.
 	MemberCacheCtxDigest [32]byte `json:"-"`
+	// MemberCacheResident gates hot-entry caching in MemberCache: only entries
+	// for which MemberCacheResident(e) returns true (snapshot-resident hot
+	// entries) may enter MemberCache. When nil, hot entries are never cached so
+	// transient cold-decoded *entry.Entry pointers can never be pinned.
+	MemberCacheResident func(*entry.Entry) bool `json:"-"`
 }
 
 // ClaimGroupReading is one group with its computed readings.
@@ -153,6 +160,10 @@ type ClaimsMember struct {
 	// ClaimGroupReadings without touching cold segment files. Never set on
 	// container nodes (which populate Members instead).
 	ColdSummary *entry.ColdClaimMember
+	// ColdSummaryResident reports that ColdSummary is backed by a
+	// snapshot-resident hot container entry, so caching its reading in a
+	// pass-scoped MemberReadCache cannot pin a cold-decoded ColdClaims slice.
+	ColdSummaryResident bool
 	// Dead marks a deleted, merged, wrong-marked, or expired member; it is skipped.
 	Dead bool
 	// DeadCause classifies why Dead is true: DeadCauseUserRejected ("user_rejected"),
@@ -500,7 +511,12 @@ func readEntryClaimsRaw(e *entry.Entry, c *entry.Claims, born string, ctx Claims
 		personFact = entryPersonFact(e)
 		ctx.PersonFact = personFact
 	}
-	useCache := ctx.MemberCache != nil && len(ctx.Corrections) == 0 && e != nil && ctx.MemberCacheCtxDigest != ([32]byte{})
+	useCache := ctx.MemberCache != nil &&
+		ctx.MemberCacheResident != nil &&
+		len(ctx.Corrections) == 0 &&
+		e != nil &&
+		ctx.MemberCacheCtxDigest != ([32]byte{}) &&
+		ctx.MemberCacheResident(e)
 	var cacheKey hotMemberCacheKey
 	if useCache {
 		cacheKey = hotMemberCacheKey{
@@ -508,12 +524,19 @@ func readEntryClaimsRaw(e *entry.Entry, c *entry.Claims, born string, ctx Claims
 			claimsPtr:  c,
 			seedPtr:    ctx.Seed,
 			born:       born,
+			status:     e.Status,
+			mergedInto: e.MergedInto,
+			deleted:    e.Deleted,
+			validFrom:  e.ValidFrom,
+			validTo:    e.ValidTo,
+			scopesLen:  len(e.Scopes),
 			evLen:      len(ev),
 			personFact: personFact,
 			supersede:  supersede,
 			ctxDigest:  ctx.MemberCacheCtxDigest,
 		}
 		if c != nil {
+			cacheKey.claimsVer = c.V
 			cacheKey.claimsSeen = c.Seen
 			cacheKey.claimsLen = len(c.G)
 		}
@@ -1036,7 +1059,7 @@ func readMember(m ClaimsMember, ctx ClaimsContext, supersede bool) []ClaimGroupR
 		return readEntryClaimsRaw(m.Entry, m.Claims, m.Born, ctx, supersede).Groups
 	}
 	if m.ColdSummary != nil {
-		return readColdClaimMember(m.ColdSummary, ctx, supersede)
+		return readColdClaimMember(m.ColdSummary, ctx, supersede, m.ColdSummaryResident)
 	}
 	if m.Claims == nil || m.Claims.Rejected() || m.Claims.V < 1 || m.Claims.V > entry.ClaimsVersion || !m.Claims.GroupsWellFormed() {
 		return nil
@@ -1044,11 +1067,11 @@ func readMember(m ClaimsMember, ctx ClaimsContext, supersede bool) []ClaimGroupR
 	return readClaims(m.Claims, ctx, supersede).Groups
 }
 
-func readColdClaimMember(cm *entry.ColdClaimMember, ctx ClaimsContext, supersede bool) []ClaimGroupReading {
+func readColdClaimMember(cm *entry.ColdClaimMember, ctx ClaimsContext, supersede bool, resident bool) []ClaimGroupReading {
 	if cm == nil {
 		return nil
 	}
-	useCache := ctx.MemberCache != nil && len(ctx.Corrections) == 0 && ctx.MemberCacheCtxDigest != ([32]byte{})
+	useCache := resident && ctx.MemberCache != nil && len(ctx.Corrections) == 0 && ctx.MemberCacheCtxDigest != ([32]byte{})
 	var cacheKey coldMemberCacheKey
 	if useCache {
 		cacheKey = coldMemberCacheKey{

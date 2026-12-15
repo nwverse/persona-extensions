@@ -1105,7 +1105,7 @@ func BuildColdClaimMemberWithHotLookup(
 		return ClaimsMember{}, false
 	}
 	_, buildCold := newContractMemberBuilder(lookup, hotLookup, corrections, born, true, false)
-	m, ok, _, _ := buildCold(cm, 1)
+	m, ok, _, _ := buildCold(cm, 1, false)
 	return m, ok
 }
 
@@ -1118,7 +1118,7 @@ func newContractMemberBuilder(
 	multiTop bool,
 ) (
 	build func(e *entry.Entry, depth int) (ClaimsMember, bool, bool, map[string]bool),
-	buildCold func(cm *entry.ColdClaimMember, depth int) (ClaimsMember, bool, bool, map[string]bool),
+	buildCold func(cm *entry.ColdClaimMember, depth int, hostResident bool) (ClaimsMember, bool, bool, map[string]bool),
 ) {
 	if born == nil {
 		born = entry.ClaimBirthChannel
@@ -1193,7 +1193,7 @@ func newContractMemberBuilder(
 		return false
 	}
 
-	buildCold = func(cm *entry.ColdClaimMember, depth int) (ClaimsMember, bool, bool, map[string]bool) {
+	buildCold = func(cm *entry.ColdClaimMember, depth int, hostResident bool) (ClaimsMember, bool, bool, map[string]bool) {
 		if cm == nil {
 			return ClaimsMember{}, false, false, nil
 		}
@@ -1244,7 +1244,7 @@ func newContractMemberBuilder(
 			if corrections != nil {
 				mc = corrections(cid)
 			}
-			m := ClaimsMember{ID: cid, Corrections: mc, ColdSummary: cm}
+			m := ClaimsMember{ID: cid, Corrections: mc, ColdSummary: cm, ColdSummaryResident: hostResident}
 			if cid != "" && (multiTop || depth > 2 || memo != nil) {
 				if memo == nil {
 					memo = make(map[buildMemoKey]buildMemoVal, 8)
@@ -1267,7 +1267,7 @@ func newContractMemberBuilder(
 		if depth < claimsMemberMaxDepth && len(cm.Members) > 0 {
 			m.Members = make([]ClaimsMember, 0, len(cm.Members))
 			for i := range cm.Members {
-				child, ok, subCycle, subDesc := buildCold(&cm.Members[i], depth+1)
+				child, ok, subCycle, subDesc := buildCold(&cm.Members[i], depth+1, hostResident)
 				if subCycle {
 					cycleHit = true
 				}
@@ -1380,6 +1380,7 @@ func newContractMemberBuilder(
 			desc = map[string]bool{id: true}
 		}
 		useColdSummary := useClaims && e.MemberSummary.ColdClaimsReady()
+		hostResident := useColdSummary && hotLookup != nil && id != "" && hotLookup(id) == e
 		if depth < claimsMemberMaxDepth && len(e.Members) > 0 && (cachedLookup != nil || hotLookup != nil || useColdSummary) {
 			m.Members = make([]ClaimsMember, 0, len(e.Members))
 			var coldByRef map[string]*entry.ColdClaimMember
@@ -1476,19 +1477,19 @@ func newContractMemberBuilder(
 								continue
 							}
 							if cm := findCold(sid); cm != nil {
-								addChild(buildCold(cm, depth+1))
+								addChild(buildCold(cm, depth+1, hostResident))
 								continue
 							}
 							addChild(build(he, depth+1))
 							continue
 						}
 						if cm := findCold(sid); cm != nil {
-							addChild(buildCold(cm, depth+1))
+							addChild(buildCold(cm, depth+1, hostResident))
 						}
 						continue
 					}
 					if cm := findCold(sid); cm != nil {
-						addChild(buildCold(cm, depth+1))
+						addChild(buildCold(cm, depth+1, hostResident))
 						continue
 					}
 				}

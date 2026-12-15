@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unsafe"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
@@ -15,9 +16,9 @@ const (
 	// leaf member readings retained by one pass-scoped MemberReadCache.
 	DefaultMemberReadCacheMaxEntries = 2048
 	// DefaultMemberReadCacheMaxBytes bounds the estimated heap footprint of one
-	// pass-scoped MemberReadCache (2 MiB). Entries that would exceed either cap
-	// degrade cleanly to direct computation without growing the cache.
-	DefaultMemberReadCacheMaxBytes = 2 << 20
+	// pass-scoped MemberReadCache (1.5 MiB). Entries that would exceed either
+	// cap degrade cleanly to direct computation without growing the cache.
+	DefaultMemberReadCacheMaxBytes = 3 << 19
 )
 
 type hotMemberCacheKey struct {
@@ -25,6 +26,13 @@ type hotMemberCacheKey struct {
 	claimsPtr  *entry.Claims
 	seedPtr    *entry.SeedInfo
 	born       string
+	status     entry.Status
+	mergedInto string
+	deleted    bool
+	validFrom  string
+	validTo    string
+	scopesLen  int
+	claimsVer  int
 	claimsSeen string
 	claimsLen  int
 	evLen      int
@@ -46,10 +54,30 @@ type cachedHotMember struct {
 }
 
 // MemberReadCache is a short-lived, pass-scoped, concurrency-safe hard-capped
-// cache for pure (zero-correction) leaf entry and cold claim member readings.
-// Once either the entry-count or estimated-byte cap is reached, misses compute
-// directly without inserting so memory stays strictly bounded and output stays
-// identical to the uncached path.
+// cache for pure (zero-correction) resident hot member and resident-host cold
+// member readings.
+//
+// Residency & immutability contract:
+//   - Callers MUST guarantee the underlying state snapshot is immutable for the
+//     lifetime of the pass (copy-on-write snapshot) and clear the cache on pass
+//     exit.
+//   - Only snapshot-resident hot entries (verified via
+//     ClaimsContext.MemberCacheResident) and ColdClaimMember projections owned
+//     by a snapshot-resident host container (ClaimsMember.ColdSummaryResident)
+//     may be stored so transient cold-decoded objects are never pinned beyond
+//     their own cache or loader lifetime.
+//   - Returned []ClaimGroupReading slices allocate a fresh top-level slice with
+//     rewritten Input.ID / App.ID, while nested slices (Group.*, App.Place.*,
+//     App.Actor.*, App.Time.*, App.Citations, Input.MainSpaceNames) are shared
+//     with cached entries; callers MUST treat nested slices as read-only and
+//     never mutate them in place.
+//   - Stored readings trim Input to {ID suffix, PersonFact, MainSpaceNames,
+//     MainSpaceNameSet} (matching exitline trimming) because MemberReadCache is
+//     only consulted when len(ctx.Corrections) == 0, where no downstream reader
+//     inspects other Input fields.
+//   - Once either the entry-count or estimated-byte cap is reached, misses
+//     compute directly without inserting so memory stays strictly bounded and
+//     output stays equivalent to the uncached path.
 type MemberReadCache struct {
 	mu         sync.RWMutex
 	maxEntries int
@@ -95,6 +123,14 @@ func (c *MemberReadCache) Bytes() int {
 	n := c.curBytes
 	c.mu.RUnlock()
 	return n
+}
+
+// Limits reports the configured hard entry-count and estimated-byte caps of c.
+func (c *MemberReadCache) Limits() (maxEntries, maxBytes int) {
+	if c == nil {
+		return 0, 0
+	}
+	return c.maxEntries, c.maxBytes
 }
 
 // Clear releases all cached member readings so transient memory is reclaimed.
@@ -147,15 +183,39 @@ func MemberCacheContextDigest(knownProjects, mainSpaceNames []string, todoClosed
 	return sha256.Sum256(b)
 }
 
+const (
+	claimGroupReadingSize = int(unsafe.Sizeof(ClaimGroupReading{}))
+	citationSize          = int(unsafe.Sizeof(Citation{}))
+	placeSize             = int(unsafe.Sizeof(Place{}))
+	actorRoleSize         = int(unsafe.Sizeof(ActorRole("")))
+	stringHeaderSize      = int(unsafe.Sizeof(""))
+	validTimeSize         = int(unsafe.Sizeof(entry.ValidTime{}))
+	todoEndRefSize        = int(unsafe.Sizeof(TodoEndRef{}))
+	hotMemberEntryBytes   = int(unsafe.Sizeof(hotMemberCacheKey{})) + int(unsafe.Sizeof(cachedHotMember{})) + 64
+	coldMemberEntryBytes  = int(unsafe.Sizeof(coldMemberCacheKey{})) + int(unsafe.Sizeof([]ClaimGroupReading(nil))) + 64
+)
+
 func estimateMemberGroupsBytes(groups []ClaimGroupReading) int {
-	n := 128
+	n := len(groups) * claimGroupReadingSize
 	for i := range groups {
 		g := &groups[i]
-		n += 384 + len(g.Group.ID) + len(g.Group.Sit) + len(g.Group.Exc)
-		n += len(g.Input.Scopes)*40 + len(g.Input.Evidence)*128 + len(g.Input.AddressedActors)*16
-		n += len(g.App.Citations) * 96
-		n += (len(g.App.Place.LimitedTo) + len(g.App.Place.UsedAt) + len(g.App.Place.NotApplicableAt) + len(g.App.Place.WidenedTo)) * 96
-		n += len(g.App.Place.Basis) * 24
+		n += len(g.Group.ID) + len(g.Group.Sit) + len(g.Group.Exc)
+		n += len(g.App.Citations) * citationSize
+		for j := range g.App.Citations {
+			c := &g.App.Citations[j]
+			n += len(c.System) + len(c.Day) + len(c.Ref) + len(c.Source)
+			n += len(c.Place.System) + len(c.Place.Space) + len(c.Place.Project) + len(c.Place.Task)
+		}
+		places := len(g.App.Place.LimitedTo) + len(g.App.Place.UsedAt) + len(g.App.Place.NotApplicableAt) + len(g.App.Place.WidenedTo)
+		n += places * placeSize
+		n += (len(g.App.Place.MainRootSystems) + len(g.App.Place.Basis) + len(g.App.Actor.Basis) + len(g.App.Time.Basis)) * stringHeaderSize
+		n += (len(g.App.Actor.LimitedTo) + len(g.App.Actor.SeenAt) + len(g.App.Actor.Excluded) + len(g.App.Actor.WidenedTo)) * actorRoleSize
+		if g.App.Time.Vt != nil {
+			n += validTimeSize + len(g.App.Time.Vt.From) + len(g.App.Time.Vt.To)
+		}
+		if g.App.Time.TodoEnd != nil {
+			n += todoEndRefSize + len(g.App.Time.TodoEnd.TodoID) + len(g.App.Time.TodoEnd.ClosedAt)
+		}
 	}
 	return n
 }
@@ -179,18 +239,29 @@ func detachMemberGroupsForCache(src []ClaimGroupReading, origCtxID string) ([]Cl
 		return nil, true
 	}
 	out := make([]ClaimGroupReading, len(src))
-	copy(out, src)
-	for i := range out {
-		inID := out[i].Input.ID
+	for i := range src {
+		g := src[i]
+		inID := g.Input.ID
+		var idSuffix string
 		switch {
 		case inID == origCtxID:
-			out[i].Input.ID = ""
+			idSuffix = ""
 		case len(inID) > len(origCtxID) && strings.HasPrefix(inID, origCtxID) && inID[len(origCtxID)] == '#':
-			out[i].Input.ID = inID[len(origCtxID):]
+			idSuffix = inID[len(origCtxID):]
 		default:
 			return nil, false
 		}
-		out[i].App.ID = ""
+		// Trim Input to only the fields consulted downstream (dedup, fold hash,
+		// MatchClaims, FoldForWire) so freshly allocated Evidence/Scopes slices
+		// are never retained by MemberReadCache.
+		g.Input = ApplicabilityInput{
+			ID:               idSuffix,
+			PersonFact:       g.Input.PersonFact,
+			MainSpaceNames:   g.Input.MainSpaceNames,
+			MainSpaceNameSet: g.Input.MainSpaceNameSet,
+		}
+		g.App.ID = ""
+		out[i] = g
 	}
 	return out, true
 }
@@ -210,7 +281,7 @@ func (c *MemberReadCache) putHot(key hotMemberCacheKey, groups []ClaimGroupReadi
 	if !ok {
 		return
 	}
-	est := estimateMemberGroupsBytes(detached) + len(fallback) + 128
+	est := estimateMemberGroupsBytes(detached) + len(fallback) + hotMemberEntryBytes
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, exists := c.hot[key]; exists {
@@ -244,7 +315,7 @@ func (c *MemberReadCache) putCold(key coldMemberCacheKey, groups []ClaimGroupRea
 	if !ok {
 		return
 	}
-	est := estimateMemberGroupsBytes(detached) + 96
+	est := estimateMemberGroupsBytes(detached) + coldMemberEntryBytes
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, exists := c.cold[key]; exists {

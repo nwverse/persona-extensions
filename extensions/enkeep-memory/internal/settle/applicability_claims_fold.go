@@ -1212,13 +1212,8 @@ func wireWhereCitePrecomputed(pw *precomputedWire, sess hubNode) bool {
 // Online trivial fast-path and equivalence-class compressed self-check
 // ---------------------------------------------------------------------------
 
-// claimsFoldIsTrivialSingleGroup reports whether a fold is provably exact at
-// every candidate session with zero session probes:
-//  1. a clean single-group fold (no corrections, exclusions, widenings, time
-//     limits, or lossy wire projections); or
-//  2. an unconditional all-persona fold with no corrections/exclusions/time
-//     limits where an unrestricted SystemPersona main-root (or unlimited) group
-//     guarantees got==want==true and gotCite==wantCite==false at every session.
+// knownActorRoleMask encodes a non-empty slice of known actor roles into a
+// 4-bit mask; returns (0, false) if roles is empty or contains an unknown role.
 func knownActorRoleMask(roles []ActorRole) (uint8, bool) {
 	if len(roles) == 0 {
 		return 0, false

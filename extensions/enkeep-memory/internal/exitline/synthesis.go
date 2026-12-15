@@ -226,9 +226,17 @@ func ColdClaimMemberAllowedInSynthesis(src *ClaimsSource, cm *entry.ColdClaimMem
 	if len(src.TodoClosed) > 0 && len(ctx.TodoClosed) == 0 {
 		ctx.TodoClosed = src.TodoClosed
 	}
-	if src.ReadCache != nil && src.ReadCache.members != nil {
+	if src.ReadCache != nil && src.ReadCache.members != nil && src.HotLookup != nil {
+		hotLookup := src.HotLookup
 		ctx.MemberCache = src.ReadCache.members
 		ctx.MemberCacheCtxDigest = memberCacheCtxDigest(src.ReadCache, ctx.KnownProjects, ctx.MainSpaceNames, ctx.TodoClosed)
+		ctx.MemberCacheResident = func(e *entry.Entry) bool {
+			if e == nil {
+				return false
+			}
+			eid := strings.TrimSpace(e.ID)
+			return eid != "" && hotLookup(eid) == e
+		}
 	}
 	if ctx.ID == "" {
 		ctx.ID = cid

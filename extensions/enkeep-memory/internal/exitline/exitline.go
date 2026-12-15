@@ -356,10 +356,12 @@ type SideBySidePair struct {
 // so long read passes over large states stay bounded in memory.
 const (
 	DefaultClaimsReadCacheMaxEntries      = 1024
-	DefaultClaimsReadCacheMaxBytes        = 6 << 20 // 6 MiB combined cap for container-mode LRU + member leaf cache
-	defaultClaimsReadCacheMaxReadingBytes = 3 << 20
+	defaultClaimsReadCacheMaxReadingBytes = 4 << 20
 	defaultClaimsReadCacheMaxFoldBytes    = 1 << 20
-	defaultClaimsReadCacheMaxMemberBytes  = 2 << 20
+	defaultClaimsReadCacheMaxMemberBytes  = 3 << 19 // 1.5 MiB
+	// DefaultClaimsReadCacheMaxBytes is the combined cap for container-mode
+	// reading LRU (4 MiB) + fold LRU (1 MiB) + member leaf cache (1.5 MiB).
+	DefaultClaimsReadCacheMaxBytes = defaultClaimsReadCacheMaxReadingBytes + defaultClaimsReadCacheMaxFoldBytes + defaultClaimsReadCacheMaxMemberBytes
 )
 
 type claimsLRUNode[K comparable, V any] struct {
@@ -694,6 +696,7 @@ type ClaimsReadCache struct {
 }
 
 // NewClaimsReadCache constructs a bounded pass-scoped LRU ClaimsReadCache.
+// Non-hot callers using NewClaimsReadCache leave the member leaf cache disabled.
 // maxEntries <= 0 uses DefaultClaimsReadCacheMaxEntries.
 func NewClaimsReadCache(maxEntries int) *ClaimsReadCache {
 	if maxEntries <= 0 {
@@ -703,7 +706,6 @@ func NewClaimsReadCache(maxEntries int) *ClaimsReadCache {
 		maxEntries: maxEntries,
 		readings:   claimsLRU[[32]byte, cachedResolvedReading]{maxEntries: maxEntries},
 		folds:      claimsLRU[[32]byte, settle.WireApplicability]{maxEntries: maxEntries},
-		members:    settle.NewMemberReadCache(settle.DefaultMemberReadCacheMaxEntries, defaultClaimsReadCacheMaxMemberBytes),
 	}
 }
 
@@ -712,7 +714,9 @@ func NewClaimsReadCache(maxEntries int) *ClaimsReadCache {
 // containers (len(entries) > 1 or EntryIsMemberContainer, and multi-group wire
 // folds), capped by both entry count (<= DefaultClaimsReadCacheMaxEntries) and
 // estimated heap bytes (<= DefaultClaimsReadCacheMaxBytes) so large multi-group
-// containers cannot spike transient live heap. maxEntries <= 0 uses
+// containers cannot spike transient live heap. Its resident-only member leaf
+// cache scales proportionally with maxEntries (e.g. 128 -> <= 256 entries /
+// 512 KiB; 1024 -> <= 2048 entries / 1.5 MiB). maxEntries <= 0 uses
 // DefaultClaimsReadCacheMaxEntries.
 func NewContainerClaimsReadCache(maxEntries int) *ClaimsReadCache {
 	if maxEntries <= 0 {
@@ -729,6 +733,11 @@ func newClaimsReadCacheWithBudget(maxEntries, maxReadingBytes, maxFoldBytes int,
 	c.containersOnly = containersOnly
 	c.readings.maxBytes = maxReadingBytes
 	c.folds.maxBytes = maxFoldBytes
+	if containersOnly {
+		memberEntries := min(settle.DefaultMemberReadCacheMaxEntries, maxEntries*2)
+		memberBytes := min(defaultClaimsReadCacheMaxMemberBytes, memberEntries*2048)
+		c.members = settle.NewMemberReadCache(memberEntries, memberBytes)
+	}
 	return c
 }
 
@@ -793,6 +802,15 @@ func (c *ClaimsReadCache) MemberStats() (entries, bytes int) {
 		return 0, 0
 	}
 	return c.members.Len(), c.members.Bytes()
+}
+
+// MemberLimits reports the configured entry-count and byte caps of c's bounded
+// sub-member reading cache (0, 0 when disabled).
+func (c *ClaimsReadCache) MemberLimits() (maxEntries, maxBytes int) {
+	if c == nil || c.members == nil {
+		return 0, 0
+	}
+	return c.members.Limits()
 }
 
 // Bytes reports the current estimated heap bytes held by cached readings and
@@ -2081,9 +2099,17 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 	if src != nil && len(src.TodoClosed) > 0 && len(ctx.TodoClosed) == 0 {
 		ctx.TodoClosed = src.TodoClosed
 	}
-	if src != nil && src.ReadCache != nil && src.ReadCache.members != nil {
+	if src != nil && src.ReadCache != nil && src.ReadCache.members != nil && src.HotLookup != nil {
+		hotLookup := src.HotLookup
 		ctx.MemberCache = src.ReadCache.members
 		ctx.MemberCacheCtxDigest = memberCacheCtxDigest(src.ReadCache, ctx.KnownProjects, ctx.MainSpaceNames, ctx.TodoClosed)
+		ctx.MemberCacheResident = func(e *entry.Entry) bool {
+			if e == nil {
+				return false
+			}
+			eid := strings.TrimSpace(e.ID)
+			return eid != "" && hotLookup(eid) == e
+		}
 	}
 
 	perEntryCorr := src != nil && src.CorrectionsLoaded
@@ -2218,6 +2244,10 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 				PerEntryCorrections: perEntryCorr,
 			}
 		}
+		// Top-level single non-container entries bypass MemberCache so
+		// one-shot leaf reads never crowd out shared container sub-members.
+		entryCtx.MemberCache = nil
+		entryCtx.MemberCacheResident = nil
 		return ResolvedReading{
 			Reading:             settle.ReadEntryClaims(e, e.Claims, entry.ClaimBirthChannel(e), entryCtx),
 			Corrections:         ownCorr,

@@ -302,12 +302,10 @@ func TestFusedRecallLazy_SkipsFoldCacheHashAndParallelPrefetchMatchesSerial(t *t
 // TestFusedRecallLazy_ElseBranchReusesWireFoldWithoutDoubleFold verifies the
 // resolveSlot else-branch skipFoldCache and wire-fold reuse invariants:
 //   - container slot (ci.cx != nil, ci.e == nil) skips pageCache.folds and folds once;
-//   - slot with ci.cx != nil && ci.e != nil and fusable base folds once, skips
-//     pageCache.folds, and reuses wireFoldRes.Raw for unified formatting;
 //   - non-fusable base (canFuseBase == false) uses pageCache.folds when wantUnified
 //     is true so unified formatting hits the fold cache, and skips pageCache.folds
 //     when wantUnified is false.
-func TestFusedRecallLazy_ElseBranchReusesWireFoldWithoutDoubleFold(t *testing.T) {
+func TestFusedRecallLazy_NonFusableBaseFoldCachePolicy(t *testing.T) {
 	const asOf = "2026-12-14"
 	ev := []entry.Evidence{
 		{

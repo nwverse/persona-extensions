@@ -2180,7 +2180,11 @@ func (w *wirePersonColdLookup) close() {
 	}
 }
 
-func evalWirePoolItemLocalWithPersonCold(st *store.State, id string, direct *entry.Entry, backingIDs []string, opts WireFoldOptions, personCold *wirePersonColdLookup, audit *WireApplicabilityAudit) (noSend, attached bool, res WireFoldResult) {
+// evalWirePoolItemCore is the single shared evaluation core used by serial
+// pool building, concurrent standing wire evaluation, and lazy recall slot
+// resolution. Callers handle committing the returned outcome into wirePoolState
+// (or merging local audit deltas in deterministic order).
+func evalWirePoolItemCore(st *store.State, id string, direct *entry.Entry, backingIDs []string, opts WireFoldOptions, personCold *wirePersonColdLookup, audit *WireApplicabilityAudit) (noSend, attached bool, res WireFoldResult) {
 	var backing []*entry.Entry
 	if direct != nil {
 		backing = []*entry.Entry{direct}
@@ -2219,6 +2223,9 @@ func evalWirePoolItemLocalWithPersonCold(st *store.State, id string, direct *ent
 	if res.Where != nil || res.Who != nil || res.When != nil {
 		return false, true, res
 	}
+	// If claims_read=on and this item could not carry wire triples for any
+	// reason (e.g. a reader withheld per-entry corrections), never let an entry
+	// with user-grade exclusions go out bare without triples.
 	if opts.Source != nil && opts.Source.Active() {
 		effSrc := memsrcClaimsSource(st, opts.Source)
 		rr := memsrcReadingFromEntriesResolved(effSrc, id, backing, opts.Base.claimsContext(id))
@@ -2321,7 +2328,7 @@ func evalStandingWireItemsWithOptions(st *store.State, standing []item, seen map
 				}
 				t := tasks[k]
 				res := &results[k]
-				res.noSend, res.attached, res.foldRes = evalWirePoolItemLocalWithPersonCold(st, t.id, t.direct, t.backingIDs, opts, personCold, &res.audit)
+				res.noSend, res.attached, res.foldRes = evalWirePoolItemCore(st, t.id, t.direct, t.backingIDs, opts, personCold, &res.audit)
 			}
 		}()
 	}
@@ -2341,53 +2348,11 @@ func evalStandingWireItemsWithOptions(st *store.State, standing []item, seen map
 }
 
 func evalWirePoolItem(st *store.State, id string, baseIdx int, direct *entry.Entry, backingIDs []string, opts WireFoldOptions, ws *wirePoolState, intern *wirePoolInterner, personCold *wirePersonColdLookup) {
-	var backing []*entry.Entry
-	if direct != nil {
-		backing = []*entry.Entry{direct}
-	} else if len(backingIDs) > 0 {
-		lookup := lookupFromSource(st, opts.Source)
-		if personCold != nil && st != nil && st.HasColdStore() &&
-			(strings.HasPrefix(id, "person:fact:") || strings.HasPrefix(id, "person:portrait:")) {
-			baseLookup := lookup
-			lookup = func(eid string) *entry.Entry {
-				eid = strings.TrimSpace(eid)
-				if eid == "" {
-					return nil
-				}
-				if e := st.Entries[eid]; e != nil {
-					return e
-				}
-				if e := personCold.lookup(eid); e != nil {
-					return e
-				}
-				if baseLookup != nil {
-					return baseLookup(eid)
-				}
-				return nil
-			}
-		}
-		backing = backingEntriesOfWithLookup(st, backingIDs, lookup)
-	}
-	if len(backing) == 0 {
-		ws.audit.NoBacking++
-		return
-	}
-	res := FoldEntriesForWire(id, backing, opts, &ws.audit)
-	if res.NoSend {
+	noSend, attached, res := evalWirePoolItemCore(st, id, direct, backingIDs, opts, personCold, &ws.audit)
+	if noSend {
 		recordWirePoolNoSend(ws, baseIdx, id)
-		return
-	}
-	if res.Where != nil || res.Who != nil || res.When != nil {
+	} else if attached {
 		recordWirePoolAttached(ws, baseIdx, id, res, opts.UnifiedLine, intern)
-		return
-	}
-	// If claims_read=on and this item could not carry wire triples for any
-	// reason (e.g. a reader withheld per-entry corrections), never let an entry
-	// with user-grade exclusions go out bare without triples.
-	if opts.Source != nil && opts.Source.Active() {
-		effSrc := memsrcClaimsSource(st, opts.Source)
-		rr := memsrcReadingFromEntriesResolved(effSrc, id, backing, opts.Base.claimsContext(id))
-		evalWirePoolUnavailableFallback(id, baseIdx, rr, opts, effSrc, ws)
 	}
 }
 
@@ -2430,32 +2395,7 @@ func evalWirePoolUnavailableFallback(id string, baseIdx int, rr exitline.Resolve
 }
 
 func evalWirePoolItemLocal(st *store.State, id string, direct *entry.Entry, backingIDs []string, opts WireFoldOptions, audit *WireApplicabilityAudit) (noSend, attached bool, res WireFoldResult) {
-	var backing []*entry.Entry
-	if direct != nil {
-		backing = []*entry.Entry{direct}
-	} else if len(backingIDs) > 0 {
-		lookup := lookupFromSource(st, opts.Source)
-		backing = backingEntriesOfWithLookup(st, backingIDs, lookup)
-	}
-	if len(backing) == 0 {
-		audit.NoBacking++
-		return false, false, WireFoldResult{}
-	}
-	res = FoldEntriesForWire(id, backing, opts, audit)
-	if res.NoSend {
-		return true, false, WireFoldResult{}
-	}
-	if res.Where != nil || res.Who != nil || res.When != nil {
-		return false, true, res
-	}
-	if opts.Source != nil && opts.Source.Active() {
-		effSrc := memsrcClaimsSource(st, opts.Source)
-		rr := memsrcReadingFromEntriesResolved(effSrc, id, backing, opts.Base.claimsContext(id))
-		if evalWirePoolUnavailableFallbackToAudit(id, rr, opts, effSrc, audit) {
-			return true, false, WireFoldResult{}
-		}
-	}
-	return false, false, WireFoldResult{}
+	return evalWirePoolItemCore(st, id, direct, backingIDs, opts, nil, audit)
 }
 
 func attachPageReadCache(src *exitline.ClaimsSource, cache *exitline.ClaimsReadCache) *exitline.ClaimsSource {
@@ -2658,15 +2598,16 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 		wantWire    bool
 		wantUnified bool
 	)
-	readSlotState := func() (pending bool) {
+	readSlotState := func(allowDup bool) (pending bool) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if dupFirst, isDup := f.dupOf[slotIdx]; isDup && dupFirst >= 0 && dupFirst < len(f.ws.baseTriples) {
 			if f.ws.baseTriples[dupFirst] == wireTriplePending {
-				needDup = dupFirst
-				return false
-			}
-			if f.ws.baseTriples[slotIdx] == wireTriplePending {
+				if allowDup {
+					needDup = dupFirst
+					return false
+				}
+			} else if f.ws.baseTriples[slotIdx] == wireTriplePending {
 				f.ws.baseTriples[slotIdx] = f.ws.baseTriples[dupFirst]
 			}
 		}
@@ -2675,11 +2616,11 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 		wantUnified = f.meta != nil && slotIdx < len(f.meta.slots) && f.meta.slots[slotIdx].flags&unifiedSlotPending != 0
 		return wantWire || wantUnified
 	}
-	hasWork := readSlotState()
+	hasWork := readSlotState(true)
 	if needDup >= 0 {
 		f.resolveSlot(needDup, pageCache)
 		needDup = -1
-		hasWork = readSlotState()
+		hasWork = readSlotState(false)
 	}
 	if !hasWork {
 		return
