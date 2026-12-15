@@ -585,18 +585,22 @@ class Connector:
         context = self._agent_context(m, trigger)
         if context:
             message["forward"] = context
-        parent = self.store.message(m.get("parent") or "") if m.get("parent") else None
+        parent_id = str(m.get("parent") or "").strip()
+        if parent_id == "0":
+            parent_id = ""
+        parent = self._same_chat_message(m["chat"], parent_id)
         if parent:
             message["quote"] = _line(parent)
+        topic_root = _topic_root(m) if _channel_routing(m).get("topic_id") else ""
+        root = (
+            self._same_chat_message(m["chat"], topic_root)
+            if topic_root and topic_root not in (m["id"], parent_id) else None
+        )
+        images = self._agent_images(m, parent if parent and parent["id"] != m["id"] else None, root)
+        if images:
+            message["images"] = images
         for wait in AGENT_RETRY_SECONDS + [None]:
             try:
-                media = [x for x in m.get("media") or [] if x.get("kind") == "image" and x.get("key")]
-                images = []
-                for item in media[:CHANNEL_IMAGES_MOST]:
-                    mime, data = self.backend.download(m["id"], m["chat"], item["key"], CHANNEL_IMAGE_MOST)
-                    images.append({"mime": mime, "data": base64.b64encode(data).decode()})
-                if images:
-                    message["images"] = images
                 # The hub keeps each message id once: handing it over again after a cut-off call answers it once.
                 self.hub.call(CHANNEL + "receive", {"contribution": ID, "message": message})
                 return
@@ -605,6 +609,43 @@ class Connector:
                     self._log("handing %s to the hub failed: %s" % (trigger, type(e).__name__))
                     return
                 time.sleep(wait)
+
+    def _same_chat_message(self, chat, msg_id):
+        """A stored message by id only when it belongs to chat, preventing cross-chat leaks."""
+        msg_id = str(msg_id or "").strip()
+        if not msg_id or msg_id == "0":
+            return None
+        row = self.store.message(msg_id)
+        if row is None or str(row.get("chat") or "") != str(chat):
+            return None
+        return row
+
+    def _fill_missing(self, m, ids):
+        """Fetches referenced messages not yet in the local store by id, keeping only rows from m's chat.
+        Best effort: the request continues without them on failure."""
+        missing = [str(x).strip() for x in dict.fromkeys(ids) if x and str(x).strip() not in ("", "0")]
+        missing = [x for x in dict.fromkeys(missing) if not self.store.message(x)]
+        if not missing or not self._signed_in or not hasattr(self.backend, "messages_by_ids"):
+            return
+        try:
+            for found in self.backend.messages_by_ids(m["chat"], missing) or []:
+                if isinstance(found, dict) and str(found.get("chat") or "") == str(m["chat"]):
+                    self.on_message(found)
+        except Exception as e:
+            self._log("fetching messages by id failed: %s" % type(e).__name__)
+
+    def _agent_images(self, m, parent, root):
+        """Downloads up to CHANNEL_IMAGES_MOST distinct images from m, its quoted parent, and its topic root.
+        A failed download is logged by error type and skipped so the text request still reaches the hub."""
+        images = []
+        for msg_id, chat, key in _channel_image_refs((m, parent, root)):
+            try:
+                mime, data = self.backend.download(msg_id, chat, key, CHANNEL_IMAGE_MOST)
+            except Exception as e:
+                self._log("downloading channel image failed: %s" % type(e).__name__)
+                continue
+            images.append({"mime": mime, "data": base64.b64encode(data).decode()})
+        return images
 
     # command hooks (hooks.py): the user's own /commands, signed, to the user's own address
 
@@ -730,6 +771,7 @@ class Connector:
         where = "飞书%s「%s」" % (_kind_label(chat_kind), chat.get("name") or "未命名")
         routing = _channel_routing(m)
         topic_root = _topic_root(m) if routing.get("topic_id") else ""
+        self._fill_missing(m, [topic_root, m.get("parent") or ""])
         lines = ["会话信息：%s" % where]
         if chat_kind == "dm" and chat.get("name"):
             lines.append("私聊对象：%s" % chat["name"])
@@ -755,7 +797,7 @@ class Connector:
     def _topic_context(self, m, root, where, trigger):
         """A topic request's context: the topic's root message and the replies written in the topic before it."""
         out = "这条 %s 写在%s的一个话题里。" % (trigger, where)
-        first = self.store.message(root)
+        first = self._same_chat_message(m["chat"], root)
         out += "\n话题根消息：%s" % (_line(first) if first else "（没有留存）")
         at = m.get("at") or time.time()
         rows = self.store.topic_messages(m["chat"], root, 0, AGENT_CONTEXT_MESSAGES * 5)
@@ -1958,6 +2000,28 @@ def _topic_root(m):
     """The root message id of the topic or reply chain m was written under ("" when none)."""
     root = str(m.get("root") or "").strip()
     return "" if root in ("", "0") else root
+
+
+def _channel_image_refs(sources):
+    """Up to CHANNEL_IMAGES_MOST distinct (msg_id, chat, key) image references in source priority order."""
+    refs, seen = [], set()
+    for src in sources:
+        if not src:
+            continue
+        for item in src.get("media") or []:
+            if not isinstance(item, dict) or item.get("kind") != "image":
+                continue
+            key = item.get("key")
+            if not key:
+                continue
+            pair = (src["id"], key)
+            if pair in seen:
+                continue
+            seen.add(pair)
+            refs.append((src["id"], src["chat"], key))
+            if len(refs) >= CHANNEL_IMAGES_MOST:
+                return refs
+    return refs
 
 
 def _kind_label(kind):

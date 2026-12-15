@@ -21,7 +21,7 @@ from larkx_persona import main  # noqa: E402
 from larkx_persona.command_routes import normalize_command_threads  # noqa: E402
 from larkx_persona.connector import (  # noqa: E402
     AGENT_EMPTY, AGENT_PREFIX, AGENT_PREFIX_LEAST, AGENT_PREFIX_MOST, AGENT_SUFFIX, AGENT_SUFFIX_LEAST, AGENT_SUFFIX_MOST,
-    MEMBERS_CACHE_SECONDS, Connector, agent_request, normalize_agent_prefix,
+    CHANNEL_IMAGE_MOST, MEMBERS_CACHE_SECONDS, Connector, agent_request, normalize_agent_prefix,
 )
 from larkx_persona.fixture import FixtureBackend  # noqa: E402
 from larkx_persona.main import Plugin  # noqa: E402
@@ -1852,6 +1852,271 @@ class AgentReplyInThreadTest(unittest.TestCase):
             plugin = Plugin({"id": "larkx", "version": "0", "contributes": {}}, lambda *_: None)
             plugin.initialize({"protocol": main.PROTOCOL, "extension": {"data_dir": self.dir.name}, "config": config})
             self.assertIs(got["connector"].reply_in_thread, want, config)
+
+
+class AgentQuotedImageTest(unittest.TestCase):
+    """Images from the request, its directly quoted message, and its topic root are forwarded in priority order."""
+    setUp, handed = AgentTest.setUp, AgentTest.handed
+
+    def record_downloads(self, payloads=None, errors=None):
+        calls = []
+        payloads = dict(payloads or {})
+        errors = dict(errors or {})
+
+        def download(msg_id, chat, key, most):
+            calls.append((msg_id, chat, key, most))
+            if key in errors:
+                raise errors[key]
+            return payloads.get(key, ("image/png", key.encode("utf-8")))
+
+        self.backend.download = download
+        return calls
+
+    def decoded_images(self, received):
+        return [(img["mime"], base64.b64decode(img["data"])) for img in received.get("images") or []]
+
+    def test_reply_to_single_image_downloads_with_parent_id_and_chat(self):
+        calls = self.record_downloads({"img_parent": ("image/jpeg", b"jpeg-parent")})
+        self.c._on_live(message("p1", "g1", 1, kind="group", sender="u_a", msg_type="IMAGE", text="[图片]",
+                                media=[{"kind": "image", "key": "img_parent"}]))
+        self.c._on_live(message("m1", "g1", 2, kind="group", sender=ME, text="/agent check this screenshot",
+                                root="p1", parent="p1"))
+        got = self.handed()["message"]
+        self.assertEqual(calls, [("p1", "g1", "img_parent", CHANNEL_IMAGE_MOST)])
+        self.assertEqual(self.decoded_images(got), [("image/jpeg", b"jpeg-parent")])
+        self.assertIn("[图片]", got["quote"])
+
+    def test_reply_to_post_with_multiple_inline_images_forwards_in_order(self):
+        calls = self.record_downloads({
+            "img_1": ("image/png", b"one"),
+            "img_2": ("image/webp", b"two"),
+            "img_3": ("image/png", b"three"),
+        })
+        self.c._on_live(message("p_post", "g1", 1, kind="group", sender="u_a", msg_type="POST",
+                                text="[富文本] Report\n[图片]\n[图片]\n[图片]",
+                                media=[{"kind": "image", "key": "img_1"},
+                                       {"kind": "image", "key": "img_2"},
+                                       {"kind": "image", "key": "img_3"}]))
+        self.c._on_live(message("m_reply", "g1", 2, kind="group", sender=ME, text="/agent summarize",
+                                root="p_post", parent="p_post"))
+        got = self.handed()["message"]
+        self.assertEqual(calls, [
+            ("p_post", "g1", "img_1", CHANNEL_IMAGE_MOST),
+            ("p_post", "g1", "img_2", CHANNEL_IMAGE_MOST),
+            ("p_post", "g1", "img_3", CHANNEL_IMAGE_MOST),
+        ])
+        self.assertEqual(self.decoded_images(got), [
+            ("image/png", b"one"),
+            ("image/webp", b"two"),
+            ("image/png", b"three"),
+        ])
+
+    def test_custom_command_and_self_mention_forward_quoted_images(self):
+        calls = self.record_downloads({"img_q": ("image/png", b"quoted-img")})
+        self.c.command_threads = normalize_command_threads(["/work"], self.c.prefix)
+        self.c._on_live(message("p1", "g1", 1, kind="group", sender="u_a", msg_type="IMAGE", text="[图片]",
+                                media=[{"kind": "image", "key": "img_q"}]))
+        self.c._on_live(message("m_cmd", "g1", 2, kind="group", sender=ME, text="/work inspect",
+                                root="p1", parent="p1"))
+        got_cmd = self.handed()["message"]
+        self.assertEqual(self.decoded_images(got_cmd), [("image/png", b"quoted-img")])
+
+        self.hub.got.clear()
+        m_at = message("m_at", "g1", 3, kind="group", sender=ME, text="@Example inspect", root="p1", parent="p1")
+        m_at["mentions"] = [{"id": ME, "start": 0, "end": 8, "label": "@Example"}]
+        self.c._on_live(m_at)
+        got_at = self.handed()["message"]
+        self.assertEqual(self.decoded_images(got_at), [("image/png", b"quoted-img")])
+        self.assertEqual(calls, [
+            ("p1", "g1", "img_q", CHANNEL_IMAGE_MOST),
+            ("p1", "g1", "img_q", CHANNEL_IMAGE_MOST),
+        ])
+
+    def test_topic_request_forwards_topic_root_images_without_or_with_text_quote(self):
+        calls = self.record_downloads({"img_root": ("image/png", b"root-img")})
+        self.c._on_live(message("r1", "g1", 1, kind="group", sender="u_a", msg_type="IMAGE", text="[图片]",
+                                media=[{"kind": "image", "key": "img_root"}]))
+        self.c._on_live(message("t1", "g1", -1, kind="group", sender="u_b", text="plain follow-up",
+                                root="r1", in_topic=True))
+        # No direct quote: topic root image is still attached.
+        self.c._on_live(message("t2", "g1", -2, kind="group", sender=ME, text="/agent explain",
+                                root="r1", in_topic=True))
+        got1 = self.handed()["message"]
+        self.assertEqual(self.decoded_images(got1), [("image/png", b"root-img")])
+
+        # Direct quote of a text-only reply inside the same topic: topic root image is still attached.
+        self.hub.got.clear()
+        self.c._on_live(message("t3", "g1", -3, kind="group", sender=ME, text="/agent explain again",
+                                root="r1", parent="t1", in_topic=True))
+        got2 = self.handed()["message"]
+        self.assertEqual(self.decoded_images(got2), [("image/png", b"root-img")])
+        self.assertEqual(calls, [
+            ("r1", "g1", "img_root", CHANNEL_IMAGE_MOST),
+            ("r1", "g1", "img_root", CHANNEL_IMAGE_MOST),
+        ])
+
+        # Direct-chat topic reply also forwards topic root image, while a main-stream DM quote of a text reply does not.
+        calls.clear()
+        self.c._on_live(message("dm_r", "c_dm", 1, kind="dm", sender="u_a", msg_type="IMAGE", text="[图片]",
+                                media=[{"kind": "image", "key": "img_root"}]))
+        self.c._on_live(message("dm_t", "c_dm", 2, kind="dm", sender="u_a", text="plain reply", root="dm_r"))
+        self.hub.got.clear()
+        self.c._on_live(message("dm_in", "c_dm", -1, kind="dm", sender=ME, text="/agent in dm topic",
+                                root="dm_r", parent="dm_t", in_topic=True))
+        self.assertEqual(self.decoded_images(self.handed()["message"]), [("image/png", b"root-img")])
+        self.assertEqual(calls, [("dm_r", "c_dm", "img_root", CHANNEL_IMAGE_MOST)])
+
+        calls.clear()
+        self.hub.got.clear()
+        self.c._on_live(message("dm_main", "c_dm", 3, kind="dm", sender=ME, text="/agent main stream quote",
+                                root="dm_r", parent="dm_t", in_topic=False))
+        self.assertNotIn("images", self.handed()["message"])
+        self.assertEqual(calls, [])
+
+    def test_mixed_sources_follow_priority_deduplicate_and_cap_at_four(self):
+        calls = self.record_downloads()
+        self.c._on_live(message("r1", "g1", 1, kind="group", sender="u_a", msg_type="POST", text="[富文本] root",
+                                media=[{"kind": "image", "key": "r_img1"},
+                                       {"kind": "image", "key": "r_img2"},
+                                       {"kind": "image", "key": "r_img3"}]))
+        self.c._on_live(message("p1", "g1", -1, kind="group", sender="u_b", msg_type="POST", text="[富文本] parent",
+                                root="r1", in_topic=True,
+                                media=[{"kind": "image", "key": "p_img1"},
+                                       {"kind": "image", "key": "p_img1"},
+                                       {"kind": "image", "key": "shared_key"}]))
+        self.c._on_live(message("m1", "g1", -2, kind="group", sender=ME, msg_type="POST",
+                                text="[富文本] \n/agent compare", root="r1", parent="p1", in_topic=True,
+                                media=[{"kind": "image", "key": "shared_key"},
+                                       {"kind": "image", "key": "shared_key"}]))
+        got = self.handed()["message"]
+        self.assertEqual(calls, [
+            ("m1", "g1", "shared_key", CHANNEL_IMAGE_MOST),
+            ("p1", "g1", "p_img1", CHANNEL_IMAGE_MOST),
+            ("p1", "g1", "shared_key", CHANNEL_IMAGE_MOST),
+            ("r1", "g1", "r_img1", CHANNEL_IMAGE_MOST),
+        ])
+        self.assertEqual([data for _, data in self.decoded_images(got)],
+                         [b"shared_key", b"p_img1", b"shared_key", b"r_img1"])
+
+    def test_uncached_parent_is_backfilled_via_messages_by_ids_before_download(self):
+        calls = self.record_downloads({"img_fetched": ("image/png", b"fetched-bytes")})
+        fetched_calls = []
+
+        def messages_by_ids(chat, ids):
+            fetched_calls.append((chat, list(ids)))
+            return [
+                message("p_missing", chat, 5, kind="group", sender="u_a", msg_type="IMAGE", text="[图片]",
+                        media=[{"kind": "image", "key": "img_fetched"}]),
+            ]
+
+        self.backend.messages_by_ids = messages_by_ids
+        self.c._on_live(message("m_req", "g1", 6, kind="group", sender=ME, text="/agent check missing quote",
+                                root="p_missing", parent="p_missing"))
+        got = self.handed()["message"]
+        self.assertEqual(fetched_calls, [("g1", ["p_missing"])])
+        self.assertEqual(calls, [("p_missing", "g1", "img_fetched", CHANNEL_IMAGE_MOST)])
+        self.assertEqual(self.decoded_images(got), [("image/png", b"fetched-bytes")])
+        self.assertIn("[图片]", got["quote"])
+
+    def test_download_errors_are_skipped_logged_sanitized_and_do_not_block_delivery(self):
+        secret_key = "secret_img_key_token_123"
+        logged = []
+        self.hub.log = logged.append
+        calls = self.record_downloads(
+            payloads={"img_ok": ("image/png", b"good-bytes")},
+            errors={
+                secret_key: ValueError("resource https://files.example.test/secret_img_key_token_123 exceeds 3MB"),
+                "img_net": OSError("network timeout for u_a"),
+            },
+        )
+        self.c._on_live(message("p_err", "g1", 1, kind="group", sender="u_a", msg_type="POST", text="[富文本] images",
+                                media=[{"kind": "image", "key": secret_key},
+                                       {"kind": "image", "key": "img_ok"},
+                                       {"kind": "image", "key": "img_net"}]))
+        self.c._on_live(message("m_err", "g1", 2, kind="group", sender=ME, text="/agent inspect errors",
+                                root="p_err", parent="p_err"))
+        got = self.handed()["message"]
+        self.assertEqual(got["text"], "inspect errors")
+        self.assertEqual(self.decoded_images(got), [("image/png", b"good-bytes")])
+        self.assertEqual(logged, [
+            "downloading channel image failed: ValueError",
+            "downloading channel image failed: OSError",
+        ])
+        for line in logged:
+            self.assertNotIn(secret_key, line)
+            self.assertNotIn("https://", line)
+            self.assertNotIn("u_a", line)
+
+        # Hub retry does not re-download already fetched images.
+        calls.clear()
+        self.hub.got.clear()
+        orig_call = self.hub.call
+        attempts = []
+
+        def flaky_call(method, params):
+            if method == "channel.receive":
+                attempts.append(1)
+                if len(attempts) == 1:
+                    raise TimeoutError("transient hub timeout")
+            return orig_call(method, params)
+
+        self.c._on_live(message("p_retry", "g1", 3, kind="group", sender="u_a", msg_type="IMAGE", text="[图片]",
+                                media=[{"kind": "image", "key": "img_ok"}]))
+        with mock.patch.object(self.hub, "call", side_effect=flaky_call), mock.patch("larkx_persona.connector.time.sleep"):
+            self.c._on_live(message("m_retry", "g1", 4, kind="group", sender=ME, text="/agent retry test",
+                                    root="p_retry", parent="p_retry"))
+            got_retry = self.handed()["message"]
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(calls, [("p_retry", "g1", "img_ok", CHANNEL_IMAGE_MOST)])
+        self.assertEqual(self.decoded_images(got_retry), [("image/png", b"good-bytes")])
+
+    def test_non_image_media_and_empty_image_keys_are_ignored(self):
+        calls = self.record_downloads()
+        non_images = [
+            {"kind": "file", "key": "file_k", "name": "spec.pdf"},
+            {"kind": "video", "key": "vid_k", "name": "clip.mp4"},
+            {"kind": "voice", "key": "aud_k"},
+            {"kind": "sticker", "key": "stk_k"},
+            {"kind": "image", "key": ""},
+            {"kind": "image"},
+        ]
+        self.c._on_live(message("r_non", "g1", 1, kind="group", sender="u_a", msg_type="FILE", text="[文件]",
+                                media=non_images[:3]))
+        self.c._on_live(message("p_non", "g1", -1, kind="group", sender="u_b", msg_type="STICKER", text="[表情]",
+                                root="r_non", in_topic=True, media=non_images[3:]))
+        self.c._on_live(message("m_non", "g1", -2, kind="group", sender=ME, msg_type="POST", text="[富文本] \n/agent check",
+                                root="r_non", parent="p_non", in_topic=True, media=non_images))
+        got = self.handed()["message"]
+        self.assertEqual(calls, [])
+        self.assertNotIn("images", got)
+
+    def test_cross_chat_parent_and_root_are_never_used(self):
+        calls = self.record_downloads()
+        self.c._on_live(message("r_other", "g_other", 1, kind="group", sender="u_a", msg_type="IMAGE", text="secret root",
+                                media=[{"kind": "image", "key": "img_other_root"}]))
+        self.c._on_live(message("p_other", "g_other", 2, kind="group", sender="u_b", msg_type="IMAGE", text="secret quote",
+                                media=[{"kind": "image", "key": "img_other_parent"}]))
+        self.c._on_live(message("m_cross", "g1", -1, kind="group", sender=ME, text="/agent inspect",
+                                root="r_other", parent="p_other", in_topic=True))
+        got = self.handed()["message"]
+        self.assertEqual(calls, [])
+        self.assertNotIn("images", got)
+        self.assertNotIn("quote", got)
+        self.assertNotIn("secret root", got["forward"])
+        self.assertNotIn("secret quote", got["forward"])
+
+        # Cross-chat rows returned by messages_by_ids are also rejected.
+        self.hub.got.clear()
+        self.backend.messages_by_ids = lambda chat, ids: [
+            message("p_leaked", "g_other", 3, kind="group", sender="u_b", msg_type="IMAGE", text="leaked",
+                    media=[{"kind": "image", "key": "img_leaked"}]),
+        ]
+        self.c._on_live(message("m_cross2", "g1", 4, kind="group", sender=ME, text="/agent inspect leaked",
+                                root="p_leaked", parent="p_leaked"))
+        got2 = self.handed()["message"]
+        self.assertEqual(calls, [])
+        self.assertNotIn("images", got2)
+        self.assertNotIn("quote", got2)
 
 
 class PluginRoutingTest(unittest.TestCase):
