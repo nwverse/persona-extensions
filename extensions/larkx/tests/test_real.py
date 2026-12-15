@@ -220,6 +220,17 @@ class MuteStateTest(unittest.TestCase):
 
 
 class OwnerReactionsTest(unittest.TestCase):
+    def test_reaction_counts_omit_people_deleted_and_unrequested_reactions(self):
+        backend = RealBackend(ROOT, "", "test")
+        backend._client = mock.Mock()
+        backend._client.api.return_value = {"messageReactions": [
+            {"messageId": "m1", "reactions": [{"type": "OK", "count": 2, "userIds": ["u"]},
+                                              {"type": "DONE", "count": 0}]},
+            {"messageId": "other", "reactions": [{"type": "OK", "count": 1}]}]}
+        self.assertEqual(backend.reaction_counts(["m1"]), {"m1": {"OK": 2}})
+        backend._client.api.assert_called_once_with(
+            "reactions.PullReactionsRequest", {"messageIds": ["m1"], "fetchUsers": False})
+
     def test_only_the_users_current_reactions_count(self):
         backend = RealBackend(ROOT, "", "test")
         backend._auth = mock.Mock(user_id=7001)
@@ -424,6 +435,24 @@ class RealTest(unittest.TestCase):
         self.assertEqual({name: tags[name].number for name in ("B", "I", "U", "UL", "OL", "LI", "CODE", "CODE_BLOCK")},
                          {"B": 7, "I": 8, "U": 9, "UL": 26, "OL": 27, "LI": 28, "CODE": 30, "CODE_BLOCK": 31})
         self.assertEqual(P.TextProperty.DESCRIPTOR.fields_by_name["content"].number, 1)
+
+    def test_emotions_survive_the_wire_and_shift_mentions(self):
+        element = self.full_lark.entities.RichTextElement
+        self.assertEqual(element.Tag.EMOTION, 10)
+        self.assertEqual(element.EmotionProperty.DESCRIPTOR.fields_by_name["key"].number, 1)
+        rich = self.P.RichText()
+        rich.elementIds.extend(["face", "at", "bad"])
+        for name, key in (("face", "THUMBSUP"), ("bad", "bad]\\n")):
+            rich.elements.dictionary[name].tag = 10
+            rich.elements.dictionary[name].property = element.EmotionProperty(key=key).SerializeToString()
+        rich.elements.dictionary["at"].tag = 5
+        rich.elements.dictionary["at"].property = self.P.AtProperty(userId="7001", content="@Example").SerializeToString()
+        content = self.P.TextContent(richText=rich)
+        m = self.normalized(self.frame([self.message("9070", 4, content.SerializeToString())]))[0]
+        self.assertEqual(m["text"], "[表情:THUMBSUP]@Example[表情]")
+        self.assertIn("THUMBSUP", m["markdown"])
+        at, = m["mentions"]
+        self.assertEqual(m["text"][at["start"]:at["end"]], "@Example")
 
     def test_the_link_fields_real_py_reads_are_larkagentxs(self):
         # real.py reads an A element's href, content and textContent by number. LarkAgentX's proto.proto has no

@@ -211,6 +211,31 @@ class ConnectorTest(unittest.TestCase):
         self.c.on_message(message("m2", "c1", 2, sender=ME, text="好"))
         self.assertEqual(self.thing("c1")["done"], "replied")
 
+    def test_message_emotions_read_only_known_chat_rows_and_match_legacy_text(self):
+        def lookup(ids):
+            return json.loads(self.c.tools_call({"name": "larkx_message_emotions",
+                                                 "args": {"chat": "c1", "message_ids": ids}})["text"])
+
+        with self.assertRaises(RpcError):
+            lookup(["m1"])
+        self.sign_in()
+        for ids in ([], ["x"] * 51, [None], "m1"):
+            with self.assertRaises(RpcError):
+                lookup(ids)
+        self.c.on_message(message("m1", "c1", 1, text="hi[表情]"))
+        self.c.on_message(message("m2", "c1", 2, text="[表情:OK]"))
+        self.c.on_message(message("m3", "c2", 1, text="[表情]"))
+        self.backend.messages_by_ids = mock.Mock(return_value=[message("m1", "c1", 1, text="hi[表情:SMILE]")])
+        self.backend.reaction_counts = mock.Mock(return_value={"m1": {"OK": 2}, "m3": {"OK": 7}})
+        self.assertEqual(lookup(["m1", "m2", "m1", "m3", "missing"]),
+                         {"m1": {"inline": ["SMILE"], "reactions": {"OK": 2}}, "m2": {"inline": ["OK"]}})
+        self.backend.messages_by_ids.assert_called_once_with("c1", ["m1"])
+        self.backend.reaction_counts.assert_called_once_with(["m1", "m2"])
+        self.backend.messages_by_ids.return_value = [message("m1", "c1", 1, text="edited[表情:OK]")]
+        self.backend.reaction_counts.side_effect = OSError()
+        self.assertEqual(lookup(["m1"]), {})
+        self.assertEqual(self.c.store.message("m1")["text"], "hi[表情]")
+
     def test_my_reaction_on_the_last_message_is_reported_as_evidence(self):
         self.sign_in()
         self.c.on_message(message("m1", "c1", 1, text="收到请回复"))
@@ -1789,10 +1814,21 @@ class NormalizeTest(unittest.TestCase):
         m = normalize({"msg_type": 2, "msg_type_name": "POST", "content": "[富文本] 周报\n正文\n", "content_data": data}, self.key)
         self.assertEqual(m["text"], "[富文本] 周报\n正文\n链接 https://example.com/b")
 
-    def test_without_a_link_larkagentxs_text_stays(self):
+    def test_emotion_without_link_retains_its_key(self):
         data = self.rich((1, self.prop((1, "你好"))), (10, self.prop((1, "smile"))))
         m = normalize({"msg_type": 4, "msg_type_name": "TEXT", "content": "你好[表情]", "content_data": data}, self.key)
+        self.assertEqual(m["text"], "你好[表情:smile]")
+
+    def test_unreadable_emotion_keeps_the_original_text(self):
+        data = self.rich((10, b"\x0a\xff\x01"))
+        m = normalize({"msg_type": 4, "msg_type_name": "TEXT", "content": "你好[表情]", "content_data": data}, self.key)
         self.assertEqual(m["text"], "你好[表情]")
+
+    def test_post_keeps_emotion_order_and_title(self):
+        data = self.rich((10, self.prop((1, "OK"))), (1, self.prop((1, "Hi"))), (10, self.prop((1, "SMILE"))))
+        data["title"] = "Post"
+        m = normalize({"msg_type": 2, "msg_type_name": "POST", "content_data": data}, self.key)
+        self.assertEqual(m["text"], "[富文本] Post\n[表情:OK]Hi[表情:SMILE]")
 
     def test_a_malformed_link_property_does_not_break_the_message(self):
         data = self.rich((1, self.prop((1, "看 "))), (6, b"\x0a\xff\x01"))

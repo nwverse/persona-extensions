@@ -146,6 +146,11 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {
          "chat": {"type": "string"},
          "limit": {"type": "integer", "minimum": 1, "maximum": 50}}, "required": ["chat"]}},
+    {"name": "larkx_message_emotions", "description": "Read inline emotion keys and aggregate reaction counts for up to 50 locally known messages in one chat. Returns JSON by message id. No participant identities.",
+     "input_schema": {"type": "object", "properties": {
+         "chat": {"type": "string"},
+         "message_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 50}},
+         "required": ["chat", "message_ids"]}},
     {"name": "larkx_members", "description": "List members and bots of a Feishu group chat with their numeric ids and exact display names for real @ mentions.",
      "input_schema": {"type": "object", "properties": {
          "chat": {"type": "string"},
@@ -1235,6 +1240,9 @@ class Connector:
             chat = _required(args, "chat")
             rows = self.store.messages(chat, 0, _limit(args, 20))
             return {"text": "\n".join(_message_line(m) for m in rows) or "这个会话还没有消息。"}
+        if name == "larkx_message_emotions":
+            self._need_signed_in()
+            return {"text": json.dumps(self._message_emotions(_required(args, "chat"), args.get("message_ids")))}
         if name == "larkx_members":
             self._need_signed_in()
             chat = _required(args, "chat")
@@ -1250,6 +1258,43 @@ class Connector:
             found = self.backend.search(_required(args, "query"))
             return {"text": "\n".join("%s  %s〔%s〕" % (r["id"], r["title"], r["type"]) for r in found) or "没有找到。"}
         raise RpcError("没有这个工具：%s" % name)
+
+    def _message_emotions(self, chat, ids):
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= THREAD_MOST
+                or not all(isinstance(i, str) and i and i.strip() == i for i in ids)):
+            raise RpcError("Expected 1–50 message ids.", "invalid_params")
+        rows = {}
+        for mid in dict.fromkeys(ids):
+            row = self._same_chat_message(chat, mid)
+            if row:
+                rows[mid] = row["text"]
+        if not rows:
+            return {}
+        # Old local rows only retained [表情]. Re-read just those ids, and
+        # use the keys only if the rest of the message still matches.
+        old = [mid for mid, text in rows.items() if "[表情]" in text]
+        marker = re.compile(r"\[表情:([a-zA-Z0-9_+-]{1,64})\]")
+        if old and hasattr(self.backend, "messages_by_ids"):
+            try:
+                for m in self.backend.messages_by_ids(chat, old):
+                    mid, text = m["id"], m["text"]
+                    if mid in old and m["chat"] == chat and marker.sub("[表情]", text) == rows[mid]:
+                        rows[mid] = text
+            except Exception as e:
+                self._log("reading inline emotions failed: %s" % type(e).__name__)
+        out = {}
+        for mid, text in rows.items():
+            keys = marker.findall(text)
+            if keys and "[表情]" not in text:
+                out[mid] = {"inline": keys}
+        if hasattr(self.backend, "reaction_counts"):
+            try:
+                for mid, counts in self.backend.reaction_counts(list(rows)).items():
+                    if mid in rows and counts:
+                        out.setdefault(mid, {})["reactions"] = counts
+            except Exception as e:
+                self._log("reading reaction counts failed: %s" % type(e).__name__)
+        return out
 
     def _need_signed_in(self):
         if not self._signed_in:
