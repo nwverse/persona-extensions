@@ -160,9 +160,10 @@ func compileTermPrefilter(terms []string) *termPrefilter {
 			continue
 		}
 		// Any non-ASCII rune with a distinct Unicode case fold (e.g. 'é'/'É')
-		// bypasses the byte prefilter so RE2 handles full Unicode (?i) folding.
+		// or literal U+FFFD (which RE2 also matches on invalid UTF-8 bytes)
+		// bypasses the byte prefilter so RE2 handles full Unicode semantics.
 		for _, r := range t {
-			if r >= utf8.RuneSelf && unicode.SimpleFold(r) != r {
+			if r == utf8.RuneError || (r >= utf8.RuneSelf && unicode.SimpleFold(r) != r) {
 				return nil
 			}
 		}

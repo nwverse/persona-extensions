@@ -794,7 +794,7 @@ func ClaimGroupID(k ClaimKey) string {
 func cleanClaimCoord(c ClaimCoord) ClaimCoord {
 	return ClaimCoord{
 		S:   strings.TrimSpace(c.S),
-		RK:  strings.ToLower(strings.TrimSpace(c.RK)),
+		RK:  asciiLowerFast(strings.TrimSpace(c.RK)),
 		T:   strings.TrimSpace(c.T),
 		Sp:  strings.TrimSpace(c.Sp),
 		Ws:  strings.TrimSpace(c.Ws),
@@ -2105,6 +2105,7 @@ func LegacyClaims(e *Entry, born string) (*Claims, error) {
 			if (row.Sp == "" && row.Ws == "") || k.R == ReachOneOff {
 				row.T = ref
 			}
+			row = cleanClaimCoord(row)
 			encDay := day + ":0"
 			var encChg string
 			if ev.Chg {
@@ -2174,6 +2175,7 @@ func LegacyClaims(e *Entry, born string) (*Claims, error) {
 			if (row.Sp == "" && row.Ws == "") || k.R == ReachOneOff {
 				row.T = ref
 			}
+			row = cleanClaimCoord(row)
 			g.addSightingOne(ref, dn, day, ev.Chg, row)
 		}
 		if liveDays != nil {

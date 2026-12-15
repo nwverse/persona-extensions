@@ -376,3 +376,127 @@ func TestClaimGroupInputAndBuildContractMembers_ParityAndAllocCaps(t *testing.T)
 		t.Fatalf("BuildContractMembersWithHotLookup(24 members, in-order ColdClaims) allocs = %.1f, want <= 18", allocsInOrder)
 	}
 }
+
+func TestClaimsFoldCompressedSelfCheck_TimedTieBreakPreservesFirstDayAndID(t *testing.T) {
+	const now = "2026-12-14"
+	makeTimedGroup := func(id string, firstDay, lastDay string, vt *entry.ValidTime, excl, widen []Place) ClaimGroupReading {
+		var u []entry.ClaimUnit
+		if firstDay == lastDay {
+			u = []entry.ClaimUnit{{
+				R: "chats/synth-tie-1",
+				X: []entry.ClaimUnitCoord{{I: 0, D: lastDay + ":0"}},
+			}}
+		} else {
+			u = []entry.ClaimUnit{
+				{R: "chats/synth-tie-1", X: []entry.ClaimUnitCoord{{I: 0, D: firstDay + ":0"}}},
+				{R: "chats/synth-tie-2", X: []entry.ClaimUnitCoord{{I: 0, D: lastDay + ":0"}}},
+			}
+		}
+		g := ClaimGroupReading{
+			Group: entry.ClaimGroup{
+				ID: id,
+				K:  entry.ClaimKey{Ss: entry.ClaimStated, D: true},
+				P:  []entry.ClaimCoord{{S: entry.SrcAssistant}},
+				U:  u,
+			},
+			Input: ApplicabilityInput{
+				ID:               "synth-tie#" + id,
+				MainSpaceNames:   []string{"main"},
+				MainSpaceNameSet: BindMainSpaceNameSet([]string{"main"}),
+			},
+			App: Applicability{
+				Place: PlaceApplicability{
+					Value:           TriUnstated,
+					NotApplicableAt: excl,
+					WidenedTo:       widen,
+				},
+				Actor: ActorApplicability{Value: TriUnstated},
+				Time:  TimeApplicability{Value: TriLimited, Vt: vt},
+			},
+		}
+		return g
+	}
+
+	activeVT := &entry.ValidTime{F: "2026-12-01", T: "2026-12-31"}
+	expiredVT := &entry.ValidTime{F: "2026-11-01", T: "2026-12-05"}
+	exclSpace := []Place{{System: SystemPersona, Space: "orchard"}}
+	widenProj := []Place{{System: SystemPersona, Space: "orchard", Project: "orchard-north"}}
+	reincCorrs := []ClaimsCorrection{
+		{
+			Event: ApplicabilityCorrection{
+				ID:    "synth-c-excl",
+				Type:  ApplicabilityNotHere,
+				Place: &Place{System: SystemPersona, Space: "orchard"},
+				At:    "2026-12-06",
+			},
+		},
+		{
+			Event: ApplicabilityCorrection{
+				ID:    "synth-c-reinc",
+				Type:  ApplicabilityHereToo,
+				Place: &Place{System: SystemPersona, Space: "orchard", Project: "orchard-north"},
+				At:    "2026-12-07",
+			},
+		},
+	}
+
+	cases := []struct {
+		name   string
+		groups []ClaimGroupReading
+		corrs  []ClaimsCorrection
+	}{
+		{
+			name: "D_active_E_expired_D_active_same_day",
+			groups: []ClaimGroupReading{
+				makeTimedGroup("g-1", "2026-12-05", "2026-12-05", activeVT, nil, nil),
+				makeTimedGroup("g-2", "2026-12-05", "2026-12-05", expiredVT, nil, nil),
+				makeTimedGroup("g-3", "2026-12-05", "2026-12-05", activeVT, nil, nil),
+			},
+		},
+		{
+			name: "D_expired_E_active_D_expired_same_day",
+			groups: []ClaimGroupReading{
+				makeTimedGroup("g-1", "2026-12-05", "2026-12-05", expiredVT, nil, nil),
+				makeTimedGroup("g-2", "2026-12-05", "2026-12-05", activeVT, nil, nil),
+				makeTimedGroup("g-3", "2026-12-05", "2026-12-05", expiredVT, nil, nil),
+			},
+		},
+		{
+			name: "D_expired_E_active_D_expired_with_reincluded",
+			groups: []ClaimGroupReading{
+				makeTimedGroup("g-1", "2026-12-05", "2026-12-05", expiredVT, exclSpace, widenProj),
+				makeTimedGroup("g-2", "2026-12-05", "2026-12-05", activeVT, exclSpace, widenProj),
+				makeTimedGroup("g-3", "2026-12-05", "2026-12-05", expiredVT, exclSpace, widenProj),
+			},
+			corrs: reincCorrs,
+		},
+		{
+			name: "D_active_E_expired_D_active_with_reincluded",
+			groups: []ClaimGroupReading{
+				makeTimedGroup("g-1", "2026-12-05", "2026-12-05", activeVT, exclSpace, widenProj),
+				makeTimedGroup("g-2", "2026-12-05", "2026-12-05", expiredVT, exclSpace, widenProj),
+				makeTimedGroup("g-3", "2026-12-05", "2026-12-05", activeVT, exclSpace, widenProj),
+			},
+			corrs: reincCorrs,
+		},
+		{
+			name: "firstDay_tiebreak_distinct_firstDay",
+			groups: []ClaimGroupReading{
+				makeTimedGroup("g-9", "2026-12-01", "2026-12-05", activeVT, nil, nil),
+				makeTimedGroup("g-5", "2026-12-03", "2026-12-05", expiredVT, nil, nil),
+				makeTimedGroup("g-1", "2026-12-04", "2026-12-05", activeVT, nil, nil),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		reading := ClaimsReading{ID: "synth-tie-" + tc.name, Groups: tc.groups}
+		for _, hubReinc := range []bool{false, true} {
+			got := FoldForWire(reading, tc.corrs, now, hubReinc)
+			want := FoldForWireWithFullSelfCheck(reading, tc.corrs, now, hubReinc)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s (hubReinc=%v) diverged:\ngot:  %+v\nwant: %+v", tc.name, hubReinc, got, want)
+			}
+		}
+	}
+}

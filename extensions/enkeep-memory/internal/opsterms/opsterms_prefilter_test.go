@@ -11,12 +11,16 @@ func TestMatchPrefilter_DifferentialParity(t *testing.T) {
 	termSets := [][]string{
 		{
 			"relay-alpha", "orchard-box", "gate.local", "k-tool", "s-helper",
-			"node-b", "v1.2+beta", "【合成样例】部署机", "合成网关",
+			"desk-node", "bakery-box", "node-b", "v1.2+beta", "【合成样例】部署机", "合成网关",
 		},
 		// Includes an accented non-ASCII letter whose Unicode SimpleFold differs
 		// so the prefilter safely falls back to the compiled RE2 regex.
 		{
 			"café-node", "relay-alpha",
+		},
+		// Includes literal U+FFFD so invalid UTF-8 inputs fall back to RE2.
+		{
+			"a\ufffdb", "relay-alpha",
 		},
 	}
 
@@ -35,7 +39,10 @@ func TestMatchPrefilter_DifferentialParity(t *testing.T) {
 		"v1.2+beta matches literal plus sign.",
 		"Check \u212a-tool (Kelvin sign folding to K).",
 		"Check \u017f-helper (long s folding to s).",
+		"Check de\u017fk-node (long s mid-word folding to s).",
+		"Check ba\u212aery-box (Kelvin sign mid-word folding to k).",
 		"CAFÉ-NODE uppercase accented match.",
+		"Invalid UTF-8 sequence a\xffb matching replacement rune.",
 		"【合成样例】今日图书馆盘点记录无异常。",
 		"【合成样例】请重启合成网关后再次验证。",
 		"【合成样例】检查【合成样例】部署机磁盘余量。",
@@ -52,6 +59,21 @@ func TestMatchPrefilter_DifferentialParity(t *testing.T) {
 			want := re.MatchString(s)
 			if got != want {
 				t.Fatalf("set %d Match(%q) = %v, want %v", si, s, got, want)
+			}
+		}
+		if si == 0 {
+			for _, pos := range []string{
+				"Check de\u017fk-node (long s mid-word folding to s).",
+				"Check ba\u212aery-box (Kelvin sign mid-word folding to k).",
+			} {
+				if !Match(pos) {
+					t.Fatalf("expected mid-word Unicode folding input %q to match", pos)
+				}
+			}
+		}
+		if si == 2 {
+			if !Match("Invalid UTF-8 sequence a\xffb matching replacement rune.") {
+				t.Fatal("expected literal U+FFFD term to match invalid UTF-8 byte sequence")
 			}
 		}
 	}

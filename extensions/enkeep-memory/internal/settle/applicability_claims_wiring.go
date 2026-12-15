@@ -1402,9 +1402,10 @@ func newContractMemberBuilder(
 				if coldByRef != nil {
 					return coldByRef[ref]
 				}
-				// ColdClaims is emitted in root.Members subsequence order, so a
-				// tiny forward lookahead avoids allocating a per-container lookup
-				// map on the hot path while staying exact for any out-of-order slice.
+				// ColdClaims is emitted in root.Members subsequence order with unique
+				// MemberRefID values, so a tiny forward lookahead avoids allocating a
+				// per-container lookup map on the hot path while staying exact for any
+				// out-of-order slice with unique MemberRefID keys.
 				if coldCursor < len(coldClaims) {
 					if coldClaims[coldCursor].MemberRefID() == ref {
 						cm := &coldClaims[coldCursor]
@@ -1455,10 +1456,7 @@ func newContractMemberBuilder(
 			var seenSiblingSmall [16]string
 			seenSiblingSmallN := 0
 			if len(e.Members) > len(seenSiblingSmall) {
-				seenSiblingMap = make(map[string]struct{}, len(e.Members)+1)
-				if id != "" {
-					seenSiblingMap[id] = struct{}{}
-				}
+				seenSiblingMap = make(map[string]struct{}, len(e.Members))
 			}
 			for _, sid := range e.Members {
 				sid = strings.TrimSpace(sid)

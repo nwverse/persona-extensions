@@ -1862,6 +1862,10 @@ func selfCheckGroupSig(g ClaimGroupReading, pg *precomputedGroup, hasAnyTimed, h
 			b.WriteString(wireWhenKey(wireWhenOf(g.App.Time)))
 			b.WriteByte(':')
 			b.WriteString(pg.lastDay)
+			b.WriteByte(':')
+			b.WriteString(pg.firstDay)
+			b.WriteByte(':')
+			b.WriteString(g.Group.ID)
 		} else if pg.direct {
 			b.WriteByte(':')
 			b.WriteString(pg.lastDay)

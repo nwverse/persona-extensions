@@ -42,7 +42,10 @@ func TestClaimRefKindAndClaimName_ParityAndZeroAllocs(t *testing.T) {
 		"plainref",
 		"notes/garden/log",
 		"İ/unicode-prefix",
-		"关于/synth-doc",
+		"【合成样例】关于/synth-doc",
+		"chats /x",
+		"seed /a/b",
+		"notes\u3000/x",
 	}
 	for _, r := range refs {
 		if got, want := ClaimRefKind(r), refClaimRefKind(r); got != want {
@@ -212,6 +215,54 @@ func TestLegacyClaims_DifferentialParityAndAllocCaps(t *testing.T) {
 				Status: Stable,
 				Origin: Behavior,
 				Count:  2,
+			},
+		},
+		{
+			name: "single_evidence_space_before_slash_chats",
+			e: &Entry{
+				ID:       "synth-leg-5",
+				Facet:    Workflow,
+				Status:   Stable,
+				Origin:   Behavior,
+				Count:    1,
+				Evidence: []Evidence{{Source: SrcAssistant, Ref: "chats /x", Day: "2026-12-10", Workspace: "orchard-north"}},
+			},
+		},
+		{
+			name: "single_evidence_space_before_slash_seed",
+			e: &Entry{
+				ID:       "synth-leg-6",
+				Facet:    Workflow,
+				Status:   Stable,
+				Origin:   Behavior,
+				Count:    1,
+				Evidence: []Evidence{{Source: SrcAssistant, Ref: "seed /a/b", Day: "2026-12-10", Workspace: "orchard-north"}},
+			},
+		},
+		{
+			name: "single_evidence_ideographic_space_before_slash",
+			e: &Entry{
+				ID:       "synth-leg-7",
+				Facet:    Workflow,
+				Status:   Stable,
+				Origin:   Behavior,
+				Count:    1,
+				Evidence: []Evidence{{Source: SrcAssistant, Ref: "notes\u3000/x", Day: "2026-12-10", Workspace: "orchard-north"}},
+			},
+		},
+		{
+			name: "multi_evidence_space_before_slash_refs",
+			e: &Entry{
+				ID:     "synth-leg-8",
+				Facet:  Workflow,
+				Status: Stable,
+				Origin: Behavior,
+				Count:  3,
+				Evidence: []Evidence{
+					{Source: SrcAssistant, Ref: "chats /x", Day: "2026-12-10", Workspace: "orchard-north"},
+					{Source: SrcAssistant, Ref: "seed /a/b", Day: "2026-12-11", Workspace: "orchard-south"},
+					{Source: SrcAssistant, Ref: "notes\u3000/x", Day: "2026-12-12", Workspace: "library-east"},
+				},
 			},
 		},
 	}

@@ -491,12 +491,7 @@ func (a *WireApplicabilityAudit) Merge(other *WireApplicabilityAudit) {
 	a.NoSend += other.NoSend
 	if len(other.NoSendIDs) > 0 {
 		for _, id := range other.NoSendIDs {
-			if id != "" && !slices.Contains(a.NoSendIDs, id) {
-				a.NoSendIDs = append(a.NoSendIDs, id)
-			}
-		}
-		if len(a.NoSendIDs) > 1 {
-			slices.Sort(a.NoSendIDs)
+			a.NoSendIDs = insertSortedUniqueString(a.NoSendIDs, id)
 		}
 	}
 	for k, v := range other.NoSendReasons {
@@ -508,12 +503,7 @@ func (a *WireApplicabilityAudit) Merge(other *WireApplicabilityAudit) {
 	a.UserExclusionsOver32 += other.UserExclusionsOver32
 	if len(other.UserExclusionsOver32IDs) > 0 {
 		for _, id := range other.UserExclusionsOver32IDs {
-			if id != "" && !slices.Contains(a.UserExclusionsOver32IDs, id) {
-				a.UserExclusionsOver32IDs = append(a.UserExclusionsOver32IDs, id)
-			}
-		}
-		if len(a.UserExclusionsOver32IDs) > 1 {
-			slices.Sort(a.UserExclusionsOver32IDs)
+			a.UserExclusionsOver32IDs = insertSortedUniqueString(a.UserExclusionsOver32IDs, id)
 		}
 	}
 	a.NoBacking += other.NoBacking
@@ -561,12 +551,7 @@ func (a *WireApplicabilityAudit) Merge(other *WireApplicabilityAudit) {
 	a.AlignedUnalignedAgents += other.AlignedUnalignedAgents
 	if len(other.AlignedNoSendIDs) > 0 {
 		for _, id := range other.AlignedNoSendIDs {
-			if id != "" && !slices.Contains(a.AlignedNoSendIDs, id) {
-				a.AlignedNoSendIDs = append(a.AlignedNoSendIDs, id)
-			}
-		}
-		if len(a.AlignedNoSendIDs) > 1 {
-			slices.Sort(a.AlignedNoSendIDs)
+			a.AlignedNoSendIDs = insertSortedUniqueString(a.AlignedNoSendIDs, id)
 		}
 	}
 }
@@ -2124,19 +2109,38 @@ func recordWirePoolNoSend(ws *wirePoolState, baseIdx int, id string) {
 }
 
 func recordWirePoolAttached(ws *wirePoolState, baseIdx int, id string, res WireFoldResult, unifiedLine bool, intern *wirePoolInterner) {
+	var deadlines []settle.WireDeadline
+	if !unifiedLine && len(res.Raw.Deadlines) > 0 {
+		deadlines = res.Raw.Deadlines
+	}
+	recordWirePoolAttachedParts(ws, baseIdx, id, res.Where, res.Who, res.When, deadlines, res.UserDeadlines, unifiedLine, intern)
+}
+
+func recordWirePoolAttachedParts(
+	ws *wirePoolState,
+	baseIdx int,
+	id string,
+	where *settle.WireWhere,
+	who *settle.WireWho,
+	when *settle.WireWhen,
+	deadlines []settle.WireDeadline,
+	userDeadlines bool,
+	unifiedLine bool,
+	intern *wirePoolInterner,
+) {
 	wa := wirePoolAttached{
-		where: intern.internWhere(res.Where),
-		who:   intern.internWho(res.Who),
-		when:  intern.internWhen(res.When),
+		where: intern.internWhere(where),
+		who:   intern.internWho(who),
+		when:  intern.internWhen(when),
 	}
 	ws.setCode(baseIdx, id, intern.internTriple(ws, wa))
-	if !unifiedLine && len(res.Raw.Deadlines) > 0 {
+	if !unifiedLine && len(deadlines) > 0 {
 		if ws.deadlines == nil {
 			ws.deadlines = make(map[string]wirePoolDeadlines)
 		}
 		ws.deadlines[id] = wirePoolDeadlines{
-			deadlines:     slices.Clone(res.Raw.Deadlines),
-			userDeadlines: res.UserDeadlines,
+			deadlines:     slices.Clone(deadlines),
+			userDeadlines: userDeadlines,
 		}
 	}
 }
@@ -3033,6 +3037,11 @@ func wireBaseMatchesSource(base WireReadingBase, src *exitline.ClaimsSource) boo
 	return true
 }
 
+// eagerBaseWireChunkSize bounds the number of in-flight eager base evaluation
+// results retained simultaneously during parallel pool building so peak live
+// heap stays O(chunk) instead of O(N).
+const eagerBaseWireChunkSize = 256
+
 type eagerBaseTask struct {
 	baseIdx     int
 	ci          compactItem
@@ -3042,13 +3051,31 @@ type eagerBaseTask struct {
 	fused       bool
 }
 
+// eagerBaseEvalResult stores only the compact fields required to commit one
+// evaluated eager task into wirePoolState and unifiedMetaBuilder, avoiding
+// retaining full settle.WireApplicability Raw payloads across a chunk.
 type eagerBaseEvalResult struct {
-	noSend      bool
-	attached    bool
-	foldRes     WireFoldResult
-	audit       WireApplicabilityAudit
-	hasUnified  bool
-	unifiedView resolvedUnifiedSlotView
+	noSend        bool
+	attached      bool
+	where         *settle.WireWhere
+	who           *settle.WireWho
+	when          *settle.WireWhen
+	deadlines     []settle.WireDeadline
+	userDeadlines bool
+	audit         WireApplicabilityAudit
+	hasUnified    bool
+	unifiedView   resolvedUnifiedSlotView
+}
+
+func (r *eagerBaseEvalResult) setAttached(res WireFoldResult, unifiedLine bool) {
+	r.attached = true
+	r.where = res.Where
+	r.who = res.Who
+	r.when = res.When
+	if !unifiedLine && len(res.Raw.Deadlines) > 0 {
+		r.deadlines = res.Raw.Deadlines
+		r.userDeadlines = res.UserDeadlines
+	}
 }
 
 type eagerDupPair struct {
@@ -3083,8 +3110,7 @@ func evalEagerBaseTask(
 		if res.NoSend {
 			out.noSend = true
 		} else if res.Where != nil || res.Who != nil || res.When != nil {
-			out.attached = true
-			out.foldRes = res
+			out.setAttached(res, wireOpts.UnifiedLine)
 			raw := res.Raw
 			rawFold = &raw
 		} else if wireOpts.Source != nil && wireOpts.Source.Active() {
@@ -3116,7 +3142,11 @@ func evalEagerBaseTask(
 		if ci.cx != nil {
 			backingIDs = ci.cx.backingIDs
 		}
-		out.noSend, out.attached, out.foldRes = evalWirePoolItemCore(st, t.id, ci.e, backingIDs, wireOpts, personCold, &out.audit)
+		noSend, attached, foldRes := evalWirePoolItemCore(st, t.id, ci.e, backingIDs, wireOpts, personCold, &out.audit)
+		out.noSend = noSend
+		if attached {
+			out.setAttached(foldRes, wireOpts.UnifiedLine)
+		}
 	}
 	if t.wantUnified && !out.noSend {
 		it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, effSrc)
@@ -3127,6 +3157,27 @@ func evalEagerBaseTask(
 		out.unifiedView = formatUnifiedSlotView(ci.e, it, recallUOpts, enrichAppSubjects)
 	}
 	return out
+}
+
+func commitEagerBaseResult(
+	t eagerBaseTask,
+	res *eagerBaseEvalResult,
+	unifiedLine bool,
+	ws *wirePoolState,
+	intern *wirePoolInterner,
+	metaBuilder *unifiedMetaBuilder,
+) {
+	ws.audit.Merge(&res.audit)
+	if t.wantWire {
+		if res.noSend {
+			recordWirePoolNoSend(ws, t.baseIdx, t.id)
+		} else if res.attached {
+			recordWirePoolAttachedParts(ws, t.baseIdx, t.id, res.where, res.who, res.when, res.deadlines, res.userDeadlines, unifiedLine, intern)
+		}
+	}
+	if res.hasUnified {
+		recordUnifiedSlotView(metaBuilder, t.baseIdx, res.unifiedView)
+	}
 }
 
 func evalEagerBaseWireItemsWithOptions(
@@ -3154,66 +3205,70 @@ func evalEagerBaseWireItemsWithOptions(
 			workers = len(tasks)
 		}
 	}
-	results := make([]eagerBaseEvalResult, len(tasks))
 	if workers <= 1 {
-		for k, t := range tasks {
-			results[k] = evalEagerBaseTask(st, t, wireOpts, recallUOpts, effSrc, hasPairs, enrichAppSubjects, canReuseFoldBase, personCold)
+		for _, t := range tasks {
+			res := evalEagerBaseTask(st, t, wireOpts, recallUOpts, effSrc, hasPairs, enrichAppSubjects, canReuseFoldBase, personCold)
+			commitEagerBaseResult(t, &res, wireOpts.UnifiedLine, ws, intern, metaBuilder)
 		}
-	} else {
-		var next atomic.Int64
-		var panickedFlag atomic.Bool
-		var panicMu sync.Mutex
-		var panicked bool
-		var panicVal any
-		var wg sync.WaitGroup
-		wg.Add(workers)
-		for w := 0; w < workers; w++ {
-			go func() {
-				defer func() {
-					if r := recover(); r != nil {
-						panickedFlag.Store(true)
-						func() {
-							panicMu.Lock()
-							defer panicMu.Unlock()
-							if !panicked {
-								panicked = true
-								panicVal = r
-							}
-						}()
-					}
-					wg.Done()
-				}()
-				for {
-					if panickedFlag.Load() {
-						return
-					}
-					k := int(next.Add(1) - 1)
-					if k >= len(tasks) {
-						return
-					}
-					results[k] = evalEagerBaseTask(st, tasks[k], wireOpts, recallUOpts, effSrc, hasPairs, enrichAppSubjects, canReuseFoldBase, personCold)
-				}
-			}()
-		}
-		wg.Wait()
-		if panicked {
-			panic(panicVal)
-		}
+		return
 	}
 
-	for i, t := range tasks {
-		res := &results[i]
-		ws.audit.Merge(&res.audit)
-		if t.wantWire {
-			if res.noSend {
-				recordWirePoolNoSend(ws, t.baseIdx, t.id)
-			} else if res.attached {
-				recordWirePoolAttached(ws, t.baseIdx, t.id, res.foldRes, wireOpts.UnifiedLine, intern)
+	chunkCap := min(len(tasks), eagerBaseWireChunkSize)
+	results := make([]eagerBaseEvalResult, chunkCap)
+	for start := 0; start < len(tasks); start += eagerBaseWireChunkSize {
+		end := min(start+eagerBaseWireChunkSize, len(tasks))
+		chunk := tasks[start:end]
+		chunkResults := results[:len(chunk)]
+		if len(chunk) == 1 {
+			chunkResults[0] = evalEagerBaseTask(st, chunk[0], wireOpts, recallUOpts, effSrc, hasPairs, enrichAppSubjects, canReuseFoldBase, personCold)
+		} else {
+			chunkWorkers := min(workers, len(chunk))
+			var next atomic.Int64
+			var panickedFlag atomic.Bool
+			var panicMu sync.Mutex
+			var panicked bool
+			var panicVal any
+			var wg sync.WaitGroup
+			wg.Add(chunkWorkers)
+			for w := 0; w < chunkWorkers; w++ {
+				go func() {
+					defer func() {
+						if r := recover(); r != nil {
+							panickedFlag.Store(true)
+							func() {
+								panicMu.Lock()
+								defer panicMu.Unlock()
+								if !panicked {
+									panicked = true
+									panicVal = r
+								}
+							}()
+						}
+						wg.Done()
+					}()
+					for {
+						if panickedFlag.Load() {
+							return
+						}
+						k := int(next.Add(1) - 1)
+						if k >= len(chunk) {
+							return
+						}
+						chunkResults[k] = evalEagerBaseTask(st, chunk[k], wireOpts, recallUOpts, effSrc, hasPairs, enrichAppSubjects, canReuseFoldBase, personCold)
+					}
+				}()
+			}
+			wg.Wait()
+			if panicked {
+				clear(chunkResults)
+				panic(panicVal)
 			}
 		}
-		if res.hasUnified {
-			recordUnifiedSlotView(metaBuilder, t.baseIdx, res.unifiedView)
+
+		for i, t := range chunk {
+			commitEagerBaseResult(t, &chunkResults[i], wireOpts.UnifiedLine, ws, intern, metaBuilder)
 		}
+		clear(chunkResults)
 	}
 }
 

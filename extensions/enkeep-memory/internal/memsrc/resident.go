@@ -515,25 +515,31 @@ const (
 	// Hard per-pass caps for temporary classification and bigram caches so
 	// live heap overhead stays strictly bounded even on very large pools;
 	// entries beyond the cap fall back directly to uncached computation.
-	standingClassifyCacheMaxEntries = 8192
-	residentBigramCacheMaxEntries   = 2048
-	residentBigramCacheMaxBytes     = 2 << 20 // 2 MiB estimated live budget
-	coldDedupCacheMaxEntries        = 2048
-	contractBigramCacheMaxEntries   = 2048
+	standingClassifyCacheMaxEntries  = 8192
+	standingForbiddenCacheMaxEntries = 4096
+	residentBigramCacheMaxEntries    = 2048
+	residentBigramCacheMaxBytes      = 2 << 20 // 2 MiB estimated live budget
+	coldDedupCacheMaxEntries         = 2048
+	contractBigramCacheMaxEntries    = 2048
 )
 
-// standingClassifyCache memoizes pure permission polarity and v0.6 memory class
-// classifications strictly within a single compileStandingWithOptions pass,
-// bounded by a hard entry cap so repeated evaluations avoid redundant regex
-// scans without unbounded pass heap growth or cross-call retention.
+// standingClassifyCache memoizes pure permission polarity, v0.6 memory class,
+// and standingForbidden classifications strictly within a single
+// compileStandingWithOptions pass, bounded by independent hard entry caps so
+// repeated evaluations avoid redundant regex scans without unbounded pass heap
+// growth, cache crowding, or cross-call retention. Callers must only pass
+// snapshot-resident hot *entry.Entry pointers (never transient cold-decoded
+// entries) so map keys never pin cold objects for the duration of the pass.
 type standingClassifyCache struct {
-	entryPolarity  map[*entry.Entry]string
-	textPolarity   map[polarityTextKey]string
-	entryClass     map[*entry.Entry]entry.MemoryClass
-	entryForbidden map[*entry.Entry]bool
-	forbiddenState *store.State
-	total          int
-	maxEntries     int // 0 uses standingClassifyCacheMaxEntries
+	entryPolarity       map[*entry.Entry]string
+	textPolarity        map[polarityTextKey]string
+	entryClass          map[*entry.Entry]entry.MemoryClass
+	entryForbidden      map[*entry.Entry]bool
+	forbiddenState      *store.State
+	total               int
+	maxEntries          int // 0 uses standingClassifyCacheMaxEntries
+	forbiddenTotal      int
+	maxForbiddenEntries int // 0 uses standingForbiddenCacheMaxEntries
 }
 
 func (c *standingClassifyCache) capLimit() int {
@@ -541,6 +547,13 @@ func (c *standingClassifyCache) capLimit() int {
 		return c.maxEntries
 	}
 	return standingClassifyCacheMaxEntries
+}
+
+func (c *standingClassifyCache) forbiddenCapLimit() int {
+	if c.maxForbiddenEntries > 0 {
+		return c.maxForbiddenEntries
+	}
+	return standingForbiddenCacheMaxEntries
 }
 
 func (c *standingClassifyCache) permissionPolarity(text, hint string) string {
@@ -610,14 +623,14 @@ func (c *standingClassifyCache) standingForbidden(st *store.State, e *entry.Entr
 		}
 	}
 	v := standingForbidden(st, e)
-	if c.total < c.capLimit() {
+	if c.forbiddenTotal < c.forbiddenCapLimit() {
 		if c.entryForbidden == nil {
 			c.entryForbidden = make(map[*entry.Entry]bool, 128)
 			c.forbiddenState = st
 		}
 		if c.forbiddenState == st {
 			c.entryForbidden[e] = v
-			c.total++
+			c.forbiddenTotal++
 		}
 	}
 	return v
