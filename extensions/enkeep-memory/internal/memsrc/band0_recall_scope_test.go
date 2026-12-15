@@ -167,8 +167,8 @@ func TestEightHotWireRanksStayAboveGuardrail(t *testing.T) {
 func TestNormalizeProjectSlugRejectsGenericWorkspaceWords(t *testing.T) {
 	for _, raw := range []string{
 		"project", "runtime", "workspace", "repo", "system", "default",
-		"general", "tools", "work", "object", "global", "projects",
-		"scope:project:runtime", "project:workspace", " PROJECT ",
+		"general", "tools", "work", "object", "global", "main", "projects",
+		"scope:project:runtime", "project:workspace", "project:main", " PROJECT ",
 	} {
 		if got := NormalizeProjectSlug(raw); got != "" {
 			t.Errorf("NormalizeProjectSlug(%q) = %q, want empty", raw, got)
@@ -343,9 +343,12 @@ func TestSubjectsRespectGlobalScopeAndMultipleObjectProjects(t *testing.T) {
 		{Kind: entry.ScopeObject, Name: "north-star"},
 	}}
 	got := Subjects(st, multi)
-	for _, want := range []string{"scope:project:amber-kiln", "scope:project:north-star"} {
-		if !slices.Contains(got, want) {
-			t.Errorf("multi-object subjects %v missing %s", got, want)
+	if markers := projectMarkersIn(got); len(markers) != 0 {
+		t.Errorf("multi-object subjects unexpectedly emitted project markers %v, want fail-closed empty", markers)
+	}
+	for _, wantBare := range []string{"amber-kiln", "north-star"} {
+		if !slices.Contains(got, wantBare) {
+			t.Errorf("multi-object subjects %v missing bare entity %q", got, wantBare)
 		}
 	}
 }
@@ -365,7 +368,7 @@ func TestClearPagePoolCacheReleasesProjectRegistry(t *testing.T) {
 	_ = Subjects(st, &entry.Entry{Object: "amber-kiln"})
 
 	projectSlugRegistry.Lock()
-	cached := projectSlugRegistry.st == st && len(projectSlugRegistry.slugs) > 0
+	cached := projectSlugRegistry.st == st && !projectSlugRegistry.idx.empty()
 	projectSlugRegistry.Unlock()
 	if !cached {
 		t.Fatal("large-state project registry was not cached")
@@ -376,7 +379,7 @@ func TestClearPagePoolCacheReleasesProjectRegistry(t *testing.T) {
 
 	ClearPagePoolCache()
 	projectSlugRegistry.Lock()
-	retained := projectSlugRegistry.st != nil || projectSlugRegistry.entries != 0 || projectSlugRegistry.slugs != nil
+	retained := projectSlugRegistry.st != nil || projectSlugRegistry.entries != 0 || projectSlugRegistry.idx != nil
 	projectSlugRegistry.Unlock()
 	if retained {
 		t.Fatal("ClearPagePoolCache retained project registry state")

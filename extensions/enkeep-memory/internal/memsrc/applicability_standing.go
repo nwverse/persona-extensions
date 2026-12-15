@@ -1462,18 +1462,90 @@ func isPersonalDetailEntry(e *entry.Entry) bool {
 	return e.Status == entry.Stable || entry.IsTrueUserOwned(e) || isSeedConfirmedEntry(e)
 }
 
+func readingHasLimitedProject(reading *settle.ClaimsReading) bool {
+	if reading == nil || len(reading.Groups) == 0 {
+		return false
+	}
+	for _, gr := range reading.Groups {
+		for _, lp := range gr.App.Place.LimitedTo {
+			if strings.TrimSpace(lp.Project) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// readingIsUniversalPlace reports whether a claims reading carries at least one
+// live unlimited-place group (where.mode="any") and no concrete LimitedTo project
+// constraint. Such general entries must not be locked to a single project from
+// example object or runtime fields alone.
+func readingIsUniversalPlace(reading *settle.ClaimsReading) bool {
+	if reading == nil || len(reading.Groups) == 0 {
+		return false
+	}
+	hasUnlimited := false
+	for _, gr := range reading.Groups {
+		if !claimGroupIsLive(gr) {
+			continue
+		}
+		if gr.App.Place.Value == settle.TriUnlimited {
+			hasUnlimited = true
+		}
+		for _, lp := range gr.App.Place.LimitedTo {
+			if NormalizeProjectSlug(lp.Project) != "" {
+				return false
+			}
+		}
+	}
+	return hasUnlimited
+}
+
+func recallProjectSubjectsFromNames(names []string, idx *projectSlugIndex) (bare []string, scoped []string) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	for _, raw := range names {
+		proj := strings.TrimSpace(raw)
+		if proj == "" {
+			continue
+		}
+		canonical := canonicalRegisteredProjectSlug(proj, idx)
+		if canonical == "" {
+			continue
+		}
+		if !slices.Contains(bare, proj) {
+			bare = append(bare, proj)
+		}
+		if ps := ProjectScopeSubject(canonical); ps != "" && !slices.Contains(scoped, ps) {
+			scoped = append(scoped, ps)
+		}
+	}
+	return bare, scoped
+}
+
 func extractRecallProjectSubjects(reading *settle.ClaimsReading) (bare []string, scoped []string) {
+	return extractRecallProjectSubjectsWithIndex(reading, nil)
+}
+
+func extractRecallProjectSubjectsWithIndex(reading *settle.ClaimsReading, idx *projectSlugIndex) (bare []string, scoped []string) {
 	if reading == nil || len(reading.Groups) == 0 {
 		return nil, nil
 	}
 	for _, gr := range reading.Groups {
 		for _, lp := range gr.App.Place.LimitedTo {
 			proj := strings.TrimSpace(lp.Project)
-			if proj == "" || slices.Contains(bare, proj) {
+			if proj == "" {
 				continue
 			}
-			bare = append(bare, proj)
-			if ps := ProjectScopeSubject(proj); ps != "" && !slices.Contains(scoped, ps) {
+			canonical := canonicalRegisteredProjectSlug(proj, idx)
+			if canonical == "" {
+				continue
+			}
+			if !slices.Contains(bare, proj) {
+				bare = append(bare, proj)
+			}
+			if ps := ProjectScopeSubject(canonical); ps != "" && !slices.Contains(scoped, ps) {
 				scoped = append(scoped, ps)
 			}
 		}
@@ -1481,12 +1553,16 @@ func extractRecallProjectSubjects(reading *settle.ClaimsReading) (bare []string,
 	return bare, scoped
 }
 
-// enrichRecallProjectSubjects ensures any project slugs present in reading's
-// LimitedTo places are attached to ent.Subjects (both bare slug and
-// scope:project:<slug>) so entries yielded from the main standing list remain
-// reachable via entity-triggered recall when that project is named or dispatched.
+// enrichRecallProjectSubjects ensures any non-generic project names present in
+// reading's LimitedTo places are attached to ent.Subjects (preserving bare names
+// while emitting canonical deduplicated scope:project:<slug> markers) so entries
+// yielded from the main standing list remain reachable via entity-triggered recall.
 func enrichRecallProjectSubjects(ent Entry, reading *settle.ClaimsReading) Entry {
-	bare, scoped := extractRecallProjectSubjects(reading)
+	return enrichRecallProjectSubjectsWithIndex(ent, reading, nil)
+}
+
+func enrichRecallProjectSubjectsWithIndex(ent Entry, reading *settle.ClaimsReading, idx *projectSlugIndex) Entry {
+	bare, scoped := extractRecallProjectSubjectsWithIndex(reading, idx)
 	if len(bare) == 0 && len(scoped) == 0 {
 		return ent
 	}
