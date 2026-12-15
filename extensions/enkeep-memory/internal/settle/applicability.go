@@ -1307,6 +1307,80 @@ func placeKey(p Place) string {
 	return normCoord(p.System) + "\x1f" + normCoord(p.Space) + "\x1f" + normCoord(p.Project) + "\x1f" + normCoord(p.Task)
 }
 
+// comparePlaceKey compares two places in the exact bytewise lexicographic order
+// of placeKey(a) vs placeKey(b) — including '\x1f' separator boundaries and
+// control-byte sentinels such as '\x00' — without allocating concatenated keys.
+func comparePlaceKey(a, b Place) int {
+	as := [4]string{normCoord(a.System), normCoord(a.Space), normCoord(a.Project), normCoord(a.Task)}
+	bs := [4]string{normCoord(b.System), normCoord(b.Space), normCoord(b.Project), normCoord(b.Task)}
+	ai, ao := 0, 0
+	bi, bo := 0, 0
+	for {
+		aEnd := ai == 3 && ao == len(as[3])
+		bEnd := bi == 3 && bo == len(bs[3])
+		if aEnd || bEnd {
+			if aEnd && bEnd {
+				return 0
+			}
+			if aEnd {
+				return -1
+			}
+			return 1
+		}
+		if ao < len(as[ai]) && bo < len(bs[bi]) {
+			sa := as[ai][ao:]
+			sb := bs[bi][bo:]
+			if ai == bi && ao == bo && sa == sb {
+				ao = len(as[ai])
+				bo = len(bs[bi])
+				continue
+			}
+			n := len(sa)
+			if len(sb) < n {
+				n = len(sb)
+			}
+			for k := 0; k < n; k++ {
+				if sa[k] != sb[k] {
+					if sa[k] < sb[k] {
+						return -1
+					}
+					return 1
+				}
+			}
+			ao += n
+			bo += n
+			continue
+		}
+		var ca, cb byte
+		if ao < len(as[ai]) {
+			ca = as[ai][ao]
+			ao++
+		} else {
+			ca = '\x1f'
+			ai++
+			ao = 0
+		}
+		if bo < len(bs[bi]) {
+			cb = bs[bi][bo]
+			bo++
+		} else {
+			cb = '\x1f'
+			bi++
+			bo = 0
+		}
+		if ca != cb {
+			if ca < cb {
+				return -1
+			}
+			return 1
+		}
+	}
+}
+
+func placeKeyLess(a, b Place) bool {
+	return comparePlaceKey(a, b) < 0
+}
+
 func comparePlaceCanon(a, b Place) int {
 	if c := cmp.Compare(normCoord(a.System), normCoord(b.System)); c != 0 {
 		return c

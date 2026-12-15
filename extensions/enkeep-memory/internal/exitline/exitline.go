@@ -27,6 +27,7 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 	"weak"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -443,18 +444,55 @@ func (l *claimsLRU[K, V]) len() int {
 	return len(l.items)
 }
 
+const (
+	resolvedReadingBaseBytes = int(unsafe.Sizeof([32]byte{})) +
+		int(unsafe.Sizeof(claimsLRUNode[[32]byte, cachedResolvedReading]{})) + 64
+	resolvedReadingCorrectionSize = int(unsafe.Sizeof(settle.ClaimsCorrection{}))
+	resolvedReadingGroupSize      = int(unsafe.Sizeof(settle.ClaimGroupReading{}))
+	resolvedReadingScopeSize      = int(unsafe.Sizeof(entry.ClaimScope{}))
+	resolvedReadingCoordSize      = int(unsafe.Sizeof(entry.ClaimCoord{}))
+	resolvedReadingUnitSize       = int(unsafe.Sizeof(entry.ClaimUnit{}))
+	resolvedReadingUnitCoordSize  = int(unsafe.Sizeof(entry.ClaimUnitCoord{}))
+	resolvedReadingCitationSize   = int(unsafe.Sizeof(settle.Citation{}))
+	resolvedReadingPlaceSize      = int(unsafe.Sizeof(settle.Place{}))
+	resolvedReadingActorRoleSize  = int(unsafe.Sizeof(settle.ActorRole("")))
+	resolvedReadingStringSize     = int(unsafe.Sizeof(""))
+	resolvedReadingValidTimeSize  = int(unsafe.Sizeof(entry.ValidTime{}))
+	resolvedReadingTodoEndRefSize = int(unsafe.Sizeof(settle.TodoEndRef{}))
+)
+
 func estimateResolvedReadingBytes(rr ResolvedReading) int {
-	n := 256 + len(rr.Reading.ID) + len(rr.Reading.NoGroupReason) + len(rr.Reading.Fallback)
-	n += len(rr.Reading.MemberWidensDropped) * 32
-	n += len(rr.Corrections) * 256
+	n := resolvedReadingBaseBytes + len(rr.Reading.ID) + len(rr.Reading.NoGroupReason) + len(rr.Reading.Fallback)
+	n += len(rr.Reading.MemberWidensDropped) * resolvedReadingStringSize
+	for _, s := range rr.Reading.MemberWidensDropped {
+		n += len(s)
+	}
+	n += len(rr.Corrections) * resolvedReadingCorrectionSize
+	n += len(rr.Reading.Groups) * resolvedReadingGroupSize
 	for i := range rr.Reading.Groups {
 		g := &rr.Reading.Groups[i]
-		n += 512 + len(g.Group.ID) + len(g.Group.Sit) + len(g.Group.Exc)
-		n += len(g.Group.K.Sc)*48 + len(g.Group.SN)*32
-		n += len(g.Group.P)*128 + len(g.Group.U)*64
-		n += len(g.App.Citations) * 96
-		n += (len(g.App.Place.LimitedTo) + len(g.App.Place.UsedAt) + len(g.App.Place.NotApplicableAt) + len(g.App.Place.WidenedTo)) * 128
-		n += len(g.App.Place.Basis) * 24
+		n += len(g.Group.ID) + len(g.Group.Sit) + len(g.Group.Exc)
+		n += len(g.Group.K.Sc)*resolvedReadingScopeSize + len(g.Group.SN)*resolvedReadingStringSize
+		n += len(g.Group.P)*resolvedReadingCoordSize + len(g.Group.U)*resolvedReadingUnitSize
+		for j := range g.Group.U {
+			n += len(g.Group.U[j].X) * resolvedReadingUnitCoordSize
+		}
+		n += len(g.App.Citations) * resolvedReadingCitationSize
+		for j := range g.App.Citations {
+			c := &g.App.Citations[j]
+			n += len(c.System) + len(c.Day) + len(c.Ref) + len(c.Source)
+			n += len(c.Place.System) + len(c.Place.Space) + len(c.Place.Project) + len(c.Place.Task)
+		}
+		places := len(g.App.Place.LimitedTo) + len(g.App.Place.UsedAt) + len(g.App.Place.NotApplicableAt) + len(g.App.Place.WidenedTo)
+		n += places * resolvedReadingPlaceSize
+		n += (len(g.App.Place.MainRootSystems) + len(g.App.Place.Basis) + len(g.App.Actor.Basis) + len(g.App.Time.Basis)) * resolvedReadingStringSize
+		n += (len(g.App.Actor.LimitedTo) + len(g.App.Actor.SeenAt) + len(g.App.Actor.Excluded) + len(g.App.Actor.WidenedTo)) * resolvedReadingActorRoleSize
+		if g.App.Time.Vt != nil {
+			n += resolvedReadingValidTimeSize + len(g.App.Time.Vt.F) + len(g.App.Time.Vt.T) + len(g.App.Time.Vt.P) + len(g.App.Time.Vt.B)
+		}
+		if g.App.Time.TodoEnd != nil {
+			n += resolvedReadingTodoEndRefSize + len(g.App.Time.TodoEnd.TodoID) + len(g.App.Time.TodoEnd.ResolvedAt)
+		}
 	}
 	return n
 }

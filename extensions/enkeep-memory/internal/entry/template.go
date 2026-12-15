@@ -2,6 +2,7 @@ package entry
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -17,11 +18,54 @@ const (
 
 // TemplateKey is a quote or line without its spacing; "" when too short to tell.
 func TemplateKey(q string) string {
-	k := strings.Join(strings.Fields(q), "")
-	if utf8.RuneCountInString(k) < templateRunes {
+	if len(q) < templateRunes {
 		return ""
 	}
-	return k
+	hasSpace := false
+	runes := 0
+	for i := 0; i < len(q); {
+		b := q[i]
+		if b < utf8.RuneSelf {
+			if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f' {
+				hasSpace = true
+			} else {
+				runes++
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(q[i:])
+		if unicode.IsSpace(r) {
+			hasSpace = true
+		} else {
+			runes++
+		}
+		i += size
+	}
+	if runes < templateRunes {
+		return ""
+	}
+	if !hasSpace {
+		return q
+	}
+	var b strings.Builder
+	b.Grow(len(q))
+	for i := 0; i < len(q); {
+		c := q[i]
+		if c < utf8.RuneSelf {
+			if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\v' && c != '\f' {
+				b.WriteByte(c)
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(q[i:])
+		if !unicode.IsSpace(r) {
+			b.WriteString(q[i : i+size])
+		}
+		i += size
+	}
+	return b.String()
 }
 
 func templateKey(q string) string { return TemplateKey(q) }
@@ -158,23 +202,39 @@ func TemplateQuotesMerged(entries map[string]*Entry, quoteOf func(Evidence) stri
 	if len(extra) == 0 {
 		return TemplateQuotesWith(entries, quoteOf)
 	}
-	refs := map[string]map[string]bool{}
+	refs := make(map[string]map[string]bool, len(extra))
 	for _, e := range entries {
-		for k, rs := range TemplateRefs(e, quoteOf) {
-			if refs[k] == nil {
-				refs[k] = map[string]bool{}
+		if e == nil {
+			continue
+		}
+		for _, ev := range e.Evidence {
+			if ev.Source != SrcAgent || !selfLine(ev) {
+				continue
 			}
-			for _, r := range rs {
-				refs[k][r] = true
+			q := ev.Quote
+			if q == "" && quoteOf != nil {
+				q = quoteOf(ev)
 			}
+			k := templateKey(q)
+			if k == "" {
+				continue
+			}
+			m := refs[k]
+			if m == nil {
+				m = map[string]bool{}
+				refs[k] = m
+			}
+			m[ev.Ref] = true
 		}
 	}
 	for k, rs := range extra {
-		if refs[k] == nil {
-			refs[k] = map[string]bool{}
+		m := refs[k]
+		if m == nil {
+			m = make(map[string]bool, len(rs))
+			refs[k] = m
 		}
 		for _, r := range rs {
-			refs[k][r] = true
+			m[r] = true
 		}
 	}
 	out := map[string]bool{}

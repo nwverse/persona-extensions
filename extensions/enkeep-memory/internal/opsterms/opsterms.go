@@ -20,8 +20,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync/atomic"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -120,20 +123,239 @@ func Compile(terms []string) *regexp.Regexp {
 	return regexp.MustCompile(`(?i)(?:` + strings.Join(pats, `|`) + `)`)
 }
 
-var active atomic.Pointer[regexp.Regexp]
+func asciiLowerByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+type acEdge struct {
+	b    byte
+	next uint32
+}
+
+type acNode struct {
+	edges  []acEdge
+	fail   uint32
+	accept bool
+}
+
+// termPrefilter is an immutable, ASCII-case-insensitive Aho-Corasick automaton
+// over the literal terms installed via Install. Whenever mayMatch returns false,
+// no installed term can appear as a case-insensitive substring of s (with or
+// without ASCII word boundaries), avoiding RE2 execution on the 95%+ miss path.
+type termPrefilter struct {
+	rootNext [256]uint32
+	nodes    []acNode
+	minLen   int
+}
+
+func compileTermPrefilter(terms []string) *termPrefilter {
+	var clean []string
+	minLen := 0
+	for _, raw := range terms {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		// Any non-ASCII rune with a distinct Unicode case fold (e.g. 'é'/'É')
+		// bypasses the byte prefilter so RE2 handles full Unicode (?i) folding.
+		for _, r := range t {
+			if r >= utf8.RuneSelf && unicode.SimpleFold(r) != r {
+				return nil
+			}
+		}
+		if minLen == 0 || len(t) < minLen {
+			minLen = len(t)
+		}
+		clean = append(clean, t)
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+
+	nodes := make([]acNode, 1, len(clean)*8+1)
+	findEdge := func(state uint32, b byte) (uint32, bool) {
+		for _, e := range nodes[state].edges {
+			if e.b == b {
+				return e.next, true
+			}
+		}
+		return 0, false
+	}
+
+	for _, t := range clean {
+		cur := uint32(0)
+		for i := 0; i < len(t); i++ {
+			b := asciiLowerByte(t[i])
+			if nxt, ok := findEdge(cur, b); ok {
+				cur = nxt
+				continue
+			}
+			nxt := uint32(len(nodes))
+			nodes = append(nodes, acNode{})
+			nodes[cur].edges = append(nodes[cur].edges, acEdge{b: b, next: nxt})
+			cur = nxt
+		}
+		nodes[cur].accept = true
+	}
+
+	for i := range nodes {
+		if len(nodes[i].edges) > 1 {
+			sort.Slice(nodes[i].edges, func(a, b int) bool {
+				return nodes[i].edges[a].b < nodes[i].edges[b].b
+			})
+		}
+	}
+
+	pf := &termPrefilter{nodes: nodes, minLen: minLen}
+	queue := make([]uint32, 0, len(nodes))
+	for _, e := range nodes[0].edges {
+		pf.rootNext[e.b] = e.next
+		nodes[e.next].fail = 0
+		queue = append(queue, e.next)
+	}
+	for head := 0; head < len(queue); head++ {
+		u := queue[head]
+		for _, e := range nodes[u].edges {
+			v := e.next
+			f := nodes[u].fail
+			for f != 0 {
+				if nxt, ok := findEdge(f, e.b); ok {
+					f = nxt
+					break
+				}
+				f = nodes[f].fail
+			}
+			if f == 0 {
+				f = pf.rootNext[e.b]
+			}
+			nodes[v].fail = f
+			if nodes[f].accept {
+				nodes[v].accept = true
+			}
+			queue = append(queue, v)
+		}
+	}
+	pf.nodes = nodes
+	return pf
+}
+
+func (pf *termPrefilter) step(state uint32, b byte) uint32 {
+	for state != 0 {
+		edges := pf.nodes[state].edges
+		if len(edges) <= 6 {
+			for i := range edges {
+				if edges[i].b == b {
+					return edges[i].next
+				}
+				if edges[i].b > b {
+					break
+				}
+			}
+		} else {
+			lo, hi := 0, len(edges)
+			for lo < hi {
+				mid := int(uint(lo+hi) >> 1)
+				if edges[mid].b < b {
+					lo = mid + 1
+				} else {
+					hi = mid
+				}
+			}
+			if lo < len(edges) && edges[lo].b == b {
+				return edges[lo].next
+			}
+		}
+		state = pf.nodes[state].fail
+	}
+	return pf.rootNext[b]
+}
+
+// mayMatch reports whether s may match the compiled regex. Returning false
+// guarantees the compiled regex cannot match s. Falls back to true if s
+// contains Unicode characters (U+017F long s, U+212A Kelvin sign) that RE2
+// (?i) folds onto ASCII letters.
+func (pf *termPrefilter) mayMatch(s string) bool {
+	n := len(s)
+	if n < pf.minLen {
+		return false
+	}
+	var state uint32
+	for i := 0; i < n; i++ {
+		b := s[i]
+		// Guard Unicode (?i) ASCII-folding edge cases:
+		//   U+017F (ſ) = 0xC5 0xBF -> folds to 's'/'S'
+		//   U+212A (K) = 0xE2 0x84 0xAA -> folds to 'k'/'K'
+		if b == 0xC5 && i+1 < n && s[i+1] == 0xBF {
+			return true
+		}
+		if b == 0xE2 && i+2 < n && s[i+1] == 0x84 && s[i+2] == 0xAA {
+			return true
+		}
+		lb := asciiLowerByte(b)
+		if state == 0 {
+			state = pf.rootNext[lb]
+		} else {
+			state = pf.step(state, lb)
+		}
+		if state != 0 && pf.nodes[state].accept {
+			return true
+		}
+	}
+	return false
+}
+
+type activeMatcher struct {
+	re        *regexp.Regexp
+	prefilter *termPrefilter
+}
+
+var active atomic.Pointer[activeMatcher]
 
 // Install makes terms the process-wide list Match consults (nil or empty clears it).
-func Install(terms []string) { active.Store(Compile(terms)) }
+func Install(terms []string) {
+	re := Compile(terms)
+	if re == nil {
+		active.Store(nil)
+		return
+	}
+	active.Store(&activeMatcher{
+		re:        re,
+		prefilter: compileTermPrefilter(terms),
+	})
+}
 
 // Active returns the installed matcher, or nil when no terms are installed.
-func Active() *regexp.Regexp { return active.Load() }
+func Active() *regexp.Regexp {
+	if m := active.Load(); m != nil {
+		return m.re
+	}
+	return nil
+}
 
 // Swap replaces the process-wide active matcher with re and returns the
 // previous matcher so callers and tests can restore prior state unconditionally.
-func Swap(re *regexp.Regexp) *regexp.Regexp { return active.Swap(re) }
+func Swap(re *regexp.Regexp) *regexp.Regexp {
+	var next *activeMatcher
+	if re != nil {
+		next = &activeMatcher{re: re}
+	}
+	if prev := active.Swap(next); prev != nil {
+		return prev.re
+	}
+	return nil
+}
 
 // Match reports whether s contains an installed term; with none installed it is always false.
 func Match(s string) bool {
-	re := active.Load()
-	return re != nil && re.MatchString(s)
+	m := active.Load()
+	if m == nil || m.re == nil {
+		return false
+	}
+	if m.prefilter != nil && !m.prefilter.mayMatch(s) {
+		return false
+	}
+	return m.re.MatchString(s)
 }

@@ -371,8 +371,21 @@ func claimGroupCorrections(g entry.ClaimGroup, cs []ClaimsCorrection) []Applicab
 	return out
 }
 
-// ClaimGroupInput builds the ComputeApplicability input of one group.
-func ClaimGroupInput(g entry.ClaimGroup, ctx ClaimsContext) ApplicabilityInput {
+type claimGroupInputScratch struct {
+	evBuf   [4]entry.Evidence
+	scBuf   [2]entry.Scope
+	toBuf   [4]ActorRole
+	lastBuf [8]string
+	vtBuf   entry.ValidTime
+	todoBuf TodoEndRef
+}
+
+// buildClaimGroupInput populates an ApplicabilityInput for g using optional
+// caller-owned scratch buffers when scratch != nil. Callers supplying scratch
+// must not retain references to the returned slices or pointers after the
+// scratch struct is reused (suitable for immediate ComputeApplicability calls
+// whose returned ClaimGroupReading stores a trimmed Input).
+func buildClaimGroupInput(g entry.ClaimGroup, ctx ClaimsContext, scratch *claimGroupInputScratch) ApplicabilityInput {
 	in := ApplicabilityInput{
 		ID:                  ctx.ID + "#" + g.ID,
 		LegacyDefaultGlobal: ClaimGroupLegacyDefaultGlobal(g),
@@ -383,26 +396,42 @@ func ClaimGroupInput(g entry.ClaimGroup, ctx ClaimsContext) ApplicabilityInput {
 		MainSpaceNameSet:    ctx.MainSpaceNameSet,
 		Reach:               g.K.R,
 		Corrections:         claimGroupCorrections(g, ctx.Corrections),
-		Evidence:            make([]entry.Evidence, 0, len(g.P)),
 	}
-	for i, s := range g.K.Sc {
-		name := s.N
-		if i < len(g.SN) && strings.TrimSpace(g.SN[i]) != "" {
-			name = g.SN[i]
+	if n := len(g.K.Sc); n > 0 {
+		if scratch != nil && n <= len(scratch.scBuf) {
+			in.Scopes = scratch.scBuf[:n]
+		} else {
+			in.Scopes = make([]entry.Scope, n)
 		}
-		if s.K == entry.ScopeGlobal {
-			name = ""
+		for i, s := range g.K.Sc {
+			name := s.N
+			if i < len(g.SN) && strings.TrimSpace(g.SN[i]) != "" {
+				name = g.SN[i]
+			}
+			if s.K == entry.ScopeGlobal {
+				name = ""
+			}
+			in.Scopes[i] = entry.Scope{Kind: s.K, Name: name}
 		}
-		in.Scopes = append(in.Scopes, entry.Scope{Kind: s.K, Name: name})
 	}
 	if t := g.K.T; t != nil {
 		in.Horizon = t.H
 		in.TimeUnlimitedStated = t.Lt && claimGroupDirect(g)
 		if t.F != "" || t.U != "" {
-			in.Vt = &entry.ValidTime{F: t.F, T: t.U}
+			if scratch != nil {
+				scratch.vtBuf = entry.ValidTime{F: t.F, T: t.U}
+				in.Vt = &scratch.vtBuf
+			} else {
+				in.Vt = &entry.ValidTime{F: t.F, T: t.U}
+			}
 		}
 		if t.Todo != "" {
-			in.TodoEnd = &TodoEndRef{TodoID: t.Todo, ResolvedAt: ctx.TodoClosed[t.Todo]}
+			if scratch != nil {
+				scratch.todoBuf = TodoEndRef{TodoID: t.Todo, ResolvedAt: ctx.TodoClosed[t.Todo]}
+				in.TodoEnd = &scratch.todoBuf
+			} else {
+				in.TodoEnd = &TodoEndRef{TodoID: t.Todo, ResolvedAt: ctx.TodoClosed[t.Todo]}
+			}
 		}
 	}
 	// A legacy group keeps the seed record too: only for the
@@ -411,24 +440,95 @@ func ClaimGroupInput(g entry.ClaimGroup, ctx ClaimsContext) ApplicabilityInput {
 	if g.K.B == entry.ClaimBornSeedConfirmed || g.K.B == entry.ClaimBornSeedOther || g.K.Ss == entry.ClaimLegacy {
 		in.Seed = ctx.Seed
 	}
-	for _, r := range g.K.To {
-		in.AddressedActors = append(in.AddressedActors, ActorRole(r))
+	if n := len(g.K.To); n > 0 {
+		if scratch != nil && n <= len(scratch.toBuf) {
+			in.AddressedActors = scratch.toBuf[:n]
+		} else {
+			in.AddressedActors = make([]ActorRole, n)
+		}
+		for i, r := range g.K.To {
+			in.AddressedActors[i] = ActorRole(r)
+		}
 	}
-	for i, p := range g.P {
-		_, last := g.CoordDays(i)
-		in.Evidence = append(in.Evidence, entry.Evidence{
-			Source:       p.S,
-			Ref:          claimCoordRef(p),
-			Day:          last,
-			Workspace:    p.Ws,
-			Space:        p.Sp,
-			SessionClass: entry.SessionClass(p.Cls),
-			Authority:    entry.SpeakerAuthority(p.Au),
-			Role:         p.Ro,
-			Era:          p.Era,
-		})
+	if np := len(g.P); np == 0 {
+		in.Evidence = []entry.Evidence{}
+	} else {
+		if scratch != nil && np <= len(scratch.evBuf) {
+			in.Evidence = scratch.evBuf[:np]
+		} else {
+			in.Evidence = make([]entry.Evidence, np)
+		}
+		if np == 1 {
+			p := g.P[0]
+			_, last := g.CoordDays(0)
+			in.Evidence[0] = entry.Evidence{
+				Source:       p.S,
+				Ref:          claimCoordRef(p),
+				Day:          last,
+				Workspace:    p.Ws,
+				Space:        p.Sp,
+				SessionClass: entry.SessionClass(p.Cls),
+				Authority:    entry.SpeakerAuthority(p.Au),
+				Role:         p.Ro,
+				Era:          p.Era,
+			}
+		} else {
+			var lastDays []string
+			if scratch != nil && np <= len(scratch.lastBuf) {
+				lastDays = scratch.lastBuf[:np]
+			} else if np <= 8 {
+				var stackLast [8]string
+				lastDays = stackLast[:np]
+			} else {
+				lastDays = make([]string, np)
+			}
+			g.FillCoordLastDays(lastDays)
+			for i, p := range g.P {
+				in.Evidence[i] = entry.Evidence{
+					Source:       p.S,
+					Ref:          claimCoordRef(p),
+					Day:          lastDays[i],
+					Workspace:    p.Ws,
+					Space:        p.Sp,
+					SessionClass: entry.SessionClass(p.Cls),
+					Authority:    entry.SpeakerAuthority(p.Au),
+					Role:         p.Ro,
+					Era:          p.Era,
+				}
+			}
+		}
 	}
 	return in
+}
+
+// ClaimGroupInput builds the ComputeApplicability input of one group.
+func ClaimGroupInput(g entry.ClaimGroup, ctx ClaimsContext) ApplicabilityInput {
+	return buildClaimGroupInput(g, ctx, nil)
+}
+
+func readClaimGroupsTrimmed(groups []entry.ClaimGroup, ctx ClaimsContext) []ClaimGroupReading {
+	if len(groups) == 0 {
+		return nil
+	}
+	ensureClaimsContextSets(&ctx)
+	var scratch claimGroupInputScratch
+	out := make([]ClaimGroupReading, len(groups))
+	for i := range groups {
+		g := groups[i]
+		in := buildClaimGroupInput(g, ctx, &scratch)
+		app := ComputeApplicability(in)
+		out[i] = ClaimGroupReading{
+			Group: g,
+			Input: ApplicabilityInput{
+				ID:               in.ID,
+				PersonFact:       in.PersonFact,
+				MainSpaceNames:   in.MainSpaceNames,
+				MainSpaceNameSet: in.MainSpaceNameSet,
+			},
+			App: app,
+		}
+	}
+	return out
 }
 
 // ReadClaims reads every group of a store.
@@ -447,13 +547,15 @@ func ensureClaimsContextSets(ctx *ClaimsContext) {
 
 func readClaims(c *entry.Claims, ctx ClaimsContext, supersede bool) ClaimsReading {
 	r := ClaimsReading{ID: ctx.ID, supersede: supersede}
-	if c == nil {
+	if c == nil || len(c.G) == 0 {
 		return r
 	}
 	ensureClaimsContextSets(&ctx)
-	for _, g := range c.G {
+	r.Groups = make([]ClaimGroupReading, len(c.G))
+	for i := range c.G {
+		g := c.G[i]
 		in := ClaimGroupInput(g, ctx)
-		r.Groups = append(r.Groups, ClaimGroupReading{Group: g, Input: in, App: ComputeApplicability(in)})
+		r.Groups[i] = ClaimGroupReading{Group: g, Input: in, App: ComputeApplicability(in)}
 	}
 	return r
 }
@@ -552,7 +654,11 @@ func readEntryClaimsRaw(e *entry.Entry, c *entry.Claims, born string, ctx Claims
 	var r ClaimsReading
 	ok, why := c.ReadableFor(ev)
 	if ok {
-		r = readClaims(c, ctx, supersede)
+		if useCache {
+			r = ClaimsReading{ID: ctx.ID, Groups: readClaimGroupsTrimmed(c.G, ctx), supersede: supersede}
+		} else {
+			r = readClaims(c, ctx, supersede)
+		}
 	} else {
 		lc, err := entry.LegacyClaims(e, born)
 		if err != nil {
@@ -567,8 +673,12 @@ func readEntryClaimsRaw(e *entry.Entry, c *entry.Claims, born string, ctx Claims
 			r = ClaimsReading{ID: ctx.ID, supersede: supersede, Fallback: ClaimsFallbackEntryFields}
 			r.Groups = []ClaimGroupReading{{Input: in, App: ComputeApplicability(in)}}
 		} else {
-			r = readClaims(lc, ctx, supersede)
-			r.Fallback = why
+			if useCache {
+				r = ClaimsReading{ID: ctx.ID, Groups: readClaimGroupsTrimmed(lc.G, ctx), Fallback: why, supersede: supersede}
+			} else {
+				r = readClaims(lc, ctx, supersede)
+				r.Fallback = why
+			}
 		}
 	}
 	if useCache {
@@ -1107,11 +1217,16 @@ func readColdClaimMember(cm *entry.ColdClaimMember, ctx ClaimsContext, supersede
 		}
 		out = []ClaimGroupReading{{Input: in, App: ComputeApplicability(in)}}
 	} else if len(cm.Groups) > 0 {
-		ensureClaimsContextSets(&ctx)
-		out = make([]ClaimGroupReading, 0, len(cm.Groups))
-		for _, g := range cm.Groups {
-			in := ClaimGroupInput(g, ctx)
-			out = append(out, ClaimGroupReading{Group: g, Input: in, App: ComputeApplicability(in)})
+		if useCache {
+			out = readClaimGroupsTrimmed(cm.Groups, ctx)
+		} else {
+			ensureClaimsContextSets(&ctx)
+			out = make([]ClaimGroupReading, len(cm.Groups))
+			for i := range cm.Groups {
+				g := cm.Groups[i]
+				in := ClaimGroupInput(g, ctx)
+				out[i] = ClaimGroupReading{Group: g, Input: in, App: ComputeApplicability(in)}
+			}
 		}
 	}
 	if useCache {
@@ -2981,7 +3096,7 @@ func claimCandidateSessions(r ClaimsReading, corrections []ClaimsCorrection) []P
 	for s := range systems {
 		add(Place{System: s, Project: claimsUnrelatedPlace})
 	}
-	sort.SliceStable(out, func(i, j int) bool { return placeKey(out[i]) < placeKey(out[j]) })
+	sort.SliceStable(out, func(i, j int) bool { return placeKeyLess(out[i], out[j]) })
 	return out
 }
 

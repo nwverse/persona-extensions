@@ -527,11 +527,13 @@ const (
 // bounded by a hard entry cap so repeated evaluations avoid redundant regex
 // scans without unbounded pass heap growth or cross-call retention.
 type standingClassifyCache struct {
-	entryPolarity map[*entry.Entry]string
-	textPolarity  map[polarityTextKey]string
-	entryClass    map[*entry.Entry]entry.MemoryClass
-	total         int
-	maxEntries    int // 0 uses standingClassifyCacheMaxEntries
+	entryPolarity  map[*entry.Entry]string
+	textPolarity   map[polarityTextKey]string
+	entryClass     map[*entry.Entry]entry.MemoryClass
+	entryForbidden map[*entry.Entry]bool
+	forbiddenState *store.State
+	total          int
+	maxEntries     int // 0 uses standingClassifyCacheMaxEntries
 }
 
 func (c *standingClassifyCache) capLimit() int {
@@ -594,6 +596,29 @@ func (c *standingClassifyCache) memoryClassV06(e *entry.Entry) entry.MemoryClass
 		}
 		c.entryClass[e] = v
 		c.total++
+	}
+	return v
+}
+
+func (c *standingClassifyCache) standingForbidden(st *store.State, e *entry.Entry) bool {
+	if c == nil || e == nil {
+		return standingForbidden(st, e)
+	}
+	if c.entryForbidden != nil && c.forbiddenState == st {
+		if v, ok := c.entryForbidden[e]; ok {
+			return v
+		}
+	}
+	v := standingForbidden(st, e)
+	if c.total < c.capLimit() {
+		if c.entryForbidden == nil {
+			c.entryForbidden = make(map[*entry.Entry]bool, 128)
+			c.forbiddenState = st
+		}
+		if c.forbiddenState == st {
+			c.entryForbidden[e] = v
+			c.total++
+		}
 	}
 	return v
 }
@@ -3294,10 +3319,10 @@ func curatedCandidateWithMode(st *store.State, e *entry.Entry, tpl map[string]bo
 }
 
 func curatedCandidateWithModeCached(st *store.State, e *entry.Entry, tpl map[string]bool, unifiedLine bool, cache *standingClassifyCache) (Candidate, bool) {
-	if standingForbidden(st, e) {
+	if e == nil || e.Facet == entry.World || e.Facet == entry.People || e.Facet == entry.Tools {
 		return Candidate{}, false
 	}
-	if e.Facet == entry.World || e.Facet == entry.People || e.Facet == entry.Tools {
+	if cache.standingForbidden(st, e) {
 		return Candidate{}, false
 	}
 	if e.Facet == entry.Persona && entry.IsUntrustedAgentOnly(e) {
@@ -3403,7 +3428,7 @@ func hotSlotCandidateCached(st *store.State, e *entry.Entry, tpl map[string]bool
 	if !pinnedOwned && !entry.IsFastHot(e, now, HotSlotTTLDays) {
 		return Candidate{}, false
 	}
-	if standingForbidden(st, e) {
+	if cache.standingForbidden(st, e) {
 		return Candidate{}, false
 	}
 	evIDs := normalizeBaseLineageIDs(append([]string{e.ID}, e.Members...))
@@ -3489,7 +3514,7 @@ func unabsorbedRuleHotCandidateCached(st *store.State, e *entry.Entry, tpl map[s
 	if k != entry.KindRules {
 		return Candidate{}, false
 	}
-	if standingForbidden(st, e) {
+	if cache.standingForbidden(st, e) {
 		return Candidate{}, false
 	}
 	permPol := cache.entryPermissionPolarity(e)

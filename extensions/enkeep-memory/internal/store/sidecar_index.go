@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/redact"
 )
@@ -1146,26 +1147,126 @@ func readSpanBytes(f *os.File, span byteSpan) ([]byte, error) {
 		return nil, nil
 	}
 	buf := make([]byte, span.length)
-	if _, err := io.ReadFull(io.NewSectionReader(f, span.off, int64(span.length)), buf); err != nil {
+	n, err := f.ReadAt(buf, span.off)
+	if err != nil && !(errors.Is(err, io.EOF) && n == len(buf)) {
 		return nil, err
 	}
 	return buf, nil
+}
+
+// decodeQuoteRecordValue fast-extracts rec.Q from standard compact JSONL lines
+// of the form `{"k":"<ascii-key>","q":"<value>"}` without encoding/json
+// reflection, returning ("", false) on any non-standard layout, \uXXXX escape,
+// control byte, or invalid UTF-8 so the caller falls back to json.Unmarshal.
+func decodeQuoteRecordValue(buf []byte) (string, bool) {
+	start := 0
+	end := len(buf)
+	for start < end && isASCIIWS(buf[start]) {
+		start++
+	}
+	for end > start && isASCIIWS(buf[end-1]) {
+		end--
+	}
+	trimmed := buf[start:end]
+	const prefix = `{"k":"`
+	const sep = `","q":"`
+	if len(trimmed) < len(prefix)+len(sep)+2 || !bytes.HasPrefix(trimmed, []byte(prefix)) ||
+		trimmed[len(trimmed)-2] != '"' || trimmed[len(trimmed)-1] != '}' {
+		return "", false
+	}
+	i := len(prefix)
+	for i < len(trimmed) {
+		b := trimmed[i]
+		if b == '"' {
+			break
+		}
+		if b == '\\' || b < 0x20 || b >= 0x80 {
+			return "", false
+		}
+		i++
+	}
+	if i+len(sep)+2 > len(trimmed) || !bytes.Equal(trimmed[i:i+len(sep)], []byte(sep)) {
+		return "", false
+	}
+	val := trimmed[i+len(sep) : len(trimmed)-2]
+	hasEscape := false
+	hasNonASCII := false
+	for j := 0; j < len(val); j++ {
+		b := val[j]
+		if b < 0x20 {
+			return "", false
+		}
+		if b >= 0x80 {
+			hasNonASCII = true
+			continue
+		}
+		if b == '\\' {
+			hasEscape = true
+			j++
+			if j >= len(val) {
+				return "", false
+			}
+			switch val[j] {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+			default:
+				return "", false
+			}
+			continue
+		}
+		if b == '"' {
+			return "", false
+		}
+	}
+	if hasNonASCII && !utf8.Valid(val) {
+		return "", false
+	}
+	if !hasEscape {
+		return string(val), true
+	}
+	out := make([]byte, 0, len(val))
+	for j := 0; j < len(val); j++ {
+		b := val[j]
+		if b != '\\' {
+			out = append(out, b)
+			continue
+		}
+		j++
+		switch val[j] {
+		case '"', '\\', '/':
+			out = append(out, val[j])
+		case 'b':
+			out = append(out, '\b')
+		case 'f':
+			out = append(out, '\f')
+		case 'n':
+			out = append(out, '\n')
+		case 'r':
+			out = append(out, '\r')
+		case 't':
+			out = append(out, '\t')
+		}
+	}
+	return string(out), true
 }
 
 func (qs *QuoteSidecar) decodeAndCacheQuote(ref string, buf []byte, gen uint64) (string, bool, error) {
 	if len(buf) == 0 {
 		return "", false, nil
 	}
-	var rec QuoteRecord
-	if err := json.Unmarshal(buf, &rec); err != nil {
-		return "", false, err
+	q, ok := decodeQuoteRecordValue(buf)
+	if !ok {
+		var rec QuoteRecord
+		if err := json.Unmarshal(buf, &rec); err != nil {
+			return "", false, err
+		}
+		q = rec.Q
 	}
 	qs.mu.RLock()
 	if qs.idxGen == gen {
-		qs.lru.put(ref, rec.Q)
+		qs.lru.put(ref, q)
 	}
 	qs.mu.RUnlock()
-	return rec.Q, true, nil
+	return q, true, nil
 }
 
 // AppendBatch durably appends only quotes whose keys are not yet present in quotes-v3.jsonl,

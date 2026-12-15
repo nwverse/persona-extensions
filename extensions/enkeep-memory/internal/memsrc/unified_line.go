@@ -1553,6 +1553,37 @@ func recordUnifiedRecallEntry(b *unifiedMetaBuilder, idx int, e *entry.Entry, it
 	}
 }
 
+func recordUnifiedSlotView(b *unifiedMetaBuilder, idx int, v resolvedUnifiedSlotView) {
+	if v.dropped {
+		b.ensureSlots()
+		if idx >= 0 && idx < len(b.meta.slots) {
+			b.meta.slots[idx] = unifiedRecallSlot{flags: unifiedSlotDropped}
+		}
+		return
+	}
+	var slot unifiedRecallSlot
+	if v.useOverride {
+		slot.flags |= unifiedSlotOverride
+	} else if v.suffix != "" {
+		slot.suffixIdx = b.internSuffix(v.suffix)
+	}
+	if len(v.projBare) > 0 {
+		slot.projIdx = b.internProjSet(v.projBare)
+	}
+	if slot != (unifiedRecallSlot{}) {
+		b.ensureSlots()
+		if idx >= 0 && idx < len(b.meta.slots) {
+			b.meta.slots[idx] = slot
+			if slot.flags&unifiedSlotOverride != 0 {
+				if b.meta.overrides == nil {
+					b.meta.overrides = make(map[int32]string)
+				}
+				b.meta.overrides[int32(idx)] = v.overrideText
+			}
+		}
+	}
+}
+
 func buildUnifiedRecallMeta(items []compactItem, promotedIDs map[string]bool, wireState *wirePoolState, opts exitline.Options, effSrc *exitline.ClaimsSource, enrichAppSubjects bool) *unifiedRecallMeta {
 	if opts.MaxBytes <= 0 {
 		opts.MaxBytes = MaxText

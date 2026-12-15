@@ -877,16 +877,35 @@ func buildDistinguishingPlacePlanEx(
 		}
 	}
 
-	seen := map[string]bool{}
+	seenCoords := map[[4]string]bool{}
+	var seenSep map[string]bool
+	hasSeenPlace := func(p Place, coords [4]string) bool {
+		if strings.IndexByte(coords[0], '\x1f') >= 0 || strings.IndexByte(coords[1], '\x1f') >= 0 ||
+			strings.IndexByte(coords[2], '\x1f') >= 0 || strings.IndexByte(coords[3], '\x1f') >= 0 {
+			return seenSep[placeKey(p)]
+		}
+		return seenCoords[coords]
+	}
+	markSeenPlace := func(p Place, coords [4]string) {
+		if strings.IndexByte(coords[0], '\x1f') >= 0 || strings.IndexByte(coords[1], '\x1f') >= 0 ||
+			strings.IndexByte(coords[2], '\x1f') >= 0 || strings.IndexByte(coords[3], '\x1f') >= 0 {
+			if seenSep == nil {
+				seenSep = map[string]bool{}
+			}
+			seenSep[placeKey(p)] = true
+			return
+		}
+		seenCoords[coords] = true
+	}
 	var anchors []Place
 	addAnchor := func(p Place) {
 		p = cleanPlace(p)
-		if normCoord(p.System) == "" {
+		coords := placeCoords(p)
+		if coords[0] == "" {
 			return
 		}
-		k := placeKey(p)
-		if !seen[k] {
-			seen[k] = true
+		if !hasSeenPlace(p, coords) {
+			markSeenPlace(p, coords)
 			anchors = append(anchors, p)
 		}
 	}
@@ -935,18 +954,17 @@ func buildDistinguishingPlacePlanEx(
 		for _, u := range pa.UsedAt {
 			addWithAncestors(u, func(q Place) {
 				q = cleanPlace(q)
-				if normCoord(q.System) == "" {
+				qc := placeCoords(q)
+				if qc[0] == "" {
 					return
 				}
-				qk := placeKey(q)
-				if seen[qk] {
+				if hasSeenPlace(q, qc) {
 					return
 				}
 				if wirePlaceEmptyBelowSystem(q) {
 					addAnchor(q)
 					return
 				}
-				qc := placeCoords(q)
 				sys := qc[0]
 				if qc[1] == claimsOtherSpace {
 					if (qc[2] != "" && (hasCoordSet(anchorProjects, sys, qc[2]) ||
@@ -974,14 +992,14 @@ func buildDistinguishingPlacePlanEx(
 						if qc[3] != "" && qc[2] != "" && ownerOfCoord(usedProjectOwner, sys, qc[2]) != owner {
 							sharedPr = qc[2]
 						}
-						seen[qk] = true
+						markSeenPlace(q, qc)
 						ck := "other\x1f" + sys + "\x1f" + sharedPr + "\x1f" +
 							strconv.Itoa(int(placeCoordMask(qc))) + "\x1f" +
 							strconv.Itoa(int(oShape)) + "\x1f" + oSig
 						addToClass(ck, q)
 						return
 					}
-					seen[qk] = true
+					markSeenPlace(q, qc)
 					ck := "other\x1f" + sys + "\x1f" + strconv.Itoa(int(placeCoordMask(qc)))
 					addToClass(ck, q)
 					return
@@ -1031,7 +1049,7 @@ func buildDistinguishingPlacePlanEx(
 				if mayCompete && g.App.Time.Value != TriUnstated {
 					sig = sig + "\x1eD:" + pg.lastDay
 				}
-				seen[qk] = true
+				markSeenPlace(q, qc)
 				ck := "used\x1f" + sys + "\x1f" + sharedSp + "\x1f" + sharedPr + "\x1f" +
 					strconv.Itoa(int(placeCoordMask(qc))) + "\x1f" +
 					strconv.Itoa(int(finestShape)) + "\x1f" + sig
@@ -1056,10 +1074,10 @@ func buildDistinguishingPlacePlanEx(
 		addAnchor(p)
 	}
 
-	sort.SliceStable(anchors, func(i, j int) bool { return placeKey(anchors[i]) < placeKey(anchors[j]) })
+	sort.SliceStable(anchors, func(i, j int) bool { return placeKeyLess(anchors[i], anchors[j]) })
 	for i := range classes {
 		sort.SliceStable(classes[i].members, func(a, b int) bool {
-			return placeKey(classes[i].members[a]) < placeKey(classes[i].members[b])
+			return placeKeyLess(classes[i].members[a], classes[i].members[b])
 		})
 		classes[i].rep = classes[i].members[0]
 	}
@@ -1716,6 +1734,366 @@ func claimExtraCiteInexactPrecomputed(
 	return "", true
 }
 
+func placeUniqueSetKey(ps []Place) string {
+	if len(ps) == 0 {
+		return ""
+	}
+	if len(ps) == 1 {
+		return placeKey(ps[0])
+	}
+	ks := make([]string, len(ps))
+	for i, p := range ps {
+		ks[i] = placeKey(p)
+	}
+	sort.Strings(ks)
+	w := 1
+	for i := 1; i < len(ks); i++ {
+		if ks[i] != ks[w-1] {
+			ks[w] = ks[i]
+			w++
+		}
+	}
+	ks = ks[:w]
+	if len(ks) == 1 {
+		return ks[0]
+	}
+	return strings.Join(ks, "|")
+}
+
+func mainRootSystemsKey(roots []string) string {
+	if len(roots) == 0 {
+		return ""
+	}
+	if len(roots) == 1 {
+		return normCoord(roots[0])
+	}
+	ms := make([]string, 0, len(roots))
+	for _, s := range roots {
+		if ns := normCoord(s); ns != "" {
+			ms = append(ms, ns)
+		}
+	}
+	if len(ms) == 0 {
+		return ""
+	}
+	sort.Strings(ms)
+	w := 1
+	for i := 1; i < len(ms); i++ {
+		if ms[i] != ms[w-1] {
+			ms[w] = ms[i]
+			w++
+		}
+	}
+	ms = ms[:w]
+	if len(ms) == 1 {
+		return ms[0]
+	}
+	return strings.Join(ms, ",")
+}
+
+func selfCheckGroupSig(g ClaimGroupReading, pg *precomputedGroup, hasAnyTimed, hasSupersede bool, now string) string {
+	pa := g.App.Place
+	var b strings.Builder
+	b.Grow(96)
+	b.WriteString(string(pa.Value))
+	if pa.ExcludeAll {
+		b.WriteString("|EA")
+	}
+	if pa.SystemUnknown {
+		b.WriteString("|SU")
+	}
+	if len(pa.LimitedTo) > 0 {
+		b.WriteString("|L:")
+		b.WriteString(placeUniqueSetKey(pa.LimitedTo))
+	}
+	if len(pa.NotApplicableAt) > 0 {
+		b.WriteString("|N:")
+		b.WriteString(placeUniqueSetKey(pa.NotApplicableAt))
+		if len(pg.mainSpaceNames) > 0 {
+			ms := make([]string, 0, len(pg.mainSpaceNames))
+			for k := range pg.mainSpaceNames {
+				ms = append(ms, k)
+			}
+			sort.Strings(ms)
+			b.WriteString("|MS:")
+			for i, s := range ms {
+				if i > 0 {
+					b.WriteByte(',')
+				}
+				b.WriteString(s)
+			}
+		}
+	}
+	if len(pa.WidenedTo) > 0 {
+		b.WriteString("|W:")
+		b.WriteString(placeUniqueSetKey(pa.WidenedTo))
+	}
+	if mr := mainRootSystemsKey(pa.MainRootSystems); mr != "" {
+		b.WriteString("|MR:")
+		b.WriteString(mr)
+	}
+	if len(pa.UsedAt) > 0 {
+		b.WriteString("|U:")
+		b.WriteString(placeUniqueSetKey(pa.UsedAt))
+	}
+	if len(g.App.Citations) > 0 {
+		b.WriteString("|C1")
+	}
+	b.WriteByte('\x1e')
+	b.WriteString(groupActorConstraintSig(g.App.Actor))
+	if hasAnyTimed {
+		b.WriteByte('\x1e')
+		if pg.direct {
+			b.WriteByte('1')
+		} else {
+			b.WriteByte('0')
+		}
+		b.WriteByte(':')
+		b.WriteString(string(g.App.Time.Value))
+		b.WriteByte(':')
+		b.WriteString(strconv.Itoa(int(claimGroupRestrictionGrade(g.Group, claimDimWhen))))
+		if g.App.Time.Value != TriUnstated {
+			active, _ := timeDimensionActive(g.App.Time, now)
+			if active {
+				b.WriteString(":A1:")
+			} else {
+				b.WriteString(":A0:")
+			}
+			b.WriteString(wireWhenKey(wireWhenOf(g.App.Time)))
+			b.WriteByte(':')
+			b.WriteString(pg.lastDay)
+		} else if pg.direct {
+			b.WriteByte(':')
+			b.WriteString(pg.lastDay)
+		}
+	}
+	if hasSupersede {
+		if pa.Value == TriUnlimited {
+			b.WriteString("\x1eSU:")
+			b.WriteString(g.Group.K.C)
+			b.WriteByte(':')
+			b.WriteString(pg.lastDirectDay)
+		} else if pa.Value == TriLimited && pg.direct && pg.changeDay != "" {
+			active, _ := timeDimensionActive(g.App.Time, now)
+			b.WriteString("\x1eSL:")
+			b.WriteString(g.Group.K.C)
+			b.WriteByte(':')
+			b.WriteString(pg.changeDay)
+			if active {
+				b.WriteString(":1")
+			} else {
+				b.WriteString(":0")
+			}
+		}
+	}
+	return b.String()
+}
+
+// dedupSelfCheckEvalCtx returns a compacted claimsEvalCtx that is
+// mathematically equivalent to ctx for every probe executed inside
+// claimsFoldCompressedSelfCheck:
+//  1. Exact-signature deduplication collapses structurally identical groups
+//     (always sound across exclusions, widenings, timers, supersession, and
+//     place truncation).
+//  2. When !truncated && !hasAnyTimed && !hasSupersede, clean TriUnstated
+//     groups sharing identical (MainRootSystems, Actor) with non-empty UsedAt
+//     are merged by taking the deduplicated union of their UsedAt sets, since
+//     every self-check predicate over such groups reduces to an existential OR
+//     over UsedAt.
+//  3. When !truncated && !hasAnyTimed && !hasSupersede && wireMode==WireModeLimited,
+//     clean TriLimited groups sharing identical (MainRootSystems, Actor) are
+//     merged by taking the deduplicated union of their LimitedTo and UsedAt sets.
+func dedupSelfCheckEvalCtx(ctx *claimsEvalCtx, now string, truncated bool, wireMode string) *claimsEvalCtx {
+	n := len(ctx.r.Groups)
+	if n <= 1 {
+		return ctx
+	}
+	hasAnyTimed := false
+	for i := range ctx.r.Groups {
+		if ctx.r.Groups[i].App.Time.Value != TriUnstated {
+			hasAnyTimed = true
+			break
+		}
+	}
+	hasSupersede := ctx.supersedeLimitedByCond != nil
+	canMergeUsedAt := !truncated && !hasAnyTimed && !hasSupersede
+	canMergeLimited := !truncated && !hasAnyTimed && !hasSupersede && wireMode == WireModeLimited
+
+	type mergedBucket struct {
+		outIdx      int
+		clonedUsed  bool
+		clonedLim   bool
+		seenUsed    map[[4]string]bool
+		seenLim     map[[4]string]bool
+		seenUsedSep map[string]bool
+		seenLimSep  map[string]bool
+	}
+	addUniquePlace := func(
+		p Place,
+		places *[]Place,
+		nodes *[]placeNode,
+		toNode func(Place) placeNode,
+		seen *map[[4]string]bool,
+		seenSep *map[string]bool,
+	) {
+		c := placeCoords(p)
+		if strings.IndexByte(c[0], '\x1f') >= 0 || strings.IndexByte(c[1], '\x1f') >= 0 ||
+			strings.IndexByte(c[2], '\x1f') >= 0 || strings.IndexByte(c[3], '\x1f') >= 0 {
+			k := placeKey(p)
+			if *seenSep == nil {
+				*seenSep = make(map[string]bool, 4)
+			}
+			if (*seenSep)[k] {
+				return
+			}
+			(*seenSep)[k] = true
+		} else {
+			if *seen == nil {
+				*seen = make(map[[4]string]bool, 8)
+			}
+			if (*seen)[c] {
+				return
+			}
+			(*seen)[c] = true
+		}
+		*places = append(*places, p)
+		*nodes = append(*nodes, toNode(p))
+	}
+
+	outGroups := make([]ClaimGroupReading, 0, min(n, 32))
+	outPG := make([]precomputedGroup, 0, min(n, 32))
+	var seenExact map[string]bool
+	var usedBuckets map[string]*mergedBucket
+	var limBuckets map[string]*mergedBucket
+	reduced := false
+
+	for i := 0; i < n; i++ {
+		g := ctx.r.Groups[i]
+		pg := ctx.groups[i]
+		pa := g.App.Place
+		aa := g.App.Actor
+
+		if canMergeUsedAt && pa.Value == TriUnstated && !pa.ExcludeAll && !pa.SystemUnknown &&
+			len(pa.NotApplicableAt) == 0 && len(pa.WidenedTo) == 0 && len(pa.LimitedTo) == 0 &&
+			len(pa.UsedAt) > 0 && !aa.ExcludeAll {
+			bk := mainRootSystemsKey(pa.MainRootSystems) + "\x1e" + groupActorConstraintSig(aa)
+			if usedBuckets == nil {
+				usedBuckets = make(map[string]*mergedBucket, 4)
+			}
+			if b, ok := usedBuckets[bk]; ok {
+				reduced = true
+				og := &outGroups[b.outIdx]
+				opg := &outPG[b.outIdx]
+				if !b.clonedUsed {
+					b.clonedUsed = true
+					origUsed := og.App.Place.UsedAt
+					og.App.Place.UsedAt = make([]Place, 0, len(origUsed)+len(pa.UsedAt))
+					opg.usedAt = make([]placeNode, 0, len(origUsed)+len(pa.UsedAt))
+					for _, u := range origUsed {
+						addUniquePlace(u, &og.App.Place.UsedAt, &opg.usedAt, func(p Place) placeNode {
+							return usedPlaceNode(p, opg.mainRoots)
+						}, &b.seenUsed, &b.seenUsedSep)
+					}
+				}
+				for _, u := range pa.UsedAt {
+					addUniquePlace(u, &og.App.Place.UsedAt, &opg.usedAt, func(p Place) placeNode {
+						return usedPlaceNode(p, opg.mainRoots)
+					}, &b.seenUsed, &b.seenUsedSep)
+				}
+				continue
+			}
+			idx := len(outGroups)
+			outGroups = append(outGroups, g)
+			outPG = append(outPG, pg)
+			usedBuckets[bk] = &mergedBucket{outIdx: idx}
+			continue
+		}
+
+		if canMergeLimited && pa.Value == TriLimited && !pa.ExcludeAll && !claimGroupSystemUnknown(g.App) &&
+			len(pa.NotApplicableAt) == 0 && len(pa.WidenedTo) == 0 && len(pa.LimitedTo) > 0 && !aa.ExcludeAll {
+			bk := mainRootSystemsKey(pa.MainRootSystems) + "\x1e" + groupActorConstraintSig(aa)
+			if limBuckets == nil {
+				limBuckets = make(map[string]*mergedBucket, 4)
+			}
+			if b, ok := limBuckets[bk]; ok {
+				reduced = true
+				og := &outGroups[b.outIdx]
+				opg := &outPG[b.outIdx]
+				if !b.clonedLim {
+					b.clonedLim = true
+					origLim := og.App.Place.LimitedTo
+					og.App.Place.LimitedTo = make([]Place, 0, len(origLim)+len(pa.LimitedTo))
+					opg.limitedTo = make([]placeNode, 0, len(origLim)+len(pa.LimitedTo))
+					for _, l := range origLim {
+						addUniquePlace(l, &og.App.Place.LimitedTo, &opg.limitedTo, explicitPlaceNode, &b.seenLim, &b.seenLimSep)
+					}
+				}
+				for _, l := range pa.LimitedTo {
+					addUniquePlace(l, &og.App.Place.LimitedTo, &opg.limitedTo, explicitPlaceNode, &b.seenLim, &b.seenLimSep)
+				}
+				if len(pa.UsedAt) > 0 {
+					if !b.clonedUsed {
+						b.clonedUsed = true
+						origUsed := og.App.Place.UsedAt
+						og.App.Place.UsedAt = make([]Place, 0, len(origUsed)+len(pa.UsedAt))
+						opg.usedAt = make([]placeNode, 0, len(origUsed)+len(pa.UsedAt))
+						for _, u := range origUsed {
+							addUniquePlace(u, &og.App.Place.UsedAt, &opg.usedAt, func(p Place) placeNode {
+								return usedPlaceNode(p, opg.mainRoots)
+							}, &b.seenUsed, &b.seenUsedSep)
+						}
+					}
+					for _, u := range pa.UsedAt {
+						addUniquePlace(u, &og.App.Place.UsedAt, &opg.usedAt, func(p Place) placeNode {
+							return usedPlaceNode(p, opg.mainRoots)
+						}, &b.seenUsed, &b.seenUsedSep)
+					}
+				}
+				continue
+			}
+			idx := len(outGroups)
+			outGroups = append(outGroups, g)
+			outPG = append(outPG, pg)
+			limBuckets[bk] = &mergedBucket{outIdx: idx}
+			continue
+		}
+
+		sig := selfCheckGroupSig(g, &pg, hasAnyTimed, hasSupersede, now)
+		if seenExact == nil {
+			seenExact = make(map[string]bool, min(n, 32))
+		}
+		if seenExact[sig] {
+			reduced = true
+			continue
+		}
+		seenExact[sig] = true
+		outGroups = append(outGroups, g)
+		outPG = append(outPG, pg)
+	}
+
+	if !reduced {
+		return ctx
+	}
+	outR := ctx.r
+	outR.Groups = outGroups
+	outCtx := &claimsEvalCtx{
+		r:      outR,
+		groups: outPG,
+	}
+	if hasSupersede && len(outGroups) >= 2 {
+		for i, g := range outGroups {
+			pg := &outPG[i]
+			if g.App.Place.Value == TriLimited && pg.direct && pg.changeDay != "" {
+				if outCtx.supersedeLimitedByCond == nil {
+					outCtx.supersedeLimitedByCond = make(map[string][]int)
+				}
+				outCtx.supersedeLimitedByCond[g.Group.K.C] = append(outCtx.supersedeLimitedByCond[g.Group.K.C], i)
+			}
+		}
+	}
+	return outCtx
+}
+
 // claimsFoldCompressedSelfCheck executes the exact same static and per-session
 // verification as claimsFoldSelfCheck, but over the equivalence-class compressed
 // distinguishing place plan (aligned strictly with claimSelfCheckPlaces: only
@@ -1801,7 +2179,19 @@ func claimsFoldCompressedSelfCheck(
 		}
 	}
 
-	plan := buildDistinguishingPlacePlanEx(ctx, corrections, now, extraAnchors, extraCoordPlaces, truncated)
+	selfCtx := dedupSelfCheckEvalCtx(ctx, now, truncated, w.Where.Mode)
+	var selfLiveCtx *claimsEvalCtx
+	ensureSelfLiveCtx := func() *claimsEvalCtx {
+		if sameAsR {
+			return selfCtx
+		}
+		if selfLiveCtx == nil {
+			selfLiveCtx = dedupSelfCheckEvalCtx(ensureLiveCtx(), now, truncated, w.Where.Mode)
+		}
+		return selfLiveCtx
+	}
+
+	plan := buildDistinguishingPlacePlanEx(selfCtx, corrections, now, extraAnchors, extraCoordPlaces, truncated)
 	actors := claimsDistinguishingActorsForWire(r, w)
 	stopOnNarrower := hubReincluded && len(w.Where.Reincluded) > 0
 
@@ -1809,7 +2199,7 @@ func claimsFoldCompressedSelfCheck(
 	var resBuf []MatchResult
 	var auxCounts []bool
 	var auxRes []MatchResult
-	coversBuf := make([]bool, len(ctx.r.Groups))
+	coversBuf := make([]bool, len(selfCtx.r.Groups))
 	wider := false
 	citeInexact := false
 
@@ -1824,7 +2214,7 @@ func claimsFoldCompressedSelfCheck(
 				got := wireMatchPrecomputed(&pw, f, hubSess, mainNames, false)
 				sessNode := sessionPlaceNode(f)
 				var wantRes MatchResult
-				wantRes, countsBuf, resBuf = matchClaimsPrecomputed(ctx, f, sessNode, normActor, true, countsBuf, resBuf, coversBuf)
+				wantRes, countsBuf, resBuf = matchClaimsPrecomputed(selfCtx, f, sessNode, normActor, true, countsBuf, resBuf, coversBuf)
 				want := wantRes.Shown
 				switch {
 				case got == want:
@@ -1837,7 +2227,7 @@ func claimsFoldCompressedSelfCheck(
 					case gotCite == wantCite:
 					case wantCite:
 						if reason, ok := claimMissingCiteInexactPrecomputed(
-							w, &pw, ctx, inPlaces, allUnrep, facts, p, f, hubSess, normActor, otherSpace,
+							w, &pw, selfCtx, inPlaces, allUnrep, facts, p, f, hubSess, normActor, otherSpace,
 							countsBuf, resBuf, &auxCounts, &auxRes, coversBuf,
 						); ok {
 							if reason != "" {
@@ -1850,7 +2240,7 @@ func claimsFoldCompressedSelfCheck(
 						}
 					default:
 						if reason, ok := claimExtraCiteInexactPrecomputed(
-							w, ensureLiveCtx(), sameAsR, truncated, facts, f, sessNode, hubSess, normActor,
+							w, ensureSelfLiveCtx(), sameAsR, truncated, facts, f, sessNode, hubSess, normActor,
 							countsBuf, resBuf, &auxCounts, &auxRes,
 						); ok {
 							if reason != "" {

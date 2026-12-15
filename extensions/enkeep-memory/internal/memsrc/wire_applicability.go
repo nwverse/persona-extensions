@@ -2587,6 +2587,151 @@ func (f *fusedRecallLazy) resolveWireOnly(slotIdx int, pageCache *exitline.Claim
 	}()
 }
 
+type prefetchSlotTask struct {
+	slotIdx     int
+	wireCode    uint32
+	wantWire    bool
+	wantUnified bool
+}
+
+type resolvedSlotBatch struct {
+	slotIdx         int
+	id              string
+	computed        bool
+	wireHasResult   bool
+	wireNoSend      bool
+	wireHasAttach   bool
+	wireFoldRes     WireFoldResult
+	localAudit      WireApplicabilityAudit
+	computedUnified bool
+	unifiedView     resolvedUnifiedSlotView
+}
+
+// evalSlotLockless computes wire folding and/or unified slot formatting for
+// slotIdx using only immutable snapshot state and the provided pageCache.
+// Callers must snapshot (wireCode, wantWire, wantUnified) under f.mu before
+// calling and commit the returned batch under f.mu afterwards.
+func (f *fusedRecallLazy) evalSlotLockless(slotIdx int, wireCode uint32, wantWire, wantUnified bool, pageCache *exitline.ClaimsReadCache) resolvedSlotBatch {
+	ci := f.ws.baseRef[slotIdx]
+	id := ci.id()
+	localEffSrc := attachPageReadCache(f.effSrc, pageCache)
+	localWireOpts := f.wireOpts
+	if f.wireOpts.Source == f.effSrc {
+		localWireOpts.Source = localEffSrc
+	} else {
+		localWireOpts.Source = attachPageReadCache(f.wireOpts.Source, pageCache)
+	}
+	localUOpts := f.uOpts
+	if pageCache != nil && localUOpts.ReadCache == nil {
+		localUOpts.ReadCache = pageCache
+	}
+
+	out := resolvedSlotBatch{
+		slotIdx:  slotIdx,
+		id:       id,
+		computed: true,
+	}
+
+	if wantWire && wantUnified && f.canFuseBase && ci.cx == nil && ci.e != nil && ci.e.Live() {
+		// Unique recall slot results are cached directly on the slot and rawFold is
+		// passed straight into unified formatting below, so bypass fold-cache SHA-256
+		// hashing while keeping container ReadingFromEntriesResolved caching on localEffSrc.
+		localWireOpts.skipFoldCache = true
+		live := []*entry.Entry{ci.e}
+		rr := memsrcReadingFromEntriesResolved(localEffSrc, ci.e.ID, live, localWireOpts.Base.claimsContext(ci.e.ID))
+		var res WireFoldResult
+		if !rr.PerEntryCorrections {
+			res = foldResolvedReadingForWire(ci.e.ID, rr, live, localWireOpts, &out.localAudit, true)
+		} else {
+			inspectedClaims := inspectEntriesClaimsHealth(live, &out.localAudit)
+			res = foldResolvedReadingForWire(ci.e.ID, rr, live, localWireOpts, &out.localAudit, !inspectedClaims)
+		}
+		out.wireHasResult = true
+		var rawFold *settle.WireApplicability
+		if res.NoSend {
+			out.wireNoSend = true
+		} else if res.Where != nil || res.Who != nil || res.When != nil {
+			out.wireHasAttach = true
+			out.wireFoldRes = res
+			raw := res.Raw
+			rawFold = &raw
+		} else if localWireOpts.Source != nil && localWireOpts.Source.Active() {
+			wEff := memsrcClaimsSource(f.st, localWireOpts.Source)
+			if evalWirePoolUnavailableFallbackToAudit(ci.e.ID, rr, localWireOpts, wEff, &out.localAudit) {
+				out.wireNoSend = true
+			}
+		}
+
+		out.computedUnified = true
+		if !out.wireNoSend && !isFastPlainUnifiedRecall(ci.e, rr, rawFold, localUOpts, f.hasPairs, f.enrichAppSubjects, f.canReuseFoldBase, localWireOpts.HubReincluded) {
+			it := entryToExitItemWithResolvedReading(ci.e, "", "", exitline.Identity{}, rr)
+			if f.hasPairs && localEffSrc != nil {
+				it.SideBySideNote = localEffSrc.SideBySideNoteFor(ci.e.ID, nil, localUOpts.Lang)
+			}
+			uOpts := localUOpts
+			uOpts.ReadCache = nil
+			useWireFold := f.canReuseFoldBase && rawFold != nil && (localUOpts.HubReincluded == localWireOpts.HubReincluded || len(rr.Corrections) == 0)
+			if useWireFold {
+				folded := *rawFold
+				uOpts.FoldForWire = func(_ string, _ settle.ClaimsReading, _ []settle.ClaimsCorrection, _ string, _ bool) settle.WireApplicability {
+					return folded
+				}
+			}
+			out.unifiedView = formatUnifiedSlotView(ci.e, it, uOpts, f.enrichAppSubjects)
+		}
+	} else {
+		if wantWire {
+			if !wantUnified || ci.e == nil {
+				localWireOpts.skipFoldCache = true
+			}
+			var backingIDs []string
+			if ci.cx != nil {
+				backingIDs = ci.cx.backingIDs
+			}
+			out.wireNoSend, out.wireHasAttach, out.wireFoldRes = evalWirePoolItemLocal(f.st, id, ci.e, backingIDs, localWireOpts, &out.localAudit)
+			out.wireHasResult = true
+		}
+		isNoSend := out.wireNoSend
+		if !wantWire {
+			isNoSend = wireCode == wireTripleNoSend || (wireCode == wireTripleNone && len(f.ws.standingIdx) > 0 && f.ws.standingIdx[id] == wireTripleNoSend)
+		}
+		if wantUnified {
+			out.computedUnified = true
+			if !isNoSend && ci.e != nil {
+				claimsCtx := settle.ClaimsContext{}
+				if f.canFuseBase {
+					claimsCtx = localWireOpts.Base.claimsContext(ci.e.ID)
+				}
+				it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, claimsCtx, localEffSrc)
+				if f.hasPairs && localEffSrc != nil {
+					it.SideBySideNote = localEffSrc.SideBySideNoteFor(ci.e.ID, nil, localUOpts.Lang)
+				}
+				uOpts := localUOpts
+				if !wantWire {
+					uOpts.ReadCache = nil
+				}
+				out.unifiedView = formatUnifiedSlotView(ci.e, it, uOpts, f.enrichAppSubjects)
+			}
+		}
+	}
+	return out
+}
+
+func (f *fusedRecallLazy) commitSlotBatchLocked(r *resolvedSlotBatch) {
+	if !r.computed {
+		return
+	}
+	if f.testOnCommitLocked != nil {
+		f.testOnCommitLocked(r.slotIdx)
+	}
+	if r.wireHasResult {
+		f.commitWireSlotLocked(r.slotIdx, r.id, r.wireNoSend, r.wireHasAttach, r.wireFoldRes, &r.localAudit)
+	}
+	if r.computedUnified && f.meta != nil && r.slotIdx < len(f.meta.slots) && f.meta.slots[r.slotIdx].flags&unifiedSlotPending != 0 {
+		f.meta.commitSlotViewLocked(r.slotIdx, r.unifiedView, &f.suffixIdx, &f.projIdx, &f.strIntern)
+	}
+}
+
 func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsReadCache) {
 	if f == nil || slotIdx < 0 || slotIdx >= len(f.ws.baseRef) {
 		return
@@ -2626,178 +2771,33 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 		return
 	}
 
-	ci := f.ws.baseRef[slotIdx]
-	id := ci.id()
-	localEffSrc := attachPageReadCache(f.effSrc, pageCache)
-	localWireOpts := f.wireOpts
-	if f.wireOpts.Source == f.effSrc {
-		localWireOpts.Source = localEffSrc
-	} else {
-		localWireOpts.Source = attachPageReadCache(f.wireOpts.Source, pageCache)
-	}
-	localUOpts := f.uOpts
-	if pageCache != nil && localUOpts.ReadCache == nil {
-		localUOpts.ReadCache = pageCache
-	}
-
-	var (
-		localAudit      WireApplicabilityAudit
-		wireHasResult   bool
-		wireNoSend      bool
-		wireHasAttach   bool
-		wireFoldRes     WireFoldResult
-		computedUnified bool
-		unifiedView     resolvedUnifiedSlotView
-	)
-
-	if wantWire && wantUnified && f.canFuseBase && ci.cx == nil && ci.e != nil && ci.e.Live() {
-		// Unique recall slot results are cached directly on the slot and rawFold is
-		// passed straight into unified formatting below, so bypass fold-cache SHA-256
-		// hashing while keeping container ReadingFromEntriesResolved caching on localEffSrc.
-		localWireOpts.skipFoldCache = true
-		live := []*entry.Entry{ci.e}
-		rr := memsrcReadingFromEntriesResolved(localEffSrc, ci.e.ID, live, localWireOpts.Base.claimsContext(ci.e.ID))
-		var res WireFoldResult
-		if !rr.PerEntryCorrections {
-			res = foldResolvedReadingForWire(ci.e.ID, rr, live, localWireOpts, &localAudit, true)
-		} else {
-			inspectedClaims := inspectEntriesClaimsHealth(live, &localAudit)
-			res = foldResolvedReadingForWire(ci.e.ID, rr, live, localWireOpts, &localAudit, !inspectedClaims)
-		}
-		wireHasResult = true
-		var rawFold *settle.WireApplicability
-		if res.NoSend {
-			wireNoSend = true
-		} else if res.Where != nil || res.Who != nil || res.When != nil {
-			wireHasAttach = true
-			wireFoldRes = res
-			raw := res.Raw
-			rawFold = &raw
-		} else if localWireOpts.Source != nil && localWireOpts.Source.Active() {
-			wEff := memsrcClaimsSource(f.st, localWireOpts.Source)
-			if evalWirePoolUnavailableFallbackToAudit(ci.e.ID, rr, localWireOpts, wEff, &localAudit) {
-				wireNoSend = true
-			}
-		}
-
-		computedUnified = true
-		if !wireNoSend && !isFastPlainUnifiedRecall(ci.e, rr, rawFold, localUOpts, f.hasPairs, f.enrichAppSubjects, f.canReuseFoldBase, localWireOpts.HubReincluded) {
-			it := entryToExitItemWithResolvedReading(ci.e, "", "", exitline.Identity{}, rr)
-			if f.hasPairs && localEffSrc != nil {
-				it.SideBySideNote = localEffSrc.SideBySideNoteFor(ci.e.ID, nil, localUOpts.Lang)
-			}
-			uOpts := localUOpts
-			uOpts.ReadCache = nil
-			useWireFold := f.canReuseFoldBase && rawFold != nil && (localUOpts.HubReincluded == localWireOpts.HubReincluded || len(rr.Corrections) == 0)
-			if useWireFold {
-				folded := *rawFold
-				uOpts.FoldForWire = func(_ string, _ settle.ClaimsReading, _ []settle.ClaimsCorrection, _ string, _ bool) settle.WireApplicability {
-					return folded
-				}
-			}
-			unifiedView = formatUnifiedSlotView(ci.e, it, uOpts, f.enrichAppSubjects)
-		}
-	} else {
-		if wantWire {
-			if !wantUnified || ci.e == nil {
-				localWireOpts.skipFoldCache = true
-			}
-			var backingIDs []string
-			if ci.cx != nil {
-				backingIDs = ci.cx.backingIDs
-			}
-			wireNoSend, wireHasAttach, wireFoldRes = evalWirePoolItemLocal(f.st, id, ci.e, backingIDs, localWireOpts, &localAudit)
-			wireHasResult = true
-		}
-		isNoSend := wireNoSend
-		if !wantWire {
-			isNoSend = wireCode == wireTripleNoSend || (wireCode == wireTripleNone && len(f.ws.standingIdx) > 0 && f.ws.standingIdx[id] == wireTripleNoSend)
-		}
-		if wantUnified {
-			computedUnified = true
-			if !isNoSend && ci.e != nil {
-				claimsCtx := settle.ClaimsContext{}
-				if f.canFuseBase {
-					claimsCtx = localWireOpts.Base.claimsContext(ci.e.ID)
-				}
-				it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, claimsCtx, localEffSrc)
-				if f.hasPairs && localEffSrc != nil {
-					it.SideBySideNote = localEffSrc.SideBySideNoteFor(ci.e.ID, nil, localUOpts.Lang)
-				}
-				uOpts := localUOpts
-				if !wantWire {
-					uOpts.ReadCache = nil
-				}
-				unifiedView = formatUnifiedSlotView(ci.e, it, uOpts, f.enrichAppSubjects)
-			}
-		}
-	}
+	batch := f.evalSlotLockless(slotIdx, wireCode, wantWire, wantUnified, pageCache)
 
 	func() {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if f.testOnCommitLocked != nil {
-			f.testOnCommitLocked(slotIdx)
-		}
-		if wireHasResult {
-			f.commitWireSlotLocked(slotIdx, id, wireNoSend, wireHasAttach, wireFoldRes, &localAudit)
-		}
-		if computedUnified && f.meta != nil && slotIdx < len(f.meta.slots) && f.meta.slots[slotIdx].flags&unifiedSlotPending != 0 {
-			f.meta.commitSlotViewLocked(slotIdx, unifiedView, &f.suffixIdx, &f.projIdx, &f.strIntern)
-		}
+		f.commitSlotBatchLocked(&batch)
 	}()
 }
 
-// prefetchPageWindow resolves pending recall slots within the current page's
-// bounded candidate window [start, end) (at most maxSlots non-promoted entries)
-// using up to min(4, GOMAXPROCS) workers so first-visit pagination parallelizes
-// independent slot folds without eagerly expanding unvisited pages.
-func (f *fusedRecallLazy) prefetchPageWindow(ctx context.Context, start, end int, promotedIDs map[string]bool, maxSlots int, ensurePageCache func() *exitline.ClaimsReadCache) {
-	if f == nil || maxSlots <= 1 || start >= end {
-		return
-	}
-	if ctx != nil && ctx.Err() != nil {
-		return
-	}
-	workers := min(4, runtime.GOMAXPROCS(0))
-	if workers <= 1 {
-		return
-	}
-
-	limitEnd := min(end, len(f.ws.baseRef))
-	var pending []int
-	func() {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		scanned := 0
-		for i := start; i < limitEnd && scanned < maxSlots; i++ {
-			ci := f.ws.baseRef[i]
-			if len(promotedIDs) > 0 && promotedIDs[ci.id()] {
-				continue
+// evalSlotTasksLockless evaluates tasks in parallel across up to workers
+// goroutines without acquiring f.mu, storing each outcome into its disjoint
+// index in the returned slice. Any worker panic is captured via recover,
+// remaining workers exit cleanly before wg.Wait returns, and the first panic is
+// re-thrown to the caller.
+func (f *fusedRecallLazy) evalSlotTasksLockless(ctx context.Context, tasks []prefetchSlotTask, workers int, pageCache *exitline.ClaimsReadCache) []resolvedSlotBatch {
+	results := make([]resolvedSlotBatch, len(tasks))
+	if workers <= 1 || len(tasks) <= 1 {
+		for k, t := range tasks {
+			if ctx != nil && ctx.Err() != nil {
+				break
 			}
-			scanned++
-			if _, isDup := f.dupOf[i]; isDup {
-				continue
-			}
-			if f.ws.baseTriples[i] == wireTriplePending ||
-				(f.meta != nil && i < len(f.meta.slots) && f.meta.slots[i].flags&unifiedSlotPending != 0) {
-				if pending == nil {
-					pending = make([]int, 0, min(maxSlots, 64))
-				}
-				pending = append(pending, i)
-			}
+			results[k] = f.evalSlotLockless(t.slotIdx, t.wireCode, t.wantWire, t.wantUnified, pageCache)
 		}
-	}()
-
-	if len(pending) < 4 {
-		return
+		return results
 	}
-	var pageCache *exitline.ClaimsReadCache
-	if ensurePageCache != nil {
-		pageCache = ensurePageCache()
-	}
-	if workers > len(pending) {
-		workers = len(pending)
+	if workers > len(tasks) {
+		workers = len(tasks)
 	}
 	var next atomic.Int64
 	var panickedFlag atomic.Bool
@@ -2827,16 +2827,147 @@ func (f *fusedRecallLazy) prefetchPageWindow(ctx context.Context, start, end int
 					return
 				}
 				k := int(next.Add(1) - 1)
-				if k >= len(pending) {
+				if k >= len(tasks) {
 					return
 				}
-				f.resolveSlot(pending[k], pageCache)
+				t := tasks[k]
+				results[k] = f.evalSlotLockless(t.slotIdx, t.wireCode, t.wantWire, t.wantUnified, pageCache)
 			}
 		}()
 	}
 	wg.Wait()
 	if panicked {
 		panic(panicVal)
+	}
+	return results
+}
+
+// prefetchPageWindow resolves pending recall slots within the current page's
+// bounded candidate window [start, end) (at most maxSlots non-promoted entries)
+// using up to min(4, GOMAXPROCS) lock-free workers, then commits the full batch
+// under a single f.mu acquisition so parallel page prefetches do not contend on
+// per-slot lock/unlock cycles.
+func (f *fusedRecallLazy) prefetchPageWindow(ctx context.Context, start, end int, promotedIDs map[string]bool, maxSlots int, ensurePageCache func() *exitline.ClaimsReadCache) {
+	if f == nil || maxSlots <= 1 || start >= end {
+		return
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
+	workers := min(4, runtime.GOMAXPROCS(0))
+	if workers <= 1 {
+		return
+	}
+
+	limitEnd := min(end, len(f.ws.baseRef))
+	var tasks []prefetchSlotTask
+	var dupFollowups []int
+	func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		var queued map[int]bool
+		hasDups := len(f.dupOf) > 0
+		enqueue := func(slotIdx int) {
+			if hasDups {
+				if queued == nil {
+					queued = make(map[int]bool, min(maxSlots, 64))
+				}
+				if queued[slotIdx] {
+					return
+				}
+			}
+			wireCode := f.ws.baseTriples[slotIdx]
+			wantWire := wireCode == wireTriplePending
+			wantUnified := f.meta != nil && slotIdx < len(f.meta.slots) && f.meta.slots[slotIdx].flags&unifiedSlotPending != 0
+			if !wantWire && !wantUnified {
+				return
+			}
+			if tasks == nil {
+				tasks = make([]prefetchSlotTask, 0, min(maxSlots, 64))
+			}
+			tasks = append(tasks, prefetchSlotTask{
+				slotIdx:     slotIdx,
+				wireCode:    wireCode,
+				wantWire:    wantWire,
+				wantUnified: wantUnified,
+			})
+			if hasDups {
+				queued[slotIdx] = true
+			}
+		}
+
+		scanned := 0
+		for i := start; i < limitEnd && scanned < maxSlots; i++ {
+			ci := f.ws.baseRef[i]
+			if len(promotedIDs) > 0 && promotedIDs[ci.id()] {
+				continue
+			}
+			scanned++
+			if hasDups {
+				if dupFirst, isDup := f.dupOf[i]; isDup && dupFirst >= 0 && dupFirst < len(f.ws.baseTriples) {
+					if f.ws.baseTriples[dupFirst] == wireTriplePending {
+						enqueue(dupFirst)
+						dupFollowups = append(dupFollowups, i)
+						continue
+					}
+					if f.ws.baseTriples[i] == wireTriplePending {
+						f.ws.baseTriples[i] = f.ws.baseTriples[dupFirst]
+					}
+				}
+			}
+			enqueue(i)
+		}
+	}()
+
+	if len(tasks) < 4 {
+		return
+	}
+	var pageCache *exitline.ClaimsReadCache
+	if ensurePageCache != nil {
+		pageCache = ensurePageCache()
+	}
+
+	results := f.evalSlotTasksLockless(ctx, tasks, workers, pageCache)
+
+	var followupTasks []prefetchSlotTask
+	func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for i := range results {
+			f.commitSlotBatchLocked(&results[i])
+		}
+		for _, slotIdx := range dupFollowups {
+			dupFirst := f.dupOf[slotIdx]
+			if dupFirst < 0 || dupFirst >= len(f.ws.baseTriples) || f.ws.baseTriples[dupFirst] == wireTriplePending {
+				continue
+			}
+			if f.ws.baseTriples[slotIdx] == wireTriplePending {
+				f.ws.baseTriples[slotIdx] = f.ws.baseTriples[dupFirst]
+			}
+			if f.meta != nil && slotIdx < len(f.meta.slots) && f.meta.slots[slotIdx].flags&unifiedSlotPending != 0 {
+				followupTasks = append(followupTasks, prefetchSlotTask{
+					slotIdx:     slotIdx,
+					wireCode:    f.ws.baseTriples[slotIdx],
+					wantWire:    false,
+					wantUnified: true,
+				})
+			}
+		}
+	}()
+
+	if len(followupTasks) > 0 && (ctx == nil || ctx.Err() == nil) {
+		fWorkers := workers
+		if len(followupTasks) < 4 {
+			fWorkers = 1
+		}
+		fResults := f.evalSlotTasksLockless(ctx, followupTasks, fWorkers, pageCache)
+		func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for i := range fResults {
+				f.commitSlotBatchLocked(&fResults[i])
+			}
+		}()
 	}
 }
 
@@ -2902,6 +3033,190 @@ func wireBaseMatchesSource(base WireReadingBase, src *exitline.ClaimsSource) boo
 	return true
 }
 
+type eagerBaseTask struct {
+	baseIdx     int
+	ci          compactItem
+	id          string
+	wantWire    bool
+	wantUnified bool
+	fused       bool
+}
+
+type eagerBaseEvalResult struct {
+	noSend      bool
+	attached    bool
+	foldRes     WireFoldResult
+	audit       WireApplicabilityAudit
+	hasUnified  bool
+	unifiedView resolvedUnifiedSlotView
+}
+
+type eagerDupPair struct {
+	dst int
+	src int
+}
+
+func evalEagerBaseTask(
+	st *store.State,
+	t eagerBaseTask,
+	wireOpts WireFoldOptions,
+	recallUOpts exitline.Options,
+	effSrc *exitline.ClaimsSource,
+	hasPairs bool,
+	enrichAppSubjects bool,
+	canReuseFoldBase bool,
+	personCold *wirePersonColdLookup,
+) eagerBaseEvalResult {
+	var out eagerBaseEvalResult
+	ci := t.ci
+	if t.fused {
+		live := []*entry.Entry{ci.e}
+		rr := memsrcReadingFromEntriesResolved(effSrc, ci.e.ID, live, wireOpts.Base.claimsContext(ci.e.ID))
+		var res WireFoldResult
+		if !rr.PerEntryCorrections {
+			res = foldResolvedReadingForWire(ci.e.ID, rr, live, wireOpts, &out.audit, true)
+		} else {
+			inspectedClaims := inspectEntriesClaimsHealth(live, &out.audit)
+			res = foldResolvedReadingForWire(ci.e.ID, rr, live, wireOpts, &out.audit, !inspectedClaims)
+		}
+		var rawFold *settle.WireApplicability
+		if res.NoSend {
+			out.noSend = true
+		} else if res.Where != nil || res.Who != nil || res.When != nil {
+			out.attached = true
+			out.foldRes = res
+			raw := res.Raw
+			rawFold = &raw
+		} else if wireOpts.Source != nil && wireOpts.Source.Active() {
+			wEff := memsrcClaimsSource(st, wireOpts.Source)
+			if evalWirePoolUnavailableFallbackToAudit(ci.e.ID, rr, wireOpts, wEff, &out.audit) {
+				out.noSend = true
+			}
+		}
+		if !out.noSend && !isFastPlainUnifiedRecall(ci.e, rr, rawFold, recallUOpts, hasPairs, enrichAppSubjects, canReuseFoldBase, wireOpts.HubReincluded) {
+			useWireFold := canReuseFoldBase && rawFold != nil && (recallUOpts.HubReincluded == wireOpts.HubReincluded || len(rr.Corrections) == 0)
+			it := entryToExitItemWithResolvedReading(ci.e, "", "", exitline.Identity{}, rr)
+			if hasPairs && effSrc != nil {
+				it.SideBySideNote = effSrc.SideBySideNoteFor(ci.e.ID, nil, recallUOpts.Lang)
+			}
+			uOpts := recallUOpts
+			if useWireFold {
+				folded := *rawFold
+				uOpts.FoldForWire = func(_ string, _ settle.ClaimsReading, _ []settle.ClaimsCorrection, _ string, _ bool) settle.WireApplicability {
+					return folded
+				}
+			}
+			out.hasUnified = true
+			out.unifiedView = formatUnifiedSlotView(ci.e, it, uOpts, enrichAppSubjects)
+		}
+		return out
+	}
+	if t.wantWire {
+		var backingIDs []string
+		if ci.cx != nil {
+			backingIDs = ci.cx.backingIDs
+		}
+		out.noSend, out.attached, out.foldRes = evalWirePoolItemCore(st, t.id, ci.e, backingIDs, wireOpts, personCold, &out.audit)
+	}
+	if t.wantUnified && !out.noSend {
+		it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, effSrc)
+		if hasPairs && effSrc != nil {
+			it.SideBySideNote = effSrc.SideBySideNoteFor(ci.e.ID, nil, recallUOpts.Lang)
+		}
+		out.hasUnified = true
+		out.unifiedView = formatUnifiedSlotView(ci.e, it, recallUOpts, enrichAppSubjects)
+	}
+	return out
+}
+
+func evalEagerBaseWireItemsWithOptions(
+	st *store.State,
+	tasks []eagerBaseTask,
+	wireOpts WireFoldOptions,
+	recallUOpts exitline.Options,
+	effSrc *exitline.ClaimsSource,
+	hasPairs bool,
+	enrichAppSubjects bool,
+	canReuseFoldBase bool,
+	ws *wirePoolState,
+	intern *wirePoolInterner,
+	metaBuilder *unifiedMetaBuilder,
+	personCold *wirePersonColdLookup,
+	allowConcurrent bool,
+) {
+	if len(tasks) == 0 {
+		return
+	}
+	workers := 1
+	if allowConcurrent && len(tasks) >= 2 {
+		workers = min(4, runtime.GOMAXPROCS(0))
+		if workers > len(tasks) {
+			workers = len(tasks)
+		}
+	}
+	results := make([]eagerBaseEvalResult, len(tasks))
+	if workers <= 1 {
+		for k, t := range tasks {
+			results[k] = evalEagerBaseTask(st, t, wireOpts, recallUOpts, effSrc, hasPairs, enrichAppSubjects, canReuseFoldBase, personCold)
+		}
+	} else {
+		var next atomic.Int64
+		var panickedFlag atomic.Bool
+		var panicMu sync.Mutex
+		var panicked bool
+		var panicVal any
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						panickedFlag.Store(true)
+						func() {
+							panicMu.Lock()
+							defer panicMu.Unlock()
+							if !panicked {
+								panicked = true
+								panicVal = r
+							}
+						}()
+					}
+					wg.Done()
+				}()
+				for {
+					if panickedFlag.Load() {
+						return
+					}
+					k := int(next.Add(1) - 1)
+					if k >= len(tasks) {
+						return
+					}
+					results[k] = evalEagerBaseTask(st, tasks[k], wireOpts, recallUOpts, effSrc, hasPairs, enrichAppSubjects, canReuseFoldBase, personCold)
+				}
+			}()
+		}
+		wg.Wait()
+		if panicked {
+			panic(panicVal)
+		}
+	}
+
+	for i, t := range tasks {
+		res := &results[i]
+		ws.audit.Merge(&res.audit)
+		if t.wantWire {
+			if res.noSend {
+				recordWirePoolNoSend(ws, t.baseIdx, t.id)
+			} else if res.attached {
+				recordWirePoolAttached(ws, t.baseIdx, t.id, res.foldRes, wireOpts.UnifiedLine, intern)
+			}
+		}
+		if res.hasUnified {
+			recordUnifiedSlotView(metaBuilder, t.baseIdx, res.unifiedView)
+		}
+	}
+}
+
 // buildWireAndUnifiedRecallState fuses buildWirePoolState and
 // buildUnifiedRecallMeta into a single streaming pass over standing and
 // baseItems[:baseEnd]. For each curated recall entry, ReadingFromEntriesResolved
@@ -2920,6 +3235,23 @@ func buildWireAndUnifiedRecallState(
 	recallUOpts exitline.Options,
 	effSrc *exitline.ClaimsSource,
 	enrichAppSubjects bool,
+) (*wirePoolState, *unifiedRecallMeta) {
+	allowConcurrent := wireOpts != nil && wireOpts.Reader == nil
+	return buildWireAndUnifiedRecallStateWithOptions(st, standing, baseItems, baseEnd, promotedIDs, wireOpts, buildUnified, recallUOpts, effSrc, enrichAppSubjects, allowConcurrent)
+}
+
+func buildWireAndUnifiedRecallStateWithOptions(
+	st *store.State,
+	standing []item,
+	baseItems []compactItem,
+	baseEnd int,
+	promotedIDs map[string]bool,
+	wireOpts *WireFoldOptions,
+	buildUnified bool,
+	recallUOpts exitline.Options,
+	effSrc *exitline.ClaimsSource,
+	enrichAppSubjects bool,
+	allowConcurrent bool,
 ) (*wirePoolState, *unifiedRecallMeta) {
 	if wireOpts == nil && !buildUnified {
 		return nil, nil
@@ -2950,9 +3282,13 @@ func buildWireAndUnifiedRecallState(
 	seen := make(map[string]int, len(standing)+baseEnd)
 	metaBuilder := newUnifiedMetaBuilder(baseItems[:baseEnd])
 	var dupOf map[int]int
+	var eagerWireIdx map[int]bool
+	var eagerDups []eagerDupPair
+	var eagerTasks []eagerBaseTask
+	var deferredUnifiedDups []eagerBaseTask
 	hasPending := false
 
-	evalStandingWireItems(st, standing, seen, *wireOpts, ws, intern, &personCold)
+	evalStandingWireItemsWithOptions(st, standing, seen, *wireOpts, ws, intern, &personCold, allowConcurrent)
 
 	for i := 0; i < baseEnd; i++ {
 		ci := baseItems[i]
@@ -2963,10 +3299,14 @@ func buildWireAndUnifiedRecallState(
 		firstIdx, alreadySeen := seen[id]
 		wantWire := id != "" && !alreadySeen
 		wantUnified := ci.cx == nil && ci.e != nil
+		dupOfEager := false
 		if wantWire {
 			seen[id] = i
 		} else if alreadySeen && firstIdx >= 0 && firstIdx < len(ws.baseTriples) && i < len(ws.baseTriples) {
-			if prevCode := ws.baseTriples[firstIdx]; prevCode == wireTriplePending {
+			if eagerWireIdx[firstIdx] {
+				dupOfEager = true
+				eagerDups = append(eagerDups, eagerDupPair{dst: i, src: firstIdx})
+			} else if prevCode := ws.baseTriples[firstIdx]; prevCode == wireTriplePending {
 				if dupOf == nil {
 					dupOf = make(map[int]int)
 				}
@@ -3000,7 +3340,7 @@ func buildWireAndUnifiedRecallState(
 				ws.basePopulated = true
 			}
 			if wantUnified {
-				wireKnownNoSend := !wantWire && (ws.baseTriples[i] == wireTripleNoSend ||
+				wireKnownNoSend := !wantWire && !dupOfEager && (ws.baseTriples[i] == wireTripleNoSend ||
 					(alreadySeen && firstIdx == -1 && len(ws.standingIdx) > 0 && ws.standingIdx[id] == wireTripleNoSend))
 				if !wireKnownNoSend {
 					metaBuilder.ensureSlots()
@@ -3011,41 +3351,64 @@ func buildWireAndUnifiedRecallState(
 			continue
 		}
 
-		if wantWire && wantUnified && canFuseBase && ci.e.Live() {
-			live := []*entry.Entry{ci.e}
-			rr := memsrcReadingFromEntriesResolved(effSrc, ci.e.ID, live, wireOpts.Base.claimsContext(ci.e.ID))
-			noSend, rawFold := evalWirePoolItemWithReading(st, ci.e.ID, i, live, rr, *wireOpts, ws, intern)
-			if noSend {
-				continue
+		if dupOfEager {
+			if wantUnified {
+				deferredUnifiedDups = append(deferredUnifiedDups, eagerBaseTask{
+					baseIdx:     i,
+					ci:          ci,
+					id:          id,
+					wantUnified: true,
+				})
 			}
-			if isFastPlainUnifiedRecall(ci.e, rr, rawFold, recallUOpts, hasPairs, enrichAppSubjects, canReuseFoldBase, wireOpts.HubReincluded) {
-				continue
-			}
-			useWireFold := canReuseFoldBase && rawFold != nil && (recallUOpts.HubReincluded == wireOpts.HubReincluded || len(rr.Corrections) == 0)
-			it := entryToExitItemWithResolvedReading(ci.e, "", "", exitline.Identity{}, rr)
-			uOpts := recallUOpts
-			if useWireFold {
-				folded := *rawFold
-				uOpts.FoldForWire = func(_ string, _ settle.ClaimsReading, _ []settle.ClaimsCorrection, _ string, _ bool) settle.WireApplicability {
-					return folded
-				}
-			}
-			recordUnifiedRecallEntry(metaBuilder, i, ci.e, it, uOpts, effSrc, hasPairs, enrichAppSubjects)
 			continue
 		}
 
-		if wantWire {
-			var backingIDs []string
-			if ci.cx != nil {
-				backingIDs = ci.cx.backingIDs
-			}
-			evalWirePoolItem(st, id, i, ci.e, backingIDs, *wireOpts, ws, intern, &personCold)
+		if !wantWire && wantUnified && ws.isNoSendAt(i, ci.e.ID) {
+			continue
 		}
-		if wantUnified && !ws.isNoSendAt(i, ci.e.ID) {
-			it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, effSrc)
-			recordUnifiedRecallEntry(metaBuilder, i, ci.e, it, recallUOpts, effSrc, hasPairs, enrichAppSubjects)
+		if !wantWire && !wantUnified {
+			continue
+		}
+		if wantWire {
+			if eagerWireIdx == nil {
+				eagerWireIdx = make(map[int]bool, 16)
+			}
+			eagerWireIdx[i] = true
+		}
+		eagerTasks = append(eagerTasks, eagerBaseTask{
+			baseIdx:     i,
+			ci:          ci,
+			id:          id,
+			wantWire:    wantWire,
+			wantUnified: wantUnified,
+			fused:       wantWire && wantUnified && canFuseBase && ci.e.Live(),
+		})
+	}
+
+	if len(eagerTasks) > 0 {
+		evalEagerBaseWireItemsWithOptions(
+			st, eagerTasks, *wireOpts, recallUOpts, effSrc,
+			hasPairs, enrichAppSubjects, canReuseFoldBase,
+			ws, intern, metaBuilder, &personCold, allowConcurrent,
+		)
+	}
+	for _, d := range eagerDups {
+		if code := ws.baseTriples[d.src]; code != wireTripleNone {
+			ws.baseTriples[d.dst] = code
+			ws.basePopulated = true
+			if code == wireTripleNoSend && metaBuilder.meta != nil && d.dst < len(metaBuilder.meta.slots) &&
+				metaBuilder.meta.slots[d.dst].flags&unifiedSlotPending != 0 {
+				metaBuilder.meta.slots[d.dst] = unifiedRecallSlot{}
+			}
 		}
 	}
+	for _, t := range deferredUnifiedDups {
+		if !ws.isNoSendAt(t.baseIdx, t.ci.e.ID) {
+			it := entryToExitItemWithResolvedSource(t.ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, effSrc)
+			recordUnifiedRecallEntry(metaBuilder, t.baseIdx, t.ci.e, it, recallUOpts, effSrc, hasPairs, enrichAppSubjects)
+		}
+	}
+
 	if hasPending {
 		detachedEffSrc := detachScopedCachesForBackground(st, effSrc)
 		detachedWireOpts := *wireOpts

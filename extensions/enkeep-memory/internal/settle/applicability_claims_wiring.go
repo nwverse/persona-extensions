@@ -1372,7 +1372,13 @@ func newContractMemberBuilder(
 			pathVisited = append(pathVisited, id)
 			defer func() { pathVisited = pathVisited[:len(pathVisited)-1] }()
 		}
-		m := ClaimsMember{ID: id, Corrections: cachedCorrectionsForContainer(e.ID)}
+		var contCorr []ClaimsCorrection
+		if multiTop || depth > 1 {
+			contCorr = cachedCorrectionsForContainer(e.ID)
+		} else if corrections != nil {
+			contCorr = corrections(e.ID)
+		}
+		m := ClaimsMember{ID: id, Corrections: contCorr}
 		cycleHit := false
 		needDesc := multiTop || depth > 1
 		var desc map[string]bool
@@ -1383,20 +1389,44 @@ func newContractMemberBuilder(
 		hostResident := useColdSummary && hotLookup != nil && id != "" && hotLookup(id) == e
 		if depth < claimsMemberMaxDepth && len(e.Members) > 0 && (cachedLookup != nil || hotLookup != nil || useColdSummary) {
 			m.Members = make([]ClaimsMember, 0, len(e.Members))
-			var coldByRef map[string]*entry.ColdClaimMember
-			if useColdSummary && len(e.MemberSummary.ColdClaims) > 8 {
-				coldByRef = make(map[string]*entry.ColdClaimMember, len(e.MemberSummary.ColdClaims))
-				for i := range e.MemberSummary.ColdClaims {
-					if ref := e.MemberSummary.ColdClaims[i].MemberRefID(); ref != "" {
-						coldByRef[ref] = &e.MemberSummary.ColdClaims[i]
-					}
-				}
+			var coldClaims []entry.ColdClaimMember
+			if useColdSummary {
+				coldClaims = e.MemberSummary.ColdClaims
 			}
+			coldCursor := 0
+			var coldByRef map[string]*entry.ColdClaimMember
 			findCold := func(ref string) *entry.ColdClaimMember {
+				if len(coldClaims) == 0 {
+					return nil
+				}
 				if coldByRef != nil {
 					return coldByRef[ref]
 				}
-				return e.MemberSummary.ColdClaimByRef(ref)
+				// ColdClaims is emitted in root.Members subsequence order, so a
+				// tiny forward lookahead avoids allocating a per-container lookup
+				// map on the hot path while staying exact for any out-of-order slice.
+				if coldCursor < len(coldClaims) {
+					if coldClaims[coldCursor].MemberRefID() == ref {
+						cm := &coldClaims[coldCursor]
+						coldCursor++
+						return cm
+					}
+					if coldCursor+1 < len(coldClaims) && coldClaims[coldCursor+1].MemberRefID() == ref {
+						cm := &coldClaims[coldCursor+1]
+						coldCursor += 2
+						return cm
+					}
+				}
+				if len(coldClaims) <= 8 {
+					return e.MemberSummary.ColdClaimByRef(ref)
+				}
+				coldByRef = make(map[string]*entry.ColdClaimMember, len(coldClaims))
+				for i := range coldClaims {
+					if r := coldClaims[i].MemberRefID(); r != "" {
+						coldByRef[r] = &coldClaims[i]
+					}
+				}
+				return coldByRef[ref]
 			}
 			addChild := func(child ClaimsMember, ok, subCycle bool, subDesc map[string]bool) {
 				if subCycle {
@@ -1421,39 +1451,38 @@ func newContractMemberBuilder(
 					}
 				}
 			}
-			var seenSiblingMap map[string]bool
-			var seenSiblingSmall [8]string
+			var seenSiblingMap map[string]struct{}
+			var seenSiblingSmall [16]string
 			seenSiblingSmallN := 0
 			if len(e.Members) > len(seenSiblingSmall) {
-				seenSiblingMap = make(map[string]bool, len(e.Members)+1)
+				seenSiblingMap = make(map[string]struct{}, len(e.Members)+1)
 				if id != "" {
-					seenSiblingMap[id] = true
+					seenSiblingMap[id] = struct{}{}
 				}
-			}
-			isSeenSibling := func(sid string) bool {
-				if sid == id {
-					return true
-				}
-				if seenSiblingMap != nil {
-					if seenSiblingMap[sid] {
-						return true
-					}
-					seenSiblingMap[sid] = true
-					return false
-				}
-				for i := 0; i < seenSiblingSmallN; i++ {
-					if seenSiblingSmall[i] == sid {
-						return true
-					}
-				}
-				seenSiblingSmall[seenSiblingSmallN] = sid
-				seenSiblingSmallN++
-				return false
 			}
 			for _, sid := range e.Members {
 				sid = strings.TrimSpace(sid)
-				if sid == "" || isSeenSibling(sid) {
+				if sid == "" || sid == id {
 					continue
+				}
+				if seenSiblingMap != nil {
+					if _, dup := seenSiblingMap[sid]; dup {
+						continue
+					}
+					seenSiblingMap[sid] = struct{}{}
+				} else {
+					dup := false
+					for i := 0; i < seenSiblingSmallN; i++ {
+						if seenSiblingSmall[i] == sid {
+							dup = true
+							break
+						}
+					}
+					if dup {
+						continue
+					}
+					seenSiblingSmall[seenSiblingSmallN] = sid
+					seenSiblingSmallN++
 				}
 				if useColdSummary {
 					if hotLookup != nil {

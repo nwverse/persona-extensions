@@ -213,10 +213,72 @@ func NewClaims() *Claims {
 	return &Claims{V: ClaimsVersion, G: []ClaimGroup{}}
 }
 
+// asciiLowerFast returns strings.ToLower(s) without allocating when s is
+// already lowercase ASCII. Non-ASCII inputs fall back to strings.ToLower.
+func asciiLowerFast(s string) string {
+	hasUpper := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return strings.ToLower(s)
+		}
+		if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+		}
+	}
+	if !hasUpper {
+		return s
+	}
+	var stack [64]byte
+	var buf []byte
+	if len(s) <= len(stack) {
+		buf = stack[:len(s)]
+	} else {
+		buf = make([]byte, len(s))
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		buf[i] = c
+	}
+	return string(buf)
+}
+
 // ClaimName is the key form of a scope name: NFC, then trimmed, lower-cased
 // and inner white space collapsed (the same steps as settle.normCoord, which
 // the applicability readings use for coordinates).
 func ClaimName(s string) string {
+	if s == "" {
+		return ""
+	}
+	prevSpace := true
+	allClean := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 || (c >= 'A' && c <= 'Z') {
+			allClean = false
+			break
+		}
+		switch c {
+		case ' ':
+			if prevSpace {
+				allClean = false
+			}
+			prevSpace = true
+		case '\t', '\n', '\v', '\f', '\r':
+			allClean = false
+		default:
+			prevSpace = false
+		}
+		if !allClean {
+			break
+		}
+	}
+	if allClean && !prevSpace {
+		return s
+	}
 	s = xnorm.NFC.String(s)
 	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ")
 }
@@ -238,15 +300,26 @@ func ClaimCond(sit, exc string) string {
 // of the prefix (SystemOfSource and the birth channel test) ignores case, so
 // "Chats/x" and "chats/x" share one coordinate.
 func ClaimRefKind(ref string) string {
-	ref = strings.ToLower(strings.TrimSpace(ref))
+	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return ""
 	}
-	parts := strings.SplitN(ref, "/", 3)
-	if parts[0] == "seed" && len(parts) >= 2 {
-		return parts[0] + "/" + parts[1]
+	slash := strings.IndexByte(ref, '/')
+	var prefix string
+	if slash < 0 {
+		prefix = ref
+	} else {
+		prefix = ref[:slash]
 	}
-	return parts[0]
+	if len(prefix) == 4 && strings.EqualFold(prefix, "seed") && slash >= 0 {
+		rest := ref[slash+1:]
+		if slash2 := strings.IndexByte(rest, '/'); slash2 >= 0 {
+			prefix = ref[:slash+1+slash2]
+		} else {
+			prefix = ref
+		}
+	}
+	return asciiLowerFast(prefix)
 }
 
 // ClaimsSeenDigest digests the evidence rows of an entry: "e1-" plus the first
@@ -432,7 +505,7 @@ func claimScopeKindKnown(k string) bool {
 // guessed or dropped from ss, t.f, t.u or c.
 func NormalizeClaimKey(k ClaimKey, day string) (ClaimKey, []string, error) {
 	out := ClaimKey{
-		Ss: strings.ToLower(strings.TrimSpace(k.Ss)),
+		Ss: asciiLowerFast(strings.TrimSpace(k.Ss)),
 		D:  k.D,
 		C:  strings.TrimSpace(k.C),
 	}
@@ -442,7 +515,7 @@ func NormalizeClaimKey(k ClaimKey, day string) (ClaimKey, []string, error) {
 	if !claimCondShape(out.C) {
 		return ClaimKey{}, nil, fmt.Errorf("%w: c %q", ErrClaimKeyDomain, k.C)
 	}
-	switch b := strings.ToLower(strings.TrimSpace(k.B)); b {
+	switch b := asciiLowerFast(strings.TrimSpace(k.B)); b {
 	case ClaimBornAboutMe, ClaimBornOnboarding, ClaimBornSeedConfirmed, ClaimBornSeedOther:
 		out.B = b
 	}
@@ -451,17 +524,36 @@ func NormalizeClaimKey(k ClaimKey, day string) (ClaimKey, []string, error) {
 		out.R = r
 	}
 
-	type named struct {
-		s    ClaimScope
-		orig string
-	}
-	var scopes []named
-	if len(k.Sc) > 0 {
-		scopes = make([]named, 0, len(k.Sc))
-		var seen map[ClaimScope]bool
-		if len(k.Sc) > 1 {
-			seen = make(map[ClaimScope]bool, len(k.Sc))
+	var names []string
+	if len(k.Sc) == 1 {
+		sc := k.Sc[0]
+		kind := ClaimName(sc.K)
+		if claimScopeKindKnown(kind) {
+			s := ClaimScope{K: kind}
+			orig := ""
+			valid := true
+			if kind != ScopeGlobal {
+				s.N = ClaimName(sc.N)
+				if s.N == "" {
+					valid = false
+				} else {
+					orig = strings.TrimSpace(sc.N)
+				}
+			}
+			if valid {
+				out.Sc = []ClaimScope{s}
+				if orig != s.N {
+					names = []string{orig}
+				}
+			}
 		}
+	} else if len(k.Sc) > 1 {
+		type named struct {
+			s    ClaimScope
+			orig string
+		}
+		scopes := make([]named, 0, len(k.Sc))
+		seen := make(map[ClaimScope]bool, len(k.Sc))
 		for _, sc := range k.Sc {
 			kind := ClaimName(sc.K)
 			if !claimScopeKindKnown(kind) {
@@ -476,12 +568,10 @@ func NormalizeClaimKey(k ClaimKey, day string) (ClaimKey, []string, error) {
 				}
 				orig = strings.TrimSpace(sc.N)
 			}
-			if seen != nil {
-				if seen[s] {
-					continue
-				}
-				seen[s] = true
+			if seen[s] {
+				continue
 			}
+			seen[s] = true
 			scopes = append(scopes, named{s, orig})
 		}
 		if len(scopes) > 1 {
@@ -492,21 +582,20 @@ func NormalizeClaimKey(k ClaimKey, day string) (ClaimKey, []string, error) {
 				return scopes[i].s.N < scopes[j].s.N
 			})
 		}
-	}
-	var names []string
-	differs := false
-	if len(scopes) > 0 {
-		out.Sc = make([]ClaimScope, 0, len(scopes))
-		for _, n := range scopes {
-			out.Sc = append(out.Sc, n.s)
-			if n.orig != n.s.N {
-				differs = true
+		if len(scopes) > 0 {
+			differs := false
+			out.Sc = make([]ClaimScope, 0, len(scopes))
+			for _, n := range scopes {
+				out.Sc = append(out.Sc, n.s)
+				if n.orig != n.s.N {
+					differs = true
+				}
 			}
-		}
-		if differs {
-			names = make([]string, len(scopes))
-			for i, n := range scopes {
-				names[i] = n.orig
+			if differs {
+				names = make([]string, len(scopes))
+				for i, n := range scopes {
+					names[i] = n.orig
+				}
 			}
 		}
 	}
@@ -719,6 +808,75 @@ func cleanClaimCoord(c ClaimCoord) ClaimCoord {
 // claimCoordSortKey orders a group's coordinates.
 func claimCoordSortKey(c ClaimCoord) string {
 	return strings.Join([]string{c.S, c.RK, c.T, c.Sp, c.Ws, c.Cls, c.Au, c.Ro, c.Era}, "\x1f")
+}
+
+// compareClaimCoord compares a and b in the exact bytewise lexicographic order
+// of claimCoordSortKey(a) vs claimCoordSortKey(b) without allocating.
+func compareClaimCoord(a, b ClaimCoord) int {
+	as := [9]string{a.S, a.RK, a.T, a.Sp, a.Ws, a.Cls, a.Au, a.Ro, a.Era}
+	bs := [9]string{b.S, b.RK, b.T, b.Sp, b.Ws, b.Cls, b.Au, b.Ro, b.Era}
+	ai, ao := 0, 0
+	bi, bo := 0, 0
+	for {
+		aEnd := ai == 8 && ao == len(as[8])
+		bEnd := bi == 8 && bo == len(bs[8])
+		if aEnd || bEnd {
+			if aEnd && bEnd {
+				return 0
+			}
+			if aEnd {
+				return -1
+			}
+			return 1
+		}
+		if ao < len(as[ai]) && bo < len(bs[bi]) {
+			sa := as[ai][ao:]
+			sb := bs[bi][bo:]
+			if ai == bi && ao == bo && sa == sb {
+				ao = len(as[ai])
+				bo = len(bs[bi])
+				continue
+			}
+			n := len(sa)
+			if len(sb) < n {
+				n = len(sb)
+			}
+			for k := 0; k < n; k++ {
+				if sa[k] != sb[k] {
+					if sa[k] < sb[k] {
+						return -1
+					}
+					return 1
+				}
+			}
+			ao += n
+			bo += n
+			continue
+		}
+		var ca, cb byte
+		if ao < len(as[ai]) {
+			ca = as[ai][ao]
+			ao++
+		} else {
+			ca = '\x1f'
+			ai++
+			ao = 0
+		}
+		if bo < len(bs[bi]) {
+			cb = bs[bi][bo]
+			bo++
+		} else {
+			cb = '\x1f'
+			bi++
+			bo = 0
+		}
+		if ca != cb {
+			if ca < cb {
+				return -1
+			}
+			return 1
+		}
+	}
 }
 
 // --- Day sets ---
@@ -1259,6 +1417,60 @@ func (g *ClaimGroup) CoordDays(i int) (string, string) {
 	return minStr, maxStr
 }
 
+// FillCoordLastDays fills dst[i] with the last day seen at coordinate i (the
+// second return value of CoordDays(i)) for all 0 <= i < len(dst) in a single
+// pass over g.U, avoiding O(|P| * |U|) rescans on multi-coordinate groups.
+func (g *ClaimGroup) FillCoordLastDays(dst []string) {
+	n := len(dst)
+	if n == 0 {
+		return
+	}
+	if n == 1 {
+		_, dst[0] = g.CoordDays(0)
+		return
+	}
+	var hasStack [8]bool
+	var maxDStack [8]int
+	var has []bool
+	var maxD []int
+	if n <= len(hasStack) {
+		has = hasStack[:n]
+		maxD = maxDStack[:n]
+	} else {
+		has = make([]bool, n)
+		maxD = make([]int, n)
+	}
+	for i := range dst {
+		dst[i] = ""
+	}
+	for _, u := range g.U {
+		for _, x := range u.X {
+			if x.I < 0 || x.I >= n {
+				continue
+			}
+			lo, hi, ok := claimDaysBounds(x.D)
+			if !ok {
+				continue
+			}
+			idx := x.I
+			if !has[idx] || hi > maxD[idx] {
+				has[idx] = true
+				maxD[idx] = hi
+				if lo == hi && len(x.D) >= 10 {
+					dst[idx] = x.D[:10]
+				} else {
+					dst[idx] = ""
+				}
+			}
+		}
+	}
+	for i := 0; i < n; i++ {
+		if has[i] && dst[i] == "" {
+			dst[i] = claimDayOf(maxD[i])
+		}
+	}
+}
+
 // ChangeDay is the earliest day a sighting of the group carried the change
 // mark ("" when none did).
 func (g *ClaimGroup) ChangeDay() string {
@@ -1322,9 +1534,8 @@ func cloneNames(sn []string) []string {
 // ensureCoord returns the index of coordinate c, inserting it in sort order
 // and renumbering the units' indexes when it is new.
 func (g *ClaimGroup) ensureCoord(c ClaimCoord) int {
-	key := claimCoordSortKey(c)
-	i := sort.Search(len(g.P), func(i int) bool { return claimCoordSortKey(g.P[i]) >= key })
-	if i < len(g.P) && claimCoordSortKey(g.P[i]) == key {
+	i := sort.Search(len(g.P), func(i int) bool { return compareClaimCoord(g.P[i], c) >= 0 })
+	if i < len(g.P) && compareClaimCoord(g.P[i], c) == 0 {
 		return i
 	}
 	g.P = append(g.P, ClaimCoord{})
@@ -1346,9 +1557,48 @@ func (g *ClaimGroup) ensureUnit(ref string) int {
 	if i == len(g.U) || g.U[i].R != ref {
 		g.U = append(g.U, ClaimUnit{})
 		copy(g.U[i+1:], g.U[i:])
-		g.U[i] = ClaimUnit{R: ref, X: []ClaimUnitCoord{}}
+		g.U[i] = ClaimUnit{R: ref, X: make([]ClaimUnitCoord, 0, 1)}
 	}
 	return i
+}
+
+// addUnitDayFast adds a single calendar day (pre-validated dayStr == claimDayOf(day))
+// to unit ui at coordinate ci without allocating a claimDays slice on the common
+// empty or duplicate-day paths.
+func (g *ClaimGroup) addUnitDayFast(ui, ci int, day int, dayStr string) {
+	u := &g.U[ui]
+	xi := sort.Search(len(u.X), func(i int) bool { return u.X[i].I >= ci })
+	if xi == len(u.X) || u.X[xi].I != ci {
+		u.X = append(u.X, ClaimUnitCoord{})
+		copy(u.X[xi+1:], u.X[xi:])
+		u.X[xi] = ClaimUnitCoord{I: ci, D: dayStr + ":0"}
+		return
+	}
+	cur := u.X[xi].D
+	if cur == "" {
+		u.X[xi].D = dayStr + ":0"
+		return
+	}
+	if len(cur) == 12 && cur[10] == ':' && cur[11] == '0' && cur[:10] == dayStr {
+		return
+	}
+	u.X[xi].D = mustClaimDays(cur).add(day).encode()
+}
+
+// addSightingOne inserts one sighting of unit ref on day at a single already-cleaned
+// coordinate row, avoiding the temporary []ClaimCoord{row} and claimDays allocations.
+func (g *ClaimGroup) addSightingOne(ref string, day int, dayStr string, chg bool, row ClaimCoord) {
+	ui := g.ensureUnit(ref)
+	ci := g.ensureCoord(row)
+	g.addUnitDayFast(ui, ci, day, dayStr)
+	if chg {
+		cur := g.U[ui].C
+		if cur == "" {
+			g.U[ui].C = dayStr + ":0"
+		} else if !(len(cur) == 12 && cur[10] == ':' && cur[11] == '0' && cur[:10] == dayStr) {
+			g.U[ui].C = mustClaimDays(cur).add(day).encode()
+		}
+	}
 }
 
 // addUnitDays adds days to unit ui at coordinate ci.
@@ -1791,8 +2041,11 @@ func LegacyClaims(e *Entry, born string) (*Claims, error) {
 		return nil, errors.New("claims: nil entry")
 	}
 	raw := ClaimKey{Ss: ClaimLegacy}
-	for _, s := range e.Scopes {
-		raw.Sc = append(raw.Sc, ClaimScope{K: s.Kind, N: s.Name})
+	if len(e.Scopes) > 0 {
+		raw.Sc = make([]ClaimScope, len(e.Scopes))
+		for i, s := range e.Scopes {
+			raw.Sc[i] = ClaimScope{K: s.Kind, N: s.Name}
+		}
 	}
 	if e.Leverage != nil {
 		raw.R = e.Leverage.Reach
@@ -1810,8 +2063,8 @@ func LegacyClaims(e *Entry, born string) (*Claims, error) {
 	raw.C = ClaimCond(e.Situation, e.Exception)
 
 	firstDay := ""
-	for _, ev := range e.Evidence {
-		firstDay = minDay(firstDay, claimDay(ev.Day))
+	for i := range e.Evidence {
+		firstDay = minDay(firstDay, claimDay(e.Evidence[i].Day))
 	}
 	k, names, err := NormalizeClaimKey(raw, firstDay)
 	if err != nil {
@@ -1820,43 +2073,128 @@ func LegacyClaims(e *Entry, born string) (*Claims, error) {
 		return nil, err
 	}
 
-	g := ClaimGroup{SN: cloneNames(names), Sit: e.Situation, Exc: e.Exception, P: []ClaimCoord{}, U: []ClaimUnit{}}
-	liveDays := map[string]bool{}
 	allBorn := ClaimBornRowsOnly(born, e.Evidence)
+	var g ClaimGroup
+	g.SN = names
+	g.Sit = e.Situation
+	g.Exc = e.Exception
+
 	skipped := false
-	for _, ev := range e.Evidence {
+	liveCount := 0
+	if len(e.Evidence) == 0 {
+		g.P = []ClaimCoord{}
+		g.U = []ClaimUnit{}
+	} else if len(e.Evidence) == 1 {
+		ev := e.Evidence[0]
 		ref := strings.TrimSpace(ev.Ref)
 		day := claimDay(ev.Day)
-		dn, okDay := claimDayNum(day)
+		_, okDay := claimDayNum(day)
 		if ref == "" || !okDay {
-			// A row without a unit or a calendar day cannot be held by a
-			// unit. Whatever its era, the group cannot prove it saw every
-			// sighting, so it keeps no channel.
 			skipped = true
-			continue
+			g.P = []ClaimCoord{}
+			g.U = []ClaimUnit{}
+		} else {
+			if strings.TrimSpace(ev.Era) != EraHistory {
+				liveCount = 1
+			}
+			row := cleanClaimCoord(ClaimCoord{
+				S: ev.Source, Sp: ev.Space, Ws: ev.Workspace,
+				Cls: string(ev.SessionClass), Au: string(ev.Authority), Ro: ev.Role, Era: ev.Era,
+			})
+			row.RK = ClaimRefKind(ref)
+			if (row.Sp == "" && row.Ws == "") || k.R == ReachOneOff {
+				row.T = ref
+			}
+			encDay := day + ":0"
+			var encChg string
+			if ev.Chg {
+				encChg = encDay
+			}
+			g.P = []ClaimCoord{row}
+			g.U = []ClaimUnit{{R: ref, X: []ClaimUnitCoord{{I: 0, D: encDay}}, C: encChg}}
 		}
-		if strings.TrimSpace(ev.Era) != EraHistory {
-			liveDays[ref+"\x1f"+day] = true
+	} else {
+		initCap := len(e.Evidence)
+		if initCap > 8 {
+			initCap = 8
 		}
-		row := cleanClaimCoord(ClaimCoord{
-			S: ev.Source, Sp: ev.Space, Ws: ev.Workspace,
-			Cls: string(ev.SessionClass), Au: string(ev.Authority), Ro: ev.Role, Era: ev.Era,
-		})
-		row.RK = ClaimRefKind(ref)
-		if (row.Sp == "" && row.Ws == "") || k.R == ReachOneOff {
-			row.T = ref
+		g.P = make([]ClaimCoord, 0, initCap)
+		g.U = make([]ClaimUnit, 0, initCap)
+		type refDayKey struct {
+			ref string
+			day string
 		}
-		g.addSighting(ref, dn, ev.Chg, []ClaimCoord{row})
+		needLiveCount := e.Count > 0
+		var liveSmall [4]refDayKey
+		liveSmallN := 0
+		var liveDays map[refDayKey]struct{}
+		for i := range e.Evidence {
+			ev := e.Evidence[i]
+			ref := strings.TrimSpace(ev.Ref)
+			day := claimDay(ev.Day)
+			dn, okDay := claimDayNum(day)
+			if ref == "" || !okDay {
+				// A row without a unit or a calendar day cannot be held by a
+				// unit. Whatever its era, the group cannot prove it saw every
+				// sighting, so it keeps no channel.
+				skipped = true
+				continue
+			}
+			if needLiveCount && strings.TrimSpace(ev.Era) != EraHistory {
+				rk := refDayKey{ref: ref, day: day}
+				if liveDays != nil {
+					liveDays[rk] = struct{}{}
+				} else {
+					dup := false
+					for j := 0; j < liveSmallN; j++ {
+						if liveSmall[j] == rk {
+							dup = true
+							break
+						}
+					}
+					if !dup {
+						if liveSmallN < len(liveSmall) {
+							liveSmall[liveSmallN] = rk
+							liveSmallN++
+						} else {
+							liveDays = make(map[refDayKey]struct{}, len(e.Evidence))
+							for j := 0; j < liveSmallN; j++ {
+								liveDays[liveSmall[j]] = struct{}{}
+							}
+							liveDays[rk] = struct{}{}
+						}
+					}
+				}
+			}
+			row := cleanClaimCoord(ClaimCoord{
+				S: ev.Source, Sp: ev.Space, Ws: ev.Workspace,
+				Cls: string(ev.SessionClass), Au: string(ev.Authority), Ro: ev.Role, Era: ev.Era,
+			})
+			row.RK = ClaimRefKind(ref)
+			if (row.Sp == "" && row.Ws == "") || k.R == ReachOneOff {
+				row.T = ref
+			}
+			g.addSightingOne(ref, dn, day, ev.Chg, row)
+		}
+		if liveDays != nil {
+			liveCount = len(liveDays)
+		} else {
+			liveCount = liveSmallN
+		}
 	}
 	// Count holds the live (non-history) sightings only (curate's
 	// HistoryFreeOccurrences), so only live unit-days answer for it: a history
 	// row never hides a truncated live sighting.
-	if sum := len(liveDays); e.Count > sum {
-		g.Tr = e.Count - sum
+	if e.Count > liveCount {
+		g.Tr = e.Count - liveCount
 	}
 	if allBorn && g.Tr == 0 && !skipped {
-		k.B = born
-		k, _, _ = NormalizeClaimKey(k, firstDay)
+		switch b := asciiLowerFast(strings.TrimSpace(born)); b {
+		case ClaimBornAboutMe, ClaimBornOnboarding, ClaimBornSeedConfirmed, ClaimBornSeedOther:
+			k.B = b
+		default:
+			k.B = ""
+		}
 	} else {
 		k.B = ""
 	}
