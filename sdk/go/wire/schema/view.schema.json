@@ -31,9 +31,9 @@
     },
     "ButtonRole": {"type": "string", "enum": ["normal", "destructive"]},
     "Placement": {
-      "description": "A slot in the apps an extension draws at (docs \"UI slots\"). extension_page is plugin_page's new name (UI version 3): the hub takes both and answers the new API with extension_page, the old one with plugin_page.",
+      "description": "A slot in the apps an extension draws at (docs \"UI slots\"). extension_page is plugin_page's new name (UI version 3): the hub takes both and answers the new API with extension_page, the old one with plugin_page. side_panel is a page the Web opens in the right-hand panel beside any page; clients that do not know it ignore it.",
       "type": "string",
-      "enum": ["plugin_page", "launcher_section", "nav_page", "overview_card", "machine_section", "inbox_item", "extension_page", "widget", "capsule_card"]
+      "enum": ["plugin_page", "launcher_section", "nav_page", "overview_card", "machine_section", "inbox_item", "extension_page", "widget", "capsule_card", "side_panel"]
     },
     "Size": {
       "description": "How much room a view has: compact (a card), full (a page, a section), or for a widget the family it is drawn for (WidgetFamily).",
@@ -1318,6 +1318,7 @@
           "description": "Open a page on top of this one instead of calling ui.action (an app of UI version 3; an older one calls ui.action with id)."},
         "set": {"$ref": "#/$defs/SetActionTarget", "x-since": 14,
           "description": "Local DataModel mutation map (UI version 14). Mutually exclusive with reply/open/push/pop; cannot combine with confirm or submit; never consumes persistent reply."},
+        "upload": {"type": "boolean", "description": "Ask the user for files first: the app offers the files the page's ui contribution declares in upload (manifest), uploads them to the hub, and sends this action with them; the extension gets them as files. An app that does not know it sends the action without files."},
         "copy": {"$ref": "#/$defs/CopyAction", "x-since": 18,
           "description": "Local clipboard action only. The id identifies the action, never an RPC. Do not combine with other actions, confirm, submit or values."},
         "values": {"type": "object", "maxProperties": 8, "additionalProperties": {"$ref": "#/$defs/BindableString"}, "x-since": 4, "x-legacy-type": "map:string",

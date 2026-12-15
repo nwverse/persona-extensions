@@ -430,6 +430,21 @@
         "unlisted": {"type": "array", "items": {"type": "string"}},
         "confirm_always": {"type": "array", "items": {"type": "string"}},
         "write_policies": {"type": "array", "maxItems": 64, "description": "Promises about some write actions (docs/extensions/connectors.md \"Write policies\"): each exact action at most once. reversible: what it does can be undone, so one approval card may cover a batch of the same action on the same resource in one conversation for a short while; resource_arg: the top-level string argument naming that resource; ledger \"rulebook\": its only effect is the managed rulebook named by resource_arg, written through assistant.entries.write / withdraw, which the hub authorizes itself, so it runs without a card for a conversation among the rulebook's writers. A connector_gate rule, confirm_always and the hub's own checks still win, and an action whose name sends, pays, deletes or touches credentials is refused.", "items": {"$ref": "manifest.schema.json#/$defs/ConnectorWritePolicy"}},
+        "visible_writes": {"type": "array", "maxItems": 64, "description": "Visible-write audience, format and field metadata for exact write actions of this connector (each exact action at most once).", "items": {"$ref": "manifest.schema.json#/$defs/ConnectorVisibleWrite"}},
+        "handle_prefixes": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "description": "Connector-specific opaque internal handle prefixes containing at least one delimiter (_, -, or :) observed by Persona's visible-write boundary.",
+          "items": {"type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[A-Za-z][A-Za-z0-9]*[_:-][A-Za-z0-9_:-]*$"}
+        },
+        "autolinks": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "description": "Destination-platform autolink prefixes exempted from bare-reference observations.",
+          "items": {"type": "string", "minLength": 1, "maxLength": 16, "pattern": "^[!-~]{1,16}$"}
+        },
         "poll_seconds": {"type": "integer", "minimum": 0},
         "kinds": {"type": "array", "items": {"type": "string"}},
         "archive_sources": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
