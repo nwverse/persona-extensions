@@ -2510,5 +2510,27 @@
         "音声"
       ]
     }
+  },
+  "bookshelf": {
+    "en": {
+      "name": "Bookshelf",
+      "description": "Read the local e-books (EPUB, TXT) on the hub's machine: a Bookshelf page lists them, shows chapters and pages through the text, and remembers where you left off. On the web, keep the book open in the side panel while you work, and import EPUB and TXT files from your computer. An overview card shows the book you are reading. Existing books are never changed or deleted, and it needs no network.",
+      "tags": [
+        "Reading",
+        "E-books",
+        "EPUB",
+        "TXT"
+      ]
+    },
+    "ja": {
+      "name": "本棚",
+      "description": "hub のマシンにあるローカルの電子書籍（EPUB、TXT）を読めます。本棚ページで一覧を表示し、章ごとの目次とページ送りで読み、読んだ位置を自動で記憶します。Web 版では読んでいる本をサイドパネルに開いたまま作業でき、パソコンから EPUB や TXT を取り込めます。概要カードに読んでいる本を表示します。既存の本を変更・削除せず、ネットワークも使いません。",
+      "tags": [
+        "読書",
+        "電子書籍",
+        "EPUB",
+        "TXT"
+      ]
+    }
   }
 }
