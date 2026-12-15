@@ -1633,9 +1633,10 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 				sens = ensureFinancePayloadCategory(it, sens)
 			}
 			allowFinanceMail := class == store.Fact && slices.Contains(sens, entry.CatFinance) && isFinanceTriagedMail(c.St.S, u, d)
+			allDayGate := isAllDayRecordingForExternalWorkGate(u)
 			if rej == "" {
 				gateCtx := itemGateContext{
-					allDayRecording: isAllDayRecordingForExternalWorkGate(u),
+					allDayRecording: allDayGate,
 					sensitive:       sens,
 				}
 				if class == store.Fact && schema.DailyAtLeast(done.Prompt, 8) && slices.Contains(schema.WorldKinds, it.Kind) &&
@@ -1653,8 +1654,17 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 			if rej == "" && class == store.Fact && current {
 				rej = factCheck(it) // a fact that changes nothing the assistant does is not kept
 			}
+			preSupplyEv := ev
 			if rej == "" {
 				ev, rej = w.Supply(it.Claim, ev) // its names, numbers and times are in the lines it cites (F1, 9.5)
+			}
+			if rej == "" && allDayGate && class == store.Fact && allDayEvidenceHasSensitivePayload(ev) {
+				// Supply may append a wider same-line window or a nearby line. If any final persisted quote carries
+				// a sensitive category or financial payload, fail closed whenever admission depended on the all-day
+				// release branch rather than the stricter non-all-day owner gate.
+				if itemGateWithOptions(w, class, it, preSupplyEv, k, allowFinanceMail) != "" {
+					rej = verify.NotAboutOwner
+				}
 			}
 			if rej == "" && tier == triage.TierCode && class == store.Fact {
 				// A pull request's progress (opened, approved, merged) is the forge's own record and soon over.
@@ -1850,18 +1860,38 @@ func allDayExternalWorkFact(w *verify.Window, class string, it schema.Item, ev [
 	for _, e := range ev {
 		texts = append(texts, e.Quote)
 	}
-	if len(entry.PayloadCategories(entry.World, texts...)) > 0 {
+	if allDayTextsHaveSensitivePayload(texts...) {
 		return false
-	}
-	for _, t := range texts {
-		if voice.Finance(t) {
-			return false
-		}
 	}
 	if aboutIncludesOwner(it.About, k, w.Owner) {
 		return false
 	}
 	return allDayConcreteWorkSubject(it.About, k)
+}
+
+func allDayTextsHaveSensitivePayload(texts ...string) bool {
+	if len(entry.PayloadCategories(entry.World, texts...)) > 0 {
+		return true
+	}
+	for _, t := range texts {
+		if voice.Finance(t) {
+			return true
+		}
+	}
+	return false
+}
+
+func allDayEvidenceHasSensitivePayload(ev []store.Evidence) bool {
+	if len(ev) == 0 {
+		return false
+	}
+	quotes := make([]string, 0, len(ev))
+	for _, e := range ev {
+		if q := strings.TrimSpace(e.Quote); q != "" {
+			quotes = append(quotes, q)
+		}
+	}
+	return len(quotes) > 0 && allDayTextsHaveSensitivePayload(quotes...)
 }
 
 // asciiWordTokens splits s into lowercased ASCII alphanumeric tokens separated by any non-ASCII-alnum rune,
@@ -1873,18 +1903,38 @@ func asciiWordTokens(s string) []string {
 	})
 }
 
+func isHanRune(r rune) bool { return r >= 0x4e00 && r <= 0x9fff }
+
 func hasHanRune(s string) bool {
 	for _, r := range s {
-		if r >= 0x4e00 && r <= 0x9fff {
+		if isHanRune(r) {
 			return true
 		}
 	}
 	return false
 }
 
+// hanTokens extracts contiguous Han character runs from s so multi-script owner aliases
+// still yield their Chinese name components for fragment matching.
+func hanTokens(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool {
+		return !isHanRune(r)
+	})
+}
+
+var ownerCollectiveNouns = map[string]bool{
+	"all": true, "boss": true, "both": true, "colleague": true, "colleagues": true,
+	"company": true, "coworker": true, "coworkers": true, "department": true,
+	"dept": true, "division": true, "folks": true, "group": true, "guys": true,
+	"lead": true, "leader": true, "manager": true, "member": true, "members": true,
+	"org": true, "organization": true, "people": true, "side": true, "squad": true,
+	"staff": true, "supervisor": true, "team": true, "unit": true,
+}
+
 // aboutIncludesOwner reports whether about directly refers to or includes the owner: direct owner/self labels,
 // first-person or collective subjects ("我们", "咱们", "我方", "我这边", "本组", "our team", "my team",
-// "my manager", ...), or phrases containing any non-generic owner name, alias, or name token.
+// "my manager", ...), or phrases containing any non-generic owner name, alias, Chinese given-name fragment
+// (for >=3-char Chinese names), or ASCII name token.
 func aboutIncludesOwner(about string, k *known, owner []string) bool {
 	if aboutRefersToOwnerWithKnown(about, k, owner) {
 		return true
@@ -1916,14 +1966,20 @@ func aboutIncludesOwner(about string, k *known, owner []string) bool {
 		return true
 	}
 	tokens := asciiWordTokens(s)
-	if len(tokens) > 0 {
-		switch tokens[0] {
-		case "my", "our", "ours", "we", "us", "me", "i", "self", "myself", "ourselves":
-			return true
+	for i, tok := range tokens {
+		next := ""
+		if i+1 < len(tokens) {
+			next = tokens[i+1]
 		}
-		for _, tok := range tokens {
-			switch tok {
-			case "my", "our", "ours", "myself", "ourselves":
+		switch tok {
+		case "my", "ours", "myself", "ourselves":
+			return true
+		case "our":
+			if (len(tokens) == 1 && q == tok) || ownerCollectiveNouns[next] || (next == "" && hasHanRune(s)) {
+				return true
+			}
+		case "us", "we", "me", "i", "self":
+			if (len(tokens) == 1 && q == tok) || ownerCollectiveNouns[next] {
 				return true
 			}
 		}
@@ -1939,6 +1995,15 @@ func aboutIncludesOwner(about string, k *known, owner []string) bool {
 		if hasHanRune(oq) {
 			if utf8.RuneCountInString(oq) >= 2 && strings.Contains(q, oq) {
 				return true
+			}
+			for _, ht := range hanTokens(oq) {
+				hr := []rune(ht)
+				if len(hr) >= 3 {
+					given := string(hr[len(hr)-2:])
+					if !voice.Generic(given) && strings.Contains(q, given) {
+						return true
+					}
+				}
 			}
 		} else if len(oq) >= 4 && strings.Contains(q, oq) {
 			return true
@@ -1961,26 +2026,28 @@ func isAllDayExternalWorkKind(kind string) bool {
 }
 
 var allDayGenericSubjects = map[string]bool{
-	"all": true, "allday": true, "alldayrecording": true, "anyone": true,
+	"all": true, "allday": true, "alldayrecording": true, "anyone": true, "boss": true,
 	"call": true, "chat": true, "chats": true, "colleague": true, "colleagues": true,
 	"commitment": true, "company": true, "coworker": true, "coworkers": true,
 	"daily": true, "dailyrecap": true, "day": true, "decision": true, "discussion": true,
-	"everyone": true, "general": true, "group": true, "issue": true,
-	"misc": true, "na": true, "none": true, "note": true, "notes": true,
+	"everyone": true, "general": true, "group": true, "issue": true, "lead": true,
+	"manager": true, "misc": true, "na": true, "none": true, "note": true, "notes": true,
 	"office": true, "other": true, "others": true, "people": true, "person": true,
 	"plan": true, "recap": true, "recording": true, "recordings": true,
 	"somebody": true, "someone": true, "staff": true, "status": true, "summary": true,
-	"sync": true, "task": true, "tasks": true, "them": true, "themeeting": true,
+	"sync": true, "task": true, "tasks": true, "teamlead": true, "them": true,
+	"theboss": true, "thelead": true, "themanager": true, "themeeting": true,
 	"theproject": true, "theteam": true, "they": true, "thismeeting": true,
 	"thisproject": true, "today": true, "topic": true, "unknown": true,
 	"update": true, "updates": true, "work": true,
-	"一般": true, "事项": true, "事情": true, "今天": true, "他人": true, "任务": true,
+	"一般": true, "上级": true, "事项": true, "事情": true, "今天": true, "他人": true, "任务": true,
 	"会议": true, "公司": true, "全天": true, "全天录音": true, "其他": true, "决定": true,
 	"决策": true, "办公室": true, "同事": true, "同步": true, "团队": true, "大家": true,
 	"小组": true, "工作": true, "当天": true, "录音": true, "承诺": true, "旁人": true,
 	"无": true, "日常": true, "杂项": true, "某人": true, "有人": true, "未知": true,
-	"沟通": true, "状态": true, "纪要": true, "聊天": true, "讨论": true, "计划": true,
-	"进展": true, "闲聊": true, "摘要": true, "别人": true,
+	"沟通": true, "状态": true, "纪要": true, "组内": true, "组长": true, "组里": true,
+	"经理": true, "聊天": true, "讨论": true, "计划": true, "进展": true, "这边": true,
+	"部门": true, "闲聊": true, "领导": true, "摘要": true, "别人": true,
 }
 
 // allDayConcreteWorkSubject reports whether about identifies a concrete non-generic external work subject:

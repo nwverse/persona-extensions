@@ -680,10 +680,11 @@ func TestAllDayRecordingBlocksObservationsAndKeepsGroupChatGate(t *testing.T) {
 }
 
 func TestAllDayExternalWorkBlocksOwnerInclusiveSubjects(t *testing.T) {
-	owner := []string{"Psi Synthex", "墨尘"}
+	owner := []string{"Psi Synthex", "墨尘远"}
 	k := d8known()
 
-	// All first-person, collective, and owner-name-fragment subjects must be rejected across kinds.
+	// All first-person, collective, spoken implicit-self, generic role, and owner-name-fragment
+	// subjects (including 2-char given name stripped from >=3-char Chinese owner name) must be rejected.
 	blockedSubjects := []string{
 		"我们",
 		"咱们",
@@ -692,6 +693,18 @@ func TestAllDayExternalWorkBlocksOwnerInclusiveSubjects(t *testing.T) {
 		"我们组",
 		"我们团队",
 		"本组",
+		"这边",
+		"组里",
+		"组内",
+		"部门",
+		"领导",
+		"上级",
+		"组长",
+		"经理",
+		"manager",
+		"boss",
+		"lead",
+		"the manager",
 		"our team",
 		"my team",
 		"my manager",
@@ -703,7 +716,10 @@ func TestAllDayExternalWorkBlocksOwnerInclusiveSubjects(t *testing.T) {
 		"Psi's team",
 		"Synthex Ops",
 		"PsiSynthex组",
-		"墨尘团队",
+		"墨尘远",
+		"墨尘远团队",
+		"尘远",
+		"尘远团队",
 	}
 	for _, kind := range []string{"decision", "commitment", "status"} {
 		for _, about := range blockedSubjects {
@@ -732,8 +748,19 @@ func TestAllDayExternalWorkBlocksOwnerInclusiveSubjects(t *testing.T) {
 		}
 	}
 
-	// Non-false-positive controls: valid external work subsystems containing "my"/"our"/"psi" substrings.
-	for _, allowed := range []string{"MySQL Cluster", "Source Gateway", "Epsilon Service"} {
+	// Non-false-positive controls: valid external work subsystems, cloud regions, and I/O names
+	// that contain pronoun-like prefixes or substrings must not be misclassified as owner-inclusive.
+	for _, allowed := range []string{
+		"MySQL Cluster",
+		"Source Gateway",
+		"Epsilon Service",
+		"US-East region",
+		"us-west-2 cluster",
+		"I/O scheduler",
+		"WE Console",
+		"ME Gateway",
+		"Our World Data API",
+	} {
 		t.Run("allowed_"+allowed, func(t *testing.T) {
 			u := newAllDayGateUnit("recordings/synth-allday-control-01", "recordings", "day")
 			it := newAllDayGateItem()
@@ -831,19 +858,32 @@ func TestAllDayExternalWorkTypedEntityRefBoundaries(t *testing.T) {
 		})
 	}
 
-	// Known non-owner KB refs must be admitted regardless of casing or separator.
-	for _, goodRef := range []string{
-		"Person:pa",
-		"PEOPLE/pa",
-		"people:pa",
-		"Project:px",
-		"PROJECTS/px",
-		"project:px",
+	// Known non-owner KB refs must be admitted regardless of casing or separator and
+	// normalized to canonical "person:<id>" / "project:<id>" subjects upon persistence.
+	for _, tc := range []struct {
+		ref         string
+		wantSubject string
+		isPerson    bool
+	}{
+		{ref: "Person:pa", wantSubject: "person:pa", isPerson: true},
+		{ref: "PEOPLE/pa", wantSubject: "person:pa", isPerson: true},
+		{ref: "people:pa", wantSubject: "person:pa", isPerson: true},
+		{ref: "person/pa", wantSubject: "person:pa", isPerson: true},
+		{ref: "Project:px", wantSubject: "project:px"},
+		{ref: "PROJECTS/px", wantSubject: "project:px"},
+		{ref: "project:px", wantSubject: "project:px"},
+		{ref: "projects:px", wantSubject: "project:px"},
+		{ref: "project/px", wantSubject: "project:px"},
 	} {
-		t.Run("allow_known_"+goodRef, func(t *testing.T) {
+		t.Run("allow_known_"+tc.ref, func(t *testing.T) {
 			u := newAllDayGateUnit("recordings/synth-allday-ref-ok-01", "recordings", "day")
+			if tc.isPerson {
+				if got := personOf(u, k, tc.ref); got != tc.wantSubject {
+					t.Errorf("personOf(%q) = %q, want %q", tc.ref, got, tc.wantSubject)
+				}
+			}
 			it := newAllDayGateItem()
-			it.About = goodRef
+			it.About = tc.ref
 			it.Kind = "decision"
 
 			c, _ := newCurator(t, nil, "shadow")
@@ -855,10 +895,17 @@ func TestAllDayExternalWorkTypedEntityRefBoundaries(t *testing.T) {
 			c.ingest(c.builder(u.Day, nil), u, d, owner, k, string(raw), done, run, nil)
 
 			if code := rejected(c, it.Claim); code != "" {
-				t.Errorf("known ref %q rejected with %q", goodRef, code)
+				t.Errorf("known ref %q rejected with %q", tc.ref, code)
 			}
 			if !kept(c, it.Claim) {
-				t.Errorf("known ref %q should be persisted", goodRef)
+				t.Errorf("known ref %q should be persisted", tc.ref)
+			}
+			e := entryWith(c, it.Claim)
+			if e == nil {
+				t.Fatalf("known ref %q persisted entry not found", tc.ref)
+			}
+			if e.Subject != tc.wantSubject {
+				t.Errorf("known ref %q persisted subject = %q, want canonical %q", tc.ref, e.Subject, tc.wantSubject)
 			}
 		})
 	}
@@ -904,6 +951,51 @@ func TestAllDayExternalWorkBlocksSensitiveWhyAndQuote(t *testing.T) {
 				it.Evidence[0].Quote = "Nebula Queue moved metadata compaction into the maintenance window after checking wire transfer balance."
 			},
 		},
+		{
+			name: "nearby line appended by Supply carries sensitive health payload",
+			mutateUnit: func(u *Unit) {
+				u.Lines = append(u.Lines, norm.Line{
+					N:    2,
+					Body: "The 14:30 slot works since the lead engineer has insomnia symptoms checked every morning.",
+				})
+				u.Who[2] = ""
+				u.WhoAuthority[2] = entry.AuthReportedByOther
+				u.WhoReportedBy[2] = u.Ref
+			},
+			mutateItem: func(it *schema.Item) {
+				it.Kind = "decision"
+				it.Claim = "Nebula Queue moved metadata compaction into the 14:30 maintenance window."
+				it.Evidence = []schema.Evidence{{N: 1, Quote: allDayGateClaim}}
+			},
+		},
+		{
+			name: "same-line window appended by Supply carries sensitive health payload",
+			mutateUnit: func(u *Unit) {
+				u.Lines[0].Body = "Nebula Queue moved metadata compaction into the maintenance window; the 14:30 slot was chosen after discussing insomnia symptoms."
+			},
+			mutateItem: func(it *schema.Item) {
+				it.Kind = "decision"
+				it.Claim = "Nebula Queue moved metadata compaction into the 14:30 maintenance window."
+				it.Evidence = []schema.Evidence{{N: 1, Quote: "Nebula Queue moved metadata compaction into the maintenance window"}}
+			},
+		},
+		{
+			name: "nearby line appended by Supply carries sensitive finance payload",
+			mutateUnit: func(u *Unit) {
+				u.Lines = append(u.Lines, norm.Line{
+					N:    2,
+					Body: "The 14:30 slot follows the wire transfer balance check.",
+				})
+				u.Who[2] = ""
+				u.WhoAuthority[2] = entry.AuthReportedByOther
+				u.WhoReportedBy[2] = u.Ref
+			},
+			mutateItem: func(it *schema.Item) {
+				it.Kind = "decision"
+				it.Claim = "Nebula Queue moved metadata compaction into the 14:30 maintenance window."
+				it.Evidence = []schema.Evidence{{N: 1, Quote: allDayGateClaim}}
+			},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -916,7 +1008,13 @@ func TestAllDayExternalWorkBlocksSensitiveWhyAndQuote(t *testing.T) {
 				tc.mutateItem(&it)
 			}
 
-			c, _ := ingestAllDayGateCase(t, u, it)
+			c, _ := newCurator(t, nil, "shadow")
+			c.Cfg.Language = "en"
+			d := triage.Decision{Chat: u.Ref, Shown: map[int]bool{}, Tier: triage.TierOwn}
+			for _, l := range u.Lines {
+				d.Shown[l.N] = true
+			}
+			d8ingest(t, c, u, d, schema.DailyOutput{Facts: []schema.Item{it}}, nil)
 			if got := rejected(c, it.Claim); got != verify.NotAboutOwner {
 				t.Errorf("rejection = %q, want %q (all=%+v)", got, verify.NotAboutOwner, c.St.S.Rejections)
 			}
@@ -925,6 +1023,34 @@ func TestAllDayExternalWorkBlocksSensitiveWhyAndQuote(t *testing.T) {
 			}
 		})
 	}
+
+	// Positive control: benign nearby line appended by Supply still passes the post-Supply scan.
+	t.Run("benign nearby line appended by Supply stays admitted", func(t *testing.T) {
+		u := newAllDayGateUnit("recordings/synth-allday-sens-ok-01", "recordings", "day")
+		u.Lines = append(u.Lines, norm.Line{
+			N:    2,
+			Body: "The 14:30 slot was confirmed after the staging benchmark completed.",
+		})
+		u.Who[2] = ""
+		u.WhoAuthority[2] = entry.AuthReportedByOther
+		u.WhoReportedBy[2] = u.Ref
+
+		it := newAllDayGateItem()
+		it.Kind = "decision"
+		it.Claim = "Nebula Queue moved metadata compaction into the 14:30 maintenance window."
+		it.Evidence = []schema.Evidence{{N: 1, Quote: allDayGateClaim}}
+
+		c, _ := newCurator(t, nil, "shadow")
+		c.Cfg.Language = "en"
+		d := triage.Decision{Chat: u.Ref, Shown: map[int]bool{1: true, 2: true}, Tier: triage.TierOwn}
+		d8ingest(t, c, u, d, schema.DailyOutput{Facts: []schema.Item{it}}, nil)
+		if code := rejected(c, it.Claim); code != "" {
+			t.Fatalf("benign Supply-expanded work fact rejected with %q (%+v)", code, c.St.S.Rejections)
+		}
+		if !kept(c, it.Claim) || entryWith(c, it.Claim) == nil {
+			t.Fatal("benign Supply-expanded work fact should be persisted")
+		}
+	})
 }
 
 func TestAllDayExternalWorkFactTwoDayCorroborationSettlesWithoutStandingLeak(t *testing.T) {

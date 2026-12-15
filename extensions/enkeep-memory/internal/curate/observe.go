@@ -355,13 +355,11 @@ func personOf(u *Unit, k *known, name string) string {
 	if name == "" || k == nil {
 		return ""
 	}
-	for _, p := range []string{"person:", "people/"} {
-		if id, ok := strings.CutPrefix(name, p); ok {
-			if k.people[id] != "" {
-				return "person:" + id
-			}
-			return ""
+	if kind, id, ok := parseTypedEntityRef(name); ok && kind == "people" {
+		if id != "" && k.people[id] != "" {
+			return "person:" + id
 		}
+		return ""
 	}
 	var hit []string
 	for _, pid := range u.Meta.People {
@@ -1598,10 +1596,12 @@ func (c *Curator) fillExtractV2Envelope(id string, nv extractObsNorm) {
 // impact, and the lines it rests on with who said them.
 func (c *Curator) worldEntry(u *Unit, k *known, w *verify.Window, it schema.Item, ev []store.Evidence, flags []string, cats []string) *entry.Entry {
 	subject := strings.TrimSpace(it.About)
-	if kind, id, ok := strings.Cut(subject, "/"); ok && kind == "people" {
-		subject = "person:" + id
-	} else if ok && kind == "projects" {
-		subject = "project:" + id
+	if kind, id, ok := parseTypedEntityRef(subject); ok && id != "" {
+		if kind == "people" {
+			subject = "person:" + id
+		} else {
+			subject = "project:" + id
+		}
 	} else if p := personOf(u, k, subject); p != "" {
 		subject = p
 	}
