@@ -5000,7 +5000,6 @@ func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerIte
 			}
 		}
 		var scenarioWords []string
-		var backingSubjects []string
 		legacySubjects := collectBoundedSubjects(ruleSubjects, scopeTags, enriched, projectScopeTags)
 		var subjs []string
 		if tier1 {
