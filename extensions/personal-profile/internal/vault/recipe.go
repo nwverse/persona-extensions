@@ -42,16 +42,16 @@ type Selection struct {
 	Fields    []string
 }
 
-func (selection Selection) resolve(records map[string]Record, profiles map[string]Profile) ([]field, error) {
+func (selection Selection) resolve(state *snapshot) ([]field, error) {
 	if (selection.RecordID == "") == (selection.ProfileID == "") || (selection.RecipeID == "") == (len(selection.Fields) == 0) {
 		return nil, ErrInvalid
 	}
 	var available []field
 	var err error
 	if selection.RecordID != "" {
-		available, err = records[selection.RecordID].fields()
+		available, err = state.Records[selection.RecordID].fields(state.CustomTypes)
 	} else {
-		available, err = profiles[selection.ProfileID].fields(records)
+		available, err = state.Profiles[selection.ProfileID].fields(state.Records)
 	}
 	if err != nil {
 		return nil, err
@@ -122,7 +122,7 @@ func formatLabeled(fields []field) string {
 			continue
 		}
 		label, value := item.spec.Label, item.value
-		if slot, ok := strings.CutPrefix(item.spec.Key, "label_"); ok && index+1 < len(fields) && fields[index+1].spec.Key == "value_"+slot {
+		if slot, ok := strings.CutPrefix(item.spec.Semantic, "label_"); ok && index+1 < len(fields) && fields[index+1].spec.Key == "value_"+slot {
 			index++
 			label, value = item.value, fields[index].value
 		}

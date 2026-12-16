@@ -124,6 +124,10 @@ func maskedSummary(fields []field) string {
 			if hasRegion {
 				continue
 			}
+		case "custom":
+			if item.level == L1 && item.spec.Type == Text {
+				value = item.value
+			}
 		case "issuing_authority":
 			value = item.value
 		case "doc_type", "card_type", "bank", "address_type", "purpose", "service_type", "provider", "relation",

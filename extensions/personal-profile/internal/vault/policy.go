@@ -29,11 +29,11 @@ type SensitivityChange struct {
 	ConfirmedChatDisclosure bool
 }
 
-func (record Record) withSensitivity(actor Actor, change SensitivityChange) (Record, error) {
+func (record Record) withSensitivity(types map[string]CustomType, actor Actor, change SensitivityChange) (Record, error) {
 	if actor != ActorOwnerUI {
 		return Record{}, ErrForbidden
 	}
-	before, err := record.fields()
+	before, err := record.fields(types)
 	if err != nil || change.Level > L3 {
 		return Record{}, ErrInvalid
 	}

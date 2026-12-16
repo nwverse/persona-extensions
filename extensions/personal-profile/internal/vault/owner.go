@@ -67,6 +67,7 @@ type ProfileInfo struct {
 
 // OwnerState is a read-only snapshot projected for the owner UI.
 type OwnerState struct {
+	CustomTypes     []CustomType        `json:"custom_types,omitempty"`
 	Version         uint64              `json:"version"`
 	Subjects        []Subject           `json:"subjects"`
 	Records         []RecordInfo        `json:"records"`
@@ -135,6 +136,9 @@ func (state *snapshot) ownerState(version uint64, reveal bool) (OwnerState, erro
 	for id, fields := range out.CopyPreferences {
 		out.CopyPreferences[id] = slices.Clone(fields)
 	}
+	out.CustomTypes = slices.SortedFunc(maps.Values(state.CustomTypes), func(a, b CustomType) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
+	})
 	for _, subject := range state.Subjects {
 		out.Subjects = append(out.Subjects, subject)
 	}
@@ -143,7 +147,7 @@ func (state *snapshot) ownerState(version uint64, reveal bool) (OwnerState, erro
 	})
 
 	for _, record := range state.Records {
-		info, err := buildRecordInfo(record, state.Subjects[record.SubjectID].Title, reveal)
+		info, err := buildRecordInfo(record, state.CustomTypes, state.Subjects[record.SubjectID].Title, reveal)
 		if err != nil {
 			return OwnerState{}, err
 		}
@@ -179,8 +183,8 @@ func (state *snapshot) ownerState(version uint64, reveal bool) (OwnerState, erro
 	return out, nil
 }
 
-func buildRecordInfo(record Record, subjectTitle string, reveal bool) (RecordInfo, error) {
-	fields, err := record.fields()
+func buildRecordInfo(record Record, types map[string]CustomType, subjectTitle string, reveal bool) (RecordInfo, error) {
+	fields, err := record.fields(types)
 	if err != nil {
 		return RecordInfo{}, err
 	}
@@ -189,7 +193,7 @@ func buildRecordInfo(record Record, subjectTitle string, reveal bool) (RecordInf
 		TemplateID:   record.TemplateID,
 		SubjectID:    record.SubjectID,
 		SubjectTitle: subjectTitle,
-		Title:        record.ownerTitle(reveal),
+		Title:        record.ownerTitle(types, reveal),
 		Alias:        record.Alias,
 		Tags:         slices.Clone(record.Tags),
 		Pinned:       record.Pinned,

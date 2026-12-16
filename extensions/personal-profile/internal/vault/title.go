@@ -35,21 +35,32 @@ func genericTemplateTitle(templateID string) string {
 	}
 }
 
-func (record Record) ownerTitle(reveal bool) string {
+func (record Record) ownerTitle(types map[string]CustomType, reveal bool) string {
 	if record.AutoTitle {
-		return record.derivedTitle(!reveal)
+		return record.derivedTitle(types, !reveal)
 	}
 	if !reveal && record.Title == genericTemplateTitle(record.TemplateID) {
-		return record.derivedTitle(true)
+		return record.derivedTitle(types, true)
 	}
 	return record.Title
 }
 
-func (record Record) derivedTitle(masked bool) string {
+func (record Record) derivedTitle(types map[string]CustomType, masked bool) string {
+	if ct, ok := types[record.TemplateID]; ok {
+		for _, spec := range ct.Template().Fields {
+			if spec.Widget != WidgetText && spec.Widget != WidgetSelect {
+				continue
+			}
+			if v := record.Fields[spec.Key]; v != "" && (!masked || record.effective(spec) == L1) {
+				return v
+			}
+		}
+		return ct.Name
+	}
 	values := record.Fields
 	if masked {
 		values = make(map[string]string)
-		template, _ := lookupTemplate(record.TemplateID)
+		template, _ := lookupTemplate(record.TemplateID, types)
 		for _, spec := range template.Fields {
 			if record.effective(spec) == L1 || spec.Mask != Hidden {
 				values[spec.Key] = record.Fields[spec.Key]

@@ -42,21 +42,27 @@ type AuditEvent struct {
 }
 
 type snapshot struct {
-	Schema          int                 `json:"schema"`
-	Subjects        map[string]Subject  `json:"subjects"`
-	Records         map[string]Record   `json:"records"`
-	Profiles        map[string]Profile  `json:"profiles"`
-	Audit           []AuditEvent        `json:"audit,omitempty"`
-	AppliedRequests map[string]bool     `json:"applied_requests,omitempty"`
-	CopyPreferences map[string][]string `json:"copy_preferences,omitempty"`
+	Schema          int                   `json:"schema"`
+	Subjects        map[string]Subject    `json:"subjects"`
+	Records         map[string]Record     `json:"records"`
+	CustomTypes     map[string]CustomType `json:"custom_types,omitempty"`
+	Profiles        map[string]Profile    `json:"profiles"`
+	Audit           []AuditEvent          `json:"audit,omitempty"`
+	AppliedRequests map[string]bool       `json:"applied_requests,omitempty"`
+	CopyPreferences map[string][]string   `json:"copy_preferences,omitempty"`
 }
 
 func (state *snapshot) validate() error {
 	if state.Schema != 1 || state.Subjects == nil || state.Records == nil || state.Profiles == nil {
 		return ErrInvalid
 	}
+	for id, ct := range state.CustomTypes {
+		if id != ct.ID || ct.validate() != nil {
+			return ErrInvalid
+		}
+	}
 	for id, fields := range state.CopyPreferences {
-		keys, err := normalizeCopyPreference(id, fields)
+		keys, err := state.normalizeCopyPreference(id, fields)
 		if err != nil || len(fields) == 0 || len(keys) != len(fields) {
 			return ErrInvalid
 		}
@@ -70,7 +76,7 @@ func (state *snapshot) validate() error {
 		if id == "" || record.ID != id || strings.TrimSpace(record.Title) == "" || state.Subjects[record.SubjectID].ID == "" {
 			return ErrInvalid
 		}
-		if _, err := record.fields(); err != nil {
+		if _, err := record.fields(state.CustomTypes); err != nil {
 			return err
 		}
 	}
@@ -153,11 +159,11 @@ func (state *snapshot) putRecord(actor Actor, record Record, now time.Time) erro
 			record.FieldSensitivity = nil
 		}
 	}
-	if actor == ActorAssistant && (prior.hasSecret() || record.hasSecret()) {
+	if actor == ActorAssistant && (prior.hasSecret(state.CustomTypes) || record.hasSecret(state.CustomTypes)) {
 		return ErrForbidden
 	}
 	if record.AutoTitle || strings.TrimSpace(record.Title) == "" {
-		record.Title = record.derivedTitle(false)
+		record.Title = record.derivedTitle(state.CustomTypes, false)
 		record.AutoTitle = true
 	}
 	state.Records[record.ID] = record
@@ -192,8 +198,8 @@ func (service *Service) Save(actor Actor, expectedVersion uint64, change Change)
 	return service.commit(state, expectedVersion, actor, action)
 }
 
-func normalizeCopyPreference(templateID string, fields []string) ([]string, error) {
-	template, ok := lookupTemplate(templateID)
+func (state *snapshot) normalizeCopyPreference(templateID string, fields []string) ([]string, error) {
+	template, ok := lookupTemplate(templateID, state.CustomTypes)
 	if !ok || templateID == "custom" {
 		return nil, ErrInvalid
 	}
@@ -214,11 +220,11 @@ func (service *Service) SetCopyPreference(actor Actor, expectedVersion uint64, t
 	if actor != ActorOwnerUI {
 		return 0, ErrForbidden
 	}
-	keys, err := normalizeCopyPreference(templateID, fields)
+	state, err := service.loadAt(expectedVersion)
 	if err != nil {
 		return 0, err
 	}
-	state, err := service.loadAt(expectedVersion)
+	keys, err := state.normalizeCopyPreference(templateID, fields)
 	if err != nil {
 		return 0, err
 	}
@@ -241,7 +247,7 @@ func (service *Service) SetSensitivity(actor Actor, expectedVersion uint64, chan
 	if err != nil {
 		return 0, err
 	}
-	record, err := state.Records[change.RecordID].withSensitivity(actor, change)
+	record, err := state.Records[change.RecordID].withSensitivity(state.CustomTypes, actor, change)
 	if err != nil {
 		return 0, err
 	}
@@ -255,7 +261,7 @@ func (service *Service) Project(selection Selection, view View) (Projection, err
 	if err != nil {
 		return Projection{}, err
 	}
-	fields, err := selection.resolve(state.Records, state.Profiles)
+	fields, err := selection.resolve(state)
 	if err != nil {
 		return Projection{}, err
 	}

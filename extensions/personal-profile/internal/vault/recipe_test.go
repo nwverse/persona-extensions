@@ -42,7 +42,7 @@ func TestRecipeAndSubsetOrder(t *testing.T) {
 		{Selection{ProfileID: "delivery", Fields: []string{"phone", "name"}}, "Sample 00012345678"},
 		{Selection{RecordID: "home", Fields: []string{"detail", "recipient"}}, "Other 示例路42号"},
 	} {
-		fields, err := test.selection.resolve(records, profiles)
+		fields, err := test.selection.resolve(&snapshot{Records: records, Profiles: profiles})
 		if err != nil || format(fields) != test.want {
 			t.Errorf("%+v: got %q, %v; want %q", test.selection, format(fields), err, test.want)
 		}
@@ -68,7 +68,7 @@ func TestDeliveryFromAddressAndLegacyProfile(t *testing.T) {
 			t.Fatalf("%+v: %+v, %v", test.selection, got, err)
 		}
 	}
-	info, err := buildRecordInfo(home, "Self", false)
+	info, err := buildRecordInfo(home, nil, "Self", false)
 	if err != nil || len(info.AvailableRecipes) == 0 || info.AvailableRecipes[0].ID != "delivery_full" || info.Fields[1].Key != "phone" {
 		t.Fatalf("address recipes: %+v, %v", info, err)
 	}
@@ -103,7 +103,7 @@ func TestRejectInvalidBindingsAndSelections(t *testing.T) {
 		{RecordID: "person", Fields: []string{"name", "name"}}, {RecordID: "home", Fields: []string{"name"}},
 		{ProfileID: "delivery", Fields: []string{"unknown"}}, {RecordID: "phone", RecipeID: "phone_only", Fields: []string{"phone"}},
 	} {
-		if _, err := selection.resolve(records, map[string]Profile{profile.ID: profile}); !errors.Is(err, ErrInvalid) {
+		if _, err := selection.resolve(&snapshot{Records: records, Profiles: map[string]Profile{profile.ID: profile}}); !errors.Is(err, ErrInvalid) {
 			t.Errorf("accepted %+v: %v", selection, err)
 		}
 	}

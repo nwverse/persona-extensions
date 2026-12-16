@@ -38,7 +38,7 @@ func TestTemplateAllowlistAndDefaults(t *testing.T) {
 				kind = Email
 			}
 			record := sampleRecord(template.ID, spec.Key)
-			fields, err := record.fields()
+			fields, err := record.fields(nil)
 			if err != nil || want == Inherit || fields[0].level != want || spec.Label == "" || spec.Type != kind || spec.Mask != mask {
 				t.Fatalf("invalid or unclassified field %s.%s: %v", template.ID, spec.Key, err)
 			}
@@ -71,11 +71,11 @@ func sampleRecord(template, key string) Record {
 func TestOptionalGender(t *testing.T) {
 	for _, gender := range []string{"male", "female", ""} {
 		record := Record{TemplateID: "identity", Fields: map[string]string{"name": "王五", "gender": gender}}
-		if _, err := record.fields(); err != nil {
+		if _, err := record.fields(nil); err != nil {
 			t.Fatalf("gender %q: %v", gender, err)
 		}
 	}
-	if _, err := (Record{TemplateID: "identity", Fields: map[string]string{"gender": "other"}}).fields(); !errors.Is(err, ErrInvalid) {
+	if _, err := (Record{TemplateID: "identity", Fields: map[string]string{"gender": "other"}}).fields(nil); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("invalid gender: %v", err)
 	}
 }
@@ -84,7 +84,7 @@ func TestCustomEntriesRejectInvalidLinesAndCredentials(t *testing.T) {
 	service, store, version := populated(t)
 	for _, input := range []string{"no separator", ": value", "empty： ", "ok: 1\nbad"} {
 		record := Record{TemplateID: "custom", Fields: map[string]string{"entries": input}}
-		if _, err := record.fields(); !errors.Is(err, ErrInvalid) {
+		if _, err := record.fields(nil); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("accepted %q: %v", input, err)
 		}
 	}
@@ -137,7 +137,7 @@ func TestCustomFieldsRejectCredentials(t *testing.T) {
 	if store.version != version {
 		t.Fatal("rejected credentials changed the vault")
 	}
-	if _, err := (Record{TemplateID: "custom", Fields: map[string]string{"value_4": "extra"}}).fields(); !errors.Is(err, ErrInvalid) {
+	if _, err := (Record{TemplateID: "custom", Fields: map[string]string{"value_4": "extra"}}).fields(nil); !errors.Is(err, ErrInvalid) {
 		t.Fatal("custom accepted an unregistered slot")
 	}
 }
@@ -151,13 +151,13 @@ func TestRejectInvalidRecordFields(t *testing.T) {
 		{TemplateID: "identity", Fields: map[string]string{"name": "sample"}, FieldSensitivity: map[string]Sensitivity{"alias": L1}},
 		{TemplateID: "identity", Fields: map[string]string{"name": "sample"}, FieldSensitivity: map[string]Sensitivity{"name": 4}},
 	} {
-		if _, err := record.fields(); !errors.Is(err, ErrInvalid) {
+		if _, err := record.fields(nil); !errors.Is(err, ErrInvalid) {
 			t.Errorf("accepted invalid record: %+v", record)
 		}
 	}
 	for _, key := range []string{"cvv", "otp", "pin", "door_code", "wifi_password", "password"} {
 		for _, template := range Templates() {
-			if _, err := (Record{TemplateID: template.ID, Fields: map[string]string{key: "sample"}}).fields(); !errors.Is(err, ErrInvalid) {
+			if _, err := (Record{TemplateID: template.ID, Fields: map[string]string{key: "sample"}}).fields(nil); !errors.Is(err, ErrInvalid) {
 				t.Errorf("accepted %s.%s", template.ID, key)
 			}
 		}

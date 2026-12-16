@@ -93,7 +93,7 @@ func (state *snapshot) myCard(version uint64) (MyCard, error) {
 		if record.ID == "" {
 			continue
 		}
-		fields, err := record.fields()
+		fields, err := record.fields(state.CustomTypes)
 		if err != nil {
 			return MyCard{}, err
 		}

@@ -207,7 +207,10 @@ func BuiltinTemplates() []Template {
 
 var templates = BuiltinTemplates()
 
-func lookupTemplate(id string) (Template, bool) {
+func lookupTemplate(id string, types map[string]CustomType) (Template, bool) {
+	if ct, ok := types[id]; ok {
+		return ct.Template(), true
+	}
 	for _, template := range templates {
 		if template.ID == id {
 			return template, true
