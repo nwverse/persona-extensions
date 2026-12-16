@@ -312,7 +312,7 @@ func verifyZeroLossFromBaseline(baselinePath, statePath, claimsReadFlag, lang, t
 	attachCarrierAliasesToClaimsInput(&claimsIn, st, src, false, true)
 	defer attachScopedClaimsCaches(st, &claimsIn)()
 	extras := offlineExitExtras(st, src, offlinePersonPortraitsWithClaims(st, nil, today, lang, claimsIn, nil), today, ledger.DefaultPolicy())
-	activeSources := buildActiveSourcesForState(dir, st, nil)
+	activeSources := buildActiveSourcesForOfflineState(dir, st)
 
 	var all []memsrc.Entry
 	after := ""

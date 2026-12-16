@@ -258,3 +258,86 @@ func TestArbitrateConflictingStandingDoesNotCollideConsistentProhibitions(t *tes
 		t.Fatalf("consistent restrictive/neutral rules must not supersede each other: kept=%d superseded=%+v", len(kept), superseded)
 	}
 }
+
+func TestCandidateConflictPolarityPrecisionAndGlobalZeroDrift(t *testing.T) {
+	cases := []struct {
+		name           string
+		cand           Candidate
+		wantPol        int
+		wantGlobalHint string // optional assertion on unchanged entry.ClassifyPermissionPolarity
+	}{
+		{
+			name:    "zh_bu_yun_xu_prohibit",
+			cand:    Candidate{Text: "[硬] 不允许直接推送到主分支。"},
+			wantPol: -1,
+		},
+		{
+			name:    "zh_bu_xu_prohibit",
+			cand:    Candidate{Text: "[硬] 不许未经审批自动合并分支。"},
+			wantPol: -1,
+		},
+		{
+			name:    "zh_bu_zhun_xu_prohibit",
+			cand:    Candidate{Text: "[硬] 不准许擅自删除归档记录。"},
+			wantPol: -1,
+		},
+		{
+			name:    "zh_adjacent_bie_prohibit",
+			cand:    Candidate{Text: "[硬] 别直接推送到主分支。"},
+			wantPol: -1,
+		},
+		{
+			name:    "zh_adjacent_wu_prohibit",
+			cand:    Candidate{Text: "[硬] 勿自动合并温室配置变更。"},
+			wantPol: -1,
+		},
+		{
+			name:           "false_positive_guard_bieren",
+			cand:           Candidate{Text: "[硬] 对别人的 PR 可以直接合并。"},
+			wantPol:        1,
+			wantGlobalHint: entry.PermissionGrantOrRelax,
+		},
+		{
+			name:           "false_positive_guard_tebie",
+			cand:           Candidate{Text: "[硬] 特别紧急时可以直接部署。"},
+			wantPol:        1,
+			wantGlobalHint: entry.PermissionGrantOrRelax,
+		},
+		{
+			name:           "false_positive_guard_bu_zhun_que",
+			cand:           Candidate{Text: "[硬] 数据不准确时直接删除缓存。"},
+			wantPol:        1,
+			wantGlobalHint: entry.PermissionGrantOrRelax,
+		},
+		{
+			name:           "false_positive_guard_fenbie_adjacent",
+			cand:           Candidate{Text: "[硬] 分别直接推送两个测试分支。"},
+			wantPol:        1,
+			wantGlobalHint: entry.PermissionGrantOrRelax,
+		},
+		{
+			name:           "false_positive_guard_qubie",
+			cand:           Candidate{Text: "[硬] 区别对待后直接发布草稿。"},
+			wantPol:        1,
+			wantGlobalHint: entry.PermissionGrantOrRelax,
+		},
+		{
+			name:    "explicit_neutral_stays_zero",
+			cand:    Candidate{Text: "[硬] 允许直接推送", PermissionPolarity: entry.PermissionNeutral},
+			wantPol: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := candidateConflictPolarity(tc.cand); got != tc.wantPol {
+				t.Fatalf("candidateConflictPolarity(%q) = %d, want %d", tc.cand.Text, got, tc.wantPol)
+			}
+			if tc.wantGlobalHint != "" {
+				if gotGlobal := entry.ClassifyPermissionPolarity(StripStandingTag(tc.cand.Text), ""); gotGlobal != tc.wantGlobalHint {
+					t.Fatalf("global entry.ClassifyPermissionPolarity(%q) drifted: got %q want %q", tc.cand.Text, gotGlobal, tc.wantGlobalHint)
+				}
+			}
+		})
+	}
+}

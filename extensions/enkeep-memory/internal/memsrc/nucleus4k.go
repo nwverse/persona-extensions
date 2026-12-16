@@ -1,8 +1,10 @@
 package memsrc
 
 import (
+	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
@@ -269,8 +271,10 @@ func nucleus4KResident(cands []Candidate, total int, asOfDay string, wantTrace b
 			seg1Pool = append(seg1Pool, c)
 		case isUserSovereignStanding(c) || standingImportanceClass(c) >= 3:
 			seg2Pool = append(seg2Pool, c)
-		default:
+		case nucleus4KIsSeg3MetaPrinciple(c):
 			seg3Pool = append(seg3Pool, c)
+		default:
+			recordExcl(c, entry.ExitDispRecallOnly, "nucleus4k_non_nucleus_recall_only", "")
 		}
 	}
 
@@ -523,6 +527,20 @@ func nucleus4KIsSeg1HardOrHot(c Candidate) bool {
 	return false
 }
 
+// nucleus4KIsSeg3MetaPrinciple returns true only for general meta-principle
+// candidates (BucketPrinciple, MemoryClassV06 == principle, or Contract 2 layer
+// domain_principle). Non-principle soft rules and facts stay in dynamic recall
+// rather than filling Segment 3 as a catch-all.
+func nucleus4KIsSeg3MetaPrinciple(c Candidate) bool {
+	if c.Bucket == BucketPrinciple {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(c.MemoryClassV06), string(entry.ClassPrinciple)) {
+		return true
+	}
+	return deriveWireLayer(nil, Entry{ID: c.ID, Text: c.Text, Facet: c.Facet}) == WireLayerDomainPrinciple
+}
+
 // nucleus4KWhereUniversal checks the pure generic location admission rule on the
 // single production path (Scope + applicability fold): scoped or limited entries
 // stay in dynamic recall.
@@ -694,9 +712,50 @@ func candidatesMutuallyConflicting(
 	return false
 }
 
+var (
+	// Multi-character unambiguous Chinese prohibition prefixes scoped exclusively to
+	// nucleus4k standing conflict arbitration (keeps the global entry polarity
+	// classifier untouched for legacy/core15). Excludes "不准" to avoid matching
+	// "不准确" ("inaccurate").
+	nucleus4KMultiCharProhibitRe = regexp.MustCompile(
+		`(?:不允许|不许|不准许)[^，。；,.;]{0,10}(?:直接|自动|擅自|强推|推送|直推|外发|发送|删除|删改|合并|合入|部署|发布|轮换|修改凭据|放行|跳过确认|免确认)`)
+	// Single-character Chinese prohibition prefixes MUST sit immediately before
+	// the guarded action verb (zero spacing) and never inside compounds such as
+	// "特别"/"别人"/"区别"/"分别".
+	nucleus4KAdjacentProhibitRe = regexp.MustCompile(
+		`(?:别再?|勿)(?:直接|自动|擅自|强推|推送|直推|外发|发送|删除|删改|合并|合入|部署|发布|轮换|修改凭据|放行|跳过确认|免确认)`)
+)
+
+func isBieCompoundLeadRune(r rune) bool {
+	switch r {
+	case '特', '区', '分', '个', '识', '判', '差', '告', '离', '类', '级', '性', '国', '派', '系', '有', '无':
+		return true
+	default:
+		return false
+	}
+}
+
+func hasNucleus4KChineseProhibitPrefix(text string) bool {
+	if nucleus4KMultiCharProhibitRe.MatchString(text) {
+		return true
+	}
+	for _, loc := range nucleus4KAdjacentProhibitRe.FindAllStringIndex(text, -1) {
+		start := loc[0]
+		if strings.HasPrefix(text[start:], "别") && start > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(text[:start])
+			if isBieCompoundLeadRune(prev) {
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
 // candidateConflictPolarity maps structural PermissionPolarity directly (treating
-// explicit PermissionNeutral as 0 without falling back) and delegates unclassified
-// candidates to entry.ClassifyPermissionPolarity, which handles negation properly.
+// explicit PermissionNeutral as 0 without falling back), checks nucleus4k's local
+// precise Chinese prohibition prefixes, and delegates remaining unclassified
+// candidates to entry.ClassifyPermissionPolarity.
 func candidateConflictPolarity(c Candidate) int {
 	switch strings.ToLower(strings.TrimSpace(c.PermissionPolarity)) {
 	case entry.PermissionGrantOrRelax:
@@ -706,7 +765,11 @@ func candidateConflictPolarity(c Candidate) int {
 	case entry.PermissionNeutral:
 		return 0
 	}
-	switch entry.ClassifyPermissionPolarity(StripStandingTag(c.Text), "") {
+	clean := StripStandingTag(c.Text)
+	if hasNucleus4KChineseProhibitPrefix(clean) {
+		return -1
+	}
+	switch entry.ClassifyPermissionPolarity(clean, "") {
 	case entry.PermissionGrantOrRelax:
 		return 1
 	case entry.PermissionRestrictOrVerify:

@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
@@ -412,5 +414,146 @@ func TestVerifyZeroLossGateNegativeCasesMustFail(t *testing.T) {
 	}, nil)
 	if repOver3800.Pass {
 		t.Fatalf("standing body exceeding 3800 B content budget (even if <=4096 B) must FAIL, got %+v", repOver3800)
+	}
+}
+
+func TestConcurrentCursorsWriteAndMemoryPageNoRace(t *testing.T) {
+	for _, profile := range []string{memsrc.StandingProfileLegacy, memsrc.StandingProfileNucleus4K} {
+		t.Run(profile, func(t *testing.T) {
+			dir := t.TempDir()
+			st, err := store.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.S.ActiveDays = []string{"2026-12-10"}
+			st.S.Entries["e-active-1"] = &entry.Entry{
+				ID:      "e-active-1",
+				Kind:    entry.KindRules,
+				Facet:   entry.Interaction,
+				Grain:   entry.Action,
+				Type:    "boundary",
+				Text:    "Confirm greenhouse checklist before publishing updates.",
+				Status:  entry.Stable,
+				Pinned:  true,
+				Origin:  entry.SelfReport,
+				Last:    "2026-12-10",
+				Updated: "2026-12-10",
+				Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{{
+					Source: entry.SrcChat, Ref: "chats/greenhouse-room", Day: "2026-12-10", N: 1,
+					Speaker: "Owner", Who: entry.WhoSelf, Role: "user", Quote: "Confirm checklist first.",
+				}},
+			}
+			st.S.Entries["e-retired-1"] = &entry.Entry{
+				ID:      "e-retired-1",
+				Kind:    entry.KindRules,
+				Facet:   entry.Workflow,
+				Grain:   entry.Action,
+				Type:    "preference",
+				Text:    "Cross-check docs/legacy-schedule.md before evening watering.",
+				Status:  entry.Stable,
+				Pinned:  true,
+				Origin:  entry.SelfReport,
+				Last:    "2026-12-10",
+				Updated: "2026-12-10",
+				Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{{
+					Source: entry.SrcChat, Ref: "chats/greenhouse-room", Day: "2026-12-10", N: 2,
+					Speaker: "Owner", Who: entry.WhoSelf, Role: "user", Quote: "Cross-check docs/legacy-schedule.md.",
+				}},
+			}
+			if err := st.Save(); err != nil {
+				t.Fatal(err)
+			}
+			retiredPath := filepath.Join(dir, retiredSourcesFile)
+			if err := os.WriteFile(retiredPath, []byte(`["docs/legacy-schedule.md"]`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg := curate.Defaults()
+			cfg.StandingProfile = profile
+			a := newApp()
+			a.c = &curate.Curator{St: st, Cfg: cfg, Live: &curate.Live{}}
+			st.Lock()
+			a.c.Publish()
+			st.Unlock()
+
+			// Removing retired_sources.json after Publish must not affect serving against
+			// the already-published snapshot (proves zero per-request os.ReadFile).
+			if err := os.Remove(retiredPath); err != nil {
+				t.Fatal(err)
+			}
+			if profile == memsrc.StandingProfileNucleus4K {
+				resAny, err := a.memory(context.Background(), "entries", json.RawMessage(`{"contribution":"memory","limit":50}`))
+				if err != nil {
+					t.Fatalf("memory RPC failed: %v", err)
+				}
+				for _, e := range resAny.(memsrc.Result).Entries {
+					if e.ID == "e-retired-1" && e.Standing {
+						t.Fatalf("expected published immutable RetiredSources snapshot to exclude e-retired-1 even after file removal")
+					}
+				}
+			}
+
+			var wg sync.WaitGroup
+			stop := make(chan struct{})
+
+			// Writer goroutine simulating daily pass mutating st.S.Cursors under st.Lock()
+			// and periodically republishing snapshots.
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := 0; i < 200; i++ {
+					st.Lock()
+					if st.S.Cursors == nil {
+						st.S.Cursors = map[string]string{}
+					}
+					key := fmt.Sprintf("%s/rec-synth-%03d", entry.SrcRecording, i)
+					st.S.Cursors[key] = fmt.Sprintf("%snot_found:0:%d", curate.RecordingBodyStateCursorPrefix, 1734000000+i)
+					if i%25 == 0 {
+						a.c.Publish()
+					}
+					st.Unlock()
+				}
+				close(stop)
+			}()
+
+			// Concurrent serving readers hitting memoryPageCtx and exitTraces while Cursors is mutated.
+			for r := 0; r < 4; r++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for {
+						select {
+						case <-stop:
+							return
+						default:
+						}
+						if _, err := a.memory(context.Background(), "entries", json.RawMessage(`{"contribution":"memory","limit":20}`)); err != nil {
+							t.Errorf("concurrent memory RPC failed: %v", err)
+							return
+						}
+						if snap := a.c.Live.Snapshot(); snap != nil && snap.State != nil {
+							_, _ = a.exitTraces(snap.State)
+						}
+					}
+				}()
+			}
+
+			wg.Wait()
+		})
+	}
+
+	// Verify activeSourcesCacheKey returns a bounded fixed-length digest regardless of map size.
+	large := make(map[string]bool, 64)
+	for i := 0; i < 64; i++ {
+		large[fmt.Sprintf("recordings/very-long-synthetic-retired-recording-identifier-%03d", i)] = false
+	}
+	k1 := activeSourcesCacheKey(large)
+	if len(k1) != 16 {
+		t.Fatalf("expected fixed 16-char hex digest from activeSourcesCacheKey, got len=%d (%q)", len(k1), k1)
+	}
+	if k2 := activeSourcesCacheKey(large); k1 != k2 {
+		t.Fatalf("expected deterministic activeSourcesCacheKey, got %q vs %q", k1, k2)
 	}
 }

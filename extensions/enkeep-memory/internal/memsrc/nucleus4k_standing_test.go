@@ -353,21 +353,113 @@ func TestStripStandingScopeParensPreservesBodyConditions(t *testing.T) {
 		t.Fatalf("rule body parenthetical must remain intact: got %q want %q", got, bodyScoped)
 	}
 
-	// 2. Only an exitline-appended trailing scope/source tail AFTER coreHead is filtered,
-	// while explicit exception clauses inside that appended tail are preserved.
+	// 2. Only fixed machine provenance or pending-verification tags in an exitline-appended
+	// tail are stripped; user condition sections ("适用：", "情境：", "例外：", "两端：", "并排：")
+	// are preserved 100% verbatim.
 	core := "[硬] 归档温室记录前先核对日期"
-	withExitlineTail := core + "（适用范围：在项目 greenhouse；除非湿度低于 30%）"
-	gotTail := exitline.StripStandingScopeParens(withExitlineTail, core)
-	if strings.Contains(gotTail, "适用范围") || strings.Contains(gotTail, "在项目 greenhouse") {
-		t.Fatalf("expected exitline-appended scope tail stripped, got %q", gotTail)
-	}
-	if !strings.Contains(gotTail, "除非湿度低于 30%") {
-		t.Fatalf("expected explicit exception in appended tail preserved, got %q", gotTail)
+	pureMachineTail := grantZH + "（适用范围待核实；适用对象待核实；来源：chats/c1）〔出自 greenhouse-a〕"
+	if got := exitline.StripStandingScopeParens(pureMachineTail, grantZH); got != grantZH {
+		t.Fatalf("expected only fixed machine tags stripped while body condition kept: got %q want %q", got, grantZH)
 	}
 
-	// 3. Pure exitline-appended scope tail with no exception is removed cleanly while coreHead is preserved.
-	pureTail := grantZH + "（适用范围：主对话；来源：chats/c1）"
-	if got := exitline.StripStandingScopeParens(pureTail, grantZH); got != grantZH {
-		t.Fatalf("expected only exitline-appended tail stripped while body condition kept: got %q want %q", got, grantZH)
+	// 3. Nested parentheses in appended tail: balanced depth matching must preserve
+	// outer and inner clauses verbatim without swallowing preceding text.
+	nestedTail := core + "（适用：发布前；例外：紧急修复（需事后补审））"
+	if got := exitline.StripStandingScopeParens(nestedTail, core); got != nestedTail {
+		t.Fatalf("nested parenthetical tail must be preserved intact: got %q want %q", got, nestedTail)
+	}
+	nestedWithMachine := core + "（适用：发布前；例外：紧急修复（需事后补审）；适用范围待核实）"
+	if got := exitline.StripStandingScopeParens(nestedWithMachine, core); got != nestedTail {
+		t.Fatalf("nested paren tail should drop only machine tag: got %q want %q", got, nestedTail)
+	}
+	// Non-empty prefix text before trailing paren ("before") must be strictly preserved.
+	withBefore := core + " 补充说明（来源：chats/c1）"
+	if got := exitline.StripStandingScopeParens(withBefore, core); got != core+" 补充说明" {
+		t.Fatalf("before-paren tail text must be preserved: got %q want %q", got, core+" 补充说明")
+	}
+	// Unbalanced parentheses must be returned untouched.
+	unbalanced := core + "（适用：发布前（未闭合）"
+	if got := exitline.StripStandingScopeParens(unbalanced, core); got != unbalanced {
+		t.Fatalf("unbalanced paren tail must be returned verbatim: got %q want %q", got, unbalanced)
+	}
+
+	// 4. Situation clause containing "在项目" must NEVER be dropped by substring matching.
+	situationTail := core + "（情境：在项目上线前核对清单；适用范围待核实）"
+	wantSituation := core + "（情境：在项目上线前核对清单）"
+	if got := exitline.StripStandingScopeParens(situationTail, core); got != wantSituation {
+		t.Fatalf("situation clause containing '在项目' must be preserved: got %q want %q", got, wantSituation)
+	}
+
+	// 5. Multi-clause exception tail (sub-clauses after semicolon without repeated prefix)
+	// plus poles/side-notes must remain intact while fixed provenance tags are stripped.
+	multiExcTail := core + "（例外：夜间维护窗口除外；在项目紧急修复时除外；来源：chats/c1）"
+	wantMultiExc := core + "（例外：夜间维护窗口除外；在项目紧急修复时除外）"
+	if got := exitline.StripStandingScopeParens(multiExcTail, core); got != wantMultiExc {
+		t.Fatalf("multi-clause exception tail must be preserved: got %q want %q", got, wantMultiExc)
+	}
+	polesAndNotes := core + "（两端：干燥→缓慢喷雾；湿润→暂停；并排：冬季隔日检查；〔出自 greenhouse-a〕）"
+	wantPolesAndNotes := core + "（两端：干燥→缓慢喷雾；湿润→暂停；并排：冬季隔日检查）"
+	if got := exitline.StripStandingScopeParens(polesAndNotes, core); got != wantPolesAndNotes {
+		t.Fatalf("poles and side-notes must be preserved: got %q want %q", got, wantPolesAndNotes)
+	}
+}
+
+func TestNucleus4KSeg3AcceptsOnlyMetaPrinciples(t *testing.T) {
+	cands := []Candidate{
+		{
+			ID:     "prin-valid-1",
+			Text:   "[原] Prefer direct measurements over assumptions during seasonal review.",
+			Bucket: BucketPrinciple,
+			Facet:  string(entry.Judgement),
+			Domain: WireDomainGeneral,
+			Score:  60,
+			Days:   4,
+			Last:   "2026-12-10",
+		},
+		{
+			ID:     "soft-non-sovereign-1",
+			Text:   "Keep desk stationery arranged neatly by color.",
+			Bucket: BucketContract,
+			Facet:  string(entry.Workflow),
+			Domain: WireDomainGeneral,
+			Score:  95,
+			Days:   3,
+			Last:   "2026-12-10",
+		},
+		{
+			ID:     "world-fact-1",
+			Text:   "Greenhouse east wing holds twelve cedar benches.",
+			Bucket: BucketContract,
+			Facet:  string(entry.World),
+			Domain: WireDomainGeneral,
+			Score:  99,
+			Days:   5,
+			Last:   "2026-12-10",
+		},
+	}
+
+	chosen, traces := ResidentWithinWithOptions(cands, Nucleus4KContentBudgetBytes, 20, ResidentOptions{
+		StandingProfile: StandingProfileNucleus4K,
+		AsOfDay:         "2026-12-10",
+	})
+	chosenIDs := make(map[string]bool, len(chosen))
+	for _, c := range chosen {
+		chosenIDs[c.ID] = true
+	}
+	if !chosenIDs["prin-valid-1"] {
+		t.Fatalf("expected general meta-principle to enter Seg 3, got chosen=%+v", chosenIDs)
+	}
+	if chosenIDs["soft-non-sovereign-1"] || chosenIDs["world-fact-1"] {
+		t.Fatalf("non-principle soft/fact candidates must NOT fall through into Seg 3: chosen=%+v", chosenIDs)
+	}
+	traceByID := make(map[string]entry.ExitTraceItem, len(traces))
+	for _, tr := range traces {
+		traceByID[tr.ID] = tr
+	}
+	for _, id := range []string{"soft-non-sovereign-1", "world-fact-1"} {
+		tr := traceByID[id]
+		if tr.Disposition != entry.ExitDispRecallOnly || tr.ExcludeReason != "nucleus4k_non_nucleus_recall_only" {
+			t.Fatalf("expected %s to stay recall_only/nucleus4k_non_nucleus_recall_only, got %+v", id, tr)
+		}
 	}
 }

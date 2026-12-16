@@ -2,12 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -1259,69 +1260,18 @@ func (a *app) wireFoldOptionsForState(st *store.State, asOfDay string, unifiedLi
 // retiredSourcesFile is the optional state-directory registry listing explicitly
 // retired source paths/KB refs (either ["docs/old.md"], {"sources":["docs/old.md"]},
 // or {"docs/old.md":false}). Unknown/unregistered paths are never treated as retired.
-const retiredSourcesFile = "retired_sources.json"
+const retiredSourcesFile = curate.RetiredSourcesFile
 
-// buildActiveSourcesForState constructs the explicit-retired map (ref -> false)
-// from runtime observations (Curator.RetiredSourcesSnapshot), persisted terminal
-// not_found recording cursors in st.Cursors, and optional <stateDir>/retired_sources.json.
-// Returns nil when no explicitly retired sources are known.
-func buildActiveSourcesForState(stateDir string, st *store.State, c *curate.Curator) map[string]bool {
-	var out map[string]bool
-	markRetired := func(ref string) {
-		ref = strings.TrimSpace(ref)
-		if ref == "" {
-			return
-		}
-		if out == nil {
-			out = make(map[string]bool, 4)
-		}
-		out[ref] = false
+// buildActiveSourcesForOfflineState constructs the explicit-retired map (ref -> false)
+// for single-goroutine offline CLI tools that exclusively own st. Live serving paths
+// never call this function; they read the immutable Snapshot.RetiredSources built
+// once under the store lock in Curator.Publish().
+func buildActiveSourcesForOfflineState(stateDir string, st *store.State) map[string]bool {
+	var cursors map[string]string
+	if st != nil {
+		cursors = st.Cursors
 	}
-	if c != nil {
-		for ref, active := range c.RetiredSourcesSnapshot() {
-			if !active {
-				markRetired(ref)
-			}
-		}
-	}
-	if st != nil && len(st.Cursors) > 0 {
-		recPrefix := entry.SrcRecording + "/"
-		notFoundPrefix := curate.RecordingBodyStateCursorPrefix + "not_found:"
-		for k, v := range st.Cursors {
-			if strings.HasPrefix(k, recPrefix) && strings.HasPrefix(v, notFoundPrefix) {
-				markRetired("recordings/" + strings.TrimPrefix(k, recPrefix))
-			}
-		}
-	}
-	if dir := strings.TrimSpace(stateDir); dir != "" {
-		if raw, err := os.ReadFile(filepath.Join(dir, retiredSourcesFile)); err == nil && len(raw) > 0 {
-			var arr []string
-			if json.Unmarshal(raw, &arr) == nil && len(arr) > 0 {
-				for _, s := range arr {
-					markRetired(s)
-				}
-			} else {
-				var obj struct {
-					Sources []string `json:"sources"`
-				}
-				if json.Unmarshal(raw, &obj) == nil && len(obj.Sources) > 0 {
-					for _, s := range obj.Sources {
-						markRetired(s)
-					}
-				} else {
-					var m map[string]bool
-					if json.Unmarshal(raw, &m) == nil {
-						for k, active := range m {
-							if !active {
-								markRetired(k)
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	return out
+	return curate.CollectRetiredSources(stateDir, cursors)
 }
 
 func activeSourcesCacheKey(m map[string]bool) string {
@@ -1340,14 +1290,15 @@ func activeSourcesCacheKey(m map[string]bool) string {
 		return ""
 	}
 	sort.Strings(keys)
-	return strings.Join(keys, "\x1f")
+	sum := sha256.Sum256([]byte(strings.Join(keys, "\x1f")))
+	return hex.EncodeToString(sum[:8])
 }
 
-func (a *app) activeSourcesForState(st *store.State) map[string]bool {
-	if a == nil {
-		return buildActiveSourcesForState("", st, nil)
+func (a *app) activeSourcesForSnapshot() map[string]bool {
+	if a == nil || a.c == nil {
+		return nil
 	}
-	return buildActiveSourcesForState(a.stateDir(), st, a.c)
+	return a.c.RetiredSourcesSnapshot()
 }
 
 // exitTraces compiles the current standing set and deterministic ExitTrace without taking the store lock,
@@ -1384,7 +1335,7 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	if wireActive {
 		wireFoldOpts, wireFoldKey = a.wireFoldOptionsForState(eff, asOfDay, isApp, reincluded, claimsIn)
 	}
-	activeSources := a.activeSourcesForState(eff)
+	activeSources := a.activeSourcesForSnapshot()
 	extrasKey, _, _, _, _ := a.buildExtrasKeyWithSnapshots(eff, true, asOfDay, isApp, isApp, memGen, claimsIn, snaps)
 	ek := exitTraceCacheKey{extrasKey: extrasKey, room: room, profile: profile, wireActive: wireActive, wireFoldKey: wireFoldKey, activeSrcKey: activeSourcesCacheKey(activeSources)}
 
@@ -1497,7 +1448,7 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	defer attachScopedClaimsCachesForMode(eff, &claimsIn, p.UnifiedLine || active)()
 	p.ClaimsSource = claimsIn.Source
 	if p.ActiveSources == nil {
-		p.ActiveSources = a.activeSourcesForState(eff)
+		p.ActiveSources = snap.RetiredSources
 	}
 	p.WireApplicability = active
 	p.WireHubReincluded = reincluded
@@ -1599,7 +1550,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		StandingProfile:   profile,
 		UnifiedLine:       isUnified,
 		ClaimsSource:      claimsIn.Source,
-		ActiveSources:     a.activeSourcesForState(eff),
+		ActiveSources:     snap.RetiredSources,
 		WireApplicability: active,
 		WireHubReincluded: reincluded,
 	}

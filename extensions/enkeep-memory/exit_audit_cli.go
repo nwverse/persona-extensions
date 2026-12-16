@@ -524,7 +524,7 @@ func runExitAuditWithLoadedState(o exitAuditOpts, st *store.State, dir string, u
 			compileOpts.WireFoldOptions = buildResidentWireFoldOptions(st, today, true, memsrc.HubSupportsWireReincluded(wireHubCaps), "", claimsIn, wirePlaceIdx, nil, "")
 		}
 		compileOpts.NonMainEntityRecallVerified = o.NonMainRecallVerified
-		compileOpts.ActiveSources = buildActiveSourcesForState(dir, st, nil)
+		compileOpts.ActiveSources = buildActiveSourcesForOfflineState(dir, st)
 		compileOpts.YieldStats = &ys
 		compileOpts.UnifiedLineAudit = &lineAudit
 		uOpts := exitline.Options{

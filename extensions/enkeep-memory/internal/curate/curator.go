@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -360,16 +362,18 @@ func (c *Curator) SkippedBodyState(ref string) string {
 	return c.bodyStateSkips[ref]
 }
 
-// RetiredSourcesSnapshot returns an explicit-retired map (ref -> false) for any
-// KB sources observed as not_found during scans or persisted in terminal
-// bodystate:not_found cursors. Unknown/active sources are omitted so callers
-// using explicit-retired semantics never false-positive on unregistered files.
-func (c *Curator) RetiredSourcesSnapshot() map[string]bool {
-	if c == nil {
-		return nil
-	}
+// RetiredSourcesFile is the optional state-directory registry listing explicitly
+// retired source paths/KB refs (either ["docs/old.md"], {"sources":["docs/old.md"]},
+// or {"docs/old.md":false}). Unknown/unregistered paths are never treated as retired.
+const RetiredSourcesFile = "retired_sources.json"
+
+// CollectRetiredSources constructs an immutable explicit-retired map (ref -> false)
+// from persisted terminal bodystate:not_found recording cursors and the optional
+// <stateDir>/retired_sources.json registry. Callers MUST either hold the store lock
+// (such as Curator.Publish) or exclusively own cursors (such as offline CLI reads).
+func CollectRetiredSources(stateDir string, cursors map[string]string) map[string]bool {
 	var out map[string]bool
-	add := func(ref string) {
+	markRetired := func(ref string) {
 		ref = strings.TrimSpace(ref)
 		if ref == "" {
 			return
@@ -379,22 +383,91 @@ func (c *Curator) RetiredSourcesSnapshot() map[string]bool {
 		}
 		out[ref] = false
 	}
-	c.bodyStateSkipMu.Lock()
-	for ref, st := range c.bodyStateSkips {
-		if strings.EqualFold(strings.TrimSpace(st), kbsrc.BodyStateNotFound) {
-			add(ref)
+	if len(cursors) > 0 {
+		recPrefix := entry.SrcRecording + "/"
+		notFoundPrefix := RecordingBodyStateCursorPrefix + kbsrc.BodyStateNotFound + ":"
+		for k, v := range cursors {
+			if strings.HasPrefix(k, recPrefix) && strings.HasPrefix(v, notFoundPrefix) {
+				markRetired("recordings/" + strings.TrimPrefix(k, recPrefix))
+			}
 		}
 	}
-	c.bodyStateSkipMu.Unlock()
-	if c.St != nil && c.St.S != nil && len(c.St.S.Cursors) > 0 {
-		prefix := entry.SrcRecording + "/"
-		for k, v := range c.St.S.Cursors {
-			if strings.HasPrefix(k, prefix) && strings.HasPrefix(v, RecordingBodyStateCursorPrefix+kbsrc.BodyStateNotFound+":") {
-				add("recordings/" + strings.TrimPrefix(k, prefix))
+	if dir := strings.TrimSpace(stateDir); dir != "" {
+		if raw, err := os.ReadFile(filepath.Join(dir, RetiredSourcesFile)); err == nil && len(raw) > 0 {
+			var arr []string
+			if json.Unmarshal(raw, &arr) == nil && len(arr) > 0 {
+				for _, s := range arr {
+					markRetired(s)
+				}
+			} else {
+				var obj struct {
+					Sources []string `json:"sources"`
+				}
+				if json.Unmarshal(raw, &obj) == nil && len(obj.Sources) > 0 {
+					for _, s := range obj.Sources {
+						markRetired(s)
+					}
+				} else {
+					var m map[string]bool
+					if json.Unmarshal(raw, &m) == nil {
+						for k, active := range m {
+							if !active {
+								markRetired(k)
+							}
+						}
+					}
+				}
 			}
 		}
 	}
 	return out
+}
+
+// buildRetiredSourcesLocked builds the immutable retired-sources set once per
+// Publish() while the caller holds the store lock. It combines persisted
+// bodystate:not_found cursors, runtime bodyStateSkips observations, and
+// <stateDir>/retired_sources.json. The returned map must never be mutated after
+// publication.
+func (c *Curator) buildRetiredSourcesLocked() map[string]bool {
+	if c == nil {
+		return nil
+	}
+	var dir string
+	var cursors map[string]string
+	if c.St != nil {
+		dir = c.St.Dir
+		if c.St.S != nil {
+			cursors = c.St.S.Cursors
+		}
+	}
+	out := CollectRetiredSources(dir, cursors)
+	c.bodyStateSkipMu.Lock()
+	for ref, st := range c.bodyStateSkips {
+		if strings.EqualFold(strings.TrimSpace(st), kbsrc.BodyStateNotFound) {
+			ref = strings.TrimSpace(ref)
+			if ref != "" {
+				if out == nil {
+					out = make(map[string]bool, 4)
+				}
+				out[ref] = false
+			}
+		}
+	}
+	c.bodyStateSkipMu.Unlock()
+	return out
+}
+
+// RetiredSourcesSnapshot returns the immutable explicit-retired map (ref -> false)
+// captured on the current published Live snapshot. Serving paths read only this
+// published map and never touch live c.St.S.Cursors or perform disk I/O.
+func (c *Curator) RetiredSourcesSnapshot() map[string]bool {
+	if c == nil || c.Live == nil {
+		return nil
+	}
+	if snap := c.Live.Snapshot(); snap != nil {
+		return snap.RetiredSources
+	}
+	return nil
 }
 
 // RecordingBodyStateCursorPrefix prefixes synthetic recording cursors committed

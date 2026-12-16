@@ -227,7 +227,7 @@ var permPolarityPrefilter = compileAC16Prefilter([]ac16PatGroup{
 		pats: []string{
 			"never", "not", "don't", "forbid", "prohibit", "avoid", "refuse", "ask", "confirm", "require",
 			"未经",
-			"不要", "禁止", "不得", "严禁", "切勿", "不能", "不可", "不允许", "不许", "不准", "别", "勿",
+			"不要", "禁止", "不得", "严禁", "切勿", "不能", "不可",
 			"先确认", "先询问", "先备份", "先核实", "先核查",
 		},
 	},
@@ -237,7 +237,7 @@ var permPolarityPrefilter = compileAC16Prefilter([]ac16PatGroup{
 			"never", "not", "don't", "avoid", "forbid", "prohibit", "refuse",
 			"verify", "check", "confirm", "validate", "audit", "back",
 			"ask", "require", "cite", "preserve", "verbatim", "surface", "separate", "bound", "clean", "inspect",
-			"不要", "禁止", "不得", "严禁", "切勿", "别", "不可", "不能", "不允许", "不许", "不准", "避免", "勿", "慎用",
+			"不要", "禁止", "不得", "严禁", "切勿", "别", "不可", "不能", "避免", "勿", "慎用",
 			"必须", "务必", "一律", "应当",
 			"先核实", "先核查", "先查证", "先确认", "先验证", "先复核", "先审计", "先备份",
 			"先询问", "先查清", "先对照", "先回查", "先检查", "先排查", "先区分", "先保留",
