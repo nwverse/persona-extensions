@@ -4217,7 +4217,7 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 	for _, it := range personPortraitPoolItems(st, views.people, seenIDs) {
 		addSynthetic(it)
 	}
-	for _, it := range stancePoolItems(st, views.stances, seenIDs) {
+	for _, it := range stancePoolItems(st, views.stances, seenIDs, wireBacking) {
 		addSynthetic(it)
 	}
 	if recallTier1On && len(coveredByRecallRule) > 0 {

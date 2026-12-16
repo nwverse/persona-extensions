@@ -64,7 +64,9 @@ func hashStancePlaces(h hash.Hash, ps []entry.StancePlaceRef) {
 // stancePoolItems converts read-only entry.StanceExportView projections into
 // dynamic non-standing recall pool items (standing=false, status=active,
 // rank clamped to [860, 940]). Stance entries NEVER enter the standing nucleus.
-func stancePoolItems(st *store.State, views []entry.StanceExportView, seenIDs map[string]bool) []item {
+// Where/Who/When applicability fields are emitted ONLY when wireBacking is true
+// (matching the wire_applicability capability gate used by ledger and portrait items).
+func stancePoolItems(st *store.State, views []entry.StanceExportView, seenIDs map[string]bool, wireBacking bool) []item {
 	if len(views) == 0 {
 		return nil
 	}
@@ -123,9 +125,6 @@ func stancePoolItems(st *store.State, views []entry.StanceExportView, seenIDs ma
 			Standing:        false,
 			Rank:            rank,
 			Subjects:        slices.Clone(v.Subjects),
-			Where:           convertStanceWhere(v.Where),
-			Who:             convertStanceWho(v.Executors),
-			When:            convertStanceWhen(v.ValidFrom),
 			Layer:           layer,
 			Domain:          dom,
 			Topic:           strings.TrimSpace(v.Topic),
@@ -133,6 +132,11 @@ func stancePoolItems(st *store.State, views []entry.StanceExportView, seenIDs ma
 			UpdatedAt:       strings.TrimSpace(v.UpdatedAt),
 			SpeakerVerified: &sv,
 			Supersedes:      strings.TrimSpace(v.Supersedes),
+		}
+		if wireBacking {
+			e.Where = convertStanceWhere(v.Where)
+			e.Who = convertStanceWho(v.Executors)
+			e.When = convertStanceWhen(v.ValidFrom)
 		}
 		lastDay := ""
 		if len(v.UpdatedAt) >= 10 {

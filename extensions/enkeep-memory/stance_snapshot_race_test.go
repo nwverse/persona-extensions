@@ -107,11 +107,14 @@ func TestStanceSnapshotIsolationAndConcurrentRace(t *testing.T) {
 		t.Fatalf("memory(off) returned %d stance entries, want 0", len(resOff.Entries))
 	}
 
-	// 2) stance_layer="shadow": Publish() caches snapshot, but serving STILL omits stances.
+	// 2) stance_layer="shadow": Publish() skips loading stances and serving omits stances.
 	a.c.UpdateConfig(func(cf *curate.Config) { cf.StanceLayer = curate.StanceLayerShadow })
 	st.Lock()
 	a.c.Publish()
 	st.Unlock()
+	if views, gen := a.c.StancesSnapshot(); len(views) != 0 || gen != 0 {
+		t.Fatalf("under shadow, StancesSnapshot = (%d, %d), want (0, 0)", len(views), gen)
+	}
 	a.invalidateLocalMemoryCaches()
 	resShadow := callMemory(`{"contribution":"memory","limit":50,"layers":["stance"]}`)
 	if len(resShadow.Entries) != 0 {
@@ -149,7 +152,6 @@ func TestStanceSnapshotIsolationAndConcurrentRace(t *testing.T) {
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 
-	// 4 concurrent serving readers.
 	for r := 0; r < 4; r++ {
 		wg.Add(1)
 		go func() {
@@ -169,7 +171,6 @@ func TestStanceSnapshotIsolationAndConcurrentRace(t *testing.T) {
 		}()
 	}
 
-	// Writer goroutine updating stances-state.json + calling Publish() + hot-toggling stance_layer.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -192,9 +193,12 @@ func TestStanceSnapshotIsolationAndConcurrentRace(t *testing.T) {
 type fakeCLIStanceModel struct{}
 
 func (fakeCLIStanceModel) Complete(_ context.Context, r model.Request) (model.Response, error) {
+	if !r.StrictModels {
+		return model.Response{}, errors.New("StrictModels not set")
+	}
 	for _, m := range r.Models {
-		if stance.IsForbiddenGPTModel(m) {
-			return model.Response{}, errors.New("forbidden model reached Complete")
+		if !stance.IsAllowedStanceModel(m) {
+			return model.Response{}, errors.New("disallowed model reached Complete")
 		}
 	}
 	return model.Response{
@@ -221,18 +225,28 @@ func TestStanceCLISubcommands(t *testing.T) {
 		t.Fatalf("write units: %v", err)
 	}
 
-	// 1) Refuses GPT model flag fail-closed.
-	var buf bytes.Buffer
-	err := runStanceBackfillCommand([]string{"-state", dir, "-units", unitsFile, "-model", "gpt-5.4"}, fakeCLIStanceModel{}, &buf)
-	if !errors.Is(err, stance.ErrNoAllowedModel) {
-		t.Fatalf("expected ErrNoAllowedModel for -model gpt-5.4, got %v", err)
+	// 1) Refuses GPT/o-series/unallowlisted models, forbidden providers, and forbidden CLI commands fail-closed.
+	badInvocations := [][]string{
+		{"-state", dir, "-units", unitsFile, "-model", "gpt-5.4"},
+		{"-state", dir, "-units", unitsFile, "-model", "o3@2025"},
+		{"-state", dir, "-units", unitsFile, "-model", "custom-alias"},
+		{"-state", dir, "-units", unitsFile, "-pi", "-provider", "openai"},
+		{"-state", dir, "-units", unitsFile, "-pi", "-provider", "azure-openai"},
+		{"-state", dir, "-units", unitsFile, "-model-cmd", "codex"},
+	}
+	for _, argv := range badInvocations {
+		var buf bytes.Buffer
+		err := runStanceBackfillCommand(argv, fakeCLIStanceModel{}, &buf)
+		if !errors.Is(err, stance.ErrNoAllowedModel) {
+			t.Fatalf("argv=%v got err=%v, want ErrNoAllowedModel", argv, err)
+		}
 	}
 
 	// 2) Runs backfill with injected model and writes stances-state.json.
 	// Use a high memory-yield threshold because the full -race test binary's shadow RSS exceeds 240 MiB;
 	// memory-pressure yielding itself is verified deterministically in internal/stance tests.
-	buf.Reset()
-	err = runStanceBackfillCommand([]string{"-state", dir, "-units", unitsFile, "-days", "30", "-memory-yield-mib", "16384"}, fakeCLIStanceModel{}, &buf)
+	var buf bytes.Buffer
+	err := runStanceBackfillCommand([]string{"-state", dir, "-units", unitsFile, "-days", "30", "-memory-yield-mib", "16384"}, fakeCLIStanceModel{}, &buf)
 	if err != nil {
 		t.Fatalf("stance-backfill failed: %v", err)
 	}

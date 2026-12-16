@@ -545,14 +545,6 @@ func entryProjectMatch(x Entry, wantProjects []string) (hasProjectScope bool, ma
 			}
 			continue
 		}
-		if strings.HasPrefix(low, "project:") {
-			hasProjectScope = true
-			pid := strings.TrimPrefix(low, "project:")
-			if slices.Contains(wantProjects, pid) {
-				matched = true
-			}
-			continue
-		}
 		if slices.Contains(wantProjects, low) {
 			matched = true
 		}

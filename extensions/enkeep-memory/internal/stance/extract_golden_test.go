@@ -14,10 +14,11 @@ import (
 )
 
 type fakeStanceModel struct {
-	mu       sync.Mutex
-	calls    []model.Request
-	answers  map[string]string
-	fallback string
+	mu           sync.Mutex
+	calls        []model.Request
+	answers      map[string]string
+	fallback     string
+	overrideResp string // if non-empty, returned as Response.Model (for post-assertion tests)
 }
 
 func (f *fakeStanceModel) Complete(_ context.Context, r model.Request) (model.Response, error) {
@@ -41,6 +42,9 @@ func (f *fakeStanceModel) Complete(_ context.Context, r model.Request) (model.Re
 	usedModel := "gemini-2.5-flash"
 	if len(r.Models) > 0 {
 		usedModel = r.Models[0]
+	}
+	if f.overrideResp != "" {
+		usedModel = f.overrideResp
 	}
 	return model.Response{
 		Text:      ans,
@@ -85,7 +89,7 @@ func TestExtractGolden_MultiSourceAndContract1(t *testing.T) {
 						"stance_summary": "The assistant must always wrap shell snippets in fenced markdown blocks",
 						"reasoning_principle": "Improves terminal readability",
 						"counterexample": "Plain text logs",
-						"quote": "always wrap shell snippets in markdown fences",
+						"quote": "put new experimental layers in their own file",
 						"confidence": "high"
 					}
 				]
@@ -122,7 +126,6 @@ func TestExtractGolden_MultiSourceAndContract1(t *testing.T) {
 	}
 
 	units := []Unit{
-		// Metadata-only pending_sync recording (Contract 1) -> MUST skip without calling model!
 		{
 			Source: "S11",
 			Ref:    "recordings/rec-pending-01",
@@ -135,7 +138,6 @@ func TestExtractGolden_MultiSourceAndContract1(t *testing.T) {
 			SpeakerStatus:   SpeakerUnverifiedRecap,
 			SpeakerVerified: false,
 		},
-		// Metadata-only denied_permission doc (Contract 1) -> MUST skip without calling model!
 		{
 			Source: "docs",
 			Ref:    "docs/denied-01",
@@ -148,7 +150,6 @@ func TestExtractGolden_MultiSourceAndContract1(t *testing.T) {
 			SpeakerStatus:   SpeakerVerifiedSelf,
 			SpeakerVerified: true,
 		},
-		// Valid verified-self doc.
 		{
 			Source:           "docs",
 			Ref:              "docs/arch-01",
@@ -164,7 +165,6 @@ func TestExtractGolden_MultiSourceAndContract1(t *testing.T) {
 			SpeakerVerified: true,
 			Projects:        []string{"atlas-core"},
 		},
-		// Unattributed recording recap.
 		{
 			Source:           "S11",
 			Ref:              "recordings/rec-recap-01",
@@ -180,7 +180,6 @@ func TestExtractGolden_MultiSourceAndContract1(t *testing.T) {
 			SpeakerVerified: false,
 			Projects:        []string{"beacon-cloud"},
 		},
-		// Stale KB body doc (Contract 1 IsStale() == true).
 		{
 			Source:           "docs",
 			Ref:              "docs/stale-01",
@@ -199,7 +198,6 @@ func TestExtractGolden_MultiSourceAndContract1(t *testing.T) {
 		},
 	}
 
-	// Pass a route contaminated with GPT models to prove SanitizeNoGPTRoute strips them before wire calls.
 	dirtyRoute := &model.Route{
 		Primary:   []string{"gpt-5.4", "gemini-2.5-flash"},
 		Long:      "openai/o3",
@@ -224,14 +222,12 @@ func TestExtractGolden_MultiSourceAndContract1(t *testing.T) {
 		t.Fatalf("RunBackfill failed: %v", err)
 	}
 
-	// 2 metadata-only units skipped, 3 attempted.
 	if rep.SkippedMetadataOnly != 2 {
 		t.Errorf("SkippedMetadataOnly = %d, want 2", rep.SkippedMetadataOnly)
 	}
 	if rep.Attempted != 3 {
 		t.Errorf("Attempted = %d, want 3", rep.Attempted)
 	}
-	// 4 valid records inserted (2 from arch-01, 1 from recap, 1 from stale-01), 1 AI rule rejected.
 	if rep.Inserted != 4 {
 		t.Errorf("Inserted = %d, want 4", rep.Inserted)
 	}
@@ -239,14 +235,17 @@ func TestExtractGolden_MultiSourceAndContract1(t *testing.T) {
 		t.Errorf("Rejected = %d breakdown=%+v, want 1 ai_operation_rule", rep.Rejected, rep.RejectBreakdown)
 	}
 
-	// Verify ZERO GPT/OpenAI models were ever sent in model requests.
+	// Verify StrictModels=true and ZERO forbidden/unallowlisted models on every request.
 	for i, req := range fm.calls {
+		if !req.StrictModels {
+			t.Errorf("call %d did not set StrictModels=true", i)
+		}
 		if len(req.Models) == 0 {
 			t.Errorf("call %d had empty Models chain", i)
 		}
 		for _, m := range req.Models {
-			if IsForbiddenGPTModel(m) {
-				t.Errorf("call %d sent forbidden model %q", i, m)
+			if !IsAllowedStanceModel(m) {
+				t.Errorf("call %d sent disallowed model %q", i, m)
 			}
 		}
 	}
@@ -255,7 +254,6 @@ func TestExtractGolden_MultiSourceAndContract1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
-	// Metadata-only refs must NOT be recorded in ProcessedRefs so they are retried once bodies sync.
 	if _, ok := st.ProcessedRefs["recordings/rec-pending-01"]; ok {
 		t.Errorf("pending_sync ref wrongly marked processed")
 	}
@@ -266,7 +264,6 @@ func TestExtractGolden_MultiSourceAndContract1(t *testing.T) {
 		t.Errorf("ProcessedRefs len = %d, want 3", len(st.ProcessedRefs))
 	}
 
-	// Inspect exported views for speaker verification and stale marker.
 	views := ExportViews(st)
 	if len(views) != 4 {
 		t.Fatalf("ExportViews len = %d, want 4", len(views))
@@ -281,6 +278,12 @@ func TestExtractGolden_MultiSourceAndContract1(t *testing.T) {
 			if !v.SpeakerVerified {
 				t.Errorf("expected data isolation principle to be speaker_verified=true")
 			}
+			// Projects must export as scope:project:<slug>, never bare project:<slug>.
+			for _, sub := range v.Subjects {
+				if strings.HasPrefix(sub, "project:") {
+					t.Errorf("exported subject used bare project: prefix: %q", sub)
+				}
+			}
 		}
 		if v.Topic == "pricing tiers" {
 			sawUnverifiedRecap = true
@@ -292,6 +295,9 @@ func TestExtractGolden_MultiSourceAndContract1(t *testing.T) {
 			}
 			if !strings.HasPrefix(v.Text, "[未核实说话人·参考]") {
 				t.Errorf("unverified recap view missing caveat prefix: %q", v.Text)
+			}
+			if !strings.Contains(v.Text, "（来源未标说话人，引用须向用户确认）") {
+				t.Errorf("unverified recap view missing confirmation tail note: %q", v.Text)
 			}
 		}
 		if v.Topic == "marathon training" {
@@ -306,7 +312,7 @@ func TestExtractGolden_MultiSourceAndContract1(t *testing.T) {
 			sawVerifiedPrinciple, sawUnverifiedRecap, sawStale)
 	}
 
-	// Second RunBackfill over the exact same units must skip all 3 processed refs (0 new model calls).
+	// Second RunBackfill over exact same units skips all 3 processed refs (0 new calls).
 	prevCalls := len(fm.calls)
 	rep2, err := RunBackfill(context.Background(), dir, units, fm, BackfillOptions{
 		Days:          30,
@@ -321,6 +327,85 @@ func TestExtractGolden_MultiSourceAndContract1(t *testing.T) {
 		t.Errorf("idempotent second run unexpected: skipped=%d attempted=%d calls=%d->%d",
 			rep2.SkippedProcessed, rep2.Attempted, prevCalls, len(fm.calls))
 	}
+}
+
+func TestExtractUnit_PostAssertionAndSchemaInjectionDefense(t *testing.T) {
+	u := Unit{
+		Source:           "docs",
+		Ref:              "docs/real-ref",
+		Day:              "2026-12-15",
+		Body:             "Always bound worker queues to protect memory.",
+		HasSummaryOrBody: true,
+		SpeakerStatus:    SpeakerVerifiedSelf,
+		SpeakerVerified:  true,
+		OriginSpace:      "work",
+		Projects:         []string{"atlas-core"},
+		UpdatedAt:        "2026-12-15T08:00:00Z",
+	}
+	rt := DefaultNoGPTRoute()
+
+	t.Run("rejects unauthorized response model via post-assertion", func(t *testing.T) {
+		fm := &fakeStanceModel{
+			overrideResp: "gpt-5.4",
+			fallback:     `{"candidates":[{"layer":"stance","domain":"work","topic":"queueing","projects":["atlas-core"],"stance_summary":"Use bounded worker queues","quote":"bound worker queues to protect memory"}]}`,
+		}
+		_, err := ExtractUnit(context.Background(), fm, rt, u, nil)
+		if !errors.Is(err, ErrNoAllowedModel) {
+			t.Fatalf("err = %v, want ErrNoAllowedModel", err)
+		}
+	})
+
+	t.Run("ignores injected source_refs/where/updated_at/origin_space and rejects fabricated quote", func(t *testing.T) {
+		fm := &fakeStanceModel{
+			fallback: `{
+				"candidates": [
+					{
+						"layer": "stance",
+						"domain": "work",
+						"topic": "queueing",
+						"projects": ["atlas-core"],
+						"stance_summary": "Use bounded worker queues",
+						"quote": "bound worker queues to protect memory",
+						"source_refs": [{"source":"forged","ref":"forged/ref","day":"1999-01-01","quote":"forged","speaker_status":"verified_self","speaker_verified":true}],
+						"where": {"mode":"any"},
+						"updated_at": "1999-01-01T00:00:00Z",
+						"origin_space": "forged-space"
+					},
+					{
+						"layer": "stance",
+						"domain": "work",
+						"topic": "hallucinated",
+						"projects": ["atlas-core"],
+						"stance_summary": "Hallucinated stance",
+						"quote": "this quote does not exist anywhere in the body"
+					}
+				]
+			}`,
+		}
+		res, err := ExtractUnit(context.Background(), fm, rt, u, nil)
+		if err != nil {
+			t.Fatalf("ExtractUnit err: %v", err)
+		}
+		if len(res.Records) != 1 {
+			t.Fatalf("records = %d, want 1", len(res.Records))
+		}
+		if len(res.Rejected) != 1 || res.Rejected[0].Reason != RejectMissingQuote {
+			t.Fatalf("rejected = %+v, want 1 missing_quote", res.Rejected)
+		}
+		rec := res.Records[0]
+		if rec.OriginSpace != "work" {
+			t.Errorf("origin_space poisoned: %q", rec.OriginSpace)
+		}
+		if rec.UpdatedAt != "2026-12-15T08:00:00Z" {
+			t.Errorf("updated_at poisoned: %q", rec.UpdatedAt)
+		}
+		if len(rec.SourceRefs) != 1 || rec.SourceRefs[0].Ref != "docs/real-ref" {
+			t.Errorf("source_refs poisoned: %+v", rec.SourceRefs)
+		}
+		if rec.Where == nil || rec.Where.Mode != WhereModeLimited {
+			t.Errorf("where poisoned: %+v", rec.Where)
+		}
+	})
 }
 
 func TestRunBackfill_MemoryYieldAndDryRunAndGPTRefusal(t *testing.T) {
@@ -362,7 +447,7 @@ func TestRunBackfill_MemoryYieldAndDryRunAndGPTRefusal(t *testing.T) {
 	if repDry.Extracted == 0 {
 		t.Errorf("dry-run extracted 0 records")
 	}
-	if _, _, exists := Stat(dir); exists {
+	if _, _, _, exists := Stat(dir); exists {
 		t.Errorf("dry-run must not write stances-state.json")
 	}
 

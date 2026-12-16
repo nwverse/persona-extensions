@@ -28,6 +28,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/prompts"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/speaker"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stance"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/verify"
@@ -73,11 +74,20 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	live.begin("daily", day, c.now())
 	defer live.end()
 	c.St.Lock()
-	defer c.St.Unlock()
+	stLocked := true
+	defer func() {
+		if stLocked {
+			c.St.Unlock()
+		}
+	}()
 	// RunDaily no longer loads the full cold tier via holdCold/AcquireCold.
 	// Consolidation and re-tiering stream the cold segments in fixed batches while hot state stays compact.
 	c.St.BeginEventBatch()
-	defer func() { _ = c.St.EndEventBatch() }()
+	defer func() {
+		if stLocked {
+			_ = c.St.EndEventBatch()
+		}
+	}()
 	// Drain pending LiveDelta events at the start of primary writes (do NOT truncate until Save+Publish).
 	var pendingDrainSeq uint64
 	if !dry {
@@ -548,10 +558,13 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		run.Notes = append(run.Notes, fmt.Sprintf("强制重跑有 %d 个历史已读块的原始答复不可解析，已按未读重新送模型", n))
 		c.logf("daily %s forced rerun: %d done part(s) had unparseable raw answer, re-sent to model", day, n)
 	}
-	// Incremental judgement-and-stance extraction (isolated sidecar stances-state.json).
-	// Runs only when stance_layer is "shadow" or "on"; when "off" (default) it is a zero-cost no-op.
-	if !dry && m != nil && !modelDown {
-		c.runDailyStancePass(ctx, day, units, m, dry, run)
+	// Snapshot triage-admitted units for optional incremental stance extraction
+	// BEFORE releasing Stage 2 slices. Blocked chats/senders, privacy keywords,
+	// bulk mail, noise, and non-intersect units are strictly excluded.
+	var stanceUnits []stance.Unit
+	stanceMode := c.Config().StanceLayerMode()
+	if !dry && c.Model != nil && !modelDown && (stanceMode == StanceLayerShadow || stanceMode == StanceLayerOn) {
+		stanceUnits = buildStanceUnitsFromAdmitted(day, admitted, byRef)
 	}
 	// Release digest-only sidecars (Items + Done) and the key-only forced-rerun index immediately
 	// after Stage 2 digestion so their heap never overlaps with Stage 3 streaming consolidation.
@@ -572,6 +585,38 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	dropDone()
 	if !dry {
 		c.finishClaimsReread()
+	}
+	// Incremental judgement-and-stance extraction (isolated sidecar stances-state.json).
+	// Runs OUTSIDE c.St.Lock() and bounded by BackgroundPaused / MemoryGuard / ModelGate / unit cap.
+	if len(stanceUnits) > 0 {
+		stanceDir := strings.TrimSpace(c.St.Dir)
+		stanceCfg := c.Config()
+		stanceRoute, routeErr := c.resolveStanceRoute()
+		if routeErr != nil {
+			c.logf("daily %s stance pass skipped (mode=%s): %v", day, stanceMode, routeErr)
+		} else if stanceDir != "" {
+			var stanceUsage bufferedUsage
+			_ = c.St.EndEventBatch()
+			c.St.Unlock()
+			stLocked = false
+
+			stanceRep, stanceErr := c.runDailyStancePassUnlocked(ctx, day, stanceDir, stanceUnits, c.Model, stanceRoute, stanceCfg, &stanceUsage)
+
+			c.St.Lock()
+			stLocked = true
+			c.St.BeginEventBatch()
+
+			stanceUsage.Flush(c.St)
+			recordStanceRunCounts(run, stanceRep)
+			if stanceErr != nil {
+				c.logf("daily %s stance pass error (mode=%s): %v", day, stanceMode, stanceErr)
+			}
+			if stanceRep.Inserted > 0 || stanceRep.Updated > 0 || stanceRep.Superseded > 0 || stanceRep.Rejected > 0 || stanceRep.Yielded {
+				c.logf("daily %s stance pass (mode=%s): scanned=%d extracted=%d inserted=%d updated=%d superseded=%d rejected=%d skipped_meta=%d yielded=%v(%s)",
+					day, stanceMode, stanceRep.Scanned, stanceRep.Extracted, stanceRep.Inserted, stanceRep.Updated, stanceRep.Superseded, stanceRep.Rejected, stanceRep.SkippedMetadataOnly, stanceRep.Yielded, stanceRep.YieldReason)
+			}
+		}
+		stanceUnits = nil
 	}
 	if c.St.HasColdTier() && !c.St.ColdLoaded() {
 		runtime.GC()

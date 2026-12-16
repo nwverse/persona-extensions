@@ -3,6 +3,7 @@ package stance
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -12,12 +13,18 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 )
 
-// ErrNoAllowedModel is returned by SanitizeNoGPTRoute when no permitted
-// non-GPT model remains after stripping forbidden OpenAI/GPT models.
+// ErrNoAllowedModel is returned when no permitted non-GPT model remains after
+// allowlist + denylist filtering, when a forbidden CLI provider/command is
+// requested, or when a model response arrives from an unauthorized model.
 var ErrNoAllowedModel = errors.New("stance extraction route has no allowed non-GPT model")
 
-// DefaultNoGPTRoute returns the default permitted route for stance extraction:
-// Gemini Flash primary, Claude Sonnet long fallback, Claude Haiku short fallback.
+// DefaultAllowedModelPrefixes defines the default allowlist of non-GPT model
+// families permitted for stance extraction (Gemini and Claude families).
+var DefaultAllowedModelPrefixes = []string{"gemini-", "claude-"}
+
+// DefaultNoGPTRoute returns the default permitted route for offline CLI stance
+// extraction: Gemini Flash primary, Claude Sonnet long fallback, Claude Haiku
+// short fallback.
 func DefaultNoGPTRoute() *model.Route {
 	return &model.Route{
 		Primary:   []string{"gemini-2.5-flash"},
@@ -28,41 +35,159 @@ func DefaultNoGPTRoute() *model.Route {
 	}
 }
 
-var forbiddenReasoningModelRe = regexp.MustCompile(`(^|[/._:-])(o1|o3|o4)($|[/._:-])`)
+var (
+	// Matches o1/o3/o4/o5/... series including compact variants such as o1preview,
+	// o3@2025, o4mini, o5, openai/o3-mini, etc.
+	forbiddenOSeriesRe = regexp.MustCompile(`(^|[/._:@-])o[1-9]($|[/._:@-]|mini|preview|pro|high|low|medium|[0-9])`)
+	// Explicit non-GPT CLI binaries permitted for stance-backfill -model-cmd.
+	allowedCLIModelCmds = []string{"claude", "gemini", "pi"}
+)
 
-// IsForbiddenGPTModel reports whether modelName refers to any GPT / OpenAI /
-// Codex / o1 / o3 / o4 model that must never be invoked by the stance layer.
+// IsForbiddenGPTModel reports whether modelName matches any forbidden OpenAI,
+// GPT, Codex, Azure OpenAI, legacy completion, moderation, or o-series model.
 func IsForbiddenGPTModel(modelName string) bool {
 	s := strings.ToLower(strings.TrimSpace(modelName))
 	if s == "" {
 		return false
 	}
-	// Strip optional effort or tag suffixes separated by spaces.
 	if idx := strings.IndexAny(s, " \t"); idx >= 0 {
 		s = s[:idx]
 	}
-	for _, sub := range []string{"gpt", "openai", "codex", "chatgpt"} {
+	for _, sub := range []string{
+		"gpt", "openai", "codex", "chatgpt",
+		"davinci", "babbage", "curie", "ada-002",
+		"computer-use", "omni-moderation",
+		"azure/", "azure:",
+	} {
 		if strings.Contains(s, sub) {
 			return true
 		}
 	}
-	if forbiddenReasoningModelRe.MatchString(s) {
+	if forbiddenOSeriesRe.MatchString(s) {
 		return true
 	}
 	return false
 }
 
-// SanitizeNoGPTModels removes any forbidden GPT/OpenAI/o1/o3/o4/codex entries
-// from models, returning (allowed, stripped, err). Returns ErrNoAllowedModel
-// when no permitted model remains.
-func SanitizeNoGPTModels(models []string) (allowed []string, stripped []string, err error) {
+// IsAllowedStanceModel enforces BOTH the denylist (IsForbiddenGPTModel) and
+// prefix allowlist (DefaultAllowedModelPrefixes plus any optional extra
+// non-GPT prefixes). Unknown custom aliases or unallowlisted providers fail closed.
+func IsAllowedStanceModel(modelName string, extraAllowPrefixes ...string) bool {
+	s := strings.ToLower(strings.TrimSpace(modelName))
+	if s == "" {
+		return false
+	}
+	if idx := strings.IndexAny(s, " \t"); idx >= 0 {
+		s = s[:idx]
+	}
+	if IsForbiddenGPTModel(s) {
+		return false
+	}
+	// Strip optional provider prefix (e.g. "google/gemini-2.5-flash" or
+	// "anthropic/claude-sonnet-5-5"), rejecting forbidden providers first.
+	base := s
+	if slash := strings.LastIndexByte(s, '/'); slash >= 0 {
+		prov := s[:slash]
+		if strings.Contains(prov, "openai") || strings.Contains(prov, "azure") {
+			return false
+		}
+		base = s[slash+1:]
+	}
+	if base == "" {
+		return false
+	}
+	for _, pfx := range DefaultAllowedModelPrefixes {
+		if strings.HasPrefix(base, pfx) {
+			return true
+		}
+	}
+	for _, rawPfx := range extraAllowPrefixes {
+		pfx := strings.ToLower(strings.TrimSpace(rawPfx))
+		if pfx == "" || IsForbiddenGPTModel(pfx) {
+			continue
+		}
+		if strings.HasPrefix(base, pfx) || strings.HasPrefix(s, pfx) {
+			return true
+		}
+	}
+	return false
+}
+
+// ModelMatchesAllowedChain verifies a response's reported model ID after a call
+// returns: it must pass IsAllowedStanceModel and match one of the candidates in
+// chain (either exact, stripped-provider exact, or a version-suffixed variant of
+// a chain candidate such as "gemini-2.5-flash-001").
+func ModelMatchesAllowedChain(respModel string, chain []string, extraAllowPrefixes ...string) bool {
+	rm := strings.ToLower(strings.TrimSpace(respModel))
+	if rm == "" || !IsAllowedStanceModel(rm, extraAllowPrefixes...) {
+		return false
+	}
+	stripProvider := func(m string) string {
+		if slash := strings.LastIndexByte(m, '/'); slash >= 0 {
+			return m[slash+1:]
+		}
+		return m
+	}
+	rmBase := stripProvider(rm)
+	for _, raw := range chain {
+		c := strings.ToLower(strings.TrimSpace(raw))
+		if c == "" {
+			continue
+		}
+		cBase := stripProvider(c)
+		if rm == c || rmBase == cBase {
+			return true
+		}
+		for _, sep := range []string{"-", "@", ":"} {
+			if strings.HasPrefix(rm, c+sep) || strings.HasPrefix(rmBase, cBase+sep) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ValidateCLIProvider rejects forbidden provider names (such as openai or azure)
+// on offline CLI invocations.
+func ValidateCLIProvider(provider string) error {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	if p == "" {
+		return nil
+	}
+	for _, bad := range []string{"openai", "azure", "chatgpt", "codex"} {
+		if strings.Contains(p, bad) {
+			return fmt.Errorf("%w: forbidden provider %q", ErrNoAllowedModel, provider)
+		}
+	}
+	return nil
+}
+
+// ValidateCLIModelCmd restricts -model-cmd to the known non-GPT CLI allowlist.
+func ValidateCLIModelCmd(cmd string) error {
+	c := strings.TrimSpace(cmd)
+	if c == "" {
+		return fmt.Errorf("%w: empty model command", ErrNoAllowedModel)
+	}
+	base := strings.ToLower(filepath.Base(c))
+	base = strings.TrimSuffix(base, ".exe")
+	if !slices.Contains(allowedCLIModelCmds, base) {
+		return fmt.Errorf("%w: model command %q is not in non-GPT allowlist (%s)",
+			ErrNoAllowedModel, cmd, strings.Join(allowedCLIModelCmds, ", "))
+	}
+	return nil
+}
+
+// SanitizeNoGPTModels filters models using both IsForbiddenGPTModel and the
+// allowlist (DefaultAllowedModelPrefixes plus extraAllowPrefixes), returning
+// (allowed, stripped, err). Returns ErrNoAllowedModel when empty.
+func SanitizeNoGPTModels(models []string, extraAllowPrefixes ...string) (allowed []string, stripped []string, err error) {
 	seen := make(map[string]bool, len(models))
 	for _, raw := range models {
 		m := strings.TrimSpace(raw)
 		if m == "" {
 			continue
 		}
-		if IsForbiddenGPTModel(m) {
+		if !IsAllowedStanceModel(m, extraAllowPrefixes...) {
 			stripped = append(stripped, m)
 			continue
 		}
@@ -78,11 +203,10 @@ func SanitizeNoGPTModels(models []string) (allowed []string, stripped []string, 
 	return allowed, stripped, nil
 }
 
-// SanitizeNoGPTRoute clones rt while hard-stripping every GPT/OpenAI/o1/o3/o4/codex
-// model from Primary, Long, Short, and Fallback. It never mutates the input route.
-// If any forbidden model is stripped and rt.Logf is set, a warning is logged.
-// Returns ErrNoAllowedModel if rt is nil or no allowed model remains after filtering.
-func SanitizeNoGPTRoute(rt *model.Route) (*model.Route, error) {
+// SanitizeNoGPTRoute clones rt while stripping every forbidden or unallowlisted
+// model from Primary, Long, Short, and Fallback. It never mutates rt.
+// Returns ErrNoAllowedModel if rt is nil or no allowed model remains.
+func SanitizeNoGPTRoute(rt *model.Route, extraAllowPrefixes ...string) (*model.Route, error) {
 	if rt == nil {
 		return nil, ErrNoAllowedModel
 	}
@@ -94,7 +218,7 @@ func SanitizeNoGPTRoute(rt *model.Route) (*model.Route, error) {
 			if m == "" {
 				continue
 			}
-			if IsForbiddenGPTModel(m) {
+			if !IsAllowedStanceModel(m, extraAllowPrefixes...) {
 				stripped = append(stripped, m)
 				continue
 			}
@@ -109,7 +233,7 @@ func SanitizeNoGPTRoute(rt *model.Route) (*model.Route, error) {
 		if m == "" {
 			return ""
 		}
-		if IsForbiddenGPTModel(m) {
+		if !IsAllowedStanceModel(m, extraAllowPrefixes...) {
 			stripped = append(stripped, m)
 			return ""
 		}
@@ -128,13 +252,8 @@ func SanitizeNoGPTRoute(rt *model.Route) (*model.Route, error) {
 		Now:       rt.Now,
 	}
 	if len(stripped) > 0 && rt.Logf != nil {
-		rt.Logf("enkeep-memory: stance route stripped forbidden model(s): %s", strings.Join(stripped, ", "))
+		rt.Logf("enkeep-memory: stance route stripped disallowed model(s): %s", strings.Join(stripped, ", "))
 	}
-	if !out.Enabled() && out.Long == "" && out.Short == "" && len(out.Primary) == 0 && len(out.Fallback) == 0 {
-		return nil, fmt.Errorf("%w (stripped %d forbidden model(s))", ErrNoAllowedModel, len(stripped))
-	}
-	// If Short was stripped while Long or Fallback survived, backfill Short from
-	// Fallback/Long so short-call routing remains enabled.
 	if len(out.Primary) == 0 && out.Short == "" {
 		if len(out.Fallback) > 0 {
 			out.Short = out.Fallback[0]
@@ -146,22 +265,22 @@ func SanitizeNoGPTRoute(rt *model.Route) (*model.Route, error) {
 		out.Long = out.Short
 	}
 	if !out.Enabled() {
-		return nil, fmt.Errorf("%w (stripped %d forbidden model(s))", ErrNoAllowedModel, len(stripped))
+		return nil, fmt.Errorf("%w (stripped %d disallowed model(s))", ErrNoAllowedModel, len(stripped))
 	}
 	return out, nil
 }
 
 // RouteChainForEstimate resolves the ordered non-GPT candidate chain for a call
 // of estTokens using a filtered copy of rt.
-func RouteChainForEstimate(rt *model.Route, estTokens int) ([]string, error) {
-	clean, err := SanitizeNoGPTRoute(rt)
+func RouteChainForEstimate(rt *model.Route, estTokens int, extraAllowPrefixes ...string) ([]string, error) {
+	clean, err := SanitizeNoGPTRoute(rt, extraAllowPrefixes...)
 	if err != nil {
 		return nil, err
 	}
 	var chain []string
 	add := func(m string) {
 		m = strings.TrimSpace(m)
-		if m == "" || IsForbiddenGPTModel(m) || slices.Contains(chain, m) || len(chain) >= 8 {
+		if m == "" || !IsAllowedStanceModel(m, extraAllowPrefixes...) || slices.Contains(chain, m) || len(chain) >= 8 {
 			return
 		}
 		chain = append(chain, m)
@@ -187,13 +306,14 @@ func RouteChainForEstimate(rt *model.Route, estTokens int) ([]string, error) {
 
 // ValidateAndClassify enforces the three generic anti-mixing and speaker-verifiability
 // gates on a candidate before persistence:
-//  1. Reject AI/assistant operational engineering rules (interaction_rule) from
-//     entering domain_principle or stance (pure generic mechanism, zero personal vocab).
-//  2. Enforce topic/domain anchoring, verifiable source quotes, and reasoning +
-//     counterexample/boundary completeness (plus vague personality & paraphrase guards).
-//  3. Enforce speaker verifiability: unattributed recaps and secondhand reported
-//     speech are strictly downgraded to status="tentative_unverified",
-//     confidence="tentative", speaker_verified=false.
+//  1. Reject AI/assistant operational rules (interaction_rule) via structural
+//     subject/actor + assistant-action detection without blocking domain stances.
+//  2. Enforce topic/domain anchoring, verbatim quote presence in UnitBody, and
+//     reasoning + counterexample/boundary completeness.
+//  3. Enforce speaker verifiability: reject quotes explicitly attributed to
+//     other speakers in diarized/multi-speaker units (RejectOtherSpeaker);
+//     downgrade unattributed recaps and reported speech to tentative_unverified
+//     with confidence="tentative" and speaker_verified=false.
 func ValidateAndClassify(cand Candidate, src SpeakerContext) (Record, RejectReason) {
 	layer := strings.ToLower(strings.TrimSpace(cand.Layer))
 	if layer != LayerStance && layer != LayerDomainPrinciple {
@@ -222,8 +342,11 @@ func ValidateAndClassify(cand Candidate, src SpeakerContext) (Record, RejectReas
 		return Record{}, RejectVaguePersonality
 	}
 
-	// Build and normalize source citations from candidate + SpeakerContext.
-	refs := buildCandidateSourceRefs(cand, src)
+	// Build, verify against UnitBody / speaker lines, and normalize source citations.
+	refs, refReject := buildCandidateSourceRefs(cand, src)
+	if refReject != RejectNone {
+		return Record{}, refReject
+	}
 	if len(refs) == 0 {
 		return Record{}, RejectMissingQuote
 	}
@@ -241,8 +364,6 @@ func ValidateAndClassify(cand Candidate, src SpeakerContext) (Record, RejectReas
 			return Record{}, RejectMissingAnchor
 		}
 	} else {
-		// domain_principle requires explicit domain, reasoning principle, and
-		// boundary/counterexample (never bare slogans).
 		if strings.TrimSpace(cand.Domain) == "" {
 			return Record{}, RejectMissingAnchor
 		}
@@ -273,8 +394,6 @@ func ValidateAndClassify(cand Candidate, src SpeakerContext) (Record, RejectReas
 	status := StatusActive
 	confidence := normalizeConfidence(cand.Confidence)
 	if !verifiedSelf {
-		// Hard rule: unattributed recap or secondhand reported speech may NEVER
-		// become active or high/medium confidence.
 		status = StatusTentativeUnverified
 		confidence = ConfidenceTentative
 	} else if confidence == "" {
@@ -285,9 +404,9 @@ func ValidateAndClassify(cand Candidate, src SpeakerContext) (Record, RejectReas
 		}
 	}
 
-	updatedAt := strings.TrimSpace(cand.UpdatedAt)
+	updatedAt := strings.TrimSpace(src.UpdatedAt)
 	if updatedAt == "" {
-		updatedAt = strings.TrimSpace(src.UpdatedAt)
+		updatedAt = strings.TrimSpace(cand.UpdatedAt)
 	}
 	if updatedAt == "" && strings.TrimSpace(src.Day) != "" {
 		if t, err := time.Parse("2006-01-02", strings.TrimSpace(src.Day)); err == nil {
@@ -298,9 +417,9 @@ func ValidateAndClassify(cand Candidate, src SpeakerContext) (Record, RejectReas
 		updatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
 
-	originSpace := strings.TrimSpace(cand.OriginSpace)
+	originSpace := strings.TrimSpace(src.OriginSpace)
 	if originSpace == "" {
-		originSpace = strings.TrimSpace(src.OriginSpace)
+		originSpace = strings.TrimSpace(cand.OriginSpace)
 	}
 
 	where := cand.Where.Clone()
@@ -333,124 +452,123 @@ func ValidateAndClassify(cand Candidate, src SpeakerContext) (Record, RejectReas
 	return rec, RejectNone
 }
 
-// IsAIOperationRule reports whether a candidate describes an operational rule
-// constraining how an AI assistant/agent operates (tool calls, plugins, prompts,
-// reply formatting, context compaction, model routing, or coding/CI habits)
-// rather than the user's domain judgement or topic stance.
+// IsAIOperationRule reports whether a candidate is an operational directive
+// governing how an AI assistant/agent behaves toward the user (interaction,
+// replies, confirmation, tool/repo workflow) rather than the user's own
+// domain/business/technical judgement.
+//
+// Detection is strictly structural (subject/actor or implicit-assistant
+// interaction imperative), never blocking domain-level stances about AI
+// products, models, routing, extensibility, or prompts.
 func IsAIOperationRule(topic, summary, reasoning, counter string) bool {
-	combined := strings.ToLower(strings.TrimSpace(topic + " " + summary + " " + reasoning))
-	if combined == "" {
+	sumLower := strings.ToLower(strings.TrimSpace(summary))
+	if sumLower == "" {
 		return false
 	}
-	sumLower := strings.ToLower(strings.TrimSpace(summary))
+	topicLower := strings.ToLower(strings.TrimSpace(topic))
+	head := strings.TrimSpace(topicLower + " " + sumLower)
 
-	// 1. Explicit AI/assistant/agent actor directives in the summary.
-	aiActorsEN := []string{
-		"the assistant ", "assistant should", "assistant must", "assistant may not", "assistant cannot", "assistant never",
-		"the ai ", "ai should", "ai must", "ai may not", "ai never", "ai cannot",
-		"the agent ", "agent should", "agent must", "agent may not", "agent never",
-		"the copilot ", "copilot should", "copilot must",
-		"the bot ", "bot should", "bot must",
-		"when replying to the user", "before answering the user", "in every reply", "in assistant replies",
+	// 1. Explicit AI/assistant/agent actor subjects paired with a behavioral
+	//    directive or interaction/workflow action (word-boundary matched).
+	explicitENActorDirectives := []string{
+		"assistant must", "assistant should", "assistant may not", "assistant cannot", "assistant never", "assistant always",
+		"assistant replies must", "assistant replies should", "assistant responses must", "assistant responses should",
+		"ai must", "ai should", "ai may not", "ai cannot", "ai never", "ai always",
+		"the ai must", "the ai should", "the ai may not", "the ai cannot", "the ai never",
+		"agent must", "agent should", "agent may not", "agent cannot", "agent never", "agent always",
+		"copilot must", "copilot should", "copilot never",
+		"chatbot must", "chatbot should", "chatbot never",
+		"bot must", "bot should", "bot never",
 	}
-	for _, p := range aiActorsEN {
-		if strings.Contains(sumLower, p) {
-			return true
-		}
-	}
-	aiActorsZH := []string{
-		"助手必须", "助手应", "助手不得", "助手不要", "助手不能", "助手先", "助手汇报", "助手回复", "助手回答",
-		"ai必须", "ai应", "ai不得", "ai不要", "ai不能", "ai在", "给ai",
-		"代理必须", "代理应", "代理不得", "代理不要", "智能体必须", "智能体应", "智能体不得",
-	}
-	for _, p := range aiActorsZH {
-		if strings.Contains(sumLower, p) {
+	for _, p := range explicitENActorDirectives {
+		if hasASCIIPhrase(sumLower, p) {
 			return true
 		}
 	}
 
-	// 2. Assistant/agent engineering, tooling, plugin, prompt, memory, or routing rules.
-	aiOpsSignals := []string{
-		// English generic assistant/tooling operation signals
-		"plugin marketplace", "plugin market", "extension marketplace", "mcp server", "mcp tool",
-		"tool call", "tool calling", "tool consolidation", "consolidate tools", "replace existing tools",
-		"system prompt", "prompt template", "context compaction", "context compression",
-		"standing memory", "memory injection", "memory extension", "memory recall",
-		"model routing", "model selection policy", "fallback model", "llm routing", "token budget",
-		"reply format", "response format", "formatting replies", "report format",
-		"shrink the user's goal", "narrow the user's goal", "set the agenda for the user",
-		"without asking the user", "ask user question", "git commit message", "draft pull request",
-		"ci gate", "unit test suite", "code review checklist", "run tests before",
-		// Chinese generic assistant/tooling operation signals
-		"插件市场", "插件化接入", "扩展接入", "工具整合", "工具替换", "合并工具", "工具调用",
-		"提示词", "系统提示", "上下文压缩", "常驻记忆", "记忆注入", "记忆召回",
-		"模型路由", "选模型策略", "模型选型", "回退模型", "回复格式", "汇报格式",
-		"缩小目标", "替用户定议题", "擅自改范围", "提交信息", "跑单测", "集成检查",
+	explicitZHActors := []string{
+		"助手", "智能体", "给ai",
+		"ai必须", "ai应当", "ai应该", "ai不得", "ai不要", "ai不能", "ai回复", "ai回答", "ai汇报",
+		"代理必须", "代理应当", "代理应该", "代理不得", "代理不要", "代理不能", "代理在提交", "代理提交",
 	}
-	for _, sig := range aiOpsSignals {
-		if strings.Contains(combined, sig) {
-			return true
-		}
+	zhDirectives := []string{
+		"必须", "应该", "应当", "不得", "不要", "禁止", "优先",
+		"先问", "先查", "先确认", "先质疑",
+		"回复", "回答", "汇报", "附带", "格式化", "跑测试", "提交", "只改", "只走",
 	}
-
-	// 3. Combination check: mentions assistant/agent/ai/prompt/plugin/tool alongside
-	// a behavioural imperative ("always", "never", "must", "should", "do not", "优先", "禁止", "不得", "必须").
-	hasActorOrSurface := containsAnyWord(combined,
-		"assistant", "agent", "copilot", "chatbot", "plugin", "extension", "prompt", "mcp",
-		"助手", "智能体", "插件", "扩展", "提示词",
-	)
-	if hasActorOrSurface {
-		hasDirective := containsAnySubstring(sumLower,
-			"must", "should", "never", "always", "do not", "don't", "avoid", "prefer", "format", "report", "reply", "invoke", "route",
-			"必须", "应该", "不得", "不要", "禁止", "优先", "先问", "先查", "汇报", "回复", "调用", "接入",
-		)
-		if hasDirective {
-			return true
-		}
-	}
-	return false
-}
-
-func containsAnySubstring(s string, subs ...string) bool {
-	for _, sub := range subs {
-		if strings.Contains(s, sub) {
-			return true
-		}
-	}
-	return false
-}
-
-func containsAnyWord(s string, words ...string) bool {
-	for _, w := range words {
-		if isASCIIWord(w) {
-			if hasASCIIWord(s, w) {
-				return true
+	for _, actor := range explicitZHActors {
+		if strings.Contains(sumLower, actor) {
+			for _, dir := range zhDirectives {
+				if strings.Contains(sumLower, dir) {
+					return true
+				}
 			}
-		} else if strings.Contains(s, w) {
+		}
+	}
+
+	// English explicit assistant/copilot/chatbot/coding-agent actor + word-boundary
+	// directive + assistant-interaction/workflow action.
+	if hasAnyASCIIWord(head, "assistant", "copilot", "chatbot") {
+		if hasAnyASCIIWord(sumLower, "must", "should", "never", "always", "avoid", "prefer", "reply", "replies", "respond", "format", "confirm", "ask", "wrap", "cite", "omit", "include") {
+			return true
+		}
+	}
+	if hasAnyASCIIWord(sumLower, "agent") &&
+		hasAnyASCIIWord(sumLower, "must", "should", "never", "always", "avoid", "prefer") &&
+		hasAnyASCIIWord(sumLower, "reply", "replies", "respond", "prompt", "confirm", "ask", "commit", "committing", "format", "formatting", "diff", "tests", "tool", "tools") {
+		return true
+	}
+
+	// 2. Implicit-assistant user-interaction or coding-agent workflow imperatives
+	//    that target the assistant's own conduct even without naming "assistant".
+	implicitENImperatives := []string{
+		"when replying to the user", "when answering the user",
+		"before answering the user", "before answering", "before replying",
+		"in every reply", "in every response",
+		"confirm scope with me", "confirm with me before", "ask me before", "check with me before",
+		"question necessity before", "push back when",
+		"only modify this module", "only edit files in this",
+		"run unit tests before committing", "format code before committing",
+	}
+	for _, p := range implicitENImperatives {
+		if hasASCIIPhrase(sumLower, p) {
+			return true
+		}
+	}
+
+	implicitZHImperatives := []string{
+		"回答前", "回复前", "回复用户时", "每次回复", "回复时先",
+		"先质疑必要性", "先向我确认", "向我确认", "和我确认范围", "先问我",
+		"改动只走本", "只改本扩展", "只改本模块", "只改当前模块",
+		"提交前自动格式化", "提交代码前", "提交前先跑",
+	}
+	for _, p := range implicitZHImperatives {
+		if strings.Contains(sumLower, p) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func hasAnyASCIIWord(s string, words ...string) bool {
+	for _, w := range words {
+		if hasASCIIWord(s, w) {
 			return true
 		}
 	}
 	return false
 }
 
-func isASCIIWord(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 128 {
-			return false
-		}
-	}
-	return true
-}
-
-func hasASCIIWord(s, word string) bool {
+func hasASCIIPhrase(s, phrase string) bool {
 	start := 0
 	for {
-		idx := strings.Index(s[start:], word)
+		idx := strings.Index(s[start:], phrase)
 		if idx < 0 {
 			return false
 		}
 		pos := start + idx
-		end := pos + len(word)
+		end := pos + len(phrase)
 		leftOK := pos == 0 || !isASCIIAlphaNum(s[pos-1])
 		rightOK := end == len(s) || !isASCIIAlphaNum(s[end])
 		if leftOK && rightOK {
@@ -458,6 +576,10 @@ func hasASCIIWord(s, word string) bool {
 		}
 		start = pos + 1
 	}
+}
+
+func hasASCIIWord(s, word string) bool {
+	return hasASCIIPhrase(s, word)
 }
 
 func isASCIIAlphaNum(b byte) bool {
@@ -485,7 +607,7 @@ func isVaguePersonalityStatement(summary, reasoning, counter string) bool {
 	return false
 }
 
-func buildCandidateSourceRefs(cand Candidate, src SpeakerContext) []SourceRef {
+func buildCandidateSourceRefs(cand Candidate, src SpeakerContext) ([]SourceRef, RejectReason) {
 	var raw []SourceRef
 	if len(cand.SourceRefs) > 0 {
 		raw = append(raw, cand.SourceRefs...)
@@ -506,9 +628,12 @@ func buildCandidateSourceRefs(cand Candidate, src SpeakerContext) []SourceRef {
 		})
 	}
 	if len(raw) == 0 {
-		return nil
+		return nil, RejectMissingQuote
 	}
+
+	unitBodyNorm := normalizeMatchRunes(src.UnitBody)
 	out := make([]SourceRef, 0, len(raw))
+	sawOtherSpeaker := false
 	for _, r := range raw {
 		if r.Source == "" {
 			r.Source = strings.TrimSpace(src.Source)
@@ -529,8 +654,17 @@ func buildCandidateSourceRefs(cand Candidate, src SpeakerContext) []SourceRef {
 		if r.Quote == "" || r.Ref == "" {
 			continue
 		}
-		// Enforce SpeakerContext ceiling: if the unit context itself is unverified
-		// recap or reported, an extracted candidate cannot self-upgrade to verified_self.
+		// When UnitBody is supplied, verify the quote actually appears verbatim
+		// (modulo case/whitespace/punctuation) inside the source unit body.
+		if unitBodyNorm != "" {
+			qn := normalizeMatchRunes(r.Quote)
+			if len([]rune(qn)) < 4 || !strings.Contains(unitBodyNorm, qn) {
+				continue
+			}
+		}
+
+		// Enforce SpeakerContext ceiling: an unverified unit context can never be
+		// self-upgraded to verified_self by a candidate.
 		effStatus := normalizeSpeakerStatus(r.SpeakerStatus)
 		ctxStatus := normalizeSpeakerStatus(src.SpeakerStatus)
 		if ctxStatus == SpeakerUnverifiedRecap || ctxStatus == SpeakerReported {
@@ -543,23 +677,38 @@ func buildCandidateSourceRefs(cand Candidate, src SpeakerContext) []SourceRef {
 		}
 		r.SpeakerStatus = effStatus
 		r.SpeakerVerified = effStatus == SpeakerVerifiedSelf && (src.SpeakerStatus == "" || src.SpeakerVerified)
-		if r.SpeakerVerified && len(src.OwnerLines) > 0 && !quoteMatchesAnyOwnerLine(r.Quote, src.OwnerLines) {
-			// In a multi-speaker unit, a quote not matching any verified owner line
-			// must never pass as verified_self.
+
+		// On multi-speaker units with resolved speakers, reject quotes that
+		// match another participant's line (OtherLines) and do not match OwnerLines.
+		matchedOwner := len(src.OwnerLines) > 0 && quoteMatchesAnyLine(r.Quote, src.OwnerLines)
+		matchedOther := len(src.OtherLines) > 0 && quoteMatchesAnyLine(r.Quote, src.OtherLines)
+		if matchedOther && !matchedOwner {
+			sawOtherSpeaker = true
+			continue
+		}
+		if r.SpeakerVerified && len(src.OwnerLines) > 0 && !matchedOwner {
+			// Speaker unknown (neither OwnerLines nor OtherLines): downgrade safely.
 			r.SpeakerStatus = SpeakerReported
 			r.SpeakerVerified = false
 		}
 		out = append(out, r)
 	}
-	return mergeSourceRefs(nil, out)
+	merged := mergeSourceRefs(nil, out)
+	if len(merged) == 0 {
+		if sawOtherSpeaker {
+			return nil, RejectOtherSpeaker
+		}
+		return nil, RejectMissingQuote
+	}
+	return merged, RejectNone
 }
 
-func quoteMatchesAnyOwnerLine(quote string, ownerLines []string) bool {
+func quoteMatchesAnyLine(quote string, lines []string) bool {
 	qn := normalizeMatchRunes(quote)
-	if len(qn) < 4 {
+	if len([]rune(qn)) < 4 {
 		return false
 	}
-	for _, line := range ownerLines {
+	for _, line := range lines {
 		ln := normalizeMatchRunes(line)
 		if ln != "" && strings.Contains(ln, qn) {
 			return true

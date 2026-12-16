@@ -7,14 +7,18 @@ import (
 	"sync"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stance"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
 )
 
+const defaultDailyStanceMaxUnits = 64
+
 // stancesSnapCache memoizes the immutable stance export slice in Publish()
-// keyed by stances-state.json metadata so serving paths never touch disk or
-// live maps, and unchanged files incur only a single os.Stat on Publish().
+// keyed by stances-state.json metadata (size, mtime, inode) so serving paths
+// never touch disk or live maps, and unchanged files incur only a single os.Stat.
 type stancesSnapCache struct {
 	mu      sync.Mutex
 	inited  bool
@@ -22,25 +26,31 @@ type stancesSnapCache struct {
 	exists  bool
 	size    int64
 	modNano int64
+	ino     uint64
 	gen     uint64
 	views   []entry.StanceExportView
+	// test-only memory sampler hook for deterministic RSS guard tests.
+	memSampler history.MemorySampler
+	// test-only daily unit cap override (0 uses defaultDailyStanceMaxUnits).
+	maxUnitsOverride int
 }
 
 // buildStancesSnapshotLocked builds or reuses the immutable StanceExportView
-// slice under the store lock during Publish(). When stance_layer is "off", it
-// returns (nil, 0) without reading stances-state.json.
+// slice under the store lock during Publish(). It loads stances-state.json ONLY
+// when stance_layer is "on"; both "off" and "shadow" return (nil, 0) with zero
+// disk I/O so shadow runs never publish stances or allocate serving heap.
 func (c *Curator) buildStancesSnapshotLocked() ([]entry.StanceExportView, uint64) {
 	if c == nil || c.St == nil {
 		return nil, 0
 	}
-	if c.Config().StanceLayerMode() == StanceLayerOff {
+	if c.Config().StanceLayerMode() != StanceLayerOn {
 		return nil, 0
 	}
 	dir := strings.TrimSpace(c.St.Dir)
 	if dir == "" {
 		return nil, 0
 	}
-	size, modNano, exists := stance.Stat(dir)
+	size, modNano, ino, exists := stance.Stat(dir)
 
 	c.stancesSnap.mu.Lock()
 	defer c.stancesSnap.mu.Unlock()
@@ -49,7 +59,8 @@ func (c *Curator) buildStancesSnapshotLocked() ([]entry.StanceExportView, uint64
 		c.stancesSnap.dir == dir &&
 		c.stancesSnap.exists == exists &&
 		c.stancesSnap.size == size &&
-		c.stancesSnap.modNano == modNano {
+		c.stancesSnap.modNano == modNano &&
+		c.stancesSnap.ino == ino {
 		return c.stancesSnap.views, c.stancesSnap.gen
 	}
 
@@ -71,6 +82,7 @@ func (c *Curator) buildStancesSnapshotLocked() ([]entry.StanceExportView, uint64
 	c.stancesSnap.exists = exists
 	c.stancesSnap.size = size
 	c.stancesSnap.modNano = modNano
+	c.stancesSnap.ino = ino
 	c.stancesSnap.gen++
 	c.stancesSnap.views = views
 	return views, c.stancesSnap.gen
@@ -89,32 +101,39 @@ func (c *Curator) StancesSnapshot() ([]entry.StanceExportView, uint64) {
 	return nil, 0
 }
 
-// resolveStanceRoute builds a filtered non-GPT model.Route for stance extraction.
-// If the configured route has no permitted non-GPT models, it falls back cleanly
-// to stance.DefaultNoGPTRoute() (Gemini Flash -> Claude Sonnet / Haiku) so GPT
-// models are never invoked.
-func (c *Curator) resolveStanceRoute() *model.Route {
+// resolveStanceRoute builds a filtered non-GPT model.Route strictly from the
+// configured route. It fails closed with stance.ErrNoAllowedModel when no route
+// is configured or no allowed non-GPT model remains after filtering (never
+// silently falling back to a hardcoded model list or legacy hub default).
+func (c *Curator) resolveStanceRoute() (*model.Route, error) {
 	cfg := c.Config()
-	if rt := cfg.Route(); rt != nil {
-		rt.Logf = c.Logf
-		if clean, err := stance.SanitizeNoGPTRoute(rt); err == nil {
-			return clean
-		}
+	rt := cfg.Route()
+	if rt == nil {
+		return nil, stance.ErrNoAllowedModel
 	}
-	def := stance.DefaultNoGPTRoute()
-	def.Logf = c.Logf
-	return def
+	rt.Logf = c.Logf
+	return stance.SanitizeNoGPTRoute(rt)
 }
 
-// buildStanceUnitsFromDaily converts daily curate.Unit items into stance.Unit
-// inputs while preserving Contract 1 completeness metadata (IsMetadataOnly / IsStale)
-// and speaker verifiability provenance.
-func buildStanceUnitsFromDaily(day string, units []Unit) []stance.Unit {
-	if len(units) == 0 {
+// buildStanceUnitsFromAdmitted converts ONLY triage-admitted daily units
+// (triage.Include / triage.Window) into stance.Unit inputs while respecting
+// d.Shown line filtering, Contract 1 completeness metadata (IsMetadataOnly /
+// IsStale), and speaker verifiability provenance (both OwnerLines and OtherLines).
+// Blocked chats/senders, privacy-keyword units, bulk mail, noise, and non-intersect
+// units are never passed to stance extraction.
+func buildStanceUnitsFromAdmitted(day string, admitted []triage.Decision, byRef map[string]*Unit) []stance.Unit {
+	if len(admitted) == 0 || len(byRef) == 0 {
 		return nil
 	}
-	out := make([]stance.Unit, 0, len(units))
-	for _, u := range units {
+	out := make([]stance.Unit, 0, len(admitted))
+	for _, d := range admitted {
+		if d.Action != triage.Include && d.Action != triage.Window {
+			continue
+		}
+		u := byRef[d.Chat]
+		if u == nil {
+			continue
+		}
 		ref := strings.TrimSpace(u.Ref)
 		if ref == "" {
 			continue
@@ -122,28 +141,44 @@ func buildStanceUnitsFromDaily(day string, units []Unit) []stance.Unit {
 		meta := u.Meta
 		var bodyBuf strings.Builder
 		var selfLines, totalLines, reportedLines int
-		var ownerLines []string
+		var ownerLines, otherLines []string
 		for _, ln := range u.Lines {
+			if len(d.Shown) > 0 && !d.Shown[ln.N] {
+				continue
+			}
 			txt := strings.TrimSpace(ln.Body)
 			if txt == "" {
 				continue
 			}
 			totalLines++
 			isOwnerLine := false
-			if u.Who != nil && u.Who[ln.N] == entry.WhoSelf {
-				auth := entry.SpeakerAuthority("")
-				if u.WhoAuthority != nil {
-					auth = u.WhoAuthority[ln.N]
-				}
+			isExplicitOther := false
+			who := ""
+			if u.Who != nil {
+				who = strings.TrimSpace(u.Who[ln.N])
+			}
+			auth := entry.SpeakerAuthority("")
+			if u.WhoAuthority != nil {
+				auth = u.WhoAuthority[ln.N]
+			}
+			if who == entry.WhoSelf {
 				if auth == entry.AuthReportedByOther {
 					reportedLines++
+					isExplicitOther = true
+					otherLines = append(otherLines, txt)
 				} else if auth != entry.AuthAIInferred && auth != entry.AuthAutomatedDispatch {
 					selfLines++
 					isOwnerLine = true
 					ownerLines = append(ownerLines, txt)
 				}
-			} else if u.WhoAuthority != nil && u.WhoAuthority[ln.N] == entry.AuthReportedByOther {
+			} else if auth == entry.AuthReportedByOther {
 				reportedLines++
+				isExplicitOther = true
+				otherLines = append(otherLines, txt)
+			} else if who != "" {
+				// Explicit non-self speaker resolved on a diarized/multi-speaker unit.
+				isExplicitOther = true
+				otherLines = append(otherLines, txt)
 			}
 			if bodyBuf.Len() > 0 {
 				bodyBuf.WriteByte('\n')
@@ -151,7 +186,7 @@ func buildStanceUnitsFromDaily(day string, units []Unit) []stance.Unit {
 			if len(u.Who) > 0 {
 				if isOwnerLine {
 					bodyBuf.WriteString("[OWNER] ")
-				} else {
+				} else if isExplicitOther {
 					bodyBuf.WriteString("[OTHER] ")
 				}
 			}
@@ -183,7 +218,6 @@ func buildStanceUnitsFromDaily(day string, units []Unit) []stance.Unit {
 			speakerStatus = stance.SpeakerReported
 			speakerVerified = false
 		} else if !isRec && totalLines > 0 && u.OwnerRecently && len(u.Who) == 0 {
-			// Without explicit speaker resolution, remain conservative.
 			speakerStatus = stance.SpeakerUnverifiedRecap
 			speakerVerified = false
 		}
@@ -215,6 +249,7 @@ func buildStanceUnitsFromDaily(day string, units []Unit) []stance.Unit {
 			OriginSpace:      strings.TrimSpace(meta.Space),
 			Projects:         slices.Clone(meta.Projects),
 			OwnerLines:       ownerLines,
+			OtherLines:       otherLines,
 		})
 	}
 	return out
@@ -237,58 +272,67 @@ func sourceCodeForRef(ref, kind string) string {
 	}
 }
 
-// runDailyStancePass runs incremental stance extraction for the day's units
-// whenever stance_layer is "shadow" or "on" and writes exclusively to
-// <dataDir>/stances-state.json (never mutating state.json or ledger-state.json).
-func (c *Curator) runDailyStancePass(ctx context.Context, day string, units []Unit, m model.Model, dry bool, run *store.Run) {
-	if c == nil || c.St == nil || dry || m == nil {
-		return
+// runDailyStancePassUnlocked runs incremental stance extraction OUTSIDE c.St.Lock()
+// and OUTSIDE stances-state.lock during model calls, bounded by BackgroundPaused,
+// MemoryGuard, ModelGate, and a per-day unit cap, then merges atomically under
+// <dir>/stances-state.lock. Never mutates state.json or ledger-state.json.
+func (c *Curator) runDailyStancePassUnlocked(
+	ctx context.Context,
+	day, dir string,
+	sUnits []stance.Unit,
+	rawModel model.Model,
+	rt *model.Route,
+	cfg Config,
+	usage *bufferedUsage,
+) (stance.BatchReport, error) {
+	if c == nil || rawModel == nil || rt == nil || dir == "" || len(sUnits) == 0 {
+		return stance.BatchReport{}, nil
 	}
-	mode := c.Config().StanceLayerMode()
-	if mode != StanceLayerShadow && mode != StanceLayerOn {
-		return
+	hl := cfg.HistoryLane.Normalize()
+	gate := history.NewModelGate(hl.MaxConcurrency, hl.MaxRPM, c.now, nil)
+
+	c.stancesSnap.mu.Lock()
+	sampler := c.stancesSnap.memSampler
+	maxUnits := c.stancesSnap.maxUnitsOverride
+	c.stancesSnap.mu.Unlock()
+	if maxUnits <= 0 {
+		maxUnits = defaultDailyStanceMaxUnits
 	}
-	if len(units) == 0 {
-		return
+	memGuard := history.NewMemoryGuard(int64(hl.MemoryYieldMiB), sampler)
+
+	m := rawModel
+	if usage != nil {
+		m = &model.Metered{Model: rawModel, Usage: usage, Day: day}
 	}
-	dir := strings.TrimSpace(c.St.Dir)
-	if dir == "" {
-		return
-	}
-	sUnits := buildStanceUnitsFromDaily(day, units)
-	if len(sUnits) == 0 {
-		return
-	}
-	st, err := stance.Load(dir)
-	if err != nil {
-		c.logf("daily %s stance load failed: %v", day, err)
-		return
-	}
-	rt := c.resolveStanceRoute()
-	rep, err := stance.ApplyUnits(ctx, st, m, rt, sUnits, stance.RunOptions{
+
+	rep, _, err := stance.ApplyUnitsLocked(ctx, dir, m, rt, sUnits, stance.RunOptions{
 		SkipProcessed: true,
 		DryRun:        false,
+		MaxUnits:      maxUnits,
+		Gate:          gate,
+		MemoryGuard:   memGuard,
+		YieldFunc:     c.BackgroundPaused,
 		Logf:          c.Logf,
 	})
-	if rep.StateDirty {
-		if serr := stance.SaveAtomic(dir, st); serr != nil {
-			c.logf("daily %s stance save failed: %v", day, serr)
+	return rep, err
+}
+
+// recordStanceRunCounts records only non-zero stance pass counters on run.Counts
+// so off/empty days add zero stance_* keys to state.json.
+func recordStanceRunCounts(run *store.Run, rep stance.BatchReport) {
+	if run == nil || run.Counts == nil {
+		return
+	}
+	setNZ := func(k string, v int) {
+		if v > 0 {
+			run.Counts[k] = v
 		}
 	}
-	if err != nil {
-		c.logf("daily %s stance pass error (mode=%s): %v", day, mode, err)
-	}
-	if run != nil && run.Counts != nil {
-		run.Counts["stance_scanned"] = rep.Scanned
-		run.Counts["stance_extracted"] = rep.Extracted
-		run.Counts["stance_inserted"] = rep.Inserted
-		run.Counts["stance_updated"] = rep.Updated
-		run.Counts["stance_superseded"] = rep.Superseded
-		run.Counts["stance_rejected"] = rep.Rejected
-		run.Counts["stance_skipped_metadata_only"] = rep.SkippedMetadataOnly
-	}
-	if rep.Inserted > 0 || rep.Updated > 0 || rep.Superseded > 0 || rep.Rejected > 0 {
-		c.logf("daily %s stance pass (mode=%s): scanned=%d extracted=%d inserted=%d updated=%d superseded=%d rejected=%d skipped_meta=%d",
-			day, mode, rep.Scanned, rep.Extracted, rep.Inserted, rep.Updated, rep.Superseded, rep.Rejected, rep.SkippedMetadataOnly)
-	}
+	setNZ("stance_scanned", rep.Scanned)
+	setNZ("stance_extracted", rep.Extracted)
+	setNZ("stance_inserted", rep.Inserted)
+	setNZ("stance_updated", rep.Updated)
+	setNZ("stance_superseded", rep.Superseded)
+	setNZ("stance_rejected", rep.Rejected)
+	setNZ("stance_skipped_metadata_only", rep.SkippedMetadataOnly)
 }

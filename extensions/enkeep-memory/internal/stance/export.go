@@ -133,6 +133,9 @@ func renderExportText(r Record, verified bool) string {
 	if ref := primarySourceRef(r); ref != "" {
 		b.WriteString(fmt.Sprintf("（引自 %s）", ref))
 	}
+	if !verified || r.Status == StatusTentativeUnverified {
+		b.WriteString("（来源未标说话人，引用须向用户确认）")
+	}
 	return strings.TrimSpace(b.String())
 }
 
@@ -157,7 +160,7 @@ func buildExportSubjects(r Record) []string {
 	}
 	for _, p := range r.Projects {
 		if slug := strings.ToLower(strings.TrimSpace(p)); slug != "" {
-			add("project:" + slug)
+			add("scope:project:" + slug)
 		}
 	}
 	for _, e := range r.Entities {

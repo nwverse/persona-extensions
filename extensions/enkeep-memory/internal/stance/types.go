@@ -204,9 +204,16 @@ type SpeakerContext struct {
 	UpdatedAt       string   // RFC 3339 timestamp for the unit
 	// OwnerLines, when non-empty on multi-speaker units (such as group chats or
 	// diarized transcripts), holds the verbatim lines verified as spoken by the
-	// owner. Any candidate quote not matching one of OwnerLines is downgraded to
-	// reported / tentative_unverified rather than verified_self.
+	// owner. Any candidate quote not matching one of OwnerLines is checked against
+	// OtherLines (rejected as other_speaker) or downgraded to tentative_unverified.
 	OwnerLines []string
+	// OtherLines holds verbatim lines explicitly attributed to non-owner
+	// participants on multi-speaker units. A quote matching OtherLines (and not
+	// OwnerLines) is rejected rather than stored as the owner's stance.
+	OtherLines []string
+	// UnitBody holds the verbatim source unit text submitted to extraction so
+	// ValidateAndClassify verifies every quote actually appears in the source body.
+	UnitBody string
 }
 
 // RejectReason explains why a candidate did not pass ValidateAndClassify.
@@ -224,4 +231,5 @@ const (
 	RejectMissingCounterexample RejectReason = "missing_counterexample"
 	RejectVaguePersonality      RejectReason = "vague_personality_trait"
 	RejectParaphrase            RejectReason = "verbatim_paraphrase"
+	RejectOtherSpeaker          RejectReason = "other_speaker"
 )

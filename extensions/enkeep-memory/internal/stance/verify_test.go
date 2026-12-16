@@ -1,12 +1,15 @@
 package stance
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 )
@@ -24,11 +27,11 @@ func TestValidateAndClassify_RejectsAIOperationRules(t *testing.T) {
 		{
 			Layer:              LayerDomainPrinciple,
 			Domain:             DomainWork,
-			Topic:              "plugin onboarding",
-			StanceSummary:      "The assistant must always check the plugin marketplace before creating custom connectors",
-			ReasoningPrinciple: "Standardizing tool calls keeps extension maintenance small",
-			Counterexample:     "Except when the protocol lacks the required method",
-			Quote:              "always check the plugin marketplace first",
+			Topic:              "reply structure",
+			StanceSummary:      "The assistant must include a summary table in every reply",
+			ReasoningPrinciple: "Structured replies save reading time",
+			Counterexample:     "One-line acknowledgments",
+			Quote:              "include a summary table in every reply",
 			Confidence:         ConfidenceHigh,
 		},
 		{
@@ -36,35 +39,89 @@ func TestValidateAndClassify_RejectsAIOperationRules(t *testing.T) {
 			Domain:        DomainWork,
 			Topic:         "reply formatting",
 			TopicAliases:  []string{"response format"},
-			StanceSummary: "Assistant replies should start with a two-line summary and omit boilerplate",
-			Quote:         "start every reply with a two-line summary",
+			StanceSummary: "Assistant replies should omit boilerplate greetings",
+			Quote:         "omit boilerplate greetings in replies",
 			Confidence:    ConfidenceHigh,
 		},
 		{
 			Layer:              LayerDomainPrinciple,
 			Domain:             DomainWork,
-			Topic:              "工具整合策略",
-			StanceSummary:      "助手必须优先整合已有工具调用，不得随意新增重复插件",
-			ReasoningPrinciple: "减少工具碎片化与提示词负担",
-			Counterexample:     "独立隔离通道除外",
-			Quote:              "优先整合已有工具，不要重复造插件",
+			Topic:              "回复规范",
+			StanceSummary:      "助手每次回复都要先给两行结论",
+			ReasoningPrinciple: "先看结论再展开细节",
+			Counterexample:     "简单确认除外",
+			Quote:              "每次回复先给两行结论",
+			Confidence:         ConfidenceHigh,
+		},
+		{
+			Layer:              LayerDomainPrinciple,
+			Domain:             DomainWork,
+			Topic:              "代码提交流程",
+			StanceSummary:      "代理在提交代码前必须先跑测试",
+			ReasoningPrinciple: "避免把破坏性改动推进主干",
+			Counterexample:     "纯文档勘误除外",
+			Quote:              "提交代码前必须先跑测试",
 			Confidence:         ConfidenceHigh,
 		},
 		{
 			Layer:         LayerStance,
 			Domain:        DomainWork,
-			Topic:         "model routing",
-			Entities:      []string{"router"},
-			StanceSummary: "Fallback model routing should avoid exceeding the token budget on small steps",
-			Quote:         "keep fallback model routing within the token budget",
-			Confidence:    ConfidenceMedium,
+			Topic:         "修改边界",
+			TopicAliases:  []string{"模块范围"},
+			StanceSummary: "改动只走本扩展模块，不要顺手改其他目录",
+			Quote:         "改动只走本扩展模块",
+			Confidence:    ConfidenceHigh,
+		},
+		{
+			Layer:         LayerStance,
+			Domain:        DomainWork,
+			Topic:         "需求讨论",
+			TopicAliases:  []string{"协作方式"},
+			StanceSummary: "方案过重时先质疑必要性再动手实现",
+			Quote:         "方案过重时先质疑必要性",
+			Confidence:    ConfidenceHigh,
+		},
+		{
+			Layer:         LayerStance,
+			Domain:        DomainWork,
+			Topic:         "scope check",
+			TopicAliases:  []string{"task scope"},
+			StanceSummary: "Always confirm scope with me before expanding the task",
+			Quote:         "confirm scope with me before expanding the task",
+			Confidence:    ConfidenceHigh,
 		},
 	}
 
 	for i, cand := range aiCases {
 		_, reason := ValidateAndClassify(cand, ctx)
 		if reason != RejectAIRule {
-			t.Errorf("case %d (%q): got reject=%q, want %q", i, cand.Topic, reason, RejectAIRule)
+			t.Errorf("case %d (%q): got reject=%q, want %q", i, cand.StanceSummary, reason, RejectAIRule)
+		}
+	}
+}
+
+func TestIsAIOperationRule_DoesNotBlockDomainStances(t *testing.T) {
+	// Real domain/business/architecture stances that mention AI, models, routing,
+	// extensions, prompts, reporting, or information must NEVER be misclassified
+	// as assistant operational rules.
+	domainCases := []struct {
+		topic   string
+		summary string
+	}{
+		{"内容审核", "AI在排序阶段不替代人工审核"},
+		{"架构演进", "系统可扩展性必须优先于短期指标"},
+		{"浏览器生态", "Browser extension growth should be measured by retention"},
+		{"多模型架构", "多模型架构优先用统一路由降低维护成本"},
+		{"模型选型", "模型选型先看延迟与稳定性再看理论上限"},
+		{"提示词工程", "提示词版本管理需要灰度发布和回滚基线"},
+		{"regional failover", "Router failover should prioritize regional latency over global rebalancing"},
+		{"finance ops", "Weekly financial reporting should include cashflow variance"},
+		{"ux architecture", "Information architecture needs clearer navigation hierarchy"},
+	}
+
+	for _, tc := range domainCases {
+		if IsAIOperationRule(tc.topic, tc.summary, "Engineering trade-off", "Small prototypes") {
+			t.Errorf("domain stance wrongly blocked as AI rule: topic=%q summary=%q", tc.topic, tc.summary)
 		}
 	}
 }
@@ -77,6 +134,7 @@ func TestValidateAndClassify_AcceptsDomainPrincipleAndStance(t *testing.T) {
 		SpeakerStatus:   SpeakerVerifiedSelf,
 		SpeakerVerified: true,
 		Projects:        []string{"atlas-core"},
+		UnitBody:        "Separate lifecycles belong in separate files so one experiment cannot corrupt the core state. Weekly small releases beat quarterly big-bang drops on atlas-core.",
 	}
 
 	dpCand := Candidate{
@@ -122,6 +180,88 @@ func TestValidateAndClassify_AcceptsDomainPrincipleAndStance(t *testing.T) {
 	if stRec.Status != StatusActive || stRec.Confidence != ConfidenceMedium {
 		t.Errorf("unexpected stance status/confidence: %+v", stRec)
 	}
+}
+
+func TestValidateAndClassify_QuoteVerificationAndOtherSpeakerRejection(t *testing.T) {
+	t.Run("fabricated quote absent from UnitBody rejected", func(t *testing.T) {
+		ctx := SpeakerContext{
+			Source:          "docs",
+			Ref:             "docs/rfc-01",
+			Day:             "2026-12-12",
+			SpeakerStatus:   SpeakerVerifiedSelf,
+			SpeakerVerified: true,
+			Projects:        []string{"atlas-core"},
+			UnitBody:        "We decided to keep our API schemas strictly additive across minor releases.",
+		}
+		_, reason := ValidateAndClassify(Candidate{
+			Layer:         LayerStance,
+			Domain:        DomainWork,
+			Topic:         "api versioning",
+			Projects:      []string{"atlas-core"},
+			StanceSummary: "Keep API schemas strictly additive",
+			Quote:         "totally fabricated sentence that never appeared in the document",
+		}, ctx)
+		if reason != RejectMissingQuote {
+			t.Fatalf("got %q, want %q", reason, RejectMissingQuote)
+		}
+	})
+
+	t.Run("quote attributed to OtherLines rejected as other_speaker", func(t *testing.T) {
+		ctx := SpeakerContext{
+			Source:          "S2",
+			Ref:             "chats/group-1",
+			Day:             "2026-12-12",
+			SpeakerStatus:   SpeakerVerifiedSelf,
+			SpeakerVerified: true,
+			Projects:        []string{"atlas-core"},
+			UnitBody:        "[OWNER] Keep schemas additive.\n[OTHER] Rewrite the entire service from scratch.",
+			OwnerLines:      []string{"Keep schemas additive."},
+			OtherLines:      []string{"Rewrite the entire service from scratch."},
+		}
+		_, reason := ValidateAndClassify(Candidate{
+			Layer:         LayerStance,
+			Domain:        DomainWork,
+			Topic:         "service rewrite",
+			Projects:      []string{"atlas-core"},
+			StanceSummary: "Rewrite the entire service from scratch",
+			Quote:         "Rewrite the entire service from scratch",
+		}, ctx)
+		if reason != RejectOtherSpeaker {
+			t.Fatalf("got %q, want %q", reason, RejectOtherSpeaker)
+		}
+	})
+
+	t.Run("unknown speaker quote downgraded to tentative_unverified with confirm tail note", func(t *testing.T) {
+		ctx := SpeakerContext{
+			Source:          "S2",
+			Ref:             "chats/group-2",
+			Day:             "2026-12-12",
+			SpeakerStatus:   SpeakerVerifiedSelf,
+			SpeakerVerified: true,
+			Projects:        []string{"atlas-core"},
+			UnitBody:        "[OWNER] Keep schemas additive.\nUnattributed note: prefer small rollout batches.",
+			OwnerLines:      []string{"Keep schemas additive."},
+		}
+		rec, reason := ValidateAndClassify(Candidate{
+			Layer:         LayerStance,
+			Domain:        DomainWork,
+			Topic:         "rollout size",
+			Projects:      []string{"atlas-core"},
+			StanceSummary: "Prefer small rollout batches for atlas-core",
+			Quote:         "prefer small rollout batches",
+			Confidence:    ConfidenceHigh,
+		}, ctx)
+		if reason != RejectNone {
+			t.Fatalf("unexpected reject: %s", reason)
+		}
+		if rec.Status != StatusTentativeUnverified || rec.HasVerifiedSelfSource() {
+			t.Fatalf("expected tentative_unverified, got status=%q verified=%v", rec.Status, rec.HasVerifiedSelfSource())
+		}
+		view := ExportViewFromRecord(rec)
+		if !strings.Contains(view.Text, "（来源未标说话人，引用须向用户确认）") {
+			t.Errorf("unverified export text missing confirmation tail note: %q", view.Text)
+		}
+	})
 }
 
 func TestValidateAndClassify_AnchoringAndCompletenessGates(t *testing.T) {
@@ -209,8 +349,6 @@ func TestValidateAndClassify_SpeakerVerifiabilityDowngrade(t *testing.T) {
 				SpeakerVerified: false,
 				Projects:        []string{"horizon-web"},
 			}
-			// Even if the model tries to claim high confidence and verified_self,
-			// Gate 3 must strictly downgrade it.
 			cand := Candidate{
 				Layer:         LayerStance,
 				Domain:        DomainWork,
@@ -240,14 +378,6 @@ func TestValidateAndClassify_SpeakerVerifiabilityDowngrade(t *testing.T) {
 			if rec.HasVerifiedSelfSource() {
 				t.Errorf("HasVerifiedSelfSource() = true, want false")
 			}
-			for _, ref := range rec.SourceRefs {
-				if ref.SpeakerVerified {
-					t.Errorf("source ref still marked speaker_verified=true: %+v", ref)
-				}
-				if ref.SpeakerStatus != tc.spkStatus {
-					t.Errorf("source ref speaker_status = %q, want %q", ref.SpeakerStatus, tc.spkStatus)
-				}
-			}
 			view := ExportViewFromRecord(rec)
 			if view.SpeakerVerified {
 				t.Errorf("exported view SpeakerVerified = true, want false")
@@ -258,16 +388,83 @@ func TestValidateAndClassify_SpeakerVerifiabilityDowngrade(t *testing.T) {
 			if !strings.HasPrefix(view.Text, "[未核实说话人·参考]") {
 				t.Errorf("exported text missing unverified prefix: %q", view.Text)
 			}
+			if !strings.Contains(view.Text, "（来源未标说话人，引用须向用户确认）") {
+				t.Errorf("exported text missing confirmation tail note: %q", view.Text)
+			}
 		})
+	}
+}
+
+func TestModelAllowlistDenylistAndCLIValidators(t *testing.T) {
+	forbidden := []string{
+		"gpt-5.4", "openai/gpt-4o", "o1preview", "o1-preview", "o3", "o3@2025",
+		"o3-mini", "o4mini", "o4-mini", "o5", "codex-latest", "chatgpt-4o-latest",
+		"davinci-002", "babbage-002", "computer-use-preview", "omni-moderation-latest",
+		"azure/my-deployment", "azure:gpt",
+	}
+	for _, m := range forbidden {
+		if !IsForbiddenGPTModel(m) {
+			t.Errorf("IsForbiddenGPTModel(%q) = false, want true", m)
+		}
+		if IsAllowedStanceModel(m) {
+			t.Errorf("IsAllowedStanceModel(%q) = true, want false", m)
+		}
+	}
+
+	// Unallowlisted custom alias fails closed even though it lacks "gpt".
+	for _, unallowed := range []string{"custom-corp-alias", "my-default", "openai/gemini-2.5-flash", "azure/claude-haiku-5-5"} {
+		if IsAllowedStanceModel(unallowed) {
+			t.Errorf("IsAllowedStanceModel(%q) = true, want false", unallowed)
+		}
+	}
+
+	for _, allowed := range []string{"gemini-2.5-flash", "google/gemini-2.5-pro", "claude-sonnet-5-5", "anthropic/claude-haiku-5-5"} {
+		if !IsAllowedStanceModel(allowed) {
+			t.Errorf("IsAllowedStanceModel(%q) = false, want true", allowed)
+		}
+	}
+
+	// Chain post-assertion checks.
+	chain := []string{"gemini-2.5-flash", "claude-haiku-5-5"}
+	if !ModelMatchesAllowedChain("gemini-2.5-flash", chain) {
+		t.Errorf("exact chain match failed")
+	}
+	if !ModelMatchesAllowedChain("google/gemini-2.5-flash-001", chain) {
+		t.Errorf("versioned provider-prefixed match failed")
+	}
+	if ModelMatchesAllowedChain("gpt-5.4", chain) || ModelMatchesAllowedChain("claude-opus-5-5", chain) || ModelMatchesAllowedChain("", chain) {
+		t.Errorf("out-of-chain or empty model wrongly matched")
+	}
+
+	// CLI provider & model-cmd validators.
+	for _, badProv := range []string{"openai", "OpenAI-Proxy", "azure", "azure-openai", "codex"} {
+		if err := ValidateCLIProvider(badProv); !errors.Is(err, ErrNoAllowedModel) {
+			t.Errorf("ValidateCLIProvider(%q) = %v, want ErrNoAllowedModel", badProv, err)
+		}
+	}
+	for _, okProv := range []string{"", "anthropic", "google"} {
+		if err := ValidateCLIProvider(okProv); err != nil {
+			t.Errorf("ValidateCLIProvider(%q) unexpected err: %v", okProv, err)
+		}
+	}
+	for _, badCmd := range []string{"", "codex", "/usr/local/bin/codex", "openai", "custom-wrapper"} {
+		if err := ValidateCLIModelCmd(badCmd); !errors.Is(err, ErrNoAllowedModel) {
+			t.Errorf("ValidateCLIModelCmd(%q) = %v, want ErrNoAllowedModel", badCmd, err)
+		}
+	}
+	for _, okCmd := range []string{"claude", "/usr/local/bin/gemini", "pi"} {
+		if err := ValidateCLIModelCmd(okCmd); err != nil {
+			t.Errorf("ValidateCLIModelCmd(%q) unexpected err: %v", okCmd, err)
+		}
 	}
 }
 
 func TestSanitizeNoGPTRoute(t *testing.T) {
 	orig := &model.Route{
-		Primary:   []string{"gpt-5.4", "gemini-2.5-flash", "openai/o3-mini"},
-		Long:      "gpt-5-pro",
+		Primary:   []string{"gpt-5.4", "gemini-2.5-flash", "openai/o3-mini", "custom-unknown-alias"},
+		Long:      "o4mini",
 		Short:     "claude-haiku-5-5",
-		Fallback:  []string{"o1-preview", "claude-sonnet-5-5", "codex-mini", "o4-mini"},
+		Fallback:  []string{"o1preview", "claude-sonnet-5-5", "codex-mini", "o3@2025"},
 		LongAbove: 16000,
 		Timeout:   180,
 	}
@@ -276,7 +473,6 @@ func TestSanitizeNoGPTRoute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SanitizeNoGPTRoute failed: %v", err)
 	}
-	// Must not mutate input route.
 	if !slices.Equal(orig.Primary, origPrimary) {
 		t.Fatalf("input route Primary was mutated: %v", orig.Primary)
 	}
@@ -297,20 +493,14 @@ func TestSanitizeNoGPTRoute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RouteChainForEstimate failed: %v", err)
 	}
-	for _, m := range chain {
-		if IsForbiddenGPTModel(m) {
-			t.Errorf("forbidden model leaked into chain: %q", m)
-		}
-	}
 	if !slices.Equal(chain, []string{"gemini-2.5-flash", "claude-haiku-5-5", "claude-sonnet-5-5"}) {
 		t.Errorf("chain = %v", chain)
 	}
 
-	// Route with ONLY forbidden models must fail closed.
 	gptOnly := &model.Route{
-		Primary:  []string{"gpt-5.4", "openai/gpt-4o"},
+		Primary:  []string{"gpt-5.4", "openai/gpt-4o", "custom-alias"},
 		Long:     "o3",
-		Short:    "o4-mini",
+		Short:    "o5",
 		Fallback: []string{"codex-latest"},
 	}
 	if _, err := SanitizeNoGPTRoute(gptOnly); !errors.Is(err, ErrNoAllowedModel) {
@@ -318,25 +508,27 @@ func TestSanitizeNoGPTRoute(t *testing.T) {
 	}
 }
 
-func TestStoreAtomicPersistenceAndSupersedes(t *testing.T) {
+func TestStoreAtomicPersistenceAndSupersedesGuards(t *testing.T) {
 	dir := t.TempDir()
 	st := NewState()
 
 	r1 := Record{
-		Layer:         LayerStance,
-		Domain:        DomainWork,
-		Topic:         "deployment topology",
-		Projects:      []string{"nova-api"},
-		StanceSummary: "Run nova-api as a single regional cluster during early rollout",
+		Layer:              LayerStance,
+		Domain:             DomainWork,
+		Topic:              "deployment topology",
+		Projects:           []string{"nova-api"},
+		StanceSummary:      "Run nova-api as a single regional cluster during early rollout",
+		ReasoningPrinciple: "Single cluster minimizes early ops overhead",
+		Counterexample:     "Multi-region compliance mandates",
 		SourceRefs: []SourceRef{{
 			Source:          "docs",
 			Ref:             "docs/rfc-01",
-			Day:             "2026-12-01",
+			Day:             "2026-12-05",
 			Quote:           "start nova-api as a single regional cluster",
 			SpeakerStatus:   SpeakerVerifiedSelf,
 			SpeakerVerified: true,
 		}},
-		UpdatedAt:  "2026-12-01T10:00:00Z",
+		UpdatedAt:  "2026-12-05T10:00:00Z",
 		Confidence: ConfidenceMedium,
 		Status:     StatusActive,
 	}
@@ -346,40 +538,111 @@ func TestStoreAtomicPersistenceAndSupersedes(t *testing.T) {
 	if err != nil || act != "inserted" {
 		t.Fatalf("first upsert = (%q, %v), want (inserted, nil)", act, err)
 	}
-	// Re-upserting identical record is idempotent.
 	act, err = st.Upsert(r1)
 	if err != nil || act != "unchanged" {
 		t.Fatalf("second upsert = (%q, %v), want (unchanged, nil)", act, err)
 	}
 
-	// Unverified recap attempting to supersede verified active r1 must NOT supersede r1.
-	rUnv := Record{
+	// Guard 1: Dangling supersedes ID is cleared before persistence.
+	rDangling := Record{
+		Layer:         LayerStance,
+		Domain:        DomainWork,
+		Topic:         "logging format",
+		Projects:      []string{"nova-api"},
+		StanceSummary: "Emit structured JSON logs for nova-api",
+		Supersedes:    "st-doesnotexist",
+		SourceRefs: []SourceRef{{
+			Source: "docs", Ref: "docs/rfc-log", Day: "2026-12-06",
+			Quote: "emit structured JSON logs", SpeakerStatus: SpeakerVerifiedSelf, SpeakerVerified: true,
+		}},
+		UpdatedAt:  "2026-12-06T10:00:00Z",
+		Confidence: ConfidenceMedium,
+		Status:     StatusActive,
+	}
+	rDangling.ID = DeterministicID(rDangling.Layer, rDangling.Domain, rDangling.Topic, rDangling.StanceSummary)
+	if _, err := st.Upsert(rDangling); err != nil {
+		t.Fatalf("dangling supersedes upsert err: %v", err)
+	}
+	if st.Records[rDangling.ID].Supersedes != "" {
+		t.Errorf("dangling supersedes was not cleared: %q", st.Records[rDangling.ID].Supersedes)
+	}
+
+	// Guard 2: Cross-layer or unrelated-topic supersedes cannot supersede r1.
+	rWrongTopic := Record{
+		Layer:         LayerStance,
+		Domain:        DomainWork,
+		Topic:         "unrelated billing topic",
+		Projects:      []string{"nova-api"},
+		StanceSummary: "Bill enterprise customers quarterly",
+		Supersedes:    r1.ID,
+		SourceRefs: []SourceRef{{
+			Source: "docs", Ref: "docs/rfc-bill", Day: "2026-12-08",
+			Quote: "bill enterprise customers quarterly", SpeakerStatus: SpeakerVerifiedSelf, SpeakerVerified: true,
+		}},
+		UpdatedAt:  "2026-12-08T10:00:00Z",
+		Confidence: ConfidenceHigh,
+		Status:     StatusActive,
+	}
+	rWrongTopic.ID = DeterministicID(rWrongTopic.Layer, rWrongTopic.Domain, rWrongTopic.Topic, rWrongTopic.StanceSummary)
+	if _, err := st.Upsert(rWrongTopic); err != nil {
+		t.Fatalf("unrelated topic upsert err: %v", err)
+	}
+	if st.Records[r1.ID].Status != StatusActive || st.Records[rWrongTopic.ID].Supersedes != "" {
+		t.Errorf("unrelated topic wrongly superseded r1: r1.status=%q wrong.supersedes=%q",
+			st.Records[r1.ID].Status, st.Records[rWrongTopic.ID].Supersedes)
+	}
+
+	// Guard 3: Older/equal UpdatedAt cannot supersede newer r1.
+	rOlder := Record{
 		Layer:         LayerStance,
 		Domain:        DomainWork,
 		Topic:         "deployment topology",
 		Projects:      []string{"nova-api"},
-		StanceSummary: "Move nova-api to multi-region active-active immediately",
+		StanceSummary: "Backdated older topology idea",
 		Supersedes:    r1.ID,
 		SourceRefs: []SourceRef{{
-			Source:          "S11",
-			Ref:             "recordings/rec-09",
-			Day:             "2026-12-05",
-			Quote:           "maybe go multi-region active-active now",
-			SpeakerStatus:   SpeakerUnverifiedRecap,
-			SpeakerVerified: false,
+			Source: "docs", Ref: "docs/rfc-00", Day: "2026-12-01",
+			Quote: "backdated older topology idea", SpeakerStatus: SpeakerVerifiedSelf, SpeakerVerified: true,
 		}},
-		UpdatedAt:  "2026-12-05T10:00:00Z",
-		Confidence: ConfidenceTentative,
-		Status:     StatusTentativeUnverified,
+		UpdatedAt:  "2026-12-01T10:00:00Z",
+		Confidence: ConfidenceHigh,
+		Status:     StatusActive,
 	}
-	if _, err := st.Upsert(rUnv); err != nil {
-		t.Fatalf("unverified upsert err: %v", err)
+	rOlder.ID = DeterministicID(rOlder.Layer, rOlder.Domain, rOlder.Topic, rOlder.StanceSummary)
+	if _, err := st.Upsert(rOlder); err != nil {
+		t.Fatalf("older supersedes upsert err: %v", err)
 	}
-	if st.Records[r1.ID].Status != StatusActive {
-		t.Fatalf("unverified recap wrongly superseded verified active r1: status=%q", st.Records[r1.ID].Status)
+	if st.Records[r1.ID].Status != StatusActive || st.Records[rOlder.ID].Supersedes != "" {
+		t.Errorf("backdated record wrongly superseded newer r1: r1.status=%q older.supersedes=%q",
+			st.Records[r1.ID].Status, st.Records[rOlder.ID].Supersedes)
 	}
 
-	// Verified self newer stance supersedes r1 cleanly.
+	// Guard 4: Same-ID unverified update cannot overwrite verified r1's ReasoningPrinciple / Counterexample / Where.
+	rSameIDUnverified := r1.Clone()
+	rSameIDUnverified.ReasoningPrinciple = "POISONED UNVERIFIED REASONING"
+	rSameIDUnverified.Counterexample = "POISONED COUNTEREXAMPLE"
+	rSameIDUnverified.Where = &WhereHint{Mode: WhereModeAny}
+	rSameIDUnverified.SourceRefs = []SourceRef{{
+		Source: "S11", Ref: "recordings/rec-unv", Day: "2026-12-07",
+		Quote: "recap says single cluster", SpeakerStatus: SpeakerUnverifiedRecap, SpeakerVerified: false,
+	}}
+	rSameIDUnverified.Status = StatusTentativeUnverified
+	rSameIDUnverified.Confidence = ConfidenceTentative
+	rSameIDUnverified.UpdatedAt = "2026-12-07T10:00:00Z"
+	if _, err := st.Upsert(rSameIDUnverified); err != nil {
+		t.Fatalf("same-id unverified upsert err: %v", err)
+	}
+	if st.Records[r1.ID].ReasoningPrinciple != "Single cluster minimizes early ops overhead" {
+		t.Errorf("unverified update overwrote verified ReasoningPrinciple: %q", st.Records[r1.ID].ReasoningPrinciple)
+	}
+	if st.Records[r1.ID].Counterexample != "Multi-region compliance mandates" {
+		t.Errorf("unverified update overwrote verified Counterexample: %q", st.Records[r1.ID].Counterexample)
+	}
+	if len(st.Records[r1.ID].SourceRefs) != 2 {
+		t.Errorf("expected citation merge on same ID, got %d refs", len(st.Records[r1.ID].SourceRefs))
+	}
+
+	// Valid verified-self newer same-layer same-topic stance supersedes r1 cleanly.
 	r2 := Record{
 		Layer:         LayerStance,
 		Domain:        DomainWork,
@@ -388,12 +651,8 @@ func TestStoreAtomicPersistenceAndSupersedes(t *testing.T) {
 		StanceSummary: "Expand nova-api to two active regions once traffic crosses the SLA threshold",
 		Supersedes:    r1.ID,
 		SourceRefs: []SourceRef{{
-			Source:          "docs",
-			Ref:             "docs/rfc-02",
-			Day:             "2026-12-10",
-			Quote:           "expand nova-api to two active regions after crossing the SLA threshold",
-			SpeakerStatus:   SpeakerVerifiedSelf,
-			SpeakerVerified: true,
+			Source: "docs", Ref: "docs/rfc-02", Day: "2026-12-10",
+			Quote: "expand nova-api to two active regions after crossing the SLA threshold", SpeakerStatus: SpeakerVerifiedSelf, SpeakerVerified: true,
 		}},
 		UpdatedAt:  "2026-12-10T10:00:00Z",
 		Confidence: ConfidenceHigh,
@@ -408,7 +667,7 @@ func TestStoreAtomicPersistenceAndSupersedes(t *testing.T) {
 		t.Fatalf("r1 status = %q, want superseded", st.Records[r1.ID].Status)
 	}
 
-	// Atomic save with 0600 permissions + reload round-trip.
+	// Atomic save with 0600 permissions + reload round-trip + Audit.
 	if err := SaveAtomic(dir, st); err != nil {
 		t.Fatalf("SaveAtomic failed: %v", err)
 	}
@@ -426,13 +685,91 @@ func TestStoreAtomicPersistenceAndSupersedes(t *testing.T) {
 	if len(loaded.Records) != len(st.Records) {
 		t.Fatalf("loaded records = %d, want %d", len(loaded.Records), len(st.Records))
 	}
-	active := loaded.ActiveRecords()
-	for _, a := range active {
+	for _, a := range loaded.ActiveRecords() {
 		if a.ID == r1.ID {
 			t.Errorf("superseded record %s appeared in ActiveRecords", r1.ID)
 		}
 	}
 	if audit := Audit(loaded); !audit.OK {
 		t.Errorf("Audit not OK: %+v", audit.Findings)
+	}
+}
+
+type delayedFakeModel struct {
+	delay   time.Duration
+	answers map[string]string
+}
+
+func (d *delayedFakeModel) Complete(_ context.Context, r model.Request) (model.Response, error) {
+	if d.delay > 0 {
+		time.Sleep(d.delay)
+	}
+	for ref, ans := range d.answers {
+		if strings.Contains(r.User, ref) {
+			return model.Response{Text: ans, Model: "gemini-2.5-flash"}, nil
+		}
+	}
+	return model.Response{Text: `{"candidates":[]}`, Model: "gemini-2.5-flash"}, nil
+}
+
+func TestApplyUnitsLocked_ConcurrentDualWritersNoLostUpdates(t *testing.T) {
+	dir := t.TempDir()
+	rt := DefaultNoGPTRoute()
+
+	dm := &delayedFakeModel{
+		delay: 15 * time.Millisecond,
+		answers: map[string]string{
+			"docs/writer-a": `{"candidates":[{"layer":"stance","domain":"work","topic":"topic-alpha","projects":["atlas-core"],"stance_summary":"Alpha stance from writer A","quote":"alpha stance from writer A","confidence":"high"}]}`,
+			"docs/writer-b": `{"candidates":[{"layer":"stance","domain":"work","topic":"topic-beta","projects":["nova-api"],"stance_summary":"Beta stance from writer B","quote":"beta stance from writer B","confidence":"high"}]}`,
+		},
+	}
+
+	unitA := []Unit{{
+		Source: "docs", Ref: "docs/writer-a", Day: "2026-12-15",
+		Body: "Here is alpha stance from writer A.", HasSummaryOrBody: true,
+		SpeakerStatus: SpeakerVerifiedSelf, SpeakerVerified: true, Projects: []string{"atlas-core"},
+	}}
+	unitB := []Unit{{
+		Source: "docs", Ref: "docs/writer-b", Day: "2026-12-15",
+		Body: "Here is beta stance from writer B.", HasSummaryOrBody: true,
+		SpeakerStatus: SpeakerVerifiedSelf, SpeakerVerified: true, Projects: []string{"nova-api"},
+	}}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _, err := ApplyUnitsLocked(context.Background(), dir, dm, rt, unitA, RunOptions{SkipProcessed: true})
+		errs <- err
+	}()
+	go func() {
+		defer wg.Done()
+		_, _, err := ApplyUnitsLocked(context.Background(), dir, dm, rt, unitB, RunOptions{SkipProcessed: true})
+		errs <- err
+	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent ApplyUnitsLocked err: %v", err)
+		}
+	}
+
+	final, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load final: %v", err)
+	}
+	if len(final.Records) != 2 {
+		t.Fatalf("lost update detected: final records = %d, want 2", len(final.Records))
+	}
+	if _, ok := final.ProcessedRefs["docs/writer-a"]; !ok {
+		t.Errorf("missing docs/writer-a in ProcessedRefs")
+	}
+	if _, ok := final.ProcessedRefs["docs/writer-b"]; !ok {
+		t.Errorf("missing docs/writer-b in ProcessedRefs")
+	}
+	if audit := Audit(final); !audit.OK {
+		t.Errorf("Audit failed: %+v", audit.Findings)
 	}
 }

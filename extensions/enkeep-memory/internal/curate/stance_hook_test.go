@@ -3,6 +3,9 @@ package curate
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,21 +15,29 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stance"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
 )
 
 type fakeDailyStanceModel struct {
-	calls int
-	reply string
+	calls  atomic.Int32
+	reply  string
+	onCall func(r model.Request)
 }
 
 func (f *fakeDailyStanceModel) Complete(_ context.Context, r model.Request) (model.Response, error) {
-	f.calls++
+	f.calls.Add(1)
+	if f.onCall != nil {
+		f.onCall(r)
+	}
+	if !r.StrictModels {
+		return model.Response{}, errors.New("expected StrictModels=true")
+	}
 	for _, m := range r.Models {
-		if stance.IsForbiddenGPTModel(m) {
+		if !stance.IsAllowedStanceModel(m) {
 			return model.Response{}, stance.ErrNoAllowedModel
 		}
 	}
-	return model.Response{Text: f.reply, Model: "gemini-2.5-flash"}, nil
+	return model.Response{Text: f.reply, Model: "gemini-2.5-flash", InTokens: 100, OutTokens: 50}, nil
 }
 
 func TestStanceLayerConfigAndEnvOverride(t *testing.T) {
@@ -54,7 +65,116 @@ func TestStanceLayerConfigAndEnvOverride(t *testing.T) {
 	}
 }
 
-func TestDailyStancePass_MultiSpeakerOwnerLineGuardAndPublishCache(t *testing.T) {
+func TestResolveStanceRoute_FailsClosedOnGPTOnlyOrEmpty(t *testing.T) {
+	cEmpty := &Curator{Cfg: Defaults()}
+	cEmpty.Cfg.ModelPrimary = nil
+	cEmpty.Cfg.ModelLong = ""
+	cEmpty.Cfg.ModelShort = ""
+	cEmpty.Cfg.ModelFallback = nil
+	if _, err := cEmpty.resolveStanceRoute(); !errors.Is(err, stance.ErrNoAllowedModel) {
+		t.Fatalf("empty route err = %v, want ErrNoAllowedModel", err)
+	}
+
+	cGPT := &Curator{Cfg: Defaults()}
+	cGPT.Cfg.ModelPrimary = []string{"gpt-5.4", "openai/o3"}
+	cGPT.Cfg.ModelLong = "o4mini"
+	cGPT.Cfg.ModelShort = "codex-latest"
+	cGPT.Cfg.ModelFallback = nil
+	if _, err := cGPT.resolveStanceRoute(); !errors.Is(err, stance.ErrNoAllowedModel) {
+		t.Fatalf("GPT-only route err = %v, want ErrNoAllowedModel", err)
+	}
+}
+
+func TestBuildStanceUnitsFromAdmitted_ExcludesBlockedNoiseAndSlicesWindow(t *testing.T) {
+	tcfg := Defaults().triage()
+	tcfg.BlockChats = []string{"Secret Payroll"}
+	tcfg.BlockSenders = []string{"blocked-bot@example.com"}
+	tcfg.Private = []string{"confidential-token"}
+
+	uBlockedChat := Unit{
+		Entity: "chats",
+		Ref:    "chats/blocked-room",
+		Day:    "2026-12-15",
+		Meta:   kbsrc.Meta{ID: "blocked-room", Kind: "group", Name: "Secret Payroll"},
+		Lines:  []norm.Line{{N: 1, Speaker: "Owner", Body: "Owner opinion in blocked chat"}},
+	}
+	uBlockedSender := Unit{
+		Entity: "chats",
+		Ref:    "chats/blocked-sender",
+		Day:    "2026-12-15",
+		Meta:   kbsrc.Meta{ID: "blocked-sender", Kind: "group", Name: "Alerts"},
+		Lines:  []norm.Line{{N: 1, Speaker: "blocked-bot@example.com", Body: "Automated alert"}},
+	}
+	uPrivate := Unit{
+		Entity: "chats",
+		Ref:    "chats/private-room",
+		Day:    "2026-12-15",
+		Meta:   kbsrc.Meta{ID: "private-room", Kind: "dm", Name: "DM"},
+		Lines:  []norm.Line{{N: 1, Speaker: "Owner", Body: "Do not share confidential-token anywhere"}},
+	}
+	uWindow := Unit{
+		Entity: "chats",
+		Ref:    "chats/group-window",
+		Day:    "2026-12-15",
+		Meta:   kbsrc.Meta{ID: "group-window", Kind: "group", Name: "Atlas Eng", Projects: []string{"atlas-core"}},
+		Lines: []norm.Line{
+			{N: 1, Speaker: "Other", Body: "Unshown off-topic chatter"},
+			{N: 2, Speaker: "Owner", Body: "Shown owner judgement on atlas-core"},
+			{N: 3, Speaker: "Other", Body: "Unshown trailing chatter"},
+		},
+		Who: map[int]string{
+			1: "person:other-1",
+			2: entry.WhoSelf,
+			3: "person:other-2",
+		},
+	}
+
+	byRef := map[string]*Unit{
+		uBlockedChat.Ref:   &uBlockedChat,
+		uBlockedSender.Ref: &uBlockedSender,
+		uPrivate.Ref:       &uPrivate,
+		uWindow.Ref:        &uWindow,
+	}
+
+	// Run real triage.Decide on the 3 blocked/private units and confirm none are admitted (0 model calls).
+	var blockedAdmitted []triage.Decision
+	for _, u := range []*Unit{&uBlockedChat, &uBlockedSender, &uPrivate} {
+		d := triage.Decide(triage.Chat{Entity: u.Entity, Meta: u.Meta, Lines: u.Lines, OwnerNames: []string{"Owner"}}, tcfg)
+		d.Chat = u.Ref
+		if d.Action == triage.Include || d.Action == triage.Window {
+			blockedAdmitted = append(blockedAdmitted, d)
+		}
+	}
+	if len(blockedAdmitted) != 0 {
+		t.Fatalf("expected 0 admitted blocked/private units, got %+v", blockedAdmitted)
+	}
+	if got := buildStanceUnitsFromAdmitted("2026-12-15", blockedAdmitted, byRef); len(got) != 0 {
+		t.Fatalf("expected 0 stance units for blocked/private decisions, got %d", len(got))
+	}
+
+	// Verify explicit Drop decisions (RBlock/MBulk/RNoise/RNoIntersect) are ignored and Window slices strictly by d.Shown.
+	decisions := []triage.Decision{
+		{Chat: uBlockedChat.Ref, Action: triage.Drop, Rule: triage.RBlock},
+		{Chat: uBlockedSender.Ref, Action: triage.Drop, Rule: triage.MBulk},
+		{Chat: uPrivate.Ref, Action: triage.Drop, Rule: triage.RPrivate},
+		{Chat: uWindow.Ref, Action: triage.Window, Rule: triage.RActive, Shown: map[int]bool{2: true}},
+	}
+	sUnits := buildStanceUnitsFromAdmitted("2026-12-15", decisions, byRef)
+	if len(sUnits) != 1 {
+		t.Fatalf("admitted stance units = %d, want 1", len(sUnits))
+	}
+	if sUnits[0].Ref != uWindow.Ref {
+		t.Fatalf("ref = %q, want %q", sUnits[0].Ref, uWindow.Ref)
+	}
+	if strings.Contains(sUnits[0].Body, "Unshown") {
+		t.Errorf("Window non-shown line leaked into stance body: %q", sUnits[0].Body)
+	}
+	if !strings.Contains(sUnits[0].Body, "Shown owner judgement") {
+		t.Errorf("Window shown line missing from stance body: %q", sUnits[0].Body)
+	}
+}
+
+func TestDailyStancePass_MultiSpeakerOtherRejected_UnlockedModel_ShadowPublishSkip(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(dir)
 	if err != nil {
@@ -62,40 +182,42 @@ func TestDailyStancePass_MultiSpeakerOwnerLineGuardAndPublishCache(t *testing.T)
 	}
 
 	cfg := Defaults()
-	cfg.ModelPrimary = []string{"gpt-5.4", "gemini-2.5-flash"} // GPT must be stripped
+	cfg.ModelPrimary = []string{"gpt-5.4", "gemini-2.5-flash"}
+	cfg.StanceLayer = StanceLayerShadow
 	c := &Curator{
 		St:   st,
 		Cfg:  cfg,
 		Live: &Live{},
 		Now:  func() time.Time { return time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC) },
 	}
+	c.stancesSnap.memSampler = func() int64 { return 100 }
 
-	units := []Unit{
-		// Group chat where line 1 is owner and line 2 is another participant.
-		{
-			Ref: "chats/group-101",
-			Day: "2026-12-15",
-			Meta: kbsrc.Meta{
-				Kind:      "group",
-				Projects:  []string{"atlas-core"},
-				BodyState: kbsrc.BodyStateComplete,
-				BodyBytes: 200,
-			},
-			Lines: []norm.Line{
-				{N: 1, Time: "10:00", Speaker: "Owner", Body: "For atlas-core we should keep schemas strictly additive"},
-				{N: 2, Time: "10:01", Speaker: "Colleague", Body: "I think we should rewrite the entire API from scratch"},
-			},
-			Who: map[int]string{
-				1: entry.WhoSelf,
-				2: "person:colleague-1",
-			},
-			WhoAuthority: map[int]entry.SpeakerAuthority{
-				1: entry.AuthDirectSelfStatement,
-			},
+	u := Unit{
+		Ref: "chats/group-101",
+		Day: "2026-12-15",
+		Meta: kbsrc.Meta{
+			Kind:      "group",
+			Projects:  []string{"atlas-core"},
+			BodyState: kbsrc.BodyStateComplete,
+			BodyBytes: 200,
+		},
+		Lines: []norm.Line{
+			{N: 1, Time: "10:00", Speaker: "Owner", Body: "For atlas-core we should keep schemas strictly additive"},
+			{N: 2, Time: "10:01", Speaker: "Colleague", Body: "I think we should rewrite the entire API from scratch"},
+		},
+		Who: map[int]string{
+			1: entry.WhoSelf,
+			2: "person:colleague-1",
+		},
+		WhoAuthority: map[int]entry.SpeakerAuthority{
+			1: entry.AuthDirectSelfStatement,
 		},
 	}
+	admitted := []triage.Decision{{Chat: u.Ref, Action: triage.Include, Shown: map[int]bool{1: true, 2: true}}}
+	sUnits := buildStanceUnitsFromAdmitted("2026-12-15", admitted, map[string]*Unit{u.Ref: &u})
 
-	// Model emits two candidates: one quoting Owner (line 1) and one wrongly quoting Colleague (line 2).
+	// Prove c.St.Lock() is NOT held while the stance model call is in flight.
+	lockAcquiredDuringModel := false
 	fm := &fakeDailyStanceModel{
 		reply: `{
 			"candidates": [
@@ -119,54 +241,120 @@ func TestDailyStancePass_MultiSpeakerOwnerLineGuardAndPublishCache(t *testing.T)
 				}
 			]
 		}`,
+		onCall: func(_ model.Request) {
+			st.Lock()
+			lockAcquiredDuringModel = true
+			st.Unlock()
+		},
 	}
 
-	// 1) Under default stance_layer="off", runDailyStancePass is a zero-call no-op.
-	runOff := &store.Run{Counts: map[string]int{}}
-	c.runDailyStancePass(context.Background(), "2026-12-15", units, fm, false, runOff)
-	if fm.calls != 0 {
-		t.Fatalf("off mode invoked model %d times, want 0", fm.calls)
-	}
-
-	// 2) Under stance_layer="shadow", runDailyStancePass extracts and writes stances-state.json.
-	c.UpdateConfig(func(cf *Config) { cf.StanceLayer = StanceLayerShadow })
-	runShadow := &store.Run{Counts: map[string]int{}}
-	c.runDailyStancePass(context.Background(), "2026-12-15", units, fm, false, runShadow)
-	if fm.calls != 1 {
-		t.Fatalf("shadow mode invoked model %d times, want 1", fm.calls)
-	}
-
-	loaded, err := stance.Load(dir)
+	rt, err := c.resolveStanceRoute()
 	if err != nil {
-		t.Fatalf("stance.Load: %v", err)
+		t.Fatalf("resolveStanceRoute: %v", err)
 	}
-	if len(loaded.Records) != 2 {
-		t.Fatalf("stored records = %d, want 2", len(loaded.Records))
+	var usage bufferedUsage
+	rep, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, sUnits, fm, rt, c.Config(), &usage)
+	if err != nil {
+		t.Fatalf("runDailyStancePassUnlocked: %v", err)
 	}
-	for _, r := range loaded.Records {
-		switch r.Topic {
-		case "schema evolution":
-			if r.Status != stance.StatusActive || !r.HasVerifiedSelfSource() {
-				t.Errorf("owner-quoted stance should be active+verified_self, got %+v", r)
-			}
-		case "api rewrite":
-			if r.Status != stance.StatusTentativeUnverified || r.HasVerifiedSelfSource() {
-				t.Errorf("colleague-quoted stance must be downgraded to tentative_unverified, got %+v", r)
-			}
-		}
+	if !lockAcquiredDuringModel {
+		t.Errorf("expected c.St.Lock() to be free during stance model call")
+	}
+	if fm.calls.Load() != 1 {
+		t.Fatalf("model calls = %d, want 1", fm.calls.Load())
+	}
+	// Owner quote accepted (1 inserted); colleague quote rejected as other_speaker (1 rejected, NOT stored).
+	if rep.Inserted != 1 || rep.Rejected != 1 || rep.RejectBreakdown[stance.RejectOtherSpeaker] != 1 {
+		t.Fatalf("unexpected report: inserted=%d rejected=%d breakdown=%+v", rep.Inserted, rep.Rejected, rep.RejectBreakdown)
 	}
 
-	// 3) Publish() builds and memoizes immutable snapshot (second Publish with unchanged file reuses same gen).
+	// recordStanceRunCounts writes only non-zero counters.
+	run := &store.Run{Counts: map[string]int{}}
+	recordStanceRunCounts(run, rep)
+	if _, hasZero := run.Counts["stance_updated"]; hasZero {
+		t.Errorf("zero-valued stance_updated should be omitted from run.Counts: %+v", run.Counts)
+	}
+	if run.Counts["stance_inserted"] != 1 {
+		t.Errorf("stance_inserted = %d, want 1", run.Counts["stance_inserted"])
+	}
+
+	// Under shadow mode, Publish() MUST skip loading stances-state.json.
+	st.Lock()
+	c.Publish()
+	viewsShadow, genShadow := c.StancesSnapshot()
+	st.Unlock()
+	if len(viewsShadow) != 0 || genShadow != 0 {
+		t.Fatalf("shadow Publish StancesSnapshot = (%d, %d), want (0, 0)", len(viewsShadow), genShadow)
+	}
+
+	// Under on mode, Publish() loads and memoizes immutable snapshot.
+	c.UpdateConfig(func(cf *Config) { cf.StanceLayer = StanceLayerOn })
 	st.Lock()
 	c.Publish()
 	views1, gen1 := c.StancesSnapshot()
 	c.Publish()
 	views2, gen2 := c.StancesSnapshot()
 	st.Unlock()
-	if len(views1) != 2 || gen1 == 0 {
-		t.Fatalf("first Publish StancesSnapshot = (%d, %d), want (2, >0)", len(views1), gen1)
+	if len(views1) != 1 || gen1 == 0 {
+		t.Fatalf("on Publish StancesSnapshot = (%d, %d), want (1, >0)", len(views1), gen1)
 	}
-	if len(views2) != 2 || gen2 != gen1 {
+	if len(views2) != 1 || gen2 != gen1 {
 		t.Fatalf("second Publish without file change bumped gen: %d -> %d", gen1, gen2)
+	}
+}
+
+func TestDailyStancePass_RespectsBackgroundPausedMemoryGuardAndUnitCap(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	cfg := Defaults()
+	cfg.ModelPrimary = []string{"gemini-2.5-flash"}
+	cfg.StanceLayer = StanceLayerShadow
+	c := &Curator{
+		St:   st,
+		Cfg:  cfg,
+		Live: &Live{},
+		Now:  func() time.Time { return time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC) },
+	}
+	rt, _ := c.resolveStanceRoute()
+	units := []stance.Unit{
+		{Source: "docs", Ref: "docs/u1", Day: "2026-12-15", Body: "First unit body.", HasSummaryOrBody: true, SpeakerStatus: stance.SpeakerVerifiedSelf, SpeakerVerified: true},
+		{Source: "docs", Ref: "docs/u2", Day: "2026-12-15", Body: "Second unit body.", HasSummaryOrBody: true, SpeakerStatus: stance.SpeakerVerifiedSelf, SpeakerVerified: true},
+	}
+
+	// 1) BackgroundPaused yields before calling model.
+	c.UpdateConfig(func(cf *Config) { cf.PauseBackground = true })
+	c.stancesSnap.memSampler = func() int64 { return 50 }
+	fm := &fakeDailyStanceModel{reply: `{"candidates":[]}`}
+	rep, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, units, fm, rt, c.Config(), nil)
+	if err != nil {
+		t.Fatalf("paused pass err: %v", err)
+	}
+	if !rep.Yielded || fm.calls.Load() != 0 {
+		t.Errorf("expected immediate yield under BackgroundPaused: yielded=%v calls=%d", rep.Yielded, fm.calls.Load())
+	}
+
+	// 2) MemoryGuard yields when RSS exceeds threshold.
+	c.UpdateConfig(func(cf *Config) { cf.PauseBackground = false })
+	c.stancesSnap.memSampler = func() int64 { return 999 }
+	repMem, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, units, fm, rt, c.Config(), nil)
+	if err != nil {
+		t.Fatalf("memory yield err: %v", err)
+	}
+	if !repMem.Yielded || fm.calls.Load() != 0 {
+		t.Errorf("expected memory yield: yielded=%v calls=%d", repMem.Yielded, fm.calls.Load())
+	}
+
+	// 3) Per-day unit cap stops after 1 unit.
+	c.stancesSnap.memSampler = func() int64 { return 50 }
+	c.stancesSnap.maxUnitsOverride = 1
+	repCap, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, units, fm, rt, c.Config(), nil)
+	if err != nil {
+		t.Fatalf("unit cap err: %v", err)
+	}
+	if !repCap.Yielded || repCap.Attempted != 1 || fm.calls.Load() != 1 {
+		t.Errorf("expected unit_cap yield after 1 call: yielded=%v attempted=%d calls=%d", repCap.Yielded, repCap.Attempted, fm.calls.Load())
 	}
 }

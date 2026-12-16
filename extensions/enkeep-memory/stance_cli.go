@@ -71,8 +71,8 @@ func runStanceBackfillCommand(args []string, injectedModel model.Model, out io.W
 
 	rt := stance.DefaultNoGPTRoute()
 	if mName := strings.TrimSpace(*modelName); mName != "" {
-		if stance.IsForbiddenGPTModel(mName) {
-			return fmt.Errorf("%w: forbidden model %q", stance.ErrNoAllowedModel, mName)
+		if !stance.IsAllowedStanceModel(mName) {
+			return fmt.Errorf("%w: disallowed model %q", stance.ErrNoAllowedModel, mName)
 		}
 		rt = &model.Route{
 			Primary:   []string{mName},
@@ -80,6 +80,14 @@ func runStanceBackfillCommand(args []string, injectedModel model.Model, out io.W
 			Short:     mName,
 			LongAbove: 16000,
 			Timeout:   180,
+		}
+	}
+	if err := stance.ValidateCLIProvider(*provider); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*modelDir) == "" && !*usePi {
+		if err := stance.ValidateCLIModelCmd(*modelCmd); err != nil {
+			return err
 		}
 	}
 	cleanRoute, err := stance.SanitizeNoGPTRoute(rt)
@@ -297,7 +305,7 @@ func runStanceStatusCommand(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	_, _, exists := stance.Stat(*stateDir)
+	_, _, _, exists := stance.Stat(*stateDir)
 	report := struct {
 		StateFileExists bool                 `json:"state_file_exists"`
 		StanceLayer     string               `json:"stance_layer"`

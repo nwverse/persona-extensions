@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -28,18 +29,23 @@ func NewState() *State {
 	}
 }
 
-// Stat returns lightweight file metadata (size, modTimeUnixNano, exists) for
-// <dir>/stances-state.json so Curator.Publish() only reloads when the file changed.
-func Stat(dir string) (size int64, modNano int64, exists bool) {
+// Stat returns lightweight file metadata (size, modTimeUnixNano, inode, exists)
+// for <dir>/stances-state.json so Curator.Publish() reliably detects atomic
+// renames even when coarse filesystems reuse the same mtime and byte length.
+func Stat(dir string) (size int64, modNano int64, ino uint64, exists bool) {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	fi, err := os.Stat(FilePath(dir))
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
-	return fi.Size(), fi.ModTime().UnixNano(), true
+	var inode uint64
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st != nil {
+		inode = st.Ino
+	}
+	return fi.Size(), fi.ModTime().UnixNano(), inode, true
 }
 
 // Load reads <dir>/stances-state.json. When the file does not exist it returns
@@ -148,6 +154,12 @@ func SaveAtomic(dir string, st *State) error {
 		cleanup()
 		return fmt.Errorf("rename temp to %s: %w", StateFile, err)
 	}
+	// Best-effort fsync of the parent directory so the atomic rename is durable
+	// across power loss on filesystems that require directory sync.
+	if df, err := os.Open(dir); err == nil {
+		_ = df.Sync()
+		_ = df.Close()
+	}
 	return nil
 }
 
@@ -227,19 +239,32 @@ func (s *State) Upsert(rec Record) (string, error) {
 	}
 	normalizeRecordSlices(&rec)
 
-	// Guard against superseding chains forming cycles or unverified/stale downgrades.
+	// Guard superseding chains against dangling targets, cycles, cross-layer/cross-topic
+	// overwrites, reverse-chronological overrides, and unverified/stale downgrades.
 	supersededPrior := false
 	if rec.Supersedes != "" {
-		if prior, ok := s.Records[rec.Supersedes]; ok && prior != nil {
+		prior, ok := s.Records[rec.Supersedes]
+		if !ok || prior == nil {
+			// Guard 1: Clear dangling Supersedes pointing to a non-existent record ID.
+			rec.Supersedes = ""
+		} else {
 			if s.wouldCreateSupersedesCycle(rec.ID, rec.Supersedes) {
 				return "", fmt.Errorf("supersedes cycle detected: %s -> %s", rec.ID, rec.Supersedes)
 			}
-			// Never allow an unverified recap or stale-only source to supersede a verified fresher active stance.
 			canSupersede := true
+			// Guard 2: Only records of the same Layer with matching topic or intersecting aliases may supersede.
+			if prior.Layer != rec.Layer || !topicsCompatible(rec, *prior) {
+				canSupersede = false
+			}
+			// Guard 3: Only strictly newer records may supersede an existing record (never reverse-chronological).
+			if !isNewerTimestamp(rec.UpdatedAt, prior.UpdatedAt) {
+				canSupersede = false
+			}
+			// Never allow an unverified recap or stale-only source to supersede a verified active stance.
 			if !rec.HasVerifiedSelfSource() && prior.HasVerifiedSelfSource() && prior.Status == StatusActive {
 				canSupersede = false
 			}
-			if rec.IsStaleOnly() && !prior.IsStaleOnly() && isNewerTimestamp(prior.UpdatedAt, rec.UpdatedAt) {
+			if rec.IsStaleOnly() && !prior.IsStaleOnly() {
 				canSupersede = false
 			}
 			if canSupersede && (prior.Status == StatusActive || prior.Status == StatusTentativeUnverified) {
@@ -273,8 +298,12 @@ func (s *State) Upsert(rec Record) (string, error) {
 	merged.Projects = mergeUniqueSortedStrings(merged.Projects, rec.Projects)
 	merged.Entities = mergeUniqueSortedStrings(merged.Entities, rec.Entities)
 
-	// Only upgrade ReasoningPrinciple / Counterexample / Where if incoming is non-empty and not stale-overwriting fresh.
-	allowContentUpdate := !rec.IsStaleOnly() || existing.IsStaleOnly() || isNewerTimestamp(rec.UpdatedAt, existing.UpdatedAt)
+	// Guard 4: Only upgrade ReasoningPrinciple / Counterexample / Where / Supersedes when
+	// incoming is not stale-overwriting fresh AND an unverified source never overwrites
+	// fields on an already verified-self record.
+	speakerCanUpdate := rec.HasVerifiedSelfSource() || !existing.HasVerifiedSelfSource()
+	freshCanUpdate := !rec.IsStaleOnly() || existing.IsStaleOnly() || isNewerTimestamp(rec.UpdatedAt, existing.UpdatedAt)
+	allowContentUpdate := speakerCanUpdate && freshCanUpdate
 	if allowContentUpdate {
 		if rec.ReasoningPrinciple != "" && (merged.ReasoningPrinciple == "" || isNewerTimestamp(rec.UpdatedAt, existing.UpdatedAt)) {
 			merged.ReasoningPrinciple = rec.ReasoningPrinciple
@@ -336,6 +365,33 @@ func (s *State) wouldCreateSupersedesCycle(newID, targetID string) bool {
 			break
 		}
 		cur = rec.Supersedes
+	}
+	return false
+}
+
+// topicsCompatible reports whether a and b refer to the same canonical topic or
+// share at least one normalized topic/alias token.
+func topicsCompatible(a, b Record) bool {
+	tokens := func(r Record) map[string]bool {
+		m := make(map[string]bool, 1+len(r.TopicAliases))
+		if t := normalizeKeyToken(r.Topic); t != "" {
+			m[t] = true
+		}
+		for _, al := range r.TopicAliases {
+			if t := normalizeKeyToken(al); t != "" {
+				m[t] = true
+			}
+		}
+		return m
+	}
+	ta := tokens(a)
+	if len(ta) == 0 {
+		return false
+	}
+	for k := range tokens(b) {
+		if ta[k] {
+			return true
+		}
 	}
 	return false
 }

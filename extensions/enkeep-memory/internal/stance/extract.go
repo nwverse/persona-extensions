@@ -45,6 +45,7 @@ type Unit struct {
 	Projects         []string    `json:"projects,omitempty"`
 	UpdatedAt        string      `json:"updated_at,omitempty"`
 	OwnerLines       []string    `json:"owner_lines,omitempty"`
+	OtherLines       []string    `json:"other_lines,omitempty"`
 }
 
 // EffectiveStaleFetchedAt resolves the stale timestamp from the unit or its
@@ -133,12 +134,50 @@ type existingRecordBrief struct {
 	Status        string   `json:"status"`
 }
 
+// extractCandidate restricts JSON decoding strictly to the 13 schema fields so
+// a model reply can never inject forged source_refs, where, updated_at, or
+// origin_space values even on unvalidated invalid_output / CLI fallback paths.
+type extractCandidate struct {
+	Layer              string   `json:"layer"`
+	Domain             string   `json:"domain"`
+	Topic              string   `json:"topic"`
+	TopicAliases       []string `json:"topic_aliases,omitempty"`
+	Projects           []string `json:"projects,omitempty"`
+	Entities           []string `json:"entities,omitempty"`
+	StanceSummary      string   `json:"stance_summary"`
+	ReasoningPrinciple string   `json:"reasoning_principle,omitempty"`
+	Counterexample     string   `json:"counterexample,omitempty"`
+	Quote              string   `json:"quote,omitempty"`
+	Locator            string   `json:"locator,omitempty"`
+	Confidence         string   `json:"confidence,omitempty"`
+	Supersedes         string   `json:"supersedes,omitempty"`
+}
+
+func (ec extractCandidate) toCandidate() Candidate {
+	return Candidate{
+		Layer:              ec.Layer,
+		Domain:             ec.Domain,
+		Topic:              ec.Topic,
+		TopicAliases:       ec.TopicAliases,
+		Projects:           ec.Projects,
+		Entities:           ec.Entities,
+		StanceSummary:      ec.StanceSummary,
+		ReasoningPrinciple: ec.ReasoningPrinciple,
+		Counterexample:     ec.Counterexample,
+		Quote:              ec.Quote,
+		Locator:            ec.Locator,
+		Confidence:         ec.Confidence,
+		Supersedes:         ec.Supersedes,
+	}
+}
+
 type extractOutputPayload struct {
-	Candidates []Candidate `json:"candidates"`
+	Candidates []extractCandidate `json:"candidates"`
 }
 
 // ExtractUnit extracts and validates stance/domain_principle records from a
-// single unit using a filtered non-GPT model route.
+// single unit using a filtered non-GPT model route with StrictModels=true and
+// post-response model verification.
 func ExtractUnit(ctx context.Context, m model.Model, rt *model.Route, u Unit, existing []*Record) (ExtractResult, error) {
 	if u.IsMetadataOnly() {
 		return ExtractResult{SkippedMetadataOnly: true}, nil
@@ -150,11 +189,11 @@ func ExtractUnit(ctx context.Context, m model.Model, rt *model.Route, u Unit, ex
 		return ExtractResult{}, model.ErrUnavailable
 	}
 	if rt == nil {
-		rt = DefaultNoGPTRoute()
+		return ExtractResult{}, ErrNoAllowedModel
 	}
 
-	spkCtx := speakerContextForUnit(u)
 	body := truncateRunes(strings.TrimSpace(u.Body), defaultMaxBodyRunes)
+	spkCtx := speakerContextForUnit(u, body)
 	payload := extractInputPayload{
 		Unit: extractUnitView{
 			Source:          spkCtx.Source,
@@ -180,14 +219,15 @@ func ExtractUnit(ctx context.Context, m model.Model, rt *model.Route, u Unit, ex
 		timeout = 180
 	}
 	req := model.Request{
-		Step:        "stance",
-		Tier:        model.Small,
-		System:      extractSystemPrompt,
-		User:        string(userJSON),
-		MaxTokens:   defaultMaxTokens,
-		Schema:      json.RawMessage(extractSchemaBytes),
-		Timeout:     timeout,
-		CacheSystem: true,
+		Step:         "stance",
+		Tier:         model.Small,
+		System:       extractSystemPrompt,
+		User:         string(userJSON),
+		MaxTokens:    defaultMaxTokens,
+		Schema:       json.RawMessage(extractSchemaBytes),
+		Timeout:      timeout,
+		StrictModels: true,
+		CacheSystem:  true,
 	}
 
 	estTokens := model.Estimate(req)
@@ -195,7 +235,6 @@ func ExtractUnit(ctx context.Context, m model.Model, rt *model.Route, u Unit, ex
 	if err != nil {
 		return ExtractResult{}, err
 	}
-	// Defensive assertion: never pass any forbidden GPT/OpenAI model on the wire.
 	chain, _, err = SanitizeNoGPTModels(chain)
 	if err != nil {
 		return ExtractResult{}, err
@@ -206,6 +245,13 @@ func ExtractUnit(ctx context.Context, m model.Model, rt *model.Route, u Unit, ex
 	if err != nil {
 		return ExtractResult{}, err
 	}
+	// Post-response assertion: discard any answer produced by a forbidden
+	// or out-of-chain model so unauthorized output can never enter stances-state.json.
+	if !ModelMatchesAllowedChain(resp.Model, chain) {
+		return ExtractResult{}, fmt.Errorf("%w: response model %q is outside allowed chain %v",
+			ErrNoAllowedModel, resp.Model, chain)
+	}
+
 	out, err := parseExtractOutput(resp.Text)
 	if err != nil {
 		return ExtractResult{
@@ -220,7 +266,8 @@ func ExtractUnit(ctx context.Context, m model.Model, rt *model.Route, u Unit, ex
 		InTokens:  resp.InTokens,
 		OutTokens: resp.OutTokens,
 	}
-	for _, cand := range out.Candidates {
+	for _, rawCand := range out.Candidates {
+		cand := rawCand.toCandidate()
 		rec, reason := ValidateAndClassify(cand, spkCtx)
 		if reason != RejectNone {
 			res.Rejected = append(res.Rejected, RejectedCandidate{
@@ -234,7 +281,7 @@ func ExtractUnit(ctx context.Context, m model.Model, rt *model.Route, u Unit, ex
 	return res, nil
 }
 
-func speakerContextForUnit(u Unit) SpeakerContext {
+func speakerContextForUnit(u Unit, body string) SpeakerContext {
 	status := normalizeSpeakerStatus(u.SpeakerStatus)
 	if status == "" {
 		if u.SpeakerVerified {
@@ -245,7 +292,6 @@ func speakerContextForUnit(u Unit) SpeakerContext {
 	}
 	verified := status == SpeakerVerifiedSelf && u.SpeakerVerified
 	if status == SpeakerVerifiedSelf && !u.SpeakerVerified {
-		// Explicit speaker_verified=false downgrades even if status string was set loosely.
 		status = SpeakerUnverifiedRecap
 		verified = false
 	}
@@ -261,6 +307,8 @@ func speakerContextForUnit(u Unit) SpeakerContext {
 		Projects:        mergeUniqueSortedLowerStrings(nil, u.Projects),
 		UpdatedAt:       strings.TrimSpace(u.UpdatedAt),
 		OwnerLines:      u.OwnerLines,
+		OtherLines:      u.OtherLines,
+		UnitBody:        body,
 	}
 }
 
@@ -311,7 +359,6 @@ func parseExtractOutput(raw string) (extractOutputPayload, error) {
 	if s == "" {
 		return extractOutputPayload{}, errors.New("empty model response")
 	}
-	// Strip optional markdown code fences.
 	if strings.HasPrefix(s, "```") {
 		if nl := strings.IndexByte(s, '\n'); nl >= 0 {
 			s = s[nl+1:]
@@ -321,7 +368,6 @@ func parseExtractOutput(raw string) (extractOutputPayload, error) {
 		}
 		s = strings.TrimSpace(s)
 	}
-	// Locate outermost JSON object if surrounded by prose.
 	if !strings.HasPrefix(s, "{") {
 		start := strings.IndexByte(s, '{')
 		end := strings.LastIndexByte(s, '}')
@@ -351,6 +397,7 @@ func truncateRunes(s string, maxRunes int) string {
 type RunOptions struct {
 	SkipProcessed bool
 	DryRun        bool
+	MaxUnits      int // optional cap on attempted units per run (0: unlimited)
 	Gate          *history.ModelGate
 	MemoryGuard   *history.MemoryGuard
 	YieldFunc     func() bool
@@ -379,27 +426,87 @@ type BatchReport struct {
 	StateDirty          bool                 `json:"state_dirty"`
 }
 
-// ApplyUnits runs ExtractUnit over units sequentially (with optional ModelGate,
-// MemoryGuard, and YieldFunc discipline) and upserts verified records into st.
+type stagedUnitResult struct {
+	Ref     string
+	FP      string
+	Records []Record
+}
+
+// ApplyUnits runs ExtractUnit over units sequentially against an in-memory st
+// (used by unit tests or callers managing their own locking) and upserts verified
+// records into st.
 func ApplyUnits(ctx context.Context, st *State, m model.Model, rt *model.Route, units []Unit, opts RunOptions) (BatchReport, error) {
-	var rep BatchReport
 	if st == nil {
-		return rep, errors.New("stance state is nil")
+		return BatchReport{}, errors.New("stance state is nil")
 	}
 	if st.ProcessedRefs == nil {
 		st.ProcessedRefs = make(map[string]string)
 	}
+	staged, rep, err := extractBatchUnlocked(ctx, st, m, rt, units, opts)
+	if !opts.DryRun && len(staged) > 0 {
+		applyStagedResults(st, staged, &rep, opts.Logf)
+	}
+	return rep, err
+}
+
+// ApplyUnitsLocked runs all slow model extraction calls OUTSIDE the cross-process
+// file lock, then acquires <dir>/stances-state.lock to reload the latest on-disk
+// State, merge all extracted records and ProcessedRefs idempotently, and save
+// atomically. This prevents lost updates when daemon daily passes and CLI
+// stance-backfill run concurrently.
+func ApplyUnitsLocked(ctx context.Context, dir string, m model.Model, rt *model.Route, units []Unit, opts RunOptions) (BatchReport, *State, error) {
 	if rt == nil {
-		rt = DefaultNoGPTRoute()
+		return BatchReport{}, nil, ErrNoAllowedModel
 	}
 	cleanRoute, err := SanitizeNoGPTRoute(rt)
 	if err != nil {
-		return rep, err
+		return BatchReport{}, nil, err
+	}
+	snapshot, err := Load(dir)
+	if err != nil {
+		return BatchReport{}, nil, err
+	}
+	staged, rep, extractErr := extractBatchUnlocked(ctx, snapshot, m, cleanRoute, units, opts)
+	if opts.DryRun || len(staged) == 0 {
+		return rep, snapshot, extractErr
+	}
+	var finalState *State
+	lockErr := WithLock(dir, func(fresh *State) (bool, error) {
+		applyStagedResults(fresh, staged, &rep, opts.Logf)
+		finalState = fresh
+		return rep.StateDirty, nil
+	})
+	if lockErr != nil {
+		if extractErr == nil {
+			extractErr = lockErr
+		}
+		return rep, snapshot, extractErr
+	}
+	return rep, finalState, extractErr
+}
+
+func extractBatchUnlocked(ctx context.Context, snap *State, m model.Model, rt *model.Route, units []Unit, opts RunOptions) ([]stagedUnitResult, BatchReport, error) {
+	var rep BatchReport
+	if rt == nil {
+		return nil, rep, ErrNoAllowedModel
+	}
+	cleanRoute, err := SanitizeNoGPTRoute(rt)
+	if err != nil {
+		return nil, rep, err
 	}
 
+	// Keep an in-batch working copy of active records so multi-unit batches can
+	// see earlier records from the same batch without mutating snap before commit.
+	batchActive := snap.ActiveRecords()
+	batchProcessed := make(map[string]string, len(snap.ProcessedRefs))
+	for k, v := range snap.ProcessedRefs {
+		batchProcessed[k] = v
+	}
+
+	var staged []stagedUnitResult
 	for _, u := range units {
 		if ctx.Err() != nil {
-			return rep, ctx.Err()
+			return staged, rep, ctx.Err()
 		}
 		if opts.YieldFunc != nil && opts.YieldFunc() {
 			rep.Yielded = true
@@ -417,6 +524,11 @@ func ApplyUnits(ctx context.Context, st *State, m model.Model, rt *model.Route, 
 				break
 			}
 		}
+		if opts.MaxUnits > 0 && rep.Attempted >= opts.MaxUnits {
+			rep.Yielded = true
+			rep.YieldReason = fmt.Sprintf("unit_cap:%d", opts.MaxUnits)
+			break
+		}
 
 		rep.Scanned++
 		if u.IsMetadataOnly() {
@@ -424,7 +536,7 @@ func ApplyUnits(ctx context.Context, st *State, m model.Model, rt *model.Route, 
 			continue
 		}
 		fp := Fingerprint(u)
-		if opts.SkipProcessed && u.Ref != "" && st.ProcessedRefs[u.Ref] == fp {
+		if opts.SkipProcessed && u.Ref != "" && batchProcessed[u.Ref] == fp {
 			rep.SkippedProcessed++
 			continue
 		}
@@ -433,14 +545,13 @@ func ApplyUnits(ctx context.Context, st *State, m model.Model, rt *model.Route, 
 		if opts.Gate != nil {
 			rel, gerr := opts.Gate.Acquire(ctx)
 			if gerr != nil {
-				return rep, gerr
+				return staged, rep, gerr
 			}
 			release = rel
 		}
 
 		rep.Attempted++
-		existing := st.ActiveRecords()
-		res, xerr := ExtractUnit(ctx, m, cleanRoute, u, existing)
+		res, xerr := ExtractUnit(ctx, m, cleanRoute, u, batchActive)
 		if release != nil {
 			release()
 		}
@@ -450,7 +561,7 @@ func ApplyUnits(ctx context.Context, st *State, m model.Model, rt *model.Route, 
 				opts.Logf("enkeep-memory: stance extract ref=%s failed: %v", u.Ref, xerr)
 			}
 			if errors.Is(xerr, model.ErrUnavailable) || errors.Is(xerr, ErrNoAllowedModel) {
-				return rep, xerr
+				return staged, rep, xerr
 			}
 			continue
 		}
@@ -469,36 +580,53 @@ func ApplyUnits(ctx context.Context, st *State, m model.Model, rt *model.Route, 
 			rep.RejectBreakdown[rej.Reason]++
 		}
 		rep.Extracted += len(res.Records)
+		for i := range res.Records {
+			cp := res.Records[i].Clone()
+			batchActive = append(batchActive, &cp)
+		}
+		if u.Ref != "" {
+			batchProcessed[u.Ref] = fp
+		}
+		staged = append(staged, stagedUnitResult{
+			Ref:     u.Ref,
+			FP:      fp,
+			Records: res.Records,
+		})
+	}
+	return staged, rep, nil
+}
 
-		if !opts.DryRun {
-			for _, rec := range res.Records {
-				action, uerr := st.Upsert(rec)
-				if uerr != nil {
-					rep.Errors++
-					if opts.Logf != nil {
-						opts.Logf("enkeep-memory: stance upsert id=%s failed: %v", rec.ID, uerr)
-					}
-					continue
+func applyStagedResults(st *State, staged []stagedUnitResult, rep *BatchReport, logf func(string, ...any)) {
+	if st.ProcessedRefs == nil {
+		st.ProcessedRefs = make(map[string]string)
+	}
+	for _, item := range staged {
+		for _, rec := range item.Records {
+			action, uerr := st.Upsert(rec)
+			if uerr != nil {
+				rep.Errors++
+				if logf != nil {
+					logf("enkeep-memory: stance upsert id=%s failed: %v", rec.ID, uerr)
 				}
-				switch action {
-				case "inserted":
-					rep.Inserted++
-					rep.StateDirty = true
-				case "updated":
-					rep.Updated++
-					rep.StateDirty = true
-				case "superseded":
-					rep.Superseded++
-					rep.StateDirty = true
-				case "unchanged":
-					rep.Unchanged++
-				}
+				continue
 			}
-			if u.Ref != "" && st.ProcessedRefs[u.Ref] != fp {
-				st.ProcessedRefs[u.Ref] = fp
+			switch action {
+			case "inserted":
+				rep.Inserted++
 				rep.StateDirty = true
+			case "updated":
+				rep.Updated++
+				rep.StateDirty = true
+			case "superseded":
+				rep.Superseded++
+				rep.StateDirty = true
+			case "unchanged":
+				rep.Unchanged++
 			}
 		}
+		if item.Ref != "" && st.ProcessedRefs[item.Ref] != item.FP {
+			st.ProcessedRefs[item.Ref] = item.FP
+			rep.StateDirty = true
+		}
 	}
-	return rep, nil
 }

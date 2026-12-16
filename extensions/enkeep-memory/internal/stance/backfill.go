@@ -62,16 +62,13 @@ func RunBackfill(ctx context.Context, dir string, units []Unit, m model.Model, o
 		return BackfillReport{}, err
 	}
 
-	st, err := Load(dir)
-	if err != nil {
-		return BackfillReport{}, err
-	}
-
 	filtered := FilterUnitsForBackfill(units, opts.Days, opts.Refs, nowFn())
 	gate := history.NewModelGate(opts.MaxConcurrency, opts.MaxRPM, nowFn, opts.Sleep)
 	memGuard := history.NewMemoryGuard(opts.MemoryYieldMiB, opts.MemorySampler)
 
-	batchRep, err := ApplyUnits(ctx, st, m, cleanRoute, filtered, RunOptions{
+	// Run model calls outside stances-state.lock, then acquire the cross-process
+	// lock solely to reload, merge, and atomically persist updated state.
+	batchRep, st, err := ApplyUnitsLocked(ctx, dir, m, cleanRoute, filtered, RunOptions{
 		SkipProcessed: !opts.Force,
 		DryRun:        opts.DryRun,
 		Gate:          gate,
@@ -79,16 +76,15 @@ func RunBackfill(ctx context.Context, dir string, units []Unit, m model.Model, o
 		YieldFunc:     opts.YieldFunc,
 		Logf:          opts.Logf,
 	})
-	// Persist partial progress even on yield/cancellation when not dry-run and state changed.
-	if !opts.DryRun && batchRep.StateDirty {
-		if saveErr := SaveAtomic(dir, st); saveErr != nil {
-			if err == nil {
-				err = saveErr
-			}
-		}
+	if st == nil {
+		st, _ = Load(dir)
 	}
 
 	summary := Summarize(st)
+	processedSize := 0
+	if st != nil {
+		processedSize = len(st.ProcessedRefs)
+	}
 	rep := BackfillReport{
 		BatchReport:       batchRep,
 		DryRun:            opts.DryRun,
@@ -98,7 +94,7 @@ func RunBackfill(ctx context.Context, dir string, units []Unit, m model.Model, o
 		ActiveTotal:       summary.ByStatus[StatusActive],
 		TentativeTotal:    summary.ByStatus[StatusTentativeUnverified],
 		SupersededTotal:   summary.ByStatus[StatusSuperseded],
-		ProcessedRefsSize: len(st.ProcessedRefs),
+		ProcessedRefsSize: processedSize,
 	}
 	return rep, err
 }
@@ -261,6 +257,14 @@ func Audit(st *State) AuditReport {
 					Severity: "error",
 					Code:     "self_supersedes",
 					Detail:   "record supersedes itself",
+				})
+			} else if _, ok := st.Records[r.Supersedes]; !ok {
+				rep.OK = false
+				rep.Findings = append(rep.Findings, AuditFinding{
+					RecordID: r.ID,
+					Severity: "error",
+					Code:     "dangling_supersedes",
+					Detail:   fmt.Sprintf("supersedes target %s does not exist", r.Supersedes),
 				})
 			} else if st.wouldCreateSupersedesCycle(r.ID, r.Supersedes) {
 				rep.OK = false
