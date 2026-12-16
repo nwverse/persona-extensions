@@ -284,7 +284,7 @@ func TestSingleCanonicalCarrierAndCrossSourceStandingDedup(t *testing.T) {
 			Dimension:       entry.PortraitDimGuardrails,
 			Text:            "Do not treat a passing tasting grumble as permanent menu avoidance",
 			Status:          entry.PortraitStatusConfirmed,
-			SourceKind:      "self_statement",
+			SourceKind:      "multi_scene",
 			GuardrailExempt: true,
 			EvidenceIDs:     []string{"i-bakery-twin-ev-b"},
 			UpdatedAt:       asOf,
@@ -1431,7 +1431,8 @@ func TestStandingLowSimilarityGuardrailTwinsViaL0FingerprintAndStaleLedgerRef(t 
 		t.Fatalf("fixture sanity failed: Overlap = %.3f, want < 0.42", ov)
 	}
 
-	// Sub-case 1: shared backing L0 text fingerprint (one claim matches L0 text Jaccard=1.0).
+	// Sub-case 1: shared backing L0 text fingerprint (winner matches L0 text Jaccard=1.0,
+	// duplicate multi_scene twin collapses into winner).
 	stFP := &store.State{
 		Entries: map[string]*entry.Entry{
 			"i-t1-fp-a": {ID: "i-t1-fp-a", Facet: entry.Persona, Type: entry.LedgerKindGuardrail, Text: textA, Status: entry.Stable, GuardrailExempt: true, Last: asOf},
@@ -1443,12 +1444,12 @@ func TestStandingLowSimilarityGuardrailTwinsViaL0FingerprintAndStaleLedgerRef(t 
 			GeneratedAt: asOf,
 			Claims: []entry.PortraitExportClaim{
 				{ID: "pt-t1-fp-a", Dimension: entry.PortraitDimGuardrails, Text: textA, Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", GuardrailExempt: true, EvidenceIDs: []string{"i-t1-fp-a"}, UpdatedAt: asOf},
-				{ID: "pt-t1-fp-b", Dimension: entry.PortraitDimGuardrails, Text: textB, Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", GuardrailExempt: true, EvidenceIDs: []string{"i-t1-fp-b"}, UpdatedAt: asOf},
+				{ID: "pt-t1-fp-b", Dimension: entry.PortraitDimGuardrails, Text: textB, Status: entry.PortraitStatusConfirmed, SourceKind: "multi_scene", GuardrailExempt: true, EvidenceIDs: []string{"i-t1-fp-b"}, UpdatedAt: asOf},
 			},
 		},
 	}}, 30720, CompileOptions{AsOfDay: asOf, StandingProfile: StandingProfileApplicability, UnifiedLine: true})
-	if len(chosenFP) != 1 {
-		t.Fatalf("T1 L0-fingerprint twins emitted %d items, want 1 (%+v)", len(chosenFP), chosenFP)
+	if len(chosenFP) != 1 || chosenFP[0].ID != "pt-t1-fp-a" {
+		t.Fatalf("T1 L0-fingerprint twins emitted %+v, want [pt-t1-fp-a]", chosenFP)
 	}
 
 	// Sub-case 2: shared stale LedgerRef (retired lg-* absent from active ledger).
@@ -1463,12 +1464,26 @@ func TestStandingLowSimilarityGuardrailTwinsViaL0FingerprintAndStaleLedgerRef(t 
 			GeneratedAt: asOf,
 			Claims: []entry.PortraitExportClaim{
 				{ID: "pt-t1-ref-a", Dimension: entry.PortraitDimGuardrails, Text: textA, Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", GuardrailExempt: true, EvidenceIDs: []string{"i-t1-ref-a"}, UpdatedAt: asOf},
-				{ID: "pt-t1-ref-b", Dimension: entry.PortraitDimGuardrails, Text: textB, Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", GuardrailExempt: true, EvidenceIDs: []string{"i-t1-ref-b"}, UpdatedAt: asOf},
+				{ID: "pt-t1-ref-b", Dimension: entry.PortraitDimGuardrails, Text: textB, Status: entry.PortraitStatusConfirmed, SourceKind: "multi_scene", GuardrailExempt: true, EvidenceIDs: []string{"i-t1-ref-b"}, UpdatedAt: asOf},
 			},
 		},
 	}}, 30720, CompileOptions{AsOfDay: asOf, StandingProfile: StandingProfileApplicability, UnifiedLine: true})
-	if len(chosenRef) != 1 {
-		t.Fatalf("T1 stale-LedgerRef twins emitted %d items, want 1 (%+v)", len(chosenRef), chosenRef)
+	if len(chosenRef) != 1 || chosenRef[0].ID != "pt-t1-ref-a" {
+		t.Fatalf("T1 stale-LedgerRef twins emitted %+v, want [pt-t1-ref-a]", chosenRef)
+	}
+
+	// Sub-case 3: two distinct self_statement claims with low lexical overlap MUST BOTH survive.
+	chosenTwoSelf, _ := CompileResidentWithOptions(stFP, []Extra{{
+		Portrait: &entry.PortraitExportView{
+			GeneratedAt: asOf,
+			Claims: []entry.PortraitExportClaim{
+				{ID: "pt-t1-self-a", Dimension: entry.PortraitDimGuardrails, Text: textA, Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", GuardrailExempt: true, EvidenceIDs: []string{"i-t1-fp-a"}, UpdatedAt: asOf},
+				{ID: "pt-t1-self-b", Dimension: entry.PortraitDimGuardrails, Text: textB, Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", GuardrailExempt: true, EvidenceIDs: []string{"i-t1-fp-b"}, UpdatedAt: asOf},
+			},
+		},
+	}}, 30720, CompileOptions{AsOfDay: asOf, StandingProfile: StandingProfileApplicability, UnifiedLine: true})
+	if len(chosenTwoSelf) != 2 {
+		t.Fatalf("two distinct self_statement guardrails emitted %d items, want 2", len(chosenTwoSelf))
 	}
 
 	// Negative control: distinct origins and low lexical overlap -> BOTH survive.
@@ -1805,4 +1820,398 @@ func TestWorkPersonaTypesAndProfileFacetTracks(t *testing.T) {
 			t.Errorf("%s must NOT carry %s: %v", id, TrackPortrait, e.Subjects)
 		}
 	}
+}
+
+// TestStandingPass15UnrelatedSoleBackingL0NeverMergesGuardrails verifies that
+// two unrelated portrait guardrails citing the exact same sole backing L0 entry
+// (whose text matches neither guardrail) are NEVER merged across all 6 source
+// and stale-LedgerRef combinations.
+func TestStandingPass15UnrelatedSoleBackingL0NeverMergesGuardrails(t *testing.T) {
+	const asOf = "2026-12-15"
+	sourcePairs := [][2]string{
+		{"self_statement", "self_statement"},
+		{"self_statement", "multi_scene"},
+		{"multi_scene", "multi_scene"},
+	}
+	ledgerRefs := []string{"", "lg-retired-unrelated-88"}
+
+	for _, sp := range sourcePairs {
+		for _, lref := range ledgerRefs {
+			name := fmt.Sprintf("%s_vs_%s_lref_%v", sp[0], sp[1], lref != "")
+			t.Run(name, func(t *testing.T) {
+				st := &store.State{
+					Entries: map[string]*entry.Entry{
+						"i-shared-sole": {
+							ID:              "i-shared-sole",
+							Facet:           entry.Persona,
+							Type:            entry.LedgerKindGuardrail,
+							Text:            "周末和朋友聊起花房日常与采购清单里的各种琐事",
+							LedgerRef:       lref,
+							Status:          entry.Stable,
+							GuardrailExempt: true,
+							Last:            asOf,
+						},
+					},
+				}
+				claims := []entry.PortraitExportClaim{
+					{
+						ID:              "pt-sole-pottery",
+						Dimension:       entry.PortraitDimGuardrails,
+						Text:            "周末拉坯只是个人爱好，不暗示换职业方向",
+						Status:          entry.PortraitStatusConfirmed,
+						SourceKind:      sp[0],
+						GuardrailExempt: true,
+						EvidenceIDs:     []string{"i-shared-sole"},
+						UpdatedAt:       asOf,
+					},
+					{
+						ID:              "pt-sole-parcel",
+						Dimension:       entry.PortraitDimGuardrails,
+						Text:            "别把一次包裹延误抱怨当成更换供应商的决定",
+						Status:          entry.PortraitStatusConfirmed,
+						SourceKind:      sp[1],
+						GuardrailExempt: true,
+						EvidenceIDs:     []string{"i-shared-sole"},
+						UpdatedAt:       asOf,
+					},
+				}
+				chosen, _ := CompileResidentWithOptions(st, []Extra{{
+					Portrait: &entry.PortraitExportView{GeneratedAt: asOf, Claims: claims},
+				}}, 30720, CompileOptions{
+					AsOfDay:         asOf,
+					StandingProfile: StandingProfileApplicability,
+					UnifiedLine:     true,
+				})
+				got := map[string]bool{}
+				for _, c := range chosen {
+					got[c.ID] = true
+				}
+				if !got["pt-sole-pottery"] || !got["pt-sole-parcel"] {
+					t.Fatalf("%s falsely merged unrelated guardrails sharing one unanchored L0: chosen=%v", name, got)
+				}
+			})
+		}
+	}
+}
+
+// TestStandingChineseEntityGuardPreservesIndependentExtractedRules verifies that
+// non-user-owned extracted Chinese rules differing by a concrete Chinese target
+// noun (repo, cluster, appliance, location) are never semantically merged in
+// either Contract or Guardrail buckets, regardless of Subjects layout.
+func TestStandingChineseEntityGuardPreservesIndependentExtractedRules(t *testing.T) {
+	const asOf = "2026-12-15"
+	pairs := []struct {
+		name string
+		a    string
+		b    string
+	}{
+		{
+			name: "orchard_vs_vineyard_repo",
+			a:    "合并进果园仓库前先跑完整检查",
+			b:    "合并进葡萄园仓库前先跑完整检查",
+		},
+		{
+			name: "staging_vs_prod_cluster",
+			a:    "补丁先发预发集群观察一夜",
+			b:    "补丁先发生产集群观察一夜",
+		},
+		{
+			name: "oven_vs_proofer_thermometer",
+			a:    "烘焙前先检查烤箱温度计",
+			b:    "烘焙前先检查发酵箱温度计",
+		},
+		{
+			name: "home_vs_office_server",
+			a:    "改家里那台服务器配置前先快照",
+			b:    "改公司那台服务器配置前先快照",
+		},
+	}
+
+	for _, bucket := range []string{BucketContract, BucketGuardrail} {
+		for _, p := range pairs {
+			t.Run(bucket+"_"+p.name, func(t *testing.T) {
+				cands := []Candidate{
+					{
+						ID:              "lr-zh-a-" + p.name,
+						Bucket:          bucket,
+						Kind:            entry.KindRules,
+						L1:              true,
+						FromLedger:      true,
+						Origin:          "extracted",
+						GuardrailExempt: bucket == BucketGuardrail,
+						Score:           140,
+						Days:            2,
+						Last:            asOf,
+						Text:            p.a,
+					},
+					{
+						ID:              "lr-zh-b-" + p.name,
+						Bucket:          bucket,
+						Kind:            entry.KindRules,
+						L1:              true,
+						FromLedger:      true,
+						Origin:          "extracted",
+						GuardrailExempt: bucket == BucketGuardrail,
+						Score:           139,
+						Days:            2,
+						Last:            asOf,
+						Text:            p.b,
+					},
+				}
+				chosen, _ := ResidentWithinWithOptions(cands, 16384, 0, ResidentOptions{
+					StandingProfile: StandingProfileApplicability,
+					AsOfDay:         asOf,
+				})
+				if len(chosen) != 2 {
+					t.Fatalf("%s/%s falsely merged independent Chinese extracted rules: got %d (%+v), want 2", bucket, p.name, len(chosen), chosen)
+				}
+			})
+		}
+	}
+
+	// Subjects layout matrix: distinct subjects, shared generic subject, and one-sided subject.
+	subjCases := []struct {
+		name  string
+		subjA []string
+		subjB []string
+	}{
+		{"distinct_subjects", []string{"预发集群"}, []string{"生产集群"}},
+		{"same_generic_subject", []string{"运维"}, []string{"运维"}},
+		{"one_sided_subject", []string{"预发集群"}, nil},
+	}
+	for _, sc := range subjCases {
+		t.Run("subjects_"+sc.name, func(t *testing.T) {
+			cands := []Candidate{
+				{
+					ID:         "lr-zh-subj-a",
+					Bucket:     BucketContract,
+					Kind:       entry.KindRules,
+					L1:         true,
+					FromLedger: true,
+					Origin:     "extracted",
+					Subjects:   sc.subjA,
+					Score:      140,
+					Last:       asOf,
+					Text:       "补丁先发预发集群观察一夜",
+				},
+				{
+					ID:         "lr-zh-subj-b",
+					Bucket:     BucketContract,
+					Kind:       entry.KindRules,
+					L1:         true,
+					FromLedger: true,
+					Origin:     "extracted",
+					Subjects:   sc.subjB,
+					Score:      139,
+					Last:       asOf,
+					Text:       "补丁先发生产集群观察一夜",
+				},
+			}
+			chosen, _ := ResidentWithinWithOptions(cands, 16384, 0, ResidentOptions{
+				StandingProfile: StandingProfileApplicability,
+				AsOfDay:         asOf,
+			})
+			if len(chosen) != 2 {
+				t.Fatalf("subjects/%s falsely merged independent Chinese rules: got %d, want 2", sc.name, len(chosen))
+			}
+		})
+	}
+}
+
+// TestStandingLineageTakeoverMatrixAndTransitiveTraces verifies all 4 portrait-vs-ledger
+// lineage takeover combinations end-to-end via CompileResidentWithOptions, plus
+// transitive deferred trace resolution when a ledger carrier is reverse-absorbed.
+func TestStandingLineageTakeoverMatrixAndTransitiveTraces(t *testing.T) {
+	const asOf = "2026-12-15"
+
+	t.Run("user_edited_portrait_overrides_extracted_lg_with_transitive_trace", func(t *testing.T) {
+		st := &store.State{Entries: map[string]*entry.Entry{}}
+		lg := entry.ResidentLedgerItem{
+			ID:              "lg-mat-1",
+			Kind:            entry.LedgerKindGuardrail,
+			Scope:           "global",
+			Polarity:        "check",
+			Text:            "Extracted kiln wording from transcript",
+			Status:          entry.LedgerStatusActive,
+			Origin:          "extracted",
+			GuardrailExempt: true,
+			EvidenceCount:   3,
+			CoveredIDs:      []string{"i-mat-1"},
+			LastEvidenceAt:  asOf,
+		}
+		// Earlier ledger_synced mirror absorbed by lg-mat-1 before pt-mat-1-user reverse-absorbs lg-mat-1.
+		ptMirror := entry.PortraitExportClaim{
+			ID:              "pt-mat-1-mirror",
+			Dimension:       entry.PortraitDimGuardrails,
+			Text:            "Mirror of extracted kiln wording",
+			Status:          entry.PortraitStatusConfirmed,
+			SourceKind:      "ledger_synced",
+			GuardrailExempt: true,
+			LedgerRef:       "lg-mat-1",
+			EvidenceIDs:     []string{"lg-mat-1", "i-mat-1"},
+			UpdatedAt:       asOf,
+		}
+		ptUser := entry.PortraitExportClaim{
+			ID:              "pt-mat-1-user",
+			Dimension:       entry.PortraitDimGuardrails,
+			Text:            "User-locked kiln inspection phrasing",
+			Status:          entry.PortraitStatusConfirmed,
+			SourceKind:      "user_edited",
+			UserEdited:      true,
+			GuardrailExempt: true,
+			LedgerRef:       "lg-mat-1",
+			EvidenceIDs:     []string{"lg-mat-1", "i-mat-1"},
+			UpdatedAt:       asOf,
+		}
+		chosen, traces := CompileResidentWithOptions(st, []Extra{
+			{LedgerItems: []entry.ResidentLedgerItem{lg}},
+			{Portrait: &entry.PortraitExportView{GeneratedAt: asOf, Claims: []entry.PortraitExportClaim{ptMirror, ptUser}}},
+		}, 30720, CompileOptions{AsOfDay: asOf, StandingProfile: StandingProfileApplicability, UnifiedLine: true})
+		if len(chosen) != 1 || chosen[0].ID != "pt-mat-1-user" {
+			t.Fatalf("chosen = %+v, want [pt-mat-1-user]", chosen)
+		}
+		trByID := map[string]entry.ExitTraceItem{}
+		for _, tr := range traces {
+			trByID[tr.ID] = tr
+		}
+		if tr := trByID["lg-mat-1"]; tr.Disposition != entry.ExitDispCoveredByStanding || tr.CoveredBy != "pt-mat-1-user" {
+			t.Fatalf("lg-mat-1 trace = %+v, want covered_by_standing -> pt-mat-1-user", tr)
+		}
+		// Transitive resolution: mirror originally folded into lg-mat-1 must point to final winner pt-mat-1-user.
+		if tr := trByID["pt-mat-1-mirror"]; tr.Disposition != entry.ExitDispCoveredByStanding || tr.CoveredBy != "pt-mat-1-user" {
+			t.Fatalf("pt-mat-1-mirror transitive trace = %+v, want covered_by_standing -> pt-mat-1-user", tr)
+		}
+	})
+
+	t.Run("self_statement_portrait_overrides_extracted_lg", func(t *testing.T) {
+		st := &store.State{Entries: map[string]*entry.Entry{}}
+		lg := entry.ResidentLedgerItem{
+			ID:              "lg-mat-2",
+			Kind:            entry.LedgerKindGuardrail,
+			Scope:           "global",
+			Polarity:        "check",
+			Text:            "Extracted wording summarizing tea tasting note",
+			Status:          entry.LedgerStatusActive,
+			Origin:          "extracted",
+			GuardrailExempt: true,
+			EvidenceCount:   3,
+			CoveredIDs:      []string{"i-mat-2"},
+			LastEvidenceAt:  asOf,
+		}
+		ptSelf := entry.PortraitExportClaim{
+			ID:              "pt-mat-2-self",
+			Dimension:       entry.PortraitDimGuardrails,
+			Text:            "User self-statement: never assume afternoon tea comments reflect long-term dislikes",
+			Status:          entry.PortraitStatusConfirmed,
+			SourceKind:      "self_statement",
+			GuardrailExempt: true,
+			LedgerRef:       "lg-mat-2",
+			EvidenceIDs:     []string{"i-mat-2"},
+			UpdatedAt:       asOf,
+		}
+		chosen, traces := CompileResidentWithOptions(st, []Extra{
+			{LedgerItems: []entry.ResidentLedgerItem{lg}},
+			{Portrait: &entry.PortraitExportView{GeneratedAt: asOf, Claims: []entry.PortraitExportClaim{ptSelf}}},
+		}, 30720, CompileOptions{AsOfDay: asOf, StandingProfile: StandingProfileApplicability, UnifiedLine: true})
+		if len(chosen) != 1 || chosen[0].ID != "pt-mat-2-self" {
+			t.Fatalf("self_statement portrait should take over extracted lg-*: chosen=%+v", chosen)
+		}
+		trByID := map[string]entry.ExitTraceItem{}
+		for _, tr := range traces {
+			trByID[tr.ID] = tr
+		}
+		if tr := trByID["lg-mat-2"]; tr.Disposition != entry.ExitDispCoveredByStanding || tr.CoveredBy != "pt-mat-2-self" {
+			t.Fatalf("lg-mat-2 trace = %+v, want covered_by_standing -> pt-mat-2-self", tr)
+		}
+	})
+
+	t.Run("user_edited_portrait_vs_user_edited_lg_keeps_single_ledger_carrier", func(t *testing.T) {
+		st := &store.State{Entries: map[string]*entry.Entry{}}
+		lg := entry.ResidentLedgerItem{
+			ID:              "lg-mat-3",
+			Kind:            entry.LedgerKindGuardrail,
+			Scope:           "global",
+			Polarity:        "check",
+			Text:            "User-edited ledger guardrail wording",
+			Status:          entry.LedgerStatusActive,
+			Origin:          "user_authored",
+			UserEdited:      true,
+			GuardrailExempt: true,
+			EvidenceCount:   3,
+			CoveredIDs:      []string{"i-mat-3"},
+			LastEvidenceAt:  asOf,
+		}
+		ptUser := entry.PortraitExportClaim{
+			ID:              "pt-mat-3-user",
+			Dimension:       entry.PortraitDimGuardrails,
+			Text:            "Alternate user-edited portrait wording for same lineage",
+			Status:          entry.PortraitStatusConfirmed,
+			SourceKind:      "user_edited",
+			UserEdited:      true,
+			GuardrailExempt: true,
+			LedgerRef:       "lg-mat-3",
+			EvidenceIDs:     []string{"lg-mat-3", "i-mat-3"},
+			UpdatedAt:       asOf,
+		}
+		chosen, traces := CompileResidentWithOptions(st, []Extra{
+			{LedgerItems: []entry.ResidentLedgerItem{lg}},
+			{Portrait: &entry.PortraitExportView{GeneratedAt: asOf, Claims: []entry.PortraitExportClaim{ptUser}}},
+		}, 30720, CompileOptions{AsOfDay: asOf, StandingProfile: StandingProfileApplicability, UnifiedLine: true})
+		if len(chosen) != 1 || chosen[0].ID != "lg-mat-3" {
+			t.Fatalf("dual UserEdited lineage should retain single ledger carrier lg-mat-3: chosen=%+v", chosen)
+		}
+		trByID := map[string]entry.ExitTraceItem{}
+		for _, tr := range traces {
+			trByID[tr.ID] = tr
+		}
+		if tr := trByID["pt-mat-3-user"]; tr.Disposition != entry.ExitDispCoveredByStanding || tr.CoveredBy != "lg-mat-3" {
+			t.Fatalf("pt-mat-3-user trace = %+v, want covered_by_standing -> lg-mat-3", tr)
+		}
+	})
+
+	t.Run("user_edited_portrait_vs_confirmed_hard_lg_keeps_confirmed_hard", func(t *testing.T) {
+		st := &store.State{Entries: map[string]*entry.Entry{}}
+		lgHard := entry.ResidentLedgerItem{
+			ID:              "lg-mat-4-hard",
+			Kind:            entry.LedgerKindGuardrail,
+			Scope:           "global",
+			Polarity:        "check",
+			Text:            "Confirmed hard guardrail wording for oven safety",
+			Status:          entry.LedgerStatusHard,
+			Origin:          "user_authored",
+			ConfirmedBy:     "user",
+			HardReason:      "user_confirmed",
+			UserEdited:      true,
+			GuardrailExempt: true,
+			EvidenceCount:   3,
+			CoveredIDs:      []string{"i-mat-4"},
+			LastEvidenceAt:  asOf,
+		}
+		ptUser := entry.PortraitExportClaim{
+			ID:              "pt-mat-4-user",
+			Dimension:       entry.PortraitDimGuardrails,
+			Text:            "Portrait phrasing superseded by confirmed hard rule",
+			Status:          entry.PortraitStatusConfirmed,
+			SourceKind:      "user_edited",
+			UserEdited:      true,
+			GuardrailExempt: true,
+			LedgerRef:       "lg-mat-4-hard",
+			EvidenceIDs:     []string{"lg-mat-4-hard", "i-mat-4"},
+			UpdatedAt:       asOf,
+		}
+		chosen, traces := CompileResidentWithOptions(st, []Extra{
+			{LedgerItems: []entry.ResidentLedgerItem{lgHard}},
+			{Portrait: &entry.PortraitExportView{GeneratedAt: asOf, Claims: []entry.PortraitExportClaim{ptUser}}},
+		}, 30720, CompileOptions{AsOfDay: asOf, StandingProfile: StandingProfileApplicability, UnifiedLine: true})
+		if len(chosen) != 1 || chosen[0].ID != "lg-mat-4-hard" {
+			t.Fatalf("ConfirmedHard lg-mat-4-hard must take precedence: chosen=%+v", chosen)
+		}
+		trByID := map[string]entry.ExitTraceItem{}
+		for _, tr := range traces {
+			trByID[tr.ID] = tr
+		}
+		if tr := trByID["pt-mat-4-user"]; tr.Disposition != entry.ExitDispCoveredByStanding || tr.CoveredBy != "lg-mat-4-hard" || tr.ExcludeReason != entry.ExitReasonSupersededByHard {
+			t.Fatalf("pt-mat-4-user trace = %+v, want covered_by_standing/superseded_by_hard -> lg-mat-4-hard", tr)
+		}
+	})
 }

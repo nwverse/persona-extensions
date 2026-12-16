@@ -736,9 +736,33 @@ func extractTextEntitySignature(raw string) textEntitySignature {
 	return sig
 }
 
+func stripCommonPrefixSuffixRunes(a, b []rune) (diffA, diffB []rune) {
+	p := 0
+	for p < len(a) && p < len(b) && a[p] == b[p] {
+		p++
+	}
+	a, b = a[p:], b[p:]
+	ia, ib := len(a)-1, len(b)-1
+	for ia >= 0 && ib >= 0 && a[ia] == b[ib] {
+		ia--
+		ib--
+	}
+	return a[:ia+1], b[:ib+1]
+}
+
+func hasCJKRune(rs []rune) bool {
+	for _, r := range rs {
+		if r >= 0x4e00 && r <= 0x9fff {
+			return true
+		}
+	}
+	return false
+}
+
 // standingSemanticEntityCompatible guards non-lineage semantic deduplication so
 // rules targeting different scopes, projects, objects, environments, hosts, or
-// concrete entities are never silently merged.
+// concrete entities (in English, mixed CJK+ASCII, or pure Chinese) are never
+// silently merged.
 func standingSemanticEntityCompatible(a, b Candidate) bool {
 	if normalizeStandingScope(a.Scope) != normalizeStandingScope(b.Scope) {
 		return false
@@ -747,6 +771,10 @@ func standingSemanticEntityCompatible(a, b Candidate) bool {
 	if (len(pa) > 0 || len(pb) > 0) && !slices.Equal(pa, pb) {
 		return false
 	}
+	// When both sides carry explicit structured entity anchors, differing anchor
+	// sets immediately block merging; when only one side carries anchors (or
+	// anchors match), fall through to text-level entity guards rather than
+	// short-circuiting.
 	ea, eb := candidateExplicitEntityAnchors(a), candidateExplicitEntityAnchors(b)
 	if len(ea) > 0 && len(eb) > 0 && !slices.Equal(ea, eb) {
 		return false
@@ -758,10 +786,19 @@ func standingSemanticEntityCompatible(a, b Candidate) bool {
 	if !slices.Equal(sa.compounds, sb.compounds) {
 		return false
 	}
-	// Mixed CJK + ASCII text: embedded ASCII identifiers (staging vs production,
-	// repo/host/tool names) denote concrete technical entities and must match.
-	if sa.cjkCount >= 2 && sb.cjkCount >= 2 && (len(sa.asciiWords) > 0 || len(sb.asciiWords) > 0) {
-		if !slices.Equal(sa.asciiWords, sb.asciiWords) {
+	// Chinese and mixed CJK+ASCII text guards:
+	//   1) embedded ASCII identifiers (staging vs production, repo/host/tool names) must match;
+	//   2) after stripping common rune prefix and suffix, mutual non-empty CJK
+	//      substitutions (e.g. 果园 vs 葡萄园, 预发 vs 生产, 烤箱 vs 发酵箱, 家里 vs 公司)
+	//      denote distinct objects/targets and must not merge.
+	if sa.cjkCount >= 2 && sb.cjkCount >= 2 {
+		if (len(sa.asciiWords) > 0 || len(sb.asciiWords) > 0) && !slices.Equal(sa.asciiWords, sb.asciiWords) {
+			return false
+		}
+		qa := []rune(norm.Q(StripStandingTag(a.Text)))
+		qb := []rune(norm.Q(StripStandingTag(b.Text)))
+		diffA, diffB := stripCommonPrefixSuffixRunes(qa, qb)
+		if len(diffA) > 0 && len(diffB) > 0 && hasCJKRune(diffA) && hasCJKRune(diffB) {
 			return false
 		}
 	}
