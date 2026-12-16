@@ -520,7 +520,7 @@ func TestHardEvalV05HubPage1AndDecisionsQueryHitsPortraitAndFocusPerson(t *testi
 
 	// hubDecisionsQuery must hit portrait:* and Focus person:portrait:* / person:fact:* and project ledger rules.
 	dqPortrait := hubDecisionsQuery(page, []string{"我的画像"}, decisionsQueryMaxBytes)
-	if !strings.Contains(dqPortrait, "[portrait:overview]") || !strings.Contains(dqPortrait, "[portrait:values_beliefs]") {
+	if !strings.Contains(dqPortrait, "[portrait:overview]") || !strings.Contains(dqPortrait, "[portrait:dim:values_beliefs:") {
 		t.Errorf("hubDecisionsQuery missed portrait entries:\n%s", dqPortrait)
 	}
 	if strings.Contains(dqPortrait, "会费收据") || strings.Contains(dqPortrait, "沿河边散步") {

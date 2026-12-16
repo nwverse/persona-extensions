@@ -1539,8 +1539,17 @@ func TestHubPageWithWireApplicabilityOffByteIdenticalAndOnBehavior(t *testing.T)
 		t.Errorf("lr-orchard-01 want limited where, got ok=%v ent=%+v", ok, ent)
 	}
 	// Portrait dimension item backed by eGlobal carries any where.
-	if ent, ok := byID["portrait:"+entry.PortraitDimThinkingDecision]; !ok || ent.Where == nil || ent.Where.Mode != settle.WireModeAny {
-		t.Errorf("portrait dim want any where, got ok=%v ent=%+v", ok, ent)
+	var portraitDimEnt Entry
+	var portraitDimOK bool
+	for id, ent := range byID {
+		if strings.HasPrefix(id, "portrait:dim:"+entry.PortraitDimThinkingDecision+":") {
+			portraitDimEnt = ent
+			portraitDimOK = true
+			break
+		}
+	}
+	if !portraitDimOK || portraitDimEnt.Where == nil || portraitDimEnt.Where.Mode != settle.WireModeAny {
+		t.Errorf("portrait dim want any where, got ok=%v ent=%+v", portraitDimOK, portraitDimEnt)
 	}
 	// Pure synthetic summary items without backing entries must be present and omit where/who/when.
 	for _, synthID := range []string{"profile:overview", "portrait:overview"} {
@@ -2589,7 +2598,7 @@ func TestWireWhereExclusionSafetyAndViolationOmission(t *testing.T) {
 		onItems := portraitPoolItemsWithUnified(&store.State{}, pv, nil, map[string]bool{}, false, exitline.Options{}, true)
 		findDim := func(items []item) (item, bool) {
 			for _, it := range items {
-				if it.id() == "portrait:"+entry.PortraitDimThinkingDecision {
+				if strings.HasPrefix(it.id(), "portrait:dim:"+entry.PortraitDimThinkingDecision+":") {
 					return it, true
 				}
 			}

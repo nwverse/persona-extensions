@@ -1,13 +1,15 @@
 package portrait
 
 import (
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-func TestLedgerSyncUsesCanonicalTextAndExportsLedgerRef(t *testing.T) {
+func TestLedgerSyncPreservesCompactTextSentenceClipsAndExportsLedgerRef(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{}}
 	lr := entry.ResidentLedgerItem{
 		ID:              "lg-bakery-canon-01",
@@ -27,11 +29,30 @@ func TestLedgerSyncUsesCanonicalTextAndExportsLedgerRef(t *testing.T) {
 	if !ok {
 		t.Fatal("claimFromLedgerItemWithOrigin returned ok=false")
 	}
-	if cl.Text != lr.Text {
-		t.Fatalf("synced claim text = %q, want canonical full text %q", cl.Text, lr.Text)
+	if cl.Text != lr.CompactText {
+		t.Fatalf("synced claim text = %q, want stable compact text %q", cl.Text, lr.CompactText)
 	}
 	if cl.LedgerRef != lr.ID {
 		t.Fatalf("synced claim LedgerRef = %q, want %q", cl.LedgerRef, lr.ID)
+	}
+
+	// Long cognitive pattern without CompactText clips on a sentence boundary instead of mid-sentence.
+	longRule := entry.ResidentLedgerItem{
+		ID:             "lg-bakery-cog-long-01",
+		Kind:           entry.LedgerKindCognitivePattern,
+		Scope:          "global",
+		Text:           "Always verify ambient kitchen humidity before mixing rye starter batches. Record flour hydration percentages on every proofing card for seasonal comparison. Never skip overnight cold fermentation when testing heirloom wheat varieties from the northern mill.",
+		Status:         entry.LedgerStatusActive,
+		Origin:         "extracted",
+		CoveredIDs:     []string{"i-bakery-cog-01"},
+		LastEvidenceAt: "2026-12-15",
+	}
+	longCl, _, _, ok := claimFromLedgerItemWithOrigin(st, longRule, "en", false)
+	if !ok {
+		t.Fatal("claimFromLedgerItemWithOrigin(long) returned ok=false")
+	}
+	if utf8.RuneCountInString(longCl.Text) > 180 || !strings.HasSuffix(longCl.Text, ".") {
+		t.Fatalf("long synced claim should clip cleanly on sentence boundary: %q (runes=%d)", longCl.Text, utf8.RuneCountInString(longCl.Text))
 	}
 
 	pt := &Portrait{
@@ -48,8 +69,8 @@ func TestLedgerSyncUsesCanonicalTextAndExportsLedgerRef(t *testing.T) {
 	if len(view.Claims) != 1 {
 		t.Fatalf("ExportView claims len = %d, want 1", len(view.Claims))
 	}
-	if view.Claims[0].Text != lr.Text {
-		t.Fatalf("ExportView claim text = %q, want %q", view.Claims[0].Text, lr.Text)
+	if view.Claims[0].Text != lr.CompactText {
+		t.Fatalf("ExportView claim text = %q, want %q", view.Claims[0].Text, lr.CompactText)
 	}
 	if view.Claims[0].LedgerRef != lr.ID {
 		t.Fatalf("ExportView claim LedgerRef = %q, want %q", view.Claims[0].LedgerRef, lr.ID)

@@ -57,8 +57,11 @@ const (
 	TrackWork     = "track:work"
 	// UTF-8 byte caps for recallable general portrait summaries so every card
 	// stays comfortably below Hub's 768 B LayerSummary threshold and 3,072 B drop cap.
+	// PortraitCardWireMaxBytes reserves extra headroom for Hub-appended Where
+	// provenance tails when wire applicability backing is active.
 	PortraitOverviewMaxBytes = 650
 	PortraitCardMaxBytes     = 450
+	PortraitCardWireMaxBytes = 420
 )
 
 // genericProjectSlugs are scope names that describe a kind of workspace rather than a named project.
@@ -5016,9 +5019,10 @@ func isPersonalLifeSpace(space string) bool {
 
 func isWorkPersonaType(typ string) bool {
 	switch strings.ToLower(strings.TrimSpace(typ)) {
-	case "current_work", "在做的事", "role", "career", "work", "job", "project", "team",
-		"org", "company", "title", "position", "workspace", "work_style", "engineering",
-		"职责", "岗位", "项目角色":
+	case "current_work", "在做的事", "role", "responsibility", "background", "career",
+		"work", "job", "project", "team", "org", "company", "title", "position",
+		"workspace", "work_style", "engineering",
+		"角色", "职位", "职责", "岗位", "背景", "项目角色":
 		return true
 	}
 	return false
@@ -5820,7 +5824,9 @@ func trimPortraitOverviewBytes(prefix, bio string, maxBytes int) string {
 }
 
 type portraitCardClaim struct {
+	claimID    string
 	text       string
+	tail       string
 	subjects   []string
 	backingIDs []string
 	last       string
@@ -5828,10 +5834,25 @@ type portraitCardClaim struct {
 }
 
 type portraitCard struct {
+	anchorID   string
 	text       string
 	subjects   []string
 	backingIDs []string
 	last       string
+}
+
+// PortraitDimCardID returns the content-derived stable sub-card ID
+// ("portrait:dim:<dim>:<8hex>") for a general portrait dimension card.
+func PortraitDimCardID(dim, anchorID string) string {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(strings.ToLower(strings.TrimSpace(dim))))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strings.TrimSpace(anchorID)))
+	hex := strconv.FormatUint(uint64(uint32(h.Sum64())), 16)
+	if len(hex) < 8 {
+		hex = strings.Repeat("0", 8-len(hex)) + hex
+	}
+	return "portrait:dim:" + dim + ":" + hex
 }
 
 func portraitClaimTopicKey(dim string, dimSubjects []string, claimSubjects []string) string {
@@ -5859,23 +5880,172 @@ func portraitClaimTopicKey(dim string, dimSubjects []string, claimSubjects []str
 	return ""
 }
 
-func clipPortraitCardPart(part string, maxBody int) string {
-	part = strings.TrimRight(strings.TrimSpace(part), "。.;；")
-	if maxBody <= 0 || len(part) <= maxBody {
-		return part
+func looksLikePortraitApplicabilityTail(inner string) bool {
+	low := strings.ToLower(strings.TrimSpace(inner))
+	if low == "" {
+		return false
+	}
+	for _, cue := range []string{
+		"适用", "仅限", "不适用", "例外", "情境", "两端", "并排", "范围", "出自",
+		"applies:", "except:", "situation:", "poles:", "note:",
+		"only in", "not in", "scope unverified", "actor unverified",
+	} {
+		if strings.Contains(low, cue) {
+			return true
+		}
+	}
+	return false
+}
+
+// splitPortraitBodyAndTail splits a trailing unified-line applicability or
+// citation tail (such as "（适用：…）", "（仅限：…；不适用：…）", "〔出自…〕", or
+// " (Applies: ...)") from the claim body so clipping can shrink only the body
+// without ever silently discarding scope restrictions.
+func splitPortraitBodyAndTail(part string) (body, tail string) {
+	s := strings.TrimRight(strings.TrimSpace(part), "。.;；")
+	if s == "" {
+		return "", ""
+	}
+	// Peel one or more trailing applicability/citation parenthetical blocks.
+	cur := s
+	var tails []string
+	for {
+		trimmed := strings.TrimRight(cur, " \t")
+		matched := false
+		for _, pair := range [][2]string{
+			{"（", "）"},
+			{"〔", "〕"},
+			{"(", ")"},
+		} {
+			openTok, closeTok := pair[0], pair[1]
+			if !strings.HasSuffix(trimmed, closeTok) {
+				continue
+			}
+			idx := strings.LastIndex(trimmed, openTok)
+			if idx <= 0 {
+				continue
+			}
+			inner := trimmed[idx+len(openTok) : len(trimmed)-len(closeTok)]
+			if !looksLikePortraitApplicabilityTail(inner) {
+				continue
+			}
+			seg := trimmed[idx:]
+			prefix := trimmed[:idx]
+			if openTok == "(" && strings.HasSuffix(prefix, " ") {
+				seg = " " + seg
+				prefix = strings.TrimRight(prefix, " ")
+			}
+			tails = append([]string{seg}, tails...)
+			cur = strings.TrimRight(prefix, "。.;； ")
+			matched = true
+			break
+		}
+		if !matched {
+			break
+		}
+	}
+	if len(tails) == 0 {
+		return s, ""
+	}
+	return cur, strings.Join(tails, "")
+}
+
+func shrinkPortraitBodyText(body string, avail int) string {
+	body = strings.TrimRight(strings.TrimSpace(body), "。.;；")
+	if avail <= 0 {
+		return ""
+	}
+	if len(body) <= avail {
+		return body
+	}
+	// Try fitting complete leading sentences first so Chinese/English prose
+	// stays grammatical whenever a sentence boundary fits.
+	sentences := splitPortraitSentences(body)
+	if len(sentences) > 1 {
+		var b strings.Builder
+		for _, seg := range sentences {
+			seg = strings.TrimSpace(seg)
+			if seg == "" {
+				continue
+			}
+			sep := ""
+			if b.Len() > 0 {
+				prev := b.String()
+				if !strings.HasSuffix(prev, "。") && !strings.HasSuffix(prev, "！") &&
+					!strings.HasSuffix(prev, "？") && !strings.HasSuffix(prev, "；") {
+					sep = " "
+				}
+			}
+			if b.Len()+len(sep)+len(seg) > avail {
+				break
+			}
+			b.WriteString(sep)
+			b.WriteString(seg)
+		}
+		if b.Len() > 0 {
+			return strings.TrimRight(b.String(), "。.;；")
+		}
 	}
 	const ell = "…"
-	if maxBody <= len(ell) {
-		return clipUTF8Bytes(part, maxBody)
+	if avail <= len(ell) {
+		return clipUTF8Bytes(body, avail)
 	}
-	return strings.TrimRight(clipUTF8Bytes(part, maxBody-len(ell)), " ,;；，、") + ell
+	return strings.TrimRight(clipUTF8Bytes(body, avail-len(ell)), " ,;；，、。.") + ell
+}
+
+func clipPortraitCardPartWithTail(part, explicitTail string, maxBody int) string {
+	body := strings.TrimRight(strings.TrimSpace(part), "。.;；")
+	tail := strings.TrimSpace(explicitTail)
+	if tail == "" {
+		body, tail = splitPortraitBodyAndTail(body)
+	} else {
+		if strings.HasPrefix(tail, "(") && body != "" {
+			tail = " " + tail
+		}
+	}
+	if body == "" && tail == "" {
+		return ""
+	}
+	full := body + tail
+	if maxBody <= 0 || len(full) <= maxBody {
+		return full
+	}
+	if tail == "" {
+		return shrinkPortraitBodyText(body, maxBody)
+	}
+	// Preserve the entire applicability tail whenever body still has meaningful room.
+	if len(tail)+16 <= maxBody {
+		shrunk := shrinkPortraitBodyText(body, maxBody-len(tail))
+		if shrunk != "" {
+			return shrunk + tail
+		}
+	}
+	// Extreme case: tail itself nearly fills or exceeds maxBody. Keep a readable
+	// body prefix plus an explicit scope notice so scope limits are never silently dropped.
+	notice := "（范围见详情）"
+	if strings.HasPrefix(strings.TrimSpace(tail), "(") {
+		notice = " (scope details in metadata)"
+	}
+	if len(notice)+12 <= maxBody {
+		shrunk := shrinkPortraitBodyText(body, maxBody-len(notice))
+		if shrunk != "" {
+			return shrunk + notice
+		}
+	}
+	return shrinkPortraitBodyText(full, maxBody)
+}
+
+func clipPortraitCardPart(part string, maxBody int) string {
+	return clipPortraitCardPartWithTail(part, "", maxBody)
 }
 
 // buildPortraitGeneralCards packs general-dimension portrait claims into
-// lightweight cards strictly bounded by maxBytes (450 B). When all claims fit
-// in one card, original claim order is preserved verbatim; when splitting is
-// required, claims sharing a specific sub-topic subject are grouped together so
-// each emitted card stays topically cohesive and carries its own focused subjects.
+// lightweight cards strictly bounded by maxBytes (450 B, or 420 B when wire
+// applicability backing reserves headroom for Hub provenance tails). When all
+// claims fit in one card, original claim order is preserved verbatim; when
+// splitting is required, claims sharing a specific sub-topic subject are grouped
+// together so each emitted card stays topically cohesive, carries its own
+// focused subjects, and derives a stable anchorID from its first claim.
 func buildPortraitGeneralCards(title string, claims []portraitCardClaim, fallbackDay string, maxBytes int) []portraitCard {
 	if len(claims) == 0 {
 		return nil
@@ -5888,20 +6058,42 @@ func buildPortraitGeneralCards(title string, claims []portraitCardClaim, fallbac
 		maxBody = 32
 	}
 
+	claimAnchor := func(cl portraitCardClaim, rendered string) string {
+		if id := strings.TrimSpace(cl.claimID); id != "" {
+			return id
+		}
+		if q := norm.Q(rendered); q != "" {
+			return q
+		}
+		return strings.TrimSpace(cl.text)
+	}
+
 	// Fast path: if all claims fit inside one single card, preserve exact original order.
 	totalBody := 0
+	rawParts := make([]string, 0, len(claims))
 	for i, cl := range claims {
+		part := strings.TrimRight(strings.TrimSpace(cl.text), "。.;；")
+		if cl.tail != "" {
+			if strings.HasPrefix(strings.TrimSpace(cl.tail), "(") && part != "" {
+				part += " " + strings.TrimSpace(cl.tail)
+			} else {
+				part += strings.TrimSpace(cl.tail)
+			}
+		}
+		rawParts = append(rawParts, part)
 		if i > 0 {
 			totalBody += len(sep)
 		}
-		totalBody += len(cl.text)
+		totalBody += len(part)
 	}
 	if totalBody <= maxBody {
-		parts := make([]string, 0, len(claims))
 		var subjs, backing []string
 		last := fallbackDay
-		for _, cl := range claims {
-			parts = append(parts, cl.text)
+		anchor := ""
+		for i, cl := range claims {
+			if anchor == "" {
+				anchor = claimAnchor(cl, rawParts[i])
+			}
 			subjs = append(subjs, cl.subjects...)
 			backing = append(backing, cl.backingIDs...)
 			if cl.last > last {
@@ -5909,7 +6101,8 @@ func buildPortraitGeneralCards(title string, claims []portraitCardClaim, fallbac
 			}
 		}
 		return []portraitCard{{
-			text:       prefix + strings.Join(parts, sep) + suffix,
+			anchorID:   anchor,
+			text:       prefix + strings.Join(rawParts, sep) + suffix,
 			subjects:   subjs,
 			backingIDs: backing,
 			last:       last,
@@ -5935,6 +6128,7 @@ func buildPortraitGeneralCards(title string, claims []portraitCardClaim, fallbac
 	var curParts []string
 	var curSubjs []string
 	var curBacking []string
+	curAnchor := ""
 	curLast := fallbackDay
 	curBodyLen := 0
 	flush := func() {
@@ -5942,6 +6136,7 @@ func buildPortraitGeneralCards(title string, claims []portraitCardClaim, fallbac
 			return
 		}
 		cards = append(cards, portraitCard{
+			anchorID:   curAnchor,
 			text:       prefix + strings.Join(curParts, sep) + suffix,
 			subjects:   curSubjs,
 			backingIDs: curBacking,
@@ -5950,11 +6145,12 @@ func buildPortraitGeneralCards(title string, claims []portraitCardClaim, fallbac
 		curParts = nil
 		curSubjs = nil
 		curBacking = nil
+		curAnchor = ""
 		curLast = fallbackDay
 		curBodyLen = 0
 	}
 	for _, cl := range ordered {
-		part := clipPortraitCardPart(cl.text, maxBody)
+		part := clipPortraitCardPartWithTail(cl.text, cl.tail, maxBody)
 		if part == "" {
 			continue
 		}
@@ -5965,6 +6161,9 @@ func buildPortraitGeneralCards(title string, claims []portraitCardClaim, fallbac
 		if len(curParts) > 0 && curBodyLen+addLen > maxBody {
 			flush()
 			addLen = len(part)
+		}
+		if curAnchor == "" {
+			curAnchor = claimAnchor(cl, part)
 		}
 		curParts = append(curParts, part)
 		curBodyLen += addLen
@@ -6127,17 +6326,24 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 					continue
 				}
 			}
-			var part string
+			var part, tail string
+			rawBody := strings.TrimRight(strings.TrimSpace(cl.Text), "。.;；")
 			if unifiedLine && stand == nil {
 				if uText, keep := formatPortraitClaimRecallUnifiedWithResolvedSource(st, cl, uOpts, effSrc); keep {
-					part = strings.TrimRight(strings.TrimSpace(uText), "。.;；")
+					uTrim := strings.TrimRight(strings.TrimSpace(uText), "。.;；")
+					if rawBody != "" && strings.HasPrefix(uTrim, rawBody) {
+						part = rawBody
+						tail = strings.TrimSpace(uTrim[len(rawBody):])
+					} else {
+						part, tail = splitPortraitBodyAndTail(uTrim)
+					}
 				}
 			} else if !unifiedLine && !wireBacking && stand == nil && effSrc.Active() {
 				if claimsRecallAllowBackingResolved(st, cl.ID, cl.EvidenceIDs, asOfDay, session, effSrc) {
-					part = strings.TrimRight(strings.TrimSpace(cl.Text), "。.;；")
+					part = rawBody
 				}
 			} else {
-				part = strings.TrimRight(strings.TrimSpace(cl.Text), "。.;；")
+				part = rawBody
 			}
 			if part == "" {
 				continue
@@ -6147,7 +6353,9 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 				bk = cl.EvidenceIDs
 			}
 			cardClaims = append(cardClaims, portraitCardClaim{
+				claimID:    strings.TrimSpace(cl.ID),
 				text:       part,
+				tail:       tail,
 				subjects:   cl.Subjects,
 				backingIDs: bk,
 				last:       clipDay(cl.UpdatedAt),
@@ -6157,20 +6365,43 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 		if len(cardClaims) == 0 {
 			continue
 		}
-		cards := buildPortraitGeneralCards(meta.title, cardClaims, day, PortraitCardMaxBytes)
+		cardLimit := PortraitCardMaxBytes
+		if wireBacking {
+			cardLimit = PortraitCardWireMaxBytes
+		}
+		cards := buildPortraitGeneralCards(meta.title, cardClaims, day, cardLimit)
 		var recallExtras []string
 		if recallTier1On {
 			recallExtras = meta.recallExtras
 		}
-		for idx, card := range cards {
-			id := "portrait:" + dim
-			if len(cards) > 1 {
-				id = "portrait:dim:" + dim + ":" + strconv.Itoa(idx+1)
+		for _, card := range cards {
+			var id string
+			if recallTier1On {
+				baseID := PortraitDimCardID(dim, card.anchorID)
+				id = baseID
+				for suffix := 2; seenIDs[id] || localSeen[id]; suffix++ {
+					id = baseID + "-" + strconv.Itoa(suffix)
+				}
+			} else {
+				id = "portrait:" + dim
+				if len(cards) > 1 {
+					baseID := PortraitDimCardID(dim, card.anchorID)
+					id = baseID
+					for suffix := 2; seenIDs[id] || localSeen[id]; suffix++ {
+						id = baseID + "-" + strconv.Itoa(suffix)
+					}
+				}
 			}
 			if !idRe.MatchString(id) || seenIDs[id] || localSeen[id] {
 				continue
 			}
 			localSeen[id] = true
+			var subjs []string
+			if recallTier1On {
+				subjs = collectBoundedSubjects(meta.subjects, recallExtras, card.subjects)
+			} else {
+				subjs = collectBoundedSubjects(meta.subjects, card.subjects)
+			}
 			e := Entry{
 				ID:       id,
 				Text:     card.text,
@@ -6178,7 +6409,7 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 				Status:   "active",
 				Standing: false,
 				Rank:     meta.rank,
-				Subjects: collectBoundedSubjects(meta.subjects, card.subjects, recallExtras),
+				Subjects: subjs,
 			}
 			out = append(out, item{x: &e, standing: false, rank: e.Rank, last: card.last, backingIDs: card.backingIDs})
 		}
@@ -6675,11 +6906,12 @@ func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombsto
 			}
 		}
 		if recallTier1On {
-			extra := []string{TrackPortrait}
-			if sec.Facet == entry.Persona {
-				extra = append(extra, "个人", "生活", "life")
+			switch sec.Facet {
+			case entry.Persona:
+				subjs = collectBoundedSubjects(subjs, []string{TrackPortrait, "个人", "生活", "life"})
+			case entry.Tools, entry.Workflow, entry.World:
+				subjs = collectBoundedSubjects(subjs, []string{TrackWork})
 			}
-			subjs = collectBoundedSubjects(subjs, extra)
 		}
 		e := Entry{
 			ID:       id,

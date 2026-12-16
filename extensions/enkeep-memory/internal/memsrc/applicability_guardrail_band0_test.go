@@ -1034,9 +1034,7 @@ func TestApplicabilityBand0DedupRecencyPolarityNumeralsAndConfirmedGuardrailSpil
 	// 2. Confirmed guardrail overflow (class 5) spills back BEFORE non-floor class 1
 	// profile entries once class >= 2 lanes have packed.
 	var cands []Candidate
-	padCG := strings.Repeat("synthetic-boundary-check ", 10)  // ~250 B
-	padCT := strings.Repeat("contract-workflow-clause ", 10)  // ~250 B
-	padNBP := strings.Repeat("personal-interest-detail ", 10) // ~250 B
+	pad := strings.Repeat("synthetic-boundary-check ", 10) // ~250 B
 	for i := 0; i < 30; i++ {
 		cands = append(cands, Candidate{
 			ID:              fmt.Sprintf("cg-%02d", i),
@@ -1046,20 +1044,20 @@ func TestApplicabilityBand0DedupRecencyPolarityNumeralsAndConfirmedGuardrailSpil
 			UserOwned:       true,
 			GuardrailExempt: true,
 			Score:           200 - i,
-			Text:            fmt.Sprintf("[Guardrail] Confirmed boundary %02d: %s", i, padCG),
+			Text:            fmt.Sprintf("[Guardrail] Confirmed boundary %02d: %s", i, pad),
 		})
 	}
 	for i := 0; i < 5; i++ {
 		cands = append(cands, Candidate{
 			ID: fmt.Sprintf("ct-%02d", i), Bucket: BucketContract, Kind: entry.KindRules,
-			L1: true, Score: 150 - i, Text: fmt.Sprintf("[Contract] Studio rule %02d: %s", i, padCT),
+			L1: true, Score: 150 - i, Text: fmt.Sprintf("[Contract] Studio rule %02d: %s", i, pad),
 		})
 	}
 	for i := 0; i < 30; i++ {
 		cands = append(cands, Candidate{
 			ID: fmt.Sprintf("nbp-%02d", i), Bucket: BucketProfile, Kind: entry.KindUnderstanding,
 			L1: true, BasicIdentity: false, Score: 100 - i,
-			Text: fmt.Sprintf("[Profile] Non-basic hobby detail %02d: %s", i, padNBP),
+			Text: fmt.Sprintf("[Profile] Non-basic hobby detail %02d: %s", i, pad),
 		})
 	}
 	// Budget = 12288 B (~40 lines): fits 5 contracts (~1.4 KB) + all 30 confirmed guardrails (~8.7 KB)

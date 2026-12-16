@@ -1244,7 +1244,7 @@ func claimFromEntryWithOrigin(st *store.State, e *entry.Entry, lang string, pres
 	cl := PortraitClaim{
 		ID:              ClaimID(dim, text),
 		Dimension:       dim,
-		Text:            clipRunes(text, 180),
+		Text:            clipRunesSentence(text, 180),
 		Status:          status,
 		SourceKind:      sourceKind,
 		Confidence:      confidence,
@@ -1279,7 +1279,7 @@ func claimFromLedgerItemWithOrigin(st *store.State, lr entry.ResidentLedgerItem,
 	if lr.Status == entry.LedgerStatusProposed && lr.VisibilityTier == 1 && !lr.HotSlotEligible {
 		return PortraitClaim{}, 0, 0, false
 	}
-	text := cleanLine(lr.CanonicalText())
+	text := cleanLine(lr.EffectiveText())
 	if text == "" {
 		return PortraitClaim{}, 0, 0, false
 	}
@@ -1318,7 +1318,7 @@ func claimFromLedgerItemWithOrigin(st *store.State, lr entry.ResidentLedgerItem,
 	cl := PortraitClaim{
 		ID:              ClaimID(dim, text),
 		Dimension:       dim,
-		Text:            clipRunes(text, 180),
+		Text:            clipRunesSentence(text, 180),
 		Status:          status,
 		SourceKind:      SourceLedgerSynced,
 		Confidence:      confidence,
@@ -1576,6 +1576,21 @@ func clipRunes(s string, n int) string {
 		return s
 	}
 	r := []rune(s)
+	return string(r[:n]) + "…"
+}
+
+func clipRunesSentence(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	minCut := n / 2
+	for i := n - 1; i >= minCut; i-- {
+		switch r[i] {
+		case '。', '！', '？', '；', '.', '!', '?':
+			return strings.TrimSpace(string(r[:i+1]))
+		}
+	}
 	return string(r[:n]) + "…"
 }
 

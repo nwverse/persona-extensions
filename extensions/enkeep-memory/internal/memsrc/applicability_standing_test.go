@@ -342,15 +342,12 @@ func TestApplicabilityStanding32KCeilingAndThreeTierYieldingToRecall(t *testing.
 	//   - 15 no_evidence_here same-system entries (~485 B each = ~7.3 KB; cumulative ~27.7 KB < 32K)
 	//   - 15 no_evidence_here external-system entries (~485 B each = ~7.3 KB; cumulative ~35.0 KB > 32K)
 	//   - 20 primarily_elsewhere project-orchard entries (~485 B each = ~9.7 KB; total ~44.7 KB > 32K)
-	padT3 := strings.Repeat("terrace-compost-moisture-regulation-set ", 11)
-	padT2S := strings.Repeat("shed-ventilator-shutter-calibration-set ", 11)
-	padT2E := strings.Repeat("external-nursery-ledger-archival-record ", 11)
-	padT1 := strings.Repeat("orchard-trellis-pruning-protocol-clause ", 11)
+	pad := strings.Repeat("synthetic-botanical-verification-clause ", 11)
 	var tier3IDs, tier2SameIDs, tier2ExtIDs, tier1IDs []string
 
 	for i := 0; i < 42; i++ {
 		id := fmt.Sprintf("synth-t3-%02d", i)
-		text := fmt.Sprintf("Evidence-here terrace rule %02d: %s", i, padT3)
+		text := fmt.Sprintf("Evidence-here terrace rule %02d: %s", i, pad)
 		st.Entries[id] = synthAppRuleEntry(t, id, text, "", "", "2026-12-05",
 			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
 			mainCoord,
@@ -359,7 +356,7 @@ func TestApplicabilityStanding32KCeilingAndThreeTierYieldingToRecall(t *testing.
 	}
 	for i := 0; i < 15; i++ {
 		id := fmt.Sprintf("synth-t2s-%02d", i)
-		text := fmt.Sprintf("Unstated same-system rule %02d: %s", i, padT2S)
+		text := fmt.Sprintf("Unstated same-system rule %02d: %s", i, pad)
 		e := synthAppRuleEntry(t, id, text, "", "", "2026-12-05",
 			entry.ClaimKey{Ss: entry.ClaimStated, D: true},
 			shedCoord,
@@ -370,7 +367,7 @@ func TestApplicabilityStanding32KCeilingAndThreeTierYieldingToRecall(t *testing.
 	}
 	for i := 0; i < 15; i++ {
 		id := fmt.Sprintf("synth-t2e-%02d", i)
-		text := fmt.Sprintf("Unstated external-system rule %02d: %s", i, padT2E)
+		text := fmt.Sprintf("Unstated external-system rule %02d: %s", i, pad)
 		e := synthAppRuleEntry(t, id, text, "", "", "2026-12-05",
 			entry.ClaimKey{Ss: entry.ClaimStated, D: true},
 			extCoord,
@@ -381,7 +378,7 @@ func TestApplicabilityStanding32KCeilingAndThreeTierYieldingToRecall(t *testing.
 	}
 	for i := 0; i < 20; i++ {
 		id := fmt.Sprintf("synth-t1-%02d", i)
-		text := fmt.Sprintf("Orchard-only standing rule %02d: %s", i, padT1)
+		text := fmt.Sprintf("Orchard-only standing rule %02d: %s", i, pad)
 		e := synthAppRuleEntry(t, id, text, "", "", "2026-12-05",
 			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-orchard"}}, Ss: entry.ClaimStated, D: true},
 			orchardCoord,
@@ -402,7 +399,7 @@ func TestApplicabilityStanding32KCeilingAndThreeTierYieldingToRecall(t *testing.
 		Kind:           entry.LedgerKindRule,
 		Scope:          "project:project-orchard",
 		Polarity:       "check",
-		Text:           "Orchard ledger guardrail 901: check graft tape tension on pear saplings: " + padT1,
+		Text:           "Orchard ledger guardrail: check graft tape tension on pear saplings: " + pad,
 		Status:         entry.LedgerStatusActive,
 		Origin:         "user_authored",
 		UserEdited:     true,
@@ -641,7 +638,7 @@ func TestApplicabilityStandingPersonalDetailsRetentionGate(t *testing.T) {
 	}
 	foundValuesRecall := false
 	for _, e := range res.Entries {
-		if e.ID == "portrait:"+entry.PortraitDimValuesBeliefs && !e.Standing && strings.Contains(e.Text, "reproducible botanical specimen labels") {
+		if strings.HasPrefix(e.ID, "portrait:dim:"+entry.PortraitDimValuesBeliefs+":") && !e.Standing && strings.Contains(e.Text, "reproducible botanical specimen labels") {
 			foundValuesRecall = true
 		}
 	}
@@ -855,17 +852,16 @@ func TestApplicabilityWireRankAndHubBudgetSimulation(t *testing.T) {
 	t2Ext.Scopes = nil
 
 	// Tier 1 (primarily_elsewhere, project-orchard limited): ~245 B each so Hub budget skips them first.
-	t1PadA := strings.Repeat("orchard-trellis-check ", 8)
-	t1PadB := strings.Repeat("grafting-pruner-rinse ", 8)
+	t1Pad := strings.Repeat("orchard-trellis-check ", 8)
 	t1A := synthAppRuleEntry(t, "synth-rank-t1-a",
-		"Orchard nursery check A for project-orchard: "+t1PadA,
+		"Orchard nursery check A for project-orchard: "+t1Pad,
 		"", "", "2026-12-08",
 		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-orchard"}}, Ss: entry.ClaimStated, D: true},
 		orchardCoord,
 	)
 	t1A.Scopes = nil
 	t1B := synthAppRuleEntry(t, "synth-rank-t1-b",
-		"Orchard pruning audit B for project-orchard: "+t1PadB,
+		"Orchard nursery check B for project-orchard: "+t1Pad,
 		"", "", "2026-12-07",
 		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-orchard"}}, Ss: entry.ClaimStated, D: true},
 		orchardCoord,

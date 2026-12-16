@@ -635,7 +635,7 @@ func TestEndToEndBuildExtrasToPageUnifiedLine(t *testing.T) {
 			if strings.HasPrefix(e.ID, "ov:") && strings.Contains(e.Text, "烤盘清洗后擦干水渍再归位") {
 				bakeryRecallText = e.Text
 			}
-			if e.ID == "portrait:values_beliefs" && strings.Contains(e.Text, "茶叶罐开封后当日标明开封日期") {
+			if strings.HasPrefix(e.ID, "portrait:dim:values_beliefs:") && strings.Contains(e.Text, "茶叶罐开封后当日标明开封日期") {
 				teaRecallText = e.Text
 			}
 		}

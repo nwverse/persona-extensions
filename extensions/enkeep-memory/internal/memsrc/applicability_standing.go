@@ -63,12 +63,6 @@ const (
 	// a Band 0 candidate as a semantic duplicate.
 	hotSlotSemanticDedupThreshold = 0.65
 
-	// guardrailSameBucketOverlap / guardrailSameBucketShared fold unlinked
-	// near-synonym paraphrase twins inside the guardrail bucket when they share
-	// identical numeric signatures and compatible rule polarity.
-	guardrailSameBucketOverlap = 0.55
-	guardrailSameBucketShared  = 10
-
 	// Bounded tail-packing parameters for Step 2/Step 3: when an oversized
 	// candidate does not fit mainRem, skip it and keep probing subsequent
 	// smaller candidates within the same importance class in retention order
@@ -498,34 +492,32 @@ func applicabilityRetentionLess(a, b applicabilityRanked) bool {
 // applicabilityGlobalDedup enforces the cross-band, cross-source standing
 // deduplication invariant across Step 0 / Step 1 / Step 2 / Step 3:
 //   - exact canonical text match;
-//   - direct standing identity / CoveredIDs / dual-source guardrail lineage
-//     (sharesStandingIdentity via standingCoverageIndex);
-//   - cross-source lineage penetration for L0/portrait/guardrail candidates;
-//   - numeric-signature and polarity-protected semantic similarity (including
-//     same-bucket guardrail near-synonym overlap).
+//   - strict standing identity / explicit LedgerRef / CoveredIDs lineage match
+//     (never collapsing unrelated guardrails or rules solely on a shared EvidenceID);
+//   - numeric-signature, polarity-compatible, and entity/scope-guarded semantic
+//     similarity for non-user-sovereign candidates only.
 //
-// Confirmed-hard ledger rules are always registered into the index and are
-// never semantically dropped; pinned candidates are only folded on exact
-// canonical wording.
+// Confirmed-hard ledger rules and pinned candidates are always registered into
+// the index and never dropped; UserOwned, SeedConfirmed, and UserEdited
+// candidates only fold on exact canonical text or strict lineage identity and
+// are never semantically (Jaccard/Overlap/substring) merged.
 type applicabilityGlobalDedup struct {
-	idx        *standingCoverageIndex
-	byCanon    map[string]string
-	ids        []string
-	buckets    []string
-	numSigs    []string
-	prohibCues []bool
-	polarities []string
+	idx     *standingCoverageIndex
+	byCanon map[string]string
+	ids     []string
+	buckets []string
+	numSigs []string
+	cands   []Candidate
 }
 
 func newApplicabilityGlobalDedup(capHint int) *applicabilityGlobalDedup {
 	return &applicabilityGlobalDedup{
-		idx:        newStandingCoverageIndex(capHint),
-		byCanon:    make(map[string]string, max(16, capHint)),
-		ids:        make([]string, 0, capHint),
-		buckets:    make([]string, 0, capHint),
-		numSigs:    make([]string, 0, capHint),
-		prohibCues: make([]bool, 0, capHint),
-		polarities: make([]string, 0, capHint),
+		idx:     newStandingCoverageIndex(capHint),
+		byCanon: make(map[string]string, max(16, capHint)),
+		ids:     make([]string, 0, capHint),
+		buckets: make([]string, 0, capHint),
+		numSigs: make([]string, 0, capHint),
+		cands:   make([]Candidate, 0, capHint),
 	}
 }
 
@@ -546,8 +538,253 @@ func (d *applicabilityGlobalDedup) add(c Candidate, ck *candidateCoverageKey) {
 	d.ids = append(d.ids, c.ID)
 	d.buckets = append(d.buckets, c.bucket())
 	d.numSigs = append(d.numSigs, numericSignature(c.Text))
-	d.prohibCues = append(d.prohibCues, hotSlotHasProhibitiveCue(c.Text))
-	d.polarities = append(d.polarities, strings.ToLower(strings.TrimSpace(c.Polarity)))
+	d.cands = append(d.cands, c)
+}
+
+func isUserSovereignStanding(c Candidate) bool {
+	return c.UserOwned || c.SeedConfirmed || c.UserEdited || c.Pinned
+}
+
+// strictIdentityCoverID checks direct standing identity (exact ID, exact
+// LedgerRef, or direct CoveredIDs <-> baseID/baseLedgerRef linkage) without
+// matching unrelated guardrails or rules solely because they cite one common
+// EvidenceID.
+func (d *applicabilityGlobalDedup) strictIdentityCoverID(c Candidate, ck *candidateCoverageKey) (string, bool) {
+	if d == nil || d.idx == nil || d.idx.len() == 0 {
+		return "", false
+	}
+	if ck == nil {
+		k := newCandidateCoverageKey(c)
+		ck = &k
+	}
+	s := d.idx
+	n := len(s.items)
+	best := n
+	checkMap := func(m map[string]int, key string) {
+		if key == "" || len(m) == 0 {
+			return
+		}
+		if idx, ok := m[key]; ok && idx < best {
+			best = idx
+		}
+	}
+	checkMap(s.byRawIDOrLedgerRef, ck.id)
+	checkMap(s.byRawIDOrLedgerRef, ck.ledgerRef)
+	if len(ck.covIDs) > 0 && len(s.byBaseIDOrLedgerRef) > 0 {
+		for _, cid := range ck.covIDs {
+			checkMap(s.byBaseIDOrLedgerRef, cid)
+		}
+	}
+	checkMap(s.byCoveredBaseID, ck.baseID)
+	checkMap(s.byCoveredBaseID, ck.baseLedgerRef)
+	if best < n && s.items[best].id != "" {
+		return s.items[best].id, true
+	}
+	return "", false
+}
+
+func normalizeStandingScope(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" || s == "global" {
+		return ""
+	}
+	return s
+}
+
+func candidateProjectScopes(c Candidate) []string {
+	var out []string
+	add := func(raw string) {
+		if ps := ProjectScopeSubject(raw); ps != "" && !slices.Contains(out, ps) {
+			out = append(out, ps)
+		}
+	}
+	if sc := normalizeStandingScope(c.Scope); strings.HasPrefix(sc, "project:") {
+		add(strings.TrimPrefix(sc, "project:"))
+	}
+	for _, s := range c.Subjects {
+		if isProjectScopeSubject(s) {
+			add(s)
+		}
+	}
+	for _, s := range c.AnchorTerms {
+		if isProjectScopeSubject(s) {
+			add(s)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func candidateExplicitEntityAnchors(c Candidate) []string {
+	var out []string
+	add := func(raw string) {
+		s := strings.ToLower(strings.TrimSpace(raw))
+		if s == "" || len(s) < 2 {
+			return
+		}
+		if strings.HasPrefix(s, "track:") || strings.HasPrefix(s, "scope:") {
+			return
+		}
+		switch s {
+		case "我的画像", "画像", "我是谁", "关于我", "个人", "生活", "life", "portrait",
+			"identity", "identity_stage", "values_beliefs", "thinking_decision",
+			"communication_cognition", "non_work_interests", "guardrails",
+			"防误读", "护栏", "反例", "边界", "身份", "处境", "价值观", "信念",
+			"思维风格", "沟通模式", "认知模式", "表达风格", "兴趣", "爱好", "非工作",
+			"身份与转型处境", "价值观与信念", "思维与决策风格", "沟通与认知模式", "非工作兴趣与生活侧面", "防误读与沟通边界":
+			return
+		}
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	for _, s := range c.AnchorTerms {
+		add(s)
+	}
+	if len(out) == 0 && !strings.HasPrefix(c.ID, "pt-") && c.TraceKind != TraceKindPortraitClaim {
+		for _, s := range c.Subjects {
+			add(s)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+var semanticEntityStopWords = map[string]bool{
+	"the": true, "a": true, "an": true, "to": true, "of": true, "in": true, "on": true, "at": true,
+	"for": true, "by": true, "with": true, "from": true, "into": true, "before": true, "after": true,
+	"when": true, "during": true, "and": true, "or": true, "as": true, "is": true, "are": true,
+	"be": true, "not": true, "never": true, "always": true, "do": true, "does": true, "must": true,
+	"should": true, "can": true, "will": true, "all": true, "any": true, "every": true, "each": true,
+	"first": true, "only": true, "that": true, "this": true, "it": true, "its": true, "one": true,
+	"single": true, "brief": true, "more": true, "most": true, "very": true, "about": true, "over": true,
+	"than": true, "avoid": true, "keep": true, "check": true, "run": true, "use": true, "make": true,
+}
+
+type textEntitySignature struct {
+	brackets    []string
+	compounds   []string
+	cjkCount    int
+	asciiWords  []string
+	contentWord []string
+}
+
+func extractTextEntitySignature(raw string) textEntitySignature {
+	s := StripStandingTag(raw)
+	var sig textEntitySignature
+	for i := 0; i < len(s); i++ {
+		if s[i] == '[' {
+			if end := strings.IndexByte(s[i+1:], ']'); end > 0 && end <= 32 {
+				tok := strings.ToLower(strings.TrimSpace(s[i : i+1+end+1]))
+				if tok != "" && !slices.Contains(sig.brackets, tok) {
+					sig.brackets = append(sig.brackets, tok)
+				}
+				i += end + 1
+			}
+		}
+	}
+	sort.Strings(sig.brackets)
+
+	for _, r := range s {
+		if r >= 0x4e00 && r <= 0x9fff {
+			sig.cjkCount++
+		}
+	}
+
+	isWordChar := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+			b == '-' || b == '_' || b == '/' || b == '.'
+	}
+	for i := 0; i < len(s); {
+		if !isWordChar(s[i]) {
+			i++
+			continue
+		}
+		j := i
+		hasSep := false
+		hasAlpha := false
+		for j < len(s) && isWordChar(s[j]) {
+			ch := s[j]
+			if ch == '-' || ch == '_' || ch == '/' || ch == '.' {
+				hasSep = true
+			}
+			if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') {
+				hasAlpha = true
+			}
+			j++
+		}
+		tok := strings.ToLower(strings.Trim(s[i:j], "-_/."))
+		i = j
+		if !hasAlpha || len(tok) < 2 {
+			continue
+		}
+		if hasSep && strings.ContainsAny(tok, "-_/.") {
+			if !slices.Contains(sig.compounds, tok) {
+				sig.compounds = append(sig.compounds, tok)
+			}
+		}
+		if !slices.Contains(sig.asciiWords, tok) {
+			sig.asciiWords = append(sig.asciiWords, tok)
+		}
+		if !semanticEntityStopWords[tok] && !slices.Contains(sig.contentWord, tok) {
+			sig.contentWord = append(sig.contentWord, tok)
+		}
+	}
+	sort.Strings(sig.compounds)
+	sort.Strings(sig.asciiWords)
+	sort.Strings(sig.contentWord)
+	return sig
+}
+
+// standingSemanticEntityCompatible guards non-lineage semantic deduplication so
+// rules targeting different scopes, projects, objects, environments, hosts, or
+// concrete entities are never silently merged.
+func standingSemanticEntityCompatible(a, b Candidate) bool {
+	if normalizeStandingScope(a.Scope) != normalizeStandingScope(b.Scope) {
+		return false
+	}
+	pa, pb := candidateProjectScopes(a), candidateProjectScopes(b)
+	if (len(pa) > 0 || len(pb) > 0) && !slices.Equal(pa, pb) {
+		return false
+	}
+	ea, eb := candidateExplicitEntityAnchors(a), candidateExplicitEntityAnchors(b)
+	if len(ea) > 0 && len(eb) > 0 && !slices.Equal(ea, eb) {
+		return false
+	}
+	sa, sb := extractTextEntitySignature(a.Text), extractTextEntitySignature(b.Text)
+	if !slices.Equal(sa.brackets, sb.brackets) {
+		return false
+	}
+	if !slices.Equal(sa.compounds, sb.compounds) {
+		return false
+	}
+	// Mixed CJK + ASCII text: embedded ASCII identifiers (staging vs production,
+	// repo/host/tool names) denote concrete technical entities and must match.
+	if sa.cjkCount >= 2 && sb.cjkCount >= 2 && (len(sa.asciiWords) > 0 || len(sb.asciiWords) > 0) {
+		if !slices.Equal(sa.asciiWords, sb.asciiWords) {
+			return false
+		}
+	}
+	// Pure ASCII/English text: reject mutual concrete-word substitution (e.g.
+	// "orchard" vs "vineyard", "staging" vs "production") where both sides
+	// carry exclusive non-stopword tokens.
+	if sa.cjkCount < 2 && sb.cjkCount < 2 && len(sa.contentWord) > 0 && len(sb.contentWord) > 0 {
+		onlyA, onlyB := 0, 0
+		for _, w := range sa.contentWord {
+			if !slices.Contains(sb.contentWord, w) {
+				onlyA++
+			}
+		}
+		for _, w := range sb.contentWord {
+			if !slices.Contains(sa.contentWord, w) {
+				onlyB++
+			}
+		}
+		if onlyA > 0 && onlyB > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func (d *applicabilityGlobalDedup) checkDuplicate(c Candidate, ck *candidateCoverageKey, hotOnly bool) (string, bool) {
@@ -555,23 +792,24 @@ func (d *applicabilityGlobalDedup) checkDuplicate(c Candidate, ck *candidateCove
 		return "", false
 	}
 	if c.IsAutoHard() && (c.FromLedger || !c.L1) {
-		return d.idx.identityCoverIDWithKey(c, ck)
+		return d.strictIdentityCoverID(c, ck)
 	}
 	if canon := norm.Q(StripStandingTag(c.Text)); canon != "" {
 		if pid, ok := d.byCanon[canon]; ok {
 			return pid, true
 		}
 	}
-	if pid, ok := d.idx.identityCoverIDWithKey(c, ck); ok {
+	if pid, ok := d.strictIdentityCoverID(c, ck); ok {
 		return pid, true
 	}
 	if hotOnly {
 		return "", false
 	}
-	if !c.FromLedger && ck.usesFullLineage {
-		if idx := d.idx.firstCoverageLineageIndex(ck); idx < d.idx.len() {
-			return d.idx.items[idx].id, true
-		}
+	// User-sovereign candidates (UserOwned / SeedConfirmed / UserEdited) only
+	// fold on exact canonical text or strict lineage identity — never via
+	// bigram Jaccard/Overlap/substring semantic similarity.
+	if isUserSovereignStanding(c) {
+		return "", false
 	}
 	if ck.ct == nil {
 		ck.ct = newCoverText(ck.text)
@@ -581,19 +819,18 @@ func (d *applicabilityGlobalDedup) checkDuplicate(c Candidate, ck *candidateCove
 		return "", false
 	}
 	candNums := numericSignature(c.Text)
-	candProhib := hotSlotHasProhibitiveCue(c.Text)
-	candPol := strings.ToLower(strings.TrimSpace(c.Polarity))
 	candBucket := c.bucket()
 	candCoreCanon := tc.coreSet.Canon()
 	candCoreRunes := utf8.RuneCountInString(candCoreCanon)
 	for j := 0; j < d.idx.len(); j++ {
+		prior := d.cands[j]
 		if candNums != d.numSigs[j] {
 			continue
 		}
-		if candPol != "" && d.polarities[j] != "" && candPol != d.polarities[j] {
+		if !hotSlotPolarityCompatible(c, prior) {
 			continue
 		}
-		if candProhib != d.prohibCues[j] {
+		if !standingSemanticEntityCompatible(c, prior) {
 			continue
 		}
 		tx := d.idx.items[j].text
@@ -611,11 +848,6 @@ func (d *applicabilityGlobalDedup) checkDuplicate(c Candidate, ck *candidateCove
 			if strings.Contains(tx.coreSet.Canon(), candCoreCanon) {
 				return d.ids[j], true
 			}
-		}
-		if candBucket == BucketGuardrail && d.buckets[j] == BucketGuardrail &&
-			norm.SharedSets(tx.strippedSet, tc.strippedSet) >= guardrailSameBucketShared &&
-			norm.OverlapSets(tx.strippedSet, tc.strippedSet) >= guardrailSameBucketOverlap {
-			return d.ids[j], true
 		}
 	}
 	return "", false

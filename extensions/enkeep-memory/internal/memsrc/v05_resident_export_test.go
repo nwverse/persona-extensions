@@ -639,8 +639,17 @@ func TestV05DualChannelPrivateExportsAndPrivacyIronLaw(t *testing.T) {
 	if ov, ok := byID["portrait:overview"]; !ok || ov.Standing || len(ov.Categories) != 0 {
 		t.Errorf("unexpected portrait:overview: %+v", ov)
 	}
-	if vb, ok := byID["portrait:values_beliefs"]; !ok || vb.Standing || len(vb.Categories) != 0 {
-		t.Errorf("unexpected portrait:values_beliefs: %+v", vb)
+	var vb Entry
+	var hasVB bool
+	for id, e := range byID {
+		if strings.HasPrefix(id, "portrait:dim:values_beliefs:") {
+			vb = e
+			hasVB = true
+			break
+		}
+	}
+	if !hasVB || vb.Standing || len(vb.Categories) != 0 {
+		t.Errorf("unexpected portrait:dim:values_beliefs card: found=%v %+v", hasVB, vb)
 	}
 	if _, ok := byID["pt-prop-1"]; ok {
 		t.Error("proposed portrait claim must not be emitted in HubPageWith")

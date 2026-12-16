@@ -1275,7 +1275,7 @@ func TestShadowModeByteIdenticalHandWrittenLiteralMemoryEntries(t *testing.T) {
 		`{"id":"synth-r8-excl","text":"Dry lavender bundles in the attic","facet":"interaction","status":"active","standing":true,"rank":989,"subjects":["Dry","lavender","bundles","attic"]},` +
 		`{"id":"synth-r8-keep","text":"Store garden twine in cedar boxes","facet":"interaction","status":"active","standing":true,"rank":988,"subjects":["Store","garden","twine","cedar","boxes"]},` +
 		`{"id":"profile:overview","text":"用户侧写汇总（我是怎样的人）：和 AI 协作：Dry lavender bundles in the attic。","facet":"persona","status":"active","rank":995,"subjects":["用户侧写","我是怎样的人","关于我","profile","summary","个人","生活","life","track:portrait"]},` +
-		`{"id":"profile:interaction","text":"用户侧写·和AI交互：Dry lavender bundles in the attic；Store garden twine in cedar boxes。","facet":"interaction","status":"active","rank":990,"subjects":["用户侧写","和AI交互","偏好","规矩","interaction","track:portrait"]}` +
+		`{"id":"profile:interaction","text":"用户侧写·和AI交互：Dry lavender bundles in the attic；Store garden twine in cedar boxes。","facet":"interaction","status":"active","rank":990,"subjects":["用户侧写","和AI交互","偏好","规矩","interaction"]}` +
 		`],"tagged":true,"has_more":false}`
 	if string(offB) != wantShadowLiteralJSON {
 		t.Fatalf("off memory.entries diverged from hand-written full literal:\ngot:  %s\nwant: %s", offB, wantShadowLiteralJSON)
@@ -1548,9 +1548,10 @@ func TestPortraitOverviewAndDimClaimsReadSynthesisFilteringAndOffShadowLiteral(t
 			return got
 		}
 
+		identityCardID := memsrc.PortraitDimCardID(entry.PortraitDimIdentityStage, "pc:keep")
 		wantOff := map[string]string{
-			"portrait:overview":       "我的画像总览：Prefers morning pruning schedules. Avoids peat moss in compost beds. User authored garden note. Untraceable model bio line.",
-			"portrait:identity_stage": "我的画像·身份与转型处境：Prefers morning pruning schedules；Avoids peat moss in compost beds；User authored garden note；Untraceable model bio line。",
+			"portrait:overview": "我的画像总览：Prefers morning pruning schedules. Avoids peat moss in compost beds. User authored garden note. Untraceable model bio line.",
+			identityCardID:      "我的画像·身份与转型处境：Prefers morning pruning schedules；Avoids peat moss in compost beds；User authored garden note；Untraceable model bio line。",
 		}
 		if gotOff := runMode(curate.ClaimsReadOff, false); !reflect.DeepEqual(gotOff, wantOff) {
 			t.Fatalf("off portrait mismatch:\n got=%+v\nwant=%+v", gotOff, wantOff)
@@ -1562,8 +1563,8 @@ func TestPortraitOverviewAndDimClaimsReadSynthesisFilteringAndOffShadowLiteral(t
 		// Under claims_read=on (BOTH wire=false and wire=true): excluded claim AND
 		// untraceable non-user claim drop; kept claim AND user_edited claim survive.
 		wantOn := map[string]string{
-			"portrait:overview":       "我的画像总览：Prefers morning pruning schedules. User authored garden note.",
-			"portrait:identity_stage": "我的画像·身份与转型处境：Prefers morning pruning schedules；User authored garden note。",
+			"portrait:overview": "我的画像总览：Prefers morning pruning schedules. User authored garden note.",
+			identityCardID:      "我的画像·身份与转型处境：Prefers morning pruning schedules；User authored garden note。",
 		}
 		for _, wireOn := range []bool{false, true} {
 			if gotOn := runMode(curate.ClaimsReadOn, wireOn); !reflect.DeepEqual(gotOn, wantOn) {

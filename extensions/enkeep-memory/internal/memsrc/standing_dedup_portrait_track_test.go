@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
@@ -214,6 +215,32 @@ func TestSingleCanonicalCarrierAndCrossSourceStandingDedup(t *testing.T) {
 		},
 	}
 
+	// Backing L0 entries for low-similarity guardrail twins sharing an L0 text fingerprint
+	// (when the original lg-* is retired/absent from active ledger).
+	t1CanonicalL0Text := "Never infer lasting culinary dislikes from a brief afternoon tea remark"
+	st.Entries["i-bakery-twin-ev-a"] = &entry.Entry{
+		ID:              "i-bakery-twin-ev-a",
+		Facet:           entry.Persona,
+		Type:            entry.LedgerKindGuardrail,
+		Text:            t1CanonicalL0Text,
+		Status:          entry.Stable,
+		Origin:          entry.Behavior,
+		GuardrailExempt: true,
+		Count:           2,
+		Last:            asOf,
+	}
+	st.Entries["i-bakery-twin-ev-b"] = &entry.Entry{
+		ID:              "i-bakery-twin-ev-b",
+		Facet:           entry.Persona,
+		Type:            entry.LedgerKindGuardrail,
+		Text:            t1CanonicalL0Text,
+		Status:          entry.Stable,
+		Origin:          entry.Behavior,
+		GuardrailExempt: true,
+		Count:           2,
+		Last:            asOf,
+	}
+
 	portraitClaims := []entry.PortraitExportClaim{
 		// ledger_synced mirror of lg-garden-sync-01 with older CompactText wording.
 		{
@@ -240,11 +267,12 @@ func TestSingleCanonicalCarrierAndCrossSourceStandingDedup(t *testing.T) {
 			Subjects:        []string{"reading-room"},
 			UpdatedAt:       asOf,
 		},
-		// Pattern T1: unlinked same-bucket near-synonym guardrail twins (pt <-> pt).
+		// Pattern T1: low-similarity same-bucket guardrail twins (Jaccard < 0.30, Overlap < 0.42)
+		// collapsed via shared backing L0 text fingerprint rather than semantic threshold relaxation.
 		{
 			ID:              "pt-bakery-twin-a",
 			Dimension:       entry.PortraitDimGuardrails,
-			Text:            "Never infer lasting culinary dislikes from a brief tasting comment during afternoon tea",
+			Text:            "Never infer lasting culinary dislikes from a brief afternoon tea remark",
 			Status:          entry.PortraitStatusConfirmed,
 			SourceKind:      "self_statement",
 			GuardrailExempt: true,
@@ -254,7 +282,7 @@ func TestSingleCanonicalCarrierAndCrossSourceStandingDedup(t *testing.T) {
 		{
 			ID:              "pt-bakery-twin-b",
 			Dimension:       entry.PortraitDimGuardrails,
-			Text:            "Never infer lasting culinary dislikes from a single brief tasting comment during afternoon tea notes",
+			Text:            "Do not treat a passing tasting grumble as permanent menu avoidance",
 			Status:          entry.PortraitStatusConfirmed,
 			SourceKind:      "self_statement",
 			GuardrailExempt: true,
@@ -882,7 +910,7 @@ func TestDualTrackNamespaceSpaceAndPersonaTypeSubjects(t *testing.T) {
 			Projects: []entry.KBProject{{ID: "orchard-app", Name: "orchard-app"}},
 		},
 		Contacts: map[string]*entry.Contact{
-			"person:baker-lin": {Person: "person:baker-lin", Name: "Rowan Baker"},
+			"person:baker-lin": {Person: "person:baker-lin", Name: "Synth Baker-One"},
 		},
 	}
 
@@ -926,7 +954,7 @@ func TestDualTrackNamespaceSpaceAndPersonaTypeSubjects(t *testing.T) {
 		Person: "person:baker-lin",
 		Status: entry.Stable,
 		Origin: entry.Behavior,
-		Text:   "Rowan Baker plans to publish a neighborhood rye sourdough handbook next spring",
+		Text:   "Synth Baker-One plans to publish a neighborhood rye sourdough handbook next spring",
 		Count:  1,
 		Last:   "2026-12-15",
 	}
@@ -977,7 +1005,7 @@ func TestDualTrackNamespaceSpaceAndPersonaTypeSubjects(t *testing.T) {
 		}
 	}
 	goalSubjs := Subjects(st, personGoal)
-	for _, want := range []string{"Rowan Baker", TrackLife, "目标", "goal"} {
+	for _, want := range []string{"Synth Baker-One", TrackLife, "目标", "goal"} {
 		if !slices.Contains(goalSubjs, want) {
 			t.Errorf("personGoal subjects %v missing %q", goalSubjs, want)
 		}
@@ -1090,5 +1118,691 @@ func TestSubstantivePersonaRecallRankFloor(t *testing.T) {
 	t.Setenv(ledger.RecallTier1Env, "0")
 	if got := RankAsOf(stableInterest, "2026-12-15"); got >= 620 {
 		t.Errorf("RecallTier1=0 legacy persona rank = %d, want < 620", got)
+	}
+}
+
+// TestStandingDedupPreservesIndependentObjectScopeAndUserRules verifies that
+// independent rules differing only by target repository, deployment cluster or
+// environment, or concrete noun are never semantically merged (for both
+// UserOwned/UserEdited rules and non-user-owned extracted rules).
+func TestStandingDedupPreservesIndependentObjectScopeAndUserRules(t *testing.T) {
+	const asOf = "2026-12-15"
+
+	t.Run("different_repos_user_and_extracted", func(t *testing.T) {
+		for _, userOwned := range []bool{true, false} {
+			origin := "extracted"
+			if userOwned {
+				origin = "user_authored"
+			}
+			cands := []Candidate{
+				{
+					ID:         "lr-f0-orchard",
+					Bucket:     BucketContract,
+					Kind:       entry.KindRules,
+					L1:         true,
+					FromLedger: true,
+					UserOwned:  userOwned,
+					UserEdited: userOwned,
+					Origin:     origin,
+					Score:      140,
+					Days:       2,
+					Last:       asOf,
+					Text:       "Run the full verification gate before merging changes into the orchard repository",
+				},
+				{
+					ID:         "lr-f0-vineyard",
+					Bucket:     BucketContract,
+					Kind:       entry.KindRules,
+					L1:         true,
+					FromLedger: true,
+					UserOwned:  userOwned,
+					UserEdited: userOwned,
+					Origin:     origin,
+					Score:      139,
+					Days:       2,
+					Last:       asOf,
+					Text:       "Run the full verification gate before merging changes into the vineyard repository",
+				},
+			}
+			chosen, _ := ResidentWithinWithOptions(cands, 16384, 0, ResidentOptions{
+				StandingProfile: StandingProfileApplicability,
+				AsOfDay:         asOf,
+			})
+			if len(chosen) != 2 {
+				t.Fatalf("userOwned=%v lost an independent repo rule: got %d (%+v), want 2", userOwned, len(chosen), chosen)
+			}
+		}
+	})
+
+	t.Run("staging_vs_production_zh_and_en", func(t *testing.T) {
+		for _, userOwned := range []bool{true, false} {
+			cands := []Candidate{
+				{
+					ID:         "lr-f1-zh-staging",
+					Bucket:     BucketContract,
+					Kind:       entry.KindRules,
+					L1:         true,
+					FromLedger: true,
+					UserOwned:  userOwned,
+					Score:      140,
+					Last:       asOf,
+					Text:       "补丁先发 staging 集群观察一夜再继续推进",
+				},
+				{
+					ID:         "lr-f1-zh-prod",
+					Bucket:     BucketContract,
+					Kind:       entry.KindRules,
+					L1:         true,
+					FromLedger: true,
+					UserOwned:  userOwned,
+					Score:      139,
+					Last:       asOf,
+					Text:       "补丁先发 production 集群观察一夜再继续推进",
+				},
+				{
+					ID:         "lr-f1-en-staging",
+					Bucket:     BucketContract,
+					Kind:       entry.KindRules,
+					L1:         true,
+					FromLedger: true,
+					UserOwned:  userOwned,
+					Score:      138,
+					Last:       asOf,
+					Text:       "Deploy patches to staging cluster first and observe overnight",
+				},
+				{
+					ID:         "lr-f1-en-prod",
+					Bucket:     BucketContract,
+					Kind:       entry.KindRules,
+					L1:         true,
+					FromLedger: true,
+					UserOwned:  userOwned,
+					Score:      137,
+					Last:       asOf,
+					Text:       "Deploy patches to production cluster first and observe overnight",
+				},
+			}
+			chosen, _ := ResidentWithinWithOptions(cands, 16384, 0, ResidentOptions{
+				StandingProfile: StandingProfileApplicability,
+				AsOfDay:         asOf,
+			})
+			if len(chosen) != 4 {
+				t.Fatalf("userOwned=%v falsely merged opposite environments: got %d, want 4", userOwned, len(chosen))
+			}
+		}
+	})
+
+	t.Run("twenty_user_authored_template_rules", func(t *testing.T) {
+		nouns := []string{
+			"kiln", "terrace", "compost", "trellis", "graft", "seedbed", "rainwater", "mulch", "shears", "cistern",
+			"sourdough", "rye", "yeast", "oven", "hearth", "binder", "folio", "archive", "catalog", "readingroom",
+		}
+		cands := make([]Candidate, 0, len(nouns))
+		for i, noun := range nouns {
+			cands = append(cands, Candidate{
+				ID:         fmt.Sprintf("lr-probe-e-%02d", i),
+				Bucket:     BucketContract,
+				Kind:       entry.KindRules,
+				L1:         true,
+				FromLedger: true,
+				UserOwned:  true,
+				Origin:     "user_authored",
+				Score:      150 - i,
+				Days:       2,
+				Last:       asOf,
+				Text:       fmt.Sprintf("Verify the %s moisture checklist carefully before closing the weekend studio", noun),
+			})
+		}
+		chosen, _ := ResidentWithinWithOptions(cands, 30720, 0, ResidentOptions{
+			StandingProfile: StandingProfileApplicability,
+			AsOfDay:         asOf,
+		})
+		if len(chosen) != len(nouns) {
+			t.Fatalf("collapsed independent user_authored rules: got %d, want %d", len(chosen), len(nouns))
+		}
+	})
+}
+
+// TestStandingConsolidationUserEditedPortraitOverridesExtractedLedger verifies
+// that when a user edits and locks a portrait guardrail in the App
+// (UserEdited=true, retaining LedgerRef -> extracted lg-*), the standing pool keeps
+// ONE canonical carrier displaying the user's locked wording and absorbs the extracted
+// lg-* and backing L0 rather than overwriting user wording with the extracted text.
+func TestStandingConsolidationUserEditedPortraitOverridesExtractedLedger(t *testing.T) {
+	const asOf = "2026-12-15"
+	st := &store.State{
+		Entries: map[string]*entry.Entry{
+			"i-bakery-backed-01": {
+				ID:              "i-bakery-backed-01",
+				Facet:           entry.Persona,
+				Type:            entry.LedgerKindGuardrail,
+				Text:            "Extracted backing guardrail about oven thermostat readings",
+				Status:          entry.Stable,
+				Origin:          entry.SelfReport,
+				GuardrailExempt: true,
+				LedgerRef:       "lg-bakery-extracted-01",
+				Count:           2,
+				Last:            asOf,
+				Evidence:        synthDirectEvidence("chats/bakery-b-01", asOf, "Extracted backing guardrail"),
+			},
+		},
+	}
+	extractedLG := entry.ResidentLedgerItem{
+		ID:              "lg-bakery-extracted-01",
+		Kind:            entry.LedgerKindGuardrail,
+		Scope:           "global",
+		Polarity:        "check",
+		Text:            "Auto-extracted guardrail wording from transcript",
+		Status:          entry.LedgerStatusActive,
+		Origin:          "extracted",
+		UserEdited:      false,
+		GuardrailExempt: true,
+		EvidenceCount:   3,
+		CoveredIDs:      []string{"i-bakery-backed-01"},
+		Subjects:        []string{"thermostat"},
+		LastEvidenceAt:  asOf,
+	}
+	userLockedText := "User-locked wording: always verify the stone hearth thermometer manually before preheating"
+	userEditedPT := entry.PortraitExportClaim{
+		ID:              "pt-bakery-user-locked-01",
+		Dimension:       entry.PortraitDimGuardrails,
+		Text:            userLockedText,
+		Status:          entry.PortraitStatusConfirmed,
+		SourceKind:      "user_edited",
+		UserEdited:      true,
+		GuardrailExempt: true,
+		LedgerRef:       "lg-bakery-extracted-01",
+		EvidenceIDs:     []string{"lg-bakery-extracted-01", "i-bakery-backed-01"},
+		Subjects:        []string{"hearth-thermometer"},
+		UpdatedAt:       asOf,
+	}
+
+	chosen, traces := CompileResidentWithOptions(st, []Extra{
+		{LedgerItems: []entry.ResidentLedgerItem{extractedLG}},
+		{Portrait: &entry.PortraitExportView{GeneratedAt: asOf, Claims: []entry.PortraitExportClaim{userEditedPT}}},
+	}, 30720, CompileOptions{
+		AsOfDay:         asOf,
+		StandingProfile: StandingProfileApplicability,
+		UnifiedLine:     true,
+	})
+
+	byID := make(map[string]Candidate, len(chosen))
+	for _, c := range chosen {
+		byID[c.ID] = c
+	}
+	ptCand, hasPT := byID["pt-bakery-user-locked-01"]
+	if !hasPT {
+		t.Fatalf("user-edited portrait guardrail missing from standing; chosen=%v", byID)
+	}
+	if !strings.Contains(ptCand.Text, userLockedText) {
+		t.Fatalf("standing text = %q, want user-locked wording %q", ptCand.Text, userLockedText)
+	}
+	if _, hasLG := byID["lg-bakery-extracted-01"]; hasLG {
+		t.Fatal("extracted lg-bakery-extracted-01 duplicated user-edited portrait guardrail in standing")
+	}
+	if _, hasL0 := byID["i-bakery-backed-01"]; hasL0 {
+		t.Fatal("backing L0 i-bakery-backed-01 duplicated user-edited portrait guardrail in standing")
+	}
+	if !slices.Contains(ptCand.CoveredIDs, "lg-bakery-extracted-01") || !slices.Contains(ptCand.Subjects, "thermostat") {
+		t.Fatalf("user-edited carrier did not absorb extracted ledger metadata: covered=%v subjects=%v", ptCand.CoveredIDs, ptCand.Subjects)
+	}
+	traceByID := make(map[string]entry.ExitTraceItem, len(traces))
+	for _, tr := range traces {
+		traceByID[tr.ID] = tr
+	}
+	if tr := traceByID["lg-bakery-extracted-01"]; tr.Disposition != entry.ExitDispCoveredByStanding || tr.CoveredBy != "pt-bakery-user-locked-01" {
+		t.Fatalf("lg-bakery-extracted-01 trace = %+v, want covered_by_standing -> pt-bakery-user-locked-01", tr)
+	}
+}
+
+// TestStandingConsolidationSharedSingleEvidenceKeepsUnrelatedGuardrail verifies
+// that sharing a single backing EvidenceID never causes an active lg-* guardrail
+// to absorb an unrelated self_statement (or low-overlap extracted) portrait guardrail.
+func TestStandingConsolidationSharedSingleEvidenceKeepsUnrelatedGuardrail(t *testing.T) {
+	const asOf = "2026-12-15"
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	lgDelivery := entry.ResidentLedgerItem{
+		ID:              "lg-garden-delivery-01",
+		Kind:            entry.LedgerKindGuardrail,
+		Scope:           "global",
+		Polarity:        "check",
+		Text:            "Never treat a single late parcel delivery complaint as a decision to switch garden suppliers",
+		Status:          entry.LedgerStatusActive,
+		Origin:          "extracted",
+		GuardrailExempt: true,
+		EvidenceCount:   3,
+		CoveredIDs:      []string{"i-shared-chat", "i-delivery-only"},
+		LastEvidenceAt:  asOf,
+	}
+	ptPotterySelf := entry.PortraitExportClaim{
+		ID:              "pt-garden-pottery-self",
+		Dimension:       entry.PortraitDimGuardrails,
+		Text:            "Weekend ceramic wheel throwing is strictly a personal hobby and never implies a career change",
+		Status:          entry.PortraitStatusConfirmed,
+		SourceKind:      "self_statement",
+		GuardrailExempt: true,
+		EvidenceIDs:     []string{"i-shared-chat", "i-pottery-only"},
+		UpdatedAt:       asOf,
+	}
+	ptExtractedLowOverlap := entry.PortraitExportClaim{
+		ID:              "pt-garden-seed-extracted",
+		Dimension:       entry.PortraitDimGuardrails,
+		Text:            "Do not assume heirloom seed catalog browsing means opening a commercial nursery",
+		Status:          entry.PortraitStatusConfirmed,
+		SourceKind:      "multi_scene",
+		GuardrailExempt: true,
+		EvidenceIDs:     []string{"i-shared-chat", "i-seed-only"},
+		UpdatedAt:       asOf,
+	}
+
+	chosen, _ := CompileResidentWithOptions(st, []Extra{
+		{LedgerItems: []entry.ResidentLedgerItem{lgDelivery}},
+		{Portrait: &entry.PortraitExportView{GeneratedAt: asOf, Claims: []entry.PortraitExportClaim{ptPotterySelf, ptExtractedLowOverlap}}},
+	}, 30720, CompileOptions{
+		AsOfDay:         asOf,
+		StandingProfile: StandingProfileApplicability,
+		UnifiedLine:     true,
+	})
+
+	byID := make(map[string]bool, len(chosen))
+	for _, c := range chosen {
+		byID[c.ID] = true
+	}
+	for _, wantID := range []string{"lg-garden-delivery-01", "pt-garden-pottery-self", "pt-garden-seed-extracted"} {
+		if !byID[wantID] {
+			t.Fatalf("unrelated guardrail %s was falsely absorbed on single shared EvidenceID; chosen=%v", wantID, byID)
+		}
+	}
+}
+
+// TestStandingLowSimilarityGuardrailTwinsViaL0FingerprintAndStaleLedgerRef
+// verifies that low-lexical-overlap guardrail twins (Jaccard < 0.30, Overlap < 0.42)
+// collapse deterministically via L0 text fingerprint or stale LedgerRef equivalence
+// classes without relaxing semantic thresholds, while unrelated low-overlap
+// guardrails with distinct origins both survive.
+func TestStandingLowSimilarityGuardrailTwinsViaL0FingerprintAndStaleLedgerRef(t *testing.T) {
+	const asOf = "2026-12-15"
+	textA := "Never infer lasting culinary dislikes from a brief afternoon tea remark"
+	textB := "Do not treat a passing tasting grumble as permanent menu avoidance"
+	if jac := norm.Jaccard(textA, textB); jac >= 0.30 {
+		t.Fatalf("fixture sanity failed: Jaccard = %.3f, want < 0.30", jac)
+	}
+	if ov := norm.Overlap(textA, textB); ov >= 0.42 {
+		t.Fatalf("fixture sanity failed: Overlap = %.3f, want < 0.42", ov)
+	}
+
+	// Sub-case 1: shared backing L0 text fingerprint (one claim matches L0 text Jaccard=1.0).
+	stFP := &store.State{
+		Entries: map[string]*entry.Entry{
+			"i-t1-fp-a": {ID: "i-t1-fp-a", Facet: entry.Persona, Type: entry.LedgerKindGuardrail, Text: textA, Status: entry.Stable, GuardrailExempt: true, Last: asOf},
+			"i-t1-fp-b": {ID: "i-t1-fp-b", Facet: entry.Persona, Type: entry.LedgerKindGuardrail, Text: textA, Status: entry.Stable, GuardrailExempt: true, Last: asOf},
+		},
+	}
+	chosenFP, _ := CompileResidentWithOptions(stFP, []Extra{{
+		Portrait: &entry.PortraitExportView{
+			GeneratedAt: asOf,
+			Claims: []entry.PortraitExportClaim{
+				{ID: "pt-t1-fp-a", Dimension: entry.PortraitDimGuardrails, Text: textA, Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", GuardrailExempt: true, EvidenceIDs: []string{"i-t1-fp-a"}, UpdatedAt: asOf},
+				{ID: "pt-t1-fp-b", Dimension: entry.PortraitDimGuardrails, Text: textB, Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", GuardrailExempt: true, EvidenceIDs: []string{"i-t1-fp-b"}, UpdatedAt: asOf},
+			},
+		},
+	}}, 30720, CompileOptions{AsOfDay: asOf, StandingProfile: StandingProfileApplicability, UnifiedLine: true})
+	if len(chosenFP) != 1 {
+		t.Fatalf("T1 L0-fingerprint twins emitted %d items, want 1 (%+v)", len(chosenFP), chosenFP)
+	}
+
+	// Sub-case 2: shared stale LedgerRef (retired lg-* absent from active ledger).
+	stStale := &store.State{
+		Entries: map[string]*entry.Entry{
+			"i-t1-ref-a": {ID: "i-t1-ref-a", Facet: entry.Persona, Type: entry.LedgerKindGuardrail, Text: textA, LedgerRef: "lg-retired-t1-99", Status: entry.Stable, GuardrailExempt: true, Last: asOf},
+			"i-t1-ref-b": {ID: "i-t1-ref-b", Facet: entry.Persona, Type: entry.LedgerKindGuardrail, Text: textB, LedgerRef: "lg-retired-t1-99", Status: entry.Stable, GuardrailExempt: true, Last: asOf},
+		},
+	}
+	chosenRef, _ := CompileResidentWithOptions(stStale, []Extra{{
+		Portrait: &entry.PortraitExportView{
+			GeneratedAt: asOf,
+			Claims: []entry.PortraitExportClaim{
+				{ID: "pt-t1-ref-a", Dimension: entry.PortraitDimGuardrails, Text: textA, Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", GuardrailExempt: true, EvidenceIDs: []string{"i-t1-ref-a"}, UpdatedAt: asOf},
+				{ID: "pt-t1-ref-b", Dimension: entry.PortraitDimGuardrails, Text: textB, Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", GuardrailExempt: true, EvidenceIDs: []string{"i-t1-ref-b"}, UpdatedAt: asOf},
+			},
+		},
+	}}, 30720, CompileOptions{AsOfDay: asOf, StandingProfile: StandingProfileApplicability, UnifiedLine: true})
+	if len(chosenRef) != 1 {
+		t.Fatalf("T1 stale-LedgerRef twins emitted %d items, want 1 (%+v)", len(chosenRef), chosenRef)
+	}
+
+	// Negative control: distinct origins and low lexical overlap -> BOTH survive.
+	stIndep := &store.State{
+		Entries: map[string]*entry.Entry{
+			"i-t1-ind-a": {ID: "i-t1-ind-a", Facet: entry.Persona, Type: entry.LedgerKindGuardrail, Text: textA, Status: entry.Stable, GuardrailExempt: true, Last: asOf},
+			"i-t1-ind-b": {ID: "i-t1-ind-b", Facet: entry.Persona, Type: entry.LedgerKindGuardrail, Text: textB, Status: entry.Stable, GuardrailExempt: true, Last: asOf},
+		},
+	}
+	chosenIndep, _ := CompileResidentWithOptions(stIndep, []Extra{{
+		Portrait: &entry.PortraitExportView{
+			GeneratedAt: asOf,
+			Claims: []entry.PortraitExportClaim{
+				{ID: "pt-t1-ind-a", Dimension: entry.PortraitDimGuardrails, Text: textA, Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", GuardrailExempt: true, EvidenceIDs: []string{"i-t1-ind-a"}, UpdatedAt: asOf},
+				{ID: "pt-t1-ind-b", Dimension: entry.PortraitDimGuardrails, Text: textB, Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", GuardrailExempt: true, EvidenceIDs: []string{"i-t1-ind-b"}, UpdatedAt: asOf},
+			},
+		},
+	}}, 30720, CompileOptions{AsOfDay: asOf, StandingProfile: StandingProfileApplicability, UnifiedLine: true})
+	if len(chosenIndep) != 2 {
+		t.Fatalf("independent low-overlap guardrails emitted %d items, want 2", len(chosenIndep))
+	}
+}
+
+// TestPortraitCardsChineseUnifiedTailStabilityAndWireSizeBudget verifies:
+//   - Chinese unified-line applicability tail is preserved intact while only
+//     the body shrinks to keep card bytes <= 450 B and valid UTF-8.
+//   - Chinese UTF-8 sentence-boundary & fallback clipping for portrait:overview and cards.
+//   - Unified content-derived stable card IDs ("portrait:dim:<dim>:<8hex>") never flip
+//     format between 1-card and N-card dimensions and never renumber when sibling cards change.
+//   - End-to-end wire portrait card bytes + simulated Hub Where ProvenanceTail <= 768 B.
+func TestPortraitCardsChineseUnifiedTailStabilityAndWireSizeBudget(t *testing.T) {
+	t.Setenv(ledger.RecallTier1Env, "1")
+	ClearPagePoolCache()
+	t.Cleanup(ClearPagePoolCache)
+	const asOf = "2026-12-15"
+
+	// 1. Chinese body (~380 B) + applicability tail -> body clips, tail stays 100% intact.
+	zhBody := strings.Repeat("在烘焙工作坊试做新配方时会先记录面团含水率与发酵温度，并对照历史烘焙日志复核成品口感。", 3)
+	zhTail := "（仅限：烘焙工作坊；不适用：工作项目）"
+	cardsD := buildPortraitGeneralCards("我的画像·思维与决策风格", []portraitCardClaim{{
+		claimID: "pt-zh-tail-01",
+		text:    zhBody,
+		tail:    zhTail,
+		last:    asOf,
+	}}, asOf, PortraitCardMaxBytes)
+	if len(cardsD) != 1 {
+		t.Fatalf("Chinese tail card count = %d, want 1", len(cardsD))
+	}
+	if len(cardsD[0].text) > PortraitCardMaxBytes || !utf8.ValidString(cardsD[0].text) {
+		t.Fatalf("Chinese tail card invalid: bytes=%d valid=%v text=%q", len(cardsD[0].text), utf8.ValidString(cardsD[0].text), cardsD[0].text)
+	}
+	if !strings.Contains(cardsD[0].text, zhTail) {
+		t.Fatalf("clipped card lost applicability tail %q: %q", zhTail, cardsD[0].text)
+	}
+	// Also test single-string clipPortraitCardPart fallback (without explicit tail parameter).
+	directClipped := clipPortraitCardPart(zhBody+zhTail, 360)
+	if len(directClipped) > 360 || !utf8.ValidString(directClipped) || !strings.Contains(directClipped, zhTail) {
+		t.Fatalf("clipPortraitCardPart lost Chinese tail: bytes=%d valid=%v text=%q", len(directClipped), utf8.ValidString(directClipped), directClipped)
+	}
+	// End-to-end unified-line portrait recall path (portraitPoolItemsWithAudit with stand=nil,
+	// unifiedLine=true, Lang="zh") MUST preserve the rendered 「适用：…」 tail under <= 450 B.
+	stUnified := &store.State{Entries: map[string]*entry.Entry{}}
+	eUnified := synthAppRuleEntry(t, "e-zh-unified-01", zhBody, "", "", asOf,
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "bakery-workshop"}}, Ss: entry.ClaimStated, D: true},
+		entry.ClaimCoord{S: entry.SrcAssistant, Sp: "bakery-workshop", Ws: "bakery-workshop", Cls: string(entry.SessionDirectHuman), Ro: "user"},
+	)
+	stUnified.Entries[eUnified.ID] = eUnified
+	srcUnified := synthAppClaimsSource(stUnified, []string{"bakery-workshop"}, nil, nil)
+	pvUnified := entry.PortraitExportView{
+		GeneratedAt: asOf,
+		Claims: []entry.PortraitExportClaim{{
+			ID:          "pt-zh-unified-01",
+			Dimension:   entry.PortraitDimThinkingDecision,
+			Text:        zhBody,
+			Status:      entry.PortraitStatusConfirmed,
+			SourceKind:  "self_statement",
+			EvidenceIDs: []string{eUnified.ID},
+			UpdatedAt:   asOf,
+		}},
+	}
+	uItems := portraitPoolItemsWithAudit(
+		stUnified,
+		[]*entry.PortraitExportView{&pvUnified},
+		nil,
+		map[string]bool{},
+		true,
+		exitline.Options{Lang: "zh", Now: asOf},
+		asOf,
+		nil,
+		srcUnified,
+		false,
+		nil,
+	)
+	var uCard Entry
+	foundUCard := false
+	for _, it := range uItems {
+		if it.x != nil && strings.HasPrefix(it.x.ID, "portrait:dim:thinking_decision:") {
+			uCard = *it.x
+			foundUCard = true
+			break
+		}
+	}
+	if !foundUCard {
+		t.Fatal("missing unified-line Chinese portrait:dim:thinking_decision card")
+	}
+	if len(uCard.Text) > PortraitCardMaxBytes || !utf8.ValidString(uCard.Text) {
+		t.Fatalf("unified-line Chinese card invalid: bytes=%d valid=%v text=%q", len(uCard.Text), utf8.ValidString(uCard.Text), uCard.Text)
+	}
+	if !strings.Contains(uCard.Text, "适用：") || !strings.Contains(uCard.Text, "bakery-workshop") {
+		t.Fatalf("unified-line Chinese card dropped applicability tail: %q", uCard.Text)
+	}
+
+	// 2. Chinese UTF-8 sentence-boundary truncation on portrait:overview.
+	zhBio := strings.Repeat("平时喜欢在周末整理种子图书馆目录、记录草本育苗笔记，并用手工陶罐保存干燥香草样本。", 6)
+	zhOv := trimPortraitOverviewBytes("我的画像总览：", zhBio, PortraitOverviewMaxBytes)
+	if len(zhOv) > PortraitOverviewMaxBytes || !utf8.ValidString(zhOv) || !strings.HasSuffix(zhOv, "。") {
+		t.Fatalf("Chinese overview trim invalid: bytes=%d valid=%v text=%q", len(zhOv), utf8.ValidString(zhOv), zhOv)
+	}
+
+	// 3. Content-derived stable card ID across 1-card -> 2-card -> card-1-deleted transitions.
+	cl1 := entry.PortraitExportClaim{
+		ID:         "pt-stable-val-01",
+		Dimension:  entry.PortraitDimValuesBeliefs,
+		Text:       "Prefers durable repairable workshop hand tools over disposable plastic alternatives in the community greenhouse and maintains a seasonal oiling schedule for every carbon-steel pruning blade, wooden mallet, and cast-iron watering nozzle used on weekend maintenance shifts",
+		Status:     entry.PortraitStatusConfirmed,
+		SourceKind: "self_statement",
+		Subjects:   []string{"workshop-tools"},
+		UpdatedAt:  asOf,
+	}
+	cl2 := entry.PortraitExportClaim{
+		ID:         "pt-stable-val-02",
+		Dimension:  entry.PortraitDimValuesBeliefs,
+		Text:       "Values transparent neighborhood seed-sharing ledgers with clear harvest dates, germination notes, and seasonal planting reminders for every borrowed jar",
+		Status:     entry.PortraitStatusConfirmed,
+		SourceKind: "self_statement",
+		Subjects:   []string{"seed-ledger"},
+		UpdatedAt:  asOf,
+	}
+	cl3 := entry.PortraitExportClaim{
+		ID:         "pt-stable-val-03",
+		Dimension:  entry.PortraitDimValuesBeliefs,
+		Text:       "Commits to documenting traditional sourdough hydration adjustments in shared community notebooks so apprentice bakers can replicate oven results reliably",
+		Status:     entry.PortraitStatusConfirmed,
+		SourceKind: "self_statement",
+		Subjects:   []string{"sourdough-notes"},
+		UpdatedAt:  asOf,
+	}
+	collectDimIDs := func(cls []entry.PortraitExportClaim) []string {
+		ClearPagePoolCache()
+		res, _, err := HubPageWith(&store.State{Entries: map[string]*entry.Entry{}}, nil, []Extra{{
+			Portrait: &entry.PortraitExportView{GeneratedAt: asOf, Claims: cls},
+		}}, Params{Contribution: "memory", Limit: MaxLimit, ResidentBytes: 4096, AsOfDay: asOf})
+		if err != nil {
+			t.Fatalf("HubPageWith: %v", err)
+		}
+		var ids []string
+		for _, e := range res.Entries {
+			if strings.HasPrefix(e.ID, "portrait:dim:values_beliefs:") {
+				ids = append(ids, e.ID)
+			}
+			if e.ID == "portrait:values_beliefs" {
+				t.Fatalf("single-card dimension flipped to legacy portrait:<dim> ID instead of stable portrait:dim:<dim>:<hash8>")
+			}
+		}
+		return ids
+	}
+	ids1 := collectDimIDs([]entry.PortraitExportClaim{cl1})
+	wantID1 := PortraitDimCardID(entry.PortraitDimValuesBeliefs, cl1.ID)
+	if len(ids1) != 1 || ids1[0] != wantID1 {
+		t.Fatalf("single-card IDs = %v, want [%s]", ids1, wantID1)
+	}
+	ids123 := collectDimIDs([]entry.PortraitExportClaim{cl1, cl2, cl3})
+	if len(ids123) < 2 || !slices.Contains(ids123, wantID1) {
+		t.Fatalf("adding sibling claims changed Card 1 ID: got %v, want %s preserved", ids123, wantID1)
+	}
+	// Delete cl1 -> remaining card ID anchored on cl2/cl3 MUST remain unchanged.
+	var secondCardID string
+	for _, id := range ids123 {
+		if id != wantID1 {
+			secondCardID = id
+			break
+		}
+	}
+	ids23 := collectDimIDs([]entry.PortraitExportClaim{cl2, cl3})
+	if !slices.Contains(ids23, secondCardID) {
+		t.Fatalf("deleting Card 1 renumbered Card 2 ID: got %v, want %s preserved", ids23, secondCardID)
+	}
+
+	// 4. End-to-end wire portrait card bytes + simulated Hub Where ProvenanceTail <= 768 B.
+	stWire := &store.State{Entries: map[string]*entry.Entry{}}
+	places := []string{"orchard-north", "orchard-south", "bakery-hearth", "library-loft"}
+	var backingIDs []string
+	for i, pl := range places {
+		eid := fmt.Sprintf("e-wire-place-%02d", i)
+		backingIDs = append(backingIDs, eid)
+		stWire.Entries[eid] = synthAppRuleEntry(t, eid, "Keep ceramic watering vessels clean", "", "", asOf,
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: pl}}, Ss: entry.ClaimStated, D: true},
+			entry.ClaimCoord{S: entry.SrcAssistant, Sp: "botanical", Ws: pl, Cls: string(entry.SessionDirectHuman), Ro: "user"},
+		)
+	}
+	src := synthAppClaimsSource(stWire, places, nil, nil)
+	pvWire := entry.PortraitExportView{
+		GeneratedAt: asOf,
+		Claims: []entry.PortraitExportClaim{{
+			ID:          "pt-wire-budget-01",
+			Dimension:   entry.PortraitDimThinkingDecision,
+			Text:        strings.Repeat("Evaluates seasonal pruning yield trade-offs with structured comparison sheets before adjusting trellis spacing. ", 4),
+			Status:      entry.PortraitStatusConfirmed,
+			SourceKind:  "self_statement",
+			EvidenceIDs: backingIDs,
+			UpdatedAt:   asOf,
+		}},
+	}
+	resWire, _, err := HubPageWith(stWire, nil, []Extra{{Portrait: &pvWire}}, Params{
+		Contribution:      "memory",
+		Limit:             MaxLimit,
+		ResidentBytes:     4096,
+		AsOfDay:           asOf,
+		StandingProfile:   StandingProfileApplicability,
+		UnifiedLine:       true,
+		ClaimsSource:      src,
+		WireApplicability: true,
+		WireHubReincluded: true,
+		WireSource:        src,
+		WireBase:          WireReadingBase{KnownProjects: places, MainSpaceNames: []string{"main"}},
+	})
+	if err != nil {
+		t.Fatalf("HubPageWith(wire): %v", err)
+	}
+	foundWireCard := false
+	for _, ent := range resWire.Entries {
+		if !strings.HasPrefix(ent.ID, "portrait:dim:thinking_decision:") {
+			continue
+		}
+		foundWireCard = true
+		if len(ent.Text) > PortraitCardWireMaxBytes {
+			t.Errorf("wire portrait card text = %d B, want <= %d B", len(ent.Text), PortraitCardWireMaxBytes)
+		}
+		// Simulate Hub memoryapp.ProvenanceTail appended to Entry.Text before 768 B LayerSummary check.
+		var placeNames []string
+		if ent.Where != nil {
+			for _, wp := range ent.Where.Places {
+				placeNames = append(placeNames, wp.ID)
+			}
+		}
+		provTail := ""
+		if len(placeNames) > 0 {
+			provTail = "（适用：" + strings.Join(placeNames, " / ") + "）"
+		}
+		if totalBytes := len(ent.Text) + len(provTail); totalBytes > 768 {
+			t.Errorf("end-to-end portrait card + Hub ProvenanceTail = %d B (text=%d, tail=%d), want <= 768 B", totalBytes, len(ent.Text), len(provTail))
+		}
+	}
+	if !foundWireCard {
+		t.Fatal("missing wire portrait:dim:thinking_decision card in HubPageWith output")
+	}
+}
+
+// TestWorkPersonaTypesAndProfileFacetTracks verifies:
+//   - Persona types 角色 / 职位 / responsibility / 背景 / background classify as track:work
+//     (NOT track:life and NOT 个人/关于我).
+//   - profile:interaction / profile:judgement / profile:workflow / profile:world / profile:tools
+//     do NOT carry track:portrait; workflow/world/tools carry track:work while profile:overview
+//     and profile:persona carry track:portrait.
+func TestWorkPersonaTypesAndProfileFacetTracks(t *testing.T) {
+	t.Setenv(ledger.RecallTier1Env, "1")
+	ClearPagePoolCache()
+	t.Cleanup(ClearPagePoolCache)
+
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	for _, typ := range []string{"角色", "职位", "responsibility", "背景", "background"} {
+		e := &entry.Entry{
+			ID:     "u-work-" + typ,
+			Facet:  entry.Persona,
+			Type:   typ,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Text:   "Coordinates release scheduling for the community kiln workshop",
+			Last:   "2026-12-15",
+		}
+		subjs := Subjects(st, e)
+		if !slices.Contains(subjs, TrackWork) {
+			t.Errorf("Persona(type=%q) subjects %v missing %s", typ, subjs, TrackWork)
+		}
+		if slices.Contains(subjs, TrackLife) || slices.Contains(subjs, "个人") || slices.Contains(subjs, "关于我") {
+			t.Errorf("Persona(type=%q) work fact misclassified into life/personal subjects: %v", typ, subjs)
+		}
+	}
+
+	profSum := &profile.Summary{
+		SourceCount: 4,
+		DataThrough: "2026-12-15",
+		Overview:    "Synthetic community workshop profile summary.",
+		Sections: []profile.Section{
+			{Facet: entry.Persona, Summary: "Tends heirloom herbs on weekends.", Points: []profile.Point{{ID: "u-1", Text: "Tends heirloom herbs."}}},
+			{Facet: entry.Interaction, Summary: "Prefers concise bullet replies.", Points: []profile.Point{{ID: "i-1", Text: "Prefers concise replies."}}},
+			{Facet: entry.Judgement, Summary: "Verifies kiln temperatures first.", Points: []profile.Point{{ID: "j-1", Text: "Verifies kiln temps."}}},
+			{Facet: entry.Workflow, Summary: "Logs firing curves after each run.", Points: []profile.Point{{ID: "w-1", Text: "Logs firing curves."}}},
+			{Facet: entry.World, Summary: "Tracks orchard-app irrigation tables.", Points: []profile.Point{{ID: "d-1", Text: "Tracks orchard-app."}}},
+			{Facet: entry.Tools, Summary: "Uses kiln-monitor CLI flags.", Points: []profile.Point{{ID: "t-1", Text: "Uses kiln-monitor."}}},
+		},
+	}
+	res, _, err := HubPageWith(st, profSum, nil, Params{Contribution: "memory", Limit: MaxLimit, AsOfDay: "2026-12-15"})
+	if err != nil {
+		t.Fatalf("HubPageWith: %v", err)
+	}
+	byID := map[string]Entry{}
+	for _, e := range res.Entries {
+		byID[e.ID] = e
+	}
+	for _, id := range []string{"profile:overview", "profile:persona"} {
+		if e, ok := byID[id]; !ok || !slices.Contains(e.Subjects, TrackPortrait) {
+			t.Errorf("%s missing %s: %+v", id, TrackPortrait, e)
+		}
+	}
+	for _, id := range []string{"profile:workflow", "profile:world", "profile:tools"} {
+		e, ok := byID[id]
+		if !ok {
+			t.Fatalf("missing %s", id)
+		}
+		if slices.Contains(e.Subjects, TrackPortrait) {
+			t.Errorf("%s must NOT carry %s: %v", id, TrackPortrait, e.Subjects)
+		}
+		if !slices.Contains(e.Subjects, TrackWork) {
+			t.Errorf("%s missing %s: %v", id, TrackWork, e.Subjects)
+		}
+	}
+	for _, id := range []string{"profile:interaction", "profile:judgement"} {
+		e, ok := byID[id]
+		if !ok {
+			t.Fatalf("missing %s", id)
+		}
+		if slices.Contains(e.Subjects, TrackPortrait) {
+			t.Errorf("%s must NOT carry %s: %v", id, TrackPortrait, e.Subjects)
+		}
 	}
 }
