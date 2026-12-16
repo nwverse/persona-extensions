@@ -213,3 +213,59 @@ func TestHubHighDiscriminabilitySubjectRejectsPunctuationOnlyNonASCII(t *testing
 		}
 	}
 }
+
+func TestHubMirrorRecallWithLedgerVsSelectInTurnBoundary(t *testing.T) {
+	on := true
+	weakText := "Routine garden soil check note " + strings.Repeat("g", 180)
+	pool := []memsrc.Entry{
+		{
+			ID:     "weak-garden-boundary",
+			Text:   weakText,
+			Facet:  "world",
+			Status: "active",
+			Rank:   500,
+		},
+	}
+
+	// Without BeginTurn, RecallWithLedger uses getOrCreateSlot so legacy fixtures still deduplicate
+	// and track Tier 1 bytes within the session.
+	ledLegacy := newHubTurnRecallLedger(hubTurnLedgerMaxSessions)
+	const sessLegacy = "sess-garden-no-beginturn-legacy"
+	first := ledLegacy.RecallWithLedger(hubRecallRequest{
+		Session:    sessLegacy,
+		Tag:        "garden",
+		Pool:       pool,
+		MaxBytes:   hubRecallMaxBytes,
+		SNREnabled: &on,
+	})
+	if len(first.Hits) != 1 || first.Tier1Bytes == 0 {
+		t.Fatalf("RecallWithLedger first call = hits:%d tier1:%d, want 1 hit and >0 Tier 1 bytes", len(first.Hits), first.Tier1Bytes)
+	}
+	second := ledLegacy.RecallWithLedger(hubRecallRequest{
+		Session:    sessLegacy,
+		Tag:        "garden",
+		Pool:       pool,
+		MaxBytes:   hubRecallMaxBytes,
+		SNREnabled: &on,
+	})
+	if len(second.Hits) != 0 || second.SkippedByLedger != 1 {
+		t.Fatalf("RecallWithLedger second call = hits:%d skipped:%d, want deduplicated (0 hits, skipped=1)", len(second.Hits), second.SkippedByLedger)
+	}
+	if ledLegacy.SessionTier1Bytes(sessLegacy) != first.Tier1Bytes {
+		t.Fatalf("SessionTier1Bytes = %d, want %d", ledLegacy.SessionTier1Bytes(sessLegacy), first.Tier1Bytes)
+	}
+
+	// By contrast, hubSelectRecallSNRInTurn mirrors Hub's strict post-restart no-active-turn fallback:
+	// without BeginTurn it neither deduplicates across calls nor accumulates Tier 1 bytes.
+	ledStrict := newHubTurnRecallLedger(hubTurnLedgerMaxSessions)
+	const sessStrict = "sess-garden-no-beginturn-strict"
+	cands := []hubRecallCandidate{hubCandidateFromEntry(pool[0], 0)}
+	out1 := hubSelectRecallSNRInTurn(cands, "garden", "", "", ledStrict, sessStrict, hubRecallMaxBytes, normalizeHubMemoryLine)
+	out2 := hubSelectRecallSNRInTurn(cands, "garden", "", "", ledStrict, sessStrict, hubRecallMaxBytes, normalizeHubMemoryLine)
+	if len(out1) != 1 || len(out2) != 1 {
+		t.Fatalf("hubSelectRecallSNRInTurn without BeginTurn = (%d, %d) hits, want (1, 1) without dedup", len(out1), len(out2))
+	}
+	if got := ledStrict.SessionTier1Bytes(sessStrict); got != 0 {
+		t.Fatalf("hubSelectRecallSNRInTurn without BeginTurn accumulated Tier1Bytes = %d, want 0", got)
+	}
+}

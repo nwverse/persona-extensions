@@ -787,6 +787,12 @@ type hubRecallCallResult struct {
 // RecallWithLedger executes one decisions_query call with atomic per-session deduplication
 // and unified entryProjectMatch + leader fallback, preserving exact Hub sort keys (NO R_ctx!)
 // and exact 3,072 B per-call budget (NO budget staircase!).
+//
+// Turn lifecycle boundary: RecallWithLedger uses getOrCreateSlot so legacy v0.8 parity
+// fixtures that skip BeginTurn still deduplicate within a session. Callers simulating live
+// turn lifecycles must call BeginTurn before RecallWithLedger (as hubReplayTurnArmV8WithSNR
+// does via hubAssembleTurnContext). To test strict Hub post-restart no-active-turn fallback
+// (no deduplication and tier1Used == 0 when BeginTurn has not run), call hubSelectRecallSNRInTurn.
 func (l *hubTurnRecallLedger) RecallWithLedger(req hubRecallRequest) hubRecallCallResult {
 	maxBytes := req.MaxBytes
 	if maxBytes <= 0 {

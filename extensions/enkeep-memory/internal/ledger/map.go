@@ -252,7 +252,10 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		if e == nil {
 			return
 		}
-		ar := AccountFromEntryWithPolicy(s, st, e, "", asOf, pol)
+		// Offline deterministic fallback leaves ScenarioTags unset so L0-derived tags
+		// do not preempt later model curation; model-assisted paths fall back to L0 tags
+		// only when the model omits them.
+		ar := accountFromEntryWithPolicyOpts(s, st, e, "", asOf, pol, false)
 		if ar.Tombstoned {
 			res.Skipped++
 			return
@@ -267,7 +270,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		}
 		if r := s.Resolve(ar.RuleID); r != nil {
 			situation := clipRunes(strings.TrimSpace(e.Situation), mapSituationMaxRunes)
-			applyRuleMeta(r, situation, entry.DeriveEntryScenarioTags(e))
+			applyRuleMeta(r, situation, nil)
 			enrichSharpenProposals(ar.Proposals, r, situation,
 				clipRunes(strings.TrimSpace(e.Rejected), mapCounterMaxRunes))
 		}
@@ -436,9 +439,10 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				}
 				rel := NormalizeRel(m.Rel)
 				if r := s.Resolve(m.RuleID); r != nil && r.Status != StatusRetired {
-					situation := cleanModelText(m.Situation, e.Situation, lang, &res.ScriptContaminated)
+					metaContam := 0
+					situation := cleanModelText(m.Situation, e.Situation, lang, &metaContam)
 					situation = clipRunes(situation, mapSituationMaxRunes)
-					counterAction := cleanModelText(m.CounterAction, e.Rejected, lang, &res.ScriptContaminated)
+					counterAction := cleanModelText(m.CounterAction, e.Rejected, lang, &metaContam)
 					counterAction = clipRunes(counterAction, mapCounterMaxRunes)
 					tags := m.ScenarioTags
 					if len(entry.NormalizeScenarioTags(tags)) == 0 {
@@ -472,6 +476,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 						}
 					}
 					if tr != nil {
+						res.ScriptContaminated += metaContam
 						applyRuleMeta(tr, situation, tags)
 					}
 					if !opt.ReadOnlyEntries && mcOK {
@@ -533,9 +538,10 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				if m.Scope == "" {
 					scope = entryScopeString(e)
 				}
-				situation := cleanModelText(m.Situation, e.Situation, lang, &res.ScriptContaminated)
+				metaContam := 0
+				situation := cleanModelText(m.Situation, e.Situation, lang, &metaContam)
 				situation = clipRunes(situation, mapSituationMaxRunes)
-				counterAction := cleanModelText(m.CounterAction, e.Rejected, lang, &res.ScriptContaminated)
+				counterAction := cleanModelText(m.CounterAction, e.Rejected, lang, &metaContam)
 				counterAction = clipRunes(counterAction, mapCounterMaxRunes)
 				tags := m.ScenarioTags
 				if len(entry.NormalizeScenarioTags(tags)) == 0 {
@@ -558,6 +564,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				if ar.RuleID != "" {
 					recordLink(e, ar.RuleID)
 					if r := s.Resolve(ar.RuleID); r != nil {
+						res.ScriptContaminated += metaContam
 						HydrateFromEntry(r, st, e)
 						applyRuleMeta(r, situation, tags)
 						enrichSharpenProposals(ar.Proposals, r, situation, counterAction)

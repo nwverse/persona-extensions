@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -175,6 +176,39 @@ func TestMergeRulesPreservesSituationAndScenarioTags(t *testing.T) {
 	if want := []string{entry.ScenarioDocFormat}; !reflect.DeepEqual(lockedKeep.ScenarioTags, want) {
 		t.Fatalf("UserEdited rule with empty tags should inherit canonical tags: got %v, want %v", lockedKeep.ScenarioTags, want)
 	}
+
+	// UserEdited keep rule that already carries a canonical tag must NOT absorb additional tags from drop.
+	lockedTaggedKeep := &LedgerRule{
+		ID:             "lr-library-locked-tagged",
+		Kind:           KindRule,
+		Scope:          "global",
+		Status:         StatusActive,
+		Text:           "Verify library reserve shelf labels before opening.",
+		UserEdited:     true,
+		ScenarioTags:   []string{entry.ScenarioVerifyGate},
+		Origin:         OriginUserAuthored,
+		FirstSeen:      "2026-12-01",
+		LastEvidenceAt: "2026-12-08",
+	}
+	drop3 := &LedgerRule{
+		ID:             "lr-library-drop-tag",
+		Kind:           KindRule,
+		Scope:          "global",
+		Status:         StatusProposed,
+		Text:           "Double-check library shelf tags before opening.",
+		ScenarioTags:   []string{entry.ScenarioConfigOps},
+		Origin:         OriginExtracted,
+		FirstSeen:      "2026-12-02",
+		LastEvidenceAt: "2026-12-09",
+	}
+	s.Rules[lockedTaggedKeep.ID] = lockedTaggedKeep
+	s.Rules[drop3.ID] = drop3
+	if err := s.MergeRules(lockedTaggedKeep.ID, []string{drop3.ID}, "", "", "", nil, "2026-12-10"); err != nil {
+		t.Fatalf("MergeRules locked tagged failed: %v", err)
+	}
+	if want := []string{entry.ScenarioVerifyGate}; !reflect.DeepEqual(lockedTaggedKeep.ScenarioTags, want) {
+		t.Fatalf("UserEdited rule with existing tag must not merge extra tags: got %v, want %v", lockedTaggedKeep.ScenarioTags, want)
+	}
 }
 
 func TestMapModelCuratedMetaTakesPrecedenceOverRawEntryAndFallsBackCleanly(t *testing.T) {
@@ -250,6 +284,205 @@ func TestMapModelCuratedMetaTakesPrecedenceOverRawEntryAndFallsBackCleanly(t *te
 	}
 	if want := []string{entry.ScenarioDocFormat}; !reflect.DeepEqual(rFallback.ScenarioTags, want) {
 		t.Fatalf("fallback ScenarioTags = %v, want %v", rFallback.ScenarioTags, want)
+	}
+}
+
+func TestMapOfflineDeterministicLeavesScenarioTagsUnsetForLaterModelCuration(t *testing.T) {
+	eOffline := makeSyntheticEntry("e-garden-offline", "Flush garden drip filters before spring planting", entry.SelfReport)
+	eOffline.Situation = "when opening garden irrigation lines in spring"
+	eOffline.Flags = []string{entry.FlagScenarioPrefix + entry.ScenarioVerifyGate}
+	eOffline.Impact = entry.Impact{Moment: "report", Action: "flush drip filters"}
+
+	st := &store.State{Entries: map[string]*entry.Entry{eOffline.ID: eOffline}}
+	s := NewState()
+	res, err := Map(context.Background(), st, s, MapOptions{
+		Model:   nil, // offline deterministic path
+		Lang:    "en",
+		AsOfDay: "2026-12-14",
+	})
+	if err != nil {
+		t.Fatalf("offline Map failed: %v", err)
+	}
+	r := s.Resolve(res.LinkedRefs[eOffline.ID])
+	if r == nil {
+		t.Fatalf("offline deterministic rule missing: %+v", res)
+	}
+	if r.Situation != eOffline.Situation {
+		t.Fatalf("offline deterministic Situation = %q, want %q", r.Situation, eOffline.Situation)
+	}
+	if len(r.ScenarioTags) != 0 {
+		t.Fatalf("offline deterministic path preemptively stamped ScenarioTags = %v, want empty", r.ScenarioTags)
+	}
+	// Because offline fallback left ScenarioTags empty, later model curation can set canonical tags cleanly.
+	applyRuleMeta(r, "", []string{entry.ScenarioConfigOps})
+	if want := []string{entry.ScenarioConfigOps}; !reflect.DeepEqual(r.ScenarioTags, want) {
+		t.Fatalf("later model curation ScenarioTags = %v, want %v", r.ScenarioTags, want)
+	}
+}
+
+func TestMapAttachRespectsUserEditedSituationAndTags(t *testing.T) {
+	eAttachTagged := makeSyntheticEntry("e-garden-attach-tagged", "Check garden greenhouse shade cloth clips before noon", entry.SelfReport)
+	eAttachEmpty := makeSyntheticEntry("e-bakery-attach-empty", "Log bakery proofing cabinet humidity every morning", entry.SelfReport)
+
+	st := &store.State{Entries: map[string]*entry.Entry{
+		eAttachTagged.ID: eAttachTagged,
+		eAttachEmpty.ID:  eAttachEmpty,
+	}}
+	s := NewState()
+	rTagged := &LedgerRule{
+		ID:             "lr-garden-locked-tagged",
+		Kind:           KindRule,
+		Scope:          "global",
+		Status:         StatusActive,
+		Text:           "Inspect garden greenhouse shade cloth clips before noon.",
+		UserEdited:     true,
+		Situation:      "",
+		ScenarioTags:   []string{entry.ScenarioVerifyGate},
+		Origin:         OriginUserAuthored,
+		FirstSeen:      "2026-12-01",
+		LastEvidenceAt: "2026-12-05",
+	}
+	rEmpty := &LedgerRule{
+		ID:             "lr-bakery-locked-empty",
+		Kind:           KindRule,
+		Scope:          "global",
+		Status:         StatusActive,
+		Text:           "Log bakery proofing cabinet humidity every morning.",
+		UserEdited:     true,
+		Situation:      "owner locked bakery proofing check",
+		ScenarioTags:   nil,
+		Origin:         OriginUserAuthored,
+		FirstSeen:      "2026-12-01",
+		LastEvidenceAt: "2026-12-05",
+	}
+	s.Rules[rTagged.ID] = rTagged
+	s.Rules[rEmpty.ID] = rEmpty
+
+	m := &rawMapModel{fn: func(_ context.Context, _ int, _ model.Request, _ mapInput) (string, error) {
+		out := mapOutput{
+			Mappings: []mapAssignment{
+				{
+					EntryID:      eAttachTagged.ID,
+					Action:       "attach",
+					RuleID:       rTagged.ID,
+					Rel:          RelReinforce,
+					Situation:    "model proposed garden trigger",
+					ScenarioTags: []string{entry.ScenarioConfigOps},
+				},
+				{
+					EntryID:      eAttachEmpty.ID,
+					Action:       "attach",
+					RuleID:       rEmpty.ID,
+					Rel:          RelReinforce,
+					Situation:    "model attempted bakery trigger overwrite",
+					ScenarioTags: []string{entry.ScenarioDocFormat},
+				},
+			},
+		}
+		b, _ := json.Marshal(out)
+		return string(b), nil
+	}}
+
+	res, err := Map(context.Background(), st, s, MapOptions{
+		Model:   m,
+		Lang:    "en",
+		AsOfDay: "2026-12-14",
+	})
+	if err != nil {
+		t.Fatalf("Map attach failed: %v", err)
+	}
+	if res.Attached != 2 {
+		t.Fatalf("Attached = %d, want 2 (res=%+v)", res.Attached, res)
+	}
+	if rTagged.Situation != "" {
+		t.Fatalf("UserEdited rule with empty Situation was overwritten to %q", rTagged.Situation)
+	}
+	if want := []string{entry.ScenarioVerifyGate}; !reflect.DeepEqual(rTagged.ScenarioTags, want) {
+		t.Fatalf("UserEdited rule with existing tag changed to %v, want %v", rTagged.ScenarioTags, want)
+	}
+	if rEmpty.Situation != "owner locked bakery proofing check" {
+		t.Fatalf("UserEdited rule locked Situation changed to %q", rEmpty.Situation)
+	}
+	if want := []string{entry.ScenarioDocFormat}; !reflect.DeepEqual(rEmpty.ScenarioTags, want) {
+		t.Fatalf("UserEdited rule with empty tags should supplement to %v, got %v", want, rEmpty.ScenarioTags)
+	}
+}
+
+func TestMapTombstonedMappingDoesNotCountMetaScriptContamination(t *testing.T) {
+	eAttach := makeSyntheticEntry("e-library-tomb-attach", "Check library return chute latches before closing", entry.SelfReport)
+	eNew := makeSyntheticEntry("e-library-tomb-new", "Sort library periodical binders on Friday afternoon", entry.SelfReport)
+
+	st := &store.State{Entries: map[string]*entry.Entry{
+		eAttach.ID: eAttach,
+		eNew.ID:    eNew,
+	}}
+	s := NewState()
+	rTomb := &LedgerRule{
+		ID:             "lr-library-tomb",
+		Kind:           KindRule,
+		Scope:          "global",
+		Status:         StatusActive,
+		Text:           "Check library return chute latches before closing.",
+		Origin:         OriginExtracted,
+		FirstSeen:      "2026-12-01",
+		LastEvidenceAt: "2026-12-05",
+	}
+	s.Rules[rTomb.ID] = rTomb
+	s.RejectedLineages = []entry.LineageTombstone{
+		{
+			LedgerRef: rTomb.ID,
+			MarkedBy:  "user",
+			MarkedAt:  "2026-12-10",
+		},
+		{
+			TextFingerprint: norm.Q("Tombstoned library desk checklist."),
+			MarkedBy:        "user",
+			MarkedAt:        "2026-12-10",
+		},
+	}
+
+	m := &rawMapModel{fn: func(_ context.Context, _ int, _ model.Request, _ mapInput) (string, error) {
+		out := mapOutput{
+			Mappings: []mapAssignment{
+				{
+					EntryID:       eAttach.ID,
+					Action:        "attach",
+					RuleID:        rTomb.ID,
+					Rel:           RelReinforce,
+					Situation:     "when проверяем library return chute",
+					CounterAction: "skip проверяем chute latch check",
+				},
+				{
+					EntryID:       eNew.ID,
+					Action:        "new",
+					Kind:          "rule",
+					Polarity:      "check",
+					Text:          "Tombstoned library desk checklist.",
+					CompactText:   "Tombstoned library desk checklist.",
+					Situation:     "when проверяем library desk",
+					CounterAction: "skip проверяем desk checklist",
+				},
+			},
+		}
+		b, _ := json.Marshal(out)
+		return string(b), nil
+	}}
+
+	res, err := Map(context.Background(), st, s, MapOptions{
+		Model:   m,
+		Lang:    "en",
+		AsOfDay: "2026-12-14",
+	})
+	if err != nil {
+		t.Fatalf("Map tombstoned failed: %v", err)
+	}
+	if res.Skipped != 2 || res.Attached != 0 || res.Created != 0 {
+		t.Fatalf("unexpected tombstoned accounting: %+v", res)
+	}
+	// Only the 2 purity-guard batch retries are counted; tombstoned attach/new mappings
+	// must not add meta cleanModelText contamination counts.
+	if res.ScriptContaminated != 2 {
+		t.Fatalf("ScriptContaminated = %d, want 2 (retries only, excluding tombstoned meta)", res.ScriptContaminated)
 	}
 }
 

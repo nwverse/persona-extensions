@@ -1112,6 +1112,10 @@ func AccountFromEntryWith(s *State, st *store.State, e *entry.Entry, rel, asOfDa
 // AccountFromEntryWithPolicy accounts an L0 entry into s under pol and hydrates multi-day/week/scene-type
 // sets into Hydrated* without mutating legacy DistinctDays or double-counting sightings.
 func AccountFromEntryWithPolicy(s *State, st *store.State, e *entry.Entry, rel, asOfDay string, pol Policy) AccountResult {
+	return accountFromEntryWithPolicyOpts(s, st, e, rel, asOfDay, pol, true)
+}
+
+func accountFromEntryWithPolicyOpts(s *State, st *store.State, e *entry.Entry, rel, asOfDay string, pol Policy, deriveScenarioTags bool) AccountResult {
 	if s == nil || e == nil || !e.Live() {
 		return AccountResult{}
 	}
@@ -1169,6 +1173,10 @@ func AccountFromEntryWithPolicy(s *State, st *store.State, e *entry.Entry, rel, 
 		strings.EqualFold(e.Type, "correction")
 	hard := (e.Seed != nil && e.Seed.Hard && origin == OriginSeedConfirmed) || e.Pinned
 
+	var scenarioTags []string
+	if deriveScenarioTags {
+		scenarioTags = entry.DeriveEntryScenarioTags(e)
+	}
 	obs := ObservationEvent{
 		EntryID:            e.ID,
 		LedgerRef:          e.LedgerRef,
@@ -1178,7 +1186,7 @@ func AccountFromEntryWithPolicy(s *State, st *store.State, e *entry.Entry, rel, 
 		Text:               e.Shown(),
 		Exception:          e.Exception,
 		Situation:          strings.TrimSpace(e.Situation),
-		ScenarioTags:       entry.DeriveEntryScenarioTags(e),
+		ScenarioTags:       scenarioTags,
 		Day:                day,
 		Scene:              scene,
 		Quote:              quote,
@@ -1426,8 +1434,10 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 		if !keep.UserEdited && strings.TrimSpace(keep.Situation) == "" && strings.TrimSpace(d.Situation) != "" {
 			keep.Situation = clipRunes(strings.TrimSpace(d.Situation), mapSituationMaxRunes)
 		}
-		if mergedTags := mergeRuleScenarioTags(keep.ScenarioTags, d.ScenarioTags); len(mergedTags) > 0 {
-			keep.ScenarioTags = mergedTags
+		if !keep.UserEdited || len(entry.NormalizeScenarioTags(keep.ScenarioTags)) == 0 {
+			if mergedTags := mergeRuleScenarioTags(keep.ScenarioTags, d.ScenarioTags); len(mergedTags) > 0 {
+				keep.ScenarioTags = mergedTags
+			}
 		}
 		if len(keep.Poles) == 0 && len(d.Poles) > 0 {
 			keep.Poles = cleanPoles(d.Poles)

@@ -290,3 +290,27 @@ func TestOverviewSubjectsUseBaseSubjectsAndUnanimousProjectScope(t *testing.T) {
 		}
 	})
 }
+
+func TestOverviewProjectScopeKeyCaseAndBoundaries(t *testing.T) {
+	cases := []struct {
+		in     string
+		wantK  string
+		wantOK bool
+	}{
+		{in: "scope:project:rose-garden", wantK: "scope:project:rose-garden", wantOK: true},
+		{in: "SCOPE:PROJECT:Rose-Garden", wantK: "scope:project:rose-garden", wantOK: true},
+		{in: "  Scope:Project:  Oak-Library  ", wantK: "scope:project:oak-library", wantOK: true},
+		{in: "scope:project:", wantK: "", wantOK: true},
+		{in: "SCOPE:PROJECT:   ", wantK: "", wantOK: true},
+		{in: "rose-garden", wantK: "", wantOK: false},
+		{in: "project:rose-garden", wantK: "", wantOK: false},
+		{in: "", wantK: "", wantOK: false},
+	}
+	for _, tc := range cases {
+		gotK, gotOK := overviewProjectScopeKey(tc.in)
+		if gotK != tc.wantK || gotOK != tc.wantOK {
+			t.Errorf("overviewProjectScopeKey(%q) = (%q, %v), want (%q, %v)",
+				tc.in, gotK, gotOK, tc.wantK, tc.wantOK)
+		}
+	}
+}
