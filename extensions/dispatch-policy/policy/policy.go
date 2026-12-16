@@ -97,20 +97,22 @@ const (
 	ReasonQualityRetryFirst         = "quality_retry_first"
 	ReasonQualityEscalateSecond     = "quality_escalate_second"
 	ReasonQualityStayAfter          = "quality_stay_after_escalation"
-	ReasonStalledUnconfirmed        = "stalled_unconfirmed_keep"
-	ReasonStalledEscalate           = "stalled_escalate_confirmed"
-	ReasonNoNextRoute               = "no_next_route_keep"
-	ReasonNextRouteNotInChain       = "next_route_not_in_chain_keep"
-	ReasonNextRouteNotAllowed       = "next_route_not_allowed_keep"
-	ReasonExecutionIdentityMissing  = "execution_identity_missing_keep"
-	ReasonProgressKeep              = "progress_continue_keep"
-	ReasonExternalKeep              = "external_wait_owned_by_hub_keep"
-	ReasonDecisionKeep              = "decision_owned_by_hub_keep"
-	ReasonSignalNoneKeep            = "no_signal_keep"
-	ReasonTimeoutFallback           = "policy_timeout_fallback_keep"
-	ReasonCancelledFallback         = "policy_cancelled_fallback_keep"
-	ReasonPanicFallback             = "policy_panic_fallback_keep"
-	ReasonBadRequestFallback        = "bad_request_keep"
+	// Batch 8 observation week: every stall signal, confirmed or not and in
+	// any mode, is observation-only. The plugin may never escalate on stall.
+	ReasonStalledObservationOnly   = "stalled_observation_only_keep"
+	ReasonStalledUnconfirmed       = "stalled_unconfirmed_keep"
+	ReasonNoNextRoute              = "no_next_route_keep"
+	ReasonNextRouteNotInChain      = "next_route_not_in_chain_keep"
+	ReasonNextRouteNotAllowed      = "next_route_not_allowed_keep"
+	ReasonExecutionIdentityMissing = "execution_identity_missing_keep"
+	ReasonProgressKeep             = "progress_continue_keep"
+	ReasonExternalKeep             = "external_wait_owned_by_hub_keep"
+	ReasonDecisionKeep             = "decision_owned_by_hub_keep"
+	ReasonSignalNoneKeep           = "no_signal_keep"
+	ReasonTimeoutFallback          = "policy_timeout_fallback_keep"
+	ReasonCancelledFallback        = "policy_cancelled_fallback_keep"
+	ReasonPanicFallback            = "policy_panic_fallback_keep"
+	ReasonBadRequestFallback       = "bad_request_keep"
 )
 
 // Request is the single dispatch.decide request object (snake_case JSON).
@@ -370,27 +372,13 @@ func decideQuality(req Request) Response {
 	return Keep(req, ReasonQualityStayAfter)
 }
 
+// decideStalled implements contract batch 8 (observation week, overriding the
+// batch-3 stall escalation): a stall is only an observation marker owned by
+// the rework line and the hub. Regardless of stall_confirmed, identity
+// completeness, chain depth or mode, the plugin returns keep with no route and
+// never retries, sleeps, hands off or changes counts.
 func decideStalled(req Request) Response {
-	if !req.StallConfirmed {
-		// An unconfirmed stall never triggers a model change.
-		return Keep(req, ReasonStalledUnconfirmed)
-	}
-	if !hasExecutionIdentity(req) {
-		return Keep(req, ReasonExecutionIdentityMissing)
-	}
-	next, reason := nextRoute(req)
-	if next == "" {
-		return Keep(req, reason)
-	}
-	return Response{
-		SchemaVersion: SchemaVersion,
-		ActionKey:     req.ActionKey,
-		Revision:      req.Revision,
-		PolicyVersion: req.PolicyVersion,
-		Action:        ActionHandoff,
-		Route:         next,
-		Reason:        ReasonStalledEscalate,
-	}
+	return Keep(req, ReasonStalledObservationOnly)
 }
 
 // nextRoute resolves the whitelisted next tier after the current route. The
@@ -476,8 +464,8 @@ var explanations = map[string]string{
 	ReasonQualityRetryFirst:         "first deduplicated quality failure retries on the same route",
 	ReasonQualityEscalateSecond:     "second deduplicated quality failure hands off to the next tier",
 	ReasonQualityStayAfter:          "after the second failure the policy stays and the hub reviews",
+	ReasonStalledObservationOnly:    "stall is observation-only during the observation week; keep without intervention",
 	ReasonStalledUnconfirmed:        "stall is not confirmed; no model change",
-	ReasonStalledEscalate:           "confirmed stall hands off to the next tier",
 	ReasonNoNextRoute:               "no next tier exists in the chain; keep and escalate to the hub",
 	ReasonNextRouteNotInChain:       "current route is outside the task chain; do not guess the next tier",
 	ReasonNextRouteNotAllowed:       "next tier is not allowed by the current preset; keep",

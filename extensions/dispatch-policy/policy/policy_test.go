@@ -249,51 +249,84 @@ func TestQualityFailureCountRules(t *testing.T) {
 	})
 }
 
-// TestStallConfirmation verifies unconfirmed stalls never change the model and
-// a confirmed stall on the whitelisted chain hands off.
-func TestStallConfirmation(t *testing.T) {
-	t.Run("unconfirmed stall keeps", func(t *testing.T) {
-		req := baseReq()
-		req.Phase = PhaseExecution
-		req.Signal = SignalStalled
-		req.TaskType = TypeDiagnose
-		req.CurrentRoute = RouteSeed
-		req.StallConfirmed = false
-		req.TriggerID = "e1"
-		req.FailureID = "f1"
-		got := Decide(req)
-		if got.Action != ActionKeep || got.Reason != ReasonStalledUnconfirmed {
-			t.Fatalf("unconfirmed stall must keep, got %+v", got)
-		}
-	})
-	t.Run("confirmed diagnose stall hands to neon_high", func(t *testing.T) {
-		req := baseReq()
-		req.Phase = PhaseExecution
-		req.Signal = SignalStalled
-		req.TaskType = TypeDiagnose
-		req.CurrentRoute = RouteSeed
-		req.StallConfirmed = true
-		req.TriggerID = "e1"
-		req.FailureID = "f1"
-		got := Decide(req)
-		if got.Action != ActionHandoff || got.Route != RouteNeonHigh || got.Reason != ReasonStalledEscalate {
-			t.Fatalf("confirmed stall must handoff neon_high, got %+v", got)
-		}
-	})
-	t.Run("confirmed stall at top tier has no next", func(t *testing.T) {
-		req := baseReq()
-		req.Phase = PhaseExecution
-		req.Signal = SignalStalled
-		req.TaskType = TypeArchitecture
-		req.CurrentRoute = RouteAstra
-		req.StallConfirmed = true
-		req.TriggerID = "e1"
-		req.FailureID = "f1"
-		got := Decide(req)
-		if got.Action != ActionKeep || got.Reason != ReasonNoNextRoute {
-			t.Fatalf("top tier must keep with no_next_route, got %+v", got)
-		}
-	})
+// TestStallObservationOnly replays contract batch 8 (overriding batch 3): in
+// every mode and regardless of confirmation, identity completeness or chain
+// depth, a stall signal is observation-only. The plugin must always keep with
+// an empty route and never hand off, retry or escalate.
+func TestStallObservationOnly(t *testing.T) {
+	taskTypes := []string{TypeDiagnose, TypeArchitecture, TypeDevelopment, TypeVisual, TypePlan}
+	currentRoutes := []string{RouteSeed, RouteNeonXHigh, RouteNeonHigh, ""}
+	for _, tt := range []struct {
+		name      string
+		confirmed bool
+		identity  bool
+	}{
+		{"unconfirmed without identity", false, false},
+		{"unconfirmed with identity", false, true},
+		{"confirmed without identity", true, false},
+		{"confirmed with complete identity and next tier", true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, taskType := range taskTypes {
+				for _, current := range currentRoutes {
+					req := baseReq()
+					req.Phase = PhaseExecution
+					req.Signal = SignalStalled
+					req.TaskType = taskType
+					req.CurrentRoute = current
+					req.StallConfirmed = tt.confirmed
+					if tt.identity {
+						req.TriggerID = "event-1"
+						req.FailureID = "defect-1"
+					}
+					got := Decide(req)
+					if got.Action != ActionKeep || got.Route != "" {
+						t.Fatalf("stall task=%s current=%s confirmed=%v identity=%v: want keep with empty route, got %+v",
+							taskType, current, tt.confirmed, tt.identity, got)
+					}
+					if got.Reason != ReasonStalledObservationOnly {
+						t.Fatalf("stall task=%s: want %s, got %s", taskType, ReasonStalledObservationOnly, got.Reason)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestStallDoesNotTouchQualityCounter is the invariant that a stall signal must
+// not be converted into or counted as a quality failure: feeding the same
+// snapshot with signal=stalled versus signal=quality keeps the quality rule
+// independent, and a stall response never carries a route even when a quality
+// count is also present on the request.
+func TestStallDoesNotTouchQualityCounter(t *testing.T) {
+	req := baseReq()
+	req.Phase = PhaseExecution
+	req.Signal = SignalStalled
+	req.TaskType = TypeDevelopment
+	req.CurrentRoute = RouteSeed
+	req.StallConfirmed = true
+	req.TriggerID = "e1"
+	req.FailureID = "f1"
+	// A quality count riding along must not turn the stall into an escalation.
+	req.QualityFailures = intPtr(2)
+	got := Decide(req)
+	if got.Action != ActionKeep || got.Route != "" || got.Reason != ReasonStalledObservationOnly {
+		t.Fatalf("stall with quality count must stay observation-only keep, got %+v", got)
+	}
+
+	// The quality path itself is unchanged by the batch-8 stall lockdown.
+	q := baseReq()
+	q.Phase = PhaseExecution
+	q.Signal = SignalQuality
+	q.TaskType = TypeDevelopment
+	q.CurrentRoute = RouteSeed
+	q.TriggerID = "e2"
+	q.FailureID = "f2"
+	q.QualityFailures = intPtr(2)
+	qGot := Decide(q)
+	if qGot.Action != ActionHandoff || qGot.Route != RouteSolMax {
+		t.Fatalf("quality second failure must still handoff, got %+v", qGot)
+	}
 }
 
 // TestOutOfOrderSignals checks phase/signal ordering: quality or stalled

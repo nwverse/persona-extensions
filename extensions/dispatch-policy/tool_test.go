@@ -135,6 +135,72 @@ func TestCallPreservesEchoOnPartialBadJSON(t *testing.T) {
 	}
 }
 
+// TestMCPConfirmedStallAlwaysKeeps is the direct MCP assertion for batch 8:
+// even with complete trigger/failure identity, a whitelisted next tier and
+// stall_confirmed=true, the tool must return a keep JSON text with no route.
+func TestMCPConfirmedStallAlwaysKeeps(t *testing.T) {
+	args := map[string]any{
+		"schema_version":  1,
+		"action_key":      "k-stall",
+		"revision":        "r-stall",
+		"policy_version":  "p",
+		"phase":           "execution",
+		"task_type":       "diagnose",
+		"signal":          "stalled",
+		"allowed_routes":  []string{"seed", "neon_high"},
+		"current_route":   "seed",
+		"locked":          false,
+		"stall_confirmed": true,
+		"trigger_id":      "event-9",
+		"failure_id":      "defect-9",
+	}
+	result := callDecide(t, args)
+	resp := decodeText(t, result)
+	if resp.Action != policy.ActionKeep || resp.Route != "" {
+		t.Fatalf("confirmed actionable stall must be keep with empty route, got %+v", resp)
+	}
+	if resp.Reason != policy.ReasonStalledObservationOnly {
+		t.Fatalf("reason = %s, want %s", resp.Reason, policy.ReasonStalledObservationOnly)
+	}
+}
+
+// TestMCPQualityRulesUnchangedByStallLockdown is the quality invariant through
+// the actual MCP entry: 1 retry, 2 handoff to the next route, missing count
+// keeps; stall lockdown must not alter these.
+func TestMCPQualityRulesUnchangedByStallLockdown(t *testing.T) {
+	allowed := []string{"seed", "sol_max"}
+
+	one := callDecide(t, map[string]any{
+		"schema_version": 1, "action_key": "k1", "phase": "execution",
+		"task_type": "development", "signal": "quality", "allowed_routes": allowed,
+		"current_route": "seed", "quality_failures": 1,
+		"trigger_id": "e1", "failure_id": "f1",
+	})
+	if r := decodeText(t, one); r.Action != policy.ActionRetry || r.Route != "" {
+		t.Fatalf("quality 1 = %+v", r)
+	}
+
+	two := callDecide(t, map[string]any{
+		"schema_version": 1, "action_key": "k2", "phase": "execution",
+		"task_type": "development", "signal": "quality", "allowed_routes": allowed,
+		"current_route": "seed", "quality_failures": 2,
+		"trigger_id": "e2", "failure_id": "f2",
+	})
+	if r := decodeText(t, two); r.Action != policy.ActionHandoff || r.Route != policy.RouteSolMax {
+		t.Fatalf("quality 2 = %+v", r)
+	}
+
+	missing := callDecide(t, map[string]any{
+		"schema_version": 1, "action_key": "k3", "phase": "execution",
+		"task_type": "development", "signal": "quality", "allowed_routes": allowed,
+		"current_route": "seed",
+		"trigger_id":    "e3", "failure_id": "f3",
+	})
+	if r := decodeText(t, missing); r.Action != policy.ActionKeep || r.Reason != policy.ReasonQualityCountMissing {
+		t.Fatalf("quality missing = %+v", r)
+	}
+}
+
 // TestExttestMCPConformance runs the SDK's own protocol conformance against the
 // packaged manifest: every declared read tool must answer mcp_tools.call.
 func TestExttestMCPConformance(t *testing.T) {

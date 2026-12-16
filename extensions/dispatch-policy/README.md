@@ -2,7 +2,7 @@
 
 A stateless, read-only model-dispatch policy extension for Persona. It implements the
 `dispatch.decide` judgement defined by the shared hub/plugin dispatch contract (request
-schema version 1, contract batches 1–7) as a single MCP read tool named
+schema version 1, contract batches 1–9) as a single MCP read tool named
 `dispatchpolicy_decide`. The logical method stays `dispatch.decide`; the MCP contribution
 name is fixed by contract batch 6 and has no alias.
 
@@ -19,7 +19,11 @@ The extension only returns a proposal:
 - execution-phase quality counts follow the authoritative deduped snapshot: missing
   count or zero never escalates, `1` retries, `2` hands off to the next whitelisted
   tier, `3+` stays;
-- a stall escalates only when `stall_confirmed` is explicitly `true`;
+- stall signals are observation-only under contract batch 8 (the observation week
+  overrides the batch-3 stall escalation): regardless of `stall_confirmed`, identity
+  completeness, chain depth or mode, the response is `action: keep` with an empty
+  route. The plugin never retries, sleeps, hands off or changes counts on a stall;
+  stall marking belongs to the rework line and the hub;
 - manual lock / explicit model choice, unsupported schema, invalid enums, missing
   whitelist routes, timeout, cancellation and internal panic all resolve to
   `action: keep`, which is exactly the hub's existing dispatch path.
@@ -40,7 +44,7 @@ echoed verbatim. See `policy.go` for the full field set and stable reason codes.
 
 ```sh
 go -C extensions/dispatch-policy mod tidy
-go -C extensions/dispatch-policy test -run 'TestInitialRoutesTable|TestSameCoreResearchVsComplexPlan|TestExplicitLockPrecedence|TestAllowedRoutesGate|TestQualityFailureCountRules|TestStallConfirmation|TestOutOfOrderSignals|TestMixedTaskRejudgedPerPhase|TestInvalidEnvelopeFallsBack|TestTimeoutAndCancellationFallback|TestToolNameContract|TestCallReturnsSingleJSONText|TestCallMalformedArgsFallsBackToKeep|TestCallWrongContributionIsNoContribution|TestCallPreservesEchoOnPartialBadJSON|TestExttestMCPConformance' -count=1 .
+go -C extensions/dispatch-policy test -run 'TestInitialRoutesTable|TestSameCoreResearchVsComplexPlan|TestExplicitLockPrecedence|TestAllowedRoutesGate|TestQualityFailureCountRules|TestStallObservationOnly|TestStallDoesNotTouchQualityCounter|TestOutOfOrderSignals|TestMixedTaskRejudgedPerPhase|TestInvalidEnvelopeFallsBack|TestTimeoutAndCancellationFallback|TestToolNameContract|TestCallReturnsSingleJSONText|TestCallMalformedArgsFallsBackToKeep|TestCallWrongContributionIsNoContribution|TestCallPreservesEchoOnPartialBadJSON|TestMCPConfirmedStallAlwaysKeeps|TestMCPQualityRulesUnchangedByStallLockdown|TestExttestMCPConformance' -count=1 .
 gofmt -l extensions/dispatch-policy
 ```
 
