@@ -172,6 +172,28 @@ func bundleWrite(svc *vault.Service, r *ext.UIRequest) (bundleReceipt, error) {
 	var result bundleReceipt
 	var err error
 	switch r.Action {
+	case "save_custom_type":
+		var p struct {
+			Version uint64 `json:"version"`
+			vault.CustomType
+		}
+		if !bundleParams(r.Params, &p) {
+			return result, vault.ErrInvalid
+		}
+		if p.ID == "" {
+			p.ID = newID("ct")
+		}
+		result.ID = p.ID
+		result.Version, err = svc.SaveCustomType(vault.ActorOwnerUI, p.Version, p.CustomType)
+		result.Invalidate = []string{"overview", "record"}
+	case "delete_custom_type":
+		var p deleteParams
+		if !bundleParams(r.Params, &p) || p.ID == "" {
+			return result, vault.ErrInvalid
+		}
+		result.ID = p.ID
+		result.Version, err = svc.DeleteCustomType(vault.ActorOwnerUI, p.Version, p.ID)
+		result.Invalidate = []string{"overview"}
 	case "save_copy_preference":
 		var p struct {
 			Version    uint64   `json:"version"`

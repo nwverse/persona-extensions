@@ -101,7 +101,7 @@ func TestBundleMaskedQueries(t *testing.T) {
 	if err := json.Unmarshal([]byte(overview), &o); err != nil {
 		t.Fatal(err)
 	}
-	if o.Status != "ready" || o.KeyMode != "manual_key" || o.Locale != "en" || o.Version != version || len(o.Records) != 8 || o.Counts["document"] != 2 || len(o.Templates) != 10 || len(o.Subjects) != 2 || len(o.ExpiryAlerts) != 1 || o.ExpiryAlerts[0].DaysLeft != 90 || o.MyCard.IdentityID != "rec_id" || len(o.MyCard.Fields) == 0 {
+	if o.Status != "ready" || o.KeyMode != "manual_key" || o.Locale != "en" || o.Version != version || len(o.Records) != 8 || o.Counts["document"] != 2 || len(o.Templates) != 13 || len(o.Subjects) != 2 || len(o.ExpiryAlerts) != 1 || o.ExpiryAlerts[0].DaysLeft != 90 || o.MyCard.IdentityID != "rec_id" || len(o.MyCard.Fields) == 0 {
 		t.Fatal("incomplete overview")
 	}
 	verify := func(data string) {
@@ -400,9 +400,9 @@ func TestManifestWebBundleFilesMatchDisk(t *testing.T) {
 	}
 	wantActions := []string{
 		"copy_bundle", "copy_field", "copy_sensitive",
-		"delete_record", "delete_subject",
+		"delete_custom_type", "delete_record", "delete_subject",
 		"lock", "reveal_ordinary", "reveal_sensitive",
-		"save_copy_preference", "save_mycard", "save_record", "save_subject",
+		"save_copy_preference", "save_custom_type", "save_mycard", "save_record", "save_subject",
 		"security_action", "unlock", "update_sensitivity",
 	}
 	if !slices.Equal(wb.AllowedActions, wantActions) {
@@ -417,7 +417,7 @@ func TestManifestWebBundleFilesMatchDisk(t *testing.T) {
 			t.Fatalf("action_metadata[%q] must require biometric_or_confirm, got %+v", sensitiveAction, meta)
 		}
 	}
-	for _, destructiveAction := range []string{"delete_record", "delete_subject"} {
+	for _, destructiveAction := range []string{"delete_custom_type", "delete_record", "delete_subject"} {
 		meta, ok := wb.ActionMetadata[destructiveAction]
 		if !ok || !meta.Confirm || !meta.Destructive {
 			t.Fatalf("action_metadata[%q] must require confirm+destructive, got %+v", destructiveAction, meta)
@@ -784,5 +784,63 @@ func TestBundleOverviewLocaleAndClearTitles(t *testing.T) {
 	}
 	if byTitle["居民身份证"].Preview != "****4444" || byTitle["护照"].Preview != "****5678" || byTitle["招商银行 · 储蓄卡"].Preview != "****4321" {
 		t.Fatalf("unexpected overview titles/previews: %+v", o.Records)
+	}
+}
+
+func TestBundleCustomTypes(t *testing.T) {
+	app := testBundle(t, nil)
+	const fields = `"fields":[{"key":"name","label":"Device","widget":"text","default_sensitivity":1},{"key":"plan","label":"Plan","widget":"select","options":["A","B"]},{"key":"ends","label":"Ends","widget":"date","expiry_alert":true},{"key":"serial","label":"Serial","widget":"number","default_sensitivity":3}]`
+	rejectAction(t, app, "save_custom_type", `{"version":0,"name":"Device","extra":true,`+fields+`}`, "invalid")
+	res := mustAction(t, app, "save_custom_type", `{"version":0,"name":"Warranty","icon":"cpu",`+fields+`}`)
+	var ct bundleReceipt
+	if err := json.Unmarshal(res.Data, &ct); err != nil || !strings.HasPrefix(ct.ID, "ct_") || ct.Version != 1 || !slices.Contains(ct.Invalidate, "overview") {
+		t.Fatalf("create receipt: %s", res.Data)
+	}
+	update := fmt.Sprintf(`{"version":1,"id":%q,"name":"Coverage","description":"Home devices","icon":"cpu",%s}`, ct.ID, fields)
+	mustAction(t, app, "save_custom_type", update)
+	rejectAction(t, app, "save_custom_type", update, "conflict")
+	create := fmt.Sprintf(`{"version":2,"template_id":%q,"fields":{"name":"Router","plan":"A","serial":"XYZ123456789"}}`, ct.ID)
+	res = mustAction(t, app, "save_record", create)
+	var rec bundleReceipt
+	if err := json.Unmarshal(res.Data, &rec); err != nil {
+		t.Fatal(err)
+	}
+	raw := queryData(t, app, "overview", "{}")
+	var o bundleOverview
+	if err := json.Unmarshal([]byte(raw), &o); err != nil || len(o.CustomTypes) != 1 || o.CustomTypes[0].Name != "Coverage" || len(o.Templates) != 14 || o.Counts[ct.ID] != 1 || strings.Contains(raw, "XYZ123456789") {
+		t.Fatal("invalid overview", err)
+	}
+	found := map[string]map[string]bundleFieldSpec{}
+	for _, tmpl := range o.Templates {
+		if tmpl.Label == "" || tmpl.Label == tmpl.ID {
+			t.Errorf("unlocalized template %s", tmpl.ID)
+		}
+		if tmpl.ID == ct.ID && (!tmpl.Custom || tmpl.Icon != "cpu" || tmpl.Label != "Coverage" || tmpl.Description != "Home devices") {
+			t.Fatalf("metadata: %+v", tmpl)
+		}
+		found[tmpl.ID] = map[string]bundleFieldSpec{}
+		for _, f := range tmpl.Fields {
+			if f.Widget == "" || f.Label == f.Key {
+				t.Fatalf("missing metadata: %s.%s", tmpl.ID, f.Key)
+			}
+			found[tmpl.ID][f.Key] = f
+		}
+	}
+	plan := found[ct.ID]["plan"]
+	if plan.Widget != "select" || plan.DefaultLevel != vault.L2 || !slices.Equal(plan.Options, []string{"A", "B"}) || found[ct.ID]["name"].Label != "Device" || !found[ct.ID]["ends"].ExpiryAlert {
+		t.Fatal("custom widgets")
+	}
+	if !found["vehicle"]["inspection_expiry"].ExpiryAlert || !found["vehicle"]["insurance_expiry"].ExpiryAlert || found["insurance"]["effective_date"].ExpiryAlert || found["insurance"]["claim_phone"].Widget != "phone" || found["membership"]["note"].Widget != "textarea" || found["document"]["expiry_date"].Widget != "date" {
+		t.Fatal("built-in widgets")
+	}
+	detail := queryData(t, app, "record", fmt.Sprintf(`{"id":%q}`, rec.ID))
+	if !strings.Contains(detail, `"label":"Device"`) || strings.Contains(detail, "XYZ123456789") {
+		t.Fatalf("custom labels or masking: %s", detail)
+	}
+	rejectAction(t, app, "delete_custom_type", fmt.Sprintf(`{"id":%q,"version":3}`, ct.ID), "in_use")
+	mustAction(t, app, "delete_record", fmt.Sprintf(`{"id":%q,"version":3}`, rec.ID))
+	mustAction(t, app, "delete_custom_type", fmt.Sprintf(`{"id":%q,"version":4}`, ct.ID))
+	if strings.Contains(queryData(t, app, "overview", "{}"), ct.ID) {
+		t.Fatal("deleted type still visible")
 	}
 }

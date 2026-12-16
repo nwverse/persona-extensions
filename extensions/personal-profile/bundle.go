@@ -28,6 +28,7 @@ type bundleOverview struct {
 	Records         []bundleSummary     `json:"records"`
 	ExpiryAlerts    []vault.ExpiryAlert `json:"expiry_alerts"`
 	Subjects        []vault.Subject     `json:"subjects"`
+	CustomTypes     []vault.CustomType  `json:"custom_types"`
 	Templates       []bundleTemplate    `json:"templates"`
 }
 
@@ -77,12 +78,18 @@ type bundlePreset struct {
 }
 
 type bundleTemplate struct {
-	ID     string            `json:"id"`
-	Label  string            `json:"label"`
-	Fields []bundleFieldSpec `json:"fields"`
+	Custom      bool              `json:"custom,omitempty"`
+	Description string            `json:"description,omitempty"`
+	Icon        string            `json:"icon,omitempty"`
+	ID          string            `json:"id"`
+	Label       string            `json:"label"`
+	Fields      []bundleFieldSpec `json:"fields"`
 }
 
 type bundleFieldSpec struct {
+	Widget       string            `json:"widget"`
+	Options      []string          `json:"options,omitempty"`
+	ExpiryAlert  bool              `json:"expiry_alert"`
 	Key          string            `json:"key"`
 	Label        string            `json:"label"`
 	Type         vault.FieldType   `json:"type"`
@@ -209,13 +216,16 @@ func (app *vaultApp) bundleOverview(open openResult, l uiLang, rawLocale string)
 	}
 	o.Version, o.Subjects, o.ExpiryAlerts = data.Version, data.Subjects, data.Alerts
 	o.CopyPreferences = data.CopyPreferences
-	for _, t := range vault.RecordTemplates() {
-		template := bundleTemplate{ID: t.ID, Label: l.templateName(t.ID)}
-		for _, f := range t.Fields {
-			template.Fields = append(template.Fields, bundleFieldSpec{f.Key, l.fieldLabel(f.Key, f.Label), f.Type, f.DefaultSensitivity})
-		}
-		o.Templates = append(o.Templates, template)
+	o.CustomTypes = data.CustomTypes
+	for _, t := range vault.BuiltinTemplates() {
+		o.Templates = append(o.Templates, projectTemplate(t, builtinName(l, t.ID), false, l))
 		o.Counts[t.ID] = 0
+	}
+	for _, ct := range data.CustomTypes {
+		t := projectTemplate(ct.Template(), ct.Name, true, l)
+		t.Description, t.Icon = ct.Description, ct.Icon
+		o.Templates = append(o.Templates, t)
+		o.Counts[ct.ID] = 0
 	}
 	for _, r := range data.Records {
 		o.Counts[r.TemplateID]++
@@ -229,10 +239,57 @@ func (app *vaultApp) bundleOverview(open openResult, l uiLang, rawLocale string)
 	}
 	for _, key := range []string{"name", "gender", "display_name", "phone", "email"} {
 		if f, ok := cardField(data.OwnerState, card, key); ok {
-			o.MyCard.Fields = append(o.MyCard.Fields, projectField(f, l))
+			o.MyCard.Fields = append(o.MyCard.Fields, projectField(f, l, ""))
 		}
 	}
 	return o, nil
+}
+
+func builtinName(l uiLang, id string) string {
+	switch id {
+	case "vehicle":
+		return l.t("车辆信息", "Vehicle")
+	case "insurance":
+		return l.t("保险保单", "Insurance Policy")
+	case "membership":
+		return l.t("会员与常旅客", "Membership & Loyalty")
+	}
+	return l.templateName(id)
+}
+
+var fieldNamesEN = map[string]string{
+	"plate_number": "License Plate", "model": "Model", "vin": "VIN", "engine_number": "Engine Number",
+	"insurer": "Insurer", "inspection_expiry": "Inspection Expiry", "insurance_expiry": "Insurance Expiry",
+	"policy_type": "Policy Type", "insured_person": "Insured Person", "policy_number": "Policy Number",
+	"claim_phone": "Claims / Customer Service", "effective_date": "Effective Date",
+	"program": "Program", "member_number": "Member Number", "tier": "Tier", "bound_phone": "Linked Phone",
+}
+
+func bundleFieldLabel(l uiLang, templateID, key, label string) string {
+	if strings.HasPrefix(templateID, "ct_") {
+		return label
+	}
+	if en, ok := fieldNamesEN[key]; ok {
+		return l.t(label, en)
+	}
+	if key == "expiry_date" && templateID == "insurance" {
+		return l.t(label, "Expiry / Renewal Date")
+	}
+	if key == "expiry_date" && templateID == "membership" {
+		return l.t(label, "Expiry Date")
+	}
+	return l.fieldLabel(key, label)
+}
+
+func projectTemplate(t vault.Template, name string, custom bool, l uiLang) bundleTemplate {
+	out := bundleTemplate{ID: t.ID, Label: name, Custom: custom}
+	for _, f := range t.Fields {
+		out.Fields = append(out.Fields, bundleFieldSpec{
+			Key: f.Key, Label: bundleFieldLabel(l, t.ID, f.Key, f.Label), Type: f.Type, DefaultLevel: f.DefaultSensitivity,
+			Widget: string(f.Widget), Options: f.Options, ExpiryAlert: f.ExpiryAlert,
+		})
+	}
+	return out
 }
 
 func recordSummary(r vault.RecordInfo) bundleSummary {
@@ -291,10 +348,10 @@ func projectCopyFields(keys []string, available map[string]vault.FieldInfo) ([]s
 	return fields, requiresProtectedCopy(level)
 }
 
-func projectField(f vault.FieldInfo, l uiLang) bundleField {
+func projectField(f vault.FieldInfo, l uiLang, templateID string) bundleField {
 	sensitive := requiresProtectedCopy(f.EffectiveSensitivity)
 	return bundleField{
-		Key: f.Key, Label: l.fieldLabel(f.Key, f.Label), Level: f.EffectiveSensitivity,
+		Key: f.Key, Label: bundleFieldLabel(l, templateID, f.Key, f.Label), Level: f.EffectiveSensitivity,
 		Display:  cmp.Or(f.PublicValue, f.MaskedValue),
 		Copyable: !sensitive, Sensitive: sensitive,
 	}
@@ -305,7 +362,7 @@ func projectRecord(owner vault.OwnerState, r vault.RecordInfo, l uiLang) bundleR
 	out := bundleRecord{bundleSummary: recordSummary(r), Version: owner.Version, Subject: subject, Level: r.Sensitivity}
 	bySemantic := map[string]vault.FieldInfo{}
 	for _, f := range r.Fields {
-		out.Fields = append(out.Fields, projectField(f, l))
+		out.Fields = append(out.Fields, projectField(f, l, r.TemplateID))
 		bySemantic[f.Semantic] = f
 	}
 	for _, recipe := range r.AvailableRecipes {

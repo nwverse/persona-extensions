@@ -149,12 +149,14 @@
             "copy_bundle",
             "copy_field",
             "copy_sensitive",
+            "delete_custom_type",
             "delete_record",
             "delete_subject",
             "lock",
             "reveal_ordinary",
             "reveal_sensitive",
             "save_copy_preference",
+            "save_custom_type",
             "save_mycard",
             "save_record",
             "save_subject",
@@ -165,6 +167,10 @@
           "action_metadata": {
             "copy_sensitive": {
               "verify": "biometric_or_confirm"
+            },
+            "delete_custom_type": {
+              "confirm": true,
+              "destructive": true
             },
             "delete_record": {
               "confirm": true,
