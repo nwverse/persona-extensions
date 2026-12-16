@@ -177,3 +177,78 @@ func TestReplayArchiveMonthEntryIDsAlignWithExecute(t *testing.T) {
 		}
 	}
 }
+
+// TestReplayArchiveMonthDeduplicatesByKeyLastWins verifies that an earlier
+// truncated/malformed answer for a unit key is superseded by a later valid retry
+// for the same key so ReplayArchiveMonth completes cleanly without aborting the
+// month, while a key whose only record is malformed still returns an error.
+func TestReplayArchiveMonthDeduplicatesByKeyLastWins(t *testing.T) {
+	hs, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	arch, err := hs.RawArchive()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	retryKey := ArchiveKeyFor("synth-chat-retry", "2026-06-18", "fp-retry")
+	otherKey := ArchiveKeyFor("synth-chat-clean", "2026-06-19", "fp-clean")
+
+	// First record for retryKey is truncated JSON; second record is the valid retry.
+	if err := arch.Append("2026-06", RawEntry{
+		Key:  retryKey,
+		Chat: "synth-chat-retry",
+		Day:  "2026-06-18",
+		At:   "2026-12-07T08:50:00Z",
+		Text: `{"observations":[{"facet":"world","type":"bio.hometown","text":"truncated`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := arch.Append("2026-06", RawEntry{
+		Key:  otherKey,
+		Chat: "synth-chat-clean",
+		Day:  "2026-06-19",
+		At:   "2026-12-07T08:51:00Z",
+		Text: synthHometownAnswer,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := arch.Append("2026-06", RawEntry{
+		Key:  retryKey,
+		Chat: "synth-chat-retry",
+		Day:  "2026-06-18",
+		At:   "2026-12-07T08:52:00Z",
+		Text: synthHometownAnswer,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := ReplayArchiveMonth(context.Background(), hs, "2026-06", ReplayOptions{AsOf: "2026-12-15"})
+	if err != nil {
+		t.Fatalf("ReplayArchiveMonth must succeed when later retry fixes truncated key: %v", err)
+	}
+	if rep.RawEntries != 3 {
+		t.Fatalf("RawEntries = %d, want 3 raw lines scanned", rep.RawEntries)
+	}
+	if rep.Projections != 2 {
+		t.Fatalf("Projections = %d, want 2 deduplicated units", rep.Projections)
+	}
+	if rep.Entries != 2 {
+		t.Fatalf("Entries = %d, want 2", rep.Entries)
+	}
+
+	// A month containing a key with ONLY a malformed record must still fail.
+	badOnlyKey := ArchiveKeyFor("synth-chat-bad", "2026-05-10", "fp-bad")
+	if err := arch.Append("2026-05", RawEntry{
+		Key:  badOnlyKey,
+		Chat: "synth-chat-bad",
+		Day:  "2026-05-10",
+		Text: `{"observations":[{"facet":"world","text":"broken`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReplayArchiveMonth(context.Background(), hs, "2026-05", ReplayOptions{AsOf: "2026-12-15"}); err == nil {
+		t.Fatal("expected error when a key has no valid archived record")
+	}
+}

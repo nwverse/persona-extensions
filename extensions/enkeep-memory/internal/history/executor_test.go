@@ -110,8 +110,8 @@ const synthEduAnswer = `{
   "observations": [
     {
       "facet": "persona",
-      "type": "education",
-      "text": "The synthetic owner has a degree in Synthetic Studies from a synthetic university, graduated in 1904.",
+      "type": "edu.highest",
+      "text": "My highest education is a degree in Synthetic Studies from a synthetic university, graduated in 1904.",
       "domain": "life",
       "kind": "state",
       "vt": {"f": "1904", "p": "year", "b": "event"},

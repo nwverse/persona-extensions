@@ -316,14 +316,10 @@ func (c *Claims) ForgetEra(era string) (bool, error) {
 			}
 			nu = append(nu, u)
 		}
-		if !touched {
-			kept = append(kept, g)
-			continue
-		}
 		changed = true
 		g.U = nu
 		g = compactGroup(g)
-		if g.K.Ss == ClaimLegacy {
+		if touched && g.K.Ss == ClaimLegacy {
 			g.Dg = true
 		}
 		if len(g.U) == 0 && g.Tr == 0 {

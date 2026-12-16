@@ -975,3 +975,120 @@ func TestSkippedUserOwnedCounted(t *testing.T) {
 		t.Fatalf("pinned entry must remain open/stable: validTo=%q status=%s", got.ValidTo, got.Status)
 	}
 }
+
+// TestSettleV2OnDoesNotPromoteAllHistoryEntries verifies that settle_v2=on
+// never promotes all-history Candidate entries to Stable (including on an empty
+// stable core slot where the pure settler emits an Era=history fill, or when a
+// history entry shares the same value as a live winner), while normal live
+// settlement, promotion, closure, and transition-seed retention stay unchanged.
+func TestSettleV2OnDoesNotPromoteAllHistoryEntries(t *testing.T) {
+	c, _ := newCurator(t, nil, "review")
+	c.Cfg.SettleV2 = SettleV2On
+
+	// 1. Empty stable core slot (bio.hometown) populated solely by an all-history Candidate.
+	histHometown := &entry.Entry{
+		ID:        "h3-synth-hometown",
+		Facet:     entry.Persona,
+		Grain:     entry.Action,
+		Type:      "bio.hometown",
+		Subject:   "self",
+		Predicate: "bio.hometown",
+		Target:    "Synth Archive Town",
+		Text:      "My hometown is Synth Archive Town.",
+		Kind:      entry.KindState,
+		Status:    entry.Candidate,
+		Origin:    entry.Behavior,
+		First:     "2019-05-01",
+		Last:      "2019-05-01",
+		Vt:        &entry.ValidTime{F: "2019-05", P: entry.VTPrecMonth, B: entry.VTBasisEvent},
+		Evidence: []entry.Evidence{
+			wp14Evidence(entry.SrcChat, "chats/synth-hist", "2019-05-01", 1, entry.WhoSelf, "user",
+				func(ev *entry.Evidence) { ev.Era = entry.EraHistory }),
+		},
+	}
+
+	// 2. Live volatile slot (career.level) with an incumbent closed by a live challenger,
+	//    plus an all-history entry asserting the exact same winning value.
+	liveOld := wp14LevelEntry("e-live-old", "synth-level-a", entry.Stable, entry.KindState,
+		wp14Evidence(entry.SrcChat, "chats/synth-live-old", "2026-10-01", 1, entry.WhoSelf, "user", nil))
+	liveOld.Vt = &entry.ValidTime{F: "2026-10-01", P: entry.VTPrecDay, B: entry.VTBasisStated}
+
+	liveNew := wp14LevelEntry("e-live-new", "synth-level-b", entry.Candidate, entry.KindState,
+		wp14Evidence(entry.SrcChat, "chats/synth-live-new", "2026-12-04", 1, entry.WhoSelf, "user",
+			func(ev *entry.Evidence) { ev.Chg = true }))
+	liveNew.Vt = &entry.ValidTime{F: "2026-12-04", P: entry.VTPrecDay, B: entry.VTBasisStated}
+
+	histSameVal := wp14LevelEntry("h3-same-val", "synth-level-b", entry.Candidate, entry.KindState,
+		wp14Evidence(entry.SrcChat, "chats/synth-hist-lvl", "2019-06-01", 1, entry.WhoSelf, "user",
+			func(ev *entry.Evidence) { ev.Era = entry.EraHistory }))
+	histSameVal.Vt = &entry.ValidTime{F: "2019-06-01", P: entry.VTPrecDay, B: entry.VTBasisEvent}
+
+	// 3. Transition seed on a stable core slot (edu.highest) corroborated ONLY by
+	//    an all-history entry must NOT be retired (history is not live corroboration).
+	seedEdu := &entry.Entry{
+		ID:         "seed-edu-1",
+		Facet:      entry.Persona,
+		Grain:      entry.Action,
+		Type:       "edu.highest",
+		Subject:    "self",
+		Predicate:  "edu.highest",
+		Target:     "Synth Masters",
+		Text:       "My highest education is Synth Masters.",
+		Kind:       entry.KindState,
+		Status:     entry.Stable,
+		Origin:     entry.Seed,
+		TrustLevel: entry.SeedTrustUserConfirmed,
+		Seed:       &entry.SeedInfo{Source: "onboarding", Confirmed: "2026-11-01"},
+		Evidence: []entry.Evidence{
+			wp14Evidence("seed", "seed/onboarding/edu", "2026-11-01", 0, entry.WhoSelf, "user", nil),
+		},
+	}
+	histEdu := &entry.Entry{
+		ID:        "h3-synth-edu",
+		Facet:     entry.Persona,
+		Grain:     entry.Action,
+		Type:      "edu.highest",
+		Subject:   "self",
+		Predicate: "edu.highest",
+		Target:    "Synth Masters",
+		Text:      "My highest education is Synth Masters.",
+		Kind:      entry.KindState,
+		Status:    entry.Candidate,
+		Origin:    entry.Behavior,
+		Evidence: []entry.Evidence{
+			wp14Evidence(entry.SrcChat, "chats/synth-hist-edu", "2018-09-01", 1, entry.WhoSelf, "user",
+				func(ev *entry.Evidence) { ev.Era = entry.EraHistory }),
+		},
+	}
+
+	c.St.PutNewEntry(histHometown)
+	c.St.PutNewEntry(liveOld)
+	c.St.PutNewEntry(liveNew)
+	c.St.PutNewEntry(histSameVal)
+	c.St.PutNewEntry(seedEdu)
+	c.St.PutNewEntry(histEdu)
+
+	run := wp14Run()
+	if _, err := c.RunSettleV2("2026-12-05", run); err != nil {
+		t.Fatalf("RunSettleV2: %v", err)
+	}
+
+	if got := c.St.S.Entries[histHometown.ID]; got.Status != entry.Candidate {
+		t.Fatalf("all-history empty stable core slot must remain Candidate, got %s", got.Status)
+	}
+	if got := c.St.S.Entries[histSameVal.ID]; got.Status != entry.Candidate {
+		t.Fatalf("all-history entry matching live winner must remain Candidate, got %s", got.Status)
+	}
+	if got := c.St.S.Entries[histEdu.ID]; got.Status != entry.Candidate {
+		t.Fatalf("all-history entry matching seed must remain Candidate, got %s", got.Status)
+	}
+	if got := c.St.S.Entries[liveNew.ID]; got.Status != entry.Stable {
+		t.Fatalf("live challenger must still promote to Stable, got %s", got.Status)
+	}
+	if got := c.St.S.Entries[liveOld.ID]; got.Status != entry.Retired || got.ValidTo == "" {
+		t.Fatalf("superseded live incumbent must still close, got status=%s validTo=%q", got.Status, got.ValidTo)
+	}
+	if got := c.St.S.Entries[seedEdu.ID]; got.Status != entry.Stable || slices.Contains(got.Flags, flagSettleV2TransitionSeedRetired) {
+		t.Fatalf("transition seed must not retire solely on all-history corroboration, got status=%s flags=%v", got.Status, got.Flags)
+	}
+}

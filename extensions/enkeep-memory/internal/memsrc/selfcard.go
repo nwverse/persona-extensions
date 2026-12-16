@@ -196,14 +196,15 @@ func bestSourceLabel(cvs []settle.CurrentValue) string {
 	return best
 }
 
-// confirmedCurrents returns the adjudicated currents that may reach the self
-// card: Confirmed=true. A C3-only candidate on an empty core slot is kept as a
-// candidate by the settler but must not be projected (enforcing the
-// settle.CurrentValue C3 floor).
+// confirmedCurrents returns the adjudicated live currents that may reach the
+// self card, core signatures, and leak-defense set: Confirmed=true, non-empty
+// value, and non-history era. A C3-only unconfirmed candidate or an
+// era=history backfill fill on an empty stable core slot must not be projected
+// into the standing self card as a current live value.
 func confirmedCurrents(cur []settle.CurrentValue) []settle.CurrentValue {
 	out := make([]settle.CurrentValue, 0, len(cur))
 	for _, cv := range cur {
-		if cv.Confirmed && strings.TrimSpace(cv.Value) != "" {
+		if cv.Confirmed && strings.TrimSpace(cv.Value) != "" && strings.TrimSpace(cv.Era) != entry.EraHistory {
 			out = append(out, cv)
 		}
 	}
@@ -373,12 +374,13 @@ func CoreSlotSignature(inputs []SelfCardSlotInput) string {
 	sort.Strings(keys)
 	for _, key := range keys {
 		in := byKey[key]
+		cvs := confirmedCurrents(in.Decision.Current)
+		if len(cvs) == 0 {
+			continue
+		}
 		h.Write([]byte(key))
 		h.Write([]byte{0})
-		for _, cv := range in.Decision.Current {
-			if !cv.Confirmed {
-				continue
-			}
+		for _, cv := range cvs {
 			h.Write([]byte(strings.TrimSpace(cv.Value)))
 			h.Write([]byte{0x1f})
 		}
@@ -388,11 +390,11 @@ func CoreSlotSignature(inputs []SelfCardSlotInput) string {
 }
 
 // CoreCorrectionSignature is the narrow freeze-break signature: it hashes only
-// adjudicated current core-slot values whose winning channel is C0 confirm or
-// C1 correct. Ordinary C2 typed (and lower) intraday fluctuations do not move
-// it, so they keep the same-day frozen snapshot; a C0 confirmation or a C1
-// correction that changes a core value moves it and breaks the freeze
-// . It covers all 15 core rows, including the non-projected
+// adjudicated live current core-slot values whose winning channel is C0 confirm
+// or C1 correct. Ordinary C2 typed (and lower) intraday fluctuations and
+// era=history fills do not move it, so they keep the same-day frozen snapshot;
+// a C0 confirmation or a C1 correction that changes a core value moves it and
+// breaks the freeze. It covers all 15 core rows, including the non-projected
 // sensitive family slots.
 func CoreCorrectionSignature(inputs []SelfCardSlotInput) string {
 	h := sha256.New()
@@ -406,15 +408,19 @@ func CoreCorrectionSignature(inputs []SelfCardSlotInput) string {
 	sort.Strings(keys)
 	for _, key := range keys {
 		in := byKey[key]
-		h.Write([]byte(key))
-		h.Write([]byte{0})
-		for _, cv := range in.Decision.Current {
-			if !cv.Confirmed {
-				continue
-			}
+		var matched []settle.CurrentValue
+		for _, cv := range confirmedCurrents(in.Decision.Current) {
 			if cv.Channel != entry.ChannelConfirm && cv.Channel != entry.ChannelCorrect {
 				continue
 			}
+			matched = append(matched, cv)
+		}
+		if len(matched) == 0 {
+			continue
+		}
+		h.Write([]byte(key))
+		h.Write([]byte{0})
+		for _, cv := range matched {
 			h.Write([]byte(strings.TrimSpace(cv.Value)))
 			h.Write([]byte{0x1f})
 		}

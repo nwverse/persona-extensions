@@ -92,22 +92,16 @@ func CompileSelfCardSurface(in SurfaceCompileInput) *SelfCardSurface {
 	}
 	card := BuildSelfCard(in.SlotInputs, lang)
 
-	// The leak-defense set is EVERY confirmed current core value (all 15 rows,
-	// including the non-projected sensitive family slots), not just the ones
-	// rendered on the self card.
+	// The leak-defense set is EVERY confirmed live current core value (all 15 rows,
+	// including the non-projected sensitive family slots), using the same
+	// confirmedCurrents filter as BuildSelfCard and CoreSlotSignature.
 	coreValues := make([]CoreSlotValue, 0, len(in.SlotInputs))
 	atlasValues := make([]string, 0, len(in.SlotInputs))
 	seen := map[string]bool{}
 	for _, si := range in.SlotInputs {
 		bare := strings.ToLower(strings.TrimSpace(settle.StripNamespace(si.Spec.Slot)))
-		for _, cv := range si.Decision.Current {
-			if !cv.Confirmed {
-				continue
-			}
+		for _, cv := range confirmedCurrents(si.Decision.Current) {
 			v := strings.TrimSpace(cv.Value)
-			if v == "" {
-				continue
-			}
 			key := bare + "\x00" + strings.ToLower(v)
 			if seen[key] {
 				continue

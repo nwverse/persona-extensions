@@ -95,8 +95,33 @@ func ReplayArchiveMonth(ctx context.Context, hs *Store, month string, opts Repla
 		return nil
 	})
 
+	// Collect monthly raw entries and deduplicate by unit Key (last-wins),
+	// preserving deterministic first-appearance order. When a unit was retried
+	// after an early truncated/malformed answer, keeping the last valid record
+	// for that key prevents an obsolete bad line from aborting the month replay.
+	type keyGroup struct {
+		records []RawEntry
+	}
+	groups := make([]keyGroup, 0)
+	idxByKey := map[string]int{}
 	err = arch.StreamMonth(month, func(e RawEntry) error {
 		rep.RawEntries++
+		if e.Key != "" {
+			if idx, ok := idxByKey[e.Key]; ok {
+				groups[idx].records = append(groups[idx].records, e)
+				return nil
+			}
+			idxByKey[e.Key] = len(groups)
+		}
+		groups = append(groups, keyGroup{records: []RawEntry{e}})
+		return nil
+	})
+	if err != nil {
+		return rep, err
+	}
+
+	popIdx := indexPopulationBySlot(population)
+	projectRaw := func(e RawEntry) (*UnitProjection, error) {
 		item := QueueItem{Chat: e.Chat, Day: e.Day, Fingerprint: "replay-" + e.Key}
 		promptVersion := e.Prompt
 		if rec, ok := doneByArchiveKey[e.Key]; ok && rec.Fingerprint != "" {
@@ -107,11 +132,30 @@ func ReplayArchiveMonth(ctx context.Context, hs *Store, month string, opts Repla
 				promptVersion = rec.Prompt
 			}
 		}
-		p, perr := ProjectUnitWithPrompt(item, e.Text, nowRFC, promptVersion)
-		if perr != nil {
-			return perr
+		return ProjectUnitWithPrompt(item, e.Text, nowRFC, promptVersion)
+	}
+
+	asOf := asOfDay(opts.AsOf)
+	for _, g := range groups {
+		var (
+			p    *UnitProjection
+			perr error
+		)
+		for i := len(g.records) - 1; i >= 0; i-- {
+			cand, err := projectRaw(g.records[i])
+			if err == nil {
+				p = cand
+				perr = nil
+				break
+			}
+			if perr == nil {
+				perr = err
+			}
 		}
-		SettleUnitProjection(p, population, opts.Corrections, asOfDay(opts.AsOf), opts.Aliases)
+		if perr != nil {
+			return rep, perr
+		}
+		settleUnitProjectionWithIndex(p, popIdx, opts.Corrections, asOf, opts.Aliases)
 		rep.Projections++
 		rep.Entries += len(p.Entries)
 		rep.SlotResults += len(p.SlotResults)
@@ -121,10 +165,6 @@ func ReplayArchiveMonth(ctx context.Context, hs *Store, month string, opts Repla
 			rep.Dropped += len(sr.Decision.Dropped)
 		}
 		rep.ProjectionsOut = append(rep.ProjectionsOut, p)
-		return nil
-	})
-	if err != nil {
-		return rep, err
 	}
 	return rep, nil
 }

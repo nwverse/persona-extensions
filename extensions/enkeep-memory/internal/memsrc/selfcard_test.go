@@ -238,3 +238,64 @@ func TestCoreCorrectionSignatureOnlyTracksC0C1(t *testing.T) {
 		t.Fatal("a C0 confirmation must move the C0/C1 freeze signature")
 	}
 }
+
+func TestBuildSelfCardExcludesHistoryEraCurrents(t *testing.T) {
+	histCV := selfCardTestCurrent("bio.hometown", "Synth Archive Town", "", "2019-05", entry.ChannelTyped, true)
+	histCV.Era = entry.EraHistory
+	histIn := selfCardTestSlotInput("bio.hometown", histCV)
+
+	liveCV := selfCardTestCurrent("identity.name", "Theta Fixturely", "stated", "2026-11", entry.ChannelConfirm, true)
+	liveIn := selfCardTestSlotInput("identity.name", liveCV)
+
+	// History-only empty stable slot must not enter the self card or standing surface.
+	cardOnlyHist := BuildSelfCard([]SelfCardSlotInput{histIn}, "en")
+	if len(cardOnlyHist.Lines) != 0 || cardOnlyHist.Bytes != 0 {
+		t.Fatalf("history-era current must not reach self card: %+v", cardOnlyHist)
+	}
+	cardZh := BuildSelfCard([]SelfCardSlotInput{histIn}, "zh-Hans")
+	if len(cardZh.Lines) != 0 {
+		t.Fatalf("history-era current must not reach zh self card: %+v", cardZh)
+	}
+
+	// Normal live values remain unaffected when a history-only slot is present.
+	surfLive := CompileSelfCardSurface(SurfaceCompileInput{
+		AsOfDay:    "2026-12-15",
+		Lang:       "en",
+		SlotInputs: []SelfCardSlotInput{liveIn},
+	})
+	surfWithHist := CompileSelfCardSurface(SurfaceCompileInput{
+		AsOfDay:    "2026-12-15",
+		Lang:       "en",
+		SlotInputs: []SelfCardSlotInput{liveIn, histIn},
+	})
+	if len(surfWithHist.SelfCard.Lines) != 1 || surfWithHist.SelfCard.Lines[0].Slot != "identity.name" {
+		t.Fatalf("expected only live identity.name on self card, got %+v", surfWithHist.SelfCard.Lines)
+	}
+	for _, e := range surfWithHist.Entries {
+		if e.ID == "w2:selfcard:bio.hometown" || strings.Contains(e.Text, "Synth Archive Town") {
+			t.Fatalf("history-era value leaked into standing surface entry: %+v", e)
+		}
+	}
+	for _, cv := range surfWithHist.CoreValues {
+		if cv.Slot == "bio.hometown" {
+			t.Fatalf("history-era value leaked into CoreValues: %+v", surfWithHist.CoreValues)
+		}
+	}
+	if surfWithHist.CoreSig != surfLive.CoreSig {
+		t.Fatalf("history-era fill must not change CoreSlotSignature: %q vs %q", surfWithHist.CoreSig, surfLive.CoreSig)
+	}
+	histConfirm := histCV
+	histConfirm.Channel = entry.ChannelConfirm
+	if CoreCorrectionSignature([]SelfCardSlotInput{liveIn, selfCardTestSlotInput("bio.hometown", histConfirm)}) != CoreCorrectionSignature([]SelfCardSlotInput{liveIn}) {
+		t.Fatal("history-era fill must not change CoreCorrectionSignature")
+	}
+
+	// A live bio.hometown value projects normally.
+	liveHometown := selfCardTestSlotInput("bio.hometown",
+		selfCardTestCurrent("bio.hometown", "Synth Live Town", "stated", "2026-11", entry.ChannelTyped, true),
+	)
+	cardLive := BuildSelfCard([]SelfCardSlotInput{liveHometown}, "en")
+	if len(cardLive.Lines) != 1 || cardLive.Lines[0].Slot != "bio.hometown" || cardLive.Lines[0].Value != "Synth Live Town" {
+		t.Fatalf("live bio.hometown must project normally, got %+v", cardLive.Lines)
+	}
+}
