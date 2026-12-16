@@ -229,8 +229,10 @@ func TestStanceCLISubcommands(t *testing.T) {
 	}
 
 	// 2) Runs backfill with injected model and writes stances-state.json.
+	// Use a high memory-yield threshold because the full -race test binary's shadow RSS exceeds 240 MiB;
+	// memory-pressure yielding itself is verified deterministically in internal/stance tests.
 	buf.Reset()
-	err = runStanceBackfillCommand([]string{"-state", dir, "-units", unitsFile, "-days", "30"}, fakeCLIStanceModel{}, &buf)
+	err = runStanceBackfillCommand([]string{"-state", dir, "-units", unitsFile, "-days", "30", "-memory-yield-mib", "16384"}, fakeCLIStanceModel{}, &buf)
 	if err != nil {
 		t.Fatalf("stance-backfill failed: %v", err)
 	}
