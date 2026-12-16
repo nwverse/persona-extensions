@@ -8,15 +8,16 @@ import (
 )
 
 type ExpiryAlert struct {
-	RecordID   string `json:"record_id"`
-	SubjectID  string `json:"subject_id"`
-	TemplateID string `json:"template_id"`
-	Title      string `json:"title"`
-	FieldKey   string `json:"field_key"`
-	DocType    string `json:"doc_type,omitempty"`
-	ExpiryDate string `json:"expiry_date"`
-	DaysLeft   int    `json:"days_left"`
-	Status     string `json:"status"`
+	RecordID   string      `json:"record_id"`
+	SubjectID  string      `json:"subject_id"`
+	TemplateID string      `json:"template_id"`
+	Title      string      `json:"title"`
+	FieldKey   string      `json:"field_key"`
+	DocType    string      `json:"doc_type,omitempty"`
+	ExpiryDate string      `json:"expiry_date"`
+	DaysLeft   int         `json:"days_left"`
+	Status     string      `json:"status"`
+	Level      Sensitivity `json:"-"`
 }
 
 func (service *Service) ExpiryAlerts(now time.Time, withinDays int) ([]ExpiryAlert, error) {
@@ -38,7 +39,8 @@ func (state *snapshot) expiryAlerts(now time.Time, withinDays int) []ExpiryAlert
 		template, _ := lookupTemplate(record.TemplateID, state.CustomTypes)
 		for _, spec := range template.Fields {
 			value := record.Fields[spec.Key]
-			if !spec.ExpiryAlert || value == "" || record.effective(spec) == L3 {
+			level := record.effective(spec)
+			if !spec.ExpiryAlert || value == "" || level == L3 {
 				continue
 			}
 			// All populated date fields were validated when loading the snapshot.
@@ -49,7 +51,7 @@ func (state *snapshot) expiryAlerts(now time.Time, withinDays int) []ExpiryAlert
 			}
 			alert := ExpiryAlert{
 				RecordID: record.ID, SubjectID: record.SubjectID, TemplateID: record.TemplateID,
-				FieldKey: spec.Key, Title: spec.Label, ExpiryDate: value, DaysLeft: days, Status: "upcoming",
+				Level: level, FieldKey: spec.Key, Title: spec.Label, ExpiryDate: value, DaysLeft: days, Status: "upcoming",
 			}
 			if record.TemplateID == "document" {
 				alert.Title, alert.DocType = "证件到期", safeDocType(record, template)
@@ -71,6 +73,9 @@ func (state *snapshot) expiryAlerts(now time.Time, withinDays int) []ExpiryAlert
 func safeDocType(record Record, template Template) string {
 	docType := record.Fields["doc_type"]
 	for _, spec := range template.Fields {
+		if spec.Key == "doc_type" && record.effective(spec) != L1 {
+			return ""
+		}
 		if spec.Key != "doc_number" && record.effective(spec) != L3 {
 			continue
 		}

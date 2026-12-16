@@ -61,7 +61,7 @@ Each field has a stable key, a label and one widget from `text`, `textarea`, `nu
 
 Ask “Which documents, vehicle inspections, policies or memberships are overdue or due in the next 45 days?” The assistant calls `personalprofile_lookup` with `{"expiring_within_days":45}` and no other arguments. Choose an integer from 1 to 365. The check runs on demand. It includes custom date fields with reminders enabled.
 
-The list includes past dates (`expired`), today through day 30 (`expiring_soon`) and later dates inside the requested window (`upcoming`), including its last day. It uses local calendar days. Each alert identifies the record, template and `field_key`, with the expiry date, days left, status and document type when safe. A vehicle can have separate `inspection_expiry` and `insurance_expiry` alerts. **Alerts exclude document numbers, L3 dates and L3 document types.** An empty list means no alerts can be shown.
+The list includes past dates (`expired`), today through day 30 (`expiring_soon`) and later dates inside the requested window (`upcoming`), including its last day. It uses local calendar days. Each alert identifies the record, template, `field_key` and status. Chat shows the date and days left for L1 dates and the existing document expiry reminders. Other L2 reminders show only the status until you approve a one-time request for the date. A vehicle can have separate `inspection_expiry` and `insurance_expiry` alerts. **Alerts exclude document numbers, L3 dates and L3 document types.** An empty list means no alerts can be shown.
 
 ## Look up a summary or request the full text once
 

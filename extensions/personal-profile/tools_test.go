@@ -857,3 +857,34 @@ func TestEverydayLookup(t *testing.T) {
 		}
 	}
 }
+
+func TestExpiryLookupSummarizesPrivateDates(t *testing.T) {
+	dir := t.TempDir()
+	owner, v := seedLookup(t, dir, testVaultKey)
+	ct := vault.CustomType{ID: "ct_warranty", Name: "Warranty", Fields: []vault.CustomFieldSpec{
+		{Key: "renew", Label: "Renewal", Widget: vault.WidgetDate, ExpiryAlert: true},
+		{Key: "ends", Label: "Private end", Widget: vault.WidgetDate, ExpiryAlert: true, DefaultSensitivity: vault.L3},
+	}}
+	v, err := owner.SaveCustomType(vault.ActorOwnerUI, v, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	date := time.Now().AddDate(0, 0, 6).Format(time.DateOnly)
+	for _, r := range []vault.Record{
+		{ID: "router", TemplateID: ct.ID, Fields: map[string]string{"renew": date, "ends": date}},
+		{ID: "club", TemplateID: "membership", Fields: map[string]string{"expiry_date": date}},
+	} {
+		r.SubjectID = "self"
+		v, err = owner.Save(vault.ActorOwnerUI, v, vault.Change{Record: &r})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := owner.SetSensitivity(vault.ActorOwnerUI, v, vault.SensitivityChange{RecordID: "club", FieldKey: "expiry_date", Level: vault.L2}); err != nil {
+		t.Fatal(err)
+	}
+	raw := lookupCall(t, lookupHost(t, dir, testVaultKey), `{"expiring_within_days":30}`, "")
+	if strings.Count(raw, "expiring_soon") != 2 || strings.Contains(raw, date) || strings.Contains(raw, "days_left") || strings.Contains(raw, "Private end") {
+		t.Fatal("expected status only for L2 and no L3 alert", raw)
+	}
+}

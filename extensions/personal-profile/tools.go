@@ -89,7 +89,20 @@ func (app *vaultApp) lookup(open openResult, args toolArgs) (any, error) {
 		if err != nil {
 			return nil, lookupError(err)
 		}
-		return lookupJSON(alerts)
+		results := make([]any, 0, len(alerts))
+		for _, alert := range alerts {
+			// Legacy document expiry is public reminder metadata. For other
+			// private dates even days_left would disclose the exact value.
+			if alert.Level == vault.L2 && alert.TemplateID != "document" {
+				results = append(results, map[string]string{
+					"record_id": alert.RecordID, "template_id": alert.TemplateID,
+					"field_key": alert.FieldKey, "title": alert.Title, "status": alert.Status,
+				})
+			} else {
+				results = append(results, alert)
+			}
+		}
+		return lookupJSON(results)
 	}
 	if query := args.text("query"); len(args) == 1 && query != "" {
 		return searchVault(open.service, query)
