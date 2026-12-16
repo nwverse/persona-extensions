@@ -1,5 +1,17 @@
 # enkeep-memory changelog
 
+## 0.7.53 (2026-12-16)
+
+- **Raise the overview principle-v2 shadow timeout and add an environment override.**
+  - Increase the default weekly and monthly overview principle-v2 shadow pass timeout (`DefaultPrincipleV2ShadowTimeout`) from 3m to 12m, with an optional positive Go duration override via `ENKEEP_OVERVIEW_PRINCIPLE_V2_TIMEOUT` (falling back to the default when empty or invalid).
+- **Align the offline recall mirror, write-time scenario tagging, and overview project scope inheritance.**
+  - Align the offline recall mirror with hub project resolution and letter-bearing subject filtering (along with per-call and per-turn diagnostics), propagate canonical `scenario:*` tags and `Situation` fields across curation and ledger mapping while preserving `UserEdited` fields and merge-replay convergence, and emit `scope:project:*` on overview patterns only when every resolved evidence member unanimously carries that single project scope.
+- **Deduplicate standing memory across sources, balance core portrait dimensions, and add lightweight portrait cards with dual-track recall tags.**
+  - Consolidate standing memory onto a single canonical carrier with cross-source lineage deduplication (protecting confirmed hard, pinned, and user-sovereign entries with entity-swap guards and preferring user-edited portrait wording over non-confirmed extracted ledger rules), allocate the five general non-sensitive core portrait dimensions evenly while keeping sensitive dimensions out of standing memory, emit lightweight content-addressed recall portrait dimension cards (`portrait:dim:<dim>:<8hex>`, bounded text budget of up to 450 B, or 420 B with wire backing, and `portrait:overview` up to 650 B), attach closed dual-track recall tags (`track:portrait`, `track:life`, `track:work`) and `space:<slug>` tags, promote stable Persona recall entries to a minimum rank of 620, and update `SKILL.md` retrieval guidance.
+- **Harden indirect standing identity matching and backfill user-sovereign overflow candidates.**
+  - Guard indirect expanded coverage ID matches in `strictIdentityCoverID` so candidates in different standing buckets or with distinct non-empty `LedgerRef` values do not fold strictly (falling back to text, entity, and polarity deduplication), and backfill deferred user-sovereign candidates into leftover standing budget while obeying band caps, coverage and deduplication invariants, and trace uniqueness.
+- Prompt versions, ruleset versions, persisted `State.Version` and ledger schema versions, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
 ## 0.7.52 (2026-12-15)
 
 - **Narrowly admit concrete external work decisions and commitments from all-day recordings.**
