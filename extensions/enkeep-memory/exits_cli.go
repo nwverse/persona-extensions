@@ -228,11 +228,27 @@ func exitGateCmd(args []string) error {
 	claimsReadFlag := fs.String("claims-read", "", "claims reading mode: off, shadow, or on (default: on; overrides ENKEEP_CLAIMS_READ)")
 	lang := fs.String("lang", "en", "language for the self-card surface wording: en or zh-Hans")
 	today := fs.String("today", "", "as-of day YYYY-MM-DD (default: latest active day)")
+	verifyNoLossFrom := fs.String("verify-noloss-from", "", "optional baseline standing JSON path to verify <=4 KB nucleus4k zero-loss coverage")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if strings.TrimSpace(*statePath) == "" {
 		return fmt.Errorf("-state is required")
+	}
+	if strings.TrimSpace(*verifyNoLossFrom) != "" {
+		noLossRep, err := verifyZeroLossFromBaseline(*verifyNoLossFrom, *statePath, *claimsReadFlag, *lang, *today)
+		if err != nil {
+			return err
+		}
+		b, err := json.MarshalIndent(noLossRep, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(b))
+		if !noLossRep.Pass {
+			return ErrExitGateFailed
+		}
+		return nil
 	}
 	rep, err := runExitGateWithClaims(*statePath, *claimsReadFlag, *lang, *today)
 	if err != nil {
@@ -248,6 +264,170 @@ func exitGateCmd(args []string) error {
 		return ErrExitGateFailed
 	}
 	return nil
+}
+
+// verifyZeroLossFromBaseline loads a baseline standing snapshot JSON (supporting
+// []memsrc.Entry, memsrc.Result, {entries: [...]}, {standing_ids: [...]}, or
+// {candidates: [{id}]}) and verifies all four zero-loss invariants against the
+// full paginated nucleus4k memory.entries pool compiled from statePath.
+func verifyZeroLossFromBaseline(baselinePath, statePath, claimsReadFlag, lang, today string) (*memsrc.NoLossReport, error) {
+	raw, err := os.ReadFile(baselinePath)
+	if err != nil {
+		return nil, fmt.Errorf("read baseline %s: %w", baselinePath, err)
+	}
+	baselineIDs, err := parseBaselineStandingIDs(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parse baseline %s: %w", baselinePath, err)
+	}
+	claimsRead, _, err := resolveOfflineClaimsReadFlag(claimsReadFlag, curate.ClaimsReadOn)
+	if err != nil {
+		return nil, err
+	}
+	stPath := statePath
+	dir := statePath
+	if info, err := os.Stat(statePath); err == nil && !info.IsDir() {
+		dir = filepath.Dir(statePath)
+	} else {
+		stPath = filepath.Join(statePath, "state.json")
+	}
+	st, err := readState(stPath)
+	if err != nil {
+		return nil, fmt.Errorf("read state: %w", err)
+	}
+	if strings.TrimSpace(today) == "" {
+		if len(st.ActiveDays) > 0 {
+			today = st.ActiveDays[len(st.ActiveDays)-1]
+		} else {
+			today = time.Now().Format("2006-01-02")
+		}
+	}
+	if strings.TrimSpace(lang) == "" {
+		lang = "en"
+	}
+	src, err := loadOfflineExitSources(dir)
+	if err != nil {
+		return nil, err
+	}
+	claimsIn := buildSharedClaimsInput(st, dir, claimsRead, nil, nil, false)
+	attachCarrierAliasesToClaimsInput(&claimsIn, st, src, false, true)
+	defer attachScopedClaimsCaches(st, &claimsIn)()
+	extras := offlineExitExtras(st, src, offlinePersonPortraitsWithClaims(st, nil, today, lang, claimsIn, nil), today, ledger.DefaultPolicy())
+	activeSources := buildActiveSourcesForState(dir, st, nil)
+
+	var all []memsrc.Entry
+	after := ""
+	for page := 0; page < 500; page++ {
+		res, _, err := memsrc.HubPageWith(st, nil, extras, memsrc.Params{
+			Contribution:      memorySourceID,
+			Limit:             memsrc.MaxLimit,
+			After:             after,
+			AsOfDay:           today,
+			StandingProfile:   memsrc.StandingProfileNucleus4K,
+			ResidentBytes:     memsrc.Nucleus4KContentBudgetBytes,
+			UnifiedLine:       true,
+			ClaimsSource:      claimsIn.Source,
+			ActiveSources:     activeSources,
+			WireApplicability: true,
+			WireSource:        claimsIn.Source,
+			WireBase: memsrc.WireReadingBase{
+				KnownProjects:    claimsIn.Base.KnownProjects,
+				KnownProjectSet:  claimsIn.Base.KnownProjectSet,
+				MainSpaceNames:   claimsIn.Base.MainSpaceNames,
+				MainSpaceNameSet: claimsIn.Base.MainSpaceNameSet,
+				TodoClosed:       claimsIn.Base.TodoClosed,
+			},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("compile nucleus4k page %d: %w", page, err)
+		}
+		all = append(all, res.Entries...)
+		if !res.HasMore || res.After == "" {
+			break
+		}
+		after = res.After
+	}
+	rep := memsrc.VerifyZeroLossPool(baselineIDs, all, activeSources)
+	return &rep, nil
+}
+
+func parseBaselineStandingIDs(raw []byte) ([]string, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return nil, fmt.Errorf("empty baseline JSON")
+	}
+	var strArr []string
+	if json.Unmarshal(raw, &strArr) == nil && len(strArr) > 0 {
+		out := make([]string, 0, len(strArr))
+		for _, id := range strArr {
+			if id = strings.TrimSpace(id); id != "" {
+				out = append(out, id)
+			}
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("baseline contains 0 standing IDs")
+		}
+		return out, nil
+	}
+	var arr []memsrc.Entry
+	if json.Unmarshal(raw, &arr) == nil && len(arr) > 0 {
+		out := make([]string, 0, len(arr))
+		for _, e := range arr {
+			if id := strings.TrimSpace(e.ID); id != "" && e.Standing {
+				out = append(out, id)
+			}
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("baseline array contains 0 standing entries")
+		}
+		return out, nil
+	}
+	var obj struct {
+		StandingIDs []string       `json:"standing_ids"`
+		Entries     []memsrc.Entry `json:"entries"`
+		Candidates  []struct {
+			ID string `json:"id"`
+		} `json:"candidates"`
+	}
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, err
+	}
+	if len(obj.StandingIDs) > 0 {
+		out := make([]string, 0, len(obj.StandingIDs))
+		for _, id := range obj.StandingIDs {
+			if id = strings.TrimSpace(id); id != "" {
+				out = append(out, id)
+			}
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("baseline standing_ids contains 0 non-empty IDs")
+		}
+		return out, nil
+	}
+	if len(obj.Entries) > 0 {
+		out := make([]string, 0, len(obj.Entries))
+		for _, e := range obj.Entries {
+			if id := strings.TrimSpace(e.ID); id != "" && e.Standing {
+				out = append(out, id)
+			}
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("baseline entries contains 0 standing entries")
+		}
+		return out, nil
+	}
+	if len(obj.Candidates) > 0 {
+		out := make([]string, 0, len(obj.Candidates))
+		for _, c := range obj.Candidates {
+			if id := strings.TrimSpace(c.ID); id != "" {
+				out = append(out, id)
+			}
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("baseline candidates contains 0 non-empty IDs")
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("baseline contains 0 standing IDs (unrecognized or empty snapshot)")
 }
 
 // exitGateCandidatesWithClaims compiles the core15 candidates the gate checks

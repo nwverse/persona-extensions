@@ -529,6 +529,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		WireApplicabilityActive:     opts.WireApplicabilityActive,
 		NonMainEntityRecallVerified: opts.NonMainEntityRecallVerified,
 		YieldStats:                  opts.YieldStats,
+		ActiveSources:               opts.ActiveSources,
 		classifyCache:               &classifyCache,
 		wireBackingFn:               opts.wireBackingFn,
 		wirePreExcludeAudit:         opts.wirePreExcludeAudit,
@@ -537,12 +538,18 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		effOpts.AllocMode = views.allocMode
 	}
 	effOpts.AllocMode = NormalizeStandingAllocMode(effOpts.AllocMode)
-	isAppProfile := effectiveStandingProfile(effOpts) == StandingProfileApplicability
-	if isAppProfile {
+	effProfile := effectiveStandingProfile(effOpts)
+	isAppProfile := effProfile == StandingProfileApplicability || effProfile == StandingProfileNucleus4K
+	if effProfile == StandingProfileApplicability {
 		effOpts.StandingProfile = StandingProfileApplicability
 		effOpts.AllocMode = StandingProfileApplicability
 		effOpts.UnifiedLine = true
 		room = ClampResidentBytesForProfile(room, StandingProfileApplicability)
+	} else if effProfile == StandingProfileNucleus4K {
+		effOpts.StandingProfile = StandingProfileNucleus4K
+		effOpts.AllocMode = StandingProfileNucleus4K
+		effOpts.UnifiedLine = true
+		room = ClampResidentBytesForProfile(room, StandingProfileNucleus4K)
 	}
 	asOfDay, now := resolveAsOf(effOpts.AsOfDay)
 	effOpts.AsOfDay = asOfDay
@@ -2092,6 +2099,28 @@ func portraitGuardrailOriginKeys(st *store.State, c Candidate) (staleRefs []orig
 //   - Pass 2: Surviving standalone portrait claims absorb their backing
 //     non-pinned L0 entries.
 //
+// attachShortFallback records sec on dst.FallbackShort when sec is a strictly
+// shorter valid user-sovereign/confirmed carrier from the same canonical lineage.
+// When dst exceeds tight standing budgets, the allocator can fall back to
+// dst.FallbackShort while leaving the full long carrier in dynamic recall.
+func attachShortFallback(dst *Candidate, sec Candidate) {
+	if dst == nil || strings.TrimSpace(sec.Text) == "" {
+		return
+	}
+	if !(sec.UserOwned || sec.SeedConfirmed || sec.UserEdited || sec.IsConfirmedHard() || sec.ConfirmedBy == "user" || sec.ConfirmedBy == "seed") {
+		return
+	}
+	if len(sec.Text) >= len(dst.Text) {
+		return
+	}
+	if dst.FallbackShort != nil && len(dst.FallbackShort.Text) <= len(sec.Text) {
+		return
+	}
+	cp := sec
+	cp.FallbackShort = nil
+	dst.FallbackShort = &cp
+}
+
 // Deferred traces are resolved transitively through reverse-absorptions and
 // emitted as covered_by_standing only when the final winning carrier enters the
 // standing set.
@@ -2177,6 +2206,10 @@ func consolidateCanonicalLineageCarriers(
 			dst.CoveredIDs = mergeUniqueStrings(dst.CoveredIDs, extraIDs)
 			dst.EvidenceIDs = mergeUniqueStrings(dst.EvidenceIDs, extraIDs)
 			dst.Subjects = mergeUniqueStrings(dst.Subjects, sec.Subjects)
+			attachShortFallback(dst, sec)
+			if sec.FallbackShort != nil {
+				attachShortFallback(dst, *sec.FallbackShort)
+			}
 		}
 		applyTo(&cands[canonIdx])
 		for k := range cands {

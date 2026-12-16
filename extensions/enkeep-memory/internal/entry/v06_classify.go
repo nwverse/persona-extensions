@@ -116,8 +116,8 @@ var (
 	// Prohibition / verification / ask-first guard within a clause.
 	prohibitActionGuardRe = regexp.MustCompile(`(?i)` +
 		`\b(?:never|do\s+not|don't|must\s+not|cannot|forbid|prohibit|avoid|refuse\s+to|ask\s+(?:before|first|for\s+confirmation)|confirm\s+before|require\s+(?:explicit\s+)?confirmation)\b|` +
-		`未经.{0,8}(?:确认|允许|授权|批准).{0,6}(?:不要|禁止|不得|切勿|不可)|` +
-		`(?:不要|禁止|不得|严禁|切勿|不能|不可).{0,10}(?:直接|自动|擅自|强推|外发|发送|删除|删改|合并|合入|部署|轮换|修改凭据)|` +
+		`未经.{0,8}(?:确认|允许|授权|批准).{0,6}(?:不要|禁止|不得|切勿|不可|不允许|不许|不准)|` +
+		`(?:不要|禁止|不得|严禁|切勿|不能|不可|不允许|不许|不准|别|勿).{0,10}(?:直接|自动|擅自|强推|外发|发送|删除|删改|合并|合入|部署|轮换|修改凭据)|` +
 		`先(?:确认|询问|备份|核实|核查)再`)
 
 	// Permission/destructive/external-action topic guard: if a rule touches these topics without an explicit
@@ -129,7 +129,7 @@ var (
 	// Clear restrict_or_verify behavioral rule cues.
 	restrictVerifyRe = regexp.MustCompile(`(?i)` +
 		`\b(?:never|do\s+not|don't|must\s+not|cannot|avoid|forbid|prohibit|refuse|verify|check|confirm|validate|audit|back\s*up|backup|ask\s+(?:before|first|for\s+confirmation)|require|cite|preserve|keep\s+.*\s+verbatim|surface|separate|bound|clean\s+up|check\s+first|inspect)\b|` +
-		`(?:不要|禁止|不得|严禁|切勿|别再?|不可|不能|避免|勿|慎用)|` +
+		`(?:不要|禁止|不得|严禁|切勿|别再?|不可|不能|不允许|不许|不准|避免|勿|慎用)|` +
 		`(?:必须|务必|一律|应当|先)(?:核实|核查|查证|确认|验证|复核|审计|备份|询问|查清|对照|回查|检查|排查|区分|保留|列出|说明|给)`)
 
 	// Standalone redaction cues (strict vocabulary) paired with a negation/relaxation guard so

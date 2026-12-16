@@ -138,6 +138,9 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		run.Counts["read_refused_skipped"] = refusedSkipped
 		run.Notes = append(run.Notes, fmt.Sprintf("读取阶段跳过 %d 个被平台拒绝访问的会话（这些会话当天的内容不会自动补读；平台分段的内容已包含在所属对话里不丢；其他拒读需要时用 enkeep_rerun 重跑这一天）", refusedSkipped))
 	}
+	for st, cnt := range c.drainBodyStateSkipCounts() {
+		run.Counts["body_state_skipped:"+st] += cnt
+	}
 	// Acquire Done/Items sidecars only after the read stage succeeds so a read-stage failure never loads
 	// items-v3.json into heap or rewrites it unchanged on deferred release (0.7.8).
 	releaseDone, err := c.St.AcquireDone()

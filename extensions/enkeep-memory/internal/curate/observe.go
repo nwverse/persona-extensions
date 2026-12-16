@@ -593,6 +593,9 @@ func (c *Curator) entryEvidenceWith(u *Unit, k *known, w *verify.Window, isCorre
 				x.ReportedBy = rb
 			}
 		}
+		if u != nil && u.StaleFetchedAt != "" {
+			x.Note = "stale_body:" + u.StaleFetchedAt
+		}
 		out = append(out, x)
 	}
 	return out

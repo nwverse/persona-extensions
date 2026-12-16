@@ -60,7 +60,10 @@ type Config struct {
 	// StandingProfile selects the standing nucleus profile (persona-extension.json
 	// "standing_profile"): "" / "legacy" keeps the v05/v06 band allocator byte-identical;
 	// "core15" selects the deterministic <=15-rule core with standing_bytes=8192 and welded
-	// subjects. memory_source.go resolves it with ENKEEP_STANDING_PROFILE env precedence and
+	// subjects; "applicability" selects the applicability-ordered 32768-byte profile;
+	// "nucleus4k" selects the <=4 KB zero-loss segmented standing nucleus (3800 B content +
+	// 296 B headroom, standing_bytes=4096) with migrated entries preserved in dynamic recall.
+	// memory_source.go resolves it with ENKEEP_STANDING_PROFILE env precedence and
 	// memsrc.NormalizeStandingProfile canonicalizes unknown values to legacy.
 	StandingProfile string `json:"standing_profile,omitempty"`
 	// SettleV2 enables the v2 settlement engine (persona-extension.json

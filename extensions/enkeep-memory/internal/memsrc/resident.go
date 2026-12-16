@@ -195,10 +195,29 @@ const (
 	StandingProfileLegacy        = "legacy"
 	StandingProfileCore15        = "core15"
 	StandingProfileApplicability = "applicability"
+	StandingProfileNucleus4K     = "nucleus4k"
 
 	// StandingProfileEnv overrides the resolved profile, following the extension's existing
 	// ENKEEP_OVERVIEW_STANDING / ENKEEP_STANDING_AUTO_PROMOTE env-override convention.
 	StandingProfileEnv = "ENKEEP_STANDING_PROFILE"
+
+	// Nucleus4KTotalBudgetBytes is the hard <=4 KB standing-channel ceiling declared
+	// to the Hub under StandingProfileNucleus4K. Nucleus4KContentBudgetBytes (3800 B)
+	// reserves 296 B for Hub framing and citation tails across four strict segments:
+	//   Seg 0 (<= 500 B)  core identity
+	//   Seg 1 (<= 1800 B) cross-scene hard redlines + Band 0 hot slot
+	//   Seg 2 (<= 900 B)  user-sovereign core (class >= 3) + short-carrier fallback
+	//   Seg 3 (<= 600 B)  general meta-principle floor
+	Nucleus4KTotalBudgetBytes   = 4096
+	Nucleus4KContentBudgetBytes = 3800
+	Nucleus4KSeg0IdentityBytes  = 500
+	Nucleus4KSeg1HardHotBytes   = 1800
+	Nucleus4KSeg2SovereignBytes = 900
+	Nucleus4KSeg3PrincipleBytes = 600
+	Nucleus4KDemotedRankMin     = 760
+	Nucleus4KDemotedRankMax     = 880
+	Nucleus4KRankBase           = 990
+	Nucleus4KSlot               = "nucleus4k"
 
 	// ApplicabilityMaxResidentBytes is the standing byte ceiling for the
 	// applicability standing profile (matching the hub's 32768-byte tier).
@@ -242,6 +261,8 @@ func NormalizeStandingProfile(s string) string {
 		return StandingProfileCore15
 	case StandingProfileApplicability:
 		return StandingProfileApplicability
+	case StandingProfileNucleus4K:
+		return StandingProfileNucleus4K
 	default:
 		return StandingProfileLegacy
 	}
@@ -257,16 +278,27 @@ func ClampResidentBytes(n int) int {
 }
 
 // ClampResidentBytesForProfile bounds a resident_bytes setting for profile:
-// applicability allows up to ApplicabilityMaxResidentBytes (32768), while legacy
-// and core15 keep the existing [MinResidentBytes, MaxResidentBytes] (16384) cap.
+// applicability allows up to ApplicabilityMaxResidentBytes (32768), nucleus4k
+// defaults to and caps at Nucleus4KContentBudgetBytes (3800, reserving 296 B
+// within 4096 B), while legacy and core15 keep [MinResidentBytes, MaxResidentBytes].
 func ClampResidentBytesForProfile(n int, profile string) int {
-	if n <= 0 {
-		return ResidentBytes
-	}
-	if NormalizeStandingProfile(profile) == StandingProfileApplicability {
+	switch NormalizeStandingProfile(profile) {
+	case StandingProfileApplicability:
+		if n <= 0 {
+			return ResidentBytes
+		}
 		return max(MinResidentBytes, min(ApplicabilityMaxResidentBytes, n))
+	case StandingProfileNucleus4K:
+		if n <= 0 {
+			return Nucleus4KContentBudgetBytes
+		}
+		return max(MinResidentBytes, min(Nucleus4KContentBudgetBytes, n))
+	default:
+		if n <= 0 {
+			return ResidentBytes
+		}
+		return max(MinResidentBytes, min(MaxResidentBytes, n))
 	}
-	return max(MinResidentBytes, min(MaxResidentBytes, n))
 }
 
 // StandingBudget holds the mathematically verified v0.6 continuous elastic standing budget allocation
@@ -506,6 +538,10 @@ type ResidentOptions struct {
 	// YieldStats, when non-nil under StandingProfileApplicability, receives the
 	// per-tier count of candidates yielded due to the standing byte budget.
 	YieldStats *StandingYieldStats
+	// ActiveSources optionally maps active KB/file source references to true (and
+	// retired references to false) so standing compilation can filter out entries
+	// citing retired sources via entry.HasRetiredSourceRef. Nil fails open.
+	ActiveSources map[string]bool
 
 	// classifyCache is an optional pass-scoped cache created inside
 	// compileStandingWithOptions and discarded on return (never retained).
@@ -702,6 +738,8 @@ func NormalizeStandingAllocMode(mode string) string {
 		return StandingProfileCore15
 	case StandingProfileApplicability:
 		return StandingProfileApplicability
+	case StandingProfileNucleus4K:
+		return StandingProfileNucleus4K
 	default:
 		return StandingAllocV06
 	}
@@ -860,6 +898,14 @@ type Candidate struct {
 	Scope              string
 	LedgerStatus       string // "hard" | "active" | "proposed" (projected from ResidentLedgerItem)
 	PortraitSourceKind string // "ledger_synced" | "self_statement" | ... (projected from PortraitExportClaim)
+	// FallbackShort holds the shortest valid confirmed/sovereign carrier merged from
+	// the same canonical lineage during consolidateCanonicalLineageCarriers. When the
+	// primary long carrier exceeds tight standing budget, FallbackShort may occupy the
+	// standing seat while the full long carrier stays in dynamic recall (zero loss).
+	FallbackShort *Candidate
+	// Domain ("general" | "work" | "life" | "health") carries structured
+	// Contract 2 domain metadata for StandingProfileNucleus4K. Unused by legacy/core15.
+	Domain string
 }
 
 // polarityShareOf returns the anti-monopoly polarity cap within Band 2:
@@ -1115,6 +1161,13 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 	}
 	if asOfDay == "" {
 		asOfDay = nowFn().Format("2006-01-02")
+	}
+
+	// nucleus4k standing profile: <=4 KB zero-loss segmented standing nucleus with
+	// generic admission filtering, conflict arbitration, retired-source guard, and
+	// user-sovereign short-carrier fallback. Legacy/core15/applicability stay untouched.
+	if NormalizeStandingProfile(opts.StandingProfile) == StandingProfileNucleus4K || allocMode == StandingProfileNucleus4K {
+		return nucleus4KResident(cands, total, asOfDay, wantTrace, opts)
 	}
 
 	// applicability standing profile: applicability-first selector with unified line
@@ -3406,6 +3459,7 @@ func curatedCandidateWithModeCached(st *store.State, e *entry.Entry, tpl map[str
 		MemoryClassV06:     string(cache.memoryClassV06(e)),
 		PermissionPolarity: cache.entryPermissionPolarity(e),
 		AnchorTerms:        core15EntryAnchorTerms(e),
+		Domain:             deriveWireDomain(e, Entry{}),
 	}, true
 }
 

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -130,6 +131,12 @@ type Curator struct {
 	pauseBg      atomic.Bool
 	pauseBgSet   atomic.Bool
 	claimsReread *claimsRereadPass
+	// bodyStateSkipMu tracks units skipped by KB completeness envelope (Contract 1)
+	// so terminal skip states are recorded without writing Done and clear automatically
+	// once the body arrives (body_state becomes complete/truncated or body_bytes > 0).
+	bodyStateSkipMu        sync.Mutex
+	bodyStateSkips         map[string]string
+	bodyStateSkipRunCounts map[string]int
 	// fastObsSink captures per-sighting ClaimObs on isolated staging Curators during RunFast
 	// so LiveDeltaFastObserve carries strictly this fast sighting's observations rather than
 	// the whole cloned entry's historical groups.
@@ -313,6 +320,132 @@ type Unit struct {
 	CurrRev       string                         // current recording version signature (legacy fields plus optional recap markers)
 	WhoAuthority  map[int]entry.SpeakerAuthority // line number → speaker epistemic authority
 	WhoReportedBy map[int]string                 // line number → attribution source when Authority == AuthReportedByOther
+	// StaleFetchedAt is populated when the KB completeness envelope reports a stale body
+	// (body_source_updated_at or modified_at > body_fetched_at) and propagated into Evidence.Note.
+	StaleFetchedAt string
+}
+
+func (c *Curator) recordBodyStateSkip(ref, state string) {
+	if c == nil || ref == "" {
+		return
+	}
+	c.bodyStateSkipMu.Lock()
+	defer c.bodyStateSkipMu.Unlock()
+	if c.bodyStateSkips == nil {
+		c.bodyStateSkips = map[string]string{}
+	}
+	if c.bodyStateSkipRunCounts == nil {
+		c.bodyStateSkipRunCounts = map[string]int{}
+	}
+	c.bodyStateSkips[ref] = state
+	c.bodyStateSkipRunCounts[state]++
+}
+
+func (c *Curator) clearBodyStateSkip(ref string) {
+	if c == nil || ref == "" {
+		return
+	}
+	c.bodyStateSkipMu.Lock()
+	delete(c.bodyStateSkips, ref)
+	c.bodyStateSkipMu.Unlock()
+}
+
+// SkippedBodyState returns the last recorded KB completeness skip state for ref, or "".
+func (c *Curator) SkippedBodyState(ref string) string {
+	if c == nil || ref == "" {
+		return ""
+	}
+	c.bodyStateSkipMu.Lock()
+	defer c.bodyStateSkipMu.Unlock()
+	return c.bodyStateSkips[ref]
+}
+
+// RetiredSourcesSnapshot returns an explicit-retired map (ref -> false) for any
+// KB sources observed as not_found during scans or persisted in terminal
+// bodystate:not_found cursors. Unknown/active sources are omitted so callers
+// using explicit-retired semantics never false-positive on unregistered files.
+func (c *Curator) RetiredSourcesSnapshot() map[string]bool {
+	if c == nil {
+		return nil
+	}
+	var out map[string]bool
+	add := func(ref string) {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			return
+		}
+		if out == nil {
+			out = make(map[string]bool, 4)
+		}
+		out[ref] = false
+	}
+	c.bodyStateSkipMu.Lock()
+	for ref, st := range c.bodyStateSkips {
+		if strings.EqualFold(strings.TrimSpace(st), kbsrc.BodyStateNotFound) {
+			add(ref)
+		}
+	}
+	c.bodyStateSkipMu.Unlock()
+	if c.St != nil && c.St.S != nil && len(c.St.S.Cursors) > 0 {
+		prefix := entry.SrcRecording + "/"
+		for k, v := range c.St.S.Cursors {
+			if strings.HasPrefix(k, prefix) && strings.HasPrefix(v, RecordingBodyStateCursorPrefix+kbsrc.BodyStateNotFound+":") {
+				add("recordings/" + strings.TrimPrefix(k, prefix))
+			}
+		}
+	}
+	return out
+}
+
+// RecordingBodyStateCursorPrefix prefixes synthetic recording cursors committed
+// for terminal non-extractable KB body states so subsequent runs avoid repeating
+// kb.get RPCs and skip logs while still waking up on body_state/body_bytes/updated changes.
+const RecordingBodyStateCursorPrefix = "bodystate:"
+
+func formatRecordingBodyStateCursor(state string, bodyBytes int, updated time.Time) string {
+	if !updated.IsZero() {
+		return fmt.Sprintf("%s%s:%d:%d", RecordingBodyStateCursorPrefix, state, bodyBytes, updated.UTC().Unix())
+	}
+	return fmt.Sprintf("%s%s:%d", RecordingBodyStateCursorPrefix, state, bodyBytes)
+}
+
+func recordingBodyStateCursorUnchanged(prevRev string, updated time.Time) bool {
+	if updated.IsZero() || !strings.HasPrefix(prevRev, RecordingBodyStateCursorPrefix) {
+		return false
+	}
+	parts := strings.Split(prevRev, ":")
+	if len(parts) != 4 {
+		return false
+	}
+	return parts[3] == strconv.FormatInt(updated.UTC().Unix(), 10)
+}
+
+func (c *Curator) drainBodyStateSkipCounts() map[string]int {
+	if c == nil {
+		return nil
+	}
+	c.bodyStateSkipMu.Lock()
+	defer c.bodyStateSkipMu.Unlock()
+	if len(c.bodyStateSkipRunCounts) == 0 {
+		return nil
+	}
+	out := c.bodyStateSkipRunCounts
+	c.bodyStateSkipRunCounts = nil
+	return out
+}
+
+func metaHasBodyContent(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var m struct {
+		Note    string `json:"note"`
+		Content string `json:"content"`
+	}
+	if json.Unmarshal(raw, &m) != nil {
+		return false
+	}
+	return strings.TrimSpace(m.Note) != "" || strings.TrimSpace(m.Content) != ""
 }
 
 // IsRecordingUpgrade reports whether u is a recording unit whose version signature changed since the last committed
@@ -579,6 +712,25 @@ func (c *Curator) unit(ctx context.Context, kind string, e wire.KBEntry, day str
 		u.Meta.Source = e.Source
 	}
 	if kind != "chats" && !srcs.DayKind(kind) {
+		hasBody := strings.TrimSpace(d.Summary) != "" || strings.TrimSpace(d.Recent) != "" || metaHasBodyContent(d.Meta)
+		// On older Hubs that do not emit body_state, calendar events and meetings are
+		// inherently metadata-bearing (title, time, location, attendees) and must not
+		// be dropped as empty shells. Explicit non-extractable body_state values from
+		// newer Hubs are still honored for all kinds.
+		legacyMetadataKind := (kind == "events" || kind == "meetings") && strings.TrimSpace(u.Meta.BodyState) == ""
+		if !legacyMetadataKind && u.Meta.IsMetadataOnly(hasBody) {
+			stLabel := strings.ToLower(strings.TrimSpace(u.Meta.BodyState))
+			if stLabel == "" {
+				stLabel = "metadata_only"
+			}
+			c.logf("read %s: skipped %s/%s (body_state=%s)", day, kind, e.ID, stLabel)
+			c.recordBodyStateSkip(u.Ref, stLabel)
+			return Unit{}, false, nil
+		}
+		c.clearBodyStateSkip(u.Ref)
+		if u.Meta.IsStale() {
+			u.StaleFetchedAt = strings.TrimSpace(u.Meta.BodyFetchedAt)
+		}
 		// A document, meeting, or event: render its summary/recent plus structured meta.json fields
 		// (title, at, where, url, projects, signals, note, content) so single-file KB items with empty
 		// d.Summary/d.Recent are never silently dropped.
@@ -822,6 +974,9 @@ func (c *Curator) scanRecordingUnits(ctx context.Context, day string, keep func(
 		if keep != nil && !keep("recordings", id) {
 			continue
 		}
+		if !c.isRecordingDirty(id) && recordingBodyStateCursorUnchanged(c.recordingCursor(id), candidates[id].Updated) {
+			continue
+		}
 		u, ok, err := c.recordingUnit(ctx, candidates[id], day, false)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -851,6 +1006,7 @@ func (c *Curator) recordingUnit(ctx context.Context, e wire.KBEntry, fallbackDay
 	if isPrivateMeta(d.Meta) {
 		return Unit{}, false, nil
 	}
+	meta := kbsrc.DecodeMeta(d)
 	currRev, minVer := RecordingVersionSig(d)
 	prevRev := c.recordingCursor(e.ID)
 	dirty := c.isRecordingDirty(e.ID)
@@ -858,16 +1014,37 @@ func (c *Curator) recordingUnit(ctx context.Context, e wire.KBEntry, fallbackDay
 		return Unit{}, false, nil
 	}
 	rendered, attendees, recTitle, minStart := extractRecordingContent(d, c.loc())
+	if meta.IsMetadataOnly(len(rendered) > 0) {
+		stLabel := strings.ToLower(strings.TrimSpace(meta.BodyState))
+		if stLabel == "" {
+			stLabel = "metadata_only"
+		}
+		if meta.IsTerminalSkippedBodyState() {
+			termCursor := formatRecordingBodyStateCursor(stLabel, meta.BodyBytes, e.Updated)
+			if !forceInclude && !dirty && prevRev == termCursor {
+				return Unit{}, false, nil
+			}
+			c.logf("read %s: skipped recordings/%s (body_state=%s)", fallbackDay, e.ID, stLabel)
+			c.recordBodyStateSkip("recordings/"+e.ID, stLabel)
+			if c.St != nil && c.St.S != nil {
+				CommitRecordingCursor(c.St.S, e.ID, termCursor)
+			}
+			return Unit{}, false, nil
+		}
+		c.logf("read %s: skipped recordings/%s (body_state=%s)", fallbackDay, e.ID, stLabel)
+		c.recordBodyStateSkip("recordings/"+e.ID, stLabel)
+		return Unit{}, false, nil
+	}
 	if len(rendered) == 0 {
 		return Unit{}, false, nil
 	}
+	c.clearBodyStateSkip("recordings/" + e.ID)
 	if currRev == "" {
 		currRev = "content:" + hash(strings.Join(rendered, "\n"))[:12]
 		if !forceInclude && !dirty && prevRev != "" && prevRev == currRev {
 			return Unit{}, false, nil
 		}
 	}
-	meta := kbsrc.DecodeMeta(d)
 	if meta.Name == "" {
 		meta.Name = recTitle
 	}
@@ -899,6 +1076,9 @@ func (c *Curator) recordingUnit(ctx context.Context, e wire.KBEntry, fallbackDay
 		Day:     recDay,
 		PrevRev: prevRev,
 		CurrRev: currRev,
+	}
+	if meta.IsStale() {
+		u.StaleFetchedAt = strings.TrimSpace(meta.BodyFetchedAt)
 	}
 	for i, l := range rendered {
 		u.Lines = append(u.Lines, norm.Line{N: i + 1, Body: l})

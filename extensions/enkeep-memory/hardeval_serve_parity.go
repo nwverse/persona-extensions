@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -150,6 +151,28 @@ func fetchServeMemoryEntries(serveBin, dayDir, asOfDay, promoteMode string, resi
 	return all, nil
 }
 
+func boolPtrEqual(a, b *bool) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func wireJSONEqual(a, b any) bool {
+	if reflect.DeepEqual(a, b) {
+		return true
+	}
+	ba, errA := json.Marshal(a)
+	bb, errB := json.Marshal(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return string(ba) == string(bb)
+}
+
 func memsrcEntryEqual(a, b memsrc.Entry) bool {
 	return a.ID == b.ID &&
 		a.Text == b.Text &&
@@ -158,8 +181,17 @@ func memsrcEntryEqual(a, b memsrc.Entry) bool {
 		a.OriginSpace == b.OriginSpace &&
 		a.Standing == b.Standing &&
 		a.Rank == b.Rank &&
+		a.Layer == b.Layer &&
+		a.Domain == b.Domain &&
+		a.Topic == b.Topic &&
+		a.SourceRef == b.SourceRef &&
+		a.UpdatedAt == b.UpdatedAt &&
+		boolPtrEqual(a.SpeakerVerified, b.SpeakerVerified) &&
 		slices.Equal(a.Categories, b.Categories) &&
-		slices.Equal(a.Subjects, b.Subjects)
+		slices.Equal(a.Subjects, b.Subjects) &&
+		wireJSONEqual(a.Where, b.Where) &&
+		wireJSONEqual(a.Who, b.Who) &&
+		wireJSONEqual(a.When, b.When)
 }
 
 func memsrcPoolEqual(a, b []memsrc.Entry) bool {

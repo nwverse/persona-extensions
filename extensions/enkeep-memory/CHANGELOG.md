@@ -1,5 +1,19 @@
 # enkeep-memory changelog
 
+## 0.7.54 (2026-12-16)
+
+- **Close history-lane pilot isolation, replay, and claims boundaries (#2029).**
+  - Enforce history-lane pilot isolation, deterministic replay boundaries, and claims separation across backfill and daily passes.
+- **Consume KB completeness envelopes during curation.**
+  - Parse optional KB completeness metadata (`body_state`, `body_bytes`, `body_fetched_at`, `body_source_updated_at`, `modified_at`) with backward compatibility for older Hubs (preserving metadata-bearing calendar events and meetings when `body_state` is absent).
+  - Skip non-extractable states (`pending_sync`, empty `no_minutes`, older Hub empty doc shells, `denied_permission`, `restricted_l4`, `unsupported_type`, `not_found`, `too_large`) without recording `Done` for retryable states and with a synthetic `bodystate:` cursor for terminal recording states so subsequent runs avoid repeated fetches/logs while still waking on state/timestamp changes; stamp stale bodies onto `Unit.StaleFetchedAt` and `Evidence.Note`.
+- **Extend the `memory.entries` wire protocol with forward-compatible decoding and scene filtering.**
+  - Replace strict unknown-field rejection on `memory.entries` with forward-compatible `decodeMemoryParams` (ignoring unknown future fields and tolerating syntactically valid unknown `domain`/`layers` enum tokens while strictly validating types and bounds), add optional scene parameters (`space`, `domain`, `query`, `projects`, `layers`) with scene-hash-bound pagination cursors and bounded per-page scanning, and emit additive `omitempty` entry metadata (`layer` in `interaction_rule|domain_principle|stance|portrait|fact`, `domain` in `work|life|health|general`, `topic`, `source_ref`, `updated_at`, `speaker_verified`) while keeping `where`/`who`/`when` schemas and frozen `legacy`/`core15` output unchanged.
+- **Add the opt-in `nucleus4k` (<=4 KB) zero-loss standing profile, user-sovereign short-carrier fallback, and generic standing hygiene.**
+  - Add `standing_profile="nucleus4k"` (default remains `"legacy"`) declaring `standing_bytes=4096` with a 3800 B four-segment content budget (identity, cross-scene hard/hot, user-sovereign core with unused-budget backfill ahead of general principles, general meta-principles), pure generic admission filters (excluding personal details, tools/env procedures, scoped entries, and non-general domains), exitline tail stripping (`exitline.StripStandingScopeParens`) that preserves user rule bodies untouched, explicit-retired-only source guarding (`entry.HasRetiredSourceRef`, wired from runtime retired sources), mutually exclusive hard-rule conflict arbitration via `entry.ClassifyPermissionPolarity`, and full preservation of migrated active entries in the dynamic recall pool (`standing=false, status="active"`, rank floor `760..880`).
+  - Prioritize `class >= 3` user-sovereign candidates ahead of non-sovereign principle floors, route sovereign hot-slot overflows into the main standing pool instead of immediately yielding, attach shortest confirmed lineage carriers to `Candidate.FallbackShort` during canonical lineage consolidation (affecting `applicability` selection as well whenever sovereign entries overflow or oversized carriers exceed budget), and add `exit-gate -verify-noloss-from` for zero-loss verification.
+- Prompt versions, ruleset versions, persisted `State.Version` and ledger schema versions, `sdk/`, and the root marketplace catalog are unchanged.
+
 ## 0.7.53 (2026-12-16)
 
 - **Raise the overview principle-v2 shadow timeout and add an environment override.**

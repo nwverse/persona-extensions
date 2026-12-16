@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "enkeep-memory",
   "name": "enkeep 记忆",
-  "version": "0.7.53",
+  "version": "0.7.54",
   "icon": "assets/icon.png",
   "description": "从你在 Persona 里的对话、Agent 会话、卡片问答和消息来源里，整理你和 AI 怎么打交道、AI 怎么用工具、你的默认判断和做事方式、你的人和事、你自己，以及和你有来往的人；每条都带出处，你可以改、删、点对错。",
   "publisher": "nwverse",
@@ -426,12 +426,13 @@
       "standing_profile": {
         "type": "string",
         "title": "常驻核档位",
-        "description": "legacy（默认）：沿用现有分带常驻选择、预算（最高 16384 B）与输出，生产默认路径与旧版逐字节一致；从 applicability 回滚时请同时把 standing_profile 改回 legacy 并把 resident_bytes 改回原值（若只改回 legacy 而保留 resident_bytes=32768，会被钳制到 16384）。applicability：按适用范围三样与完整条件挑选常驻条目，走统一拼行、绝不截断条件句，向平台固定声明 standing_bytes=32768（resident_bytes 控制扩展自己编多大，差值留给平台渲染出处尾巴）；超出上限时按证据三档让出（主要管别处 → 没证据说管这里 → 有证据管这里，含基本身份、钉住条目与无外地限定的已确认护栏），发送 rank 与让出顺序单调一致，让出的条目保留在按名字召回中；在非主空间按名字召回验证完成前保留非敏感本人细节；切入前请先在平台把常驻档位升至 32768。core15（已废弃，仅为兼容保留）：旧的 15 条 / 8192 B 小档。运行时可用环境变量 ENKEEP_STANDING_PROFILE 覆盖 / Standing profile: legacy (default, byte-identical production legacy band allocator up to 16384 B; to roll back from applicability, switch standing_profile back to legacy AND restore resident_bytes to its prior value so legacy is not clamped to 16384) | applicability (selects per-turn standing entries by applicability triple and complete conditions via unified line formatting without truncating conditions, declares fixed standing_bytes=32768 while resident_bytes controls compiled size and reserves 32768 - resident_bytes headroom for hub citation tails, yields over-budget lines by three evidence tiers with monotonic wire rank and send order, keeps yielded items in entity recall, and retains non-sensitive personal details until non-main entity recall is verified; raise the hub standing tier to 32768 first) | core15 (deprecated, retained for compatibility). ENKEEP_STANDING_PROFILE overrides this setting.",
+        "description": "legacy（默认）：沿用现有分带常驻选择、预算（上限 16384）与输出，生产默认路径与旧版逐字节一致；从 applicability 回滚时请同时把 standing_profile 改回 legacy 并把 resident_bytes 改回原值（若只改回 legacy 而保留 resident_bytes=32768，会被钳制到 16384）。applicability：按适用范围三样与完整条件挑选常驻条目，走统一拼行、绝不截断条件句，向平台固定声明 standing_bytes=32768（resident_bytes 控制扩展自己编多大，差值留给平台渲染出处尾巴）；超出上限时按证据三档让出，让出的条目保留在按名字召回中；切入前请先在平台把常驻档位升至 32768。nucleus4k：紧凑零丢失常驻小核（向平台固定声明 standing_bytes=4096，按四段预算分配核心身份/硬红线与热槽/用户主权核心与短载体回落/通用元原则并预留平台包装余量），迁出的有效条目全部保留在动态召回池并输出扩展结构化 wire 元数据。core15（已废弃，仅为兼容保留）：旧版固定小档。运行时可用环境变量 ENKEEP_STANDING_PROFILE 覆盖 / Standing profile: legacy (default, byte-identical production legacy band allocator up to standing_bytes=16384) | applicability (standing_bytes=32768 applicability-ordered standing set) | nucleus4k (compact zero-loss segmented standing nucleus declaring standing_bytes=4096, retaining all migrated active entries in dynamic recall and emitting extended structured wire metadata) | core15 (deprecated, retained for compatibility). ENKEEP_STANDING_PROFILE overrides this setting.",
         "default": "legacy",
         "enum": [
           "legacy",
           "core15",
-          "applicability"
+          "applicability",
+          "nucleus4k"
         ]
       },
       "settle_v2": {
