@@ -1228,7 +1228,7 @@ type Extra struct {
 	Portrait         *entry.PortraitExportView    // 10-dimension user portrait snapshot
 	PersonPortraits  []entry.PersonPortraitExport // Focus people dual-channel portrait exports
 	RejectedLineages []entry.LineageTombstone     // shared rejection tombstones blocking resurrection
-	Stances          []entry.StanceExportView     // isolated stance/domain_principle projections (dynamic recall only)
+	Stances          []entry.StanceExportView     `json:"Stances,omitempty"` // isolated stance/domain_principle projections (dynamic recall only)
 }
 
 func (it item) id() string {
