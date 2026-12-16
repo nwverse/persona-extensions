@@ -1068,6 +1068,7 @@ type Entry struct {
 	SourceRef       string            `json:"source_ref,omitempty"`
 	UpdatedAt       string            `json:"updated_at,omitempty"`
 	SpeakerVerified *bool             `json:"speaker_verified,omitempty"`
+	Supersedes      string            `json:"supersedes,omitempty"`
 }
 
 // ErrBadAfter is an after this source did not give.
@@ -1227,6 +1228,7 @@ type Extra struct {
 	Portrait         *entry.PortraitExportView    // 10-dimension user portrait snapshot
 	PersonPortraits  []entry.PersonPortraitExport // Focus people dual-channel portrait exports
 	RejectedLineages []entry.LineageTombstone     // shared rejection tombstones blocking resurrection
+	Stances          []entry.StanceExportView     `json:"Stances,omitempty"` // isolated stance/domain_principle projections (dynamic recall only)
 }
 
 func (it item) id() string {
@@ -3304,6 +3306,9 @@ func exactEntryJSONLen(x Entry) int {
 			n += 25 // `,"speaker_verified":false`
 		}
 	}
+	if x.Supersedes != "" {
+		n += 14 + jsonStringEncodedLen(x.Supersedes) // `,"supersedes":`
+	}
 	return n
 }
 
@@ -3470,6 +3475,8 @@ type poolBaseKey struct {
 	peoplePortraitHash   [16]byte
 	tombstonesLen        int
 	tombstonesHash       [16]byte
+	stancesLen           int
+	stancesHash          [16]byte
 	unifiedKey           string
 	wireBacking          bool
 	applicabilityProfile bool
@@ -4210,6 +4217,9 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 	for _, it := range personPortraitPoolItems(st, views.people, seenIDs) {
 		addSynthetic(it)
 	}
+	for _, it := range stancePoolItems(st, views.stances, seenIDs, wireBacking) {
+		addSynthetic(it)
+	}
 	if recallTier1On && len(coveredByRecallRule) > 0 {
 		// Apply the representation cap after ledger emission so the covered set
 		// reflects the rules that actually entered the active pool, then sort.
@@ -4590,6 +4600,10 @@ func makePoolBaseKey(st *store.State, sum *profile.Summary, extras []Extra, asOf
 		if ts := collectRejectedLineages(extras); len(ts) > 0 {
 			k.tombstonesLen = len(ts)
 			k.tombstonesHash = tombstonesFingerprint(ts)
+		}
+		if len(views.stances) > 0 {
+			k.stancesLen = len(views.stances)
+			k.stancesHash = stancesFingerprint(views.stances)
 		}
 	}
 	return k

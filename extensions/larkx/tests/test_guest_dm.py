@@ -342,6 +342,38 @@ class GuestSettingsAndMigrationTest(unittest.TestCase):
                 self.assertEqual(c.guest_dm_allowed_senders, senders)
                 self.assertEqual(c.guest_dm_allowed_chats, chats)
 
+    def test_initialize_accepts_object_visitor_rules_without_parsing_them(self):
+        # guest_dm_visitor_rules is consumed by the Hub (larkxdm.parseConfig decodes []visitorRule); the Python
+        # connector does not read it. Initialization must therefore accept the shipped object-list shape (and any
+        # earlier trial shape) without raising, while the settings it does own still apply.
+        got = {}
+
+        class Recorder:
+            def __init__(self, *args, **kwargs):
+                got["connector"] = self
+
+            def start(self):
+                pass
+
+        import larkx_persona.main as main
+        real = main.Connector
+        main.Connector = Recorder
+        self.addCleanup(setattr, main, "Connector", real)
+        config = {
+            "guest_dm_enabled": True,
+            "guest_dm_allowed_senders": [GUEST],
+            "guest_dm_visitor_rules": [
+                {"sender_id": GUEST, "chat_id": "", "rules": "be brief"},
+                {"sender_id": OTHER, "chat_id": CHAT, "rules": "answer in one line"},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as data_dir:
+            plugin = main.Plugin({"id": "larkx", "version": "0", "contributes": {}}, lambda *_: None)
+            plugin.initialize({"protocol": main.PROTOCOL, "extension": {"data_dir": data_dir}, "config": config})
+        c = got["connector"]
+        self.assertTrue(c.guest_dm_enabled)
+        self.assertEqual(c.guest_dm_allowed_senders, frozenset((GUEST,)))
+
     def test_old_database_gets_guest_request_table(self):
         with tempfile.TemporaryDirectory() as data_dir:
             path = os.path.join(data_dir, "old.db")

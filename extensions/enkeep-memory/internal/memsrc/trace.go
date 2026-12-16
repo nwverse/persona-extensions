@@ -138,6 +138,7 @@ type v05Views struct {
 	ledger      []entry.ResidentLedgerItem
 	portrait    []*entry.PortraitExportView
 	people      []entry.PersonPortraitExport
+	stances     []entry.StanceExportView
 	hubRulebook []RulebookRule
 	tombstones  []entry.LineageTombstone
 	allocMode   string
@@ -155,6 +156,9 @@ func collectV05Views(extras []Extra) v05Views {
 		}
 		if len(x.PersonPortraits) > 0 {
 			v.people = append(v.people, x.PersonPortraits...)
+		}
+		if len(x.Stances) > 0 {
+			v.stances = append(v.stances, x.Stances...)
 		}
 		if strings.TrimSpace(x.Entry.ID) == "" {
 			switch x.L1Kind {

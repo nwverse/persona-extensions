@@ -187,6 +187,7 @@ func memsrcEntryEqual(a, b memsrc.Entry) bool {
 		a.SourceRef == b.SourceRef &&
 		a.UpdatedAt == b.UpdatedAt &&
 		boolPtrEqual(a.SpeakerVerified, b.SpeakerVerified) &&
+		a.Supersedes == b.Supersedes &&
 		slices.Equal(a.Categories, b.Categories) &&
 		slices.Equal(a.Subjects, b.Subjects) &&
 		wireJSONEqual(a.Where, b.Where) &&
