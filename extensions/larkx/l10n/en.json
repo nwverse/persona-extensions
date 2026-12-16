@@ -26,6 +26,14 @@
           "title": "Rules text for this visitor"
         }
       }
+    },
+    "guest_dm_review_prompt": {
+      "title": "Extra review prompt for guest replies",
+      "description": "Up to 4000 characters, optional. Supplementary guidance for the review model about business boundaries that may be answered directly; empty keeps the built-in prompt. It cannot remove the hard safety floor for credentials or private information; conflicts are decided conservatively."
+    },
+    "guest_dm_hold_notice": {
+      "title": "Visitor notice while a reply is held",
+      "description": "Up to 500 characters, optional. Sent once to the visitor when a draft is held for owner confirmation; empty uses the built-in localized notice. At most one notice per request; owner approval or dropping the draft is unaffected."
     }
   }
 }

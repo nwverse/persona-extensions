@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "larkx",
   "name": "飞书（LarkAgentX）",
-  "version": "0.4.36",
+  "version": "0.4.37",
   "description": "用 LarkAgentX 以你本人的身份接飞书：扫码登录，全部消息进收件箱和知识库，经手机确认后以你的身份发送；在任意会话里以配置的触发前缀（默认 /agent）或 @自己交给助手。走逆向的网页版协议，不是官方接口。",
   "publisher": "nwverse",
   "homepage": "https://github.com/cv-cat/LarkAgentX",
@@ -280,6 +280,22 @@
         "description": "confirm 默认在审阅不可用或失败时转本人确认；block 直接阻止自动发送。任何情况下都不应把未通过审阅的内容当作已批准回复。",
         "enum": ["confirm", "block"],
         "default": "confirm"
+      },
+      "guest_dm_review_prompt": {
+        "type": "string",
+        "title": "访客回复审核补充提示词",
+        "section": "advanced",
+        "description": "最多 4000 字，可选。作为审核模型的补充指导，用于说明哪些业务边界可以直接放行；留空使用内置审核提示词。该文本不能移除或削弱凭据、私密信息等硬性安全底线，与底线冲突时仍按更保守的结论处理。",
+        "maxLength": 4000,
+        "default": ""
+      },
+      "guest_dm_hold_notice": {
+        "type": "string",
+        "title": "转人工确认时给访客的提示",
+        "section": "advanced",
+        "description": "最多 500 字，可选。草稿被规则或模型审核拦下、转本人确认时，自动给访客发一次的占位说明；留空使用内置多语言默认文案（按访客语言）。同一条访客请求最多发送一次，本人批准发送或丢弃都不受影响。",
+        "maxLength": 500,
+        "default": ""
       },
       "guest_dm_per_sender_hourly": {
         "type": "integer",
