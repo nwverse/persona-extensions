@@ -161,6 +161,8 @@ type extrasCacheKey struct {
 	corrLogSize         int64  // applicability-corrections.jsonl byte size when claimsRead != off (0 when off)
 	corrLogModNano      int64  // applicability-corrections.jsonl mtime unix nano when claimsRead != off (0 when off)
 	corrLogVersion      string // corrections log version token when claimsRead == on ("" when off/shadow)
+	stanceLayer         string // off | shadow | on: isolates caches across stance_layer hot-reload
+	stancesGen          uint64 // published Snapshot.StancesGen when stanceLayer == on (0 otherwise)
 	liveDeltaGen        uint64 // bumps on any LiveDelta append or truncation
 }
 
@@ -173,12 +175,14 @@ type exitTraceCacheKey struct {
 	activeSrcKey string
 }
 
-// carrierSnapshots bundles immutable overview and ledger snapshots captured
-// once per request so alias resolution, extras rendering, and atlas inputs all
-// read from the exact same snapshot pair.
+// carrierSnapshots bundles immutable overview, ledger, and stance snapshots
+// captured once per request so alias resolution, extras rendering, and atlas
+// inputs all read from the exact same immutable snapshot set.
 type carrierSnapshots struct {
-	ov  *overview.State
-	led *ledger.State
+	ov         *overview.State
+	led        *ledger.State
+	stances    []entry.StanceExportView
+	stancesGen uint64
 }
 
 // carrierAliasCacheKey uses the state generation and entry count rather than
@@ -631,6 +635,13 @@ func (a *app) cachedRulebookDedupRules() []memsrc.RulebookRule {
 	return out
 }
 
+func (a *app) stanceLayerMode() string {
+	if a == nil || a.c == nil {
+		return curate.StanceLayerOff
+	}
+	return a.c.Config().StanceLayerMode()
+}
+
 func (a *app) captureCarrierSnapshots() carrierSnapshots {
 	if a == nil {
 		return carrierSnapshots{}
@@ -639,9 +650,16 @@ func (a *app) captureCarrierSnapshots() carrierSnapshots {
 	if a.ov != nil {
 		ov = a.ov.Snapshot()
 	}
+	var stances []entry.StanceExportView
+	var stancesGen uint64
+	if a.c != nil {
+		stances, stancesGen = a.c.StancesSnapshot()
+	}
 	return carrierSnapshots{
-		ov:  ov,
-		led: a.ledgerSnapshot(),
+		ov:         ov,
+		led:        a.ledgerSnapshot(),
+		stances:    stances,
+		stancesGen: stancesGen,
 	}
 }
 
@@ -759,6 +777,11 @@ func (a *app) buildExtrasKeyWithSnapshots(st *store.State, includeAllLedger bool
 	if unifiedLine && claimsIn.Source != nil {
 		pairVer = claimsIn.Source.PairVersion
 	}
+	stMode := a.stanceLayerMode()
+	var stancesGen uint64
+	if stMode == curate.StanceLayerOn {
+		stancesGen = snaps.stancesGen
+	}
 	key := extrasCacheKey{
 		ppKey:               ppKey,
 		asOfDay:             asOfDay,
@@ -784,6 +807,8 @@ func (a *app) buildExtrasKeyWithSnapshots(st *store.State, includeAllLedger bool
 		corrLogSize:         corrSize,
 		corrLogModNano:      corrMod,
 		corrLogVersion:      corrVer,
+		stanceLayer:         stMode,
+		stancesGen:          stancesGen,
 		liveDeltaGen:        a.liveDeltaGen(),
 	}
 	return key, ov, ovSt, led, pt
@@ -1028,7 +1053,10 @@ func (a *app) buildExtrasWithSnapshots(st *store.State, includeAllLedger bool, a
 		if st != nil && len(st.Contacts) > 0 {
 			carrier.PersonPortraits = a.cachedPersonPortraits(st, key.ppKey, claimsIn)
 		}
-		if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 {
+		if key.stanceLayer == curate.StanceLayerOn && len(snaps.stances) > 0 {
+			carrier.Stances = snaps.stances
+		}
+		if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 || len(carrier.Stances) > 0 {
 			extras = append(extras, carrier)
 		}
 		if rbRules := a.cachedRulebookDedupRules(); len(rbRules) > 0 {

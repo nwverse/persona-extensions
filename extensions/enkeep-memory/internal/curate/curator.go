@@ -143,6 +143,10 @@ type Curator struct {
 	// so LiveDeltaFastObserve carries strictly this fast sighting's observations rather than
 	// the whole cloned entry's historical groups.
 	fastObsSink map[string][]entry.ClaimObs
+	// stancesSnap caches the immutable stance export view slice built in Publish() keyed by
+	// stances-state.json (dir, exists, size, modTime) so serving paths never touch disk or
+	// live maps and Publish() avoids reloading unchanged sidecars.
+	stancesSnap stancesSnapCache
 }
 
 // Config returns a shallow value copy of the curator's current configuration under cfgMu.

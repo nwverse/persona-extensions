@@ -548,6 +548,11 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		run.Notes = append(run.Notes, fmt.Sprintf("强制重跑有 %d 个历史已读块的原始答复不可解析，已按未读重新送模型", n))
 		c.logf("daily %s forced rerun: %d done part(s) had unparseable raw answer, re-sent to model", day, n)
 	}
+	// Incremental judgement-and-stance extraction (isolated sidecar stances-state.json).
+	// Runs only when stance_layer is "shadow" or "on"; when "off" (default) it is a zero-cost no-op.
+	if !dry && m != nil && !modelDown {
+		c.runDailyStancePass(ctx, day, units, m, dry, run)
+	}
 	// Release digest-only sidecars (Items + Done) and the key-only forced-rerun index immediately
 	// after Stage 2 digestion so their heap never overlaps with Stage 3 streaming consolidation.
 	priorDone = nil

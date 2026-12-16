@@ -1,5 +1,19 @@
 # enkeep-memory changelog
 
+## 0.7.55 (2026-12-16)
+
+- **Add the isolated judgement-and-stance memory layer (`internal/stance/`, `stance_layer` default `"off"`).**
+  - Persist `domain_principle` and `stance` records in a physically separate `<dataDir>/stances-state.json` sidecar (atomic temp+fsync+rename at mode `0600`, idempotent `Upsert`, cycle-checked `Supersedes` chains, deterministic ordering), never mixing into `state.json`, `ledger-state.json`, or `interaction_rule`.
+  - Enforce three generic validation gates before persistence: (1) reject AI/assistant operational rules (`IsAIOperationRule`), (2) require topic/domain anchoring, verifiable verbatim quotes, reasoning principles, and counterexample boundaries (blocking vague personality traits and near-verbatim paraphrases), and (3) enforce speaker verifiability so unattributed recaps and secondhand reported speech are downgraded to `status="tentative_unverified"`, `confidence="tentative"`, and `speaker_verified=false` and cannot supersede verified active stances.
+  - Enforce a hard non-GPT model routing guard (`SanitizeNoGPTRoute` / `SanitizeNoGPTModels`) that strips OpenAI/GPT/o1/o3/o4/codex models (defaulting to Gemini Flash with Claude Sonnet/Haiku fallbacks) and fails closed if no permitted model remains.
+  - Consume KB completeness envelopes (`kbsrc.Meta.IsMetadataOnly` skips empty shells without marking refs processed; `IsStale()` propagates `stale_fetched_at` onto source citations).
+- **Wire immutable snapshot serving, incremental daily extraction, and dynamic recall.**
+  - Add `stance_layer` (`"off" | "shadow" | "on"`, default `"off"`, overrideable via `ENKEEP_STANCE_LAYER`) with hot-reload support.
+  - Build immutable `entry.StanceExportView` projections inside `Curator.Publish()` under the store lock (memoized by `stances-state.json` mtime/size), so serving requests read only the published `Live.Snapshot().Stances` without disk I/O or lock contention.
+  - Expose active and `tentative_unverified` stances exclusively in the non-standing dynamic recall pool (`standing=false`, `status="active"`, rank `860..940`) when `stance_layer="on"`, with full `layers`, `domain`, `projects` (`project:<slug>`), and `query` filtering, explicit `speaker_verified` pointers, and `supersedes` wire metadata.
+  - Add `stance-backfill` (rate-limited via `history.ModelGate` and memory-guarded via `history.MemoryGuard`), `stance-status`, and `stance-audit` CLI subcommands.
+- Existing `state.json` and ledger schemas, global polarity/prefilter classifiers, `sdk/go/`, and the root marketplace catalog are unchanged.
+
 ## 0.7.54 (2026-12-16)
 
 - **Close history-lane pilot isolation, replay, and claims boundaries (#2029).**
