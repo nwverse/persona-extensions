@@ -41,6 +41,12 @@ func (l uiLang) templateName(id string) string {
 		return l.t("银行卡", "Bank Card")
 	case "document":
 		return l.t("个人证件", "Document")
+	case "vehicle":
+		return l.t("车辆信息", "Vehicle")
+	case "insurance":
+		return l.t("保险保单", "Insurance Policy")
+	case "membership":
+		return l.t("会员与常旅客", "Membership & Loyalty")
 	case "utility_account":
 		return l.t("社保与户号", "Utility & IDs")
 	case "emergency_health":
@@ -72,7 +78,13 @@ func (l uiLang) templatePickerSubtitle(id string) string {
 	case "document":
 		return l.t("身份证、护照、驾照及到期提醒", "ID card, passport, license & expiry alerts")
 	case "bank_card":
-		return l.t("开户行、支行、持卡人与卡号", "Bank, branch, holder name & card number")
+		return l.t("储蓄卡、信用卡、开户支行与卡号", "Debit, credit cards & account numbers")
+	case "vehicle":
+		return l.t("车牌号、车架号与年检/保险提醒", "License plate, VIN, inspection & insurance alerts")
+	case "insurance":
+		return l.t("险种、保单号、报案电话与续保提醒", "Policy type, number, claims phone & renewal alerts")
+	case "membership":
+		return l.t("航司、酒店、商超会员号与有效期", "Airline, hotel, store member IDs & expiry")
 	case "utility_account":
 		return l.t("社保、公积金、水电燃气户号", "Social security, utilities & meter accounts")
 	case "key_contact":
@@ -80,7 +92,7 @@ func (l uiLang) templatePickerSubtitle(id string) string {
 	case "emergency_health":
 		return l.t("血型、过敏史、病史与紧急联系人", "Blood type, allergies, medical notes & SOS")
 	case "custom":
-		return l.t("自由多行键值，如车牌、保险、会员号", "Free-form key-value lines for plates, policies, IDs")
+		return l.t("临时记一条零散资料，自由多行键值", "Quick free-form note with key-value lines")
 	default:
 		return ""
 	}
@@ -100,6 +112,12 @@ func (l uiLang) templateShort(id string) string {
 		return l.t("银行卡", "Bank")
 	case "document":
 		return l.t("证件", "Docs")
+	case "vehicle":
+		return l.t("车辆", "Vehicle")
+	case "insurance":
+		return l.t("保单", "Insurance")
+	case "membership":
+		return l.t("会员", "Member")
 	case "utility_account":
 		return l.t("户号", "Utility")
 	case "emergency_health":
@@ -127,6 +145,12 @@ func (l uiLang) templateIcon(id string) string {
 		return wire.NavIconBank
 	case "document":
 		return wire.NavIconFile
+	case "vehicle":
+		return wire.NavIconCar
+	case "insurance":
+		return wire.NavIconShield
+	case "membership":
+		return wire.NavIconStar
 	case "utility_account":
 		return wire.NavIconHome
 	case "emergency_health":
@@ -136,7 +160,36 @@ func (l uiLang) templateIcon(id string) string {
 	case "custom":
 		return wire.NavIconTag
 	default:
-		return wire.NavIconLock
+		return wire.NavIconFolder
+	}
+}
+
+func customTypeNavIcon(icon string) string {
+	switch icon {
+	case "car":
+		return wire.NavIconCar
+	case "shield":
+		return wire.NavIconShield
+	case "home":
+		return wire.NavIconHome
+	case "book":
+		return wire.NavIconDoc
+	case "card":
+		return wire.NavIconWallet
+	case "star":
+		return wire.NavIconStar
+	case "heart":
+		return wire.NavIconHeart
+	case "bag":
+		return wire.NavIconList
+	case "tag":
+		return wire.NavIconTag
+	case "bolt":
+		return wire.NavIconBolt
+	case "cpu":
+		return wire.NavIconSettings
+	default:
+		return wire.NavIconFolder
 	}
 }
 
@@ -152,6 +205,12 @@ func (l uiLang) templateTitlePlaceholder(id string) string {
 		return l.t("例如：工资卡 / 招行储蓄卡，留空自动命名", "e.g. Salary Card — auto-named if blank")
 	case "document":
 		return l.t("例如：本人护照 / 身份证，留空自动命名", "e.g. Passport / ID — auto-named if blank")
+	case "vehicle":
+		return l.t("例如：家用车，留空自动命名", "e.g. Family Car — auto-named if blank")
+	case "insurance":
+		return l.t("例如：车险 / 医疗险，留空自动命名", "e.g. Auto / Health Policy — auto-named if blank")
+	case "membership":
+		return l.t("例如：国航 / 万豪会员，留空自动命名", "e.g. Airline / Hotel Loyalty — auto-named if blank")
 	case "utility_account":
 		return l.t("例如：医保 / 家里电费户号，留空自动命名", "e.g. Power Meter — auto-named if blank")
 	case "emergency_health":
@@ -276,15 +335,71 @@ func (l uiLang) fieldLabel(key, zhFallback string) string {
 		return l.t("字段名 3", "Field Label 3")
 	case "value_3":
 		return l.t("字段值 3", "Field Value 3")
+	case "plate_number":
+		return l.t("车牌号", "License Plate")
+	case "model":
+		return l.t("车型", "Model")
+	case "vin":
+		return l.t("车架号 VIN", "VIN")
+	case "engine_number":
+		return l.t("发动机号", "Engine Number")
+	case "insurer":
+		return l.t("保险公司", "Insurer")
+	case "inspection_expiry":
+		return l.t("年检到期日", "Inspection Expiry")
+	case "insurance_expiry":
+		return l.t("保险到期日", "Insurance Expiry")
+	case "policy_type":
+		return l.t("险种", "Policy Type")
+	case "insured_person":
+		return l.t("被保人", "Insured Person")
+	case "policy_number":
+		return l.t("保单号", "Policy Number")
+	case "claim_phone":
+		return l.t("报案/客服电话", "Claims / Customer Service")
+	case "effective_date":
+		return l.t("生效日期", "Effective Date")
+	case "program":
+		return l.t("平台/航司/酒店", "Program")
+	case "member_number":
+		return l.t("会员号/卡号", "Member Number")
+	case "tier":
+		return l.t("等级", "Tier")
+	case "bound_phone":
+		return l.t("绑定手机", "Linked Phone")
 	default:
+		if zhFallback != "" {
+			return zhFallback
+		}
 		return key
 	}
 }
 
+func (l uiLang) fieldLabelFor(templateID, key, fallback string) string {
+	if strings.HasPrefix(templateID, "ct_") && fallback != "" {
+		return fallback
+	}
+	if key == "expiry_date" && templateID == "insurance" {
+		return l.t("到期/续保日期", "Expiry / Renewal Date")
+	}
+	if key == "expiry_date" && templateID == "membership" {
+		return l.t("有效期", "Expiry Date")
+	}
+	return l.fieldLabel(key, fallback)
+}
+
 func (l uiLang) fieldPlaceholder(key string) string {
 	switch key {
-	case "issue_date", "expiry_date", "birthday":
+	case "issue_date", "expiry_date", "birthday", "inspection_expiry", "insurance_expiry", "effective_date":
 		return "YYYY-MM-DD"
+	case "plate_number":
+		return l.t("例如：沪A·88888", "e.g. ABC-1234")
+	case "policy_type":
+		return l.t("例如：车险 / 重疾险 / 意外险", "e.g. Auto / Health / Life")
+	case "program":
+		return l.t("例如：国航 / 万豪 / 山姆", "e.g. Delta / Marriott / Costco")
+	case "tier":
+		return l.t("例如：金卡 / 白金卡", "e.g. Gold / Platinum")
 	case "postal_code":
 		return l.t("留空按城市自动补全", "Auto-filled from city if blank")
 	case "address_type":
@@ -316,7 +431,7 @@ func (l uiLang) fieldPlaceholder(key string) string {
 }
 
 func (l uiLang) fieldDetail(spec vault.FieldSpec) string {
-	if spec.Key == "expiry_date" {
+	if spec.ExpiryAlert || spec.Key == "expiry_date" {
 		return l.t("填写后将在到期前 90 天自动提醒。", "Enables a 90-day reminder before expiry.")
 	}
 	return ""

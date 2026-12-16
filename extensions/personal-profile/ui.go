@@ -341,8 +341,11 @@ func (app *vaultApp) action(ctx context.Context, request *ext.UIRequest) (*wire.
 		}
 	case "open_profile", "open_pinned_profile", "open_search_profile":
 		st = pageState{Screen: screenProfile, Query: st.Query, ID: arg}
-	case "open_record", "open_pinned_record", "open_expiry_record", "open_search_record":
+	case "open_record", "open_pinned_record", "open_search_record":
 		st = pageState{Screen: screenRecord, Query: st.Query, ID: arg}
+	case "open_expiry_record":
+		recID, _, _ := strings.Cut(arg, ":")
+		st = pageState{Screen: screenRecord, Query: st.Query, ID: recID}
 	case "open_slot_record":
 		_, recID, _ := strings.Cut(arg, ":")
 		st = pageState{Screen: screenRecord, Query: st.Query, ID: recID}
@@ -846,7 +849,7 @@ func (app *vaultApp) renderSidePane(
 		var everyday, finance, more []vault.RecordInfo
 		for _, r := range owner.Records {
 			if r.Pinned {
-				pinnedItems = append(pinnedItems, sideRecordRow(r, "open_pinned_record", alertMap, l))
+				pinnedItems = append(pinnedItems, sideRecordRow(r, "open_pinned_record", owner.CustomTypes, alertMap, l))
 				continue
 			}
 			// Primary self identity is represented directly by My Card at the top of the sidebar.
@@ -856,7 +859,7 @@ func (app *vaultApp) renderSidePane(
 			switch r.TemplateID {
 			case "address", "invoice", "contact":
 				everyday = append(everyday, r)
-			case "document", "bank_card", "utility_account":
+			case "document", "bank_card", "vehicle", "insurance", "utility_account":
 				finance = append(finance, r)
 			default:
 				more = append(more, r)
@@ -874,31 +877,31 @@ func (app *vaultApp) renderSidePane(
 
 		// 3. Three calm real-item sections (only showing non-empty sections)
 		sortGroupRecords(everyday, []string{"address", "invoice", "contact"})
-		sortGroupRecords(finance, []string{"document", "bank_card", "utility_account"})
-		sortGroupRecords(more, []string{"key_contact", "emergency_health", "custom", "identity"})
+		sortGroupRecords(finance, []string{"document", "bank_card", "vehicle", "insurance", "utility_account"})
+		sortGroupRecords(more, []string{"membership", "key_contact", "emergency_health", "custom", "identity"})
 
 		if len(everyday) > 0 {
 			sections = append(sections, wire.Section{
 				Key:   "side-group-everyday",
 				Pane:  wire.PaneSide,
 				Title: l.t("常用填表", "Everyday Forms"),
-				Items: sideRecordRows(everyday, "open_record", alertMap, l),
+				Items: sideRecordRows(everyday, "open_record", owner.CustomTypes, alertMap, l),
 			})
 		}
 		if len(finance) > 0 {
 			sections = append(sections, wire.Section{
 				Key:   "side-group-finance",
 				Pane:  wire.PaneSide,
-				Title: l.t("证件与金融", "Documents & Finance"),
-				Items: sideRecordRows(finance, "open_record", alertMap, l),
+				Title: l.t("证件与资产", "Documents & Assets"),
+				Items: sideRecordRows(finance, "open_record", owner.CustomTypes, alertMap, l),
 			})
 		}
 		if len(more) > 0 {
 			sections = append(sections, wire.Section{
 				Key:   "side-group-more",
 				Pane:  wire.PaneSide,
-				Title: l.t("亲友与补充", "People & More"),
-				Items: sideRecordRows(more, "open_record", alertMap, l),
+				Title: l.t("亲友与更多", "People & More"),
+				Items: sideRecordRows(more, "open_record", owner.CustomTypes, alertMap, l),
 			})
 		}
 
@@ -1021,9 +1024,9 @@ func renderSideSearchSection(
 		row := wire.Component{
 			Type:     wire.ComponentRow,
 			Key:      "side-hit-r-" + hit.RecordID,
-			Icon:     l.templateIcon(hit.TemplateID),
+			Icon:     templateDisplayIcon(hit.TemplateID, owner.CustomTypes, l),
 			Title:    hit.Title,
-			Subtitle: l.templateName(hit.TemplateID),
+			Subtitle: templateDisplayName(hit.TemplateID, owner.CustomTypes, l),
 			Action:   &wire.Action{ID: "open_search_record:" + hit.RecordID},
 		}
 		if alert, ok := alertMap[hit.RecordID]; ok {
@@ -1196,21 +1199,21 @@ func myCardSideRow(card vault.MyCard, l uiLang) wire.Component {
 	}
 }
 
-func sideRecordRows(records []vault.RecordInfo, actionPrefix string, alertMap map[string]vault.ExpiryAlert, l uiLang) []wire.Component {
+func sideRecordRows(records []vault.RecordInfo, actionPrefix string, customTypes []vault.CustomType, alertMap map[string]vault.ExpiryAlert, l uiLang) []wire.Component {
 	out := make([]wire.Component, 0, len(records))
 	for _, r := range records {
-		out = append(out, sideRecordRow(r, actionPrefix, alertMap, l))
+		out = append(out, sideRecordRow(r, actionPrefix, customTypes, alertMap, l))
 	}
 	return out
 }
 
-func sideRecordRow(r vault.RecordInfo, actionPrefix string, alertMap map[string]vault.ExpiryAlert, l uiLang) wire.Component {
+func sideRecordRow(r vault.RecordInfo, actionPrefix string, customTypes []vault.CustomType, alertMap map[string]vault.ExpiryAlert, l uiLang) wire.Component {
 	row := wire.Component{
 		Type:     wire.ComponentRow,
 		Key:      "side-" + actionPrefix + "-" + r.ID,
-		Icon:     l.templateIcon(r.TemplateID),
+		Icon:     templateDisplayIcon(r.TemplateID, customTypes, l),
 		Title:    r.Title,
-		Subtitle: calmRecordSubtitle(r, alertMap, l),
+		Subtitle: calmRecordSubtitle(r, customTypes, alertMap, l),
 		Action:   &wire.Action{ID: actionPrefix + ":" + r.ID},
 	}
 	if r.Pinned {
@@ -1247,7 +1250,7 @@ func sideProfileRow(p vault.ProfileInfo, actionPrefix string, l uiLang) wire.Com
 
 // calmRecordSubtitle returns a concise, privacy-safe subtitle for a record row or header
 // without ever leaking unmasked L2/L3 plaintext.
-func calmRecordSubtitle(r vault.RecordInfo, alertMap map[string]vault.ExpiryAlert, l uiLang) string {
+func calmRecordSubtitle(r vault.RecordInfo, customTypes []vault.CustomType, alertMap map[string]vault.ExpiryAlert, l uiLang) string {
 	if alert, ok := alertMap[r.ID]; ok {
 		return l.t("到期：", "Expires: ") + alert.ExpiryDate
 	}
@@ -1283,6 +1286,18 @@ func calmRecordSubtitle(r vault.RecordInfo, alertMap map[string]vault.ExpiryAler
 		if v := maskedByKey["doc_number"]; v != "" && v != "****" {
 			return v
 		}
+	case "vehicle":
+		if v := maskedByKey["plate_number"]; v != "" && v != "****" {
+			return v
+		}
+	case "insurance":
+		if v := maskedByKey["policy_number"]; v != "" && v != "****" {
+			return v
+		}
+	case "membership":
+		if v := maskedByKey["member_number"]; v != "" && v != "****" {
+			return v
+		}
 	case "utility_account":
 		if v := maskedByKey["account_number"]; v != "" && v != "****" {
 			return v
@@ -1299,7 +1314,7 @@ func calmRecordSubtitle(r vault.RecordInfo, alertMap map[string]vault.ExpiryAler
 	if kw := joinKeywords(r.Alias, r.Tags); kw != "" {
 		return kw
 	}
-	return l.templateName(r.TemplateID)
+	return templateDisplayName(r.TemplateID, customTypes, l)
 }
 
 func (app *vaultApp) renderMyCardDetail(
@@ -1456,9 +1471,9 @@ func (app *vaultApp) renderMyCardDetail(
 		})
 	}
 
-	// Non-sensitive expiry alerts on overview when documents are expiring/expired
+	// Non-sensitive expiry alerts on overview when documents or dated records are expiring/expired
 	if len(alerts) > 0 {
-		sections = append(sections, expiryAlertsSection(alerts, l))
+		sections = append(sections, expiryAlertsSection(owner, alerts, l))
 	}
 
 	return l.t("我的名片", "My Card"), sections
@@ -1485,16 +1500,29 @@ func expiryAlertBadge(alert vault.ExpiryAlert, l uiLang) wire.Badge {
 	}
 }
 
-// expiryAlertsSection renders a compact, non-sensitive document expiry section.
-// It uses only ExpiryAlert metadata (doc_type, expiry_date, days_left) and never displays doc_number or any L3 value.
-func expiryAlertsSection(alerts []vault.ExpiryAlert, l uiLang) wire.Section {
+// expiryAlertsSection renders a compact, non-sensitive expiry section across documents, vehicles, policies, memberships, and custom types.
+// It uses only ExpiryAlert metadata and never displays L3 values.
+func expiryAlertsSection(owner vault.OwnerState, alerts []vault.ExpiryAlert, l uiLang) wire.Section {
+	recTitles := make(map[string]string, len(owner.Records))
+	for _, r := range owner.Records {
+		recTitles[r.ID] = r.Title
+	}
 	hasExpired := false
 	items := make([]wire.Component, 0, len(alerts))
 	for _, a := range alerts {
 		badge := expiryAlertBadge(a, l)
 		title := strings.TrimSpace(a.DocType)
 		if title == "" {
-			title = l.t("个人证件", "Personal Document")
+			recTitle := strings.TrimSpace(recTitles[a.RecordID])
+			alertTitle := strings.TrimSpace(a.Title)
+			switch {
+			case a.TemplateID == "document":
+				title = l.t("个人证件", "Personal Document")
+			case recTitle != "" && alertTitle != "" && recTitle != alertTitle:
+				title = recTitle + " · " + alertTitle
+			default:
+				title = cmp.Or(recTitle, alertTitle, templateDisplayName(a.TemplateID, owner.CustomTypes, l))
+			}
 		}
 		icon := wire.NavIconCalendar
 		iconColor := "amber"
@@ -1506,15 +1534,21 @@ func expiryAlertsSection(alerts []vault.ExpiryAlert, l uiLang) wire.Section {
 			icon = wire.NavIconWarning
 			iconColor = "amber"
 		}
+		itemKey := "expiry-alert-" + a.RecordID
+		actionID := "open_expiry_record:" + a.RecordID
+		if a.FieldKey != "" && a.FieldKey != "expiry_date" {
+			itemKey += "-" + a.FieldKey
+			actionID += ":" + a.FieldKey
+		}
 		items = append(items, wire.Component{
 			Type:      wire.ComponentRow,
-			Key:       "expiry-alert-" + a.RecordID,
+			Key:       itemKey,
 			Icon:      icon,
 			IconColor: iconColor,
 			Title:     title,
 			Subtitle:  l.t("到期日期：", "Expires: ") + a.ExpiryDate,
 			Badge:     &badge,
-			Action:    &wire.Action{ID: "open_expiry_record:" + a.RecordID},
+			Action:    &wire.Action{ID: actionID},
 		})
 	}
 	secColor := "amber"
@@ -1524,10 +1558,10 @@ func expiryAlertsSection(alerts []vault.ExpiryAlert, l uiLang) wire.Section {
 	return wire.Section{
 		Key:       "home-expiry-alerts",
 		Pane:      wire.PaneMain,
-		Title:     l.t(fmt.Sprintf("证件到期提醒（%d）", len(alerts)), fmt.Sprintf("Document expiry alerts (%d)", len(alerts))),
+		Title:     l.t(fmt.Sprintf("到期提醒（%d）", len(alerts)), fmt.Sprintf("Expiry alerts (%d)", len(alerts))),
 		Icon:      wire.NavIconWarning,
 		IconColor: secColor,
-		Footer:    l.t("点击证件查看或更新；提醒卡片不展示证件号。", "Tap a document to view or update; document numbers are never displayed here."),
+		Footer:    l.t("点击条目查看或更新；提醒卡片不展示敏感号码。", "Tap an item to view or update; sensitive numbers are never displayed here."),
 		Items:     items,
 	}
 }
@@ -2142,7 +2176,7 @@ func (app *vaultApp) renderRecordDetail(
 		badges = append(badges, wire.Badge{Text: l.t("已置顶", "Pinned"), Color: "amber"})
 	}
 
-	subParts := []string{l.templateName(r.TemplateID)}
+	subParts := []string{templateDisplayName(r.TemplateID, owner.CustomTypes, l)}
 	if len(owner.Subjects) > 1 && r.SubjectTitle != "" {
 		subParts = append(subParts, r.SubjectTitle)
 	}
@@ -2172,7 +2206,7 @@ func (app *vaultApp) renderRecordDetail(
 	}, st, l))
 
 	// Clean fields list (no badge spam on every field!)
-	fieldItems := buildCleanFieldRows(revealedFields, st.Reveal, nativeCopyEnabled(request), l)
+	fieldItems := buildCleanFieldRows(r.TemplateID, revealedFields, st.Reveal, nativeCopyEnabled(request), l)
 	if len(fieldItems) > 0 {
 		sections = append(sections, wire.Section{
 			Key:   "record-fields",
@@ -2224,7 +2258,7 @@ func (app *vaultApp) renderRecordDetail(
 	return r.Title, sections
 }
 
-func buildCleanFieldRows(fields []vault.FieldInfo, revealed, native bool, l uiLang) []wire.Component {
+func buildCleanFieldRows(templateID string, fields []vault.FieldInfo, revealed, native bool, l uiLang) []wire.Component {
 	var items []wire.Component
 	actionRows := 0
 	attachCopy := func(row *wire.Component, text string, level vault.Sensitivity) {
@@ -2281,13 +2315,13 @@ func buildCleanFieldRows(fields []vault.FieldInfo, revealed, native bool, l uiLa
 			i++
 			continue
 		}
-		if f.Key == "gender" && revealed && f.PlainValue != "" {
+		if f.Key == "gender" && !strings.HasPrefix(templateID, "ct_") && revealed && f.PlainValue != "" {
 			val = l.genderLabel(f.PlainValue)
 		}
 		items = append(items, wire.Component{
 			Type:  wire.ComponentRow,
 			Key:   "rfield-" + f.Key,
-			Title: l.fieldLabel(f.Key, f.Label),
+			Title: l.fieldLabelFor(templateID, f.Key, f.Label),
 			Value: val,
 		})
 		attachCopy(&items[len(items)-1], f.PlainValue, f.EffectiveSensitivity)
@@ -2362,7 +2396,7 @@ func parseDisplayEntryLines(text string) []chipPair {
 	return pairs
 }
 
-func buildChipsForFields(fields []vault.FieldInfo, l uiLang) []chipPair {
+func buildChipsForFields(templateID string, fields []vault.FieldInfo, l uiLang) []chipPair {
 	var chips []chipPair
 	for i := 0; i < len(fields); i++ {
 		f := fields[i]
@@ -2376,16 +2410,16 @@ func buildChipsForFields(fields []vault.FieldInfo, l uiLang) []chipPair {
 		if slot, ok := strings.CutPrefix(f.Key, "label_"); ok && i+1 < len(fields) && fields[i+1].Key == "value_"+slot {
 			next := fields[i+1]
 			if next.PlainValue != "" {
-				chips = append(chips, chipPair{cmp.Or(f.PlainValue, l.fieldLabel(f.Key, f.Label)), next.PlainValue})
+				chips = append(chips, chipPair{cmp.Or(f.PlainValue, l.fieldLabelFor(templateID, f.Key, f.Label)), next.PlainValue})
 			}
 			i++
 			continue
 		}
-		if f.Key == "gender" {
-			chips = append(chips, chipPair{l.fieldLabel(f.Key, f.Label), l.genderLabel(f.PlainValue)})
+		if f.Key == "gender" && !strings.HasPrefix(templateID, "ct_") {
+			chips = append(chips, chipPair{l.fieldLabelFor(templateID, f.Key, f.Label), l.genderLabel(f.PlainValue)})
 			continue
 		}
-		chips = append(chips, chipPair{l.fieldLabel(f.Key, f.Label), f.PlainValue})
+		chips = append(chips, chipPair{l.fieldLabelFor(templateID, f.Key, f.Label), f.PlainValue})
 	}
 	return chips
 }
@@ -2576,7 +2610,7 @@ func buildCopySection(svc *vault.Service, request *ext.UIRequest, target copyTar
 		for _, f := range target.fields {
 			fieldChoices = append(fieldChoices, wire.Choice{
 				Value: f.Key,
-				Title: l.fieldLabel(f.Key, f.Label),
+				Title: l.fieldLabelFor(target.templateID, f.Key, f.Label),
 			})
 		}
 		encoded, _ := json.Marshal(kept)
@@ -2623,7 +2657,7 @@ func buildCopySection(svc *vault.Service, request *ext.UIRequest, target copyTar
 				Key:  "copy-code-block",
 				Text: proj.Text,
 			})
-			if chips := buildChipsForFields(target.revealedFields, l); len(chips) > 0 {
+			if chips := buildChipsForFields(target.templateID, target.revealedFields, l); len(chips) > 0 {
 				if md := formatChipsMarkdown(chips); md != "" {
 					items = append(items,
 						wire.Component{
@@ -2730,7 +2764,7 @@ func renderSensitivityView(r vault.RecordInfo, st *pageState, l uiLang) (string,
 
 	// Field-level sensitivity controls
 	for _, f := range r.Fields {
-		label := l.fieldLabel(f.Key, f.Label)
+		label := l.fieldLabelFor(r.TemplateID, f.Key, f.Label)
 		overridden := f.OverrideSensitivity != vault.Inherit
 		b := l.sensitivityBadge(f.EffectiveSensitivity, overridden || r.Sensitivity != vault.Inherit)
 		statusDesc := l.t("推荐：", "Default: ") + l.sensitivityName(f.DefaultSensitivity)

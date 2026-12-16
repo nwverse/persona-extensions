@@ -26,7 +26,7 @@ Keep an encrypted backup of `vault.pv` and store its credential separately. Veri
 
 ## Choose a record template
 
-The vault and bundle API support 13 built-in templates and reusable custom types. The updated picker and custom type editor will ship in a separate UI change.
+The vault, Titanium WebUI, declarative fallback UI, and bundle API support 13 built-in templates and reusable custom types with per-field widgets.
 
 | Template | What it stores | Assistant drafts |
 | --- | --- | --- |

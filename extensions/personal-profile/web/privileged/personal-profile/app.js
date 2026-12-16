@@ -1,4 +1,4 @@
-// Personal Profile — Privileged Rich WebUI v2 Workbench (0.3.4)
+// Personal Profile — Privileged Rich WebUI v2 Workbench (0.4.0)
 // Minimal Topbar + Two-Pane Titanium Vault (Apple Card × macOS Passwords).
 // Zero external dependencies, pure DOM construction, memory-only ephemeral state.
 
@@ -11,7 +11,7 @@ import {
   subscribeTheme,
 } from "./bridge.js";
 import { createI18n, htmlLangForLocale } from "./i18n.js";
-import { createIcon, templateIconName } from "./icons.js";
+import { CUSTOM_TYPE_ICONS, createIcon, templateIconName } from "./icons.js";
 
 const appRoot = document.getElementById("app");
 const sheetRoot = document.getElementById("sheet-root");
@@ -22,14 +22,24 @@ const MONO_FIELD_KEYS = new Set([
   "alt_phone",
   "company_phone",
   "emergency_contact_phone",
+  "claim_phone",
+  "bound_phone",
   "postal_code",
   "tax_id",
   "bank_account",
   "card_number",
   "doc_number",
   "account_number",
+  "plate_number",
+  "vin",
+  "engine_number",
+  "policy_number",
+  "member_number",
   "issue_date",
   "expiry_date",
+  "inspection_expiry",
+  "insurance_expiry",
+  "effective_date",
   "birthday",
 ]);
 
@@ -43,20 +53,49 @@ const MULTILINE_FIELD_KEYS = new Set([
   "medical_notes",
 ]);
 
-const DATE_FIELD_KEYS = new Set(["issue_date", "expiry_date", "birthday"]);
+const DATE_FIELD_KEYS = new Set([
+  "issue_date",
+  "expiry_date",
+  "inspection_expiry",
+  "insurance_expiry",
+  "effective_date",
+  "birthday",
+]);
 
 const CATEGORY_ORDER = [
   "document",
   "address",
   "bank_card",
   "invoice",
+  "vehicle",
+  "insurance",
+  "membership",
   "utility_account",
-  "contact",
-  "identity",
   "emergency_health",
+  "contact",
   "key_contact",
+  "identity",
   "custom",
 ];
+
+// Built-in structured types shown in the New Record type picker.
+// Standalone "identity" is omitted (owner identity lives in My Card);
+// ad-hoc "custom" is shown in the dedicated bottom section alongside "+ New Record Type".
+const BUILTIN_PICKER_IDS = [
+  "document",
+  "address",
+  "bank_card",
+  "invoice",
+  "vehicle",
+  "insurance",
+  "membership",
+  "utility_account",
+  "emergency_health",
+  "contact",
+  "key_contact",
+];
+
+const CUSTOM_WIDGET_OPTIONS = ["text", "textarea", "number", "phone", "email", "date", "select"];
 
 const ADDRESS_DEFAULT_COPY_FIELDS = [
   "recipient",
@@ -221,6 +260,52 @@ function templateLabel(templateId) {
   const list = state.overview?.templates || [];
   const found = list.find((item) => item.id === templateId);
   return found ? found.label : templateId;
+}
+
+function findTemplateSpec(overview, templateId) {
+  return (overview?.templates || []).find((item) => item.id === templateId) || null;
+}
+
+function fieldSpecFor(overview, templateId, fieldKey) {
+  const tpl = findTemplateSpec(overview, templateId);
+  if (!tpl || !Array.isArray(tpl.fields)) return null;
+  return tpl.fields.find((f) => f.key === fieldKey) || null;
+}
+
+function templateIconFor(overview, templateId) {
+  return templateIconName(templateId, overview);
+}
+
+function levelShortLabel(level) {
+  const s = t();
+  if (level >= 3) return s.level3Short;
+  if (level === 2) return s.level2Short;
+  return s.level1Short;
+}
+
+function isMonoWidget(widget) {
+  return widget === "number" || widget === "phone" || widget === "email" || widget === "date";
+}
+
+function parseSelectOptionsInput(raw) {
+  const parts = String(raw || "").split(/[,，、]/);
+  const out = [];
+  const seen = new Set();
+  for (const part of parts) {
+    const clean = part.trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function nextCustomFieldKey(fields, seedSeq = 1) {
+  const used = new Set((fields || []).map((f) => f.key));
+  let n = Math.max(1, seedSeq);
+  while (used.has(`f_${n}`)) n += 1;
+  return { key: `f_${n}`, nextSeq: n + 1 };
 }
 
 function subjectTitle(subjectId) {
@@ -784,8 +869,15 @@ async function handleRowQuickCopy(rec) {
     }
     const fields = detail.fields || [];
     const targetField =
-      fields.find((f) => f.key === "doc_number" || f.key === "card_number" || f.key === "account_number") ||
-      fields[0];
+      fields.find(
+        (f) =>
+          f.key === "doc_number" ||
+          f.key === "card_number" ||
+          f.key === "plate_number" ||
+          f.key === "policy_number" ||
+          f.key === "member_number" ||
+          f.key === "account_number"
+      ) || fields[0];
     if (targetField) {
       const params = { id: detail.id, field: targetField.key };
       if (targetField.sensitive) {
@@ -960,7 +1052,9 @@ function captureFocusedEditorControl() {
         ? `[data-field-input="${active.dataset.fieldInput}"]`
         : active.dataset?.recordField
           ? `[data-record-field="${active.dataset.recordField}"]`
-          : null;
+          : active.dataset?.ctField
+            ? `[data-ct-field="${active.dataset.ctField}"]`
+            : null;
   if (!selector) return null;
   return {
     selector,
@@ -1122,6 +1216,7 @@ function openRecordEditor(rec) {
     titleTouched: false,
     pinned: Boolean(rec.pinned),
     pinnedInitial: Boolean(rec.pinned),
+    moreOpen: false,
     values,
     placeholders,
     existingKeys,
@@ -1168,14 +1263,53 @@ function openRecordEditor(rec) {
   }
 }
 
+function prefillNewRecordFromMyCard(editor, seq) {
+  const tplId = editor.templateId;
+  if (!["address", "bank_card", "document", "insurance"].includes(tplId)) return;
+  const cardFields = state.overview?.my_card?.fields || [];
+  if (cardFields.length === 0) return;
+
+  invokeAction("reveal_ordinary", { scope: "my_card" })
+    .then((res) => {
+      if (seq !== editorSeq || state.editor !== editor || editor.isEdit || editor.step !== "form" || editor.templateId !== tplId) {
+        return;
+      }
+      const plain = res?.data?.fields || {};
+      let changed = false;
+      const fill = (key, val) => {
+        if (val && !editor.touched[key] && !editor.values[key]) {
+          editor.values[key] = val;
+          editor.touched[key] = true;
+          changed = true;
+        }
+      };
+      if (tplId === "address") {
+        fill("recipient", plain.name);
+        fill("phone", plain.phone);
+      } else if (tplId === "bank_card" || tplId === "document") {
+        fill("holder_name", plain.name);
+      } else if (tplId === "insurance") {
+        fill("insured_person", plain.name);
+      }
+      if (changed) {
+        const focusSnap = captureFocusedEditorControl();
+        renderCanvasOnly();
+        restoreFocusedEditorControl(focusSnap);
+      }
+    })
+    .catch(() => {
+      // Ignore prefill errors; user can always enter fields manually.
+    });
+}
+
 function openNewRecordEditor(initialTemplateId = "") {
-  ++editorSeq;
+  const seq = ++editorSeq;
   const templates = orderedTemplates(state.overview);
   const subjects = state.overview?.subjects || [];
   const defaultSubject =
     state.subjectFilter && subjects.some((s) => s.id === state.subjectFilter)
       ? state.subjectFilter
-      : subjects[0]?.id || "";
+      : subjects.find((s) => s.id === "subj_self")?.id || subjects[0]?.id || "";
   const validInitial =
     initialTemplateId && templates.some((item) => item.id === initialTemplateId) ? initialTemplateId : "";
 
@@ -1193,6 +1327,7 @@ function openNewRecordEditor(initialTemplateId = "") {
     titleTouched: false,
     pinned: false,
     pinnedInitial: false,
+    moreOpen: false,
     values: {},
     placeholders: {},
     existingKeys: {},
@@ -1208,6 +1343,100 @@ function openNewRecordEditor(initialTemplateId = "") {
   state.rightMode = "new-record";
   state.mobilePushed = true;
   render();
+  if (validInitial) {
+    prefillNewRecordFromMyCard(state.editor, seq);
+  }
+}
+
+function openCustomTypeEditor(customType = null, returnToPicker = true) {
+  ++editorSeq;
+  const isEdit = Boolean(customType && customType.id);
+  const prevReturnMode = state.editor?.returnMode || (state.selectedId ? "record" : "mycard");
+  const prevReturnMobile =
+    state.editor && "returnMobilePushed" in state.editor ? Boolean(state.editor.returnMobilePushed) : state.mobilePushed;
+
+  let fields = [];
+  let maxSeq = 0;
+  if (isEdit && Array.isArray(customType.fields) && customType.fields.length > 0) {
+    fields = customType.fields.map((f) => {
+      const m = /^f_(\d+)$/.exec(f.key || "");
+      if (m) maxSeq = Math.max(maxSeq, Number(m[1]));
+      return {
+        key: f.key,
+        label: f.label || "",
+        widget: f.widget || "text",
+        optionsText: Array.isArray(f.options) ? f.options.join(", ") : "",
+        expiry_alert: Boolean(f.expiry_alert),
+        default_sensitivity: Number(f.default_sensitivity) || 2,
+      };
+    });
+  } else {
+    fields = [
+      {
+        key: "f_1",
+        label: "",
+        widget: "text",
+        optionsText: "",
+        expiry_alert: false,
+        default_sensitivity: 2,
+      },
+    ];
+    maxSeq = 1;
+  }
+
+  state.editor = {
+    kind: "custom-type",
+    isEdit,
+    returnToPicker: Boolean(returnToPicker),
+    returnMode: prevReturnMode,
+    returnMobilePushed: prevReturnMobile,
+    typeId: isEdit ? customType.id : "",
+    name: isEdit ? customType.name || "" : "",
+    description: isEdit ? customType.description || "" : "",
+    icon: isEdit && customType.icon ? customType.icon : "folder",
+    activePreset: "",
+    fields,
+    nextFieldSeq: maxSeq + 1,
+    saving: false,
+    error: "",
+  };
+  state.rightMode = "custom-type";
+  state.mobilePushed = true;
+  render();
+}
+
+async function handleDeleteCustomType(typeId) {
+  const s = t();
+  const returnToPicker = Boolean(state.editor?.returnToPicker);
+  try {
+    const res = await invokeAction("delete_custom_type", {
+      version: state.overview.version,
+      id: typeId,
+    });
+    state.sheet = null;
+    if (state.navFilter === typeId) {
+      state.navFilter = "all";
+    }
+    showToast(res.toast || s.customTypeDeleted);
+    await loadOverview(state.selectedId);
+    if (returnToPicker) {
+      openNewRecordEditor("");
+    } else {
+      cancelEditor();
+    }
+  } catch (err) {
+    state.sheet = null;
+    const msg = err?.code === "in_use" ? s.customTypeErrInUse : mapActionError(err);
+    if (state.editor?.kind === "custom-type") {
+      state.editor.error = msg;
+    }
+    if (err?.code === "conflict" || err?.code === "locked") {
+      await loadOverview(state.selectedId);
+    }
+    showToast(msg, true);
+    renderCanvasOnly();
+    renderSheet();
+  }
 }
 
 /* ============================================================
@@ -1789,7 +2018,7 @@ function populateListDynamic(container, overview) {
 
       const left = el("div", "pp-item-left");
       const iconChip = el("span", "icon-chip");
-      iconChip.appendChild(createIcon(templateIconName(rec.template_id), 16));
+      iconChip.appendChild(createIcon(templateIconFor(overview, rec.template_id), 16));
 
       const textCol = el("div", "pp-item-text");
       const titleRow = el("div", "pp-item-title-row");
@@ -2073,10 +2302,16 @@ function buildMyCardCanvas(overview) {
       row.type = "button";
       const lead = el("div", "pp-expiry-lead");
       const chip = el("span", "icon-chip sm");
-      chip.appendChild(createIcon("idCard", 14));
+      chip.appendChild(createIcon(templateIconFor(overview, alert.template_id), 14));
+      const matchedRec = (overview.records || []).find((r) => r.id === alert.record_id);
+      const alertHeadline = alert.doc_type
+        ? alert.doc_type
+        : matchedRec?.title && alert.title && matchedRec.title !== alert.title
+          ? `${matchedRec.title} · ${alert.title}`
+          : matchedRec?.title || alert.title || templateLabel(alert.template_id);
       const textWrap = el("div", "");
       textWrap.append(
-        el("div", "pp-expiry-name", alert.doc_type || alert.title),
+        el("div", "pp-expiry-name", alertHeadline),
         el("div", "pp-expiry-date mono", alert.expiry_date || "")
       );
       lead.append(chip, textWrap);
@@ -2125,7 +2360,7 @@ function buildRecordDetailCanvas(overview) {
   const head = el("header", "pp-detail-head");
   const ident = el("div", "pp-detail-ident");
   const iconBox = el("span", "icon-chip lg");
-  iconBox.appendChild(createIcon(templateIconName(rec.template_id), 20));
+  iconBox.appendChild(createIcon(templateIconFor(overview, rec.template_id), 20));
 
   const titleCol = el("div", "pp-detail-title-col");
   titleCol.appendChild(el("h2", "pp-detail-title", rec.title || templateLabel(rec.template_id)));
@@ -2286,7 +2521,8 @@ function buildRecordDetailCanvas(overview) {
   for (const field of recFields) {
     const plainText = revealed && typeof revealed[field.key] === "string" ? revealed[field.key] : null;
     const displayVal = plainText !== null ? plainText : field.display;
-    const isMono = MONO_FIELD_KEYS.has(field.key);
+    const spec = fieldSpecFor(overview, rec.template_id, field.key);
+    const isMono = MONO_FIELD_KEYS.has(field.key) || isMonoWidget(spec?.widget);
 
     const buildValueNode = () => {
       if (field.key === "entries") {
@@ -2309,7 +2545,7 @@ function buildRecordDetailCanvas(overview) {
       lbl.appendChild(el("span", "", field.label));
       const lvl = el("span", field.level >= 3 ? "level-pill is-l3" : "level-pill");
       if (field.level >= 3) lvl.appendChild(createIcon("lock", 9));
-      lvl.appendChild(el("span", "", `L${field.level}`));
+      lvl.appendChild(el("span", "", levelShortLabel(field.level)));
       lbl.appendChild(lvl);
       return lbl;
     };
@@ -2451,10 +2687,9 @@ function buildMyCardEditorCanvas() {
   const barInner = el("div", "pp-editor-bar-inner");
 
   const barLeft = el("div", "pp-editor-bar-left");
-  const cancelBtn = el("button", "btn btn-ghost btn-sm");
+  const cancelBtn = el("button", "btn btn-ghost btn-sm", s.btnCancel);
   cancelBtn.type = "button";
   cancelBtn.dataset.action = "cancel-editor";
-  cancelBtn.append(createIcon("arrowLeft", 14), el("span", "", s.btnCancel));
   cancelBtn.addEventListener("click", cancelEditor);
   barLeft.append(cancelBtn, el("h2", "pp-editor-title", s.drawerMyCardTitle));
 
@@ -2607,7 +2842,7 @@ function buildMyCardEditorCanvas() {
     lblRow.appendChild(el("label", "form-label", label));
     if (d.sensitiveKeys.includes(key)) {
       const badge = el("span", "level-pill is-l3");
-      badge.append(createIcon("lock", 9), el("span", "", "L3"));
+      badge.append(createIcon("lock", 9), el("span", "", s.level3Short));
       lblRow.appendChild(badge);
     }
     head.appendChild(lblRow);
@@ -2736,14 +2971,27 @@ function buildRecordEditorCanvas(overview) {
   const subjects = overview.subjects || [];
   const currentTpl = templates.find((item) => item.id === d.templateId) || templates[0];
 
+  const selectTemplateForCreate = (templateId) => {
+    const seq = ++editorSeq;
+    d.templateId = templateId;
+    d.step = "form";
+    d.values = {};
+    d.touched = {};
+    d.cleared = {};
+    d.error = "";
+    d.moreOpen = false;
+    renderCanvasOnly();
+    prefillNewRecordFromMyCard(d, seq);
+  };
+
   // Step 1 for New Record: On-demand Template Picker Grid
   if (!d.isEdit && d.step === "pick") {
     const bar = el("div", "pp-editor-bar");
     const barInner = el("div", "pp-editor-bar-inner");
     const barLeft = el("div", "pp-editor-bar-left");
-    const cancelBtn = el("button", "btn btn-ghost btn-sm");
+    const cancelBtn = el("button", "btn btn-ghost btn-sm", s.btnCancel);
     cancelBtn.type = "button";
-    cancelBtn.append(createIcon("arrowLeft", 14), el("span", "", s.btnCancel));
+    cancelBtn.dataset.action = "cancel-editor";
     cancelBtn.addEventListener("click", cancelEditor);
     barLeft.append(cancelBtn, el("h2", "pp-editor-title", s.drawerNewRecordPick));
     barInner.appendChild(barLeft);
@@ -2751,28 +2999,107 @@ function buildRecordEditorCanvas(overview) {
 
     const inner = el("div", "pp-canvas-inner");
     inner.dataset.testid = "template-picker";
-    const grid = el("div", "pp-tpl-picker-grid");
-    for (const tpl of templates) {
+
+    const byId = new Map(templates.map((item) => [item.id, item]));
+
+    // Section 1: Built-in structured types (excludes standalone identity & ad-hoc custom)
+    const builtinSec = el("section", "pp-picker-section");
+    builtinSec.appendChild(el("div", "pp-picker-section-head", s.pickerBuiltinHeading));
+    const builtinGrid = el("div", "pp-tpl-picker-grid");
+    for (const id of BUILTIN_PICKER_IDS) {
+      const tpl = byId.get(id);
+      if (!tpl) continue;
       const meta = s.quickTemplates?.[tpl.id] || { title: tpl.label, desc: "" };
       const card = el("button", "pp-tpl-card");
       card.type = "button";
       card.dataset.pickTemplate = tpl.id;
       const chip = el("span", "icon-chip");
-      chip.appendChild(createIcon(templateIconName(tpl.id), 17));
+      chip.appendChild(createIcon(templateIconFor(overview, tpl.id), 17));
       const text = el("div", "pp-tpl-card-text");
       text.append(el("span", "pp-tpl-card-title", tpl.label), el("span", "pp-tpl-card-desc", meta.desc));
       card.append(chip, text);
-      card.addEventListener("click", () => {
-        d.templateId = tpl.id;
-        d.step = "form";
-        d.values = {};
-        d.touched = {};
-        d.cleared = {};
-        renderCanvasOnly();
-      });
-      grid.appendChild(card);
+      card.addEventListener("click", () => selectTemplateForCreate(tpl.id));
+      builtinGrid.appendChild(card);
     }
-    inner.appendChild(grid);
+    builtinSec.appendChild(builtinGrid);
+    inner.appendChild(builtinSec);
+
+    // Section 2: User-defined Custom Types (shown when present)
+    const customTypes = overview.custom_types || [];
+    if (customTypes.length > 0) {
+      const ctSec = el("section", "pp-picker-section");
+      ctSec.dataset.testid = "picker-custom-types";
+      ctSec.appendChild(el("div", "pp-picker-section-head", s.pickerCustomTypesHeading));
+      const ctGrid = el("div", "pp-tpl-picker-grid");
+      for (const ct of customTypes) {
+        const wrap = el("div", "pp-tpl-card-wrap");
+        const card = el("button", "pp-tpl-card");
+        card.type = "button";
+        card.dataset.pickTemplate = ct.id;
+        const chip = el("span", "icon-chip");
+        chip.appendChild(createIcon(templateIconFor(overview, ct.id), 17));
+        const text = el("div", "pp-tpl-card-text");
+        text.append(
+          el("span", "pp-tpl-card-title", ct.name),
+          el("span", "pp-tpl-card-desc", ct.description || `${(ct.fields || []).length} ${s.fieldsTitle}`)
+        );
+        card.append(chip, text);
+        card.addEventListener("click", () => selectTemplateForCreate(ct.id));
+
+        const editTypeBtn = el("button", "pp-tpl-edit-btn");
+        editTypeBtn.type = "button";
+        editTypeBtn.dataset.editCustomType = ct.id;
+        editTypeBtn.title = s.pickerEditTypeTooltip;
+        editTypeBtn.setAttribute("aria-label", `${s.pickerEditTypeTooltip}: ${ct.name}`);
+        editTypeBtn.appendChild(createIcon("edit", 13));
+        editTypeBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openCustomTypeEditor(ct, true);
+        });
+
+        wrap.append(card, editTypeBtn);
+        ctGrid.appendChild(wrap);
+      }
+      ctSec.appendChild(ctGrid);
+      inner.appendChild(ctSec);
+    }
+
+    // Section 3: Bottom Dual Custom Workflow (Ad-hoc Custom Record + New Configurable Custom Type)
+    const customSec = el("section", "pp-picker-section");
+    customSec.appendChild(el("div", "pp-picker-section-head", s.pickerCustomSectionHeading));
+    const customGrid = el("div", "pp-tpl-picker-grid");
+
+    const customTpl = byId.get("custom");
+    if (customTpl) {
+      const meta = s.quickTemplates?.custom || { title: customTpl.label, desc: "" };
+      const adHocCard = el("button", "pp-tpl-card");
+      adHocCard.type = "button";
+      adHocCard.dataset.pickTemplate = "custom";
+      const chip = el("span", "icon-chip");
+      chip.appendChild(createIcon(templateIconFor(overview, "custom"), 17));
+      const text = el("div", "pp-tpl-card-text");
+      text.append(el("span", "pp-tpl-card-title", meta.title || customTpl.label), el("span", "pp-tpl-card-desc", meta.desc));
+      adHocCard.append(chip, text);
+      adHocCard.addEventListener("click", () => selectTemplateForCreate("custom"));
+      customGrid.appendChild(adHocCard);
+    }
+
+    const newTypeCard = el("button", "pp-tpl-card is-dashed");
+    newTypeCard.type = "button";
+    newTypeCard.dataset.action = "new-custom-type";
+    const plusChip = el("span", "icon-chip");
+    plusChip.appendChild(createIcon("plus", 16));
+    const newTypeText = el("div", "pp-tpl-card-text");
+    newTypeText.append(
+      el("span", "pp-tpl-card-title", s.pickerNewCustomTypeTitle),
+      el("span", "pp-tpl-card-desc", s.pickerNewCustomTypeDesc)
+    );
+    newTypeCard.append(plusChip, newTypeText);
+    newTypeCard.addEventListener("click", () => openCustomTypeEditor(null, true));
+    customGrid.appendChild(newTypeCard);
+
+    customSec.appendChild(customGrid);
+    inner.appendChild(customSec);
     return { bar, inner };
   }
 
@@ -2787,26 +3114,40 @@ function buildRecordEditorCanvas(overview) {
   const barInner = el("div", "pp-editor-bar-inner");
   const barLeft = el("div", "pp-editor-bar-left");
 
-  const cancelBtn = el("button", "btn btn-ghost btn-sm");
-  cancelBtn.type = "button";
-  cancelBtn.dataset.action = "cancel-editor";
-  cancelBtn.append(createIcon("arrowLeft", 14), el("span", "", s.btnCancel));
-  cancelBtn.addEventListener("click", cancelEditor);
+  if (!d.isEdit) {
+    // 2-step New Record flow: Top-left is "← Back" (returns to type picker)
+    const backBtn = el("button", "btn btn-ghost btn-sm");
+    backBtn.type = "button";
+    backBtn.dataset.action = "back-to-picker";
+    backBtn.append(createIcon("arrowLeft", 14), el("span", "", s.btnBack));
+    backBtn.addEventListener("click", () => {
+      d.step = "pick";
+      d.error = "";
+      renderCanvasOnly();
+    });
+    barLeft.appendChild(backBtn);
+  } else {
+    // Single-step Edit Record flow: Top-left is "Cancel" (no back arrow)
+    const cancelBtn = el("button", "btn btn-ghost btn-sm", s.btnCancel);
+    cancelBtn.type = "button";
+    cancelBtn.dataset.action = "cancel-editor";
+    cancelBtn.addEventListener("click", cancelEditor);
+    barLeft.appendChild(cancelBtn);
+  }
 
   const heading = d.isEdit
     ? s.drawerEditRecord(d.title || templateLabel(d.templateId))
     : `${s.drawerNewRecord} · ${currentTpl?.label || ""}`;
-  barLeft.append(cancelBtn, el("h2", "pp-editor-title", heading));
+  barLeft.appendChild(el("h2", "pp-editor-title", heading));
 
   const barRight = el("div", "pp-editor-bar-right");
   if (!d.isEdit) {
-    const chgBtn = el("button", "btn btn-ghost btn-sm", s.btnChangeTemplate);
-    chgBtn.type = "button";
-    chgBtn.addEventListener("click", () => {
-      d.step = "pick";
-      renderCanvasOnly();
-    });
-    barRight.appendChild(chgBtn);
+    // Lightweight "Cancel" on top-right exits creation completely
+    const cancelRightBtn = el("button", "btn btn-ghost btn-sm", s.btnCancel);
+    cancelRightBtn.type = "button";
+    cancelRightBtn.dataset.action = "cancel-editor";
+    cancelRightBtn.addEventListener("click", cancelEditor);
+    barRight.appendChild(cancelRightBtn);
   }
 
   const saveBtn = el("button", "btn btn-primary btn-sm", d.saving ? s.btnSaving : s.btnSave);
@@ -2892,7 +3233,7 @@ function buildRecordEditorCanvas(overview) {
 
   if (d.error) inner.appendChild(el("div", "form-error-box", d.error));
 
-  // Edit-mode L3 Unlock Bar
+  // Edit-mode sensitive unlock bar
   if (d.isEdit) {
     if (d.loadingPlain) {
       inner.appendChild(el("div", "form-hint-box", s.formLoadingPlain));
@@ -2941,7 +3282,7 @@ function buildRecordEditorCanvas(overview) {
     }
   }
 
-  // Card 1: Fields Content
+  // Card 1: Dynamic Widget-Driven Fields Content
   const fieldsCard = el("div", "pp-form-card");
   const fieldsHead = el("div", "pp-form-card-head");
   fieldsHead.appendChild(el("span", "pp-form-card-title", s.formFieldsSection));
@@ -2949,8 +3290,19 @@ function buildRecordEditorCanvas(overview) {
 
   const fieldGrid = el("div", "form-grid-2");
   for (const spec of specs) {
-    const isFull = MULTILINE_FIELD_KEYS.has(spec.key) || spec.key === "title" || spec.key === "display_name";
+    const widget =
+      spec.widget ||
+      (MULTILINE_FIELD_KEYS.has(spec.key)
+        ? "textarea"
+        : DATE_FIELD_KEYS.has(spec.key)
+          ? "date"
+          : spec.type || "text");
+    const isTextarea = widget === "textarea" || MULTILINE_FIELD_KEYS.has(spec.key);
+    const isSelect = widget === "select" && Array.isArray(spec.options) && spec.options.length > 0;
+    const isDate = widget === "date" || DATE_FIELD_KEYS.has(spec.key);
+    const isFull = isTextarea || isSelect || spec.key === "title" || spec.key === "display_name";
     const isLockedL3 = d.isEdit && d.sensitiveKeys.includes(spec.key) && !d.touched[spec.key] && !d.cleared[spec.key];
+
     const grp = el("div", isFull ? "form-field is-full" : "form-field");
     const head = el("div", "form-field-head");
 
@@ -2958,8 +3310,11 @@ function buildRecordEditorCanvas(overview) {
     lblRow.appendChild(el("label", "form-label", spec.label));
     if (spec.default_level >= 3 || d.sensitiveKeys.includes(spec.key)) {
       const lvl = el("span", "level-pill is-l3");
-      lvl.append(createIcon("lock", 9), el("span", "", "L3"));
+      lvl.append(createIcon("lock", 9), el("span", "", s.level3Short));
       lblRow.appendChild(lvl);
+    }
+    if (isDate && spec.expiry_alert) {
+      lblRow.appendChild(el("span", "level-pill", s.expiryReminderHint));
     }
     head.appendChild(lblRow);
 
@@ -2999,7 +3354,36 @@ function buildRecordEditorCanvas(overview) {
         d.cleared[spec.key] = false;
       });
       grp.appendChild(sel);
-    } else if (MULTILINE_FIELD_KEYS.has(spec.key)) {
+    } else if (isSelect) {
+      if (d.cleared[spec.key]) {
+        grp.appendChild(el("div", "form-hint-box", s.formWillClear));
+      } else {
+        const chips = el("div", "chip-picker");
+        chips.setAttribute("role", "radiogroup");
+        chips.setAttribute("aria-label", spec.label);
+        chips.dataset.selectWidget = spec.key;
+        for (const opt of spec.options) {
+          const active = (d.values[spec.key] || "") === opt;
+          const chip = el("button", active ? "pick-chip is-active" : "pick-chip");
+          chip.type = "button";
+          chip.setAttribute("role", "radio");
+          chip.setAttribute("aria-checked", active ? "true" : "false");
+          if (active) chip.appendChild(createIcon("check", 11));
+          chip.appendChild(el("span", "", opt));
+          chip.addEventListener("click", () => {
+            d.values[spec.key] = active ? "" : opt;
+            d.touched[spec.key] = true;
+            d.cleared[spec.key] = false;
+            renderCanvasOnly();
+          });
+          chips.appendChild(chip);
+        }
+        grp.appendChild(chips);
+        if (isLockedL3) {
+          grp.appendChild(el("p", "form-sub-desc", s.formL3FieldLocked));
+        }
+      }
+    } else if (isTextarea) {
       const ta = document.createElement("textarea");
       ta.className = [
         "form-textarea",
@@ -3028,9 +3412,21 @@ function buildRecordEditorCanvas(overview) {
       }
     } else {
       const inp = document.createElement("input");
+      if (isDate) {
+        inp.type = "date";
+      } else if (widget === "phone") {
+        inp.type = "tel";
+      } else if (widget === "email") {
+        inp.type = "email";
+      } else {
+        inp.type = "text";
+        if (widget === "number") {
+          inp.inputMode = "text";
+        }
+      }
       inp.className = [
         "form-input",
-        MONO_FIELD_KEYS.has(spec.key) ? "mono" : "",
+        MONO_FIELD_KEYS.has(spec.key) || isMonoWidget(widget) ? "mono" : "",
         isLockedL3 ? "is-locked-l3" : "",
       ]
         .filter(Boolean)
@@ -3038,76 +3434,519 @@ function buildRecordEditorCanvas(overview) {
       inp.dataset.fieldInput = spec.key;
       inp.disabled = Boolean(d.cleared[spec.key]);
       inp.value = d.values[spec.key] || "";
-      inp.placeholder = d.cleared[spec.key]
-        ? s.formWillClear
-        : isLockedL3
-          ? `${d.placeholders[spec.key] || "****"} · ${s.formL3FieldLocked}`
-          : DATE_FIELD_KEYS.has(spec.key)
-            ? s.formDatePlaceholder
+      if (!isDate) {
+        inp.placeholder = d.cleared[spec.key]
+          ? s.formWillClear
+          : isLockedL3
+            ? `${d.placeholders[spec.key] || "****"} · ${s.formL3FieldLocked}`
             : "";
+      }
       inp.addEventListener("input", (e) => {
         d.values[spec.key] = e.target.value;
         d.touched[spec.key] = true;
       });
       grp.appendChild(inp);
+      if (isDate && isLockedL3) {
+        grp.appendChild(el("p", "form-sub-desc", s.formL3FieldLocked));
+      }
     }
     fieldGrid.appendChild(grp);
   }
   fieldsCard.appendChild(fieldGrid);
   inner.appendChild(fieldsCard);
 
-  // Card 2: Basic Metadata
-  const metaCard = el("div", "pp-form-card");
-  const metaHead = el("div", "pp-form-card-head");
-  metaHead.appendChild(el("span", "pp-form-card-title", s.formBasicSection));
-  metaCard.appendChild(metaHead);
+  // Compact Collapsed-by-Default Disclosure Row (replaces redundant bottom Basic Info card)
+  const hasMultiSubjects = subjects.length > 1;
+  const disclosureSummary = hasMultiSubjects
+    ? s.formMoreOptionsMulti(subjectTitle(d.subjectId), d.title.trim(), d.pinned)
+    : d.title.trim() || d.pinned
+      ? s.formMoreOptionsActive(d.title.trim(), d.pinned)
+      : s.formMoreOptionsSimple;
 
-  const metaGrid = el("div", "form-grid-2");
+  const discBox = el("div", "pp-disclosure-box");
+  discBox.dataset.testid = "record-more-options";
 
-  const subjGrp = el("div", "form-field");
-  subjGrp.appendChild(el("label", "form-label", s.formSubject));
-  const subjSel = document.createElement("select");
-  subjSel.className = "form-select";
-  subjSel.dataset.recordField = "subject_id";
-  for (const subj of subjects) {
-    const opt = document.createElement("option");
-    opt.value = subj.id;
-    opt.textContent = subj.title;
-    if (subj.id === d.subjectId) opt.selected = true;
-    subjSel.appendChild(opt);
+  const discTrigger = el("button", "pp-disclosure-trigger");
+  discTrigger.type = "button";
+  discTrigger.dataset.action = "toggle-more-options";
+  discTrigger.setAttribute("aria-expanded", d.moreOpen ? "true" : "false");
+  discTrigger.append(
+    el("span", "", disclosureSummary),
+    createIcon(d.moreOpen ? "chevronDown" : "chevronRight", 14)
+  );
+  discTrigger.addEventListener("click", () => {
+    d.moreOpen = !d.moreOpen;
+    renderCanvasOnly();
+  });
+  discBox.appendChild(discTrigger);
+
+  if (d.moreOpen) {
+    const discBody = el("div", "pp-disclosure-body");
+    const metaGrid = el("div", hasMultiSubjects ? "form-grid-2" : "");
+
+    if (hasMultiSubjects) {
+      const subjGrp = el("div", "form-field");
+      subjGrp.appendChild(el("label", "form-label", s.formSubject));
+      const subjSel = document.createElement("select");
+      subjSel.className = "form-select";
+      subjSel.dataset.recordField = "subject_id";
+      for (const subj of subjects) {
+        const opt = document.createElement("option");
+        opt.value = subj.id;
+        opt.textContent = subj.title;
+        if (subj.id === d.subjectId) opt.selected = true;
+        subjSel.appendChild(opt);
+      }
+      subjSel.addEventListener("change", (e) => {
+        d.subjectId = e.target.value;
+      });
+      subjGrp.appendChild(subjSel);
+      metaGrid.appendChild(subjGrp);
+    }
+
+    const titleGrp = el("div", "form-field");
+    titleGrp.appendChild(el("label", "form-label", s.formTitle));
+    const titleInp = document.createElement("input");
+    titleInp.className = "form-input";
+    titleInp.dataset.recordField = "title";
+    titleInp.value = d.title;
+    titleInp.placeholder = s.formTitlePlaceholderFor(d.templateId);
+    titleInp.addEventListener("input", (e) => {
+      d.title = e.target.value;
+      d.titleTouched = true;
+    });
+    titleGrp.appendChild(titleInp);
+    metaGrid.appendChild(titleGrp);
+
+    discBody.appendChild(metaGrid);
+
+    const pinRow = el("label", "form-check-row");
+    const pinBox = document.createElement("input");
+    pinBox.type = "checkbox";
+    pinBox.checked = d.pinned;
+    pinBox.addEventListener("change", (e) => {
+      d.pinned = e.target.checked;
+    });
+    pinRow.append(pinBox, el("span", "", s.formPinned));
+    discBody.appendChild(pinRow);
+
+    discBox.appendChild(discBody);
   }
-  subjSel.addEventListener("change", (e) => {
-    d.subjectId = e.target.value;
-  });
-  subjGrp.appendChild(subjSel);
-  metaGrid.appendChild(subjGrp);
+  inner.appendChild(discBox);
 
-  const titleGrp = el("div", "form-field");
-  titleGrp.appendChild(el("label", "form-label", s.formTitle));
-  const titleInp = document.createElement("input");
-  titleInp.className = "form-input";
-  titleInp.dataset.recordField = "title";
-  titleInp.value = d.title;
-  titleInp.placeholder = s.formTitlePlaceholder;
-  titleInp.addEventListener("input", (e) => {
-    d.title = e.target.value;
-    d.titleTouched = true;
-  });
-  titleGrp.appendChild(titleInp);
-  metaGrid.appendChild(titleGrp);
+  return { bar, inner };
+}
 
-  metaCard.appendChild(metaGrid);
+/* ============================================================
+   View D: Titanium-Minimal Custom Type Builder
+   ============================================================ */
 
-  const pinRow = el("label", "form-check-row");
-  const pinBox = document.createElement("input");
-  pinBox.type = "checkbox";
-  pinBox.checked = d.pinned;
-  pinBox.addEventListener("change", (e) => {
-    d.pinned = e.target.checked;
+function buildCustomTypeBuilderCanvas() {
+  const s = t();
+  const d = state.editor;
+
+  const bar = el("div", "pp-editor-bar");
+  const barInner = el("div", "pp-editor-bar-inner");
+  const barLeft = el("div", "pp-editor-bar-left");
+
+  if (d.returnToPicker) {
+    const backBtn = el("button", "btn btn-ghost btn-sm");
+    backBtn.type = "button";
+    backBtn.dataset.action = "builder-back";
+    backBtn.append(createIcon("arrowLeft", 14), el("span", "", s.btnBack));
+    backBtn.addEventListener("click", () => {
+      openNewRecordEditor("");
+    });
+    barLeft.appendChild(backBtn);
+  } else {
+    const cancelLeft = el("button", "btn btn-ghost btn-sm", s.btnCancel);
+    cancelLeft.type = "button";
+    cancelLeft.dataset.action = "cancel-editor";
+    cancelLeft.addEventListener("click", cancelEditor);
+    barLeft.appendChild(cancelLeft);
+  }
+
+  barLeft.appendChild(el("h2", "pp-editor-title", d.isEdit ? s.customTypeEditTitle(d.name) : s.customTypeNewTitle));
+
+  const barRight = el("div", "pp-editor-bar-right");
+  if (d.isEdit && d.typeId) {
+    const delBtn = el("button", "btn btn-danger btn-sm", s.customTypeDeleteBtn);
+    delBtn.type = "button";
+    delBtn.dataset.action = "delete-custom-type";
+    delBtn.disabled = d.saving;
+    delBtn.addEventListener("click", () => {
+      state.sheet = {
+        kind: "confirm-delete-type",
+        typeId: d.typeId,
+        typeName: d.name || d.typeId,
+        busy: false,
+      };
+      renderSheet();
+    });
+    barRight.appendChild(delBtn);
+  }
+
+  if (d.returnToPicker) {
+    const cancelBtn = el("button", "btn btn-ghost btn-sm", s.btnCancel);
+    cancelBtn.type = "button";
+    cancelBtn.dataset.action = "cancel-editor";
+    cancelBtn.addEventListener("click", cancelEditor);
+    barRight.appendChild(cancelBtn);
+  }
+
+  const saveBtn = el("button", "btn btn-primary btn-sm", d.saving ? s.btnSaving : s.customTypeSaveBtn);
+  saveBtn.type = "button";
+  saveBtn.dataset.action = "save-custom-type";
+  saveBtn.disabled = d.saving;
+  saveBtn.addEventListener("click", async () => {
+    const cleanName = d.name.trim();
+    const cleanDesc = d.description.trim();
+    if (!cleanName || Array.from(cleanName).length > 40) {
+      d.error = s.customTypeErrName;
+      renderCanvasOnly();
+      return;
+    }
+    if (Array.from(cleanDesc).length > 80) {
+      d.error = s.customTypeErrDesc;
+      renderCanvasOnly();
+      return;
+    }
+    if (!Array.isArray(d.fields) || d.fields.length < 1 || d.fields.length > 20) {
+      d.error = s.customTypeErrFieldsCount;
+      renderCanvasOnly();
+      return;
+    }
+
+    const cleanFields = [];
+    for (let i = 0; i < d.fields.length; i += 1) {
+      const f = d.fields[i];
+      const lbl = String(f.label || "").trim();
+      if (!lbl || Array.from(lbl).length > 40) {
+        d.error = s.customTypeErrFieldLabel(i + 1);
+        renderCanvasOnly();
+        return;
+      }
+      const widget = CUSTOM_WIDGET_OPTIONS.includes(f.widget) ? f.widget : "text";
+      const spec = {
+        key: f.key,
+        label: lbl,
+        widget,
+        default_sensitivity: Number(f.default_sensitivity) || 2,
+      };
+      if (widget === "date" && f.expiry_alert) {
+        spec.expiry_alert = true;
+      }
+      if (widget === "select") {
+        const opts = parseSelectOptionsInput(f.optionsText);
+        if (opts.length < 1 || opts.length > 20) {
+          d.error = s.customTypeErrOptions(lbl);
+          renderCanvasOnly();
+          return;
+        }
+        spec.options = opts;
+      }
+      cleanFields.push(spec);
+    }
+
+    const payload = {
+      version: state.overview.version,
+      name: cleanName,
+      icon: CUSTOM_TYPE_ICONS.includes(d.icon) ? d.icon : "folder",
+      fields: cleanFields,
+    };
+    if (cleanDesc) payload.description = cleanDesc;
+    if (d.isEdit && d.typeId) payload.id = d.typeId;
+
+    d.saving = true;
+    d.error = "";
+    renderCanvasOnly();
+    try {
+      const res = await invokeAction("save_custom_type", payload);
+      showToast(res.toast || s.customTypeSaved);
+      const goBackToPicker = Boolean(d.returnToPicker);
+      await loadOverview(state.selectedId);
+      if (goBackToPicker) {
+        openNewRecordEditor("");
+      } else {
+        cancelEditor();
+      }
+    } catch (err) {
+      d.saving = false;
+      d.error = err?.code === "in_use" ? s.customTypeErrInUse : mapActionError(err);
+      if (err?.code === "conflict" || err?.code === "locked") {
+        await loadOverview(state.selectedId);
+      }
+      renderCanvasOnly();
+    }
   });
-  pinRow.append(pinBox, el("span", "", s.formPinned));
-  metaCard.appendChild(pinRow);
-  inner.appendChild(metaCard);
+  barRight.appendChild(saveBtn);
+  barInner.append(barLeft, barRight);
+  bar.appendChild(barInner);
+
+  const inner = el("div", "pp-canvas-inner");
+  inner.dataset.testid = "custom-type-builder";
+
+  if (d.error) inner.appendChild(el("div", "form-error-box", d.error));
+
+  // One-click starter presets bar (shown when creating a new type)
+  if (!d.isEdit && Array.isArray(s.customTypePresets) && s.customTypePresets.length > 0) {
+    const presetBar = el("div", "pp-preset-bar");
+    presetBar.dataset.testid = "custom-type-presets";
+    presetBar.appendChild(el("span", "pp-preset-label", s.customTypePresetsLabel));
+    for (const preset of s.customTypePresets) {
+      const active = d.activePreset === preset.id;
+      const pill = el("button", active ? "pp-preset-pill is-active" : "pp-preset-pill");
+      pill.type = "button";
+      pill.dataset.preset = preset.id;
+      pill.append(createIcon(preset.icon, 13), el("span", "", preset.name));
+      pill.addEventListener("click", () => {
+        d.activePreset = preset.id;
+        d.name = preset.name;
+        d.description = preset.description || "";
+        d.icon = preset.icon || "folder";
+        d.fields = preset.fields.map((pf, idx) => ({
+          key: `f_${idx + 1}`,
+          label: pf.label,
+          widget: pf.widget || "text",
+          optionsText: Array.isArray(pf.options) ? pf.options.join(", ") : "",
+          expiry_alert: Boolean(pf.expiry_alert),
+          default_sensitivity: pf.default_sensitivity || 2,
+        }));
+        d.nextFieldSeq = d.fields.length + 1;
+        d.error = "";
+        renderCanvasOnly();
+      });
+      presetBar.appendChild(pill);
+    }
+    inner.appendChild(presetBar);
+  }
+
+  // Card 1: Type Basics (Name, Optional Description, 12-Icon Picker)
+  const basicsCard = el("div", "pp-form-card");
+  const basicsHead = el("div", "pp-form-card-head");
+  basicsHead.appendChild(el("span", "pp-form-card-title", s.customTypeBasicsTitle));
+  basicsCard.appendChild(basicsHead);
+
+  const basicsGrid = el("div", "form-grid-2");
+
+  const nameGrp = el("div", "form-field");
+  nameGrp.appendChild(el("label", "form-label", s.customTypeNameLabel));
+  const nameInp = document.createElement("input");
+  nameInp.className = "form-input";
+  nameInp.maxLength = 40;
+  nameInp.dataset.ctField = "name";
+  nameInp.value = d.name;
+  nameInp.placeholder = s.customTypeNamePlaceholder;
+  nameInp.addEventListener("input", (e) => {
+    d.name = e.target.value;
+    d.activePreset = "";
+  });
+  nameGrp.appendChild(nameInp);
+
+  const descGrp = el("div", "form-field");
+  descGrp.appendChild(el("label", "form-label", s.customTypeDescLabel));
+  const descInp = document.createElement("input");
+  descInp.className = "form-input";
+  descInp.maxLength = 80;
+  descInp.dataset.ctField = "description";
+  descInp.value = d.description;
+  descInp.placeholder = s.customTypeDescPlaceholder;
+  descInp.addEventListener("input", (e) => {
+    d.description = e.target.value;
+  });
+  descGrp.appendChild(descInp);
+
+  basicsGrid.append(nameGrp, descGrp);
+  basicsCard.appendChild(basicsGrid);
+
+  const iconGrp = el("div", "form-field");
+  iconGrp.appendChild(el("label", "form-label", s.customTypeIconLabel));
+  const iconGrid = el("div", "pp-icon-grid");
+  iconGrid.setAttribute("role", "radiogroup");
+  iconGrid.setAttribute("aria-label", s.customTypeIconLabel);
+  for (const iconName of CUSTOM_TYPE_ICONS) {
+    const active = d.icon === iconName;
+    const btn = el("button", active ? "pp-icon-choice is-active" : "pp-icon-choice");
+    btn.type = "button";
+    btn.dataset.ctIcon = iconName;
+    btn.setAttribute("role", "radio");
+    btn.setAttribute("aria-checked", active ? "true" : "false");
+    btn.setAttribute("aria-label", iconName);
+    btn.appendChild(createIcon(iconName, 16));
+    btn.addEventListener("click", () => {
+      d.icon = iconName;
+      renderCanvasOnly();
+    });
+    iconGrid.appendChild(btn);
+  }
+  iconGrp.appendChild(iconGrid);
+  basicsCard.appendChild(iconGrp);
+  inner.appendChild(basicsCard);
+
+  // Card 2: Configurable Fields List (1..20)
+  const fieldsCard = el("div", "pp-form-card");
+  const fieldsHead = el("div", "pp-form-card-head");
+  fieldsHead.appendChild(el("span", "pp-form-card-title tabular", s.customTypeFieldsTitle(d.fields.length)));
+
+  const addFieldBtn = el("button", "btn btn-soft btn-xs");
+  addFieldBtn.type = "button";
+  addFieldBtn.dataset.action = "builder-add-field";
+  addFieldBtn.disabled = d.fields.length >= 20;
+  addFieldBtn.append(createIcon("plus", 12), el("span", "", s.customTypeAddField));
+  addFieldBtn.addEventListener("click", () => {
+    if (d.fields.length >= 20) return;
+    const { key, nextSeq } = nextCustomFieldKey(d.fields, d.nextFieldSeq);
+    d.nextFieldSeq = nextSeq;
+    d.fields.push({
+      key,
+      label: "",
+      widget: "text",
+      optionsText: "",
+      expiry_alert: false,
+      default_sensitivity: 2,
+    });
+    renderCanvasOnly();
+  });
+  fieldsHead.appendChild(addFieldBtn);
+  fieldsCard.appendChild(fieldsHead);
+
+  const list = el("div", "pp-builder-field-list");
+  for (let i = 0; i < d.fields.length; i += 1) {
+    const field = d.fields[i];
+    const rowCard = el("div", "pp-builder-field-card");
+    rowCard.dataset.ctFieldIndex = String(i);
+
+    const rowTop = el("div", "pp-builder-field-top");
+    rowTop.appendChild(el("span", "pp-builder-field-index tabular", `#${i + 1}`));
+
+    const rowActs = el("div", "pp-builder-field-actions");
+    const upBtn = el("button", "btn btn-ghost btn-icon");
+    upBtn.type = "button";
+    upBtn.title = s.customTypeMoveUp;
+    upBtn.setAttribute("aria-label", s.customTypeMoveUp);
+    upBtn.disabled = i === 0;
+    upBtn.appendChild(createIcon("arrowUp", 13));
+    upBtn.addEventListener("click", () => {
+      if (i === 0) return;
+      [d.fields[i - 1], d.fields[i]] = [d.fields[i], d.fields[i - 1]];
+      renderCanvasOnly();
+    });
+
+    const downBtn = el("button", "btn btn-ghost btn-icon");
+    downBtn.type = "button";
+    downBtn.title = s.customTypeMoveDown;
+    downBtn.setAttribute("aria-label", s.customTypeMoveDown);
+    downBtn.disabled = i === d.fields.length - 1;
+    downBtn.appendChild(createIcon("arrowDown", 13));
+    downBtn.addEventListener("click", () => {
+      if (i >= d.fields.length - 1) return;
+      [d.fields[i], d.fields[i + 1]] = [d.fields[i + 1], d.fields[i]];
+      renderCanvasOnly();
+    });
+
+    const remBtn = el("button", "btn btn-danger btn-icon");
+    remBtn.type = "button";
+    remBtn.title = s.customTypeRemoveField;
+    remBtn.setAttribute("aria-label", s.customTypeRemoveField);
+    remBtn.disabled = d.fields.length <= 1;
+    remBtn.appendChild(createIcon("trash", 13));
+    remBtn.addEventListener("click", () => {
+      if (d.fields.length <= 1) return;
+      d.fields.splice(i, 1);
+      renderCanvasOnly();
+    });
+
+    rowActs.append(upBtn, downBtn, remBtn);
+    rowTop.appendChild(rowActs);
+    rowCard.appendChild(rowTop);
+
+    const rowGrid = el("div", "pp-builder-field-grid");
+
+    const lblGrp = el("div", "form-field");
+    lblGrp.appendChild(el("label", "form-label", s.customTypeFieldLabel));
+    const lblInp = document.createElement("input");
+    lblInp.className = "form-input";
+    lblInp.maxLength = 40;
+    lblInp.dataset.ctField = `label_${i}`;
+    lblInp.value = field.label;
+    lblInp.placeholder = s.customTypeFieldLabelPlaceholder;
+    lblInp.addEventListener("input", (e) => {
+      field.label = e.target.value;
+    });
+    lblGrp.appendChild(lblInp);
+
+    const wGrp = el("div", "form-field");
+    wGrp.appendChild(el("label", "form-label", s.customTypeFieldWidget));
+    const wSel = document.createElement("select");
+    wSel.className = "form-select";
+    wSel.dataset.ctField = `widget_${i}`;
+    for (const w of CUSTOM_WIDGET_OPTIONS) {
+      const opt = document.createElement("option");
+      opt.value = w;
+      opt.textContent = s.widgetLabels[w] || w;
+      if (field.widget === w) opt.selected = true;
+      wSel.appendChild(opt);
+    }
+    wSel.addEventListener("change", (e) => {
+      field.widget = e.target.value;
+      if (field.widget !== "date") field.expiry_alert = false;
+      renderCanvasOnly();
+    });
+    wGrp.appendChild(wSel);
+
+    const pGrp = el("div", "form-field");
+    pGrp.appendChild(el("label", "form-label", s.customTypeFieldProt));
+    const pSel = document.createElement("select");
+    pSel.className = "form-select";
+    pSel.dataset.ctField = `prot_${i}`;
+    for (const lvl of [1, 2, 3]) {
+      const opt = document.createElement("option");
+      opt.value = String(lvl);
+      opt.textContent = s.protLabels[lvl];
+      if ((Number(field.default_sensitivity) || 2) === lvl) opt.selected = true;
+      pSel.appendChild(opt);
+    }
+    pSel.addEventListener("change", (e) => {
+      field.default_sensitivity = Number(e.target.value) || 2;
+    });
+    pGrp.appendChild(pSel);
+
+    rowGrid.append(lblGrp, wGrp, pGrp);
+    rowCard.appendChild(rowGrid);
+
+    if (field.widget === "date") {
+      const extra = el("div", "pp-builder-field-extra");
+      const expRow = el("label", "form-check-row");
+      const expCb = document.createElement("input");
+      expCb.type = "checkbox";
+      expCb.checked = Boolean(field.expiry_alert);
+      expCb.addEventListener("change", (e) => {
+        field.expiry_alert = e.target.checked;
+      });
+      expRow.append(expCb, el("span", "", s.customTypeFieldExpiry));
+      extra.appendChild(expRow);
+      rowCard.appendChild(extra);
+    } else if (field.widget === "select") {
+      const extra = el("div", "pp-builder-field-extra");
+      const optGrp = el("div", "form-field");
+      optGrp.appendChild(el("label", "form-label", s.customTypeFieldOptions));
+      const optInp = document.createElement("input");
+      optInp.className = "form-input";
+      optInp.dataset.ctField = `options_${i}`;
+      optInp.value = field.optionsText || "";
+      optInp.placeholder = s.customTypeFieldOptionsPlaceholder;
+      optInp.addEventListener("input", (e) => {
+        field.optionsText = e.target.value;
+      });
+      optGrp.appendChild(optInp);
+      extra.appendChild(optGrp);
+      rowCard.appendChild(extra);
+    }
+
+    list.appendChild(rowCard);
+  }
+  fieldsCard.appendChild(list);
+  inner.appendChild(fieldsCard);
 
   return { bar, inner };
 }
@@ -3152,6 +3991,15 @@ function populateCanvas(canvas, overview) {
 
   if ((state.rightMode === "edit-record" || state.rightMode === "new-record") && state.editor?.kind === "record") {
     const { bar, inner } = buildRecordEditorCanvas(overview);
+    const scroll = el("div", "pp-canvas-scroll");
+    scroll.appendChild(inner);
+    canvas.append(bar, scroll);
+    if (prevScroll > 0) scroll.scrollTop = prevScroll;
+    return;
+  }
+
+  if (state.rightMode === "custom-type" && state.editor?.kind === "custom-type") {
+    const { bar, inner } = buildCustomTypeBuilderCanvas();
     const scroll = el("div", "pp-canvas-scroll");
     scroll.appendChild(inner);
     canvas.append(bar, scroll);
@@ -3245,6 +4093,29 @@ function renderDeleteConfirmSheet() {
   return buildModalShell(s.deleteConfirmTitle, body, [cancelBtn, confirmBtn], true);
 }
 
+function renderDeleteTypeConfirmSheet() {
+  const s = t();
+  const d = state.sheet;
+  const body = document.createDocumentFragment();
+  body.appendChild(el("p", "gate-sub", s.customTypeDeleteConfirmBody(d.typeName)));
+
+  const cancelBtn = el("button", "btn btn-sm", s.btnCancel);
+  cancelBtn.type = "button";
+  cancelBtn.addEventListener("click", closeSheet);
+
+  const confirmBtn = el("button", "btn btn-danger-solid btn-sm", s.customTypeDeleteBtn);
+  confirmBtn.type = "button";
+  confirmBtn.dataset.action = "confirm-delete-type";
+  confirmBtn.disabled = d.busy;
+  confirmBtn.addEventListener("click", () => {
+    d.busy = true;
+    renderSheet();
+    handleDeleteCustomType(d.typeId);
+  });
+
+  return buildModalShell(s.customTypeDeleteConfirmTitle, body, [cancelBtn, confirmBtn], true);
+}
+
 function openSensitivitySheet(rec) {
   state.sheet = {
     kind: "sensitivity",
@@ -3300,6 +4171,19 @@ function renderSensitivitySheet() {
 
   const body = document.createDocumentFragment();
   body.appendChild(el("div", "form-hint-box", s.drawerSensitivitySub));
+
+  const legend = el("div", "sens-legend");
+  for (const [name, desc] of [
+    [s.level1Full, s.level1Desc],
+    [s.level2Full, s.level2Desc],
+    [s.level3Full, s.level3Desc],
+  ]) {
+    const item = el("div", "sens-legend-item");
+    item.append(el("span", "sens-legend-name", name), el("span", "", `· ${desc}`));
+    legend.appendChild(item);
+  }
+  body.appendChild(legend);
+
   if (d.error) body.appendChild(el("div", "form-error-box", d.error));
 
   if (d.pendingConfirm) {
@@ -3657,6 +4541,7 @@ function renderSheet() {
   else if (state.sheet.kind === "subjects") modal = renderSubjectsSheet();
   else if (state.sheet.kind === "security") modal = renderSecuritySheet();
   else if (state.sheet.kind === "confirm-delete") modal = renderDeleteConfirmSheet();
+  else if (state.sheet.kind === "confirm-delete-type") modal = renderDeleteTypeConfirmSheet();
 
   if (modal) {
     sheetRoot.appendChild(modal);

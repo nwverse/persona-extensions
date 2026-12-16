@@ -920,12 +920,12 @@ func TestBilingualViewsAndRecipeLabelsWithinLimits(t *testing.T) {
 				t.Errorf("locale %s recipe %s label %q invalid or exceeds 12 runes", loc, id, label)
 			}
 		}
-		for _, tmpl := range vault.RecordTemplates() {
+		for _, tmpl := range vault.BuiltinTemplates() {
 			if name := l.templateName(tmpl.ID); name == tmpl.ID || name == "" {
 				t.Errorf("locale %s template %s missing localized name", loc, tmpl.ID)
 			}
 			for _, f := range tmpl.Fields {
-				if lbl := l.fieldLabel(f.Key, f.Label); lbl == f.Key || lbl == "" {
+				if lbl := l.fieldLabelFor(tmpl.ID, f.Key, f.Label); lbl == f.Key || lbl == "" {
 					t.Errorf("locale %s template %s field %s missing localized label", loc, tmpl.ID, f.Key)
 				}
 			}
@@ -1468,5 +1468,99 @@ func TestPhase2TemplatesCRUDRevealRecipesAndDowngradeGuard(t *testing.T) {
 	wantContact := "姓名：王经理\n关系：物业\n手机号：00013900002\n常用地址：示例小区1栋服务中心"
 	if got := viewCodeText(contactCard); got != wantContact {
 		t.Fatalf("contact_card output:\ngot:  %q\nwant: %q", got, wantContact)
+	}
+}
+
+func TestDeclarativeBuiltinAndCustomTypeWidgets(t *testing.T) {
+	now := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
+	app := newVaultApp()
+	app.now = func() time.Time { return now }
+	ct := vault.CustomType{
+		ID:          "ct_device",
+		Name:        "设备与保修",
+		Description: "序列号与保修到期提醒",
+		Icon:        "cpu",
+		Fields: []vault.CustomFieldSpec{
+			{Key: "f_1", Label: "设备名", Widget: vault.WidgetText, DefaultSensitivity: vault.L1},
+			{Key: "f_2", Label: "延保档位", Widget: vault.WidgetSelect, Options: []string{"标准", "AppleCare+"}, DefaultSensitivity: vault.L1},
+			{Key: "f_3", Label: "保修到期", Widget: vault.WidgetDate, ExpiryAlert: true, DefaultSensitivity: vault.L1},
+			{Key: "f_4", Label: "备注说明", Widget: vault.WidgetTextarea, DefaultSensitivity: vault.L2},
+		},
+	}
+
+	h := startVaultHostWithApp(t, app, "zh-Hans", testVaultKey, func(svc *vault.Service) {
+		seedSampleVault(t)(svc)
+		o, err := svc.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.SaveCustomType(vault.ActorOwnerUI, o.Version, ct); err != nil {
+			t.Fatal(err)
+		}
+	})
+	h.render()
+
+	// 1. Picker lists vehicle, insurance, membership, bank_card updated subtitle, and custom types.
+	_, picker := h.act("side:record_new", nil)
+	pickerBody := assertValidView(t, picker, "L3 高敏", "60s 自动清除")
+	for _, want := range []string{"车辆信息", "保险保单", "会员与常旅客", "储蓄卡、信用卡、开户支行与卡号", "自定义类型", "设备与保修"} {
+		if !strings.Contains(pickerBody, want) {
+			t.Fatalf("picker missing %q: %s", want, pickerBody)
+		}
+	}
+
+	// 2. Insurance form smart-prefills insured_person from My Card.
+	_, insForm := h.act("pick_template:insurance", nil)
+	assertValidView(t, insForm)
+	if f := findField(insForm, "f_insured_person"); f == nil || f.Value != "示例收件人" {
+		t.Fatalf("expected insured_person prefilled from My Card, got %+v", f)
+	}
+
+	// 3. Vehicle record with BOTH inspection_expiry & insurance_expiry renders valid unique expiry alerts.
+	h.act("nav:record_new:vehicle", nil)
+	_, vehDetail := h.act("save_record", map[string]string{
+		"f_plate_number":      "沪A·88888",
+		"f_model":             "Model Y",
+		"f_vin":               "LSVTEST0000123456",
+		"f_inspection_expiry": "2026-06-20",
+		"f_insurance_expiry":  "2026-07-01",
+	})
+	assertValidView(t, vehDetail, "LSVTEST0000123456")
+
+	// 4. Custom type form renders FieldKindChoice / FieldKindDate / FieldKindMultiline and saves cleanly!
+	_, ctForm := h.act("nav:record_new:ct_device", nil)
+	assertValidView(t, ctForm)
+	if f := findField(ctForm, "f_f_2"); f == nil || f.Kind != wire.FieldKindChoice || len(f.Choices) != 3 {
+		t.Fatalf("expected select widget as FieldKindChoice with 3 choices, got %+v", f)
+	}
+	if f := findField(ctForm, "f_f_3"); f == nil || f.Kind != wire.FieldKindDate {
+		t.Fatalf("expected date widget as FieldKindDate, got %+v", f)
+	}
+	if f := findField(ctForm, "f_f_4"); f == nil || f.Kind != wire.FieldKindMultiline {
+		t.Fatalf("expected textarea widget as FieldKindMultiline, got %+v", f)
+	}
+
+	_, ctDetail := h.act("save_record", map[string]string{
+		"f_f_1": "MacBook Pro",
+		"f_f_2": "AppleCare+",
+		"f_f_3": "2026-06-15",
+		"f_f_4": "官网购入发票已存",
+	})
+	ctDetailBody := assertValidView(t, ctDetail, "官网购入发票已存")
+	for _, want := range []string{"设备与保修", "MacBook Pro", "AppleCare+", "2026-06-15"} {
+		if !strings.Contains(ctDetailBody, want) {
+			t.Fatalf("custom type detail missing %q: %s", want, ctDetailBody)
+		}
+	}
+
+	// 5. Home expiry alerts include BOTH vehicle alerts AND custom type alert with zero duplicate action IDs!
+	_, home := h.act("open_mycard", nil)
+	homeBody := assertValidView(t, home, "LSVTEST0000123456")
+	alertSec := findSection(home, "home-expiry-alerts")
+	if alertSec == nil || len(alertSec.Items) < 3 {
+		t.Fatalf("expected >=3 expiry alerts on home (2 vehicle + 1 custom), got %+v", alertSec)
+	}
+	if !strings.Contains(homeBody, "年检到期日") || !strings.Contains(homeBody, "保险到期日") || !strings.Contains(homeBody, "保修到期") {
+		t.Fatalf("home expiry alerts missing vehicle/custom labels: %s", homeBody)
 	}
 }

@@ -17,8 +17,26 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-func isDateField(key string) bool {
-	return key == "issue_date" || key == "expiry_date" || key == "birthday"
+func isDateSpec(spec vault.FieldSpec) bool {
+	return spec.Widget == vault.WidgetDate || spec.Key == "issue_date" || spec.Key == "expiry_date" || spec.Key == "birthday"
+}
+
+func templateDisplayName(id string, customTypes []vault.CustomType, l uiLang) string {
+	for _, ct := range customTypes {
+		if ct.ID == id {
+			return ct.Name
+		}
+	}
+	return l.templateName(id)
+}
+
+func templateDisplayIcon(id string, customTypes []vault.CustomType, l uiLang) string {
+	for _, ct := range customTypes {
+		if ct.ID == id {
+			return customTypeNavIcon(ct.Icon)
+		}
+	}
+	return l.templateIcon(id)
 }
 
 const (
@@ -423,7 +441,7 @@ func renderSubjectForm(owner vault.OwnerState, st *pageState, l uiLang) (string,
 	return title, sections
 }
 
-func renderRecordPicker(st *pageState, l uiLang) (string, []wire.Section) {
+func renderRecordPicker(owner vault.OwnerState, st *pageState, l uiLang) (string, []wire.Section) {
 	var sections []wire.Section
 	if st.Notice != "" {
 		sections = append(sections, noticeSection(st.Notice, st.NoticeTone, l))
@@ -456,9 +474,32 @@ func renderRecordPicker(st *pageState, l uiLang) (string, []wire.Section) {
 			Key:   "picker-other",
 			Pane:  wire.PaneMain,
 			Title: l.t("证件、资产与亲友", "Documents, Finance & People"),
-			Items: makeRows([]string{"document", "bank_card", "utility_account", "key_contact", "emergency_health", "custom"}),
+			Items: makeRows([]string{"document", "bank_card", "vehicle", "insurance", "membership", "utility_account", "key_contact", "emergency_health", "custom"}),
 		},
 	)
+	if len(owner.CustomTypes) > 0 {
+		ctRows := make([]wire.Component, 0, len(owner.CustomTypes))
+		for _, ct := range owner.CustomTypes {
+			sub := ct.Description
+			if sub == "" {
+				sub = l.t(fmt.Sprintf("%d 个自定义字段", len(ct.Fields)), fmt.Sprintf("%d custom fields", len(ct.Fields)))
+			}
+			ctRows = append(ctRows, wire.Component{
+				Type:     wire.ComponentRow,
+				Key:      "tmpl-" + ct.ID,
+				Icon:     customTypeNavIcon(ct.Icon),
+				Title:    ct.Name,
+				Subtitle: sub,
+				Action:   &wire.Action{ID: "pick_template:" + ct.ID},
+			})
+		}
+		sections = append(sections, wire.Section{
+			Key:   "picker-custom-types",
+			Pane:  wire.PaneMain,
+			Title: l.t("自定义类型", "Custom Types"),
+			Items: ctRows,
+		})
+	}
 	return l.t("添加资料", "Add record"), sections
 }
 
@@ -517,16 +558,17 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 
 	// Step 1 on create: pick a template if none chosen yet.
 	if !editing && st.TemplateID == "" {
-		return renderRecordPicker(st, l)
+		return renderRecordPicker(owner, st, l)
 	}
 
-	tmpl, ok := findTemplate(st.TemplateID)
+	tmpl, ok := findTemplate(st.TemplateID, owner.CustomTypes)
 	if !ok {
 		st.TemplateID = ""
-		return renderRecordPicker(st, l)
+		return renderRecordPicker(owner, st, l)
 	}
 
-	title := l.t("添加"+l.templateName(tmpl.ID), "New "+l.templateName(tmpl.ID))
+	tmplTitle := templateDisplayName(tmpl.ID, owner.CustomTypes, l)
+	title := l.t("添加"+tmplTitle, "New "+tmplTitle)
 	if editing {
 		title = l.t("编辑", "Edit") + " · " + existing.Title
 	}
@@ -568,7 +610,10 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 		}
 		for _, spec := range tmpl.Fields {
 			val := strings.TrimSpace(request.Values["f_"+spec.Key])
-			if isDateField(spec.Key) && val != "" {
+			if spec.Widget == vault.WidgetSelect && val == unsetChoice {
+				val = ""
+			}
+			if isDateSpec(spec) && val != "" {
 				if parsed, err := time.Parse(time.DateOnly, val); err != nil || parsed.Format(time.DateOnly) != val {
 					val = ""
 				}
@@ -588,6 +633,10 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 		case "bank_card", "document":
 			if fieldValues["holder_name"] == "" && card.Name != "" {
 				fieldValues["holder_name"] = card.Name
+			}
+		case "insurance":
+			if fieldValues["insured_person"] == "" && card.Name != "" {
+				fieldValues["insured_person"] = card.Name
 			}
 		}
 	}
@@ -622,7 +671,7 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 		)
 	} else {
 		for _, spec := range tmpl.Fields {
-			if spec.Key == "gender" {
+			if spec.Key == "gender" && !strings.HasPrefix(tmpl.ID, "ct_") {
 				gv := fieldValues[spec.Key]
 				if gv != "male" && gv != "female" {
 					gv = unsetChoice
@@ -631,7 +680,7 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 					Type:  wire.ComponentField,
 					Key:   "rf-f-gender",
 					Name:  "f_gender",
-					Label: l.fieldLabel(spec.Key, spec.Label),
+					Label: l.fieldLabelFor(tmpl.ID, spec.Key, spec.Label),
 					Kind:  wire.FieldKindChoice,
 					Value: gv,
 					Choices: []wire.Choice{
@@ -642,20 +691,49 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 				})
 				continue
 			}
+			if spec.Widget == vault.WidgetSelect && len(spec.Options) > 0 {
+				sv := fieldValues[spec.Key]
+				if sv == "" || !slices.Contains(spec.Options, sv) {
+					sv = unsetChoice
+				}
+				choices := make([]wire.Choice, 0, len(spec.Options)+1)
+				choices = append(choices, wire.Choice{Value: unsetChoice, Title: l.t("未选择", "Not selected")})
+				for _, opt := range spec.Options {
+					choices = append(choices, wire.Choice{Value: opt, Title: opt})
+				}
+				coreItems = append(coreItems, wire.Component{
+					Type:    wire.ComponentField,
+					Key:     "rf-f-" + spec.Key,
+					Name:    "f_" + spec.Key,
+					Label:   l.fieldLabelFor(tmpl.ID, spec.Key, spec.Label),
+					Kind:    wire.FieldKindChoice,
+					Value:   sv,
+					Choices: choices,
+				})
+				continue
+			}
 			kind := wire.FieldKindText
-			if isDateField(spec.Key) {
+			placeholder := l.fieldPlaceholder(spec.Key)
+			switch {
+			case isDateSpec(spec):
 				kind = wire.FieldKindDate
-			} else if spec.Type == vault.Number {
+				placeholder = "YYYY-MM-DD"
+			case spec.Widget == vault.WidgetTextarea:
+				kind = wire.FieldKindMultiline
+			case spec.Type == vault.Number:
 				kind = wire.FieldKindText // keep leading zeros intact
+			}
+			if strings.HasPrefix(tmpl.ID, "ct_") && !isDateSpec(spec) {
+				placeholder = ""
 			}
 			coreItems = append(coreItems, wire.Component{
 				Type:        wire.ComponentField,
 				Key:         "rf-f-" + spec.Key,
 				Name:        "f_" + spec.Key,
-				Label:       l.fieldLabel(spec.Key, spec.Label),
+				Label:       l.fieldLabelFor(tmpl.ID, spec.Key, spec.Label),
 				Kind:        kind,
 				Value:       fieldValues[spec.Key],
-				Placeholder: l.fieldPlaceholder(spec.Key),
+				Placeholder: placeholder,
 				Detail:      l.fieldDetail(spec),
 			})
 		}
@@ -674,8 +752,8 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 	sections = append(sections, wire.Section{
 		Key:   "record-form-core",
 		Pane:  wire.PaneMain,
-		Title: l.templateName(tmpl.ID),
-		Icon:  l.templateIcon(tmpl.ID),
+		Title: tmplTitle,
+		Icon:  templateDisplayIcon(tmpl.ID, owner.CustomTypes, l),
 		Link:  &wire.SectionLink{Title: l.t("取消", "Cancel"), Action: wire.Action{ID: "back:record_cancel"}},
 		Items: coreItems,
 	})
@@ -722,12 +800,13 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 		Action: &wire.Action{ID: "save_record", Submit: true},
 	}
 
+	hasExpiryField := slices.ContainsFunc(tmpl.Fields, func(s vault.FieldSpec) bool { return s.ExpiryAlert })
 	footer := l.t("默认按推荐密级保护，保存后可在详情页按字段调整。", "Protected with recommended sensitivity by default; adjust per field after saving.")
-	switch tmpl.ID {
-	case "document":
-		footer = l.t("日期请按 YYYY-MM-DD 填写；到期前 90 天自动提醒。默认按推荐密级保护，保存后可在详情页按字段调整。", "Use YYYY-MM-DD for dates (enables 90-day reminders). Protected with recommended sensitivity by default; adjust per field after saving.")
-	case "custom":
+	switch {
+	case tmpl.ID == "custom":
 		footer = l.t("请勿存放密码、验证码、PIN、CVV 或门禁口令等凭据。默认按推荐密级保护，保存后可在详情页按字段调整。", "Do not store passwords, OTP, PIN, CVV, or door codes here. Protected with recommended sensitivity by default; adjust per field after saving.")
+	case hasExpiryField:
+		footer = l.t("日期请按 YYYY-MM-DD 填写；到期前 90 天自动提醒。默认按推荐密级保护，保存后可在详情页按字段调整。", "Use YYYY-MM-DD for dates (enables 90-day reminders). Protected with recommended sensitivity by default; adjust per field after saving.")
 	}
 
 	sections = append(sections, wire.Section{
@@ -785,7 +864,26 @@ func (app *vaultApp) handleDeleteSubject(svc *vault.Service, st *pageState, id s
 }
 
 func (app *vaultApp) handleSaveRecord(svc *vault.Service, request *ext.UIRequest, st *pageState, l uiLang) string {
-	tmpl, ok := findTemplate(st.TemplateID)
+	var owner vault.OwnerState
+	ownerLoaded := false
+	loadOwner := func() error {
+		if ownerLoaded {
+			return nil
+		}
+		var err error
+		owner, err = svc.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI})
+		if err == nil {
+			ownerLoaded = true
+		}
+		return err
+	}
+	if strings.HasPrefix(st.TemplateID, "ct_") {
+		if err := loadOwner(); err != nil {
+			applyWriteError(err, st, l)
+			return ""
+		}
+	}
+	tmpl, ok := findTemplate(st.TemplateID, owner.CustomTypes)
 	if !ok {
 		st.Notice = l.t("记录类型无效，请重新选择。", "Invalid record type.")
 		st.NoticeTone = wire.ToneDanger
@@ -824,17 +922,17 @@ func (app *vaultApp) handleSaveRecord(svc *vault.Service, request *ext.UIRequest
 	} else {
 		for _, spec := range tmpl.Fields {
 			val := strings.TrimSpace(request.Values["f_"+spec.Key])
-			if spec.Key == "gender" && val == unsetChoice {
+			if (spec.Key == "gender" || spec.Widget == vault.WidgetSelect) && val == unsetChoice {
 				val = ""
 			}
 			if val == "" {
 				continue
 			}
-			if isDateField(spec.Key) {
+			if isDateSpec(spec) {
 				if parsed, err := time.Parse(time.DateOnly, val); err != nil || parsed.Format(time.DateOnly) != val {
 					st.Notice = l.t(
-						fmt.Sprintf("「%s」日期格式无效，请使用 YYYY-MM-DD（例如 2030-05-01）。", l.fieldLabel(spec.Key, spec.Label)),
-						fmt.Sprintf("%s must use YYYY-MM-DD format (e.g. 2030-05-01).", l.fieldLabel(spec.Key, spec.Label)),
+						fmt.Sprintf("「%s」日期格式无效，请使用 YYYY-MM-DD（例如 2030-05-01）。", l.fieldLabelFor(tmpl.ID, spec.Key, spec.Label)),
+						fmt.Sprintf("%s must use YYYY-MM-DD format (e.g. 2030-05-01).", l.fieldLabelFor(tmpl.ID, spec.Key, spec.Label)),
 					)
 					st.NoticeTone = wire.ToneCaution
 					return ""
@@ -860,8 +958,7 @@ func (app *vaultApp) handleSaveRecord(svc *vault.Service, request *ext.UIRequest
 	version := st.Version
 	subjectID := strings.TrimSpace(request.Values["subject_id"])
 	if subjectID == "" || subjectID == autoSelfSubjectID {
-		owner, err := svc.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI})
-		if err != nil {
+		if err := loadOwner(); err != nil {
 			applyWriteError(err, st, l)
 			return ""
 		}
@@ -875,6 +972,7 @@ func (app *vaultApp) handleSaveRecord(svc *vault.Service, request *ext.UIRequest
 			}
 		} else {
 			subjectID = "subj_self"
+			var err error
 			version, err = svc.Save(vault.ActorOwnerUI, version, vault.Change{
 				Subject: &vault.Subject{
 					ID:    subjectID,
@@ -1006,8 +1104,13 @@ func applyWriteError(err error, st *pageState, l uiLang) {
 	}
 }
 
-func findTemplate(id string) (vault.Template, bool) {
-	for _, t := range vault.RecordTemplates() {
+func findTemplate(id string, customTypes []vault.CustomType) (vault.Template, bool) {
+	for _, ct := range customTypes {
+		if ct.ID == id {
+			return ct.Template(), true
+		}
+	}
+	for _, t := range vault.BuiltinTemplates() {
 		if t.ID == id {
 			return t, true
 		}

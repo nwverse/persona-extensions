@@ -50,18 +50,17 @@ const ZH = {
   btnSaving: "保存中…",
   btnClose: "关闭",
   btnBack: "返回",
-  btnChangeTemplate: "更换类型",
   btnRetry: "重新检查",
   btnCopy: "复制",
   btnCopied: "已复制",
   btnCopySensitive: "验证复制",
-  btnReveal: "验证查看高敏原文",
+  btnReveal: "验证查看敏感原文",
   btnRevealPlain: "显示原文",
-  btnRevealL3Inline: "验证并显示高敏原文",
+  btnRevealL3Inline: "验证并加载敏感原文",
   btnRevealL3Loading: "正在验证…",
   btnHide: "隐藏原文",
-  btnAdjust: "调整密级",
-  btnSensitivity: "密级",
+  btnAdjust: "调整权限",
+  btnSensitivity: "权限",
   btnAddInline: "+ 补充",
 
   // My Card Anchor & Titanium Card
@@ -91,24 +90,141 @@ const ZH = {
   quickTemplates: {
     document: { title: "个人证件", desc: "身份证、护照与到期提醒" },
     address: { title: "收货地址", desc: "收件人、省市区一键复制" },
-    bank_card: { title: "银行卡", desc: "L3 高敏 · 60s 自动清除" },
+    bank_card: { title: "银行卡", desc: "储蓄卡、信用卡、开户支行与卡号" },
     invoice: { title: "发票抬头", desc: "抬头、税号与专票账户" },
+    vehicle: { title: "车辆信息", desc: "车牌号、车架号与年检/保险提醒" },
+    insurance: { title: "保险保单", desc: "险种、保单号、报案电话与续保提醒" },
+    membership: { title: "会员与常旅客", desc: "航司、酒店、商超会员号与有效期" },
     utility_account: { title: "社保与户号", desc: "水电燃气、社保公积金号" },
     emergency_health: { title: "健康与应急", desc: "血型、过敏史与紧急联络" },
     contact: { title: "联系方式", desc: "备用手机与工作邮箱" },
     key_contact: { title: "家人与联系人", desc: "家人、房东、常用联系人" },
     identity: { title: "身份信息", desc: "本人或家人姓名与称呼" },
-    custom: { title: "自定义资料", desc: "车牌、保险单、会员号等" },
+    custom: { title: "自定义记录", desc: "临时记一条零散资料，无需建类型" },
   },
   rowQuickCopy: {
     address: "复制地址",
     invoice: "复制抬头",
     document: "复制证件号",
     bank_card: "复制卡号",
+    vehicle: "复制车牌",
+    insurance: "复制保单号",
+    membership: "复制会员号",
     emergency_health: "复制急救卡",
     contact: "复制联系",
     default: "复制",
   },
+
+  // Type Picker & Custom Type Builder
+  pickerBuiltinHeading: "内置资料类型",
+  pickerCustomTypesHeading: "自定义类型",
+  pickerCustomSectionHeading: "自定义",
+  pickerNewCustomTypeTitle: "+ 新建资料类型",
+  pickerNewCustomTypeDesc: "自定义字段、控件与到期提醒，反复复用",
+  pickerEditTypeTooltip: "编辑类型",
+  customTypeNewTitle: "新建资料类型",
+  customTypeEditTitle: (name) => (name ? `编辑类型 · ${name}` : "编辑资料类型"),
+  customTypeSaveBtn: "保存类型",
+  customTypeDeleteBtn: "删除类型",
+  customTypeDeleteConfirmTitle: "删除这个资料类型？",
+  customTypeDeleteConfirmBody: (name) => `确认永久删除「${name}」吗？若仍有该类型的记录，需先删除相关记录。`,
+  customTypePresetsLabel: "快速预设",
+  customTypeBasicsTitle: "类型信息",
+  customTypeNameLabel: "类型名称",
+  customTypeNamePlaceholder: "例如：房产与租房、宠物档案（最多 40 字）",
+  customTypeDescLabel: "一句话简介（选填）",
+  customTypeDescPlaceholder: "例如：合同号、物业电话与租期到期（最多 80 字）",
+  customTypeIconLabel: "图标",
+  customTypeFieldsTitle: (n) => `字段配置（${n} / 20）`,
+  customTypeAddField: "添加字段",
+  customTypeFieldLabel: "字段名",
+  customTypeFieldLabelPlaceholder: "例如：合同编号、疫苗到期",
+  customTypeFieldWidget: "UI 组件",
+  customTypeFieldProt: "默认保护",
+  customTypeFieldExpiry: "开启到期提醒（提前 90 天）",
+  customTypeFieldOptions: "选项（逗号分隔）",
+  customTypeFieldOptionsPlaceholder: "例如：汽油, 混动, 纯电",
+  customTypeMoveUp: "上移",
+  customTypeMoveDown: "下移",
+  customTypeRemoveField: "删除字段",
+  customTypeSaved: "资料类型已保存",
+  customTypeDeleted: "资料类型已删除",
+  customTypeErrName: "请填写类型名称（1–40 字）。",
+  customTypeErrDesc: "简介不能超过 80 字。",
+  customTypeErrFieldsCount: "请配置 1 到 20 个字段。",
+  customTypeErrFieldLabel: (idx) => `第 ${idx} 个字段请填写字段名（1–40 字）。`,
+  customTypeErrOptions: (label) => `单选字段「${label}」请填写 1–20 个不重复选项（逗号分隔）。`,
+  customTypeErrInUse: "该类型或字段仍有记录使用，请先修改或删除相关记录后再移除。",
+  widgetLabels: {
+    text: "单行文本",
+    textarea: "多行备注",
+    number: "号码 / 编号",
+    phone: "手机号",
+    email: "邮箱",
+    date: "日期",
+    select: "单选标签",
+  },
+  protLabels: {
+    1: "对话直出",
+    2: "摘要按次·默认",
+    3: "仅本机",
+  },
+  customTypePresets: [
+    {
+      id: "property",
+      name: "房产与租房",
+      description: "地址、合同编号、物业电话与租期提醒",
+      icon: "home",
+      fields: [
+        { label: "地址/小区", widget: "text", default_sensitivity: 2 },
+        { label: "合同编号", widget: "number", default_sensitivity: 2 },
+        { label: "物业电话", widget: "phone", default_sensitivity: 2 },
+        { label: "房东/联系人", widget: "text", default_sensitivity: 2 },
+        { label: "租期到期", widget: "date", expiry_alert: true, default_sensitivity: 1 },
+        { label: "备注", widget: "textarea", default_sensitivity: 2 },
+      ],
+    },
+    {
+      id: "education",
+      name: "学历与职业",
+      description: "院校、单位、学历职称与证书编号",
+      icon: "book",
+      fields: [
+        { label: "院校/单位", widget: "text", default_sensitivity: 2 },
+        { label: "学历/职称", widget: "select", options: ["本科", "硕士", "博士", "其他"], default_sensitivity: 1 },
+        { label: "学号/工号", widget: "number", default_sensitivity: 2 },
+        { label: "证书编号", widget: "number", default_sensitivity: 3 },
+        { label: "毕业/入职日期", widget: "date", expiry_alert: false, default_sensitivity: 2 },
+      ],
+    },
+    {
+      id: "pet",
+      name: "宠物档案",
+      description: "宠物名、芯片号、疫苗到期与常用医院",
+      icon: "heart",
+      fields: [
+        { label: "宠物名", widget: "text", default_sensitivity: 1 },
+        { label: "品种", widget: "text", default_sensitivity: 1 },
+        { label: "芯片号", widget: "number", default_sensitivity: 2 },
+        { label: "疫苗到期", widget: "date", expiry_alert: true, default_sensitivity: 1 },
+        { label: "常用医院电话", widget: "phone", default_sensitivity: 2 },
+        { label: "备注", widget: "textarea", default_sensitivity: 2 },
+      ],
+    },
+    {
+      id: "device",
+      name: "设备与保修",
+      description: "设备序列号、购买渠道与保修到期提醒",
+      icon: "cpu",
+      fields: [
+        { label: "设备名称", widget: "text", default_sensitivity: 1 },
+        { label: "序列号", widget: "number", default_sensitivity: 2 },
+        { label: "购买渠道", widget: "text", default_sensitivity: 1 },
+        { label: "保修到期", widget: "date", expiry_alert: true, default_sensitivity: 1 },
+        { label: "备注", widget: "textarea", default_sensitivity: 2 },
+      ],
+    },
+  ],
 
   // Expiry
   expiryAlertTitle: "即将到期",
@@ -116,13 +232,14 @@ const ZH = {
   expiryToday: "今天到期",
   expiryDays: (days) => `${days} 天后到期`,
   expiryShortDays: (days) => (days < 0 ? `过期${Math.abs(days)}天` : days === 0 ? "今日到期" : `${days}天`),
+  expiryReminderHint: "到期前 90 天自动提醒",
 
   // Detail Canvas
   fieldsTitle: "字段明细",
   btnSelectCopy: "自选多字段",
   btnSelectDone: "完成选择",
   selectCountOf: (n, total) => `已选 ${n} / ${total} 项`,
-  selectL3Hint: "含 L3 高敏 · 60s 清除",
+  selectL3Hint: "含敏感字段 · 复制后 60 秒自动清空剪贴板",
   btnCopySelected: "复制已选",
   btnSaveCopyPref: "设为默认",
   btnResetCopyPref: "恢复默认",
@@ -131,31 +248,37 @@ const ZH = {
   copyPrefSavedTag: "已存偏好",
   copyPrefEmptyError: "请至少保留 1 个复制字段，或点击恢复默认。",
   revealNotice: "已临时显示原文（切换记录或锁定后自动清除）",
-  revealPartialNotice: "已显示普通字段原文；L3 高敏字段仍保持加密",
+  revealPartialNotice: "已显示普通字段原文；敏感字段仍保持加密",
   protectedCopyTitle: (label, sec) =>
-    label ? `受保护剪贴板：${label} · ${sec}s 后自动清空` : `受保护剪贴板 · ${sec}s 后自动清空`,
+    label ? `剪贴板保护：${label} · ${sec}s 后自动清空` : `剪贴板保护 · ${sec}s 后自动清空`,
   protectedCopyClear: "关闭",
   pendingCopyTitle: "内容已就绪，点按写入剪贴板",
   pendingCopyAction: "立即复制",
   copyToastOk: "已复制",
-  copySensitiveToastOk: "已受保护复制，60 秒后自动清除",
+  copySensitiveToastOk: "已复制（60 秒后自动清空剪贴板）",
   copySensitiveDeclined: "未通过验证，已取消复制",
   revealDeclined: "未通过验证，未显示原文",
 
-  // Sensitivity Badges & Privacy Strip
-  levelInherit: "继承默认",
-  level1Short: "L1",
-  level2Short: "L2",
-  level3Short: "L3",
-  badgeL3: "L3 高敏保护",
-  badgeL2: "L2 脱敏保护",
-  badgeL1: "L1 普通标签",
+  // Sensitivity Badges & Privacy Strip (human-friendly, zero raw L1/L2/L3 jargon)
+  levelInherit: "默认",
+  level1Short: "对话直出",
+  level2Short: "摘要按次",
+  level3Short: "仅本机",
+  level1Full: "对话直出",
+  level2Full: "摘要与按次授权（推荐）",
+  level3Full: "仅本机可见",
+  level1Desc: "助手可在对话中直接识别原文",
+  level2Desc: "对话默认仅看脱敏摘要，查看原文需手机单次确认",
+  level3Desc: "严禁发给助手，仅本机验证后可看可复制",
+  badgeL3: "仅本机可见",
+  badgeL2: "摘要与按次授权",
+  badgeL1: "对话直出",
   privacyBarDesc: (maxLevel) =>
     maxLevel >= 3
-      ? "含 L3 高敏字段 · 严禁发给助手，仅本机验证后可看可复制"
+      ? "含仅本机可见字段 · 严禁发给助手，仅本机验证后可看可复制"
       : maxLevel === 2
-        ? "L2 保护 · 助手在对话中仅见脱敏摘要，查看原文需手机单次确认"
-        : "L1 普通字段 · 助手可在对话中直接识别",
+        ? "默认仅向助手展示脱敏摘要，查看原文需手机单次确认"
+        : "对话直出 · 助手可在对话中直接识别",
 
   // Gates
   lockedTitle: "个人档案已锁定",
@@ -177,7 +300,7 @@ const ZH = {
   // Inline Edit: My Card
   drawerMyCardTitle: "编辑我的名片",
   myCardLoadingPlain: "正在加载名片原文…",
-  myCardL3Hint: (n) => `名片中有 ${n} 项被设为 L3 高敏保护，未解锁前保持原加密值不变。`,
+  myCardL3Hint: (n) => `名片中有 ${n} 项设为仅本机可见，未验证前保持加密原值不变。`,
   myCardAddrPrefTitle: "默认收货地址一键复制字段",
   myCardAddrPrefDesc: (n) => `点击名片「默认收货地址」时按以下勾选字段组合复制（当前已选 ${n} 项）`,
   addrFieldRecipient: "收件人",
@@ -201,19 +324,51 @@ const ZH = {
   drawerNewRecord: "新建资料",
   drawerNewRecordPick: "选择要录入的资料类型",
   drawerEditRecord: (title) => (title ? `编辑 · ${title}` : "编辑资料"),
-  formBasicSection: "基本信息",
   formFieldsSection: "资料内容",
+  formMoreOptionsSimple: "更多选项（自定义名称、置顶）",
+  formMoreOptionsMulti: (subj, title, pinned) => {
+    const parts = ["更多选项"];
+    if (subj) parts.push(`归属：${subj}`);
+    parts.push(title ? title : "自动命名");
+    if (pinned) parts.push("已置顶");
+    return parts.join(" · ");
+  },
+  formMoreOptionsActive: (title, pinned) => {
+    const parts = ["更多选项"];
+    if (title) parts.push(title);
+    if (pinned) parts.push("已置顶");
+    return parts.join(" · ");
+  },
   formSubject: "归属人",
   formTitle: "自定义名称（可选）",
-  formTitlePlaceholder: "留空则按证件类型、开户行或地址类型自动命名",
+  formTitlePlaceholderFor: (tplId) => {
+    switch (tplId) {
+      case "address":
+        return "如：家里 / 公司（留空自动命名）";
+      case "bank_card":
+        return "如：工资卡 / 招行卡（留空自动命名）";
+      case "document":
+        return "如：本人护照 / 身份证（留空自动命名）";
+      case "invoice":
+        return "如：公司开票（留空自动命名）";
+      case "vehicle":
+        return "如：家用车（留空自动命名）";
+      case "insurance":
+        return "如：车险 / 医疗险（留空自动命名）";
+      case "membership":
+        return "如：国航 / 万豪会员（留空自动命名）";
+      default:
+        return "留空自动命名";
+    }
+  },
   formPinned: "置顶到常用列表",
   formLoadingPlain: "正在加载已有原文…",
-  formL3LockedHint: (n) => `已加载普通字段原文；${n} 项 L3 高敏字段默认保持加密，留空不改将保留原值。`,
-  formL3FieldLocked: "L3 高敏已加密 · 留空保持原值",
+  formL3LockedHint: (n) => `普通字段原文已加载；${n} 项敏感字段保持加密，留空不改将保留原值`,
+  formL3FieldLocked: "敏感字段已加密保护 · 留空保持原值",
   formClearField: "清除",
   formWillClear: "保存时将清除此项",
   formUndoClear: "撤销",
-  formEntriesPlaceholder: "每行一条，格式为「字段名: 值」，例如：\n车牌号: 沪A·88888\n会员号: VIP-1024",
+  formEntriesPlaceholder: "每行一条，格式为「字段名: 值」，例如：\n车位号: B2-108\n快递柜编码: 东门 3 号柜",
   formEntriesHint: "字段名会出现在摘要中，请勿填写密码、密钥、验证码或门禁码。",
   formDatePlaceholder: "YYYY-MM-DD",
   formNoChanges: "请至少填写或修改一项内容。",
@@ -224,13 +379,13 @@ const ZH = {
   deleteConfirmBtn: "确认删除",
 
   // Secondary Sheets: Sensitivity / Subjects / Security
-  drawerSensitivityTitle: "字段密级管理",
-  drawerSensitivitySub: "只有本人可在此调整密级；助手永远无法降低密级。",
-  sensRecordRow: "整条记录默认密级",
-  sensFieldsHeading: "逐字段覆盖密级",
-  sensConfirmTitle: "确认向对话开放明文（L1）？",
-  sensConfirmBody: "将此项降为 L1 后，助手可在对话中直接读取原文，且内容可能保留在聊天记录里。若仅偶尔在聊天中使用，建议保持 L2 并按次手机批准。",
-  sensConfirmBtn: "确认设为 L1",
+  drawerSensitivityTitle: "访问权限与密级",
+  drawerSensitivitySub: "只有本人可在此调整访问权限；助手永远无法降低保护级别。",
+  sensRecordRow: "整条记录默认权限",
+  sensFieldsHeading: "逐字段覆盖权限",
+  sensConfirmTitle: "确认设为「对话直出」？",
+  sensConfirmBody: "设为「对话直出」后，助手可在对话中直接读取原文，且内容可能保留在聊天记录里。若仅偶尔在聊天中使用，建议保持「摘要与按次授权（推荐）」。",
+  sensConfirmBtn: "确认设为对话直出",
 
   drawerSubjectsTitle: "归属人管理",
   drawerSubjectsSub: "按本人、家人或公司组织个人档案。仍有关联记录的归属人无法删除。",
@@ -295,18 +450,17 @@ const EN = {
   btnSaving: "Saving…",
   btnClose: "Close",
   btnBack: "Back",
-  btnChangeTemplate: "Change type",
   btnRetry: "Check again",
   btnCopy: "Copy",
   btnCopied: "Copied",
   btnCopySensitive: "Verify & Copy",
-  btnReveal: "Verify & Reveal L3",
+  btnReveal: "Verify & Reveal",
   btnRevealPlain: "Show Plaintext",
-  btnRevealL3Inline: "Verify & Load L3 Plaintext",
+  btnRevealL3Inline: "Verify & Load Sensitive Fields",
   btnRevealL3Loading: "Verifying…",
   btnHide: "Hide",
-  btnAdjust: "Sensitivity",
-  btnSensitivity: "Sensitivity",
+  btnAdjust: "Permissions",
+  btnSensitivity: "Privacy",
   btnAddInline: "+ Add",
 
   myCardEyebrow: "MY CARD · PERSONAL PROFILE",
@@ -334,36 +488,153 @@ const EN = {
   quickTemplates: {
     document: { title: "ID & Passport", desc: "ID card, passport & expiry alerts" },
     address: { title: "Shipping Address", desc: "One-tap courier address copy" },
-    bank_card: { title: "Bank Card", desc: "L3 protected · 60s auto-clear" },
+    bank_card: { title: "Bank Card", desc: "Debit, credit cards & account numbers" },
     invoice: { title: "Tax Invoice", desc: "Title, tax ID & bank details" },
+    vehicle: { title: "Vehicle", desc: "License plate, VIN, inspection & insurance alerts" },
+    insurance: { title: "Insurance Policy", desc: "Policy type, number, claims phone & renewal alerts" },
+    membership: { title: "Membership & Loyalty", desc: "Airline, hotel, store member IDs & expiry" },
     utility_account: { title: "Utility & IDs", desc: "Power, gas & social accounts" },
     emergency_health: { title: "Health & SOS", desc: "Blood type, allergies & SOS" },
     contact: { title: "Contact", desc: "Secondary phones & emails" },
     key_contact: { title: "Family & Contacts", desc: "Family, landlord & key contacts" },
     identity: { title: "Identity", desc: "Legal name & display name" },
-    custom: { title: "Custom Record", desc: "Plates, policies & member IDs" },
+    custom: { title: "Custom Record", desc: "Quick freeform note without creating a type" },
   },
   rowQuickCopy: {
     address: "Copy Address",
     invoice: "Copy Invoice",
     document: "Copy Number",
     bank_card: "Copy Card",
+    vehicle: "Copy Plate",
+    insurance: "Copy Policy",
+    membership: "Copy Member ID",
     emergency_health: "Copy SOS",
     contact: "Copy Contact",
     default: "Copy",
   },
+
+  pickerBuiltinHeading: "Built-in Types",
+  pickerCustomTypesHeading: "Custom Types",
+  pickerCustomSectionHeading: "Custom",
+  pickerNewCustomTypeTitle: "+ New Record Type",
+  pickerNewCustomTypeDesc: "Define reusable fields, widgets & reminders",
+  pickerEditTypeTooltip: "Edit type",
+  customTypeNewTitle: "New Record Type",
+  customTypeEditTitle: (name) => (name ? `Edit Type · ${name}` : "Edit Record Type"),
+  customTypeSaveBtn: "Save Type",
+  customTypeDeleteBtn: "Delete Type",
+  customTypeDeleteConfirmTitle: "Delete this record type?",
+  customTypeDeleteConfirmBody: (name) => `Permanently delete "${name}"? Remove any records using this type first.`,
+  customTypePresetsLabel: "Starter Presets",
+  customTypeBasicsTitle: "Type Details",
+  customTypeNameLabel: "Type Name",
+  customTypeNamePlaceholder: "e.g. Property & Lease, Pet Profile (max 40 chars)",
+  customTypeDescLabel: "Description (optional)",
+  customTypeDescPlaceholder: "Short one-line description (max 80 chars)",
+  customTypeIconLabel: "Icon",
+  customTypeFieldsTitle: (n) => `Fields (${n} / 20)`,
+  customTypeAddField: "Add Field",
+  customTypeFieldLabel: "Field Label",
+  customTypeFieldLabelPlaceholder: "e.g. Serial Number, Lease End",
+  customTypeFieldWidget: "Widget",
+  customTypeFieldProt: "Default Protection",
+  customTypeFieldExpiry: "Enable expiry reminder (90 days ahead)",
+  customTypeFieldOptions: "Options (comma-separated)",
+  customTypeFieldOptionsPlaceholder: "e.g. Gas, Hybrid, Electric",
+  customTypeMoveUp: "Move up",
+  customTypeMoveDown: "Move down",
+  customTypeRemoveField: "Remove field",
+  customTypeSaved: "Record type saved",
+  customTypeDeleted: "Record type deleted",
+  customTypeErrName: "Enter a type name (1–40 characters).",
+  customTypeErrDesc: "Description must be 80 characters or fewer.",
+  customTypeErrFieldsCount: "Configure between 1 and 20 fields.",
+  customTypeErrFieldLabel: (idx) => `Field #${idx} requires a label (1–40 characters).`,
+  customTypeErrOptions: (label) => `Select field "${label}" needs 1–20 distinct comma-separated options.`,
+  customTypeErrInUse: "This type or field is still used by existing records. Update or delete those records first.",
+  widgetLabels: {
+    text: "Single-line text",
+    textarea: "Multiline notes",
+    number: "Number / ID",
+    phone: "Phone",
+    email: "Email",
+    date: "Date",
+    select: "Single select",
+  },
+  protLabels: {
+    1: "Direct in chat",
+    2: "Summary (Default)",
+    3: "Local only",
+  },
+  customTypePresets: [
+    {
+      id: "property",
+      name: "Property & Lease",
+      description: "Address, lease ID, management phone & renewal alert",
+      icon: "home",
+      fields: [
+        { label: "Address / Complex", widget: "text", default_sensitivity: 2 },
+        { label: "Contract Number", widget: "number", default_sensitivity: 2 },
+        { label: "Property Phone", widget: "phone", default_sensitivity: 2 },
+        { label: "Landlord / Contact", widget: "text", default_sensitivity: 2 },
+        { label: "Lease Expiry", widget: "date", expiry_alert: true, default_sensitivity: 1 },
+        { label: "Notes", widget: "textarea", default_sensitivity: 2 },
+      ],
+    },
+    {
+      id: "education",
+      name: "Education & Career",
+      description: "School, employer, degree & certificate numbers",
+      icon: "book",
+      fields: [
+        { label: "Institution / Employer", widget: "text", default_sensitivity: 2 },
+        { label: "Degree / Title", widget: "select", options: ["Bachelor", "Master", "Doctorate", "Other"], default_sensitivity: 1 },
+        { label: "Student / Employee ID", widget: "number", default_sensitivity: 2 },
+        { label: "Certificate Number", widget: "number", default_sensitivity: 3 },
+        { label: "Graduation / Start Date", widget: "date", expiry_alert: false, default_sensitivity: 2 },
+      ],
+    },
+    {
+      id: "pet",
+      name: "Pet Profile",
+      description: "Pet name, microchip ID, vaccine expiry & vet phone",
+      icon: "heart",
+      fields: [
+        { label: "Pet Name", widget: "text", default_sensitivity: 1 },
+        { label: "Breed", widget: "text", default_sensitivity: 1 },
+        { label: "Microchip ID", widget: "number", default_sensitivity: 2 },
+        { label: "Vaccine Expiry", widget: "date", expiry_alert: true, default_sensitivity: 1 },
+        { label: "Vet Phone", widget: "phone", default_sensitivity: 2 },
+        { label: "Notes", widget: "textarea", default_sensitivity: 2 },
+      ],
+    },
+    {
+      id: "device",
+      name: "Device & Warranty",
+      description: "Serial number, retailer & warranty expiry reminder",
+      icon: "cpu",
+      fields: [
+        { label: "Device Name", widget: "text", default_sensitivity: 1 },
+        { label: "Serial Number", widget: "number", default_sensitivity: 2 },
+        { label: "Store / Channel", widget: "text", default_sensitivity: 1 },
+        { label: "Warranty Expiry", widget: "date", expiry_alert: true, default_sensitivity: 1 },
+        { label: "Notes", widget: "textarea", default_sensitivity: 2 },
+      ],
+    },
+  ],
 
   expiryAlertTitle: "Expiring Soon",
   expiryExpired: (days) => `Expired ${Math.abs(days)}d ago`,
   expiryToday: "Expires today",
   expiryDays: (days) => `In ${days}d`,
   expiryShortDays: (days) => (days < 0 ? `${Math.abs(days)}d overdue` : days === 0 ? "Today" : `${days}d`),
+  expiryReminderHint: "90-day expiry reminder",
 
   fieldsTitle: "Fields",
   btnSelectCopy: "Multi-Select",
   btnSelectDone: "Done",
   selectCountOf: (n, total) => `${n} / ${total} selected`,
-  selectL3Hint: "Includes L3 · 60s clear",
+  selectL3Hint: "Includes sensitive fields · clipboard clears in 60s",
   btnCopySelected: "Copy Selected",
   btnSaveCopyPref: "Set Default",
   btnResetCopyPref: "Reset",
@@ -372,30 +643,36 @@ const EN = {
   copyPrefSavedTag: "Custom default",
   copyPrefEmptyError: "Select at least one field or reset to default.",
   revealNotice: "Plaintext shown temporarily (clears on switch or lock)",
-  revealPartialNotice: "Ordinary fields revealed; L3 fields stay masked",
+  revealPartialNotice: "Ordinary fields shown; sensitive fields stay encrypted",
   protectedCopyTitle: (label, sec) =>
-    label ? `Protected clipboard: ${label} · clears in ${sec}s` : `Protected clipboard · clears in ${sec}s`,
+    label ? `Clipboard clears ${label} in ${sec}s` : `Clipboard clears in ${sec}s`,
   protectedCopyClear: "Dismiss",
   pendingCopyTitle: "Ready to copy to clipboard",
   pendingCopyAction: "Copy now",
   copyToastOk: "Copied",
-  copySensitiveToastOk: "Protected copy active for 60 seconds",
+  copySensitiveToastOk: "Copied — clipboard clears in 60s",
   copySensitiveDeclined: "Verification cancelled; nothing copied",
   revealDeclined: "Verification cancelled; values stay masked",
 
-  levelInherit: "Inherit",
-  level1Short: "L1",
-  level2Short: "L2",
-  level3Short: "L3",
-  badgeL3: "L3 Secret",
-  badgeL2: "L2 Masked",
-  badgeL1: "L1 Label",
+  levelInherit: "Default",
+  level1Short: "Direct",
+  level2Short: "Summary",
+  level3Short: "Local",
+  level1Full: "Direct in chat",
+  level2Full: "Summary & ask (recommended)",
+  level3Full: "Local only",
+  level1Desc: "Assistant can read plaintext directly in chat",
+  level2Desc: "Masked summary in chat; plaintext requires one-time phone approval",
+  level3Desc: "Never shared with assistant; local verification required",
+  badgeL3: "Local only",
+  badgeL2: "Summary & ask",
+  badgeL1: "Direct in chat",
   privacyBarDesc: (maxLevel) =>
     maxLevel >= 3
-      ? "Contains L3 fields · Never shared with assistant; requires local verification"
+      ? "Contains local-only fields · Never shared with assistant; requires local verification"
       : maxLevel === 2
-        ? "L2 Protected · Masked summary in chat; plaintext requires phone approval"
-        : "L1 Standard · Directly readable in chat",
+        ? "Masked summary in chat by default; plaintext requires one-time phone approval"
+        : "Direct in chat · Directly readable by assistant",
 
   lockedTitle: "Personal Profile Locked",
   lockedSub: "Argon2id passphrase · Local AES-256-GCM · 15-min idle auto-lock",
@@ -415,7 +692,7 @@ const EN = {
 
   drawerMyCardTitle: "Edit My Card",
   myCardLoadingPlain: "Loading card details…",
-  myCardL3Hint: (n) => `${n} card field(s) are set to L3 and remain encrypted unless unlocked.`,
+  myCardL3Hint: (n) => `${n} card field(s) are local-only and remain encrypted unless verified.`,
   myCardAddrPrefTitle: "Default address quick-copy fields",
   myCardAddrPrefDesc: (n) => `Fields combined when tapping Default Address on My Card (${n} selected)`,
   addrFieldRecipient: "Recipient",
@@ -438,19 +715,51 @@ const EN = {
   drawerNewRecord: "New Record",
   drawerNewRecordPick: "Choose a record type",
   drawerEditRecord: (title) => (title ? `Edit · ${title}` : "Edit Record"),
-  formBasicSection: "Details",
   formFieldsSection: "Fields",
+  formMoreOptionsSimple: "More options (custom title, pin)",
+  formMoreOptionsMulti: (subj, title, pinned) => {
+    const parts = ["More options"];
+    if (subj) parts.push(`Subject: ${subj}`);
+    parts.push(title ? title : "Auto-named");
+    if (pinned) parts.push("Pinned");
+    return parts.join(" · ");
+  },
+  formMoreOptionsActive: (title, pinned) => {
+    const parts = ["More options"];
+    if (title) parts.push(title);
+    if (pinned) parts.push("Pinned");
+    return parts.join(" · ");
+  },
   formSubject: "Subject",
   formTitle: "Custom Title (optional)",
-  formTitlePlaceholder: "Auto-named from document type, bank, or address type if empty",
+  formTitlePlaceholderFor: (tplId) => {
+    switch (tplId) {
+      case "address":
+        return "e.g. Home / Work (leave blank to auto-name)";
+      case "bank_card":
+        return "e.g. Payroll / Checking (leave blank to auto-name)";
+      case "document":
+        return "e.g. Passport / ID (leave blank to auto-name)";
+      case "invoice":
+        return "e.g. Company Billing (leave blank to auto-name)";
+      case "vehicle":
+        return "e.g. Family Car (leave blank to auto-name)";
+      case "insurance":
+        return "e.g. Auto / Health Policy (leave blank to auto-name)";
+      case "membership":
+        return "e.g. Airline / Hotel Loyalty (leave blank to auto-name)";
+      default:
+        return "Leave blank to auto-name";
+    }
+  },
   formPinned: "Pin to Pinned view",
   formLoadingPlain: "Loading plaintext fields…",
-  formL3LockedHint: (n) => `L1/L2 plaintext loaded; ${n} L3 field(s) stay encrypted unless unlocked or edited.`,
-  formL3FieldLocked: "L3 encrypted · leave unchanged to preserve",
+  formL3LockedHint: (n) => `Ordinary fields loaded; ${n} sensitive field(s) stay encrypted — leave blank to keep original`,
+  formL3FieldLocked: "Sensitive field encrypted · leave blank to keep original",
   formClearField: "Clear",
   formWillClear: "Will be cleared on save",
   formUndoClear: "Undo",
-  formEntriesPlaceholder: "One pair per line as Key: Value, e.g.\nPlate: CA-8888\nMember ID: VIP-1024",
+  formEntriesPlaceholder: "One pair per line as Key: Value, e.g.\nParking Spot: B2-108\nLocker: East Gate #3",
   formEntriesHint: "Field labels appear in summaries. Never store passwords, keys, OTPs, CVVs, or door codes.",
   formDatePlaceholder: "YYYY-MM-DD",
   formNoChanges: "Enter or modify at least one field before saving.",
@@ -459,13 +768,13 @@ const EN = {
   deleteConfirmBody: (title) => `Permanently delete "${title}"? This action cannot be undone.`,
   deleteConfirmBtn: "Delete Record",
 
-  drawerSensitivityTitle: "Sensitivity Control",
-  drawerSensitivitySub: "Only you can adjust sensitivity levels here; the assistant can never lower them.",
-  sensRecordRow: "Record default override",
+  drawerSensitivityTitle: "Privacy & Permissions",
+  drawerSensitivitySub: "Only you can adjust access permissions here; the assistant can never lower them.",
+  sensRecordRow: "Record default permission",
   sensFieldsHeading: "Per-field overrides",
-  sensConfirmTitle: "Allow plaintext in chat (L1)?",
-  sensConfirmBody: "Setting this to L1 lets the assistant read the plaintext directly in chat, where it may stay in chat history. For occasional use, keep L2 and approve once when needed.",
-  sensConfirmBtn: "Confirm L1",
+  sensConfirmTitle: "Allow Direct in Chat?",
+  sensConfirmBody: "Setting this to Direct in chat lets the assistant read plaintext directly in chat, where it may stay in chat history. For occasional use, keep Summary & ask (recommended).",
+  sensConfirmBtn: "Confirm Direct in Chat",
 
   drawerSubjectsTitle: "Manage Subjects",
   drawerSubjectsSub: "Organize records by person or organization. Subjects referenced by records cannot be deleted.",
@@ -530,18 +839,17 @@ const JA = {
   btnSaving: "保存中…",
   btnClose: "閉じる",
   btnBack: "戻る",
-  btnChangeTemplate: "種類を変更",
   btnRetry: "再確認",
   btnCopy: "コピー",
   btnCopied: "コピー済み",
   btnCopySensitive: "認証してコピー",
-  btnReveal: "認証して高機密を表示",
+  btnReveal: "認証して機密原文を表示",
   btnRevealPlain: "原文を表示",
-  btnRevealL3Inline: "認証して高機密原文を表示",
+  btnRevealL3Inline: "認証して機密原文を読み込む",
   btnRevealL3Loading: "認証中…",
   btnHide: "隠す",
-  btnAdjust: "機密レベル",
-  btnSensitivity: "機密レベル",
+  btnAdjust: "権限を変更",
+  btnSensitivity: "権限",
   btnAddInline: "+ 追加",
 
   myCardEyebrow: "MY CARD · マイカード",
@@ -569,36 +877,153 @@ const JA = {
   quickTemplates: {
     document: { title: "身分証", desc: "身分証・パスポートと期限通知" },
     address: { title: "配送先住所", desc: "ワンタップで宛先コピー" },
-    bank_card: { title: "銀行カード", desc: "L3 暗号化 · 60秒で自動消去" },
+    bank_card: { title: "銀行カード", desc: "キャッシュカード・クレジットカード・口座番号" },
     invoice: { title: "請求書情報", desc: "宛名・登録番号・口座情報" },
+    vehicle: { title: "車両情報", desc: "ナンバー・車台番号・車検や保険の期限" },
+    insurance: { title: "保険証券", desc: "保険種別・証券番号・連絡先と更新期限" },
+    membership: { title: "会員・マイレージ", desc: "航空・ホテル・店舗の会員番号と有効期限" },
     utility_account: { title: "公共料金・番号", desc: "電気・ガス・保険番号" },
     emergency_health: { title: "健康・緊急情報", desc: "血液型・アレルギー・緊急連絡先" },
     contact: { title: "連絡先", desc: "予備の電話・メールアドレス" },
     key_contact: { title: "家族・連絡先", desc: "家族・大家・重要な連絡先" },
     identity: { title: "本人情報", desc: "氏名と表示名" },
-    custom: { title: "カスタム記録", desc: "車両番号・保険・会員番号など" },
+    custom: { title: "カスタム記録", desc: "タイプを作らずメモを素早く保存" },
   },
   rowQuickCopy: {
     address: "住所コピー",
     invoice: "請求コピー",
     document: "番号コピー",
     bank_card: "カードコピー",
+    vehicle: "ナンバーコピー",
+    insurance: "証券番号コピー",
+    membership: "会員番号コピー",
     emergency_health: "医療コピー",
     contact: "連絡コピー",
     default: "コピー",
   },
+
+  pickerBuiltinHeading: "標準タイプ",
+  pickerCustomTypesHeading: "カスタムタイプ",
+  pickerCustomSectionHeading: "カスタム",
+  pickerNewCustomTypeTitle: "+ 新しいタイプを作成",
+  pickerNewCustomTypeDesc: "項目・UI・期限通知を自由に定義して再利用",
+  pickerEditTypeTooltip: "タイプを編集",
+  customTypeNewTitle: "新しいタイプを作成",
+  customTypeEditTitle: (name) => (name ? `タイプ編集 · ${name}` : "タイプを編集"),
+  customTypeSaveBtn: "タイプを保存",
+  customTypeDeleteBtn: "タイプを削除",
+  customTypeDeleteConfirmTitle: "このタイプを削除しますか？",
+  customTypeDeleteConfirmBody: (name) => `「${name}」を完全に削除しますか？このタイプを使用中の記録は先に削除してください。`,
+  customTypePresetsLabel: "プリセット",
+  customTypeBasicsTitle: "タイプ情報",
+  customTypeNameLabel: "タイプ名",
+  customTypeNamePlaceholder: "例：賃貸・不動産、ペット情報（40文字以内）",
+  customTypeDescLabel: "簡単な説明（任意）",
+  customTypeDescPlaceholder: "例：契約番号・管理会社電話・更新期限（80文字以内）",
+  customTypeIconLabel: "アイコン",
+  customTypeFieldsTitle: (n) => `項目設定（${n} / 20）`,
+  customTypeAddField: "項目を追加",
+  customTypeFieldLabel: "項目名",
+  customTypeFieldLabelPlaceholder: "例：シリアル番号、更新期限",
+  customTypeFieldWidget: "UI パーツ",
+  customTypeFieldProt: "既定の保護",
+  customTypeFieldExpiry: "期限通知を有効にする（90日前）",
+  customTypeFieldOptions: "選択肢（カンマ区切り）",
+  customTypeFieldOptionsPlaceholder: "例：ガソリン, ハイブリッド, EV",
+  customTypeMoveUp: "上へ移動",
+  customTypeMoveDown: "下へ移動",
+  customTypeRemoveField: "項目を削除",
+  customTypeSaved: "タイプを保存しました",
+  customTypeDeleted: "タイプを削除しました",
+  customTypeErrName: "タイプ名を入力してください（1〜40文字）。",
+  customTypeErrDesc: "説明は80文字以内で入力してください。",
+  customTypeErrFieldsCount: "項目は1〜20個設定してください。",
+  customTypeErrFieldLabel: (idx) => `${idx} 番目の項目名を入力してください（1〜40文字）。`,
+  customTypeErrOptions: (label) => `選択項目「${label}」は重複しない選択肢を1〜20個入力してください。`,
+  customTypeErrInUse: "このタイプまたは項目は既存の記録で使用中です。先に関連記録を変更または削除してください。",
+  widgetLabels: {
+    text: "1行テキスト",
+    textarea: "複数行メモ",
+    number: "番号 / ID",
+    phone: "電話番号",
+    email: "メール",
+    date: "日付",
+    select: "単一選択",
+  },
+  protLabels: {
+    1: "チャット直出",
+    2: "要約・既定",
+    3: "端末内のみ",
+  },
+  customTypePresets: [
+    {
+      id: "property",
+      name: "賃貸・不動産",
+      description: "住所・契約番号・管理会社電話と更新期限",
+      icon: "home",
+      fields: [
+        { label: "住所/物件名", widget: "text", default_sensitivity: 2 },
+        { label: "契約番号", widget: "number", default_sensitivity: 2 },
+        { label: "管理会社電話", widget: "phone", default_sensitivity: 2 },
+        { label: "大家/担当者", widget: "text", default_sensitivity: 2 },
+        { label: "更新期限", widget: "date", expiry_alert: true, default_sensitivity: 1 },
+        { label: "メモ", widget: "textarea", default_sensitivity: 2 },
+      ],
+    },
+    {
+      id: "education",
+      name: "学歴・資格",
+      description: "学校・勤務先・学位と証明書番号",
+      icon: "book",
+      fields: [
+        { label: "学校/勤務先", widget: "text", default_sensitivity: 2 },
+        { label: "学位/区分", widget: "select", options: ["学士", "修士", "博士", "その他"], default_sensitivity: 1 },
+        { label: "学籍/社員番号", widget: "number", default_sensitivity: 2 },
+        { label: "証明書番号", widget: "number", default_sensitivity: 3 },
+        { label: "卒業/入社日", widget: "date", expiry_alert: false, default_sensitivity: 2 },
+      ],
+    },
+    {
+      id: "pet",
+      name: "ペット情報",
+      description: "ペット名・マイクロチップ・ワクチン期限・病院",
+      icon: "heart",
+      fields: [
+        { label: "名前", widget: "text", default_sensitivity: 1 },
+        { label: "品種", widget: "text", default_sensitivity: 1 },
+        { label: "チップ番号", widget: "number", default_sensitivity: 2 },
+        { label: "ワクチン期限", widget: "date", expiry_alert: true, default_sensitivity: 1 },
+        { label: "動物病院電話", widget: "phone", default_sensitivity: 2 },
+        { label: "メモ", widget: "textarea", default_sensitivity: 2 },
+      ],
+    },
+    {
+      id: "device",
+      name: "デバイス・保証",
+      description: "シリアル番号・購入元と保証期限通知",
+      icon: "cpu",
+      fields: [
+        { label: "デバイス名", widget: "text", default_sensitivity: 1 },
+        { label: "シリアル番号", widget: "number", default_sensitivity: 2 },
+        { label: "購入先", widget: "text", default_sensitivity: 1 },
+        { label: "保証期限", widget: "date", expiry_alert: true, default_sensitivity: 1 },
+        { label: "メモ", widget: "textarea", default_sensitivity: 2 },
+      ],
+    },
+  ],
 
   expiryAlertTitle: "期限間近",
   expiryExpired: (days) => `${Math.abs(days)}日前に期限切れ`,
   expiryToday: "本日期限",
   expiryDays: (days) => `あと${days}日で期限`,
   expiryShortDays: (days) => (days < 0 ? `${Math.abs(days)}日超過` : days === 0 ? "本日" : `残${days}日`),
+  expiryReminderHint: "期限90日前に通知",
 
   fieldsTitle: "フィールド詳細",
   btnSelectCopy: "複数選択",
   btnSelectDone: "完了",
   selectCountOf: (n, total) => `${n} / ${total} 項目選択`,
-  selectL3Hint: "L3 機密を含む · 60秒で消去",
+  selectL3Hint: "機密項目を含む · コピー後60秒で自動消去",
   btnCopySelected: "選択をコピー",
   btnSaveCopyPref: "既定にする",
   btnResetCopyPref: "初期化",
@@ -607,30 +1032,36 @@ const JA = {
   copyPrefSavedTag: "カスタム既定",
   copyPrefEmptyError: "1 つ以上の項目を選択するか、初期化してください。",
   revealNotice: "原文を一時表示中（切替またはロックで自動消去）",
-  revealPartialNotice: "通常項目の原文を表示中（L3 項目は暗号化を維持）",
+  revealPartialNotice: "通常項目の原文を表示中（機密項目は暗号化を維持）",
   protectedCopyTitle: (label, sec) =>
-    label ? `保護クリップボード：${label} · ${sec}秒後に自動消去` : `保護クリップボード · ${sec}秒後に自動消去`,
+    label ? `クリップボード保護：${label} · ${sec}秒後に自動消去` : `クリップボード保護 · ${sec}秒後に自動消去`,
   protectedCopyClear: "閉じる",
   pendingCopyTitle: "コピー準備完了・タップして書き込み",
   pendingCopyAction: "今すぐコピー",
   copyToastOk: "コピーしました",
-  copySensitiveToastOk: "保護コピーしました（60秒後に自動消去）",
+  copySensitiveToastOk: "コピー済み（60秒後にクリップボードを自動消去）",
   copySensitiveDeclined: "認証がキャンセルされました",
   revealDeclined: "認証がキャンセルされたためマスク表示のままです",
 
-  levelInherit: "継承",
-  level1Short: "L1",
-  level2Short: "L2",
-  level3Short: "L3",
-  badgeL3: "L3 高機密保護",
-  badgeL2: "L2 マスク保護",
-  badgeL1: "L1 通常ラベル",
+  levelInherit: "既定",
+  level1Short: "直出",
+  level2Short: "要約",
+  level3Short: "端末内",
+  level1Full: "チャット直出",
+  level2Full: "要約・都度承認（推奨）",
+  level3Full: "端末内のみ",
+  level1Desc: "チャットで原文を直接参照できます",
+  level2Desc: "チャットにはマスク要約のみ、原文表示は都度スマホ承認",
+  level3Desc: "アシスタント非共有・端末認証でのみ表示とコピーが可能",
+  badgeL3: "端末内のみ",
+  badgeL2: "要約・都度承認",
+  badgeL1: "チャット直出",
   privacyBarDesc: (maxLevel) =>
     maxLevel >= 3
-      ? "L3 高機密項目を含む · アシスタント非共有・端末認証が必要"
+      ? "端末内のみ項目を含む · アシスタント非共有・端末認証が必要"
       : maxLevel === 2
-        ? "L2 保護 · チャットにはマスク要約のみ、原文表示は都度承認"
-        : "L1 通常項目 · チャットで直接参照可能",
+        ? "チャットにはマスク要約のみ・原文表示は都度スマホ承認"
+        : "チャット直出 · チャットで直接参照可能",
 
   lockedTitle: "個人プロフィールはロック中",
   lockedSub: "Argon2id パスフレーズ保護 · ローカル AES-256-GCM · 15分無操作で自動ロック",
@@ -650,7 +1081,7 @@ const JA = {
 
   drawerMyCardTitle: "マイカードを編集",
   myCardLoadingPlain: "マイカードの原文を読み込み中…",
-  myCardL3Hint: (n) => `マイカードの ${n} 項目が L3 に設定されています。ロック解除前は暗号化値を維持します。`,
+  myCardL3Hint: (n) => `マイカードの ${n} 項目は端末内のみ保護されており、認証前は暗号化値を維持します。`,
   myCardAddrPrefTitle: "既定の配送先ワンタップコピー項目",
   myCardAddrPrefDesc: (n) => `マイカードの「既定の配送先」を押した際に結合コピーする項目（${n}項目選択中）`,
   addrFieldRecipient: "受取人",
@@ -673,19 +1104,32 @@ const JA = {
   drawerNewRecord: "新規記録",
   drawerNewRecordPick: "登録する種類を選択",
   drawerEditRecord: (title) => (title ? `編集 · ${title}` : "記録を編集"),
-  formBasicSection: "基本情報",
   formFieldsSection: "項目内容",
+  formMoreOptionsSimple: "詳細オプション（カスタム名・ピン留め）",
+  formMoreOptionsMulti: (subj, title, pinned) => {
+    const parts = ["詳細オプション"];
+    if (subj) parts.push(`対象者：${subj}`);
+    parts.push(title ? title : "自動命名");
+    if (pinned) parts.push("ピン留め");
+    return parts.join(" · ");
+  },
+  formMoreOptionsActive: (title, pinned) => {
+    const parts = ["詳細オプション"];
+    if (title) parts.push(title);
+    if (pinned) parts.push("ピン留め");
+    return parts.join(" · ");
+  },
   formSubject: "対象者",
   formTitle: "カスタム名（任意）",
-  formTitlePlaceholder: "空欄なら身分証種別・銀行名などから自動命名",
+  formTitlePlaceholderFor: () => "空欄で自動命名",
   formPinned: "ピン留め一覧に追加",
   formLoadingPlain: "原文を読み込み中…",
-  formL3LockedHint: (n) => `通常項目の原文を読み込みました。${n} 件の L3 項目は未変更のまま暗号化値を維持します。`,
-  formL3FieldLocked: "L3 暗号化済み · 未入力で元の値を維持",
+  formL3LockedHint: (n) => `通常項目の原文を読み込みました。${n} 件の機密項目は暗号化を維持（空欄で元の値を保持）`,
+  formL3FieldLocked: "機密項目は暗号化保護中 · 空欄で元の値を保持",
   formClearField: "クリア",
   formWillClear: "保存時にクリアされます",
   formUndoClear: "元に戻す",
-  formEntriesPlaceholder: "1行ごとに「項目名: 値」の形式で入力、例：\n車両番号: 品川 300 あ 1234\n会員番号: VIP-1024",
+  formEntriesPlaceholder: "1行ごとに「項目名: 値」の形式で入力、例：\n駐車枠: B2-108\n宅配ロッカー: 東口 3番",
   formEntriesHint: "項目名は要約に表示されます。パスワード、キー、OTP、暗証番号は保存しないでください。",
   formDatePlaceholder: "YYYY-MM-DD",
   formNoChanges: "1 つ以上の項目を入力または変更してください。",
@@ -694,13 +1138,13 @@ const JA = {
   deleteConfirmBody: (title) => `「${title}」を完全に削除しますか？この操作は取り消せません。`,
   deleteConfirmBtn: "削除する",
 
-  drawerSensitivityTitle: "機密レベル管理",
-  drawerSensitivitySub: "ここで機密レベルを変更できるのは本人のみです。アシスタントが下げることはできません。",
-  sensRecordRow: "記録全体の既定レベル",
+  drawerSensitivityTitle: "プライバシーと権限",
+  drawerSensitivitySub: "ここで権限を変更できるのは本人のみです。アシスタントが保護を下げることはできません。",
+  sensRecordRow: "記録全体の既定権限",
   sensFieldsHeading: "項目ごとの個別設定",
-  sensConfirmTitle: "チャットでの原文公開（L1）を許可しますか？",
-  sensConfirmBody: "L1 に下げると、アシスタントがチャットで原文を直接読み取れるようになり、履歴に残る場合があります。必要な時だけ使う場合は L2 のまま毎回承認することを推奨します。",
-  sensConfirmBtn: "L1 に変更する",
+  sensConfirmTitle: "「チャット直出」を許可しますか？",
+  sensConfirmBody: "「チャット直出」にすると、アシスタントがチャットで原文を直接読み取れるようになり、履歴に残る場合があります。必要な時だけ使う場合は「要約・都度承認（推奨）」を推奨します。",
+  sensConfirmBtn: "チャット直出に変更",
 
   drawerSubjectsTitle: "対象者管理",
   drawerSubjectsSub: "本人・家族・会社ごとにプロフィールを整理できます。記録に紐づく対象者は削除できません。",

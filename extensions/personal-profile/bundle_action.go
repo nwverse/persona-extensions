@@ -310,7 +310,7 @@ func bundleCopy(svc *vault.Service, r *ext.UIRequest, l uiLang) (*wire.UIBundleA
 		if len(proj.Text) > 4096 {
 			return nil, &ext.Error{Code: "too_large", Message: l.t("请减少复制的字段", "Select fewer fields to copy.")}
 		}
-		return &wire.UIBundleActionResult{ProtectedCopy: &wire.ProtectedCopy{Value: proj.Text, ClearAfterSeconds: clearSensitiveSeconds, Label: l.appTitle(), Toast: l.t("已复制，60 秒后自动清除", "Copied for 60 seconds")}}, nil
+		return &wire.UIBundleActionResult{ProtectedCopy: &wire.ProtectedCopy{Value: proj.Text, ClearAfterSeconds: clearSensitiveSeconds, Label: l.appTitle(), Toast: l.t("已复制（60 秒后自动清空剪贴板）", "Copied — clipboard clears in 60s")}}, nil
 	}
 	if r.Action == "copy_sensitive" {
 		return nil, bundleError(vault.ErrInvalid)

@@ -1,4 +1,4 @@
-/* Personal Profile — Privileged Rich WebUI v2 Stylesheet (0.3.4)
+/* Personal Profile — Privileged Rich WebUI v2 Stylesheet (0.4.0)
    Titanium-Minimal Topbar + Two-Pane Vault (Apple Card × macOS Passwords).
    Strictly monochrome titanium surface system. Zero avatars. Zero heavy color blocks.
    Zero rainbow icons. Zero empty-category clutter. Zero layout jumps across 0 -> 1 -> N. */
@@ -1624,6 +1624,55 @@ textarea:focus-visible,
   gap: 10px;
 }
 
+.pp-picker-section {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.pp-picker-section-head {
+  font-size: 11.5px;
+  font-weight: 620;
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+  padding: 0 2px;
+}
+
+.pp-tpl-card-wrap {
+  position: relative;
+  display: flex;
+}
+
+.pp-tpl-card-wrap .pp-tpl-card {
+  flex: 1;
+  padding-right: 40px;
+}
+
+.pp-tpl-edit-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+  opacity: 0.65;
+  transition: opacity 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.pp-tpl-card-wrap:hover .pp-tpl-edit-btn,
+.pp-tpl-edit-btn:focus-visible {
+  opacity: 1;
+}
+
+.pp-tpl-edit-btn:hover {
+  background: var(--hover-strong);
+  color: var(--ink);
+}
+
 .pp-tpl-card {
   padding: 14px 16px;
   border-radius: 13px;
@@ -1641,6 +1690,17 @@ textarea:focus-visible,
   border-color: var(--line-strong);
 }
 
+.pp-tpl-card.is-dashed {
+  background: transparent;
+  border-style: dashed;
+  border-color: var(--line-strong);
+}
+
+.pp-tpl-card.is-dashed:hover {
+  background: var(--surface);
+  border-color: var(--ink-3);
+}
+
 .pp-tpl-card-text {
   display: flex;
   flex-direction: column;
@@ -1652,11 +1712,194 @@ textarea:focus-visible,
   font-size: 13.5px;
   font-weight: 600;
   color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .pp-tpl-card-desc {
   font-size: 12px;
   color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Compact Collapsed-by-Default Disclosure Row */
+.pp-disclosure-box {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  overflow: hidden;
+  box-shadow: var(--shadow-hair);
+}
+
+.pp-disclosure-trigger {
+  width: 100%;
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  font-weight: 540;
+  color: var(--ink-2);
+  text-align: left;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.pp-disclosure-trigger:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.pp-disclosure-body {
+  padding: 14px 16px 16px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Custom Type Builder: Presets, 12-Icon Picker, Field Config Rows */
+.pp-preset-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.pp-preset-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+  margin-right: 2px;
+}
+
+.pp-preset-pill {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 99px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 540;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.pp-preset-pill:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.pp-preset-pill.is-active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--surface);
+}
+
+.pp-icon-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.pp-icon-choice {
+  height: 36px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.pp-icon-choice:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.pp-icon-choice.is-active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--surface);
+}
+
+.pp-builder-field-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pp-builder-field-card {
+  padding: 13px 14px;
+  border-radius: 11px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pp-builder-field-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pp-builder-field-index {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.pp-builder-field-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pp-builder-field-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.pp-builder-field-extra {
+  padding-top: 2px;
+}
+
+/* Sensitivity Sheet Legend */
+.sens-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: var(--inset);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.sens-legend-item {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  line-height: 1.45;
+}
+
+.sens-legend-name {
+  font-weight: 600;
+  color: var(--ink);
+  flex-shrink: 0;
 }
 
 /* =========================================================
@@ -1947,7 +2190,8 @@ textarea:focus-visible,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
 }
 
 .drawer-list-row:last-child {
@@ -2498,8 +2742,13 @@ textarea:focus-visible,
   }
 
   .form-grid-2,
-  .pp-tpl-picker-grid {
+  .pp-tpl-picker-grid,
+  .pp-builder-field-grid {
     grid-template-columns: 1fr;
+  }
+
+  .pp-icon-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
   }
 
   .multiselect-dock {

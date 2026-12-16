@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "personal-profile",
   "name": "个人档案",
-  "version": "0.3.5",
+  "version": "0.4.0",
   "replaces": "personal-vault",
   "icon": "assets/icon.png",
   "description": "在本地加密保存地址、联系人、车辆、保单、会员等资料和自定义类型，可选主密码和空闲锁定。查看名片摘要和各项到期提醒。助手每次查看 L2 明文或保存资料都需本人在手机上确认，不改变密级。",
@@ -189,8 +189,8 @@
           "files": [
             {
               "path": "app.js",
-              "sha256": "8033e089a8786b391f0143aa61388719234d63d6fa17a40b1e6f79f7f0557538",
-              "bytes": 126560
+              "sha256": "ff8526f8963ad1cfa760c3c9091aa8b0e3a4fc84ef6892c7377b45beac128184",
+              "bytes": 158160
             },
             {
               "path": "bridge.js",
@@ -199,13 +199,13 @@
             },
             {
               "path": "i18n.js",
-              "sha256": "b5322c774dc953f98afe128efb9b137d75a3e3abe0e911e863d8c66a1ebea197",
-              "bytes": 35447
+              "sha256": "158cad6f00d7b633ac4787b42ae9f9728e98cfb4dbb4aa46f4ebd8394d8137b4",
+              "bytes": 56747
             },
             {
               "path": "icons.js",
-              "sha256": "e49ae9a4b55fc46eaba1d432da8584fe6b4b9b6b9c42e4575afe43976d6b12f2",
-              "bytes": 6375
+              "sha256": "6c05548d37f478d8dd61f90e7296af194f9ad240d98e5e7dfe581a4fc0320cd0",
+              "bytes": 8759
             },
             {
               "path": "index.html",
@@ -214,8 +214,8 @@
             },
             {
               "path": "styles.css",
-              "sha256": "c501e20c1b51ffae46f9f59a4cf0baf5a2fc5eaf9e7dc27eb770d6400d039e0e",
-              "bytes": 46020
+              "sha256": "45c5e534295e36ad61f896d589bfa44a18784a9b58fd8eeb7ea433c7e12a04ed",
+              "bytes": 50646
             }
           ]
         }

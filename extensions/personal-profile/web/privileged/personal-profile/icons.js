@@ -85,6 +85,46 @@ const ICONS = {
     ["path", { d: "M19 12H5" }],
     ["path", { d: "M11 6l-6 6 6 6" }],
   ],
+  arrowUp: [
+    ["path", { d: "M12 19V5" }],
+    ["path", { d: "M6 11l6-6 6 6" }],
+  ],
+  arrowDown: [
+    ["path", { d: "M12 5v14" }],
+    ["path", { d: "M6 13l6 6 6-6" }],
+  ],
+  car: [
+    ["path", { d: "M5 11l1.8-4.5A2 2 0 0 1 8.7 5.2h6.6a2 2 0 0 1 1.9 1.3L19 11" }],
+    ["rect", { x: 3, y: 11, width: 18, height: 6, rx: 2 }],
+    ["circle", { cx: 7, cy: 17, r: 1.7, fill: "var(--surface)" }],
+    ["circle", { cx: 17, cy: 17, r: 1.7, fill: "var(--surface)" }],
+  ],
+  home: [
+    ["path", { d: "M3 10.5L12 3.5l9 7" }],
+    ["path", { d: "M5.5 9.5V19.5a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5V9.5" }],
+    ["path", { d: "M10 21v-6h4v6" }],
+  ],
+  book: [
+    ["path", { d: "M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 21V5.5z" }],
+    ["path", { d: "M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 1 2.5 1V5.5z" }],
+  ],
+  star: [
+    ["path", { d: "M12 3.2l2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17.1 6.6 20l1-6.1-4.4-4.3 6.1-.9L12 3.2z" }],
+  ],
+  bag: [
+    ["rect", { x: 3.5, y: 7.5, width: 17, height: 12.5, rx: 2.5 }],
+    ["path", { d: "M8.5 7.5V6a3.5 3.5 0 0 1 7 0v1.5" }],
+    ["path", { d: "M3.5 12.5h17" }],
+  ],
+  tag: [
+    ["path", { d: "M12.2 3.5H5.5a2 2 0 0 0-2 2v6.7a2 2 0 0 0 .6 1.4l7.4 7.4a2 2 0 0 0 2.8 0l6.2-6.2a2 2 0 0 0 0-2.8L13.6 4.1a2 2 0 0 0-1.4-.6z" }],
+    ["circle", { cx: 8, cy: 8, r: 1.2, fill: "currentColor" }],
+  ],
+  cpu: [
+    ["rect", { x: 6.5, y: 6.5, width: 11, height: 11, rx: 2 }],
+    ["rect", { x: 10, y: 10, width: 4, height: 4, rx: 0.6 }],
+    ["path", { d: "M9.5 3.5v3M14.5 3.5v3M9.5 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 14.5h3M17.5 9.5h3M17.5 14.5h3" }],
+  ],
   card: [
     ["rect", { x: 2.5, y: 4.5, width: 19, height: 15, rx: 2.5 }],
     ["path", { d: "M6.5 9.5h5" }],
@@ -194,6 +234,21 @@ export function createIcon(name, size = 16, extraClass = "") {
   return svg;
 }
 
+export const CUSTOM_TYPE_ICONS = [
+  "folder",
+  "car",
+  "shield",
+  "home",
+  "book",
+  "card",
+  "star",
+  "heart",
+  "bag",
+  "tag",
+  "bolt",
+  "cpu",
+];
+
 const TEMPLATE_ICONS = {
   identity: "user",
   contact: "phone",
@@ -201,12 +256,33 @@ const TEMPLATE_ICONS = {
   invoice: "receipt",
   bank_card: "creditCard",
   document: "idCard",
+  vehicle: "car",
+  insurance: "shield",
+  membership: "star",
   utility_account: "bolt",
   emergency_health: "heart",
   key_contact: "users",
   custom: "folder",
 };
 
-export function templateIconName(templateId) {
+export function templateIconName(templateId, source = null) {
+  if (typeof source === "string" && ICONS[source]) {
+    return source;
+  }
+  if (source && typeof source === "object") {
+    const list = Array.isArray(source)
+      ? source
+      : Array.isArray(source.templates)
+        ? source.templates
+        : Array.isArray(source.custom_types)
+          ? source.custom_types
+          : null;
+    if (list) {
+      const found = list.find((item) => item && item.id === templateId);
+      if (found && found.icon && ICONS[found.icon]) {
+        return found.icon;
+      }
+    }
+  }
   return TEMPLATE_ICONS[templateId] || "folder";
 }
