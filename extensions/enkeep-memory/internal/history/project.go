@@ -421,18 +421,25 @@ type populationSlotIndex struct {
 }
 
 func indexPopulationBySlot(population []*entry.Entry) *populationSlotIndex {
-	if len(population) == 0 {
-		return nil
-	}
 	idx := &populationSlotIndex{bySlot: make(map[string][]settle.Record)}
-	for _, e := range population {
+	idx.appendEntries(population)
+	return idx
+}
+
+func (idx *populationSlotIndex) appendEntries(entries []*entry.Entry) {
+	if idx == nil || len(entries) == 0 {
+		return
+	}
+	if idx.bySlot == nil {
+		idx.bySlot = make(map[string][]settle.Record)
+	}
+	for _, e := range entries {
 		res, ok := settle.ResolveEntrySlot(e)
 		if !ok {
 			continue
 		}
 		idx.bySlot[res.Slot] = append(idx.bySlot[res.Slot], historyEntryToRecord(e, res))
 	}
-	return idx
 }
 
 // SettleUnitProjection runs the shared pure settler strictly for the slots

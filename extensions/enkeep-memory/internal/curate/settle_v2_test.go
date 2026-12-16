@@ -1092,3 +1092,131 @@ func TestSettleV2OnDoesNotPromoteAllHistoryEntries(t *testing.T) {
 		t.Fatalf("transition seed must not retire solely on all-history corroboration, got status=%s flags=%v", got.Status, got.Flags)
 	}
 }
+
+// TestSettleV2OnHistoryCurrentAndClosureDoNotMutateEntries verifies that under
+// settle_v2=on:
+//  1. a history-era fill on an empty stable core slot never downgrades or writes
+//     a dropped live/mixed Stable entry that shares the same value;
+//  2. history-vs-history closures emitted by adjudicateHistoryEra never retire
+//     or stamp ValidTo on all-history Candidate entries.
+func TestSettleV2OnHistoryCurrentAndClosureDoNotMutateEntries(t *testing.T) {
+	c, _ := newCurator(t, nil, "review")
+	c.Cfg.SettleV2 = SettleV2On
+
+	// 1. Dropped live Stable entry (unbound third-party speaker) sharing the exact
+	//    same value as a qualified history-era fill on empty stable slot bio.hometown.
+	droppedLiveStable := &entry.Entry{
+		ID:        "live-dropped-hometown",
+		Facet:     entry.Persona,
+		Grain:     entry.Action,
+		Type:      "bio.hometown",
+		Subject:   "self",
+		Predicate: "bio.hometown",
+		Target:    "Synth Archive Town",
+		Text:      "My hometown is Synth Archive Town.",
+		Kind:      entry.KindState,
+		Status:    entry.Stable,
+		Origin:    entry.Behavior,
+		First:     "2026-10-01",
+		Last:      "2026-10-01",
+		Evidence: []entry.Evidence{
+			wp14Evidence(entry.SrcChat, "chats/synth-other", "2026-10-01", 1, "person:synth-third", "user", nil),
+		},
+	}
+	histFill := &entry.Entry{
+		ID:        "h3-fill-hometown",
+		Facet:     entry.Persona,
+		Grain:     entry.Action,
+		Type:      "bio.hometown",
+		Subject:   "self",
+		Predicate: "bio.hometown",
+		Target:    "Synth Archive Town",
+		Text:      "My hometown is Synth Archive Town.",
+		Kind:      entry.KindState,
+		Status:    entry.Candidate,
+		Origin:    entry.Behavior,
+		First:     "2019-05-01",
+		Last:      "2019-05-01",
+		Vt:        &entry.ValidTime{F: "2019-05", P: entry.VTPrecMonth, B: entry.VTBasisEvent},
+		Evidence: []entry.Evidence{
+			wp14Evidence(entry.SrcChat, "chats/synth-hist", "2019-05-01", 1, entry.WhoSelf, "user",
+				func(ev *entry.Evidence) { ev.Era = entry.EraHistory }),
+		},
+	}
+
+	// 2. Two competing all-history Candidate entries on single-value slot edu.highest
+	//    where the newer entry carries Chg=true so adjudicateHistoryEra emits a closure.
+	histEduOld := &entry.Entry{
+		ID:        "h3-edu-old",
+		Facet:     entry.Persona,
+		Grain:     entry.Action,
+		Type:      "edu.highest",
+		Subject:   "self",
+		Predicate: "edu.highest",
+		Target:    "Synth Bachelors",
+		Text:      "My highest education is Synth Bachelors.",
+		Kind:      entry.KindState,
+		Status:    entry.Candidate,
+		Origin:    entry.Behavior,
+		First:     "2012-06-01",
+		Last:      "2012-06-01",
+		Vt:        &entry.ValidTime{F: "2012-06", P: entry.VTPrecMonth, B: entry.VTBasisEvent},
+		Evidence: []entry.Evidence{
+			wp14Evidence(entry.SrcChat, "chats/synth-hist-old", "2012-06-01", 1, entry.WhoSelf, "user",
+				func(ev *entry.Evidence) { ev.Era = entry.EraHistory }),
+		},
+	}
+	histEduNew := &entry.Entry{
+		ID:        "h3-edu-new",
+		Facet:     entry.Persona,
+		Grain:     entry.Action,
+		Type:      "edu.highest",
+		Subject:   "self",
+		Predicate: "edu.highest",
+		Target:    "Synth Masters",
+		Text:      "My highest education is Synth Masters.",
+		Kind:      entry.KindState,
+		Status:    entry.Candidate,
+		Origin:    entry.Behavior,
+		First:     "2016-06-01",
+		Last:      "2016-06-01",
+		Vt:        &entry.ValidTime{F: "2016-06", P: entry.VTPrecMonth, B: entry.VTBasisEvent},
+		Evidence: []entry.Evidence{
+			wp14Evidence(entry.SrcChat, "chats/synth-hist-new", "2016-06-01", 1, entry.WhoSelf, "user",
+				func(ev *entry.Evidence) {
+					ev.Era = entry.EraHistory
+					ev.Chg = true
+				}),
+		},
+	}
+
+	c.St.PutNewEntry(droppedLiveStable)
+	c.St.PutNewEntry(histFill)
+	c.St.PutNewEntry(histEduOld)
+	c.St.PutNewEntry(histEduNew)
+
+	run := wp14Run()
+	rep, err := c.RunSettleV2("2026-12-05", run)
+	if err != nil {
+		t.Fatalf("RunSettleV2: %v", err)
+	}
+
+	if got := c.St.S.Entries[droppedLiveStable.ID]; got.Status != entry.Stable {
+		t.Fatalf("history-era fill must not downgrade dropped live Stable entry, got %s", got.Status)
+	}
+	if run.Counts["settle_v2_status_candidate"] != 0 || run.Counts["settle_v2_status_stable"] != 0 {
+		t.Fatalf("history-era fill must emit zero status patches, got counts=%v", run.Counts)
+	}
+	if got := c.St.S.Entries[histFill.ID]; got.Status != entry.Candidate {
+		t.Fatalf("history fill entry must stay Candidate, got %s", got.Status)
+	}
+	if got := c.St.S.Entries[histEduOld.ID]; got.Status != entry.Candidate || got.ValidTo != "" {
+		t.Fatalf("history-vs-history closure must not retire all-history entry, got status=%s validTo=%q", got.Status, got.ValidTo)
+	}
+	if got := c.St.S.Entries[histEduNew.ID]; got.Status != entry.Candidate || got.ValidTo != "" {
+		t.Fatalf("winning all-history entry must stay open Candidate, got status=%s validTo=%q", got.Status, got.ValidTo)
+	}
+	if rep.Totals.AppliedClosed != 0 {
+		t.Fatalf("all-history closures must not be applied in live settle_v2, got AppliedClosed=%d", rep.Totals.AppliedClosed)
+	}
+}

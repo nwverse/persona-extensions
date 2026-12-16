@@ -688,3 +688,141 @@ func TestRunExecuteReplayPreservesOriginalPromptVersion(t *testing.T) {
 		})
 	}
 }
+
+// TestRunExecutePilotReplaySkipsEarlyTruncatedRow verifies that the daemon
+// pilot zero-model replay (loadArchivedAnswer) shares last-valid-for-key
+// semantics with ReplayArchiveMonth: when an earlier truncated record precedes
+// a later valid retry under the same archive key, pilot replay succeeds with
+// zero model calls and produces the exact same Entry ID as CLI replay.
+func TestRunExecutePilotReplaySkipsEarlyTruncatedRow(t *testing.T) {
+	hs, kb, _, items := setupExecutorStore(t, 1)
+	it := items[0]
+	month := it.Day[:7]
+	ak := ArchiveKeyFor(it.Chat, it.Day, it.Fingerprint)
+
+	arch, err := hs.RawArchive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Earlier truncated record followed by a later valid retry under the same key.
+	if err := arch.Append(month, RawEntry{
+		Key: ak, Chat: it.Chat, Day: it.Day, At: "2001-01-01T00:00:00Z",
+		Step: "daily", Prompt: "daily/21",
+		Text: `{"observations":[{"facet":"persona","type":"edu.highest","text":"truncated`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := arch.Append(month, RawEntry{
+		Key: ak, Chat: it.Chat, Day: it.Day, At: "2001-01-01T00:01:00Z",
+		Step: "daily", Prompt: "daily/21",
+		Text: synthEduAnswer,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := hs.ExtractDone().Append(ExtractDoneRecord{
+		Key: QueueKey(it.Chat, it.Day, it.Fingerprint), Chat: it.Chat, Day: it.Day,
+		Fingerprint: it.Fingerprint, Batch: it.Batch, Mode: string(ModeShadow),
+		Prompt: "daily/21", At: "2001-01-01T00:01:00Z", Month: month, ArchiveKey: ak,
+		AnswerBytes: len(synthEduAnswer), Observations: 1, Entries: 1, ModelCalls: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	caller := &fakeCaller{failIfCalled: true}
+	sink := &memorySink{}
+	rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb}, ExecConfig{
+		Mode:   ModePilot,
+		Model:  caller,
+		Sink:   sink,
+		Now:    fixedClock(),
+		MaxRPM: 60,
+	})
+	if err != nil {
+		t.Fatalf("RunExecute pilot replay failed: %v", err)
+	}
+	if caller.calls.Load() != 0 || rep.ModelCalls != 0 {
+		t.Fatalf("pilot replay must make 0 model calls, got calls=%d rep=%d", caller.calls.Load(), rep.ModelCalls)
+	}
+	if rep.Replayed != 1 || rep.Committed != 1 || len(rep.Errors) != 0 {
+		t.Fatalf("unexpected pilot replay report: %+v", rep)
+	}
+	commits := sink.snapshot()
+	if len(commits) != 1 || len(commits[0].Entries) != 1 {
+		t.Fatalf("expected 1 committed entry, got %+v", commits)
+	}
+	execID := commits[0].Entries[0].ID
+
+	cliRep, err := ReplayArchiveMonth(context.Background(), hs, month, ReplayOptions{AsOf: "2026-12-05"})
+	if err != nil {
+		t.Fatalf("ReplayArchiveMonth: %v", err)
+	}
+	if len(cliRep.ProjectionsOut) != 1 || len(cliRep.ProjectionsOut[0].Entries) != 1 {
+		t.Fatalf("unexpected CLI replay projections: %+v", cliRep.ProjectionsOut)
+	}
+	if cliID := cliRep.ProjectionsOut[0].Entries[0].ID; cliID != execID {
+		t.Fatalf("daemon pilot replay Entry ID %s != CLI ReplayArchiveMonth Entry ID %s", execID, cliID)
+	}
+}
+
+type countingPopulation struct {
+	mu      sync.Mutex
+	calls   int
+	entries []*entry.Entry
+}
+
+func (c *countingPopulation) SlotPopulation(_ context.Context) ([]*entry.Entry, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls++
+	return append([]*entry.Entry(nil), c.entries...), nil
+}
+
+// TestRunExecuteBuildsPopulationIndexOncePerRound verifies that RunExecute
+// loads and indexes SlotPopulation once per round and incrementally appends
+// committed entries so subsequent units in the same round see prior commits
+// without re-scanning the entire store per unit.
+func TestRunExecuteBuildsPopulationIndexOncePerRound(t *testing.T) {
+	hs, kb, _, _ := setupExecutorStore(t, 3)
+	pop := &countingPopulation{
+		entries: []*entry.Entry{{
+			ID: "live-name", Facet: entry.Persona, Kind: entry.KindState,
+			Subject: "self", Predicate: "identity.name", Target: "Theta Fixturely",
+			Status:   entry.Stable,
+			Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/live", Day: "2025-01-01", N: 1, Who: entry.WhoSelf, Role: "user"}},
+		}},
+	}
+	caller := &fakeCaller{answer: synthEduAnswer}
+	sink := &memorySink{}
+	rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb}, ExecConfig{
+		Mode:           ModePilot,
+		Model:          caller,
+		Sink:           sink,
+		Population:     pop,
+		MaxConcurrency: 1,
+		MaxRPM:         60,
+		Now:            fixedClock(),
+	})
+	if err != nil {
+		t.Fatalf("RunExecute: %v", err)
+	}
+	if rep.Committed != 3 {
+		t.Fatalf("Committed = %d, want 3 (rep=%+v)", rep.Committed, rep)
+	}
+	if pop.calls != 1 {
+		t.Fatalf("SlotPopulation called %d times for 3 units, want 1", pop.calls)
+	}
+	// Each subsequent unit in the same round sees previously committed entries on
+	// the same slot (self|edu.highest): unit 1 sees 1 record, unit 2 sees 2, unit 3 sees 3.
+	commits := sink.snapshot()
+	if len(commits) != 3 {
+		t.Fatalf("expected 3 commits, got %d", len(commits))
+	}
+	for i, p := range commits {
+		if len(p.SlotResults) != 1 || p.SlotResults[0].Slot != "self|edu.highest" {
+			t.Fatalf("commit %d unexpected slot results: %+v", i, p.SlotResults)
+		}
+		if got := len(p.SlotResults[0].Records); got != i+1 {
+			t.Fatalf("commit %d settled %d records on self|edu.highest, want %d (incremental append)", i, got, i+1)
+		}
+	}
+}

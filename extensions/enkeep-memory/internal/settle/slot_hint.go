@@ -10,8 +10,8 @@ package settle
 //   2. structured Entry.Subject + Entry.Predicate;
 //   3. guarded high-precision core-slot hint:
 //      - the entry must not carry another explicit Person/Subject owner;
-//      - machine-readable signals (exact core slot Type, alias in Type/Category/
-//        portrait_dim flag) precede free-text extraction;
+//      - machine-readable signals (alias in Type/Category/portrait_dim flag)
+//        precede free-text extraction;
 //      - a text-only match requires a self-owned clause and an explicit value
 //        boundary, extracting the slot value rather than the whole sentence.
 
@@ -308,13 +308,9 @@ func matchCoreSlotHint(e *entry.Entry) (coreSlotHintMatch, bool) {
 		return coreSlotHintMatch{}, false
 	}
 
-	// Machine-readable signals have priority over free text. An exact canonical
-	// core-slot name in Type (e.g. "career.level", "bio.hometown", "edu.highest")
-	// resolves directly; next scan alias tokens across Type, Categories and
-	// portrait_dim flags before falling back to any textual occurrence.
-	if spec, ok := CoreSlot(strings.TrimSpace(e.Type)); ok {
-		return coreSlotHintMatch{Slot: spec.Slot}, true
-	}
+	// Machine-readable signals have priority over free text: scan alias tokens
+	// across Type, Categories and portrait_dim flags before falling back to any
+	// textual occurrence.
 	for _, a := range coreSlotAliases {
 		token := strings.ToLower(a.token)
 		if _, found := findAliasToken(strings.ToLower(e.Type), token, a.cjk, 0); found {

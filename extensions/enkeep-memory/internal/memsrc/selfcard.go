@@ -197,10 +197,11 @@ func bestSourceLabel(cvs []settle.CurrentValue) string {
 }
 
 // confirmedCurrents returns the adjudicated live currents that may reach the
-// self card, core signatures, and leak-defense set: Confirmed=true, non-empty
-// value, and non-history era. A C3-only unconfirmed candidate or an
-// era=history backfill fill on an empty stable core slot must not be projected
-// into the standing self card as a current live value.
+// self card and core freeze signatures: Confirmed=true, non-empty value, and
+// non-history era. A C3-only unconfirmed candidate or an era=history backfill
+// fill on an empty stable core slot must not be projected into the standing
+// self card or perturb same-day freeze signatures. (The atlas leak-defense set
+// intentionally includes all Confirmed values regardless of Era.)
 func confirmedCurrents(cur []settle.CurrentValue) []settle.CurrentValue {
 	out := make([]settle.CurrentValue, 0, len(cur))
 	for _, cv := range cur {
@@ -374,13 +375,9 @@ func CoreSlotSignature(inputs []SelfCardSlotInput) string {
 	sort.Strings(keys)
 	for _, key := range keys {
 		in := byKey[key]
-		cvs := confirmedCurrents(in.Decision.Current)
-		if len(cvs) == 0 {
-			continue
-		}
 		h.Write([]byte(key))
 		h.Write([]byte{0})
-		for _, cv := range cvs {
+		for _, cv := range confirmedCurrents(in.Decision.Current) {
 			h.Write([]byte(strings.TrimSpace(cv.Value)))
 			h.Write([]byte{0x1f})
 		}
@@ -395,7 +392,8 @@ func CoreSlotSignature(inputs []SelfCardSlotInput) string {
 // era=history fills do not move it, so they keep the same-day frozen snapshot;
 // a C0 confirmation or a C1 correction that changes a core value moves it and
 // breaks the freeze. It covers all 15 core rows, including the non-projected
-// sensitive family slots.
+// sensitive family slots. Every input slot key is hashed unconditionally so
+// pure live upgrades preserve exact signature compatibility with prior versions.
 func CoreCorrectionSignature(inputs []SelfCardSlotInput) string {
 	h := sha256.New()
 	keys := make([]string, 0, len(inputs))
@@ -408,19 +406,12 @@ func CoreCorrectionSignature(inputs []SelfCardSlotInput) string {
 	sort.Strings(keys)
 	for _, key := range keys {
 		in := byKey[key]
-		var matched []settle.CurrentValue
+		h.Write([]byte(key))
+		h.Write([]byte{0})
 		for _, cv := range confirmedCurrents(in.Decision.Current) {
 			if cv.Channel != entry.ChannelConfirm && cv.Channel != entry.ChannelCorrect {
 				continue
 			}
-			matched = append(matched, cv)
-		}
-		if len(matched) == 0 {
-			continue
-		}
-		h.Write([]byte(key))
-		h.Write([]byte{0})
-		for _, cv := range matched {
 			h.Write([]byte(strings.TrimSpace(cv.Value)))
 			h.Write([]byte{0x1f})
 		}

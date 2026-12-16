@@ -137,21 +137,11 @@ func ReplayArchiveMonth(ctx context.Context, hs *Store, month string, opts Repla
 
 	asOf := asOfDay(opts.AsOf)
 	for _, g := range groups {
-		var (
-			p    *UnitProjection
-			perr error
-		)
-		for i := len(g.records) - 1; i >= 0; i-- {
-			cand, err := projectRaw(g.records[i])
-			if err == nil {
-				p = cand
-				perr = nil
-				break
-			}
-			if perr == nil {
-				perr = err
-			}
+		chosen, err := selectLastValidRawEntry(g.records)
+		if err != nil {
+			return rep, err
 		}
+		p, perr := projectRaw(chosen)
 		if perr != nil {
 			return rep, perr
 		}
@@ -167,6 +157,27 @@ func ReplayArchiveMonth(ctx context.Context, hs *Store, month string, opts Repla
 		rep.ProjectionsOut = append(rep.ProjectionsOut, p)
 	}
 	return rep, nil
+}
+
+// selectLastValidRawEntry scans archived records for a single key in reverse
+// append order and returns the last record whose answer text parses cleanly
+// under the history extraction contract. When every record is malformed, it
+// returns the last record's parse error. Both ReplayArchiveMonth (CLI) and
+// loadArchivedAnswer (daemon pilot replay) share this helper so they always
+// choose the exact same record for a retried unit key.
+func selectLastValidRawEntry(records []RawEntry) (RawEntry, error) {
+	var lastErr error
+	for i := len(records) - 1; i >= 0; i-- {
+		if _, _, err := parseContractObservations(records[i].Text); err == nil {
+			return records[i], nil
+		} else if lastErr == nil {
+			lastErr = err
+		}
+	}
+	if lastErr != nil {
+		return RawEntry{}, lastErr
+	}
+	return RawEntry{}, errors.New("history: no archived records")
 }
 
 // ReplaySettlementAt re-projects and re-settles one archived answer text with

@@ -764,10 +764,15 @@ func (c *Curator) applySettleDecision(g *settleSlotGroup, d settle.Decision, day
 	runID := "settle-v2-" + day
 
 	// 1. Closures implied by the fold and by active tombstones (intervals end;
-	//    records are never deleted).
+	//    records are never deleted). All-history entries are skipped here so
+	//    history-to-history competition does not mutate persisted history rows
+	//    during live settle_v2 execution.
 	closedIDs := map[string]bool{}
 	for _, ci := range d.Closed {
 		closedIDs[ci.ID] = true
+		if e := c.St.S.Entries[ci.ID]; e != nil && EntryAllHistoryEvidence(e) {
+			continue
+		}
 		switch c.applySettleClosure(ci, runID, "") {
 		case settleClosureApplied:
 			rep.Totals.AppliedClosed++
@@ -780,13 +785,18 @@ func (c *Curator) applySettleDecision(g *settleSlotGroup, d settle.Decision, day
 	//    the same winning value (a value group can merge several entries, e.g.
 	//    the transition seed and the regular line that now corroborates it). A C3-only
 	//    unconfirmed candidate stays Candidate (it must not reach the self card).
-	//    History-era winners and all-history entries also stay Candidate so
-	//    settle_v2 never bypasses thresholds.go history-era isolation.
+	//    History-era winners are skipped outright so an empty-slot history fill
+	//    never mutates live/mixed entries or promotes history records; for live
+	//    winners, all-history entries still stay Candidate so settle_v2 never
+	//    bypasses thresholds.go history-era isolation.
 	//    Records closed in step 1 or already carrying the retired-seed flag are
 	//    never promoted back (oscillation guard).
 	for _, cv := range d.Current {
+		if strings.TrimSpace(cv.Era) == entry.EraHistory {
+			continue
+		}
 		target := entry.Stable
-		if !cv.Confirmed || strings.TrimSpace(cv.Era) == entry.EraHistory {
+		if !cv.Confirmed {
 			target = entry.Candidate
 		}
 		for _, rec := range g.recs {

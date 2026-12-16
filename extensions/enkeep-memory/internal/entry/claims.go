@@ -1856,13 +1856,12 @@ func LegacyClaims(e *Entry, born string) (*Claims, error) {
 	// Count holds the live (non-history) sightings only (curate's
 	// HistoryFreeOccurrences), so only live unit-days answer for it: a history
 	// row never hides a truncated live sighting. Pure history-lane entries whose
-	// historical Count was populated from history evidence rows must not be
-	// mistaken for truncated live sightings (Tr), while genuine truncated legacy
-	// live entries (Count > len(Evidence) without history-lane markers) keep Tr.
+	// legacy Count was populated from history evidence rows (Count <= len(Evidence))
+	// must not be mistaken for truncated live sightings (Tr), while any entry with
+	// Count > len(Evidence) (including entries carrying history markers whose live
+	// rows were pruned) keeps its truncated live sighting count in Tr.
 	allHistory := len(e.Evidence) > 0 && !hasLiveRow
-	historyOnlyCount := allHistory && (e.Count <= len(e.Evidence) ||
-		strings.HasPrefix(strings.TrimSpace(e.ID), "h3-") ||
-		strings.Contains(e.OriginVersion, "+history-h3"))
+	historyOnlyCount := allHistory && e.Count <= len(e.Evidence)
 	if sum := len(liveDays); !historyOnlyCount && e.Count > sum {
 		g.Tr = e.Count - sum
 	}
