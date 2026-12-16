@@ -180,4 +180,3 @@ func isWriteTool(name string) bool {
 	}
 	return false
 }
-
