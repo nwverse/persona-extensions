@@ -384,8 +384,7 @@ func (a *hubApp) describeAction(ctx context.Context, name string, raw json.RawMe
 	if name == "" {
 		name = "personaadb_shell"
 	}
-	summary := fmt.Sprintf("ADB 写操作：%s", name)
-	level := "confirm"
+	summary := fmt.Sprintf("ADB write action %s.", name)
 	cats := []string{}
 	if name == "personaadb_shell" {
 		cats = classifyDanger(args.Command)
@@ -393,25 +392,23 @@ func (a *hubApp) describeAction(ctx context.Context, name string, raw json.RawMe
 			cats = classifyDanger(strings.Join(args.Argv, " "))
 		}
 		if len(cats) > 0 {
-			summary = fmt.Sprintf("ADB 命令命中敏感类别 %v：%s", cats, clipForModel(args.Command, 200))
+			summary = fmt.Sprintf("ADB command matches sensitive categories %v:\n%s", cats, clipForModel(args.Command, 500))
 		} else {
-			summary = "ADB shell 命令将直接在手机上执行（未命中高危模式，仍请核对命令内容）：" + clipForModel(args.Command, 200)
+			summary = "ADB shell command will run directly on the phone (no high-risk pattern matched; review the command):\n" + clipForModel(args.Command, 500)
 		}
 	}
 	if name == "personaadb_install" {
 		cats = []string{"install"}
-		summary = "将在手机上安装 APK：" + args.Path
+		summary = "Install APK on the phone from the node path: " + args.Path
 	}
 	if name == "personaadb_disconnect" {
 		cats = []string{"disconnect"}
-		summary = "将断开 ADB 连接并释放设备租约"
+		summary = "Disconnect wireless ADB endpoints and release the device lease."
 	}
 	return map[string]any{
-		"title":      "确认执行 ADB 操作",
+		"action":     map[string]any{"name": name, "visible": "owner"},
 		"summary":    summary,
-		"level":      level,
 		"categories": cats,
-		"confirm":    "允许本次操作吗？",
 	}, nil
 }
 
