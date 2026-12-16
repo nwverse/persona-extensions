@@ -133,7 +133,7 @@ var readTools = []tool{
 var actionTools = []tool{
 	{
 		Name:        "personaphone_run_task",
-		Description: "Dispatch a remote automation task to an auto-discovered Persona Android phone over Persona Hub's encrypted bridge using Hub.ModelComplete. Notification OTP auto-login and real-payment interception follow the phone's live safety gate switches; biometric/slider CAPTCHAs always pause into waiting_on_phone; URI schemes / deep links are strictly forbidden. Pass a lowercase UUID request_id for idempotency; if an MCP client times out while waiting on an approval card, check personaphone_list_tasks before retrying.",
+		Description: "Dispatch a remote automation task to an auto-discovered Persona Android phone over Persona Hub's encrypted bridge using Hub.ModelComplete. Notification OTP auto-login and real-payment interception follow the phone's live safety gate switches; biometric/slider CAPTCHAs always pause into waiting_on_phone; URI schemes / deep links are strictly forbidden. Pass a lowercase UUID request_id for idempotency; if an MCP client times out while waiting on an approval card, check personaphone_list_tasks before retrying. To allow the verified paste fallback for a custom field that rejects input_text, first write the non-sensitive text with the Persona clipboard tool (phone_clipboard_set), compute its SHA-256 over the exact UTF-8 text, and pass it as clipboard_sha256; paste stays disabled without it.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"goal"},
