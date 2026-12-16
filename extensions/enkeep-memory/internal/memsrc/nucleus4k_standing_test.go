@@ -463,3 +463,398 @@ func TestNucleus4KSeg3AcceptsOnlyMetaPrinciples(t *testing.T) {
 		}
 	}
 }
+
+func TestNucleus4KAutoHardHotOverflowDoesNotStarveSeg2OrSeg3AndZeroLoss(t *testing.T) {
+	// Part 1: Direct nucleus4k allocator verification — excess evidence_auto auto-hard
+	// rules in BucketHot exceeding Seg 1's 1800 B cap must yield to dynamic recall,
+	// never spill into Seg 2 or starve Seg 3 general meta-principles.
+	var cands []Candidate
+	cands = append(cands, Candidate{
+		ID:          "seg1-confirmed-hard",
+		Text:        "[硬] Always verify botanical vault lock seals before closing: " + strings.Repeat("check latch plate ", 38),
+		Bucket:      BucketContract,
+		FromLedger:  true,
+		Hard:        true,
+		Origin:      "user_authored",
+		ConfirmedBy: "user",
+		HardReason:  "user_confirmed",
+		UserOwned:   true,
+		Domain:      WireDomainGeneral,
+		Score:       100,
+		Days:        10,
+		Last:        "2026-12-10",
+	})
+	autoHardNouns := []string{
+		"orchard irrigation manifold",
+		"library map drawer rollers",
+		"greenhouse misting solenoid",
+		"pottery glaze mixing vat",
+	}
+	for i, noun := range autoHardNouns {
+		cands = append(cands, Candidate{
+			ID:             fmt.Sprintf("seg1-auto-hard-%02d", i),
+			Text:           fmt.Sprintf("[硬] Auto hard rule %d0%d for %s: %s", i+1, i+5, noun, strings.Repeat(fmt.Sprintf("check-%d-valve ", i+1), 40)),
+			Bucket:         BucketHot,
+			FromLedger:     true,
+			Hard:           true,
+			Origin:         "extracted",
+			ConfirmedBy:    "evidence_auto",
+			HardReason:     "violation_promoted",
+			Domain:         WireDomainGeneral,
+			ViolationCount: 8 - i,
+			Score:          95 - i,
+			Days:           6,
+			Last:           "2026-12-10",
+		})
+	}
+	// Seg 2 user-sovereign seeds + confirmed_by=user active rule.
+	cands = append(cands,
+		Candidate{
+			ID:            "seg2-seed-1",
+			Text:          "Keep seasonal orchard harvest logs dated by picking row.",
+			Bucket:        BucketContract,
+			FromLedger:    true,
+			Origin:        "seed_confirmed",
+			ConfirmedBy:   "seed",
+			SeedConfirmed: true,
+			Domain:        WireDomainGeneral,
+			Score:         80,
+			Days:          5,
+			Last:          "2026-12-10",
+		},
+		Candidate{
+			ID:          "seg2-confirmed-user-1",
+			Text:        "Double-check herbarium specimen tags before archiving trays.",
+			Bucket:      BucketContract,
+			FromLedger:  true,
+			Origin:      "extracted",
+			ConfirmedBy: "user",
+			Domain:      WireDomainGeneral,
+			Score:       79,
+			Days:        5,
+			Last:        "2026-12-10",
+		},
+	)
+	// Seg 3 general meta-principles.
+	for i, text := range []string{
+		"[原] Favor direct physical measurements over secondhand estimates during audits.",
+		"[原] Keep seasonal checklists concise enough to scan before starting work.",
+	} {
+		cands = append(cands, Candidate{
+			ID:     fmt.Sprintf("seg3-prin-%02d", i),
+			Text:   text,
+			Bucket: BucketPrinciple,
+			Facet:  string(entry.Judgement),
+			Domain: WireDomainGeneral,
+			Score:  70 - i,
+			Days:   6,
+			Last:   "2026-12-10",
+		})
+	}
+
+	chosen, traces := ResidentWithinWithOptions(cands, Nucleus4KContentBudgetBytes, 100, ResidentOptions{
+		StandingProfile: StandingProfileNucleus4K,
+		AsOfDay:         "2026-12-10",
+	})
+	chosenIDs := make(map[string]bool, len(chosen))
+	seg1Bytes := 0
+	autoHardStanding := 0
+	for _, c := range chosen {
+		chosenIDs[c.ID] = true
+		if strings.HasPrefix(c.ID, "seg1-") {
+			seg1Bytes += len(c.Text) + residentOverhead
+		}
+		if strings.HasPrefix(c.ID, "seg1-auto-hard-") {
+			autoHardStanding++
+		}
+	}
+	if seg1Bytes > Nucleus4KSeg1HardHotBytes {
+		t.Fatalf("Seg 1 bytes %d exceeded cap %d (auto-hard spilled out of Seg 1)", seg1Bytes, Nucleus4KSeg1HardHotBytes)
+	}
+	if autoHardStanding >= len(autoHardNouns) {
+		t.Fatalf("expected excess evidence_auto auto-hard rules to yield at Seg 1 cap, got %d/%d standing", autoHardStanding, len(autoHardNouns))
+	}
+	for _, wantID := range []string{"seg2-seed-1", "seg2-confirmed-user-1", "seg3-prin-00", "seg3-prin-01"} {
+		if !chosenIDs[wantID] {
+			t.Fatalf("expected %s in nucleus4k standing (must not be starved by evidence_auto auto-hard)", wantID)
+		}
+	}
+	traceByID := make(map[string]entry.ExitTraceItem, len(traces))
+	for _, tr := range traces {
+		traceByID[tr.ID] = tr
+	}
+	for i := range autoHardNouns {
+		id := fmt.Sprintf("seg1-auto-hard-%02d", i)
+		if chosenIDs[id] {
+			continue
+		}
+		tr := traceByID[id]
+		if tr.Disposition != entry.ExitDispRecallOnly || tr.ExcludeReason != entry.ExitReasonBudgetFull {
+			t.Fatalf("overflowed auto-hard %s trace = %+v, want recall_only/budget_full", id, tr)
+		}
+	}
+
+	// Part 2: End-to-end HubPageWith check confirming overflowed evidence_auto
+	// auto-hard rules remain in the dynamic recall pool (standing=false, status=active,
+	// zero loss) while Seg 3 general meta-principles stay standing.
+	st := &store.State{
+		Entries: map[string]*entry.Entry{
+			"e-backing-hard": {
+				ID: "e-backing-hard", Facet: entry.Interaction, Grain: entry.Action, Type: "rule",
+				Text: "Verify botanical vault lock seals before closing.", Status: entry.Stable,
+				Origin: entry.SelfReport, Last: "2026-12-10", Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/vault", Day: "2026-12-10", N: 1, Speaker: "Owner", Who: entry.WhoSelf, Role: "user", Quote: "Check vault seals."}},
+			},
+			"e-prin-meta": {
+				ID: "e-prin-meta", Facet: entry.Judgement, Grain: entry.Class, Type: "principle",
+				Text: "Prefer direct greenhouse readings over memory during weekly reviews.", Status: entry.Stable,
+				Origin: entry.Behavior, Last: "2026-12-10", Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/review", Day: "2026-12-10", N: 1, Speaker: "Owner", Who: entry.WhoSelf, Role: "user", Quote: "Use direct readings."}},
+			},
+		},
+	}
+	var ledgerItems []entry.ResidentLedgerItem
+	ledgerItems = append(ledgerItems, entry.ResidentLedgerItem{
+		ID: "lr-confirmed-vault", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "check",
+		Text:           "Always verify botanical vault lock seals before closing: " + strings.Repeat("check latch plate ", 38),
+		Status:         entry.LedgerStatusHard,
+		Origin:         "user_authored",
+		ConfirmedBy:    "user",
+		HardReason:     "user_confirmed",
+		EvidenceCount:  3,
+		CoveredIDs:     []string{"e-backing-hard"},
+		LastEvidenceAt: "2026-12-10",
+	})
+	for i, noun := range autoHardNouns {
+		eid := fmt.Sprintf("e-auto-backing-%02d", i)
+		st.Entries[eid] = &entry.Entry{
+			ID: eid, Facet: entry.Interaction, Grain: entry.Action, Type: "rule",
+			Text: fmt.Sprintf("Check %s sensor reading.", noun), Status: entry.Stable,
+			Origin: entry.Behavior, Last: "2026-12-10", Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: fmt.Sprintf("chats/s-%d", i), Day: "2026-12-10", N: 1, Speaker: "Owner", Who: entry.WhoSelf, Role: "user", Quote: fmt.Sprintf("Inspect %s.", noun)}},
+		}
+		ledgerItems = append(ledgerItems, entry.ResidentLedgerItem{
+			ID:                   fmt.Sprintf("lr-auto-hot-%02d", i),
+			Kind:                 entry.LedgerKindRule,
+			Scope:                "global",
+			Polarity:             "check",
+			Text:                 fmt.Sprintf("Auto hard directive %d0%d for %s: %s", i+1, i+7, noun, strings.Repeat(fmt.Sprintf("verify-%d-gauge ", i+1), 40)),
+			Status:               entry.LedgerStatusHard,
+			Origin:               "extracted",
+			ConfirmedBy:          "evidence_auto",
+			HardReason:           "violation_promoted",
+			StandingDisqualified: true,
+			HotSlotEligible:      true,
+			EvidenceCount:        4,
+			ViolationCount:       6 - i,
+			RecentViol14d:        2,
+			CoveredIDs:           []string{eid},
+			LastEvidenceAt:       "2026-12-10",
+			LastViolationAt:      "2026-12-10",
+		})
+	}
+	extras := []Extra{
+		{
+			LedgerItems: ledgerItems,
+		},
+		{
+			Entry: Entry{
+				ID:     "ov:pattern:meta01",
+				Facet:  string(entry.Judgement),
+				Text:   "[原] Favor direct physical measurements over secondhand estimates during audits.",
+				Status: "active",
+			},
+			Last:     "2026-12-10",
+			Score:    75,
+			Kind:     entry.KindUnderstanding,
+			L1Kind:   "principle",
+			Evidence: []string{"e-prin-meta"},
+			Body:     "Favor direct physical measurements over secondhand estimates during audits.",
+			Prefix:   PrincipleTag,
+		},
+	}
+
+	res, _, err := HubPageWith(st, nil, extras, Params{
+		Contribution:    "memory",
+		Limit:           200,
+		AsOfDay:         "2026-12-10",
+		StandingProfile: StandingProfileNucleus4K,
+		ResidentBytes:   Nucleus4KContentBudgetBytes,
+		UnifiedLine:     true,
+	})
+	if err != nil {
+		t.Fatalf("HubPageWith nucleus4k: %v", err)
+	}
+	byID := make(map[string]Entry, len(res.Entries))
+	for _, e := range res.Entries {
+		byID[e.ID] = e
+	}
+	if e, ok := byID["ov:pattern:meta01"]; !ok || !e.Standing {
+		t.Fatalf("expected Seg 3 general meta-principle ov:pattern:meta01 to be standing, got ok=%v standing=%v", ok, e.Standing)
+	}
+	demotedAutoHard := 0
+	for i := range autoHardNouns {
+		id := fmt.Sprintf("lr-auto-hot-%02d", i)
+		e, ok := byID[id]
+		if !ok {
+			t.Fatalf("auto-hard %s missing from nucleus4k pool (zero-loss violated)", id)
+		}
+		if e.Status != "active" {
+			t.Fatalf("auto-hard %s status = %q, want active", id, e.Status)
+		}
+		if !e.Standing {
+			demotedAutoHard++
+			if e.Rank < Nucleus4KDemotedRankMin || e.Rank > Nucleus4KDemotedRankMax {
+				t.Fatalf("demoted auto-hard %s rank = %d, want in [%d, %d]", id, e.Rank, Nucleus4KDemotedRankMin, Nucleus4KDemotedRankMax)
+			}
+		}
+	}
+	if demotedAutoHard == 0 {
+		t.Fatalf("expected at least one overflowed evidence_auto auto-hard rule to yield into dynamic recall")
+	}
+}
+
+func TestNucleus4KFallbackShortEnforcesPhase0Admission(t *testing.T) {
+	// Tight 1500 B budget where a large sovereign filler leaves room only for
+	// short fallbacks: oversized general primary carriers cannot fit, so tryAdmit
+	// evaluates FallbackShort. Non-general (domain=work), tools, scoped,
+	// personal-detail, retired-source, tombstoned, and Hub-rulebook-covered short
+	// carriers MUST be rejected, while a Phase-0-clean general short carrier MUST
+	// be admitted.
+	filler := Candidate{
+		ID:            "sov-filler-general",
+		Text:          strings.Repeat("Confirm orchard harvest tags before crating apples. ", 20),
+		Bucket:        BucketContract,
+		UserOwned:     true,
+		SeedConfirmed: true,
+		Domain:        WireDomainGeneral,
+		Score:         99,
+		Last:          "2026-12-10",
+	}
+	makeOversized := func(id string, score int, fb Candidate) Candidate {
+		fbCopy := fb
+		return Candidate{
+			ID:            id,
+			Text:          fmt.Sprintf("Oversized general protocol %s: %s", id, strings.Repeat("document seasonal conservatory calibration readings carefully ", 10)),
+			Bucket:        BucketContract,
+			UserOwned:     true,
+			SeedConfirmed: true,
+			Domain:        WireDomainGeneral,
+			FallbackShort: &fbCopy,
+			Score:         score,
+			Last:          "2026-12-10",
+		}
+	}
+
+	cands := []Candidate{
+		filler,
+		makeOversized("lr-gen-with-work-short", 97, Candidate{
+			ID:            "e-short-work",
+			Text:          "Log warehouse shipping manifests on Friday.",
+			Bucket:        BucketContract,
+			UserOwned:     true,
+			SeedConfirmed: true,
+			Domain:        WireDomainWork,
+		}),
+		makeOversized("lr-gen-with-tools-short", 96, Candidate{
+			ID:            "e-short-tools",
+			Text:          "Run pump diagnostic script before watering.",
+			Bucket:        BucketContract,
+			Facet:         string(entry.Tools),
+			UserOwned:     true,
+			SeedConfirmed: true,
+			Domain:        WireDomainGeneral,
+		}),
+		makeOversized("lr-gen-with-scoped-short", 95, Candidate{
+			ID:            "e-short-scoped",
+			Text:          "Lock west annex skylight during hailstorms.",
+			Bucket:        BucketContract,
+			Scope:         "project:west-annex",
+			UserOwned:     true,
+			SeedConfirmed: true,
+			Domain:        WireDomainGeneral,
+		}),
+		makeOversized("lr-gen-with-personal-short", 94, Candidate{
+			ID:             "e-short-personal",
+			Text:           "Prefers jasmine tea during afternoon reading.",
+			Bucket:         BucketContract,
+			PersonalDetail: true,
+			UserOwned:      true,
+			SeedConfirmed:  true,
+			Domain:         WireDomainGeneral,
+		}),
+		makeOversized("lr-gen-with-retired-short", 93, Candidate{
+			ID:            "e-short-retired",
+			Text:          "Sync checklists with docs/retired-orchard-log.md weekly.",
+			Bucket:        BucketContract,
+			UserOwned:     true,
+			SeedConfirmed: true,
+			Domain:        WireDomainGeneral,
+		}),
+		makeOversized("lr-gen-with-tombstoned-short", 92, Candidate{
+			ID:            "e-short-tombstoned",
+			Text:          "Verify orchard frost blankets before dusk.",
+			Bucket:        BucketContract,
+			UserOwned:     true,
+			SeedConfirmed: true,
+			Domain:        WireDomainGeneral,
+		}),
+		makeOversized("lr-gen-with-rulebook-short", 91, Candidate{
+			ID:            "e-short-rulebook-dup",
+			Text:          "Keep glasshouse storm shutters latched overnight.",
+			Bucket:        BucketContract,
+			UserOwned:     true,
+			SeedConfirmed: true,
+			Domain:        WireDomainGeneral,
+		}),
+		makeOversized("lr-gen-with-general-short", 90, Candidate{
+			ID:            "e-short-general-ok",
+			Text:          "Check greenhouse vents before noon.",
+			Bucket:        BucketContract,
+			UserOwned:     true,
+			SeedConfirmed: true,
+			Domain:        WireDomainGeneral,
+		}),
+	}
+
+	chosen, _ := ResidentWithinWithOptions(cands, 1500, 50, ResidentOptions{
+		StandingProfile: StandingProfileNucleus4K,
+		AsOfDay:         "2026-12-10",
+		ActiveSources: map[string]bool{
+			"docs/active-orchard-log.md":  true,
+			"docs/retired-orchard-log.md": false,
+		},
+		Tombstones: []entry.LineageTombstone{{
+			LedgerRef: "e-short-tombstoned",
+			MarkedBy:  "user",
+			MarkedAt:  "2026-12-10",
+			Reason:    "rejected_short_carrier",
+		}},
+		HubRulebook: []RulebookRule{{
+			ID:       "rb-storm-01",
+			Rulebook: "conservatory-ops",
+			Key:      "storm.shutters",
+			Text:     "Keep glasshouse storm shutters latched overnight.",
+		}},
+	})
+	chosenIDs := make(map[string]bool, len(chosen))
+	for _, c := range chosen {
+		chosenIDs[c.ID] = true
+	}
+	for _, forbidden := range []string{
+		"e-short-work",
+		"e-short-tools",
+		"e-short-scoped",
+		"e-short-personal",
+		"e-short-retired",
+		"e-short-tombstoned",
+		"e-short-rulebook-dup",
+	} {
+		if chosenIDs[forbidden] {
+			t.Fatalf("Phase 0 admission must reject FallbackShort %s from nucleus4k standing", forbidden)
+		}
+	}
+	if !chosenIDs["e-short-general-ok"] {
+		t.Fatalf("expected Phase-0-clean general FallbackShort e-short-general-ok to enter nucleus4k standing; got %+v", chosenIDs)
+	}
+}

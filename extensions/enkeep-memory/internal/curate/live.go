@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -50,9 +51,11 @@ type Progress struct {
 type Snapshot struct {
 	Seq            uint64
 	At             time.Time
-	State          *store.State     // a copy of the whole state, for the main page and the overview card; never changed
-	Profile        *profile.Summary // the last built user profile summary, read-only
-	RetiredSources map[string]bool  // immutable explicit-retired map (ref -> false) built once under store lock in Publish()
+	State          *store.State             // a copy of the whole state, for the main page and the overview card; never changed
+	Profile        *profile.Summary         // the last built user profile summary, read-only
+	RetiredSources map[string]bool          // immutable explicit-retired map (ref -> false) built once under store lock in Publish()
+	Stances        []entry.StanceExportView // immutable read-only stance/domain_principle views built once under store lock in Publish()
+	StancesGen     uint64                   // monotonic generation bumped when stances-state.json changes
 	FunnelDay      string
 	FunnelToks     map[string]int // decision → estimated tokens
 	Daily          *RunBrief      // the last finished daily run
@@ -160,6 +163,7 @@ func (c *Curator) Publish() {
 	st := c.St.ReadProjection(now)
 	s.State = st
 	s.RetiredSources = c.buildRetiredSourcesLocked()
+	s.Stances, s.StancesGen = c.buildStancesSnapshotLocked()
 	if ps, err := profile.Load(c.St.Dir); err == nil && ps != nil {
 		s.Profile = ps
 	} else {

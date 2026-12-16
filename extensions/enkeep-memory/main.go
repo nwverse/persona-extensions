@@ -44,6 +44,12 @@
 //	                                       one-click rollback of era=history pilot entries (raw archives/done kept)
 //	enkeep-memory history-replay -state DIR -month YYYY-MM [-dry-run] [-as-of YYYY-MM-DD]
 //	                                       zero-model re-settlement of one archived month
+//	enkeep-memory stance-backfill -state DIR (-units FILE | -kb DIR) [-days 30] [-refs R1,R2] [-dry-run]
+//	                                       rate-limited, memory-guarded, non-GPT backfill of stances-state.json
+//	enkeep-memory stance-status -state DIR [-config FILE]
+//	                                       structured content-free summary of stances-state.json and stance_layer mode
+//	enkeep-memory stance-audit -state DIR [-strict=true]
+//	                                       verify anti-mixing, speaker verifiability, and supersedes invariants
 //	enkeep-memory state-digest -state DIR -day YYYY-MM-DD -exec-day YYYY-MM-DD [-runs-since YYYY-MM-DD] -out FILE
 //	                                       stream a content-free verification digest from read-only state files
 //	                                       (128 MiB / GOGC=50 soft limit unless ENKEEP_MEMORY_LIMIT_MIB is set;
@@ -302,6 +308,18 @@ func main() {
 			"recall":        recallCmd,
 			"review-bundle": reviewBundleCmd,
 			"exit-gate":     exitGateCmd,
+		}[os.Args[1]]
+		if err := cmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory "+os.Args[1]+":", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "stance-backfill" || os.Args[1] == "stance-status" || os.Args[1] == "stance-audit") {
+		cmd := map[string]func([]string) error{
+			"stance-backfill": stanceBackfillCmd,
+			"stance-status":   stanceStatusCmd,
+			"stance-audit":    stanceAuditCmd,
 		}[os.Args[1]]
 		if err := cmd(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "enkeep-memory "+os.Args[1]+":", err)
