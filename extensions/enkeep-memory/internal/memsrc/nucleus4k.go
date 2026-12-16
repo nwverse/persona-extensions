@@ -292,6 +292,9 @@ func nucleus4KResident(cands []Candidate, total int, asOfDay string, wantTrace b
 	totalUsed := 0
 
 	tryAdmit := func(c Candidate, segRem *int, allowFallback bool) (admitted bool, dupOf string) {
+		if c.ID != "" && chosenIDs[c.ID] {
+			return false, c.ID
+		}
 		ck := newCandidateCoverageKey(c)
 		if priorID, dup := dedup.checkDuplicate(c, &ck, true); dup {
 			return false, priorID
@@ -327,6 +330,9 @@ func nucleus4KResident(cands []Candidate, total int, asOfDay string, wantTrace b
 				fb.CoveredIDs = mergeUniqueStrings(fb.CoveredIDs, append([]string{c.ID}, c.CoveredIDs...))
 			}
 			fb.EvidenceIDs = mergeUniqueStrings(fb.EvidenceIDs, c.EvidenceIDs)
+			if fb.ID != "" && chosenIDs[fb.ID] {
+				return false, fb.ID
+			}
 			fbKey := newCandidateCoverageKey(fb)
 			if _, dup := dedup.checkDuplicate(fb, &fbKey, true); !dup {
 				fbSize := len(fb.Text) + residentOverhead
@@ -432,7 +438,14 @@ func nucleus4KResident(cands []Candidate, total int, asOfDay string, wantTrace b
 		return chosen, nil
 	}
 	traces := make([]entry.ExitTraceItem, 0, len(allInput))
+	tracedID := make(map[string]bool, len(allInput))
 	for _, c := range allInput {
+		if c.ID != "" {
+			if tracedID[c.ID] {
+				continue
+			}
+			tracedID[c.ID] = true
+		}
 		kind := c.TraceKind
 		if kind == "" {
 			kind = TraceKindEntry
