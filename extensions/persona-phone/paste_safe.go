@@ -17,7 +17,10 @@ import (
 // long-press/menu taps.
 const capabilitySafePaste = "safe_paste"
 
-var clipboardSHA256Re = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var (
+	clipboardSHA256Re = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	clipboardNonceRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{8,128}$`)
+)
 
 // normalizeClipboardProof validates the optional SHA-256 digest of the exact
 // UTF-8 text the caller placed on the phone clipboard through Persona's
@@ -31,6 +34,20 @@ func normalizeClipboardProof(raw string) (string, error) {
 		return "", fmt.Errorf("%w: clipboard_sha256 must be a lowercase hex SHA-256 digest (64 chars)", errInvalidArgument)
 	}
 	return p, nil
+}
+
+// normalizeClipboardNonce validates the optional write-ledger nonce returned by
+// the device's phone_clipboard_set result. It is forwarded verbatim to the
+// phone paste action; the phone owns the ledger check.
+func normalizeClipboardNonce(raw string) (string, error) {
+	n := strings.TrimSpace(raw)
+	if n == "" {
+		return "", nil
+	}
+	if !clipboardNonceRe.MatchString(n) {
+		return "", fmt.Errorf("%w: clipboard_nonce must be 8-128 URL-safe characters", errInvalidArgument)
+	}
+	return n, nil
 }
 
 func clipboardSHA256Hex(text string) string {

@@ -111,6 +111,20 @@ func TestPastePreflightGates(t *testing.T) {
 	}
 }
 
+func TestClipboardNonceNormalization(t *testing.T) {
+	if got, err := normalizeClipboardNonce(""); err != nil || got != "" {
+		t.Fatalf("empty nonce: %q %v", got, err)
+	}
+	if got, err := normalizeClipboardNonce("  nonce_abc-123 "); err != nil || got != "nonce_abc-123" {
+		t.Fatalf("valid nonce: %q %v", got, err)
+	}
+	for _, bad := range []string{"short", strings.Repeat("n", 129), "has space", "bad/char"} {
+		if _, err := normalizeClipboardNonce(bad); err == nil {
+			t.Fatalf("expected rejection for %q", bad)
+		}
+	}
+}
+
 func TestBuildPasteGrantNote(t *testing.T) {
 	proof := clipboardSHA256Hex("x")
 	if note := buildPasteGrantNote("", []string{"safe_paste"}); note != "" {

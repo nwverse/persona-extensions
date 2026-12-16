@@ -252,6 +252,7 @@ type hubManagedTask struct {
 	visionFallbackReason  string
 	maxStepsOverride      int
 	clipboardProof        string        // lowercase SHA-256 of the task's verified clipboard text; empty disables paste
+	clipboardNonce        string        // optional device write-ledger nonce paired with the proof
 	txt                   *runTexts     // phone-facing texts, fixed when the task starts
 	notifyCh              chan struct{} // closed and replaced on every state mutation
 }
@@ -559,14 +560,18 @@ func (r *hubRunner) startWithVerifiedClipboard(
 	bridge *phoneControlBridge,
 	goal, conversationID, requestID, originConversationID string,
 	maxStepsOverride int,
-	clipboardProof string,
+	clipboardProof, clipboardNonce string,
 	onDeviceError func(string, error),
 ) (remoteTask, error) {
 	proof, err := normalizeClipboardProof(clipboardProof)
 	if err != nil {
 		return remoteTask{}, err
 	}
-	return r.startWithOriginAndMaxStepsWithProof(dev, hub, bridge, goal, conversationID, requestID, originConversationID, maxStepsOverride, proof, onDeviceError)
+	nonce, err := normalizeClipboardNonce(clipboardNonce)
+	if err != nil {
+		return remoteTask{}, err
+	}
+	return r.startWithOriginAndMaxStepsWithProof(dev, hub, bridge, goal, conversationID, requestID, originConversationID, maxStepsOverride, proof, nonce, onDeviceError)
 }
 
 func (r *hubRunner) startWithOriginAndMaxSteps(
@@ -577,7 +582,7 @@ func (r *hubRunner) startWithOriginAndMaxSteps(
 	maxStepsOverride int,
 	onDeviceError func(string, error),
 ) (remoteTask, error) {
-	return r.startWithOriginAndMaxStepsWithProof(dev, hub, bridge, goal, conversationID, requestID, originConversationID, maxStepsOverride, "", onDeviceError)
+	return r.startWithOriginAndMaxStepsWithProof(dev, hub, bridge, goal, conversationID, requestID, originConversationID, maxStepsOverride, "", "", onDeviceError)
 }
 
 func (r *hubRunner) startWithOriginAndMaxStepsWithProof(
@@ -586,14 +591,14 @@ func (r *hubRunner) startWithOriginAndMaxStepsWithProof(
 	bridge *phoneControlBridge,
 	goal, conversationID, requestID, originConversationID string,
 	maxStepsOverride int,
-	clipboardProof string,
+	clipboardProof, clipboardNonce string,
 	onDeviceError func(string, error),
 ) (remoteTask, error) {
 	if hub == nil || bridge == nil {
 		return remoteTask{}, errors.New("Persona Hub bridge is unavailable; ensure models and device.relay:phone_control permissions are granted")
 	}
 
-	sig := fmt.Sprintf("%s\x00%s\x00%d\x00%s", goal, conversationID, maxStepsOverride, clipboardProof)
+	sig := fmt.Sprintf("%s\x00%s\x00%d\x00%s\x00%s", goal, conversationID, maxStepsOverride, clipboardProof, clipboardNonce)
 	if requestID != "" {
 		key := dev.id + ":" + requestID
 		r.mu.RLock()
@@ -655,6 +660,7 @@ func (r *hubRunner) startWithOriginAndMaxStepsWithProof(
 		cancelFn:         cancel,
 		maxStepsOverride: maxStepsOverride,
 		clipboardProof:   clipboardProof,
+		clipboardNonce:   clipboardNonce,
 		notifyCh:         make(chan struct{}),
 	}
 	mt.addEventLocked(0, "task_start", fmt.Sprintf("Started Hub-hosted task on %s (model_mode=hub_proxy, max_steps=%d)", dev.name, r.resolveMaxSteps(maxStepsOverride)))
@@ -2073,6 +2079,9 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 				continue
 			}
 			params["expected_sha256"] = mt.clipboardProof
+			if mt.clipboardNonce != "" {
+				params["clip_nonce"] = mt.clipboardNonce
+			}
 		}
 
 		// Compare physical coordinates after screenshot scaling. A match in the

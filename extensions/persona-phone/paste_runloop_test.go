@@ -71,7 +71,7 @@ func runPasteLoopScenario(t *testing.T, name string, withProof, safePasteCap boo
 	if withProof {
 		proof = clipboardSHA256Hex("listing copy")
 	}
-	task, err := a.runner.startWithVerifiedClipboard(dev, hub, a.bridge, "paste fixture", "", "", "", 0, proof, nil)
+	task, err := a.runner.startWithVerifiedClipboard(dev, hub, a.bridge, "paste fixture", "", "", "", 0, proof, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,6 +16,7 @@ type runTaskArgs struct {
 	Device          string `json:"device,omitempty"`
 	MaxSteps        *int   `json:"max_steps,omitempty"`
 	ClipboardSHA256 string `json:"clipboard_sha256,omitempty"`
+	ClipboardNonce  string `json:"clipboard_nonce,omitempty"`
 }
 
 func (in *runTaskArgs) normalize() error {
@@ -64,6 +65,11 @@ func (in *runTaskArgs) normalize() error {
 		return err
 	}
 	in.ClipboardSHA256 = proof
+	nonce, err := normalizeClipboardNonce(in.ClipboardNonce)
+	if err != nil {
+		return err
+	}
+	in.ClipboardNonce = nonce
 	return nil
 }
 
@@ -240,7 +246,7 @@ func (a *app) prepareWrite(ctx context.Context, st appConfig, name string, raw j
 			return preparedWrite{}, err
 		}
 		dev := res.device
-		canonical := runTaskArgs{Goal: in.Goal, ConversationID: in.ConversationID, RequestID: in.RequestID, MaxSteps: in.MaxSteps, ClipboardSHA256: in.ClipboardSHA256}
+		canonical := runTaskArgs{Goal: in.Goal, ConversationID: in.ConversationID, RequestID: in.RequestID, MaxSteps: in.MaxSteps, ClipboardSHA256: in.ClipboardSHA256, ClipboardNonce: in.ClipboardNonce}
 		reqMaxSteps := 0
 		if in.MaxSteps != nil {
 			reqMaxSteps = *in.MaxSteps
@@ -256,7 +262,7 @@ func (a *app) prepareWrite(ctx context.Context, st appConfig, name string, raw j
 				if originConvID == "" {
 					originConvID = originConversationIDFrom(ctx)
 				}
-				task, err := st.runner.startWithVerifiedClipboard(dev, st.hub, st.bridge, in.Goal, in.ConversationID, in.RequestID, originConvID, reqMaxSteps, in.ClipboardSHA256, a.recordDevice)
+				task, err := st.runner.startWithVerifiedClipboard(dev, st.hub, st.bridge, in.Goal, in.ConversationID, in.RequestID, originConvID, reqMaxSteps, in.ClipboardSHA256, in.ClipboardNonce, a.recordDevice)
 				if err != nil {
 					return "", err
 				}

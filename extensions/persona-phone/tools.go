@@ -148,6 +148,12 @@ var actionTools = []tool{
 					"pattern":     "^[a-f0-9]{64}$",
 					"description": "Optional lowercase SHA-256 hex digest of the exact non-sensitive text this task wrote to the phone clipboard via Persona's clipboard tool. When set, the planner may use action=paste only after input_text fails on a focused non-sensitive field; the phone verifies the live clipboard hash atomically before pasting. Never send a hash for passwords, codes or secrets.",
 				},
+				"clipboard_nonce": map[string]any{
+					"type":        "string",
+					"minLength":   8,
+					"maxLength":   128,
+					"description": "Optional write-ledger nonce returned by phone_clipboard_set on builds that provide it; paired with clipboard_sha256 so the phone can confirm the clip was written by Persona for this task.",
+				},
 			},
 		},
 	},
