@@ -37,13 +37,13 @@ func (w *StanceWhereView) Clone() *StanceWhereView {
 // memsrc so memsrc never imports internal/stance or touches stances-state.json.
 type StanceExportView struct {
 	ID              string           `json:"id"`
-	Layer           string           `json:"layer"`      // "stance" | "domain_principle"
-	Domain          string           `json:"domain"`     // "work" | "life" | "health" | "general"
-	Topic           string           `json:"topic"`      // canonical topic
-	Text            string           `json:"text"`       // compact rendered wire text
-	Subjects        []string         `json:"subjects"`   // topic + aliases + project:<slug> + entities + track:<domain>
-	Rank            int              `json:"rank"`       // recall rank in [860, 940]
-	Status          string           `json:"status"`     // wire status ("active")
+	Layer           string           `json:"layer"`    // "stance" | "domain_principle"
+	Domain          string           `json:"domain"`   // "work" | "life" | "health" | "general"
+	Topic           string           `json:"topic"`    // canonical topic
+	Text            string           `json:"text"`     // compact rendered wire text
+	Subjects        []string         `json:"subjects"` // topic + aliases + project:<slug> + entities + track:<domain>
+	Rank            int              `json:"rank"`     // recall rank in [860, 940]
+	Status          string           `json:"status"`   // wire status ("active")
 	Supersedes      string           `json:"supersedes,omitempty"`
 	OriginSpace     string           `json:"origin_space,omitempty"`
 	Where           *StanceWhereView `json:"where,omitempty"`
