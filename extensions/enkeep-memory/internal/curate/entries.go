@@ -1757,6 +1757,10 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 	} else {
 		into.MergeCategories(from)
 	}
+	if mergedFlags, addedScenario := entry.MergeEntryScenarioTags(into.Flags, from.Flags); len(addedScenario) > 0 {
+		into.Flags = mergedFlags
+		intoPatch.FlagsAdd = append(intoPatch.FlagsAdd, addedScenario...)
+	}
 	for _, id := range sortedKeys(s.Entries) { // an abstract entry resting on the merged class rests on the kept one
 		if x := s.Entries[id]; x.Grain == entry.Abstract && slices.Contains(x.Members, fromID) {
 			x = c.mutateEntry(id)

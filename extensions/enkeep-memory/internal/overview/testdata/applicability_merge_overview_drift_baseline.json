@@ -79,9 +79,7 @@
       "reason": "its projects have been quiet for 90 days",
       "subjects": [
         "ProjectDelta",
-        "scope:project:projectdelta",
-        "ProjectEpsilon",
-        "scope:project:projectepsilon"
+        "ProjectEpsilon"
       ],
       "last_evidence": "2026-07-15",
       "created": "2026-07-20T00:00:00Z",

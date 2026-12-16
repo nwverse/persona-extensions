@@ -774,34 +774,11 @@ func setEntryScenarioTags(e *entry.Entry, tags []string) {
 	if e == nil {
 		return
 	}
-	normalized := entry.NormalizeScenarioTags(tags)
-	others := make([]string, 0, len(e.Flags)+len(normalized))
-	for _, flag := range e.Flags {
-		if !strings.HasPrefix(strings.TrimSpace(flag), ruleBackfillScenarioFlag) {
-			others = append(others, flag)
-		}
-	}
-	for _, code := range normalized {
-		others = append(others, ruleBackfillScenarioFlag+code)
-	}
-	e.Flags = others
-}
-
-var ruleBackfillMomentByScenario = map[string]string{
-	entry.ScenarioDispatch:     "dispatch",
-	entry.ScenarioReport:       "report",
-	entry.ScenarioAskUser:      "ask_user",
-	entry.ScenarioTaskStart:    "task_start",
-	entry.ScenarioExternalComm: "reply_person",
+	e.Flags = entry.SetEntryScenarioTags(e.Flags, tags)
 }
 
 func ruleBackfillMoment(flags []string) string {
-	for _, code := range entryScenarioTags(flags) {
-		if moment := ruleBackfillMomentByScenario[code]; moment != "" {
-			return moment
-		}
-	}
-	return ""
+	return entry.MomentFromScenarioTags(entryScenarioTags(flags))
 }
 
 func ruleBackfillHash(parts ...any) string {

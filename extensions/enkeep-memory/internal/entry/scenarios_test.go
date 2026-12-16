@@ -73,6 +73,53 @@ func TestEntryScenarioTagsFromFlags(t *testing.T) {
 	}
 }
 
+func TestSetMergeAndDeriveEntryScenarioTags(t *testing.T) {
+	base := []string{"keep_garden_flag", "scenario:report", "other_library_flag"}
+	replaced := SetEntryScenarioTags(base, []string{"verify_gate", "评审", "schedule"})
+	wantReplaced := []string{"keep_garden_flag", "other_library_flag", "scenario:verify_gate", "scenario:code_review"}
+	if !slices.Equal(replaced, wantReplaced) {
+		t.Fatalf("SetEntryScenarioTags = %v, want %v", replaced, wantReplaced)
+	}
+
+	merged, added := MergeEntryScenarioTags(
+		[]string{"keep_bakery_flag", "scenario:verify_gate"},
+		[]string{"scenario:verify_gate", "scenario:config_ops", "scenario:report"},
+	)
+	if !slices.Equal(added, []string{"scenario:config_ops"}) {
+		t.Fatalf("MergeEntryScenarioTags added = %v, want [scenario:config_ops]", added)
+	}
+	if !slices.Equal(merged, []string{"keep_bakery_flag", "scenario:verify_gate", "scenario:config_ops"}) {
+		t.Fatalf("MergeEntryScenarioTags merged = %v", merged)
+	}
+
+	// Already at MaxScenarioTags -> strict no-op.
+	full := []string{"scenario:verify_gate", "scenario:config_ops"}
+	unchanged, noneAdded := MergeEntryScenarioTags(full, []string{"scenario:report"})
+	if len(noneAdded) != 0 || !slices.Equal(unchanged, full) {
+		t.Fatalf("full merge mutated flags: merged=%v added=%v", unchanged, noneAdded)
+	}
+
+	if got := ScenarioCodeFromMoment("reply_person"); got != ScenarioExternalComm {
+		t.Fatalf("ScenarioCodeFromMoment(reply_person) = %q, want %q", got, ScenarioExternalComm)
+	}
+	if got := MomentFromScenarioTags([]string{ScenarioVerifyGate, ScenarioReport}); got != "report" {
+		t.Fatalf("MomentFromScenarioTags = %q, want report", got)
+	}
+
+	// DeriveEntryScenarioTags prefers explicit flags and falls back to Impact.Moment.
+	flagged := &Entry{Flags: []string{"scenario:doc_format"}, Impact: Impact{Moment: "report"}}
+	if got := DeriveEntryScenarioTags(flagged); !slices.Equal(got, []string{ScenarioDocFormat}) {
+		t.Fatalf("DeriveEntryScenarioTags(flagged) = %v, want [doc_format]", got)
+	}
+	momentOnly := &Entry{Impact: Impact{Moment: "task_start"}}
+	if got := DeriveEntryScenarioTags(momentOnly); !slices.Equal(got, []string{ScenarioTaskStart}) {
+		t.Fatalf("DeriveEntryScenarioTags(momentOnly) = %v, want [task_start]", got)
+	}
+	if got := DeriveEntryScenarioTags(nil); got != nil {
+		t.Fatalf("DeriveEntryScenarioTags(nil) = %v, want nil", got)
+	}
+}
+
 func TestResidentLedgerItemRecallFieldsStayOmitempty(t *testing.T) {
 	// The compatibility contract is covered by the struct tags themselves: a
 	// zero item must serialize without any of the additive recall fields.

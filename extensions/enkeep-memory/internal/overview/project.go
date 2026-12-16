@@ -678,14 +678,34 @@ func effectiveCategories(st *store.State, p *Pattern) []string {
 	return out
 }
 
+func overviewProjectScopeKey(s string) (string, bool) {
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) < len(memsrc.ProjectScopePrefix) ||
+		!strings.EqualFold(trimmed[:len(memsrc.ProjectScopePrefix)], memsrc.ProjectScopePrefix) {
+		return "", false
+	}
+	suffix := strings.TrimSpace(trimmed[len(memsrc.ProjectScopePrefix):])
+	if suffix == "" {
+		return "", true
+	}
+	return strings.ToLower(memsrc.ProjectScopePrefix + suffix), true
+}
+
 // subjects are the names that bring a pattern in: its evidence's base subjects
-// (memsrc.BaseSubjects, without recall-only enrichment), at most MaxSubjects,
-// reserving slots for every member's project scope marker so later entries'
-// scope:project:* tags are never crowded out.
+// (memsrc.BaseSubjects, without recall-only enrichment), at most MaxSubjects.
+// A pattern inherits a scope:project:* marker only when every resolved evidence
+// member unanimously carries that exact same single project scope; cross-project
+// patterns, patterns with any unscoped member, and members carrying multiple
+// project scopes emit no scope:project:* marker so cross-scene principles are
+// never locked into a subset of projects. When unanimous, one slot is reserved
+// so the inherited scope:project:* marker is never crowded out.
 func subjects(st *store.State, ids []string) []string {
+	if st == nil || len(ids) == 0 {
+		return nil
+	}
 	perEntry := make([][]string, 0, len(ids))
-	var projectScopes []string
-	seenProj := make(map[string]bool)
+	consistent := true
+	unanimousProj := ""
 	for _, id := range ids {
 		e := st.Entries[id]
 		if e == nil {
@@ -693,28 +713,67 @@ func subjects(st *store.State, ids []string) []string {
 		}
 		subjs := memsrc.BaseSubjects(st, e)
 		perEntry = append(perEntry, subjs)
+		if !consistent {
+			continue
+		}
+		entryProj := ""
+		multi := false
 		for _, s := range subjs {
-			if strings.HasPrefix(s, memsrc.ProjectScopePrefix) && !seenProj[s] {
-				seenProj[s] = true
-				projectScopes = append(projectScopes, s)
+			key, isProj := overviewProjectScopeKey(s)
+			if !isProj || key == "" {
+				continue
+			}
+			if entryProj == "" {
+				entryProj = key
+			} else if entryProj != key {
+				multi = true
 			}
 		}
+		if multi || entryProj == "" {
+			consistent = false
+			continue
+		}
+		if unanimousProj == "" {
+			unanimousProj = entryProj
+		} else if unanimousProj != entryProj {
+			consistent = false
+		}
 	}
-	remainingProj := len(projectScopes)
+	if len(perEntry) == 0 {
+		return nil
+	}
+	inheritProj := ""
+	if consistent && unanimousProj != "" {
+		inheritProj = unanimousProj
+	}
+	remainingProj := 0
+	if inheritProj != "" {
+		remainingProj = 1
+	}
+	projEmitted := false
 	var out []string
 	for _, subjs := range perEntry {
 		for _, s := range subjs {
-			if len(out) >= memsrc.MaxSubjects || slices.Contains(out, s) {
+			if len(out) >= memsrc.MaxSubjects {
+				break
+			}
+			key, isProj := overviewProjectScopeKey(s)
+			if isProj {
+				if inheritProj == "" || key != inheritProj || projEmitted {
+					continue
+				}
+				out = append(out, s)
+				projEmitted = true
+				remainingProj = 0
 				continue
 			}
-			isProj := strings.HasPrefix(s, memsrc.ProjectScopePrefix)
-			if !isProj && len(out)+remainingProj >= memsrc.MaxSubjects {
+			if slices.Contains(out, s) {
+				continue
+			}
+			if len(out)+remainingProj >= memsrc.MaxSubjects {
 				continue
 			}
 			out = append(out, s)
-			if isProj {
-				remainingProj--
-			}
 		}
 	}
 	return out

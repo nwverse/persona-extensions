@@ -139,6 +139,108 @@ func EntryScenarioTags(flags []string) []string {
 	return NormalizeScenarioTags(raw)
 }
 
+// SetEntryScenarioTags replaces any existing "scenario:*" flags in flags with
+// canonical, deduplicated scenario flags capped at MaxScenarioTags while
+// preserving all non-scenario flags in their original order.
+func SetEntryScenarioTags(flags []string, tags []string) []string {
+	normalized := NormalizeScenarioTags(tags)
+	out := make([]string, 0, len(flags)+len(normalized))
+	for _, flag := range flags {
+		if !strings.HasPrefix(strings.TrimSpace(flag), FlagScenarioPrefix) {
+			out = append(out, flag)
+		}
+	}
+	for _, code := range normalized {
+		out = append(out, FlagScenarioPrefix+code)
+	}
+	return out
+}
+
+// MergeEntryScenarioTags merges canonical scenario flags from srcFlags into
+// dstFlags without overwriting existing valid tags on dstFlags or exceeding
+// MaxScenarioTags. It returns the updated flags slice and the newly added
+// "scenario:<code>" flags (empty when nothing changed).
+func MergeEntryScenarioTags(dstFlags, srcFlags []string) (merged []string, added []string) {
+	dstCodes := EntryScenarioTags(dstFlags)
+	if len(dstCodes) >= MaxScenarioTags {
+		return dstFlags, nil
+	}
+	srcCodes := EntryScenarioTags(srcFlags)
+	if len(srcCodes) == 0 {
+		return dstFlags, nil
+	}
+	seen := make(map[string]bool, MaxScenarioTags)
+	for _, code := range dstCodes {
+		seen[code] = true
+	}
+	for _, code := range srcCodes {
+		if seen[code] {
+			continue
+		}
+		seen[code] = true
+		added = append(added, FlagScenarioPrefix+code)
+		if len(dstCodes)+len(added) >= MaxScenarioTags {
+			break
+		}
+	}
+	if len(added) == 0 {
+		return dstFlags, nil
+	}
+	merged = make([]string, 0, len(dstFlags)+len(added))
+	merged = append(merged, dstFlags...)
+	merged = append(merged, added...)
+	return merged, added
+}
+
+var scenarioByMoment = map[string]string{
+	"dispatch":     ScenarioDispatch,
+	"report":       ScenarioReport,
+	"ask_user":     ScenarioAskUser,
+	"task_start":   ScenarioTaskStart,
+	"reply_person": ScenarioExternalComm,
+}
+
+var momentByScenario = map[string]string{
+	ScenarioDispatch:     "dispatch",
+	ScenarioReport:       "report",
+	ScenarioAskUser:      "ask_user",
+	ScenarioTaskStart:    "task_start",
+	ScenarioExternalComm: "reply_person",
+}
+
+// ScenarioCodeFromMoment maps a known Impact.Moment value to its canonical
+// scenario code, returning "" when no deterministic mapping exists.
+func ScenarioCodeFromMoment(moment string) string {
+	return scenarioByMoment[strings.ToLower(strings.TrimSpace(moment))]
+}
+
+// MomentFromScenarioTags returns the first deterministic Impact.Moment matching
+// the normalized scenario tags, or "" when none maps to a legacy moment.
+func MomentFromScenarioTags(tags []string) string {
+	for _, code := range NormalizeScenarioTags(tags) {
+		if moment := momentByScenario[code]; moment != "" {
+			return moment
+		}
+	}
+	return ""
+}
+
+// DeriveEntryScenarioTags returns canonical scenario tags for e, preferring
+// persisted "scenario:*" flags and falling back to Impact.Moment when no
+// scenario flag is stored. Returns nil when e has no scenario metadata.
+func DeriveEntryScenarioTags(e *Entry) []string {
+	if e == nil {
+		return nil
+	}
+	if tags := EntryScenarioTags(e.Flags); len(tags) > 0 {
+		return tags
+	}
+	if code := ScenarioCodeFromMoment(e.Impact.Moment); code != "" {
+		return []string{code}
+	}
+	return nil
+}
+
 // ValidateScenarioTags rejects unknown tags and lists longer-than-allowed input.
 // Use NormalizeScenarioTags on model output before persistence.
 func ValidateScenarioTags(tags []string) error {

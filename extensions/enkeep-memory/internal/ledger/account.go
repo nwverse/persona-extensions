@@ -41,6 +41,8 @@ type ObservationEvent struct {
 	Text            string   // canonical rule wording
 	CompactText     string   // optional compact wording
 	Exception       string   // explicit exception clause, when stated
+	Situation       string   // optional trigger situation clause for condition-action rendering
+	ScenarioTags    []string // optional canonical entry.Scenarios codes (capped at entry.MaxScenarioTags)
 	Day             string   // YYYY-MM-DD local date of the sighting
 	Scene           string   // distinct scene token (e.g. "p:<project>", "s:<source>", or unit ref)
 	Quote           string   // user's verbatim quote (used in proposals, never translated)
@@ -390,6 +392,10 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 			r = existing
 			res.Matched = true
 		} else {
+			normTags := entry.NormalizeScenarioTags(ev.ScenarioTags)
+			if len(normTags) == 0 {
+				normTags = nil
+			}
 			r = &LedgerRule{
 				ID:             id,
 				Kind:           kind,
@@ -398,6 +404,8 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 				Text:           ev.Text,
 				CompactText:    strings.TrimSpace(ev.CompactText),
 				Exception:      strings.TrimSpace(ev.Exception),
+				Situation:      clipRunes(strings.TrimSpace(ev.Situation), mapSituationMaxRunes),
+				ScenarioTags:   normTags,
 				Status:         initialStatus(kind, origin, ev.Hard, ev.UserConfirmed),
 				Origin:         origin,
 				FirstSeen:      day,
@@ -430,6 +438,14 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 		}
 		if !r.UserEdited && r.CompactText == "" && strings.TrimSpace(ev.CompactText) != "" {
 			r.CompactText = strings.TrimSpace(ev.CompactText)
+		}
+		if !r.UserEdited && strings.TrimSpace(r.Situation) == "" && strings.TrimSpace(ev.Situation) != "" {
+			r.Situation = clipRunes(strings.TrimSpace(ev.Situation), mapSituationMaxRunes)
+		}
+		if len(entry.NormalizeScenarioTags(r.ScenarioTags)) == 0 {
+			if normTags := entry.NormalizeScenarioTags(ev.ScenarioTags); len(normTags) > 0 {
+				r.ScenarioTags = normTags
+			}
 		}
 		if r.Provenance == "" && strings.TrimSpace(ev.Provenance) != "" {
 			r.Provenance = strings.TrimSpace(ev.Provenance)
@@ -1161,6 +1177,8 @@ func AccountFromEntryWithPolicy(s *State, st *store.State, e *entry.Entry, rel, 
 		Scope:              scope,
 		Text:               e.Shown(),
 		Exception:          e.Exception,
+		Situation:          strings.TrimSpace(e.Situation),
+		ScenarioTags:       entry.DeriveEntryScenarioTags(e),
 		Day:                day,
 		Scene:              scene,
 		Quote:              quote,
@@ -1404,6 +1422,12 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 		}
 		if !keep.UserEdited && keep.Exception == "" && d.Exception != "" {
 			keep.Exception = d.Exception
+		}
+		if !keep.UserEdited && strings.TrimSpace(keep.Situation) == "" && strings.TrimSpace(d.Situation) != "" {
+			keep.Situation = clipRunes(strings.TrimSpace(d.Situation), mapSituationMaxRunes)
+		}
+		if mergedTags := mergeRuleScenarioTags(keep.ScenarioTags, d.ScenarioTags); len(mergedTags) > 0 {
+			keep.ScenarioTags = mergedTags
 		}
 		if len(keep.Poles) == 0 && len(d.Poles) > 0 {
 			keep.Poles = cleanPoles(d.Poles)
