@@ -206,48 +206,8 @@ func nucleus4KResident(cands []Candidate, total int, asOfDay string, wantTrace b
 		if wantTrace {
 			allInput = append(allInput, c)
 		}
-		// Shared lineage tombstone gate.
-		if len(opts.Tombstones) > 0 && matchesLineageTombstone(c, opts.Tombstones) {
-			recordExcl(c, entry.ExitDispExcluded, entry.ExitReasonLedgerTombstoned, "")
-			continue
-		}
-		// Hub rulebook dedup gate.
-		if len(opts.HubRulebook) > 0 {
-			if matched, rbRef := matchesHubRulebook(c, opts.HubRulebook); matched {
-				recordExcl(c, entry.ExitDispCoveredByStanding, entry.ExitReasonSupersededByAuthority, rbRef)
-				continue
-			}
-		}
-		// Retired source reference guard (explicit-retired-only against opts.ActiveSources).
-		if retiredIdx != nil {
-			if _, retired := retiredIdx.Match(c.Text); retired {
-				recordExcl(c, entry.ExitDispExcluded, "retired_source_ref", "")
-				continue
-			}
-		}
-		// Personal detail items stay in on-demand entity recall rather than the 4 KB nucleus.
-		if c.PersonalDetail {
-			recordExcl(c, entry.ExitDispRecallOnly, "nucleus4k_personal_detail_recall_only", "")
-			continue
-		}
-		// Rule 1: tools / env_procedure -> dynamic recall only.
-		if strings.EqualFold(strings.TrimSpace(c.Facet), string(entry.Tools)) ||
-			c.MemoryClassV06 == string(entry.ClassEnvProcedure) {
-			recordExcl(c, entry.ExitDispRecallOnly, "nucleus4k_tools_recall_only", "")
-			continue
-		}
-		// Rule 2: non-universal where (limited/scoped) -> dynamic recall only.
-		if !nucleus4KWhereUniversal(c, asOfDay, opts) {
-			recordExcl(c, entry.ExitDispRecallOnly, "nucleus4k_scoped_recall_only", "")
-			continue
-		}
-		// Rule 3: non-general domain (work / life / health) -> dynamic recall only
-		// (for both curated and synthetic candidates). Core identity in Segment 0 is
-		// allowed unless its domain is health.
-		isSeg0Identity := nucleus4KIsCoreIdentity(c)
-		dom := deriveCandidateDomain(c)
-		if dom == WireDomainHealth || (dom != "" && dom != WireDomainGeneral && !isSeg0Identity) {
-			recordExcl(c, entry.ExitDispRecallOnly, "nucleus4k_domain_recall_only", "")
+		if disp, reason, covBy, ok := nucleus4KCheckPhase0Admission(c, asOfDay, opts, retiredIdx); !ok {
+			recordExcl(c, disp, reason, covBy)
 			continue
 		}
 		eligible = append(eligible, c)
@@ -269,7 +229,7 @@ func nucleus4KResident(cands []Candidate, total int, asOfDay string, wantTrace b
 			seg0Pool = append(seg0Pool, c)
 		case nucleus4KIsSeg1HardOrHot(c):
 			seg1Pool = append(seg1Pool, c)
-		case isUserSovereignStanding(c) || standingImportanceClass(c) >= 3:
+		case isUserSovereignStanding(c):
 			seg2Pool = append(seg2Pool, c)
 		case nucleus4KIsSeg3MetaPrinciple(c):
 			seg3Pool = append(seg3Pool, c)
@@ -353,6 +313,14 @@ func nucleus4KResident(cands []Candidate, total int, asOfDay string, wantTrace b
 			if fb.Bucket == "" {
 				fb.Bucket = c.Bucket
 			}
+			fb.Bucket = fb.bucket()
+			// Re-run the shared Phase 0 generic admission gates on the short fallback
+			// carrier so a general primary carrier cannot smuggle non-general, scoped,
+			// personal-detail, tools/env, tombstoned, or retired-source short carriers
+			// into nucleus4k standing.
+			if _, _, _, phase0OK := nucleus4KCheckPhase0Admission(fb, asOfDay, opts, retiredIdx); !phase0OK {
+				return false, ""
+			}
 			// Preserve full lineage coverage so the short carrier holds the standing
 			// seat while the full long carrier remains intact in dynamic recall.
 			if c.ID != "" {
@@ -405,7 +373,7 @@ func nucleus4KResident(cands []Candidate, total int, asOfDay string, wantTrace b
 				recordExcl(c, entry.ExitDispCoveredByStanding, "", dupOf)
 				continue
 			}
-			if c.Bucket == BucketHot && (isUserSovereignStanding(c) || standingImportanceClass(c) >= 3) {
+			if c.Bucket == BucketHot && isUserSovereignStanding(c) {
 				seg1HotSovereignOverflow = append(seg1HotSovereignOverflow, c)
 			} else {
 				recordExcl(c, entry.ExitDispRecallOnly, entry.ExitReasonBudgetFull, "")
@@ -488,6 +456,49 @@ func nucleus4KResident(cands []Candidate, total int, asOfDay string, wantTrace b
 		traces = append(traces, tr)
 	}
 	return chosen, traces
+}
+
+// nucleus4KCheckPhase0Admission applies the shared Phase 0 generic admission
+// filters to both primary candidates and short-carrier fallbacks.
+func nucleus4KCheckPhase0Admission(c Candidate, asOfDay string, opts ResidentOptions, retiredIdx *entry.RetiredSourceIndex) (disp, reason, covBy string, ok bool) {
+	// Shared lineage tombstone gate.
+	if len(opts.Tombstones) > 0 && matchesLineageTombstone(c, opts.Tombstones) {
+		return entry.ExitDispExcluded, entry.ExitReasonLedgerTombstoned, "", false
+	}
+	// Hub rulebook dedup gate.
+	if len(opts.HubRulebook) > 0 {
+		if matched, rbRef := matchesHubRulebook(c, opts.HubRulebook); matched {
+			return entry.ExitDispCoveredByStanding, entry.ExitReasonSupersededByAuthority, rbRef, false
+		}
+	}
+	// Retired source reference guard (explicit-retired-only against opts.ActiveSources).
+	if retiredIdx != nil {
+		if _, retired := retiredIdx.Match(c.Text); retired {
+			return entry.ExitDispExcluded, "retired_source_ref", "", false
+		}
+	}
+	// Personal detail items stay in on-demand entity recall rather than the 4 KB nucleus.
+	if c.PersonalDetail {
+		return entry.ExitDispRecallOnly, "nucleus4k_personal_detail_recall_only", "", false
+	}
+	// Rule 1: tools / env_procedure -> dynamic recall only.
+	if strings.EqualFold(strings.TrimSpace(c.Facet), string(entry.Tools)) ||
+		c.MemoryClassV06 == string(entry.ClassEnvProcedure) {
+		return entry.ExitDispRecallOnly, "nucleus4k_tools_recall_only", "", false
+	}
+	// Rule 2: non-universal where (limited/scoped) -> dynamic recall only.
+	if !nucleus4KWhereUniversal(c, asOfDay, opts) {
+		return entry.ExitDispRecallOnly, "nucleus4k_scoped_recall_only", "", false
+	}
+	// Rule 3: non-general domain (work / life / health) -> dynamic recall only
+	// (for both curated and synthetic candidates). Core identity in Segment 0 is
+	// allowed unless its domain is health.
+	isSeg0Identity := nucleus4KIsCoreIdentity(c)
+	dom := deriveCandidateDomain(c)
+	if dom == WireDomainHealth || (dom != "" && dom != WireDomainGeneral && !isSeg0Identity) {
+		return entry.ExitDispRecallOnly, "nucleus4k_domain_recall_only", "", false
+	}
+	return "", "", "", true
 }
 
 func deriveCandidateDomain(c Candidate) string {

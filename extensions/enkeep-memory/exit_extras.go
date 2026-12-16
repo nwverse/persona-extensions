@@ -646,7 +646,7 @@ func newResidentCompileOptions(asOfDay, allocMode string, claimsIn sharedClaimsI
 	}
 	if p := memsrc.NormalizeStandingProfile(allocMode); p != memsrc.StandingProfileLegacy {
 		opts.StandingProfile = p
-		if p == memsrc.StandingProfileApplicability {
+		if p == memsrc.StandingProfileApplicability || p == memsrc.StandingProfileNucleus4K {
 			opts.UnifiedLine = true
 		}
 	}

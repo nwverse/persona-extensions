@@ -542,7 +542,13 @@ func (d *applicabilityGlobalDedup) add(c Candidate, ck *candidateCoverageKey) {
 }
 
 func isUserSovereignStanding(c Candidate) bool {
-	return c.UserOwned || c.SeedConfirmed || c.UserEdited || c.Pinned
+	if c.UserOwned || c.SeedConfirmed || c.UserEdited || c.Pinned {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(c.Origin), "seed_hypothesis") {
+		return false
+	}
+	return c.IsConfirmedHard() || c.ConfirmedBy == "user" || c.ConfirmedBy == "seed"
 }
 
 // strictIdentityCoverID checks direct standing identity (exact ID, exact
@@ -1573,10 +1579,11 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			continue
 		}
 		if len(hotChosen) >= hotCapCount || hotUsedBytes+r.size > hotCapBytes || usedBytes+hotUsedBytes+r.size > budget {
-			// User-sovereign / class >= 3 hot-slot overflows flow back into the Step 2
-			// main pool rather than immediately yielding so confirmed seeds are never
-			// starved by hotCap while main budget remains available.
-			if (isUserSovereignStanding(r.cand) || standingImportanceClass(r.cand) >= 3) && usedBytes+hotUsedBytes < budget {
+			// Only genuine user-sovereign hot-slot overflows flow back into the Step 2
+			// main pool so confirmed user/seed rules are never starved by hotCap while
+			// main budget remains available. Non-sovereign auto-hard entries remain
+			// bounded by hotCap and yield directly to dynamic recall.
+			if isUserSovereignStanding(r.cand) && usedBytes+hotUsedBytes < budget {
 				hotSovereignOverflow = append(hotSovereignOverflow, r)
 				continue
 			}
@@ -1634,7 +1641,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	remBudget := max(0, budget-usedBytes-hotUsedBytes)
 	guardCapBytes, guardCapCount := applicabilityGuardrailPrimaryLimits(budget)
 	basicProfCapBytes, basicProfCapCount := applicabilityBasicProfilePrimaryLimits(budget)
-	// Ensure user-sovereign class >= 3 candidates are never preempted by
+	// Ensure genuine user-sovereign candidates are never preempted by
 	// non-sovereign principle/profile floor reservations under tight budgets,
 	// respecting primary band caps for guardrails and core profile lines.
 	sovereignDemand := 0
@@ -1643,7 +1650,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	sovDedup := newApplicabilityGlobalDedup(16)
 	for i := range ranked {
 		r := ranked[i]
-		if !isUserSovereignStanding(r.cand) && standingImportanceClass(r.cand) < 3 {
+		if !isUserSovereignStanding(r.cand) {
 			continue
 		}
 		if _, dup := allChosenDedup.checkDuplicate(r.cand, &r.ck, false); dup {

@@ -1,5 +1,16 @@
 # enkeep-memory changelog
 
+## 0.7.55 (2026-12-16)
+
+- **Restrict standing hot-slot overflow and sovereign budget reservation to genuine user-sovereign entries.**
+  - Tighten `applicability` Step 1 hot-slot overflow routing, Step 2 `sovereignDemand` pre-deduction, and `nucleus4k` Segment 1 hot-slot overflow and Segment 2 routing to check `isUserSovereignStanding(c)` (covering user-authored, user-edited, pinned, seed-confirmed, and explicit `confirmed_by` `user`/`seed` non-hypothesis rules) rather than `standingImportanceClass(c) >= 3`, keeping non-sovereign `evidence_auto` auto-hard rules strictly bounded inside the hot-slot / Segment 1 cap so excess entries yield directly to dynamic recall without crowding out user-confirmed seeds, principle floors, or `nucleus4k` Segment 3 meta-principles.
+- **Re-check Phase 0 generic admission gates on `nucleus4k` short-carrier fallbacks.**
+  - Extract the shared Phase 0 generic admission helper in `nucleus4k` and enforce it inside `tryAdmit` before admitting `Candidate.FallbackShort`, preventing a `general` primary carrier from smuggling non-general (e.g. `work`, `life`, `health`), scoped/limited, personal-detail, `tools`/`env_procedure`, tombstoned, or retired-source short carriers into the standing nucleus.
+- **Align offline CLI verification tools with online promotion and `nucleus4k` profile settings.**
+  - Add an optional `-promote-mode` (`shadow` | `active`, defaulting to `ENKEEP_STANDING_AUTO_PROMOTE` and otherwise `ledger.DefaultPolicy()`) flag to `exit-gate` with strict validation of invalid values while preserving full backward compatibility when unset.
+  - Handle `memsrc.StandingProfileNucleus4K` explicitly in `review-bundle` (`-list nucleus4k`) so internal acceptance compilation and exit-trace generation run under `nucleus4k` instead of silently falling back to `legacy`.
+- `legacy` and `core15` standing outputs, prompt versions, ruleset versions, persisted `State.Version` and ledger schema versions, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
 ## 0.7.54 (2026-12-16)
 
 - **Close history-lane pilot isolation, replay, and claims boundaries (#2029).**
