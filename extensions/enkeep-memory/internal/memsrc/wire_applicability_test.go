@@ -2871,9 +2871,9 @@ func TestWireApplicabilityHardcodedLiteralBaseline(t *testing.T) {
 	}
 
 	const wantBaselineJSON = `{"entries":[` +
-		`{"id":"e-base-03","text":"Check drip valves along south orchard terrace before sunrise","facet":"workflow","status":"active","rank":750,"subjects":["orchard-alpha","scope:project:orchard-alpha"]},` +
-		`{"id":"e-base-02","text":"Cover tender plum grafts with straw before autumn frost","facet":"world","status":"active","rank":234},` +
-		`{"id":"e-base-01","text":"Keep cedar watering cans under the north shed bench","facet":"world","status":"active","rank":234}` +
+		`{"id":"e-base-03","text":"Check drip valves along south orchard terrace before sunrise","facet":"workflow","status":"active","rank":750,"subjects":["orchard-alpha","scope:project:orchard-alpha","track:work"]},` +
+		`{"id":"e-base-02","text":"Cover tender plum grafts with straw before autumn frost","facet":"world","status":"active","rank":234,"subjects":["track:work"]},` +
+		`{"id":"e-base-01","text":"Keep cedar watering cans under the north shed bench","facet":"world","status":"active","rank":234,"subjects":["track:work"]}` +
 		`],"tagged":true,"has_more":false}`
 
 	populatedPlaceIdx := BuildWirePlaceIndex(

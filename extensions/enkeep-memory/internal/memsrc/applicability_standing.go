@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
@@ -37,30 +38,36 @@ const (
 	// primary allocation pass so neither lane can crowd out Band 0 hot slots,
 	// regular contracts, principles, or core profile. Unused budget after all
 	// other lanes still spills back to deferred primary items in priority order.
-	ApplicabilityGuardrailPrimaryShare    = 0.25
-	ApplicabilityGuardrailMaxBytes        = 6144
-	ApplicabilityGuardrailMaxCount16K     = 20
+	ApplicabilityGuardrailPrimaryShare    = 0.18
+	ApplicabilityGuardrailMaxBytes        = 5400
+	ApplicabilityGuardrailMaxCount16K     = 16
 	ApplicabilityGuardrailMaxCountMid     = 12
 	ApplicabilityGuardrailMaxCount4K      = 8
-	ApplicabilityBasicProfilePrimaryShare = 0.12
-	ApplicabilityBasicProfileMaxBytes     = 3600
-	ApplicabilityBasicProfileMaxCount16K  = 15
-	ApplicabilityBasicProfileMaxCountMid  = 10
-	ApplicabilityBasicProfileMaxCount4K   = 6
+	ApplicabilityBasicProfilePrimaryShare = 0.22
+	ApplicabilityBasicProfileMaxBytes     = 6600
+	ApplicabilityBasicProfileMaxCount16K  = 28
+	ApplicabilityBasicProfileMaxCountMid  = 16
+	ApplicabilityBasicProfileMaxCount4K   = 8
 
-	// Protected floors for evidence_here (tier 3) principles and basic identity
-	// core profile entries at >= 12 KB budgets so no single high-volume lane
-	// starves them out while non-basic profile and lower-tier items preserve
+	// Protected floors for evidence_here (tier 3) principles and core portrait
+	// profile entries at >= 12 KB budgets so no single high-volume lane
+	// starves them out while non-core profile and lower-tier items preserve
 	// standard importance/tier yield order.
 	ApplicabilityPrincipleFloorShare = 0.12
 	ApplicabilityPrincipleFloorMax   = 3600
-	ApplicabilityProfileFloorShare   = 0.06
-	ApplicabilityProfileFloorMax     = 1800
+	ApplicabilityProfileFloorShare   = 0.14
+	ApplicabilityProfileFloorMax     = 4200
 
 	// hotSlotSemanticDedupThreshold requires high bigram overlap alongside
 	// identical numeric signatures and compatible rule polarity before folding
 	// a Band 0 candidate as a semantic duplicate.
 	hotSlotSemanticDedupThreshold = 0.65
+
+	// guardrailSameBucketOverlap / guardrailSameBucketShared fold unlinked
+	// near-synonym paraphrase twins inside the guardrail bucket when they share
+	// identical numeric signatures and compatible rule polarity.
+	guardrailSameBucketOverlap = 0.55
+	guardrailSameBucketShared  = 10
 
 	// Bounded tail-packing parameters for Step 2/Step 3: when an oversized
 	// candidate does not fit mainRem, skip it and keep probing subsequent
@@ -250,6 +257,15 @@ func hotSlotRetentionLess(a, b applicabilityRanked) bool {
 	if a.subtier != b.subtier {
 		return a.subtier > b.subtier
 	}
+	if isCorePortraitProfile(a.cand) && isCorePortraitProfile(b.cand) {
+		if a.dimOrd != b.dimOrd {
+			return a.dimOrd < b.dimOrd
+		}
+		da, db := generalStandingPortraitDimOrder(a.cand.Dimension), generalStandingPortraitDimOrder(b.cand.Dimension)
+		if da != db {
+			return da < db
+		}
+	}
 	if a.cand.Score != b.cand.Score {
 		return a.cand.Score > b.cand.Score
 	}
@@ -360,8 +376,51 @@ type applicabilityRanked struct {
 	ck      candidateCoverageKey
 	tier    int    // 3=evidence_here (keep longest), 2=no_evidence_here, 1=primarily_elsewhere (evict first)
 	subtier int    // within tier 2: 1=same-system/unlocated (keep longer), 0=other-system (evict earlier)
+	dimOrd  int    // round-robin ordinal across the 5 general non-sensitive portrait dimensions
 	tierKey string // YieldTier*
 	size    int
+}
+
+func isGeneralStandingPortraitDim(dim string) bool {
+	switch strings.ToLower(strings.TrimSpace(dim)) {
+	case entry.PortraitDimIdentityStage,
+		entry.PortraitDimValuesBeliefs,
+		entry.PortraitDimThinkingDecision,
+		entry.PortraitDimCommunicationCognition,
+		entry.PortraitDimNonWorkInterests:
+		return true
+	}
+	return false
+}
+
+func generalStandingPortraitDimOrder(dim string) int {
+	switch strings.ToLower(strings.TrimSpace(dim)) {
+	case entry.PortraitDimIdentityStage:
+		return 0
+	case entry.PortraitDimValuesBeliefs:
+		return 1
+	case entry.PortraitDimThinkingDecision:
+		return 2
+	case entry.PortraitDimCommunicationCognition:
+		return 3
+	case entry.PortraitDimNonWorkInterests:
+		return 4
+	default:
+		return 5
+	}
+}
+
+// isCorePortraitProfile reports whether c belongs to the non-sensitive core
+// portrait primary band (basic identity or any of the 5 general portrait
+// dimensions). Sensitive 4 dimensions are strictly excluded.
+func isCorePortraitProfile(c Candidate) bool {
+	if c.Bucket != BucketProfile || c.Pinned {
+		return false
+	}
+	if entry.IsSensitivePortraitDim(c.Dimension) {
+		return false
+	}
+	return c.BasicIdentity || isGeneralStandingPortraitDim(c.Dimension)
 }
 
 func isConfirmedGuardrail(c Candidate) bool {
@@ -386,7 +445,7 @@ func standingImportanceClass(c Candidate) int {
 		return 5
 	case c.IsAutoHard() && (b != BucketHot || c.FromLedger):
 		return 4
-	case ((b == BucketContract || b == BucketHot) && (c.UserOwned || c.SeedConfirmed)) || c.BasicIdentity:
+	case ((b == BucketContract || b == BucketHot) && (c.UserOwned || c.SeedConfirmed)) || c.BasicIdentity || isCorePortraitProfile(c):
 		return 3
 	case b == BucketHot:
 		return 2
@@ -415,6 +474,15 @@ func applicabilityRetentionLess(a, b applicabilityRanked) bool {
 	if a.subtier != b.subtier {
 		return a.subtier > b.subtier
 	}
+	if isCorePortraitProfile(a.cand) && isCorePortraitProfile(b.cand) {
+		if a.dimOrd != b.dimOrd {
+			return a.dimOrd < b.dimOrd
+		}
+		da, db := generalStandingPortraitDimOrder(a.cand.Dimension), generalStandingPortraitDimOrder(b.cand.Dimension)
+		if da != db {
+			return da < db
+		}
+	}
 	if a.cand.Score != b.cand.Score {
 		return a.cand.Score > b.cand.Score
 	}
@@ -425,6 +493,156 @@ func applicabilityRetentionLess(a, b applicabilityRanked) bool {
 		return a.cand.Last > b.cand.Last
 	}
 	return a.cand.ID < b.cand.ID
+}
+
+// applicabilityGlobalDedup enforces the cross-band, cross-source standing
+// deduplication invariant across Step 0 / Step 1 / Step 2 / Step 3:
+//   - exact canonical text match;
+//   - direct standing identity / CoveredIDs / dual-source guardrail lineage
+//     (sharesStandingIdentity via standingCoverageIndex);
+//   - cross-source lineage penetration for L0/portrait/guardrail candidates;
+//   - numeric-signature and polarity-protected semantic similarity (including
+//     same-bucket guardrail near-synonym overlap).
+//
+// Confirmed-hard ledger rules are always registered into the index and are
+// never semantically dropped; pinned candidates are only folded on exact
+// canonical wording.
+type applicabilityGlobalDedup struct {
+	idx        *standingCoverageIndex
+	byCanon    map[string]string
+	ids        []string
+	buckets    []string
+	numSigs    []string
+	prohibCues []bool
+	polarities []string
+}
+
+func newApplicabilityGlobalDedup(capHint int) *applicabilityGlobalDedup {
+	return &applicabilityGlobalDedup{
+		idx:        newStandingCoverageIndex(capHint),
+		byCanon:    make(map[string]string, max(16, capHint)),
+		ids:        make([]string, 0, capHint),
+		buckets:    make([]string, 0, capHint),
+		numSigs:    make([]string, 0, capHint),
+		prohibCues: make([]bool, 0, capHint),
+		polarities: make([]string, 0, capHint),
+	}
+}
+
+func (d *applicabilityGlobalDedup) add(c Candidate, ck *candidateCoverageKey) {
+	if d == nil {
+		return
+	}
+	if ck == nil {
+		k := newCandidateCoverageKey(c)
+		ck = &k
+	}
+	d.idx.addWithKey(c, ck)
+	if canon := norm.Q(StripStandingTag(c.Text)); canon != "" {
+		if _, exists := d.byCanon[canon]; !exists {
+			d.byCanon[canon] = c.ID
+		}
+	}
+	d.ids = append(d.ids, c.ID)
+	d.buckets = append(d.buckets, c.bucket())
+	d.numSigs = append(d.numSigs, numericSignature(c.Text))
+	d.prohibCues = append(d.prohibCues, hotSlotHasProhibitiveCue(c.Text))
+	d.polarities = append(d.polarities, strings.ToLower(strings.TrimSpace(c.Polarity)))
+}
+
+func (d *applicabilityGlobalDedup) checkDuplicate(c Candidate, ck *candidateCoverageKey, hotOnly bool) (string, bool) {
+	if d == nil || d.idx.len() == 0 || c.IsConfirmedHard() || c.Pinned {
+		return "", false
+	}
+	if c.IsAutoHard() && (c.FromLedger || !c.L1) {
+		return d.idx.identityCoverIDWithKey(c, ck)
+	}
+	if canon := norm.Q(StripStandingTag(c.Text)); canon != "" {
+		if pid, ok := d.byCanon[canon]; ok {
+			return pid, true
+		}
+	}
+	if pid, ok := d.idx.identityCoverIDWithKey(c, ck); ok {
+		return pid, true
+	}
+	if hotOnly {
+		return "", false
+	}
+	if !c.FromLedger && ck.usesFullLineage {
+		if idx := d.idx.firstCoverageLineageIndex(ck); idx < d.idx.len() {
+			return d.idx.items[idx].id, true
+		}
+	}
+	if ck.ct == nil {
+		ck.ct = newCoverText(ck.text)
+	}
+	tc := ck.ct
+	if tc.stripped == "" {
+		return "", false
+	}
+	candNums := numericSignature(c.Text)
+	candProhib := hotSlotHasProhibitiveCue(c.Text)
+	candPol := strings.ToLower(strings.TrimSpace(c.Polarity))
+	candBucket := c.bucket()
+	candCoreCanon := tc.coreSet.Canon()
+	candCoreRunes := utf8.RuneCountInString(candCoreCanon)
+	for j := 0; j < d.idx.len(); j++ {
+		if candNums != d.numSigs[j] {
+			continue
+		}
+		if candPol != "" && d.polarities[j] != "" && candPol != d.polarities[j] {
+			continue
+		}
+		if candProhib != d.prohibCues[j] {
+			continue
+		}
+		tx := d.idx.items[j].text
+		if norm.JaccardSetsAtLeast(tx.strippedSet, tc.strippedSet, sameRule) {
+			return d.ids[j], true
+		}
+		if norm.JaccardSetsAtLeast(tx.coreSet, tc.coreSet, sameRule) {
+			return d.ids[j], true
+		}
+		if norm.SharedSets(tx.coreSet, tc.coreSet) >= sameCoverageShared &&
+			norm.OverlapSets(tx.coreSet, tc.coreSet) >= sameCoverageOverlap {
+			return d.ids[j], true
+		}
+		if candCoreRunes >= 8 || (candBucket == d.buckets[j] && candCoreRunes >= 4) {
+			if strings.Contains(tx.coreSet.Canon(), candCoreCanon) {
+				return d.ids[j], true
+			}
+		}
+		if candBucket == BucketGuardrail && d.buckets[j] == BucketGuardrail &&
+			norm.SharedSets(tx.strippedSet, tc.strippedSet) >= guardrailSameBucketShared &&
+			norm.OverlapSets(tx.strippedSet, tc.strippedSet) >= guardrailSameBucketOverlap {
+			return d.ids[j], true
+		}
+	}
+	return "", false
+}
+
+// assignCorePortraitDimOrdinals computes round-robin per-dimension ordinals
+// within each (tier, subtier) group across the 5 general non-sensitive portrait
+// dimensions so all 5 dimensions receive equitable coverage in the [画] band.
+func assignCorePortraitDimOrdinals(ranked []applicabilityRanked) {
+	type dimGroupKey struct {
+		tier    int
+		subtier int
+		dim     string
+	}
+	counts := make(map[dimGroupKey]int, 8)
+	for i := range ranked {
+		if !isCorePortraitProfile(ranked[i].cand) {
+			continue
+		}
+		dim := strings.ToLower(strings.TrimSpace(ranked[i].cand.Dimension))
+		if dim == "" && ranked[i].cand.BasicIdentity {
+			dim = entry.PortraitDimIdentityStage
+		}
+		k := dimGroupKey{tier: ranked[i].tier, subtier: ranked[i].subtier, dim: dim}
+		ranked[i].dimOrd = counts[k]
+		counts[k]++
+	}
 }
 
 func isMainRootSpace(space string, mainNames []string) bool {
@@ -931,13 +1149,22 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	// hardCoverIdx holds the confirmed-hard Step 0 rules and any auto-hard rule admitted
 	// in Step 1. ledgerHardCoverIdx contains only ledger-backed hard rules and is the
 	// semantic cover set for non-ledger legacy overview hard contracts.
+	// allChosenDedup enforces global cross-band, cross-source deduplication across
+	// Step 0, Step 1, Step 2, and Step 3 while never dropping confirmed-hard rules.
 	hardCoverIdx := newStandingCoverageIndex(len(chosen))
 	ledgerHardCoverIdx := newStandingCoverageIndex(len(chosen))
+	allChosenDedup := newApplicabilityGlobalDedup(len(chosen) + len(hotPool) + len(guardPool) + len(otherPool))
 	for _, h := range chosen {
 		hk := newCandidateCoverageKey(h)
 		hardCoverIdx.addWithKey(h, &hk)
 		if h.FromLedger {
 			ledgerHardCoverIdx.addWithKey(h, &hk)
+		}
+		allChosenDedup.add(h, &hk)
+	}
+	markGlobalDup := func(c Candidate, priorID string) {
+		if c.ID != "" {
+			hotDupCoveredBy[c.ID] = priorID
 		}
 	}
 	coveredByHardWithKey := func(c Candidate, ck *candidateCoverageKey) (string, bool) {
@@ -1035,6 +1262,10 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			markCovered(r.cand, covID)
 			continue
 		}
+		if priorID, dup := allChosenDedup.checkDuplicate(r.cand, &r.ck, true); dup {
+			markGlobalDup(r.cand, priorID)
+			continue
+		}
 		if priorID, dup := applicabilityHotSlotDuplicate(r.cand, hotChosenCands); dup {
 			if r.cand.ID != "" {
 				hotDupCoveredBy[r.cand.ID] = priorID
@@ -1067,6 +1298,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		hotChosenSets = append(hotChosenSets, candSet)
 		hotChosenNums = append(hotChosenNums, candNums)
 		hotUsedBytes += r.size
+		allChosenDedup.add(r.cand, &r.ck)
 		if r.cand.IsAutoHard() {
 			hardCoverIdx.addWithKey(r.cand, &r.ck)
 			if r.cand.FromLedger {
@@ -1097,6 +1329,10 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	sort.SliceStable(ranked, func(i, j int) bool {
 		return applicabilityRetentionLess(ranked[i], ranked[j])
 	})
+	assignCorePortraitDimOrdinals(ranked)
+	sort.SliceStable(ranked, func(i, j int) bool {
+		return applicabilityRetentionLess(ranked[i], ranked[j])
+	})
 
 	remBudget := max(0, budget-usedBytes-hotUsedBytes)
 	prinFloorIDs := map[string]bool{}
@@ -1104,12 +1340,19 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	floorReserved := 0
 	if budget >= BudgetTier12K && remBudget > 0 {
 		prinFloorCap := min(min(int(float64(budget)*ApplicabilityPrincipleFloorShare), ApplicabilityPrincipleFloorMax), remBudget/4)
-		profFloorCap := min(min(int(float64(budget)*ApplicabilityProfileFloorShare), ApplicabilityProfileFloorMax), remBudget/4)
+		profFloorCap := min(min(int(float64(budget)*ApplicabilityProfileFloorShare), ApplicabilityProfileFloorMax), remBudget/3)
 		prinUsed, profUsed := 0, 0
 		prinStopped, profStopped := false, false
+		floorDedup := newApplicabilityGlobalDedup(16)
 		for i := range ranked {
 			r := ranked[i]
 			if r.tier < 3 || r.cand.ID == "" {
+				continue
+			}
+			if _, dup := allChosenDedup.checkDuplicate(r.cand, &r.ck, false); dup {
+				continue
+			}
+			if _, dup := floorDedup.checkDuplicate(r.cand, &r.ck, false); dup {
 				continue
 			}
 			switch r.cand.Bucket {
@@ -1123,8 +1366,9 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 				}
 				prinFloorIDs[r.cand.ID] = true
 				prinUsed += r.size
+				floorDedup.add(r.cand, &r.ck)
 			case BucketProfile:
-				if !r.cand.BasicIdentity || profStopped {
+				if !isCorePortraitProfile(r.cand) || profStopped {
 					continue
 				}
 				if profUsed+r.size > profFloorCap {
@@ -1133,6 +1377,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 				}
 				profFloorIDs[r.cand.ID] = true
 				profUsed += r.size
+				floorDedup.add(r.cand, &r.ck)
 			}
 		}
 		floorReserved = prinUsed + profUsed
@@ -1174,6 +1419,10 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 				markCovered(gr.cand, covID)
 				continue
 			}
+			if priorID, dup := allChosenDedup.checkDuplicate(gr.cand, &gr.ck, false); dup {
+				markGlobalDup(gr.cand, priorID)
+				continue
+			}
 			if priorOverflow || mainExhausted() {
 				recordYield(gr)
 				continue
@@ -1187,6 +1436,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 				continue
 			}
 			mainChosen = append(mainChosen, gr)
+			allChosenDedup.add(gr.cand, &gr.ck)
 			mainRem -= gr.size
 			mainSkips = 0
 		}
@@ -1197,7 +1447,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		r := ranked[i]
 		curClass := standingImportanceClass(r.cand)
 		isFloor := r.cand.ID != "" && (prinFloorIDs[r.cand.ID] || profFloorIDs[r.cand.ID])
-		isBasicProf := r.cand.Bucket == BucketProfile && r.cand.BasicIdentity && !r.cand.Pinned
+		isBasicProf := isCorePortraitProfile(r.cand)
 		// Once all class >= 2 candidates have packed, spill deferred user-confirmed
 		// guardrails (class 5) into remaining spare budget before admitting
 		// non-floor class 0-1 entries.
@@ -1213,9 +1463,19 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			}
 			continue
 		}
+		if priorID, dup := allChosenDedup.checkDuplicate(r.cand, &r.ck, false); dup {
+			markGlobalDup(r.cand, priorID)
+			if isFloor {
+				floorReserved -= r.size
+				mainRem += r.size
+				mainSkips = 0
+			}
+			continue
+		}
 		if isFloor {
 			floorReserved -= r.size
 			mainChosen = append(mainChosen, r)
+			allChosenDedup.add(r.cand, &r.ck)
 			if isBasicProf {
 				basicProfUsedBytes += r.size
 				basicProfUsedCount++
@@ -1250,6 +1510,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 				continue
 			}
 			mainChosen = append(mainChosen, r)
+			allChosenDedup.add(r.cand, &r.ck)
 			mainRem -= r.size
 			mainSkips = 0
 			guardUsedBytes += r.size
@@ -1274,6 +1535,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 				continue
 			}
 			mainChosen = append(mainChosen, r)
+			allChosenDedup.add(r.cand, &r.ck)
 			mainRem -= r.size
 			mainSkips = 0
 			basicProfUsedBytes += r.size
@@ -1293,6 +1555,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			continue
 		}
 		mainChosen = append(mainChosen, r)
+		allChosenDedup.add(r.cand, &r.ck)
 		mainRem -= r.size
 		mainSkips = 0
 		if r.cand.IsAutoHard() {
@@ -1317,6 +1580,10 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			markCovered(r.cand, covID)
 			continue
 		}
+		if priorID, dup := allChosenDedup.checkDuplicate(r.cand, &r.ck, false); dup {
+			markGlobalDup(r.cand, priorID)
+			continue
+		}
 		if priorSpillOverflow || mainExhaustedFor(standingImportanceClass(r.cand)) {
 			recordYield(r)
 			continue
@@ -1330,6 +1597,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			continue
 		}
 		mainChosen = append(mainChosen, r)
+		allChosenDedup.add(r.cand, &r.ck)
 		mainRem -= r.size
 		mainSkips = 0
 	}

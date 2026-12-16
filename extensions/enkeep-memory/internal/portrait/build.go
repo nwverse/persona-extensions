@@ -1279,7 +1279,7 @@ func claimFromLedgerItemWithOrigin(st *store.State, lr entry.ResidentLedgerItem,
 	if lr.Status == entry.LedgerStatusProposed && lr.VisibilityTier == 1 && !lr.HotSlotEligible {
 		return PortraitClaim{}, 0, 0, false
 	}
-	text := cleanLine(lr.EffectiveText())
+	text := cleanLine(lr.CanonicalText())
 	if text == "" {
 		return PortraitClaim{}, 0, 0, false
 	}

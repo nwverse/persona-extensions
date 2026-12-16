@@ -853,9 +853,11 @@ type Candidate struct {
 	// verified, then moved to on-demand recall. Scope carries optional ledger
 	// scope metadata ("project:<slug>") for tier classification when no backing
 	// reading is present. Unused by legacy and core15.
-	BasicIdentity  bool
-	PersonalDetail bool
-	Scope          string
+	BasicIdentity      bool
+	PersonalDetail     bool
+	Scope              string
+	LedgerStatus       string // "hard" | "active" | "proposed" (projected from ResidentLedgerItem)
+	PortraitSourceKind string // "ledger_synced" | "self_statement" | ... (projected from PortraitExportClaim)
 }
 
 // polarityShareOf returns the anti-monopoly polarity cap within Band 2:

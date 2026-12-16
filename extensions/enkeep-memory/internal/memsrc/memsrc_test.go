@@ -71,7 +71,7 @@ func TestPage(t *testing.T) {
 				t.Errorf("card %+v", e)
 			}
 		case "w-shift":
-			if !slices.Equal(e.Subjects, []string{"project-x"}) || e.Standing {
+			if !slices.Equal(e.Subjects, []string{"project-x", TrackWork}) || e.Standing {
 				t.Errorf("shifting %+v", e) // shifting: active, but not in the resident block
 			}
 		case "i-stable":
@@ -361,7 +361,7 @@ func TestSubjectsHangRules(t *testing.T) {
 	e := &entry.Entry{ID: "j-1", Facet: entry.Judgement, Text: "with user-b, settle by a call, not by text",
 		Impact: entry.Impact{Moment: "reply_person", Action: "proposes a call", Object: "user-b"},
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-x"}, {Kind: entry.ScopeGlobal}}}
-	if got := Subjects(st, e); !slices.Equal(got, []string{"user-b", "project-x", "scope:project:project-x"}) {
+	if got := Subjects(st, e); !slices.Equal(got, []string{"user-b", "project-x", "scope:project:project-x", TrackWork}) {
 		t.Fatalf("subjects = %v", got)
 	}
 }
@@ -374,7 +374,7 @@ func TestSubjectsOccasion(t *testing.T) {
 	if !slices.Contains(got, "派活") || !slices.Contains(got, "dispatch") {
 		t.Errorf("subjects %v", got)
 	}
-	if got := Subjects(st, &entry.Entry{Facet: entry.World, Impact: entry.Impact{Moment: "dispatch"}}); len(got) != 0 {
+	if got := Subjects(st, &entry.Entry{Facet: entry.World, Impact: entry.Impact{Moment: "dispatch"}}); !slices.Equal(got, []string{TrackWork}) {
 		t.Errorf("a fact's subjects %v", got)
 	}
 }

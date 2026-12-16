@@ -37,7 +37,16 @@ func synthUnlimitedCandidateReading(id string) *settle.ClaimsReading {
 
 func synthSizedLine(id string, totalWithOverhead int) string {
 	target := max(len(id)+2, totalWithOverhead-residentOverhead)
-	return id + ": " + strings.Repeat("k", target-len(id)-2)
+	var h uint32 = 2166136261
+	for i := 0; i < len(id); i++ {
+		h = (h ^ uint32(id[i])) * 16777619
+	}
+	prefix := fmt.Sprintf("%s-%d: ", id, 100+h%900)
+	if len(prefix) >= target {
+		return prefix[:target]
+	}
+	ch := byte('a' + (h>>16)%26)
+	return prefix + strings.Repeat(string(ch), target-len(prefix))
 }
 
 func TestStandingWireNoSendPreExcludedAndHubReincludedAndAudit(t *testing.T) {

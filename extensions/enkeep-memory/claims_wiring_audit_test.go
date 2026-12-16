@@ -1274,8 +1274,8 @@ func TestShadowModeByteIdenticalHandWrittenLiteralMemoryEntries(t *testing.T) {
 	const wantShadowLiteralJSON = `{"entries":[` +
 		`{"id":"synth-r8-excl","text":"Dry lavender bundles in the attic","facet":"interaction","status":"active","standing":true,"rank":989,"subjects":["Dry","lavender","bundles","attic"]},` +
 		`{"id":"synth-r8-keep","text":"Store garden twine in cedar boxes","facet":"interaction","status":"active","standing":true,"rank":988,"subjects":["Store","garden","twine","cedar","boxes"]},` +
-		`{"id":"profile:overview","text":"用户侧写汇总（我是怎样的人）：和 AI 协作：Dry lavender bundles in the attic。","facet":"persona","status":"active","rank":995,"subjects":["用户侧写","我是怎样的人","关于我","profile","summary"]},` +
-		`{"id":"profile:interaction","text":"用户侧写·和AI交互：Dry lavender bundles in the attic；Store garden twine in cedar boxes。","facet":"interaction","status":"active","rank":990,"subjects":["用户侧写","和AI交互","偏好","规矩","interaction"]}` +
+		`{"id":"profile:overview","text":"用户侧写汇总（我是怎样的人）：和 AI 协作：Dry lavender bundles in the attic。","facet":"persona","status":"active","rank":995,"subjects":["用户侧写","我是怎样的人","关于我","profile","summary","个人","生活","life","track:portrait"]},` +
+		`{"id":"profile:interaction","text":"用户侧写·和AI交互：Dry lavender bundles in the attic；Store garden twine in cedar boxes。","facet":"interaction","status":"active","rank":990,"subjects":["用户侧写","和AI交互","偏好","规矩","interaction","track:portrait"]}` +
 		`],"tagged":true,"has_more":false}`
 	if string(offB) != wantShadowLiteralJSON {
 		t.Fatalf("off memory.entries diverged from hand-written full literal:\ngot:  %s\nwant: %s", offB, wantShadowLiteralJSON)

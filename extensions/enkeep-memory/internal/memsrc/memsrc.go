@@ -49,6 +49,16 @@ const (
 	MaxBytes = 900 << 10
 	// ProjectScopePrefix is the project-scope subject marker consumed by Hub projectScopeMatch.
 	ProjectScopePrefix = "scope:project:"
+	// SpaceSubjectPrefix indexes OriginSpace slugs into Subjects for recall matching.
+	SpaceSubjectPrefix = "space:"
+	// Closed-set dual-track namespace tags for work vs portrait/life recall separation.
+	TrackPortrait = "track:portrait"
+	TrackLife     = "track:life"
+	TrackWork     = "track:work"
+	// UTF-8 byte caps for recallable general portrait summaries so every card
+	// stays comfortably below Hub's 768 B LayerSummary threshold and 3,072 B drop cap.
+	PortraitOverviewMaxBytes = 650
+	PortraitCardMaxBytes     = 450
 )
 
 // genericProjectSlugs are scope names that describe a kind of workspace rather than a named project.
@@ -1650,11 +1660,38 @@ func rankAsOfResolved(e *entry.Entry, asOfDay string, asOfResolved bool, weakNow
 		if r < 720 && stableWorkMethodRecall(e) {
 			r = 720
 		}
-		if r < 620 && substantiveWorldRecall(e) {
+		if r < 620 && (substantiveWorldRecall(e) || substantivePersonaRecall(e)) {
 			r = 620
 		}
 	}
 	return max(0, min(891, r))
+}
+
+func isTransientWorkPersona(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(e.Domain), entry.Life) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(e.Type)) {
+	case "current_work", "在做的事", "status", "wip", "temp", "temporary", "incident", "current_task":
+		return true
+	}
+	return false
+}
+
+// substantivePersonaRecall grants durable, non-transient Persona facts the same
+// 620 recall rank floor as substantiveWorldRecall so stable personal facts are
+// not starved below Hub's Tier1MinRank threshold.
+func substantivePersonaRecall(e *entry.Entry) bool {
+	if e == nil || e.Facet != entry.Persona || e.Status != entry.Stable || !e.Live() {
+		return false
+	}
+	if strings.TrimSpace(e.Text) == "" || entry.IsEphemeral(e) || entry.IsUntrustedAgentOnly(e) {
+		return false
+	}
+	return !isTransientWorkPersona(e)
 }
 
 func stableRecallEntry(e *entry.Entry) bool {
@@ -2373,10 +2410,19 @@ func subjectsWithCtxOpts(st *store.State, e *entry.Entry, allowRecallEnrichment 
 		}
 		return projIdx
 	}
+	var deferredScopeObjects []string
+	scopeObjCount := 0
 	for _, sc := range e.Scopes {
 		if sc.Kind == entry.ScopeGlobal || (sc.Kind == entry.ScopeProject && strings.EqualFold(stripLedgerScopePrefixes(sc.Name), entry.ScopeGlobal)) {
 			hasGlobalScope = true
 			continue
+		}
+		if sc.Kind == entry.ScopeObject {
+			scopeObjCount++
+			if scopeObjCount > 8 {
+				deferredScopeObjects = append(deferredScopeObjects, sc.Name)
+				continue
+			}
 		}
 		addEntity(sc.Name)
 		if includeProjectScopes && sc.Kind == entry.ScopeProject {
@@ -2462,10 +2508,35 @@ func subjectsWithCtxOpts(st *store.State, e *entry.Entry, allowRecallEnrichment 
 	// set for non-standing recall, including Workflow and Judgement entries that
 	// carry no Impact.Moment. Standing projections never enter this path.
 	recallTier1 := renderCtx.recallTier1Enabled()
+	var trackTags []string
 	if allowRecallEnrichment && recallTier1 {
 		for _, w := range entry.ScenarioSubjects(entry.EntryScenarioTags(e.Flags)) {
 			add(w)
 		}
+		originSpace := validSpace(e.OriginSpace)
+		if originSpace != "" {
+			add(SpaceSubjectPrefix + originSpace)
+		}
+		if strings.EqualFold(strings.TrimSpace(e.Domain), entry.Life) || isPersonalLifeSpace(originSpace) {
+			add("life")
+			add("生活")
+			add("个人")
+		}
+		if e.Facet == entry.Persona || e.Facet == entry.People {
+			for _, w := range personaPeopleTypeSynonyms(e.Type) {
+				add(w)
+			}
+			if e.Facet == entry.Persona && !strings.EqualFold(strings.TrimSpace(e.Domain), entry.Work) && !isWorkPersonaType(e.Type) {
+				add("个人")
+				add("关于我")
+			}
+		}
+		if tr := entryTrackTag(e, originSpace, len(projectScopeTags) > 0); tr != "" {
+			trackTags = append(trackTags, tr)
+		}
+	}
+	for _, objName := range deferredScopeObjects {
+		addEntity(objName)
 	}
 	// Enrich user-owned rules, env_procedure / ops_runbook entries, and open project decisions with concrete
 	// tool/host/command identifiers and occasion cues so non-standing items stay
@@ -2488,7 +2559,7 @@ func subjectsWithCtxOpts(st *store.State, e *entry.Entry, allowRecallEnrichment 
 	}
 	if len(regular) < MaxSubjects {
 		deepRecallSubjects := allowRecallEnrichment && recallTier1 &&
-			(stableWorkMethodRecall(e) || substantiveWorldRecall(e))
+			(stableWorkMethodRecall(e) || substantiveWorldRecall(e) || substantivePersonaRecall(e))
 		needEnrich := isOpenDecision || deepRecallSubjects ||
 			(IsUserOwned(e) && (entry.KindOf(e) != "" || e.Facet == entry.Tools)) ||
 			e.EffectiveMemoryClass() == entry.ClassEnvProcedure ||
@@ -2512,7 +2583,7 @@ func subjectsWithCtxOpts(st *store.State, e *entry.Entry, allowRecallEnrichment 
 			add(nb)
 		}
 	}
-	return collectBoundedSubjects(regular, projectScopeTags)
+	return collectBoundedSubjects(regular, projectScopeTags, trackTags)
 }
 
 var (
@@ -4910,21 +4981,124 @@ func appendUniqueBoundedSubjectKey(seen *[MaxSubjects]string, seenN *int, raw st
 	*seenN++
 }
 
+func isTrackSubject(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case TrackPortrait, TrackLife, TrackWork:
+		return true
+	}
+	return false
+}
+
+func canonicalTrackSubject(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case TrackPortrait:
+		return TrackPortrait
+	case TrackLife:
+		return TrackLife
+	case TrackWork:
+		return TrackWork
+	default:
+		return ""
+	}
+}
+
+func isPersonalLifeSpace(space string) bool {
+	sp := strings.ToLower(strings.TrimSpace(space))
+	if sp == "" {
+		return false
+	}
+	switch sp {
+	case "life", "life-space", "personal", "health", "family", "home", "private":
+		return true
+	}
+	return strings.HasPrefix(sp, "life-") || strings.HasPrefix(sp, "personal-")
+}
+
+func isWorkPersonaType(typ string) bool {
+	switch strings.ToLower(strings.TrimSpace(typ)) {
+	case "current_work", "在做的事", "role", "career", "work", "job", "project", "team",
+		"org", "company", "title", "position", "workspace", "work_style", "engineering",
+		"职责", "岗位", "项目角色":
+		return true
+	}
+	return false
+}
+
+func entryTrackTag(e *entry.Entry, originSpace string, hasProjectScope bool) string {
+	if e == nil {
+		return ""
+	}
+	dom := strings.ToLower(strings.TrimSpace(e.Domain))
+	if dom == entry.Life || isPersonalLifeSpace(originSpace) {
+		return TrackLife
+	}
+	if e.Facet == entry.Persona && dom != entry.Work && !isWorkPersonaType(e.Type) && !hasProjectScope {
+		return TrackLife
+	}
+	if hasProjectScope || e.Facet == entry.Tools || dom == entry.Work ||
+		e.Facet == entry.World || e.Facet == entry.Workflow ||
+		(e.Facet == entry.Persona && isWorkPersonaType(e.Type)) {
+		return TrackWork
+	}
+	return ""
+}
+
+func personaPeopleTypeSynonyms(typ string) []string {
+	switch strings.ToLower(strings.TrimSpace(typ)) {
+	case "interests", "interest", "hobby", "hobbies", "兴趣", "爱好", "非工作":
+		return []string{"兴趣", "爱好", "非工作", "interests"}
+	case "values", "value", "belief", "beliefs", "看重什么", "价值观", "信念":
+		return []string{"价值观", "信念", "values"}
+	case "habit", "habits", "routine", "lifestyle", "习惯", "作息":
+		return []string{"习惯", "作息", "habit"}
+	case "goal", "goals", "plan", "目标":
+		return []string{"目标", "goal"}
+	case "situation", "stage", "identity", "处境", "身份", "现状":
+		return []string{"身份", "处境", "关于我", "个人"}
+	case "看法", "view", "opinion", "thinking", "cognition", "思维", "认知":
+		return []string{"思维风格", "看法", "认知"}
+	case "communication", "style", "表达", "沟通":
+		return []string{"沟通模式", "表达风格"}
+	case "health", "sleep", "健康", "睡眠":
+		return []string{"健康", "作息", "health"}
+	case "emotion", "mood", "stress", "情绪", "压力":
+		return []string{"情绪", "压力", "emotion"}
+	case "family", "relationship", "relationships", "家庭", "关系", "亲友":
+		return []string{"关系", "家庭", "relationships"}
+	case "finance", "财务":
+		return []string{"财务", "finance"}
+	case "preference", "偏好":
+		return []string{"偏好", "个人"}
+	case "role", "career", "current_work", "在做的事":
+		return []string{"身份", "工作"}
+	default:
+		return nil
+	}
+}
+
 // collectBoundedSubjects deduplicates and bounds subjects to MaxSubjects (16) and MaxSubject (80 B).
-// When any input carries a valid "scope:project:<slug>" marker, at least 1 slot is
-// strictly reserved for the primary project-scope marker so entity/occasion names can never crowd it out.
+// When inputs carry a valid "scope:project:<slug>" marker or a closed-set "track:*" marker,
+// up to 1 slot each is strictly reserved so entity/occasion names can never crowd them out.
 func collectBoundedSubjects(raws ...[]string) []string {
 	var reservedProjectScope string
+	var reservedTrack string
 	for _, list := range raws {
 		for _, s := range list {
-			if isProjectScopeSubject(s) {
+			if reservedProjectScope == "" && isProjectScopeSubject(s) {
 				if ps := ProjectScopeSubject(s); ps != "" {
 					reservedProjectScope = ps
-					break
 				}
 			}
+			if reservedTrack == "" && isTrackSubject(s) {
+				if tr := canonicalTrackSubject(s); tr != "" {
+					reservedTrack = tr
+				}
+			}
+			if reservedProjectScope != "" && reservedTrack != "" {
+				break
+			}
 		}
-		if reservedProjectScope != "" {
+		if reservedProjectScope != "" && reservedTrack != "" {
 			break
 		}
 	}
@@ -4932,6 +5106,17 @@ func collectBoundedSubjects(raws ...[]string) []string {
 	var out []string
 	var seen [MaxSubjects]string
 	hasProjectScope := false
+	hasTrack := false
+	pendingReserved := func() int {
+		n := 0
+		if reservedProjectScope != "" && !hasProjectScope {
+			n++
+		}
+		if reservedTrack != "" && !hasTrack {
+			n++
+		}
+		return n
+	}
 	add := func(s string) {
 		s = strings.TrimSpace(s)
 		if s == "" || len(out) >= MaxSubjects {
@@ -4942,9 +5127,12 @@ func collectBoundedSubjects(raws ...[]string) []string {
 			// Generic or malformed project markers are never forwarded verbatim.
 			return
 		}
+		isTr := isTrackSubject(s)
 		clipped := clipUTF8Bytes(s, MaxSubject)
 		if isPS {
 			clipped = ProjectScopeSubject(s)
+		} else if isTr {
+			clipped = canonicalTrackSubject(s)
 		}
 		if clipped == "" {
 			return
@@ -4955,8 +5143,13 @@ func collectBoundedSubjects(raws ...[]string) []string {
 				return
 			}
 		}
-		// Reserve the final slot for reservedProjectScope until a scope:project:<slug> subject is placed.
-		if !isPS && reservedProjectScope != "" && !hasProjectScope && len(out) >= MaxSubjects-1 {
+		// Keep slots reserved for unplaced project-scope and track markers.
+		need := pendingReserved()
+		if (isPS && reservedProjectScope != "" && !hasProjectScope) ||
+			(isTr && reservedTrack != "" && !hasTrack) {
+			need--
+		}
+		if len(out)+need >= MaxSubjects {
 			return
 		}
 		seen[len(out)] = k
@@ -4964,25 +5157,30 @@ func collectBoundedSubjects(raws ...[]string) []string {
 		if isPS {
 			hasProjectScope = true
 		}
+		if isTr {
+			hasTrack = true
+		}
 	}
 	for _, list := range raws {
 		for _, s := range list {
 			add(s)
 		}
 	}
-	if reservedProjectScope != "" && !hasProjectScope && len(out) < MaxSubjects {
-		k := strings.ToLower(reservedProjectScope)
-		dup := false
+	appendReserved := func(tok string, already bool) {
+		if tok == "" || already || len(out) >= MaxSubjects {
+			return
+		}
+		k := strings.ToLower(tok)
 		for i := 0; i < len(out); i++ {
 			if seen[i] == k {
-				dup = true
-				break
+				return
 			}
 		}
-		if !dup {
-			out = append(out, reservedProjectScope)
-		}
+		seen[len(out)] = k
+		out = append(out, tok)
 	}
+	appendReserved(reservedProjectScope, hasProjectScope)
+	appendReserved(reservedTrack, hasTrack)
 	return out
 }
 
@@ -5313,9 +5511,21 @@ func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerIte
 		if liveOrHot && allowStandingWinner && !ops && (r.GuardrailExempt || (len(cats) == 0 && space == "")) {
 			standingCand, isStandingWinner = stand[id]
 		}
+		var ledgerSpaceTrack []string
+		if recallTier1On {
+			if sp := validSpace(space); sp != "" {
+				ledgerSpaceTrack = append(ledgerSpaceTrack, SpaceSubjectPrefix+sp)
+			}
+			switch {
+			case isPersonalLifeSpace(space):
+				ledgerSpaceTrack = append(ledgerSpaceTrack, "life", "生活", TrackLife)
+			case ops || len(projectScopeTags) > 0 || facet == string(entry.Tools) || facet == string(entry.Workflow) || facet == string(entry.World):
+				ledgerSpaceTrack = append(ledgerSpaceTrack, TrackWork)
+			}
+		}
 		var subjs []string
 		if isStandingWinner || !tier1 {
-			subjs = collectBoundedSubjects(ruleSubjects, scopeTags, enriched, projectScopeTags)
+			subjs = collectBoundedSubjects(ruleSubjects, scopeTags, enriched, projectScopeTags, ledgerSpaceTrack)
 		} else {
 			scenarioWords := entry.ScenarioSubjects(r.ScenarioTags)
 			var prefixSeen [MaxSubjects]string
@@ -5351,7 +5561,7 @@ func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerIte
 			}
 			// Explicit project scope tags precede backing-derived subjects so backing entries
 			// cannot crowd out or hijack the reserved project-scope slot.
-			subjs = collectBoundedSubjects(scenarioWords, scopeTags, projectScopeTags, ruleSubjects, enriched, backingSubjects)
+			subjs = collectBoundedSubjects(scenarioWords, scopeTags, projectScopeTags, ruleSubjects, enriched, backingSubjects, ledgerSpaceTrack)
 		}
 
 		e := Entry{
@@ -5513,20 +5723,259 @@ func formatLedgerRecallWithSituationResolved(st *store.State, id string, r entry
 }
 
 var portraitDimMeta = map[string]struct {
-	title    string
-	rank     int
-	subjects []string
+	title        string
+	rank         int
+	subjects     []string
+	recallExtras []string
 }{
-	entry.PortraitDimGuardrails:             {title: "我的画像·防误读边界", rank: 988, subjects: []string{"我的画像", "防误读边界", "护栏", "边界", "portrait", "guardrails"}},
-	entry.PortraitDimIdentityStage:          {title: "我的画像·身份与转型处境", rank: 985, subjects: []string{"我的画像", "我是谁", "身份", "处境", "关于我", "portrait", "identity"}},
-	entry.PortraitDimValuesBeliefs:          {title: "我的画像·价值观与信念", rank: 975, subjects: []string{"我的画像", "我是谁", "价值观", "信念", "原则", "portrait", "values"}},
-	entry.PortraitDimThinkingDecision:       {title: "我的画像·思维与决策风格", rank: 975, subjects: []string{"我的画像", "思维风格", "决策风格", "判断方式", "portrait", "thinking", "decision"}},
-	entry.PortraitDimCommunicationCognition: {title: "我的画像·沟通与认知模式", rank: 980, subjects: []string{"我的画像", "沟通模式", "认知模式", "表达风格", "portrait", "communication"}},
-	entry.PortraitDimNonWorkInterests:       {title: "我的画像·非工作特质与兴趣", rank: 965, subjects: []string{"我的画像", "兴趣", "爱好", "非工作", "portrait", "interests"}},
-	entry.PortraitDimEmotionStress:          {title: "我的画像·情绪与压力模式", rank: 920, subjects: []string{"我的画像", "情绪", "压力", "心理", "portrait", "emotion"}},
-	entry.PortraitDimRelationshipsFamily:    {title: "我的画像·关系与家庭", rank: 920, subjects: []string{"我的画像", "关系", "家庭", "亲友", "portrait", "relationships"}},
-	entry.PortraitDimHealthLifestyle:        {title: "我的画像·健康与作息", rank: 920, subjects: []string{"我的画像", "健康", "作息", "睡眠", "portrait", "health"}},
-	entry.PortraitDimFinanceLegal:           {title: "我的画像·财务与身份事务", rank: 920, subjects: []string{"我的画像", "财务", "身份事务", "税务", "portrait", "finance"}},
+	entry.PortraitDimGuardrails:             {title: "我的画像·防误读边界", rank: 988, subjects: []string{"我的画像", "防误读边界", "护栏", "边界", "portrait", "guardrails"}, recallExtras: []string{"个人", "关于我", "画像", TrackPortrait}},
+	entry.PortraitDimIdentityStage:          {title: "我的画像·身份与转型处境", rank: 985, subjects: []string{"我的画像", "我是谁", "身份", "处境", "关于我", "portrait", "identity"}, recallExtras: []string{"个人", "生活", "life", "画像", TrackPortrait}},
+	entry.PortraitDimValuesBeliefs:          {title: "我的画像·价值观与信念", rank: 975, subjects: []string{"我的画像", "我是谁", "价值观", "信念", "原则", "portrait", "values"}, recallExtras: []string{"个人", "关于我", "生活", "life", "画像", TrackPortrait}},
+	entry.PortraitDimThinkingDecision:       {title: "我的画像·思维与决策风格", rank: 975, subjects: []string{"我的画像", "思维风格", "决策风格", "判断方式", "portrait", "thinking", "decision"}, recallExtras: []string{"个人", "关于我", "画像", TrackPortrait}},
+	entry.PortraitDimCommunicationCognition: {title: "我的画像·沟通与认知模式", rank: 980, subjects: []string{"我的画像", "沟通模式", "认知模式", "表达风格", "portrait", "communication"}, recallExtras: []string{"个人", "关于我", "画像", TrackPortrait}},
+	entry.PortraitDimNonWorkInterests:       {title: "我的画像·非工作特质与兴趣", rank: 965, subjects: []string{"我的画像", "兴趣", "爱好", "非工作", "portrait", "interests"}, recallExtras: []string{"个人", "关于我", "生活", "life", "画像", TrackPortrait, TrackLife}},
+	entry.PortraitDimEmotionStress:          {title: "我的画像·情绪与压力模式", rank: 920, subjects: []string{"我的画像", "情绪", "压力", "心理", "portrait", "emotion"}, recallExtras: []string{"个人", "生活", "life", "画像", TrackPortrait}},
+	entry.PortraitDimRelationshipsFamily:    {title: "我的画像·关系与家庭", rank: 920, subjects: []string{"我的画像", "关系", "家庭", "亲友", "portrait", "relationships"}, recallExtras: []string{"个人", "生活", "life", "画像", TrackPortrait}},
+	entry.PortraitDimHealthLifestyle:        {title: "我的画像·健康与作息", rank: 920, subjects: []string{"我的画像", "健康", "作息", "睡眠", "portrait", "health"}, recallExtras: []string{"个人", "生活", "life", "画像", TrackPortrait}},
+	entry.PortraitDimFinanceLegal:           {title: "我的画像·财务与身份事务", rank: 920, subjects: []string{"我的画像", "财务", "身份事务", "税务", "portrait", "finance"}, recallExtras: []string{"个人", "生活", "life", "画像", TrackPortrait}},
+}
+
+func splitPortraitSentences(s string) []string {
+	var out []string
+	start := 0
+	runes := []rune(s)
+	byteOff := make([]int, len(runes)+1)
+	off := 0
+	for i, r := range runes {
+		byteOff[i] = off
+		off += utf8.RuneLen(r)
+	}
+	byteOff[len(runes)] = off
+	for i, r := range runes {
+		endSentence := false
+		switch r {
+		case '。', '！', '？', '；':
+			endSentence = true
+		case '.', '!', '?', ';':
+			if i+1 == len(runes) || runes[i+1] == ' ' || runes[i+1] == '\t' || runes[i+1] == '\n' {
+				endSentence = true
+			}
+		}
+		if endSentence {
+			seg := strings.TrimSpace(s[start:byteOff[i+1]])
+			if seg != "" {
+				out = append(out, seg)
+			}
+			start = byteOff[i+1]
+		}
+	}
+	if tail := strings.TrimSpace(s[start:]); tail != "" {
+		out = append(out, tail)
+	}
+	return out
+}
+
+func trimPortraitOverviewBytes(prefix, bio string, maxBytes int) string {
+	bio = strings.TrimSpace(bio)
+	if bio == "" {
+		return ""
+	}
+	full := prefix + bio
+	if maxBytes <= 0 || len(full) <= maxBytes {
+		return full
+	}
+	avail := maxBytes - len(prefix)
+	if avail <= 0 {
+		return clipUTF8Bytes(prefix, maxBytes)
+	}
+	sentences := splitPortraitSentences(bio)
+	var b strings.Builder
+	for _, s := range sentences {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		sep := ""
+		if b.Len() > 0 {
+			prev := b.String()
+			if !strings.HasSuffix(prev, "。") && !strings.HasSuffix(prev, "！") &&
+				!strings.HasSuffix(prev, "？") && !strings.HasSuffix(prev, "；") {
+				sep = " "
+			}
+		}
+		if b.Len()+len(sep)+len(s) > avail {
+			break
+		}
+		b.WriteString(sep)
+		b.WriteString(s)
+	}
+	if b.Len() > 0 {
+		return prefix + b.String()
+	}
+	const ell = "…"
+	if avail <= len(ell) {
+		return prefix + clipUTF8Bytes(bio, avail)
+	}
+	return prefix + strings.TrimRight(clipUTF8Bytes(bio, avail-len(ell)), " ,;；，、") + ell
+}
+
+type portraitCardClaim struct {
+	text       string
+	subjects   []string
+	backingIDs []string
+	last       string
+	topicKey   string
+}
+
+type portraitCard struct {
+	text       string
+	subjects   []string
+	backingIDs []string
+	last       string
+}
+
+func portraitClaimTopicKey(dim string, dimSubjects []string, claimSubjects []string) string {
+	if len(claimSubjects) == 0 {
+		return ""
+	}
+	generic := make(map[string]bool, len(dimSubjects)+4)
+	generic["我的画像"] = true
+	generic["portrait"] = true
+	generic[strings.ToLower(strings.TrimSpace(dim))] = true
+	for _, s := range dimSubjects {
+		generic[strings.ToLower(strings.TrimSpace(s))] = true
+	}
+	for _, s := range claimSubjects {
+		t := strings.TrimSpace(s)
+		if t == "" {
+			continue
+		}
+		k := strings.ToLower(t)
+		if generic[k] || strings.HasPrefix(k, "track:") || strings.HasPrefix(k, "scope:") {
+			continue
+		}
+		return k
+	}
+	return ""
+}
+
+func clipPortraitCardPart(part string, maxBody int) string {
+	part = strings.TrimRight(strings.TrimSpace(part), "。.;；")
+	if maxBody <= 0 || len(part) <= maxBody {
+		return part
+	}
+	const ell = "…"
+	if maxBody <= len(ell) {
+		return clipUTF8Bytes(part, maxBody)
+	}
+	return strings.TrimRight(clipUTF8Bytes(part, maxBody-len(ell)), " ,;；，、") + ell
+}
+
+// buildPortraitGeneralCards packs general-dimension portrait claims into
+// lightweight cards strictly bounded by maxBytes (450 B). When all claims fit
+// in one card, original claim order is preserved verbatim; when splitting is
+// required, claims sharing a specific sub-topic subject are grouped together so
+// each emitted card stays topically cohesive and carries its own focused subjects.
+func buildPortraitGeneralCards(title string, claims []portraitCardClaim, fallbackDay string, maxBytes int) []portraitCard {
+	if len(claims) == 0 {
+		return nil
+	}
+	prefix := title + "："
+	const sep = "；"
+	const suffix = "。"
+	maxBody := maxBytes - len(prefix) - len(suffix)
+	if maxBody < 32 {
+		maxBody = 32
+	}
+
+	// Fast path: if all claims fit inside one single card, preserve exact original order.
+	totalBody := 0
+	for i, cl := range claims {
+		if i > 0 {
+			totalBody += len(sep)
+		}
+		totalBody += len(cl.text)
+	}
+	if totalBody <= maxBody {
+		parts := make([]string, 0, len(claims))
+		var subjs, backing []string
+		last := fallbackDay
+		for _, cl := range claims {
+			parts = append(parts, cl.text)
+			subjs = append(subjs, cl.subjects...)
+			backing = append(backing, cl.backingIDs...)
+			if cl.last > last {
+				last = cl.last
+			}
+		}
+		return []portraitCard{{
+			text:       prefix + strings.Join(parts, sep) + suffix,
+			subjects:   subjs,
+			backingIDs: backing,
+			last:       last,
+		}}
+	}
+
+	// Sub-topic grouping in deterministic first-seen topic order.
+	var topicOrder []string
+	byTopic := make(map[string][]portraitCardClaim, len(claims))
+	for _, cl := range claims {
+		tk := cl.topicKey
+		if _, exists := byTopic[tk]; !exists {
+			topicOrder = append(topicOrder, tk)
+		}
+		byTopic[tk] = append(byTopic[tk], cl)
+	}
+	ordered := make([]portraitCardClaim, 0, len(claims))
+	for _, tk := range topicOrder {
+		ordered = append(ordered, byTopic[tk]...)
+	}
+
+	var cards []portraitCard
+	var curParts []string
+	var curSubjs []string
+	var curBacking []string
+	curLast := fallbackDay
+	curBodyLen := 0
+	flush := func() {
+		if len(curParts) == 0 {
+			return
+		}
+		cards = append(cards, portraitCard{
+			text:       prefix + strings.Join(curParts, sep) + suffix,
+			subjects:   curSubjs,
+			backingIDs: curBacking,
+			last:       curLast,
+		})
+		curParts = nil
+		curSubjs = nil
+		curBacking = nil
+		curLast = fallbackDay
+		curBodyLen = 0
+	}
+	for _, cl := range ordered {
+		part := clipPortraitCardPart(cl.text, maxBody)
+		if part == "" {
+			continue
+		}
+		addLen := len(part)
+		if len(curParts) > 0 {
+			addLen += len(sep)
+		}
+		if len(curParts) > 0 && curBodyLen+addLen > maxBody {
+			flush()
+			addLen = len(part)
+		}
+		curParts = append(curParts, part)
+		curBodyLen += addLen
+		curSubjs = append(curSubjs, cl.subjects...)
+		curBacking = append(curBacking, cl.backingIDs...)
+		if cl.last > curLast {
+			curLast = cl.last
+		}
+	}
+	flush()
+	return cards
 }
 
 // portraitPoolItems converts v0.5 PortraitExportView snapshots into memory.entries items:
@@ -5560,6 +6009,7 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 	seenClaimID := map[string]bool{}
 	effSrc := memsrcClaimsSource(st, claimsSrc)
 	synthActive := effSrc != nil && effSrc.Active()
+	recallTier1On := ledger.RecallTier1Enabled()
 
 	for _, pv := range views {
 		if pv == nil {
@@ -5605,6 +6055,10 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 				if c, ok := stand[cid]; ok {
 					localSeen[cid] = true
 					meta := portraitDimMeta[dim]
+					var recallExtras []string
+					if recallTier1On {
+						recallExtras = meta.recallExtras
+					}
 					e := Entry{
 						ID:       cid,
 						Text:     clip(c.text, MaxText),
@@ -5612,7 +6066,7 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 						Status:   "active",
 						Standing: true,
 						Rank:     c.rank,
-						Subjects: collectBoundedSubjects(meta.subjects, cl.Subjects),
+						Subjects: collectBoundedSubjects(meta.subjects, cl.Subjects, recallExtras),
 					}
 					last := clipDay(cl.UpdatedAt)
 					if last == "" {
@@ -5633,19 +6087,25 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 
 	if bioOverview != "" && !seenIDs["portrait:overview"] && !localSeen["portrait:overview"] {
 		localSeen["portrait:overview"] = true
+		overviewSubjs := []string{"我的画像", "我是谁", "关于我", "portrait", "overview"}
+		if recallTier1On {
+			overviewSubjs = collectBoundedSubjects(overviewSubjs, []string{"个人", "生活", "life", "画像", TrackPortrait})
+		}
 		e := Entry{
 			ID:       "portrait:overview",
-			Text:     clip("我的画像总览："+bioOverview, MaxText),
+			Text:     trimPortraitOverviewBytes("我的画像总览：", bioOverview, PortraitOverviewMaxBytes),
 			Facet:    string(entry.Persona),
 			Status:   "active",
 			Standing: false,
 			Rank:     990,
-			Subjects: []string{"我的画像", "我是谁", "关于我", "portrait", "overview"},
+			Subjects: overviewSubjs,
 		}
 		out = append(out, item{x: &e, standing: false, rank: e.Rank, last: day})
 	}
 
-	// Emit one recallable entry per populated general dimension (Standing=false, Categories=nil).
+	// Emit lightweight recallable cards per populated general dimension (<= 450 B each, Standing=false, Categories=nil).
+	// Single-card dimensions preserve the canonical "portrait:<dim>" ID; multi-card dimensions emit
+	// traceable sub-cards "portrait:dim:<dim>:1..N".
 	generalDims := []string{
 		entry.PortraitDimGuardrails,
 		entry.PortraitDimIdentityStage,
@@ -5659,54 +6119,69 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 		if len(cls) == 0 {
 			continue
 		}
-		id := "portrait:" + dim
-		if !idRe.MatchString(id) || seenIDs[id] || localSeen[id] {
-			continue
-		}
 		meta := portraitDimMeta[dim]
-		var parts []string
-		var extraSubj []string
-		var dimBacking []string
-		last := day
+		cardClaims := make([]portraitCardClaim, 0, len(cls))
 		for _, cl := range cls {
 			if synthActive {
 				if ok, _ := portraitClaimAllowedInSynthesis(effSrc, asOfDay, cl, synthAudit); !ok {
 					continue
 				}
 			}
+			var part string
 			if unifiedLine && stand == nil {
 				if uText, keep := formatPortraitClaimRecallUnifiedWithResolvedSource(st, cl, uOpts, effSrc); keep {
-					parts = append(parts, strings.TrimRight(uText, "。.;；"))
+					part = strings.TrimRight(strings.TrimSpace(uText), "。.;；")
 				}
 			} else if !unifiedLine && !wireBacking && stand == nil && effSrc.Active() {
 				if claimsRecallAllowBackingResolved(st, cl.ID, cl.EvidenceIDs, asOfDay, session, effSrc) {
-					parts = append(parts, strings.TrimRight(strings.TrimSpace(cl.Text), "。.;；"))
+					part = strings.TrimRight(strings.TrimSpace(cl.Text), "。.;；")
 				}
 			} else {
-				parts = append(parts, strings.TrimRight(strings.TrimSpace(cl.Text), "。.;；"))
+				part = strings.TrimRight(strings.TrimSpace(cl.Text), "。.;；")
 			}
-			extraSubj = append(extraSubj, cl.Subjects...)
+			if part == "" {
+				continue
+			}
+			var bk []string
 			if wireBacking {
-				dimBacking = append(dimBacking, cl.EvidenceIDs...)
+				bk = cl.EvidenceIDs
 			}
-			if d := clipDay(cl.UpdatedAt); d > last {
-				last = d
-			}
+			cardClaims = append(cardClaims, portraitCardClaim{
+				text:       part,
+				subjects:   cl.Subjects,
+				backingIDs: bk,
+				last:       clipDay(cl.UpdatedAt),
+				topicKey:   portraitClaimTopicKey(dim, meta.subjects, cl.Subjects),
+			})
 		}
-		if len(parts) == 0 {
+		if len(cardClaims) == 0 {
 			continue
 		}
-		localSeen[id] = true
-		e := Entry{
-			ID:       id,
-			Text:     clip(meta.title+"："+strings.Join(parts, "；")+"。", MaxText),
-			Facet:    string(entry.Persona),
-			Status:   "active",
-			Standing: false,
-			Rank:     meta.rank,
-			Subjects: collectBoundedSubjects(meta.subjects, extraSubj),
+		cards := buildPortraitGeneralCards(meta.title, cardClaims, day, PortraitCardMaxBytes)
+		var recallExtras []string
+		if recallTier1On {
+			recallExtras = meta.recallExtras
 		}
-		out = append(out, item{x: &e, standing: false, rank: e.Rank, last: last, backingIDs: dimBacking})
+		for idx, card := range cards {
+			id := "portrait:" + dim
+			if len(cards) > 1 {
+				id = "portrait:dim:" + dim + ":" + strconv.Itoa(idx+1)
+			}
+			if !idRe.MatchString(id) || seenIDs[id] || localSeen[id] {
+				continue
+			}
+			localSeen[id] = true
+			e := Entry{
+				ID:       id,
+				Text:     card.text,
+				Facet:    string(entry.Persona),
+				Status:   "active",
+				Standing: false,
+				Rank:     meta.rank,
+				Subjects: collectBoundedSubjects(meta.subjects, card.subjects, recallExtras),
+			}
+			out = append(out, item{x: &e, standing: false, rank: e.Rank, last: card.last, backingIDs: card.backingIDs})
+		}
 	}
 
 	// Emit sensitive portrait claims as portrait:cat:<cat>:<id> — 100% Standing=false with exact sensitive Categories.
@@ -5747,6 +6222,16 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 				continue
 			}
 		}
+		var sensRecallExtras []string
+		if recallTier1On {
+			sensRecallExtras = append(sensRecallExtras, meta.recallExtras...)
+			if sp := validSpace(cl.OriginSpace); sp != "" {
+				sensRecallExtras = append(sensRecallExtras, SpaceSubjectPrefix+sp)
+				if isPersonalLifeSpace(sp) {
+					sensRecallExtras = append(sensRecallExtras, TrackLife)
+				}
+			}
+		}
 		e := Entry{
 			ID:          id,
 			Text:        clip(title+"："+claimText, MaxText),
@@ -5756,7 +6241,7 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 			Categories:  cats[:min(len(cats), MaxCats)],
 			Standing:    false, // HARD INVARIANT: sensitive portrait claims NEVER stand
 			Rank:        920,
-			Subjects:    collectBoundedSubjects(meta.subjects, []string{cat}, cl.Subjects),
+			Subjects:    collectBoundedSubjects(meta.subjects, []string{cat}, cl.Subjects, sensRecallExtras),
 		}
 		out = append(out, item{x: &e, standing: false, rank: e.Rank, last: last, backingIDs: cl.EvidenceIDs})
 	}
@@ -5986,6 +6471,7 @@ func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombsto
 
 	effSrc := memsrcClaimsSource(st, claimsSrc)
 	synthActive := effSrc != nil && effSrc.Active()
+	recallTier1On := ledger.RecallTier1Enabled()
 	var (
 		expandPatternID func(string) []string
 		evalCache       *exitline.SynthesisEvalCache
@@ -6125,6 +6611,10 @@ func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombsto
 		if len(keptRecent) > 0 {
 			text += " 近况：" + strings.Join(keptRecent[:min(len(keptRecent), 3)], "；")
 		}
+		profOvSubjs := []string{"用户侧写", "我是怎样的人", "关于我", "profile", "summary"}
+		if recallTier1On {
+			profOvSubjs = collectBoundedSubjects(profOvSubjs, []string{"个人", "生活", "life", TrackPortrait})
+		}
 		e := Entry{
 			ID:       "profile:overview",
 			Text:     clip(text, MaxText),
@@ -6132,7 +6622,7 @@ func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombsto
 			Status:   "active",
 			Standing: false, // longer than the hub's standing room (1536 bytes): recalled, never standing (beta.52)
 			Rank:     995,
-			Subjects: []string{"用户侧写", "我是怎样的人", "关于我", "profile", "summary"},
+			Subjects: profOvSubjs,
 		}
 		out = append(out, item{x: &e, standing: e.Standing, rank: e.Rank, last: day})
 	}
@@ -6184,6 +6674,13 @@ func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombsto
 				subjs = append(subjs, clip(s, MaxSubject))
 			}
 		}
+		if recallTier1On {
+			extra := []string{TrackPortrait}
+			if sec.Facet == entry.Persona {
+				extra = append(extra, "个人", "生活", "life")
+			}
+			subjs = collectBoundedSubjects(subjs, extra)
+		}
 		e := Entry{
 			ID:       id,
 			Text:     clip(b.String(), MaxText),
@@ -6232,6 +6729,14 @@ func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombsto
 			}
 			b.WriteString(strings.Join(parts, "；") + "。")
 		}
+		sensSubjs := []string{"用户侧写", sens.Category, "profile"}
+		if recallTier1On {
+			extra := []string{TrackPortrait}
+			if spaceRe.MatchString(sens.OriginSpace) {
+				extra = append(extra, SpaceSubjectPrefix+sens.OriginSpace)
+			}
+			sensSubjs = collectBoundedSubjects(sensSubjs, extra)
+		}
 		e := Entry{
 			ID:         id,
 			Text:       clip(b.String(), MaxText),
@@ -6240,7 +6745,7 @@ func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombsto
 			Categories: []string{sens.Category},
 			Standing:   false,
 			Rank:       900,
-			Subjects:   []string{"用户侧写", sens.Category, "profile"},
+			Subjects:   sensSubjs,
 		}
 		if spaceRe.MatchString(sens.OriginSpace) {
 			e.OriginSpace = sens.OriginSpace

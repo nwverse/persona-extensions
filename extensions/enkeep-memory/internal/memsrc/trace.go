@@ -835,6 +835,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			RankScore:          r.RankScore,
 			DemotedByConflict:  r.DemotedByConflict,
 			Scope:              strings.TrimSpace(r.Scope),
+			LedgerStatus:       status,
 		}
 		hotPermOK := effPermPol != entry.PermissionGrantOrRelax && (isUserOrSeed || isConfirmedHard || entry.IsPermissionPolarityAllowedForAutoStanding(effPermPol))
 		// Legacy StatusActive rules failing strict promotion (or proposed Band 0 hot-slot corrections)
@@ -993,7 +994,11 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			if effOpts.ClaimsSource.Active() {
 				claimItemBacking = claimReadingIDs
 			}
-			claimLedgerRef := extractLedgerRefFromIDs(claimEvIDs)
+			claimLedgerRef := strings.TrimSpace(cl.LedgerRef)
+			if claimLedgerRef == "" {
+				claimLedgerRef = extractLedgerRefFromIDs(claimEvIDs)
+			}
+			claimSourceKind := strings.ToLower(strings.TrimSpace(cl.SourceKind))
 			if dim == entry.PortraitDimGuardrails {
 				exempt := cl.GuardrailExempt || entry.CanExemptGuardrail(&entry.Entry{Facet: entry.Persona, Type: entry.LedgerKindGuardrail, Text: text, GuardrailExempt: true})
 				if !exempt || (!cl.GuardrailExempt && (len(cl.Categories) > 0 || strings.TrimSpace(cl.OriginSpace) != "")) {
@@ -1027,26 +1032,27 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				}
 				inCands[id] = true
 				guardCands = append(guardCands, Candidate{
-					ID:              id,
-					Text:            line,
-					Kind:            entry.KindRules,
-					Bucket:          BucketGuardrail,
-					Facet:           string(entry.Persona),
-					L1:              true,
-					UserOwned:       cl.SourceKind == "user_edited" || cl.SourceKind == "self_statement",
-					SeedConfirmed:   cl.SourceKind == "seed_confirmed",
-					Score:           138,
-					Days:            max(1, len(cl.EvidenceIDs)),
-					Last:            lastDay,
-					ReadingIDs:      claimReadingIDs,
-					wireBackingIDs:  cl.EvidenceIDs,
-					wireBackingSet:  true,
-					CoveredIDs:      claimEvIDs,
-					EvidenceIDs:     claimEvIDs,
-					LedgerRef:       claimLedgerRef,
-					Subjects:        slices.Clone(cl.Subjects),
-					GuardrailExempt: true,
-					TraceKind:       TraceKindGuardrail,
+					ID:                 id,
+					Text:               line,
+					Kind:               entry.KindRules,
+					Bucket:             BucketGuardrail,
+					Facet:              string(entry.Persona),
+					L1:                 true,
+					UserOwned:          cl.SourceKind == "user_edited" || cl.SourceKind == "self_statement",
+					SeedConfirmed:      cl.SourceKind == "seed_confirmed",
+					Score:              138,
+					Days:               max(1, len(cl.EvidenceIDs)),
+					Last:               lastDay,
+					ReadingIDs:         claimReadingIDs,
+					wireBackingIDs:     cl.EvidenceIDs,
+					wireBackingSet:     true,
+					CoveredIDs:         claimEvIDs,
+					EvidenceIDs:        claimEvIDs,
+					LedgerRef:          claimLedgerRef,
+					Subjects:           slices.Clone(cl.Subjects),
+					GuardrailExempt:    true,
+					TraceKind:          TraceKindGuardrail,
+					PortraitSourceKind: claimSourceKind,
 				})
 				continue
 			}
@@ -1110,28 +1116,29 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 					score = 125
 				}
 				l1Cands = append(l1Cands, Candidate{
-					ID:             id,
-					Text:           line,
-					Kind:           entry.KindUnderstanding,
-					Bucket:         BucketProfile,
-					Facet:          string(entry.Persona),
-					Dimension:      dim,
-					L1:             true,
-					UserOwned:      cl.SourceKind == "user_edited" || cl.SourceKind == "self_statement",
-					SeedConfirmed:  cl.SourceKind == "seed_confirmed",
-					Score:          score,
-					Days:           max(1, len(cl.EvidenceIDs)),
-					Last:           lastDay,
-					ReadingIDs:     claimReadingIDs,
-					wireBackingIDs: cl.EvidenceIDs,
-					wireBackingSet: true,
-					CoveredIDs:     claimEvIDs,
-					EvidenceIDs:    claimEvIDs,
-					LedgerRef:      claimLedgerRef,
-					Subjects:       slices.Clone(cl.Subjects),
-					TraceKind:      TraceKindPortraitClaim,
-					BasicIdentity:  isBasicID,
-					PersonalDetail: !isBasicID,
+					ID:                 id,
+					Text:               line,
+					Kind:               entry.KindUnderstanding,
+					Bucket:             BucketProfile,
+					Facet:              string(entry.Persona),
+					Dimension:          dim,
+					L1:                 true,
+					UserOwned:          cl.SourceKind == "user_edited" || cl.SourceKind == "self_statement",
+					SeedConfirmed:      cl.SourceKind == "seed_confirmed",
+					Score:              score,
+					Days:               max(1, len(cl.EvidenceIDs)),
+					Last:               lastDay,
+					ReadingIDs:         claimReadingIDs,
+					wireBackingIDs:     cl.EvidenceIDs,
+					wireBackingSet:     true,
+					CoveredIDs:         claimEvIDs,
+					EvidenceIDs:        claimEvIDs,
+					LedgerRef:          claimLedgerRef,
+					Subjects:           slices.Clone(cl.Subjects),
+					TraceKind:          TraceKindPortraitClaim,
+					BasicIdentity:      isBasicID,
+					PersonalDetail:     !isBasicID,
+					PortraitSourceKind: claimSourceKind,
 				})
 				continue
 			}
@@ -1180,25 +1187,26 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				}
 				inCands[id] = true
 				l1Cands = append(l1Cands, Candidate{
-					ID:             id,
-					Text:           line,
-					Kind:           entry.KindUnderstanding,
-					Bucket:         BucketProfile,
-					Facet:          string(entry.Persona),
-					L1:             true,
-					UserOwned:      cl.SourceKind == "user_edited" || cl.SourceKind == "self_statement",
-					SeedConfirmed:  cl.SourceKind == "seed_confirmed",
-					Score:          135 - identityUsedCount,
-					Days:           max(1, len(cl.EvidenceIDs)),
-					Last:           lastDay,
-					ReadingIDs:     claimReadingIDs,
-					wireBackingIDs: cl.EvidenceIDs,
-					wireBackingSet: true,
-					CoveredIDs:     claimEvIDs,
-					EvidenceIDs:    claimEvIDs,
-					LedgerRef:      claimLedgerRef,
-					Subjects:       slices.Clone(cl.Subjects),
-					TraceKind:      TraceKindPortraitClaim,
+					ID:                 id,
+					Text:               line,
+					Kind:               entry.KindUnderstanding,
+					Bucket:             BucketProfile,
+					Facet:              string(entry.Persona),
+					L1:                 true,
+					UserOwned:          cl.SourceKind == "user_edited" || cl.SourceKind == "self_statement",
+					SeedConfirmed:      cl.SourceKind == "seed_confirmed",
+					Score:              135 - identityUsedCount,
+					Days:               max(1, len(cl.EvidenceIDs)),
+					Last:               lastDay,
+					ReadingIDs:         claimReadingIDs,
+					wireBackingIDs:     cl.EvidenceIDs,
+					wireBackingSet:     true,
+					CoveredIDs:         claimEvIDs,
+					EvidenceIDs:        claimEvIDs,
+					LedgerRef:          claimLedgerRef,
+					Subjects:           slices.Clone(cl.Subjects),
+					TraceKind:          TraceKindPortraitClaim,
+					PortraitSourceKind: claimSourceKind,
 				})
 			case entry.PortraitDimCommunicationCognition:
 				var line string
@@ -1242,25 +1250,26 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				}
 				inCands[id] = true
 				l1Cands = append(l1Cands, Candidate{
-					ID:             id,
-					Text:           line,
-					Kind:           entry.KindUnderstanding,
-					Bucket:         BucketProfile,
-					Facet:          string(entry.Persona),
-					L1:             true,
-					UserOwned:      cl.SourceKind == "user_edited" || cl.SourceKind == "self_statement",
-					SeedConfirmed:  cl.SourceKind == "seed_confirmed",
-					Score:          125 - commUsedCount,
-					Days:           max(1, len(cl.EvidenceIDs)),
-					Last:           lastDay,
-					ReadingIDs:     claimReadingIDs,
-					wireBackingIDs: cl.EvidenceIDs,
-					wireBackingSet: true,
-					CoveredIDs:     claimEvIDs,
-					EvidenceIDs:    claimEvIDs,
-					LedgerRef:      claimLedgerRef,
-					Subjects:       slices.Clone(cl.Subjects),
-					TraceKind:      TraceKindPortraitClaim,
+					ID:                 id,
+					Text:               line,
+					Kind:               entry.KindUnderstanding,
+					Bucket:             BucketProfile,
+					Facet:              string(entry.Persona),
+					L1:                 true,
+					UserOwned:          cl.SourceKind == "user_edited" || cl.SourceKind == "self_statement",
+					SeedConfirmed:      cl.SourceKind == "seed_confirmed",
+					Score:              125 - commUsedCount,
+					Days:               max(1, len(cl.EvidenceIDs)),
+					Last:               lastDay,
+					ReadingIDs:         claimReadingIDs,
+					wireBackingIDs:     cl.EvidenceIDs,
+					wireBackingSet:     true,
+					CoveredIDs:         claimEvIDs,
+					EvidenceIDs:        claimEvIDs,
+					LedgerRef:          claimLedgerRef,
+					Subjects:           slices.Clone(cl.Subjects),
+					TraceKind:          TraceKindPortraitClaim,
+					PortraitSourceKind: claimSourceKind,
 				})
 			default:
 				// values_beliefs, thinking_decision, non_work_interests stay in on-demand recall (portrait:<dim>).
@@ -1616,6 +1625,10 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 	cands = append(cands, coldCands...)
 	hotCands, guardCands, l1Cands, coldCands = nil, nil, nil, nil
 
+	if isAppProfile || effOpts.UnifiedLine {
+		cands = consolidateCanonicalLineageCarriers(cands, unifiedItems, effOpts, asOfDay, recordPre)
+	}
+
 	if effOpts.UnifiedLine {
 		cands = mergeUnifiedCandidates(cands, unifiedItems, effOpts, asOfDay, recordPre)
 		unifiedItems = nil
@@ -1806,6 +1819,348 @@ func classifyExcludedL0Trace(st *store.State, e *entry.Entry, chosenIdx *standin
 		ID: e.ID, Kind: kind, Text: preview,
 		Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonBudgetFull,
 	}
+}
+
+func isPortraitClaimCandidate(c Candidate) bool {
+	if c.FromLedger {
+		return false
+	}
+	return c.TraceKind == TraceKindPortraitClaim ||
+		strings.HasPrefix(c.ID, "pt-") ||
+		(c.L1 && c.Bucket == BucketGuardrail)
+}
+
+func canonicalCarrierEligible(c Candidate, unifiedItems map[string]exitline.Item, opts CompileOptions, asOfDay string) bool {
+	if strings.TrimSpace(c.ID) == "" {
+		return false
+	}
+	if len(opts.Tombstones) > 0 && matchesLineageTombstone(c, opts.Tombstones) {
+		return false
+	}
+	if len(opts.HubRulebook) > 0 {
+		if matched, _ := matchesHubRulebook(c, opts.HubRulebook); matched {
+			return false
+		}
+	}
+	if unifiedItems != nil {
+		if it, ok := unifiedItems[itemLaneKey(c.ID, c.Bucket)]; ok && it.Reading != nil {
+			if isExcludedEverywhereReading(it.Reading, it.Corrections, asOfDay) ||
+				isForeignSystemOnlyReading(it.Reading, it.Corrections, asOfDay) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func canonicalLedgerCarrierRank(c Candidate) int {
+	switch {
+	case c.IsConfirmedHard():
+		return 5
+	case c.IsAutoHard():
+		return 4
+	case c.Hard:
+		return 3
+	case c.UserOwned || c.SeedConfirmed:
+		return 2
+	default:
+		return 1
+	}
+}
+
+// consolidateCanonicalLineageCarriers enforces the Single Canonical Carrier
+// invariant before mergeUnifiedCandidates:
+//   - An active/hard ledger rule (lr-*/lg-*/lp-*) is the sole canonical standing
+//     carrier for its lineage; covered L0 entries (including high-priority seed
+//     entries whose LedgerRef points to it) and ledger_synced portrait mirrors
+//     are folded into it (merging traceable IDs and subjects) rather than
+//     emitted as parallel standing candidates.
+//   - Standalone portrait claims (e.g. self_statement guardrails or profile
+//     claims without an active ledger carrier) serve as canonical carriers and
+//     absorb their backing non-pinned L0 entries.
+func consolidateCanonicalLineageCarriers(
+	cands []Candidate,
+	unifiedItems map[string]exitline.Item,
+	opts CompileOptions,
+	asOfDay string,
+	recordPre func(entry.ExitTraceItem),
+) []Candidate {
+	if len(cands) < 2 {
+		return cands
+	}
+
+	var ledgerIdx []int
+	for i := range cands {
+		c := cands[i]
+		if !c.FromLedger || c.Bucket == BucketHot {
+			continue
+		}
+		activeStatus := c.LedgerStatus == entry.LedgerStatusHard || c.LedgerStatus == entry.LedgerStatusActive || c.Hard
+		if !activeStatus {
+			continue
+		}
+		if !canonicalCarrierEligible(c, unifiedItems, opts, asOfDay) {
+			continue
+		}
+		ledgerIdx = append(ledgerIdx, i)
+	}
+	sort.SliceStable(ledgerIdx, func(i, j int) bool {
+		a, b := cands[ledgerIdx[i]], cands[ledgerIdx[j]]
+		ra, rb := canonicalLedgerCarrierRank(a), canonicalLedgerCarrierRank(b)
+		if ra != rb {
+			return ra > rb
+		}
+		if a.Score != b.Score {
+			return a.Score > b.Score
+		}
+		return a.ID < b.ID
+	})
+
+	ledgerByID := make(map[string]int, len(ledgerIdx))
+	ledgerByCovered := make(map[string]int, len(ledgerIdx)*2)
+	guardLedgerByCovered := make(map[string]int, len(ledgerIdx))
+	for _, idx := range ledgerIdx {
+		c := cands[idx]
+		if bid := baseLineageID(c.ID); bid != "" {
+			if _, exists := ledgerByID[bid]; !exists {
+				ledgerByID[bid] = idx
+			}
+		}
+		isGuard := c.Bucket == BucketGuardrail || c.GuardrailExempt
+		recordCov := func(ids []string) {
+			for _, raw := range ids {
+				if bid := baseLineageID(raw); bid != "" {
+					if _, exists := ledgerByCovered[bid]; !exists {
+						ledgerByCovered[bid] = idx
+					}
+					if isGuard {
+						if _, exists := guardLedgerByCovered[bid]; !exists {
+							guardLedgerByCovered[bid] = idx
+						}
+					}
+				}
+			}
+		}
+		recordCov(c.CoveredIDs)
+		recordCov(c.EvidenceIDs)
+	}
+
+	absorbedBy := make([]string, len(cands))
+	mergeInto := func(canonIdx int, sec Candidate) {
+		canonID := cands[canonIdx].ID
+		extraIDs := make([]string, 0, 1+len(sec.CoveredIDs)+len(sec.EvidenceIDs))
+		if sec.ID != "" {
+			extraIDs = append(extraIDs, sec.ID)
+		}
+		extraIDs = append(extraIDs, sec.CoveredIDs...)
+		extraIDs = append(extraIDs, sec.EvidenceIDs...)
+		applyTo := func(dst *Candidate) {
+			dst.CoveredIDs = mergeUniqueStrings(dst.CoveredIDs, extraIDs)
+			dst.EvidenceIDs = mergeUniqueStrings(dst.EvidenceIDs, extraIDs)
+			dst.Subjects = mergeUniqueStrings(dst.Subjects, sec.Subjects)
+		}
+		applyTo(&cands[canonIdx])
+		for k := range cands {
+			if k != canonIdx && cands[k].ID == canonID {
+				applyTo(&cands[k])
+			}
+		}
+	}
+
+	// Pass 1: Active/hard ledger rules absorb ledger_synced portrait mirrors,
+	// LedgerRef-linked portrait guardrails, and covered L0 entries.
+	if len(ledgerIdx) > 0 {
+		for j := range cands {
+			sec := cands[j]
+			if sec.ID == "" || sec.FromLedger {
+				continue
+			}
+			canonIdx := -1
+			if isPortraitClaimCandidate(sec) {
+				if ref := baseLineageID(sec.LedgerRef); ref != "" {
+					if idx, ok := ledgerByID[ref]; ok {
+						canonIdx = idx
+					}
+				}
+				if canonIdx < 0 {
+					for _, raw := range sec.CoveredIDs {
+						if idx, ok := ledgerByID[baseLineageID(raw)]; ok {
+							canonIdx = idx
+							break
+						}
+					}
+				}
+				if canonIdx < 0 {
+					for _, raw := range sec.EvidenceIDs {
+						if idx, ok := ledgerByID[baseLineageID(raw)]; ok {
+							canonIdx = idx
+							break
+						}
+					}
+				}
+				if canonIdx < 0 && sec.PortraitSourceKind == "ledger_synced" {
+					for _, raw := range sec.CoveredIDs {
+						if idx, ok := ledgerByCovered[baseLineageID(raw)]; ok {
+							canonIdx = idx
+							break
+						}
+					}
+					if canonIdx < 0 {
+						for _, raw := range sec.EvidenceIDs {
+							if idx, ok := ledgerByCovered[baseLineageID(raw)]; ok {
+								canonIdx = idx
+								break
+							}
+						}
+					}
+				}
+				if canonIdx < 0 && (sec.Bucket == BucketGuardrail || sec.GuardrailExempt) {
+					for _, raw := range sec.CoveredIDs {
+						if idx, ok := guardLedgerByCovered[baseLineageID(raw)]; ok {
+							canonIdx = idx
+							break
+						}
+					}
+					if canonIdx < 0 {
+						for _, raw := range sec.EvidenceIDs {
+							if idx, ok := guardLedgerByCovered[baseLineageID(raw)]; ok {
+								canonIdx = idx
+								break
+							}
+						}
+					}
+				}
+			} else if !sec.L1 {
+				if ref := baseLineageID(sec.LedgerRef); ref != "" {
+					if idx, ok := ledgerByID[ref]; ok {
+						canonIdx = idx
+					}
+				}
+				if canonIdx < 0 {
+					if idx, ok := ledgerByCovered[baseLineageID(sec.ID)]; ok {
+						canonIdx = idx
+					}
+				}
+				if canonIdx >= 0 && sec.Pinned && !cands[canonIdx].IsConfirmedHard() {
+					canonIdx = -1
+				}
+			}
+			if canonIdx >= 0 && cands[canonIdx].ID != sec.ID {
+				absorbedBy[j] = cands[canonIdx].ID
+				mergeInto(canonIdx, sec)
+			}
+		}
+	}
+
+	// Pass 2: Surviving standalone portrait claims (e.g. self_statement) act as
+	// canonical carriers and absorb their backing non-pinned L0 entries.
+	var portraitIdx []int
+	for i := range cands {
+		if absorbedBy[i] != "" {
+			continue
+		}
+		c := cands[i]
+		if !isPortraitClaimCandidate(c) {
+			continue
+		}
+		if !canonicalCarrierEligible(c, unifiedItems, opts, asOfDay) {
+			continue
+		}
+		portraitIdx = append(portraitIdx, i)
+	}
+	if len(portraitIdx) > 0 {
+		sort.SliceStable(portraitIdx, func(i, j int) bool {
+			a, b := cands[portraitIdx[i]], cands[portraitIdx[j]]
+			if a.Score != b.Score {
+				return a.Score > b.Score
+			}
+			return a.ID < b.ID
+		})
+		portraitByBacking := make(map[string]int, len(portraitIdx)*2)
+		for _, idx := range portraitIdx {
+			c := cands[idx]
+			for _, raw := range c.CoveredIDs {
+				if bid := baseLineageID(raw); bid != "" {
+					if _, exists := portraitByBacking[bid]; !exists {
+						portraitByBacking[bid] = idx
+					}
+				}
+			}
+			for _, raw := range c.EvidenceIDs {
+				if bid := baseLineageID(raw); bid != "" {
+					if _, exists := portraitByBacking[bid]; !exists {
+						portraitByBacking[bid] = idx
+					}
+				}
+			}
+		}
+		for j := range cands {
+			if absorbedBy[j] != "" {
+				continue
+			}
+			sec := cands[j]
+			if sec.ID == "" || sec.L1 || sec.FromLedger || sec.Pinned {
+				continue
+			}
+			ptIdx, ok := portraitByBacking[baseLineageID(sec.ID)]
+			if !ok || cands[ptIdx].ID == sec.ID {
+				continue
+			}
+			pt := cands[ptIdx]
+			compat := pt.Bucket == sec.Bucket ||
+				(pt.Bucket == BucketGuardrail && (sec.Bucket == BucketGuardrail || sec.Bucket == BucketContract))
+			if !compat {
+				continue
+			}
+			absorbedBy[j] = pt.ID
+			mergeInto(ptIdx, sec)
+		}
+	}
+
+	anyAbsorbed := false
+	for _, cid := range absorbedBy {
+		if cid != "" {
+			anyAbsorbed = true
+			break
+		}
+	}
+	if !anyAbsorbed {
+		return cands
+	}
+
+	out := make([]Candidate, 0, len(cands))
+	traced := make(map[string]bool)
+	for j, sec := range cands {
+		if cid := absorbedBy[j]; cid != "" {
+			if unifiedItems != nil {
+				delete(unifiedItems, itemLaneKey(sec.ID, sec.Bucket))
+			}
+			if recordPre != nil && sec.ID != "" && !traced[sec.ID] {
+				traced[sec.ID] = true
+				kind := sec.TraceKind
+				if kind == "" {
+					switch {
+					case sec.Bucket == BucketGuardrail || sec.GuardrailExempt:
+						kind = TraceKindGuardrail
+					case sec.FromLedger:
+						kind = TraceKindLedgerRule
+					default:
+						kind = TraceKindEntry
+					}
+				}
+				recordPre(entry.ExitTraceItem{
+					ID:          sec.ID,
+					Kind:        kind,
+					Text:        tracePreview(sec.Text),
+					Disposition: entry.ExitDispCoveredByStanding,
+					CoveredBy:   cid,
+				})
+			}
+			continue
+		}
+		out = append(out, sec)
+	}
+	return out
 }
 
 func mergeUniqueStrings(a, b []string) []string {

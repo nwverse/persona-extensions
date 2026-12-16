@@ -463,6 +463,16 @@ func (r ResidentLedgerItem) EffectiveText() string {
 	return strings.TrimSpace(r.Text)
 }
 
+// CanonicalText returns the full raw rule wording when present, falling back to EffectiveText.
+// Unified-line rendering and ledger-to-portrait sync share this display contract so ledger rules
+// and synced portrait mirrors do not diverge between Text and CompactText.
+func (r ResidentLedgerItem) CanonicalText() string {
+	if s := strings.TrimSpace(r.Text); s != "" {
+		return s
+	}
+	return r.EffectiveText()
+}
+
 // Canonical 10-dimension user portrait keys and claim statuses.
 const (
 	PortraitDimGuardrails             = "guardrails"
@@ -519,9 +529,11 @@ type PortraitExportClaim struct {
 	EvidenceIDs     []string `json:"evidence_ids,omitempty"`     // backing L0 entry or seed IDs
 	Subjects        []string `json:"subjects,omitempty"`         // retrieval subjects for memory.entries
 	UpdatedAt       string   `json:"updated_at,omitempty"`       // YYYY-MM-DD or RFC 3339
-	// UserEdited is wire-invisible (json:"-") and marks claims directly edited
-	// or authored by the user so synthesis filtering preserves user-authored text.
-	UserEdited bool `json:"-"`
+	// UserEdited and LedgerRef are wire-invisible (json:"-"); UserEdited marks
+	// claims directly edited or authored by the user, and LedgerRef carries the
+	// canonical ledger rule ID for in-memory standing lineage consolidation.
+	UserEdited bool   `json:"-"`
+	LedgerRef  string `json:"-"`
 }
 
 // PortraitBioSentence binds one BioOverview sentence to its supporting portrait

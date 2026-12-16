@@ -631,10 +631,7 @@ func ledgerItemToExitItemWithSource(st *store.State, id, lane, prefix string, r 
 }
 
 func ledgerItemToExitItemWithResolvedSource(st *store.State, id, lane, prefix string, r entry.ResidentLedgerItem, coveredIDs []string, ctx settle.ClaimsContext, effSrc *exitline.ClaimsSource) exitline.Item {
-	body := strings.TrimSpace(r.Text)
-	if body == "" {
-		body = r.EffectiveText()
-	}
+	body := r.CanonicalText()
 	item := exitline.Item{
 		ID:                   id,
 		Lane:                 lane,
