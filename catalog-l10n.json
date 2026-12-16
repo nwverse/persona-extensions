@@ -2432,7 +2432,7 @@
   "personal-profile": {
     "en": {
       "name": "Personal Profile",
-      "description": "Keep ten types of records encrypted locally, with an optional master passphrase and idle lock. Check My Card summaries and document expiry dates. Approve each one-time L2 disclosure or assistant edit on your phone without changing sensitivity levels.",
+      "description": "Keep addresses, contacts, vehicles, insurance policies, memberships and custom record types encrypted locally. Check My Card summaries and expiry dates. Use an optional master passphrase and idle lock. Approve each L2 disclosure or assistant edit on your phone.",
       "tags": [
         "Personal information",
         "Privacy",
@@ -2441,7 +2441,7 @@
     },
     "ja": {
       "name": "個人プロフィール",
-      "description": "住所や連絡先、身分証など10種類の情報をローカルで暗号化して保存します。マスターパスフレーズと自動ロックを設定でき、プロフィールの概要や身分証の有効期限を確認できます。L2 の内容をそのまま表示する場合やアシスタントが情報を保存する場合は、毎回スマートフォンで承認します。機密レベルは変わりません。",
+      "description": "住所、連絡先、車両、保険証券、会員情報、カスタムの記録タイプをローカルで暗号化して保存します。プロフィールの概要や各種の有効期限を確認できます。マスターパスフレーズと自動ロックを設定でき、L2 の原文表示やアシスタントによる編集は毎回スマートフォンで承認します。",
       "tags": [
         "個人情報",
         "プライバシー",
