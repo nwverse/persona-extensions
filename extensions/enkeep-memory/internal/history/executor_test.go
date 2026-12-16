@@ -695,7 +695,7 @@ func TestRunExecuteReplayPreservesOriginalPromptVersion(t *testing.T) {
 // a later valid retry under the same archive key, pilot replay succeeds with
 // zero model calls and produces the exact same Entry ID as CLI replay.
 func TestRunExecutePilotReplaySkipsEarlyTruncatedRow(t *testing.T) {
-	hs, kb, _, items := setupExecutorStore(t, 1)
+	hs, kb, q, items := setupExecutorStore(t, 1)
 	it := items[0]
 	month := it.Day[:7]
 	ak := ArchiveKeyFor(it.Chat, it.Day, it.Fingerprint)
@@ -730,20 +730,21 @@ func TestRunExecutePilotReplaySkipsEarlyTruncatedRow(t *testing.T) {
 
 	caller := &fakeCaller{failIfCalled: true}
 	sink := &memorySink{}
-	rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb}, ExecConfig{
-		Mode:   ModePilot,
-		Model:  caller,
-		Sink:   sink,
-		Now:    fixedClock(),
-		MaxRPM: 60,
-	})
+	cfg := DefaultExecConfig()
+	cfg.Mode = ModePilot
+	cfg.Model = caller
+	cfg.Sink = sink
+	cfg.Now = fixedClock()
+	cfg.MaxRPM = 60
+	cfg.MemorySample = func() int64 { return 100 }
+	rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg})
 	if err != nil {
 		t.Fatalf("RunExecute pilot replay failed: %v", err)
 	}
 	if caller.calls.Load() != 0 || rep.ModelCalls != 0 {
 		t.Fatalf("pilot replay must make 0 model calls, got calls=%d rep=%d", caller.calls.Load(), rep.ModelCalls)
 	}
-	if rep.Replayed != 1 || rep.Committed != 1 || len(rep.Errors) != 0 {
+	if rep.Replayed != 1 || rep.Acked != 1 || len(rep.Errors) != 0 {
 		t.Fatalf("unexpected pilot replay report: %+v", rep)
 	}
 	commits := sink.snapshot()
@@ -782,7 +783,7 @@ func (c *countingPopulation) SlotPopulation(_ context.Context) ([]*entry.Entry, 
 // committed entries so subsequent units in the same round see prior commits
 // without re-scanning the entire store per unit.
 func TestRunExecuteBuildsPopulationIndexOncePerRound(t *testing.T) {
-	hs, kb, _, _ := setupExecutorStore(t, 3)
+	hs, kb, q, _ := setupExecutorStore(t, 3)
 	pop := &countingPopulation{
 		entries: []*entry.Entry{{
 			ID: "live-name", Facet: entry.Persona, Kind: entry.KindState,
@@ -793,20 +794,21 @@ func TestRunExecuteBuildsPopulationIndexOncePerRound(t *testing.T) {
 	}
 	caller := &fakeCaller{answer: synthEduAnswer}
 	sink := &memorySink{}
-	rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb}, ExecConfig{
-		Mode:           ModePilot,
-		Model:          caller,
-		Sink:           sink,
-		Population:     pop,
-		MaxConcurrency: 1,
-		MaxRPM:         60,
-		Now:            fixedClock(),
-	})
+	cfg := DefaultExecConfig()
+	cfg.Mode = ModePilot
+	cfg.Model = caller
+	cfg.Sink = sink
+	cfg.Population = pop
+	cfg.MaxConcurrency = 1
+	cfg.MaxRPM = 60
+	cfg.Now = fixedClock()
+	cfg.MemorySample = func() int64 { return 100 }
+	rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg})
 	if err != nil {
 		t.Fatalf("RunExecute: %v", err)
 	}
-	if rep.Committed != 3 {
-		t.Fatalf("Committed = %d, want 3 (rep=%+v)", rep.Committed, rep)
+	if rep.Processed != 3 || rep.Acked != 3 {
+		t.Fatalf("processed=%d acked=%d, want 3/3 (rep=%+v)", rep.Processed, rep.Acked, rep)
 	}
 	if pop.calls != 1 {
 		t.Fatalf("SlotPopulation called %d times for 3 units, want 1", pop.calls)
