@@ -143,6 +143,11 @@ var actionTools = []tool{
 				"request_id":      map[string]any{"type": "string", "minLength": 36, "maxLength": 36},
 				"device":          deviceSchema,
 				"max_steps":       map[string]any{"type": "integer", "minimum": minTaskMaxSteps, "maximum": maxTaskMaxSteps, "description": "Optional maximum automation steps for this task (5-60). Overrides extension default_max_steps (default 40)."},
+				"clipboard_sha256": map[string]any{
+					"type":        "string",
+					"pattern":     "^[a-f0-9]{64}$",
+					"description": "Optional lowercase SHA-256 hex digest of the exact non-sensitive text this task wrote to the phone clipboard via Persona's clipboard tool. When set, the planner may use action=paste only after input_text fails on a focused non-sensitive field; the phone verifies the live clipboard hash atomically before pasting. Never send a hash for passwords, codes or secrets.",
+				},
 			},
 		},
 	},

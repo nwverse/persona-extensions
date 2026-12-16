@@ -28,7 +28,7 @@ The extension declares no network access.
 | `personaphone_doctor` | Checks the relay, permissions and model configuration for one phone. |
 | `personaphone_device_state` | Screen, lock and permission state of one phone. |
 | `personaphone_screenshot` | A read-only screenshot to check the current screen. |
-| `personaphone_run_task` | Starts a multi-step task from a natural-language goal; `request_id` makes it idempotent, `max_steps` overrides the default. |
+| `personaphone_run_task` | Starts a multi-step task from a natural-language goal; `request_id` makes it idempotent, `max_steps` overrides the default; `clipboard_sha256` arms the verified `paste` action for text this task wrote to the clipboard. |
 | `personaphone_wait_task`, `personaphone_task_status` | Wait for or read a task's state. |
 | `personaphone_answer`, `personaphone_steer_task`, `personaphone_cancel_task` | Answer the task's question, add guidance, or stop it. |
 | `personaphone_list_tasks`, `personaphone_export_task` | History and a redacted step export. |
@@ -48,6 +48,7 @@ What a task shows on the phone (the status overlay's progress lines, the reason 
 - Phone-side gates are configured only on the phone and are read only here: verification-code auto-fill from notifications, blocking real payments, and always handing biometric prompts, graphic captchas and system PIN screens to the user. A step that hits a gate pauses the task as `waiting_on_phone`; it resumes only from the phone, never from a remote answer.
 - Goals and planned actions that carry a URI scheme or deep link are refused; the planner navigates by normal taps.
 - Verification codes are filled on the phone and redacted from task answers, events and exports.
+- Verified paste: ordinary fields still use `input_text` first. `paste` exists only for non-sensitive custom fields that reject text entry, and only when the run was started with `clipboard_sha256` (SHA-256 of the exact text placed on the clipboard through Persona's clipboard tool). The extension rejects the action without a proof, on app builds that do not advertise `safe_paste`, and on password/PIN/verification-code/CAPTCHA fields; the phone re-checks the live clipboard hash atomically before `ACTION_PASTE` (or the system Paste menu fallback). The planner never taps IME clipboard candidates or keyboard keys, and clipboard plaintext is not stored in events or exports.
 - While a verification code it handed out is on screen, the phone covers the code on a screenshot (`screenshot_redacted`) or leaves the screenshot out (`screenshot_omitted_reason`, for example `verification_code_on_screen`; nwverse/persona#29487, #29535). The task's model and `personaphone_screenshot` are then told that there is no screenshot this time and why, and to judge from the accessibility tree only; a covered screenshot comes with a note that the code was covered.
 
 ## Configuration
