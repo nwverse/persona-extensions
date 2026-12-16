@@ -587,7 +587,7 @@ func TestLookupCatalogHasOnlyStaticDefinitions(test *testing.T) {
 	if got != lookupCall(test, lookupHost(test, test.TempDir(), ""), args, "") {
 		test.Fatal("static catalog depended on private data")
 	}
-	for _, template := range vault.RecordTemplates() {
+	for _, template := range vault.BuiltinTemplates() {
 		_, rest, found := strings.Cut(got, "\n"+template.ID+":")
 		line, _, _ := strings.Cut(rest, "\n")
 		for _, field := range template.Fields {
@@ -793,5 +793,67 @@ func TestAssistantLookupSkill(test *testing.T) {
 	}
 	if examples == 0 {
 		test.Fatal("missing runnable lookup examples")
+	}
+}
+
+func everydayHost(t *testing.T, dir string) *exttest.Host {
+	t.Helper()
+	owner, v := seedLookup(t, dir, testVaultKey)
+	ct := vault.CustomType{ID: "ct_lease", Name: "Lease", Fields: []vault.CustomFieldSpec{
+		{Key: "building", Label: "Building", Widget: vault.WidgetText, DefaultSensitivity: vault.L1},
+		{Key: "mail", Label: "Agent email", Widget: vault.WidgetEmail},
+		{Key: "private_id", Label: "Owner reference", Widget: vault.WidgetNumber, DefaultSensitivity: vault.L3},
+		{Key: "ends", Label: "Ends", Widget: vault.WidgetDate, ExpiryAlert: true, DefaultSensitivity: vault.L1},
+	}}
+	v, err := owner.SaveCustomType(vault.ActorOwnerUI, v, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	date := time.Now().AddDate(0, 0, 7).Format(time.DateOnly)
+	for _, r := range []vault.Record{
+		{ID: "car", TemplateID: "vehicle", Fields: map[string]string{"plate_number": "京A12345", "model": "Civic", "vin": "VIN-11119999", "engine_number": "ENG-22229999", "inspection_expiry": date, "insurance_expiry": date}},
+		{ID: "policy", TemplateID: "insurance", Fields: map[string]string{"insurer": "Acme", "insured_person": "Private insured", "policy_number": "POL-33339999", "expiry_date": date}},
+		{ID: "club", TemplateID: "membership", Fields: map[string]string{"program": "SkyMiles", "member_number": "MEM-0001234", "expiry_date": date}},
+		{ID: "lease", TemplateID: ct.ID, Fields: map[string]string{"building": "Parkside", "mail": "agent@example.org", "private_id": "OWN-44449999", "ends": date}},
+	} {
+		r.SubjectID = "self"
+		v, err = owner.Save(vault.ActorOwnerUI, v, vault.Change{Record: &r})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return lookupHost(t, dir, testVaultKey)
+}
+
+func TestEverydayLookup(t *testing.T) {
+	h := everydayHost(t, t.TempDir())
+	catalog := lookupCall(t, h, `{"catalog":true}`, "")
+	if strings.Contains(catalog, "ct_lease") || strings.Contains(catalog, "Parkside") {
+		t.Fatal("private catalog")
+	}
+	for query, id := range map[string]string{"Civic": "car", "Acme": "policy", "SkyMiles": "club", "Lease": "lease"} {
+		result := lookupCall(t, h, fmt.Sprintf(`{"query":%q}`, query), "")
+		if !strings.Contains(result, `"record_id":"`+id+`"`) || strings.Contains(result, "9999") || strings.Contains(result, "private_id") {
+			t.Fatalf("search %s: %s", query, result)
+		}
+		if id == "lease" && (!strings.Contains(result, `"mail"`) || !strings.Contains(result, "a***@example.org")) {
+			t.Fatal("missing custom field keys or mask", result)
+		}
+	}
+	if lookupCall(t, h, `{"query":"9999"}`, "") != lookupCall(t, h, `{"query":"absent"}`, "") {
+		t.Fatal("secret suffix matched")
+	}
+	if got := lookupCall(t, h, `{"record_id":"lease","fields":["building"]}`, ""); got != "Parkside" {
+		t.Fatal(got)
+	}
+	raw := lookupCall(t, h, `{"expiring_within_days":14}`, "")
+	var alerts []vault.ExpiryAlert
+	if err := json.Unmarshal([]byte(raw), &alerts); err != nil || len(alerts) != 5 || strings.Contains(raw, "9999") || strings.Contains(raw, "agent@") {
+		t.Fatal("unexpected alerts", raw, err)
+	}
+	for _, key := range []string{"inspection_expiry", "insurance_expiry", "membership", "insurance", "ends"} {
+		if !strings.Contains(raw, `"`+key+`"`) {
+			t.Error("missing alert", key)
+		}
 	}
 }

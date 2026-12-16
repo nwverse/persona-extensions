@@ -125,7 +125,7 @@ func lookupJSON(value any) (wire.MCPToolCallResult, error) {
 }
 
 func invalidLookup() error {
-	return &ext.Error{Code: "invalid_params", Message: "请单独查询目录、我的名片、关键词或证件到期天数，或用一个记录或场景 ID 搭配一个预设组合或字段列表。"}
+	return &ext.Error{Code: "invalid_params", Message: "请单独查询目录、我的名片、关键词或到期提醒天数，或用一个记录或场景 ID 搭配一个预设组合或字段列表。"}
 }
 
 func unavailable() error {
@@ -146,7 +146,7 @@ func lookupError(err error) error {
 func lookupCatalog() string {
 	var catalog strings.Builder
 	catalog.WriteString("记录模板与字段：")
-	for _, template := range vault.RecordTemplates() {
+	for _, template := range vault.BuiltinTemplates() {
 		catalog.WriteString("\n" + template.ID + ":")
 		for _, field := range template.Fields {
 			catalog.WriteString(" " + field.Key + "（" + field.Label + "）")

@@ -145,7 +145,7 @@ func (app *vaultApp) describePlaintext(open openResult, raw wire.MCPToolArgument
 	lang := langFor("zh-Hans")
 	title := record.Title
 	if record.MaxSensitivity == vault.L3 || sensitiveTitle(title) || strings.Contains(projection.Text, title) || strings.Contains(title, projection.Text) {
-		title = lang.templateName(record.TemplateID)
+		title = builtinName(lang, record.TemplateID)
 	}
 	var scope string
 	if selection.RecipeID != "" {
@@ -214,7 +214,7 @@ func (app *vaultApp) describeDraft(_ context.Context, raw json.RawMessage) (any,
 		action = lang.t("新建", "Create")
 	}
 	summary := fmt.Sprintf(lang.t("%s%s记录 %s。写入字段：%s。当前版本 %d，预期版本 %d。", "%s %s record %s. Fields: %s. Current version %d, expected version %d."),
-		action, lang.templateName(draft.TemplateID), draft.RecordID, draft.Preview, *args.ExpectedVersion, draft.ExpectedVersion)
+		action, builtinName(lang, draft.TemplateID), draft.RecordID, draft.Preview, *args.ExpectedVersion, draft.ExpectedVersion)
 	if draft.NewSubject {
 		summary += lang.t("同时新建「本人」主体。", " Also create the Myself subject.")
 	}
@@ -272,7 +272,7 @@ func draftError(err error) error {
 	case errors.Is(err, vault.ErrUncertain):
 		return &ext.Error{Code: "uncertain", Message: "写入结果不确定。请本人先在主导航「个人档案」核对，勿自动重试。"}
 	case errors.Is(err, vault.ErrForbidden):
-		return &ext.Error{Code: "forbidden", Message: "助手不能处理此内容或调整密级。银行卡、个人证件和健康隐私请本人在主导航「个人档案」手动录入。勿发送或保存密码、密钥等凭据。"}
+		return &ext.Error{Code: "forbidden", Message: "助手不能处理此内容或调整密级。银行卡、证件、健康隐私、车辆、保单和自定义类型记录请本人在主导航「个人档案」手动录入。勿发送或保存密码、密钥等凭据。"}
 	case errors.Is(err, vault.ErrInvalid):
 		return &ext.Error{Code: "invalid_params", Message: "草稿无效、已失效或字段与模板不符。请核对资料，勿自动重试。"}
 	default:

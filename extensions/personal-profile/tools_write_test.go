@@ -245,13 +245,13 @@ func TestDraftTemplateSchema(test *testing.T) {
 			}
 		}
 	}
-	allowed := []string{"identity", "contact", "address", "invoice", "utility_account", "key_contact", "custom"}
+	allowed := []string{"identity", "contact", "address", "invoice", "utility_account", "key_contact", "custom", "membership"}
 	fields := schema.Properties.Fields
 	if !slices.Equal(schema.Properties.Template.Enum, allowed) || fields.AdditionalProperties == nil || *fields.AdditionalProperties {
-		test.Fatal("draft schema must allow only the seven chat templates and close the field set")
+		test.Fatal("draft schema must allow only the eight chat templates and close the field set")
 	}
 	expected := map[string]bool{}
-	for _, template := range vault.RecordTemplates() {
+	for _, template := range vault.BuiltinTemplates() {
 		if !slices.Contains(allowed, template.ID) {
 			continue
 		}
@@ -330,6 +330,7 @@ func TestDraftExtendedTemplateRoundTrip(test *testing.T) {
 	for _, entry := range []struct {
 		template, fields, pick, want string
 	}{
+		{"membership", `{"program":"Fly","tier":"Gold","member_number":"FLY-6655","bound_phone":"00022224444","expiry_date":"2029-06-03","note":"Private"}`, `"fields":["member_number","bound_phone"]`, "****6655"},
 		{"utility_account", `{"service_type":"Water","provider":"City","account_number":"UTIL-6655","note":"Private"}`, `"fields":["account_number"]`, "****6655"},
 		{"key_contact", `{"name":"Synthetic Person","relation":"Parent","phone":"00022224444","alt_phone":"00011113333","address":"42 Test Lane","birthday":"1990-02-20","note":"Private"}`, `"recipe":"contact_card"`, "000****4444"},
 		{"custom", `{"category":"Library","label_1":"Branch","value_1":"Private","label_2":"Shelf","value_2":"West","label_3":"Row","value_3":"Two"}`, `"fields":["value_1"]`, "****"},
@@ -357,7 +358,7 @@ func TestDraftRejectsOwnerOnlyTemplatesEvenWithoutSecrets(test *testing.T) {
 	dir := test.TempDir()
 	owner, version := seedLookup(test, dir, testVaultKey)
 	host := lookupHost(test, dir, testVaultKey)
-	for template, field := range map[string]string{"bank_card": "account_alias", "document": "doc_type", "emergency_health": "emergency_relation"} {
+	for template, field := range map[string]string{"bank_card": "account_alias", "document": "doc_type", "emergency_health": "emergency_relation", "vehicle": "model", "insurance": "insurer"} {
 		var err error
 		version, err = owner.Save(vault.ActorOwnerUI, version, vault.Change{Record: &vault.Record{
 			ID: template, TemplateID: template, SubjectID: "self", Title: "Example", Fields: map[string]string{field: "Example"},
@@ -786,5 +787,36 @@ func TestDraftUncertainSaveRequiresReconciliation(test *testing.T) {
 	draftRPC(test, host, "do", commitTool, other, "mt_lost", "replay")
 	if fault.saves != 1 || !strings.Contains(lookupCall(test, host, `{"record_id":"mobile","recipe":"phone_only"}`, ""), "000****4444") {
 		test.Fatal("ambiguous save was retried or could not be reconciled")
+	}
+}
+
+func TestEverydayOneTimePlaintext(t *testing.T) {
+	dir := t.TempDir()
+	h := everydayHost(t, dir)
+	before := ciphertext(t, dir)
+	for _, tc := range []struct{ id, key, value string }{
+		{"car", "plate_number", "京A12345"}, {"policy", "insured_person", "Private insured"},
+		{"club", "member_number", "MEM-0001234"}, {"lease", "mail", "agent@example.org"},
+	} {
+		args := fmt.Sprintf(`{"record_id":%q,"fields":[%q]}`, tc.id, tc.key)
+		masked := lookupCall(t, h, args, "")
+		card := draftRPC(t, h, "describe", plaintextTool, args, "", "")
+		if !strings.Contains(masked, "L2") || strings.Contains(masked+card, tc.value) || strings.Contains(card, "9999") {
+			t.Fatalf("unmasked %s: %s %s", tc.id, masked, card)
+		}
+		if got := draftRPC(t, h, "do", plaintextTool, args, "mt_show_"+tc.id, ""); got != tc.value || lookupCall(t, h, args, "") != masked {
+			t.Errorf("one-time reveal failed for %s", tc.id)
+		}
+	}
+	for key, id := range map[string]string{"vin": "car", "engine_number": "car", "policy_number": "policy", "private_id": "lease"} {
+		args := fmt.Sprintf(`{"record_id":%q,"fields":[%q]}`, id, key)
+		lookupCall(t, h, args, "forbidden")
+		for _, method := range []string{"describe", "do"} {
+			draftRPC(t, h, method, plaintextTool, args, "mt_secret", "forbidden")
+		}
+	}
+	draftRPC(t, h, "call", prepareTool, `{"record_id":"lease","fields":{"building":"New"}}`, "", "forbidden")
+	if !bytes.Equal(before, ciphertext(t, dir)) {
+		t.Fatal("lookup changed encrypted state")
 	}
 }
