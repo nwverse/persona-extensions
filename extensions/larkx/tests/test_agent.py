@@ -27,6 +27,7 @@ from larkx_persona.fixture import FixtureBackend  # noqa: E402
 from larkx_persona.main import Plugin  # noqa: E402
 from larkx_persona.real import SendPreparationError, SendRejectedError, normalize, own_chat_ok  # noqa: E402
 from larkx_persona.store import Store  # noqa: E402
+from larkx_persona.topic_cards import read_topic_cards  # noqa: E402
 from larkx_persona.wire import RpcError  # noqa: E402
 
 
@@ -928,6 +929,68 @@ class AgentTopicTest(unittest.TestCase):
         self.assertEqual(got["topic_id"], "m1")
         self.assertEqual(got["thread"], "g1:m1")
 
+    def test_self_mention_reads_a_topic_card_that_the_listener_never_saw(self):
+        chat, root, topic, trigger = "101", "201", "301", "401"
+        at = int(time.time()) - 5
+        code = ["SELECT %d;" % i for i in range(62)]
+        raw = json.dumps({"newBody": {"tag": "column", "property": {"elements": [
+            {"tag": "markdown", "property": {"content": "Query result"}},
+            {"tag": "code_block", "property": {"language": "sql", "contents": [
+                {"contents": [{"content": line}]} for line in code
+            ]}},
+        ]}}})
+        card = {"id": "202", "chatId": chat, "threadId": topic, "at": at - 1}
+        remote = {
+            "threads": {topic: {"channelId": chat, "rootMessageId": root}},
+            "threadMessages": {topic: {"lastMessages": [
+                card, dict(card, id="203", chatId="102"), dict(card, id="204", threadId="302"),
+                dict(card, id="205", at=at + 1), dict(card, id="206", isRemoved=True),
+                dict(card, id=trigger, at=at - 1), card,
+            ]}},
+        }
+        batch = {"bizResults": {"202": {"card": {
+            "bizId": "202", "hostCardId": "example-card", "content": {"card": raw},
+        }}}}
+        api = mock.Mock(side_effect=[remote, batch])
+
+        def decode(row):
+            normalized = {"id": row["id"], "chat": chat, "root": root, "at": row["at"],
+                          "type": "CARD", "sender": "example-bot"}
+            return normalized, {"cardId": "example-card"}
+
+        self.backend.topic_cards = lambda *args: read_topic_cards(api, decode, *args)
+        self.c._on_live(message(root, chat, 1, kind="group", text="Topic root", at=at - 2))
+        m = message(trigger, chat, -1, kind="group", sender=ME, text="@Example 总结",
+                    root=root, in_topic=True, at=at)
+        m["topic_id"] = topic
+        m["mentions"] = [{"id": ME, "start": 0, "end": 8, "label": "@Example"}]
+        self.c._on_live(m)
+        got = self.handed()["message"]
+        self.assertEqual(got["text"], "总结")
+        self.assertEqual(got["thread"], chat + ":" + root)
+        self.assertEqual(got["forward"].count("Query result"), 1)
+        self.assertIn("\n```sql\n" + "\n".join(code) + "\n```", got["forward"])
+        self.assertIsNone(self.c.store.message("202"))
+        self.assertEqual(api.call_args_list, [
+            mock.call("thread.PullThreadsByIDsRequest", {"threadIds": [topic, root], "lastMessageCount": 40}),
+            mock.call("entities.BatchPullUniversalCardsByBizRequest",
+                      {"bizType": 1, "bizId": [{"bizId": "202", "hostCardId": "example-card"}]}),
+        ])
+
+    def test_self_mention_keeps_cached_topic_context_if_card_read_fails(self):
+        chat, root = "101", "201"
+        self.backend.topic_cards = mock.Mock(side_effect=TimeoutError)
+        self.c._on_live(message(root, chat, 1, kind="group", text="Topic root"))
+        self.c._on_live(message("202", chat, -1, kind="group", msg_type="CARD", text="Cached card title",
+                                root=root, in_topic=True))
+        m = message("203", chat, 1, kind="group", sender=ME, text="@Example 总结", root=root, in_topic=True)
+        m["mentions"] = [{"id": ME, "start": 0, "end": 8, "label": "@Example"}]
+        self.c._on_live(m)
+        got = self.handed()["message"]
+        self.assertIn("Topic root", got["forward"])
+        self.assertIn("Cached card title", got["forward"])
+        self.backend.topic_cards.assert_called_once()
+
     def test_manifest_configuration_preserves_order_defaults_and_routing_descriptions(self):
         with open(os.path.join(main.ROOT, "persona-extension.json"), encoding="utf-8") as f:
             manifest = json.load(f)
@@ -951,6 +1014,9 @@ class AgentTopicTest(unittest.TestCase):
                 "guest_dm_memory_files",
                 "guest_dm_main_chat_summaries",
                 "guest_dm_owner_note",
+                "guest_dm_readonly_tools",
+                "guest_dm_full_session",
+                "guest_dm_visitor_rules",
                 "guest_dm_review",
                 "guest_dm_on_review_error",
                 "guest_dm_per_sender_hourly",

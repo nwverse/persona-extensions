@@ -670,6 +670,8 @@ class Connector:
 
     def _hand_over(self, m, request, trigger=None, custom_thread="", ack=""):
         trigger = trigger or self.prefix
+        with self._lock:
+            generation = self._account_gen
         if ack:
             self._send_command_ack(m, ack)
         self._react(m["id"], REACT_ON_IT)
@@ -705,6 +707,9 @@ class Connector:
         if images:
             message["images"] = images
         for wait in AGENT_RETRY_SECONDS + [None]:
+            with self._lock:
+                if self._account_gen != generation:
+                    return
             try:
                 # The hub keeps each message id once: handing it over again after a cut-off call answers it once.
                 self.hub.call(CHANNEL + "receive", {"contribution": ID, "message": message})
@@ -893,26 +898,52 @@ class Connector:
                 tags = ["%s[%s](id=%s)" % (x["name"], "BOT" if x.get("kind") == "bot" else "成员", x["id"]) for x in shown]
                 head += "本群成员与机器人（回复中写 @显示名 可直接触发真艾特）：" + "、".join(tags) + "\n"
         if topic_root:
-            return head + self._topic_context(m, topic_root, where, trigger)
+            return head + self._topic_context(m, topic_root, routing["topic_id"], where, trigger)
         before = [x for x in self.store.messages(m["chat"], m.get("position") or 0, AGENT_CONTEXT_MESSAGES) if x["id"] != m["id"]]
         if not before:
             return head + "这条 %s 写在%s里。" % (trigger, where)
         return head + "这条 %s 写在%s里，之前的 %d 条消息：\n%s" % (trigger, where, len(before), "\n".join(_line(x) for x in before))
 
-    def _topic_context(self, m, root, where, trigger):
+    def _topic_context(self, m, root, topic, where, trigger):
         """A topic request's context: the topic's root message and the replies written in the topic before it."""
         out = "这条 %s 写在%s的一个话题里。" % (trigger, where)
         first = self._same_chat_message(m["chat"], root)
-        out += "\n话题根消息：%s" % (_line(first) if first else "（没有留存）")
         at = m.get("at") or time.time()
         rows = self.store.topic_messages(m["chat"], root, 0, AGENT_CONTEXT_MESSAGES * 5)
         before = [x for x in rows if x["id"] not in (m["id"], root) and x["type"] != "SYSTEM" and (x["at"] or 0) <= at]
+        cards = self._read_topic_cards(m, root, topic, at)
+        if cards:
+            merged = {row["id"]: row for row in before}
+            for card in cards:
+                cached = first if card["id"] == root else merged.get(card["id"])
+                row = {**(cached or {}), **card}
+                row["sender_name"] = row.get("sender_name") or self.store.name(card["sender"]) or "卡片"
+                if card["id"] == root:
+                    first = row
+                else:
+                    merged[card["id"]] = row
+            before = sorted(merged.values(), key=lambda row: row["at"])
+        out += "\n话题根消息：%s" % (_line(first) if first else "（没有留存）")
         before = before[-AGENT_CONTEXT_MESSAGES:]
         if before:
             out += "\n话题内之前的 %d 条消息：\n%s" % (len(before), "\n".join(_line(x) for x in before))
         else:
             out += "\n话题内在它之前没有别的消息。"
         return out
+
+    def _read_topic_cards(self, m, root, topic, before):
+        read = getattr(self.backend, "topic_cards", None)
+        if read is None:
+            return []
+        # Account transitions take this lock too. Sending in the same account uses its own lock.
+        with self._history_lock:
+            if not self._signed_in or m.get("sender") != self._account_id or not m.get("at"):
+                return []
+            try:
+                return read(m["chat"], root, topic, m["id"], before, AGENT_CONTEXT_MESSAGES * 2)
+            except Exception as error:
+                self._log("reading topic cards failed: %s" % type(error).__name__)
+                return []
 
     def channel_send(self, p):
         """An answer for one /agent: in the chat it was written in, under it, as the user, marked as written by AI. A

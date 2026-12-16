@@ -1,6 +1,9 @@
 """Extract visible card content from the complete payload, before the SDK's preview cutoff."""
 import json
+import re
 from urllib.parse import urlsplit
+
+CARD_TEXT_MOST = 12000
 
 
 def _link(value):
@@ -32,6 +35,8 @@ def _visible(node, depth=0):
         return "\n"
     if tag == "hr":
         return "\n——\n"
+    if tag == "code_block":
+        return _code_block(p)
     for key in ("fields", "elements", "columns", "actions"):
         items = p.get(key)
         if isinstance(items, list) and items:
@@ -51,6 +56,52 @@ def _visible(node, depth=0):
     return text
 
 
+def _code_block(prop):
+    rows = prop.get("contents")
+    if isinstance(rows, list):
+        lines = []
+        for row in rows:
+            tokens = row.get("contents") if isinstance(row, dict) else None
+            if not isinstance(tokens, list):
+                return ""
+            lines.append("".join(t["content"] for t in tokens
+                                 if isinstance(t, dict) and isinstance(t.get("content"), str)))
+        code = "".join(line + "\n" for line in lines)
+    else:
+        code = prop.get("content")
+    if not isinstance(code, str) or not code:
+        return ""
+    language = prop.get("language")
+    if not isinstance(language, str) or not re.fullmatch(r"[a-zA-Z0-9_+-]{1,32}", language):
+        language = ""
+    fence = "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", code)), default=0))
+    return "\n" + fence + language + "\n" + code + ("" if code.endswith("\n") else "\n") + fence + "\n"
+
+
+def _card_parts(raw):
+    if not isinstance(raw, str) or not raw or len(raw) > 1_000_000:
+        return "", ""
+    try:
+        card = json.loads(raw)
+        if isinstance(card, dict):
+            head = card.get("header")
+            title = _visible(head) if isinstance(head, dict) else ""
+            body = _visible(card.get("newBody") or card.get("body") or card).strip()
+            return title, body
+    except (ValueError, RecursionError):
+        pass
+    return "", ""
+
+
+def universal_body(raw):
+    """Return visible content from a referenced card, falling back when empty or oversized."""
+    title, body = _card_parts(raw)
+    if not body:
+        return ""
+    text = "[卡片] " + (title or "消息卡片") + "\n" + body
+    return text if len(text) <= CARD_TEXT_MOST else ""
+
+
 def summary(data, fallback):
     raw = data.get("jsonCard")
     header = data.get("cardHeader") or {}
@@ -58,15 +109,7 @@ def summary(data, fallback):
     if not isinstance(raw, str) or not raw:
         return fallback.split("<openCardContent ")[0].strip()
     title = title or fallback.split("{", 1)[0].removeprefix("[卡片]").strip()
-    try:
-        card = json.loads(raw) if len(raw) <= 1_000_000 else None
-        if isinstance(card, dict):
-            head = card.get("header")
-            if isinstance(head, dict):
-                title = _visible(head) or title
-            body = _visible(card.get("body") or card).strip()
-            if body or title:
-                return ("[卡片] " + (title or "消息卡片") + "\n" + body).rstrip()[:12000]
-    except (ValueError, RecursionError):
-        pass
+    card_title, body = _card_parts(raw)
+    if card_title or body:
+        return ("[卡片] " + (card_title or title or "消息卡片") + "\n" + body).rstrip()[:CARD_TEXT_MOST]
     return ("[卡片] " + (title or _visible(data.get("cardDesc")))).strip()
