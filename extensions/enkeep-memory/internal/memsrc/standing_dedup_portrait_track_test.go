@@ -2215,3 +2215,537 @@ func TestStandingLineageTakeoverMatrixAndTransitiveTraces(t *testing.T) {
 		}
 	})
 }
+
+func TestStandingStrictIdentityIgnoresIndirectExpandedLedgerRef(t *testing.T) {
+	const asOf = "2026-12-15"
+
+	t.Run("multi_evidence_principle_and_unrelated_guardrail_both_stand", func(t *testing.T) {
+		st := &store.State{
+			Entries: map[string]*entry.Entry{
+				"i-synth-ev-prin-1": {
+					ID:        "i-synth-ev-prin-1",
+					Facet:     entry.Judgement,
+					Status:    entry.Stable,
+					LedgerRef: "lr-synth-principle",
+					Text:      "Compare three soil strips before amending terracotta planters",
+					Last:      asOf,
+				},
+				"i-synth-ev-guard-2": {
+					ID:        "i-synth-ev-guard-2",
+					Facet:     entry.Interaction,
+					Status:    entry.Stable,
+					LedgerRef: "lg-synth-guardrail",
+					Text:      "Never mistake casual pastry counter banter for a permanent recipe cancellation",
+					Last:      asOf,
+				},
+				"i-synth-ev-prin-3": {
+					ID:     "i-synth-ev-prin-3",
+					Facet:  entry.Judgement,
+					Status: entry.Stable,
+					Text:   "Rotate herbarium drying blotters after each damp coastal week",
+					Last:   asOf,
+				},
+			},
+		}
+		extras := []Extra{
+			{
+				LedgerItems: []entry.ResidentLedgerItem{
+					{
+						ID:                 "lg-synth-guardrail",
+						Kind:               entry.LedgerKindGuardrail,
+						Scope:              "global",
+						Polarity:           "check",
+						Text:               "Never mistake casual pastry counter banter for a permanent recipe cancellation",
+						Status:             entry.LedgerStatusActive,
+						Origin:             "extracted",
+						GuardrailExempt:    true,
+						PermissionPolarity: entry.PermissionNeutral,
+						CoveredIDs:         []string{"i-synth-ev-guard-2"},
+						EvidenceCount:      3,
+						LastEvidenceAt:     asOf,
+					},
+				},
+			},
+			{
+				Entry: Entry{
+					ID:    "ov:pattern:synth-principle",
+					Facet: "judgement",
+					Text:  "Prefer gradual seasonal soil adjustments backed by logged measurements",
+				},
+				Kind:      entry.KindUnderstanding,
+				L1Kind:    BucketPrinciple,
+				Dimension: "decision",
+				Score:     130,
+				Body:      "Prefer gradual seasonal soil adjustments backed by logged measurements",
+				Evidence:  []string{"i-synth-ev-prin-1", "i-synth-ev-guard-2", "i-synth-ev-prin-3"},
+				Last:      asOf,
+			},
+		}
+
+		chosen, traces := CompileResidentWithOptions(st, extras, 30720, CompileOptions{
+			AsOfDay:         asOf,
+			StandingProfile: StandingProfileApplicability,
+			UnifiedLine:     true,
+		})
+		byID := make(map[string]bool, len(chosen))
+		for _, c := range chosen {
+			byID[c.ID] = true
+		}
+		if !byID["lg-synth-guardrail"] || !byID["ov:pattern:synth-principle"] {
+			t.Fatalf("expected both unrelated guardrail and multi-evidence principle to stand; chosen=%v", byID)
+		}
+		trByID := make(map[string]entry.ExitTraceItem, len(traces))
+		for _, tr := range traces {
+			trByID[tr.ID] = tr
+		}
+		if tr := trByID["ov:pattern:synth-principle"]; tr.Disposition != entry.ExitDispStanding {
+			t.Fatalf("ov:pattern:synth-principle trace = %+v, want standing", tr)
+		}
+	})
+
+	t.Run("strict_identity_direct_vs_indirect_matrix", func(t *testing.T) {
+		d := newApplicabilityGlobalDedup(4)
+		d.add(Candidate{
+			ID:         "lg-synth-guardrail",
+			Bucket:     BucketGuardrail,
+			L1:         true,
+			FromLedger: true,
+			LedgerRef:  "lg-synth-guardrail",
+			CoveredIDs: []string{"i-synth-ev-guard-2"},
+		}, nil)
+		d.add(Candidate{
+			ID:         "lr-synth-other-prin",
+			Bucket:     BucketPrinciple,
+			L1:         true,
+			FromLedger: true,
+			LedgerRef:  "lr-synth-other-prin",
+			CoveredIDs: []string{"i-synth-ev-other"},
+		}, nil)
+		d.add(Candidate{
+			ID:         "lr-synth-seed-rule",
+			Bucket:     BucketContract,
+			L1:         true,
+			FromLedger: true,
+			LedgerRef:  "lr-synth-seed-rule",
+			CoveredIDs: []string{"i-synth-seed-l0"},
+		}, nil)
+
+		// Indirect expanded covIDs must NOT fold when bucket differs or LedgerRef differs.
+		for _, tc := range []struct {
+			name string
+			cand Candidate
+		}{
+			{
+				name: "distinct_ledger_ref_and_bucket",
+				cand: Candidate{
+					ID:         "ov:pattern:synth-a",
+					Bucket:     BucketPrinciple,
+					L1:         true,
+					LedgerRef:  "lr-synth-principle",
+					CoveredIDs: []string{"i-synth-ev-guard-2", "lg-synth-guardrail"},
+				},
+			},
+			{
+				name: "same_bucket_distinct_ledger_ref",
+				cand: Candidate{
+					ID:         "ov:pattern:synth-b",
+					Bucket:     BucketPrinciple,
+					L1:         true,
+					LedgerRef:  "lr-synth-principle",
+					CoveredIDs: []string{"i-synth-ev-other", "lr-synth-other-prin"},
+				},
+			},
+			{
+				name: "empty_ledger_ref_distinct_bucket",
+				cand: Candidate{
+					ID:         "ov:pattern:synth-c",
+					Bucket:     BucketPrinciple,
+					L1:         true,
+					CoveredIDs: []string{"i-synth-ev-guard-2", "lg-synth-guardrail"},
+				},
+			},
+		} {
+			if covID, ok := d.strictIdentityCoverID(tc.cand, nil); ok {
+				t.Fatalf("%s falsely folded strictly into %q", tc.name, covID)
+			}
+		}
+
+		// Reverse order (e.g., floor principle added before deferred guardrail).
+		rev := newApplicabilityGlobalDedup(2)
+		rev.add(Candidate{
+			ID:         "ov:pattern:synth-a",
+			Bucket:     BucketPrinciple,
+			L1:         true,
+			LedgerRef:  "lr-synth-principle",
+			CoveredIDs: []string{"i-synth-ev-guard-2", "lg-synth-guardrail"},
+		}, nil)
+		if covID, ok := rev.strictIdentityCoverID(Candidate{
+			ID:         "lg-synth-guardrail",
+			Bucket:     BucketGuardrail,
+			L1:         true,
+			FromLedger: true,
+			LedgerRef:  "lg-synth-guardrail",
+		}, nil); ok {
+			t.Fatalf("reverse-order guardrail falsely folded strictly into %q", covID)
+		}
+
+		// Direct same LedgerRef (including cross-bucket) and L0 evidence coverage remain active.
+		for _, tc := range []struct {
+			name string
+			cand Candidate
+			want string
+		}{
+			{
+				name: "explicit_same_ledger_ref_pt_lg",
+				cand: Candidate{ID: "pt-synth-mirror", Bucket: BucketGuardrail, L1: true, LedgerRef: "lg-synth-guardrail"},
+				want: "lg-synth-guardrail",
+			},
+			{
+				name: "explicit_same_ledger_ref_cross_bucket",
+				cand: Candidate{ID: "pt-synth-profile-link", Bucket: BucketProfile, L1: true, LedgerRef: "lr-synth-seed-rule"},
+				want: "lr-synth-seed-rule",
+			},
+			{
+				name: "explicit_direct_ledger_ref_l0_lr",
+				cand: Candidate{ID: "i-synth-seed-l0", Bucket: BucketContract, LedgerRef: "lr-synth-seed-rule"},
+				want: "lr-synth-seed-rule",
+			},
+			{
+				name: "single_l0_evidence_covered",
+				cand: Candidate{ID: "i-synth-ev-guard-2", Bucket: BucketContract},
+				want: "lg-synth-guardrail",
+			},
+		} {
+			got, ok := d.strictIdentityCoverID(tc.cand, nil)
+			if !ok || got != tc.want {
+				t.Fatalf("%s = (%q, %v), want (%q, true)", tc.name, got, ok, tc.want)
+			}
+		}
+	})
+}
+
+func TestStandingOverflowBackfillsUserSovereignRespectingCapsAndTraces(t *testing.T) {
+	const asOf = "2026-12-15"
+	makeSized := func(tag string, totalBytes int, chunk string) string {
+		target := max(len(tag)+2, totalBytes-residentOverhead)
+		body := tag + ": " + strings.Repeat(chunk, (target-len(tag))/len(chunk)+1)
+		return body[:target]
+	}
+	assertUniqueTraces := func(t *testing.T, traces []entry.ExitTraceItem) map[string]entry.ExitTraceItem {
+		t.Helper()
+		out := make(map[string]entry.ExitTraceItem, len(traces))
+		for _, tr := range traces {
+			if prev, dup := out[tr.ID]; dup {
+				t.Fatalf("duplicate trace for %s: prev=%+v cur=%+v", tr.ID, prev, tr)
+			}
+			out[tr.ID] = tr
+		}
+		return out
+	}
+
+	t.Run("backfills_sovereign_rules_dedups_and_keeps_traces_consistent", func(t *testing.T) {
+		const budget = 4000
+		cands := []Candidate{
+			{
+				ID:                   "lr-synth-hard-base",
+				Bucket:               BucketContract,
+				L1:                   true,
+				FromLedger:           true,
+				Hard:                 true,
+				Origin:               "user_authored",
+				ConfirmedBy:          "user",
+				HardReason:           "user_confirmed",
+				UserOwned:            true,
+				Text:                 makeSized("quartz-base", 2500, "qxqz "),
+				ApplicabilityReading: synthUnlimitedCandidateReading("lr-synth-hard-base"),
+			},
+			{
+				ID:                   "lr-synth-autohard-big",
+				Bucket:               BucketContract,
+				L1:                   true,
+				FromLedger:           true,
+				Hard:                 true,
+				Origin:               "extracted",
+				HardReason:           "violation_promoted",
+				Score:                160,
+				Text:                 makeSized("maple-big", 1600, "mvmb "),
+				ApplicabilityReading: synthUnlimitedCandidateReading("lr-synth-autohard-big"),
+			},
+			{
+				ID:                   "lr-synth-seed-605",
+				Bucket:               BucketContract,
+				L1:                   true,
+				FromLedger:           true,
+				SeedConfirmed:        true,
+				LedgerRef:            "lr-synth-seed-605",
+				Score:                140,
+				Text:                 makeSized("linen-seed", 605, "lplw "),
+				ApplicabilityReading: synthUnlimitedCandidateReading("lr-synth-seed-605"),
+			},
+			{
+				ID:                   "i-synth-seed-dup",
+				Bucket:               BucketContract,
+				SeedConfirmed:        true,
+				LedgerRef:            "lr-synth-seed-605",
+				Score:                135,
+				Text:                 makeSized("cobalt-dup", 190, "cfck "),
+				ApplicabilityReading: synthUnlimitedCandidateReading("i-synth-seed-dup"),
+			},
+			{
+				ID:                   "lr-synth-user-211",
+				Bucket:               BucketContract,
+				L1:                   true,
+				FromLedger:           true,
+				UserOwned:            true,
+				Score:                130,
+				Text:                 makeSized("cedar-user", 211, "dndj "),
+				ApplicabilityReading: synthUnlimitedCandidateReading("lr-synth-user-211"),
+			},
+			{
+				ID:                   "ov:pattern:synth-plain-120",
+				Bucket:               BucketPrinciple,
+				L1:                   true,
+				Score:                100,
+				Text:                 makeSized("saffron-plain", 120, "sgsy "),
+				ApplicabilityReading: synthUnlimitedCandidateReading("ov:pattern:synth-plain-120"),
+			},
+			{
+				ID:                   "lr-synth-edited-180",
+				Bucket:               BucketPrinciple,
+				L1:                   true,
+				FromLedger:           true,
+				UserEdited:           true,
+				Score:                95,
+				Text:                 makeSized("basalt-edit", 180, "btbv "),
+				ApplicabilityReading: synthUnlimitedCandidateReading("lr-synth-edited-180"),
+			},
+		}
+
+		var stats StandingYieldStats
+		chosen, traces := ResidentWithinWithOptions(cands, budget, 0, ResidentOptions{
+			StandingProfile: StandingProfileApplicability,
+			AsOfDay:         asOf,
+			YieldStats:      &stats,
+		})
+		got := make(map[string]bool, len(chosen))
+		for _, c := range chosen {
+			got[c.ID] = true
+		}
+		for _, wantID := range []string{"lr-synth-hard-base", "lr-synth-seed-605", "lr-synth-user-211", "lr-synth-edited-180"} {
+			if !got[wantID] {
+				t.Fatalf("expected user-sovereign candidate %s to be standing; chosen=%v", wantID, got)
+			}
+		}
+		for _, dropID := range []string{"lr-synth-autohard-big", "i-synth-seed-dup", "ov:pattern:synth-plain-120"} {
+			if got[dropID] {
+				t.Fatalf("unexpected candidate %s in standing; chosen=%v", dropID, got)
+			}
+		}
+		if used := StandingWireBytes(chosen); used != 3496 || stats.UsedBytes != used {
+			t.Fatalf("used=%d stats.UsedBytes=%d, want 3496", used, stats.UsedBytes)
+		}
+		if stats.Total() != 2 {
+			t.Fatalf("stats.Total()=%d, want 2 (stats=%+v)", stats.Total(), stats)
+		}
+		trByID := assertUniqueTraces(t, traces)
+		for _, wantID := range []string{"lr-synth-seed-605", "lr-synth-user-211", "lr-synth-edited-180"} {
+			if tr := trByID[wantID]; tr.Disposition != entry.ExitDispStanding || tr.ExcludeReason != "" {
+				t.Fatalf("backfilled %s trace = %+v, want standing with empty reason", wantID, tr)
+			}
+		}
+		if tr := trByID["i-synth-seed-dup"]; tr.Disposition != entry.ExitDispCoveredByStanding || tr.CoveredBy != "lr-synth-seed-605" {
+			t.Fatalf("duplicate seed trace = %+v, want covered_by_standing -> lr-synth-seed-605", tr)
+		}
+		for _, yieldID := range []string{"lr-synth-autohard-big", "ov:pattern:synth-plain-120"} {
+			if tr := trByID[yieldID]; tr.Disposition != entry.ExitDispRecallOnly || tr.ExcludeReason != entry.ExitReasonBudgetFull {
+				t.Fatalf("yielded %s trace = %+v, want recall_only/budget_full", yieldID, tr)
+			}
+		}
+	})
+
+	t.Run("respects_band_byte_and_count_caps", func(t *testing.T) {
+		const budget = 4000
+		guardCapBytes, guardCapCount := applicabilityGuardrailPrimaryLimits(budget)
+		profCapBytes, profCapCount := applicabilityBasicProfilePrimaryLimits(budget)
+		chunks := []string{"mvmb ", "lplw ", "cfck ", "dndj ", "sgsy ", "btbv ", "hrhf ", "wnwj ", "kpkt ", "zdzf "}
+		hardBase := Candidate{
+			ID:                   "lr-synth-hard-cap",
+			Bucket:               BucketContract,
+			L1:                   true,
+			FromLedger:           true,
+			Hard:                 true,
+			Origin:               "user_authored",
+			ConfirmedBy:          "user",
+			HardReason:           "user_confirmed",
+			UserOwned:            true,
+			Text:                 makeSized("quartz-cap", 2500, "qxqz "),
+			ApplicabilityReading: synthUnlimitedCandidateReading("lr-synth-hard-cap"),
+		}
+
+		// Profile count cap: 10 x 100 B (fits mainRem=1500, capped at profCapCount=8).
+		candsCount := []Candidate{
+			hardBase,
+			{
+				ID:                   "lr-synth-autohard-cnt",
+				Bucket:               BucketContract,
+				L1:                   true,
+				FromLedger:           true,
+				Hard:                 true,
+				Origin:               "extracted",
+				HardReason:           "violation_promoted",
+				Text:                 makeSized("alder-cap", 1600, "rmrn "),
+				ApplicabilityReading: synthUnlimitedCandidateReading("lr-synth-autohard-cnt"),
+			},
+		}
+		for i, ch := range chunks {
+			id := fmt.Sprintf("pt-synth-cnt-%02d", i)
+			candsCount = append(candsCount, Candidate{
+				ID:                   id,
+				Bucket:               BucketProfile,
+				BasicIdentity:        true,
+				UserOwned:            true,
+				L1:                   true,
+				Score:                120 - i,
+				Text:                 makeSized(fmt.Sprintf("prof-%d", i), 100, ch),
+				ApplicabilityReading: synthUnlimitedCandidateReading(id),
+			})
+		}
+		chosenCnt, tracesCnt := ResidentWithinWithOptions(candsCount, budget, 0, ResidentOptions{
+			StandingProfile: StandingProfileApplicability,
+			AsOfDay:         asOf,
+		})
+		assertUniqueTraces(t, tracesCnt)
+		profCnt, profCntBytes := 0, 0
+		for _, c := range chosenCnt {
+			if c.Bucket == BucketProfile {
+				profCnt++
+				profCntBytes += len(c.Text) + residentOverhead
+			}
+		}
+		if profCnt != profCapCount || profCntBytes > profCapBytes {
+			t.Fatalf("profile count backfill = %d (%d B), want count=%d bytes<=%d", profCnt, profCntBytes, profCapCount, profCapBytes)
+		}
+
+		// Guardrail byte cap under Class 6 pinned overflow: 3 x 300 B (cap=720 B -> 2 chosen).
+		candsGuard := []Candidate{
+			hardBase,
+			{
+				ID:                   "pin-synth-oversized",
+				Bucket:               BucketContract,
+				Pinned:               true,
+				UserOwned:            true,
+				L1:                   true,
+				Text:                 makeSized("laurel-pin", 1600, "vcvx "),
+				ApplicabilityReading: synthUnlimitedCandidateReading("pin-synth-oversized"),
+			},
+		}
+		for i := 0; i < 3; i++ {
+			id := fmt.Sprintf("lg-synth-cap-%02d", i)
+			candsGuard = append(candsGuard, Candidate{
+				ID:                   id,
+				Bucket:               BucketGuardrail,
+				GuardrailExempt:      true,
+				UserOwned:            true,
+				L1:                   true,
+				Score:                120 - i,
+				Text:                 makeSized(fmt.Sprintf("guard-%d", i), 300, chunks[i]),
+				ApplicabilityReading: synthUnlimitedCandidateReading(id),
+			})
+		}
+		chosenGuard, tracesGuard := ResidentWithinWithOptions(candsGuard, budget, 0, ResidentOptions{
+			StandingProfile: StandingProfileApplicability,
+			AsOfDay:         asOf,
+		})
+		assertUniqueTraces(t, tracesGuard)
+		gCnt, gBytes := 0, 0
+		for _, c := range chosenGuard {
+			if c.Bucket == BucketGuardrail {
+				gCnt++
+				gBytes += len(c.Text) + residentOverhead
+			}
+		}
+		if gCnt != 2 || gCnt > guardCapCount || gBytes > guardCapBytes {
+			t.Fatalf("guardrail byte backfill = %d (%d B), want 2 (<=%d) and <=%d B", gCnt, gBytes, guardCapCount, guardCapBytes)
+		}
+	})
+
+	t.Run("recovers_sovereign_after_floor_dedup_refund", func(t *testing.T) {
+		const budget = BudgetTier12K
+		makeHard := func(id string, sz int, chunk string) Candidate {
+			return Candidate{
+				ID:                   id,
+				Bucket:               BucketContract,
+				L1:                   true,
+				FromLedger:           true,
+				Hard:                 true,
+				Origin:               "user_authored",
+				ConfirmedBy:          "user",
+				HardReason:           "user_confirmed",
+				UserOwned:            true,
+				Text:                 makeSized(id, sz, chunk),
+				ApplicabilityReading: synthUnlimitedCandidateReading(id),
+			}
+		}
+		cands := []Candidate{
+			makeHard("lr-synth-hf-1", 3000, "qxqz "),
+			makeHard("lr-synth-hf-2", 3000, "mvmb "),
+			makeHard("lr-synth-hf-3", 3500, "lplw "),
+			{
+				ID:                   "lg-synth-dup-floor",
+				Bucket:               BucketGuardrail,
+				GuardrailExempt:      true,
+				L1:                   true,
+				FromLedger:           true,
+				LedgerRef:            "lg-synth-dup-floor",
+				Score:                150,
+				Text:                 makeSized("cobalt-floor", 1000, "cfck "),
+				ApplicabilityReading: synthUnlimitedCandidateReading("lg-synth-dup-floor"),
+			},
+			{
+				ID:                   "lr-synth-seed-fill",
+				Bucket:               BucketContract,
+				L1:                   true,
+				FromLedger:           true,
+				SeedConfirmed:        true,
+				Score:                140,
+				Text:                 makeSized("cedar-fill", 900, "dndj "),
+				ApplicabilityReading: synthUnlimitedCandidateReading("lr-synth-seed-fill"),
+			},
+			{
+				ID:                   "lr-synth-seed-target",
+				Bucket:               BucketContract,
+				L1:                   true,
+				FromLedger:           true,
+				SeedConfirmed:        true,
+				Score:                130,
+				Text:                 makeSized("saffron-target", 605, "sgsy "),
+				ApplicabilityReading: synthUnlimitedCandidateReading("lr-synth-seed-target"),
+			},
+			{
+				ID:                   "ov:pattern:synth-floor-dup",
+				Bucket:               BucketPrinciple,
+				L1:                   true,
+				LedgerRef:            "lg-synth-dup-floor",
+				Score:                120,
+				Text:                 makeSized("basalt-dup", 600, "btbv "),
+				ApplicabilityReading: synthUnlimitedCandidateReading("ov:pattern:synth-floor-dup"),
+			},
+		}
+		var stats StandingYieldStats
+		chosen, traces := ResidentWithinWithOptions(cands, budget, 0, ResidentOptions{
+			StandingProfile: StandingProfileApplicability,
+			AsOfDay:         asOf,
+			YieldStats:      &stats,
+		})
+		trByID := assertUniqueTraces(t, traces)
+		if tr := trByID["lr-synth-seed-target"]; tr.Disposition != entry.ExitDispStanding {
+			t.Fatalf("lr-synth-seed-target trace = %+v, want standing after floor refund", tr)
+		}
+		if tr := trByID["ov:pattern:synth-floor-dup"]; tr.Disposition != entry.ExitDispCoveredByStanding || tr.CoveredBy != "lg-synth-dup-floor" {
+			t.Fatalf("ov:pattern:synth-floor-dup trace = %+v, want covered_by_standing -> lg-synth-dup-floor", tr)
+		}
+		if stats.Total() != 0 || StandingWireBytes(chosen) != 12005 {
+			t.Fatalf("stats.Total()=%d wire=%d, want 0 and 12005", stats.Total(), StandingWireBytes(chosen))
+		}
+	})
+}

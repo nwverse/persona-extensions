@@ -546,9 +546,11 @@ func isUserSovereignStanding(c Candidate) bool {
 }
 
 // strictIdentityCoverID checks direct standing identity (exact ID, exact
-// LedgerRef, or direct CoveredIDs <-> baseID/baseLedgerRef linkage) without
+// LedgerRef) or guarded CoveredIDs <-> baseID/baseLedgerRef linkage without
 // matching unrelated guardrails or rules solely because they cite one common
-// EvidenceID.
+// EvidenceID. Matches coming solely from indirect expanded covIDs never fold
+// strictly when the candidate belongs to a different standing bucket or carries
+// a distinct non-empty LedgerRef; they fall back to text/entity/polarity dedup.
 func (d *applicabilityGlobalDedup) strictIdentityCoverID(c Candidate, ck *candidateCoverageKey) (string, bool) {
 	if d == nil || d.idx == nil || d.idx.len() == 0 {
 		return "", false
@@ -560,23 +562,34 @@ func (d *applicabilityGlobalDedup) strictIdentityCoverID(c Candidate, ck *candid
 	s := d.idx
 	n := len(s.items)
 	best := n
-	checkMap := func(m map[string]int, key string) {
+	candBucket := c.bucket()
+	allowIndirect := func(idx int) bool {
+		if d.buckets[idx] != candBucket {
+			return false
+		}
+		if ck.baseLedgerRef != "" {
+			prior := d.cands[idx]
+			return ck.baseLedgerRef == baseLineageID(prior.LedgerRef) || ck.baseLedgerRef == baseLineageID(prior.ID)
+		}
+		return true
+	}
+	checkMap := func(m map[string]int, key string, direct bool) {
 		if key == "" || len(m) == 0 {
 			return
 		}
-		if idx, ok := m[key]; ok && idx < best {
+		if idx, ok := m[key]; ok && idx < best && (direct || allowIndirect(idx)) {
 			best = idx
 		}
 	}
-	checkMap(s.byRawIDOrLedgerRef, ck.id)
-	checkMap(s.byRawIDOrLedgerRef, ck.ledgerRef)
+	checkMap(s.byRawIDOrLedgerRef, ck.id, true)
+	checkMap(s.byRawIDOrLedgerRef, ck.ledgerRef, true)
 	if len(ck.covIDs) > 0 && len(s.byBaseIDOrLedgerRef) > 0 {
 		for _, cid := range ck.covIDs {
-			checkMap(s.byBaseIDOrLedgerRef, cid)
+			checkMap(s.byBaseIDOrLedgerRef, cid, false)
 		}
 	}
-	checkMap(s.byCoveredBaseID, ck.baseID)
-	checkMap(s.byCoveredBaseID, ck.baseLedgerRef)
+	checkMap(s.byCoveredBaseID, ck.baseID, !c.L1 && !c.FromLedger)
+	checkMap(s.byCoveredBaseID, ck.baseLedgerRef, false)
 	if best < n && s.items[best].id != "" {
 		return s.items[best].id, true
 	}
@@ -1660,6 +1673,23 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	mainChosen := make([]applicabilityRanked, 0, len(ranked))
 	var overflowConfirmedGuardrails []applicabilityRanked
 	var overflowPrimary []applicabilityRanked
+	trackBand := func(r applicabilityRanked) {
+		if r.cand.Bucket == BucketGuardrail && !r.cand.Pinned {
+			guardUsedBytes += r.size
+			guardUsedCount++
+		} else if isCorePortraitProfile(r.cand) {
+			basicProfUsedBytes += r.size
+			basicProfUsedCount++
+		}
+	}
+	var deferredSovereign []applicabilityRanked
+	deferYield := func(r applicabilityRanked) {
+		if isUserSovereignStanding(r.cand) {
+			deferredSovereign = append(deferredSovereign, r)
+			return
+		}
+		recordYield(r)
+	}
 	mainSkips := 0
 	overflowClass := -1
 	mainExhausted := func() bool {
@@ -1708,6 +1738,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			allChosenDedup.add(gr.cand, &gr.ck)
 			mainRem -= gr.size
 			mainSkips = 0
+			trackBand(gr)
 		}
 		overflowConfirmedGuardrails = nil
 	}
@@ -1759,7 +1790,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		}
 		if r.cand.Bucket == BucketGuardrail && !r.cand.Pinned {
 			if mainExhaustedFor(curClass) {
-				recordYield(r)
+				deferYield(r)
 				continue
 			}
 			if guardUsedCount >= guardCapCount || guardUsedBytes+r.size > guardCapBytes {
@@ -1775,7 +1806,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 				if overflowClass < 0 {
 					overflowClass = curClass
 				}
-				recordYield(r)
+				deferYield(r)
 				continue
 			}
 			mainChosen = append(mainChosen, r)
@@ -1788,7 +1819,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		}
 		if isBasicProf {
 			if mainExhaustedFor(curClass) {
-				recordYield(r)
+				deferYield(r)
 				continue
 			}
 			if basicProfUsedCount >= basicProfCapCount || basicProfUsedBytes+r.size > basicProfCapBytes {
@@ -1800,7 +1831,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 				if overflowClass < 0 {
 					overflowClass = curClass
 				}
-				recordYield(r)
+				deferYield(r)
 				continue
 			}
 			mainChosen = append(mainChosen, r)
@@ -1812,7 +1843,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			continue
 		}
 		if mainExhaustedFor(curClass) {
-			recordYield(r)
+			deferYield(r)
 			continue
 		}
 		if r.size > mainRem {
@@ -1820,7 +1851,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			if overflowClass < 0 {
 				overflowClass = curClass
 			}
-			recordYield(r)
+			deferYield(r)
 			continue
 		}
 		mainChosen = append(mainChosen, r)
@@ -1869,6 +1900,39 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		allChosenDedup.add(r.cand, &r.ck)
 		mainRem -= r.size
 		mainSkips = 0
+		trackBand(r)
+	}
+
+	// Step 3b: Backfill leftover mainRem with deferred user-sovereign candidates
+	// skipped under overflowClass locking (or before a deduplicated floor slot
+	// freed budget), strictly obeying band caps and dedup invariants while
+	// keeping non-sovereign lower classes isolated and YieldStats/traces exact.
+	for i := range deferredSovereign {
+		r := deferredSovereign[i]
+		if covID, ok := coveredByHardWithKey(r.cand, &r.ck); ok {
+			markCovered(r.cand, covID)
+			continue
+		}
+		if priorID, dup := allChosenDedup.checkDuplicate(r.cand, &r.ck, false); dup {
+			markGlobalDup(r.cand, priorID)
+			continue
+		}
+		overGuard := r.cand.Bucket == BucketGuardrail && !r.cand.Pinned && (guardUsedCount >= guardCapCount || guardUsedBytes+r.size > guardCapBytes)
+		overProf := isCorePortraitProfile(r.cand) && (basicProfUsedCount >= basicProfCapCount || basicProfUsedBytes+r.size > basicProfCapBytes)
+		if r.size > mainRem || overGuard || overProf {
+			recordYield(r)
+			continue
+		}
+		mainChosen = append(mainChosen, r)
+		allChosenDedup.add(r.cand, &r.ck)
+		mainRem -= r.size
+		trackBand(r)
+		if r.cand.IsAutoHard() {
+			hardCoverIdx.addWithKey(r.cand, &r.ck)
+			if r.cand.FromLedger {
+				ledgerHardCoverIdx.addWithKey(r.cand, &r.ck)
+			}
+		}
 	}
 
 	nonStep0 := make([]applicabilityRanked, 0, len(mainChosen)+len(hotChosen))
