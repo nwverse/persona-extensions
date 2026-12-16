@@ -16,16 +16,19 @@ func TestTemplateAllowlistAndDefaults(t *testing.T) {
 		"utility_account":  {"service_type": L1, "provider": L1, "account_number": L2, "note": L2},
 		"emergency_health": {"blood_type": L3, "allergies": L3, "medical_notes": L3, "emergency_contact_name": L2, "emergency_contact_phone": L2, "emergency_relation": L2},
 		"key_contact":      {"name": L2, "relation": L1, "phone": L2, "alt_phone": L2, "address": L2, "birthday": L2, "note": L2},
+		"vehicle":          {"plate_number": L2, "model": L1, "vin": L3, "engine_number": L3, "insurer": L1, "inspection_expiry": L1, "insurance_expiry": L1, "note": L2},
+		"insurance":        {"policy_type": L1, "insurer": L1, "insured_person": L2, "policy_number": L3, "claim_phone": L1, "effective_date": L1, "expiry_date": L1, "note": L2},
+		"membership":       {"program": L1, "member_number": L2, "tier": L1, "bound_phone": L2, "expiry_date": L1, "note": L2},
 		"custom":           {"category": L1, "entries": L2, "label_1": L1, "value_1": L2, "label_2": L1, "value_2": L2, "label_3": L1, "value_3": L2},
 	}
-	for _, template := range RecordTemplates() {
+	for _, template := range BuiltinTemplates() {
 		for _, spec := range template.Fields {
 			want := defaults[template.ID][spec.Key]
 			kind, mask := Text, Hidden
 			switch spec.Key {
-			case "phone", "alt_phone", "company_phone", "emergency_contact_phone":
+			case "phone", "alt_phone", "company_phone", "emergency_contact_phone", "claim_phone", "bound_phone":
 				kind, mask = Phone, PhoneMask
-			case "bank_account", "card_number":
+			case "bank_account", "card_number", "vin", "engine_number", "policy_number", "member_number":
 				kind, mask = Number, LastFour
 			case "doc_number", "account_number", "tax_id":
 				mask = LastFour

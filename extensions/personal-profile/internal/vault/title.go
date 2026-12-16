@@ -16,6 +16,12 @@ func genericTemplateTitle(templateID string) string {
 		return "银行卡"
 	case "document":
 		return "证件"
+	case "vehicle":
+		return "车辆信息"
+	case "insurance":
+		return "保险保单"
+	case "membership":
+		return "会员与常旅客"
 	case "utility_account":
 		return "生活缴费"
 	case "key_contact":
@@ -68,11 +74,14 @@ func (record Record) derivedTitle(masked bool) string {
 		return cmp.Or(values["bank"], detail, maskedNumber(values["card_number"], LastFour), "银行卡")
 	case "document":
 		return cmp.Or(values["doc_type"], "证件")
+	case "vehicle":
+		return pairedTitle(values["plate_number"], values["model"], "车辆信息")
+	case "insurance":
+		return pairedTitle(values["insurer"], values["policy_type"], "保险保单")
+	case "membership":
+		return pairedTitle(values["program"], values["tier"], "会员与常旅客")
 	case "utility_account":
-		if values["service_type"] != "" && values["provider"] != "" {
-			return values["service_type"] + " · " + values["provider"]
-		}
-		return cmp.Or(values["service_type"], values["provider"], "生活缴费")
+		return pairedTitle(values["service_type"], values["provider"], "生活缴费")
 	case "key_contact":
 		return cmp.Or(values["name"], values["relation"], "重要联系人")
 	case "emergency_health":
@@ -87,6 +96,13 @@ func (record Record) derivedTitle(masked bool) string {
 		return cmp.Or(values["label_1"], values["label_2"], values["label_3"], "自定义")
 	}
 	return ""
+}
+
+func pairedTitle(first, second, fallback string) string {
+	if first != "" && second != "" {
+		return first + " · " + second
+	}
+	return cmp.Or(first, second, fallback)
 }
 
 func maskedNumber(value string, mask Mask) string {

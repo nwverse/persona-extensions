@@ -4,6 +4,17 @@ import "slices"
 
 type FieldType string
 type Mask string
+type FieldWidget string
+
+const (
+	WidgetText     FieldWidget = "text"
+	WidgetTextarea FieldWidget = "textarea"
+	WidgetNumber   FieldWidget = "number"
+	WidgetPhone    FieldWidget = "phone"
+	WidgetEmail    FieldWidget = "email"
+	WidgetDate     FieldWidget = "date"
+	WidgetSelect   FieldWidget = "select"
+)
 
 const (
 	Text   FieldType = "text"
@@ -23,6 +34,9 @@ type FieldSpec struct {
 	Semantic           string
 	Mask               Mask
 	DefaultSensitivity Sensitivity
+	Widget             FieldWidget
+	Options            []string
+	ExpiryAlert        bool
 }
 
 type Template struct {
@@ -33,9 +47,11 @@ type Template struct {
 func defaultSensitivity(semantic string) Sensitivity {
 	switch semantic {
 	case "display_name", "alias", "title", "company_address", "account_alias", "category", "label_1", "label_2", "label_3",
-		"doc_type", "bank", "card_type", "address_type", "purpose", "service_type", "provider", "relation":
+		"doc_type", "bank", "card_type", "address_type", "purpose", "service_type", "provider", "relation",
+		"model", "insurer", "inspection_expiry", "insurance_expiry", "policy_type", "claim_phone",
+		"effective_date", "expiry_date", "program", "tier":
 		return L1
-	case "national_id", "passport", "bank_card", "bank_account", "card_number", "doc_number", "blood_type", "allergies", "medical_notes":
+	case "national_id", "passport", "bank_card", "bank_account", "card_number", "doc_number", "blood_type", "allergies", "medical_notes", "vin", "engine_number", "policy_number":
 		return L3
 	default:
 		return L2
@@ -47,11 +63,22 @@ func spec(key, label string, kind FieldType, mask Mask) FieldSpec {
 	if key == "recipient" {
 		semantic = "name"
 	}
-	return FieldSpec{key, label, kind, semantic, mask, defaultSensitivity(semantic)}
+	widget := FieldWidget(kind)
+	switch key {
+	case "note", "entries", "medical_notes", "allergies":
+		widget = WidgetTextarea
+	case "tax_id", "doc_number", "account_number":
+		widget = WidgetNumber
+	}
+	return FieldSpec{Key: key, Label: label, Type: kind, Semantic: semantic, Mask: mask, DefaultSensitivity: defaultSensitivity(semantic), Widget: widget}
+}
+
+func dateSpec(key, label string, level Sensitivity, alert bool) FieldSpec {
+	return FieldSpec{Key: key, Label: label, Type: Text, Semantic: key, Mask: Hidden, DefaultSensitivity: level, Widget: WidgetDate, ExpiryAlert: alert}
 }
 
 func Templates() []Template {
-	catalog := RecordTemplates()
+	catalog := BuiltinTemplates()
 	for index, template := range catalog {
 		catalog[index].Fields = slices.DeleteFunc(template.Fields, func(spec FieldSpec) bool {
 			return spec.Key == "gender" || spec.Key == "display_name" || spec.Key == "entries"
@@ -60,6 +87,7 @@ func Templates() []Template {
 	return catalog
 }
 
+// RecordTemplates is the subset supported by the declarative v18 editor.
 func RecordTemplates() []Template {
 	return []Template{
 		{"identity", []FieldSpec{
@@ -104,8 +132,8 @@ func RecordTemplates() []Template {
 			spec("holder_name", "持证人", Text, Hidden),
 			spec("doc_number", "证件号", Text, LastFour),
 			spec("issuing_authority", "签发机关/国家", Text, Hidden),
-			spec("issue_date", "签发日期 YYYY-MM-DD", Text, Hidden),
-			spec("expiry_date", "到期日期 YYYY-MM-DD", Text, Hidden),
+			dateSpec("issue_date", "签发日期 YYYY-MM-DD", L2, false),
+			dateSpec("expiry_date", "到期日期 YYYY-MM-DD", L2, true),
 		}},
 		{"utility_account", []FieldSpec{
 			spec("service_type", "项目类型", Text, Hidden),
@@ -127,7 +155,7 @@ func RecordTemplates() []Template {
 			spec("phone", "手机号", Phone, PhoneMask),
 			spec("alt_phone", "备用电话", Phone, PhoneMask),
 			spec("address", "常用地址", Text, Hidden),
-			spec("birthday", "生日 YYYY-MM-DD", Text, Hidden),
+			dateSpec("birthday", "生日 YYYY-MM-DD", L2, false),
 			spec("note", "备注", Text, Hidden),
 		}},
 		{"custom", []FieldSpec{
@@ -143,7 +171,41 @@ func RecordTemplates() []Template {
 	}
 }
 
-var templates = RecordTemplates()
+// BuiltinTemplates returns the complete catalog for record storage, the bundle and MCP.
+func BuiltinTemplates() []Template {
+	return append(RecordTemplates(),
+		Template{"vehicle", []FieldSpec{
+			spec("plate_number", "车牌号", Text, Hidden),
+			spec("model", "车型", Text, Hidden),
+			spec("vin", "车架号 VIN", Number, LastFour),
+			spec("engine_number", "发动机号", Number, LastFour),
+			spec("insurer", "保险公司", Text, Hidden),
+			dateSpec("inspection_expiry", "年检到期日", L1, true),
+			dateSpec("insurance_expiry", "保险到期日", L1, true),
+			spec("note", "备注", Text, Hidden),
+		}},
+		Template{"insurance", []FieldSpec{
+			spec("policy_type", "险种", Text, Hidden),
+			spec("insurer", "保险公司", Text, Hidden),
+			spec("insured_person", "被保人", Text, Hidden),
+			spec("policy_number", "保单号", Number, LastFour),
+			spec("claim_phone", "报案/客服电话", Phone, PhoneMask),
+			dateSpec("effective_date", "生效日期", L1, false),
+			dateSpec("expiry_date", "到期/续保日期", L1, true),
+			spec("note", "备注", Text, Hidden),
+		}},
+		Template{"membership", []FieldSpec{
+			spec("program", "平台/航司/酒店", Text, Hidden),
+			spec("member_number", "会员号/卡号", Number, LastFour),
+			spec("tier", "等级", Text, Hidden),
+			spec("bound_phone", "绑定手机", Phone, PhoneMask),
+			dateSpec("expiry_date", "有效期", L1, true),
+			spec("note", "备注", Text, Hidden),
+		}},
+	)
+}
+
+var templates = BuiltinTemplates()
 
 func lookupTemplate(id string) (Template, bool) {
 	for _, template := range templates {

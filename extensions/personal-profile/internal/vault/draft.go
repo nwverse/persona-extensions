@@ -55,7 +55,7 @@ func (service *Service) PrepareDraft(input Record) (Draft, error) {
 	}
 	input.TemplateID = record.TemplateID
 	switch record.TemplateID {
-	case "bank_card", "document", "emergency_health":
+	case "bank_card", "document", "emergency_health", "vehicle", "insurance":
 		return Draft{}, ErrForbidden
 	}
 	fields, err := input.fields()

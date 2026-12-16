@@ -154,12 +154,9 @@ func (record Record) fields() ([]field, error) {
 		if !ok {
 			continue
 		}
-		if value == "" {
-			switch spec.Key {
-			case "gender", "display_name", "issue_date", "expiry_date", "birthday":
-				populated--
-				continue
-			}
+		if value == "" && (spec.Key == "gender" || spec.Key == "display_name" || spec.Widget == WidgetDate) {
+			populated--
+			continue
 		}
 		if strings.TrimSpace(value) == "" {
 			return nil, ErrInvalid
@@ -184,7 +181,8 @@ func (record Record) fields() ([]field, error) {
 				return nil, err
 			}
 			item.entries = entries
-		case "issue_date", "expiry_date", "birthday":
+		}
+		if spec.Widget == WidgetDate {
 			if _, err := time.Parse(time.DateOnly, value); err != nil {
 				return nil, ErrInvalid
 			}

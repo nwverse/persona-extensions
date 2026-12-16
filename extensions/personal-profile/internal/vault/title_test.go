@@ -28,6 +28,12 @@ func TestDeriveTitlesOnlyWhenBlank(t *testing.T) {
 		{"custom", map[string]string{"category": "爱好", "entries": "运动: 篮球"}, "爱好"},
 		{"custom", map[string]string{"entries": "\n 运动：篮球\n城市: 苏州"}, "运动"},
 		{"custom", map[string]string{"label_1": "编号", "value_1": "9527"}, "编号"},
+		{"vehicle", map[string]string{"plate_number": "京A12345", "model": "Civic"}, "京A12345 · Civic"},
+		{"vehicle", map[string]string{"plate_number": "京B00123"}, "京B00123"},
+		{"vehicle", map[string]string{"model": "Civic"}, "Civic"},
+		{"insurance", map[string]string{"insurer": "平安", "policy_type": "医疗险"}, "平安 · 医疗险"},
+		{"membership", map[string]string{"program": "Sky", "tier": "Gold"}, "Sky · Gold"},
+		{"membership", map[string]string{"program": "Sky"}, "Sky"},
 		{"emergency_health", map[string]string{"blood_type": "AB"}, "紧急健康"},
 	} {
 		record := Record{ID: test.want, SubjectID: "self", TemplateID: test.template, Fields: test.values}

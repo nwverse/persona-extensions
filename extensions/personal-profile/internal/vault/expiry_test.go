@@ -118,3 +118,31 @@ func TestExpiryAlertsFailClosed(t *testing.T) {
 		}
 	}
 }
+
+func TestEverydayRecordsAlertPerDateAndBlockSecrets(t *testing.T) {
+	svc, _, v := populated(t)
+	for _, r := range []Record{
+		{TemplateID: "vehicle", Fields: map[string]string{"model": "Civic", "plate_number": "京A12345", "vin": "VIN-99998888", "engine_number": "ENG-99998888", "inspection_expiry": "2028-01-02", "insurance_expiry": "2028-01-04"}},
+		{TemplateID: "insurance", Fields: map[string]string{"insurer": "Acme", "policy_number": "POL-99998888", "effective_date": "2028-01-01", "expiry_date": "2028-01-03"}},
+		{TemplateID: "membership", Fields: map[string]string{"program": "Sky", "expiry_date": "2028-01-04", "member_number": "MEM-12341234"}},
+	} {
+		r.ID, r.SubjectID = r.TemplateID, "self"
+		v = save(t, svc, v, Change{Record: &r})
+	}
+	now := time.Date(2028, 1, 1, 0, 0, 0, 0, time.UTC)
+	got, err := svc.ExpiryAlerts(now, 3)
+	if err != nil || len(got) != 4 || got[0].RecordID != "vehicle" || got[1].RecordID != "insurance" || got[2].RecordID != "membership" || got[3].RecordID != "vehicle" {
+		t.Fatalf("expected both vehicle dates, policy renewal and membership expiry: %+v, %v", got, err)
+	}
+	for key, id := range map[string]string{"vin": "vehicle", "engine_number": "vehicle", "policy_number": "insurance"} {
+		if _, err := svc.Project(Selection{RecordID: id, Fields: []string{key}}, View{Channel: ChannelChat, OneTimeReveal: true}); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("%s: %v", key, err)
+		}
+	}
+	for q, want := range map[string]int{"Civic": 1, "Acme": 1, "Sky": 1, "8888": 0, "京A12345": 0} {
+		hits, err := svc.Search(q, ChannelChat)
+		if err != nil || len(hits.Hits) != want {
+			t.Errorf("search %s: %+v, %v", q, hits, err)
+		}
+	}
+}

@@ -8,7 +8,7 @@ import (
 )
 
 func TestSensitivityMatrix(t *testing.T) {
-	for _, template := range RecordTemplates() {
+	for _, template := range BuiltinTemplates() {
 		for _, spec := range template.Fields {
 			original := sampleRecord(template.ID, spec.Key)
 			if spec.DefaultSensitivity > L1 {
