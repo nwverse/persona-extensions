@@ -90,6 +90,13 @@ func EntryIsMemberContainer(e *entry.Entry) bool {
 // resolution). Entries beyond claimsMemberMaxDepth from retained roots are
 // preserved so deep chains are never over-pruned.
 func ContractTopEntries(tops []*entry.Entry, lookup func(string) *entry.Entry) []*entry.Entry {
+	return ContractTopEntriesWithHotLookup(tops, lookup, nil)
+}
+
+// ContractTopEntriesWithHotLookup is ContractTopEntries with an optional
+// hot-tier-only lookup paired with MemberSummary.ColdClaims so containers with
+// ready ColdClaims projections never touch cold segment files.
+func ContractTopEntriesWithHotLookup(tops []*entry.Entry, lookup, hotLookup func(string) *entry.Entry) []*entry.Entry {
 	if len(tops) < 2 {
 		return tops
 	}
@@ -156,6 +163,18 @@ func ContractTopEntries(tops []*entry.Entry, lookup func(string) *entry.Entry) [
 		liveCache[id] = out
 		return out
 	}
+	resolveHotRaw := func(id string) *entry.Entry {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return nil
+		}
+		if hotLookup != nil {
+			if e := hotLookup(id); e != nil {
+				return e
+			}
+		}
+		return topByID[id]
+	}
 
 	type topDescKey struct {
 		id    string
@@ -175,6 +194,93 @@ func ContractTopEntries(tops []*entry.Entry, lookup func(string) *entry.Entry) [
 			pathVisited[rootID] = true
 		}
 		var walk func(cur *entry.Entry, depth int) (map[string]bool, bool)
+		var walkCold func(cm *entry.ColdClaimMember, depth int, localFound map[string]bool) bool
+		walkLiveChild := func(child *entry.Entry, depth int, localFound map[string]bool) bool {
+			if child == nil {
+				return false
+			}
+			cid := strings.TrimSpace(child.ID)
+			if cid == "" {
+				return false
+			}
+			if pathVisited[cid] {
+				return true
+			}
+			found[cid] = true
+			localFound[cid] = true
+			if EntryIsMemberContainer(child) && depth < claimsMemberMaxDepth {
+				pathVisited[cid] = true
+				subFound, subCycle := walk(child, depth)
+				delete(pathVisited, cid)
+				for sid := range subFound {
+					localFound[sid] = true
+				}
+				return subCycle
+			}
+			return false
+		}
+		walkCold = func(cm *entry.ColdClaimMember, depth int, localFound map[string]bool) bool {
+			if cm == nil || cm.Dead {
+				return false
+			}
+			if cm.CycleRef {
+				return true
+			}
+			if cm.HotRefID != "" {
+				var child *entry.Entry
+				if hotLookup != nil {
+					if he := resolveHotRaw(cm.HotRefID); he != nil {
+						if he.Live() {
+							child = he
+						} else if res, ok, inHot := resolveHotMergeChain(he, resolveHotRaw); inHot {
+							if ok && res != nil && res.Live() {
+								child = res
+							}
+						} else {
+							child = resolveLive(cm.HotRefID)
+						}
+					}
+				} else {
+					child = resolveLive(cm.HotRefID)
+				}
+				return walkLiveChild(child, depth, localFound)
+			}
+			if hotLookup != nil && cm.ID != "" {
+				if he := resolveHotRaw(cm.ID); he != nil {
+					var child *entry.Entry
+					if he.Live() {
+						child = he
+					} else if res, ok, inHot := resolveHotMergeChain(he, resolveHotRaw); inHot {
+						if ok && res != nil && res.Live() {
+							child = res
+						}
+					} else {
+						child = resolveLive(cm.ID)
+					}
+					return walkLiveChild(child, depth, localFound)
+				}
+			}
+			cid := strings.TrimSpace(cm.ID)
+			if cid == "" {
+				return false
+			}
+			if pathVisited[cid] {
+				return true
+			}
+			found[cid] = true
+			localFound[cid] = true
+			cycleHit := false
+			if cm.Container && depth < claimsMemberMaxDepth {
+				pathVisited[cid] = true
+				for k := range cm.Members {
+					if walkCold(&cm.Members[k], depth+1, localFound) {
+						cycleHit = true
+					}
+				}
+				delete(pathVisited, cid)
+			}
+			return cycleHit
+		}
 		walk = func(cur *entry.Entry, depth int) (map[string]bool, bool) {
 			if depth >= claimsMemberMaxDepth || cur == nil || !EntryIsMemberContainer(cur) {
 				return nil, false
@@ -205,36 +311,72 @@ func ContractTopEntries(tops []*entry.Entry, lookup func(string) *entry.Entry) [
 			if curID != "" {
 				seenSibling[curID] = true
 			}
+			useColdSummary := cur.MemberSummary.ColdClaimsReady()
+			var coldByRef map[string]*entry.ColdClaimMember
+			if useColdSummary && len(cur.MemberSummary.ColdClaims) > 8 {
+				coldByRef = make(map[string]*entry.ColdClaimMember, len(cur.MemberSummary.ColdClaims))
+				for k := range cur.MemberSummary.ColdClaims {
+					if ref := cur.MemberSummary.ColdClaims[k].MemberRefID(); ref != "" {
+						coldByRef[ref] = &cur.MemberSummary.ColdClaims[k]
+					}
+				}
+			}
+			findCold := func(ref string) *entry.ColdClaimMember {
+				if coldByRef != nil {
+					return coldByRef[ref]
+				}
+				return cur.MemberSummary.ColdClaimByRef(ref)
+			}
 			for _, rawID := range cur.Members {
 				mid := strings.TrimSpace(rawID)
 				if mid == "" || seenSibling[mid] {
 					continue
 				}
 				seenSibling[mid] = true
-				child := resolveLive(mid)
-				if child == nil {
-					continue
+				if useColdSummary {
+					if hotLookup != nil {
+						if he := resolveHotRaw(mid); he != nil {
+							if he.Live() {
+								if walkLiveChild(he, depth+1, localFound) {
+									cycleHit = true
+								}
+								continue
+							}
+							if res, ok, inHot := resolveHotMergeChain(he, resolveHotRaw); inHot {
+								if ok && res != nil && res.Live() {
+									if walkLiveChild(res, depth+1, localFound) {
+										cycleHit = true
+									}
+								}
+								continue
+							}
+							if cm := findCold(mid); cm != nil {
+								if walkCold(cm, depth+1, localFound) {
+									cycleHit = true
+								}
+								continue
+							}
+							if walkLiveChild(resolveLive(mid), depth+1, localFound) {
+								cycleHit = true
+							}
+							continue
+						}
+						if cm := findCold(mid); cm != nil {
+							if walkCold(cm, depth+1, localFound) {
+								cycleHit = true
+							}
+						}
+						continue
+					}
+					if cm := findCold(mid); cm != nil {
+						if walkCold(cm, depth+1, localFound) {
+							cycleHit = true
+						}
+						continue
+					}
 				}
-				cid := strings.TrimSpace(child.ID)
-				if cid == "" {
-					continue
-				}
-				if pathVisited[cid] {
+				if walkLiveChild(resolveLive(mid), depth+1, localFound) {
 					cycleHit = true
-					continue
-				}
-				found[cid] = true
-				localFound[cid] = true
-				if EntryIsMemberContainer(child) && depth+1 < claimsMemberMaxDepth {
-					pathVisited[cid] = true
-					subFound, subCycle := walk(child, depth+1)
-					delete(pathVisited, cid)
-					if subCycle {
-						cycleHit = true
-					}
-					for sid := range subFound {
-						localFound[sid] = true
-					}
 				}
 			}
 			if curID != "" && !cycleHit {
@@ -831,6 +973,48 @@ func ResolveEntryMergeChain(e *entry.Entry, lookup func(string) *entry.Entry) (*
 	return nil, false
 }
 
+// resolveHotMergeChain follows e.MergedInto strictly inside hotLookup.
+// It returns inHot=true when the chain terminates (live, terminal dead, cycle,
+// or hop limit) without ever stepping onto a non-hot ID, and inHot=false as
+// soon as a target ID is absent from hotLookup.
+func resolveHotMergeChain(e *entry.Entry, hotLookup func(string) *entry.Entry) (resolved *entry.Entry, ok bool, inHot bool) {
+	if e == nil {
+		return nil, false, true
+	}
+	if e.Live() {
+		return e, true, true
+	}
+	nextID := strings.TrimSpace(e.MergedInto)
+	if nextID == "" {
+		return e, true, true
+	}
+	if hotLookup == nil {
+		return nil, false, false
+	}
+	seen := map[string]bool{}
+	if id := strings.TrimSpace(e.ID); id != "" {
+		seen[id] = true
+	}
+	for hops := 0; hops < maxEntryMergeHops; hops++ {
+		if nextID == "" || seen[nextID] {
+			return nil, false, true
+		}
+		seen[nextID] = true
+		cur := hotLookup(nextID)
+		if cur == nil {
+			return nil, false, false
+		}
+		if cur.Live() {
+			return cur, true, true
+		}
+		nextID = strings.TrimSpace(cur.MergedInto)
+		if nextID == "" {
+			return cur, true, true
+		}
+	}
+	return nil, false, true
+}
+
 // BuildContractMembers constructs the ClaimsMember tree for a line or container
 // resting on tops, shared by exitline, exitaudit.ContractMembers, and
 // applicability-import so every reader obeys one exact contract:
@@ -850,39 +1034,132 @@ func BuildContractMembers(
 	born func(*entry.Entry) string,
 	useClaims bool,
 ) []ClaimsMember {
+	return BuildContractMembersWithHotLookup(tops, lookup, nil, corrections, born, useClaims)
+}
+
+// BuildContractMembersWithHotLookup is BuildContractMembers with an optional
+// hot-tier-only lookup. When useClaims is true and a container carries a ready
+// MemberSummary.ColdClaims projection, non-hot members are resolved directly
+// from MemberSummary.ColdClaims (and hot members from hotLookup) with zero
+// calls to lookup (zero cold segment I/O). Uncomputed legacy containers
+// (ColdClaimsVersion == 0) fall back transparently to lookup.
+func BuildContractMembersWithHotLookup(
+	tops []*entry.Entry,
+	lookup func(string) *entry.Entry,
+	hotLookup func(string) *entry.Entry,
+	corrections func(string) []ClaimsCorrection,
+	born func(*entry.Entry) string,
+	useClaims bool,
+) []ClaimsMember {
 	if len(tops) == 0 {
 		return nil
 	}
+	// Fast zero-map path for a single live non-container entry.
+	if len(tops) == 1 {
+		e := tops[0]
+		if e == nil {
+			return nil
+		}
+		if e.Live() && !EntryIsMemberContainer(e) {
+			if born == nil {
+				born = entry.ClaimBirthChannel
+			}
+			var mc []ClaimsCorrection
+			if corrections != nil {
+				mc = corrections(e.ID)
+			}
+			m := ClaimsMember{
+				ID:          strings.TrimSpace(e.ID),
+				Entry:       e,
+				Born:        born(e),
+				Corrections: mc,
+			}
+			if useClaims {
+				m.Claims = e.Claims
+			}
+			return []ClaimsMember{m}
+		}
+	}
+	build, _ := newContractMemberBuilder(lookup, hotLookup, corrections, born, useClaims, len(tops) > 1)
+	out := make([]ClaimsMember, 0, len(tops))
+	for _, e := range tops {
+		if m, ok, _, _ := build(e, 1); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// BuildColdClaimMemberWithHotLookup converts a single pre-aggregated
+// entry.ColdClaimMember subtree into a ClaimsMember using the same hot-lookup,
+// depth, and cycle-detection rules as BuildContractMembersWithHotLookup, with
+// zero cold segment I/O for non-hot descendants.
+func BuildColdClaimMemberWithHotLookup(
+	cm *entry.ColdClaimMember,
+	lookup func(string) *entry.Entry,
+	hotLookup func(string) *entry.Entry,
+	corrections func(string) []ClaimsCorrection,
+	born func(*entry.Entry) string,
+) (ClaimsMember, bool) {
+	if cm == nil {
+		return ClaimsMember{}, false
+	}
+	_, buildCold := newContractMemberBuilder(lookup, hotLookup, corrections, born, true, false)
+	m, ok, _, _ := buildCold(cm, 1, false)
+	return m, ok
+}
+
+func newContractMemberBuilder(
+	lookup func(string) *entry.Entry,
+	hotLookup func(string) *entry.Entry,
+	corrections func(string) []ClaimsCorrection,
+	born func(*entry.Entry) string,
+	useClaims bool,
+	multiTop bool,
+) (
+	build func(e *entry.Entry, depth int) (ClaimsMember, bool, bool, map[string]bool),
+	buildCold func(cm *entry.ColdClaimMember, depth int, hostResident bool) (ClaimsMember, bool, bool, map[string]bool),
+) {
 	if born == nil {
 		born = entry.ClaimBirthChannel
 	}
+	var lookupMemo map[string]*entry.Entry
 	var cachedLookup func(string) *entry.Entry
 	if lookup != nil {
-		lookupMemo := map[string]*entry.Entry{}
 		cachedLookup = func(id string) *entry.Entry {
 			id = strings.TrimSpace(id)
 			if id == "" {
 				return nil
 			}
-			if e, ok := lookupMemo[id]; ok {
-				return e
+			if lookupMemo != nil {
+				if e, ok := lookupMemo[id]; ok {
+					return e
+				}
 			}
 			e := lookup(id)
+			if lookupMemo == nil {
+				lookupMemo = make(map[string]*entry.Entry, 8)
+			}
 			lookupMemo[id] = e
 			return e
 		}
 	}
-	var cachedCorrections func(string) []ClaimsCorrection
-	if corrections != nil {
-		corrMemo := map[string][]ClaimsCorrection{}
-		cachedCorrections = func(id string) []ClaimsCorrection {
+	var corrMemo map[string][]ClaimsCorrection
+	cachedCorrectionsForContainer := func(id string) []ClaimsCorrection {
+		if corrections == nil {
+			return nil
+		}
+		if corrMemo != nil {
 			if c, ok := corrMemo[id]; ok {
 				return c
 			}
-			c := corrections(id)
-			corrMemo[id] = c
-			return c
 		}
+		c := corrections(id)
+		if corrMemo == nil {
+			corrMemo = make(map[string][]ClaimsCorrection, 4)
+		}
+		corrMemo[id] = c
+		return c
 	}
 
 	type buildMemoKey struct {
@@ -893,14 +1170,157 @@ func BuildContractMembers(
 		member      ClaimsMember
 		descendants map[string]bool
 	}
-	memo := map[buildMemoKey]buildMemoVal{}
-	pathVisited := map[string]bool{}
-	var build func(e *entry.Entry, depth int) (ClaimsMember, bool, bool, map[string]bool)
+	var memo map[buildMemoKey]buildMemoVal
+	var pathBuf [claimsMemberMaxDepth + 2]string
+	pathVisited := pathBuf[:0]
+	inPath := func(id string) bool {
+		for _, pid := range pathVisited {
+			if pid == id {
+				return true
+			}
+		}
+		return false
+	}
+	hasDescConflict := func(desc map[string]bool) bool {
+		if len(desc) == 0 {
+			return false
+		}
+		for _, pid := range pathVisited {
+			if desc[pid] {
+				return true
+			}
+		}
+		return false
+	}
+
+	buildCold = func(cm *entry.ColdClaimMember, depth int, hostResident bool) (ClaimsMember, bool, bool, map[string]bool) {
+		if cm == nil {
+			return ClaimsMember{}, false, false, nil
+		}
+		if cm.CycleRef {
+			return ClaimsMember{}, false, true, nil
+		}
+		if cm.Dead {
+			return ClaimsMember{
+				ID:        strings.TrimSpace(cm.ID),
+				Dead:      true,
+				DeadCause: cm.DeadCause,
+			}, true, false, nil
+		}
+		if cm.HotRefID != "" {
+			var he *entry.Entry
+			if hotLookup != nil {
+				he = hotLookup(cm.HotRefID)
+			} else if cachedLookup != nil {
+				he = cachedLookup(cm.HotRefID)
+			}
+			if he == nil {
+				return ClaimsMember{}, false, false, nil
+			}
+			return build(he, depth)
+		}
+		cid := strings.TrimSpace(cm.ID)
+		if hotLookup != nil && cid != "" {
+			if he := hotLookup(cid); he != nil {
+				return build(he, depth)
+			}
+		}
+		if cid != "" {
+			if inPath(cid) {
+				return ClaimsMember{}, false, true, nil
+			}
+			if memo != nil {
+				memoDepth := 0
+				if cm.Container {
+					memoDepth = depth
+				}
+				if cached, ok := memo[buildMemoKey{id: cid, depth: memoDepth}]; ok && !hasDescConflict(cached.descendants) {
+					return cached.member, true, false, cached.descendants
+				}
+			}
+		}
+		if !cm.Container {
+			var mc []ClaimsCorrection
+			if corrections != nil {
+				mc = corrections(cid)
+			}
+			m := ClaimsMember{ID: cid, Corrections: mc, ColdSummary: cm, ColdSummaryResident: hostResident}
+			if cid != "" && (multiTop || depth > 2 || memo != nil) {
+				if memo == nil {
+					memo = make(map[buildMemoKey]buildMemoVal, 8)
+				}
+				memo[buildMemoKey{id: cid, depth: 0}] = buildMemoVal{member: m}
+			}
+			return m, true, false, nil
+		}
+		if cid != "" {
+			pathVisited = append(pathVisited, cid)
+			defer func() { pathVisited = pathVisited[:len(pathVisited)-1] }()
+		}
+		m := ClaimsMember{ID: cid, Corrections: cachedCorrectionsForContainer(cid)}
+		cycleHit := false
+		needDesc := multiTop || depth > 1
+		var desc map[string]bool
+		if needDesc && cid != "" {
+			desc = map[string]bool{cid: true}
+		}
+		if depth < claimsMemberMaxDepth && len(cm.Members) > 0 {
+			m.Members = make([]ClaimsMember, 0, len(cm.Members))
+			for i := range cm.Members {
+				child, ok, subCycle, subDesc := buildCold(&cm.Members[i], depth+1, hostResident)
+				if subCycle {
+					cycleHit = true
+				}
+				if ok {
+					m.Members = append(m.Members, child)
+					if needDesc {
+						if len(subDesc) > 0 {
+							if desc == nil {
+								desc = make(map[string]bool, len(subDesc))
+							}
+							for did := range subDesc {
+								desc[did] = true
+							}
+						} else if child.ID != "" {
+							if desc == nil {
+								desc = map[string]bool{}
+							}
+							desc[child.ID] = true
+						}
+					}
+				}
+			}
+		}
+		if cid != "" && !cycleHit && needDesc {
+			if memo == nil {
+				memo = make(map[buildMemoKey]buildMemoVal, 8)
+			}
+			memo[buildMemoKey{id: cid, depth: depth}] = buildMemoVal{member: m, descendants: desc}
+		}
+		return m, true, cycleHit, desc
+	}
+
 	build = func(e *entry.Entry, depth int) (ClaimsMember, bool, bool, map[string]bool) {
 		if e == nil {
 			return ClaimsMember{}, false, false, nil
 		}
 		if !e.Live() {
+			if hotLookup != nil {
+				if res, ok, inHot := resolveHotMergeChain(e, hotLookup); inHot {
+					if !ok || res == nil {
+						return ClaimsMember{ID: strings.TrimSpace(e.ID), Dead: true}, true, false, nil
+					}
+					if !res.Live() {
+						return ClaimsMember{
+							ID:        strings.TrimSpace(res.ID),
+							Dead:      true,
+							DeadCause: DeadCauseOfEntry(res),
+						}, true, false, nil
+					}
+					e = res
+					goto resolvedLive
+				}
+			}
 			resolved, ok := ResolveEntryMergeChain(e, cachedLookup)
 			if !ok || resolved == nil {
 				return ClaimsMember{ID: strings.TrimSpace(e.ID), Dead: true}, true, false, nil
@@ -914,96 +1334,184 @@ func BuildContractMembers(
 			}
 			e = resolved
 		}
+	resolvedLive:
 		id := strings.TrimSpace(e.ID)
+		isContainer := EntryIsMemberContainer(e)
 		if id != "" {
-			if pathVisited[id] {
+			if inPath(id) {
 				return ClaimsMember{}, false, true, nil
 			}
-			memoDepth := 0
-			if EntryIsMemberContainer(e) {
-				memoDepth = depth
-			}
-			mkey := buildMemoKey{id: id, depth: memoDepth}
-			if cached, ok := memo[mkey]; ok {
-				conflict := false
-				for pid := range pathVisited {
-					if cached.descendants[pid] {
-						conflict = true
-						break
-					}
+			if memo != nil {
+				memoDepth := 0
+				if isContainer {
+					memoDepth = depth
 				}
-				if !conflict {
+				if cached, ok := memo[buildMemoKey{id: id, depth: memoDepth}]; ok && !hasDescConflict(cached.descendants) {
 					return cached.member, true, false, cached.descendants
 				}
 			}
-			pathVisited[id] = true
-			defer delete(pathVisited, id)
 		}
-		var mc []ClaimsCorrection
-		if cachedCorrections != nil {
-			mc = cachedCorrections(e.ID)
-		}
-		m := ClaimsMember{ID: id, Corrections: mc}
-		if !EntryIsMemberContainer(e) {
-			m.Entry = e
-			m.Born = born(e)
+		if !isContainer {
+			var mc []ClaimsCorrection
+			if corrections != nil {
+				mc = corrections(e.ID)
+			}
+			m := ClaimsMember{ID: id, Corrections: mc, Entry: e, Born: born(e)}
 			if useClaims {
 				m.Claims = e.Claims
 			}
-			var desc map[string]bool
-			if id != "" {
-				desc = map[string]bool{id: true}
-				memo[buildMemoKey{id: id, depth: 0}] = buildMemoVal{member: m, descendants: desc}
+			if id != "" && (multiTop || depth > 2 || memo != nil) {
+				if memo == nil {
+					memo = make(map[buildMemoKey]buildMemoVal, 8)
+				}
+				memo[buildMemoKey{id: id, depth: 0}] = buildMemoVal{member: m}
 			}
-			return m, true, false, desc
+			return m, true, false, nil
 		}
-		cycleHit := false
-		var desc map[string]bool
 		if id != "" {
+			pathVisited = append(pathVisited, id)
+			defer func() { pathVisited = pathVisited[:len(pathVisited)-1] }()
+		}
+		m := ClaimsMember{ID: id, Corrections: cachedCorrectionsForContainer(e.ID)}
+		cycleHit := false
+		needDesc := multiTop || depth > 1
+		var desc map[string]bool
+		if needDesc && id != "" {
 			desc = map[string]bool{id: true}
 		}
-		if depth < claimsMemberMaxDepth && cachedLookup != nil {
-			seenSibling := map[string]bool{}
-			if id != "" {
-				seenSibling[id] = true
+		useColdSummary := useClaims && e.MemberSummary.ColdClaimsReady()
+		hostResident := useColdSummary && hotLookup != nil && id != "" && hotLookup(id) == e
+		if depth < claimsMemberMaxDepth && len(e.Members) > 0 && (cachedLookup != nil || hotLookup != nil || useColdSummary) {
+			m.Members = make([]ClaimsMember, 0, len(e.Members))
+			var coldByRef map[string]*entry.ColdClaimMember
+			if useColdSummary && len(e.MemberSummary.ColdClaims) > 8 {
+				coldByRef = make(map[string]*entry.ColdClaimMember, len(e.MemberSummary.ColdClaims))
+				for i := range e.MemberSummary.ColdClaims {
+					if ref := e.MemberSummary.ColdClaims[i].MemberRefID(); ref != "" {
+						coldByRef[ref] = &e.MemberSummary.ColdClaims[i]
+					}
+				}
 			}
-			for _, sid := range e.Members {
-				sid = strings.TrimSpace(sid)
-				if sid == "" || seenSibling[sid] {
-					continue
+			findCold := func(ref string) *entry.ColdClaimMember {
+				if coldByRef != nil {
+					return coldByRef[ref]
 				}
-				seenSibling[sid] = true
-				se := cachedLookup(sid)
-				if se == nil {
-					continue
-				}
-				child, ok, subCycle, subDesc := build(se, depth+1)
+				return e.MemberSummary.ColdClaimByRef(ref)
+			}
+			addChild := func(child ClaimsMember, ok, subCycle bool, subDesc map[string]bool) {
 				if subCycle {
 					cycleHit = true
 				}
 				if ok {
 					m.Members = append(m.Members, child)
-					for did := range subDesc {
-						if desc == nil {
-							desc = map[string]bool{}
+					if needDesc {
+						if len(subDesc) > 0 {
+							if desc == nil {
+								desc = make(map[string]bool, len(subDesc))
+							}
+							for did := range subDesc {
+								desc[did] = true
+							}
+						} else if child.ID != "" {
+							if desc == nil {
+								desc = map[string]bool{}
+							}
+							desc[child.ID] = true
 						}
-						desc[did] = true
 					}
 				}
 			}
+			var seenSiblingMap map[string]bool
+			var seenSiblingSmall [8]string
+			seenSiblingSmallN := 0
+			if len(e.Members) > len(seenSiblingSmall) {
+				seenSiblingMap = make(map[string]bool, len(e.Members)+1)
+				if id != "" {
+					seenSiblingMap[id] = true
+				}
+			}
+			isSeenSibling := func(sid string) bool {
+				if sid == id {
+					return true
+				}
+				if seenSiblingMap != nil {
+					if seenSiblingMap[sid] {
+						return true
+					}
+					seenSiblingMap[sid] = true
+					return false
+				}
+				for i := 0; i < seenSiblingSmallN; i++ {
+					if seenSiblingSmall[i] == sid {
+						return true
+					}
+				}
+				seenSiblingSmall[seenSiblingSmallN] = sid
+				seenSiblingSmallN++
+				return false
+			}
+			for _, sid := range e.Members {
+				sid = strings.TrimSpace(sid)
+				if sid == "" || isSeenSibling(sid) {
+					continue
+				}
+				if useColdSummary {
+					if hotLookup != nil {
+						if he := hotLookup(sid); he != nil {
+							if he.Live() {
+								addChild(build(he, depth+1))
+								continue
+							}
+							if res, ok, inHot := resolveHotMergeChain(he, hotLookup); inHot {
+								if !ok || res == nil {
+									addChild(ClaimsMember{ID: strings.TrimSpace(he.ID), Dead: true}, true, false, nil)
+								} else if !res.Live() {
+									addChild(ClaimsMember{
+										ID:        strings.TrimSpace(res.ID),
+										Dead:      true,
+										DeadCause: DeadCauseOfEntry(res),
+									}, true, false, nil)
+								} else {
+									addChild(build(res, depth+1))
+								}
+								continue
+							}
+							if cm := findCold(sid); cm != nil {
+								addChild(buildCold(cm, depth+1, hostResident))
+								continue
+							}
+							addChild(build(he, depth+1))
+							continue
+						}
+						if cm := findCold(sid); cm != nil {
+							addChild(buildCold(cm, depth+1, hostResident))
+						}
+						continue
+					}
+					if cm := findCold(sid); cm != nil {
+						addChild(buildCold(cm, depth+1, hostResident))
+						continue
+					}
+				}
+				if cachedLookup == nil {
+					continue
+				}
+				se := cachedLookup(sid)
+				if se == nil {
+					continue
+				}
+				addChild(build(se, depth+1))
+			}
 		}
-		if id != "" && !cycleHit {
+		if id != "" && !cycleHit && needDesc {
+			if memo == nil {
+				memo = make(map[buildMemoKey]buildMemoVal, 8)
+			}
 			memo[buildMemoKey{id: id, depth: depth}] = buildMemoVal{member: m, descendants: desc}
 		}
 		return m, true, cycleHit, desc
 	}
-	out := make([]ClaimsMember, 0, len(tops))
-	for _, e := range tops {
-		if m, ok, _, _ := build(e, 1); ok {
-			out = append(out, m)
-		}
-	}
-	return out
+	return build, buildCold
 }
 
 // ClaimsEffectiveValidTime is the single shared per-group time-window

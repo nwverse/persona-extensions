@@ -148,6 +148,26 @@ func hubResolveRecallProject(entryPoint, explicitProject, boundSlug, boundName s
 	return "", ""
 }
 
+// hubResolveRecallProjectSNR mirrors Hub memrecall.ResolveProject using the same
+// project normalizer as hubRecallEntryProjectMatch (rejecting only "" and "global").
+func hubResolveRecallProjectSNR(entryPoint, explicitProject, boundSlug, boundName string) (slug, name string) {
+	if exp := hubRecallNormalizeProject(explicitProject); exp != "" {
+		if entryPoint == hubEntryPointLeader && hubRecallNormalizeProject(boundSlug) == exp {
+			return exp, strings.TrimSpace(boundName)
+		}
+		return exp, ""
+	}
+	if entryPoint == hubEntryPointLeader {
+		if bSlug := hubRecallNormalizeProject(boundSlug); bSlug != "" {
+			return bSlug, strings.TrimSpace(boundName)
+		}
+		if bName := strings.TrimSpace(boundName); bName != "" {
+			return hubRecallNormalizeProject(bName), bName
+		}
+	}
+	return "", ""
+}
+
 // --- Unified Cross-Channel Dedup Chain ---
 
 // hubTurnDedup tracks every entry already delivered in earlier Context() channels of the current turn
@@ -758,11 +778,21 @@ type hubRecallCallResult struct {
 	ExcludedByProject    int
 	CandidatesBeforePack int
 	TruncatedByBudget    int
+	Tier1Bytes           int
+	SummaryHits          int
+	SelectedTiers        []int
+	SelectedLayers       []string
 }
 
 // RecallWithLedger executes one decisions_query call with atomic per-session deduplication
 // and unified entryProjectMatch + leader fallback, preserving exact Hub sort keys (NO R_ctx!)
 // and exact 3,072 B per-call budget (NO budget staircase!).
+//
+// Turn lifecycle boundary: RecallWithLedger uses getOrCreateSlot so legacy v0.8 parity
+// fixtures that skip BeginTurn still deduplicate within a session. Callers simulating live
+// turn lifecycles must call BeginTurn before RecallWithLedger (as hubReplayTurnArmV8WithSNR
+// does via hubAssembleTurnContext). To test strict Hub post-restart no-active-turn fallback
+// (no deduplication and tier1Used == 0 when BeginTurn has not run), call hubSelectRecallSNRInTurn.
 func (l *hubTurnRecallLedger) RecallWithLedger(req hubRecallRequest) hubRecallCallResult {
 	maxBytes := req.MaxBytes
 	if maxBytes <= 0 {
@@ -776,7 +806,16 @@ func (l *hubTurnRecallLedger) RecallWithLedger(req hubRecallRequest) hubRecallCa
 	if vis == nil {
 		vis = hubVisible
 	}
-	projSlug, projName := hubResolveRecallProject(entryPoint, req.ExplicitProject, req.BoundProjectSlug, req.BoundProjectName)
+	snrEnabled := hubRecallSNRFromEnvironment()
+	if req.SNREnabled != nil {
+		snrEnabled = *req.SNREnabled
+	}
+	var projSlug, projName string
+	if snrEnabled {
+		projSlug, projName = hubResolveRecallProjectSNR(entryPoint, req.ExplicitProject, req.BoundProjectSlug, req.BoundProjectName)
+	} else {
+		projSlug, projName = hubResolveRecallProject(entryPoint, req.ExplicitProject, req.BoundProjectSlug, req.BoundProjectName)
+	}
 	terms := hubRecallTerms(req.Tag)
 
 	res := hubRecallCallResult{
@@ -788,10 +827,6 @@ func (l *hubTurnRecallLedger) RecallWithLedger(req hubRecallRequest) hubRecallCa
 		return res
 	}
 
-	snrEnabled := hubRecallSNRFromEnvironment()
-	if req.SNREnabled != nil {
-		snrEnabled = *req.SNREnabled
-	}
 	if snrEnabled && (len(terms) > 0 || projSlug != "" || projName != "") {
 		return l.recallWithLedgerSNR(req, maxBytes, vis, projSlug, projName, res)
 	}
@@ -1056,14 +1091,15 @@ func hubRecallArm0PerCallStats(
 
 // hubArmV8TurnResult holds the Arm-V8 (turn dedup ledger + unified project match + cross-channel dedup) replay output for one turn.
 type hubArmV8TurnResult struct {
-	Context       hubTurnContextResult
-	CallResults   []hubRecallCallResult
-	RecallHits    []memsrc.Entry
-	RecallText    string
-	RecallBytes   int
-	MaxCallBytes  int
-	DupCounts     hubWithinTurnDupCounts
-	CallTagTraces []hubRecallTagTrace
+	Context        hubTurnContextResult
+	CallResults    []hubRecallCallResult
+	RecallHits     []memsrc.Entry
+	RecallText     string
+	RecallBytes    int
+	MaxCallBytes   int
+	TurnTier1Bytes int
+	DupCounts      hubWithinTurnDupCounts
+	CallTagTraces  []hubRecallTagTrace
 }
 
 // hubReplayTurnArmV8 runs one turn under Arm-V8:
@@ -1082,6 +1118,23 @@ func hubReplayTurnArmV8(
 	explicitProject string,
 	tierOf func(memsrc.Entry) string,
 	maxBytes int,
+) hubArmV8TurnResult {
+	return hubReplayTurnArmV8WithSNR(session, pool, visible, extraStandingIDs, extraStandingTexts, query, tags, explicitProject, tierOf, maxBytes, nil)
+}
+
+// hubReplayTurnArmV8WithSNR runs hubReplayTurnArmV8 with an optional explicit override for the
+// tiered SNR recall selector (nil follows PERSONA_MEMRECALL_SNR from the environment).
+func hubReplayTurnArmV8WithSNR(
+	session string,
+	pool []memsrc.Entry,
+	visible func(memsrc.Entry) bool,
+	extraStandingIDs, extraStandingTexts []string,
+	query string,
+	tags []string,
+	explicitProject string,
+	tierOf func(memsrc.Entry) string,
+	maxBytes int,
+	snrEnabled *bool,
 ) hubArmV8TurnResult {
 	if maxBytes <= 0 {
 		maxBytes = hubRecallMaxBytes
@@ -1156,6 +1209,7 @@ func hubReplayTurnArmV8(
 			Pool:            pool,
 			Visible:         visible,
 			MaxBytes:        maxBytes,
+			SNREnabled:      snrEnabled,
 		})
 		out.CallResults = append(out.CallResults, callRes)
 		if callRes.UsedBytes > out.MaxCallBytes {
@@ -1205,6 +1259,7 @@ func hubReplayTurnArmV8(
 		out.CallTagTraces = append(out.CallTagTraces, tt)
 		allLines = append(allLines, callRes.Lines...)
 	}
+	out.TurnTier1Bytes = ledger.SessionTier1Bytes(session)
 	if len(allLines) > 0 {
 		out.RecallText = strings.Join(allLines, "\n") + "\n"
 	}

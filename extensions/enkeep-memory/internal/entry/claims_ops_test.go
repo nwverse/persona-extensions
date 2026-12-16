@@ -226,3 +226,78 @@ func TestClaimsForgetEraErrors(t *testing.T) {
 		t.Fatalf("expected ErrClaimsVersion, got %v", err)
 	}
 }
+
+func TestClaimsForgetEraRemovesUnreferencedHistoryCoords(t *testing.T) {
+	liveKey, _, err := NormalizeClaimKey(ClaimKey{
+		Sc: []ClaimScope{{K: ScopeProject, N: "Greenhouse"}},
+		Ss: ClaimStated,
+		D:  true,
+	}, "2026-12-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyKey, _, err := NormalizeClaimKey(ClaimKey{
+		Sc: []ClaimScope{{K: ScopeProject, N: "Pantry"}},
+		Ss: ClaimStated,
+		D:  true,
+	}, "2026-12-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Group 1 has an unreferenced history coord at index 0 ahead of a referenced
+	// live coord at index 1; ForgetEra must drop the orphan history coord and
+	// renumber the live unit reference from 1 to 0.
+	// Group 2 has only an unreferenced history coord and no units/Tr; it must be
+	// dropped completely.
+	c := &Claims{
+		V: ClaimsVersion,
+		G: []ClaimGroup{
+			{
+				ID: ClaimGroupID(liveKey),
+				K:  liveKey,
+				P: []ClaimCoord{
+					{S: SrcChat, Sp: "greenhouse", Era: EraHistory},
+					{S: SrcChat, Sp: "greenhouse"},
+				},
+				U: []ClaimUnit{
+					{R: "chats/garden-club", X: []ClaimUnitCoord{{I: 1, D: "2026-12-01:0"}}},
+				},
+			},
+			{
+				ID: ClaimGroupID(emptyKey),
+				K:  emptyKey,
+				P: []ClaimCoord{
+					{S: SrcChat, Sp: "pantry", Era: EraHistory},
+				},
+				U: []ClaimUnit{},
+			},
+		},
+	}
+
+	changed, err := c.ForgetEra(EraHistory)
+	if err != nil {
+		t.Fatalf("ForgetEra: %v", err)
+	}
+	if !changed {
+		t.Fatal("expected ForgetEra to report changed=true when pruning orphan history coords")
+	}
+	if !c.GroupsWellFormed() {
+		t.Fatalf("groups not well-formed after pruning orphan history coords: %+v", c.G)
+	}
+	if len(c.G) != 1 {
+		t.Fatalf("expected 1 surviving group, got %d (%+v)", len(c.G), c.G)
+	}
+	g := c.G[0]
+	if len(g.P) != 1 || g.P[0].Era != "" {
+		t.Fatalf("orphan history coord survived: %+v", g.P)
+	}
+	if len(g.U) != 1 || len(g.U[0].X) != 1 || g.U[0].X[0].I != 0 {
+		t.Fatalf("live coord index not renumbered after compaction: %+v", g.U)
+	}
+
+	// Second call is a no-op.
+	if changed2, err := c.ForgetEra(EraHistory); err != nil || changed2 {
+		t.Fatalf("second ForgetEra = (%v, %v), want (false, nil)", changed2, err)
+	}
+}

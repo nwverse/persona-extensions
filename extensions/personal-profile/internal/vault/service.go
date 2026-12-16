@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,17 +42,30 @@ type AuditEvent struct {
 }
 
 type snapshot struct {
-	Schema          int                `json:"schema"`
-	Subjects        map[string]Subject `json:"subjects"`
-	Records         map[string]Record  `json:"records"`
-	Profiles        map[string]Profile `json:"profiles"`
-	Audit           []AuditEvent       `json:"audit,omitempty"`
-	AppliedRequests map[string]bool    `json:"applied_requests,omitempty"`
+	Schema          int                   `json:"schema"`
+	Subjects        map[string]Subject    `json:"subjects"`
+	Records         map[string]Record     `json:"records"`
+	CustomTypes     map[string]CustomType `json:"custom_types,omitempty"`
+	Profiles        map[string]Profile    `json:"profiles"`
+	Audit           []AuditEvent          `json:"audit,omitempty"`
+	AppliedRequests map[string]bool       `json:"applied_requests,omitempty"`
+	CopyPreferences map[string][]string   `json:"copy_preferences,omitempty"`
 }
 
 func (state *snapshot) validate() error {
 	if state.Schema != 1 || state.Subjects == nil || state.Records == nil || state.Profiles == nil {
 		return ErrInvalid
+	}
+	for id, ct := range state.CustomTypes {
+		if id != ct.ID || ct.validate() != nil {
+			return ErrInvalid
+		}
+	}
+	for id, fields := range state.CopyPreferences {
+		keys, err := state.normalizeCopyPreference(id, fields)
+		if err != nil || len(fields) == 0 || len(keys) != len(fields) {
+			return ErrInvalid
+		}
 	}
 	for id, subject := range state.Subjects {
 		if id == "" || subject.ID != id || strings.TrimSpace(subject.Title) == "" || (subject.Kind != Person && subject.Kind != Organization) {
@@ -62,7 +76,7 @@ func (state *snapshot) validate() error {
 		if id == "" || record.ID != id || strings.TrimSpace(record.Title) == "" || state.Subjects[record.SubjectID].ID == "" {
 			return ErrInvalid
 		}
-		if _, err := record.fields(); err != nil {
+		if _, err := record.fields(state.CustomTypes); err != nil {
 			return err
 		}
 	}
@@ -145,11 +159,11 @@ func (state *snapshot) putRecord(actor Actor, record Record, now time.Time) erro
 			record.FieldSensitivity = nil
 		}
 	}
-	if actor == ActorAssistant && (prior.hasSecret() || record.hasSecret()) {
+	if actor == ActorAssistant && (prior.hasSecret(state.CustomTypes) || record.hasSecret(state.CustomTypes)) {
 		return ErrForbidden
 	}
 	if record.AutoTitle || strings.TrimSpace(record.Title) == "" {
-		record.Title = record.derivedTitle(false)
+		record.Title = record.derivedTitle(state.CustomTypes, false)
 		record.AutoTitle = true
 	}
 	state.Records[record.ID] = record
@@ -184,6 +198,47 @@ func (service *Service) Save(actor Actor, expectedVersion uint64, change Change)
 	return service.commit(state, expectedVersion, actor, action)
 }
 
+func (state *snapshot) normalizeCopyPreference(templateID string, fields []string) ([]string, error) {
+	template, ok := lookupTemplate(templateID, state.CustomTypes)
+	if !ok || templateID == "custom" {
+		return nil, ErrInvalid
+	}
+	var keys []string
+	for _, key := range fields {
+		if !slices.ContainsFunc(template.Fields, func(f FieldSpec) bool { return f.Key == key }) {
+			return nil, ErrInvalid
+		}
+		if !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys, nil
+}
+
+// SetCopyPreference saves ordered field keys. An empty selection restores the template default.
+func (service *Service) SetCopyPreference(actor Actor, expectedVersion uint64, templateID string, fields []string) (uint64, error) {
+	if actor != ActorOwnerUI {
+		return 0, ErrForbidden
+	}
+	state, err := service.loadAt(expectedVersion)
+	if err != nil {
+		return 0, err
+	}
+	keys, err := state.normalizeCopyPreference(templateID, fields)
+	if err != nil {
+		return 0, err
+	}
+	if len(keys) == 0 {
+		delete(state.CopyPreferences, templateID)
+	} else {
+		if state.CopyPreferences == nil {
+			state.CopyPreferences = make(map[string][]string)
+		}
+		state.CopyPreferences[templateID] = keys
+	}
+	return service.commit(state, expectedVersion, actor, "save_copy_preference")
+}
+
 func (service *Service) SetSensitivity(actor Actor, expectedVersion uint64, change SensitivityChange) (uint64, error) {
 	if actor != ActorOwnerUI {
 		return 0, ErrForbidden
@@ -192,7 +247,7 @@ func (service *Service) SetSensitivity(actor Actor, expectedVersion uint64, chan
 	if err != nil {
 		return 0, err
 	}
-	record, err := state.Records[change.RecordID].withSensitivity(actor, change)
+	record, err := state.Records[change.RecordID].withSensitivity(state.CustomTypes, actor, change)
 	if err != nil {
 		return 0, err
 	}
@@ -206,7 +261,7 @@ func (service *Service) Project(selection Selection, view View) (Projection, err
 	if err != nil {
 		return Projection{}, err
 	}
-	fields, err := selection.resolve(state.Records, state.Profiles)
+	fields, err := selection.resolve(state)
 	if err != nil {
 		return Projection{}, err
 	}

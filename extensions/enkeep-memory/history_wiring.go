@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"time"
 
@@ -194,11 +195,16 @@ func (p historySlotPopulation) SlotPopulation(_ context.Context) ([]*entry.Entry
 	}
 	p.st.Lock()
 	defer p.st.Unlock()
-	out := make([]*entry.Entry, 0, len(p.st.S.Entries))
-	for _, e := range p.st.S.Entries {
+	ids := make([]string, 0, len(p.st.S.Entries))
+	for id, e := range p.st.S.Entries {
 		if e != nil {
-			out = append(out, e)
+			ids = append(ids, id)
 		}
+	}
+	sort.Strings(ids)
+	out := make([]*entry.Entry, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, p.st.S.Entries[id])
 	}
 	return out, nil
 }

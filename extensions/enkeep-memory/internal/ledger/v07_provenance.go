@@ -40,6 +40,10 @@ const (
 	// at least 3 distinct correction days, deduplicated by (day, normalized quote), within the last 60 days.
 	ViolationRouteMinDays    = 3
 	ViolationRouteWindowDays = 60
+
+	// DirectCorrectionRecallWindowDays bounds how long a single non-history
+	// correction leaf may keep an unpromoted proposed rule recall-qualified.
+	DirectCorrectionRecallWindowDays = 90
 )
 
 // ClassThresholds are the class/rule similarity thresholds: a class passes when either score reaches its threshold.
@@ -101,15 +105,33 @@ type LeafEvent struct {
 
 // RuleProvenanceV07 is the same-source provenance of a rule: every count below comes from Events.
 type RuleProvenanceV07 struct {
-	Days              []string    `json:"days,omitempty"`
-	UserWeeks         []string    `json:"user_weeks,omitempty"`
-	SceneTypes        []string    `json:"scene_types,omitempty"`
-	QuoteIDs          []string    `json:"quote_ids,omitempty"` // capped at MaxPromotionQuoteIDs
-	Quotes            int         `json:"quotes"`              // = len(Events): one per (day, ref) user line
-	Events            []LeafEvent `json:"events,omitempty"`
-	Leaves            []string    `json:"leaves,omitempty"`        // leaf entries that contributed at least one event
-	AbstractRefs      []string    `json:"abstract_refs,omitempty"` // abstract roots met and NOT inherited
-	LatestActivityDay string      `json:"latest_activity_day,omitempty"`
+	Days                      []string    `json:"days,omitempty"`
+	UserWeeks                 []string    `json:"user_weeks,omitempty"`
+	SceneTypes                []string    `json:"scene_types,omitempty"`
+	QuoteIDs                  []string    `json:"quote_ids,omitempty"` // capped at MaxPromotionQuoteIDs
+	Quotes                    int         `json:"quotes"`              // = len(Events): one per (day, ref) user line
+	Events                    []LeafEvent `json:"events,omitempty"`
+	Leaves                    []string    `json:"leaves,omitempty"`        // leaf entries that contributed at least one event
+	AbstractRefs              []string    `json:"abstract_refs,omitempty"` // abstract roots met and NOT inherited
+	LatestActivityDay         string      `json:"latest_activity_day,omitempty"`
+	HasDirectCorrection       bool        `json:"-"`
+	LatestDirectCorrectionDay string      `json:"-"`
+}
+
+// HasFreshDirectCorrection reports whether p carries a non-history direct
+// correction leaf whose latest qualifying owner-quote day is within
+// DirectCorrectionRecallWindowDays of asOfDay (or any non-history day when
+// asOfDay is empty).
+func (p RuleProvenanceV07) HasFreshDirectCorrection(asOfDay string) bool {
+	if p.LatestDirectCorrectionDay == "" {
+		return false
+	}
+	asOf := dayPrefix(asOfDay)
+	if asOf == "" {
+		return p.HasDirectCorrection
+	}
+	age, ok := entry.AgeDays(p.LatestDirectCorrectionDay, asOf)
+	return ok && age >= 0 && age <= DirectCorrectionRecallWindowDays
 }
 
 // classLeafQuote is one non-S6 direct user-quote event drawn from a live non-abstract
@@ -283,10 +305,16 @@ func LeafEntriesV07(st *store.State, roots []string) (leaves []*entry.Entry, abs
 
 // CollectRuleProvenanceV07 computes r's same-source provenance (see the package notes above). It never mutates r.
 func CollectRuleProvenanceV07(r *LedgerRule, st *store.State) RuleProvenanceV07 {
+	return CollectRuleProvenanceV07AsOf(r, st, "")
+}
+
+// CollectRuleProvenanceV07AsOf computes r's same-source provenance evaluated as
+// of asOfDay so HasDirectCorrection enforces DirectCorrectionRecallWindowDays.
+func CollectRuleProvenanceV07AsOf(r *LedgerRule, st *store.State, asOfDay string) RuleProvenanceV07 {
 	if r == nil {
 		return RuleProvenanceV07{}
 	}
-	return CollectLeafProvenanceV07(st, RuleRootIDs(r))
+	return CollectLeafProvenanceV07AsOf(st, RuleRootIDs(r), asOfDay)
 }
 
 func collectRuleProvenanceV07With(r *LedgerRule, st *store.State, batch *exportBatchCtx) RuleProvenanceV07 {
@@ -311,6 +339,13 @@ func collectRuleProvenanceV07With(r *LedgerRule, st *store.State, batch *exportB
 
 // CollectLeafProvenanceV07 computes the same-source provenance of the leaves under roots.
 func CollectLeafProvenanceV07(st *store.State, roots []string) RuleProvenanceV07 {
+	return CollectLeafProvenanceV07AsOf(st, roots, "")
+}
+
+// CollectLeafProvenanceV07AsOf computes the same-source provenance of the leaves
+// under roots, gating HasDirectCorrection to non-history correction leaves within
+// DirectCorrectionRecallWindowDays of asOfDay when asOfDay is non-empty.
+func CollectLeafProvenanceV07AsOf(st *store.State, roots []string, asOfDay string) RuleProvenanceV07 {
 	var p RuleProvenanceV07
 	leaves, abs := LeafEntriesV07(st, roots)
 	p.AbstractRefs = abs
@@ -319,6 +354,8 @@ func CollectLeafProvenanceV07(st *store.State, roots []string) RuleProvenanceV07
 	workspaces := map[string]bool{}
 	for _, leaf := range leaves {
 		contributed := false
+		latestNonHistoryCorrDay := ""
+		isCorrLeaf := strings.EqualFold(strings.TrimSpace(leaf.Type), "correction")
 		for _, ev := range leaf.Evidence {
 			if !entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				continue
@@ -326,6 +363,9 @@ func CollectLeafProvenanceV07(st *store.State, roots []string) RuleProvenanceV07
 			d := dayPrefix(ev.Day)
 			if len(d) != 10 {
 				continue
+			}
+			if isCorrLeaf && !strings.EqualFold(strings.TrimSpace(ev.Era), entry.EraHistory) && d > latestNonHistoryCorrDay {
+				latestNonHistoryCorrDay = d
 			}
 			ref := strings.TrimSpace(ev.Ref)
 			key := d + "|" + ref
@@ -359,6 +399,17 @@ func CollectLeafProvenanceV07(st *store.State, roots []string) RuleProvenanceV07
 			if leaf.Domain != "" {
 				domains[leaf.Domain] = true
 			}
+		}
+		if latestNonHistoryCorrDay != "" && latestNonHistoryCorrDay > p.LatestDirectCorrectionDay {
+			p.LatestDirectCorrectionDay = latestNonHistoryCorrDay
+		}
+	}
+	if p.LatestDirectCorrectionDay != "" {
+		if asOf := dayPrefix(asOfDay); asOf != "" {
+			age, ok := entry.AgeDays(p.LatestDirectCorrectionDay, asOf)
+			p.HasDirectCorrection = ok && age >= 0 && age <= DirectCorrectionRecallWindowDays
+		} else {
+			p.HasDirectCorrection = true
 		}
 	}
 	// Supplement with cold direct leaf events projected on hot Class roots (MemberSummary).

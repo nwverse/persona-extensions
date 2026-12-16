@@ -3,6 +3,8 @@ package curate
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -241,14 +243,107 @@ func (c *Curator) markShownLocked(ids []string) {
 func (c *Curator) Decide(ctx context.Context, id, action, value string) (string, error) {
 	c.St.Lock()
 	defer c.St.Unlock()
-	if c.St.S.Proposal(id) == nil {
-		return "", fmt.Errorf("没有 %s", id)
+	return c.decideLocked(ctx, id, action, value)
+}
+
+var errPendingWrite = errors.New("知识库写入尚未完成，请等待恢复后再操作")
+
+// Check before editing the proposal or recording a decision, under the store lock.
+// A failed update may already have reached the hub. Only an unchanged accept
+// can retry it, and a different write must leave the recorded fields alone.
+func (c *Curator) checkDecisionWAL(p *store.Proposal, action string) error {
+	if action != "accept" && action != "edit" && !strings.HasPrefix(action, "keep:") {
+		w, err := c.St.ReadProposalWAL(p.ID)
+		if w != nil {
+			return errPendingWrite
+		}
+		return err
 	}
-	c.St.MutateProposals()
+	pending, err := c.St.PendingProposalWALs()
+	if err != nil || len(pending) == 0 {
+		return err
+	}
+	return c.checkProposalWrites(p, action, pending)
+}
+
+func (c *Curator) checkProposalWrites(p *store.Proposal, action string, pending []*store.ProposalWAL) error {
+	var ch Change
+	if err := json.Unmarshal(p.Change, &ch); err != nil {
+		return err
+	}
+	var fields []string
+	if ch.Update != nil {
+		fields = touched(*ch.Update)
+		if ch.PinLine != "" || action == "edit" {
+			fields = append(fields, "pinned")
+		}
+		if ch.Profile != nil {
+			fields = append(fields, "profile")
+		}
+	}
+	for _, w := range pending {
+		if w.Proposal != p.ID {
+			if ch.Update == nil || w.Applied.Entity != ch.Update.Kind+"/"+ch.Update.ID {
+				continue
+			}
+			if err := checkWriteFields(w.Applied, fields); err != nil {
+				return err
+			}
+			continue
+		}
+		if action != "accept" || proposalFingerprintParts(p) != proposalFingerprintParts(w.ProposalState) {
+			return errPendingWrite
+		}
+		// Older versions could commit a later write while this WAL was pending.
+		// Applied IDs reserve their sequence before kb.update, even on failure.
+		for _, a := range c.St.S.Applied {
+			if a.Entity != w.Applied.Entity {
+				continue
+			}
+			n, err := strconv.Atoi(strings.TrimPrefix(a.ID, "A-"))
+			if err != nil || n <= w.NextApplied {
+				continue
+			}
+			if err := checkWriteFields(a, fields); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Before records the fields captured by prepareWrite or writeProfile, including absent values.
+func checkWriteFields(a *store.Applied, fields []string) error {
+	var before map[string]json.RawMessage
+	if err := json.Unmarshal(a.Before, &before); err != nil {
+		return err
+	}
+	for _, field := range fields {
+		if _, ok := before[field]; ok {
+			return fmt.Errorf("与 %s 的写入冲突，%w", a.Proposal, errPendingWrite)
+		}
+	}
+	return nil
+}
+
+// decideLocked is Decide's body with the store lock held. DecideBatch calls it
+// inside one lock that covers the state/fingerprint check and the decision, so a
+// concurrent Decide cannot land between the check and the write (TOCTOU).
+func (c *Curator) decideLocked(ctx context.Context, id, action, value string) (string, error) {
 	p := c.St.S.Proposal(id)
 	if p == nil {
 		return "", fmt.Errorf("没有 %s", id)
 	}
+	// A detail page may predate a decision in another window. Check before
+	// any mutation, including a rejection, deferral or shadow verdict.
+	if p.Status != "pending" && p.Status != "later" {
+		return "", fmt.Errorf("%s 已经是「%s」，无法再次决定，请刷新列表", id, p.Status)
+	}
+	if err := c.checkDecisionWAL(p, action); err != nil {
+		return "", err
+	}
+	c.St.MutateProposals()
+	p = c.St.S.Proposal(id)
 	var msg string
 	checkpoint := false
 	switch {
@@ -269,9 +364,6 @@ func (c *Curator) Decide(ctx context.Context, id, action, value string) (string,
 		c.rejectHighLeverage(p)
 		msg = "不改"
 	case action == "accept" || action == "edit" || strings.HasPrefix(action, "keep:"):
-		if p.Status != "pending" && p.Status != "later" {
-			return "", fmt.Errorf("%s 已经是「%s」", id, p.Status)
-		}
 		if p.Shadow && ProposalKinds[p.Kind].KB {
 			p.Verdict = "right"
 			msg = "影子期：记成判对，不写知识库"
@@ -285,7 +377,16 @@ func (c *Curator) Decide(ctx context.Context, id, action, value string) (string,
 			} else {
 				ch.PinLine = strings.TrimSpace(value)
 			}
+			original := p.Change
 			p.Change, _ = json.Marshal(ch)
+			// Save the edited, still undecided text before creating its WAL. A
+			// restart can then use the same strict fingerprint check as a retry.
+			if ch.Update != nil {
+				if err := c.St.Save(); err != nil {
+					p.Change = original
+					return "", err
+				}
+			}
 		}
 		var err error
 		msg, err = c.apply(ctx, p, action, false, "manual", true)
@@ -304,6 +405,158 @@ func (c *Curator) Decide(ctx context.Context, id, action, value string) (string,
 		return msg, c.checkpointProposal(p)
 	}
 	return msg, c.St.Save()
+}
+
+// proposalFingerprintParts is the content the batch confirmation pins. Key is only
+// assigned at creation and is not recomputed when Change is edited, so it cannot
+// detect an edit; the fingerprint hashes the real Kind/Target/Change plus the
+// expected status. A concurrent Decide that changes the status therefore changes
+// the fingerprint too.
+func proposalFingerprintParts(p *store.Proposal) string {
+	return strings.Join([]string{p.Kind, p.Target, string(p.Change), p.Status}, "\x1f")
+}
+
+// ProposalFingerprint returns the SHA-256 content fingerprint used by the batch
+// confirmation snapshot.
+func ProposalFingerprint(p *store.Proposal) string {
+	if p == nil {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(proposalFingerprintParts(p)))
+	return hex.EncodeToString(sum[:])
+}
+
+// BatchExcludedReason is shared by the picker, confirmation and locked write.
+// Only ordinary pending pins and mail updates have a batch review presentation.
+// New kinds, deletions, merges and conflicts require individual review.
+func BatchExcludedReason(p *store.Proposal) string {
+	if p == nil || p.Status != "pending" || p.Needs != "" || p.Risk == "high" || IsHighLeverageKind(p.Kind) {
+		return "state"
+	}
+	if p.Shadow && ProposalKinds[p.Kind].KB {
+		return "shadow"
+	}
+	switch p.Kind {
+	case "pin_fact", "pin_practice", "pin_knowledge", "mail_downgrade":
+	default:
+		return "complex"
+	}
+	var ch Change
+	if len(p.Change) > 0 && json.Unmarshal(p.Change, &ch) != nil {
+		return "invalid"
+	}
+	if len(ch.IDs) > 0 {
+		return "conflict"
+	}
+	if u := ch.Update; u != nil && (len(u.RemoveAliases)+len(u.RemovePeople)+len(u.RemoveChats)+len(u.RemoveProjects) > 0 || u.MergeInto != "" || u.Profile != nil) {
+		return "complex"
+	}
+	return ""
+}
+
+// BatchOutcome is the verified landing state of one batch item.
+type BatchOutcome string
+
+const (
+	BatchApplied BatchOutcome = "applied" // the decision really landed (accepted/rejected)
+	BatchGone    BatchOutcome = "gone"    // the proposal no longer exists
+	BatchChanged BatchOutcome = "changed" // Kind/Target/Change/status moved after confirmation
+	BatchDecided BatchOutcome = "decided" // another path already decided it
+	BatchBlocked BatchOutcome = "blocked" // held/blocked/shadow: not applied, reason kept
+	BatchFailed  BatchOutcome = "failed"  // the decide call returned an error
+)
+
+// BatchSpec is one confirmed item: its id and the fingerprint captured on the
+// confirmation page.
+type BatchSpec struct {
+	ID          string
+	Fingerprint string
+}
+
+// BatchItemResult is one item's verified outcome.
+type BatchItemResult struct {
+	ID      string
+	Outcome BatchOutcome
+	Message string
+}
+
+// DecideBatch checks fingerprint/status and performs the decision for each item
+// inside one store lock per item, so the check and the write cannot be split by a
+// concurrent Decide. It re-reads the status after Decide because a conflict or a
+// profile read-back failure is returned as a non-error message while the proposal
+// is moved to held/blocked; such an item is reported blocked, never applied.
+func (c *Curator) DecideBatch(ctx context.Context, action string, specs []BatchSpec) []BatchItemResult {
+	results := make([]BatchItemResult, 0, len(specs))
+	for _, spec := range specs {
+		c.St.Lock()
+		p := c.St.S.Proposal(spec.ID)
+		if p == nil {
+			c.St.Unlock()
+			results = append(results, BatchItemResult{ID: spec.ID, Outcome: BatchGone, Message: "proposal no longer exists"})
+			continue
+		}
+		if spec.Fingerprint == "" {
+			// A confirmation snapshot without a content fingerprint cannot be
+			// trusted: reject it and ask for a fresh selection (P1-1).
+			c.St.Unlock()
+			results = append(results, BatchItemResult{ID: spec.ID, Outcome: BatchChanged, Message: "confirmation fingerprint missing; select again"})
+			continue
+		}
+		if fp := ProposalFingerprint(p); fp != spec.Fingerprint {
+			c.St.Unlock()
+			results = append(results, BatchItemResult{ID: spec.ID, Outcome: BatchChanged, Message: "content or status changed"})
+			continue
+		}
+		if reason := BatchExcludedReason(p); reason != "" {
+			outcome := BatchChanged
+			if p.Status != "pending" {
+				outcome = BatchDecided
+			} else if reason == "shadow" || p.Needs != "" {
+				outcome = BatchBlocked
+				if p.Needs != "" {
+					reason = p.Needs
+				}
+			}
+			c.St.Unlock()
+			results = append(results, BatchItemResult{ID: spec.ID, Outcome: outcome, Message: reason})
+			continue
+		}
+		if action != "accept" && action != "reject" {
+			c.St.Unlock()
+			results = append(results, BatchItemResult{ID: spec.ID, Outcome: BatchFailed, Message: "unsupported batch action"})
+			continue
+		}
+		msg, derr := c.decideLocked(ctx, spec.ID, action, "")
+		// MutateProposals may have cloned the published snapshot. Only the
+		// current store object reflects the decision and its failure reason.
+		p = c.St.S.Proposal(spec.ID)
+		finalStatus := p.Status
+		needs := p.Needs
+		c.St.Unlock()
+
+		switch {
+		case errors.Is(derr, errPendingWrite) || finalStatus == "held" || finalStatus == "blocked":
+			// A write conflict is returned as an error while the proposal is left
+			// held; a profile read-back failure is a non-error message and blocked.
+			reason := needs
+			if reason == "" {
+				reason = msg
+			}
+			if reason == "" && derr != nil {
+				reason = derr.Error()
+			}
+			results = append(results, BatchItemResult{ID: spec.ID, Outcome: BatchBlocked, Message: reason})
+		case derr != nil:
+			results = append(results, BatchItemResult{ID: spec.ID, Outcome: BatchFailed, Message: derr.Error()})
+		case action == "accept" && finalStatus != "accepted":
+			results = append(results, BatchItemResult{ID: spec.ID, Outcome: BatchBlocked, Message: msg})
+		case action == "reject" && finalStatus != "rejected":
+			results = append(results, BatchItemResult{ID: spec.ID, Outcome: BatchBlocked, Message: msg})
+		default:
+			results = append(results, BatchItemResult{ID: spec.ID, Outcome: BatchApplied, Message: msg})
+		}
+	}
+	return results
 }
 
 // checkpointProposal makes an application durable before clearing its write-ahead record. Call it with the lock held.
@@ -415,6 +668,9 @@ func (c *Curator) apply(ctx context.Context, p *store.Proposal, action string, a
 }
 
 func touched(u wire.KBUpdateParams) []string { return kbsrc.Fields(u) }
+
+// TouchedFields is the exported field list a write would change, for UI summaries.
+func TouchedFields(u wire.KBUpdateParams) []string { return kbsrc.Fields(u) }
 
 func pick(meta json.RawMessage, fields []string) map[string]any {
 	all := map[string]any{}
@@ -608,6 +864,23 @@ func (c *Curator) UndoRun(ctx context.Context, run string) (undone int, skipped 
 	return undone, skipped, c.St.Save()
 }
 
+// An unfinished replacement can include the value being undone. Both undo
+// paths hold the store lock through this check and the inverse write.
+func (c *Curator) checkUndoWAL(entity string, fields []string) error {
+	pending, err := c.St.PendingProposalWALs()
+	if err != nil {
+		return err
+	}
+	for _, w := range pending {
+		if w.Applied.Entity == entity {
+			if err := checkWriteFields(w.Applied, fields); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (c *Curator) undo(ctx context.Context, a *store.Applied) error {
 	c.St.MutateProposals()
 	p := c.St.S.Proposal(a.Proposal)
@@ -621,6 +894,9 @@ func (c *Curator) undo(ctx context.Context, a *store.Applied) error {
 			return err
 		}
 	} else if a.Kind == "person_card" {
+		if err := c.checkUndoWAL(a.Entity, []string{"profile"}); err != nil {
+			return err
+		}
 		if err := c.undoProfile(ctx, a); err != nil {
 			return err
 		}
@@ -630,6 +906,9 @@ func (c *Curator) undo(ctx context.Context, a *store.Applied) error {
 			return err
 		}
 		fields := touched(up)
+		if err := c.checkUndoWAL(a.Entity, fields); err != nil {
+			return err
+		}
 		cur, err := c.Src.Get(ctx, up.Kind, up.ID)
 		if err != nil {
 			return err
@@ -729,9 +1008,23 @@ func (c *Curator) Precision() map[string][2]int {
 func (c *Curator) Recover(ctx context.Context) error {
 	c.St.Lock()
 	defer c.St.Unlock()
-	pending, err := c.St.PendingProposalWALs()
+	records, err := c.St.PendingProposalWALs()
 	if err != nil {
 		return err
+	}
+	// A checkpoint may have succeeded before cleanup. Exclude those records
+	// before comparing the remaining writes, regardless of replay order.
+	pending := records[:0]
+	for _, w := range records {
+		if slices.ContainsFunc(c.St.S.Applied, func(a *store.Applied) bool {
+			return a.ID == w.Applied.ID && a.Proposal == w.Proposal
+		}) {
+			if err := c.St.CompleteProposalWAL(w.Proposal); err != nil {
+				c.logf("proposal %s complete WAL: %v", w.Proposal, err)
+			}
+			continue
+		}
+		pending = append(pending, w)
 	}
 	sort.SliceStable(pending, func(i, j int) bool {
 		if pending[i].NextApplied != pending[j].NextApplied {
@@ -740,14 +1033,14 @@ func (c *Curator) Recover(ctx context.Context) error {
 		return pending[i].Proposal < pending[j].Proposal
 	})
 	for _, w := range pending {
-		if err := c.recoverProposal(ctx, w); err != nil {
+		if err := c.recoverProposal(ctx, w, pending); err != nil {
 			c.logf("proposal %s recovery failed; write-ahead record kept for retry: %v", w.Proposal, err)
 		}
 	}
 	return nil
 }
 
-func (c *Curator) recoverProposal(ctx context.Context, w *store.ProposalWAL) error {
+func (c *Curator) recoverProposal(ctx context.Context, w *store.ProposalWAL, pending []*store.ProposalWAL) error {
 	c.St.MutateProposals()
 	p := c.St.S.Proposal(w.Proposal)
 	if p == nil {
@@ -758,12 +1051,14 @@ func (c *Curator) recoverProposal(ctx context.Context, w *store.ProposalWAL) err
 	if w.NextProp > c.St.S.NextProp {
 		c.St.S.NextProp = w.NextProp
 	}
-	// An Applied entry already in state.json means the checkpoint won the race with cleanup, so only the stale
-	// write-ahead record needs removing.
-	for _, a := range c.St.S.Applied {
-		if a.ID == w.Applied.ID && a.Proposal == w.Proposal {
-			return c.St.CompleteProposalWAL(w.Proposal)
-		}
+	// A rejection or edit saved beside an older WAL must survive restart.
+	if p.Status != "pending" && p.Status != "later" {
+		return fmt.Errorf("提议 %s 的状态已改变，未重放写入", p.ID)
+	}
+	// Legacy records can contain conflicting full-field replacements. Keep
+	// both for reconciliation instead of letting the last replay win.
+	if err := c.checkProposalWrites(p, "accept", pending); err != nil {
+		return err
 	}
 	_, err := c.apply(ctx, p, "accept", w.Status == "auto", w.Applied.Run, true)
 	var conflict *kbsrc.Conflict
@@ -885,7 +1180,13 @@ func (c *Curator) autoApplyWithLock(ctx context.Context, run string, checkpoint,
 			}
 			continue
 		}
-		_, err := c.apply(ctx, p, "accept", true, run, checkpoint)
+		var err error
+		if checkpoint {
+			err = c.checkDecisionWAL(p, "accept")
+		}
+		if err == nil {
+			_, err = c.apply(ctx, p, "accept", true, run, checkpoint)
+		}
 		if err == nil && p.Status == "auto" {
 			applied++
 		}

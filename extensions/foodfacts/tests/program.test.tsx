@@ -137,6 +137,7 @@ test("long ingredients stay within CheckView 2000-char text limits and barcode r
     for (const section of snapshot.view.sections) {
       for (const item of section.items) {
         if (item.type === "text") {
+          assert.ok(typeof item.text === "string");
           assert.ok(Array.from(item.text).length <= 2000, `Text component ${item.key} exceeds 2000 chars: ${Array.from(item.text).length}`);
           assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(item.text), false, `Text component ${item.key} contains lone UTF-16 surrogates`);
         }

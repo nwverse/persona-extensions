@@ -638,7 +638,7 @@ func TestApplicabilityStandingPersonalDetailsRetentionGate(t *testing.T) {
 	}
 	foundValuesRecall := false
 	for _, e := range res.Entries {
-		if e.ID == "portrait:"+entry.PortraitDimValuesBeliefs && !e.Standing && strings.Contains(e.Text, "reproducible botanical specimen labels") {
+		if strings.HasPrefix(e.ID, "portrait:dim:"+entry.PortraitDimValuesBeliefs+":") && !e.Standing && strings.Contains(e.Text, "reproducible botanical specimen labels") {
 			foundValuesRecall = true
 		}
 	}

@@ -5,7 +5,9 @@ package main
 // assert the structured reports and the dry-run/apply semantics. synthetic data only.
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -301,6 +303,131 @@ func TestHistoryCLIJSONShape(t *testing.T) {
 	for _, want := range []string{`"command":"history-status"`, `"queue"`, `"extract_done"`, `"raw_archive"`, `"config"`} {
 		if !strings.Contains(s, want) {
 			t.Errorf("status JSON missing %s: %s", want, s)
+		}
+	}
+}
+
+// TestHistorySlotPopulationDeterministicOrderAndReplayIdempotent verifies that
+// historySlotPopulation returns entries sorted by ID regardless of Go map
+// iteration order, and that repeated history-replay runs over a multi-entry
+// state produce byte-identical reports.
+func TestHistorySlotPopulationDeterministicOrderAndReplayIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 24; i++ {
+		id := fmt.Sprintf("i-pop-%02d", i)
+		e := &entry.Entry{
+			ID:        id,
+			Facet:     entry.World,
+			Grain:     entry.Action,
+			Kind:      entry.KindState,
+			Subject:   "self",
+			Predicate: "career.level",
+			Target:    fmt.Sprintf("synth-level-%02d", i%4),
+			Text:      fmt.Sprintf("Synthetic career level record %02d", i),
+			Status:    entry.Candidate,
+			First:     "2025-05-01",
+			Last:      "2025-05-01",
+			Count:     1,
+		}
+		if i%3 == 0 {
+			// Intentionally leave some records without valid evidence so the
+			// settler exercises dropped/adjudicated tie-breaking across map keys.
+			e.Evidence = nil
+		} else {
+			e.Evidence = []entry.Evidence{{
+				Source: entry.SrcChat,
+				Ref:    fmt.Sprintf("chats/synth-live-%02d", i),
+				Day:    "2025-05-01",
+				N:      1,
+				Who:    entry.WhoSelf,
+				Role:   "user",
+			}}
+		}
+		st.PutNewEntry(e)
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	pop := historySlotPopulation{st: st}
+	firstPop, err := pop.SlotPopulation(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(firstPop) != 24 {
+		t.Fatalf("population len = %d, want 24", len(firstPop))
+	}
+	for i := 1; i < len(firstPop); i++ {
+		if firstPop[i-1].ID >= firstPop[i].ID {
+			t.Fatalf("population not sorted by ID at %d: %s >= %s", i, firstPop[i-1].ID, firstPop[i].ID)
+		}
+	}
+	for iter := 0; iter < 5; iter++ {
+		got, err := pop.SlotPopulation(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range firstPop {
+			if got[i].ID != firstPop[i].ID {
+				t.Fatalf("iteration %d order diverged at %d: %s vs %s", iter, i, got[i].ID, firstPop[i].ID)
+			}
+		}
+	}
+
+	hs, err := history.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arch, err := hs.RawArchive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	slotAnswer := `{
+	  "summary": [],
+	  "observations": [
+	    {
+	      "facet": "world",
+	      "type": "career.level",
+	      "text": "My job level is synth-level-01.",
+	      "kind": "state",
+	      "vt": {"f": "2025-06", "p": "month", "b": "stated"},
+	      "ctx": "real",
+	      "evidence": [{"n": 1, "quote": "My job level is synth-level-01.", "speaker": "Me"}]
+	    }
+	  ]
+	}`
+	if err := arch.Append("2025-06", history.RawEntry{
+		Key:  history.ArchiveKeyFor("chats/synth-det", "2025-06-15", "fp-det"),
+		Chat: "chats/synth-det",
+		Day:  "2025-06-15",
+		Text: slotAnswer,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rr1, err := runHistoryReplay(dir, "2025-06", "2026-12-15", false)
+	if err != nil {
+		t.Fatalf("first replay: %v", err)
+	}
+	b1, err := json.Marshal(rr1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for iter := 0; iter < 5; iter++ {
+		rrN, err := runHistoryReplay(dir, "2025-06", "2026-12-15", false)
+		if err != nil {
+			t.Fatalf("replay iteration %d: %v", iter+2, err)
+		}
+		bN, err := json.Marshal(rrN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(bN) != string(b1) {
+			t.Fatalf("history-replay non-deterministic on iteration %d:\nfirst=%s\ngot  =%s", iter+2, b1, bN)
 		}
 	}
 }

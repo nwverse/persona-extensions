@@ -302,7 +302,7 @@ func namesWithSkeleton(st *store.State, idx *skeletonIdx, e *entry.Entry) []stri
 			out = append(out, clean)
 		}
 		if idx != nil && q != "" {
-			for _, id := range idx.byNorm[q] {
+			for _, id := range idx.byNormIDs(q) {
 				if cn := graphNodeName(idx.g, id); cn != "" {
 					if cq := norm.Q(cn); cq != "" && !seen[cq] {
 						seen[cq] = true
@@ -420,10 +420,26 @@ func entryAuthorityWeight(e *entry.Entry) int {
 	return 60
 }
 
+// isUnverifiedReportedCandidate reports whether e is a non-Stable, non-pinned, non-user-edited entry whose
+// evidence is exclusively reported or third-party attributed (such as an uncorroborated all-day ambient
+// recording candidate). Such entries must not supersede older facts in recall or be pulled in as anchored
+// decisions during entity expansion.
+func isUnverifiedReportedCandidate(e *entry.Entry) bool {
+	if e == nil || e.Status == entry.Stable || e.Pinned || e.User != nil || len(e.Evidence) == 0 {
+		return false
+	}
+	for _, ev := range e.Evidence {
+		if !ev.Reported && ev.Authority != entry.AuthReportedByOther {
+			return false
+		}
+	}
+	return true
+}
+
 // isDecisionOrDurable reports whether e represents a decision or durable rule/declaration that should supersede
 // older facts on the same topic.
 func isDecisionOrDurable(e *entry.Entry, text string) bool {
-	if e == nil {
+	if e == nil || isUnverifiedReportedCandidate(e) {
 		return false
 	}
 	t := strings.ToLower(strings.TrimSpace(e.Type))
@@ -934,7 +950,7 @@ func cleanEntityRefWithSkeleton(st *store.State, skel *skeletonIdx, raw string) 
 	}
 	clean := graph.CanonicalName(raw, "")
 	if skel != nil && clean != "" {
-		if ids := skel.byNorm[norm.Q(clean)]; len(ids) == 1 {
+		if ids := skel.byNormIDs(norm.Q(clean)); len(ids) == 1 {
 			if cn := graphNodeName(skel.g, ids[0]); cn != "" {
 				return cn
 			}
@@ -1456,13 +1472,14 @@ func expandEntitiesWithIndex(idx *Index, q Query, qq string, words []string, tod
 
 		// 1. Structural skeleton edges from st.Graph.
 		if skel != nil && ent.nodeID != "" {
+			edges := skel.adjEdges(ent.nodeID)
 			inDeps := 0
-			for _, ae := range skel.adj[ent.nodeID] {
+			for _, ae := range edges {
 				if ae.edge.Predicate == "depends_on" && ent.norms[norm.Q(ae.edge.To)] && !ent.norms[norm.Q(ae.edge.From)] {
 					inDeps++
 				}
 			}
-			for _, ae := range skel.adj[ent.nodeID] {
+			for _, ae := range edges {
 				if inDeps > 2 && ae.edge.Predicate == "depends_on" && ent.norms[norm.Q(ae.edge.To)] && !ent.norms[norm.Q(ae.edge.From)] {
 					continue
 				}

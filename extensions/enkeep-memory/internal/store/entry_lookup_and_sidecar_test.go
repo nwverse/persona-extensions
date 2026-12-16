@@ -65,8 +65,8 @@ func TestEntryLookupCache_Over4096CapacityLRUAndFieldIntegrity(t *testing.T) {
 	if coldLookups.Load() != afterRound1 {
 		t.Fatalf("round 2 over %d cold entries triggered %d extra ReadAt lookups, want 0", overCapCount, coldLookups.Load()-afterRound1)
 	}
-	if coldScans.Load() != 1 {
-		t.Fatalf("cold scans = %d, want 1", coldScans.Load())
+	if coldScans.Load() != 0 {
+		t.Fatalf("cold scans = %d, want 0 (sparse entries_index active)", coldScans.Load())
 	}
 
 	// Part 2: True LRU eviction order + concurrency safety.

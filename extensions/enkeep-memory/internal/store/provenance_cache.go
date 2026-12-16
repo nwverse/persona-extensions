@@ -90,10 +90,14 @@ func ensureProvenanceCacheWithMutator(st *State, force bool, mutate func(id stri
 	sort.Strings(ids)
 
 	// Pass 1: clear and recompute ObservedUserWeeks and ObservedSceneTypes on every entry.
+	hasSummary := false
 	for _, id := range ids {
 		e := st.Entries[id]
 		if e == nil {
 			continue
+		}
+		if e.MemberSummary != nil {
+			hasSummary = true
 		}
 		rep.EntriesScanned++
 		oldWeeks := slices.Clone(e.ObservedUserWeeks)
@@ -117,55 +121,59 @@ func ensureProvenanceCacheWithMutator(st *State, force bool, mutate func(id stri
 
 	// Pass 2: rebuild (when cold lookup is available or all members resolve) or
 	// scrub MemberSummary so hot/cold summaries stay aligned with the unified predicate.
-	hot := make(map[string]bool, len(st.Entries))
-	for id := range st.Entries {
-		hot[id] = true
-	}
-	lookup := func(id string) *entry.Entry {
-		if e := st.Entries[id]; e != nil {
-			return e
+	if hasSummary {
+		hot := make(map[string]bool, len(st.Entries))
+		for id := range st.Entries {
+			hot[id] = true
 		}
+		var lookupCache *EntryLookupCache
 		if st.coldStore != nil {
-			return st.ColdEntryByID(id)
+			lookupCache = newSummaryEntryLookupCache(st)
+			defer lookupCache.Close()
 		}
-		return nil
-	}
-	var allMerges []entry.PersonMerge
-	mergesLoaded := false
-	getAllMerges := func() []entry.PersonMerge {
-		if !mergesLoaded {
-			allMerges = mergePersonGroups(st.PersonMerges, graphPersonMerges(st))
-			mergesLoaded = true
+		lookup := func(id string) *entry.Entry {
+			if lookupCache != nil {
+				return lookupCache.Lookup(id)
+			}
+			return st.Entries[id]
 		}
-		return allMerges
-	}
+		var allMerges []entry.PersonMerge
+		mergesLoaded := false
+		getAllMerges := func() []entry.PersonMerge {
+			if !mergesLoaded {
+				allMerges = mergePersonGroups(st.PersonMerges, graphPersonMerges(st))
+				mergesLoaded = true
+			}
+			return allMerges
+		}
 
-	for _, id := range ids {
-		e := st.Entries[id]
-		if e == nil || e.MemberSummary == nil {
-			continue
-		}
-		if st.coldStore != nil || allSummaryMembersResolvable(lookup, e) {
-			ms := buildEntryMemberSummaryWith(st, hot, e, getAllMerges, lookup)
-			target := e
-			if mutate != nil {
-				target = mutate(id)
+		for _, id := range ids {
+			e := st.Entries[id]
+			if e == nil || e.MemberSummary == nil {
+				continue
 			}
-			if ms != nil && !ms.IsEmpty() {
-				internMemberSummary(ms)
-				target.MemberSummary = ms
+			if st.coldStore != nil || allSummaryMembersResolvable(lookup, e) {
+				ms := buildEntryMemberSummaryWith(st, hot, e, getAllMerges, lookup)
+				target := e
+				if mutate != nil {
+					target = mutate(id)
+				}
+				if ms != nil && !ms.IsEmpty() {
+					internMemberSummary(ms)
+					target.MemberSummary = ms
+				} else {
+					target.MemberSummary = nil
+				}
+				rep.SummariesRebuilt++
 			} else {
-				target.MemberSummary = nil
-			}
-			rep.SummariesRebuilt++
-		} else {
-			// Check/scrub against a target entry (CoW-safe when mutate != nil).
-			target := e
-			if mutate != nil {
-				target = mutate(id)
-			}
-			if scrubMemberSummaryAutomated(st, target.MemberSummary) {
-				rep.SummariesScrubbed++
+				// Check/scrub against a target entry (CoW-safe when mutate != nil).
+				target := e
+				if mutate != nil {
+					target = mutate(id)
+				}
+				if scrubMemberSummaryAutomated(st, target.MemberSummary) {
+					rep.SummariesScrubbed++
+				}
 			}
 		}
 	}

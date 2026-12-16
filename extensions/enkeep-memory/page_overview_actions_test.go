@@ -137,7 +137,7 @@ func TestOverviewOneTapHardToggleAndLedgerSync(t *testing.T) {
 
 	// 1. Mark ov:0000000010 hard.
 	res, _ := act(t, a, page{Tab: tabStart, Open: "overview"}, "overview:hard:ov:0000000010", nil, "zh-Hans")
-	if !strings.Contains(res.Toast, "已标为硬规矩") {
+	if !strings.Contains(res.Toast, "已设为必须遵守") {
 		t.Fatalf("mark-hard toast = %q", res.Toast)
 	}
 	ovSnap := a.ov.Snapshot()
@@ -167,7 +167,7 @@ func TestOverviewOneTapHardToggleAndLedgerSync(t *testing.T) {
 
 	// 2. Unhard ov:0000000010: keeps active lifecycle, clears HardSource, steps down synced ledger rule.
 	res, _ = act(t, a, page{Tab: tabStart, Open: "overview"}, "overview:unhard:ov:0000000010", nil, "zh-Hans")
-	if !strings.Contains(res.Toast, "已撤出硬规矩") {
+	if !strings.Contains(res.Toast, "已取消必须遵守") {
 		t.Fatalf("unhard toast = %q", res.Toast)
 	}
 	ovSnap = a.ov.Snapshot()
@@ -238,7 +238,7 @@ func TestLedgerPageUnhardButtonAllHardOrigins(t *testing.T) {
 			}
 		}
 		res, _ := act(t, a, page{Tab: tabStart, Open: "lr:" + id}, "ledger:unhard:"+id, nil, "zh-Hans")
-		if !strings.Contains(res.Toast, "已撤出硬规则") || strings.Contains(res.Toast, "再犯升格") {
+		if !strings.Contains(res.Toast, "已取消必须遵守") || strings.Contains(res.Toast, "自动调整") {
 			t.Fatalf("%s unexpected non-violation unhard toast = %q", id, res.Toast)
 		}
 		r := a.ledgerSnapshot().Rules[id]
@@ -247,8 +247,8 @@ func TestLedgerPageUnhardButtonAllHardOrigins(t *testing.T) {
 		}
 	}
 	res, _ := act(t, a, page{Tab: tabStart, Open: "lr:lr-viol-h1"}, "ledger:unhard:lr-viol-h1", nil, "zh-Hans")
-	if !strings.Contains(res.Toast, "已撤销再犯升格") {
-		t.Fatalf("violation_promoted unhard toast = %q, want escalation toast", res.Toast)
+	if !strings.Contains(res.Toast, "已改回日常要求") {
+		t.Fatalf("violation_promoted unhard toast = %q, want automatic-adjustment toast", res.Toast)
 	}
 	if r := a.ledgerSnapshot().Rules["lr-viol-h1"]; r.Status != ledger.StatusActive || r.HardReason != "" {
 		t.Fatalf("lr-viol-h1 not stepped down to active: %+v", r)

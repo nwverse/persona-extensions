@@ -65,6 +65,7 @@ func (s *writeStore) commit(id, key string, fn func() (string, error)) (string, 
 		}
 		return "", errors.New("the previous Linear change has an unknown outcome; inspect it before retrying")
 	}
+	s.prune()
 	if len(s.entries) >= 256 {
 		return "", errors.New("Linear write receipt history is full; preserve it before more changes")
 	}
@@ -82,6 +83,28 @@ func (s *writeStore) commit(id, key string, fn func() (string, error)) (string, 
 		return "", fmt.Errorf("the Linear change may have completed; inspect it before retrying: %w", err)
 	}
 	return text, nil
+}
+
+// prune forgets finished writes older than a day, and the oldest finished ones while the
+// history is full; a pending write is never forgotten, its outcome being unknown.
+func (s *writeStore) prune() {
+	for id, r := range s.entries {
+		if r.Status == "done" && time.Since(r.StartedAt) > 24*time.Hour {
+			delete(s.entries, id)
+		}
+	}
+	for len(s.entries) >= 256 {
+		oldest := ""
+		for id, r := range s.entries {
+			if r.Status == "done" && (oldest == "" || r.StartedAt.Before(s.entries[oldest].StartedAt)) {
+				oldest = id
+			}
+		}
+		if oldest == "" {
+			return
+		}
+		delete(s.entries, oldest)
+	}
 }
 
 func (s *writeStore) write() error {

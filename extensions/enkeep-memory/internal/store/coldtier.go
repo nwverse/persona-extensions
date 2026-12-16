@@ -289,6 +289,16 @@ func (c *segColdStore) LookupEntry(id string) (*entry.Entry, bool, error) {
 	if c == nil || id == "" {
 		return nil, false, nil
 	}
+	if e, found, usedSparse, err := c.lookupEntrySparse(id); usedSparse {
+		return e, found, err
+	}
+	return c.lookupEntryFullScan(id)
+}
+
+func (c *segColdStore) lookupEntryFullScan(id string) (*entry.Entry, bool, error) {
+	if c == nil || id == "" {
+		return nil, false, nil
+	}
 	prefix := []byte(`{"id":` + jsonString(id) + `,`)
 	var found *entry.Entry
 	err := c.streamSegment(coldKindEntries, false, func(line []byte) error {
@@ -449,6 +459,8 @@ type ColdPersonLoader struct {
 	cs        *segColdStore
 	byPerson  map[string][]coldPersonLoc
 	byNorm    map[string][]coldPersonLoc
+	byID      map[string]coldPersonLoc
+	byIDCache map[string]*entry.Entry
 	entryFile *os.File
 	evFile    *os.File
 }
@@ -524,6 +536,60 @@ func (l *ColdPersonLoader) ForPerson(persons []string, aliasTokens map[string]bo
 	return out
 }
 
+// LookupByID resolves a single cold person entry by ID using the in-memory
+// person_index byte offsets without scanning the full cold entries or evidence
+// segments. Returns nil with zero disk I/O when id is not indexed as a person
+// entry.
+//
+// Not safe for concurrent use: callers must confine each ColdPersonLoader to a
+// single goroutine for the duration of one pass.
+func (l *ColdPersonLoader) LookupByID(id string) *entry.Entry {
+	if l == nil || l.cs == nil {
+		return nil
+	}
+	id = strings.TrimSpace(id)
+	if id == "" || IsSyntheticCarrierID(id) {
+		return nil
+	}
+	if l.byID == nil {
+		l.byID = make(map[string]coldPersonLoc, len(l.byPerson)*2)
+		for _, locs := range l.byPerson {
+			for _, loc := range locs {
+				if loc.ID != "" {
+					if _, exists := l.byID[loc.ID]; !exists {
+						l.byID[loc.ID] = loc
+					}
+				}
+			}
+		}
+		for _, locs := range l.byNorm {
+			for _, loc := range locs {
+				if loc.ID != "" {
+					if _, exists := l.byID[loc.ID]; !exists {
+						l.byID[loc.ID] = loc
+					}
+				}
+			}
+		}
+	}
+	if cached, ok := l.byIDCache[id]; ok {
+		return cached
+	}
+	loc, ok := l.byID[id]
+	if !ok {
+		return nil
+	}
+	out, err := l.cs.readEntriesByLocs([]coldPersonLoc{loc}, l.entryFile, l.evFile)
+	if err != nil || len(out) == 0 {
+		return nil
+	}
+	if l.byIDCache == nil {
+		l.byIDCache = make(map[string]*entry.Entry, 16)
+	}
+	l.byIDCache[id] = out[0]
+	return out[0]
+}
+
 // Close releases open file handles and references held by l.
 func (l *ColdPersonLoader) Close() {
 	if l == nil {
@@ -539,6 +605,8 @@ func (l *ColdPersonLoader) Close() {
 	}
 	l.byPerson = nil
 	l.byNorm = nil
+	l.byID = nil
+	l.byIDCache = nil
 }
 
 type coldEntryOffset struct {
@@ -549,17 +617,23 @@ type coldEntryOffset struct {
 }
 
 // ColdEntryBatchLookup is a short-lived, pass-scoped, concurrency-safe cold
-// entry reader. On the first Lookup it scans the cold entries and evidence
-// segments once to build a compact byte-offset index, then serves every
-// subsequent hit via O(1) ReadAt and every missing ID via an O(1) negative
-// check with zero disk I/O. Call Close when the pass finishes to release all
-// open file handles and transient index memory (zero steady-state RAM).
+// entry reader. When the cold tier carries a persisted entries_index segment,
+// it loads only the compact sparse block directory (~32-64 KB for 40K entries)
+// and resolves each ID with one small block ReadAt plus entry ReadAt without
+// scanning the full cold segments. For legacy snapshots without entries_index,
+// it falls back to a single lazy full-segment offset index build. Call Close
+// when the pass finishes to release all open file handles and transient index
+// memory (zero steady-state RAM).
 type ColdEntryBatchLookup struct {
 	st        *State
 	cs        *segColdStore
 	mu        sync.Mutex
 	initDone  bool
 	closed    bool
+	useSparse bool
+	idxFile   *os.File
+	idxBlocks []coldIndexBlock
+	idxBuf    []byte
 	offsets   map[string]coldEntryOffset
 	fallback  map[string]*entry.Entry
 	entryFile *os.File
@@ -576,6 +650,61 @@ func (s *State) NewColdEntryBatchLookup() *ColdEntryBatchLookup {
 	}
 	cs, _ := s.coldStore.(*segColdStore)
 	return &ColdEntryBatchLookup{st: s, cs: cs}
+}
+
+func (l *ColdEntryBatchLookup) openSparseIndexLocked() bool {
+	if l.cs == nil || l.cs.man == nil || l.cs.man.segment(coldKindEntriesIndex) == nil {
+		return false
+	}
+	entSeg := l.cs.man.segment(coldKindEntries)
+	if entSeg == nil {
+		return false
+	}
+	idxFile, blocks, err := l.cs.openSparseEntriesIndex()
+	if err != nil {
+		return false
+	}
+	ef, err := os.Open(l.cs.path(entSeg))
+	if err != nil {
+		_ = idxFile.Close()
+		return false
+	}
+	l.idxFile = idxFile
+	l.idxBlocks = blocks
+	l.entryFile = ef
+	l.useSparse = true
+	l.initDone = true
+	return true
+}
+
+func (l *ColdEntryBatchLookup) ensureInitLocked() {
+	if l.initDone {
+		return
+	}
+	if l.openSparseIndexLocked() {
+		return
+	}
+	l.buildIndexLocked()
+}
+
+func (l *ColdEntryBatchLookup) lookupOffsetLocked(id string) (coldEntryOffset, bool) {
+	if l.useSparse {
+		return lookupInSparseEntriesIndex(l.idxFile, l.idxBlocks, id, &l.idxBuf)
+	}
+	loc, ok := l.offsets[id]
+	return loc, ok
+}
+
+func (l *ColdEntryBatchLookup) ensureEvidenceFileLocked() *os.File {
+	if l.evFile != nil || l.cs == nil || l.cs.man == nil {
+		return l.evFile
+	}
+	if evSeg := l.cs.man.segment(coldKindEvidence); evSeg != nil {
+		if f, err := os.Open(l.cs.path(evSeg)); err == nil {
+			l.evFile = f
+		}
+	}
+	return l.evFile
 }
 
 func (l *ColdEntryBatchLookup) buildIndexLocked() {
@@ -639,7 +768,7 @@ func (l *ColdEntryBatchLookup) Lookup(id string) *entry.Entry {
 		return nil
 	}
 	id = strings.TrimSpace(id)
-	if id == "" {
+	if id == "" || IsSyntheticCarrierID(id) {
 		return nil
 	}
 	l.mu.Lock()
@@ -669,9 +798,9 @@ func (l *ColdEntryBatchLookup) Lookup(id string) *entry.Entry {
 		return l.fallback[id]
 	}
 	if !l.initDone {
-		l.buildIndexLocked()
+		l.ensureInitLocked()
 	}
-	loc, ok := l.offsets[id]
+	loc, ok := l.lookupOffsetLocked(id)
 	if !ok || loc.entryLen <= 0 || loc.entryLen > coldSegMaxLine || l.entryFile == nil {
 		return nil
 	}
@@ -688,13 +817,17 @@ func (l *ColdEntryBatchLookup) Lookup(id string) *entry.Entry {
 	if err := json.Unmarshal(bytes.TrimSpace(l.buf[:n]), e); err != nil || e.ID != id {
 		return nil
 	}
-	if loc.evLen > 0 && loc.evLen <= coldSegMaxLine && l.evFile != nil {
+	if loc.evLen > 0 && loc.evLen <= coldSegMaxLine {
+		evFile := l.ensureEvidenceFileLocked()
+		if evFile == nil {
+			return nil
+		}
 		if cap(l.buf) < loc.evLen {
 			l.buf = make([]byte, loc.evLen)
 		} else {
 			l.buf = l.buf[:loc.evLen]
 		}
-		n, err := l.evFile.ReadAt(l.buf, loc.evOff)
+		n, err := evFile.ReadAt(l.buf, loc.evOff)
 		if err != nil || n != loc.evLen {
 			return nil
 		}
@@ -715,6 +848,13 @@ func (l *ColdEntryBatchLookup) Close() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.closed = true
+	l.useSparse = false
+	if l.idxFile != nil {
+		_ = l.idxFile.Close()
+		l.idxFile = nil
+	}
+	l.idxBlocks = nil
+	l.idxBuf = nil
 	if l.entryFile != nil {
 		_ = l.entryFile.Close()
 		l.entryFile = nil
@@ -745,8 +885,28 @@ func (s *State) ColdEntryByID(id string) *entry.Entry {
 	if s == nil || s.coldStore == nil || id == "" {
 		return nil
 	}
+	id = strings.TrimSpace(id)
+	if id == "" || IsSyntheticCarrierID(id) {
+		return nil
+	}
 	if s.ColdLookupHook != nil {
 		s.ColdLookupHook(id)
+	}
+	if cs, ok := s.coldStore.(*segColdStore); ok && cs != nil {
+		if e, found, usedSparse, err := cs.lookupEntrySparse(id); usedSparse {
+			if err != nil || !found {
+				return nil
+			}
+			return e
+		}
+		if s.ColdScanHook != nil {
+			s.ColdScanHook()
+		}
+		e, found, err := cs.lookupEntryFullScan(id)
+		if err != nil || !found {
+			return nil
+		}
+		return e
 	}
 	if s.ColdScanHook != nil {
 		s.ColdScanHook()
@@ -1058,6 +1218,7 @@ func (s *Store) loadColdLocked() error {
 	s.S.coldTpl = nil
 	s.S.coldPageable = 0
 	s.coldLoaded = true
+	s.coldDirty = nil
 	return nil
 }
 
@@ -1318,6 +1479,7 @@ func (s *Store) dropColdTierLocked() error {
 	s.S.coldStore = nil
 	s.S.coldTpl = nil
 	s.S.coldPageable = 0
+	s.coldDirty = nil
 	s.coldSaving = true
 	err := s.Save()
 	s.coldSaving = false
@@ -1327,6 +1489,7 @@ func (s *Store) dropColdTierLocked() error {
 	old := s.cold
 	s.cold = nil
 	s.coldLoaded = true
+	s.coldDirty = nil
 	if old != nil {
 		if err := os.Remove(filepath.Join(old.dir, ColdManifestName)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -1575,6 +1738,26 @@ func (s *Store) retierLocked(asOf string) error {
 			}
 			return nil
 		}},
+		{coldKindEntriesIndex, len(coldEntries), func(w io.Writer) error {
+			recs := make([]coldEntriesIndexRecord, 0, len(coldEntries))
+			for _, e := range coldEntries {
+				er, ok := entryLoc[e.ID]
+				if !ok {
+					continue
+				}
+				rec := coldEntriesIndexRecord{
+					id:       e.ID,
+					entryOff: er.off,
+					entryLen: er.n,
+				}
+				if vr, ok := evLoc[e.ID]; ok {
+					rec.evOff = vr.off
+					rec.evLen = vr.n
+				}
+				recs = append(recs, rec)
+			}
+			return writeColdEntriesIndex(w, recs)
+		}},
 	}
 	evRecords := 0
 	for _, e := range coldEntries {
@@ -1647,6 +1830,7 @@ func (s *Store) retierLocked(asOf string) error {
 	s.S.coldTpl = tpl
 	s.S.coldPageable = man.Counts.Pageable
 	s.coldLoaded = false
+	s.coldDirty = nil
 	rep.Generation = man.Generation
 	rep.HotEntries = len(s.S.Entries)
 	rep.ColdEntries = man.Counts.Entries
@@ -1932,6 +2116,42 @@ func Load(path string) (*State, error) {
 		st.Digests = map[string]*Digest{}
 	}
 	if err := s.loadColdLocked(); err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+// LoadHotReadOnly decodes state.json strictly read-only without merging the
+// cold tier into st.Entries or clearing MemberSummary, while attaching the
+// on-disk cold store (when present) for on-demand lookups. It creates no
+// directories and writes nothing to disk.
+func LoadHotReadOnly(path string) (*State, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	st := &State{}
+	decErr := decodeStateStream(bufio.NewReaderSize(f, stateStreamBufSize), st)
+	closeErr := f.Close()
+	if decErr != nil {
+		return nil, decErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	if err := checkMinReaderVersion(st.MinReaderVersion); err != nil {
+		return nil, err
+	}
+	st.InternStrings()
+	qPath := filepath.Join(filepath.Dir(path), QuotesSidecarFile)
+	if _, err := os.Stat(qPath); err == nil {
+		st.AttachQuoteSidecar(qPath)
+	}
+	if st.Entries == nil {
+		return st, nil
+	}
+	s := &Store{Dir: filepath.Dir(path), S: st, NoEvents: true}
+	if err := s.openColdTier(); err != nil {
 		return nil, err
 	}
 	return st, nil

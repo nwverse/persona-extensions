@@ -365,36 +365,36 @@ func TestRulebookNavInvariantEntriesAndDeepLinks(t *testing.T) {
 	fh := newUIRulebookHub()
 	a := rulebookUIApp(t, fh)
 
-	// 1. Strict 5-tab barTabs invariant in both languages.
+	// 1. PR1 navigation keeps the bar at four top-level tabs in both languages;
+	// rulebooks stays a deep page, never a top-level tab.
 	for _, loc := range []string{"zh-Hans", "en"} {
 		tabs := barTabs(trOf(loc))
-		if len(tabs) != 5 {
-			t.Fatalf("barTabs(%s) len = %d, want strictly 5", loc, len(tabs))
+		if len(tabs) != 4 {
+			t.Fatalf("barTabs(%s) len = %d, want 4", loc, len(tabs))
 		}
 		for _, tb := range tabs {
 			if tb.Value == tabRulebooks {
-				t.Fatalf("barTabs(%s) must never add a 6th rulebooks tab: %+v", loc, tabs)
+				t.Fatalf("barTabs(%s) must never add a rulebooks tab: %+v", loc, tabs)
 			}
 		}
 	}
 
-	// 2. Start page shows Managed Rulebooks entry card pushing into Open:"rulebooks", while preserving 5 tabs.
-	startV, startEN := renderStrict(t, a, page{Tab: tabStart}, "en")
-	if startV.Tabs == nil || len(startV.Tabs.Items) != 5 {
-		t.Fatalf("start tab must keep 5 tabs, got %+v", startV.Tabs)
-	}
-	foundStartPush := false
-	for _, act := range wire.Actions(startV) {
+	// 2. The manage page carries the Managed Rulebooks entry pushing into Open:"rulebooks".
+	// Like the ledger subpage, an Open page does not draw the top tab bar; the bar itself
+	// is covered by the four-tab assertion above.
+	manageV, manageEN := renderStrict(t, a, page{Tab: tabStart, Open: "manage"}, "en")
+	foundManagePush := false
+	for _, act := range wire.Actions(manageV) {
 		if act.Push != nil {
 			var pushed page
 			if err := json.Unmarshal([]byte(act.Push.State), &pushed); err == nil && pushed.Open == tabRulebooks {
-				foundStartPush = true
+				foundManagePush = true
 				break
 			}
 		}
 	}
-	if !strings.Contains(startEN, "Managed rulebooks") || !foundStartPush {
-		t.Fatalf("start page missing rulebooks push entry: foundPush=%v json=%s", foundStartPush, startEN)
+	if !strings.Contains(manageEN, "Managed rulebooks") || !foundManagePush {
+		t.Fatalf("manage page missing rulebooks push entry: foundPush=%v json=%s", foundManagePush, manageEN)
 	}
 
 	// 3. Rule & Guardrail Ledger page shows prominent top entry card pushing into rulebooks & quick jumps.

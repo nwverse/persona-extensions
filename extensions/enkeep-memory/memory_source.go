@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,6 +96,11 @@ func (a *app) logApplicabilityProfileWarnings(profile string, cfg curate.Config,
 	}
 }
 
+func isUnifiedStandingProfile(profile string) bool {
+	p := memsrc.NormalizeStandingProfile(profile)
+	return p == memsrc.StandingProfileApplicability || p == memsrc.StandingProfileNucleus4K
+}
+
 // standingAllocMode maps the resolved profile onto the memsrc selection mode channel that
 // compileStandingWithOptions projects into ResidentOptions. Legacy returns "" so the default
 // v06 allocator and any carrier alloc-mode A/B selection behave exactly as before.
@@ -103,6 +110,8 @@ func (a *app) standingAllocMode() string {
 		return memsrc.StandingProfileCore15
 	case memsrc.StandingProfileApplicability:
 		return memsrc.StandingProfileApplicability
+	case memsrc.StandingProfileNucleus4K:
+		return memsrc.StandingProfileNucleus4K
 	default:
 		return ""
 	}
@@ -152,22 +161,28 @@ type extrasCacheKey struct {
 	corrLogSize         int64  // applicability-corrections.jsonl byte size when claimsRead != off (0 when off)
 	corrLogModNano      int64  // applicability-corrections.jsonl mtime unix nano when claimsRead != off (0 when off)
 	corrLogVersion      string // corrections log version token when claimsRead == on ("" when off/shadow)
+	stanceLayer         string // off | shadow | on: isolates caches across stance_layer hot-reload
+	stancesGen          uint64 // published Snapshot.StancesGen when stanceLayer == on (0 otherwise)
 	liveDeltaGen        uint64 // bumps on any LiveDelta append or truncation
 }
 
 type exitTraceCacheKey struct {
-	extrasKey  extrasCacheKey
-	room       int
-	profile    string // standing profile (legacy | core15 | applicability)
-	wireActive bool
+	extrasKey    extrasCacheKey
+	room         int
+	profile      string // standing profile (legacy | core15 | applicability | nucleus4k)
+	wireActive   bool
+	wireFoldKey  string
+	activeSrcKey string
 }
 
-// carrierSnapshots bundles immutable overview and ledger snapshots captured
-// once per request so alias resolution, extras rendering, and atlas inputs all
-// read from the exact same snapshot pair.
+// carrierSnapshots bundles immutable overview, ledger, and stance snapshots
+// captured once per request so alias resolution, extras rendering, and atlas
+// inputs all read from the exact same immutable snapshot set.
 type carrierSnapshots struct {
-	ov  *overview.State
-	led *ledger.State
+	ov         *overview.State
+	led        *ledger.State
+	stances    []entry.StanceExportView
+	stancesGen uint64
 }
 
 // carrierAliasCacheKey uses the state generation and entry count rather than
@@ -339,6 +354,75 @@ func (a *app) effectiveState(base *store.State) *store.State {
 	return eff
 }
 
+// decodeMemoryParams decodes memory.entries request parameters with forward
+// compatibility: unknown future fields from newer Hubs are ignored, and
+// syntactically valid unknown enum values for domain/layers are accepted so
+// newer Hubs never fail whole pages (they simply match zero entries when unknown).
+// Type errors, oversize strings/arrays, and malformed identifiers are strictly
+// rejected. Limit and after bounds are enforced by memory().
+func decodeMemoryParams(raw json.RawMessage, out *memsrc.Params) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		raw = json.RawMessage(`{}`)
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("invalid memory.entries parameters: %w", err)
+	}
+	out.Space = strings.TrimSpace(out.Space)
+	if len(out.Space) > 128 {
+		return fmt.Errorf("space at most 128 bytes")
+	}
+	out.Domain = strings.ToLower(strings.TrimSpace(out.Domain))
+	if out.Domain != "" && !memsrc.ValidWireEnumToken(out.Domain) {
+		return fmt.Errorf("invalid domain %q", out.Domain)
+	}
+	out.Query = strings.TrimSpace(out.Query)
+	if len(out.Query) > 1024 {
+		return fmt.Errorf("query at most 1024 bytes")
+	}
+	if len(out.Projects) > 64 {
+		return fmt.Errorf("projects at most 64 items")
+	}
+	if len(out.Projects) > 0 {
+		cleaned := make([]string, 0, len(out.Projects))
+		for _, pr := range out.Projects {
+			pr = strings.TrimSpace(pr)
+			if len(pr) > 128 {
+				return fmt.Errorf("project slug at most 128 bytes")
+			}
+			if pr != "" {
+				cleaned = append(cleaned, pr)
+			}
+		}
+		if len(cleaned) == 0 {
+			out.Projects = nil
+		} else {
+			out.Projects = cleaned
+		}
+	}
+	if len(out.Layers) > 16 {
+		return fmt.Errorf("layers at most 16 items")
+	}
+	if len(out.Layers) > 0 {
+		cleaned := make([]string, 0, len(out.Layers))
+		for _, ly := range out.Layers {
+			ly = strings.ToLower(strings.TrimSpace(ly))
+			if ly == "" {
+				continue
+			}
+			if !memsrc.ValidWireEnumToken(ly) {
+				return fmt.Errorf("invalid layer %q", ly)
+			}
+			cleaned = append(cleaned, ly)
+		}
+		if len(cleaned) == 0 {
+			out.Layers = nil
+		} else {
+			out.Layers = cleaned
+		}
+	}
+	return nil
+}
+
 // memory answers the hub's memory_sources calls (memory.entries, 0.2.0-beta.42): one page of the curated entries,
 // read from the last published snapshot, never from the live state (a run holds the store's lock for its whole pass,
 // and the call has 5 seconds). Read-only. Before the first snapshot it answers not_ready.
@@ -352,8 +436,8 @@ func (a *app) memory(ctx context.Context, method string, raw json.RawMessage) (a
 		}
 	}
 	var p memsrc.Params
-	if err := strictDecode(raw, &p); err != nil {
-		return nil, &ext.Error{Code: "invalid", Message: "invalid memory.entries parameters: " + err.Error()}
+	if err := decodeMemoryParams(raw, &p); err != nil {
+		return nil, &ext.Error{Code: "invalid", Message: err.Error()}
 	}
 	if p.Contribution != memorySourceID {
 		return nil, ext.NoContribution(p.Contribution)
@@ -485,6 +569,11 @@ func (a *app) cachedPersonPortraits(st *store.State, key personPortraitsCacheKey
 		a.memCacheMu.RUnlock()
 
 		items := exportPersonPortraitsFromStateWithClaims(st, key.today, key.focusLimit, key.lang, key.dualChannel, claimsIn, nil)
+		if cap(items) > len(items) {
+			trimmed := make([]entry.PersonPortraitExport, len(items))
+			copy(trimmed, items)
+			items = trimmed
+		}
 
 		a.memCacheMu.Lock()
 		// Store only if no invalidation occurred while building.
@@ -546,6 +635,13 @@ func (a *app) cachedRulebookDedupRules() []memsrc.RulebookRule {
 	return out
 }
 
+func (a *app) stanceLayerMode() string {
+	if a == nil || a.c == nil {
+		return curate.StanceLayerOff
+	}
+	return a.c.Config().StanceLayerMode()
+}
+
 func (a *app) captureCarrierSnapshots() carrierSnapshots {
 	if a == nil {
 		return carrierSnapshots{}
@@ -554,9 +650,16 @@ func (a *app) captureCarrierSnapshots() carrierSnapshots {
 	if a.ov != nil {
 		ov = a.ov.Snapshot()
 	}
+	var stances []entry.StanceExportView
+	var stancesGen uint64
+	if a.c != nil {
+		stances, stancesGen = a.c.StancesSnapshot()
+	}
 	return carrierSnapshots{
-		ov:  ov,
-		led: a.ledgerSnapshot(),
+		ov:         ov,
+		led:        a.ledgerSnapshot(),
+		stances:    stances,
+		stancesGen: stancesGen,
 	}
 }
 
@@ -674,6 +777,11 @@ func (a *app) buildExtrasKeyWithSnapshots(st *store.State, includeAllLedger bool
 	if unifiedLine && claimsIn.Source != nil {
 		pairVer = claimsIn.Source.PairVersion
 	}
+	stMode := a.stanceLayerMode()
+	var stancesGen uint64
+	if stMode == curate.StanceLayerOn {
+		stancesGen = snaps.stancesGen
+	}
 	key := extrasCacheKey{
 		ppKey:               ppKey,
 		asOfDay:             asOfDay,
@@ -699,6 +807,8 @@ func (a *app) buildExtrasKeyWithSnapshots(st *store.State, includeAllLedger bool
 		corrLogSize:         corrSize,
 		corrLogModNano:      corrMod,
 		corrLogVersion:      corrVer,
+		stanceLayer:         stMode,
+		stancesGen:          stancesGen,
 		liveDeltaGen:        a.liveDeltaGen(),
 	}
 	return key, ov, ovSt, led, pt
@@ -767,7 +877,7 @@ func (a *app) claimsCorrectionLogStatusLine() string {
 // request entry through the single shared buildSharedClaimsInputWithStat
 // constructor also used by offline commands.
 func (a *app) claimsInputForState(st *store.State) sharedClaimsInput {
-	unified := a != nil && a.standingProfile() == memsrc.StandingProfileApplicability
+	unified := a != nil && isUnifiedStandingProfile(a.standingProfile())
 	return a.claimsInputForStateWithSnapshots(st, a.memCacheGeneration(), a.captureCarrierSnapshots(), unified)
 }
 
@@ -814,7 +924,7 @@ func (a *app) claimsSourceForState(st *store.State) *exitline.ClaimsSource {
 // asOfDay is passed explicitly all the way through ledger, Focus people, and memsrc compilation.
 func (a *app) buildExtras(st *store.State, includeAllLedger bool, asOfDay string) []memsrc.Extra {
 	gen := a.memCacheGeneration()
-	isApp := a.standingProfile() == memsrc.StandingProfileApplicability
+	isApp := isUnifiedStandingProfile(a.standingProfile())
 	snaps := a.captureCarrierSnapshots()
 	claimsIn := a.claimsInputForStateWithSnapshots(st, gen, snaps, isApp)
 	if isApp {
@@ -831,7 +941,7 @@ func (a *app) buildExtrasWithUnifiedLine(st *store.State, includeAllLedger bool,
 	gen := a.memCacheGeneration()
 	snaps := a.captureCarrierSnapshots()
 	claimsIn := a.claimsInputForStateWithSnapshots(st, gen, snaps, unifiedLine)
-	preserveCore := a.standingProfile() == memsrc.StandingProfileApplicability
+	preserveCore := isUnifiedStandingProfile(a.standingProfile())
 	if preserveCore {
 		attachActivePairs(a.stateDir(), &claimsIn)
 	}
@@ -943,7 +1053,10 @@ func (a *app) buildExtrasWithSnapshots(st *store.State, includeAllLedger bool, a
 		if st != nil && len(st.Contacts) > 0 {
 			carrier.PersonPortraits = a.cachedPersonPortraits(st, key.ppKey, claimsIn)
 		}
-		if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 {
+		if key.stanceLayer == curate.StanceLayerOn && len(snaps.stances) > 0 {
+			carrier.Stances = snaps.stances
+		}
+		if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 || len(carrier.Stances) > 0 {
 			extras = append(extras, carrier)
 		}
 		if rbRules := a.cachedRulebookDedupRules(); len(rbRules) > 0 {
@@ -951,6 +1064,11 @@ func (a *app) buildExtrasWithSnapshots(st *store.State, includeAllLedger bool, a
 		}
 		if len(tombstones) > 0 {
 			extras = append(extras, memsrc.LineageTombstoneExtras(tombstones)...)
+		}
+		if cap(extras) > len(extras) {
+			trimmed := make([]memsrc.Extra, len(extras))
+			copy(trimmed, extras)
+			extras = trimmed
 		}
 
 		a.memCacheMu.Lock()
@@ -982,7 +1100,7 @@ func (a *app) memoryExtras(st *store.State, asOfDay string) []memsrc.Extra {
 func (a *app) memoryExtrasWithGen(st *store.State, asOfDay string) ([]memsrc.Extra, uint64) {
 	gen := a.memCacheGeneration()
 	profile := a.standingProfile()
-	isApp := profile == memsrc.StandingProfileApplicability
+	isApp := isUnifiedStandingProfile(profile)
 	snaps := a.captureCarrierSnapshots()
 	claimsIn := a.claimsInputForStateWithSnapshots(st, gen, snaps, isApp)
 	if isApp {
@@ -992,7 +1110,7 @@ func (a *app) memoryExtrasWithGen(st *store.State, asOfDay string) ([]memsrc.Ext
 }
 
 func (a *app) memoryExtrasWithGenAndSnapshots(st *store.State, asOfDay string, profile string, memGen uint64, claimsIn sharedClaimsInput, snaps carrierSnapshots) ([]memsrc.Extra, uint64) {
-	isApp := memsrc.NormalizeStandingProfile(profile) == memsrc.StandingProfileApplicability
+	isApp := isUnifiedStandingProfile(profile)
 	extras := a.buildExtrasWithSnapshots(st, false, asOfDay, isApp, isApp, memGen, claimsIn, snaps)
 	a.memCacheMu.RLock()
 	var gen uint64
@@ -1145,6 +1263,72 @@ func (a *app) traceExtras(st *store.State) []memsrc.Extra {
 	return a.buildExtras(st, true, a.serviceAsOfDay())
 }
 
+func (a *app) wireFoldOptionsForState(st *store.State, asOfDay string, unifiedLine, reincluded bool, claimsIn sharedClaimsInput) (*memsrc.WireFoldOptions, string) {
+	reader := a.wireReader
+	readerKey := a.wireReaderKey
+	if reader == nil && readerKey == "" && claimsIn.Source != nil {
+		readerKey = claimsIn.Mode + "|" + claimsIn.CorrectionsVersion
+	}
+	if reader != nil && readerKey == "" {
+		return nil, ""
+	}
+	placeIdx := a.wirePlaceIndexSnapshot()
+	if placeIdx == nil {
+		placeIdx = buildOfflineWirePlaceIndex(st, nil, nil)
+	}
+	wo := buildResidentWireFoldOptions(st, asOfDay, unifiedLine, reincluded, "", claimsIn, placeIdx, reader, readerKey)
+	reincFlag := "0"
+	if reincluded {
+		reincFlag = "1"
+	}
+	key := reincFlag + "|" + placeIdx.Version + "|" + readerKey
+	return wo, key
+}
+
+// retiredSourcesFile is the optional state-directory registry listing explicitly
+// retired source paths/KB refs (either ["docs/old.md"], {"sources":["docs/old.md"]},
+// or {"docs/old.md":false}). Unknown/unregistered paths are never treated as retired.
+const retiredSourcesFile = curate.RetiredSourcesFile
+
+// buildActiveSourcesForOfflineState constructs the explicit-retired map (ref -> false)
+// for single-goroutine offline CLI tools that exclusively own st. Live serving paths
+// never call this function; they read the immutable Snapshot.RetiredSources built
+// once under the store lock in Curator.Publish().
+func buildActiveSourcesForOfflineState(stateDir string, st *store.State) map[string]bool {
+	var cursors map[string]string
+	if st != nil {
+		cursors = st.Cursors
+	}
+	return curate.CollectRetiredSources(stateDir, cursors)
+}
+
+func activeSourcesCacheKey(m map[string]bool) string {
+	if len(m) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(m))
+	for k, active := range m {
+		if !active {
+			if s := strings.ToLower(strings.TrimSpace(k)); s != "" {
+				keys = append(keys, s)
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return ""
+	}
+	sort.Strings(keys)
+	sum := sha256.Sum256([]byte(strings.Join(keys, "\x1f")))
+	return hex.EncodeToString(sum[:8])
+}
+
+func (a *app) activeSourcesForSnapshot() map[string]bool {
+	if a == nil || a.c == nil {
+		return nil
+	}
+	return a.c.RetiredSourcesSnapshot()
+}
+
 // exitTraces compiles the current standing set and deterministic ExitTrace without taking the store lock,
 // cached per immutable snapshot + resident budget so ledgerPage / ledgerRulePage return rapidly.
 func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTraceItem) {
@@ -1158,20 +1342,30 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	}
 	asOfDay := a.serviceAsOfDay()
 	profile := a.standingProfile()
-	isApp := profile == memsrc.StandingProfileApplicability
+	isApp := isUnifiedStandingProfile(profile)
+	if profile == memsrc.StandingProfileNucleus4K && room <= memsrc.ResidentBytes {
+		room = memsrc.Nucleus4KContentBudgetBytes
+	}
 	room = memsrc.ClampResidentBytesForProfile(room, profile)
 	memGen := a.memCacheGeneration()
 	snaps := a.captureCarrierSnapshots()
-	claimsIn := a.claimsInputForStateWithSnapshots(eff, memGen, snaps, profile == memsrc.StandingProfileApplicability)
+	claimsIn := a.claimsInputForStateWithSnapshots(eff, memGen, snaps, isApp)
 	if isApp {
 		attachActivePairs(a.stateDir(), &claimsIn)
 	}
 	if hook := a.onAfterClaimsSnapshot; hook != nil {
 		hook()
 	}
-	wireActive := isApp && a.wireApplicabilityActive()
+	rawWireActive, reincluded := a.wireApplicabilityFlags()
+	wireActive := isApp && rawWireActive
+	var wireFoldOpts *memsrc.WireFoldOptions
+	wireFoldKey := ""
+	if wireActive {
+		wireFoldOpts, wireFoldKey = a.wireFoldOptionsForState(eff, asOfDay, isApp, reincluded, claimsIn)
+	}
+	activeSources := a.activeSourcesForSnapshot()
 	extrasKey, _, _, _, _ := a.buildExtrasKeyWithSnapshots(eff, true, asOfDay, isApp, isApp, memGen, claimsIn, snaps)
-	ek := exitTraceCacheKey{extrasKey: extrasKey, room: room, profile: profile, wireActive: wireActive}
+	ek := exitTraceCacheKey{extrasKey: extrasKey, room: room, profile: profile, wireActive: wireActive, wireFoldKey: wireFoldKey, activeSrcKey: activeSourcesCacheKey(activeSources)}
 
 	a.memCacheMu.RLock()
 	if a.memCache.exitValid && a.memCache.exitKey == ek {
@@ -1198,8 +1392,17 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 			allocMode = profile
 		}
 		compileOpts := newResidentCompileOptions(asOfDay, allocMode, claimsIn)
+		compileOpts.ActiveSources = activeSources
 		if isApp {
 			compileOpts.WireApplicabilityActive = wireActive
+			if wireActive && wireFoldOpts != nil {
+				// Re-bind Source to the scoped claimsIn.Source created above so
+				// WireFoldOptions.Source matches compileOpts.ClaimsSource and
+				// shares its per-pass read cache.
+				wo := *wireFoldOpts
+				wo.Source = claimsIn.Source
+				compileOpts.WireFoldOptions = &wo
+			}
 		}
 		cands, traces := memsrc.CompileResidentWithOptions(eff, extras, room, compileOpts)
 		traces = a.attachLedgerTombstoneExitTraces(eff, snaps.led, asOfDay, isApp, claimsIn, traces)
@@ -1239,9 +1442,6 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	if snap == nil || snap.State == nil {
 		return memsrc.Result{}, memsrc.Counts{}, &ext.Error{Code: "not_ready", Message: "enkeep memory has not loaded its entries yet"}
 	}
-	if p.ResidentBytes == 0 && a.c != nil {
-		p.ResidentBytes = a.cfg().ResidentBytes
-	}
 	eff := a.effectiveState(snap.State)
 	asOfDay := p.AsOfDay
 	if asOfDay == "" {
@@ -1250,15 +1450,23 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	p.AsOfDay = asOfDay
 	profile := a.standingProfile()
 	p.StandingProfile = profile
-	if profile == memsrc.StandingProfileApplicability {
+	if p.ResidentBytes == 0 && a.c != nil {
+		if profile == memsrc.StandingProfileNucleus4K && a.cfg().ResidentBytes <= memsrc.ResidentBytes {
+			p.ResidentBytes = memsrc.Nucleus4KContentBudgetBytes
+		} else {
+			p.ResidentBytes = a.cfg().ResidentBytes
+		}
+	}
+	isUnified := isUnifiedStandingProfile(profile)
+	if isUnified {
 		p.UnifiedLine = true
 	}
 	// Capture carrier snapshots (overview + ledger) and claims_read input ONCE
 	// at request entry so aliases, extras, and self-card/atlas read one consistent pair.
 	snaps := a.captureCarrierSnapshots()
-	claimsIn := a.claimsInputForStateWithSnapshots(eff, memGen, snaps, profile == memsrc.StandingProfileApplicability)
+	claimsIn := a.claimsInputForStateWithSnapshots(eff, memGen, snaps, isUnified)
 	a.logApplicabilityProfileWarnings(profile, a.cfg(), &claimsIn)
-	if profile == memsrc.StandingProfileApplicability {
+	if isUnified {
 		attachActivePairs(a.stateDir(), &claimsIn)
 	}
 	if hook := a.onAfterClaimsSnapshot; hook != nil {
@@ -1267,6 +1475,9 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	active, reincluded := a.wireApplicabilityFlags()
 	defer attachScopedClaimsCachesForMode(eff, &claimsIn, p.UnifiedLine || active)()
 	p.ClaimsSource = claimsIn.Source
+	if p.ActiveSources == nil {
+		p.ActiveSources = snap.RetiredSources
+	}
 	p.WireApplicability = active
 	p.WireHubReincluded = reincluded
 	if active {
@@ -1334,18 +1545,22 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	eff := a.effectiveState(snap.State)
 	asOfDay := a.serviceAsOfDay()
 	profile := a.standingProfile()
+	isUnified := isUnifiedStandingProfile(profile)
+	if profile == memsrc.StandingProfileNucleus4K && residentBytes <= memsrc.ResidentBytes {
+		residentBytes = memsrc.Nucleus4KContentBudgetBytes
+	}
 	// Capture carrier snapshots (overview + ledger) and claims_read input ONCE at entry.
 	snaps := a.captureCarrierSnapshots()
-	claimsIn := a.claimsInputForStateWithSnapshots(eff, memGen, snaps, profile == memsrc.StandingProfileApplicability)
+	claimsIn := a.claimsInputForStateWithSnapshots(eff, memGen, snaps, isUnified)
 	a.logApplicabilityProfileWarnings(profile, a.cfg(), &claimsIn)
-	if profile == memsrc.StandingProfileApplicability {
+	if isUnified {
 		attachActivePairs(a.stateDir(), &claimsIn)
 	}
 	if hook := a.onAfterClaimsSnapshot; hook != nil {
 		hook()
 	}
 	active, reincluded := a.wireApplicabilityFlags()
-	defer attachScopedClaimsCachesForMode(eff, &claimsIn, profile == memsrc.StandingProfileApplicability || active)()
+	defer attachScopedClaimsCachesForMode(eff, &claimsIn, isUnified || active)()
 	extras, extrasGen := a.memoryExtrasWithGenAndSnapshots(eff, asOfDay, profile, memGen, claimsIn, snaps)
 	if a.isClosed() || a.c.Live.Snapshot() != snap || a.memCacheGeneration() != memGen {
 		return
@@ -1361,8 +1576,9 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		AsOfDay:           asOfDay,
 		ExtrasGen:         extrasGen,
 		StandingProfile:   profile,
-		UnifiedLine:       profile == memsrc.StandingProfileApplicability,
+		UnifiedLine:       isUnified,
 		ClaimsSource:      claimsIn.Source,
+		ActiveSources:     snap.RetiredSources,
 		WireApplicability: active,
 		WireHubReincluded: reincluded,
 	}
@@ -2251,7 +2467,9 @@ func (a *app) frozenSelfCardSurfaceWithSnapshots(st *store.State, day string, ex
 		corrMod = claimsIn.CorrectionsModNano
 		corrVer = claimsIn.CorrectionsVersion
 		if wireActive {
-			wireTag = "|w1"
+			_, reincluded := a.wireApplicabilityFlags()
+			_, wfKey := a.wireFoldOptionsForState(st, day, false, reincluded, claimsIn)
+			wireTag = "|w1|" + wfKey
 		}
 	}
 	cacheKey := day + "|" + strconv.Itoa(corrSeq) + "|" + strconv.FormatUint(memGen, 10) + "|" + crMode + "|" + strconv.FormatInt(corrSize, 10) + "|" + strconv.FormatInt(corrMod, 10) + "|" + corrVer + wireTag
@@ -2283,6 +2501,10 @@ func (a *app) compileAndFreezeSelfCardSurfaceWithSnapshots(st *store.State, day 
 	atlasIn := buildSelfCardAtlasInput(st, snaps.ov, snaps.led, lang)
 	compileOpts := newResidentCompileOptions(day, memsrc.StandingProfileCore15, claimsIn)
 	compileOpts.WireApplicabilityActive = wireActive
+	if wireActive {
+		_, reincluded := a.wireApplicabilityFlags()
+		compileOpts.WireFoldOptions, _ = a.wireFoldOptionsForState(st, day, compileOpts.UnifiedLine, reincluded, claimsIn)
+	}
 	coreCands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.Core15TotalBudgetBytes, compileOpts)
 	surf := memsrc.CompileSelfCardSurface(memsrc.SurfaceCompileInput{
 		AsOfDay:        day,

@@ -18,13 +18,16 @@ package exitline
 
 import (
 	"crypto/sha256"
+	"hash"
 	"reflect"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
+	"weak"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
@@ -186,13 +189,20 @@ type Options struct {
 	HubReincluded bool
 	// Lang chooses formatting copy: "" or "zh" (default) for Chinese, "en" for English.
 	Lang string
-	// MaxBytes caps the rendered Unicode character (UTF-8 rune) length (<= 0 disables the cap).
+	// MaxBytes caps the rendered Unicode character (UTF-8 rune) length (<= 0 disables the cap),
+	// matching the Hub wire protocol's text.maxLength contract for recall and general exits.
 	// Citation tails are shortened or dropped first. When the remaining core still
-	// exceeds MaxBytes, non-protected lines are omitted whole; protected lines compact
-	// body text while preserving protected clauses, and confirmed-hard lines whose
-	// protected clauses alone exceed MaxBytes pack whole clauses in priority order with
-	// a visible omission marker so emitted text strictly stays within MaxBytes runes.
+	// exceeds MaxBytes runes, non-protected lines are omitted whole; protected lines
+	// compact body text while preserving protected clauses, and confirmed-hard lines
+	// run staged compaction so emitted text stays within MaxBytes runes.
 	MaxBytes int
+	// MaxUTF8Bytes optionally caps the rendered UTF-8 byte length (<= 0 disables the cap)
+	// for standing compilation paths whose budget is accounted in UTF-8 bytes.
+	// When a line exceeds MaxUTF8Bytes bytes while staying within MaxBytes runes,
+	// it is never dropped whole: non-protected lines truncate safely on a rune
+	// boundary with a truncation marker, and non-confirmed protected lines reuse
+	// the same staged compaction as confirmed-hard lines.
+	MaxUTF8Bytes int
 	// SuppressUnstatedTail disables citation tails in session-agnostic mode
 	// (Session == nil), e.g. when a downstream renderer appends tails itself.
 	SuppressUnstatedTail bool
@@ -353,9 +363,12 @@ type SideBySidePair struct {
 // so long read passes over large states stay bounded in memory.
 const (
 	DefaultClaimsReadCacheMaxEntries      = 1024
-	DefaultClaimsReadCacheMaxBytes        = 8 << 20 // 8 MiB combined cap for container-mode LRU
-	defaultClaimsReadCacheMaxReadingBytes = 6 << 20
-	defaultClaimsReadCacheMaxFoldBytes    = 2 << 20
+	defaultClaimsReadCacheMaxReadingBytes = 4 << 20
+	defaultClaimsReadCacheMaxFoldBytes    = 1 << 20
+	defaultClaimsReadCacheMaxMemberBytes  = 3 << 19 // 1.5 MiB
+	// DefaultClaimsReadCacheMaxBytes is the combined cap for container-mode
+	// reading LRU (4 MiB) + fold LRU (1 MiB) + member leaf cache (1.5 MiB).
+	DefaultClaimsReadCacheMaxBytes = defaultClaimsReadCacheMaxReadingBytes + defaultClaimsReadCacheMaxFoldBytes + defaultClaimsReadCacheMaxMemberBytes
 )
 
 type claimsLRUNode[K comparable, V any] struct {
@@ -511,20 +524,186 @@ func isSharedOrContainerEntries(entries []*entry.Entry) bool {
 	return false
 }
 
+const (
+	maxClaimsContextDigestEntries = 64
+	// smallClaimsDigestInlineLimit is the size threshold at or below which
+	// slice/map context digests are computed directly on stack instead of
+	// cached by header identity, avoiding stale hits on in-place updates and
+	// GC address reuse for small or short-lived collections.
+	smallClaimsDigestInlineLimit = 16
+)
+
+type stringSliceDigestKey struct {
+	first    *string // typed pointer to &ss[0] keeps backing array live while cached
+	len      int
+	firstVal string
+	lastVal  string
+}
+
+type cachedStringSliceDigest struct {
+	digest [32]byte
+	ref    []string // strong reference preventing GC address reuse while cached
+}
+
+type aliasMapDigestKey struct {
+	ptr     uintptr
+	len     int
+	corrVer string
+}
+
+type cachedAliasMapDigest struct {
+	digest [32]byte
+	ref    map[string][]settle.CorrectionAlias // strong reference preventing GC address reuse while cached
+}
+
+type todoMapDigestKey struct {
+	ptr uintptr
+	len int
+}
+
+type cachedTodoMapDigest struct {
+	digest [32]byte
+	ref    map[string]string // strong reference preventing GC address reuse while cached
+}
+
+// readingDigestBox memoizes the 32-byte fold digest for one immutable cached
+// ClaimsReading without retaining any reference to the reading or its Groups
+// slice. All clones derived from the same cached reading share one box.
+type readingDigestBox struct {
+	once   sync.Once
+	digest [32]byte
+}
+
+func (b *readingDigestBox) get(r settle.ClaimsReading) [32]byte {
+	b.once.Do(func() {
+		b.digest = settle.ClaimsReadingFoldHash(r)
+	})
+	return b.digest
+}
+
+// corrDigestBox memoizes the 32-byte fold digest for one immutable cached
+// []ClaimsCorrection slice without retaining any strong reference to the slice.
+type corrDigestBox struct {
+	once   sync.Once
+	digest [32]byte
+}
+
+func (b *corrDigestBox) get(cs []settle.ClaimsCorrection) [32]byte {
+	b.once.Do(func() {
+		b.digest = settle.ClaimsCorrectionsHash(cs)
+	})
+	return b.digest
+}
+
+type readingFoldDigestKey struct {
+	groupsFirst   weak.Pointer[settle.ClaimGroupReading] // weak ref: zero GC retention and immune to GC address reuse (ABA)
+	groupsLen     int
+	id            string
+	noGroupReason string
+	fallback      string
+	supersede     bool
+	firstGroupID  string
+	firstAppID    string
+	firstPlaceVal settle.TriState
+	firstPlaceEx  bool
+	firstActorVal settle.TriState
+	firstTimeVal  settle.TriState
+	lastGroupID   string
+	lastAppID     string
+	lastPlaceVal  settle.TriState
+	lastPlaceEx   bool
+	lastActorVal  settle.TriState
+	lastTimeVal   settle.TriState
+}
+
+type corrFoldDigestKey struct {
+	first     weak.Pointer[settle.ClaimsCorrection] // weak ref: zero GC retention and immune to GC address reuse (ABA)
+	len       int
+	firstRead bool
+	firstID   string
+	firstAt   string
+	firstType settle.ApplicabilityCorrectionType
+	firstDim  settle.CorrectionDimension
+	firstAll  bool
+	lastRead  bool
+	lastID    string
+	lastAt    string
+	lastType  settle.ApplicabilityCorrectionType
+	lastDim   settle.CorrectionDimension
+	lastAll   bool
+}
+
+type cachedResolvedReading struct {
+	rr         ResolvedReading
+	readingBox *readingDigestBox // shared across clones of this cached reading
+	corrBox    *corrDigestBox    // shared across clones when len(Corrections) > 0
+}
+
+const maxClaimsFoldDigestEntries = 512
+
+type sourceContextDigestKey struct {
+	corrLoaded     bool
+	corrVersion    string
+	corrLen        int
+	corrFirst      *settle.ApplicabilityLogEvent
+	corrFirstID    string
+	corrFirstAt    string
+	corrFirstGroup string
+	corrFirstType  settle.ApplicabilityCorrectionType
+	corrLastID     string
+	corrLastAt     string
+	corrLastGroup  string
+	corrLastType   settle.ApplicabilityCorrectionType
+	corrIdx        *settle.ApplicabilityCorrectionIndex
+	aliasDigest    [32]byte
+	kpDigest       [32]byte
+	msDigest       [32]byte
+}
+
+type cachedSourceContextDigest struct {
+	sourceDigest [32]byte
+	kpDigest     [32]byte
+	msDigest     [32]byte
+	todoDigest   [32]byte
+}
+
 // ClaimsReadCache is a short-lived, pass-scoped, concurrency-safe bounded LRU
 // cache for ReadingFromEntriesResolved and FoldForWire results over one
 // immutable snapshot. Callers create one per pass, attach it to a pass-local
 // ClaimsSource, and discard or Clear it when the pass finishes (never sharing
 // across mutating snapshots).
+//
+// Contract (matching settle.BoundStringSet): callers must not mutate large
+// (> 16 elements) slices or maps such as KnownProjects in place while a
+// ClaimsReadCache is active, nor mutate elements of returned Reading.Groups
+// or Corrections slices in place (clone the slice before modifying, or call
+// Clear). Fold digest caching keys on runtime weak pointers to slice backing
+// elements plus length and boundary fields under this read-only pass contract,
+// so fold digest entries never retain evicted readings or bypass byte budgets.
 type ClaimsReadCache struct {
 	mu             sync.Mutex
 	maxEntries     int
 	containersOnly bool
-	readings       claimsLRU[[32]byte, ResolvedReading]
+	leases         int
+	clearPending   bool
+	readings       claimsLRU[[32]byte, cachedResolvedReading]
 	folds          claimsLRU[[32]byte, settle.WireApplicability]
+	members        *settle.MemberReadCache
+
+	digestMu           sync.RWMutex
+	lastSrcValid       bool
+	lastSrcKey         sourceContextDigestKey
+	lastSrcVal         [32]byte
+	srcDigests         map[sourceContextDigestKey][32]byte
+	sliceDigests       map[stringSliceDigestKey]cachedStringSliceDigest
+	aliasDigests       map[aliasMapDigestKey]cachedAliasMapDigest
+	todoDigests        map[todoMapDigestKey]cachedTodoMapDigest
+	readingFoldDigests map[readingFoldDigestKey]*readingDigestBox
+	corrFoldDigests    map[corrFoldDigestKey]*corrDigestBox
 }
 
 // NewClaimsReadCache constructs a bounded pass-scoped LRU ClaimsReadCache.
+// Non-hot callers using NewClaimsReadCache leave the member leaf cache disabled.
 // maxEntries <= 0 uses DefaultClaimsReadCacheMaxEntries.
 func NewClaimsReadCache(maxEntries int) *ClaimsReadCache {
 	if maxEntries <= 0 {
@@ -532,7 +711,7 @@ func NewClaimsReadCache(maxEntries int) *ClaimsReadCache {
 	}
 	return &ClaimsReadCache{
 		maxEntries: maxEntries,
-		readings:   claimsLRU[[32]byte, ResolvedReading]{maxEntries: maxEntries},
+		readings:   claimsLRU[[32]byte, cachedResolvedReading]{maxEntries: maxEntries},
 		folds:      claimsLRU[[32]byte, settle.WireApplicability]{maxEntries: maxEntries},
 	}
 }
@@ -542,7 +721,9 @@ func NewClaimsReadCache(maxEntries int) *ClaimsReadCache {
 // containers (len(entries) > 1 or EntryIsMemberContainer, and multi-group wire
 // folds), capped by both entry count (<= DefaultClaimsReadCacheMaxEntries) and
 // estimated heap bytes (<= DefaultClaimsReadCacheMaxBytes) so large multi-group
-// containers cannot spike transient live heap. maxEntries <= 0 uses
+// containers cannot spike transient live heap. Its resident-only member leaf
+// cache scales proportionally with maxEntries (e.g. 128 -> <= 256 entries /
+// 512 KiB; 1024 -> <= 2048 entries / 1.5 MiB). maxEntries <= 0 uses
 // DefaultClaimsReadCacheMaxEntries.
 func NewContainerClaimsReadCache(maxEntries int) *ClaimsReadCache {
 	if maxEntries <= 0 {
@@ -559,7 +740,84 @@ func newClaimsReadCacheWithBudget(maxEntries, maxReadingBytes, maxFoldBytes int,
 	c.containersOnly = containersOnly
 	c.readings.maxBytes = maxReadingBytes
 	c.folds.maxBytes = maxFoldBytes
+	if containersOnly {
+		memberEntries := min(settle.DefaultMemberReadCacheMaxEntries, maxEntries*2)
+		memberBytes := min(defaultClaimsReadCacheMaxMemberBytes, memberEntries*2048)
+		c.members = settle.NewMemberReadCache(memberEntries, memberBytes)
+	}
 	return c
+}
+
+// Retain increments the external lease count on c so a detached background
+// builder can safely share c even if the initiating caller cancels and invokes
+// Clear early. Callers must invoke the returned release function (safe to call
+// multiple times); when the final lease releases after Clear was requested, c
+// clears immediately so no transient state is retained across requests.
+func (c *ClaimsReadCache) Retain() func() {
+	if c == nil {
+		return func() {}
+	}
+	c.mu.Lock()
+	c.leases++
+	c.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			if c.leases > 0 {
+				c.leases--
+			}
+			shouldClear := c.leases == 0 && c.clearPending
+			if shouldClear {
+				c.clearPending = false
+				c.clearDataLocked()
+			}
+			c.mu.Unlock()
+			if shouldClear {
+				c.clearDigests()
+			}
+		})
+	}
+}
+
+func (c *ClaimsReadCache) clearDataLocked() {
+	c.readings.clear()
+	c.folds.clear()
+	if c.members != nil {
+		c.members.Clear()
+	}
+}
+
+func (c *ClaimsReadCache) clearDigests() {
+	c.digestMu.Lock()
+	c.lastSrcValid = false
+	c.lastSrcKey = sourceContextDigestKey{}
+	c.lastSrcVal = [32]byte{}
+	c.srcDigests = nil
+	c.sliceDigests = nil
+	c.aliasDigests = nil
+	c.todoDigests = nil
+	c.readingFoldDigests = nil
+	c.corrFoldDigests = nil
+	c.digestMu.Unlock()
+}
+
+// MemberStats reports the current entry count and estimated bytes held in c's
+// bounded sub-member reading cache.
+func (c *ClaimsReadCache) MemberStats() (entries, bytes int) {
+	if c == nil || c.members == nil {
+		return 0, 0
+	}
+	return c.members.Len(), c.members.Bytes()
+}
+
+// MemberLimits reports the configured entry-count and byte caps of c's bounded
+// sub-member reading cache (0, 0 when disabled).
+func (c *ClaimsReadCache) MemberLimits() (maxEntries, maxBytes int) {
+	if c == nil || c.members == nil {
+		return 0, 0
+	}
+	return c.members.Limits()
 }
 
 // Bytes reports the current estimated heap bytes held by cached readings and
@@ -576,15 +834,22 @@ func (c *ClaimsReadCache) Bytes() (readingsBytes, foldsBytes int) {
 }
 
 // Clear drops all cached readings and folds so callers can reclaim transient
-// memory or invalidate after a mutation.
+// memory or invalidate after a mutation. If active Retain leases exist, the
+// clear is deferred until the final lease is released.
 func (c *ClaimsReadCache) Clear() {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
-	c.readings.clear()
-	c.folds.clear()
+	if c.leases > 0 {
+		c.clearPending = true
+		c.mu.Unlock()
+		return
+	}
+	c.clearPending = false
+	c.clearDataLocked()
 	c.mu.Unlock()
+	c.clearDigests()
 }
 
 // Len reports the number of cached readings and folded wire blocks held by c.
@@ -599,36 +864,422 @@ func (c *ClaimsReadCache) Len() (readings, folds int) {
 	return readings, folds
 }
 
-func writeCacheKeyStr(b *strings.Builder, s string) {
-	b.WriteString(strconv.Itoa(len(s)))
-	b.WriteByte(':')
-	b.WriteString(s)
-	b.WriteByte(';')
+var emptyCacheCollectionDigest = sha256.Sum256([]byte("0;"))
+
+func appendCacheKeyStr(b []byte, s string) []byte {
+	b = strconv.AppendInt(b, int64(len(s)), 10)
+	b = append(b, ':')
+	b = append(b, s...)
+	return append(b, ';')
 }
 
-func writeCacheKeyBool(b *strings.Builder, v bool) {
+func appendCacheKeyBool(b []byte, v bool) []byte {
 	if v {
-		b.WriteByte('1')
-	} else {
-		b.WriteByte('0')
+		return append(b, '1', ';')
 	}
-	b.WriteByte(';')
+	return append(b, '0', ';')
 }
 
-func writeCacheKeyInt(b *strings.Builder, v int) {
-	b.WriteString(strconv.Itoa(v))
-	b.WriteByte(';')
+func appendCacheKeyInt(b []byte, v int) []byte {
+	b = strconv.AppendInt(b, int64(v), 10)
+	return append(b, ';')
 }
 
-func writeCacheKeyUintptr(b *strings.Builder, v uintptr) {
-	b.WriteString(strconv.FormatUint(uint64(v), 16))
-	b.WriteByte(';')
+func appendCacheKeyUintptr(b []byte, v uintptr) []byte {
+	b = strconv.AppendUint(b, uint64(v), 16)
+	return append(b, ';')
 }
 
-func writeCacheKeyTrimmedStrings(b *strings.Builder, ss []string) {
-	writeCacheKeyInt(b, len(ss))
+func computeTrimmedStringsDigest(ss []string) [32]byte {
+	if len(ss) == 0 {
+		return emptyCacheCollectionDigest
+	}
+	var h hash.Hash
+	var scratch [512]byte
+	buf := appendCacheKeyInt(scratch[:0], len(ss))
+	flush := func() {
+		if len(buf) > 0 {
+			if h == nil {
+				h = sha256.New()
+			}
+			_, _ = h.Write(buf)
+			buf = buf[:0]
+		}
+	}
 	for _, s := range ss {
-		writeCacheKeyStr(b, strings.TrimSpace(s))
+		ts := strings.TrimSpace(s)
+		if len(buf)+len(ts)+24 > cap(buf) {
+			flush()
+		}
+		if len(ts)+24 > cap(buf) {
+			if h == nil {
+				h = sha256.New()
+			}
+			var hdr [24]byte
+			hb := strconv.AppendInt(hdr[:0], int64(len(ts)), 10)
+			hb = append(hb, ':')
+			_, _ = h.Write(hb)
+			_, _ = h.Write([]byte(ts))
+			_, _ = h.Write([]byte{';'})
+			continue
+		}
+		buf = appendCacheKeyStr(buf, ts)
+	}
+	if h == nil {
+		return sha256.Sum256(buf)
+	}
+	flush()
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum
+}
+
+func computeCarrierAliasesDigest(aliases map[string][]settle.CorrectionAlias) [32]byte {
+	if len(aliases) == 0 {
+		return emptyCacheCollectionDigest
+	}
+	var keyBuf [smallClaimsDigestInlineLimit]string
+	var keys []string
+	if len(aliases) <= len(keyBuf) {
+		keys = keyBuf[:0]
+	} else {
+		keys = make([]string, 0, len(aliases))
+	}
+	for k := range aliases {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var h hash.Hash
+	var scratch [512]byte
+	buf := appendCacheKeyInt(scratch[:0], len(aliases))
+	flush := func() {
+		if len(buf) > 0 {
+			if h == nil {
+				h = sha256.New()
+			}
+			_, _ = h.Write(buf)
+			buf = buf[:0]
+		}
+	}
+	writeStr := func(s string) {
+		if len(buf)+len(s)+24 > cap(buf) {
+			flush()
+		}
+		if len(s)+24 > cap(buf) {
+			if h == nil {
+				h = sha256.New()
+			}
+			var hdr [24]byte
+			hb := strconv.AppendInt(hdr[:0], int64(len(s)), 10)
+			hb = append(hb, ':')
+			_, _ = h.Write(hb)
+			_, _ = h.Write([]byte(s))
+			_, _ = h.Write([]byte{';'})
+			return
+		}
+		buf = appendCacheKeyStr(buf, s)
+	}
+	for _, k := range keys {
+		writeStr(k)
+		list := aliases[k]
+		if len(buf)+24 > cap(buf) {
+			flush()
+		}
+		buf = appendCacheKeyInt(buf, len(list))
+		for _, a := range list {
+			writeStr(a.From)
+			writeStr(string(a.Kind))
+		}
+	}
+	if h == nil {
+		return sha256.Sum256(buf)
+	}
+	flush()
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum
+}
+
+func computeTodoClosedDigest(todoClosed map[string]string) [32]byte {
+	if len(todoClosed) == 0 {
+		return emptyCacheCollectionDigest
+	}
+	var keyBuf [smallClaimsDigestInlineLimit]string
+	var keys []string
+	if len(todoClosed) <= len(keyBuf) {
+		keys = keyBuf[:0]
+	} else {
+		keys = make([]string, 0, len(todoClosed))
+	}
+	for k := range todoClosed {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var h hash.Hash
+	var scratch [512]byte
+	buf := appendCacheKeyInt(scratch[:0], len(todoClosed))
+	flush := func() {
+		if len(buf) > 0 {
+			if h == nil {
+				h = sha256.New()
+			}
+			_, _ = h.Write(buf)
+			buf = buf[:0]
+		}
+	}
+	writeStr := func(s string) {
+		if len(buf)+len(s)+24 > cap(buf) {
+			flush()
+		}
+		if len(s)+24 > cap(buf) {
+			if h == nil {
+				h = sha256.New()
+			}
+			var hdr [24]byte
+			hb := strconv.AppendInt(hdr[:0], int64(len(s)), 10)
+			hb = append(hb, ':')
+			_, _ = h.Write(hb)
+			_, _ = h.Write([]byte(s))
+			_, _ = h.Write([]byte{';'})
+			return
+		}
+		buf = appendCacheKeyStr(buf, s)
+	}
+	for _, k := range keys {
+		writeStr(k)
+		writeStr(todoClosed[k])
+	}
+	if h == nil {
+		return sha256.Sum256(buf)
+	}
+	flush()
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum
+}
+
+func makeStringSliceDigestKey(ss []string) stringSliceDigestKey {
+	if len(ss) == 0 {
+		return stringSliceDigestKey{}
+	}
+	return stringSliceDigestKey{
+		first:    &ss[0],
+		len:      len(ss),
+		firstVal: ss[0],
+		lastVal:  ss[len(ss)-1],
+	}
+}
+
+func makeSourceContextDigestKey(src *ClaimsSource, aliasDigest, kpDigest, msDigest [32]byte) sourceContextDigestKey {
+	if src == nil {
+		return sourceContextDigestKey{
+			aliasDigest: aliasDigest,
+			kpDigest:    kpDigest,
+			msDigest:    msDigest,
+		}
+	}
+	k := sourceContextDigestKey{
+		corrLoaded:  src.CorrectionsLoaded,
+		corrVersion: src.CorrectionsVersion,
+		corrLen:     len(src.Corrections),
+		aliasDigest: aliasDigest,
+		kpDigest:    kpDigest,
+		msDigest:    msDigest,
+	}
+	if src.CorrectionsLoaded && src.CorrectionsVersion == "" {
+		if len(src.Corrections) > 0 {
+			k.corrFirst = &src.Corrections[0]
+			first := src.Corrections[0]
+			last := src.Corrections[len(src.Corrections)-1]
+			k.corrFirstID = first.ID
+			k.corrFirstAt = first.At
+			k.corrFirstGroup = first.Group
+			k.corrFirstType = first.Type
+			k.corrLastID = last.ID
+			k.corrLastAt = last.At
+			k.corrLastGroup = last.Group
+			k.corrLastType = last.Type
+		} else if src.CorrectionIndex != nil {
+			k.corrIdx = src.CorrectionIndex
+		}
+	}
+	return k
+}
+
+func (c *ClaimsReadCache) trimmedStringsDigest(ss []string) [32]byte {
+	if len(ss) == 0 {
+		return emptyCacheCollectionDigest
+	}
+	if c == nil || len(ss) <= smallClaimsDigestInlineLimit {
+		return computeTrimmedStringsDigest(ss)
+	}
+	k := makeStringSliceDigestKey(ss)
+	c.digestMu.RLock()
+	if entry, ok := c.sliceDigests[k]; ok {
+		c.digestMu.RUnlock()
+		return entry.digest
+	}
+	c.digestMu.RUnlock()
+
+	d := computeTrimmedStringsDigest(ss)
+	c.digestMu.Lock()
+	if c.sliceDigests == nil || len(c.sliceDigests) >= maxClaimsContextDigestEntries {
+		c.sliceDigests = make(map[stringSliceDigestKey]cachedStringSliceDigest, 8)
+	}
+	c.sliceDigests[k] = cachedStringSliceDigest{digest: d, ref: ss}
+	c.digestMu.Unlock()
+	return d
+}
+
+func (c *ClaimsReadCache) carrierAliasesDigest(aliases map[string][]settle.CorrectionAlias, corrVer string) [32]byte {
+	if len(aliases) == 0 {
+		return emptyCacheCollectionDigest
+	}
+	if c == nil || len(aliases) <= smallClaimsDigestInlineLimit {
+		return computeCarrierAliasesDigest(aliases)
+	}
+	k := aliasMapDigestKey{
+		ptr:     reflect.ValueOf(aliases).Pointer(),
+		len:     len(aliases),
+		corrVer: corrVer,
+	}
+	c.digestMu.RLock()
+	if entry, ok := c.aliasDigests[k]; ok {
+		c.digestMu.RUnlock()
+		return entry.digest
+	}
+	c.digestMu.RUnlock()
+
+	d := computeCarrierAliasesDigest(aliases)
+	c.digestMu.Lock()
+	if c.aliasDigests == nil || len(c.aliasDigests) >= maxClaimsContextDigestEntries {
+		c.aliasDigests = make(map[aliasMapDigestKey]cachedAliasMapDigest, 8)
+	}
+	c.aliasDigests[k] = cachedAliasMapDigest{digest: d, ref: aliases}
+	c.digestMu.Unlock()
+	return d
+}
+
+func (c *ClaimsReadCache) todoClosedDigest(todoClosed map[string]string) [32]byte {
+	if len(todoClosed) == 0 {
+		return emptyCacheCollectionDigest
+	}
+	if c == nil || len(todoClosed) <= smallClaimsDigestInlineLimit {
+		return computeTodoClosedDigest(todoClosed)
+	}
+	k := todoMapDigestKey{
+		ptr: reflect.ValueOf(todoClosed).Pointer(),
+		len: len(todoClosed),
+	}
+	c.digestMu.RLock()
+	if entry, ok := c.todoDigests[k]; ok {
+		c.digestMu.RUnlock()
+		return entry.digest
+	}
+	c.digestMu.RUnlock()
+
+	d := computeTodoClosedDigest(todoClosed)
+	c.digestMu.Lock()
+	if c.todoDigests == nil || len(c.todoDigests) >= maxClaimsContextDigestEntries {
+		c.todoDigests = make(map[todoMapDigestKey]cachedTodoMapDigest, 8)
+	}
+	c.todoDigests[k] = cachedTodoMapDigest{digest: d, ref: todoClosed}
+	c.digestMu.Unlock()
+	return d
+}
+
+func memberCacheCtxDigest(rc *ClaimsReadCache, knownProjects, mainSpaceNames []string, todoClosed map[string]string) [32]byte {
+	kp := rc.trimmedStringsDigest(knownProjects)
+	ms := rc.trimmedStringsDigest(mainSpaceNames)
+	td := rc.todoClosedDigest(todoClosed)
+	var buf [96]byte
+	copy(buf[0:32], kp[:])
+	copy(buf[32:64], ms[:])
+	copy(buf[64:96], td[:])
+	return sha256.Sum256(buf[:])
+}
+
+func (c *ClaimsReadCache) sourceContextDigest(src *ClaimsSource) cachedSourceContextDigest {
+	var (
+		kpDigest    = emptyCacheCollectionDigest
+		msDigest    = emptyCacheCollectionDigest
+		aliasDigest = emptyCacheCollectionDigest
+		todoDigest  = emptyCacheCollectionDigest
+	)
+	if src != nil {
+		kpDigest = c.trimmedStringsDigest(src.KnownProjects)
+		msDigest = c.trimmedStringsDigest(src.MainSpaceNames)
+		aliasDigest = c.carrierAliasesDigest(src.CarrierAliases, src.CorrectionsVersion)
+		todoDigest = c.todoClosedDigest(src.TodoClosed)
+	}
+	sKey := makeSourceContextDigestKey(src, aliasDigest, kpDigest, msDigest)
+	if c != nil {
+		c.digestMu.RLock()
+		if c.lastSrcValid && c.lastSrcKey == sKey {
+			srcDigest := c.lastSrcVal
+			c.digestMu.RUnlock()
+			return cachedSourceContextDigest{
+				sourceDigest: srcDigest,
+				kpDigest:     kpDigest,
+				msDigest:     msDigest,
+				todoDigest:   todoDigest,
+			}
+		}
+		if srcDigest, ok := c.srcDigests[sKey]; ok {
+			c.digestMu.RUnlock()
+			return cachedSourceContextDigest{
+				sourceDigest: srcDigest,
+				kpDigest:     kpDigest,
+				msDigest:     msDigest,
+				todoDigest:   todoDigest,
+			}
+		}
+		c.digestMu.RUnlock()
+	}
+
+	var scratch [512]byte
+	b := scratch[:0]
+	if src != nil {
+		b = appendCacheKeyBool(b, src.CorrectionsLoaded)
+		b = appendCacheKeyStr(b, src.CorrectionsVersion)
+		b = appendCacheKeyInt(b, len(src.Corrections))
+		if src.CorrectionsLoaded && src.CorrectionsVersion == "" {
+			if len(src.Corrections) > 0 {
+				b = appendCacheKeyUintptr(b, reflect.ValueOf(src.Corrections).Pointer())
+				b = appendCacheKeyStr(b, sKey.corrFirstID)
+				b = appendCacheKeyStr(b, sKey.corrFirstAt)
+				b = appendCacheKeyStr(b, sKey.corrFirstGroup)
+				b = appendCacheKeyStr(b, string(sKey.corrFirstType))
+				b = appendCacheKeyStr(b, sKey.corrLastID)
+				b = appendCacheKeyStr(b, sKey.corrLastAt)
+				b = appendCacheKeyStr(b, sKey.corrLastGroup)
+				b = appendCacheKeyStr(b, string(sKey.corrLastType))
+			} else if src.CorrectionIndex != nil {
+				b = appendCacheKeyUintptr(b, reflect.ValueOf(src.CorrectionIndex).Pointer())
+			}
+		}
+	}
+	b = append(b, aliasDigest[:]...)
+	b = append(b, kpDigest[:]...)
+	b = append(b, msDigest[:]...)
+
+	srcDigest := sha256.Sum256(b)
+	if c != nil {
+		c.digestMu.Lock()
+		if c.srcDigests == nil || len(c.srcDigests) >= maxClaimsContextDigestEntries {
+			c.srcDigests = make(map[sourceContextDigestKey][32]byte, 8)
+		}
+		c.srcDigests[sKey] = srcDigest
+		c.lastSrcKey = sKey
+		c.lastSrcVal = srcDigest
+		c.lastSrcValid = true
+		c.digestMu.Unlock()
+	}
+	return cachedSourceContextDigest{
+		sourceDigest: srcDigest,
+		kpDigest:     kpDigest,
+		msDigest:     msDigest,
+		todoDigest:   todoDigest,
 	}
 }
 
@@ -716,16 +1367,184 @@ func cloneWireApplicability(w settle.WireApplicability) settle.WireApplicability
 	return w
 }
 
-func claimsFoldCacheKey(cacheID string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, now string, hubReincluded bool) [32]byte {
-	var b strings.Builder
-	b.Grow(len(cacheID) + len(now) + 128)
-	writeCacheKeyStr(&b, cacheID)
-	writeCacheKeyStr(&b, strings.TrimSpace(now))
+func makeReadingFoldDigestKey(r settle.ClaimsReading) readingFoldDigestKey {
+	first := &r.Groups[0]
+	last := &r.Groups[len(r.Groups)-1]
+	return readingFoldDigestKey{
+		groupsFirst:   weak.Make(first),
+		groupsLen:     len(r.Groups),
+		id:            r.ID,
+		noGroupReason: r.NoGroupReason,
+		fallback:      r.Fallback,
+		supersede:     r.SupersedeEnabled(),
+		firstGroupID:  first.Group.ID,
+		firstAppID:    first.App.ID,
+		firstPlaceVal: first.App.Place.Value,
+		firstPlaceEx:  first.App.Place.ExcludeAll,
+		firstActorVal: first.App.Actor.Value,
+		firstTimeVal:  first.App.Time.Value,
+		lastGroupID:   last.Group.ID,
+		lastAppID:     last.App.ID,
+		lastPlaceVal:  last.App.Place.Value,
+		lastPlaceEx:   last.App.Place.ExcludeAll,
+		lastActorVal:  last.App.Actor.Value,
+		lastTimeVal:   last.App.Time.Value,
+	}
+}
+
+func makeCorrFoldDigestKey(cs []settle.ClaimsCorrection) corrFoldDigestKey {
+	first := &cs[0]
+	last := &cs[len(cs)-1]
+	return corrFoldDigestKey{
+		first:     weak.Make(first),
+		len:       len(cs),
+		firstRead: first.Reading,
+		firstID:   first.Event.ID,
+		firstAt:   first.Event.At,
+		firstType: first.Event.Type,
+		firstDim:  first.Event.Dimension,
+		firstAll:  first.Event.All,
+		lastRead:  last.Reading,
+		lastID:    last.Event.ID,
+		lastAt:    last.Event.At,
+		lastType:  last.Event.Type,
+		lastDim:   last.Event.Dimension,
+		lastAll:   last.Event.All,
+	}
+}
+
+func (c *ClaimsReadCache) ensureReadingFoldDigestsCapLocked() {
+	if c.readingFoldDigests == nil {
+		c.readingFoldDigests = make(map[readingFoldDigestKey]*readingDigestBox, 16)
+		return
+	}
+	if len(c.readingFoldDigests) < maxClaimsFoldDigestEntries {
+		return
+	}
+	for k := range c.readingFoldDigests {
+		if k.groupsFirst.Value() == nil {
+			delete(c.readingFoldDigests, k)
+		}
+	}
+	if len(c.readingFoldDigests) >= maxClaimsFoldDigestEntries {
+		c.readingFoldDigests = make(map[readingFoldDigestKey]*readingDigestBox, 16)
+	}
+}
+
+func (c *ClaimsReadCache) ensureCorrFoldDigestsCapLocked() {
+	if c.corrFoldDigests == nil {
+		c.corrFoldDigests = make(map[corrFoldDigestKey]*corrDigestBox, 16)
+		return
+	}
+	if len(c.corrFoldDigests) < maxClaimsFoldDigestEntries {
+		return
+	}
+	for k := range c.corrFoldDigests {
+		if k.first.Value() == nil {
+			delete(c.corrFoldDigests, k)
+		}
+	}
+	if len(c.corrFoldDigests) >= maxClaimsFoldDigestEntries {
+		c.corrFoldDigests = make(map[corrFoldDigestKey]*corrDigestBox, 16)
+	}
+}
+
+func (c *ClaimsReadCache) bindResolvedReadingDigests(rr ResolvedReading, readingBox *readingDigestBox, corrBox *corrDigestBox) {
+	if c == nil {
+		return
+	}
+	bindReading := readingBox != nil && len(rr.Reading.Groups) > 1
+	bindCorr := corrBox != nil && len(rr.Corrections) > 0
+	if !bindReading && !bindCorr {
+		return
+	}
+	var rk readingFoldDigestKey
+	if bindReading {
+		rk = makeReadingFoldDigestKey(rr.Reading)
+	}
+	var ck corrFoldDigestKey
+	if bindCorr {
+		ck = makeCorrFoldDigestKey(rr.Corrections)
+	}
+	c.digestMu.Lock()
+	if bindReading {
+		c.ensureReadingFoldDigestsCapLocked()
+		c.readingFoldDigests[rk] = readingBox
+	}
+	if bindCorr {
+		c.ensureCorrFoldDigestsCapLocked()
+		c.corrFoldDigests[ck] = corrBox
+	}
+	c.digestMu.Unlock()
+}
+
+func (c *ClaimsReadCache) readingFoldHash(r settle.ClaimsReading) [32]byte {
+	if c == nil || len(r.Groups) <= 1 {
+		return settle.ClaimsReadingFoldHash(r)
+	}
+	k := makeReadingFoldDigestKey(r)
+	c.digestMu.RLock()
+	if box, ok := c.readingFoldDigests[k]; ok {
+		c.digestMu.RUnlock()
+		return box.get(r)
+	}
+	c.digestMu.RUnlock()
+
+	d := settle.ClaimsReadingFoldHash(r)
+	box := &readingDigestBox{digest: d}
+	box.once.Do(func() {})
+	c.digestMu.Lock()
+	c.ensureReadingFoldDigestsCapLocked()
+	if existing, ok := c.readingFoldDigests[k]; ok {
+		c.digestMu.Unlock()
+		return existing.get(r)
+	}
+	c.readingFoldDigests[k] = box
+	c.digestMu.Unlock()
+	return d
+}
+
+func (c *ClaimsReadCache) correctionsFoldHash(corrections []settle.ClaimsCorrection) [32]byte {
+	if len(corrections) == 0 {
+		return settle.ClaimsCorrectionsHash(nil)
+	}
+	if c == nil {
+		return settle.ClaimsCorrectionsHash(corrections)
+	}
+	k := makeCorrFoldDigestKey(corrections)
+	c.digestMu.RLock()
+	if box, ok := c.corrFoldDigests[k]; ok {
+		c.digestMu.RUnlock()
+		return box.get(corrections)
+	}
+	c.digestMu.RUnlock()
+
+	d := settle.ClaimsCorrectionsHash(corrections)
+	box := &corrDigestBox{digest: d}
+	box.once.Do(func() {})
+	c.digestMu.Lock()
+	c.ensureCorrFoldDigestsCapLocked()
+	if existing, ok := c.corrFoldDigests[k]; ok {
+		c.digestMu.Unlock()
+		return existing.get(corrections)
+	}
+	c.corrFoldDigests[k] = box
+	c.digestMu.Unlock()
+	return d
+}
+
+func (c *ClaimsReadCache) claimsFoldCacheKey(cacheID string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, now string, hubReincluded bool) [32]byte {
+	var stackBuf [256]byte
+	b := stackBuf[:0]
+	b = appendCacheKeyStr(b, cacheID)
+	b = appendCacheKeyStr(b, strings.TrimSpace(now))
 	// hubReincluded only affects foldExcluded, which returns immediately when len(corrections) == 0.
-	writeCacheKeyBool(&b, hubReincluded && len(corrections) > 0)
-	writeCacheKeyStr(&b, settle.ClaimsReadingFoldDigest(r))
-	writeCacheKeyStr(&b, settle.ClaimsCorrectionsDigest(corrections))
-	return sha256.Sum256([]byte(b.String()))
+	b = appendCacheKeyBool(b, hubReincluded && len(corrections) > 0)
+	rh := c.readingFoldHash(r)
+	b = append(b, rh[:]...)
+	ch := c.correctionsFoldHash(corrections)
+	b = append(b, ch[:]...)
+	return sha256.Sum256(b)
 }
 
 // FoldForWire folds r at now using c when non-nil and cacheID is non-empty,
@@ -744,7 +1563,7 @@ func (c *ClaimsReadCache) FoldForWireWithHit(cacheID string, r settle.ClaimsRead
 	if c.containersOnly && len(r.Groups) <= 1 {
 		return settle.FoldForWire(r, corrections, now, hubReincluded), false
 	}
-	key := claimsFoldCacheKey(cacheID, r, corrections, now, hubReincluded)
+	key := c.claimsFoldCacheKey(cacheID, r, corrections, now, hubReincluded)
 
 	c.mu.Lock()
 	if w, ok := c.folds.get(key); ok {
@@ -776,68 +1595,45 @@ func claimsReadingCacheKey(src *ClaimsSource, id string, entries []*entry.Entry,
 	if base.Seed != nil || len(entries) == 0 {
 		return [32]byte{}, false
 	}
-	var b strings.Builder
-	b.Grow(192)
-	writeCacheKeyStr(&b, strings.TrimSpace(id))
-	writeCacheKeyStr(&b, strings.TrimSpace(base.ID))
-	writeCacheKeyBool(&b, base.PersonFact)
-	writeCacheKeyBool(&b, src.CorrectionsLoaded)
-	writeCacheKeyStr(&b, src.CorrectionsVersion)
-	writeCacheKeyInt(&b, len(src.Corrections))
-	if src.CorrectionsLoaded && src.CorrectionsVersion == "" {
-		if len(src.Corrections) > 0 {
-			writeCacheKeyUintptr(&b, reflect.ValueOf(src.Corrections).Pointer())
-			first := src.Corrections[0]
-			last := src.Corrections[len(src.Corrections)-1]
-			writeCacheKeyStr(&b, first.ID)
-			writeCacheKeyStr(&b, first.At)
-			writeCacheKeyStr(&b, first.Group)
-			writeCacheKeyStr(&b, string(first.Type))
-			writeCacheKeyStr(&b, last.ID)
-			writeCacheKeyStr(&b, last.At)
-			writeCacheKeyStr(&b, last.Group)
-			writeCacheKeyStr(&b, string(last.Type))
-		} else if src.CorrectionIndex != nil {
-			writeCacheKeyUintptr(&b, reflect.ValueOf(src.CorrectionIndex).Pointer())
+	var rc *ClaimsReadCache
+	if src != nil {
+		rc = src.ReadCache
+	}
+	srcCtx := rc.sourceContextDigest(src)
+
+	baseKPDigest := srcCtx.kpDigest
+	if len(base.KnownProjects) > 0 && (src == nil || !sameStringSliceHeader(base.KnownProjects, src.KnownProjects)) {
+		baseKPDigest = rc.trimmedStringsDigest(base.KnownProjects)
+	}
+	baseMSDigest := srcCtx.msDigest
+	if len(base.MainSpaceNames) > 0 && (src == nil || !sameStringSliceHeader(base.MainSpaceNames, src.MainSpaceNames)) {
+		baseMSDigest = rc.trimmedStringsDigest(base.MainSpaceNames)
+	}
+	effTodoDigest := srcCtx.todoDigest
+	if len(base.TodoClosed) > 0 {
+		if src != nil && len(base.TodoClosed) == len(src.TodoClosed) &&
+			reflect.ValueOf(base.TodoClosed).Pointer() == reflect.ValueOf(src.TodoClosed).Pointer() {
+			effTodoDigest = srcCtx.todoDigest
+		} else {
+			effTodoDigest = rc.todoClosedDigest(base.TodoClosed)
 		}
 	}
-	writeCacheKeyInt(&b, len(src.CarrierAliases))
-	if len(src.CarrierAliases) > 0 {
-		aliasKeys := make([]string, 0, len(src.CarrierAliases))
-		for k := range src.CarrierAliases {
-			aliasKeys = append(aliasKeys, k)
-		}
-		sort.Strings(aliasKeys)
-		for _, k := range aliasKeys {
-			writeCacheKeyStr(&b, k)
-			aliases := src.CarrierAliases[k]
-			writeCacheKeyInt(&b, len(aliases))
-			for _, a := range aliases {
-				writeCacheKeyStr(&b, a.From)
-				writeCacheKeyStr(&b, string(a.Kind))
-			}
-		}
+
+	trimmedID := strings.TrimSpace(id)
+	effBaseID := ""
+	if trimmedID == "" {
+		effBaseID = strings.TrimSpace(base.ID)
 	}
-	writeCacheKeyTrimmedStrings(&b, src.KnownProjects)
-	writeCacheKeyTrimmedStrings(&b, base.KnownProjects)
-	writeCacheKeyTrimmedStrings(&b, src.MainSpaceNames)
-	writeCacheKeyTrimmedStrings(&b, base.MainSpaceNames)
-	todoClosed := base.TodoClosed
-	if len(todoClosed) == 0 {
-		todoClosed = src.TodoClosed
-	}
-	writeCacheKeyInt(&b, len(todoClosed))
-	if len(todoClosed) > 0 {
-		todoKeys := make([]string, 0, len(todoClosed))
-		for k := range todoClosed {
-			todoKeys = append(todoKeys, k)
-		}
-		sort.Strings(todoKeys)
-		for _, k := range todoKeys {
-			writeCacheKeyStr(&b, k)
-			writeCacheKeyStr(&b, todoClosed[k])
-		}
-	}
+
+	var stackBuf [512]byte
+	b := stackBuf[:0]
+	b = append(b, srcCtx.sourceDigest[:]...)
+	b = appendCacheKeyStr(b, trimmedID)
+	b = appendCacheKeyStr(b, effBaseID)
+	b = appendCacheKeyBool(b, base.PersonFact)
+	b = append(b, baseKPDigest[:]...)
+	b = append(b, baseMSDigest[:]...)
+	b = append(b, effTodoDigest[:]...)
 	nonNil := 0
 	for _, e := range entries {
 		if e == nil {
@@ -847,35 +1643,40 @@ func claimsReadingCacheKey(src *ClaimsSource, id string, entries []*entry.Entry,
 		if eid == "" {
 			return [32]byte{}, false
 		}
-		writeCacheKeyStr(&b, eid)
-		writeCacheKeyStr(&b, string(e.Status))
-		writeCacheKeyStr(&b, strings.TrimSpace(e.MergedInto))
-		writeCacheKeyBool(&b, e.Deleted)
-		writeCacheKeyStr(&b, strings.TrimSpace(e.ValidFrom))
-		writeCacheKeyStr(&b, strings.TrimSpace(e.ValidTo))
-		writeCacheKeyInt(&b, len(e.Verdicts))
+		b = appendCacheKeyStr(b, eid)
+		b = appendCacheKeyStr(b, string(e.Status))
+		b = appendCacheKeyStr(b, strings.TrimSpace(e.MergedInto))
+		b = appendCacheKeyBool(b, e.Deleted)
+		b = appendCacheKeyStr(b, strings.TrimSpace(e.ValidFrom))
+		b = appendCacheKeyStr(b, strings.TrimSpace(e.ValidTo))
+		b = appendCacheKeyInt(b, len(e.Verdicts))
 		if n := len(e.Verdicts); n > 0 {
-			writeCacheKeyStr(&b, e.Verdicts[n-1].Mark)
+			b = appendCacheKeyStr(b, e.Verdicts[n-1].Mark)
 		}
-		writeCacheKeyInt(&b, len(e.Scopes))
-		writeCacheKeyInt(&b, len(e.Members))
+		b = appendCacheKeyInt(b, len(e.Scopes))
+		b = appendCacheKeyInt(b, len(e.Members))
 		if len(e.Members) > 0 {
-			writeCacheKeyUintptr(&b, reflect.ValueOf(e.Members).Pointer())
+			b = appendCacheKeyUintptr(b, reflect.ValueOf(e.Members).Pointer())
 		}
-		writeCacheKeyInt(&b, len(e.Evidence))
-		writeCacheKeyUintptr(&b, reflect.ValueOf(e.Claims).Pointer())
+		b = appendCacheKeyInt(b, len(e.Evidence))
+		b = appendCacheKeyUintptr(b, reflect.ValueOf(e.Claims).Pointer())
 		if e.Claims != nil {
-			writeCacheKeyInt(&b, e.Claims.V)
-			writeCacheKeyStr(&b, e.Claims.Seen)
-			writeCacheKeyInt(&b, len(e.Claims.G))
+			b = appendCacheKeyInt(b, e.Claims.V)
+			b = appendCacheKeyStr(b, e.Claims.Seen)
+			b = appendCacheKeyInt(b, len(e.Claims.G))
+		}
+		b = appendCacheKeyUintptr(b, reflect.ValueOf(e.MemberSummary).Pointer())
+		if e.MemberSummary != nil {
+			b = appendCacheKeyInt(b, e.MemberSummary.ColdClaimsVersion)
+			b = appendCacheKeyInt(b, len(e.MemberSummary.ColdClaims))
 		}
 		nonNil++
 	}
 	if nonNil == 0 {
 		return [32]byte{}, false
 	}
-	writeCacheKeyInt(&b, nonNil)
-	return sha256.Sum256([]byte(b.String())), true
+	b = appendCacheKeyInt(b, nonNil)
+	return sha256.Sum256(b), true
 }
 
 // ClaimsSource supplies explicit per-entry claims resolution inputs when
@@ -886,8 +1687,12 @@ func claimsReadingCacheKey(src *ClaimsSource, id string, entries []*entry.Entry,
 // names, deployment main space names, closed to-do dates, and optional active
 // side-by-side contradiction pairs.
 type ClaimsSource struct {
-	Mode               string
-	Lookup             func(id string) *entry.Entry
+	Mode   string
+	Lookup func(id string) *entry.Entry
+	// HotLookup is an optional zero-I/O hot-tier-only lookup paired with
+	// MemberSummary.ColdClaims so pre-aggregated containers resolve without
+	// opening or scanning cold segment files.
+	HotLookup func(id string) *entry.Entry
 	// LookupUncached marks that Lookup is a bare uncached fallback (such as
 	// store.EntryLookup) rather than a caller-supplied custom or cached lookup.
 	// Scoped pass helpers wrap cold lookups in a pass-scoped EntryLookupCache
@@ -1037,6 +1842,17 @@ func (s *ClaimsSource) WithUncachedLookup(fn func(id string) *entry.Entry) *Clai
 	return &cp
 }
 
+// WithHotLookup returns a ClaimsSource carrying fn as HotLookup when s is
+// non-nil and its HotLookup is unset.
+func (s *ClaimsSource) WithHotLookup(fn func(id string) *entry.Entry) *ClaimsSource {
+	if fn == nil || s == nil || s.HotLookup != nil {
+		return s
+	}
+	cp := *s
+	cp.HotLookup = fn
+	return &cp
+}
+
 // ResolvedReading pairs a pure per-entry settle.ClaimsReading with the
 // per-entry two-grade correction slice selected for settle.FoldForWire and an
 // explicit boolean stating whether per-entry corrections were resolved.
@@ -1069,7 +1885,7 @@ func ReadingFromEntryWithClaims(e *entry.Entry, c *entry.Claims, base settle.Cla
 // legacy entry adapter. Callers needing claims_read-aware reading must call
 // ReadingFromEntriesResolved with an explicit ClaimsSource.
 func ReadingFromEntries(id string, entries []*entry.Entry, base settle.ClaimsContext) settle.ClaimsReading {
-	return readingFromEntriesInternal(nil, id, entries, base, false).Reading
+	return trimResolvedReadingInput(readingFromEntriesInternal(nil, id, entries, base, false)).Reading
 }
 
 // ReadingFromEntriesResolved resolves one or more live backing entries into a
@@ -1094,13 +1910,44 @@ func sameStringSliceHeader(a, b []string) bool {
 	return &a[0] == &b[0]
 }
 
+func isNormalizedSingleSpaceLower(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	if s[0] == ' ' || s[len(s)-1] == ' ' {
+		return false
+	}
+	prevSpace := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch >= 0x80 {
+			return s == strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ")
+		}
+		if ch >= 'A' && ch <= 'Z' {
+			return false
+		}
+		if ch == ' ' {
+			if prevSpace {
+				return false
+			}
+			prevSpace = true
+			continue
+		}
+		if ch == '\t' || ch == '\n' || ch == '\r' || ch == '\v' || ch == '\f' {
+			return false
+		}
+		prevSpace = false
+	}
+	return true
+}
+
 func isNormalizedMainSpaceNames(names []string) bool {
 	if len(names) == 0 {
 		return false
 	}
 	prev := ""
 	for i, s := range names {
-		if s == "" || s != strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ") {
+		if !isNormalizedSingleSpaceLower(s) {
 			return false
 		}
 		if i > 0 && s <= prev {
@@ -1185,6 +2032,14 @@ func mergeMainSpacesForClaims(base settle.ClaimsContext, src *ClaimsSource) ([]s
 	return norm, settle.BindMainSpaceNameSet(norm)
 }
 
+// ReadingFromEntriesResolved computes (or retrieves from src.ReadCache) the
+// resolved claims reading and corrections for entries under src.
+//
+// Pass-scoped read-only contract: when src.ReadCache is active, callers must
+// treat elements of the returned Reading.Groups and Corrections slices as
+// immutable for the lifetime of the pass (clone a slice before mutating any
+// element in place) so cached fold digests stay exact without re-hashing every
+// group on repeated FoldForWire calls.
 func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) ResolvedReading {
 	if src != nil && src.ReadCache != nil && src.EffectiveMode() == ClaimsReadOn {
 		rc := src.ReadCache
@@ -1193,26 +2048,39 @@ func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.E
 				rc.mu.Lock()
 				if cached, hit := rc.readings.get(key); hit {
 					rc.mu.Unlock()
-					return cloneResolvedReading(cached)
+					out := cloneResolvedReading(cached.rr)
+					rc.bindResolvedReadingDigests(out, cached.readingBox, cached.corrBox)
+					return out
 				}
 				rc.mu.Unlock()
 
 				rr := trimResolvedReadingInput(readingFromEntriesInternal(src, id, entries, base, true))
 
-				cloned := cloneResolvedReading(rr)
-				sz := estimateResolvedReadingBytes(cloned)
-				rc.mu.Lock()
-				rc.readings.put(key, cloned, sz)
-				rc.mu.Unlock()
+				var readingBox *readingDigestBox
+				var corrBox *corrDigestBox
+				if len(rr.Reading.Groups) > 1 {
+					readingBox = &readingDigestBox{}
+				}
+				if len(rr.Corrections) > 0 {
+					corrBox = &corrDigestBox{}
+				}
+				sz := estimateResolvedReadingBytes(rr)
+				if rc.readings.maxBytes <= 0 || sz <= rc.readings.maxBytes {
+					cloned := cloneResolvedReading(rr)
+					rc.mu.Lock()
+					rc.readings.put(key, cachedResolvedReading{
+						rr:         cloned,
+						readingBox: readingBox,
+						corrBox:    corrBox,
+					}, sz)
+					rc.mu.Unlock()
+				}
+				rc.bindResolvedReadingDigests(rr, readingBox, corrBox)
 				return rr
 			}
 		}
 	}
-	rr := readingFromEntriesInternal(src, id, entries, base, true)
-	if src.EffectiveMode() == ClaimsReadOn {
-		return trimResolvedReadingInput(rr)
-	}
-	return rr
+	return trimResolvedReadingInput(readingFromEntriesInternal(src, id, entries, base, true))
 }
 
 func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext, clearBaseCorrections bool) ResolvedReading {
@@ -1238,17 +2106,30 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 	if src != nil && len(src.TodoClosed) > 0 && len(ctx.TodoClosed) == 0 {
 		ctx.TodoClosed = src.TodoClosed
 	}
+	if src != nil && src.ReadCache != nil && src.ReadCache.members != nil && src.HotLookup != nil {
+		hotLookup := src.HotLookup
+		ctx.MemberCache = src.ReadCache.members
+		ctx.MemberCacheCtxDigest = memberCacheCtxDigest(src.ReadCache, ctx.KnownProjects, ctx.MainSpaceNames, ctx.TodoClosed)
+		ctx.MemberCacheResident = func(e *entry.Entry) bool {
+			if e == nil {
+				return false
+			}
+			eid := strings.TrimSpace(e.ID)
+			return eid != "" && hotLookup(eid) == e
+		}
+	}
 
 	perEntryCorr := src != nil && src.CorrectionsLoaded
+	hasAnyCorr := perEntryCorr && (len(src.Corrections) > 0 || src.CorrectionIndex != nil)
 	groupOf := settle.DefaultCorrectionGroupID
 	if src != nil && src.GroupOf != nil {
 		groupOf = src.GroupOf
 	}
-	selectCorr := func(entryID string) []settle.ClaimsCorrection {
-		if !perEntryCorr {
-			return nil
+	var selectCorr func(string) []settle.ClaimsCorrection
+	if hasAnyCorr {
+		selectCorr = func(entryID string) []settle.ClaimsCorrection {
+			return settle.SelectClaimsCorrectionsWithAliases(src.Corrections, src.CorrectionIndex, entryID, groupOf, src.CarrierAliases)
 		}
-		return settle.SelectClaimsCorrectionsWithAliases(src.Corrections, src.CorrectionIndex, entryID, groupOf, src.CarrierAliases)
 	}
 	var rawLookup func(string) *entry.Entry
 	if src != nil && src.Lookup != nil {
@@ -1256,33 +2137,48 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 			return src.Lookup(strings.TrimSpace(entryID))
 		}
 	}
+	var rawHotLookup func(string) *entry.Entry
+	if src != nil && src.HotLookup != nil {
+		rawHotLookup = func(entryID string) *entry.Entry {
+			return src.HotLookup(strings.TrimSpace(entryID))
+		}
+	}
 
 	var live []*entry.Entry
 	var deadMembers []settle.ClaimsMember
-	seenLive := map[string]bool{}
+	var seenLive map[string]bool
+	if len(entries) > 1 {
+		seenLive = make(map[string]bool, len(entries))
+	}
 	for _, e := range entries {
 		if e == nil {
 			continue
 		}
 		if e.Live() {
-			eid := strings.TrimSpace(e.ID)
-			if eid == "" || !seenLive[eid] {
+			if seenLive != nil {
+				eid := strings.TrimSpace(e.ID)
 				if eid != "" {
+					if seenLive[eid] {
+						continue
+					}
 					seenLive[eid] = true
 				}
-				live = append(live, e)
 			}
+			live = append(live, e)
 			continue
 		}
 		resolved, ok := settle.ResolveEntryMergeChain(e, rawLookup)
 		if ok && resolved != nil && resolved.Live() {
-			rid := strings.TrimSpace(resolved.ID)
-			if rid == "" || !seenLive[rid] {
+			if seenLive != nil {
+				rid := strings.TrimSpace(resolved.ID)
 				if rid != "" {
+					if seenLive[rid] {
+						continue
+					}
 					seenLive[rid] = true
 				}
-				live = append(live, resolved)
 			}
+			live = append(live, resolved)
 			continue
 		}
 		cause := ""
@@ -1300,7 +2196,7 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 			return ResolvedReading{Reading: settle.ClaimsReading{ID: id}}
 		}
 		var ownCorr []settle.ClaimsCorrection
-		if perEntryCorr {
+		if selectCorr != nil {
 			ownCorr = selectCorr(id)
 			ctx.Corrections = ownCorr
 		}
@@ -1315,7 +2211,9 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 	// Contract flattened class/abstract + member lists so a member covered by a
 	// container present in live is evaluated only under its container (inheriting
 	// container exclusions) and never a second time bare.
-	live = settle.ContractTopEntries(live, rawLookup)
+	if len(live) > 1 {
+		live = settle.ContractTopEntriesWithHotLookup(live, rawLookup, rawHotLookup)
+	}
 
 	if len(live) == 1 && len(deadMembers) == 0 && (strings.TrimSpace(id) == "" || strings.TrimSpace(id) == strings.TrimSpace(live[0].ID)) {
 		e := live[0]
@@ -1324,7 +2222,7 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 			corrTarget = strings.TrimSpace(id)
 		}
 		var ownCorr []settle.ClaimsCorrection
-		if perEntryCorr {
+		if selectCorr != nil {
 			ownCorr = selectCorr(corrTarget)
 			ctx.Corrections = ownCorr
 		}
@@ -1332,24 +2230,31 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 		if id != "" {
 			entryCtx.ID = id
 		}
-		if settle.EntryIsMemberContainer(e) && rawLookup != nil {
-			rootID := strings.TrimSpace(e.ID)
-			childCorr := func(entryID string) []settle.ClaimsCorrection {
-				if rootID != "" && strings.TrimSpace(entryID) == rootID {
-					return nil
+		if settle.EntryIsMemberContainer(e) && (rawLookup != nil || rawHotLookup != nil || e.MemberSummary.ColdClaimsReady()) {
+			var childCorr func(string) []settle.ClaimsCorrection
+			if selectCorr != nil {
+				rootID := strings.TrimSpace(e.ID)
+				childCorr = func(entryID string) []settle.ClaimsCorrection {
+					if rootID != "" && strings.TrimSpace(entryID) == rootID {
+						return nil
+					}
+					return selectCorr(entryID)
 				}
-				return selectCorr(entryID)
 			}
 			// A class/abstract container is read exclusively from its members
 			// (never from its own entry-level fields), using the same depth and
 			// cycle-detection contract as multi-entry carriers.
-			members := settle.BuildContractMembers([]*entry.Entry{e}, rawLookup, childCorr, entry.ClaimBirthChannel, true)
+			members := settle.BuildContractMembersWithHotLookup([]*entry.Entry{e}, rawLookup, rawHotLookup, childCorr, entry.ClaimBirthChannel, true)
 			return ResolvedReading{
 				Reading:             settle.ReadClaimsMembers(members, entryCtx),
 				Corrections:         ownCorr,
 				PerEntryCorrections: perEntryCorr,
 			}
 		}
+		// Top-level single non-container entries bypass MemberCache so
+		// one-shot leaf reads never crowd out shared container sub-members.
+		entryCtx.MemberCache = nil
+		entryCtx.MemberCacheResident = nil
 		return ResolvedReading{
 			Reading:             settle.ReadEntryClaims(e, e.Claims, entry.ClaimBirthChannel(e), entryCtx),
 			Corrections:         ownCorr,
@@ -1358,12 +2263,12 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 	}
 
 	var ownCorr []settle.ClaimsCorrection
-	if perEntryCorr {
+	if selectCorr != nil {
 		ownCorr = selectCorr(id)
 		ctx.Corrections = ownCorr
 	}
 	ctx.ID = id
-	members := settle.BuildContractMembers(live, rawLookup, selectCorr, entry.ClaimBirthChannel, true)
+	members := settle.BuildContractMembersWithHotLookup(live, rawLookup, rawHotLookup, selectCorr, entry.ClaimBirthChannel, true)
 	if len(deadMembers) > 0 {
 		members = append(members, deadMembers...)
 	}
@@ -1411,6 +2316,9 @@ var knownLeadingTags = []string{
 // StripLeadingTag removes any known leading standing tag from s.
 func StripLeadingTag(s string) string {
 	s = strings.TrimSpace(s)
+	if len(s) == 0 || s[0] != '[' {
+		return s
+	}
 	for {
 		stripped := false
 		for _, tag := range knownLeadingTags {
@@ -1420,7 +2328,7 @@ func StripLeadingTag(s string) string {
 				break
 			}
 		}
-		if !stripped {
+		if !stripped || len(s) == 0 || s[0] != '[' {
 			return s
 		}
 	}
@@ -1451,13 +2359,31 @@ func BodyKey(body string) string {
 	return norm.Q(StripLeadingTag(cleanText(body)))
 }
 
-// FormatLine formats a single Item through the unified formatting pipeline.
+// FormatLine formats a single Item through the unified formatting pipeline
+// without allocating multi-item grouping maps or bucket slices.
 func FormatLine(item Item, opts Options) LineResult {
-	res, _ := FormatLines([]Item{item}, opts)
-	if len(res) == 0 {
-		return LineResult{ID: item.ID, Dropped: true, DropReason: DropEmptyBody}
+	lane := strings.TrimSpace(item.Lane)
+	cleaned := cleanText(item.Body)
+	stripped := StripLeadingTag(cleaned)
+	key := norm.Q(stripped)
+	if key == "" {
+		var merged []string
+		if id := strings.TrimSpace(item.ID); id != "" {
+			merged = []string{id}
+		}
+		return LineResult{
+			ID:         item.ID,
+			MergedIDs:  merged,
+			Lane:       lane,
+			Identity:   item.Identity,
+			Dropped:    true,
+			DropReason: DropEmptyBody,
+		}
 	}
-	return res[0]
+	var single [1]Item
+	single[0] = item
+	r, _ := formatBucketWithPrecleaned(lane, key, single[:], opts, cleaned, cleaned == stripped)
+	return r
 }
 
 // FormatLines evaluates, merges same-body items, and formats a sequence of Items
@@ -1623,9 +2549,21 @@ type conditionVariant struct {
 }
 
 func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult, string) {
+	return formatBucketWithPrecleaned(lane, bodyKey, items, opts, "", false)
+}
+
+func formatBucketWithPrecleaned(lane, bodyKey string, items []Item, opts Options, precleanedSingle string, precleanedMatchesKey bool) (LineResult, string) {
 	lang := normalizeLang(opts.Lang)
-	evals := make([]evaluatedItem, 0, len(items))
+	var evalsBuf [1]evaluatedItem
+	var activeBuf [1]evaluatedItem
+	var evals []evaluatedItem
 	var active []evaluatedItem
+	if len(items) <= len(evalsBuf) {
+		evals = evalsBuf[:0]
+		active = activeBuf[:0]
+	} else {
+		evals = make([]evaluatedItem, 0, len(items))
+	}
 	firstHide := ""
 
 	for _, it := range items {
@@ -1677,16 +2615,25 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult,
 
 	// Pick display prefix (strongest identity / highest prefix priority) and body.
 	prefix := active[bestIdx].item.Prefix
-	body := cleanText(active[bestIdx].item.Body)
+	var body string
+	bodyMatchesKey := false
+	if len(items) == 1 && precleanedSingle != "" {
+		body = precleanedSingle
+		bodyMatchesKey = precleanedMatchesKey
+	} else {
+		body = cleanText(active[bestIdx].item.Body)
+	}
 	for _, ev := range active {
 		prefix = preferredPrefix(prefix, ev.item.Prefix)
 		if body == "" {
 			body = cleanText(ev.item.Body)
+			bodyMatchesKey = false
 		}
 	}
 	// Avoid duplicating a leading tag if Prefix already provides one and Body begins with it.
 	if prefix != "" && strings.HasPrefix(body, strings.TrimSpace(prefix)) {
 		body = strings.TrimSpace(strings.TrimPrefix(body, strings.TrimSpace(prefix)))
+		bodyMatchesKey = false
 	}
 	if body == "" {
 		res.Dropped = true
@@ -1707,14 +2654,15 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult,
 	missingCarrierSit := false
 	var mergedCitations []settle.Citation
 	var sideNotes []string
-	seenSideNotes := map[string]bool{}
+	var seenSideNotes map[string]bool
 	var carrierSits []string
-	seenCarrierSits := map[string]bool{}
+	var seenCarrierSits map[string]bool
 	var carrierPoles []Pole
-	seenCarrierPoles := map[string]bool{}
+	var seenCarrierPoles map[string]bool
 	var carrierExcs []carrierException
-	seenCarrierExcs := map[string]int{}
+	var seenCarrierExcs map[string]int
 	var allVariants []conditionVariant
+	singleActive := len(active) == 1
 
 	for _, ev := range active {
 		if ev.citeKnown {
@@ -1738,31 +2686,74 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult,
 		if ev.actorUnverified {
 			res.ActorUnverified = true
 		}
-		mergedCitations = append(mergedCitations, ev.citations...)
+		if len(ev.citations) > 0 {
+			if singleActive {
+				mergedCitations = ev.citations
+			} else {
+				mergedCitations = append(mergedCitations, ev.citations...)
+			}
+		}
 		if sn := cleanText(ev.item.SideBySideNote); sn != "" {
-			k := norm.Q(sn)
-			if k != "" && !seenSideNotes[k] {
-				seenSideNotes[k] = true
-				sideNotes = append(sideNotes, sn)
+			if singleActive {
+				if norm.HasCanonicalContent(sn) {
+					sideNotes = append(sideNotes, sn)
+				}
+			} else if k := norm.Q(sn); k != "" {
+				if seenSideNotes == nil {
+					seenSideNotes = map[string]bool{}
+				}
+				if !seenSideNotes[k] {
+					seenSideNotes[k] = true
+					sideNotes = append(sideNotes, sn)
+				}
 			}
 		}
 		if ev.carrierSit != "" {
-			k := norm.Q(ev.carrierSit)
-			if k != "" && !seenCarrierSits[k] {
-				seenCarrierSits[k] = true
-				carrierSits = append(carrierSits, ev.carrierSit)
+			if singleActive {
+				if norm.HasCanonicalContent(ev.carrierSit) {
+					carrierSits = append(carrierSits, ev.carrierSit)
+				}
+			} else if k := norm.Q(ev.carrierSit); k != "" {
+				if seenCarrierSits == nil {
+					seenCarrierSits = map[string]bool{}
+				}
+				if !seenCarrierSits[k] {
+					seenCarrierSits[k] = true
+					carrierSits = append(carrierSits, ev.carrierSit)
+				}
 			}
 		}
-		for _, p := range ev.itemPoles {
-			k := norm.Q(p.Context) + "\x1f" + norm.Q(p.Choice)
-			if k != "\x1f" && !seenCarrierPoles[k] {
-				seenCarrierPoles[k] = true
-				carrierPoles = append(carrierPoles, p)
+		if len(ev.itemPoles) > 0 {
+			if singleActive && len(ev.itemPoles) == 1 {
+				p := ev.itemPoles[0]
+				if norm.HasCanonicalContent(p.Context) || norm.HasCanonicalContent(p.Choice) {
+					carrierPoles = ev.itemPoles
+				}
+			} else {
+				if seenCarrierPoles == nil {
+					seenCarrierPoles = make(map[string]bool, len(ev.itemPoles))
+				}
+				for _, p := range ev.itemPoles {
+					k := norm.Q(p.Context) + "\x1f" + norm.Q(p.Choice)
+					if k != "\x1f" && !seenCarrierPoles[k] {
+						seenCarrierPoles[k] = true
+						carrierPoles = append(carrierPoles, p)
+					}
+				}
 			}
 		}
 		if ev.itemExc != "" {
-			k := norm.Q(ev.itemExc)
-			if k != "" {
+			if singleActive {
+				if norm.HasCanonicalContent(ev.itemExc) {
+					carrierExcs = append(carrierExcs, carrierException{
+						text:   ev.itemExc,
+						origin: ev.itemExcOrigin,
+					})
+				}
+			} else if k := norm.Q(ev.itemExc); k != "" {
+				if seenCarrierExcs == nil {
+					seenCarrierExcs = map[string]int{}
+				}
 				if idx, ok := seenCarrierExcs[k]; ok {
 					if carrierExcs[idx].origin == "" && ev.itemExcOrigin != "" {
 						carrierExcs[idx].origin = ev.itemExcOrigin
@@ -1776,7 +2767,13 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult,
 				}
 			}
 		}
-		allVariants = append(allVariants, ev.variants...)
+		if len(ev.variants) > 0 {
+			if singleActive {
+				allVariants = ev.variants
+			} else {
+				allVariants = append(allVariants, ev.variants...)
+			}
+		}
 	}
 	res.MissingCarrierSituation = missingCarrierSit
 
@@ -1788,7 +2785,11 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult,
 		}
 	}
 
-	protected := renderProtectedBlock(body, allVariants, carrierSits, carrierPoles, carrierExcs, sideNotes, res.PlaceUnverified, res.ActorUnverified, lang)
+	knownQBody := ""
+	if bodyMatchesKey {
+		knownQBody = bodyKey
+	}
+	protected := renderProtectedBlock(body, knownQBody, allVariants, carrierSits, carrierPoles, carrierExcs, sideNotes, res.PlaceUnverified, res.ActorUnverified, protectedCore || isConfirmedHard, lang)
 	core := prefix + body + protected
 
 	var citeParts []string
@@ -1797,17 +2798,33 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult,
 	}
 	fullTail := formatCitationTail(citeParts, false, lang)
 
+	maxRunes := opts.MaxBytes
+	maxBytes := opts.MaxUTF8Bytes
 	coreRunes := utf8.RuneCountInString(core)
 	tailRunes := utf8.RuneCountInString(fullTail)
-	if opts.MaxBytes <= 0 || coreRunes+tailRunes <= opts.MaxBytes {
+	coreBytes := len(core)
+	tailBytes := len(fullTail)
+	if fitsLineCap(coreRunes+tailRunes, coreBytes+tailBytes, maxRunes, maxBytes) {
 		res.Text = core + fullTail
 		return res, ""
 	}
 
-	// Level 1: trim or drop citation tail first (measured in UTF-8 runes).
+	// Level 1: trim or drop citation tail first.
 	if fullTail != "" {
-		if coreRunes <= opts.MaxBytes {
-			if shortTail := fitCitationTail(citeParts, opts.MaxBytes-coreRunes, lang); shortTail != "" {
+		if fitsLineCap(coreRunes, coreBytes, maxRunes, maxBytes) {
+			if (maxRunes > 0 && coreRunes >= maxRunes) || (maxBytes > 0 && coreBytes >= maxBytes) {
+				res.Text = core
+				res.TailDropped = true
+				return res, ""
+			}
+			remRunes, remBytes := 0, 0
+			if maxRunes > 0 {
+				remRunes = maxRunes - coreRunes
+			}
+			if maxBytes > 0 {
+				remBytes = maxBytes - coreBytes
+			}
+			if shortTail := fitCitationTailCaps(citeParts, remRunes, remBytes, lang); shortTail != "" {
 				res.Text = core + shortTail
 				res.TailTrimmed = true
 				return res, ""
@@ -1819,23 +2836,56 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult,
 		res.TailDropped = true
 	}
 
-	// Level 2: core itself exceeds MaxBytes runes even without a tail.
-	if !protectedCore {
-		res.Dropped = true
-		res.DropReason = DropOverBudget
-		res.Text = ""
-		return res, overBudgetBucketOther
-	}
-
+	// Level 2: core itself exceeds MaxBytes runes and/or MaxUTF8Bytes bytes.
 	const truncMarker = "[已截断]"
-	bodyAvail := opts.MaxBytes - utf8.RuneCountInString(prefix) - utf8.RuneCountInString(protected) - utf8.RuneCountInString(truncMarker)
-	if bodyAvail > 0 {
-		res.Text = prefix + truncateRunes(body, bodyAvail) + truncMarker + protected
-		res.HardLineCompacted = true
+	truncRunes := utf8.RuneCountInString(truncMarker)
+	exceedsRunes := maxRunes > 0 && coreRunes > maxRunes
+	exceedsBytes := maxBytes > 0 && coreBytes > maxBytes
+	bytesOnlyOverflow := exceedsBytes && !exceedsRunes
+
+	prefixRunes := utf8.RuneCountInString(prefix)
+	protectedRunes := utf8.RuneCountInString(protected)
+	remBodyRunes, remBodyBytes, okBody := subLineCap(maxRunes, maxBytes, prefixRunes+protectedRunes+truncRunes, len(prefix)+len(protected)+len(truncMarker))
+
+	if !protectedCore {
+		if !bytesOnlyOverflow {
+			res.Dropped = true
+			res.DropReason = DropOverBudget
+			res.Text = ""
+			return res, overBudgetBucketOther
+		}
+		// Byte-only overflow within protocol rune limit: truncate safely instead of dropping whole.
+		if okBody {
+			if tb := truncateToCap(body, remBodyRunes, remBodyBytes); tb != "" {
+				res.Text = prefix + tb + truncMarker + protected
+				return res, ""
+			}
+		}
+		if remCoreR, remCoreB, okCore := subLineCap(maxRunes, maxBytes, truncRunes, len(truncMarker)); okCore {
+			if tc := truncateToCap(core, remCoreR, remCoreB); tc != "" {
+				res.Text = tc + truncMarker
+				return res, ""
+			}
+		}
+		res.Text = truncateToCap(truncMarker, maxRunes, maxBytes)
 		return res, ""
 	}
 
-	if !isConfirmedHard {
+	useStagedCompact := isConfirmedHard || bytesOnlyOverflow
+	bodyRunes := utf8.RuneCountInString(body)
+	bodyTooSmall := !okBody ||
+		(maxRunes > 0 && remBodyRunes < min(bodyRunes, confirmedHardMinBodyRunes)) ||
+		(maxBytes > 0 && remBodyBytes < min(len(body), confirmedHardMinBodyBytes))
+	preferStagedCompact := useStagedCompact && (hasAnySituation(allVariants, carrierSits) || bodyTooSmall)
+	if !preferStagedCompact && okBody {
+		if tb := truncateToCap(body, remBodyRunes, remBodyBytes); tb != "" {
+			res.Text = prefix + tb + truncMarker + protected
+			res.HardLineCompacted = true
+			return res, ""
+		}
+	}
+
+	if !useStagedCompact {
 		res.Dropped = true
 		res.DropReason = DropOverBudget
 		res.Text = ""
@@ -1843,7 +2893,7 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult,
 	}
 
 	text, omitted := compactConfirmedHardProtected(
-		prefix, body, truncMarker, opts.MaxBytes,
+		prefix, body, truncMarker, maxRunes, maxBytes,
 		allVariants, carrierSits, carrierPoles, carrierExcs, sideNotes,
 		res.PlaceUnverified, res.ActorUnverified, lang,
 	)
@@ -2023,17 +3073,38 @@ func applyNoGroupSituation(ev *evaluatedItem, v *conditionVariant, itemSit, lang
 	if itemSit == "" {
 		return
 	}
+	bounded := ev.item.ProtectedCore || ev.item.IsConfirmedHard || isProhibitiveRuleBody(ev.item.Body)
+	var rendered string
+	if bounded {
+		rendered = formatProtectedOwnSituation(itemSit, lang)
+	} else {
+		rendered = compactOwnSituation(itemSit, lang)
+	}
 	if ev.item.IsSynthesizedCarrier {
-		ev.carrierSit = itemSit
+		ev.carrierSit = rendered
 		return
 	}
-	v.situation = compactOwnSituation(itemSit, lang)
+	v.situation = rendered
 }
 
 func applyItemSituations(ev *evaluatedItem, groups []settle.ClaimGroupReading, itemSit, lang string) {
+	bounded := ev.item.ProtectedCore || ev.item.IsConfirmedHard || isProhibitiveRuleBody(ev.item.Body)
+	formatOwn := func(sit string) string {
+		if bounded {
+			return formatProtectedOwnSituation(sit, lang)
+		}
+		return compactOwnSituation(sit, lang)
+	}
+	formatList := func(sits []string) string {
+		if bounded {
+			return formatProtectedSituations(sits, lang)
+		}
+		return compactSituations(sits, true, lang)
+	}
+
 	if ev.item.IsSynthesizedCarrier {
 		if itemSit != "" {
-			ev.carrierSit = itemSit
+			ev.carrierSit = formatOwn(itemSit)
 			return
 		}
 		var memberSits []string
@@ -2045,7 +3116,7 @@ func applyItemSituations(ev *evaluatedItem, groups []settle.ClaimGroupReading, i
 		if len(memberSits) == 0 {
 			return
 		}
-		ev.carrierSit = compactSituations(memberSits, true, lang)
+		ev.carrierSit = formatList(memberSits)
 		if ev.item.ProtectedCore &&
 			(ev.item.IsConfirmedHard ||
 				ev.item.Identity.Tier == IdentityHard ||
@@ -2056,7 +3127,7 @@ func applyItemSituations(ev *evaluatedItem, groups []settle.ClaimGroupReading, i
 	}
 
 	if itemSit != "" {
-		ownSit := compactOwnSituation(itemSit, lang)
+		ownSit := formatOwn(itemSit)
 		if len(ev.variants) == 1 {
 			ev.variants[0].situation = ownSit
 			ev.variants[0].unconditional = variantIsEmpty(ev.variants[0])
@@ -2083,25 +3154,372 @@ func applyItemSituations(ev *evaluatedItem, groups []settle.ClaimGroupReading, i
 	if len(groupSits) <= 2 && len(ev.variants) == len(groups) {
 		for i, g := range groups {
 			if s := cleanText(g.Group.Sit); s != "" {
-				ev.variants[i].situation = s
+				ev.variants[i].situation = formatOwn(s)
 				ev.variants[i].unconditional = variantIsEmpty(ev.variants[i])
 			}
 		}
 		return
 	}
-	ev.carrierSit = compactSituations(groupSits, true, lang)
+	ev.carrierSit = formatList(groupSits)
+}
+
+func situationSep(lang string) string {
+	if lang == "en" {
+		return "; "
+	}
+	return "；"
+}
+
+func formatSituationSummarySuffix(total int, lang string) string {
+	if lang == "en" {
+		return " (" + strconv.Itoa(total) + " situations total; see recall)"
+	}
+	return " 等 " + strconv.Itoa(total) + " 种情形，详见召回"
+}
+
+func formatSituationCountOnly(total int, lang string) string {
+	if lang == "en" {
+		return "(" + strconv.Itoa(total) + " situations total; see recall)"
+	}
+	return "共 " + strconv.Itoa(total) + " 种情形，详见召回"
+}
+
+func formatSituationTruncatedRecallSuffix(lang string) string {
+	if lang == "en" {
+		return " (see recall)"
+	}
+	return "（详见召回）"
+}
+
+// parseSituationSummarySuffix recognizes counted and recall-pointer suffixes
+// emitted by formatProtectedSituations, compactConfirmedHardProtected, and
+// compactSituations (including delta markers such as "另有 N 项" and "+N more").
+func parseSituationSummarySuffix(seg string) (head string, count int, isDelta bool, truncated bool, ok bool) {
+	s := strings.TrimSpace(seg)
+	for _, suf := range []string{" 种情形，详见召回", " 种情形"} {
+		if strings.HasSuffix(s, suf) {
+			trimmed := strings.TrimSuffix(s, suf)
+			if idx := strings.LastIndex(trimmed, " 等 "); idx >= 0 {
+				if n, err := strconv.Atoi(trimmed[idx+len(" 等 "):]); err == nil && n > 0 {
+					return strings.TrimSpace(trimmed[:idx]), n, false, false, true
+				}
+			}
+			if strings.HasPrefix(trimmed, "共 ") {
+				if n, err := strconv.Atoi(strings.TrimPrefix(trimmed, "共 ")); err == nil && n > 0 {
+					return "", n, false, false, true
+				}
+			}
+		}
+	}
+	for _, suf := range []string{" situations total; see recall)", " situations total)"} {
+		if strings.HasSuffix(s, suf) {
+			trimmed := strings.TrimSuffix(s, suf)
+			if idx := strings.LastIndex(trimmed, " ("); idx >= 0 {
+				if n, err := strconv.Atoi(trimmed[idx+len(" ("):]); err == nil && n > 0 {
+					return strings.TrimSpace(trimmed[:idx]), n, false, false, true
+				}
+			}
+			if strings.HasPrefix(trimmed, "(") {
+				if n, err := strconv.Atoi(strings.TrimPrefix(trimmed, "(")); err == nil && n > 0 {
+					return "", n, false, false, true
+				}
+			}
+		}
+	}
+	if strings.HasPrefix(s, "另有 ") {
+		for _, suf := range []string{" 项见召回", " 项"} {
+			if strings.HasSuffix(s, suf) {
+				numStr := strings.TrimSuffix(strings.TrimPrefix(s, "另有 "), suf)
+				if n, err := strconv.Atoi(numStr); err == nil && n > 0 {
+					return "", n, true, false, true
+				}
+			}
+		}
+	}
+	if strings.HasPrefix(s, "+") {
+		for _, suf := range []string{" more in recall", " more"} {
+			if strings.HasSuffix(s, suf) {
+				numStr := strings.TrimSuffix(strings.TrimPrefix(s, "+"), suf)
+				if n, err := strconv.Atoi(numStr); err == nil && n > 0 {
+					return "", n, true, false, true
+				}
+			}
+		}
+	}
+	for _, suf := range []string{"（详见召回）", " (see recall)"} {
+		if strings.HasSuffix(s, suf) {
+			trimmed := strings.TrimSpace(strings.TrimSuffix(s, suf))
+			return trimmed, 0, false, true, true
+		}
+	}
+	return "", 0, false, false, false
+}
+
+// splitSituationPartsWithExtra deduplicates raw situation strings by normalized
+// text, strips trailing summary/recall suffixes BEFORE semicolon splitting (so
+// "; see recall)" stays intact), falls back to enumeration comma/ideographic-
+// comma splitting when a single semicolon-free segment exceeds the benign byte
+// cap, and takes the max hidden count across entries so overlapping merges do
+// not inflate totals.
+func splitSituationPartsWithExtra(raws []string) ([]string, int, bool) {
+	var parts []string
+	extra := 0
+	anyTruncated := false
+	seenRaw := map[string]bool{}
+	for _, raw := range raws {
+		cleaned := cleanText(raw)
+		rk := norm.Q(cleaned)
+		if rk == "" || seenRaw[rk] {
+			continue
+		}
+		seenRaw[rk] = true
+
+		body := cleaned
+		trailingTotal := 0
+		trailingDelta := 0
+		if head, n, isDelta, trunc, ok := parseSituationSummarySuffix(body); ok && !isDelta {
+			body = head
+			if trunc {
+				anyTruncated = true
+			} else {
+				trailingTotal = n
+			}
+		}
+
+		segs := splitClauseParts(body)
+		if len(segs) == 1 && len(segs[0]) > protectedBenignSitMaxBytes {
+			var sub []string
+			for _, seg := range strings.FieldsFunc(segs[0], func(r rune) bool {
+				return r == '、' || r == '，' || r == ',' || r == '\n'
+			}) {
+				if c := cleanText(seg); c != "" {
+					sub = append(sub, c)
+				}
+			}
+			if len(sub) > 1 {
+				segs = sub
+			}
+		}
+		for len(segs) > 0 {
+			lastIdx := len(segs) - 1
+			head, n, isDelta, trunc, ok := parseSituationSummarySuffix(segs[lastIdx])
+			if !ok {
+				break
+			}
+			if head != "" {
+				segs[lastIdx] = head
+			} else {
+				segs = segs[:lastIdx]
+			}
+			if trunc {
+				anyTruncated = true
+			} else if isDelta {
+				trailingDelta += n
+			} else if n > trailingTotal {
+				trailingTotal = n
+			}
+		}
+
+		hidden := trailingDelta
+		if trailingTotal > len(segs) && trailingTotal-len(segs) > hidden {
+			hidden = trailingTotal - len(segs)
+		}
+		if hidden > extra {
+			extra = hidden
+		}
+		parts = append(parts, segs...)
+	}
+	return parts, extra, anyTruncated
+}
+
+func joinedByteLen(items []string, sepLen int) int {
+	if len(items) == 0 {
+		return 0
+	}
+	n := sepLen * (len(items) - 1)
+	for _, s := range items {
+		n += len(s)
+	}
+	return n
+}
+
+func formatProtectedOwnSituation(itemSit, lang string) string {
+	parts, extra, anyTrunc := splitSituationPartsWithExtra([]string{itemSit})
+	if len(parts) <= 1 && extra == 0 && !anyTrunc && len(itemSit) <= protectedSitTotalMaxBytes {
+		return itemSit
+	}
+	out, summarized := formatProtectedSituationsWithFlag([]string{itemSit}, lang)
+	if !summarized && extra == 0 && !anyTrunc {
+		return itemSit
+	}
+	return out
+}
+
+// formatProtectedSituations bounds enumerated free-text situations on both
+// protected and prohibitive lines while structured exceptions, exclusions, and
+// scope boundaries stay untouched in their own sections. Short lists within the
+// inline clause and UTF-8 byte caps stay verbatim; larger lists (such as
+// multi-leaf carrier member fallbacks) keep leading restrictive clauses first,
+// then the shortest representative benign clauses strictly within the byte cap
+// (truncating an oversized leading clause on a rune boundary), followed by a
+// counted summary suffix with an explicit recall pointer.
+func formatProtectedSituations(raws []string, lang string) string {
+	out, _ := formatProtectedSituationsWithFlag(raws, lang)
+	return out
+}
+
+func truncateSituationClause(s string, maxBytes int) string {
+	const ell = "…"
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= len(ell) {
+		return truncateUTF8Bytes(ell, maxBytes)
+	}
+	base := truncateUTF8Bytes(strings.TrimSuffix(s, ell), maxBytes-len(ell))
+	return strings.TrimSpace(base) + ell
+}
+
+func formatProtectedSituationsWithFlag(raws []string, lang string) (string, bool) {
+	parts, extraOmitted, anyTrunc := splitSituationPartsWithExtra(raws)
+	var ordered []string
+	var mustKeep []string
+	var benign []string
+	seen := map[string]bool{}
+	for _, s := range parts {
+		k := norm.Q(s)
+		if k == "" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		ordered = append(ordered, s)
+		if clauseHasRestrictionOrException(s) {
+			mustKeep = append(mustKeep, s)
+		} else {
+			benign = append(benign, s)
+		}
+	}
+	total := len(ordered) + extraOmitted
+	if len(ordered) == 0 {
+		if total > 0 {
+			return formatSituationCountOnly(total, lang), true
+		}
+		return "", false
+	}
+	sep := situationSep(lang)
+	sepLen := len(sep)
+	if extraOmitted == 0 && !anyTrunc &&
+		len(mustKeep) <= protectedMustKeepSitMaxClauses &&
+		len(benign) <= protectedSitInlineMaxClauses &&
+		joinedByteLen(ordered, sepLen) <= protectedSitTotalMaxBytes &&
+		joinedByteLen(benign, sepLen) <= protectedBenignSitMaxBytes {
+		return strings.Join(ordered, sep), false
+	}
+
+	kept := make([]string, 0, min(len(ordered), protectedMustKeepSitMaxClauses+protectedBenignSitCompactKeep))
+	usedBytes := 0
+	truncatedFirst := anyTrunc
+	for _, s := range mustKeep {
+		if len(kept) >= protectedMustKeepSitMaxClauses {
+			break
+		}
+		if len(kept) == 0 && len(s) > protectedSitTotalMaxBytes {
+			clipped := truncateSituationClause(s, protectedSitTotalMaxBytes)
+			kept = append(kept, clipped)
+			usedBytes = len(clipped)
+			truncatedFirst = true
+			break
+		}
+		add := len(s)
+		if len(kept) > 0 {
+			add += sepLen
+		}
+		if usedBytes+add > protectedSitTotalMaxBytes {
+			break
+		}
+		kept = append(kept, s)
+		usedBytes += add
+	}
+	if len(benign) > 1 {
+		sort.Slice(benign, func(i, j int) bool {
+			ri, rj := utf8.RuneCountInString(benign[i]), utf8.RuneCountInString(benign[j])
+			if ri != rj {
+				return ri < rj
+			}
+			if len(benign[i]) != len(benign[j]) {
+				return len(benign[i]) < len(benign[j])
+			}
+			return benign[i] < benign[j]
+		})
+	}
+	keptBenign := 0
+	benignBytes := 0
+	for _, s := range benign {
+		if keptBenign >= protectedBenignSitCompactKeep {
+			break
+		}
+		if len(kept) == 0 && len(s) > protectedBenignSitMaxBytes {
+			clipped := truncateSituationClause(s, protectedBenignSitMaxBytes)
+			kept = append(kept, clipped)
+			usedBytes = len(clipped)
+			benignBytes = len(clipped)
+			keptBenign++
+			truncatedFirst = true
+			break
+		}
+		addTotal := len(s)
+		if len(kept) > 0 {
+			addTotal += sepLen
+		}
+		addBenign := len(s)
+		if keptBenign > 0 {
+			addBenign += sepLen
+		}
+		if usedBytes+addTotal > protectedSitTotalMaxBytes || benignBytes+addBenign > protectedBenignSitMaxBytes {
+			break
+		}
+		kept = append(kept, s)
+		usedBytes += addTotal
+		benignBytes += addBenign
+		keptBenign++
+	}
+	if len(kept) < total {
+		return strings.Join(kept, sep) + formatSituationSummarySuffix(total, lang), true
+	}
+	if truncatedFirst {
+		return strings.Join(kept, sep) + formatSituationTruncatedRecallSuffix(lang), true
+	}
+	return strings.Join(ordered, sep), false
 }
 
 func compactOwnSituation(itemSit, lang string) string {
-	parts := splitClauseParts(itemSit)
+	parts, extra, anyTrunc := splitSituationPartsWithExtra([]string{itemSit})
+	if extra > 0 || anyTrunc {
+		return formatProtectedOwnSituation(itemSit, lang)
+	}
 	if len(parts) <= 1 {
+		if len(itemSit) > protectedSitTotalMaxBytes {
+			return formatProtectedOwnSituation(itemSit, lang)
+		}
 		return itemSit
+	}
+	// Never compact short conjunctive single-item clauses when any clause
+	// carries a negation, exception, or scope restriction; still bound
+	// oversized lists through formatProtectedOwnSituation.
+	for _, part := range parts {
+		if clauseHasRestrictionOrException(part) {
+			if len(itemSit) <= protectedSitTotalMaxBytes {
+				return itemSit
+			}
+			return formatProtectedOwnSituation(itemSit, lang)
+		}
 	}
 	return compactSituations(parts, false, lang)
 }
 
 func compactSituations(raws []string, alwaysSort bool, lang string) string {
-	var uniq []string
+	var mustKeep []string
+	var benign []string
 	seen := map[string]bool{}
 	for _, raw := range raws {
 		s := cleanText(raw)
@@ -2113,31 +3531,64 @@ func compactSituations(raws []string, alwaysSort bool, lang string) string {
 			continue
 		}
 		seen[k] = true
-		uniq = append(uniq, s)
+		if clauseHasRestrictionOrException(s) {
+			mustKeep = append(mustKeep, s)
+		} else {
+			benign = append(benign, s)
+		}
 	}
-	if len(uniq) == 0 {
+	total := len(mustKeep) + len(benign)
+	if total == 0 {
 		return ""
-	}
-	if alwaysSort || len(uniq) > 2 {
-		sort.Slice(uniq, func(i, j int) bool {
-			ri, rj := utf8.RuneCountInString(uniq[i]), utf8.RuneCountInString(uniq[j])
-			if ri != rj {
-				return ri < rj
-			}
-			return uniq[i] < uniq[j]
-		})
 	}
 	sep := "；"
 	if lang == "en" {
 		sep = "; "
 	}
-	if len(uniq) <= 2 {
-		return strings.Join(uniq, sep)
+	if len(mustKeep) > 0 {
+		if len(mustKeep) > protectedMustKeepSitMaxClauses || joinedByteLen(mustKeep, len(sep)) > protectedSitTotalMaxBytes {
+			return formatProtectedSituations(raws, lang)
+		}
+		if len(benign) <= 2 {
+			all := make([]string, 0, total)
+			all = append(all, mustKeep...)
+			all = append(all, benign...)
+			return strings.Join(all, sep)
+		}
+		sort.Slice(benign, func(i, j int) bool {
+			ri, rj := utf8.RuneCountInString(benign[i]), utf8.RuneCountInString(benign[j])
+			if ri != rj {
+				return ri < rj
+			}
+			return benign[i] < benign[j]
+		})
+		out := make([]string, 0, len(mustKeep)+3)
+		out = append(out, mustKeep...)
+		out = append(out, benign[0], benign[1])
+		omitted := len(benign) - 2
+		if lang == "en" {
+			out = append(out, "+"+strconv.Itoa(omitted)+" more")
+		} else {
+			out = append(out, "另有 "+strconv.Itoa(omitted)+" 项")
+		}
+		return strings.Join(out, sep)
+	}
+	if alwaysSort || len(benign) > 2 {
+		sort.Slice(benign, func(i, j int) bool {
+			ri, rj := utf8.RuneCountInString(benign[i]), utf8.RuneCountInString(benign[j])
+			if ri != rj {
+				return ri < rj
+			}
+			return benign[i] < benign[j]
+		})
+	}
+	if len(benign) <= 2 {
+		return strings.Join(benign, sep)
 	}
 	if lang == "en" {
-		return uniq[0] + "; " + uniq[1] + " (" + strconv.Itoa(len(uniq)) + " situations total)"
+		return benign[0] + "; " + benign[1] + " (" + strconv.Itoa(len(benign)) + " situations total)"
 	}
-	return uniq[0] + "；" + uniq[1] + " 等 " + strconv.Itoa(len(uniq)) + " 种情形"
+	return benign[0] + "；" + benign[1] + " 等 " + strconv.Itoa(len(benign)) + " 种情形"
 }
 
 func splitClauseParts(s string) []string {
@@ -2287,6 +3738,7 @@ func carrierExcCovers(excs []carrierException, text string) bool {
 
 func renderProtectedBlock(
 	body string,
+	knownQBody string,
 	rawVariants []conditionVariant,
 	carrierSits []string,
 	carrierPoles []Pole,
@@ -2294,42 +3746,70 @@ func renderProtectedBlock(
 	sideNotes []string,
 	placeUnverified bool,
 	actorUnverified bool,
+	protectedCore bool,
 	lang string,
 ) string {
+	excMatcher := bodyExcMatcher{
+		body:       body,
+		bodyClean:  true,
+		qBody:      knownQBody,
+		qBodyReady: knownQBody != "",
+	}
 	var keptCarrierExcs []carrierException
 	for _, ex := range carrierExcs {
-		if ex.text != "" && !bodyAlreadyContainsException(body, ex.text) {
+		if ex.text != "" && !excMatcher.contains(ex.text) {
 			keptCarrierExcs = append(keptCarrierExcs, ex)
 		}
 	}
 
 	var conditional []conditionVariant
-	seenVar := map[string]bool{}
+	var seenVar map[string]bool
 	hasUnconditional := false
+	dedupVariants := len(rawVariants) > 1
 
 	for _, v := range rawVariants {
 		// Suppress exact exception duplicate only when body already embeds an explicit
 		// exception cue + text or when carrier-level exception already covers it.
-		if v.exception != "" && (bodyAlreadyContainsException(body, v.exception) || carrierExcCovers(keptCarrierExcs, v.exception)) {
+		if v.exception != "" && (excMatcher.contains(v.exception) || carrierExcCovers(keptCarrierExcs, v.exception)) {
 			v.exception = ""
 		}
 		if variantIsEmpty(v) {
 			hasUnconditional = true
 			continue
 		}
-		k := variantKey(v)
-		if seenVar[k] {
-			continue
+		if dedupVariants {
+			k := variantKey(v)
+			if seenVar == nil {
+				seenVar = make(map[string]bool, len(rawVariants))
+			} else if seenVar[k] {
+				continue
+			}
+			seenVar[k] = true
 		}
-		seenVar[k] = true
 		conditional = append(conditional, v)
 	}
 
 	addCarrierExc := func(text string) {
-		if text == "" || bodyAlreadyContainsException(body, text) || carrierExcCovers(keptCarrierExcs, text) {
+		if text == "" || excMatcher.contains(text) || carrierExcCovers(keptCarrierExcs, text) {
 			return
 		}
 		keptCarrierExcs = append(keptCarrierExcs, carrierException{text: text})
+	}
+
+	prohibitive := isProhibitiveRuleBody(body)
+	allowCompact := !protectedCore && !prohibitive
+	if allowCompact && (len(carrierSits) > 2 || (len(carrierSits) > 1 && joinedByteLen(carrierSits, len(situationSep(lang))) > protectedSitTotalMaxBytes)) {
+		if compacted := compactSituations(carrierSits, true, lang); compacted != "" {
+			carrierSits = []string{compacted}
+		}
+	} else if allowCompact && len(carrierSits) == 1 && len(carrierSits[0]) > protectedSitTotalMaxBytes {
+		if bounded := formatProtectedOwnSituation(carrierSits[0], lang); bounded != "" {
+			carrierSits = []string{bounded}
+		}
+	} else if !allowCompact && (len(carrierSits) > 1 || (len(carrierSits) == 1 && len(carrierSits[0]) > protectedSitTotalMaxBytes)) {
+		if bounded := formatProtectedSituations(carrierSits, lang); bounded != "" {
+			carrierSits = []string{bounded}
+		}
 	}
 
 	var sections []string
@@ -2344,7 +3824,7 @@ func renderProtectedBlock(
 		}
 	case 1:
 		v := conditional[0]
-		applies := renderAppliesParts(v, lang)
+		applies := renderAppliesParts(v, lang, allowCompact)
 		if hasUnconditional {
 			if len(applies) == 0 && v.exception != "" {
 				if len(carrierSits) > 0 {
@@ -2365,7 +3845,7 @@ func renderProtectedBlock(
 					appliesLbl = "Applies: "
 					barSep = " | "
 				}
-				compact := renderVariantCompact(v, lang)
+				compact := renderVariantCompact(v, lang, allowCompact)
 				if compact != "" {
 					sections = append(sections, appliesLbl+generalLbl+barSep+compact)
 				}
@@ -2422,19 +3902,7 @@ func renderProtectedBlock(
 				addCarrierExc(v.exception)
 			}
 		} else {
-			branches := make([]string, 0, len(conditional)+1)
-			if hasUnconditional {
-				if lang == "en" {
-					branches = append(branches, "general")
-				} else {
-					branches = append(branches, "通用")
-				}
-			}
-			for _, v := range conditional {
-				if c := renderVariantCompact(v, lang); c != "" {
-					branches = append(branches, c)
-				}
-			}
+			branches := compactConditionalBranches(hasUnconditional, conditional, lang, allowCompact)
 			if len(branches) > 0 {
 				if lang == "en" {
 					sections = append(sections, "Applies: "+strings.Join(branches, " | "))
@@ -2515,8 +3983,8 @@ func renderProtectedBlock(
 	return "（" + strings.Join(sections, "；") + "）"
 }
 
-func renderVariantCompact(v conditionVariant, lang string) string {
-	parts := renderAppliesParts(v, lang)
+func renderVariantCompact(v conditionVariant, lang string, allowListCompact bool) string {
+	parts := renderAppliesParts(v, lang, allowListCompact)
 	if v.exception != "" {
 		if lang == "en" {
 			parts = append(parts, "except: "+v.exception)
@@ -2545,9 +4013,48 @@ type protectedClause struct {
 	text string
 }
 
+func hasAnySituation(variants []conditionVariant, carrierSits []string) bool {
+	for _, s := range carrierSits {
+		if s != "" {
+			return true
+		}
+	}
+	for _, v := range variants {
+		if v.situation != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func formatConfirmedHardHead(prefix, body, truncMarker string, bodyRunes, bodyBytes int, hasRuneCap, hasByteCap bool) (string, bool) {
+	if (hasRuneCap && bodyRunes <= 0) || (hasByteCap && bodyBytes <= 0) {
+		return prefix, false
+	}
+	capR, capB := 0, 0
+	if hasRuneCap {
+		capR = bodyRunes
+	}
+	if hasByteCap {
+		capB = bodyBytes
+	}
+	if fitsStringCap(body, capR, capB) {
+		return prefix + body, true
+	}
+	remR, remB, ok := subLineCap(capR, capB, utf8.RuneCountInString(truncMarker), len(truncMarker))
+	if !ok {
+		return prefix + truncateToCap(truncMarker, capR, capB), false
+	}
+	tb := truncateToCap(body, remR, remB)
+	if tb == "" {
+		return prefix + truncateToCap(truncMarker, capR, capB), false
+	}
+	return prefix + tb + truncMarker, true
+}
+
 func compactConfirmedHardProtected(
 	prefix, body, truncMarker string,
-	maxRunes int,
+	maxRunes, maxBytes int,
 	rawVariants []conditionVariant,
 	carrierSits []string,
 	carrierPoles []Pole,
@@ -2618,8 +4125,12 @@ func compactConfirmedHardProtected(
 		}
 	}
 
-	// Priority 3: remaining protected clauses (places, actors, time, situations, side notes).
+	// Priority 3: remaining protected clauses (places, actors, time, side notes).
+	// Free-text situations are extracted and split separately below so a long
+	// situation list shrinks to a counted summary before body text or exceptions
+	// are ever truncated or omitted.
 	seenOther := map[string]bool{}
+	var rawSits []string
 	for _, v := range rawVariants {
 		if len(v.places) > 0 {
 			if lang == "en" {
@@ -2642,12 +4153,10 @@ func compactConfirmedHardProtected(
 			addClause(seenOther, clauseOtherApplies, rt)
 		}
 		if v.situation != "" {
-			addClause(seenOther, clauseOtherApplies, v.situation)
+			rawSits = append(rawSits, v.situation)
 		}
 	}
-	for _, s := range carrierSits {
-		addClause(seenOther, clauseOtherApplies, s)
-	}
+	rawSits = append(rawSits, carrierSits...)
 	seenNote := map[string]bool{}
 	for _, sn := range sideNotes {
 		addClause(seenNote, clauseSideNote, sn)
@@ -2667,44 +4176,220 @@ func compactConfirmedHardProtected(
 		}
 	}
 
-	const confirmedHardMinBodyRunes = 40
-	head := prefix + truncateRunes(body, confirmedHardMinBodyRunes) + truncMarker
-	total := len(clauses)
+	splitSits, extraOmittedSits, anyTruncSits := splitSituationPartsWithExtra(rawSits)
+	var mustSits, benignSits []string
+	seenSit := map[string]bool{}
+	for _, s := range splitSits {
+		k := norm.Q(s)
+		if k == "" || seenSit[k] {
+			continue
+		}
+		seenSit[k] = true
+		if clauseHasRestrictionOrException(s) {
+			mustSits = append(mustSits, s)
+		} else {
+			benignSits = append(benignSits, s)
+		}
+	}
+	sitParts := append(mustSits, benignSits...)
+	totalSits := len(sitParts) + extraOmittedSits
+	sep := situationSep(lang)
+	countOnlySit := ""
+	if totalSits > 0 {
+		countOnlySit = formatSituationCountOnly(totalSits, lang)
+	}
+	renderWithSit := func(cs []protectedClause, sitText string) string {
+		if sitText == "" {
+			return renderTrimmedProtectedClauses(cs, lang)
+		}
+		withSit := make([]protectedClause, len(cs)+1)
+		copy(withSit, cs)
+		withSit[len(cs)] = protectedClause{kind: clauseOtherApplies, text: sitText}
+		return renderTrimmedProtectedClauses(withSit, lang)
+	}
+	renderSitSlice := func(k int) string {
+		if totalSits == 0 {
+			return ""
+		}
+		if k == len(sitParts) && extraOmittedSits == 0 {
+			if anyTruncSits {
+				return strings.Join(sitParts, sep) + formatSituationTruncatedRecallSuffix(lang)
+			}
+			return strings.Join(sitParts, sep)
+		}
+		if k > 0 {
+			return strings.Join(sitParts[:k], sep) + formatSituationSummarySuffix(totalSits, lang)
+		}
+		return countOnlySit
+	}
 
-	// Check the full clause list without an omission tail first because length
-	// is non-monotonic at the final step (m == total drops the omission marker).
-	if total > 0 {
-		fullCand := head + renderTrimmedProtectedClauses(clauses, lang)
-		if utf8.RuneCountInString(fullCand) <= maxRunes {
-			return fullCand, 0
+	// Stage 1: preserve full body and all non-situation protected clauses while
+	// shrinking situations by sub-clause to a counted summary with recall pointer.
+	// If even the count-only marker cannot fit, count the omitted situation block
+	// in omitted so callers always audit the drop.
+	fullHead := prefix + body
+	coreBlock := renderTrimmedProtectedClauses(clauses, lang)
+	if fitsStringCap(fullHead+coreBlock, maxRunes, maxBytes) {
+		if totalSits > 0 {
+			for k := len(sitParts); k >= 0; k-- {
+				cand := fullHead + renderWithSit(clauses, renderSitSlice(k))
+				if fitsStringCap(cand, maxRunes, maxBytes) {
+					return cand, 0
+				}
+			}
+			omitTail := formatOmittedProtectedTail(1, lang)
+			if fitsStringCap(fullHead+coreBlock+omitTail, maxRunes, maxBytes) {
+				return fullHead + coreBlock + omitTail, 1
+			}
+			return fullHead + coreBlock, 1
+		}
+		return fullHead + coreBlock, 0
+	}
+
+	hasRuneCap := maxRunes > 0
+	hasByteCap := maxBytes > 0
+	prefixR := utf8.RuneCountInString(prefix)
+	bodyR := utf8.RuneCountInString(body)
+	truncR := utf8.RuneCountInString(truncMarker)
+	remAfter := func(suffix string) (int, int) {
+		r, b := 0, 0
+		if hasRuneCap {
+			r = maxRunes - prefixR - utf8.RuneCountInString(suffix)
+		}
+		if hasByteCap {
+			b = maxBytes - len(prefix) - len(suffix)
+		}
+		return r, b
+	}
+	fitsMinBody := func(r, b int) bool {
+		if hasRuneCap && r < min(bodyR, confirmedHardMinBodyRunes+truncR) {
+			return false
+		}
+		if hasByteCap && b < min(len(body), confirmedHardMinBodyBytes+len(truncMarker)) {
+			return false
+		}
+		return true
+	}
+
+	// Stage 2: keep all non-situation protected clauses intact when enough room
+	// remains for the body, preferring to retain countOnlySit before omitting it.
+	total := len(clauses)
+	if totalSits > 0 {
+		coreWithSit := renderWithSit(clauses, countOnlySit)
+		s2r, s2b := remAfter(coreWithSit)
+		if total == 0 || fitsMinBody(s2r, s2b) {
+			if head, ok := formatConfirmedHardHead(prefix, body, truncMarker, s2r, s2b, hasRuneCap, hasByteCap); ok && fitsStringCap(head+coreWithSit, maxRunes, maxBytes) {
+				return head + coreWithSit, 0
+			}
+		}
+	}
+	sitOmit := 0
+	if totalSits > 0 {
+		sitOmit = 1
+	}
+	stage2Suffix := coreBlock
+	if sitOmit > 0 {
+		withTail := coreBlock + formatOmittedProtectedTail(sitOmit, lang)
+		tr, tb := remAfter(withTail)
+		if total == 0 || fitsMinBody(tr, tb) {
+			if head, ok := formatConfirmedHardHead(prefix, body, truncMarker, tr, tb, hasRuneCap, hasByteCap); ok && fitsStringCap(head+withTail, maxRunes, maxBytes) {
+				return head + withTail, sitOmit
+			}
+		}
+	}
+	s2r, s2b := remAfter(stage2Suffix)
+	if total == 0 || fitsMinBody(s2r, s2b) {
+		if head, ok := formatConfirmedHardHead(prefix, body, truncMarker, s2r, s2b, hasRuneCap, hasByteCap); ok && fitsStringCap(head+stage2Suffix, maxRunes, maxBytes) {
+			return head + stage2Suffix, sitOmit
 		}
 	}
 
+	// Stage 3: append countOnlySit at lowest priority so situations are either
+	// explicitly summarized or counted in omitted when dropped under tight caps.
+	if totalSits > 0 {
+		clauses = append(clauses, protectedClause{kind: clauseOtherApplies, text: countOnlySit})
+		coreBlock = renderTrimmedProtectedClauses(clauses, lang)
+		total = len(clauses)
+	}
+
+	// Preserve full body text whenever it fits within the reserved share (never
+	// appending truncMarker to an untruncated body), then pack whole clauses in
+	// priority order and give any leftover room back to the body.
+	prefR, prefB := 0, 0
+	if hasRuneCap {
+		prefR = min(bodyR, max(confirmedHardMinBodyRunes, maxRunes/4))
+		if maxPrefixBody := max(0, maxRunes-prefixR); prefR > maxPrefixBody {
+			prefR = maxPrefixBody
+		}
+	}
+	if hasByteCap {
+		prefB = min(len(body), max(confirmedHardMinBodyBytes, maxBytes/4))
+		if maxPrefixBody := max(0, maxBytes-len(prefix)); prefB > maxPrefixBody {
+			prefB = maxPrefixBody
+		}
+	}
+	head, _ := formatConfirmedHardHead(prefix, body, truncMarker, prefR, prefB, hasRuneCap, hasByteCap)
+	expandHead := func(block, omitTail string) string {
+		rr, rb := remAfter(block + omitTail)
+		if h, ok := formatConfirmedHardHead(prefix, body, truncMarker, rr, rb, hasRuneCap, hasByteCap); ok && fitsStringCap(h+block+omitTail, maxRunes, maxBytes) {
+			return h + block + omitTail
+		}
+		return head + block + omitTail
+	}
+
+	// Check the full clause list without an omission tail first because length
+	// is non-monotonic at the final step (m == total drops the omission marker).
+	if total > 0 && fitsStringCap(head+coreBlock, maxRunes, maxBytes) {
+		return expandHead(coreBlock, ""), 0
+	}
+
 	packed := 0
-	best := ""
+	bestBlock := ""
+	bestTail := ""
 	for m := 1; m < total; m++ {
-		k := total - m
-		cand := head + renderTrimmedProtectedClauses(clauses[:m], lang) + formatOmittedProtectedTail(k, lang)
-		if utf8.RuneCountInString(cand) <= maxRunes {
+		block := renderTrimmedProtectedClauses(clauses[:m], lang)
+		tail := formatOmittedProtectedTail(total-m, lang)
+		if fitsStringCap(head+block+tail, maxRunes, maxBytes) {
 			packed = m
-			best = cand
+			bestBlock = block
+			bestTail = tail
 		} else {
 			break
 		}
 	}
-	if best != "" {
-		return best, total - packed
+	if packed > 0 {
+		return expandHead(bestBlock, bestTail), total - packed
+	}
+
+	if total == 0 {
+		return truncateToCap(head, maxRunes, maxBytes), 0
 	}
 
 	omitTail := formatOmittedProtectedTail(total, lang)
-	if utf8.RuneCountInString(head+omitTail) <= maxRunes {
-		return head + omitTail, total
+	if fitsStringCap(head+omitTail, maxRunes, maxBytes) {
+		return expandHead("", omitTail), total
 	}
-	availBody := maxRunes - utf8.RuneCountInString(prefix) - utf8.RuneCountInString(truncMarker) - utf8.RuneCountInString(omitTail)
-	if availBody >= 0 {
-		return prefix + truncateRunes(body, availBody) + truncMarker + omitTail, total
+	ar, ab := remAfter(omitTail)
+	if (!hasRuneCap || ar >= bodyR) && (!hasByteCap || ab >= len(body)) {
+		return prefix + body + omitTail, total
 	}
-	return truncateRunes(head+omitTail, maxRunes), total
+	if h, ok := formatConfirmedHardHead(prefix, body, truncMarker, ar, ab, hasRuneCap, hasByteCap); ok && fitsStringCap(h+omitTail, maxRunes, maxBytes) {
+		return h + omitTail, total
+	}
+	if (!hasRuneCap || ar >= truncR) && (!hasByteCap || ab >= len(truncMarker)) {
+		capR, capB := 0, 0
+		if hasRuneCap {
+			capR = ar - truncR
+		}
+		if hasByteCap {
+			capB = ab - len(truncMarker)
+		}
+		if (hasRuneCap && capR <= 0) || (hasByteCap && capB <= 0) {
+			return prefix + truncMarker + omitTail, total
+		}
+		return prefix + truncateToCap(body, capR, capB) + truncMarker + omitTail, total
+	}
+	return truncateToCap(head+omitTail, maxRunes, maxBytes), total
 }
 
 func renderTrimmedProtectedClauses(clauses []protectedClause, lang string) string {
@@ -2726,6 +4411,7 @@ func renderTrimmedProtectedClauses(clauses []protectedClause, lang string) strin
 			notes = append(notes, c.text)
 		}
 	}
+
 	var sections []string
 	if len(excls) > 0 || len(others) > 0 {
 		applies := make([]string, 0, len(excls)+len(others))
@@ -2777,27 +4463,300 @@ func formatOmittedProtectedTail(k int, lang string) string {
 	return "（另有 " + strconv.Itoa(k) + " 条例外未列，完整内容见规则页）"
 }
 
-func truncateRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 {
-		return ""
-	}
-	count := 0
-	for i := range s {
-		if count == maxRunes {
-			return s[:i]
-		}
-		count++
-	}
-	return s
+func fitsLineCap(runes, bytes, maxRunes, maxBytes int) bool {
+	return (maxRunes <= 0 || runes <= maxRunes) && (maxBytes <= 0 || bytes <= maxBytes)
 }
 
-func renderAppliesParts(v conditionVariant, lang string) []string {
+func fitsStringCap(s string, maxRunes, maxBytes int) bool {
+	if maxBytes > 0 && len(s) > maxBytes {
+		return false
+	}
+	if maxRunes > 0 && utf8.RuneCountInString(s) > maxRunes {
+		return false
+	}
+	return true
+}
+
+func subLineCap(maxRunes, maxBytes, usedRunes, usedBytes int) (remRunes, remBytes int, ok bool) {
+	if maxRunes > 0 {
+		remRunes = maxRunes - usedRunes
+		if remRunes <= 0 {
+			return 0, 0, false
+		}
+	}
+	if maxBytes > 0 {
+		remBytes = maxBytes - usedBytes
+		if remBytes <= 0 {
+			return 0, 0, false
+		}
+	}
+	return remRunes, remBytes, true
+}
+
+func truncateToCap(s string, maxRunes, maxBytes int) string {
+	out := s
+	if maxBytes > 0 && len(out) > maxBytes {
+		out = truncateUTF8Bytes(out, maxBytes)
+	}
+	if maxRunes > 0 {
+		count := 0
+		for i := range out {
+			if count == maxRunes {
+				return out[:i]
+			}
+			count++
+		}
+	}
+	return out
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	last := 0
+	for i := range s {
+		if i > maxBytes {
+			return s[:last]
+		}
+		last = i
+	}
+	return s[:last]
+}
+
+const (
+	maxRenderedPositiveBranches    = 3
+	maxRenderedPlacesOrActors      = 3
+	protectedSitInlineMaxClauses   = 5
+	protectedBenignSitMaxBytes     = 240
+	protectedBenignSitCompactKeep  = 3
+	protectedMustKeepSitMaxClauses = 6
+	protectedSitTotalMaxBytes      = 360
+	confirmedHardMinBodyRunes      = 40
+	confirmedHardMinBodyBytes      = 120
+)
+
+var (
+	restrictionCueTokens = map[string]bool{
+		"not": true, "no": true, "nor": true, "unless": true,
+		"except": true, "excepting": true, "outside": true,
+		"only": true, "never": true, "forbid": true, "forbids": true,
+		"forbidden": true, "forbidding": true, "prohibit": true, "prohibits": true,
+		"prohibited": true, "prohibiting": true, "without": true,
+		"cannot": true, "avoid": true, "refuse": true, "waive": true,
+		"waives": true, "waived": true, "waiving": true, "override": true,
+		"overrides": true, "overridden": true, "ban": true, "banned": true,
+		"exclude": true, "excluding": true, "excluded": true,
+	}
+	prohibitiveBodyTokens = map[string]bool{
+		"never": true, "forbid": true, "forbids": true, "forbidden": true,
+		"forbidding": true, "prohibit": true, "prohibits": true,
+		"prohibited": true, "prohibiting": true, "cannot": true,
+		"avoid": true, "ban": true, "banned": true, "refuse": true,
+	}
+	restrictionCueZH = []string{
+		"除非", "不在", "不适用", "不用于", "除了", "除外", "以外", "之外", "例外",
+		"未经", "无需", "没有", "非",
+		"仅限", "仅在", "只限", "只在", "禁止", "严禁",
+		"不许", "不要", "不得", "不可", "不能",
+		"切勿", "请勿", "勿在", "勿用", "勿将", "勿把", "别再", "千万别",
+		"避免", "免除", "豁免",
+	}
+	prohibitiveBodyZH = []string{
+		"禁止", "严禁", "不得", "不要", "不许", "不可",
+		"不能", "切勿", "请勿", "勿在", "勿用", "勿将", "勿把",
+		"别再", "千万别", "杜绝", "避免", "严防",
+	}
+)
+
+func normalizeApostrophes(s string) string {
+	if !strings.ContainsAny(s, "\u2018\u2019") {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\u2019", "'")
+	return strings.ReplaceAll(s, "\u2018", "'")
+}
+
+func hasAnyASCIIWord(s string, dict map[string]bool, matchContractionNT bool) bool {
+	s = normalizeApostrophes(s)
+	start := -1
+	for i := 0; i <= len(s); i++ {
+		var b byte
+		if i < len(s) {
+			b = s[i]
+		}
+		isWord := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '\''
+		if isWord {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if start >= 0 {
+			tok := strings.Trim(strings.ToLower(s[start:i]), "'")
+			if dict[tok] || (matchContractionNT && len(tok) >= 4 && strings.HasSuffix(tok, "n't")) {
+				return true
+			}
+			start = -1
+		}
+	}
+	return false
+}
+
+// clauseHasRestrictionOrException reports whether free-text s contains a
+// negation, exception, or restrictive scope cue that must never be dropped or
+// rewritten during compaction.
+func clauseHasRestrictionOrException(s string) bool {
+	if s == "" {
+		return false
+	}
+	if hasAnyASCIIWord(s, restrictionCueTokens, true) {
+		return true
+	}
+	if strings.Contains(strings.ToLower(s), "other than") {
+		return true
+	}
+	for _, kw := range restrictionCueZH {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// isProhibitiveRuleBody reports whether body expresses a prohibition whose
+// place/actor scope lists define the ban boundary and must never be truncated.
+func isProhibitiveRuleBody(body string) bool {
+	if body == "" {
+		return false
+	}
+	if hasAnyASCIIWord(body, prohibitiveBodyTokens, true) {
+		return true
+	}
+	lower := strings.ToLower(body)
+	if strings.Contains(lower, "do not ") || strings.Contains(lower, "must not ") || strings.Contains(lower, "should not ") {
+		return true
+	}
+	for _, kw := range prohibitiveBodyZH {
+		if strings.Contains(body, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// compactConditionalBranches formats multiple condition variants side-by-side while
+// keeping every exclusion/exception/restrictive branch explicit. Protected or
+// prohibitive lines are never compacted.
+func compactConditionalBranches(hasUnconditional bool, conditional []conditionVariant, lang string, allowCompact bool) []string {
+	if !allowCompact {
+		branches := make([]string, 0, 1+len(conditional))
+		if hasUnconditional {
+			if lang == "en" {
+				branches = append(branches, "general")
+			} else {
+				branches = append(branches, "通用")
+			}
+		}
+		for _, v := range conditional {
+			if c := renderVariantCompact(v, lang, false); c != "" {
+				branches = append(branches, c)
+			}
+		}
+		return branches
+	}
+	var mustKeep []string
+	var positive []string
+	for _, v := range conditional {
+		c := renderVariantCompact(v, lang, true)
+		if c == "" {
+			continue
+		}
+		if len(v.excludedPlaces) > 0 || len(v.excludedActors) > 0 || v.exception != "" ||
+			clauseHasRestrictionOrException(v.situation) {
+			mustKeep = append(mustKeep, c)
+		} else {
+			positive = append(positive, c)
+		}
+	}
+	posCap := maxRenderedPositiveBranches
+	if hasUnconditional {
+		posCap = 2
+	}
+	branches := make([]string, 0, 1+len(mustKeep)+min(len(positive), posCap)+1)
+	if hasUnconditional {
+		if lang == "en" {
+			branches = append(branches, "general")
+		} else {
+			branches = append(branches, "通用")
+		}
+	}
+	if len(positive) <= posCap {
+		for _, v := range conditional {
+			if c := renderVariantCompact(v, lang, true); c != "" {
+				branches = append(branches, c)
+			}
+		}
+		return branches
+	}
+	branches = append(branches, mustKeep...)
+	sort.Slice(positive, func(i, j int) bool {
+		ri, rj := utf8.RuneCountInString(positive[i]), utf8.RuneCountInString(positive[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return positive[i] < positive[j]
+	})
+	keep := min(2, len(positive))
+	branches = append(branches, positive[:keep]...)
+	omitted := len(positive) - keep
+	if omitted > 0 {
+		if lang == "en" {
+			branches = append(branches, "+"+strconv.Itoa(omitted)+" more conditions")
+		} else {
+			branches = append(branches, "另有 "+strconv.Itoa(omitted)+" 种适用情形")
+		}
+	}
+	return branches
+}
+
+func formatCompactPositiveList(items []string, sep, zhSuffix, enSuffix, lang string) string {
+	if len(items) <= maxRenderedPlacesOrActors {
+		return strings.Join(items, sep)
+	}
+	cp := append([]string(nil), items...)
+	sort.Slice(cp, func(i, j int) bool {
+		ri, rj := utf8.RuneCountInString(cp[i]), utf8.RuneCountInString(cp[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return cp[i] < cp[j]
+	})
+	head := strings.Join(cp[:maxRenderedPlacesOrActors], sep)
+	if lang == "en" {
+		return head + " (" + strconv.Itoa(len(cp)) + " " + enSuffix + ")"
+	}
+	return head + " 等 " + strconv.Itoa(len(cp)) + " " + zhSuffix
+}
+
+func renderAppliesParts(v conditionVariant, lang string, allowListCompact bool) []string {
 	var parts []string
 	if len(v.places) > 0 {
 		if lang == "en" {
-			parts = append(parts, "only in "+strings.Join(v.places, ", "))
+			list := strings.Join(v.places, ", ")
+			if allowListCompact {
+				list = formatCompactPositiveList(v.places, ", ", "处", "places total", lang)
+			}
+			parts = append(parts, "only in "+list)
 		} else {
-			parts = append(parts, "仅限"+strings.Join(v.places, "、"))
+			list := strings.Join(v.places, "、")
+			if allowListCompact {
+				list = formatCompactPositiveList(v.places, "、", "处", "places total", lang)
+			}
+			parts = append(parts, "仅限"+list)
 		}
 	}
 	if len(v.excludedPlaces) > 0 {
@@ -2817,9 +4776,17 @@ func renderAppliesParts(v conditionVariant, lang string) []string {
 	}
 	if len(v.actors) > 0 {
 		if lang == "en" {
-			parts = append(parts, "for "+strings.Join(v.actors, ", "))
+			list := strings.Join(v.actors, ", ")
+			if allowListCompact {
+				list = formatCompactPositiveList(v.actors, ", ", "类对象", "actors total", lang)
+			}
+			parts = append(parts, "for "+list)
 		} else {
-			parts = append(parts, "仅限"+strings.Join(v.actors, "、"))
+			list := strings.Join(v.actors, "、")
+			if allowListCompact {
+				list = formatCompactPositiveList(v.actors, "、", "类对象", "actors total", lang)
+			}
+			parts = append(parts, "仅限"+list)
 		}
 	}
 	if len(v.excludedActors) > 0 {
@@ -2884,29 +4851,97 @@ func variantKey(v conditionVariant) string {
 	return b.String()
 }
 
-func bodyAlreadyContainsException(body, exc string) bool {
-	qBody, qExc := norm.Q(body), norm.Q(exc)
+// toLowerASCIIFast returns strings.ToLower(s) with zero allocations when s
+// contains only already-lowercase ASCII, CJK Unified Ideographs (U+4E00..U+9FFF),
+// and caseless CJK/fullwidth punctuation, or performs single-pass ASCII folding
+// without unicode.ToLower table lookups when no non-ASCII cased rune appears.
+func toLowerASCIIFast(s string) string {
+	n := len(s)
+	hasUpperASCII := false
+	for i := 0; i < n; {
+		b := s[i]
+		if b < 0x80 {
+			if b >= 'A' && b <= 'Z' {
+				hasUpperASCII = true
+			}
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && sz == 1 {
+			return strings.ToLower(s)
+		}
+		if (r >= 0x4E00 && r <= 0x9FFF) ||
+			(r >= 0x3000 && r <= 0x303F) ||
+			(r >= 0xFF00 && r <= 0xFF20) ||
+			(r >= 0xFF3B && r <= 0xFF65) {
+			i += sz
+			continue
+		}
+		return strings.ToLower(s)
+	}
+	if !hasUpperASCII {
+		return s
+	}
+	buf := make([]byte, n)
+	for i := 0; i < n; i++ {
+		b := s[i]
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		buf[i] = b
+	}
+	return string(buf)
+}
+
+type bodyExcMatcher struct {
+	body           string
+	bodyClean      bool
+	qBody          string
+	qBodyReady     bool
+	lowerBody      string
+	lowerBodyReady bool
+}
+
+func (m *bodyExcMatcher) contains(exc string) bool {
+	qExc := norm.Q(exc)
 	if qExc == "" {
 		return false
 	}
-	if qBody == qExc {
+	if !m.qBodyReady {
+		m.qBody = norm.Q(m.body)
+		m.qBodyReady = true
+	}
+	if m.qBody == qExc {
 		return true
 	}
 	// Only suppress when the exception text directly follows a cue word (or
 	// directly precedes "除外") and ends on a clause boundary. If ambiguous,
 	// keep the exception intact so no genuine exception is ever dropped.
-	lowerBody := strings.ToLower(cleanText(body))
-	lowerExc := strings.ToLower(cleanText(exc))
+	if !m.lowerBodyReady {
+		if m.bodyClean {
+			m.lowerBody = toLowerASCIIFast(m.body)
+		} else {
+			m.lowerBody = toLowerASCIIFast(cleanText(m.body))
+		}
+		m.lowerBodyReady = true
+	}
+	lowerExc := toLowerASCIIFast(cleanText(exc))
 	if lowerExc == "" {
 		return false
 	}
-	if excMatchesAfterCue(lowerBody, lowerExc) {
+	if excMatchesAfterCue(m.lowerBody, lowerExc) {
 		return true
 	}
-	if !strings.HasSuffix(lowerExc, "除外") && excMatchesBeforeSuffix(lowerBody, lowerExc, "除外") {
+	if !strings.HasSuffix(lowerExc, "除外") && excMatchesBeforeSuffix(m.lowerBody, lowerExc, "除外") {
 		return true
 	}
 	return false
+}
+
+func bodyAlreadyContainsException(body, exc string) bool {
+	m := bodyExcMatcher{body: body}
+	return m.contains(exc)
 }
 
 func isClauseBoundary(r rune) bool {
@@ -3259,12 +5294,21 @@ func formatCitationTail(parts []string, truncated bool, lang string) string {
 // fitCitationTail keeps the largest prefix of complete citation parts that fits
 // within budget UTF-8 runes, returning "" if even one complete citation does not fit.
 func fitCitationTail(parts []string, budget int, lang string) string {
-	if len(parts) == 0 || budget <= 0 {
+	if budget <= 0 {
+		return ""
+	}
+	return fitCitationTailCaps(parts, budget, 0, lang)
+}
+
+// fitCitationTailCaps keeps the largest prefix of complete citation parts that
+// fits within both maxRunes (when > 0) and maxBytes (when > 0).
+func fitCitationTailCaps(parts []string, maxRunes, maxBytes int, lang string) string {
+	if len(parts) == 0 || (maxRunes <= 0 && maxBytes <= 0) {
 		return ""
 	}
 	for n := len(parts); n >= 1; n-- {
 		cand := formatCitationTail(parts[:n], n < len(parts), lang)
-		if utf8.RuneCountInString(cand) <= budget {
+		if fitsStringCap(cand, maxRunes, maxBytes) {
 			return cand
 		}
 	}
@@ -3279,6 +5323,55 @@ func normalizeLang(lang string) string {
 }
 
 func cleanText(s string) string {
+	n := len(s)
+	if n == 0 {
+		return ""
+	}
+	// Fast zero-allocation scan: most stored lines are already single-spaced
+	// trimmed text without control whitespace or consecutive spaces.
+	prevSpace := true // rejects leading space too
+	clean := true
+	for i := 0; i < n; {
+		b := s[i]
+		if b < 0x80 {
+			if b == ' ' {
+				if prevSpace {
+					clean = false
+					break
+				}
+				prevSpace = true
+			} else if b <= 0x20 || b == 0x7f {
+				// \t, \n, \v, \f, \r are <= 0x20; treat other control chars conservatively via fallback only if space.
+				if b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' {
+					clean = false
+					break
+				}
+				prevSpace = false
+			} else {
+				prevSpace = false
+			}
+			i++
+			continue
+		}
+		// UTF-8 multibyte: Unicode whitespace only exists under lead bytes
+		// 0xC2 (U+0085, U+00A0), 0xE1 (U+1680), 0xE2 (U+2000..U+202F, U+205F),
+		// and 0xE3 (U+3000). Skip common CJK bytes (0xE4..0xE9) directly.
+		if b == 0xC2 || b == 0xE1 || b == 0xE2 || b == 0xE3 {
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsSpace(r) {
+				clean = false
+				break
+			}
+			prevSpace = false
+			i += sz
+			continue
+		}
+		prevSpace = false
+		i++
+	}
+	if clean && !prevSpace {
+		return s
+	}
 	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
 }
 

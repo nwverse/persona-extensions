@@ -112,21 +112,29 @@ def _ordered(rich, dictionary):
 # LarkAgentX's rich text: its tags (RichTextElement.Tag) and what it writes for the ones with no text.
 _TEXT_TAGS = (1, 3, 7, 8, 9, 17)  # TEXT, P, B, I, U, LINK: TextProperty.content (LINK: LinkProperty.url) is field 1
 _AT, _ANCHOR, _PARAGRAPH, _MARKDOWN_TAG = 5, 6, 3, 49
-_PLACEHOLDERS = {2: "[图片]", 5: "[@]", 10: "[表情]", 18: "[视频]", 22: "[文档]"}
+_EMOTION = 10
+_PLACEHOLDERS = {2: "[图片]", 5: "[@]", _EMOTION: "[表情]", 18: "[视频]", 22: "[文档]"}
+
+
+def _emotion(prop):
+    # RichTextElement.EmotionProperty.key. Keep the key for clients with
+    # their own artwork. Never interpolate markup or a control character.
+    key = _string(prop, 1)
+    return "[表情:%s]" % key if re.fullmatch(r"[a-zA-Z0-9_+-]{1,64}", key) else "[表情]"
 
 
 def rich_text(rich):
     """A TEXT or POST message's rich text as LarkAgentX reads it (`extract_rich_text`), but with its links. LarkAgentX
     drops an A element whole, its title and its address: a pasted Feishu doc link reached Persona as the words around
     it (2026-11-12). A link is its title, a space and its address (the address alone when the title is it or empty).
-    None when the message has no link, so LarkAgentX's own text stays (and so does an empty result)."""
+    None when the message has no link, named emotion or native markdown, so LarkAgentX's own text stays (and so does an empty result)."""
     linked = _linked(rich)
     return linked[0] if linked else None
 
 
 def _linked(rich, always=False):
     """rich_text's text and the AT elements' spans in that same text ({id, start, end, label}, as _mentions gives them
-    for LarkAgentX's text), or None when the message has no link or native markdown. POST always rebuilds to retain childIds order."""
+    for LarkAgentX's text), or None without a link, named emotion or native markdown. POST always rebuilds to retain childIds order."""
     # A decoder of another shape (a dictionary that is not one, elements or ids of another type) leaves LarkAgentX's
     # text as it is: None, never an exception that would lose the whole message.
     try:
@@ -135,23 +143,27 @@ def _linked(rich, always=False):
         return None
     if not isinstance(dictionary, dict):
         return None
-    if not always and not any(isinstance(v, dict) and v.get("tag") in (_ANCHOR, _MARKDOWN_TAG) for v in dictionary.values()):
+    if not always and not any(isinstance(v, dict) and v.get("tag") in (_ANCHOR, _MARKDOWN_TAG, _EMOTION) for v in dictionary.values()):
         return None
     ordered = _ordered(rich, dictionary)
     text, after_link, after_md, spans, linked, has_md = "", False, False, [], False, False
+    has_emotion = False
     for v in ordered:
         if not isinstance(v, dict):
             continue
         tag, prop = v.get("tag", 1), v.get("property")
         if not isinstance(tag, int) or isinstance(tag, bool):
             tag = 0
-        if not prop:
+        if not prop and tag != _EMOTION:
             continue
         piece, user_id = None, ""
         if tag in _TEXT_TAGS:
             piece = _string(prop, 1) + ("\n" if tag == _PARAGRAPH else "")
         elif tag == _AT:
             user_id, piece = _string(prop, 1), _string(prop, 2) or None  # AtProperty.userId, .content
+        elif tag == _EMOTION:
+            piece = _emotion(prop)
+            has_emotion = has_emotion or piece != "[表情]"
         elif tag == _ANCHOR:
             # AnchorProperty is not in LarkAgentX's proto.proto (only Tag.A = 6 and RichText.anchorIds = 7); its fields
             # are LarkAgentX's lark_all_pb2 entities.RichTextElement.AnchorProperty at the pinned commit: href 1,
@@ -184,8 +196,8 @@ def _linked(rich, always=False):
         if piece:  # an element that adds nothing keeps the last link/markdown boundary intact
             after_link = tag == _ANCHOR
             after_md = tag == _MARKDOWN_TAG
-    if not linked and not has_md and not always:
-        return None  # an anchor/markdown with no readable content adds nothing: LarkAgentX's text stays
+    if not linked and not has_md and not has_emotion and not always:
+        return None  # An unreadable property adds nothing. Keep LarkAgentX's text.
     return text, spans
 
 
@@ -402,6 +414,8 @@ def _markdown(rich):
 
         if tag == _ANCHOR:
             own = _safe_markdown_link(_string(prop, 1), _string(prop, 2) or _string(prop, 3)) if prop else ""
+        elif tag == _EMOTION:
+            own = _escape_markdown(_emotion(prop))
         elif tag == 17:  # LINK / LinkProperty.url
             own = _safe_markdown_link(_string(prop, 1)) if prop else ""
         elif tag == _AT:
@@ -466,6 +480,9 @@ def normalize(msg, extract_key):
     data = msg.get("content_data") or {}
     key = extract_key(msg_type, data) if isinstance(data, dict) else ""
     text = msg.get("content") or ""
+    if name == "CARD" and isinstance(data, dict):
+        from .cards import summary
+        text = summary(data, text)
     mentions = _mentions(data, text)
     post = name == "POST"
     rich = data.get("richText") if name in ("TEXT", "POST") and isinstance(data, dict) else None
@@ -741,6 +758,8 @@ class RealBackend:
         logger.add(sys.stderr, level="ERROR", format="larkx: {level} {name}:{function}:{line}")
         import larkx
         from larkx import media
+        from . import calendar_card
+        calendar_card.install()
         self._lark = larkx
         self._extract_key = media.extract_resource_key
 
@@ -1056,6 +1075,25 @@ class RealBackend:
         """Takes the user's reaction key off a message (DELETE_REACTION)."""
         self._reaction(26, "DeleteReactionRequest", msg_id, key)
 
+    def reaction_counts(self, msg_ids, mine=None):
+        """Only request membership when the caller wants the signed-in user's own keys."""
+        me = str(self._auth.user_id) if mine is not None else None
+        ids = set(msg_ids)
+        resp = self._client.api("reactions.PullReactionsRequest", {"messageIds": list(msg_ids), "fetchUsers": mine is not None})
+        out = {}
+        for item in (resp or {}).get("messageReactions") or []:
+            mid = str(item.get("messageId") or "")
+            if mid not in ids:
+                continue
+            for reaction in item.get("reactions") or []:
+                key = str(reaction.get("type") or "")
+                count = reaction.get("count")
+                if re.fullmatch(r"[a-zA-Z0-9_+-]{1,64}", key) and type(count) is int and count > 0:
+                    out.setdefault(mid, {})[key] = count
+                    if me and me in (str(uid) for uid in reaction.get("userIds") or []):
+                        mine.setdefault(mid, []).append(key)
+        return out
+
     def owner_reactions(self, msg_ids):
         """The user's own reactions on messages (PULL_REACTIONS): {message id: [reaction types]}, every asked id present.
         Only reactions the user has on now count: Feishu lists a reaction's current users, a cancelled one is gone."""
@@ -1099,6 +1137,56 @@ class RealBackend:
 
     def history(self, chat, positions):
         return [normalize(m, self._extract_key) for m in self._client.pull_history(chat, positions)]
+
+    def topic_cards(self, chat, root, topic, trigger, before, limit):
+        from larkx.proto import decoders
+        from .topic_cards import read_topic_cards
+
+        def decode(v):
+            kind = decoders.enum_to_int(v.get("type", 0))
+            if decoders.MSG_TYPE_NAMES.get(kind) != "CARD":
+                return None, {}
+            created = float(v.get("createTime") or 0)
+            at = float(v["createTimeMs"]) / 1000 if v.get("createTimeMs") else created
+            if at > 1e12:
+                at /= 1000
+            _, data = decoders.decode_message_content(kind, v.get("content", b""))
+            return {
+                "id": str(v["id"]), "chat": chat, "root": root, "type": "CARD",
+                "sender": _clean_id(v.get("fromId")), "at": at,
+            }, data or {}
+
+        return read_topic_cards(self._client.api, decode, chat, root, topic, trigger, before, limit)
+
+    def messages_by_ids(self, chat, ids):
+        """Messages of chat by their ids (messages.PullMessagesByIdsRequest), decoded the way history decodes them;
+        one the server does not return, or one of another chat, is left out."""
+        ids = [str(x).strip() for x in dict.fromkeys(ids) if x and str(x).strip() not in ("", "0")]
+        if not ids:
+            return []
+        from larkx.proto import decoders
+        response = self._client.api("messages.PullMessagesByIdsRequest", {"messageIds": ids})
+        found = (response or {}).get("messages") or []
+        if isinstance(found, dict):
+            found = list(found.values())
+        thread_chat = self._client.is_thread_chat(chat)
+        out = []
+        for v in found:
+            if not isinstance(v, dict) or str(v.get("chatId") or v.get("channelId") or "") != str(chat):
+                continue
+            message_type = decoders.enum_to_int(v.get("type", 0))
+            chat_type = decoders.enum_to_int(v.get("chatType", 0))
+            summary, data = decoders.decode_message_content(message_type, v.get("content", b""))
+            root_id = v.get("rootId") or ""
+            scope, anchor = decoders.resolve_scope(v.get("id"), message_type, chat_type, root_id, v.get("threadId") or "",
+                                                   thread_chat)
+            out.append(normalize({
+                "msg_id": v.get("id"), "msg_type": message_type,
+                "msg_type_name": decoders.MSG_TYPE_NAMES.get(message_type, str(message_type)), "from_id": v.get("fromId"),
+                "chat_id": str(chat), "chat_type": chat_type, "scope": scope, "anchor": anchor, "at_me": False,
+                "root_id": root_id, "parent_id": v.get("parentId") or "", "position": v.get("position") or 0,
+                "create_time": v.get("createTime"), "content": summary, "content_data": data}, self._extract_key))
+        return out
 
     def chat_info(self, chat):
         return _chat_info(self._client.get_chat_info(chat))

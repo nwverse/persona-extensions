@@ -2432,7 +2432,7 @@
   "personal-profile": {
     "en": {
       "name": "Personal Profile",
-      "description": "Keep ten types of records encrypted locally, with an optional master passphrase and idle lock. Check My Card summaries and document expiry dates. Approve each one-time L2 disclosure or assistant edit on your phone without changing sensitivity levels.",
+      "description": "Keep addresses, contacts, vehicles, insurance policies, memberships and custom record types encrypted locally. Check My Card summaries and expiry dates. Use an optional master passphrase and idle lock. Approve each L2 disclosure or assistant edit on your phone.",
       "tags": [
         "Personal information",
         "Privacy",
@@ -2441,7 +2441,7 @@
     },
     "ja": {
       "name": "個人プロフィール",
-      "description": "住所や連絡先、身分証など10種類の情報をローカルで暗号化して保存します。マスターパスフレーズと自動ロックを設定でき、プロフィールの概要や身分証の有効期限を確認できます。L2 の内容をそのまま表示する場合やアシスタントが情報を保存する場合は、毎回スマートフォンで承認します。機密レベルは変わりません。",
+      "description": "住所、連絡先、車両、保険証券、会員情報、カスタムの記録タイプをローカルで暗号化して保存します。プロフィールの概要や各種の有効期限を確認できます。マスターパスフレーズと自動ロックを設定でき、L2 の原文表示やアシスタントによる編集は毎回スマートフォンで承認します。",
       "tags": [
         "個人情報",
         "プライバシー",
@@ -2520,7 +2520,7 @@
   "avatar2d": {
     "en": {
       "name": "2D Avatar",
-      "description": "Draws a talking 2D avatar from a character pack on the hub's CPU, as the avatar service of the Realtime Voice extension; no GPU needed. Needs this extension's sandbox off, since Realtime Voice connects to the port it listens on locally. Installs its hash-locked dependencies from PyPI on first start (about 130 MB) and needs Python 3.10-3.13 on macOS 15 or later, or Linux with glibc 2.28 or later.",
+      "description": "Draws a talking 2D avatar from a character pack on the hub's CPU, as the avatar service of the Realtime Voice extension; no GPU needed. Needs this extension's sandbox off, since Realtime Voice connects to the port it listens on locally. On first use it fetches OpenH264 2.7.0 from Cisco and verifies it; a local copy of the library can be set instead.",
       "tags": [
         "Avatar",
         "Voice"
@@ -2528,10 +2528,72 @@
     },
     "ja": {
       "name": "2D アバター",
-      "description": "キャラクターパックから話す 2D アバターを hub の CPU で描画し、リアルタイム音声拡張のアバターサービスになります。GPU は不要です。リアルタイム音声がローカルで待ち受けるポートに接続するため、この拡張のサンドボックスをオフにする必要があります。初回起動時にハッシュ固定の依存関係を PyPI からインストールし（約 130 MB）、Python 3.10〜3.13 と、macOS 15 以降または glibc 2.28 以降の Linux が必要です。",
+      "description": "キャラクターパックから話す 2D アバターを hub の CPU で描画し、リアルタイム音声拡張のアバターサービスになります。GPU は不要です。リアルタイム音声がローカルで待ち受けるポートに接続するため、この拡張のサンドボックスをオフにする必要があります。初回利用時に Cisco から OpenH264 2.7.0 を取得して検証します。ローカルのライブラリファイルを指定することもできます。",
       "tags": [
         "アバター",
         "音声"
+      ]
+    }
+  },
+  "bookshelf": {
+    "en": {
+      "name": "Bookshelf",
+      "description": "Read the local e-books (EPUB, TXT) on the hub's machine: a Bookshelf page lists them, shows chapters and pages through the text, and remembers where you left off. On the web, keep the book open in the side panel while you work, and import EPUB and TXT files from your computer. An overview card shows the book you are reading. Existing books are never changed or deleted, and it needs no network.",
+      "tags": [
+        "Reading",
+        "E-books",
+        "EPUB",
+        "TXT"
+      ]
+    },
+    "ja": {
+      "name": "本棚",
+      "description": "hub のマシンにあるローカルの電子書籍（EPUB、TXT）を読めます。本棚ページで一覧を表示し、章ごとの目次とページ送りで読み、読んだ位置を自動で記憶します。Web 版では読んでいる本をサイドパネルに開いたまま作業でき、パソコンから EPUB や TXT を取り込めます。概要カードに読んでいる本を表示します。既存の本を変更・削除せず、ネットワークも使いません。",
+      "tags": [
+        "読書",
+        "電子書籍",
+        "EPUB",
+        "TXT"
+      ]
+    }
+  },
+  "persona-rayneo": {
+    "en": {
+      "name": "RayNeo Daily Memory",
+      "description": "Imports RayNeo daily memory transcripts from a chosen start time through the official RayNeo memory portal, without switching phone bindings. Also supports paired-device import, summaries, a 30-day timeline, glasses short cards and read-only voice Q&A. An off-by-default two-stage tagged inbox path sends a fixed non-personal setup item; after external policy verification and separate consent it releases minimal clauses under a fixed chat tag. Old inbox switches stay off. Cloud triage may incur fees or trigger host actions the plugin cannot read or block. All features are off by default.",
+      "tags": [
+        "Wearables",
+        "Transcription"
+      ]
+    },
+    "ja": {
+      "name": "RayNeo 全天メモリー",
+      "description": "雷鳥の公式メモリーポータルから、指定した開始時刻以降の全天メモリー文字起こしを定期取り込みします。スマホのペアリング切り替えは不要です。ペアリング済みデバイスからの取り込み、要約、30 日間のタイムライン、グラスのショートカード、読み取り専用の音声 Q&A にも対応します。既定でオフの 2 段階タグ付き受信箱経路は、第 1 段階で固定の非個人セットアップ項目のみを送信し、外部監督者によるポリシー確認と別途の同意の後、固定チャットタグで最小の連続原文節を解放します。旧受信箱スイッチは無効のままです。クラウド分類により費用や通知、プラグインが読み取れないホストポリシーが発生する場合があります。すべて既定でオフです。",
+      "tags": [
+        "ウェアラブル",
+        "文字起こし"
+      ]
+    }
+  },
+  "dispatch-policy": {
+    "en": {
+      "name": "Model Dispatch Policy",
+      "description": "Read-only model-dispatch judgement for the Persona hub: maps trusted task types and execution quality or stall snapshots to route, retry, handoff or keep proposals with stable reason codes. It never executes, writes configuration or changes a running task; uncertain input safely keeps the hub's original dispatch. The first release is shadow observation only.",
+      "tags": [
+        "Dispatch",
+        "Models",
+        "Policy",
+        "Agents"
+      ]
+    },
+    "ja": {
+      "name": "モデル振り分けポリシー",
+      "description": "Persona Hub のための読み取り専用モデル振り分け判定です。信頼されたタスク種別と実行中の品質・停滞スナップショットを、ルート・リトライ・引き継ぎ・維持の提案と安定した理由コードに変換します。実行や設定変更、実行中タスクの変更は行わず、不明な入力は Hub の元の振り分けに安全に維持します。初版はシャドウ観察のみです。",
+      "tags": [
+        "振り分け",
+        "モデル",
+        "ポリシー",
+        "エージェント"
       ]
     }
   }

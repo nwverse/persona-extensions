@@ -55,12 +55,13 @@ func (h *HTTP) Read(kind string) int {
 	return h.bytes[kind]
 }
 
-// apiError is the hub's error body (apierr.Body): {error, code, scope?}.
+// apiError is the hub's error body (apierr.Body): {error, code, scope?, reason?}.
 type apiError struct {
 	Status int
 	Msg    string `json:"error"`
 	Code   string `json:"code"`
 	Scope  string `json:"scope"`
+	Reason string `json:"reason"`
 }
 
 func (e *apiError) Error() string { return fmt.Sprintf("hub %d %s: %s", e.Status, e.Code, e.Msg) }
@@ -228,6 +229,12 @@ type hubSession struct {
 	Subagent  bool      `json:"is_subagent"`
 	ByPersona bool      `json:"started_by_persona"`
 	ByJarvis  bool      `json:"started_by_jarvis"`
+
+	ExecutionMachine string `json:"execution_machine_id"`
+	Manager          string `json:"manager"`
+	Rev              int64  `json:"rev"`
+	SourceKind       string `json:"source_kind"`
+
 	// Runtime and Source are optional launcher metadata some list rows carry directly (the runtime id,
 	// or the source that listed the row). History rows use history_runtime/history_source (historyRow).
 	Runtime string `json:"runtime"`
@@ -249,6 +256,7 @@ func resolveAgent(candidates ...string) string {
 
 func (s hubSession) session() Session {
 	out := Session{Machine: s.Machine, ID: s.ID, Title: s.Title, Agent: resolveAgent(s.Agent, s.Runtime, s.Source), Cwd: s.Cwd, Started: s.Started,
+		ExecutionMachine: s.ExecutionMachine, Manager: s.Manager, Rev: s.Rev, SourceKind: s.SourceKind,
 		Updated: s.Updated, Status: s.Status, Assistant: s.Assistant, Health: IsHealth(s.Assistant, s.Space),
 		Space:     spaceOf(s.Assistant, s.Space),
 		ByPersona: s.ByPersona || s.ByJarvis}

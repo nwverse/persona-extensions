@@ -444,3 +444,207 @@ func TestLedgerRuleToExitItemFlags(t *testing.T) {
 		})
 	}
 }
+
+func TestCanonicalScopeNameRejectsGenericProjectWordsPreservesRuntimeObjectTerms(t *testing.T) {
+	generic := []string{
+		"project", "projects",
+		"runtime", "runtimes",
+		"workspace", "workspaces",
+		"repo", "repos", "repository", "repositories",
+		"system", "systems",
+		"default", "defaults",
+		"general",
+		"tool", "tools",
+		"work",
+		"object", "objects",
+		"global",
+		"main",
+		"project:workspace",
+		"project:main",
+		"scope:project:repositories",
+		"  RUNTIME  ",
+	}
+	for _, raw := range generic {
+		if got := canonicalScopeName(raw); got != "" {
+			t.Errorf("canonicalScopeName(%q) = %q, want empty", raw, got)
+		}
+		if terms := ledgerScopeSubjects("project:" + raw); len(terms) != 0 {
+			t.Errorf("ledgerScopeSubjects(%q) = %v, want empty", "project:"+raw, terms)
+		}
+		if terms := entryScopeSubjects(entry.Scope{Kind: entry.ScopeProject, Name: raw}); len(terms) != 0 {
+			t.Errorf("entryScopeSubjects(project:%q) = %v, want empty", raw, terms)
+		}
+	}
+	if got := canonicalScopeName("  Orchard   App \t "); got != "orchard app" {
+		t.Errorf("canonicalScopeName whitespace collapse = %q, want %q", got, "orchard app")
+	}
+
+	// Non-project runtime/object scopes preserve recall terms such as tools, system, default, repo, work.
+	for _, tc := range []struct {
+		scope entry.Scope
+		want  string
+	}{
+		{scope: entry.Scope{Kind: entry.ScopeObject, Name: "tools"}, want: "object:tools"},
+		{scope: entry.Scope{Kind: entry.ScopeRuntime, Name: "system"}, want: "runtime:system"},
+		{scope: entry.Scope{Kind: entry.ScopeRuntime, Name: "default"}, want: "runtime:default"},
+		{scope: entry.Scope{Kind: entry.ScopeObject, Name: "repo"}, want: "object:repo"},
+		{scope: entry.Scope{Kind: entry.ScopeObject, Name: "work"}, want: "object:work"},
+	} {
+		terms := entryScopeSubjects(tc.scope)
+		found := false
+		for _, term := range terms {
+			if term == tc.want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("entryScopeSubjects(%+v) = %v, missing %q", tc.scope, terms, tc.want)
+		}
+	}
+	for _, raw := range []string{"runtime:system", "object:tools", "object:repo"} {
+		if terms := ledgerScopeSubjects(raw); len(terms) == 0 {
+			t.Errorf("ledgerScopeSubjects(%q) returned empty, want preserved recall terms", raw)
+		}
+	}
+	for _, raw := range []string{"runtime:runtime", "object:object", "runtime:global"} {
+		if terms := ledgerScopeSubjects(raw); len(terms) != 0 {
+			t.Errorf("ledgerScopeSubjects(%q) = %v, want empty for bare placeholder", raw, terms)
+		}
+	}
+}
+
+func TestLedgerBackingProjectScopeIsolationGuards(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{
+		"e-orchard": {
+			ID:     "e-orchard",
+			Facet:  entry.Workflow,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Text:   "Verify synthetic migration logs before cutting over orchard-app.",
+			Object: "orchard-app",
+			Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-app"}},
+		},
+		"e-orchard-2": {
+			ID:     "e-orchard-2",
+			Facet:  entry.Workflow,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Text:   "Archive synthetic migration logs after orchard-app cutover.",
+			Object: "orchard-app",
+			Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-app"}},
+		},
+		"e-kiln": {
+			ID:     "e-kiln",
+			Facet:  entry.Workflow,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Text:   "Verify synthetic kiln telemetry before cutover.",
+			Object: "kiln-service",
+			Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "kiln-service"}},
+		},
+		"e-unscoped": {
+			ID:     "e-unscoped",
+			Facet:  entry.Tools,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Text:   "Check synthetic batch daemon heartbeat.",
+			Object: "batch-daemon",
+			Scopes: []entry.Scope{{Kind: entry.ScopeRuntime, Name: "batch-daemon"}},
+		},
+	}}
+
+	// Global, project:global, scope:project:global, and generic project:workspace never inherit project scopes.
+	for _, scope := range []string{"global", "", "project:global", "scope:project:global", "project:workspace"} {
+		rule := &LedgerRule{
+			ID:          "lr-global-" + scope,
+			Kind:        KindRule,
+			Scope:       scope,
+			Text:        "Always verify synthetic migration logs before cutover.",
+			Status:      StatusProposed,
+			EvidenceIDs: []string{"e-orchard"},
+		}
+		proj := projectLedgerBacking(rule, st)
+		for _, s := range proj.InheritedSubjects {
+			low := strings.ToLower(s)
+			if strings.HasPrefix(low, "scope:project:") || strings.HasPrefix(low, "project:") {
+				t.Fatalf("scope %q inherited project subject %q: %v", scope, s, proj.InheritedSubjects)
+			}
+		}
+		merged := proj.MergeSubjects([]string{"migration-check", "scope:project:orchard-app", "scope:project:workspace"})
+		for _, s := range merged {
+			if strings.HasPrefix(strings.ToLower(s), "scope:project:") {
+				t.Fatalf("scope %q MergeSubjects retained project scope marker %q: %v", scope, s, merged)
+			}
+		}
+	}
+
+	// Project-scoped rule strips foreign backing project markers while keeping its own.
+	scopedRule := &LedgerRule{
+		ID:          "lr-scoped-keep",
+		Kind:        KindRule,
+		Scope:       "project:orchard-app",
+		Text:        "Verify synthetic migration logs before orchard-app cutover.",
+		Status:      StatusProposed,
+		EvidenceIDs: []string{"e-orchard", "e-kiln"},
+	}
+	scopedProj := projectLedgerBacking(scopedRule, st)
+	scopedMerged := scopedProj.MergeSubjects([]string{"scope:project:workspace", "scope:project:kiln-service"})
+	foundOrchard := false
+	for _, s := range scopedMerged {
+		if s == "scope:project:workspace" || s == "scope:project:kiln-service" {
+			t.Fatalf("scoped rule leaked disallowed project marker %q: %v", s, scopedMerged)
+		}
+		if s == "scope:project:orchard-app" {
+			foundOrchard = true
+		}
+	}
+	if !foundOrchard {
+		t.Fatalf("scoped rule missing scope:project:orchard-app after MergeSubjects: %v", scopedMerged)
+	}
+
+	// Runtime rule with mixed or conflicting backing inherits zero project markers.
+	for _, tc := range []struct {
+		name string
+		ids  []string
+	}{
+		{name: "unscoped_plus_project", ids: []string{"e-unscoped", "e-kiln"}},
+		{name: "two_projects", ids: []string{"e-orchard", "e-kiln"}},
+	} {
+		rtRule := &LedgerRule{
+			ID:          "lr-rt-" + tc.name,
+			Kind:        KindRule,
+			Scope:       "runtime:batch-daemon",
+			Text:        "Check synthetic daemon metrics before restart.",
+			Status:      StatusProposed,
+			EvidenceIDs: tc.ids,
+		}
+		proj := projectLedgerBacking(rtRule, st)
+		merged := proj.MergeSubjects([]string{"scope:project:kiln-service"})
+		for _, s := range merged {
+			if strings.HasPrefix(strings.ToLower(s), "scope:project:") {
+				t.Fatalf("mixed-backing runtime rule (%s) inherited %q: %v", tc.name, s, merged)
+			}
+		}
+	}
+
+	// Runtime rule whose backing entries unanimously share one project inherits that project.
+	unanimousRule := &LedgerRule{
+		ID:          "lr-rt-unanimous",
+		Kind:        KindRule,
+		Scope:       "runtime:batch-daemon",
+		Text:        "Check synthetic daemon metrics for orchard-app.",
+		Status:      StatusProposed,
+		EvidenceIDs: []string{"e-orchard", "e-orchard-2"},
+	}
+	unanimousMerged := projectLedgerBacking(unanimousRule, st).MergeSubjects(nil)
+	foundUnanimous := false
+	for _, s := range unanimousMerged {
+		if s == "scope:project:orchard-app" {
+			foundUnanimous = true
+		}
+	}
+	if !foundUnanimous {
+		t.Fatalf("unanimous-backing runtime rule missing scope:project:orchard-app: %v", unanimousMerged)
+	}
+}

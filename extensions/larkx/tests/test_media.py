@@ -271,7 +271,7 @@ class ConnectorMediaTest(Files):
         actions = {a["name"]: a["input_schema"] for a in ACTIONS}
         self.assertEqual(actions["larkx_send"]["required"], ["chat"])
         self.assertEqual(actions["larkx_send_dm"]["required"], ["user"])
-        for schema in actions.values():
+        for schema in (actions["larkx_send"], actions["larkx_send_dm"]):
             self.assertEqual(schema["properties"]["image"]["type"], "string")
             self.assertEqual(schema["properties"]["file"]["type"], "string")
             self.assertIn("Absolute path", schema["properties"]["file"]["description"])

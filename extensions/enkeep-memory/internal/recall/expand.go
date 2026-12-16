@@ -42,7 +42,14 @@ type EntityContext struct {
 	Quotes   []string
 }
 
-// skeletonIdx caches the 1-hop structural skeleton adjacency of a store.Graph snapshot for O(1) neighbor lookup.
+// sliceSpan addresses a contiguous sub-slice inside a flat backing slice without
+// retaining per-key slice headers or pointer-bearing map values.
+type sliceSpan struct {
+	off uint32
+	n   uint32
+}
+
+// skeletonIdx caches the 1-hop structural skeleton index of a store.Graph snapshot for O(1) neighbor lookup.
 type skeletonIdx struct {
 	g          *store.Graph
 	rev        uint64
@@ -52,10 +59,65 @@ type skeletonIdx struct {
 	merges     int
 	undone     int
 	archived   int
-	// byNorm maps graph.NormKey(entity name or alias, including merged-in aliases) to its resolved canonical node ids.
-	byNorm map[string][]string
-	// adj maps resolved node id to its sorted 1-hop skeleton edges (from, predicate, to, validFrom, otherID, otherName).
-	adj map[string][]adjEdge
+	// byNorm maps graph.NormKey(entity name or alias, including merged-in aliases) to a span inside byNormBuf.
+	byNorm    map[string]sliceSpan
+	byNormBuf []string
+	// neighbors maps resolved node id to a span inside neighborBuf of pre-normalized, deduplicated,
+	// non-generic 1-hop neighbor display names sorted ascending by name.
+	neighbors   map[string]sliceSpan
+	neighborBuf []skeletonNeighbor
+	// adj is lazily built on first recall.Expand / recall.Match access so memory.entries serving
+	// never retains full directed SkeletonEdge adjacency slices in steady-state RSS.
+	adjOnce sync.Once
+	adj     map[string]sliceSpan
+	adjBuf  []adjEdge
+}
+
+func (idx *skeletonIdx) byNormIDs(q string) []string {
+	if idx == nil || len(idx.byNorm) == 0 {
+		return nil
+	}
+	sp, ok := idx.byNorm[q]
+	if !ok || sp.n == 0 {
+		return nil
+	}
+	end := sp.off + sp.n
+	return idx.byNormBuf[sp.off:end:end]
+}
+
+func (idx *skeletonIdx) neighborsOf(id string) []skeletonNeighbor {
+	if idx == nil || len(idx.neighbors) == 0 {
+		return nil
+	}
+	sp, ok := idx.neighbors[id]
+	if !ok || sp.n == 0 {
+		return nil
+	}
+	end := sp.off + sp.n
+	return idx.neighborBuf[sp.off:end:end]
+}
+
+func (idx *skeletonIdx) adjEdges(id string) []adjEdge {
+	if idx == nil || id == "" {
+		return nil
+	}
+	idx.adjOnce.Do(func() {
+		idx.adj, idx.adjBuf = buildSkeletonAdj(idx.g)
+	})
+	if len(idx.adj) == 0 {
+		return nil
+	}
+	sp, ok := idx.adj[id]
+	if !ok || sp.n == 0 {
+		return nil
+	}
+	end := sp.off + sp.n
+	return idx.adjBuf[sp.off:end:end]
+}
+
+type skeletonNeighbor struct {
+	norm string
+	name string
 }
 
 type adjEdge struct {
@@ -90,6 +152,16 @@ func SkeletonCacheRetained() bool {
 	retained := skelCache.idx != nil && skelCache.idx.g != nil
 	skelCache.mu.RUnlock()
 	return retained
+}
+
+// SkeletonIndexBuilds returns the monotonic count of 1-hop skeleton index builds.
+func SkeletonIndexBuilds() int64 {
+	return skelIdxBuilds.Load()
+}
+
+// SkeletonGraphCountScans returns the monotonic count of unsealed graph count scans.
+func SkeletonGraphCountScans() int64 {
+	return skelGraphCountScans.Load()
 }
 
 func graphSnapshotCounts(g *store.Graph) (nodes, assertions, merges, undone, archived int) {
@@ -207,16 +279,15 @@ func buildSkeletonIdx(g *store.Graph, rev uint64, sealed bool, nNodes, nAsserts,
 		merges:     nMerges,
 		undone:     nUndone,
 		archived:   nArch,
-		byNorm:     map[string][]string{},
-		adj:        map[string][]adjEdge{},
 	}
+	byNormTmp := make(map[string][]string)
 	addName := func(name, typ, id string) {
 		q := graph.NormKey(name, typ)
 		if utf8.RuneCountInString(q) < 2 {
 			return
 		}
-		if !slices.Contains(idx.byNorm[q], id) {
-			idx.byNorm[q] = append(idx.byNorm[q], id)
+		if !slices.Contains(byNormTmp[q], id) {
+			byNormTmp[q] = append(byNormTmp[q], id)
 		}
 	}
 	for id, n := range g.Nodes {
@@ -233,15 +304,122 @@ func buildSkeletonIdx(g *store.Graph, rev uint64, sealed bool, nNodes, nAsserts,
 			addName(a.Name, root.Type, rootID)
 		}
 	}
-	for _, ids := range idx.byNorm {
-		sort.Strings(ids)
+	if len(byNormTmp) > 0 {
+		totalByNorm := 0
+		for _, ids := range byNormTmp {
+			totalByNorm += len(ids)
+		}
+		idx.byNorm = make(map[string]sliceSpan, len(byNormTmp))
+		idx.byNormBuf = make([]string, 0, totalByNorm)
+		for q, ids := range byNormTmp {
+			if len(ids) > 1 {
+				sort.Strings(ids)
+			}
+			off := uint32(len(idx.byNormBuf))
+			idx.byNormBuf = append(idx.byNormBuf, ids...)
+			idx.byNorm[q] = sliceSpan{off: off, n: uint32(len(ids))}
+		}
+	}
+	nodeNames := make(map[string]string, len(g.Nodes))
+	nodeName := func(id string) string {
+		if name, ok := nodeNames[id]; ok {
+			return name
+		}
+		name := graphNodeName(g, id)
+		nodeNames[id] = name
+		return name
+	}
+	normByName := make(map[string]string, len(g.Nodes))
+	normName := func(name string) string {
+		if oq, ok := normByName[name]; ok {
+			return oq
+		}
+		oq := graph.NormKey(name, "")
+		normByName[name] = oq
+		return oq
+	}
+	var nbBest map[string]map[string]string
+	addNeighbor := func(id, otherName string) {
+		if otherName == "" || otherName == "用户" {
+			return
+		}
+		oq := normName(otherName)
+		if oq == "" || isGenericOrHexEntity(oq) {
+			return
+		}
+		if nbBest == nil {
+			nbBest = make(map[string]map[string]string)
+		}
+		best := nbBest[id]
+		if best == nil {
+			best = make(map[string]string, 4)
+			nbBest[id] = best
+		}
+		if prev, ok := best[oq]; !ok || otherName < prev {
+			best[oq] = otherName
+		}
+	}
+	for _, a := range g.Assertions {
+		if a == nil || (a.Status != "active" && a.Status != "candidate") {
+			continue
+		}
+		p := strings.ToLower(strings.TrimSpace(a.P))
+		if graph.IsStoppedPredicate(p) || !entry.IsSkeletonPredicate(p) {
+			continue
+		}
+		sid, oid := g.Resolve(a.S), g.Resolve(a.O)
+		if sid == "" || oid == "" || sid == oid || sid == "me" || oid == "me" {
+			continue
+		}
+		if !isActiveGraphNode(g.Nodes[sid]) || !isActiveGraphNode(g.Nodes[oid]) {
+			continue
+		}
+		sn, on := nodeName(sid), nodeName(oid)
+		if sn == "" || on == "" {
+			continue
+		}
+		if p == "collaborates_with" && (isSelfEndpoint(sn) || isSelfEndpoint(on)) {
+			continue
+		}
+		addNeighbor(sid, on)
+		addNeighbor(oid, sn)
+	}
+	if len(nbBest) > 0 {
+		totalNb := 0
+		for _, best := range nbBest {
+			totalNb += len(best)
+		}
+		idx.neighbors = make(map[string]sliceSpan, len(nbBest))
+		idx.neighborBuf = make([]skeletonNeighbor, 0, totalNb)
+		for id, best := range nbBest {
+			off := uint32(len(idx.neighborBuf))
+			for nq, name := range best {
+				idx.neighborBuf = append(idx.neighborBuf, skeletonNeighbor{norm: nq, name: name})
+			}
+			sub := idx.neighborBuf[off:]
+			sort.Slice(sub, func(i, j int) bool {
+				if sub[i].name != sub[j].name {
+					return sub[i].name < sub[j].name
+				}
+				return sub[i].norm < sub[j].norm
+			})
+			idx.neighbors[id] = sliceSpan{off: off, n: uint32(len(sub))}
+		}
+	}
+	return idx
+}
+
+func buildSkeletonAdj(g *store.Graph) (map[string]sliceSpan, []adjEdge) {
+	if g == nil || len(g.Assertions) == 0 {
+		return nil, nil
 	}
 	assertionIDs := make([]string, 0, len(g.Assertions))
 	for aid := range g.Assertions {
 		assertionIDs = append(assertionIDs, aid)
 	}
 	sort.Strings(assertionIDs)
-	seenUndirected := map[string]bool{}
+	adjTmp := make(map[string][]adjEdge)
+	seenUndirected := make(map[string]bool)
 	for _, aid := range assertionIDs {
 		a := g.Assertions[aid]
 		if a == nil || (a.Status != "active" && a.Status != "candidate") {
@@ -285,15 +463,27 @@ func buildSkeletonIdx(g *store.Graph, rev uint64, sealed bool, nNodes, nAsserts,
 		}
 		se := SkeletonEdge{From: sn, Predicate: p, To: on, ValidFrom: a.ValidFrom}
 		if sid != "me" {
-			idx.adj[sid] = append(idx.adj[sid], adjEdge{edge: se, otherID: oid, otherName: on})
+			adjTmp[sid] = append(adjTmp[sid], adjEdge{edge: se, otherID: oid, otherName: on})
 		}
 		if oid != "me" {
-			idx.adj[oid] = append(idx.adj[oid], adjEdge{edge: se, otherID: sid, otherName: sn})
+			adjTmp[oid] = append(adjTmp[oid], adjEdge{edge: se, otherID: sid, otherName: sn})
 		}
 	}
-	for id := range idx.adj {
-		sort.Slice(idx.adj[id], func(i, j int) bool {
-			ai, aj := idx.adj[id][i], idx.adj[id][j]
+	if len(adjTmp) == 0 {
+		return nil, nil
+	}
+	totalAdj := 0
+	for _, edges := range adjTmp {
+		totalAdj += len(edges)
+	}
+	adj := make(map[string]sliceSpan, len(adjTmp))
+	adjBuf := make([]adjEdge, 0, totalAdj)
+	for id, edges := range adjTmp {
+		off := uint32(len(adjBuf))
+		adjBuf = append(adjBuf, edges...)
+		sub := adjBuf[off:]
+		sort.Slice(sub, func(i, j int) bool {
+			ai, aj := sub[i], sub[j]
 			if ai.edge.ValidFrom != aj.edge.ValidFrom {
 				return ai.edge.ValidFrom > aj.edge.ValidFrom
 			}
@@ -305,8 +495,9 @@ func buildSkeletonIdx(g *store.Graph, rev uint64, sealed bool, nNodes, nAsserts,
 			}
 			return ai.otherID < aj.otherID
 		})
+		adj[id] = sliceSpan{off: off, n: uint32(len(sub))}
 	}
-	return idx
+	return adj, adjBuf
 }
 
 func graphNodeName(g *store.Graph, id string) string {
@@ -360,40 +551,87 @@ func SkeletonNeighbors(st *store.State, entityNames []string, limit int) []strin
 }
 
 func skeletonNeighborsFromIdx(idx *skeletonIdx, entityNames []string, limit int) []string {
-	var selfNorm map[string]bool
-	var seen map[string]string
-	for _, name := range entityNames {
+	var normBuf [8]string
+	var norms []string
+	if len(entityNames) <= len(normBuf) {
+		norms = normBuf[:len(entityNames)]
+	} else {
+		norms = make([]string, len(entityNames))
+	}
+	var matchedIDBuf [4]string
+	matchedIDs := matchedIDBuf[:0]
+	for i, name := range entityNames {
 		q := graph.NormKey(name, "")
+		norms[i] = q
 		if q == "" || isGenericOrHexEntity(q) {
 			continue
 		}
-		ids := idx.byNorm[q]
+		ids := idx.byNormIDs(q)
 		if len(ids) == 0 {
 			continue
 		}
-		if selfNorm == nil {
-			selfNorm = make(map[string]bool, len(entityNames))
-			for _, sn := range entityNames {
-				if sq := graph.NormKey(sn, ""); sq != "" {
-					selfNorm[sq] = true
-				}
+		for _, id := range ids {
+			if len(idx.neighborsOf(id)) == 0 {
+				continue
+			}
+			if !slices.Contains(matchedIDs, id) {
+				matchedIDs = append(matchedIDs, id)
 			}
 		}
-		for _, id := range ids {
-			for _, ae := range idx.adj[id] {
-				if ae.otherID == "me" || ae.otherName == "" || ae.otherName == "用户" {
-					continue
-				}
-				oq := graph.NormKey(ae.otherName, "")
-				if oq == "" || isGenericOrHexEntity(oq) || selfNorm[oq] {
-					continue
-				}
-				if seen == nil {
-					seen = make(map[string]string)
-				}
-				if prev, ok := seen[oq]; !ok || ae.otherName < prev {
-					seen[oq] = ae.otherName
-				}
+	}
+	if len(matchedIDs) == 0 {
+		return nil
+	}
+	var selfNormSet map[string]bool
+	if len(norms) > len(normBuf) {
+		selfNormSet = make(map[string]bool, len(norms))
+		for _, sq := range norms {
+			if sq != "" {
+				selfNormSet[sq] = true
+			}
+		}
+	}
+	isSelfNorm := func(oq string) bool {
+		if selfNormSet != nil {
+			return selfNormSet[oq]
+		}
+		for _, sq := range norms {
+			if sq == oq {
+				return true
+			}
+		}
+		return false
+	}
+	// Single matched node fast path: idx.neighborsOf(id) is pre-deduplicated by
+	// normalized key and sorted ascending by display name.
+	if len(matchedIDs) == 1 {
+		nbs := idx.neighborsOf(matchedIDs[0])
+		var out []string
+		for _, nb := range nbs {
+			if isSelfNorm(nb.norm) {
+				continue
+			}
+			if out == nil {
+				out = make([]string, 0, min(limit, len(nbs)))
+			}
+			out = append(out, nb.name)
+			if len(out) == limit {
+				break
+			}
+		}
+		return out
+	}
+	var seen map[string]string
+	for _, id := range matchedIDs {
+		for _, nb := range idx.neighborsOf(id) {
+			if isSelfNorm(nb.norm) {
+				continue
+			}
+			if seen == nil {
+				seen = make(map[string]string, min(limit*2, 16))
+			}
+			if prev, ok := seen[nb.norm]; !ok || nb.name < prev {
+				seen[nb.norm] = nb.name
 			}
 		}
 	}
@@ -727,13 +965,14 @@ func expandEntities(st *store.State, q Query, qq string, words []string, today s
 		// Prune incoming depends_on fan-in edges when a shared hub (e.g. a gateway service) has >2 dependents so
 		// unrelated upstream projects do not flood the entity context.
 		if idx != nil && ent.nodeID != "" {
+			edges := idx.adjEdges(ent.nodeID)
 			inDeps := 0
-			for _, ae := range idx.adj[ent.nodeID] {
+			for _, ae := range edges {
 				if ae.edge.Predicate == "depends_on" && ent.norms[norm.Q(ae.edge.To)] && !ent.norms[norm.Q(ae.edge.From)] {
 					inDeps++
 				}
 			}
-			for _, ae := range idx.adj[ent.nodeID] {
+			for _, ae := range edges {
 				if inDeps > 2 && ae.edge.Predicate == "depends_on" && ent.norms[norm.Q(ae.edge.To)] && !ent.norms[norm.Q(ae.edge.From)] {
 					continue
 				}
@@ -868,6 +1107,9 @@ type hopCand struct {
 }
 
 func isAnchoredRuleOrDecision(e *entry.Entry) bool {
+	if e == nil || isUnverifiedReportedCandidate(e) {
+		return false
+	}
 	if entry.IsOpsRunbookEntry(e) {
 		return true
 	}
@@ -941,7 +1183,7 @@ func cleanEntityRef(st *store.State, raw string) string {
 	}
 	clean := graph.CanonicalName(raw, "")
 	if idx := getSkeletonIdx(st); idx != nil && clean != "" {
-		if ids := idx.byNorm[norm.Q(clean)]; len(ids) == 1 {
+		if ids := idx.byNormIDs(norm.Q(clean)); len(ids) == 1 {
 			if cn := graphNodeName(idx.g, ids[0]); cn != "" {
 				return cn
 			}

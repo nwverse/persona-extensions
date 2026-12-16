@@ -16,6 +16,10 @@ func compactFormSections(sections []wire.Section) {
 			section.Columns = 2
 			for j := range section.Items {
 				item := &section.Items[j]
+				if item.Kind == wire.FieldKindMultiline {
+					item.Span = wire.ComponentSpanFull
+					continue
+				}
 				switch item.Name {
 				case "", "display_name", "title", "f_detail", "f_entries", "f_company_address", "f_address", "f_note", "f_medical_notes", "f_allergies":
 					item.Span = wire.ComponentSpanFull
@@ -40,15 +44,17 @@ func copyAction(id, text string, level vault.Sensitivity, l uiLang) *wire.Action
 	if level == vault.L3 {
 		copy.Sensitive = true
 		copy.ClearAfterSeconds = new(clearSensitiveSeconds)
-		copy.Toast = l.t("已复制，60 秒后自动清除", "Copied for 60 seconds")
+		copy.Toast = l.t("已复制（60 秒后自动清空剪贴板）", "Copied — clipboard clears in 60s")
 	}
 	return &wire.Action{ID: "copy:" + id, Copy: copy}
 }
 
-func addRowCopy(row *wire.Component, text string, level vault.Sensitivity, l uiLang) {
+func addRowCopy(row *wire.Component, text string, level vault.Sensitivity, l uiLang) bool {
 	if action := copyAction(row.Key, text, level, l); action != nil {
 		row.Actions = []wire.RowAction{{Title: l.t("复制", "Copy"), Action: *action}}
+		return true
 	}
+	return false
 }
 
 func nativeCopyEnabled(request *ext.UIRequest) bool {

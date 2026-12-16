@@ -780,17 +780,43 @@ func TestCarrierEmptySituationFallbackAndMissingFlag(t *testing.T) {
 	if !res.MissingCarrierSituation {
 		t.Fatalf("expected MissingCarrierSituation=true for confirmed-hard carrier with empty own situation")
 	}
-	wantSit := "适用：发布；排障 等 5 种情形"
-	if !strings.Contains(res.Text, wantSit) {
-		t.Fatalf("carrier fallback situation must match exact shortest-2 lexicographic order %q: got %q", wantSit, res.Text)
+	if strings.Contains(res.Text, "种情形") {
+		t.Fatalf("protected confirmed-hard carrier must not silently fold member situations into summary count: got %q", res.Text)
 	}
-	for _, omitted := range []string{"夜间巡检值班时", "季度容灾切换测试时", "跨集群配置变更审批时"} {
-		if strings.Contains(res.Text, omitted) {
-			t.Fatalf("longer member situation %q should not appear: %q", omitted, res.Text)
+	if strings.Count(res.Text, "排障") != 1 {
+		t.Fatalf("duplicate member situation must be deduplicated: got %q", res.Text)
+	}
+	for _, want := range []string{"跨集群配置变更审批时", "排障", "夜间巡检值班时", "发布", "季度容灾切换测试时"} {
+		if !strings.Contains(res.Text, want) {
+			t.Fatalf("protected confirmed-hard carrier lost member situation %q: got %q", want, res.Text)
 		}
 	}
 	if !slices.Equal(stats.MissingCarrierSituationIDs, []string{"lr-empty-sit"}) {
 		t.Fatalf("MissingCarrierSituationIDs = %v, want [lr-empty-sit]", stats.MissingCarrierSituationIDs)
+	}
+
+	// Non-protected carriers without own Situation retain the shortest-2 lexicographic fallback.
+	nonProtResults, _ := FormatLines([]Item{{
+		ID:                   "lr-empty-sit-nonprot",
+		Prefix:               "[契约] ",
+		Body:                 "变更上线前先备份配置快照",
+		Situation:            "",
+		IsSynthesizedCarrier: true,
+		ProtectedCore:        false,
+		IsConfirmedHard:      false,
+		Reading:              &r,
+	}}, Options{Now: "2026-12-10"})
+	if len(nonProtResults) != 1 || nonProtResults[0].Dropped {
+		t.Fatalf("unexpected non-protected result: %+v", nonProtResults)
+	}
+	wantSit := "适用：发布；排障 等 5 种情形"
+	if !strings.Contains(nonProtResults[0].Text, wantSit) {
+		t.Fatalf("non-protected carrier fallback situation must match exact shortest-2 lexicographic order %q: got %q", wantSit, nonProtResults[0].Text)
+	}
+	for _, omitted := range []string{"夜间巡检值班时", "季度容灾切换测试时", "跨集群配置变更审批时"} {
+		if strings.Contains(nonProtResults[0].Text, omitted) {
+			t.Fatalf("longer member situation %q should not appear on non-protected carrier: %q", omitted, nonProtResults[0].Text)
+		}
 	}
 
 	// Auto-hard and confirmed/active guardrail carriers also set MissingCarrierSituation=true,
@@ -909,8 +935,8 @@ func TestCarrierEmptySituationFallbackAndMissingFlag(t *testing.T) {
 	}
 }
 
-func TestMaxBytesCountsRunesAndZeroDisablesCap(t *testing.T) {
-	// 1. 2,000 CJK runes = 6,000 UTF-8 bytes (> 4,096 bytes) yet < 4,096 runes -> emits intact with citation tail.
+func TestMaxBytesCountsRunesAndMaxUTF8BytesCapsStanding(t *testing.T) {
+	// 1. 2,000 CJK runes = 6,000 UTF-8 bytes (> 4,096 bytes) yet < 4,096 runes -> emits intact when only MaxBytes (runes) is set.
 	body2000 := strings.Repeat("检", 2000)
 	c1 := settle.Citation{System: settle.SystemPersona, Place: settle.Place{System: settle.SystemPersona, Space: "工程区", Project: "流水线甲"}, Day: "2026-12-01", Ref: "chats/pipe-1"}
 	c2 := settle.Citation{System: settle.SystemPersona, Place: settle.Place{System: settle.SystemPersona, Space: "工程区", Project: "流水线乙"}, Day: "2026-12-02", Ref: "chats/pipe-2"}
@@ -925,16 +951,30 @@ func TestMaxBytesCountsRunesAndZeroDisablesCap(t *testing.T) {
 		UnstatedCitations:    []settle.Citation{c1, c2},
 	}, Options{MaxBytes: 4096})
 	if res2000.Dropped || res2000.HardLineCompacted || !res2000.Cite {
-		t.Fatalf("2,000-rune CJK hard rule must emit intact under MaxBytes=4096: dropped=%v compacted=%v cite=%v", res2000.Dropped, res2000.HardLineCompacted, res2000.Cite)
-	}
-	if !strings.Contains(res2000.Text, body2000) || !strings.Contains(res2000.Text, "流水线甲") || !strings.Contains(res2000.Text, "流水线乙") {
-		t.Fatalf("expected full 2,000-rune body and both citations preserved")
+		t.Fatalf("2,000-rune CJK hard rule must emit intact under rune-only MaxBytes=4096: dropped=%v compacted=%v cite=%v", res2000.Dropped, res2000.HardLineCompacted, res2000.Cite)
 	}
 	if len(res2000.Text) <= 4096 {
 		t.Fatalf("expected byte length > 4096 for 2,000 CJK runes, got %d", len(res2000.Text))
 	}
 
-	// 2. fitCitationTail measures runes, not bytes: a CJK citation tail > budget bytes yet <= budget runes must fit.
+	// 1b. With MaxUTF8Bytes=4096 also set (standing compilation path), compact to <= 4,096 valid UTF-8 bytes.
+	res2000Byte := FormatLine(Item{
+		ID:                   "lr-cjk-2000",
+		Prefix:               "[硬] ",
+		Body:                 body2000,
+		IsSynthesizedCarrier: true,
+		ProtectedCore:        true,
+		IsConfirmedHard:      true,
+		UnstatedCitations:    []settle.Citation{c1, c2},
+	}, Options{MaxBytes: 4096, MaxUTF8Bytes: 4096})
+	if res2000Byte.Dropped || !res2000Byte.HardLineCompacted || !res2000Byte.TailDropped {
+		t.Fatalf("2,000-rune CJK hard rule must compact under MaxUTF8Bytes=4096: dropped=%v compacted=%v tailDropped=%v", res2000Byte.Dropped, res2000Byte.HardLineCompacted, res2000Byte.TailDropped)
+	}
+	if len(res2000Byte.Text) > 4096 || !utf8.ValidString(res2000Byte.Text) {
+		t.Fatalf("compacted CJK line violated UTF-8 byte cap: len=%d valid=%v", len(res2000Byte.Text), utf8.ValidString(res2000Byte.Text))
+	}
+
+	// 2. fitCitationTail measures runes; fitCitationTailCaps additionally enforces UTF-8 bytes.
 	parts := renderCitationParts([]settle.Citation{c1, c2})
 	oneTail := formatCitationTail(parts[:1], true, "zh")
 	runeBudget := utf8.RuneCountInString(oneTail)
@@ -943,6 +983,9 @@ func TestMaxBytesCountsRunesAndZeroDisablesCap(t *testing.T) {
 	}
 	if got := fitCitationTail(parts, runeBudget, "zh"); got != oneTail {
 		t.Fatalf("fitCitationTail must budget in runes: got=%q want=%q (budget=%d runes)", got, oneTail, runeBudget)
+	}
+	if got := fitCitationTailCaps(parts, runeBudget, runeBudget, "zh"); got != "" {
+		t.Fatalf("fitCitationTailCaps must reject tail exceeding byte budget: got=%q (len=%d > budget=%d)", got, len(got), runeBudget)
 	}
 
 	// 3. MaxBytes <= 0 disables the cap completely (pins pre-render uncapped semantics for 5,000-rune lines).
@@ -992,8 +1035,8 @@ func TestLevel2DegradationBranchesAndOverBudgetBuckets(t *testing.T) {
 		if res.Dropped || !res.HardLineCompacted || res.HardLineProtectedTrimmed || res.OmittedProtectedCount != 0 {
 			t.Fatalf("Branch A unexpected flags: dropped=%v compacted=%v trimmed=%v omitted=%d", res.Dropped, res.HardLineCompacted, res.HardLineProtectedTrimmed, res.OmittedProtectedCount)
 		}
-		if n := utf8.RuneCountInString(res.Text); n > 4096 {
-			t.Fatalf("Branch A exceeded 4096 runes: got %d", n)
+		if n := utf8.RuneCountInString(res.Text); n > 4096 || !utf8.ValidString(res.Text) {
+			t.Fatalf("Branch A exceeded 4096 runes or split rune: len=%d valid=%v", n, utf8.ValidString(res.Text))
 		}
 		for _, want := range []string{"[已截断]", "紧急止损回滚窗口除外", "不适用于sandbox-archive"} {
 			if !strings.Contains(res.Text, want) {
@@ -1027,7 +1070,7 @@ func TestLevel2DegradationBranchesAndOverBudgetBuckets(t *testing.T) {
 			}},
 		}
 
-		results, stats := FormatLines([]Item{{
+		items := []Item{{
 			ID:                   "lr-branch-b",
 			Prefix:               "[硬] ",
 			Body:                 "生产配置发布前必须执行双人校验并归档变更单",
@@ -1036,7 +1079,8 @@ func TestLevel2DegradationBranchesAndOverBudgetBuckets(t *testing.T) {
 			ProtectedCore:        true,
 			IsConfirmedHard:      true,
 			Reading:              &r,
-		}}, Options{MaxBytes: 4096})
+		}}
+		results, stats := FormatLines(items, Options{MaxBytes: 4096})
 
 		if len(results) != 1 {
 			t.Fatalf("expected 1 result, got %d", len(results))
@@ -1045,14 +1089,17 @@ func TestLevel2DegradationBranchesAndOverBudgetBuckets(t *testing.T) {
 		if res.Dropped || !res.HardLineCompacted || !res.HardLineProtectedTrimmed || res.OmittedProtectedCount != 1 {
 			t.Fatalf("Branch B unexpected flags: dropped=%v compacted=%v trimmed=%v omitted=%d", res.Dropped, res.HardLineCompacted, res.HardLineProtectedTrimmed, res.OmittedProtectedCount)
 		}
-		if n := utf8.RuneCountInString(res.Text); n > 4096 {
-			t.Fatalf("Branch B exceeded 4096 runes: got %d", n)
+		if n := utf8.RuneCountInString(res.Text); n > 4096 || !utf8.ValidString(res.Text) {
+			t.Fatalf("Branch B exceeded 4096 runes or split rune: len=%d valid=%v", n, utf8.ValidString(res.Text))
 		}
-		// User exclusions packed whole first, then whole carrier exceptions until next does not fit; cExc3 omitted completely (never cut in half).
-		for _, want := range []string{"[已截断]", "不适用于" + uExcl1, "不适用于" + uExcl2, cExc1, cExc2, "另有 1 条例外未列，完整内容见规则页"} {
+		// Short body stays intact without truncation marker; user exclusions packed whole first, then whole carrier exceptions; cExc3 omitted completely.
+		for _, want := range []string{items[0].Body, "不适用于" + uExcl1, "不适用于" + uExcl2, cExc1, cExc2, "另有 1 条例外未列，完整内容见规则页"} {
 			if !strings.Contains(res.Text, want) {
 				t.Fatalf("Branch B missing expected whole clause/marker %q", want)
 			}
+		}
+		if strings.Contains(res.Text, "[已截断]") {
+			t.Fatalf("Branch B must not append truncation marker when short body fits intact")
 		}
 		if strings.Contains(res.Text, "载体例外三") || strings.Contains(res.Text, "三三三") {
 			t.Fatalf("Branch B must not include partial or truncated omitted clause cExc3")
@@ -1065,28 +1112,32 @@ func TestLevel2DegradationBranchesAndOverBudgetBuckets(t *testing.T) {
 	// Branch B boundary 1: non-monotonic final step where cand(total-1) + omitTail > maxRunes
 	// yet cand(total) without omitTail <= maxRunes must pack all clauses with omitted=0.
 	t.Run("branch_b_non_monotonic_final_step_packs_all_clauses", func(t *testing.T) {
+		const maxRunes = 160
 		exc1 := strings.Repeat("甲", 100)
 		exc2 := "短"
 		body := strings.Repeat("正", 100)
 		excs := []carrierException{{text: exc1 + "；" + exc2}}
 
-		// Verify fixture invariant: cand(1) + omitTail > 160 while cand(2) <= 160.
-		head := "[硬] " + truncateRunes(body, 40) + "[已截断]"
-		cand1 := head + renderTrimmedProtectedClauses([]protectedClause{{kind: clauseCarrierException, text: exc1}}, "zh") + formatOmittedProtectedTail(1, "zh")
-		cand2 := head + renderTrimmedProtectedClauses([]protectedClause{
+		head, ok := formatConfirmedHardHead("[硬] ", body, "[已截断]", confirmedHardMinBodyRunes, 0, true, false)
+		if !ok {
+			t.Fatalf("fixture invariant broken: head formatting failed")
+		}
+		fullBlock := renderTrimmedProtectedClauses([]protectedClause{
 			{kind: clauseCarrierException, text: exc1},
 			{kind: clauseCarrierException, text: exc2},
 		}, "zh")
-		if utf8.RuneCountInString(cand1) <= 160 || utf8.RuneCountInString(cand2) > 160 {
+		cand1 := head + renderTrimmedProtectedClauses([]protectedClause{{kind: clauseCarrierException, text: exc1}}, "zh") + formatOmittedProtectedTail(1, "zh")
+		cand2 := head + fullBlock
+		if utf8.RuneCountInString(cand1) <= maxRunes || utf8.RuneCountInString(cand2) > maxRunes {
 			t.Fatalf("fixture invariant broken: cand1=%d cand2=%d", utf8.RuneCountInString(cand1), utf8.RuneCountInString(cand2))
 		}
 
-		got, omitted := compactConfirmedHardProtected("[硬] ", body, "[已截断]", 160, nil, nil, nil, excs, nil, false, false, "zh")
+		got, omitted := compactConfirmedHardProtected("[硬] ", body, "[已截断]", maxRunes, 0, nil, nil, nil, excs, nil, false, false, "zh")
 		if omitted != 0 {
 			t.Fatalf("expected all clauses packed (omitted=0), got omitted=%d text=%q", omitted, got)
 		}
-		if n := utf8.RuneCountInString(got); n > 160 {
-			t.Fatalf("output exceeded maxRunes: %d > 160", n)
+		if n := utf8.RuneCountInString(got); n > maxRunes || !utf8.ValidString(got) {
+			t.Fatalf("output exceeded maxRunes or split rune: len=%d > %d valid=%v", n, maxRunes, utf8.ValidString(got))
 		}
 		if !strings.Contains(got, exc1) || !strings.Contains(got, exc2) || strings.Contains(got, "另有") {
 			t.Fatalf("expected both clauses intact without omission marker, got %q", got)
@@ -1109,8 +1160,11 @@ func TestLevel2DegradationBranchesAndOverBudgetBuckets(t *testing.T) {
 		if resHuge.Dropped || !resHuge.HardLineCompacted || !resHuge.HardLineProtectedTrimmed || resHuge.OmittedProtectedCount != 1 {
 			t.Fatalf("huge single clause unexpected flags: %+v", resHuge)
 		}
-		if n := utf8.RuneCountInString(resHuge.Text); n > 4096 {
-			t.Fatalf("huge single clause exceeded 4096 runes: got %d", n)
+		if n := utf8.RuneCountInString(resHuge.Text); n > 4096 || !utf8.ValidString(resHuge.Text) {
+			t.Fatalf("huge single clause exceeded 4096 runes or split rune: len=%d valid=%v", n, utf8.ValidString(resHuge.Text))
+		}
+		if strings.Contains(resHuge.Text, "[已截断]") {
+			t.Fatalf("huge single clause must not append truncation marker to untruncated short body: %q", resHuge.Text)
 		}
 		if strings.Contains(resHuge.Text, "超长单条特例") {
 			t.Fatalf("huge single clause must be omitted whole, never cut in half")
@@ -1131,8 +1185,8 @@ func TestLevel2DegradationBranchesAndOverBudgetBuckets(t *testing.T) {
 		if resTiny.Dropped || !resTiny.HardLineCompacted || !resTiny.HardLineProtectedTrimmed {
 			t.Fatalf("tiny cap confirmed-hard unexpected flags: %+v", resTiny)
 		}
-		if n := utf8.RuneCountInString(resTiny.Text); n > 12 {
-			t.Fatalf("tiny cap confirmed-hard exceeded MaxBytes=12: got %d (%q)", n, resTiny.Text)
+		if n := utf8.RuneCountInString(resTiny.Text); n > 12 || !utf8.ValidString(resTiny.Text) {
+			t.Fatalf("tiny cap confirmed-hard exceeded MaxBytes=12 runes or split rune: got len=%d valid=%v (%q)", n, utf8.ValidString(resTiny.Text), resTiny.Text)
 		}
 	})
 

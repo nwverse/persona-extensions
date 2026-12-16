@@ -7,12 +7,13 @@ import (
 )
 
 type Hit struct {
-	RecordID   string `json:"record_id,omitempty"`
-	ProfileID  string `json:"profile_id,omitempty"`
-	TemplateID string `json:"template_id,omitempty"`
-	Title      string `json:"title,omitempty"`
-	Pinned     bool   `json:"pinned"`
-	Summary    string `json:"summary"`
+	RecordID   string   `json:"record_id,omitempty"`
+	ProfileID  string   `json:"profile_id,omitempty"`
+	TemplateID string   `json:"template_id,omitempty"`
+	Title      string   `json:"title,omitempty"`
+	Pinned     bool     `json:"pinned"`
+	FieldKeys  []string `json:"field_keys,omitempty"`
+	Summary    string   `json:"summary"`
 }
 
 type SearchResult struct {
@@ -27,14 +28,17 @@ func matches(query, title, alias string, tags []string, fields []field) bool {
 	}
 	for _, item := range fields {
 		switch item.spec.Semantic {
+		case "custom", "model", "insurer", "policy_type", "program", "tier":
+			if item.level == L1 && contains(item.value) {
+				return true
+			}
 		case "alias", "display_name", "account_alias", "category", "province", "city", "district":
 			if item.level != L3 && contains(item.value) {
 				return true
 			}
-		default:
-			if (item.spec.Mask != Hidden || item.spec.Type == Email) && contains(item.masked()) {
-				return true
-			}
+		}
+		if (item.spec.Mask != Hidden || item.spec.Type == Email) && contains(item.masked()) {
+			return true
 		}
 	}
 	return false
@@ -54,8 +58,14 @@ func (service *Service) Search(query string, channel Channel) (SearchResult, err
 		if channel == ChannelChat {
 			fields = slices.DeleteFunc(fields, func(item field) bool { return item.level == L3 })
 		}
-		if len(fields) == 0 || !matches(query, hit.Title, alias, tags, fields) {
+		ct, custom := state.CustomTypes[hit.TemplateID]
+		if len(fields) == 0 || (!matches(query, hit.Title, alias, tags, fields) && !strings.Contains(strings.ToLower(ct.Name), query)) {
 			return
+		}
+		if custom {
+			for _, item := range fields {
+				hit.FieldKeys = append(hit.FieldKeys, item.spec.Key)
+			}
 		}
 		if channel == ChannelChat {
 			hit.Title = ""
@@ -64,11 +74,11 @@ func (service *Service) Search(query string, channel Channel) (SearchResult, err
 		result.Hits = append(result.Hits, hit)
 	}
 	for _, record := range state.Records {
-		fields, err := record.fields()
+		fields, err := record.fields(state.CustomTypes)
 		if err != nil {
 			return SearchResult{}, err
 		}
-		title := record.ownerTitle(false)
+		title := record.ownerTitle(state.CustomTypes, false)
 		if channel == ChannelChat && record.AutoTitle {
 			title = ""
 		}

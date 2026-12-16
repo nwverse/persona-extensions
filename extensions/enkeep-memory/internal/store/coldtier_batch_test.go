@@ -133,8 +133,8 @@ func TestColdLookupBatch_NoPerMissFullScan(t *testing.T) {
 		}
 	}
 
-	if gotScans := scans.Load(); gotScans != 1 {
-		t.Fatalf("ColdScanHook calls = %d, want exactly 1 (single lazy index build)", gotScans)
+	if gotScans := scans.Load(); gotScans != 0 {
+		t.Fatalf("ColdScanHook calls with persisted entries_index = %d, want 0", gotScans)
 	}
 	// Each distinct cold/missing ID hits batch.Lookup at most once thanks to the pass cache.
 	if gotLookups := coldLookups.Load(); gotLookups != 70 {
@@ -146,7 +146,7 @@ func TestColdLookupBatch_NoPerMissFullScan(t *testing.T) {
 	if got := cache.Lookup("synth-cold-item-000"); got != nil {
 		t.Fatalf("lookup after Close = %+v, want nil", got)
 	}
-	if scans.Load() != 1 {
+	if scans.Load() != 0 {
 		t.Fatalf("lookup after Close triggered extra scan: %d", scans.Load())
 	}
 
@@ -162,16 +162,37 @@ func TestColdLookupBatch_NoPerMissFullScan(t *testing.T) {
 	if got := fn("synth-absent-id"); got != nil {
 		t.Fatalf("EntryLookupWithBatch missing ID = %+v, want nil", got)
 	}
-	if scans.Load() != 2 {
-		t.Fatalf("second independent batch expected scans=2, got %d", scans.Load())
+	if scans.Load() != 0 {
+		t.Fatalf("second independent indexed batch expected scans=0, got %d", scans.Load())
 	}
 	batch.Close()
-	if batch.entryFile != nil || batch.evFile != nil || batch.offsets != nil {
-		t.Fatal("ColdEntryBatchLookup.Close did not release file handles and index map")
+	if batch.idxFile != nil || batch.idxBlocks != nil || batch.entryFile != nil || batch.evFile != nil || batch.offsets != nil {
+		t.Fatal("ColdEntryBatchLookup.Close did not release file handles and index state")
 	}
 	if got := batch.Lookup("synth-cold-item-002"); got != nil {
 		t.Fatalf("batch.Lookup after Close = %+v, want nil", got)
 	}
+
+	// Legacy fallback (manifest without entries_index) must still perform at most 1 full scan per batch.
+	stripColdEntriesIndexForTest(t, dir)
+	stLegacy, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stLegacy.Close() })
+	var legacyScans atomic.Int64
+	stLegacy.S.ColdScanHook = func() { legacyScans.Add(1) }
+	legacyCache := NewEntryLookupCache(stLegacy.S)
+	for i := 0; i < 10; i++ {
+		id := fmt.Sprintf("synth-cold-item-%03d", i)
+		if got := legacyCache.Lookup(id); got == nil || got.ID != id {
+			t.Fatalf("legacy lookup %s = %+v, want entry", id, got)
+		}
+	}
+	if got := legacyScans.Load(); got != 1 {
+		t.Fatalf("legacy ColdScanHook calls = %d, want 1", got)
+	}
+	legacyCache.Close()
 }
 
 func makeColdBatchFixture(t *testing.T, coldEntries []*entry.Entry, hotEntries []*entry.Entry) *Store {
@@ -242,15 +263,20 @@ func TestColdLookupBatch_TruncatedShortReadNoStaleBuffer(t *testing.T) {
 			t.Fatalf("initial warmup lookup failed: %+v", got)
 		}
 		firstID, secondID := "synth-trunc-a", "synth-trunc-b"
-		if batch.offsets[firstID].entryOff > batch.offsets[secondID].entryOff {
+		batch.mu.Lock()
+		firstLoc, _ := batch.lookupOffsetLocked(firstID)
+		secondLoc, _ := batch.lookupOffsetLocked(secondID)
+		batch.mu.Unlock()
+		if firstLoc.entryOff > secondLoc.entryOff {
 			firstID, secondID = secondID, firstID
+			firstLoc, secondLoc = secondLoc, firstLoc
 		}
 		// Ensure batch.buf holds firstID's valid JSON bytes right before truncation.
 		if got := batch.Lookup(firstID); got == nil || got.ID != firstID {
 			t.Fatalf("lookup %s before truncation failed: %+v", firstID, got)
 		}
 		entPath := batch.cs.path(batch.cs.man.segment(coldKindEntries))
-		secondOff := batch.offsets[secondID].entryOff
+		secondOff := secondLoc.entryOff
 
 		// Partial short read (n > 0 && n < entryLen, err == io.EOF).
 		if err := os.Truncate(entPath, secondOff+5); err != nil {
@@ -281,14 +307,19 @@ func TestColdLookupBatch_TruncatedShortReadNoStaleBuffer(t *testing.T) {
 			t.Fatalf("initial warmup lookup failed: %+v", got)
 		}
 		firstID, secondID := "synth-trunc-a", "synth-trunc-b"
-		if batch.offsets[firstID].evOff > batch.offsets[secondID].evOff {
+		batch.mu.Lock()
+		firstLoc, _ := batch.lookupOffsetLocked(firstID)
+		secondLoc, _ := batch.lookupOffsetLocked(secondID)
+		batch.mu.Unlock()
+		if firstLoc.evOff > secondLoc.evOff {
 			firstID, secondID = secondID, firstID
+			firstLoc, secondLoc = secondLoc, firstLoc
 		}
 		if got := batch.Lookup(firstID); got == nil || got.ID != firstID || len(got.Evidence) != 1 {
 			t.Fatalf("lookup %s before evidence truncation failed: %+v", firstID, got)
 		}
 		evPath := batch.cs.path(batch.cs.man.segment(coldKindEvidence))
-		if err := os.Truncate(evPath, batch.offsets[secondID].evOff); err != nil {
+		if err := os.Truncate(evPath, secondLoc.evOff); err != nil {
 			t.Fatal(err)
 		}
 		if got := batch.Lookup(secondID); got != nil {

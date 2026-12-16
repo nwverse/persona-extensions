@@ -797,13 +797,18 @@ func buildCardWithMatched(in Input, merges []entry.PersonMerge, persons, aliases
 		c.Name = CanonicalName(in.Names(c.Person))
 	}
 	// Pass 1: filter non-summary/non-advice entries through the shared
-	// exitline synthesis rule and collect the card's full input entry set so
-	// synthesized PartPortraitSummary / PartAdvice entries without explicit
-	// Members fall back to checking every card input entry.
+	// exitline synthesis rule directly on each already-loaded *entry.Entry and
+	// collect the card's full input entry set so synthesized
+	// PartPortraitSummary / PartAdvice entries without explicit Members fall
+	// back to checking every card input entry.
 	claimsSrc := peopleClaimsSource(in, coldByID)
 	var synthAudit *exitline.SynthesisFilterAudit
 	if in.ClaimsAudit != nil {
 		synthAudit = &exitline.SynthesisFilterAudit{}
+	}
+	var pass1Checks map[string]pass1SynthCheck
+	if claimsSrc != nil && claimsSrc.Active() {
+		pass1Checks = make(map[string]pass1SynthCheck, len(matched))
 	}
 	var otherMatchedIDs []string
 	var deferred []*entry.Entry
@@ -835,10 +840,18 @@ func buildCardWithMatched(in Input, merges []entry.PersonMerge, persons, aliases
 		}
 		otherMatchedIDs = append(otherMatchedIDs, e.ID)
 		if claimsSrc != nil && claimsSrc.Active() {
-			if ok, _ := exitline.CheckSynthesisSources(claimsSrc, in.ClaimsBase, in.Today, exitline.SynthesisSourceSpec{
-				ItemID:    e.ID,
-				SourceIDs: []string{e.ID},
-			}, synthAudit); !ok {
+			eid := strings.TrimSpace(e.ID)
+			if eid == "" {
+				synthAudit.Record(exitline.SynthesisReasonUntraceable, e.ID)
+				c.Hidden++
+				continue
+			}
+			ok, reason := exitline.EntryAllowedInSynthesis(claimsSrc, e, in.ClaimsBase, in.Today)
+			if _, exists := pass1Checks[eid]; !exists {
+				pass1Checks[eid] = pass1SynthCheck{allowed: ok, reason: reason}
+			}
+			if !ok {
+				synthAudit.Record(reason, e.ID)
 				c.Hidden++
 				continue
 			}
@@ -858,7 +871,9 @@ func buildCardWithMatched(in Input, merges []entry.PersonMerge, persons, aliases
 	// the unified synthesis traceability rule:
 	//   - check e itself first (so direct exclusions on e always hold);
 	//   - user-authored/edited lines (e.User != nil) are NOT synthesized and emit;
-	//   - otherwise check e.Members, or fall back to otherMatchedIDs; if any
+	//   - otherwise check e.Members, or fall back to otherMatchedIDs, reusing
+	//     Pass 1 results, in-memory matched/hot/coldByID entries, and ready
+	//     MemberSummary.ColdClaims before any cold fallback lookup; if any
 	//     source is blocked or untraceable, omit whole summary/advice and
 	//     suppress fallback BuildPortraitSummary regeneration.
 	for _, e := range deferred {
@@ -872,17 +887,15 @@ func buildCardWithMatched(in Input, merges []entry.PersonMerge, persons, aliases
 				continue
 			}
 			userAuthored := e.User != nil && strings.TrimSpace(e.User.Text) != ""
-			if okSrc, _ := exitline.CheckSynthesisSources(claimsSrc, in.ClaimsBase, in.Today, exitline.SynthesisSourceSpec{
-				ItemID:           e.ID,
-				SourceIDs:        e.Members,
-				FallbackInputIDs: otherMatchedIDs,
-				UserAuthored:     userAuthored,
-			}, synthAudit); !okSrc {
-				if e.Part == PartPortraitSummary {
-					c.PortraitSummarySuppressed = true
+			if !userAuthored {
+				if okSrc, reasonSrc := checkDeferredSynthesisSources(in, claimsSrc, e, otherMatchedIDs, coldByID, pass1Checks); !okSrc {
+					synthAudit.Record(reasonSrc, e.ID)
+					if e.Part == PartPortraitSummary {
+						c.PortraitSummarySuppressed = true
+					}
+					c.Hidden++
+					continue
 				}
-				c.Hidden++
-				continue
 			}
 		}
 		if e.Part == PartAdvice {
@@ -923,14 +936,117 @@ func buildCardWithMatched(in Input, merges []entry.PersonMerge, persons, aliases
 	return c
 }
 
-// peopleClaimsSource wraps in.ClaimsSource with a lookup over in.Entries and
-// cold entries so exitline.CheckSynthesisSources resolves all card sources
-// through the shared O(1) index.
+type pass1SynthCheck struct {
+	allowed bool
+	reason  string
+}
+
+func checkDeferredSynthesisSources(
+	in Input,
+	claimsSrc *exitline.ClaimsSource,
+	e *entry.Entry,
+	otherMatchedIDs []string,
+	coldByID map[string]*entry.Entry,
+	pass1Checks map[string]pass1SynthCheck,
+) (bool, string) {
+	raw := e.Members
+	usingMembers := false
+	for _, id := range raw {
+		if strings.TrimSpace(id) != "" {
+			usingMembers = true
+			break
+		}
+	}
+	if !usingMembers {
+		raw = otherMatchedIDs
+	}
+	var ids []string
+	for _, id := range raw {
+		id = strings.TrimSpace(id)
+		if id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return false, exitline.SynthesisReasonUntraceable
+	}
+	useColdSummary := usingMembers && e.MemberSummary.ColdClaimsReady()
+	resolved := 0
+	for _, id := range ids {
+		if chk, ok := pass1Checks[id]; ok {
+			resolved++
+			if !chk.allowed {
+				return false, chk.reason
+			}
+			continue
+		}
+		var srcEntry *entry.Entry
+		if in.Entries != nil {
+			srcEntry = in.Entries[id]
+		}
+		if srcEntry == nil && coldByID != nil {
+			srcEntry = coldByID[id]
+		}
+		if srcEntry == nil && useColdSummary {
+			if cm := e.MemberSummary.ColdClaimByRef(id); cm != nil {
+				// Match CheckSynthesisSources semantics: non-live or redirected
+				// (merged-away) source IDs are skipped rather than treated as live.
+				if cm.Dead || cm.CycleRef || (cm.RefID != "" && cm.RefID != cm.ID) {
+					continue
+				}
+				if cm.HotRefID != "" {
+					hid := strings.TrimSpace(cm.HotRefID)
+					var he *entry.Entry
+					if in.Entries != nil {
+						he = in.Entries[hid]
+					}
+					if he == nil && claimsSrc.HotLookup != nil {
+						he = claimsSrc.HotLookup(hid)
+					}
+					if he == nil || !he.Live() {
+						continue
+					}
+					resolved++
+					if ok, reason := exitline.EntryAllowedInSynthesis(claimsSrc, he, in.ClaimsBase, in.Today); !ok {
+						return false, reason
+					}
+					continue
+				}
+				resolved++
+				if ok, reason := exitline.ColdClaimMemberAllowedInSynthesis(claimsSrc, cm, in.ClaimsBase, in.Today); !ok {
+					return false, reason
+				}
+			}
+			continue
+		}
+		if srcEntry == nil && claimsSrc.Lookup != nil {
+			srcEntry = claimsSrc.Lookup(id)
+		}
+		if srcEntry == nil || !srcEntry.Live() {
+			continue
+		}
+		resolved++
+		if ok, reason := exitline.EntryAllowedInSynthesis(claimsSrc, srcEntry, in.ClaimsBase, in.Today); !ok {
+			return false, reason
+		}
+	}
+	if resolved == 0 {
+		return false, exitline.SynthesisReasonUntraceable
+	}
+	return true, ""
+}
+
+// peopleClaimsSource wraps in.ClaimsSource so card-local hot entries and
+// already-loaded coldByID entries are always checked in memory before falling
+// back to any outer cold lookup, and ensures HotLookup is populated for
+// zero-I/O MemberSummary.ColdClaims reads.
 func peopleClaimsSource(in Input, coldByID map[string]*entry.Entry) *exitline.ClaimsSource {
 	if in.ClaimsSource == nil || !in.ClaimsSource.Active() {
 		return nil
 	}
-	return in.ClaimsSource.WithLookup(func(id string) *entry.Entry {
+	cp := *in.ClaimsSource
+	origLookup := cp.Lookup
+	cp.Lookup = func(id string) *entry.Entry {
 		id = strings.TrimSpace(id)
 		if id == "" {
 			return nil
@@ -941,11 +1057,25 @@ func peopleClaimsSource(in Input, coldByID map[string]*entry.Entry) *exitline.Cl
 		if x := coldByID[id]; x != nil {
 			return x
 		}
+		if origLookup != nil {
+			return origLookup(id)
+		}
 		if in.ColdEntryByID != nil {
 			return in.ColdEntryByID(id)
 		}
 		return nil
-	})
+	}
+	cp.LookupUncached = false
+	if cp.HotLookup == nil && in.Entries != nil {
+		cp.HotLookup = func(id string) *entry.Entry {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				return nil
+			}
+			return in.Entries[id]
+		}
+	}
+	return &cp
 }
 
 func mergeSynthesisAuditIntoPeopleAudit(dst *ClaimsFilterAudit, src *exitline.SynthesisFilterAudit) {

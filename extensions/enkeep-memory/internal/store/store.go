@@ -487,6 +487,9 @@ type State struct {
 
 	// readOnlyProjection is set on immutable CoW snapshots returned by Store.ReadProjection.
 	readOnlyProjection bool
+	// typeRenames lazily caches per-facet TypeDef rename maps on this State
+	// instance (pointer keeps State value-copyable; GC'd with State).
+	typeRenames *typeRenameCache
 }
 
 // IsProjection reports whether s is an immutable CoW snapshot returned by Store.ReadProjection.
@@ -683,15 +686,16 @@ type Store struct {
 	// Cold tier (coldtier.go, streaming_cold.go): the committed generation, whether it is loaded into S, the passes
 	// holding it, the sidecar keep hook, the last re-tiering error and report, and dirty hot ids mutated while cold
 	// stayed unloaded.
-	cold       *segColdStore
-	coldLoaded bool
-	coldRefs   int
-	coldKeep   ColdKeepFunc
-	coldErr    error
-	coldStart  bool
-	coldSaving bool
-	coldDirty  map[string]bool
-	lastRetier *ColdRetierReport
+	cold                    *segColdStore
+	coldLoaded              bool
+	coldRefs                int
+	coldKeep                ColdKeepFunc
+	coldErr                 error
+	coldStart               bool
+	coldSaving              bool
+	coldDirty               map[string]bool
+	skipColdClaimsReconcile bool
+	lastRetier              *ColdRetierReport
 
 	// ColdRetierHook runs inside retierLocked and retierStreamingLocked right before writing
 	// cold segments so tests can observe or pause cold-tier re-tiering deterministically.
@@ -869,6 +873,9 @@ func (s *State) init(now time.Time) {
 	if s.Types == nil {
 		s.Types = map[entry.Facet][]entry.TypeDef{}
 	}
+	if s.typeRenames == nil {
+		s.typeRenames = newTypeRenameCache()
+	}
 	if s.Contacts == nil {
 		s.Contacts = map[string]*entry.Contact{}
 	}
@@ -1014,6 +1021,7 @@ func (s *Store) SaveHotStateOnly() (bool, error) {
 // If the process crashes between step 4 and step 5, re-processing those daily units on restart is
 // idempotent because items, entries, digests, ledger sightings, and per-key rejections deduplicate.
 func (s *Store) saveStateFileLocked() error {
+	s.reconcileDirtyColdClaimsLocked()
 	if err := s.FlushEvents(); err != nil {
 		return err
 	}

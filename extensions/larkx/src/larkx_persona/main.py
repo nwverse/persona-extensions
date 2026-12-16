@@ -5,7 +5,8 @@ import sys
 import tempfile
 
 from .command_routes import normalize_command_threads
-from .connector import ID, Connector, normalize_agent_prefix, normalize_quoted_reply_target, normalize_retention_days
+from .connector import (ID, Connector, normalize_agent_prefix, normalize_guest_ids, normalize_quoted_reply_target,
+                        normalize_retention_days)
 from .hooks import Hooks
 from .store import Store
 from .wire import Peer, RpcError
@@ -82,12 +83,16 @@ class Plugin:
                                        prefix, command_threads=command_threads)
             self.connector.inbox_triage_chats = frozenset(config.get("inbox_triage_chats") or ())
             self.connector.mention = config.get("agent_mention", True) is not False
+            self.connector.guest_dm_enabled = config.get("guest_dm_enabled", False) is True
+            self.connector.guest_dm_allowed_senders = normalize_guest_ids(config.get("guest_dm_allowed_senders"))
+            self.connector.guest_dm_allowed_chats = normalize_guest_ids(config.get("guest_dm_allowed_chats"))
             self.connector.topics = config.get("agent_group_topics", True) is not False
             self.connector.reply_in_thread = config.get("agent_reply_in_thread", True) is not False
             self.connector.quoted_reply_target = normalize_quoted_reply_target(config.get("agent_quoted_reply_target"))
             self.connector.retention_days = normalize_retention_days(config.get("message_retention_days"))
             self.connector.hooks = Hooks.from_config(config, params.get("secrets"), hub.log)
             self.connector.private_dirs = (data_dir,)
+            self.connector.messaging = bool(os.environ.get("PERSONA_EXTENSION_SOCKET"))
             self.connector.start()
         return {"protocol": PROTOCOL, "id": self.manifest["id"], "version": self.manifest["version"], "contributes": self.manifest["contributes"]}
 
@@ -111,7 +116,18 @@ def main():
     sys.stdout = sys.stderr
     plugin = Plugin(manifest, make_backend)
     plugin.peer = Peer(stdin, stdout, plugin.handle)
-    plugin.peer.serve()
+    # Connector-only hosts need no socket. Persona supplies its own private
+    # Unix socket, never a TCP listener or an address from extension settings.
+    path = os.environ.get("PERSONA_EXTENSION_SOCKET")
+    if path:
+        from .messaging import start
+        server = start(plugin, path)
+    try:
+        plugin.peer.serve()
+    finally:
+        if path:
+            server.shutdown()
+            server.server_close()
     # The hub closed stdin: let history writes finish before the data directory is cleaned up.
     if plugin.connector is not None:
         plugin.connector.close()

@@ -26,6 +26,8 @@ Keep an encrypted backup of `vault.pv` and store its credential separately. Veri
 
 ## Choose a record template
 
+The vault, Titanium WebUI, declarative fallback UI, and bundle API support 13 built-in templates and reusable custom types with per-field widgets.
+
 | Template | What it stores | Assistant drafts |
 | --- | --- | --- |
 | Identity (`identity`) | Name, optional gender, display name and alias, not identity documents | Yes; display name and alias default to L1 |
@@ -38,20 +40,34 @@ Keep an encrypted backup of `vault.pv` and store its credential separately. Veri
 | Bank card (`bank_card`) | Account alias, bank, branch, card type, holder and number | Owner only |
 | Document (`document`) | Type, holder, number, issuer, issue and expiry dates | Owner only |
 | Emergency health (`emergency_health`) | Blood type, allergies, medical notes and emergency contact | Owner only |
+| Vehicle (`vehicle`) | Plate, model, VIN, engine number, insurer, inspection and insurance dates, note | Owner only |
+| Insurance policy (`insurance`) | Insurer, policy type and number, insured person, claims phone, effective and renewal dates, note | Owner only |
+| Membership & loyalty (`membership`) | Program, member number, tier, linked phone, expiry date and note | Yes |
+| Reusable custom type (`ct_…`) | Owner-defined fields, select options and optional expiry reminders | Owner only |
 
-Enter and edit bank cards, documents and health information **only on the Personal Profile page**. Do not put them in chat, even as custom fields or notes. Use `YYYY-MM-DD` for dates. Keep passwords, keys, CVVs, one-time codes, PINs and door codes out of both chat and the vault.
+Enter and edit bank cards, documents, health information, vehicles, insurance policies and reusable custom type records **only on the Personal Profile page**. Do not put them in chat, even as custom fields or notes. Use `YYYY-MM-DD` for dates. Keep passwords, keys, CVVs, one-time codes, PINs and door codes out of both chat and the vault.
 
-## Check document expiry dates
+Leave the title blank to combine the plate and model, insurer and policy type, or membership program and tier. VINs, engine numbers and policy numbers default to L3. Plates, insured people, membership numbers and linked phones default to L2. A masked title omits private values.
 
-Ask “Which documents have expired or will expire in the next 45 days?” The assistant calls `personalprofile_lookup` with `{"expiring_within_days":45}` and no other arguments. Choose an integer from 1 to 365. This is an on-demand check, not a scheduled notification.
+## Reuse a custom type
 
-The list includes past dates (`expired`), today through day 30 (`expiring_soon`) and later dates inside the requested window (`upcoming`), including its last day. It uses local calendar days. Each alert identifies the record and template, expiry date, days left and status, plus the document type when safe. **Alerts never include document numbers.** An L3 expiry date suppresses the alert; an L3 document type is omitted. An empty list means no alerts can be shown.
+Use `custom` for one-off notes. For records that share a structure, such as a collection of device warranties, the owner can define a type with 1–20 fields. A warranty could use a text field for the product, a number field for the serial, a select field for the plan and a date field for the end of coverage. Numbers are stored as strings so letters and leading zeros survive.
+
+Each field has a stable key, a label and one widget from `text`, `textarea`, `number`, `phone`, `email`, `date` or `select`. The default sensitivity is L2 unless specified. Selects require 1–20 distinct, nonempty choices. Only dates can enable expiry reminders. Keep labels, names and choices free of secrets. The vault rejects credential-like definitions and values.
+
+**Edits preserve existing records.** You can rename a label, reorder fields or add a new one. Clear or update affected values before removing a populated key, removing an active choice or changing widgets incompatibly. A type edit cannot lower the protection of an existing inherited value. Delete a type only after removing its records.
+
+## Check expiry dates
+
+Ask “Which documents, vehicle inspections, policies or memberships are overdue or due in the next 45 days?” The assistant calls `personalprofile_lookup` with `{"expiring_within_days":45}` and no other arguments. Choose an integer from 1 to 365. The check runs on demand. It includes custom date fields with reminders enabled.
+
+The list includes past dates (`expired`), today through day 30 (`expiring_soon`) and later dates inside the requested window (`upcoming`), including its last day. It uses local calendar days. Each alert identifies the record, template, `field_key` and status. Chat shows the date and days left for L1 dates and the existing document expiry reminders. Other L2 reminders show only the status until you approve a one-time request for the date. A vehicle can have separate `inspection_expiry` and `insurance_expiry` alerts. **Alerts exclude document numbers, L3 dates and L3 document types.** An empty list means no alerts can be shown.
 
 ## Look up a summary or request the full text once
 
 Ask “What city is on my card?” The assistant calls `personalprofile_lookup` with `{"my_card":true}`. It returns only `public_summary` and the vault `version`. My Card draws on the owner's identity, contact and address records. An explicit public display name or alias takes precedence over a derived salutation such as `张先生`. The summary can show `138****5678`, `z***@example.com` and a city with its **general** postal code, not the district, street or a more precise delivery code.
 
-For a particular record, `{"query":"Work"}` returns up to five masked candidates. If the match is ambiguous, the assistant asks you to choose. `{"catalog":true}` lists templates, field keys and presets without reading records. Use each of these options on its own.
+For a particular record, `{"query":"Work"}` returns up to five masked candidates. If the match is ambiguous, the assistant asks you to choose. `{"catalog":true}` lists built-in templates, field keys and presets without reading the vault. Search for a custom type by name or record title, then select from the returned `field_keys`. Chat omits L3 keys and values from these candidates. Use each of these options on its own.
 
 For example, “Give me the full Work delivery details so I can fill out a shipping form” takes two steps:
 
@@ -95,28 +111,32 @@ The on-demand Go process exposes one navigation page, a declarative extension pa
 
 Version `0.1.2` changes the extension ID to `personal-profile` and keeps the minimum Hub build at `202612071708`. Update the Hub and relevant nodes first, then confirm the [identity change](../reference.md#identity-changes) in the same marketplace. Do not uninstall the previous version or install a separate archive to migrate.
 
-The encrypted `vault.pv` format is unchanged. Existing backups still open with the key or master passphrase used when they were made.
+The encrypted `vault.pv` format remains at snapshot schema 1. Vaults from `0.1.x` through `0.3.5` can omit `custom_types`. Existing backups still open with the key or master passphrase used when they were made.
 
-## Rich WebUI v2 integration contract
+## Rich WebUI v2 workbench and integration contract
 
-Both pages use the same declarative renderer and action handler. The navigation page also registers [read-only queries](../../extensions/personal-profile/bundle.go). The SDK dispatches `BundleAction` before declarative actions. Register the [bundle handler](../../extensions/personal-profile/bundle_action.go) on `personal-profile` only when shipping the privileged bundle with `fallback_ui: "declarative"`. Keep `declarative` free of bundle handlers.
+Starting in `0.3.0`, the `personal-profile` navigation page ships a sealed privileged Rich WebUI v2 bundle under [web/privileged/personal-profile/](../../extensions/personal-profile/web/privileged/personal-profile/) with `fallback_ui: "declarative"`. The navigation page binds [read-only queries](../../extensions/personal-profile/bundle.go) and [bundle actions](../../extensions/personal-profile/bundle_action.go) (`BundleAction`), while the `declarative` extension page stays purely declarative for fallback and older clients.
+
+The manifest declares `verify: "biometric_or_confirm"` for `copy_sensitive` and `reveal_sensitive`, and `confirm: true, destructive: true` for `delete_record`, `delete_subject` and `delete_custom_type`. The workbench consumes host `--p-*` theme tokens with live light/dark switching, keeps L3 reveals in memory only (cleared on record switch, invalidation, or lock), and never writes to browser storage.
 
 ### Queries
 
 Send a JSON object in `params`. The response is in `data`. Queries never reveal L3 values or extend the idle timer.
 
-- `overview` takes `{}`. It returns `status` (`ready`, `locked_passphrase` or `needs_key`), `key_mode` (`host_secret`, `manual_key` or `passphrase`) and `locale` (`zh-Hans` or `en`). Only a ready vault exposes its `version`, `my_card` summary and field previews, template `counts`, masked `records`, `subjects`, localized `templates` and `expiry_alerts` through day 90. Use the card's `identity_id`, `contact_id` and `address_id` to target the underlying records.
+- `overview` takes `{}`. It returns `status` (`ready`, `locked_passphrase` or `needs_key`), `key_mode` (`host_secret`, `manual_key` or `passphrase`) and `locale` (`zh-Hans` or `en`). Only a ready vault exposes its `version`, `my_card` summary and field previews, template `counts`, masked `records`, `subjects`, localized `templates`, owner-defined `custom_types` and `expiry_alerts` through day 90. Each template field has a `widget`, effective `default_level`, `expiry_alert` flag and select `options` where applicable. Custom templates have `custom: true` and use the owner’s labels. Use the card's `identity_id`, `contact_id` and `address_id` to target the underlying records.
 - `record` takes `{"id":"<record id>"}`. It returns the record summary, `version`, `subject`, record-level override, `fields` and available `presets`. Each field has `key`, `label`, effective `level`, `display`, `copyable` and `sensitive`. Only L1 displays raw text. L2 is masked and copyable. L3 is masked and requires the sensitive action. Presets list actual field keys and flag any L3 member.
 
 ### Actions for the privileged bundle
 
-Use the latest vault `version` for every edit or deletion. A successful write returns `data.version` and the affected `data.id` where applicable. Reload on `conflict`. Send only changed fields, never the displayed masks. An empty string clears a field. Unknown parameters are rejected.
+Use the latest vault `version` for every edit or deletion. A successful write returns `data.version` and the affected `data.id` where applicable. Reload on `conflict`. For record updates, send only changed fields, never the displayed masks. An empty string clears a field. Unknown parameters are rejected.
 
 | Action | Parameters and result |
 | --- | --- |
 | `unlock`, `lock` | Send `{"passphrase":"…"}` or `{}` respectively. Refresh the overview after a successful session or security change. |
 | `save_mycard` | Send `version` and changes to `name`, `gender`, `display_name`, `phone` or `email`. |
 | `save_record` | Send `version` and a `fields` object. Create with `template_id` or edit with `id`. Optional metadata includes `title`, `subject_id` and `pinned`. |
+| `save_custom_type` | Send `version`, `name`, optional `description` and `icon`, and the full ordered `fields` array. Omit `id` to generate a new `ct_` ID. Include it to update. Each field takes `key`, `label`, `widget` and optional `default_sensitivity` (1–3), `options` or `expiry_alert`. |
+| `delete_custom_type` | Send `version` and `id`. The host requests destructive confirmation. A referenced type returns `in_use`. |
 | `save_subject` | Send `version`, `kind` (`person` or `organization`) and `title`. Include `id` to edit. |
 | `delete_record`, `delete_subject` | Send `version` and `id`. Require destructive confirmation in host action metadata. References prevent deletion. |
 | `update_sensitivity` | Send `version`, `id`, optional `field` and numeric `level` (0 inherits, 1–3 override). Set `confirmed` only after confirming disclosure to chat. |
@@ -125,4 +145,4 @@ Use the latest vault `version` for every edit or deletion. A successful write re
 | `reveal_sensitive` | Send one `id`. Display the returned `data.fields` map only for this reveal. Discard it on dismissal or lock. |
 | `security_action` | Send `operation` (`enable_passphrase`, `change_passphrase` or `disable_passphrase`) and `confirmed: true`. Change and disable require `current_passphrase`. Enable and change require matching `new_passphrase` and `confirm_passphrase`. |
 
-Before enabling the bundle, declare `verify: "biometric_or_confirm"` for **both** sensitive copy and reveal. The host performs the challenge. The extension checks the host-supplied viewer device ID on plaintext operations. Never log, cache or persist passphrases, clipboard payloads or reveal results.
+The host owns verification challenges for `copy_sensitive` and `reveal_sensitive`, and automatically consumes one-use `protected_copy` references into the system clipboard with a 60-second expiry. The extension checks the host-supplied viewer device ID on plaintext operations and never logs, caches, or persists passphrases, clipboard payloads, or reveal results.

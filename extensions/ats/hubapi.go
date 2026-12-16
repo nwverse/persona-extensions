@@ -314,7 +314,7 @@ func (c *hubClient) LastTurn(ctx context.Context, machineID, sessionID string, r
 	var out struct {
 		Items []hubTurnItem `json:"items"`
 	}
-	if err := c.do(ctx, http.MethodGet, path+"/items?turns=1", nil, &out); err != nil {
+	if err := c.do(ctx, http.MethodGet, path+"/items?turns=1&lazy_images=1", nil, &out); err != nil {
 		return hubTurn{}, err
 	}
 	resolveText := func(id, text string, fullSize int) (string, string) {

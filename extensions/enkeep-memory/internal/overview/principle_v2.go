@@ -86,9 +86,15 @@ const (
 	// phrasings so paraphrases of one scenario do not count as two sub-situations.
 	principleSubSituationDedupJaccard = 0.70
 
-	// DefaultPrincipleV2ShadowTimeout bounds one shadow pass so it cannot stall
-	// or time out the live weekly or monthly pass.
-	DefaultPrincipleV2ShadowTimeout  = 3 * time.Minute
+	// DefaultPrincipleV2ShadowTimeout bounds one weekly or monthly shadow pass
+	// so it cannot stall or time out the live pass while allowing the full
+	// serial shadow workflow to finish.
+	DefaultPrincipleV2ShadowTimeout = 12 * time.Minute
+	// PrincipleV2ShadowTimeoutEnv optionally overrides
+	// DefaultPrincipleV2ShadowTimeout when Runner.PrincipleV2ShadowTimeout <= 0.
+	// Positive Go duration strings take effect; empty or invalid values fall
+	// back to DefaultPrincipleV2ShadowTimeout.
+	PrincipleV2ShadowTimeoutEnv      = "ENKEEP_OVERVIEW_PRINCIPLE_V2_TIMEOUT"
 	principleV2ShadowMinParentRemain = 5 * time.Second
 )
 
@@ -259,17 +265,30 @@ func clonePatternForShadow(p *Pattern) *Pattern {
 	return &cp
 }
 
-func deriveShadowContext(ctx context.Context, customTimeout time.Duration) (context.Context, context.CancelFunc, bool) {
+func resolvePrincipleV2ShadowTimeout(configured time.Duration, logf func(string, ...any)) time.Duration {
+	if configured > 0 {
+		return configured
+	}
+	if raw := strings.TrimSpace(os.Getenv(PrincipleV2ShadowTimeoutEnv)); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err == nil && d > 0 {
+			return d
+		}
+		if logf != nil {
+			logf("enkeep-memory: overview: ignoring invalid %s=%q; falling back to %s", PrincipleV2ShadowTimeoutEnv, raw, DefaultPrincipleV2ShadowTimeout)
+		}
+	}
+	return DefaultPrincipleV2ShadowTimeout
+}
+
+func deriveShadowContext(ctx context.Context, customTimeout time.Duration, logf func(string, ...any)) (context.Context, context.CancelFunc, bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if ctx.Err() != nil {
 		return nil, nil, true
 	}
-	d := customTimeout
-	if d <= 0 {
-		d = DefaultPrincipleV2ShadowTimeout
-	}
+	d := resolvePrincipleV2ShadowTimeout(customTimeout, logf)
 	if dl, ok := ctx.Deadline(); ok {
 		rem := time.Until(dl)
 		if customTimeout <= 0 && rem <= principleV2ShadowMinParentRemain {
@@ -309,7 +328,7 @@ func (r *Runner) executeWeeklyPrincipleV2Shadow(ctx context.Context, st *store.S
 			}
 		}
 	}()
-	sctx, cancel, skipped := deriveShadowContext(ctx, r.PrincipleV2ShadowTimeout)
+	sctx, cancel, skipped := deriveShadowContext(ctx, r.PrincipleV2ShadowTimeout, r.logf)
 	if skipped {
 		snap := buildPrincipleV2ErrorSnapshot("overview_weekly", week, stamp(r.now()), "skipped_deadline", liveState, 0, 0, 0, 0, 0)
 		if err := appendSidecarJSONL(r.StateDir, PrincipleV2ShadowFile, snap); err != nil {
@@ -332,7 +351,7 @@ func (r *Runner) executeMonthlyPrincipleV2Shadow(ctx context.Context, st *store.
 			}
 		}
 	}()
-	sctx, cancel, skipped := deriveShadowContext(ctx, r.PrincipleV2ShadowTimeout)
+	sctx, cancel, skipped := deriveShadowContext(ctx, r.PrincipleV2ShadowTimeout, r.logf)
 	if skipped {
 		snap := buildPrincipleV2ErrorSnapshot("overview_monthly", month, stamp(r.now()), "skipped_deadline", liveState, 0, 0, 0, 0, 0)
 		if err := appendSidecarJSONL(r.StateDir, PrincipleV2ShadowFile, snap); err != nil {

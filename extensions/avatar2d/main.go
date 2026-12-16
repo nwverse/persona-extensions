@@ -133,6 +133,7 @@ type app struct {
 	state, phase, message string
 	engine                *service
 	listening             bool
+	busy                  *busy
 }
 
 func (a *app) Settings() Doc {
@@ -281,8 +282,8 @@ func (a *app) namespace(name string) ext.Handler {
 		return result, err
 	}
 }
-func program() ext.Program {
-	a := new(app)
+func program() ext.Program { return programFor(&app{busy: newBusy()}) }
+func programFor(a *app) ext.Program {
 	var m Doc
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		panic(err)
@@ -293,6 +294,9 @@ func program() ext.Program {
 		Namespaces: map[string]ext.Handler{"settings": a.namespace("settings"), "ui": a.namespace("ui"), "mcp_tools": a.namespace("mcp_tools")},
 		Init: func(ctx context.Context, in *ext.Init, h *ext.Hub) (Doc, error) {
 			a.ctx, a.hub, a.data = ctx, h, in.Info().DataDir
+			if a.busy != nil {
+				go a.busy.run(ctx, h.Busy)
+			}
 			env := ext.Env()
 			if a.data == "" {
 				a.data = env.Data

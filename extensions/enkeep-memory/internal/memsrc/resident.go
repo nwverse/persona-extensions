@@ -195,10 +195,29 @@ const (
 	StandingProfileLegacy        = "legacy"
 	StandingProfileCore15        = "core15"
 	StandingProfileApplicability = "applicability"
+	StandingProfileNucleus4K     = "nucleus4k"
 
 	// StandingProfileEnv overrides the resolved profile, following the extension's existing
 	// ENKEEP_OVERVIEW_STANDING / ENKEEP_STANDING_AUTO_PROMOTE env-override convention.
 	StandingProfileEnv = "ENKEEP_STANDING_PROFILE"
+
+	// Nucleus4KTotalBudgetBytes is the hard <=4 KB standing-channel ceiling declared
+	// to the Hub under StandingProfileNucleus4K. Nucleus4KContentBudgetBytes (3800 B)
+	// reserves 296 B for Hub framing and citation tails across four strict segments:
+	//   Seg 0 (<= 500 B)  core identity
+	//   Seg 1 (<= 1800 B) cross-scene hard redlines + Band 0 hot slot
+	//   Seg 2 (<= 900 B)  user-sovereign core (class >= 3) + short-carrier fallback
+	//   Seg 3 (<= 600 B)  general meta-principle floor
+	Nucleus4KTotalBudgetBytes   = 4096
+	Nucleus4KContentBudgetBytes = 3800
+	Nucleus4KSeg0IdentityBytes  = 500
+	Nucleus4KSeg1HardHotBytes   = 1800
+	Nucleus4KSeg2SovereignBytes = 900
+	Nucleus4KSeg3PrincipleBytes = 600
+	Nucleus4KDemotedRankMin     = 760
+	Nucleus4KDemotedRankMax     = 880
+	Nucleus4KRankBase           = 990
+	Nucleus4KSlot               = "nucleus4k"
 
 	// ApplicabilityMaxResidentBytes is the standing byte ceiling for the
 	// applicability standing profile (matching the hub's 32768-byte tier).
@@ -242,6 +261,8 @@ func NormalizeStandingProfile(s string) string {
 		return StandingProfileCore15
 	case StandingProfileApplicability:
 		return StandingProfileApplicability
+	case StandingProfileNucleus4K:
+		return StandingProfileNucleus4K
 	default:
 		return StandingProfileLegacy
 	}
@@ -257,16 +278,27 @@ func ClampResidentBytes(n int) int {
 }
 
 // ClampResidentBytesForProfile bounds a resident_bytes setting for profile:
-// applicability allows up to ApplicabilityMaxResidentBytes (32768), while legacy
-// and core15 keep the existing [MinResidentBytes, MaxResidentBytes] (16384) cap.
+// applicability allows up to ApplicabilityMaxResidentBytes (32768), nucleus4k
+// defaults to and caps at Nucleus4KContentBudgetBytes (3800, reserving 296 B
+// within 4096 B), while legacy and core15 keep [MinResidentBytes, MaxResidentBytes].
 func ClampResidentBytesForProfile(n int, profile string) int {
-	if n <= 0 {
-		return ResidentBytes
-	}
-	if NormalizeStandingProfile(profile) == StandingProfileApplicability {
+	switch NormalizeStandingProfile(profile) {
+	case StandingProfileApplicability:
+		if n <= 0 {
+			return ResidentBytes
+		}
 		return max(MinResidentBytes, min(ApplicabilityMaxResidentBytes, n))
+	case StandingProfileNucleus4K:
+		if n <= 0 {
+			return Nucleus4KContentBudgetBytes
+		}
+		return max(MinResidentBytes, min(Nucleus4KContentBudgetBytes, n))
+	default:
+		if n <= 0 {
+			return ResidentBytes
+		}
+		return max(MinResidentBytes, min(MaxResidentBytes, n))
 	}
-	return max(MinResidentBytes, min(MaxResidentBytes, n))
 }
 
 // StandingBudget holds the mathematically verified v0.6 continuous elastic standing budget allocation
@@ -491,6 +523,12 @@ type ResidentOptions struct {
 	// claims_read=on, context-unaware exits omit entries carrying user-grade
 	// partial exclusions (where/who/when) so those exclusions are never breached.
 	WireApplicabilityActive bool
+	// WireFoldOptions, when non-nil alongside WireApplicabilityActive, carries
+	// the exact Hub wire-folding inputs (HubReincluded, ExpectedHubSystemID,
+	// PlaceIndex, Source, Reader) so standing selection pre-excludes wire
+	// NoSend candidates before deducting standing budget using the same helper
+	// as wire export.
+	WireFoldOptions *WireFoldOptions
 	// NonMainEntityRecallVerified reports whether entity-triggered recall has been
 	// verified outside the main conversation. While false (the default under
 	// StandingProfileApplicability), non-sensitive confirmed personal detail items
@@ -500,6 +538,187 @@ type ResidentOptions struct {
 	// YieldStats, when non-nil under StandingProfileApplicability, receives the
 	// per-tier count of candidates yielded due to the standing byte budget.
 	YieldStats *StandingYieldStats
+	// ActiveSources optionally maps active KB/file source references to true (and
+	// retired references to false) so standing compilation can filter out entries
+	// citing retired sources via entry.HasRetiredSourceRef. Nil fails open.
+	ActiveSources map[string]bool
+
+	// classifyCache is an optional pass-scoped cache created inside
+	// compileStandingWithOptions and discarded on return (never retained).
+	classifyCache *standingClassifyCache
+	// wireBackingFn resolves live backing entries matching wire export's
+	// evalWirePoolItemCore input set during standing wire-NoSend pre-exclusion.
+	wireBackingFn func(Candidate) []*entry.Entry
+	// wirePreExcludeAudit, when non-nil, accumulates wire audit records for
+	// candidates pre-excluded as NoSend (deduplicated by ID) so StandingEntriesWith
+	// reports complete NoSend counts/IDs/reasons alongside standingItems.
+	wirePreExcludeAudit *WireApplicabilityAudit
+}
+
+type polarityTextKey struct {
+	text string
+	hint string
+}
+
+const (
+	// Hard per-pass caps for temporary classification and bigram caches so
+	// live heap overhead stays strictly bounded even on very large pools;
+	// entries beyond the cap fall back directly to uncached computation.
+	standingClassifyCacheMaxEntries = 8192
+	residentBigramCacheMaxEntries   = 2048
+	residentBigramCacheMaxBytes     = 2 << 20 // 2 MiB estimated live budget
+	coldDedupCacheMaxEntries        = 2048
+	contractBigramCacheMaxEntries   = 2048
+)
+
+// standingClassifyCache memoizes pure permission polarity and v0.6 memory class
+// classifications strictly within a single compileStandingWithOptions pass,
+// bounded by a hard entry cap so repeated evaluations avoid redundant regex
+// scans without unbounded pass heap growth or cross-call retention.
+type standingClassifyCache struct {
+	entryPolarity map[*entry.Entry]string
+	textPolarity  map[polarityTextKey]string
+	entryClass    map[*entry.Entry]entry.MemoryClass
+	total         int
+	maxEntries    int // 0 uses standingClassifyCacheMaxEntries
+}
+
+func (c *standingClassifyCache) capLimit() int {
+	if c.maxEntries > 0 {
+		return c.maxEntries
+	}
+	return standingClassifyCacheMaxEntries
+}
+
+func (c *standingClassifyCache) permissionPolarity(text, hint string) string {
+	if c == nil {
+		return entry.ClassifyPermissionPolarity(text, hint)
+	}
+	k := polarityTextKey{text: text, hint: hint}
+	if v, ok := c.textPolarity[k]; ok {
+		return v
+	}
+	v := entry.ClassifyPermissionPolarity(text, hint)
+	if c.total < c.capLimit() {
+		if c.textPolarity == nil {
+			c.textPolarity = make(map[polarityTextKey]string, 128)
+		}
+		c.textPolarity[k] = v
+		c.total++
+	}
+	return v
+}
+
+func (c *standingClassifyCache) entryPermissionPolarity(e *entry.Entry) string {
+	if c == nil || e == nil {
+		return entry.ClassifyEntryPermissionPolarity(e, "")
+	}
+	if v, ok := c.entryPolarity[e]; ok {
+		return v
+	}
+	// Delegate directly to entry.ClassifyEntryPermissionPolarityWith without
+	// writing newly concatenated joined strings into c.textPolarity.
+	v := entry.ClassifyEntryPermissionPolarityWith(e, "", entry.ClassifyPermissionPolarity)
+	if c.total < c.capLimit() {
+		if c.entryPolarity == nil {
+			c.entryPolarity = make(map[*entry.Entry]string, 128)
+		}
+		c.entryPolarity[e] = v
+		c.total++
+	}
+	return v
+}
+
+func (c *standingClassifyCache) memoryClassV06(e *entry.Entry) entry.MemoryClass {
+	if c == nil || e == nil {
+		return entry.ClassifyMemoryClassV06(e)
+	}
+	if v, ok := c.entryClass[e]; ok {
+		return v
+	}
+	v := entry.ClassifyMemoryClassV06(e)
+	if c.total < c.capLimit() {
+		if c.entryClass == nil {
+			c.entryClass = make(map[*entry.Entry]entry.MemoryClass, 128)
+		}
+		c.entryClass[e] = v
+		c.total++
+	}
+	return v
+}
+
+func estimateBigramSetBytes(key string, bs norm.BigramSet) int {
+	return len(key) + len(bs.Canon()) + cap(bs.Values())*8 + 128
+}
+
+// residentBigramCache lazily computes and reuses canonical BigramSets for
+// stripped and coldCore texts strictly within one resident selection pass,
+// bounded by hard entry and estimated byte budgets; lookups beyond either
+// budget fall back to direct computation without growing the map.
+type residentBigramCache struct {
+	stripped   map[string]norm.BigramSet
+	cold       map[string]norm.BigramSet
+	entries    int
+	estBytes   int
+	maxEntries int // 0 uses residentBigramCacheMaxEntries
+	maxBytes   int // 0 uses residentBigramCacheMaxBytes
+}
+
+func (c *residentBigramCache) limits() (maxEntries, maxBytes int) {
+	maxEntries = c.maxEntries
+	if maxEntries <= 0 {
+		maxEntries = residentBigramCacheMaxEntries
+	}
+	maxBytes = c.maxBytes
+	if maxBytes <= 0 {
+		maxBytes = residentBigramCacheMaxBytes
+	}
+	return maxEntries, maxBytes
+}
+
+func (c *residentBigramCache) strippedSet(raw string) norm.BigramSet {
+	if bs, ok := c.stripped[raw]; ok {
+		return bs
+	}
+	bs := norm.NewBigramSet(StripStandingTag(raw))
+	maxEntries, maxBytes := c.limits()
+	sz := estimateBigramSetBytes(raw, bs)
+	if c.entries < maxEntries && c.estBytes+sz <= maxBytes {
+		if c.stripped == nil {
+			c.stripped = make(map[string]norm.BigramSet, 64)
+		}
+		c.stripped[raw] = bs
+		c.entries++
+		c.estBytes += sz
+	}
+	return bs
+}
+
+func (c *residentBigramCache) coldSet(raw string) norm.BigramSet {
+	if bs, ok := c.cold[raw]; ok {
+		return bs
+	}
+	bs := norm.NewBigramSet(coldCore(raw))
+	maxEntries, maxBytes := c.limits()
+	sz := estimateBigramSetBytes(raw, bs)
+	if c.entries < maxEntries && c.estBytes+sz <= maxBytes {
+		if c.cold == nil {
+			c.cold = make(map[string]norm.BigramSet, 64)
+		}
+		c.cold[raw] = bs
+		c.entries++
+		c.estBytes += sz
+	}
+	return bs
+}
+
+func coldAlikeSets(a, b norm.BigramSet) bool {
+	la, lb := a.Len(), b.Len()
+	if la < sameColdShared || lb < sameColdShared {
+		return false
+	}
+	inter := norm.SharedSets(a, b)
+	return inter >= sameColdShared && float64(inter)/float64(min(la, lb)) >= sameColdRule
 }
 
 const (
@@ -519,6 +738,8 @@ func NormalizeStandingAllocMode(mode string) string {
 		return StandingProfileCore15
 	case StandingProfileApplicability:
 		return StandingProfileApplicability
+	case StandingProfileNucleus4K:
+		return StandingProfileNucleus4K
 	default:
 		return StandingAllocV06
 	}
@@ -616,6 +837,8 @@ type Candidate struct {
 	L1 bool
 	// UserOwned marks a genuinely user-sovereign T0 entry (SelfReport, FromOnboarding, Pinned, or user-edited).
 	UserOwned bool
+	// UserEdited marks an entry, ledger rule, or portrait claim whose wording was explicitly edited/locked by the user.
+	UserEdited bool
 	// Pinned marks a user-pinned entry (ranks first inside the hot slot).
 	Pinned bool
 	// Hard marks a hard contract candidate (at most HardContractLimitFor(total) receive [硬] in Band 2).
@@ -632,6 +855,8 @@ type Candidate struct {
 	// v0.5 semantic coverage, ledger priority, guardrail, and ExitTrace metadata (all optional).
 	CoveredIDs      []string // L0/seed IDs explicitly covered by this L1 pattern or ledger rule (may be lineage-expanded for L0 dedup)
 	ReadingIDs      []string // unflattened backing IDs passed to exitline.ReadingFromEntriesResolved under claims_read=on
+	wireBackingIDs  []string // raw backing IDs matching evalWirePoolItemCore (r.CoveredIDs / cl.EvidenceIDs / x.Evidence)
+	wireBackingSet  bool     // distinguishes explicit empty wireBackingIDs from direct ResidentWithinWithOptions callers
 	ViolationCount  int      // cumulative recorded violation count
 	RecentViol14d   int      // violations in the last 14 days (promotes to Band 0 when >= 2)
 	SeedConfirmed   bool     // user-confirmed seed (eligible for uncovered L1 fallback)
@@ -668,9 +893,19 @@ type Candidate struct {
 	// verified, then moved to on-demand recall. Scope carries optional ledger
 	// scope metadata ("project:<slug>") for tier classification when no backing
 	// reading is present. Unused by legacy and core15.
-	BasicIdentity  bool
-	PersonalDetail bool
-	Scope          string
+	BasicIdentity      bool
+	PersonalDetail     bool
+	Scope              string
+	LedgerStatus       string // "hard" | "active" | "proposed" (projected from ResidentLedgerItem)
+	PortraitSourceKind string // "ledger_synced" | "self_statement" | ... (projected from PortraitExportClaim)
+	// FallbackShort holds the shortest valid confirmed/sovereign carrier merged from
+	// the same canonical lineage during consolidateCanonicalLineageCarriers. When the
+	// primary long carrier exceeds tight standing budget, FallbackShort may occupy the
+	// standing seat while the full long carrier stays in dynamic recall (zero loss).
+	FallbackShort *Candidate
+	// Domain ("general" | "work" | "life" | "health") carries structured
+	// Contract 2 domain metadata for StandingProfileNucleus4K. Unused by legacy/core15.
+	Domain string
 }
 
 // polarityShareOf returns the anti-monopoly polarity cap within Band 2:
@@ -819,7 +1054,7 @@ func admitStandingCandidate(c Candidate, opts CompileOptions, asOfDay string, ga
 			return false, entry.ExitDispExcluded, r, ""
 		}
 		if !c.IsConfirmedHard() && !(c.Pinned && c.UserOwned) && !(c.UserOwned || c.SeedConfirmed) {
-			effPol := entry.ClassifyPermissionPolarity(stripped, c.PermissionPolarity)
+			effPol := opts.classifyCache.permissionPolarity(stripped, c.PermissionPolarity)
 			if effPol == entry.PermissionGrantOrRelax {
 				r := entry.ExitReasonPendingUserConfirm
 				if c.IsAutoHard() {
@@ -847,6 +1082,7 @@ func suppressGuardrailsByConfirmedHard(contPrimary, guardPool []Candidate) (kept
 	if len(confirmedHard) == 0 {
 		return guardPool, nil
 	}
+	hardIdx := newStandingCoverageIndexFromSlice(confirmedHard)
 	kept := make([]Candidate, 0, len(guardPool))
 	var suppressed map[string]string
 	for _, g := range guardPool {
@@ -854,13 +1090,7 @@ func suppressGuardrailsByConfirmedHard(contPrimary, guardPool []Candidate) (kept
 			kept = append(kept, g)
 			continue
 		}
-		matchedHardID := ""
-		for _, h := range confirmedHard {
-			if sharesStandingIdentity(h, g) {
-				matchedHardID = h.ID
-				break
-			}
-		}
+		matchedHardID, _ := hardIdx.firstIdentityMatch(g)
 		if matchedHardID != "" {
 			if g.ID != "" {
 				if suppressed == nil {
@@ -931,6 +1161,13 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 	}
 	if asOfDay == "" {
 		asOfDay = nowFn().Format("2006-01-02")
+	}
+
+	// nucleus4k standing profile: <=4 KB zero-loss segmented standing nucleus with
+	// generic admission filtering, conflict arbitration, retired-source guard, and
+	// user-sovereign short-carrier fallback. Legacy/core15/applicability stay untouched.
+	if NormalizeStandingProfile(opts.StandingProfile) == StandingProfileNucleus4K || allocMode == StandingProfileNucleus4K {
+		return nucleus4KResident(cands, total, asOfDay, wantTrace, opts)
 	}
 
 	// applicability standing profile: applicability-first selector with unified line
@@ -1022,7 +1259,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				continue
 			}
 			if !(c.Pinned && c.UserOwned) {
-				effPol := entry.ClassifyPermissionPolarity(stripped, c.PermissionPolarity)
+				effPol := opts.classifyCache.permissionPolarity(stripped, c.PermissionPolarity)
 				if effPol == entry.PermissionGrantOrRelax {
 					if c.ID != "" {
 						blockedHotDisp[c.ID] = entry.ExitDispRecallOnly
@@ -1111,18 +1348,38 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 		guardrailSuppressedByHard = map[string]string{}
 	}
 	var allChosen []Candidate
+	var allChosenStripped []norm.BigramSet
+	var bgCache residentBigramCache
+	allChosenIdx := newStandingCoverageIndex(len(cands))
+	addChosen := func(c Candidate) {
+		allChosen = append(allChosen, c)
+		allChosenStripped = append(allChosenStripped, bgCache.strippedSet(c.Text))
+		allChosenIdx.add(c)
+	}
 
 	alike := func(c Candidate) bool {
-		for _, x := range allChosen {
-			if sharesStandingIdentity(x, c) {
+		if allChosenIdx.sharesIdentity(c) {
+			return true
+		}
+		if len(allChosen) == 0 {
+			return false
+		}
+		tcSet := bgCache.strippedSet(c.Text)
+		cPrimary := c.isPrimary()
+		var cColdSet norm.BigramSet
+		cColdReady := false
+		for i, x := range allChosen {
+			if norm.JaccardSetsAtLeast(allChosenStripped[i], tcSet, sameRule) {
 				return true
 			}
-			tx, tc := StripStandingTag(x.Text), StripStandingTag(c.Text)
-			if norm.Jaccard(tx, tc) >= sameRule {
-				return true
-			}
-			if !c.isPrimary() && !x.isPrimary() && x.Bucket == c.Bucket && coldAlike(x.Text, c.Text) {
-				return true
+			if !cPrimary && !x.isPrimary() && x.Bucket == c.Bucket {
+				if !cColdReady {
+					cColdSet = bgCache.coldSet(c.Text)
+					cColdReady = true
+				}
+				if coldAlikeSets(bgCache.coldSet(x.Text), cColdSet) {
+					return true
+				}
 			}
 		}
 		return false
@@ -1176,7 +1433,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 			taken[c.ID] = true
 			chosenSlot[c.ID] = SlotBand0Hot
 			hotChosen = append(hotChosen, c)
-			allChosen = append(allChosen, c)
+			addChosen(c)
 		}
 
 		guardCap, guardMax := guardrailLimits(total)
@@ -1200,7 +1457,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 			taken[c.ID] = true
 			chosenSlot[c.ID] = SlotBand1Guardrail
 			guardChosen = append(guardChosen, c)
-			allChosen = append(allChosen, c)
+			addChosen(c)
 		}
 
 		rem := max(0, total-hotUsed-guardUsed)
@@ -1239,7 +1496,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 					continue
 				}
 				if checkCoverage {
-					if cov, _ := coveredByStanding(c, allChosen); cov {
+					if cov, _ := allChosenIdx.coveredBy(c); cov {
 						continue
 					}
 				}
@@ -1251,7 +1508,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				taken[c.ID] = true
 				chosenSlot[c.ID] = SlotBand1Profile
 				profChosen = append(profChosen, c)
-				allChosen = append(allChosen, c)
+				addChosen(c)
 			}
 		}
 
@@ -1265,7 +1522,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 					continue
 				}
 				if checkCoverage {
-					if cov, _ := coveredByStanding(c, allChosen); cov {
+					if cov, _ := allChosenIdx.coveredBy(c); cov {
 						continue
 					}
 				}
@@ -1305,7 +1562,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				taken[c.ID] = true
 				chosenSlot[c.ID] = slot
 				contChosen = append(contChosen, c)
-				allChosen = append(allChosen, c)
+				addChosen(c)
 			}
 		}
 
@@ -1319,7 +1576,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 					continue
 				}
 				if checkCoverage {
-					if cov, _ := coveredByStanding(c, allChosen); cov {
+					if cov, _ := allChosenIdx.coveredBy(c); cov {
 						continue
 					}
 				}
@@ -1343,7 +1600,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				taken[c.ID] = true
 				chosenSlot[c.ID] = SlotBand3Principle
 				princChosen = append(princChosen, c)
-				allChosen = append(allChosen, c)
+				addChosen(c)
 			}
 		}
 
@@ -1446,17 +1703,21 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 		alloc := AllocateStandingBudget(total)
 		hardLimit := alloc.HardLimit
 		var hardConfirmedChosen []Candidate
+		var hardConfirmedStripped []norm.BigramSet
 		hardNetUsed := 0
 
 		// Pass A · Step 0: Confirmed-hard ledger rules pack first into an isolated slice
 		// (kept out of allChosen during Steps 1-3 so alike() cannot falsely kill pinned/profile lines).
 		hardAlike := func(c Candidate) (bool, string) {
-			for _, x := range hardConfirmedChosen {
+			if len(hardConfirmedChosen) == 0 {
+				return false, ""
+			}
+			tcSet := bgCache.strippedSet(c.Text)
+			for i, x := range hardConfirmedChosen {
 				if sharesStandingIdentity(x, c) {
 					return true, x.ID
 				}
-				tx, tc := StripStandingTag(x.Text), StripStandingTag(c.Text)
-				if norm.Jaccard(tx, tc) >= sameRule {
+				if norm.JaccardSetsAtLeast(hardConfirmedStripped[i], tcSet, sameRule) {
 					return true, x.ID
 				}
 			}
@@ -1493,6 +1754,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 			taken[c.ID] = true
 			chosenSlot[c.ID] = SlotBand2Hard
 			hardConfirmedChosen = append(hardConfirmedChosen, c)
+			hardConfirmedStripped = append(hardConfirmedStripped, bgCache.strippedSet(c.Text))
 		}
 
 		remAlloc := scaleStandingBudget(alloc, hardNetUsed)
@@ -1544,6 +1806,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 			if promoteIdx >= 0 {
 				oldNet := netLineBytes(hardConfirmedChosen[promoteIdx].Text)
 				hardConfirmedChosen = append(hardConfirmedChosen[:promoteIdx], hardConfirmedChosen[promoteIdx+1:]...)
+				hardConfirmedStripped = append(hardConfirmedStripped[:promoteIdx], hardConfirmedStripped[promoteIdx+1:]...)
 				hardUsed -= oldSize
 				hardNetUsed -= oldNet
 				hardTagged--
@@ -1554,7 +1817,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 			taken[c.ID] = true
 			chosenSlot[c.ID] = SlotBand0Hot
 			hotChosen = append(hotChosen, c)
-			allChosen = append(allChosen, c)
+			addChosen(c)
 		}
 		if promotedFromStep0 {
 			remAlloc = scaleStandingBudget(alloc, hardNetUsed)
@@ -1589,7 +1852,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				taken[c.ID] = true
 				chosenSlot[c.ID] = SlotBand1Guardrail
 				guardChosen = append(guardChosen, c)
-				allChosen = append(allChosen, c)
+				addChosen(c)
 			}
 		}
 		fillGuardrailsV06(remAlloc.Cap1A)
@@ -1604,7 +1867,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 					continue
 				}
 				if checkCoverage {
-					if cov, _ := coveredByStanding(c, allChosen); cov {
+					if cov, _ := allChosenIdx.coveredBy(c); cov {
 						continue
 					}
 				}
@@ -1618,7 +1881,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				taken[c.ID] = true
 				chosenSlot[c.ID] = SlotBand1Profile
 				profChosen = append(profChosen, c)
-				allChosen = append(allChosen, c)
+				addChosen(c)
 			}
 		}
 		if profHasPrimary {
@@ -1631,7 +1894,9 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 		// Merge Step 0 confirmed-hard rules into contChosen head, allChosen, and lockedHard before Step 4.
 		if len(hardConfirmedChosen) > 0 {
 			contChosen = append(contChosen, hardConfirmedChosen...)
-			allChosen = append(allChosen, hardConfirmedChosen...)
+			for _, hc := range hardConfirmedChosen {
+				addChosen(hc)
+			}
 			refreshLockedHard()
 		}
 
@@ -1661,7 +1926,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 						continue
 					}
 					if checkCoverage {
-						if cov, _ := coveredByStanding(c, allChosen); cov {
+						if cov, _ := allChosenIdx.coveredBy(c); cov {
 							continue
 						}
 					}
@@ -1724,7 +1989,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 					taken[c.ID] = true
 					chosenSlot[c.ID] = slot
 					contChosen = append(contChosen, c)
-					allChosen = append(allChosen, c)
+					addChosen(c)
 				}
 			}
 			packPass(false)
@@ -1749,7 +2014,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 					continue
 				}
 				if checkCoverage {
-					if cov, _ := coveredByStanding(c, allChosen); cov {
+					if cov, _ := allChosenIdx.coveredBy(c); cov {
 						continue
 					}
 				}
@@ -1778,7 +2043,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				taken[c.ID] = true
 				chosenSlot[c.ID] = SlotBand3Principle
 				princChosen = append(princChosen, c)
-				allChosen = append(allChosen, c)
+				addChosen(c)
 			}
 		}
 		if princHasPrimary {
@@ -1859,7 +2124,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 		if hardID := suppressedByHard[c.ID]; hardID != "" {
 			return entry.ExitDispExcluded, entry.ExitReasonSupersededByHard, hardID
 		}
-		if cov, covID := coveredByStanding(c, allChosen); cov {
+		if cov, covID := allChosenIdx.coveredBy(c); cov {
 			return entry.ExitDispCoveredByStanding, "", covID
 		}
 		return entry.ExitDispRecallOnly, entry.ExitReasonBudgetFull, ""
@@ -1959,30 +2224,42 @@ func normalizeBaseLineageIDs(ids []string) []string {
 		return nil
 	}
 	out := make([]string, 0, len(ids))
-	for _, raw := range ids {
-		if b := baseLineageID(raw); b != "" && !slices.Contains(out, b) {
-			out = append(out, b)
+	if len(ids) <= 8 {
+		for _, raw := range ids {
+			if b := baseLineageID(raw); b != "" && !slices.Contains(out, b) {
+				out = append(out, b)
+			}
 		}
+		return out
+	}
+	seen := make(map[string]struct{}, len(ids))
+	for _, raw := range ids {
+		b := baseLineageID(raw)
+		if b == "" {
+			continue
+		}
+		if _, dup := seen[b]; dup {
+			continue
+		}
+		seen[b] = struct{}{}
+		out = append(out, b)
 	}
 	return out
 }
 
 func candidateLineageIDs(c Candidate) []string {
-	out := make([]string, 0, 2+len(c.CoveredIDs)+len(c.EvidenceIDs))
-	add := func(raw string) {
-		if b := baseLineageID(raw); b != "" && !slices.Contains(out, b) {
-			out = append(out, b)
-		}
+	var baseID, baseLedgerRef string
+	if c.ID != "" {
+		baseID = baseLineageID(c.ID)
 	}
-	add(c.ID)
-	add(c.LedgerRef)
-	for _, id := range c.CoveredIDs {
-		add(id)
+	if c.LedgerRef != "" {
+		baseLedgerRef = baseLineageID(c.LedgerRef)
 	}
-	for _, id := range c.EvidenceIDs {
-		add(id)
+	var covIDs []string
+	if len(c.CoveredIDs) > 0 {
+		covIDs = normalizeBaseLineageIDs(c.CoveredIDs)
 	}
-	return out
+	return buildCandidateLineageIDs(baseID, baseLedgerRef, covIDs, c.EvidenceIDs)
 }
 
 // hotSlotDuplicate reports whether a candidate is another wording or projection of a correction already
@@ -2251,8 +2528,10 @@ func matchesHubRulebook(c Candidate, rules []RulebookRule) (bool, string) {
 		return false, ""
 	}
 	cCore := coldCore(c.Text)
-	cQ := norm.Q(cStripped)
-	cCoreQ := norm.Q(cCore)
+	cStrippedSet := norm.NewBigramSet(cStripped)
+	cCoreSet := norm.NewBigramSet(cCore)
+	cQ := cStrippedSet.Canon()
+	cCoreQ := cCoreSet.Canon()
 	cCoreRunes := utf8.RuneCountInString(cCoreQ)
 	cLineage := candidateLineageIDs(c)
 	cLower := strings.ToLower(cStripped)
@@ -2289,8 +2568,10 @@ func matchesHubRulebook(c Candidate, rules []RulebookRule) (bool, string) {
 		maxJaccard := 0.0
 		for _, rTxt := range variants {
 			rCore := coldCore(rTxt)
-			rQ := norm.Q(rTxt)
-			rCoreQ := norm.Q(rCore)
+			rSet := norm.NewBigramSet(rTxt)
+			rCoreSet := norm.NewBigramSet(rCore)
+			rQ := rSet.Canon()
+			rCoreQ := rCoreSet.Canon()
 
 			// Tier 2: Normalized text exact match.
 			if cQ != "" && (cQ == rQ || cQ == rCoreQ) {
@@ -2301,19 +2582,27 @@ func matchesHubRulebook(c Candidate, rules []RulebookRule) (bool, string) {
 			}
 
 			// Tier 3: Bigram Jaccard >= 0.48, Overlap >= 0.65 (Shared >= 6), or concise containment.
-			jStrip := norm.Jaccard(cStripped, rTxt)
-			jCore := norm.Jaccard(cCore, rCore)
+			jStrip := norm.JaccardSets(cStrippedSet, rSet)
+			jCore := norm.JaccardSets(cCoreSet, rCoreSet)
 			if jStrip >= HubRulebookDedupJaccard || jCore >= HubRulebookDedupJaccard {
 				return true, ref
 			}
 			if jCore > maxJaccard {
 				maxJaccard = jCore
 			}
-			ov := norm.Overlap(cCore, rCore)
+			sharedCore := norm.SharedSets(cCoreSet, rCoreSet)
+			var ov float64
+			if cCoreSet.Len() == 0 || rCoreSet.Len() == 0 {
+				if cCoreQ == rCoreQ {
+					ov = 1
+				}
+			} else {
+				ov = float64(sharedCore) / float64(min(cCoreSet.Len(), rCoreSet.Len()))
+			}
 			if ov > maxOverlap {
 				maxOverlap = ov
 			}
-			if norm.Shared(cCore, rCore) >= HubRulebookDedupShared && ov >= HubRulebookDedupOverlap {
+			if sharedCore >= HubRulebookDedupShared && ov >= HubRulebookDedupOverlap {
 				return true, ref
 			}
 			rCoreRunes := utf8.RuneCountInString(rCoreQ)
@@ -2532,7 +2821,8 @@ func contradictsHardRule(princ Candidate, hardRules []Candidate) (bool, string) 
 	}
 	pProhib := prohibitiveCueRe.MatchString(pText)
 	pAffirm := affirmativeCueRe.MatchString(pText)
-	pCore := strings.TrimSpace(negStripRe.ReplaceAllString(pText, ""))
+	var pCoreSet norm.BigramSet
+	pCoreReady := false
 
 	for _, h := range hardRules {
 		hText := StripStandingTag(strings.TrimSpace(h.Text))
@@ -2554,9 +2844,18 @@ func contradictsHardRule(princ Candidate, hardRules []Candidate) (bool, string) 
 		if !oppositePolarity {
 			continue
 		}
+		if !pCoreReady {
+			pCore := strings.TrimSpace(negStripRe.ReplaceAllString(pText, ""))
+			pCoreSet = norm.NewBigramSet(pCore)
+			pCoreReady = true
+		}
 		hCore := strings.TrimSpace(negStripRe.ReplaceAllString(hText, ""))
-		if norm.Shared(pCore, hCore) >= 5 && norm.Overlap(pCore, hCore) >= 0.45 {
-			return true, h.ID
+		hCoreSet := norm.NewBigramSet(hCore)
+		if pCoreSet.Len() >= 5 && hCoreSet.Len() >= 5 {
+			inter := norm.SharedSets(pCoreSet, hCoreSet)
+			if inter >= 5 && float64(inter)/float64(min(pCoreSet.Len(), hCoreSet.Len())) >= 0.45 {
+				return true, h.ID
+			}
 		}
 	}
 	return false, ""
@@ -2565,15 +2864,33 @@ func contradictsHardRule(princ Candidate, hardRules []Candidate) (bool, string) 
 // coldAlike says whether two cold-start lines state the same rule: Jaccard misses a short sighting inside a longer
 // one, so overlap (|A∩B| / min) counts, with enough shared bigrams that a short line is not a copy by chance.
 func coldAlike(a, b string) bool {
-	a, b = coldCore(a), coldCore(b)
-	return norm.Shared(a, b) >= sameColdShared && norm.Overlap(a, b) >= sameColdRule
+	return coldAlikeSets(norm.NewBigramSet(coldCore(a)), norm.NewBigramSet(coldCore(b)))
 }
 
 // dedupCold keeps the best line of each cluster of near-duplicate cold-start lines in a sorted pool.
 func dedupCold(pool []Candidate) []Candidate {
+	return dedupColdWithCap(pool, coldDedupCacheMaxEntries, residentBigramCacheMaxBytes)
+}
+
+func dedupColdWithCap(pool []Candidate, maxEntries, maxBytes int) []Candidate {
 	n := min(len(pool), coldDedupTop)
 	if n < 2 {
 		return pool
+	}
+	cacheCap := min(n, maxEntries)
+	var coldSets []norm.BigramSet
+	if cacheCap > 0 && maxBytes > 0 {
+		coldSets = make([]norm.BigramSet, 0, cacheCap)
+		estBytes := 0
+		for i := 0; i < cacheCap; i++ {
+			bs := norm.NewBigramSet(coldCore(pool[i].Text))
+			sz := estimateBigramSetBytes("", bs)
+			if estBytes+sz > maxBytes {
+				break
+			}
+			coldSets = append(coldSets, bs)
+			estBytes += sz
+		}
 	}
 	parent := make([]int, n)
 	for i := range parent {
@@ -2588,8 +2905,20 @@ func dedupCold(pool []Candidate) []Candidate {
 		return i
 	}
 	for i := 0; i < n; i++ {
+		var si norm.BigramSet
+		if i < len(coldSets) {
+			si = coldSets[i]
+		} else {
+			si = norm.NewBigramSet(coldCore(pool[i].Text))
+		}
 		for j := i + 1; j < n; j++ {
-			if coldAlike(pool[i].Text, pool[j].Text) {
+			var sj norm.BigramSet
+			if j < len(coldSets) {
+				sj = coldSets[j]
+			} else {
+				sj = norm.NewBigramSet(coldCore(pool[j].Text))
+			}
+			if coldAlikeSets(si, sj) {
 				ri, rj := find(i), find(j)
 				if ri != rj {
 					parent[max(ri, rj)] = min(ri, rj)
@@ -3033,6 +3362,10 @@ func templateOnlyFast(st *store.State, e *entry.Entry, tpl map[string]bool) bool
 }
 
 func curatedCandidateWithMode(st *store.State, e *entry.Entry, tpl map[string]bool, unifiedLine bool) (Candidate, bool) {
+	return curatedCandidateWithModeCached(st, e, tpl, unifiedLine, nil)
+}
+
+func curatedCandidateWithModeCached(st *store.State, e *entry.Entry, tpl map[string]bool, unifiedLine bool, cache *standingClassifyCache) (Candidate, bool) {
 	if standingForbidden(st, e) {
 		return Candidate{}, false
 	}
@@ -3109,6 +3442,7 @@ func curatedCandidateWithMode(st *store.State, e *entry.Entry, tpl map[string]bo
 		Bucket:             bucket,
 		Facet:              string(e.Facet),
 		UserOwned:          entry.IsTrueUserOwned(e),
+		UserEdited:         e.User != nil && strings.TrimSpace(e.User.Text) != "",
 		Pinned:             e.Pinned,
 		Hard:               entry.Hard(e),
 		Score:              entry.Score(e),
@@ -3122,15 +3456,20 @@ func curatedCandidateWithMode(st *store.State, e *entry.Entry, tpl map[string]bo
 		TraceKind:          traceKind,
 		LedgerRef:          strings.TrimSpace(e.LedgerRef),
 		EvidenceIDs:        evIDs,
-		MemoryClassV06:     string(entry.ClassifyMemoryClassV06(e)),
-		PermissionPolarity: entry.ClassifyEntryPermissionPolarity(e, ""),
+		MemoryClassV06:     string(cache.memoryClassV06(e)),
+		PermissionPolarity: cache.entryPermissionPolarity(e),
 		AnchorTerms:        core15EntryAnchorTerms(e),
+		Domain:             deriveWireDomain(e, Entry{}),
 	}, true
 }
 
 // HotSlotCandidate returns e as a Band 0 (Hot Slot) candidate when it is either genuinely user-owned Pinned or
 // an active Fast-Path temporary hard contract within HotSlotTTLDays, enforcing all hard bans and Band 0 safety gates.
 func HotSlotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, now time.Time) (Candidate, bool) {
+	return hotSlotCandidateCached(st, e, tpl, now, nil)
+}
+
+func hotSlotCandidateCached(st *store.State, e *entry.Entry, tpl map[string]bool, now time.Time, cache *standingClassifyCache) (Candidate, bool) {
 	if e == nil {
 		return Candidate{}, false
 	}
@@ -3142,7 +3481,7 @@ func HotSlotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, now 
 		return Candidate{}, false
 	}
 	evIDs := normalizeBaseLineageIDs(append([]string{e.ID}, e.Members...))
-	permPol := entry.ClassifyEntryPermissionPolarity(e, "")
+	permPol := cache.entryPermissionPolarity(e)
 	if pinnedOwned {
 		k := entry.KindOf(e)
 		if k == "" {
@@ -3157,13 +3496,14 @@ func HotSlotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, now 
 			Bucket:             BucketHot,
 			Facet:              string(e.Facet),
 			UserOwned:          true,
+			UserEdited:         e.User != nil && strings.TrimSpace(e.User.Text) != "",
 			Pinned:             true,
 			Score:              entry.Score(e),
 			Last:               e.Last,
 			TraceKind:          TraceKindEntry,
 			LedgerRef:          strings.TrimSpace(e.LedgerRef),
 			EvidenceIDs:        evIDs,
-			MemoryClassV06:     string(entry.ClassifyMemoryClassV06(e)),
+			MemoryClassV06:     string(cache.memoryClassV06(e)),
 			PermissionPolarity: permPol,
 			AnchorTerms:        core15EntryAnchorTerms(e),
 		}, true
@@ -3191,7 +3531,7 @@ func HotSlotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, now 
 		TraceKind:          TraceKindEntry,
 		LedgerRef:          strings.TrimSpace(e.LedgerRef),
 		EvidenceIDs:        evIDs,
-		MemoryClassV06:     string(entry.ClassifyMemoryClassV06(e)),
+		MemoryClassV06:     string(cache.memoryClassV06(e)),
 		PermissionPolarity: permPol,
 		AnchorTerms:        core15EntryAnchorTerms(e),
 	}, true
@@ -3201,6 +3541,10 @@ func HotSlotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, now 
 // Count >= 3) first seen strictly after the latest L1 build day (l1LatestDay, YYYY-MM-DD) into Band 0 (Hot Slot)
 // within HotSlotTTLDays of now, excluding all ops_runbook, assistant_note, ephemeral, grant_or_relax, and sensitive entries.
 func UnabsorbedRuleHotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, l1LatestDay string, now time.Time) (Candidate, bool) {
+	return unabsorbedRuleHotCandidateCached(st, e, tpl, l1LatestDay, now, nil)
+}
+
+func unabsorbedRuleHotCandidateCached(st *store.State, e *entry.Entry, tpl map[string]bool, l1LatestDay string, now time.Time, cache *standingClassifyCache) (Candidate, bool) {
 	if e == nil || l1LatestDay == "" || e.First == "" || e.First <= l1LatestDay {
 		return Candidate{}, false
 	}
@@ -3223,7 +3567,7 @@ func UnabsorbedRuleHotCandidate(st *store.State, e *entry.Entry, tpl map[string]
 	if standingForbidden(st, e) {
 		return Candidate{}, false
 	}
-	permPol := entry.ClassifyEntryPermissionPolarity(e, "")
+	permPol := cache.entryPermissionPolarity(e)
 	if permPol == entry.PermissionGrantOrRelax {
 		return Candidate{}, false
 	}
@@ -3247,7 +3591,7 @@ func UnabsorbedRuleHotCandidate(st *store.State, e *entry.Entry, tpl map[string]
 		TraceKind:          TraceKindEntry,
 		LedgerRef:          strings.TrimSpace(e.LedgerRef),
 		EvidenceIDs:        evIDs,
-		MemoryClassV06:     string(entry.ClassifyMemoryClassV06(e)),
+		MemoryClassV06:     string(cache.memoryClassV06(e)),
 		PermissionPolarity: permPol,
 	}, true
 }
@@ -3267,19 +3611,14 @@ func coverLive(st *store.State, e *entry.Entry) bool {
 // GroupOf is the class an entry's line counts towards in the standing set: its facet and its type as the type table
 // names it now (a renamed type under its new name); "" without a type.
 func GroupOf(st *store.State, e *entry.Entry) string {
-	name := strings.TrimSpace(e.Type)
-	if name == "" {
+	if e == nil {
 		return ""
 	}
-	for i := 0; i < 8 && st != nil; i++ {
-		q := norm.Q(name)
-		j := slices.IndexFunc(st.Types[e.Facet], func(t entry.TypeDef) bool { return norm.Q(t.Name) == q })
-		if j < 0 || st.Types[e.Facet][j].Renamed == "" {
-			break
-		}
-		name = st.Types[e.Facet][j].Renamed
+	resolved, ok := st.ResolveTypeGroup(e.Facet, e.Type)
+	if !ok {
+		return ""
 	}
-	return string(e.Facet) + ":" + norm.Q(name)
+	return string(e.Facet) + ":" + resolved
 }
 
 // Quote is a line of the user's own words behind e, for recall on demand ("原话：「…」（day）"); "" when it rests on
@@ -3980,7 +4319,7 @@ func core15Resident(cands []Candidate, asOfDay string, wantTrace bool, opts Resi
 				continue
 			}
 			if !(c.Pinned && c.UserOwned) {
-				effPol := entry.ClassifyPermissionPolarity(stripped, c.PermissionPolarity)
+				effPol := opts.classifyCache.permissionPolarity(stripped, c.PermissionPolarity)
 				if effPol == entry.PermissionGrantOrRelax {
 					if c.ID != "" {
 						blockedHotDisp[c.ID] = entry.ExitDispRecallOnly

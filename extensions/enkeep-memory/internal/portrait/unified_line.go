@@ -170,7 +170,7 @@ func claimToExitItemWithSource(st *store.State, spec DimSpec, cl PortraitClaim, 
 		lookup = src.Lookup
 	}
 	if backing := portraitBackingEntriesWithLookup(st, cl.EvidenceIDs, lookup); len(backing) > 0 {
-		effSrc := src.WithUncachedLookup(store.EntryLookup(st))
+		effSrc := src.WithUncachedLookup(store.EntryLookup(st)).WithHotLookup(store.HotEntryLookup(st))
 		res := exitline.ReadingFromEntriesResolved(effSrc, cl.ID, backing, ctx)
 		item.Reading = &res.Reading
 		item.Corrections = res.Corrections

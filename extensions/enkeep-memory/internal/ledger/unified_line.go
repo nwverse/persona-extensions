@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -270,7 +271,7 @@ func ruleToExitItemWithProjection(st *store.State, r *LedgerRule, ctx settle.Cla
 	}
 	backing := ledgerBackingEntriesWithLookup(st, r.BaseEvidenceIDs(), lookup)
 	if len(backing) > 0 {
-		effSrc := src.WithUncachedLookup(store.EntryLookup(st))
+		effSrc := src.WithUncachedLookup(store.EntryLookup(st)).WithHotLookup(store.HotEntryLookup(st))
 		res := exitline.ReadingFromEntriesResolved(effSrc, r.ID, backing, ctx)
 		item.Reading = &res.Reading
 		item.Corrections = res.Corrections
@@ -278,14 +279,15 @@ func ruleToExitItemWithProjection(st *store.State, r *LedgerRule, ctx settle.Cla
 		item.Situation = sc
 	}
 	if allowRecallProjection && RecallTier1Enabled() && r.Status == StatusProposed {
-		projectionBody := strings.TrimSpace(r.EffectiveText())
 		if sit := strings.TrimSpace(r.Situation); sit != "" {
 			item.Situation = sit
-		} else if sit := shortestBackingSituation(projectionBody, backing); sit != "" {
-			item.Situation = sit
+		} else if !r.UserEdited {
+			if sit := shortestBackingSituation(body, backing); sit != "" {
+				item.Situation = sit
+			}
 		}
-		if item.Exception == "" {
-			item.Exception = uniqueBackingException(projectionBody, backing)
+		if item.Exception == "" && !r.UserEdited {
+			item.Exception = uniqueBackingException(body, backing)
 		}
 	}
 	return item
@@ -382,11 +384,13 @@ func formatFilteredUnified(s *State, st *store.State, asOf string, opts ExportOp
 // from a rule's live backing L0 entries. It is populated only for recall-active
 // rules so the legacy standing projection remains untouched.
 type ledgerBackingProjection struct {
-	Facet             string
-	Situation         string
-	Action            string
-	Exception         string
-	InheritedSubjects []string
+	Facet               string
+	Situation           string
+	Action              string
+	Exception           string
+	InheritedSubjects   []string
+	BlockProjectScopes  bool
+	AllowedProjectScope string
 }
 
 func projectLedgerBacking(r *LedgerRule, st *store.State) ledgerBackingProjection {
@@ -399,6 +403,65 @@ func projectLedgerBackingWith(r *LedgerRule, st *store.State, batch *exportBatch
 		return out
 	}
 	backing := batch.backingEntries(r, st)
+	isGlobal := isGlobalLedgerScope(r.Scope)
+	isGenericProj := isGenericProjectLedgerScope(r.Scope)
+	blockProjectScopes := isGlobal || isGenericProj
+
+	var ownProjectScope string
+	if !blockProjectScopes {
+		for _, term := range ledgerScopeSubjects(r.Scope) {
+			if isLedgerProjectScopeSubject(term) {
+				ownProjectScope = "scope:project:" + canonicalScopeName(term)
+				break
+			}
+		}
+	}
+
+	var allowedProjectScope string
+	if ownProjectScope != "" {
+		allowedProjectScope = ownProjectScope
+	} else if !blockProjectScopes {
+		// Unregistered runtime/object rules inherit a backing project scope only when
+		// every live backing entry unanimously carries the exact same single project.
+		liveCount := 0
+		consistent := true
+		unanimous := ""
+		for _, e := range backing {
+			if e == nil || !e.Live() {
+				continue
+			}
+			liveCount++
+			entryProj := ""
+			multi := false
+			for _, scope := range e.Scopes {
+				if !strings.EqualFold(strings.TrimSpace(scope.Kind), entry.ScopeProject) {
+					continue
+				}
+				if name := canonicalScopeName(scope.Name); name != "" {
+					ps := "scope:project:" + name
+					if entryProj == "" {
+						entryProj = ps
+					} else if entryProj != ps {
+						multi = true
+					}
+				}
+			}
+			if multi || entryProj == "" {
+				consistent = false
+				break
+			}
+			if unanimous == "" {
+				unanimous = entryProj
+			} else if unanimous != entryProj {
+				consistent = false
+				break
+			}
+		}
+		if consistent && liveCount > 0 {
+			allowedProjectScope = unanimous
+		}
+	}
+
 	facetCounts := make(map[string]int)
 	subjects := make([]string, 0, entryMaxSubjects)
 	seenSubjects := make(map[string]bool)
@@ -407,6 +470,20 @@ func projectLedgerBackingWith(r *LedgerRule, st *store.State, batch *exportBatch
 		if raw == "" || len(raw) > entryMaxSubjectBytes {
 			return
 		}
+		if strings.HasPrefix(strings.ToLower(raw), "scope:project:") {
+			if blockProjectScopes {
+				return
+			}
+			name := canonicalScopeName(raw)
+			if name == "" {
+				return
+			}
+			ps := "scope:project:" + name
+			if allowedProjectScope == "" || ps != allowedProjectScope {
+				return
+			}
+			raw = ps
+		}
 		key := strings.ToLower(raw)
 		if seenSubjects[key] {
 			return
@@ -414,8 +491,10 @@ func projectLedgerBackingWith(r *LedgerRule, st *store.State, batch *exportBatch
 		seenSubjects[key] = true
 		subjects = append(subjects, raw)
 	}
-	for _, scope := range ledgerScopeSubjects(r.Scope) {
-		addSubject(scope)
+	if !isGlobal {
+		for _, scope := range ledgerScopeSubjects(r.Scope) {
+			addSubject(scope)
+		}
 	}
 	for _, e := range backing {
 		if e == nil || !e.Live() {
@@ -427,6 +506,15 @@ func projectLedgerBackingWith(r *LedgerRule, st *store.State, batch *exportBatch
 		addSubject(e.Object)
 		addSubject(e.Impact.Object)
 		for _, scope := range e.Scopes {
+			if strings.EqualFold(strings.TrimSpace(scope.Kind), entry.ScopeProject) {
+				if blockProjectScopes || allowedProjectScope == "" {
+					continue
+				}
+				name := canonicalScopeName(scope.Name)
+				if name == "" || "scope:project:"+name != allowedProjectScope {
+					continue
+				}
+			}
 			for _, term := range entryScopeSubjects(scope) {
 				addSubject(term)
 			}
@@ -435,11 +523,24 @@ func projectLedgerBackingWith(r *LedgerRule, st *store.State, batch *exportBatch
 			addSubject(word)
 		}
 	}
+	effectiveBody := strings.TrimSpace(r.EffectiveText())
+	if effectiveBody == "" {
+		effectiveBody = strings.TrimSpace(r.Text)
+	}
 	out.Facet = majorityBackingFacet(facetCounts)
-	out.Situation = shortestBackingSituation(r.Text, backing)
-	out.Action = shortestBackingAction(r.Text, backing)
-	out.Exception = uniqueBackingException(r.Text, backing)
+	out.Situation = shortestBackingSituation(effectiveBody, backing)
+	out.Action = shortestBackingAction(effectiveBody, backing)
+	out.Exception = uniqueBackingException(effectiveBody, backing)
 	out.InheritedSubjects = subjects
+	out.BlockProjectScopes = blockProjectScopes
+	if ownProjectScope != "" {
+		out.AllowedProjectScope = ownProjectScope
+	} else if !blockProjectScopes && len(backing) > 0 {
+		out.AllowedProjectScope = allowedProjectScope
+		if allowedProjectScope == "" {
+			out.BlockProjectScopes = true
+		}
+	}
 	return out
 }
 
@@ -449,16 +550,34 @@ func (p ledgerBackingProjection) MergeSubjects(base []string) []string {
 	candidates := make([][]string, 0, 2)
 	candidates = append(candidates, base)
 	candidates = append(candidates, p.InheritedSubjects)
+	allowProjectMarker := func(s string) (string, bool) {
+		if p.BlockProjectScopes {
+			return "", false
+		}
+		name := canonicalScopeName(s)
+		if name == "" {
+			return "", false
+		}
+		ps := "scope:project:" + name
+		if p.AllowedProjectScope != "" && ps != p.AllowedProjectScope {
+			return "", false
+		}
+		return ps, true
+	}
 	reserved := ""
-	for _, list := range candidates {
-		for _, s := range list {
-			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(s)), "scope:project:") {
-				reserved = strings.TrimSpace(s)
+	if !p.BlockProjectScopes {
+		for _, list := range candidates {
+			for _, s := range list {
+				if isLedgerProjectScopeSubject(s) {
+					if ps, ok := allowProjectMarker(s); ok {
+						reserved = ps
+						break
+					}
+				}
+			}
+			if reserved != "" {
 				break
 			}
-		}
-		if reserved != "" {
-			break
 		}
 	}
 	out := make([]string, 0, entryMaxSubjects)
@@ -469,7 +588,16 @@ func (p ledgerBackingProjection) MergeSubjects(base []string) []string {
 		if raw == "" || len(raw) > entryMaxSubjectBytes || len(out) >= entryMaxSubjects {
 			return
 		}
-		isProject := strings.HasPrefix(strings.ToLower(raw), "scope:project:")
+		hasPrefix := strings.HasPrefix(strings.ToLower(raw), "scope:project:")
+		isProject := false
+		if hasPrefix {
+			ps, ok := allowProjectMarker(raw)
+			if !ok {
+				return
+			}
+			raw = ps
+			isProject = true
+		}
 		if !isProject && reserved != "" && !hasProject && len(out) >= entryMaxSubjects-1 {
 			return
 		}
@@ -531,7 +659,7 @@ func shortestBackingSituation(ruleText string, backing []*entry.Entry) string {
 		candidates = append(candidates, e.Situations...)
 		for _, candidate := range candidates {
 			candidate = strings.TrimSpace(candidate)
-			if candidate == "" || strings.Contains(ruleText, candidate) {
+			if candidate == "" || strings.Contains(ruleText, candidate) || entry.ClassifyPermissionPolarity(candidate, "") == PermissionGrantOrRelax {
 				continue
 			}
 			if best == "" || utf8RuneLen(candidate) < utf8RuneLen(best) ||
@@ -562,8 +690,9 @@ func shortestBackingAction(ruleText string, backing []*entry.Entry) string {
 }
 
 // uniqueBackingException inherits an exception only when all eligible backing
-// entries agree on one clause. Multiple unrelated exceptions stay out to avoid
-// changing the rule's meaning through an arbitrary merge.
+// entries agree on one non-grant clause. Any grant_or_relax exception is dropped
+// fail-closed, and multiple unrelated exceptions stay out to avoid changing the
+// rule's meaning through an arbitrary merge.
 func uniqueBackingException(ruleText string, backing []*entry.Entry) string {
 	unique := make(map[string]bool)
 	for _, e := range backing {
@@ -571,7 +700,13 @@ func uniqueBackingException(ruleText string, backing []*entry.Entry) string {
 			continue
 		}
 		exc := strings.TrimSpace(e.Exception)
-		if exc == "" || strings.Contains(ruleText, exc) {
+		if exc == "" {
+			continue
+		}
+		if entry.ClassifyPermissionPolarity(exc, "") == PermissionGrantOrRelax {
+			return ""
+		}
+		if strings.Contains(ruleText, exc) {
 			continue
 		}
 		unique[exc] = true
@@ -595,7 +730,7 @@ func ledgerScopeSubjects(scope string) []string {
 		return nil
 	}
 	kind, name := splitScopeToken(scope)
-	name = canonicalScopeName(name)
+	name = canonicalScopeNameForKind(kind, name)
 	if name == "" {
 		return nil
 	}
@@ -606,11 +741,12 @@ func entryScopeSubjects(scope entry.Scope) []string {
 	if strings.TrimSpace(scope.Name) == "" || strings.EqualFold(scope.Kind, entry.ScopeGlobal) {
 		return nil
 	}
-	name := canonicalScopeName(scope.Name)
+	kind := strings.ToLower(strings.TrimSpace(scope.Kind))
+	name := canonicalScopeNameForKind(kind, scope.Name)
 	if name == "" {
 		return nil
 	}
-	return scopeTerms(strings.ToLower(strings.TrimSpace(scope.Kind)), name)
+	return scopeTerms(kind, name)
 }
 
 func splitScopeToken(token string) (kind, name string) {
@@ -631,9 +767,7 @@ func splitScopeToken(token string) (kind, name string) {
 	return "", token
 }
 
-// canonicalScopeName strips nested scope prefixes and rejects placeholders that
-// would otherwise produce markers such as scope:project:global.
-func canonicalScopeName(raw string) string {
+func stripLedgerScopePrefixes(raw string) string {
 	s := strings.TrimSpace(raw)
 	for i := 0; i < 6; i++ {
 		lower := strings.ToLower(s)
@@ -649,7 +783,78 @@ func canonicalScopeName(raw string) string {
 			break
 		}
 	}
-	s = strings.ToLower(strings.TrimSpace(s))
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+func isGlobalLedgerScope(scope string) bool {
+	sc := strings.TrimSpace(scope)
+	if sc == "" || strings.EqualFold(sc, "global") {
+		return true
+	}
+	kind, name := splitScopeToken(sc)
+	if kind != entry.ScopeProject {
+		return false
+	}
+	return stripLedgerScopePrefixes(name) == "global"
+}
+
+func isGenericProjectLedgerScope(scope string) bool {
+	kind, name := splitScopeToken(strings.TrimSpace(scope))
+	return kind == entry.ScopeProject && canonicalScopeName(name) == ""
+}
+
+// genericScopeNames mirrors memsrc.genericProjectSlugs so project-scope projection
+// rejects workspace placeholder names directly instead of relying on downstream filtering.
+var genericScopeNames = map[string]struct{}{
+	"project": {}, "projects": {},
+	"runtime": {}, "runtimes": {},
+	"workspace": {}, "workspaces": {},
+	"repo": {}, "repos": {}, "repository": {}, "repositories": {},
+	"system": {}, "systems": {},
+	"default": {}, "defaults": {},
+	"general": {},
+	"tool":    {}, "tools": {},
+	"work":   {},
+	"object": {}, "objects": {},
+	"global": {},
+	"main":   {},
+}
+
+// GenericProjectScopeNames returns a sorted copy of the generic project-scope placeholder
+// blocklist for cross-package consistency verification.
+func GenericProjectScopeNames() []string {
+	out := make([]string, 0, len(genericScopeNames))
+	for k := range genericScopeNames {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func isLedgerProjectScopeSubject(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	return len(trimmed) > len("scope:project:") &&
+		strings.EqualFold(trimmed[:len("scope:project:")], "scope:project:") &&
+		canonicalScopeName(trimmed) != ""
+}
+
+// canonicalScopeName strips nested scope prefixes, collapses internal whitespace, and rejects
+// generic project-scope placeholders that would otherwise produce noisy scope:project: markers.
+func canonicalScopeName(raw string) string {
+	s := stripLedgerScopePrefixes(raw)
+	if s == "" {
+		return ""
+	}
+	if _, generic := genericScopeNames[s]; generic {
+		return ""
+	}
+	return s
+}
+
+// canonicalNonProjectScopeName preserves runtime/object recall terms (such as "tools",
+// "system", "default", "repo", "work") while rejecting bare scope kind placeholders.
+func canonicalNonProjectScopeName(raw string) string {
+	s := stripLedgerScopePrefixes(raw)
 	switch s {
 	case "", "global", "project", "runtime", "object":
 		return ""
@@ -658,9 +863,18 @@ func canonicalScopeName(raw string) string {
 	}
 }
 
+func canonicalScopeNameForKind(kind, raw string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case entry.ScopeRuntime, entry.ScopeObject:
+		return canonicalNonProjectScopeName(raw)
+	default:
+		return canonicalScopeName(raw)
+	}
+}
+
 func scopeTerms(kind, name string) []string {
 	kind = strings.ToLower(strings.TrimSpace(kind))
-	name = canonicalScopeName(name)
+	name = canonicalScopeNameForKind(kind, name)
 	if name == "" {
 		return nil
 	}

@@ -618,3 +618,76 @@ func selfCardSurfaceHasValue(s *memsrc.SelfCardSurface, value string) bool {
 	}
 	return false
 }
+
+// TestSelfCardStandingExcludesAllHistoryEmptyStableSlot verifies end-to-end
+// from store.State through selfCardSlotInputsFromStateWithSharedClaims and
+// CompileSelfCardSurface that an empty StabilityStable core slot populated only
+// by an all-history Candidate entry never enters the standing self card, while
+// a live entry on the same slot projects normally.
+func TestSelfCardStandingExcludesAllHistoryEmptyStableSlot(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.S.Entries = map[string]*entry.Entry{
+		"e-live-name": {
+			ID: "e-live-name", Facet: entry.Persona, Status: entry.Stable, Kind: entry.KindState,
+			Text: "My name is Theta Fixturely", Target: "Theta Fixturely", Qual: "stated",
+			Flags: []string{"slot:identity.name"},
+			Evidence: []entry.Evidence{{
+				Who: entry.WhoSelf, Role: "user", Source: entry.SrcChat, Ref: "chats/live-name", Day: "2026-11-02",
+				Ch: entry.ChannelTyped,
+			}},
+		},
+		"h3-synth-hometown": {
+			ID: "h3-synth-hometown", Facet: entry.Persona, Status: entry.Candidate, Kind: entry.KindState,
+			Origin: entry.Behavior,
+			Text:   "My hometown is Synth Archive Town", Target: "Synth Archive Town",
+			Flags: []string{"slot:bio.hometown"},
+			Vt:    &entry.ValidTime{F: "2019-05", P: entry.VTPrecMonth, B: entry.VTBasisEvent},
+			Evidence: []entry.Evidence{{
+				Who: entry.WhoSelf, Role: "user", Source: entry.SrcChat, Ref: "chats/hist-hometown", Day: "2019-05-01",
+				Era: entry.EraHistory,
+			}},
+		},
+	}
+
+	inputs := selfCardSlotInputsFromStateWithSharedClaims(st.S, dir, "2026-12-15", sharedClaimsInput{Mode: curate.ClaimsReadOff}, nil)
+	surf := memsrc.CompileSelfCardSurface(memsrc.SurfaceCompileInput{
+		AsOfDay:    "2026-12-15",
+		Lang:       "zh-Hans",
+		SlotInputs: inputs,
+	})
+	if len(surf.SelfCard.Lines) != 1 || surf.SelfCard.Lines[0].Slot != "identity.name" {
+		t.Fatalf("all-history empty stable slot must not reach self card: %+v", surf.SelfCard.Lines)
+	}
+	if selfCardSurfaceHasValue(surf, "Synth Archive Town") {
+		t.Fatalf("all-history hometown value leaked into standing surface: %+v", surf.Entries)
+	}
+	for _, e := range surf.Entries {
+		if e.ID == "w2:selfcard:bio.hometown" {
+			t.Fatalf("unexpected standing selfcard entry for history-only slot: %+v", e)
+		}
+	}
+
+	// Adding a live entry for bio.hometown projects it normally.
+	st.S.Entries["e-live-hometown"] = &entry.Entry{
+		ID: "e-live-hometown", Facet: entry.Persona, Status: entry.Stable, Kind: entry.KindState,
+		Text: "My hometown is Synth Live Town", Target: "Synth Live Town", Qual: "stated",
+		Flags: []string{"slot:bio.hometown"},
+		Evidence: []entry.Evidence{{
+			Who: entry.WhoSelf, Role: "user", Source: entry.SrcChat, Ref: "chats/live-hometown", Day: "2026-11-10",
+			Ch: entry.ChannelTyped,
+		}},
+	}
+	inputs2 := selfCardSlotInputsFromStateWithSharedClaims(st.S, dir, "2026-12-15", sharedClaimsInput{Mode: curate.ClaimsReadOff}, nil)
+	surf2 := memsrc.CompileSelfCardSurface(memsrc.SurfaceCompileInput{
+		AsOfDay:    "2026-12-15",
+		Lang:       "en",
+		SlotInputs: inputs2,
+	})
+	if len(surf2.SelfCard.Lines) != 2 || !selfCardSurfaceHasValue(surf2, "Synth Live Town") {
+		t.Fatalf("live bio.hometown must project normally: %+v", surf2.SelfCard.Lines)
+	}
+}

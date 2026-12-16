@@ -83,8 +83,8 @@ func TestOverviewExitAndPages(t *testing.T) {
 		t.Fatal("a withdrawn pattern is still answered")
 	}
 	_, v := render(t, a, page{Tab: tabStart}, "zh-Hans")
-	if !strings.Contains(v, "定期总览") {
-		t.Fatal("no overview row on the start tab")
+	if !strings.Contains(v, "近期回顾") {
+		t.Fatal("no overview entry on the start tab")
 	}
 	_, v = render(t, a, page{Tab: tabStart, Open: "overview"}, "zh-Hans")
 	if !strings.Contains(v, "试点后再全量") || !strings.Contains(v, "观察中") {

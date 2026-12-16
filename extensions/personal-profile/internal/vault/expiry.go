@@ -8,14 +8,16 @@ import (
 )
 
 type ExpiryAlert struct {
-	RecordID   string `json:"record_id"`
-	SubjectID  string `json:"subject_id"`
-	TemplateID string `json:"template_id"`
-	Title      string `json:"title"`
-	DocType    string `json:"doc_type,omitempty"`
-	ExpiryDate string `json:"expiry_date"`
-	DaysLeft   int    `json:"days_left"`
-	Status     string `json:"status"`
+	RecordID   string      `json:"record_id"`
+	SubjectID  string      `json:"subject_id"`
+	TemplateID string      `json:"template_id"`
+	Title      string      `json:"title"`
+	FieldKey   string      `json:"field_key"`
+	DocType    string      `json:"doc_type,omitempty"`
+	ExpiryDate string      `json:"expiry_date"`
+	DaysLeft   int         `json:"days_left"`
+	Status     string      `json:"status"`
+	Level      Sensitivity `json:"-"`
 }
 
 func (service *Service) ExpiryAlerts(now time.Time, withinDays int) ([]ExpiryAlert, error) {
@@ -34,50 +36,52 @@ func (state *snapshot) expiryAlerts(now time.Time, withinDays int) []ExpiryAlert
 	today := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 	var alerts []ExpiryAlert
 	for _, record := range state.Records {
-		if alert, ok := expiryAlert(record, today, withinDays); ok {
+		template, _ := lookupTemplate(record.TemplateID, state.CustomTypes)
+		for _, spec := range template.Fields {
+			value := record.Fields[spec.Key]
+			level := record.effective(spec)
+			if !spec.ExpiryAlert || value == "" || level == L3 {
+				continue
+			}
+			// All populated date fields were validated when loading the snapshot.
+			expiry, _ := time.Parse(time.DateOnly, value)
+			days := int((expiry.Unix() - today.Unix()) / 86400)
+			if days > withinDays {
+				continue
+			}
+			alert := ExpiryAlert{
+				RecordID: record.ID, SubjectID: record.SubjectID, TemplateID: record.TemplateID,
+				Level: level, FieldKey: spec.Key, Title: spec.Label, ExpiryDate: value, DaysLeft: days, Status: "upcoming",
+			}
+			if record.TemplateID == "document" {
+				alert.Title, alert.DocType = "证件到期", safeDocType(record, template)
+			}
+			if days < 0 {
+				alert.Status = "expired"
+			} else if days <= 30 {
+				alert.Status = "expiring_soon"
+			}
 			alerts = append(alerts, alert)
 		}
 	}
 	slices.SortFunc(alerts, func(left, right ExpiryAlert) int {
-		return cmp.Or(cmp.Compare(left.DaysLeft, right.DaysLeft), cmp.Compare(left.RecordID, right.RecordID))
+		return cmp.Or(cmp.Compare(left.DaysLeft, right.DaysLeft), cmp.Compare(left.RecordID, right.RecordID), cmp.Compare(left.FieldKey, right.FieldKey))
 	})
 	return alerts
 }
 
-func expiryAlert(record Record, today time.Time, withinDays int) (ExpiryAlert, bool) {
-	value := record.Fields["expiry_date"]
-	if value == "" {
-		return ExpiryAlert{}, false
-	}
-	expiry, err := time.Parse(time.DateOnly, value)
-	if err != nil {
-		return ExpiryAlert{}, false
-	}
-	days := int((expiry.Unix() - today.Unix()) / 86400)
-	if days > withinDays {
-		return ExpiryAlert{}, false
-	}
+func safeDocType(record Record, template Template) string {
 	docType := record.Fields["doc_type"]
-	template, _ := lookupTemplate(record.TemplateID)
 	for _, spec := range template.Fields {
+		if spec.Key == "doc_type" && record.effective(spec) != L1 {
+			return ""
+		}
 		if spec.Key != "doc_number" && record.effective(spec) != L3 {
 			continue
 		}
-		if spec.Key == "expiry_date" {
-			return ExpiryAlert{}, false
-		}
 		if secret := record.Fields[spec.Key]; secret != "" && strings.Contains(docType, secret) {
-			docType = ""
+			return ""
 		}
 	}
-	status := "upcoming"
-	if days < 0 {
-		status = "expired"
-	} else if days <= 30 {
-		status = "expiring_soon"
-	}
-	return ExpiryAlert{
-		RecordID: record.ID, SubjectID: record.SubjectID, TemplateID: record.TemplateID,
-		Title: "证件到期", DocType: docType, ExpiryDate: value, DaysLeft: days, Status: status,
-	}, true
+	return docType
 }

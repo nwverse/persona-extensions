@@ -322,12 +322,13 @@ func TestExitAuditApplicabilityYieldStatsAndCeilingMismatchGuard(t *testing.T) {
 	if rep32K.PerTurn.YieldedByTier == nil {
 		t.Fatal("per_turn.yielded_by_tier must be populated for applicability")
 	}
-	// Under importance-first ordering, non-basic profile pc-int-1 (class 1, tier 3) yields before
-	// user-owned contracts (class 3, tier 1), so EvidenceHere == 1 (["pc-int-1"]) and PrimarilyElsewhere > 0.
+	// Under six-facet balanced applicability ordering, general non-sensitive portrait claim
+	// pc-int-1 (non_work_interests, class 3, tier 3 evidence_here) is retained in the core
+	// portrait band while subordinate-place contracts yield first (PrimarilyElsewhere > 0,
+	// NoEvidenceHere == 0, EvidenceHere == 0).
 	if rep32K.PerTurn.YieldedByTier.PrimarilyElsewhere <= 0 || rep32K.PerTurn.YieldedByTier.NoEvidenceHere != 0 ||
-		rep32K.PerTurn.YieldedByTier.EvidenceHere != 1 ||
-		!slices.Equal(rep32K.PerTurn.YieldedByTier.YieldedIDsByTier[memsrc.YieldTierEvidenceHere], []string{"pc-int-1"}) {
-		t.Fatalf("unexpected yielded_by_tier at 32K: %+v (want primarily_elsewhere>0, no_evidence_here=0, evidence_here=1 [pc-int-1])", rep32K.PerTurn.YieldedByTier)
+		rep32K.PerTurn.YieldedByTier.EvidenceHere != 0 {
+		t.Fatalf("unexpected yielded_by_tier at 32K: %+v (want primarily_elsewhere>0, no_evidence_here=0, evidence_here=0)", rep32K.PerTurn.YieldedByTier)
 	}
 	if rep32K.PerTurn.YieldedByTier.HardYielded != 0 || rep32K.PerTurn.YieldedByTier.UsedBytes != rep32K.PerTurn.WireBytes {
 		t.Fatalf("unexpected yielded_by_tier totals at 32K: %+v (wire_bytes=%d)", rep32K.PerTurn.YieldedByTier, rep32K.PerTurn.WireBytes)

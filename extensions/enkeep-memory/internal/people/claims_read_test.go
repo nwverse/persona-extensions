@@ -394,3 +394,124 @@ func TestPeopleCardSynthesizedSummaryAndAdviceRespectSourceTraceability(t *testi
 		t.Fatalf("ClaimsFilterAudit.ExcludedIDs = %v, want %v", gotIDs, wantIDs)
 	}
 }
+
+func TestPeopleCardDeferredSummaryHotRefIDMissingOrDeadUntraceable(t *testing.T) {
+	makeFact := func(id, person, text string, status entry.Status) *entry.Entry {
+		evs := []entry.Evidence{{
+			Source: "S1", Ref: "chats/synth-hr-" + id, Day: "2026-12-01", N: 1,
+			Who: person, Quote: "synth-q-" + id,
+			SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Role: "user",
+		}}
+		cl := synthPeopleClaims(t, id)
+		cl.SetSeen(evs)
+		return &entry.Entry{
+			ID: id, Facet: entry.People, Grain: entry.Class, Person: person,
+			Part: entry.PartFact, Type: "role", Text: text, Status: status,
+			Count: 2, First: "2026-12-01", Last: "2026-12-10",
+			Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: evs, Claims: cl,
+		}
+	}
+
+	// Missing HotRefID target -> summary must be suppressed as untraceable.
+	sumMissing := &entry.Entry{
+		ID: "hr-sum-missing", Facet: entry.People, Grain: entry.Abstract,
+		Person: "person:hr1", Part: PartPortraitSummary, Type: "portrait_summary",
+		Text: "Summary backed solely by a missing hot ref", Members: []string{"hr-target-missing"},
+		Status: entry.Stable, First: "2026-12-01", Last: "2026-12-10", Count: 1,
+		MemberSummary: &entry.MemberSummary{
+			ColdClaimsVersion: entry.ColdClaimsSummaryVersion,
+			ColdClaims: []entry.ColdClaimMember{
+				{ID: "hr-target-missing", HotRefID: "hr-target-missing"},
+			},
+		},
+	}
+
+	// Dead HotRefID target -> summary must be suppressed as untraceable.
+	deadTarget := makeFact("hr-target-dead", "person:hr2", "Retired greenhouse note", entry.Retired)
+	sumDead := &entry.Entry{
+		ID: "hr-sum-dead", Facet: entry.People, Grain: entry.Abstract,
+		Person: "person:hr2", Part: PartPortraitSummary, Type: "portrait_summary",
+		Text: "Summary backed solely by a retired hot ref", Members: []string{"hr-ref-dead"},
+		Status: entry.Stable, First: "2026-12-01", Last: "2026-12-10", Count: 1,
+		MemberSummary: &entry.MemberSummary{
+			ColdClaimsVersion: entry.ColdClaimsSummaryVersion,
+			ColdClaims: []entry.ColdClaimMember{
+				{ID: "hr-ref-dead", HotRefID: deadTarget.ID},
+			},
+		},
+	}
+
+	// Live HotRefID target -> summary must emit normally.
+	liveTarget := makeFact("hr-target-live", "person:hr3", "Maintains conservatory watering schedule", entry.Stable)
+	sumLive := &entry.Entry{
+		ID: "hr-sum-live", Facet: entry.People, Grain: entry.Abstract,
+		Person: "person:hr3", Part: PartPortraitSummary, Type: "portrait_summary",
+		Text: "Summary backed by a live hot ref", Members: []string{"hr-ref-live"},
+		Status: entry.Stable, First: "2026-12-01", Last: "2026-12-10", Count: 1,
+		MemberSummary: &entry.MemberSummary{
+			ColdClaimsVersion: entry.ColdClaimsSummaryVersion,
+			ColdClaims: []entry.ColdClaimMember{
+				{ID: "hr-ref-live", HotRefID: liveTarget.ID},
+			},
+		},
+	}
+
+	entries := map[string]*entry.Entry{
+		sumMissing.ID: sumMissing,
+		deadTarget.ID: deadTarget,
+		sumDead.ID:    sumDead,
+		liveTarget.ID: liveTarget,
+		sumLive.ID:    sumLive,
+	}
+	contacts := map[string]*entry.Contact{
+		"person:hr1": {Person: "person:hr1", Name: "Synth Contact One", Score: 30, First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitTierFocus},
+		"person:hr2": {Person: "person:hr2", Name: "Synth Contact Two", Score: 20, First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitTierFocus},
+		"person:hr3": {Person: "person:hr3", Name: "Synth Contact Three", Score: 10, First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitTierFocus},
+	}
+	audit := &ClaimsFilterAudit{}
+	in := Input{
+		Entries:  entries,
+		Contacts: contacts,
+		Today:    "2026-12-15",
+		ClaimsSource: &exitline.ClaimsSource{
+			Mode:              exitline.ClaimsReadOn,
+			Lookup:            func(id string) *entry.Entry { return entries[id] },
+			HotLookup:         func(id string) *entry.Entry { return entries[id] },
+			CorrectionsLoaded: true,
+			GroupOf:           settle.DefaultCorrectionGroupID,
+		},
+		ClaimsAudit: audit,
+	}
+
+	// Directly verify checkDeferredSynthesisSources does not increment resolved
+	// for a missing or dead HotRefID target, and allows a live HotRefID target.
+	claimsSrc := peopleClaimsSource(in, nil)
+	if ok, reason := checkDeferredSynthesisSources(in, claimsSrc, sumMissing, nil, nil, nil); ok || reason != exitline.SynthesisReasonUntraceable {
+		t.Fatalf("checkDeferredSynthesisSources(missing HotRefID) = (%v, %q), want (false, %q)", ok, reason, exitline.SynthesisReasonUntraceable)
+	}
+	if ok, reason := checkDeferredSynthesisSources(in, claimsSrc, sumDead, nil, nil, nil); ok || reason != exitline.SynthesisReasonUntraceable {
+		t.Fatalf("checkDeferredSynthesisSources(dead HotRefID) = (%v, %q), want (false, %q)", ok, reason, exitline.SynthesisReasonUntraceable)
+	}
+	if ok, reason := checkDeferredSynthesisSources(in, claimsSrc, sumLive, nil, nil, nil); !ok || reason != "" {
+		t.Fatalf("checkDeferredSynthesisSources(live HotRefID) = (%v, %q), want (true, \"\")", ok, reason)
+	}
+
+	exp := ExportPersonPortraitsWithIndex(NewCardIndex(in), 5, "en")
+	byPerson := map[string]entry.PersonPortraitExport{}
+	for _, ex := range exp {
+		byPerson[ex.Person] = ex
+	}
+	if got := byPerson["person:hr1"].PortraitSummary; got != "" {
+		t.Fatalf("missing HotRefID summary must be omitted as untraceable, got %q", got)
+	}
+	if got := byPerson["person:hr2"].PortraitSummary; got != "" {
+		t.Fatalf("dead HotRefID summary must be omitted, got %q", got)
+	}
+	if got := byPerson["person:hr3"].PortraitSummary; got == "" {
+		t.Fatalf("live HotRefID summary must emit, got empty")
+	}
+	if audit.ByReason[exitline.SynthesisReasonUntraceable] != 1 || audit.Total != 2 {
+		t.Fatalf("expected 2 total suppressions including 1 untraceable, got total=%d ByReason=%+v", audit.Total, audit.ByReason)
+	}
+}

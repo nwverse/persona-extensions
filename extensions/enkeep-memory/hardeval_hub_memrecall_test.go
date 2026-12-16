@@ -14,13 +14,13 @@ import (
 
 func makeHubSNREntry(rawID, text, facet string, tags []string, rank, order int) hubRecallCandidate {
 	return hubRecallCandidate{
-		id:      hubMemoryExtensionIDPrefix + rawID,
-		rawID:   rawID,
-		text:    text,
-		facet:   facet,
-		tags:    tags,
-		rank:    rank,
-		order:   order,
+		id:    hubMemoryExtensionIDPrefix + rawID,
+		rawID: rawID,
+		text:  text,
+		facet: facet,
+		tags:  tags,
+		rank:  rank,
+		order: order,
 	}
 }
 

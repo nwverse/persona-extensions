@@ -200,6 +200,9 @@ func PurgeHistoryEra(store EraEntryStore, hs *Store) (*PurgeReport, error) {
 		return nil, ErrPurgeStoreMissing
 	}
 	rep := PurgeHistoryEraEntries(store.Entries())
+	if hook, ok := store.(interface{ BeforePersist(PurgeReport) }); ok {
+		hook.BeforePersist(rep)
+	}
 	if err := store.Persist(); err != nil {
 		return &rep, err
 	}

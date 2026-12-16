@@ -160,6 +160,30 @@ func (c *Curator) factGate(it schema.Item, ev []store.Evidence, owner []string) 
 	return wordingCheck(factFields(&it), c.language(), owner), cats
 }
 
+// parseTypedEntityRef parses a case-insensitive KB entity reference using either "/" or ":"
+// as separator: "people/<id>", "people:<id>", "person/<id>", "person:<id>",
+// "projects/<id>", "projects:<id>", "project/<id>", "project:<id>".
+// Returned kind is canonicalized to "people" or "projects".
+func parseTypedEntityRef(raw string) (kind, id string, ok bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", "", false
+	}
+	sep := strings.IndexAny(s, "/:")
+	if sep <= 0 {
+		return "", "", false
+	}
+	prefix := strings.TrimSpace(s[:sep])
+	rest := strings.TrimSpace(s[sep+1:])
+	switch {
+	case strings.EqualFold(prefix, "person"), strings.EqualFold(prefix, "people"):
+		return "people", rest, true
+	case strings.EqualFold(prefix, "project"), strings.EqualFold(prefix, "projects"):
+		return "projects", rest, true
+	}
+	return "", "", false
+}
+
 // aboutRefersToOwner reports whether a fact's About field points to the owner,
 // matching explicit self labels ("self", "me", "owner", "user", "我", "本人", "用户", …)
 // as well as any name or alias in owner.
@@ -168,11 +192,8 @@ func aboutRefersToOwner(about string, owner []string) bool {
 	if s == "" {
 		return false
 	}
-	low := strings.ToLower(s)
-	if rest, ok := strings.CutPrefix(low, "person:"); ok {
-		s = strings.TrimSpace(rest)
-	} else if rest, ok := strings.CutPrefix(low, "people/"); ok {
-		s = strings.TrimSpace(rest)
+	if kind, id, ok := parseTypedEntityRef(s); ok && kind == "people" {
+		s = id
 	}
 	if s == "" {
 		return false
@@ -195,7 +216,7 @@ func aboutRefersToOwner(about string, owner []string) bool {
 }
 
 // aboutRefersToOwnerWithKnown extends aboutRefersToOwner to also resolve KB person IDs
-// ("people/<id>" or "person:<id>") via k.people[id] when known entities are available.
+// ("people/<id>", "people:<id>", "person/<id>", "person:<id>") via k.people[id] when known entities are available.
 func aboutRefersToOwnerWithKnown(about string, k *known, owner []string) bool {
 	if aboutRefersToOwner(about, owner) {
 		return true
@@ -203,15 +224,8 @@ func aboutRefersToOwnerWithKnown(about string, k *known, owner []string) bool {
 	if k == nil || len(k.people) == 0 {
 		return false
 	}
-	s := strings.TrimSpace(about)
-	var id string
-	switch {
-	case len(s) >= len("people/") && strings.EqualFold(s[:len("people/")], "people/"):
-		id = strings.TrimSpace(s[len("people/"):])
-	case len(s) >= len("person:") && strings.EqualFold(s[:len("person:")], "person:"):
-		id = strings.TrimSpace(s[len("person:"):])
-	}
-	if id == "" {
+	kind, id, ok := parseTypedEntityRef(about)
+	if !ok || kind != "people" || id == "" {
 		return false
 	}
 	if name := strings.TrimSpace(k.people[id]); name != "" && aboutRefersToOwner(name, owner) {
@@ -341,13 +355,11 @@ func personOf(u *Unit, k *known, name string) string {
 	if name == "" || k == nil {
 		return ""
 	}
-	for _, p := range []string{"person:", "people/"} {
-		if id, ok := strings.CutPrefix(name, p); ok {
-			if k.people[id] != "" {
-				return "person:" + id
-			}
-			return ""
+	if kind, id, ok := parseTypedEntityRef(name); ok && kind == "people" {
+		if id != "" && k.people[id] != "" {
+			return "person:" + id
 		}
+		return ""
 	}
 	var hit []string
 	for _, pid := range u.Meta.People {
@@ -580,6 +592,9 @@ func (c *Curator) entryEvidenceWith(u *Unit, k *known, w *verify.Window, isCorre
 			if rb := strings.TrimSpace(u.WhoReportedBy[e.N]); rb != "" {
 				x.ReportedBy = rb
 			}
+		}
+		if u != nil && u.StaleFetchedAt != "" {
+			x.Note = "stale_body:" + u.StaleFetchedAt
 		}
 		out = append(out, x)
 	}
@@ -1584,10 +1599,12 @@ func (c *Curator) fillExtractV2Envelope(id string, nv extractObsNorm) {
 // impact, and the lines it rests on with who said them.
 func (c *Curator) worldEntry(u *Unit, k *known, w *verify.Window, it schema.Item, ev []store.Evidence, flags []string, cats []string) *entry.Entry {
 	subject := strings.TrimSpace(it.About)
-	if kind, id, ok := strings.Cut(subject, "/"); ok && kind == "people" {
-		subject = "person:" + id
-	} else if ok && kind == "projects" {
-		subject = "project:" + id
+	if kind, id, ok := parseTypedEntityRef(subject); ok && id != "" {
+		if kind == "people" {
+			subject = "person:" + id
+		} else {
+			subject = "project:" + id
+		}
 	} else if p := personOf(u, k, subject); p != "" {
 		subject = p
 	}

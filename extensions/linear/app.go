@@ -24,6 +24,27 @@ type app struct {
 	lastErr  error
 	teams    []team
 	teamsAt  time.Time
+	ws       workspace
+	wsAt     time.Time
+	cache    map[string]cached
+	focus    *focusIssue
+}
+
+// cached is a short-lived read the page reuses while one moves between tabs; writes drop it.
+type cached struct {
+	at  time.Time
+	val any
+}
+
+const (
+	cacheTTL  = 45 * time.Second
+	cacheMost = 64
+)
+
+// focusIssue is the issue the owner handed to the assistant from the page (linear_focus).
+type focusIssue struct {
+	ID, Identifier, Title, URL string
+	At                         time.Time
 }
 
 type hubNotifier interface{ Invalidate(string) error }
@@ -39,6 +60,7 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	defer a.mu.Unlock()
 	a.client, a.hub, a.receipts = newClient(apiURL, in.Secrets["api_key"]), hub, store
 	a.teams, a.teamsAt = nil, time.Time{}
+	a.ws, a.wsAt, a.cache = workspace{}, time.Time{}, nil
 	return nil, nil
 }
 
@@ -50,6 +72,57 @@ func (a *app) record(err error) {
 	} else {
 		a.lastErr = err
 	}
+}
+
+// invalidate drops cached reads after a write so the next render shows it.
+func (a *app) invalidate() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cache, a.teamsAt, a.wsAt = nil, time.Time{}, time.Time{}
+}
+
+// cachedRead returns a recent result for key, or loads and remembers it.
+func cachedRead[T any](a *app, key string, load func() (T, error)) (T, error) {
+	a.mu.RLock()
+	c, ok := a.cache[key]
+	a.mu.RUnlock()
+	if ok && time.Since(c.at) < cacheTTL {
+		if v, ok := c.val.(T); ok {
+			return v, nil
+		}
+	}
+	v, err := load()
+	a.record(err)
+	if err != nil {
+		return v, err
+	}
+	a.mu.Lock()
+	if a.cache == nil || len(a.cache) >= cacheMost {
+		a.cache = map[string]cached{}
+	}
+	a.cache[key] = cached{at: time.Now(), val: v}
+	a.mu.Unlock()
+	return v, nil
+}
+
+// workspaceRead returns viewer, members, labels, project statuses, open projects, current
+// and upcoming cycles and initiatives, cached for two minutes.
+func (a *app) workspaceRead(ctx context.Context) (workspace, error) {
+	a.mu.RLock()
+	ws, at := a.ws, a.wsAt
+	a.mu.RUnlock()
+	if !at.IsZero() && time.Since(at) < 2*time.Minute {
+		return ws, nil
+	}
+	ws, err := a.client.meta(ctx)
+	a.record(err)
+	if err != nil {
+		return workspace{}, err
+	}
+	a.mu.Lock()
+	a.ws, a.wsAt = ws, time.Now()
+	a.mu.Unlock()
+	return ws, nil
 }
 
 func (a *app) status() map[string]any {

@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "nuget",
   "name": "NuGet Packages",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "icon": "assets/icon.png",
   "description": "Search .NET packages on the official NuGet JSON APIs. Compare current stable versions, licenses, release dates, target frameworks, dependencies and project links. Get an exact-version dotnet add command without executing it.",
   "publisher": "nwverse",
@@ -21,7 +21,7 @@
     "source": {
       "entry": "src/index.ts",
       "bundle": "build/nuget.mjs",
-      "sha256": "21ccfa31b971be44ac57701e98f651c14204e91ebf26ef80e96de2faca59c0be"
+      "sha256": "84b828df16501c5b4cf4f9e326a399357d7a5bdacf5af385efd03a443ce9c6a9"
     }
   },
   "contributes": {

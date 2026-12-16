@@ -3471,3 +3471,106 @@ func TestRateLimitedReroutesImmediatelyWhenAlternateLauncherAvailable(t *testing
 		})
 	}
 }
+
+func TestLastTurnRequestsLazyImages(t *testing.T) {
+	var gotPath, gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"items": []map[string]any{{"id": "1", "role": "assistant", "kind": "text", "text": "done"}},
+		})
+	}))
+	defer srv.Close()
+
+	c := newHubClient(srv.URL, "token")
+	turn, err := c.LastTurn(context.Background(), "m1", "s1", true)
+	if err != nil {
+		t.Fatalf("LastTurn failed: %v", err)
+	}
+	if turn.Reply != "done" || gotPath != "/api/v1/sessions/m1/s1/items" || !strings.Contains(gotQuery, "turns=1") || !strings.Contains(gotQuery, "lazy_images=1") {
+		t.Fatalf("unexpected request: path=%q query=%q reply=%q", gotPath, gotQuery, turn.Reply)
+	}
+}
+
+type blockingNodes struct {
+	*localNodes
+	blockMachine string
+	entered      chan struct{}
+	release      chan struct{}
+}
+
+func (b *blockingNodes) Call(ctx context.Context, machine, method string, params, out any) error {
+	if machine == b.blockMachine && method == "ats.prepare" {
+		select {
+		case <-b.entered:
+		default:
+			close(b.entered)
+		}
+		select {
+		case <-b.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return b.localNodes.Call(ctx, machine, method, params, out)
+}
+
+func TestTickAdvancesIndependentMachinesConcurrently(t *testing.T) {
+	r := newRig(t)
+	r.hub.machines = []hubMachine{
+		{ID: testMachine, Name: "Slow", Online: true},
+		{ID: "fast-mac", Name: "Fast", Online: true},
+	}
+	r.cfg.Machines = []string{testMachine, "fast-mac"}
+	r.d.cfg = func() ExtConfig { return r.cfg }
+	r.d.refreshMachines(context.Background())
+
+	bn := &blockingNodes{
+		localNodes:   r.nodes,
+		blockMachine: testMachine,
+		entered:      make(chan struct{}),
+		release:      make(chan struct{}),
+	}
+	r.d.nodes = bn
+	t.Cleanup(func() {
+		select {
+		case <-bn.release:
+		default:
+			close(bn.release)
+		}
+	})
+
+	slowTask := r.enqueue(EnqueueInput{Title: "Slow task", Machine: testMachine})
+	fastTask := r.enqueue(EnqueueInput{Title: "Fast task", Machine: "fast-mac"})
+
+	tickDone := make(chan struct{})
+	go func() {
+		r.d.tick(context.Background())
+		close(tickDone)
+	}()
+
+	select {
+	case <-bn.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("slow task did not start ats.prepare")
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := r.task(fastTask.ID); got != nil && got.Exec != nil && got.Exec.SessionID != "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := r.task(fastTask.ID); got == nil || got.Exec == nil || got.Exec.SessionID == "" {
+		t.Fatalf("fast-mac task was blocked behind slow machine %s (slow state=%v)", slowTask.ID, r.task(slowTask.ID).Exec)
+	}
+
+	close(bn.release)
+	select {
+	case <-tickDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("tick did not complete after releasing slow machine")
+	}
+}

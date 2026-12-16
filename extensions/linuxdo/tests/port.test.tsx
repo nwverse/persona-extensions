@@ -30,7 +30,16 @@ function checkView(view: View) {
   assert.ok((view.state?.length ?? 0) < 16 << 10); let count = 0;
   const bounded = (value: unknown) => { if (typeof value === "string") assert.ok(Array.from(value).length <= 2000); };
   bounded(view.title);
-  for (const section of view.sections) { bounded(section.title); bounded(section.footer); for (const item of section.items) { count++; Object.values(item).forEach(bounded); if (item.type === "text") assert.ok(item.text.trim()); } }
+  for (const section of view.sections) {
+    bounded(section.title); bounded(section.footer);
+    for (const item of section.items) {
+      count++; Object.values(item).forEach(bounded);
+      if (item.type === "text") {
+        assert.ok(typeof item.text === "string");
+        assert.ok(item.text.trim());
+      }
+    }
+  }
   assert.ok(count <= 300, `view has ${count} items`);
 }
 test("TestParseFeed: RSS roots, namespaces, CDATA, XML/HTML entities, bilingual counts and suffixes", () => {

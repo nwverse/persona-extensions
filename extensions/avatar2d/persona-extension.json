@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "avatar2d",
   "name": "2D 数字人",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "在 hub 的 CPU 上用角色包画一个随声音说话的 2D 数字人，供实时语音使用。需关闭扩展沙盒才能接收本机通话。首次启用从 Cisco 获取并校验 OpenH264 2.7.0，可指定本地文件。",
   "publisher": "nwverse",
   "icon": "assets/icon.png",

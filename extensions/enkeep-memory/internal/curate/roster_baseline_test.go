@@ -214,6 +214,7 @@ func e2BaselineRosterState() *store.State {
 }
 
 func TestRosterBaselineGolden(t *testing.T) {
+	t.Setenv("ENKEEP_LEDGER_RECALL_TIER1", "0")
 	memsrc.ClearPagePoolCache()
 	res, _, err := memsrc.HubPageWith(e2BaselineRosterState(), nil, e2BaselineExtras(), e2BaselineParams())
 	if err != nil {

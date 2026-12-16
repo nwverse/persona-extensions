@@ -125,13 +125,21 @@ func TestDayBundleHonoursPromoteMode(t *testing.T) {
 		if sa, ok := shadow["lr-scheme-a"]; !ok || !sa.StandingDisqualified {
 			t.Fatalf("shadow(%q): qualified multi-week promotion must be held back from standing, got present=%v %+v", mode, ok, sa)
 		}
-		if hot, ok := shadow["lr-hot"]; ok {
-			t.Fatalf("shadow(%q): hot-slot rule must not be exported, got %+v", mode, hot)
+		if hot, ok := shadow["lr-hot"]; ok && (hot.HotSlotEligible || !hot.StandingDisqualified) {
+			t.Fatalf("shadow(%q): hot-slot rule must stay out of standing/hot-slot, got %+v", mode, hot)
 		}
 		if lg, ok := shadow["lr-legacy"]; !ok || !lg.StandingDisqualified {
 			t.Fatalf("shadow(%q): legacy rule failing multi-week qualification must stay out of standing, got present=%v %+v", mode, ok, lg)
 		}
 	}
+	// With Tier 1 recall disabled, shadow mode omits non-hot proposed rules entirely.
+	t.Run("shadow_tier1_disabled", func(t *testing.T) {
+		t.Setenv(ledger.RecallTier1Env, "0")
+		shadow := pr7Items(buildHeV05DayBundle(st, nil, f, day, prevDay(day), heV05Options{Ledger: ls, SourceState: st, PromoteMode: "shadow"}).ledgerItems)
+		if hot, ok := shadow["lr-hot"]; ok {
+			t.Fatalf("shadow with Tier 1 disabled: proposed rule must not be exported, got %+v", hot)
+		}
+	})
 
 	// The offline slice agrees with the online projection over the same state and policy.
 	online := pr7Items(ls.ExportResidentWithPolicy(st, "2026-10-27", ledgerPolicyFor("active")))

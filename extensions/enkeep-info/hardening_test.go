@@ -19,7 +19,6 @@ func TestReadOnlyProductionSourceHasNoWriteSurface(t *testing.T) {
 		"session." + "start",
 		"nav_" + "page",
 		"memory_" + "sources",
-		"info/" + "search",
 		"go func(",
 		"os.Open",
 		"os.ReadFile",

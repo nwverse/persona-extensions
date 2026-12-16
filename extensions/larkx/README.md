@@ -2,6 +2,14 @@
 
 Use Feishu as yourself through [LarkAgentX](https://github.com/cv-cat/LarkAgentX). Sign in to the Feishu web client with a QR code, receive every message over its long connection into the inbox and the knowledge base, and send as yourself after you confirm the full text on the phone. Write `/agent <what to do>` in any chat to hand it to the assistant. The answer is posted as you and marked as an AI answer. The **/agent 触发前缀** (`agent_prefix`) setting changes the trigger prefix. It must start with a single `/` and be 2–32 characters with no whitespace, control characters or colons. A blank or invalid value keeps `/agent`. The **/agent 回复末尾** (`agent_reply_suffix`) setting changes the closing line. A blank suffix or one shorter than 4 characters keeps the default. The extension runs as a Python program.
 
+## Persona Messages
+
+Enable **Messages** in Persona settings and select the Feishu source. The existing connector signs in and supplies the chat archive. The host renders the conversation list, timeline, composer, previews and reaction controls. The plugin serves the standard messaging routes only on the private Unix socket provided by the hub. Connector-only hosts can still run over stdio.
+
+The source offers text, in-chat quoted replies, image/file uploads and reactions for known chats. The signed-in device must authorize writes. Attachments are separate messages. The timeline covers main-chat positions. It does not report remote read state, list topic replies, or supply unread counts. A local archive belongs to one account. Use separate data directories for different accounts. The agent confirmation policy for connector actions is unchanged.
+
+## Installation notes
+
 Read this before installing:
 
 - **Hub compatibility.** larkx 0.4.22 requires Persona Hub build `202611250000` or later and groups settings into connection, channel, inbox, and advanced sections. The official catalog keeps larkx 0.4.1 available for earlier Hubs.
@@ -16,6 +24,8 @@ Read this before installing:
 - [Manifest](persona-extension.json)
 
 ## Send real mentions
+
+The read-only `larkx_history` tool pages through a known chat by position. Follow its exclusive `before` cursor until zero, even across gaps. Backfilled messages support media, replies and reactions without generating archive events or inbox items. `larkx_message_emotions` accepts `include_mine` for the signed-in user's own keys. No participant list is returned. The gated action `larkx_react` sets or clears one reaction and verifies it by reading membership back.
 
 `larkx_send` accepts `mentions: [{id, name}]` using the exact person or bot and numeric id returned by `larkx_members` or `larkx_search`; write `@name` literally in `text` for each target. It builds a rich-text AT element and the notification user-id list, so the target gets a real mention rather than plain text. Without `mentions`, an @name stays ordinary text and the original send path is unchanged. Assistant replies resolve exact names from the chat's member/bot roster (via `PullChatChattersRequest`) as well as recent senders and historical mentions; unknown or ambiguous names are never guessed.
 
@@ -32,6 +42,14 @@ Read this before installing:
 Write your configured trigger prefix (default `/agent`, set via `agent_prefix`), such as `/agent <what to do>`, or mention your own signed-in Feishu account with a real rich-text @ tag in your own message. The @ tag is removed from the request. A mention without any other text uses the same context-based request as an empty trigger-prefix message.
 
 Only your own fresh live messages qualify: another person mentioning you does not invoke the assistant, and a reply ending with the configured AI-answer marker is ignored. Typing an `@name` as plain text is not a mention. Set **@自己唤起助手** (`agent_mention`, enabled by default) to `false` to allow only the configured trigger prefix (`agent_prefix`, `/agent` by default).
+
+## Allowlisted private-DM guests
+
+Guest requests are off by default. **允许指定访客私聊唤起助手** (`guest_dm_enabled`) plus **访客发送者 ID 白名单** (`guest_dm_allowed_senders`) lets the listed non-owner senders use the configured trigger prefix or a real @mention of the signed-in account in a one-to-one chat. **访客私聊 ID 白名单** (`guest_dm_allowed_chats`) optionally limits the chats as well; an empty chat list adds no chat restriction. Use the stable sender and chat IDs shown by larkx, not display names. Only fresh live main-message-stream requests qualify: groups, history catch-up, topics, quotes, ordinary messages and AI-answer markers do not.
+
+The extension sends no owner chat history, member roster, quoted content or incoming pictures with a guest request. The hub still decides whether to admit it and how to isolate, review and answer it. A guest answer must be a text answer to that exact request and chat; it is quoted under the request in the main stream, never starts a topic or adds mentions/pictures, and always gets the same mandatory AI-answer suffix. The local request and send-once records survive restarts. This setting only reduces reports of obviously ineligible messages; it is not the hub's authorization boundary.
+
+**Per-visitor rules** (`guest_dm_visitor_rules`) is a list of at most 32 objects, one per sender: `sender_id` (required), optional `chat_id` (empty means every direct chat of that sender), and `rules` (required, up to 2000 characters). An exact sender+chat rule wins over the sender-wide rule, which wins over the global `guest_dm_owner_note`. The hub parses this setting as objects (`[]visitorRule`); it is not a list of strings, and the connector itself does not read it. It needs a hub that supports flat object lists in configuration and the per-visitor-rules runtime.
 
 ## Per-topic conversations
 

@@ -114,7 +114,10 @@ test("page enforces CheckView text (<=2000), item, key, state and frame budgets"
   }));
   for (const section of detailView.sections) {
     for (const item of section.items) {
-      if (item.type === "text") assert.ok(Array.from(item.text).length <= 2000, `text exceeds 2000 runes: ${Array.from(item.text).length}`);
+      if (item.type === "text") {
+        assert.ok(typeof item.text === "string");
+        assert.ok(Array.from(item.text).length <= 2000, `text exceeds 2000 runes: ${Array.from(item.text).length}`);
+      }
     }
   }
 

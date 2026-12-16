@@ -74,7 +74,7 @@ type Runner struct {
 	StateDir            string
 	// PrincipleParaphraseMax overrides DefaultPrincipleParaphraseMax when > 0
 	// (shadow calibration / tests). PrincipleV2ShadowTimeout overrides
-	// DefaultPrincipleV2ShadowTimeout when > 0.
+	// PrincipleV2ShadowTimeoutEnv and DefaultPrincipleV2ShadowTimeout when > 0.
 	PrincipleParaphraseMax   float64
 	PrincipleV2ShadowTimeout time.Duration
 

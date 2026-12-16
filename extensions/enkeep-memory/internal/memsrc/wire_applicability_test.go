@@ -858,7 +858,7 @@ func TestFoldReadingForWireNoSend(t *testing.T) {
 		audit.NoSendReasons[settle.FoldNoSendExcludedEverywhere] != 1 {
 		t.Errorf("audit counts = %+v, want Evaluated=2 NoSend=2 Attached=0 no_groups=1 excluded_everywhere=1", audit)
 	}
-	wantIDs := []string{"synth-empty", "e-orchard-excluded-all"}
+	wantIDs := []string{"e-orchard-excluded-all", "synth-empty"}
 	if !reflect.DeepEqual(audit.NoSendIDs, wantIDs) {
 		t.Errorf("audit.NoSendIDs = %v, want %v", audit.NoSendIDs, wantIDs)
 	}
@@ -1539,8 +1539,17 @@ func TestHubPageWithWireApplicabilityOffByteIdenticalAndOnBehavior(t *testing.T)
 		t.Errorf("lr-orchard-01 want limited where, got ok=%v ent=%+v", ok, ent)
 	}
 	// Portrait dimension item backed by eGlobal carries any where.
-	if ent, ok := byID["portrait:"+entry.PortraitDimThinkingDecision]; !ok || ent.Where == nil || ent.Where.Mode != settle.WireModeAny {
-		t.Errorf("portrait dim want any where, got ok=%v ent=%+v", ok, ent)
+	var portraitDimEnt Entry
+	var portraitDimOK bool
+	for id, ent := range byID {
+		if strings.HasPrefix(id, "portrait:dim:"+entry.PortraitDimThinkingDecision+":") {
+			portraitDimEnt = ent
+			portraitDimOK = true
+			break
+		}
+	}
+	if !portraitDimOK || portraitDimEnt.Where == nil || portraitDimEnt.Where.Mode != settle.WireModeAny {
+		t.Errorf("portrait dim want any where, got ok=%v ent=%+v", portraitDimOK, portraitDimEnt)
 	}
 	// Pure synthetic summary items without backing entries must be present and omit where/who/when.
 	for _, synthID := range []string{"profile:overview", "portrait:overview"} {
@@ -2589,7 +2598,7 @@ func TestWireWhereExclusionSafetyAndViolationOmission(t *testing.T) {
 		onItems := portraitPoolItemsWithUnified(&store.State{}, pv, nil, map[string]bool{}, false, exitline.Options{}, true)
 		findDim := func(items []item) (item, bool) {
 			for _, it := range items {
-				if it.id() == "portrait:"+entry.PortraitDimThinkingDecision {
+				if strings.HasPrefix(it.id(), "portrait:dim:"+entry.PortraitDimThinkingDecision+":") {
 					return it, true
 				}
 			}
@@ -2871,9 +2880,9 @@ func TestWireApplicabilityHardcodedLiteralBaseline(t *testing.T) {
 	}
 
 	const wantBaselineJSON = `{"entries":[` +
-		`{"id":"e-base-03","text":"Check drip valves along south orchard terrace before sunrise","facet":"workflow","status":"active","rank":750,"subjects":["orchard-alpha","scope:project:orchard-alpha"]},` +
-		`{"id":"e-base-02","text":"Cover tender plum grafts with straw before autumn frost","facet":"world","status":"active","rank":234},` +
-		`{"id":"e-base-01","text":"Keep cedar watering cans under the north shed bench","facet":"world","status":"active","rank":234}` +
+		`{"id":"e-base-03","text":"Check drip valves along south orchard terrace before sunrise","facet":"workflow","status":"active","rank":750,"subjects":["orchard-alpha","scope:project:orchard-alpha","track:work"]},` +
+		`{"id":"e-base-02","text":"Cover tender plum grafts with straw before autumn frost","facet":"world","status":"active","rank":234,"subjects":["track:work"]},` +
+		`{"id":"e-base-01","text":"Keep cedar watering cans under the north shed bench","facet":"world","status":"active","rank":234,"subjects":["track:work"]}` +
 		`],"tagged":true,"has_more":false}`
 
 	populatedPlaceIdx := BuildWirePlaceIndex(

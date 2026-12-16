@@ -390,3 +390,99 @@ func TestMultiBackingSubjectsKeepScenarioAndProjectScope(t *testing.T) {
 		t.Errorf("multi-backing subjects leaked a global project marker: %v", e.Subjects)
 	}
 }
+
+func TestBand0StandingWireActiveAndTier1RankBounds(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	band0 := entry.ResidentLedgerItem{
+		ID:                   "lr-band0-hot",
+		Kind:                 entry.LedgerKindRule,
+		Scope:                "global",
+		Text:                 "Verify copper-loom safety latch before starting.",
+		Status:               entry.LedgerStatusProposed,
+		Origin:               "extracted",
+		PermissionPolarity:   entry.PermissionRestrictOrVerify,
+		StandingDisqualified: true,
+		HotSlotEligible:      true,
+		RecallQualified:      true,
+		VisibilityTier:       int(ledger.VisibilityTier1RecallActive),
+	}
+	tier1Max := recallWireFixture("lr-tier1-max", 1.0)
+	hardRule := entry.ResidentLedgerItem{
+		ID: "lr-hard", Kind: entry.LedgerKindRule, Scope: "global",
+		Text: "Never skip amber-kiln venting.", Status: entry.LedgerStatusHard,
+		HardReason: "user_confirmed", PermissionPolarity: entry.PermissionRestrictOrVerify,
+	}
+	guardrail := entry.ResidentLedgerItem{
+		ID: "lg-guard", Kind: entry.LedgerKindGuardrail, Scope: "global",
+		Text: "Do not equate quiet copper-loom telemetry with idle state.", Status: entry.LedgerStatusActive,
+		GuardrailExempt: true, PermissionPolarity: entry.PermissionNeutral,
+	}
+	activeRule := entry.ResidentLedgerItem{
+		ID: "lr-active", Kind: entry.LedgerKindRule, Scope: "global",
+		Text: "Log amber-kiln batch weights before sealing.", Status: entry.LedgerStatusActive,
+		ConfirmedBy: "user", PermissionPolarity: entry.PermissionNeutral,
+	}
+
+	stand := map[string]standing{
+		band0.ID: {rank: 991, text: band0.Text},
+	}
+	got := ledgerPoolItems(st, []entry.ResidentLedgerItem{band0, tier1Max, hardRule, guardrail, activeRule}, stand, map[string]bool{})
+
+	b0 := poolEntryByID(t, got, band0.ID)
+	if !b0.Standing || b0.Status != "active" {
+		t.Fatalf("Band 0 standing wire entry = %+v, want Standing=true Status=active", b0)
+	}
+	t1 := poolEntryByID(t, got, tier1Max.ID)
+	h := poolEntryByID(t, got, hardRule.ID)
+	g := poolEntryByID(t, got, guardrail.ID)
+	a := poolEntryByID(t, got, activeRule.ID)
+	if t1.Standing || t1.Status != "active" || t1.Rank < 860 || t1.Rank > 895 {
+		t.Fatalf("Tier 1 wire entry = %+v, want Standing=false Status=active Rank in 860..895", t1)
+	}
+	if !(t1.Rank < a.Rank && a.Rank < g.Rank && g.Rank < h.Rank) {
+		t.Fatalf("unexpected rank ordering: tier1=%d active=%d guardrail=%d hard=%d", t1.Rank, a.Rank, g.Rank, h.Rank)
+	}
+
+	t.Setenv(ledger.RecallTier1Env, "off")
+	offGot := ledgerPoolItems(st, []entry.ResidentLedgerItem{band0, tier1Max}, stand, map[string]bool{})
+	if b0Off := poolEntryByID(t, offGot, band0.ID); !b0Off.Standing || b0Off.Status != "active" {
+		t.Fatalf("Band 0 standing wire entry with switch off = %+v, want Standing=true Status=active", b0Off)
+	}
+	if t1Off := poolEntryByID(t, offGot, tier1Max.ID); t1Off.Status != "candidate" || t1Off.Standing {
+		t.Fatalf("Tier 1 entry with switch off = %+v, want Status=candidate Standing=false", t1Off)
+	}
+}
+
+func TestSubstantiveWorldBehaviorObjectBoostAndExpiredExclusion(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	worldObj := &entry.Entry{
+		ID:     "e-world-obj",
+		Facet:  entry.World,
+		Type:   "fact",
+		Status: entry.Stable,
+		Origin: entry.Behavior,
+		Object: "copper-loom",
+		Text:   "Use copper-loom calibration gauge for amber-kiln runs.",
+		Impact: entry.Impact{Object: "amber-kiln"},
+	}
+	expiredWork := &entry.Entry{
+		ID:      "e-expired-work",
+		Facet:   entry.Workflow,
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		ValidTo: "2026-11-01",
+		Text:    "Obsolete workflow step for copper-loom.",
+	}
+	st.Entries[worldObj.ID] = worldObj
+	st.Entries[expiredWork.ID] = expiredWork
+
+	if got := RankAsOf(worldObj, "2026-12-12"); got < 620 {
+		t.Errorf("substantive behavior world entry rank = %d, want >= 620", got)
+	}
+	if subjs := Subjects(st, worldObj); !slices.Contains(subjs, "copper-loom") || !slices.Contains(subjs, "amber-kiln") {
+		t.Errorf("substantive behavior world subjects = %v, missing object identifiers", subjs)
+	}
+	if got := RankAsOf(expiredWork, "2026-12-12"); got >= 720 {
+		t.Errorf("expired workflow entry rank = %d, must not receive stable recall boost", got)
+	}
+}

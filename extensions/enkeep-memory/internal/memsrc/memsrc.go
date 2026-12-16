@@ -29,6 +29,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/recall"
@@ -48,6 +49,19 @@ const (
 	MaxBytes = 900 << 10
 	// ProjectScopePrefix is the project-scope subject marker consumed by Hub projectScopeMatch.
 	ProjectScopePrefix = "scope:project:"
+	// SpaceSubjectPrefix indexes OriginSpace slugs into Subjects for recall matching.
+	SpaceSubjectPrefix = "space:"
+	// Closed-set dual-track namespace tags for work vs portrait/life recall separation.
+	TrackPortrait = "track:portrait"
+	TrackLife     = "track:life"
+	TrackWork     = "track:work"
+	// UTF-8 byte caps for recallable general portrait summaries so every card
+	// stays comfortably below Hub's 768 B LayerSummary threshold and 3,072 B drop cap.
+	// PortraitCardWireMaxBytes reserves extra headroom for Hub-appended Where
+	// provenance tails when wire applicability backing is active.
+	PortraitOverviewMaxBytes = 650
+	PortraitCardMaxBytes     = 450
+	PortraitCardWireMaxBytes = 420
 )
 
 // genericProjectSlugs are scope names that describe a kind of workspace rather than a named project.
@@ -64,22 +78,68 @@ var genericProjectSlugs = map[string]struct{}{
 	"work":   {},
 	"object": {}, "objects": {},
 	"global": {},
+	"main":   {},
+}
+
+func hasASCIIFoldPrefix(s, lowerPrefix string) bool {
+	if len(s) < len(lowerPrefix) {
+		return false
+	}
+	for i := 0; i < len(lowerPrefix); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerPrefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// collapseSpaces trims leading/trailing whitespace and collapses internal whitespace runs to a single space.
+func collapseSpaces(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	needsCollapse := false
+	prevSpace := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+			needsCollapse = true
+			break
+		}
+		if c == ' ' {
+			if prevSpace {
+				needsCollapse = true
+				break
+			}
+			prevSpace = true
+		} else {
+			prevSpace = false
+		}
+	}
+	if !needsCollapse {
+		return s
+	}
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // NormalizeProjectSlug canonicalizes a project scope name to match Hub normalizeRecallProject
-// (trim, strip any leading project:/scope:project: prefixes, lowercase). Generic workspace
-// words yield "" because they are not named projects.
+// (trim, strip any leading project:/scope:project: prefixes, collapse internal whitespace, lowercase).
+// Generic workspace words yield "" because they are not named projects.
 func NormalizeProjectSlug(raw string) string {
 	s := strings.TrimSpace(raw)
 	for {
-		low := strings.ToLower(s)
 		switch {
-		case strings.HasPrefix(low, ProjectScopePrefix):
+		case hasASCIIFoldPrefix(s, ProjectScopePrefix):
 			s = strings.TrimSpace(s[len(ProjectScopePrefix):])
-		case strings.HasPrefix(low, "project:"):
+		case hasASCIIFoldPrefix(s, "project:"):
 			s = strings.TrimSpace(s[len("project:"):])
 		default:
-			s = strings.ToLower(strings.TrimSpace(s))
+			s = collapseSpaces(strings.ToLower(s))
 			if s == "" {
 				return ""
 			}
@@ -104,8 +164,62 @@ func ProjectScopeSubject(raw string) string {
 func isProjectScopeSubject(s string) bool {
 	trimmed := strings.TrimSpace(s)
 	return len(trimmed) > len(ProjectScopePrefix) &&
-		strings.EqualFold(trimmed[:len(ProjectScopePrefix)], ProjectScopePrefix) &&
+		hasASCIIFoldPrefix(trimmed, ProjectScopePrefix) &&
 		NormalizeProjectSlug(trimmed) != ""
+}
+
+// projectSlugIndex holds compact, read-only project slug lookup views for one state snapshot:
+//   - authoritative: KB project rows (priority 0) and unmerged Graph project nodes (priority 2)
+//     only, excluding priority 1 self-registered ScopeProject entries. Same-priority conflicts
+//     targeting distinct canonical slugs store sentinel "" so callers never silently pick one
+//     competing project. Used for explicit ScopeProject alias canonicalization, separator-variant
+//     lookup, and compound matching.
+//   - self: priority 1 live ScopeProject slugs absent from authoritative, consulted strictly for
+//     direct exact whole-string lookup (never separator variants or compound matching) without
+//     duplicating authoritative keys.
+//   - authFirstTokens: leading atomic tokens across authoritative keys for O(1) fast-reject in
+//     compound span scans, built lazily on the first compound lookup.
+type projectSlugIndex struct {
+	authoritative   map[string]string
+	self            map[string]struct{}
+	firstTokensOnce sync.Once
+	authFirstTokens map[string]struct{}
+}
+
+func (idx *projectSlugIndex) empty() bool {
+	return idx == nil || (len(idx.authoritative) == 0 && len(idx.self) == 0)
+}
+
+func (idx *projectSlugIndex) firstTokens() map[string]struct{} {
+	if idx == nil || len(idx.authoritative) == 0 {
+		return nil
+	}
+	idx.firstTokensOnce.Do(func() {
+		toks := make(map[string]struct{}, max(1, len(idx.authoritative)/2))
+		for k := range idx.authoritative {
+			if tok := firstAtomicToken(k); tok != "" {
+				toks[tok] = struct{}{}
+			}
+		}
+		idx.authFirstTokens = toks
+	})
+	return idx.authFirstTokens
+}
+
+func (idx *projectSlugIndex) exactMap() map[string]string {
+	if idx == nil {
+		return nil
+	}
+	out := make(map[string]string, len(idx.authoritative)+len(idx.self))
+	for k, v := range idx.authoritative {
+		out[k] = v
+	}
+	for k := range idx.self {
+		if _, exists := out[k]; !exists {
+			out[k] = k
+		}
+	}
+	return out
 }
 
 // projectSlugRegistry memoizes the named projects registered in one large immutable state. Small mutable
@@ -115,97 +229,132 @@ var projectSlugRegistry struct {
 	clearGen uint64
 	st       *store.State
 	entries  int
-	slugs    map[string]string
+	idx      *projectSlugIndex
 }
 
 // registeredProjectSlugs returns normalized alias -> canonical project slug mappings for projects
-// known to the current state: knowledge-base project rows, explicit live ScopeProject names, and
-// unmerged project graph nodes. Plain object names are deliberately not registered: matching one
-// of those must not invent a project.
+// known to the current state: knowledge-base project rows, unmerged project graph nodes, and
+// explicit live ScopeProject names. Plain object names are deliberately not registered: matching one
+// of those must not invent a project. Same-priority conflicting aliases store sentinel "".
 func registeredProjectSlugs(st *store.State) map[string]string {
+	idx := registeredProjectIndex(st)
+	if idx == nil {
+		return nil
+	}
+	return idx.exactMap()
+}
+
+func registeredProjectIndex(st *store.State) *projectSlugIndex {
 	if st == nil {
 		return nil
 	}
 	if len(st.Entries) <= smallStateFingerprintMax {
-		return buildRegisteredProjectSlugs(st)
+		return buildProjectSlugIndex(st)
 	}
 	entriesLen := len(st.Entries)
 	projectSlugRegistry.RLock()
-	if projectSlugRegistry.st == st && projectSlugRegistry.entries == entriesLen {
-		slugs := projectSlugRegistry.slugs
+	if projectSlugRegistry.st == st && projectSlugRegistry.entries == entriesLen && projectSlugRegistry.idx != nil {
+		idx := projectSlugRegistry.idx
 		projectSlugRegistry.RUnlock()
-		return slugs
+		return idx
 	}
 	startGen := projectSlugRegistry.clearGen
 	projectSlugRegistry.RUnlock()
 
-	slugs := buildRegisteredProjectSlugs(st)
+	idx := buildProjectSlugIndex(st)
 	projectSlugRegistry.Lock()
 	if projectSlugRegistry.clearGen != startGen {
 		projectSlugRegistry.Unlock()
-		return slugs
+		return idx
 	}
-	if projectSlugRegistry.st == st && projectSlugRegistry.entries == entriesLen {
-		existing := projectSlugRegistry.slugs
+	if projectSlugRegistry.st == st && projectSlugRegistry.entries == entriesLen && projectSlugRegistry.idx != nil {
+		existing := projectSlugRegistry.idx
 		projectSlugRegistry.Unlock()
 		return existing
 	}
 	projectSlugRegistry.st = st
 	projectSlugRegistry.entries = entriesLen
-	projectSlugRegistry.slugs = slugs
+	projectSlugRegistry.idx = idx
 	projectSlugRegistry.Unlock()
-	return slugs
+	return idx
+}
+
+func firstAtomicToken(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] == ' ' || s[i] == '-' || s[i] == '_' {
+			return s[:i]
+		}
+	}
+	return s
 }
 
 func buildRegisteredProjectSlugs(st *store.State) map[string]string {
-	slugs := make(map[string]string)
-	priority := make(map[string]int)
-	add := func(raw, canonical string, sourcePriority int) {
-		slug := NormalizeProjectSlug(raw)
-		if slug == "" {
-			return
-		}
-		target := NormalizeProjectSlug(canonical)
-		if target == "" {
-			target = slug
-		}
-		previous, exists := slugs[slug]
-		if exists {
-			previousPriority := priority[slug]
-			if sourcePriority > previousPriority || (sourcePriority == previousPriority && target >= previous) {
+	if st == nil {
+		return nil
+	}
+	return buildProjectSlugIndex(st).exactMap()
+}
+
+func buildProjectSlugIndex(st *store.State) *projectSlugIndex {
+	if st == nil {
+		return &projectSlugIndex{}
+	}
+	var auth map[string]string
+	if st.Exits != nil && len(st.Exits.Projects) > 0 {
+		auth = make(map[string]string, len(st.Exits.Projects)*3)
+		addKB := func(slug, canonical string) {
+			if slug == "" {
 				return
 			}
+			if prev, exists := auth[slug]; exists {
+				if prev != "" && prev != canonical {
+					auth[slug] = ""
+				}
+				return
+			}
+			auth[slug] = canonical
 		}
-		slugs[slug] = target
-		priority[slug] = sourcePriority
-	}
-	if st.Exits != nil {
 		for _, p := range st.Exits.Projects {
-			canonical := NormalizeProjectSlug(p.ID)
+			idSlug := NormalizeProjectSlug(p.ID)
+			canonical := idSlug
+			nameSlug := ""
 			if canonical == "" {
-				canonical = NormalizeProjectSlug(p.Name)
+				nameSlug = NormalizeProjectSlug(p.Name)
+				canonical = nameSlug
+			} else if p.Name != "" && p.Name != p.ID {
+				nameSlug = NormalizeProjectSlug(p.Name)
 			}
 			if canonical == "" {
 				continue
 			}
-			add(p.ID, canonical, 0)
-			add(p.Name, canonical, 0)
+			addKB(idSlug, canonical)
+			addKB(nameSlug, canonical)
 			for _, alias := range p.Aliases {
-				add(alias, canonical, 0)
+				addKB(NormalizeProjectSlug(alias), canonical)
 			}
 		}
 	}
-	for _, e := range st.Entries {
-		if e == nil || !e.Live() {
-			continue
-		}
-		for _, sc := range e.Scopes {
-			if sc.Kind == entry.ScopeProject {
-				add(sc.Name, sc.Name, 1)
+	if st.Graph != nil && len(st.Graph.Nodes) > 0 {
+		var graphOwned map[string]struct{}
+		addGraph := func(slug, canonical string) {
+			if slug == "" {
+				return
 			}
+			if prev, exists := auth[slug]; exists {
+				if _, isGraph := graphOwned[slug]; isGraph && prev != "" && prev != canonical {
+					auth[slug] = ""
+				}
+				return
+			}
+			if auth == nil {
+				auth = make(map[string]string, 16)
+			}
+			if graphOwned == nil {
+				graphOwned = make(map[string]struct{}, 16)
+			}
+			auth[slug] = canonical
+			graphOwned[slug] = struct{}{}
 		}
-	}
-	if st.Graph != nil {
 		for _, n := range st.Graph.Nodes {
 			if n == nil || n.MergedInto != "" || !strings.EqualFold(strings.TrimSpace(n.Type), entry.ScopeProject) {
 				continue
@@ -218,26 +367,54 @@ func buildRegisteredProjectSlugs(st *store.State) map[string]string {
 			if canonical == "" {
 				continue
 			}
-			add(n.Name, canonical, 2)
+			addGraph(canonical, canonical)
 			for _, alias := range n.Aliases {
-				add(alias.Name, canonical, 2)
+				addGraph(NormalizeProjectSlug(alias.Name), canonical)
 			}
 		}
 	}
-	return slugs
+	var self map[string]struct{}
+	for _, e := range st.Entries {
+		if e == nil || !e.Live() {
+			continue
+		}
+		for _, sc := range e.Scopes {
+			if sc.Kind != entry.ScopeProject {
+				continue
+			}
+			slug := NormalizeProjectSlug(sc.Name)
+			if slug == "" {
+				continue
+			}
+			if _, exists := auth[slug]; exists {
+				continue
+			}
+			if self == nil {
+				self = make(map[string]struct{}, 16)
+			}
+			self[slug] = struct{}{}
+		}
+	}
+	return &projectSlugIndex{
+		authoritative: auth,
+		self:          self,
+	}
 }
 
-// normalizeProjectEntitySlug canonicalizes an object/entity reference for exact matching against
-// the registered project set. Entity prefixes are accepted because Object and ScopeObject values
-// may carry them; ordinary free text is not shortened or fuzzy matched.
+var (
+	projectEntityPrefixes = [...]string{ProjectScopePrefix, "project:", "object:", "system:", "runtime:"}
+	ledgerScopePrefixes   = [...]string{ProjectScopePrefix, "project:", "runtime:", "object:"}
+)
+
+// normalizeProjectEntitySlug canonicalizes an object/entity reference for matching against
+// the registered project set. Entity prefixes are accepted because Object, ScopeObject, and
+// ScopeRuntime values may carry them; ordinary free text is not shortened or fuzzy matched.
 func normalizeProjectEntitySlug(raw string) string {
 	s := strings.TrimSpace(raw)
-	prefixes := []string{ProjectScopePrefix, "project:", "object:", "system:", "runtime:"}
 	for {
-		low := strings.ToLower(s)
 		matched := ""
-		for _, prefix := range prefixes {
-			if strings.HasPrefix(low, prefix) {
+		for _, prefix := range projectEntityPrefixes {
+			if hasASCIIFoldPrefix(s, prefix) {
 				matched = prefix
 				break
 			}
@@ -249,11 +426,535 @@ func normalizeProjectEntitySlug(raw string) string {
 	}
 }
 
+func hasProjectScopePrefix(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	return len(trimmed) >= len(ProjectScopePrefix) &&
+		hasASCIIFoldPrefix(trimmed, ProjectScopePrefix)
+}
+
+func collapseProjectSep(s string, sep byte) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	lastSep := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == ' ' || c == '-' || c == '_' {
+			if !lastSep {
+				b.WriteByte(sep)
+				lastSep = true
+			}
+			continue
+		}
+		b.WriteByte(c)
+		lastSep = false
+	}
+	out := b.String()
+	if len(out) > 0 && out[len(out)-1] == sep {
+		out = out[:len(out)-1]
+	}
+	return out
+}
+
+// lookupTableExact resolves an already-normalized, lowercased, space-collapsed slug against table
+// (exact key or space/hyphen/underscore separator variants). A key present with sentinel ""
+// represents a same-priority conflict and immediately reports ambiguous=true.
+func lookupTableExact(slug string, table map[string]string) (canonical string, matched bool, ambiguous bool) {
+	if slug == "" || len(table) == 0 {
+		return "", false, false
+	}
+	if c, exists := table[slug]; exists {
+		if c == "" {
+			return "", false, true
+		}
+		return c, true, false
+	}
+	if !strings.ContainsAny(slug, " -_") {
+		return "", false, false
+	}
+	var found string
+	for _, sep := range [3]byte{'-', ' ', '_'} {
+		v := collapseProjectSep(slug, sep)
+		if v == "" || v == slug {
+			continue
+		}
+		if _, generic := genericProjectSlugs[v]; generic {
+			continue
+		}
+		c, exists := table[v]
+		if !exists {
+			continue
+		}
+		if c == "" {
+			return "", false, true
+		}
+		if found == "" {
+			found = c
+		} else if found != c {
+			return "", false, true
+		}
+	}
+	if found != "" {
+		return found, true, false
+	}
+	return "", false, false
+}
+
+// canonicalRegisteredProjectSlug normalizes a ScopeProject or ledger project: name and maps known
+// aliases and separator variants against authoritative registered projects (KB/graph). Ambiguous
+// conflicts, unregistered names, and empty registries fall back to their own normalized slug so
+// explicit project scopes remain backward-compatible; generic workspace words yield "".
+func canonicalRegisteredProjectSlug(raw string, idx *projectSlugIndex) string {
+	slug := NormalizeProjectSlug(raw)
+	if slug == "" {
+		return ""
+	}
+	if idx != nil && len(idx.authoritative) > 0 {
+		if c, ok, amb := lookupTableExact(slug, idx.authoritative); ok && !amb {
+			return c
+		}
+	}
+	return slug
+}
+
+// isCompoundProjectStopword reports whether s is a common technical or environment word that
+// must never trigger compound/sub-fragment project locking even if registered. Exact whole-string
+// matches do not consult this list.
+func isCompoundProjectStopword(s string) bool {
+	switch s {
+	case "app", "apps", "api", "apis", "web", "doc", "docs", "cli",
+		"core", "common", "lib", "libs", "util", "utils",
+		"test", "tests", "dev", "prod", "production", "staging", "stage",
+		"main", "master", "server", "client", "service", "services",
+		"data", "config", "configs", "linux", "macos", "windows", "docker",
+		"local", "remote", "cloud", "infra", "build", "deploy", "release",
+		"script", "scripts", "bin", "cmd", "pkg", "internal", "src", "ops",
+		"tool", "tools", "ci", "cd", "assets", "static", "public", "private",
+		"tmp", "temp", "log", "logs", "cache", "backup", "backups",
+		"worker", "agent", "bot", "hub", "ui", "ux", "sdk", "mcp":
+		return true
+	default:
+		return false
+	}
+}
+
+// lookupCompoundProjectToken resolves an already-normalized, lowercased candidate token inside
+// a compound object name against authoritative sources (KB + graph only, excluding self-registered
+// ScopeProject entries). Generic words, compound stopwords, and tokens below minRunes are rejected.
+func lookupCompoundProjectToken(norm string, idx *projectSlugIndex, minRunes int) (canonical string, matched bool, ambiguous bool) {
+	if norm == "" || idx == nil || len(idx.authoritative) == 0 {
+		return "", false, false
+	}
+	if utf8.RuneCountInString(norm) < minRunes {
+		return "", false, false
+	}
+	if _, generic := genericProjectSlugs[norm]; generic {
+		return "", false, false
+	}
+	if isCompoundProjectStopword(norm) {
+		return "", false, false
+	}
+	c, ok, amb := lookupTableExact(norm, idx.authoritative)
+	if amb {
+		return "", false, true
+	}
+	if !ok {
+		return "", false, false
+	}
+	if isCompoundProjectStopword(c) || utf8.RuneCountInString(c) < minRunes {
+		return "", false, false
+	}
+	return c, true, false
+}
+
+type projectSpan struct {
+	start     int
+	end       int
+	canonical string
+	anchored  bool
+}
+
+// filterMaximalProjectSpans discards any matched span strictly contained inside a longer matched span,
+// preventing a shorter registered project prefix from falsely conflicting with a longer registered
+// project covering the same tokens.
+func filterMaximalProjectSpans(spans []projectSpan) []projectSpan {
+	if len(spans) <= 1 {
+		return spans
+	}
+	out := make([]projectSpan, 0, len(spans))
+	for i, a := range spans {
+		contained := false
+		for j, b := range spans {
+			if i == j {
+				continue
+			}
+			if b.start <= a.start && a.end <= b.end && (b.start < a.start || a.end < b.end) {
+				contained = true
+				break
+			}
+		}
+		if !contained {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func splitCompoundIdentParts(seg string) []string {
+	return strings.FieldsFunc(seg, func(r rune) bool {
+		return r == '-' || r == '_'
+	})
+}
+
+// matchCompoundIdentToken returns all distinct canonical projects matched on exact or
+// hyphen/underscore boundaries within a single token, plus the subset of spans anchored either
+// at part 0 or at the final part for multi-part project names (e.g. "staging-orchard-app").
+// Single-part sub-fragments require >= 4 runes so short names never lock common English compounds.
+func matchCompoundIdentToken(seg string, idx *projectSlugIndex, wholeMinRunes int) (allCanonicals []string, anchoredCanonicals []string, ambiguous bool) {
+	seg = strings.TrimSpace(seg)
+	if seg == "" || idx == nil || len(idx.authoritative) == 0 {
+		return nil, nil, false
+	}
+	if len(seg) > 4 && strings.HasSuffix(seg, ".git") {
+		seg = seg[:len(seg)-4]
+	}
+	if c, ok, amb := lookupCompoundProjectToken(seg, idx, wholeMinRunes); amb {
+		return nil, nil, true
+	} else if ok {
+		return []string{c}, []string{c}, false
+	}
+	parts := splitCompoundIdentParts(seg)
+	if len(parts) <= 1 {
+		return nil, nil, false
+	}
+	if len(parts) > 16 {
+		return nil, nil, true
+	}
+	firstTokens := idx.firstTokens()
+	const maxSpanParts = 6
+	var spans []projectSpan
+	for i := 0; i < len(parts); i++ {
+		if _, ok := firstTokens[parts[i]]; !ok {
+			continue
+		}
+		limit := min(len(parts), i+maxSpanParts)
+		for j := i; j < limit; j++ {
+			if i == 0 && j == len(parts)-1 {
+				continue
+			}
+			var cand string
+			if i == j {
+				cand = parts[i]
+			} else {
+				cand = strings.Join(parts[i:j+1], "-")
+			}
+			c, ok, amb := lookupCompoundProjectToken(cand, idx, 4)
+			if amb {
+				return nil, nil, true
+			}
+			if ok {
+				anchored := i == 0 || (j == len(parts)-1 && j > i)
+				spans = append(spans, projectSpan{start: i, end: j, canonical: c, anchored: anchored})
+			}
+		}
+	}
+	spans = filterMaximalProjectSpans(spans)
+	for _, sp := range spans {
+		if !slices.Contains(allCanonicals, sp.canonical) {
+			allCanonicals = append(allCanonicals, sp.canonical)
+		}
+		if sp.anchored && !slices.Contains(anchoredCanonicals, sp.canonical) {
+			anchoredCanonicals = append(anchoredCanonicals, sp.canonical)
+		}
+	}
+	return allCanonicals, anchoredCanonicals, len(allCanonicals) > 1
+}
+
+func isSecondaryCompoundSep(r rune) bool {
+	switch r {
+	case ' ', '\t', '\n', '\r', ',', ';', '|', '(', ')', '[', ']', '{', '}',
+		'（', '）', '【', '】', '、', '，', '；', '+', '&', '→', '—', '–', '·':
+		return true
+	default:
+		return false
+	}
+}
+
+func splitCompoundWords(s string) []string {
+	raw := strings.FieldsFunc(s, isSecondaryCompoundSep)
+	out := make([]string, 0, len(raw))
+	for _, w := range raw {
+		w = strings.Trim(w, "\"'`")
+		if w == "" || strings.Trim(w, "-<>=") == "" {
+			continue
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
+func scanCompoundWords(words []string, idx *projectSlugIndex, singleWordMinRunes int) (spans []projectSpan, canonicals []string, ambiguous bool) {
+	if idx == nil || len(idx.authoritative) == 0 {
+		return nil, nil, false
+	}
+	const maxSpanWords = 5
+	var firstTokens map[string]struct{}
+	for i := 0; i < len(words); i++ {
+		allC, anchC, amb := matchCompoundIdentToken(words[i], idx, singleWordMinRunes)
+		if amb {
+			return nil, nil, true
+		}
+		for _, c := range allC {
+			spans = append(spans, projectSpan{
+				start:     i,
+				end:       i,
+				canonical: c,
+				anchored:  slices.Contains(anchC, c),
+			})
+		}
+		if i+1 >= len(words) {
+			continue
+		}
+		if firstTokens == nil {
+			firstTokens = idx.firstTokens()
+		}
+		if _, ok := firstTokens[firstAtomicToken(words[i])]; !ok {
+			continue
+		}
+		limit := min(len(words), i+maxSpanWords)
+		for j := i + 1; j < limit; j++ {
+			cand := strings.Join(words[i:j+1], " ")
+			c, ok, amb := lookupCompoundProjectToken(cand, idx, 4)
+			if amb {
+				return nil, nil, true
+			}
+			if ok {
+				spans = append(spans, projectSpan{start: i, end: j, canonical: c, anchored: true})
+			}
+		}
+	}
+	spans = filterMaximalProjectSpans(spans)
+	for _, sp := range spans {
+		if !slices.Contains(canonicals, sp.canonical) {
+			canonicals = append(canonicals, sp.canonical)
+		}
+	}
+	return spans, canonicals, len(canonicals) > 1
+}
+
+func splitStructuralSegments(slug string) []string {
+	normalized := strings.ReplaceAll(slug, " - ", "|")
+	normalized = strings.ReplaceAll(normalized, " — ", "|")
+	normalized = strings.ReplaceAll(normalized, " – ", "|")
+	return strings.FieldsFunc(normalized, func(r rune) bool {
+		return r == '/' || r == '\\' || r == ':' || r == '|'
+	})
+}
+
+type projectMatchResult struct {
+	canonical string
+	ambiguous bool
+}
+
+// matchRegisteredProjectSlug resolves an object, runtime, or world entity reference to a single
+// canonical registered project slug. Exact matches consult authoritative sources first (including
+// separator variants), then direct exact self-registered ScopeProject keys (without separator
+// variants). Compound matches consult authoritative sources (KB + graph) only, apply strict
+// anchoring, short-name (<4 rune), length-bound, and stopword guards, and fail closed ("") on
+// ambiguity, generic words, person: references, non-boundary substrings, ordinary free text, or
+// multi-project compounds.
+func matchRegisteredProjectSlug(raw string, idx *projectSlugIndex) string {
+	return matchRegisteredProjectSlugResult(raw, idx).canonical
+}
+
+func matchRegisteredProjectSlugResult(raw string, idx *projectSlugIndex) projectMatchResult {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || idx == nil || idx.empty() {
+		return projectMatchResult{}
+	}
+	if hasASCIIFoldPrefix(trimmed, "person:") {
+		return projectMatchResult{}
+	}
+	slug := normalizeProjectEntitySlug(trimmed)
+	if slug == "" {
+		return projectMatchResult{}
+	}
+	// 1. Exact whole-string match: authoritative first (including separator variants so they beat
+	// self-registration), followed by direct exact lookup against self-registered names only
+	// (never expanding separator variants for self-registered entries).
+	if c, ok, amb := lookupTableExact(slug, idx.authoritative); amb {
+		return projectMatchResult{ambiguous: true}
+	} else if ok {
+		return projectMatchResult{canonical: c}
+	}
+	if _, ok := idx.self[slug]; ok {
+		return projectMatchResult{canonical: slug}
+	}
+
+	// Compound matching uses authoritative sources (KB + graph) exclusively.
+	if len(idx.authoritative) == 0 {
+		return projectMatchResult{}
+	}
+
+	hasStructuralSep := strings.ContainsAny(slug, "/\\:|") ||
+		strings.Contains(slug, " - ") ||
+		strings.Contains(slug, " — ") ||
+		strings.Contains(slug, " – ")
+	if hasStructuralSep {
+		segments := splitStructuralSegments(slug)
+		var allFound []string
+		var anchoredFound []string
+		for _, seg := range segments {
+			words := splitCompoundWords(seg)
+			if len(words) == 0 {
+				continue
+			}
+			if len(words) > 12 {
+				return projectMatchResult{ambiguous: true}
+			}
+			singleWordMinRunes := 2
+			if len(words) > 1 {
+				singleWordMinRunes = 4
+			}
+			spans, canonicals, amb := scanCompoundWords(words, idx, singleWordMinRunes)
+			if amb {
+				return projectMatchResult{ambiguous: true}
+			}
+			for _, c := range canonicals {
+				if !slices.Contains(allFound, c) {
+					allFound = append(allFound, c)
+				}
+			}
+			if len(allFound) > 1 {
+				return projectMatchResult{ambiguous: true}
+			}
+			if len(words) == 1 {
+				for _, sp := range spans {
+					if sp.anchored && !slices.Contains(anchoredFound, sp.canonical) {
+						anchoredFound = append(anchoredFound, sp.canonical)
+					}
+				}
+			} else if len(words) <= 6 {
+				for _, sp := range spans {
+					if sp.start == 0 && sp.anchored && !slices.Contains(anchoredFound, sp.canonical) {
+						anchoredFound = append(anchoredFound, sp.canonical)
+					}
+				}
+			}
+		}
+		if len(allFound) != 1 || len(anchoredFound) != 1 || allFound[0] != anchoredFound[0] {
+			return projectMatchResult{}
+		}
+		return projectMatchResult{canonical: anchoredFound[0]}
+	}
+
+	words := splitCompoundWords(slug)
+	if len(words) == 0 || len(words) > 6 {
+		return projectMatchResult{}
+	}
+	spans, canonicals, amb := scanCompoundWords(words, idx, 4)
+	if amb || len(canonicals) > 1 {
+		return projectMatchResult{ambiguous: true}
+	}
+	if len(canonicals) != 1 {
+		return projectMatchResult{}
+	}
+	if len(words) == 1 {
+		for _, sp := range spans {
+			if sp.anchored && sp.canonical == canonicals[0] {
+				return projectMatchResult{canonical: canonicals[0]}
+			}
+		}
+		return projectMatchResult{}
+	}
+	for _, sp := range spans {
+		if sp.start == 0 && sp.anchored && sp.canonical == canonicals[0] {
+			return projectMatchResult{canonical: canonicals[0]}
+		}
+	}
+	return projectMatchResult{}
+}
+
+func stripLedgerScopePrefixes(raw string) string {
+	bare := strings.TrimSpace(raw)
+	for {
+		stripped := false
+		for _, p := range ledgerScopePrefixes {
+			if hasASCIIFoldPrefix(bare, p) {
+				bare = strings.TrimSpace(bare[len(p):])
+				stripped = true
+				break
+			}
+		}
+		if !stripped {
+			return bare
+		}
+	}
+}
+
+// isGlobalLedgerScope reports whether a ledger rule's Scope is global (empty, "global",
+// or project:/scope:project: resolving to "global").
+func isGlobalLedgerScope(scope string) bool {
+	sc := strings.TrimSpace(scope)
+	if sc == "" || strings.EqualFold(sc, "global") {
+		return true
+	}
+	low := strings.ToLower(sc)
+	if !strings.HasPrefix(low, "project:") && !strings.HasPrefix(low, ProjectScopePrefix) {
+		return false
+	}
+	return strings.EqualFold(stripLedgerScopePrefixes(sc), "global")
+}
+
+func filterLedgerRuleSubjects(subjs []string, blockProjectScopes bool, allowedProjectScopes []string, idx *projectSlugIndex) []string {
+	if len(subjs) == 0 {
+		return subjs
+	}
+	needsRewrite := false
+	for _, s := range subjs {
+		if hasProjectScopePrefix(s) {
+			needsRewrite = true
+			break
+		}
+	}
+	if !needsRewrite {
+		return subjs
+	}
+	out := make([]string, 0, len(subjs))
+	for _, s := range subjs {
+		if !hasProjectScopePrefix(s) {
+			out = append(out, s)
+			continue
+		}
+		if blockProjectScopes {
+			continue
+		}
+		canonical := canonicalRegisteredProjectSlug(s, idx)
+		if canonical == "" {
+			continue
+		}
+		ps := ProjectScopeSubject(canonical)
+		if ps == "" {
+			continue
+		}
+		if len(allowedProjectScopes) > 0 && !slices.Contains(allowedProjectScopes, ps) {
+			continue
+		}
+		out = append(out, ps)
+	}
+	return out
+}
+
 // Params is memory.entries' parameters (wire.MemoryEntriesParams; local until the SDK copy carries the types).
 type Params struct {
 	Contribution string `json:"contribution"`
 	Limit        int    `json:"limit"`
 	After        string `json:"after,omitempty"`
+	// Optional Contract 2 scene-query parameters (all omitempty; omitted by older Hubs).
+	Space    string   `json:"space,omitempty"`
+	Domain   string   `json:"domain,omitempty"`
+	Query    string   `json:"query,omitempty"`
+	Projects []string `json:"projects,omitempty"`
+	Layers   []string `json:"layers,omitempty"`
 	// ResidentBytes is the room the standing set is chosen for (the resident_bytes setting; 0: ResidentBytes).
 	ResidentBytes int `json:"-"`
 	// AsOfDay (YYYY-MM-DD) is the explicit evaluation day for time-dependent standing/decay rules
@@ -322,6 +1023,13 @@ type Params struct {
 	// caller only inspects standing/wire counts (such as offline wire-applicability
 	// audits) and never pages unified recall items. Wire-invisible (json:"-").
 	SkipUnifiedMeta bool `json:"-"`
+	// ActiveSources optionally maps explicitly retired source refs/paths to false
+	// (forwarded to CompileOptions.ActiveSources under StandingProfileNucleus4K).
+	// Wire-invisible (json:"-").
+	ActiveSources map[string]bool `json:"-"`
+	// SceneScanCap optionally overrides the per-page base-item scan cap when scene
+	// filtering is active (0 uses max(limit*20, 400)). Wire-invisible (json:"-").
+	SceneScanCap int `json:"-"`
 }
 
 // Result is one page (wire.MemoryEntriesResult).
@@ -338,19 +1046,29 @@ type Result struct {
 }
 
 // Entry is one entry (wire.MemoryEntry).
+// Where/Who/When preserve the existing closed wire schema untouched.
+// Layer/Domain/Topic/SourceRef/UpdatedAt/SpeakerVerified are additive Contract 2
+// fields (all omitempty; omitted on legacy/core15/applicability calls without scene params).
 type Entry struct {
-	ID          string            `json:"id"`
-	Text        string            `json:"text"`
-	Facet       string            `json:"facet,omitempty"`
-	Status      string            `json:"status"`
-	OriginSpace string            `json:"origin_space,omitempty"`
-	Categories  []string          `json:"categories,omitempty"`
-	Standing    bool              `json:"standing,omitempty"`
-	Rank        int               `json:"rank,omitempty"`
-	Subjects    []string          `json:"subjects,omitempty"`
-	Where       *settle.WireWhere `json:"where,omitempty"`
-	Who         *settle.WireWho   `json:"who,omitempty"`
-	When        *settle.WireWhen  `json:"when,omitempty"`
+	ID              string            `json:"id"`
+	Text            string            `json:"text"`
+	Facet           string            `json:"facet,omitempty"`
+	Status          string            `json:"status"`
+	OriginSpace     string            `json:"origin_space,omitempty"`
+	Categories      []string          `json:"categories,omitempty"`
+	Standing        bool              `json:"standing,omitempty"`
+	Rank            int               `json:"rank,omitempty"`
+	Subjects        []string          `json:"subjects,omitempty"`
+	Where           *settle.WireWhere `json:"where,omitempty"`
+	Who             *settle.WireWho   `json:"who,omitempty"`
+	When            *settle.WireWhen  `json:"when,omitempty"`
+	Layer           string            `json:"layer,omitempty"`
+	Domain          string            `json:"domain,omitempty"`
+	Topic           string            `json:"topic,omitempty"`
+	SourceRef       string            `json:"source_ref,omitempty"`
+	UpdatedAt       string            `json:"updated_at,omitempty"`
+	SpeakerVerified *bool             `json:"speaker_verified,omitempty"`
+	Supersedes      string            `json:"supersedes,omitempty"`
 }
 
 // ErrBadAfter is an after this source did not give.
@@ -510,6 +1228,7 @@ type Extra struct {
 	Portrait         *entry.PortraitExportView    // 10-dimension user portrait snapshot
 	PersonPortraits  []entry.PersonPortraitExport // Focus people dual-channel portrait exports
 	RejectedLineages []entry.LineageTombstone     // shared rejection tombstones blocking resurrection
+	Stances          []entry.StanceExportView     `json:"Stances,omitempty"` // isolated stance/domain_principle projections (dynamic recall only)
 }
 
 func (it item) id() string {
@@ -520,14 +1239,17 @@ func (it item) id() string {
 }
 
 // key is the cursor: the last answered entry's place in the order.
+// H binds the cursor to the scene-filter parameter hash when Contract 2 scene
+// parameters are present (omitted when empty so legacy cursors stay identical).
 type key struct {
 	S bool   `json:"s"`
 	R int    `json:"r"`
 	L string `json:"l"`
 	I string `json:"i"`
+	H string `json:"h,omitempty"`
 }
 
-func (it item) key() key { return key{it.standing, it.rank, it.last, it.id()} }
+func (it item) key() key { return key{S: it.standing, R: it.rank, L: it.last, I: it.id()} }
 
 // before says whether a comes before b: standing first, then rank, then newest, then id.
 func before(a, b key) bool {
@@ -698,6 +1420,10 @@ const (
 	recentCorrectionWindowDays = 7
 	recentCorrectionMaxBonus   = 120
 	recentCorrectionRankCap    = 945
+	// recentLedgerCorrectionRankCap bounds boosted Tier 1 proposed ledger rules
+	// strictly below default active (910), guardrail (935), and hard (945) ranks
+	// while still outranking baseline Tier 1 proposed items (860..895).
+	recentLedgerCorrectionRankCap = 905
 )
 
 // recentExplicitCorrectionRecall admits a fresh, directly quoted self-correction to the non-standing
@@ -758,16 +1484,135 @@ func recentExplicitCorrectionRecallResolved(st *store.State, e *entry.Entry, asO
 	}
 	// Run expensive Unicode regex polarity/script guards only after all O(1) eligibility
 	// and 7-day owner-quote freshness checks pass.
-	if entry.IsAssistantReportingScript(e) || entry.ClassifyEntryPermissionPolarity(e, "") == entry.PermissionGrantOrRelax {
+	if entry.IsAdhocIncidentShell(e) || entry.IsAssistantReportingScript(e) ||
+		entry.ClassifyEntryPermissionPolarity(e, "") == entry.PermissionGrantOrRelax {
 		return 0, false
 	}
 	bonus := recentCorrectionMaxBonus * (recentCorrectionWindowDays - age) / recentCorrectionWindowDays
 	return bonus, true
 }
 
+// recentLedgerCorrectionRecallBonus computes the decaying 7-day priority boost
+// for a Tier 1 proposed ledger rule backed by a fresh direct owner-quoted
+// correction, while enforcing the fail-closed Tier 0 safety floor across rule
+// fields and every live backing entry.
+//
+// Performance: performs only O(1) freshness and owner-quote checks first and
+// returns immediately when no backing entry has a fresh (0..7d) direct
+// correction, avoiding Unicode regex polarity/shell scans on the common path.
+func recentLedgerCorrectionRecallBonus(st *store.State, r entry.ResidentLedgerItem, asOfDay string, asOfResolved bool) (int, bool) {
+	if st == nil || len(r.CoveredIDs) == 0 {
+		return 0, false
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Origin), "seed_hypothesis") {
+		return 0, false
+	}
+	if strings.EqualFold(strings.TrimSpace(r.PermissionPolarity), entry.PermissionGrantOrRelax) {
+		return 0, false
+	}
+	if !asOfResolved {
+		asOfDay, _ = resolveAsOf(asOfDay)
+	}
+
+	// Pass 1 (O(1) only): collect live backing entries and check whether any
+	// backing entry carries a fresh (0..7d) direct owner-quoted correction.
+	type freshBacking struct {
+		e   *entry.Entry
+		age int
+	}
+	var liveBacking []*entry.Entry
+	var freshCandidates []freshBacking
+	seen := make(map[string]bool, len(r.CoveredIDs))
+	for _, rawID := range r.CoveredIDs {
+		id := baseLineageID(rawID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		e := st.Entries[id]
+		if e == nil || !e.Live() {
+			continue
+		}
+		if slices.ContainsFunc(e.Flags, func(f string) bool {
+			return strings.EqualFold(strings.TrimSpace(f), entry.PermissionGrantOrRelax)
+		}) {
+			return 0, false
+		}
+		liveBacking = append(liveBacking, e)
+		if e.Status == entry.Dormant || e.Inferred || entry.IsAssistantNote(e.Origin) || len(e.Evidence) == 0 {
+			continue
+		}
+		fastDay := entry.FastHotDay(e)
+		isCorr := strings.EqualFold(strings.TrimSpace(e.Type), "correction")
+		if fastDay == "" && !isCorr {
+			continue
+		}
+		age := recentCorrectionWindowDays + 1
+		consider := func(day string) {
+			a, ok := entry.AgeDays(day, asOfDay)
+			if !ok || a < 0 || a > recentCorrectionWindowDays {
+				return
+			}
+			if a < age {
+				age = a
+			}
+		}
+		for _, ev := range e.Evidence {
+			if !isDirectOwnerQuoteRow(st, ev) {
+				continue
+			}
+			// Only fresh (0..7d) owner-quoted correction evidence qualifies:
+			// type=="correction" rows, or fast_hot entries carrying a fresh
+			// direct_self_correction owner quote (durable fast_hot + stale/ordinary
+			// quotes never earn the correction boost).
+			if isCorr || (!ev.Reported && ev.Authority == entry.AuthDirectSelfCorrection) {
+				consider(ev.Day)
+			}
+		}
+		if age <= recentCorrectionWindowDays {
+			freshCandidates = append(freshCandidates, freshBacking{e: e, age: age})
+		}
+	}
+	if len(freshCandidates) == 0 {
+		return 0, false
+	}
+
+	// Pass 2 (only when a fresh 0..7d direct correction exists): enforce the
+	// full fail-closed Tier 0 safety floor across rule fields and every live
+	// backing entry.
+	for _, field := range []string{r.Text, r.CompactText, r.Exception, r.Situation} {
+		if strings.TrimSpace(field) != "" && entry.ClassifyPermissionPolarity(field, "") == entry.PermissionGrantOrRelax {
+			return 0, false
+		}
+	}
+	rawText := r.EffectiveText()
+	if entry.IsAdhocIncidentShellText(rawText) || entry.IsAssistantReportingScriptText(rawText) {
+		return 0, false
+	}
+	for _, e := range liveBacking {
+		if entry.ClassifyEntryPermissionPolarity(e, "") == entry.PermissionGrantOrRelax {
+			return 0, false
+		}
+	}
+	bestAge := recentCorrectionWindowDays + 1
+	for _, fc := range freshCandidates {
+		if entry.IsAdhocIncidentShell(fc.e) || entry.IsAssistantReportingScript(fc.e) {
+			continue
+		}
+		if fc.age < bestAge {
+			bestAge = fc.age
+		}
+	}
+	if bestAge > recentCorrectionWindowDays {
+		return 0, false
+	}
+	bonus := recentCorrectionMaxBonus * (recentCorrectionWindowDays - bestAge) / recentCorrectionWindowDays
+	return bonus, true
+}
+
 // isDirectOwnerQuoteRow applies the shared owner-attribution guard to one evidence row.
-// Historical backfill, blank quotes, unresolved speakers, reported/inferred material and
-// automated sessions never qualify.
+// Historical backfill, blank quotes, unresolved or non-self speakers, mismatched roles,
+// reported/inferred material, and automated sessions never qualify.
 func isDirectOwnerQuoteRow(st *store.State, ev entry.Evidence) bool {
 	if strings.EqualFold(strings.TrimSpace(ev.Era), entry.EraHistory) {
 		return false
@@ -778,7 +1623,18 @@ func isDirectOwnerQuoteRow(st *store.State, ev entry.Evidence) bool {
 	if ev.Who != entry.WhoSelf {
 		return false
 	}
-	return entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault)
+	if strings.EqualFold(strings.TrimSpace(ev.Role), "other") {
+		return false
+	}
+	hint := st.QuoteHint(ev.Ref)
+	if entry.IsExcludedOwnerQuote(ev, hint, entry.ProfileDefault) {
+		return false
+	}
+	if strings.TrimSpace(ev.Source) == entry.SrcAgent &&
+		strings.Contains(strings.ToLower(strings.TrimSpace(ev.Ref)), "enkeep.ses_") {
+		return entry.IsOwnerQuote(ev, hint, entry.ProfileDefault)
+	}
+	return true
 }
 
 // Rank orders entries by how much they matter (0 to 940; pinned 1000), not by how new they are:
@@ -834,11 +1690,38 @@ func rankAsOfResolved(e *entry.Entry, asOfDay string, asOfResolved bool, weakNow
 		if r < 720 && stableWorkMethodRecall(e) {
 			r = 720
 		}
-		if r < 620 && substantiveWorldRecall(e) {
+		if r < 620 && (substantiveWorldRecall(e) || substantivePersonaRecall(e)) {
 			r = 620
 		}
 	}
 	return max(0, min(891, r))
+}
+
+func isTransientWorkPersona(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(e.Domain), entry.Life) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(e.Type)) {
+	case "current_work", "在做的事", "status", "wip", "temp", "temporary", "incident", "current_task":
+		return true
+	}
+	return false
+}
+
+// substantivePersonaRecall grants durable, non-transient Persona facts the same
+// 620 recall rank floor as substantiveWorldRecall so stable personal facts are
+// not starved below Hub's Tier1MinRank threshold.
+func substantivePersonaRecall(e *entry.Entry) bool {
+	if e == nil || e.Facet != entry.Persona || e.Status != entry.Stable || !e.Live() {
+		return false
+	}
+	if strings.TrimSpace(e.Text) == "" || entry.IsEphemeral(e) || entry.IsUntrustedAgentOnly(e) {
+		return false
+	}
+	return !isTransientWorkPersona(e)
 }
 
 func stableRecallEntry(e *entry.Entry) bool {
@@ -865,10 +1748,13 @@ func substantiveWorldRecall(e *entry.Entry) bool {
 	if e == nil || e.Facet != entry.World || e.Status != entry.Stable || !e.Live() {
 		return false
 	}
+	if e.Predicate != "" && entry.IsSkeletonPredicate(e.Predicate) && !IsUserOwned(e) {
+		return false
+	}
 	typ := strings.ToLower(strings.TrimSpace(e.Type))
 	pred := strings.ToLower(strings.TrimSpace(e.Predicate))
 	qualifies := substantiveWorldTypes[typ] || substantiveWorldTypes[pred] || typ == "evaluation" || pred == "evaluation" ||
-		(!entry.IsSkeletonPredicate(e.Predicate) && e.Origin == entry.Behavior &&
+		(e.Origin == entry.Behavior &&
 			(strings.TrimSpace(e.Object) != "" || strings.TrimSpace(e.Impact.Object) != ""))
 	if !qualifies {
 		return false
@@ -994,10 +1880,12 @@ type cachedTagResult struct {
 // within one immutable large snapshot *store.State (len(st.Entries) > smallStateFingerprintMax).
 // Cleared by ClearPagePoolCache() and replaced automatically on snapshot switch.
 var backfillTagsCache struct {
-	mu   sync.RWMutex
-	gen  uint64
-	st   *store.State
-	vals map[*entry.Entry]cachedTagResult
+	mu        sync.RWMutex
+	gen       uint64
+	st        *store.State
+	vals      map[*entry.Entry]cachedTagResult
+	catIntern map[string][]string
+	strIntern map[string]string
 }
 
 var (
@@ -1005,6 +1893,10 @@ var (
 	backfillTagsMisses atomic.Int64
 )
 
+// Tags returns e's categories and origin space, falling back to Payload-First
+// classification cached per immutable snapshot. Callers MUST treat the returned
+// cats slice as read-only because cached snapshots may return an interned
+// immutable slice shared across entries.
 func Tags(st *store.State, e *entry.Entry) (cats []string, space string, backfilled bool) {
 	if Tagged(st, e) {
 		return e.Cats(), e.OriginSpace, false
@@ -1031,8 +1923,39 @@ func Tags(st *store.State, e *entry.Entry) (cats []string, space string, backfil
 			if backfillTagsCache.st != st {
 				backfillTagsCache.st = st
 				backfillTagsCache.vals = make(map[*entry.Entry]cachedTagResult, 256)
+				backfillTagsCache.catIntern = make(map[string][]string, 16)
+				backfillTagsCache.strIntern = make(map[string]string, 16)
 			}
 			if len(backfillTagsCache.vals) < maxBackfillTagsCache {
+				if space != "" {
+					if s, ok := backfillTagsCache.strIntern[space]; ok {
+						space = s
+					} else {
+						cp := strings.Clone(space)
+						backfillTagsCache.strIntern[cp] = cp
+						space = cp
+					}
+				}
+				if len(cats) > 0 {
+					key := lengthPrefixedStringsKey(cats)
+					if existing, ok := backfillTagsCache.catIntern[key]; ok {
+						cats = existing
+					} else {
+						cp := make([]string, len(cats))
+						for i, c := range cats {
+							if s, ok := backfillTagsCache.strIntern[c]; ok {
+								cp[i] = s
+							} else {
+								sc := strings.Clone(c)
+								backfillTagsCache.strIntern[sc] = sc
+								cp[i] = sc
+							}
+						}
+						cp = cp[:len(cp):len(cp)]
+						backfillTagsCache.catIntern[key] = cp
+						cats = cp
+					}
+				}
 				backfillTagsCache.vals[e] = cachedTagResult{cats: cats, space: space}
 			}
 		}
@@ -1040,7 +1963,26 @@ func Tags(st *store.State, e *entry.Entry) (cats []string, space string, backfil
 		return cats, space, true
 	}
 	cats, space = backfill(st, e, 0)
+	if len(cats) > 0 {
+		cats = cats[:len(cats):len(cats)]
+	}
 	return cats, space, true
+}
+
+func lengthPrefixedStringsKey(ss []string) string {
+	var b strings.Builder
+	total := 0
+	for _, s := range ss {
+		total += len(s) + 4
+	}
+	b.Grow(total)
+	for _, s := range ss {
+		b.WriteString(strconv.Itoa(len(s)))
+		b.WriteByte(':')
+		b.WriteString(s)
+		b.WriteByte(';')
+	}
+	return b.String()
 }
 
 // backfill classifies untagged legacy entries strictly by Payload-First:
@@ -1124,20 +2066,154 @@ func backfill(st *store.State, e *entry.Entry, depth int) ([]string, string) {
 	return cats, space
 }
 
+const maxProjectMatchMemo = 4096
+
+// sharedPageRenderIndex holds immutable, read-only per-snapshot lookup indexes
+// attached to one poolBase so paginated memory.entries reads share project slug
+// resolution, bounded compound-match memoization, 1-hop skeleton graph lookup, and
+// fallback type rename maps across pages without per-page full-state scans or global
+// uncollected maps. It is collected automatically when the owning poolBase is replaced or cleared.
+type sharedPageRenderIndex struct {
+	recallTier1 bool
+
+	regOnce  sync.Once
+	regIdx   *projectSlugIndex
+	matchMu  sync.RWMutex
+	matchMem map[string]projectMatchResult
+
+	skelOnce sync.Once
+	skel     *recall.SkeletonLookup
+
+	renameOnce  sync.Once
+	typeRenames map[entry.Facet]map[string]string
+}
+
+func (idx *sharedPageRenderIndex) projectIndex(st *store.State) *projectSlugIndex {
+	idx.regOnce.Do(func() {
+		idx.regIdx = registeredProjectIndex(st)
+	})
+	return idx.regIdx
+}
+
+func (idx *sharedPageRenderIndex) matchProjectSlug(st *store.State, raw string) string {
+	return idx.matchProjectSlugResult(st, raw).canonical
+}
+
+func (idx *sharedPageRenderIndex) matchProjectSlugResult(st *store.State, raw string) projectMatchResult {
+	pidx := idx.projectIndex(st)
+	if pidx == nil || pidx.empty() || raw == "" {
+		return projectMatchResult{}
+	}
+	idx.matchMu.RLock()
+	full := false
+	if idx.matchMem != nil {
+		if got, ok := idx.matchMem[raw]; ok {
+			idx.matchMu.RUnlock()
+			return got
+		}
+		full = len(idx.matchMem) >= maxProjectMatchMemo
+	}
+	idx.matchMu.RUnlock()
+
+	got := matchRegisteredProjectSlugResult(raw, pidx)
+	if full {
+		return got
+	}
+
+	idx.matchMu.Lock()
+	if idx.matchMem == nil {
+		idx.matchMem = make(map[string]projectMatchResult, 32)
+	}
+	if len(idx.matchMem) < maxProjectMatchMemo {
+		idx.matchMem[raw] = got
+	}
+	idx.matchMu.Unlock()
+	return got
+}
+
+func (idx *sharedPageRenderIndex) skeletonNeighbors(st *store.State, entityNames []string, limit int) []string {
+	idx.skelOnce.Do(func() {
+		idx.skel = recall.NewSkeletonLookup(st)
+	})
+	return idx.skel.Neighbors(entityNames, limit)
+}
+
+func (idx *sharedPageRenderIndex) typeRenameMap(st *store.State, facet entry.Facet) map[string]string {
+	idx.renameOnce.Do(func() {
+		if st == nil || len(st.Types) == 0 {
+			return
+		}
+		m := make(map[entry.Facet]map[string]string, len(st.Types))
+		for f, defs := range st.Types {
+			m[f] = store.BuildFacetTypeRenameMap(defs)
+		}
+		idx.typeRenames = m
+	})
+	return idx.typeRenames[facet]
+}
+
 // pageRenderCtx memoizes snapshot-invariant lookups lazily within a single page render call
-// so hot pagination never repeats per-entry registry locks or unsealed graph scans.
+// (or delegates to the poolBase's shared immutable index for large snapshots) so hot
+// pagination never repeats per-page registry, graph, or type-rename scans.
 type pageRenderCtx struct {
+	shared          *sharedPageRenderIndex
 	regLoaded       bool
-	regSlugs        map[string]string
+	regIdx          *projectSlugIndex
+	matchMem        map[string]projectMatchResult
 	skelDone        bool
 	skel            *recall.SkeletonLookup
 	recallTier1Done bool
 	recallTier1     bool
+	typeRenames     map[entry.Facet]map[string]string
+}
+
+func newPageRenderCtx(base *poolBase) pageRenderCtx {
+	if base != nil && base.renderIdx != nil {
+		return pageRenderCtx{shared: base.renderIdx}
+	}
+	return pageRenderCtx{}
+}
+
+func (rc *pageRenderCtx) groupOf(st *store.State, e *entry.Entry) string {
+	if e == nil {
+		return ""
+	}
+	if rc == nil || st == nil || st.HasTypeRenameCache() {
+		return GroupOf(st, e)
+	}
+	name := strings.TrimSpace(e.Type)
+	if name == "" {
+		return ""
+	}
+	var resolved map[string]string
+	if rc.shared != nil {
+		resolved = rc.shared.typeRenameMap(st, e.Facet)
+	} else {
+		if rc.typeRenames == nil {
+			rc.typeRenames = make(map[entry.Facet]map[string]string, len(st.Types))
+		}
+		var cached bool
+		resolved, cached = rc.typeRenames[e.Facet]
+		if !cached {
+			resolved = store.BuildFacetTypeRenameMap(st.Types[e.Facet])
+			rc.typeRenames[e.Facet] = resolved
+		}
+	}
+	q := norm.Q(name)
+	if resolved != nil {
+		if target, hit := resolved[q]; hit {
+			q = target
+		}
+	}
+	return string(e.Facet) + ":" + q
 }
 
 func (rc *pageRenderCtx) recallTier1Enabled() bool {
 	if rc == nil {
 		return ledger.RecallTier1Enabled()
+	}
+	if rc.shared != nil {
+		return rc.shared.recallTier1
 	}
 	if !rc.recallTier1Done {
 		rc.recallTier1 = ledger.RecallTier1Enabled()
@@ -1146,20 +2222,60 @@ func (rc *pageRenderCtx) recallTier1Enabled() bool {
 	return rc.recallTier1
 }
 
-func (rc *pageRenderCtx) projectSlugs(st *store.State) map[string]string {
+func (rc *pageRenderCtx) projectIndex(st *store.State) *projectSlugIndex {
 	if rc == nil {
-		return registeredProjectSlugs(st)
+		return registeredProjectIndex(st)
+	}
+	if rc.shared != nil {
+		return rc.shared.projectIndex(st)
 	}
 	if !rc.regLoaded {
-		rc.regSlugs = registeredProjectSlugs(st)
+		rc.regIdx = registeredProjectIndex(st)
 		rc.regLoaded = true
 	}
-	return rc.regSlugs
+	return rc.regIdx
+}
+
+func (rc *pageRenderCtx) matchProjectSlug(st *store.State, raw string) string {
+	return rc.matchProjectSlugResult(st, raw).canonical
+}
+
+func (rc *pageRenderCtx) matchProjectSlugResult(st *store.State, raw string) projectMatchResult {
+	if raw == "" {
+		return projectMatchResult{}
+	}
+	if rc == nil {
+		return matchRegisteredProjectSlugResult(raw, registeredProjectIndex(st))
+	}
+	if rc.shared != nil {
+		return rc.shared.matchProjectSlugResult(st, raw)
+	}
+	pidx := rc.projectIndex(st)
+	if pidx == nil || pidx.empty() {
+		return projectMatchResult{}
+	}
+	if rc.matchMem != nil {
+		if got, ok := rc.matchMem[raw]; ok {
+			return got
+		}
+	}
+	got := matchRegisteredProjectSlugResult(raw, pidx)
+	if len(rc.matchMem) >= maxProjectMatchMemo {
+		return got
+	}
+	if rc.matchMem == nil {
+		rc.matchMem = make(map[string]projectMatchResult, 32)
+	}
+	rc.matchMem[raw] = got
+	return got
 }
 
 func (rc *pageRenderCtx) skeletonNeighbors(st *store.State, entityNames []string, limit int) []string {
 	if rc == nil {
 		return recall.SkeletonNeighbors(st, entityNames, limit)
+	}
+	if rc.shared != nil {
+		return rc.shared.skeletonNeighbors(st, entityNames, limit)
 	}
 	if !rc.skelDone {
 		rc.skel = recall.NewSkeletonLookup(st)
@@ -1176,6 +2292,14 @@ func Subjects(st *store.State, e *entry.Entry) []string {
 	return subjectsWithCtx(st, e, true, nil)
 }
 
+// BaseSubjects returns e's canonical subjects without opt-in recall enrichment
+// (scenario flags and deep behavior/world identifier extraction). Standing
+// projections and persisted overview patterns use this so enabling recall
+// enrichment cannot alter standing wire bytes or crowd out project scope markers.
+func BaseSubjects(st *store.State, e *entry.Entry) []string {
+	return subjectsWithCtx(st, e, false, nil)
+}
+
 // subjects is the shared projection. allowRecallEnrichment is false for a
 // permanent-standing wire entry so the opt-in recall identifier extraction
 // cannot change the standing set's bytes.
@@ -1183,7 +2307,77 @@ func subjects(st *store.State, e *entry.Entry, allowRecallEnrichment bool) []str
 	return subjectsWithCtx(st, e, allowRecallEnrichment, nil)
 }
 
+func entryHasInferredProjectCandidate(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	hasCandidate := strings.TrimSpace(e.Object) != "" || strings.TrimSpace(e.Impact.Object) != "" ||
+		(e.Facet == entry.World && (strings.TrimSpace(e.Subject) != "" || strings.TrimSpace(e.Target) != ""))
+	for _, sc := range e.Scopes {
+		if sc.Kind == entry.ScopeGlobal || (sc.Kind == entry.ScopeProject && strings.EqualFold(stripLedgerScopePrefixes(sc.Name), entry.ScopeGlobal)) {
+			return false
+		}
+		if sc.Kind == entry.ScopeProject && NormalizeProjectSlug(sc.Name) != "" {
+			return false
+		}
+		if (sc.Kind == entry.ScopeObject || sc.Kind == entry.ScopeRuntime) && strings.TrimSpace(sc.Name) != "" {
+			hasCandidate = true
+		}
+	}
+	return hasCandidate
+}
+
+func entryHasExplicitGlobalClaims(e *entry.Entry) bool {
+	if e == nil || e.Claims == nil || len(e.Claims.G) == 0 {
+		return false
+	}
+	if e.Claims.Seen == entry.ClaimsSeenRejected || e.Claims.V < 1 || e.Claims.V > entry.ClaimsVersion {
+		return false
+	}
+	hasGlobal := false
+	for _, g := range e.Claims.G {
+		for _, sc := range g.K.Sc {
+			if sc.K == entry.ScopeGlobal && !settle.ClaimGroupLegacyDefaultGlobal(g) {
+				hasGlobal = true
+			}
+			if sc.K == entry.ScopeProject && NormalizeProjectSlug(sc.N) != "" {
+				return false
+			}
+		}
+	}
+	if !hasGlobal {
+		return false
+	}
+	ok, _ := e.Claims.ReadableFor(e.Evidence)
+	return ok
+}
+
+func stripInferredProjectScopesIfUniversalWhere(st *store.State, it item, ent Entry, renderCtx *pageRenderCtx) Entry {
+	if it.e == nil || ent.Where == nil || ent.Where.Mode != settle.WireModeAny || len(ent.Where.Places) > 0 {
+		return ent
+	}
+	if !entryHasInferredProjectCandidate(it.e) {
+		return ent
+	}
+	hasMarker := false
+	for _, s := range ent.Subjects {
+		if hasProjectScopePrefix(s) {
+			hasMarker = true
+			break
+		}
+	}
+	if !hasMarker {
+		return ent
+	}
+	ent.Subjects = subjectsWithCtxOpts(st, it.e, !it.standing, renderCtx, true, false)
+	return ent
+}
+
 func subjectsWithCtx(st *store.State, e *entry.Entry, allowRecallEnrichment bool, renderCtx *pageRenderCtx) []string {
+	return subjectsWithCtxOpts(st, e, allowRecallEnrichment, renderCtx, true, true)
+}
+
+func subjectsWithCtxOpts(st *store.State, e *entry.Entry, allowRecallEnrichment bool, renderCtx *pageRenderCtx, includeProjectScopes bool, allowInferredProjectScope bool) []string {
 	var regular []string
 	var projectScopeTags []string
 	var entityNames []string
@@ -1235,43 +2429,92 @@ func subjectsWithCtx(st *store.State, e *entry.Entry, allowRecallEnrichment bool
 	if o := strings.TrimSpace(e.Impact.Object); utf8.RuneCountInString(o) <= 24 {
 		addEntity(o)
 	}
+	var projIdx *projectSlugIndex
+	var regLoaded bool
+	getProjIndex := func() *projectSlugIndex {
+		if !regLoaded {
+			regLoaded = true
+			if st != nil {
+				projIdx = renderCtx.projectIndex(st)
+			}
+		}
+		return projIdx
+	}
+	var deferredScopeObjects []string
+	scopeObjCount := 0
 	for _, sc := range e.Scopes {
-		if sc.Kind == entry.ScopeGlobal {
+		if sc.Kind == entry.ScopeGlobal || (sc.Kind == entry.ScopeProject && strings.EqualFold(stripLedgerScopePrefixes(sc.Name), entry.ScopeGlobal)) {
 			hasGlobalScope = true
 			continue
 		}
+		if sc.Kind == entry.ScopeObject {
+			scopeObjCount++
+			if scopeObjCount > 8 {
+				deferredScopeObjects = append(deferredScopeObjects, sc.Name)
+				continue
+			}
+		}
 		addEntity(sc.Name)
-		if sc.Kind == entry.ScopeProject {
-			if ps := ProjectScopeSubject(sc.Name); ps != "" {
-				if !slices.Contains(projectScopeTags, ps) {
-					projectScopeTags = append(projectScopeTags, ps)
+		if includeProjectScopes && sc.Kind == entry.ScopeProject {
+			if canonical := canonicalRegisteredProjectSlug(sc.Name, getProjIndex()); canonical != "" {
+				if ps := ProjectScopeSubject(canonical); ps != "" {
+					if !slices.Contains(projectScopeTags, ps) {
+						projectScopeTags = append(projectScopeTags, ps)
+					}
+					hasNamedProjectScope = true
 				}
-				hasNamedProjectScope = true
 			}
 		}
 	}
-	if !hasNamedProjectScope && !hasGlobalScope && st != nil {
-		// An object/scope entity that exactly names a project already registered in this state
-		// inherits the project-scope marker. Unknown object words never become project scopes.
-		registered := renderCtx.projectSlugs(st)
-		if len(registered) > 0 {
-			objectNames := make([]string, 0, len(e.Scopes)+2)
+	if includeProjectScopes && allowInferredProjectScope && !hasNamedProjectScope && !hasGlobalScope && st != nil {
+		// An object, runtime, or world entity reference inherits a project-scope marker only when
+		// all candidate fields together resolve to a single canonical registered project without
+		// ambiguity and the entry does not declare explicit global claims. Unknown words, generic
+		// terms, non-boundary substrings, multi-project intersections, and ambiguous candidates
+		// fail closed across the entire field set.
+		pidx := getProjIndex()
+		if pidx != nil && !pidx.empty() {
+			var matchedCanonical string
+			ambiguous := false
+			visit := func(raw string) bool {
+				if strings.TrimSpace(raw) == "" {
+					return true
+				}
+				var res projectMatchResult
+				if renderCtx != nil {
+					res = renderCtx.matchProjectSlugResult(st, raw)
+				} else {
+					res = matchRegisteredProjectSlugResult(raw, pidx)
+				}
+				if res.ambiguous {
+					ambiguous = true
+					return false
+				}
+				if res.canonical == "" {
+					return true
+				}
+				if matchedCanonical == "" {
+					matchedCanonical = res.canonical
+				} else if matchedCanonical != res.canonical {
+					ambiguous = true
+					return false
+				}
+				return true
+			}
 			for _, sc := range e.Scopes {
-				if sc.Kind == entry.ScopeObject {
-					objectNames = append(objectNames, sc.Name)
+				if sc.Kind == entry.ScopeObject || sc.Kind == entry.ScopeRuntime {
+					if !visit(sc.Name) {
+						break
+					}
 				}
 			}
-			objectNames = append(objectNames, e.Object, e.Impact.Object)
-			for _, raw := range objectNames {
-				slug := normalizeProjectEntitySlug(raw)
-				if slug == "" {
-					continue
+			if !ambiguous && visit(e.Object) && visit(e.Impact.Object) && e.Facet == entry.World {
+				if visit(e.Subject) {
+					visit(e.Target)
 				}
-				canonical, ok := registered[slug]
-				if !ok {
-					continue
-				}
-				if ps := ProjectScopeSubject(canonical); ps != "" && !slices.Contains(projectScopeTags, ps) {
+			}
+			if !ambiguous && matchedCanonical != "" && !entryHasExplicitGlobalClaims(e) {
+				if ps := ProjectScopeSubject(matchedCanonical); ps != "" && !slices.Contains(projectScopeTags, ps) {
 					projectScopeTags = append(projectScopeTags, ps)
 				}
 			}
@@ -1287,7 +2530,7 @@ func subjectsWithCtx(st *store.State, e *entry.Entry, allowRecallEnrichment bool
 		for _, w := range momentWords[e.Impact.Moment] {
 			add(w)
 		}
-		if g := GroupOf(st, e); g != "" && !genericTypes[e.Type] {
+		if g := renderCtx.groupOf(st, e); g != "" && !genericTypes[e.Type] {
 			add(strings.TrimPrefix(g, string(e.Facet)+":"))
 		}
 	}
@@ -1295,10 +2538,35 @@ func subjectsWithCtx(st *store.State, e *entry.Entry, allowRecallEnrichment bool
 	// set for non-standing recall, including Workflow and Judgement entries that
 	// carry no Impact.Moment. Standing projections never enter this path.
 	recallTier1 := renderCtx.recallTier1Enabled()
+	var trackTags []string
 	if allowRecallEnrichment && recallTier1 {
 		for _, w := range entry.ScenarioSubjects(entry.EntryScenarioTags(e.Flags)) {
 			add(w)
 		}
+		originSpace := validSpace(e.OriginSpace)
+		if originSpace != "" {
+			add(SpaceSubjectPrefix + originSpace)
+		}
+		if strings.EqualFold(strings.TrimSpace(e.Domain), entry.Life) || isPersonalLifeSpace(originSpace) {
+			add("life")
+			add("生活")
+			add("个人")
+		}
+		if e.Facet == entry.Persona || e.Facet == entry.People {
+			for _, w := range personaPeopleTypeSynonyms(e.Type) {
+				add(w)
+			}
+			if e.Facet == entry.Persona && !strings.EqualFold(strings.TrimSpace(e.Domain), entry.Work) && !isWorkPersonaType(e.Type) {
+				add("个人")
+				add("关于我")
+			}
+		}
+		if tr := entryTrackTag(e, originSpace, len(projectScopeTags) > 0); tr != "" {
+			trackTags = append(trackTags, tr)
+		}
+	}
+	for _, objName := range deferredScopeObjects {
+		addEntity(objName)
 	}
 	// Enrich user-owned rules, env_procedure / ops_runbook entries, and open project decisions with concrete
 	// tool/host/command identifiers and occasion cues so non-standing items stay
@@ -1321,7 +2589,7 @@ func subjectsWithCtx(st *store.State, e *entry.Entry, allowRecallEnrichment bool
 	}
 	if len(regular) < MaxSubjects {
 		deepRecallSubjects := allowRecallEnrichment && recallTier1 &&
-			(stableWorkMethodRecall(e) || substantiveWorldRecall(e))
+			(stableWorkMethodRecall(e) || substantiveWorldRecall(e) || substantivePersonaRecall(e))
 		needEnrich := isOpenDecision || deepRecallSubjects ||
 			(IsUserOwned(e) && (entry.KindOf(e) != "" || e.Facet == entry.Tools)) ||
 			e.EffectiveMemoryClass() == entry.ClassEnvProcedure ||
@@ -1345,11 +2613,10 @@ func subjectsWithCtx(st *store.State, e *entry.Entry, allowRecallEnrichment bool
 			add(nb)
 		}
 	}
-	return collectBoundedSubjects(regular, projectScopeTags)
+	return collectBoundedSubjects(regular, projectScopeTags, trackTags)
 }
 
 var (
-	uoIdentRe   = regexp.MustCompile(`[A-Za-z0-9][A-Za-z0-9_.-]{2,}`)
 	uoIdentStop = map[string]bool{
 		"the": true, "and": true, "for": true, "not": true, "all": true, "true": true, "false": true,
 		"ttl": true, "api": true, "cli": true, "url": true, "pdf": true, "json": true, "md": true,
@@ -1361,7 +2628,7 @@ var (
 		{cues: []string{"派活", "派发", "派 Agent", "安排 Agent", "主管", "task_plan", "agent_start", "agent_send", "conversation_send"}, tags: []string{"派活", "dispatch"}},
 		{cues: []string{"汇报", "交付", "结论", "摘要", "进展", "耗时", "时间戳"}, tags: []string{"汇报", "report"}},
 		{cues: []string{"提问", "追问", "请示", "确认", "待定", "选项", "大白话", "授权卡", "卡片"}, tags: []string{"提问", "ask"}},
-		{cues: []string{"开工", "执行", "plan mode", "大纲", "框架", "方案"}, tags: []string{"开工", "task"}},
+		{cues: []string{"开工", "执行", "Plan Mode", "大纲", "框架", "方案"}, tags: []string{"开工", "task"}},
 		{cues: []string{"验收", "核实", "核对", "源头", "门禁", "测试", "编译"}, tags: []string{"验收", "门禁"}},
 		{cues: []string{"排期", "估时间", "工期", "估计交付"}, tags: []string{"排期", "估时间"}},
 		{cues: []string{"密钥", "凭据", "token", "密码管理器", "password manager", "secret_env"}, tags: []string{"密钥", "凭据"}},
@@ -1370,33 +2637,93 @@ var (
 		{cues: []string{"飞书", "云文档", "多维表格"}, tags: []string{"飞书"}},
 		{cues: []string{"评审", "质疑", "分歧", "独立判断"}, tags: []string{"评审", "review"}},
 	}
+	uoOccasionsLower = func() []struct {
+		cues []string
+		tags []string
+	} {
+		out := make([]struct {
+			cues []string
+			tags []string
+		}, len(uoOccasions))
+		for i, r := range uoOccasions {
+			cues := make([]string, len(r.cues))
+			for j, c := range r.cues {
+				cues[j] = strings.ToLower(c)
+			}
+			out[i] = struct {
+				cues []string
+				tags []string
+			}{cues: cues, tags: r.tags}
+		}
+		return out
+	}()
 )
 
+func isUOIdentStart(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+func isUOIdentCont(b byte) bool {
+	return isUOIdentStart(b) || b == '_' || b == '.' || b == '-'
+}
+
+func isUOStopWordFold(s string) bool {
+	if len(s) > 5 {
+		return false
+	}
+	var buf [5]byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		buf[i] = c
+	}
+	return uoIdentStop[string(buf[:len(s)])]
+}
+
 func enrichUserOwnedSubjects(body string, add func(string)) {
-	for _, m := range uoIdentRe.FindAllString(body, -1) {
-		m = strings.Trim(m, ".-_")
-		if len(m) < 3 {
+	n := len(body)
+	for i := 0; i < n; {
+		if !isUOIdentStart(body[i]) {
+			i++
 			continue
 		}
-		low := strings.ToLower(m)
-		if uoIdentStop[low] {
-			continue
+		j := i + 1
+		for j < n && isUOIdentCont(body[j]) {
+			j++
 		}
-		hasLetter := false
-		for i := 0; i < len(low); i++ {
-			if low[i] >= 'a' && low[i] <= 'z' {
-				hasLetter = true
-				break
+		if j-i >= 3 {
+			m := strings.Trim(body[i:j], ".-_")
+			if len(m) >= 3 && !isUOStopWordFold(m) {
+				hasLetter := false
+				for k := 0; k < len(m); k++ {
+					c := m[k]
+					if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+						hasLetter = true
+						break
+					}
+				}
+				if hasLetter {
+					add(m)
+				}
 			}
 		}
-		if hasLetter {
-			add(m)
+		i = j
+	}
+	lowBody := body
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if (c >= 'A' && c <= 'Z') ||
+			(c == 0xc4 && i+1 < len(body) && body[i+1] == 0xb0) || // U+0130 'İ' -> 'i'
+			(c == 0xe2 && i+2 < len(body) && body[i+1] == 0x84 && body[i+2] == 0xaa) { // U+212A 'K' -> 'k'
+			lowBody = strings.ToLower(body)
+			break
 		}
 	}
-	lowBody := strings.ToLower(body)
-	for _, r := range uoOccasions {
+	for _, r := range uoOccasionsLower {
 		for _, cue := range r.cues {
-			if strings.Contains(lowBody, strings.ToLower(cue)) {
+			if strings.Contains(lowBody, cue) {
 				for _, t := range r.tags {
 					add(t)
 				}
@@ -1489,15 +2816,16 @@ func StandingEntriesWith(st *store.State, sum *profile.Summary, extras []Extra, 
 	room := ClampResidentBytesForProfile(p.ResidentBytes, profileName)
 	wireBacking := p.WireApplicability
 
+	rawWireSrc := p.WireSource
+	if rawWireSrc == nil {
+		rawWireSrc = p.ClaimsSource
+	}
 	effSrc, cleanupCaches := withScopedReadCachesForMode(st, p.ClaimsSource, effectiveUnified || wireBacking)
 	defer cleanupCaches()
 
-	standingItems, _, _ := buildStandingItems(st, sum, extras, room, false, asOfDay, profileName, effectiveUnified, nonMainVerified, p.UnifiedLineSession, effSrc, wireBacking)
-	if len(standingItems) == 0 {
-		return nil, nil
-	}
-
-	var wireState *wirePoolState
+	wireAppKey := ""
+	var wireOpts *WireFoldOptions
+	var standWireOpts *WireFoldOptions
 	if p.WireApplicability {
 		placeIndex := p.WirePlaceIndex
 		if placeIndex == nil {
@@ -1506,6 +2834,10 @@ func StandingEntriesWith(st *store.State, sum *profile.Summary, extras []Extra, 
 				projects = st.Exits.Projects
 			}
 			placeIndex = BuildWirePlaceIndex(projects, nil, nil, nil)
+		}
+		wireReaderKey := p.WireReaderKey
+		if wireReaderKey == "" && p.WireReader == nil && rawWireSrc != nil {
+			wireReaderKey = "src:" + rawWireSrc.EffectiveMode() + "|" + claimsSourceCacheKey(rawWireSrc)
 		}
 		wireSrc := p.WireSource
 		if wireSrc == nil || wireSrc == p.ClaimsSource {
@@ -1522,13 +2854,38 @@ func StandingEntriesWith(st *store.State, sum *profile.Summary, extras []Extra, 
 			Base:                p.WireBase,
 			Source:              wireSrc,
 			Reader:              p.WireReader,
-			ReaderKey:           p.WireReaderKey,
+			ReaderKey:           wireReaderKey,
 			UnifiedLine:         effectiveUnified,
 			PlaceIndex:          placeIndex,
 		}
-		wireState = buildWirePoolState(st, standingItems, nil, 0, nil, wo)
+		wireOpts = &wo
+		cacheable := p.WireReader == nil || wireReaderKey != ""
+		if cacheable && (p.SelfCardSurface == nil || len(p.SelfCardSurface.Entries) == 0) {
+			wireAppKey = wireApplicabilityCacheKey(true, p.WireHubReincluded, effectiveUnified, p.WireSystemID, p.WireBase, wireReaderKey, placeIndex.Version)
+			standWireOpts = wireOpts
+		}
+	}
+
+	standingItems, _, _, preAudit := buildStandingItems(st, extras, nil, room, false, asOfDay, profileName, effectiveUnified, nonMainVerified, p.UnifiedLineSession, effSrc, wireBacking, wireAppKey, standWireOpts, p.ActiveSources)
+	if len(standingItems) == 0 {
+		if wireOpts != nil && p.WireAudit != nil {
+			if preAudit != nil {
+				*p.WireAudit = preAudit.Clone()
+			} else {
+				*p.WireAudit = WireApplicabilityAudit{}
+			}
+		}
+		return nil, nil
+	}
+
+	var wireState *wirePoolState
+	if wireOpts != nil {
+		wireState = buildWirePoolState(st, standingItems, nil, 0, nil, *wireOpts)
 		if p.WireAudit != nil {
 			*p.WireAudit = wireState.audit.Clone()
+			if preAudit != nil {
+				p.WireAudit.Merge(preAudit)
+			}
 		}
 	}
 
@@ -1542,6 +2899,7 @@ func StandingEntriesWith(st *store.State, sum *profile.Summary, extras []Extra, 
 			if !keep {
 				continue
 			}
+			ent = stripInferredProjectScopesIfUniversalWhere(st, it, ent, &renderCtx)
 		}
 		if profileName == StandingProfileCore15 {
 			ent.Subjects = Core15WeldSubjects(ent.Subjects)
@@ -1557,6 +2915,11 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			return Result{}, Counts{}, err
 		}
 	}
+	// Keep any pending post-build scavenge timer paused while pagination is in
+	// flight and reset its quiet window on exit so back-to-back pages never
+	// collide with forced GC/FreeOSMemory.
+	defer memguard.BeginPostBuildActivity()()
+	wantSceneHash := sceneParamHash(p)
 	var from *key
 	if p.After != "" {
 		b, err := base64.RawURLEncoding.DecodeString(p.After)
@@ -1564,14 +2927,19 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 		if err != nil || json.Unmarshal(b, &k) != nil || k.I == "" {
 			return Result{}, Counts{}, ErrBadAfter
 		}
+		if k.H != wantSceneHash {
+			return Result{}, Counts{}, ErrBadAfter
+		}
 		from = &k
 	}
 	limit := min(max(p.Limit, 1), MaxLimit)
 	asOfDay, _ := resolveAsOf(p.AsOfDay)
 	profile := NormalizeStandingProfile(p.StandingProfile)
-	effectiveUnified := p.UnifiedLine || profile == StandingProfileApplicability
+	isUnifiedProfile := profile == StandingProfileApplicability || profile == StandingProfileNucleus4K
+	effectiveUnified := p.UnifiedLine || isUnifiedProfile
 	nonMainVerified := profile == StandingProfileApplicability && p.NonMainEntityRecallVerified
 	room := ClampResidentBytesForProfile(p.ResidentBytes, profile)
+	emitContract2Meta := profile == StandingProfileNucleus4K || p.HasSceneParams()
 	selfCardSurfaceActive := p.SelfCardSurface != nil && len(p.SelfCardSurface.Entries) > 0
 	var wireOpts *WireFoldOptions
 	var poolWireOpts *WireFoldOptions
@@ -1618,9 +2986,14 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			}
 		}
 	}
-	base, view, err := pagePoolViewCtx(ctx, st, sum, extras, room, hub, asOfDay, p.ExtrasGen, from != nil, profile, effectiveUnified, nonMainVerified, p.UnifiedLineSession, p.ClaimsSource, wireBacking, wireAppKey, poolWireOpts, selfCardSurfaceActive || p.SkipUnifiedMeta)
+	base, view, built, err := pagePoolViewCtx(ctx, st, sum, extras, room, hub, asOfDay, p.ExtrasGen, from != nil, profile, effectiveUnified, nonMainVerified, p.UnifiedLineSession, p.ClaimsSource, wireBacking, wireAppKey, poolWireOpts, selfCardSurfaceActive || p.SkipUnifiedMeta, p.ActiveSources)
 	if err != nil {
 		return Result{}, Counts{}, err
+	}
+	if built {
+		// Schedule trailing-edge OS memory scavenging only after this page render
+		// returns and drops all transient render context and temporary buffers.
+		defer memguard.SchedulePostBuildScavenge("pool_build")
 	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -1643,6 +3016,8 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 		res.StandingBytes = Core15TotalBudgetBytes
 	case StandingProfileApplicability:
 		res.StandingBytes = ApplicabilityMaxResidentBytes
+	case StandingProfileNucleus4K:
+		res.StandingBytes = Nucleus4KTotalBudgetBytes
 	}
 	size := 64
 	emittedKeys := make([]key, 0, min(limit, 64))
@@ -1664,6 +3039,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 		}
 		size += entryLen + 1
 		res.Entries = append(res.Entries, x)
+		k.H = wantSceneHash
 		emittedKeys = append(emittedKeys, k)
 		return true
 	}
@@ -1671,7 +3047,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 	var recallUOpts exitline.Options
 	if effectiveUnified {
 		recallUOpts = recallUnifiedLineOptions(asOfDay, p.UnifiedLineSession)
-		if profile == StandingProfileApplicability && wireBacking && p.UnifiedLineSession == nil {
+		if isUnifiedProfile && wireBacking && p.UnifiedLineSession == nil {
 			recallUOpts.SuppressUnstatedTail = true
 		}
 	}
@@ -1682,9 +3058,122 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			wireState = buildWirePoolState(st, view.standing, base.items, view.baseEnd, view.promotedIDs, *wireOpts)
 		}
 	}
-	var renderCtx pageRenderCtx
+	renderCtx := newPageRenderCtx(base)
+	var pageReadCache *exitline.ClaimsReadCache
+	ensurePageReadCache := func() *exitline.ClaimsReadCache {
+		if pageReadCache == nil {
+			pageReadCache = exitline.NewContainerClaimsReadCache(128)
+		}
+		return pageReadCache
+	}
+	defer func() {
+		if pageReadCache != nil {
+			pageReadCache.Clear()
+		}
+	}()
+	resolveBaseEntry := func(i int, ci compactItem) (Entry, bool) {
+		if wireState != nil && wireState.lazy != nil {
+			if wireState.lazy.isSlotPending(i) {
+				wireState.lazy.resolveSlot(i, ensurePageReadCache())
+			}
+			if wireState.isNoSendAt(i, ci.id()) {
+				return Entry{}, false
+			}
+		}
+		var ent Entry
+		if effectiveUnified {
+			var ok bool
+			if view.unifiedMeta != nil {
+				var cache *exitline.ClaimsReadCache
+				if view.unifiedMeta.isSlotPending(i) {
+					cache = ensurePageReadCache()
+				}
+				ent, ok = entryOfCompactUnifiedFromMetaAtWithCtxCache(st, ci, i, view.unifiedMeta, &renderCtx, cache)
+			} else {
+				ent, ok = entryOfCompactUnifiedWithProfileCtx(st, ci, recallUOpts, p.ClaimsSource, isUnifiedProfile, &renderCtx)
+			}
+			if !ok {
+				return Entry{}, false
+			}
+		} else {
+			ent = entryOfCompactWithCtx(st, ci, &renderCtx)
+		}
+		if wireState != nil {
+			var keep bool
+			ent, keep = applyWirePoolStateAt(ent, wireState, i, effectiveUnified)
+			if !keep {
+				return Entry{}, false
+			}
+			if !effectiveUnified {
+				ent = stripInferredProjectScopesIfUniversalWhere(st, item{e: ci.e, forceActive: ci.flags&compactActive != 0}, ent, &renderCtx)
+			}
+		}
+		if emitContract2Meta {
+			ent = enrichContract2WireEntry(ent, ci.e, ci.last())
+		}
+		if p.HasSceneParams() && !matchesSceneParams(ent, p) {
+			return Entry{}, false
+		}
+		return ent, true
+	}
 	// Virtual sequence: [view.standing..., base.items[0..view.baseEnd) \ view.promotedIDs].
 	// Standing items always have S=true and strictly precede all base.items (S=false).
+	hasScene := p.HasSceneParams()
+	sceneScanCap := 0
+	if hasScene {
+		sceneScanCap = effectiveSceneScanCap(limit, p.SceneScanCap)
+	}
+	sceneScanned := 0
+	var lastScannedKey key
+	hasLastScanned := false
+	var scanStopKey *key
+	scanBaseRange := func(startIdx int) bool {
+		for i := startIdx; i < view.baseEnd; i++ {
+			if ctx != nil {
+				if err := ctx.Err(); err != nil {
+					return false
+				}
+			}
+			ci := base.items[i]
+			if len(view.promotedIDs) > 0 && view.promotedIDs[ci.id()] {
+				continue
+			}
+			if hasScene {
+				if sceneScanned >= sceneScanCap && hasLastScanned {
+					res.HasMore = true
+					k := lastScannedKey
+					k.H = wantSceneHash
+					scanStopKey = &k
+					return true
+				}
+				sceneScanned++
+				k := ci.key()
+				if !cheapBaseItemMayMatchScene(ci, p) {
+					lastScannedKey = k
+					hasLastScanned = true
+					continue
+				}
+				ent, ok := resolveBaseEntry(i, ci)
+				lastScannedKey = k
+				hasLastScanned = true
+				if !ok {
+					continue
+				}
+				if !emit(ent, k) {
+					return true
+				}
+				continue
+			}
+			ent, ok := resolveBaseEntry(i, ci)
+			if !ok {
+				continue
+			}
+			if !emit(ent, ci.key()) {
+				return true
+			}
+		}
+		return true
+	}
 	if from == nil || from.S {
 		startStand := 0
 		if from != nil {
@@ -1704,87 +3193,41 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 				if !keep {
 					continue
 				}
+				ent = stripInferredProjectScopesIfUniversalWhere(st, it, ent, &renderCtx)
+			}
+			if emitContract2Meta {
+				ent = enrichContract2WireEntry(ent, it.e, it.last)
+			}
+			if hasScene && !matchesSceneParams(ent, p) {
+				continue
 			}
 			if !emit(ent, it.key()) {
 				goto done
 			}
 		}
-		for i := 0; i < view.baseEnd; i++ {
-			if ctx != nil {
-				if err := ctx.Err(); err != nil {
-					return Result{}, Counts{}, err
-				}
-			}
-			ci := base.items[i]
-			if len(view.promotedIDs) > 0 && view.promotedIDs[ci.id()] {
-				continue
-			}
-			var ent Entry
-			if effectiveUnified {
-				var ok bool
-				if view.unifiedMeta != nil {
-					ent, ok = entryOfCompactUnifiedFromMetaWithCtx(st, ci, view.unifiedMeta, &renderCtx)
-				} else {
-					ent, ok = entryOfCompactUnifiedWithProfileCtx(st, ci, recallUOpts, p.ClaimsSource, profile == StandingProfileApplicability, &renderCtx)
-				}
-				if !ok {
-					continue
-				}
-			} else {
-				ent = entryOfCompactWithCtx(st, ci, &renderCtx)
-			}
-			if wireState != nil {
-				var keep bool
-				ent, keep = applyWirePoolState(ent, wireState, effectiveUnified)
-				if !keep {
-					continue
-				}
-			}
-			if !emit(ent, ci.key()) {
-				goto done
-			}
+		if remaining := limit - len(res.Entries); remaining > 0 && wireState != nil && wireState.lazy != nil {
+			wireState.lazy.prefetchPageWindow(ctx, 0, view.baseEnd, view.promotedIDs, remaining+1, ensurePageReadCache)
+		}
+		if !scanBaseRange(0) {
+			return Result{}, Counts{}, ctx.Err()
 		}
 	} else {
 		startBase := sort.Search(view.baseEnd, func(i int) bool { return before(*from, base.items[i].key()) })
-		for i := startBase; i < view.baseEnd; i++ {
-			if ctx != nil {
-				if err := ctx.Err(); err != nil {
-					return Result{}, Counts{}, err
-				}
-			}
-			ci := base.items[i]
-			if len(view.promotedIDs) > 0 && view.promotedIDs[ci.id()] {
-				continue
-			}
-			var ent Entry
-			if effectiveUnified {
-				var ok bool
-				if view.unifiedMeta != nil {
-					ent, ok = entryOfCompactUnifiedFromMetaWithCtx(st, ci, view.unifiedMeta, &renderCtx)
-				} else {
-					ent, ok = entryOfCompactUnifiedWithProfileCtx(st, ci, recallUOpts, p.ClaimsSource, profile == StandingProfileApplicability, &renderCtx)
-				}
-				if !ok {
-					continue
-				}
-			} else {
-				ent = entryOfCompactWithCtx(st, ci, &renderCtx)
-			}
-			if wireState != nil {
-				var keep bool
-				ent, keep = applyWirePoolState(ent, wireState, effectiveUnified)
-				if !keep {
-					continue
-				}
-			}
-			if !emit(ent, ci.key()) {
-				goto done
-			}
+		if wireState != nil && wireState.lazy != nil {
+			wireState.lazy.prefetchPageWindow(ctx, startBase, view.baseEnd, view.promotedIDs, limit+1, ensurePageReadCache)
+		}
+		if !scanBaseRange(startBase) {
+			return Result{}, Counts{}, ctx.Err()
 		}
 	}
 done:
 	if !res.HasMore {
 		res.After = ""
+	} else if scanStopKey != nil {
+		kb, _ := json.Marshal(*scanStopKey)
+		if a := base64.RawURLEncoding.EncodeToString(kb); len(a) <= MaxAfter {
+			res.After = a
+		}
 	} else {
 		for i := len(emittedKeys) - 1; i >= 0; i-- {
 			kb, _ := json.Marshal(emittedKeys[i])
@@ -1796,7 +3239,10 @@ done:
 	}
 	counts := view.counts
 	if wireState != nil {
-		snapAudit := wireState.audit.Clone()
+		if p.WireAudit != nil && wireState.hasLazy() {
+			wireState.materializeWireOnly(ensurePageReadCache())
+		}
+		snapAudit := wireState.cloneAudit()
 		counts.WireAudit = &snapAudit
 		if p.WireAudit != nil {
 			*p.WireAudit = snapAudit.Clone()
@@ -1838,8 +3284,43 @@ func exactEntryJSONLen(x Entry) int {
 	if x.When != nil {
 		n += 8 + jsonWireWhenEncodedLen(x.When) // `,"when":`
 	}
+	if x.Layer != "" {
+		n += 9 + jsonStringEncodedLen(x.Layer) // `,"layer":`
+	}
+	if x.Domain != "" {
+		n += 10 + jsonStringEncodedLen(x.Domain) // `,"domain":`
+	}
+	if x.Topic != "" {
+		n += 9 + jsonStringEncodedLen(x.Topic) // `,"topic":`
+	}
+	if x.SourceRef != "" {
+		n += 14 + jsonStringEncodedLen(x.SourceRef) // `,"source_ref":`
+	}
+	if x.UpdatedAt != "" {
+		n += 14 + jsonStringEncodedLen(x.UpdatedAt) // `,"updated_at":`
+	}
+	if x.SpeakerVerified != nil {
+		if *x.SpeakerVerified {
+			n += 24 // `,"speaker_verified":true`
+		} else {
+			n += 25 // `,"speaker_verified":false`
+		}
+	}
+	if x.Supersedes != "" {
+		n += 14 + jsonStringEncodedLen(x.Supersedes) // `,"supersedes":`
+	}
 	return n
 }
+
+// jsonInvalidByteLen is what json.Marshal writes for one byte of invalid
+// UTF-8: the escape \ufffd (6 bytes) with the legacy encoder
+// (GOEXPERIMENT=nojsonv2), the replacement character itself (3 bytes) with
+// Go 1.27's default one. Measured once, so the count follows the encoder the
+// program is built with.
+var jsonInvalidByteLen = func() int {
+	b, _ := json.Marshal("\xff")
+	return len(b) - 2
+}()
 
 func jsonStringEncodedLen(s string) int {
 	n := 2 // surrounding quotes
@@ -1859,7 +3340,7 @@ func jsonStringEncodedLen(s string) int {
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		if r == utf8.RuneError && size == 1 {
-			n += 6 // \ufffd
+			n += jsonInvalidByteLen
 			i++
 			continue
 		}
@@ -1994,9 +3475,12 @@ type poolBaseKey struct {
 	peoplePortraitHash   [16]byte
 	tombstonesLen        int
 	tombstonesHash       [16]byte
+	stancesLen           int
+	stancesHash          [16]byte
 	unifiedKey           string
 	wireBacking          bool
 	applicabilityProfile bool
+	nucleus4KProfile     bool
 	recallTier1          bool
 }
 
@@ -2004,17 +3488,20 @@ type poolBaseKey struct {
 type poolBase struct {
 	key             poolBaseKey
 	items           []compactItem
+	profileIDs      []string
 	withheldCurated int
 	withheldExtra   int
+	renderIdx       *sharedPageRenderIndex
 }
 
 // poolRoomView holds the small per-room standing overlay (typically 20-100 items) over a shared poolBase.
 type poolRoomView struct {
 	room              int
-	profile           string // standing profile ("legacy" | "core15" | "applicability"); views are cached per room AND profile
+	profile           string // standing profile ("legacy" | "core15" | "applicability" | "nucleus4k"); views are cached per room AND profile
 	nonMainVerified   bool
 	unifiedKey        string // "" for legacy formatting; non-empty when UnifiedLine is enabled
 	wireAppKey        string // "" when wire applicability is off; non-empty when enabled
+	activeSrcKey      string // "" when no explicitly retired sources are configured
 	standing          []item
 	promotedIDs       map[string]bool
 	baseEnd           int
@@ -2149,6 +3636,14 @@ func (g *poolSFGroup[K, V]) Do(key K, fn func() V) V {
 // allowing any waiting caller to exit immediately on ctx.Done() and return
 // ctx.Err() without blocking on the in-flight build or retaining caller leases.
 func (g *poolSFGroup[K, V]) DoCtx(ctx context.Context, key K, fn func() V) (V, error) {
+	return g.DoCtxRetained(ctx, key, nil, fn)
+}
+
+// DoCtxRetained behaves like DoCtx, and when this caller initiates the
+// background build it synchronously invokes retain() before returning or
+// spawning fn, releasing the returned cleanup inside the background goroutine
+// before signaling completion.
+func (g *poolSFGroup[K, V]) DoCtxRetained(ctx context.Context, key K, retain func() func(), fn func() V) (V, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			var zero V
@@ -2163,11 +3658,18 @@ func (g *poolSFGroup[K, V]) DoCtx(ctx context.Context, key K, fn func() V) (V, e
 	if !ok {
 		c = &poolSFCall[V]{done: make(chan struct{})}
 		g.calls[key] = c
+		var release func()
+		if retain != nil {
+			release = retain()
+		}
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
 					c.panicked = true
 					c.panicVal = r
+				}
+				if release != nil {
+					release()
 				}
 				g.mu.Lock()
 				delete(g.calls, key)
@@ -2211,12 +3713,14 @@ type poolViewBuildKey struct {
 	nonMainVerified bool
 	unifiedKey      string
 	wireAppKey      string
+	activeSrcKey    string
 	wantUnifiedMeta bool
 }
 
 type poolPair struct {
-	base *poolBase
-	view *poolRoomView
+	base  *poolBase
+	view  *poolRoomView
+	built bool
 }
 
 var (
@@ -2238,19 +3742,22 @@ func ClearPagePoolCache() {
 	backfillTagsCache.gen++
 	backfillTagsCache.st = nil
 	backfillTagsCache.vals = nil
+	backfillTagsCache.catIntern = nil
+	backfillTagsCache.strIntern = nil
 	backfillTagsCache.mu.Unlock()
 
 	standingCache.Lock()
 	standingCache.st = nil
 	standingCache.key = ""
 	standingCache.set = nil
+	standingCache.preAudit = nil
 	standingCache.Unlock()
 
 	projectSlugRegistry.Lock()
 	projectSlugRegistry.clearGen++
 	projectSlugRegistry.st = nil
 	projectSlugRegistry.entries = 0
-	projectSlugRegistry.slugs = nil
+	projectSlugRegistry.idx = nil
 	projectSlugRegistry.Unlock()
 
 	recall.ClearSkeletonCache()
@@ -2269,11 +3776,11 @@ func CacheRetained() (poolState, standingState, skeletonGraph bool) {
 	backfillTagsCache.mu.RUnlock()
 
 	standingCache.Lock()
-	standingState = standingCache.st != nil || len(standingCache.set) > 0
+	standingState = standingCache.st != nil || len(standingCache.set) > 0 || standingCache.preAudit != nil
 	standingCache.Unlock()
 
 	projectSlugRegistry.RLock()
-	if projectSlugRegistry.st != nil || len(projectSlugRegistry.slugs) > 0 {
+	if projectSlugRegistry.st != nil || projectSlugRegistry.idx != nil {
 		poolState = true
 	}
 	projectSlugRegistry.RUnlock()
@@ -2293,18 +3800,22 @@ func unifiedLineCacheKey(unifiedLine bool, session *settle.SessionFacts) string 
 }
 
 func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions, skipUnifiedMeta bool) (*poolBase, *poolRoomView) {
-	base, view, _ := pagePoolViewCtx(context.Background(), st, sum, extras, room, hub, asOfDay, extrasGen, continuation, profile, unifiedLine, nonMainVerified, session, claimsSrc, wireBacking, wireAppKey, wireOpts, skipUnifiedMeta)
+	base, view, built, _ := pagePoolViewCtx(context.Background(), st, sum, extras, room, hub, asOfDay, extrasGen, continuation, profile, unifiedLine, nonMainVerified, session, claimsSrc, wireBacking, wireAppKey, wireOpts, skipUnifiedMeta, nil)
+	if built {
+		memguard.SchedulePostBuildScavenge("pool_build")
+	}
 	return base, view
 }
 
-func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions, skipUnifiedMeta bool) (*poolBase, *poolRoomView, error) {
+func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions, skipUnifiedMeta bool, activeSources map[string]bool) (*poolBase, *poolRoomView, bool, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 	}
 	profile = NormalizeStandingProfile(profile)
 	unifiedKey := unifiedAndClaimsCacheKey(unifiedLine, session, claimsSrc)
+	activeSrcKey := activeSourcesFingerprint(activeSources)
 	wantUnifiedMeta := unifiedLine && !skipUnifiedMeta
 	// For large immutable snapshots (> 64 entries):
 	//   - Continuation pages (After != "") and callers passing an immutable ExtrasGen take the O(1)
@@ -2324,11 +3835,11 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 				be := &pagePoolCache.bases[i]
 				if be.hasFastKey(fkey) {
 					for _, v := range be.views {
-						if v.room == room && v.profile == profile && v.nonMainVerified == nonMainVerified && v.unifiedKey == unifiedKey && v.wireAppKey == wireAppKey && (!wantUnifiedMeta || v.unifiedMeta != nil) {
+						if v.room == room && v.profile == profile && v.nonMainVerified == nonMainVerified && v.unifiedKey == unifiedKey && v.wireAppKey == wireAppKey && v.activeSrcKey == activeSrcKey && (!wantUnifiedMeta || v.unifiedMeta != nil) {
 							base, view := be.base, v
 							pagePoolCache.mu.RUnlock()
 							poolFastPathHits.Add(1)
-							return base, view, nil
+							return base, view, false, nil
 						}
 					}
 					break
@@ -2343,6 +3854,7 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 	bkey.unifiedKey = unifiedKey
 	bkey.wireBacking = wireBacking
 	bkey.applicabilityProfile = profile == StandingProfileApplicability
+	bkey.nucleus4KProfile = profile == StandingProfileNucleus4K
 	if hub {
 		bkey.hub, bkey.hubMost = true, hubPoolMost
 	}
@@ -2354,7 +3866,7 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 			be := &pagePoolCache.bases[i]
 			if be.base.key == bkey {
 				for _, v := range be.views {
-					if v.room == room && v.profile == profile && v.nonMainVerified == nonMainVerified && v.unifiedKey == unifiedKey && v.wireAppKey == wireAppKey && (!wantUnifiedMeta || v.unifiedMeta != nil) {
+					if v.room == room && v.profile == profile && v.nonMainVerified == nonMainVerified && v.unifiedKey == unifiedKey && v.wireAppKey == wireAppKey && v.activeSrcKey == activeSrcKey && (!wantUnifiedMeta || v.unifiedMeta != nil) {
 						base, view := be.base, v
 						needRecordFast := recordFast && !be.hasFastKey(fkey)
 						pagePoolCache.mu.RUnlock()
@@ -2370,7 +3882,7 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 							}
 							pagePoolCache.mu.Unlock()
 						}
-						return base, view, nil
+						return base, view, false, nil
 					}
 				}
 				break
@@ -2381,9 +3893,37 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 
 	// Singleflight cold build OUTSIDE pagePoolCache.mu so concurrent cache hits never block
 	// and duplicate concurrent misses coalesce into one build. The background build detaches
-	// caller-owned scoped caches and acquires its own paired lease so early caller ctx
-	// cancellation never disrupts the shared build or leaks leases.
-	pair, err := poolViewSF.DoCtx(ctx, poolViewBuildKey{st: st, key: bkey, room: room, profile: profile, nonMainVerified: nonMainVerified, unifiedKey: unifiedKey, wireAppKey: wireAppKey, wantUnifiedMeta: wantUnifiedMeta}, func() poolPair {
+	// caller-owned LookupScoped cold-FD leases (acquiring its own paired lease) while
+	// retaining a ref-counted lease on the caller's bounded ClaimsReadCache so all cold-build
+	// phases share one bounded read/member cache and still release cleanly on early ctx cancel.
+	var retainReadCaches func() func()
+	var callerRC, wireRC *exitline.ClaimsReadCache
+	if claimsSrc != nil && claimsSrc.Active() && claimsSrc.ReadCache != nil {
+		callerRC = claimsSrc.ReadCache
+	}
+	if wireOpts != nil && wireOpts.Source != nil && wireOpts.Source != claimsSrc && wireOpts.Source.Active() && wireOpts.Source.ReadCache != nil && wireOpts.Source.ReadCache != callerRC {
+		wireRC = wireOpts.Source.ReadCache
+	}
+	if callerRC != nil || wireRC != nil {
+		retainReadCaches = func() func() {
+			var rel1, rel2 func()
+			if callerRC != nil {
+				rel1 = callerRC.Retain()
+			}
+			if wireRC != nil {
+				rel2 = wireRC.Retain()
+			}
+			return func() {
+				if rel2 != nil {
+					rel2()
+				}
+				if rel1 != nil {
+					rel1()
+				}
+			}
+		}
+	}
+	pair, err := poolViewSF.DoCtxRetained(ctx, poolViewBuildKey{st: st, key: bkey, room: room, profile: profile, nonMainVerified: nonMainVerified, unifiedKey: unifiedKey, wireAppKey: wireAppKey, activeSrcKey: activeSrcKey, wantUnifiedMeta: wantUnifiedMeta}, retainReadCaches, func() poolPair {
 		// Re-check cache in case another singleflight build just installed it.
 		pagePoolCache.mu.RLock()
 		curGen := pagePoolCache.gen
@@ -2394,7 +3934,7 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 				if be.base.key == bkey {
 					existingBase = be.base
 					for _, v := range be.views {
-						if v.room == room && v.profile == profile && v.nonMainVerified == nonMainVerified && v.unifiedKey == unifiedKey && v.wireAppKey == wireAppKey && (!wantUnifiedMeta || v.unifiedMeta != nil) {
+						if v.room == room && v.profile == profile && v.nonMainVerified == nonMainVerified && v.unifiedKey == unifiedKey && v.wireAppKey == wireAppKey && v.activeSrcKey == activeSrcKey && (!wantUnifiedMeta || v.unifiedMeta != nil) {
 							base, view := be.base, v
 							pagePoolCache.mu.RUnlock()
 							return poolPair{base: base, view: view}
@@ -2406,7 +3946,7 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 		}
 		pagePoolCache.mu.RUnlock()
 
-		bgClaimsSrc := detachScopedCachesForBackground(st, claimsSrc)
+		bgClaimsSrc := detachScopedLookupForBackground(st, claimsSrc)
 		needColdLookup := unifiedLine || wireBacking
 		bgEffSrc, bgCleanup := withScopedReadCachesForMode(st, bgClaimsSrc, needColdLookup)
 		defer bgCleanup()
@@ -2417,7 +3957,7 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 			if wo.Source == nil || wo.Source == claimsSrc {
 				wo.Source = bgEffSrc
 			} else {
-				wSrc, wCleanup := withScopedReadCachesForMode(st, detachScopedCachesForBackground(st, wo.Source), needColdLookup)
+				wSrc, wCleanup := withScopedReadCachesForMode(st, detachScopedLookupForBackground(st, wo.Source), needColdLookup)
 				defer wCleanup()
 				wo.Source = wSrc
 			}
@@ -2446,7 +3986,7 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 			})
 		}
 
-		view := buildPoolRoomView(st, base, sum, extras, room, hub, asOfDay, profile, unifiedLine, nonMainVerified, session, bgEffSrc, wireBacking, wireAppKey, bgWireOpts, wantUnifiedMeta)
+		view := buildPoolRoomView(st, base, sum, extras, room, hub, asOfDay, profile, unifiedLine, nonMainVerified, session, bgEffSrc, wireBacking, wireAppKey, bgWireOpts, wantUnifiedMeta, activeSources)
 
 		pagePoolCache.mu.Lock()
 		if pagePoolCache.gen == curGen {
@@ -2480,7 +4020,7 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 			be := &pagePoolCache.bases[baseIdx]
 			foundView := false
 			for i, v := range be.views {
-				if v.room == room && v.profile == profile && v.nonMainVerified == nonMainVerified && v.unifiedKey == unifiedKey && v.wireAppKey == wireAppKey {
+				if v.room == room && v.profile == profile && v.nonMainVerified == nonMainVerified && v.unifiedKey == unifiedKey && v.wireAppKey == wireAppKey && v.activeSrcKey == activeSrcKey {
 					if v.unifiedMeta == nil && view.unifiedMeta != nil {
 						be.views[i] = view
 					}
@@ -2498,12 +4038,12 @@ func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary,
 			}
 		}
 		pagePoolCache.mu.Unlock()
-		return poolPair{base: base, view: view}
+		return poolPair{base: base, view: view, built: recordFast}
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
-	return pair.base, pair.view, nil
+	return pair.base, pair.view, pair.built, nil
 }
 
 // buildPoolBase builds the room-independent sorted compactItem base pool (24 B/item, zero cached line strings).
@@ -2516,10 +4056,12 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 	coveredByRecallRule := make(map[string]bool)
 	effSrc, cleanupCaches := withScopedReadCachesForMode(st, claimsSrc, unifiedLine || wireBacking)
 	defer cleanupCaches()
+	isNucleus4K := profile == StandingProfileNucleus4K
+	isUnifiedProfile := profile == StandingProfileApplicability || isNucleus4K
 	var recallUOpts exitline.Options
 	if unifiedLine {
 		recallUOpts = recallUnifiedLineOptions(asOfDay, session)
-		if profile == StandingProfileApplicability && wireBacking && session == nil {
+		if isUnifiedProfile && wireBacking && session == nil {
 			recallUOpts.SuppressUnstatedTail = true
 		}
 	}
@@ -2548,7 +4090,24 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 		if active {
 			flags |= compactActive
 		}
-		cx := &compactExtra{x: *it.x, last: it.last, backingIDs: it.backingIDs}
+		x := *it.x
+		if cap(x.Categories) > len(x.Categories) {
+			cp := make([]string, len(x.Categories))
+			copy(cp, x.Categories)
+			x.Categories = cp
+		}
+		if cap(x.Subjects) > len(x.Subjects) {
+			cp := make([]string, len(x.Subjects))
+			copy(cp, x.Subjects)
+			x.Subjects = cp
+		}
+		backing := it.backingIDs
+		if cap(backing) > len(backing) {
+			cp := make([]string, len(backing))
+			copy(cp, backing)
+			backing = cp
+		}
+		cx := &compactExtra{x: x, last: it.last, backingIDs: backing}
 		items = append(items, compactItem{cx: cx, rank: int32(it.rank), flags: flags})
 		return true
 	}
@@ -2583,6 +4142,9 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 		if recallVisible {
 			rank = min(recentCorrectionRankCap, rank+recallBonus)
 		}
+		if isNucleus4K {
+			rank = nucleus4KDemotedRankForEntry(e, rank)
+		}
 		var flags uint8
 		if active {
 			flags |= compactActive
@@ -2596,7 +4158,11 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 			flags: flags,
 		})
 	}
+	var profileIDs []string
 	for _, pit := range profileItems(st, sum, extras, tombstones, asOfDay, effSrc, nil) {
+		if id := pit.id(); id != "" {
+			profileIDs = append(profileIDs, id)
+		}
 		addSynthetic(pit)
 	}
 	for _, x := range extras {
@@ -2622,9 +4188,17 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 				continue
 			}
 		}
+		if isNucleus4K && e.Status == "active" {
+			e.Rank = nucleus4KDemotedRankForSynthetic(e.Rank, x.Hard, x.GuardrailExempt || x.Kind != "")
+		}
 		addSynthetic(item{x: &e, standing: false, rank: e.Rank, last: x.Last, backingIDs: x.Evidence})
 	}
-	for _, it := range ledgerPoolItemsWithUnified(st, views.ledger, nil, seenIDs, unifiedLine, recallUOpts, asOfDay, session, effSrc, wireBacking, profile == StandingProfileApplicability) {
+	for _, it := range ledgerPoolItemsWithUnified(st, views.ledger, nil, seenIDs, unifiedLine, recallUOpts, asOfDay, session, effSrc, wireBacking, isUnifiedProfile) {
+		if isNucleus4K && it.x != nil && it.status() == "active" {
+			isHard := strings.HasPrefix(strings.TrimSpace(it.x.Text), HardTag)
+			it.rank = nucleus4KDemotedRankForSynthetic(it.rank, isHard, true)
+			it.x.Rank = it.rank
+		}
 		if !addSynthetic(it) || !recallTier1On || it.status() != "active" {
 			continue
 		}
@@ -2637,10 +4211,13 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 			}
 		}
 	}
-	for _, it := range portraitPoolItemsWithClaims(st, views.portrait, nil, seenIDs, unifiedLine, recallUOpts, asOfDay, session, effSrc, wireBacking) {
+	for _, it := range portraitPoolItemsWithAuditOpts(st, views.portrait, nil, seenIDs, unifiedLine, recallUOpts, asOfDay, session, effSrc, wireBacking, nil, isNucleus4K) {
 		addSynthetic(it)
 	}
 	for _, it := range personPortraitPoolItems(st, views.people, seenIDs) {
+		addSynthetic(it)
+	}
+	for _, it := range stancePoolItems(st, views.stances, seenIDs, wireBacking) {
 		addSynthetic(it)
 	}
 	if recallTier1On && len(coveredByRecallRule) > 0 {
@@ -2660,10 +4237,21 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 		copy(trimmed, items)
 		items = trimmed
 	}
+	if cap(profileIDs) > len(profileIDs) {
+		trimmed := make([]string, len(profileIDs))
+		copy(trimmed, profileIDs)
+		profileIDs = trimmed
+	}
+	var renderIdx *sharedPageRenderIndex
+	if len(st.Entries) > smallStateFingerprintMax {
+		renderIdx = &sharedPageRenderIndex{recallTier1: recallTier1On}
+	}
 	return &poolBase{
 		items:           items,
+		profileIDs:      profileIDs,
 		withheldCurated: withheldCurated,
 		withheldExtra:   withheldExtra,
+		renderIdx:       renderIdx,
 	}
 }
 
@@ -2691,8 +4279,8 @@ func normalizeExtraEntry(st *store.State, x Extra, seenIDs map[string]bool) (Ent
 
 func buildStandingItems(
 	st *store.State,
-	sum *profile.Summary,
 	extras []Extra,
+	profileIDs []string,
 	room int,
 	hub bool,
 	asOfDay, profile string,
@@ -2701,11 +4289,14 @@ func buildStandingItems(
 	session *settle.SessionFacts,
 	effSrc *exitline.ClaimsSource,
 	wireBacking bool,
-) ([]item, map[string]bool, int) {
+	wireAppKey string,
+	wireOpts *WireFoldOptions,
+	activeSources map[string]bool,
+) ([]item, map[string]bool, int, *WireApplicabilityAudit) {
 	profile = NormalizeStandingProfile(profile)
 	views := collectV05Views(extras)
 	tombstones := collectRejectedLineages(extras)
-	stand := standingSet(st, extras, room, asOfDay, profile, unifiedLine, nonMainVerified, session, effSrc, wireBacking)
+	stand, preAudit := standingSet(st, extras, room, asOfDay, profile, unifiedLine, nonMainVerified, session, effSrc, wireBacking, wireAppKey, wireOpts, activeSources)
 
 	var standingItems []item
 	var promotedIDs map[string]bool
@@ -2747,9 +4338,12 @@ func buildStandingItems(
 			})
 		}
 
-		// Record any profile item IDs (typically <= 16) so later synthetic layers respect precedence.
-		for _, pit := range profileItems(st, sum, extras, tombstones, asOfDay, effSrc, nil) {
-			if id := pit.id(); id != "" {
+		// Record profile item IDs already computed for poolBase so later synthetic
+		// layers respect precedence without recomputing profileItems. When called
+		// without a poolBase (StandingEntriesWith), normalizeExtraEntry,
+		// ledgerItemID, and portraitClaimID already forbid the "profile:" prefix.
+		for _, id := range profileIDs {
+			if id != "" {
 				taken[id] = true
 			}
 		}
@@ -2794,13 +4388,32 @@ func buildStandingItems(
 		}
 
 		// 3. Ledger items promoted to standing (also record valid ledger IDs in taken for portrait precedence).
-		for _, it := range ledgerPoolItems(st, views.ledger, stand, taken) {
-			id := it.id()
-			if id == "" || shadowedByCurated(id) {
+		// Pre-filter to rules present in stand so non-standing recall rules do not repeat backing-entry scans.
+		var standingLedger []entry.ResidentLedgerItem
+		var eligibleLedgerIDs []string
+		seenLedger := make(map[string]bool, len(views.ledger))
+		for _, r := range views.ledger {
+			switch strings.ToLower(strings.TrimSpace(r.Status)) {
+			case entry.LedgerStatusActive, entry.LedgerStatusHard, entry.LedgerStatusProposed:
+			default:
 				continue
 			}
-			taken[id] = true
+			id := ledgerItemID(st, r)
+			if id == "" || taken[id] || seenLedger[id] || r.EffectiveText() == "" {
+				continue
+			}
+			seenLedger[id] = true
+			if shadowedByCurated(id) {
+				continue
+			}
+			eligibleLedgerIDs = append(eligibleLedgerIDs, id)
+			if _, inStand := stand[id]; inStand {
+				standingLedger = append(standingLedger, r)
+			}
+		}
+		for _, it := range ledgerPoolItems(st, standingLedger, stand, taken) {
 			if it.standing {
+				id := it.id()
 				if hub && !it.basePoolActive() {
 					promotedWithheld++
 				} else {
@@ -2809,30 +4422,49 @@ func buildStandingItems(
 				standingItems = append(standingItems, it)
 			}
 		}
+		for _, id := range eligibleLedgerIDs {
+			taken[id] = true
+		}
 
-		// 4. Portrait standing claims (only emitted when present in stand; not in base.items).
+		// 4. Portrait standing claims (only emitted when present in stand; mark promotedIDs
+		// so nucleus4k individual recall portrait items never duplicate standing winners).
 		for _, it := range portraitPoolItems(st, views.portrait, stand, taken) {
 			id := it.id()
 			if id == "" || !it.standing || shadowedByCurated(id) {
 				continue
 			}
 			taken[id] = true
+			promotedIDs[id] = true
 			standingItems = append(standingItems, it)
 		}
 
 		sort.Slice(standingItems, func(i, j int) bool { return before(standingItems[i].key(), standingItems[j].key()) })
 	}
-	return standingItems, promotedIDs, promotedWithheld
+	return standingItems, promotedIDs, promotedWithheld, preAudit
 }
 
 // buildPoolRoomView computes the small room-specific standing overlay and exact Counts over a shared poolBase.
-func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions, buildUnifiedMeta bool) *poolRoomView {
+func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions, buildUnifiedMeta bool, activeSources map[string]bool) *poolRoomView {
 	profile = NormalizeStandingProfile(profile)
 	unifiedKey := unifiedAndClaimsCacheKey(unifiedLine, session, claimsSrc)
+	activeSrcKey := activeSourcesFingerprint(activeSources)
 	effSrc, cleanupCaches := withScopedReadCachesForMode(st, claimsSrc, unifiedLine || wireBacking)
 	defer cleanupCaches()
 
-	standingItems, promotedIDs, promotedWithheld := buildStandingItems(st, sum, extras, room, hub, asOfDay, profile, unifiedLine, nonMainVerified, session, effSrc, wireBacking)
+	var fusedWireOpts *WireFoldOptions
+	if wireOpts != nil {
+		wOpts := *wireOpts
+		if wOpts.Source == nil || wOpts.Source == claimsSrc {
+			wOpts.Source = effSrc
+		} else {
+			wSrc, wCleanup := withScopedReadCachesForMode(st, wOpts.Source, unifiedLine || wireBacking)
+			defer wCleanup()
+			wOpts.Source = wSrc
+		}
+		fusedWireOpts = &wOpts
+	}
+
+	standingItems, promotedIDs, promotedWithheld, _ := buildStandingItems(st, extras, base.profileIDs, room, hub, asOfDay, profile, unifiedLine, nonMainVerified, session, effSrc, wireBacking, wireAppKey, fusedWireOpts, activeSources)
 
 	var n Counts
 	if hub {
@@ -2873,22 +4505,11 @@ func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, ex
 	if len(promotedIDs) == 0 {
 		promotedIDs = nil
 	}
-	var fusedWireOpts *WireFoldOptions
-	if wireOpts != nil {
-		wOpts := *wireOpts
-		if wOpts.Source == nil || wOpts.Source == claimsSrc {
-			wOpts.Source = effSrc
-		} else {
-			wSrc, wCleanup := withScopedReadCachesForMode(st, wOpts.Source, unifiedLine || wireBacking)
-			defer wCleanup()
-			wOpts.Source = wSrc
-		}
-		fusedWireOpts = &wOpts
-	}
+	isUnifiedProfile := profile == StandingProfileApplicability || profile == StandingProfileNucleus4K
 	var recallUOpts exitline.Options
 	if buildUnifiedMeta {
 		recallUOpts = recallUnifiedLineOptions(asOfDay, session)
-		if profile == StandingProfileApplicability && wireBacking && session == nil {
+		if isUnifiedProfile && wireBacking && session == nil {
 			recallUOpts.SuppressUnstatedTail = true
 		}
 	}
@@ -2902,14 +4523,16 @@ func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, ex
 		buildUnifiedMeta,
 		recallUOpts,
 		effSrc,
-		profile == StandingProfileApplicability,
+		isUnifiedProfile,
 	)
+	standingItems = slices.Clip(standingItems)
 	return &poolRoomView{
 		room:            room,
 		profile:         profile,
 		nonMainVerified: nonMainVerified,
 		unifiedKey:      unifiedKey,
 		wireAppKey:      wireAppKey,
+		activeSrcKey:    activeSrcKey,
 		standing:        standingItems,
 		promotedIDs:     promotedIDs,
 		baseEnd:         baseEnd,
@@ -2977,6 +4600,10 @@ func makePoolBaseKey(st *store.State, sum *profile.Summary, extras []Extra, asOf
 		if ts := collectRejectedLineages(extras); len(ts) > 0 {
 			k.tombstonesLen = len(ts)
 			k.tombstonesHash = tombstonesFingerprint(ts)
+		}
+		if len(views.stances) > 0 {
+			k.stancesLen = len(views.stances)
+			k.stancesHash = stancesFingerprint(views.stances)
 		}
 	}
 	return k
@@ -3465,58 +5092,214 @@ func validSpace(space string) string {
 	return ""
 }
 
+func appendUniqueBoundedSubjectKey(seen *[MaxSubjects]string, seenN *int, raw string) {
+	if *seenN >= MaxSubjects {
+		return
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return
+	}
+	isPS := isProjectScopeSubject(s)
+	if hasProjectScopePrefix(s) && !isPS {
+		return
+	}
+	clipped := clipUTF8Bytes(s, MaxSubject)
+	if isPS {
+		clipped = ProjectScopeSubject(s)
+	}
+	if clipped == "" {
+		return
+	}
+	k := strings.ToLower(clipped)
+	for i := 0; i < *seenN; i++ {
+		if seen[i] == k {
+			return
+		}
+	}
+	seen[*seenN] = k
+	*seenN++
+}
+
+func isTrackSubject(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case TrackPortrait, TrackLife, TrackWork:
+		return true
+	}
+	return false
+}
+
+func canonicalTrackSubject(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case TrackPortrait:
+		return TrackPortrait
+	case TrackLife:
+		return TrackLife
+	case TrackWork:
+		return TrackWork
+	default:
+		return ""
+	}
+}
+
+func isPersonalLifeSpace(space string) bool {
+	sp := strings.ToLower(strings.TrimSpace(space))
+	if sp == "" {
+		return false
+	}
+	switch sp {
+	case "life", "life-space", "personal", "health", "family", "home", "private":
+		return true
+	}
+	return strings.HasPrefix(sp, "life-") || strings.HasPrefix(sp, "personal-")
+}
+
+func isWorkPersonaType(typ string) bool {
+	switch strings.ToLower(strings.TrimSpace(typ)) {
+	case "current_work", "在做的事", "role", "responsibility", "background", "career",
+		"work", "job", "project", "team", "org", "company", "title", "position",
+		"workspace", "work_style", "engineering",
+		"角色", "职位", "职责", "岗位", "背景", "项目角色":
+		return true
+	}
+	return false
+}
+
+func entryTrackTag(e *entry.Entry, originSpace string, hasProjectScope bool) string {
+	if e == nil {
+		return ""
+	}
+	dom := strings.ToLower(strings.TrimSpace(e.Domain))
+	if dom == entry.Life || isPersonalLifeSpace(originSpace) {
+		return TrackLife
+	}
+	if e.Facet == entry.Persona && dom != entry.Work && !isWorkPersonaType(e.Type) && !hasProjectScope {
+		return TrackLife
+	}
+	if hasProjectScope || e.Facet == entry.Tools || dom == entry.Work ||
+		e.Facet == entry.World || e.Facet == entry.Workflow ||
+		(e.Facet == entry.Persona && isWorkPersonaType(e.Type)) {
+		return TrackWork
+	}
+	return ""
+}
+
+func personaPeopleTypeSynonyms(typ string) []string {
+	switch strings.ToLower(strings.TrimSpace(typ)) {
+	case "interests", "interest", "hobby", "hobbies", "兴趣", "爱好", "非工作":
+		return []string{"兴趣", "爱好", "非工作", "interests"}
+	case "values", "value", "belief", "beliefs", "看重什么", "价值观", "信念":
+		return []string{"价值观", "信念", "values"}
+	case "habit", "habits", "routine", "lifestyle", "习惯", "作息":
+		return []string{"习惯", "作息", "habit"}
+	case "goal", "goals", "plan", "目标":
+		return []string{"目标", "goal"}
+	case "situation", "stage", "identity", "处境", "身份", "现状":
+		return []string{"身份", "处境", "关于我", "个人"}
+	case "看法", "view", "opinion", "thinking", "cognition", "思维", "认知":
+		return []string{"思维风格", "看法", "认知"}
+	case "communication", "style", "表达", "沟通":
+		return []string{"沟通模式", "表达风格"}
+	case "health", "sleep", "健康", "睡眠":
+		return []string{"健康", "作息", "health"}
+	case "emotion", "mood", "stress", "情绪", "压力":
+		return []string{"情绪", "压力", "emotion"}
+	case "family", "relationship", "relationships", "家庭", "关系", "亲友":
+		return []string{"关系", "家庭", "relationships"}
+	case "finance", "财务":
+		return []string{"财务", "finance"}
+	case "preference", "偏好":
+		return []string{"偏好", "个人"}
+	case "role", "career", "current_work", "在做的事":
+		return []string{"身份", "工作"}
+	default:
+		return nil
+	}
+}
+
 // collectBoundedSubjects deduplicates and bounds subjects to MaxSubjects (16) and MaxSubject (80 B).
-// When any input carries a valid "scope:project:<slug>" marker, at least 1 slot is
-// strictly reserved for the primary project-scope marker so entity/occasion names can never crowd it out.
+// When inputs carry a valid "scope:project:<slug>" marker or a closed-set "track:*" marker,
+// up to 1 slot each is strictly reserved so entity/occasion names can never crowd them out.
 func collectBoundedSubjects(raws ...[]string) []string {
 	var reservedProjectScope string
+	var reservedTrack string
 	for _, list := range raws {
 		for _, s := range list {
-			if isProjectScopeSubject(s) {
+			if reservedProjectScope == "" && isProjectScopeSubject(s) {
 				if ps := ProjectScopeSubject(s); ps != "" {
 					reservedProjectScope = ps
-					break
 				}
 			}
+			if reservedTrack == "" && isTrackSubject(s) {
+				if tr := canonicalTrackSubject(s); tr != "" {
+					reservedTrack = tr
+				}
+			}
+			if reservedProjectScope != "" && reservedTrack != "" {
+				break
+			}
 		}
-		if reservedProjectScope != "" {
+		if reservedProjectScope != "" && reservedTrack != "" {
 			break
 		}
 	}
 
 	var out []string
-	seen := map[string]bool{}
+	var seen [MaxSubjects]string
 	hasProjectScope := false
+	hasTrack := false
+	pendingReserved := func() int {
+		n := 0
+		if reservedProjectScope != "" && !hasProjectScope {
+			n++
+		}
+		if reservedTrack != "" && !hasTrack {
+			n++
+		}
+		return n
+	}
 	add := func(s string) {
 		s = strings.TrimSpace(s)
 		if s == "" || len(out) >= MaxSubjects {
 			return
 		}
 		isPS := isProjectScopeSubject(s)
-		if len(s) >= len(ProjectScopePrefix) &&
-			strings.EqualFold(s[:len(ProjectScopePrefix)], ProjectScopePrefix) && !isPS {
+		if hasProjectScopePrefix(s) && !isPS {
 			// Generic or malformed project markers are never forwarded verbatim.
 			return
 		}
+		isTr := isTrackSubject(s)
 		clipped := clipUTF8Bytes(s, MaxSubject)
 		if isPS {
 			clipped = ProjectScopeSubject(s)
+		} else if isTr {
+			clipped = canonicalTrackSubject(s)
 		}
 		if clipped == "" {
 			return
 		}
 		k := strings.ToLower(clipped)
-		if seen[k] {
+		for i := 0; i < len(out); i++ {
+			if seen[i] == k {
+				return
+			}
+		}
+		// Keep slots reserved for unplaced project-scope and track markers.
+		need := pendingReserved()
+		if (isPS && reservedProjectScope != "" && !hasProjectScope) ||
+			(isTr && reservedTrack != "" && !hasTrack) {
+			need--
+		}
+		if len(out)+need >= MaxSubjects {
 			return
 		}
-		// Reserve the final slot for reservedProjectScope until a scope:project:<slug> subject is placed.
-		if !isPS && reservedProjectScope != "" && !hasProjectScope && len(out) >= MaxSubjects-1 {
-			return
-		}
-		seen[k] = true
+		seen[len(out)] = k
 		out = append(out, clipped)
 		if isPS {
 			hasProjectScope = true
+		}
+		if isTr {
+			hasTrack = true
 		}
 	}
 	for _, list := range raws {
@@ -3524,12 +5307,21 @@ func collectBoundedSubjects(raws ...[]string) []string {
 			add(s)
 		}
 	}
-	if reservedProjectScope != "" && !hasProjectScope && len(out) < MaxSubjects {
-		k := strings.ToLower(reservedProjectScope)
-		if !seen[k] {
-			out = append(out, reservedProjectScope)
+	appendReserved := func(tok string, already bool) {
+		if tok == "" || already || len(out) >= MaxSubjects {
+			return
 		}
+		k := strings.ToLower(tok)
+		for i := 0; i < len(out); i++ {
+			if seen[i] == k {
+				return
+			}
+		}
+		seen[len(out)] = k
+		out = append(out, tok)
 	}
+	appendReserved(reservedProjectScope, hasProjectScope)
+	appendReserved(reservedTrack, hasTrack)
 	return out
 }
 
@@ -3688,6 +5480,14 @@ func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerIte
 	}
 	effSrc := memsrcClaimsSource(st, claimsSrc)
 	recallTier1On := ledger.RecallTier1Enabled()
+	resolvedAsOf, _ := resolveAsOf(asOfDay)
+	var ledgerRenderCtx pageRenderCtx
+	getProjIndex := func() *projectSlugIndex {
+		if st == nil {
+			return nil
+		}
+		return ledgerRenderCtx.projectIndex(st)
+	}
 	out := make([]item, 0, len(items))
 	localSeen := map[string]bool{}
 	for _, r := range items {
@@ -3764,6 +5564,15 @@ func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerIte
 		case tier1:
 			score := min(1, max(0, r.RankScore))
 			rank = 860 + int(35*score+0.5)
+			if status == entry.LedgerStatusProposed {
+				if bonus, ok := recentLedgerCorrectionRecallBonus(st, r, resolvedAsOf, true); ok && bonus > 0 && rank < recentLedgerCorrectionRankCap {
+					scaled := (recentLedgerCorrectionRankCap - rank) * bonus / recentCorrectionMaxBonus
+					if scaled == 0 {
+						scaled = 1
+					}
+					rank = min(recentLedgerCorrectionRankCap, rank+scaled)
+				}
+			}
 		case status == entry.LedgerStatusHard:
 			rank = 945
 		case kind == entry.LedgerKindGuardrail:
@@ -3776,38 +5585,124 @@ func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerIte
 
 		var scopeTags []string
 		var projectScopeTags []string
-		if sc := strings.TrimSpace(r.Scope); sc != "" && !strings.EqualFold(sc, "global") {
-			scLower := strings.ToLower(sc)
-			isProjectScope := strings.HasPrefix(scLower, "project:") || strings.HasPrefix(scLower, ProjectScopePrefix)
-			bare := sc
-			for _, p := range []string{ProjectScopePrefix, "project:", "runtime:", "object:"} {
-				if len(bare) >= len(p) && strings.EqualFold(bare[:len(p)], p) {
-					bare = strings.TrimSpace(bare[len(p):])
-				}
+		sc := strings.TrimSpace(r.Scope)
+		isGlobal := isGlobalLedgerScope(sc)
+		isGenericProj := false
+		isRuntimeOrObjectScope := false
+		universalReading := false
+		if !isGlobal {
+			isProjectScope := hasASCIIFoldPrefix(sc, "project:") || hasASCIIFoldPrefix(sc, ProjectScopePrefix)
+			isRuntimeOrObjectScope = hasASCIIFoldPrefix(sc, "runtime:") || hasASCIIFoldPrefix(sc, "object:")
+			if isRuntimeOrObjectScope {
+				universalReading = readingIsUniversalPlace(reading)
+			}
+			bare := stripLedgerScopePrefixes(sc)
+			if isProjectScope && NormalizeProjectSlug(bare) == "" {
+				isGenericProj = true
 			}
 			if bare != "" {
 				scopeTags = append(scopeTags, bare)
-				if isProjectScope {
-					if ps := ProjectScopeSubject(bare); ps != "" {
-						projectScopeTags = append(projectScopeTags, ps)
+				if isProjectScope && !isGenericProj {
+					if canonical := canonicalRegisteredProjectSlug(bare, getProjIndex()); canonical != "" {
+						if ps := ProjectScopeSubject(canonical); ps != "" {
+							projectScopeTags = append(projectScopeTags, ps)
+						}
+					}
+				} else if isRuntimeOrObjectScope && !universalReading {
+					if canonical := ledgerRenderCtx.matchProjectSlug(st, bare); canonical != "" {
+						if ps := ProjectScopeSubject(canonical); ps != "" {
+							projectScopeTags = append(projectScopeTags, ps)
+						}
 					}
 				}
 			}
 		}
+		blockProjectScopes := isGlobal || isGenericProj || (isRuntimeOrObjectScope && universalReading)
 		var enriched []string
-		enrichUserOwnedSubjects(rawText+" "+r.Exception, func(s string) { enriched = append(enriched, s) })
-		var scenarioWords []string
-		var backingSubjects []string
-		legacySubjects := collectBoundedSubjects(r.Subjects, scopeTags, enriched, projectScopeTags)
+		enrichInput := rawText
+		if r.Exception != "" {
+			enrichInput = rawText + " " + r.Exception
+		}
+		enrichUserOwnedSubjects(enrichInput, func(s string) { enriched = append(enriched, s) })
+		ruleSubjects := r.Subjects
+		if len(r.Subjects) > 0 {
+			for _, s := range r.Subjects {
+				if hasProjectScopePrefix(s) {
+					var pidx *projectSlugIndex
+					if !blockProjectScopes {
+						pidx = getProjIndex()
+					}
+					ruleSubjects = filterLedgerRuleSubjects(r.Subjects, blockProjectScopes, projectScopeTags, pidx)
+					break
+				}
+			}
+		}
+		// A proposed rule reaches standing only through Band 0: compileStanding admits it when the ledger marked it
+		// HotSlotEligible (which already applies the shadow switch), exactly as a candidate L0 Fast-Path entry.
+		liveOrHot := wireStatus == "active" || (status == entry.LedgerStatusProposed && r.HotSlotEligible)
+		allowStandingWinner := true
+		if recallTier1On && (tier1 || r.StandingDisqualified) && !r.HotSlotEligible {
+			// Recall-active and otherwise disqualified rules never capture a
+			// permanent standing slot. Only the existing Band 0 hot path may
+			// promote a proposed rule temporarily.
+			allowStandingWinner = false
+		}
+		var standingCand standing
+		isStandingWinner := false
+		if liveOrHot && allowStandingWinner && !ops && (r.GuardrailExempt || (len(cats) == 0 && space == "")) {
+			standingCand, isStandingWinner = stand[id]
+		}
+		var ledgerSpaceTrack []string
+		if recallTier1On {
+			if sp := validSpace(space); sp != "" {
+				ledgerSpaceTrack = append(ledgerSpaceTrack, SpaceSubjectPrefix+sp)
+			}
+			switch {
+			case isPersonalLifeSpace(space):
+				ledgerSpaceTrack = append(ledgerSpaceTrack, "life", "生活", TrackLife)
+			case ops || len(projectScopeTags) > 0 || facet == string(entry.Tools) || facet == string(entry.Workflow) || facet == string(entry.World):
+				ledgerSpaceTrack = append(ledgerSpaceTrack, TrackWork)
+			}
+		}
 		var subjs []string
-		if tier1 {
-			scenarioWords = entry.ScenarioSubjects(r.ScenarioTags)
-			backingSubjects = backingSubjectsForLedger(st, r.CoveredIDs)
-			// Authoring tags and explicit scope/rule terms take precedence over
-			// potentially long backing-derived lists.
-			subjs = collectBoundedSubjects(scenarioWords, scopeTags, r.Subjects, enriched, backingSubjects, projectScopeTags)
+		if isStandingWinner || !tier1 {
+			subjs = collectBoundedSubjects(ruleSubjects, scopeTags, enriched, projectScopeTags, ledgerSpaceTrack)
 		} else {
-			subjs = legacySubjects
+			scenarioWords := entry.ScenarioSubjects(r.ScenarioTags)
+			var prefixSeen [MaxSubjects]string
+			prefixSeenN := 0
+			for _, s := range scenarioWords {
+				appendUniqueBoundedSubjectKey(&prefixSeen, &prefixSeenN, s)
+			}
+			for _, s := range scopeTags {
+				appendUniqueBoundedSubjectKey(&prefixSeen, &prefixSeenN, s)
+			}
+			for _, s := range projectScopeTags {
+				appendUniqueBoundedSubjectKey(&prefixSeen, &prefixSeenN, s)
+			}
+			skipRuleProjInSeed := !blockProjectScopes && len(projectScopeTags) == 0
+			for _, s := range ruleSubjects {
+				if skipRuleProjInSeed && hasProjectScopePrefix(s) {
+					continue
+				}
+				appendUniqueBoundedSubjectKey(&prefixSeen, &prefixSeenN, s)
+			}
+			for _, s := range enriched {
+				appendUniqueBoundedSubjectKey(&prefixSeen, &prefixSeenN, s)
+			}
+			backingSubjects, unanimousBackingProject := backingSubjectsForLedgerFiltered(st, r.CoveredIDs, &ledgerRenderCtx, blockProjectScopes, projectScopeTags, &prefixSeen, prefixSeenN)
+			// When a non-global runtime/object rule has no own project scope, prevent stale
+			// non-unanimous scope:project:* markers in r.Subjects from locking it to one project.
+			if !blockProjectScopes && len(projectScopeTags) == 0 && len(r.CoveredIDs) > 0 && len(ruleSubjects) > 0 {
+				var allowed []string
+				if unanimousBackingProject != "" {
+					allowed = []string{unanimousBackingProject}
+				}
+				ruleSubjects = filterLedgerRuleSubjects(ruleSubjects, unanimousBackingProject == "", allowed, getProjIndex())
+			}
+			// Explicit project scope tags precede backing-derived subjects so backing entries
+			// cannot crowd out or hijack the reserved project-scope slot.
+			subjs = collectBoundedSubjects(scenarioWords, scopeTags, projectScopeTags, ruleSubjects, enriched, backingSubjects, ledgerSpaceTrack)
 		}
 
 		e := Entry{
@@ -3821,36 +5716,23 @@ func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerIte
 			Rank:        rank,
 			Subjects:    subjs,
 		}
-		if enrichAppSubjects {
-			e = enrichRecallProjectSubjects(e, reading)
-			legacyE := Entry{Subjects: slices.Clone(legacySubjects)}
-			legacyE = enrichRecallProjectSubjects(legacyE, reading)
-			legacySubjects = legacyE.Subjects
-		}
-		// A proposed rule reaches standing only through Band 0: compileStanding admits it when the ledger marked it
-		// HotSlotEligible (which already applies the shadow switch), exactly as a candidate L0 Fast-Path entry.
-		liveOrHot := wireStatus == "active" || (status == entry.LedgerStatusProposed && r.HotSlotEligible)
-		allowStandingWinner := true
-		if recallTier1On && (tier1 || r.StandingDisqualified) && !r.HotSlotEligible {
-			// Recall-active and otherwise disqualified rules never capture a
-			// permanent standing slot. Only the existing Band 0 hot path may
-			// promote a proposed rule temporarily.
-			allowStandingWinner = false
-		}
-		if liveOrHot && allowStandingWinner && !ops && (r.GuardrailExempt || (len(cats) == 0 && space == "")) {
-			if c, ok := stand[id]; ok {
-				e.Standing = true
-				e.Rank = c.rank
-				e.Text = clip(c.text, MaxText)
-				e.Categories = nil
-				e.OriginSpace = ""
-				// Band 0 and permanent standing winners keep the exact legacy
-				// wire facet and subjects, independent of recall enrichment. Their
-				// wire status is active because Hub only reports active entries onward.
-				e.Facet = legacyFacet
-				e.Status = "active"
-				e.Subjects = legacySubjects
+		if enrichAppSubjects && !blockProjectScopes && readingHasLimitedProject(reading) {
+			bare, scoped := extractRecallProjectSubjectsWithIndex(reading, getProjIndex())
+			if len(bare) > 0 || len(scoped) > 0 {
+				e.Subjects = collectBoundedSubjects(e.Subjects, bare, scoped)
 			}
+		}
+		if isStandingWinner {
+			e.Standing = true
+			e.Rank = standingCand.rank
+			e.Text = clip(standingCand.text, MaxText)
+			e.Categories = nil
+			e.OriginSpace = ""
+			// Band 0 and permanent standing winners keep the exact legacy
+			// wire facet and subjects, independent of recall enrichment. Their
+			// wire status is active because Hub only reports active entries onward.
+			e.Facet = legacyFacet
+			e.Status = "active"
 		}
 		lastDay := clipDay(r.LastEvidenceAt)
 		if lv := clipDay(r.LastViolationAt); lv > lastDay {
@@ -3861,15 +5743,28 @@ func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerIte
 	return out
 }
 
-// backingSubjectsForLedger reuses the canonical L0 subject projection for the
-// entries covered by a recall-active ledger rule. This restores object, scope,
-// occasion, and identifier terms that an empty rule-level Subjects slice lost.
-func backingSubjectsForLedger(st *store.State, ids []string) []string {
+// backingSubjectsForLedgerFiltered reuses the canonical L0 subject projection for the
+// entries covered by a recall-active ledger rule while enforcing strict project-scope
+// isolation:
+//   - When blockProjectScopes is true (global or pure generic project rules), no scope:project:*
+//     marker is inherited from backing entries.
+//   - When allowedProjectScopes is non-empty (rule owns explicit project scope(s)), foreign
+//     scope:project:* markers from backing entries are stripped.
+//   - Otherwise (unregistered runtime/object rule with no own project scope), a scope:project:*
+//     marker is inherited only when every live backing entry unanimously carries the exact same
+//     single canonical project scope.
+func backingSubjectsForLedgerFiltered(st *store.State, ids []string, renderCtx *pageRenderCtx, blockProjectScopes bool, allowedProjectScopes []string, prefixSeen *[MaxSubjects]string, prefixSeenN int) (out []string, unanimousProject string) {
 	if st == nil || len(ids) == 0 {
-		return nil
+		return nil, ""
 	}
-	seen := make(map[string]bool, len(ids))
-	var out []string
+	consistent := !blockProjectScopes && len(allowedProjectScopes) == 0
+	seenSubjN := prefixSeenN
+	if !consistent && seenSubjN >= MaxSubjects {
+		return nil, ""
+	}
+	seen := make(map[string]bool, min(len(ids), 64))
+	liveCount := 0
+	includeProjectScopes := !blockProjectScopes
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
 		if id == "" {
@@ -3885,9 +5780,61 @@ func backingSubjectsForLedger(st *store.State, ids []string) []string {
 			continue
 		}
 		seen[e.ID] = true
-		out = append(out, Subjects(st, e)...)
+		liveCount++
+		entrySubjs := subjectsWithCtxOpts(st, e, true, renderCtx, includeProjectScopes, includeProjectScopes)
+		var entryProjects []string
+		for _, s := range entrySubjs {
+			if !hasProjectScopePrefix(s) {
+				if seenSubjN < MaxSubjects {
+					out = append(out, s)
+					if prefixSeen != nil {
+						appendUniqueBoundedSubjectKey(prefixSeen, &seenSubjN, s)
+					}
+				}
+				continue
+			}
+			if blockProjectScopes {
+				continue
+			}
+			ps := ProjectScopeSubject(s)
+			if ps == "" {
+				continue
+			}
+			if len(allowedProjectScopes) > 0 {
+				if slices.Contains(allowedProjectScopes, ps) {
+					out = append(out, ps)
+					if prefixSeen != nil {
+						appendUniqueBoundedSubjectKey(prefixSeen, &seenSubjN, ps)
+					}
+				}
+				continue
+			}
+			if !slices.Contains(entryProjects, ps) {
+				entryProjects = append(entryProjects, ps)
+			}
+		}
+		if consistent {
+			if len(entryProjects) != 1 {
+				consistent = false
+				unanimousProject = ""
+			} else if unanimousProject == "" {
+				unanimousProject = entryProjects[0]
+			} else if unanimousProject != entryProjects[0] {
+				consistent = false
+				unanimousProject = ""
+			}
+		}
+		if !consistent && seenSubjN >= MaxSubjects {
+			break
+		}
 	}
-	return out
+	if !consistent || liveCount == 0 {
+		unanimousProject = ""
+	}
+	if unanimousProject != "" {
+		out = append(out, unanimousProject)
+	}
+	return out, unanimousProject
 }
 
 // formatLedgerRecallWithSituationResolved is the same unified recall path as the
@@ -3899,7 +5846,11 @@ func formatLedgerRecallWithSituationResolved(st *store.State, id string, r entry
 		opts.ReadCache = effSrc.ReadCache
 	}
 	covIDs := expandLineageIDs(st, r.CoveredIDs)
-	it := ledgerItemToExitItemWithResolvedSource(st, id, "", "", r, covIDs, settle.ClaimsContext{}, effSrc)
+	itemBacking := covIDs
+	if effSrc.Active() {
+		itemBacking = normalizeLineageIDsForClaims(st, r.CoveredIDs)
+	}
+	it := ledgerItemToExitItemWithResolvedSource(st, id, "", "", r, itemBacking, settle.ClaimsContext{}, effSrc)
 	it.Situation = strings.TrimSpace(r.Situation)
 	if effSrc != nil && len(effSrc.Pairs) > 0 {
 		it.SideBySideNote = effSrc.SideBySideNoteFor(id, covIDs, opts.Lang)
@@ -3913,20 +5864,454 @@ func formatLedgerRecallWithSituationResolved(st *store.State, id string, r entry
 }
 
 var portraitDimMeta = map[string]struct {
-	title    string
-	rank     int
-	subjects []string
+	title        string
+	rank         int
+	subjects     []string
+	recallExtras []string
 }{
-	entry.PortraitDimGuardrails:             {title: "我的画像·防误读边界", rank: 988, subjects: []string{"我的画像", "防误读边界", "护栏", "边界", "portrait", "guardrails"}},
-	entry.PortraitDimIdentityStage:          {title: "我的画像·身份与转型处境", rank: 985, subjects: []string{"我的画像", "我是谁", "身份", "处境", "关于我", "portrait", "identity"}},
-	entry.PortraitDimValuesBeliefs:          {title: "我的画像·价值观与信念", rank: 975, subjects: []string{"我的画像", "我是谁", "价值观", "信念", "原则", "portrait", "values"}},
-	entry.PortraitDimThinkingDecision:       {title: "我的画像·思维与决策风格", rank: 975, subjects: []string{"我的画像", "思维风格", "决策风格", "判断方式", "portrait", "thinking", "decision"}},
-	entry.PortraitDimCommunicationCognition: {title: "我的画像·沟通与认知模式", rank: 980, subjects: []string{"我的画像", "沟通模式", "认知模式", "表达风格", "portrait", "communication"}},
-	entry.PortraitDimNonWorkInterests:       {title: "我的画像·非工作特质与兴趣", rank: 965, subjects: []string{"我的画像", "兴趣", "爱好", "非工作", "portrait", "interests"}},
-	entry.PortraitDimEmotionStress:          {title: "我的画像·情绪与压力模式", rank: 920, subjects: []string{"我的画像", "情绪", "压力", "心理", "portrait", "emotion"}},
-	entry.PortraitDimRelationshipsFamily:    {title: "我的画像·关系与家庭", rank: 920, subjects: []string{"我的画像", "关系", "家庭", "亲友", "portrait", "relationships"}},
-	entry.PortraitDimHealthLifestyle:        {title: "我的画像·健康与作息", rank: 920, subjects: []string{"我的画像", "健康", "作息", "睡眠", "portrait", "health"}},
-	entry.PortraitDimFinanceLegal:           {title: "我的画像·财务与身份事务", rank: 920, subjects: []string{"我的画像", "财务", "身份事务", "税务", "portrait", "finance"}},
+	entry.PortraitDimGuardrails:             {title: "我的画像·防误读边界", rank: 988, subjects: []string{"我的画像", "防误读边界", "护栏", "边界", "portrait", "guardrails"}, recallExtras: []string{"个人", "关于我", "画像", TrackPortrait}},
+	entry.PortraitDimIdentityStage:          {title: "我的画像·身份与转型处境", rank: 985, subjects: []string{"我的画像", "我是谁", "身份", "处境", "关于我", "portrait", "identity"}, recallExtras: []string{"个人", "生活", "life", "画像", TrackPortrait}},
+	entry.PortraitDimValuesBeliefs:          {title: "我的画像·价值观与信念", rank: 975, subjects: []string{"我的画像", "我是谁", "价值观", "信念", "原则", "portrait", "values"}, recallExtras: []string{"个人", "关于我", "生活", "life", "画像", TrackPortrait}},
+	entry.PortraitDimThinkingDecision:       {title: "我的画像·思维与决策风格", rank: 975, subjects: []string{"我的画像", "思维风格", "决策风格", "判断方式", "portrait", "thinking", "decision"}, recallExtras: []string{"个人", "关于我", "画像", TrackPortrait}},
+	entry.PortraitDimCommunicationCognition: {title: "我的画像·沟通与认知模式", rank: 980, subjects: []string{"我的画像", "沟通模式", "认知模式", "表达风格", "portrait", "communication"}, recallExtras: []string{"个人", "关于我", "画像", TrackPortrait}},
+	entry.PortraitDimNonWorkInterests:       {title: "我的画像·非工作特质与兴趣", rank: 965, subjects: []string{"我的画像", "兴趣", "爱好", "非工作", "portrait", "interests"}, recallExtras: []string{"个人", "关于我", "生活", "life", "画像", TrackPortrait, TrackLife}},
+	entry.PortraitDimEmotionStress:          {title: "我的画像·情绪与压力模式", rank: 920, subjects: []string{"我的画像", "情绪", "压力", "心理", "portrait", "emotion"}, recallExtras: []string{"个人", "生活", "life", "画像", TrackPortrait}},
+	entry.PortraitDimRelationshipsFamily:    {title: "我的画像·关系与家庭", rank: 920, subjects: []string{"我的画像", "关系", "家庭", "亲友", "portrait", "relationships"}, recallExtras: []string{"个人", "生活", "life", "画像", TrackPortrait}},
+	entry.PortraitDimHealthLifestyle:        {title: "我的画像·健康与作息", rank: 920, subjects: []string{"我的画像", "健康", "作息", "睡眠", "portrait", "health"}, recallExtras: []string{"个人", "生活", "life", "画像", TrackPortrait}},
+	entry.PortraitDimFinanceLegal:           {title: "我的画像·财务与身份事务", rank: 920, subjects: []string{"我的画像", "财务", "身份事务", "税务", "portrait", "finance"}, recallExtras: []string{"个人", "生活", "life", "画像", TrackPortrait}},
+}
+
+func splitPortraitSentences(s string) []string {
+	var out []string
+	start := 0
+	runes := []rune(s)
+	byteOff := make([]int, len(runes)+1)
+	off := 0
+	for i, r := range runes {
+		byteOff[i] = off
+		off += utf8.RuneLen(r)
+	}
+	byteOff[len(runes)] = off
+	for i, r := range runes {
+		endSentence := false
+		switch r {
+		case '。', '！', '？', '；':
+			endSentence = true
+		case '.', '!', '?', ';':
+			if i+1 == len(runes) || runes[i+1] == ' ' || runes[i+1] == '\t' || runes[i+1] == '\n' {
+				endSentence = true
+			}
+		}
+		if endSentence {
+			seg := strings.TrimSpace(s[start:byteOff[i+1]])
+			if seg != "" {
+				out = append(out, seg)
+			}
+			start = byteOff[i+1]
+		}
+	}
+	if tail := strings.TrimSpace(s[start:]); tail != "" {
+		out = append(out, tail)
+	}
+	return out
+}
+
+func trimPortraitOverviewBytes(prefix, bio string, maxBytes int) string {
+	bio = strings.TrimSpace(bio)
+	if bio == "" {
+		return ""
+	}
+	full := prefix + bio
+	if maxBytes <= 0 || len(full) <= maxBytes {
+		return full
+	}
+	avail := maxBytes - len(prefix)
+	if avail <= 0 {
+		return clipUTF8Bytes(prefix, maxBytes)
+	}
+	sentences := splitPortraitSentences(bio)
+	var b strings.Builder
+	for _, s := range sentences {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		sep := ""
+		if b.Len() > 0 {
+			prev := b.String()
+			if !strings.HasSuffix(prev, "。") && !strings.HasSuffix(prev, "！") &&
+				!strings.HasSuffix(prev, "？") && !strings.HasSuffix(prev, "；") {
+				sep = " "
+			}
+		}
+		if b.Len()+len(sep)+len(s) > avail {
+			break
+		}
+		b.WriteString(sep)
+		b.WriteString(s)
+	}
+	if b.Len() > 0 {
+		return prefix + b.String()
+	}
+	const ell = "…"
+	if avail <= len(ell) {
+		return prefix + clipUTF8Bytes(bio, avail)
+	}
+	return prefix + strings.TrimRight(clipUTF8Bytes(bio, avail-len(ell)), " ,;；，、") + ell
+}
+
+type portraitCardClaim struct {
+	claimID    string
+	text       string
+	tail       string
+	subjects   []string
+	backingIDs []string
+	last       string
+	topicKey   string
+}
+
+type portraitCard struct {
+	anchorID   string
+	text       string
+	subjects   []string
+	backingIDs []string
+	last       string
+}
+
+// PortraitDimCardID returns the content-derived stable sub-card ID
+// ("portrait:dim:<dim>:<8hex>") for a general portrait dimension card.
+func PortraitDimCardID(dim, anchorID string) string {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(strings.ToLower(strings.TrimSpace(dim))))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strings.TrimSpace(anchorID)))
+	hex := strconv.FormatUint(uint64(uint32(h.Sum64())), 16)
+	if len(hex) < 8 {
+		hex = strings.Repeat("0", 8-len(hex)) + hex
+	}
+	return "portrait:dim:" + dim + ":" + hex
+}
+
+func portraitClaimTopicKey(dim string, dimSubjects []string, claimSubjects []string) string {
+	if len(claimSubjects) == 0 {
+		return ""
+	}
+	generic := make(map[string]bool, len(dimSubjects)+4)
+	generic["我的画像"] = true
+	generic["portrait"] = true
+	generic[strings.ToLower(strings.TrimSpace(dim))] = true
+	for _, s := range dimSubjects {
+		generic[strings.ToLower(strings.TrimSpace(s))] = true
+	}
+	for _, s := range claimSubjects {
+		t := strings.TrimSpace(s)
+		if t == "" {
+			continue
+		}
+		k := strings.ToLower(t)
+		if generic[k] || strings.HasPrefix(k, "track:") || strings.HasPrefix(k, "scope:") {
+			continue
+		}
+		return k
+	}
+	return ""
+}
+
+func looksLikePortraitApplicabilityTail(inner string) bool {
+	low := strings.ToLower(strings.TrimSpace(inner))
+	if low == "" {
+		return false
+	}
+	for _, cue := range []string{
+		"适用", "仅限", "不适用", "例外", "情境", "两端", "并排", "范围", "出自",
+		"applies:", "except:", "situation:", "poles:", "note:",
+		"only in", "not in", "scope unverified", "actor unverified",
+	} {
+		if strings.Contains(low, cue) {
+			return true
+		}
+	}
+	return false
+}
+
+// splitPortraitBodyAndTail splits a trailing unified-line applicability or
+// citation tail (such as "（适用：…）", "（仅限：…；不适用：…）", "〔出自…〕", or
+// " (Applies: ...)") from the claim body so clipping can shrink only the body
+// without ever silently discarding scope restrictions.
+func splitPortraitBodyAndTail(part string) (body, tail string) {
+	s := strings.TrimRight(strings.TrimSpace(part), "。.;；")
+	if s == "" {
+		return "", ""
+	}
+	// Peel one or more trailing applicability/citation parenthetical blocks.
+	cur := s
+	var tails []string
+	for {
+		trimmed := strings.TrimRight(cur, " \t")
+		matched := false
+		for _, pair := range [][2]string{
+			{"（", "）"},
+			{"〔", "〕"},
+			{"(", ")"},
+		} {
+			openTok, closeTok := pair[0], pair[1]
+			if !strings.HasSuffix(trimmed, closeTok) {
+				continue
+			}
+			idx := strings.LastIndex(trimmed, openTok)
+			if idx <= 0 {
+				continue
+			}
+			inner := trimmed[idx+len(openTok) : len(trimmed)-len(closeTok)]
+			if !looksLikePortraitApplicabilityTail(inner) {
+				continue
+			}
+			seg := trimmed[idx:]
+			prefix := trimmed[:idx]
+			if openTok == "(" && strings.HasSuffix(prefix, " ") {
+				seg = " " + seg
+				prefix = strings.TrimRight(prefix, " ")
+			}
+			tails = append([]string{seg}, tails...)
+			cur = strings.TrimRight(prefix, "。.;； ")
+			matched = true
+			break
+		}
+		if !matched {
+			break
+		}
+	}
+	if len(tails) == 0 {
+		return s, ""
+	}
+	return cur, strings.Join(tails, "")
+}
+
+func shrinkPortraitBodyText(body string, avail int) string {
+	body = strings.TrimRight(strings.TrimSpace(body), "。.;；")
+	if avail <= 0 {
+		return ""
+	}
+	if len(body) <= avail {
+		return body
+	}
+	// Try fitting complete leading sentences first so Chinese/English prose
+	// stays grammatical whenever a sentence boundary fits.
+	sentences := splitPortraitSentences(body)
+	if len(sentences) > 1 {
+		var b strings.Builder
+		for _, seg := range sentences {
+			seg = strings.TrimSpace(seg)
+			if seg == "" {
+				continue
+			}
+			sep := ""
+			if b.Len() > 0 {
+				prev := b.String()
+				if !strings.HasSuffix(prev, "。") && !strings.HasSuffix(prev, "！") &&
+					!strings.HasSuffix(prev, "？") && !strings.HasSuffix(prev, "；") {
+					sep = " "
+				}
+			}
+			if b.Len()+len(sep)+len(seg) > avail {
+				break
+			}
+			b.WriteString(sep)
+			b.WriteString(seg)
+		}
+		if b.Len() > 0 {
+			return strings.TrimRight(b.String(), "。.;；")
+		}
+	}
+	const ell = "…"
+	if avail <= len(ell) {
+		return clipUTF8Bytes(body, avail)
+	}
+	return strings.TrimRight(clipUTF8Bytes(body, avail-len(ell)), " ,;；，、。.") + ell
+}
+
+func clipPortraitCardPartWithTail(part, explicitTail string, maxBody int) string {
+	body := strings.TrimRight(strings.TrimSpace(part), "。.;；")
+	tail := strings.TrimSpace(explicitTail)
+	if tail == "" {
+		body, tail = splitPortraitBodyAndTail(body)
+	} else {
+		if strings.HasPrefix(tail, "(") && body != "" {
+			tail = " " + tail
+		}
+	}
+	if body == "" && tail == "" {
+		return ""
+	}
+	full := body + tail
+	if maxBody <= 0 || len(full) <= maxBody {
+		return full
+	}
+	if tail == "" {
+		return shrinkPortraitBodyText(body, maxBody)
+	}
+	// Preserve the entire applicability tail whenever body still has meaningful room.
+	if len(tail)+16 <= maxBody {
+		shrunk := shrinkPortraitBodyText(body, maxBody-len(tail))
+		if shrunk != "" {
+			return shrunk + tail
+		}
+	}
+	// Extreme case: tail itself nearly fills or exceeds maxBody. Keep a readable
+	// body prefix plus an explicit scope notice so scope limits are never silently dropped.
+	notice := "（范围见详情）"
+	if strings.HasPrefix(strings.TrimSpace(tail), "(") {
+		notice = " (scope details in metadata)"
+	}
+	if len(notice)+12 <= maxBody {
+		shrunk := shrinkPortraitBodyText(body, maxBody-len(notice))
+		if shrunk != "" {
+			return shrunk + notice
+		}
+	}
+	return shrinkPortraitBodyText(full, maxBody)
+}
+
+func clipPortraitCardPart(part string, maxBody int) string {
+	return clipPortraitCardPartWithTail(part, "", maxBody)
+}
+
+// buildPortraitGeneralCards packs general-dimension portrait claims into
+// lightweight cards strictly bounded by maxBytes (450 B, or 420 B when wire
+// applicability backing reserves headroom for Hub provenance tails). When all
+// claims fit in one card, original claim order is preserved verbatim; when
+// splitting is required, claims sharing a specific sub-topic subject are grouped
+// together so each emitted card stays topically cohesive, carries its own
+// focused subjects, and derives a stable anchorID from its first claim.
+func buildPortraitGeneralCards(title string, claims []portraitCardClaim, fallbackDay string, maxBytes int) []portraitCard {
+	if len(claims) == 0 {
+		return nil
+	}
+	prefix := title + "："
+	const sep = "；"
+	const suffix = "。"
+	maxBody := maxBytes - len(prefix) - len(suffix)
+	if maxBody < 32 {
+		maxBody = 32
+	}
+
+	claimAnchor := func(cl portraitCardClaim, rendered string) string {
+		if id := strings.TrimSpace(cl.claimID); id != "" {
+			return id
+		}
+		if q := norm.Q(rendered); q != "" {
+			return q
+		}
+		return strings.TrimSpace(cl.text)
+	}
+
+	// Fast path: if all claims fit inside one single card, preserve exact original order.
+	totalBody := 0
+	rawParts := make([]string, 0, len(claims))
+	for i, cl := range claims {
+		part := strings.TrimRight(strings.TrimSpace(cl.text), "。.;；")
+		if cl.tail != "" {
+			if strings.HasPrefix(strings.TrimSpace(cl.tail), "(") && part != "" {
+				part += " " + strings.TrimSpace(cl.tail)
+			} else {
+				part += strings.TrimSpace(cl.tail)
+			}
+		}
+		rawParts = append(rawParts, part)
+		if i > 0 {
+			totalBody += len(sep)
+		}
+		totalBody += len(part)
+	}
+	if totalBody <= maxBody {
+		var subjs, backing []string
+		last := fallbackDay
+		anchor := ""
+		for i, cl := range claims {
+			if anchor == "" {
+				anchor = claimAnchor(cl, rawParts[i])
+			}
+			subjs = append(subjs, cl.subjects...)
+			backing = append(backing, cl.backingIDs...)
+			if cl.last > last {
+				last = cl.last
+			}
+		}
+		return []portraitCard{{
+			anchorID:   anchor,
+			text:       prefix + strings.Join(rawParts, sep) + suffix,
+			subjects:   subjs,
+			backingIDs: backing,
+			last:       last,
+		}}
+	}
+
+	// Sub-topic grouping in deterministic first-seen topic order.
+	var topicOrder []string
+	byTopic := make(map[string][]portraitCardClaim, len(claims))
+	for _, cl := range claims {
+		tk := cl.topicKey
+		if _, exists := byTopic[tk]; !exists {
+			topicOrder = append(topicOrder, tk)
+		}
+		byTopic[tk] = append(byTopic[tk], cl)
+	}
+	ordered := make([]portraitCardClaim, 0, len(claims))
+	for _, tk := range topicOrder {
+		ordered = append(ordered, byTopic[tk]...)
+	}
+
+	var cards []portraitCard
+	var curParts []string
+	var curSubjs []string
+	var curBacking []string
+	curAnchor := ""
+	curLast := fallbackDay
+	curBodyLen := 0
+	flush := func() {
+		if len(curParts) == 0 {
+			return
+		}
+		cards = append(cards, portraitCard{
+			anchorID:   curAnchor,
+			text:       prefix + strings.Join(curParts, sep) + suffix,
+			subjects:   curSubjs,
+			backingIDs: curBacking,
+			last:       curLast,
+		})
+		curParts = nil
+		curSubjs = nil
+		curBacking = nil
+		curAnchor = ""
+		curLast = fallbackDay
+		curBodyLen = 0
+	}
+	for _, cl := range ordered {
+		part := clipPortraitCardPartWithTail(cl.text, cl.tail, maxBody)
+		if part == "" {
+			continue
+		}
+		addLen := len(part)
+		if len(curParts) > 0 {
+			addLen += len(sep)
+		}
+		if len(curParts) > 0 && curBodyLen+addLen > maxBody {
+			flush()
+			addLen = len(part)
+		}
+		if curAnchor == "" {
+			curAnchor = claimAnchor(cl, part)
+		}
+		curParts = append(curParts, part)
+		curBodyLen += addLen
+		curSubjs = append(curSubjs, cl.subjects...)
+		curBacking = append(curBacking, cl.backingIDs...)
+		if cl.last > curLast {
+			curLast = cl.last
+		}
+	}
+	flush()
+	return cards
 }
 
 // portraitPoolItems converts v0.5 PortraitExportView snapshots into memory.entries items:
@@ -3946,6 +6331,10 @@ func portraitPoolItemsWithClaims(st *store.State, views []*entry.PortraitExportV
 }
 
 func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportView, stand map[string]standing, seenIDs map[string]bool, unifiedLine bool, uOpts exitline.Options, asOfDay string, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, synthAudit *exitline.SynthesisFilterAudit) []item {
+	return portraitPoolItemsWithAuditOpts(st, views, stand, seenIDs, unifiedLine, uOpts, asOfDay, session, claimsSrc, wireBacking, synthAudit, false)
+}
+
+func portraitPoolItemsWithAuditOpts(st *store.State, views []*entry.PortraitExportView, stand map[string]standing, seenIDs map[string]bool, unifiedLine bool, uOpts exitline.Options, asOfDay string, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, synthAudit *exitline.SynthesisFilterAudit, emitIndividualRecall bool) []item {
 	if len(views) == 0 {
 		return nil
 	}
@@ -3960,6 +6349,7 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 	seenClaimID := map[string]bool{}
 	effSrc := memsrcClaimsSource(st, claimsSrc)
 	synthActive := effSrc != nil && effSrc.Active()
+	recallTier1On := ledger.RecallTier1Enabled()
 
 	for _, pv := range views {
 		if pv == nil {
@@ -4000,11 +6390,16 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 				sensClaims = append(sensClaims, cl)
 				continue
 			}
-			// Emit individual standing item if selected in Band 1A or Band 1B.
+			// Emit individual standing item if selected in Band 1A or Band 1B, or as an
+			// active recall item when emitIndividualRecall is true (nucleus4k zero-loss pool).
 			if cid != "" && !seenIDs[cid] && !localSeen[cid] {
 				if c, ok := stand[cid]; ok {
 					localSeen[cid] = true
 					meta := portraitDimMeta[dim]
+					var recallExtras []string
+					if recallTier1On {
+						recallExtras = meta.recallExtras
+					}
 					e := Entry{
 						ID:       cid,
 						Text:     clip(c.text, MaxText),
@@ -4012,13 +6407,35 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 						Status:   "active",
 						Standing: true,
 						Rank:     c.rank,
-						Subjects: collectBoundedSubjects(meta.subjects, cl.Subjects),
+						Subjects: collectBoundedSubjects(meta.subjects, cl.Subjects, recallExtras),
 					}
 					last := clipDay(cl.UpdatedAt)
 					if last == "" {
 						last = day
 					}
 					out = append(out, item{x: &e, standing: true, rank: e.Rank, last: last, backingIDs: cl.EvidenceIDs})
+				} else if emitIndividualRecall && len(stand) == 0 {
+					localSeen[cid] = true
+					meta := portraitDimMeta[dim]
+					var recallExtras []string
+					if recallTier1On {
+						recallExtras = meta.recallExtras
+					}
+					r := nucleus4KDemotedRankForSynthetic(790, false, true)
+					e := Entry{
+						ID:       cid,
+						Text:     clip(text, MaxText),
+						Facet:    string(entry.Persona),
+						Status:   "active",
+						Standing: false,
+						Rank:     r,
+						Subjects: collectBoundedSubjects(meta.subjects, cl.Subjects, recallExtras),
+					}
+					last := clipDay(cl.UpdatedAt)
+					if last == "" {
+						last = day
+					}
+					out = append(out, item{x: &e, standing: false, rank: e.Rank, last: last, backingIDs: cl.EvidenceIDs})
 				}
 			}
 			dimClaims[dim] = append(dimClaims[dim], cl)
@@ -4033,19 +6450,25 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 
 	if bioOverview != "" && !seenIDs["portrait:overview"] && !localSeen["portrait:overview"] {
 		localSeen["portrait:overview"] = true
+		overviewSubjs := []string{"我的画像", "我是谁", "关于我", "portrait", "overview"}
+		if recallTier1On {
+			overviewSubjs = collectBoundedSubjects(overviewSubjs, []string{"个人", "生活", "life", "画像", TrackPortrait})
+		}
 		e := Entry{
 			ID:       "portrait:overview",
-			Text:     clip("我的画像总览："+bioOverview, MaxText),
+			Text:     trimPortraitOverviewBytes("我的画像总览：", bioOverview, PortraitOverviewMaxBytes),
 			Facet:    string(entry.Persona),
 			Status:   "active",
 			Standing: false,
 			Rank:     990,
-			Subjects: []string{"我的画像", "我是谁", "关于我", "portrait", "overview"},
+			Subjects: overviewSubjs,
 		}
 		out = append(out, item{x: &e, standing: false, rank: e.Rank, last: day})
 	}
 
-	// Emit one recallable entry per populated general dimension (Standing=false, Categories=nil).
+	// Emit lightweight recallable cards per populated general dimension (<= 450 B each, Standing=false, Categories=nil).
+	// Single-card dimensions preserve the canonical "portrait:<dim>" ID; multi-card dimensions emit
+	// traceable sub-cards "portrait:dim:<dim>:1..N".
 	generalDims := []string{
 		entry.PortraitDimGuardrails,
 		entry.PortraitDimIdentityStage,
@@ -4059,54 +6482,101 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 		if len(cls) == 0 {
 			continue
 		}
-		id := "portrait:" + dim
-		if !idRe.MatchString(id) || seenIDs[id] || localSeen[id] {
-			continue
-		}
 		meta := portraitDimMeta[dim]
-		var parts []string
-		var extraSubj []string
-		var dimBacking []string
-		last := day
+		cardClaims := make([]portraitCardClaim, 0, len(cls))
 		for _, cl := range cls {
 			if synthActive {
 				if ok, _ := portraitClaimAllowedInSynthesis(effSrc, asOfDay, cl, synthAudit); !ok {
 					continue
 				}
 			}
+			var part, tail string
+			rawBody := strings.TrimRight(strings.TrimSpace(cl.Text), "。.;；")
 			if unifiedLine && stand == nil {
 				if uText, keep := formatPortraitClaimRecallUnifiedWithResolvedSource(st, cl, uOpts, effSrc); keep {
-					parts = append(parts, strings.TrimRight(uText, "。.;；"))
+					uTrim := strings.TrimRight(strings.TrimSpace(uText), "。.;；")
+					if rawBody != "" && strings.HasPrefix(uTrim, rawBody) {
+						part = rawBody
+						tail = strings.TrimSpace(uTrim[len(rawBody):])
+					} else {
+						part, tail = splitPortraitBodyAndTail(uTrim)
+					}
 				}
 			} else if !unifiedLine && !wireBacking && stand == nil && effSrc.Active() {
 				if claimsRecallAllowBackingResolved(st, cl.ID, cl.EvidenceIDs, asOfDay, session, effSrc) {
-					parts = append(parts, strings.TrimRight(strings.TrimSpace(cl.Text), "。.;；"))
+					part = rawBody
 				}
 			} else {
-				parts = append(parts, strings.TrimRight(strings.TrimSpace(cl.Text), "。.;；"))
+				part = rawBody
 			}
-			extraSubj = append(extraSubj, cl.Subjects...)
+			if part == "" {
+				continue
+			}
+			var bk []string
 			if wireBacking {
-				dimBacking = append(dimBacking, cl.EvidenceIDs...)
+				bk = cl.EvidenceIDs
 			}
-			if d := clipDay(cl.UpdatedAt); d > last {
-				last = d
-			}
+			cardClaims = append(cardClaims, portraitCardClaim{
+				claimID:    strings.TrimSpace(cl.ID),
+				text:       part,
+				tail:       tail,
+				subjects:   cl.Subjects,
+				backingIDs: bk,
+				last:       clipDay(cl.UpdatedAt),
+				topicKey:   portraitClaimTopicKey(dim, meta.subjects, cl.Subjects),
+			})
 		}
-		if len(parts) == 0 {
+		if len(cardClaims) == 0 {
 			continue
 		}
-		localSeen[id] = true
-		e := Entry{
-			ID:       id,
-			Text:     clip(meta.title+"："+strings.Join(parts, "；")+"。", MaxText),
-			Facet:    string(entry.Persona),
-			Status:   "active",
-			Standing: false,
-			Rank:     meta.rank,
-			Subjects: collectBoundedSubjects(meta.subjects, extraSubj),
+		cardLimit := PortraitCardMaxBytes
+		if wireBacking {
+			cardLimit = PortraitCardWireMaxBytes
 		}
-		out = append(out, item{x: &e, standing: false, rank: e.Rank, last: last, backingIDs: dimBacking})
+		cards := buildPortraitGeneralCards(meta.title, cardClaims, day, cardLimit)
+		var recallExtras []string
+		if recallTier1On {
+			recallExtras = meta.recallExtras
+		}
+		for _, card := range cards {
+			var id string
+			if recallTier1On {
+				baseID := PortraitDimCardID(dim, card.anchorID)
+				id = baseID
+				for suffix := 2; seenIDs[id] || localSeen[id]; suffix++ {
+					id = baseID + "-" + strconv.Itoa(suffix)
+				}
+			} else {
+				id = "portrait:" + dim
+				if len(cards) > 1 {
+					baseID := PortraitDimCardID(dim, card.anchorID)
+					id = baseID
+					for suffix := 2; seenIDs[id] || localSeen[id]; suffix++ {
+						id = baseID + "-" + strconv.Itoa(suffix)
+					}
+				}
+			}
+			if !idRe.MatchString(id) || seenIDs[id] || localSeen[id] {
+				continue
+			}
+			localSeen[id] = true
+			var subjs []string
+			if recallTier1On {
+				subjs = collectBoundedSubjects(meta.subjects, recallExtras, card.subjects)
+			} else {
+				subjs = collectBoundedSubjects(meta.subjects, card.subjects)
+			}
+			e := Entry{
+				ID:       id,
+				Text:     card.text,
+				Facet:    string(entry.Persona),
+				Status:   "active",
+				Standing: false,
+				Rank:     meta.rank,
+				Subjects: subjs,
+			}
+			out = append(out, item{x: &e, standing: false, rank: e.Rank, last: card.last, backingIDs: card.backingIDs})
+		}
 	}
 
 	// Emit sensitive portrait claims as portrait:cat:<cat>:<id> — 100% Standing=false with exact sensitive Categories.
@@ -4147,6 +6617,16 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 				continue
 			}
 		}
+		var sensRecallExtras []string
+		if recallTier1On {
+			sensRecallExtras = append(sensRecallExtras, meta.recallExtras...)
+			if sp := validSpace(cl.OriginSpace); sp != "" {
+				sensRecallExtras = append(sensRecallExtras, SpaceSubjectPrefix+sp)
+				if isPersonalLifeSpace(sp) {
+					sensRecallExtras = append(sensRecallExtras, TrackLife)
+				}
+			}
+		}
 		e := Entry{
 			ID:          id,
 			Text:        clip(title+"："+claimText, MaxText),
@@ -4156,7 +6636,7 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 			Categories:  cats[:min(len(cats), MaxCats)],
 			Standing:    false, // HARD INVARIANT: sensitive portrait claims NEVER stand
 			Rank:        920,
-			Subjects:    collectBoundedSubjects(meta.subjects, []string{cat}, cl.Subjects),
+			Subjects:    collectBoundedSubjects(meta.subjects, []string{cat}, cl.Subjects, sensRecallExtras),
 		}
 		out = append(out, item{x: &e, standing: false, rank: e.Rank, last: last, backingIDs: cl.EvidenceIDs})
 	}
@@ -4359,7 +6839,23 @@ func profileTextMatchesTombstone(text string, tombstones []entry.LineageTombston
 // exitline.CheckSynthesisSources rule, cached summary prose is deterministically rebuilt from kept points whenever
 // any point drops (or model overview may reflect untraceable Recent), and untraceable Recent highlights are omitted
 // and counted on synthAudit.
+var testProfileItemsHook atomic.Pointer[func()]
+
+func setTestProfileItemsHook(fn func()) func() {
+	var p *func()
+	if fn != nil {
+		p = &fn
+	}
+	prev := testProfileItemsHook.Swap(p)
+	return func() {
+		testProfileItemsHook.Store(prev)
+	}
+}
+
 func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombstones []entry.LineageTombstone, asOfDay string, claimsSrc *exitline.ClaimsSource, synthAudit *exitline.SynthesisFilterAudit) []item {
+	if fn := testProfileItemsHook.Load(); fn != nil && *fn != nil {
+		(*fn)()
+	}
 	if sum == nil || sum.SourceCount == 0 {
 		return nil
 	}
@@ -4370,7 +6866,22 @@ func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombsto
 
 	effSrc := memsrcClaimsSource(st, claimsSrc)
 	synthActive := effSrc != nil && effSrc.Active()
-	var expandPatternID func(string) []string
+	recallTier1On := ledger.RecallTier1Enabled()
+	var (
+		expandPatternID func(string) []string
+		evalCache       *exitline.SynthesisEvalCache
+		pointCache      map[string]struct {
+			ok     bool
+			reason string
+		}
+	)
+	if synthActive {
+		evalCache = exitline.NewSynthesisEvalCache()
+		pointCache = make(map[string]struct {
+			ok     bool
+			reason string
+		}, 32)
+	}
 	if synthActive && len(extras) > 0 {
 		patternBacking := make(map[string][]string, len(extras)*2)
 		for _, x := range extras {
@@ -4402,11 +6913,27 @@ func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombsto
 		if !synthActive {
 			return true
 		}
-		ok, _ := exitline.CheckSynthesisSources(effSrc, settle.ClaimsContext{}, asOfDay, exitline.SynthesisSourceSpec{
+		pid := strings.TrimSpace(pt.ID)
+		if pid != "" {
+			if cached, hit := pointCache[pid]; hit {
+				if !cached.ok && synthAudit != nil {
+					synthAudit.Record(cached.reason, pt.ID)
+				}
+				return cached.ok
+			}
+		}
+		ok, reason := exitline.CheckSynthesisSources(effSrc, settle.ClaimsContext{}, asOfDay, exitline.SynthesisSourceSpec{
 			ItemID:            pt.ID,
 			SourceIDs:         []string{pt.ID},
 			ExpandCompositeID: expandPatternID,
+			Cache:             evalCache,
 		}, synthAudit)
+		if pid != "" {
+			pointCache[pid] = struct {
+				ok     bool
+				reason string
+			}{ok: ok, reason: reason}
+		}
 		return ok
 	}
 
@@ -4479,6 +7006,10 @@ func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombsto
 		if len(keptRecent) > 0 {
 			text += " 近况：" + strings.Join(keptRecent[:min(len(keptRecent), 3)], "；")
 		}
+		profOvSubjs := []string{"用户侧写", "我是怎样的人", "关于我", "profile", "summary"}
+		if recallTier1On {
+			profOvSubjs = collectBoundedSubjects(profOvSubjs, []string{"个人", "生活", "life", TrackPortrait})
+		}
 		e := Entry{
 			ID:       "profile:overview",
 			Text:     clip(text, MaxText),
@@ -4486,7 +7017,7 @@ func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombsto
 			Status:   "active",
 			Standing: false, // longer than the hub's standing room (1536 bytes): recalled, never standing (beta.52)
 			Rank:     995,
-			Subjects: []string{"用户侧写", "我是怎样的人", "关于我", "profile", "summary"},
+			Subjects: profOvSubjs,
 		}
 		out = append(out, item{x: &e, standing: e.Standing, rank: e.Rank, last: day})
 	}
@@ -4538,6 +7069,14 @@ func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombsto
 				subjs = append(subjs, clip(s, MaxSubject))
 			}
 		}
+		if recallTier1On {
+			switch sec.Facet {
+			case entry.Persona:
+				subjs = collectBoundedSubjects(subjs, []string{TrackPortrait, "个人", "生活", "life"})
+			case entry.Tools, entry.Workflow, entry.World:
+				subjs = collectBoundedSubjects(subjs, []string{TrackWork})
+			}
+		}
 		e := Entry{
 			ID:       id,
 			Text:     clip(b.String(), MaxText),
@@ -4586,6 +7125,14 @@ func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombsto
 			}
 			b.WriteString(strings.Join(parts, "；") + "。")
 		}
+		sensSubjs := []string{"用户侧写", sens.Category, "profile"}
+		if recallTier1On {
+			extra := []string{TrackPortrait}
+			if spaceRe.MatchString(sens.OriginSpace) {
+				extra = append(extra, SpaceSubjectPrefix+sens.OriginSpace)
+			}
+			sensSubjs = collectBoundedSubjects(sensSubjs, extra)
+		}
 		e := Entry{
 			ID:         id,
 			Text:       clip(b.String(), MaxText),
@@ -4594,7 +7141,7 @@ func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombsto
 			Categories: []string{sens.Category},
 			Standing:   false,
 			Rank:       900,
-			Subjects:   []string{"用户侧写", sens.Category, "profile"},
+			Subjects:   sensSubjs,
 		}
 		if spaceRe.MatchString(sens.OriginSpace) {
 			e.OriginSpace = sens.OriginSpace
@@ -4721,6 +7268,10 @@ func entryOf(st *store.State, it item) Entry {
 }
 
 func entryOfWithCtx(st *store.State, it item, renderCtx *pageRenderCtx) Entry {
+	return entryOfWithCtxOpts(st, it, renderCtx, true)
+}
+
+func entryOfWithCtxOpts(st *store.State, it item, renderCtx *pageRenderCtx, allowInferredProjectScope bool) Entry {
 	if it.x != nil {
 		x := *it.x
 		if it.standing || it.forceActive || x.Standing {
@@ -4748,7 +7299,7 @@ func entryOfWithCtx(st *store.State, it item, renderCtx *pageRenderCtx) Entry {
 		status = "active"
 	}
 	x := Entry{ID: e.ID, Text: clip(text, MaxText), Status: status, Standing: it.standing,
-		Rank: it.rank, Subjects: subjectsWithCtx(st, e, !it.standing, renderCtx)}
+		Rank: it.rank, Subjects: subjectsWithCtxOpts(st, e, !it.standing, renderCtx, true, allowInferredProjectScope)}
 	if f := string(e.Facet); validFacet(f) {
 		x.Facet = f
 	}
@@ -4756,7 +7307,7 @@ func entryOfWithCtx(st *store.State, it item, renderCtx *pageRenderCtx) Entry {
 	if isValidSpace(space) {
 		x.OriginSpace = space
 	}
-	x.Categories = cats[:min(len(cats), MaxCats)]
+	x.Categories = slices.Clone(cats[:min(len(cats), MaxCats)])
 	return x
 }
 
@@ -4779,16 +7330,18 @@ type standing struct {
 // mark, a delete: the light refresh) is a new state and works it out again.
 var standingCache struct {
 	sync.Mutex
-	st  *store.State
-	key string
-	set map[string]standing
+	st       *store.State
+	key      string
+	set      map[string]standing
+	preAudit *WireApplicabilityAudit
 }
 
 // standingSet is the standing set of st and the overview/v0.5 extras (Resident), by id.
-func standingSet(st *store.State, extras []Extra, room int, asOfDay string, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool) map[string]standing {
+func standingSet(st *store.State, extras []Extra, room int, asOfDay string, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions, activeSources map[string]bool) (map[string]standing, *WireApplicabilityAudit) {
 	profile = NormalizeStandingProfile(profile)
 	asOf, _ := resolveAsOf(asOfDay)
 	unifiedKey := unifiedAndClaimsCacheKey(unifiedLine, session, claimsSrc)
+	activeSrcKey := activeSourcesFingerprint(activeSources)
 	var kb strings.Builder
 	kb.WriteString(strconv.Itoa(room))
 	kb.WriteByte('|')
@@ -4800,8 +7353,16 @@ func standingSet(st *store.State, extras []Extra, room int, asOfDay string, prof
 	}
 	kb.WriteByte('|')
 	kb.WriteString(unifiedKey)
+	if activeSrcKey != "" {
+		kb.WriteString("|as:")
+		kb.WriteString(activeSrcKey)
+	}
 	if wireBacking && claimsSrc.Active() {
 		kb.WriteString("|wb1")
+		if wireAppKey != "" {
+			kb.WriteByte('|')
+			kb.WriteString(wireAppKey)
+		}
 	}
 	kb.WriteByte('|')
 	kb.WriteString(strconv.Itoa(len(st.Entries)))
@@ -4829,11 +7390,11 @@ func standingSet(st *store.State, extras []Extra, room int, asOfDay string, prof
 	standingCache.Lock()
 	defer standingCache.Unlock()
 	if standingCache.st == st && standingCache.key == key {
-		return standingCache.set
+		return standingCache.set, standingCache.preAudit
 	}
-	set := workStandingSet(st, extras, room, asOf, profile, unifiedLine, nonMainVerified, session, claimsSrc, wireBacking)
-	standingCache.st, standingCache.key, standingCache.set = st, key, set
-	return set
+	set, preAudit := workStandingSet(st, extras, room, asOf, profile, unifiedLine, nonMainVerified, session, claimsSrc, wireBacking, wireOpts, activeSources)
+	standingCache.st, standingCache.key, standingCache.set, standingCache.preAudit = st, key, set, preAudit
+	return set, preAudit
 }
 
 // ResidentMostFor is how many lines a room holds: ResidentMost for the default, one more per 120 bytes beyond it.
@@ -4844,9 +7405,13 @@ func ResidentMostFor(room int) int {
 	return ResidentMost + (room-ResidentBytes)/120
 }
 
-func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool) map[string]standing {
+func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireOpts *WireFoldOptions, activeSources map[string]bool) (map[string]standing, *WireApplicabilityAudit) {
 	profile = NormalizeStandingProfile(profile)
-	opts := CompileOptions{AsOfDay: asOfDay, UnifiedLine: unifiedLine, ClaimsSource: claimsSrc, WireApplicabilityActive: wireBacking, NonMainEntityRecallVerified: nonMainVerified}
+	var preAuditBuf WireApplicabilityAudit
+	opts := CompileOptions{AsOfDay: asOfDay, UnifiedLine: unifiedLine, ClaimsSource: claimsSrc, WireApplicabilityActive: wireBacking, WireFoldOptions: wireOpts, NonMainEntityRecallVerified: nonMainVerified, ActiveSources: activeSources}
+	if wireBacking && wireOpts != nil && (profile == StandingProfileApplicability || profile == StandingProfileNucleus4K) {
+		opts.wirePreExcludeAudit = &preAuditBuf
+	}
 	if claimsSrc != nil {
 		opts.UnifiedLineContext = settle.ClaimsContext{
 			KnownProjects:  claimsSrc.KnownProjects,
@@ -4867,8 +7432,17 @@ func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile
 		opts.StandingProfile = StandingProfileApplicability
 		opts.AllocMode = StandingProfileApplicability
 		opts.UnifiedLine = true
+	case StandingProfileNucleus4K:
+		opts.StandingProfile = StandingProfileNucleus4K
+		opts.AllocMode = StandingProfileNucleus4K
+		opts.UnifiedLine = true
 	}
 	chosen, _ := compileStandingWithOptions(st, extras, room, false, opts)
+	var preAudit *WireApplicabilityAudit
+	if preAuditBuf.NoSend > 0 {
+		cp := preAuditBuf.Clone()
+		preAudit = &cp
+	}
 	out := make(map[string]standing, len(chosen))
 	if profile == StandingProfileCore15 {
 		// Assign ranks in selector priority order (descending) so the page's standing-first rank
@@ -4876,7 +7450,7 @@ func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile
 		for i, c := range chosen {
 			out[c.ID] = standing{rank: Core15RankBase - i, text: c.Text}
 		}
-		return out
+		return out, preAudit
 	}
 	if profile == StandingProfileApplicability {
 		// Assign ranks in descending retention-priority order so the hub standing
@@ -4884,7 +7458,13 @@ func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile
 		for i, c := range chosen {
 			out[c.ID] = standing{rank: max(1, ApplicabilityRankBase-i), text: c.Text}
 		}
-		return out
+		return out, preAudit
+	}
+	if profile == StandingProfileNucleus4K {
+		for i, c := range chosen {
+			out[c.ID] = standing{rank: max(1, Nucleus4KRankBase-i), text: c.Text}
+		}
+		return out, preAudit
 	}
 	hotCount := 0
 	for _, c := range chosen {
@@ -4903,5 +7483,5 @@ func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile
 			standIdx++
 		}
 	}
-	return out
+	return out, preAudit
 }

@@ -52,8 +52,14 @@ test("native episode descriptions respect the SDK's 2000-character text bound", 
   try {
     const snapshot = renderer.mount(page({ service: new Podcasts(async () => new Response()), store: new MemoryStore(), state, loaded: { kind: "show", result } }));
     for (const section of snapshot.view.sections) for (const item of section.items) {
-      if (item.type === "text") assert.ok(Array.from(item.text).length <= 2000);
-      if (item.type === "row") assert.ok(Array.from(item.subtitle ?? "").length <= 2000);
+      if (item.type === "text") {
+        assert.ok(typeof item.text === "string");
+        assert.ok(Array.from(item.text).length <= 2000);
+      }
+      if (item.type === "row") {
+        assert.ok(item.subtitle === undefined || typeof item.subtitle === "string");
+        assert.ok(Array.from(item.subtitle ?? "").length <= 2000);
+      }
     }
   } finally { renderer.dispose(); }
 });

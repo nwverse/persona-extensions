@@ -280,47 +280,49 @@ func (t tr) portraitSourceLabel(src string) string {
 	return src
 }
 
+// ledgerKindTag is the short status prefix shown on rule rows. The exported assistant
+// instructions keep their own [硬]/[界] markers; these are the page-facing words.
 func (t tr) ledgerKindTag(k ledger.RuleKind, status ledger.RuleStatus) string {
 	if status == ledger.StatusHard {
-		return t.s("[硬]", "[Hard]")
+		return t.s("[必须]", "[Required]")
 	}
 	switch k {
 	case ledger.KindGuardrail:
-		return t.s("[界]", "[Guardrail]")
+		return t.s("[边界]", "[Boundary]")
 	case ledger.KindCognitivePattern:
-		return t.s("[画]", "[Cognitive]")
+		return t.s("[习惯]", "[Habit]")
 	case ledger.KindPrinciple:
-		return t.s("[原]", "[Principle]")
+		return t.s("[原则]", "[Principle]")
 	default:
-		return t.s("[契]", "[Rule]")
+		return t.s("[要求]", "[Rule]")
 	}
 }
 
 func (t tr) ledgerKindLabel(k ledger.RuleKind) string {
 	switch k {
 	case ledger.KindGuardrail:
-		return t.s("防误读边界", "Anti-misread guardrail")
+		return t.s("容易误解我的地方", "Common misunderstandings")
 	case ledger.KindCognitivePattern:
-		return t.s("沟通与认知模式", "Cognitive pattern")
+		return t.s("沟通和思考习惯", "Communication and thinking habits")
 	case ledger.KindPrinciple:
-		return t.s("跨事原则", "Cross-event principle")
+		return t.s("处理事情的原则", "Principles for handling things")
 	default:
-		return t.s("协作规则", "Collaboration rule")
+		return t.s("协作要求", "Collaboration requirement")
 	}
 }
 
 func (t tr) ledgerStatusLabel(st ledger.RuleStatus) string {
 	switch st {
 	case ledger.StatusHard:
-		return t.s("硬规则", "Hard")
+		return t.s("必须遵守", "Required")
 	case ledger.StatusActive:
-		return t.s("生效", "Active")
+		return t.s("日常要求", "Everyday")
 	case ledger.StatusProposed:
-		return t.s("待确认", "Proposed")
+		return t.s("待确认", "To confirm")
 	case ledger.StatusDemoted:
-		return t.s("已降级", "Demoted")
+		return t.s("暂停使用", "Paused")
 	case ledger.StatusRetired:
-		return t.s("已退役", "Retired")
+		return t.s("已停用", "Retired")
 	}
 	return string(st)
 }
@@ -358,7 +360,7 @@ func (t tr) exitReasonLabel(r string) string {
 	case entry.ExitReasonDemotedByCounter:
 		return t.s("反例或降级", "demoted by counter-examples")
 	case entry.ExitReasonSupersededByHard:
-		return t.s("已被硬规则/账本覆盖", "covered by hard/ledger rule")
+		return t.s("已被必须遵守的规则覆盖", "covered by a required rule")
 	case entry.ExitReasonPendingUserConfirm:
 		return t.s("待你确认", "pending user confirmation")
 	case entry.ExitReasonUntrustedAgentOnly:
@@ -382,9 +384,9 @@ func (t tr) exitReasonLabel(r string) string {
 	case entry.ExitReasonLedgerTombstoned:
 		return t.s("已被账本移除记录屏蔽", "blocked by a ledger retirement record")
 	case entry.ExitReasonAutoHardSafetyBlocked:
-		return t.s("自动硬规则被安全检查拦截", "automatic hard rule blocked by safety checks")
+		return t.s("自动建议的必须遵守规则未通过安全检查", "automatic required rule blocked by safety checks")
 	case entry.ExitReasonAutoHardNoUserQuote:
-		return t.s("自动硬规则缺少用户原话依据", "automatic hard rule lacks user-quote backing")
+		return t.s("自动建议的必须遵守规则缺少原话依据", "automatic required rule lacks user-quote backing")
 	case entry.ExitReasonNoGroupUserRejected:
 		return t.s("支持成员已被本人标错或删除", "supporting members marked wrong or deleted by user")
 	}

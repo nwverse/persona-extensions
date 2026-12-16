@@ -72,7 +72,7 @@ func (a *app) overviewAction(_ context.Context, _ *page, act string, _ map[strin
 			return false, fmt.Errorf("%s", t.s("找不到这条总览契约", "overview contract not found"))
 		}
 		if wantHard && (!p.Used() || p.KindOf() != overview.KindContract) {
-			return false, fmt.Errorf("%s", t.s("仅在用契约支持一键标为硬规矩", "only active contracts can be marked as hard rules"))
+			return false, fmt.Errorf("%s", t.s("只有正在使用的要求可以设为必须遵守", "only active requirements can be marked required"))
 		}
 		lcBefore = p.Lifecycle
 		hardBefore = p.Hard
@@ -173,9 +173,9 @@ func (a *app) overviewAction(_ context.Context, _ *page, act string, _ map[strin
 	a.invalidateMemoryCaches("rule_update")
 	a.warmMemoryPoolAsync()
 	if wantHard {
-		return t.s("已标为硬规矩，并同步到规则账本", "Marked as a hard rule and synced to the ledger"), true, nil
+		return t.s("已设为必须遵守，并同步到助手规则", "Marked required and synced to the rules"), true, nil
 	}
-	return t.s("已撤出硬规矩，保留在用状态", "Removed hard status; the contract remains active"), true, nil
+	return t.s("已取消必须遵守，仍保留日常使用", "Removed required status; the requirement stays active"), true, nil
 }
 
 // findOverviewLedgerRule locates an existing unmerged ledger rule carrying Provenance == "overview:" + patternID.

@@ -20,7 +20,8 @@ func (profile Profile) fields(records map[string]Record) ([]field, error) {
 	}
 	bound := make(map[string]field, len(profile.Slots))
 	for slot, binding := range profile.Slots {
-		fields, err := records[binding.RecordID].fields()
+		// Legacy profile slots use only built-in semantic keys.
+		fields, err := records[binding.RecordID].fields(nil)
 		if err != nil {
 			return nil, err
 		}

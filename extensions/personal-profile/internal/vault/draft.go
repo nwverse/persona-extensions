@@ -36,7 +36,7 @@ func (service *Service) PrepareDraft(input Record) (Draft, error) {
 	if err != nil {
 		return Draft{}, err
 	}
-	if input.Sensitivity != Inherit || input.FieldSensitivity != nil || input.hasCredential() {
+	if input.Sensitivity != Inherit || input.FieldSensitivity != nil || input.hasCredential(credential.MatchString) {
 		return Draft{}, ErrForbidden
 	}
 	draft := Draft{DraftID: rand.Text(), ExpectedVersion: version}
@@ -55,10 +55,13 @@ func (service *Service) PrepareDraft(input Record) (Draft, error) {
 	}
 	input.TemplateID = record.TemplateID
 	switch record.TemplateID {
-	case "bank_card", "document", "emergency_health":
+	case "bank_card", "document", "emergency_health", "vehicle", "insurance":
 		return Draft{}, ErrForbidden
 	}
-	fields, err := input.fields()
+	if _, custom := state.CustomTypes[record.TemplateID]; custom {
+		return Draft{}, ErrForbidden
+	}
+	fields, err := input.fields(state.CustomTypes)
 	if err != nil {
 		return Draft{}, err
 	}

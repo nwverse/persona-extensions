@@ -211,6 +211,122 @@ class ConnectorTest(unittest.TestCase):
         self.c.on_message(message("m2", "c1", 2, sender=ME, text="好"))
         self.assertEqual(self.thing("c1")["done"], "replied")
 
+    def test_message_emotions_read_only_known_chat_rows_and_match_legacy_text(self):
+        def lookup(ids):
+            return json.loads(self.c.tools_call({"name": "larkx_message_emotions",
+                                                 "args": {"chat": "c1", "message_ids": ids}})["text"])
+
+        with self.assertRaises(RpcError):
+            lookup(["m1"])
+        self.sign_in()
+        for ids in ([], ["x"] * 51, [None], "m1"):
+            with self.assertRaises(RpcError):
+                lookup(ids)
+        self.c.on_message(message("m1", "c1", 1, text="hi[表情]"))
+        self.c.on_message(message("m2", "c1", 2, text="[表情:OK]"))
+        self.c.on_message(message("m3", "c2", 1, text="[表情]"))
+        self.backend.messages_by_ids = mock.Mock(return_value=[message("m1", "c1", 1, text="hi[表情:SMILE]")])
+        self.backend.reaction_counts = mock.Mock(return_value={"m1": {"OK": 2}, "m3": {"OK": 7}})
+        self.assertEqual(lookup(["m1", "m2", "m1", "m3", "missing"]),
+                         {"m1": {"inline": ["SMILE"], "reactions": {"OK": 2}}, "m2": {"inline": ["OK"]}})
+        self.backend.messages_by_ids.assert_called_once_with("c1", ["m1"])
+        self.backend.reaction_counts.assert_called_once_with(["m1", "m2"])
+        self.backend.messages_by_ids.return_value = [message("m1", "c1", 1, text="edited[表情:OK]")]
+        self.backend.reaction_counts.side_effect = OSError()
+        self.assertEqual(lookup(["m1"]), {})
+        self.assertEqual(self.c.store.message("m1")["text"], "hi[表情]")
+
+    def test_history_reuses_verified_positions_and_repairs_legacy_cards(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1, msg_type="CARD", text='[卡片] Example {"body":'))
+        self.backend.older = {1: message("m1", "c1", 1, msg_type="CARD", text="[卡片] Example\\nComplete")}
+        with mock.patch.object(self.backend, "history", wraps=self.backend.history) as pull:
+            self.assertIn("Complete", self.c._history("c1", None, 50)["messages"][0]["text"])
+            self.assertIn("Complete", self.c._history("c1", None, 50)["messages"][0]["text"])
+            self.assertEqual(pull.call_count, 1)
+            self.c.on_message(message("m2", "c1", 2))
+            self.c._history("c1", None, 50)
+            pull.assert_called_with("c1", [2])
+            self.c._account_gen += 1
+            self.c._history("c1", None, 50)
+            pull.assert_called_with("c1", [1, 2])
+
+    def test_history_does_not_hold_send_lock(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        started, release = threading.Event(), threading.Event()
+        def wait(chat, positions):
+            started.set()
+            release.wait(3)
+            return []
+        with mock.patch.object(self.backend, "history", wait):
+            worker = threading.Thread(target=self.c.tools_call, args=({"name": "larkx_history", "args": {"chat": "c1"}},))
+            worker.start()
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertTrue(self.c._session_lock.acquire(timeout=0.5))
+                self.c._session_lock.release()
+                self.assertFalse(self.c._history_lock.acquire(blocking=False))
+            finally:
+                release.set()
+                worker.join(3)
+
+    def test_history_repairs_only_calendar_placeholders_without_new_events(self):
+        self.sign_in()
+        for i, kind in enumerate(("GENERAL_CALENDAR", "TEXT", "GENERAL_CALENDAR"), 1):
+            self.c.on_message(message(str(i), "c1", i, msg_type=kind,
+                                      text="[GENERAL_CALENDAR类型消息]" if i < 3 else "original"))
+        self.backend.older = {i: message(str(i), "c1", i, msg_type="GENERAL_CALENDAR", text="[日程] Team sync")
+                              for i in range(1, 4)}
+        for _ in range(2):
+            page = self.c._history("c1", None, 50)
+            self.assertEqual([m["text"] for m in page["messages"]],
+                             ["[日程] Team sync", "[GENERAL_CALENDAR类型消息]", "original"])
+        self.assertEqual(len(self.c.store.after(0, 10)), 3)
+
+    def test_history_cursor_skips_gaps_without_replaying_old_events(self):
+        self.sign_in()
+        self.c.on_message(message("latest", "c1", 101))
+        self.backend.older = {54: message("old", "c1", 54), 55: message("other", "c2", 55)}
+
+        def page(**args):
+            return json.loads(self.c.tools_call({"name": "larkx_history", "args": dict(chat="c1", **args)})["text"])
+
+        first = page()
+        self.assertEqual(first["before"], 52)
+        self.assertEqual([m["id"] for m in first["messages"]], ["old"])
+        self.assertEqual(page(before=52)["before"], 2)
+        self.assertEqual(page(before=2)["before"], 0)
+        self.assertEqual([m["id"] for m in self.c.store.after(0, 10)], ["latest"])
+        self.assertIsNotNone(self.c.store.message("old"))
+        self.assertIsNone(self.c.store.message("other"))
+        self.assertEqual(self.c.store.prune(time.time() + 120, upto_seq=0), 1)
+        self.assertIsNone(self.c.store.message("old"))
+        self.assertIsNotNone(self.c.store.message("latest"))
+        for invalid in (0, 103, "1", True):
+            with self.assertRaises(RpcError):
+                page(before=invalid)
+
+    def test_react_requires_chat_and_confirmation_and_verifies_the_result(self):
+        args = {"chat": "c1", "message_id": "m1", "key": "OK", "active": True}
+        p = {"name": "larkx_react", "args": args, "request_id": "r1"}
+        with self.assertRaises(RpcError):
+            self.c.actions_do(p)
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        for invalid in ({"chat": "c2"}, {"active": 1}, {"key": "bad key"}, {"message_id": "m2"}):
+            with self.assertRaises(RpcError):
+                self.c.actions_do(dict(p, args=dict(args, **invalid)))
+        self.assertIn("OK", self.c.actions_describe(p)["summary"])
+        self.assertEqual(self.backend.reactions, [])
+        self.backend.owner_reacted["m1"] = ["OK"]
+        self.assertEqual(self.c.actions_do(p), self.c.actions_do(p))
+        self.backend.owner_reacted.clear()
+        self.c.actions_do(dict(p, args=dict(args, active=False), request_id="r2"))
+        self.assertEqual(self.backend.reactions, [("+", "m1", "OK"), ("-", "m1", "OK")])
+        with self.assertRaises(RpcError):
+            self.c.actions_do(dict(p, request_id="r3"))
+
     def test_my_reaction_on_the_last_message_is_reported_as_evidence(self):
         self.sign_in()
         self.c.on_message(message("m1", "c1", 1, text="收到请回复"))
@@ -1419,6 +1535,38 @@ class ConnectorTest(unittest.TestCase):
         self.c.catch_up()
         self.assertEqual([m["id"] for m in self.c.store.messages("c1", 0, 10)], ["m1", "m2", "m3"])
 
+    def test_the_mute_refresh_fetches_a_group_message_the_connection_never_pushed(self):
+        self.sign_in()
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 1, "mute": "normal"}
+        self.c.on_message(message("m1", "g1", 1, kind="group"))
+        # Two more arrive while the connection stays up, and no push comes for them.
+        self.backend.chats["g1"]["last_position"] = 3
+        self.backend.older = {2: message("m2", "g1", 2, kind="group"), 3: message("m3", "g1", 3, kind="group")}
+        self.c.store.mute_chat("g1", "normal", time.time() - 3700)
+        self.c.inbox_collect({})
+        self.assertEqual([m["id"] for m in self.c.store.messages("g1", 0, 10)], ["m1", "m2", "m3"])
+
+    def test_the_batch_mute_refresh_fetches_unpushed_messages_too(self):
+        self.sign_in()
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 1, "mute": "normal"}
+        self.c.on_message(message("m1", "g1", 1, kind="group"))
+        self.backend.chats["g1"]["last_position"] = 2
+        self.backend.older = {2: message("m2", "g1", 2, kind="group")}
+        self.backend.chat_infos = lambda ids: {cid: dict(self.backend.chats[cid]) for cid in ids}
+        self.c.store.mute_chat("g1", "normal", time.time() - 3700)
+        self.c.inbox_collect({})
+        self.assertEqual([m["id"] for m in self.c.store.messages("g1", 0, 10)], ["m1", "m2"])
+
+    def test_a_failed_fetch_of_unpushed_messages_keeps_the_mute_state(self):
+        self.sign_in()
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 2, "mute": "muted"}
+        self.c.on_message(message("m1", "g1", 1, kind="group"))
+        self.c.store.mute_chat("g1", "normal", time.time() - 3700)
+        with mock.patch.object(self.backend, "history", side_effect=RuntimeError("offline")):
+            self.c.inbox_collect({})
+        self.assertEqual(self.c.store.chat("g1")["mute"], "muted")
+        self.assertEqual([m["id"] for m in self.c.store.messages("g1", 0, 10)], ["m1"])
+
     def test_reconnects_do_not_overlap_catch_up_and_close_waits_for_history(self):
         self.sign_in()
         self.c.on_message(message("m1", "c1", 1))
@@ -1617,6 +1765,20 @@ class NormalizeTest(unittest.TestCase):
     def key(self, msg_type, data):
         return data.get("key", "")
 
+    def test_card_uses_full_body_and_visible_links(self):
+        raw = {"header": {"property": {"title": {"property": {"content": "Build"}}}},
+               "body": {"elements": [{"tag": "div", "property": {"fields": [
+                   {"text": {"tag": "markdown", "property": {"elements": [
+                       {"tag": "plain_text", "property": {"content": "x" * 2200}},
+                       {"tag": "link", "property": {"content": "Report", "url": {"url": "https://example.org/report"}}},
+                       {"tag": "button", "property": {"text": "Hidden", "url": "javascript:bad"}}]}}}]}}]}}
+        m = normalize({"msg_type_name": "CARD", "content": "[卡片] Preview",
+                       "content_data": {"jsonCard": json.dumps(raw)}}, self.key)
+        self.assertTrue(m["text"].startswith("[卡片] Build"))
+        self.assertIn("[Report](https://example.org/report)", m["text"])
+        self.assertNotIn("javascript:", m["text"])
+        self.assertNotIn('"property"', m["text"])
+
     def test_a_text(self):
         m = normalize({"msg_id": "1", "chat_id": "2", "chat_type": 1, "position": "7", "from_id": "3", "msg_type": 4, "msg_type_name": "TEXT",
                        "content": "你好", "create_time": "1793000000", "root_id": "0", "parent_id": "0"}, self.key)
@@ -1757,10 +1919,21 @@ class NormalizeTest(unittest.TestCase):
         m = normalize({"msg_type": 2, "msg_type_name": "POST", "content": "[富文本] 周报\n正文\n", "content_data": data}, self.key)
         self.assertEqual(m["text"], "[富文本] 周报\n正文\n链接 https://example.com/b")
 
-    def test_without_a_link_larkagentxs_text_stays(self):
+    def test_emotion_without_link_retains_its_key(self):
         data = self.rich((1, self.prop((1, "你好"))), (10, self.prop((1, "smile"))))
         m = normalize({"msg_type": 4, "msg_type_name": "TEXT", "content": "你好[表情]", "content_data": data}, self.key)
+        self.assertEqual(m["text"], "你好[表情:smile]")
+
+    def test_unreadable_emotion_keeps_the_original_text(self):
+        data = self.rich((10, b"\x0a\xff\x01"))
+        m = normalize({"msg_type": 4, "msg_type_name": "TEXT", "content": "你好[表情]", "content_data": data}, self.key)
         self.assertEqual(m["text"], "你好[表情]")
+
+    def test_post_keeps_emotion_order_and_title(self):
+        data = self.rich((10, self.prop((1, "OK"))), (1, self.prop((1, "Hi"))), (10, self.prop((1, "SMILE"))))
+        data["title"] = "Post"
+        m = normalize({"msg_type": 2, "msg_type_name": "POST", "content_data": data}, self.key)
+        self.assertEqual(m["text"], "[富文本] Post\n[表情:OK]Hi[表情:SMILE]")
 
     def test_a_malformed_link_property_does_not_break_the_message(self):
         data = self.rich((1, self.prop((1, "看 "))), (6, b"\x0a\xff\x01"))

@@ -108,3 +108,209 @@ func TestExitsWithStateAuthorityCoverageAndGuardrailExempt(t *testing.T) {
 		t.Errorf("retired member c-act-2 should not be included in CoveredIDs: %v", cont.CoveredIDs)
 	}
 }
+
+func TestOverviewSubjectsUseBaseSubjectsAndUnanimousProjectScope(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{
+		"e-ov-1": {
+			ID:     "e-ov-1",
+			Facet:  entry.Workflow,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Text:   "Check garden-bed watering schedule before planting rose-bed seedlings.",
+			Flags:  []string{entry.FlagScenarioPrefix + entry.ScenarioVerifyGate},
+			Scopes: []entry.Scope{
+				{Kind: entry.ScopeProject, Name: "rose-garden"},
+				{Kind: entry.ScopeObject, Name: "obj-01"},
+				{Kind: entry.ScopeObject, Name: "obj-02"},
+				{Kind: entry.ScopeObject, Name: "obj-03"},
+				{Kind: entry.ScopeObject, Name: "obj-04"},
+				{Kind: entry.ScopeObject, Name: "obj-05"},
+				{Kind: entry.ScopeObject, Name: "obj-06"},
+				{Kind: entry.ScopeObject, Name: "obj-07"},
+				{Kind: entry.ScopeObject, Name: "obj-08"},
+				{Kind: entry.ScopeObject, Name: "obj-09"},
+				{Kind: entry.ScopeObject, Name: "obj-10"},
+				{Kind: entry.ScopeObject, Name: "obj-11"},
+				{Kind: entry.ScopeObject, Name: "obj-12"},
+				{Kind: entry.ScopeObject, Name: "obj-13"},
+			},
+		},
+		"e-ov-2": {
+			ID:     "e-ov-2",
+			Facet:  entry.Workflow,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Text:   "Inspect bread-oven thermometer on rye-bakery batches.",
+			Scopes: []entry.Scope{
+				{Kind: entry.ScopeProject, Name: "rye-bakery"},
+				{Kind: entry.ScopeObject, Name: "obj-14"},
+			},
+		},
+		"e-ov-1b": {
+			ID:     "e-ov-1b",
+			Facet:  entry.Workflow,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Text:   "Log compost moisture for rose-garden beds.",
+			Scopes: []entry.Scope{
+				{Kind: entry.ScopeProject, Name: "rose-garden"},
+				{Kind: entry.ScopeObject, Name: "obj-15"},
+				{Kind: entry.ScopeObject, Name: "obj-16"},
+			},
+		},
+		"e-ov-unscoped": {
+			ID:     "e-ov-unscoped",
+			Facet:  entry.Workflow,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Text:   "Always wipe shears clean after pruning.",
+			Scopes: []entry.Scope{
+				{Kind: entry.ScopeObject, Name: "shears"},
+			},
+		},
+		"e-ov-multi": {
+			ID:     "e-ov-multi",
+			Facet:  entry.Workflow,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Text:   "Share herb clippings between garden and bakery.",
+			Scopes: []entry.Scope{
+				{Kind: entry.ScopeProject, Name: "rose-garden"},
+				{Kind: entry.ScopeProject, Name: "rye-bakery"},
+			},
+		},
+	}}
+
+	t.Run("cross_project_strips_project_scopes_and_keeps_base_only", func(t *testing.T) {
+		got := subjects(st, []string{"e-ov-1", "e-ov-2"})
+		if len(got) > memsrc.MaxSubjects {
+			t.Fatalf("overview subjects len = %d, want <= %d", len(got), memsrc.MaxSubjects)
+		}
+		for _, forbidden := range []string{"garden-bed", "bread-oven", "verify", "验收", "scope:project:rose-garden", "scope:project:rye-bakery"} {
+			if slices.Contains(got, forbidden) {
+				t.Errorf("cross-project overview subjects %v unexpectedly included %q", got, forbidden)
+			}
+		}
+		if !slices.Contains(got, "rose-garden") || !slices.Contains(got, "rye-bakery") {
+			t.Errorf("cross-project overview subjects %v lost bare project names", got)
+		}
+	})
+
+	t.Run("unanimous_single_project_inherits_and_reserves_slot", func(t *testing.T) {
+		got := subjects(st, []string{"e-ov-1", "e-ov-1b"})
+		if len(got) > memsrc.MaxSubjects {
+			t.Fatalf("overview subjects len = %d, want <= %d", len(got), memsrc.MaxSubjects)
+		}
+		if !slices.Contains(got, "scope:project:rose-garden") {
+			t.Errorf("unanimous single-project subjects %v lost reserved scope:project:rose-garden", got)
+		}
+		for _, forbidden := range []string{"garden-bed", "verify", "验收"} {
+			if slices.Contains(got, forbidden) {
+				t.Errorf("unanimous subjects %v unexpectedly absorbed recall enrichment %q", got, forbidden)
+			}
+		}
+	})
+
+	t.Run("mixed_scoped_and_unscoped_strips_project_scope", func(t *testing.T) {
+		got := subjects(st, []string{"e-ov-1", "e-ov-unscoped"})
+		if slices.Contains(got, "scope:project:rose-garden") {
+			t.Errorf("mixed scoped+unscoped subjects %v must not lock pattern to rose-garden", got)
+		}
+		if !slices.Contains(got, "shears") {
+			t.Errorf("mixed scoped+unscoped subjects %v lost unscoped member subject", got)
+		}
+	})
+
+	t.Run("member_with_multiple_project_scopes_fails_closed", func(t *testing.T) {
+		got := subjects(st, []string{"e-ov-multi"})
+		for _, s := range got {
+			if len(s) >= len(memsrc.ProjectScopePrefix) && s[:len(memsrc.ProjectScopePrefix)] == memsrc.ProjectScopePrefix {
+				t.Errorf("multi-project member subjects %v must not emit project scope %q", got, s)
+			}
+		}
+	})
+
+	t.Run("nil_state_and_missing_members_are_safe", func(t *testing.T) {
+		if got := subjects(nil, []string{"e-ov-1"}); got != nil {
+			t.Errorf("subjects(nil, ...) = %v, want nil", got)
+		}
+		if got := subjects(st, []string{"missing-id"}); got != nil {
+			t.Errorf("subjects(st, [missing-id]) = %v, want nil", got)
+		}
+		got := subjects(st, []string{"missing-id", "e-ov-1b"})
+		if !slices.Contains(got, "scope:project:rose-garden") {
+			t.Errorf("subjects with missing member + single scoped member = %v, want scope:project:rose-garden", got)
+		}
+	})
+
+	t.Run("case_insensitive_unanimity_and_reserved_slot_under_saturation", func(t *testing.T) {
+		sat := &store.State{Entries: map[string]*entry.Entry{
+			"e-lib-1": {
+				ID:     "e-lib-1",
+				Facet:  entry.Workflow,
+				Status: entry.Stable,
+				Origin: entry.Behavior,
+				Text:   "Check library return bins every afternoon.",
+				Scopes: []entry.Scope{
+					{Kind: entry.ScopeObject, Name: "shelf-01"},
+					{Kind: entry.ScopeObject, Name: "shelf-02"},
+					{Kind: entry.ScopeObject, Name: "shelf-03"},
+					{Kind: entry.ScopeObject, Name: "shelf-04"},
+					{Kind: entry.ScopeObject, Name: "shelf-05"},
+					{Kind: entry.ScopeObject, Name: "shelf-06"},
+					{Kind: entry.ScopeObject, Name: "shelf-07"},
+					{Kind: entry.ScopeObject, Name: "shelf-08"},
+					{Kind: entry.ScopeObject, Name: "shelf-09"},
+					{Kind: entry.ScopeObject, Name: "shelf-10"},
+					{Kind: entry.ScopeObject, Name: "shelf-11"},
+					{Kind: entry.ScopeObject, Name: "shelf-12"},
+					{Kind: entry.ScopeObject, Name: "shelf-13"},
+					{Kind: entry.ScopeObject, Name: "shelf-14"},
+					{Kind: entry.ScopeObject, Name: "shelf-15"},
+					{Kind: entry.ScopeProject, Name: "Oak-Library"},
+				},
+			},
+			"e-lib-2": {
+				ID:     "e-lib-2",
+				Facet:  entry.Workflow,
+				Status: entry.Stable,
+				Origin: entry.Behavior,
+				Text:   "Stamp returned oak-library books before shelving.",
+				Scopes: []entry.Scope{
+					{Kind: entry.ScopeProject, Name: "oak-library"},
+				},
+			},
+		}}
+		got := subjects(sat, []string{"e-lib-1", "e-lib-2"})
+		if len(got) > memsrc.MaxSubjects {
+			t.Fatalf("saturated subjects len = %d, want <= %d", len(got), memsrc.MaxSubjects)
+		}
+		if !slices.Contains(got, "scope:project:oak-library") {
+			t.Errorf("saturated unanimous subjects %v lost reserved scope:project:oak-library", got)
+		}
+	})
+}
+
+func TestOverviewProjectScopeKeyCaseAndBoundaries(t *testing.T) {
+	cases := []struct {
+		in     string
+		wantK  string
+		wantOK bool
+	}{
+		{in: "scope:project:rose-garden", wantK: "scope:project:rose-garden", wantOK: true},
+		{in: "SCOPE:PROJECT:Rose-Garden", wantK: "scope:project:rose-garden", wantOK: true},
+		{in: "  Scope:Project:  Oak-Library  ", wantK: "scope:project:oak-library", wantOK: true},
+		{in: "scope:project:", wantK: "", wantOK: true},
+		{in: "SCOPE:PROJECT:   ", wantK: "", wantOK: true},
+		{in: "rose-garden", wantK: "", wantOK: false},
+		{in: "project:rose-garden", wantK: "", wantOK: false},
+		{in: "", wantK: "", wantOK: false},
+	}
+	for _, tc := range cases {
+		gotK, gotOK := overviewProjectScopeKey(tc.in)
+		if gotK != tc.wantK || gotOK != tc.wantOK {
+			t.Errorf("overviewProjectScopeKey(%q) = (%q, %v), want (%q, %v)",
+				tc.in, gotK, gotOK, tc.wantK, tc.wantOK)
+		}
+	}
+}

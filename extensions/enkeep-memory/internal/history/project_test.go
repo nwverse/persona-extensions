@@ -2,9 +2,11 @@ package history
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 )
 
 // Projection tests: era stamping, non-real filtering, slot inference guards and
@@ -88,17 +90,34 @@ func TestResolveHistorySlotGuardsAndMapping(t *testing.T) {
 	if _, _, ok := resolveHistorySlot(inferred); ok {
 		t.Error("inferred entries must not bind core slots via weak cues")
 	}
-	// Stable education slot.
-	edu := &entry.Entry{Facet: entry.Persona, Type: "education", Text: "has a degree in Synthetic Studies"}
+	// Stable education slot (explicit canonical type or narrowed self profile phrase).
+	edu := &entry.Entry{Facet: entry.Persona, Type: "edu.highest", Text: "My highest education is Synthetic Studies"}
 	slot, spec, ok := resolveHistorySlot(edu)
 	if !ok || slot != "self|edu.highest" || spec.Stability != "stable" {
 		t.Fatalf("edu resolution = %q %+v ok=%v", slot, spec, ok)
 	}
 	// Volatile career level slot.
-	level := &entry.Entry{Facet: entry.World, Type: "career.level", Text: "was promoted to job level synth-level-h"}
+	level := &entry.Entry{Facet: entry.World, Type: "career.level", Text: "My job level is synth-level-h"}
 	slot, spec, ok = resolveHistorySlot(level)
 	if !ok || slot != "self|career.level" || spec.Stability != "volatile" {
 		t.Fatalf("level resolution = %q %+v ok=%v", slot, spec, ok)
+	}
+	// Weak alias narrowing & Subject/Person ownership guards match curate.ResolveEntrySlot.
+	foreignPerson := &entry.Entry{Facet: entry.Persona, Person: "person:synth-other", Type: "career.level", Text: "My job level is synth-level-x"}
+	if _, _, ok := resolveHistorySlot(foreignPerson); ok {
+		t.Error("entry owned by another Person must not resolve to a self core slot")
+	}
+	foreignSubject := &entry.Entry{Facet: entry.World, Subject: "person:synth-other", Text: "My employer is Synth Corp"}
+	if _, _, ok := resolveHistorySlot(foreignSubject); ok {
+		t.Error("entry with foreign Subject must not weakly bind a self core slot")
+	}
+	wideNarrative := &entry.Entry{Facet: entry.World, Text: "The employer is discussed in the synthetic industry report"}
+	if _, _, ok := resolveHistorySlot(wideNarrative); ok {
+		t.Error("wide narrative mention without self-owned value boundary must not bind a core slot")
+	}
+	colleagueClause := &entry.Entry{Facet: entry.Persona, Text: "Colleague synth-a moved. Based in SynthCity"}
+	if _, _, ok := resolveHistorySlot(colleagueClause); ok {
+		t.Error("later clause after colleague mention must not bind a self core slot")
 	}
 }
 
@@ -114,7 +133,7 @@ func TestSettleProjectionInvariantAgainstPopulation(t *testing.T) {
 	answer := `{
       "observations": [
         {"facet":"world","type":"career.level",
-         "text":"In 1906 the synthetic owner held job level synth-level-h.",
+         "text":"My job level is synth-level-h.",
          "kind":"state","vt":{"f":"1906","p":"year","b":"event"},"ctx":"real",
          "evidence":[{"n":1,"quote":"I was synth-level-h in 1906.","speaker":"Me"}]}
       ]
@@ -161,5 +180,160 @@ func TestSettleProjectionInvariantAgainstPopulation(t *testing.T) {
 	d2 := p2.SlotResults[0].Decision
 	if len(d2.Current) != 1 || d2.Current[0].Era != entry.EraHistory || !d2.Current[0].Confirmed {
 		t.Fatalf("stable empty slot should be filled by qualified history: %+v", d2.Current)
+	}
+	if p2.Entries[0].Count != 0 {
+		t.Fatalf("projected all-history entry must keep live Count=0, got %d", p2.Entries[0].Count)
+	}
+}
+
+// TestSettleUnitProjectionScopesToTouchedSlots verifies that SettleUnitProjection
+// only settles slots referenced by the unit's own entries and skips unrelated
+// slots present in the existing store population.
+func TestSettleUnitProjectionScopesToTouchedSlots(t *testing.T) {
+	population := []*entry.Entry{
+		{
+			ID: "live-name", Facet: entry.Persona, Kind: entry.KindState,
+			Subject: "self", Predicate: "identity.name", Target: "Theta Fixturely",
+			Status:   entry.Stable,
+			Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/live", Day: "2026-11-01", N: 1, Who: entry.WhoSelf, Role: "user"}},
+		},
+		{
+			ID: "live-city", Facet: entry.Persona, Kind: entry.KindState,
+			Subject: "self", Predicate: "loc.city", Target: "Synthville",
+			Status:   entry.Stable,
+			Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/live", Day: "2026-11-01", N: 2, Who: entry.WhoSelf, Role: "user"}},
+		},
+		{
+			ID: "live-level", Facet: entry.World, Kind: entry.KindState,
+			Subject: "self", Predicate: "career.level", Target: "synth-level-live",
+			Status:   entry.Stable,
+			Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/live", Day: "2026-11-01", N: 3, Who: entry.WhoSelf, Role: "user"}},
+		},
+	}
+
+	// Unit touching only career.level settles strictly self|career.level (1 slot, not 3).
+	unitWithOneSlot := &UnitProjection{
+		AsOf: "2026-12-15",
+		Entries: []*entry.Entry{{
+			ID: "h3-lvl", Facet: entry.World, Kind: entry.KindState,
+			Subject: "self", Predicate: "career.level", Target: "synth-level-old",
+			Status:   entry.Candidate,
+			Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/hist", Day: "2019-06-01", N: 1, Who: entry.WhoSelf, Role: "user", Era: entry.EraHistory}},
+		}},
+	}
+	SettleUnitProjection(unitWithOneSlot, population, nil, "2026-12-15", nil)
+	if len(unitWithOneSlot.SlotResults) != 1 || unitWithOneSlot.SlotResults[0].Slot != "self|career.level" {
+		t.Fatalf("expected strictly 1 touched slot (self|career.level), got %+v", unitWithOneSlot.SlotResults)
+	}
+	if len(unitWithOneSlot.SlotResults[0].Decision.Current) != 1 || unitWithOneSlot.SlotResults[0].Decision.Current[0].Value != "synth-level-live" {
+		t.Fatalf("live incumbent on touched slot must still be settled: %+v", unitWithOneSlot.SlotResults[0].Decision)
+	}
+
+	// Unit touching zero slots produces zero SlotResults even when population has many slots.
+	unitWithNoSlots := &UnitProjection{
+		AsOf: "2026-12-15",
+		Entries: []*entry.Entry{{
+			ID: "h3-tools", Facet: entry.Tools, Kind: entry.KindState,
+			Text:     "Prefer automated checks before release.",
+			Status:   entry.Candidate,
+			Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/hist", Day: "2019-06-02", N: 1, Who: entry.WhoSelf, Role: "user", Era: entry.EraHistory}},
+		}},
+	}
+	SettleUnitProjection(unitWithNoSlots, population, nil, "2026-12-15", nil)
+	if len(unitWithNoSlots.SlotResults) != 0 {
+		t.Fatalf("unit touching no slots must produce 0 SlotResults, got %d", len(unitWithNoSlots.SlotResults))
+	}
+}
+
+// TestSettleUnitProjectionMatchesFullPopulationOnTouchedSlots verifies that
+// narrowing SettleUnitProjection to touched slots produces Decisions that are
+// field-for-field equal to settling the full population + unit on every touched
+// slot (both direct and pre-indexed paths).
+func TestSettleUnitProjectionMatchesFullPopulationOnTouchedSlots(t *testing.T) {
+	population := []*entry.Entry{
+		{
+			ID: "live-name", Facet: entry.Persona, Kind: entry.KindState,
+			Subject: "self", Predicate: "identity.name", Target: "Theta Fixturely",
+			Status:   entry.Stable,
+			Vt:       &entry.ValidTime{F: "2025-01", P: entry.VTPrecMonth, B: entry.VTBasisStated},
+			Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/live", Day: "2025-01-10", N: 1, Who: entry.WhoSelf, Role: "user"}},
+		},
+		{
+			ID: "live-level-old", Facet: entry.World, Kind: entry.KindState,
+			Subject: "self", Predicate: "career.level", Target: "synth-level-1",
+			Status:   entry.Stable,
+			Vt:       &entry.ValidTime{F: "2024-03", P: entry.VTPrecMonth, B: entry.VTBasisStated},
+			Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/live", Day: "2024-03-01", N: 1, Who: entry.WhoSelf, Role: "user"}},
+		},
+		{
+			ID: "live-level-new", Facet: entry.World, Kind: entry.KindState,
+			Subject: "self", Predicate: "career.level", Target: "synth-level-2",
+			Status:   entry.Stable,
+			Vt:       &entry.ValidTime{F: "2025-09", P: entry.VTPrecMonth, B: entry.VTBasisStated},
+			Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/live", Day: "2025-09-01", N: 2, Who: entry.WhoSelf, Role: "user", Chg: true}},
+		},
+		{
+			ID: "live-city", Facet: entry.Persona, Kind: entry.KindState,
+			Subject: "self", Predicate: "loc.city", Target: "Synthville",
+			Status:   entry.Stable,
+			Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/live", Day: "2025-02-01", N: 3, Who: entry.WhoSelf, Role: "user"}},
+		},
+	}
+	unitEntries := []*entry.Entry{
+		{
+			ID: "h3-lvl", Facet: entry.World, Kind: entry.KindState,
+			Subject: "self", Predicate: "career.level", Target: "synth-level-0",
+			Status:   entry.Candidate,
+			Vt:       &entry.ValidTime{F: "2018-06", P: entry.VTPrecMonth, B: entry.VTBasisEvent},
+			Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/hist", Day: "2018-06-01", N: 1, Who: entry.WhoSelf, Role: "user", Era: entry.EraHistory}},
+		},
+		{
+			ID: "h3-hometown", Facet: entry.Persona, Kind: entry.KindState,
+			Subject: "self", Predicate: "bio.hometown", Target: "Synth Old Town",
+			Status:   entry.Candidate,
+			Vt:       &entry.ValidTime{F: "2015-01", P: entry.VTPrecMonth, B: entry.VTBasisEvent},
+			Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/hist", Day: "2015-01-10", N: 2, Who: entry.WhoSelf, Role: "user", Era: entry.EraHistory}},
+		},
+	}
+
+	const asOf = "2026-12-15"
+	// Reference: settle every slot present across full population + unit entries.
+	fullRecs := map[string][]settle.Record{}
+	fullSpecs := map[string]settle.SlotSpec{}
+	for _, e := range append(append([]*entry.Entry(nil), population...), unitEntries...) {
+		res, ok := settle.ResolveEntrySlot(e)
+		if !ok {
+			continue
+		}
+		fullSpecs[res.Slot] = res.Spec
+		fullRecs[res.Slot] = append(fullRecs[res.Slot], historyEntryToRecord(e, res))
+	}
+	fullDecisions := map[string]settle.Decision{}
+	for slot, recs := range fullRecs {
+		fullDecisions[slot] = settle.Settle(settle.Input{
+			Slot: slot, Spec: fullSpecs[slot], Records: recs, AsOf: asOf,
+		})
+	}
+
+	direct := &UnitProjection{AsOf: asOf, Entries: unitEntries}
+	SettleUnitProjection(direct, population, nil, asOf, nil)
+	indexed := &UnitProjection{AsOf: asOf, Entries: unitEntries}
+	settleUnitProjectionWithIndex(indexed, indexPopulationBySlot(population), nil, asOf, nil)
+
+	if len(direct.SlotResults) != 2 || len(indexed.SlotResults) != 2 {
+		t.Fatalf("expected 2 touched slots, got direct=%d indexed=%d", len(direct.SlotResults), len(indexed.SlotResults))
+	}
+	for i := range direct.SlotResults {
+		sr := direct.SlotResults[i]
+		want, ok := fullDecisions[sr.Slot]
+		if !ok {
+			t.Fatalf("unexpected touched slot %q", sr.Slot)
+		}
+		if !reflect.DeepEqual(sr.Decision, want) {
+			t.Fatalf("direct narrowed Decision on %s diverged from full settle:\ngot =%+v\nwant=%+v", sr.Slot, sr.Decision, want)
+		}
+		if !reflect.DeepEqual(indexed.SlotResults[i].Decision, want) {
+			t.Fatalf("indexed narrowed Decision on %s diverged from full settle:\ngot =%+v\nwant=%+v", sr.Slot, indexed.SlotResults[i].Decision, want)
+		}
 	}
 }

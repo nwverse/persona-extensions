@@ -2,6 +2,7 @@
 decoders, and credentials restored from the hub's store. It needs what the program downloads on first start, from the
 data directory of an installed extension or a run of its own:
   LARKX_UPSTREAM=<its larkagentx-… directory> LARKX_DEPS=<its deps-… directory> python3 tests/test_real.py"""
+import json
 import os
 import sys
 import tempfile
@@ -220,6 +221,22 @@ class MuteStateTest(unittest.TestCase):
 
 
 class OwnerReactionsTest(unittest.TestCase):
+    def test_reaction_counts_omit_people_deleted_and_unrequested_reactions(self):
+        backend = RealBackend(ROOT, "", "test")
+        backend._client = mock.Mock()
+        backend._client.api.return_value = {"messageReactions": [
+            {"messageId": "m1", "reactions": [{"type": "OK", "count": 2, "userIds": ["u"]},
+                                              {"type": "DONE", "count": 0}]},
+            {"messageId": "other", "reactions": [{"type": "OK", "count": 1}]}]}
+        self.assertEqual(backend.reaction_counts(["m1"]), {"m1": {"OK": 2}})
+        backend._client.api.assert_called_once_with(
+            "reactions.PullReactionsRequest", {"messageIds": ["m1"], "fetchUsers": False})
+
+        backend._auth = mock.Mock(user_id="u")
+        mine = {}
+        self.assertEqual(backend.reaction_counts(["m1"], mine), {"m1": {"OK": 2}})
+        self.assertEqual(mine, {"m1": ["OK"]})
+
     def test_only_the_users_current_reactions_count(self):
         backend = RealBackend(ROOT, "", "test")
         backend._auth = mock.Mock(user_id=7001)
@@ -298,6 +315,62 @@ class RealTest(unittest.TestCase):
     def normalized(self, raw):
         from larkx_persona.real import normalize
         return [normalize(m, self.media.extract_resource_key) for m in self.decoders.decode_push_messages(raw)]
+
+    def test_calendar_card_on_push_and_position_history(self):
+        from larkx_persona import calendar_card
+        from larkx.client import LarkClient
+        with mock.patch.object(self.decoders, "decode_message_content", self.decoders.decode_message_content):
+            calendar_card.install()
+            calendar_card.install()
+            card = self.full_lark.entities.GeneralCalendarContent()
+            card.calendarType = card.RSVP_CARD
+            info = card.rsvpCardInfo
+            info.cardStatus = info.UPDATED
+            event = info.basicEventInfo
+            event.summary = "Team sync"
+            event.description = "hidden"
+            event.startTime, event.endTime = 1704067200, 1704070800
+            event.startTimezone = "Asia/Shanghai"
+            event.meetingRooms.extend(["Room A", "Room A"])
+            wire = card.SerializeToString()
+            raw = self.frame([self.message("1", 18, wire), self.message("2", 18, b"\xff"),
+                              self.message("3", 4, self.text("hello"))])
+            rows = {m["id"]: m["text"] for m in self.normalized(raw)}
+            expected = "[日程已更新] Team sync\n2024-01-01 08:00–09:00 Asia/Shanghai\nRoom A"
+            self.assertEqual(rows, {"1": expected, "2": calendar_card.FALLBACK, "3": "hello"})
+            client = mock.Mock()
+            client.api.return_value = {"messages": {"42": {"type": 18, "content": wire, "id": "1"}}}
+            client.is_thread_chat.return_value = False
+            self.assertEqual(LarkClient.pull_history(client, "6001", [42])[0]["content"], expected)
+            info.cardStatus = info.INVALID
+            self.assertEqual(calendar_card._summary(card), "[日程卡片已失效] Team sync")
+            card.ClearField("rsvpCardInfo")
+            card.eventCard.CopyFrom(event)
+            card.eventCard.isAllDay = True
+            card.eventCard.endTime = 1704240000
+            self.assertIn("2024-01-01 至 2024-01-02 全天", calendar_card._summary(card))
+
+    def test_topic_card_read_uses_the_pinned_thread_and_card_decoders(self):
+        L = self.full_lark
+        thread = L.thread.PullThreadsByIDsResponse()
+        thread.threads["7001"].channelId = "6001"
+        thread.threads["7001"].rootMessageId = "8001"
+        content = L.entities.CardContent()
+        content.cardId = "example-card"
+        wire = self.message("8002", 14, content.SerializeToString(), root="8001")
+        thread.threadMessages["7001"].lastMessages.add().ParseFromString(wire.SerializeToString())
+        response = L.entities.BatchPullUniversalCardsByBizResponse()
+        card = response.bizResults["8002"].card
+        card.bizId, card.hostCardId = "8002", "example-card"
+        card.content.card = json.dumps({"body": {"elements": [{"tag": "plain_text", "content": "Example card"}]}})
+        backend = RealBackend(ROOT, self.home.name, "test")
+        backend._client = mock.Mock()
+        backend._client.api.side_effect = [
+            self.gateway.response_to_dict(type(value), value.SerializeToString()) for value in (thread, response)
+        ]
+        rows = backend.topic_cards("6001", "8001", "7001", "8003", wire.createTime + 1, 40)
+        self.assertEqual([(r["id"], r["text"]) for r in rows], [("8002", "[卡片] 消息卡片\nExample card")])
+        self.assertEqual(backend._client.api.call_count, 2)
 
     def test_chat_info_uses_the_pinned_chat_setting_presence(self):
         L = self.full_lark
@@ -424,6 +497,24 @@ class RealTest(unittest.TestCase):
         self.assertEqual({name: tags[name].number for name in ("B", "I", "U", "UL", "OL", "LI", "CODE", "CODE_BLOCK")},
                          {"B": 7, "I": 8, "U": 9, "UL": 26, "OL": 27, "LI": 28, "CODE": 30, "CODE_BLOCK": 31})
         self.assertEqual(P.TextProperty.DESCRIPTOR.fields_by_name["content"].number, 1)
+
+    def test_emotions_survive_the_wire_and_shift_mentions(self):
+        element = self.full_lark.entities.RichTextElement
+        self.assertEqual(element.Tag.EMOTION, 10)
+        self.assertEqual(element.EmotionProperty.DESCRIPTOR.fields_by_name["key"].number, 1)
+        rich = self.P.RichText()
+        rich.elementIds.extend(["face", "at", "bad"])
+        for name, key in (("face", "THUMBSUP"), ("bad", "bad]\\n")):
+            rich.elements.dictionary[name].tag = 10
+            rich.elements.dictionary[name].property = element.EmotionProperty(key=key).SerializeToString()
+        rich.elements.dictionary["at"].tag = 5
+        rich.elements.dictionary["at"].property = self.P.AtProperty(userId="7001", content="@Example").SerializeToString()
+        content = self.P.TextContent(richText=rich)
+        m = self.normalized(self.frame([self.message("9070", 4, content.SerializeToString())]))[0]
+        self.assertEqual(m["text"], "[表情:THUMBSUP]@Example[表情]")
+        self.assertIn("THUMBSUP", m["markdown"])
+        at, = m["mentions"]
+        self.assertEqual(m["text"][at["start"]:at["end"]], "@Example")
 
     def test_the_link_fields_real_py_reads_are_larkagentxs(self):
         # real.py reads an A element's href, content and textContent by number. LarkAgentX's proto.proto has no

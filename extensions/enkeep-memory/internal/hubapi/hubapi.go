@@ -82,6 +82,11 @@ type Session struct {
 	Archived       bool   `json:"archived,omitempty"`
 	HistorySource  string `json:"history_source,omitempty"`
 	HistoryRuntime string `json:"history_runtime,omitempty"`
+	// ExecutionMachine is the active segment's computer for a root switched across computers.
+	ExecutionMachine string `json:"execution_machine_id,omitempty"`
+	Manager          string `json:"manager,omitempty"`
+	Rev              int64  `json:"rev,omitempty"`
+	SourceKind       string `json:"source_kind,omitempty"`
 }
 
 // ItemsQuery reads a session's items. Daily reading asks Fold (work folded to counts and file names) and After

@@ -238,3 +238,204 @@ func TestCoreCorrectionSignatureOnlyTracksC0C1(t *testing.T) {
 		t.Fatal("a C0 confirmation must move the C0/C1 freeze signature")
 	}
 }
+
+func TestBuildSelfCardExcludesHistoryEraCurrents(t *testing.T) {
+	histCV := selfCardTestCurrent("bio.hometown", "Synth Archive Town", "", "2019-05", entry.ChannelTyped, true)
+	histCV.Era = entry.EraHistory
+	histIn := selfCardTestSlotInput("bio.hometown", histCV)
+
+	histDepCV := selfCardTestCurrent("family.dependents", "Synth Dependent Alpha", "", "2019-05", entry.ChannelTyped, true)
+	histDepCV.Era = entry.EraHistory
+	histDepIn := selfCardTestSlotInput("family.dependents", histDepCV)
+
+	emptyHometown := selfCardTestSlotInput("bio.hometown")
+	emptyDep := selfCardTestSlotInput("family.dependents")
+
+	liveCV := selfCardTestCurrent("identity.name", "Theta Fixturely", "stated", "2026-11", entry.ChannelConfirm, true)
+	liveIn := selfCardTestSlotInput("identity.name", liveCV)
+
+	// History-only empty stable slot must not enter the self card or standing surface.
+	cardOnlyHist := BuildSelfCard([]SelfCardSlotInput{histIn}, "en")
+	if len(cardOnlyHist.Lines) != 0 || cardOnlyHist.Bytes != 0 {
+		t.Fatalf("history-era current must not reach self card: %+v", cardOnlyHist)
+	}
+	cardZh := BuildSelfCard([]SelfCardSlotInput{histIn}, "zh-Hans")
+	if len(cardZh.Lines) != 0 {
+		t.Fatalf("history-era current must not reach zh self card: %+v", cardZh)
+	}
+
+	// Normal live values remain unaffected when history-only slots are present,
+	// while the atlas leak-defense set still guards ALL confirmed values
+	// (including history-filled sensitive stable slots such as family.dependents).
+	atlasIn := AtlasInput{
+		Entities: []AtlasEntityDir{
+			{Name: "Synth Archive Town", Kind: "org"},
+			{Name: "Synth Dependent Alpha", Kind: "person"},
+			{Name: "Synth Safe Entity", Kind: "person"},
+		},
+	}
+	surfLive := CompileSelfCardSurface(SurfaceCompileInput{
+		AsOfDay:    "2026-12-15",
+		Lang:       "en",
+		SlotInputs: []SelfCardSlotInput{liveIn, emptyHometown, emptyDep},
+		Atlas:      atlasIn,
+	})
+	surfWithHist := CompileSelfCardSurface(SurfaceCompileInput{
+		AsOfDay:    "2026-12-15",
+		Lang:       "en",
+		SlotInputs: []SelfCardSlotInput{liveIn, histIn, histDepIn},
+		Atlas:      atlasIn,
+	})
+	if len(surfWithHist.SelfCard.Lines) != 1 || surfWithHist.SelfCard.Lines[0].Slot != "identity.name" {
+		t.Fatalf("expected only live identity.name on self card, got %+v", surfWithHist.SelfCard.Lines)
+	}
+	for _, e := range surfWithHist.Entries {
+		if e.ID == "w2:selfcard:bio.hometown" ||
+			strings.Contains(e.Text, "Synth Archive Town") ||
+			strings.Contains(e.Text, "Synth Dependent Alpha") {
+			t.Fatalf("history-era value leaked into standing surface entry: %+v", e)
+		}
+	}
+	// Both history-filled confirmed values must remain in the leak-defense set and
+	// block matching atlas lines.
+	hasHometownGuard, hasDepGuard := false, false
+	for _, cv := range surfWithHist.CoreValues {
+		if cv.Slot == "bio.hometown" && cv.Value == "Synth Archive Town" {
+			hasHometownGuard = true
+		}
+		if cv.Slot == "family.dependents" && cv.Value == "Synth Dependent Alpha" {
+			hasDepGuard = true
+		}
+	}
+	if !hasHometownGuard || !hasDepGuard {
+		t.Fatalf("history-era confirmed values must stay in CoreValues leak-defense set, got %+v", surfWithHist.CoreValues)
+	}
+	if len(surfWithHist.Atlas.BlockedLeaks) < 2 {
+		t.Fatalf("atlas must block lines containing history-era core values, blocked=%+v", surfWithHist.Atlas.BlockedLeaks)
+	}
+	gate := RunExitGate(surfWithHist)
+	if !gate.Pass || gate.MapSlotValueLeaks != 0 {
+		t.Fatalf("exit gate must pass with 0 leaks after blocking history-era values: %+v", gate)
+	}
+	if surfWithHist.CoreSig != surfLive.CoreSig {
+		t.Fatalf("history-era fill on an empty slot must not change CoreSlotSignature: %q vs %q", surfWithHist.CoreSig, surfLive.CoreSig)
+	}
+	histConfirm := histCV
+	histConfirm.Channel = entry.ChannelConfirm
+	if CoreCorrectionSignature([]SelfCardSlotInput{liveIn, selfCardTestSlotInput("bio.hometown", histConfirm), emptyDep}) !=
+		CoreCorrectionSignature([]SelfCardSlotInput{liveIn, emptyHometown, emptyDep}) {
+		t.Fatal("history-era fill on an empty slot must not change CoreCorrectionSignature")
+	}
+
+	// A live bio.hometown value projects normally.
+	liveHometown := selfCardTestSlotInput("bio.hometown",
+		selfCardTestCurrent("bio.hometown", "Synth Live Town", "stated", "2026-11", entry.ChannelTyped, true),
+	)
+	cardLive := BuildSelfCard([]SelfCardSlotInput{liveHometown}, "en")
+	if len(cardLive.Lines) != 1 || cardLive.Lines[0].Slot != "bio.hometown" || cardLive.Lines[0].Value != "Synth Live Town" {
+		t.Fatalf("live bio.hometown must project normally, got %+v", cardLive.Lines)
+	}
+}
+
+// TestCoreSignaturesPureLiveGoldenAndHistoryInvariance locks the exact 15-slot
+// SHA-256 signature prefix against the pre-history-isolation algorithm so pure
+// live upgrades never break same-day FrozenCoreSig reuse, while verifying that
+// history-era fills on empty stable slots leave both signatures unchanged.
+func TestCoreSignaturesPureLiveGoldenAndHistoryInvariance(t *testing.T) {
+	empty15 := make([]SelfCardSlotInput, 0, len(settle.CoreSlots))
+	for _, spec := range settle.CoreSlots {
+		empty15 = append(empty15, SelfCardSlotInput{Spec: spec})
+	}
+	if got := CoreSlotSignature(empty15); got != "ab5cae382d460b8d" {
+		t.Fatalf("empty 15-slot CoreSlotSignature = %q, want golden %q", got, "ab5cae382d460b8d")
+	}
+	if got := CoreCorrectionSignature(empty15); got != "ab5cae382d460b8d" {
+		t.Fatalf("empty 15-slot CoreCorrectionSignature = %q, want golden %q", got, "ab5cae382d460b8d")
+	}
+
+	live15 := make([]SelfCardSlotInput, 0, len(settle.CoreSlots))
+	withHist15 := make([]SelfCardSlotInput, 0, len(settle.CoreSlots))
+	for _, spec := range settle.CoreSlots {
+		var liveIn SelfCardSlotInput
+		switch spec.Slot {
+		case "identity.name":
+			liveIn = selfCardTestSlotInput(spec.Slot,
+				selfCardTestCurrent(spec.Slot, "Theta Fixturely", "confirmed", "2026-11", entry.ChannelConfirm, true))
+		case "loc.city":
+			liveIn = selfCardTestSlotInput(spec.Slot,
+				selfCardTestCurrent(spec.Slot, "Synthville", "corrected", "2026-11", entry.ChannelCorrect, true))
+		case "career.level":
+			liveIn = selfCardTestSlotInput(spec.Slot,
+				selfCardTestCurrent(spec.Slot, "synth-level-e", "stated", "2026-11", entry.ChannelTyped, true))
+		default:
+			liveIn = SelfCardSlotInput{Spec: spec}
+		}
+		live15 = append(live15, liveIn)
+
+		histIn := liveIn
+		if spec.Slot == "bio.hometown" {
+			hcv := selfCardTestCurrent("bio.hometown", "Synth Archive Town", "", "2019-05", entry.ChannelConfirm, true)
+			hcv.Era = entry.EraHistory
+			histIn = selfCardTestSlotInput("bio.hometown", hcv)
+		}
+		withHist15 = append(withHist15, histIn)
+	}
+
+	const wantLiveSlotSig = "7887723c3174e034"
+	const wantLiveCorrSig = "07eb3d7384f4e640"
+	if got := CoreSlotSignature(live15); got != wantLiveSlotSig {
+		t.Fatalf("pure-live 15-slot CoreSlotSignature = %q, want golden %q", got, wantLiveSlotSig)
+	}
+	if got := CoreCorrectionSignature(live15); got != wantLiveCorrSig {
+		t.Fatalf("pure-live 15-slot CoreCorrectionSignature = %q, want golden %q", got, wantLiveCorrSig)
+	}
+	if got := CoreSlotSignature(withHist15); got != wantLiveSlotSig {
+		t.Fatalf("15-slot CoreSlotSignature shifted on history fill: %q vs %q", got, wantLiveSlotSig)
+	}
+	if got := CoreCorrectionSignature(withHist15); got != wantLiveCorrSig {
+		t.Fatalf("15-slot CoreCorrectionSignature shifted on history fill: %q vs %q", got, wantLiveCorrSig)
+	}
+}
+
+// TestBuildSelfCardIncludesMixedEraEntry verifies that an entry carrying both
+// history and live evidence settles on the live lane (Era == "") and projects
+// onto the standing self card normally.
+func TestBuildSelfCardIncludesMixedEraEntry(t *testing.T) {
+	spec, ok := settle.CoreSlot("bio.hometown")
+	if !ok {
+		t.Fatal("missing bio.hometown core slot")
+	}
+	d := settle.Settle(settle.Input{
+		Slot: "self|bio.hometown",
+		Spec: spec,
+		AsOf: "2026-12-15",
+		Records: []settle.Record{{
+			ID:    "mixed-hometown",
+			Slot:  "self|bio.hometown",
+			Value: "Synth Mixed Town",
+			Kind:  entry.KindState,
+			Qual:  "stated",
+			Vt:    &entry.ValidTime{F: "2026-11", P: entry.VTPrecMonth, B: entry.VTBasisStated},
+			Evs: []entry.Evidence{
+				{Source: entry.SrcChat, Ref: "chats/synth-hist", Day: "2019-05-01", N: 1, Who: entry.WhoSelf, Role: "user", Era: entry.EraHistory},
+				{Source: entry.SrcChat, Ref: "chats/synth-live", Day: "2026-11-10", N: 2, Who: entry.WhoSelf, Role: "user"},
+			},
+		}},
+	})
+	if len(d.Current) != 1 || d.Current[0].Era != "" || !d.Current[0].Confirmed {
+		t.Fatalf("mixed-era entry must settle as live confirmed current: %+v", d.Current)
+	}
+	in := SelfCardSlotInput{Spec: spec, Decision: d}
+	card := BuildSelfCard([]SelfCardSlotInput{in}, "en")
+	if len(card.Lines) != 1 || card.Lines[0].Slot != "bio.hometown" || card.Lines[0].Value != "Synth Mixed Town" {
+		t.Fatalf("mixed-era entry must project onto self card, got %+v", card.Lines)
+	}
+	surf := CompileSelfCardSurface(SurfaceCompileInput{
+		AsOfDay:    "2026-12-15",
+		Lang:       "en",
+		SlotInputs: []SelfCardSlotInput{in},
+	})
+	if len(surf.SelfCard.Lines) != 1 || surf.SelfCard.Lines[0].Value != "Synth Mixed Town" {
+		t.Fatalf("mixed-era entry missing from compiled surface: %+v", surf.SelfCard.Lines)
+	}
+}

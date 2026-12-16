@@ -117,7 +117,7 @@ func (c *compiler) claimsSource() *exitline.ClaimsSource {
 	if c.claimsSrc != nil {
 		return c.claimsSrc
 	}
-	src := c.o.ClaimsSource.WithUncachedLookup(store.EntryLookup(c.st))
+	src := c.o.ClaimsSource.WithUncachedLookup(store.EntryLookup(c.st)).WithHotLookup(store.HotEntryLookup(c.st))
 	if src != nil {
 		needLookup := c.st != nil && c.st.HasColdStore() && (src.Lookup == nil || src.LookupUncached)
 		needRead := src.ReadCache == nil

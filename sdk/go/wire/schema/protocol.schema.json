@@ -4,7 +4,10 @@
   "title": "Extension process protocol",
   "description": "The process protocol (version 1) between the hub and an extension's program: one JSON object a line on stdin / stdout (or a unix socket), keys in snake_case. Also what the apps send the hub to draw a slot.",
   "x-methods": {
-    "ui.query": {"from": "hub", "params": "UIQueryParams", "result": "UIQueryResult"}
+    "ui.query": {"from": "hub", "params": "UIQueryParams", "result": "UIQueryResult"},
+    "lark_tokens.tenant": {"from": "hub", "params": "LarkTenantTokenParams", "result": "LarkTenantTokenResult"},
+    "lark_tokens.user": {"from": "hub", "params": "LarkUserTokenParams", "result": "LarkUserTokenResult"},
+    "lark_tokens.endpoint": {"from": "hub", "params": "LarkEndpointParams", "result": "LarkEndpointResult"}
   },
   "$defs": {
     "Frame": {
@@ -219,9 +222,20 @@
         "viewer_device_id": {"$ref": "#/$defs/ViewerDeviceID"},
         "machine": {"$ref": "#/$defs/UIMachine"},
         "launcher": {"$ref": "#/$defs/UILauncher"},
-        "item": {"$ref": "#/$defs/UIInboxItem"}
+        "item": {"$ref": "#/$defs/UIInboxItem"},
+        "files": {"type": "array", "items": {"$ref": "#/$defs/UIFile"}, "description": "ui.action only, for an action with upload: the files the user picked, in the order picked."}
       },
       "required": ["contribution", "state", "placement", "size", "ui_version"]
+    },
+    "UIFile": {
+      "description": "A file the user uploaded for an action (docs \"Files from the user\"): its name as the user's file was called (no directories), its size in bytes, and where it is now, inside the extension's own data directory. The hub deletes it when ui.action returns: move or copy it to keep it.",
+      "type": "object",
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "maxLength": 255},
+        "size": {"type": "integer", "minimum": 0},
+        "path": {"type": "string", "minLength": 1}
+      },
+      "required": ["name", "size", "path"]
     },
     "ProtectedCopy": {
       "description": "A privileged Web bundle action's host-only clipboard result. Value is limited to 4096 UTF-8 bytes. Label and toast must be public.",
@@ -761,6 +775,101 @@
         "value": {"type": "string", "minLength": 1, "maxLength": 16384}
       },
       "required": ["value"]
+    },
+    "LarkAppID": {
+      "type": "string",
+      "x-id": "LarkAppID",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "A Feishu / Lark app's id on its open platform (its client id)."
+    },
+    "LarkTokenType": {
+      "description": "The kind of token the platform's token endpoint answered: Bearer.",
+      "type": "string",
+      "enum": ["Bearer"],
+      "x-enum": "closed"
+    },
+    "LarkTenantTokenParams": {
+      "description": "lark_tokens.tenant's parameters: the app whose tenant access token the hub needs now (it keeps the answer until expires_in runs out, then asks again). Only the manager calls it. domain is the open platform's base URL the hub calls with the token: https://open.feishu.cn, https://open.larksuite.com or a private deployment's.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "app_id": {"$ref": "#/$defs/LarkAppID"},
+        "domain": {"type": "string", "minLength": 1, "maxLength": 2048}
+      },
+      "required": ["contribution", "app_id", "domain"]
+    },
+    "LarkTenantTokenResult": {
+      "description": "What lark_tokens.tenant answers: a tenant access token and its lifetime in seconds. Errors: rate_limited (data.retry_after), refused, unavailable.",
+      "type": "object",
+      "properties": {
+        "access_token": {"type": "string", "minLength": 1, "maxLength": 16384},
+        "expires_in": {"type": "integer", "minimum": 1}
+      },
+      "required": ["access_token", "expires_in"]
+    },
+    "LarkUserGrantType": {
+      "description": "What a lark_tokens.user call trades: an authorization code the authorization page redirected with, or a refresh token.",
+      "type": "string",
+      "enum": ["authorization_code", "refresh_token"],
+      "x-enum": "closed"
+    },
+    "LarkUserTokenParams": {
+      "description": "lark_tokens.user's parameters: trade an authorization code (with the redirect_uri and PKCE code_verifier the hub used) or a refresh token for the user's access token. The platform rotates refresh tokens, so the hub calls it once per code or refresh token and never retries. Only the manager calls it.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "app_id": {"$ref": "#/$defs/LarkAppID"},
+        "domain": {"type": "string", "minLength": 1, "maxLength": 2048},
+        "grant_type": {"$ref": "#/$defs/LarkUserGrantType"},
+        "code": {"type": "string", "maxLength": 4096, "description": "authorization_code only."},
+        "redirect_uri": {"type": "string", "maxLength": 2048, "description": "authorization_code only: the redirect URL the authorization page was opened with."},
+        "code_verifier": {"type": "string", "maxLength": 256, "description": "authorization_code only, when the page was opened with PKCE."},
+        "refresh_token": {"type": "string", "maxLength": 16384, "description": "refresh_token only."}
+      },
+      "required": ["contribution", "app_id", "domain", "grant_type"]
+    },
+    "LarkUserTokenResult": {
+      "description": "What lark_tokens.user answers: the user's token as the platform's token endpoint answers it. A refresh_token absent keeps the old one; refresh_token_expires_in absent or 0 is unknown. Errors: invalid_grant (the code or refresh token is no longer valid: the user authorizes again), rate_limited (data.retry_after), refused, unavailable.",
+      "type": "object",
+      "properties": {
+        "access_token": {"type": "string", "minLength": 1, "maxLength": 16384},
+        "expires_in": {"type": "integer", "minimum": 1},
+        "refresh_token": {"type": "string", "maxLength": 16384},
+        "refresh_token_expires_in": {"type": "integer", "minimum": 0},
+        "scope": {"type": "string", "maxLength": 8192, "description": "The granted scopes, space-separated."},
+        "token_type": {"$ref": "#/$defs/LarkTokenType"}
+      },
+      "required": ["access_token", "expires_in"]
+    },
+    "LarkEndpointParams": {
+      "description": "lark_tokens.endpoint's parameters: the app whose event long connection the hub opens now (at start and on every reconnect). Only the manager calls it.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "app_id": {"$ref": "#/$defs/LarkAppID"},
+        "domain": {"type": "string", "minLength": 1, "maxLength": 2048}
+      },
+      "required": ["contribution", "app_id", "domain"]
+    },
+    "LarkEndpointResult": {
+      "description": "What lark_tokens.endpoint answers: the long connection's address (wss://) as the platform's endpoint call gives it, and the client settings that came with it. Errors: rate_limited (data.retry_after), refused, unavailable.",
+      "type": "object",
+      "properties": {
+        "url": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "client_config": {"$ref": "#/$defs/LarkEndpointClientConfig"}
+      },
+      "required": ["url"]
+    },
+    "LarkEndpointClientConfig": {
+      "description": "The long connection's client settings the platform hands out with its address, in seconds (counts for reconnect_count); 0 or absent: the hub's own.",
+      "type": "object",
+      "properties": {
+        "reconnect_count": {"type": "integer"},
+        "reconnect_interval": {"type": "integer", "minimum": 0},
+        "reconnect_nonce": {"type": "integer", "minimum": 0},
+        "ping_interval": {"type": "integer", "minimum": 0}
+      }
     },
     "SecretStoreField": {
       "type": "object",

@@ -4,7 +4,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"slices"
+	"strings"
 )
+
+// ColdClaimsSummaryVersion is the current schema version for MemberSummary.ColdClaims.
+// A hot container with ColdClaimsVersion >= ColdClaimsSummaryVersion carries a complete
+// pre-aggregated cold-member claims projection, reliably distinguishing "computed and
+// empty" from legacy state.json snapshots where ColdClaimsVersion == 0.
+const ColdClaimsSummaryVersion = 1
+
+// ColdClaimsMaxDepth matches settle.claimsMemberMaxDepth (6 levels deep).
+const ColdClaimsMaxDepth = 6
 
 // QuoteNormHash returns a compact 16-hex-char deterministic hash of a normalized quote string
 // for cross-tier deduplication without persisting raw quote text inside MemberSummary.
@@ -48,6 +58,72 @@ type MemberSummary struct {
 
 	// Ledger provenance, hydration, and class scoring summary from cold direct members.
 	Ledger *MemberLedgerSummary `json:"ledger,omitempty"`
+
+	// Cold-member applicability claims projection (up to ColdClaimsMaxDepth = 6).
+	// ColdClaimsVersion >= ColdClaimsSummaryVersion distinguishes a computed (possibly
+	// empty) projection from legacy state.json where ColdClaimsVersion == 0.
+	ColdClaimsVersion int               `json:"cold_claims_version,omitempty"`
+	ColdClaims        []ColdClaimMember `json:"cold_claims,omitempty"`
+}
+
+// ColdClaimMember captures the minimal lossless applicability projection of one
+// non-hot member (or nested cold container subtree) referenced by a hot container.
+// Large prose fields (Text, Quotes, Why, Pitfall, Fix, etc.) are omitted.
+type ColdClaimMember struct {
+	RefID      string             `json:"r,omitempty"`
+	ID         string             `json:"id,omitempty"`
+	HotRefID   string             `json:"hr,omitempty"`
+	DeadCause  string             `json:"dc,omitempty"`
+	Groups     []ClaimGroup       `json:"g,omitempty"`
+	Members    []ColdClaimMember  `json:"m,omitempty"`
+	Seed       *SeedInfo          `json:"sd,omitempty"`
+	Fallback   *ColdClaimFallback `json:"fb,omitempty"`
+	Dead       bool               `json:"d,omitempty"`
+	PersonFact bool               `json:"pf,omitempty"`
+	Container  bool               `json:"ct,omitempty"`
+	CycleRef   bool               `json:"cy,omitempty"`
+}
+
+// MemberRefID returns the parent-referenced member ID for m (RefID when m was
+// resolved across a merge chain, otherwise ID).
+func (m ColdClaimMember) MemberRefID() string {
+	if m.RefID != "" {
+		return m.RefID
+	}
+	return m.ID
+}
+
+// ColdClaimFallback preserves minimal entry-level applicability fields for the rare
+// legacy_freeze_refused case where LegacyClaims rejects an out-of-domain date.
+type ColdClaimFallback struct {
+	Scopes   []Scope    `json:"sc,omitempty"`
+	Vt       *ValidTime `json:"vt,omitempty"`
+	Reach    string     `json:"r,omitempty"`
+	Horizon  string     `json:"h,omitempty"`
+	Evidence []Evidence `json:"ev,omitempty"`
+}
+
+// ColdClaimsReady reports whether ms carries an up-to-date ColdClaims projection
+// (distinguishing a computed-empty container from an uncomputed legacy snapshot).
+func (ms *MemberSummary) ColdClaimsReady() bool {
+	return ms != nil && ms.ColdClaimsVersion >= ColdClaimsSummaryVersion
+}
+
+// InvalidateColdClaimsSummary clears the pre-aggregated ColdClaims projection and
+// resets ColdClaimsVersion to 0 so subsequent reads fall back to live lookup until
+// the next Retier or backfill refreshes it.
+func (e *Entry) InvalidateColdClaimsSummary() {
+	if e == nil || e.MemberSummary == nil {
+		return
+	}
+	if e.MemberSummary.ColdClaimsVersion == 0 && len(e.MemberSummary.ColdClaims) == 0 {
+		return
+	}
+	e.MemberSummary.ColdClaimsVersion = 0
+	e.MemberSummary.ColdClaims = nil
+	if e.MemberSummary.IsEmpty() {
+		e.MemberSummary = nil
+	}
 }
 
 // MemberPortraitQuote holds one deduplicated quote reference from a cold descendant entry.
@@ -233,7 +309,170 @@ func (ms *MemberSummary) Clone() *MemberSummary {
 		}
 		cp.Ledger = &lg
 	}
+	if ms.ColdClaims != nil {
+		cp.ColdClaims = cloneColdClaimMembers(ms.ColdClaims)
+	}
 	return &cp
+}
+
+func cloneColdClaimMembers(src []ColdClaimMember) []ColdClaimMember {
+	if src == nil {
+		return nil
+	}
+	out := make([]ColdClaimMember, len(src))
+	for i, m := range src {
+		out[i] = cloneColdClaimMember(m)
+	}
+	return out
+}
+
+func cloneColdClaimMember(m ColdClaimMember) ColdClaimMember {
+	if m.Groups != nil {
+		gs := make([]ClaimGroup, len(m.Groups))
+		for i, g := range m.Groups {
+			gs[i] = cloneGroup(g)
+		}
+		m.Groups = gs
+	}
+	if m.Members != nil {
+		m.Members = cloneColdClaimMembers(m.Members)
+	}
+	if m.Seed != nil {
+		sd := *m.Seed
+		m.Seed = &sd
+	}
+	if m.Fallback != nil {
+		fb := *m.Fallback
+		if fb.Scopes != nil {
+			fb.Scopes = slices.Clone(fb.Scopes)
+		}
+		if fb.Vt != nil {
+			vt := *fb.Vt
+			fb.Vt = &vt
+		}
+		if fb.Evidence != nil {
+			fb.Evidence = slices.Clone(fb.Evidence)
+		}
+		m.Fallback = &fb
+	}
+	return m
+}
+
+// ColdClaimMembersEqual reports whether two ColdClaimMember slices are deeply equal.
+func ColdClaimMembersEqual(a, b []ColdClaimMember) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !coldClaimMemberEqual(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func coldClaimMemberEqual(a, b ColdClaimMember) bool {
+	if a.RefID != b.RefID || a.ID != b.ID || a.HotRefID != b.HotRefID ||
+		a.DeadCause != b.DeadCause || a.Dead != b.Dead ||
+		a.PersonFact != b.PersonFact || a.Container != b.Container ||
+		a.CycleRef != b.CycleRef {
+		return false
+	}
+	if (a.Seed == nil) != (b.Seed == nil) {
+		return false
+	}
+	if a.Seed != nil && *a.Seed != *b.Seed {
+		return false
+	}
+	if !coldClaimFallbackEqual(a.Fallback, b.Fallback) {
+		return false
+	}
+	if !claimGroupsEqual(a.Groups, b.Groups) {
+		return false
+	}
+	return ColdClaimMembersEqual(a.Members, b.Members)
+}
+
+func coldClaimFallbackEqual(a, b *ColdClaimFallback) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if a.Reach != b.Reach || a.Horizon != b.Horizon {
+		return false
+	}
+	if !slices.Equal(a.Scopes, b.Scopes) {
+		return false
+	}
+	if (a.Vt == nil) != (b.Vt == nil) {
+		return false
+	}
+	if a.Vt != nil && *a.Vt != *b.Vt {
+		return false
+	}
+	return slices.Equal(a.Evidence, b.Evidence)
+}
+
+func claimGroupsEqual(a, b []ClaimGroup) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		ga, gb := a[i], b[i]
+		if ga.ID != gb.ID || ga.Sit != gb.Sit || ga.Exc != gb.Exc || ga.Tr != gb.Tr || ga.Dg != gb.Dg {
+			return false
+		}
+		if !slices.Equal(ga.SN, gb.SN) || !slices.Equal(ga.P, gb.P) {
+			return false
+		}
+		if !claimKeyEqual(ga.K, gb.K) {
+			return false
+		}
+		if len(ga.U) != len(gb.U) {
+			return false
+		}
+		for j := range ga.U {
+			if ga.U[j].R != gb.U[j].R || ga.U[j].C != gb.U[j].C || !slices.Equal(ga.U[j].X, gb.U[j].X) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func claimKeyEqual(a, b ClaimKey) bool {
+	if a.Ss != b.Ss || a.D != b.D || a.B != b.B || a.R != b.R || a.C != b.C {
+		return false
+	}
+	if !slices.Equal(a.Sc, b.Sc) || !slices.Equal(a.To, b.To) {
+		return false
+	}
+	if (a.T == nil) != (b.T == nil) {
+		return false
+	}
+	if a.T != nil && *a.T != *b.T {
+		return false
+	}
+	return true
+}
+
+// ColdClaimByRef looks up a direct cold claim member by parent-referenced member ID.
+func (ms *MemberSummary) ColdClaimByRef(refID string) *ColdClaimMember {
+	if ms == nil || len(ms.ColdClaims) == 0 {
+		return nil
+	}
+	refID = strings.TrimSpace(refID)
+	if refID == "" {
+		return nil
+	}
+	for i := range ms.ColdClaims {
+		if ms.ColdClaims[i].MemberRefID() == refID {
+			return &ms.ColdClaims[i]
+		}
+	}
+	return nil
 }
 
 // IsEmpty reports whether ms holds no projection information.
@@ -244,5 +483,6 @@ func (ms *MemberSummary) IsEmpty() bool {
 	return ms.Resolved == 0 && !ms.AllTagged && len(ms.BackfillCats) == 0 && ms.BackfillSpace == "" &&
 		!ms.ColdSensitiveLive && len(ms.DeadMembers) == 0 && len(ms.GrandLineageIDs) == 0 &&
 		ms.LiveCounters == 0 && len(ms.DeadCounters) == 0 && len(ms.PortraitQuotes) == 0 &&
-		ms.People == nil && ms.Overview == nil && ms.Ledger == nil
+		ms.People == nil && ms.Overview == nil && ms.Ledger == nil &&
+		ms.ColdClaimsVersion == 0 && len(ms.ColdClaims) == 0
 }

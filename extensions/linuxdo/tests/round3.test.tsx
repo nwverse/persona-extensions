@@ -61,7 +61,11 @@ test("round3 epoch zero is a valid topic/post timestamp, not missing metadata", 
     const view = renderer.mount(page({ service, state, loaded, locale: "en" })).view;
     const captions = view.sections.flatMap(s => s.items).filter(i => i.type === "text" && i.style === "caption");
     assert.equal(captions.length, 3);
-    for (const caption of captions) assert.ok(caption.type === "text" && caption.text.includes("01-01 00:00"));
+    for (const caption of captions) {
+      assert.ok(caption.type === "text");
+      assert.ok(typeof caption.text === "string");
+      assert.ok(caption.text.includes("01-01 00:00"));
+    }
   } finally { renderer.dispose(); }
   const tool = await callTool(service, "linuxdo_topic", { topic: 1 });
   assert.equal(tool.split("01-01 00:00").length - 1, 3);
@@ -84,6 +88,7 @@ test("round3 page omits nonpositive likes while the original tool keeps signed v
       const view = renderer.mount(page({ service, state, loaded, locale: "en" })).view;
       const caption = view.sections.flatMap(s => s.items).find(i => i.key === "reply-meta-101-2");
       assert.ok(caption?.type === "text");
+      assert.ok(typeof caption.text === "string");
       assert.equal(caption.text.includes(" likes"), BigInt(likes) > 0n);
       if (BigInt(likes) > 0n) assert.ok(caption.text.includes(`${likes} likes`));
     } finally { renderer.dispose(); }

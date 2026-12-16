@@ -209,12 +209,18 @@ func (l *hubTurnRecallLedger) recallWithLedgerSNR(
 		}
 		res.TruncatedByBudget++
 	}
+	res.Tier1Bytes = tier1Added
 	for _, selected := range chosen {
 		commit(selected.entry.id, selected.norm)
 		text := selected.entry.text
 		res.UsedBytes += len(text)
 		res.Hits = append(res.Hits, selected.entry.source)
 		res.Lines = append(res.Lines, fmt.Sprintf("- [%s] %s", selected.entry.id, text))
+		res.SelectedTiers = append(res.SelectedTiers, selected.matchTier)
+		res.SelectedLayers = append(res.SelectedLayers, selected.layer)
+		if selected.layer == hubRecallLayerSummary {
+			res.SummaryHits++
+		}
 	}
 	if slot != nil && tier1Added > 0 {
 		slot.tier1Bytes += tier1Added

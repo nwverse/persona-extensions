@@ -585,13 +585,12 @@ func TestMemoryEntries_ApplicabilityWarmPageZeroFold(t *testing.T) {
 	if len(p1.Entries) == 0 || !p1.HasMore || p1.After == "" {
 		t.Fatalf("expected multi-page result on page 1, got entries=%d hasMore=%t after=%q", len(p1.Entries), p1.HasMore, p1.After)
 	}
-	// Cold build must fold each hot entry at most once across standing + wire state + unifiedMeta
-	// (50 hot entries total => <= 55 folds; never 2x full pool ~100 folds).
-	if coldFolds := foldCount.Load(); coldFolds > 55 {
-		t.Fatalf("cold build triggered %d FoldForWire calls for 50 hot entries, want <= 55 (<= 1 fold/entry)", coldFolds)
+	// Cold build must fold only standing + page-1 + lookahead entries (O(limit)), never full pool.
+	if coldFolds := foldCount.Load(); coldFolds > 30 {
+		t.Fatalf("cold build triggered %d FoldForWire calls for 50 hot entries (limit=10), want <= 30", coldFolds)
 	}
 
-	// Reset counters after warmup and paginate pages 2 and 3.
+	// Reset counters after warmup and paginate pages 2 and 3 (first visit + repeat visit).
 	foldCount.Store(0)
 	coldScans.Store(0)
 	coldLookups.Store(0)
@@ -616,14 +615,32 @@ func TestMemoryEntries_ApplicabilityWarmPageZeroFold(t *testing.T) {
 		t.Fatalf("expected page 3 to have entries")
 	}
 
-	if gotFolds := foldCount.Load(); gotFolds != 0 {
-		t.Fatalf("warm pages 2 & 3 triggered %d FoldForWire calls, want 0", gotFolds)
+	if gotFolds := foldCount.Load(); gotFolds > int64(len(p2.Entries)+len(p3.Entries)+4) {
+		t.Fatalf("first-visit pages 2 & 3 triggered %d FoldForWire calls, want <= %d", gotFolds, len(p2.Entries)+len(p3.Entries)+4)
 	}
 	if gotScans := coldScans.Load(); gotScans != 0 {
 		t.Fatalf("warm pages 2 & 3 triggered %d ColdScanHook calls, want 0", gotScans)
 	}
 	if gotLookups := coldLookups.Load(); gotLookups != 0 {
 		t.Fatalf("warm pages 2 & 3 triggered %d ColdLookupHook calls, want 0", gotLookups)
+	}
+
+	// Repeat visits to pages 2 and 3 must trigger 0 FoldForWire, 0 cold scans, and 0 cold lookups.
+	foldCount.Store(0)
+	if _, _, err := HubPageWith(reopened.S, nil, nil, p2Params); err != nil {
+		t.Fatalf("page 2 repeat error: %v", err)
+	}
+	if _, _, err := HubPageWith(reopened.S, nil, nil, p3Params); err != nil {
+		t.Fatalf("page 3 repeat error: %v", err)
+	}
+	if gotFolds := foldCount.Load(); gotFolds != 0 {
+		t.Fatalf("repeat pages 2 & 3 triggered %d FoldForWire calls, want 0", gotFolds)
+	}
+	if gotScans := coldScans.Load(); gotScans != 0 {
+		t.Fatalf("repeat pages 2 & 3 triggered %d ColdScanHook calls, want 0", gotScans)
+	}
+	if gotLookups := coldLookups.Load(); gotLookups != 0 {
+		t.Fatalf("repeat pages 2 & 3 triggered %d ColdLookupHook calls, want 0", gotLookups)
 	}
 
 	// Verify warm pagination matches direct entryOfCompactUnifiedWithProfile output

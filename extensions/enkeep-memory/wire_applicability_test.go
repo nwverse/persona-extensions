@@ -560,12 +560,12 @@ func TestAppWireApplicabilityHardcodedBaselineAllFiveOffCombinations(t *testing.
 	memsrc.ClearPagePoolCache()
 
 	const wantBaselineJSON = `{"entries":[` +
-		`{"id":"profile:overview","text":"用户侧写汇总（我是怎样的人）：做事方式：Check drip valves along south orchard terrace before sunrise；人和事：Cover tender plum grafts with straw before autumn frost。","facet":"persona","status":"active","rank":995,"subjects":["用户侧写","我是怎样的人","关于我","profile","summary"]},` +
-		`{"id":"profile:workflow","text":"用户侧写·处理流程与方式：Check drip valves along south orchard terrace before sunrise。","facet":"workflow","status":"active","rank":990,"subjects":["用户侧写","做事方式","处理流程","workflow","orchard-alpha"]},` +
-		`{"id":"profile:world","text":"用户侧写·实体与来往的人：Cover tender plum grafts with straw before autumn frost；Keep cedar watering cans under the north shed bench。","facet":"world","status":"active","rank":990,"subjects":["用户侧写","项目","实体","联系人","world"]},` +
-		`{"id":"e-base-03","text":"Check drip valves along south orchard terrace before sunrise","facet":"workflow","status":"active","rank":750,"subjects":["orchard-alpha","scope:project:orchard-alpha"]},` +
-		`{"id":"e-base-02","text":"Cover tender plum grafts with straw before autumn frost","facet":"world","status":"active","rank":234},` +
-		`{"id":"e-base-01","text":"Keep cedar watering cans under the north shed bench","facet":"world","status":"active","rank":234}` +
+		`{"id":"profile:overview","text":"用户侧写汇总（我是怎样的人）：做事方式：Check drip valves along south orchard terrace before sunrise；人和事：Cover tender plum grafts with straw before autumn frost。","facet":"persona","status":"active","rank":995,"subjects":["用户侧写","我是怎样的人","关于我","profile","summary","个人","生活","life","track:portrait"]},` +
+		`{"id":"profile:workflow","text":"用户侧写·处理流程与方式：Check drip valves along south orchard terrace before sunrise。","facet":"workflow","status":"active","rank":990,"subjects":["用户侧写","做事方式","处理流程","workflow","orchard-alpha","track:work"]},` +
+		`{"id":"profile:world","text":"用户侧写·实体与来往的人：Cover tender plum grafts with straw before autumn frost；Keep cedar watering cans under the north shed bench。","facet":"world","status":"active","rank":990,"subjects":["用户侧写","项目","实体","联系人","world","track:work"]},` +
+		`{"id":"e-base-03","text":"Check drip valves along south orchard terrace before sunrise","facet":"workflow","status":"active","rank":750,"subjects":["orchard-alpha","scope:project:orchard-alpha","track:work"]},` +
+		`{"id":"e-base-02","text":"Cover tender plum grafts with straw before autumn frost","facet":"world","status":"active","rank":234,"subjects":["track:work"]},` +
+		`{"id":"e-base-01","text":"Keep cedar watering cans under the north shed bench","facet":"world","status":"active","rank":234,"subjects":["track:work"]}` +
 		`],"tagged":true,"has_more":false}`
 
 	buildBaselineApp := func(t *testing.T, enabled bool, caps []string, reader memsrc.WireEntriesReader, readerKey string) *app {

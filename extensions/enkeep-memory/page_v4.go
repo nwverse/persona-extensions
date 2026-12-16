@@ -22,8 +22,6 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/signals"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -46,31 +44,30 @@ const (
 var legacyTabs = []string{"rules", "judgement", "memory", "fact", "knowledge", "graph"}
 
 func v4Tabs(t tr) []wire.Tab {
-	return []wire.Tab{{Value: tabStart, Title: t.s("起步", "Start")}, {Value: tabFacets, Title: t.s("六个方面", "Six facets")},
-		{Value: tabPeople, Title: t.s("画像卡", "People")}, {Value: tabCheck, Title: t.s("核对", "Check")},
-		{Value: tabSwitches, Title: t.s("开关", "Switches")}, {Value: tabReview, Title: t.s("待确认", "To confirm")},
+	return []wire.Tab{{Value: tabStart, Title: t.s("首页", "Home")}, {Value: tabFacets, Title: t.s("分类", "Topics")},
+		{Value: tabPeople, Title: t.s("人物", "People")}, {Value: tabCheck, Title: t.s("核对", "Check")},
+		{Value: tabSwitches, Title: t.s("设置", "Settings")}, {Value: tabReview, Title: t.s("待确认", "Review")},
 		{Value: tabReports, Title: t.s("报告", "Reports")}, {Value: tabOlder, Title: t.s("旧版", "Older")}}
 }
 
-// barTabs are the tabs in the page's tab bar: five short ones, so the row fits an iPhone's width. The app draws a
-// row that does not fit as a sideways-scrolling bar, which iOS shifts down by the navigation bar's height and draws
-// under the first cards (0.2.0-beta.38: eight tabs, "六个方面" and "画像卡" among them, made exactly that). The
-// switches, the reports and the older pages are opened from the start page's last section instead.
+// barTabs are the four top-level tabs: home, topics, people, review. The old five-tab bar also carried "check";
+// check, settings, reports and older pages are reached from the manage page. Values stay stable so stored page
+// state and old links keep resolving. The review tab never carries a count badge: a large total created cleanup
+// anxiety, and the home page points only at the small set worth attention now.
 func barTabs(t tr) []wire.Tab {
-	return []wire.Tab{{Value: tabStart, Title: t.s("起步", "Home")}, {Value: tabFacets, Title: t.s("六面", "Facets")},
-		{Value: tabPeople, Title: t.s("人物", "Cards")}, {Value: tabCheck, Title: t.s("核对", "Check")},
-		{Value: tabReview, Title: t.s("待确认", "Review")}}
+	return []wire.Tab{{Value: tabStart, Title: t.s("首页", "Home")}, {Value: tabFacets, Title: t.s("分类", "Topics")},
+		{Value: tabPeople, Title: t.s("人物", "People")}, {Value: tabReview, Title: t.s("待确认", "Review")}}
 }
 
-// moreSection is the start page's last section: the tabs the bar has no room for.
+// moreSection is the home page's secondary group: recent insights and the manage page holding the low-frequency
+// settings, checks, sources, rulebooks and run history.
 func moreSection(t tr) wire.Section {
-	open := func(title, sub, tab string) wire.Component {
-		return row(title, sub, nil, ext.Open("open:tab:"+tab, "", page{Tab: tab}, title))
+	open := func(title, sub, open string) wire.Component {
+		return row(title, sub, nil, ext.Open("open:"+open, "", page{Tab: tabStart, Open: open}, title))
 	}
 	return wire.Section{Title: t.s("更多", "More"), Items: []wire.Component{
-		open(t.s("开关", "Switches"), t.s("每项整理和出口的开关", "what is curated and where it goes"), tabSwitches),
-		open(t.s("报告", "Reports"), t.s("每周报告", "the weekly reports"), tabReports),
-		open(t.s("旧版", "Older"), t.s("旧版页面", "the older pages"), tabOlder),
+		open(t.s("近期回顾", "Recent insights"), t.s("每周归纳的变化和跨事项规律", "Weekly changes and cross-event patterns"), "overview"),
+		open(t.s("管理记忆", "Manage memory"), t.s("偏好、核对、来源、规则集和运行记录", "Preferences, checks, sources, rulebooks and runs"), "manage"),
 	}}
 }
 
@@ -466,198 +463,6 @@ func missingFor(t tr, st *store.State, f entry.Facet) string {
 		}
 	}
 	return strings.Join(parts, t.s("；", "; "))
-}
-
-func (a *app) startPage(ctx context.Context, t tr, st *store.State) []wire.Section {
-	var out []wire.Section
-	// The first-run replay (4.1): nothing goes to the assistant before it is done.
-	if b := st.Backfill; b != nil && b.Finished == "" {
-		total, done := daysBetween(b.From, b.To), daysBetween(b.From, b.Next)-1
-		if b.Next == "" {
-			done = total
-		}
-		ratio := 0.0
-		if total > 0 {
-			ratio = float64(max(0, done)) / float64(total)
-		}
-		out = append(out, wire.Section{Title: t.s("正在回放你的历史", "Replaying your history"),
-			Footer: t.s("回放完成前不往助手那里写任何东西；读到的都在下面列着。", "Nothing goes to the assistant until the replay is done; what was read is listed below."),
-			Items:  []wire.Component{{Type: wire.ComponentProgress, Label: t.f("%s 到 %s，已读到 %s（%d / %d 天）", "%s to %s, now at %s (%d / %d days)", b.From, b.To, b.Next, max(0, done), total), Ratio: &ratio}}})
-	}
-	// The first-run questions (4.3, K12): once, skippable.
-	if entry.On(st.Switches, entry.K12Onboarding) {
-		ob := st.Onboarding
-		switch {
-		case ob == nil || (ob.At == "" && !ob.Skipped):
-			out = append(out, wire.Section{Title: t.s("三个问题（都可以跳过）", "Three questions (all skippable)"),
-				Footer: t.s("只问你自己知道、一时从记录里看不出的事；答案以后随时能改。", "Only what you know and your records cannot show yet; change the answers any time."),
-				Items: []wire.Component{
-					{Type: wire.ComponentButton, Title: t.s("回答", "Answer"), Action: ext.Open("open:onboarding", "", page{Tab: tabStart, Open: "onboarding"}, t.s("三个问题", "Three questions"))},
-					button(t.s("跳过", "Skip"), "ob:skip", ""),
-				}})
-		default:
-			sub := t.s("跳过了", "skipped")
-			if ob.At != "" {
-				sub = t.f("用途：%s · 要求 %d 条 · 在推进 %d 件", "use: %s · %d standing asks · %d things in progress", useLabel(t, ob.Use), len(ob.Musts), len(ob.Focus))
-			}
-			out = append(out, wire.Section{Items: []wire.Component{row(t.s("首次引导的回答", "Your first-run answers"), sub, nil,
-				ext.Open("open:onboarding", "", page{Tab: tabStart, Open: "onboarding"}, t.s("三个问题", "Three questions")))}})
-		}
-	}
-	// v0.5 Hero Section 1 (My Portrait), Hero Section 2 (Collaboration rules, overview & six-facet preferences),
-	// and P3 Hero Section 3 (Managed rulebooks backed by Hub assistant_entries).
-	out = append(out, a.portraitHeroSection(t, st))
-	out = append(out, a.collabHeroSection(t, st))
-	out = append(out, a.rulebooksHeroSection(ctx, t))
-	// The start card: each facet in one row.
-	counts := facetCounts(st)
-	var rows []wire.Component
-	for _, f := range entry.Facets {
-		c := counts[f]
-		sub := t.f("已定 %d 条 · 观察中 %d 条", "%d settled · %d being watched", c.Settled, c.Watching)
-		if f == entry.People {
-			sub = t.f("名单 %d 人 · 卡上已定 %d 条 · 观察中 %d 条", "%d people on the list · %d card lines settled · %d being watched", len(people.Ranked(st.Contacts)), c.Settled, c.Watching)
-		}
-		if c.SeenTwice > 0 {
-			sub += t.f("，其中 %d 条见过不止一次", ", %d of them seen more than once", c.SeenTwice)
-		}
-		var notes []string
-		if (f == entry.Judgement || f == entry.Workflow) && c.Settled == 0 {
-			var seen []string
-			for i, x := range forksSeen(st, f) {
-				if i >= 3 {
-					break
-				}
-				seen = append(seen, t.f("「%s」看到过 %d 次，选择一致 %d、不一致 %d", "\"%s\" seen %d times, same choice %d, different %d", x.Type, x.Seen, x.Agree, x.Disagree))
-			}
-			if len(seen) > 0 {
-				notes = append(notes, seen...)
-			} else {
-				notes = append(notes, t.s("还没看到过同类的岔口：要同类的事重复出现才看得出", "no repeated fork seen yet: it takes the same kind of choice coming up again"))
-			}
-		}
-		if m := missingFor(t, st, f); m != "" {
-			notes = append(notes, m)
-		}
-		tab := tabFacets
-		if f == entry.People {
-			tab = tabPeople
-		}
-		rows = append(rows, row(t.facetLabel(f), sub, nil, ext.Open("open:facet:"+string(f), "", page{Tab: tab, Facet: string(f)}, t.facetLabel(f))))
-		for _, n := range notes {
-			rows = append(rows, wire.Component{Type: wire.ComponentText, Text: n, Style: wire.TextStyleCaption})
-		}
-	}
-	out = append(out, wire.Section{Title: t.s("各方面进度", "Facets at a glance"),
-		Footer: t.s("助手只用「已定」的条目（敏感类除外）。「观察中」的是只看到过一两次的做法、判断和事实，大多只见过一次：在别的日子再看到、又没有反例，就会自己定下来，你不用做什么；一直停在观察中也正常。哪一面还没定下什么，这一面在助手那里就空着，不用泛泛的默认画像去填。",
-			"The assistant only uses settled entries (sensitive ones aside). Entries being watched were seen once or twice, most of them once: seen again on another day with nothing against them, they settle by themselves; there is nothing for you to do, and many stay watched. A facet with nothing settled stays empty for the assistant; it is never filled with generic defaults."), Items: rows})
-	out = append(out, a.sourcesSection(ctx, t, st)...)
-	out = append(out, a.exitsSection(ctx, t, st))
-	out = append(out, moreSection(t))
-	return out
-}
-
-// portraitHeroSection is Hero Section 1 on the Start tab: "My Portrait (Who I am & guardrails)".
-func (a *app) portraitHeroSection(t tr, st *store.State) wire.Section {
-	pt := a.portraitSnapshot(st)
-	sub := t.s("还没有生成「我是谁」综述：随着日常对话里的自述或确认画像线索，这里会自动长出来。",
-		"No \"Who I am\" overview yet: grows from your direct self-statements and confirmed portrait clues.")
-	if pt != nil && strings.TrimSpace(pt.BioOverview) != "" {
-		sub = short(pt.BioOverview, 60)
-	}
-	guardrails, portraitClaims, pending := 0, 0, 0
-	if pt != nil {
-		guardrails = pt.GuardrailCount
-		portraitClaims = max(0, pt.ConfirmedCount-pt.GuardrailCount)
-		pending = pt.ProposedCount
-	}
-	badgeText := t.f("边界 %d 条 · 画像 %d 条", "%d guardrails · %d portrait", guardrails, portraitClaims)
-	if pending > 0 {
-		badgeText += t.f(" · 待确认 %d", " · %d pending", pending)
-	}
-	tone := wire.ToneNeutral
-	if pending > 0 {
-		tone = wire.ToneCaution
-	} else if guardrails+portraitClaims > 0 {
-		tone = wire.TonePositive
-	}
-	return wire.Section{
-		Title: t.s("我的画像", "My portrait"),
-		Footer: t.s("集中呈现「我是谁」人像综述、置顶防误读边界、待确认自述线索，以及严格按场景隔离的私人维度。",
-			"Brings together your personal overview, pinned anti-misread guardrails, clues to confirm, and strictly scene-gated private dimensions."),
-		Items: []wire.Component{
-			row(
-				t.s("我的画像（我是谁与防误读边界）", "My portrait (who I am & guardrails)"),
-				sub,
-				&wire.Badge{Text: badgeText, Tone: tone},
-				ext.Open("open:portrait", "", page{Tab: tabStart, Open: "portrait"}, t.s("我的画像", "My portrait")),
-			),
-		},
-	}
-}
-
-// collabHeroSection is Hero Section 2 on the Start tab: Ledger, Periodic Overview, and Collaboration/Six-facet overview.
-func (a *app) collabHeroSection(t tr, st *store.State) wire.Section {
-	hard, active, _, _, promoteDue := ledgerCounts(a.ledgerSnapshot())
-	ledgerSub := t.f("硬规则 %d · 生效 %d · 违规待转硬 %d", "Hard %d · Active %d · Promote-hard due %d", hard, active, promoteDue)
-	ledgerBadge := &wire.Badge{Text: t.f("%d 条生效", "%d active", hard+active), Tone: wire.ToneNeutral}
-	if promoteDue > 0 {
-		ledgerBadge = &wire.Badge{Text: t.f("待转硬 %d", "%d due", promoteDue), Tone: wire.ToneDanger}
-	} else if hard+active > 0 {
-		ledgerBadge.Tone = wire.TonePositive
-	}
-
-	ovSub := t.s("定期总览：每周归纳跨项目与跨来源的反复取舍模式，周报与月报全文也在这里。",
-		"Periodic overview: weekly cross-project patterns and full weekly/monthly reports.")
-	var ovBadge *wire.Badge
-	if a.ov != nil {
-		covered, _ := overview.Coverage(a.ov.Snapshot())
-		ovBadge = &wire.Badge{Text: t.f("%d/6 面", "%d/6 facets", covered), Tone: wire.ToneNeutral}
-		if covered > 0 {
-			ovBadge.Tone = wire.TonePositive
-		}
-	}
-
-	sum := a.profileSnapshot(st)
-	profSub := t.s("还没有攒够稳定条目：日常对话或答完「三个问题」后会自动汇总六面协作偏好。",
-		"Not enough settled entries yet: builds from your chats or first-run answers.")
-	profBadge := &wire.Badge{Text: t.f("已覆盖 %d/6 面", "%d/6 facets", sum.CoveredCount), Tone: wire.ToneNeutral}
-	if sum.CoveredCount > 0 {
-		profBadge.Tone = wire.TonePositive
-		prefix := ""
-		if sum.Day != "" {
-			prefix = sum.Day + " · "
-		}
-		if sum.Overview != "" {
-			profSub = prefix + short(sum.Overview, 54)
-		} else {
-			profSub = prefix + t.f("基于 %d 条稳定条目汇总六面协作偏好", "Summarized from %d settled entries", sum.SourceCount)
-		}
-	}
-
-	return wire.Section{
-		Title: t.s("协作规矩与定期总览", "Collaboration rules & periodic overview"),
-		Items: []wire.Component{
-			row(
-				t.s("规则与边界账本", "Rule & guardrail ledger"),
-				ledgerSub,
-				ledgerBadge,
-				ext.Open("open:ledger", "", page{Tab: tabStart, Open: "ledger"}, t.s("规则与边界账本", "Rule & guardrail ledger")),
-			),
-			row(
-				t.s("定期跨事总览（Overview）", "Periodic cross-event overview"),
-				ovSub,
-				ovBadge,
-				ext.Open("open:overview", "", page{Tab: tabStart, Open: "overview"}, t.s("定期总览", "Periodic overview")),
-			),
-			row(
-				t.s("协作偏好与六面概览", "Collaboration preferences & six-facet overview"),
-				profSub,
-				profBadge,
-				ext.Open("open:profile", "", page{Tab: tabStart, Open: "profile"}, t.s("协作偏好与六面概览", "Collaboration & six-facet overview")),
-			),
-		},
-	}
 }
 
 func daysBetween(from, to string) int {

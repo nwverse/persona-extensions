@@ -226,6 +226,8 @@
         "recap": {"description": "An all-day recording's day recap, once written (docs/assistant/day-recap.md); kept as the hub sends them."},
         "speakers": {"$ref": "#/$defs/KBDetailSpeakers", "x-go-pointer": true, "description": "A hub-transcribed meeting's speaker list and timeline (docs/assistant/meeting-minutes.md \"Speakers (#17674)\"); absent when the meeting has no speaker timeline."},
         "points": {"type": "array", "items": {"$ref": "#/$defs/KBTopicPoint"}, "description": "A topic's knowledge points (docs/assistant/knowledge.md \"Topics\")."},
+        "fingerprint": {"type": "string", "description": "A topic's fingerprint for an organizing call's expected_fingerprint (docs/assistant/knowledge.md \"Organizing topics\")."},
+        "organizing": {"type": "array", "items": {"$ref": "#/$defs/KBTopicBatch"}, "description": "The pending, applying, stale and rejected organizing batches that name a topic, merge proposals among them."},
         "profiles": {"type": "object", "additionalProperties": {"$ref": "#/$defs/KBProfileRecord"}, "description": "A person's profiles by writer (\"user\", \"ext:<id>\"), as written; summary shows them too (docs/assistant/knowledge.md \"Person profiles\")."},
         "paused": {"type": "string", "description": "A recording's in-flight state that nothing can settle, as KBEntry.paused: module_off when the recording module is off. Derived when read, never stored."},
         "project_mode": {"type": "string", "description": "Reference-only for a project that stores pointers. Omitted means full."},
@@ -395,6 +397,160 @@
       },
       "required": ["field", "reason"]
     },
+    "KBTopicPointID": {
+      "type": "string",
+      "x-id": "KBTopicPointID",
+      "description": "One knowledge point of a topic, as points.json names it (p12)."
+    },
+    "KBTopicBatchID": {
+      "type": "string",
+      "x-id": "KBTopicBatchID",
+      "description": "A batch of organizing edits."
+    },
+    "KBTopicMove": {
+      "description": "Points moved to a subtopic: one that exists, or a new one at that path.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ids": {"type": "array", "items": {"$ref": "#/$defs/KBTopicPointID"}, "minItems": 1},
+        "to": {"type": "array", "items": {"type": "string"}, "description": "The subtopic's path; empty is the topic itself."}
+      },
+      "required": ["ids"]
+    },
+    "KBTopicRename": {
+      "description": "A subtopic given a new name for its last level; what is under it moves along.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "name": {"type": "string"}
+      },
+      "required": ["path", "name"]
+    },
+    "KBTopicFold": {
+      "description": "A subtopic folded into the level above: its points and subtopics move up one level.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {"type": "array", "items": {"type": "string"}, "minItems": 1}
+      },
+      "required": ["path"]
+    },
+    "KBTopicGroup": {
+      "description": "A topic made to hold other topics: a name and one line, no points of its own. The call that makes it names its slug as the topic.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "description": "At most 40 characters, and no other topic's name, slug or alias."},
+        "note": {"type": "string", "description": "One line on what the group holds."}
+      },
+      "required": ["name"]
+    },
+    "KBTopicOpResult": {
+      "description": "What became of one organizing edit.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "topic": {"type": "string", "description": "The topic the edit is of."},
+        "op": {"$ref": "#/$defs/KBTopicOpKind"},
+        "index": {"type": "integer", "minimum": 0, "description": "Its place in its list (0 for new_group, parent and merge_into); for an undo, the call of the batch it undoes."},
+        "outcome": {"$ref": "#/$defs/KBTopicOpOutcome"},
+        "reason": {"$ref": "#/$defs/KBTopicOpReason"},
+        "detail": {"type": "string", "description": "What the reason is about: the ids not found, who holds the parent, the batch."}
+      },
+      "required": ["topic", "op", "index", "outcome"]
+    },
+    "KBTopicOpKind": {
+      "description": "The edit an outcome is about: its list, or in an undo's answer paths (the points a topic got back), new_group (a group taken away again) or topic (a topic gone or made again).",
+      "type": "string",
+      "enum": ["new_group", "parent", "move_points", "rename_path", "fold_path", "merge_into", "paths", "topic"],
+      "x-enum": "closed"
+    },
+    "KBTopicOpOutcome": {
+      "description": "What became of one organizing edit.",
+      "type": "string",
+      "enum": ["applied", "dropped", "pending", "proposed", "undone", "skipped"],
+      "x-enum": "closed"
+    },
+    "KBTopicOpReason": {
+      "description": "Why an organizing edit was dropped or skipped.",
+      "type": "string",
+      "enum": ["point_not_found", "path_not_found", "bad_path", "bad_name", "no_change", "parent_self", "parent_cycle",
+               "parent_not_found", "held", "too_many_points", "merge_self", "merge_not_found", "rejected", "stale", "changed",
+               "name_taken", "slug_taken", "too_many_topics", "not_empty"],
+      "x-enum": "closed"
+    },
+    "KBTopicHint": {
+      "description": "A soft limit a topic hits after an organizing call and did not before (the prompts' own thresholds).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {"$ref": "#/$defs/KBTopicHintCode"},
+        "topic": {"type": "string"},
+        "path": {"type": "array", "items": {"type": "string"}, "description": "The subtopic, for a subtopic's hint."},
+        "count": {"type": "integer", "minimum": 0}
+      },
+      "required": ["code", "topic", "count"]
+    },
+    "KBTopicHintCode": {
+      "description": "A soft limit of the organizing prompts.",
+      "type": "string",
+      "enum": ["many_points", "many_subtopics", "small_subtopic", "deep_subtopic", "many_topics", "deep_topic"],
+      "x-enum": "closed"
+    },
+    "KBTopicOrganizeResult": {
+      "description": "An organizing call's answer: every edit's outcome, the thresholds it left, its batch.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "batch": {"type": "string", "x-id": "KBTopicBatchID"},
+        "dry_run": {"type": "boolean"},
+        "stale": {"type": "boolean", "description": "The topic changed since expected_fingerprint (for a confirmation: a topic of the batch changed, or an edit would no longer apply): nothing was done; read the topic again."},
+        "ops": {"type": "array", "items": {"$ref": "#/$defs/KBTopicOpResult"}},
+        "hints": {"type": "array", "items": {"$ref": "#/$defs/KBTopicHint"}, "description": "Only the ones the call added."},
+        "fingerprint": {"type": "string", "description": "The topic's after the call, for a next call without reading it again; none on a stale answer."}
+      },
+      "required": ["ops"]
+    },
+    "KBTopicBatchEdit": {
+      "description": "One topic's part of an organizing batch.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "topic": {"type": "string"},
+        "tree_fingerprint": {"type": "string", "description": "The topic itself, its parent and who holds it, when the edits were checked: a confirmation needs it unchanged. Empty for a new group, which is no topic yet: a confirmation checks that its slug and name are free still."},
+        "points_fingerprint": {"type": "string", "description": "Its points' ids, paths, kinds and texts, for edits that move points: a confirmation needs them unchanged too."},
+        "parent_created": {"type": "string", "format": "date-time", "description": "When the topic parent names was made: a confirmation sets the parent only under that same topic."},
+        "new_group": {"$ref": "#/$defs/KBTopicGroup", "x-go-pointer": true, "description": "The topic is made as a group (a confirmation makes it before any parent is set); absent when not."},
+        "parent": {"type": "string", "x-go-pointer": true, "description": "The parent set, empty for the top level; absent when none."},
+        "move_points": {"type": "array", "items": {"$ref": "#/$defs/KBTopicMove"}},
+        "rename_path": {"type": "array", "items": {"$ref": "#/$defs/KBTopicRename"}},
+        "fold_path": {"type": "array", "items": {"$ref": "#/$defs/KBTopicFold"}},
+        "merge_into": {"type": "string", "description": "A whole-topic merge the user is asked about, never applied by a pass."}
+      },
+      "required": ["topic", "tree_fingerprint"]
+    },
+    "KBTopicBatch": {
+      "description": "A batch of organizing edits: who made it, when, why, where it stands, and the edits it holds.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "x-id": "KBTopicBatchID"},
+        "by": {"type": "string", "description": "persona (the built-in pipeline), ext:<extension id>, or user."},
+        "at": {"type": "string", "format": "date-time"},
+        "why": {"type": "string"},
+        "state": {"$ref": "#/$defs/KBTopicBatchState"},
+        "decided": {"type": "string", "format": "date-time", "description": "When it was applied, confirmed, rejected, made stale or undone."},
+        "edits": {"type": "array", "items": {"$ref": "#/$defs/KBTopicBatchEdit"}}
+      },
+      "required": ["id", "by", "at", "state", "edits"]
+    },
+    "KBTopicBatchState": {
+      "description": "Where an organizing batch stands.",
+      "type": "string",
+      "enum": ["applied", "applying", "pending", "rejected", "stale", "undone"],
+      "x-enum": "closed"
+    },
     "KBTopicPoint": {
       "description": "One knowledge point of a topic, under up to two levels of subtopics (path).",
       "type": "object",
@@ -539,11 +695,24 @@
         "people": {"type": "array", "items": {"type": "string"}},
         "dirs": {"type": "array", "items": {"type": "string"}, "description": "A project's code directories, <machine>:<path>."},
         "projects": {"type": "array", "items": {"type": "string"}},
-        "merge_into": {"type": "string", "description": "Refused (conflict) when the user or another extension holds anything on the project folded away; no before."},
+        "merge_into": {"type": "string", "description": "Projects: refused (conflict) when the user or another extension holds anything on the project folded away; no before. Topics (an extension's, alone, with expected_fingerprint): only ever proposed, as a pending batch the user answers (docs/assistant/knowledge.md \"Organizing topics\")."},
         "profile": {"$ref": "#/$defs/KBPersonProfile", "x-go-pointer": true, "description": "People only: this extension's own profile of the person, replacing the one it wrote before (one with no items removes it). Nobody else's profile, nor pinned or note, is touched; before.profile is the one replaced. A profile breaking a rule is invalid_params and nothing is written."},
         "communication_style": {"type": "string", "x-go-pointer": true, "description": "Chats and people only: concise, bounded note on how the owner communicates with this contact or conversation; an empty string clears it."},
         "evidence": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/KBEvidence"}, "description": "Kept as the provenance of the fields this write holds."},
-        "unlock": {"type": "array", "items": {"type": "string"}, "description": "Fields this extension holds, handed back to the built-in pipeline; unlocking pinned clears it."}
+        "unlock": {"type": "array", "items": {"type": "string"}, "description": "Fields this extension holds, handed back to the built-in pipeline; unlocking pinned clears it."},
+        "new_group": {"$ref": "#/$defs/KBTopicGroup", "x-go-pointer": true, "description": "Topics, organizing: make the topic id (its slug, which must be free) as a group: a name and one line, no points of its own, for other topics to sit under. It takes parent, why, dry_run, pending and batch, and no expected_fingerprint (there is no topic to read yet); in a pending batch, a later call's parent may name the group."},
+        "parent": {"type": "string", "x-go-pointer": true, "description": "Topics, organizing: the slug of the topic to sit under, empty for the top level. Needs expected_fingerprint; a topic changed since is stale and nothing is written."},
+        "move_points": {"type": "array", "items": {"$ref": "#/$defs/KBTopicMove"}, "maxItems": 60, "description": "Topics, organizing: points moved to a subtopic that exists or a new one."},
+        "rename_path": {"type": "array", "items": {"$ref": "#/$defs/KBTopicRename"}, "maxItems": 60, "description": "Topics, organizing: a subtopic given a new name."},
+        "fold_path": {"type": "array", "items": {"$ref": "#/$defs/KBTopicFold"}, "maxItems": 60, "description": "Topics, organizing: a subtopic folded into the level above."},
+        "why": {"type": "string", "description": "Topics, organizing: one line on why, kept with the batch."},
+        "expected_fingerprint": {"type": "string", "description": "Topics, organizing: the topic's fingerprint as kb.get showed it; the call is refused whole (stale, with no fingerprint: read the topic again) when the topic changed since."},
+        "dry_run": {"type": "boolean", "description": "Topics, organizing: check and answer, write nothing."},
+        "pending": {"type": "boolean", "description": "Topics, organizing: check and keep the edits in a pending batch for the user to confirm; nothing is written."},
+        "batch": {"type": "string", "x-id": "KBTopicBatchID", "description": "Topics, organizing: add this call's edits to a batch of the same writer that is still open."},
+        "confirm_batch": {"type": "string", "x-id": "KBTopicBatchID", "description": "Topics: the user's yes to a pending batch; kb.update cannot confirm."},
+        "reject_batch": {"type": "string", "x-id": "KBTopicBatchID", "description": "Topics: the user's no to a pending batch; kb.update cannot reject."},
+        "undo_batch": {"type": "string", "x-id": "KBTopicBatchID", "description": "Topics: put back what a batch of this extension applied."}
       },
       "required": ["kind", "id"]
     },
@@ -552,7 +721,8 @@
       "properties": {
         "id": {"type": "string"},
         "before": {"type": "object", "additionalProperties": {}, "description": "The previous value of each field written (null when unset; summary is the old text, profile this extension's own profile before), for the extension's own undo."},
-        "ignored": {"type": "array", "items": {"$ref": "#/$defs/KBIgnoredField"}, "description": "Fields the update carried that its kind does not use (a person's summary and log, for one), and links to make that the user removed: not applied, each with why."}
+        "ignored": {"type": "array", "items": {"$ref": "#/$defs/KBIgnoredField"}, "description": "Fields the update carried that its kind does not use (a person's summary and log, for one), and links to make that the user removed: not applied, each with why."},
+        "organize": {"$ref": "#/$defs/KBTopicOrganizeResult", "x-go-pointer": true, "description": "An organizing call on a topic: every edit's outcome, the new thresholds it left, and its batch."}
       },
       "required": ["id"]
     },

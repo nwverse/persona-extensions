@@ -24,6 +24,8 @@ VERSION_MOST = 96
 PACKAGE_MOST = 200 * 1024 * 1024
 RELEASE_MOST = 16
 RELEASE_FIELDS = ("manifest", "packages", "l10n")
+# First published Hub that understands permissions.secrets (nwverse/persona#31596, v0.19.0-beta.2).
+MANAGED_SECRETS_BUILD = 202612141557
 # Packaged manifest fields in the Hub immediately before nwverse/persona#14833.
 LEGACY_MANIFEST_FIELDS = {
     "manifest_version", "id", "name", "version", "description", "publisher", "homepage",
@@ -72,9 +74,23 @@ def persona_floor(manifest):
     return floor
 
 
-def needs_fallback(manifest, previous):
+def raises_floor(manifest, previous):
     floor = persona_floor(manifest)
     return previous is not None and floor > persona_floor(previous["manifest"])
+
+
+def understates_secrets_floor(manifest):
+    permissions = manifest.get("permissions")
+    return (isinstance(permissions, dict) and "secrets" in permissions and
+            persona_floor(manifest) < MANAGED_SECRETS_BUILD)
+
+
+def needs_fallback(manifest, previous):
+    # Older Hubs parse the top-level manifest before looking at releases. A renamed extension
+    # that claims compatibility with an unknown permission makes them reject the entire catalog.
+    if understates_secrets_floor(manifest):
+        raise ValueError(f"permissions.secrets requires engines.persona >= {MANAGED_SECRETS_BUILD}")
+    return raises_floor(manifest, previous) and not understates_secrets_floor(previous["manifest"])
 
 
 def check_manifest_schema(manifest, *, compatibility):
@@ -94,7 +110,7 @@ def check_source_release(manifest, previous):
     if not valid_version(manifest.get("version")):
         raise ValueError(f"version {manifest.get('version')!r} is not MAJOR.MINOR.PATCH")
     fallback = needs_fallback(manifest, previous)
-    if fallback and version_key(manifest["version"]) <= version_key(previous["manifest"]["version"]):
+    if raises_floor(manifest, previous) and version_key(manifest["version"]) <= version_key(previous["manifest"]["version"]):
         raise ValueError("release version must be strictly newer than the top-level version")
     check_manifest_schema(manifest, compatibility=not fallback)
 
@@ -359,7 +375,9 @@ def validate_releases(entry, extension_id):
         version = version_key(release["manifest"]["version"])
         if version <= top or (previous is not None and version >= previous):
             raise ValueError("release versions must descend strictly and be newer than the top-level version")
-        if not needs_fallback(release["manifest"], entry):
+        # Historical signed catalogs are checked against the declared range. New sources also
+        # have to meet the permission-specific minimum before publication.
+        if not raises_floor(release["manifest"], entry):
             raise ValueError("release engines.persona floor must be higher than the top-level floor")
         previous = version
 

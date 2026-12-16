@@ -1244,7 +1244,7 @@ func claimFromEntryWithOrigin(st *store.State, e *entry.Entry, lang string, pres
 	cl := PortraitClaim{
 		ID:              ClaimID(dim, text),
 		Dimension:       dim,
-		Text:            clipRunes(text, 180),
+		Text:            clipRunesSentence(text, 180),
 		Status:          status,
 		SourceKind:      sourceKind,
 		Confidence:      confidence,
@@ -1272,6 +1272,11 @@ func claimFromLedgerItem(st *store.State, lr entry.ResidentLedgerItem, lang stri
 
 func claimFromLedgerItemWithOrigin(st *store.State, lr entry.ResidentLedgerItem, lang string, preserveOrigin bool) (PortraitClaim, int, int, bool) {
 	if lr.Status == entry.LedgerStatusDemoted || lr.Status == entry.LedgerStatusRetired {
+		return PortraitClaim{}, 0, 0, false
+	}
+	// Tier 1 recall-only proposed rules stay in memory.entries on-demand recall
+	// and never sync into portrait.json unless they qualify for the Band 0 hot slot.
+	if lr.Status == entry.LedgerStatusProposed && lr.VisibilityTier == 1 && !lr.HotSlotEligible {
 		return PortraitClaim{}, 0, 0, false
 	}
 	text := cleanLine(lr.EffectiveText())
@@ -1313,7 +1318,7 @@ func claimFromLedgerItemWithOrigin(st *store.State, lr entry.ResidentLedgerItem,
 	cl := PortraitClaim{
 		ID:              ClaimID(dim, text),
 		Dimension:       dim,
-		Text:            clipRunes(text, 180),
+		Text:            clipRunesSentence(text, 180),
 		Status:          status,
 		SourceKind:      SourceLedgerSynced,
 		Confidence:      confidence,
@@ -1571,6 +1576,21 @@ func clipRunes(s string, n int) string {
 		return s
 	}
 	r := []rune(s)
+	return string(r[:n]) + "…"
+}
+
+func clipRunesSentence(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	minCut := n / 2
+	for i := n - 1; i >= minCut; i-- {
+		switch r[i] {
+		case '。', '！', '？', '；', '.', '!', '?':
+			return strings.TrimSpace(string(r[:i+1]))
+		}
+	}
 	return string(r[:n]) + "…"
 }
 

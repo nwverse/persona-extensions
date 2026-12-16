@@ -68,7 +68,7 @@ func refRecentExplicitCorrectionRecall(st *store.State, e *entry.Entry, today st
 func TestRecentExplicitCorrectionRecallOrderEquivalence(t *testing.T) {
 	const today = "2026-12-10"
 	st := &store.State{
-		Entries:      map[string]*entry.Entry{},
+		Entries: map[string]*entry.Entry{},
 		SeenSessions: map[string]*store.SeenSession{
 			"bench/auto-cron": {SessionClass: entry.SessionScheduled, ByPersona: true},
 		},
@@ -330,18 +330,18 @@ func TestBuildPoolBaseAndHotPaginationScalePerf(t *testing.T) {
 		}
 		projName := fmt.Sprintf("Botanical-Bay-%04d", i%numNodes)
 		st.S.Entries[id] = &entry.Entry{
-			ID:       id,
-			Facet:    facet,
-			Grain:    entry.Action,
-			Type:     typ,
-			Text:     fmt.Sprintf("Inspect irrigation manifold and bench drainage in %s", projName),
-			Object:   projName,
-			Status:   entry.Stable,
-			Origin:   entry.Behavior,
-			Tagged:   true,
-			First:    "2026-11-01",
-			Last:     asOf,
-			Count:    2,
+			ID:     id,
+			Facet:  facet,
+			Grain:  entry.Action,
+			Type:   typ,
+			Text:   fmt.Sprintf("Inspect irrigation manifold and bench drainage in %s", projName),
+			Object: projName,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Tagged: true,
+			First:  "2026-11-01",
+			Last:   asOf,
+			Count:  2,
 			Evidence: []entry.Evidence{{
 				Source: entry.SrcChat,
 				Ref:    fmt.Sprintf("chats/bay-%d", i%13),
@@ -369,13 +369,11 @@ func TestBuildPoolBaseAndHotPaginationScalePerf(t *testing.T) {
 		t.Fatalf("unexpected p1 result: len=%d hasMore=%t after=%q", len(p1.Entries), p1.HasMore, p1.After)
 	}
 
+	// The wall-clock budgets hold only without the race detector: its instrumentation slows these builds several
+	// times over, by an amount that depends on the machine. The result checks hold either way.
 	p1Budget := 1 * time.Second
 	hotAvgBudget := 30 * time.Millisecond
-	if raceEnabled {
-		p1Budget = 5 * time.Second
-		hotAvgBudget = 350 * time.Millisecond
-	}
-	if p1Dur > p1Budget {
+	if !raceEnabled && p1Dur > p1Budget {
 		t.Fatalf("cold p1 (buildPoolBase on %d entries + %d graph nodes) took %v (budget %v)", numEntries, numNodes*2, p1Dur, p1Budget)
 	}
 
@@ -409,7 +407,7 @@ func TestBuildPoolBaseAndHotPaginationScalePerf(t *testing.T) {
 		cursor = res.After
 	}
 	avgHotDur := time.Since(tHot) / hotPages
-	if avgHotDur > hotAvgBudget {
+	if !raceEnabled && avgHotDur > hotAvgBudget {
 		t.Fatalf("hot pagination avg across %d pages (200 entries/page, %d graph nodes) = %v (budget %v)",
 			hotPages, numNodes*2, avgHotDur, hotAvgBudget)
 	}

@@ -133,3 +133,22 @@ func TestPostalSubsetUsesOnlyNonSecretCityContext(t *testing.T) {
 	}
 	check("311***")
 }
+
+func TestRaisedTagFieldsAreMaskedInSummary(t *testing.T) {
+	service, _, version := populated(t)
+	version = save(t, service, version, Change{Record: &Record{
+		ID: "doc", SubjectID: "self", TemplateID: "document", Title: "MyDoc",
+		Fields: map[string]string{"doc_type": "护照", "doc_number": "E12345678"},
+	}})
+	hit, err := service.Search("MyDoc", ChannelOwnerUI)
+	if err != nil || len(hit.Hits) != 1 || !strings.Contains(hit.Hits[0].Summary, "护照") {
+		t.Fatalf("default L1 doc_type missing from summary: %+v, %v", hit, err)
+	}
+	if _, err := service.SetSensitivity(ActorOwnerUI, version, SensitivityChange{RecordID: "doc", FieldKey: "doc_type", Level: L2}); err != nil {
+		t.Fatal(err)
+	}
+	hit, err = service.Search("MyDoc", ChannelOwnerUI)
+	if err != nil || len(hit.Hits) != 1 || strings.Contains(hit.Hits[0].Summary, "护照") {
+		t.Fatalf("raised L2 doc_type leaked in summary: %+v, %v", hit, err)
+	}
+}

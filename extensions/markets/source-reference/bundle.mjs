@@ -288,7 +288,7 @@ var fields = {
   row: ["title", "subtitle", "value", "badge", "action", "icon", "avatar", "thumbnail", "icon_color", "control", "actions", "spark"],
   button: ["title", "action", "role"],
   link: ["title", "url"],
-  field: ["name", "label", "kind", "value", "choices", "placeholder", "earliest", "latest", "detail"],
+  field: ["name", "label", "kind", "bind", "value", "choices", "placeholder", "earliest", "latest", "detail"],
   divider: [],
   chart: ["kind", "series", "title", "unit", "stacked", "detail", "center", "rising"],
   stat_grid: ["stats"],
@@ -432,7 +432,7 @@ var Renderer = class {
         if (options.values !== void 0 && !isRecord(options.values)) throw new Error("invalid callback action options");
         if (options.push !== void 0) {
           if (!isRecord(options.push)) throw new Error("invalid callback action options");
-          if (options.push.page !== void 0 || Object.keys(options.push).some((name) => !["ui", "state", "title"].includes(name))) throw new Error("assistant-only action");
+          if (options.push.page !== void 0 || Object.keys(options.push).some((name) => !["ui", "state", "title", "presentation"].includes(name))) throw new Error("assistant-only action");
         }
         const action = { ...options, id };
         registrations.set(id, { identity, key: key2, action, callback: cb });
@@ -506,7 +506,7 @@ var Renderer = class {
       const key2 = addKey(element.key);
       const identity = nativeIdentity(JSON.stringify([path, kind]));
       const { children, ...props } = element.props;
-      const allowed = kind === "view" ? ["title", "state", "refresh_after", "search", "filter", "tabs", "layout", "review"] : kind === "section" ? ["title", "footer", "more", "pane", "span", "icon", "icon_color", "link", "columns"] : fields[kind];
+      const allowed = kind === "view" ? ["title", "state", "no_cache", "model", "refresh_after", "search", "filter", "tabs", "layout", "review"] : kind === "section" ? ["title", "footer", "more", "pane", "span", "icon", "icon_color", "link", "columns", "collapsible", "collapsed", "visible"] : [...fields[kind], "span", "visible"];
       if (!allowed || Object.keys(props).some((name) => !allowed.includes(name))) throw new Error("unknown native component prop");
       if (kind === "view" || kind === "section") {
         const items = resolve(children, path, depth + 1);

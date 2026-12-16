@@ -177,3 +177,144 @@ func TestReplayArchiveMonthEntryIDsAlignWithExecute(t *testing.T) {
 		}
 	}
 }
+
+// TestReplayArchiveMonthDeduplicatesByKeyLastWins verifies last-valid-for-key
+// deduplication across all edge cases:
+//  1. [bad, valid] -> later valid retry supersedes earlier truncated line;
+//  2. [valid, bad] -> falls back to the last parseable record;
+//  3. [valid1, valid2] -> keeps the last valid record's content;
+//  4. [bad] only -> returns an error.
+func TestReplayArchiveMonthDeduplicatesByKeyLastWins(t *testing.T) {
+	hs, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	arch, err := hs.RawArchive()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	retryKey := ArchiveKeyFor("synth-chat-retry", "2001-01-10", "fp-retry")
+	otherKey := ArchiveKeyFor("synth-chat-clean", "2001-01-11", "fp-clean")
+	fallbackKey := ArchiveKeyFor("synth-chat-fallback", "2001-01-12", "fp-fallback")
+	overwriteKey := ArchiveKeyFor("synth-chat-overwrite", "2001-01-13", "fp-overwrite")
+
+	synthHometownSecond := `{
+	  "observations": [
+	    {
+	      "facet": "world",
+	      "type": "bio.hometown",
+	      "text": "My hometown is Synth Newer Town, updated synthetic place.",
+	      "domain": "life",
+	      "kind": "state",
+	      "vt": {"f": "2001", "p": "year", "b": "event"},
+	      "ctx": "real",
+	      "evidence": [{"n": 1, "quote": "My hometown is Synth Newer Town.", "speaker": "Me"}]
+	    }
+	  ]
+	}`
+
+	// 1. [bad, valid] for retryKey.
+	if err := arch.Append("2001-01", RawEntry{
+		Key:  retryKey,
+		Chat: "synth-chat-retry",
+		Day:  "2001-01-10",
+		At:   "2001-01-01T00:00:00Z",
+		Text: `{"observations":[{"facet":"world","type":"bio.hometown","text":"truncated`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := arch.Append("2001-01", RawEntry{
+		Key:  otherKey,
+		Chat: "synth-chat-clean",
+		Day:  "2001-01-11",
+		At:   "2001-01-01T00:01:00Z",
+		Text: synthHometownAnswer,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := arch.Append("2001-01", RawEntry{
+		Key:  retryKey,
+		Chat: "synth-chat-retry",
+		Day:  "2001-01-10",
+		At:   "2001-01-01T00:02:00Z",
+		Text: synthHometownAnswer,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. [valid, bad] for fallbackKey -> must fall back to earlier valid record.
+	if err := arch.Append("2001-01", RawEntry{
+		Key:  fallbackKey,
+		Chat: "synth-chat-fallback",
+		Day:  "2001-01-12",
+		At:   "2001-01-01T00:03:00Z",
+		Text: synthHometownAnswer,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := arch.Append("2001-01", RawEntry{
+		Key:  fallbackKey,
+		Chat: "synth-chat-fallback",
+		Day:  "2001-01-12",
+		At:   "2001-01-01T00:04:00Z",
+		Text: `{"observations":[{"facet":"world","text":"corrupted trailing retry`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. [valid1, valid2] with distinct content -> last valid wins.
+	if err := arch.Append("2001-01", RawEntry{
+		Key:  overwriteKey,
+		Chat: "synth-chat-overwrite",
+		Day:  "2001-01-13",
+		At:   "2001-01-01T00:05:00Z",
+		Text: synthHometownAnswer,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := arch.Append("2001-01", RawEntry{
+		Key:  overwriteKey,
+		Chat: "synth-chat-overwrite",
+		Day:  "2001-01-13",
+		At:   "2001-01-01T00:06:00Z",
+		Text: synthHometownSecond,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := ReplayArchiveMonth(context.Background(), hs, "2001-01", ReplayOptions{AsOf: "2001-06-01"})
+	if err != nil {
+		t.Fatalf("ReplayArchiveMonth must succeed with last-valid-for-key: %v", err)
+	}
+	if rep.RawEntries != 7 {
+		t.Fatalf("RawEntries = %d, want 7 raw lines scanned", rep.RawEntries)
+	}
+	if rep.Projections != 4 {
+		t.Fatalf("Projections = %d, want 4 deduplicated units", rep.Projections)
+	}
+	if rep.Entries != 4 {
+		t.Fatalf("Entries = %d, want 4", rep.Entries)
+	}
+	// Verify overwriteKey (4th unique key in first-appearance order) used valid2.
+	gotOverwrite := rep.ProjectionsOut[3]
+	if gotOverwrite.Item.Chat != "synth-chat-overwrite" || len(gotOverwrite.Entries) != 1 ||
+		!strings.Contains(gotOverwrite.Entries[0].Text, "Synth Newer Town") {
+		t.Fatalf("expected last valid record for overwriteKey, got %+v", gotOverwrite.Entries)
+	}
+
+	// 4. A month containing a key with ONLY a malformed record must still fail.
+	badOnlyKey := ArchiveKeyFor("synth-chat-bad", "2001-02-10", "fp-bad")
+	if err := arch.Append("2001-02", RawEntry{
+		Key:  badOnlyKey,
+		Chat: "synth-chat-bad",
+		Day:  "2001-02-10",
+		At:   "2001-02-01T00:00:00Z",
+		Text: `{"observations":[{"facet":"world","text":"broken`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReplayArchiveMonth(context.Background(), hs, "2001-02", ReplayOptions{AsOf: "2001-06-01"}); err == nil {
+		t.Fatal("expected error when a key has no valid archived record")
+	}
+}

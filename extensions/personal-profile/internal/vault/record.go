@@ -112,8 +112,8 @@ func (record Record) effective(spec FieldSpec) Sensitivity {
 	return spec.DefaultSensitivity
 }
 
-func (record Record) hasSecret() bool {
-	template, _ := lookupTemplate(record.TemplateID)
+func (record Record) hasSecret(types map[string]CustomType) bool {
+	template, _ := lookupTemplate(record.TemplateID, types)
 	for _, spec := range template.Fields {
 		if _, exists := record.Fields[spec.Key]; exists && record.effective(spec) == L3 {
 			return true
@@ -122,24 +122,28 @@ func (record Record) hasSecret() bool {
 	return false
 }
 
-func (record Record) hasCredential() bool {
-	if credential.MatchString(record.Title) || credential.MatchString(record.Alias) || slices.ContainsFunc(record.Tags, credential.MatchString) {
+func (record Record) hasCredential(matches func(string) bool) bool {
+	if matches(record.Title) || matches(record.Alias) || slices.ContainsFunc(record.Tags, matches) {
 		return true
 	}
 	for _, value := range record.Fields {
-		if credential.MatchString(value) {
+		if matches(value) {
 			return true
 		}
 	}
 	return false
 }
 
-func (record Record) fields() ([]field, error) {
-	template, ok := lookupTemplate(record.TemplateID)
+func (record Record) fields(types map[string]CustomType) ([]field, error) {
+	template, ok := lookupTemplate(record.TemplateID, types)
 	if !ok || len(record.Fields) == 0 || record.Sensitivity > L3 {
 		return nil, ErrInvalid
 	}
-	if record.TemplateID == "custom" && record.hasCredential() {
+	if record.TemplateID == "custom" && record.hasCredential(credential.MatchString) {
+		return nil, ErrForbidden
+	}
+	_, custom := types[record.TemplateID]
+	if custom && record.hasCredential(customCredential) {
 		return nil, ErrForbidden
 	}
 	for key, level := range record.FieldSensitivity {
@@ -154,12 +158,9 @@ func (record Record) fields() ([]field, error) {
 		if !ok {
 			continue
 		}
-		if value == "" {
-			switch spec.Key {
-			case "gender", "display_name", "issue_date", "expiry_date", "birthday":
-				populated--
-				continue
-			}
+		if !custom && value == "" && (spec.Key == "gender" || spec.Key == "display_name" || spec.Widget == WidgetDate) {
+			populated--
+			continue
 		}
 		if strings.TrimSpace(value) == "" {
 			return nil, ErrInvalid
@@ -173,7 +174,7 @@ func (record Record) fields() ([]field, error) {
 				item.publicValue = record.publicPostalCode(value)
 			}
 		}
-		switch spec.Key {
+		switch spec.Semantic {
 		case "gender":
 			if value != "male" && value != "female" {
 				return nil, ErrInvalid
@@ -184,7 +185,11 @@ func (record Record) fields() ([]field, error) {
 				return nil, err
 			}
 			item.entries = entries
-		case "issue_date", "expiry_date", "birthday":
+		}
+		if spec.Widget == WidgetSelect && !slices.Contains(spec.Options, value) {
+			return nil, ErrInvalid
+		}
+		if spec.Widget == WidgetDate {
 			if _, err := time.Parse(time.DateOnly, value); err != nil {
 				return nil, ErrInvalid
 			}

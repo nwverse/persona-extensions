@@ -73,7 +73,7 @@ func TestV039MaxStepsConfigAndValidation(t *testing.T) {
 		t.Fatalf("default max steps = (%d, %d), want (40, 40)", hubDefaultMaxSteps, defaultMaxSteps)
 	}
 
-	// Manifest declares version 0.4.9 and default_max_steps (10-60, default 40)
+	// Manifest declares version 0.4.10 and default_max_steps (10-60, default 40)
 	var parsed struct {
 		Version       string `json:"version"`
 		Configuration struct {
@@ -83,8 +83,8 @@ func TestV039MaxStepsConfigAndValidation(t *testing.T) {
 	if err := json.Unmarshal(manifest, &parsed); err != nil {
 		t.Fatalf("unmarshal manifest: %v", err)
 	}
-	if parsed.Version != "0.4.9" {
-		t.Fatalf("manifest version = %q, want 0.4.9", parsed.Version)
+	if parsed.Version != "0.4.10" {
+		t.Fatalf("manifest version = %q, want 0.4.10", parsed.Version)
 	}
 	rawProp, ok := parsed.Configuration.Properties["default_max_steps"]
 	if !ok {

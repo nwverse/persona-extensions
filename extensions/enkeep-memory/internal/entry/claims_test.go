@@ -869,6 +869,65 @@ func TestLegacyClaimsLiveCount(t *testing.T) {
 	if g := c4.G[0]; g.K.B != "" || g.Sightings() != 1 {
 		t.Fatalf("a row without a calendar day must withhold the channel: %s", mustJSON(t, c4))
 	}
+
+	// An all-history entry whose Count reflects history evidence rows must not
+	// turn those historical rows into truncated live sightings (g.Tr == 0).
+	histOnly := &Entry{
+		ID:            "h3-synth-hist-count",
+		Scopes:        []Scope{{Kind: ScopeGlobal}},
+		Count:         2,
+		OriginVersion: "daily/23@r1+history-h3",
+		Evidence: []Evidence{
+			{Source: SrcChat, Ref: "chats/synth-h1", Day: "2019-05-01", Role: "user", Era: EraHistory},
+			{Source: SrcChat, Ref: "chats/synth-h1", Day: "2019-05-01", Role: "user", Era: EraHistory},
+		},
+	}
+	c5, err := LegacyClaims(histOnly, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := c5.G[0]; g.Tr != 0 {
+		t.Fatalf("all-history entry must not count history evidence as truncated live sightings: tr=%d", g.Tr)
+	}
+
+	// Even without history-lane ID/OriginVersion markers, an all-history entry
+	// with Count <= len(Evidence) does not invent truncated live sightings.
+	plainHistOnly := &Entry{
+		ID:     "synth-hist-plain",
+		Scopes: []Scope{{Kind: ScopeGlobal}},
+		Count:  2,
+		Evidence: []Evidence{
+			{Source: SrcChat, Ref: "chats/synth-h2", Day: "2019-06-01", Role: "user", Era: EraHistory},
+			{Source: SrcChat, Ref: "chats/synth-h2", Day: "2019-06-02", Role: "user", Era: EraHistory},
+		},
+	}
+	c6, err := LegacyClaims(plainHistOnly, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := c6.G[0]; g.Tr != 0 {
+		t.Fatalf("plain all-history entry must keep tr=0, got %d", g.Tr)
+	}
+
+	// Counter-example: an entry carrying h3- / +history-h3 markers whose live rows
+	// were pruned (Count > len(Evidence)) must still preserve its truncated live
+	// sighting count in g.Tr rather than zeroing it based on ID/OriginVersion.
+	prunedLiveHist := &Entry{
+		ID:            "h3-synth-pruned",
+		Scopes:        []Scope{{Kind: ScopeGlobal}},
+		Count:         5,
+		OriginVersion: "daily/23@r1+history-h3",
+		Evidence: []Evidence{
+			{Source: SrcChat, Ref: "chats/synth-h3", Day: "2019-07-01", Role: "user", Era: EraHistory},
+		},
+	}
+	c7, err := LegacyClaims(prunedLiveHist, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := c7.G[0]; g.Tr != 5 {
+		t.Fatalf("all-history entry with Count > len(Evidence) must preserve live truncation in Tr, got tr=%d want 5", g.Tr)
+	}
 }
 
 // --- Day sets and the algebra of writes ---

@@ -28,10 +28,23 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 )
+
+// IsSyntheticCarrierID reports whether id belongs to a colon-namespaced
+// synthetic carrier domain (overview, profile, portrait, person, or ledger
+// fallback) synthesized from other artifacts and never stored as a native
+// curated entry in the cold segment store.
+func IsSyntheticCarrierID(id string) bool {
+	return strings.HasPrefix(id, "ov:") ||
+		strings.HasPrefix(id, "profile:") ||
+		strings.HasPrefix(id, "portrait:") ||
+		strings.HasPrefix(id, "person:") ||
+		strings.HasPrefix(id, "ledger:")
+}
 
 // EntryLookup returns the single canonical hot+cold entry lookup for st,
 // shared across exits, retirement, slot settlement, overview promotion, and
@@ -48,20 +61,43 @@ func EntryLookup(st *State) func(string) *entry.Entry {
 		if e := st.Entries[id]; e != nil {
 			return e
 		}
+		if IsSyntheticCarrierID(id) {
+			return nil
+		}
 		return st.ColdEntryByID(id)
 	}
 }
 
+// HotEntryLookup returns a zero-I/O hot-tier-only entry lookup for st.
+// Online readers pair this with MemberSummary.ColdClaims so hot containers
+// whose cold members are pre-aggregated never touch cold segment files, even
+// when a member reference is dangling or missing.
+func HotEntryLookup(st *State) func(string) *entry.Entry {
+	if st == nil {
+		return nil
+	}
+	return func(id string) *entry.Entry {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return nil
+		}
+		return st.Entries[id]
+	}
+}
+
 const (
-	defaultEntryLookupCacheCap = 16384
-	defaultEntryLookupMissCap  = 32768
+	defaultEntryLookupCacheCap        = 16384
+	defaultEntryLookupMissCap         = 32768
+	summaryEntryLookupCacheMaxEntries = 4096
+	summaryEntryLookupCacheMaxBytes   = 4 << 20 // 4 MiB primary byte cap for MemberSummary rebuild passes
 )
 
 type entryLookupLRUNode struct {
-	key  string
-	val  *entry.Entry
-	prev *entryLookupLRUNode
-	next *entryLookupLRUNode
+	key   string
+	val   *entry.Entry
+	bytes int
+	prev  *entryLookupLRUNode
+	next  *entryLookupLRUNode
 }
 
 type entryLookupMissNode struct {
@@ -119,6 +155,171 @@ func trimColdEntryForLookupCache(e *entry.Entry, stripInlineQuotes bool) *entry.
 	return &cp
 }
 
+// trimColdEntryForSummaryCache produces a targeted read-only projection of a
+// cold entry for MemberSummary rebuild passes. It drops fields never read by
+// buildEntryMemberSummaryWith and its sub-builders, drops prose fields skipped
+// by PayloadTexts/summaryBackfill for work-method facets or tagged leaves, and
+// deduplicates inline Evidence quotes already resolvable through st.quotes,
+// while preserving every field required for 100% MemberSummary parity.
+func trimColdEntryForSummaryCache(st *State, e *entry.Entry) *entry.Entry {
+	if e == nil {
+		return nil
+	}
+	cp := *e
+	cp.Export = nil
+	cp.MemberSummary = nil
+	cp.Default = ""
+	cp.Situations = nil
+	cp.Commitment = nil
+	cp.Subject = ""
+	cp.Predicate = ""
+	cp.Target = ""
+	cp.Impact = entry.Impact{}
+	cp.Counters = nil
+	cp.Kinds = nil
+	cp.OriginVersion = ""
+	cp.Updated = ""
+	cp.IngestedAt = ""
+	cp.Qual = ""
+	cp.Parent = ""
+	if entry.IsWorkMethodFacet(cp.Facet) || (cp.Tagged && len(cp.Members) == 0) {
+		cp.Why = ""
+		cp.Pitfall = ""
+		cp.Fix = ""
+		cp.Rejected = ""
+		cp.Object = ""
+	}
+	if len(cp.Evidence) > 0 && st != nil && st.quotes != nil {
+		needEvCopy := false
+		for i := range cp.Evidence {
+			ev := cp.Evidence[i]
+			if ev.Quote != "" && ev.QuoteRef != "" {
+				needEvCopy = true
+				break
+			}
+		}
+		if needEvCopy {
+			evs := make([]entry.Evidence, len(cp.Evidence))
+			copy(evs, cp.Evidence)
+			for i := range evs {
+				if evs[i].Quote != "" && evs[i].QuoteRef != "" {
+					if st.quotes.IsRedacted(evs[i].QuoteRef) {
+						if evs[i].QuoteRef == entry.QuoteRefFor(evs[i].Quote) {
+							evs[i].Quote = ""
+						}
+					} else if q, ok, err := st.quotes.Lookup(evs[i].QuoteRef); err == nil && ok && q == evs[i].Quote {
+						evs[i].Quote = ""
+					}
+				}
+			}
+			cp.Evidence = evs
+		}
+	}
+	return &cp
+}
+
+func estimateEntryCacheBytes(e *entry.Entry) int {
+	if e == nil {
+		return 0
+	}
+	// Exact Entry struct size + LRU node + map slot overhead + retained string/slice payloads.
+	n := int(unsafe.Sizeof(entry.Entry{})) + 96 +
+		len(e.ID) + len(e.Facet) + len(e.Grain) + len(e.Text) +
+		len(e.Situation) + len(e.Choice) + len(e.Rejected) + len(e.Why) +
+		len(e.Exception) + len(e.Object) + len(e.Pitfall) + len(e.Fix) +
+		len(e.Default) + len(e.Person) + len(e.Part) + len(e.OriginSpace) +
+		len(e.First) + len(e.Last) + len(e.Status) + len(e.StatusAt) +
+		len(e.Effective) + len(e.ValidFrom) + len(e.ValidTo) + len(e.Origin) +
+		len(e.MergedInto) + len(e.LedgerRef) + len(e.Sensitive) + len(e.Domain) +
+		len(e.Type) + len(e.Kind) + len(e.Clock) + len(e.MemoryClass) +
+		len(e.MemoryClassV06) + len(e.TrustLevel)
+	if e.User != nil {
+		n += int(unsafe.Sizeof(entry.UserEdit{})) + len(e.User.Text) + len(e.User.At)
+	}
+	if e.Seed != nil {
+		n += int(unsafe.Sizeof(entry.SeedInfo{})) +
+			len(e.Seed.Source) + len(e.Seed.ID) + len(e.Seed.Kind) +
+			len(e.Seed.Category) + len(e.Seed.Confirmed) + len(e.Seed.Effective) +
+			len(e.Seed.Expiring) + len(e.Seed.Imported) + len(e.Seed.Text)
+	}
+	if e.Vt != nil {
+		n += int(unsafe.Sizeof(entry.ValidTime{})) +
+			len(e.Vt.F) + len(e.Vt.T) + len(e.Vt.P) + len(e.Vt.B)
+	}
+	if e.Leverage != nil {
+		n += int(unsafe.Sizeof(entry.Leverage{})) +
+			len(e.Leverage.Reach) + len(e.Leverage.Horizon) + len(e.Leverage.Principle) +
+			len(e.Leverage.Dimension) + len(e.Leverage.Hint)
+	}
+	for _, s := range e.Members {
+		n += 16 + len(s)
+	}
+	for _, s := range e.Counters {
+		n += 16 + len(s)
+	}
+	for _, s := range e.Flags {
+		n += 16 + len(s)
+	}
+	for _, s := range e.ActiveDays {
+		n += 16 + len(s)
+	}
+	for _, s := range e.ObservedUserWeeks {
+		n += 16 + len(s)
+	}
+	for _, s := range e.ObservedSceneTypes {
+		n += 16 + len(s)
+	}
+	for _, sc := range e.Scopes {
+		n += int(unsafe.Sizeof(entry.Scope{})) + len(sc.Kind) + len(sc.Name)
+	}
+	for _, c := range e.Categories {
+		n += int(unsafe.Sizeof(entry.Category{})) + len(c.Name) + len(c.By)
+	}
+	for _, s := range e.CatsRemoved {
+		n += 16 + len(s)
+	}
+	for _, v := range e.Verdicts {
+		n += int(unsafe.Sizeof(entry.Verdict{})) + len(v.By) + len(v.Mark) + len(v.At) + len(v.Note)
+	}
+	for _, ev := range e.Evidence {
+		n += int(unsafe.Sizeof(entry.Evidence{})) +
+			len(ev.Source) + len(ev.Ref) + len(ev.Day) + len(ev.Speaker) +
+			len(ev.Who) + len(ev.Role) + len(ev.Quote) + len(ev.QuoteRef) +
+			len(ev.SessionClass) + len(ev.Authority) + len(ev.ReportedBy) +
+			len(ev.Workspace) + len(ev.Space) + len(ev.SourceRev) +
+			len(ev.Ch) + len(ev.Era)
+	}
+	if e.Claims != nil {
+		n += 48 + len(e.Claims.Seen)
+		for _, g := range e.Claims.G {
+			n += 160 + len(g.ID) + len(g.Sit) + len(g.Exc) + len(g.K.Ss) + len(g.K.B) + len(g.K.R) + len(g.K.C)
+			for _, sc := range g.K.Sc {
+				n += 32 + len(sc.K) + len(sc.N)
+			}
+			for _, s := range g.K.To {
+				n += 16 + len(s)
+			}
+			for _, s := range g.SN {
+				n += 16 + len(s)
+			}
+			if g.K.T != nil {
+				n += 80 + len(g.K.T.F) + len(g.K.T.U) + len(g.K.T.Todo) + len(g.K.T.H)
+			}
+			for _, p := range g.P {
+				n += 144 + len(p.S) + len(p.RK) + len(p.T) + len(p.Sp) + len(p.Ws) +
+					len(p.Cls) + len(p.Au) + len(p.Ro) + len(p.Era)
+			}
+			for _, u := range g.U {
+				n += 48 + len(u.R) + len(u.C)
+				for _, x := range u.X {
+					n += 24 + len(x.D)
+				}
+			}
+		}
+	}
+	return n
+}
+
 // EntryLookupCache is a short-lived, pass-scoped, concurrency-safe hot+cold
 // entry lookup backed by a ColdEntryBatchLookup offset index and bounded LRU
 // decoded-entry / negative caches. Always call Close when the pass finishes to
@@ -128,17 +329,20 @@ type EntryLookupCache struct {
 	batch             *ColdEntryBatchLookup
 	ownsBatch         bool
 	maxEntries        int
+	maxBytes          int
 	maxMisses         int
 	stripInlineQuotes bool
+	summaryTrim       bool
 
-	mu        sync.Mutex
-	closed    atomic.Bool
-	hits      map[string]*entryLookupLRUNode
-	hitHead   *entryLookupLRUNode
-	hitTail   *entryLookupLRUNode
-	misses    map[string]*entryLookupMissNode
-	missHead  *entryLookupMissNode
-	missTail  *entryLookupMissNode
+	mu       sync.Mutex
+	closed   atomic.Bool
+	curBytes int
+	hits     map[string]*entryLookupLRUNode
+	hitHead  *entryLookupLRUNode
+	hitTail  *entryLookupLRUNode
+	misses   map[string]*entryLookupMissNode
+	missHead *entryLookupMissNode
+	missTail *entryLookupMissNode
 }
 
 // NewEntryLookupCache creates a pass-scoped hot+cold lookup cache owning its
@@ -172,6 +376,50 @@ func newScopedEntryLookupCache(st *State) *EntryLookupCache {
 		c.stripInlineQuotes = true
 	}
 	return c
+}
+
+// newSummaryEntryLookupCache creates a pass-scoped hot+cold lookup cache with
+// targeted field trimming and strict entry + byte budgets for MemberSummary
+// rebuild passes.
+func newSummaryEntryLookupCache(st *State) *EntryLookupCache {
+	return newSummaryEntryLookupCacheWithBudget(st, summaryEntryLookupCacheMaxEntries, summaryEntryLookupCacheMaxBytes)
+}
+
+func newSummaryEntryLookupCacheWithBudget(st *State, maxEntries, maxBytes int) *EntryLookupCache {
+	if maxEntries <= 0 {
+		maxEntries = summaryEntryLookupCacheMaxEntries
+	}
+	if maxBytes <= 0 {
+		maxBytes = summaryEntryLookupCacheMaxBytes
+	}
+	c := NewEntryLookupCacheWithCap(st, maxEntries)
+	if c != nil {
+		c.maxBytes = maxBytes
+		c.summaryTrim = true
+	}
+	return c
+}
+
+// Bytes returns the estimated heap bytes currently retained by cached hit entries.
+func (c *EntryLookupCache) Bytes() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	b := c.curBytes
+	c.mu.Unlock()
+	return b
+}
+
+// Len returns the number of decoded cold entries currently cached.
+func (c *EntryLookupCache) Len() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	n := len(c.hits)
+	c.mu.Unlock()
+	return n
 }
 
 type scopedLookupLease struct {
@@ -302,21 +550,38 @@ func (c *EntryLookupCache) putHitLocked(id string, e *entry.Entry) {
 	if c.maxEntries <= 0 {
 		return
 	}
+	entryBytes := 0
+	if c.maxBytes > 0 {
+		entryBytes = estimateEntryCacheBytes(e)
+		if entryBytes > c.maxBytes {
+			if old, ok := c.hits[id]; ok {
+				c.removeHitLocked(old)
+				delete(c.hits, id)
+				c.curBytes -= old.bytes
+			}
+			return
+		}
+	}
 	if c.hits == nil {
 		c.hits = make(map[string]*entryLookupLRUNode, min(c.maxEntries, 128))
 	}
 	if node, ok := c.hits[id]; ok {
+		c.curBytes -= node.bytes
 		node.val = e
+		node.bytes = entryBytes
+		c.curBytes += entryBytes
 		c.moveHitToFrontLocked(node)
-		return
+	} else {
+		node := &entryLookupLRUNode{key: id, val: e, bytes: entryBytes}
+		c.hits[id] = node
+		c.curBytes += entryBytes
+		c.pushHitFrontLocked(node)
 	}
-	node := &entryLookupLRUNode{key: id, val: e}
-	c.hits[id] = node
-	c.pushHitFrontLocked(node)
-	for len(c.hits) > c.maxEntries && c.hitTail != nil {
+	for (len(c.hits) > c.maxEntries || (c.maxBytes > 0 && c.curBytes > c.maxBytes)) && c.hitTail != nil {
 		old := c.hitTail
 		c.removeHitLocked(old)
 		delete(c.hits, old.key)
+		c.curBytes -= old.bytes
 	}
 }
 
@@ -388,6 +653,9 @@ func (c *EntryLookupCache) Lookup(id string) *entry.Entry {
 	if e := c.st.Entries[id]; e != nil {
 		return e
 	}
+	if IsSyntheticCarrierID(id) {
+		return nil
+	}
 	c.mu.Lock()
 	if c.closed.Load() {
 		c.mu.Unlock()
@@ -415,7 +683,11 @@ func (c *EntryLookupCache) Lookup(id string) *entry.Entry {
 		e = c.st.ColdEntryByID(id)
 	}
 	if e != nil {
-		e = trimColdEntryForLookupCache(e, stripQuotes)
+		if c.summaryTrim {
+			e = trimColdEntryForSummaryCache(c.st, e)
+		} else {
+			e = trimColdEntryForLookupCache(e, stripQuotes)
+		}
 	}
 
 	c.mu.Lock()
@@ -439,6 +711,7 @@ func (c *EntryLookupCache) Close() {
 	}
 	c.closed.Store(true)
 	c.mu.Lock()
+	c.curBytes = 0
 	c.hits = nil
 	c.hitHead = nil
 	c.hitTail = nil

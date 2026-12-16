@@ -62,16 +62,16 @@ type app struct {
 	wireReaderKey  string                                // immutable after construction; optional cache key paired with wireReader in tests
 	rt             string                                // the assistant's runtime, cached (page_v4.go)
 	rtAt           time.Time
-	exitDir        string                // where the exit files are when not in the store's directory (the page subcommand)
-	route          *model.Route          // initial model route (runtime readers use currentRoute())
-	routeRef       *model.RouteRef       // atomic active model route swapped by UpdateConfig without disturbing in-flight calls
-	routeStats     *model.Stats          // shared model-routes.json stats preserved across hot route rebuilds
-	recalls        *store.RecallLog      // the old enkeep_recall's counts (recall.json, up to 0.2.0-beta.43), with their own lock
-	marksMu        sync.Mutex            // the queued marks' file (marks.go)
-	rerunsMu       sync.Mutex            // the queued reruns' file (rerun_queue.go)
-	done           []doneWrite           // the last actions.do answers by request id (tools.go doOnce)
-	ov             *overview.Holder      // the periodic overview's state (overview_app.go); nil: off
-	ovRefreshMu    sync.Mutex            // protects ovRefreshValid/ovRefreshKey for immutable-snapshot dedup
+	exitDir        string           // where the exit files are when not in the store's directory (the page subcommand)
+	route          *model.Route     // initial model route (runtime readers use currentRoute())
+	routeRef       *model.RouteRef  // atomic active model route swapped by UpdateConfig without disturbing in-flight calls
+	routeStats     *model.Stats     // shared model-routes.json stats preserved across hot route rebuilds
+	recalls        *store.RecallLog // the old enkeep_recall's counts (recall.json, up to 0.2.0-beta.43), with their own lock
+	marksMu        sync.Mutex       // the queued marks' file (marks.go)
+	rerunsMu       sync.Mutex       // the queued reruns' file (rerun_queue.go)
+	done           []doneWrite      // the last actions.do answers by request id (tools.go doOnce)
+	ov             *overview.Holder // the periodic overview's state (overview_app.go); nil: off
+	ovRefreshMu    sync.Mutex       // protects ovRefreshValid/ovRefreshKey for immutable-snapshot dedup
 	ovRefreshValid bool
 	ovRefreshKey   overviewRefreshKey
 	ledMu          sync.RWMutex          // guards lazy init/reads of led across warmMemoryPoolAsync and UI/RPC goroutines
@@ -152,12 +152,21 @@ type app struct {
 	rbFB                   map[string]*rbFeedback // feedback id -> structured write feedback (never persisted to disk)
 	rbFBOrder              []string               // FIFO order for bounded feedback eviction
 	rbFBSeq                uint64                 // monotonic feedback id sequence
-	rbJobsMu               sync.Mutex             // protects rulebook-jobs worker lifecycle
-	rbJobsExecMu           sync.Mutex             // serializes rulebook-jobs pending directory execution
-	rbJobsClosed           bool                   // set by Close() before waiting on rbJobsWG
-	rbJobsCancel           context.CancelFunc     // cancels active rulebook-jobs polling goroutine
-	rbJobsWG               sync.WaitGroup         // tracks active rulebook-jobs polling goroutine
-	rbJobsInterval         time.Duration          // defaults to rulebookJobPollInterval (5s); overridable in tests
+	reviewFBMu             sync.Mutex             // protects transient review batch result banners
+	reviewFB               map[string]*reviewFeedback
+	reviewFBOrder          []string
+	reviewFBSeq            uint64
+	reviewBatchMu          sync.Mutex                     // protects review batch selection sessions and one-shot confirm tickets
+	reviewBatch            map[string]*reviewBatchSession // selection token -> cross-page checks and rendered-page snapshots
+	reviewBatchOrder       []string
+	reviewTickets          map[string]*reviewConfirmTicket // one-shot confirmation token -> immutable action/id/fingerprint snapshot
+	reviewTicketsOrder     []string
+	rbJobsMu               sync.Mutex         // protects rulebook-jobs worker lifecycle
+	rbJobsExecMu           sync.Mutex         // serializes rulebook-jobs pending directory execution
+	rbJobsClosed           bool               // set by Close() before waiting on rbJobsWG
+	rbJobsCancel           context.CancelFunc // cancels active rulebook-jobs polling goroutine
+	rbJobsWG               sync.WaitGroup     // tracks active rulebook-jobs polling goroutine
+	rbJobsInterval         time.Duration      // defaults to rulebookJobPollInterval (5s); overridable in tests
 	mainSessionResolver    func(context.Context) (string, error)
 
 	appWarnMu      sync.Mutex
@@ -462,6 +471,7 @@ func (a *app) Close() {
 		// Stops the debounce timer and briefly drains an in-flight notification on every return
 		// path, including the early shutdown-timeout returns below.
 		defer a.memoryNotify.close()
+		defer memguard.StopPostBuildScavenge()
 		totalWait := a.shutdownTotalWaitDuration()
 		deadline := time.Now().Add(totalWait)
 
@@ -751,6 +761,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		old.OverviewPrincipleV2Error != cfg.OverviewPrincipleV2Error
 	selfcardAtlasChanged := old.SelfcardAtlas != cfg.SelfcardAtlas
 	wireApplicabilityChanged := old.WireApplicability != cfg.WireApplicability
+	stanceLayerChanged := old.StanceLayer != cfg.StanceLayer || old.StanceLayerMode() != cfg.StanceLayerMode()
 	modelRouteChanged := old.ModelRoute != cfg.ModelRoute ||
 		!slices.Equal(old.ModelPrimary, cfg.ModelPrimary) ||
 		old.ModelLong != cfg.ModelLong ||
@@ -782,6 +793,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		cf.OverviewPrincipleV2Error = cfg.OverviewPrincipleV2Error
 		cf.SelfcardAtlas = cfg.SelfcardAtlas
 		cf.WireApplicability = cfg.WireApplicability
+		cf.StanceLayer = cfg.StanceLayer
 		cf.ModelRoute = cfg.ModelRoute
 		cf.ModelPrimary = nextPrimary
 		cf.ModelLong = cfg.ModelLong
@@ -840,7 +852,14 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		a.ovRefreshValid = false
 		a.ovRefreshMu.Unlock()
 	}
-	if promoteChanged || ovStandingChanged || standingProfileChanged || residentBytesChanged || selfcardAtlasChanged || wireApplicabilityChanged {
+	if stanceLayerChanged {
+		if a.c.St != nil && a.c.Live != nil && a.c.St.TryLock() {
+			a.c.Publish()
+			a.c.St.Unlock()
+		}
+		log.Printf("enkeep-memory: stance_layer is now %s", cfg.StanceLayerMode())
+	}
+	if promoteChanged || ovStandingChanged || standingProfileChanged || residentBytesChanged || selfcardAtlasChanged || wireApplicabilityChanged || stanceLayerChanged {
 		a.invalidateMemoryCaches("config")
 	}
 	if modelRouteChanged {
@@ -1597,14 +1616,16 @@ func (a *app) costLine(period string) {
 	}
 }
 
-// publish takes a new snapshot for the pages after the user changed something. A run that took the lock meanwhile
-// takes its own when it ends: no waiting for it here.
-func (a *app) publish() {
+// publish takes a new snapshot for the pages after the user changed something and returns whether
+// the lock was free to publish immediately. A run that took the lock meanwhile takes its own when
+// it ends: no waiting for it here.
+func (a *app) publish() bool {
 	if !a.c.St.TryLock() {
-		return
+		return false
 	}
 	a.c.Publish()
 	a.c.St.Unlock()
+	return true
 }
 
 // markShown records displayed proposals' first-shown date without blocking a UI render on a running pass.
@@ -1799,28 +1820,15 @@ func (a *app) flushPendingDirtyRecordings() {
 	}
 }
 
+// badge clears the sidebar count. The redesign stopped advertising the raw pending
+// total (hundreds of items created cleanup anxiety); the home page shows only the small
+// high-impact set. Clearing an empty string also removes a badge written by an older
+// version, so upgrade users do not keep the old number.
 func (a *app) badge() {
 	if a.hub == nil {
 		return
 	}
-	n := len(a.pending())
-	text := ""
-	if n > 0 {
-		text = fmt.Sprint(n)
-	}
-	_ = a.hub.Badge("enkeep-memory", text, "")
-}
-
-func (a *app) pending() []*store.Proposal {
-	st, done := a.read()
-	defer done()
-	var out []*store.Proposal
-	for _, p := range st.Proposals {
-		if p.Status == "pending" || p.Status == "later" {
-			out = append(out, p)
-		}
-	}
-	return out
+	_ = a.hub.Badge("enkeep-memory", "", "")
 }
 
 // event: kb.forgotten coalesces bursts in a 5-second debounce window before removing derived records;
@@ -2054,6 +2062,8 @@ func (a *app) releaseProfiles(ctx context.Context) {
 	if a.c.ReleaseProfiles() > 0 {
 		if err := a.c.St.Save(); err != nil {
 			log.Printf("enkeep-memory: release person profiles: %v", err)
+		} else {
+			a.c.Publish()
 		}
 	}
 }
@@ -2175,12 +2185,29 @@ func (a *app) serviceAsOfDay() string {
 	return prevDay(a.localDay())
 }
 
-// ledgerResidentItems projects the ledger for portrait builds exactly as memory_source.go projects it for the
-// resident exit: st backs each rule's provenance (user quotes counted by MeetsSchemeA, scene types, high-start corrections) so
-// StandingQualified and HotSlotEligible agree with the live exit under the same policy.
+// filterPortraitLedgerItems strips non-hot Tier 1 recall-only proposed rules
+// before syncing into portrait.json so portrait claims and ProposedCount only
+// reflect Tier 2/3 rules and Band 0 hot-slot winners.
+func filterPortraitLedgerItems(items []entry.ResidentLedgerItem) []entry.ResidentLedgerItem {
+	if len(items) == 0 {
+		return items
+	}
+	out := make([]entry.ResidentLedgerItem, 0, len(items))
+	for _, it := range items {
+		if it.Status == entry.LedgerStatusProposed && !it.HotSlotEligible {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+// ledgerResidentItems projects the ledger for portrait builds: st backs each rule's provenance
+// (user quotes counted by MeetsSchemeA, scene types, high-start corrections) while non-hot
+// Tier 1 recall-only proposed rules stay out of portrait.json.
 func (a *app) ledgerResidentItems(st *store.State) []entry.ResidentLedgerItem {
 	if ls := a.ledgerSnapshot(); ls != nil {
-		return ls.ExportResidentWithPolicy(st, a.serviceAsOfDay(), a.ledgerPolicy())
+		return filterPortraitLedgerItems(ls.ExportResidentWithPolicy(st, a.serviceAsOfDay(), a.ledgerPolicy()))
 	}
 	return nil
 }
@@ -2712,7 +2739,7 @@ func (a *app) portraitRefreshLightCore(st *store.State, checkDisk bool) {
 
 	var ledItems []entry.ResidentLedgerItem
 	if ledSnap != nil {
-		ledItems = ledSnap.ExportResidentWithPolicy(st, asOfDay, pol)
+		ledItems = filterPortraitLedgerItems(ledSnap.ExportResidentWithPolicy(st, asOfDay, pol))
 	}
 	if len(st.Entries) == 0 && len(ledItems) == 0 && prev == nil {
 		a.portraitIOMu.Unlock()
@@ -3288,6 +3315,9 @@ func (a *app) handleHubMarkWrong(ctx context.Context, eventID, recordID, text, r
 			a.scheduleLiveDeltaDrain()
 			ref, evIDs := fallbackSpec()
 			a.syncLedgerRejection(ref, evIDs, text, "hub_mark_wrong", today, reason, "")
+			if len(appended) == 0 {
+				a.invalidateMemoryCaches("mark_wrong")
+			}
 		}
 	} else {
 		ref, evIDs := fallbackSpec()

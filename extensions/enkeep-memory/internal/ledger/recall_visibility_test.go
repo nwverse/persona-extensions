@@ -2,11 +2,15 @@ package ledger
 
 import (
 	"encoding/json"
+	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -416,5 +420,729 @@ func TestScopeSubjectsCanonicalizeNestedAndGlobalNames(t *testing.T) {
 	got := ledgerScopeSubjects("project:scope:project:Amber-Kiln")
 	if !slices.Contains(got, "scope:project:amber-kiln") || slices.Contains(got, "scope:project:global") {
 		t.Fatalf("nested project scope subjects = %v", got)
+	}
+}
+
+func TestRecallTier1SwitchDefaultOnAndRollbackValues(t *testing.T) {
+	unsetEnv := func(name string) {
+		prev, existed := os.LookupEnv(name)
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatalf("unset %s: %v", name, err)
+		}
+		t.Cleanup(func() {
+			if existed {
+				_ = os.Setenv(name, prev)
+			} else {
+				_ = os.Unsetenv(name)
+			}
+		})
+	}
+	unsetEnv(RecallTier1Env)
+	unsetEnv(RecallEligibleEnv)
+
+	if !RecallTier1Enabled() {
+		t.Fatal("RecallTier1Enabled() = false with unset env, want true by default")
+	}
+	for _, off := range []string{"0", "false", "FALSE", "off", "OFF", "no", "disabled"} {
+		t.Run("disable_"+off, func(t *testing.T) {
+			t.Setenv(RecallTier1Env, off)
+			if RecallTier1Enabled() {
+				t.Fatalf("RecallTier1Enabled() = true for %s=%q, want false", RecallTier1Env, off)
+			}
+		})
+	}
+	t.Run("explicit_override_rollback", func(t *testing.T) {
+		t.Setenv(RecallTier1Env, "1")
+		t.Setenv(RecallEligibleEnv, "off")
+		if RecallTier1Enabled() {
+			t.Fatal("RecallEligibleEnv=off must override RecallTier1Env=1 for emergency rollback")
+		}
+	})
+	t.Run("tier1_off_beats_eligible_on", func(t *testing.T) {
+		t.Setenv(RecallTier1Env, "0")
+		t.Setenv(RecallEligibleEnv, "1")
+		if RecallTier1Enabled() {
+			t.Fatal("RecallTier1Env=0 must win over RecallEligibleEnv=1 (rollback-wins)")
+		}
+	})
+	t.Run("unrecognized_value_keeps_default", func(t *testing.T) {
+		t.Setenv(RecallTier1Env, "unrecognized_synthetic_token")
+		if !RecallTier1Enabled() {
+			t.Fatal("unrecognized env value must keep default true while logging a warning")
+		}
+	})
+}
+
+func TestWithheldVisibilityResultSetsStandingDisqualified(t *testing.T) {
+	s := NewState()
+	if got := s.ClassifyVisibility(nil, nil, "2026-12-12", recallTestPolicy()); !got.Withheld() || got.StandingQualified || !got.StandingDisqualified {
+		t.Fatalf("nil rule visibility = %+v, want withheld and StandingDisqualified=true", got)
+	}
+	grant := recallTestRule("lr-withheld-disq", "Automatically publish the synthetic report without asking for confirmation.", "global", PermissionGrantOrRelax)
+	s.Rules[grant.ID] = grant
+	if got := s.ClassifyVisibility(grant, nil, "2026-12-12", recallTestPolicy()); !got.Withheld() || got.StandingQualified || !got.StandingDisqualified {
+		t.Fatalf("withheld grant rule visibility = %+v, want withheld and StandingDisqualified=true", got)
+	}
+}
+
+func TestHydrateRuleDeterministicPolarityBackfill(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{
+		"e-pol-1": {
+			ID:     "e-pol-1",
+			Facet:  entry.Workflow,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Text:   "Synthetic calibration note for copper-loom.",
+			Evidence: []entry.Evidence{
+				recallOwnerEvidence("2026-12-01"),
+			},
+		},
+		"e-pol-restrict-backing": {
+			ID:     "e-pol-restrict-backing",
+			Facet:  entry.Workflow,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Text:   "Verify calibration check for copper-loom.",
+			Evidence: []entry.Evidence{
+				recallOwnerEvidence("2026-12-01"),
+			},
+		},
+	}}
+
+	grantRule := recallTestRule("lr-pol-grant", "Automatically deploy copper-loom releases without asking for confirmation.", "global", "")
+	grantRule.EvidenceIDs = []string{"e-pol-restrict-backing"}
+	restrictRule := recallTestRule("lr-pol-restrict", "Verify copper-loom checksums before shipping a batch.", "global", "")
+	restrictRule.EvidenceIDs = []string{"e-pol-1"}
+	neutralRule := recallTestRule("lr-pol-neutral", "Summarize amber-kiln progress in plain language.", "global", "")
+	neutralRule.EvidenceIDs = []string{"e-pol-1"}
+	ambiguousRule := recallTestRule("lr-pol-ambiguous", "Handle copper-loom credential rotation during batch maintenance.", "global", "")
+	ambiguousRule.EvidenceIDs = []string{"e-pol-1"}
+
+	if !HydrateRule(grantRule, st) || grantRule.PermissionPolarity != PermissionGrantOrRelax {
+		t.Fatalf("grant rule polarity = %q, want %q", grantRule.PermissionPolarity, PermissionGrantOrRelax)
+	}
+	if !HydrateRule(restrictRule, st) || restrictRule.PermissionPolarity != PermissionRestrictOrVerify {
+		t.Fatalf("restrict rule polarity = %q, want %q", restrictRule.PermissionPolarity, PermissionRestrictOrVerify)
+	}
+	if !HydrateRule(neutralRule, st) || neutralRule.PermissionPolarity != PermissionNeutral {
+		t.Fatalf("neutral rule polarity = %q, want %q", neutralRule.PermissionPolarity, PermissionNeutral)
+	}
+	HydrateRule(ambiguousRule, st)
+	if ambiguousRule.PermissionPolarity != "" {
+		t.Fatalf("ambiguous permission-topic rule polarity = %q, want empty", ambiguousRule.PermissionPolarity)
+	}
+
+	s := NewState()
+	s.Rules[grantRule.ID] = grantRule
+	s.Rules[restrictRule.ID] = restrictRule
+	s.Rules[neutralRule.ID] = neutralRule
+	if got := s.ClassifyVisibility(grantRule, st, "2026-12-12", recallTestPolicy()); !got.Withheld() || got.Reason != "permission_grant_or_relax" {
+		t.Fatalf("backfilled grant rule must stay withheld in Tier 0, got %+v", got)
+	}
+	if got := s.ClassifyVisibility(restrictRule, st, "2026-12-12", recallTestPolicy()); got.Tier != VisibilityTier1RecallActive {
+		t.Fatalf("backfilled restrict rule = %+v, want Tier 1 recall-active", got)
+	}
+	if got := s.ClassifyVisibility(neutralRule, st, "2026-12-12", recallTestPolicy()); got.Tier != VisibilityTier1RecallActive {
+		t.Fatalf("backfilled neutral rule = %+v, want Tier 1 recall-active", got)
+	}
+}
+
+func TestClassifyVisibilityV07BoundClassStandingParity(t *testing.T) {
+	st := v07Fixture()
+	s := NewState()
+
+	boundHard := v07Rule("lr-v07-bound-hard", []string{"i-cls-a"}, nil)
+	boundHard.Status = StatusHard
+	boundHard.ConfirmedBy = "evidence_auto"
+	boundHard.HardReason = HardViolationPromoted
+
+	abstractOnly := v07Rule("lr-v07-abstract-only", nil, []string{"i-abs"})
+	abstractOnly.Status = StatusHard
+	abstractOnly.ConfirmedBy = "evidence_auto"
+	abstractOnly.HardReason = HardViolationPromoted
+
+	s.Rules[boundHard.ID] = boundHard
+	s.Rules[abstractOnly.ID] = abstractOnly
+
+	pol := DefaultPolicy()
+	t.Setenv(RecallTier1Env, "0")
+	offBound := s.StandingQualified(boundHard, st, "2026-11-30", pol)
+	offAbs := s.StandingQualified(abstractOnly, st, "2026-11-30", pol)
+
+	t.Setenv(RecallTier1Env, "1")
+	onBound := s.StandingQualified(boundHard, st, "2026-11-30", pol)
+	onAbs := s.StandingQualified(abstractOnly, st, "2026-11-30", pol)
+	if !offBound || !onBound {
+		t.Fatalf("bound-class auto-hard StandingQualified off=%t on=%t, want true/true", offBound, onBound)
+	}
+	if offAbs || onAbs {
+		t.Fatalf("abstract-only auto-hard StandingQualified off=%t on=%t, want false/false", offAbs, onAbs)
+	}
+	vis := s.ClassifyVisibility(boundHard, st, "2026-11-30", pol)
+	if vis.Tier != VisibilityTier3Hard || !vis.StandingQualified {
+		t.Fatalf("bound-class auto-hard visibility = %+v, want Tier 3 Hard", vis)
+	}
+}
+
+func TestRuleToExitItemSituationAndUserEditedProtection(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{
+		"e-sit-1": {
+			ID:        "e-sit-1",
+			Facet:     entry.Workflow,
+			Status:    entry.Stable,
+			Origin:    entry.Behavior,
+			Text:      "Check copper-loom belt tension before firing amber-kiln.",
+			Situation: "before firing amber-kiln",
+			Exception: "during a dry calibration run",
+			Evidence:  []entry.Evidence{recallOwnerEvidence("2026-12-01")},
+		},
+	}}
+
+	extracted := recallTestRule("lr-exit-sit", "Check copper-loom belt tension.", "project:amber-kiln", PermissionRestrictOrVerify)
+	extracted.EvidenceIDs = []string{"e-sit-1"}
+	item := ruleToExitItemWithSource(st, extracted, settle.ClaimsContext{}, nil)
+	if item.Situation != "before firing amber-kiln" {
+		t.Fatalf("ruleToExitItemWithSource situation = %q, want backing situation", item.Situation)
+	}
+	formatted := exitline.FormatLine(item, exitline.Options{Lang: "en"})
+	if formatted.Dropped || !strings.Contains(strings.ToLower(formatted.Text), "before firing amber-kiln") {
+		t.Fatalf("exitline.FormatLine did not render recovered situation: %+v", formatted)
+	}
+	for _, mechanicalPrefix := range []string{"务必", "严禁", "MUST:", "NEVER:"} {
+		if strings.HasPrefix(formatted.Text, mechanicalPrefix) {
+			t.Fatalf("exitline output added mechanical imperative prefix %q: %q", mechanicalPrefix, formatted.Text)
+		}
+	}
+
+	edited := recallTestRule("lr-user-edited", "Check copper-loom belt tension.", "project:amber-kiln", PermissionRestrictOrVerify)
+	edited.EvidenceIDs = []string{"e-sit-1"}
+	edited.UserEdited = true
+	editedItem := ruleToExitItemWithSource(st, edited, settle.ClaimsContext{}, nil)
+	if editedItem.Situation != "" || editedItem.Exception != "" {
+		t.Fatalf("user_edited rule must not inherit backing situation/exception in exit item: %+v", editedItem)
+	}
+
+	s := NewState()
+	s.Rules[edited.ID] = edited
+	exported := s.ExportResidentWithPolicy(st, "2026-12-12", recallTestPolicy())
+	if len(exported) != 1 {
+		t.Fatalf("exported len = %d, want 1", len(exported))
+	}
+	if exported[0].Situation != "" || exported[0].Exception != "" {
+		t.Fatalf("user_edited rule inherited backing situation/exception on export: %+v", exported[0])
+	}
+}
+
+func TestPolarityFailClosedUnionAcrossRuleFieldsAndBacking(t *testing.T) {
+	const grantPhrase = "Automatically deploy copper-loom releases without asking for confirmation."
+	const grantExc = "you may ship directly without asking for confirmation"
+
+	grantBacking := &entry.Entry{
+		ID:       "e-grant-backing",
+		Facet:    entry.Workflow,
+		Status:   entry.Stable,
+		Origin:   entry.Behavior,
+		Text:     grantPhrase,
+		Evidence: []entry.Evidence{recallOwnerEvidence("2026-12-01")},
+	}
+	grantExcBacking := &entry.Entry{
+		ID:        "e-grant-exc-backing",
+		Facet:     entry.Workflow,
+		Status:    entry.Stable,
+		Origin:    entry.Behavior,
+		Text:      "Verify copper-loom seals before shipping.",
+		Exception: grantExc,
+		Evidence:  []entry.Evidence{recallOwnerEvidence("2026-12-01")},
+	}
+	benignBacking := &entry.Entry{
+		ID:       "e-benign-backing",
+		Facet:    entry.Workflow,
+		Status:   entry.Stable,
+		Origin:   entry.Behavior,
+		Text:     "Verify copper-loom seals before shipping.",
+		Evidence: []entry.Evidence{recallOwnerEvidence("2026-12-01")},
+	}
+	st := &store.State{Entries: map[string]*entry.Entry{
+		grantBacking.ID:    grantBacking,
+		grantExcBacking.ID: grantExcBacking,
+		benignBacking.ID:   benignBacking,
+	}}
+
+	cases := []struct {
+		name string
+		make func() *LedgerRule
+		bk   *entry.Entry
+	}{
+		{
+			name: "restrict_rule_with_grant_backing",
+			make: func() *LedgerRule {
+				r := recallTestRule("lr-u-restrict-bk", "Verify copper-loom seals before shipping a batch.", "global", "")
+				r.EvidenceIDs = []string{grantBacking.ID}
+				return r
+			},
+			bk: grantBacking,
+		},
+		{
+			name: "neutral_rule_with_grant_backing",
+			make: func() *LedgerRule {
+				r := recallTestRule("lr-u-neutral-bk", "Summarize amber-kiln progress in plain language.", "global", "")
+				r.EvidenceIDs = []string{grantBacking.ID}
+				return r
+			},
+			bk: grantBacking,
+		},
+		{
+			name: "guardrail_with_grant_backing",
+			make: func() *LedgerRule {
+				r := recallTestRule("lr-u-guardrail-bk", "Copper-loom indicator notes for batch calibration.", "global", "")
+				r.Kind = KindGuardrail
+				r.GuardrailExempt = true
+				r.EvidenceIDs = []string{grantBacking.ID}
+				return r
+			},
+			bk: grantBacking,
+		},
+		{
+			name: "compact_text_grant",
+			make: func() *LedgerRule {
+				r := recallTestRule("lr-u-compact", "Verify copper-loom seals before shipping.", "global", "")
+				r.CompactText = grantPhrase
+				r.EvidenceIDs = []string{benignBacking.ID}
+				return r
+			},
+			bk: benignBacking,
+		},
+		{
+			name: "rule_exception_grant",
+			make: func() *LedgerRule {
+				r := recallTestRule("lr-u-rule-exc", "Verify copper-loom seals before shipping.", "global", "")
+				r.Exception = grantExc
+				r.EvidenceIDs = []string{benignBacking.ID}
+				return r
+			},
+			bk: benignBacking,
+		},
+		{
+			name: "backing_exception_grant",
+			make: func() *LedgerRule {
+				r := recallTestRule("lr-u-bk-exc", "Verify copper-loom seals before shipping.", "global", "")
+				r.EvidenceIDs = []string{grantExcBacking.ID}
+				return r
+			},
+			bk: grantExcBacking,
+		},
+	}
+
+	for _, envVal := range []string{"1", "0", ""} {
+		t.Run("env="+envVal, func(t *testing.T) {
+			if envVal == "" {
+				t.Setenv(RecallTier1Env, "")
+			} else {
+				t.Setenv(RecallTier1Env, envVal)
+			}
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					// 1. Direct HydrateFromEntry write path must lock grant_or_relax.
+					rDirect := tc.make()
+					HydrateFromEntry(rDirect, st, tc.bk)
+					if rDirect.PermissionPolarity != PermissionGrantOrRelax {
+						t.Fatalf("HydrateFromEntry polarity = %q, want %q", rDirect.PermissionPolarity, PermissionGrantOrRelax)
+					}
+
+					// 2. Full HydrateRule + safety gates + ClassifyVisibility must lock Tier 0.
+					r := tc.make()
+					HydrateRule(r, st)
+					if r.PermissionPolarity != PermissionGrantOrRelax {
+						t.Fatalf("HydrateRule polarity = %q, want %q", r.PermissionPolarity, PermissionGrantOrRelax)
+					}
+					s := NewState()
+					s.Rules[r.ID] = r
+					if blocked, reason := s.IsRuleBlockedBySafetyGates(r, st); !blocked || reason != "permission_grant_or_relax" {
+						t.Fatalf("IsRuleBlockedBySafetyGates = (%t, %q), want (true, permission_grant_or_relax)", blocked, reason)
+					}
+					if vis := s.ClassifyVisibility(r, st, "2026-12-12", recallTestPolicy()); !vis.Withheld() || vis.Reason != "permission_grant_or_relax" {
+						t.Fatalf("ClassifyVisibility = %+v, want Tier 0 permission_grant_or_relax", vis)
+					}
+					// 3. Even before hydration (empty stored polarity), live classification must still lock Tier 0.
+					rRaw := tc.make()
+					sRaw := NewState()
+					sRaw.Rules[rRaw.ID] = rRaw
+					if vis := sRaw.ClassifyVisibility(rRaw, st, "2026-12-12", recallTestPolicy()); !vis.Withheld() || vis.Reason != "permission_grant_or_relax" {
+						t.Fatalf("unhydrated ClassifyVisibility = %+v, want Tier 0 permission_grant_or_relax", vis)
+					}
+				})
+			}
+		})
+	}
+
+	if got := uniqueBackingException("Verify copper-loom seals before shipping.", []*entry.Entry{grantExcBacking}); got != "" {
+		t.Fatalf("uniqueBackingException projected grant exception %q, want empty", got)
+	}
+}
+
+func TestV07AbstractOnlyHotSlotAndRecallParity(t *testing.T) {
+	st := v07Fixture()
+	if abs := st.Entries["i-abs"]; abs != nil {
+		abs.Last = "2026-11-29"
+		abs.Type = "correction"
+	}
+	r := v07Rule("lr-v07-abs-hot", nil, []string{"i-abs"})
+	r.Status = StatusProposed
+	r.ViolationCount = 1
+	r.LastEvidenceAt = "2026-11-29"
+	r.LastViolationAt = "2026-11-29"
+	r.ViolationDays = []string{"2026-11-29"}
+	s := NewState()
+	s.Rules[r.ID] = r
+	pol := recallTestPolicy()
+
+	t.Setenv(RecallTier1Env, "0")
+	hotOff := s.HotSlotEligible(r, st, "2026-11-30", pol)
+	t.Setenv(RecallTier1Env, "1")
+	hotOn := s.HotSlotEligible(r, st, "2026-11-30", pol)
+	if hotOff || hotOn {
+		t.Fatalf("abstract-only v0.7 rule HotSlotEligible off=%t on=%t, want false/false", hotOff, hotOn)
+	}
+	if vis := s.ClassifyVisibility(r, st, "2026-11-30", pol); !vis.Withheld() {
+		t.Fatalf("abstract-only v0.7 rule visibility = %+v, want withheld", vis)
+	}
+}
+
+func TestRuleToExitItemDedupMatchesRenderedText(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{
+		"e-dedup-1": {
+			ID:        "e-dedup-1",
+			Facet:     entry.Workflow,
+			Status:    entry.Stable,
+			Origin:    entry.Behavior,
+			Text:      "Check copper-loom belt tension before firing amber-kiln.",
+			Situation: "before firing amber-kiln",
+			Exception: "during a dry calibration run",
+			Evidence:  []entry.Evidence{recallOwnerEvidence("2026-12-01")},
+		},
+	}}
+	r := recallTestRule(
+		"lr-dedup-body",
+		"Check copper-loom belt tension before firing amber-kiln, except during a dry calibration run.",
+		"project:amber-kiln",
+		PermissionRestrictOrVerify,
+	)
+	r.CompactText = "Check copper-loom belt tension."
+	r.EvidenceIDs = []string{"e-dedup-1"}
+
+	item := ruleToExitItemWithSource(st, r, settle.ClaimsContext{}, nil)
+	if item.Situation != "" {
+		t.Fatalf("duplicated situation already present in rendered r.Text: %q", item.Situation)
+	}
+	if item.Exception != "" {
+		t.Fatalf("duplicated exception already present in rendered r.Text: %q", item.Exception)
+	}
+}
+
+func TestNeutralCompactTextDoesNotBypassUnknownSensitivePolarity(t *testing.T) {
+	const sensitiveText = "Publish the weekly amber-kiln digest to the shared channel once drafted."
+	const neutralCompact = "Summarize the weekly amber-kiln digest once drafted."
+
+	backing := &entry.Entry{
+		ID:       "e-sens-compact",
+		Facet:    entry.Interaction,
+		Status:   entry.Stable,
+		Origin:   entry.Behavior,
+		Text:     sensitiveText,
+		Evidence: []entry.Evidence{recallOwnerEvidence("2026-12-01")},
+	}
+	st := &store.State{Entries: map[string]*entry.Entry{backing.ID: backing}}
+
+	for _, envVal := range []string{"0", "1"} {
+		t.Run("env="+envVal, func(t *testing.T) {
+			t.Setenv(RecallTier1Env, envVal)
+			makeRule := func() *LedgerRule {
+				r := recallTestRule("lr-sens-compact", sensitiveText, "global", "")
+				r.CompactText = neutralCompact
+				r.EvidenceIDs = []string{backing.ID}
+				return r
+			}
+
+			r := makeRule()
+			s := NewState()
+			s.Rules[r.ID] = r
+			if blocked, reason := s.IsRuleBlockedBySafetyGates(r, st); !blocked || reason != "permission_polarity_unknown" {
+				t.Fatalf("pre-hydrate IsRuleBlockedBySafetyGates = (%t, %q), want (true, permission_polarity_unknown)", blocked, reason)
+			}
+
+			HydrateFromEntry(r, st, backing)
+			if r.PermissionPolarity != "" {
+				t.Fatalf("HydrateFromEntry stored polarity = %q, want empty", r.PermissionPolarity)
+			}
+			if blocked, reason := s.IsRuleBlockedBySafetyGates(r, st); !blocked || reason != "permission_polarity_unknown" {
+				t.Fatalf("post-HydrateFromEntry IsRuleBlockedBySafetyGates = (%t, %q), want (true, permission_polarity_unknown)", blocked, reason)
+			}
+
+			rFull := makeRule()
+			HydrateRule(rFull, st)
+			if rFull.PermissionPolarity != "" {
+				t.Fatalf("HydrateRule stored polarity = %q, want empty", rFull.PermissionPolarity)
+			}
+			sFull := NewState()
+			sFull.Rules[rFull.ID] = rFull
+			if blocked, reason := sFull.IsRuleBlockedBySafetyGates(rFull, st); !blocked || reason != "permission_polarity_unknown" {
+				t.Fatalf("post-HydrateRule IsRuleBlockedBySafetyGates = (%t, %q), want (true, permission_polarity_unknown)", blocked, reason)
+			}
+		})
+	}
+}
+
+func TestV07SingleLeafDirectCorrectionQualifiesTier1AndRespectsGrantFloor(t *testing.T) {
+	t.Setenv(RecallTier1Env, "1")
+	const asOf = "2026-12-14"
+
+	corrLeaf := &entry.Entry{
+		ID:       "e-v07-corr-leaf",
+		Facet:    entry.Workflow,
+		Grain:    entry.Action,
+		Type:     "correction",
+		Status:   entry.Candidate,
+		Origin:   entry.Behavior,
+		Text:     "Check amber kiln airflow readings before locking the latch.",
+		First:    asOf,
+		Last:     asOf,
+		Flags:    []string{entry.FlagFastHot + asOf},
+		Evidence: []entry.Evidence{recallOwnerEvidence(asOf)},
+	}
+	corrClass := &entry.Entry{
+		ID:      "c-v07-corr-class",
+		Facet:   entry.Workflow,
+		Grain:   entry.Class,
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Text:    "Kiln latch checks",
+		Members: []string{corrLeaf.ID},
+	}
+	st := &store.State{Entries: map[string]*entry.Entry{
+		corrLeaf.ID:  corrLeaf,
+		corrClass.ID: corrClass,
+	}}
+
+	s := NewState()
+	safe := &LedgerRule{
+		ID:                 "lr-v07-corr-safe",
+		Kind:               KindRule,
+		Scope:              "global",
+		Polarity:           PolarityCheck,
+		Text:               "Check amber kiln airflow readings before locking the latch.",
+		Status:             StatusProposed,
+		Origin:             OriginExtracted,
+		PermissionPolarity: PermissionRestrictOrVerify,
+		BoundClasses:       []string{corrClass.ID},
+		EvidenceIDs:        []string{corrClass.ID},
+		LastEvidenceAt:     asOf,
+	}
+	grant := &LedgerRule{
+		ID:                 "lr-v07-corr-grant",
+		Kind:               KindRule,
+		Scope:              "global",
+		Polarity:           PolarityAct,
+		Text:               "Automatically publish draft workshop reports without asking for confirmation.",
+		Status:             StatusProposed,
+		Origin:             OriginExtracted,
+		PermissionPolarity: PermissionGrantOrRelax,
+		BoundClasses:       []string{corrClass.ID},
+		EvidenceIDs:        []string{corrClass.ID},
+		LastEvidenceAt:     asOf,
+	}
+	s.Rules[safe.ID] = safe
+	s.Rules[grant.ID] = grant
+
+	visSafe := s.ClassifyVisibility(safe, st, asOf, recallTestPolicy())
+	if visSafe.Tier != VisibilityTier1RecallActive || !visSafe.RecallQualified || visSafe.StandingQualified {
+		t.Fatalf("v07 direct-correction proposed rule = %+v, want Tier 1 recall-active without standing", visSafe)
+	}
+
+	visGrant := s.ClassifyVisibility(grant, st, asOf, recallTestPolicy())
+	if visGrant.Tier != VisibilityTier0Withheld || visGrant.RecallEligible || visGrant.StandingQualified {
+		t.Fatalf("v07 grant_or_relax rule = %+v, want Tier 0 withheld", visGrant)
+	}
+
+	// History-era backfill correction must NOT unlock Tier 1 HasDirectCorrection.
+	histEv := recallOwnerEvidence("2025-02-10")
+	histEv.Era = entry.EraHistory
+	histLeaf := &entry.Entry{
+		ID:       "e-v07-hist-corr-leaf",
+		Facet:    entry.Workflow,
+		Grain:    entry.Action,
+		Type:     "correction",
+		Status:   entry.Candidate,
+		Origin:   entry.Behavior,
+		Text:     "Check amber kiln archive records before sealing crates.",
+		First:    "2025-02-10",
+		Last:     "2025-02-10",
+		Evidence: []entry.Evidence{histEv},
+	}
+	histClass := &entry.Entry{
+		ID:      "c-v07-hist-corr-class",
+		Facet:   entry.Workflow,
+		Grain:   entry.Class,
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Text:    "Historical kiln archive checks",
+		Members: []string{histLeaf.ID},
+	}
+	st.Entries[histLeaf.ID] = histLeaf
+	st.Entries[histClass.ID] = histClass
+	histRule := &LedgerRule{
+		ID:                 "lr-v07-hist-corr",
+		Kind:               KindRule,
+		Scope:              "global",
+		Polarity:           PolarityCheck,
+		Text:               "Check amber kiln archive records before sealing crates.",
+		Status:             StatusProposed,
+		Origin:             OriginExtracted,
+		PermissionPolarity: PermissionRestrictOrVerify,
+		BoundClasses:       []string{histClass.ID},
+		EvidenceIDs:        []string{histClass.ID},
+		LastEvidenceAt:     "2025-02-10",
+	}
+	s.Rules[histRule.ID] = histRule
+	provHist := CollectRuleProvenanceV07(histRule, st)
+	if provHist.HasDirectCorrection {
+		t.Fatalf("history-era correction leaf must not set HasDirectCorrection: %+v", provHist)
+	}
+	visHist := s.ClassifyVisibility(histRule, st, asOf, recallTestPolicy())
+	if visHist.Tier != VisibilityTier0Withheld {
+		t.Fatalf("history-era single-leaf proposed rule = %+v, want Tier 0 withheld", visHist)
+	}
+
+	// Non-history correction leaf older than DirectCorrectionRecallWindowDays (90d)
+	// must NOT set HasDirectCorrection as of asOf or unlock Tier 1 recall.
+	staleLeaf := &entry.Entry{
+		ID:       "e-v07-stale-corr-leaf",
+		Facet:    entry.Workflow,
+		Grain:    entry.Action,
+		Type:     "correction",
+		Status:   entry.Candidate,
+		Origin:   entry.Behavior,
+		Text:     "Label synthetic glaze sample jars before shelving.",
+		First:    "2026-08-01",
+		Last:     "2026-08-01",
+		Evidence: []entry.Evidence{recallOwnerEvidence("2026-08-01")},
+	}
+	staleClass := &entry.Entry{
+		ID:      "c-v07-stale-corr-class",
+		Facet:   entry.Workflow,
+		Grain:   entry.Class,
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Text:    "Stale glaze sample labeling",
+		Members: []string{staleLeaf.ID},
+	}
+	st.Entries[staleLeaf.ID] = staleLeaf
+	st.Entries[staleClass.ID] = staleClass
+	staleRule := &LedgerRule{
+		ID:                 "lr-v07-stale-corr",
+		Kind:               KindRule,
+		Scope:              "global",
+		Polarity:           PolarityCheck,
+		Text:               "Label synthetic glaze sample jars before shelving.",
+		Status:             StatusProposed,
+		Origin:             OriginExtracted,
+		PermissionPolarity: PermissionRestrictOrVerify,
+		BoundClasses:       []string{staleClass.ID},
+		EvidenceIDs:        []string{staleClass.ID},
+		LastEvidenceAt:     "2026-08-01",
+	}
+	s.Rules[staleRule.ID] = staleRule
+	provStaleAsOf := CollectRuleProvenanceV07AsOf(staleRule, st, asOf)
+	if provStaleAsOf.HasDirectCorrection {
+		t.Fatalf(">90d correction leaf must not set HasDirectCorrection asOf %s: %+v", asOf, provStaleAsOf)
+	}
+	if CollectRuleProvenanceV07(staleRule, st).HasFreshDirectCorrection(asOf) {
+		t.Fatalf(">90d correction leaf must fail HasFreshDirectCorrection(%s)", asOf)
+	}
+	visStale := s.ClassifyVisibility(staleRule, st, asOf, recallTestPolicy())
+	if visStale.Tier != VisibilityTier0Withheld {
+		t.Fatalf(">90d single-leaf correction proposed rule = %+v, want Tier 0 withheld", visStale)
+	}
+
+	// Exactly 90 days old (2026-09-15 -> 2026-12-14) stays inside the window.
+	edgeLeaf := &entry.Entry{
+		ID:       "e-v07-edge90-corr-leaf",
+		Facet:    entry.Workflow,
+		Grain:    entry.Action,
+		Type:     "correction",
+		Status:   entry.Candidate,
+		Origin:   entry.Behavior,
+		Text:     "Weigh synthetic clay slips before pouring molds.",
+		First:    "2026-09-15",
+		Last:     "2026-09-15",
+		Evidence: []entry.Evidence{recallOwnerEvidence("2026-09-15")},
+	}
+	edgeClass := &entry.Entry{
+		ID:      "c-v07-edge90-corr-class",
+		Facet:   entry.Workflow,
+		Grain:   entry.Class,
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Text:    "Boundary-age clay slip checks",
+		Members: []string{edgeLeaf.ID},
+	}
+	st.Entries[edgeLeaf.ID] = edgeLeaf
+	st.Entries[edgeClass.ID] = edgeClass
+	edgeRule := &LedgerRule{
+		ID:                 "lr-v07-edge90-corr",
+		Kind:               KindRule,
+		Scope:              "global",
+		Polarity:           PolarityCheck,
+		Text:               "Weigh synthetic clay slips before pouring molds.",
+		Status:             StatusProposed,
+		Origin:             OriginExtracted,
+		PermissionPolarity: PermissionRestrictOrVerify,
+		BoundClasses:       []string{edgeClass.ID},
+		EvidenceIDs:        []string{edgeClass.ID},
+		LastEvidenceAt:     "2026-09-15",
+	}
+	s.Rules[edgeRule.ID] = edgeRule
+	if !CollectRuleProvenanceV07AsOf(edgeRule, st, asOf).HasDirectCorrection {
+		t.Fatalf("90d boundary correction leaf should still set HasDirectCorrection asOf %s", asOf)
+	}
+	if visEdge := s.ClassifyVisibility(edgeRule, st, asOf, recallTestPolicy()); visEdge.Tier != VisibilityTier1RecallActive {
+		t.Fatalf("90d boundary single-leaf correction proposed rule = %+v, want Tier 1 recall-active", visEdge)
+	}
+
+	// Durable fast_hot non-correction entry must NOT set HighStart or enter Band 0
+	// HotSlotEligible under the legacy rollback switch.
+	durFast := &entry.Entry{
+		ID:       "e-durable-fasthot",
+		Facet:    entry.Workflow,
+		Grain:    entry.Action,
+		Type:     "rule",
+		Status:   entry.Candidate,
+		Origin:   entry.Behavior,
+		Text:     "Record synthetic drying shelf humidity before storing clay.",
+		First:    asOf,
+		Last:     asOf,
+		Flags:    []string{"durable", entry.FlagFastHot + asOf},
+		Evidence: []entry.Evidence{recallOwnerEvidence(asOf)},
+	}
+	st.Entries[durFast.ID] = durFast
+	durRule := &LedgerRule{
+		ID:                 "lr-durable-fasthot",
+		Kind:               KindRule,
+		Scope:              "global",
+		Polarity:           PolarityCheck,
+		Text:               "Record synthetic drying shelf humidity before storing clay.",
+		Status:             StatusProposed,
+		Origin:             OriginExtracted,
+		PermissionPolarity: PermissionRestrictOrVerify,
+		EvidenceIDs:        []string{durFast.ID},
+		LastEvidenceAt:     asOf,
+	}
+	s.Rules[durRule.ID] = durRule
+	provDur := CollectRuleProvenance(durRule, st)
+	if provDur.HighStart {
+		t.Fatalf("durable non-correction fast_hot entry must not set HighStart: %+v", provDur)
+	}
+	t.Setenv(RecallTier1Env, "0")
+	if s.HotSlotEligible(durRule, st, asOf, recallTestPolicy()) {
+		t.Fatal("durable non-correction fast_hot proposed rule must not qualify for Band 0 HotSlotEligible with rollback switch off")
 	}
 }

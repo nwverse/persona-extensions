@@ -100,7 +100,7 @@ func TestAssistantDraftCannotSetPolicyOrCarrySecrets(t *testing.T) {
 
 func TestDraftRejectsSensitiveTemplatesEvenWithoutSecretFields(t *testing.T) {
 	service, store, version := populated(t)
-	for template, key := range map[string]string{"bank_card": "account_alias", "document": "doc_type", "emergency_health": "emergency_relation"} {
+	for template, key := range map[string]string{"bank_card": "account_alias", "document": "doc_type", "emergency_health": "emergency_relation", "vehicle": "model", "insurance": "insurer"} {
 		record := Record{ID: template, SubjectID: "self", Title: "Test", TemplateID: template, Fields: map[string]string{key: "sample"}}
 		version = save(t, service, version, Change{Record: &record})
 		for _, input := range []Record{
@@ -112,7 +112,7 @@ func TestDraftRejectsSensitiveTemplatesEvenWithoutSecretFields(t *testing.T) {
 			}
 		}
 	}
-	for template, key := range map[string]string{"identity": "name", "contact": "phone", "address": "city", "invoice": "title", "utility_account": "provider", "key_contact": "name", "custom": "label_1"} {
+	for template, key := range map[string]string{"identity": "name", "contact": "phone", "address": "city", "invoice": "title", "utility_account": "provider", "key_contact": "name", "custom": "label_1", "membership": "program"} {
 		input := Record{Title: "Test", TemplateID: template, Fields: map[string]string{key: "sample"}}
 		if _, err := service.PrepareDraft(input); err != nil {
 			t.Fatalf("safe draft %s: %v", template, err)

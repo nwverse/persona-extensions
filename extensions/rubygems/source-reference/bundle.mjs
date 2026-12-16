@@ -145,7 +145,7 @@ var fields = {
   row: ["title", "subtitle", "value", "badge", "action", "icon", "avatar", "thumbnail", "icon_color", "control", "actions", "spark"],
   button: ["title", "action", "role"],
   link: ["title", "url"],
-  field: ["name", "label", "kind", "value", "choices", "placeholder", "earliest", "latest", "detail"],
+  field: ["name", "label", "kind", "bind", "value", "choices", "placeholder", "earliest", "latest", "detail"],
   divider: [],
   chart: ["kind", "series", "title", "unit", "stacked", "detail", "center", "rising"],
   stat_grid: ["stats"],
@@ -289,7 +289,7 @@ var Renderer = class {
         if (options.values !== void 0 && !isRecord(options.values)) throw new Error("invalid callback action options");
         if (options.push !== void 0) {
           if (!isRecord(options.push)) throw new Error("invalid callback action options");
-          if (options.push.page !== void 0 || Object.keys(options.push).some((name) => !["ui", "state", "title"].includes(name))) throw new Error("assistant-only action");
+          if (options.push.page !== void 0 || Object.keys(options.push).some((name) => !["ui", "state", "title", "presentation"].includes(name))) throw new Error("assistant-only action");
         }
         const action = { ...options, id };
         registrations.set(id, { identity, key, action, callback: cb });
@@ -363,7 +363,7 @@ var Renderer = class {
       const key = addKey(element.key);
       const identity = nativeIdentity(JSON.stringify([path, kind]));
       const { children, ...props } = element.props;
-      const allowed = kind === "view" ? ["title", "state", "refresh_after", "search", "filter", "tabs", "layout", "review"] : kind === "section" ? ["title", "footer", "more", "pane", "span", "icon", "icon_color", "link", "columns"] : fields[kind];
+      const allowed = kind === "view" ? ["title", "state", "no_cache", "model", "refresh_after", "search", "filter", "tabs", "layout", "review"] : kind === "section" ? ["title", "footer", "more", "pane", "span", "icon", "icon_color", "link", "columns", "collapsible", "collapsed", "visible"] : [...fields[kind], "span", "visible"];
       if (!allowed || Object.keys(props).some((name) => !allowed.includes(name))) throw new Error("unknown native component prop");
       if (kind === "view" || kind === "section") {
         const items = resolve(children, path, depth + 1);
@@ -786,7 +786,7 @@ function withExactParams(handler) {
 }
 
 // persona-extension.json
-var persona_extension_default = { manifest_version: 1, id: "rubygems", name: "RubyGems", version: "0.1.5", icon: "assets/icon.png", description: "Search Ruby gems on the official RubyGems JSON API. Compare current versions, licenses, runtime dependencies, release dates, download activity, documentation and repository links. Get an exact-version gem install command without executing it.", publisher: "nwverse", homepage: "https://github.com/nwverse/persona-extensions/blob/main/extensions/rubygems/README.md", tags: ["Development", "Ruby", "RubyGems", "Dependencies"], engines: { plugin_protocol: 1 }, runtime: { mode: "deno", source: { entry: "src/index.ts", bundle: "build/rubygems.mjs", sha256: "" } }, contributes: { connectors: [{ id: "rubygems", name: "RubyGems", capabilities: ["status", "tools"], hosts: ["rubygems.org"], agent_tools: ["rubygems_*"] }], ui: [{ id: "rubygems", title: "RubyGems", placement: "nav_page", icon: "code" }] }, permissions: { network: ["rubygems.org"] } };
+var persona_extension_default = { manifest_version: 1, id: "rubygems", name: "RubyGems", version: "0.1.6", icon: "assets/icon.png", description: "Search Ruby gems on the official RubyGems JSON API. Compare current versions, licenses, runtime dependencies, release dates, download activity, documentation and repository links. Get an exact-version gem install command without executing it.", publisher: "nwverse", homepage: "https://github.com/nwverse/persona-extensions/blob/main/extensions/rubygems/README.md", tags: ["Development", "Ruby", "RubyGems", "Dependencies"], engines: { plugin_protocol: 1 }, runtime: { mode: "deno", source: { entry: "src/index.ts", bundle: "build/rubygems.mjs", sha256: "" } }, contributes: { connectors: [{ id: "rubygems", name: "RubyGems", capabilities: ["status", "tools"], hosts: ["rubygems.org"], agent_tools: ["rubygems_*"] }], ui: [{ id: "rubygems", title: "RubyGems", placement: "nav_page", icon: "code" }] }, permissions: { network: ["rubygems.org"] } };
 
 // src/model.ts
 var limits = Object.freeze({ request: 12e3, page: 15e3, tool: 15e3, response: 1 << 20, fresh: 15 * 6e4, cache: 40, cacheBytes: 2 << 20, gap: 250 });

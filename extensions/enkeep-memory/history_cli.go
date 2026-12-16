@@ -209,7 +209,11 @@ type historyEraStoreAdapter struct {
 }
 
 func (a historyEraStoreAdapter) Entries() map[string]*entry.Entry { return a.st.S.Entries }
-func (a historyEraStoreAdapter) Persist() error                   { return a.st.Save() }
+func (a historyEraStoreAdapter) BeforePersist(pr history.PurgeReport) {
+	a.st.MarkColdDirty(pr.PurgedIDs...)
+	a.st.MarkColdDirty(pr.TrimmedMixedIDs...)
+}
+func (a historyEraStoreAdapter) Persist() error { return a.st.Save() }
 
 // historyPurgeReport is the history-purge JSON document.
 type historyPurgeReport struct {

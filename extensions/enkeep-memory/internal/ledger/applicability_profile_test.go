@@ -125,8 +125,18 @@ func TestRuleMemoryClassV06PreservingCoreProfile(t *testing.T) {
 		t.Fatalf("applicability extracted core rule = (class=%q disq=%v ok=%v), want (core_profile, false, true)",
 			it.MemoryClassV06, it.StandingDisqualified, ok)
 	}
-	if it, ok := appByID[adhocRule.ID]; !ok || it.MemoryClassV06 != string(entry.ClassEphemeral) || !it.StandingDisqualified {
-		t.Fatalf("applicability adhoc rule = (class=%q disq=%v ok=%v), want (ephemeral, true, true)",
+	if _, ok := appByID[adhocRule.ID]; ok {
+		t.Fatalf("applicability adhoc rule must be withheld from resident/recall export under Tier 0 safety floor")
+	}
+	allByID := map[string]entry.ResidentLedgerItem{}
+	for _, it := range s.ExportAllWithOptions(st, "2026-12-09", pol, ExportOptions{
+		UnifiedLine:              true,
+		PreserveCoreProfileClass: true,
+	}) {
+		allByID[it.ID] = it
+	}
+	if it, ok := allByID[adhocRule.ID]; !ok || it.MemoryClassV06 != string(entry.ClassEphemeral) || !it.StandingDisqualified {
+		t.Fatalf("applicability adhoc rule in ExportAll = (class=%q disq=%v ok=%v), want (ephemeral, true, true)",
 			it.MemoryClassV06, it.StandingDisqualified, ok)
 	}
 }

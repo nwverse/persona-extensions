@@ -225,6 +225,10 @@ type Evidence struct {
 	// omitempty keeps legacy state.json files (which have no era field)
 	// loading and re-serializing byte-for-byte identical.
 	Era string `json:"era,omitempty"`
+	// Note carries optional structured provenance annotations (e.g. stale body
+	// fetch timestamp from KB completeness envelope). Empty for normal evidence
+	// so legacy state.json files round-trip byte-for-byte identical.
+	Note string `json:"note,omitempty"`
 }
 
 // Era labels the evidence epoch. The empty string is
@@ -593,11 +597,12 @@ func isConcreteInfraScopeName(name string) bool {
 	if n == "" {
 		return false
 	}
-	return opsRunbookCommandRe.MatchString(n) ||
-		opsRunbookInfraRe.MatchString(n) ||
+	mask := opsPrefilter.scan(n)
+	return (mask&opsBitCommand != 0 && opsRunbookCommandRe.MatchString(n)) ||
+		(mask&opsBitInfra != 0 && opsRunbookInfraRe.MatchString(n)) ||
 		opsterms.Match(n) ||
-		opsRunbookZHRe.MatchString(n) ||
-		opsScopeInfraRe.MatchString(n)
+		(mask&opsBitZH != 0 && opsRunbookZHRe.MatchString(n)) ||
+		(mask&opsBitScopeInfra != 0 && opsScopeInfraRe.MatchString(n))
 }
 
 // ClassifyOpsRunbook deterministically reports whether e is a Class C environment/tool procedure:
@@ -641,7 +646,10 @@ func ClassifyOpsRunbook(e *Entry) bool {
 		if strings.TrimSpace(txt) == "" {
 			continue
 		}
-		if opsRunbookCommandRe.MatchString(txt) || opsRunbookInfraRe.MatchString(txt) || opsRunbookZHRe.MatchString(txt) ||
+		mask := opsPrefilter.scan(txt)
+		if (mask&opsBitCommand != 0 && opsRunbookCommandRe.MatchString(txt)) ||
+			(mask&opsBitInfra != 0 && opsRunbookInfraRe.MatchString(txt)) ||
+			(mask&opsBitZH != 0 && opsRunbookZHRe.MatchString(txt)) ||
 			opsterms.Match(txt) {
 			return true
 		}

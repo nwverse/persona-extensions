@@ -143,10 +143,10 @@ func TestHubRecallSNRWireBlocksPortraitAndKeepsDedup(t *testing.T) {
 	const session = "sess-snr-wire"
 	led.BeginTurn(session, false, false, nil, nil)
 	req := hubRecallRequest{
-		Session: session,
-		Tag:     "cobalt",
-		Pool:    pool,
-		MaxBytes: 3072,
+		Session:    session,
+		Tag:        "cobalt",
+		Pool:       pool,
+		MaxBytes:   3072,
 		SNREnabled: &on,
 	}
 	first := led.RecallWithLedger(req)

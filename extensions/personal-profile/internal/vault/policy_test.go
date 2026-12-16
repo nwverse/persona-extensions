@@ -8,28 +8,28 @@ import (
 )
 
 func TestSensitivityMatrix(t *testing.T) {
-	for _, template := range RecordTemplates() {
+	for _, template := range BuiltinTemplates() {
 		for _, spec := range template.Fields {
 			original := sampleRecord(template.ID, spec.Key)
 			if spec.DefaultSensitivity > L1 {
 				for _, key := range []string{"", spec.Key} {
 					change := SensitivityChange{FieldKey: key, Level: L1}
-					if _, err := original.withSensitivity(ActorOwnerUI, change); !errors.Is(err, ErrConfirmationRequired) {
+					if _, err := original.withSensitivity(nil, ActorOwnerUI, change); !errors.Is(err, ErrConfirmationRequired) {
 						t.Fatalf("%s.%s: unconfirmed downgrade %q: %v", template.ID, spec.Key, key, err)
 					}
 					change.ConfirmedChatDisclosure = true
-					if _, err := original.withSensitivity(ActorAssistant, change); !errors.Is(err, ErrForbidden) {
+					if _, err := original.withSensitivity(nil, ActorAssistant, change); !errors.Is(err, ErrForbidden) {
 						t.Fatalf("%s.%s: assistant downgrade %q: %v", template.ID, spec.Key, key, err)
 					}
 				}
 			}
 			for base := Inherit; base <= L3; base++ {
-				record, err := original.withSensitivity(ActorOwnerUI, SensitivityChange{Level: base, ConfirmedChatDisclosure: true})
+				record, err := original.withSensitivity(nil, ActorOwnerUI, SensitivityChange{Level: base, ConfirmedChatDisclosure: true})
 				if err != nil {
 					t.Fatal(err)
 				}
 				for level := Inherit; level <= L3; level++ {
-					changed, err := record.withSensitivity(ActorOwnerUI, SensitivityChange{FieldKey: spec.Key, Level: level, ConfirmedChatDisclosure: true})
+					changed, err := record.withSensitivity(nil, ActorOwnerUI, SensitivityChange{FieldKey: spec.Key, Level: level, ConfirmedChatDisclosure: true})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -111,14 +111,14 @@ func TestOnlyOwnerMayChangeSensitivity(t *testing.T) {
 		for _, key := range []string{"", "name", "missing"} {
 			for level := Inherit; level <= L3+1; level++ {
 				change := SensitivityChange{FieldKey: key, Level: level, ConfirmedChatDisclosure: true}
-				if _, err := record.withSensitivity(actor, change); !errors.Is(err, ErrForbidden) {
+				if _, err := record.withSensitivity(nil, actor, change); !errors.Is(err, ErrForbidden) {
 					t.Fatalf("actor %q, change %+v: %v", actor, change, err)
 				}
 			}
 		}
 	}
 	for _, change := range []SensitivityChange{{FieldKey: "alias", Level: L1}, {Level: 4}} {
-		if _, err := record.withSensitivity(ActorOwnerUI, change); !errors.Is(err, ErrInvalid) {
+		if _, err := record.withSensitivity(nil, ActorOwnerUI, change); !errors.Is(err, ErrInvalid) {
 			t.Errorf("accepted invalid change %+v", change)
 		}
 	}
@@ -135,11 +135,11 @@ func TestDisclosureConfirmationIncludesClearingOverrides(t *testing.T) {
 					record.FieldSensitivity = map[string]Sensitivity{key: level}
 				}
 				change := SensitivityChange{FieldKey: key, Level: target}
-				if _, err := record.withSensitivity(ActorOwnerUI, change); !errors.Is(err, ErrConfirmationRequired) {
+				if _, err := record.withSensitivity(nil, ActorOwnerUI, change); !errors.Is(err, ErrConfirmationRequired) {
 					t.Fatalf("missing confirmation for %d -> %+v: %v", level, change, err)
 				}
 				change.ConfirmedChatDisclosure = true
-				changed, err := record.withSensitivity(ActorOwnerUI, change)
+				changed, err := record.withSensitivity(nil, ActorOwnerUI, change)
 				spec := spec("alias", "别名", Text, Hidden)
 				if err != nil || changed.effective(spec) != L1 || record.effective(spec) != level {
 					t.Fatal("confirmed disclosure or source immutability failed", err)
@@ -148,10 +148,10 @@ func TestDisclosureConfirmationIncludesClearingOverrides(t *testing.T) {
 		}
 	}
 	record := Record{TemplateID: "invoice", Fields: map[string]string{"title": "sample", "bank_account": "sample"}}
-	if _, err := record.withSensitivity(ActorOwnerUI, SensitivityChange{Level: L1}); !errors.Is(err, ErrConfirmationRequired) {
+	if _, err := record.withSensitivity(nil, ActorOwnerUI, SensitivityChange{Level: L1}); !errors.Is(err, ErrConfirmationRequired) {
 		t.Fatal("inherited L3 must require confirmation")
 	}
-	if _, err := record.withSensitivity(ActorOwnerUI, SensitivityChange{Level: L2}); err != nil {
+	if _, err := record.withSensitivity(nil, ActorOwnerUI, SensitivityChange{Level: L2}); err != nil {
 		t.Fatalf("L3 to L2 should not require chat confirmation: %v", err)
 	}
 }

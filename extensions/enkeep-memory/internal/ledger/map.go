@@ -252,7 +252,10 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		if e == nil {
 			return
 		}
-		ar := AccountFromEntryWithPolicy(s, st, e, "", asOf, pol)
+		// Offline deterministic fallback leaves ScenarioTags unset so L0-derived tags
+		// do not preempt later model curation; model-assisted paths fall back to L0 tags
+		// only when the model omits them.
+		ar := accountFromEntryWithPolicyOpts(s, st, e, "", asOf, pol, false)
 		if ar.Tombstoned {
 			res.Skipped++
 			return
@@ -436,8 +439,21 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				}
 				rel := NormalizeRel(m.Rel)
 				if r := s.Resolve(m.RuleID); r != nil && r.Status != StatusRetired {
+					metaContam := 0
+					situation := cleanModelText(m.Situation, e.Situation, lang, &metaContam)
+					situation = clipRunes(situation, mapSituationMaxRunes)
+					counterAction := cleanModelText(m.CounterAction, e.Rejected, lang, &metaContam)
+					counterAction = clipRunes(counterAction, mapCounterMaxRunes)
+					tags := m.ScenarioTags
+					if len(entry.NormalizeScenarioTags(tags)) == 0 {
+						tags = entry.DeriveEntryScenarioTags(e)
+					}
 					probe := *e
 					probe.LedgerRef = r.ID
+					probe.Situation = situation
+					if normTags := entry.NormalizeScenarioTags(tags); len(normTags) > 0 {
+						probe.Flags = entry.SetEntryScenarioTags(probe.Flags, normTags)
+					}
 					mc, mcOK := entry.ParseMemoryClassV06(m.MemoryClass)
 					if mcOK {
 						entry.ApplyMemoryClassV06(&probe, mc)
@@ -459,12 +475,9 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 							}
 						}
 					}
-					situation := cleanModelText(m.Situation, e.Situation, lang, &res.ScriptContaminated)
-					situation = clipRunes(situation, mapSituationMaxRunes)
-					counterAction := cleanModelText(m.CounterAction, e.Rejected, lang, &res.ScriptContaminated)
-					counterAction = clipRunes(counterAction, mapCounterMaxRunes)
 					if tr != nil {
-						applyRuleMeta(tr, situation, m.ScenarioTags)
+						res.ScriptContaminated += metaContam
+						applyRuleMeta(tr, situation, tags)
 					}
 					if !opt.ReadOnlyEntries && mcOK {
 						entry.ApplyMemoryClassV06(e, mc)
@@ -525,7 +538,18 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				if m.Scope == "" {
 					scope = entryScopeString(e)
 				}
+				metaContam := 0
+				situation := cleanModelText(m.Situation, e.Situation, lang, &metaContam)
+				situation = clipRunes(situation, mapSituationMaxRunes)
+				counterAction := cleanModelText(m.CounterAction, e.Rejected, lang, &metaContam)
+				counterAction = clipRunes(counterAction, mapCounterMaxRunes)
+				tags := m.ScenarioTags
+				if len(entry.NormalizeScenarioTags(tags)) == 0 {
+					tags = entry.DeriveEntryScenarioTags(e)
+				}
 				ev := buildEventFromEntry(st, e, kind, scope, NormalizePolarity(m.Polarity), text, compact, m.Exception, NormalizeRel(m.Rel))
+				ev.Situation = situation
+				ev.ScenarioTags = tags
 				if mcOK {
 					ev.MemoryClassV06 = mc
 				}
@@ -540,12 +564,9 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				if ar.RuleID != "" {
 					recordLink(e, ar.RuleID)
 					if r := s.Resolve(ar.RuleID); r != nil {
+						res.ScriptContaminated += metaContam
 						HydrateFromEntry(r, st, e)
-						situation := cleanModelText(m.Situation, e.Situation, lang, &res.ScriptContaminated)
-						situation = clipRunes(situation, mapSituationMaxRunes)
-						counterAction := cleanModelText(m.CounterAction, e.Rejected, lang, &res.ScriptContaminated)
-						counterAction = clipRunes(counterAction, mapCounterMaxRunes)
-						applyRuleMeta(r, situation, m.ScenarioTags)
+						applyRuleMeta(r, situation, tags)
 						enrichSharpenProposals(ar.Proposals, r, situation, counterAction)
 					}
 					if !opt.ReadOnlyEntries && mcOK {
@@ -1134,6 +1155,19 @@ func cleanModelText(candidate, fallback, lang string, contaminated *int) string 
 	return candidate
 }
 
+// mergeRuleScenarioTags combines keep's canonical scenario tags with drop's tags
+// (keeping existing tags on keep first) and caps the normalized result at entry.MaxScenarioTags.
+func mergeRuleScenarioTags(keepTags, dropTags []string) []string {
+	combined := make([]string, 0, len(keepTags)+len(dropTags))
+	combined = append(combined, keepTags...)
+	combined = append(combined, dropTags...)
+	norm := entry.NormalizeScenarioTags(combined)
+	if len(norm) == 0 {
+		return nil
+	}
+	return norm
+}
+
 // applyRuleMeta fills missing trigger metadata without replacing curated wording. Existing valid
 // tags are preserved (and deterministically normalized/capped); model tags are used only when the
 // rule has none. A user-edited rule additionally keeps its Situation untouched; its tags may only
@@ -1313,6 +1347,8 @@ func buildEventFromEntry(st *store.State, e *entry.Entry, kind RuleKind, scope, 
 		Text:               text,
 		CompactText:        compact,
 		Exception:          exception,
+		Situation:          strings.TrimSpace(e.Situation),
+		ScenarioTags:       entry.DeriveEntryScenarioTags(e),
 		Day:                day,
 		Scene:              scene,
 		Quote:              quote,

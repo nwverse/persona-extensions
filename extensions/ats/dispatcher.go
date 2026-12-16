@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -40,6 +41,7 @@ const (
 	waitingInSession        = "Agent 在会话里等你回答或批准"
 	nodeCallTimeout         = 25 * time.Second
 	maxReadonlyPlanDeclines = 3
+	maxTickAdvanceWorkers   = 8
 	launcherProbeTimeout    = 5 * time.Second
 	launcherProbeTTL        = 30 * time.Second
 	breakerCooldown         = 3 * time.Minute
@@ -162,18 +164,10 @@ func (d *dispatcher) tick(ctx context.Context) {
 	}
 
 	d.retryPendingTodoDetaches(ctx)
-	moved := false
-	for _, t := range d.q.ActiveTasks() {
-		if d.advance(ctx, t, refreshSlots) {
-			moved = true
-		}
-	}
+	moved := d.advanceBatch(ctx, d.q.ActiveTasks(), refreshSlots)
 	leased, _, _, err := d.q.dispatchNext(8, d.now(), d.taskLauncherReady(d.cfg()))
-	if err == nil {
-		for _, t := range leased {
-			d.advance(ctx, t, refreshSlots)
-			moved = true
-		}
+	if err == nil && d.advanceBatch(ctx, leased, refreshSlots) {
+		moved = true
 	}
 	if d.writer != nil && d.writer.HasTodosWriteScope() {
 		wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -252,6 +246,33 @@ func (d *dispatcher) refreshMachines(ctx context.Context) bool {
 	}
 	probes.Wait()
 	return d.q.SetMachines(slots) == nil
+}
+
+func (d *dispatcher) advanceBatch(ctx context.Context, tasks []*Task, refreshSlots func() bool) bool {
+	if len(tasks) == 0 {
+		return false
+	}
+	if len(tasks) == 1 {
+		return d.advance(ctx, tasks[0], refreshSlots)
+	}
+	var (
+		wg    sync.WaitGroup
+		moved atomic.Bool
+		sem   = make(chan struct{}, maxTickAdvanceWorkers)
+	)
+	for _, t := range tasks {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(task *Task) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if d.advance(ctx, task, refreshSlots) {
+				moved.Store(true)
+			}
+		}(t)
+	}
+	wg.Wait()
+	return moved.Load()
 }
 
 // advance moves one running attempt a step along; it reports whether the task changed.

@@ -61,7 +61,9 @@ func TestWithScopedReadCachesWrapsUncachedLookup(t *testing.T) {
 	}
 
 	var scans atomic.Int64
+	var lookups atomic.Int64
 	reopened.S.ColdScanHook = func() { scans.Add(1) }
+	reopened.S.ColdLookupHook = func(string) { lookups.Add(1) }
 
 	// Case 1: caller provides bare uncached store.EntryLookup (LookupUncached=true).
 	uncachedSrc := &exitline.ClaimsSource{
@@ -87,9 +89,13 @@ func TestWithScopedReadCachesWrapsUncachedLookup(t *testing.T) {
 			}
 		}
 	}
-	if gotScans := scans.Load(); gotScans != 1 {
+	if gotScans := scans.Load(); gotScans != 0 {
 		cleanup()
-		t.Fatalf("ColdScanHook calls = %d, want 1 (O(1) single cold index scan)", gotScans)
+		t.Fatalf("ColdScanHook calls = %d, want 0 (sparse entries_index active)", gotScans)
+	}
+	if gotLookups := lookups.Load(); gotLookups != 24 {
+		cleanup()
+		t.Fatalf("ColdLookupHook calls across 2 rounds = %d, want 24 (cached on repeat)", gotLookups)
 	}
 	cleanup()
 	// Verify caller's source was not mutated.
@@ -118,8 +124,8 @@ func TestWithScopedReadCachesWrapsUncachedLookup(t *testing.T) {
 			t.Fatalf("case 2 lookup(%q) = %v, want entry", id, got)
 		}
 	}
-	if gotScans := scans.Load(); gotScans != 1 {
-		t.Fatalf("case 2 ColdScanHook calls = %d, want 1", gotScans)
+	if gotScans := scans.Load(); gotScans != 0 {
+		t.Fatalf("case 2 ColdScanHook calls = %d, want 0 (sparse entries_index active)", gotScans)
 	}
 
 	// Case 3: caller provides an explicit custom Lookup (LookupUncached=false);

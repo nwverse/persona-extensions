@@ -678,18 +678,102 @@ func effectiveCategories(st *store.State, p *Pattern) []string {
 	return out
 }
 
-// subjects are the names that bring a pattern in: its evidence's (memsrc.Subjects), at most MaxSubjects.
+func overviewProjectScopeKey(s string) (string, bool) {
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) < len(memsrc.ProjectScopePrefix) ||
+		!strings.EqualFold(trimmed[:len(memsrc.ProjectScopePrefix)], memsrc.ProjectScopePrefix) {
+		return "", false
+	}
+	suffix := strings.TrimSpace(trimmed[len(memsrc.ProjectScopePrefix):])
+	if suffix == "" {
+		return "", true
+	}
+	return strings.ToLower(memsrc.ProjectScopePrefix + suffix), true
+}
+
+// subjects are the names that bring a pattern in: its evidence's base subjects
+// (memsrc.BaseSubjects, without recall-only enrichment), at most MaxSubjects.
+// A pattern inherits a scope:project:* marker only when every resolved evidence
+// member unanimously carries that exact same single project scope; cross-project
+// patterns, patterns with any unscoped member, and members carrying multiple
+// project scopes emit no scope:project:* marker so cross-scene principles are
+// never locked into a subset of projects. When unanimous, one slot is reserved
+// so the inherited scope:project:* marker is never crowded out.
 func subjects(st *store.State, ids []string) []string {
-	var out []string
+	if st == nil || len(ids) == 0 {
+		return nil
+	}
+	perEntry := make([][]string, 0, len(ids))
+	consistent := true
+	unanimousProj := ""
 	for _, id := range ids {
 		e := st.Entries[id]
 		if e == nil {
 			continue
 		}
-		for _, s := range memsrc.Subjects(st, e) {
-			if len(out) < memsrc.MaxSubjects && !slices.Contains(out, s) {
-				out = append(out, s)
+		subjs := memsrc.BaseSubjects(st, e)
+		perEntry = append(perEntry, subjs)
+		if !consistent {
+			continue
+		}
+		entryProj := ""
+		multi := false
+		for _, s := range subjs {
+			key, isProj := overviewProjectScopeKey(s)
+			if !isProj || key == "" {
+				continue
 			}
+			if entryProj == "" {
+				entryProj = key
+			} else if entryProj != key {
+				multi = true
+			}
+		}
+		if multi || entryProj == "" {
+			consistent = false
+			continue
+		}
+		if unanimousProj == "" {
+			unanimousProj = entryProj
+		} else if unanimousProj != entryProj {
+			consistent = false
+		}
+	}
+	if len(perEntry) == 0 {
+		return nil
+	}
+	inheritProj := ""
+	if consistent && unanimousProj != "" {
+		inheritProj = unanimousProj
+	}
+	remainingProj := 0
+	if inheritProj != "" {
+		remainingProj = 1
+	}
+	projEmitted := false
+	var out []string
+	for _, subjs := range perEntry {
+		for _, s := range subjs {
+			if len(out) >= memsrc.MaxSubjects {
+				break
+			}
+			key, isProj := overviewProjectScopeKey(s)
+			if isProj {
+				if inheritProj == "" || key != inheritProj || projEmitted {
+					continue
+				}
+				out = append(out, s)
+				projEmitted = true
+				remainingProj = 0
+				continue
+			}
+			if slices.Contains(out, s) {
+				continue
+			}
+			if len(out)+remainingProj >= memsrc.MaxSubjects {
+				continue
+			}
+			out = append(out, s)
 		}
 	}
 	return out

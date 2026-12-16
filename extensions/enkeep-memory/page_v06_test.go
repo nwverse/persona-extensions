@@ -37,18 +37,18 @@ func TestV06LedgerUI_BasisEscalationAndShadow(t *testing.T) {
 		render(t, a, page{Tab: tabStart, Open: "lr:lr-esc-1"}, loc)
 	}
 	_, list := render(t, a, page{Tab: tabStart, Open: "ledger"}, "zh-Hans")
-	for _, want := range []string{"[硬·再犯升格]", "依据 3 周 · 2 类场景 · 原话 2", "常驻自动晋升：影子模式（shadow）", "影子待开闸"} {
+	for _, want := range []string{"[多次纠正后调整]", "依据 3 周 · 2 类场景 · 原话 2", "仅记录建议，暂不自动生效", "条建议正在观察"} {
 		if !strings.Contains(list, want) {
 			t.Errorf("ledger page missing %q", want)
 		}
 	}
 	_, detail := render(t, a, page{Tab: tabStart, Open: "lr:lr-esc-1"}, "zh-Hans")
-	if !strings.Contains(detail, "ledger:unhard:lr-esc-1") || !strings.Contains(detail, "由近期反复违规自动升格") {
+	if !strings.Contains(detail, "ledger:unhard:lr-esc-1") || !strings.Contains(detail, "因近期多次不符合而自动调整为必须遵守") {
 		t.Fatalf("detail page lacks the escalation line or step-down button: %s", detail)
 	}
 
 	res, _ := act(t, a, page{Tab: tabStart, Open: "lr:lr-esc-1"}, "ledger:unhard:lr-esc-1", nil, "zh-Hans")
-	if res.Toast != "已撤销再犯升格，回到生效" {
+	if res.Toast != "已改回日常要求" {
 		t.Fatalf("unhard toast = %q", res.Toast)
 	}
 	if r := a.ledgerSnapshot().Rules["lr-esc-1"]; r.Status != ledger.StatusActive || r.HardReason != "" {
@@ -67,7 +67,7 @@ func TestV06LedgerUI_BasisEscalationAndShadow(t *testing.T) {
 		t.Fatalf("health view failed CheckView: %v", err)
 	}
 	hb, _ := json.Marshal(hv)
-	if !strings.Contains(string(hb), "常驻自动晋升：影子模式（shadow）") {
+	if !strings.Contains(string(hb), "仅记录建议，暂不自动生效") {
 		t.Fatal("health page lacks the shadow mode state")
 	}
 
@@ -79,7 +79,7 @@ func TestV06LedgerUI_BasisEscalationAndShadow(t *testing.T) {
 		t.Fatalf("mode after update = %q", a.standingPromoteMode())
 	}
 	_, list = render(t, a, page{Tab: tabStart, Open: "ledger"}, "zh-Hans")
-	if !strings.Contains(list, "常驻自动晋升：已开闸（active）") {
+	if !strings.Contains(list, "自动提高要求：已开启") {
 		t.Fatal("ledger page lacks the active state after the config update")
 	}
 	if err := a.UpdateConfig(json.RawMessage(`{}`)); err != nil {

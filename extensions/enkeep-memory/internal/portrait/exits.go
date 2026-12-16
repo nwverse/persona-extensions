@@ -61,6 +61,7 @@ func (p *Portrait) ExportView() entry.PortraitExportView {
 				EvidenceIDs:     slices.Clone(cl.EvidenceIDs),
 				Subjects:        exportSubjects(spec, cl),
 				UpdatedAt:       cl.UpdatedAt,
+				LedgerRef:       strings.TrimSpace(cl.LedgerRef),
 				UserEdited:      cl.SourceKind == SourceUserEdited || (cl.UserEdit != nil && strings.TrimSpace(cl.UserEdit.Text) != ""),
 			}
 			switch spec.Group {

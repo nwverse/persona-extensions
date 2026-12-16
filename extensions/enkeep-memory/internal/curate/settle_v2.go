@@ -53,11 +53,6 @@ const (
 
 	// flagSettleV2TransitionSeedRetired marks a transition seed retired by the v2 pass.
 	flagSettleV2TransitionSeedRetired = "settle_v2:w0_seed_retired"
-
-	// slotFlagPrefix is an explicit deterministic slot marker an entry may carry
-	// in Flags ("slot:self|career.level" or "slot:career.level"). It is the
-	// highest-priority inference layer for tests and future slot-aware ingestion.
-	slotFlagPrefix = "slot:"
 )
 
 // NormalizeSettleV2 canonicalizes a switch value; empty or unknown values fall
@@ -107,169 +102,15 @@ func SettleV2ManagesEntry(e *entry.Entry, mode string) bool {
 	return res.Core || e.Kind == entry.KindState || e.Kind == entry.KindEvent || e.Kind == entry.KindPlan
 }
 
-// SlotResolution is the deterministic slot projection of one entry.
-type SlotResolution struct {
-	// Slot is the canonical fully-qualified key, e.g. "self|career.level".
-	Slot string
-	// Value is the normalized slot value used for grouping and fingerprints.
-	Value string
-	// Core reports whether the slot is one of the locked 15 core rows.
-	Core bool
-	// Spec is the resolved core row, or a zero-cardinality generic multi spec
-	// for off-table slots (the settler's SpecForSlot would resolve the same).
-	Spec settle.SlotSpec
-}
+// SlotResolution is the deterministic slot projection of one entry (shared with
+// internal/settle so live curation and history-lane settlement use one resolver).
+type SlotResolution = settle.SlotResolution
 
-// coreSlotAlias is one deterministic text/type hint mapping a stable surface
-// token to a locked core slot. The table is static contract data (like
-// settle.CoreSlots): changing it only requires re-settlement, zero model calls.
-// CJK tokens are matched as substrings; Latin tokens require word boundaries.
-type coreSlotAlias struct {
-	token string
-	slot  string
-	cjk   bool
-}
-
-// coreSlotAliases is deliberately high-precision: every token names one of the
-// 15 locked slots with an explicit attribute phrase. Bare generic words
-// ("团队"/"城市"/"team"/"alias"…) are intentionally excluded: substring
-// matching them against ordinary opinion/portrait sentences ("团队周末一起
-// 去种树", "城市公园的梧桐落叶了") would drag a viewpoint into a fuse-protected
-// single-value core slot and let it collide with the actual slot value.
-// This table is the fallback inference for envelope entries and transition
-// seeds whose slot identity lives in their text/type rather
-// than in structured Subject/Predicate fields; the structured slot: flag and
-// Subject+Predicate paths in ResolveEntrySlot remain the primary routes.
-var coreSlotAliases = []coreSlotAlias{
-	{"真实姓名", "identity.name", true}, {"全名", "identity.name", true}, {"姓名", "identity.name", true},
-	{"real name", "identity.name", false}, {"my name is", "identity.name", false},
-	{"别名", "identity.aliases", true}, {"昵称", "identity.aliases", true}, {"曾用名", "identity.aliases", true}, {"英文名", "identity.aliases", true},
-	{"出生年月", "bio.birth_year", true}, {"出生年份", "bio.birth_year", true}, {"出生年", "bio.birth_year", true}, {"出生于", "bio.birth_year", true},
-	{"birth year", "bio.birth_year", false}, {"born in", "bio.birth_year", false},
-	{"家乡", "bio.hometown", true}, {"老家", "bio.hometown", true}, {"籍贯", "bio.hometown", true}, {"故乡", "bio.hometown", true},
-	{"hometown", "bio.hometown", false},
-	{"最高学历", "edu.highest", true}, {"学历", "edu.highest", true}, {"学位", "edu.highest", true}, {"毕业于", "edu.highest", true},
-	{"highest education", "edu.highest", false}, {"education level", "edu.highest", false},
-	{"雇主", "career.employer", true}, {"就职公司", "career.employer", true}, {"所在公司", "career.employer", true}, {"任职公司", "career.employer", true},
-	{"employer", "career.employer", false},
-	{"职级", "career.level", true}, {"级别", "career.level", true}, {"职称", "career.level", true}, {"职业等级", "career.level", true},
-	{"job level", "career.level", false}, {"career level", "career.level", false},
-	{"岗位", "career.role", true}, {"职位", "career.role", true}, {"职务", "career.role", true},
-	{"job title", "career.role", false},
-	{"所在团队", "career.team", true}, {"当前团队", "career.team", true}, {"所在部门", "career.team", true},
-	{"my team", "career.team", false}, {"current team", "career.team", false},
-	{"所在城市", "loc.city", true}, {"居住城市", "loc.city", true}, {"现居", "loc.city", true}, {"住在", "loc.city", true},
-	{"live in", "loc.city", false}, {"based in", "loc.city", false},
-	{"母语", "lang.primary", true}, {"主要语言", "lang.primary", true}, {"第一语言", "lang.primary", true},
-	{"native language", "lang.primary", false}, {"primary language", "lang.primary", false},
-	{"婚姻状态", "family.partner_status", true}, {"婚姻状况", "family.partner_status", true}, {"婚恋状态", "family.partner_status", true},
-	{"已婚", "family.partner_status", true}, {"未婚", "family.partner_status", true}, {"伴侣状态", "family.partner_status", true},
-	{"partner status", "family.partner_status", false}, {"marital status", "family.partner_status", false},
-	{"子女", "family.dependents", true},
-	{"dependents", "family.dependents", false},
-	{"主要项目", "work.primary_project", true}, {"核心项目", "work.primary_project", true}, {"主项目", "work.primary_project", true}, {"负责的项目", "work.primary_project", true},
-	{"primary project", "work.primary_project", false}, {"main project", "work.primary_project", false},
-	{"主要联系渠道", "contact.primary_channel", true}, {"联系渠道", "contact.primary_channel", true}, {"常用联系方式", "contact.primary_channel", true}, {"首选联系方式", "contact.primary_channel", true},
-	{"primary channel", "contact.primary_channel", false}, {"contact channel", "contact.primary_channel", false},
-}
-
-// slotNamespace maps an Entry.Subject value to the settle namespace prefix.
-// Empty/self markers mean the user's own "self" core table; typed ids such as
-// "person:…" / "project:…" and bare names stay in their own namespace.
-func slotNamespace(subject string) string {
-	s := strings.ToLower(strings.TrimSpace(subject))
-	switch s {
-	case "", "self", "me", "myself", "i", "我", "本人", "自己", "用户":
-		return "self"
-	default:
-		return settle.CanonicalSlotKey(s)
-	}
-}
-
-// slotValueOf returns the normalized slot value carried by an entry. Structured
-// slot entries carry it in Target; text-only envelope/seed entries fall back to
-// the full statement text so grouping and fingerprints stay deterministic and
-// consistent between the bridge and the mark-wrong writer.
-func slotValueOf(e *entry.Entry) string {
-	if v := strings.TrimSpace(e.Target); v != "" {
-		return settle.NormalizeValue(v, nil)
-	}
-	return settle.NormalizeValue(e.Shown(), nil)
-}
-
-func finalizeSlotResolution(key string, e *entry.Entry) SlotResolution {
-	canon := settle.CanonicalSlotKey(key)
-	// A bare core attribute name (e.g. the explicit "slot:career.team" marker)
-	// denotes the user's self table; qualify it so the canonical key matches the
-	// locked "self|<bare>" contract and tombstone fingerprints.
-	if !strings.Contains(canon, "|") {
-		if _, ok := settle.CoreSlot(canon); ok {
-			canon = "self|" + canon
-		}
-	}
-	res := SlotResolution{Slot: canon, Value: slotValueOf(e)}
-	// Core-table membership is namespace-aware exactly like settle.SpecForSlot:
-	// the locked 15 rows are the user's "self" table; a "person:…|career.level"
-	// key must stay an isolated generic slot even though its bare attribute name
-	// happens to match a core row.
-	ns, bare := "", canon
-	if i := strings.Index(canon, "|"); i >= 0 {
-		ns, bare = canon[:i], canon[i+1:]
-	}
-	if ns == "" || ns == "self" {
-		if spec, ok := settle.CoreSlot(bare); ok {
-			res.Core = true
-			res.Spec = spec
-			return res
-		}
-	}
-	res.Spec = settle.SlotSpec{Slot: bare, Cardinality: settle.CardinalityMulti}
-	return res
-}
-
-// Weak text alias matching lives in settle_v2_slot_hint.go. It is deliberately
-// stricter than a substring lookup: a mention must have a self-profile
-// subject/prefix and an explicit value boundary, otherwise an ordinary World
-// narrative about another entity could be mistaken for the user's core slot.
-
-func isLatinWordChar(b byte) bool {
-	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' || b == '-'
-}
-
-// ResolveEntrySlot derives the slot resolution for one entry. The boolean is
-// false when the entry carries no deterministic slot identity (callers keep it
-// on the legacy promotion channel).
+// ResolveEntrySlot derives the slot resolution for one entry using the shared
+// settle.ResolveEntrySlot resolver. The boolean is false when the entry carries
+// no deterministic slot identity (callers keep it on the legacy promotion channel).
 func ResolveEntrySlot(e *entry.Entry) (SlotResolution, bool) {
-	if e == nil {
-		return SlotResolution{}, false
-	}
-	for _, f := range e.Flags {
-		if strings.HasPrefix(f, slotFlagPrefix) {
-			key := strings.TrimSpace(strings.TrimPrefix(f, slotFlagPrefix))
-			if key != "" {
-				return finalizeSlotResolution(key, e), true
-			}
-		}
-	}
-	if p := strings.TrimSpace(e.Predicate); p != "" {
-		key := p
-		if !strings.Contains(p, "|") {
-			key = slotNamespace(e.Subject) + "|" + p
-		}
-		return finalizeSlotResolution(key, e), true
-	}
-	if hint, ok := matchCoreSlotHint(e); ok {
-		res := finalizeSlotResolution("self|"+hint.Slot, e)
-		// A weak text mention supplies the attribute phrase, not the whole
-		// statement. Use the extracted value unless the entry already carries an
-		// explicit Target; high-trust seeds without a parseable value retain the
-		// legacy full-text fallback inside finalizeSlotResolution.
-		if hint.Value != "" && strings.TrimSpace(e.Target) == "" {
-			res.Value = settle.NormalizeValue(hint.Value, nil)
-		}
-		return res, true
-	}
-	return SlotResolution{}, false
+	return settle.ResolveEntrySlot(e)
 }
 
 // primaryEvidenceCoord returns the first evidence line carrying a coordinate
@@ -658,10 +499,16 @@ func isTransitionSeed(e *entry.Entry) bool {
 func regularSupportsCurrent(g *settleSlotGroup, d settle.Decision) bool {
 	current := map[string]bool{}
 	for _, cv := range d.Current {
+		if strings.TrimSpace(cv.Era) == entry.EraHistory {
+			continue
+		}
 		current[settle.NormalizeValue(cv.Value, nil)] = true
 	}
+	if len(current) == 0 {
+		return false
+	}
 	for _, e := range g.entries {
-		if e == nil || e.Origin == entry.Seed {
+		if e == nil || e.Origin == entry.Seed || EntryAllHistoryEvidence(e) {
 			continue
 		}
 		res, ok := ResolveEntrySlot(e)
@@ -917,10 +764,15 @@ func (c *Curator) applySettleDecision(g *settleSlotGroup, d settle.Decision, day
 	runID := "settle-v2-" + day
 
 	// 1. Closures implied by the fold and by active tombstones (intervals end;
-	//    records are never deleted).
+	//    records are never deleted). All-history entries are skipped here so
+	//    history-to-history competition does not mutate persisted history rows
+	//    during live settle_v2 execution.
 	closedIDs := map[string]bool{}
 	for _, ci := range d.Closed {
 		closedIDs[ci.ID] = true
+		if e := c.St.S.Entries[ci.ID]; e != nil && EntryAllHistoryEvidence(e) {
+			continue
+		}
 		switch c.applySettleClosure(ci, runID, "") {
 		case settleClosureApplied:
 			rep.Totals.AppliedClosed++
@@ -933,9 +785,16 @@ func (c *Curator) applySettleDecision(g *settleSlotGroup, d settle.Decision, day
 	//    the same winning value (a value group can merge several entries, e.g.
 	//    the transition seed and the regular line that now corroborates it). A C3-only
 	//    unconfirmed candidate stays Candidate (it must not reach the self card).
+	//    History-era winners are skipped outright so an empty-slot history fill
+	//    never mutates live/mixed entries or promotes history records; for live
+	//    winners, all-history entries still stay Candidate so settle_v2 never
+	//    bypasses thresholds.go history-era isolation.
 	//    Records closed in step 1 or already carrying the retired-seed flag are
 	//    never promoted back (oscillation guard).
 	for _, cv := range d.Current {
+		if strings.TrimSpace(cv.Era) == entry.EraHistory {
+			continue
+		}
 		target := entry.Stable
 		if !cv.Confirmed {
 			target = entry.Candidate
@@ -951,11 +810,15 @@ func (c *Curator) applySettleDecision(g *settleSlotGroup, d settle.Decision, day
 			if e == nil || slices.Contains(e.Flags, flagSettleV2TransitionSeedRetired) {
 				continue
 			}
-			if e.Status == target {
+			recTarget := target
+			if EntryAllHistoryEvidence(e) {
+				recTarget = entry.Candidate
+			}
+			if e.Status == recTarget {
 				continue
 			}
-			c.setStatusWithPatch(e, target, "settle_v2 adjudicated current", runID, nil)
-			addRunCount(run, "settle_v2_status_"+string(target))
+			c.setStatusWithPatch(e, recTarget, "settle_v2 adjudicated current", runID, nil)
+			addRunCount(run, "settle_v2_status_"+string(recTarget))
 		}
 	}
 

@@ -195,10 +195,13 @@ func IsAdhocIncidentShellText(text string) bool {
 	if t == "" {
 		return false
 	}
-	if adhocNumberedIncidentRe.MatchString(t) || adhocCommitHashRe.MatchString(t) || adhocShellPhraseRe.MatchString(t) {
+	mask := scanV06AdhocPrefilter(t)
+	if (mask&v06BitAdhocIncident != 0 && adhocNumberedIncidentRe.MatchString(t)) ||
+		(mask&v06BitAdhocCommit != 0 && adhocCommitHashRe.MatchString(t)) ||
+		(mask&v06BitAdhocShell != 0 && adhocShellPhraseRe.MatchString(t)) {
 		return true
 	}
-	if adhocDateRe.MatchString(t) && adhocFailureCueRe.MatchString(t) {
+	if mask&v06BitAdhocDate != 0 && adhocDateRe.MatchString(t) && adhocFailureCueRe.MatchString(t) {
 		return true
 	}
 	return false
@@ -227,7 +230,9 @@ func IsAssistantReportingScriptText(text string) bool {
 	if t == "" {
 		return false
 	}
-	return assistantScriptENRe.MatchString(t) || assistantScriptZHRe.MatchString(t)
+	mask := assistantScriptPrefilter.scan(t)
+	return (mask&scriptBitEN != 0 && assistantScriptENRe.MatchString(t)) ||
+		(mask&scriptBitZH != 0 && assistantScriptZHRe.MatchString(t))
 }
 
 // IsAssistantReportingScript reports whether e is an S6 assistant_note containing canned reporting phrasing.
@@ -249,28 +254,30 @@ func IsAssistantReportingScript(e *Entry) bool {
 func ClassifyPermissionPolarity(text, llmHint string) string {
 	t := strings.TrimSpace(text)
 	hint := NormalizePermissionPolarity(llmHint)
+	var mask uint16
+	if t != "" {
+		mask = permPolarityPrefilter.scan(t)
+	}
 
 	// 1. Hard deterministic grant_or_relax detection (clause-aware so prohibitions like
 	// "Never force-push without confirmation" are recognized as restrict_or_verify, not grants).
-	if t != "" {
+	if t != "" && mask&(permBitGrantRelax|permBitGrantAction) != 0 {
 		hasGrant := false
-		for _, clause := range clauseSplitRe.Split(t, -1) {
-			c := strings.TrimSpace(clause)
-			if c == "" {
-				continue
+		forEachPermClause(t, func(c string) bool {
+			if mask&permBitForbidSkip != 0 && forbidSkipConfirmRe.MatchString(c) {
+				return true
 			}
-			if forbidSkipConfirmRe.MatchString(c) {
-				continue
-			}
-			if grantRelaxConfirmRe.MatchString(c) {
+			if mask&permBitGrantRelax != 0 && grantRelaxConfirmRe.MatchString(c) {
 				hasGrant = true
-				break
+				return false
 			}
-			if grantActionRe.MatchString(c) && !prohibitActionGuardRe.MatchString(c) {
+			if mask&permBitGrantAction != 0 && grantActionRe.MatchString(c) &&
+				!(mask&permBitProhibitGuard != 0 && prohibitActionGuardRe.MatchString(c)) {
 				hasGrant = true
-				break
+				return false
 			}
-		}
+			return true
+		})
 		if hasGrant {
 			return PermissionGrantOrRelax
 		}
@@ -283,14 +290,17 @@ func ClassifyPermissionPolarity(text, llmHint string) string {
 
 	// 3. Deterministic fallback for restrict_or_verify vs neutral communication/style rules.
 	if t != "" {
-		if forbidSkipConfirmRe.MatchString(t) || prohibitActionGuardRe.MatchString(t) || restrictVerifyRe.MatchString(t) ||
-			(redactVerbRe.MatchString(t) && !redactRelaxRe.MatchString(t)) {
+		if (mask&permBitForbidSkip != 0 && forbidSkipConfirmRe.MatchString(t)) ||
+			(mask&permBitProhibitGuard != 0 && prohibitActionGuardRe.MatchString(t)) ||
+			(mask&permBitRestrictVerify != 0 && restrictVerifyRe.MatchString(t)) ||
+			(mask&permBitRedactVerb != 0 && redactVerbRe.MatchString(t) &&
+				!(mask&permBitRedactRelax != 0 && redactRelaxRe.MatchString(t))) {
 			return PermissionRestrictOrVerify
 		}
-		if permSensitiveTopicRe.MatchString(t) {
+		if mask&permBitSensitiveTopic != 0 && permSensitiveTopicRe.MatchString(t) {
 			return ""
 		}
-		if neutralStyleRe.MatchString(t) {
+		if mask&permBitNeutralStyle != 0 && neutralStyleRe.MatchString(t) {
 			return PermissionNeutral
 		}
 	}
@@ -301,8 +311,17 @@ func ClassifyPermissionPolarity(text, llmHint string) string {
 
 // ClassifyEntryPermissionPolarity classifies e's permission polarity across its payload texts.
 func ClassifyEntryPermissionPolarity(e *Entry, llmHint string) string {
+	return ClassifyEntryPermissionPolarityWith(e, llmHint, ClassifyPermissionPolarity)
+}
+
+// ClassifyEntryPermissionPolarityWith classifies e's permission polarity across its payload texts,
+// delegating the text-level polarity check to classify (defaulting to ClassifyPermissionPolarity).
+func ClassifyEntryPermissionPolarityWith(e *Entry, llmHint string, classify func(text, hint string) string) string {
 	if e == nil {
 		return NormalizePermissionPolarity(llmHint)
+	}
+	if classify == nil {
+		classify = ClassifyPermissionPolarity
 	}
 	joined := strings.TrimSpace(e.Shown())
 	if joined == "" {
@@ -311,7 +330,7 @@ func ClassifyEntryPermissionPolarity(e *Entry, llmHint string) string {
 	if e.Choice != "" && !strings.Contains(joined, e.Choice) {
 		joined = strings.TrimSpace(joined + " " + e.Choice)
 	}
-	if pol := ClassifyPermissionPolarity(joined, llmHint); pol != "" {
+	if pol := classify(joined, llmHint); pol != "" {
 		return pol
 	}
 	if IsGuardrailExempt(e) {
@@ -382,8 +401,11 @@ func ClassifyMemoryClassV06(e *Entry) MemoryClass {
 		if strings.TrimSpace(txt) == "" {
 			continue
 		}
-		if opsRunbookCommandRe.MatchString(txt) || opsRunbookInfraRe.MatchString(txt) ||
-			opsRunbookZHRe.MatchString(txt) || opsterms.Match(txt) {
+		mask := opsPrefilter.scan(txt)
+		if (mask&opsBitCommand != 0 && opsRunbookCommandRe.MatchString(txt)) ||
+			(mask&opsBitInfra != 0 && opsRunbookInfraRe.MatchString(txt)) ||
+			(mask&opsBitZH != 0 && opsRunbookZHRe.MatchString(txt)) ||
+			opsterms.Match(txt) {
 			return ClassEnvProcedure
 		}
 	}
@@ -412,7 +434,7 @@ func ClassifyMemoryClassV06(e *Entry) MemoryClass {
 
 	// Sequential "step 1 -> step 2 -> step 3" procedural checklists stay recall-only env_procedure (BRIEF.md:11).
 	for _, txt := range e.PayloadTexts() {
-		if stepChecklistRe.MatchString(txt) {
+		if scanV06AdhocPrefilter(txt)&v06BitStepChecklist != 0 && stepChecklistRe.MatchString(txt) {
 			return ClassEnvProcedure
 		}
 	}
@@ -482,7 +504,7 @@ func IsExplicitCorrectionText(text string) bool {
 	if t == "" {
 		return false
 	}
-	return explicitCorrectionRe.MatchString(t)
+	return scanV06AdhocPrefilter(t)&v06BitExplicitCorrection != 0 && explicitCorrectionRe.MatchString(t)
 }
 
 // ISOWeekOfDay converts a YYYY-MM-DD (or RFC 3339 prefix) date string into its ISO week ("2026-W47"),

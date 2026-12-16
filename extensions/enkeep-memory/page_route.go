@@ -22,6 +22,7 @@ func (a *app) v4Tab(tab string) bool {
 // v4Opens says whether an open page is one of the v4/v5 pages.
 func (a *app) v4Opens(open string) bool {
 	return open == "onboarding" || open == "k2" || open == "profile" || open == "overview" ||
+		open == "manage" ||
 		open == "portrait" || strings.HasPrefix(open, "pt:") ||
 		open == "ledger" || strings.HasPrefix(open, "lr:") ||
 		isRulebookOpen(open) ||
@@ -52,6 +53,8 @@ func (a *app) v4Open(ctx context.Context, t tr, s page) *wire.View {
 		return a.ledgerRulePage(t, st, strings.TrimPrefix(s.Open, "lr:"))
 	case s.Open == "people:manage":
 		return a.peopleManagePage(t, st)
+	case s.Open == "manage":
+		return a.managePage(ctx, t, st)
 	case s.Open == "overview":
 		return a.overviewPage(t)
 	case strings.HasPrefix(s.Open, "ovr:"):
@@ -66,10 +69,15 @@ func (a *app) v4Open(ctx context.Context, t tr, s page) *wire.View {
 	return &wire.View{Title: t.s("不见了", "Gone"), Sections: []wire.Section{{Items: []wire.Component{empty(t.s("这一页不见了", "This page is gone"))}}}}
 }
 
-// v4List draws a v4 tab. The review and reports tabs are the older pages' own.
-func (a *app) v4List(ctx context.Context, t tr, s page) *wire.View {
-	if s.Tab == tabReview || s.Tab == tabReports {
-		return a.listPage(s)
+// v4List draws a v4 tab. The review queue has its PR 2 page (groups, batch, paging);
+// the reports tab keeps the older listPage.
+func (a *app) v4List(ctx context.Context, t tr, state *page, uiVersion int) *wire.View {
+	if state.Tab == tabReview {
+		return a.reviewPage(t, state, uiVersion)
+	}
+	s := *state
+	if s.Tab == tabReports {
+		return a.listPage(t, s)
 	}
 	st, done := a.read()
 	defer done()
@@ -79,10 +87,16 @@ func (a *app) v4List(ctx context.Context, t tr, s page) *wire.View {
 	}
 	switch s.Tab {
 	case tabStart:
-		v.Sections = append(v.Sections, a.startPage(ctx, t, st)...)
+		v.Sections = append(v.Sections, a.homeSections(ctx, t, st)...)
 	case tabFacets:
-		secs, filter := a.facetPage(t, st, s)
-		v.Sections, v.Filter = append(v.Sections, secs...), filter
+		if s.Facet == "" {
+			// The topics tab opens on the distribution overview; a facet card or the
+			// filter selects one of the six lists.
+			v.Sections = append(v.Sections, a.topicsOverview(t, st, s)...)
+		} else {
+			secs, filter := a.facetPage(t, st, s)
+			v.Sections, v.Filter = append(v.Sections, secs...), filter
+		}
 	case tabPeople:
 		secs, search := a.peopleTab(t, st, s)
 		v.Sections, v.Search = append(v.Sections, secs...), search

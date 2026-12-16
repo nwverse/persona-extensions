@@ -176,7 +176,10 @@ test("large direct renders, oversized text/state, duplicate crates, and invalid 
             assert.ok(!keys.has(item.key), `duplicate item key ${item.key}`);
             keys.add(item.key);
           }
-          if (item.type === "text") assert.ok(Array.from(item.text).length >= 1 && Array.from(item.text).length <= 2000);
+          if (item.type === "text") {
+            assert.ok(typeof item.text === "string");
+            assert.ok(Array.from(item.text).length >= 1 && Array.from(item.text).length <= 2000);
+          }
           if (item.type === "field" && item.value) assert.ok(Array.from(item.value).length <= 2000);
           if ("action" in item && item.action?.id) assert.ok(Array.from(item.action.id).length <= 128);
           if ("action" in item && item.action?.push?.state) assert.ok(new TextEncoder().encode(item.action.push.state).byteLength <= 16384);

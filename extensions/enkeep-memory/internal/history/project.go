@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -199,7 +200,7 @@ func projectObservation(item QueueItem, idx int, o contractObsWire, nowRFC, prom
 		Evidence:      evs,
 		First:         item.Day,
 		Last:          item.Day,
-		Count:         len(evs),
+		Count:         0, // Count tracks live (non-history) sightings only.
 		Status:        entry.Candidate,
 		Origin:        entry.Behavior,
 		OriginVersion: historyOriginVersion(promptVersion),
@@ -348,87 +349,16 @@ func ProjectUnitWithPrompt(item QueueItem, rawAnswer, nowRFC, promptVersion stri
 	return p, nil
 }
 
-// slotFlagPrefix is the explicit deterministic slot marker an entry may carry
-// in Flags ("slot:self|career.level" or "slot:career.level"); it mirrors the
-// curate bridge's slotFlagPrefix.
-const slotFlagPrefix = "slot:"
-
-// historySlotNamespace maps an Entry.Subject value to the settle namespace
-// prefix, mirroring curate.slotNamespace without importing curate.
-func historySlotNamespace(subject string) string {
-	s := strings.ToLower(strings.TrimSpace(subject))
-	switch s {
-	case "", "self", "me", "myself", "i", "我", "本人", "自己", "用户":
-		return "self"
-	default:
-		return settle.CanonicalSlotKey(s)
-	}
-}
-
-// finalizeHistorySlotKey canonicalizes a slot key, qualifies a bare core name
-// with the self namespace and resolves the static slot spec through the shared
-// settle table (namespace-aware, so "person:<id>|career.level" stays generic).
-func finalizeHistorySlotKey(key string) (string, settle.SlotSpec, bool) {
-	canon := settle.CanonicalSlotKey(key)
-	if !strings.Contains(canon, "|") {
-		if _, ok := settle.CoreSlot(canon); ok {
-			canon = "self|" + canon
-		}
-	}
-	spec := settle.SpecForSlot(canon, settle.SlotSpec{})
-	return canon, spec, true
-}
-
-// resolveHistorySlot is the history-package-local deterministic slot inference
-// for entries participating in settlement. It mirrors the priority order of
-// the curate bridge (curate.ResolveEntrySlot / coreSlotHint) without importing
-// curate (the history package stays dependency-free of curate by architecture):
-// explicit "slot:" flag first, structured Subject+Predicate second, and the
-// guarded high-precision text-cue fallback for freshly projected observations
-// whose slot identity lives in their text. It feeds the shared settle package;
-// persistence-side slot identity remains owned by the curate bridge when the
-// entries enter the state.
+// resolveHistorySlot delegates deterministic slot inference to the shared
+// settle.ResolveEntrySlot resolver so history-lane projection uses the exact
+// same explicit slot: flag, Subject+Predicate, weak-alias narrowing, and
+// Subject/Person ownership guards as curate.ResolveEntrySlot.
 func resolveHistorySlot(e *entry.Entry) (string, settle.SlotSpec, bool) {
-	if e == nil {
+	res, ok := settle.ResolveEntrySlot(e)
+	if !ok {
 		return "", settle.SlotSpec{}, false
 	}
-	for _, f := range e.Flags {
-		if strings.HasPrefix(f, slotFlagPrefix) {
-			if key := strings.TrimSpace(strings.TrimPrefix(f, slotFlagPrefix)); key != "" {
-				return finalizeHistorySlotKey(key)
-			}
-		}
-	}
-	if p := strings.TrimSpace(e.Predicate); p != "" {
-		key := p
-		if !strings.Contains(p, "|") {
-			key = historySlotNamespace(e.Subject) + "|" + p
-		}
-		return finalizeHistorySlotKey(key)
-	}
-	// Weak text-cue fallback for contract observations.
-	if e.Facet != entry.Persona && e.Facet != entry.World {
-		return "", settle.SlotSpec{}, false
-	}
-	if e.Kind == entry.KindRule || e.Kind == entry.KindTrait {
-		return "", settle.SlotSpec{}, false
-	}
-	if e.Inferred || e.Part == entry.PartInferred {
-		return "", settle.SlotSpec{}, false
-	}
-	if e.Facet == entry.Persona && strings.Contains(strings.ToLower(strings.TrimSpace(e.Type)), "value") {
-		return "", settle.SlotSpec{}, false
-	}
-	signal := " " + strings.ToLower(e.Type) + " " + strings.ToLower(e.Text) + " "
-	for _, group := range coreSlotPriorityCues {
-		cues := coreSlotCueMatchers[group.Slot]
-		for _, c := range cues {
-			if c.matches(signal) {
-				return finalizeHistorySlotKey("self|" + group.Slot)
-			}
-		}
-	}
-	return "", settle.SlotSpec{}, false
+	return res.Slot, res.Spec, true
 }
 
 // asOfDay extracts the YYYY-MM-DD settlement day from an RFC3339 timestamp or
@@ -449,16 +379,32 @@ func asOfDay(nowRFC string) string {
 // post-hoc applicability corrections; claims wiring for history projection is
 // tracked separately (listed in exit-audit not_seen).
 func HistoryEntryToRecord(e *entry.Entry, slot string, spec settle.SlotSpec) settle.Record {
+	val := settle.NormalizeValue(e.Target, nil)
+	if strings.TrimSpace(val) == "" {
+		val = settle.NormalizeValue(e.Text, nil)
+	}
+	return historyEntryToRecordWithValue(e, slot, val)
+}
+
+func historyEntryToRecord(e *entry.Entry, res settle.SlotResolution) settle.Record {
+	val := strings.TrimSpace(res.Value)
+	if val == "" {
+		val = settle.NormalizeValue(e.Target, nil)
+	}
+	if strings.TrimSpace(val) == "" {
+		val = settle.NormalizeValue(e.Text, nil)
+	}
+	return historyEntryToRecordWithValue(e, res.Slot, val)
+}
+
+func historyEntryToRecordWithValue(e *entry.Entry, slot, value string) settle.Record {
 	rec := settle.Record{
 		ID:    e.ID,
 		Slot:  slot,
-		Value: settle.NormalizeValue(e.Target, nil),
+		Value: value,
 		Kind:  e.Kind,
 		Qual:  e.Qual,
 		Evs:   append([]entry.Evidence(nil), e.Evidence...),
-	}
-	if strings.TrimSpace(rec.Value) == "" {
-		rec.Value = settle.NormalizeValue(e.Text, nil)
 	}
 	if e.Vt != nil {
 		vt := *e.Vt
@@ -467,49 +413,90 @@ func HistoryEntryToRecord(e *entry.Entry, slot string, spec settle.SlotSpec) set
 	return rec
 }
 
-// SettleUnitProjection runs the shared pure settler per affected slot over the
-// projection's new records plus an optional existing population (live and
-// previously committed entries for the same slots). corrections is the shared
-// corrections.jsonl log scoped by the settler itself. asOf is the deterministic
-// settlement day (YYYY-MM-DD). The history rules inside settle enforce the
-// era isolation for the stamped records.
+// populationSlotIndex caches resolved settle records per slot for a fixed
+// existing population so multi-unit replays do not re-scan the entire store
+// per unit.
+type populationSlotIndex struct {
+	bySlot map[string][]settle.Record
+}
+
+func indexPopulationBySlot(population []*entry.Entry) *populationSlotIndex {
+	idx := &populationSlotIndex{bySlot: make(map[string][]settle.Record)}
+	idx.appendEntries(population)
+	return idx
+}
+
+func (idx *populationSlotIndex) appendEntries(entries []*entry.Entry) {
+	if idx == nil || len(entries) == 0 {
+		return
+	}
+	if idx.bySlot == nil {
+		idx.bySlot = make(map[string][]settle.Record)
+	}
+	for _, e := range entries {
+		res, ok := settle.ResolveEntrySlot(e)
+		if !ok {
+			continue
+		}
+		idx.bySlot[res.Slot] = append(idx.bySlot[res.Slot], historyEntryToRecord(e, res))
+	}
+}
+
+// SettleUnitProjection runs the shared pure settler strictly for the slots
+// touched by p.Entries, combining each touched slot's new records with any
+// matching incumbents from population. Slots not referenced by p.Entries are
+// skipped so per-unit settlement stays bounded regardless of population size.
+// corrections is the shared corrections.jsonl log scoped by the settler itself.
+// asOf is the deterministic settlement day (YYYY-MM-DD).
 func SettleUnitProjection(p *UnitProjection, population []*entry.Entry, corrections []settle.CorrectionEvent, asOf string, aliases map[string]string) {
 	if p == nil {
 		return
 	}
 	type slotBucket struct {
-		slot string
-		spec settle.SlotSpec
-		recs []settle.Record
+		slot     string
+		spec     settle.SlotSpec
+		recs     []settle.Record
+		unitRecs []settle.Record
 	}
 	buckets := map[string]*slotBucket{}
 	var order []string
-	addEntry := func(e *entry.Entry) {
-		slot, spec, ok := resolveHistorySlot(e)
+	for _, e := range p.Entries {
+		res, ok := settle.ResolveEntrySlot(e)
 		if !ok {
-			return
+			continue
 		}
-		b, exists := buckets[slot]
+		b, exists := buckets[res.Slot]
 		if !exists {
-			b = &slotBucket{slot: slot, spec: spec}
-			buckets[slot] = b
-			order = append(order, slot)
+			b = &slotBucket{slot: res.Slot, spec: res.Spec}
+			buckets[res.Slot] = b
+			order = append(order, res.Slot)
 		}
-		b.recs = append(b.recs, HistoryEntryToRecord(e, slot, spec))
+		b.unitRecs = append(b.unitRecs, historyEntryToRecord(e, res))
+	}
+	if len(order) == 0 {
+		p.SlotResults = []SlotSettlement{}
+		return
 	}
 	for _, e := range population {
-		addEntry(e)
+		res, ok := settle.ResolveEntrySlot(e)
+		if !ok {
+			continue
+		}
+		b, exists := buckets[res.Slot]
+		if !exists {
+			continue
+		}
+		b.recs = append(b.recs, historyEntryToRecord(e, res))
 	}
-	for _, e := range p.Entries {
-		addEntry(e)
-	}
+	sort.Strings(order)
 	p.SlotResults = make([]SlotSettlement, 0, len(order))
 	for _, slot := range order {
 		b := buckets[slot]
+		recs := append(b.recs, b.unitRecs...)
 		d := settle.Settle(settle.Input{
 			Slot:          slot,
 			Spec:          b.spec,
-			Records:       b.recs,
+			Records:       recs,
 			Corrections:   corrections,
 			AsOf:          asOf,
 			EntityAliases: aliases,
@@ -518,7 +505,64 @@ func SettleUnitProjection(p *UnitProjection, population []*entry.Entry, correcti
 			Slot:     slot,
 			Core:     b.spec.IsCore(),
 			Spec:     b.spec,
-			Records:  b.recs,
+			Records:  recs,
+			Decision: d,
+		})
+	}
+}
+
+func settleUnitProjectionWithIndex(p *UnitProjection, popIdx *populationSlotIndex, corrections []settle.CorrectionEvent, asOf string, aliases map[string]string) {
+	if p == nil {
+		return
+	}
+	type slotBucket struct {
+		slot     string
+		spec     settle.SlotSpec
+		unitRecs []settle.Record
+	}
+	buckets := map[string]*slotBucket{}
+	var order []string
+	for _, e := range p.Entries {
+		res, ok := settle.ResolveEntrySlot(e)
+		if !ok {
+			continue
+		}
+		b, exists := buckets[res.Slot]
+		if !exists {
+			b = &slotBucket{slot: res.Slot, spec: res.Spec}
+			buckets[res.Slot] = b
+			order = append(order, res.Slot)
+		}
+		b.unitRecs = append(b.unitRecs, historyEntryToRecord(e, res))
+	}
+	if len(order) == 0 {
+		p.SlotResults = []SlotSettlement{}
+		return
+	}
+	sort.Strings(order)
+	p.SlotResults = make([]SlotSettlement, 0, len(order))
+	for _, slot := range order {
+		b := buckets[slot]
+		var popRecs []settle.Record
+		if popIdx != nil {
+			popRecs = popIdx.bySlot[slot]
+		}
+		recs := make([]settle.Record, 0, len(popRecs)+len(b.unitRecs))
+		recs = append(recs, popRecs...)
+		recs = append(recs, b.unitRecs...)
+		d := settle.Settle(settle.Input{
+			Slot:          slot,
+			Spec:          b.spec,
+			Records:       recs,
+			Corrections:   corrections,
+			AsOf:          asOf,
+			EntityAliases: aliases,
+		})
+		p.SlotResults = append(p.SlotResults, SlotSettlement{
+			Slot:     slot,
+			Core:     b.spec.IsCore(),
+			Spec:     b.spec,
+			Records:  recs,
 			Decision: d,
 		})
 	}

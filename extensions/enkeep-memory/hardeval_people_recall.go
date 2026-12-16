@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
@@ -385,6 +386,15 @@ func hubHasASCIILetter(s string) bool {
 	return false
 }
 
+func hubContainsLetter(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) {
+			return true
+		}
+	}
+	return false
+}
+
 func hubHighDiscriminabilitySubject(raw string) (norm string, ascii bool, ok bool) {
 	norm = strings.ToLower(strings.Join(strings.Fields(raw), " "))
 	if norm == "" || hubGenericEntityStopwords[norm] {
@@ -396,7 +406,7 @@ func hubHighDiscriminabilitySubject(raw string) (norm string, ascii bool, ok boo
 		}
 		return norm, true, true
 	}
-	if utf8.RuneCountInString(norm) < 2 {
+	if utf8.RuneCountInString(norm) < 2 || !hubContainsLetter(norm) {
 		return "", false, false
 	}
 	return norm, false, true

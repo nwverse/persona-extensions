@@ -35,13 +35,17 @@ func TestStartCardCounts(t *testing.T) {
 	}
 }
 
-// The tab bar fits one row on a 390-point iPhone at the default text size, so the app does not fall back to the
-// sideways-scrolling bar it draws under the first cards. The model is the app's: label 12 pt (a CJK character 12 pt,
-// a Latin one about 6.5), 12 pt padding on each side of a tab, 8 pt between tabs, 16 pt page margins, and a 4-digit
-// badge in 13 pt digits.
+// The four-tab bar fits one row on a 390-point iPhone at the default text size, so the app
+// does not fall back to the sideways-scrolling bar it draws under the first cards. The
+// model is the app's: label 12 pt (a CJK character 12 pt, a Latin one about 6.5), 12 pt
+// padding on each side of a tab, 8 pt between tabs and 16 pt page margins. The redesign
+// removed the count badge, so no badge width is added.
 func TestTabBarFitsAPhone(t *testing.T) {
 	for _, lang := range []tr{trOf("zh-Hans", ""), trOf("en", "")} {
 		tabs := barTabs(lang)
+		if len(tabs) != 4 {
+			t.Fatalf("barTabs must have the four top-level sections, got %d", len(tabs))
+		}
 		w := 0.0
 		for i, x := range tabs {
 			for _, r := range x.Title {
@@ -56,13 +60,12 @@ func TestTabBarFitsAPhone(t *testing.T) {
 				w += 8
 			}
 		}
-		w += 4 + 4*7.8 // the 待确认 badge
 		if w > 390-2*16 {
 			t.Errorf("%v: the tab bar is %.0f pt wide", tabs, w)
 		}
 	}
 	more := moreSection(trOf("zh-Hans", ""))
-	if len(more.Items) != 3 {
-		t.Fatalf("the tabs left out of the bar are not on the start page: %+v", more)
+	if len(more.Items) != 2 {
+		t.Fatalf("the home secondary group must keep recent insights and manage: %+v", more)
 	}
 }

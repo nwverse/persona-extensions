@@ -879,11 +879,11 @@ func TestMemsrcExitItemConstructionFlagsAllFiveSites(t *testing.T) {
 }
 
 func TestMemsrcHardLineProtectedTrimmedAuditLogAndStats(t *testing.T) {
-	uExcl1 := "排外域甲-" + strings.Repeat("甲", 880)
-	uExcl2 := "排外域乙-" + strings.Repeat("乙", 880)
-	cExc1 := "特例条款一-" + strings.Repeat("一", 980)
-	cExc2 := "特例条款二-" + strings.Repeat("二", 980)
-	cExc3 := "特例条款三-" + strings.Repeat("三", 980)
+	uExcl1 := "排外域甲-" + strings.Repeat("甲", 240)
+	uExcl2 := "排外域乙-" + strings.Repeat("乙", 240)
+	cExc1 := "特例条款一-" + strings.Repeat("一", 280)
+	cExc2 := "特例条款二-" + strings.Repeat("二", 280)
+	cExc3 := "特例条款三-" + strings.Repeat("三", 280)
 	const secretSentinel = "SYNTH_SECRET_BODY_TOKEN_9481"
 
 	r := settle.ClaimsReading{
@@ -941,8 +941,8 @@ func TestMemsrcHardLineProtectedTrimmedAuditLogAndStats(t *testing.T) {
 	if len(out) != 1 {
 		t.Fatalf("confirmed-hard rule must still emit within 4096 runes, got %d candidates", len(out))
 	}
-	if n := utf8.RuneCountInString(out[0].Text); n > MaxText {
-		t.Fatalf("emitted confirmed-hard line exceeded MaxText runes: got %d > %d", n, MaxText)
+	if n := len(out[0].Text); n > MaxText || !utf8.ValidString(out[0].Text) {
+		t.Fatalf("emitted confirmed-hard line exceeded MaxText UTF-8 bytes or split rune: got len=%d > %d valid=%v", n, MaxText, utf8.ValidString(out[0].Text))
 	}
 	if !strings.Contains(out[0].Text, "另有 1 条例外未列，完整内容见规则页") {
 		t.Fatalf("expected omission marker on trimmed confirmed-hard line")

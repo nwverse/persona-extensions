@@ -127,6 +127,18 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 				ID: "e-pt-post", Facet: entry.Persona, Origin: entry.SelfReport, Status: entry.Stable,
 				Text: "未来才新增的画像自述不能泄题", Count: 2, First: "2026-11-20", Last: "2026-11-20", Tagged: true,
 			},
+			// Pre-cutoff project-scoped backing entry for lr-proj-gw (non-global -> recall-only).
+			"e-proj-gw": {
+				ID: "e-proj-gw", Facet: entry.Workflow, Origin: entry.Behavior, Status: entry.Stable,
+				Text: "示例服务灰度变更前核对上游配额与回滚快照", Count: 2, First: "2026-10-20", Last: "2026-11-02", Tagged: true,
+				Scopes:    []entry.Scope{{Kind: entry.ScopeProject, Name: "示例服务"}},
+				LedgerRef: "lr-proj-gw",
+				Evidence: []entry.Evidence{{
+					Source: entry.SrcAssistant, Ref: "chats/proj-gw-1", Day: "2026-10-20",
+					Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement,
+					Quote: "示例服务灰度变更前必须核对上游配额与回滚快照",
+				}},
+			},
 		},
 	}
 
@@ -200,8 +212,11 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 		Status:         ledger.StatusActive,
 		Origin:         ledger.OriginExtracted,
 		Subjects:       []string{"示例服务", "灰度"},
+		EvidenceIDs:    []string{"e-proj-gw"},
 		EvidenceCount:  3,
 		DistinctDays:   []string{"2026-10-20", "2026-11-02"},
+		HydratedDays:   []string{"2026-10-20", "2026-11-02"},
+		HydratedWeeks:  []string{"2026-W43", "2026-W45"},
 		FirstSeen:      "2026-10-20",
 		LastEvidenceAt: "2026-11-02",
 	}
@@ -505,7 +520,7 @@ func TestHardEvalV05HubPage1AndDecisionsQueryHitsPortraitAndFocusPerson(t *testi
 
 	// hubDecisionsQuery must hit portrait:* and Focus person:portrait:* / person:fact:* and project ledger rules.
 	dqPortrait := hubDecisionsQuery(page, []string{"我的画像"}, decisionsQueryMaxBytes)
-	if !strings.Contains(dqPortrait, "[portrait:overview]") || !strings.Contains(dqPortrait, "[portrait:values_beliefs]") {
+	if !strings.Contains(dqPortrait, "[portrait:overview]") || !strings.Contains(dqPortrait, "[portrait:dim:values_beliefs:") {
 		t.Errorf("hubDecisionsQuery missed portrait entries:\n%s", dqPortrait)
 	}
 	if strings.Contains(dqPortrait, "会费收据") || strings.Contains(dqPortrait, "沿河边散步") {

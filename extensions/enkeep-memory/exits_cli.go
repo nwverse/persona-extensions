@@ -156,7 +156,7 @@ func exitsCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		isApp := listMode == memsrc.StandingProfileApplicability
+		isApp := listMode == memsrc.StandingProfileApplicability || listMode == memsrc.StandingProfileNucleus4K
 		if isApp {
 			attachActivePairs(stateDir, &claimsIn)
 		}
@@ -164,8 +164,15 @@ func exitsCmd(args []string) error {
 		compileOpts := newResidentCompileOptions(today, listMode, claimsIn)
 		var yieldStats memsrc.StandingYieldStats
 		if isApp {
+			refTime := time.Now().UTC()
+			if parsedDay, perr := time.Parse("2006-01-02", today); perr == nil {
+				refTime = parsedDay.Add(24 * time.Hour)
+			}
+			wirePlaces, _, _ := loadWirePlacesSidecarStatusAt(stateDir, refTime)
+			placeIdx := buildOfflineWirePlaceIndex(st, ps, wirePlaces)
 			compileOpts.UnifiedLine = true
 			compileOpts.WireApplicabilityActive = true
+			compileOpts.WireFoldOptions = buildResidentWireFoldOptions(st, today, true, true, "", claimsIn, placeIdx, nil, "")
 			compileOpts.NonMainEntityRecallVerified = *nonMainVerified
 			compileOpts.YieldStats = &yieldStats
 		}
@@ -186,9 +193,15 @@ func exitsCmd(args []string) error {
 		}
 		wireBytes := memsrc.StandingWireBytes(cands)
 		if isApp {
-			fmt.Printf("standing (%s): %d lines, %d/%d bytes (yielded: primarily_elsewhere=%d no_evidence_here=%d evidence_here=%d)\n",
-				listName, len(cands), wireBytes, listRoom,
-				yieldStats.PrimarilyElsewhere, yieldStats.NoEvidenceHere, yieldStats.EvidenceHere)
+			if yieldStats.WireNoSend > 0 {
+				fmt.Printf("standing (%s): %d lines, %d/%d bytes (yielded: primarily_elsewhere=%d no_evidence_here=%d evidence_here=%d wire_no_send=%d)\n",
+					listName, len(cands), wireBytes, listRoom,
+					yieldStats.PrimarilyElsewhere, yieldStats.NoEvidenceHere, yieldStats.EvidenceHere, yieldStats.WireNoSend)
+			} else {
+				fmt.Printf("standing (%s): %d lines, %d/%d bytes (yielded: primarily_elsewhere=%d no_evidence_here=%d evidence_here=%d)\n",
+					listName, len(cands), wireBytes, listRoom,
+					yieldStats.PrimarilyElsewhere, yieldStats.NoEvidenceHere, yieldStats.EvidenceHere)
+			}
 		} else {
 			fmt.Printf("standing (%s): %d lines, %d/%d bytes\n", listName, len(cands), wireBytes, listRoom)
 		}
@@ -200,7 +213,7 @@ func exitsCmd(args []string) error {
 // checks fail; main maps any command error to exit code 1.
 var ErrExitGateFailed = errors.New("exit gate checks failed")
 
-// exitGateCmd: enkeep-memory exit-gate -state <state dir|state.json> [-claims-read off|shadow|on] [-lang en|zh-Hans] [-today YYYY-MM-DD]
+// exitGateCmd: enkeep-memory exit-gate -state <state dir|state.json> [-claims-read off|shadow|on] [-promote-mode shadow|active] [-lang en|zh-Hans] [-today YYYY-MM-DD]
 //
 // Deterministic exit audit: compiles the same self-card and atlas surface that the
 // selfcard_atlas read path serves (self card from settle core slots, the
@@ -213,15 +226,37 @@ func exitGateCmd(args []string) error {
 	fs := flag.NewFlagSet("exit-gate", flag.ContinueOnError)
 	statePath := fs.String("state", "", "state directory containing state.json, or a state.json file (read only)")
 	claimsReadFlag := fs.String("claims-read", "", "claims reading mode: off, shadow, or on (default: on; overrides ENKEEP_CLAIMS_READ)")
+	promoteModeFlag := addPromoteModeFlag(fs)
 	lang := fs.String("lang", "en", "language for the self-card surface wording: en or zh-Hans")
 	today := fs.String("today", "", "as-of day YYYY-MM-DD (default: latest active day)")
+	verifyNoLossFrom := fs.String("verify-noloss-from", "", "optional baseline standing JSON path to verify <=4 KB nucleus4k zero-loss coverage")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if strings.TrimSpace(*statePath) == "" {
 		return fmt.Errorf("-state is required")
 	}
-	rep, err := runExitGateWithClaims(*statePath, *claimsReadFlag, *lang, *today)
+	promoteMode, err := resolvePromoteMode(*promoteModeFlag)
+	if err != nil {
+		return err
+	}
+	pol := ledgerPolicyFor(promoteMode)
+	if strings.TrimSpace(*verifyNoLossFrom) != "" {
+		noLossRep, err := verifyZeroLossFromBaselineWithPolicy(*verifyNoLossFrom, *statePath, *claimsReadFlag, *lang, *today, pol)
+		if err != nil {
+			return err
+		}
+		b, err := json.MarshalIndent(noLossRep, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(b))
+		if !noLossRep.Pass {
+			return ErrExitGateFailed
+		}
+		return nil
+	}
+	rep, err := runExitGateWithClaimsAndPolicy(*statePath, *claimsReadFlag, *lang, *today, pol)
 	if err != nil {
 		return err
 	}
@@ -237,12 +272,184 @@ func exitGateCmd(args []string) error {
 	return nil
 }
 
+// verifyZeroLossFromBaseline loads a baseline standing snapshot JSON (supporting
+// []memsrc.Entry, memsrc.Result, {entries: [...]}, {standing_ids: [...]}, or
+// {candidates: [{id}]}) and verifies all four zero-loss invariants against the
+// full paginated nucleus4k memory.entries pool compiled from statePath.
+func verifyZeroLossFromBaseline(baselinePath, statePath, claimsReadFlag, lang, today string) (*memsrc.NoLossReport, error) {
+	return verifyZeroLossFromBaselineWithPolicy(baselinePath, statePath, claimsReadFlag, lang, today, ledger.DefaultPolicy())
+}
+
+func verifyZeroLossFromBaselineWithPolicy(baselinePath, statePath, claimsReadFlag, lang, today string, pol ledger.Policy) (*memsrc.NoLossReport, error) {
+	raw, err := os.ReadFile(baselinePath)
+	if err != nil {
+		return nil, fmt.Errorf("read baseline %s: %w", baselinePath, err)
+	}
+	baselineIDs, err := parseBaselineStandingIDs(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parse baseline %s: %w", baselinePath, err)
+	}
+	claimsRead, _, err := resolveOfflineClaimsReadFlag(claimsReadFlag, curate.ClaimsReadOn)
+	if err != nil {
+		return nil, err
+	}
+	stPath := statePath
+	dir := statePath
+	if info, err := os.Stat(statePath); err == nil && !info.IsDir() {
+		dir = filepath.Dir(statePath)
+	} else {
+		stPath = filepath.Join(statePath, "state.json")
+	}
+	st, err := readState(stPath)
+	if err != nil {
+		return nil, fmt.Errorf("read state: %w", err)
+	}
+	if strings.TrimSpace(today) == "" {
+		if len(st.ActiveDays) > 0 {
+			today = st.ActiveDays[len(st.ActiveDays)-1]
+		} else {
+			today = time.Now().Format("2006-01-02")
+		}
+	}
+	if strings.TrimSpace(lang) == "" {
+		lang = "en"
+	}
+	src, err := loadOfflineExitSources(dir)
+	if err != nil {
+		return nil, err
+	}
+	claimsIn := buildSharedClaimsInput(st, dir, claimsRead, nil, nil, false)
+	attachCarrierAliasesToClaimsInput(&claimsIn, st, src, false, true)
+	defer attachScopedClaimsCaches(st, &claimsIn)()
+	extras := offlineExitExtras(st, src, offlinePersonPortraitsWithClaims(st, nil, today, lang, claimsIn, nil), today, pol.Normalized())
+	activeSources := buildActiveSourcesForOfflineState(dir, st)
+
+	var all []memsrc.Entry
+	after := ""
+	for page := 0; page < 500; page++ {
+		res, _, err := memsrc.HubPageWith(st, nil, extras, memsrc.Params{
+			Contribution:      memorySourceID,
+			Limit:             memsrc.MaxLimit,
+			After:             after,
+			AsOfDay:           today,
+			StandingProfile:   memsrc.StandingProfileNucleus4K,
+			ResidentBytes:     memsrc.Nucleus4KContentBudgetBytes,
+			UnifiedLine:       true,
+			ClaimsSource:      claimsIn.Source,
+			ActiveSources:     activeSources,
+			WireApplicability: true,
+			WireSource:        claimsIn.Source,
+			WireBase: memsrc.WireReadingBase{
+				KnownProjects:    claimsIn.Base.KnownProjects,
+				KnownProjectSet:  claimsIn.Base.KnownProjectSet,
+				MainSpaceNames:   claimsIn.Base.MainSpaceNames,
+				MainSpaceNameSet: claimsIn.Base.MainSpaceNameSet,
+				TodoClosed:       claimsIn.Base.TodoClosed,
+			},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("compile nucleus4k page %d: %w", page, err)
+		}
+		all = append(all, res.Entries...)
+		if !res.HasMore || res.After == "" {
+			break
+		}
+		after = res.After
+	}
+	rep := memsrc.VerifyZeroLossPool(baselineIDs, all, activeSources)
+	return &rep, nil
+}
+
+func parseBaselineStandingIDs(raw []byte) ([]string, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return nil, fmt.Errorf("empty baseline JSON")
+	}
+	var strArr []string
+	if json.Unmarshal(raw, &strArr) == nil && len(strArr) > 0 {
+		out := make([]string, 0, len(strArr))
+		for _, id := range strArr {
+			if id = strings.TrimSpace(id); id != "" {
+				out = append(out, id)
+			}
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("baseline contains 0 standing IDs")
+		}
+		return out, nil
+	}
+	var arr []memsrc.Entry
+	if json.Unmarshal(raw, &arr) == nil && len(arr) > 0 {
+		out := make([]string, 0, len(arr))
+		for _, e := range arr {
+			if id := strings.TrimSpace(e.ID); id != "" && e.Standing {
+				out = append(out, id)
+			}
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("baseline array contains 0 standing entries")
+		}
+		return out, nil
+	}
+	var obj struct {
+		StandingIDs []string       `json:"standing_ids"`
+		Entries     []memsrc.Entry `json:"entries"`
+		Candidates  []struct {
+			ID string `json:"id"`
+		} `json:"candidates"`
+	}
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, err
+	}
+	if len(obj.StandingIDs) > 0 {
+		out := make([]string, 0, len(obj.StandingIDs))
+		for _, id := range obj.StandingIDs {
+			if id = strings.TrimSpace(id); id != "" {
+				out = append(out, id)
+			}
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("baseline standing_ids contains 0 non-empty IDs")
+		}
+		return out, nil
+	}
+	if len(obj.Entries) > 0 {
+		out := make([]string, 0, len(obj.Entries))
+		for _, e := range obj.Entries {
+			if id := strings.TrimSpace(e.ID); id != "" && e.Standing {
+				out = append(out, id)
+			}
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("baseline entries contains 0 standing entries")
+		}
+		return out, nil
+	}
+	if len(obj.Candidates) > 0 {
+		out := make([]string, 0, len(obj.Candidates))
+		for _, c := range obj.Candidates {
+			if id := strings.TrimSpace(c.ID); id != "" {
+				out = append(out, id)
+			}
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("baseline candidates contains 0 non-empty IDs")
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("baseline contains 0 standing IDs (unrecognized or empty snapshot)")
+}
+
 // exitGateCandidatesWithClaims compiles the core15 candidates the gate checks
 // from the extras every offline command shares, exactly as the offline review
 // bundle assembles them (the service path additionally merges the Hub rulebook
 // cache and shared tombstones; the gate audits the extension-local projection).
 func exitGateCandidatesWithClaims(st *store.State, src offlineExitSources, today, lang string, claimsIn sharedClaimsInput) []memsrc.Candidate {
-	extras := offlineExitExtras(st, src, offlinePersonPortraitsWithClaims(st, nil, today, lang, claimsIn, nil), today, ledger.DefaultPolicy())
+	return exitGateCandidatesWithClaimsAndPolicy(st, src, today, lang, claimsIn, ledger.DefaultPolicy())
+}
+
+func exitGateCandidatesWithClaimsAndPolicy(st *store.State, src offlineExitSources, today, lang string, claimsIn sharedClaimsInput, pol ledger.Policy) []memsrc.Candidate {
+	extras := offlineExitExtras(st, src, offlinePersonPortraitsWithClaims(st, nil, today, lang, claimsIn, nil), today, pol.Normalized())
 	cands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.Core15TotalBudgetBytes, newResidentCompileOptions(today, memsrc.StandingProfileCore15, claimsIn))
 	return cands
 }
@@ -250,6 +457,10 @@ func exitGateCandidatesWithClaims(st *store.State, src offlineExitSources, today
 // runExitGateWithClaims loads a state directory/file, assembles the self-card and atlas surface
 // with the same projections as the service path and returns the exit-gate report.
 func runExitGateWithClaims(statePath, claimsReadFlag, lang, today string) (*memsrc.ExitGateReport, error) {
+	return runExitGateWithClaimsAndPolicy(statePath, claimsReadFlag, lang, today, ledger.DefaultPolicy())
+}
+
+func runExitGateWithClaimsAndPolicy(statePath, claimsReadFlag, lang, today string, pol ledger.Policy) (*memsrc.ExitGateReport, error) {
 	claimsRead, claimsReadSource, err := resolveOfflineClaimsReadFlag(claimsReadFlag, curate.ClaimsReadOn)
 	if err != nil {
 		return nil, err
@@ -285,7 +496,7 @@ func runExitGateWithClaims(statePath, claimsReadFlag, lang, today string) (*mems
 	claimsIn := buildSharedClaimsInput(st, dir, claimsRead, nil, nil, false)
 	attachCarrierAliasesToClaimsInput(&claimsIn, st, src, false, true)
 	defer attachScopedClaimsCaches(st, &claimsIn)()
-	coreCands := exitGateCandidatesWithClaims(st, src, today, lang, claimsIn)
+	coreCands := exitGateCandidatesWithClaimsAndPolicy(st, src, today, lang, claimsIn, pol)
 	slotInputs := selfCardSlotInputsFromStateWithSharedClaims(st, dir, today, claimsIn, nil)
 	atlasIn := buildSelfCardAtlasInput(st, ov, ledState, lang)
 	surf := memsrc.CompileSelfCardSurface(memsrc.SurfaceCompileInput{
@@ -482,14 +693,14 @@ type ReviewBundleSummary struct {
 	exitTraceLines []ExitTraceIDLine
 }
 
-// reviewBundleCmd: enkeep-memory review-bundle -state <dir> -out <dir> [-lang zh-Hans] [-resident-bytes 4096] [-list legacy|applicability|core15] [-today YYYY-MM-DD] [-audit-ops-terms a,b]
+// reviewBundleCmd: enkeep-memory review-bundle -state <dir> -out <dir> [-lang zh-Hans] [-resident-bytes 4096] [-list legacy|applicability|nucleus4k|core15] [-today YYYY-MM-DD] [-audit-ops-terms a,b]
 func reviewBundleCmd(args []string) error {
 	fs := flag.NewFlagSet("review-bundle", flag.ContinueOnError)
 	stateDir := fs.String("state", "", "state directory containing state.json, overview-state.json, profile-summary.json")
 	outDir := fs.String("out", "", "output directory for the 6 v0.4.0 review artifacts")
 	lang := fs.String("lang", "zh-Hans", "language for rendering")
-	residentBytes := fs.Int("resident-bytes", 4096, "resident budget in bytes (800-16384 for legacy; up to 32768 with -list applicability)")
-	listFlag := fs.String("list", memsrc.StandingProfileLegacy, "per-turn standing profile: legacy (default), applicability, or core15 (deprecated)")
+	residentBytes := fs.Int("resident-bytes", 4096, "resident budget in bytes (800-16384 for legacy; up to 32768 with -list applicability; clamped to 3800 with -list nucleus4k)")
+	listFlag := fs.String("list", memsrc.StandingProfileLegacy, "per-turn standing profile: legacy (default), applicability, nucleus4k, or core15 (deprecated)")
 	today := fs.String("today", "", "reference date YYYY-MM-DD (default: latest active day)")
 	auditOpsTerms := fs.String("audit-ops-terms", "", "optional comma-separated ops terms for the resident audit, merged with "+opsterms.EnvTerms+", "+opsterms.EnvTermsFile+" and <state>/"+opsterms.LocalFileName+" (none by default)")
 	promoteModeFlag := addPromoteModeFlag(fs)
@@ -571,9 +782,11 @@ func generateReviewBundleWithProfileOptions(stateDir, outDir, lang string, resid
 	// the latest ledger day, and the standing_auto_promote policy under review.
 	pol := ledgerPolicyFor(promoteMode)
 	standingProfile = memsrc.NormalizeStandingProfile(standingProfile)
-	isApp := standingProfile == memsrc.StandingProfileApplicability
+	isApp := standingProfile == memsrc.StandingProfileApplicability || standingProfile == memsrc.StandingProfileNucleus4K
 	if residentBytes <= 0 {
-		if isApp {
+		if standingProfile == memsrc.StandingProfileNucleus4K {
+			residentBytes = memsrc.Nucleus4KContentBudgetBytes
+		} else if isApp {
 			residentBytes = memsrc.ApplicabilityMaxResidentBytes
 		} else {
 			residentBytes = 4096
@@ -723,7 +936,7 @@ func collectStandingEntriesWithExtrasAndClaims(st *store.State, prof *profile.Su
 
 func collectStandingEntriesWithProfile(st *store.State, prof *profile.Summary, extras []memsrc.Extra, residentBytes int, standingProfile string, asOfDay string, claimsIn sharedClaimsInput) ([]memsrc.Entry, error) {
 	standingProfile = memsrc.NormalizeStandingProfile(standingProfile)
-	isApp := standingProfile == memsrc.StandingProfileApplicability
+	isApp := standingProfile == memsrc.StandingProfileApplicability || standingProfile == memsrc.StandingProfileNucleus4K
 	return memsrc.StandingEntriesWith(st, prof, extras, memsrc.Params{
 		Contribution:      memorySourceID,
 		Limit:             memsrc.MaxLimit,
@@ -1427,7 +1640,7 @@ func renderV05AcceptanceWithClaims(st *store.State, ov *overview.State, ls *ledg
 	sum.PersonPortraitsExported = len(ppExports)
 
 	standingProfile = memsrc.NormalizeStandingProfile(standingProfile)
-	isApp := standingProfile == memsrc.StandingProfileApplicability
+	isApp := standingProfile == memsrc.StandingProfileApplicability || standingProfile == memsrc.StandingProfileNucleus4K
 
 	var traceExtras []memsrc.Extra
 	if isApp {
@@ -1482,11 +1695,15 @@ func renderV05AcceptanceWithClaims(st *store.State, ov *overview.State, ls *ledg
 		allocMode = memsrc.StandingProfileCore15
 	case memsrc.StandingProfileApplicability:
 		allocMode = memsrc.StandingProfileApplicability
+	case memsrc.StandingProfileNucleus4K:
+		allocMode = memsrc.StandingProfileNucleus4K
 	}
 	compileOpts := newResidentCompileOptions(today, allocMode, claimsIn)
 	if isApp {
+		placeIdx := buildOfflineWirePlaceIndex(st, nil, nil)
 		compileOpts.UnifiedLine = true
 		compileOpts.WireApplicabilityActive = true
+		compileOpts.WireFoldOptions = buildResidentWireFoldOptions(st, today, true, true, "", claimsIn, placeIdx, nil, "")
 	}
 	cands, traces := memsrc.CompileResidentWithOptions(st, traceExtras, residentBytes, compileOpts)
 	topExcl := memsrc.TopExcludedTraces(traces, 20)

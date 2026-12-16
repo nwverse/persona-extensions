@@ -92,9 +92,11 @@ func CompileSelfCardSurface(in SurfaceCompileInput) *SelfCardSurface {
 	}
 	card := BuildSelfCard(in.SlotInputs, lang)
 
-	// The leak-defense set is EVERY confirmed current core value (all 15 rows,
-	// including the non-projected sensitive family slots), not just the ones
-	// rendered on the self card.
+	// The leak-defense set is EVERY confirmed current core value regardless of Era
+	// (all 15 rows, including non-projected sensitive family slots and history-era
+	// fills), so neither live nor history-filled core values can leak into the
+	// atlas directory. Self-card display and freeze signatures separately exclude
+	// history-era fills via confirmedCurrents.
 	coreValues := make([]CoreSlotValue, 0, len(in.SlotInputs))
 	atlasValues := make([]string, 0, len(in.SlotInputs))
 	seen := map[string]bool{}
@@ -519,7 +521,7 @@ func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBas
 		}
 	}
 
-	var renderCtx pageRenderCtx
+	renderCtx := newPageRenderCtx(base)
 	if from == nil || from.S {
 		startStand := 0
 		if from != nil {
@@ -557,7 +559,7 @@ func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBas
 			ent := entryOfCompactWithCtx(st, ci, &renderCtx)
 			if wireState != nil {
 				var keep bool
-				ent, keep = applyWirePoolState(ent, wireState, effectiveUnified)
+				ent, keep = applyWirePoolStateAt(ent, wireState, i, effectiveUnified)
 				if !keep {
 					continue
 				}
@@ -581,7 +583,7 @@ func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBas
 			ent := entryOfCompactWithCtx(st, ci, &renderCtx)
 			if wireState != nil {
 				var keep bool
-				ent, keep = applyWirePoolState(ent, wireState, effectiveUnified)
+				ent, keep = applyWirePoolStateAt(ent, wireState, i, effectiveUnified)
 				if !keep {
 					continue
 				}

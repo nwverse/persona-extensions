@@ -41,9 +41,7 @@
       "reason": "synthetic reconcile merge",
       "subjects": [
         "ProjectAlpha",
-        "scope:project:projectalpha",
-        "ProjectBeta",
-        "scope:project:projectbeta"
+        "ProjectBeta"
       ],
       "last_evidence": "2026-12-01",
       "created": "2026-11-20T00:00:00Z",
@@ -79,9 +77,7 @@
       "reason": "reconciled: merged into ov:exist-c",
       "subjects": [
         "ProjectAlpha",
-        "scope:project:projectalpha",
-        "ProjectBeta",
-        "scope:project:projectbeta"
+        "ProjectBeta"
       ],
       "last_evidence": "2026-12-01",
       "created": "2026-11-20T00:00:00Z",
@@ -135,11 +131,8 @@
       "reason": "synthetic reconcile merge",
       "subjects": [
         "ProjectAlpha",
-        "scope:project:projectalpha",
         "ProjectBeta",
-        "scope:project:projectbeta",
-        "ProjectLegacy",
-        "scope:project:projectlegacy"
+        "ProjectLegacy"
       ],
       "last_evidence": "2026-11-20",
       "created": "2026-11-05T00:00:00Z",

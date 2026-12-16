@@ -568,6 +568,8 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		lastCheckpointAttempt = cfg.Now()
 		checkpointErr         error
 		checkpointStop        atomic.Bool
+		popIdx                *populationSlotIndex
+		popIdxLoaded          bool
 	)
 	var ackPendingLocked func() error
 	var flushCheckpointLocked func(force bool, reason string) error
@@ -779,17 +781,20 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		defer commitMu.Unlock()
 
 		// 4. Settle through the shared pure settler with the existing population.
-		var population []*entry.Entry
-		if cfg.Population != nil {
+		// Build the slot index once per round under commitMu and append committed
+		// unit entries below so multi-unit rounds do not re-sort and re-resolve the
+		// entire store on every unit.
+		if cfg.Population != nil && !popIdxLoaded {
 			pop, perr := cfg.Population.SlotPopulation(ctx)
 			if perr != nil {
 				addError("slot population %s: %v", oc.Key, perr)
 			} else {
-				population = pop
+				popIdx = indexPopulationBySlot(pop)
+				popIdxLoaded = true
 			}
 		}
 		asOf := cfg.Now().Format("2006-01-02")
-		SettleUnitProjection(p, population, cfg.Corrections, asOf, cfg.Aliases)
+		settleUnitProjectionWithIndex(p, popIdx, cfg.Corrections, asOf, cfg.Aliases)
 
 		cur, hist := 0, 0
 		for _, sr := range p.SlotResults {
@@ -848,6 +853,9 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 			oc.Status = "error"
 			oc.Error = "commit unit: " + cerr.Error()
 			return oc
+		}
+		if popIdxLoaded {
+			popIdx.appendEntries(p.Entries)
 		}
 		committedKeys[oc.Key] = true
 		pendingAcks = append(pendingAcks, it)
@@ -960,29 +968,29 @@ dispatch:
 	return finish(), nil
 }
 
-// loadArchivedAnswer streams one month archive and returns the RawEntry matching
-// archiveKey, including its original prompt metadata. A missing key is an error so the
-// caller can fall back to a fresh extraction.
+// loadArchivedAnswer streams one month archive and returns the last parseable
+// RawEntry matching archiveKey (matching ReplayArchiveMonth last-wins semantics),
+// including its original prompt metadata. A missing or unparseable key returns an
+// error so the caller can fall back to a fresh extraction.
 func loadArchivedAnswer(store *Store, month, key string) (RawEntry, error) {
 	arch, err := store.RawArchive()
 	if err != nil {
 		return RawEntry{}, err
 	}
-	var found RawEntry
+	var matched []RawEntry
 	err = arch.StreamMonth(month, func(e RawEntry) error {
 		if e.Key == key {
-			found = e
-			return ErrStopStream
+			matched = append(matched, e)
 		}
 		return nil
 	})
 	if err != nil {
 		return RawEntry{}, err
 	}
-	if found.Key == "" {
+	if len(matched) == 0 {
 		return RawEntry{}, fmt.Errorf("archived answer key %q not found in %s", key, month)
 	}
-	return found, nil
+	return selectLastValidRawEntry(matched)
 }
 
 // archiveProvenance resolves the birth-context block for one history unit through

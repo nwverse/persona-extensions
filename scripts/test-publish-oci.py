@@ -27,6 +27,41 @@ fake_oci = load("test_oci", "test-oci.py")
 SHA = "1" * 40
 
 
+class ManagedSecretsCompatibilityTests(unittest.TestCase):
+    def setUp(self):
+        self.old = {"id": "demo", "version": "1.0.0", "engines": {"persona": ">=202612071708"},
+                    "permissions": {"secrets": {"keys": ["example"]}}}
+        self.fixed = dict(self.old, version="1.0.1", engines={"persona": ">=202612141557"})
+
+    def test_new_sources_must_declare_the_managed_secrets_build(self):
+        for engines in ({}, {"persona": ">=202612141556"}, {"persona": "<202701010000"}):
+            with self.subTest(engines=engines), self.assertRaisesRegex(ValueError, "permissions.secrets"):
+                catalog.check_source_release(dict(self.old, engines=engines), None)
+        catalog.check_source_release(self.fixed, None)
+        # Top-level user-supplied secrets predate the managed permission.
+        catalog.check_source_release({"version": "1.0.0", "secrets": [{"name": "example"}]}, None)
+
+    def test_repair_does_not_retain_an_unreadable_rename_as_the_baseline(self):
+        previous = {"manifest": self.old, "packages": ["old"], "replaces": "former"}
+        current = {"manifest": self.fixed, "packages": ["new"], "replaces": "former"}
+        catalog.check_source_release(self.fixed, previous)
+        self.assertEqual(publisher.published_entry(current, previous), current)
+        with self.assertRaisesRegex(ValueError, "strictly newer"):
+            catalog.check_source_release(dict(self.fixed, version="1.0.0"), previous)
+
+    def test_readable_baselines_keep_their_packages_and_translations(self):
+        legacy = dict(self.old)
+        del legacy["permissions"]
+        for base in (legacy, self.fixed):
+            previous = {"manifest": base, "packages": ["old"], "l10n": {"en": {"name": "Demo"}}}
+            current = {"manifest": dict(self.fixed, version="1.1.0", engines={"persona": ">=202612142114"}),
+                       "packages": ["new"], "replaces": "former"}
+            entry = publisher.published_entry(current, previous)
+            self.assertEqual(catalog.release_fields(entry), previous)
+            self.assertEqual(entry["releases"], [catalog.release_fields(current)])
+            self.assertEqual(entry["replaces"], "former")
+
+
 class PublisherTests(CatalogFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()

@@ -38,10 +38,10 @@ func programWithApp(app *vaultApp) ext.Program {
 			app.configure(ctx, init.Info().DataDir, init.Secrets["vault_key"], init.Hub.Locale, hub)
 			return nil, nil
 		},
-		// BundleAction takes precedence over Action. Bind it only when the
-		// navigation page ships its privileged web bundle.
+		// The navigation page ships a privileged web bundle; fallback_ui routes
+		// declarative clients to "declarative".
 		UI: map[string]ext.Page{
-			spec.ID:       {Render: app.render, Action: app.action, Query: app.bundleQuery},
+			spec.ID:       {Render: app.render, Action: app.action, Query: app.bundleQuery, BundleAction: app.bundleAction},
 			"declarative": {Render: app.render, Action: app.action},
 		},
 		Namespaces: map[string]ext.Handler{ext.MCPToolsNamespace: app.mcpTools()},

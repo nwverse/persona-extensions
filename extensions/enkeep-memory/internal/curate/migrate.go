@@ -146,7 +146,11 @@ func (c *Curator) Migrate() (MigrateReport, error) {
 			if old.Claims != nil && !claimsSkip {
 				_, _ = finishSightingClaims(old, e, claimsBase, false)
 			}
+			beforeMembers := len(old.Members)
 			old.Members = append(old.Members, slices.DeleteFunc(e.Members, func(x string) bool { return slices.Contains(old.Members, x) })...)
+			if len(old.Members) != beforeMembers {
+				old.InvalidateColdClaimsSummary()
+			}
 			old.Flags = appendFlag(old.Flags, flagLegacy+legacy)
 			old.Pinned = old.Pinned || e.Pinned
 			c.commit(entry.EvObserve, old, "", "migrated", run)
