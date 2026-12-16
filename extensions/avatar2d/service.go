@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/avatar2d/internal/codec"
+	"github.com/nwverse/persona-extensions/extensions/avatar2d/internal/listen"
 	"github.com/nwverse/persona-extensions/extensions/avatar2d/internal/rig"
 	"github.com/nwverse/persona-extensions/extensions/avatar2d/internal/store"
 	"golang.org/x/time/rate"
@@ -55,14 +56,19 @@ type poster struct {
 type view struct {
 	pack        *rig.Pack
 	expressions []string
+	listen      listen.Rules
 	posters     []poster
 	owner       *character
 }
 
 func (v *view) poster(i int) poster { return v.posters[i] }
-func (v *view) controls(i int) Doc {
-	vs := v.pack.Variants()
-	return Doc{"version": 1, "expressions": v.expressions, "variants": vs, "variant": vs[i]["id"]}
+func (v *view) controls(i int) Doc  { return controls(v.pack, v.expressions, i) }
+
+// controls is the avatar controls declaration of /launch and /health.
+// listen.v1 adds persona.avatar.motion to the v1 RPCs.
+func controls(p *rig.Pack, expressions []string, variant int) Doc {
+	vs := p.Variants()
+	return Doc{"version": 1, "expressions": expressions, "variants": vs, "variant": vs[variant]["id"], "extensions": []string{listen.Extension}}
 }
 
 type character struct {
@@ -87,7 +93,8 @@ func (c *character) view(w, h int) (*view, error) {
 		return nil, err
 	}
 	r := rig.NewRenderer(p)
-	v := &view{pack: p, owner: c, expressions: rig.Expressions(p)}
+	l := p.Listen()
+	v := &view{pack: p, owner: c, expressions: rig.Expressions(p), listen: listen.Rules{React: l.React, IntensityMax: l.IntensityMax}}
 	for i := range p.Variants() {
 		var b bytes.Buffer
 		if err = png.Encode(&b, r.Render(rig.Rest(i))); err != nil {
@@ -597,7 +604,7 @@ func (s *service) status(management, detail bool) Doc {
 		d["pack"], d["version"] = p.ID, c.meta["version"]
 		return d
 	}
-	d["controls"] = Doc{"version": 1, "expressions": rig.Expressions(p), "variants": vs, "variant": vs[i]["id"]}
+	d["controls"] = controls(p, rig.Expressions(p), i)
 	d["workers"], d["cpu"] = sessions, s.stats.cpu()
 	if management {
 		d["service"] = Doc{"url": "http://" + s.app.cfg.Listen + "/launch", "key_set": s.key != ""}

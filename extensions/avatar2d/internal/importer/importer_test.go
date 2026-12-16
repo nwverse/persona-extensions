@@ -615,6 +615,31 @@ func TestBadRectRejected(t *testing.T) {
 	}
 }
 
+func TestBuildKeepsListen(t *testing.T) {
+	dir := t.TempDir()
+	sprites, rects := impReferenceFixture(t, dir, false)
+	impWriteJSON(t, rects, Doc{"eyes": Doc{"rect": []int{88, 156, 320, 92}}, "mouth": Doc{"rect": []int{221, 286, 64, 48}},
+		"listen": Doc{"temperament": "lively", "react": 0.7}})
+	out := filepath.Join(dir, "out")
+	p, err := Build(Options{Base: filepath.Join(dir, "base.png"), Sprites: sprites, Rects: rects, Out: out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := p.Listen(); l != (rig.Listen{Temperament: "lively", React: 0.7, IntensityMax: 0.85}) {
+		t.Fatalf("Listen() = %+v", l)
+	}
+	if l, _ := impReadPackJSON(t, out)["listen"].(Doc); l["temperament"] != "lively" {
+		t.Fatalf("pack.json listen = %v", l)
+	}
+	// An invalid one fails the build like any other pack error.
+	impWriteJSON(t, rects, Doc{"eyes": Doc{"rect": []int{88, 156, 320, 92}}, "mouth": Doc{"rect": []int{221, 286, 64, 48}},
+		"listen": Doc{"react": 2}})
+	_, err = Build(Options{Base: filepath.Join(dir, "base.png"), Sprites: sprites, Rects: rects, Out: filepath.Join(dir, "bad")})
+	if err == nil || !strings.Contains(err.Error(), "listen.react") {
+		t.Fatalf("expected a listen.react error, got %v", err)
+	}
+}
+
 func TestUnknownRectsKeyRejected(t *testing.T) {
 	dir := t.TempDir()
 	sprites, rects := impReferenceFixture(t, dir, false)

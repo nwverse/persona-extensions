@@ -24,6 +24,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/nwverse/persona-extensions/extensions/avatar2d/internal/codec"
+	"github.com/nwverse/persona-extensions/extensions/avatar2d/internal/listen"
 	"github.com/nwverse/persona-extensions/extensions/avatar2d/internal/rig"
 )
 
@@ -100,6 +101,8 @@ type session struct {
 	limiter   *rate.Limiter
 	// the CPU estimate when it was over the budget at launch
 	overBudget float64
+	listenMu   sync.Mutex // orders listen.v1 motions: their cooldowns and queueing
+	listener   listen.Filter
 	mu         sync.Mutex // guards the receive timeline; only the media loop owns the animator
 	queue      []*segment
 	clear      bool
@@ -192,6 +195,27 @@ func (s *session) interrupt(d lk.RpcInvocationData) (string, error) {
 	s.mu.Unlock()
 	return "", nil
 }
+
+// push queues commands for the media loop: anchored ones at the end of the
+// reply audio received so far, the others for the next frame. It reports
+// false, queueing none, when they do not fit.
+func (s *session) push(anchor bool, cs ...command) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dst := &s.pending
+	if anchor && len(s.queue) > 0 {
+		q := s.queue[len(s.queue)-1]
+		for i := range cs {
+			cs[i].anchor = len(q.pcm) / samples
+		}
+		dst = &q.controls
+	}
+	if len(*dst)+len(cs) > 128 {
+		return false
+	}
+	*dst = append(*dst, cs...)
+	return true
+}
 func (s *session) control(c command, anchor bool) Doc {
 	v := s.current.Load()
 	i := v.pack.VariantIndex(c.Variant)
@@ -201,19 +225,9 @@ func (s *session) control(c command, anchor bool) Doc {
 	if c.Variant == "" && c.Name != "neutral" && !slices.Contains(v.expressions, c.Name) {
 		return Doc{"ok": false, "error": "unknown_expression"}
 	}
-	s.mu.Lock()
-	dst := &s.pending
-	if anchor && len(s.queue) > 0 {
-		q := s.queue[len(s.queue)-1]
-		c.anchor = len(q.pcm) / samples
-		dst = &q.controls
-	}
-	if len(*dst) >= 128 {
-		s.mu.Unlock()
+	if !s.push(anchor, c) {
 		return Doc{"ok": false, "error": "busy"}
 	}
-	*dst = append(*dst, c)
-	s.mu.Unlock()
 	if !anchor {
 		s.metrics.api.Add(1)
 	} else if c.Variant != "" {
@@ -243,6 +257,48 @@ func (s *session) rpc(variant bool) lk.RpcHandlerFunc {
 		return string(b), nil
 	}
 }
+
+// motion answers persona.avatar.motion (avatar controls listen.v1): a
+// nonverbal reaction while the user speaks, after the same caller check and
+// rate limit as the other controls.
+func (s *session) motion(d lk.RpcInvocationData) (string, error) {
+	if d.CallerIdentity == "" || d.CallerIdentity != s.sender() {
+		return `{"ok":false,"error":"not_allowed"}`, nil
+	}
+	if !s.limiter.Allow() {
+		return `{"ok":false,"error":"busy"}`, nil
+	}
+	b, _ := json.Marshal(s.react([]byte(d.Payload), time.Now()))
+	return string(b), nil
+}
+
+// react corrects, filters and compiles a motion at now and queues what is
+// shown for the next frame. A motion belongs to no reply, so it is not
+// anchored to the reply audio.
+func (s *session) react(payload []byte, now time.Time) Doc {
+	m, err := listen.Parse(payload)
+	if err != nil {
+		return Doc{"ok": false, "error": err.Error()}
+	}
+	v := s.current.Load()
+	s.listenMu.Lock()
+	defer s.listenMu.Unlock()
+	d := s.listener.Decide(m, now, v.listen, v.expressions)
+	if !d.Shown {
+		s.metrics.motions.filtered(d.Reason)
+		return Doc{"ok": true, "shown": false, "reason": d.Reason}
+	}
+	cs := make([]command, len(d.Steps))
+	for i, st := range d.Steps {
+		cs[i] = command{Name: st.Expression, Direction: st.Direction, Intensity: st.Intensity, Duration: st.DurationMS, Offset: st.OffsetMS}
+	}
+	if !s.push(false, cs...) {
+		return Doc{"ok": false, "error": "busy"}
+	}
+	s.listener.Commit(m, now)
+	s.metrics.motions.shown.Add(1)
+	return Doc{"ok": true, "shown": true, "channel": m.Channel, "action": m.Action}
+}
 func (s *session) run() error {
 	quiet := logger.GetDiscardLogger()
 	if s.request.Agent != "" {
@@ -268,7 +324,7 @@ func (s *session) run() error {
 	if err := room.RegisterByteStreamHandler("lk.audio_stream", s.receive); err != nil {
 		return err
 	}
-	for name, fn := range map[string]lk.RpcHandlerFunc{"lk.clear_buffer": s.interrupt, "persona.avatar.expression": s.rpc(false), "persona.avatar.variant": s.rpc(true)} {
+	for name, fn := range map[string]lk.RpcHandlerFunc{"lk.clear_buffer": s.interrupt, "persona.avatar.expression": s.rpc(false), "persona.avatar.variant": s.rpc(true), "persona.avatar.motion": s.motion} {
 		if err := room.RegisterRpcMethod(name, fn); err != nil {
 			return err
 		}

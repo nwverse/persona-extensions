@@ -9,15 +9,35 @@ import (
 	"slices"
 	"sync/atomic"
 	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/avatar2d/internal/listen"
 )
 
 // Media timing is owned by the render loop. RPC counters can change on SDK
 // goroutines. Keep a rolling sample rather than retaining every frame.
 type callStats struct {
 	expressions, variants, api, clears        atomic.Int64
+	motions                                   motionStats
 	frames, speech, replies, swaps, underruns int
 	first                                     time.Time
 	samples                                   []float64
+}
+
+// motionStats counts listen.v1 motions by what became of them.
+type motionStats struct{ shown, cooldown, gated, unsupported atomic.Int64 }
+
+func (m *motionStats) doc() Doc {
+	return Doc{"shown": m.shown.Load(), listen.Cooldown: m.cooldown.Load(), listen.Gated: m.gated.Load(), listen.Unsupported: m.unsupported.Load()}
+}
+func (m *motionStats) filtered(reason string) {
+	switch reason {
+	case listen.Cooldown:
+		m.cooldown.Add(1)
+	case listen.Gated:
+		m.gated.Add(1)
+	case listen.Unsupported:
+		m.unsupported.Add(1)
+	}
 }
 
 func (s *callStats) frame(start time.Time, speaking bool) {
@@ -53,6 +73,7 @@ func (c *session) report(reason string) Doc {
 		"expr_rpc":       s.expressions.Load(),
 		"variant_rpc":    s.variants.Load(),
 		"expr_api":       s.api.Load(),
+		"motions":        s.motions.doc(),
 		"swaps":          s.swaps,
 		"speech_frames":  s.speech,
 		"idle_frames":    s.frames - s.speech,

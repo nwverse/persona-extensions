@@ -1497,6 +1497,36 @@ func pkParseIdle(v any) (Doc, error) {
 	return pkNormalize(idle).(Doc), nil
 }
 
+// pkParseListen reads the optional listen object, how readily the character
+// reacts while the user speaks, and fills in what it leaves out: the
+// temperament's defaults, and the quiet ones without a temperament.
+func pkParseListen(v any) (Doc, error) {
+	m, err := pkObj(v, "listen", nil, []string{"temperament", "react", "intensity_max"})
+	if err != nil {
+		return nil, err
+	}
+	temperament := "quiet"
+	if t, ok := m["temperament"]; ok {
+		s, _ := t.(string)
+		if _, known := listenTemperaments[s]; !known {
+			return nil, pkFail("listen.temperament", `"quiet" or "lively"`, t)
+		}
+		temperament = s
+	}
+	l := listenTemperaments[temperament]
+	if r, ok := m["react"]; ok {
+		if l.React, err = pkNum(r, "listen.react", 0, 1, "a number"); err != nil {
+			return nil, err
+		}
+	}
+	if c, ok := m["intensity_max"]; ok {
+		if l.IntensityMax, err = pkNum(c, "listen.intensity_max", 0.1, 1, "a number"); err != nil {
+			return nil, err
+		}
+	}
+	return Doc{"temperament": l.Temperament, "react": l.React, "intensity_max": l.IntensityMax}, nil
+}
+
 // ---------------------------------------------------------------- image refs
 
 type pkRef struct {
@@ -1979,7 +2009,7 @@ func Load(dir string) (*Pack, error) {
 	}
 	d, err := pkObj(doc, "(top level)",
 		[]string{"format", "version", "id", "size", "variants", "parts", "rig"},
-		[]string{"label", "background", "expressions", "idle", "poster"})
+		[]string{"label", "background", "expressions", "idle", "listen", "poster"})
 	if err != nil {
 		return nil, err
 	}
@@ -2067,6 +2097,11 @@ func Load(dir string) (*Pack, error) {
 		return nil, err
 	}
 	spec["idle"] = idle
+	listen, err := pkParseListen(pkOr(d, "listen", Doc{}))
+	if err != nil {
+		return nil, err
+	}
+	spec["listen"] = listen
 
 	var decodedBytes int64
 	images := map[string]*image.NRGBA{}

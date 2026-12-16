@@ -74,7 +74,7 @@ func normalizeRects(doc map[string]any) map[string]any {
 }
 
 var rectsNameKeys = map[string]bool{"id": true, "label": true, "name": true}
-var rectsSkipSections = map[string]bool{"expressions": true, "idle": true}
+var rectsSkipSections = map[string]bool{"expressions": true, "idle": true, "listen": true}
 
 // rectsRefs yields (field path, string) for every string that can name a
 // file in a rects document (labels, ids and names excluded).

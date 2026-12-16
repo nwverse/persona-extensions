@@ -4,7 +4,7 @@
 
 This extension (id `avatar2d`) gives the [Realtime Voice](../../extensions/voice/README.md) extension an avatar service that runs on the hub's own CPU. It draws a talking 2D character from a character pack: a base picture plus eye and mouth sprites, with small mesh warps for breathing and head motion. During a call it reads the reply audio, picks mouth shapes from it, adds blinks, idle motion and expressions, and publishes the video into the call's LiveKit room as the avatar participant. It needs no GPU and no cloud service.
 
-This page describes version 0.1.2. When the manifest shown in the install preview disagrees with this page, the manifest wins.
+This page describes version 0.2.0. When the manifest shown in the install preview disagrees with this page, the manifest wins.
 
 | Extension point | Contribution | Behavior |
 | --- | --- | --- |
@@ -76,6 +76,71 @@ Automatic upgrades do not interrupt calls. From the launch of a call until it en
 The launch request's `video` object may carry `width` and `height` (multiples of 16) next to `max_side`, `fps` and `codec`. With both, the call is rendered and encoded at exactly that size, for example 448 × 768 (portrait, 7:12): a crop of the character's canvas at that aspect, framed by the pack's `poster.crop`, scaled to the size. Without them the call is square as before (the size above, or `max_side` when smaller). The answer says what will be sent: `"video": {"width": 448, "height": 768}`. When the size had to change it adds `"capped": {"from": [w, h], "reason": …}`: `multiple_of_16` (rounded down) or `max_size` (a side above 2048). The CPU budget never makes a call smaller than it asked for.
 
 The start-up self-test renders, converts and encodes 16 frames of a reply (mouth shapes, head motion, a nod and a blink) at 25 frames a second for 448 × 768 and each square size. It paces them like a call: between frames the CPU idles, and a frame then costs far more than in a tight loop. The budget is the extension's 2 cores shared by **同时通话数** calls, half a core each at 4 calls. A size whose estimate is over it is listed in `/health` as `video.over_budget` and in `/status` as `quality.over_budget`, and the log says so at start. A call launched over the budget still gets its size; the launch is logged and counted in `over_budget_calls`, and its entry in `stats/calls.jsonl` carries `over_budget_ms`. The poster takes the same `?width=&height=` and is then the first frame of such a call, pixel for pixel; without them it is square. 448 × 768 and the square size are prepared when the engine starts, so the first call at either size starts as fast as any other.
+
+## Listening motions (listen.v1)
+
+While the user speaks, the voice extension can drive the avatar too: after each thing the user says, a listen-only realtime model picks one nonverbal reaction (a nod, a glance away, a soft smile) and the voice extension sends it to the engine. The engine declares this with `"extensions": ["listen.v1"]` in the `controls` object of its launch answer and of `/health`, next to the controls v1 fields (`version`, `expressions`, `variants`, `variant`), and the voice extension sends motions only to an engine that declares it.
+
+A motion is the LiveKit RPC `persona.avatar.motion` with a JSON payload:
+
+```json
+{"channel": "head", "action": "nod", "intensity": 0.6, "duration_ms": 800, "source": "listener"}
+```
+
+`intensity` (0.1 to 1, default 0.6), `duration_ms` (300 to 5000) and `source` (informational) are optional. Like `persona.avatar.expression` and `persona.avatar.variant`, only the call's agent participant may call it (otherwise `not_allowed`), and the three share one rate limit per call (otherwise `busy`). The vocabulary:
+
+| Channel | Actions |
+| --- | --- |
+| `face` | `neutral`, `soft_smile`, `smile`, `surprised`, `eyes_wide`, `thinking`, `concerned`, `shy` |
+| `head` | `nod`, `double_nod`, `shake_soft`, `tilt_left`, `tilt_right`, `lean_in`, `pull_back`, `look_down` |
+| `gaze` | `center`, `avert_up_right`, `avert_up_left`, `avert_down`, `avert_side`, `glance_away` |
+| `blink` | `blink`, `slow_blink` |
+| `gesture` | `hand_chin`, `wave_soft`, `hands_clasp`, `shrug_soft` |
+
+The engine takes each motion through these steps:
+
+1. **Correction.** The channel and action are trimmed and lower-cased. Known mistakes are mapped first: `gaze.look_down`, `gaze.down` and `head.avert_down` become `gaze.avert_down`. An action that is not in its channel, or comes with an unknown channel, moves to the one channel that has it (`face.nod` becomes `head.nod`). Anything else is `unknown_motion`; a payload without a channel or an action is `bad_request`.
+2. **Cap.** The intensity is clamped to 0.1 up to the character's `intensity_max`, the duration to 300 to 5000 ms. Without a duration the expression keeps its own.
+3. **Compile.** The 2D engine animates the controls v1 expressions only, so each motion maps to a list of them, best first (table below). The first one the pack has is shown, its intensity multiplied by the factor given. A motion the pack can show with none of its expressions, and `gaze.center` always, is not shown (`unsupported`).
+4. **Cooldown.** A motion shown less than 4 seconds ago in the same call, after correction, is not shown again (`cooldown`). A motion that is not shown does not restart the cooldown.
+5. **Gate.** The listen-only model reacts to every utterance, and a quiet character should let some of them pass without moving: the motion is shown with the probability `react` of the character's temperament, otherwise not (`gated`).
+
+| Motion | Shown as (else) |
+| --- | --- |
+| `face.neutral` | `neutral`: releases every expression |
+| `face.soft_smile`, `face.smile` | `smile` × 0.55, `smile` |
+| `face.surprised` | `surprised` (else `eyes_wide` × 0.9) |
+| `face.eyes_wide` | `eyes_wide` (else `surprised` × 0.8) |
+| `face.thinking` | `thinking` (else `tilt` left × 0.5) |
+| `face.concerned` | `thinking` × 0.5 (else `tilt` left × 0.4) |
+| `face.shy` | `smile` × 0.4 (else `tilt` right × 0.4) |
+| `head.nod`, `head.double_nod` | `nod`; two nods 400 ms apart |
+| `head.shake_soft` | `tilt` left × 0.45 |
+| `head.tilt_left`, `head.tilt_right` | `tilt` left, `tilt` right |
+| `head.lean_in`, `head.pull_back`, `head.look_down` | `nod` × 0.45, `surprised` × 0.45, `thinking` × 0.4 |
+| `gaze.avert_up_right`, `gaze.avert_up_left` | `thinking` × 0.6 |
+| `gaze.avert_down`, `gaze.avert_side`, `gaze.glance_away` | `thinking` × 0.4, × 0.5, × 0.45 |
+| `gaze.center` | nothing (`unsupported`) |
+| `blink.blink`, `blink.slow_blink` | `blink` |
+| `gesture.hand_chin` | `thinking` × 0.75 |
+| `gesture.wave_soft` | `smile` × 0.7 (else `nod` × 0.5) |
+| `gesture.hands_clasp`, `gesture.shrug_soft` | `nod` × 0.4, `tilt` right × 0.65 |
+
+The answer is a JSON string: `{"ok": true, "shown": true, "channel": "head", "action": "nod"}` with the corrected channel and action, `{"ok": true, "shown": false, "reason": "cooldown"}` (or `gated`, `unsupported`) for a valid motion that is not shown, and `{"ok": false, "error": "bad_request"}` (or `unknown_motion`, `not_allowed`, `busy`) for one that is refused. A shown motion starts at the next frame, whether or not a reply is playing. An interruption (`lk.clear_buffer`) drops the motions that have not started and fades out the others, as it does with expressions. Each call's entry in `stats/calls.jsonl` counts them under `motions`: `shown`, `cooldown`, `gated` and `unsupported`.
+
+The temperament comes from the character pack, an optional top-level `listen` object in `pack.json` (or in the `rects.json` of an upload built from parts):
+
+```json
+"listen": {"temperament": "lively", "react": 0.8, "intensity_max": 0.7}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `temperament` | `quiet` (react 0.5, intensity_max 0.45) or `lively` (react 1, intensity_max 0.85). Default `quiet`, also for a pack without a `listen` object. |
+| `react` | The chance from 0 to 1 that a motion past the cooldown is shown. Overrides the temperament's. A lively character at 1 is never gated. |
+| `intensity_max` | The highest intensity of a motion, from 0.1 to 1, before the factor in the table above. Overrides the temperament's. |
+
+Other keys and values out of range are rejected when the pack is imported or checked, like any other error in `pack.json`, for example `pack.json: listen.react: expected a number in [0, 1], got 1.5`.
 
 ## Status and the assistant
 

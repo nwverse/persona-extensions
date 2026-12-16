@@ -323,6 +323,16 @@ func TestPkValidationTable(t *testing.T) {
 			d["expressions"] = Doc{"s": Doc{"gaze": []float64{2, 0}}}
 		}, "expressions.s.gaze"},
 		{"idle range", func(d Doc) { d["idle"] = Doc{"blink_every_s": []float64{5, 2}} }, "idle.blink_every_s"},
+		{"listen not object", func(d Doc) { d["listen"] = "quiet" }, `listen: expected an object, got "quiet"`},
+		{"listen unknown key", func(d Doc) { d["listen"] = Doc{"intensity": 0.5} }, "listen: expected only the keys"},
+		{"listen temperament", func(d Doc) { d["listen"] = Doc{"temperament": "shy"} }, `listen.temperament: expected "quiet" or "lively", got "shy"`},
+		{"listen temperament type", func(d Doc) { d["listen"] = Doc{"temperament": 1} }, "listen.temperament: expected"},
+		{"listen react high", func(d Doc) { d["listen"] = Doc{"react": 1.5} }, "listen.react: expected a number in [0, 1]"},
+		{"listen react negative", func(d Doc) { d["listen"] = Doc{"react": -0.1} }, "listen.react: expected a number in [0, 1]"},
+		{"listen react type", func(d Doc) { d["listen"] = Doc{"react": "often"} }, "listen.react: expected a number"},
+		{"listen cap low", func(d Doc) { d["listen"] = Doc{"intensity_max": 0.05} }, "listen.intensity_max: expected a number in [0.1, 1]"},
+		{"listen cap high", func(d Doc) { d["listen"] = Doc{"intensity_max": 1.2} }, "listen.intensity_max: expected a number in [0.1, 1]"},
+		{"listen cap bool", func(d Doc) { d["listen"] = Doc{"intensity_max": true} }, "listen.intensity_max: expected a number"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -827,5 +837,45 @@ func TestPkDecodePNGSignature(t *testing.T) {
 	if _, err := pkDecodePNG(append(append([]byte{}, pkPNGSig...), 0, 1, 2), "x"); err == nil ||
 		!strings.Contains(err.Error(), "cannot decode PNG") {
 		t.Fatalf("decode error = %v", err)
+	}
+}
+
+func TestPkListen(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		listen any
+		want   Listen
+	}{
+		{"absent", nil, Listen{"quiet", 0.5, 0.45}},
+		{"empty", Doc{}, Listen{"quiet", 0.5, 0.45}},
+		{"quiet", Doc{"temperament": "quiet"}, Listen{"quiet", 0.5, 0.45}},
+		{"lively", Doc{"temperament": "lively", "_note": "ignored"}, Listen{"lively", 1, 0.85}},
+		{"lively react", Doc{"temperament": "lively", "react": 0.3}, Listen{"lively", 0.3, 0.85}},
+		{"lively cap", Doc{"temperament": "lively", "intensity_max": 0.6}, Listen{"lively", 1, 0.6}},
+		{"quiet overrides", Doc{"react": 0.8, "intensity_max": 1}, Listen{"quiet", 0.8, 1}},
+		{"bounds", Doc{"react": 0, "intensity_max": 0.1}, Listen{"quiet", 0, 0.1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := pkTestNew(t)
+			if tc.listen != nil {
+				b.doc["listen"] = tc.listen
+				b.save()
+			}
+			p := b.load()
+			if got := p.Listen(); got != tc.want {
+				t.Fatalf("Listen() = %+v, want %+v", got, tc.want)
+			}
+			// A scaled view keeps it.
+			v, err := p.View(256, 256)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := v.Listen(); got != tc.want {
+				t.Fatalf("view Listen() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+	if got := (&Pack{}).Listen(); got != (Listen{"quiet", 0.5, 0.45}) {
+		t.Fatalf("pack without a spec: %+v", got)
 	}
 }

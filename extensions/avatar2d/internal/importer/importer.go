@@ -57,7 +57,7 @@ func Build(o Options) (*rig.Pack, error) {
 	}
 	doc, err = impObj(doc, "(top level)",
 		"size", "id", "label", "background", "eyes", "iris", "mouth", "brows",
-		"overlays", "rig", "expressions", "idle", "variants", "poster")
+		"overlays", "rig", "expressions", "idle", "listen", "variants", "poster")
 	if err != nil {
 		return nil, err
 	}
@@ -179,6 +179,9 @@ func Build(o Options) (*rig.Pack, error) {
 	}
 	if idle, ok := doc["idle"]; ok {
 		pack["idle"] = idle
+	}
+	if listen, ok := doc["listen"]; ok {
+		pack["listen"] = listen
 	}
 	if poster, ok := doc["poster"]; ok {
 		if arr, isList := poster.([]any); isList {
