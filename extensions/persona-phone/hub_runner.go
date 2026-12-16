@@ -2078,6 +2078,11 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 				}
 				continue
 			}
+			// paste never carries text of its own: strip any stray text/clear
+			// args so the phone cannot be talked into writing model-supplied
+			// content instead of the hash-verified clip.
+			delete(params, "text")
+			delete(params, "clear_first")
 			params["expected_sha256"] = mt.clipboardProof
 			if mt.clipboardNonce != "" {
 				params["clip_nonce"] = mt.clipboardNonce
