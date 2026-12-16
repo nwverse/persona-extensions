@@ -26,6 +26,9 @@ KEYS_FOR = {
 FORMATS = ("uri", "email", "hostname", "machine", "launcher")
 SECTIONS = ("connection", "channel", "inbox", "advanced")
 SYSTEMS = ("darwin", "linux", "windows")
+# Mirrors the Hub's plain object-list bounds (nwverse/persona server/internal/extension/kv_migration.go).
+OBJECT_LIST_MOST = 64
+OBJECT_LIST_FIELDS_MOST = 16
 FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}")
 HOSTNAME = re.compile(r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
 EMAIL = re.compile(r"[^@\s<>()\[\],;:\"]+@[^@\s<>()\[\],;:\"]+")
@@ -97,7 +100,25 @@ def _number(m, k, at):
     return v
 
 
-def _field(name, raw, at, depth, allow_section=True):
+def _check_object_list_bounds(list_raw, item, item_raw, at):
+    """The Hub's validateObjectList rules for a top-level array of flat scalar objects."""
+    max_items = _count(list_raw, "maxItems", at)
+    if max_items is None or max_items < 1 or max_items > OBJECT_LIST_MOST:
+        raise _fail(at, "maxItems: required, from 1 to %d" % OBJECT_LIST_MOST)
+    min_items = _count(list_raw, "minItems", at)
+    if min_items is not None and min_items > max_items:
+        raise _fail(at, "minItems: no more than maxItems")
+    if "default" in item_raw:
+        raise _fail(at + "items.", "default: object-list items have no defaults")
+    fields = item.get("fields") or []
+    if not 1 <= len(fields) <= OBJECT_LIST_FIELDS_MOST:
+        raise _fail(at + "items.", "properties: from 1 to %d fields" % OBJECT_LIST_FIELDS_MOST)
+    for sub in fields:
+        if sub["type"] in ("object", "array"):
+            raise _fail(at + "items.", "properties: scalar fields only")
+
+
+def _field(name, raw, at, depth, allow_section=True, entry_item=False):
     if not FIELD_NAME.fullmatch(name):
         raise _fail(at, "not a usable property name")
     if not isinstance(raw, dict):
@@ -158,17 +179,25 @@ def _field(name, raw, at, depth, allow_section=True):
     if t == "array":
         if "items" not in raw:
             raise _fail(at, "items: required")
-        item = _field("items", raw["items"], at + "items.", depth + 1, allow_section=allow_section)
-        if item["type"] != "string":
-            raise _fail(at, "items: only strings (a list of objects is not in the subset)")
+        # The current Hub accepts either a string item or one flat object item on a top-level list
+        # (nwverse/persona#26303 plain object lists; validateObjectList in kv_migration.go). The legacy
+        # allow_section=False gate mirrors a pre-#14833 Hub, which predates object lists as well, so it keeps
+        # refusing them.
+        object_list_ok = allow_section and depth == 0
+        item = _field("items", raw["items"], at + "items.", depth + 1,
+                      allow_section=allow_section, entry_item=object_list_ok)
+        if item["type"] != "string" and not (item["type"] == "object" and object_list_ok):
+            raise _fail(at, "items: only strings, or one flat object in a top-level list")
+        if item["type"] == "object" and object_list_ok:
+            _check_object_list_bounds(raw, item, raw["items"], at)
         f["items"] = item
     elif t == "object":
-        if depth > 0:
-            raise _fail(at, "an object only at the first level")
+        if depth > 0 and not entry_item:
+            raise _fail(at, "an object only at the first level or as a top-level array's entry")
         f["fields"] = _properties(raw, at, depth + 1, allow_section=allow_section)
         for sub in f["fields"]:
             if sub["type"] == "object":
-                raise _fail(at, "an object only at the first level")
+                raise _fail(at, "an object only at the first level or as a top-level array's entry")
     for v in f["enum"] or []:
         why = value_error(f, v)
         if why:

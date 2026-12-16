@@ -87,6 +87,27 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(properties["guest_dm_owner_note"]["maxLength"], 2000)
         self.assertEqual(properties["guest_dm_full_session"]["type"], "boolean")
         self.assertEqual(properties["guest_dm_full_session"]["default"], False)
+
+        # The Hub decodes this key as []visitorRule (nwverse/persona larkxdm.receive); a string array would fail
+        # that decode and silently drop every per-visitor rule. It is therefore a top-level flat object list, which
+        # the Hub's schema accepts (plain object lists, nwverse/persona#26303) and scripts/config_form.py mirrors.
+        rules = properties["guest_dm_visitor_rules"]
+        self.assertEqual(rules["type"], "array")
+        self.assertEqual(rules["maxItems"], 32)
+        self.assertEqual(rules["default"], [])
+        item = rules["items"]
+        self.assertEqual(item["type"], "object")
+        self.assertEqual(item["required"], ["sender_id", "rules"])
+        self.assertEqual(set(item["properties"]), {"sender_id", "chat_id", "rules"})
+        self.assertEqual(item["properties"]["sender_id"]["maxLength"], 128)
+        self.assertEqual(item["properties"]["chat_id"]["maxLength"], 128)
+        self.assertEqual(item["properties"]["rules"]["maxLength"], 2000)
+        # The repository mirror must accept the shipped shape (the exact == manifests gate).
+        import sys
+        scripts_dir = Path(__file__).resolve().parents[3] / "scripts"
+        sys.path.insert(0, str(scripts_dir))
+        import config_form
+        config_form.check(self.manifest)
         integers = {
             "guest_dm_per_sender_hourly": (1, 60, 8),
             "guest_dm_per_sender_daily": (1, 200, 30),
