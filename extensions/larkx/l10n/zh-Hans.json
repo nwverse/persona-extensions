@@ -1,0 +1,31 @@
+{
+  "configuration": {
+    "guest_dm_owner_note": {
+      "title": "给访客助手的本人说明",
+      "description": "最多 2000 字，可选。所有私聊访客的全局默认边界，本身不开放任何数据或权限；某位访客配置了专属规则时，以访客规则为准。"
+    },
+    "guest_dm_readonly_tools": {
+      "title": "开放普通只读工具档",
+      "description": "开启后，获准访客可实时查询知识库（kb_list/kb_get/kb_search）、任务与待办（task_list/task_get/todo_list/todo_get）以及主人的 Agent（agents_list/agent_read）。全部只读；写入、执行、外发、邮件、设置和密钥工具一律不开放。项目范围与回答边界仍由提示词和访客规则约束。"
+    },
+    "guest_dm_full_session": {
+      "title": "访客私聊使用普通 Persona 会话",
+      "description": "默认关闭（走隔离访客会话）。开启后，获准私聊访客改为新开或复用普通 Persona 会话，可使用知识库、待办与跨对话协作能力整理答复；回复仍须经 larkx_guest_reply 与现有审核策略（建议配合 model_and_rules 与先确认模式使用）。关闭后下一条请求立即切回隔离会话。"
+    },
+    "guest_dm_visitor_rules": {
+      "title": "按访客的规则文本",
+      "description": "最多 32 条，每条精确匹配一个发送者 ID（可再限定私聊 ID）。rules 是该访客专属的回答边界，最多 2000 字，优先于全局本人说明；未配置的访客继续使用全局说明。chat_id 留空表示对该发送者的所有私聊生效。",
+      "properties": {
+        "sender_id": {
+          "title": "访客发送者 ID"
+        },
+        "chat_id": {
+          "title": "私聊 ID（可留空）"
+        },
+        "rules": {
+          "title": "该访客的规则文本"
+        }
+      }
+    }
+  }
+}

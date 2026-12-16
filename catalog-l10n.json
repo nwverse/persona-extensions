@@ -2550,5 +2550,27 @@
         "文字起こし"
       ]
     }
+  },
+  "dispatch-policy": {
+    "en": {
+      "name": "Model Dispatch Policy",
+      "description": "Read-only model-dispatch judgement for the Persona hub: maps trusted task types and execution quality or stall snapshots to route, retry, handoff or keep proposals with stable reason codes. It never executes, writes configuration or changes a running task; uncertain input safely keeps the hub's original dispatch. The first release is shadow observation only.",
+      "tags": [
+        "Dispatch",
+        "Models",
+        "Policy",
+        "Agents"
+      ]
+    },
+    "ja": {
+      "name": "モデル振り分けポリシー",
+      "description": "Persona Hub のための読み取り専用モデル振り分け判定です。信頼されたタスク種別と実行中の品質・停滞スナップショットを、ルート・リトライ・引き継ぎ・維持の提案と安定した理由コードに変換します。実行や設定変更、実行中タスクの変更は行わず、不明な入力は Hub の元の振り分けに安全に維持します。初版はシャドウ観察のみです。",
+      "tags": [
+        "振り分け",
+        "モデル",
+        "ポリシー",
+        "エージェント"
+      ]
+    }
   }
 }

@@ -1,0 +1,31 @@
+{
+  "configuration": {
+    "guest_dm_owner_note": {
+      "title": "ゲストアシスタントへのオーナー指示",
+      "description": "最大2000文字、任意。すべての個人チャット訪問者に対するグローバルな境界ルールで、これ自体でデータや権限は開きません。訪問者ごとのルールがある場合はそちらが優先されます。"
+    },
+    "guest_dm_readonly_tools": {
+      "title": "標準の読み取り専用ツール群を有効化",
+      "description": "有効にすると、許可された訪問者はライブのナレッジベース（kb_list/kb_get/kb_search）、タスクとToDo（task_list/task_get/todo_list/todo_get）、オーナーのAgent（agents_list/agent_read）を照会できます。すべて読み取り専用で、書き込み・実行・送信・メール・設定・シークレットのツールは一切公開されません。プロジェクト範囲と回答境界はプロンプトと訪問者ルールで制御されます。"
+    },
+    "guest_dm_full_session": {
+      "title": "DMゲストに通常のPersona会話を使う",
+      "description": "既定はオフ（隔離ゲスト会話）。オンにすると、許可された個人チャット訪問者に対して通常のPersona会話を開き（または再利用し）、ナレッジベース・タスク・会話間連携で回答を作成します。送信出口は引き続き larkx_guest_reply と設定済みの審閲ポリシー（model_and_rules と確認モード併用推奨）のみです。オフに戻すと次のリクエストから隔離会話に戻ります。"
+    },
+    "guest_dm_visitor_rules": {
+      "title": "訪問者ごとのルール",
+      "description": "最大32件。各件は正確な送信者ID（必要なら個人チャットID）に一致します。rules はその訪問者専用の回答境界で最大2000文字、グローバルなオーナー指示より優先されます。未設定の訪問者はグローバル指示を使います。chat_id が空なら、その送信者のすべての個人チャットに適用されます。",
+      "properties": {
+        "sender_id": {
+          "title": "訪問者の送信者ID"
+        },
+        "chat_id": {
+          "title": "個人チャットID（任意）"
+        },
+        "rules": {
+          "title": "この訪問者へのルール文"
+        }
+      }
+    }
+  }
+}

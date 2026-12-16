@@ -1138,6 +1138,26 @@ class RealBackend:
     def history(self, chat, positions):
         return [normalize(m, self._extract_key) for m in self._client.pull_history(chat, positions)]
 
+    def topic_cards(self, chat, root, topic, trigger, before, limit):
+        from larkx.proto import decoders
+        from .topic_cards import read_topic_cards
+
+        def decode(v):
+            kind = decoders.enum_to_int(v.get("type", 0))
+            if decoders.MSG_TYPE_NAMES.get(kind) != "CARD":
+                return None, {}
+            created = float(v.get("createTime") or 0)
+            at = float(v["createTimeMs"]) / 1000 if v.get("createTimeMs") else created
+            if at > 1e12:
+                at /= 1000
+            _, data = decoders.decode_message_content(kind, v.get("content", b""))
+            return {
+                "id": str(v["id"]), "chat": chat, "root": root, "type": "CARD",
+                "sender": _clean_id(v.get("fromId")), "at": at,
+            }, data or {}
+
+        return read_topic_cards(self._client.api, decode, chat, root, topic, trigger, before, limit)
+
     def messages_by_ids(self, chat, ids):
         """Messages of chat by their ids (messages.PullMessagesByIdsRequest), decoded the way history decodes them;
         one the server does not return, or one of another chat, is left out."""
