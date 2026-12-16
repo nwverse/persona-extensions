@@ -203,11 +203,12 @@ func TestMCPQualityRulesUnchangedByStallLockdown(t *testing.T) {
 
 // TestMCPQualityEmptyWhitelistFailsClosed is the direct MCP assertion for
 // review P1: a second quality failure with an omitted allowed_routes must not
-// emit a handoff to sol_max.
+// emit a handoff to sol_max. The contract's first-failure retry changes no
+// route and must still succeed with an empty/omitted whitelist.
 func TestMCPQualityEmptyWhitelistFailsClosed(t *testing.T) {
 	for _, allowed := range []any{nil, []string{}} {
 		args := map[string]any{
-			"schema_version": 1, "action_key": "k-empty-wl", "phase": "execution",
+			"schema_version": 1, "action_key": "k-empty-wl-two", "phase": "execution",
 			"task_type": "development", "signal": "quality",
 			"current_route": "seed", "quality_failures": 2,
 			"trigger_id": "e1", "failure_id": "f1",
@@ -217,7 +218,20 @@ func TestMCPQualityEmptyWhitelistFailsClosed(t *testing.T) {
 		}
 		resp := decodeText(t, callDecide(t, args))
 		if resp.Action != policy.ActionKeep || resp.Route != "" || resp.Reason != policy.ReasonNoAllowedRoutes {
-			t.Fatalf("empty/omitted whitelist must fail closed, got %+v", resp)
+			t.Fatalf("empty/omitted whitelist must fail closed at handoff, got %+v", resp)
+		}
+
+		one := map[string]any{
+			"schema_version": 1, "action_key": "k-empty-wl-one", "phase": "execution",
+			"task_type": "development", "signal": "quality",
+			"current_route": "seed", "quality_failures": 1,
+			"trigger_id": "e1", "failure_id": "f1",
+		}
+		if allowed != nil {
+			one["allowed_routes"] = allowed
+		}
+		if r := decodeText(t, callDecide(t, one)); r.Action != policy.ActionRetry || r.Route != "" || r.Reason != policy.ReasonQualityRetryFirst {
+			t.Fatalf("first retry must not be whitelist-gated, got %+v", r)
 		}
 	}
 }

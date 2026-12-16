@@ -282,6 +282,25 @@ func TestQualityWhitelistFailClosed(t *testing.T) {
 			t.Fatalf("empty whitelist must fail closed, got %+v", got)
 		}
 	})
+	// Contract line 51: the first failure is a non-route retry ("1 retry",
+	// route empty); only the second failure needs a whitelisted next tier.
+	// An omitted/empty whitelist therefore must NOT block the first retry.
+	t.Run("omitted whitelist still retries first failure", func(t *testing.T) {
+		req := qualityTwo(nil)
+		req.QualityFailures = intPtr(1)
+		got := Decide(req)
+		if got.Action != ActionRetry || got.Route != "" || got.Reason != ReasonQualityRetryFirst {
+			t.Fatalf("first retry must not be whitelist-gated, got %+v", got)
+		}
+	})
+	t.Run("empty whitelist still retries first failure", func(t *testing.T) {
+		req := qualityTwo([]string{})
+		req.QualityFailures = intPtr(1)
+		got := Decide(req)
+		if got.Action != ActionRetry || got.Route != "" || got.Reason != ReasonQualityRetryFirst {
+			t.Fatalf("first retry must not be whitelist-gated, got %+v", got)
+		}
+	})
 	t.Run("whitelist without next tier keeps", func(t *testing.T) {
 		req := qualityTwo([]string{RouteSeed})
 		got := Decide(req)
