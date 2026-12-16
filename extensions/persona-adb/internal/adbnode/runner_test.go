@@ -1,0 +1,107 @@
+package adbnode
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+)
+
+// fakeADBPath points Runner at the POSIX fake adb script in testdata.
+func fakeADBPath(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake adb script is POSIX shell")
+	}
+	p := filepath.Join("testdata", "fake_adb.sh")
+	if err := os.Chmod(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func newTestRunner(t *testing.T, uiMode string) *Runner {
+	t.Helper()
+	t.Setenv("FAKE_UI_MODE", uiMode)
+	r := New(fakeADBPath(t))
+	r.Sleep = func(ctx context.Context, d time.Duration) error { return nil }
+	return r
+}
+
+func TestDevicesParse(t *testing.T) {
+	r := newTestRunner(t, "menu")
+	res := r.Devices(context.Background())
+	if !res.OK {
+		t.Fatalf("devices failed: %s", res.Message)
+	}
+	if len(res.Devices) != 2 {
+		t.Fatalf("got %d devices: %+v", len(res.Devices), res.Devices)
+	}
+	if res.Devices[1].Serial != "10.0.0.5:37123" || res.Devices[1].Model != "Mi_Test" {
+		t.Fatalf("second device wrong: %+v", res.Devices[1])
+	}
+	if res.ADBVersion == "" {
+		t.Fatal("adb version not captured")
+	}
+}
+
+func TestShellArgv(t *testing.T) {
+	r := newTestRunner(t, "menu")
+	res := r.Shell(context.Background(), "emulator-5554", []string{"input", "tap", "100", "200"}, 5, 4096)
+	if !res.OK {
+		t.Fatalf("shell failed: %v %s", res.ExitCode, res.Message)
+	}
+}
+
+func TestScreenshotPNG(t *testing.T) {
+	r := newTestRunner(t, "menu")
+	res := r.Screenshot(context.Background(), "emulator-5554")
+	if !res.OK {
+		t.Fatalf("screenshot failed: %s", res.Message)
+	}
+	if res.DataKind != "png" || len(res.DataB64) < 40 {
+		t.Fatalf("bad screenshot result kind=%s len=%d", res.DataKind, len(res.DataB64))
+	}
+}
+
+func TestInputTextMenuFlow(t *testing.T) {
+	r := newTestRunner(t, "menu")
+	rep := r.InputText(context.Background(), TextOptions{
+		Serial: "10.0.0.5:37123", Text: "年终总结", X: 540, Y: 1200,
+	})
+	if !rep.OK {
+		t.Fatalf("text flow failed: %s steps=%+v", rep.Message, rep.Steps)
+	}
+	if rep.Path != "menu" {
+		t.Fatalf("path = %s want menu", rep.Path)
+	}
+	if rep.Menu == nil || rep.Menu.X != 270 || rep.Menu.Y != 1730 {
+		t.Fatalf("menu target wrong: %+v", rep.Menu)
+	}
+	if rep.Clipboard != "cmd_clipboard" {
+		t.Fatalf("clipboard method = %q", rep.Clipboard)
+	}
+}
+
+func TestInputTextMenuMissingFallsBackToADBKeyboard(t *testing.T) {
+	r := newTestRunner(t, "nomenu")
+	rep := r.InputText(context.Background(), TextOptions{
+		Serial: "d", Text: "abc", X: 1, Y: 2, UseADBKeyboard: true,
+	})
+	if !rep.OK {
+		t.Fatalf("expected adbkeyboard fallback success, got %s", rep.Message)
+	}
+	if rep.Path != "adbkeyboard" {
+		t.Fatalf("path = %s want adbkeyboard", rep.Path)
+	}
+}
+
+func TestMissingADB(t *testing.T) {
+	r := New("/nonexistent/adb-bin")
+	res := r.Devices(context.Background())
+	if res.OK || res.Error != "adb_missing" {
+		t.Fatalf("expected adb_missing, got %+v", res)
+	}
+}
