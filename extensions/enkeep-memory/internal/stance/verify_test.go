@@ -44,51 +44,78 @@ func TestValidateAndClassify_RejectsAIOperationRules(t *testing.T) {
 			Confidence:    ConfidenceHigh,
 		},
 		{
+			Layer:         LayerStance,
+			Domain:        DomainWork,
+			Topic:         "answer brevity",
+			TopicAliases:  []string{"word limit"},
+			StanceSummary: "Keep answers under 200 words and lead with the conclusion",
+			Quote:         "keep answers under 200 words and lead with the conclusion",
+			Confidence:    ConfidenceHigh,
+		},
+		{
+			Layer:         LayerStance,
+			Domain:        DomainWork,
+			Topic:         "dependency hygiene",
+			TopicAliases:  []string{"coding deps"},
+			StanceSummary: "Don't add new third-party dependencies when writing code for me",
+			Quote:         "do not add new third-party dependencies when writing code for me",
+			Confidence:    ConfidenceHigh,
+		},
+		{
+			Layer:         LayerStance,
+			Domain:        DomainWork,
+			Topic:         "handbook citations",
+			TopicAliases:  []string{"page numbers"},
+			StanceSummary: "Always cite page numbers when quoting the handbook",
+			Quote:         "always cite page numbers when quoting the handbook",
+			Confidence:    ConfidenceHigh,
+		},
+		{
 			Layer:              LayerDomainPrinciple,
 			Domain:             DomainWork,
 			Topic:              "回复规范",
-			StanceSummary:      "助手每次回复都要先给两行结论",
+			StanceSummary:      "助手每次回复控制在 200 字以内并先给结论",
 			ReasoningPrinciple: "先看结论再展开细节",
-			Counterexample:     "简单确认除外",
-			Quote:              "每次回复先给两行结论",
+			Counterexample:     "长文翻译除外",
+			Quote:              "每次回复控制在 200 字以内并先给结论",
 			Confidence:         ConfidenceHigh,
+		},
+		{
+			Layer:         LayerStance,
+			Domain:        DomainWork,
+			Topic:         "语言习惯",
+			TopicAliases:  []string{"回复语言"},
+			StanceSummary: "用中文回复，先给结论再展开",
+			Quote:         "用中文回复，先给结论再展开",
+			Confidence:    ConfidenceHigh,
+		},
+		{
+			Layer:         LayerStance,
+			Domain:        DomainWork,
+			Topic:         "进度同步",
+			TopicAliases:  []string{"汇报格式"},
+			StanceSummary: "汇报进展时附上链接和验证证据",
+			Quote:         "汇报进展时附上链接和验证证据",
+			Confidence:    ConfidenceHigh,
+		},
+		{
+			Layer:         LayerStance,
+			Domain:        DomainWork,
+			Topic:         "页码标注",
+			TopicAliases:  []string{"参考页码"},
+			StanceSummary: "回答前先附参考页码",
+			Quote:         "回答前先附参考页码",
+			Confidence:    ConfidenceHigh,
 		},
 		{
 			Layer:              LayerDomainPrinciple,
 			Domain:             DomainWork,
-			Topic:              "代码提交流程",
-			StanceSummary:      "代理在提交代码前必须先跑测试",
-			ReasoningPrinciple: "避免把破坏性改动推进主干",
-			Counterexample:     "纯文档勘误除外",
-			Quote:              "提交代码前必须先跑测试",
+			Topic:              "代码格式化",
+			StanceSummary:      "代理在提交代码前必须自动格式化",
+			ReasoningPrinciple: "保持仓库格式一致",
+			Counterexample:     "第三方生成文件除外",
+			Quote:              "代理在提交代码前必须自动格式化",
 			Confidence:         ConfidenceHigh,
-		},
-		{
-			Layer:         LayerStance,
-			Domain:        DomainWork,
-			Topic:         "修改边界",
-			TopicAliases:  []string{"模块范围"},
-			StanceSummary: "改动只走本扩展模块，不要顺手改其他目录",
-			Quote:         "改动只走本扩展模块",
-			Confidence:    ConfidenceHigh,
-		},
-		{
-			Layer:         LayerStance,
-			Domain:        DomainWork,
-			Topic:         "需求讨论",
-			TopicAliases:  []string{"协作方式"},
-			StanceSummary: "方案过重时先质疑必要性再动手实现",
-			Quote:         "方案过重时先质疑必要性",
-			Confidence:    ConfidenceHigh,
-		},
-		{
-			Layer:         LayerStance,
-			Domain:        DomainWork,
-			Topic:         "scope check",
-			TopicAliases:  []string{"task scope"},
-			StanceSummary: "Always confirm scope with me before expanding the task",
-			Quote:         "confirm scope with me before expanding the task",
-			Confidence:    ConfidenceHigh,
 		},
 	}
 
@@ -101,13 +128,20 @@ func TestValidateAndClassify_RejectsAIOperationRules(t *testing.T) {
 }
 
 func TestIsAIOperationRule_DoesNotBlockDomainStances(t *testing.T) {
-	// Real domain/business/architecture stances that mention AI, models, routing,
-	// extensions, prompts, reporting, or information must NEVER be misclassified
-	// as assistant operational rules.
+	// Real domain/business/industry stances — including opinions about AI, voice
+	// assistants, agent platforms/frameworks, copilot markets, models, routing,
+	// extensions, reporting, and information architecture — must NEVER be blocked.
 	domainCases := []struct {
 		topic   string
 		summary string
 	}{
+		{"医疗影像", "AI 必须作为辅助诊断工具，不得替代医生的最终判断"},
+		{"智能座舱", "车载语音助手必须优先保证离线可用"},
+		{"企业服务", "智能体平台应该优先支持私有化部署"},
+		{"clinical ai", "AI should augment radiologists rather than replace them"},
+		{"voice product", "Voice assistant adoption should be measured by weekly retention"},
+		{"copilot market", "We should target mid-market accounts first"},
+		{"agent ecosystem", "Agent frameworks must expose tools through open protocols"},
 		{"内容审核", "AI在排序阶段不替代人工审核"},
 		{"架构演进", "系统可扩展性必须优先于短期指标"},
 		{"浏览器生态", "Browser extension growth should be measured by retention"},
@@ -120,7 +154,7 @@ func TestIsAIOperationRule_DoesNotBlockDomainStances(t *testing.T) {
 	}
 
 	for _, tc := range domainCases {
-		if IsAIOperationRule(tc.topic, tc.summary, "Engineering trade-off", "Small prototypes") {
+		if IsAIOperationRule(tc.topic, tc.summary, "Industry trade-off", "Small prototypes") {
 			t.Errorf("domain stance wrongly blocked as AI rule: topic=%q summary=%q", tc.topic, tc.summary)
 		}
 	}
@@ -200,6 +234,29 @@ func TestValidateAndClassify_QuoteVerificationAndOtherSpeakerRejection(t *testin
 			Projects:      []string{"atlas-core"},
 			StanceSummary: "Keep API schemas strictly additive",
 			Quote:         "totally fabricated sentence that never appeared in the document",
+		}, ctx)
+		if reason != RejectMissingQuote {
+			t.Fatalf("got %q, want %q", reason, RejectMissingQuote)
+		}
+	})
+
+	t.Run("punctuation or emoji only UnitBody rejects fabricated quote", func(t *testing.T) {
+		ctx := SpeakerContext{
+			Source:          "docs",
+			Ref:             "docs/emoji-only",
+			Day:             "2026-12-12",
+			SpeakerStatus:   SpeakerVerifiedSelf,
+			SpeakerVerified: true,
+			Projects:        []string{"atlas-core"},
+			UnitBody:        "😀🎉...!!!",
+		}
+		_, reason := ValidateAndClassify(Candidate{
+			Layer:         LayerStance,
+			Domain:        DomainWork,
+			Topic:         "api versioning",
+			Projects:      []string{"atlas-core"},
+			StanceSummary: "Keep API schemas strictly additive",
+			Quote:         "fabricated quote on emoji-only body",
 		}, ctx)
 		if reason != RejectMissingQuote {
 			t.Fatalf("got %q, want %q", reason, RejectMissingQuote)

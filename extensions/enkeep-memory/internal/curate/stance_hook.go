@@ -10,7 +10,6 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stance"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
 )
 
@@ -143,7 +142,7 @@ func buildStanceUnitsFromAdmitted(day string, admitted []triage.Decision, byRef 
 		var selfLines, totalLines, reportedLines int
 		var ownerLines, otherLines []string
 		for _, ln := range u.Lines {
-			if len(d.Shown) > 0 && !d.Shown[ln.N] {
+			if !d.Shown[ln.N] {
 				continue
 			}
 			txt := strings.TrimSpace(ln.Body)
@@ -202,6 +201,9 @@ func buildStanceUnitsFromAdmitted(day string, admitted []triage.Decision, byRef 
 		}
 
 		body := bodyBuf.String()
+		if strings.TrimSpace(body) == "" {
+			continue
+		}
 		isRec := strings.HasPrefix(ref, "recordings/") || strings.EqualFold(meta.Kind, "recording")
 
 		// Determine speaker epistemic provenance conservatively:
@@ -272,10 +274,12 @@ func sourceCodeForRef(ref, kind string) string {
 	}
 }
 
-// runDailyStancePassUnlocked runs incremental stance extraction OUTSIDE c.St.Lock()
-// and OUTSIDE stances-state.lock during model calls, bounded by BackgroundPaused,
-// MemoryGuard, ModelGate, and a per-day unit cap, then merges atomically under
-// <dir>/stances-state.lock. Never mutates state.json or ledger-state.json.
+// runDailyStancePassUnlocked runs incremental stance extraction AFTER
+// commitTwoPhaseLocked, OUTSIDE c.St.Lock() and OUTSIDE stances-state.lock
+// during model calls, bounded by BackgroundPaused, MemoryGuard, ModelGate, and
+// a per-day unit cap, then merges atomically under <dir>/stances-state.lock.
+// Run summaries and token counters are persisted strictly inside
+// stances-state.json (never mutating state.json or ledger-state.json).
 func (c *Curator) runDailyStancePassUnlocked(
 	ctx context.Context,
 	day, dir string,
@@ -283,7 +287,6 @@ func (c *Curator) runDailyStancePassUnlocked(
 	rawModel model.Model,
 	rt *model.Route,
 	cfg Config,
-	usage *bufferedUsage,
 ) (stance.BatchReport, error) {
 	if c == nil || rawModel == nil || rt == nil || dir == "" || len(sUnits) == 0 {
 		return stance.BatchReport{}, nil
@@ -300,12 +303,8 @@ func (c *Curator) runDailyStancePassUnlocked(
 	}
 	memGuard := history.NewMemoryGuard(int64(hl.MemoryYieldMiB), sampler)
 
-	m := rawModel
-	if usage != nil {
-		m = &model.Metered{Model: rawModel, Usage: usage, Day: day}
-	}
-
-	rep, _, err := stance.ApplyUnitsLocked(ctx, dir, m, rt, sUnits, stance.RunOptions{
+	rep, _, err := stance.ApplyUnitsLocked(ctx, dir, rawModel, rt, sUnits, stance.RunOptions{
+		Day:           day,
 		SkipProcessed: true,
 		DryRun:        false,
 		MaxUnits:      maxUnits,
@@ -315,24 +314,4 @@ func (c *Curator) runDailyStancePassUnlocked(
 		Logf:          c.Logf,
 	})
 	return rep, err
-}
-
-// recordStanceRunCounts records only non-zero stance pass counters on run.Counts
-// so off/empty days add zero stance_* keys to state.json.
-func recordStanceRunCounts(run *store.Run, rep stance.BatchReport) {
-	if run == nil || run.Counts == nil {
-		return
-	}
-	setNZ := func(k string, v int) {
-		if v > 0 {
-			run.Counts[k] = v
-		}
-	}
-	setNZ("stance_scanned", rep.Scanned)
-	setNZ("stance_extracted", rep.Extracted)
-	setNZ("stance_inserted", rep.Inserted)
-	setNZ("stance_updated", rep.Updated)
-	setNZ("stance_superseded", rep.Superseded)
-	setNZ("stance_rejected", rep.Rejected)
-	setNZ("stance_skipped_metadata_only", rep.SkippedMetadataOnly)
 }

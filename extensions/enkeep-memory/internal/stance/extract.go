@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
@@ -247,7 +248,14 @@ func ExtractUnit(ctx context.Context, m model.Model, rt *model.Route, u Unit, ex
 	}
 	// Post-response assertion: discard any answer produced by a forbidden
 	// or out-of-chain model so unauthorized output can never enter stances-state.json.
-	if !ModelMatchesAllowedChain(resp.Model, chain) {
+	// Explicit offline model.File replay (-model-dir) is permitted when it returns
+	// its fixed "file" marker; all Hub/CLI/Pi models must match chain strictly.
+	isFileReplay := false
+	switch m.(type) {
+	case model.File, *model.File:
+		isFileReplay = strings.EqualFold(strings.TrimSpace(resp.Model), "file")
+	}
+	if !isFileReplay && !ModelMatchesAllowedChain(resp.Model, chain) {
 		return ExtractResult{}, fmt.Errorf("%w: response model %q is outside allowed chain %v",
 			ErrNoAllowedModel, resp.Model, chain)
 	}
@@ -395,6 +403,7 @@ func truncateRunes(s string, maxRunes int) string {
 
 // RunOptions controls batch extraction into a stance.State.
 type RunOptions struct {
+	Day           string // optional YYYY-MM-DD recorded in State.LastRun
 	SkipProcessed bool
 	DryRun        bool
 	MaxUnits      int // optional cap on attempted units per run (0: unlimited)
@@ -467,12 +476,32 @@ func ApplyUnitsLocked(ctx context.Context, dir string, m model.Model, rt *model.
 		return BatchReport{}, nil, err
 	}
 	staged, rep, extractErr := extractBatchUnlocked(ctx, snapshot, m, cleanRoute, units, opts)
-	if opts.DryRun || len(staged) == 0 {
+	shouldRecordRun := !opts.DryRun && (len(staged) > 0 || rep.Yielded || rep.Scanned > 0)
+	if !shouldRecordRun {
 		return rep, snapshot, extractErr
 	}
 	var finalState *State
 	lockErr := WithLock(dir, func(fresh *State) (bool, error) {
 		applyStagedResults(fresh, staged, &rep, opts.Logf)
+		if rep.StateDirty || rep.Yielded {
+			fresh.LastRun = &RunSummary{
+				Day:                 strings.TrimSpace(opts.Day),
+				At:                  time.Now().UTC().Format(time.RFC3339),
+				Scanned:             rep.Scanned,
+				Attempted:           rep.Attempted,
+				Extracted:           rep.Extracted,
+				Inserted:            rep.Inserted,
+				Updated:             rep.Updated,
+				Superseded:          rep.Superseded,
+				Rejected:            rep.Rejected,
+				SkippedMetadataOnly: rep.SkippedMetadataOnly,
+				Yielded:             rep.Yielded,
+				YieldReason:         rep.YieldReason,
+				InTokens:            rep.InTokens,
+				OutTokens:           rep.OutTokens,
+			}
+			rep.StateDirty = true
+		}
 		finalState = fresh
 		return rep.StateDirty, nil
 	})

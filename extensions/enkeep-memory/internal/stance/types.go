@@ -160,12 +160,33 @@ func (r Record) IsStaleOnly() bool {
 	return true
 }
 
+// RunSummary captures the latest incremental or backfill pass metadata inside
+// stances-state.json without polluting state.json.
+type RunSummary struct {
+	Day                 string `json:"day,omitempty"`
+	At                  string `json:"at,omitempty"`
+	Scanned             int    `json:"scanned,omitempty"`
+	Attempted           int    `json:"attempted,omitempty"`
+	Extracted           int    `json:"extracted,omitempty"`
+	Inserted            int    `json:"inserted,omitempty"`
+	Updated             int    `json:"updated,omitempty"`
+	Superseded          int    `json:"superseded,omitempty"`
+	Rejected            int    `json:"rejected,omitempty"`
+	SkippedMetadataOnly int    `json:"skipped_metadata_only,omitempty"`
+	Yielded             bool   `json:"yielded,omitempty"`
+	YieldReason         string `json:"yield_reason,omitempty"`
+	RouteError          string `json:"route_error,omitempty"`
+	InTokens            int    `json:"in_tokens,omitempty"`
+	OutTokens           int    `json:"out_tokens,omitempty"`
+}
+
 // State is the root JSON object persisted in <dataDir>/stances-state.json.
 type State struct {
 	Version       int                `json:"version"`
 	UpdatedAt     string             `json:"updated_at,omitempty"`
 	Records       map[string]*Record `json:"records"`
 	ProcessedRefs map[string]string  `json:"processed_refs,omitempty"` // ref -> deterministic fingerprint
+	LastRun       *RunSummary        `json:"last_run,omitempty"`
 }
 
 // Candidate is the unverified extraction output produced by the model or caller

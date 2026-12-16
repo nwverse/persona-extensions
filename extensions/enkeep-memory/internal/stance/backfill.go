@@ -160,6 +160,7 @@ type StatusSummary struct {
 	ByDomain          map[string]int `json:"by_domain"`
 	ByStatus          map[string]int `json:"by_status"`
 	ByConfidence      map[string]int `json:"by_confidence"`
+	LastRun           *RunSummary    `json:"last_run,omitempty"`
 }
 
 // Summarize computes deterministic aggregate metrics for st.
@@ -177,6 +178,10 @@ func Summarize(st *State) StatusSummary {
 	s.UpdatedAt = st.UpdatedAt
 	s.ProcessedRefsSize = len(st.ProcessedRefs)
 	s.Exportable = len(st.ActiveRecords())
+	if st.LastRun != nil {
+		cp := *st.LastRun
+		s.LastRun = &cp
+	}
 
 	for _, r := range st.SortedRecords() {
 		s.Total++

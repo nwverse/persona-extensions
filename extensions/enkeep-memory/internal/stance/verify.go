@@ -453,133 +453,309 @@ func ValidateAndClassify(cand Candidate, src SpeakerContext) (Record, RejectReas
 }
 
 // IsAIOperationRule reports whether a candidate is an operational directive
-// governing how an AI assistant/agent behaves toward the user (interaction,
-// replies, confirmation, tool/repo workflow) rather than the user's own
-// domain/business/technical judgement.
+// governing how an AI assistant/agent behaves toward the user (reply style,
+// formatting, reporting, confirmation, or coding-agent workflow) rather than
+// the user's own domain/business/industry judgement.
 //
-// Detection is strictly structural (subject/actor or implicit-assistant
-// interaction imperative), never blocking domain-level stances about AI
-// products, models, routing, extensibility, or prompts.
-func IsAIOperationRule(topic, summary, reasoning, counter string) bool {
-	sumLower := strings.ToLower(strings.TrimSpace(summary))
-	if sumLower == "" {
+// Detection is strictly structural over summary clauses (topic is ignored):
+//  1. Sentence-initial explicit assistant/AI/agent subject (excluding industry
+//     or product noun compounds such as "voice assistant", "agent frameworks",
+//     "智能体平台", "车载语音助手") followed within a short span by a directive
+//     modal and an assistant-interaction/delivery/coding-workflow action.
+//  2. Second-person user addressee ("for me" / "to me" / "with me" / "给我" /
+//     "向我" / "帮我") paired with an imperative/directive and an interaction,
+//     delivery, or code-authoring action.
+//  3. Subjectless imperative clauses directly instructing reply, answer,
+//     report, citation, formatting, or commit behavior.
+func IsAIOperationRule(_ string, summary, _, _ string) bool {
+	s := strings.TrimSpace(summary)
+	if s == "" {
 		return false
 	}
-	topicLower := strings.ToLower(strings.TrimSpace(topic))
-	head := strings.TrimSpace(topicLower + " " + sumLower)
-
-	// 1. Explicit AI/assistant/agent actor subjects paired with a behavioral
-	//    directive or interaction/workflow action (word-boundary matched).
-	explicitENActorDirectives := []string{
-		"assistant must", "assistant should", "assistant may not", "assistant cannot", "assistant never", "assistant always",
-		"assistant replies must", "assistant replies should", "assistant responses must", "assistant responses should",
-		"ai must", "ai should", "ai may not", "ai cannot", "ai never", "ai always",
-		"the ai must", "the ai should", "the ai may not", "the ai cannot", "the ai never",
-		"agent must", "agent should", "agent may not", "agent cannot", "agent never", "agent always",
-		"copilot must", "copilot should", "copilot never",
-		"chatbot must", "chatbot should", "chatbot never",
-		"bot must", "bot should", "bot never",
+	clauses := splitRuleClauses(s)
+	for _, cl := range clauses {
+		if isENAssistantRuleClause(cl) || isZHAssistantRuleClause(cl) {
+			return true
+		}
 	}
-	for _, p := range explicitENActorDirectives {
-		if hasASCIIPhrase(sumLower, p) {
+	return false
+}
+
+func splitRuleClauses(s string) []string {
+	parts := strings.FieldsFunc(s, func(r rune) bool {
+		switch r {
+		case '。', '！', '？', '；', ';', '\n':
+			return true
+		default:
+			return false
+		}
+	})
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+var (
+	enSubjectActors = map[string]bool{
+		"assistant": true,
+		"copilot":   true,
+		"chatbot":   true,
+		"bot":       true,
+		"agent":     true,
+		"ai":        true,
+	}
+	enBusinessAfterActor = map[string]bool{
+		"adoption": true, "market": true, "markets": true, "vendor": true, "vendors": true,
+		"framework": true, "frameworks": true, "platform": true, "platforms": true,
+		"product": true, "products": true, "ecosystem": true, "industry": true,
+		"sector": true, "pricing": true, "growth": true, "model": true, "models": true,
+		"system": true, "systems": true, "infrastructure": true, "startup": true, "startups": true,
+		"company": true, "companies": true, "architecture": true, "ranking": true,
+		"diagnostics": true, "diagnosis": true, "healthcare": true, "strategy": true,
+	}
+	enModals = map[string]bool{
+		"must": true, "should": true, "shall": true, "never": true, "always": true,
+		"cannot": true, "can't": true, "may": true, "don't": true, "do": true, "ought": true,
+	}
+	// Reply, answer, report, formatting, citation, and confirmation actions
+	// directly describe assistant-to-user output conduct.
+	enReplyDeliveryActions = map[string]bool{
+		"reply": true, "replies": true, "respond": true, "response": true, "responses": true,
+		"answer": true, "answers": true, "report": true, "reports": true,
+		"confirm": true, "ask": true, "format": true, "formatting": true,
+		"words": true, "word": true, "conclusion": true, "summary": true, "table": true,
+		"markdown": true, "fences": true, "boilerplate": true, "greetings": true,
+		"cite": true, "citation": true, "citations": true, "page": true, "pages": true,
+		"snippets": true,
+	}
+	// Coding-workflow actions qualify ONLY when paired with an explicit
+	// assistant/agent subject or second-person user addressee ("for me"), so
+	// general engineering stances (e.g. "Run offline CLI tests...") are not blocked.
+	enCodingWorkflowActions = map[string]bool{
+		"commit": true, "committing": true, "tests": true, "code": true, "coding": true,
+		"dependencies": true, "dependency": true,
+	}
+	enImperativeVerbs = map[string]bool{
+		"keep": true, "use": true, "reply": true, "respond": true, "answer": true,
+		"report": true, "lead": true, "start": true, "begin": true, "end": true,
+		"include": true, "attach": true, "omit": true, "avoid": true, "cite": true,
+		"format": true, "run": true, "confirm": true, "ask": true, "write": true,
+		"add": true, "wrap": true,
+	}
+	enNonAssistantBusinessWords = map[string]bool{
+		"financial": true, "quarterly": true, "revenue": true, "cashflow": true,
+		"customer": true, "customers": true, "market": true, "markets": true,
+		"radiologists": true, "doctors": true, "patients": true, "clinical": true,
+		"cluster": true, "latency": true, "failover": true, "benchmark": true,
+		"retention": true, "pricing": true, "protocols": true, "adoption": true,
+	}
+)
+
+func tokenizeENWords(s string) []string {
+	var words []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			words = append(words, cur.String())
+			cur.Reset()
+		}
+	}
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '\'' {
+			cur.WriteRune(r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return words
+}
+
+func isENAssistantRuleClause(clause string) bool {
+	words := tokenizeENWords(clause)
+	if len(words) < 3 {
+		return false
+	}
+	hasReplyAction := false
+	hasCodingAction := false
+	for _, w := range words {
+		if enReplyDeliveryActions[w] {
+			hasReplyAction = true
+		}
+		if enCodingWorkflowActions[w] {
+			hasCodingAction = true
+		}
+	}
+	if !hasReplyAction && !hasCodingAction {
+		return false
+	}
+
+	// 1. Sentence-initial explicit assistant/AI/agent subject (after optional "please"/"the"/"my"/"our").
+	idx := 0
+	for idx < len(words) && (words[idx] == "please" || words[idx] == "the" || words[idx] == "my" || words[idx] == "our") {
+		idx++
+	}
+	if idx < len(words) && enSubjectActors[words[idx]] {
+		// Guard against industry/product noun compounds right after the actor word.
+		if idx+1 < len(words) && enBusinessAfterActor[words[idx+1]] {
+			return false
+		}
+		// Require a directive modal within <= 2 words after the actor subject
+		// (e.g. "assistant must ...", "assistant replies should ...").
+		modalFound := false
+		limit := idx + 3
+		if limit >= len(words) {
+			limit = len(words) - 1
+		}
+		for j := idx + 1; j <= limit; j++ {
+			if enModals[words[j]] {
+				modalFound = true
+				break
+			}
+		}
+		if modalFound {
 			return true
 		}
 	}
 
-	explicitZHActors := []string{
-		"助手", "智能体", "给ai",
-		"ai必须", "ai应当", "ai应该", "ai不得", "ai不要", "ai不能", "ai回复", "ai回答", "ai汇报",
-		"代理必须", "代理应当", "代理应该", "代理不得", "代理不要", "代理不能", "代理在提交", "代理提交",
+	// 2. Second-person user addressee ("for me" / "to me" / "with me" / "ask me" / "tell me")
+	//    paired with an imperative or modal and an interaction/delivery/coding action.
+	hasAddressee := false
+	for i := 0; i < len(words); i++ {
+		if words[i] == "me" && i > 0 {
+			prev := words[i-1]
+			if prev == "for" || prev == "to" || prev == "with" || prev == "ask" || prev == "tell" || prev == "show" || prev == "confirm" {
+				hasAddressee = true
+				break
+			}
+		}
 	}
-	zhDirectives := []string{
-		"必须", "应该", "应当", "不得", "不要", "禁止", "优先",
-		"先问", "先查", "先确认", "先质疑",
-		"回复", "回答", "汇报", "附带", "格式化", "跑测试", "提交", "只改", "只走",
+	if hasAddressee {
+		hasDir := enImperativeVerbs[words[0]] || enModals[words[0]]
+		if !hasDir && len(words) >= 2 && (words[0] == "always" || words[0] == "never" || words[0] == "please" || words[0] == "don't" || words[0] == "do") {
+			hasDir = true
+		}
+		if hasDir {
+			return true
+		}
 	}
-	for _, actor := range explicitZHActors {
-		if strings.Contains(sumLower, actor) {
-			for _, dir := range zhDirectives {
-				if strings.Contains(sumLower, dir) {
-					return true
-				}
+
+	// 3. Subjectless imperative clause (verb at position 0, or after always/never/please/don't/do not)
+	//    directing assistant-to-user reply/answer/report/formatting/citation behavior.
+	if !hasReplyAction {
+		return false
+	}
+	vIdx := 0
+	if words[0] == "always" || words[0] == "never" || words[0] == "please" || words[0] == "don't" {
+		vIdx = 1
+	} else if len(words) >= 2 && words[0] == "do" && words[1] == "not" {
+		vIdx = 2
+	}
+	if vIdx < len(words) && enImperativeVerbs[words[vIdx]] {
+		for _, w := range words {
+			if enNonAssistantBusinessWords[w] {
+				return false
+			}
+		}
+		return true
+	}
+
+	return false
+}
+
+var (
+	zhSubjectActors = []string{"助手", "智能体", "代理", "机器人", "ai"}
+	zhBusinessAfter = []string{
+		"产品", "平台", "赛道", "市场", "框架", "厂商", "系统", "方案", "模型",
+		"行业", "生态", "技术", "能力", "应用", "工具", "服务", "定价", "增长",
+		"架构", "研发", "诊断", "医疗", "客服", "语音",
+	}
+	zhDirectives = []string{
+		"必须", "应该", "应当", "不得", "不要", "不能", "禁止", "总是", "一律",
+		"优先", "控制", "自动", "先", "附", "用中文", "用英文",
+	}
+	zhInteractionActions = []string{
+		"回复", "回答", "汇报", "确认", "询问", "格式", "字数", "字以内",
+		"结论", "表格", "页码", "链接", "证据", "代码", "提交", "测试", "依赖",
+	}
+	zhAddressees      = []string{"给我", "向我", "帮我", "对我", "问我", "和我"}
+	zhImperativeHeads = []string{
+		"用中文", "用英文", "回复", "回答", "汇报", "每次回复", "每次回答", "每次汇报",
+		"提交代码前", "提交前", "先给", "先附", "先问", "先确认", "保持回复", "控制回复",
+		"不要在回复", "不得在回复",
+	}
+)
+
+func isZHAssistantRuleClause(clause string) bool {
+	c := strings.ToLower(strings.TrimSpace(clause))
+	if c == "" {
+		return false
+	}
+	hasAction := false
+	for _, act := range zhInteractionActions {
+		if strings.Contains(c, act) {
+			hasAction = true
+			break
+		}
+	}
+	if !hasAction {
+		return false
+	}
+
+	// 1. Sentence-initial explicit subject (optionally preceded by 请/让/要求/希望).
+	trimmed := c
+	for _, lead := range []string{"请", "让", "要求", "希望"} {
+		if strings.HasPrefix(trimmed, lead) {
+			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, lead))
+			break
+		}
+	}
+	for _, actor := range zhSubjectActors {
+		if !strings.HasPrefix(trimmed, actor) {
+			continue
+		}
+		rest := strings.TrimSpace(strings.TrimPrefix(trimmed, actor))
+		// For ASCII "ai", require non-ASCII-alphanumeric boundary after "ai".
+		if actor == "ai" && len(rest) > 0 && isASCIIAlphaNum(rest[0]) {
+			continue
+		}
+		// Reject industry/product compounds directly following the actor (e.g. 智能体平台).
+		isBizCompound := false
+		for _, biz := range zhBusinessAfter {
+			if strings.HasPrefix(rest, biz) {
+				isBizCompound = true
+				break
+			}
+		}
+		if isBizCompound {
+			return false
+		}
+		for _, dir := range zhDirectives {
+			if strings.Contains(rest, dir) {
+				return true
 			}
 		}
 	}
 
-	// English explicit assistant/copilot/chatbot/coding-agent actor + word-boundary
-	// directive + assistant-interaction/workflow action.
-	if hasAnyASCIIWord(head, "assistant", "copilot", "chatbot") {
-		if hasAnyASCIIWord(sumLower, "must", "should", "never", "always", "avoid", "prefer", "reply", "replies", "respond", "format", "confirm", "ask", "wrap", "cite", "omit", "include") {
-			return true
-		}
-	}
-	if hasAnyASCIIWord(sumLower, "agent") &&
-		hasAnyASCIIWord(sumLower, "must", "should", "never", "always", "avoid", "prefer") &&
-		hasAnyASCIIWord(sumLower, "reply", "replies", "respond", "prompt", "confirm", "ask", "commit", "committing", "format", "formatting", "diff", "tests", "tool", "tools") {
-		return true
-	}
-
-	// 2. Implicit-assistant user-interaction or coding-agent workflow imperatives
-	//    that target the assistant's own conduct even without naming "assistant".
-	implicitENImperatives := []string{
-		"when replying to the user", "when answering the user",
-		"before answering the user", "before answering", "before replying",
-		"in every reply", "in every response",
-		"confirm scope with me", "confirm with me before", "ask me before", "check with me before",
-		"question necessity before", "push back when",
-		"only modify this module", "only edit files in this",
-		"run unit tests before committing", "format code before committing",
-	}
-	for _, p := range implicitENImperatives {
-		if hasASCIIPhrase(sumLower, p) {
+	// 2. Second-person user addressee ("给我"/"向我"/"帮我"/"问我") + interaction/coding action.
+	for _, addr := range zhAddressees {
+		if strings.Contains(c, addr) {
 			return true
 		}
 	}
 
-	implicitZHImperatives := []string{
-		"回答前", "回复前", "回复用户时", "每次回复", "回复时先",
-		"先质疑必要性", "先向我确认", "向我确认", "和我确认范围", "先问我",
-		"改动只走本", "只改本扩展", "只改本模块", "只改当前模块",
-		"提交前自动格式化", "提交代码前", "提交前先跑",
-	}
-	for _, p := range implicitZHImperatives {
-		if strings.Contains(sumLower, p) {
+	// 3. Subjectless imperative clause instructing reply/answer/report/commit behavior.
+	for _, head := range zhImperativeHeads {
+		if strings.HasPrefix(c, head) {
 			return true
 		}
 	}
 
 	return false
-}
-
-func hasAnyASCIIWord(s string, words ...string) bool {
-	for _, w := range words {
-		if hasASCIIWord(s, w) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasASCIIPhrase(s, phrase string) bool {
-	start := 0
-	for {
-		idx := strings.Index(s[start:], phrase)
-		if idx < 0 {
-			return false
-		}
-		pos := start + idx
-		end := pos + len(phrase)
-		leftOK := pos == 0 || !isASCIIAlphaNum(s[pos-1])
-		rightOK := end == len(s) || !isASCIIAlphaNum(s[end])
-		if leftOK && rightOK {
-			return true
-		}
-		start = pos + 1
-	}
-}
-
-func hasASCIIWord(s, word string) bool {
-	return hasASCIIPhrase(s, word)
 }
 
 func isASCIIAlphaNum(b byte) bool {
@@ -631,7 +807,11 @@ func buildCandidateSourceRefs(cand Candidate, src SpeakerContext) ([]SourceRef, 
 		return nil, RejectMissingQuote
 	}
 
-	unitBodyNorm := normalizeMatchRunes(src.UnitBody)
+	unitBodyTrimmed := strings.TrimSpace(src.UnitBody)
+	unitBodyNorm := normalizeMatchRunes(unitBodyTrimmed)
+	if unitBodyTrimmed != "" && unitBodyNorm == "" {
+		return nil, RejectMissingQuote
+	}
 	out := make([]SourceRef, 0, len(raw))
 	sawOtherSpeaker := false
 	for _, r := range raw {

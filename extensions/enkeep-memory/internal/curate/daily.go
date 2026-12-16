@@ -586,38 +586,6 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	if !dry {
 		c.finishClaimsReread()
 	}
-	// Incremental judgement-and-stance extraction (isolated sidecar stances-state.json).
-	// Runs OUTSIDE c.St.Lock() and bounded by BackgroundPaused / MemoryGuard / ModelGate / unit cap.
-	if len(stanceUnits) > 0 {
-		stanceDir := strings.TrimSpace(c.St.Dir)
-		stanceCfg := c.Config()
-		stanceRoute, routeErr := c.resolveStanceRoute()
-		if routeErr != nil {
-			c.logf("daily %s stance pass skipped (mode=%s): %v", day, stanceMode, routeErr)
-		} else if stanceDir != "" {
-			var stanceUsage bufferedUsage
-			_ = c.St.EndEventBatch()
-			c.St.Unlock()
-			stLocked = false
-
-			stanceRep, stanceErr := c.runDailyStancePassUnlocked(ctx, day, stanceDir, stanceUnits, c.Model, stanceRoute, stanceCfg, &stanceUsage)
-
-			c.St.Lock()
-			stLocked = true
-			c.St.BeginEventBatch()
-
-			stanceUsage.Flush(c.St)
-			recordStanceRunCounts(run, stanceRep)
-			if stanceErr != nil {
-				c.logf("daily %s stance pass error (mode=%s): %v", day, stanceMode, stanceErr)
-			}
-			if stanceRep.Inserted > 0 || stanceRep.Updated > 0 || stanceRep.Superseded > 0 || stanceRep.Rejected > 0 || stanceRep.Yielded {
-				c.logf("daily %s stance pass (mode=%s): scanned=%d extracted=%d inserted=%d updated=%d superseded=%d rejected=%d skipped_meta=%d yielded=%v(%s)",
-					day, stanceMode, stanceRep.Scanned, stanceRep.Extracted, stanceRep.Inserted, stanceRep.Updated, stanceRep.Superseded, stanceRep.Rejected, stanceRep.SkippedMetadataOnly, stanceRep.Yielded, stanceRep.YieldReason)
-			}
-		}
-		stanceUnits = nil
-	}
 	if c.St.HasColdTier() && !c.St.ColdLoaded() {
 		runtime.GC()
 	}
@@ -742,6 +710,47 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	}
 	_, err = c.commitTwoPhaseLocked(stage1, drainSeq)
 	memguard.Reclaim("daily")
+	// Incremental judgement-and-stance extraction runs strictly AFTER
+	// commitTwoPhaseLocked (primary state saved and published), outside
+	// c.St.Lock() and still serialized under c.runMu, so there is zero mid-run
+	// consistency window and zero mutation of state.json.
+	if err == nil && len(stanceUnits) > 0 {
+		stanceDir := strings.TrimSpace(c.St.Dir)
+		stanceCfg := c.Config()
+		stanceRoute, routeErr := c.resolveStanceRoute()
+		_ = c.St.EndEventBatch()
+		c.St.Unlock()
+		stLocked = false
+
+		if routeErr != nil {
+			c.logf("daily %s stance pass skipped (mode=%s): %v", day, stanceMode, routeErr)
+			if stanceDir != "" {
+				_ = stance.WithLock(stanceDir, func(fresh *stance.State) (bool, error) {
+					fresh.LastRun = &stance.RunSummary{
+						Day:        day,
+						At:         c.now().UTC().Format(time.RFC3339),
+						Scanned:    len(stanceUnits),
+						RouteError: routeErr.Error(),
+					}
+					return true, nil
+				})
+			}
+		} else if stanceDir != "" {
+			stanceRep, stanceErr := c.runDailyStancePassUnlocked(ctx, day, stanceDir, stanceUnits, c.Model, stanceRoute, stanceCfg)
+			if stanceErr != nil {
+				c.logf("daily %s stance pass error (mode=%s): %v", day, stanceMode, stanceErr)
+			}
+			if stanceRep.Inserted > 0 || stanceRep.Updated > 0 || stanceRep.Superseded > 0 || stanceRep.Rejected > 0 || stanceRep.Yielded {
+				c.logf("daily %s stance pass (mode=%s): scanned=%d extracted=%d inserted=%d updated=%d superseded=%d rejected=%d skipped_meta=%d yielded=%v(%s)",
+					day, stanceMode, stanceRep.Scanned, stanceRep.Extracted, stanceRep.Inserted, stanceRep.Updated, stanceRep.Superseded, stanceRep.Rejected, stanceRep.SkippedMetadataOnly, stanceRep.Yielded, stanceRep.YieldReason)
+			}
+			if stanceMode == StanceLayerOn && stanceRep.StateDirty {
+				c.St.Lock()
+				c.Publish()
+				c.St.Unlock()
+			}
+		}
+	}
 	return run, err
 }
 

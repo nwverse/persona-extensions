@@ -90,6 +90,18 @@ func TestBuildStanceUnitsFromAdmitted_ExcludesBlockedNoiseAndSlicesWindow(t *tes
 	tcfg.BlockChats = []string{"Secret Payroll"}
 	tcfg.BlockSenders = []string{"blocked-bot@example.com"}
 	tcfg.Private = []string{"confidential-token"}
+	tcfg.PinChats = []string{"Pinned Private Room"}
+
+	uPinnedAllPrivate := Unit{
+		Entity: "chats",
+		Ref:    "chats/pinned-private",
+		Day:    "2026-12-15",
+		Meta:   kbsrc.Meta{ID: "pinned-private", Kind: "group", Name: "Pinned Private Room"},
+		Lines: []norm.Line{
+			{N: 1, Speaker: "Owner", Body: "Line with confidential-token one"},
+			{N: 2, Speaker: "Owner", Body: "Line with confidential-token two"},
+		},
+	}
 
 	uBlockedChat := Unit{
 		Entity: "chats",
@@ -130,10 +142,23 @@ func TestBuildStanceUnitsFromAdmitted_ExcludesBlockedNoiseAndSlicesWindow(t *tes
 	}
 
 	byRef := map[string]*Unit{
-		uBlockedChat.Ref:   &uBlockedChat,
-		uBlockedSender.Ref: &uBlockedSender,
-		uPrivate.Ref:       &uPrivate,
-		uWindow.Ref:        &uWindow,
+		uBlockedChat.Ref:      &uBlockedChat,
+		uBlockedSender.Ref:    &uBlockedSender,
+		uPrivate.Ref:          &uPrivate,
+		uPinnedAllPrivate.Ref: &uPinnedAllPrivate,
+		uWindow.Ref:           &uWindow,
+	}
+
+	// Pinned chat where EVERY line matches a Private keyword: triage emits Action=Include
+	// with an empty Shown map; buildStanceUnitsFromAdmitted MUST strictly respect !d.Shown[ln.N]
+	// and return 0 stance units so no private lines ever reach the model.
+	dPinned := triage.Decide(triage.Chat{Entity: uPinnedAllPrivate.Entity, Meta: uPinnedAllPrivate.Meta, Lines: uPinnedAllPrivate.Lines, OwnerNames: []string{"Owner"}}, tcfg)
+	dPinned.Chat = uPinnedAllPrivate.Ref
+	if dPinned.Action != triage.Include || len(dPinned.Shown) != 0 {
+		t.Fatalf("expected pinned all-private triage to yield Include with empty Shown, got action=%q shown=%v", dPinned.Action, dPinned.Shown)
+	}
+	if got := buildStanceUnitsFromAdmitted("2026-12-15", []triage.Decision{dPinned}, byRef); len(got) != 0 {
+		t.Fatalf("pinned all-private chat leaked %d stance unit(s): %+v", len(got), got)
 	}
 
 	// Run real triage.Decide on the 3 blocked/private units and confirm none are admitted (0 model calls).
@@ -252,8 +277,7 @@ func TestDailyStancePass_MultiSpeakerOtherRejected_UnlockedModel_ShadowPublishSk
 	if err != nil {
 		t.Fatalf("resolveStanceRoute: %v", err)
 	}
-	var usage bufferedUsage
-	rep, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, sUnits, fm, rt, c.Config(), &usage)
+	rep, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, sUnits, fm, rt, c.Config())
 	if err != nil {
 		t.Fatalf("runDailyStancePassUnlocked: %v", err)
 	}
@@ -268,14 +292,13 @@ func TestDailyStancePass_MultiSpeakerOtherRejected_UnlockedModel_ShadowPublishSk
 		t.Fatalf("unexpected report: inserted=%d rejected=%d breakdown=%+v", rep.Inserted, rep.Rejected, rep.RejectBreakdown)
 	}
 
-	// recordStanceRunCounts writes only non-zero counters.
-	run := &store.Run{Counts: map[string]int{}}
-	recordStanceRunCounts(run, rep)
-	if _, hasZero := run.Counts["stance_updated"]; hasZero {
-		t.Errorf("zero-valued stance_updated should be omitted from run.Counts: %+v", run.Counts)
+	// Run summary is persisted strictly inside stances-state.json (never polluting state.json).
+	loadedSt, err := stance.Load(dir)
+	if err != nil {
+		t.Fatalf("stance.Load: %v", err)
 	}
-	if run.Counts["stance_inserted"] != 1 {
-		t.Errorf("stance_inserted = %d, want 1", run.Counts["stance_inserted"])
+	if loadedSt.LastRun == nil || loadedSt.LastRun.Day != "2026-12-15" || loadedSt.LastRun.Inserted != 1 {
+		t.Errorf("unexpected stances-state LastRun: %+v", loadedSt.LastRun)
 	}
 
 	// Under shadow mode, Publish() MUST skip loading stances-state.json.
@@ -328,7 +351,7 @@ func TestDailyStancePass_RespectsBackgroundPausedMemoryGuardAndUnitCap(t *testin
 	c.UpdateConfig(func(cf *Config) { cf.PauseBackground = true })
 	c.stancesSnap.memSampler = func() int64 { return 50 }
 	fm := &fakeDailyStanceModel{reply: `{"candidates":[]}`}
-	rep, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, units, fm, rt, c.Config(), nil)
+	rep, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, units, fm, rt, c.Config())
 	if err != nil {
 		t.Fatalf("paused pass err: %v", err)
 	}
@@ -339,7 +362,7 @@ func TestDailyStancePass_RespectsBackgroundPausedMemoryGuardAndUnitCap(t *testin
 	// 2) MemoryGuard yields when RSS exceeds threshold.
 	c.UpdateConfig(func(cf *Config) { cf.PauseBackground = false })
 	c.stancesSnap.memSampler = func() int64 { return 999 }
-	repMem, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, units, fm, rt, c.Config(), nil)
+	repMem, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, units, fm, rt, c.Config())
 	if err != nil {
 		t.Fatalf("memory yield err: %v", err)
 	}
@@ -350,7 +373,7 @@ func TestDailyStancePass_RespectsBackgroundPausedMemoryGuardAndUnitCap(t *testin
 	// 3) Per-day unit cap stops after 1 unit.
 	c.stancesSnap.memSampler = func() int64 { return 50 }
 	c.stancesSnap.maxUnitsOverride = 1
-	repCap, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, units, fm, rt, c.Config(), nil)
+	repCap, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, units, fm, rt, c.Config())
 	if err != nil {
 		t.Fatalf("unit cap err: %v", err)
 	}

@@ -271,4 +271,31 @@ func TestStanceCLISubcommands(t *testing.T) {
 	if !strings.Contains(buf.String(), `"ok": true`) {
 		t.Errorf("unexpected stance-audit output: %s", buf.String())
 	}
+
+	// 5) Offline -model-dir replay (model.File returning Model="file") works cleanly:
+	//    first pass writes <modelDir>/requests/<key>.json, then answering it under
+	//    <modelDir>/answers/<key>.json allows replay to insert the record.
+	fileStateDir := t.TempDir()
+	modelDir := t.TempDir()
+	buf.Reset()
+	_ = runStanceBackfillCommand([]string{"-state", fileStateDir, "-units", unitsFile, "-days", "30", "-memory-yield-mib", "16384", "-model-dir", modelDir}, nil, &buf)
+	reqEntries, err := os.ReadDir(filepath.Join(modelDir, "requests"))
+	if err != nil || len(reqEntries) != 1 {
+		t.Fatalf("expected 1 pending request in -model-dir, got entries=%d err=%v", len(reqEntries), err)
+	}
+	ansDir := filepath.Join(modelDir, "answers")
+	if err := os.MkdirAll(ansDir, 0o700); err != nil {
+		t.Fatalf("mkdir answers: %v", err)
+	}
+	ansBody := `{"candidates":[{"layer":"stance","domain":"work","topic":"file replay","projects":["atlas-core"],"stance_summary":"Use deterministic file replay for offline stance verification","quote":"run offline CLI tests with fake models","confidence":"high"}]}`
+	if err := os.WriteFile(filepath.Join(ansDir, reqEntries[0].Name()), []byte(ansBody), 0o600); err != nil {
+		t.Fatalf("write answer: %v", err)
+	}
+	buf.Reset()
+	if err := runStanceBackfillCommand([]string{"-state", fileStateDir, "-units", unitsFile, "-days", "30", "-memory-yield-mib", "16384", "-model-dir", modelDir}, nil, &buf); err != nil {
+		t.Fatalf("-model-dir replay failed: %v (out=%s)", err, buf.String())
+	}
+	if !strings.Contains(buf.String(), `"inserted": 1`) {
+		t.Errorf("expected inserted=1 on -model-dir replay, got: %s", buf.String())
+	}
 }
