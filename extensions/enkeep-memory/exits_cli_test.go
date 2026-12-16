@@ -6,8 +6,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -378,5 +381,253 @@ func TestReviewBundleNucleus4KDoesNotFallbackToLegacy(t *testing.T) {
 	workTrace, ok := byID["e-work-only"]
 	if !ok || workTrace.Disposition != entry.ExitDispRecallOnly || workTrace.ExcludeReason != "nucleus4k_domain_recall_only" {
 		t.Fatalf("review-bundle -list nucleus4k must filter domain=work via nucleus4k Phase 0: e-work-only trace = %+v (ok=%v)", workTrace, ok)
+	}
+}
+
+func TestExitsListNucleus4KUsesUnifiedMode(t *testing.T) {
+	clearAuditOpsEnv(t)
+	t.Setenv(curate.StandingAutoPromoteEnv, "")
+	t.Setenv(curate.ClaimsReadEnv, "")
+
+	dir := t.TempDir()
+	const today = "2026-12-10"
+	st := &store.State{
+		ActiveDays: []string{today},
+		Entries: map[string]*entry.Entry{
+			"e-gen-hard": {
+				ID: "e-gen-hard", Facet: entry.Interaction, Grain: entry.Action, Type: "rule",
+				Text: "Confirm greenhouse thermometer reading before sealing vents.", Status: entry.Stable,
+				Pinned: true, Origin: entry.SelfReport, Last: today, Count: 3,
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{{
+					Source: entry.SrcChat, Ref: "chats/gh-main", Day: today, N: 1,
+					Speaker: "Owner", Who: entry.WhoSelf, Role: "user", Quote: "Confirm thermometer reading.",
+				}},
+			},
+			"e-gen-prin": {
+				ID: "e-gen-prin", Facet: entry.Judgement, Grain: entry.Class, Type: "principle",
+				Text: "Prefer direct field measurements over estimates during reviews.", Status: entry.Stable,
+				Origin: entry.Behavior, Last: today, Count: 3,
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{{
+					Source: entry.SrcChat, Ref: "chats/gh-review", Day: today, N: 1,
+					Speaker: "Owner", Who: entry.WhoSelf, Role: "user", Quote: "Use direct readings.",
+				}},
+			},
+			"e-work-only": {
+				ID: "e-work-only", Facet: entry.Workflow, Grain: entry.Action, Type: "rule",
+				Text: "Label warehouse shipping pallets before loading.", Status: entry.Stable,
+				Origin: entry.SelfReport, Domain: entry.Work, Last: today, Count: 3,
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{{
+					Source: entry.SrcChat, Ref: "chats/warehouse", Day: today, N: 1,
+					Speaker: "Owner", Who: entry.WhoSelf, Role: "user", Quote: "Label pallets before loading.",
+				}},
+			},
+		},
+	}
+	rawState, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateFile := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(stateFile, rawState, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ovH, err := overview.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ovH.Update(func(s *overview.State) (bool, error) {
+		s.Patterns["ov:p-meta"] = &overview.Pattern{
+			ID:           "ov:p-meta",
+			Facet:        string(entry.Judgement),
+			Kind:         overview.KindPrinciple,
+			Lifecycle:    overview.Core,
+			Text:         "Favor direct greenhouse readings over rough estimates during audits.",
+			EvidenceIDs:  []string{"e-gen-prin"},
+			ScenesCount:  3,
+			SourcesCount: 4,
+			UniqueQuotes: 4,
+			ActiveWeeks:  []string{"2026-W46", "2026-W47"},
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	out := filepath.Join(t.TempDir(), "exits-n4k")
+	stdout, err := captureStdoutForCLITest(t, func() error {
+		return exitsCmd([]string{"-state", stateFile, "-out", out, "-today", today, "-list", memsrc.StandingProfileNucleus4K})
+	})
+	if err != nil {
+		t.Fatalf("exitsCmd(-list nucleus4k): %v\nstdout=%s", err, stdout)
+	}
+	if !strings.Contains(stdout, "standing (nucleus4k):") || !strings.Contains(stdout, "(yielded:") {
+		t.Fatalf("exits -list nucleus4k must use unified applicability/nucleus4k mode with yield summary; stdout=%s", stdout)
+	}
+	standBytes, err := os.ReadFile(filepath.Join(out, "standing-per-turn.md"))
+	if err != nil {
+		t.Fatalf("read standing-per-turn.md: %v", err)
+	}
+	standText := string(standBytes)
+	if !strings.Contains(standText, "Confirm greenhouse thermometer reading before sealing vents.") {
+		t.Fatalf("standing-per-turn.md missing general hard rule; got:\n%s", standText)
+	}
+	if !strings.Contains(standText, "Favor direct greenhouse readings over rough estimates during audits.") {
+		t.Fatalf("standing-per-turn.md missing unified overview principle; got:\n%s", standText)
+	}
+	if strings.Contains(standText, "Label warehouse shipping pallets before loading.") {
+		t.Fatalf("standing-per-turn.md must exclude domain=work rule under nucleus4k; got:\n%s", standText)
+	}
+}
+
+func TestNucleus4KExitTracesMatchesServeStandingIDs(t *testing.T) {
+	memsrc.ClearPagePoolCache()
+	t.Cleanup(memsrc.ClearPagePoolCache)
+	t.Setenv(memsrc.StandingProfileEnv, "")
+	t.Setenv(curate.ClaimsReadEnv, "")
+	t.Setenv(curate.WireApplicabilityEnv, "")
+	t.Setenv(curate.StandingAutoPromoteEnv, "")
+
+	const today = "2026-12-10"
+	dir := t.TempDir()
+	stH, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = stH.Close() })
+
+	stH.Lock()
+	stH.S.ActiveDays = []string{today}
+	stH.S.Entries["e-gen-hard"] = &entry.Entry{
+		ID: "e-gen-hard", Facet: entry.Interaction, Grain: entry.Action, Type: "rule",
+		Text: "Always verify greenhouse latch pins before sunset.", Status: entry.Stable,
+		Pinned: true, Origin: entry.SelfReport, Last: today, Count: 4,
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcChat, Ref: "chats/gh-main", Day: today, N: 1,
+			Speaker: "Owner", Who: entry.WhoSelf, Role: "user", Quote: "Verify latch pins before sunset.",
+		}},
+	}
+	stH.S.Entries["e-prin-backing"] = &entry.Entry{
+		ID: "e-prin-backing", Facet: entry.Judgement, Grain: entry.Class, Type: "principle",
+		Text: "Prefer direct field measurements over rough estimates.", Status: entry.Stable,
+		Origin: entry.Behavior, Last: today, Count: 3,
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcChat, Ref: "chats/gh-review", Day: today, N: 1,
+			Speaker: "Owner", Who: entry.WhoSelf, Role: "user", Quote: "Prefer direct measurements.",
+		}},
+	}
+	stH.S.Entries["e-work-rule"] = &entry.Entry{
+		ID: "e-work-rule", Facet: entry.Workflow, Grain: entry.Action, Type: "rule",
+		Text: "Tag warehouse freight crates before pickup.", Status: entry.Stable,
+		Origin: entry.SelfReport, Domain: entry.Work, Last: today, Count: 3,
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcChat, Ref: "chats/warehouse", Day: today, N: 1,
+			Speaker: "Owner", Who: entry.WhoSelf, Role: "user", Quote: "Tag freight crates.",
+		}},
+	}
+	if err := stH.Save(); err != nil {
+		stH.Unlock()
+		t.Fatalf("stH.Save: %v", err)
+	}
+	stH.Unlock()
+
+	ovH, err := overview.Open(dir)
+	if err != nil {
+		t.Fatalf("overview.Open: %v", err)
+	}
+	if err := ovH.Update(func(s *overview.State) (bool, error) {
+		s.Patterns["ov:p-meta"] = &overview.Pattern{
+			ID:           "ov:p-meta",
+			Facet:        string(entry.Judgement),
+			Kind:         overview.KindPrinciple,
+			Lifecycle:    overview.Core,
+			Text:         "Favor direct physical measurements over secondhand estimates during audits.",
+			EvidenceIDs:  []string{"e-prin-backing"},
+			ScenesCount:  3,
+			SourcesCount: 4,
+			UniqueQuotes: 4,
+			ActiveWeeks:  []string{"2026-W46", "2026-W47"},
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("ovH.Update: %v", err)
+	}
+
+	lh, err := ledger.Open(dir)
+	if err != nil {
+		t.Fatalf("ledger.Open: %v", err)
+	}
+	if err := lh.Update(func(s *ledger.State) (bool, error) {
+		s.Rules["lr-gen-hard"] = &ledger.LedgerRule{
+			ID:             "lr-gen-hard",
+			Kind:           ledger.KindRule,
+			Scope:          "global",
+			Polarity:       ledger.PolarityCheck,
+			Text:           "Always log orchard irrigation valve checks before closing.",
+			Status:         ledger.StatusHard,
+			Origin:         ledger.OriginUserAuthored,
+			ConfirmedBy:    "user",
+			HardReason:     ledger.HardUserConfirmed,
+			EvidenceCount:  3,
+			DistinctDays:   []string{today},
+			FirstSeen:      today,
+			LastEvidenceAt: today,
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("lh.Update: %v", err)
+	}
+
+	cfg := curate.Defaults()
+	cfg.ClaimsRead = curate.ClaimsReadOff
+	cfg.StandingProfile = memsrc.StandingProfileNucleus4K
+
+	a := newApp()
+	a.dataDir = dir
+	a.asOfDay = today
+	a.ov = ovH
+	a.led = lh
+	a.c = &curate.Curator{St: stH, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}, Lang: "en"}
+	t.Cleanup(a.Close)
+
+	stH.Lock()
+	a.c.Publish()
+	stH.Unlock()
+
+	res, _, err := a.memoryPage(memsrc.Params{
+		Contribution: memorySourceID,
+		Limit:        200,
+	})
+	if err != nil {
+		t.Fatalf("memoryPage nucleus4k: %v", err)
+	}
+	var pageIDs []string
+	for _, e := range res.Entries {
+		if e.Standing {
+			pageIDs = append(pageIDs, e.ID)
+		}
+	}
+	sort.Strings(pageIDs)
+
+	cands, _ := a.exitTraces(a.c.Live.Snapshot().State)
+	traceIDs := make([]string, 0, len(cands))
+	for _, c := range cands {
+		traceIDs = append(traceIDs, c.ID)
+	}
+	sort.Strings(traceIDs)
+
+	if len(pageIDs) < 2 {
+		t.Fatalf("expected non-empty nucleus4k serve standing set, got %v", pageIDs)
+	}
+	if slices.Contains(pageIDs, "e-work-rule") {
+		t.Fatalf("domain=work entry must not be in nucleus4k standing: %v", pageIDs)
+	}
+	if !slices.Equal(traceIDs, pageIDs) {
+		t.Fatalf("nucleus4k exitTraces standing IDs %v != serve memoryPage standing IDs %v", traceIDs, pageIDs)
 	}
 }

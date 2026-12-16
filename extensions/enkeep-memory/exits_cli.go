@@ -156,7 +156,7 @@ func exitsCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		isApp := listMode == memsrc.StandingProfileApplicability
+		isApp := listMode == memsrc.StandingProfileApplicability || listMode == memsrc.StandingProfileNucleus4K
 		if isApp {
 			attachActivePairs(stateDir, &claimsIn)
 		}

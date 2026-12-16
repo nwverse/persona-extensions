@@ -704,6 +704,9 @@ func TestNucleus4KAutoHardHotOverflowDoesNotStarveSeg2OrSeg3AndZeroLoss(t *testi
 		}
 		if !e.Standing {
 			demotedAutoHard++
+			if e.Rank < Nucleus4KDemotedRankMin || e.Rank > Nucleus4KDemotedRankMax {
+				t.Fatalf("demoted auto-hard %s rank = %d, want in [%d, %d]", id, e.Rank, Nucleus4KDemotedRankMin, Nucleus4KDemotedRankMax)
+			}
 		}
 	}
 	if demotedAutoHard == 0 {
@@ -712,11 +715,12 @@ func TestNucleus4KAutoHardHotOverflowDoesNotStarveSeg2OrSeg3AndZeroLoss(t *testi
 }
 
 func TestNucleus4KFallbackShortEnforcesPhase0Admission(t *testing.T) {
-	// Tight 1500 B budget where a ~1050 B sovereign filler leaves ~450 B:
-	// oversized general primary carriers (~650 B each) cannot fit, so tryAdmit
+	// Tight 1500 B budget where a large sovereign filler leaves room only for
+	// short fallbacks: oversized general primary carriers cannot fit, so tryAdmit
 	// evaluates FallbackShort. Non-general (domain=work), tools, scoped,
-	// personal-detail, and retired-source short carriers MUST be rejected,
-	// while a Phase-0-clean general short carrier MUST be admitted.
+	// personal-detail, retired-source, tombstoned, and Hub-rulebook-covered short
+	// carriers MUST be rejected, while a Phase-0-clean general short carrier MUST
+	// be admitted.
 	filler := Candidate{
 		ID:            "sov-filler-general",
 		Text:          strings.Repeat("Confirm orchard harvest tags before crating apples. ", 20),
@@ -744,7 +748,7 @@ func TestNucleus4KFallbackShortEnforcesPhase0Admission(t *testing.T) {
 
 	cands := []Candidate{
 		filler,
-		makeOversized("lr-gen-with-work-short", 95, Candidate{
+		makeOversized("lr-gen-with-work-short", 97, Candidate{
 			ID:            "e-short-work",
 			Text:          "Log warehouse shipping manifests on Friday.",
 			Bucket:        BucketContract,
@@ -752,7 +756,7 @@ func TestNucleus4KFallbackShortEnforcesPhase0Admission(t *testing.T) {
 			SeedConfirmed: true,
 			Domain:        WireDomainWork,
 		}),
-		makeOversized("lr-gen-with-tools-short", 94, Candidate{
+		makeOversized("lr-gen-with-tools-short", 96, Candidate{
 			ID:            "e-short-tools",
 			Text:          "Run pump diagnostic script before watering.",
 			Bucket:        BucketContract,
@@ -761,7 +765,7 @@ func TestNucleus4KFallbackShortEnforcesPhase0Admission(t *testing.T) {
 			SeedConfirmed: true,
 			Domain:        WireDomainGeneral,
 		}),
-		makeOversized("lr-gen-with-scoped-short", 93, Candidate{
+		makeOversized("lr-gen-with-scoped-short", 95, Candidate{
 			ID:            "e-short-scoped",
 			Text:          "Lock west annex skylight during hailstorms.",
 			Bucket:        BucketContract,
@@ -770,7 +774,7 @@ func TestNucleus4KFallbackShortEnforcesPhase0Admission(t *testing.T) {
 			SeedConfirmed: true,
 			Domain:        WireDomainGeneral,
 		}),
-		makeOversized("lr-gen-with-personal-short", 92, Candidate{
+		makeOversized("lr-gen-with-personal-short", 94, Candidate{
 			ID:             "e-short-personal",
 			Text:           "Prefers jasmine tea during afternoon reading.",
 			Bucket:         BucketContract,
@@ -779,9 +783,25 @@ func TestNucleus4KFallbackShortEnforcesPhase0Admission(t *testing.T) {
 			SeedConfirmed:  true,
 			Domain:         WireDomainGeneral,
 		}),
-		makeOversized("lr-gen-with-retired-short", 91, Candidate{
+		makeOversized("lr-gen-with-retired-short", 93, Candidate{
 			ID:            "e-short-retired",
 			Text:          "Sync checklists with docs/retired-orchard-log.md weekly.",
+			Bucket:        BucketContract,
+			UserOwned:     true,
+			SeedConfirmed: true,
+			Domain:        WireDomainGeneral,
+		}),
+		makeOversized("lr-gen-with-tombstoned-short", 92, Candidate{
+			ID:            "e-short-tombstoned",
+			Text:          "Verify orchard frost blankets before dusk.",
+			Bucket:        BucketContract,
+			UserOwned:     true,
+			SeedConfirmed: true,
+			Domain:        WireDomainGeneral,
+		}),
+		makeOversized("lr-gen-with-rulebook-short", 91, Candidate{
+			ID:            "e-short-rulebook-dup",
+			Text:          "Keep glasshouse storm shutters latched overnight.",
 			Bucket:        BucketContract,
 			UserOwned:     true,
 			SeedConfirmed: true,
@@ -804,6 +824,18 @@ func TestNucleus4KFallbackShortEnforcesPhase0Admission(t *testing.T) {
 			"docs/active-orchard-log.md":  true,
 			"docs/retired-orchard-log.md": false,
 		},
+		Tombstones: []entry.LineageTombstone{{
+			LedgerRef: "e-short-tombstoned",
+			MarkedBy:  "user",
+			MarkedAt:  "2026-12-10",
+			Reason:    "rejected_short_carrier",
+		}},
+		HubRulebook: []RulebookRule{{
+			ID:       "rb-storm-01",
+			Rulebook: "conservatory-ops",
+			Key:      "storm.shutters",
+			Text:     "Keep glasshouse storm shutters latched overnight.",
+		}},
 	})
 	chosenIDs := make(map[string]bool, len(chosen))
 	for _, c := range chosen {
@@ -815,6 +847,8 @@ func TestNucleus4KFallbackShortEnforcesPhase0Admission(t *testing.T) {
 		"e-short-scoped",
 		"e-short-personal",
 		"e-short-retired",
+		"e-short-tombstoned",
+		"e-short-rulebook-dup",
 	} {
 		if chosenIDs[forbidden] {
 			t.Fatalf("Phase 0 admission must reject FallbackShort %s from nucleus4k standing", forbidden)

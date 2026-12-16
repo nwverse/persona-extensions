@@ -861,7 +861,8 @@ func (d *applicabilityGlobalDedup) checkDuplicate(c Candidate, ck *candidateCove
 	if hotOnly {
 		return "", false
 	}
-	// User-sovereign candidates (UserOwned / SeedConfirmed / UserEdited) only
+	// User-sovereign candidates (isUserSovereignStanding: UserOwned / SeedConfirmed /
+	// UserEdited / Pinned / IsConfirmedHard / confirmed_by user|seed) only
 	// fold on exact canonical text or strict lineage identity — never via
 	// bigram Jaccard/Overlap/substring semantic similarity.
 	if isUserSovereignStanding(c) {

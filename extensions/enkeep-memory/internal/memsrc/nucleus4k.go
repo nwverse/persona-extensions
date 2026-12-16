@@ -147,7 +147,7 @@ func VerifyZeroLossPool(baselineActiveIDs []string, pool []Entry, activeSources 
 // strict segments:
 //   - Segment 0 (<= 500 B): Core identity
 //   - Segment 1 (<= 1800 B): Cross-scene hard redlines + Band 0 hot slot
-//   - Segment 2 (<= 900 B): User-sovereign core (class >= 3) + short-carrier fallback
+//   - Segment 2 (<= 900 B): User-sovereign core (isUserSovereignStanding: UserOwned / SeedConfirmed / UserEdited / Pinned / IsConfirmedHard / confirmed_by user|seed) + short-carrier fallback
 //   - Segment 3 (<= 600 B): General meta-principle floor
 //
 // Total content budget is capped at Nucleus4KContentBudgetBytes (3800 B), leaving
@@ -381,7 +381,7 @@ func nucleus4KResident(cands []Candidate, total int, asOfDay string, wantTrace b
 		}
 	}
 
-	// Segment 2: User-sovereign core (class >= 3) + short-carrier fallback (<= 900 B).
+	// Segment 2: User-sovereign core (isUserSovereignStanding: UserOwned / SeedConfirmed / UserEdited / Pinned / IsConfirmedHard / confirmed_by user|seed) + short-carrier fallback (<= 900 B).
 	// Strictly packed BEFORE Segment 3 principles so non-sovereign principles never
 	// preempt user-sovereign entries. Any Segment 2 overflow backfills unused
 	// contentBudget before Segment 3 begins.
