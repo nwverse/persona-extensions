@@ -378,6 +378,15 @@ func TestExtractUnit_PostAssertionAndSchemaInjectionDefense(t *testing.T) {
 						"projects": ["atlas-core"],
 						"stance_summary": "Hallucinated stance",
 						"quote": "this quote does not exist anywhere in the body"
+					},
+					{
+						"layer": "stance",
+						"domain": "work",
+						"topic": "assistant flag",
+						"projects": ["atlas-core"],
+						"stance_summary": "Always add a timestamp line",
+						"quote": "bound worker queues to protect memory",
+						"is_assistant_instruction": true
 					}
 				]
 			}`,
@@ -389,8 +398,8 @@ func TestExtractUnit_PostAssertionAndSchemaInjectionDefense(t *testing.T) {
 		if len(res.Records) != 1 {
 			t.Fatalf("records = %d, want 1", len(res.Records))
 		}
-		if len(res.Rejected) != 1 || res.Rejected[0].Reason != RejectMissingQuote {
-			t.Fatalf("rejected = %+v, want 1 missing_quote", res.Rejected)
+		if len(res.Rejected) != 2 || res.Rejected[0].Reason != RejectMissingQuote || res.Rejected[1].Reason != RejectAIRule {
+			t.Fatalf("rejected = %+v, want [missing_quote, ai_operation_rule]", res.Rejected)
 		}
 		rec := res.Records[0]
 		if rec.OriginSpace != "work" {

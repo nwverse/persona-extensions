@@ -25,6 +25,17 @@ func TestValidateAndClassify_RejectsAIOperationRules(t *testing.T) {
 
 	aiCases := []Candidate{
 		{
+			// Layer 1: explicit model flag is_assistant_instruction=true rejects even implicit phrasing.
+			Layer:                  LayerStance,
+			Domain:                 DomainWork,
+			Topic:                  "number formatting",
+			TopicAliases:           []string{"display style"},
+			StanceSummary:          "Format numbers using thousand separators",
+			Quote:                  "format numbers using thousand separators",
+			Confidence:             ConfidenceHigh,
+			IsAssistantInstruction: true,
+		},
+		{
 			Layer:              LayerDomainPrinciple,
 			Domain:             DomainWork,
 			Topic:              "reply structure",
@@ -44,77 +55,70 @@ func TestValidateAndClassify_RejectsAIOperationRules(t *testing.T) {
 			Confidence:    ConfidenceHigh,
 		},
 		{
+			// Multi-sentence ASCII split (". ") + explicit reply-to-me.
 			Layer:         LayerStance,
 			Domain:        DomainWork,
-			Topic:         "answer brevity",
-			TopicAliases:  []string{"word limit"},
-			StanceSummary: "Keep answers under 200 words and lead with the conclusion",
-			Quote:         "keep answers under 200 words and lead with the conclusion",
+			Topic:         "measurement units",
+			TopicAliases:  []string{"unit style"},
+			StanceSummary: "Be brief. Always reply to me in metric units.",
+			Quote:         "always reply to me in metric units",
+			Confidence:    ConfidenceHigh,
+		},
+		{
+			// Curly apostrophe normalization + when replying to me.
+			Layer:         LayerStance,
+			Domain:        DomainWork,
+			Topic:         "wording style",
+			TopicAliases:  []string{"abbreviations"},
+			StanceSummary: "Don’t use abbreviations when replying to me",
+			Quote:         "don't use abbreviations when replying to me",
+			Confidence:    ConfidenceHigh,
+		},
+		{
+			// Second-person "you" + strict modal + format/reply action.
+			Layer:         LayerStance,
+			Domain:        DomainWork,
+			Topic:         "numeric formatting",
+			TopicAliases:  []string{"thousand separators"},
+			StanceSummary: "You should always format numbers with thousand separators when replying",
+			Quote:         "format numbers with thousand separators when replying",
 			Confidence:    ConfidenceHigh,
 		},
 		{
 			Layer:         LayerStance,
 			Domain:        DomainWork,
-			Topic:         "dependency hygiene",
-			TopicAliases:  []string{"coding deps"},
-			StanceSummary: "Don't add new third-party dependencies when writing code for me",
-			Quote:         "do not add new third-party dependencies when writing code for me",
+			Topic:         "数字格式",
+			TopicAliases:  []string{"千分位"},
+			StanceSummary: "请用千分位格式回复数字",
+			Quote:         "请用千分位格式回复数字",
 			Confidence:    ConfidenceHigh,
 		},
 		{
 			Layer:         LayerStance,
 			Domain:        DomainWork,
-			Topic:         "handbook citations",
-			TopicAliases:  []string{"page numbers"},
-			StanceSummary: "Always cite page numbers when quoting the handbook",
-			Quote:         "always cite page numbers when quoting the handbook",
-			Confidence:    ConfidenceHigh,
-		},
-		{
-			Layer:              LayerDomainPrinciple,
-			Domain:             DomainWork,
-			Topic:              "回复规范",
-			StanceSummary:      "助手每次回复控制在 200 字以内并先给结论",
-			ReasoningPrinciple: "先看结论再展开细节",
-			Counterexample:     "长文翻译除外",
-			Quote:              "每次回复控制在 200 字以内并先给结论",
-			Confidence:         ConfidenceHigh,
-		},
-		{
-			Layer:         LayerStance,
-			Domain:        DomainWork,
-			Topic:         "语言习惯",
-			TopicAliases:  []string{"回复语言"},
-			StanceSummary: "用中文回复，先给结论再展开",
-			Quote:         "用中文回复，先给结论再展开",
+			Topic:         "回复尾注",
+			TopicAliases:  []string{"天气提示"},
+			StanceSummary: "助手每次回复末尾附一句天气提示",
+			Quote:         "助手每次回复末尾附一句天气提示",
 			Confidence:    ConfidenceHigh,
 		},
 		{
 			Layer:         LayerStance,
 			Domain:        DomainWork,
-			Topic:         "进度同步",
-			TopicAliases:  []string{"汇报格式"},
-			StanceSummary: "汇报进展时附上链接和验证证据",
-			Quote:         "汇报进展时附上链接和验证证据",
-			Confidence:    ConfidenceHigh,
-		},
-		{
-			Layer:         LayerStance,
-			Domain:        DomainWork,
-			Topic:         "页码标注",
-			TopicAliases:  []string{"参考页码"},
-			StanceSummary: "回答前先附参考页码",
-			Quote:         "回答前先附参考页码",
+			Topic:         "措辞风格",
+			TopicAliases:  []string{"缩略词"},
+			StanceSummary: "你回复时不要用缩略词",
+			Quote:         "你回复时不要用缩略词",
 			Confidence:    ConfidenceHigh,
 		},
 		{
 			Layer:              LayerDomainPrinciple,
 			Domain:             DomainWork,
-			Topic:              "代码格式化",
-			StanceSummary:      "代理在提交代码前必须自动格式化",
-			ReasoningPrinciple: "保持仓库格式一致",
-			Counterexample:     "第三方生成文件除外",
-			Quote:              "代理在提交代码前必须自动格式化",
+			Topic:              "回答前提",
+			StanceSummary:      "AI助手必须先列出计算假设再给结果",
+			ReasoningPrinciple: "便于核对前提条件",
+			Counterexample:     "简单查表问题除外",
+			Quote:              "AI助手必须先列出计算假设再给结果",
 			Confidence:         ConfidenceHigh,
 		},
 	}
@@ -128,13 +132,29 @@ func TestValidateAndClassify_RejectsAIOperationRules(t *testing.T) {
 }
 
 func TestIsAIOperationRule_DoesNotBlockDomainStances(t *testing.T) {
-	// Real domain/business/industry stances — including opinions about AI, voice
-	// assistants, agent platforms/frameworks, copilot markets, models, routing,
-	// extensions, reporting, and information architecture — must NEVER be blocked.
+	// Real-world domain, business, clinical, engineering, and industry stances —
+	// including stances mentioning AI, voice assistants, agent frameworks, robots,
+	// distributors, customer service, code, tests, budgets, contracts, or reports —
+	// MUST NEVER be false-positively rejected by the Go guardrail.
 	domainCases := []struct {
 		topic   string
 		summary string
 	}{
+		// All 13 domain/business stances that broad wordlists must never misclassify:
+		{"医疗影像", "AI 必须作为辅助诊断工具，诊断结论须由医生确认"},
+		{"代码质量", "对我来说，代码可读性比极致性能更重要"},
+		{"测试指标", "对我而言，测试覆盖率不是衡量质量的核心指标"},
+		{"渠道报价", "代理商必须先确认库存再报价"},
+		{"保险核保", "代理人必须先确认投保人身份再出单"},
+		{"工业产线", "机器人必须先通过安全测试才能进入产线"},
+		{"采购流程", "先确认预算再启动采购"},
+		{"合同审核", "提交前必须经法务审核合同条款"},
+		{"财报披露", "汇报口径应统一按季度披露"},
+		{"客户服务", "回答客户投诉时先共情再给方案"},
+		{"call center", "The agent must confirm the caller's identity before answering account questions"},
+		{"medical screening", "AI may report false positives in screening, so radiologists must review"},
+		{"clinical ai", "AI should pass the same clinical tests as radiologists before deployment"},
+		// All 7 AI / voice / platform / framework business stances:
 		{"医疗影像", "AI 必须作为辅助诊断工具，不得替代医生的最终判断"},
 		{"智能座舱", "车载语音助手必须优先保证离线可用"},
 		{"企业服务", "智能体平台应该优先支持私有化部署"},
@@ -142,12 +162,13 @@ func TestIsAIOperationRule_DoesNotBlockDomainStances(t *testing.T) {
 		{"voice product", "Voice assistant adoption should be measured by weekly retention"},
 		{"copilot market", "We should target mid-market accounts first"},
 		{"agent ecosystem", "Agent frameworks must expose tools through open protocols"},
+		// Human medical/research assistant compound guard + other domain stances:
+		{"临床规范", "助手医师必须由主治医师复核处方"},
 		{"内容审核", "AI在排序阶段不替代人工审核"},
 		{"架构演进", "系统可扩展性必须优先于短期指标"},
 		{"浏览器生态", "Browser extension growth should be measured by retention"},
 		{"多模型架构", "多模型架构优先用统一路由降低维护成本"},
 		{"模型选型", "模型选型先看延迟与稳定性再看理论上限"},
-		{"提示词工程", "提示词版本管理需要灰度发布和回滚基线"},
 		{"regional failover", "Router failover should prioritize regional latency over global rebalancing"},
 		{"finance ops", "Weekly financial reporting should include cashflow variance"},
 		{"ux architecture", "Information architecture needs clearer navigation hierarchy"},

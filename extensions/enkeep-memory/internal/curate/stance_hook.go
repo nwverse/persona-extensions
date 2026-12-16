@@ -114,18 +114,42 @@ func (c *Curator) resolveStanceRoute() (*model.Route, error) {
 	return stance.SanitizeNoGPTRoute(rt)
 }
 
+// dailyStanceMaxUnits returns the effective per-day stance unit cap (64 by
+// default, overridable in tests).
+func (c *Curator) dailyStanceMaxUnits() int {
+	if c == nil {
+		return defaultDailyStanceMaxUnits
+	}
+	c.stancesSnap.mu.Lock()
+	maxUnits := c.stancesSnap.maxUnitsOverride
+	c.stancesSnap.mu.Unlock()
+	if maxUnits <= 0 {
+		return defaultDailyStanceMaxUnits
+	}
+	return maxUnits
+}
+
 // buildStanceUnitsFromAdmitted converts ONLY triage-admitted daily units
 // (triage.Include / triage.Window) into stance.Unit inputs while respecting
 // d.Shown line filtering, Contract 1 completeness metadata (IsMetadataOnly /
 // IsStale), and speaker verifiability provenance (both OwnerLines and OtherLines).
+// When maxUnits > 0, collection stops once maxUnits non-empty units are built
+// so excess bodies are never retained in heap across Stage 3/4.
 // Blocked chats/senders, privacy-keyword units, bulk mail, noise, and non-intersect
 // units are never passed to stance extraction.
-func buildStanceUnitsFromAdmitted(day string, admitted []triage.Decision, byRef map[string]*Unit) []stance.Unit {
+func buildStanceUnitsFromAdmitted(day string, admitted []triage.Decision, byRef map[string]*Unit, maxUnits int) []stance.Unit {
 	if len(admitted) == 0 || len(byRef) == 0 {
 		return nil
 	}
-	out := make([]stance.Unit, 0, len(admitted))
+	capHint := len(admitted)
+	if maxUnits > 0 && capHint > maxUnits {
+		capHint = maxUnits
+	}
+	out := make([]stance.Unit, 0, capHint)
 	for _, d := range admitted {
+		if maxUnits > 0 && len(out) >= maxUnits {
+			break
+		}
 		if d.Action != triage.Include && d.Action != triage.Window {
 			continue
 		}
@@ -278,8 +302,9 @@ func sourceCodeForRef(ref, kind string) string {
 // commitTwoPhaseLocked, OUTSIDE c.St.Lock() and OUTSIDE stances-state.lock
 // during model calls, bounded by BackgroundPaused, MemoryGuard, ModelGate, and
 // a per-day unit cap, then merges atomically under <dir>/stances-state.lock.
-// Run summaries and token counters are persisted strictly inside
-// stances-state.json (never mutating state.json or ledger-state.json).
+// When usage is non-nil, model calls are wrapped in model.Metered so token
+// accounting can be flushed into St.S.Usage under a brief post-pass lock
+// without touching run.Counts.
 func (c *Curator) runDailyStancePassUnlocked(
 	ctx context.Context,
 	day, dir string,
@@ -287,6 +312,7 @@ func (c *Curator) runDailyStancePassUnlocked(
 	rawModel model.Model,
 	rt *model.Route,
 	cfg Config,
+	usage *bufferedUsage,
 ) (stance.BatchReport, error) {
 	if c == nil || rawModel == nil || rt == nil || dir == "" || len(sUnits) == 0 {
 		return stance.BatchReport{}, nil
@@ -296,14 +322,16 @@ func (c *Curator) runDailyStancePassUnlocked(
 
 	c.stancesSnap.mu.Lock()
 	sampler := c.stancesSnap.memSampler
-	maxUnits := c.stancesSnap.maxUnitsOverride
 	c.stancesSnap.mu.Unlock()
-	if maxUnits <= 0 {
-		maxUnits = defaultDailyStanceMaxUnits
-	}
+	maxUnits := c.dailyStanceMaxUnits()
 	memGuard := history.NewMemoryGuard(int64(hl.MemoryYieldMiB), sampler)
 
-	rep, _, err := stance.ApplyUnitsLocked(ctx, dir, rawModel, rt, sUnits, stance.RunOptions{
+	m := rawModel
+	if usage != nil {
+		m = &model.Metered{Model: rawModel, Usage: usage, Day: day}
+	}
+
+	rep, _, err := stance.ApplyUnitsLocked(ctx, dir, m, rt, sUnits, stance.RunOptions{
 		Day:           day,
 		SkipProcessed: true,
 		DryRun:        false,

@@ -157,7 +157,7 @@ func TestBuildStanceUnitsFromAdmitted_ExcludesBlockedNoiseAndSlicesWindow(t *tes
 	if dPinned.Action != triage.Include || len(dPinned.Shown) != 0 {
 		t.Fatalf("expected pinned all-private triage to yield Include with empty Shown, got action=%q shown=%v", dPinned.Action, dPinned.Shown)
 	}
-	if got := buildStanceUnitsFromAdmitted("2026-12-15", []triage.Decision{dPinned}, byRef); len(got) != 0 {
+	if got := buildStanceUnitsFromAdmitted("2026-12-15", []triage.Decision{dPinned}, byRef, defaultDailyStanceMaxUnits); len(got) != 0 {
 		t.Fatalf("pinned all-private chat leaked %d stance unit(s): %+v", len(got), got)
 	}
 
@@ -173,7 +173,7 @@ func TestBuildStanceUnitsFromAdmitted_ExcludesBlockedNoiseAndSlicesWindow(t *tes
 	if len(blockedAdmitted) != 0 {
 		t.Fatalf("expected 0 admitted blocked/private units, got %+v", blockedAdmitted)
 	}
-	if got := buildStanceUnitsFromAdmitted("2026-12-15", blockedAdmitted, byRef); len(got) != 0 {
+	if got := buildStanceUnitsFromAdmitted("2026-12-15", blockedAdmitted, byRef, defaultDailyStanceMaxUnits); len(got) != 0 {
 		t.Fatalf("expected 0 stance units for blocked/private decisions, got %d", len(got))
 	}
 
@@ -184,7 +184,7 @@ func TestBuildStanceUnitsFromAdmitted_ExcludesBlockedNoiseAndSlicesWindow(t *tes
 		{Chat: uPrivate.Ref, Action: triage.Drop, Rule: triage.RPrivate},
 		{Chat: uWindow.Ref, Action: triage.Window, Rule: triage.RActive, Shown: map[int]bool{2: true}},
 	}
-	sUnits := buildStanceUnitsFromAdmitted("2026-12-15", decisions, byRef)
+	sUnits := buildStanceUnitsFromAdmitted("2026-12-15", decisions, byRef, defaultDailyStanceMaxUnits)
 	if len(sUnits) != 1 {
 		t.Fatalf("admitted stance units = %d, want 1", len(sUnits))
 	}
@@ -196,6 +196,15 @@ func TestBuildStanceUnitsFromAdmitted_ExcludesBlockedNoiseAndSlicesWindow(t *tes
 	}
 	if !strings.Contains(sUnits[0].Body, "Shown owner judgement") {
 		t.Errorf("Window shown line missing from stance body: %q", sUnits[0].Body)
+	}
+
+	// Verify maxUnits upfront truncation caps unit collection immediately.
+	twoSame := []triage.Decision{
+		{Chat: uWindow.Ref, Action: triage.Window, Rule: triage.RActive, Shown: map[int]bool{2: true}},
+		{Chat: uWindow.Ref, Action: triage.Window, Rule: triage.RActive, Shown: map[int]bool{2: true}},
+	}
+	if capped := buildStanceUnitsFromAdmitted("2026-12-15", twoSame, byRef, 1); len(capped) != 1 {
+		t.Fatalf("maxUnits=1 returned %d units, want 1", len(capped))
 	}
 }
 
@@ -239,7 +248,7 @@ func TestDailyStancePass_MultiSpeakerOtherRejected_UnlockedModel_ShadowPublishSk
 		},
 	}
 	admitted := []triage.Decision{{Chat: u.Ref, Action: triage.Include, Shown: map[int]bool{1: true, 2: true}}}
-	sUnits := buildStanceUnitsFromAdmitted("2026-12-15", admitted, map[string]*Unit{u.Ref: &u})
+	sUnits := buildStanceUnitsFromAdmitted("2026-12-15", admitted, map[string]*Unit{u.Ref: &u}, defaultDailyStanceMaxUnits)
 
 	// Prove c.St.Lock() is NOT held while the stance model call is in flight.
 	lockAcquiredDuringModel := false
@@ -277,7 +286,8 @@ func TestDailyStancePass_MultiSpeakerOtherRejected_UnlockedModel_ShadowPublishSk
 	if err != nil {
 		t.Fatalf("resolveStanceRoute: %v", err)
 	}
-	rep, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, sUnits, fm, rt, c.Config())
+	var usage bufferedUsage
+	rep, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, sUnits, fm, rt, c.Config(), &usage)
 	if err != nil {
 		t.Fatalf("runDailyStancePassUnlocked: %v", err)
 	}
@@ -290,6 +300,21 @@ func TestDailyStancePass_MultiSpeakerOtherRejected_UnlockedModel_ShadowPublishSk
 	// Owner quote accepted (1 inserted); colleague quote rejected as other_speaker (1 rejected, NOT stored).
 	if rep.Inserted != 1 || rep.Rejected != 1 || rep.RejectBreakdown[stance.RejectOtherSpeaker] != 1 {
 		t.Fatalf("unexpected report: inserted=%d rejected=%d breakdown=%+v", rep.Inserted, rep.Rejected, rep.RejectBreakdown)
+	}
+
+	// Token usage flushes cleanly into St.S.Usage under a short lock without touching run.Counts.
+	st.Lock()
+	usage.Flush(st)
+	var stanceUsageIn, stanceUsageOut int
+	for _, uRec := range st.S.Usage {
+		if uRec.Day == "2026-12-15" && uRec.Step == "stance" {
+			stanceUsageIn += uRec.In
+			stanceUsageOut += uRec.Out
+		}
+	}
+	st.Unlock()
+	if stanceUsageIn != 100 || stanceUsageOut != 50 {
+		t.Errorf("flushed stance usage = (%d, %d), want (100, 50)", stanceUsageIn, stanceUsageOut)
 	}
 
 	// Run summary is persisted strictly inside stances-state.json (never polluting state.json).
@@ -351,7 +376,7 @@ func TestDailyStancePass_RespectsBackgroundPausedMemoryGuardAndUnitCap(t *testin
 	c.UpdateConfig(func(cf *Config) { cf.PauseBackground = true })
 	c.stancesSnap.memSampler = func() int64 { return 50 }
 	fm := &fakeDailyStanceModel{reply: `{"candidates":[]}`}
-	rep, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, units, fm, rt, c.Config())
+	rep, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, units, fm, rt, c.Config(), nil)
 	if err != nil {
 		t.Fatalf("paused pass err: %v", err)
 	}
@@ -362,7 +387,7 @@ func TestDailyStancePass_RespectsBackgroundPausedMemoryGuardAndUnitCap(t *testin
 	// 2) MemoryGuard yields when RSS exceeds threshold.
 	c.UpdateConfig(func(cf *Config) { cf.PauseBackground = false })
 	c.stancesSnap.memSampler = func() int64 { return 999 }
-	repMem, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, units, fm, rt, c.Config())
+	repMem, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, units, fm, rt, c.Config(), nil)
 	if err != nil {
 		t.Fatalf("memory yield err: %v", err)
 	}
@@ -373,7 +398,7 @@ func TestDailyStancePass_RespectsBackgroundPausedMemoryGuardAndUnitCap(t *testin
 	// 3) Per-day unit cap stops after 1 unit.
 	c.stancesSnap.memSampler = func() int64 { return 50 }
 	c.stancesSnap.maxUnitsOverride = 1
-	repCap, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, units, fm, rt, c.Config())
+	repCap, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, units, fm, rt, c.Config(), nil)
 	if err != nil {
 		t.Fatalf("unit cap err: %v", err)
 	}

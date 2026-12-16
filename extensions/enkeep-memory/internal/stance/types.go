@@ -192,23 +192,24 @@ type State struct {
 // Candidate is the unverified extraction output produced by the model or caller
 // before ValidateAndClassify applies the anti-mixing and speaker gates.
 type Candidate struct {
-	Layer              string      `json:"layer"`
-	Domain             string      `json:"domain"`
-	Topic              string      `json:"topic"`
-	TopicAliases       []string    `json:"topic_aliases,omitempty"`
-	Projects           []string    `json:"projects,omitempty"`
-	Entities           []string    `json:"entities,omitempty"`
-	StanceSummary      string      `json:"stance_summary"`
-	ReasoningPrinciple string      `json:"reasoning_principle,omitempty"`
-	Counterexample     string      `json:"counterexample,omitempty"`
-	Quote              string      `json:"quote,omitempty"`
-	Locator            string      `json:"locator,omitempty"`
-	Confidence         string      `json:"confidence,omitempty"`
-	Supersedes         string      `json:"supersedes,omitempty"`
-	SourceRefs         []SourceRef `json:"source_refs,omitempty"`
-	Where              *WhereHint  `json:"where,omitempty"`
-	OriginSpace        string      `json:"origin_space,omitempty"`
-	UpdatedAt          string      `json:"updated_at,omitempty"`
+	Layer                  string      `json:"layer"`
+	Domain                 string      `json:"domain"`
+	Topic                  string      `json:"topic"`
+	TopicAliases           []string    `json:"topic_aliases,omitempty"`
+	Projects               []string    `json:"projects,omitempty"`
+	Entities               []string    `json:"entities,omitempty"`
+	StanceSummary          string      `json:"stance_summary"`
+	ReasoningPrinciple     string      `json:"reasoning_principle,omitempty"`
+	Counterexample         string      `json:"counterexample,omitempty"`
+	Quote                  string      `json:"quote,omitempty"`
+	Locator                string      `json:"locator,omitempty"`
+	Confidence             string      `json:"confidence,omitempty"`
+	Supersedes             string      `json:"supersedes,omitempty"`
+	IsAssistantInstruction bool        `json:"is_assistant_instruction,omitempty"`
+	SourceRefs             []SourceRef `json:"source_refs,omitempty"`
+	Where                  *WhereHint  `json:"where,omitempty"`
+	OriginSpace            string      `json:"origin_space,omitempty"`
+	UpdatedAt              string      `json:"updated_at,omitempty"`
 }
 
 // SpeakerContext conveys the epistemic authority of the source unit being extracted.

@@ -135,40 +135,42 @@ type existingRecordBrief struct {
 	Status        string   `json:"status"`
 }
 
-// extractCandidate restricts JSON decoding strictly to the 13 schema fields so
+// extractCandidate restricts JSON decoding strictly to the schema fields so
 // a model reply can never inject forged source_refs, where, updated_at, or
 // origin_space values even on unvalidated invalid_output / CLI fallback paths.
 type extractCandidate struct {
-	Layer              string   `json:"layer"`
-	Domain             string   `json:"domain"`
-	Topic              string   `json:"topic"`
-	TopicAliases       []string `json:"topic_aliases,omitempty"`
-	Projects           []string `json:"projects,omitempty"`
-	Entities           []string `json:"entities,omitempty"`
-	StanceSummary      string   `json:"stance_summary"`
-	ReasoningPrinciple string   `json:"reasoning_principle,omitempty"`
-	Counterexample     string   `json:"counterexample,omitempty"`
-	Quote              string   `json:"quote,omitempty"`
-	Locator            string   `json:"locator,omitempty"`
-	Confidence         string   `json:"confidence,omitempty"`
-	Supersedes         string   `json:"supersedes,omitempty"`
+	Layer                  string   `json:"layer"`
+	Domain                 string   `json:"domain"`
+	Topic                  string   `json:"topic"`
+	TopicAliases           []string `json:"topic_aliases,omitempty"`
+	Projects               []string `json:"projects,omitempty"`
+	Entities               []string `json:"entities,omitempty"`
+	StanceSummary          string   `json:"stance_summary"`
+	ReasoningPrinciple     string   `json:"reasoning_principle,omitempty"`
+	Counterexample         string   `json:"counterexample,omitempty"`
+	Quote                  string   `json:"quote,omitempty"`
+	Locator                string   `json:"locator,omitempty"`
+	Confidence             string   `json:"confidence,omitempty"`
+	Supersedes             string   `json:"supersedes,omitempty"`
+	IsAssistantInstruction bool     `json:"is_assistant_instruction,omitempty"`
 }
 
 func (ec extractCandidate) toCandidate() Candidate {
 	return Candidate{
-		Layer:              ec.Layer,
-		Domain:             ec.Domain,
-		Topic:              ec.Topic,
-		TopicAliases:       ec.TopicAliases,
-		Projects:           ec.Projects,
-		Entities:           ec.Entities,
-		StanceSummary:      ec.StanceSummary,
-		ReasoningPrinciple: ec.ReasoningPrinciple,
-		Counterexample:     ec.Counterexample,
-		Quote:              ec.Quote,
-		Locator:            ec.Locator,
-		Confidence:         ec.Confidence,
-		Supersedes:         ec.Supersedes,
+		Layer:                  ec.Layer,
+		Domain:                 ec.Domain,
+		Topic:                  ec.Topic,
+		TopicAliases:           ec.TopicAliases,
+		Projects:               ec.Projects,
+		Entities:               ec.Entities,
+		StanceSummary:          ec.StanceSummary,
+		ReasoningPrinciple:     ec.ReasoningPrinciple,
+		Counterexample:         ec.Counterexample,
+		Quote:                  ec.Quote,
+		Locator:                ec.Locator,
+		Confidence:             ec.Confidence,
+		Supersedes:             ec.Supersedes,
+		IsAssistantInstruction: ec.IsAssistantInstruction,
 	}
 }
 

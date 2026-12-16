@@ -17,7 +17,7 @@ Output strictly valid JSON matching the provided JSON schema. Return `{"candidat
 
 ## Strict Exclusions (DO NOT EXTRACT)
 
-- **NO AI/assistant operational rules (`interaction_rule`)**: NEVER extract instructions about how an AI assistant, agent, copilot, plugin, extension, MCP server, prompt, memory system, model router, reply formatter, or coding/CI workflow should behave. Those belong to the operational rule layer, not here.
+- **NO AI/assistant operational rules (`interaction_rule`)**: Separate instructions that constrain how an AI assistant/agent replies, formats, or works for the user from the owner's own real-world domain principles or stances (such as opinions about AI, healthcare, engineering, or business). NEVER emit AI/assistant operational rules as user stances; if a borderline candidate turns out to be an instruction directed at the AI assistant, either omit it or set `"is_assistant_instruction": true` so the verification gate drops it.
 - **NO bare facts, schedules, task checklists, or raw status updates** without an underlying judgement or position.
 - **NO other people's opinions** presented as the owner's stance.
 

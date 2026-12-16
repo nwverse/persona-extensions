@@ -58,6 +58,9 @@
           },
           "supersedes": {
             "type": "string"
+          },
+          "is_assistant_instruction": {
+            "type": "boolean"
           }
         }
       }
