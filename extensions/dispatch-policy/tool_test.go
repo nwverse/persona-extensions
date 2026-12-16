@@ -201,6 +201,52 @@ func TestMCPQualityRulesUnchangedByStallLockdown(t *testing.T) {
 	}
 }
 
+// TestMCPQualityEmptyWhitelistFailsClosed is the direct MCP assertion for
+// review P1: a second quality failure with an omitted allowed_routes must not
+// emit a handoff to sol_max.
+func TestMCPQualityEmptyWhitelistFailsClosed(t *testing.T) {
+	for _, allowed := range []any{nil, []string{}} {
+		args := map[string]any{
+			"schema_version": 1, "action_key": "k-empty-wl", "phase": "execution",
+			"task_type": "development", "signal": "quality",
+			"current_route": "seed", "quality_failures": 2,
+			"trigger_id": "e1", "failure_id": "f1",
+		}
+		if allowed != nil {
+			args["allowed_routes"] = allowed
+		}
+		resp := decodeText(t, callDecide(t, args))
+		if resp.Action != policy.ActionKeep || resp.Route != "" || resp.Reason != policy.ReasonNoAllowedRoutes {
+			t.Fatalf("empty/omitted whitelist must fail closed, got %+v", resp)
+		}
+	}
+}
+
+// TestMCPInvalidTaskTypeBlocksQualityActions is the direct MCP assertion for
+// review P2: an unrecognized task_type must not become a retry on failure 1
+// or a handoff on failure 2.
+func TestMCPInvalidTaskTypeBlocksQualityActions(t *testing.T) {
+	one := callDecide(t, map[string]any{
+		"schema_version": 1, "action_key": "k-bad-type-1", "phase": "execution",
+		"task_type": "super-architecture-x", "signal": "quality",
+		"allowed_routes": []string{"seed", "sol_max"}, "current_route": "seed",
+		"quality_failures": 1, "trigger_id": "e1", "failure_id": "f1",
+	})
+	if r := decodeText(t, one); r.Action != policy.ActionKeep || r.Reason != policy.ReasonInvalidTaskType {
+		t.Fatalf("invalid type failure 1 = %+v", r)
+	}
+
+	two := callDecide(t, map[string]any{
+		"schema_version": 1, "action_key": "k-bad-type-2", "phase": "execution",
+		"task_type": "super-architecture-x", "signal": "quality",
+		"allowed_routes": []string{"seed", "sol_max"}, "current_route": "seed",
+		"quality_failures": 2, "trigger_id": "e2", "failure_id": "f2",
+	})
+	if r := decodeText(t, two); r.Action != policy.ActionKeep || r.Reason != policy.ReasonInvalidTaskType {
+		t.Fatalf("invalid type failure 2 = %+v", r)
+	}
+}
+
 // TestExttestMCPConformance runs the SDK's own protocol conformance against the
 // packaged manifest: every declared read tool must answer mcp_tools.call.
 func TestExttestMCPConformance(t *testing.T) {

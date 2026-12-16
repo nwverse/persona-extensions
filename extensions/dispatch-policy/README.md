@@ -18,7 +18,10 @@ The extension only returns a proposal:
   `unknown` keep the original dispatch);
 - execution-phase quality counts follow the authoritative deduped snapshot: missing
   count or zero never escalates, `1` retries, `2` hands off to the next whitelisted
-  tier, `3+` stays;
+  tier, `3+` stays. Every execution action fails closed on an omitted/empty
+  `allowed_routes` (an empty list is never read as "all routes allowed") and on an
+  unrecognized non-empty `task_type`, which is kept distinct from the valid
+  `unknown` enum and refuses both retry and handoff;
 - stall signals are observation-only under contract batch 8 (the observation week
   overrides the batch-3 stall escalation): regardless of `stall_confirmed`, identity
   completeness, chain depth or mode, the response is `action: keep` with an empty
@@ -44,7 +47,8 @@ echoed verbatim. See `policy.go` for the full field set and stable reason codes.
 
 ```sh
 go -C extensions/dispatch-policy mod tidy
-go -C extensions/dispatch-policy test -run 'TestInitialRoutesTable|TestSameCoreResearchVsComplexPlan|TestExplicitLockPrecedence|TestAllowedRoutesGate|TestQualityFailureCountRules|TestStallObservationOnly|TestStallDoesNotTouchQualityCounter|TestOutOfOrderSignals|TestMixedTaskRejudgedPerPhase|TestInvalidEnvelopeFallsBack|TestTimeoutAndCancellationFallback|TestToolNameContract|TestCallReturnsSingleJSONText|TestCallMalformedArgsFallsBackToKeep|TestCallWrongContributionIsNoContribution|TestCallPreservesEchoOnPartialBadJSON|TestMCPConfirmedStallAlwaysKeeps|TestMCPQualityRulesUnchangedByStallLockdown|TestExttestMCPConformance' -count=1 .
+go -C extensions/dispatch-policy test -run 'TestInitialRoutesTable|TestSameCoreResearchVsComplexPlan|TestExplicitLockPrecedence|TestAllowedRoutesGate|TestQualityFailureCountRules|TestQualityWhitelistFailClosed|TestInvalidTaskTypeQualityFallback|TestStallObservationOnly|TestStallDoesNotTouchQualityCounter|TestOutOfOrderSignals|TestMixedTaskRejudgedPerPhase|TestInvalidEnvelopeFallsBack|TestTimeoutAndCancellationFallback' -count=1 ./policy/
+go -C extensions/dispatch-policy test -run 'TestToolNameContract|TestCallReturnsSingleJSONText|TestCallMalformedArgsFallsBackToKeep|TestCallWrongContributionIsNoContribution|TestCallPreservesEchoOnPartialBadJSON|TestMCPConfirmedStallAlwaysKeeps|TestMCPQualityRulesUnchangedByStallLockdown|TestMCPQualityEmptyWhitelistFailsClosed|TestMCPInvalidTaskTypeBlocksQualityActions|TestExttestMCPConformance' -count=1 .
 gofmt -l extensions/dispatch-policy
 ```
 
