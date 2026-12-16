@@ -1,0 +1,424 @@
+package policy
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+func intPtr(v int) *int { return &v }
+
+func baseReq() Request {
+	return Request{
+		SchemaVersion: SchemaVersion,
+		TodoID:        "todo-1",
+		Revision:      "rev-1",
+		AttemptID:     "att-1",
+		PolicyVersion: "p1",
+		ActionKey:     "key-1",
+		Phase:         PhaseInitial,
+		Signal:        SignalNone,
+		AllowedRoutes: []string{RouteSeed, RouteSolMax, RouteNeonHigh, RouteNeonXHigh, RouteAstra, RouteOpus55},
+	}
+}
+
+// TestInitialRoutesTable replays every deliverable row of the routing table.
+func TestInitialRoutesTable(t *testing.T) {
+	cases := []struct {
+		name       string
+		taskType   string
+		wantAction string
+		wantRoute  string
+		wantReason string
+	}{
+		{"complex architecture -> neon_xhigh", TypeArchitecture, ActionRoute, RouteNeonXHigh, ReasonComplexArchitecture},
+		{"complex plan -> neon_xhigh", TypeComplexPlan, ActionRoute, RouteNeonXHigh, ReasonComplexPlan},
+		{"standard plan -> seed", TypePlan, ActionRoute, RouteSeed, ReasonStandardPlan},
+		{"development -> seed", TypeDevelopment, ActionRoute, RouteSeed, ReasonDevelopment},
+		{"frontend coding -> seed", TypeFrontend, ActionRoute, RouteSeed, ReasonFrontendCoding},
+		{"review -> seed", TypeReview, ActionRoute, RouteSeed, ReasonCodeReview},
+		{"visual -> neon_high", TypeVisual, ActionRoute, RouteNeonHigh, ReasonVisualDesign},
+		{"diagnose -> seed", TypeDiagnose, ActionRoute, RouteSeed, ReasonDiagnosis},
+		{"research keeps original", TypeResearch, ActionKeep, "", ReasonResearchKeep},
+		{"unknown keeps original", TypeUnknown, ActionKeep, "", ReasonUnknownClassification},
+		{"empty type keeps original", "", ActionKeep, "", ReasonUnknownClassification},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := baseReq()
+			req.TaskType = tc.taskType
+			got := Decide(req)
+			if got.Action != tc.wantAction || got.Route != tc.wantRoute || got.Reason != tc.wantReason {
+				t.Fatalf("Decide = %+v, want action=%s route=%s reason=%s", got, tc.wantAction, tc.wantRoute, tc.wantReason)
+			}
+			if got.ActionKey != req.ActionKey || got.Revision != req.Revision || got.PolicyVersion != req.PolicyVersion {
+				t.Fatalf("correlation fields not echoed: %+v", got)
+			}
+			if got.SchemaVersion != SchemaVersion {
+				t.Fatalf("schema_version = %d", got.SchemaVersion)
+			}
+		})
+	}
+}
+
+// TestSameCoreResearchVsComplexPlan is the same-core contrast required by
+// batch 4: both may arrive with a core role, but only complex_plan enters the
+// architecture chain. Research must stay on the original core dispatch.
+func TestSameCoreResearchVsComplexPlan(t *testing.T) {
+	research := baseReq()
+	research.TaskType = TypeResearch
+	gotResearch := Decide(research)
+	if gotResearch.Action != ActionKeep || gotResearch.Route != "" {
+		t.Fatalf("core research must keep original dispatch, got %+v", gotResearch)
+	}
+
+	complexPlan := baseReq()
+	complexPlan.TaskType = TypeComplexPlan
+	gotComplex := Decide(complexPlan)
+	if gotComplex.Action != ActionRoute || gotComplex.Route != RouteNeonXHigh {
+		t.Fatalf("core complex_plan must route to neon_xhigh, got %+v", gotComplex)
+	}
+
+	architecture := baseReq()
+	architecture.TaskType = TypeArchitecture
+	gotArch := Decide(architecture)
+	if gotArch.Route != RouteNeonXHigh {
+		t.Fatalf("architecture must route to neon_xhigh, got %+v", gotArch)
+	}
+}
+
+// TestExplicitLockPrecedence covers shutdown/manual lock and explicit choice:
+// a locked snapshot never changes the dispatch even when the type is high tier.
+func TestExplicitLockPrecedence(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		lock bool
+	}{
+		{"locked architecture keeps", true},
+		{"unlocked architecture routes", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := baseReq()
+			req.TaskType = TypeArchitecture
+			req.Locked = tt.lock
+			got := Decide(req)
+			if tt.lock {
+				if got.Action != ActionKeep || got.Reason != ReasonLockedKeep {
+					t.Fatalf("locked must keep with locked reason, got %+v", got)
+				}
+			} else if got.Action != ActionRoute || got.Route != RouteNeonXHigh {
+				t.Fatalf("unlocked must route, got %+v", got)
+			}
+		})
+	}
+}
+
+// TestAllowedRoutesGate verifies the whitelist/preset gating and the missing
+// preset safe fallback for tiers that lack the chain.
+func TestAllowedRoutesGate(t *testing.T) {
+	t.Run("preferred missing from preset keeps", func(t *testing.T) {
+		req := baseReq()
+		req.TaskType = TypeArchitecture
+		// Revision 95 architecture preset absent on this tier: only seed allowed.
+		req.AllowedRoutes = []string{RouteSeed, RouteSolMax}
+		got := Decide(req)
+		if got.Action != ActionKeep || got.Reason != ReasonRouteNotAllowed {
+			t.Fatalf("want route_not_allowed keep, got %+v", got)
+		}
+	})
+	t.Run("empty allowed routes keeps", func(t *testing.T) {
+		req := baseReq()
+		req.TaskType = TypeDevelopment
+		req.AllowedRoutes = nil
+		got := Decide(req)
+		if got.Action != ActionKeep || got.Reason != ReasonNoAllowedRoutes {
+			t.Fatalf("want no_allowed_routes keep, got %+v", got)
+		}
+	})
+	t.Run("unknown alias keeps", func(t *testing.T) {
+		req := baseReq()
+		req.TaskType = TypeDevelopment
+		req.AllowedRoutes = []string{"seed", "gpt-unknown-9"}
+		got := Decide(req)
+		if got.Action != ActionKeep || got.Reason != ReasonInvalidRouteAlias {
+			t.Fatalf("want invalid_route_alias keep, got %+v", got)
+		}
+	})
+}
+
+// TestQualityFailureCountRules replays batch 3: missing count and zero are not
+// escalation; 1 retries; 2 hands off to the next chain tier; 3+ stays.
+func TestQualityFailureCountRules(t *testing.T) {
+	identity := func(req Request) Request {
+		req.Phase = PhaseExecution
+		req.Signal = SignalQuality
+		req.TriggerID = "event-1"
+		req.FailureID = "defect-1"
+		return req
+	}
+
+	t.Run("missing count never guesses", func(t *testing.T) {
+		req := identity(baseReq())
+		req.TaskType = TypeDevelopment
+		req.QualityFailures = nil
+		got := Decide(req)
+		if got.Action != ActionKeep || got.Reason != ReasonQualityCountMissing {
+			t.Fatalf("missing count must keep, got %+v", got)
+		}
+	})
+	t.Run("zero is not a failure", func(t *testing.T) {
+		req := identity(baseReq())
+		req.TaskType = TypeDevelopment
+		req.QualityFailures = intPtr(0)
+		got := Decide(req)
+		if got.Action != ActionKeep || got.Reason != ReasonQualityCountZero {
+			t.Fatalf("zero must keep, got %+v", got)
+		}
+	})
+	t.Run("negative count invalid keeps", func(t *testing.T) {
+		req := identity(baseReq())
+		req.QualityFailures = intPtr(-1)
+		got := Decide(req)
+		if got.Action != ActionKeep || got.Reason != ReasonQualityCountInvalid {
+			t.Fatalf("negative must keep, got %+v", got)
+		}
+	})
+	t.Run("first failure retries same route", func(t *testing.T) {
+		req := identity(baseReq())
+		req.TaskType = TypeDevelopment
+		req.CurrentRoute = RouteSeed
+		req.QualityFailures = intPtr(1)
+		got := Decide(req)
+		if got.Action != ActionRetry || got.Route != "" || got.Reason != ReasonQualityRetryFirst {
+			t.Fatalf("first failure must retry without route, got %+v", got)
+		}
+	})
+	t.Run("second failure escalates seed to sol_max", func(t *testing.T) {
+		req := identity(baseReq())
+		req.TaskType = TypeDevelopment
+		req.CurrentRoute = RouteSeed
+		req.QualityFailures = intPtr(2)
+		got := Decide(req)
+		if got.Action != ActionHandoff || got.Route != RouteSolMax || got.Reason != ReasonQualityEscalateSecond {
+			t.Fatalf("second failure must handoff to sol_max, got %+v", got)
+		}
+	})
+	t.Run("second architecture failure escalates neon_xhigh to astra", func(t *testing.T) {
+		req := identity(baseReq())
+		req.TaskType = TypeArchitecture
+		req.CurrentRoute = RouteNeonXHigh
+		req.QualityFailures = intPtr(2)
+		got := Decide(req)
+		if got.Action != ActionHandoff || got.Route != RouteAstra {
+			t.Fatalf("architecture second failure must handoff to astra, got %+v", got)
+		}
+	})
+	t.Run("second visual failure escalates neon_high to opus_5_5", func(t *testing.T) {
+		req := identity(baseReq())
+		req.TaskType = TypeVisual
+		req.CurrentRoute = RouteNeonHigh
+		req.QualityFailures = intPtr(2)
+		got := Decide(req)
+		if got.Action != ActionHandoff || got.Route != RouteOpus55 {
+			t.Fatalf("visual second failure must handoff to opus_5_5, got %+v", got)
+		}
+	})
+	t.Run("third and later stay", func(t *testing.T) {
+		for _, n := range []int{3, 4, 10} {
+			req := identity(baseReq())
+			req.TaskType = TypeDevelopment
+			req.CurrentRoute = RouteSolMax
+			req.QualityFailures = intPtr(n)
+			got := Decide(req)
+			if got.Action != ActionKeep || got.Reason != ReasonQualityStayAfter {
+				t.Fatalf("n=%d must stay, got %+v", n, got)
+			}
+		}
+	})
+	t.Run("missing identity rejects execution action", func(t *testing.T) {
+		req := baseReq()
+		req.Phase = PhaseExecution
+		req.Signal = SignalQuality
+		req.TaskType = TypeDevelopment
+		req.QualityFailures = intPtr(1)
+		// trigger/failure ids empty
+		got := Decide(req)
+		if got.Action != ActionKeep || got.Reason != ReasonExecutionIdentityMissing {
+			t.Fatalf("missing identity must keep, got %+v", got)
+		}
+	})
+}
+
+// TestStallConfirmation verifies unconfirmed stalls never change the model and
+// a confirmed stall on the whitelisted chain hands off.
+func TestStallConfirmation(t *testing.T) {
+	t.Run("unconfirmed stall keeps", func(t *testing.T) {
+		req := baseReq()
+		req.Phase = PhaseExecution
+		req.Signal = SignalStalled
+		req.TaskType = TypeDiagnose
+		req.CurrentRoute = RouteSeed
+		req.StallConfirmed = false
+		req.TriggerID = "e1"
+		req.FailureID = "f1"
+		got := Decide(req)
+		if got.Action != ActionKeep || got.Reason != ReasonStalledUnconfirmed {
+			t.Fatalf("unconfirmed stall must keep, got %+v", got)
+		}
+	})
+	t.Run("confirmed diagnose stall hands to neon_high", func(t *testing.T) {
+		req := baseReq()
+		req.Phase = PhaseExecution
+		req.Signal = SignalStalled
+		req.TaskType = TypeDiagnose
+		req.CurrentRoute = RouteSeed
+		req.StallConfirmed = true
+		req.TriggerID = "e1"
+		req.FailureID = "f1"
+		got := Decide(req)
+		if got.Action != ActionHandoff || got.Route != RouteNeonHigh || got.Reason != ReasonStalledEscalate {
+			t.Fatalf("confirmed stall must handoff neon_high, got %+v", got)
+		}
+	})
+	t.Run("confirmed stall at top tier has no next", func(t *testing.T) {
+		req := baseReq()
+		req.Phase = PhaseExecution
+		req.Signal = SignalStalled
+		req.TaskType = TypeArchitecture
+		req.CurrentRoute = RouteAstra
+		req.StallConfirmed = true
+		req.TriggerID = "e1"
+		req.FailureID = "f1"
+		got := Decide(req)
+		if got.Action != ActionKeep || got.Reason != ReasonNoNextRoute {
+			t.Fatalf("top tier must keep with no_next_route, got %+v", got)
+		}
+	})
+}
+
+// TestOutOfOrderSignals checks phase/signal ordering: quality or stalled
+// signals arriving at initial/review decision points never escalate.
+func TestOutOfOrderSignals(t *testing.T) {
+	for _, phase := range []string{PhaseInitial, PhaseReview} {
+		for _, signal := range []string{SignalQuality, SignalStalled} {
+			req := baseReq()
+			req.Phase = phase
+			req.Signal = signal
+			req.TaskType = TypeDevelopment
+			req.QualityFailures = intPtr(2)
+			req.StallConfirmed = true
+			got := Decide(req)
+			if got.Action != ActionKeep || got.Reason != ReasonExecutionSignalOutOfPhase {
+				t.Fatalf("phase=%s signal=%s must be out-of-phase keep, got %+v", phase, signal, got)
+			}
+		}
+	}
+}
+
+// TestMixedTaskRejudgedPerPhase proves the plugin is stateless and each phase
+// re-declares its type: a frontend first dispatch is rejudged as frontend in
+// execution, then a later review phase carrying a new visual type does not
+// inherit the frontend route.
+func TestMixedTaskRejudgedPerPhase(t *testing.T) {
+	// Phase 1: frontend coding first dispatch -> seed.
+	first := baseReq()
+	first.Phase = PhaseInitial
+	first.TaskType = TypeFrontend
+	if got := Decide(first); got.Route != RouteSeed {
+		t.Fatalf("frontend first route = %s", got.Route)
+	}
+
+	// Phase 2: quality second failure on the frontend stage -> sol_max.
+	rework := baseReq()
+	rework.Phase = PhaseExecution
+	rework.TaskType = TypeFrontend
+	rework.Signal = SignalQuality
+	rework.CurrentRoute = RouteSeed
+	rework.QualityFailures = intPtr(2)
+	rework.TriggerID = "e2"
+	rework.FailureID = "f2"
+	if got := Decide(rework); got.Action != ActionHandoff || got.Route != RouteSolMax {
+		t.Fatalf("frontend rework = %+v", got)
+	}
+
+	// Phase 3: a new visual deliverable in a later stage is re-declared and
+	// must not inherit seed/sol_max from the frontend stage.
+	visual := baseReq()
+	visual.Phase = PhaseInitial
+	visual.TaskType = TypeVisual
+	if got := Decide(visual); got.Route != RouteNeonHigh {
+		t.Fatalf("later visual stage must rejudge to neon_high, got %+v", got)
+	}
+}
+
+// TestInvalidEnvelopeFallsBack covers schema/phase/signal/type validation.
+func TestInvalidEnvelopeFallsBack(t *testing.T) {
+	t.Run("wrong schema", func(t *testing.T) {
+		req := baseReq()
+		req.SchemaVersion = 2
+		if got := Decide(req); got.Reason != ReasonUnsupportedSchema {
+			t.Fatalf("got %s", got.Reason)
+		}
+	})
+	t.Run("missing phase", func(t *testing.T) {
+		req := baseReq()
+		req.Phase = ""
+		if got := Decide(req); got.Reason != ReasonMissingPhase {
+			t.Fatalf("got %s", got.Reason)
+		}
+	})
+	t.Run("bad phase", func(t *testing.T) {
+		req := baseReq()
+		req.Phase = "live"
+		if got := Decide(req); got.Reason != ReasonInvalidPhase {
+			t.Fatalf("got %s", got.Reason)
+		}
+	})
+	t.Run("bad signal", func(t *testing.T) {
+		req := baseReq()
+		req.Signal = "weird"
+		if got := Decide(req); got.Reason != ReasonInvalidSignal {
+			t.Fatalf("got %s", got.Reason)
+		}
+	})
+	t.Run("illegal task type becomes unknown keep", func(t *testing.T) {
+		req := baseReq()
+		req.TaskType = "super-architecture-x"
+		if got := Decide(req); got.Action != ActionKeep || got.Reason != ReasonUnknownClassification {
+			t.Fatalf("got %+v", got)
+		}
+	})
+}
+
+// TestTimeoutAndCancellationFallback verifies the context guard used by the
+// tool layer.
+func TestTimeoutAndCancellationFallback(t *testing.T) {
+	t.Run("cancelled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		req := baseReq()
+		req.TaskType = TypeArchitecture
+		got := DecideContext(ctx, req)
+		if got.Action != ActionKeep || got.Reason != ReasonCancelledFallback {
+			t.Fatalf("cancelled ctx must fallback keep, got %+v", got)
+		}
+	})
+	t.Run("deadline exceeded maps to timeout", func(t *testing.T) {
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		req := baseReq()
+		req.TaskType = TypeArchitecture
+		got := DecideContext(ctx, req)
+		if got.Action != ActionKeep || got.Reason != ReasonTimeoutFallback {
+			t.Fatalf("expired deadline must fallback keep, got %+v", got)
+		}
+	})
+	t.Run("background context decides normally", func(t *testing.T) {
+		req := baseReq()
+		req.TaskType = TypeArchitecture
+		got := DecideContext(context.Background(), req)
+		if got.Action != ActionRoute || got.Route != RouteNeonXHigh {
+			t.Fatalf("background ctx should route, got %+v", got)
+		}
+	})
+}
