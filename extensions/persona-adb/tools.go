@@ -1,12 +1,13 @@
 package main
 
 // tool is the connector tool descriptor shape used by tools.list/actions.list.
+// It mirrors wire.ConnectorTool: extra fields are not sent so older hubs do
+// not reject the descriptor. High-risk folding for connector tools is handled
+// by the hub's action/approval flow rather than an exposure field here.
 type tool struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	InputSchema map[string]any `json:"input_schema"`
-	Access      string         `json:"access,omitempty"`
-	Exposure    string         `json:"exposure,omitempty"`
 }
 
 const serialProp = "serial"
@@ -69,8 +70,6 @@ var actionTools = []tool{
 	{
 		Name:        "personaadb_shell",
 		Description: "Run one adb shell command on the phone through the LAN node. Pass the command tokens as argv (preferred) or a single command string for shell features. No command filtering; dangerous intent is confirmed separately. Timeout and output are bounded.",
-		Access:      "write",
-		Exposure:    "high",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"command"},
@@ -91,8 +90,6 @@ var actionTools = []tool{
 	{
 		Name:        "personaadb_tap",
 		Description: "Tap a coordinate on the phone screen (adb shell input tap). Write action.",
-		Access:      "write",
-		Exposure:    "high",
 		InputSchema: map[string]any{
 			"type": "object", "required": []string{"x", "y"},
 			"properties": map[string]any{
@@ -105,8 +102,6 @@ var actionTools = []tool{
 	{
 		Name:        "personaadb_swipe",
 		Description: "Swipe between two coordinates (adb shell input swipe). Write action.",
-		Access:      "write",
-		Exposure:    "high",
 		InputSchema: map[string]any{
 			"type": "object", "required": []string{"x1", "y1", "x2", "y2"},
 			"properties": map[string]any{
@@ -122,8 +117,6 @@ var actionTools = []tool{
 	{
 		Name:        "personaadb_key",
 		Description: "Send one Android keyevent code, e.g. 4 BACK, 66 ENTER, 279 PASTE (279 is a no-op on some custom fields). Write action.",
-		Access:      "write",
-		Exposure:    "high",
 		InputSchema: map[string]any{
 			"type": "object", "required": []string{"key_code"},
 			"properties": map[string]any{
@@ -135,8 +128,6 @@ var actionTools = []tool{
 	{
 		Name:        "personaadb_text",
 		Description: "Type UTF-8 text into the field at x,y using the verified path: write phone clipboard, long-press the field, locate and tap the system Paste menu from the UI tree, with keyevent/ADBKeyboard fallbacks. Returns the path used and step trace. Write action.",
-		Access:      "write",
-		Exposure:    "high",
 		InputSchema: map[string]any{
 			"type": "object", "required": []string{"text", "x", "y"},
 			"properties": map[string]any{
@@ -153,8 +144,6 @@ var actionTools = []tool{
 	{
 		Name:        "personaadb_install",
 		Description: "Install an APK that already exists on the jump node's filesystem (adb install -r optional). High-risk: confirmation always required unless the owner disabled cards.",
-		Access:      "write",
-		Exposure:    "high",
 		InputSchema: map[string]any{
 			"type": "object", "required": []string{"path"},
 			"properties": map[string]any{
@@ -167,8 +156,6 @@ var actionTools = []tool{
 	{
 		Name:        "personaadb_disconnect",
 		Description: "Disconnect wireless adb endpoints on the node (adb disconnect) and release the device lease. Emergency stop for one device or all.",
-		Access:      "write",
-		Exposure:    "high",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -194,11 +181,3 @@ func isWriteTool(name string) bool {
 	return false
 }
 
-func findTool(name string) (tool, bool) {
-	for _, t := range allTools() {
-		if t.Name == name {
-			return t, true
-		}
-	}
-	return tool{}, false
-}

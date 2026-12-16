@@ -208,7 +208,13 @@ func (a *hubApp) simpleCall(ctx context.Context, serial string, call adbwire.Cal
 }
 
 func (a *hubApp) runShell(ctx context.Context, args toolArgs) (any, error) {
-	call := adbwire.Call{Op: "shell", TimeoutSeconds: args.TimeoutS}
+	timeoutS := args.TimeoutS
+	if timeoutS <= 0 {
+		a.mu.RLock()
+		timeoutS = a.cfg.timeoutS()
+		a.mu.RUnlock()
+	}
+	call := adbwire.Call{Op: "shell", TimeoutSeconds: timeoutS}
 	if len(args.Argv) > 0 {
 		call.Args = args.Argv
 	} else {

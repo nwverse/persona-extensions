@@ -34,7 +34,10 @@
       "darwin-amd64": "bin/persona-adb-darwin-amd64"
     },
     "args": ["node"],
-    "machines": "machines"
+    "machines": "machines",
+    "permissions": {
+      "files": true
+    }
   },
   "contributes": {
     "connectors": [
@@ -107,8 +110,7 @@
   "permissions": {
     "network": [],
     "hub": [
-      "machines.read",
-      "assistant.events"
+      "machines.read"
     ]
   }
 }
