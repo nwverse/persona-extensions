@@ -272,11 +272,17 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 	est := Estimate(r)
 	size := rt.Size(est)
 	if rt.legacy() {
+		if r.StrictModels {
+			return Response{}, fmt.Errorf("%w: strict models forbid legacy purpose fallback (hub without models)", ErrUnavailable)
+		}
 		return rt.old(ctx, r, est, size, legacy, "hub without models")
 	}
 	chain := rt.models(size)
 	if len(r.Models) > 0 {
 		chain = r.Models[:min(len(r.Models), 8)]
+	}
+	if r.StrictModels && len(chain) == 0 {
+		return Response{}, fmt.Errorf("%w: strict models requires a non-empty candidate list", ErrUnavailable)
 	}
 	rr := r
 	if rt.Timeout > 0 {
@@ -311,8 +317,20 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 			switch {
 			case out.Candidate == "": // the user switched the lists off on the purpose: its own model answered
 				ans.Model, ans.Upstream, note = cmpOr(out.Model, "purpose"), "", "candidates off"
+				if r.StrictModels {
+					ans.Reason = ReasonUnavailable
+					allAttempts := append(append(slices.Clone(priorAttempts), iterAttempts...), ans)
+					rt.done(ctx, began, r, est, size, allAttempts, "", false, "strict models rejected candidates off")
+					return Response{}, fmt.Errorf("%w: strict models rejected purpose fallback (candidates off, model=%q)", ErrUnavailable, out.Model)
+				}
 			case !contains(remChain, out.Candidate):
 				note = "the user's own list"
+				if r.StrictModels {
+					ans.Reason = ReasonUnavailable
+					allAttempts := append(append(slices.Clone(priorAttempts), iterAttempts...), ans)
+					rt.done(ctx, began, r, est, size, allAttempts, "", false, "strict models rejected out-of-chain candidate")
+					return Response{}, fmt.Errorf("%w: strict models rejected out-of-chain candidate %q (model=%q)", ErrUnavailable, out.Candidate, out.Model)
+				}
 			}
 			allAttempts := append(slices.Clone(priorAttempts), iterAttempts...)
 			if out.StopReason == "refusal" {
@@ -349,6 +367,11 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 		case wire.ModelErrorCodeInvalidParams:
 			if len(priorAttempts) == 0 && strings.Contains(e.Message, `"models"`) { // json: unknown field "models"
 				rt.setLegacy()
+				if r.StrictModels {
+					allAttempts := append(slices.Clone(priorAttempts), Attempt{Model: strings.Join(remChain, "|"), Reason: ReasonUnavailable, Code: e.Code, Message: cut(e.Message, 160), Secs: secs})
+					rt.done(ctx, began, r, est, size, allAttempts, "", false, "strict models forbid legacy fallback")
+					return Response{}, fmt.Errorf("%w: strict models forbid legacy purpose fallback (%s)", ErrUnavailable, e.Message)
+				}
 				return rt.old(ctx, r, est, size, legacy, "hub without models")
 			}
 			iterAttempts = []Attempt{{Model: remChain[0], Reason: ReasonError, Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}
@@ -426,12 +449,20 @@ func (rt *Route) finishUnanswered(
 		rt.done(ctx, began, r, est, size, attempts, keptResp.Model, false, "reply kept though it does not match", keptResp.InTokens, keptResp.OutTokens)
 		return keptResp, nil
 	case every(attempts, ReasonNotOffered):
-		// None of the route's models is offered (another user's providers, say): the purpose's own model is.
-		return rt.old(ctx, r, est, size, legacy, "no route model offered", attempts...)
+		// None of the route's models is offered (another user's providers, say): the purpose's own model is,
+		// unless StrictModels forbids falling back outside the explicit candidate list.
+		if !r.StrictModels {
+			return rt.old(ctx, r, est, size, legacy, "no route model offered", attempts...)
+		}
+		rt.done(ctx, began, r, est, size, attempts, "", false, "strict models: no route model offered")
+		return Response{}, fmt.Errorf("%w: strict models: no candidate offered (%s)", ErrUnavailable, fallbackMsg)
 	case onlyFormatOrNotOffered(attempts) && !unreadableSingle && !attemptsLookUnreadable(attempts):
 		// No candidate matched the schema (the others were not offered), and none reported truncation or non-JSON:
-		// ask the purpose's model so a valid-JSON reply with missing/extra fields can still go to per-item checks.
-		return rt.old(ctx, r, est, size, legacy, "no candidate matched the schema", attempts...)
+		// ask the purpose's model so a valid-JSON reply with missing/extra fields can still go to per-item checks,
+		// unless StrictModels forbids falling back outside the explicit candidate list.
+		if !r.StrictModels {
+			return rt.old(ctx, r, est, size, legacy, "no candidate matched the schema", attempts...)
+		}
 	}
 	rt.done(ctx, began, r, est, size, attempts, "", false, note)
 	if hasAttemptReason(attempts, ReasonRefused) {

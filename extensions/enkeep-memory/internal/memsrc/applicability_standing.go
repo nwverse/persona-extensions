@@ -542,7 +542,13 @@ func (d *applicabilityGlobalDedup) add(c Candidate, ck *candidateCoverageKey) {
 }
 
 func isUserSovereignStanding(c Candidate) bool {
-	return c.UserOwned || c.SeedConfirmed || c.UserEdited || c.Pinned
+	if c.UserOwned || c.SeedConfirmed || c.UserEdited || c.Pinned {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(c.Origin), "seed_hypothesis") {
+		return false
+	}
+	return c.IsConfirmedHard() || c.ConfirmedBy == "user" || c.ConfirmedBy == "seed"
 }
 
 // strictIdentityCoverID checks direct standing identity (exact ID, exact
@@ -855,7 +861,8 @@ func (d *applicabilityGlobalDedup) checkDuplicate(c Candidate, ck *candidateCove
 	if hotOnly {
 		return "", false
 	}
-	// User-sovereign candidates (UserOwned / SeedConfirmed / UserEdited) only
+	// User-sovereign candidates (isUserSovereignStanding: UserOwned / SeedConfirmed /
+	// UserEdited / Pinned / IsConfirmedHard / confirmed_by user|seed) only
 	// fold on exact canonical text or strict lineage identity — never via
 	// bigram Jaccard/Overlap/substring semantic similarity.
 	if isUserSovereignStanding(c) {
@@ -1537,6 +1544,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	hotChosenSets := make([]norm.BigramSet, 0, min(len(hotRanked), hotCapCount))
 	hotChosenNums := make([]string, 0, min(len(hotRanked), hotCapCount))
 	hotUsedBytes := 0
+	var hotSovereignOverflow []applicabilityRanked
 	var hotBigrams residentBigramCache
 	for i := range hotRanked {
 		r := hotRanked[i]
@@ -1572,6 +1580,14 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			continue
 		}
 		if len(hotChosen) >= hotCapCount || hotUsedBytes+r.size > hotCapBytes || usedBytes+hotUsedBytes+r.size > budget {
+			// Only genuine user-sovereign hot-slot overflows flow back into the Step 2
+			// main pool so confirmed user/seed rules are never starved by hotCap while
+			// main budget remains available. Non-sovereign auto-hard entries remain
+			// bounded by hotCap and yield directly to dynamic recall.
+			if isUserSovereignStanding(r.cand) && usedBytes+hotUsedBytes < budget {
+				hotSovereignOverflow = append(hotSovereignOverflow, r)
+				continue
+			}
 			recordYield(r)
 			continue
 		}
@@ -1596,7 +1612,14 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	// so principles, contracts, and core profile retain stable room; deferred
 	// confirmed guardrails flush before non-floor class 0-1 entries, and any
 	// remaining primary overflow spills back in Step 3 if unused budget remains.
-	ranked := make([]applicabilityRanked, 0, len(guardPool)+len(otherPool))
+	ranked := make([]applicabilityRanked, 0, len(hotSovereignOverflow)+len(guardPool)+len(otherPool))
+	for _, hr := range hotSovereignOverflow {
+		if covID, ok := coveredByHardWithKey(hr.cand, &hr.ck); ok {
+			markCovered(hr.cand, covID)
+			continue
+		}
+		ranked = append(ranked, hr)
+	}
 	for _, pool := range [][]Candidate{guardPool, otherPool} {
 		for _, c := range pool {
 			ck := newCandidateCoverageKey(c)
@@ -1617,6 +1640,44 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	})
 
 	remBudget := max(0, budget-usedBytes-hotUsedBytes)
+	guardCapBytes, guardCapCount := applicabilityGuardrailPrimaryLimits(budget)
+	basicProfCapBytes, basicProfCapCount := applicabilityBasicProfilePrimaryLimits(budget)
+	// Ensure genuine user-sovereign candidates are never preempted by
+	// non-sovereign principle/profile floor reservations under tight budgets,
+	// respecting primary band caps for guardrails and core profile lines.
+	sovereignDemand := 0
+	sovGuardBytes, sovGuardCount := 0, 0
+	sovProfBytes, sovProfCount := 0, 0
+	sovDedup := newApplicabilityGlobalDedup(16)
+	for i := range ranked {
+		r := ranked[i]
+		if !isUserSovereignStanding(r.cand) {
+			continue
+		}
+		if _, dup := allChosenDedup.checkDuplicate(r.cand, &r.ck, false); dup {
+			continue
+		}
+		if _, dup := sovDedup.checkDuplicate(r.cand, &r.ck, false); dup {
+			continue
+		}
+		if r.cand.Bucket == BucketGuardrail && !r.cand.Pinned {
+			if sovGuardCount >= guardCapCount || sovGuardBytes+r.size > guardCapBytes {
+				continue
+			}
+			sovGuardBytes += r.size
+			sovGuardCount++
+		} else if isCorePortraitProfile(r.cand) {
+			if sovProfCount >= basicProfCapCount || sovProfBytes+r.size > basicProfCapBytes {
+				continue
+			}
+			sovProfBytes += r.size
+			sovProfCount++
+		}
+		sovDedup.add(r.cand, &r.ck)
+		sovereignDemand += r.size
+	}
+	nonSovereignFloorAvail := max(0, remBudget-sovereignDemand)
+
 	prinFloorIDs := map[string]bool{}
 	profFloorIDs := map[string]bool{}
 	floorReserved := 0
@@ -1624,7 +1685,9 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		prinFloorCap := min(min(int(float64(budget)*ApplicabilityPrincipleFloorShare), ApplicabilityPrincipleFloorMax), remBudget/4)
 		profFloorCap := min(min(int(float64(budget)*ApplicabilityProfileFloorShare), ApplicabilityProfileFloorMax), remBudget/3)
 		prinUsed, profUsed := 0, 0
+		nonSovFloorUsed := 0
 		prinStopped, profStopped := false, false
+		nonSovPrinStopped, nonSovProfStopped := false, false
 		floorDedup := newApplicabilityGlobalDedup(16)
 		for i := range ranked {
 			r := ranked[i]
@@ -1637,28 +1700,43 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			if _, dup := floorDedup.checkDuplicate(r.cand, &r.ck, false); dup {
 				continue
 			}
+			isSov := isUserSovereignStanding(r.cand)
 			switch r.cand.Bucket {
 			case BucketPrinciple:
-				if prinStopped {
+				if prinStopped || (!isSov && nonSovPrinStopped) {
 					continue
 				}
 				if prinUsed+r.size > prinFloorCap {
 					prinStopped = true
 					continue
 				}
+				if !isSov && nonSovFloorUsed+r.size > nonSovereignFloorAvail {
+					nonSovPrinStopped = true
+					continue
+				}
 				prinFloorIDs[r.cand.ID] = true
 				prinUsed += r.size
+				if !isSov {
+					nonSovFloorUsed += r.size
+				}
 				floorDedup.add(r.cand, &r.ck)
 			case BucketProfile:
-				if !isCorePortraitProfile(r.cand) || profStopped {
+				if !isCorePortraitProfile(r.cand) || profStopped || (!isSov && nonSovProfStopped) {
 					continue
 				}
 				if profUsed+r.size > profFloorCap {
 					profStopped = true
 					continue
 				}
+				if !isSov && nonSovFloorUsed+r.size > nonSovereignFloorAvail {
+					nonSovProfStopped = true
+					continue
+				}
 				profFloorIDs[r.cand.ID] = true
 				profUsed += r.size
+				if !isSov {
+					nonSovFloorUsed += r.size
+				}
 				floorDedup.add(r.cand, &r.ck)
 			}
 		}
@@ -1666,8 +1744,6 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	}
 
 	mainRem := remBudget - floorReserved
-	guardCapBytes, guardCapCount := applicabilityGuardrailPrimaryLimits(budget)
-	basicProfCapBytes, basicProfCapCount := applicabilityBasicProfilePrimaryLimits(budget)
 	guardUsedBytes, guardUsedCount := 0, 0
 	basicProfUsedBytes, basicProfUsedCount := 0, 0
 	mainChosen := make([]applicabilityRanked, 0, len(ranked))
@@ -1920,6 +1996,40 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		overGuard := r.cand.Bucket == BucketGuardrail && !r.cand.Pinned && (guardUsedCount >= guardCapCount || guardUsedBytes+r.size > guardCapBytes)
 		overProf := isCorePortraitProfile(r.cand) && (basicProfUsedCount >= basicProfCapCount || basicProfUsedBytes+r.size > basicProfCapBytes)
 		if r.size > mainRem || overGuard || overProf {
+			// Short-carrier fallback: if the long canonical sovereign carrier exceeds
+			// remaining budget, admit its shortest confirmed lineage carrier to hold
+			// the standing seat while the full long carrier remains in dynamic recall.
+			if r.cand.FallbackShort != nil && strings.TrimSpace(r.cand.FallbackShort.Text) != "" {
+				fb := *r.cand.FallbackShort
+				fb.FallbackShort = nil
+				if fb.Bucket == "" {
+					fb.Bucket = r.cand.Bucket
+				}
+				if r.cand.ID != "" {
+					fb.CoveredIDs = mergeUniqueStrings(fb.CoveredIDs, append([]string{r.cand.ID}, r.cand.CoveredIDs...))
+				}
+				fb.EvidenceIDs = mergeUniqueStrings(fb.EvidenceIDs, r.cand.EvidenceIDs)
+				fbCk := newCandidateCoverageKey(fb)
+				fbRanked := rankCandidate(fb, fbCk)
+				fbOverGuard := fb.Bucket == BucketGuardrail && !fb.Pinned && (guardUsedCount >= guardCapCount || guardUsedBytes+fbRanked.size > guardCapBytes)
+				fbOverProf := isCorePortraitProfile(fb) && (basicProfUsedCount >= basicProfCapCount || basicProfUsedBytes+fbRanked.size > basicProfCapBytes)
+				if _, cov := coveredByHardWithKey(fb, &fbCk); !cov {
+					if _, dup := allChosenDedup.checkDuplicate(fb, &fbCk, false); !dup && fbRanked.size <= mainRem && !fbOverGuard && !fbOverProf {
+						mainChosen = append(mainChosen, fbRanked)
+						allChosenDedup.add(fb, &fbCk)
+						mainRem -= fbRanked.size
+						trackBand(fbRanked)
+						if fb.IsAutoHard() {
+							hardCoverIdx.addWithKey(fb, &fbCk)
+							if fb.FromLedger {
+								ledgerHardCoverIdx.addWithKey(fb, &fbCk)
+							}
+						}
+						recordYield(r)
+						continue
+					}
+				}
+			}
 			recordYield(r)
 			continue
 		}

@@ -249,6 +249,149 @@ func TestQualityFailureCountRules(t *testing.T) {
 	})
 }
 
+// TestQualityWhitelistFailClosed replays review finding P1: on the second
+// quality failure an omitted or empty allowed_routes list must keep (never
+// read as "all routes allowed" and hand off), while a non-empty list that
+// omits the next tier keeps with the not-allowed reason. A list that contains
+// the next tier is the legitimate handoff control.
+func TestQualityWhitelistFailClosed(t *testing.T) {
+	qualityTwo := func(allowed []string) Request {
+		req := baseReq()
+		req.Phase = PhaseExecution
+		req.Signal = SignalQuality
+		req.TaskType = TypeDevelopment
+		req.CurrentRoute = RouteSeed
+		req.QualityFailures = intPtr(2)
+		req.TriggerID = "event-1"
+		req.FailureID = "defect-1"
+		req.AllowedRoutes = allowed
+		return req
+	}
+
+	t.Run("omitted whitelist keeps", func(t *testing.T) {
+		req := qualityTwo(nil)
+		got := Decide(req)
+		if got.Action != ActionKeep || got.Reason != ReasonNoAllowedRoutes || got.Route != "" {
+			t.Fatalf("omitted whitelist must fail closed, got %+v", got)
+		}
+	})
+	t.Run("empty whitelist keeps", func(t *testing.T) {
+		req := qualityTwo([]string{})
+		got := Decide(req)
+		if got.Action != ActionKeep || got.Reason != ReasonNoAllowedRoutes || got.Route != "" {
+			t.Fatalf("empty whitelist must fail closed, got %+v", got)
+		}
+	})
+	// Contract line 51: the first failure is a non-route retry ("1 retry",
+	// route empty); only the second failure needs a whitelisted next tier.
+	// An omitted/empty whitelist therefore must NOT block the first retry.
+	t.Run("omitted whitelist still retries first failure", func(t *testing.T) {
+		req := qualityTwo(nil)
+		req.QualityFailures = intPtr(1)
+		got := Decide(req)
+		if got.Action != ActionRetry || got.Route != "" || got.Reason != ReasonQualityRetryFirst {
+			t.Fatalf("first retry must not be whitelist-gated, got %+v", got)
+		}
+	})
+	t.Run("empty whitelist still retries first failure", func(t *testing.T) {
+		req := qualityTwo([]string{})
+		req.QualityFailures = intPtr(1)
+		got := Decide(req)
+		if got.Action != ActionRetry || got.Route != "" || got.Reason != ReasonQualityRetryFirst {
+			t.Fatalf("first retry must not be whitelist-gated, got %+v", got)
+		}
+	})
+	t.Run("whitelist without next tier keeps", func(t *testing.T) {
+		req := qualityTwo([]string{RouteSeed})
+		got := Decide(req)
+		if got.Action != ActionKeep || got.Reason != ReasonNextRouteNotAllowed || got.Route != "" {
+			t.Fatalf("next tier absent must keep, got %+v", got)
+		}
+	})
+	t.Run("whitelist containing next tier hands off", func(t *testing.T) {
+		req := qualityTwo([]string{RouteSeed, RouteSolMax})
+		got := Decide(req)
+		if got.Action != ActionHandoff || got.Route != RouteSolMax || got.Reason != ReasonQualityEscalateSecond {
+			t.Fatalf("valid whitelist must hand off to sol_max, got %+v", got)
+		}
+	})
+	t.Run("architecture empty whitelist keeps", func(t *testing.T) {
+		req := baseReq()
+		req.Phase = PhaseExecution
+		req.Signal = SignalQuality
+		req.TaskType = TypeArchitecture
+		req.CurrentRoute = RouteNeonXHigh
+		req.QualityFailures = intPtr(2)
+		req.TriggerID = "e"
+		req.FailureID = "f"
+		req.AllowedRoutes = nil
+		got := Decide(req)
+		if got.Action != ActionKeep || got.Reason != ReasonNoAllowedRoutes {
+			t.Fatalf("architecture empty whitelist must keep, got %+v", got)
+		}
+	})
+}
+
+// TestInvalidTaskTypeQualityFallback replays review finding P2: an
+// unrecognized task_type must stay distinct from the valid "unknown" enum and
+// must block both the first-failure retry and the second-failure handoff. An
+// explicit, valid unknown still follows the route-independent retry rule.
+func TestInvalidTaskTypeQualityFallback(t *testing.T) {
+	execQuality := func(n int, taskType string, allowed []string) Request {
+		req := baseReq()
+		req.Phase = PhaseExecution
+		req.Signal = SignalQuality
+		req.TaskType = taskType
+		req.CurrentRoute = RouteSeed
+		req.QualityFailures = intPtr(n)
+		req.TriggerID = "event-1"
+		req.FailureID = "defect-1"
+		req.AllowedRoutes = allowed
+		return req
+	}
+
+	t.Run("invalid type blocks first retry", func(t *testing.T) {
+		got := Decide(execQuality(1, "super-architecture-x", []string{RouteSeed, RouteSolMax}))
+		if got.Action != ActionKeep || got.Reason != ReasonInvalidTaskType || got.Route != "" {
+			t.Fatalf("invalid type must keep before retry, got %+v", got)
+		}
+	})
+	t.Run("invalid type blocks second handoff", func(t *testing.T) {
+		got := Decide(execQuality(2, "super-architecture-x", []string{RouteSeed, RouteSolMax}))
+		if got.Action != ActionKeep || got.Reason != ReasonInvalidTaskType || got.Route != "" {
+			t.Fatalf("invalid type must keep before handoff, got %+v", got)
+		}
+	})
+	t.Run("invalid type with missing count still reports invalid type", func(t *testing.T) {
+		req := execQuality(0, "super-architecture-x", nil)
+		req.QualityFailures = nil
+		got := Decide(req)
+		if got.Reason != ReasonInvalidTaskType {
+			t.Fatalf("invalid type must be reported first, got %+v", got)
+		}
+	})
+	t.Run("valid unknown still retries on first failure", func(t *testing.T) {
+		got := Decide(execQuality(1, TypeUnknown, []string{RouteSeed, RouteSolMax}))
+		if got.Action != ActionRetry || got.Reason != ReasonQualityRetryFirst {
+			t.Fatalf("explicit unknown is a valid enum and first failure still retries, got %+v", got)
+		}
+	})
+	t.Run("valid unknown second failure has no chain and keeps", func(t *testing.T) {
+		got := Decide(execQuality(2, TypeUnknown, []string{RouteSeed, RouteSolMax}))
+		if got.Action != ActionKeep || got.Reason != ReasonNoNextRoute {
+			t.Fatalf("unknown has no chain and must keep, got %+v", got)
+		}
+	})
+	t.Run("invalid type at initial phase still classifies as unknown keep", func(t *testing.T) {
+		req := baseReq()
+		req.TaskType = "super-architecture-x"
+		got := Decide(req)
+		if got.Action != ActionKeep || got.Reason != ReasonUnknownClassification {
+			t.Fatalf("initial invalid type keeps as unknown classification, got %+v", got)
+		}
+	})
+}
+
 // TestStallObservationOnly replays contract batch 8 (overriding batch 3): in
 // every mode and regardless of confirmation, identity completeness or chain
 // depth, a stall signal is observation-only. The plugin must always keep with

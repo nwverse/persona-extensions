@@ -103,6 +103,12 @@ type Meta struct {
 	MinutesVersion int       `json:"minutes_version,omitempty"`
 	SourceRev      string    `json:"source_rev,omitempty"`
 	Attendees      []string  `json:"attendees,omitempty"`
+	// KB completeness envelope fields (Contract 1, all optional for older Hub compatibility).
+	BodyState           string `json:"body_state,omitempty"`
+	BodyBytes           int    `json:"body_bytes,omitempty"`
+	BodyFetchedAt       string `json:"body_fetched_at,omitempty"`
+	BodySourceUpdatedAt string `json:"body_source_updated_at,omitempty"`
+	ModifiedAt          string `json:"modified_at,omitempty"`
 }
 
 // DecodeMeta reads an entity's metadata.

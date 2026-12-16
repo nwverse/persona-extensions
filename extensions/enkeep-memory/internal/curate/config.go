@@ -60,7 +60,10 @@ type Config struct {
 	// StandingProfile selects the standing nucleus profile (persona-extension.json
 	// "standing_profile"): "" / "legacy" keeps the v05/v06 band allocator byte-identical;
 	// "core15" selects the deterministic <=15-rule core with standing_bytes=8192 and welded
-	// subjects. memory_source.go resolves it with ENKEEP_STANDING_PROFILE env precedence and
+	// subjects; "applicability" selects the applicability-ordered 32768-byte profile;
+	// "nucleus4k" selects the <=4 KB zero-loss segmented standing nucleus (3800 B content +
+	// 296 B headroom, standing_bytes=4096) with migrated entries preserved in dynamic recall.
+	// memory_source.go resolves it with ENKEEP_STANDING_PROFILE env precedence and
 	// memsrc.NormalizeStandingProfile canonicalizes unknown values to legacy.
 	StandingProfile string `json:"standing_profile,omitempty"`
 	// SettleV2 enables the v2 settlement engine (persona-extension.json
@@ -113,6 +116,13 @@ type Config struct {
 	// When false, wire output stays byte-for-byte identical to the legacy path.
 	// WireApplicabilityOn resolves ENKEEP_WIRE_APPLICABILITY first.
 	WireApplicability bool `json:"wire_applicability"`
+	// StanceLayer controls the isolated judgement-and-stance memory layer
+	// ("off" | "shadow" | "on", default "off").
+	//   - "off": no extraction, no snapshot loading, zero impact on memory.entries.
+	//   - "shadow": incremental daily extraction writes to stances-state.json; serving omits stances.
+	//   - "on": daily extraction + serving dynamic recall pool includes active/tentative stances.
+	// StanceLayerMode resolves $ENKEEP_STANCE_LAYER > setting > "off".
+	StanceLayer string `json:"stance_layer"`
 	// ResidentBytes is the room the standing set is chosen for (0.2.0-beta.52): the hub's standing room for the
 	// extension, 1400 while the hub gives 1536 after its ledger; raise it when the hub gives more.
 	ResidentBytes int `json:"resident_bytes"` // 1400
@@ -278,6 +288,35 @@ func (c Config) ClaimsReadMode() string {
 	return NormalizeClaimsRead(c.ClaimsRead)
 }
 
+// StanceLayer switch values and environment override.
+const (
+	StanceLayerOff    = "off"
+	StanceLayerShadow = "shadow"
+	StanceLayerOn     = "on"
+	StanceLayerEnv    = "ENKEEP_STANCE_LAYER"
+)
+
+// NormalizeStanceLayer canonicalizes raw into off | shadow | on, defaulting
+// empty or unknown values to off.
+func NormalizeStanceLayer(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case StanceLayerShadow:
+		return StanceLayerShadow
+	case StanceLayerOn:
+		return StanceLayerOn
+	default:
+		return StanceLayerOff
+	}
+}
+
+// StanceLayerMode resolves stance_layer as $ENKEEP_STANCE_LAYER > setting > "off".
+func (c Config) StanceLayerMode() string {
+	if env := strings.TrimSpace(os.Getenv(StanceLayerEnv)); env != "" {
+		return NormalizeStanceLayer(env)
+	}
+	return NormalizeStanceLayer(c.StanceLayer)
+}
+
 // Defaults are the settings when nothing is set.
 func Defaults() Config {
 	return Config{
@@ -294,6 +333,7 @@ func Defaults() Config {
 		OverviewPrincipleV2: OverviewPrincipleV2Off,
 		SelfcardAtlas:       false,
 		WireApplicability:   false,
+		StanceLayer:         StanceLayerOff,
 		StaleDays:           30, ResidentBytes: 1400, FastMinutes: 10,
 		ModelRoute: "chain", ModelLong: "claude-sonnet-5-5",
 		ModelShort: "claude-haiku-5-5", ModelLongAbove: 16000, ModelTimeout: 180,
@@ -340,6 +380,7 @@ func ParseConfig(raw json.RawMessage) (Config, error) {
 		c.OverviewPrincipleV2 = mode
 		c.OverviewPrincipleV2Error = ""
 	}
+	c.StanceLayer = NormalizeStanceLayer(c.StanceLayer)
 	return c, nil
 }
 

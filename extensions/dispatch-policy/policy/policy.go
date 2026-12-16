@@ -248,10 +248,10 @@ func decide(req Request) Response {
 	if req.Signal != "" && !knownSignals[req.Signal] {
 		return Keep(req, ReasonInvalidSignal)
 	}
-	if req.TaskType != "" && !knownTaskTypes[req.TaskType] {
-		// Batch 4: illegal task type is treated as unknown, never guessed.
-		req.TaskType = TypeUnknown
-	}
+	// An unrecognized task_type is intentionally left untouched rather than
+	// rewritten to unknown. Initial/review route it through the no-chain
+	// unknown-classification keep; the execution quality gate refuses it
+	// before any retry/handoff (review finding P2).
 	for _, r := range req.AllowedRoutes {
 		if !knownRoutes[r] {
 			return Keep(req, ReasonInvalidRouteAlias)
@@ -324,6 +324,14 @@ func decideExecution(req Request) Response {
 }
 
 func decideQuality(req Request) Response {
+	// Review P2: a non-empty but unrecognized task_type must stay distinct
+	// from the valid "unknown" enum. It is never rewritten to unknown, and it
+	// must not reach the first-failure retry (which is route-independent and
+	// would otherwise fire) or the second-failure handoff. Fail closed before
+	// any execution action.
+	if req.TaskType != "" && !knownTaskTypes[req.TaskType] {
+		return Keep(req, ReasonInvalidTaskType)
+	}
 	if req.QualityFailures == nil {
 		// Missing count is not zero: never guess an escalation.
 		return Keep(req, ReasonQualityCountMissing)
@@ -408,7 +416,14 @@ func nextRoute(req Request) (string, string) {
 		return "", ReasonNoNextRoute
 	}
 	next := chain[idx+1]
-	if len(req.AllowedRoutes) > 0 && !allowed(req.AllowedRoutes, next) {
+	// Review P1 fail-closed: an omitted or empty whitelist must never be read
+	// as "all routes allowed" on a handoff. The initial path already refuses
+	// an empty list with no_allowed_routes_keep; the second-failure path must
+	// match. A non-empty list that omits the next tier is a separate refusal.
+	if len(req.AllowedRoutes) == 0 {
+		return "", ReasonNoAllowedRoutes
+	}
+	if !allowed(req.AllowedRoutes, next) {
 		return "", ReasonNextRouteNotAllowed
 	}
 	return next, ""
@@ -456,7 +471,7 @@ var explanations = map[string]string{
 	ReasonMissingPhase:              "missing phase; keep the original dispatch",
 	ReasonInvalidPhase:              "unknown phase; keep the original dispatch",
 	ReasonInvalidSignal:             "unknown signal; keep the original dispatch",
-	ReasonInvalidTaskType:           "invalid task type treated as unknown; keep the original dispatch",
+	ReasonInvalidTaskType:           "unrecognized task type; refuse the execution action and keep the original dispatch",
 	ReasonExecutionSignalOutOfPhase: "execution signal received at a first-dispatch phase; no escalation",
 	ReasonQualityCountMissing:       "quality failure count is absent; do not guess an escalation",
 	ReasonQualityCountZero:          "zero quality failures; keep the current route",

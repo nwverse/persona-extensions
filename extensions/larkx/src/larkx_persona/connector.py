@@ -240,6 +240,11 @@ class Connector:
         self.suffix = suffix if len(suffix) >= AGENT_SUFFIX_LEAST else AGENT_SUFFIX
         # A fresh message from the signed-in user with a real AT element for that same account is also a request.
         self.mention = True
+        # Non-owner direct-chat requests are off by default. These lists only avoid reporting obviously inadmissible
+        # messages; the hub still owns guest policy and must reject a sender or chat that is not currently allowed.
+        self.guest_dm_enabled = False
+        self.guest_dm_allowed_senders = frozenset()
+        self.guest_dm_allowed_chats = frozenset()
         # A request (group or direct chat) carries its topic or reply-chain root as the channel message's thread: the
         # hub keeps one conversation per topic/chain (setting agent_group_topics).
         self.topics = True
@@ -436,6 +441,7 @@ class Connector:
         a restart handles nothing twice."""
         if self.on_message(m) and not self._maybe_hook(m):
             self._maybe_agent(m)
+            self._maybe_guest_dm(m)
 
     def _on_link(self, state):
         """The long connection went up, went down, or the session is over."""
@@ -577,6 +583,83 @@ class Connector:
         threading.Thread(target=self._hand_over, args=(m, request),
                          kwargs={"trigger": trigger, "custom_thread": custom_thread, "ack": ack}, daemon=True).start()
 
+    def _guest_request(self, m, me):
+        """The trigger and stripped request text from an allowed visitor, or None. The owner and their own chat never
+        take this path; display names are irrelevant because only stable sender and chat ids are matched."""
+        if not self.guest_dm_enabled or not self.guest_dm_allowed_senders or me == m.get("sender"):
+            return None
+        if str(m.get("chat_kind") or "").strip().lower() != "dm" or m.get("type") not in AGENT_TYPES:
+            return None
+        sender = str(m.get("sender") or "")
+        chat = str(m.get("chat") or "")
+        if not m.get("id") or not sender or not chat or sender not in self.guest_dm_allowed_senders:
+            return None
+        if self.guest_dm_allowed_chats and chat not in self.guest_dm_allowed_chats:
+            return None
+        if time.time() - (m.get("at") or 0) > AGENT_FRESH_SECONDS:
+            return None
+        # A direct-chat topic reply is the one supported chain: the decoder marks it with a negative position and a
+        # distinct root. Main-stream quotes keep a positive position, and group topics stay excluded. Require all
+        # the topic evidence so a malformed or ambiguous message fails closed; no prior topic content is forwarded.
+        root = str(m.get("root") or "")
+        dm_topic = ((m.get("position") or 0) < 0 and bool(m.get("in_topic"))
+                    and root not in ("", "0", str(m.get("id") or "")))
+        if not dm_topic and ((m.get("position") or 0) < 0 or m.get("in_topic") or root
+                             or any(str(m.get(key) or "") not in ("", "0")
+                                    for key in ("parent", "topic_id", "thread_id"))):
+            return None
+        text = m.get("text") or ""
+        if text.rstrip().endswith(self.suffix) or self.store.claimed(HOOK_KEY + m["id"]):
+            return None
+        for source in _command_texts(m):
+            request = agent_request(source, self.prefix)
+            if request is not None:
+                return "agent", request
+        if self.mention:
+            request = mention_request(text, m.get("mentions"), me)
+            if request is not None:
+                return "mention", request
+        return None
+
+    def _maybe_guest_dm(self, m):
+        """Hands one live, fresh, allowlisted non-owner DM trigger to the hub. _on_live is the only caller, so history
+        catch-up cannot invoke it. Unlike the owner path this gathers no prior messages, members, quote or images."""
+        with self._lock:
+            me = self._account_id
+        if not me:
+            return
+        found = self._guest_request(m, me)
+        # A message from somebody else cannot be in the owner's one-member self-chat. If a push already verified that
+        # chat id, exclude it as well; never create or query a self-chat just to decide whether a DM may be a guest.
+        if found is None or self._own_chats.get(me) == m["chat"]:
+            return
+        trigger, request = found
+        message = {
+            "id": m["id"], "text": request or (AGENT_EMPTY % self.prefix),
+            "chat_id": m["chat"], "chat_kind": "direct", "owner": False,
+            "guest": {"version": 1, "sender_id": m["sender"], "chat_id": m["chat"],
+                      "trigger": trigger, "request_id": m["id"]},
+        }
+        threading.Thread(target=self._hand_over_guest, args=(m, message), daemon=True).start()
+
+    def _hand_over_guest(self, m, message):
+        for wait in AGENT_RETRY_SECONDS + [None]:
+            try:
+                self.hub.call(CHANNEL + "receive", {"contribution": ID, "message": message})
+            except Exception as e:
+                if wait is None:
+                    self._log("handing a guest request to the hub failed: %s" % type(e).__name__)
+                    return
+                time.sleep(wait)
+            else:
+                # Only a successful handover opens the local answer guard. The hub remains the authority on whether
+                # a turn may run; this row identifies the exact request and destination an answer may use.
+                try:
+                    self.store.register_guest_request(m["id"], m["chat"], m["sender"], m.get("at") or time.time())
+                except Exception as e:
+                    self._log("recording a guest request failed: %s" % type(e).__name__)
+                return
+
     def _send_command_ack(self, m, ack):
         root = (m.get("root") or "").strip()
         target = root if root not in ("", "0") and self._in_topic(m, root) else m["id"]
@@ -587,6 +670,8 @@ class Connector:
 
     def _hand_over(self, m, request, trigger=None, custom_thread="", ack=""):
         trigger = trigger or self.prefix
+        with self._lock:
+            generation = self._account_gen
         if ack:
             self._send_command_ack(m, ack)
         self._react(m["id"], REACT_ON_IT)
@@ -622,6 +707,9 @@ class Connector:
         if images:
             message["images"] = images
         for wait in AGENT_RETRY_SECONDS + [None]:
+            with self._lock:
+                if self._account_gen != generation:
+                    return
             try:
                 # The hub keeps each message id once: handing it over again after a cut-off call answers it once.
                 self.hub.call(CHANNEL + "receive", {"contribution": ID, "message": message})
@@ -810,26 +898,52 @@ class Connector:
                 tags = ["%s[%s](id=%s)" % (x["name"], "BOT" if x.get("kind") == "bot" else "成员", x["id"]) for x in shown]
                 head += "本群成员与机器人（回复中写 @显示名 可直接触发真艾特）：" + "、".join(tags) + "\n"
         if topic_root:
-            return head + self._topic_context(m, topic_root, where, trigger)
+            return head + self._topic_context(m, topic_root, routing["topic_id"], where, trigger)
         before = [x for x in self.store.messages(m["chat"], m.get("position") or 0, AGENT_CONTEXT_MESSAGES) if x["id"] != m["id"]]
         if not before:
             return head + "这条 %s 写在%s里。" % (trigger, where)
         return head + "这条 %s 写在%s里，之前的 %d 条消息：\n%s" % (trigger, where, len(before), "\n".join(_line(x) for x in before))
 
-    def _topic_context(self, m, root, where, trigger):
+    def _topic_context(self, m, root, topic, where, trigger):
         """A topic request's context: the topic's root message and the replies written in the topic before it."""
         out = "这条 %s 写在%s的一个话题里。" % (trigger, where)
         first = self._same_chat_message(m["chat"], root)
-        out += "\n话题根消息：%s" % (_line(first) if first else "（没有留存）")
         at = m.get("at") or time.time()
         rows = self.store.topic_messages(m["chat"], root, 0, AGENT_CONTEXT_MESSAGES * 5)
         before = [x for x in rows if x["id"] not in (m["id"], root) and x["type"] != "SYSTEM" and (x["at"] or 0) <= at]
+        cards = self._read_topic_cards(m, root, topic, at)
+        if cards:
+            merged = {row["id"]: row for row in before}
+            for card in cards:
+                cached = first if card["id"] == root else merged.get(card["id"])
+                row = {**(cached or {}), **card}
+                row["sender_name"] = row.get("sender_name") or self.store.name(card["sender"]) or "卡片"
+                if card["id"] == root:
+                    first = row
+                else:
+                    merged[card["id"]] = row
+            before = sorted(merged.values(), key=lambda row: row["at"])
+        out += "\n话题根消息：%s" % (_line(first) if first else "（没有留存）")
         before = before[-AGENT_CONTEXT_MESSAGES:]
         if before:
             out += "\n话题内之前的 %d 条消息：\n%s" % (len(before), "\n".join(_line(x) for x in before))
         else:
             out += "\n话题内在它之前没有别的消息。"
         return out
+
+    def _read_topic_cards(self, m, root, topic, before):
+        read = getattr(self.backend, "topic_cards", None)
+        if read is None:
+            return []
+        # Account transitions take this lock too. Sending in the same account uses its own lock.
+        with self._history_lock:
+            if not self._signed_in or m.get("sender") != self._account_id or not m.get("at"):
+                return []
+            try:
+                return read(m["chat"], root, topic, m["id"], before, AGENT_CONTEXT_MESSAGES * 2)
+            except Exception as error:
+                self._log("reading topic cards failed: %s" % type(error).__name__)
+                return []
 
     def channel_send(self, p):
         """An answer for one /agent: in the chat it was written in, under it, as the user, marked as written by AI. A
@@ -845,6 +959,13 @@ class Connector:
             if not signed_in:
                 raise RpcError(SIGNED_OUT_ERROR, CANNOT_SEND)
             return self._channel_out("channel:" + ref, None, text, None, account=me)
+        guest = self.store.guest_request(p.get("reply_to") or "") if p.get("reply_to") else None
+        if guest is not None:
+            kept = self.store.message(guest["id"])
+            if (kept is None or kept["chat"] != guest["chat"] or kept["sender"] != guest["sender"]
+                    or kept["sender"] == me):
+                raise RpcError("访客请求与原消息不一致", CANNOT_SEND)
+            return self._guest_channel_send(p, ref, text, guest, signed_in, me)
         request = self.store.message(p.get("reply_to") or "") if p.get("reply_to") else None
         if not signed_in or request is None or request["sender"] != me or self._agent_request(request, me) is None:
             # Only an answer to one of the user's own /agent goes out: nothing in a chat they did not ask in.
@@ -867,6 +988,23 @@ class Connector:
         with self._session_lock:
             if self._signed_in and self._account_id == me:
                 self._react_done(request["id"])
+        return out
+
+    def _guest_channel_send(self, p, ref, text, guest, signed_in, me):
+        """A hub-authorized answer to a reported visitor request: text only, in that exact DM, under the request's
+        topic root when it had one and otherwise quoted under the request in the main stream. No mentions or topic
+        content are derived from owner context."""
+        if (not signed_in or p.get("kind") != "answer" or p.get("chat_id") not in (None, "", guest["chat"])
+                or p.get("chat") not in (None, "", guest["chat"]) or p.get("images")
+                or p.get("files") or p.get("mentions")):
+            raise RpcError("访客回复只能是回到原私聊请求的文本答案", CANNOT_SEND)
+        request = self.store.message(guest["id"])
+        root = str(request.get("root") or "") if request else ""
+        in_topic = (request is not None and (request.get("position") or 0) < 0 and bool(request.get("in_topic"))
+                    and root not in ("", "0", str(request.get("id") or "")))
+        out = self._channel_out("channel:" + ref, guest["chat"], text,
+                                root if in_topic else guest["id"], reply_in_thread=in_topic, account=me)
+        self.store.mark_guest_answered(guest["id"])
         return out
 
     def _in_topic(self, request, root):
@@ -2059,6 +2197,15 @@ def _limit(args, default):
         return max(1, min(int(args.get("limit") or default), THREAD_MOST))
     except (TypeError, ValueError):
         return default
+
+
+def normalize_guest_ids(value):
+    """Stable sender/chat ids from an array setting; malformed or oversized saved config admits nobody extra."""
+    if not isinstance(value, (list, tuple)) or len(value) > 32:
+        return frozenset()
+    if not all(isinstance(item, str) for item in value):
+        return frozenset()
+    return frozenset(item.strip() for item in value if item.strip())
 
 
 def normalize_agent_prefix(value):

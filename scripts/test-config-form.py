@@ -67,15 +67,67 @@ class SubsetTests(unittest.TestCase):
         ):
             self.assertTrue(refused(json.loads(raw)), raw)
 
-    def test_a_list_of_objects_says_where(self):
-        # weather up to 0.2.0 (#493): what the hub writes in its catalog warning.
+    def test_a_flat_object_list_is_accepted_like_the_hub_allows(self):
+        # The Hub widened the subset in nwverse/persona#26303: one flat object item on a top-level list is a
+        # plain object list (validateObjectList in kv_migration.go). larkx guest_dm_visitor_rules uses this shape.
+        rules = {"type": "object", "properties": {"visitor_rules": {
+            "type": "array", "maxItems": 32, "default": [],
+            "items": {"type": "object", "required": ["sender_id", "rules"], "properties": {
+                "sender_id": {"type": "string", "maxLength": 128},
+                "chat_id": {"type": "string", "maxLength": 128},
+                "rules": {"type": "string", "maxLength": 2000}}}}}}
+        self.assertEqual(refused(rules), "")
+        # The legacy pre-#14833 gate (allow_section=False) mirrors an older Hub that also predates object lists.
+        legacy = dict(rules)
+        with self.assertRaises(config_form.Refused):
+            config_form.check({"configuration": legacy}, allow_section=False)
+        # The same field with a list-level default of objects still passes the Hub's default value check.
+        with_default = json.loads(json.dumps(rules))
+        with_default["properties"]["visitor_rules"]["default"] = [
+            {"sender_id": "ou_a", "chat_id": "", "rules": "be brief"}]
+        self.assertEqual(refused(with_default), "")
+
+    def test_an_unbounded_or_nested_object_list_says_where(self):
+        # weather up to 0.2.0 (#493) was refused because its object list had no maxItems; the Hub still refuses that.
         weather = {"type": "object", "properties": {"cities": {"type": "array", "items": {"type": "object", "properties": {
             "name": {"type": "string"}}}, "default": [{"name": "上海"}]}}}
-        self.assertIn("cities.items", refused(weather))
-        self.assertIn("an object only at the first level", refused(weather))
+        msg = refused(weather)
+        self.assertIn("cities", msg)
+        self.assertIn("maxItems", msg)
+        # A nested object inside an item stays outside the subset and keeps the items path in the message.
+        nested = {"type": "object", "properties": {"cities": {"type": "array", "maxItems": 8, "items": {"type": "object", "properties": {
+            "geo": {"type": "object", "properties": {"lat": {"type": "string"}}}}}}}}
+        msg = refused(nested)
+        self.assertIn("cities.items", msg)
+        self.assertIn("object only", msg)
+        # The old string-list fix remains accepted.
         fixed = {"type": "object", "properties": {"cities": {"type": "array", "items": {"type": "string", "minLength": 1},
                                                             "maxItems": 8, "default": ["上海"]}}}
         self.assertEqual(refused(fixed), "")
+
+    def test_object_list_bounds_match_the_hub(self):
+        def schema_for(field):
+            return {"type": "object", "properties": {"rows": field}}
+
+        base_item = {"type": "object", "properties": {"name": {"type": "string"}}}
+        # maxItems is required and bounded to 1..64.
+        self.assertIn("maxItems", refused(schema_for({"type": "array", "items": base_item})))
+        self.assertIn("maxItems", refused(schema_for({"type": "array", "maxItems": 0, "items": base_item})))
+        self.assertIn("maxItems", refused(schema_for({"type": "array", "maxItems": 65, "items": base_item})))
+        # Item fields must be scalar: an array field inside the object entry is refused.
+        with_array = {"type": "array", "maxItems": 4, "items": {"type": "object", "properties": {
+            "tags": {"type": "array", "items": {"type": "string"}}}}}
+        self.assertIn("scalar fields only", refused(schema_for(with_array)))
+        # Item defaults are forbidden by the Hub.
+        item_default = {"type": "array", "maxItems": 4, "items": {"type": "object", "default": {"name": "x"},
+                                                                  "properties": {"name": {"type": "string"}}}}
+        self.assertIn("item", refused(schema_for(item_default)))
+        # Between 1 and 16 item fields; an empty properties object is refused.
+        empty_props = {"type": "array", "maxItems": 4, "items": {"type": "object", "properties": {}}}
+        self.assertTrue(refused(schema_for(empty_props)))
+        too_many = {"type": "array", "maxItems": 4, "items": {"type": "object", "properties": {
+            "f%02d" % i: {"type": "string"} for i in range(17)}}}
+        self.assertIn("16", refused(schema_for(too_many)))
 
     def test_an_invalid_pattern_only_go_reads_is_left_to_the_hub(self):
         self.assertEqual(refused({"type": "object", "properties": {"a": {"type": "string", "pattern": r"^\p{Han}+$"}}}), "")

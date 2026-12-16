@@ -36,8 +36,13 @@ type Request struct {
 	Timeout   int             // seconds for the whole call; 0: by tier (callTimeout)
 	// Models, when set, is the call's own chain of candidates in place of the route's (the primary models and the
 	// size's fallback): the periodic overview asks for named models only (internal/overview). A hub without
-	// "models" still runs the call on the purpose's model, as for every routed call.
+	// "models" still runs the call on the purpose's model, as for every routed call, unless StrictModels is true.
 	Models []string
+	// StrictModels forbids any fallback to the hub's legacy purpose model or any out-of-chain candidate
+	// (including hub legacy mode, unknown-field "models" rejection, all-not-offered, all-format-failed,
+	// or a hub response whose Candidate is empty or absent from the submitted chain). When StrictModels is
+	// true and Models is empty, Hub.Complete fails closed with ErrUnavailable without calling the hub.
+	StrictModels bool
 	// Effort is an optional reasoning-effort hint for a candidate-chain call. On a hub advertising
 	// model_candidate_effort it is sent as every candidate's effort unless Efforts overrides that model; an empty,
 	// unsupported or unknown-hub value adds no wire field and leaves the legacy models request unchanged. It does
@@ -216,6 +221,9 @@ func (h Hub) once(ctx context.Context, r Request) (Response, error) {
 		defer release()
 	}
 	rt := h.activeRoute()
+	if r.StrictModels && len(r.Models) == 0 {
+		return Response{}, fmt.Errorf("%w: strict models requires a non-empty candidate list", ErrUnavailable)
+	}
 	if rt != nil && (rt.Enabled() || len(r.Models) > 0) {
 		return rt.complete(ctx, r, h.chained, h.legacy)
 	}

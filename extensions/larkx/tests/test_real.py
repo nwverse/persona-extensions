@@ -2,6 +2,7 @@
 decoders, and credentials restored from the hub's store. It needs what the program downloads on first start, from the
 data directory of an installed extension or a run of its own:
   LARKX_UPSTREAM=<its larkagentx-… directory> LARKX_DEPS=<its deps-… directory> python3 tests/test_real.py"""
+import json
 import os
 import sys
 import tempfile
@@ -348,6 +349,28 @@ class RealTest(unittest.TestCase):
             card.eventCard.isAllDay = True
             card.eventCard.endTime = 1704240000
             self.assertIn("2024-01-01 至 2024-01-02 全天", calendar_card._summary(card))
+
+    def test_topic_card_read_uses_the_pinned_thread_and_card_decoders(self):
+        L = self.full_lark
+        thread = L.thread.PullThreadsByIDsResponse()
+        thread.threads["7001"].channelId = "6001"
+        thread.threads["7001"].rootMessageId = "8001"
+        content = L.entities.CardContent()
+        content.cardId = "example-card"
+        wire = self.message("8002", 14, content.SerializeToString(), root="8001")
+        thread.threadMessages["7001"].lastMessages.add().ParseFromString(wire.SerializeToString())
+        response = L.entities.BatchPullUniversalCardsByBizResponse()
+        card = response.bizResults["8002"].card
+        card.bizId, card.hostCardId = "8002", "example-card"
+        card.content.card = json.dumps({"body": {"elements": [{"tag": "plain_text", "content": "Example card"}]}})
+        backend = RealBackend(ROOT, self.home.name, "test")
+        backend._client = mock.Mock()
+        backend._client.api.side_effect = [
+            self.gateway.response_to_dict(type(value), value.SerializeToString()) for value in (thread, response)
+        ]
+        rows = backend.topic_cards("6001", "8001", "7001", "8003", wire.createTime + 1, 40)
+        self.assertEqual([(r["id"], r["text"]) for r in rows], [("8002", "[卡片] 消息卡片\nExample card")])
+        self.assertEqual(backend._client.api.call_count, 2)
 
     def test_chat_info_uses_the_pinned_chat_setting_presence(self):
         L = self.full_lark

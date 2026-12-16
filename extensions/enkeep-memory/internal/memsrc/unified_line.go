@@ -1796,7 +1796,9 @@ func mergeUnifiedCandidates(
 	if uOpts.ReadCache == nil && effOpts.ClaimsSource != nil && effOpts.ClaimsSource.ReadCache != nil {
 		uOpts.ReadCache = effOpts.ClaimsSource.ReadCache
 	}
-	isAppProfile := effectiveStandingProfile(effOpts) == StandingProfileApplicability
+	effProfile := effectiveStandingProfile(effOpts)
+	isAppProfile := effProfile == StandingProfileApplicability || effProfile == StandingProfileNucleus4K
+	stripNucleusScope := effProfile == StandingProfileNucleus4K && effOpts.WireApplicabilityActive && uOpts.Session == nil
 	if isAppProfile && effOpts.WireApplicabilityActive && uOpts.Session == nil {
 		uOpts.SuppressUnstatedTail = true
 	}
@@ -1875,7 +1877,11 @@ func mergeUnifiedCandidates(
 		}
 		pk := itemLaneKey(r.ID, r.Lane)
 		logHardLineProtectedTrimmed(r)
-		emittedText[pk] = r.Text
+		lineText := r.Text
+		if stripNucleusScope {
+			lineText = exitline.StripStandingScopeParens(lineText, r.Prefix+r.Body)
+		}
+		emittedText[pk] = lineText
 		emittedIdentity[pk] = r.Identity
 		for _, id := range r.MergedIDs {
 			if id != "" && id != r.ID {
@@ -1917,6 +1923,10 @@ func mergeUnifiedCandidates(
 			}
 			if c.Last > p.Last {
 				p.Last = c.Last
+			}
+			attachShortFallback(p, *c)
+			if c.FallbackShort != nil {
+				attachShortFallback(p, *c.FallbackShort)
 			}
 		}
 	}
@@ -1966,6 +1976,10 @@ func mergeUnifiedCandidates(
 			c.GuardrailExempt = up.GuardrailExempt
 			c.Score = up.Score
 			c.Last = up.Last
+			if up.FallbackShort != nil {
+				cp := *up.FallbackShort
+				c.FallbackShort = &cp
+			}
 		}
 		if ident, exists := emittedIdentity[k]; exists {
 			if ident.Tier == exitline.IdentityHard {

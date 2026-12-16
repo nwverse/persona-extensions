@@ -225,6 +225,10 @@ type Evidence struct {
 	// omitempty keeps legacy state.json files (which have no era field)
 	// loading and re-serializing byte-for-byte identical.
 	Era string `json:"era,omitempty"`
+	// Note carries optional structured provenance annotations (e.g. stale body
+	// fetch timestamp from KB completeness envelope). Empty for normal evidence
+	// so legacy state.json files round-trip byte-for-byte identical.
+	Note string `json:"note,omitempty"`
 }
 
 // Era labels the evidence epoch. The empty string is

@@ -152,14 +152,17 @@ func exitAuditAllocMode(list string) (string, error) {
 		return memsrc.StandingProfileCore15, nil
 	case memsrc.StandingProfileApplicability:
 		return memsrc.StandingProfileApplicability, nil
+	case memsrc.StandingProfileNucleus4K:
+		return memsrc.StandingProfileNucleus4K, nil
 	}
-	return "", fmt.Errorf("-list %q: want %s, %s, or %s", list, memsrc.StandingProfileLegacy, memsrc.StandingProfileApplicability, memsrc.StandingProfileCore15)
+	return "", fmt.Errorf("-list %q: want %s, %s, %s, or %s", list, memsrc.StandingProfileLegacy, memsrc.StandingProfileApplicability, memsrc.StandingProfileNucleus4K, memsrc.StandingProfileCore15)
 }
 
 // exitAuditRoom is the per-turn room to evaluate against. The legacy list is
 // compiled at the budget the hub is configured with, which the state does not
 // record: it must be given, never guessed. The applicability list accepts up to
-// 32768 bytes (defaulting to 32768 when omitted); core15 defaults to 8192.
+// 32768 bytes (defaulting to 32768 when omitted); nucleus4k defaults to 3800
+// (within the 4096-byte ceiling); core15 defaults to 8192.
 func exitAuditRoom(mode string, n int) (int, error) {
 	switch {
 	case n < 0:
@@ -169,6 +172,11 @@ func exitAuditRoom(mode string, n int) (int, error) {
 			return memsrc.ApplicabilityMaxResidentBytes, nil
 		}
 		return memsrc.ClampResidentBytesForProfile(n, memsrc.StandingProfileApplicability), nil
+	case mode == memsrc.StandingProfileNucleus4K:
+		if n == 0 {
+			return memsrc.Nucleus4KContentBudgetBytes, nil
+		}
+		return memsrc.ClampResidentBytesForProfile(n, memsrc.StandingProfileNucleus4K), nil
 	case n > 0:
 		return memsrc.ClampResidentBytes(n), nil
 	case mode == memsrc.StandingProfileCore15:
@@ -465,7 +473,7 @@ func runExitAuditWithLoadedState(o exitAuditOpts, st *store.State, dir string, u
 		}
 	}
 	log, issues := claimsIn.Corrections, claimsIn.CorrectionsIssues
-	isApp := mode == memsrc.StandingProfileApplicability
+	isApp := mode == memsrc.StandingProfileApplicability || mode == memsrc.StandingProfileNucleus4K
 	wireHubActive := memsrc.HubSupportsWireApplicability(wireHubCaps)
 	ovSt := overview.ExitStateFor(st, isApp)
 	carrierGroups := collectActiveCarrierGroups(st, ovSt, src)
@@ -516,6 +524,7 @@ func runExitAuditWithLoadedState(o exitAuditOpts, st *store.State, dir string, u
 			compileOpts.WireFoldOptions = buildResidentWireFoldOptions(st, today, true, memsrc.HubSupportsWireReincluded(wireHubCaps), "", claimsIn, wirePlaceIdx, nil, "")
 		}
 		compileOpts.NonMainEntityRecallVerified = o.NonMainRecallVerified
+		compileOpts.ActiveSources = buildActiveSourcesForOfflineState(dir, st)
 		compileOpts.YieldStats = &ys
 		compileOpts.UnifiedLineAudit = &lineAudit
 		uOpts := exitline.Options{

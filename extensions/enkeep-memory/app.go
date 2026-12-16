@@ -761,6 +761,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		old.OverviewPrincipleV2Error != cfg.OverviewPrincipleV2Error
 	selfcardAtlasChanged := old.SelfcardAtlas != cfg.SelfcardAtlas
 	wireApplicabilityChanged := old.WireApplicability != cfg.WireApplicability
+	stanceLayerChanged := old.StanceLayer != cfg.StanceLayer || old.StanceLayerMode() != cfg.StanceLayerMode()
 	modelRouteChanged := old.ModelRoute != cfg.ModelRoute ||
 		!slices.Equal(old.ModelPrimary, cfg.ModelPrimary) ||
 		old.ModelLong != cfg.ModelLong ||
@@ -792,6 +793,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		cf.OverviewPrincipleV2Error = cfg.OverviewPrincipleV2Error
 		cf.SelfcardAtlas = cfg.SelfcardAtlas
 		cf.WireApplicability = cfg.WireApplicability
+		cf.StanceLayer = cfg.StanceLayer
 		cf.ModelRoute = cfg.ModelRoute
 		cf.ModelPrimary = nextPrimary
 		cf.ModelLong = cfg.ModelLong
@@ -850,7 +852,14 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		a.ovRefreshValid = false
 		a.ovRefreshMu.Unlock()
 	}
-	if promoteChanged || ovStandingChanged || standingProfileChanged || residentBytesChanged || selfcardAtlasChanged || wireApplicabilityChanged {
+	if stanceLayerChanged {
+		if a.c.St != nil && a.c.Live != nil && a.c.St.TryLock() {
+			a.c.Publish()
+			a.c.St.Unlock()
+		}
+		log.Printf("enkeep-memory: stance_layer is now %s", cfg.StanceLayerMode())
+	}
+	if promoteChanged || ovStandingChanged || standingProfileChanged || residentBytesChanged || selfcardAtlasChanged || wireApplicabilityChanged || stanceLayerChanged {
 		a.invalidateMemoryCaches("config")
 	}
 	if modelRouteChanged {
