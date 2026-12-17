@@ -1319,6 +1319,9 @@ func (c *Curator) Judge(id, verdict string) error {
 // Revalidate checks stored raw answers again under the current rules, without calling the model: after a change
 // to the checks, items are rebuilt from what the model said then. Lines are read again from the knowledge base.
 func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
+	// Capture the configured words once for the whole scan; callers may update
+	// configuration while the store lock is held.
+	private := c.Config().PrivateKeywords
 	c.runMu.Lock()
 	defer c.runMu.Unlock()
 	c.St.Lock()
@@ -1348,9 +1351,51 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 	defer c.releaseClaimsReread()
 	// Stream the indexed Done set via the byte-offset index instead of the fully loaded map; each replayed
 	// record's refreshed Ruleset is upserted through PutDone and flushed at release.
+	readUnit := func(d *store.Done) (Unit, bool) {
+		kind, id, _ := strings.Cut(d.Chat, "/")
+		u, ok, err := c.unit(ctx, kind, wire.KBEntry{ID: id}, d.Day)
+		if err != nil || !ok {
+			return Unit{}, false
+		}
+		return u, true
+	}
 	rangeErr := c.St.RangeDone(func(d *store.Done) error {
 		if d.Step != "daily" || d.Ruleset == schema.Ruleset {
 			return nil
+		}
+		var (
+			u        Unit
+			unitRead bool
+		)
+		if len(private) > 0 {
+			// An empty stored Shown cannot be distinguished from an authorization
+			// stripped by the retention window, so the raw answer is not replayed.
+			if len(d.Shown) == 0 {
+				run.Counts["revalidate_privacy_skip_empty_shown"]++
+				return nil
+			}
+			// Validate every historical line number against the current unit before
+			// loading raw. A missing number may be a deleted or changed line, and a
+			// private line may be repeated by the stored answer itself: either way
+			// only a whole-record skip keeps raw text out of claims, digests and
+			// rejection logs.
+			var ok bool
+			u, ok = readUnit(d)
+			if !ok {
+				return nil
+			}
+			unitRead = true
+			byNumber := make(map[int]norm.Line, len(u.Lines))
+			for _, l := range u.Lines {
+				byNumber[l.N] = l
+			}
+			for _, n := range d.Shown {
+				l, exists := byNumber[n]
+				if !exists || triage.PrivateLine(l.Body, private) {
+					run.Counts["revalidate_privacy_skip_tainted"]++
+					return nil
+				}
+			}
 		}
 		raw, err := c.St.Raw(d.Raw)
 		if err != nil {
@@ -1359,10 +1404,12 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 		if _, perr := parseDailyOutput(raw); perr != nil {
 			return nil
 		}
-		kind, id, _ := strings.Cut(d.Chat, "/")
-		u, ok, err := c.unit(ctx, kind, wire.KBEntry{ID: id}, d.Day)
-		if err != nil || !ok {
-			return nil
+		if !unitRead {
+			var ok bool
+			u, ok = readUnit(d)
+			if !ok {
+				return nil
+			}
 		}
 		dec := triage.Decision{Chat: d.Chat, Shown: map[int]bool{}, Tier: d.Tier}
 		for _, n := range d.Shown {
@@ -1377,6 +1424,13 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 	})
 	if rangeErr != nil {
 		return replayed, rangeErr
+	}
+	emptyShownSkips := run.Counts["revalidate_privacy_skip_empty_shown"]
+	taintedSkips := run.Counts["revalidate_privacy_skip_tainted"]
+	if skipped := emptyShownSkips + taintedSkips; skipped > 0 {
+		// Counts only: never include a unit reference, line body or keyword here.
+		c.logf("revalidate privacy: skipped %d daily record(s) with unverifiable shown lines (empty_shown=%d, tainted=%d)",
+			skipped, emptyShownSkips, taintedSkips)
 	}
 	c.finishClaimsReread()
 	return replayed, c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq)
