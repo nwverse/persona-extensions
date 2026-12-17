@@ -43,6 +43,7 @@ type loginProc struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	stdout io.ReadCloser
+	output *outputRing
 }
 
 type loginStarter interface {
@@ -51,13 +52,22 @@ type loginStarter interface {
 
 type execLoginStarter struct{}
 
-func (execLoginStarter) Start(bin, configDir string) (*loginProc, error) {
-	cmd := exec.Command(bin, "login")
-	cmd.Env = append(os.Environ(),
+// loginEnv builds the environment for `aliyunpan login`. It deliberately does
+// NOT set ALIYUNPAN_NONE_OPENAPI: that flag also switches the upstream login
+// callback from the current /auth2 flow to the legacy /auth flow
+// (internal/command/login.go RunLogin), which fails token exchange after the
+// owner confirms. The flag is only needed for the hidden `sharew list` command,
+// and is injected per-invocation by the generic runner instead.
+func loginEnv(configDir string) []string {
+	return append(os.Environ(),
 		"ALIYUNPAN_CONFIG_DIR="+configDir,
-		"ALIYUNPAN_NONE_OPENAPI=1",
 		"NO_COLOR=1",
 	)
+}
+
+func (execLoginStarter) Start(bin, configDir string) (*loginProc, error) {
+	cmd := exec.Command(bin, "login")
+	cmd.Env = loginEnv(configDir)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -66,12 +76,54 @@ func (execLoginStarter) Start(bin, configDir string) (*loginProc, error) {
 	if err != nil {
 		return nil, err
 	}
-	// stderr merged into stdout so the URL is always observable.
+	// stderr merged into stdout so the URL and failure reason are observable.
 	cmd.Stderr = cmd.Stdout
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	return &loginProc{cmd: cmd, stdin: stdin, stdout: stdout}, nil
+	out := newOutputRing(16 << 10)
+	go func() { _, _ = io.Copy(out, stdout) }()
+	return &loginProc{cmd: cmd, stdin: stdin, stdout: stdout, output: out}, nil
+}
+
+// outputRing is a bounded goroutine-safe byte buffer for a long-lived CLI's
+// combined output. The login process stays alive for minutes while the owner
+// scans, so its pipe must be drained continuously.
+type outputRing struct {
+	mu  sync.Mutex
+	buf []byte
+	max int
+}
+
+func newOutputRing(max int) *outputRing { return &outputRing{max: max} }
+
+func (r *outputRing) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.buf = append(r.buf, p...)
+	if len(r.buf) > r.max {
+		r.buf = r.buf[len(r.buf)-r.max:]
+	}
+	return len(p), nil
+}
+
+func (r *outputRing) String() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return string(r.buf)
+}
+
+// waitForURL polls the ring until the authorize URL appears or the deadline.
+func waitForURL(ring *outputRing, deadline time.Duration) (string, string, error) {
+	start := time.Now()
+	for time.Since(start) < deadline {
+		raw := ring.String()
+		if m := authorizeURLRe.FindString(raw); m != "" {
+			return m, raw, nil
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	return "", ring.String(), fmt.Errorf("timeout waiting for login URL")
 }
 
 // loginSession owns the single in-flight login.
@@ -92,6 +144,7 @@ type loginSession struct {
 	nickname     string
 	startedAt    time.Time
 	enterSent    bool
+	confirmAt    time.Time
 	proc         *loginProc
 	procDone     chan error
 }
@@ -128,6 +181,7 @@ func (s *loginSession) resetLocked() {
 	s.message = ""
 	s.nickname = ""
 	s.enterSent = false
+	s.confirmAt = time.Time{}
 	s.status = loginIdle
 }
 
@@ -160,11 +214,11 @@ func (s *loginSession) start(ctx context.Context, bin string) (map[string]any, e
 		s.procDone <- proc.cmd.Wait()
 	}()
 
-	// Read output until the authorize URL appears (the CLI prints it within a
-	// few seconds; the relay create call needs network).
-	url, raw, err := waitForAuthorizeURL(ctx, proc.stdout, 30*time.Second)
+	// The ring is drained continuously by the starter's goroutine; wait for the
+	// authorize URL to appear.
+	url, raw, err := waitForURL(proc.output, 30*time.Second)
 	if err != nil {
-		s.failLocked("login process did not print an authorize URL: " + err.Error())
+		s.failLocked("login process did not print an authorize URL: " + clip(redactOutput(raw), 400))
 		return s.snapshotLocked(), nil
 	}
 	s.authorizeURL = url
@@ -259,10 +313,23 @@ func (s *loginSession) poll(ctx context.Context) (map[string]any, error) {
 	switch st {
 	case "CONFIRMED":
 		if !s.enterSent {
+			// The upstream flow performs an OpenAPI authorization and, in some
+			// accounts, a second web-side confirmation. Wait a couple of
+			// seconds after the relay reports CONFIRMED before releasing the
+			// CLI's Enter prompt, so the token endpoint is ready.
+			if s.confirmAt.IsZero() {
+				s.confirmAt = s.now().Add(3 * time.Second)
+				s.status = loginConfirming
+				s.message = "已确认扫码授权，等待授权完成后交换登录令牌…"
+				return s.snapshotLocked(), nil
+			}
+			if s.now().Before(s.confirmAt) {
+				return s.snapshotLocked(), nil
+			}
 			s.enterSent = true
 			s.status = loginConfirming
-			// The CLI waits for Enter after the owner completes both scan and
-			// authorization; a newline releases it to exchange tokens.
+			// The CLI waits for Enter after the owner completes scan+auth; a
+			// newline releases it to exchange tokens.
 			if s.proc != nil {
 				_, _ = s.proc.stdin.Write([]byte("\n"))
 			}
@@ -311,13 +378,17 @@ func (s *loginSession) finishAfterExitLocked(werr error) {
 		s.message = "阿里云盘登录成功: " + nick
 		return
 	}
+	tail := ""
+	if s.proc != nil && s.proc.output != nil {
+		tail = clip(redactOutput(s.proc.output.String()), 600)
+	}
 	if werr != nil {
 		s.status = loginFailed
-		s.message = "登录进程异常退出: " + werr.Error()
+		s.message = "登录进程异常退出: " + werr.Error() + "；CLI 输出: " + tail
 		return
 	}
 	s.status = loginFailed
-	s.message = "登录进程已结束但未读到账号信息，请重新发起 login_start。"
+	s.message = "登录进程已结束但未读到账号信息，请重新发起 login_start。CLI 输出: " + tail
 }
 
 func (s *loginSession) failLocked(msg string) {
