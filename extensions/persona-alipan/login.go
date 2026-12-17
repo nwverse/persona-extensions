@@ -33,8 +33,10 @@ const (
 // authorizeURLRe captures the openapi authorize URL the CLI prints.
 var authorizeURLRe = regexp.MustCompile(`https://openapi\.alipan\.com/oauth/authorize\?[^\s]+`)
 
-// ticketRe extracts the relay ticket id from the encoded redirect_uri.
-var ticketRe = regexp.MustCompile(`/openapi/([0-9a-fA-F]{32})/auth2?`)
+// ticketRe extracts the relay ticket id from the authorize URL. The
+// redirect_uri is percent-encoded, so the slashes appear as %2F:
+// ...%2Fopenapi%2F<32hex>%2Fauth2.
+var ticketRe = regexp.MustCompile(`openapi(?:%2F|/)([0-9a-fA-F]{32})(?:%2F|/)auth2?`)
 
 // loginProc is the running `aliyunpan login` process.
 type loginProc struct {

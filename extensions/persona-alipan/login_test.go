@@ -89,6 +89,15 @@ func TestExtractTokenIDTable(t *testing.T) {
 	}
 }
 
+func TestTicketReParsesEncodedRedirect(t *testing.T) {
+	u := "https://openapi.alipan.com/oauth/authorize?client_id=cf9f70e8fc61430f8ec5ab5cadf31375" +
+		"&redirect_uri=https%3A%2F%2Fapi.tickstep.com%2Fauth%2Ftickstep%2Faliyunpan%2Ftoken%2Fopenapi%2Fcc0dd962a9814df28c0653686e5a12d4%2Fauth2&scope=x"
+	m := ticketRe.FindStringSubmatch(u)
+	if len(m) != 2 || m[1] != "cc0dd962a9814df28c0653686e5a12d4" {
+		t.Fatalf("ticket match = %v", m)
+	}
+}
+
 func TestWaitForAuthorizeURL(t *testing.T) {
 	pr, pw := io.Pipe()
 	go func() {
