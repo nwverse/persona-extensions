@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "persona-alipan",
   "name": "Persona 阿里云盘",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "icon": "assets/icon.png",
   "description": "通过用户本机安装的 aliyunpan 命令行操作阿里云盘：扫码登录、目录列举、建目录、递归上传文件夹、创建私密永久分享与提取码、分享列表。不打包二进制，无删除/移动/覆盖工具。",
   "publisher": "nwverse",
