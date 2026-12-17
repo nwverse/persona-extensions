@@ -16,11 +16,18 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stub"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
+)
+
+const (
+	fastPrivacyDay = "2026-11-09"
+	fastPrivacyRef = "chats/persona-synthetic-privacy"
 )
 
 type fastPrivacyLine struct {
-	self bool
-	text string
+	self    bool
+	speaker string
+	text    string
 }
 
 type fastPrivacyRecorder struct {
@@ -28,6 +35,7 @@ type fastPrivacyRecorder struct {
 
 	mu          sync.Mutex
 	dailyInputs []schema.DailyInput
+	dailyRaw    []string
 }
 
 func (m *fastPrivacyRecorder) Complete(ctx context.Context, req model.Request) (model.Response, error) {
@@ -38,6 +46,7 @@ func (m *fastPrivacyRecorder) Complete(ctx context.Context, req model.Request) (
 		}
 		m.mu.Lock()
 		m.dailyInputs = append(m.dailyInputs, in)
+		m.dailyRaw = append(m.dailyRaw, req.User)
 		m.mu.Unlock()
 	}
 	return m.Model.Complete(ctx, req)
@@ -53,7 +62,18 @@ func (m *fastPrivacyRecorder) dailyLines() []schema.MsgLine {
 	return lines
 }
 
+func (m *fastPrivacyRecorder) rawDailyRequests() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.dailyRaw...)
+}
+
 func newFastPrivacyCurator(t *testing.T, lines []fastPrivacyLine, private []string) (*Curator, *fastPrivacyRecorder) {
+	t.Helper()
+	return newFastPrivacyCuratorWithMeta(t, lines, private, "Synthetic Privacy Assistant", "")
+}
+
+func newFastPrivacyCuratorWithMeta(t *testing.T, lines []fastPrivacyLine, private []string, name, pinned string) (*Curator, *fastPrivacyRecorder) {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -64,21 +84,24 @@ func newFastPrivacyCurator(t *testing.T, lines []fastPrivacyLine, private []stri
 	if err := os.MkdirAll(filepath.Join(conv, "messages"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	meta := `{"source":"persona","kind":"assistant","name":"Synthetic Privacy Assistant","id":"persona-synthetic-privacy"}`
+	meta := fmt.Sprintf(`{"source":"persona","kind":"assistant","name":%q,"id":"persona-synthetic-privacy","pinned":%q}`, name, pinned)
 	if err := os.WriteFile(filepath.Join(conv, "meta.json"), []byte(meta), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	var day strings.Builder
-	day.WriteString("# 2026-11-09\n\n")
+	fmt.Fprintf(&day, "# %s\n\n", fastPrivacyDay)
 	for i, line := range lines {
-		speaker := "Synthetic Assistant"
-		if line.self {
-			speaker = "我"
+		speaker := line.speaker
+		if speaker == "" {
+			speaker = "Synthetic Assistant"
+			if line.self {
+				speaker = "我"
+			}
 		}
 		fmt.Fprintf(&day, "- 09:%02d %s: %s\n", i, speaker, line.text)
 	}
-	if err := os.WriteFile(filepath.Join(conv, "messages", "2026-11-09.md"), []byte(day.String()), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(conv, "messages", fastPrivacyDay+".md"), []byte(day.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -94,11 +117,138 @@ func newFastPrivacyCurator(t *testing.T, lines []fastPrivacyLine, private []stri
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
 	cfg := Defaults()
 	cfg.PrivateKeywords = append([]string(nil), private...)
+	cfg.OwnerAliases = []string{"Synthetic Owner"}
 	c := &Curator{
 		Src: fx, Model: recorder, St: st, Cfg: cfg, Loc: time.UTC,
 		Now: func() time.Time { return now },
 	}
 	return c, recorder
+}
+
+func requireFastCursor(t *testing.T, c *Curator, want int) {
+	t.Helper()
+	seen, _ := c.St.FastSeenOverlay()
+	if got := seen[fastPrivacyRef+"@"+fastPrivacyDay]; got != want {
+		t.Errorf("fast cursor for synthetic unit = %d, want %d (seen=%v)", got, want, seen)
+	}
+}
+
+func requireFastReads(t *testing.T, c *Curator, want int) {
+	t.Helper()
+	seen, _ := c.St.FastSeenOverlay()
+	if got := seen["@reads@"+fastPrivacyDay]; got != want {
+		t.Errorf("fast reads = %d, want %d", got, want)
+	}
+}
+
+func syntheticLastLineN(t *testing.T, c *Curator) int {
+	t.Helper()
+	u := loadSyntheticPrivacyUnit(t, c)
+	last := 0
+	for _, l := range u.Lines {
+		if l.N > last {
+			last = l.N
+		}
+	}
+	if last == 0 {
+		t.Fatal("synthetic unit has no numbered lines")
+	}
+	return last
+}
+
+func requireFastCursorToLastLine(t *testing.T, c *Curator) {
+	t.Helper()
+	requireFastCursor(t, c, syntheticLastLineN(t, c))
+}
+
+func requireFastSeenProgress(t *testing.T, c *Curator) {
+	t.Helper()
+	requireFastCursorToLastLine(t, c)
+	requireFastReads(t, c, 0)
+}
+
+func requireNoFastObserve(t *testing.T, c *Curator) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(c.St.Dir, store.LiveDeltaFile))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("read live delta: %v", err)
+	}
+	if strings.Contains(string(raw), string(store.LiveDeltaFastObserve)) {
+		t.Fatalf("skipped unit produced a %s event", store.LiveDeltaFastObserve)
+	}
+}
+
+func requireRawDailyRequestsClean(t *testing.T, recorder *fastPrivacyRecorder, forbidden []string) {
+	t.Helper()
+	raws := recorder.rawDailyRequests()
+	if len(raws) == 0 {
+		t.Fatal("no raw daily model request was recorded")
+	}
+	for _, raw := range raws {
+		for _, text := range forbidden {
+			if strings.Contains(raw, text) {
+				t.Errorf("forbidden text %q remains in the raw daily request JSON", text)
+			}
+		}
+	}
+}
+
+func loadSyntheticPrivacyUnit(t *testing.T, c *Curator) *Unit {
+	t.Helper()
+	units, _, err := c.unitsWhereForKindsWithStats(context.Background(), fastPrivacyDay, []string{"chats"}, func(kind, id string) bool {
+		return kind == "chats" && id == "persona-synthetic-privacy"
+	})
+	if err != nil {
+		t.Fatalf("load synthetic unit: %v", err)
+	}
+	if len(units) != 1 {
+		t.Fatalf("loaded %d synthetic units, want 1", len(units))
+	}
+	return &units[0]
+}
+
+// digestSyntheticUnitForDone runs the ordinary digest persistence path for the
+// synthetic unit with the same admitted-line decision and returns its stored Done.
+func digestSyntheticUnitForDone(t *testing.T, c *Curator) *store.Done {
+	t.Helper()
+	ctx := context.Background()
+	u := loadSyntheticPrivacyUnit(t, c)
+	d := triage.Decision{
+		Chat: u.Ref, Name: u.Meta.Name, Kind: u.Meta.Kind, Rule: "synthetic",
+		Action: triage.Include, Tier: triage.TierOwn, Shown: map[int]bool{},
+	}
+	for _, l := range u.Lines {
+		if !triage.PrivateLine(l.Body, c.Config().PrivateKeywords) {
+			d.Shown[l.N] = true
+		}
+	}
+	owner := c.ownerNames(ctx)
+	known := c.knownEntities(ctx)
+	b := c.builder(u.Day, owner)
+	run := &store.Run{ID: "synthetic-done-check", Kind: "daily", Period: u.Day, Counts: map[string]int{}}
+	if err := c.digest(ctx, c.Model, b, u, d, "", owner, known, run); err != nil {
+		t.Fatalf("digest synthetic unit: %v", err)
+	}
+	key := dailyDoneKeyWithLang(c.language(), u, d, known)
+	done, ok, err := c.St.DoneGet(key)
+	if err != nil || !ok || done == nil {
+		t.Fatalf("DoneGet(%s) = ok=%v err=%v", key, ok, err)
+	}
+	privateNs := map[int]bool{}
+	for _, l := range u.Lines {
+		if triage.PrivateLine(l.Body, c.Config().PrivateKeywords) {
+			privateNs[l.N] = true
+		}
+	}
+	for _, n := range done.Shown {
+		if privateNs[n] {
+			t.Errorf("persisted Done.Shown contains private line %d (all shown=%v)", n, done.Shown)
+		}
+	}
+	if len(done.Shown) != len(d.Shown) {
+		t.Errorf("persisted Done.Shown=%v, want %v", done.Shown, shownLines(d))
+	}
+	return done
 }
 
 func requireFastPrivacyTexts(t *testing.T, lines []schema.MsgLine, want, forbidden []string) {
@@ -156,6 +306,15 @@ func TestRunFastLinePrivacy(t *testing.T) {
 			[]string{ordinaryContext, ordinaryCue, ordinaryClosing},
 			[]string{syntheticPrivacyMarker, privateCue},
 		)
+		requireRawDailyRequestsClean(t, recorder, []string{syntheticPrivacyMarker})
+
+		// The shared digest persistence path must record exactly the admitted
+		// line numbers, so a later replay cannot resurrect hidden lines.
+		done := digestSyntheticUnitForDone(t, c)
+		if len(done.Shown) == 0 {
+			t.Fatal("persisted Done.Shown is empty, want the ordinary lines")
+		}
+		requireRawDailyRequestsClean(t, recorder, []string{syntheticPrivacyMarker})
 	})
 
 	t.Run("cue on a private line cannot admit an otherwise quiet unit", func(t *testing.T) {
@@ -175,9 +334,8 @@ func TestRunFastLinePrivacy(t *testing.T) {
 		if lines := recorder.dailyLines(); len(lines) != 0 {
 			t.Fatalf("private-only cue triggered %d daily line(s): %+v", len(lines), lines)
 		}
-		if len(c.St.S.Entries) != 0 {
-			t.Fatalf("private-only cue left %d staged/primary entries, want 0", len(c.St.S.Entries))
-		}
+		requireNoFastObserve(t, c)
+		requireFastSeenProgress(t, c)
 	})
 
 	t.Run("fully private unit is skipped without a model call", func(t *testing.T) {
