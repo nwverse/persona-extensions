@@ -1079,7 +1079,14 @@ func (c *Curator) digestRequestWithLexiconAndLedger(b *graph.Builder, u *Unit, d
 
 func buildDigestRequest(snap digestReqSnapshot, u *Unit, d triage.Decision, owner []string, k *known) (model.Request, string) {
 	lang := snap.lang
-	in := schema.DailyInput{Day: u.Day, Chat: u.Ref, ChatName: u.Meta.Name, Kind: u.Meta.Kind, Owner: owner, Tier: d.Tier,
+	// Chat display names are metadata, not admitted lines. Apply the same
+	// privacy predicate before placing the name in either the header or the
+	// known-chat entity; with no keywords the original value is untouched.
+	chatName := u.Meta.Name
+	if len(snap.cfg.PrivateKeywords) > 0 && triage.PrivateLine(chatName, snap.cfg.PrivateKeywords) {
+		chatName = ""
+	}
+	in := schema.DailyInput{Day: u.Day, Chat: u.Ref, ChatName: chatName, Kind: u.Meta.Kind, Owner: owner, Tier: d.Tier,
 		Types: snap.regTypes, Predicates: snap.regPreds, Language: lang, Graph: snap.cfg.Graph,
 		Source: unitCode(u), Origin: string(unitOrigin(u.Ref)), UserWord: norm.UserWord(lang)}
 	in.Provenance = snap.provenance
@@ -1110,13 +1117,17 @@ func buildDigestRequest(snap digestReqSnapshot, u *Unit, d triage.Decision, owne
 		}
 	}
 	if u.Entity == "chats" {
-		in.Known = append(in.Known, schema.Entity{ID: u.Ref, Type: "chat", Name: u.Meta.Name})
+		in.Known = append(in.Known, schema.Entity{ID: u.Ref, Type: "chat", Name: chatName})
 	}
 	if u.Meta.Pinned != "" {
 		for _, l := range strings.Split(u.Meta.Pinned, "\n") {
-			if l = strings.TrimSpace(l); l != "" {
-				in.Pinned = append(in.Pinned, l)
+			if l = strings.TrimSpace(l); l == "" {
+				continue
 			}
+			if len(snap.cfg.PrivateKeywords) > 0 && triage.PrivateLine(l, snap.cfg.PrivateKeywords) {
+				continue
+			}
+			in.Pinned = append(in.Pinned, l)
 		}
 	}
 	key := hash("daily", u.Ref, u.Day, sig.String(), schema.DailyPrompt, lang)[:20]

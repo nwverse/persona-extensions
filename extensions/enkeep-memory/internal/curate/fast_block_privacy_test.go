@@ -152,6 +152,11 @@ func TestRunFastPrivateFactCue(t *testing.T) {
 	}
 	requireNoFastObserve(t, c)
 	requireFastSeenProgress(t, c)
+
+	scan := scanFastUnitCues(loadSyntheticPrivacyUnit(t, c), 0, false, true, true, true, c.Config())
+	if scan.factCueHits != 0 || scan.hitFact {
+		t.Fatalf("private fact line incremented fast_fact_cue_hits=%d hitFact=%v, want 0/false", scan.factCueHits, scan.hitFact)
+	}
 }
 
 func TestBuildDigestRequestFiltersPrivateMetadata(t *testing.T) {
