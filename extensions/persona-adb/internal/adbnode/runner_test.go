@@ -139,6 +139,38 @@ func TestResolveADBExplicitWins(t *testing.T) {
 	}
 }
 
+func TestParseMDNSServices(t *testing.T) {
+	raw := "List of discovered mdns services\n" +
+		"adb-ABCD1234._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t10.254.72.195:37123\n" +
+		"adb-PAIR99._adb-tls-pairing._tcp _adb-tls-pairing._tcp 10.254.72.195:39999\n" +
+		"garbage line without endpoint\n"
+	got := parseMDNSServices(raw)
+	if len(got) != 2 {
+		t.Fatalf("got %d services: %+v", len(got), got)
+	}
+	if got[0].Address != "10.254.72.195:37123" || got[0].Type != "_adb-tls-connect._tcp" {
+		t.Fatalf("first service wrong: %+v", got[0])
+	}
+	if got[1].Address != "10.254.72.195:39999" {
+		t.Fatalf("pairing service wrong: %+v", got[1])
+	}
+	// dedupe
+	if len(parseMDNSServices(raw+"adb-X _adb-tls-connect._tcp 10.254.72.195:37123\n")) != 2 {
+		t.Fatal("duplicate endpoint not deduped")
+	}
+}
+
+func TestMDNServicesFakeADB(t *testing.T) {
+	r := newTestRunner(t, "menu")
+	res := r.MDNServices(context.Background())
+	if !res.OK {
+		t.Fatalf("mdns failed: %s %s", res.Error, res.Message)
+	}
+	if len(res.Services) != 2 {
+		t.Fatalf("expected 2 services, got %+v", res.Services)
+	}
+}
+
 func TestConnectValidatesEndpoint(t *testing.T) {
 	r := New(fakeADBPath(t))
 	for _, bad := range []string{"", "192.168.1.5", "192.168.1.5:abc", ":34897", "192.168.1.5:"} {

@@ -91,3 +91,17 @@ type DevicesResult struct {
 type ClipboardWrite struct {
 	Method string `json:"method"`
 }
+
+// MDNSService is one wireless-debugging endpoint advertised by a phone over
+// mDNS (_adb-tls-connect._tcp or _adb-tls-pairing._tcp).
+type MDNSService struct {
+	Name    string `json:"name,omitempty"`
+	Type    string `json:"type,omitempty"`
+	Address string `json:"address"` // host:port
+}
+
+// MDNSResult is the answer to Op=mdns (host-side `adb mdns services`).
+type MDNSResult struct {
+	Result
+	Services []MDNSService `json:"services,omitempty"`
+}

@@ -219,6 +219,30 @@ func (a *hubApp) nodeCallDevices(ctx context.Context, machine string, call adbwi
 	return out
 }
 
+// nodeCallMDNS forwards an mdns discovery call and decodes the richer result.
+func (a *hubApp) nodeCallMDNS(ctx context.Context, machine string, call adbwire.Call) adbwire.MDNSResult {
+	a.mu.RLock()
+	hub := a.hub
+	a.mu.RUnlock()
+	var out adbwire.MDNSResult
+	if hub == nil {
+		return adbwire.MDNSResult{Result: adbwire.Result{OK: false, Error: "no_hub"}}
+	}
+	err := hub.Call(ctx, "nodes.call", map[string]any{
+		"machine": machine,
+		"method":  "connector.call",
+		"params":  call,
+	}, &out)
+	if err != nil {
+		var coded *ext.Error
+		if errors.As(err, &coded) {
+			return adbwire.MDNSResult{Result: adbwire.Result{OK: false, Error: "node_" + coded.Code, Message: coded.Message}}
+		}
+		return adbwire.MDNSResult{Result: adbwire.Result{OK: false, Error: "node_call_failed", Message: err.Error()}}
+	}
+	return out
+}
+
 func (a *hubApp) listDevices(ctx context.Context) adbwire.DevicesResult {
 	a.mu.RLock()
 	machine := a.cfg.machine()

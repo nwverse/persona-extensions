@@ -13,6 +13,13 @@ case "$1" in
   disconnect)
     echo "disconnected everything"
     exit 0 ;;
+  mdns)
+    if [ "$2" = "services" ]; then
+      printf 'List of discovered mdns services\n'
+      printf 'adb-FAKE1234._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t10.254.72.195:37123\n'
+      printf 'adb-OLD5678._adb-tls-pairing._tcp\t_adb-tls-pairing._tcp\t10.254.72.195:39999\n'
+    fi
+    exit 0 ;;
 esac
 
 # Strip optional -s <serial>.

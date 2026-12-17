@@ -372,6 +372,73 @@ func (r *Runner) LongPress(ctx context.Context, serial string, x, y, durationMs 
 	return r.Swipe(ctx, serial, x, y, x, y, durationMs)
 }
 
+// MDNServices runs the host-side `adb mdns services` discovery and parses
+// advertised wireless-debugging endpoints. It is read-only and runs on the
+// node host (not `adb shell`, which executes on the phone).
+func (r *Runner) MDNServices(ctx context.Context) adbwire.MDNSResult {
+	// Ensure the local adb server is up so mDNS discovery is initialized.
+	_ = r.run(ctx, 15, 4096, "start-server")
+	res := r.run(ctx, 12, 16<<10, "mdns", "services")
+	out := adbwire.MDNSResult{Result: res}
+	if !res.OK {
+		return out
+	}
+	out.Services = parseMDNSServices(res.Stdout)
+	return out
+}
+
+// parseMDNSServices extracts host:port endpoints from `adb mdns services`.
+// Observed rows look like:
+//
+//	adb-ABCD1234._adb-tls-connect._tcp  _adb-tls-connect._tcp  10.254.72.195:37123
+//
+// Newer platform-tools print the endpoint as the final whitespace field; the
+// service type column may be absent.
+func parseMDNSServices(stdout string) []adbwire.MDNSService {
+	var out []adbwire.MDNSService
+	seen := map[string]bool{}
+	for _, line := range strings.Split(stdout, "\n") {
+		line = strings.TrimSpace(strings.TrimRight(line, "\r"))
+		if line == "" || strings.HasPrefix(line, "List of") || strings.HasPrefix(line, "Service Name") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		addr := fields[len(fields)-1]
+		host, port, ok := strings.Cut(addr, ":")
+		if !ok || host == "" || port == "" || !allDigits(port) {
+			continue
+		}
+		if seen[addr] {
+			continue
+		}
+		seen[addr] = true
+		svc := adbwire.MDNSService{Address: addr}
+		if len(fields) >= 3 {
+			svc.Name = fields[0]
+			svc.Type = fields[1]
+		} else {
+			svc.Name = fields[0]
+		}
+		out = append(out, svc)
+	}
+	return out
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // Connect runs `adb connect <host:port>` for a wireless debugging endpoint.
 func (r *Runner) Connect(ctx context.Context, address string) adbwire.Result {
 	address = strings.TrimSpace(address)

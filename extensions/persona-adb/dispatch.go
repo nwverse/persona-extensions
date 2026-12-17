@@ -62,6 +62,8 @@ func (a *hubApp) callTool(ctx context.Context, name string, raw json.RawMessage,
 	switch name {
 	case "personaadb_devices":
 		result = a.listDevices(ctx)
+	case "personaadb_mdns":
+		result, callErr = a.mdns(ctx)
 	case "personaadb_doctor":
 		result = a.doctor(ctx)
 	case "personaadb_audit":
@@ -333,6 +335,16 @@ func (a *hubApp) nodeOnlyCall(ctx context.Context, call adbwire.Call) (adbwire.R
 		return adbwire.Result{OK: false, Error: "no_machine", Message: "no ADB jump node configured"}, nil
 	}
 	return a.nodeCall(ctx, machine, call), nil
+}
+
+func (a *hubApp) mdns(ctx context.Context) (any, error) {
+	a.mu.RLock()
+	machine := a.cfg.machine()
+	a.mu.RUnlock()
+	if machine == "" {
+		return adbwire.MDNSResult{Result: adbwire.Result{OK: false, Error: "no_machine", Message: "no ADB jump node configured"}}, nil
+	}
+	return a.nodeCallMDNS(ctx, machine, adbwire.Call{Op: "mdns"}), nil
 }
 
 func (a *hubApp) connect(ctx context.Context, args toolArgs) (any, error) {

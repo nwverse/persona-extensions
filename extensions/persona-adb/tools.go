@@ -29,6 +29,11 @@ var readTools = []tool{
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 	},
 	{
+		Name:        "personaadb_mdns",
+		Description: "Discover wireless-debugging endpoints advertised by phones on the node's LAN via host-side `adb mdns services`. Read-only; returns host:port candidates without connecting. Use when adb devices is empty after the phone's port changed.",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+	},
+	{
 		Name:        "personaadb_doctor",
 		Description: "Diagnose the ADB path: configured node reachable, adb binary present/version, paired devices and allow-list. Read-only.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},

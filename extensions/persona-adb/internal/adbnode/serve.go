@@ -35,6 +35,8 @@ func Dispatch(ctx context.Context, r *Runner, c adbwire.Call) any {
 		return adbwire.Result{OK: true, ExitCode: 0, Stdout: "pong"}
 	case "devices":
 		return r.Devices(ctx)
+	case "mdns":
+		return r.MDNServices(ctx)
 	case "shell":
 		return r.Shell(ctx, c.Serial, c.Args, c.TimeoutSeconds, c.MaxOutputBytes)
 	case "screenshot":
