@@ -1995,19 +1995,7 @@ def parse_markdown_rich_text(text, mentions=()):
     plain_lines = []
     for block in blocks:
         kind = block[0]
-        if kind == "banner_img":
-            key, w, h = node[1], node[2], node[3]
-            prop = rte.ImageProperty(
-                token=key, originKey=key, originWidth=w, originHeight=h,
-                width=w, height=h, imgCanPreview=True,
-            ).SerializeToString()
-            img_id = add_element(2, prop, top=False)
-            rich.imageIds.append(img_id)
-            add_element(3, rte.ParagraphProperty().SerializeToString(), child_ids=[img_id], top=True)
-        elif kind == "markdown":
-            eid = add_element(_MARKDOWN_TAG, rte.MarkdownProperty(content=node[1]).SerializeToString(), top=True)
-            rich.markdownIds.append(eid)
-        elif kind == "line":
+        if kind == "line":
             plain_lines.append(inline_plain(block[1]))
         elif kind == "code_block":
             plain_lines.append(block[2])
@@ -2051,19 +2039,7 @@ def _flatten_to_inline_blocks(blocks):
     lines = []
     for block in blocks:
         kind = block[0]
-        if kind == "banner_img":
-            key, w, h = node[1], node[2], node[3]
-            prop = rte.ImageProperty(
-                token=key, originKey=key, originWidth=w, originHeight=h,
-                width=w, height=h, imgCanPreview=True,
-            ).SerializeToString()
-            img_id = add_element(2, prop, top=False)
-            rich.imageIds.append(img_id)
-            add_element(3, rte.ParagraphProperty().SerializeToString(), child_ids=[img_id], top=True)
-        elif kind == "markdown":
-            eid = add_element(_MARKDOWN_TAG, rte.MarkdownProperty(content=node[1]).SerializeToString(), top=True)
-            rich.markdownIds.append(eid)
-        elif kind == "line":
+        if kind == "line":
             lines.append(("line", clean_inline(block[1])))
         elif kind == "code_block":
             for code_line in block[2].split("\n"):
@@ -2275,7 +2251,7 @@ def _populate_rich_text(req, blocks, inner_text, L, P, ids, as_post=False):
             add_element(1, rte.TextProperty(content="\n").SerializeToString(), top=True)
         kind = block[0]
         if kind == "banner_img":
-            key, w, h = node[1], node[2], node[3]
+            key, w, h = block[1], block[2], block[3]
             prop = rte.ImageProperty(
                 token=key, originKey=key, originWidth=w, originHeight=h,
                 width=w, height=h, imgCanPreview=True,
@@ -2284,7 +2260,7 @@ def _populate_rich_text(req, blocks, inner_text, L, P, ids, as_post=False):
             rich.imageIds.append(img_id)
             add_element(3, rte.ParagraphProperty().SerializeToString(), child_ids=[img_id], top=True)
         elif kind == "markdown":
-            eid = add_element(_MARKDOWN_TAG, rte.MarkdownProperty(content=node[1]).SerializeToString(), top=True)
+            eid = add_element(_MARKDOWN_TAG, rte.MarkdownProperty(content=block[1]).SerializeToString(), top=True)
             rich.markdownIds.append(eid)
         elif kind == "line":
             if as_post:

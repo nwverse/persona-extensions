@@ -612,6 +612,34 @@ class RealTest(unittest.TestCase):
         mock_client.send_msg.assert_not_called()
         mock_client._gateway_post.assert_not_called()
 
+    def test_populate_rich_text_round_trips_banner_and_markdown(self):
+        from larkx.proto import ids
+        from larkx_persona.real import _populate_rich_text
+
+        request = self.full_lark.messages.PutMessageRequest
+        req = request(type=2)
+        blocks = [("banner_img", "sample-image", 640, 320), ("markdown", "**Summary**")]
+        _populate_rich_text(req, blocks, "Summary", self.full_lark, self.P, ids, as_post=True)
+
+        rich = request.FromString(req.SerializeToString()).content.richText
+        self.assertEqual(rich.innerText, "Summary")
+        paragraph_id, markdown_id = rich.elementIds
+        image_id, = rich.imageIds
+        self.assertEqual(list(rich.markdownIds), [markdown_id])
+        elements = rich.elements.dictionary
+        self.assertEqual(set(elements), {paragraph_id, image_id, markdown_id})
+        self.assertEqual(elements[paragraph_id].tag, 3)
+        self.assertEqual(list(elements[paragraph_id].childIds), [image_id])
+        self.assertEqual(elements[image_id].tag, 2)
+        image = self.image.FromString(elements[image_id].property)
+        self.assertEqual((image.token, image.originKey), ("sample-image", "sample-image"))
+        self.assertEqual((image.width, image.height), (640, 320))
+        self.assertEqual((image.originWidth, image.originHeight), (640, 320))
+        self.assertTrue(image.imgCanPreview)
+        self.assertEqual(elements[markdown_id].tag, 49)
+        markdown = self.full_lark.entities.RichTextElement.MarkdownProperty.FromString(elements[markdown_id].property)
+        self.assertEqual(markdown.content, "**Summary**")
+
     def test_markdown_and_mentions_build_post_rich_text_and_fallback_on_reject(self):
         from larkx_persona.real import RealBackend
         rte_desc = self.full_lark.entities.RichTextElement
