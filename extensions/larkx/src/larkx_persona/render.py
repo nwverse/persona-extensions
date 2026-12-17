@@ -80,14 +80,15 @@ class RenderHook:
                 if not os.path.isabs(arg) or not _trusted(os.stat(arg)):
                     return {}
             result = _run(self.command, self.timeout, payload)
+            options = {"plain": True} if result.get("plain") is True else {}
             if result.get("handled") is True:
                 if len(result.keys() & {"post", "image_path", "message_id"}) != 1:
                     return {}
                 if isinstance(result.get("post"), dict):
-                    return {"post": result["post"]}
+                    return {"post": result["post"], **options}
                 path = result.get("image_path")
                 if isinstance(path, str) and os.path.isabs(path) and os.path.realpath(path) == path:
-                    return {"image_path": path}
+                    return {"image_path": path, **options}
                 ident = _text(result.get("message_id"))
                 if ident and not ident.startswith("-"):
                     receipt = result.get("receipt_text")
@@ -95,7 +96,7 @@ class RenderHook:
                         return {"message_id": ident, "receipt_text": receipt.strip()}
                     return {"message_id": ident}
             if result.get("handled") is False:
-                return {"fallback_text": _text(result.get("fallback_text"))}
+                return {"fallback_text": _text(result.get("fallback_text")), **options}
         except Exception:
             pass
         return {}

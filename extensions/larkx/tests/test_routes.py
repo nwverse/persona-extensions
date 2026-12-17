@@ -132,6 +132,35 @@ class RoutesTest(unittest.TestCase):
                 self.c.channel_send(dict(self.params, ref=type(failure).__name__))
         self.assertEqual(self.backend.sent, [("direct", "body", "request")] * 2)
 
+    def test_post_inner_fallback_guards_both_echoes_and_clears_pending(self):
+        post = {"content": [[{"tag": "text", "text": "/quick **inner**"}]], "fallback_to_inner": True}
+        self.delivery(f"print(json.dumps(dict(handled=True, post={post!r}, plain=True)))")
+
+        def echo(chat, text, root, **options):
+            self.assertEqual(text, "/quick **inner**")
+            self.assertEqual(options, {"plain": True, "reply_in_thread": self.c.reply_in_thread})
+            for body in (text, "/quick original"):
+                self.assertIsNone(self.c._agent_request(self.request(body, "echo"), ME))
+            return "confirmed"
+
+        with mock.patch.object(self.backend, "send_post", create=True, side_effect=SendRejectedError()), \
+                mock.patch.object(self.backend, "send", side_effect=echo) as send:
+            for attempt in range(2):
+                self.c.channel_send(dict(self.params, text="/quick original"))
+            send.assert_called_once()
+        self.assertFalse(self.c._sending)
+
+    def test_plain_decline_and_invalid_inner(self):
+        self.delivery('print(json.dumps(dict(handled=False, plain=True, fallback_text="**literal**")))')
+        with mock.patch.object(self.backend, "send", return_value="sent") as send:
+            self.c.channel_send(self.params)
+            send.assert_called_once_with("direct", "**literal**", "request",
+                                         reply_in_thread=self.c.reply_in_thread, plain=True)
+        self.adapter('print(json.dumps(dict(handled=True, post=dict(fallback_to_inner=True))))')
+        self.c.channel_send(dict(self.params, ref="invalid"))
+        self.assertEqual(self.backend.sent, [("direct", "body", "request")])
+        self.assertFalse(self.c._sending)
+
     def test_declined_and_ambiguous_render_keep_original_body_and_suffix(self):
         hook = self.adapter("pass", allow_dm=True)
         self.start({"prefix": "/quick", "direct": True, "suffix": "Signature", "outbound_hook": hook})

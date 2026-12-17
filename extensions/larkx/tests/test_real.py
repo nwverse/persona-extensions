@@ -19,6 +19,20 @@ from larkx_persona.real import RealBackend, SendPreparationError, SendRejectedEr
 
 
 class OutboundMarkdownTest(unittest.TestCase):
+    def test_nested_styles_and_mentions_inside_links(self):
+        targets = [{"id": "7001", "name": "Alice"}]
+        url = "https://example.com"
+        body = f"**outer _inner_ [docs]({url})** [**@Alice**]({url})"
+        with self.assertRaises(ValueError):
+            parse_markdown_rich_text(body, targets)
+        blocks, inner, _, _ = parse_markdown_rich_text(body + " @Alice", targets)
+        nodes = blocks[0][1]
+        self.assertIn(("bold_italic", "inner"), nodes)
+        self.assertIn(("link", "docs", url, "bold"), nodes)
+        self.assertIn(("link", "@Alice", url, "bold"), nodes)
+        self.assertEqual(sum(node[0] == "at" for node in nodes), 1)
+        self.assertEqual(inner, "outer inner docs @Alice @Alice")
+
     def test_plain_text_without_mentions_stays_non_rich(self):
         blocks, inner, has_rich, has_md = parse_markdown_rich_text("@Example hi\n普通换行 2 * 3 * 4")
         self.assertFalse(has_rich)
@@ -612,6 +626,18 @@ class RealTest(unittest.TestCase):
         mock_client.send_msg.assert_not_called()
         mock_client._gateway_post.assert_not_called()
 
+    def test_bold_link_packet_does_not_notify_label(self):
+        from larkx.proto import ids
+        from larkx_persona.real import _populate_rich_text
+
+        req = self.full_lark.messages.PutMessageRequest(type=2)
+        blocks, inner, _, _ = parse_markdown_rich_text("**[@Alice](https://example.com)**")
+        _populate_rich_text(req, blocks, inner, self.full_lark, self.P, ids, as_post=True)
+        rich = req.content.richText
+        anchor, = rich.anchorIds
+        self.assertEqual(rich.elements.dictionary[anchor].style["fontWeight"], "bold")
+        self.assertFalse(req.atUserIdList)
+
     def test_populate_rich_text_round_trips_banner_and_markdown(self):
         from larkx.proto import ids
         from larkx_persona.real import _populate_rich_text
@@ -791,6 +817,12 @@ class RealTest(unittest.TestCase):
                 req.ParseFromString(sent[0].payload)
                 self.assertEqual(req.type, 2)
                 pc = self.full_lark.entities.PostContent(title=req.content.title, richText=req.content.richText)
+                if label == "mixed_blanks":
+                    rich = req.content.richText
+                    markdown = self.full_lark.entities.RichTextElement.MarkdownProperty
+                    parts = [markdown.FromString(rich.elements.dictionary[key].property).content
+                             for key in rich.markdownIds]
+                    self.assertEqual(parts, ["## Header\n", "\n" + AGENT_SUFFIX])
                 raw = self.frame([self.message("9099", 2, pc.SerializeToString())])
                 m = self.normalized(raw)[0]
                 self.assertTrue(m["text"].rstrip().endswith(AGENT_SUFFIX), f"missing suffix in {m['text']!r}")
@@ -801,6 +833,14 @@ class RealTest(unittest.TestCase):
                 for sp in m["mentions"]:
                     self.assertEqual(m["text"][sp["start"]:sp["end"]], "@Example")
         connector.store.claimed.assert_not_called()
+
+    def test_plain_override_preserves_literal_markdown(self):
+        from larkx_persona.real import RealBackend
+        backend = RealBackend(ROOT, self.home.name, "feishu")
+        backend._client = mock.Mock()
+        backend._client.send_msg.return_value = "sent"
+        self.assertEqual(backend.send("6001", "**literal**", "9001", plain=True), "sent")
+        backend._client.send_msg.assert_called_once_with("**literal**", "6001", root_id="9001")
 
     def test_no_mentions_keeps_the_original_send_path(self):
         from larkx_persona.real import RealBackend

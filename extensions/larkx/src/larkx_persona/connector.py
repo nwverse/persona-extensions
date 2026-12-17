@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 
 from . import calendar_card, outbound, transport
 from .hooks import delivery_id
-from .real import SendPreparationError, SendRejectedError, UploadError, parse_markdown_rich_text
+from .real import SendPreparationError, SendRejectedError, UploadError, _post_blocks, parse_markdown_rich_text
 from .routes import Route
 from .wire import RpcError
 
@@ -1187,17 +1187,28 @@ class Connector:
                 if result.get("receipt_text"):
                     self._receipt(key, chat, result["receipt_text"], root, reply_in_thread, account)
                 return {"message_id": ident}
-            if self.routes:
-                self._sending.add((chat, text.rstrip()))
+            pending = {(chat, text.rstrip())} if self.routes else set()
+            self._sending.update(pending)
             try:
                 if "post" in result or "image_path" in result:
                     ident = self._send_rendered(result, chat, root, reply_in_thread)
                     if ident:
                         self.store.finish_send(key, ident, owner=owner)
                         return {"message_id": ident}
-                return self._send_channel_claim(key, owner, chat, text, root, mentions, reply_in_thread, parent, generation)
+                    post = result.get("post", {})
+                    if post.get("fallback_to_inner") is True:
+                        try:
+                            text = _post_blocks(post)[2]
+                        except (TypeError, ValueError):
+                            pass
+                        else:
+                            mentions = None
+                            pending.add((chat, text.rstrip()))
+                            self._sending.update(pending)
+                return self._send_channel_claim(key, owner, chat, text, root, mentions, reply_in_thread, parent,
+                                                generation, plain=result.get("plain") is True)
             finally:
-                self._sending.discard((chat, text.rstrip()))
+                self._sending.difference_update(pending)
 
     def _send_rendered(self, result, chat, root, reply_in_thread):
         """Fall back only while the original claim is known to be unsent."""
@@ -1241,9 +1252,9 @@ class Connector:
         except Exception as error:
             self._log("receipt failed: %s" % type(error).__name__)
 
-    def _send_channel_claim(self, key, owner, chat, text, root, mentions, reply_in_thread, parent, generation):
+    def _send_channel_claim(self, key, owner, chat, text, root, mentions, reply_in_thread, parent, generation, plain=False):
         try:
-            mentions = mentions() if mentions else []
+            mentions = mentions() if mentions and not plain else []
             if not self._signed_in or self._account_gen != generation:
                 raise RpcError(SIGNED_OUT_ERROR, CANNOT_SEND)
         except Exception as error:
@@ -1254,6 +1265,8 @@ class Connector:
         try:
             if parent is not None:
                 msg_id = self.backend.send(chat, text, root, plain_reply_to=parent)
+            elif plain:
+                msg_id = self.backend.send(chat, text, root, reply_in_thread=reply_in_thread, plain=True)
             elif reply_in_thread:
                 msg_id = self.backend.send(chat, text, root, mentions=mentions)
             else:

@@ -445,7 +445,18 @@ def _markdown(rich):
             rest.sort(key=int)
         except (TypeError, ValueError):
             pass
-    out = "".join(render(key) for key in ids + rest).rstrip()
+    pieces = []
+    previous_tag = None
+    for key in ids + rest:
+        piece = render(key)
+        if not piece:
+            continue
+        tag = dictionary[key].get("tag")
+        if previous_tag == _PARAGRAPH and tag == _MARKDOWN_TAG and piece.startswith("\n"):
+            piece = piece[1:]
+        pieces.append(piece)
+        previous_tag = tag
+    out = "".join(pieces).rstrip()
     return out or None
 
 
@@ -911,12 +922,12 @@ class RealBackend:
 
         asyncio.run(until_stopped())
 
-    def send(self, chat, text, root, mentions=(), reply_in_thread=True, *, plain_reply_to=None):
+    def send(self, chat, text, root, mentions=(), reply_in_thread=True, *, plain_reply_to=None, plain=False):
         # Keep LarkAgentX's single-TEXT fast path when there are neither explicit mentions nor Markdown formatting,
         # the caller does not request an in-chat quoted reply (root set with reply_in_thread=False), and the message
         # is not opening a new topic in a topic-mode group (which requires PutMessageRequest.isThreadGroupTopic=True).
         try:
-            if plain_reply_to is None:
+            if plain_reply_to is None and not plain:
                 blocks, inner_text, has_rich, has_markdown = parse_markdown_rich_text(text, mentions)
             else:
                 blocks, inner_text, has_rich, has_markdown = [("line", [("text", text)])], text, False, False
@@ -1802,12 +1813,18 @@ def _make_inline_parser(targets=()):
             return "bold_italic"
         return style
 
-    def parse_inline(line, default_style="text"):
+    def parse_inline(line, default_style="text", depth=0, in_link=False):
+        if depth >= 8:
+            return [(default_style, line)] if in_link else split_mentions(line, default_style)
+
+        def segment_nodes(segment):
+            return [(default_style, segment)] if in_link else split_mentions(segment, default_style)
+
         nodes = []
         pos = 0
         for m in _INLINE_RE.finditer(line):
             if m.start() > pos:
-                nodes.extend(split_mentions(line[pos:m.start()], default_style))
+                nodes.extend(segment_nodes(line[pos:m.start()]))
             groups = m.groupdict()
             code = groups["code2"] if groups["code2"] is not None else groups["code"]
             if code is not None:
@@ -1819,9 +1836,10 @@ def _make_inline_parser(targets=()):
                 if _safe_http_url(url):
                     state["has_rich"] = True
                     state["has_markdown"] = True
-                    nodes.append(("link", label, url))
+                    for style, value in parse_inline(label, default_style, depth + 1, True):
+                        nodes.append(("link", value, url) if style == "text" else ("link", value, url, style))
                 else:
-                    nodes.extend(split_mentions(m.group(0), default_style))
+                    nodes.extend(segment_nodes(m.group(0)))
             elif groups["bare_url"] is not None:
                 nodes.append((default_style, groups["bare_url"]))
             else:
@@ -1836,11 +1854,11 @@ def _make_inline_parser(targets=()):
                 ):
                     val = groups[key]
                     if val is not None:
-                        nodes.extend(split_mentions(val, combine_style(style_name, default_style)))
+                        nodes.extend(parse_inline(val, combine_style(style_name, default_style), depth + 1, in_link))
                         break
             pos = m.end()
         if pos < len(line):
-            nodes.extend(split_mentions(line[pos:], default_style))
+            nodes.extend(segment_nodes(line[pos:]))
         merged = []
         for node in nodes:
             if (
@@ -2232,7 +2250,12 @@ def _rich_text_emitters(req, L, ids, as_post=False):
             return add_element(1, rte.TextProperty(content=node[1]).SerializeToString(), style=st or None, top=top)
         if kind == "link":
             label, url = node[1], node[2]
-            eid = add_element(6, rte.AnchorProperty(href=url, content=label, textContent=label).SerializeToString(), top=top)
+            styles = {"bold": {"fontWeight": "bold"}, "italic": {"fontStyle": "italic"},
+                      "bold_italic": {"fontWeight": "bold", "fontStyle": "italic"},
+                      "strike": {"textDecoration": "lineThrough"}, "code": _INLINE_CODE_STYLE}
+            style = styles.get(node[3]) if len(node) > 3 else None
+            eid = add_element(6, rte.AnchorProperty(href=url, content=label, textContent=label).SerializeToString(),
+                              style=style, top=top)
             rich.anchorIds.append(eid)
             return eid
         return add_element(1, rte.TextProperty(content=node[1]).SerializeToString(), top=top)
@@ -2312,7 +2335,7 @@ def _populate_markdown_rich_text(req, text, mentions, inner_text, L, ids):
     def flush_separator_for_p():
         nonlocal md_lines, prev_p_id
         if any(md_lines):
-            emit_markdown("\n".join(md_lines).strip("\n"))
+            emit_markdown("\n".join(md_lines))
             prev_p_id = None
         elif prev_p_id is not None:
             nl_id = add_element(1, rte.TextProperty(content="\n" * (len(md_lines) + 1)).SerializeToString(), top=False)
@@ -2376,7 +2399,7 @@ def _populate_markdown_rich_text(req, text, mentions, inner_text, L, ids):
         i += 1
 
     if any(md_lines):
-        emit_markdown("\n".join(md_lines).strip("\n"))
+        emit_markdown("\n".join(md_lines))
     elif prev_p_id is not None and md_lines:
         nl_id = add_element(1, rte.TextProperty(content="\n" * len(md_lines)).SerializeToString(), top=False)
         rich.elements.dictionary[prev_p_id].childIds.append(nl_id)
