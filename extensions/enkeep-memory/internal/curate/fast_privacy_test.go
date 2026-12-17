@@ -33,13 +33,16 @@ type fastPrivacyLine struct {
 type fastPrivacyRecorder struct {
 	stub.Model
 
-	mu          sync.Mutex
-	dailyInputs []schema.DailyInput
-	dailyRaw    []string
+	mu           sync.Mutex
+	dailyInputs  []schema.DailyInput
+	dailyRaw     []string
+	triageInputs []schema.TriageInput
+	triageRaw    []string
 }
 
 func (m *fastPrivacyRecorder) Complete(ctx context.Context, req model.Request) (model.Response, error) {
-	if req.Step == "daily" {
+	switch req.Step {
+	case "daily":
 		var in schema.DailyInput
 		if err := json.Unmarshal([]byte(req.User), &in); err != nil {
 			return model.Response{}, fmt.Errorf("decode synthetic daily request: %w", err)
@@ -48,8 +51,23 @@ func (m *fastPrivacyRecorder) Complete(ctx context.Context, req model.Request) (
 		m.dailyInputs = append(m.dailyInputs, in)
 		m.dailyRaw = append(m.dailyRaw, req.User)
 		m.mu.Unlock()
+	case "triage":
+		var in schema.TriageInput
+		if err := json.Unmarshal([]byte(req.User), &in); err != nil {
+			return model.Response{}, fmt.Errorf("decode synthetic triage request: %w", err)
+		}
+		m.mu.Lock()
+		m.triageInputs = append(m.triageInputs, in)
+		m.triageRaw = append(m.triageRaw, req.User)
+		m.mu.Unlock()
 	}
 	return m.Model.Complete(ctx, req)
+}
+
+func (m *fastPrivacyRecorder) dailyRequests() []schema.DailyInput {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]schema.DailyInput(nil), m.dailyInputs...)
 }
 
 func (m *fastPrivacyRecorder) dailyLines() []schema.MsgLine {
@@ -66,6 +84,22 @@ func (m *fastPrivacyRecorder) rawDailyRequests() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]string(nil), m.dailyRaw...)
+}
+
+func (m *fastPrivacyRecorder) rawTriageRequests() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.triageRaw...)
+}
+
+func (m *fastPrivacyRecorder) triageChats() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var chats []string
+	for _, in := range m.triageInputs {
+		chats = append(chats, in.Chat)
+	}
+	return chats
 }
 
 func newFastPrivacyCurator(t *testing.T, lines []fastPrivacyLine, private []string) (*Curator, *fastPrivacyRecorder) {
@@ -207,48 +241,59 @@ func loadSyntheticPrivacyUnit(t *testing.T, c *Curator) *Unit {
 	return &units[0]
 }
 
-// digestSyntheticUnitForDone runs the ordinary digest persistence path for the
-// synthetic unit with the same admitted-line decision and returns its stored Done.
-func digestSyntheticUnitForDone(t *testing.T, c *Curator) *store.Done {
+func countDailyDone(t *testing.T, c *Curator) int {
 	t.Helper()
-	ctx := context.Background()
+	n := 0
+	if err := c.St.RangeDone(func(d *store.Done) error {
+		if d.Step == "daily" {
+			n++
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("range stored Done records: %v", err)
+	}
+	return n
+}
+
+func expectedFastVisibleLineNumbers(t *testing.T, c *Curator) map[int]bool {
+	t.Helper()
 	u := loadSyntheticPrivacyUnit(t, c)
-	d := triage.Decision{
-		Chat: u.Ref, Name: u.Meta.Name, Kind: u.Meta.Kind, Rule: "synthetic",
-		Action: triage.Include, Tier: triage.TierOwn, Shown: map[int]bool{},
-	}
+	cfg := c.Config()
+	want := map[int]bool{}
 	for _, l := range u.Lines {
-		if !triage.PrivateLine(l.Body, c.Config().PrivateKeywords) {
-			d.Shown[l.N] = true
+		if triage.PrivateLine(l.Body, cfg.PrivateKeywords) || triage.BlockedSender(l.Speaker, cfg.BlockSenders) {
+			continue
+		}
+		want[l.N] = true
+	}
+	return want
+}
+
+func requireExactDailyLineNumbers(t *testing.T, recorder *fastPrivacyRecorder, want map[int]bool) {
+	t.Helper()
+	got := map[int]bool{}
+	requests := recorder.dailyRequests()
+	if len(requests) == 0 {
+		t.Fatal("no daily request was recorded")
+	}
+	for _, in := range requests {
+		for _, line := range in.Lines {
+			got[line.N] = true
 		}
 	}
-	owner := c.ownerNames(ctx)
-	known := c.knownEntities(ctx)
-	b := c.builder(u.Day, owner)
-	run := &store.Run{ID: "synthetic-done-check", Kind: "daily", Period: u.Day, Counts: map[string]int{}}
-	if err := c.digest(ctx, c.Model, b, u, d, "", owner, known, run); err != nil {
-		t.Fatalf("digest synthetic unit: %v", err)
+	if len(got) != len(want) {
+		t.Fatalf("daily request line-number set = %v, want exactly %v", got, want)
 	}
-	key := dailyDoneKeyWithLang(c.language(), u, d, known)
-	done, ok, err := c.St.DoneGet(key)
-	if err != nil || !ok || done == nil {
-		t.Fatalf("DoneGet(%s) = ok=%v err=%v", key, ok, err)
-	}
-	privateNs := map[int]bool{}
-	for _, l := range u.Lines {
-		if triage.PrivateLine(l.Body, c.Config().PrivateKeywords) {
-			privateNs[l.N] = true
+	for n := range want {
+		if !got[n] {
+			t.Errorf("daily request is missing admitted line %d (got %v, want %v)", n, got, want)
 		}
 	}
-	for _, n := range done.Shown {
-		if privateNs[n] {
-			t.Errorf("persisted Done.Shown contains private line %d (all shown=%v)", n, done.Shown)
+	for n := range got {
+		if !want[n] {
+			t.Errorf("daily request contains filtered line %d (got %v, want %v)", n, got, want)
 		}
 	}
-	if len(done.Shown) != len(d.Shown) {
-		t.Errorf("persisted Done.Shown=%v, want %v", done.Shown, shownLines(d))
-	}
-	return done
 }
 
 func requireFastPrivacyTexts(t *testing.T, lines []schema.MsgLine, want, forbidden []string) {
@@ -291,6 +336,7 @@ func TestRunFastLinePrivacy(t *testing.T) {
 			{self: false, text: ordinaryClosing},
 		}, private)
 
+		doneBefore := countDailyDone(t, c)
 		n, err := c.RunFast(context.Background())
 		if err != nil {
 			t.Fatalf("RunFast: %v", err)
@@ -307,14 +353,10 @@ func TestRunFastLinePrivacy(t *testing.T) {
 			[]string{syntheticPrivacyMarker, privateCue},
 		)
 		requireRawDailyRequestsClean(t, recorder, []string{syntheticPrivacyMarker})
-
-		// The shared digest persistence path must record exactly the admitted
-		// line numbers, so a later replay cannot resurrect hidden lines.
-		done := digestSyntheticUnitForDone(t, c)
-		if len(done.Shown) == 0 {
-			t.Fatal("persisted Done.Shown is empty, want the ordinary lines")
+		requireExactDailyLineNumbers(t, recorder, expectedFastVisibleLineNumbers(t, c))
+		if doneAfter := countDailyDone(t, c); doneAfter != doneBefore {
+			t.Fatalf("RunFast persisted %d new daily Done record(s) in the primary store, want 0 (before=%d after=%d)", doneAfter-doneBefore, doneBefore, doneAfter)
 		}
-		requireRawDailyRequestsClean(t, recorder, []string{syntheticPrivacyMarker})
 	})
 
 	t.Run("cue on a private line cannot admit an otherwise quiet unit", func(t *testing.T) {

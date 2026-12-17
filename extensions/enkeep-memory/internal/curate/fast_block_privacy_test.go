@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
 )
 
@@ -71,6 +72,7 @@ func TestRunFastBlockSenders(t *testing.T) {
 			[]string{ordinaryCue},
 			[]string{blockedContext, blockedReply},
 		)
+		requireExactDailyLineNumbers(t, recorder, expectedFastVisibleLineNumbers(t, c))
 		requireFastCursorToLastLine(t, c)
 		requireFastReads(t, c, 1)
 	})
@@ -156,6 +158,107 @@ func TestRunFastPrivateFactCue(t *testing.T) {
 	scan := scanFastUnitCues(loadSyntheticPrivacyUnit(t, c), 0, false, true, true, true, c.Config())
 	if scan.factCueHits != 0 || scan.hitFact {
 		t.Fatalf("private fact line incremented fast_fact_cue_hits=%d hitFact=%v, want 0/false", scan.factCueHits, scan.hitFact)
+	}
+}
+
+func runSyntheticAITriage(t *testing.T, c *Curator) {
+	t.Helper()
+	u := loadSyntheticPrivacyUnit(t, c)
+	shown := map[int]bool{}
+	for _, l := range u.Lines {
+		shown[l.N] = true
+	}
+	d := triage.Decision{
+		Chat: u.Ref, Name: u.Meta.Name, Kind: u.Meta.Kind,
+		Action: triage.AI, Shown: shown,
+	}
+	run := &store.Run{ID: "synthetic-ai-triage", Kind: "daily", Period: u.Day, Counts: map[string]int{}}
+	down := false
+	var why error
+	c.aiTriage(context.Background(), c.Model, u, &d, nil, run, &down, &why)
+}
+
+func TestAITriagePrivacySafeChatName(t *testing.T) {
+	const privateName = "Synthetic Private Invoice " + syntheticPrivacyMarker
+	lines := []fastPrivacyLine{
+		{self: false, text: "synthetic ordinary message for the triage request"},
+	}
+
+	t.Run("private chat name is absent from the raw triage request", func(t *testing.T) {
+		c, recorder := newFastPrivacyCuratorWithMeta(t, lines, []string{syntheticPrivacyMarker}, privateName, "")
+		runSyntheticAITriage(t, c)
+
+		raws := recorder.rawTriageRequests()
+		if len(raws) == 0 {
+			t.Fatal("no triage model request was recorded")
+		}
+		for _, raw := range raws {
+			if strings.Contains(raw, syntheticPrivacyMarker) {
+				t.Fatalf("private chat name remains in raw triage request JSON: %s", raw)
+			}
+		}
+		chats := recorder.triageChats()
+		if len(chats) == 0 {
+			t.Fatal("no decoded triage request was recorded")
+		}
+		for _, chat := range chats {
+			if chat != "" {
+				t.Errorf("triage Chat = %q, want empty", chat)
+			}
+		}
+	})
+
+	t.Run("empty privacy list preserves the chat name verbatim", func(t *testing.T) {
+		c, recorder := newFastPrivacyCuratorWithMeta(t, lines, nil, privateName, "")
+		runSyntheticAITriage(t, c)
+
+		chats := recorder.triageChats()
+		if len(chats) != 1 || chats[0] != privateName {
+			t.Fatalf("triage Chat values = %q, want exactly %q", chats, privateName)
+		}
+		raws := recorder.rawTriageRequests()
+		if len(raws) != 1 || !strings.Contains(raws[0], privateName) {
+			t.Fatalf("control triage request did not preserve the original name: %q", raws)
+		}
+	})
+}
+
+func TestRunFastFiltersPrivateMetadataEndToEnd(t *testing.T) {
+	const privateName = "Synthetic Private Assistant " + syntheticPrivacyMarker
+	const ordinaryPinned = "synthetic ordinary pinned fact"
+	const privatePinned = "synthetic private pinned fact " + syntheticPrivacyMarker
+	ordinaryCue := "I already told you to label the synthetic seed trays"
+	ordinaryReply := "synthetic assistant acknowledgement"
+
+	c, recorder := newFastPrivacyCuratorWithMeta(t, []fastPrivacyLine{
+		{self: true, text: ordinaryCue},
+		{self: false, text: ordinaryReply},
+	}, []string{syntheticPrivacyMarker}, privateName, ordinaryPinned+"\n"+privatePinned)
+
+	n, err := c.RunFast(context.Background())
+	if err != nil {
+		t.Fatalf("RunFast: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("RunFast admitted %d unit(s), want 1", n)
+	}
+	requireRawDailyRequestsClean(t, recorder, []string{syntheticPrivacyMarker})
+	requests := recorder.dailyRequests()
+	if len(requests) == 0 {
+		t.Fatal("no daily request was recorded")
+	}
+	for _, in := range requests {
+		if in.ChatName != "" {
+			t.Errorf("ChatName = %q, want empty", in.ChatName)
+		}
+		if len(in.Pinned) != 1 || in.Pinned[0] != ordinaryPinned {
+			t.Errorf("Pinned = %q, want only %q", in.Pinned, ordinaryPinned)
+		}
+		for _, ent := range in.Known {
+			if ent.Type == "chat" && ent.Name != "" {
+				t.Errorf("known chat entity name = %q, want empty", ent.Name)
+			}
+		}
 	}
 }
 

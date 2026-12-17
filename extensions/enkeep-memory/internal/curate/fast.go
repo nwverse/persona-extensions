@@ -201,8 +201,10 @@ func buildFastStagingStore(base *store.State, now time.Time) *store.Store {
 
 // fastLineVisible is the single admission predicate for raw lines read by the
 // fast path. Privacy keywords and blocked senders are excluded before cue
-// matching and before Shown is built, using the same triage matchers as the
-// regular decision path.
+// matching and before Shown is built, using the same matchers as regular triage.
+// The fast path applies them per line and is intentionally stricter: regular
+// triage can still include blocked-sender lines after the owner has spoken,
+// while the fast path never sends a blocked sender's line to the model.
 func fastLineVisible(body, speaker string, cfg Config) bool {
 	if triage.PrivateLine(body, cfg.PrivateKeywords) {
 		return false

@@ -832,6 +832,16 @@ func sourceOf(u *Unit) string {
 	return s + "/" + u.Meta.Kind
 }
 
+// privateSafeName applies the line privacy predicate to a chat display name
+// before it is placed in a model request. An empty keyword list returns the
+// original value verbatim so existing requests stay byte-identical.
+func privateSafeName(name string, private []string) string {
+	if len(private) > 0 && triage.PrivateLine(name, private) {
+		return ""
+	}
+	return name
+}
+
 // aiTriage asks the model about a unit the rules could not place, unless a tag for the same signals is less than a
 // week old. Without a model (or when its answer fails the checks) the unit is kept for the week, not dropped.
 func (c *Curator) aiTriage(ctx context.Context, m model.Model, u *Unit, d *triage.Decision, owner []string, run *store.Run, down *bool, why *error, cacheSystem ...bool) {
@@ -846,12 +856,13 @@ func (c *Curator) aiTriage(ctx context.Context, m model.Model, u *Unit, d *triag
 		return
 	}
 	head, skipped := triage.Head(u.Lines, d.Shown)
-	in := schema.TriageInput{Chat: u.Meta.Name, Kind: u.Meta.Kind, Source: sourceOf(u), Members: len(u.Meta.People),
+	cfg := c.Config()
+	in := schema.TriageInput{Chat: privateSafeName(u.Meta.Name, cfg.PrivateKeywords), Kind: u.Meta.Kind, Source: sourceOf(u), Members: len(u.Meta.People),
 		Owner: owner, Skipped: skipped, Language: c.language()}
 	for _, l := range head {
 		in.Lines = append(in.Lines, schema.MsgLine{N: l.N, Time: l.Time, Speaker: l.Speaker, Text: l.Body})
 	}
-	resp, err := m.Complete(ctx, model.Request{Step: "triage", Tier: tier(c.Config().DailyTier), System: prompts.Triage,
+	resp, err := m.Complete(ctx, model.Request{Step: "triage", Tier: tier(cfg.DailyTier), System: prompts.Triage,
 		User: schema.Must(in), MaxTokens: 4000, Schema: prompts.TriageSchema, CacheSystem: model.BatchCache("triage", len(cacheSystem) > 0 && cacheSystem[0])})
 	if err != nil {
 		if errors.Is(err, model.ErrUnavailable) {
@@ -1082,10 +1093,7 @@ func buildDigestRequest(snap digestReqSnapshot, u *Unit, d triage.Decision, owne
 	// Chat display names are metadata, not admitted lines. Apply the same
 	// privacy predicate before placing the name in either the header or the
 	// known-chat entity; with no keywords the original value is untouched.
-	chatName := u.Meta.Name
-	if len(snap.cfg.PrivateKeywords) > 0 && triage.PrivateLine(chatName, snap.cfg.PrivateKeywords) {
-		chatName = ""
-	}
+	chatName := privateSafeName(u.Meta.Name, snap.cfg.PrivateKeywords)
 	in := schema.DailyInput{Day: u.Day, Chat: u.Ref, ChatName: chatName, Kind: u.Meta.Kind, Owner: owner, Tier: d.Tier,
 		Types: snap.regTypes, Predicates: snap.regPreds, Language: lang, Graph: snap.cfg.Graph,
 		Source: unitCode(u), Origin: string(unitOrigin(u.Ref)), UserWord: norm.UserWord(lang)}
