@@ -206,7 +206,7 @@ func decide(c Chat, cfg Config) Decision {
 		}
 		return d
 	}
-	if listed(cfg.BlockChats, m.ID, m.Name) {
+	if BlockedChat(cfg.BlockChats, m.ID, m.Name) {
 		return set(RBlock, Drop, 0, "你屏蔽了这个会话")
 	}
 	if listed(cfg.PinChats, m.ID, m.Name) {
@@ -355,6 +355,12 @@ func Fingerprint(c Chat, d Decision) string {
 	return fmt.Sprintf("%s|%s|%d|%s|%d", d.Rule, c.Meta.Kind, c.Meta.Relevance, c.Meta.Importance, len(c.Meta.People)/10)
 }
 
+// BlockedChat reports whether a chat id or display name matches the block list.
+// Callers that admit conversations outside Decide must use this same matcher.
+func BlockedChat(block []string, id, name string) bool {
+	return listed(block, id, name)
+}
+
 func listed(list []string, id, name string) bool {
 	for _, s := range list {
 		s = strings.TrimSpace(s)
@@ -370,6 +376,18 @@ func listed(list []string, id, name string) bool {
 // are in half the lines of any group (voice.Mentions).
 func mentionsOwner(body string, names []string) bool { return voice.Mentions(body, names) }
 
+// BlockedSender reports whether one speaker label matches the sender block list.
+// The canonical equality and case-insensitive substring rules are shared by the
+// regular triage decision and fast-path line filtering.
+func BlockedSender(speaker string, block []string) bool {
+	for _, b := range block {
+		if b != "" && (norm.Q(b) == norm.Q(speaker) || strings.Contains(strings.ToLower(speaker), strings.ToLower(b))) {
+			return true
+		}
+	}
+	return false
+}
+
 func blockedSender(lines []norm.Line, block []string) bool {
 	if len(block) == 0 {
 		return false
@@ -378,13 +396,7 @@ func blockedSender(lines []norm.Line, block []string) bool {
 		if l.Speaker == norm.Me {
 			continue
 		}
-		blocked := false
-		for _, b := range block {
-			if b != "" && (norm.Q(b) == norm.Q(l.Speaker) || strings.Contains(strings.ToLower(l.Speaker), strings.ToLower(b))) {
-				blocked = true
-			}
-		}
-		if !blocked {
+		if !BlockedSender(l.Speaker, block) {
 			return false
 		}
 	}
