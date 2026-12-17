@@ -2572,5 +2572,29 @@
         "エージェント"
       ]
     }
+  },
+  "persona-alipan": {
+    "en": {
+      "name": "Persona Alipan",
+      "description": "Operate Aliyun Drive through the local aliyunpan CLI: QR login, directory listing, mkdir, recursive folder upload, and private permanent shares with extraction codes. Tokens stay in a 0700 data dir and codes never enter the audit log.",
+      "tags": [
+        "Aliyun Drive",
+        "Alipan",
+        "Cloud drive",
+        "Upload",
+        "Self-hosted"
+      ]
+    },
+    "ja": {
+      "name": "Persona Alipan",
+      "description": "ローカルの aliyunpan CLI で阿里雲盤を操作します。QRログイン、ディレクトリ一覧、作成、フォルダの再帰アップロード、抽出コード付きの非公開・永久共有を作成。トークンは0700のデータ領域に保存し、コードは監査ログに残しません。",
+      "tags": [
+        "Aliyun Drive",
+        "Alipan",
+        "クラウド",
+        "アップロード",
+        "セルフホスト"
+      ]
+    }
   }
 }
