@@ -24,6 +24,10 @@ type LastRoundSummary struct {
 	Yielded                 bool   `json:"yielded"`
 	YieldReason             string `json:"yield_reason"`
 	ExcludedBySource        int    `json:"excluded_by_source"`
+	ExcludedByBlockedChat   int    `json:"excluded_by_blocked_chat,omitempty"`
+	ExcludedByChatMetaError int    `json:"excluded_by_chat_meta_error,omitempty"`
+	SkippedByPrivacy        int    `json:"skipped_by_privacy,omitempty"`
+	SkippedUnsafeArchive    int    `json:"skipped_unsafe_archive,omitempty"`
 	Processed               int    `json:"processed"`
 	Replayed                int    `json:"replayed"`
 	ModelCalls              int    `json:"model_calls"`

@@ -2449,6 +2449,30 @@
       ]
     }
   },
+  "persona-adb": {
+    "en": {
+      "name": "Persona ADB Direct",
+      "description": "Control an Android phone over ADB from a Persona node on the same LAN: generic shell, screenshots, UI tree, taps and swipes, Chinese text via clipboard plus the system Paste menu, and APK install. No command filter; risky actions ask for confirmation and every call is audited.",
+      "tags": [
+        "Android",
+        "ADB",
+        "Phone control",
+        "Automation",
+        "Self-hosted"
+      ]
+    },
+    "ja": {
+      "name": "Persona ADB ダイレクト",
+      "description": "同じLAN上のPersonaノードからADBでAndroid端末を操作します。汎用シェル、スクリーンショット、UIツリー、タップ・スワイプ、クリップボードとシステム貼り付けメニューによる中国語入力、APKインストールに対応。コマンドフィルタはなく、危険な操作は確認と監査ログで保護します。",
+      "tags": [
+        "Android",
+        "ADB",
+        "スマホ操作",
+        "自動化",
+        "セルフホスト"
+      ]
+    }
+  },
   "persona-phone": {
     "en": {
       "name": "Persona Phone Control",

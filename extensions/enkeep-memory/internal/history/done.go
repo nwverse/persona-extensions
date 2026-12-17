@@ -44,6 +44,11 @@ type ExtractDoneRecord struct {
 	// from an archived answer (replay).
 	ModelCalls int  `json:"model_calls"`
 	Replayed   bool `json:"replayed,omitempty"`
+	// PrivacyGuard is a hash of the privacy-keyword/blocked-sender lists used
+	// for a fresh filtered extraction. Empty marks a legacy or unfiltered
+	// answer. It contains no configured words and lets a later round distinguish
+	// a safe filtered archive from one that may include now-excluded text.
+	PrivacyGuard string `json:"privacy_guard,omitempty"`
 }
 
 // ExtractDoneStore is the append-only extraction-done log with a folded

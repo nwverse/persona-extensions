@@ -373,7 +373,8 @@ func (a *app) RunHistoryExecute(ctx context.Context) (*history.ExecReport, error
 	if a == nil || a.c == nil || a.c.St == nil {
 		return nil, errors.New("enkeep-memory: history execute requires an initialized app")
 	}
-	hl := a.cfg().HistoryLane
+	cur := a.cfg()
+	hl := cur.HistoryLane
 	a.mu.Lock()
 	loc := a.hubLoc
 	a.mu.Unlock()
@@ -468,11 +469,16 @@ func (a *app) RunHistoryExecute(ctx context.Context) (*history.ExecReport, error
 		PilotMonths:          hl.PilotMonths,
 		PilotChats:           hl.PilotChats,
 		Sources:              append([]string(nil), hl.Sources...),
-		Corrections:          corrections,
-		Aliases:              nil,
-		Sink:                 sink,
-		Population:           population,
-		Model:                caller,
+		// Deep-copy the hot-reloaded privacy policy from the same config
+		// snapshot as HistoryLane; workers may outlive the next update.
+		PrivacyKeywords: append([]string(nil), cur.PrivateKeywords...),
+		BlockChats:      append([]string(nil), cur.BlockChats...),
+		BlockSenders:    append([]string(nil), cur.BlockSenders...),
+		Corrections:     corrections,
+		Aliases:         nil,
+		Sink:            sink,
+		Population:      population,
+		Model:           caller,
 		Logf: func(format string, args ...any) {
 			log.Printf("enkeep-memory history: "+format, args...)
 		},

@@ -357,18 +357,31 @@ func Fingerprint(c Chat, d Decision) string {
 
 // BlockedChat reports whether a chat id or display name matches the block list.
 // Callers that admit conversations outside Decide must use this same matcher.
+// Unlike the legacy pin-list matcher, id comparison ignores surrounding
+// whitespace and case; display-name rules are identical.
 func BlockedChat(block []string, id, name string) bool {
-	return listed(block, id, name)
+	id = strings.TrimSpace(id)
+	for _, raw := range block {
+		s := strings.TrimSpace(raw)
+		if s != "" && (strings.EqualFold(s, id) || chatNameMatches(s, name)) {
+			return true
+		}
+	}
+	return false
 }
 
 func listed(list []string, id, name string) bool {
 	for _, s := range list {
 		s = strings.TrimSpace(s)
-		if s != "" && (s == id || norm.Q(s) == norm.Q(name) || (len([]rune(s)) >= 4 && norm.Contains(name, s))) {
+		if s != "" && (s == id || chatNameMatches(s, name)) {
 			return true
 		}
 	}
 	return false
+}
+
+func chatNameMatches(s, name string) bool {
+	return norm.Q(s) == norm.Q(name) || (len([]rune(s)) >= 4 && norm.Contains(name, s))
 }
 
 // mentionsOwner: an @-mention of one of the owner's names, or the owner's real name written out. Generic words the
@@ -378,9 +391,10 @@ func mentionsOwner(body string, names []string) bool { return voice.Mentions(bod
 
 // BlockedSender reports whether one speaker label matches the sender block list.
 // The canonical equality and case-insensitive substring rules are shared by the
-// regular triage decision and fast-path line filtering.
+// regular triage decision, fast-path filtering and the history lane.
 func BlockedSender(speaker string, block []string) bool {
-	for _, b := range block {
+	for _, raw := range block {
+		b := strings.TrimSpace(raw)
 		if b != "" && (norm.Q(b) == norm.Q(speaker) || strings.Contains(strings.ToLower(speaker), strings.ToLower(b))) {
 			return true
 		}

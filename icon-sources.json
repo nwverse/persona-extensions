@@ -152,6 +152,14 @@
       "license_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/LICENSE",
       "license_file": "assets/LICENSE",
       "attribution": "Copyright (c) 2026 nwverse. Original artwork drawn for this repository's own extensions by a script kept beside each one, from flat geometric shapes; it depicts no existing character and is not the mark of an external service."
+    },
+    "persona-adb-original": {
+      "repository": "https://github.com/yaodiff/persona-extensions",
+      "revision": "87290352f233374febf684f4c4679df0b8372452",
+      "license": "MIT",
+      "license_url": "https://raw.githubusercontent.com/yaodiff/persona-extensions/87290352f233374febf684f4c4679df0b8372452/extensions/persona-adb/assets/LICENSE",
+      "license_file": "assets/LICENSE",
+      "attribution": "Original artwork drawn for the persona-adb extension by its contributor from flat geometric shapes via extensions/persona-adb/tools/draw_icon.go; it depicts no existing character and is not the mark of an external service."
     }
   },
   "icons": {
@@ -915,6 +923,17 @@
       "height": 512,
       "trademark_owner": "Paperless-ngx project",
       "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+    },
+    "persona-adb": {
+      "path": "assets/icon.png",
+      "source_id": "persona-adb-original",
+      "source_url": "https://raw.githubusercontent.com/yaodiff/persona-extensions/87290352f233374febf684f4c4679df0b8372452/extensions/persona-adb/tools/draw_icon.go",
+      "sha256": "b91a91b7f58750f459396f04165b23883e2c58e7479e20a51f8df3709fd1d822",
+      "format": "png",
+      "width": 512,
+      "height": 512,
+      "trademark_owner": "persona-adb contributors",
+      "usage": "Original icon of this Persona-native ADB extension, drawn from flat geometric shapes by tools/draw_icon.go; it depicts no existing character and is not the mark of any external service."
     },
     "persona-phone": {
       "path": "assets/icon.png",

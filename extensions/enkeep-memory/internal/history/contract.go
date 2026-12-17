@@ -124,12 +124,23 @@ func (e contractError) Error() string { return string(e) }
 // row (executor.archiveProvenance) and the live evidence stamping; the same
 // pointer is attached here so the model input and the archive row share one
 // caliber. A nil prov omits the optional field, keeping the legacy wire JSON.
-func BuildDailyInput(item QueueItem, day KBDay, kind, language string, prov *schema.Provenance) schema.DailyInput {
+//
+// The optional privacy argument applies the lane's privacy-keyword and blocked-
+// sender predicates before rendering lines. Omitting it, or passing a zero
+// InputPrivacy, preserves the legacy input exactly.
+func BuildDailyInput(item QueueItem, day KBDay, kind, language string, prov *schema.Provenance, privacy ...InputPrivacy) schema.DailyInput {
 	if language == "" {
 		language = "en"
 	}
+	var pf InputPrivacy
+	if len(privacy) > 0 {
+		pf = privacy[0]
+	}
 	lines := make([]schema.MsgLine, 0, len(day.Messages))
 	for _, m := range day.Messages {
+		if !pf.admit(m) {
+			continue
+		}
 		// Reuse the daily lane's deterministic line parser: KB row text has the
 		// "HH:MM speaker: body" prefix; unparseable rows keep their full text.
 		l := norm.Parse(m.N, m.Text)
@@ -138,10 +149,20 @@ func BuildDailyInput(item QueueItem, day KBDay, kind, language string, prov *sch
 	if kind == "" {
 		kind = item.Source
 	}
+	chat := item.Chat
+	chatName := item.Chat
+	if chatPrivate, namePrivate := pf.privateChatIdentity(item.Chat); namePrivate {
+		chatName = ""
+		if chatPrivate {
+			// The stable id is also a model-facing field; blank it when it
+			// itself contains a configured privacy keyword.
+			chat = ""
+		}
+	}
 	in := schema.DailyInput{
 		Day:      item.Day,
-		Chat:     item.Chat,
-		ChatName: item.Chat,
+		Chat:     chat,
+		ChatName: chatName,
 		Kind:     kind,
 		Source:   item.Source,
 		Lines:    lines,
