@@ -310,7 +310,7 @@ func (c *ctx) card() *wire.View {
 		all.add(tallyOf(w, sp.Entities))
 		concerns = append(concerns, concernsIn(sp, w, c.now, c.loc)...)
 		for _, e := range sp.Entities {
-			if phaseOf(w, e) == string(kernel.Doing) {
+			if w.Phase(e) == kernel.Doing {
 				doing = append(doing, located{sp: sp, e: e})
 			}
 		}
@@ -403,12 +403,12 @@ type tally struct{ todo, doing, done int }
 func tallyOf(w *kernel.World, set []*kernel.Entity) tally {
 	var t tally
 	for _, e := range set {
-		switch phaseOf(w, e) {
-		case string(kernel.Todo):
+		switch w.Phase(e) {
+		case kernel.Todo:
 			t.todo++
-		case string(kernel.Doing):
+		case kernel.Doing:
 			t.doing++
-		case string(kernel.Done):
+		case kernel.Done:
 			t.done++
 		}
 	}
@@ -429,12 +429,6 @@ func (t tally) percent() (int, bool) {
 		return 0, false
 	}
 	return int(math.Round(float64(t.done) * 100 / float64(den))), true
-}
-
-// phaseOf is the phase of an entity's status, "" when it has no flow.
-func phaseOf(w *kernel.World, e *kernel.Entity) string {
-	p, _ := w.Value(e, "phase").(string)
-	return p
 }
 
 // spaceStats are the totals of a space: the three phases and the share done.

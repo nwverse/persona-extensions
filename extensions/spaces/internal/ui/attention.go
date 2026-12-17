@@ -13,13 +13,13 @@ import (
 )
 
 // soonDays is how many days ahead a date counts as due soon: today and the next seven days.
-const soonDays = 7
+const soonDays = kernel.AttentionDays
 
 // attentionRows is the most entities the attention section of the overview lists.
 const attentionRows = 5
 
 // concern is an entry still open whose date needs attention: past (overdue) or within soonDays (due soon). The
-// date is the entry's next date (see nextDate); prop names it.
+// date is the entry's next date (see kernel.World.Attention); prop names it.
 type concern struct {
 	sp   *kernel.Space
 	e    *kernel.Entity
@@ -31,70 +31,17 @@ type concern struct {
 
 func (c concern) overdue() bool { return c.left < 0 }
 
-// concernsIn are the entries (entities) of the space that need attention, the most urgent first: those whose status
-// is in phase todo or doing and whose next date (see nextDate) is before today or at most soonDays after it. Today is
-// the day of now in loc. Entities without a flow, done or dropped ones, and those with no date set never need
-// attention. The rule is derived from the schema alone: nothing is stored, so every space and template has it.
+// concernsIn orders open entries by urgency using the owner's local date.
 func concernsIn(sp *kernel.Space, w *kernel.World, now time.Time, loc *time.Location) []concern {
-	local := now.In(loc)
-	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
 	var out []concern
-	for _, t := range sp.Types {
-		if t == nil || len(t.Flow) == 0 {
-			continue
-		}
-		var dates []kernel.Prop
-		for _, p := range t.Props {
-			if p.Kind == kernel.KindDate {
-				dates = append(dates, p)
-			}
-		}
-		if len(dates) == 0 {
-			continue
-		}
-		for _, e := range sp.Entities {
-			if e == nil || e.Type != t.Key {
-				continue
-			}
-			if ph := phaseOf(w, e); ph != string(kernel.Todo) && ph != string(kernel.Doing) {
-				continue
-			}
-			best, found := nextDate(w, e, dates, today)
-			if found && best.left <= soonDays {
-				best.sp, best.e, best.t = sp, e, t
-				out = append(out, best)
-			}
+	local := now.In(loc)
+	for _, e := range sp.Entities {
+		if due, ok := w.Attention(e, local); ok {
+			out = append(out, concern{sp: sp, e: e, t: typeIn(sp, e.Type), prop: due.Prop, day: due.Day, left: due.DaysLeft})
 		}
 	}
 	sortConcerns(out)
 	return out
-}
-
-// nextDate is the date of the entity that matters now, among its date properties that are set: the earliest that is
-// today or later, or, when every one has passed, the latest. A start date that has passed thus gives way to the end
-// or due date still ahead (a trip under way is not late), and an entry is overdue only when all its dates are behind
-// it, by the last of them. The concern it gives has only prop, day and left set.
-func nextDate(w *kernel.World, e *kernel.Entity, dates []kernel.Prop, today time.Time) (concern, bool) {
-	var ahead, past concern
-	var hasAhead, hasPast bool
-	for _, p := range dates {
-		s, _ := w.Value(e, p.Key).(string)
-		d, err := time.Parse(time.DateOnly, s)
-		if err != nil {
-			continue
-		}
-		cn := concern{prop: p, day: s, left: int(d.Sub(today).Hours() / 24)}
-		switch {
-		case cn.left >= 0 && (!hasAhead || cn.left < ahead.left):
-			ahead, hasAhead = cn, true
-		case cn.left < 0 && (!hasPast || cn.left > past.left):
-			past, hasPast = cn, true
-		}
-	}
-	if hasAhead {
-		return ahead, true
-	}
-	return past, hasPast
 }
 
 // sortConcerns orders concerns by their date, the earliest first; on the same day the one changed last comes first,

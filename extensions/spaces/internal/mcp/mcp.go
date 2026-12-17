@@ -23,7 +23,7 @@ import (
 const (
 	protocolVersion = "2025-06-18"
 	serverName      = "spaces"
-	serverVersion   = "0.4.0" // equal to the manifest version; TestServerVersionMatchesManifest holds it there
+	serverVersion   = "0.4.1" // equal to the manifest version; TestServerVersionMatchesManifest holds it there
 )
 
 // JSON-RPC 2.0 error codes.
@@ -657,9 +657,7 @@ func entityOf(sp *kernel.Space, w *kernel.World, e *kernel.Entity) entityOut {
 		Created: e.Created, Updated: e.Updated,
 	}
 	if t := typeByKey(sp, e.Type); t != nil {
-		if st, ok := t.Stage(e.Status); ok {
-			out.Phase = string(st.Phase)
-		}
+		out.Phase = string(w.Phase(e))
 		out.Moves = append(out.Moves, t.Moves(e.Status)...)
 		for _, p := range t.Props {
 			if v := w.Value(e, p.Key); v != nil {
