@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -118,6 +119,7 @@ func buildHistoryCLIFixture(t *testing.T) string {
 }
 
 func TestHistoryStatusCLIReport(t *testing.T) {
+	t.Setenv(memguard.EnvMemoryLimitMiB, "320")
 	dir := buildHistoryCLIFixture(t)
 	rep, err := runHistoryStatus(dir, "")
 	if err != nil {
@@ -137,7 +139,8 @@ func TestHistoryStatusCLIReport(t *testing.T) {
 	}
 	if rep.Config.ConfigSource != "shipped_defaults" || rep.Config.Enabled ||
 		rep.Config.Mode != "shadow" || rep.Config.Effort != "low" || rep.Config.MaxTokens != 16384 ||
-		rep.Config.MaxConcurrency != 2 || rep.Config.MaxRPM != 8 || rep.Config.MemoryYieldMiB != 240 {
+		rep.Config.MaxConcurrency != 2 || rep.Config.MaxRPM != 8 ||
+		rep.Config.MemoryYieldMiB != 0 || rep.Config.EffectiveMemoryYieldMiB != 312 {
 		t.Errorf("default config summary wrong: %+v", rep.Config)
 	}
 
@@ -156,7 +159,7 @@ func TestHistoryStatusCLIReport(t *testing.T) {
 	if !rep2.Config.Enabled || rep2.Config.Mode != "pilot" || !rep2.Config.ModelSet ||
 		rep2.Config.Model != "synth-cli-model" || rep2.Config.Effort != "medium" ||
 		rep2.Config.MaxTokens != 20000 || rep2.Config.MaxConcurrency != 4 || rep2.Config.MaxRPM != 20 ||
-		rep2.Config.MemoryYieldMiB != 300 {
+		rep2.Config.MemoryYieldMiB != 300 || rep2.Config.EffectiveMemoryYieldMiB != 300 {
 		t.Errorf("overlay config summary wrong: %+v", rep2.Config)
 	}
 

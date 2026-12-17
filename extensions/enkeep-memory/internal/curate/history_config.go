@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 )
 
 // HistoryLaneConfig is the configuration block for the opt-in KB history backfill lane
@@ -70,12 +70,13 @@ type HistoryLaneConfig struct {
 	// the lane's private limiter. Hard cap widened to 60 for the staged ramp 8 -> 12 -> 20.
 	MaxRPM int `json:"max_rpm"`
 	// MemoryYieldMiB is the live-resident-memory yield line for the history
-	// executor in whole MiB. Zero (the omitted/old-config value) normalizes to
-	// history.DefaultMemoryYieldMiB (240). Explicit values are accepted only
-	// in HistoryMemoryYieldMin..HistoryMemoryYieldMax (128..1024); Validate
-	// rejects anything else so a typo cannot disable or shrink the guard. The
-	// guard samples current VmRSS (not the lifetime VmHWM) and runs one
-	// throttled GC/FreeOSMemory recheck before yielding.
+	// executor in whole MiB. Zero (the default / omitted value) selects adaptive
+	// calculation from the process's active soft memory limit and container cgroup
+	// hard limit via memguard.ResolveYieldThreshold(YieldProfileHistory, 0).
+	// Explicit values are accepted only in HistoryMemoryYieldMin..HistoryMemoryYieldMax
+	// (128..1024); Validate rejects anything else so a typo cannot disable or shrink
+	// the guard. The guard samples current VmRSS (not the lifetime VmHWM) and runs
+	// one throttled GC/FreeOSMemory recheck before yielding.
 	MemoryYieldMiB int `json:"memory_yield_mib,omitempty"`
 	// MaxCallsPerNight, MaxBytesPerNight and MaxDaysPerNight are the per-night budgets;
 	// zero means that budget is unlimited. The scheduler stops launching new rounds once
@@ -124,11 +125,11 @@ const (
 	HistoryModelMaxLen      = 200
 
 	// Memory yield threshold acceptance range for memory_yield_mib. Zero means
-	// "use the locked default history.DefaultMemoryYieldMiB (240)"; explicit
+	// "adaptive from runtime memory limit and container cgroup ceiling"; explicit
 	// values must stay within 128..1024 MiB so a typo cannot disable the guard
 	// (a huge value) or make it fire on ordinary baseline RSS (a tiny value).
-	HistoryMemoryYieldMin = 128
-	HistoryMemoryYieldMax = 1024
+	HistoryMemoryYieldMin = int(memguard.YieldMinMiB)
+	HistoryMemoryYieldMax = int(memguard.YieldMaxMiB)
 
 	// Default low-peak windows from the History Lane design: after the 03:30 daily
 	// run's buffer, and the afternoon low-peak block.
@@ -225,7 +226,7 @@ func DefaultHistoryLane() HistoryLaneConfig {
 		MaxTokens:        DefaultHistoryMaxTokens,
 		MaxConcurrency:   DefaultHistoryConcurrency,
 		MaxRPM:           DefaultHistoryRPM,
-		MemoryYieldMiB:   int(history.DefaultMemoryYieldMiB),
+		MemoryYieldMiB:   0,
 		MaxCallsPerNight: DefaultHistoryCallsPerNight,
 		MaxBytesPerNight: DefaultHistoryBytesPerNight,
 		MaxDaysPerNight:  DefaultHistoryDaysPerNight,
@@ -283,8 +284,8 @@ func (h HistoryLaneConfig) Validate() error {
 		return fmt.Errorf("history_lane.max_tokens: want %d..%d, got %d", HistoryMaxTokensMin, HistoryMaxTokensMax, h.MaxTokens)
 	}
 	if h.MemoryYieldMiB != 0 && (h.MemoryYieldMiB < HistoryMemoryYieldMin || h.MemoryYieldMiB > HistoryMemoryYieldMax) {
-		return fmt.Errorf("history_lane.memory_yield_mib: want 0 (default %d) or %d..%d, got %d",
-			history.DefaultMemoryYieldMiB, HistoryMemoryYieldMin, HistoryMemoryYieldMax, h.MemoryYieldMiB)
+		return fmt.Errorf("history_lane.memory_yield_mib: want 0 (adaptive) or %d..%d, got %d",
+			HistoryMemoryYieldMin, HistoryMemoryYieldMax, h.MemoryYieldMiB)
 	}
 	if len(h.Windows) > DefaultHistoryMaxWindows {
 		return fmt.Errorf("history_lane.windows: at most %d windows, got %d", DefaultHistoryMaxWindows, len(h.Windows))
@@ -422,11 +423,11 @@ func (h HistoryLaneConfig) Normalize() HistoryLaneConfig {
 
 	h.MaxConcurrency = clampHistoryInt(h.MaxConcurrency, 1, HistoryConcurrencyCap, DefaultHistoryConcurrency)
 	h.MaxRPM = clampHistoryInt(h.MaxRPM, 1, HistoryRPMCap, DefaultHistoryRPM)
-	// Zero/negative means the field was omitted or comes from an older config;
-	// resolve it to the locked engine default. Out-of-range positive values are
-	// refused by Validate before Normalize runs (ParseConfig order).
-	if h.MemoryYieldMiB <= 0 {
-		h.MemoryYieldMiB = int(history.DefaultMemoryYieldMiB)
+	// Zero/negative means adaptive runtime resolution (derived from the active
+	// soft memory limit and container cgroup ceiling). Out-of-range positive
+	// values are refused by Validate before Normalize runs (ParseConfig order).
+	if h.MemoryYieldMiB < 0 {
+		h.MemoryYieldMiB = 0
 	}
 	h.MaxCallsPerNight = clampHistoryInt(h.MaxCallsPerNight, 0, HistoryCallsBudgetCap, DefaultHistoryCallsPerNight)
 	h.MaxBytesPerNight = clampHistoryInt(h.MaxBytesPerNight, 0, HistoryBytesBudgetCap, DefaultHistoryBytesPerNight)
@@ -434,6 +435,15 @@ func (h HistoryLaneConfig) Normalize() HistoryLaneConfig {
 	h.PilotMonths = normalizeHistoryPilotMonths(h.PilotMonths)
 	h.PilotChats = normalizeHistoryPilotChats(h.PilotChats)
 	return h
+}
+
+// EffectiveMemoryYieldMiB resolves the live-RSS yield threshold in MiB for the
+// history lane against the current runtime memory limit and container cgroup
+// ceiling. When MemoryYieldMiB is 0 (auto), it adapts to the active memory
+// budget; an explicit value in 128..1024 is honored while still bounded by any
+// container cgroup safety ceiling.
+func (h HistoryLaneConfig) EffectiveMemoryYieldMiB() int64 {
+	return memguard.ResolveYieldThreshold(memguard.YieldProfileHistory, int64(h.MemoryYieldMiB))
 }
 
 func clampHistoryInt(v, lo, hi, _ int) int {

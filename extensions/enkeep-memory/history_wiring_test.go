@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -578,11 +579,10 @@ func TestRunHistoryExecutePilotScopeFiltersMonths(t *testing.T) {
 }
 
 // TestRunHistoryExecuteMemoryYieldMiBPassthrough verifies the configured
-// history_lane.memory_yield_mib reaches the engine guard. A custom threshold
-// sitting between the injected sampler value and the hardcoded 240 default must
-// drive the pre-run memory yield; a higher threshold must let the shadow round
-// run. The injected sampler is a pure deterministic port (no real GC).
+// history_lane.memory_yield_mib reaches the engine guard (both explicit values
+// and adaptive 0 derived from the runtime memory limit).
 func TestRunHistoryExecuteMemoryYieldMiBPassthrough(t *testing.T) {
+	t.Setenv(memguard.EnvMemoryLimitMiB, "320")
 	pinned := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
 
 	// threshold=200, fixed sample=210: with the value wired through, the run
@@ -635,6 +635,47 @@ func TestRunHistoryExecuteMemoryYieldMiBPassthrough(t *testing.T) {
 	if fake.calls.Load() != 1 {
 		t.Fatalf("fake caller calls = %d, want 1", fake.calls.Load())
 	}
+
+	// threshold=0 (adaptive under 320 MiB soft limit -> 312 MiB): sample=280
+	// proceeds without starving (unlike legacy hardcoded 240 MiB), while
+	// sample=320 pre-yields on memory_pressure.
+	a3, _ := newQueuedH2App(t, curate.HistoryModeShadow)
+	fake3 := &wiringFakeCaller{}
+	a3.c.UpdateConfig(func(cf *curate.Config) {
+		cf.HistoryLane.MemoryYieldMiB = 0
+	})
+	a3.histSeams = &historyRunSeams{
+		Caller:       fake3,
+		Sink:         &wiringRecordingSink{},
+		Now:          func() time.Time { return pinned },
+		MemorySample: func() int64 { return 280 },
+	}
+	rep3, err := a3.RunHistoryExecute(t.Context())
+	if err != nil {
+		t.Fatalf("adaptive pass run: %v", err)
+	}
+	if rep3.Yielded || fake3.calls.Load() != 1 {
+		t.Fatalf("adaptive threshold (312 MiB) should allow sample=280: yielded=%v calls=%d rep=%+v",
+			rep3.Yielded, fake3.calls.Load(), rep3)
+	}
+
+	a4, _ := newQueuedH2App(t, curate.HistoryModeShadow)
+	a4.c.UpdateConfig(func(cf *curate.Config) {
+		cf.HistoryLane.MemoryYieldMiB = 0
+	})
+	a4.histSeams = &historyRunSeams{
+		Caller:       &wiringFakeCaller{},
+		Sink:         &wiringRecordingSink{},
+		Now:          func() time.Time { return pinned },
+		MemorySample: func() int64 { return 320 },
+	}
+	rep4, err := a4.RunHistoryExecute(t.Context())
+	if err != nil {
+		t.Fatalf("adaptive yield run: %v", err)
+	}
+	if !rep4.Yielded || rep4.YieldReason != "memory_pressure" || rep4.ModelCalls != 0 {
+		t.Fatalf("adaptive threshold (312 MiB) must yield at sample=320: %+v", rep4)
+	}
 }
 
 // TestHistoryLaneConfigSignatureIncludesMemoryYield proves memory_yield_mib is
@@ -642,12 +683,12 @@ func TestRunHistoryExecuteMemoryYieldMiBPassthrough(t *testing.T) {
 // bundle and the value is observable in the signature/log.
 func TestHistoryLaneConfigSignatureIncludesMemoryYield(t *testing.T) {
 	hl := curate.DefaultHistoryLane()
-	if hl.MemoryYieldMiB != 240 {
-		t.Fatalf("default memory_yield_mib = %d, want 240", hl.MemoryYieldMiB)
+	if hl.MemoryYieldMiB != 0 {
+		t.Fatalf("default memory_yield_mib = %d, want 0 (adaptive)", hl.MemoryYieldMiB)
 	}
 	sig := historyLaneConfigSignature(hl)
-	if !strings.Contains(sig, "mem_yield=240") {
-		t.Fatalf("signature %q must contain mem_yield=240", sig)
+	if !strings.Contains(sig, "mem_yield=0") {
+		t.Fatalf("signature %q must contain mem_yield=0", sig)
 	}
 	hl2 := hl
 	hl2.MemoryYieldMiB = 300

@@ -11,8 +11,8 @@ package main
 //     model.Limiter (never model.Shared), the store-backed KB reader, the durable
 //     history sidecar, the state sink and the slot population provider, the
 //     low-peak window gate, the daily-run/pause yield signal and the live-RSS
-//     memory guard (default 240 MiB, configurable via memory_yield_mib, with
-//     a throttled GC recheck; inside the engine).
+//     memory guard (adaptive from runtime memory limit when memory_yield_mib=0,
+//     or explicit 128..1024 MiB, with a throttled GC recheck inside the engine).
 //   - maybeRunHistory is the scheduler hook called after each primary-pass tick.
 //     It is a strict no-op (no sidecar open, no goroutine) when
 //     history_lane.enabled is false (the default) or mode is "off".
@@ -453,10 +453,10 @@ func (a *app) RunHistoryExecute(ctx context.Context) (*history.ExecReport, error
 		Sleep:          sleep,
 		MaxConcurrency: hl.MaxConcurrency,
 		MaxRPM:         hl.MaxRPM,
-		// hl is normalized by ParseConfig (0 -> 240, explicit 128..1024);
-		// ExecConfig.withDefaults/NewMemoryGuard also normalize a zero value
-		// for direct callers and tests.
-		MemoryYieldMiB:       int64(hl.MemoryYieldMiB),
+		// hl is normalized by ParseConfig (0 -> adaptive from runtime memory limit
+		// and container cgroup ceiling; explicit 128..1024 honored within cgroup
+		// safety ceiling).
+		MemoryYieldMiB:       hl.EffectiveMemoryYieldMiB(),
 		MemorySample:         memorySample,
 		MaxUnitsPerRun:       60,
 		Horizon:              hl.HistoryHorizon,
@@ -594,6 +594,6 @@ func (a *app) runHistoryRound(ctx context.Context, nightKey string) {
 			"replayed=%d archived=%d done=%d acked=%d yielded=%t reason=%s model_calls=%d errors=%d mem_yield_mib=%d",
 			rep.Mode, rep.Scanned, rep.Planned, rep.Processed, rep.Shadow, rep.Replayed,
 			rep.Archived, rep.DoneMarked, rep.Acked, rep.Yielded, rep.YieldReason,
-			rep.ModelCalls, len(rep.Errors), hl.MemoryYieldMiB)
+			rep.ModelCalls, len(rep.Errors), hl.EffectiveMemoryYieldMiB())
 	}
 }

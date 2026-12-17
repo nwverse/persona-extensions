@@ -1,5 +1,17 @@
 # enkeep-memory changelog
 
+## 0.7.57 (2026-12-16)
+
+- **Decouple stance and history memory-yield thresholds and compute adaptive container-safe thresholds (`internal/memguard/yield.go`).**
+  - Introduce workload-aware adaptive yield threshold computation (`memguard.ComputeYieldThreshold` / `memguard.ResolveYieldThreshold`) derived from the active runtime memory budget (`memguard.Current()`, `ENKEEP_MEMORY_LIMIT_MIB`, `debug.SetMemoryLimit(-1)`, and Linux cgroup memory limits) with explicit container headroom reserves and ratio ceilings so neither the serial daily stance pass nor the concurrent history lane starves on large resident stores while preserving container OOM safety:
+    - `YieldProfileStance` (serial single-unit incremental extraction): targets `floor(softMiB * 1.05)` bounded by `min(cgroupMiB - 48, floor(cgroupMiB * 0.88))` and clamped to `[128, 1024]` (with optional `ENKEEP_STANCE_MEMORY_YIELD_MIB` override still subject to the container safety ceiling). `runDailyStancePassUnlocked` no longer reads `history_lane.memory_yield_mib`, and `stance.RunBackfill` / `stance-backfill -memory-yield-mib` default to `0` (adaptive) while honoring explicit `>= 128` overrides within the container safety ceiling.
+    - `YieldProfileHistory` (concurrent multi-unit backfill): targets `floor(softMiB * 0.975)` bounded by `min(cgroupMiB - 72, floor(cgroupMiB * 0.82))` and clamped to `[128, 1024]`. `history_lane.memory_yield_mib` now defaults to `0` (adaptive) while continuing to accept explicit `128..1024` overrides (capped by the container safety ceiling when running under a cgroup limit) and rejecting out-of-range non-zero values; `history-status` and `stance-status` expose `effective_memory_yield_mib`.
+  - Keep `history.DefaultMemoryYieldMiB` (`240`) and the low-level `history.NewMemoryGuard` live-`VmRSS` + throttled GC/recheck contract unchanged for direct engine callers.
+- **Release transient daily-pass allocations and slim stance handoff inputs before post-commit GC reclamation.**
+  - Clear remaining daily-pass transient structures as each stage finishes (`contacts`/`topics` after triage; `sharedRecordingLexicon`, `known`, `owner`, `triage.Config`, and builder after Stage 2; `histPrevUpdated` after Stage 3; `metered`/model wrapper and `funnel` after report assembly; `stage1` after `commitTwoPhaseLocked`), end the event batch and release `St.Lock()` before calling `memguard.Reclaim("daily")`, and drop `stanceUnits` immediately when stance is inactive or as soon as `runDailyStancePassUnlocked` returns.
+  - Project `kbsrc.Meta` in `buildStanceUnitsFromAdmitted` down to only the five completeness fields consumed by stance extraction (`BodyState`, `BodyBytes`, `BodyFetchedAt`, `BodySourceUpdatedAt`, `ModifiedAt`) and clone retained text slices (`strings.Clone`) so stance handoff units cannot pin large KB group metadata or raw document backing arrays across GC.
+- Existing `state.json`, `stances-state.json`, and ledger schemas, `sdk/go/`, and the root marketplace catalog are unchanged.
+
 ## 0.7.56 (2026-12-16)
 
 - **Add the isolated judgement-and-stance memory layer (`internal/stance/`, `stance_layer` default `"off"`).**

@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stance"
@@ -352,6 +353,11 @@ func TestDailyStancePass_MultiSpeakerOtherRejected_UnlockedModel_ShadowPublishSk
 }
 
 func TestDailyStancePass_RespectsBackgroundPausedMemoryGuardAndUnitCap(t *testing.T) {
+	// Pin runtime memory budget deterministically (320 MiB soft -> 336 MiB stance yield line)
+	// so CI GOMEMLIMIT settings cannot perturb the adaptive threshold.
+	t.Setenv(memguard.EnvMemoryLimitMiB, "320")
+	t.Setenv(memguard.EnvStanceMemoryYieldMiB, "")
+
 	dir := t.TempDir()
 	st, err := store.Open(dir)
 	if err != nil {
@@ -384,25 +390,92 @@ func TestDailyStancePass_RespectsBackgroundPausedMemoryGuardAndUnitCap(t *testin
 		t.Errorf("expected immediate yield under BackgroundPaused: yielded=%v calls=%d", rep.Yielded, fm.calls.Load())
 	}
 
-	// 2) MemoryGuard yields when RSS exceeds threshold.
+	// 2) MemoryGuard yields when RSS exceeds adaptive stance threshold (340 > 336).
 	c.UpdateConfig(func(cf *Config) { cf.PauseBackground = false })
-	c.stancesSnap.memSampler = func() int64 { return 999 }
+	c.stancesSnap.memSampler = func() int64 { return 340 }
 	repMem, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, units, fm, rt, c.Config(), nil)
 	if err != nil {
 		t.Fatalf("memory yield err: %v", err)
 	}
 	if !repMem.Yielded || fm.calls.Load() != 0 {
-		t.Errorf("expected memory yield: yielded=%v calls=%d", repMem.Yielded, fm.calls.Load())
+		t.Errorf("expected memory yield above adaptive stance threshold: yielded=%v calls=%d", repMem.Yielded, fm.calls.Load())
 	}
 
-	// 3) Per-day unit cap stops after 1 unit.
-	c.stancesSnap.memSampler = func() int64 { return 50 }
+	// 3) Stance pass MUST NOT reuse history_lane.memory_yield_mib: even when
+	// history_lane sets an explicit low threshold (128 MiB), RSS 300 MiB sits
+	// safely below stance's adaptive 336 MiB line and proceeds without yielding.
+	c.UpdateConfig(func(cf *Config) { cf.HistoryLane.MemoryYieldMiB = 128 })
+	c.stancesSnap.memSampler = func() int64 { return 300 }
 	c.stancesSnap.maxUnitsOverride = 1
 	repCap, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, units, fm, rt, c.Config(), nil)
 	if err != nil {
 		t.Fatalf("unit cap err: %v", err)
 	}
-	if !repCap.Yielded || repCap.Attempted != 1 || fm.calls.Load() != 1 {
-		t.Errorf("expected unit_cap yield after 1 call: yielded=%v attempted=%d calls=%d", repCap.Yielded, repCap.Attempted, fm.calls.Load())
+	if !repCap.Yielded || !strings.HasPrefix(repCap.YieldReason, "unit_cap") || repCap.Attempted != 1 || fm.calls.Load() != 1 {
+		t.Errorf("expected unit_cap yield after 1 call (independent of history_lane.memory_yield_mib): yielded=%v reason=%q attempted=%d calls=%d",
+			repCap.Yielded, repCap.YieldReason, repCap.Attempted, fm.calls.Load())
+	}
+
+	// 4) ENKEEP_STANCE_MEMORY_YIELD_MIB explicitly overrides the stance yield line.
+	t.Setenv(memguard.EnvStanceMemoryYieldMiB, "260")
+	c.stancesSnap.memSampler = func() int64 { return 270 }
+	c.stancesSnap.maxUnitsOverride = 0
+	fm2 := &fakeDailyStanceModel{reply: `{"candidates":[]}`}
+	repEnvYield, err := c.runDailyStancePassUnlocked(context.Background(), "2026-12-15", dir, units, fm2, rt, c.Config(), nil)
+	if err != nil {
+		t.Fatalf("env override yield err: %v", err)
+	}
+	if !repEnvYield.Yielded || fm2.calls.Load() != 0 {
+		t.Errorf("expected yield under ENKEEP_STANCE_MEMORY_YIELD_MIB=260 with sample 270: yielded=%v calls=%d",
+			repEnvYield.Yielded, fm2.calls.Load())
+	}
+}
+
+func TestBuildStanceUnitsFromAdmitted_SlimsMetaProjection(t *testing.T) {
+	u := Unit{
+		Ref: "chats/synth-meta-slim",
+		Day: "2026-12-15",
+		Meta: kbsrc.Meta{
+			Kind:                "group",
+			Name:                "Architecture Review",
+			Title:               "Synthetic Architecture Review",
+			Space:               "eng-space",
+			Projects:            []string{"atlas-core"},
+			People:              []string{"Alex", "Blair", "Casey", "Devon"},
+			Aliases:             []string{"arch-review"},
+			Attendees:           []string{"Alex", "Blair"},
+			Content:             "Large raw content payload that must not be retained on Meta.",
+			BodyState:           kbsrc.BodyStateComplete,
+			BodyBytes:           1024,
+			BodyFetchedAt:       "2026-12-14T10:00:00Z",
+			BodySourceUpdatedAt: "2026-12-15T10:00:00Z",
+			ModifiedAt:          "2026-12-15T10:00:00Z",
+		},
+		Lines: []norm.Line{
+			{N: 1, Time: "10:00", Speaker: "Alex", Body: "Keep service boundaries explicit."},
+		},
+		Who: map[int]string{
+			1: entry.WhoSelf,
+		},
+		WhoAuthority: map[int]entry.SpeakerAuthority{
+			1: entry.AuthDirectSelfStatement,
+		},
+	}
+	admitted := []triage.Decision{{Chat: u.Ref, Action: triage.Include, Shown: map[int]bool{1: true}}}
+	got := buildStanceUnitsFromAdmitted("2026-12-15", admitted, map[string]*Unit{u.Ref: &u}, defaultDailyStanceMaxUnits)
+	if len(got) != 1 || got[0].Meta == nil {
+		t.Fatalf("expected 1 stance unit with projected meta, got %+v", got)
+	}
+	pm := got[0].Meta
+	if pm.BodyState != kbsrc.BodyStateComplete || pm.BodyBytes != 1024 || pm.BodyFetchedAt != "2026-12-14T10:00:00Z" ||
+		pm.BodySourceUpdatedAt != "2026-12-15T10:00:00Z" || pm.ModifiedAt != "2026-12-15T10:00:00Z" {
+		t.Errorf("completeness fields not preserved: %+v", pm)
+	}
+	if len(pm.People) != 0 || len(pm.Aliases) != 0 || len(pm.Attendees) != 0 ||
+		pm.Title != "" || pm.Space != "" || pm.Content != "" || len(pm.Projects) != 0 {
+		t.Errorf("non-completeness KB metadata should not be retained on stance unit Meta: %+v", pm)
+	}
+	if !pm.IsStale() {
+		t.Errorf("projected meta should preserve IsStale() semantics")
 	}
 }

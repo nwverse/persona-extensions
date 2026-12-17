@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stance"
 )
@@ -41,7 +42,7 @@ func runStanceBackfillCommand(args []string, injectedModel model.Model, out io.W
 	force := fs.Bool("force", false, "re-extract refs even if their fingerprint is already recorded")
 	maxConc := fs.Int("max-concurrency", history.DefaultExecConcurrency, "max concurrent model calls")
 	maxRPM := fs.Int("max-rpm", history.DefaultExecRPM, "max model calls per minute")
-	memYield := fs.Int64("memory-yield-mib", history.DefaultMemoryYieldMiB, "yield when live RSS exceeds this MiB threshold")
+	memYield := fs.Int64("memory-yield-mib", 0, "yield when live RSS exceeds this MiB threshold (0: adaptive from runtime memory limit; or explicit >= 128)")
 	modelCmd := fs.String("model-cmd", "claude", "offline model CLI command")
 	modelName := fs.String("model", "", "explicit non-GPT model id (GPT/OpenAI/o1/o3/o4/codex models are rejected)")
 	modelDir := fs.String("model-dir", "", "file-answer model directory instead of a CLI command")
@@ -59,6 +60,10 @@ func runStanceBackfillCommand(args []string, injectedModel model.Model, out io.W
 	}
 	if *days < 0 {
 		return errors.New("-days must be >= 0")
+	}
+	if *memYield < 0 || (*memYield > 0 && *memYield < memguard.YieldMinMiB) {
+		return fmt.Errorf("-memory-yield-mib must be 0 (adaptive) or >= %d, got %d",
+			memguard.YieldMinMiB, *memYield)
 	}
 
 	isDry := *dryRun || *dryAlias
@@ -307,15 +312,17 @@ func runStanceStatusCommand(args []string, out io.Writer) error {
 	}
 	_, _, _, exists := stance.Stat(*stateDir)
 	report := struct {
-		StateFileExists bool                 `json:"state_file_exists"`
-		StanceLayer     string               `json:"stance_layer"`
-		ConfigSource    string               `json:"config_source"`
-		Summary         stance.StatusSummary `json:"summary"`
+		StateFileExists         bool                 `json:"state_file_exists"`
+		StanceLayer             string               `json:"stance_layer"`
+		ConfigSource            string               `json:"config_source"`
+		EffectiveMemoryYieldMiB int                  `json:"effective_memory_yield_mib"`
+		Summary                 stance.StatusSummary `json:"summary"`
 	}{
-		StateFileExists: exists,
-		StanceLayer:     cfg.StanceLayerMode(),
-		ConfigSource:    cfgSource,
-		Summary:         stance.Summarize(st),
+		StateFileExists:         exists,
+		StanceLayer:             cfg.StanceLayerMode(),
+		ConfigSource:            cfgSource,
+		EffectiveMemoryYieldMiB: int(memguard.ResolveYieldThreshold(memguard.YieldProfileStance, 0)),
+		Summary:                 stance.Summarize(st),
 	}
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")

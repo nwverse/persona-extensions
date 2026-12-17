@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 )
 
@@ -64,7 +65,19 @@ func RunBackfill(ctx context.Context, dir string, units []Unit, m model.Model, o
 
 	filtered := FilterUnitsForBackfill(units, opts.Days, opts.Refs, nowFn())
 	gate := history.NewModelGate(opts.MaxConcurrency, opts.MaxRPM, nowFn, opts.Sleep)
-	memGuard := history.NewMemoryGuard(opts.MemoryYieldMiB, opts.MemorySampler)
+	var yieldMiB int64
+	if opts.MemoryYieldMiB > 0 {
+		yieldMiB = opts.MemoryYieldMiB
+		if yieldMiB < memguard.YieldMinMiB {
+			yieldMiB = memguard.YieldMinMiB
+		}
+		if cgCeil := memguard.CgroupYieldCeiling(memguard.YieldProfileStance); cgCeil > 0 && yieldMiB > cgCeil {
+			yieldMiB = cgCeil
+		}
+	} else {
+		yieldMiB = memguard.ResolveYieldThreshold(memguard.YieldProfileStance, 0)
+	}
+	memGuard := history.NewMemoryGuard(yieldMiB, opts.MemorySampler)
 
 	// Run model calls outside stances-state.lock, then acquire the cross-process
 	// lock solely to reload, merge, and atomically persist updated state.

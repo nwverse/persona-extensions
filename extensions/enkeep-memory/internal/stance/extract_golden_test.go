@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 )
 
@@ -460,7 +461,7 @@ func TestRunBackfill_MemoryYieldAndDryRunAndGPTRefusal(t *testing.T) {
 		t.Errorf("dry-run must not write stances-state.json")
 	}
 
-	// 3) Memory pressure > threshold yields immediately without attempting any unit.
+	// 3) Explicit MemoryYieldMiB=240: memory pressure > threshold yields immediately without attempting any unit.
 	repYield, err := RunBackfill(context.Background(), dir, units, fm, BackfillOptions{
 		Days:           30,
 		MemoryYieldMiB: 240,
@@ -473,5 +474,39 @@ func TestRunBackfill_MemoryYieldAndDryRunAndGPTRefusal(t *testing.T) {
 	if !repYield.Yielded || repYield.Attempted != 0 {
 		t.Errorf("expected immediate memory yield: yielded=%v attempted=%d reason=%q",
 			repYield.Yielded, repYield.Attempted, repYield.YieldReason)
+	}
+
+	// 4) Adaptive MemoryYieldMiB=0 under 320 MiB soft limit resolves to 336 MiB:
+	// sample=300 proceeds (does not starve on the legacy 240 MiB line), while sample=340 yields.
+	t.Setenv(memguard.EnvMemoryLimitMiB, "320")
+	t.Setenv(memguard.EnvStanceMemoryYieldMiB, "")
+	repAdaptivePass, err := RunBackfill(context.Background(), dir, units, fm, BackfillOptions{
+		Days:           30,
+		DryRun:         true,
+		MemoryYieldMiB: 0,
+		MemorySampler:  func() int64 { return 300 },
+		Now:            func() time.Time { return time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("adaptive pass backfill err: %v", err)
+	}
+	if repAdaptivePass.Yielded || repAdaptivePass.Attempted == 0 {
+		t.Errorf("expected adaptive stance backfill to run at 300 MiB (limit 336 MiB): yielded=%v attempted=%d",
+			repAdaptivePass.Yielded, repAdaptivePass.Attempted)
+	}
+
+	repAdaptiveYield, err := RunBackfill(context.Background(), dir, units, fm, BackfillOptions{
+		Days:           30,
+		DryRun:         true,
+		MemoryYieldMiB: 0,
+		MemorySampler:  func() int64 { return 340 },
+		Now:            func() time.Time { return time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("adaptive yield backfill err: %v", err)
+	}
+	if !repAdaptiveYield.Yielded || repAdaptiveYield.Attempted != 0 {
+		t.Errorf("expected adaptive stance backfill to yield at 340 MiB (limit 336 MiB): yielded=%v attempted=%d",
+			repAdaptiveYield.Yielded, repAdaptiveYield.Attempted)
 	}
 }

@@ -66,48 +66,50 @@ func loadHistoryCLIConfig(configPath string) (curate.HistoryLaneConfig, string, 
 // history-status: routing flags and numeric limits only (no windows content beyond
 // the configured ranges, no source identifiers beyond the configured list).
 type historyConfigSummary struct {
-	ConfigSource     string   `json:"config_source"`
-	Enabled          bool     `json:"enabled"`
-	Mode             string   `json:"mode"`
-	ShadowLegacy     bool     `json:"shadow_legacy"`
-	ModelSet         bool     `json:"model_set"`
-	Model            string   `json:"model,omitempty"`
-	Effort           string   `json:"effort"`
-	MaxTokens        int      `json:"max_tokens"`
-	MaxConcurrency   int      `json:"max_concurrency"`
-	MaxRPM           int      `json:"max_rpm"`
-	MemoryYieldMiB   int      `json:"memory_yield_mib"`
-	MaxCallsPerNight int      `json:"max_calls_per_night"`
-	MaxBytesPerNight int      `json:"max_bytes_per_night"`
-	MaxDaysPerNight  int      `json:"max_days_per_night"`
-	Windows          []string `json:"windows"`
-	Sources          []string `json:"sources"`
-	HistoryHorizon   string   `json:"history_horizon,omitempty"`
-	PilotMonths      []string `json:"pilot_months"`
-	PilotChatsCount  int      `json:"pilot_chats_count"`
+	ConfigSource            string   `json:"config_source"`
+	Enabled                 bool     `json:"enabled"`
+	Mode                    string   `json:"mode"`
+	ShadowLegacy            bool     `json:"shadow_legacy"`
+	ModelSet                bool     `json:"model_set"`
+	Model                   string   `json:"model,omitempty"`
+	Effort                  string   `json:"effort"`
+	MaxTokens               int      `json:"max_tokens"`
+	MaxConcurrency          int      `json:"max_concurrency"`
+	MaxRPM                  int      `json:"max_rpm"`
+	MemoryYieldMiB          int      `json:"memory_yield_mib"`
+	EffectiveMemoryYieldMiB int      `json:"effective_memory_yield_mib"`
+	MaxCallsPerNight        int      `json:"max_calls_per_night"`
+	MaxBytesPerNight        int      `json:"max_bytes_per_night"`
+	MaxDaysPerNight         int      `json:"max_days_per_night"`
+	Windows                 []string `json:"windows"`
+	Sources                 []string `json:"sources"`
+	HistoryHorizon          string   `json:"history_horizon,omitempty"`
+	PilotMonths             []string `json:"pilot_months"`
+	PilotChatsCount         int      `json:"pilot_chats_count"`
 }
 
 func newHistoryConfigSummary(hl curate.HistoryLaneConfig, source string) historyConfigSummary {
 	return historyConfigSummary{
-		ConfigSource:     source,
-		Enabled:          hl.Enabled,
-		Mode:             curate.NormalizeHistoryMode(hl.Mode),
-		ShadowLegacy:     hl.Shadow,
-		ModelSet:         strings.TrimSpace(hl.Model) != "",
-		Model:            strings.TrimSpace(hl.Model),
-		Effort:           hl.Effort,
-		MaxTokens:        hl.MaxTokens,
-		MaxConcurrency:   hl.MaxConcurrency,
-		MaxRPM:           hl.MaxRPM,
-		MemoryYieldMiB:   hl.MemoryYieldMiB,
-		MaxCallsPerNight: hl.MaxCallsPerNight,
-		MaxBytesPerNight: hl.MaxBytesPerNight,
-		MaxDaysPerNight:  hl.MaxDaysPerNight,
-		Windows:          hl.Windows,
-		Sources:          hl.Sources,
-		HistoryHorizon:   hl.HistoryHorizon,
-		PilotMonths:      hl.PilotMonths,
-		PilotChatsCount:  len(hl.PilotChats),
+		ConfigSource:            source,
+		Enabled:                 hl.Enabled,
+		Mode:                    curate.NormalizeHistoryMode(hl.Mode),
+		ShadowLegacy:            hl.Shadow,
+		ModelSet:                strings.TrimSpace(hl.Model) != "",
+		Model:                   strings.TrimSpace(hl.Model),
+		Effort:                  hl.Effort,
+		MaxTokens:               hl.MaxTokens,
+		MaxConcurrency:          hl.MaxConcurrency,
+		MaxRPM:                  hl.MaxRPM,
+		MemoryYieldMiB:          hl.MemoryYieldMiB,
+		EffectiveMemoryYieldMiB: int(hl.EffectiveMemoryYieldMiB()),
+		MaxCallsPerNight:        hl.MaxCallsPerNight,
+		MaxBytesPerNight:        hl.MaxBytesPerNight,
+		MaxDaysPerNight:         hl.MaxDaysPerNight,
+		Windows:                 hl.Windows,
+		Sources:                 hl.Sources,
+		HistoryHorizon:          hl.HistoryHorizon,
+		PilotMonths:             hl.PilotMonths,
+		PilotChatsCount:         len(hl.PilotChats),
 	}
 }
 

@@ -2,12 +2,13 @@ package curate
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"sync"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stance"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
@@ -188,20 +189,20 @@ func buildStanceUnitsFromAdmitted(day string, admitted []triage.Decision, byRef 
 				if auth == entry.AuthReportedByOther {
 					reportedLines++
 					isExplicitOther = true
-					otherLines = append(otherLines, txt)
+					otherLines = append(otherLines, strings.Clone(txt))
 				} else if auth != entry.AuthAIInferred && auth != entry.AuthAutomatedDispatch {
 					selfLines++
 					isOwnerLine = true
-					ownerLines = append(ownerLines, txt)
+					ownerLines = append(ownerLines, strings.Clone(txt))
 				}
 			} else if auth == entry.AuthReportedByOther {
 				reportedLines++
 				isExplicitOther = true
-				otherLines = append(otherLines, txt)
+				otherLines = append(otherLines, strings.Clone(txt))
 			} else if who != "" {
 				// Explicit non-self speaker resolved on a diarized/multi-speaker unit.
 				isExplicitOther = true
-				otherLines = append(otherLines, txt)
+				otherLines = append(otherLines, strings.Clone(txt))
 			}
 			if bodyBuf.Len() > 0 {
 				bodyBuf.WriteByte('\n')
@@ -260,20 +261,37 @@ func buildStanceUnitsFromAdmitted(day string, admitted []triage.Decision, byRef 
 		if title == "" {
 			title = strings.TrimSpace(meta.Name)
 		}
-		metaCopy := meta
+		// Retain only the Contract 1 completeness-envelope fields consumed by
+		// stance (IsMetadataOnly / IsStale / BodyFetchedAt) so heavy member,
+		// alias, or pinned slices on kbsrc.Meta are never retained across
+		// Stage 3/4/5 and the post-commit reclaim boundary.
+		metaSlim := &kbsrc.Meta{
+			BodyState:           strings.Clone(meta.BodyState),
+			BodyBytes:           meta.BodyBytes,
+			BodyFetchedAt:       strings.Clone(meta.BodyFetchedAt),
+			BodySourceUpdatedAt: strings.Clone(meta.BodySourceUpdatedAt),
+			ModifiedAt:          strings.Clone(meta.ModifiedAt),
+		}
+		var projects []string
+		if len(meta.Projects) > 0 {
+			projects = make([]string, len(meta.Projects))
+			for i, p := range meta.Projects {
+				projects[i] = strings.Clone(p)
+			}
+		}
 		out = append(out, stance.Unit{
-			Source:           sourceCode,
-			Ref:              ref,
-			Day:              uDay,
-			Title:            title,
+			Source:           strings.Clone(sourceCode),
+			Ref:              strings.Clone(ref),
+			Day:              strings.Clone(uDay),
+			Title:            strings.Clone(title),
 			Body:             body,
 			HasSummaryOrBody: strings.TrimSpace(body) != "",
-			Meta:             &metaCopy,
+			Meta:             metaSlim,
 			SpeakerStatus:    speakerStatus,
 			SpeakerVerified:  speakerVerified,
-			StaleFetchedAt:   strings.TrimSpace(u.StaleFetchedAt),
-			OriginSpace:      strings.TrimSpace(meta.Space),
-			Projects:         slices.Clone(meta.Projects),
+			StaleFetchedAt:   strings.Clone(strings.TrimSpace(u.StaleFetchedAt)),
+			OriginSpace:      strings.Clone(strings.TrimSpace(meta.Space)),
+			Projects:         projects,
 			OwnerLines:       ownerLines,
 			OtherLines:       otherLines,
 		})
@@ -317,14 +335,17 @@ func (c *Curator) runDailyStancePassUnlocked(
 	if c == nil || rawModel == nil || rt == nil || dir == "" || len(sUnits) == 0 {
 		return stance.BatchReport{}, nil
 	}
-	hl := cfg.HistoryLane.Normalize()
-	gate := history.NewModelGate(hl.MaxConcurrency, hl.MaxRPM, c.now, nil)
+	_ = cfg
+	// Daily stance extraction runs sequentially over a small post-commit slice,
+	// decoupled from history_lane's heavier backfill concurrency and yield line.
+	gate := history.NewModelGate(1, history.DefaultExecRPM, c.now, nil)
 
 	c.stancesSnap.mu.Lock()
 	sampler := c.stancesSnap.memSampler
 	c.stancesSnap.mu.Unlock()
 	maxUnits := c.dailyStanceMaxUnits()
-	memGuard := history.NewMemoryGuard(int64(hl.MemoryYieldMiB), sampler)
+	yieldMiB := memguard.ResolveYieldThreshold(memguard.YieldProfileStance, 0)
+	memGuard := history.NewMemoryGuard(yieldMiB, sampler)
 
 	m := rawModel
 	if usage != nil {

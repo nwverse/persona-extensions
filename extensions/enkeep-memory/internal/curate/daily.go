@@ -222,6 +222,9 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			Who: u.Who, Contacts: contacts, Topics: topics}, cfg)
 		decisions[i].Chat = u.Ref
 	}
+	// Contacts and topic lists are only consumed by triage.Decide.
+	contacts = nil
+	topics = nil
 	if triage.SmallDay(decisions, cfg) {
 		run.Notes = append(run.Notes, "当天数据量小，除屏蔽、群发邮件外全部读（其他邮件仍由模型分类）")
 		for i := range decisions {
@@ -567,10 +570,16 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	if !dry && c.Model != nil && !modelDown && (stanceMode == StanceLayerShadow || stanceMode == StanceLayerOn) {
 		stanceUnits = buildStanceUnitsFromAdmitted(day, admitted, byRef, c.dailyStanceMaxUnits())
 	}
-	// Release digest-only sidecars (Items + Done) and the key-only forced-rerun index immediately
-	// after Stage 2 digestion so their heap never overlaps with Stage 3 streaming consolidation.
+	// Release digest-only sidecars (Items + Done), Stage 1/2 lookup tables, and the key-only forced-rerun index
+	// immediately after Stage 2 digestion so their heap never overlaps with Stage 3 streaming consolidation,
+	// Stage 4 exits, or the post-commit stance pass.
 	priorDone = nil
 	stageLedger = nil
+	sharedRecordingLexicon = nil
+	b = nil
+	known = nil
+	owner = nil
+	cfg = triage.Config{}
 	nUnits := len(units)
 	units = nil
 	byRef = nil
@@ -620,6 +629,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 					histTouched[id] = true
 				}
 			}
+			histPrevUpdated = nil
 		}
 		if err := c.consolidateWithTouched(ctx, cm, day, run, histTouched); err != nil {
 			return nil, err
@@ -670,6 +680,8 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	if metered != nil {
 		run.Counts["model_calls"] = metered.Calls
 	}
+	m = nil
+	metered = nil
 	for _, u := range c.St.S.Usage {
 		if u.Day == day {
 			run.Tokens += u.In + u.Out
@@ -687,6 +699,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	}
 	run.Finished = c.now().UTC().Format(time.RFC3339)
 	run.Report = c.dailyReport(day, run, funnel)
+	funnel = store.Funnel{}
 	c.St.S.Runs = append(c.St.S.Runs, run)
 	if dry {
 		return run, nil
@@ -710,20 +723,35 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		}
 	}
 	_, err = c.commitTwoPhaseLocked(stage1, drainSeq)
+	stage1 = nil
+	runStance := err == nil && len(stanceUnits) > 0
+	var (
+		stanceDir   string
+		stanceCfg   Config
+		stanceRoute *model.Route
+		routeErr    error
+	)
+	if runStance {
+		stanceDir = strings.TrimSpace(c.St.Dir)
+		stanceCfg = c.Config()
+		stanceRoute, routeErr = c.resolveStanceRoute()
+	} else {
+		stanceUnits = nil
+	}
+	// Flush the event batch and release c.St.Lock() BEFORE memguard.Reclaim so
+	// transient batch/persistence buffers are collectible, serving readers are not
+	// stalled by GC/FreeOSMemory, and memguard headroom converges before stance runs.
+	_ = c.St.EndEventBatch()
+	c.St.Unlock()
+	stLocked = false
 	memguard.Reclaim("daily")
 	// Incremental judgement-and-stance extraction runs strictly AFTER
 	// commitTwoPhaseLocked (primary state saved and published), outside
 	// c.St.Lock() and still serialized under c.runMu, so there is zero mid-run
 	// consistency window and zero mutation of state.json.
-	if err == nil && len(stanceUnits) > 0 {
-		stanceDir := strings.TrimSpace(c.St.Dir)
-		stanceCfg := c.Config()
-		stanceRoute, routeErr := c.resolveStanceRoute()
-		_ = c.St.EndEventBatch()
-		c.St.Unlock()
-		stLocked = false
-
+	if runStance {
 		if routeErr != nil {
+			stanceUnits = nil
 			c.logf("daily %s stance pass skipped (mode=%s): %v", day, stanceMode, routeErr)
 			if stanceDir != "" {
 				if lerr := stance.WithLock(stanceDir, func(fresh *stance.State) (bool, error) {
@@ -741,6 +769,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		} else if stanceDir != "" {
 			var stanceUsage bufferedUsage
 			stanceRep, stanceErr := c.runDailyStancePassUnlocked(ctx, day, stanceDir, stanceUnits, c.Model, stanceRoute, stanceCfg, &stanceUsage)
+			stanceUnits = nil
 			if stanceErr != nil {
 				c.logf("daily %s stance pass error (mode=%s): %v", day, stanceMode, stanceErr)
 			}
