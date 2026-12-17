@@ -20,8 +20,11 @@ description: 通过局域网内 Persona 节点上的 adb 直接操控安卓手�
 
 1. `personaadb_text`（传 `text/x/y`，x/y 是目标输入框中心坐标）。它内部依次：写手机剪贴板 → 点框聚焦 → 同点长按 → `uiautomator dump` 找系统「粘贴」菜单坐标 → 点菜单 → 返回步骤轨迹。
 2. 若 `personaadb_text` 返回 `paste_menu_not_found`：先用 `personaadb_ui_tree` 看当前层级，必要时 `personaadb_screenshot` 看菜单是否出现；可调整 `long_press_ms` 或坐标重试一次。
-3. 仍失败：`use_adbkeyboard=true` 走 ADBKeyboard base64 广播（需要用户已在手机安装并启用该 IME）；再不行请用户本人粘贴，或改用 persona-phone safe_paste。
-4. **粘贴后必须核验**：用 `personaadb_ui_tree` 或截图确认文本进入目标框；长文本核对首尾与字数，不要只凭命令退出码判断。
+3. **HyperOS OS3.0 / Android 16（实测 23116PN5BC）两个系统限制**：
+   - `cmd clipboard set` 退出码为 0 但 stderr 是 `No shell command implementation.`，剪贴板实际没写；扩展现在会把它判为失败（`clipboard_unsupported`），不会再误报成功。此时可让另一通道（如前台 Persona App 的剪贴板工具）先写剪贴板，再对 `personaadb_text` 传 `clipboard_external=true`。
+   - 搜狗/系统 IME 的浮动「粘贴 / 常用语 / 自动填充」菜单**不进 `uiautomator dump`**。截图读出「粘贴」中心坐标后，对 `personaadb_text` 传 `paste_x/paste_y`（坐标必须来自当帧截图，不要猜）；返回 `path=menu_coord`。
+4. 仍失败：`use_adbkeyboard=true` 走 ADBKeyboard base64 广播（扩展会先检查 `com.android.adbkeyboard` 是否已安装；未安装直接返回 `adbkeyboard_unavailable`，不会被 `result=0` 假成功骗过）；再不行请用户本人粘贴，或改用 persona-phone safe_paste。
+5. **粘贴后必须核验**：`personaadb_text` 现在尽量回传 `readback`（聚焦 EditText 文本）并做归一化包含校验；读不到节点时仍必须用 `personaadb_ui_tree` 或截图确认，长文本核对首尾与字数，不要只凭命令退出码判断。
 
 坐标获取：优先 `personaadb_ui_tree` 中目标节点的 `bounds` 中心；自绘控件节点稀疏时用截图按像素估算（注意截图分辨率与 `wm size` 一致）。
 

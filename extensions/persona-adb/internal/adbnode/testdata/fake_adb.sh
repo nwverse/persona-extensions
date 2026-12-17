@@ -48,7 +48,16 @@ case "$1" in
           printf '%s' '<?xml version="1.0"?><hierarchy><node text="全选" bounds="[100,1700][200,1760]"/><node text="粘贴" bounds="[220,1700][320,1760]"/></hierarchy>'
         fi
         exit 0 ;;
+      *"pm list packages com.android.adbkeyboard"*)
+        if [ "$FAKE_KB_MISSING" != "1" ]; then
+          echo "package:com.android.adbkeyboard"
+        fi
+        exit 0 ;;
       *"cmd clipboard set"*)
+        if [ "$FAKE_CLIPBOARD_UNSUPPORTED" = "1" ]; then
+          echo "No shell command implementation." >&2
+          exit 0
+        fi
         echo "clipboard set"
         exit 0 ;;
       *"input tap"*|*"input swipe"*|*"input keyevent"*)

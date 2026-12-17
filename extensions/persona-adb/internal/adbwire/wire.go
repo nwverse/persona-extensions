@@ -43,6 +43,13 @@ type Call struct {
 	// TryKey279First / UseADBKeyboard tune the text fallback chain.
 	TryKey279First bool  `json:"try_key279_first,omitempty"`
 	UseADBKeyboard *bool `json:"use_adbkeyboard,omitempty"`
+	// PasteX/PasteY is a screenshot-derived coordinate for the Paste item when
+	// the ROM floating toolbar is absent from the uiautomator tree.
+	PasteX int `json:"paste_x,omitempty"`
+	PasteY int `json:"paste_y,omitempty"`
+	// ClipboardExternal skips the node-side `cmd clipboard set` because the
+	// caller wrote the clipboard through another channel.
+	ClipboardExternal bool `json:"clipboard_external,omitempty"`
 }
 
 // Result is the node's answer. Binary payloads (screenshots) are returned as
@@ -65,6 +72,34 @@ type Result struct {
 	Error string `json:"error,omitempty"`
 	// Message is a human-readable, safe error description.
 	Message string `json:"message,omitempty"`
+}
+
+// TextStep is one recorded step of the text-input flow.
+type TextStep struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// MenuTarget is a tapped Paste-menu coordinate.
+type MenuTarget struct {
+	X      int    `json:"x"`
+	Y      int    `json:"y"`
+	Label  string `json:"label,omitempty"`
+	Source string `json:"source,omitempty"`
+}
+
+// TextResult is the structured outcome of Op=text. It embeds Result so the
+// hub can decode it directly while preserving the diagnostic trace that used
+// to be dropped by decoding into a plain Result.
+type TextResult struct {
+	Result
+	Clipboard string      `json:"clipboard_method,omitempty"`
+	Path      string      `json:"path"` // menu|key279|adbkeyboard|failed
+	Menu      *MenuTarget `json:"menu,omitempty"`
+	// Readback is the focused field text observed after the paste attempt.
+	Readback string     `json:"readback,omitempty"`
+	Steps    []TextStep `json:"steps,omitempty"`
 }
 
 // Device is one `adb devices -l` row.

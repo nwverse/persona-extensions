@@ -195,6 +195,30 @@ func (a *hubApp) nodeCall(ctx context.Context, machine string, call adbwire.Call
 	return out
 }
 
+// nodeCallText forwards an Op=text call and decodes the structured trace.
+func (a *hubApp) nodeCallText(ctx context.Context, machine string, call adbwire.Call) adbwire.TextResult {
+	a.mu.RLock()
+	hub := a.hub
+	a.mu.RUnlock()
+	var out adbwire.TextResult
+	if hub == nil {
+		return adbwire.TextResult{Result: adbwire.Result{OK: false, Error: "no_hub"}}
+	}
+	err := hub.Call(ctx, "nodes.call", map[string]any{
+		"machine": machine,
+		"method":  "connector.call",
+		"params":  call,
+	}, &out)
+	if err != nil {
+		var coded *ext.Error
+		if errors.As(err, &coded) {
+			return adbwire.TextResult{Result: adbwire.Result{OK: false, Error: "node_" + coded.Code, Message: coded.Message}}
+		}
+		return adbwire.TextResult{Result: adbwire.Result{OK: false, Error: "node_call_failed", Message: err.Error()}}
+	}
+	return out
+}
+
 // nodeCallAny forwards and decodes into a richer result (devices report).
 func (a *hubApp) nodeCallDevices(ctx context.Context, machine string, call adbwire.Call) adbwire.DevicesResult {
 	a.mu.RLock()

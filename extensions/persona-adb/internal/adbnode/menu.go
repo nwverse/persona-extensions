@@ -16,6 +16,7 @@ type uiNode struct {
 	Class     string   `xml:"class,attr"`
 	Bounds    string   `xml:"bounds,attr"`
 	Clickable string   `xml:"clickable,attr"`
+	Focused   string   `xml:"focused,attr"`
 	Children  []uiNode `xml:"node"`
 }
 

@@ -59,7 +59,15 @@ func adbwireResultFail(code, msg string) adbwireResult {
 
 func clipboardSetRejected(res adbwire.Result) bool {
 	blob := strings.ToLower(res.Stderr + " " + res.Stdout)
-	for _, needle := range []string{"unknown command", "invalid", "usage", "exception", "error", "no service"} {
+	// "no shell command implementation" is what HyperOS OS3.0 / Android 16
+	// returns for `cmd clipboard ...`: the clipboard system service exists but
+	// ships no ShellCommand handler. Exit code is still 0, so without this
+	// marker the old code reported clipboard success and the flow pasted the
+	// phone's stale clipboard content.
+	for _, needle := range []string{
+		"unknown command", "invalid", "usage", "exception", "error", "no service",
+		"no shell command implementation", "no shell command",
+	} {
 		if strings.Contains(blob, needle) {
 			return true
 		}

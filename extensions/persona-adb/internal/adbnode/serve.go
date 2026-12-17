@@ -57,16 +57,33 @@ func Dispatch(ctx context.Context, r *Runner, c adbwire.Call) any {
 			useKB = *c.UseADBKeyboard
 		}
 		rep := r.InputText(ctx, TextOptions{
-			Serial:         c.Serial,
-			Text:           c.Text,
-			X:              c.X,
-			Y:              c.Y,
-			LongPressMs:    c.DurationMs,
-			TryKey279First: c.TryKey279First,
-			UseADBKeyboard: useKB,
-			TimeoutS:       c.TimeoutSeconds,
+			Serial:            c.Serial,
+			Text:              c.Text,
+			X:                 c.X,
+			Y:                 c.Y,
+			LongPressMs:       c.DurationMs,
+			TryKey279First:    c.TryKey279First,
+			UseADBKeyboard:    useKB,
+			PasteX:            c.PasteX,
+			PasteY:            c.PasteY,
+			ClipboardExternal: c.ClipboardExternal,
+			TimeoutS:          c.TimeoutSeconds,
 		})
-		return rep
+		out := adbwire.TextResult{
+			Result:    rep.Result,
+			Clipboard: rep.Clipboard,
+			Path:      rep.Path,
+			Readback:  rep.Readback,
+		}
+		if rep.Menu != nil {
+			out.Menu = &adbwire.MenuTarget{
+				X: rep.Menu.X, Y: rep.Menu.Y, Label: rep.Menu.Label, Source: rep.Menu.Source,
+			}
+		}
+		for _, s := range rep.Steps {
+			out.Steps = append(out.Steps, adbwire.TextStep{Name: s.Name, OK: s.OK, Detail: s.Detail})
+		}
+		return out
 	case "install":
 		return install(ctx, r, c)
 	case "connect":

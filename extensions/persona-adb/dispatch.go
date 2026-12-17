@@ -17,24 +17,27 @@ import (
 
 // toolArgs is the union of all tool argument shapes.
 type toolArgs struct {
-	Serial         string   `json:"serial"`
-	Command        string   `json:"command"`
-	Argv           []string `json:"argv"`
-	X              int      `json:"x"`
-	Y              int      `json:"y"`
-	X2             int      `json:"x2"`
-	Y2             int      `json:"y2"`
-	DurationMs     int      `json:"duration_ms"`
-	KeyCode        int      `json:"key_code"`
-	Text           string   `json:"text"`
-	Address        string   `json:"address"`
-	LongPressMs    int      `json:"long_press_ms"`
-	TryKey279First bool     `json:"try_key279_first"`
-	UseADBKeyboard *bool    `json:"use_adbkeyboard"`
-	Path           string   `json:"path"`
-	Reinstall      *bool    `json:"reinstall"`
-	TimeoutS       int      `json:"timeout_seconds"`
-	Limit          int      `json:"limit"`
+	Serial            string   `json:"serial"`
+	Command           string   `json:"command"`
+	Argv              []string `json:"argv"`
+	X                 int      `json:"x"`
+	Y                 int      `json:"y"`
+	X2                int      `json:"x2"`
+	Y2                int      `json:"y2"`
+	DurationMs        int      `json:"duration_ms"`
+	KeyCode           int      `json:"key_code"`
+	Text              string   `json:"text"`
+	Address           string   `json:"address"`
+	LongPressMs       int      `json:"long_press_ms"`
+	TryKey279First    bool     `json:"try_key279_first"`
+	UseADBKeyboard    *bool    `json:"use_adbkeyboard"`
+	PasteX            int      `json:"paste_x"`
+	PasteY            int      `json:"paste_y"`
+	ClipboardExternal bool     `json:"clipboard_external"`
+	Path              string   `json:"path"`
+	Reinstall         *bool    `json:"reinstall"`
+	TimeoutS          int      `json:"timeout_seconds"`
+	Limit             int      `json:"limit"`
 }
 
 func parseArgs(raw json.RawMessage) (toolArgs, error) {
@@ -98,7 +101,14 @@ func (a *hubApp) callTool(ctx context.Context, name string, raw json.RawMessage,
 
 	rec.DurationMS = time.Since(start).Milliseconds()
 	rec.OK = callErr == nil && resultOK(result)
-	if r, ok := result.(adbwire.Result); ok {
+	switch r := result.(type) {
+	case adbwire.TextResult:
+		rec.ExitCode = r.ExitCode
+		rec.Error = r.Error
+		if rec.Serial == "" {
+			rec.Serial = args.Serial
+		}
+	case adbwire.Result:
 		rec.ExitCode = r.ExitCode
 		rec.Error = r.Error
 		rec.OutBytes = len(r.Stdout) + len(r.Stderr)
@@ -154,13 +164,18 @@ func auditArgv(name string, a toolArgs) []string {
 }
 
 func resultOK(v any) bool {
-	if r, ok := v.(adbwire.Result); ok {
+	switch r := v.(type) {
+	case adbwire.TextResult:
 		return r.OK
-	}
-	if r, ok := v.(adbwire.DevicesResult); ok {
+	case adbwire.Result:
 		return r.OK
+	case adbwire.DevicesResult:
+		return r.OK
+	case adbwire.MDNSResult:
+		return r.OK
+	default:
+		return true
 	}
-	return true
 }
 
 func firstNonEmpty(values ...string) string {
@@ -194,6 +209,31 @@ func (a *hubApp) routeCall(ctx context.Context, serial string, call adbwire.Call
 		defer a.leases.release(authorized, owner)
 	}
 	res := a.nodeCall(ctx, machine, call)
+	return machine, res, nil
+}
+
+// routeCallText is routeCall for Op=text but decodes the structured
+// TextResult so the path/steps/menu/readback trace reaches the agent.
+func (a *hubApp) routeCallText(ctx context.Context, serial string, call adbwire.Call) (string, adbwire.TextResult, error) {
+	a.mu.RLock()
+	machine := a.cfg.machine()
+	a.mu.RUnlock()
+	if machine == "" {
+		return "", adbwire.TextResult{Result: adbwire.Result{OK: false, Error: "no_machine", Message: "no ADB jump node configured"}}, errors.New("no ADB jump node configured")
+	}
+	authorized, err := a.authorizeSerial(ctx, serial)
+	if err != nil {
+		return machine, adbwire.TextResult{Result: adbwire.Result{OK: false, Error: "device_error", Message: err.Error()}}, err
+	}
+	call.Serial = authorized
+	owner := fmt.Sprintf("call-%d", time.Now().UnixNano())
+	if isWriteOp(call.Op) {
+		if !a.leases.acquire(authorized, owner) {
+			return machine, adbwire.TextResult{Result: adbwire.Result{OK: false, Error: "device_busy", Message: "another persona-adb call holds the device lease; wait or cancel it"}}, errors.New("device busy")
+		}
+		defer a.leases.release(authorized, owner)
+	}
+	res := a.nodeCallText(ctx, machine, call)
 	return machine, res, nil
 }
 
@@ -297,11 +337,14 @@ func (a *hubApp) inputText(ctx context.Context, args toolArgs) (any, error) {
 	}
 	call := adbwire.Call{
 		Op: "text", Text: args.Text, X: args.X, Y: args.Y,
-		DurationMs:     args.LongPressMs,
-		TryKey279First: args.TryKey279First,
-		UseADBKeyboard: &useKB,
+		DurationMs:        args.LongPressMs,
+		TryKey279First:    args.TryKey279First,
+		UseADBKeyboard:    &useKB,
+		PasteX:            args.PasteX,
+		PasteY:            args.PasteY,
+		ClipboardExternal: args.ClipboardExternal,
 	}
-	_, res, err := a.routeCall(ctx, args.Serial, call)
+	_, res, err := a.routeCallText(ctx, args.Serial, call)
 	if err != nil {
 		return res, nil
 	}
