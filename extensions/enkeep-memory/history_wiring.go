@@ -467,6 +467,7 @@ func (a *app) RunHistoryExecute(ctx context.Context) (*history.ExecReport, error
 		VacantSlots:          nil, // tier-2 vacancy signal stays off until the slot projection is wired
 		PilotMonths:          hl.PilotMonths,
 		PilotChats:           hl.PilotChats,
+		Sources:              append([]string(nil), hl.Sources...),
 		Corrections:          corrections,
 		Aliases:              nil,
 		Sink:                 sink,

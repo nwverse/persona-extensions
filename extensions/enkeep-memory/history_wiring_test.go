@@ -1069,3 +1069,82 @@ func TestHistoryStateSinkSaveFailureRetainsPendingAndRetries(t *testing.T) {
 		t.Fatal("successful retry did not increment the state save count")
 	}
 }
+
+// TestRunHistoryExecutePassesSourcesToExecutor verifies the production wiring
+// copies history_lane.sources into ExecConfig: a queued backlog from other
+// sources is neither read for planning nor extracted/committed/acked.
+func TestRunHistoryExecutePassesSourcesToExecutor(t *testing.T) {
+	a, st := newQueuedH2App(t, curate.HistoryModePilot)
+	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.HistoryLane.PilotMonths = []string{"2025-06"}
+		cf.HistoryLane.Sources = []string{" SYNTH-IM "}
+	})
+	hs, err := history.Open(st.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := hs.TypedQueue()
+	for _, item := range []history.QueueItem{
+		{
+			Chat: "h2-other-source", Day: "2025-06-16", Fingerprint: "fp-wiring-other",
+			Era: history.EraHistory, Source: "other-source", Batch: "wiring-test",
+			EnqueuedAt: "2026-12-01T00:02:00Z", Kind: history.QueueKindEnqueued,
+		},
+		{
+			Chat: "h2-empty-source", Day: "2025-06-17", Fingerprint: "fp-wiring-empty",
+			Era: history.EraHistory, Source: "", Batch: "wiring-test",
+			EnqueuedAt: "2026-12-01T00:03:00Z", Kind: history.QueueKindEnqueued,
+		},
+	} {
+		if _, err := q.EnqueueIfNew(item); err != nil {
+			t.Fatalf("enqueue %s: %v", item.Chat, err)
+		}
+	}
+
+	fake := &wiringFakeCaller{}
+	sink := &wiringRecordingSink{}
+	pinned := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	a.histSeams = wiringSeams(fake, sink, pinned)
+	rep, err := a.RunHistoryExecute(t.Context())
+	if err != nil {
+		t.Fatalf("RunHistoryExecute: %v", err)
+	}
+	if rep.BaselineHistoryItems != 3 || rep.ExcludedBySource != 2 {
+		t.Fatalf("baseline/excluded = %d/%d, want 3/2", rep.BaselineHistoryItems, rep.ExcludedBySource)
+	}
+	if rep.ModelCalls != 1 || fake.calls.Load() != 1 || rep.Committed != 1 || rep.Acked != 1 {
+		t.Fatalf("allowed unit not processed once: report=%+v caller=%d", rep, fake.calls.Load())
+	}
+	if commits, _ := sink.snapshot(); len(commits) != 1 {
+		t.Fatalf("sink commits = %d, want only the allowed unit", len(commits))
+	}
+	pending, err := q.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 2 {
+		t.Fatalf("pending = %d, want the two source-excluded items", len(pending))
+	}
+	for _, item := range pending {
+		if item.Chat == "h2-open-dm" {
+			t.Fatal("allowed item was not acknowledged")
+		}
+		if item.Source != "other-source" && item.Source != "" {
+			t.Fatalf("unexpected pending item source %q", item.Source)
+		}
+	}
+	counts, err := q.EventCounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.AckedEvents != 1 || counts.SkippedEvents != 0 {
+		t.Fatalf("queue terminal events acked/skipped = %d/%d, want 1/0", counts.AckedEvents, counts.SkippedEvents)
+	}
+	last, err := history.ReadLastRound(st.Dir)
+	if err != nil {
+		t.Fatalf("read last-round: %v", err)
+	}
+	if last.ExcludedBySource != 2 || last.Committed != 1 || last.ModelCalls != 1 {
+		t.Fatalf("last-round summary = %+v", last)
+	}
+}

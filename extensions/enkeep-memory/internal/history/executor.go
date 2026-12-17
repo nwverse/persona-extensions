@@ -127,6 +127,11 @@ type ExecConfig struct {
 	// planning phase never retains hundreds of KBDay pages in memory.
 	RankScanLimit int
 
+	// Sources is the optional KB source allow-list applied to queued items in
+	// every run mode. An empty list or a "*" entry allows every source. The
+	// wiring passes a defensive copy of the hot-reloaded lane configuration.
+	Sources []string
+
 	// Pilot scope (ModePilot): only items whose month is in PilotMonths or
 	// whose chat is in PilotChats are processed. Empty lists mean no
 	// restriction on that dimension.
@@ -258,19 +263,26 @@ type ExecReport struct {
 	DeferredWindow    bool `json:"deferred_window"`
 
 	BaselineHistoryItems int `json:"baseline_history_items"`
-	Scanned              int `json:"scanned"`
-	Planned              int `json:"planned"`
-	Processed            int `json:"processed"`
-	Shadow               int `json:"shadow"`
-	Replayed             int `json:"replayed"`
-	ModelCalls           int `json:"model_calls"`
-	Archived             int `json:"archived"`
-	DoneMarked           int `json:"done_marked"`
-	EntriesProduced      int `json:"entries_produced"`
-	SlotResults          int `json:"slot_results"`
-	CurrentValues        int `json:"current_values"`
-	HistoricalValues     int `json:"historical_values"`
-	Acked                int `json:"acked"`
+	// ExcludedBySource counts history-era pending items rejected by the
+	// configured Sources allow-list before pilot scoping, ranking, reads,
+	// extraction and queue terminal events. They remain pending.
+	ExcludedBySource int `json:"excluded_by_source"`
+	Scanned          int `json:"scanned"`
+	Planned          int `json:"planned"`
+	Processed        int `json:"processed"`
+	// Committed counts units whose projection reached the sink, even if the
+	// later durable checkpoint/queue acknowledgement did not complete.
+	Committed        int `json:"committed"`
+	Shadow           int `json:"shadow"`
+	Replayed         int `json:"replayed"`
+	ModelCalls       int `json:"model_calls"`
+	Archived         int `json:"archived"`
+	DoneMarked       int `json:"done_marked"`
+	EntriesProduced  int `json:"entries_produced"`
+	SlotResults      int `json:"slot_results"`
+	CurrentValues    int `json:"current_values"`
+	HistoricalValues int `json:"historical_values"`
+	Acked            int `json:"acked"`
 	// CheckpointSaves counts full state saves performed by the history sink during this
 	// round. It is zero in shadow mode and is independent of the number of units.
 	CheckpointSaves         int `json:"checkpoint_saves"`
@@ -309,6 +321,55 @@ type HistorySink interface {
 // previously committed pilot/active entries) that settle alongside a new unit.
 type SlotPopulationProvider interface {
 	SlotPopulation(ctx context.Context) ([]*entry.Entry, error)
+}
+
+// SourceAllowed reports whether source is covered by a lane source allow-list.
+// An empty list or a "*" entry allows every source. Otherwise surrounding
+// whitespace is ignored and matching is case-insensitive. Under a restrictive
+// list an empty item source is rejected, even if the raw configuration contains
+// a blank entry. curate.HistoryLaneConfig.SourceAllowed delegates here so the
+// discovery and execution paths share one implementation.
+func SourceAllowed(sources []string, source string) bool {
+	if len(sources) == 0 {
+		return true
+	}
+	source = strings.TrimSpace(source)
+	for _, raw := range sources {
+		pattern := strings.TrimSpace(raw)
+		if pattern == "*" {
+			return true
+		}
+		if source != "" && pattern != "" && strings.EqualFold(pattern, source) {
+			return true
+		}
+	}
+	return false
+}
+
+// filterSourceScope keeps items whose source passes SourceAllowed and returns
+// the number rejected by that filter.
+func filterSourceScope(items []QueueItem, sources []string) ([]QueueItem, int) {
+	if len(sources) == 0 {
+		return items, 0
+	}
+	out := make([]QueueItem, 0, len(items))
+	excluded := 0
+	for _, it := range items {
+		if SourceAllowed(sources, it.Source) {
+			out = append(out, it)
+		} else {
+			excluded++
+		}
+	}
+	return out, excluded
+}
+
+// FilterExecutionScope applies the source allow-list first and then the pilot
+// month/chat scope. Both the executor and history-status use it so the
+// read-only preflight counts exactly the queue population a round would plan.
+func FilterExecutionScope(items []QueueItem, cfg ExecConfig) ([]QueueItem, int) {
+	sourceKept, excluded := filterSourceScope(items, cfg.Sources)
+	return filterPilotScope(sourceKept, cfg), excluded
 }
 
 // filterPilotScope keeps items inside the configured pilot months/chats.
@@ -372,8 +433,30 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		errMu.Unlock()
 		logf("history executor: %s", msg)
 	}
+	var committedUnits atomic.Int64
 	finish := func() *ExecReport {
 		rep.FinishedAt = cfg.Now().UTC().Format(time.RFC3339Nano)
+		// Persist only the numeric/enum round summary. In particular this must
+		// never carry chat ids, paths, answer text or error bodies.
+		summary := LastRoundSummary{
+			StartedAt:               rep.StartedAt,
+			FinishedAt:              rep.FinishedAt,
+			Mode:                    rep.Mode,
+			EffectiveMemoryYieldMiB: cfg.MemoryYieldMiB,
+			MemoryPeakMiB:           rep.MemoryPeakMiB,
+			DeferredWindow:          rep.DeferredWindow,
+			Yielded:                 rep.Yielded,
+			YieldReason:             safeLastRoundYieldReason(rep.YieldReason),
+			ExcludedBySource:        rep.ExcludedBySource,
+			Processed:               rep.Processed,
+			Replayed:                rep.Replayed,
+			ModelCalls:              rep.ModelCalls,
+			Committed:               int(committedUnits.Load()),
+			ErrorCount:              len(rep.Errors),
+		}
+		if werr := writeLastRound(deps.Store, summary); werr != nil {
+			addError("write last-round summary: %v", werr)
+		}
 		return rep
 	}
 
@@ -384,12 +467,12 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 	done := deps.Store.ExtractDone()
 
 	if repaired, err := queue.RepairTornTail(); err != nil {
-		return rep, fmt.Errorf("repair queue tail: %w", err)
+		return finish(), fmt.Errorf("repair queue tail: %w", err)
 	} else {
 		rep.QueueTailRepaired = repaired
 	}
 	if repaired, err := done.RepairTornTail(); err != nil {
-		return rep, fmt.Errorf("repair extract-done tail: %w", err)
+		return finish(), fmt.Errorf("repair extract-done tail: %w", err)
 	} else {
 		rep.DoneTailRepaired = repaired
 	}
@@ -400,7 +483,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 	if validHorizon(cfg.Horizon) {
 		skipped, serr := queue.SkipPendingEra(EraCurrent, SkipReasonCurrentEra)
 		if serr != nil {
-			return rep, fmt.Errorf("skip current-era queue items: %w", serr)
+			return finish(), fmt.Errorf("skip current-era queue items: %w", serr)
 		}
 		rep.CurrentEraSkipped = skipped
 		if skipped > 0 {
@@ -462,7 +545,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 
 	pending, err := queue.Pending()
 	if err != nil {
-		return rep, fmt.Errorf("load pending queue: %w", err)
+		return finish(), fmt.Errorf("load pending queue: %w", err)
 	}
 	historyItems := make([]QueueItem, 0, len(pending))
 	for _, it := range pending {
@@ -471,7 +554,8 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		}
 	}
 	rep.BaselineHistoryItems = len(historyItems)
-	scoped := filterPilotScope(historyItems, cfg)
+	scoped, excludedBySource := FilterExecutionScope(historyItems, cfg)
+	rep.ExcludedBySource = excludedBySource
 
 	// Shadow rounds make cumulative progress across a large backlog: exclude
 	// units that already have an extraction-done marker BEFORE bounding the
@@ -858,6 +942,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 			popIdx.appendEntries(p.Entries)
 		}
 		committedKeys[oc.Key] = true
+		committedUnits.Add(1)
 		pendingAcks = append(pendingAcks, it)
 		if ferr := flushCheckpointLocked(false, "periodic batch"); ferr != nil {
 			// Keep the base outcome; the round-end flush retries and finalization marks
@@ -954,6 +1039,7 @@ dispatch:
 		rep.HistoricalValues += oc.Historical
 	}
 	rep.ModelCalls = int(modelCalls.Load())
+	rep.Committed = int(committedUnits.Load())
 	rep.Archived = int(archived.Load())
 	rep.DoneMarked = int(doneMarked.Load())
 	rep.MemoryPeakMiB = memPeak.Load()

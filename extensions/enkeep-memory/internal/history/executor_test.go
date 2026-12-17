@@ -2,8 +2,10 @@ package history
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -826,5 +828,233 @@ func TestRunExecuteBuildsPopulationIndexOncePerRound(t *testing.T) {
 		if got := len(p.SlotResults[0].Records); got != i+1 {
 			t.Fatalf("commit %d settled %d records on self|edu.highest, want %d (incremental append)", i, got, i+1)
 		}
+	}
+}
+
+func addSourceFilterItem(t *testing.T, hs *Store, kb *fakeKB, chat, source string) QueueItem {
+	t.Helper()
+	day := "2025-06-15"
+	it := QueueItem{
+		Chat: chat, Day: day, Fingerprint: "fp-" + chat, Era: EraHistory,
+		Source: source, Batch: "source-filter-test",
+		EnqueuedAt: "2026-12-01T00:00:00Z", Kind: QueueKindEnqueued,
+	}
+	if _, err := hs.TypedQueue().EnqueueIfNew(it); err != nil {
+		t.Fatalf("enqueue %s: %v", chat, err)
+	}
+	kb.addDay(chat, day, []string{"09:00 Me: synthetic source-filter line."}, "")
+	return it
+}
+
+// TestRunExecuteSourceFilterAllModes proves the source allow-list is applied
+// before planning, KB reads, extraction, commits and queue terminal events in
+// shadow, pilot and active modes. Rejected items remain pending untouched.
+func TestRunExecuteSourceFilterAllModes(t *testing.T) {
+	for _, mode := range []RunMode{ModeShadow, ModePilot, ModeActive} {
+		t.Run(string(mode), func(t *testing.T) {
+			hs, err := Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			kb := newFakeKB()
+			allowed := addSourceFilterItem(t, hs, kb, "synth-source-a", "src-a")
+			rejectedB := addSourceFilterItem(t, hs, kb, "synth-source-b", "src-b")
+			rejectedC := addSourceFilterItem(t, hs, kb, "synth-source-c", "src-c")
+
+			caller := &fakeCaller{answer: synthEduAnswer}
+			sink := &memorySink{}
+			cfg := DefaultExecConfig()
+			cfg.Mode = mode
+			cfg.Sources = []string{" SRC-A "}
+			cfg.PilotMonths = []string{"2025-06"}
+			cfg.Now = fixedClock()
+			cfg.Model = caller
+			cfg.Sink = sink
+			cfg.MaxUnitsPerRun = 10
+			cfg.MemoryYieldMiB = 300
+			cfg.MemorySample = func() int64 { return 100 }
+
+			rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Config: cfg})
+			if err != nil {
+				t.Fatalf("RunExecute: %v", err)
+			}
+			if rep.BaselineHistoryItems != 3 || rep.ExcludedBySource != 2 {
+				t.Fatalf("baseline/excluded = %d/%d, want 3/2", rep.BaselineHistoryItems, rep.ExcludedBySource)
+			}
+			if rep.ModelCalls != 1 || caller.calls.Load() != 1 {
+				t.Fatalf("model calls report/caller = %d/%d, want 1/1", rep.ModelCalls, caller.calls.Load())
+			}
+			wantCommits := 1
+			wantProcessed := 1
+			wantShadow := 0
+			if mode == ModeShadow {
+				wantCommits = 0
+				wantProcessed = 0
+				wantShadow = 1
+			}
+			if len(sink.snapshot()) != wantCommits || rep.Committed != wantCommits {
+				t.Fatalf("commits = %d, report committed = %d, want %d", len(sink.snapshot()), rep.Committed, wantCommits)
+			}
+			if rep.Processed != wantProcessed || rep.Shadow != wantShadow || rep.Acked != wantCommits {
+				t.Fatalf("processed/shadow/acked = %d/%d/%d, want %d/%d/%d",
+					rep.Processed, rep.Shadow, rep.Acked, wantProcessed, wantShadow, wantCommits)
+			}
+			if len(rep.Outcomes) != 1 || rep.Outcomes[0].Key != QueueKey(allowed.Chat, allowed.Day, allowed.Fingerprint) {
+				t.Fatalf("only the allowed item may have an outcome: %+v", rep.Outcomes)
+			}
+
+			kb.mu.Lock()
+			dayCalls := append([]string(nil), kb.dayCalls...)
+			kb.mu.Unlock()
+			if len(dayCalls) == 0 {
+				t.Fatal("expected the allowed item to be read")
+			}
+			for _, call := range dayCalls {
+				if !strings.HasPrefix(call, allowed.Chat+"/") {
+					t.Fatalf("rejected source was read from KB: %s (all calls=%v)", call, dayCalls)
+				}
+			}
+
+			pending, err := hs.TypedQueue().Pending()
+			if err != nil {
+				t.Fatal(err)
+			}
+			pendingKeys := map[string]bool{}
+			for _, it := range pending {
+				pendingKeys[QueueKey(it.Chat, it.Day, it.Fingerprint)] = true
+			}
+			for _, rejected := range []QueueItem{rejectedB, rejectedC} {
+				key := QueueKey(rejected.Chat, rejected.Day, rejected.Fingerprint)
+				if !pendingKeys[key] {
+					t.Fatalf("rejected item %s left pending", rejected.Chat)
+				}
+			}
+			allowedPending := pendingKeys[QueueKey(allowed.Chat, allowed.Day, allowed.Fingerprint)]
+			if allowedPending != (mode == ModeShadow) {
+				t.Fatalf("allowed item pending=%v, want %v in %s", allowedPending, mode == ModeShadow, mode)
+			}
+			counts, err := hs.TypedQueue().EventCounts()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if counts.AckedEvents != wantCommits || counts.SkippedEvents != 0 {
+				t.Fatalf("queue terminal events acked/skipped = %d/%d, want %d/0",
+					counts.AckedEvents, counts.SkippedEvents, wantCommits)
+			}
+			doneKeys, err := hs.ExtractDone().Keys()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(doneKeys) != 1 || doneKeys[0] != QueueKey(allowed.Chat, allowed.Day, allowed.Fingerprint) {
+				t.Fatalf("done markers = %v, want only the allowed item", doneKeys)
+			}
+
+			raw, err := os.ReadFile(hs.Path(LastRoundFileName))
+			if err != nil {
+				t.Fatalf("read last-round: %v", err)
+			}
+			var fields map[string]any
+			if err := json.Unmarshal(raw, &fields); err != nil {
+				t.Fatalf("decode last-round: %v", err)
+			}
+			if len(fields) != 14 {
+				t.Fatalf("last-round field count = %d, want exactly 14: %s", len(fields), raw)
+			}
+			var summary LastRoundSummary
+			if err := json.Unmarshal(raw, &summary); err != nil {
+				t.Fatal(err)
+			}
+			if summary.Mode != string(mode) || summary.EffectiveMemoryYieldMiB != 300 ||
+				summary.ExcludedBySource != 2 || summary.Processed != wantProcessed ||
+				summary.ModelCalls != 1 || summary.Committed != wantCommits || summary.ErrorCount != 0 {
+				t.Fatalf("last-round summary wrong: %+v", summary)
+			}
+			if summary.StartedAt == "" || summary.FinishedAt == "" {
+				t.Fatalf("last-round timestamps missing: %+v", summary)
+			}
+			for _, forbidden := range []string{allowed.Chat, rejectedB.Chat, rejectedC.Chat, hs.Root(), "synthetic source-filter line"} {
+				if strings.Contains(string(raw), forbidden) {
+					t.Fatalf("last-round leaked %q: %s", forbidden, raw)
+				}
+			}
+			fi, err := os.Stat(hs.Path(LastRoundFileName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fi.Mode().Perm() != 0o600 {
+				t.Fatalf("last-round mode = %o, want 600", fi.Mode().Perm())
+			}
+			entries, err := os.ReadDir(hs.Root())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), ".tmp-") {
+					t.Fatalf("atomic writer left temporary file %s", entry.Name())
+				}
+			}
+		})
+	}
+}
+
+// TestRunExecuteSourcesAllowAllAndEmptySource covers the backwards-compatible
+// nil/empty/wildcard forms and the explicit empty-source boundary.
+func TestRunExecuteSourcesAllowAllAndEmptySource(t *testing.T) {
+	cases := []struct {
+		name         string
+		sources      []string
+		wantExcluded int
+		wantCalls    int32
+	}{
+		{name: "nil", sources: nil, wantCalls: 1},
+		{name: "empty", sources: []string{}, wantCalls: 1},
+		{name: "wildcard", sources: []string{"*"}, wantCalls: 1},
+		{name: "restricted-rejects-empty-source", sources: []string{"src-a"}, wantExcluded: 1, wantCalls: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hs, err := Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			kb := newFakeKB()
+			it := addSourceFilterItem(t, hs, kb, "synth-empty-source", "")
+			caller := &fakeCaller{answer: synthEduAnswer}
+			cfg := DefaultExecConfig()
+			cfg.Mode = ModeShadow
+			cfg.Sources = tc.sources
+			cfg.Now = fixedClock()
+			cfg.Model = caller
+			cfg.MaxUnitsPerRun = 10
+			cfg.MemorySample = func() int64 { return 100 }
+			rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Config: cfg})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.ExcludedBySource != tc.wantExcluded || rep.ModelCalls != int(tc.wantCalls) || caller.calls.Load() != tc.wantCalls {
+				t.Fatalf("excluded/model calls = %d/%d (caller %d), want %d/%d",
+					rep.ExcludedBySource, rep.ModelCalls, caller.calls.Load(), tc.wantExcluded, tc.wantCalls)
+			}
+			pending, err := hs.TypedQueue().Pending()
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := QueueKey(it.Chat, it.Day, it.Fingerprint)
+			found := false
+			for _, pendingItem := range pending {
+				if QueueKey(pendingItem.Chat, pendingItem.Day, pendingItem.Fingerprint) == key {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("queue item must remain pending")
+			}
+		})
+	}
+	if SourceAllowed([]string{""}, "") {
+		t.Fatal("a blank pattern must not admit an empty source under a restrictive list")
+	}
+	if !SourceAllowed([]string{" * "}, "") {
+		t.Fatal("wildcard must admit an empty source")
 	}
 }

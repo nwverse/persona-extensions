@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 )
 
@@ -489,17 +490,10 @@ func (h HistoryLaneConfig) IsHistoryDay(day string) bool {
 
 // SourceAllowed reports whether a KB chats source id is covered by the lane's source list.
 // An empty list or a "*" entry covers every source; matching is case-insensitive.
+// The matcher lives in the history package so discovery, the executor and the
+// status preflight share exactly the same boundary semantics.
 func (h HistoryLaneConfig) SourceAllowed(source string) bool {
-	if len(h.Sources) == 0 {
-		return true
-	}
-	source = strings.TrimSpace(source)
-	for _, s := range h.Sources {
-		if strings.TrimSpace(s) == "*" || strings.EqualFold(strings.TrimSpace(s), source) {
-			return true
-		}
-	}
-	return false
+	return history.SourceAllowed(h.Sources, source)
 }
 
 // InWindow reports whether at falls inside one of the configured local windows in loc.

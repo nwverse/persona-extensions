@@ -113,16 +113,30 @@ func newHistoryConfigSummary(hl curate.HistoryLaneConfig, source string) history
 	}
 }
 
+// historyScopePreview is the read-only pending-work preflight under the
+// current source allow-list and (in pilot mode) month/chat scope. All values
+// are counts; no chat ids or source names are added beyond the existing
+// configured-source summary.
+type historyScopePreview struct {
+	PendingHistoryTotal        int `json:"pending_history_total"`
+	ExcludedBySource           int `json:"excluded_by_source"`
+	PendingInScope             int `json:"pending_in_scope"`
+	AlreadyExtractedReplayable int `json:"already_extracted_replayable"`
+	NeedsModelCall             int `json:"needs_model_call"`
+}
+
 // historyStatusReport is the history-status JSON document.
 type historyStatusReport struct {
-	Command        string                   `json:"command"`
-	GeneratedAt    string                   `json:"generated_at"`
-	SidecarPresent bool                     `json:"sidecar_present"`
-	Queue          history.QueueEventCounts `json:"queue"`
-	ExtractDone    int                      `json:"extract_done"`
-	RawArchive     historyRawArchiveSummary `json:"raw_archive"`
-	Config         historyConfigSummary     `json:"config"`
-	Notes          []string                 `json:"notes,omitempty"`
+	Command        string                    `json:"command"`
+	GeneratedAt    string                    `json:"generated_at"`
+	SidecarPresent bool                      `json:"sidecar_present"`
+	Queue          history.QueueEventCounts  `json:"queue"`
+	ExtractDone    int                       `json:"extract_done"`
+	RawArchive     historyRawArchiveSummary  `json:"raw_archive"`
+	Config         historyConfigSummary      `json:"config"`
+	ScopePreview   *historyScopePreview      `json:"scope_preview,omitempty"`
+	LastRound      *history.LastRoundSummary `json:"last_round,omitempty"`
+	Notes          []string                  `json:"notes,omitempty"`
 }
 
 type historyRawArchiveSummary struct {
@@ -175,16 +189,32 @@ func runHistoryStatus(stateDir, configPath string) (*historyStatusReport, error)
 		return nil, fmt.Errorf("open history sidecar: %w", err)
 	}
 	rep.SidecarPresent = true
-	qCounts, err := hs.TypedQueue().EventCounts()
+	// Older sidecars have no last-round file; an unreadable or malformed file
+	// is likewise ignored rather than breaking the read-only status report.
+	if lastRound, lerr := history.ReadLastRound(dir); lerr == nil {
+		rep.LastRound = lastRound
+	}
+	queue := hs.TypedQueue()
+	qCounts, err := queue.EventCounts()
 	if err != nil {
 		return nil, fmt.Errorf("queue counts: %w", err)
 	}
 	rep.Queue = qCounts
-	doneCount, err := hs.ExtractDone().Count()
+	doneStore := hs.ExtractDone()
+	doneCount, err := doneStore.Count()
 	if err != nil {
 		return nil, fmt.Errorf("extract-done count: %w", err)
 	}
 	rep.ExtractDone = doneCount
+	pending, err := queue.Pending()
+	if err != nil {
+		return nil, fmt.Errorf("pending queue: %w", err)
+	}
+	preview, perr := buildHistoryScopePreview(pending, hl, doneStore)
+	if perr != nil {
+		return nil, fmt.Errorf("scope preview: %w", perr)
+	}
+	rep.ScopePreview = preview
 	arch, err := hs.RawArchive()
 	if err != nil {
 		return nil, fmt.Errorf("open raw archive: %w", err)
@@ -203,6 +233,42 @@ func runHistoryStatus(stateDir, configPath string) (*historyStatusReport, error)
 		rep.RawArchive.TotalEntries += n
 	}
 	return rep, nil
+}
+
+// buildHistoryScopePreview folds the pending queue through the exact source
+// and pilot filters used by RunExecute, then counts done markers by the same
+// QueueKey identity as the executor's replay lookup. It performs no writes,
+// KB reads, archive reads or model calls.
+func buildHistoryScopePreview(pending []history.QueueItem, hl curate.HistoryLaneConfig, done *history.ExtractDoneStore) (*historyScopePreview, error) {
+	historyItems := make([]history.QueueItem, 0, len(pending))
+	for _, it := range pending {
+		if it.Era == history.EraHistory {
+			historyItems = append(historyItems, it)
+		}
+	}
+	cfg := history.ExecConfig{
+		Mode:        history.NormalizeRunMode(hl.Mode),
+		Sources:     hl.Sources,
+		PilotMonths: hl.PilotMonths,
+		PilotChats:  hl.PilotChats,
+	}
+	scoped, excluded := history.FilterExecutionScope(historyItems, cfg)
+	preview := &historyScopePreview{
+		PendingHistoryTotal: len(historyItems),
+		ExcludedBySource:    excluded,
+		PendingInScope:      len(scoped),
+	}
+	for _, it := range scoped {
+		has, herr := done.Has(history.QueueKey(it.Chat, it.Day, it.Fingerprint))
+		if herr != nil {
+			return nil, herr
+		}
+		if has {
+			preview.AlreadyExtractedReplayable++
+		}
+	}
+	preview.NeedsModelCall = preview.PendingInScope - preview.AlreadyExtractedReplayable
+	return preview, nil
 }
 
 // historyEraStoreAdapter adapts *store.Store to history.EraEntryStore for purge.

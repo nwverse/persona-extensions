@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
@@ -184,6 +185,186 @@ func TestHistoryStatusCLIReport(t *testing.T) {
 	}
 	if err := historyStatusCmd(nil); err == nil {
 		t.Error("history-status without -state must fail")
+	}
+}
+
+func TestHistoryStatusScopePreviewAndLastRound(t *testing.T) {
+	dir := t.TempDir()
+	hs, err := history.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := hs.TypedQueue()
+	mk := func(chat, day, source, era string) history.QueueItem {
+		return history.QueueItem{
+			Chat: chat, Day: day, Fingerprint: "fp-" + chat, Era: era,
+			Source: source, Batch: "scope-preview-test",
+			EnqueuedAt: "2026-12-01T00:00:00Z", Kind: history.QueueKindEnqueued,
+		}
+	}
+	replayable := mk("synth-scope-a", "2025-06-15", "src-a", history.EraHistory)
+	needsModel := mk("synth-scope-b", "2025-06-16", "src-a", history.EraHistory)
+	excludedSource := mk("synth-scope-c", "2025-06-17", "src-b", history.EraHistory)
+	emptySource := mk("synth-scope-d", "2025-06-18", "", history.EraHistory)
+	outsidePilotMonth := mk("synth-scope-e", "2025-07-02", "src-a", history.EraHistory)
+	currentEra := mk("synth-scope-f", "2025-06-19", "src-a", history.EraCurrent)
+	for _, it := range []history.QueueItem{replayable, needsModel, excludedSource, emptySource, outsidePilotMonth, currentEra} {
+		if _, err := q.EnqueueIfNew(it); err != nil {
+			t.Fatalf("enqueue %s: %v", it.Chat, err)
+		}
+	}
+	done := hs.ExtractDone()
+	if err := done.Append(history.ExtractDoneRecord{
+		Key:  history.QueueKey(replayable.Chat, replayable.Day, replayable.Fingerprint),
+		Chat: replayable.Chat, Day: replayable.Day, Fingerprint: replayable.Fingerprint,
+		Mode: "shadow", At: "2026-12-01T01:00:00Z", Month: "2025-06", ArchiveKey: "ak-scope-a",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A done marker on an excluded item must not affect the in-scope count.
+	if err := done.Append(history.ExtractDoneRecord{
+		Key:  history.QueueKey(excludedSource.Chat, excludedSource.Day, excludedSource.Fingerprint),
+		Chat: excludedSource.Chat, Day: excludedSource.Day, Fingerprint: excludedSource.Fingerprint,
+		Mode: "shadow", At: "2026-12-01T01:01:00Z", Month: "2025-06", ArchiveKey: "ak-scope-c",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "scope-config.json")
+	cfg := `{"history_lane":{"enabled":true,"mode":"pilot","sources":[" SRC-A "],"pilot_months":["2025-06"]}}`
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	summary := history.LastRoundSummary{
+		StartedAt: "2026-12-16T02:00:00Z", FinishedAt: "2026-12-16T02:03:00Z",
+		Mode: "pilot", EffectiveMemoryYieldMiB: 312, MemoryPeakMiB: 288,
+		Yielded: true, YieldReason: "memory_pressure", ExcludedBySource: 2,
+		Processed: 1, Replayed: 1, ModelCalls: 0, Committed: 1, ErrorCount: 0,
+	}
+	lastRoundBytes, err := json.Marshal(summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastRoundPath := hs.Path(history.LastRoundFileName)
+	if err := os.WriteFile(lastRoundPath, lastRoundBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	queuePath := hs.Path("queue.jsonl")
+	donePath := hs.Path("extract-done.jsonl")
+	queueBefore, err := os.ReadFile(queuePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneBefore, err := os.ReadFile(donePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := runHistoryStatus(dir, cfgPath)
+	if err != nil {
+		t.Fatalf("runHistoryStatus: %v", err)
+	}
+	if rep.ScopePreview == nil {
+		t.Fatal("scope_preview missing")
+	}
+	wantPreview := historyScopePreview{
+		PendingHistoryTotal: 5, ExcludedBySource: 2, PendingInScope: 2,
+		AlreadyExtractedReplayable: 1, NeedsModelCall: 1,
+	}
+	if *rep.ScopePreview != wantPreview {
+		t.Fatalf("scope preview = %+v, want %+v", *rep.ScopePreview, wantPreview)
+	}
+	if rep.LastRound == nil || *rep.LastRound != summary {
+		t.Fatalf("last_round = %+v, want %+v", rep.LastRound, summary)
+	}
+	statusJSON, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"scope_preview"`, `"pending_history_total":5`, `"excluded_by_source":2`,
+		`"pending_in_scope":2`, `"already_extracted_replayable":1`, `"needs_model_call":1`,
+		`"last_round"`, `"effective_memory_yield_mib":312`} {
+		if !strings.Contains(string(statusJSON), want) {
+			t.Errorf("status JSON missing %s: %s", want, statusJSON)
+		}
+	}
+	for _, chat := range []string{"synth-scope-a", "synth-scope-b", "synth-scope-c", "synth-scope-d", "synth-scope-e", "synth-scope-f"} {
+		if strings.Contains(string(statusJSON), chat) {
+			t.Errorf("status JSON leaked pending chat id %s", chat)
+		}
+	}
+
+	queueAfter, err := os.ReadFile(queuePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneAfter, err := os.ReadFile(donePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(queueBefore) != string(queueAfter) || string(doneBefore) != string(doneAfter) {
+		t.Fatal("history-status modified queue or extract-done logs")
+	}
+
+	// A malformed or missing last-round file is ignored without affecting the
+	// rest of the status report (older sidecar compatibility).
+	if err := os.WriteFile(lastRoundPath, []byte(`{"started_at":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repMalformed, err := runHistoryStatus(dir, cfgPath)
+	if err != nil {
+		t.Fatalf("status with malformed last-round must not fail: %v", err)
+	}
+	if repMalformed.LastRound != nil || repMalformed.ScopePreview == nil {
+		t.Fatalf("malformed last-round handling wrong: last=%v preview=%v", repMalformed.LastRound, repMalformed.ScopePreview)
+	}
+	if err := os.Remove(lastRoundPath); err != nil {
+		t.Fatal(err)
+	}
+	repMissing, err := runHistoryStatus(dir, cfgPath)
+	if err != nil {
+		t.Fatalf("status without last-round: %v", err)
+	}
+	if repMissing.LastRound != nil || repMissing.ScopePreview == nil {
+		t.Fatalf("missing last-round handling wrong: last=%v preview=%v", repMissing.LastRound, repMissing.ScopePreview)
+	}
+}
+
+func TestHistoryStatusWithoutSidecarOmitsPreviewAndLastRound(t *testing.T) {
+	rep, err := runHistoryStatus(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.SidecarPresent || rep.ScopePreview != nil || rep.LastRound != nil {
+		t.Fatalf("absent sidecar must omit optional sections: %+v", rep)
+	}
+}
+
+func TestHistoryStatusSourceMatcherMatchesCurate(t *testing.T) {
+	cases := []struct {
+		sources []string
+		source  string
+		want    bool
+	}{
+		{nil, "", true},
+		{[]string{}, "src-a", true},
+		{[]string{"*"}, "", true},
+		{[]string{" SRC-A "}, "src-a", true},
+		{[]string{"src-a"}, "SRC-B", false},
+		{[]string{"src-a"}, "", false},
+		{[]string{""}, "", false},
+	}
+	for _, tc := range cases {
+		hl := curate.DefaultHistoryLane()
+		hl.Sources = tc.sources
+		if got := history.SourceAllowed(tc.sources, tc.source); got != tc.want {
+			t.Errorf("history.SourceAllowed(%v,%q)=%v, want %v", tc.sources, tc.source, got, tc.want)
+		}
+		if got := hl.SourceAllowed(tc.source); got != tc.want {
+			t.Errorf("curate.SourceAllowed(%v,%q)=%v, want %v", tc.sources, tc.source, got, tc.want)
+		}
 	}
 }
 
