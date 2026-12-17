@@ -139,6 +139,9 @@ ACTIONS = [
          "chat": {"type": "string"}, "message_id": {"type": "string"},
          "key": {"type": "string", "pattern": "^[a-zA-Z0-9_+-]{1,64}$"}, "active": {"type": "boolean"}},
          "required": ["chat", "message_id", "key", "active"]}},
+    {"name": "larkx_mark_read", "description": "Mark a chat read through a known incoming message after user consent. Other participants may see this receipt.",
+     "input_schema": {"type": "object", "properties": {"chat": {"type": "string"}, "message_id": {"type": "string"}},
+                      "required": ["chat", "message_id"]}},
 ]
 TOOLS = [
     {"name": "larkx_status", "description": "Say whether the user's Feishu account is signed in and its messages are being received.",
@@ -1521,6 +1524,13 @@ class Connector:
     def actions_list(self, _):
         return {"tools": ACTIONS}
 
+    def _read_target(self, args):
+        self._need_signed_in()
+        row = self._same_chat_message(_required(args, "chat"), _required(args, "message_id"))
+        if not row or row["mine"] or row["type"] == "SYSTEM" or row["position"] <= 0 or row.get("in_topic"):
+            raise RpcError("Invalid read target.", "invalid_params")
+        return row
+
     def _reaction_target(self, args):
         self._need_signed_in()
         chat, mid, kind = (_required(args, k) for k in ("chat", "message_id", "key"))
@@ -1532,6 +1542,11 @@ class Connector:
 
     def actions_describe(self, p):
         name, args = p.get("name"), p.get("args") or {}
+        if name == "larkx_mark_read":
+            row = self._read_target(args)
+            title = _title(self.store.chat(row["chat"]))
+            return {"action": {"name": name, "visible": title},
+                    "summary": "将『%s』标为已读至「%s」，对方可看到已读状态。" % (title, row["text"][:100])}
         if name == "larkx_react":
             row, kind, active = self._reaction_target(args)
             title = _title(self.store.chat(row["chat"]))
@@ -1622,6 +1637,16 @@ class Connector:
         # Each request's send runs at most once, keyed on its id: without one, every later send would read as that one.
         request_id = _required(p, "request_id")
         key = "action:" + request_id
+        if name == "larkx_mark_read":
+            with self._session_lock:
+                row = self._read_target(args)
+                done = self._claim(key)
+                if done:
+                    return {"text": done}
+                if not self.backend.mark_read(row["chat"], row["position"], [row["id"]]):
+                    raise RpcError("Read receipt not confirmed.")
+                self.store.finish_send(key, "Marked read")
+                return {"text": "Marked read"}
         if name == "larkx_react":
             with self._session_lock:
                 row, kind, active = self._reaction_target(args)

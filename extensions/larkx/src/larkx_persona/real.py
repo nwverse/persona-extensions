@@ -1067,6 +1067,9 @@ class RealBackend:
         raise SendRejectedError(code=err_code, message=err_msg, status=status)
 
 
+    def mark_read(self, chat, position, ids):
+        return self._client.mark_read(chat, position, ids)
+
     def react(self, msg_id, key):
         """Puts the user's reaction key on a message (the web client's PUT_REACTION)."""
         self._reaction(25, "PutReactionRequest", msg_id, key)
