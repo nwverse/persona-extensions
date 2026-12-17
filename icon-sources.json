@@ -152,6 +152,14 @@
       "license_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/LICENSE",
       "license_file": "assets/LICENSE",
       "attribution": "Copyright (c) 2026 nwverse. Original artwork drawn for this repository's own extensions by a script kept beside each one, from flat geometric shapes; it depicts no existing character and is not the mark of an external service."
+    },
+    "persona-alipan-original": {
+      "repository": "https://github.com/yaodiff/persona-extensions",
+      "revision": "4129ad3ccef4d9fae4cdb4ff2036662271feb2d6",
+      "license": "MIT",
+      "license_url": "https://raw.githubusercontent.com/yaodiff/persona-extensions/4129ad3ccef4d9fae4cdb4ff2036662271feb2d6/extensions/persona-alipan/assets/LICENSE",
+      "license_file": "assets/LICENSE",
+      "attribution": "Original artwork drawn for the persona-alipan extension by its contributor from flat geometric shapes via extensions/persona-alipan/tools/draw_icon.go; a generic cloud-and-upload glyph, not the mark of Alibaba or Alipan."
     }
   },
   "icons": {
@@ -1506,6 +1514,17 @@
       "height": 1024,
       "trademark_owner": "Persona / nwverse",
       "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+    },
+    "persona-alipan": {
+      "path": "assets/icon.png",
+      "source_id": "persona-alipan-original",
+      "source_url": "https://raw.githubusercontent.com/yaodiff/persona-extensions/4129ad3ccef4d9fae4cdb4ff2036662271feb2d6/extensions/persona-alipan/tools/draw_icon.go",
+      "sha256": "36012890296897b407b0a6804a53b7fd9460d1af75965559f4a13ddb7f03ac0d",
+      "format": "png",
+      "width": 512,
+      "height": 512,
+      "trademark_owner": "persona-alipan contributors",
+      "usage": "Original icon of this Persona-native extension, drawn from flat geometric shapes by tools/draw_icon.go; it depicts a generic cloud upload and is not the mark of any external service."
     }
   }
 }
