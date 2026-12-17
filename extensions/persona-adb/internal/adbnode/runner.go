@@ -374,16 +374,45 @@ func (r *Runner) LongPress(ctx context.Context, serial string, x, y, durationMs 
 
 // MDNServices runs the host-side `adb mdns services` discovery and parses
 // advertised wireless-debugging endpoints. It is read-only and runs on the
-// node host (not `adb shell`, which executes on the phone).
+// node host (not `adb shell`, which executes on the phone). A freshly started
+// adb server often has an empty mDNS cache on the first query, so poll a few
+// times until a connect endpoint appears or the deadline passes.
 func (r *Runner) MDNServices(ctx context.Context) adbwire.MDNSResult {
 	// Ensure the local adb server is up so mDNS discovery is initialized.
 	_ = r.run(ctx, 15, 4096, "start-server")
-	res := r.run(ctx, 12, 16<<10, "mdns", "services")
-	out := adbwire.MDNSResult{Result: res}
-	if !res.OK {
-		return out
+	var last adbwire.Result
+	var all []adbwire.MDNSService
+	seen := map[string]bool{}
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			if err := r.Sleep(ctx, 1500*time.Millisecond); err != nil {
+				break
+			}
+		}
+		res := r.run(ctx, 8, 16<<10, "mdns", "services")
+		last = res
+		if !res.OK {
+			continue
+		}
+		for _, svc := range parseMDNSServices(res.Stdout) {
+			if !seen[svc.Address] {
+				seen[svc.Address] = true
+				all = append(all, svc)
+			}
+		}
+		// Connect endpoints are what a reconnect needs; pairing-only rows do
+		// not make this a success for discovery.
+		for _, svc := range all {
+			if strings.Contains(svc.Type, "_adb-tls-connect") || strings.Contains(svc.Name, "_adb-tls-connect") {
+				out := adbwire.MDNSResult{Result: res, Services: all}
+				return out
+			}
+		}
 	}
-	out.Services = parseMDNSServices(res.Stdout)
+	out := adbwire.MDNSResult{Result: last, Services: all}
+	if len(all) == 0 && last.OK {
+		out.Message = "no mDNS services advertised; the phone may be locked, wireless debugging suspended, or not on the same LAN"
+	}
 	return out
 }
 

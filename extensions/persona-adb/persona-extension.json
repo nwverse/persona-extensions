@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "persona-adb",
   "name": "Persona ADB 直连",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "icon": "assets/icon.png",
   "description": "通过同一局域网内的 Persona 节点（Mac/Linux）直接执行安卓 ADB：通用 shell、截图、UI 树、点击滑动、中文长按粘贴、安装 APK。适合无线调试低延迟操控；高危动作确认、审计与一键断开。",
   "publisher": "nwverse",
