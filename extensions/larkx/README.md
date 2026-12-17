@@ -64,6 +64,7 @@ The owner's `/agent /quick task` hands `/quick task` to the hub. The configured 
 | --- | --- |
 | `thread` (default) | One per chat and root message |
 | `dedicated` | Shared across direct chats, separate per group |
+| `scoped` | One continuous conversation in self-chat, one per other direct chat, and one per topic in each group. If self-chat cannot be identified, each direct chat stays separate. |
 | `global_ttl` | Shared across chats until the fixed deadline |
 | `per_chat_ttl` | One per chat until the fixed deadline |
 | `new_each` | One per request |

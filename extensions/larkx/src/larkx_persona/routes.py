@@ -9,7 +9,8 @@ from .render import RenderHook
 
 TRACE = re.compile(r"(?i)(?<!\S)--?trace-on(?!\S)")
 TIER = re.compile(r"(?i)(?<!\S)--(?:tier(?:=|\s+)(@?[\w.-]+)|([\w.-]+))(?!\S)")
-MODES = ("thread", "dedicated", "global_ttl", "per_chat_ttl", "new_each")
+MODES = ("thread", "dedicated", "global_ttl", "per_chat_ttl", "new_each", "scoped")
+DIRECT_KINDS = ("dm", "direct", "p2p")
 
 
 @dataclass(frozen=True)
@@ -51,7 +52,11 @@ class Route:
             fields["default_tags"] = self.options["tags"]
         return text, reset, fields
 
-    def session(self, store, message, now, reset):
+    def scoped_dm(self, message):
+        return (self.options.get("session_mode") == "scoped"
+                and str(message.get("chat_kind") or "").strip().lower() in DIRECT_KINDS)
+
+    def session(self, store, message, now, reset, own_chat=False):
         chat, ident = message["chat"], message["id"]
         root = message.get("root")
         followup = root not in (None, "", "0", ident) and not reset
@@ -62,9 +67,12 @@ class Route:
             return "", ack
         mode = self.options.get("session_mode", "thread")
         if mode == "dedicated":
-            key = self.key if message.get("chat_kind") in ("dm", "direct", "p2p") else f"{self.key}:{chat}"
+            key = self.key if message.get("chat_kind") in DIRECT_KINDS else f"{self.key}:{chat}"
             return (f"{key}:{ident}" if reset else key), ack
-        if mode == "thread":
+        if self.scoped_dm(message):
+            key = self.key if own_chat is True else f"{self.key}:{chat}"
+            return (f"{key}:{ident}" if reset else key), ack
+        if mode in ("thread", "scoped"):
             topic = root if root and root != "0" else ident
             return f"{self.key}:{chat}:{topic}" + (f"_{ident}" if reset else ""), ack
         if mode == "new_each":

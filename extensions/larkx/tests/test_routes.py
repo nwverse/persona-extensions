@@ -1,4 +1,4 @@
-"""External command routing and claimed delivery through a local process."""
+"""External command routing, scoped sessions, and claimed delivery through a local process."""
 import json
 import os
 import sys
@@ -52,20 +52,72 @@ class RoutesTest(unittest.TestCase):
         hook = self.adapter(body, allow_dm=True, **options)
         self.start({"prefix": "/quick", "direct": True, "suffix": "", "outbound_hook": hook})
         self.receive(self.request())
-
     def test_file_override_missing_and_validation(self):
         self.assertEqual(load_routes(self.root, "/agent"), {})
         with mock.patch.dict(os.environ, LARKX_ROUTES_FILE=str(self.config)):
             for rule in ({"prefix": "/agent"}, {"prefixes": ["/Quick", "/quick"]},
                          {"prefix": "/quick", "direct": "false"},
                          {"prefix": "/quick", "session_mode": "global_ttl", "ttl_seconds": 0},
-                         {"prefix": "/quick", "outbound_hook": {"command": "bad"}}):
+                         {"prefix": "/quick", "outbound_hook": {"command": "bad"}},
+                         {"prefix": "/quick", "unexpected": "bad"}):
                 self.config.write_text(json.dumps({"routes": [rule]}))
                 with self.assertRaises(ValueError):
                     load_routes("/", "/agent")
             self.config.write_text('{"routes":[{"prefix":"/quick"}]}')
             self.assertIn("/quick", load_routes("/", "/agent"))
 
+    def test_scoped_direct_sessions_and_trace(self):
+        self.start({"prefix": "/quick", "direct": True, "session_mode": "scoped", "allow_trace_flag": True})
+        for kind in ("dm", "direct", "p2p"):
+            with self.subTest(kind=kind):
+                own = self.receive(self.request(ident=kind, chat="c_me", kind=kind))
+                self.assertEqual(own["thread"], "route:quick")
+                for chat in ("one", "two"):
+                    other = self.receive(self.request(ident=kind + chat, chat=chat, kind=kind))
+                    self.assertEqual(other["thread"], "route:quick:" + chat)
+        own_reset = self.receive(self.request("/quick --trace-on", "fresh", "c_me"))
+        other_reset = self.receive(self.request("/quick --trace-on", "again", "one"))
+        self.assertEqual(own_reset["thread"], "route:quick:fresh")
+        self.assertEqual(other_reset["thread"], "route:quick:one:again")
+
+    def test_scoped_unknown_self_chat_uses_chat_id(self):
+        self.start({"prefix": "/quick", "direct": True, "session_mode": "scoped"})
+        route = self.c.routes["/quick"]
+        self.assertEqual(route.session(self.c.store, self.request(), 100, False)[0], "route:quick:direct")
+        with mock.patch.object(self.backend, "own_chat", side_effect=[TimeoutError(), None, "c_me"]):
+            first = self.receive(self.request(ident="first", chat="c_me"))
+            second = self.receive(self.request(ident="second", chat="other"))
+            recovered = self.receive(self.request(ident="third", chat="c_me"))
+        self.assertEqual(first["thread"], "route:quick:c_me")
+        self.assertEqual(second["thread"], "route:quick:other")
+        self.assertEqual(recovered["thread"], "route:quick")
+        with mock.patch.object(self.c, "_own_chat", return_value="") as lookup:
+            self.assertEqual(self.receive(self.request())["thread"], "route:quick:direct")
+            lookup.assert_called_once_with(ME)
+
+    def test_scoped_group_topics_and_trace(self):
+        self.start({"prefix": "/quick", "direct": True, "session_mode": "scoped", "allow_trace_flag": True})
+        with mock.patch.object(self.c, "_own_chat") as lookup:
+            first = self.receive(self.request(ident="first", chat="team", kind="group", root="0"))
+            second = self.receive(self.request(ident="second", chat="team", kind="group"))
+            reply = self.receive(self.request(ident="reply", chat="team", kind="group", root="first"))
+            other = self.receive(self.request(ident="other", chat="club", kind="topic", root="first"))
+            reset = self.receive(self.request("/quick --trace-on", "reset", "team", "group", root="first"))
+            lookup.assert_not_called()
+        self.assertEqual(first["thread"], "route:quick:team:first")
+        self.assertEqual(second["thread"], "route:quick:team:second")
+        self.assertEqual(reply["thread"], first["thread"])
+        self.assertEqual(other["thread"], "route:quick:club:first")
+        self.assertEqual(reset["thread"], "route:quick:team:first_reset")
+
+    def test_existing_session_modes_skip_self_chat_lookup(self):
+        modes = ("thread", "dedicated", "global_ttl", "per_chat_ttl", "new_each")
+        self.start(*({"prefix": "/" + mode, "direct": True, "session_mode": mode, "ttl_seconds": 60}
+                     for mode in modes))
+        with mock.patch.object(self.c, "_own_chat") as lookup:
+            for mode in modes:
+                self.receive(self.request("/" + mode, ident=mode, chat="c_me"))
+            lookup.assert_not_called()
     def test_alias_flags_context_and_acknowledgements(self):
         self.start({"prefixes": ["/quick", "/review"], "direct": True, "tier": "standard",
                     "tags": ["work"], "allow_trace_flag": True, "allow_tier_override": True,

@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from . import calendar_card, outbound, transport
 from .hooks import delivery_id
 from .real import SendPreparationError, SendRejectedError, UploadError, _post_blocks, parse_markdown_rich_text
-from .routes import Route
+from .routes import DIRECT_KINDS, Route
 from .wire import RpcError
 
 ID = "larkx"
@@ -92,7 +92,6 @@ MENTION_CONTEXT_MESSAGES = 50
 MEMBERS_CACHE_SECONDS = 300
 # channel.receive's chat_members: a direct chat is the user and one other person; a group's or topic group's count
 # comes from its chat info, read at most once per chat every MEMBERS_CACHE_SECONDS (_chat_member_count).
-DIRECT_KINDS = ("dm", "direct", "p2p")
 DIRECT_MEMBERS = 2
 AGENT_RETRY_SECONDS = [2, 5, 15]
 # Reactions the user's own request gets: "on it" as soon as it is handed to the hub, swapped for "done" once an
@@ -598,6 +597,16 @@ class Connector:
             return ""
         return me
 
+    def _is_own_chat(self, me, chat):
+        with self._session_lock:
+            if not self._signed_in or self._account_id != me:
+                return False
+            try:
+                own = self._own_chat(me)
+            except RpcError:
+                return False
+            return bool(own) and own == chat
+
     def _maybe_agent(self, m):
         """Hands the user's own fresh assistant command or self-mention to the hub, which puts it in the assistant's chat and
         answers through channel.send. Someone else's request, an old one, and our own answers never count."""
@@ -615,7 +624,8 @@ class Connector:
             try:
                 if isinstance(route, Route):
                     request, reset, fields = route.parse(request)
-                    custom_thread, ack = route.session(self.store, m, time.time(), reset)
+                    own_chat = route.scoped_dm(m) and self._is_own_chat(me, m["chat"])
+                    custom_thread, ack = route.session(self.store, m, time.time(), reset, own_chat=own_chat)
                     include_context = route.options.get("include_context", True)
                 else:
                     request, reset = route.request(request)
