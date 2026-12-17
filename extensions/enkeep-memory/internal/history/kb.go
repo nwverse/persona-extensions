@@ -53,6 +53,7 @@ type KBChat struct {
 // message count (the cheap growth signal) and the chat's last message time.
 type KBMeta struct {
 	ID       string
+	Name     string
 	Source   string
 	Messages int64
 	LastAt   time.Time

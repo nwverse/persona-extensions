@@ -206,7 +206,7 @@ func decide(c Chat, cfg Config) Decision {
 		}
 		return d
 	}
-	if listed(cfg.BlockChats, m.ID, m.Name) {
+	if BlockedChat(cfg.BlockChats, m.ID, m.Name) {
 		return set(RBlock, Drop, 0, "你屏蔽了这个会话")
 	}
 	if listed(cfg.PinChats, m.ID, m.Name) {
@@ -355,20 +355,52 @@ func Fingerprint(c Chat, d Decision) string {
 	return fmt.Sprintf("%s|%s|%d|%s|%d", d.Rule, c.Meta.Kind, c.Meta.Relevance, c.Meta.Importance, len(c.Meta.People)/10)
 }
 
-func listed(list []string, id, name string) bool {
-	for _, s := range list {
-		s = strings.TrimSpace(s)
-		if s != "" && (s == id || norm.Q(s) == norm.Q(name) || (len([]rune(s)) >= 4 && norm.Contains(name, s))) {
+// BlockedChat reports whether a chat id or display name matches the block list.
+// Callers that admit conversations outside Decide must use this same matcher.
+// Unlike the legacy pin-list matcher, id comparison ignores surrounding
+// whitespace and case; display-name rules are identical.
+func BlockedChat(block []string, id, name string) bool {
+	id = strings.TrimSpace(id)
+	for _, raw := range block {
+		s := strings.TrimSpace(raw)
+		if s != "" && (strings.EqualFold(s, id) || chatNameMatches(s, name)) {
 			return true
 		}
 	}
 	return false
 }
 
+func listed(list []string, id, name string) bool {
+	for _, s := range list {
+		s = strings.TrimSpace(s)
+		if s != "" && (s == id || chatNameMatches(s, name)) {
+			return true
+		}
+	}
+	return false
+}
+
+func chatNameMatches(s, name string) bool {
+	return norm.Q(s) == norm.Q(name) || (len([]rune(s)) >= 4 && norm.Contains(name, s))
+}
+
 // mentionsOwner: an @-mention of one of the owner's names, or the owner's real name written out. Generic words the
 // hub or the configuration may list as a name ("用户", "我", "owner") never count, whatever list they come in: they
 // are in half the lines of any group (voice.Mentions).
 func mentionsOwner(body string, names []string) bool { return voice.Mentions(body, names) }
+
+// BlockedSender reports whether one speaker label matches the sender block list.
+// The canonical equality and case-insensitive substring rules are shared by the
+// regular triage decision and per-line filtering in other lanes.
+func BlockedSender(speaker string, block []string) bool {
+	for _, raw := range block {
+		b := strings.TrimSpace(raw)
+		if b != "" && (norm.Q(b) == norm.Q(speaker) || strings.Contains(strings.ToLower(speaker), strings.ToLower(b))) {
+			return true
+		}
+	}
+	return false
+}
 
 func blockedSender(lines []norm.Line, block []string) bool {
 	if len(block) == 0 {
@@ -378,13 +410,7 @@ func blockedSender(lines []norm.Line, block []string) bool {
 		if l.Speaker == norm.Me {
 			continue
 		}
-		blocked := false
-		for _, b := range block {
-			if b != "" && (norm.Q(b) == norm.Q(l.Speaker) || strings.Contains(strings.ToLower(l.Speaker), strings.ToLower(b))) {
-				blocked = true
-			}
-		}
-		if !blocked {
+		if !BlockedSender(l.Speaker, block) {
 			return false
 		}
 	}
