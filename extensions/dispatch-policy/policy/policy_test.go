@@ -18,7 +18,7 @@ func baseReq() Request {
 		ActionKey:     "key-1",
 		Phase:         PhaseInitial,
 		Signal:        SignalNone,
-		AllowedRoutes: []string{RouteSeed, RouteSolMax, RouteNeonHigh, RouteNeonXHigh, RouteAstra, RouteOpus55},
+		AllowedRoutes: []string{RouteSeed, RouteSolMax, RouteNeonMedium, RouteNeonHigh, RouteNeonXHigh, RouteAstra, RouteOpus55},
 	}
 }
 
@@ -36,7 +36,7 @@ func TestInitialRoutesTable(t *testing.T) {
 		{"standard plan -> seed", TypePlan, ActionRoute, RouteSeed, ReasonStandardPlan},
 		{"development -> seed", TypeDevelopment, ActionRoute, RouteSeed, ReasonDevelopment},
 		{"frontend coding -> seed", TypeFrontend, ActionRoute, RouteSeed, ReasonFrontendCoding},
-		{"review -> seed", TypeReview, ActionRoute, RouteSeed, ReasonCodeReview},
+		{"review -> neon_medium", TypeReview, ActionRoute, RouteNeonMedium, ReasonCodeReview},
 		{"visual -> neon_high", TypeVisual, ActionRoute, RouteNeonHigh, ReasonVisualDesign},
 		{"diagnose -> seed", TypeDiagnose, ActionRoute, RouteSeed, ReasonDiagnosis},
 		{"research keeps original", TypeResearch, ActionKeep, "", ReasonResearchKeep},
@@ -59,6 +59,60 @@ func TestInitialRoutesTable(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestReviewRouteNeonMediumToSolMax pins the 2026-12-17 review-route correction:
+// code review starts on native AGY Neon Medium (alias neon_medium) and the
+// second quality failure hands off to Sol Max. Seed must never stand in for
+// Neon Medium, so a preset still projecting the old seed/sol_max pair keeps.
+func TestReviewRouteNeonMediumToSolMax(t *testing.T) {
+	t.Run("initial review prefers neon_medium", func(t *testing.T) {
+		req := baseReq()
+		req.TaskType = TypeReview
+		got := Decide(req)
+		if got.Action != ActionRoute || got.Route != RouteNeonMedium || got.Reason != ReasonCodeReview {
+			t.Fatalf("review initial = %+v, want route neon_medium/code_review", got)
+		}
+	})
+	t.Run("old seed/sol_max projection does not impersonate medium", func(t *testing.T) {
+		req := baseReq()
+		req.TaskType = TypeReview
+		// The stale hub projection before the route correction.
+		req.AllowedRoutes = []string{RouteSeed, RouteSolMax}
+		got := Decide(req)
+		if got.Action != ActionKeep || got.Reason != ReasonRouteNotAllowed || got.Route != "" {
+			t.Fatalf("review without neon_medium must keep route_not_allowed, got %+v", got)
+		}
+	})
+	t.Run("second quality failure escalates neon_medium to sol_max", func(t *testing.T) {
+		req := baseReq()
+		req.Phase = PhaseExecution
+		req.Signal = SignalQuality
+		req.TaskType = TypeReview
+		req.CurrentRoute = RouteNeonMedium
+		req.QualityFailures = intPtr(2)
+		req.TriggerID = "review-event-1"
+		req.FailureID = "review-defect-1"
+		got := Decide(req)
+		if got.Action != ActionHandoff || got.Route != RouteSolMax || got.Reason != ReasonQualityEscalateSecond {
+			t.Fatalf("review second failure = %+v, want handoff sol_max", got)
+		}
+	})
+	t.Run("second quality failure fails closed when sol_max absent", func(t *testing.T) {
+		req := baseReq()
+		req.Phase = PhaseExecution
+		req.Signal = SignalQuality
+		req.TaskType = TypeReview
+		req.CurrentRoute = RouteNeonMedium
+		req.AllowedRoutes = []string{RouteNeonMedium}
+		req.QualityFailures = intPtr(2)
+		req.TriggerID = "review-event-2"
+		req.FailureID = "review-defect-2"
+		got := Decide(req)
+		if got.Action != ActionKeep || got.Reason != ReasonNextRouteNotAllowed {
+			t.Fatalf("review handoff without sol_max must keep next_route_not_allowed, got %+v", got)
+		}
+	})
 }
 
 // TestSameCoreResearchVsComplexPlan is the same-core contrast required by

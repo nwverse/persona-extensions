@@ -79,6 +79,30 @@ func TestCallReturnsSingleJSONText(t *testing.T) {
 	}
 }
 
+// TestMCPReviewRouteNeonMedium pins the corrected review route through the
+// real MCP tool entry: neon_medium is a known alias and is proposed first.
+func TestMCPReviewRouteNeonMedium(t *testing.T) {
+	args := map[string]any{
+		"schema_version": 1,
+		"action_key":     "k-review",
+		"revision":       "r-review",
+		"policy_version": "p",
+		"phase":          "initial",
+		"task_type":      "review",
+		"signal":         "none",
+		"locked":         false,
+		"allowed_routes": []string{"neon_medium", "sol_max"},
+	}
+	result := callDecide(t, args)
+	resp := decodeText(t, result)
+	if resp.Action != policy.ActionRoute || resp.Route != policy.RouteNeonMedium {
+		t.Fatalf("review MCP decision = %+v, want route neon_medium", resp)
+	}
+	if resp.Reason != policy.ReasonCodeReview {
+		t.Fatalf("reason = %q, want %q", resp.Reason, policy.ReasonCodeReview)
+	}
+}
+
 func TestCallMalformedArgsFallsBackToKeep(t *testing.T) {
 	// A corrupt outer envelope must still become a keep proposal.
 	out, err := decideTool{}.call(context.Background(), json.RawMessage(`{not json`))
