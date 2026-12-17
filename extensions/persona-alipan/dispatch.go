@@ -124,11 +124,11 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage, co
 	case "personaalipan_login_poll":
 		result, callErr = a.loginPoll(ctx, args)
 	case "personaalipan_whoami":
-		result, callErr = a.whoami(ctx)
+		result, callErr = a.nativeWhoami(ctx)
 	case "personaalipan_ls":
-		result, callErr = a.listDir(ctx, args)
+		result, callErr = a.nativeList(ctx, args)
 	case "personaalipan_share_list":
-		result, callErr = a.shareList(ctx)
+		result, callErr = a.nativeShareList(ctx)
 	case "personaalipan_audit":
 		limit := args.Limit
 		if limit <= 0 {
@@ -136,11 +136,11 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage, co
 		}
 		result = map[string]any{"records": a.audit.tail(limit)}
 	case "personaalipan_mkdir":
-		result, callErr = a.mkdir(ctx, args)
+		result, callErr = a.nativeMkdir(ctx, args)
 	case "personaalipan_upload":
-		result, callErr = a.upload(ctx, args)
+		result, callErr = a.nativeUpload(ctx, args)
 	case "personaalipan_share_create":
-		result, callErr = a.shareCreate(ctx, args)
+		result, callErr = a.nativeShareCreate(ctx, args)
 	default:
 		callErr = fmt.Errorf("unknown tool %q", name)
 	}

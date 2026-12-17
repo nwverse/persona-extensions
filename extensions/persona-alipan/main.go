@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -105,8 +106,10 @@ type app struct {
 	dataDir string
 	audit   *auditLog
 	login   *officialLoginSession
+	web     *webClient
 
-	// runner is indirected for tests; production runs the real CLI.
+	// runner is retained for the phase-2 transition; file/share tools use the
+	// native official web client.
 	runner cliRunner
 
 	// now is indirected for tests.
@@ -137,6 +140,7 @@ func main() {
 			a.dataDir = in.Info().DataDir
 			a.audit = newAuditLog(a.dataDir)
 			a.login = newOfficialLoginSession(a.dataDir, a.now)
+			a.web = newWebClient(&tokenStore{path: filepath.Join(a.dataDir, "official-token.json")})
 			a.mu.Unlock()
 			return nil, nil
 		},

@@ -214,6 +214,50 @@ func (s *tokenStore) load() (*storedToken, error) {
 	return &st, nil
 }
 
+// saveWeb persists the normalized web token record used by the native client.
+func (s *tokenStore) saveWeb(t *webTokenRecord) error {
+	if err := ensurePrivateDir(dirOf(s.path)); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(t, "", "  ")
+	if err != nil {
+		return err
+	}
+	return osWriteFile(s.path, b, 0o600)
+}
+
+// loadWeb reads either the native web record or the earlier
+// officialToken/pds_login_result shape produced by login.
+func (s *tokenStore) loadWeb() (*webTokenRecord, error) {
+	b, err := osReadFile(s.path)
+	if err != nil {
+		return nil, err
+	}
+	var rec webTokenRecord
+	if err := json.Unmarshal(b, &rec); err == nil && rec.AccessToken != "" {
+		return &rec, nil
+	}
+	var old storedToken
+	if err := json.Unmarshal(b, &old); err != nil {
+		return nil, err
+	}
+	exp := old.ExpiresIn
+	if exp <= 0 {
+		exp = 7200
+	}
+	return &webTokenRecord{
+		AccessToken:  old.AccessToken,
+		RefreshToken: old.RefreshToken,
+		TokenType:    firstNonEmpty(old.TokenType, "Bearer"),
+		UserID:       old.UserID,
+		Nickname:     old.Nickname,
+		UserName:     old.UserName,
+		DefaultDrive: old.DefaultDrive,
+		ExpireAt:     time.Now().Add(time.Duration(exp) * time.Second),
+		UpdatedAt:    time.Now(),
+	}, nil
+}
+
 // maskToken is used by logs/errors; never return full tokens.
 func maskToken(s string) string {
 	if len(s) <= 8 {

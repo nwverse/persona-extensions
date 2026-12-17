@@ -110,4 +110,3 @@ func TestParseWho(t *testing.T) {
 		t.Fatalf("labeled parse = %q/%q", nick2, uid2)
 	}
 }
-

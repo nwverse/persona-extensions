@@ -31,64 +31,29 @@ func (a *app) runCLI(ctx context.Context, args []string, timeout time.Duration) 
 	return res
 }
 
-// doctor reports binary and login health without touching network mutation.
-func (a *app) doctor(ctx context.Context) map[string]any {
-	a.mu.RLock()
-	cfg := a.cfg
-	a.mu.RUnlock()
+// doctor reports native official-API login health. The native backend has no
+// runtime dependency on the aliyunpan CLI or any third-party relay.
+func (a *app) doctor(_ context.Context) map[string]any {
 	out := map[string]any{
-		"extension": about.ID,
-		"version":   about.Version,
+		"extension":    about.ID,
+		"version":      about.Version,
+		"backend":      "official_web_api",
+		"cli_required": false,
 	}
-	// Direct official-token login is the primary path and does not need the
-	// CLI binary.
-	if st, err := (&tokenStore{path: a.dataPath("official-token.json")}).load(); err == nil && st.AccessToken != "" {
-		out["official_login"] = true
+	if rec, err := (&tokenStore{path: a.dataPath("official-token.json")}).loadWeb(); err == nil && rec.AccessToken != "" {
 		out["logged_in"] = true
-		out["account"] = firstNonEmpty(st.Nickname, st.UserName)
+		out["account"] = firstNonEmpty(rec.Nickname, rec.UserName)
 		out["state"] = "ready"
 		out["ok"] = true
-	} else {
-		out["official_login"] = false
-	}
-
-	bin, err := a.runner.Look(cfg.AlipanPath)
-	if err != nil {
-		out["binary_found"] = false
-		if out["logged_in"] != true {
-			out["ok"] = true
-			out["state"] = "binary_missing"
-			out["message"] = "登录不需要 aliyunpan；但文件操作需要。安装方法（Linux amd64）：" +
-				"curl -L -o /tmp/aliyunpan.zip https://github.com/tickstep/aliyunpan/releases/download/v0.4.0/aliyunpan-v0.4.0-linux-amd64.zip " +
-				"&& unzip -o /tmp/aliyunpan.zip -d /tmp/ap && install -m 0755 /tmp/ap/aliyunpan-v0.4.0-linux-amd64/aliyunpan ~/.local/bin/aliyunpan"
-		} else {
-			out["message"] = "已通过官方直连登录；文件操作需要 aliyunpan 二进制但当前未找到。"
+		if !rec.ExpireAt.IsZero() {
+			out["token_expires_at"] = rec.ExpireAt.Format(time.RFC3339)
 		}
 		return out
 	}
-	out["binary_found"] = true
-	out["binary_path"] = bin
-	if v := a.cliVersion(ctx, bin); v != "" {
-		out["binary_version"] = v
-	}
-	// Fallback: login state from the CLI config file.
-	if out["logged_in"] != true {
-		nick, _ := readActiveNickname(a.configDir())
-		if nick != "" {
-			out["logged_in"] = true
-			out["account"] = nick
-			out["state"] = "ready"
-			out["ok"] = true
-		} else {
-			out["logged_in"] = false
-			out["state"] = "logged_out"
-			out["ok"] = true
-			out["message"] = "未登录，请调用 personaalipan_login_start 用阿里云盘 App 扫码（官方直连）。"
-		}
-	} else {
-		out["state"] = "ready"
-		out["ok"] = true
-	}
+	out["logged_in"] = false
+	out["state"] = "logged_out"
+	out["ok"] = true
+	out["message"] = "未登录，请调用 personaalipan_login_start 用阿里云盘 App 扫码（官方直连，仅一步）。"
 	return out
 }
 
