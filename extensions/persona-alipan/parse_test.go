@@ -111,9 +111,3 @@ func TestParseWho(t *testing.T) {
 	}
 }
 
-func TestExtractTokenID(t *testing.T) {
-	u := "https://api.tickstep.com/pages/tickstep/aliyunpan/qrcode/login?tokenId=abc123def&x=1"
-	if got := extractTokenID(u); got != "abc123def" {
-		t.Fatalf("tokenId = %q", got)
-	}
-}

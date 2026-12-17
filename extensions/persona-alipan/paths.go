@@ -9,6 +9,12 @@ import (
 // joinPath is filepath.Join with a variadic signature kept tiny for call sites.
 func joinPath(elem ...string) string { return filepath.Join(elem...) }
 
+func dirOf(p string) string { return filepath.Dir(p) }
+
+func osWriteFile(p string, b []byte, perm os.FileMode) error { return os.WriteFile(p, b, perm) }
+
+func osReadFile(p string) ([]byte, error) { return os.ReadFile(p) }
+
 // configDir returns the aliyunpan config directory inside the extension data
 // directory. The CLI honors ALIYUNPAN_CONFIG_DIR for its config + tokens.
 func (a *app) configDir() string {

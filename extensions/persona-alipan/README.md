@@ -1,15 +1,26 @@
 # persona-alipan
 
-A Persona connector extension that wraps the user-installed
-[`tickstep/aliyunpan`](https://github.com/tickstep/aliyunpan) CLI for
+A Persona connector extension for
 [Aliyun Drive (阿里云盘 / Alipan)](https://www.alipan.com/). Agents can log in
 with a QR code, list directories, create directories, upload folders
 recursively and create private permanent shares with extraction codes — without
 driving the changing web UI through browser clicks.
 
-The extension **never bundles the aliyunpan binary**. It execs a binary found on
-`PATH` or configured via `alipan_path`. The upstream CLI is Apache-2.0 licensed;
-this extension invokes it as an external program and does not redistribute it.
+**Login talks only to Alibaba endpoints.** The QR flow uses the same public
+passport protocol as the Aliyun Drive web app
+(`passport.aliyundrive.com/newlogin/qrcode/generate.do` and `query.do`); the
+confirmed `bizExt` payload returns the official access/refresh tokens directly.
+There is **no third-party token relay** (the earlier tickstep relay design was
+removed after the owner rejected relay-based login). One App scan and confirm is
+enough.
+
+File operations (`ls`, `mkdir`, `upload`, `share`) use the user-installed
+[`tickstep/aliyunpan`](https://github.com/tickstep/aliyunpan) CLI when present
+(found on `PATH` or via `alipan_path`); its data directory is the extension's
+private config dir. The extension never bundles the binary. The upstream CLI is
+Apache-2.0 licensed; this extension invokes it as an external program and does not
+redistribute it. A native direct-API file backend is planned so the CLI becomes
+optional.
 
 ## Tools
 
@@ -48,13 +59,11 @@ binary is outside `PATH`, set `alipan_path` in the extension configuration.
 
 ## Login and token storage
 
-- `login_start` creates a QR image with the same tickstep relay endpoints the
-  upstream CLI uses (`api.tickstep.com/.../qrcode/create|status|image`), then
-  runs `aliyunpan login` with `ALIYUNPAN_CONFIG_DIR` pointed inside the
-  extension data directory.
-- After confirmation the extension writes Enter to the CLI process so it
-  completes token exchange, then tightens the config directory to `0700` and all
-  files inside to `0600`.
+- `login_start` calls the official Alibaba passport QR endpoints directly and
+  renders the returned `codeContent` as a local PNG. `login_poll` queries the
+  same official endpoint; on `CONFIRMED` it decodes `bizExt` and stores the
+  official tokens in `official-token.json` (`0600`) under the data directory.
+- Login sends no request to `api.tickstep.com` or any third-party relay.
 - Tokens never appear in tool results or audit records. Command output is
   redacted before storage/return.
 - Share extraction codes are returned to the caller in the create/list result

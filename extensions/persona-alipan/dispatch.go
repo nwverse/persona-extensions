@@ -274,11 +274,8 @@ func renderResult(v any) string {
 // ---- read tools ----
 
 func (a *app) loginStart(ctx context.Context) (any, error) {
-	bin, err := a.resolveBin()
-	if err != nil {
-		return map[string]any{"ok": false, "error": "binary_missing", "message": err.Error()}, nil
-	}
-	out, err := a.login.start(ctx, bin)
+	// Direct official passport QR flow; no aliyunpan binary or relay needed.
+	out, err := a.login.start(ctx)
 	if err != nil {
 		return nil, err
 	}

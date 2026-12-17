@@ -5,18 +5,17 @@ description: 通过本机安装的 aliyunpan 命令行操作阿里云盘：扫�
 
 # Persona 阿里云盘
 
-本扩展调用用户在本机安装的开源 CLI [`tickstep/aliyunpan`](https://github.com/tickstep/aliyunpan)（Apache-2.0），不打包二进制。令牌保存在扩展数据目录的 `aliyunpan-config/` 下（目录 0700、文件 0600），日志只记元数据与输出哈希。
+登录走阿里云官方 passport 扫码协议（`passport.aliyundrive.com`，与网页端同一套端点），**不经过任何第三方中转**；文件操作调用用户本机安装的开源 CLI [`tickstep/aliyunpan`](https://github.com/tickstep/aliyunpan)（Apache-2.0），不打包二进制。官方令牌保存在数据目录 `official-token.json`（0600），CLI 配置在 `aliyunpan-config/`（0700/0600），日志只记元数据与输出哈希。
 
 ## 首次使用
 
 1. 先调 `personaalipan_doctor`：
-   - `binary_found=false` 时，把返回里的安装命令交给用户在本机执行（或经批准后安装），然后重新 doctor。
-   - `logged_in=false` 时进入登录。
-2. 调 `personaalipan_login_start`：返回 `qr_image_path`（本地 PNG 绝对路径）和 `authorize_url`。**把二维码图片路径交回用户扫码，不要空转轮询**；二维码约 5 分钟有效，需要阿里云盘 App 扫码并在手机上确认授权。
-3. 用户确认后（或你拿到主管转回的“已扫码”消息后）调 `personaalipan_login_poll`：
-   - `waiting_scan` / `scanned`：继续等待用户扫码授权。
-   - `confirming`：扩展已向 CLI 发送回车，正在换 token，稍等再 poll。
-   - `success`：登录完成，可用 `whoami` 核对昵称。
+   - 登录态优先看官方 `official-token.json`；`binary_found=false` 只影响文件操作，登录本身不依赖 CLI。
+   - 需要文件操作而 `binary_found=false` 时，把返回里的安装命令交给用户在本机执行（或经批准后安装），然后重新 doctor。
+2. 调 `personaalipan_login_start`：返回 `qr_image_path`（本地 PNG 绝对路径）。**把二维码图片路径交回用户用阿里云盘 App 扫码并在手机上确认，只需一步**；二维码约 5 分钟有效。
+3. 用户确认后（或拿到主管转回的“已扫码”消息后）调 `personaalipan_login_poll`：
+   - `waiting_scan` / `scanned`：继续等待。
+   - `success`：官方令牌已落盘，可用 `whoami` 核对昵称。
    - `expired` / `canceled` / `failed`：重新 `login_start`。
 
 ## 日常操作顺序

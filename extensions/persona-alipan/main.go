@@ -104,7 +104,7 @@ type app struct {
 	hub     *ext.Hub
 	dataDir string
 	audit   *auditLog
-	login   *loginSession
+	login   *officialLoginSession
 
 	// runner is indirected for tests; production runs the real CLI.
 	runner cliRunner
@@ -136,7 +136,7 @@ func main() {
 			a.hub = hub
 			a.dataDir = in.Info().DataDir
 			a.audit = newAuditLog(a.dataDir)
-			a.login = newLoginSession(a.dataDir, a.runner, a.now)
+			a.login = newOfficialLoginSession(a.dataDir, a.now)
 			a.mu.Unlock()
 			return nil, nil
 		},
