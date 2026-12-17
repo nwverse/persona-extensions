@@ -1201,18 +1201,32 @@ class Connector:
 
     def _send_rendered(self, result, chat, root, reply_in_thread):
         """Fall back only while the original claim is known to be unsent."""
+        hook_roots = tuple(
+            os.path.join(d, sub) for d in self.private_dirs if d for sub in ("cards", "banners")
+        )
+        banner_item = None
         try:
             if "post" in result:
-                send, body = self.backend.send_post, result["post"]
+                send, body = self.backend.send_post, dict(result["post"])
+                banner_path = body.pop("banner_path", None)
+                if isinstance(banner_path, str) and os.path.isabs(banner_path) and os.path.realpath(banner_path) == banner_path:
+                    try:
+                        banner_item = outbound.load(
+                            "image", banner_path, self.private_dirs, hook_image=True, hook_image_roots=hook_roots
+                        )
+                    except (OSError, ValueError):
+                        banner_item = None
             else:
                 send = self.backend.send_image
-                hook_roots = tuple(os.path.join(d, "cards") for d in self.private_dirs if d)
                 body = outbound.load("image", result["image_path"], self.private_dirs, hook_image=True,
                                      hook_image_roots=hook_roots)
         except (AttributeError, OSError, ValueError):
             return None
         try:
-            ident = send(chat, body, root, reply_in_thread=reply_in_thread)
+            if banner_item is not None:
+                ident = send(chat, body, root, reply_in_thread=reply_in_thread, banner=banner_item)
+            else:
+                ident = send(chat, body, root, reply_in_thread=reply_in_thread)
         except (SendPreparationError, SendRejectedError, UploadError):
             return None
         except Exception as error:

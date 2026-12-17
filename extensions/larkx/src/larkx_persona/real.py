@@ -1346,15 +1346,42 @@ class RealBackend:
             return {"kind": "image", "key": self._upload_image(item)}
         return dict(self._upload_file(item), kind="file")
 
-    def send_post(self, chat, post, root, reply_in_thread=True):
+    def send_post(self, chat, post, root, reply_in_thread=True, banner=None):
         from larkx.proto import ids, proto_pb2
         from larkx.proto import lark_all_pb2 as L
         try:
             title, blocks, inner = _post_blocks(post)
+        except Exception as error:
+            raise SendPreparationError("invalid post") from error
+        banner_key = None
+        if banner and banner.get("width") and banner.get("height"):
+            try:
+                banner_key = self._upload_image(banner)
+            except Exception:
+                banner_key = None
+
+        def _build(with_banner):
             req = self._message_request(chat, root, reply_in_thread)
             req.type = 2
             req.content.title = title
-            _populate_rich_text(req, blocks, inner, L, proto_pb2, ids, as_post=True)
+            post_blocks = blocks
+            if with_banner and banner_key:
+                post_blocks = [("banner_img", banner_key, int(banner["width"]), int(banner["height"]))] + list(blocks)
+            _populate_rich_text(req, post_blocks, inner, L, proto_pb2, ids, as_post=True)
+            return req
+
+        if banner_key:
+            try:
+                req = _build(True)
+            except Exception:
+                banner_key = None
+            else:
+                try:
+                    return self._put_message(req)
+                except SendRejectedError:
+                    banner_key = None
+        try:
+            req = _build(False)
         except Exception as error:
             raise SendPreparationError("invalid post") from error
         return self._put_message(req)
@@ -1968,7 +1995,19 @@ def parse_markdown_rich_text(text, mentions=()):
     plain_lines = []
     for block in blocks:
         kind = block[0]
-        if kind == "line":
+        if kind == "banner_img":
+            key, w, h = node[1], node[2], node[3]
+            prop = rte.ImageProperty(
+                token=key, originKey=key, originWidth=w, originHeight=h,
+                width=w, height=h, imgCanPreview=True,
+            ).SerializeToString()
+            img_id = add_element(2, prop, top=False)
+            rich.imageIds.append(img_id)
+            add_element(3, rte.ParagraphProperty().SerializeToString(), child_ids=[img_id], top=True)
+        elif kind == "markdown":
+            eid = add_element(_MARKDOWN_TAG, rte.MarkdownProperty(content=node[1]).SerializeToString(), top=True)
+            rich.markdownIds.append(eid)
+        elif kind == "line":
             plain_lines.append(inline_plain(block[1]))
         elif kind == "code_block":
             plain_lines.append(block[2])
@@ -2012,7 +2051,19 @@ def _flatten_to_inline_blocks(blocks):
     lines = []
     for block in blocks:
         kind = block[0]
-        if kind == "line":
+        if kind == "banner_img":
+            key, w, h = node[1], node[2], node[3]
+            prop = rte.ImageProperty(
+                token=key, originKey=key, originWidth=w, originHeight=h,
+                width=w, height=h, imgCanPreview=True,
+            ).SerializeToString()
+            img_id = add_element(2, prop, top=False)
+            rich.imageIds.append(img_id)
+            add_element(3, rte.ParagraphProperty().SerializeToString(), child_ids=[img_id], top=True)
+        elif kind == "markdown":
+            eid = add_element(_MARKDOWN_TAG, rte.MarkdownProperty(content=node[1]).SerializeToString(), top=True)
+            rich.markdownIds.append(eid)
+        elif kind == "line":
             lines.append(("line", clean_inline(block[1])))
         elif kind == "code_block":
             for code_line in block[2].split("\n"):
@@ -2034,6 +2085,68 @@ def _flatten_to_inline_blocks(blocks):
     return lines
 
 
+_BADGE_TONES = {
+    "neutral": {"backgroundColor": "#E3E7ED", "color": "#1E242B", "fontWeight": "bold"},
+    "slate": {"backgroundColor": "#E3E7ED", "color": "#1E242B", "fontWeight": "bold"},
+    "blue": {"backgroundColor": "#E4E6F6", "color": "#35398E", "fontWeight": "bold"},
+    "indigo": {"backgroundColor": "#E4E6F6", "color": "#35398E", "fontWeight": "bold"},
+    "green": {"backgroundColor": "#E0EFE8", "color": "#0D5C43", "fontWeight": "bold"},
+    "teal": {"backgroundColor": "#E6F6F4", "color": "#115E59", "fontWeight": "bold"},
+    "amber": {"backgroundColor": "#F4E9D2", "color": "#704B08", "fontWeight": "bold"},
+    "gold": {"backgroundColor": "#F3E9D3", "color": "#6E4B0A", "fontWeight": "bold"},
+    "red": {"backgroundColor": "#F6E2E5", "color": "#961A2E", "fontWeight": "bold"},
+    "crimson": {"backgroundColor": "#F6E2E5", "color": "#961A2E", "fontWeight": "bold"},
+    "rose": {"backgroundColor": "#F5E1E6", "color": "#861634", "fontWeight": "bold"},
+    "copper": {"backgroundColor": "#F5E4DC", "color": "#873315", "fontWeight": "bold"},
+    "steel": {"backgroundColor": "#E3E9F0", "color": "#26374A", "fontWeight": "bold"},
+    "purple": {"backgroundColor": "#EDE9FE", "color": "#5B21B6", "fontWeight": "bold"},
+}
+_POST_TEXT_STYLES = frozenset(("bold", "italic", "muted", "lineThrough", "code"))
+
+
+def _parse_post_spans(row):
+    if not isinstance(row, list):
+        raise ValueError("invalid paragraph")
+    nodes, parts = [], []
+    for span in row:
+        if not isinstance(span, dict):
+            raise ValueError("invalid span")
+        tag = span.get("tag")
+        text = span.get("text")
+        if not isinstance(text, str) or "\x00" in text:
+            raise ValueError("invalid text")
+        if tag == "a" and _safe_http_url(span.get("href", "")):
+            nodes.append(("link", text, span["href"]))
+            parts.append(text)
+        elif tag == "badge":
+            clean = text.strip()
+            tone = span.get("tone", "neutral")
+            if not clean or "\n" in clean or len(clean) > 40 or tone not in _BADGE_TONES:
+                raise ValueError("invalid badge")
+            nodes.append(("badge", "\u00a0" + clean + "\u00a0", tone))
+            parts.append("[" + clean + "]")
+        elif tag == "text":
+            styles = span.get("style", [])
+            if not isinstance(styles, list) or any(s not in _POST_TEXT_STYLES for s in styles):
+                raise ValueError("invalid text style")
+            if not styles:
+                nodes.append(("text", text))
+            elif styles == ["bold"]:
+                nodes.append(("bold", text))
+            elif styles == ["italic"]:
+                nodes.append(("italic", text))
+            elif styles == ["code"]:
+                nodes.append(("code", text))
+            elif styles == ["lineThrough"]:
+                nodes.append(("strike", text))
+            else:
+                nodes.append(("styled", text, tuple(styles)))
+            parts.append(text)
+        else:
+            raise ValueError("invalid span")
+    return nodes, "".join(parts)
+
+
 def _post_blocks(post):
     title = post.get("title", "")
     rows = post.get("content")
@@ -2041,21 +2154,26 @@ def _post_blocks(post):
         raise ValueError("invalid post")
     blocks, lines = [], []
     for row in rows:
-        if not isinstance(row, list):
-            raise ValueError("invalid paragraph")
-        nodes = []
-        for span in row:
-            text = span.get("text")
-            if not isinstance(text, str) or "\x00" in text:
-                raise ValueError("invalid text")
-            if span.get("tag") == "a" and _safe_http_url(span["href"]):
-                nodes.append(("link", text, span["href"]))
-            elif span.get("tag") == "text" and span.get("style", []) in ([], ["bold"]):
-                nodes.append(("bold" if span.get("style") else "text", text))
+        if isinstance(row, list):
+            nodes, line_text = _parse_post_spans(row)
+            blocks.append(("line", nodes))
+            lines.append(line_text)
+        elif isinstance(row, dict):
+            tag = row.get("tag")
+            if tag == "markdown":
+                md = row.get("text")
+                if not isinstance(md, str) or "\x00" in md or not md.strip():
+                    raise ValueError("invalid markdown block")
+                blocks.append(("markdown", md))
+                lines.append(md.strip())
+            elif tag == "quote":
+                nodes, line_text = _parse_post_spans(row.get("content"))
+                blocks.append(("quote", nodes))
+                lines.append(line_text)
             else:
-                raise ValueError("invalid span")
-        blocks.append(("line", nodes))
-        lines.append("".join(node[1] for node in nodes))
+                raise ValueError("invalid block")
+        else:
+            raise ValueError("invalid paragraph")
     inner = "\n".join(lines)
     if not inner.strip():
         raise ValueError("empty post")
@@ -2120,6 +2238,22 @@ def _rich_text_emitters(req, L, ids, as_post=False):
             )
         if kind == "code":
             return add_element(1, rte.TextProperty(content=node[1]).SerializeToString(), style=_INLINE_CODE_STYLE, top=top)
+        if kind == "badge":
+            return add_element(1, rte.TextProperty(content=node[1]).SerializeToString(), style=_BADGE_TONES[node[2]], top=top)
+        if kind == "styled":
+            st = {}
+            for name in node[2]:
+                if name == "bold":
+                    st["fontWeight"] = "bold"
+                elif name == "italic":
+                    st["fontStyle"] = "italic"
+                elif name == "muted":
+                    st["color"] = "#7C8594"
+                elif name == "lineThrough":
+                    st["textDecoration"] = "lineThrough"
+                elif name == "code":
+                    st.update(_INLINE_CODE_STYLE)
+            return add_element(1, rte.TextProperty(content=node[1]).SerializeToString(), style=st or None, top=top)
         if kind == "link":
             label, url = node[1], node[2]
             eid = add_element(6, rte.AnchorProperty(href=url, content=label, textContent=label).SerializeToString(), top=top)
@@ -2140,7 +2274,19 @@ def _populate_rich_text(req, blocks, inner_text, L, P, ids, as_post=False):
         if not as_post and idx > 0 and block[0] == "line" and blocks[idx - 1][0] == "line":
             add_element(1, rte.TextProperty(content="\n").SerializeToString(), top=True)
         kind = block[0]
-        if kind == "line":
+        if kind == "banner_img":
+            key, w, h = node[1], node[2], node[3]
+            prop = rte.ImageProperty(
+                token=key, originKey=key, originWidth=w, originHeight=h,
+                width=w, height=h, imgCanPreview=True,
+            ).SerializeToString()
+            img_id = add_element(2, prop, top=False)
+            rich.imageIds.append(img_id)
+            add_element(3, rte.ParagraphProperty().SerializeToString(), child_ids=[img_id], top=True)
+        elif kind == "markdown":
+            eid = add_element(_MARKDOWN_TAG, rte.MarkdownProperty(content=node[1]).SerializeToString(), top=True)
+            rich.markdownIds.append(eid)
+        elif kind == "line":
             if as_post:
                 wrap_paragraph(block[1], top=True)
             else:
