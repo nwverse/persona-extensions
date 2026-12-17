@@ -1,4 +1,4 @@
-"""External command routing, scoped sessions, and claimed delivery through a local process."""
+"""External command routing, scoped sessions, chat filters, and claimed delivery through a local process."""
 import json
 import os
 import sys
@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import test_agent
 from larkx_persona.real import SendPreparationError, SendRejectedError
-from larkx_persona.routes import load_routes
+from larkx_persona.routes import load_route_config, load_routes
 from larkx_persona.wire import RpcError
 from test_connector import ME, message
 
@@ -118,6 +118,101 @@ class RoutesTest(unittest.TestCase):
             for mode in modes:
                 self.receive(self.request("/" + mode, ident=mode, chat="c_me"))
             lookup.assert_not_called()
+
+    def test_chat_filters_omitted_null_and_empty_sections(self):
+        self.start({"prefix": "/quick", "direct": True}, group_chat_filters=None, dm_chat_filters={})
+        for kind in ("group", "dm"):
+            for command in ("/agent", "/quick"):
+                self.receive(self.request(command, kind + command, kind=kind))
+
+    def test_chat_filters_by_kind_and_resolved_command(self):
+        allow = {"mode": "allowlist", "chat_ids": [" team ", "team"]}
+        deny = {"mode": "denylist", "chat_ids": ["\tteam\n"]}
+        self.start({"prefix": "/quick", "direct": True}, agent_defaults={"suffix": "Signed"},
+                   group_chat_filters={"agent": allow, "routes": deny},
+                   dm_chat_filters={"agent": deny, "routes": allow})
+        for kind in ("group", "topic", "dm", "direct", "p2p"):
+            for chat in ("team", "other"):
+                for command in ("/agent check", "/quick check", "/agent /quick check", "/work check"):
+                    with self.subTest(kind=kind, chat=chat, command=command):
+                        agent_allowed = (kind in ("group", "topic")) == (chat == "team")
+                        request = self.request(command, chat=chat, kind=kind)
+                        self.assertEqual(self.c._agent_request(request, ME) is not None,
+                                         agent_allowed == (command == "/agent check"))
+
+    def test_empty_chat_lists_skip_before_session_ack_reaction_and_receive(self):
+        allow = {"mode": "allowlist", "chat_ids": []}
+        deny = {"mode": "denylist", "chat_ids": []}
+        self.start({"prefix": "/quick", "direct": True, "ack_text": "Starting",
+                    "session_mode": "global_ttl", "ttl_seconds": 60},
+                   group_chat_filters={"agent": deny, "routes": allow},
+                   dm_chat_filters={"agent": allow, "routes": deny})
+        with mock.patch.object(self.c.store, "claim_send") as claim, \
+                mock.patch.object(self.c.store, "command_thread") as session, \
+                mock.patch("larkx_persona.connector.threading.Thread") as worker:
+            self.c._on_live(self.request("/agent check", "blocked", kind="dm"))
+            self.c._on_live(self.request("/quick check", "excluded", kind="group"))
+            worker.assert_not_called()
+            session.assert_not_called()
+            claim.assert_not_called()
+        self.assertEqual(self.backend.sent, [])
+        self.assertEqual(self.backend.reactions, [])
+        self.assertEqual(self.hub.received, [])
+        self.receive(self.request("/quick check", "accepted", kind="dm"))
+        self.receive(self.request("/agent check", "allowed", kind="group"))
+        self.assertEqual([sent[1] for sent in self.backend.sent], ["Starting"])
+
+    def test_reply_uses_stored_direct_chat_kind(self):
+        self.start({"prefix": "/quick", "direct": True, "suffix": ""},
+                   group_chat_filters={"routes": {"mode": "allowlist", "chat_ids": []}})
+        self.receive(self.request())
+        self.c.channel_send(self.params)
+        self.assertEqual(self.backend.sent, [("direct", "body", "request")])
+
+    def test_filters_without_routes(self):
+        self.config.write_text(json.dumps({"dm_chat_filters": {"agent": {"mode": "denylist", "chat_ids": ["direct"]}}}))
+        test_agent.CommandThreadTest.initialize(self, data_dir=str(self.root))
+        self.assertIsNone(self.c._agent_request(self.request("/agent check"), ME))
+        self.receive(self.request("/agent check", kind="group"))
+
+    def test_invalid_filters_isolate_entries_and_hide_values(self):
+        self.start({"prefix": "/quick", "direct": True})
+        for invalid in (None, [], {}, {"mode": "invalid", "chat_ids": ["hidden"]},
+                        {"mode": "denylist"}, {"mode": "denylist", "chat_ids": "hidden"},
+                        {"mode": "denylist", "chat_ids": ["hidden", 1]},
+                        {"mode": "denylist", "chat_ids": ["  "]},
+                        {"mode": "denylist", "chat_ids": [], "extra": True}):
+            with self.subTest(invalid=invalid):
+                self.config.write_text(json.dumps({"group_chat_filters": {"routes": invalid},
+                                                   "dm_chat_filters": {"agent": invalid}}))
+                with self.assertLogs("larkx_persona.routes", level="WARNING") as logs:
+                    _, self.c.chat_filters = load_route_config(self.root, "/agent")
+                self.assertIn("group_chat_filters.routes", logs.output[0])
+                self.assertIn("dm_chat_filters.agent", logs.output[1])
+                self.assertNotIn("hidden", str(logs.output))
+                self.assertIsNone(self.c._agent_request(self.request(kind="group"), ME))
+                self.assertIsNone(self.c._agent_request(self.request("/agent check"), ME))
+                self.assertIsNotNone(self.c._agent_request(self.request(), ME))
+                self.assertIsNotNone(self.c._agent_request(self.request("/agent check", kind="group"), ME))
+
+    def test_duplicate_filter_fields_do_not_relax_other_validation(self):
+        self.config.write_text('{"dm_chat_filters":{"agent":{"mode":"allowlist","mode":"denylist","chat_ids":[]}}}')
+        with self.assertLogs("larkx_persona.routes", level="WARNING"):
+            test_agent.CommandThreadTest.initialize(self, data_dir=str(self.root))
+        self.assertIsNone(self.c._agent_request(self.request("/agent check"), ME))
+        self.receive(self.request("/work check"))
+        self.config.write_text('{"routes":[{"prefix":"/one","prefix":"/two"}]}')
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            load_routes(self.root, "/agent")
+
+    def test_invalid_section_closes_only_that_kind_at_startup(self):
+        with self.assertLogs("larkx_persona.routes", level="WARNING") as logs:
+            self.start({"prefix": "/quick", "direct": True}, dm_chat_filters=False)
+        self.assertIn("dm_chat_filters", logs.output[0])
+        for command in ("/agent check", "/quick check"):
+            self.assertIsNone(self.c._agent_request(self.request(command), ME))
+            self.receive(self.request(command, command, kind="group"))
+
     def test_alias_flags_context_and_acknowledgements(self):
         self.start({"prefixes": ["/quick", "/review"], "direct": True, "tier": "standard",
                     "tags": ["work"], "allow_trace_flag": True, "allow_tier_override": True,

@@ -25,7 +25,26 @@ Read this before installing:
 
 ## Local command routes
 
-Keep private routing choices outside the package in `routes.json` in the extension data directory. `LARKX_ROUTES_FILE` overrides that path. Restart the extension after changes. A missing file keeps the built-in behavior. Invalid JSON, unknown fields and duplicate commands fail initialization.
+Keep private routing choices outside the package in `routes.json` in the extension data directory. `LARKX_ROUTES_FILE` overrides that path. Restart the extension after changes. A missing file keeps the built-in behavior. Invalid JSON, unknown top-level fields and duplicate commands fail initialization.
+
+Use `group_chat_filters` for non-DM chats and `dm_chat_filters` for direct chats. To leave a chat to another bot, deny its chat ID in both entries. Filters work without a `routes` array.
+
+```json
+{
+  "group_chat_filters": {
+    "agent": {"mode": "allowlist", "chat_ids": ["team"]},
+    "routes": {"mode": "denylist", "chat_ids": ["other"]}
+  },
+  "dm_chat_filters": {
+    "agent": {"mode": "denylist", "chat_ids": ["example"]},
+    "routes": {"mode": "denylist", "chat_ids": ["example"]}
+  }
+}
+```
+
+`agent` covers the configured assistant prefix and self-mentions. A matched custom command uses `routes`, including direct commands, command threads and commands inside `/agent`. Rejected commands produce no acknowledgement, reaction or Hub request. Inbox collection and separate command hooks are unchanged.
+
+An omitted or null section allows all chats, as does an omitted entry. An `allowlist` admits only listed IDs (none for `[]`). A `denylist` excludes only listed IDs (none for `[]`). IDs are nonblank strings with surrounding whitespace trimmed. Invalid entries log a warning and block that entry. An invalid section blocks both entries for that chat kind.
 
 ```json
 {

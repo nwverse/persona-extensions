@@ -236,6 +236,7 @@ class Connector:
         self.prefix = normalize_agent_prefix(prefix)
         self.command_threads = command_threads
         self.routes = {}
+        self.chat_filters = {}
         self._sending = set()
         self.retention_days = normalize_retention_days(retention_days)
         self.inbox_triage_chats = frozenset()
@@ -563,6 +564,21 @@ class Connector:
 
     def _resolve_agent_request(self, m, me):
         """Return the request, its trigger, and its custom routing rule, if any."""
+        resolved = self._match_agent_request(m, me)
+        if resolved is None or not self.chat_filters:
+            return resolved
+        _, trigger, _ = resolved
+        entry = "agent" if trigger == self.prefix else "routes"
+        kind = m.get("chat_kind") or (self.store.chat(m["chat"]) or {}).get("kind")
+        direct = str(kind or "").strip().lower() in DIRECT_KINDS
+        rule = self.chat_filters.get(("dm_chat_filters" if direct else "group_chat_filters", entry))
+        if rule is not None:
+            mode, chat_ids = rule
+            if (str(m.get("chat") or "").strip() in chat_ids) != (mode == "allowlist"):
+                return None
+        return resolved
+
+    def _match_agent_request(self, m, me):
         text = m.get("text") or ""
         if self._is_outgoing(m):
             return None

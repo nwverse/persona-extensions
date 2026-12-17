@@ -1,5 +1,6 @@
 """Owner-defined routes kept outside the installed extension."""
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ TRACE = re.compile(r"(?i)(?<!\S)--?trace-on(?!\S)")
 TIER = re.compile(r"(?i)(?<!\S)--(?:tier(?:=|\s+)(@?[\w.-]+)|([\w.-]+))(?!\S)")
 MODES = ("thread", "dedicated", "global_ttl", "per_chat_ttl", "new_each", "scoped")
 DIRECT_KINDS = ("dm", "direct", "p2p")
+CHAT_FILTERS = ("group_chat_filters", "dm_chat_filters")
 
 
 @dataclass(frozen=True)
@@ -118,16 +120,75 @@ def _validate(rule):
         raise ValueError("invalid tags or reset markers")
 
 
+def _route_fields(value, in_filter=False, root=False):
+    """Keep duplicate fields outside filters fatal and isolate duplicates inside filters."""
+    if isinstance(value, list):
+        return [_route_fields(item, in_filter) for item in value]
+    if not isinstance(value, tuple):
+        return value
+    if not root and not in_filter:
+        return _rule_fields([(key, _route_fields(item)) for key, item in value])
+    fields = {}
+    for key, item in value:
+        filtered = in_filter or key in CHAT_FILTERS
+        if key in fields:
+            if not filtered:
+                raise ValueError("duplicate rule field")
+            fields[key] = False
+        else:
+            fields[key] = _route_fields(item, filtered)
+    return fields
+
+
+def _chat_filter(path, rule):
+    if (isinstance(rule, dict) and rule.keys() == {"mode", "chat_ids"}
+            and rule["mode"] in ("allowlist", "denylist")
+            and isinstance(rule["chat_ids"], list)
+            and all(isinstance(chat, str) and chat.strip() for chat in rule["chat_ids"])):
+        return rule["mode"], frozenset(chat.strip() for chat in rule["chat_ids"])
+    logging.getLogger(__name__).warning(
+        "Invalid %s: expected allowlist or denylist mode and nonblank string chat_ids; denying all", path)
+    return "allowlist", frozenset()
+
+
+def _chat_filters(config):
+    filters = {}
+    for name in CHAT_FILTERS:
+        section = config.get(name)
+        if section is None:
+            continue
+        entries = ("agent", "routes")
+        if not isinstance(section, dict) or section.keys() - set(entries):
+            logging.getLogger(__name__).warning(
+                "Invalid %s: expected an object with agent or routes entries; denying both", name)
+            for entry in entries:
+                filters[name, entry] = ("allowlist", frozenset())
+            continue
+        for entry in entries:
+            if entry in section:
+                filters[name, entry] = _chat_filter(f"{name}.{entry}", section[entry])
+    return filters
+
+
 def load_routes(data_dir, prefix):
+    return load_route_config(data_dir, prefix)[0]
+
+
+def load_route_config(data_dir, prefix):
     path = os.environ.get("LARKX_ROUTES_FILE") or os.path.join(data_dir, "routes.json")
     try:
         with open(path, encoding="utf-8") as source:
-            config = json.load(source, object_pairs_hook=_rule_fields)
+            config = _route_fields(json.load(source, object_pairs_hook=tuple), root=True)
             metadata = os.fstat(source.fileno())
     except FileNotFoundError:
-        return {}
-    if not isinstance(config, dict) or config.keys() - {"routes", "tier_aliases", "tier_machines", "agent_defaults"}:
+        return {}, {}
+    allowed = {"routes", "tier_aliases", "tier_machines", "agent_defaults", *CHAT_FILTERS}
+    if not isinstance(config, dict) or config.keys() - allowed:
         raise ValueError("invalid routes file")
+    return _parse_routes(config, prefix, path, metadata), _chat_filters(config)
+
+
+def _parse_routes(config, prefix, path, metadata):
     aliases = config.get("tier_aliases", {})
     machines = config.get("tier_machines", {})
     if not isinstance(aliases, dict) or not _strings(list(aliases.values()), 128):
@@ -141,6 +202,8 @@ def load_routes(data_dir, prefix):
         if defaults.keys() - {"allow_tier_override", "suffix"}:
             raise ValueError("invalid agent defaults")
         routes[prefix.lower()] = Route(prefix, "", defaults, aliases, machines, None)
+    if "routes" not in config and any(name in config for name in CHAT_FILTERS):
+        config["routes"] = []
     if not isinstance(config.get("routes"), list):
         raise ValueError("expected routes array")
     for rule in config["routes"]:
