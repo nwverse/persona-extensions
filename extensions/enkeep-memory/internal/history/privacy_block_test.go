@@ -5,6 +5,7 @@ package history
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -462,6 +463,266 @@ func TestEmptyPrivacyListsPreserveLegacyInputAndReplay(t *testing.T) {
 	}
 	if got := kb.getCount() - metaReadsBefore; got != 0 {
 		t.Fatalf("metadata reads with empty block/privacy lists = %d, want 0", got)
+	}
+}
+
+func requirePrivacySkipMarker(t *testing.T, hs *Store, item QueueItem, guard, reason string) {
+	t.Helper()
+	store := hs.PrivacySkips()
+	if err := store.Load(); err != nil {
+		t.Fatalf("load privacy skips: %v", err)
+	}
+	rec, ok := store.Match(QueueKey(item.Chat, item.Day, item.Fingerprint), guard)
+	if !ok {
+		t.Fatalf("missing privacy skip marker for %s", item.Chat)
+	}
+	if rec.Reason != reason {
+		t.Fatalf("skip reason = %q, want %q", rec.Reason, reason)
+	}
+}
+
+func TestUnsafeArchivesDoNotConsumeExecutionSlotsAcrossRounds(t *testing.T) {
+	const badUnits = 3 // greater than MaxUnitsPerRun below
+	hs, kb, q, badItems := setupExecutorStore(t, badUnits)
+	for _, it := range badItems {
+		kb.addDay(it.Chat, it.Day, []string{
+			"09:00 Me: public alpha milestone line.",
+			"09:01 blocked-bot: needle-sender detail.",
+		}, "")
+	}
+	seed := &fakeCaller{answer: synthEduAnswer}
+	seedCfg := privacyTestConfig(ModeShadow, seed, nil)
+	if rep := runPrivacyTestRound(t, hs, kb, q, seedCfg); rep.DoneMarked != badUnits {
+		t.Fatalf("seed done markers = %d, want %d; rep=%+v", rep.DoneMarked, badUnits, rep)
+	}
+
+	legal := QueueItem{
+		Chat: "synth-chat-legal", Day: "2030-01-01", Fingerprint: "fp-legal",
+		Era: EraHistory, Batch: "privacy-starvation-test",
+	}
+	kb.addDay(legal.Chat, legal.Day, []string{"09:00 Me: legal public progress line."}, "")
+	if _, err := q.EnqueueIfNew(legal); err != nil {
+		t.Fatal(err)
+	}
+
+	guard := privacyGuardID(nil, []string{"blocked-bot"})
+	caller := &fakeCaller{answer: synthEduAnswer}
+	sink := &memorySink{}
+	cfg := privacyTestConfig(ModePilot, caller, sink)
+	cfg.BlockSenders = []string{"blocked-bot"}
+	cfg.MaxUnitsPerRun = 2
+	rep := runPrivacyTestRound(t, hs, kb, q, cfg)
+	if rep.SkippedUnsafeArchive != badUnits || rep.Planned != 1 {
+		t.Fatalf("unsafe/planned = %d/%d, want %d/1; rep=%+v", rep.SkippedUnsafeArchive, rep.Planned, badUnits, rep)
+	}
+	if rep.ModelCalls != 1 || rep.Replayed != 0 || rep.Committed != 1 || rep.Acked != 1 {
+		t.Fatalf("legal unit did not take the freed slot: %+v", rep)
+	}
+	for _, it := range badItems {
+		requirePrivacySkipMarker(t, hs, it, guard, skipReasonUnsafeArchivedAnswer)
+	}
+
+	// The next round must remove all persisted skips before scanning: zero day
+	// reads and zero model/archive work for the blocked backlog.
+	beforeDayReads := kb.dayCallCount()
+	quietCaller := &fakeCaller{failIfCalled: true}
+	quietCfg := privacyTestConfig(ModePilot, quietCaller, &memorySink{})
+	quietCfg.BlockSenders = []string{"blocked-bot"}
+	quietCfg.MaxUnitsPerRun = 2
+	third := runPrivacyTestRound(t, hs, kb, q, quietCfg)
+	if third.Scanned != 0 || third.Planned != 0 || third.ModelCalls != 0 || third.Replayed != 0 {
+		t.Fatalf("cached unsafe skips were not applied before scanning: %+v", third)
+	}
+	if third.SkippedUnsafeArchive != badUnits {
+		t.Errorf("cached unsafe count = %d, want %d", third.SkippedUnsafeArchive, badUnits)
+	}
+	if got := kb.dayCallCount() - beforeDayReads; got != 0 {
+		t.Fatalf("day reads for persisted skips = %d, want 0", got)
+	}
+
+	// A changed guard is a new policy identity, so the same pending units are
+	// re-evaluated and their now-clean legacy archives can replay normally.
+	replayCaller := &fakeCaller{failIfCalled: true}
+	replaySink := &memorySink{}
+	changedCfg := privacyTestConfig(ModePilot, replayCaller, replaySink)
+	changedCfg.BlockSenders = []string{"other-bot"}
+	changed := runPrivacyTestRound(t, hs, kb, q, changedCfg)
+	if changed.Replayed != badUnits || changed.ModelCalls != 0 || changed.Committed != badUnits {
+		t.Fatalf("guard change did not re-admit units: %+v", changed)
+	}
+}
+
+func TestFullyFilteredUnitsDoNotConsumeRankScanLimitAcrossRounds(t *testing.T) {
+	hs, kb, q, items := setupExecutorStore(t, 3)
+	bad := items[:2] // exactly the configured scan window
+	legal := items[2]
+	for _, it := range bad {
+		kb.addDay(it.Chat, it.Day, []string{"09:00 Me: only needle-private text."}, "")
+	}
+	kb.addDay(legal.Chat, legal.Day, []string{"09:00 Me: legal public progress line."}, "")
+
+	guard := privacyGuardID([]string{"needle-private"}, nil)
+	cfg := privacyTestConfig(ModePilot, &fakeCaller{answer: synthEduAnswer}, &memorySink{})
+	cfg.PrivacyKeywords = []string{"needle-private"}
+	cfg.RankScanLimit = len(bad)
+	cfg.MaxUnitsPerRun = 1
+
+	first := runPrivacyTestRound(t, hs, kb, q, cfg)
+	if first.Scanned != len(bad) || first.SkippedByPrivacy != len(bad) || first.Planned != 0 {
+		t.Fatalf("first round = %+v, want %d scanned/privacy-skipped and no planned units", first, len(bad))
+	}
+	if first.ModelCalls != 0 || first.Committed != 0 {
+		t.Fatalf("hidden units touched model/commit: %+v", first)
+	}
+	for _, it := range bad {
+		requirePrivacySkipMarker(t, hs, it, guard, skipReasonPrivacyNoVisibleLines)
+	}
+	before := kb.dayCallsSnapshot()
+
+	second := runPrivacyTestRound(t, hs, kb, q, cfg)
+	if second.Scanned != 1 || second.Planned != 1 || second.ModelCalls != 1 || second.Committed != 1 || second.Acked != 1 {
+		t.Fatalf("legal unit did not advance after persisted skips: %+v", second)
+	}
+	if second.SkippedByPrivacy != len(bad) {
+		t.Errorf("cached privacy skip count = %d, want %d", second.SkippedByPrivacy, len(bad))
+	}
+	after := kb.dayCallsSnapshot()
+	for _, it := range bad {
+		prefix := it.Chat + "/" + it.Day
+		for _, call := range after[len(before):] {
+			if call == prefix {
+				t.Fatalf("persisted hidden unit was reread: %s", call)
+			}
+		}
+	}
+}
+
+func TestBlockedChatMetadataErrorFailsClosed(t *testing.T) {
+	hs, kb, q, items := setupExecutorStore(t, 1)
+	it := items[0]
+	kb.addDay(it.Chat, it.Day, []string{"09:00 Me: synthetic public line."}, "")
+	kb.getErr[it.Chat] = errors.New("synthetic transient metadata failure")
+
+	var logMu sync.Mutex
+	var logs strings.Builder
+	caller := &fakeCaller{failIfCalled: true}
+	sink := &memorySink{}
+	cfg := privacyTestConfig(ModePilot, caller, sink)
+	cfg.BlockChats = []string{"Secret Synthesis Room"}
+	cfg.Logf = func(format string, args ...any) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		fmt.Fprintf(&logs, format, args...)
+	}
+	beforeDayReads := kb.dayCallCount()
+	rep := runPrivacyTestRound(t, hs, kb, q, cfg)
+
+	if rep.ExcludedByChatMetaError != 1 || rep.ExcludedByBlockedChat != 0 {
+		t.Errorf("meta-error/blocked counts = %d/%d, want 1/0; rep=%+v", rep.ExcludedByChatMetaError, rep.ExcludedByBlockedChat, rep)
+	}
+	if rep.ModelCalls != 0 || rep.Replayed != 0 || rep.Committed != 0 || rep.Acked != 0 {
+		t.Errorf("metadata-fail-closed unit touched model/replay/commit/ack: %+v", rep)
+	}
+	if caller.calls.Load() != 0 || len(sink.snapshot()) != 0 {
+		t.Errorf("caller/sink touched: calls=%d commits=%d", caller.calls.Load(), len(sink.snapshot()))
+	}
+	if kb.dayCallCount() != beforeDayReads {
+		t.Error("metadata-fail-closed unit was read for its day")
+	}
+	if n, err := hs.ExtractDone().Count(); err != nil || n != 0 {
+		t.Errorf("done markers = %d, err=%v; want 0", n, err)
+	}
+	pending, err := q.PendingCount()
+	if err != nil || pending != 1 {
+		t.Errorf("pending = %d, err=%v; want item retained", pending, err)
+	}
+	logMu.Lock()
+	logText := logs.String()
+	logMu.Unlock()
+	if !strings.Contains(logText, "metadata was unavailable") {
+		t.Errorf("missing nonfatal metadata diagnostic: %q", logText)
+	}
+}
+
+func TestUnmatchedActiveFiltersAllowLegacyArchiveReplay(t *testing.T) {
+	cases := []struct {
+		name      string
+		secret    string
+		configure func(*ExecConfig)
+		guard     func() string
+	}{
+		{
+			name:   "privacy-keyword",
+			secret: "needle-unmatched",
+			configure: func(cfg *ExecConfig) {
+				cfg.PrivacyKeywords = []string{"needle-unmatched"}
+			},
+			guard: func() string { return privacyGuardID([]string{"needle-unmatched"}, nil) },
+		},
+		{
+			name:   "blocked-sender",
+			secret: "other-bot",
+			configure: func(cfg *ExecConfig) {
+				cfg.BlockSenders = []string{"other-bot"}
+			},
+			guard: func() string { return privacyGuardID(nil, []string{"other-bot"}) },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hs, kb, q, items := setupExecutorStore(t, 1)
+			it := items[0]
+			kb.addDay(it.Chat, it.Day, []string{"09:00 Me: clean public line."}, "")
+			seed := &fakeCaller{answer: synthEduAnswer}
+			if rep := runPrivacyTestRound(t, hs, kb, q, privacyTestConfig(ModeShadow, seed, nil)); rep.DoneMarked != 1 {
+				t.Fatalf("seed report = %+v", rep)
+			}
+			caller := &fakeCaller{failIfCalled: true}
+			sink := &memorySink{}
+			cfg := privacyTestConfig(ModePilot, caller, sink)
+			tc.configure(&cfg)
+			rep := runPrivacyTestRound(t, hs, kb, q, cfg)
+			if rep.Replayed != 1 || rep.ModelCalls != 0 || rep.Committed != 1 {
+				t.Fatalf("clean legacy archive was not replayed: %+v", rep)
+			}
+			if gid := tc.guard(); gid == "" || strings.Contains(gid, tc.secret) {
+				t.Fatalf("guard id must be non-empty and hash-only, got %q", gid)
+			}
+		})
+	}
+}
+
+func TestPrivateDisplayNameDoesNotInvalidateLegacyArchive(t *testing.T) {
+	hs, kb, q, items := setupExecutorStore(t, 1)
+	it := items[0]
+	kb.addDay(it.Chat, it.Day, []string{"09:00 Me: clean public line."}, "")
+	kb.metas[it.Chat] = KBMeta{ID: it.Chat, Name: "Secret Synthesis Room"}
+	seed := &fakeCaller{answer: synthEduAnswer}
+	if rep := runPrivacyTestRound(t, hs, kb, q, privacyTestConfig(ModeShadow, seed, nil)); rep.DoneMarked != 1 {
+		t.Fatalf("seed report = %+v", rep)
+	}
+
+	caller := &fakeCaller{failIfCalled: true}
+	cfg := privacyTestConfig(ModePilot, caller, &memorySink{})
+	cfg.PrivacyKeywords = []string{"Secret Synthesis"}
+	rep := runPrivacyTestRound(t, hs, kb, q, cfg)
+	if rep.Replayed != 1 || rep.ModelCalls != 0 || rep.Committed != 1 || rep.SkippedUnsafeArchive != 0 {
+		t.Fatalf("display name wrongly invalidated legacy archive: %+v", rep)
+	}
+}
+
+func TestPrivacyOnlyNameLookupIsLazyAndBoundedToExecutionBatch(t *testing.T) {
+	hs, kb, q, _ := setupExecutorStore(t, 2)
+	caller := &fakeCaller{answer: synthEduAnswer}
+	cfg := privacyTestConfig(ModePilot, caller, &memorySink{})
+	cfg.PrivacyKeywords = []string{"needle-unmatched"}
+	cfg.MaxUnitsPerRun = 1
+	rep := runPrivacyTestRound(t, hs, kb, q, cfg)
+	if rep.ModelCalls != 1 {
+		t.Fatalf("model calls = %d, want 1", rep.ModelCalls)
+	}
+	if gets := kb.getCallsSnapshot(); len(gets) != 1 {
+		t.Fatalf("metadata lookups = %v, want exactly one for the executed unit", gets)
 	}
 }
 

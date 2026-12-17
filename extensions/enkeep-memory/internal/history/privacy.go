@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
@@ -126,40 +128,83 @@ func normalizedGuardList(values []string) []string {
 	return out
 }
 
+// chatNameResolver reads each chat's display name at most once per executor
+// round. Blocked-chat prefiltering resolves names only when BlockChats is
+// non-empty; privacy-only runs resolve lazily for fresh-extraction units that
+// actually reach a model request. Concurrent workers may share one resolver.
+type chatNameResolver struct {
+	kb KBReader
+
+	mu      sync.Mutex
+	entries map[string]*chatNameEntry
+}
+
+type chatNameEntry struct {
+	once sync.Once
+	name string
+	err  error
+}
+
+func newChatNameResolver(kb KBReader) *chatNameResolver {
+	return &chatNameResolver{kb: kb, entries: make(map[string]*chatNameEntry)}
+}
+
+func (r *chatNameResolver) resolve(ctx context.Context, chat string) (string, error) {
+	r.mu.Lock()
+	e := r.entries[chat]
+	if e == nil {
+		e = &chatNameEntry{}
+		r.entries[chat] = e
+	}
+	r.mu.Unlock()
+	e.once.Do(func() {
+		meta, err := r.kb.GetChatMeta(ctx, chat)
+		if err == nil {
+			e.name = meta.Name
+		}
+		e.err = err
+	})
+	return e.name, e.err
+}
+
+func (r *chatNameResolver) name(ctx context.Context, chat string) string {
+	name, _ := r.resolve(ctx, chat)
+	return name
+}
+
 // filterBlockedChats removes queue items whose chat id or readable display name
 // matches BlockChats before shadow-done filtering, planning reads, replay,
 // extraction and commit. Excluded items stay pending, exactly like source-scope
 // exclusions, so a later configuration change can admit them without a new
-// discovery pass. Metadata is fetched at most once per chat and only when the
-// id itself did not already match; a missing/unreadable name simply leaves the
-// id-based decision in place. The returned name map is read-only after this
-// pre-filter and may be shared by the concurrent workers.
-func filterBlockedChats(ctx context.Context, items []QueueItem, kb KBReader, block []string, loadNames bool) ([]QueueItem, int, map[string]string) {
-	names := make(map[string]string)
-	if len(block) == 0 && !loadNames {
-		return items, 0, names
+// discovery pass.
+//
+// An id match needs no metadata. If the id does not match and metadata lookup
+// fails with anything other than ErrKBChatNotFound, the unit is excluded
+// fail-closed and counted separately: a transient lookup error must not turn a
+// display-name-only block into an allow decision. ErrKBChatNotFound keeps the
+// legacy id-only behavior because the chat itself is gone.
+func filterBlockedChats(ctx context.Context, items []QueueItem, block []string, names *chatNameResolver) (kept []QueueItem, excluded, metaFailed int) {
+	if len(block) == 0 {
+		return items, 0, 0
 	}
-	fetched := make(map[string]bool)
-	kept := make([]QueueItem, 0, len(items))
-	excluded := 0
+	kept = make([]QueueItem, 0, len(items))
 	for _, it := range items {
-		if len(block) > 0 && triage.BlockedChat(block, it.Chat, "") {
+		if triage.BlockedChat(block, it.Chat, "") {
 			excluded++
 			continue
 		}
-		if (len(block) > 0 || loadNames) && !fetched[it.Chat] {
-			fetched[it.Chat] = true
-			if meta, err := kb.GetChatMeta(ctx, it.Chat); err == nil {
-				names[it.Chat] = meta.Name
-			}
+		name, err := names.resolve(ctx, it.Chat)
+		if err != nil && !errors.Is(err, ErrKBChatNotFound) {
+			metaFailed++
+			continue
 		}
-		if len(block) > 0 && triage.BlockedChat(block, it.Chat, names[it.Chat]) {
+		if triage.BlockedChat(block, it.Chat, name) {
 			excluded++
 			continue
 		}
 		kept = append(kept, it)
 	}
-	return kept, excluded, names
+	return kept, excluded, metaFailed
 }
 
 // dayHasVisibleText reports whether any canonical message text remains after

@@ -280,6 +280,10 @@ type ExecReport struct {
 	// chat id or readable display name matched BlockChats. They remain pending
 	// and are not counted as processing errors.
 	ExcludedByBlockedChat int `json:"excluded_by_blocked_chat,omitempty"`
+	// ExcludedByChatMetaError counts items excluded fail-closed because a
+	// display-name block could not be evaluated after a non-not-found metadata
+	// error. They also remain pending.
+	ExcludedByChatMetaError int `json:"excluded_by_chat_meta_error,omitempty"`
 	// SkippedByPrivacy counts ranked units with no visible message lines after
 	// privacy-keyword/blocked-sender filtering. Such units never call a model,
 	// replay an archive or commit.
@@ -439,6 +443,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 	cfg := deps.Config.withDefaults()
 	now := cfg.Now()
 	nowRFC := now.UTC().Format(time.RFC3339Nano)
+	guardID := privacyGuardID(cfg.PrivacyKeywords, cfg.BlockSenders)
 	rep := &ExecReport{
 		StartedAt: nowRFC,
 		Mode:      string(cfg.Mode),
@@ -470,6 +475,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 			YieldReason:             safeLastRoundYieldReason(rep.YieldReason),
 			ExcludedBySource:        rep.ExcludedBySource,
 			ExcludedByBlockedChat:   rep.ExcludedByBlockedChat,
+			ExcludedByChatMetaError: rep.ExcludedByChatMetaError,
 			SkippedByPrivacy:        rep.SkippedByPrivacy,
 			SkippedUnsafeArchive:    rep.SkippedUnsafeArchive,
 			Processed:               rep.Processed,
@@ -489,6 +495,21 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		queue = deps.Store.TypedQueue()
 	}
 	done := deps.Store.ExtractDone()
+	privacySkipStore := deps.Store.PrivacySkips()
+	privacySkipsLoaded := false
+	if guardID != "" {
+		// The skip log is an optional liveness cache. A failure is reported but
+		// never weakens per-unit content filtering; it only means this round may
+		// re-evaluate already known skips.
+		if _, serr := privacySkipStore.RepairTornTail(); serr != nil {
+			addError("repair privacy skip tail: %v", serr)
+		}
+		if serr := privacySkipStore.Load(); serr != nil {
+			addError("load privacy skip markers: %v", serr)
+		} else {
+			privacySkipsLoaded = true
+		}
+	}
 
 	if repaired, err := queue.RepairTornTail(); err != nil {
 		return finish(), fmt.Errorf("repair queue tail: %w", err)
@@ -583,10 +604,34 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 	// Blocked chats are removed before shadow-done filtering and the bounded
 	// planning scan, so they cause neither day reads nor archive replay and
 	// cannot consume an execution slot. They stay pending like source exclusions.
-	scoped, excludedByBlockedChat, chatNames := filterBlockedChats(ctx, scoped, deps.KB, cfg.BlockChats, len(cfg.PrivacyKeywords) > 0)
+	chatNames := newChatNameResolver(deps.KB)
+	scoped, excludedByBlockedChat, excludedByChatMetaError := filterBlockedChats(ctx, scoped, cfg.BlockChats, chatNames)
 	rep.ExcludedByBlockedChat = excludedByBlockedChat
+	rep.ExcludedByChatMetaError = excludedByChatMetaError
 	if excludedByBlockedChat > 0 {
 		logf("history executor: excluded %d pending item(s) from blocked chats", excludedByBlockedChat)
+	}
+	if excludedByChatMetaError > 0 {
+		logf("history executor: excluded %d pending item(s) because blocked-chat metadata was unavailable", excludedByChatMetaError)
+	}
+	// Durable policy skips are removed before the scan-window cut as well.
+	// Their exact (QueueKey, guardID) identity makes content and policy changes
+	// automatically eligible for re-evaluation.
+	if guardID != "" && privacySkipsLoaded {
+		kept := make([]QueueItem, 0, len(scoped))
+		for _, it := range scoped {
+			key := QueueKey(it.Chat, it.Day, it.Fingerprint)
+			if rec, ok := privacySkipStore.Match(key, guardID); ok {
+				if rec.Reason == skipReasonUnsafeArchivedAnswer {
+					rep.SkippedUnsafeArchive++
+				} else {
+					rep.SkippedByPrivacy++
+				}
+				continue
+			}
+			kept = append(kept, it)
+		}
+		scoped = kept
 	}
 
 	// Shadow rounds make cumulative progress across a large backlog: exclude
@@ -629,8 +674,20 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		Keywords:     cfg.PrivacyKeywords,
 		BlockSenders: cfg.BlockSenders,
 	}
-	noVisibleLines := make(map[string]bool)
+	policySkipped := make(map[string]bool)
 	scanPrivacySkips := 0
+	scanUnsafeArchiveSkips := 0
+	recordSkip := func(it QueueItem, reason string) {
+		if guardID == "" {
+			return
+		}
+		if werr := privacySkipStore.Append(PrivacySkipRecord{
+			Key: QueueKey(it.Chat, it.Day, it.Fingerprint), Guard: guardID,
+			Reason: reason, At: nowRFC,
+		}); werr != nil {
+			addError("write privacy skip marker: %v", werr)
+		}
+	}
 	for _, it := range scanWindow {
 		key := QueueKey(it.Chat, it.Day, it.Fingerprint)
 		day, derr := deps.KB.ReadDay(ctx, it.Chat, it.Day)
@@ -641,13 +698,32 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		}
 		messages := day.Messages
 		if inputPrivacy.contentActive() {
-			messages, _ = inputPrivacy.filterMessages(messages)
+			var removedLines int
+			messages, removedLines = inputPrivacy.filterMessages(messages)
 			if !dayHasVisibleText(messages) {
-				// Exclude the unit before ranking/execution so a fully hidden day
-				// cannot consume one of the limited model batch slots.
-				noVisibleLines[key] = true
+				// Persist the skip before ranking so this unit stops consuming a
+				// scan-window slot in later rounds under the same guard.
+				recordSkip(it, skipReasonPrivacyNoVisibleLines)
+				policySkipped[key] = true
 				scanPrivacySkips++
 				continue
+			}
+			chatPrivate, _ := inputPrivacy.privateChatIdentity(it.Chat)
+			if removedLines > 0 || chatPrivate {
+				rec, has, lerr := done.Latest(it.Chat, it.Day, it.Fingerprint)
+				if lerr != nil {
+					addError("done lookup during privacy scan %s: %v", key, lerr)
+				} else if has && rec.PrivacyGuard != guardID {
+					// A legacy/differently guarded archive may contain the newly
+					// excluded line or private chat id. Move this decision into the
+					// scan so unsafe units cannot consume MaxUnitsPerRun slots.
+					// Display names are deliberately not considered: old requests
+					// never sent the readable display name as ChatName.
+					recordSkip(it, skipReasonUnsafeArchivedAnswer)
+					policySkipped[key] = true
+					scanUnsafeArchiveSkips++
+					continue
+				}
 			}
 		}
 		text := strings.Join(CanonicalDayLines(messages), "\n")
@@ -663,10 +739,10 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		// day and text are local to this iteration and become unreachable here.
 	}
 	rankWindow := scanWindow
-	if len(noVisibleLines) > 0 {
-		rankWindow = make([]QueueItem, 0, len(scanWindow)-len(noVisibleLines))
+	if len(policySkipped) > 0 {
+		rankWindow = make([]QueueItem, 0, len(scanWindow)-len(policySkipped))
 		for _, it := range scanWindow {
-			if !noVisibleLines[QueueKey(it.Chat, it.Day, it.Fingerprint)] {
+			if !policySkipped[QueueKey(it.Chat, it.Day, it.Fingerprint)] {
 				rankWindow = append(rankWindow, it)
 			}
 		}
@@ -678,7 +754,8 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		return QueuePrioritySignal{}
 	}
 	ranked := RankQueueDetailed(rankWindow, signalFn, cfg.EventPriorityEnabled)
-	rep.SkippedByPrivacy = scanPrivacySkips
+	rep.SkippedByPrivacy += scanPrivacySkips
+	rep.SkippedUnsafeArchive += scanUnsafeArchiveSkips
 	if len(ranked) > cfg.MaxUnitsPerRun {
 		ranked = ranked[:cfg.MaxUnitsPerRun]
 	}
@@ -821,8 +898,6 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		var existingRec ExtractDoneRecord
 		hadDone := false
 		privacy := inputPrivacy
-		privacy.DisplayName = chatNames[it.Chat]
-		guardID := privacyGuardID(cfg.PrivacyKeywords, cfg.BlockSenders)
 
 		// 1. Extraction-done marker. The archived answer is not loaded until the
 		// current day has passed the same privacy filter when those lists are
@@ -849,19 +924,23 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 			dayLoaded = true
 			day.Messages, removedLines = privacy.filterMessages(day.Messages)
 			if !dayHasVisibleText(day.Messages) {
+				recordSkip(it, skipReasonPrivacyNoVisibleLines)
 				oc.Status = "skipped"
 				oc.Reason = skipReasonPrivacyNoVisibleLines
 				privacySkips.Add(1)
 				return oc
 			}
-			_, namePrivate := privacy.privateChatIdentity(it.Chat)
+			chatPrivate, _ := privacy.privateChatIdentity(it.Chat)
 			if hadDone && existingRec.PrivacyGuard != guardID &&
-				(removedLines > 0 || namePrivate) {
+				(removedLines > 0 || chatPrivate) {
 				// The marker predates the exact active input guard (or was made
 				// without one), and this unit has content the old request may
 				// have included. Skip the whole unit rather than replaying that
 				// answer into state. A fresh filtered extraction is deliberately
-				// not attempted in this fail-closed branch.
+				// not attempted in this fail-closed branch. Display-name matches
+				// do not invalidate old archives because those requests never
+				// included the readable display name.
+				recordSkip(it, skipReasonUnsafeArchivedAnswer)
 				oc.Status = "skipped"
 				oc.Reason = skipReasonUnsafeArchivedAnswer
 				unsafeArchiveSkips.Add(1)
@@ -909,6 +988,11 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 			// One shared provenance value feeds BOTH the model input and the
 			// archive row below (same source as the live evidence stamping).
 			prov = archiveProvenance(ctx, deps, it, day)
+			if len(cfg.PrivacyKeywords) > 0 {
+				// Privacy-only runs do not prefetch the whole backlog's metadata.
+				// Resolve just for units reaching a fresh request, once per chat.
+				privacy.DisplayName = chatNames.name(ctx, it.Chat)
+			}
 			in := BuildDailyInput(it, day, "", cfg.Language, prov, privacy)
 			req, rerr := RenderContractRequest(it, in)
 			if rerr != nil {
@@ -1159,7 +1243,7 @@ dispatch:
 	rep.Archived = int(archived.Load())
 	rep.DoneMarked = int(doneMarked.Load())
 	rep.SkippedByPrivacy += int(privacySkips.Load())
-	rep.SkippedUnsafeArchive = int(unsafeArchiveSkips.Load())
+	rep.SkippedUnsafeArchive += int(unsafeArchiveSkips.Load())
 	rep.MemoryPeakMiB = memPeak.Load()
 	rep.MemoryYields = int(memYields.Load())
 	if ys.stopped() && rep.YieldReason == "" {
