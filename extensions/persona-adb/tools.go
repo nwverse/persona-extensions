@@ -154,6 +154,16 @@ var actionTools = []tool{
 		},
 	},
 	{
+		Name:        "personaadb_connect",
+		Description: "Connect to a wireless debugging endpoint on the node (adb connect host:port). Use after the phone's wireless-debugging port changes; pairing is done once by the owner with adb pair on the node. Write/state-changing action.",
+		InputSchema: map[string]any{
+			"type": "object", "required": []string{"address"},
+			"properties": map[string]any{
+				"address": map[string]any{"type": "string", "minLength": 9, "maxLength": 128, "description": "host:port shown under the phone's Wireless debugging screen, e.g. 192.168.1.20:37123."},
+			},
+		},
+	},
+	{
 		Name:        "personaadb_disconnect",
 		Description: "Disconnect wireless adb endpoints on the node (adb disconnect) and release the device lease. Emergency stop for one device or all.",
 		InputSchema: map[string]any{

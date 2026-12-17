@@ -67,6 +67,8 @@ func Dispatch(ctx context.Context, r *Runner, c adbwire.Call) any {
 		return rep
 	case "install":
 		return install(ctx, r, c)
+	case "connect":
+		return r.Connect(ctx, c.Address)
 	case "disconnect":
 		return r.Shell(ctx, "", []string{"disconnect"}, 15, 4096)
 	default:

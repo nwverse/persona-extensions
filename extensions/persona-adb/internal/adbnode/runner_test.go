@@ -138,3 +138,17 @@ func TestResolveADBExplicitWins(t *testing.T) {
 		t.Fatalf("got %q %v", got, err)
 	}
 }
+
+func TestConnectValidatesEndpoint(t *testing.T) {
+	r := New(fakeADBPath(t))
+	for _, bad := range []string{"", "192.168.1.5", "192.168.1.5:abc", ":34897", "192.168.1.5:"} {
+		res := r.Connect(context.Background(), bad)
+		if res.OK || res.Error != "bad_args" {
+			t.Fatalf("Connect(%q) = %+v, want bad_args", bad, res)
+		}
+	}
+	res := r.Connect(context.Background(), "10.254.72.195:34897")
+	if !res.OK {
+		t.Fatalf("Connect valid endpoint failed: %s %s", res.Error, res.Message)
+	}
+}

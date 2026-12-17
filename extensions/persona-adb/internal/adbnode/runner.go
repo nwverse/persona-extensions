@@ -372,6 +372,28 @@ func (r *Runner) LongPress(ctx context.Context, serial string, x, y, durationMs 
 	return r.Swipe(ctx, serial, x, y, x, y, durationMs)
 }
 
+// Connect runs `adb connect <host:port>` for a wireless debugging endpoint.
+func (r *Runner) Connect(ctx context.Context, address string) adbwire.Result {
+	address = strings.TrimSpace(address)
+	if !validEndpoint(address) {
+		return adbwire.Result{OK: false, Error: "bad_args", Message: "address must be host:port"}
+	}
+	return r.run(ctx, 15, 4096, "connect", address)
+}
+
+func validEndpoint(s string) bool {
+	host, port, ok := strings.Cut(s, ":")
+	if !ok || host == "" || port == "" {
+		return false
+	}
+	for _, c := range port {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func exitCode(err error) int {
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {

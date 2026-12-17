@@ -11,6 +11,7 @@ description: 通过局域网内 Persona 节点上的 adb 直接操控安卓手�
 
 - 除非用户明确指定设备，**省略 `serial`**：扩展在唯一一台 `state=device` 的设备上执行；多台在线时会要求显式 serial 或在设置里配 `allowed_serials`。
 - 先用 `personaadb_devices` / `personaadb_doctor` 确认节点、adb 与设备状态；`unauthorized` 时让用户在手机上点「允许调试」。
+- `adb devices` 为空但手机「无线调试」开着：无线调试端口每次重启/重开可能变化，向用户索取「无线调试」页显示的 `IP:端口`，调 `personaadb_connect(address="host:port")` 后再 `personaadb_devices`。**不要猜端口**；若手机提示重新配对，配对码由用户本人在节点终端执行 `adb pair <ip:配对端口>`（配对码不经过扩展），或请用户在手机上重新授权。
 - 节点离线或手机离开局域网时，工具会返回 `node_*` / 不可达错误：此时改用 `personaphone_*`（云端 relay）降级，并告知用户。
 
 ## 中文输入（重要，按实测顺序）

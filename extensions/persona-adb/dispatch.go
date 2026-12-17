@@ -27,6 +27,7 @@ type toolArgs struct {
 	DurationMs     int      `json:"duration_ms"`
 	KeyCode        int      `json:"key_code"`
 	Text           string   `json:"text"`
+	Address        string   `json:"address"`
 	LongPressMs    int      `json:"long_press_ms"`
 	TryKey279First bool     `json:"try_key279_first"`
 	UseADBKeyboard *bool    `json:"use_adbkeyboard"`
@@ -85,6 +86,8 @@ func (a *hubApp) callTool(ctx context.Context, name string, raw json.RawMessage,
 		result, callErr = a.inputText(ctx, args)
 	case "personaadb_install":
 		result, callErr = a.install(ctx, args)
+	case "personaadb_connect":
+		result, callErr = a.connect(ctx, args)
 	case "personaadb_disconnect":
 		result, callErr = a.disconnect(ctx, args)
 	default:
@@ -141,6 +144,8 @@ func auditArgv(name string, a toolArgs) []string {
 		return []string{"shell", a.Command}
 	case "personaadb_install":
 		return []string{"install", a.Path}
+	case "personaadb_connect":
+		return []string{"connect", a.Address}
 	default:
 		return nil
 	}
@@ -192,7 +197,7 @@ func (a *hubApp) routeCall(ctx context.Context, serial string, call adbwire.Call
 
 func isWriteOp(op string) bool {
 	switch op {
-	case "shell", "tap", "swipe", "key", "longpress", "text", "install", "disconnect":
+	case "shell", "tap", "swipe", "key", "longpress", "text", "install", "connect", "disconnect":
 		return true
 	default:
 		return false
@@ -316,20 +321,35 @@ func (a *hubApp) install(ctx context.Context, args toolArgs) (any, error) {
 	return res, nil
 }
 
+// nodeOnlyCall forwards a device-independent node op (connect/disconnect).
+// It must not go through authorizeSerial, which resolves an empty serial
+// against the online device set and would reject connect when zero devices
+// are currently listed (the exact situation wireless reconnect fixes).
+func (a *hubApp) nodeOnlyCall(ctx context.Context, call adbwire.Call) (adbwire.Result, error) {
+	a.mu.RLock()
+	machine := a.cfg.machine()
+	a.mu.RUnlock()
+	if machine == "" {
+		return adbwire.Result{OK: false, Error: "no_machine", Message: "no ADB jump node configured"}, nil
+	}
+	return a.nodeCall(ctx, machine, call), nil
+}
+
+func (a *hubApp) connect(ctx context.Context, args toolArgs) (any, error) {
+	address := strings.TrimSpace(args.Address)
+	if address == "" {
+		return adbwire.Result{OK: false, Error: "bad_args", Message: "address (host:port) is required"}, nil
+	}
+	return a.nodeOnlyCall(ctx, adbwire.Call{Op: "connect", Address: address})
+}
+
 func (a *hubApp) disconnect(ctx context.Context, args toolArgs) (any, error) {
 	// disconnect takes no serial in the node op; allow serial-targeted
 	// `adb disconnect <ip:port>` through shell when provided.
 	if strings.TrimSpace(args.Serial) != "" && strings.Contains(args.Serial, ":") {
-		_, res, err := a.routeCall(ctx, "", adbwire.Call{Op: "shell", Args: []string{"disconnect", args.Serial}})
-		if err != nil {
-			return res, nil
-		}
-		return res, nil
+		return a.nodeOnlyCall(ctx, adbwire.Call{Op: "shell", Args: []string{"disconnect", args.Serial}})
 	}
-	_, res, err := a.routeCall(ctx, "", adbwire.Call{Op: "disconnect"})
-	if err != nil {
-		return res, nil
-	}
+	res, _ := a.nodeOnlyCall(ctx, adbwire.Call{Op: "disconnect"})
 	a.leases = newLeaseTable()
 	return res, nil
 }

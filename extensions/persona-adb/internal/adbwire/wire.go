@@ -10,11 +10,13 @@ package adbwire
 // Call is one node-side operation. Op values are the node connector method
 // suffixes; the hub maps agent tool names to them.
 type Call struct {
-	// Op is one of: ping, devices, shell, screenshot, ui_tree, input, text,
-	// install, disconnect.
+	// Op is one of: ping, devices, connect, disconnect, shell, screenshot,
+	// ui_tree, tap, key, swipe, longpress, text, install.
 	Op string `json:"op"`
 	// Serial targets one device. Empty means the node's default adb target.
 	Serial string `json:"serial,omitempty"`
+	// Address is the host:port endpoint for Op=connect (wireless debugging).
+	Address string `json:"address,omitempty"`
 	// Args are the raw arguments for Op=shell (the shell command tokens).
 	// For structured ops they are ignored; use the typed fields instead.
 	Args []string `json:"args,omitempty"`
