@@ -67,19 +67,27 @@ def media_args(args):
     return out
 
 
-def load(kind, path, private=(), *, hook_image=False):
+def load(kind, path, private=(), *, hook_image=False, hook_image_roots=()):
     """The file at path as it will be sent: a dict with kind, path, name, size, mime, label, sha256, width/height for
     a picture, and data, its bytes. Read through one descriptor that refuses a symbolic link, so what is checked is
     what is read. private: directories (this program's data directory) nothing may be sent from."""
     if kind not in KINDS:
         raise MediaError("不支持的媒体类型：%s" % kind)
     full = _checked_path(path)
-    _refuse_secret(full)
     real = os.path.realpath(full)
-    _refuse_secret(real)
-    for root in private:
-        if root and _inside(real, os.path.realpath(root)):
-            raise MediaError("不能发送这个插件自己的数据（里面有登录凭据和聊天记录）：%s" % full)
+    in_hook_dir = (
+        hook_image
+        and kind == "image"
+        and any(root and _inside(real, os.path.realpath(root)) for root in hook_image_roots)
+        and os.path.basename(real).lower() not in SECRET_NAMES
+        and not os.path.basename(real).lower().endswith(SECRET_SUFFIXES)
+    )
+    if not in_hook_dir:
+        _refuse_secret(full)
+        _refuse_secret(real)
+        for root in private:
+            if root and _inside(real, os.path.realpath(root)):
+                raise MediaError("不能发送这个插件自己的数据（里面有登录凭据和聊天记录）：%s" % full)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
         fd = os.open(full, flags)

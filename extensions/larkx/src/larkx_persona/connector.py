@@ -1205,7 +1205,9 @@ class Connector:
                 send, body = self.backend.send_post, result["post"]
             else:
                 send = self.backend.send_image
-                body = outbound.load("image", result["image_path"], self.private_dirs, hook_image=True)
+                hook_roots = tuple(os.path.join(root, "cards") for root in self.private_dirs if root)
+                body = outbound.load("image", result["image_path"], self.private_dirs, hook_image=True,
+                                     hook_image_roots=hook_roots)
         except (AttributeError, OSError, ValueError):
             return None
         try:
