@@ -391,7 +391,7 @@ func mentionsOwner(body string, names []string) bool { return voice.Mentions(bod
 
 // BlockedSender reports whether one speaker label matches the sender block list.
 // The canonical equality and case-insensitive substring rules are shared by the
-// regular triage decision and per-line filtering in other lanes.
+// regular triage decision, fast-path filtering and the history lane.
 func BlockedSender(speaker string, block []string) bool {
 	for _, raw := range block {
 		b := strings.TrimSpace(raw)

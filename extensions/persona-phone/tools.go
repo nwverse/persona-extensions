@@ -133,7 +133,7 @@ var readTools = []tool{
 var actionTools = []tool{
 	{
 		Name:        "personaphone_run_task",
-		Description: "Dispatch a remote automation task to an auto-discovered Persona Android phone over Persona Hub's encrypted bridge using Hub.ModelComplete. Notification OTP auto-login and real-payment interception follow the phone's live safety gate switches; biometric/slider CAPTCHAs always pause into waiting_on_phone; URI schemes / deep links are strictly forbidden. Pass a lowercase UUID request_id for idempotency; if an MCP client times out while waiting on an approval card, check personaphone_list_tasks before retrying.",
+		Description: "Dispatch a remote automation task to an auto-discovered Persona Android phone over Persona Hub's encrypted bridge using Hub.ModelComplete. Notification OTP auto-login and real-payment interception follow the phone's live safety gate switches; biometric/slider CAPTCHAs always pause into waiting_on_phone; URI schemes / deep links are strictly forbidden. Pass a lowercase UUID request_id for idempotency; if an MCP client times out while waiting on an approval card, check personaphone_list_tasks before retrying. To allow the verified paste fallback for a custom field that rejects input_text, first write the non-sensitive text with the Persona clipboard tool (phone_clipboard_set), compute its SHA-256 over the exact UTF-8 text, and pass it as clipboard_sha256; paste stays disabled without it.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"goal"},
@@ -143,6 +143,17 @@ var actionTools = []tool{
 				"request_id":      map[string]any{"type": "string", "minLength": 36, "maxLength": 36},
 				"device":          deviceSchema,
 				"max_steps":       map[string]any{"type": "integer", "minimum": minTaskMaxSteps, "maximum": maxTaskMaxSteps, "description": "Optional maximum automation steps for this task (5-60). Overrides extension default_max_steps (default 40)."},
+				"clipboard_sha256": map[string]any{
+					"type":        "string",
+					"pattern":     "^[a-f0-9]{64}$",
+					"description": "Optional lowercase SHA-256 hex digest of the exact non-sensitive text this task wrote to the phone clipboard via Persona's clipboard tool. When set, the planner may use action=paste only after input_text fails on a focused non-sensitive field; the phone verifies the live clipboard hash atomically before pasting. Never send a hash for passwords, codes or secrets.",
+				},
+				"clipboard_nonce": map[string]any{
+					"type":        "string",
+					"minLength":   8,
+					"maxLength":   128,
+					"description": "Optional write-ledger nonce returned by phone_clipboard_set on builds that provide it; paired with clipboard_sha256 so the phone can confirm the clip was written by Persona for this task.",
+				},
 			},
 		},
 	},

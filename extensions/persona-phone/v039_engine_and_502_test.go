@@ -83,7 +83,7 @@ func TestV039MaxStepsConfigAndValidation(t *testing.T) {
 	if err := json.Unmarshal(manifest, &parsed); err != nil {
 		t.Fatalf("unmarshal manifest: %v", err)
 	}
-	if parsed.Version != "0.4.10" {
+	if parsed.Version != "0.4.13" {
 		t.Fatalf("manifest version = %q, want 0.4.10", parsed.Version)
 	}
 	rawProp, ok := parsed.Configuration.Properties["default_max_steps"]

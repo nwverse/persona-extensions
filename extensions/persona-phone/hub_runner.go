@@ -71,10 +71,10 @@ var hubActionJSONSchema = json.RawMessage(`{
   "properties": {
     "action": {
       "type": "string",
-      "description": "Action to perform. Always include required top-level fields: tap/double_tap/long_press require ref; tap_xy requires x,y; swipe requires x1,y1,x2,y2; input_text requires text; launch_app requires app.",
+      "description": "Action to perform. Always include required top-level fields: tap/double_tap/long_press require ref; tap_xy requires x,y; swipe requires x1,y1,x2,y2; input_text requires text; launch_app requires app. paste takes no text: it pastes the task's verified clipboard content into the single focused non-sensitive field (optional ref); it is only allowed when the task carries a clipboard proof and input_text failed.",
       "enum": [
         "tap", "tap_xy", "double_tap", "long_press", "swipe", "scroll",
-        "input_text", "press_back", "press_home", "press_recents",
+        "input_text", "paste", "press_back", "press_home", "press_recents",
         "launch_app", "list_apps", "wait", "inspect_screen",
         "fill_verification_code", "read_verification_code",
         "ask_user", "hand_to_user", "finish"
@@ -251,6 +251,8 @@ type hubManagedTask struct {
 	visionFallback        bool
 	visionFallbackReason  string
 	maxStepsOverride      int
+	clipboardProof        string        // lowercase SHA-256 of the task's verified clipboard text; empty disables paste
+	clipboardNonce        string        // optional device write-ledger nonce paired with the proof
 	txt                   *runTexts     // phone-facing texts, fixed when the task starts
 	notifyCh              chan struct{} // closed and replaced on every state mutation
 }
@@ -549,6 +551,29 @@ func (r *hubRunner) startWithOrigin(
 	return r.startWithOriginAndMaxSteps(dev, hub, bridge, goal, conversationID, requestID, originConversationID, 0, onDeviceError)
 }
 
+// startWithVerifiedClipboard is the run_task entry point that carries the
+// caller-provided SHA-256 proof of the clipboard text this task is allowed to
+// paste. An empty proof keeps paste disabled for the task.
+func (r *hubRunner) startWithVerifiedClipboard(
+	dev deviceEntry,
+	hub hubClient,
+	bridge *phoneControlBridge,
+	goal, conversationID, requestID, originConversationID string,
+	maxStepsOverride int,
+	clipboardProof, clipboardNonce string,
+	onDeviceError func(string, error),
+) (remoteTask, error) {
+	proof, err := normalizeClipboardProof(clipboardProof)
+	if err != nil {
+		return remoteTask{}, err
+	}
+	nonce, err := normalizeClipboardNonce(clipboardNonce)
+	if err != nil {
+		return remoteTask{}, err
+	}
+	return r.startWithOriginAndMaxStepsWithProof(dev, hub, bridge, goal, conversationID, requestID, originConversationID, maxStepsOverride, proof, nonce, onDeviceError)
+}
+
 func (r *hubRunner) startWithOriginAndMaxSteps(
 	dev deviceEntry,
 	hub hubClient,
@@ -557,11 +582,23 @@ func (r *hubRunner) startWithOriginAndMaxSteps(
 	maxStepsOverride int,
 	onDeviceError func(string, error),
 ) (remoteTask, error) {
+	return r.startWithOriginAndMaxStepsWithProof(dev, hub, bridge, goal, conversationID, requestID, originConversationID, maxStepsOverride, "", "", onDeviceError)
+}
+
+func (r *hubRunner) startWithOriginAndMaxStepsWithProof(
+	dev deviceEntry,
+	hub hubClient,
+	bridge *phoneControlBridge,
+	goal, conversationID, requestID, originConversationID string,
+	maxStepsOverride int,
+	clipboardProof, clipboardNonce string,
+	onDeviceError func(string, error),
+) (remoteTask, error) {
 	if hub == nil || bridge == nil {
 		return remoteTask{}, errors.New("Persona Hub bridge is unavailable; ensure models and device.relay:phone_control permissions are granted")
 	}
 
-	sig := fmt.Sprintf("%s\x00%s\x00%d", goal, conversationID, maxStepsOverride)
+	sig := fmt.Sprintf("%s\x00%s\x00%d\x00%s\x00%s", goal, conversationID, maxStepsOverride, clipboardProof, clipboardNonce)
 	if requestID != "" {
 		key := dev.id + ":" + requestID
 		r.mu.RLock()
@@ -622,6 +659,8 @@ func (r *hubRunner) startWithOriginAndMaxSteps(
 		answerCh:         make(chan string, 1),
 		cancelFn:         cancel,
 		maxStepsOverride: maxStepsOverride,
+		clipboardProof:   clipboardProof,
+		clipboardNonce:   clipboardNonce,
 		notifyCh:         make(chan struct{}),
 	}
 	mt.addEventLocked(0, "task_start", fmt.Sprintf("Started Hub-hosted task on %s (model_mode=hub_proxy, max_steps=%d)", dev.name, r.resolveMaxSteps(maxStepsOverride)))
@@ -1563,7 +1602,8 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 			promptObs.PromptSummary = visualSparsePromptSummary(obs)
 		}
 		factRecapNote := buildVisualFactRecapNote(recentVisualFacts)
-		obsText := buildHubObservationPrompt(mt.task.Goal, step, maxSteps, lastFeedback, promptObs, emptyDiagNote, factRecapNote, stagnationWarn, visionNote)
+		pasteGrantNote := buildPasteGrantNote(mt.clipboardProof, dev.capabilities)
+		obsText := buildHubObservationPrompt(mt.task.Goal, step, maxSteps, lastFeedback, promptObs, emptyDiagNote, factRecapNote, stagnationWarn, visionNote, pasteGrantNote)
 		history = trimHubHistory(history, hubHistoryMaxMessages)
 		msgs := make([]wire.ModelMessage, 0, len(history)+1)
 		msgs = append(msgs, history...)
@@ -1614,6 +1654,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 			fallbackObsText := buildHubObservationPrompt(
 				mt.task.Goal, step, maxSteps, lastFeedback, obs, emptyDiagNote, factRecapNote, stagnationWarn,
 				fmt.Sprintf("Vision fallback note: bound model does not support image input (%s); continuing in text-only accessibility mode without screenshots.", reason),
+				pasteGrantNote,
 			)
 			obsText = fallbackObsText
 			fallbackMsgs := make([]wire.ModelMessage, 0, len(history)+1)
@@ -1643,6 +1684,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 				fallbackObsText := buildHubObservationPrompt(
 					mt.task.Goal, step, maxSteps, lastFeedback, obs, emptyDiagNote, factRecapNote, stagnationWarn,
 					"Vision token-budget fallback note: screenshot planning was cut off at max_tokens twice; continuing this step in text-only mode without the screenshot. Prefer concise JSON using @eN refs or scroll(distance=\"long\"); do not guess tap_xy coordinates.",
+					pasteGrantNote,
 				)
 				obsText = fallbackObsText
 				fallbackMsgs := make([]wire.ModelMessage, 0, len(history)+1)
@@ -2021,6 +2063,32 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 			continue
 		}
 
+		// Verified clipboard paste gate: proof, device capability and the
+		// non-sensitive focused target are all checked before any RPC. The hash
+		// is forwarded so the phone re-verifies the live clip atomically.
+		if execAction == "paste" {
+			if block := pastePreflight(mt.clipboardProof, dev, obs, params); block != "" {
+				mt.mu.Lock()
+				mt.addEventLocked(step, "action_blocked", "paste: "+clipText(block, 240))
+				mt.mu.Unlock()
+				lastFeedback = block
+				localValidationRetries++
+				if localValidationRetries <= hubMaxLocalFixRetries {
+					step--
+				}
+				continue
+			}
+			// paste never carries text of its own: strip any stray text/clear
+			// args so the phone cannot be talked into writing model-supplied
+			// content instead of the hash-verified clip.
+			delete(params, "text")
+			delete(params, "clear_first")
+			params["expected_sha256"] = mt.clipboardProof
+			if mt.clipboardNonce != "" {
+				params["clip_nonce"] = mt.clipboardNonce
+			}
+		}
+
 		// Compare physical coordinates after screenshot scaling. A match in the
 		// accessibility tree may be a control underneath a floating keyboard.
 		if imeBlocksTap(execAction, params, obs, sentImage) {
@@ -2185,9 +2253,18 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 		} else {
 			safeErr := mt.scrub(actRes.Error)
 			feedback = fmt.Sprintf("Action %s failed: %s", execAction, safeErr)
-			mt.mu.Lock()
-			mt.addEventLocked(step, "action_failed", fmt.Sprintf("%s: %s", execAction, safeErr))
-			mt.mu.Unlock()
+			if execAction == "paste" {
+				// A hash mismatch or missing ACTION_PASTE target is not something
+				// the planner should work around by tapping menus or keys.
+				feedback = "Action paste failed: " + safeErr + ". Do not retry paste, tap the system Paste menu or IME clipboard candidate, or tap keyboard keys; call hand_to_user with the field and reason."
+				mt.mu.Lock()
+				mt.addEventLocked(step, "action_failed", "paste: "+clipText(safeErr, 240))
+				mt.mu.Unlock()
+			} else {
+				mt.mu.Lock()
+				mt.addEventLocked(step, "action_failed", fmt.Sprintf("%s: %s", execAction, safeErr))
+				mt.mu.Unlock()
+			}
 		}
 
 		history = append(history,
@@ -2682,7 +2759,8 @@ func buildHubSystemPrompt(policy safetyPolicy) string {
 	b.WriteString("Respond ONLY with one valid JSON object matching the provided JSON Schema.\n\n")
 	b.WriteString("Rules:\n")
 	b.WriteString("1. Prefer element refs (tap, input_text, scroll) from the accessibility tree and copy each ref EXACTLY including its leading @ (e.g. @e3); for input_text use the intended editable ref when available; use tap_xy only when no ref matches. Always put required parameters as top-level JSON fields — examples: {\"action\":\"tap\",\"ref\":\"@e3\",\"narration\":\"Tap Sign in\"}, {\"action\":\"tap_xy\",\"x\":540,\"y\":1200,\"narration\":\"Tap banner\"}, {\"action\":\"input_text\",\"ref\":\"@e4\",\"text\":\"hello\",\"narration\":\"Type query\"}.\n")
-	b.WriteString("   - Enter the ENTIRE string in one input_text. If an empty non-sensitive search field is clearly focused with ime_visible=true but no editable node, omit ref. Never guess another field, tap keyboard keys (including Pinyin), use a clipboard, or echo input in narration. Verify the result before proceeding. If unavailable or uncertain, hand_to_user without retrying. Passwords require handoff. Use fill_verification_code only for verification codes.\n")
+	b.WriteString("   - Enter the ENTIRE string in one input_text. If an empty non-sensitive search field is clearly focused with ime_visible=true but no editable node, omit ref. Never guess another field, tap keyboard keys (including Pinyin), or echo input in narration. Verify the result before proceeding. If unavailable or uncertain, hand_to_user without retrying. Passwords require handoff. Use fill_verification_code only for verification codes.\n")
+	b.WriteString("   - PASTE (action=\"paste\") is the ONLY clipboard exception and is gated: use it ONLY when (a) a task note says \"Verified clipboard paste is ARMED\" (the run was started with a clipboard_sha256 proof), (b) input_text has already failed on this exact non-sensitive custom field (for example a custom View that rejects ACTION_SET_TEXT), (c) the target is the currently focused editable-looking field — pass its exact @eN ref when one exists, otherwise omit ref for the single focused field. The phone verifies the clipboard hash before pasting; never supply text to paste, never read or guess clipboard contents, and never long-press or tap the system Paste menu or any IME clipboard candidate yourself. Never paste into a password/PIN/verification-code/CAPTCHA field or any field marked secret. If the ARMED note is absent or the phone rejects paste, hand_to_user instead of retrying.\n")
 	b.WriteString("2. To open or switch to an app, ALWAYS call launch_app directly (package name or app label from list_apps; prefer_virtual_display defaults to true so it launches cleanly in the background virtual display without disturbing the user's main screen or Persona overlay). NEVER call press_home before launch_app (especially when the current foreground is Persona itself or its overlay), and NEVER use URI schemes / deep links (taobao://, alipays://, meituan://, weixin://, intent://, etc.).\n")
 	b.WriteString("3. Normal actions (submit forms, toggle settings, send messages, search) execute directly.\n")
 	if policy.AllowNotificationOtpAutoLogin {
@@ -2817,7 +2895,7 @@ func normalizeActionParams(action string, params map[string]any, obs screenObser
 		}
 	}
 
-	if action == "input_text" || action == "fill_verification_code" {
+	if action == "input_text" || action == "fill_verification_code" || action == "paste" {
 		// An explicit ref is binding, including non-editable parents and stale refs.
 		if _, named := params["ref"]; !named {
 			var focused, only string
@@ -3334,6 +3412,11 @@ func summarizeStepTarget(action string, params map[string]any) string {
 		if ref, ok := params["ref"].(string); ok && strings.TrimSpace(ref) != "" {
 			return strings.TrimSpace(ref)
 		}
+	case "paste":
+		if ref, ok := params["ref"].(string); ok && strings.TrimSpace(ref) != "" {
+			return strings.TrimSpace(ref)
+		}
+		return "focused"
 	case "launch_app":
 		if app, ok := params["app"].(string); ok && strings.TrimSpace(app) != "" {
 			return strings.TrimSpace(app)

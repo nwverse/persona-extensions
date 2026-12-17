@@ -199,6 +199,62 @@ func buildFastStagingStore(base *store.State, now time.Time) *store.Store {
 	}
 }
 
+// fastLineVisible is the single admission predicate for raw lines read by the
+// fast path. Privacy keywords and blocked senders are excluded before cue
+// matching and before Shown is built, using the same matchers as regular triage.
+// The fast path applies them per line and is intentionally stricter: regular
+// triage can still include blocked-sender lines after the owner has spoken,
+// while the fast path never sends a blocked sender's line to the model.
+func fastLineVisible(body, speaker string, cfg Config) bool {
+	if triage.PrivateLine(body, cfg.PrivateKeywords) {
+		return false
+	}
+	return !triage.BlockedSender(speaker, cfg.BlockSenders)
+}
+
+type fastUnitScan struct {
+	top         int
+	hitBase     bool
+	hitExpanded bool
+	hitFact     bool
+	factCueHits int
+}
+
+// scanFastUnitCues advances the unit cursor and evaluates cues only on lines
+// admitted by fastLineVisible. Keeping the counters here makes the privacy
+// gate unconditional for every cue family.
+func scanFastUnitCues(u *Unit, last int, chatBlocked, includeDecisions, expandedEnabled, factCueEnabled bool, cfg Config) fastUnitScan {
+	scan := fastUnitScan{top: last}
+	for _, l := range u.Lines {
+		if l.N <= last {
+			continue
+		}
+		scan.top = max(scan.top, l.N)
+		// Blocked conversations, private lines and blocked senders may advance
+		// the cursor, but they must neither trigger a cue nor become visible
+		// to the extraction model.
+		if chatBlocked || !fastLineVisible(l.Body, l.Speaker, cfg) {
+			continue
+		}
+		if u.Who[l.N] != entry.WhoSelf || strings.HasPrefix(l.Body, relay.RelayedMark) {
+			continue
+		}
+		if matched, expOnly := MatchesFastCue(l.Body, includeDecisions, expandedEnabled); matched {
+			if expOnly {
+				scan.hitExpanded = true
+			} else {
+				scan.hitBase = true
+			}
+		}
+		// Match fact-class correction or direct core-slot statement cues.
+		if factCueEnabled && MatchesFastFactCue(l.Body) {
+			scan.hitFact = true
+			scan.factCueHits++
+		}
+	}
+	return scan
+}
+
 // RunFast looks at today's assistant conversations (S1) and direct-human/coding-agent sessions (S3)
 // past where it last stopped and digests those where the user corrected or directed the assistant.
 //
@@ -326,39 +382,16 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		includeDecisions := sessionCls == entry.SessionDirectHuman
 		key := u.Ref + "@" + day
 		last := effectiveSeen[key]
-		top := last
-		hitBase, hitExpanded, hitFact := false, false, false
-		for _, l := range u.Lines {
-			if l.N <= last {
-				continue
-			}
-			top = max(top, l.N)
-			// Private lines may advance the cursor, but they must neither trigger
-			// a fast-path cue nor become visible to the extraction model.
-			if triage.PrivateLine(l.Body, cfg.PrivateKeywords) {
-				continue
-			}
-			if u.Who[l.N] == entry.WhoSelf && !strings.HasPrefix(l.Body, relay.RelayedMark) {
-				if matched, expOnly := MatchesFastCue(l.Body, includeDecisions, expandedEnabled); matched {
-					if expOnly {
-						hitExpanded = true
-					} else {
-						hitBase = true
-					}
-				}
-				// Match fact-class correction or direct core-slot statement cues.
-				if factCueEnabled && MatchesFastFactCue(l.Body) {
-					hitFact = true
-					factCueHits++
-				}
-			}
-		}
+		chatBlocked := triage.BlockedChat(cfg.BlockChats, u.Meta.ID, u.Meta.Name)
+		scan := scanFastUnitCues(u, last, chatBlocked, includeDecisions, expandedEnabled, factCueEnabled, cfg)
+		top := scan.top
+		factCueHits += scan.factCueHits
 		if top != last {
 			effectiveSeen[key] = top
 			seenUpdates[key] = top
 		}
-		hit := hitBase || hitExpanded || hitFact
-		expandedOnly := hitExpanded && !hitBase
+		hit := scan.hitBase || scan.hitExpanded || scan.hitFact
+		expandedOnly := scan.hitExpanded && !scan.hitBase
 		if !hit || reads+n >= fastMost {
 			continue
 		}
@@ -367,7 +400,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 			Action: triage.Include, Tier: triage.TierOwn, Shown: map[int]bool{},
 		}
 		for _, l := range u.Lines {
-			if triage.PrivateLine(l.Body, cfg.PrivateKeywords) {
+			if !fastLineVisible(l.Body, l.Speaker, cfg) {
 				continue
 			}
 			d.Shown[l.N] = true

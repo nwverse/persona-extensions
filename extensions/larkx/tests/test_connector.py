@@ -307,6 +307,32 @@ class ConnectorTest(unittest.TestCase):
             with self.assertRaises(RpcError):
                 page(before=invalid)
 
+    def test_read_receipt_uses_stored_position_and_explicit_action_only(self):
+        calls = []
+        self.backend.mark_read = lambda *args: calls.append(args) or True
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 7))
+        self.c.on_message(message("m2", "c1", 8))
+        args = {"chat": "c1", "message_id": "m1", "position": 999}
+        request = {"name": "larkx_mark_read", "args": args, "request_id": "read1"}
+        for mid, options in (("own", {"sender": ME}), ("system", {"msg_type": "SYSTEM"}),
+                             ("reply", {"in_topic": True}), ("unpositioned", {"position": 0})):
+            self.c.on_message(message(mid, "c1", **{"position": 9, **options}))
+            with self.assertRaises(RpcError):
+                self.c.actions_do(dict(request, args=dict(args, message_id=mid)))
+        with self.assertRaises(RpcError):
+            self.c.actions_do(dict(request, request_id=""))
+        for invalid in ({"chat": "c2"}, {"message_id": "unknown"}):
+            with self.assertRaises(RpcError):
+                self.c.actions_do(dict(request, args=dict(args, **invalid)))
+        self.assertIn("已读", self.c.actions_describe(request)["summary"])
+        self.assertEqual(calls, [])
+        self.assertEqual(self.c.actions_do(request), self.c.actions_do(request))
+        self.assertEqual(calls, [("c1", 7, ["m1"])])
+        self.backend.mark_read = lambda *args: False
+        with self.assertRaises(RpcError):
+            self.c.actions_do(dict(request, request_id="read2"))
+
     def test_react_requires_chat_and_confirmation_and_verifies_the_result(self):
         args = {"chat": "c1", "message_id": "m1", "key": "OK", "active": True}
         p = {"name": "larkx_react", "args": args, "request_id": "r1"}

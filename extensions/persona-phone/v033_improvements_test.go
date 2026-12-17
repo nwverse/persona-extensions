@@ -52,8 +52,8 @@ func TestV033ManifestConciseAndPreferredModels(t *testing.T) {
 	if err := json.Unmarshal(manifest, &parsed); err != nil {
 		t.Fatalf("parse manifest: %v", err)
 	}
-	if parsed.Version != "0.4.10" {
-		t.Fatalf("expected version 0.4.10, got %s", parsed.Version)
+	if parsed.Version != "0.4.13" {
+		t.Fatalf("expected version 0.4.13, got %s", parsed.Version)
 	}
 	if n := utf8.RuneCountInString(parsed.Description); n > 100 {
 		t.Fatalf("description should be concise (<=100 runes), got %d: %s", n, parsed.Description)

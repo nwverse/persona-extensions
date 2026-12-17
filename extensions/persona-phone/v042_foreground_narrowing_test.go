@@ -323,7 +323,7 @@ func TestV042ManifestVersion(t *testing.T) {
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatalf("unmarshal manifest: %v", err)
 	}
-	if manifest.ID != "persona-phone" || manifest.Version != "0.4.10" {
+	if manifest.ID != "persona-phone" || manifest.Version != "0.4.13" {
 		t.Fatalf("manifest = %+v, want persona-phone 0.4.10", manifest)
 	}
 }
