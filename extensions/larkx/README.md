@@ -23,6 +23,71 @@ Read this before installing:
 - [Development and tests](../../docs/development.md#add-a-python-extension)
 - [Manifest](persona-extension.json)
 
+## Local command routes
+
+Keep private routing choices outside the package in `routes.json` in the extension data directory. `LARKX_ROUTES_FILE` overrides that path. Restart the extension after changes. A missing file keeps the built-in behavior. Invalid JSON, unknown fields and duplicate commands fail initialization.
+
+```json
+{
+  "tier_aliases": {"quick": "standard"},
+  "tier_machines": {"standard": ["worker"]},
+  "routes": [
+    {
+      "prefixes": ["/quick", "/review"],
+      "direct": true,
+      "session_mode": "per_chat_ttl",
+      "session_key": "work",
+      "ttl_seconds": 3600,
+      "tier": "standard",
+      "tags": ["work"],
+      "allow_tier_override": true,
+      "allow_trace_flag": true,
+      "ack_text": "Starting",
+      "followup_ack_text": "Continuing",
+      "suffix": "",
+      "outbound_hook": {
+        "command": ["/opt/local/bin/render"],
+        "timeout_seconds": 5,
+        "allow_own_chat": true,
+        "allow_group": false,
+        "allow_dm": false
+      }
+    },
+    {"prefix": "/archive", "session_mode": "new_each"}
+  ]
+}
+```
+
+The owner's `/agent /quick task` hands `/quick task` to the hub. The configured agent prefix replaces `/agent`. Enable `direct` to accept `/quick task` on its own. Prefixes follow the existing case-insensitive command and delimiter rules. Incoming command hooks still run first. A direct local rule takes priority over `agent_command_threads`. Use `prefix` or `prefixes`. Aliases share `session_key` (defaulting to the first command name).
+
+| `session_mode` | Conversation |
+| --- | --- |
+| `thread` (default) | One per chat and root message |
+| `dedicated` | Shared across direct chats, separate per group |
+| `global_ttl` | Shared across chats until the fixed deadline |
+| `per_chat_ttl` | One per chat until the fixed deadline |
+| `new_each` | One per request |
+
+TTL modes require `ttl_seconds` between 1 and 31536000. They persist in SQLite. `reset_on_reply` can list reply substrings that retire the corresponding TTL conversation. Shared conversations can carry context across chats. Set `include_context` to false to omit the forwarded history. Explicit quotes and attached images still travel with the request.
+
+`allow_trace_flag` consumes standalone `--trace-on` or `-trace-on` and starts fresh for this request, replacing the current TTL session. `allow_tier_override` accepts `--tier NAME`, `--tier=NAME` and `--NAME` for configured aliases. Tier, tags and candidate machines are hints for newly created conversations. Optional top-level `agent_defaults` accepts `allow_tier_override` and `suffix` for ordinary agent requests.
+
+`ack_text` accepts a line or an object mapping lowercase prefixes to lines. A reply under an existing root uses `followup_ack_text` if set, except on reset. Omitting `suffix` keeps the AI disclosure. An empty string removes it. Choose an appropriate disclosure for each destination.
+
+### Outbound hook
+
+Install only trusted local programs. Keep the config and executable in private directories with modes `0600` and `0700` respectively. Use absolute paths for executables, scripts and positional file arguments. Flags are passed literally. The connector checks file ownership (current user or root) and rejects group or world write access. The child runs without a shell, with `/` as working directory and only a system `PATH`. It receives sensitive message content. All scopes default to false. Self-chat has a separate switch from other direct chats.
+
+The hook runs on a channel RPC worker after claiming the ref. `channel.send` handles normal replies. The optional `channel.reply` alias marks an asynchronous reply and uses the same ref space. Pushes and acknowledgements bypass rendering. Stdin is a JSON object with `ref`, `route_prefix`, `command_text`, `reply_text` (before suffix), `chat_id`, `chat_kind` (`dm` or `group`), `chat_name`, `is_own_chat`, `reply_to`, `root` (resolved destination) and `is_async_reply`.
+
+- Return a single JSON object. Choose exactly one of `post`, `image_path` and `message_id` for a handled reply. Native rendering uses the signed-in account, original destination and reply mode. Include any desired signature in the rendered content.
+- For a native post, return `{"handled":true,"post":{"title":"Result","content":[[{"tag":"text","text":"Summary","style":["bold"]}],[{"tag":"a","text":"Details","href":"https://example.org"}]]}}`. Title and bold style are optional. Each row is a paragraph of text and HTTP(S) links.
+- For a native image, return `{"handled":true,"image_path":"/absolute/private/card.png"}`. This authorizes automatic upload of the checked bytes without a separate confirmation. Generate a fresh file in a private directory outside extension data. Never copy a path from message text. Use canonical paths, no symlinks, trusted ownership and no group or world writes. Standard image signatures, private path exclusions and the 10 MiB limit apply. Clean up old files on subsequent runs.
+- Write `{"handled":true,"message_id":"result"}` to stdout only after confirmed external delivery. Optional single-line `receipt_text` goes back to the original conversation once, best effort.
+- Native preparation errors, upload failures and explicit rejection fall back to the original sender under the same claim. Once a gateway request may have arrived, a timeout or missing message id leaves the claim pending to prevent duplicate replies.
+- Write `{"handled":false,"fallback_text":"safe text"}` to substitute an adapter-sanitized body. Otherwise the original reply and configured suffix go through the regular sender. A timeout (default 5 seconds, maximum 30), nonzero exit or invalid output also takes this path. Keep stdout within 64 KiB.
+- Deduplicate deliveries by `ref` in the adapter. Set a shorter deadline for external calls. If the external service accepts a message but the adapter loses its response, local claims cannot prevent a second copy via fallback.
+
 ## Send real mentions
 
 The read-only `larkx_history` tool pages through a known chat by position. Follow its exclusive `before` cursor until zero, even across gaps. Backfilled messages support media, replies and reactions without generating archive events or inbox items. `larkx_message_emotions` accepts `include_mine` for the signed-in user's own keys. No participant list is returned. The gated action `larkx_react` sets or clears one reaction and verifies it by reading membership back.

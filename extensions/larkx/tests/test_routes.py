@@ -1,0 +1,291 @@
+"""External command routing and claimed delivery through a local process."""
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import test_agent
+from larkx_persona.real import SendPreparationError, SendRejectedError
+from larkx_persona.routes import load_routes
+from larkx_persona.wire import RpcError
+from test_connector import ME, message
+
+
+class RoutesTest(unittest.TestCase):
+    receive = test_agent.CommandThreadTest.receive
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.config = self.root / "routes.json"
+        self.script = self.root / "render.py"
+        self.calls = self.root / "calls"
+        self.params = {"ref": "answer", "reply_to": "request", "text": "body"}
+
+    def start(self, *rules, **settings):
+        self.config.write_text(json.dumps(dict(routes=rules, **settings)), encoding="utf-8")
+        self.config.chmod(0o600)
+        test_agent.CommandThreadTest.initialize(self, data_dir=str(self.root))
+
+    def request(self, text="/quick check", ident="request", chat="direct", kind="dm", **kwargs):
+        return message(ident, chat, 1, sender=ME, kind=kind, text=text, **kwargs)
+
+    def adapter(self, body, **options):
+        self.script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys, time\n"
+            "payload = json.load(sys.stdin)\n"
+            f"with open({str(self.calls)!r}, 'a') as output:\n"
+            "    print(json.dumps(payload), file=output)\n" + body, encoding="utf-8")
+        self.script.chmod(0o700)
+        return {"command": [str(self.script)], "timeout_seconds": 2, **options}
+
+    def delivery(self, body, **options):
+        hook = self.adapter(body, allow_dm=True, **options)
+        self.start({"prefix": "/quick", "direct": True, "suffix": "", "outbound_hook": hook})
+        self.receive(self.request())
+
+    def test_file_override_missing_and_validation(self):
+        self.assertEqual(load_routes(self.root, "/agent"), {})
+        with mock.patch.dict(os.environ, LARKX_ROUTES_FILE=str(self.config)):
+            for rule in ({"prefix": "/agent"}, {"prefixes": ["/Quick", "/quick"]},
+                         {"prefix": "/quick", "direct": "false"},
+                         {"prefix": "/quick", "session_mode": "global_ttl", "ttl_seconds": 0},
+                         {"prefix": "/quick", "outbound_hook": {"command": "bad"}}):
+                self.config.write_text(json.dumps({"routes": [rule]}))
+                with self.assertRaises(ValueError):
+                    load_routes("/", "/agent")
+            self.config.write_text('{"routes":[{"prefix":"/quick"}]}')
+            self.assertIn("/quick", load_routes("/", "/agent"))
+
+    def test_alias_flags_context_and_acknowledgements(self):
+        self.start({"prefixes": ["/quick", "/review"], "direct": True, "tier": "standard",
+                    "tags": ["work"], "allow_trace_flag": True, "allow_tier_override": True,
+                    "ack_text": "Starting", "followup_ack_text": "Continuing", "include_context": False},
+                   tier_aliases={"brief": "short"}, tier_machines={"short": ["worker"]})
+        first = self.receive(self.request("/AGENT /Quick：check --tier BRIEF"))
+        self.assertEqual(first["text"], "/Quick：check")
+        self.assertEqual(first["tier"], "short")
+        self.assertEqual(first["candidate_machines"], ["worker"])
+        self.assertEqual(first["default_tags"], ["work"])
+        self.assertNotIn("forward", first)
+        second = self.receive(self.request("/review --brief", "next", root="request"))
+        self.assertEqual(first["thread"], second["thread"])
+        self.assertEqual(second["tier"], "short")
+        reset = self.receive(self.request("/review --trace-on", "reset", root="request"))
+        self.assertNotEqual(first["thread"], reset["thread"])
+        self.assertEqual(reset["tier"], "standard")
+        self.assertEqual([sent[1] for sent in self.backend.sent], ["Starting", "Continuing", "Starting"])
+        self.assertIsNone(self.c._agent_request(self.request("/quickly"), ME))
+
+    def test_scopes_fixed_ttl_and_stale_invalidation(self):
+        self.start({"prefix": "/review", "session_mode": "per_chat_ttl", "ttl_seconds": 60,
+                    "reset_on_reply": ["expired"]},
+                   {"prefix": "/archive", "session_mode": "global_ttl", "ttl_seconds": 60})
+        self.assertIsNone(self.c._agent_request(self.request("/review"), ME))
+        first = self.receive(self.request("/agent /review --tier=brief"))
+        self.assertEqual(first["text"], "/review --tier=brief")
+        for rule in self.c.routes.values():
+            def session(ident, chat, now, reset=False):
+                return rule.session(self.c.store, self.request(ident=ident, chat=chat), now, reset)[0]
+
+            start = session("first", "one", 100)
+            self.assertEqual(start, session("second", "one", 159))
+            self.assertEqual(start == session("third", "two", 159), rule.command == "/archive")
+            fresh = session("fresh", "one", 160)
+            self.assertNotEqual(start, fresh)
+            rule.invalidate(self.c.store, self.request(ident="first", chat="one"), "expired")
+            self.assertEqual(fresh, session("again", "one", 161))
+            self.assertNotEqual(fresh, session("reset", "one", 162, True))
+        self.c.channel_send(dict(self.params, text="expired"))
+        self.assertNotEqual(first["thread"], self.receive(self.request("/agent /review", "new"))["thread"])
+
+    def test_dedicated_groups_new_each_and_suffix(self):
+        self.start({"prefix": "/quick", "direct": True, "session_mode": "dedicated", "suffix": "Signed"},
+                   {"prefix": "/archive", "direct": True, "session_mode": "new_each", "suffix": ""})
+        first = self.receive(self.request())
+        self.assertEqual(first["thread"], self.receive(self.request(ident="next", chat="other"))["thread"])
+        self.assertNotEqual(first["thread"], self.receive(self.request(ident="group", kind="group", chat="team"))["thread"])
+        self.c.channel_send(self.params)
+        self.assertEqual(self.backend.sent[-1][1], "body\n\nSigned")
+        self.assertIsNone(self.c._agent_request(self.request("/quick\n\nSigned"), ME))
+        self.assertNotEqual(self.receive(self.request("/archive", "one"))["thread"],
+                            self.receive(self.request("/archive", "two"))["thread"])
+
+    def test_native_post_once_and_safe_fallback(self):
+        post = {"title": "Result", "content": [[{"tag": "text", "text": "body"}]]}
+        self.delivery(f"print(json.dumps(dict(handled=True, post={post!r})))")
+        with mock.patch.object(self.backend, "send_post", create=True, return_value="confirmed") as send:
+            for attempt in range(2):
+                self.assertEqual(self.c.channel_send(self.params), {"message_id": "confirmed"})
+            send.assert_called_once_with("direct", post, "request", reply_in_thread=self.c.reply_in_thread)
+            for failure in (SendPreparationError(), SendRejectedError()):
+                send.side_effect = failure
+                self.c.channel_send(dict(self.params, ref=type(failure).__name__))
+        self.assertEqual(self.backend.sent, [("direct", "body", "request")] * 2)
+
+    def test_declined_and_ambiguous_render_keep_original_body_and_suffix(self):
+        hook = self.adapter("pass", allow_dm=True)
+        self.start({"prefix": "/quick", "direct": True, "suffix": "Signature", "outbound_hook": hook})
+        self.receive(self.request())
+        for index, result in enumerate(({"handled": False}, {"handled": True, "post": {}, "image_path": "/invalid"})):
+            self.adapter(f"print(json.dumps({result!r}))")
+            self.c.channel_send(dict(self.params, ref=str(index)))
+        self.assertEqual(self.backend.sent, [("direct", "body\n\nSignature", "request")] * 2)
+
+    def test_native_unknown_delivery_retains_claim(self):
+        self.delivery('print(json.dumps(dict(handled=True, post={"content": []})))')
+        with mock.patch.object(self.backend, "send_post", create=True, return_value=None) as send:
+            for failure in (None, TimeoutError()):
+                send.side_effect = failure
+                for attempt in range(2):
+                    with self.assertRaises(RpcError):
+                        self.c.channel_send(dict(self.params, ref=str(type(failure))))
+            self.assertEqual(send.call_count, 2)
+        self.assertEqual(self.backend.sent, [])
+
+    def test_native_image_uses_checked_bytes_only(self):
+        self.delivery("pass")
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "card.png"
+            image.write_bytes(b"\x89PNG\r\n\x1a\nsample")
+            image.chmod(0o600)
+            link = image.with_suffix(".link")
+            link.symlink_to(image)
+            private = self.root / "card.png"
+            private.write_bytes(image.read_bytes())
+            with mock.patch.object(self.backend, "send_image", create=True, return_value="picture") as send:
+                for index, path in enumerate((image, link, private, "relative", image, image, image)):
+                    if index == 4:
+                        os.link(image, image.with_suffix(".copy"))
+                    if index == 5:
+                        image.with_suffix(".copy").unlink()
+                        image.chmod(0o666)
+                    if index == 6:
+                        image.chmod(0o600)
+                        image.write_bytes(b"invalid")
+                    self.adapter(f"print(json.dumps(dict(handled=True, image_path={str(path)!r})))")
+                    result = self.c.channel_send(dict(self.params, ref=str(index)))
+                    if not index:
+                        self.assertEqual(result, {"message_id": "picture"})
+                        self.assertEqual(send.call_args.args[1]["data"], image.read_bytes())
+                self.assertEqual(send.call_count, 1)
+        self.assertEqual(self.backend.sent, [("direct", "body", "request")] * 6)
+
+    def test_confirm_receipt_and_retry(self):
+        self.delivery('print(json.dumps(dict(handled=True, message_id="external", receipt_text="/quick received")))')
+        answer = self.plugin.handle("channel.reply", self.params)
+        self.assertEqual(answer, {"message_id": "external"})
+        self.assertEqual(answer, self.c.channel_send(self.params))
+        self.assertEqual(self.backend.sent, [("direct", "/quick received", "request")])
+        self.assertIsNone(self.c._agent_request(self.request("/quick received", "m_sent_1"), ME))
+        payload = json.loads(self.calls.read_text())
+        self.assertEqual(payload, dict(ref="answer", route_prefix="/quick", command_text="/quick check",
+                                       reply_text="body", chat_id="direct", chat_kind="dm", chat_name="示例联系人",
+                                       is_own_chat=False, reply_to="request", root="request", is_async_reply=True))
+
+    def test_failure_after_external_delivery_never_releases(self):
+        self.delivery('print(json.dumps(dict(handled=True, message_id="external")))')
+        with mock.patch.object(self.c.store, "finish_send", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                self.c.channel_send(self.params)
+        with self.assertRaises(RpcError):
+            self.c.channel_send(self.params)
+        self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+        self.assertEqual(self.backend.sent, [])
+
+    def test_receipt_failure_is_final(self):
+        self.delivery('print(json.dumps(dict(handled=True, message_id="external", receipt_text="sent")))')
+        with mock.patch.object(self.backend, "send", side_effect=SendRejectedError()) as send:
+            for attempt in range(2):
+                self.assertEqual(self.c.channel_send(self.params), {"message_id": "external"})
+            self.assertEqual(send.call_count, 1)
+
+    def test_replacement_rejection_retry_and_echo(self):
+        self.delivery('print(json.dumps(dict(handled=False, fallback_text="/quick safe")))')
+        with mock.patch.object(self.backend, "send", side_effect=SendRejectedError()):
+            with self.assertRaises(RpcError):
+                self.c.channel_send(self.params)
+        self.c.channel_send(self.params)
+        self.assertEqual(self.backend.sent, [("direct", "/quick safe", "request")])
+        self.assertIsNone(self.c._agent_request(self.request("/quick safe", "m_sent_1"), ME))
+
+    def test_invalid_output_exit_and_timeout(self):
+        self.delivery("pass")
+        for index, body in enumerate(("print('invalid')", "sys.exit(3)", "print('{\"handled\":true}')",
+                                      "print('[]')", "time.sleep(10)")):
+            self.adapter(body)
+            started = time.monotonic()
+            self.c.channel_send(dict(self.params, ref=str(index)))
+            self.assertLess(time.monotonic() - started, 5)
+            self.assertEqual(self.backend.sent[-1], ("direct", "body", "request"))
+        self.assertEqual(len(self.backend.sent), 5)
+
+    def test_permissions_and_scope(self):
+        hook = self.adapter("pass", allow_group=True)
+        self.start({"prefix": "/quick", "direct": True, "outbound_hook": hook})
+        for ident, chat, kind in (("own", "c_me", "dm"), ("dm", "direct", "dm"), ("group", "team", "group")):
+            self.receive(self.request(ident=ident, chat=chat, kind=kind))
+            self.c.channel_send(dict(self.params, ref=ident, reply_to=ident))
+        self.script.chmod(0o777)
+        self.c.channel_send(dict(self.params, ref="unsafe", reply_to="group"))
+        self.script.chmod(0o700)
+        self.config.chmod(0o660)
+        self.c.channel_send(dict(self.params, ref="writable", reply_to="group"))
+        self.assertEqual(json.loads(self.calls.read_text())["chat_kind"], "group")
+        self.assertEqual(len(self.backend.sent), 5)
+
+    def test_self_chat_and_alias_ack_with_plain_text_elsewhere(self):
+        hook = self.adapter('print(json.dumps(dict(handled=True, message_id="external")))', allow_own_chat=True)
+        self.start({"prefixes": ["/review", "/quick"], "direct": True, "outbound_hook": hook,
+                    "ack_text": {"/review": "Checking", "/quick": "Starting"}})
+        self.receive(self.request(chat="c_me"))
+        self.assertEqual(self.backend.sent[-1][1], "Starting")
+        self.assertEqual(self.c.channel_send(self.params), {"message_id": "external"})
+        self.receive(self.request("/review plan", "other"))
+        self.assertEqual(self.backend.sent[-1][1], "Checking")
+        self.c.channel_send(dict(self.params, reply_to="other", ref="other"))
+        self.assertEqual(self.backend.sent[-1][1], "body\n\n" + self.c.suffix)
+        self.c.on_message(dict(self.request("/review", "foreign"), sender="other"))
+        with self.assertRaises(RpcError):
+            self.c.channel_send(dict(self.params, reply_to="foreign", ref="foreign"))
+        self.c.channel_send({"kind": "push", "ref": "push", "text": "note"})
+        self.assertTrue(json.loads(self.calls.read_text())["is_own_chat"])
+
+    def test_inflight_echo_and_account_bound_retry(self):
+        self.delivery('print(json.dumps(dict(handled=False)))')
+
+        def echo(chat, text, root, **options):
+            self.c._on_live(self.request(text, "echo", chat))
+            return "echo"
+
+        with mock.patch.object(self.backend, "send", side_effect=echo), mock.patch.object(self.c, "_hand_over") as hand:
+            self.c.channel_send(dict(self.params, text="/quick check"))
+            hand.assert_not_called()
+        self.assertEqual(len(self.hub.received), 1)
+        with self.assertRaises(RpcError):
+            self.c._channel_out("channel:answer", "direct", "body", "request", account="other")
+        self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+
+    def test_concurrent_retry_while_hook_runs(self):
+        self.delivery('time.sleep(0.4)\nprint(json.dumps(dict(handled=True, message_id="external")))')
+        with ThreadPoolExecutor() as pool:
+            pending = pool.submit(self.c.channel_send, self.params)
+            for attempt in range(100):
+                if self.calls.exists():
+                    break
+                time.sleep(0.01)
+            self.assertTrue(self.calls.exists())
+            with self.assertRaises(RpcError):
+                self.c.channel_send(self.params)
+            self.assertEqual(pending.result(), {"message_id": "external"})
+        self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+        self.assertEqual(self.backend.sent, [])

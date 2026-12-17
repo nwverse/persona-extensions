@@ -1231,6 +1231,40 @@ class RealTest(unittest.TestCase):
         self.assertEqual(sent[0].cmd, 5)
         return result, L.messages.PutMessageRequest.FromString(sent[0].payload)
 
+    def test_rendered_post_and_image_use_native_message_packets(self):
+        from larkx.proto import lark_all_pb2 as L
+        backend = self.media_backend()
+        reply = self.P.PutMessageResponse()
+        reply.message.id = "confirmed"
+        backend._client = mock.Mock()
+        backend._client.is_thread_chat.return_value = False
+        gateway = backend._client._gateway_post
+        gateway.return_value = self.P.Packet(payload=reply.SerializeToString()).SerializeToString()
+        post = {"title": "Report", "content": [
+            [{"tag": "text", "text": "First", "style": ["bold"]}],
+            [{"tag": "a", "text": "More", "href": "https://example.org"}],
+        ]}
+        self.assertEqual(backend.send_post("6001", post, "root"), "confirmed")
+        req = L.messages.PutMessageRequest.FromString(gateway.call_args.args[0].payload)
+        self.assertEqual((req.type, req.content.title, req.rootId, req.isReplyInThread), (2, "Report", "root", True))
+        rich = req.content.richText
+        self.assertEqual(rich.innerText, "First\nMore")
+        elements = rich.elements.dictionary
+        first, second = [elements[key] for key in rich.elementIds]
+        self.assertEqual(elements[first.childIds[0]].style["fontWeight"], "bold")
+        anchor = L.entities.RichTextElement.AnchorProperty.FromString(elements[second.childIds[0]].property)
+        self.assertEqual(anchor.href, "https://example.org")
+        with mock.patch.object(backend, "upload", return_value={"kind": "image", "key": "picture"}):
+            self.assertEqual(backend.send_image("6001", {"kind": "image"}, "root", False), "confirmed")
+        req = L.messages.PutMessageRequest.FromString(gateway.call_args.args[0].payload)
+        self.assertEqual((req.type, req.content.imageKey, req.parentId, req.isReplyInThread), (5, "picture", "root", False))
+        post["content"][1][0]["href"] = "file:///invalid"
+        with self.assertRaises(SendPreparationError):
+            backend.send_post("6001", post, "root")
+        with mock.patch.object(backend, "upload", side_effect=TimeoutError), self.assertRaises(SendPreparationError):
+            backend.send_image("6001", {"kind": "image"}, "root")
+        self.assertEqual(gateway.call_count, 2)
+
     def test_a_picture_message_carries_its_key_as_image_key_and_crypto_token(self):
         result, req = self.sent_media({"kind": "image", "key": "img_v3_example"})
         self.assertEqual(result, "m_media")

@@ -206,6 +206,7 @@ class Store:
             gone = cur.rowcount
             self._db.execute("DELETE FROM reactions WHERE id NOT IN (SELECT id FROM messages)")
             self._db.execute("DELETE FROM guest_requests WHERE id NOT IN (SELECT id FROM messages)")
+            self._db.execute("DELETE FROM meta WHERE key GLOB 'route:*' AND substr(key, 7) NOT IN (SELECT id FROM messages)")
             self._db.commit()
             if gone > 0:
                 self._db.execute("VACUUM")
@@ -241,6 +242,15 @@ class Store:
                 "SELECT thread FROM command_threads WHERE command_group = ? AND chat = ?", (group, chat),
             ).fetchone()
         return row["thread"]
+
+    def forget_thread(self, group, chat, thread):
+        self._do("DELETE FROM command_threads WHERE command_group = ? AND chat = ? AND thread = ?", group, chat, thread)
+
+    def index_sent_messages(self):
+        self._do("CREATE INDEX IF NOT EXISTS sends_result ON sends (result, account)")
+
+    def sent_message(self, ident, account):
+        return self._one("SELECT 1 FROM sends WHERE result = ? AND account = ?", ident, account) is not None
 
     def set_name(self, key, name):
         self._do("INSERT INTO names (id, name) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name", key, name)

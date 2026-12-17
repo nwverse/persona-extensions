@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from . import calendar_card, outbound, transport
 from .hooks import delivery_id
 from .real import SendPreparationError, SendRejectedError, UploadError, parse_markdown_rich_text
+from .routes import Route
 from .wire import RpcError
 
 ID = "larkx"
@@ -234,6 +235,8 @@ class Connector:
         # cannot accidentally trigger an agent reply.
         self.prefix = normalize_agent_prefix(prefix)
         self.command_threads = command_threads
+        self.routes = {}
+        self._sending = set()
         self.retention_days = normalize_retention_days(retention_days)
         self.inbox_triage_chats = frozenset()
         # The line every /agent answer ends with (setting agent_reply_suffix). Blank or too short keeps AGENT_SUFFIX: an
@@ -531,10 +534,37 @@ class Connector:
         resolved = self._resolve_agent_request(m, me)
         return resolved[0] if resolved is not None else None
 
+    def configure_routes(self, routes):
+        self.routes = routes
+        self.channel_methods["reply"] = self.channel_reply
+        self._acks = {rule.options.get(field, "").strip() for rule in routes.values()
+                      for field in ("ack_text", "followup_ack_text")} - {""}
+        self._suffixes = tuple(rule.options["suffix"].strip() for rule in routes.values()
+                               if rule.options.get("suffix", "").strip())
+        self.store.index_sent_messages()
+
+    def _is_outgoing(self, message):
+        text = (message.get("text") or "").rstrip()
+        if text.endswith(self.suffix):
+            return True
+        if not self.routes:
+            return False
+        return (text in self._acks or text.endswith(self._suffixes)
+                or any((message["chat"], source.rstrip()) in self._sending for source in _command_texts(message))
+                or self.store.sent_message(message["id"], message.get("sender")))
+
+    def _external_request(self, source, direct=False):
+        for rule in self.routes.values():
+            if rule.key and (not direct or rule.options.get("direct", False)):
+                if agent_request(source, rule.command, normalized=True) is not None:
+                    return source.strip(), rule.command, rule
+        if not direct:
+            return source, self.prefix, self.routes.get(self.prefix.lower())
+
     def _resolve_agent_request(self, m, me):
         """Return the request, its trigger, and its custom routing rule, if any."""
         text = m.get("text") or ""
-        if text.rstrip().endswith(self.suffix):
+        if self._is_outgoing(m):
             return None
         if self.store.claimed(HOOK_KEY + m["id"]):
             return None
@@ -542,8 +572,11 @@ class Connector:
         for source in sources:
             request = agent_request(source, self.prefix)
             if request is not None:
-                return request, self.prefix, None
+                return self._external_request(request)
         for source in sources:
+            matched = self._external_request(source, direct=True)
+            if matched:
+                return matched
             for route in self.command_threads:
                 request = agent_request(source, route.command, normalized=True)
                 if request is not None:
@@ -551,7 +584,7 @@ class Connector:
         if self.mention:
             request = mention_request(text, m.get("mentions"), me)
             if request is not None:
-                return request, self.prefix, None
+                return self._external_request(request)
         return None
 
     def _own_fresh(self, m):
@@ -575,16 +608,24 @@ class Connector:
             return
         request, trigger, route = resolved
         custom_thread = ack = ""
+        fields = {}
+        include_context = True
         if route is not None:
-            request, reset = route.request(request)
             try:
-                custom_thread = route.thread(self.store, m.get("chat"), m["id"], time.time(), reset)
+                if isinstance(route, Route):
+                    request, reset, fields = route.parse(request)
+                    custom_thread, ack = route.session(self.store, m, time.time(), reset)
+                    include_context = route.options.get("include_context", True)
+                else:
+                    request, reset = route.request(request)
+                    custom_thread = route.thread(self.store, m.get("chat"), m["id"], time.time(), reset)
+                    ack = route.ack_text
             except (ValueError, sqlite3.Error) as error:
                 self._log("routing %s failed: %s" % (trigger, type(error).__name__))
                 return
-            ack = route.ack_text
         threading.Thread(target=self._hand_over, args=(m, request),
-                         kwargs={"trigger": trigger, "custom_thread": custom_thread, "ack": ack}, daemon=True).start()
+                         kwargs={"trigger": trigger, "custom_thread": custom_thread, "ack": ack,
+                                 "fields": fields, "include_context": include_context}, daemon=True).start()
 
     def _guest_request(self, m, me):
         """The trigger and stripped request text from an allowed visitor, or None. The owner and their own chat never
@@ -671,7 +712,7 @@ class Connector:
         except (RpcError, sqlite3.Error) as error:
             self._log("custom command acknowledgement failed: %s" % type(error).__name__)
 
-    def _hand_over(self, m, request, trigger=None, custom_thread="", ack=""):
+    def _hand_over(self, m, request, trigger=None, custom_thread="", ack="", fields=None, include_context=True):
         trigger = trigger or self.prefix
         with self._lock:
             generation = self._account_gen
@@ -679,6 +720,7 @@ class Connector:
             self._send_command_ack(m, ack)
         self._react(m["id"], REACT_ON_IT)
         message = {"id": m["id"], "text": request or (AGENT_EMPTY % trigger)}
+        message.update(fields or {})
         if custom_thread:
             chat_id = str(m.get("chat") or "").strip()
             if chat_id:
@@ -692,7 +734,7 @@ class Connector:
         members = self._chat_member_count(m) if message.get("chat_id") else 0
         if members:
             message["chat_members"] = members
-        context = self._agent_context(m, trigger)
+        context = self._agent_context(m, trigger) if include_context else None
         if context:
             message["forward"] = context
         parent_id = str(m.get("parent") or "").strip()
@@ -769,7 +811,7 @@ class Connector:
         hooks = self.hooks
         if hooks is None or not hooks.enabled or not self._own_fresh(m):
             return False
-        if (m.get("text") or "").rstrip().endswith(self.suffix):
+        if self._is_outgoing(m):
             return False
         found = None
         for source in _command_texts(m):
@@ -948,6 +990,9 @@ class Connector:
                 self._log("reading topic cards failed: %s" % type(error).__name__)
                 return []
 
+    def channel_reply(self, params):
+        return self.channel_send(dict(params, is_async_reply=True))
+
     def channel_send(self, p):
         """An answer for one /agent: in the chat it was written in, under it, as the user, marked as written by AI. A
         push (kind push, no reply_to) goes only to the user's own chat with themself. A confirmed ref returns its
@@ -957,7 +1002,8 @@ class Connector:
             raise RpcError("channel.send without a ref", "invalid_params")
         with self._lock:
             signed_in, me = self._signed_in, self._account_id
-        text = (p.get("text") or "").rstrip() + "\n\n" + self.suffix
+        raw = (p.get("text") or "").rstrip()
+        text = raw + "\n\n" + self.suffix
         if not p.get("reply_to") and p.get("kind") == PUSH:
             if not signed_in:
                 raise RpcError(SIGNED_OUT_ERROR, CANNOT_SEND)
@@ -970,9 +1016,47 @@ class Connector:
                 raise RpcError("访客请求与原消息不一致", CANNOT_SEND)
             return self._guest_channel_send(p, ref, text, guest, signed_in, me)
         request = self.store.message(p.get("reply_to") or "") if p.get("reply_to") else None
-        if not signed_in or request is None or request["sender"] != me or self._agent_request(request, me) is None:
+        if not signed_in or request is None or request["sender"] != me:
             # Only an answer to one of the user's own /agent goes out: nothing in a chat they did not ask in.
             raise RpcError("没有可以回复的 %s 消息" % self.prefix, CANNOT_SEND)
+        command, route = self._reply_route(request, me)
+        target_root, reply_in_thread = self._reply_target(request)
+        suffix = route.options.get("suffix", self.suffix).strip() if route else self.suffix
+        text = raw + ("\n\n" + suffix if suffix else "")
+
+        def render():
+            route.invalidate(self.store, request, raw)
+            if not route.hook:
+                return {}
+            return self._render_reply(route.hook, request, me, {
+                "ref": ref, "route_prefix": route.command, "command_text": command, "reply_text": raw,
+                "chat_id": request["chat"], "reply_to": request["id"], "root": target_root,
+                "is_async_reply": bool(p.get("is_async_reply")),
+            })
+
+        out = self._channel_out(
+            "channel:" + ref, request["chat"], text, target_root,
+            lambda: self._context_mentions(request, text), reply_in_thread=reply_in_thread, account=me,
+            render=render if route else None,
+        )
+        with self._session_lock:
+            if self._signed_in and self._account_id == me:
+                self._react_done(request["id"])
+        return out
+
+    def _reply_route(self, request, me):
+        if self.routes:
+            resolved = self._resolve_agent_request(request, me)
+            if resolved:
+                command, _, rule = resolved
+                return command, rule if isinstance(rule, Route) else None
+        else:
+            command = self._agent_request(request, me)
+            if command is not None:
+                return command, None
+        raise RpcError("没有可以回复的 %s 消息" % self.prefix, CANNOT_SEND)
+
+    def _reply_target(self, request):
         existing_root = (request.get("root") or "").strip()
         if existing_root == "0":
             existing_root = ""
@@ -984,14 +1068,29 @@ class Connector:
             target_root = existing_root or request["id"]
         else:
             target_root = request["id"]
-        out = self._channel_out(
-            "channel:" + ref, request["chat"], text, target_root,
-            lambda: self._context_mentions(request, text), reply_in_thread=reply_in_thread, account=me,
-        )
-        with self._session_lock:
-            if self._signed_in and self._account_id == me:
-                self._react_done(request["id"])
-        return out
+        return target_root, reply_in_thread
+
+    def _render_reply(self, hook, request, account, payload):
+        chat = self.store.chat(request["chat"]) or {}
+        kind = chat.get("kind")
+        if kind in DIRECT_KINDS:
+            kind = "dm"
+        elif kind != "group":
+            return {}
+        generation = self._account_gen
+        try:
+            own = kind == "dm" and self._own_chat(account) == request["chat"]
+        except RpcError:
+            return {}
+        if not self._signed_in or self._account_gen != generation or self._account_id != account:
+            raise RpcError(SIGNED_OUT_ERROR, CANNOT_SEND)
+        payload.update(chat_kind=kind, chat_name=chat.get("name", ""), is_own_chat=own)
+        pending = (request["chat"], payload["reply_text"])
+        self._sending.add(pending)
+        try:
+            return hook.deliver(payload)
+        finally:
+            self._sending.discard(pending)
 
     def _guest_channel_send(self, p, ref, text, guest, signed_in, me):
         """A hub-authorized answer to a reported visitor request: text only, in that exact DM, under the request's
@@ -1053,7 +1152,8 @@ class Connector:
         self._react(msg_id, REACT_ON_IT, remove=True)
         self._react(msg_id, REACT_DONE)
 
-    def _channel_out(self, key, chat, text, root, mentions=None, reply_in_thread=True, *, account, parent=None):
+    def _channel_out(self, key, chat, text, root, mentions=None, reply_in_thread=True, *, account, parent=None,
+                     render=None):
         """Keep the claim while sending and cache the confirmed message id by ref."""
         owner = secrets.token_hex(16)
         claimed, result = self.store.claim_send(key, account=account, owner=owner)
@@ -1070,17 +1170,70 @@ class Connector:
                     raise RpcError(SIGNED_OUT_ERROR, CANNOT_SEND)
                 if chat is None:
                     chat = self._own_chat(account)
-                resolved_mentions = mentions() if mentions else []
-                if not self._signed_in or self._account_gen != generation:
+                result = render() if render else {}
+                ident = result.get("message_id")
+                if result.get("fallback_text"):
+                    text, mentions = result["fallback_text"], None
+                if not ident and (not self._signed_in or self._account_gen != generation):
                     raise RpcError(SIGNED_OUT_ERROR, CANNOT_SEND)
             except Exception as error:
                 self.store.release_send(key, owner=owner)
                 if isinstance(error, RpcError):
                     raise
                 raise RpcError("消息准备失败，没有发出。", CANNOT_SEND) from error
-            return self._send_channel_claim(key, owner, chat, text, root, resolved_mentions, reply_in_thread, parent)
+            if ident:
+                self.store.finish_send(key, ident, owner=owner)
+                if result.get("receipt_text"):
+                    self._receipt(key, chat, result["receipt_text"], root, reply_in_thread, account)
+                return {"message_id": ident}
+            if self.routes:
+                self._sending.add((chat, text.rstrip()))
+            try:
+                if "post" in result or "image_path" in result:
+                    ident = self._send_rendered(result, chat, root, reply_in_thread)
+                    if ident:
+                        self.store.finish_send(key, ident, owner=owner)
+                        return {"message_id": ident}
+                return self._send_channel_claim(key, owner, chat, text, root, mentions, reply_in_thread, parent, generation)
+            finally:
+                self._sending.discard((chat, text.rstrip()))
 
-    def _send_channel_claim(self, key, owner, chat, text, root, mentions, reply_in_thread, parent):
+    def _send_rendered(self, result, chat, root, reply_in_thread):
+        """Fall back only while the original claim is known to be unsent."""
+        try:
+            if "post" in result:
+                send, body = self.backend.send_post, result["post"]
+            else:
+                send = self.backend.send_image
+                body = outbound.load("image", result["image_path"], self.private_dirs, hook_image=True)
+        except (AttributeError, OSError, ValueError):
+            return None
+        try:
+            ident = send(chat, body, root, reply_in_thread=reply_in_thread)
+        except (SendPreparationError, SendRejectedError, UploadError):
+            return None
+        except Exception as error:
+            raise RpcError(_UNKNOWN_SEND) from error
+        if not ident or not str(ident).strip():
+            raise RpcError(_UNKNOWN_SEND)
+        return str(ident)
+
+    def _receipt(self, key, chat, text, root, reply_in_thread, account):
+        try:
+            self._channel_out("receipt:" + key, chat, text, root, reply_in_thread=reply_in_thread, account=account)
+        except Exception as error:
+            self._log("receipt failed: %s" % type(error).__name__)
+
+    def _send_channel_claim(self, key, owner, chat, text, root, mentions, reply_in_thread, parent, generation):
+        try:
+            mentions = mentions() if mentions else []
+            if not self._signed_in or self._account_gen != generation:
+                raise RpcError(SIGNED_OUT_ERROR, CANNOT_SEND)
+        except Exception as error:
+            self.store.release_send(key, owner=owner)
+            if isinstance(error, RpcError):
+                raise
+            raise RpcError("消息准备失败，没有发出。", CANNOT_SEND) from error
         try:
             if parent is not None:
                 msg_id = self.backend.send(chat, text, root, plain_reply_to=parent)

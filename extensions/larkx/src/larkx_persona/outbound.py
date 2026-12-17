@@ -1,6 +1,6 @@
 """Local pictures and files that larkx_send and larkx_send_dm send as the user. Pure and LarkAgentX-free: the connector
 reads a file here for the confirmation card (actions.describe) and again, checked against what the card showed, for
-the send (actions.do). Nothing here uploads; only the backend does, and only from actions.do.
+the send (actions.do). Trusted reply hooks can also provide images. Only the backend uploads.
 
 The path rules guard against an assistant mistake, a credential sent instead of a screenshot: they are no sandbox (the
 program runs as the hub's user and can read what that user can), and the phone confirmation stays the real gate."""
@@ -67,7 +67,7 @@ def media_args(args):
     return out
 
 
-def load(kind, path, private=()):
+def load(kind, path, private=(), *, hook_image=False):
     """The file at path as it will be sent: a dict with kind, path, name, size, mime, label, sha256, width/height for
     a picture, and data, its bytes. Read through one descriptor that refuses a symbolic link, so what is checked is
     what is read. private: directories (this program's data directory) nothing may be sent from."""
@@ -98,6 +98,8 @@ def load(kind, path, private=()):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise MediaError("这不是普通文件（目录、设备、管道等不能发）：%s" % full)
+        if hook_image and (st.st_uid not in (0, os.getuid()) or st.st_mode & 0o022 or st.st_nlink != 1):
+            raise MediaError("不安全的图片文件")
         if st.st_size <= 0:
             raise MediaError("这个文件是空的：%s" % full)
         if st.st_size > most:

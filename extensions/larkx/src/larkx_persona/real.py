@@ -1337,8 +1337,7 @@ class RealBackend:
 
     # Pictures and files. The pinned LarkAgentX only downloads; its later releases upload the way the web client does,
     # and so does this, with the pinned generated classes: on the region's file host, with the session's cookies, in
-    # lark.pan's protobuf. An upload is seen by nobody until a message carries its key, and the connector uploads only
-    # from actions.do, after the phone confirmation.
+    # lark.pan's protobuf. An upload is seen by nobody until a message carries its key.
 
     def upload(self, item):
         """Uploads one checked local file (outbound.load): {"kind", "key"} for a picture, plus name, size and mime
@@ -1347,13 +1346,29 @@ class RealBackend:
             return {"kind": "image", "key": self._upload_image(item)}
         return dict(self._upload_file(item), kind="file")
 
-    def send_media(self, chat, uploaded, root):
-        """Sends one uploaded picture (IMAGE) or file (FILE) as its own message: its id, or None when Feishu's answer
-        does not prove it went out. Raises SendRejectedError when Feishu explicitly rejects the send before delivery.
-        root answers in that topic, as send does."""
-        from larkx.proto import builders, ids
+    def send_post(self, chat, post, root, reply_in_thread=True):
+        from larkx.proto import ids, proto_pb2
         from larkx.proto import lark_all_pb2 as L
-        from larkx.proto import proto_pb2 as P
+        try:
+            title, blocks, inner = _post_blocks(post)
+            req = self._message_request(chat, root, reply_in_thread)
+            req.type = 2
+            req.content.title = title
+            _populate_rich_text(req, blocks, inner, L, proto_pb2, ids, as_post=True)
+        except Exception as error:
+            raise SendPreparationError("invalid post") from error
+        return self._put_message(req)
+
+    def send_image(self, chat, item, root, reply_in_thread=True):
+        try:
+            uploaded = self.upload(item)
+        except Exception as error:
+            raise SendPreparationError("image upload failed") from error
+        return self.send_media(chat, uploaded, root, reply_in_thread=reply_in_thread)
+
+    def _message_request(self, chat, root, reply_in_thread):
+        from larkx.proto import ids
+        from larkx.proto import lark_all_pb2 as L
         req = L.messages.PutMessageRequest()
         req.chatId = str(chat)
         req.cid = ids.generate_request_cid()
@@ -1361,10 +1376,20 @@ class RealBackend:
         req.version = 1
         if root:
             req.rootId = req.parentId = str(root)
-            if not self._client.is_thread_chat(chat):
+            if reply_in_thread and not self._client.is_thread_chat(chat):
                 req.isReplyInThread = True
         elif self._client.is_thread_chat(chat):
             req.isThreadGroupTopic = True
+        return req
+
+    def send_media(self, chat, uploaded, root, reply_in_thread=True):
+        """Sends one uploaded picture (IMAGE) or file (FILE) as its own message: its id, or None when Feishu's answer
+        does not prove it went out. Raises SendRejectedError when Feishu explicitly rejects the send before delivery.
+        root answers in that topic, as send does."""
+        try:
+            req = self._message_request(chat, root, reply_in_thread)
+        except Exception as error:
+            raise SendPreparationError("message assembly failed") from error
         if uploaded["kind"] == "image":
             req.type = MESSAGE_IMAGE
             # The web client sends the uploaded key as cryptoToken too; an image message without it is refused.
@@ -1376,13 +1401,23 @@ class RealBackend:
             req.content.fileSize = int(uploaded["size"])
             if uploaded.get("mime"):
                 req.content.fileMime = str(uploaded["mime"])
+        return self._put_message(req)
+
+    def _put_message(self, req):
+        from larkx.proto import builders, ids
+        from larkx.proto import lark_all_pb2 as L
+        from larkx.proto import proto_pb2 as P
         try:
-            content = self._client._gateway_post(builders.wrap_packet(5, req, ids.generate_long_request_id()))
+            packet = builders.wrap_packet(5, req, ids.generate_long_request_id())
+        except Exception as error:
+            raise SendPreparationError("message assembly failed") from error
+        try:
+            content = self._client._gateway_post(packet)
         except Exception as e:
             resp = getattr(e, "response", None)
             if resp is not None:
                 code = getattr(resp, "status_code", -1)
-                if 400 <= code < 500:
+                if 400 <= code < 500 and code != 408:
                     err_code, err_msg = _extract_rejected_error(getattr(resp, "content", b""), L, P)
                     raise SendRejectedError(code=err_code, message=err_msg, status=code) from e
                 return None
@@ -1997,6 +2032,34 @@ def _flatten_to_inline_blocks(blocks):
             for idx, item in enumerate(block[2], start=block[1]):
                 lines.append(("line", [("text", "%d. " % idx)] + clean_inline(item)))
     return lines
+
+
+def _post_blocks(post):
+    title = post.get("title", "")
+    rows = post.get("content")
+    if not isinstance(title, str) or "\x00" in title or not isinstance(rows, list):
+        raise ValueError("invalid post")
+    blocks, lines = [], []
+    for row in rows:
+        if not isinstance(row, list):
+            raise ValueError("invalid paragraph")
+        nodes = []
+        for span in row:
+            text = span.get("text")
+            if not isinstance(text, str) or "\x00" in text:
+                raise ValueError("invalid text")
+            if span.get("tag") == "a" and _safe_http_url(span["href"]):
+                nodes.append(("link", text, span["href"]))
+            elif span.get("tag") == "text" and span.get("style", []) in ([], ["bold"]):
+                nodes.append(("bold" if span.get("style") else "text", text))
+            else:
+                raise ValueError("invalid span")
+        blocks.append(("line", nodes))
+        lines.append("".join(node[1] for node in nodes))
+    inner = "\n".join(lines)
+    if not inner.strip():
+        raise ValueError("empty post")
+    return title, blocks, inner
 
 
 def _rich_text_emitters(req, L, ids, as_post=False):
