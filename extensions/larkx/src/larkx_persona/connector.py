@@ -3,6 +3,7 @@ LarkAgentX, so the whole of it runs against a fixture backend in the tests."""
 import base64
 import hashlib
 import json
+import os
 import queue
 import re
 import secrets
@@ -1205,7 +1206,7 @@ class Connector:
                 send, body = self.backend.send_post, result["post"]
             else:
                 send = self.backend.send_image
-                hook_roots = tuple(os.path.join(root, "cards") for root in self.private_dirs if root)
+                hook_roots = tuple(os.path.join(d, "cards") for d in self.private_dirs if d)
                 body = outbound.load("image", result["image_path"], self.private_dirs, hook_image=True,
                                      hook_image_roots=hook_roots)
         except (AttributeError, OSError, ValueError):

@@ -1388,19 +1388,19 @@ class RealBackend:
         root answers in that topic, as send does."""
         try:
             req = self._message_request(chat, root, reply_in_thread)
+            if uploaded["kind"] == "image":
+                req.type = MESSAGE_IMAGE
+                # The web client sends the uploaded key as cryptoToken too; an image message without it is refused.
+                req.content.imageKey = req.content.cryptoToken = str(uploaded["key"])
+            else:
+                req.type = MESSAGE_FILE
+                req.content.fileKey = str(uploaded["key"])
+                req.content.fileName = str(uploaded["name"])
+                req.content.fileSize = int(uploaded["size"])
+                if uploaded.get("mime"):
+                    req.content.fileMime = str(uploaded["mime"])
         except Exception as error:
             raise SendPreparationError("message assembly failed") from error
-        if uploaded["kind"] == "image":
-            req.type = MESSAGE_IMAGE
-            # The web client sends the uploaded key as cryptoToken too; an image message without it is refused.
-            req.content.imageKey = req.content.cryptoToken = str(uploaded["key"])
-        else:
-            req.type = MESSAGE_FILE
-            req.content.fileKey = str(uploaded["key"])
-            req.content.fileName = str(uploaded["name"])
-            req.content.fileSize = int(uploaded["size"])
-            if uploaded.get("mime"):
-                req.content.fileMime = str(uploaded["mime"])
         return self._put_message(req)
 
     def _put_message(self, req):
