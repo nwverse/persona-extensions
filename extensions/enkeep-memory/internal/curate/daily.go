@@ -57,6 +57,50 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	return c.RunDailyWithPriorRefusals(ctx, day, dry, -1)
 }
 
+// admitSmallDay applies the light-user shortcut: when the day is small, units
+// still undecided by the rules are admitted. Blocks, bulk mail, noise, and
+// private units stay excluded, and line-level privacy filtering is reapplied
+// before any raw line is marked readable. It reports whether the shortcut was
+// active so the caller can keep the existing run note.
+func admitSmallDay(decisions []triage.Decision, units []Unit, cfg triage.Config) bool {
+	if !triage.SmallDay(decisions, cfg) {
+		return false
+	}
+	for i := range decisions {
+		d := &decisions[i]
+		// Mail the rules could not place still goes to the model: marketing is dropped for everyone.
+		if d.Action == triage.Include || d.Rule == triage.RBlock || d.Rule == triage.MBulk || d.Rule == triage.RPrivate ||
+			d.Rule == triage.MOther || d.Rule == triage.RNoise || d.Rule == triage.RNoIntersect || d.Rule == triage.RIntersect {
+			continue
+		}
+		if d.Shown == nil {
+			d.Shown = map[int]bool{}
+		}
+		visible := 0
+		for _, l := range units[i].Lines {
+			if triage.PrivateLine(l.Body, cfg.Private) {
+				continue
+			}
+			d.Shown[l.N] = true
+			visible++
+		}
+		if visible == 0 {
+			// No line survived the privacy filter. Match the normal all-private
+			// verdict instead of admitting an empty unit for extraction.
+			d.Action, d.Rule, d.Tier = triage.Drop, triage.RPrivate, ""
+			d.Shown = map[int]bool{}
+			d.Tokens, d.Score = 0, 0
+			d.Reason = "当天没有可读的消息"
+			continue
+		}
+		d.Action, d.Rule = triage.Include, triage.RSmall
+		if cfg.Tiers && d.Tier == "" {
+			d.Tier = triage.TierBackground // read because the day is small, not because it is the owner's
+		}
+	}
+	return true
+}
+
 // RunDailyWithPriorRefusals runs RunDaily with an explicit count of prior read-refusal retry attempts for day.
 // When priorRefusalRetries >= 0 and < DailyReadRefusalRetries (used by the scheduled daily pass for yesterday),
 // any non-zero refusedSkipped returns ErrDailyReadRefusedRetry before acquiring Done/Items sidecars so transient
@@ -225,22 +269,8 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	// Contacts and topic lists are only consumed by triage.Decide.
 	contacts = nil
 	topics = nil
-	if triage.SmallDay(decisions, cfg) {
+	if admitSmallDay(decisions, units, cfg) {
 		run.Notes = append(run.Notes, "当天数据量小，除屏蔽、群发邮件外全部读（其他邮件仍由模型分类）")
-		for i := range decisions {
-			d := &decisions[i]
-			// Mail the rules could not place still goes to the model: marketing is dropped for everyone.
-			if d.Action != triage.Include && d.Rule != triage.RBlock && d.Rule != triage.MBulk && d.Rule != triage.RPrivate &&
-				d.Rule != triage.MOther && d.Rule != triage.RNoise && d.Rule != triage.RNoIntersect && d.Rule != triage.RIntersect {
-				d.Action, d.Rule = triage.Include, triage.RSmall
-				if cfg.Tiers && d.Tier == "" {
-					d.Tier = triage.TierBackground // read because the day is small, not because it is the owner's
-				}
-				for _, l := range units[i].Lines {
-					d.Shown[l.N] = true
-				}
-			}
-		}
 	}
 	live.progress(func(p *Progress) { p.Stage, p.Total = "分拣", len(decisions) })
 	funnel := store.Funnel{Chats: map[string]int{}, Tokens: map[string]int{}, Sources: map[string]int{}}
@@ -568,7 +598,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	var stanceUnits []stance.Unit
 	stanceMode := c.Config().StanceLayerMode()
 	if !dry && c.Model != nil && !modelDown && (stanceMode == StanceLayerShadow || stanceMode == StanceLayerOn) {
-		stanceUnits = buildStanceUnitsFromAdmitted(day, admitted, byRef, c.dailyStanceMaxUnits())
+		stanceUnits = buildStanceUnitsFromAdmitted(day, admitted, byRef, c.dailyStanceMaxUnits(), cfg.Private)
 	}
 	// Release digest-only sidecars (Items + Done), Stage 1/2 lookup tables, and the key-only forced-rerun index
 	// immediately after Stage 2 digestion so their heap never overlaps with Stage 3 streaming consolidation,

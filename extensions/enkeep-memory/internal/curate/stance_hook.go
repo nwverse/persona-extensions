@@ -137,8 +137,10 @@ func (c *Curator) dailyStanceMaxUnits() int {
 // When maxUnits > 0, collection stops once maxUnits non-empty units are built
 // so excess bodies are never retained in heap across Stage 3/4.
 // Blocked chats/senders, privacy-keyword units, bulk mail, noise, and non-intersect
-// units are never passed to stance extraction.
-func buildStanceUnitsFromAdmitted(day string, admitted []triage.Decision, byRef map[string]*Unit, maxUnits int) []stance.Unit {
+// units are never passed to stance extraction. The private keywords are applied
+// again per line here as defense in depth, so an incorrectly shown line can never
+// reach Body, OwnerLines, or OtherLines even if upstream admission regresses.
+func buildStanceUnitsFromAdmitted(day string, admitted []triage.Decision, byRef map[string]*Unit, maxUnits int, private []string) []stance.Unit {
 	if len(admitted) == 0 || len(byRef) == 0 {
 		return nil
 	}
@@ -168,6 +170,12 @@ func buildStanceUnitsFromAdmitted(day string, admitted []triage.Decision, byRef 
 		var ownerLines, otherLines []string
 		for _, ln := range u.Lines {
 			if !d.Shown[ln.N] {
+				continue
+			}
+			// Defense in depth: never copy a privacy-matched line into the
+			// stance body or either speaker-attributed line list, even when
+			// upstream mistakenly marks it as shown.
+			if triage.PrivateLine(ln.Body, private) {
 				continue
 			}
 			txt := strings.TrimSpace(ln.Body)

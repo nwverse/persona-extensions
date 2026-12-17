@@ -573,19 +573,25 @@ func eventHasSubstance(c Chat, lines []norm.Line) (bool, string) {
 	return false, ""
 }
 
+// PrivateLine reports whether one line body contains any configured privacy
+// keyword. Empty keywords are ignored. Callers that admit lines outside the
+// main Decide path must use this same predicate so filtering cannot diverge.
+func PrivateLine(body string, private []string) bool {
+	for _, p := range private {
+		if p != "" && norm.Contains(body, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func privateFiltered(lines []norm.Line, private []string) []norm.Line {
 	if len(private) == 0 {
 		return lines
 	}
 	out := lines[:0:0]
 	for _, l := range lines {
-		hide := false
-		for _, p := range private {
-			if p != "" && norm.Contains(l.Body, p) {
-				hide = true
-			}
-		}
-		if !hide {
+		if !PrivateLine(l.Body, private) {
 			out = append(out, l)
 		}
 	}

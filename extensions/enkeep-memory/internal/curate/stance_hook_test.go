@@ -158,7 +158,7 @@ func TestBuildStanceUnitsFromAdmitted_ExcludesBlockedNoiseAndSlicesWindow(t *tes
 	if dPinned.Action != triage.Include || len(dPinned.Shown) != 0 {
 		t.Fatalf("expected pinned all-private triage to yield Include with empty Shown, got action=%q shown=%v", dPinned.Action, dPinned.Shown)
 	}
-	if got := buildStanceUnitsFromAdmitted("2026-12-15", []triage.Decision{dPinned}, byRef, defaultDailyStanceMaxUnits); len(got) != 0 {
+	if got := buildStanceUnitsFromAdmitted("2026-12-15", []triage.Decision{dPinned}, byRef, defaultDailyStanceMaxUnits, tcfg.Private); len(got) != 0 {
 		t.Fatalf("pinned all-private chat leaked %d stance unit(s): %+v", len(got), got)
 	}
 
@@ -174,7 +174,7 @@ func TestBuildStanceUnitsFromAdmitted_ExcludesBlockedNoiseAndSlicesWindow(t *tes
 	if len(blockedAdmitted) != 0 {
 		t.Fatalf("expected 0 admitted blocked/private units, got %+v", blockedAdmitted)
 	}
-	if got := buildStanceUnitsFromAdmitted("2026-12-15", blockedAdmitted, byRef, defaultDailyStanceMaxUnits); len(got) != 0 {
+	if got := buildStanceUnitsFromAdmitted("2026-12-15", blockedAdmitted, byRef, defaultDailyStanceMaxUnits, tcfg.Private); len(got) != 0 {
 		t.Fatalf("expected 0 stance units for blocked/private decisions, got %d", len(got))
 	}
 
@@ -185,7 +185,7 @@ func TestBuildStanceUnitsFromAdmitted_ExcludesBlockedNoiseAndSlicesWindow(t *tes
 		{Chat: uPrivate.Ref, Action: triage.Drop, Rule: triage.RPrivate},
 		{Chat: uWindow.Ref, Action: triage.Window, Rule: triage.RActive, Shown: map[int]bool{2: true}},
 	}
-	sUnits := buildStanceUnitsFromAdmitted("2026-12-15", decisions, byRef, defaultDailyStanceMaxUnits)
+	sUnits := buildStanceUnitsFromAdmitted("2026-12-15", decisions, byRef, defaultDailyStanceMaxUnits, tcfg.Private)
 	if len(sUnits) != 1 {
 		t.Fatalf("admitted stance units = %d, want 1", len(sUnits))
 	}
@@ -204,7 +204,7 @@ func TestBuildStanceUnitsFromAdmitted_ExcludesBlockedNoiseAndSlicesWindow(t *tes
 		{Chat: uWindow.Ref, Action: triage.Window, Rule: triage.RActive, Shown: map[int]bool{2: true}},
 		{Chat: uWindow.Ref, Action: triage.Window, Rule: triage.RActive, Shown: map[int]bool{2: true}},
 	}
-	if capped := buildStanceUnitsFromAdmitted("2026-12-15", twoSame, byRef, 1); len(capped) != 1 {
+	if capped := buildStanceUnitsFromAdmitted("2026-12-15", twoSame, byRef, 1, tcfg.Private); len(capped) != 1 {
 		t.Fatalf("maxUnits=1 returned %d units, want 1", len(capped))
 	}
 }
@@ -249,7 +249,7 @@ func TestDailyStancePass_MultiSpeakerOtherRejected_UnlockedModel_ShadowPublishSk
 		},
 	}
 	admitted := []triage.Decision{{Chat: u.Ref, Action: triage.Include, Shown: map[int]bool{1: true, 2: true}}}
-	sUnits := buildStanceUnitsFromAdmitted("2026-12-15", admitted, map[string]*Unit{u.Ref: &u}, defaultDailyStanceMaxUnits)
+	sUnits := buildStanceUnitsFromAdmitted("2026-12-15", admitted, map[string]*Unit{u.Ref: &u}, defaultDailyStanceMaxUnits, nil)
 
 	// Prove c.St.Lock() is NOT held while the stance model call is in flight.
 	lockAcquiredDuringModel := false
@@ -462,7 +462,7 @@ func TestBuildStanceUnitsFromAdmitted_SlimsMetaProjection(t *testing.T) {
 		},
 	}
 	admitted := []triage.Decision{{Chat: u.Ref, Action: triage.Include, Shown: map[int]bool{1: true}}}
-	got := buildStanceUnitsFromAdmitted("2026-12-15", admitted, map[string]*Unit{u.Ref: &u}, defaultDailyStanceMaxUnits)
+	got := buildStanceUnitsFromAdmitted("2026-12-15", admitted, map[string]*Unit{u.Ref: &u}, defaultDailyStanceMaxUnits, nil)
 	if len(got) != 1 || got[0].Meta == nil {
 		t.Fatalf("expected 1 stance unit with projected meta, got %+v", got)
 	}
