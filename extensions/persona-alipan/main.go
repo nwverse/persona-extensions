@@ -74,28 +74,11 @@ var about = func() struct {
 
 // hubConfig is the manifest configuration subset.
 type hubConfig struct {
-	AlipanPath            string `json:"alipan_path"`
-	RequireConfirmation   *bool  `json:"require_confirmation"`
-	CommandTimeoutSeconds int    `json:"command_timeout_seconds"`
-	UploadTimeoutSeconds  int    `json:"upload_timeout_seconds"`
+	RequireConfirmation *bool `json:"require_confirmation"`
 }
 
 func (c hubConfig) confirmationRequired() bool {
 	return c.RequireConfirmation == nil || *c.RequireConfirmation
-}
-
-func (c hubConfig) commandTimeout() time.Duration {
-	if c.CommandTimeoutSeconds <= 0 {
-		return 60 * time.Second
-	}
-	return time.Duration(c.CommandTimeoutSeconds) * time.Second
-}
-
-func (c hubConfig) uploadTimeout() time.Duration {
-	if c.UploadTimeoutSeconds <= 0 {
-		return 30 * time.Minute
-	}
-	return time.Duration(c.UploadTimeoutSeconds) * time.Second
 }
 
 // app holds the hub-side runtime state.
@@ -108,19 +91,12 @@ type app struct {
 	login   *officialLoginSession
 	web     *webClient
 
-	// runner is retained for the phase-2 transition; file/share tools use the
-	// native official web client.
-	runner cliRunner
-
 	// now is indirected for tests.
 	now func() time.Time
 }
 
 func newApp() *app {
-	return &app{
-		runner: execRunner{},
-		now:    time.Now,
-	}
+	return &app{now: time.Now}
 }
 
 func main() {

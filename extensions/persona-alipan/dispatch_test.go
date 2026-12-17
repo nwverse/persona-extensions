@@ -10,7 +10,7 @@ func newTestApp(t *testing.T) *app {
 	t.Helper()
 	dir := t.TempDir()
 	return &app{
-		cfg:     hubConfig{CommandTimeoutSeconds: 10, UploadTimeoutSeconds: 60},
+		cfg:     hubConfig{},
 		dataDir: dir,
 		audit:   newAuditLog(dir),
 		now:     time.Now,

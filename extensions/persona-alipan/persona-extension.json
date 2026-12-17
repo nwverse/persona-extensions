@@ -2,9 +2,9 @@
   "manifest_version": 1,
   "id": "persona-alipan",
   "name": "Persona 阿里云盘",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "icon": "assets/icon.png",
-  "description": "通过用户本机安装的 aliyunpan 命令行操作阿里云盘：扫码登录、目录列举、建目录、递归上传文件夹、创建私密永久分享与提取码、分享列表。不打包二进制，无删除/移动/覆盖工具。",
+  "description": "用阿里云盘官方网页协议直连：扫码登录、列目录、建目录、递归分片上传（含秒传）、创建私密永久分享与提取码、分享列表。运行时不依赖 aliyunpan CLI，也不经过任何第三方令牌中转；无删除/移动/覆盖工具。",
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/tree/main/extensions/persona-alipan",
   "tags": [
@@ -52,33 +52,11 @@
   "configuration": {
     "type": "object",
     "properties": {
-      "alipan_path": {
-        "type": "string",
-        "title": "aliyunpan 可执行文件路径（可选）",
-        "description": "留空则在 PATH 中查找 aliyunpan；找不到时填写绝对路径，例如 /home/you/.local/bin/aliyunpan。",
-        "default": ""
-      },
       "require_confirmation": {
         "type": "boolean",
         "title": "写操作需要确认卡",
         "description": "开启后，建目录、上传、创建分享执行前弹确认卡；关闭后直接执行（审计仍记录，提取码不进审计）。",
         "default": true
-      },
-      "command_timeout_seconds": {
-        "type": "integer",
-        "title": "普通命令超时秒数",
-        "description": "ls/mkdir/share/who 等命令的超时（5–120，默认 60）；上传另有更宽上限。",
-        "minimum": 5,
-        "maximum": 120,
-        "default": 60
-      },
-      "upload_timeout_seconds": {
-        "type": "integer",
-        "title": "上传命令超时秒数",
-        "description": "递归上传的超时上限（60–3600，默认 1800）；大文件夹可按规模调大。",
-        "minimum": 60,
-        "maximum": 3600,
-        "default": 1800
       }
     }
   },
@@ -89,8 +67,7 @@
       "api.aliyundrive.com",
       "user.aliyundrive.com",
       "www.aliyundrive.com",
-      "www.alipan.com",
-      "openapi.alipan.com"
+      "www.alipan.com"
     ]
   }
 }

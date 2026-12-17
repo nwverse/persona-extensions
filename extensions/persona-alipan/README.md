@@ -1,113 +1,99 @@
 # persona-alipan
 
-A Persona connector extension for
-[Aliyun Drive (阿里云盘 / Alipan)](https://www.alipan.com/). Agents can log in
-with a QR code, list directories, create directories, upload folders
-recursively and create private permanent shares with extraction codes — without
-driving the changing web UI through browser clicks.
+A Persona connector for [Aliyun Drive (阿里云盘 / Alipan)](https://www.alipan.com/).
+It logs in with a QR code, lists directories, creates directories, uploads
+folders recursively (chunked, with rapid-upload pre-check) and creates private
+permanent shares with extraction codes — all through the **official Alibaba web
+protocol implemented inside this extension**.
 
-**Login talks only to Alibaba endpoints.** The QR flow uses the same public
-passport protocol as the Aliyun Drive web app
-(`passport.aliyundrive.com/newlogin/qrcode/generate.do` and `query.do`); the
-confirmed `bizExt` payload returns the official access/refresh tokens directly.
-There is **no third-party token relay** (the earlier tickstep relay design was
-removed after the owner rejected relay-based login). One App scan and confirm is
-enough.
+## Protocol status (read this)
 
-File operations (`ls`, `mkdir`, `upload`, `share`) use the user-installed
-[`tickstep/aliyunpan`](https://github.com/tickstep/aliyunpan) CLI when present
-(found on `PATH` or via `alipan_path`); its data directory is the extension's
-private config dir. The extension never bundles the binary. The upstream CLI is
-Apache-2.0 licensed; this extension invokes it as an external program and does not
-redistribute it. A native direct-API file backend is planned so the CLI becomes
-optional.
+This is the same public web protocol the Aliyun Drive web app uses
+(`passport/auth/api/user.aliyundrive.com`), **not** the formal Aliyun Drive Open
+Platform OAuth flow. It does not require registering an app or an App Secret.
+
+There is **no runtime dependency on the `aliyunpan` CLI and no third-party
+token relay** (the earlier `tickstep` relay/CLI design was removed per owner
+direction). Every runtime host is an Alibaba domain:
+
+- `passport.aliyundrive.com` — QR generate/query
+- `api.aliyundrive.com` — token refresh, file list/create/upload/complete,
+  share create/list, user info
+- `auth.aliyundrive.com` / `user.aliyundrive.com` — auth/user support
+- `www.alipan.com` / `www.aliyundrive.com` — share URL normalization / referer
+
+The secp256k1 device-signature session used by some third-party CLI clients is
+not required for the v2 file endpoints this extension calls (verified against
+Apache-2.0 reference clients); it can be added if the live account triggers risk
+control.
 
 ## Tools
 
 | Tool | Kind | Description |
 | --- | --- | --- |
-| `personaalipan_doctor` | read | Binary presence/version, login state, install guidance |
-| `personaalipan_login_start` | read/start | Create a QR PNG in the data dir + authorize URL |
-| `personaalipan_login_poll` | read | Poll QR status and finish token exchange |
-| `personaalipan_whoami` | read | Active account nickname / user id |
-| `personaalipan_ls` | read | Parsed remote directory listing |
-| `personaalipan_share_list` | read | Existing shares (URL, name, expiry, status, code) |
+| `personaalipan_doctor` | read | Login/backend health (native web API) |
+| `personaalipan_login_start` | read/start | Generate an official QR PNG + challenge |
+| `personaalipan_login_poll` | read | Poll QR status; store official tokens on CONFIRMED |
+| `personaalipan_whoami` | read | Account nickname / user id / drive id |
+| `personaalipan_ls` | read | Parsed native directory listing |
+| `personaalipan_share_list` | read | Existing shares (URL, name, expiry, code) |
 | `personaalipan_audit` | read | Recent audit records (no tokens/codes) |
-| `personaalipan_mkdir` | write | Create a remote directory |
-| `personaalipan_upload` | write | Recursive local file/folder upload; counts + bytes |
+| `personaalipan_mkdir` | write | Create a remote directory (idempotent path) |
+| `personaalipan_upload` | write | Recursive folder upload; counts + bytes + rapid stats |
 | `personaalipan_share_create` | write | Private, permanent share with 4-char code |
 
-There is deliberately **no delete, move, rename or overwrite tool** in v1.
-Uploads use the CLI's `-skip` mode, so same-name files are skipped rather than
-overwritten or moved to the recycle bin.
-
-## Installing the required CLI
-
-The extension does not install aliyunpan itself. On Linux amd64:
-
-```sh
-curl -L -o /tmp/aliyunpan.zip \
-  https://github.com/tickstep/aliyunpan/releases/download/v0.4.0/aliyunpan-v0.4.0-linux-amd64.zip
-unzip -o /tmp/aliyunpan.zip -d /tmp/alipan
-install -m 0755 /tmp/alipan/aliyunpan-v0.4.0-linux-amd64/aliyunpan ~/.local/bin/aliyunpan
-aliyunpan -v
-```
-
-Other platforms are available on the
-[upstream releases page](https://github.com/tickstep/aliyunpan/releases). If the
-binary is outside `PATH`, set `alipan_path` in the extension configuration.
+There is deliberately **no delete/move/rename/overwrite tool** in v1. Upload uses
+`check_name_mode=auto_rename` and never overwrites; it does not move files to the
+recycle bin.
 
 ## Login and token storage
 
-- `login_start` calls the official Alibaba passport QR endpoints directly and
-  renders the returned `codeContent` as a local PNG. `login_poll` queries the
-  same official endpoint; on `CONFIRMED` it decodes `bizExt` and stores the
+- `login_start` calls the official passport QR endpoints directly and renders
+  `codeContent` to a local PNG (`0600`).
+- `login_poll` polls the official query endpoint. On `CONFIRMED` it decodes
+  `bizExt` (`pds_login_result`, UTF-8 with GB18030 fallback) and stores the
   official tokens in `official-token.json` (`0600`) under the data directory.
-- Login sends no request to `api.tickstep.com` or any third-party relay.
-- Tokens never appear in tool results or audit records. Command output is
-  redacted before storage/return.
-- Share extraction codes are returned to the caller in the create/list result
-  only; they are never written to the JSONL audit log.
+- The web client refreshes via `POST https://api.aliyundrive.com/token/refresh`
+  when the access token is near expiry, with one retry on token-expired errors.
+- Tokens never appear in tool results or audit records. Audit stores metadata,
+  argv shape, output byte count and SHA-256 only.
+- Share extraction codes are returned in create/list results only; they are
+  never written to the JSONL audit log.
 
-## Notes on the upstream CLI
+## Upload
 
-- The v0.4.x release builds hide the `sharew` command (which includes
-  `share list`) behind the compile-time flag `IsSupportNoneOpenApiCommands`,
-  enabled at runtime by `ALIYUNPAN_NONE_OPENAPI=1`. The extension sets that
-  variable for every invocation, so `personaalipan_share_list` works with the
-  stock release binary.
-- Private/public shares are only supported on the resource drive (资源库); the
-  CLI prints a hint when the active drive is the backup drive.
-- Aliyun Drive does not allow sharing archive files; share folders instead.
-- `share_create` uses the OpenAPI `share set -mode 1 -time 0` path (private,
-  permanent), which works with the stock binary.
+`create_with_proof` (with SHA-1 of the first 1 MiB as `pre_hash`) → PUT each
+8 MiB part to the signed URL → `complete`. Rapid upload is honored when the
+server reports `rapid_upload`. Recursive directory upload recreates subdirectories
+and preserves relative structure; per-file failures are collected rather than
+aborting the whole tree.
 
 ## Configuration
 
-- `alipan_path`: absolute path to `aliyunpan` (default: `PATH` lookup).
-- `require_confirmation`: approval card for write tools (default `true`).
-- `command_timeout_seconds`: timeout for quick commands (default 60).
-- `upload_timeout_seconds`: timeout for recursive uploads (default 1800).
+Only `require_confirmation` (default `true`) is shipped. Write tools use the
+connector actions/approval-card flow; disabling cards still records every call.
 
 ## Development
 
 ```sh
-go -C extensions/persona-alipan test -run 'TestParse|TestRedact|TestAudit|TestConfig|TestValidate|TestListDir|TestShare|TestMkdir|TestDoctor|TestTools'
-gofmt -l extensions/persona-alipan
-git diff --check
+go test -run 'TestNative|TestUpload|TestOfficial|TestShare|TestToken|TestMask|TestTools' .
+gofmt -l .
+go vet .
 python3 -I scripts/manifest.py check
 python3 -I scripts/check-layout.py
 python3 -I scripts/test-icons.py
+python3 -I scripts/catalog_l10n.py check
+python3 -I scripts/check-docs.py
 scripts/package.sh persona-alipan
 ```
 
 Full repository tests and `scripts/ci.sh` are left to CI.
 
-## License
+## License / attribution
 
-The extension code in this directory is MIT-licensed as part of
-`nwverse/persona-extensions`. It invokes but does not include
-[tickstep/aliyunpan](https://github.com/tickstep/aliyunpan), which is
-Apache-2.0; upstream copyright and license terms apply to that external program.
-The icon is an original flat geometric drawing generated by
-`tools/draw_icon.go`; it is not the mark of Alibaba or Alipan.
+Extension code is MIT as part of `nwverse/persona-extensions`. The web protocol
+implementation was informed by the Apache-2.0 projects
+[`ImYrS/aliyundrive-qr-login`](https://github.com/ImYrS/aliyundrive-qr-login)
+and [`chyroc/go-aliyundrive`](https://github.com/chyroc/go-aliyundrive); no code
+was copied, and their licenses are respected. The icon is an original flat
+geometric cloud/upload drawing; it is not the mark of Alibaba or Alipan.
