@@ -105,3 +105,36 @@ func TestMissingADB(t *testing.T) {
 		t.Fatalf("expected adb_missing, got %+v", res)
 	}
 }
+
+func TestResolveADBWellKnownHomePath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	adb := filepath.Join(home, "Android/Sdk/platform-tools/adb")
+	if err := os.MkdirAll(filepath.Dir(adb), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(adb, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := New("")
+	r.LookPath = func(string) (string, error) { return "", ErrADBMissing }
+	got, err := r.resolveADB()
+	if err != nil {
+		t.Fatalf("resolveADB: %v", err)
+	}
+	if got != adb {
+		t.Fatalf("resolved %q want %q", got, adb)
+	}
+}
+
+func TestResolveADBExplicitWins(t *testing.T) {
+	r := New("/custom/adb")
+	r.LookPath = func(string) (string, error) {
+		t.Fatal("LookPath must not be called when ADBPath is set")
+		return "", nil
+	}
+	got, err := r.resolveADB()
+	if err != nil || got != "/custom/adb" {
+		t.Fatalf("got %q %v", got, err)
+	}
+}

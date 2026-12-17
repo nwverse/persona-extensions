@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -68,7 +70,9 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// resolveADB finds the adb binary: explicit config first, then PATH.
+// resolveADB finds the adb binary: explicit config first, then PATH, then the
+// well-known platform-tools locations. The Persona node is often launched by
+// launchd/systemd with a minimal PATH that does not include the Android SDK.
 func (r *Runner) resolveADB() (string, error) {
 	if strings.TrimSpace(r.ADBPath) != "" {
 		return r.ADBPath, nil
@@ -77,11 +81,47 @@ func (r *Runner) resolveADB() (string, error) {
 	if look == nil {
 		look = exec.LookPath
 	}
-	p, err := look("adb")
-	if err != nil {
-		return "", ErrADBMissing
+	if p, err := look("adb"); err == nil {
+		return p, nil
 	}
-	return p, nil
+	for _, cand := range wellKnownADBPaths() {
+		if isExecutableFile(cand) {
+			return cand, nil
+		}
+	}
+	return "", ErrADBMissing
+}
+
+// wellKnownADBPaths returns platform-tools locations used by Android Studio and
+// common package managers on the node's OS.
+func wellKnownADBPaths() []string {
+	var paths []string
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		switch runtime.GOOS {
+		case "darwin":
+			paths = append(paths,
+				filepath.Join(home, "Library/Android/sdk/platform-tools/adb"),
+				"/opt/homebrew/share/android-commandlinetools/platform-tools/adb",
+				"/usr/local/share/android-sdk/platform-tools/adb",
+			)
+		default:
+			paths = append(paths,
+				filepath.Join(home, "Android/Sdk/platform-tools/adb"),
+				filepath.Join(home, "android-sdk/platform-tools/adb"),
+				"/opt/android-sdk/platform-tools/adb",
+				"/usr/lib/android-sdk/platform-tools/adb",
+			)
+		}
+	}
+	return paths
+}
+
+func isExecutableFile(p string) bool {
+	st, err := os.Stat(p)
+	if err != nil || st.IsDir() {
+		return false
+	}
+	return st.Mode()&0o111 != 0
 }
 
 // run executes one adb invocation and maps the result to the wire shape.

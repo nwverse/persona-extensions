@@ -162,7 +162,10 @@ func (a *hubApp) status(ctx context.Context) map[string]any {
 		return st
 	}
 	devs := a.listDevices(ctx)
-	st["state"] = "ready"
+	// Hub connector status gate only accepts connectorwire.StateOK ("ok");
+	// any other state (including the extension's internal "ready") makes the
+	// registry refuse every tool call as "<name> is not available: ready".
+	st["state"] = "ok"
 	st["devices"] = devs.Devices
 	return st
 }
