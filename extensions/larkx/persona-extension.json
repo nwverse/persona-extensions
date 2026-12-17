@@ -289,6 +289,14 @@
         "maxLength": 4000,
         "default": ""
       },
+      "guest_dm_prompt": {
+        "type": "string",
+        "title": "访客代答安全协议提示词",
+        "section": "advanced",
+        "description": "最多 4000 字，可选。发给代答模型的访客对话协议正文，会折叠在消息开头的「上下文」块中，访客实际提问直接显示在气泡正文。留空使用压缩后的内置安全协议（首轮完整规则，同一访客续聊自动精简为核心提醒）。自定义文本只替换协议正文；请求 ID 与必须通过 larkx_guest_reply 工具回传的硬路由底线始终追加，无法被删除，避免配置错误导致回复断链。",
+        "maxLength": 4000,
+        "default": ""
+      },
       "guest_dm_hold_notice": {
         "type": "string",
         "title": "转人工确认时给访客的提示",

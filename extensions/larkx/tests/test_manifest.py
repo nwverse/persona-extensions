@@ -40,6 +40,7 @@ class ManifestTest(unittest.TestCase):
             "guest_dm_review": "advanced",
             "guest_dm_on_review_error": "advanced",
             "guest_dm_review_prompt": "advanced",
+            "guest_dm_prompt": "advanced",
             "guest_dm_hold_notice": "advanced",
             "guest_dm_per_sender_hourly": "advanced",
             "guest_dm_per_sender_daily": "advanced",
@@ -90,6 +91,9 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(properties["guest_dm_review_prompt"]["type"], "string")
         self.assertEqual(properties["guest_dm_review_prompt"]["default"], "")
         self.assertEqual(properties["guest_dm_review_prompt"]["maxLength"], 4000)
+        self.assertEqual(properties["guest_dm_prompt"]["type"], "string")
+        self.assertEqual(properties["guest_dm_prompt"]["default"], "")
+        self.assertEqual(properties["guest_dm_prompt"]["maxLength"], 4000)
         self.assertEqual(properties["guest_dm_hold_notice"]["type"], "string")
         self.assertEqual(properties["guest_dm_hold_notice"]["default"], "")
         self.assertEqual(properties["guest_dm_hold_notice"]["maxLength"], 500)

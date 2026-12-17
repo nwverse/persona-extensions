@@ -31,6 +31,10 @@
       "title": "Extra review prompt for guest replies",
       "description": "Up to 4000 characters, optional. Used only when guest mode is Auto and the reply review is Model + rules; rules-only, all-confirm and shadow modes never call the model, so this text has no effect there. It adds guidance about business boundaries that may be answered directly; empty keeps the built-in prompt. Credential and privacy regex rules run before the model and hold a draft on a hit, so they cannot be changed by this text; the prompt only shapes the model's judgment, and ambiguous boundaries are still routed to the owner."
     },
+    "guest_dm_prompt": {
+      "title": "Guest reply safety protocol",
+      "description": "Up to 4000 characters, optional. The generation-model protocol for guest replies, folded into the leading Context block of the message while the visitor's actual question stays in the bubble body. Empty keeps the compressed built-in protocol: the full rules on a new conversation and a short core reminder on later turns of the same visitor. Custom text replaces only the protocol body; the fixed Request ID and the mandatory larkx_guest_reply routing floor are always appended and cannot be removed, so a misconfiguration cannot break reply delivery."
+    },
     "guest_dm_hold_notice": {
       "title": "Visitor notice while a reply is held",
       "description": "Up to 500 characters, optional. Sent once to the visitor whenever a draft is routed to owner confirmation: in Auto mode only when rules or the model hold it, while All-confirm sends it for every request (the built-in wording is neutral there). Empty uses the built-in notice in the visitor's language. At most one notice per request; owner approval or dropping the draft is unaffected."
