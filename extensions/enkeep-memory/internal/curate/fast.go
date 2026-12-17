@@ -305,7 +305,8 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	// active only under settle_v2 shadow/on. In off mode the per-line fact
 	// matcher is never consulted (short-circuit) and no correction events are
 	// derived, so regular non-correction traffic has zero added cost.
-	factCueEnabled := c.Config().SettleV2Active()
+	cfg := c.Config()
+	factCueEnabled := cfg.SettleV2Active()
 	factCueHits := 0
 
 	for i := range units {
@@ -332,6 +333,11 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 				continue
 			}
 			top = max(top, l.N)
+			// Private lines may advance the cursor, but they must neither trigger
+			// a fast-path cue nor become visible to the extraction model.
+			if triage.PrivateLine(l.Body, cfg.PrivateKeywords) {
+				continue
+			}
 			if u.Who[l.N] == entry.WhoSelf && !strings.HasPrefix(l.Body, relay.RelayedMark) {
 				if matched, expOnly := MatchesFastCue(l.Body, includeDecisions, expandedEnabled); matched {
 					if expOnly {
@@ -361,7 +367,14 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 			Action: triage.Include, Tier: triage.TierOwn, Shown: map[int]bool{},
 		}
 		for _, l := range u.Lines {
+			if triage.PrivateLine(l.Body, cfg.PrivateKeywords) {
+				continue
+			}
 			d.Shown[l.N] = true
+		}
+		if len(d.Shown) == 0 {
+			// Defensive fail-closed check: never digest an empty or fully private unit.
+			continue
 		}
 		prevUpdated := make(map[string]string, len(stageSt.S.Entries))
 		for id, e := range stageSt.S.Entries {
