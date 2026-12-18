@@ -21,6 +21,7 @@ Each event carries:
 - `platform` by source (`go` for the hub, the manager and each computer's node, `javascript` for the web, `java` for Android, `cocoa` for Apple);
 - tags `source` and `kind` (`exception`, `crash`, `anr`, `panic`, `log`), plus the report's own tags;
 - the exceptions with their stack traces (innermost cause first, as Sentry lists them), breadcrumbs, the OS and the device model;
+- native crashes (iOS): each frame's `instruction_addr` and its image as `package`, and the report's images as `debug_meta.images` (`macho`, the image UUID as `debug_id`, `image_addr`, `image_size`, `code_file`, `arch`; nwverse/persona#34818). With the app's debug symbols uploaded to the same project (Persona's release script does it when configured, nwverse/persona#34878), Sentry turns these frames into function names and lines; without them the frames stay as `<image> + <offset>`;
 - `fingerprint`: the hub's, so Sentry groups by the same problem the hub folds by;
 - `extra`: `count` (how many the hub folded into it), `previous_launch`, `received_at`.
 

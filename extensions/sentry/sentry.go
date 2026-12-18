@@ -92,6 +92,10 @@ func EventID(r wire.ErrorReport) string {
 var platforms = map[string]string{"hub": "go", "manager": "go", "node": "go", "web": "javascript", "android": "java",
 	"ios": "cocoa", "mac": "cocoa", "watch": "cocoa", "vision": "cocoa"}
 
+// imageTypes are Sentry's debug image types by platform: a report's images (nwverse/persona#34818) become debug_meta
+// only where the binary format is known, Mach-O on Apple's systems.
+var imageTypes = map[string]string{"cocoa": "macho"}
+
 // Options are what every event says besides the report.
 type Options struct {
 	Environment string
@@ -162,6 +166,14 @@ func Event(r wire.ErrorReport, o Options) map[string]any {
 					if f.Column > 0 {
 						fr["colno"] = f.Column
 					}
+					// A native frame: Sentry symbolicates its address with the debug_meta images and the uploaded
+					// debug files; package names the image the address is in.
+					if f.Address != "" {
+						fr["instruction_addr"] = f.Address
+						if f.Module != "" {
+							fr["package"] = f.Module
+						}
+					}
 					frames = append(frames, fr)
 				}
 				x["stacktrace"] = map[string]any{"frames": frames}
@@ -169,6 +181,9 @@ func Event(r wire.ErrorReport, o Options) map[string]any {
 			values = append(values, x)
 		}
 		ev["exception"] = map[string]any{"values": values}
+	}
+	if images := debugImages(r); len(images) > 0 {
+		ev["debug_meta"] = map[string]any{"images": images}
 	}
 	if len(r.Breadcrumbs) > 0 {
 		crumbs := make([]any, 0, len(r.Breadcrumbs))
@@ -185,6 +200,30 @@ func Event(r wire.ErrorReport, o Options) map[string]any {
 		ev["breadcrumbs"] = map[string]any{"values": crumbs}
 	}
 	return ev
+}
+
+// debugImages are the report's images as Sentry's debug_meta images (type, debug_id, image_addr, image_size,
+// code_file, arch), or none when the source's binary format is not known.
+func debugImages(r wire.ErrorReport) []any {
+	kind := imageTypes[platforms[r.Source]]
+	if kind == "" || len(r.Images) == 0 {
+		return nil
+	}
+	out := make([]any, 0, len(r.Images))
+	for _, im := range r.Images {
+		img := map[string]any{"type": kind, "debug_id": im.Uuid, "image_addr": im.Address}
+		if im.Name != "" {
+			img["code_file"] = im.Name
+		}
+		if im.Size > 0 {
+			img["image_size"] = im.Size
+		}
+		if im.Arch != "" {
+			img["arch"] = im.Arch
+		}
+		out = append(out, img)
+	}
+	return out
 }
 
 func tags(r wire.ErrorReport) map[string]string {

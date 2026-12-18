@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -297,6 +298,65 @@ func TestHTTPDSN(t *testing.T) {
 }
 
 // Every source the hub reports from has Sentry's platform for its frames: a node's are Go, like the hub's.
+func TestNativeFramesAndImages(t *testing.T) {
+	r := sample()
+	r.Source = "ios"
+	r.Exceptions = []wire.ErrorException{{Type: "EXC_BAD_ACCESS (SIGSEGV)", Frames: []wire.ErrorFrame{
+		{Function: "UIKitCore + 50", Module: "UIKitCore", Address: "0x18a000032"},
+		{Function: "Persona + 2000", Module: "Persona", InApp: true, Address: "0x1040007d0"},
+		{Function: "f", Module: "m"},
+	}}}
+	r.Images = []wire.ErrorImage{
+		{Name: "Persona", Uuid: "0a1b2c3d-0000-4000-8000-000000000002", Address: "0x104000000", Size: 4096, Arch: "arm64"},
+		{Uuid: "0a1b2c3d-0000-4000-8000-000000000005", Address: "0x18a000000"},
+	}
+	raw, _ := json.Marshal(Event(r, Options{Environment: "production", Client: "persona-sentry/0.1.6"}))
+	var got struct {
+		Exception struct {
+			Values []struct {
+				Stacktrace struct {
+					Frames []map[string]any `json:"frames"`
+				} `json:"stacktrace"`
+			} `json:"values"`
+		} `json:"exception"`
+		DebugMeta struct {
+			Images []map[string]any `json:"images"`
+		} `json:"debug_meta"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	frames := got.Exception.Values[0].Stacktrace.Frames
+	if frames[1]["instruction_addr"] != "0x1040007d0" || frames[1]["package"] != "Persona" || frames[1]["function"] != "Persona + 2000" {
+		t.Errorf("native frame: %v", frames[1])
+	}
+	if _, ok := frames[2]["instruction_addr"]; ok || frames[2]["package"] != nil {
+		t.Errorf("a frame without an address stays as it was: %v", frames[2])
+	}
+	want := []map[string]any{
+		{"type": "macho", "debug_id": "0a1b2c3d-0000-4000-8000-000000000002", "image_addr": "0x104000000",
+			"image_size": float64(4096), "code_file": "Persona", "arch": "arm64"},
+		{"type": "macho", "debug_id": "0a1b2c3d-0000-4000-8000-000000000005", "image_addr": "0x18a000000"},
+	}
+	if !reflect.DeepEqual(got.DebugMeta.Images, want) {
+		t.Errorf("debug_meta images\n got %v\nwant %v", got.DebugMeta.Images, want)
+	}
+
+	// Only where the binary format is known; a report without images has no debug_meta.
+	for _, source := range []string{"android", "web", "hub"} {
+		other := r
+		other.Source = source
+		if ev := Event(other, Options{}); ev["debug_meta"] != nil {
+			t.Errorf("%s: debug_meta %v", source, ev["debug_meta"])
+		}
+	}
+	none := sample()
+	none.Source = "ios"
+	if ev := Event(none, Options{}); ev["debug_meta"] != nil {
+		t.Errorf("no images: debug_meta %v", ev["debug_meta"])
+	}
+}
+
 func TestPlatformBySource(t *testing.T) {
 	for source, want := range map[string]string{"hub": "go", "manager": "go", "node": "go", "web": "javascript",
 		"android": "java", "ios": "cocoa", "mac": "cocoa", "watch": "cocoa", "vision": "cocoa"} {
