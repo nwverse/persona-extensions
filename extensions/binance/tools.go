@@ -44,7 +44,7 @@ var readTools = []tool{
 		"days": map[string]any{"type": "integer", "minimum": 1, "maximum": 30}})},
 	{"binance_transfers", "Deposit and withdrawal history (records only; the extension cannot withdraw) over the last days (at most 90). Read-only.", obj(map[string]any{
 		"days": map[string]any{"type": "integer", "minimum": 1, "maximum": 90}})},
-	{"binance_price", "Spot price and 24 h change of up to 20 symbols (public data, no key). Read-only.", obj(map[string]any{
+	{"binance_price", "Price and 24 h change of up to 20 symbols (public data, no key). Spot symbols use the spot market; futures-only symbols (e.g. USDⓈ-M-only perpetuals or BTCUSD_PERP on COIN-M) are resolved on their futures market. Read-only.", obj(map[string]any{
 		"symbols": map[string]any{"type": "array", "items": pSymbol, "minItems": 1, "maxItems": 20}}, "symbols")},
 	{"binance_limits", "The order guards now: trading on or off, paper trading mode, markets, whitelist, per-order and daily limits, today's use, max leverage, limit deviation, market slippage. Read-only.", obj(map[string]any{})},
 	{"binance_status", "The API key's permissions as Binance reports them, whether writes are locked and why, and the request weight used. Read-only.", obj(map[string]any{})},

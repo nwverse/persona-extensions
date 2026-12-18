@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +21,30 @@ import (
 )
 
 const tradeCfg = `{"trading_enabled": true, "markets": ["spot","usdm","coinm"], "symbol_whitelist": ["BTCUSDT"], "max_order_usdt": 20, "timezone": "UTC"}`
+
+func TestPriceRetriesTransportFailure(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.Close()
+			return
+		}
+		_, _ = w.Write([]byte(`[{"symbol":"BTCUSDT","lastPrice":"123"}]`))
+	}))
+	defer server.Close()
+	a := newApp()
+	a.cl = newClient(server.Client(), nil)
+	a.cl.hostURL = func(string) string { return server.URL }
+	price, err := a.callTool(context.Background(), "binance_price", json.RawMessage(`{"symbols":["BTCUSDT"]}`))
+	if err != nil || calls.Load() != 2 || !strings.Contains(price, "BTCUSDT | 123") {
+		t.Fatalf("tool result %q, error %v, requests %d", price, err, calls.Load())
+	}
+}
 
 // testApp is an app on the fake, started with cfg and the fake's key, its caches filled by one round.
 func testApp(t *testing.T, f *fakeBinance, cfg string, dir string) *app {

@@ -62,7 +62,16 @@ type orderPlan struct {
 	RefPrice float64
 	Rules    *symbolRules
 	Reducing bool
-	Lines    []string
+	// PositionSide is the resolved futures side ("BOTH" one-way, LONG/SHORT hedge).
+	PositionSide string
+	// CloseWithin is true for a reducing order sized within the open position:
+	// such closes are exempt from MIN_NOTIONAL (Binance -4164 reduce-only waiver,
+	// including the hedge-mode SELL+LONG / BUY+SHORT close).
+	CloseWithin bool
+	// OverPosition marks a reducing order larger than the open position: no
+	// notional waiver and it is refused after the quantity checks.
+	OverPosition bool
+	Lines        []string
 }
 
 func decodeStrict(raw json.RawMessage, v any) error {
@@ -172,10 +181,18 @@ func planOrder(env *guardEnv, mkt string, raw json.RawMessage) (*orderPlan, erro
 	if err := checkPrice(p, cfg, a, price, ref); err != nil {
 		return nil, err
 	}
+	// Resolve position mode and closing intent before the notional floor: a
+	// size-bounded close is exempt from MIN_NOTIONAL.
+	if err := resolveClose(env, p, qty); err != nil {
+		return nil, err
+	}
 	if err := checkQuantity(env, p, a, qty, quote); err != nil {
 		return nil, err
 	}
-	if err := checkPosition(env, p, qty); err != nil {
+	if err := checkPositionBounds(env, p, qty); err != nil {
+		return nil, err
+	}
+	if err := checkFuturesLeverage(env, p); err != nil {
 		return nil, err
 	}
 	if a.Type == "MARKET" && !quote.ok() && mkt != marketCoinM {
@@ -232,10 +249,6 @@ func checkPrice(p *orderPlan, cfg *config, a orderArgs, price dec, ref float64) 
 func checkQuantity(env *guardEnv, p *orderPlan, a orderArgs, qty, quote dec) error {
 	r := p.Rules
 	price := ratOf(p.Params.Get("price"))
-	priceF := p.RefPrice
-	if price != nil {
-		priceF = ratFloat(price)
-	}
 	if quote.ok() {
 		if p.Market != marketSpot || a.Type != "MARKET" {
 			return errors.New("quote_amount 只能用于现货市价单")
@@ -244,7 +257,7 @@ func checkQuantity(env *guardEnv, p *orderPlan, a orderArgs, qty, quote dec) err
 			return errors.New("quantity 和 quote_amount 只能给一个")
 		}
 		quoteNotional := quote.Float()
-		if err := checkMinNotional(r, quoteNotional); err != nil {
+		if err := checkMinNotional(r, quoteNotional, p.CloseWithin); err != nil {
 			return err
 		}
 		usdt, err := quoteToUSDT(env, r.Quote, quoteNotional)
@@ -282,8 +295,12 @@ func checkQuantity(env *guardEnv, p *orderPlan, a orderArgs, qty, quote dec) err
 		p.Notional = qty.Float() * r.ContractSize
 		return nil
 	}
-	quoteNotional := qty.Float() * priceF
-	if err := checkMinNotional(r, quoteNotional); err != nil {
+	quoteNotional := qty.Float() * p.RefPrice
+	if price != nil {
+		// Multiply Binance's exact limit price and quantity before rounding for the USDT caps.
+		quoteNotional = ratFloat(new(big.Rat).Mul(qty.r, price))
+	}
+	if err := checkMinNotional(r, quoteNotional, p.CloseWithin); err != nil {
 		return err
 	}
 	usdt, err := quoteToUSDT(env, r.Quote, quoteNotional)
@@ -294,7 +311,15 @@ func checkQuantity(env *guardEnv, p *orderPlan, a orderArgs, qty, quote dec) err
 	return nil
 }
 
-func checkMinNotional(r *symbolRules, quoteNotional float64) error {
+func checkMinNotional(r *symbolRules, quoteNotional float64, closeWithin bool) error {
+	// Binance waives MIN_NOTIONAL for reduce-only orders (error -4164:
+	// "unless you choose reduce only"); in hedge mode a SELL+LONG / BUY+SHORT
+	// close is the equivalent. The waiver applies only while the order size is
+	// within the open position; an oversized close gets the ordinary floor and
+	// is refused by checkPositionBounds.
+	if closeWithin {
+		return nil
+	}
 	if m := r.MinNotional; m != nil && quoteNotional < ratFloat(m) {
 		if r.Quote != "" {
 			return fmt.Errorf("金额约 %s %s，低于这个币对的最小下单金额 %s %s", fmtNum(quoteNotional), r.Quote, ratText(m), r.Quote)
@@ -326,8 +351,10 @@ func quoteToUSDT(env *guardEnv, quoteAsset string, quoteNotional float64) (float
 	return usdt, nil
 }
 
-// checkPosition: futures position side, reduce-only and leverage.
-func checkPosition(env *guardEnv, p *orderPlan, qty dec) error {
+// resolveClose resolves futures position mode, the closing intent and the
+// position size before the notional floor is checked. It fills p.Reducing,
+// p.PositionSide, p.CloseWithin and p.OverPosition. Spot rejects futures fields.
+func resolveClose(env *guardEnv, p *orderPlan, qty dec) error {
 	a := p.Args
 	if p.Market == marketSpot {
 		if a.ReduceOnly || a.PositionSide != "" {
@@ -359,26 +386,57 @@ func checkPosition(env *guardEnv, p *orderPlan, qty dec) error {
 			p.Params.Set("reduceOnly", "true")
 		}
 	}
-	if p.Reducing {
-		open, ok := env.position(p.Market, a.Symbol, side)
-		if !ok {
-			return errors.New("还没有读到当前持仓，稍后再试")
-		}
-		// one-way: a reduce-only BUY closes a short (negative size), a SELL a long.
-		if side == "BOTH" && ((a.Side == "SELL" && open <= 0) || (a.Side == "BUY" && open >= 0)) {
-			return errors.New("只减仓单的方向和当前持仓不符")
-		}
-		if qty.Float() > math.Abs(open)+1e-12 {
-			return fmt.Errorf("只减仓数量 %s 超过当前持仓 %s", qty, fmtNum(math.Abs(open)))
-		}
+	p.PositionSide = side
+	if !p.Reducing {
 		return nil
 	}
-	lev, ok := env.leverage(p.Market, a.Symbol)
+	// A quote-amount order is spot-only and rejected by checkQuantity.
+	if !qty.ok() {
+		return nil
+	}
+	open, ok := env.position(p.Market, a.Symbol, side)
+	if !ok {
+		return errors.New("还没有读到当前持仓，稍后再试")
+	}
+	// one-way: a reduce-only BUY closes a short (negative size), a SELL a long.
+	if side == "BOTH" && ((a.Side == "SELL" && open <= 0) || (a.Side == "BUY" && open >= 0)) {
+		return errors.New("只减仓单的方向和当前持仓不符")
+	}
+	if qty.Float() > math.Abs(open)+1e-12 {
+		// Oversized: no notional waiver; checkQuantity applies the floor and
+		// checkPositionBounds refuses it afterwards.
+		p.OverPosition = true
+		return nil
+	}
+	// Size within the open position: the exchange MIN_NOTIONAL waiver applies.
+	p.CloseWithin = true
+	return nil
+}
+
+// checkPositionBounds refuses a reducing order larger than the open position,
+// after the quantity/notional checks so the original guard order is preserved.
+func checkPositionBounds(env *guardEnv, p *orderPlan, qty dec) error {
+	if !p.OverPosition {
+		return nil
+	}
+	open, ok := env.position(p.Market, p.Args.Symbol, p.PositionSide)
+	if !ok {
+		return errors.New("还没有读到当前持仓，稍后再试")
+	}
+	return fmt.Errorf("只减仓数量 %s 超过当前持仓 %s", qty, fmtNum(math.Abs(open)))
+}
+
+// checkFuturesLeverage applies the leverage cap to opening orders.
+func checkFuturesLeverage(env *guardEnv, p *orderPlan) error {
+	if p.Market == marketSpot || p.Reducing {
+		return nil
+	}
+	lev, ok := env.leverage(p.Market, p.Args.Symbol)
 	if !ok {
 		return errors.New("还没有读到这个合约的当前杠杆，稍后再试")
 	}
 	if lev > env.cfg.MaxLeverage {
-		return fmt.Errorf("%s 当前杠杆 %dx 超过设置的最大杠杆 %dx（扩展不改杠杆，请在币安里调低）", a.Symbol, lev, env.cfg.MaxLeverage)
+		return fmt.Errorf("%s 当前杠杆 %dx 超过设置的最大杠杆 %dx（扩展不改杠杆，请在币安里调低）", p.Args.Symbol, lev, env.cfg.MaxLeverage)
 	}
 	return nil
 }

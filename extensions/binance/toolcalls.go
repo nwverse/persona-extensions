@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -62,25 +63,150 @@ func (a *app) toolPrice(ctx context.Context, raw json.RawMessage) (string, error
 			return "", fmt.Errorf("%q is not a symbol", s)
 		}
 	}
-	b, _ := json.Marshal(in.Symbols)
-	var rows []struct {
-		Symbol             string `json:"symbol"`
-		LastPrice          string `json:"lastPrice"`
-		PriceChangePercent string `json:"priceChangePercent"`
-		HighPrice          string `json:"highPrice"`
-		LowPrice           string `json:"lowPrice"`
-		QuoteVolume        string `json:"quoteVolume"`
-	}
-	if err := a.client().public(ctx, hostPublic, "/api/v3/ticker/24hr", url.Values{"symbols": {string(b)}}, &rows); err != nil {
+	rows, err := a.price24(ctx, in.Symbols)
+	if err != nil {
 		return "", err
 	}
 	var out strings.Builder
 	out.WriteString("symbol | last | 24h change | 24h high | 24h low | 24h quote volume\n")
 	for _, r := range rows {
+		quoteVol := "-"
+		if r.QuoteVolume != "" {
+			quoteVol = fmtNum(floatOf(r.QuoteVolume))
+		}
 		fmt.Fprintf(&out, "%s | %s | %s%% | %s | %s | %s\n", r.Symbol, fmtNum(floatOf(r.LastPrice)), r.PriceChangePercent,
-			fmtNum(floatOf(r.HighPrice)), fmtNum(floatOf(r.LowPrice)), fmtNum(floatOf(r.QuoteVolume)))
+			fmtNum(floatOf(r.HighPrice)), fmtNum(floatOf(r.LowPrice)), quoteVol)
 	}
 	return out.String(), nil
+}
+
+// ticker24Row is the 24h ticker shape shared by spot (/api/v3), USDⓈ-M (/fapi) and COIN-M (/dapi).
+type ticker24Row struct {
+	Symbol             string `json:"symbol"`
+	LastPrice          string `json:"lastPrice"`
+	PriceChangePercent string `json:"priceChangePercent"`
+	HighPrice          string `json:"highPrice"`
+	LowPrice           string `json:"lowPrice"`
+	QuoteVolume        string `json:"quoteVolume"`
+}
+
+// price24 returns the 24h ticker rows for symbols in the request order.
+//
+// The spot batch call answers -1121 for the whole request when any symbol is
+// missing from spot. Some symbols are futures-only (e.g. USDⓈ-M-only perpetuals
+// or COIN-M contracts like BTCUSD_PERP), so on -1121 the symbols are resolved
+// one by one: spot first, so a symbol traded on both venues keeps its spot
+// price; then USDⓈ-M; then COIN-M. Any other error (network, rate limit) is
+// returned instead of hiding it.
+func (a *app) price24(ctx context.Context, symbols []string) ([]ticker24Row, error) {
+	c := a.client()
+	b, _ := json.Marshal(symbols)
+	query := url.Values{"symbols": {string(b)}}
+	var rows []ticker24Row
+	first, cancel := context.WithTimeout(ctx, 18*time.Second)
+	err := c.public(first, hostPublic, "/api/v3/ticker/24hr", query, &rows)
+	cancel()
+	var transportErr *netError
+	if errors.As(err, &transportErr) && ctx.Err() == nil {
+		err = c.public(ctx, hostPublic, "/api/v3/ticker/24hr", query, &rows)
+	}
+	if err == nil {
+		return orderTicker24Rows(symbols, rows), nil
+	}
+	if !isInvalidSymbolErr(err) {
+		return nil, err
+	}
+	return a.price24ResolveAll(ctx, symbols)
+}
+
+// priceResolveConcurrency bounds the per-symbol venue probes in the -1121 fallback.
+const priceResolveConcurrency = 6
+
+// price24ResolveAll resolves every symbol independently across venues, keeping the request order.
+func (a *app) price24ResolveAll(ctx context.Context, symbols []string) ([]ticker24Row, error) {
+	rows := make([]ticker24Row, len(symbols))
+	errs := make([]error, len(symbols))
+	sem := make(chan struct{}, priceResolveConcurrency)
+	var wg sync.WaitGroup
+	for i, s := range symbols {
+		wg.Add(1)
+		go func(i int, s string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			row, err := a.price24One(ctx, s)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			rows[i] = row
+		}(i, s)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return rows, nil
+}
+
+// orderTicker24Rows keeps the caller's symbol order while the batch API may return another order.
+func orderTicker24Rows(want []string, rows []ticker24Row) []ticker24Row {
+	bySymbol := make(map[string]ticker24Row, len(rows))
+	for _, r := range rows {
+		bySymbol[r.Symbol] = r
+	}
+	out := make([]ticker24Row, 0, len(want))
+	for _, s := range want {
+		if r, ok := bySymbol[s]; ok {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// price24One resolves a single symbol across spot, USDⓈ-M and COIN-M, in that order.
+func (a *app) price24One(ctx context.Context, symbol string) (ticker24Row, error) {
+	c := a.client()
+	q := url.Values{"symbol": {symbol}}
+	var spot ticker24Row
+	if err := c.public(ctx, hostPublic, "/api/v3/ticker/24hr", q, &spot); err == nil {
+		return spot, nil
+	} else if !isInvalidSymbolErr(err) {
+		return ticker24Row{}, err
+	}
+	// USDⓈ-M returns one object for a single symbol.
+	if row, err := a.ticker24Futures(ctx, hostUSDM, "/fapi/v1/ticker/24hr", symbol); err != nil {
+		if !isInvalidSymbolErr(err) {
+			return ticker24Row{}, err
+		}
+	} else {
+		return row, nil
+	}
+	// COIN-M returns an array even for one symbol.
+	row, err := a.ticker24Futures(ctx, hostCoinM, "/dapi/v1/ticker/24hr", symbol)
+	if err != nil {
+		return ticker24Row{}, err
+	}
+	return row, nil
+}
+
+// ticker24Futures reads one futures 24h ticker, accepting both object (USDⓈ-M) and array (COIN-M) bodies.
+func (a *app) ticker24Futures(ctx context.Context, host, path, symbol string) (ticker24Row, error) {
+	var raw json.RawMessage
+	if err := a.client().public(ctx, host, path, url.Values{"symbol": {symbol}}, &raw); err != nil {
+		return ticker24Row{}, err
+	}
+	var one ticker24Row
+	if json.Unmarshal(raw, &one) == nil && one.Symbol != "" {
+		return one, nil
+	}
+	var many []ticker24Row
+	if err := json.Unmarshal(raw, &many); err != nil || len(many) == 0 {
+		return ticker24Row{}, errors.New("futures ticker answer cannot be read")
+	}
+	return many[0], nil
 }
 
 func (a *app) toolLimits(raw json.RawMessage) (string, error) {
@@ -95,6 +221,7 @@ func (a *app) toolLimits(raw json.RawMessage) (string, error) {
 	}
 	sort.Strings(wl)
 	var b strings.Builder
+	fmt.Fprintf(&b, "version: %s\n", about.Version)
 	fmt.Fprintf(&b, "trading_enabled: %v\npaper_trading: %v\nmarkets: %s\nsymbol_whitelist: %s\n", c.TradingEnabled, c.PaperTrading, strings.Join(c.Markets, ", "), orNone(strings.Join(wl, ", ")))
 	fmt.Fprintf(&b, "max_order_usdt: %g\nmax_daily_usdt: %g (used today %s, left %s; day %s %s)\n", c.MaxOrderUSDT, c.MaxDailyUSDT,
 		fmtNum(env.usedUSDT), fmtNum(math.Max(0, c.MaxDailyUSDT-env.usedUSDT)), c.dayKey(env.now), c.Timezone)
@@ -132,6 +259,7 @@ func (a *app) toolStatus(raw json.RawMessage) (string, error) {
 	}
 	a.mu.RUnlock()
 	var b strings.Builder
+	fmt.Fprintf(&b, "version: %s\n", about.Version)
 	fmt.Fprintf(&b, "key set: %v\n", signed)
 	if keyErr != nil {
 		fmt.Fprintf(&b, "key error: %v\n", keyErr)

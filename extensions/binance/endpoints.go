@@ -44,8 +44,10 @@ var endpoints = []endpoint{
 	{hostSpot, "GET", "/api/v3/time", accessPublic},
 	{hostUSDM, "GET", "/fapi/v1/exchangeInfo", accessPublic},
 	{hostUSDM, "GET", "/fapi/v1/premiumIndex", accessPublic},
+	{hostUSDM, "GET", "/fapi/v1/ticker/24hr", accessPublic},
 	{hostCoinM, "GET", "/dapi/v1/exchangeInfo", accessPublic},
 	{hostCoinM, "GET", "/dapi/v1/premiumIndex", accessPublic},
+	{hostCoinM, "GET", "/dapi/v1/ticker/24hr", accessPublic},
 
 	// Account reads.
 	{hostSpot, "GET", "/sapi/v1/account/apiRestrictions", accessRead},
