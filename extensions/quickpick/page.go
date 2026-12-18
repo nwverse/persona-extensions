@@ -79,6 +79,9 @@ func (a *app) renderPage(_ context.Context, r *ext.UIRequest) (*wire.View, error
 		sections = append(sections, a.deckSections(lang, pending, st.ShowEvidence)...)
 	}
 
+	if a.executor.runner == nil && (st.Tab == "deck" && len(pending) != 0 || st.Tab == "deferred" && stats.DeferredCount != 0) {
+		sections[0].Items = append(sections[0].Items, wire.Component{Type: wire.ComponentText, Text: tr(lang, txRecordOnly), Style: "caption"})
+	}
 	return &wire.View{
 		Title:    tr(lang, txTitle),
 		State:    ext.EncodeState(st),
@@ -139,7 +142,7 @@ func (a *app) deckSections(lang Lang, pending []Proposal, showEvidence bool) []w
 				{Text: riskLabel(lang, top.RiskLevel), Tone: riskTone},
 			},
 			Facts: []wire.Fact{
-				{Label: tr(lang, txStatSaved), Value: formatMins(lang, top.SavedMins)},
+				{Label: tr(lang, txEstimate), Value: formatMins(lang, top.SavedMins)},
 				{Value: top.TriggerReason},
 			},
 		},
@@ -170,11 +173,6 @@ func (a *app) deckSections(lang Lang, pending []Proposal, showEvidence bool) []w
 		})
 	}
 
-	approveAction := &wire.Action{ID: actApprove + top.ID.String()}
-	if top.RiskLevel == RiskMedium {
-		approveAction.Confirm = tr(lang, txConfirmMedium)
-	}
-
 	sections = append(sections,
 		wire.Section{
 			Key:   "top_card",
@@ -192,12 +190,7 @@ func (a *app) deckSections(lang Lang, pending []Proposal, showEvidence bool) []w
 					Kind:        wire.FieldKindText,
 					Placeholder: tr(lang, txPlaceholderNote),
 				},
-				{
-					Type:   wire.ComponentButton,
-					Title:  tr(lang, txBtnApprove),
-					Style:  "primary",
-					Action: approveAction,
-				},
+				a.approvalButton(lang, top, actApprove, txBtnApprove),
 				{
 					Type:   wire.ComponentButton,
 					Title:  tr(lang, txBtnDefer),
@@ -233,6 +226,18 @@ func (a *app) deckSections(lang Lang, pending []Proposal, showEvidence bool) []w
 	return sections
 }
 
+func (a *app) approvalButton(lang Lang, p Proposal, prefix string, label textKey) wire.Component {
+	confirm := txConfirmMedium
+	if a.executor.runner == nil {
+		label, confirm = txRecord, txRecordConfirm
+	}
+	action := &wire.Action{ID: prefix + p.ID.String()}
+	if p.RiskLevel == RiskMedium {
+		action.Confirm = tr(lang, confirm)
+	}
+	return wire.Component{Type: wire.ComponentButton, Title: tr(lang, label), Style: "primary", Action: action}
+}
+
 func (a *app) deferredSections(lang Lang) []wire.Section {
 	items := a.store.History(DecisionDefer, 30)
 	if len(items) == 0 {
@@ -257,12 +262,7 @@ func (a *app) deferredSections(lang Lang) []wire.Section {
 					Subtitle: sub,
 					Value:    riskLabel(lang, p.RiskLevel),
 				},
-				{
-					Type:   wire.ComponentButton,
-					Title:  tr(lang, txBtnApproveWithNote),
-					Style:  "primary",
-					Action: &wire.Action{ID: actApproveDefer + p.ID.String()},
-				},
+				a.approvalButton(lang, p, actApproveDefer, txBtnApproveWithNote),
 				{
 					Type:   wire.ComponentButton,
 					Title:  tr(lang, txBtnRequeue),
@@ -284,20 +284,32 @@ func (a *app) historySections(lang Lang) []wire.Section {
 	}
 	rows := make([]wire.Component, 0, len(items))
 	for _, p := range items {
-		tone := wire.ToneNeutral
+		label, tone := string(p.Status), wire.ToneNeutral
 		switch p.Status {
 		case StatusDone:
 			tone = wire.TonePositive
-		case StatusUndoWait, StatusDeferred:
+		case StatusUndoWait:
+			label, tone = tr(lang, txUnconfirmed), wire.ToneCaution
+			if p.UndoUntil != nil && a.now().Before(*p.UndoUntil) {
+				label = tr(lang, txUndoBannerTitle)
+			}
+		case StatusDeferred:
 			tone = wire.ToneCaution
 		case StatusFailed:
-			tone = wire.ToneDanger
+			switch p.ErrorMessage {
+			case noExecutor:
+				label = tr(lang, txNotRun)
+			case interrupted:
+				label, tone = tr(lang, txUnconfirmed), wire.ToneCaution
+			default:
+				tone = wire.ToneDanger
+			}
 		}
 		row := wire.Component{
 			Type:     wire.ComponentRow,
 			Title:    p.Title,
 			Subtitle: categoryLabel(lang, p.Category) + " · " + p.UpdatedAt.Format("15:04"),
-			Badge:    &wire.Badge{Text: string(p.Status), Tone: tone},
+			Badge:    &wire.Badge{Text: label, Tone: tone},
 		}
 		if p.Status == StatusRejected || p.Status == StatusDeferred || p.Status == StatusFailed {
 			row.Action = &wire.Action{ID: actRequeue + p.ID.String()}
@@ -361,6 +373,10 @@ func (a *app) actPage(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult
 	}
 
 	var toast string
+	approved := txToastApproved
+	if a.executor.runner == nil {
+		approved = txRecorded
+	}
 	switch {
 	case r.Action == actSwitchTab:
 		if next := r.Values["tab"]; next != "" {
@@ -382,7 +398,7 @@ func (a *app) actPage(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult
 			return nil, &ext.Error{Code: mapErrorCode(err), Message: err.Error()}
 		}
 		st.ShowEvidence = false
-		toast = tr(lang, txToastApproved)
+		toast = tr(lang, approved)
 	case strings.HasPrefix(r.Action, actApproveDefer):
 		id, err := ParseProposalID(strings.TrimPrefix(r.Action, actApproveDefer))
 		if err != nil {
@@ -396,7 +412,8 @@ func (a *app) actPage(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult
 		if _, err := a.executor.Decide(id, DecisionApprove, did, p.Note); err != nil {
 			return nil, &ext.Error{Code: mapErrorCode(err), Message: err.Error()}
 		}
-		toast = tr(lang, txToastApproved)
+		st.Tab = "deck"
+		toast = tr(lang, approved)
 	case strings.HasPrefix(r.Action, actReject):
 		id, err := ParseProposalID(strings.TrimPrefix(r.Action, actReject))
 		if err != nil {

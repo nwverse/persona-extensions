@@ -7,6 +7,8 @@ description: Proactively propose concise, low-friction action cards into the own
 
 Use `quickpick_taste_summary` before generating a batch of proposals to respect categories currently in cooldown and prioritize categories with high approval rates.
 
+Approval in this deck records a preference only. Never report that a proposed action ran based on that choice.
+
 When proposing an action via `quickpick_propose`:
 - Keep `title` concise and action-oriented (under 24 characters).
 - Include 1 to 2 concrete preview steps in `actions`.

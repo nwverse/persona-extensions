@@ -2,21 +2,21 @@ package main
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"log"
 	"sync"
 	"time"
 )
 
-// Runner executes an approved proposal's ExecSpec.
-// In production it dispatches to the configured Persona tool/action; in tests it can be injected.
+// Runner is an explicitly supplied executor. Only a confirmed result with a
+// nonempty receipt counts as success. The packaged app has no such executor.
 type Runner func(ctx context.Context, p Proposal) (string, error)
 
-// Executor coordinates the 5-second undo window, cancellation, and background execution.
+// Executor coordinates approvals and cancellation. The store owns the deadline.
 type Executor struct {
-	store      *Store
-	runner     Runner
-	undoWindow time.Duration
-	onUpdate   func()
+	store    *Store
+	runner   Runner
+	onUpdate func()
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -26,57 +26,52 @@ type Executor struct {
 	wg     sync.WaitGroup
 }
 
-func NewExecutor(store *Store, runner Runner, undoWindow time.Duration, onUpdate func()) *Executor {
-	if runner == nil {
-		runner = defaultRunner
-	}
+func NewExecutor(store *Store, runner Runner, onUpdate func()) *Executor {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Executor{
-		store:      store,
-		runner:     runner,
-		undoWindow: undoWindow,
-		onUpdate:   onUpdate,
-		ctx:        ctx,
-		cancel:     cancel,
-		timers:     make(map[ProposalID]*time.Timer),
+	e := &Executor{
+		store: store, runner: runner, onUpdate: onUpdate,
+		ctx: ctx, cancel: cancel, timers: make(map[ProposalID]*time.Timer),
 	}
+	// A restarted process can still undo until the original deadline.
+	// It must never re-dispatch a previously accepted decision.
+	e.mu.Lock()
+	for _, p := range store.waitingApprovals() {
+		e.scheduleLocked(p, true)
+	}
+	e.mu.Unlock()
+	return e
 }
 
-func defaultRunner(_ context.Context, p Proposal) (string, error) {
-	if p.ExecSpec.Target != "" {
-		return fmt.Sprintf("dispatched %s on %s", p.ExecSpec.Tool, p.ExecSpec.Target), nil
-	}
-	return fmt.Sprintf("dispatched %s", p.ExecSpec.Tool), nil
-}
-
-// Decide applies a user decision and schedules execution if approved.
 func (e *Executor) Decide(id ProposalID, decision Decision, decisionID DecisionID, note string) (DecideResult, error) {
+	e.mu.Lock()
+	if err := e.ctx.Err(); err != nil {
+		e.mu.Unlock()
+		return DecideResult{}, err
+	}
 	res, err := e.store.ApplyDecision(id, decision, decisionID, note)
-	if err != nil {
-		return res, err
+	if err == nil && !res.Idempotent && decision == DecisionApprove {
+		e.scheduleLocked(res.Proposal, false)
 	}
-	if !res.Idempotent && decision == DecisionApprove {
-		e.schedule(res.Proposal)
+	e.mu.Unlock()
+	if err == nil {
+		e.notifyUpdate()
 	}
-	e.notifyUpdate()
-	return res, nil
+	return res, err
 }
 
-// Undo cancels any pending undo-window timer and rolls back the proposal in the store.
+// Undo removes the timer only after the store accepts the cancellation.
 func (e *Executor) Undo(id ProposalID) (Proposal, error) {
 	e.mu.Lock()
-	if t, ok := e.timers[id]; ok {
+	p, err := e.store.Undo(id)
+	if t := e.timers[id]; err == nil && t != nil {
 		t.Stop()
 		delete(e.timers, id)
 	}
 	e.mu.Unlock()
-
-	p, err := e.store.Undo(id)
-	if err != nil {
-		return Proposal{}, err
+	if err == nil {
+		e.notifyUpdate()
 	}
-	e.notifyUpdate()
-	return p, nil
+	return p, err
 }
 
 // Requeue puts a deferred/rejected/failed proposal back into the pending deck.
@@ -89,53 +84,80 @@ func (e *Executor) Requeue(id ProposalID) (Proposal, error) {
 	return p, nil
 }
 
-func (e *Executor) schedule(p Proposal) {
-	delay := e.undoWindow
-	if p.Status == StatusQueued || delay <= 0 {
-		e.wg.Add(1)
-		go func() {
-			defer e.wg.Done()
-			e.run(p.ID)
-		}()
-		return
+func (e *Executor) scheduleLocked(p Proposal, recovered bool) {
+	var delay time.Duration
+	if p.UndoUntil != nil {
+		delay = p.UndoUntil.Sub(e.store.now())
 	}
-
-	e.mu.Lock()
-	if old, ok := e.timers[p.ID]; ok {
-		old.Stop()
-	}
-	e.timers[p.ID] = time.AfterFunc(delay, func() {
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
 		e.mu.Lock()
-		delete(e.timers, p.ID)
-		e.mu.Unlock()
-
-		select {
-		case <-e.ctx.Done():
+		if e.timers[p.ID] != timer || e.ctx.Err() != nil {
+			e.mu.Unlock()
 			return
-		default:
+		}
+		delete(e.timers, p.ID)
+		if p.UndoUntil != nil && e.store.now().Before(*p.UndoUntil) {
+			e.scheduleLocked(p, recovered)
+			e.mu.Unlock()
+			return
 		}
 		e.wg.Add(1)
 		defer e.wg.Done()
-		e.run(p.ID)
+
+		next, detail := StatusRunning, ""
+		switch {
+		case recovered:
+			next, detail = StatusFailed, interrupted
+		case e.runner == nil:
+			next, detail = StatusFailed, noExecutor
+		}
+		claimed, err := e.store.transitionExecution(p, next, "", detail)
+		e.mu.Unlock()
+		e.afterSave(p, next, "", detail, err)
+		if err == nil && claimed.Status == StatusRunning {
+			e.run(claimed)
+		}
 	})
-	e.mu.Unlock()
+	e.timers[p.ID] = timer
 }
 
-func (e *Executor) run(id ProposalID) {
-	p, ok, err := e.store.TransitionExecution(id, []ProposalStatus{StatusUndoWait, StatusQueued}, StatusRunning, "", "")
-	if err != nil || !ok {
-		e.notifyUpdate()
+func (e *Executor) run(p Proposal) {
+	summary, err := e.runner(e.ctx, p)
+	next, detail := StatusDone, ""
+	switch {
+	case err != nil:
+		next, detail, summary = StatusFailed, err.Error(), ""
+	case e.ctx.Err() != nil:
+		next, detail, summary = StatusFailed, interrupted, ""
+	}
+	_, saveErr := e.store.transitionExecution(p, next, summary, detail)
+	e.afterSave(p, next, summary, detail, saveErr)
+}
+
+// Keep the existing worker alive only to persist the original outcome. A
+// claim that could not be saved is interrupted, never dispatched later.
+// Each write rechecks the exact decision and status under the store lock.
+func (e *Executor) afterSave(p Proposal, next ProposalStatus, summary, detail string, err error) {
+	e.notifyUpdate()
+	if !errors.Is(err, errExecutionSave) {
 		return
 	}
-	e.notifyUpdate()
-
-	summary, runErr := e.runner(e.ctx, p)
-	if runErr != nil {
-		_, _, _ = e.store.TransitionExecution(id, []ProposalStatus{StatusRunning}, StatusFailed, "", runErr.Error())
-	} else {
-		_, _, _ = e.store.TransitionExecution(id, []ProposalStatus{StatusRunning}, StatusDone, summary, "")
+	if next == StatusRunning {
+		next, detail = StatusFailed, interrupted
 	}
-	e.notifyUpdate()
+	log.Print("Quick Pick will retry saving a decision")
+	for delay := 100 * time.Millisecond; errors.Is(err, errExecutionSave); delay = min(2*delay, 30*time.Second) {
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		_, err = e.store.transitionExecution(p, next, summary, detail)
+	}
+	if err == nil {
+		e.notifyUpdate()
+	}
 }
 
 func (e *Executor) notifyUpdate() {
@@ -146,8 +168,8 @@ func (e *Executor) notifyUpdate() {
 
 // Close stops all pending undo timers and waits for running dispatches to finish.
 func (e *Executor) Close() {
-	e.cancel()
 	e.mu.Lock()
+	e.cancel()
 	for id, t := range e.timers {
 		t.Stop()
 		delete(e.timers, id)

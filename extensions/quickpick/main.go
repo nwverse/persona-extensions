@@ -76,7 +76,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	a.mu.Lock()
 	a.hub = hub
 	a.store = store
-	a.executor = NewExecutor(store, a.runner, time.Duration(cfg.UndoWindowSeconds)*time.Second, a.syncUI)
+	a.executor = NewExecutor(store, a.runner, a.syncUI)
 	a.proposer = NewProposer(store, hub, sessions, a.now, a.syncUI)
 	a.mu.Unlock()
 
