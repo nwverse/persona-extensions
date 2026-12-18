@@ -20,7 +20,36 @@ direction). Every runtime host is an Alibaba domain:
 - `api.aliyundrive.com` — token refresh, file list/create/upload/complete,
   share create/list, user info
 - `auth.aliyundrive.com` / `user.aliyundrive.com` — auth/user support
+- `*.aliyundrive.net` — signed OSS upload data-plane host returned by
+  `create_with_proof` (e.g. `cn-beijing-data.aliyundrive.net`)
 - `www.alipan.com` / `www.aliyundrive.com` — share URL normalization / referer
+
+> **Signed-PUT detail (verified live):** the OSS `upload_url` is pre-signed with
+> an empty `Content-Type`. The uploader must not send `Content-Type` on the PUT;
+> setting `application/octet-stream` changes the OSS `StringToSign` and yields
+> `403 SignatureDoesNotMatch`. Go sends no `Content-Type` for a
+> `*bytes.Reader` request when the header is unset.
+
+## Share-create server gate (live finding)
+
+On a real owner account (2026-12-18), login / whoami / ls / mkdir / recursive
+chunked upload / share **list** all work. The private permanent
+`/adrive/v2/share_link/create` call is rejected by Alibaba's API gateway with
+`403 Forbidden` / `请升级至最新版本使用此功能` for every non-official-client
+fingerprint tried: raw Bearer, secp256k1 device sessions (multiple public
+app ids), the exact current web-bundle signature/canary/app-id, an
+OAuth `token/get` exchange carrying `SHARE.ALL`, bound `SESSIONID`/`cna`
+cookies, HTTP/2 and full browser headers. The gateway tags the account with
+`X-Canary: ...label=deskgray...`. The same token passes
+`/share_link/check_available` (`invalid_items: []`) and `share_link/list`, so
+the account and files are shareable; this is a server-side client-version /
+risk gate on the web protocol's share-create route, not a token-scope,
+signature or body defect. The tool returns a structured
+`share_client_gate` error instead of retrying blindly. The legacy
+`/adrive/v1/share/create` "fast share" endpoint still succeeds but forces a
+~24 h expiry and ignores `share_pwd`, so it does not meet the private
+permanent-with-code requirement. Creating such shares currently needs either
+the official client or formal Aliyun Drive Open Platform credentials.
 
 The secp256k1 device-signature session used by some third-party CLI clients is
 not required for the v2 file endpoints this extension calls (verified against
