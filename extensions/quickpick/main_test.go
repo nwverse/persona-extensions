@@ -168,7 +168,7 @@ func TestExecutorUndoWindowAndConcurrentIdempotency(t *testing.T) {
 	exec := NewExecutor(st, func(_ context.Context, p Proposal) (string, error) {
 		ran.Add(1)
 		return "ok:" + p.ID.String(), nil
-	}, 60*time.Millisecond, nil)
+	}, nil)
 	defer exec.Close()
 
 	// Case A: Approve then Undo within window -> runner must NOT fire.
@@ -204,7 +204,7 @@ func TestExecutorUndoWindowAndConcurrentIdempotency(t *testing.T) {
 	}
 	wg.Wait()
 
-	deadline := time.Now().Add(1 * time.Second)
+	deadline := time.Now().Add(time.Duration(cfg.UndoWindowSeconds)*time.Second + time.Second)
 	for time.Now().Before(deadline) {
 		cur, _ := st.Get(p2.ID)
 		if cur.Status == StatusDone {
@@ -234,7 +234,7 @@ func TestHTTPAPIStrictDecodingAndLifecycle(t *testing.T) {
 	}
 	a := &app{
 		store:    st,
-		executor: NewExecutor(st, nil, 5*time.Second, nil),
+		executor: NewExecutor(st, nil, nil),
 		proposer: NewProposer(st, nil, nil, time.Now, nil),
 		now:      time.Now,
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -16,11 +17,20 @@ const (
 	proposalsFileName = "proposals.json"
 	tasteFileName     = "taste.json"
 	auditFileName     = "audit.jsonl"
+
+	// Keep the existing status vocabulary readable by older installations.
+	// Approval is the decision. Its execution still failed without a runner.
+	noExecutor  = "Choice recorded only. No executor is available."
+	interrupted = "No confirmed execution result. Check the action before retrying."
 )
 
+var errExecutionSave = errors.New("could not save execution state")
+
 type persistedProposals struct {
-	NextSeq   int        `json:"next_seq"`
-	Proposals []Proposal `json:"proposals"`
+	// Private to the active proposal. These are never part of a public Proposal.
+	Retired   map[ProposalID][]DecisionID `json:"retired_decisions,omitempty"`
+	NextSeq   int                         `json:"next_seq"`
+	Proposals []Proposal                  `json:"proposals"`
 }
 
 type persistedTaste struct {
@@ -35,7 +45,18 @@ type Store struct {
 	now       func() time.Time
 	nextSeq   int
 	proposals []Proposal
+	retired   map[ProposalID][]DecisionID
 	taste     map[Category]TasteRecord
+}
+
+// Older releases formatted the tool name as a successful result without
+// invoking it. Match only that exact format, preserving all other receipts.
+func (p Proposal) placeholder(summary string) bool {
+	legacy := "dispatched " + p.ExecSpec.Tool
+	if p.ExecSpec.Target != "" {
+		legacy += " on " + p.ExecSpec.Target
+	}
+	return summary == legacy
 }
 
 func OpenStore(dir string, cfg Config, now func() time.Time) (*Store, error) {
@@ -49,10 +70,11 @@ func OpenStore(dir string, cfg Config, now func() time.Time) (*Store, error) {
 		now = time.Now
 	}
 	s := &Store{
-		dir:   dir,
-		cfg:   cfg.Normalized(),
-		now:   now,
-		taste: make(map[Category]TasteRecord, len(AllCategories)),
+		dir:     dir,
+		cfg:     cfg.Normalized(),
+		now:     now,
+		taste:   make(map[Category]TasteRecord, len(AllCategories)),
+		retired: make(map[ProposalID][]DecisionID),
 	}
 	for _, cat := range AllCategories {
 		s.taste[cat] = TasteRecord{Category: cat, Weight: 1.0}
@@ -60,7 +82,53 @@ func OpenStore(dir string, cfg Config, now func() time.Time) (*Store, error) {
 	if err := s.load(); err != nil {
 		return nil, err
 	}
+	// Never resume an in-flight dispatch. Retain an open undo window, but
+	// never extend it. Older versions returned a tool name as a fake receipt.
+	nowUTC := now().UTC()
+	changed := false
+	for i := range s.proposals {
+		p := &s.proposals[i]
+		switch p.Status {
+		case StatusUndoWait:
+			if p.UndoUntil != nil && nowUTC.Before(*p.UndoUntil) {
+				continue
+			}
+			fallthrough
+		case StatusQueued, StatusRunning:
+			p.Status, p.ErrorMessage = StatusFailed, interrupted
+		case StatusDone:
+			switch {
+			case p.placeholder(p.ResultSummary):
+				p.Status, p.ErrorMessage = StatusFailed, noExecutor
+			case strings.TrimSpace(p.ResultSummary) == "":
+				p.Status, p.ErrorMessage = StatusFailed, interrupted
+			default:
+				continue
+			}
+		default:
+			continue
+		}
+		p.UndoUntil, p.ResultSummary = nil, ""
+		changed = true
+	}
+	if changed {
+		if err := s.saveProposalsLocked(); err != nil {
+			return nil, err
+		}
+	}
 	return s, nil
+}
+
+func (s *Store) waitingApprovals() []Proposal {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var waiting []Proposal
+	for _, p := range s.proposals {
+		if p.Status == StatusUndoWait {
+			waiting = append(waiting, p.Clone())
+		}
+	}
+	return waiting
 }
 
 func (s *Store) SetConfig(cfg Config) {
@@ -84,6 +152,11 @@ func (s *Store) load() error {
 		}
 		s.nextSeq = disk.NextSeq
 		s.proposals = disk.Proposals
+		for _, p := range s.proposals {
+			if ids := disk.Retired[p.ID]; len(ids) > 0 && p.Status != StatusDone && p.Status != StatusExpired {
+				s.retired[p.ID] = ids
+			}
+		}
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -109,7 +182,19 @@ func (s *Store) saveProposalsLocked() error {
 		NextSeq:   s.nextSeq,
 		Proposals: s.proposals,
 	}
-	return atomicWriteJSON(filepath.Join(s.dir, proposalsFileName), payload)
+	// Once a proposal is terminal it cannot accept any further decisions.
+	// Drop its retired keys with the same write, never before a failed save.
+	payload.Retired = make(map[ProposalID][]DecisionID)
+	for _, p := range s.proposals {
+		if ids := s.retired[p.ID]; len(ids) > 0 && p.Status != StatusDone && p.Status != StatusExpired {
+			payload.Retired[p.ID] = ids
+		}
+	}
+	if err := atomicWriteJSON(filepath.Join(s.dir, proposalsFileName), payload); err != nil {
+		return err
+	}
+	s.retired = payload.Retired
+	return nil
 }
 
 func (s *Store) saveTasteLocked() error {
@@ -165,6 +250,7 @@ func (s *Store) expireLocked(now time.Time) bool {
 		p := &s.proposals[i]
 		if (p.Status == StatusPending || p.Status == StatusUndoWait) && p.ExpiresAt != nil && !p.ExpiresAt.After(now) {
 			p.Status = StatusExpired
+			p.UndoUntil = nil
 			p.UpdatedAt = now
 			changed = true
 		}
@@ -297,7 +383,11 @@ func (s *Store) Deck() ([]Proposal, DeckStats, []TasteRecord, error) {
 		case StatusPending:
 			pending = append(pending, p.Clone())
 			stats.PendingCount++
-		case StatusUndoWait, StatusQueued, StatusRunning, StatusDone:
+		case StatusUndoWait, StatusQueued, StatusRunning, StatusFailed:
+			if p.Decision == DecisionApprove {
+				stats.ApprovedCount++
+			}
+		case StatusDone:
 			stats.ApprovedCount++
 			stats.SavedMins += p.SavedMins
 		case StatusDeferred:
@@ -391,10 +481,11 @@ func (s *Store) LatestUndoable() (Proposal, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	now := s.now().UTC()
 	var best *Proposal
 	for i := range s.proposals {
 		p := &s.proposals[i]
-		if p.Status == StatusUndoWait || p.Status == StatusRejected || p.Status == StatusDeferred {
+		if (p.Status == StatusUndoWait && p.UndoUntil != nil && now.Before(*p.UndoUntil)) || p.Status == StatusRejected || p.Status == StatusDeferred {
 			if best == nil || p.UpdatedAt.After(best.UpdatedAt) {
 				best = p
 			}
@@ -412,6 +503,28 @@ type DecideResult struct {
 	Idempotent bool     `json:"idempotent"`
 }
 
+// saveDecisionLocked keeps a failed decision or undo out of the in-memory
+// deck too. Restore the proposal if saving the taste update failed.
+func (s *Store) saveDecisionLocked(p *Proposal, before Proposal, taste TasteRecord) error {
+	prior := s.retired[p.ID]
+	if before.DecisionID != "" && before.DecisionID != p.DecisionID {
+		s.retired[p.ID] = append(prior, before.DecisionID)
+	}
+	rollback := func() {
+		*p, s.taste[before.Category] = before, taste
+		s.retired[p.ID] = prior
+	}
+	if err := s.saveProposalsLocked(); err != nil {
+		rollback()
+		return err
+	}
+	if err := s.saveTasteLocked(); err != nil {
+		rollback()
+		return errors.Join(err, s.saveProposalsLocked())
+	}
+	return nil
+}
+
 // ApplyDecision records approve/reject/defer atomically and updates taste weights.
 func (s *Store) ApplyDecision(id ProposalID, decision Decision, decisionID DecisionID, note string) (DecideResult, error) {
 	s.mu.Lock()
@@ -427,7 +540,20 @@ func (s *Store) ApplyDecision(id ProposalID, decision Decision, decisionID Decis
 	p := &s.proposals[idx]
 
 	// Idempotent replay check.
-	if p.DecisionID != "" && p.DecisionID == decisionID {
+	decisionID, err := ParseDecisionID(string(decisionID))
+	if err != nil {
+		return DecideResult{}, err
+	}
+	if slices.Contains(s.retired[id], decisionID) {
+		return DecideResult{}, ErrInvalidTransition
+	}
+	if _, err := ParseDecision(string(decision)); err != nil {
+		return DecideResult{}, err
+	}
+	if p.DecisionID == decisionID {
+		if decision != p.Decision || strings.TrimSpace(note) != p.Note {
+			return DecideResult{}, ErrInvalidTransition
+		}
 		return DecideResult{Proposal: p.Clone(), Idempotent: true}, nil
 	}
 	if p.Status == StatusExpired {
@@ -438,7 +564,7 @@ func (s *Store) ApplyDecision(id ProposalID, decision Decision, decisionID Decis
 		return DecideResult{}, fmt.Errorf("%w: cannot apply %s from %s", ErrInvalidTransition, decision, p.Status)
 	}
 
-	rec := s.taste[p.Category]
+	before, rec := *p, s.taste[p.Category]
 	prior := &TasteSnapshot{ConsecutiveSkips: rec.ConsecutiveSkips}
 	if rec.CooldownUntil != nil {
 		t := *rec.CooldownUntil
@@ -483,12 +609,9 @@ func (s *Store) ApplyDecision(id ProposalID, decision Decision, decisionID Decis
 	}
 
 	rec.RecomputeWeight()
+	oldTaste := s.taste[p.Category]
 	s.taste[p.Category] = rec
-
-	if err := s.saveProposalsLocked(); err != nil {
-		return DecideResult{}, err
-	}
-	if err := s.saveTasteLocked(); err != nil {
+	if err := s.saveDecisionLocked(p, before, oldTaste); err != nil {
 		return DecideResult{}, err
 	}
 	_ = s.appendAuditLocked(AuditEntry{
@@ -519,13 +642,17 @@ func (s *Store) Undo(id ProposalID) (Proposal, error) {
 	switch p.Status {
 	case StatusQueued, StatusRunning, StatusDone, StatusFailed:
 		return Proposal{}, ErrAlreadyExecuting
-	case StatusUndoWait, StatusRejected, StatusDeferred:
+	case StatusUndoWait:
+		if p.UndoUntil == nil || !now.Before(*p.UndoUntil) {
+			return Proposal{}, ErrAlreadyExecuting
+		}
+	case StatusRejected, StatusDeferred:
 		// Allowed.
 	default:
 		return Proposal{}, fmt.Errorf("%w: cannot undo from %s", ErrInvalidTransition, p.Status)
 	}
 
-	rec := s.taste[p.Category]
+	before, rec := *p, s.taste[p.Category]
 	switch p.Decision {
 	case DecisionApprove:
 		if rec.Approved > 0 {
@@ -545,30 +672,24 @@ func (s *Store) Undo(id ProposalID) (Proposal, error) {
 		rec.CooldownUntil = p.PriorTaste.CooldownUntil
 	}
 	rec.RecomputeWeight()
-	s.taste[p.Category] = rec
-
-	prevDecision := p.Decision
-	prevDecisionID := p.DecisionID
-
 	p.Status = StatusPending
 	p.Decision = ""
-	p.DecisionID = ""
+	// Retain the last key privately to refuse a delayed retry after cancellation.
 	p.UndoUntil = nil
 	p.PriorTaste = nil
 	p.UpdatedAt = now
 
-	if err := s.saveProposalsLocked(); err != nil {
-		return Proposal{}, err
-	}
-	if err := s.saveTasteLocked(); err != nil {
+	oldTaste := s.taste[p.Category]
+	s.taste[p.Category] = rec
+	if err := s.saveDecisionLocked(p, before, oldTaste); err != nil {
 		return Proposal{}, err
 	}
 	_ = s.appendAuditLocked(AuditEntry{
 		Timestamp:  now,
 		Event:      "undone",
 		ProposalID: p.ID,
-		DecisionID: prevDecisionID,
-		Decision:   prevDecision,
+		DecisionID: before.DecisionID,
+		Decision:   before.Decision,
 		Status:     p.Status,
 	})
 	return p.Clone(), nil
@@ -591,14 +712,16 @@ func (s *Store) Requeue(id ProposalID) (Proposal, error) {
 	if p.ExpiresAt != nil && !p.ExpiresAt.After(now) {
 		return Proposal{}, ErrExpired
 	}
+	before := *p
 	p.Status = StatusPending
 	p.Decision = ""
-	p.DecisionID = ""
+	// Retain the last key privately to refuse a delayed retry after cancellation.
 	p.UndoUntil = nil
-	p.ErrorMessage = ""
+	p.ErrorMessage, p.ResultSummary = "", ""
 	p.UpdatedAt = now
 
 	if err := s.saveProposalsLocked(); err != nil {
+		*p = before
 		return Proposal{}, err
 	}
 	_ = s.appendAuditLocked(AuditEntry{
@@ -610,48 +733,45 @@ func (s *Store) Requeue(id ProposalID) (Proposal, error) {
 	return p.Clone(), nil
 }
 
-// TransitionExecution moves an approved proposal along undo_wait -> queued -> running -> done/failed.
-func (s *Store) TransitionExecution(id ProposalID, from []ProposalStatus, to ProposalStatus, summary, errMsg string) (Proposal, bool, error) {
+// Advance only the decision claimed by this timer or runner.
+func (s *Store) transitionExecution(expected Proposal, to ProposalStatus, summary, errMsg string) (Proposal, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	now := s.now().UTC()
-	idx := s.findIndexLocked(id)
+	idx := s.findIndexLocked(expected.ID)
 	if idx < 0 {
-		return Proposal{}, false, ErrNotFound
+		return Proposal{}, ErrNotFound
 	}
 	p := &s.proposals[idx]
-	matched := false
-	for _, st := range from {
-		if p.Status == st {
-			matched = true
-			break
+	if p.Status != expected.Status || p.Decision != DecisionApprove || p.DecisionID != expected.DecisionID {
+		return Proposal{}, ErrInvalidTransition
+	}
+	switch p.Status {
+	case StatusRunning:
+		if to != StatusFailed && to != StatusDone {
+			return Proposal{}, ErrInvalidTransition
 		}
+		if to == StatusDone && (errMsg != "" || strings.TrimSpace(summary) == "" || p.placeholder(summary)) {
+			to, summary, errMsg = StatusFailed, "", interrupted
+		}
+	case StatusUndoWait, StatusQueued:
+		if to != StatusFailed && to != StatusRunning || p.UndoUntil != nil && now.Before(*p.UndoUntil) {
+			return Proposal{}, ErrInvalidTransition
+		}
+	default:
+		return Proposal{}, ErrInvalidTransition
 	}
-	if !matched {
-		return p.Clone(), false, nil
-	}
-	if (to == StatusQueued || to == StatusRunning) && p.ExpiresAt != nil && !p.ExpiresAt.After(now) {
-		p.Status = StatusExpired
-		p.UpdatedAt = now
-		_ = s.saveProposalsLocked()
-		return p.Clone(), false, ErrExpired
-	}
-
-	p.Status = to
-	p.UpdatedAt = now
-	if to != StatusUndoWait {
-		p.UndoUntil = nil
-	}
-	if summary != "" {
-		p.ResultSummary = summary
-	}
-	if errMsg != "" {
-		p.ErrorMessage = errMsg
+	if p.Status != StatusRunning && p.ExpiresAt != nil && !p.ExpiresAt.After(now) {
+		to, summary, errMsg = StatusExpired, "", ""
 	}
 
+	before := *p
+	p.Status, p.UpdatedAt, p.UndoUntil = to, now, nil
+	p.ResultSummary, p.ErrorMessage = summary, errMsg
 	if err := s.saveProposalsLocked(); err != nil {
-		return Proposal{}, false, err
+		*p = before
+		return Proposal{}, fmt.Errorf("%w: %w", errExecutionSave, err)
 	}
 	_ = s.appendAuditLocked(AuditEntry{
 		Timestamp:  now,
@@ -664,7 +784,7 @@ func (s *Store) TransitionExecution(id ProposalID, from []ProposalStatus, to Pro
 		SendID:     p.ExecSpec.SendID,
 		Detail:     summary + errMsg,
 	})
-	return p.Clone(), true, nil
+	return p.Clone(), nil
 }
 
 func (s *Store) findIndexLocked(id ProposalID) int {

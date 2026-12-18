@@ -168,6 +168,14 @@
       "license_url": "https://raw.githubusercontent.com/yaodiff/persona-extensions/87290352f233374febf684f4c4679df0b8372452/extensions/persona-adb/assets/LICENSE",
       "license_file": "assets/LICENSE",
       "attribution": "Original artwork drawn for the persona-adb extension by its contributor from flat geometric shapes via extensions/persona-adb/tools/draw_icon.go; it depicts no existing character and is not the mark of an external service."
+    },
+    "hpc-mail": {
+      "repository": "https://github.com/riba2534/hpc-mail",
+      "revision": "c8ddfdfb6e0f94e44113608c2c606a57e8a78094",
+      "license": "MIT",
+      "license_url": "https://raw.githubusercontent.com/riba2534/hpc-mail/c8ddfdfb6e0f94e44113608c2c606a57e8a78094/LICENSE",
+      "license_file": "assets/LICENSE",
+      "attribution": "riba2534 / HPC Mail. Official HPC Mail logo asset from apps/web/public/logo.png, with the upstream MIT license notice preserved in each package. Trademark rights are separate from copyright licensing."
     }
   },
   "icons": {
@@ -1544,6 +1552,17 @@
       "height": 512,
       "trademark_owner": "persona-alipan contributors",
       "usage": "Original icon of this Persona-native extension, drawn from flat geometric shapes by tools/draw_icon.go; it depicts a generic cloud upload and is not the mark of any external service."
+    },
+    "hpc-mail": {
+      "path": "assets/icon.png",
+      "source_id": "hpc-mail",
+      "source_url": "https://raw.githubusercontent.com/riba2534/hpc-mail/c8ddfdfb6e0f94e44113608c2c606a57e8a78094/apps/web/public/logo.png",
+      "sha256": "c66b84235b7494aa14101cf3ae361cbf023af515638049b9de5f238d39757d3a",
+      "format": "png",
+      "width": 256,
+      "height": 256,
+      "trademark_owner": "riba2534 / HPC Mail",
+      "usage": "Official HPC Mail logo asset used to identify the corresponding public service."
     }
   }
 }

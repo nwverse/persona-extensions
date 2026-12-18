@@ -2620,5 +2620,27 @@
         "セルフホスト"
       ]
     }
+  },
+  "hpc-mail": {
+    "en": {
+      "name": "HPC Mail",
+      "description": "Read-only HPC Mail connector using an encrypted hpcm_ API key (requires mail.read, plus mailbox.read when include_shared is false to verify ownership). Syncs new messages into Persona Inbox via /v1/messages/wait long-polling and cursor compensation, enforces account and address isolation, provides list/search/body/on-demand attachment tools, and protects verification codes and credentials.",
+      "tags": [
+        "Email",
+        "HPC Mail",
+        "Inbox",
+        "Read-only"
+      ]
+    },
+    "ja": {
+      "name": "HPC Mail",
+      "description": "暗号化保存された hpcm_ API キー（mail.read、および include_shared がオフの既定設定では所有者確認のため mailbox.read が必須）で接続する読み取り専用 HPC Mail 拡張機能です。/v1/messages/wait のロングポーリングとカーソル補完で受信トレイへ増分同期し、アカウント・アドレス分離、検索・本文閲覧・オンデマンド添付取得、認証コード保護を提供します。",
+      "tags": [
+        "メール",
+        "HPC Mail",
+        "受信トレイ",
+        "読み取り専用"
+      ]
+    }
   }
 }

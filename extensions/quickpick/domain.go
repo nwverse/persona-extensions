@@ -20,7 +20,7 @@ var (
 	ErrDeckFull          = errors.New("quickpick deck is full with higher-priority proposals")
 	ErrExpired           = errors.New("proposal has expired")
 	ErrInvalidTransition = errors.New("invalid proposal state transition")
-	ErrAlreadyExecuting  = errors.New("proposal is already executing and cannot be undone")
+	ErrAlreadyExecuting  = errors.New("the undo window has closed")
 	ErrValidation        = errors.New("invalid proposal payload")
 )
 
@@ -209,7 +209,7 @@ type ExecParam struct {
 	Value string `json:"value"`
 }
 
-// ExecSpec describes the concrete action to dispatch once approved.
+// ExecSpec describes the proposed action. It confers no permission to run it.
 type ExecSpec struct {
 	Tool      string      `json:"tool"`
 	Target    string      `json:"target,omitempty"`
@@ -253,6 +253,9 @@ type Proposal struct {
 
 func (p Proposal) Clone() Proposal {
 	cp := p
+	if cp.Decision == "" {
+		cp.DecisionID = ""
+	}
 	if p.Actions != nil {
 		cp.Actions = append([]string(nil), p.Actions...)
 	}
