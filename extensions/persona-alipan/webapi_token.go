@@ -55,6 +55,7 @@ type webClient struct {
 
 	// Base URLs are overridable in tests.
 	apiBase    string
+	userBase   string
 	refreshURL string
 }
 
@@ -64,8 +65,49 @@ func newWebClient(store *tokenStore) *webClient {
 		http:       &http.Client{Timeout: 60 * time.Second},
 		now:        time.Now,
 		apiBase:    webAPIBase,
+		userBase:   webUserBase,
 		refreshURL: webAPIBase + "/token/refresh",
 	}
+}
+
+// workDrive returns the drive the extension should operate on.
+//
+// Aliyun Drive accounts expose two personal drives: the "backup" drive whose id
+// is the token's default_drive_id, and the "resource" drive
+// (resource_drive_id) that backs the web app's "All files" view. Share-link
+// creation is server-gated on the backup drive (403 "upgrade your client"),
+// while the resource drive accepts permanent password shares with the same web
+// token and headers. Live account verification (2026-12-18) proved the gate is
+// drive-scoped, not client-fingerprint-scoped. Prefer the resource drive and
+// fall back to the token default for accounts that lack the field.
+func (r *webTokenRecord) workDrive() string {
+	return firstNonEmpty(r.ResourceDrive, r.DefaultDrive)
+}
+
+// resolveWorkDrive returns the preferred working drive, discovering
+// resource_drive_id from the user host on first use and persisting it. It
+// never blocks operations on discovery failure: callers fall back to the token
+// default drive.
+func (c *webClient) resolveWorkDrive(ctx context.Context) (string, *webTokenRecord, error) {
+	rec, err := c.token(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	if id := rec.workDrive(); id != "" && rec.ResourceDrive != "" {
+		return id, rec, nil
+	}
+	if raw, perr := c.getUserInfoRaw(ctx); perr == nil {
+		var u struct {
+			ResourceDriveID string `json:"resource_drive_id"`
+		}
+		if jsonUnmarshal(raw, &u) == nil && u.ResourceDriveID != "" {
+			rec.ResourceDrive = u.ResourceDriveID
+			// Best-effort persistence; a failure here only costs a rediscovery.
+			_ = c.store.saveWeb(rec)
+			return u.ResourceDriveID, rec, nil
+		}
+	}
+	return rec.workDrive(), rec, nil
 }
 
 func (c *webClient) base() string {
@@ -124,15 +166,16 @@ func (c *webClient) refresh(ctx context.Context, old *webTokenRecord) (*webToken
 		expires = 7200
 	}
 	rec := &webTokenRecord{
-		AccessToken:  rr.AccessToken,
-		RefreshToken: firstNonEmpty(rr.RefreshToken, old.RefreshToken),
-		TokenType:    firstNonEmpty(rr.TokenType, "Bearer"),
-		UserID:       firstNonEmpty(rr.UserID, old.UserID),
-		Nickname:     firstNonEmpty(rr.NickName, old.Nickname),
-		UserName:     firstNonEmpty(rr.UserName, old.UserName),
-		DefaultDrive: firstNonEmpty(rr.DefaultDriveID, old.DefaultDrive),
-		ExpireAt:     c.now().Add(time.Duration(expires) * time.Second),
-		UpdatedAt:    c.now(),
+		AccessToken:   rr.AccessToken,
+		RefreshToken:  firstNonEmpty(rr.RefreshToken, old.RefreshToken),
+		TokenType:     firstNonEmpty(rr.TokenType, "Bearer"),
+		UserID:        firstNonEmpty(rr.UserID, old.UserID),
+		Nickname:      firstNonEmpty(rr.NickName, old.Nickname),
+		UserName:      firstNonEmpty(rr.UserName, old.UserName),
+		DefaultDrive:  firstNonEmpty(rr.DefaultDriveID, old.DefaultDrive),
+		ResourceDrive: firstNonEmpty(old.ResourceDrive),
+		ExpireAt:      c.now().Add(time.Duration(expires) * time.Second),
+		UpdatedAt:     c.now(),
 	}
 	if err := c.store.saveWeb(rec); err != nil {
 		return nil, err

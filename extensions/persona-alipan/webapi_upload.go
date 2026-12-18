@@ -85,7 +85,7 @@ func (c *webClient) uploadFile(ctx context.Context, driveID, parentID, localPath
 		if err != nil {
 			return nil, err
 		}
-		driveID = rec.DefaultDrive
+		driveID = rec.workDrive()
 	}
 	// SHA-1 of first 1 MiB for rapid-upload pre-check.
 	preHash, _ := hashPrefixSHA1(f, rapidHashPrefix)
@@ -212,11 +212,10 @@ func (a *app) nativeUpload(ctx context.Context, args toolArgs) (any, error) {
 	if a.web == nil {
 		return map[string]any{"ok": false, "error": "not_initialized", "message": "web client unavailable"}, nil
 	}
-	rec, err := a.web.token(ctx)
+	driveID, _, err := a.web.resolveWorkDrive(ctx)
 	if err != nil {
 		return map[string]any{"ok": false, "error": "not_logged_in", "message": err.Error()}, nil
 	}
-	driveID := rec.DefaultDrive
 
 	// Resolve/create the target remote directory (idempotent).
 	targetID, err := a.web.mkdirPath(ctx, driveID, remote)

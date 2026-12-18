@@ -30,26 +30,34 @@ direction). Every runtime host is an Alibaba domain:
 > `403 SignatureDoesNotMatch`. Go sends no `Content-Type` for a
 > `*bytes.Reader` request when the header is unset.
 
-## Share-create server gate (live finding)
+## Share-create drive dimension (root-caused 2026-12-18)
 
-On a real owner account (2026-12-18), login / whoami / ls / mkdir / recursive
-chunked upload / share **list** all work. The private permanent
-`/adrive/v2/share_link/create` call is rejected by Alibaba's API gateway with
-`403 Forbidden` / `请升级至最新版本使用此功能` for every non-official-client
-fingerprint tried: raw Bearer, secp256k1 device sessions (multiple public
-app ids), the exact current web-bundle signature/canary/app-id, an
-OAuth `token/get` exchange carrying `SHARE.ALL`, bound `SESSIONID`/`cna`
-cookies, HTTP/2 and full browser headers. The gateway tags the account with
-`X-Canary: ...label=deskgray...`. The same token passes
-`/share_link/check_available` (`invalid_items: []`) and `share_link/list`, so
-the account and files are shareable; this is a server-side client-version /
-risk gate on the web protocol's share-create route, not a token-scope,
-signature or body defect. The tool returns a structured
-`share_client_gate` error instead of retrying blindly. The legacy
-`/adrive/v1/share/create` "fast share" endpoint still succeeds but forces a
-~24 h expiry and ignores `share_pwd`, so it does not meet the private
-permanent-with-code requirement. Creating such shares currently needs either
-the official client or formal Aliyun Drive Open Platform credentials.
+On a real owner account, login / whoami / ls / mkdir / recursive chunked
+upload / share **list** all work. Early probes hit
+`403 Forbidden` / `请升级至最新版本使用此功能` on `/adrive/v2/share_link/create`
+across many client fingerprints (raw Bearer, secp256k1 device sessions with
+multiple public app ids, the current web-bundle signature/canary, an OAuth
+exchange carrying `SHARE.ALL`, bound `SESSIONID`/`cna` cookies, HTTP/2 and
+full browser headers); the gateway echoes `X-Canary: ...label=deskgray...`.
+
+A controlled same-token/same-headers experiment then isolated the real
+dimension: the token's `default_drive_id` is the account's **backup drive**
+(`backup_drive_id`, returned by `user.aliyundrive.com/v2/user/get`), and the
+gate denies share creation on that drive. The same request against the
+account's **resource drive** (`resource_drive_id` — the drive behind the web
+app's "All files" view and the owner's existing permanent shares) returns
+`200` with `expiration:""` and a working 4-char code; anonymous
+`get_share_token` accepts the code and rejects a wrong one. A fresh folder on
+the backup drive reproduces the 403, ruling out folder age or fingerprint.
+
+Since 0.3.1 the client discovers and prefers `resource_drive_id` (persisted in
+the 0600 token record) and falls back to `default_drive_id`. If the resource
+drive itself is gated, the tool returns a structured `share_drive_gate`
+instead of retrying header variants. The legacy `/adrive/v1/share/create`
+"fast share" endpoint still succeeds but forces a ~24 h expiry and does not
+reliably honor `share_pwd`, so it does not meet the private
+permanent-with-code requirement. The formal Aliyun Drive Open Platform route
+remains the supported fallback for accounts where the web route is blocked.
 
 ## Formal Open Platform route (for permanent private shares)
 

@@ -14,12 +14,22 @@ func (a *app) nativeWhoami(ctx context.Context) (any, error) {
 	if err != nil {
 		return map[string]any{"ok": false, "error": "whoami_failed", "message": clip(err.Error(), 500)}, nil
 	}
+	// The user host returns the resource drive that backs the web "All files"
+	// view; the api host only returns the backup/default drive.
+	resourceDrive := u.ResourceDriveID
+	if resourceDrive == "" {
+		if rid, _, rerr := a.web.resolveWorkDrive(ctx); rerr == nil {
+			resourceDrive = rid
+		}
+	}
 	return map[string]any{
-		"ok":       true,
-		"nickname": firstNonEmpty(u.NickName, u.UserName),
-		"user_id":  u.UserID,
-		"drive_id": u.DefaultDriveID,
-		"source":   "official_web_api",
+		"ok":                true,
+		"nickname":          firstNonEmpty(u.NickName, u.UserName),
+		"user_id":           u.UserID,
+		"drive_id":          firstNonEmpty(resourceDrive, u.DefaultDriveID),
+		"backup_drive_id":   u.DefaultDriveID,
+		"resource_drive_id": resourceDrive,
+		"source":            "official_web_api",
 	}, nil
 }
 
@@ -28,15 +38,9 @@ func (a *app) nativeList(ctx context.Context, args toolArgs) (any, error) {
 	if p == "" {
 		p = "/"
 	}
-	rec, err := a.web.token(ctx)
+	driveID, _, err := a.web.resolveWorkDrive(ctx)
 	if err != nil {
 		return map[string]any{"ok": false, "error": "not_logged_in", "message": err.Error()}, nil
-	}
-	driveID := rec.DefaultDrive
-	if strings.TrimSpace(driveID) == "" {
-		if u, uerr := a.web.getUserInfo(ctx); uerr == nil {
-			driveID = u.DefaultDriveID
-		}
 	}
 	_, parentID, _, err := a.web.resolvePath(ctx, driveID, p)
 	if err != nil {
@@ -109,15 +113,16 @@ func (a *app) nativeShareCreate(ctx context.Context, args toolArgs) (any, error)
 	if !passwordRe.MatchString(code) {
 		return map[string]any{"ok": false, "error": "bad_password", "message": "password must be exactly 4 alphanumeric chars"}, nil
 	}
-	rec, err := a.web.token(ctx)
+	driveID, _, err := a.web.resolveWorkDrive(ctx)
 	if err != nil {
 		return map[string]any{"ok": false, "error": "not_logged_in", "message": err.Error()}, nil
 	}
 	// Resolve the shared path to a file id.
-	_, fileID, driveID, err := a.web.resolvePath(ctx, rec.DefaultDrive, p)
+	_, fileID, resolvedDrive, err := a.web.resolvePath(ctx, driveID, p)
 	if err != nil {
 		return map[string]any{"ok": false, "error": "not_found", "path": p, "message": err.Error()}, nil
 	}
+	driveID = resolvedDrive
 	// Prefer the formal Open Platform route when its app credentials and
 	// OAuth token are available; it is the route that permits permanent
 	// password shares and is not behind the web-protocol client gate.
@@ -147,17 +152,17 @@ func (a *app) nativeShareCreate(ctx context.Context, args toolArgs) (any, error)
 	if err != nil {
 		msg := clip(err.Error(), 600)
 		if isShareClientGate(msg) {
-			// Live account finding (2026-12): the web /adrive/v2/share_link/create
-			// path answers every non-official-client fingerprint with
-			// 403 Forbidden "请升级至最新版本使用此功能" (istio gateway, deskgray
-			// canary). Token scope (SHARE.ALL), secp256k1 session, device/cna
-			// cookie binding and HTTP/2 headers were all ruled out; the same
-			// token passes share_link/list and check_available. Do not retry
-			// with more header variants.
+			// 2026-12-18 root-caused with a same-token/same-headers controlled
+			// test: this gate is drive-scoped. The token default_drive_id is the
+			// backup drive, where share_link/create is denied; the resource
+			// drive (resource_drive_id from user.aliyundrive.com) accepts the
+			// same request. resolveWorkDrive already prefers it, so reaching
+			// here means discovery fell back or the resource drive itself is
+			// gated. Do not retry header/fingerprint variants.
 			return map[string]any{
-				"ok": false, "error": "share_client_gate", "path": p,
-				"message": "阿里云盘服务端拦截了第三方网页协议的私密分享创建（403 请升级至最新版本）；这是阿里对非官方客户端的版本/风控门，不是令牌或参数问题。",
-				"next":    "请在官方阿里云盘 App/网页手动创建该私密永久分享，或改用阿里开放平台 OAuth 凭据后再由扩展创建；不要反复重试本接口。",
+				"ok": false, "error": "share_drive_gate", "path": p,
+				"message": "阿里云盘在该网盘（备份盘）上拦截了分享创建（403 请升级至最新版本）；扩展已优先使用资源盘仍被拦截，可能是账号分享策略限制。",
+				"next":    "请在官方阿里云盘 App/网页对该文件夹手动创建私密永久分享，或改用阿里开放平台 OAuth 凭据；不要反复重试本接口。",
 				"detail":  msg,
 			}, nil
 		}

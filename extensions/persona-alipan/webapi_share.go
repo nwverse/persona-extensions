@@ -30,7 +30,7 @@ func (c *webClient) createPrivatePermanentShare(ctx context.Context, driveID str
 		if err != nil {
 			return nil, err
 		}
-		driveID = rec.DefaultDrive
+		driveID = rec.workDrive()
 	}
 	payload := map[string]any{
 		"drive_id":     driveID,

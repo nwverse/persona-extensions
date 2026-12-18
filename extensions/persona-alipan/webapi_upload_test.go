@@ -54,6 +54,7 @@ func TestUploadFileChunkedFlow(t *testing.T) {
 	_ = store.saveWeb(&webTokenRecord{AccessToken: "at", RefreshToken: "rt", DefaultDrive: "d", ExpireAt: time.Now().Add(time.Hour)})
 	wc := newWebClient(store)
 	wc.apiBase = srv.URL
+	wc.userBase = srv.URL
 	wc.refreshURL = srv.URL + "/token/refresh"
 
 	local := filepath.Join(dir, "hello.txt")

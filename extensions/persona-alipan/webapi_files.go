@@ -19,19 +19,38 @@ type webUserInfo struct {
 }
 
 func (c *webClient) getUserInfo(ctx context.Context) (*webUserInfo, error) {
-	raw, _, err := c.do(ctx, c.base()+"/v2/user/get", map[string]any{})
+	// The user host is the one that returns both backup_drive_id and
+	// resource_drive_id; the api host's /v2/user/get omits resource_drive_id.
+	raw, err := c.getUserInfoRaw(ctx)
 	if err != nil {
-		// Some accounts expose the older adrive path.
-		raw, _, err = c.do(ctx, c.base()+"/adrive/v1.0/user/getInfo", map[string]any{})
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 	var u webUserInfo
 	if err := jsonUnmarshal(raw, &u); err != nil {
 		return nil, err
 	}
 	return &u, nil
+}
+
+// getUserInfoRaw tries the user host first (richer drive fields), then the api
+// host, then the legacy adrive path. A successful body without
+// resource_drive_id is still accepted when the richer host is unavailable.
+func (c *webClient) getUserInfoRaw(ctx context.Context) ([]byte, error) {
+	if c.userBase != "" {
+		if raw, _, err := c.do(ctx, c.userBase+"/v2/user/get", map[string]any{}); err == nil {
+			var probe struct {
+				ResourceDriveID string `json:"resource_drive_id"`
+			}
+			if jsonUnmarshal(raw, &probe) != nil || probe.ResourceDriveID != "" {
+				return raw, nil
+			}
+		}
+	}
+	if raw, _, err := c.do(ctx, c.base()+"/v2/user/get", map[string]any{}); err == nil {
+		return raw, nil
+	}
+	raw, _, err := c.do(ctx, c.base()+"/adrive/v1.0/user/getInfo", map[string]any{})
+	return raw, err
 }
 
 type webFile struct {
@@ -97,7 +116,7 @@ func (c *webClient) resolvePath(ctx context.Context, driveID, path string) (file
 		if rerr != nil {
 			return "", "", "", rerr
 		}
-		driveID = rec.DefaultDrive
+		driveID = rec.workDrive()
 	}
 	resolvedDrive = driveID
 	parts := splitRemotePath(path)
@@ -136,7 +155,7 @@ func (c *webClient) mkdir(ctx context.Context, driveID, parentID, name string) (
 		if err != nil {
 			return nil, err
 		}
-		driveID = rec.DefaultDrive
+		driveID = rec.workDrive()
 	}
 	if parentID == "" {
 		parentID = "root"
@@ -171,7 +190,7 @@ func (c *webClient) mkdirPath(ctx context.Context, driveID, path string) (string
 		if err != nil {
 			return "", err
 		}
-		driveID = rec.DefaultDrive
+		driveID = rec.workDrive()
 	}
 	parent := "root"
 	for _, name := range parts {

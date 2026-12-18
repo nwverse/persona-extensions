@@ -30,6 +30,7 @@ func newNativeTestClient(t *testing.T, h http.Handler) (*app, *httptest.Server) 
 	}
 	wc := newWebClient(store)
 	wc.apiBase = srv.URL
+	wc.userBase = srv.URL
 	wc.refreshURL = srv.URL + "/token/refresh"
 	a := &app{
 		cfg:     hubConfig{},
@@ -173,6 +174,7 @@ func TestTokenRefreshOnExpiry(t *testing.T) {
 	}
 	wc := newWebClient(store)
 	wc.apiBase = srv.URL
+	wc.userBase = srv.URL
 	wc.refreshURL = srv.URL + "/token/refresh"
 	u, err := wc.getUserInfo(context.Background())
 	if err != nil {
@@ -213,5 +215,67 @@ func TestIsShareClientGate(t *testing.T) {
 		if got := isShareClientGate(tc.msg); got != tc.want {
 			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestShareCreateUsesResourceDrive pins the 2026-12-18 live root cause:
+// default_drive_id is the backup drive, where share_link/create is gated 403;
+// the resource drive (resource_drive_id from user host) accepts shares.
+func TestShareCreateUsesResourceDrive(t *testing.T) {
+	var createBody map[string]any
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v2/user/get", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"user_id": "u1", "default_drive_id": "backup-drive",
+			"backup_drive_id": "backup-drive", "resource_drive_id": "resource-drive",
+		})
+	})
+	mux.HandleFunc("/adrive/v3/file/list", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]any{
+			{"file_id": "fld1", "name": "folder", "type": "folder"},
+		}})
+	})
+	mux.HandleFunc("/adrive/v2/share_link/create", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&createBody)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"share_id": "s1", "share_url": "https://www.alipan.com/s/abc", "share_pwd": "9k2p",
+		})
+	})
+	a, srv := newNativeTestClient(t, mux)
+	defer srv.Close()
+
+	raw, _ := json.Marshal(toolArgs{Path: "/folder", Password: "9k2p"})
+	text, err := a.callTool(context.Background(), "personaalipan_share_create", raw, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(text), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["ok"] != true {
+		t.Fatalf("share failed: %s", text)
+	}
+	if got := createBody["drive_id"]; got != "resource-drive" {
+		t.Fatalf("create drive_id=%v want resource-drive; body=%v", got, createBody)
+	}
+	// The discovered resource drive must be persisted for later calls.
+	rec, err := a.web.store.loadWeb()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.ResourceDrive != "resource-drive" {
+		t.Fatalf("persisted ResourceDrive=%q", rec.ResourceDrive)
+	}
+}
+
+func TestWorkDriveFallsBackToDefault(t *testing.T) {
+	rec := &webTokenRecord{DefaultDrive: "d1"}
+	if got := rec.workDrive(); got != "d1" {
+		t.Fatalf("workDrive=%q want d1", got)
+	}
+	rec.ResourceDrive = "d2"
+	if got := rec.workDrive(); got != "d2" {
+		t.Fatalf("workDrive=%q want d2", got)
 	}
 }
