@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/pluginkit"
 	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 //go:embed persona-extension.json
@@ -45,19 +46,20 @@ type app struct {
 	notify  notifier
 	now     func() time.Time
 
-	perms     keyPerms
-	locked    string // non-empty: why writes are refused
-	lastErr   error
-	lastOK    time.Time
-	leverage  map[string]map[string]int
-	dual      map[string]bool
-	positions map[string][]position
-	posAt     map[string]time.Time
-	quotes    map[string]quote // card price by args hash, for the market order slippage check
-	writeMu   sync.Mutex       // one write at a time
-	inbox     *inbox
-	w         *watchState
-	stop      context.CancelFunc
+	perms      keyPerms
+	locked     string // non-empty: why writes are refused
+	lastErr    error
+	lastOK     time.Time
+	leverage   map[string]map[string]int
+	dual       map[string]bool
+	positions  map[string][]position
+	posAt      map[string]time.Time
+	quotes     map[string]quote // card price by args hash, for the market order slippage check
+	autoTokens map[string]autoConfirmGrant
+	writeMu    sync.Mutex // one write at a time
+	inbox      *inbox
+	w          *watchState
+	stop       context.CancelFunc
 
 	// For tests: where Binance is, and whether init starts the background loop.
 	hostURL func(string) string
@@ -106,6 +108,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	a.mu.Lock()
 	a.cfg, a.cfgErr, a.keyErr, a.ledger, a.hub = cfg, cfgErr, keyErr, l, hub
 	a.paper = paper
+	a.autoTokens = nil
 	a.apiKey, a.privPEM = in.InitializeParams.Secrets["api_key"], in.InitializeParams.Secrets["ed25519_private_key"]
 	a.cl = newClient(a.httpClient(cfg.proxy, 30*time.Second), s)
 	a.cl.hostURL = a.hostURL
@@ -142,10 +145,8 @@ func manifestConnectors() json.RawMessage {
 
 func (a *app) connector(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	var in struct {
-		Contribution string          `json:"contribution"`
-		Name         string          `json:"name"`
-		Args         json.RawMessage `json:"args"`
-		RequestID    string          `json:"request_id"`
+		wire.ConnectorDoParams
+		ApprovalProtocol string `json:"approval_protocol"`
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &in); err != nil {
@@ -170,20 +171,20 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 		return map[string]any{"text": text}, nil
 	case "actions.list":
 		a.mu.RLock()
-		defer a.mu.RUnlock()
-		if a.cfg.PaperTrading {
-			return map[string]any{"tools": paperTools}, nil
-		}
-		return map[string]any{"tools": writeTools}, nil
+		cfg := a.cfg
+		a.mu.RUnlock()
+		return map[string]any{"tools": activeWriteTools(&cfg)}, nil
 	case "actions.describe":
-		return a.describe(in.Name, in.Args)
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		return a.describeWithApproval(ctx, in.Name, in.Args, in.ApprovalProtocol)
 	case "actions.do":
 		if strings.TrimSpace(in.RequestID) == "" || len(in.RequestID) > 128 {
 			return nil, errors.New("actions.do needs a request_id of 1 to 128 characters")
 		}
 		ctx, cancel := context.WithTimeout(ctx, 50*time.Second)
 		defer cancel()
-		return a.do(ctx, in.RequestID, in.Name, in.Args)
+		return a.doWithApproval(ctx, in.ConnectorDoParams)
 	case "inbox.collect":
 		return map[string]any{"things": a.inbox.collect(a.rules())}, nil
 	}
@@ -271,14 +272,19 @@ func (a *app) checkSettings(ctx context.Context, rawCfg json.RawMessage, secrets
 	}
 	a.mu.RLock()
 	same := secrets["api_key"] == a.apiKey && secrets["ed25519_private_key"] == a.privPEM && a.perms.Checked && a.locked == "" &&
-		cfg.ProxyURL == a.cfg.ProxyURL
+		cfg.ProxyURL == a.cfg.ProxyURL && cfg.AllowExtraKeyPerms == a.cfg.AllowExtraKeyPerms &&
+		cfg.AllowUSDTTransfer == a.cfg.AllowUSDTTransfer
 	a.mu.RUnlock()
 	if same {
 		return true, ""
 	}
 	c := newClient(a.httpClient(cfg.proxy, 8*time.Second), s)
 	c.hostURL = a.hostURL
-	if _, err := checkKey(ctx, c); err != nil {
+	opts := keyCheckOptions{
+		AllowExtraPerms:        cfg.AllowExtraKeyPerms,
+		AllowUniversalTransfer: cfg.AllowUSDTTransfer,
+	}
+	if _, err := checkKeyWithOptions(ctx, c, opts); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return false, "连币安超时，没有保存，请稍后重试"
 		}

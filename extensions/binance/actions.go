@@ -103,11 +103,26 @@ func clientOrderID(requestID string) string {
 }
 
 func (a *app) describe(name string, raw json.RawMessage) (map[string]any, error) {
+	return a.describeWithApproval(context.Background(), name, raw, "")
+}
+
+func (a *app) describeWithApproval(ctx context.Context, name string, raw json.RawMessage, protocol string) (map[string]any, error) {
+	env := a.env()
+	if name == setUSDMLeverage || name == transferUSDT {
+		p, err := planAccountAction(env, name, raw)
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]any{"action": map[string]any{"name": name, "visible": "owner"}, "summary": p.summary}
+		if protocol == guardedAutoConfirmProtocol && p.canAutoConfirm(env.cfg) {
+			a.addAutoConfirm(out, name, raw, autoConfirmGrant{})
+		}
+		return out, nil
+	}
 	mkt, cancel, ok := marketOfAction(name)
 	if !ok {
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
-	env := a.env()
 	if err := checkActionMode(env.cfg, name); err != nil {
 		return nil, err
 	}
@@ -119,7 +134,18 @@ func (a *app) describe(name string, raw json.RawMessage) (map[string]any, error)
 		if err := checkWritable(env, mkt); err != nil {
 			return nil, err
 		}
-		return map[string]any{"action": map[string]any{"name": name, "visible": "owner"}, "summary": a.cancelSummary(mkt, c)}, nil
+		out := map[string]any{"action": map[string]any{"name": name, "visible": "owner"}, "summary": a.cancelSummary(mkt, c)}
+		if protocol == guardedAutoConfirmProtocol && canAutoCancel(env, c) {
+			switch mkt {
+			case marketSpot:
+				a.addAutoConfirm(out, name, raw, autoConfirmGrant{})
+			case marketUSDM:
+				if id, err := a.autoUSDMCancelOrder(ctx, c, 0); err == nil {
+					a.addAutoConfirm(out, name, raw, autoConfirmGrant{orderID: id})
+				}
+			}
+		}
+		return out, nil
 	}
 	p, err := planOrder(env, mkt, raw)
 	if err != nil {
@@ -135,9 +161,14 @@ func (a *app) describe(name string, raw json.RawMessage) (map[string]any, error)
 			delete(a.quotes, k)
 		}
 	}
-	a.quotes[argsKey(name, raw)] = quote{Price: p.RefPrice, At: env.now}
+	price := quote{Price: p.RefPrice, At: env.now}
+	a.quotes[argsKey(name, raw)] = price
 	a.mu.Unlock()
-	return map[string]any{"action": map[string]any{"name": name, "visible": "owner"}, "summary": summary}, nil
+	out := map[string]any{"action": map[string]any{"name": name, "visible": "owner"}, "summary": summary}
+	if protocol == guardedAutoConfirmProtocol && canAutoOrder(env, p) {
+		a.addAutoConfirm(out, name, raw, autoConfirmGrant{price: price})
+	}
+	return out, nil
 }
 
 func parseCancel(raw json.RawMessage) (cancelArgs, error) {
@@ -231,6 +262,7 @@ func yesNo(b bool) string {
 
 // orderStatus is an order as Binance reports it.
 type orderStatus struct {
+	Symbol        string `json:"symbol"`
 	OrderID       int64  `json:"orderId"`
 	ClientOrderID string `json:"clientOrderId"`
 	Status        string `json:"status"`

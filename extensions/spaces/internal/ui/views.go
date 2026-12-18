@@ -345,7 +345,7 @@ func (c *ctx) progress(t *kernel.Type, e *kernel.Entity) (wire.Component, bool) 
 		return wire.Component{}, false
 	}
 	tone := wire.ToneNeutral
-	if phaseOf(c.w, e) == string(kernel.Done) {
+	if c.w.Phase(e) == kernel.Done {
 		tone = wire.TonePositive
 	}
 	return wire.Component{

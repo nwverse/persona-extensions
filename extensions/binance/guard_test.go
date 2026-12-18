@@ -150,6 +150,109 @@ func TestOrderGuards(t *testing.T) {
 	}
 }
 
+func TestCloseBelowMinNotional(t *testing.T) {
+	// Synthetic USD-M rule: 0.01 step, MIN_NOTIONAL 5 USDT, mark 100.
+	// A 0.04 position closes for 4 USDT, below the floor the exchange
+	// waives for size-bounded reducing orders.
+	closeEnv := func(t *testing.T, dual bool, open func(side string) float64) *guardEnv {
+		t.Helper()
+		env := testEnv(t, `{"symbol_whitelist":["BTCUSDT","BTCUSD_PERP","SOLUSDT"]}`)
+		env.market.prices["SOLUSDT"] = 100
+		env.market.marks[marketUSDM]["SOLUSDT"] = 100
+		env.market.rules[marketUSDM]["SOLUSDT"] = &symbolRules{
+			Market: marketUSDM, Symbol: "SOLUSDT", Status: "TRADING", Base: "SOL", Quote: "USDT",
+			TickSize: ratOf("0.01"), StepSize: ratOf("0.01"), MinQty: ratOf("0.01"), MaxQty: ratOf("5000"),
+			MinNotional: ratOf("5"), OrderTypes: map[string]bool{"LIMIT": true, "MARKET": true}}
+		env.dual = func(mkt string) (bool, bool) { return dual, true }
+		env.position = func(mkt, symbol, side string) (float64, bool) {
+			if mkt != marketUSDM || symbol != "SOLUSDT" {
+				return 0, true
+			}
+			return open(side), true
+		}
+		return env
+	}
+
+	t.Run("hedge close short below floor allowed", func(t *testing.T) {
+		env := closeEnv(t, true, func(side string) float64 {
+			if side == "SHORT" {
+				return -0.04
+			}
+			return 0
+		})
+		p, err := planOrder(env, marketUSDM, json.RawMessage(`{"symbol":"SOLUSDT","side":"BUY","type":"MARKET","quantity":"0.04","position_side":"SHORT"}`))
+		if err != nil {
+			t.Fatalf("close short below min notional falsely refused: %v", err)
+		}
+		if !p.Reducing || !p.CloseWithin || p.OverPosition {
+			t.Fatalf("flags = reducing %v closeWithin %v over %v, want bounded close", p.Reducing, p.CloseWithin, p.OverPosition)
+		}
+		if p.Counts {
+			t.Fatal("a close must not count against allowance")
+		}
+	})
+
+	t.Run("hedge close long below floor allowed", func(t *testing.T) {
+		env := closeEnv(t, true, func(side string) float64 {
+			if side == "LONG" {
+				return 0.04
+			}
+			return 0
+		})
+		p, err := planOrder(env, marketUSDM, json.RawMessage(`{"symbol":"SOLUSDT","side":"SELL","type":"MARKET","quantity":"0.04","position_side":"LONG"}`))
+		if err != nil {
+			t.Fatalf("close long below min notional falsely refused: %v", err)
+		}
+		if !p.Reducing || !p.CloseWithin {
+			t.Fatalf("flags = reducing %v closeWithin %v, want bounded close", p.Reducing, p.CloseWithin)
+		}
+	})
+
+	t.Run("one-way reduce-only close below floor allowed", func(t *testing.T) {
+		env := closeEnv(t, false, func(side string) float64 { return -0.04 })
+		p, err := planOrder(env, marketUSDM, json.RawMessage(`{"symbol":"SOLUSDT","side":"BUY","type":"MARKET","quantity":"0.04","reduce_only":true}`))
+		if err != nil {
+			t.Fatalf("reduce-only close below min notional falsely refused: %v", err)
+		}
+		if !p.Reducing || !p.CloseWithin || p.Params.Get("reduceOnly") != "true" {
+			t.Fatalf("flags/params wrong: %+v reduceOnly=%q", p, p.Params.Get("reduceOnly"))
+		}
+	})
+
+	t.Run("opening below floor still refused", func(t *testing.T) {
+		env := closeEnv(t, true, func(side string) float64 { return 0 })
+		_, err := planOrder(env, marketUSDM, json.RawMessage(`{"symbol":"SOLUSDT","side":"BUY","type":"MARKET","quantity":"0.04","position_side":"LONG"}`))
+		if err == nil || !strings.Contains(err.Error(), "最小下单金额") {
+			t.Fatalf("got %v, want min-notional refusal for an opening order", err)
+		}
+	})
+
+	t.Run("oversized close below floor still hits notional then position guard", func(t *testing.T) {
+		// 0.041 * 100 = 4.1 < 5 but exceeds the 0.04 position: the waiver is
+		// withheld and the floor check still runs.
+		env := closeEnv(t, true, func(side string) float64 {
+			if side == "SHORT" {
+				return -0.04
+			}
+			return 0
+		})
+		env.market.rules[marketUSDM]["SOLUSDT"].StepSize = ratOf("0.001")
+		env.market.rules[marketUSDM]["SOLUSDT"].MinQty = ratOf("0.001")
+		_, err := planOrder(env, marketUSDM, json.RawMessage(`{"symbol":"SOLUSDT","side":"BUY","type":"LIMIT","quantity":"0.041","price":"100","position_side":"SHORT"}`))
+		if err == nil || !strings.Contains(err.Error(), "最小下单金额") {
+			t.Fatalf("got %v, want min-notional check for an oversized close", err)
+		}
+	})
+
+	t.Run("oversized close with enough notional refused by position guard", func(t *testing.T) {
+		env := closeEnv(t, false, func(side string) float64 { return 0.5 })
+		_, err := planOrder(env, marketUSDM, json.RawMessage(`{"symbol":"SOLUSDT","side":"SELL","type":"LIMIT","quantity":"0.6","price":"100","reduce_only":true}`))
+		if err == nil || !strings.Contains(err.Error(), "超过当前持仓") {
+			t.Fatalf("got %v, want over-position refusal", err)
+		}
+	})
+}
+
 func TestDailyAllowanceAndCount(t *testing.T) {
 	env := testEnv(t, `{"max_daily_usdt": 100}`)
 	env.usedUSDT = 95

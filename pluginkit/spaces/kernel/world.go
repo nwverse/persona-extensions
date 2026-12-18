@@ -138,15 +138,10 @@ var builtins = map[string]func(w *World, e *Entity) any{
 		return e.Status
 	},
 	"phase": func(w *World, e *Entity) any {
-		t := w.typeOf(e)
-		if t == nil {
-			return nil
+		if p := w.Phase(e); p != "" {
+			return string(p)
 		}
-		st, ok := t.Stage(e.Status)
-		if !ok {
-			return nil
-		}
-		return string(st.Phase)
+		return nil
 	},
 	"type": func(_ *World, e *Entity) any { return e.Type },
 	"origin": func(_ *World, e *Entity) any {
@@ -378,16 +373,12 @@ func aggMax(w *World, set []*Entity, of string) (float64, bool) {
 func aggPercentDone(w *World, set []*Entity, _ string) (float64, bool) {
 	den, num := 0, 0
 	for _, e := range set {
-		t := w.typeOf(e)
-		if t == nil || len(t.Flow) == 0 {
-			continue
-		}
-		st, ok := t.Stage(e.Status)
-		if !ok || st.Phase == Dropped {
+		ph := w.Phase(e)
+		if ph == "" || ph == Dropped {
 			continue
 		}
 		den++
-		if st.Phase == Done {
+		if ph == Done {
 			num++
 		}
 	}

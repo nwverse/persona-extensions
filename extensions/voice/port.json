@@ -818,6 +818,10 @@
       "why": "TestChannelOf: the rule, in the three languages."
     },
     {
+      "dst": "internal/voice/program_duplex_latency_test.go",
+      "why": "Measure the extension's app socket after SDK initialization against a fake hub and provider. Check audio, tool results and interruption in one synthetic call."
+    },
+    {
       "dst": "internal/voice/program_test.go",
       "why": "TestCallReconnectsAgainstStandIn, TestProgramHearsAgentChangedAsTheManagerSendsIt and TestProgramBeforeAndAtInitialize: the program as the hub runs it, over the process protocol (the hub's events as the manager sends them, event.agent.changed), against the fake hub and upstream. TestCancellingInitializeEndsOpenCalls and TestCancellingInitializeEndsTranscriptionJobs: initialize's context ending ends every call and job (quiet ones, ones opening meanwhile), their listeners and sockets, and later sockets are 503."
     },

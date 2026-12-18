@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
@@ -197,6 +198,9 @@ func (c *client) do(ctx context.Context, host, method, path string, q url.Values
 	if !ok || (ep.Access == accessPublic) == sign {
 		return errNotListed
 	}
+	if ep.Access == accessTransfer && !validUSDTTransferParams(q) {
+		return errNotListed
+	}
 	c.mu.Lock()
 	banned := c.now().Before(c.banUntil)
 	c.mu.Unlock()
@@ -295,13 +299,22 @@ func (c *client) syncTime(ctx context.Context) error {
 		return nil
 	}
 	before := c.now()
+	var wroteAt time.Time
+	traceCtx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(httptrace.WroteRequestInfo) {
+			wroteAt = c.now()
+		},
+	})
 	var t struct {
 		ServerTime int64 `json:"serverTime"`
 	}
-	if err := c.public(ctx, hostSpot, "/api/v3/time", nil, &t); err != nil {
+	if err := c.public(traceCtx, hostSpot, "/api/v3/time", nil, &t); err != nil {
 		return err
 	}
 	after := c.now()
+	if !wroteAt.IsZero() && !wroteAt.After(after) {
+		before = wroteAt
+	}
 	mid := before.Add(after.Sub(before) / 2)
 	c.mu.Lock()
 	c.offset = time.UnixMilli(t.ServerTime).Sub(mid)

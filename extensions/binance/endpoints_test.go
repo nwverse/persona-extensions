@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,8 +11,7 @@ import (
 	"testing"
 )
 
-// Words in a Binance path that move money out, borrow, or change leverage, margin or position mode. None may be in
-// the endpoint table; the only exception is reading the withdrawal history (GET, a record, nothing is moved).
+// Paths containing these words require an exact host, method and path exception.
 var forbiddenPathWords = []string{
 	"withdraw", "transfer", "loan", "borrow", "repay", "lending", "margin", "leverage", "marginType", "positionMargin",
 	"dual", "batchOrders", "allOpenOrders", "countdownCancelAll", "sub-account", "convert", "dust", "pay/", "giftcard",
@@ -19,26 +19,27 @@ var forbiddenPathWords = []string{
 	"purchase", "redeem", "subscribe", "capital/contract", "futures/transfer", "asset/transfer", "vip",
 }
 
-// allowedExceptions are table entries that contain a forbidden word but only read.
-var allowedExceptions = map[string]bool{
-	"GET https://api.binance.com /sapi/v1/capital/withdraw/history": true, // records only
-	"GET https://fapi.binance.com /fapi/v1/positionSide/dual":       true, // reads the position mode
-	"GET https://dapi.binance.com /dapi/v1/positionSide/dual":       true,
+var allowedExceptions = map[string]access{
+	"GET https://api.binance.com /sapi/v1/capital/withdraw/history": accessRead,
+	"GET https://fapi.binance.com /fapi/v1/positionSide/dual":       accessRead,
+	"GET https://dapi.binance.com /dapi/v1/positionSide/dual":       accessRead,
+	"POST https://api.binance.com /sapi/v1/asset/transfer":          accessTransfer,
+	"POST https://fapi.binance.com /fapi/v1/leverage":               accessLeverage,
 }
 
-func TestEndpointTableHasNoWithdrawalTransferOrLeverageWrite(t *testing.T) {
+func TestEndpointTableAllowsOnlyScopedWrites(t *testing.T) {
 	for _, e := range endpoints {
 		key := e.Method + " " + e.Host + " " + e.Path
+		expected, excepted := allowedExceptions[key]
 		lower := strings.ToLower(e.Path)
 		for _, w := range forbiddenPathWords {
-			if strings.Contains(lower, strings.ToLower(w)) && !allowedExceptions[key] {
+			if strings.Contains(lower, strings.ToLower(w)) && !excepted {
 				t.Errorf("endpoint %s contains %q", key, w)
 			}
 		}
-		if allowedExceptions[key] && e.Method != "GET" {
-			t.Errorf("exception %s must be a GET", key)
+		if excepted && expected != e.Access {
+			t.Errorf("wrong access category for %s", key)
 		}
-		// Only the order endpoints write.
 		isOrder := strings.HasSuffix(e.Path, "/order") && (e.Path == "/api/v3/order" || e.Path == "/fapi/v1/order" || e.Path == "/dapi/v1/order")
 		switch e.Access {
 		case accessOrder:
@@ -48,6 +49,10 @@ func TestEndpointTableHasNoWithdrawalTransferOrLeverageWrite(t *testing.T) {
 		case accessCancel:
 			if e.Method != "DELETE" || !isOrder {
 				t.Errorf("%s is marked as cancelling an order", key)
+			}
+		case accessTransfer, accessLeverage:
+			if !excepted || expected != e.Access {
+				t.Errorf("unexpected account write %s", key)
 			}
 		default:
 			if e.Method != "GET" && key != "POST https://api.binance.com /sapi/v1/asset/get-funding-asset" {
@@ -86,9 +91,11 @@ func TestEveryPathInTheSourceIsInTheTable(t *testing.T) {
 			if !inTable[p] {
 				t.Errorf("%s: path %s is not in the endpoint table", f, m[1])
 			}
-			for _, w := range []string{"withdraw/apply", "transfer", "loan", "borrow", "repay", "leverage\"", "marginType"} {
-				if strings.Contains(strings.ToLower(m[1]), strings.ToLower(w)) {
-					t.Errorf("%s: path %s looks like a withdrawal / transfer / loan / leverage write", f, m[1])
+			if p != usdmLeveragePath && p != usdtTransferPath {
+				for _, w := range []string{"withdraw/apply", "transfer", "loan", "borrow", "repay", "leverage\"", "marginType"} {
+					if strings.Contains(strings.ToLower(m[1]), strings.ToLower(w)) {
+						t.Errorf("%s: path %s looks like a withdrawal / transfer / loan / leverage write", f, m[1])
+					}
 				}
 			}
 		}
@@ -113,7 +120,7 @@ func TestClientRefusesUnlistedEndpoints(t *testing.T) {
 		{hostSpot, "POST", "/sapi/v1/asset/transfer"},
 		{hostSpot, "POST", "/sapi/v1/futures/transfer"},
 		{hostSpot, "POST", "/sapi/v1/margin/loan"},
-		{hostUSDM, "POST", "/fapi/v1/leverage"},
+		{hostUSDM, "GET", "/fapi/v1/leverage"},
 		{hostUSDM, "POST", "/fapi/v1/marginType"},
 		{hostUSDM, "POST", "/fapi/v1/positionSide/dual"},
 		{hostUSDM, "POST", "/fapi/v1/batchOrders"},
@@ -125,6 +132,17 @@ func TestClientRefusesUnlistedEndpoints(t *testing.T) {
 		err := c.signed(ctx, call.host, call.method, call.path, nil, nil)
 		if !errors.Is(err, errNotListed) {
 			t.Errorf("%s %s%s: got %v, want refused", call.method, call.host, call.path, err)
+		}
+	}
+	for _, q := range []url.Values{
+		{"type": {"MAIN_FUNDING"}, "asset": {"USDT"}, "amount": {"7"}},
+		{"type": {spotToUSDM}, "asset": {"BTC"}, "amount": {"7"}},
+		{"type": {spotToUSDM}, "asset": {"USDT", "BTC"}, "amount": {"7"}},
+		{"type": {usdmToSpot}, "asset": {"USDT"}, "amount": {"-7"}},
+		{"type": {usdmToSpot}, "asset": {"USDT"}, "amount": {"7"}, "toSymbol": {"OTHER"}},
+	} {
+		if err := c.signed(ctx, hostSpot, "POST", usdtTransferPath, q, nil); !errors.Is(err, errNotListed) {
+			t.Errorf("transfer %+v: got %v, want refused", q, err)
 		}
 	}
 	// A public call cannot reach a signed endpoint and the other way round.

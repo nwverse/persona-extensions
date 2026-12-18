@@ -268,12 +268,27 @@ func (a *app) readPositions(ctx context.Context, mkt string) ([]position, error)
 	return out, nil
 }
 
+type usdmSymbolConfig struct {
+	Symbol   string `json:"symbol"`
+	Leverage int    `json:"leverage"`
+}
+
+func (a *app) readUSDMLeverage(ctx context.Context, symbol string) (int, error) {
+	var rows []usdmSymbolConfig
+	if err := a.client().signed(ctx, hostUSDM, "GET", "/fapi/v1/symbolConfig", url.Values{"symbol": {symbol}}, &rows); err != nil {
+		return 0, err
+	}
+	for _, r := range rows {
+		if r.Symbol == symbol {
+			return r.Leverage, nil
+		}
+	}
+	return 0, nil
+}
+
 // refreshLeverage reads the USDⓈ-M leverage of every symbol (symbolConfig) into the cache.
 func (a *app) refreshLeverage(ctx context.Context) error {
-	var rows []struct {
-		Symbol   string `json:"symbol"`
-		Leverage int    `json:"leverage"`
-	}
+	var rows []usdmSymbolConfig
 	if err := a.client().signed(ctx, hostUSDM, "GET", "/fapi/v1/symbolConfig", nil, &rows); err != nil {
 		return err
 	}

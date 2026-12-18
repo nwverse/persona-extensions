@@ -101,7 +101,13 @@ func (a *app) round(ctx context.Context, now time.Time, due func(string, time.Du
 
 // refreshKey checks the key's permissions; a problem locks every write.
 func (a *app) refreshKey(ctx context.Context, now time.Time) {
-	perms, err := checkKey(ctx, a.client())
+	a.mu.RLock()
+	opts := keyCheckOptions{
+		AllowExtraPerms:        a.cfg.AllowExtraKeyPerms,
+		AllowUniversalTransfer: a.cfg.AllowUSDTTransfer,
+	}
+	a.mu.RUnlock()
+	perms, err := checkKeyWithOptions(ctx, a.client(), opts)
 	a.mu.Lock()
 	prevLocked, prevChecked := a.locked, a.perms.Checked
 	switch {
