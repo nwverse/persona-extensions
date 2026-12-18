@@ -96,7 +96,7 @@ func (s *server) ui(ctx context.Context, method string, raw json.RawMessage) (an
 		}
 		v, err := page.Render(ctx, r)
 		if err == nil && older(r) {
-			s.forOlder(v, r.Contribution)
+			v = s.forOlder(v, r.Contribution)
 		}
 		return v, err
 	case "action":
@@ -134,7 +134,7 @@ func (s *server) ui(ctx context.Context, method string, raw json.RawMessage) (an
 			return nil, err
 		}
 		if older(r) {
-			s.forOlder(v, r.Contribution)
+			v = s.forOlder(v, r.Contribution)
 		}
 		return wire.ActionResult{View: v}, nil
 	}

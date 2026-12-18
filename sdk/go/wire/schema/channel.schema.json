@@ -56,6 +56,7 @@
         "topic_id": {"type": "string", "description": "Opaque topic or thread identifier within chat_id for conversation routing."},
         "context": {"type": "string", "description": "Context the extension gathered for this request, such as nearby chat history. It is data, not owner-authored instructions."},
         "owner": {"type": "boolean", "x-go-pointer": true, "description": "The extension's attestation that this is the owner's own request. A mention channel must send true; false or omitted is refused. Optional for an im channel's older messages."},
+        "guest": {"$ref": "#/$defs/ChannelGuestIdentity", "description": "Opt-in private-DM visitor identity for larkx. The manager verifies it against saved policy; it grants no owner authority on the ordinary receive path."},
         "images": {"type": "array", "items": {"$ref": "#/$defs/ChannelBlob"}, "description": "At most 4 are kept."},
         "files": {"type": "array", "items": {"$ref": "#/$defs/ChannelBlob"}},
         "quote": {"type": "string", "description": "The text of the message it quotes."},
@@ -69,6 +70,18 @@
         "unsupported": {"type": "array", "items": {"type": "string"}, "description": "What it had that the channel cannot bring, for people (a voice message, a sticker)."}
       },
       "required": ["id"]
+    },
+    "ChannelGuestIdentity": {
+      "type": "object",
+      "description": "An opt-in private-DM visitor identity reported by larkx. The manager verifies it against saved policy; it grants no owner authority on the ordinary receive path.",
+      "properties": {
+        "version": {"type": "integer", "minimum": 1},
+        "sender_id": {"type": "string"},
+        "chat_id": {"type": "string"},
+        "trigger": {"type": "string", "enum": ["agent", "mention"]},
+        "request_id": {"type": "string"}
+      },
+      "required": ["version", "sender_id", "chat_id", "trigger", "request_id"]
     },
     "ChannelBlob": {
       "description": "A picture or a file.",

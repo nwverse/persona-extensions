@@ -145,6 +145,17 @@ func escapePathID(kind, id string) (string, error) {
 	return url.PathEscape(id), nil
 }
 
+// HubHeaders declares this SDK's HTTP and WebSocket protocol. A local extension
+// may receive an ordinary Hub credential instead of a scoped extension token.
+func HubHeaders(token string) http.Header {
+	return http.Header{
+		"Authorization":              {"Bearer " + token},
+		"X-Persona-Client":           {"go-sdk/1"},
+		"X-Persona-Client-Protocol":  {"2"},
+		"X-Persona-Min-Hub-Protocol": {"1"},
+	}
+}
+
 func (c *HubHTTPClient) doJSON(ctx context.Context, method, path string, query url.Values, reqBody, out any) error {
 	if c == nil {
 		return errors.New("ext: nil hub HTTP client")
@@ -171,7 +182,7 @@ func (c *HubHTTPClient) doJSON(ctx context.Context, method, path string, query u
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header = HubHeaders(c.token)
 	req.Header.Set("Accept", "application/json")
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
