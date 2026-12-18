@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -109,6 +110,28 @@ func normalizeShareURL(u string) string {
 		return u
 	}
 	return replaceHost(u, "https://www.aliyundrive.com", "https://www.alipan.com")
+}
+
+// shareClientGateMarkers identify Alibaba's server-side "upgrade your client"
+// block on share_link/create. Live testing (2026-12) showed this gate is
+// independent of token scope, secp256k1 session, device/cna cookie binding
+// and HTTP fingerprint; the same token passes list/check_available.
+var shareClientGateMarkers = []string{
+	"请升级至最新版本",
+	"请升级到最新版本",
+	"please upgrade to the latest version",
+}
+
+func isShareClientGate(msg string) bool {
+	low := strings.ToLower(msg)
+	for _, m := range shareClientGateMarkers {
+		if strings.Contains(low, strings.ToLower(m)) {
+			return true
+		}
+	}
+	// The gateway envelope uses code Forbidden with this display_message;
+	// match the combination so a generic 403 is not mislabeled.
+	return strings.Contains(msg, `"code":"Forbidden"`) && strings.Contains(msg, "版本")
 }
 
 // jsonUnmarshal is a small indirection for testability/consistency.

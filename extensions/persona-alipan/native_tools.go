@@ -120,7 +120,23 @@ func (a *app) nativeShareCreate(ctx context.Context, args toolArgs) (any, error)
 	}
 	created, err := a.web.createPrivatePermanentShare(ctx, driveID, []string{fileID}, code)
 	if err != nil {
-		return map[string]any{"ok": false, "error": "share_failed", "path": p, "message": clip(err.Error(), 600)}, nil
+		msg := clip(err.Error(), 600)
+		if isShareClientGate(msg) {
+			// Live account finding (2026-12): the web /adrive/v2/share_link/create
+			// path answers every non-official-client fingerprint with
+			// 403 Forbidden "请升级至最新版本使用此功能" (istio gateway, deskgray
+			// canary). Token scope (SHARE.ALL), secp256k1 session, device/cna
+			// cookie binding and HTTP/2 headers were all ruled out; the same
+			// token passes share_link/list and check_available. Do not retry
+			// with more header variants.
+			return map[string]any{
+				"ok": false, "error": "share_client_gate", "path": p,
+				"message": "阿里云盘服务端拦截了第三方网页协议的私密分享创建（403 请升级至最新版本）；这是阿里对非官方客户端的版本/风控门，不是令牌或参数问题。",
+				"next":    "请在官方阿里云盘 App/网页手动创建该私密永久分享，或改用阿里开放平台 OAuth 凭据后再由扩展创建；不要反复重试本接口。",
+				"detail":  msg,
+			}, nil
+		}
+		return map[string]any{"ok": false, "error": "share_failed", "path": p, "message": msg}, nil
 	}
 	url := firstNonEmpty(created.ShareURL, "")
 	if url == "" {

@@ -17,6 +17,7 @@ import (
 
 func TestUploadFileChunkedFlow(t *testing.T) {
 	var putBodies []string
+	var putContentTypes []string
 	var completed bool
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v2/file/create_with_proof", func(w http.ResponseWriter, r *http.Request) {
@@ -36,6 +37,9 @@ func TestUploadFileChunkedFlow(t *testing.T) {
 	mux.HandleFunc("/put/1", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		putBodies = append(putBodies, string(b))
+		// The signed OSS URL is pre-signed with an empty Content-Type; the
+		// client must not send one or OSS returns SignatureDoesNotMatch.
+		putContentTypes = append(putContentTypes, r.Header.Get("Content-Type"))
 		w.WriteHeader(200)
 	})
 	mux.HandleFunc("/v2/file/complete", func(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +70,9 @@ func TestUploadFileChunkedFlow(t *testing.T) {
 	}
 	if !completed || len(putBodies) != 1 || putBodies[0] != string(content) {
 		t.Fatalf("completed=%v puts=%d", completed, len(putBodies))
+	}
+	if len(putContentTypes) != 1 || putContentTypes[0] != "" {
+		t.Fatalf("put content-type must be empty for signed OSS URL, got %q", putContentTypes)
 	}
 }
 

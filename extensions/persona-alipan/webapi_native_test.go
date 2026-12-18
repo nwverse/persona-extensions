@@ -198,3 +198,20 @@ func readAll(r *http.Request) ([]byte, error) {
 	}
 	return buf, nil
 }
+
+func TestIsShareClientGate(t *testing.T) {
+	cases := []struct {
+		name string
+		msg  string
+		want bool
+	}{
+		{"live chinese gate", `alipan api Forbidden: {"code":"Forbidden","display_message":"请升级至最新版本使用此功能"}`, true},
+		{"generic forbidden without version", `{"code":"Forbidden","message":"Forbidden"}`, false},
+		{"other business error", `alipan api InvalidParameter: bad file id`, false},
+	}
+	for _, tc := range cases {
+		if got := isShareClientGate(tc.msg); got != tc.want {
+			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
+		}
+	}
+}

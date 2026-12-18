@@ -161,13 +161,18 @@ func (c *webClient) uploadFile(ctx context.Context, driveID, parentID, localPath
 	return &uploadResult{FileID: proof.FileID, Name: name, Size: size, UploadedParts: uploaded}, nil
 }
 
-// putPart uploads raw bytes to a signed OSS URL (no auth headers; URL is signed).
+// putPart uploads raw bytes to a signed OSS URL (no auth headers; URL is
+// signed). It MUST NOT set Content-Type: the create_with_proof upload URL is
+// pre-signed with an empty Content-Type in the OSS StringToSign. Sending any
+// Content-Type (e.g. application/octet-stream) changes the second line of the
+// canonical string and OSS rejects the PUT with 403 SignatureDoesNotMatch
+// (verified against a live account). With a *bytes.Reader and no header set,
+// Go sends no Content-Type at all, which matches the signature.
 func (c *webClient) putPart(ctx context.Context, uploadURL string, data []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL, bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/octet-stream")
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
