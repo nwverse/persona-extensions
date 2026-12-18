@@ -228,6 +228,8 @@ func (a *app) toolLimits(raw json.RawMessage) (string, error) {
 		fmtNum(env.usedUSDT), fmtNum(math.Max(0, c.MaxDailyUSDT-env.usedUSDT)), c.dayKey(env.now), c.Timezone)
 	fmt.Fprintf(&b, "max_orders_per_day: %d (placed today %d)\nmax_leverage: %dx\nlimit_deviation_pct: %g\nmarket_orders: %v\nmarket_slippage_pct: %g\n",
 		c.MaxOrdersPerDay, env.ordersDone, c.MaxLeverage, c.LimitDeviationPct, c.MarketOrders, c.MarketSlippagePct)
+	fmt.Fprintf(&b, "allow_leverage_change: %v\nallow_usdt_transfer: %v\nallow_extra_key_perms: %v\n",
+		c.AllowLeverageChange, c.AllowUSDTTransfer, c.AllowExtraKeyPerms)
 	if env.configErr != nil {
 		fmt.Fprintf(&b, "invalid settings: %s\n", env.configErr)
 	} else if env.locked != "" && (!c.PaperTrading || c.marketOK[marketUSDM] || c.marketOK[marketCoinM]) {
@@ -237,10 +239,7 @@ func (a *app) toolLimits(raw json.RawMessage) (string, error) {
 			fmt.Fprintf(&b, "writes locked: %s\n", env.locked)
 		}
 	}
-	actions := writeTools
-	if c.PaperTrading {
-		actions = paperTools
-	}
+	actions := activeWriteTools(c)
 	names := make([]string, 0, len(actions))
 	for _, action := range actions {
 		names = append(names, action.Name)
@@ -278,6 +277,7 @@ func (a *app) toolStatus(raw json.RawMessage) (string, error) {
 		fmt.Fprintf(&b, "settings error: %v\n", cfgErr)
 	}
 	fmt.Fprintf(&b, "permissions checked: %v; spot trading: %v; futures: %v; IP whitelist: %v\n", p.Checked, p.Spot, p.Futures, p.IP)
+	fmt.Fprintf(&b, "wallet transfer permission: %v\n", p.UniversalTransfer)
 	if locked != "" {
 		fmt.Fprintf(&b, "writes locked: %s\n", locked)
 	} else {

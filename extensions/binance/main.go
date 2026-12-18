@@ -171,11 +171,9 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 		return map[string]any{"text": text}, nil
 	case "actions.list":
 		a.mu.RLock()
-		defer a.mu.RUnlock()
-		if a.cfg.PaperTrading {
-			return map[string]any{"tools": paperTools}, nil
-		}
-		return map[string]any{"tools": writeTools}, nil
+		cfg := a.cfg
+		a.mu.RUnlock()
+		return map[string]any{"tools": activeWriteTools(&cfg)}, nil
 	case "actions.describe":
 		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
@@ -274,14 +272,19 @@ func (a *app) checkSettings(ctx context.Context, rawCfg json.RawMessage, secrets
 	}
 	a.mu.RLock()
 	same := secrets["api_key"] == a.apiKey && secrets["ed25519_private_key"] == a.privPEM && a.perms.Checked && a.locked == "" &&
-		cfg.ProxyURL == a.cfg.ProxyURL
+		cfg.ProxyURL == a.cfg.ProxyURL && cfg.AllowExtraKeyPerms == a.cfg.AllowExtraKeyPerms &&
+		cfg.AllowUSDTTransfer == a.cfg.AllowUSDTTransfer
 	a.mu.RUnlock()
 	if same {
 		return true, ""
 	}
 	c := newClient(a.httpClient(cfg.proxy, 8*time.Second), s)
 	c.hostURL = a.hostURL
-	if _, err := checkKey(ctx, c); err != nil {
+	opts := keyCheckOptions{
+		AllowExtraPerms:        cfg.AllowExtraKeyPerms,
+		AllowUniversalTransfer: cfg.AllowUSDTTransfer,
+	}
+	if _, err := checkKeyWithOptions(ctx, c, opts); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return false, "连币安超时，没有保存，请稍后重试"
 		}

@@ -23,7 +23,8 @@ func (a *app) do(ctx context.Context, requestID, name string, raw json.RawMessag
 func (a *app) doWithApproval(ctx context.Context, in wire.ConnectorDoParams) (map[string]any, error) {
 	requestID, name, raw := in.RequestID, in.Name, in.Args
 	mkt, cancel, ok := marketOfAction(name)
-	if !ok {
+	accountWrite := name == setUSDMLeverage || name == transferUSDT
+	if !ok && !accountWrite {
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
 	a.writeMu.Lock()
@@ -41,7 +42,7 @@ func (a *app) doWithApproval(ctx context.Context, in wire.ConnectorDoParams) (ma
 		return nil, errors.New("actions.do: invalid approval fields")
 	}
 	env := a.env()
-	if grant != nil && (env.cfg.PaperTrading || env.cfg.AutoConfirmMaxUSDT <= 0 || checkWritable(env, mkt) != nil) {
+	if grant != nil && (env.cfg.PaperTrading || env.cfg.AutoConfirmMaxUSDT <= 0 || (!accountWrite && checkWritable(env, mkt) != nil)) {
 		return nil, errors.New("actions.do: auto-confirm is no longer allowed")
 	}
 	if grant != nil && cancel {
@@ -74,6 +75,9 @@ func (a *app) doWithApproval(ctx context.Context, in wire.ConnectorDoParams) (ma
 		if r, ok := a.paper.result(requestID); ok {
 			return replayResult(r, reqKey, requestID, nil)
 		}
+	}
+	if accountWrite {
+		return a.doAccountAction(ctx, requestID, reqKey, name, raw, grant != nil)
 	}
 	if err := checkActionMode(env.cfg, name); err != nil {
 		return nil, err

@@ -97,11 +97,10 @@ func optionalDec(raw json.RawMessage, name string) (dec, error) {
 	return d, nil
 }
 
-// checkWritable is what every write needs, the cancels too.
-func checkWritable(env *guardEnv, mkt string) error {
+func checkWriteEnabled(env *guardEnv, mkt string) error {
 	switch {
 	case !env.cfg.TradingEnabled:
-		return errors.New("下单和撤单已关闭：在 设置 › 扩展 › 币安 打开「允许下单和撤单」")
+		return errors.New("写操作已关闭：在 设置 › 扩展 › 币安 打开「允许交易写操作」")
 	case env.configErr != nil:
 		return fmt.Errorf("设置有误：%w", env.configErr)
 	case !env.cfg.marketOK[mkt]:
@@ -110,6 +109,18 @@ func checkWritable(env *guardEnv, mkt string) error {
 		return nil // public market data is sufficient for a spot simulation
 	case env.locked != "":
 		return errors.New("写操作已锁定：" + env.locked)
+	}
+	return nil
+}
+
+// checkWritable adds market-specific API key permissions for trading.
+func checkWritable(env *guardEnv, mkt string) error {
+	if err := checkWriteEnabled(env, mkt); err != nil {
+		return err
+	}
+	switch {
+	case env.cfg.PaperTrading && mkt == marketSpot:
+		return nil
 	case mkt == marketSpot && !env.perms.Spot:
 		return errors.New("这把 API Key 没有现货交易权限")
 	case mkt != marketSpot && !env.perms.Futures:
@@ -440,7 +451,7 @@ func checkCurrentLeverage(cfg *config, symbol string, lev int) error {
 		return errors.New("还没有读到这个合约的当前杠杆，稍后再试")
 	}
 	if lev > cfg.MaxLeverage {
-		return fmt.Errorf("%s 当前杠杆 %dx 超过设置的最大杠杆 %dx（扩展不改杠杆，请在币安里调低）", symbol, lev, cfg.MaxLeverage)
+		return fmt.Errorf("%s 当前杠杆 %dx 超过设置的最大杠杆 %dx", symbol, lev, cfg.MaxLeverage)
 	}
 	return nil
 }

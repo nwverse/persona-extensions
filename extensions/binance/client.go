@@ -198,6 +198,9 @@ func (c *client) do(ctx context.Context, host, method, path string, q url.Values
 	if !ok || (ep.Access == accessPublic) == sign {
 		return errNotListed
 	}
+	if ep.Access == accessTransfer && !validUSDTTransferParams(q) {
+		return errNotListed
+	}
 	c.mu.Lock()
 	banned := c.now().Before(c.banUntil)
 	c.mu.Unlock()

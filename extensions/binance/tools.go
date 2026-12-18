@@ -79,13 +79,52 @@ func withDesc(base map[string]any, d string) map[string]any {
 
 var cancelSchema = obj(map[string]any{"symbol": pSymbol, "order_id": pOrderID, "client_id": pClient}, "symbol")
 
+var (
+	leverageTool = tool{
+		setUSDMLeverage,
+		"Set the initial leverage of one whitelisted USDⓈ-M futures symbol, up to the configured max_leverage (requires allow_leverage_change). Subject to Hub approval policy.",
+		obj(map[string]any{
+			"symbol":   pSymbol,
+			"leverage": map[string]any{"type": "integer", "minimum": 1, "maximum": 125},
+		}, "symbol", "leverage"),
+	}
+	transferTool = tool{
+		transferUSDT,
+		"Move USDT between your own spot and USDⓈ-M futures wallets, limited by max_order_usdt (requires allow_usdt_transfer). Subject to Hub approval policy.",
+		obj(map[string]any{
+			"asset":     map[string]any{"type": "string", "enum": []string{"USDT"}},
+			"direction": map[string]any{"type": "string", "enum": []string{spotToUSDM, usdmToSpot}},
+			"amount":    pNumber,
+		}, "asset", "direction", "amount"),
+	}
+)
+
 var writeTools = []tool{
 	{"binance_spot_order", "Place one spot LIMIT or MARKET order. The user confirms it on the phone; the guards (whitelist, per-order and daily limits, price deviation, market slippage) refuse anything outside the settings.", orderSchema(false)},
 	{"binance_spot_cancel", "Cancel one spot order. The user confirms it on the phone.", cancelSchema},
-	{"binance_usdm_order", "Place one USDⓈ-M futures LIMIT or MARKET order (no leverage change; refused above the max leverage). Subject to the order guards and Hub approval policy.", orderSchema(true)},
+	{"binance_usdm_order", "Place one USDⓈ-M futures LIMIT or MARKET order. Subject to the order guards and Hub approval policy.", orderSchema(true)},
 	{"binance_usdm_cancel", "Cancel one USDⓈ-M futures order. Auto-confirm requires a whitelisted symbol and a verified order within the configured limits.", cancelSchema},
 	{"binance_coinm_order", "Place one COIN-M futures LIMIT or MARKET order, quantity in contracts. The user confirms it on the phone.", orderSchema(true)},
 	{"binance_coinm_cancel", "Cancel one COIN-M futures order. The user confirms it on the phone.", cancelSchema},
+}
+
+// allLiveWriteTools lists every live write tool including opt-in account actions (for manifest/prefix checks).
+var allLiveWriteTools = append(append([]tool{}, writeTools...), leverageTool, transferTool)
+
+func activeWriteTools(cfg *config) []tool {
+	if cfg.PaperTrading {
+		return paperTools
+	}
+	out := make([]tool, 0, len(writeTools)+2)
+	out = append(out, writeTools[:4]...)
+	if cfg.AllowLeverageChange {
+		out = append(out, leverageTool)
+	}
+	if cfg.AllowUSDTTransfer {
+		out = append(out, transferTool)
+	}
+	out = append(out, writeTools[4:]...)
+	return out
 }
 
 var paperTools = []tool{

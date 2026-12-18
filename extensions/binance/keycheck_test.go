@@ -57,3 +57,48 @@ func TestKeyPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestKeyPolicyOptions(t *testing.T) {
+	t.Run("allow universal transfer accepts only permitsUniversalTransfer", func(t *testing.T) {
+		opts := keyCheckOptions{AllowUniversalTransfer: true}
+		p, err := judgeRestrictionsWithOptions(perms(map[string]any{"permitsUniversalTransfer": true}), opts)
+		if err != nil || !p.Checked || !p.UniversalTransfer || !p.IP {
+			t.Fatalf("universal transfer with opt-in: perms=%+v err=%v", p, err)
+		}
+		for _, over := range []map[string]any{
+			{"enableWithdrawals": true},
+			{"enableInternalTransfer": true},
+			{"enableMargin": true},
+			{"permitsSomethingNew": true},
+		} {
+			if _, err := judgeRestrictionsWithOptions(perms(over), opts); err == nil {
+				t.Fatalf("allow universal transfer unexpectedly accepted %v", over)
+			}
+		}
+	})
+
+	t.Run("allow extra key perms still requires IP, reading and trading", func(t *testing.T) {
+		opts := keyCheckOptions{AllowExtraPerms: true}
+		p, err := judgeRestrictionsWithOptions(perms(map[string]any{
+			"enableWithdrawals": true, "permitsUniversalTransfer": true, "permitsSomethingNew": true,
+		}), opts)
+		if err != nil || !p.Checked || !p.UniversalTransfer || !p.IP {
+			t.Fatalf("allow extra perms failed: perms=%+v err=%v", p, err)
+		}
+		for _, tc := range []struct {
+			name string
+			over map[string]any
+			want string
+		}{
+			{"no IP whitelist", map[string]any{"ipRestrict": false}, "IP 白名单"},
+			{"no reading", map[string]any{"enableReading": false}, "读取"},
+			{"no trading", map[string]any{"enableSpotAndMarginTrading": false, "enableFutures": false}, "交易权限"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := judgeRestrictionsWithOptions(perms(tc.over), opts); err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("got %v, want refusal naming %q", err, tc.want)
+				}
+			})
+		}
+	})
+}

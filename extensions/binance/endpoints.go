@@ -1,7 +1,7 @@
 package main
 
 // Every Binance REST endpoint the extension may call, and nothing else: the client refuses any method and path that
-// is not in this table (endpointFor), so a withdrawal, transfer, loan or leverage change cannot be sent even by a bug.
+// is not in this table (endpointFor). The one transfer endpoint also restricts its parameters before signing.
 // endpoints_test.go holds the table (and every path literal in the source) to that.
 
 const (
@@ -17,14 +17,21 @@ const (
 	hostPublic = "https://data-api.binance.vision"
 )
 
-// access says what an endpoint does: read (public or signed account data), or one of the two writes.
+const (
+	usdmLeveragePath = "/fapi/v1/leverage"
+	usdtTransferPath = "/sapi/v1/asset/transfer"
+)
+
+// access classifies public reads, signed account reads, and writes.
 type access int
 
 const (
-	accessPublic access = iota // no key
-	accessRead                 // signed, USER_DATA
-	accessOrder                // signed, places one order
-	accessCancel               // signed, cancels one order
+	accessPublic   access = iota // no key
+	accessRead                   // signed, USER_DATA
+	accessOrder                  // signed, places one order
+	accessCancel                 // signed, cancels one order
+	accessLeverage               // signed, sets initial leverage on a USD-M symbol (opt-in)
+	accessTransfer               // signed, moves USDT between spot and USD-M wallets (opt-in)
 )
 
 type endpoint struct {
@@ -75,13 +82,15 @@ var endpoints = []endpoint{
 	{hostCoinM, "GET", "/dapi/v1/order", accessRead},
 	{hostCoinM, "GET", "/dapi/v1/userTrades", accessRead},
 
-	// The only writes: one order, one cancel, per market.
+	// Orders and cancels are single-order operations; leverage and transfer are opt-in account writes.
 	{hostSpot, "POST", "/api/v3/order", accessOrder},
 	{hostSpot, "DELETE", "/api/v3/order", accessCancel},
 	{hostUSDM, "POST", "/fapi/v1/order", accessOrder},
 	{hostUSDM, "DELETE", "/fapi/v1/order", accessCancel},
 	{hostCoinM, "POST", "/dapi/v1/order", accessOrder},
 	{hostCoinM, "DELETE", "/dapi/v1/order", accessCancel},
+	{hostUSDM, "POST", usdmLeveragePath, accessLeverage},
+	{hostSpot, "POST", usdtTransferPath, accessTransfer},
 }
 
 // endpointFor finds host, method and path in the table.

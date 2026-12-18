@@ -110,7 +110,7 @@ func TestAgentsReadOnlyAndWritesConfirmed(t *testing.T) {
 	if len(c.ConfirmAlways) != 1 || c.ConfirmAlways[0] != "binance_*" {
 		t.Errorf("confirm_always = %v", c.ConfirmAlways)
 	}
-	for _, w := range writeTools {
+	for _, w := range allLiveWriteTools {
 		if !strings.HasPrefix(w.Name, "binance_") || reads[w.Name] {
 			t.Errorf("write %s", w.Name)
 		}

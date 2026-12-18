@@ -107,11 +107,22 @@ func (a *app) describe(name string, raw json.RawMessage) (map[string]any, error)
 }
 
 func (a *app) describeWithApproval(ctx context.Context, name string, raw json.RawMessage, protocol string) (map[string]any, error) {
+	env := a.env()
+	if name == setUSDMLeverage || name == transferUSDT {
+		p, err := planAccountAction(env, name, raw)
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]any{"action": map[string]any{"name": name, "visible": "owner"}, "summary": p.summary}
+		if protocol == guardedAutoConfirmProtocol && p.canAutoConfirm(env.cfg) {
+			a.addAutoConfirm(out, name, raw, autoConfirmGrant{})
+		}
+		return out, nil
+	}
 	mkt, cancel, ok := marketOfAction(name)
 	if !ok {
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
-	env := a.env()
 	if err := checkActionMode(env.cfg, name); err != nil {
 		return nil, err
 	}
