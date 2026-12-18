@@ -295,3 +295,13 @@ func TestHTTPDSN(t *testing.T) {
 		}
 	}
 }
+
+// Every source the hub reports from has Sentry's platform for its frames: a node's are Go, like the hub's.
+func TestPlatformBySource(t *testing.T) {
+	for source, want := range map[string]string{"hub": "go", "manager": "go", "node": "go", "web": "javascript",
+		"android": "java", "ios": "cocoa", "mac": "cocoa", "watch": "cocoa", "vision": "cocoa"} {
+		if got := platforms[source]; got != want {
+			t.Errorf("%s: platform %q, want %q", source, got, want)
+		}
+	}
+}

@@ -18,7 +18,7 @@ Each event carries:
 
 - `event_id`: derived from the report's source and id, so a report sent twice is one event;
 - `release` `persona-<source>@<version>+<build>` and `dist` `<build>`, `environment` from the settings;
-- `platform` by source (`go` for the hub and the manager, `javascript` for the web, `java` for Android, `cocoa` for Apple);
+- `platform` by source (`go` for the hub, the manager and each computer's node, `javascript` for the web, `java` for Android, `cocoa` for Apple);
 - tags `source` and `kind` (`exception`, `crash`, `anr`, `panic`, `log`), plus the report's own tags;
 - the exceptions with their stack traces (innermost cause first, as Sentry lists them), breadcrumbs, the OS and the device model;
 - `fingerprint`: the hub's, so Sentry groups by the same problem the hub folds by;

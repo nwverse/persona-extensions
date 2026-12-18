@@ -89,7 +89,7 @@ func EventID(r wire.ErrorReport) string {
 }
 
 // platforms are Sentry's platform names by source (how it shows frames).
-var platforms = map[string]string{"hub": "go", "manager": "go", "web": "javascript", "android": "java",
+var platforms = map[string]string{"hub": "go", "manager": "go", "node": "go", "web": "javascript", "android": "java",
 	"ios": "cocoa", "mac": "cocoa", "watch": "cocoa", "vision": "cocoa"}
 
 // Options are what every event says besides the report.
