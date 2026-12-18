@@ -23,7 +23,8 @@ description: 通过阿里云盘官方网页协议直连操作阿里云盘：扫�
 - 上传：`personaalipan_upload(local_path="本地绝对路径", remote_dir="/目标目录")`。递归上传整个文件夹，保留相对目录结构；8MiB 分片 + SHA-1 前缀秒传；返回本地文件数/字节、实际上传数/字节、秒传数和失败清单。**不覆盖、不删除、不移动**（服务端 auto_rename）。
 - 建分享：`personaalipan_share_create(path="/某文件夹")`，固定**私密 + 永久**（expiration 为空），返回 `url` 与 4 位 `code`；可传 `password` 自定义。
   - 平台限制：压缩包不能分享，要分享文件夹；若返回类型不允许，改为对包含内容的文件夹建分享。
-  - **已知服务端门控（2026-12 真机验证）**：部分账号（响应头带 `label=deskgray`）的网页协议 `/adrive/v2/share_link/create` 会被阿里网关统一拒绝为 `403 请升级至最新版本使用此功能`，与令牌范围、设备签名、Cookie、请求头无关；此时工具返回 `error=share_client_gate`。不要换头/换签名反复重试；请用户在官方阿里云盘 App/网页手动建私密永久分享，或改用阿里开放平台 OAuth。
+  - **已知服务端门控（2026-12 真机验证）**：部分账号（响应头带 `label=deskgray`）的网页协议 `/adrive/v2/share_link/create` 会被阿里网关统一拒绝为 `403 请升级至最新版本使用此功能`，与令牌范围、设备签名、Cookie、请求头无关；此时工具返回 `error=share_client_gate`。不要换头/换签名反复重试。
+  - **正式解法＝开放平台通道**：让用户在 open.alipan.com 注册应用、完成实名/审核并开通 `file:share:write` 等 scope，把 AppId/AppSecret 配成 hub secret `alipan_app_id`/`alipan_app_secret`；然后调 `personaalipan_open_login_start` 出码、`personaalipan_open_login_poll` 完成授权。之后 `share_create` 自动走 `/adrive/v1.0/openFile/createShare`（正式接口，支持永久+提取码）。注册与审核只能用户本人完成，Agent 不能代办。
   - 提取码只在该工具返回里出现，**不写审计**；交付给用户时按本地凭据处理，不要写进公开文案。
 - 分享列表：`personaalipan_share_list`（原生 `/adrive/v3/share_link/list`），提取码仅在本次返回中。
 

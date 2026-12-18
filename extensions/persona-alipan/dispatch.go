@@ -123,6 +123,10 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage, co
 		result, callErr = a.loginStart(ctx)
 	case "personaalipan_login_poll":
 		result, callErr = a.loginPoll(ctx, args)
+	case "personaalipan_open_login_start":
+		result, callErr = a.openLoginStart(ctx)
+	case "personaalipan_open_login_poll":
+		result, callErr = a.openLoginPoll(ctx, args)
 	case "personaalipan_whoami":
 		result, callErr = a.nativeWhoami(ctx)
 	case "personaalipan_ls":
@@ -289,6 +293,39 @@ func (a *app) loginPoll(ctx context.Context, args toolArgs) (any, error) {
 		defer cancel()
 	}
 	out, err := a.login.poll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (a *app) openLoginStart(ctx context.Context) (any, error) {
+	a.mu.RLock()
+	sess := a.openLogin
+	a.mu.RUnlock()
+	if sess == nil {
+		return map[string]any{"ok": false, "status": "not_initialized"}, nil
+	}
+	out, err := sess.start(ctx, a.dataDir)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (a *app) openLoginPoll(ctx context.Context, args toolArgs) (any, error) {
+	a.mu.RLock()
+	sess := a.openLogin
+	a.mu.RUnlock()
+	if sess == nil {
+		return map[string]any{"ok": false, "status": "not_initialized"}, nil
+	}
+	if args.TimeoutSeconds > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(args.TimeoutSeconds)*time.Second)
+		defer cancel()
+	}
+	out, err := sess.poll(ctx)
 	if err != nil {
 		return nil, err
 	}

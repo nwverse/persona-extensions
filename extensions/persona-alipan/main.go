@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -83,13 +84,16 @@ func (c hubConfig) confirmationRequired() bool {
 
 // app holds the hub-side runtime state.
 type app struct {
-	mu      sync.RWMutex
-	cfg     hubConfig
-	hub     *ext.Hub
-	dataDir string
-	audit   *auditLog
-	login   *officialLoginSession
-	web     *webClient
+	mu        sync.RWMutex
+	cfg       hubConfig
+	hub       *ext.Hub
+	dataDir   string
+	audit     *auditLog
+	login     *officialLoginSession
+	web       *webClient
+	open      *openClient
+	openLogin *openAuthSession
+	openCreds openCredentials
 
 	// now is indirected for tests.
 	now func() time.Time
@@ -116,7 +120,14 @@ func main() {
 			a.dataDir = in.Info().DataDir
 			a.audit = newAuditLog(a.dataDir)
 			a.login = newOfficialLoginSession(a.dataDir, a.now)
-			a.web = newWebClient(&tokenStore{path: filepath.Join(a.dataDir, "official-token.json")})
+			store := &tokenStore{path: filepath.Join(a.dataDir, "official-token.json")}
+			a.web = newWebClient(store)
+			a.openCreds = openCredentials{
+				AppID:     strings.TrimSpace(in.Secrets["alipan_app_id"]),
+				AppSecret: strings.TrimSpace(in.Secrets["alipan_app_secret"]),
+			}
+			a.open = newOpenClient(a.openCreds, store)
+			a.openLogin = newOpenAuthSession(a.open, a.dataDir, a.now)
 			a.mu.Unlock()
 			return nil, nil
 		},

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -256,6 +257,41 @@ func (s *tokenStore) loadWeb() (*webTokenRecord, error) {
 		ExpireAt:     time.Now().Add(time.Duration(exp) * time.Second),
 		UpdatedAt:    time.Now(),
 	}, nil
+}
+
+// saveOpen persists the formal Open Platform OAuth token (0600).
+func (s *tokenStore) saveOpen(t *openTokenRecord) error {
+	if err := ensurePrivateDir(dirOf(s.path)); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(t, "", "  ")
+	if err != nil {
+		return err
+	}
+	// Separate file so web-protocol and Open Platform tokens never overwrite.
+	return osWriteFile(openTokenPath(s.path), b, 0o600)
+}
+
+// loadOpen reads the Open Platform OAuth token.
+func (s *tokenStore) loadOpen() (*openTokenRecord, error) {
+	b, err := osReadFile(openTokenPath(s.path))
+	if err != nil {
+		return nil, err
+	}
+	var t openTokenRecord
+	if err := json.Unmarshal(b, &t); err != nil {
+		return nil, err
+	}
+	if t.AccessToken == "" {
+		return nil, fmt.Errorf("open platform token missing access_token")
+	}
+	return &t, nil
+}
+
+// openTokenPath maps official-token.json -> open-token.json in the same dir.
+func openTokenPath(webTokenPath string) string {
+	dir := dirOf(webTokenPath)
+	return filepath.Join(dir, "open-token.json")
 }
 
 // maskToken is used by logs/errors; never return full tokens.

@@ -118,6 +118,31 @@ func (a *app) nativeShareCreate(ctx context.Context, args toolArgs) (any, error)
 	if err != nil {
 		return map[string]any{"ok": false, "error": "not_found", "path": p, "message": err.Error()}, nil
 	}
+	// Prefer the formal Open Platform route when its app credentials and
+	// OAuth token are available; it is the route that permits permanent
+	// password shares and is not behind the web-protocol client gate.
+	if a.open != nil && a.open.configured() {
+		if _, oerr := a.open.loadToken(); oerr == nil {
+			oc, oerr := a.open.createShare(ctx, driveID, []string{fileID}, code)
+			if oerr == nil && oc != nil {
+				return map[string]any{
+					"ok": true, "path": p, "url": oc.ShareURL,
+					"code":      firstNonEmpty(oc.SharePwd, code),
+					"permanent": oc.Expiration == "" || oc.Expiration == "0001-01-01T00:00:00Z",
+					"private":   true, "code_in_audit": false,
+					"share_id": oc.ShareID, "source": "open_platform",
+					"message": "已通过阿里云盘开放平台创建私密分享；提取码仅在本结果中返回。",
+				}, nil
+			}
+			// Fall through to the web route and its structured gate only for
+			// non-auth errors; an open-platform token failure is reported.
+			if oerr != nil {
+				msg := clip(oerr.Error(), 600)
+				return map[string]any{"ok": false, "error": "open_share_failed", "path": p, "message": msg}, nil
+			}
+		}
+	}
+
 	created, err := a.web.createPrivatePermanentShare(ctx, driveID, []string{fileID}, code)
 	if err != nil {
 		msg := clip(err.Error(), 600)

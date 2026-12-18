@@ -51,6 +51,33 @@ signature or body defect. The tool returns a structured
 permanent-with-code requirement. Creating such shares currently needs either
 the official client or formal Aliyun Drive Open Platform credentials.
 
+## Formal Open Platform route (for permanent private shares)
+
+The extension also implements the official **Aliyun Drive Open Platform**
+OAuth route (`https://openapi.alipan.com`), the supported way to create
+permanent password shares:
+
+1. Register an application at the Aliyun Drive Open Platform console
+   (`open.alipan.com`), complete the developer verification the console
+   requires, and enable `user:base`, `file:all:read`, `file:all:write`,
+   `file:share:write` (the console is authoritative for scope approval).
+2. Set the hub secrets `alipan_app_id` (AppId/client_id) and
+   `alipan_app_secret` (AppSecret, when the app type requires it). They stay
+   in the encrypted secret store; never committed or logged.
+3. Call `personaalipan_open_login_start`, scan the returned QR with the
+   Aliyun Drive app, confirm, then poll `personaalipan_open_login_poll`.
+   The PKCE (`plain`) auth-code flow exchanges the code at
+   `/oauth/access_token`; the Open Platform token is stored separately as
+   `open-token.json` (`0600`) and auto-refreshed.
+4. `personaalipan_share_create` prefers `/adrive/v1.0/openFile/createShare`
+   (camelCase `driveId/fileIdList/sharePwd`, empty `expiration` = permanent)
+   when Open Platform credentials + token exist, otherwise the web route.
+
+`openapi.alipan.com` is in the network allow-list. App registration,
+real-name verification and scope approval are manual and must be done by the
+account owner; the extension cannot create the app or bypass review. The
+web-protocol login/file/upload path works without an Open Platform app.
+
 The secp256k1 device-signature session used by some third-party CLI clients is
 not required for the v2 file endpoints this extension calls (verified against
 Apache-2.0 reference clients); it can be added if the live account triggers risk
