@@ -2,9 +2,9 @@
   "manifest_version": 1,
   "id": "binance",
   "name": "币安",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "icon": "assets/icon.png",
-  "description": "查询币安现货、资金、理财、U 本位和币本位合约的余额、持仓、挂单和成交；在你手机确认后，对白名单里的币对下限价或市价单、撤单（现货、U 本位、币本位），也支持可选的纸面模拟盘（独立纸面台账、不向交易所发单）。每笔写操作都要手机确认，并受单笔上限、每日上限、白名单、最大杠杆、限价偏离和市价滑点护栏限制，这些都能在设置里改。不做提现、划转、借贷、改杠杆或保证金模式、条件单和批量单。API Key 必须有读取和交易权限、绑定 IP 白名单，且不能有提现或划转权限，否则拒绝保存。",
+  "description": "查询币安现货、资金、理财、U 本位和币本位合约的余额、持仓、挂单和成交；默认在手机逐单确认后对白名单里的币对下限价或市价单、撤单（现货、U 本位、币本位），也支持可选的纸面模拟盘（独立纸面台账、不向交易所发单）以及默认关闭的现货与 U 本位受保护免确认上限。所有写操作均受单笔上限、每日上限、白名单、最大杠杆、限价偏离和市价滑点护栏限制。不做提现、划转、借贷、改杠杆或保证金模式、条件单和批量单。API Key 必须有读取和交易权限、绑定 IP 白名单，且不能有提现或划转权限，否则拒绝保存。",
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/binance/README.md",
   "tags": [
@@ -156,7 +156,15 @@
         "uniqueItems": true,
         "maxItems": 50,
         "default": [],
-        "description": "例如 BTCUSDT、ETHUSDT、BTCUSD_PERP。留空表示一个都不允许。撤单不受白名单限制。"
+        "description": "例如 BTCUSDT、ETHUSDT、BTCUSD_PERP。留空表示一个都不允许。免确认撤单也受白名单约束。"
+      },
+      "auto_confirm_max_usdt": {
+        "type": "number",
+        "title": "现货与 U 本位免确认上限（USDT）",
+        "minimum": 0,
+        "maximum": 1000000,
+        "default": 0,
+        "description": "0 关闭（默认每笔写操作走手机确认）。需 Hub 授权并协商 guarded-auto-confirm-v1。现货和 U 本位订单须通过全部风控且名义金额不超过此值；现货撤单须在白名单内，U 本位撤单还会按原委托金额复核风控与当前杠杆。"
       },
       "max_order_usdt": {
         "type": "number",
@@ -187,7 +195,7 @@
         "minimum": 1,
         "maximum": 125,
         "default": 5,
-        "description": "合约当前杠杆高于这个值时拒绝开仓（扩展不改杠杆，请在币安里自己调）。"
+        "description": "合约当前杠杆高于这个值时拒绝开仓（扩展不改杠杆，请在币安里自己调）。U 本位免确认下单和撤单也复核当前杠杆。"
       },
       "limit_deviation_pct": {
         "type": "number",

@@ -16,7 +16,7 @@ Inbox items (with a fallback tier, and pushed when urgent): `liq_risk`, `positio
 
 ## Guards
 
-Every order is checked when the card is built (cached prices and exchange rules, no network) and again right before it is sent (a fresh price read then):
+Every write defaults to phone confirmation (`confirm_always`). With `auto_confirm_max_usdt` > 0 and an explicit Hub `guarded-auto-confirm-v1` policy, eligible spot and USDⓈ-M orders and cancels can run without a phone card in an owner conversation; every order is still checked at card/describe time and rechecked with a fresh price (and live USDⓈ-M leverage) before submission, and auto-confirmed USDⓈ-M cancels re-verify the original order notional and current guards:
 
 | Setting | Default |
 | --- | --- |
@@ -25,6 +25,7 @@ Every order is checked when the card is built (cached prices and exchange rules,
 | `paper_trading` | off (`false`) |
 | `markets` | `spot` |
 | `symbol_whitelist` | empty (nothing may be traded) |
+| `auto_confirm_max_usdt` | `0` (disabled; every write requires phone confirmation) |
 | `max_order_usdt` | 200 |
 | `max_daily_usdt` | 1000 (reset at 00:00 in `timezone`; reduce-only orders and cancels do not count) |
 | `max_orders_per_day` | 20 |

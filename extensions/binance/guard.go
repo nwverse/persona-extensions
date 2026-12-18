@@ -431,12 +431,16 @@ func checkFuturesLeverage(env *guardEnv, p *orderPlan) error {
 	if p.Market == marketSpot || p.Reducing {
 		return nil
 	}
-	lev, ok := env.leverage(p.Market, p.Args.Symbol)
-	if !ok {
+	lev, _ := env.leverage(p.Market, p.Args.Symbol)
+	return checkCurrentLeverage(env.cfg, p.Args.Symbol, lev)
+}
+
+func checkCurrentLeverage(cfg *config, symbol string, lev int) error {
+	if lev <= 0 {
 		return errors.New("还没有读到这个合约的当前杠杆，稍后再试")
 	}
-	if lev > env.cfg.MaxLeverage {
-		return fmt.Errorf("%s 当前杠杆 %dx 超过设置的最大杠杆 %dx（扩展不改杠杆，请在币安里调低）", p.Args.Symbol, lev, env.cfg.MaxLeverage)
+	if lev > cfg.MaxLeverage {
+		return fmt.Errorf("%s 当前杠杆 %dx 超过设置的最大杠杆 %dx（扩展不改杠杆，请在币安里调低）", symbol, lev, cfg.MaxLeverage)
 	}
 	return nil
 }

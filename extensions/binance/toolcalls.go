@@ -223,6 +223,7 @@ func (a *app) toolLimits(raw json.RawMessage) (string, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "version: %s\n", about.Version)
 	fmt.Fprintf(&b, "trading_enabled: %v\npaper_trading: %v\nmarkets: %s\nsymbol_whitelist: %s\n", c.TradingEnabled, c.PaperTrading, strings.Join(c.Markets, ", "), orNone(strings.Join(wl, ", ")))
+	fmt.Fprintf(&b, "auto_confirm_max_usdt: %g\n", c.AutoConfirmMaxUSDT)
 	fmt.Fprintf(&b, "max_order_usdt: %g\nmax_daily_usdt: %g (used today %s, left %s; day %s %s)\n", c.MaxOrderUSDT, c.MaxDailyUSDT,
 		fmtNum(env.usedUSDT), fmtNum(math.Max(0, c.MaxDailyUSDT-env.usedUSDT)), c.dayKey(env.now), c.Timezone)
 	fmt.Fprintf(&b, "max_orders_per_day: %d (placed today %d)\nmax_leverage: %dx\nlimit_deviation_pct: %g\nmarket_orders: %v\nmarket_slippage_pct: %g\n",
@@ -236,6 +237,15 @@ func (a *app) toolLimits(raw json.RawMessage) (string, error) {
 			fmt.Fprintf(&b, "writes locked: %s\n", env.locked)
 		}
 	}
+	actions := writeTools
+	if c.PaperTrading {
+		actions = paperTools
+	}
+	names := make([]string, 0, len(actions))
+	for _, action := range actions {
+		names = append(names, action.Name)
+	}
+	fmt.Fprintf(&b, "connector actions: %s\n", strings.Join(names, ", "))
 	b.WriteString("Change these only in Settings › Extensions › 币安.\n")
 	return b.String(), nil
 }

@@ -82,8 +82,8 @@ var cancelSchema = obj(map[string]any{"symbol": pSymbol, "order_id": pOrderID, "
 var writeTools = []tool{
 	{"binance_spot_order", "Place one spot LIMIT or MARKET order. The user confirms it on the phone; the guards (whitelist, per-order and daily limits, price deviation, market slippage) refuse anything outside the settings.", orderSchema(false)},
 	{"binance_spot_cancel", "Cancel one spot order. The user confirms it on the phone.", cancelSchema},
-	{"binance_usdm_order", "Place one USDⓈ-M futures LIMIT or MARKET order (no leverage change; refused above the max leverage). The user confirms it on the phone.", orderSchema(true)},
-	{"binance_usdm_cancel", "Cancel one USDⓈ-M futures order. The user confirms it on the phone.", cancelSchema},
+	{"binance_usdm_order", "Place one USDⓈ-M futures LIMIT or MARKET order (no leverage change; refused above the max leverage). Subject to the order guards and Hub approval policy.", orderSchema(true)},
+	{"binance_usdm_cancel", "Cancel one USDⓈ-M futures order. Auto-confirm requires a whitelisted symbol and a verified order within the configured limits.", cancelSchema},
 	{"binance_coinm_order", "Place one COIN-M futures LIMIT or MARKET order, quantity in contracts. The user confirms it on the phone.", orderSchema(true)},
 	{"binance_coinm_cancel", "Cancel one COIN-M futures order. The user confirms it on the phone.", cancelSchema},
 }

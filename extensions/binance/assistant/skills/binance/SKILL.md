@@ -7,7 +7,7 @@ description: Read the user's Binance account (balances, earn, futures positions,
 
 Read tools (`binance_overview`, `binance_balances`, `binance_positions`, `binance_open_orders`, `binance_order`, `binance_trades`, `binance_income`, `binance_transfers`, `binance_price`, `binance_limits`, `binance_status`) never change anything.
 
-Live writes (`binance_spot_order`, `binance_spot_cancel`, `binance_usdm_order`, `binance_usdm_cancel`, `binance_coinm_order`, `binance_coinm_cancel`) are always confirmed on the user's phone (`confirm_always`).
+Live writes (`binance_spot_order`, `binance_spot_cancel`, `binance_usdm_order`, `binance_usdm_cancel`, `binance_coinm_order`, `binance_coinm_cancel`) default to phone confirmation (`confirm_always`). When the user sets `auto_confirm_max_usdt` > 0 and the Hub enables a guarded auto-confirm policy, eligible spot and USDⓈ-M actions can run without a phone card; read `binance_limits` and let the Hub choose the approval path.
 
 When `binance_limits` reports `paper_trading: true`, only the simulated order actions (`binance_paper_spot_order`, `binance_paper_usdm_order`, `binance_paper_coinm_order`) are advertised. Use the matching `binance_paper_*` action, still confirmed on the phone, and clearly describe its result as simulated (no exchange order is placed; there are no resting simulated orders or paper cancellations).
 

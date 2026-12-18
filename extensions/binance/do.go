@@ -10,18 +10,49 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-// do runs a write the user approved on the phone. The guards run again first (the settings may have changed since
-// the card), with a fresh price read now.
+// do runs a write authorized by the Hub without an auto-confirm credential.
 func (a *app) do(ctx context.Context, requestID, name string, raw json.RawMessage) (map[string]any, error) {
+	return a.doWithApproval(ctx, wire.ConnectorDoParams{RequestID: requestID, Name: name, Args: raw})
+}
+
+// doWithApproval serializes token consumption and writes, then runs the current write guards.
+func (a *app) doWithApproval(ctx context.Context, in wire.ConnectorDoParams) (map[string]any, error) {
+	requestID, name, raw := in.RequestID, in.Name, in.Args
 	mkt, cancel, ok := marketOfAction(name)
 	if !ok {
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
 	a.writeMu.Lock()
 	defer a.writeMu.Unlock()
+	var grant *autoConfirmGrant
+	switch {
+	case in.ApprovalMode == "" && in.ApprovalToken == "":
+	case in.ApprovalMode == wire.ConnectorApprovalModeAutoConfirm && in.ApprovalToken != "":
+		var err error
+		grant, err = a.consumeAutoConfirm(in.ApprovalToken, name, raw)
+		if err != nil {
+			return nil, err
+		}
+	default:
+		return nil, errors.New("actions.do: invalid approval fields")
+	}
 	env := a.env()
+	if grant != nil && (env.cfg.PaperTrading || env.cfg.AutoConfirmMaxUSDT <= 0 || checkWritable(env, mkt) != nil) {
+		return nil, errors.New("actions.do: auto-confirm is no longer allowed")
+	}
+	if grant != nil && cancel {
+		c, err := parseCancel(raw)
+		if err != nil {
+			return nil, err
+		}
+		if !canAutoCancel(env, c) {
+			return nil, errors.New("actions.do: auto-confirm is no longer allowed for this symbol")
+		}
+	}
 	reqKey := argsKey(name, raw)
 	// Live actions always check idempotency against the live ledger a.ledger,
 	// never paper-ledger.json, regardless of the current PaperTrading mode.
@@ -48,9 +79,9 @@ func (a *app) do(ctx context.Context, requestID, name string, raw json.RawMessag
 		return nil, err
 	}
 	if cancel {
-		return a.doCancel(ctx, requestID, reqKey, mkt, raw)
+		return a.doCancel(ctx, requestID, reqKey, mkt, raw, grant)
 	}
-	return a.doOrder(ctx, requestID, reqKey, name, mkt, raw)
+	return a.doOrder(ctx, requestID, reqKey, name, mkt, raw, grant)
 }
 
 func checkRequestArgs(savedKey, reqKey, requestID string) error {
@@ -147,13 +178,21 @@ func answer(r writeResult) map[string]any {
 	return out
 }
 
-func (a *app) doCancel(ctx context.Context, requestID, reqKey, mkt string, raw json.RawMessage) (map[string]any, error) {
+func (a *app) doCancel(ctx context.Context, requestID, reqKey, mkt string, raw json.RawMessage, grant *autoConfirmGrant) (map[string]any, error) {
 	c, err := parseCancel(raw)
 	if err != nil {
 		return nil, err
 	}
 	if err := checkWritable(a.env(), mkt); err != nil {
 		return nil, err
+	}
+	if mkt == marketUSDM && grant != nil {
+		id, err := a.autoUSDMCancelOrder(ctx, c, grant.orderID)
+		if err != nil {
+			return nil, fmt.Errorf("未撤单：无法继续免确认撤单：%w", err)
+		}
+		// Use the checked numeric ID even if the tool was called with a client ID.
+		c.OrderID = id
 	}
 	q := url.Values{"symbol": {c.Symbol}}
 	if c.OrderID > 0 {
@@ -179,28 +218,50 @@ func (a *app) doCancel(ctx context.Context, requestID, reqKey, mkt string, raw j
 	return answer(r), nil
 }
 
-func (a *app) doOrder(ctx context.Context, requestID, reqKey, name, mkt string, raw json.RawMessage) (map[string]any, error) {
+func (a *app) doOrder(ctx context.Context, requestID, reqKey, name, mkt string, raw json.RawMessage, grant *autoConfirmGrant) (map[string]any, error) {
 	var peek orderArgs
 	if err := decodeStrict(raw, &peek); err != nil {
 		return nil, err
 	}
-	price, err := a.readOrderPrice(ctx, mkt, strings.ToUpper(strings.TrimSpace(peek.Symbol)))
+	symbol := strings.ToUpper(strings.TrimSpace(peek.Symbol))
+	price, err := a.readOrderPrice(ctx, mkt, symbol)
 	if err != nil {
 		return nil, fmt.Errorf("下单前取不到现价，没有下单：%v", err)
+	}
+	var freshLeverage int
+	if grant != nil && mkt == marketUSDM {
+		freshLeverage, err = a.readUSDMLeverage(ctx, symbol)
+		if err != nil {
+			return nil, fmt.Errorf("没有下单：无法读取当前杠杆：%w", err)
+		}
 	}
 	env := a.env()
 	if err := checkActionMode(env.cfg, name); err != nil {
 		return nil, err
 	}
 	env.priceNow = price
+	if grant != nil && mkt == marketUSDM {
+		if err := checkCurrentLeverage(env.cfg, symbol, freshLeverage); err != nil {
+			return nil, fmt.Errorf("没有下单：%w", err)
+		}
+		env.leverage = func(string, string) (int, bool) { return freshLeverage, true }
+	}
 	p, err := planOrder(env, mkt, raw)
 	if err != nil {
 		return nil, fmt.Errorf("没有下单：%v", err)
 	}
+	if grant != nil && !canAutoOrder(env, p) {
+		return nil, errors.New("没有下单：当前估算金额超过免确认额度或免确认已关闭")
+	}
 	if p.Args.Type == "MARKET" {
-		a.mu.RLock()
-		card := a.quotes[reqKey]
-		a.mu.RUnlock()
+		var card quote
+		if grant != nil {
+			card = grant.price
+		} else {
+			a.mu.RLock()
+			card = a.quotes[reqKey]
+			a.mu.RUnlock()
+		}
 		if card.Price <= 0 || env.now.Sub(card.At) > 20*time.Minute {
 			return nil, errors.New("没有下单：找不到有效的确认卡片价格，请重新下单")
 		}
