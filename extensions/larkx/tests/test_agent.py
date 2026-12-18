@@ -1020,6 +1020,7 @@ class AgentTopicTest(unittest.TestCase):
                 "guest_dm_review",
                 "guest_dm_on_review_error",
                 "guest_dm_review_prompt",
+                "guest_dm_prompt",
                 "guest_dm_hold_notice",
                 "guest_dm_per_sender_hourly",
                 "guest_dm_per_sender_daily",
