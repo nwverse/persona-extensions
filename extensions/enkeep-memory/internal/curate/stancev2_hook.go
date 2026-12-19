@@ -454,7 +454,7 @@ func (c *Curator) runDailyAnalogyPassUnlocked(
 	if err != nil {
 		return analogy.DerivationReport{Errors: 1}, err
 	}
-	if posSnap == nil || len(posSnap.Positions) == 0 {
+	if posSnap == nil || (len(posSnap.Positions) == 0 && !analogy.HasStoreDir(dir)) {
 		return analogy.DerivationReport{}, nil
 	}
 

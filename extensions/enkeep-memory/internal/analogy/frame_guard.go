@@ -178,11 +178,11 @@ func GuardFrame(cand Frame, src SourceContext) GuardOutcome {
 	}
 	out.CompactSummary = TruncateUTF8Bytes(out.CompactSummary, MaxCompactSummaryBytes)
 
-	// 7. De-entitization leak scan across all structural fields.
+	// 7. De-entitization leak scan across all structural fields (including soft.tension_terms).
 	if leakedField, leakedTerm := detectEntityLeak(out, src); leakedTerm != "" {
 		return GuardOutcome{
 			Reason:  RejectEntityLeak,
-			Details: fmt.Sprintf("source entity %q leaked into %s", leakedTerm, leakedField),
+			Details: fmt.Sprintf("source entity leaked into %s", leakedField),
 		}
 	}
 
@@ -588,18 +588,32 @@ var genericProjectSuffixes = map[string]bool{
 	"user": true, "team": true, "work": true, "life": true, "plan": true,
 }
 
-// detectEntityLeak scans structural Frame fields for literal source project names,
-// entity/person names, or explicit handle/URI identifiers.
+func hasForbiddenIdentifierToken(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "" {
+		return false
+	}
+	return strings.Contains(lower, "@") ||
+		strings.Contains(lower, "://") ||
+		strings.HasPrefix(lower, "person:") ||
+		strings.HasPrefix(lower, "user:") ||
+		strings.HasPrefix(lower, "proj-") ||
+		strings.Contains(lower, " proj-")
+}
+
+// detectEntityLeak scans structural Frame fields (including soft.tension_terms)
+// for literal source project names, entity/person names, or explicit handle/URI
+// identifiers.
 func detectEntityLeak(f Frame, src SourceContext) (fieldName, leakedTerm string) {
-	// Reject explicit handles, emails, or source ID prefixes in Actors.
+	// Reject explicit handles, emails, or source ID prefixes in Actors and TensionTerms.
 	for _, actor := range f.Actors {
-		lower := strings.ToLower(actor)
-		if strings.Contains(lower, "@") ||
-			strings.Contains(lower, "://") ||
-			strings.HasPrefix(lower, "person:") ||
-			strings.HasPrefix(lower, "user:") ||
-			strings.HasPrefix(lower, "proj-") {
+		if hasForbiddenIdentifierToken(actor) {
 			return "actors", actor
+		}
+	}
+	for _, term := range f.Soft.TensionTerms {
+		if hasForbiddenIdentifierToken(term) {
+			return "soft.tension_terms", term
 		}
 	}
 
@@ -620,6 +634,7 @@ func detectEntityLeak(f Frame, src SourceContext) (fieldName, leakedTerm string)
 		{"because", f.Because},
 		{"would_flip_if", f.WouldFlipIf},
 		{"compact_summary", f.CompactSummary},
+		{"soft.tension_terms", strings.Join(f.Soft.TensionTerms, " | ")},
 	}
 
 	for _, c := range checks {

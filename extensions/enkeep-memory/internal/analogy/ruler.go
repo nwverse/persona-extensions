@@ -383,8 +383,16 @@ func rulerStrongerThan(a, b *Ruler) bool {
 	if a.OwnerVoteCount != b.OwnerVoteCount {
 		return a.OwnerVoteCount > b.OwnerVoteCount
 	}
-	if a.UpdatedAt != b.UpdatedAt {
-		return a.UpdatedAt > b.UpdatedAt
+	// Prefer earlier CreatedAt on ties so routine reconciliation touching UpdatedAt
+	// does not cause daily churn across equally strong active slots.
+	if a.CreatedAt != b.CreatedAt {
+		if a.CreatedAt == "" {
+			return false
+		}
+		if b.CreatedAt == "" {
+			return true
+		}
+		return a.CreatedAt < b.CreatedAt
 	}
 	return a.RulerID < b.RulerID
 }
@@ -394,6 +402,9 @@ func rulerStrongerThan(a, b *Ruler) bool {
 //  2. First narrows FailureBoundary with the concrete boundary condition.
 //  3. Increments ConsecutiveFails and automatically demotes active/candidate
 //     rulers to "challenged" once ConsecutiveFails reaches 2.
+//
+// Callers MUST invoke EnforceActiveRulerBudget afterwards because narrowing
+// FailureBoundary can increase an active Ruler's byte footprint.
 func ApplyRulerCounterexample(r *Ruler, ce Counterexample) bool {
 	if r == nil {
 		return false

@@ -81,6 +81,7 @@ func AcquireFileLock(dataDir string) (func(), error) {
 	if err := os.MkdirAll(sub, 0o700); err != nil {
 		return nil, fmt.Errorf("mkdir %s for analogy lock: %w", sub, err)
 	}
+	_ = os.Chmod(sub, 0o700)
 	lp := filepath.Join(sub, LockFile)
 	if abs, err := filepath.Abs(lp); err == nil {
 		lp = abs
@@ -671,14 +672,27 @@ func AppendFrameAndSaveLocked(dataDir string, f Frame, posID, posFP string, now 
 	}
 
 	duplicate := false
+	retiredPrior := false
 	for i, cur := range existing {
 		if cur.FrameID == f.FrameID {
 			existing[i] = f
 			duplicate = true
-			break
+			continue
+		}
+		// Retire superseded older active Frames for the same PositionID so stale
+		// versions never continue voting or feeding Ruler induction prompts.
+		if f.PositionID != "" &&
+			cur.PositionID == f.PositionID &&
+			NormalizeFrameStatus(cur.Status) == FrameStatusActive {
+			existing[i].Status = FrameStatusRetired
+			existing[i].UpdatedAt = nowStr
+			retiredPrior = true
 		}
 	}
-	if duplicate {
+	if duplicate || retiredPrior {
+		if !duplicate {
+			existing = append(existing, f)
+		}
 		if err := writeFramesJSONLAtomic(sub, existing); err != nil {
 			return err
 		}
@@ -692,6 +706,22 @@ func AppendFrameAndSaveLocked(dataDir string, f Frame, posID, posFP string, now 
 	idxSnap := BuildFramesIndex(existing, nowStr, nil)
 	if err := writeJSONAtomic(sub, FramesIndexFile, idxSnap); err != nil {
 		return err
+	}
+
+	if retiredPrior {
+		if rulSnap, rulExists, rerr := loadRulersWithExistence(dataDir); rerr == nil && rulExists {
+			frameMap := make(map[string]Frame, len(existing))
+			for _, fr := range existing {
+				frameMap[fr.FrameID] = fr
+			}
+			if ReconcileRulersWithFrames(rulSnap.Rulers, frameMap, nowStr, false) {
+				sortRulersDeterministic(rulSnap.Rulers)
+				rulSnap.UpdatedAt = nowStr
+				if serr := SaveRulersLocked(dataDir, rulSnap); serr != nil {
+					return serr
+				}
+			}
+		}
 	}
 
 	if posID != "" && posFP != "" {
@@ -1137,6 +1167,7 @@ func writeBytesAtomic(subDir, filename string, payload []byte) error {
 	if err := os.MkdirAll(subDir, 0o700); err != nil {
 		return fmt.Errorf("mkdir %s: %w", subDir, err)
 	}
+	_ = os.Chmod(subDir, 0o700)
 	tmp, err := os.CreateTemp(subDir, "."+filename+"-*.tmp")
 	if err != nil {
 		return fmt.Errorf("create temp for %s: %w", filename, err)
@@ -1192,18 +1223,156 @@ type DerivationOptions struct {
 	Logf            func(format string, args ...any)
 }
 
+// HasStoreDir reports whether <dataDir>/analogy already exists on disk.
+func HasStoreDir(dataDir string) bool {
+	sub := StoreDir(dataDir)
+	if sub == "" {
+		return false
+	}
+	_, err := os.Stat(sub)
+	return err == nil
+}
+
+// reconcileFramesAndRulersWithPositionsLocked deterministically retires any
+// active Frame whose source PositionID is missing from positions or no longer
+// eligible (non-held, unverified, or health), rebuilds frames-index.json, and
+// reconciles rulers.json (byForget=false). Performs ZERO disk writes when
+// nothing changes. Caller MUST hold analogy.lock.
+func reconcileFramesAndRulersWithPositionsLocked(
+	dataDir string,
+	positions map[string]*stancev2.Position,
+	nowStr string,
+) (retiredFrames int, retiredRulers int, err error) {
+	if positions == nil {
+		return 0, 0, nil
+	}
+	if err := drainPendingForgetsLocked(dataDir); err != nil {
+		return 0, 0, err
+	}
+	frames, hasCorrupt, err := loadFramesFile(FramesPath(dataDir), false)
+	if err != nil {
+		return 0, 0, err
+	}
+	retireInactive := func(list []Frame) int {
+		n := 0
+		for i := range list {
+			if NormalizeFrameStatus(list[i].Status) != FrameStatusActive {
+				continue
+			}
+			pid := strings.TrimSpace(list[i].PositionID)
+			if pid == "" {
+				continue
+			}
+			pos, ok := positions[pid]
+			if !ok || pos == nil {
+				list[i].Status = FrameStatusRetired
+				list[i].UpdatedAt = nowStr
+				n++
+				continue
+			}
+			if eligible, _ := PositionEligibleForFrame(pos); !eligible {
+				list[i].Status = FrameStatusRetired
+				list[i].UpdatedAt = nowStr
+				n++
+			}
+		}
+		return n
+	}
+
+	retiredFrames = retireInactive(frames)
+
+	frameMap := make(map[string]Frame, len(frames))
+	for _, f := range frames {
+		if f.FrameID != "" {
+			frameMap[f.FrameID] = f
+		}
+	}
+
+	rulSnap, rulExists, err := loadRulersWithExistence(dataDir)
+	if err != nil {
+		return 0, 0, err
+	}
+	rulChanged := false
+	if rulExists {
+		activeBefore := SummarizeRulers(rulSnap.Rulers).Active
+		rulChanged = ReconcileRulersWithFrames(rulSnap.Rulers, frameMap, nowStr, false)
+		if rulChanged {
+			activeAfter := SummarizeRulers(rulSnap.Rulers).Active
+			if activeBefore > activeAfter {
+				retiredRulers = activeBefore - activeAfter
+			}
+		}
+	}
+
+	// Zero-change guarantee: strictly ZERO disk writes when everything is already aligned.
+	if retiredFrames == 0 && !rulChanged && !hasCorrupt {
+		return 0, 0, nil
+	}
+
+	sub := StoreDir(dataDir)
+	cleanupOrphanTmpFilesLocked(dataDir)
+
+	if hasCorrupt {
+		frames, _, err = loadFramesFile(FramesPath(dataDir), true)
+		if err != nil {
+			return 0, 0, err
+		}
+		retiredFrames = retireInactive(frames)
+		frameMap = make(map[string]Frame, len(frames))
+		for _, f := range frames {
+			if f.FrameID != "" {
+				frameMap[f.FrameID] = f
+			}
+		}
+		if rulExists {
+			rulSnap, _, err = loadRulersWithExistence(dataDir)
+			if err != nil {
+				return 0, 0, err
+			}
+			activeBefore := SummarizeRulers(rulSnap.Rulers).Active
+			rulChanged = ReconcileRulersWithFrames(rulSnap.Rulers, frameMap, nowStr, false)
+			activeAfter := SummarizeRulers(rulSnap.Rulers).Active
+			if activeBefore > activeAfter {
+				retiredRulers = activeBefore - activeAfter
+			} else {
+				retiredRulers = 0
+			}
+		}
+	}
+
+	if retiredFrames > 0 {
+		if err := writeFramesJSONLAtomic(sub, frames); err != nil {
+			return 0, 0, err
+		}
+		idxSnap := BuildFramesIndex(frames, nowStr, nil)
+		if err := writeJSONAtomic(sub, FramesIndexFile, idxSnap); err != nil {
+			return 0, 0, err
+		}
+	}
+	if rulExists && rulChanged {
+		sortRulersDeterministic(rulSnap.Rulers)
+		rulSnap.UpdatedAt = nowStr
+		if err := SaveRulersLocked(dataDir, rulSnap); err != nil {
+			return 0, 0, err
+		}
+	}
+	return retiredFrames, retiredRulers, nil
+}
+
 // DerivationReport summarizes one RunDailyDerivationUnlocked execution (content-free).
 type DerivationReport struct {
 	PositionsScanned      int            `json:"positions_scanned"`
 	PositionsAttempted    int            `json:"positions_attempted"`
 	PositionsSkipped      int            `json:"positions_skipped"`
 	FramesAccepted        int            `json:"frames_accepted"`
+	FramesRetired         int            `json:"frames_retired,omitempty"`
 	BoilerplateRejected   int            `json:"boilerplate_rejected"`
 	EntityLeakBlocked     int            `json:"entity_leak_blocked"`
 	HealthDomainBlocked   int            `json:"health_domain_blocked"`
 	HardConstraintBlocked int            `json:"hard_constraint_blocked"`
 	PrivacyBlocked        int            `json:"privacy_blocked"`
 	RulersInduced         int            `json:"rulers_induced"`
+	RulersRetired         int            `json:"rulers_retired,omitempty"`
 	RulersActive          int            `json:"rulers_active"`
 	RulersActiveBytes     int            `json:"rulers_active_bytes"`
 	Yielded               bool           `json:"yielded,omitempty"`
@@ -1215,9 +1384,15 @@ type DerivationReport struct {
 	Errors                int            `json:"errors,omitempty"`
 }
 
-// RunDailyDerivationUnlocked sequentially derives de-entitized Frames from
-// eligible held stancev2 positions and incrementally maintains Rulers OUTSIDE
-// both Store.Lock() and analogy.lock during model calls.
+// RunDailyDerivationUnlocked reconciles existing Frames/Rulers against the
+// current stancev2 positions snapshot (retiring Frames whose source positions
+// left held or disappeared), then sequentially derives new de-entitized Frames
+// from eligible held positions and incrementally maintains Rulers OUTSIDE both
+// Store.Lock() and analogy.lock during model calls.
+//
+// Concurrency contract: callers MUST hold Curator.runMu (or an equivalent lock
+// mutually exclusive with ForgetSources) so derivation never races against a
+// concurrent ForgetSources purge while analogy.lock is released across model calls.
 func RunDailyDerivationUnlocked(
 	ctx context.Context,
 	dataDir string,
@@ -1227,7 +1402,36 @@ func RunDailyDerivationUnlocked(
 	opts DerivationOptions,
 ) (DerivationReport, error) {
 	var rep DerivationReport
-	if strings.TrimSpace(dataDir) == "" || len(positions) == 0 {
+	if strings.TrimSpace(dataDir) == "" || positions == nil {
+		return rep, nil
+	}
+
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	start := nowFn()
+	nowStr := start.UTC().Format(time.RFC3339)
+
+	// Step 0: Deterministic lifecycle reconciliation (zero model calls; zero disk
+	// writes when nothing changed) whenever <dataDir>/analogy/ already exists.
+	if HasStoreDir(dataDir) {
+		rel, lerr := AcquireFileLock(dataDir)
+		if lerr != nil {
+			rep.Errors++
+			return rep, lerr
+		}
+		retF, retR, rerr := reconcileFramesAndRulersWithPositionsLocked(dataDir, positions, nowStr)
+		rel()
+		if rerr != nil {
+			rep.Errors++
+			return rep, rerr
+		}
+		rep.FramesRetired = retF
+		rep.RulersRetired = retR
+	}
+
+	if len(positions) == 0 {
 		return rep, nil
 	}
 	if m == nil {
@@ -1242,12 +1446,6 @@ func RunDailyDerivationUnlocked(
 		rep.ForbiddenGPTBlocked++
 		return rep, err
 	}
-
-	nowFn := opts.Now
-	if nowFn == nil {
-		nowFn = time.Now
-	}
-	start := nowFn()
 
 	wallBudget := opts.WallClockBudget
 	if wallBudget < 0 {

@@ -234,9 +234,7 @@ func ExtractFrameFromPosition(
 		CreatedAt:         nowUTC,
 		UpdatedAt:         nowUTC,
 	}
-	if cand.Outcome == "" || cand.Outcome == OutcomeUnknown {
-		cand.Outcome = OutcomeHeld
-	}
+	cand.Outcome = NormalizeOutcome(cand.Outcome)
 	// Preserve explicit work/life domain from source position unless source was general.
 	if srcDom := NormalizeAllowedDomain(pos.Domain); srcDom != "" && NormalizeAllowedDomain(cand.Domain) != "" && NormalizeAllowedDomain(cand.Domain) != srcDom {
 		cand.Domain = srcDom

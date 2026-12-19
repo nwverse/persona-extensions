@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io/fs"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/analogy"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stance"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stancev2"
 )
 
@@ -161,11 +163,11 @@ func seedCleanStanceV2AndAnalogyFixture(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := analogy.AppendFrameAndSaveLocked(dir, f1, f1.PositionID, "fp-1", now); err != nil {
+	if err := analogy.AppendFrameAndSaveLocked(dir, f1, f1.PositionID, analogy.PositionFingerprint(posSnap.Positions[posIDs[0]]), now); err != nil {
 		relAn()
 		t.Fatal(err)
 	}
-	if err := analogy.AppendFrameAndSaveLocked(dir, f2, f2.PositionID, "fp-2", now); err != nil {
+	if err := analogy.AppendFrameAndSaveLocked(dir, f2, f2.PositionID, analogy.PositionFingerprint(posSnap.Positions[posIDs[1]]), now); err != nil {
 		relAn()
 		t.Fatal(err)
 	}
@@ -385,7 +387,9 @@ func TestStanceV2AuditCLI_StrictMode(t *testing.T) {
 
 		// 2) Inject analogy violations:
 		//    - health domain frame
-		//    - boilerplate frame with entity leak
+		//    - boilerplate frame + entity-leaking frame (verifying content-free detail)
+		//    - active frame pointing to a superseded position (non_held_frame_source)
+		//    - active frame pointing to a missing/pruned position (dangling_frame_source)
 		//    - active ruler missing failure boundary and with insufficient contexts
 		badHealthFrame := analogy.Frame{
 			FrameID:           "frm-bad-health",
@@ -404,18 +408,33 @@ func TestStanceV2AuditCLI_StrictMode(t *testing.T) {
 		}
 		badBoilerFrame := analogy.Frame{
 			FrameID:           "frm-bad-boiler",
-			PositionID:        "pos2-exp-held",
+			PositionID:        "pos2-silent-sup",
 			Domain:            analogy.DomainWork,
 			OriginProjects:    []string{"proj-zeta"},
 			OriginMonth:       "2026-12",
-			Actors:            []string{"service-owner", "vendor"},
+			Actors:            []string{"service-owner", "external-vendor", "compliance-auditor"},
 			TensionA:          "speed",
 			TensionB:          "safety",
-			BindingConstraint: "audit log",
+			BindingConstraint: "regulatory audit trail requires sovereign custody",
 			Move:              "ship proj-zeta fast",
-			Because:           "Resources are limited so we must focus on what matters.",
-			WouldFlipIf:       "budget grows",
-			CompactSummary:    "ship proj-zeta fast",
+			Because:           "external-vendor custody breaks the regulatory audit trail required by compliance-auditor and blocks service-owner rollbacks.",
+			WouldFlipIf:       "compliance-auditor approves deterministic rollback SLA",
+			CompactSummary:    "ship fast under audit",
+			Status:            analogy.FrameStatusActive,
+		}
+		badDanglingFrame := analogy.Frame{
+			FrameID:           "frm-bad-dangling",
+			PositionID:        "pos2-pruned-missing",
+			Domain:            analogy.DomainWork,
+			OriginMonth:       "2026-12",
+			Actors:            []string{"service-owner", "external-vendor", "compliance-auditor"},
+			TensionA:          "faster rollout via external vendor",
+			TensionB:          "retaining direct regulatory auditability",
+			BindingConstraint: "regulatory audit trail requires sovereign custody",
+			Move:              "keep core path in-house",
+			Because:           "external-vendor custody breaks the regulatory audit trail required by compliance-auditor and blocks service-owner rollbacks.",
+			WouldFlipIf:       "compliance-auditor certifies sovereign rollback SLA",
+			CompactSummary:    "keep core path in-house",
 			Status:            analogy.FrameStatusActive,
 		}
 		fFr, err := os.OpenFile(analogy.FramesPath(dir), os.O_APPEND|os.O_WRONLY, 0o600)
@@ -424,8 +443,10 @@ func TestStanceV2AuditCLI_StrictMode(t *testing.T) {
 		}
 		bh, _ := json.Marshal(badHealthFrame)
 		bb, _ := json.Marshal(badBoilerFrame)
+		bd, _ := json.Marshal(badDanglingFrame)
 		_, _ = fFr.Write(append(bh, '\n'))
 		_, _ = fFr.Write(append(bb, '\n'))
+		_, _ = fFr.Write(append(bd, '\n'))
 		_ = fFr.Close()
 
 		rulSnap, err := analogy.LoadRulers(dir)
@@ -452,6 +473,9 @@ func TestStanceV2AuditCLI_StrictMode(t *testing.T) {
 		if strictErr == nil {
 			t.Fatalf("expected non-zero error from stancev2-audit -strict=true on violated data")
 		}
+		if strings.Contains(strictBuf.String(), "proj-zeta") {
+			t.Fatalf("content-free audit output must not echo leaked entity token proj-zeta: %s", strictBuf.String())
+		}
 		var rep StanceV2AuditReport
 		if err := json.Unmarshal(strictBuf.Bytes(), &rep); err != nil {
 			t.Fatalf("decode violated audit JSON: %v", err)
@@ -471,6 +495,8 @@ func TestStanceV2AuditCLI_StrictMode(t *testing.T) {
 			"forbidden_gpt_model_used",
 			"health_domain_violation",
 			"frame_guard_violation",
+			"non_held_frame_source",
+			"dangling_frame_source",
 			"ruler_missing_failure_boundary",
 			"ruler_insufficient_contexts",
 			"ruler_unhandled_consecutive_fails",
@@ -492,6 +518,114 @@ func TestStanceV2AuditCLI_StrictMode(t *testing.T) {
 		}
 		if repNS.OK || len(repNS.Findings) == 0 {
 			t.Fatalf("expected ok=false with findings in non-strict mode, got %+v", repNS)
+		}
+	})
+
+	t.Run("reconcile_after_position_superseded_restores_strict_audit_ok", func(t *testing.T) {
+		dir := t.TempDir()
+		seedCleanStanceV2AndAnalogyFixture(t, dir)
+
+		// Transition one held position to superseded via a valid explicit supersede event.
+		posSnap, err := stancev2.LoadPositions(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var targetPos *stancev2.Position
+		for _, p := range posSnap.Positions {
+			if p != nil && p.Status == stancev2.PosHeld {
+				targetPos = p
+				break
+			}
+		}
+		if targetPos == nil {
+			t.Fatal("missing held position")
+		}
+		supEv := stancev2.StanceEvent{
+			EventID:          "ev2-explicit-sup-1",
+			Seq:              3,
+			Kind:             stancev2.EventKindSupersedeConfirmed,
+			Day:              "2026-12-20",
+			RecordedAt:       "2026-12-20T08:00:00Z",
+			Source:           "live_ledger",
+			Ref:              "conv/live-1",
+			Domain:           stancev2.DomainWork,
+			Topic:            targetPos.Topic,
+			SpeechAct:        stancev2.ActRetract,
+			EpistemicAuth:    stancev2.AuthVerifiedSelf,
+			Commitment:       stancev2.CommitHardDecision,
+			ReactionQuote:    "I am retracting my earlier position on this custody boundary.",
+			Proposition:      "Retract earlier custody boundary.",
+			ExplicitTargetID: targetPos.PositionID,
+			LinkedPositionID: targetPos.PositionID,
+			SupersedeBasis:   stancev2.SupersedeBasisLedgerTargetID,
+			LinkerRelation:   stancev2.RelExplicitSupersede,
+		}
+		supBytes, _ := json.Marshal(supEv)
+		fEv, err := os.OpenFile(stancev2.EventsPath(dir), os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = fEv.Write(append(supBytes, '\n'))
+		_ = fEv.Close()
+
+		targetPos.Status = stancev2.PosSuperseded
+		targetPos.SupersededBy = "pos2-replacement"
+		posRaw, _ := json.MarshalIndent(posSnap, "", "  ")
+		if err := os.WriteFile(stancev2.PositionsPath(dir), posRaw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Before reconciliation, strict audit MUST detect non_held_frame_source.
+		var preBuf bytes.Buffer
+		if err := runStanceV2AuditCommand([]string{"--data-dir", dir, "-strict=true", "--json"}, &preBuf); err == nil {
+			t.Fatalf("expected strict audit error before reconciliation, got nil: %s", preBuf.String())
+		}
+		var preRep StanceV2AuditReport
+		if err := json.Unmarshal(preBuf.Bytes(), &preRep); err != nil {
+			t.Fatal(err)
+		}
+		foundNonHeld := false
+		for _, f := range preRep.Findings {
+			if f.Code == "non_held_frame_source" {
+				foundNonHeld = true
+			}
+		}
+		if !foundNonHeld {
+			t.Fatalf("expected non_held_frame_source finding before reconciliation, got %+v", preRep.Findings)
+		}
+
+		// Run analogy reconciliation pass (zero model calls expected).
+		mdl := &synthStanceCLIModel{}
+		rep, err := analogy.RunDailyDerivationUnlocked(
+			context.Background(),
+			dir,
+			mdl,
+			stance.DefaultNoGPTRoute(),
+			posSnap.Positions,
+			analogy.DerivationOptions{
+				Day:  "2026-12-20",
+				Mode: curate.StanceV2Shadow,
+				Now:  func() time.Time { return time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC) },
+			},
+		)
+		if err != nil {
+			t.Fatalf("RunDailyDerivationUnlocked reconcile err: %v", err)
+		}
+		if mdl.calls != 0 || rep.FramesRetired != 1 || rep.RulersRetired != 1 {
+			t.Fatalf("unexpected reconcile result: calls=%d rep=%+v", mdl.calls, rep)
+		}
+
+		// After reconciliation, strict audit MUST pass cleanly with 0 findings.
+		var postBuf bytes.Buffer
+		if err := runStanceV2AuditCommand([]string{"--data-dir", dir, "-strict=true", "--json"}, &postBuf); err != nil {
+			t.Fatalf("expected clean strict audit after reconciliation, got err=%v output=%s", err, postBuf.String())
+		}
+		var postRep StanceV2AuditReport
+		if err := json.Unmarshal(postBuf.Bytes(), &postRep); err != nil {
+			t.Fatal(err)
+		}
+		if !postRep.OK || len(postRep.Findings) != 0 {
+			t.Fatalf("expected ok=true and 0 findings after reconciliation, got %+v", postRep)
 		}
 	})
 }

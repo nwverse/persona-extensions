@@ -158,6 +158,10 @@ func TestFrameGuard_AntiBoilerplateAndDeEntity(t *testing.T) {
 			{"person_in_actors", func(f *Frame) { f.Actors = []string{"Jordan", "compliance-auditor"} }},
 			{"handle_in_actors", func(f *Frame) { f.Actors = []string{"owner@example.com", "compliance-auditor"} }},
 			{"project_in_compact_summary", func(f *Frame) { f.CompactSummary = "Keep proj-orion path in-house for audit" }},
+			{"codename_in_tension_terms", func(f *Frame) { f.Soft.TensionTerms = []string{"custody", "orion rollout latency"} }},
+			{"vendor_in_tension_terms", func(f *Frame) { f.Soft.TensionTerms = []string{"AcmeVendor lock-in"} }},
+			{"proj_prefix_in_tension_terms", func(f *Frame) { f.Soft.TensionTerms = []string{"proj-secret-migration"} }},
+			{"handle_in_tension_terms", func(f *Frame) { f.Soft.TensionTerms = []string{"ops@example.com"} }},
 		}
 		for _, tc := range leaks {
 			cand := validSyntheticWorkFrame("", "pos2-001", "proj-orion", "2026-12", "chats/srca-dm1")
@@ -165,6 +169,12 @@ func TestFrameGuard_AntiBoilerplateAndDeEntity(t *testing.T) {
 			out := GuardFrame(cand, baseSrc)
 			if out.Accepted || out.Reason != RejectEntityLeak {
 				t.Errorf("%s: accepted=%v reason=%s detail=%s, want RejectEntityLeak", tc.name, out.Accepted, out.Reason, out.Details)
+			}
+			// Content-free detail check: must not echo raw entity names into audit detail.
+			for _, rawTerm := range []string{"proj-orion", "AcmeVendor", "Jordan", "owner@example.com", "ops@example.com"} {
+				if strings.Contains(out.Details, rawTerm) {
+					t.Errorf("%s: GuardFrame detail leaked raw entity term %q: %q", tc.name, rawTerm, out.Details)
+				}
 			}
 		}
 	})
@@ -736,6 +746,309 @@ func TestStore_MetadataOnlyQuarantinePendingForgetDrainAndConcurrency(t *testing
 	finalFrames, corruptAfter, err := LoadFramesReadOnly(dir)
 	if err != nil || corruptAfter || len(finalFrames) != 6 {
 		t.Fatalf("after concurrent writes: len=%d corrupt=%v err=%v", len(finalFrames), corruptAfter, err)
+	}
+}
+
+func TestFrameLifecycleReconcile_PositionLeavesHeldRetiresFrameAndRuler(t *testing.T) {
+	rt := stance.DefaultNoGPTRoute()
+	baseNow := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+
+	seedTwoPositionsAndDerive := func(t *testing.T, dir string) (map[string]*stancev2.Position, string, string) {
+		t.Helper()
+		posA := &stancev2.Position{
+			PositionID:    "pos2-life-a",
+			Domain:        DomainWork,
+			Topic:         "ingestion custody",
+			Proposition:   "Keep core ingestion in-house for regulatory auditability.",
+			EpistemicAuth: stancev2.AuthVerifiedSelf,
+			Commitment:    stancev2.CommitHardDecision,
+			Status:        stancev2.PosHeld,
+			Projects:      []string{"proj-alpha"},
+			SourceRefs:    []string{"chats/srca-1"},
+			CreatedAt:     "2026-10-10T08:00:00Z",
+			UpdatedAt:     "2026-10-10T08:00:00Z",
+		}
+		posB := &stancev2.Position{
+			PositionID:    "pos2-life-b",
+			Domain:        DomainWork,
+			Topic:         "ledger custody",
+			Proposition:   "Keep audit ledger inside owned service boundary for compliance.",
+			EpistemicAuth: stancev2.AuthVerifiedSelf,
+			Commitment:    stancev2.CommitHardDecision,
+			Status:        stancev2.PosHeld,
+			Projects:      []string{"proj-beta"},
+			SourceRefs:    []string{"chats/srcb-1"},
+			CreatedAt:     "2026-11-12T08:00:00Z",
+			UpdatedAt:     "2026-11-12T08:00:00Z",
+		}
+		positions := map[string]*stancev2.Position{
+			posA.PositionID: posA,
+			posB.PositionID: posB,
+		}
+
+		var frameSeq atomic.Int32
+		fm := &synthAnalogyModel{
+			frameReplyFn: func(_ model.Request) (model.Response, error) {
+				n := frameSeq.Add(1)
+				return model.Response{
+					Text: fmt.Sprintf(`{
+						"skip": false,
+						"frame": {
+							"domain": "work",
+							"actors": ["service-owner", "external-vendor", "compliance-auditor"],
+							"tension_a": "faster launch via external vendor",
+							"tension_b": "retaining direct regulatory auditability",
+							"binding_constraint": "regulatory audit trail requires sovereign custody",
+							"move": "keep regulated core path #%d inside owned rollback boundary",
+							"because": "external-vendor custody breaks the regulatory audit trail required by compliance-auditor and leaves service-owner unable to roll back.",
+							"would_flip_if": "compliance-auditor certifies deterministic vendor rollback SLA",
+							"outcome": "unknown",
+							"soft": {
+								"reversibility": "costly",
+								"incentive_mismatch": "yes",
+								"proxy_metric_risk": "unknown",
+								"time_horizon": "long",
+								"tension_terms": ["custody", "auditability"]
+							},
+							"compact_summary": "Keep regulated path #%d inside owned rollback boundary"
+						}
+					}`, n, n),
+					Model: "gemini-2.5-flash",
+				}, nil
+			},
+			rulerReplyFn: func(req model.Request) (model.Response, error) {
+				var in struct {
+					Frames []struct {
+						FrameID string `json:"frame_id"`
+					} `json:"frames"`
+				}
+				if err := json.Unmarshal([]byte(req.User), &in); err != nil {
+					return model.Response{}, err
+				}
+				var ids []string
+				for _, fr := range in.Frames {
+					ids = append(ids, fr.FrameID)
+				}
+				idsJSON, _ := json.Marshal(ids)
+				return model.Response{
+					Text: fmt.Sprintf(`{"rulers":[{
+						"domain":"work",
+						"principle":"Keep regulated core data paths inside owned rollback boundaries.",
+						"failure_boundary":"Fails when certified sovereign provider delivers verifiable rollback SLA.",
+						"supporting_frames":%s
+					}]}`, string(idsJSON)),
+					Model: "gemini-2.5-flash",
+				}, nil
+			},
+		}
+
+		rep, err := RunDailyDerivationUnlocked(context.Background(), dir, fm, rt, positions, DerivationOptions{
+			Day:  "2026-12-19",
+			Mode: "shadow",
+			Now:  func() time.Time { return baseNow },
+		})
+		if err != nil {
+			t.Fatalf("seed derivation err: %v", err)
+		}
+		if rep.FramesAccepted != 2 || rep.RulersActive != 1 {
+			t.Fatalf("seed derivation rep = %+v, want FramesAccepted=2 RulersActive=1", rep)
+		}
+
+		frames, _, err := LoadFramesReadOnly(dir)
+		if err != nil || len(frames) != 2 {
+			t.Fatalf("seed frames = %d (err=%v), want 2", len(frames), err)
+		}
+		var frameAID, frameBID string
+		for _, f := range frames {
+			if f.Outcome != OutcomeUnknown {
+				t.Errorf("expected unknown outcome preserved (not fabricated as held), got %q", f.Outcome)
+			}
+			if f.PositionID == posA.PositionID {
+				frameAID = f.FrameID
+			}
+			if f.PositionID == posB.PositionID {
+				frameBID = f.FrameID
+			}
+		}
+		if frameAID == "" || frameBID == "" {
+			t.Fatalf("missing frame IDs: A=%q B=%q", frameAID, frameBID)
+		}
+		return positions, frameAID, frameBID
+	}
+
+	transitions := []struct {
+		name   string
+		mutate func(positions map[string]*stancev2.Position)
+	}{
+		{
+			name: "position_superseded",
+			mutate: func(positions map[string]*stancev2.Position) {
+				positions["pos2-life-a"].Status = stancev2.PosSuperseded
+				positions["pos2-life-a"].SupersededBy = "pos2-life-new"
+			},
+		},
+		{
+			name: "position_contested",
+			mutate: func(positions map[string]*stancev2.Position) {
+				positions["pos2-life-a"].Status = stancev2.PosContested
+			},
+		},
+		{
+			name: "position_pruned_from_snapshot",
+			mutate: func(positions map[string]*stancev2.Position) {
+				delete(positions, "pos2-life-a")
+			},
+		},
+	}
+
+	for _, tc := range transitions {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			positions, frameAID, frameBID := seedTwoPositionsAndDerive(t, dir)
+			tc.mutate(positions)
+
+			// Before reconciliation, read-only audit MUST flag the stale active Frame.
+			preFindings, _, _, err := AuditReadOnly(dir, positions)
+			if err != nil {
+				t.Fatalf("pre-reconcile AuditReadOnly err: %v", err)
+			}
+			if len(preFindings) == 0 {
+				t.Fatalf("expected audit finding before reconciliation for %s", tc.name)
+			}
+
+			// Re-run derivation with a model that must NOT be called (no new held positions).
+			noCallModel := &synthAnalogyModel{}
+			rep2, err := RunDailyDerivationUnlocked(context.Background(), dir, noCallModel, rt, positions, DerivationOptions{
+				Day:  "2026-12-20",
+				Mode: "shadow",
+				Now:  func() time.Time { return baseNow.Add(24 * time.Hour) },
+			})
+			if err != nil {
+				t.Fatalf("reconcile derivation err: %v", err)
+			}
+			if noCallModel.calls.Load() != 0 {
+				t.Fatalf("reconciliation pass must make ZERO model calls, got %d", noCallModel.calls.Load())
+			}
+			if rep2.FramesRetired != 1 || rep2.RulersRetired != 1 {
+				t.Fatalf("expected FramesRetired=1 RulersRetired=1, got %+v", rep2)
+			}
+
+			framesAfter, _, err := LoadFramesReadOnly(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			byID := make(map[string]Frame, len(framesAfter))
+			for _, f := range framesAfter {
+				byID[f.FrameID] = f
+			}
+			if byID[frameAID].Status != FrameStatusRetired {
+				t.Fatalf("Frame A (%s) status = %q, want retired", frameAID, byID[frameAID].Status)
+			}
+			if byID[frameBID].Status != FrameStatusActive {
+				t.Fatalf("Frame B (%s) status = %q, want active", frameBID, byID[frameBID].Status)
+			}
+
+			rulAfter, err := LoadRulers(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rulAfter.Rulers) != 1 ||
+				rulAfter.Rulers[0].Status != RulerStatusRetired ||
+				rulAfter.Rulers[0].RetiredReason != RetiredReasonInsufficientContexts {
+				t.Fatalf("expected Ruler retired with insufficient_contexts, got %+v", rulAfter.Rulers)
+			}
+
+			// After reconciliation, read-only audit MUST report zero findings.
+			postFindings, _, _, err := AuditReadOnly(dir, positions)
+			if err != nil {
+				t.Fatalf("post-reconcile AuditReadOnly err: %v", err)
+			}
+			if len(postFindings) != 0 {
+				t.Fatalf("expected 0 audit findings after reconciliation, got %+v", postFindings)
+			}
+
+			// Second no-op reconciliation pass MUST perform ZERO disk writes.
+			beforeMtimes := snapshotDirMtimes(t, StoreDir(dir))
+			time.Sleep(15 * time.Millisecond)
+			rep3, err := RunDailyDerivationUnlocked(context.Background(), dir, noCallModel, rt, positions, DerivationOptions{
+				Day:  "2026-12-21",
+				Mode: "shadow",
+				Now:  func() time.Time { return baseNow.Add(48 * time.Hour) },
+			})
+			if err != nil {
+				t.Fatalf("no-op reconcile err: %v", err)
+			}
+			if rep3.FramesRetired != 0 || rep3.RulersRetired != 0 {
+				t.Fatalf("expected 0 changes on no-op pass, got %+v", rep3)
+			}
+			afterMtimes := snapshotDirMtimes(t, StoreDir(dir))
+			for name, mt := range beforeMtimes {
+				if afterMtimes[name] != mt {
+					t.Errorf("no-op reconciliation mutated mtime of %s", name)
+				}
+			}
+		})
+	}
+
+	t.Run("new_frame_version_for_same_position_retires_previous_active_frame", func(t *testing.T) {
+		dir := t.TempDir()
+		fOld := validSyntheticWorkFrame("frm-v1", "pos2-ver", "proj-alpha", "2026-10", "chats/srcv-1")
+		fNew := validSyntheticWorkFrame("frm-v2", "pos2-ver", "proj-alpha", "2026-12", "chats/srcv-2")
+		fNew.Move = "keep core data path in-house with automated canary rollback gates"
+
+		rel, err := AcquireFileLock(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := AppendFrameAndSaveLocked(dir, fOld, fOld.PositionID, "fp-v1", baseNow); err != nil {
+			rel()
+			t.Fatal(err)
+		}
+		if err := AppendFrameAndSaveLocked(dir, fNew, fNew.PositionID, "fp-v2", baseNow.Add(time.Hour)); err != nil {
+			rel()
+			t.Fatal(err)
+		}
+		rel()
+
+		frames, _, err := LoadFramesReadOnly(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byID := make(map[string]Frame, len(frames))
+		for _, f := range frames {
+			byID[f.FrameID] = f
+		}
+		if byID["frm-v1"].Status != FrameStatusRetired || byID["frm-v2"].Status != FrameStatusActive {
+			t.Fatalf("expected old frame retired and new frame active, got v1=%s v2=%s", byID["frm-v1"].Status, byID["frm-v2"].Status)
+		}
+	})
+}
+
+func TestRulerStrongerThan_StableTieBreakByCreatedAt(t *testing.T) {
+	earlier := &Ruler{
+		RulerID:          "rlr-b",
+		Domain:           DomainWork,
+		Principle:        "Principle B",
+		FailureBoundary:  "Boundary B",
+		SupportingFrames: []string{"frm-1", "frm-2"},
+		DistinctContexts: 2,
+		NetUtilityScore:  1.0,
+		CreatedAt:        "2026-10-01T00:00:00Z",
+		UpdatedAt:        "2026-10-01T00:00:00Z",
+	}
+	later := &Ruler{
+		RulerID:          "rlr-a",
+		Domain:           DomainWork,
+		Principle:        "Principle A",
+		FailureBoundary:  "Boundary A",
+		SupportingFrames: []string{"frm-1", "frm-2"},
+		DistinctContexts: 2,
+		NetUtilityScore:  1.0,
+		CreatedAt:        "2026-11-01T00:00:00Z",
+		UpdatedAt:        "2026-12-19T00:00:00Z", // newer UpdatedAt must NOT beat earlier CreatedAt
+	}
+	if !rulerStrongerThan(earlier, later) || rulerStrongerThan(later, earlier) {
+		t.Fatalf("expected earlier CreatedAt ruler to stay stronger regardless of UpdatedAt refresh")
 	}
 }
 

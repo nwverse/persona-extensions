@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stancev2"
 )
@@ -121,15 +120,13 @@ func AuditReadOnly(dataDir string, positions map[string]*stancev2.Position) ([]A
 				add("frame_guard_violation", f.FrameID, fmt.Sprintf("%s: %s", outcome.Reason, outcome.Details))
 			}
 			if positions != nil && f.PositionID != "" {
-				if pos, ok := positions[f.PositionID]; ok && pos != nil {
-					if IsHealthDomain(pos.Domain) {
-						add("health_domain_violation", f.FrameID, "frame references health-domain position")
-					}
-					if !strings.EqualFold(pos.EpistemicAuth, stancev2.AuthVerifiedSelf) {
-						add("non_held_frame_source", f.FrameID, fmt.Sprintf("source position %s has epistemic_auth=%q", pos.PositionID, pos.EpistemicAuth))
-					} else if strings.EqualFold(pos.Status, stancev2.PosExploring) || strings.EqualFold(pos.Status, stancev2.PosContested) || strings.EqualFold(pos.Status, stancev2.PosArchivedContested) {
-						add("non_held_frame_source", f.FrameID, fmt.Sprintf("source position %s has non-held status=%q", pos.PositionID, pos.Status))
-					}
+				pos, ok := positions[f.PositionID]
+				if !ok || pos == nil {
+					add("dangling_frame_source", f.FrameID, fmt.Sprintf("source position %s is missing from positions snapshot", f.PositionID))
+				} else if IsHealthDomain(pos.Domain) {
+					add("health_domain_violation", f.FrameID, "frame references health-domain position")
+				} else if eligible, _ := PositionEligibleForFrame(pos); !eligible {
+					add("non_held_frame_source", f.FrameID, fmt.Sprintf("source position %s is ineligible (status=%q epistemic_auth=%q commitment=%q)", pos.PositionID, pos.Status, pos.EpistemicAuth, pos.Commitment))
 				}
 			}
 		}

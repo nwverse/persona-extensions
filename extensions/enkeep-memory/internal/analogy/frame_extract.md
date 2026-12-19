@@ -4,7 +4,7 @@ Return strict JSON matching the provided schema.
 
 Hard rules:
 1. Domain hard wall: Only emit a Frame for "work" or "life". If the position involves medical, clinical, diagnosis, medication, mental health, or physical health matters, set skip=true and skip_reason="health_domain".
-2. De-entitization: NEVER copy proper names, personal names, team names, client names, or project identifiers into actors, tension_a, tension_b, binding_constraint, move, because, would_flip_if, or compact_summary. Replace them with functional roles (for example: "service-owner", "external-vendor", "oncall-operator", "compliance-auditor", "household-buyer").
+2. De-entitization: NEVER copy proper names, personal names, team names, client names, or project identifiers into actors, tension_a, tension_b, binding_constraint, move, because, would_flip_if, compact_summary, or soft.tension_terms. Replace them with functional roles (for example: "service-owner", "external-vendor", "oncall-operator", "compliance-auditor", "household-buyer").
 3. Preserve hard constraints: If the decision involves a physical, regulatory, contractual, security, or irreversible constraint, state it concretely in binding_constraint. Never erase it into generic text.
 4. Anti-boilerplate rationale: "because" MUST explicitly connect at least two concrete actors or constraints from this Frame (how one actor/constraint drives or bounds the other). Generic platitudes such as "resources are limited so focus" or "weigh pros and cons" are forbidden.
 5. Soft features: Use "unknown" whenever a cue is not directly supported by the position; do not guess.
