@@ -887,7 +887,9 @@ func (m *storeUnlockedModel) Complete(ctx context.Context, r model.Request) (mod
 }
 
 // CacheSystemSupported forwards the wrapped model's capability (model.ModelSupportsCacheSystem).
-func (m *storeUnlockedModel) CacheSystemSupported() bool { return model.ModelSupportsCacheSystem(m.inner) }
+func (m *storeUnlockedModel) CacheSystemSupported() bool {
+	return model.ModelSupportsCacheSystem(m.inner)
+}
 
 // DailyCheckpointStatus is what the cutover probe reports about one day's checkpoint.
 type DailyCheckpointStatus struct {

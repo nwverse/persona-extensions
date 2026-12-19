@@ -198,6 +198,8 @@ func openCkptCurator(t *testing.T, dir string, mdl model.Model, clock *synthCloc
 	c.Cfg.StanceLayer = StanceLayerShadow
 	c.Cfg.ModelPrimary = []string{"gemini-2.5-flash"}
 	c.stancesSnap.memSampler = func() int64 { return 100 }
+	// The stance gate counts calls per minute of the (frozen) test clock: stay under its limit.
+	c.stancesSnap.maxUnitsOverride = 4
 	if seed {
 		c.St.Lock()
 		for _, e := range ckptStableEntries() {
@@ -212,7 +214,9 @@ func openCkptCurator(t *testing.T, dir string, mdl model.Model, clock *synthCloc
 	return c
 }
 
-func ckptClock() *synthClock { return &synthClock{cur: time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)} }
+func ckptClock() *synthClock {
+	return &synthClock{cur: time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)}
+}
 
 func sumSteps(calls map[string]int, steps []string) int {
 	n := 0
@@ -544,7 +548,9 @@ func TestDailyCheckpoint_TornTailRecovery(t *testing.T) {
 
 type modelFunc func(context.Context, model.Request) (model.Response, error)
 
-func (f modelFunc) Complete(ctx context.Context, r model.Request) (model.Response, error) { return f(ctx, r) }
+func (f modelFunc) Complete(ctx context.Context, r model.Request) (model.Response, error) {
+	return f(ctx, r)
+}
 
 // TestDailyStatusProbe_SafeToCutover reads the cutover probe at every stage of a running pass, inside its commit,
 // after a graceful stop and after the day completed.
