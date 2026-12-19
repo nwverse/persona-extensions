@@ -42,7 +42,7 @@ Use `group_chat_filters` for non-DM chats and `dm_chat_filters` for direct chats
 }
 ```
 
-`agent` covers the configured assistant prefix and self-mentions. A matched custom command uses `routes`, including direct commands, command threads and commands inside `/agent`. Rejected commands produce no acknowledgement, reaction or Hub request. Inbox collection and separate command hooks are unchanged.
+`agent` covers the configured assistant prefix and self-mentions. A matched custom command uses `routes`, including direct commands, command threads, commands inside `/agent` and [commands from other extensions](#commands-from-other-extensions). Rejected commands produce no acknowledgement, reaction or Hub request. Inbox collection and separate command hooks are unchanged.
 
 An omitted or null section allows all chats, as does an omitted entry. An `allowlist` admits only listed IDs (none for `[]`). A `denylist` excludes only listed IDs (none for `[]`). IDs are nonblank strings with surrounding whitespace trimmed. Invalid entries log a warning and block that entry. An invalid section blocks both entries for that chat kind.
 
@@ -154,6 +154,18 @@ With `agent_reply_in_thread` disabled, answers outside a topic quote your own re
 ## Command hooks
 
 List your own commands, such as `/todo` and `/note`, in **/命令 Hook** (`command_hooks`) and set **Hook 地址** (`command_hook_url`). Your own fresh message that starts with one of them then goes to that address as a JSON POST instead of to the assistant, once per message, without a model call: an `https://` address anywhere, or `http://` on the hub's machine (reached as `host.persona.internal` in the sandbox). The same guards as `/agent` apply: other people's messages, fetched history and AI answers never fire a hook. Set **Hook 签名密钥** (`command_hook_secret`) to sign every request with `X-Larkx-Signature: sha256=<HMAC-SHA256>`; **Hook 附带上文** and **Hook 附带引用** add the messages before the command and the one it replies to. The payload, the signature and the retries are in the [extension guide](../../docs/extensions/larkx.md#command-hooks).
+
+## Commands from other extensions
+
+An installed extension that depends on `larkx` can declare a command such as `/weather` under `contributes["larkx.commands"]` with `id`, `command`, `path` and an optional `description`. No setup in larkx is required.
+
+The hub must support the named permission `extensions.call_contributors` and grant it in `initialize`'s `hub.scopes`. Older hubs reject this unknown permission. At release, set `engines.persona` to the first supporting build. Without the grant, connector status explains why the commands are inactive and ordinary message handling continues.
+
+Your command hooks run first, followed by [local routes](#local-command-routes). Extensions cannot take `/agent`, your trigger prefix, hook commands or any prefix or alias in `routes.json`, even when `direct` is off. The first extension to claim an available command keeps it. Connector status lists any commands left out. Contributed commands take priority over `agent_command_threads` and other assistant triggers.
+
+Your `group_chat_filters.routes` and `dm_chat_filters.routes` rules apply to these commands even without local routes. A blocked command makes no hub call and posts nothing, even if you mention yourself.
+
+For an allowed command in your own fresh message, larkx calls `POST /api/v1/extensions/<id><path>` with its hub token and the `extensions.call_contributors` permission. No model runs. The plain-text answer appears as you in the topic or as a quoted reply in the chat, without an AI-answer mark or reactions. An empty answer, `204` or `{"skip": true}` posts nothing. A failure or 20-second timeout posts one neutral line. See the [extension guide](../../docs/extensions/larkx.md#commands-from-other-extensions).
 
 ## Pushes
 
