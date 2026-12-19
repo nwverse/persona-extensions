@@ -168,6 +168,7 @@ func TestMemoryRPC_TensionBriefAndLedgerFeedback_EndToEnd(t *testing.T) {
 	a := newApp()
 	t.Cleanup(a.Close)
 	a.dataDir = dir
+	a.tensionBrief.memSampler = func() int64 { return 100 }
 	a.c = &curate.Curator{
 		St:    st,
 		Cfg:   cfg,
@@ -415,6 +416,7 @@ func TestTensionBrief_ConcurrencySaturationRespectsBudgetAndWritesTrace(t *testi
 		a := newApp()
 		t.Cleanup(a.Close)
 		a.dataDir = dir
+		a.tensionBrief.memSampler = func() int64 { return 100 }
 		a.c = &curate.Curator{
 			St:    st,
 			Cfg:   cfg,
@@ -424,6 +426,17 @@ func TestTensionBrief_ConcurrencySaturationRespectsBudgetAndWritesTrace(t *testi
 		}
 		a.c.Publish()
 		return a, dir
+	}
+
+	waitStarted := func(t *testing.T, ch <-chan struct{}, n int) {
+		t.Helper()
+		for i := 0; i < n; i++ {
+			select {
+			case <-ch:
+			case <-time.After(2 * time.Second):
+				t.Fatalf("holder %d/%d did not enter model.Complete within 2s", i+1, n)
+			}
+		}
 	}
 
 	makeReq := func(session string, budgetMS int) json.RawMessage {
@@ -454,8 +467,7 @@ func TestTensionBrief_ConcurrencySaturationRespectsBudgetAndWritesTrace(t *testi
 				_, _ = a.memory(holderCtx, "tension_brief", makeReq("sess-sat-holder", 3000))
 			}()
 		}
-		<-mdl.started
-		<-mdl.started
+		waitStarted(t, mdl.started, 2)
 
 		t0 := time.Now()
 		out, err := a.memory(context.Background(), "tension_brief", makeReq("sess-sat-third", 600))
@@ -521,8 +533,7 @@ func TestTensionBrief_ConcurrencySaturationRespectsBudgetAndWritesTrace(t *testi
 				_, _ = a.memory(holderCtx, "tension_brief", makeReq("sess-q-holder", 3000))
 			}()
 		}
-		<-mdl.started
-		<-mdl.started
+		waitStarted(t, mdl.started, 2)
 
 		// Release holders after ~250ms so the 3rd call acquires a slot with ~550ms remaining.
 		time.AfterFunc(250*time.Millisecond, cancelHolders)
@@ -582,8 +593,7 @@ func TestTensionBrief_ConcurrencySaturationRespectsBudgetAndWritesTrace(t *testi
 				_, _ = a.memory(holderCtx, "tension_brief", makeReq("sess-min-holder", 3000))
 			}()
 		}
-		<-mdl.started
-		<-mdl.started
+		waitStarted(t, mdl.started, 2)
 
 		time.AfterFunc(730*time.Millisecond, cancelHolders)
 
