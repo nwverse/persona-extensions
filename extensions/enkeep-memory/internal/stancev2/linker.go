@@ -172,20 +172,27 @@ func eventQualifiesForHeld(ev StanceEvent) bool {
 	return c == CommitHardDecision || c == CommitConditional
 }
 
-// negationTokens captures deterministic polarity markers for contradiction screening
-// when a Linker returns RelRefine against an existing held/contested position.
+// negationTokens captures deterministic English word-level polarity markers for
+// contradiction screening when a Linker returns RelRefine or RelCorroborate
+// against an existing held/contested position. Chinese negation uses explicit
+// multi-character phrases in hasNegationSignal rather than single Han characters
+// to avoid false positives on neutral compounds (e.g. "改进", "非常", "无缝").
 var negationTokens = map[string]bool{
 	"no": true, "not": true, "never": true, "cannot": true, "cant": true, "can't": true,
 	"wont": true, "won't": true, "dont": true, "don't": true, "shouldnt": true, "shouldn't": true,
 	"mustnt": true, "mustn't": true, "stop": true, "drop": true, "reject": true, "veto": true,
 	"avoid": true, "disable": true, "forbid": true, "ban": true, "without": true, "instead": true,
 	"switch": true, "replace": true, "abandon": true,
-	"不": true, "没": true, "别": true, "非": true, "无": true, "否": true, "禁": true, "停": true, "改": true, "换": true,
 }
 
 func hasNegationSignal(s string) bool {
 	low := strings.ToLower(s)
-	for _, phrase := range []string{"do not", "must not", "should not", "no longer", "instead of", "rather than", "switch to", "replace with", "改用", "不要", "不能", "不再", "禁止", "放弃", "替换"} {
+	for _, phrase := range []string{
+		"do not", "must not", "should not", "no longer", "instead of", "rather than", "switch to", "replace with",
+		"不要", "不能", "不再", "不是", "不行", "不对", "不可", "不得", "不用", "别用", "别做", "别再",
+		"禁止", "严禁", "停用", "停止", "取消", "放弃", "废除", "改用", "改为", "换成", "替换",
+		"拒绝", "否定", "反对", "暂缓", "撤回", "推翻", "绝不",
+	} {
 		if strings.Contains(low, phrase) {
 			return true
 		}
@@ -198,17 +205,22 @@ func hasNegationSignal(s string) bool {
 	return false
 }
 
-// isPotentiallyContradictoryRefine deterministically detects when a RelRefine
-// event diverges from or contradicts target's Proposition or Condition so the
-// state machine downgrades it to RelContested rather than silently mutating.
-func isPotentiallyContradictoryRefine(ev StanceEvent, target *Position) bool {
+// isPotentiallyContradictoryUpdate deterministically detects when a RelRefine
+// or RelCorroborate event diverges from or contradicts target's Proposition or
+// Condition so the state machine downgrades it to RelContested with dual retention.
+func isPotentiallyContradictoryUpdate(ev StanceEvent, target *Position) bool {
 	if target == nil {
 		return false
 	}
-	// Replacing a non-empty Condition with a different Condition is a conflict, not a safe refinement.
+	// Replacing a non-empty Condition with a different Condition is a conflict, not a safe merge.
 	evCond := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(ev.Condition))), " ")
 	tgCond := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(target.Condition))), " ")
 	if tgCond != "" && evCond != "" && tgCond != evCond {
+		return true
+	}
+	// Retracting an existing position is always oppositional.
+	act := normalizeSpeechAct(ev.SpeechAct)
+	if act == ActRetract {
 		return true
 	}
 	// Polarity flip (one side has negation/replacement markers, the other does not).
@@ -217,32 +229,31 @@ func isPotentiallyContradictoryRefine(ev StanceEvent, target *Position) bool {
 	if evNeg != tgNeg {
 		return true
 	}
-	// Veto / rebut / retract speech act against an existing position is inherently oppositional.
-	act := normalizeSpeechAct(ev.SpeechAct)
-	if act == ActVeto || act == ActRebut || act == ActRetract {
-		return true
-	}
-	// Compare meaningful proposition tokens: if propositions differ and share
-	// less than half of target's non-stopword tokens (e.g. Postgres -> SQLite),
-	// treat as a conflict/substitution rather than an additive refinement.
+	// Exact normalized proposition match with matching polarity and compatible condition is safe.
 	evPropNorm := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(ev.Proposition))), " ")
 	tgPropNorm := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(target.Proposition))), " ")
 	if evPropNorm == tgPropNorm {
 		return false
 	}
+	// Veto / rebut speech act with a non-identical proposition against an existing position is oppositional.
+	if act == ActVeto || act == ActRebut {
+		return true
+	}
+	// Compare meaningful proposition tokens: if propositions differ and share
+	// less than half of target's non-stopword tokens (e.g. Postgres -> SQLite),
+	// treat as a conflict/substitution rather than an additive refinement/corroboration.
 	evToks := contentTokens(ev.Proposition)
 	tgToks := contentTokens(target.Proposition)
 	if len(tgToks) == 0 {
 		return false
 	}
 	overlap := tokenOverlap(evToks, tgToks)
-	// New distinct tokens introduced that replace part of target's core vocabulary.
 	if overlap*2 < len(tgToks) {
 		return true
 	}
-	// Check for direct entity/object substitution (e.g., "Keep Postgres as primary database"
-	// vs "Use SQLite as primary database"): symmetric difference contains novel core nouns
-	// while omitting tokens from target.
+	// Direct entity/object substitution (e.g., "Keep Postgres as primary database"
+	// vs "Use SQLite as primary database"): novel core tokens introduced while
+	// omitting tokens from target.
 	omitted := 0
 	for k := range tgToks {
 		if !evToks[k] {
@@ -314,10 +325,11 @@ func EnforceLinkDecision(ev StanceEvent, raw LinkDecision, positions map[string]
 		}
 	}
 
-	// Guard: RelRefine against a held/contested target whose proposition or
-	// condition conflicts with the target MUST downgrade to RelContested.
-	if rel == RelRefine && (target.Status == PosHeld || target.Status == PosContested) && eventQualifiesForHeld(ev) {
-		if isPotentiallyContradictoryRefine(ev, target) {
+	// Guard: RelRefine and RelCorroborate against a held/contested target whose
+	// proposition or condition conflicts with the target MUST downgrade to
+	// RelContested so contradictory decisions are never absorbed or overwritten.
+	if (rel == RelRefine || rel == RelCorroborate) && (target.Status == PosHeld || target.Status == PosContested) && eventQualifiesForHeld(ev) {
+		if isPotentiallyContradictoryUpdate(ev, target) {
 			silentBlocked = true
 			rel = RelContested
 		}
@@ -682,25 +694,68 @@ func applyStanceEvent(positions map[string]*Position, ev StanceEvent, stats *Fol
 			refs = []string{r}
 		}
 		p := &Position{
-			PositionID:    pid,
-			Domain:        normalizeDomain(ev.Domain),
-			Topic:         topic,
-			Proposition:   strings.TrimSpace(ev.Proposition),
-			Condition:     strings.TrimSpace(ev.Condition),
-			OriginSpace:   strings.TrimSpace(ev.OriginSpace),
-			Projects:      mergeUniqueSortedLowerStrings(nil, ev.Projects),
-			Entities:      mergeUniqueSortedStrings(nil, ev.Entities),
-			EpistemicAuth: normalizeEpistemicAuth(ev.EpistemicAuth),
-			Commitment:    normalizeCommitment(ev.Commitment),
-			Status:        status,
-			EventIDs:      []string{evID},
-			SourceRefs:    refs,
-			CreatedAt:     ts,
-			UpdatedAt:     ts,
-			LastTouchedAt: ts,
+			PositionID:     pid,
+			Domain:         normalizeDomain(ev.Domain),
+			Topic:          topic,
+			Proposition:    strings.TrimSpace(ev.Proposition),
+			Condition:      strings.TrimSpace(ev.Condition),
+			OriginSpace:    strings.TrimSpace(ev.OriginSpace),
+			Projects:       mergeUniqueSortedLowerStrings(nil, ev.Projects),
+			Entities:       mergeUniqueSortedStrings(nil, ev.Entities),
+			EpistemicAuth:  normalizeEpistemicAuth(ev.EpistemicAuth),
+			Commitment:     normalizeCommitment(ev.Commitment),
+			Status:         status,
+			EventIDs:       []string{evID},
+			EventCount:     1,
+			SourceRefs:     refs,
+			SourceRefCount: len(refs),
+			CreatedAt:      ts,
+			UpdatedAt:      ts,
+			LastTouchedAt:  ts,
 		}
 		positions[pid] = p
 		return p
+	}
+
+	// promoteOrMergeExploring keeps an exploring target immutable when a
+	// qualified event arrives: if the exploring record already promoted to an
+	// active held/contested position, merge into that promoted position (under
+	// the same contradiction guard) rather than creating duplicate held records.
+	promoteOrMergeExploring := func(exp *Position, rel string) {
+		for _, pid := range exp.PromotedToIDs {
+			promoted := positions[pid]
+			if promoted == nil || (promoted.Status != PosHeld && promoted.Status != PosContested) {
+				continue
+			}
+			pdec, pSilentBlocked, _ := EnforceLinkDecision(ev, LinkDecision{
+				Relation:         rel,
+				TargetPositionID: promoted.PositionID,
+			}, positions)
+			if pSilentBlocked {
+				stats.SilentSupersedeBlocked++
+			}
+			if pdec.Relation == RelContested {
+				np := newPositionFromEvent(PosContested)
+				promoted.Status = PosContested
+				promoted.ContestedWithIDs = appendBoundedUnique(promoted.ContestedWithIDs, np.PositionID, DefaultMaxPositionRefs)
+				promoted.UpdatedAt = maxTimestamp(promoted.UpdatedAt, ts)
+				promoted.LastTouchedAt = maxTimestamp(promoted.LastTouchedAt, ts)
+				np.ContestedWithIDs = appendBoundedUnique(np.ContestedWithIDs, promoted.PositionID, DefaultMaxPositionRefs)
+				stats.ContestedPairs++
+			} else {
+				mergeEventProvenance(promoted, ev, evID, ts)
+				if rel == RelRefine {
+					promoted.RefinedByIDs = appendBoundedUnique(promoted.RefinedByIDs, evID, DefaultMaxPositionRefs)
+				}
+			}
+			exp.UpdatedAt = maxTimestamp(exp.UpdatedAt, ts)
+			exp.LastTouchedAt = maxTimestamp(exp.LastTouchedAt, ts)
+			return
+		}
+		np := newPositionFromEvent(PosHeld)
+		exp.PromotedToIDs = appendBoundedUnique(exp.PromotedToIDs, np.PositionID, DefaultMaxPositionRefs)
+		exp.UpdatedAt = maxTimestamp(exp.UpdatedAt, ts)
+		exp.LastTouchedAt = maxTimestamp(exp.LastTouchedAt, ts)
 	}
 
 	target := positions[dec.TargetPositionID]
@@ -715,14 +770,11 @@ func applyStanceEvent(positions map[string]*Position, ev StanceEvent, stats *Fol
 		}
 		// Invariant: NEVER mutate an existing exploring position's Status to held
 		// in place (which would leave tentative wording in a held position). Instead,
-		// create a new held position carrying the qualified event's proposition and
-		// link PromotedToIDs from the unchanged exploring record.
+		// create a new held position carrying the qualified event's proposition (or
+		// merge into its existing promoted held position) and link PromotedToIDs.
 		if target.Status == PosExploring {
 			if qualifiesHeld {
-				np := newPositionFromEvent(PosHeld)
-				target.PromotedToIDs = mergeUniqueSortedStrings(target.PromotedToIDs, []string{np.PositionID})
-				target.UpdatedAt = maxTimestamp(target.UpdatedAt, ts)
-				target.LastTouchedAt = maxTimestamp(target.LastTouchedAt, ts)
+				promoteOrMergeExploring(target, RelCorroborate)
 				return
 			}
 			mergeEventProvenance(target, ev, evID, ts)
@@ -736,13 +788,11 @@ func applyStanceEvent(positions map[string]*Position, ev StanceEvent, stats *Fol
 			return
 		}
 		// Invariant: qualified event refining an exploring position creates a
-		// brand-new held position and leaves the exploring record in exploring state.
+		// held position (or merges into its existing promoted held position) and
+		// leaves the exploring record in exploring state.
 		if target.Status == PosExploring {
 			if qualifiesHeld {
-				np := newPositionFromEvent(PosHeld)
-				target.PromotedToIDs = mergeUniqueSortedStrings(target.PromotedToIDs, []string{np.PositionID})
-				target.UpdatedAt = maxTimestamp(target.UpdatedAt, ts)
-				target.LastTouchedAt = maxTimestamp(target.LastTouchedAt, ts)
+				promoteOrMergeExploring(target, RelRefine)
 				return
 			}
 			mergeEventProvenance(target, ev, evID, ts)
@@ -754,19 +804,19 @@ func applyStanceEvent(positions map[string]*Position, ev StanceEvent, stats *Fol
 			return
 		}
 		// Invariant: RelRefine NEVER mutates target.Proposition or an existing
-		// non-empty target.Condition in place. It only appends provenance + RefinedByIDs
-		// (and records a linked child position when the refinement carries new detail).
+		// non-empty target.Condition in place. It only appends provenance and
+		// records evID in RefinedByIDs.
 		mergeEventProvenance(target, ev, evID, ts)
-		target.RefinedByIDs = mergeUniqueSortedStrings(target.RefinedByIDs, []string{evID})
+		target.RefinedByIDs = appendBoundedUnique(target.RefinedByIDs, evID, DefaultMaxPositionRefs)
 
 	case RelCoexistConditional:
 		// Both positions coexist as distinct scoped/conditional entries linked by CoexistsWithIDs.
 		np := newPositionFromEvent(newStatus)
 		if target != nil {
-			target.CoexistsWithIDs = mergeUniqueSortedStrings(target.CoexistsWithIDs, []string{np.PositionID})
+			target.CoexistsWithIDs = appendBoundedUnique(target.CoexistsWithIDs, np.PositionID, DefaultMaxPositionRefs)
 			target.UpdatedAt = maxTimestamp(target.UpdatedAt, ts)
 			target.LastTouchedAt = maxTimestamp(target.LastTouchedAt, ts)
-			np.CoexistsWithIDs = mergeUniqueSortedStrings(np.CoexistsWithIDs, []string{target.PositionID})
+			np.CoexistsWithIDs = appendBoundedUnique(np.CoexistsWithIDs, target.PositionID, DefaultMaxPositionRefs)
 		}
 
 	case RelContested:
@@ -781,10 +831,10 @@ func applyStanceEvent(positions map[string]*Position, ev StanceEvent, stats *Fol
 		if target.Status == PosHeld || target.Status == PosContested {
 			np := newPositionFromEvent(PosContested)
 			target.Status = PosContested
-			target.ContestedWithIDs = mergeUniqueSortedStrings(target.ContestedWithIDs, []string{np.PositionID})
+			target.ContestedWithIDs = appendBoundedUnique(target.ContestedWithIDs, np.PositionID, DefaultMaxPositionRefs)
 			target.UpdatedAt = maxTimestamp(target.UpdatedAt, ts)
 			target.LastTouchedAt = maxTimestamp(target.LastTouchedAt, ts)
-			np.ContestedWithIDs = mergeUniqueSortedStrings(np.ContestedWithIDs, []string{target.PositionID})
+			np.ContestedWithIDs = appendBoundedUnique(np.ContestedWithIDs, target.PositionID, DefaultMaxPositionRefs)
 			stats.ContestedPairs++
 		} else {
 			newPositionFromEvent(PosHeld)
@@ -796,8 +846,8 @@ func applyStanceEvent(positions map[string]*Position, ev StanceEvent, stats *Fol
 			if target != nil && qualifiesHeld && (target.Status == PosHeld || target.Status == PosContested) {
 				np := newPositionFromEvent(PosContested)
 				target.Status = PosContested
-				target.ContestedWithIDs = mergeUniqueSortedStrings(target.ContestedWithIDs, []string{np.PositionID})
-				np.ContestedWithIDs = mergeUniqueSortedStrings(np.ContestedWithIDs, []string{target.PositionID})
+				target.ContestedWithIDs = appendBoundedUnique(target.ContestedWithIDs, np.PositionID, DefaultMaxPositionRefs)
+				np.ContestedWithIDs = appendBoundedUnique(np.ContestedWithIDs, target.PositionID, DefaultMaxPositionRefs)
 				stats.ContestedPairs++
 			} else {
 				newPositionFromEvent(newStatus)
@@ -851,7 +901,8 @@ func applyDecayPass(positions map[string]*Position, asOf time.Time, stats *FoldS
 		}
 		switch pos.Status {
 		case PosExploring:
-			if ok && len(pos.SourceRefs) <= 1 && asOf.Sub(touched) >= exploringLimit {
+			singleSource := len(pos.SourceRefs) <= 1 && pos.SourceRefCount <= 1
+			if ok && singleSource && asOf.Sub(touched) >= exploringLimit {
 				pos.Status = PosRetired
 				stats.ExploringDecayed++
 			}
@@ -863,15 +914,90 @@ func applyDecayPass(positions map[string]*Position, asOf time.Time, stats *FoldS
 			}
 		}
 	}
+
+	// Deterministically prune aged terminal positions from the hot snapshot.
+	// Cutoffs depend solely on asOf and immutable event timestamps, so running
+	// on incremental commits produces the exact same hot set as full FoldEvents.
+	pruneTerminalPositions(positions, asOf)
+}
+
+func pruneTerminalPositions(positions map[string]*Position, asOf time.Time) int {
+	if asOf.IsZero() || len(positions) == 0 {
+		return 0
+	}
+	grace := time.Duration(DefaultTerminalRetentionDays) * 24 * time.Hour
+	retiredCutoff := time.Duration(DefaultExploringDecayDays+DefaultTerminalRetentionDays) * 24 * time.Hour
+	archivedDecayCutoff := time.Duration(DefaultContestZombieDecayDays+DefaultTerminalRetentionDays) * 24 * time.Hour
+
+	pruned := 0
+	for id, pos := range positions {
+		if pos == nil {
+			delete(positions, id)
+			pruned++
+			continue
+		}
+		touched, hasTouched := parseEventTime(pos.LastTouchedAt, "")
+		updated, hasUpdated := parseEventTime(pos.UpdatedAt, "")
+		if !hasTouched {
+			touched, hasTouched = updated, hasUpdated
+		}
+		if !hasUpdated {
+			updated, hasUpdated = touched, hasTouched
+		}
+		switch pos.Status {
+		case PosRetired:
+			if hasTouched && asOf.Sub(touched) >= retiredCutoff {
+				delete(positions, id)
+				pruned++
+			}
+		case PosArchivedContested:
+			if pos.ContestIgnored >= DefaultContestZombieIgnoreLimit {
+				if hasUpdated && asOf.Sub(updated) >= grace {
+					delete(positions, id)
+					pruned++
+				}
+			} else if hasTouched && asOf.Sub(touched) >= archivedDecayCutoff {
+				delete(positions, id)
+				pruned++
+			}
+		case PosSuperseded:
+			if hasTouched && asOf.Sub(touched) >= grace {
+				delete(positions, id)
+				pruned++
+			}
+		}
+	}
+	return pruned
+}
+
+func appendBoundedUnique(slice []string, item string, limit int) []string {
+	if item == "" {
+		return slice
+	}
+	if slices.Contains(slice, item) {
+		return slice
+	}
+	slice = append(slice, item)
+	if limit > 0 && len(slice) > limit {
+		slice = slice[len(slice)-limit:]
+	}
+	return slice
 }
 
 func mergeEventProvenance(pos *Position, ev StanceEvent, evID, ts string) {
-	if !slices.Contains(pos.EventIDs, evID) {
-		pos.EventIDs = append(pos.EventIDs, evID)
+	if evID != "" && !slices.Contains(pos.EventIDs, evID) {
+		pos.EventIDs = appendBoundedUnique(pos.EventIDs, evID, DefaultMaxPositionRefs)
+		pos.EventCount++
+	}
+	if pos.EventCount < len(pos.EventIDs) {
+		pos.EventCount = len(pos.EventIDs)
 	}
 	if r := strings.TrimSpace(ev.Ref); r != "" && !slices.Contains(pos.SourceRefs, r) {
-		pos.SourceRefs = append(pos.SourceRefs, r)
-		slices.Sort(pos.SourceRefs)
+		pos.SourceRefs = appendBoundedUnique(pos.SourceRefs, r, DefaultMaxPositionRefs)
+		pos.SourceRefCount++
+	}
+	if pos.SourceRefCount < len(pos.SourceRefs) {
+		pos.SourceRefCount = len(pos.SourceRefs)
 	}
 	pos.Projects = mergeUniqueSortedLowerStrings(pos.Projects, ev.Projects)
 	pos.Entities = mergeUniqueSortedStrings(pos.Entities, ev.Entities)

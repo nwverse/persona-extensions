@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -769,11 +772,7 @@ func TestStore_TornTailRepairRollingArchiveAndForgetSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := AppendEventsLocked(dir, []StanceEvent{evA, evB}); err != nil {
-		rel()
-		t.Fatal(err)
-	}
-	if _, _, err := FoldAndSavePositionsLocked(dir, time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)); err != nil {
+	if _, _, _, err := AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{evA, evB}, time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)); err != nil {
 		rel()
 		t.Fatal(err)
 	}
@@ -881,8 +880,8 @@ func TestStore_TornTailRepairRollingArchiveAndForgetSources(t *testing.T) {
 				Proposition:    fmt.Sprintf("Concurrent policy statement number %d.", idx),
 				LinkerRelation: RelNew,
 			}
-			if _, aerr := AppendEventsLocked(dir, []StanceEvent{ev}); aerr != nil {
-				t.Errorf("AppendEventsLocked %d: %v", idx, aerr)
+			if _, _, _, aerr := AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{ev}, time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)); aerr != nil {
+				t.Errorf("AppendAndFoldIncrementalLocked %d: %v", idx, aerr)
 			}
 		}(g)
 	}
@@ -1359,15 +1358,19 @@ func TestSelfRetract_StrictWordingAndTopicOverlap(t *testing.T) {
 // incremental commits, cross-month rotation, corruption quarantine, crash-residue
 // self-healing, atomic mid-link ctx cancellation, and post-extraction privacy filtering.
 func TestStore_IncrementalCommitLargeHistoryBoundedAndCtxCancel(t *testing.T) {
-	t.Run("large_history_incremental_commit_fast_without_archive_reload", func(t *testing.T) {
+	t.Run("large_history_incremental_commit_fast_and_hot_snapshot_bounded", func(t *testing.T) {
 		dir := t.TempDir()
-		// Seed 12,000 archived events across 3 gzip archive files + matching positions.json.
+		// Seed 12,000 archived events across 3 gzip archive files + realistic
+		// positions.json containing 5,000 aged terminal positions and 120 active
+		// positions (matching real long-term history rather than an empty map).
 		archDir := ArchivePath(dir)
 		if err := os.MkdirAll(archDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		const totalSeed = 12000
 		const perArch = 4000
+		const agedTerminalCount = 5000
+		const activeCount = 120
 		var seq uint64
 		for a := 0; a < 3; a++ {
 			archPath := filepath.Join(archDir, fmt.Sprintf("events-2026-%02d-seed.jsonl.gz", a+9))
@@ -1392,29 +1395,105 @@ func TestStore_IncrementalCommitLargeHistoryBoundedAndCtxCancel(t *testing.T) {
 					LinkerRelation: RelNew,
 				})
 			}
-			// Write archive file directly via helper.
 			if err := writeTestGzipArchive(archPath, evs); err != nil {
 				t.Fatal(err)
 			}
 		}
-		// Seed compact positions.json with LastSeq=12000 and ActiveMonth=2026-12.
+		seedPositions := make(map[string]*Position, agedTerminalCount+activeCount)
+		for i := 0; i < agedTerminalCount; i++ {
+			status := PosRetired
+			ts := "2026-08-01T00:00:00Z" // >130 days old -> well past terminal grace cutoff
+			if i%3 == 1 {
+				status = PosSuperseded
+				ts = "2026-10-01T00:00:00Z"
+			} else if i%3 == 2 {
+				status = PosArchivedContested
+				ts = "2026-07-01T00:00:00Z"
+			}
+			pid := fmt.Sprintf("pos2-old-%05d", i)
+			seedPositions[pid] = &Position{
+				PositionID:     pid,
+				Domain:         DomainWork,
+				Topic:          fmt.Sprintf("old-topic-%04d", i),
+				Proposition:    fmt.Sprintf("Aged terminal proposition %d.", i),
+				EpistemicAuth:  AuthVerifiedSelf,
+				Commitment:     CommitExploring,
+				Status:         status,
+				EventIDs:       []string{fmt.Sprintf("ev2-old-%05d", i)},
+				EventCount:     1,
+				SourceRefs:     []string{fmt.Sprintf("chats/old-%04d", i)},
+				SourceRefCount: 1,
+				CreatedAt:      ts,
+				UpdatedAt:      ts,
+				LastTouchedAt:  ts,
+			}
+		}
+		for i := 0; i < activeCount; i++ {
+			pid := fmt.Sprintf("pos2-act-%04d", i)
+			seedPositions[pid] = &Position{
+				PositionID:     pid,
+				Domain:         DomainWork,
+				Topic:          fmt.Sprintf("active-topic-%03d", i),
+				Proposition:    fmt.Sprintf("Active engineering rule %d.", i),
+				EpistemicAuth:  AuthVerifiedSelf,
+				Commitment:     CommitHardDecision,
+				Status:         PosHeld,
+				EventIDs:       []string{fmt.Sprintf("ev2-act-%04d", i)},
+				EventCount:     1,
+				SourceRefs:     []string{fmt.Sprintf("chats/act-%03d", i)},
+				SourceRefCount: 1,
+				CreatedAt:      "2026-12-10T00:00:00Z",
+				UpdatedAt:      "2026-12-10T00:00:00Z",
+				LastTouchedAt:  "2026-12-10T00:00:00Z",
+			}
+		}
 		seedSnap := &PositionsSnapshot{
 			Version:     StateVersion,
 			UpdatedAt:   "2026-12-18T00:00:00Z",
 			LastSeq:     totalSeed,
 			ActiveMonth: "2026-12",
-			Positions:   map[string]*Position{},
+			Positions:   seedPositions,
 		}
 		if err := writeJSONAtomic(StoreDir(dir), PositionsFile, seedSnap); err != nil {
 			t.Fatal(err)
 		}
 
-		// Perform 10 incremental unit commits and assert fast O(1) commit latency
-		// (must NOT decompress the 12,000-event archives on each commit).
+		// First commit deterministically prunes all 5,000 aged terminal positions out of
+		// the hot snapshot; subsequent commits operate strictly on the bounded active set.
 		rel, err := AcquireFileLock(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
+		commitTime := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+		firstEv := StanceEvent{
+			EventID:        "ev2-inc-prune-trigger",
+			Kind:           EventKindExtract,
+			Day:            "2026-12-18",
+			RecordedAt:     "2026-12-18T12:00:00Z",
+			Source:         "S2",
+			Ref:            "chats/inc-trigger",
+			Domain:         DomainWork,
+			Topic:          "inc-topic-trigger",
+			SpeechAct:      ActDecide,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "Prune aged terminal positions from hot snapshot.",
+			Proposition:    "Prune aged terminal positions from hot snapshot.",
+			LinkerRelation: RelNew,
+		}
+		_, prunedSnap, _, err := AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{firstEv}, commitTime)
+		if err != nil {
+			rel()
+			t.Fatalf("prune trigger commit failed: %v", err)
+		}
+		if len(prunedSnap.Positions) != activeCount+1 {
+			rel()
+			t.Fatalf("hot positions after pruning aged terminals = %d, want %d", len(prunedSnap.Positions), activeCount+1)
+		}
+
+		// Measure steady-state latency and allocation ceiling over 10 subsequent commits.
+		var memBefore, memAfter runtime.MemStats
+		runtime.ReadMemStats(&memBefore)
 		t0 := time.Now()
 		for i := 0; i < 10; i++ {
 			ev := StanceEvent{
@@ -1433,24 +1512,32 @@ func TestStore_IncrementalCommitLargeHistoryBoundedAndCtxCancel(t *testing.T) {
 				Proposition:    fmt.Sprintf("Incremental commit rule %d.", i),
 				LinkerRelation: RelNew,
 			}
-			appended, snap, _, aerr := AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{ev}, time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC))
+			appended, snap, _, aerr := AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{ev}, commitTime)
 			if aerr != nil {
 				rel()
 				t.Fatalf("incremental commit %d failed: %v", i, aerr)
 			}
-			if len(appended) != 1 || appended[0].Seq != uint64(totalSeed+i+1) {
+			wantSeq := uint64(totalSeed + 1 + i + 1)
+			if len(appended) != 1 || appended[0].Seq != wantSeq {
 				rel()
-				t.Fatalf("commit %d seq=%v want %d", i, appended, totalSeed+i+1)
+				t.Fatalf("commit %d seq=%v want %d", i, appended, wantSeq)
 			}
-			if snap.LastSeq != uint64(totalSeed+i+1) {
+			if snap.LastSeq != wantSeq {
 				rel()
-				t.Fatalf("snap.LastSeq = %d, want %d", snap.LastSeq, totalSeed+i+1)
+				t.Fatalf("snap.LastSeq = %d, want %d", snap.LastSeq, wantSeq)
 			}
 		}
 		elapsed := time.Since(t0)
+		runtime.ReadMemStats(&memAfter)
 		rel()
 		if elapsed > 3*time.Second {
-			t.Fatalf("10 incremental commits over 12k archived events took %v, expected < 3s (archive reload regression)", elapsed)
+			t.Fatalf("10 incremental commits over 12k archived events + active positions took %v, expected < 3s", elapsed)
+		}
+		allocDeltaMiB := float64(memAfter.TotalAlloc-memBefore.TotalAlloc) / (1024 * 1024)
+		// 10 steady-state commits over ~130 active positions should allocate well under 32 MiB total
+		// (decompressing 12,000 archived events × 10 or retaining 5,000 positions would blow past this).
+		if allocDeltaMiB > 32.0 {
+			t.Fatalf("10 incremental commits allocated %.2f MiB, expected < 32 MiB", allocDeltaMiB)
 		}
 
 		// Cross-month rotation check: committing in 2027-01 rotates 2026-12 events.jsonl.
@@ -1487,7 +1574,7 @@ func TestStore_IncrementalCommitLargeHistoryBoundedAndCtxCancel(t *testing.T) {
 		}
 	})
 
-	t.Run("mid_file_corruption_quarantined_and_forget_heals_position_residue_and_orphan_tmps", func(t *testing.T) {
+	t.Run("mid_file_corruption_quarantined_metadata_only_and_zero_forgotten_residue", func(t *testing.T) {
 		dir := t.TempDir()
 		sub := StoreDir(dir)
 		if err := os.MkdirAll(sub, 0o700); err != nil {
@@ -1529,8 +1616,15 @@ func TestStore_IncrementalCommitLargeHistoryBoundedAndCtxCancel(t *testing.T) {
 		}
 		b1, _ := json.Marshal(ev1)
 		b2, _ := json.Marshal(ev2)
-		raw := string(b1) + "\n{corrupt_mid_line_broken_json\n" + string(b2) + "\n"
+		// Embed a forgotten ref and sensitive sentinel inside the corrupt mid-file line,
+		// AND plant a legacy raw quarantine file containing another sensitive sentinel.
+		corruptLine := `{"event_id":"ev2-broken","ref":"chats/srcbad-corrupt","reaction_quote":"PRIVATE_CORRUPT_PAYLOAD_SENTINEL`
+		raw := string(b1) + "\n" + corruptLine + "\n" + string(b2) + "\n"
 		if err := os.WriteFile(EventsPath(dir), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		legacyCorruptPath := filepath.Join(sub, "events.corrupt-legacy.jsonl")
+		if err := os.WriteFile(legacyCorruptPath, []byte(`{"ref":"chats/srcbad-legacy","text":"LEGACY_PRIVATE_SENTINEL"`+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		// Plant an orphan tmp file and a crash-residual position referencing a source already absent from events.
@@ -1555,7 +1649,8 @@ func TestStore_IncrementalCommitLargeHistoryBoundedAndCtxCancel(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// ForgetSources on srcbad succeeds even with mid-file corruption (quarantines bad line & cleans orphan tmp).
+		// ForgetSources on srcbad succeeds over mid-file corruption, writes metadata-only
+		// quarantine (zero raw text or ref), scrubs legacy raw quarantine files, and cleans orphan tmp.
 		removed, err := ForgetSources(dir, func(ref string) bool { return strings.HasPrefix(ref, "chats/srcbad-") })
 		if err != nil || removed == 0 {
 			t.Fatalf("ForgetSources over mid-corrupt file = (%d, %v), want (>0, nil)", removed, err)
@@ -1563,9 +1658,26 @@ func TestStore_IncrementalCommitLargeHistoryBoundedAndCtxCancel(t *testing.T) {
 		if _, err := os.Stat(orphanTmp); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("expected orphan tmp file to be removed during ForgetSources")
 		}
-		matches, _ := filepath.Glob(filepath.Join(sub, "events.corrupt-*.jsonl"))
-		if len(matches) != 1 {
-			t.Fatalf("expected 1 quarantine file for mid-file corruption, got %v", matches)
+		// Verify EVERY file under stance-shadow-v2/ contains ZERO forgotten refs or sensitive payloads.
+		if werr := filepath.Walk(sub, func(p string, info os.FileInfo, err error) error {
+			if err != nil || info.IsDir() {
+				return err
+			}
+			data, rerr := os.ReadFile(p)
+			if rerr != nil {
+				return rerr
+			}
+			for _, forbidden := range []string{"srcbad", "PRIVATE_CORRUPT_PAYLOAD_SENTINEL", "LEGACY_PRIVATE_SENTINEL"} {
+				if strings.Contains(string(data), forbidden) {
+					t.Errorf("forgotten payload %q leaked in %s", forbidden, filepath.Base(p))
+				}
+			}
+			if strings.HasPrefix(filepath.Base(p), "events.corrupt-") && !isMetadataOnlyQuarantineFile(p) {
+				t.Errorf("quarantine file %s is not strictly metadata-only: %s", filepath.Base(p), string(data))
+			}
+			return nil
+		}); werr != nil {
+			t.Fatal(werr)
 		}
 
 		// ForgetSources on srcghost heals crash-left positions.json residue even with 0 event hits.
@@ -1717,4 +1829,955 @@ func writeTestGzipArchive(path string, events []StanceEvent) error {
 		return err
 	}
 	return f.Close()
+}
+
+// TestStore_TornTailBeforeAppendAndCorruptArchiveResilience verifies:
+//   - Appending onto an active events.jsonl with a torn unterminated tail repairs
+//     the tail first so the new event never concatenates into a corrupt line, and
+//     full FoldEvents(LoadEventsAndRepair) matches the incremental snapshot.
+//   - Rotating an active file that had a torn tail repairs it before gzipping so
+//     subsequent ForgetSources succeeds cleanly.
+//   - Corrupt lines inside an existing gzip archive are skipped cleanly rather than
+//     blocking ForgetSources or bootstrap recovery.
+func TestStore_TornTailBeforeAppendAndCorruptArchiveResilience(t *testing.T) {
+	t.Run("torn_tail_repaired_before_incremental_append_and_matches_full_fold", func(t *testing.T) {
+		dir := t.TempDir()
+		t1 := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+		t2 := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+
+		ev1 := StanceEvent{
+			EventID:        "ev2-torn-1",
+			Kind:           EventKindExtract,
+			Day:            "2026-12-10",
+			RecordedAt:     t1.Format(time.RFC3339),
+			Source:         "S2",
+			Ref:            "chats/dm-tail-1",
+			Domain:         DomainWork,
+			Topic:          "deploy gate",
+			SpeechAct:      ActDecide,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "Require canary verification before full rollout.",
+			Proposition:    "Require canary verification before full rollout.",
+			LinkerRelation: RelNew,
+		}
+		rel, err := AcquireFileLock(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{ev1}, t1); err != nil {
+			rel()
+			t.Fatal(err)
+		}
+		rel()
+
+		// Inject a torn unterminated JSON tail directly into events.jsonl (simulating SIGKILL / short write).
+		f, err := os.OpenFile(EventsPath(dir), os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(`{"event_id":"ev2-torn-half","ref":"chats/dm-torn","proposition":"cut`); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		_ = f.Close()
+
+		// Append event 2 incrementally; torn tail must be repaired BEFORE appending.
+		ev2 := StanceEvent{
+			EventID:        "ev2-torn-2",
+			Kind:           EventKindExtract,
+			Day:            "2026-12-11",
+			RecordedAt:     t2.Format(time.RFC3339),
+			Source:         "S2",
+			Ref:            "chats/dm-tail-2",
+			Domain:         DomainWork,
+			Topic:          "backup policy",
+			SpeechAct:      ActDecide,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "Keep encrypted off-host backups daily.",
+			Proposition:    "Keep encrypted off-host backups daily.",
+			LinkerRelation: RelNew,
+		}
+		rel2, err := AcquireFileLock(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		appended, snap, _, err := AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{ev2}, t2)
+		rel2()
+		if err != nil || len(appended) != 1 {
+			t.Fatalf("append after torn tail = (%d, %v), want (1, nil)", len(appended), err)
+		}
+
+		// Verify ev2 is cleanly parseable and full fold equals incremental snapshot.
+		repairedEvs, tornAfter, err := LoadEventsAndRepair(dir)
+		if err != nil || tornAfter || len(repairedEvs) != 2 {
+			t.Fatalf("LoadEventsAndRepair = (len=%d torn=%v err=%v), want (2, false, nil)", len(repairedEvs), tornAfter, err)
+		}
+		fullPos, _ := FoldEvents(repairedEvs, t2)
+		if !reflect.DeepEqual(snap.Positions, fullPos) {
+			t.Fatalf("incremental snapshot diverged from full FoldEvents after torn-tail append:\ninc=%+v\nfull=%+v", snap.Positions, fullPos)
+		}
+	})
+
+	t.Run("torn_tail_repaired_before_cross_month_rotation_and_forget_succeeds", func(t *testing.T) {
+		dir := t.TempDir()
+		tDec := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+		tJan := time.Date(2027, 1, 5, 10, 0, 0, 0, time.UTC)
+
+		evDec := StanceEvent{
+			EventID:        "ev2-rot-dec",
+			Kind:           EventKindExtract,
+			Day:            "2026-12-20",
+			RecordedAt:     tDec.Format(time.RFC3339),
+			Source:         "S2",
+			Ref:            "chats/srcrot-dec",
+			Domain:         DomainWork,
+			Topic:          "rotation test",
+			SpeechAct:      ActAssert,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "Keep monthly archives clean.",
+			Proposition:    "Keep monthly archives clean.",
+			LinkerRelation: RelNew,
+		}
+		rel, _ := AcquireFileLock(dir)
+		if _, _, _, err := AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{evDec}, tDec); err != nil {
+			rel()
+			t.Fatal(err)
+		}
+		rel()
+
+		// Inject a torn tail right before cross-month rotation.
+		f, err := os.OpenFile(EventsPath(dir), os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.WriteString(`{"event_id":"ev2-torn-before-rot","ref":"chats/srcrot-torn`)
+		_ = f.Close()
+
+		evJan := StanceEvent{
+			EventID:        "ev2-rot-jan",
+			Kind:           EventKindExtract,
+			Day:            "2027-01-05",
+			RecordedAt:     tJan.Format(time.RFC3339),
+			Source:         "S2",
+			Ref:            "chats/srckeep-jan",
+			Domain:         DomainWork,
+			Topic:          "january rule",
+			SpeechAct:      ActAssert,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "Start new month cleanly.",
+			Proposition:    "Start new month cleanly.",
+			LinkerRelation: RelNew,
+		}
+		rel2, _ := AcquireFileLock(dir)
+		if _, _, _, err := AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{evJan}, tJan); err != nil {
+			rel2()
+			t.Fatalf("cross-month append after torn tail err: %v", err)
+		}
+		rel2()
+
+		rem, err := ForgetSources(dir, func(ref string) bool { return strings.HasPrefix(ref, "chats/srcrot-") })
+		if err != nil || rem != 1 {
+			t.Fatalf("ForgetSources after torn-tail rotation = (%d, %v), want (1, nil)", rem, err)
+		}
+		evs, _, err := LoadEventsReadOnly(dir)
+		if err != nil || len(evs) != 1 || evs[0].Ref != "chats/srckeep-jan" {
+			t.Fatalf("events after forget = %+v (err=%v)", evs, err)
+		}
+	})
+
+	t.Run("corrupt_line_inside_gzip_archive_skipped_without_blocking_forget", func(t *testing.T) {
+		dir := t.TempDir()
+		archDir := ArchivePath(dir)
+		if err := os.MkdirAll(archDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		evBad := StanceEvent{
+			EventID:        "ev2-arch-bad",
+			Seq:            1,
+			Kind:           EventKindExtract,
+			Day:            "2026-11-01",
+			RecordedAt:     "2026-11-01T10:00:00Z",
+			Source:         "S2",
+			Ref:            "chats/srcarchbad-1",
+			Domain:         DomainWork,
+			Topic:          "drop me",
+			SpeechAct:      ActAssert,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "Archived event to forget.",
+			Proposition:    "Archived event to forget.",
+			LinkerRelation: RelNew,
+		}
+		evGood := StanceEvent{
+			EventID:        "ev2-arch-good",
+			Seq:            2,
+			Kind:           EventKindExtract,
+			Day:            "2026-11-02",
+			RecordedAt:     "2026-11-02T10:00:00Z",
+			Source:         "S2",
+			Ref:            "chats/srcarchkeep-2",
+			Domain:         DomainWork,
+			Topic:          "keep me",
+			SpeechAct:      ActAssert,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "Archived event to keep.",
+			Proposition:    "Archived event to keep.",
+			LinkerRelation: RelNew,
+		}
+		bBad, _ := json.Marshal(evBad)
+		bGood, _ := json.Marshal(evGood)
+		archPath := filepath.Join(archDir, "events-2026-11-corrupt.jsonl.gz")
+		f, err := os.OpenFile(archPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gw := gzip.NewWriter(f)
+		_, _ = gw.Write(append(bBad, '\n'))
+		_, _ = gw.Write([]byte("{corrupt_archive_line_broken_json\n"))
+		_, _ = gw.Write(append(bGood, '\n'))
+		_ = gw.Close()
+		_ = f.Close()
+
+		rem, err := ForgetSources(dir, func(ref string) bool { return strings.HasPrefix(ref, "chats/srcarchbad-") })
+		if err != nil || rem != 1 {
+			t.Fatalf("ForgetSources over corrupt archive = (%d, %v), want (1, nil)", rem, err)
+		}
+		evs, _, err := LoadEventsAndRepair(dir)
+		if err != nil || len(evs) != 1 || evs[0].Ref != "chats/srcarchkeep-2" {
+			t.Fatalf("surviving archive events = %+v (err=%v)", evs, err)
+		}
+	})
+}
+
+// TestStore_IncrementalEqualsFullRandomMultiBatchAndCrashReconcile verifies:
+//   - Across 25 randomized batches spanning 150 days (covering corroborate, refine,
+//     contested, exploring->held promotion, 30d/60d/90d/120d decay & terminal pruning,
+//     and duplicate EventID/IdempotencyKey retries), incremental positions.json stays
+//     field-for-field equal to FoldEvents(LoadEventsAndRepair).
+//   - Recovering from a simulated crash between events.jsonl append and positions.json
+//     write reconciles gap events cleanly, keeps Seq strictly monotonic, avoids
+//     duplicate positions on IdempotencyKey retry, and matches full FoldEvents.
+func TestStore_IncrementalEqualsFullRandomMultiBatchAndCrashReconcile(t *testing.T) {
+	t.Run("random_multi_batch_incremental_equals_full_fold", func(t *testing.T) {
+		dir := t.TempDir()
+		rng := rand.New(rand.NewSource(42))
+		baseTime := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
+		topics := []string{"release gate", "database tier", "alert routing", "cache ttl", "backup schedule"}
+		var priorEvs []StanceEvent
+
+		for batch := 0; batch < 25; batch++ {
+			batchTime := baseTime.Add(time.Duration(batch*6) * 24 * time.Hour)
+			dayStr := batchTime.Format("2006-01-02")
+			tsStr := batchTime.Format(time.RFC3339)
+
+			// Snapshot currently active candidate positions (same view as live Linker).
+			curSnap, err := LoadPositions(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var activeIDs []string
+			for id, p := range curSnap.Positions {
+				if p != nil && (p.Status == PosHeld || p.Status == PosExploring || p.Status == PosContested) {
+					activeIDs = append(activeIDs, id)
+				}
+			}
+			// Sort for deterministic PRNG selection order.
+			for i := 0; i < len(activeIDs); i++ {
+				for j := i + 1; j < len(activeIDs); j++ {
+					if activeIDs[j] < activeIDs[i] {
+						activeIDs[i], activeIDs[j] = activeIDs[j], activeIDs[i]
+					}
+				}
+			}
+
+			var incoming []StanceEvent
+			count := 2 + rng.Intn(3)
+			for k := 0; k < count; k++ {
+				// Occasionally inject a duplicate of a prior event (same EventID or same IdempotencyKey).
+				if len(priorEvs) > 0 && rng.Intn(5) == 0 {
+					dup := priorEvs[rng.Intn(len(priorEvs))].Clone()
+					if rng.Intn(2) == 0 {
+						dup.EventID = fmt.Sprintf("ev2-rephrased-%d-%d", batch, k)
+						dup.Proposition = dup.Proposition + " (rephrased retry)"
+					}
+					incoming = append(incoming, dup)
+					continue
+				}
+
+				topic := topics[rng.Intn(len(topics))]
+				ev := StanceEvent{
+					Kind:           EventKindExtract,
+					Day:            dayStr,
+					RecordedAt:     tsStr,
+					Source:         "S2",
+					Ref:            fmt.Sprintf("chats/rand-b%02d-k%d", batch, k),
+					Domain:         DomainWork,
+					Topic:          topic,
+					EpistemicAuth:  AuthVerifiedSelf,
+					IdempotencyKey: fmt.Sprintf("idem-rand-%02d-%d", batch, k),
+				}
+
+				mode := rng.Intn(6)
+				if len(activeIDs) == 0 || mode == 0 {
+					// Fresh exploring or held position.
+					if rng.Intn(2) == 0 {
+						ev.SpeechAct = ActProbe
+						ev.Commitment = CommitExploring
+						ev.ReactionQuote = fmt.Sprintf("Should we evaluate %s option %d?", topic, batch*10+k)
+						ev.Proposition = fmt.Sprintf("Evaluate %s option %d.", topic, batch*10+k)
+					} else {
+						ev.SpeechAct = ActDecide
+						ev.Commitment = CommitHardDecision
+						ev.ReactionQuote = fmt.Sprintf("Keep %s policy baseline %d.", topic, batch*10+k)
+						ev.Proposition = fmt.Sprintf("Keep %s policy baseline %d.", topic, batch*10+k)
+					}
+					ev.LinkerRelation = RelNew
+				} else {
+					tid := activeIDs[rng.Intn(len(activeIDs))]
+					target := curSnap.Positions[tid]
+					switch mode {
+					case 1:
+						// Compatible corroborate (tests exploring->held promotion + dedup, and held corroborate).
+						ev.SpeechAct = ActDecide
+						ev.Commitment = CommitHardDecision
+						ev.ReactionQuote = target.Proposition
+						ev.Proposition = target.Proposition
+						ev.LinkerRelation = RelCorroborate
+						ev.LinkedPositionID = tid
+					case 2:
+						// Additive refine.
+						ev.SpeechAct = ActAssert
+						ev.Commitment = CommitHardDecision
+						ev.ReactionQuote = target.Proposition + " with audit metrics."
+						ev.Proposition = target.Proposition + " with audit metrics."
+						ev.LinkerRelation = RelRefine
+						ev.LinkedPositionID = tid
+					case 3:
+						// Contradictory decision attempting refine/corroborate -> contested.
+						ev.SpeechAct = ActDecide
+						ev.Commitment = CommitHardDecision
+						ev.ReactionQuote = fmt.Sprintf("Do not keep %s baseline; replace with alternative %d.", topic, batch)
+						ev.Proposition = fmt.Sprintf("Do not keep %s baseline; replace with alternative %d.", topic, batch)
+						if rng.Intn(2) == 0 {
+							ev.LinkerRelation = RelRefine
+						} else {
+							ev.LinkerRelation = RelCorroborate
+						}
+						ev.LinkedPositionID = tid
+					case 4:
+						// Explicit self-retract supersede or contest_ignored.
+						if target.Status == PosContested {
+							ev.Kind = EventKindContestIgnored
+							ev.LinkedPositionID = tid
+							ev.Proposition = "ignored"
+						} else {
+							ev.SpeechAct = ActRetract
+							ev.Commitment = CommitHardDecision
+							ev.Topic = target.Topic
+							ev.ReactionQuote = fmt.Sprintf("I retract my earlier %s decision and adopt plan %d.", target.Topic, batch)
+							ev.Proposition = fmt.Sprintf("Adopt updated %s plan %d.", target.Topic, batch)
+							ev.SupersedeBasis = SupersedeBasisSelfRetract
+							ev.LinkerRelation = RelExplicitSupersede
+							ev.LinkedPositionID = tid
+						}
+					default:
+						// Conditional coexist with distinct condition.
+						ev.SpeechAct = ActCondition
+						ev.Commitment = CommitConditional
+						ev.Condition = fmt.Sprintf("When batch %d feature flag is active.", batch)
+						ev.ReactionQuote = fmt.Sprintf("Apply %s rule variant %d under flag.", topic, batch)
+						ev.Proposition = fmt.Sprintf("Apply %s rule variant %d.", topic, batch)
+						ev.LinkerRelation = RelCoexistConditional
+						ev.LinkedPositionID = tid
+					}
+				}
+				incoming = append(incoming, ev)
+			}
+
+			rel, err := AcquireFileLock(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			appended, snap, _, err := AppendAndFoldIncrementalLocked(context.Background(), dir, incoming, batchTime)
+			rel()
+			if err != nil {
+				t.Fatalf("batch %d incremental commit failed: %v", batch, err)
+			}
+			priorEvs = append(priorEvs, appended...)
+
+			// Full rebuild from disk MUST equal incremental snapshot field-for-field after every batch.
+			allEvs, _, err := LoadEventsAndRepair(dir)
+			if err != nil {
+				t.Fatalf("batch %d LoadEventsAndRepair err: %v", batch, err)
+			}
+			fullPos, _ := FoldEvents(allEvs, batchTime)
+			if !reflect.DeepEqual(snap.Positions, fullPos) {
+				t.Fatalf("batch %d incremental != full FoldEvents:\ninc_count=%d full_count=%d\ninc=%+v\nfull=%+v",
+					batch, len(snap.Positions), len(fullPos), snap.Positions, fullPos)
+			}
+		}
+	})
+
+	t.Run("crash_between_events_append_and_positions_write_reconciles_without_dupes", func(t *testing.T) {
+		dir := t.TempDir()
+		t1 := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+		t2 := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+
+		// Commit batch 1 cleanly (Seq=1).
+		ev1 := StanceEvent{
+			EventID:        "ev2-crash-1",
+			Kind:           EventKindExtract,
+			Day:            "2026-12-10",
+			RecordedAt:     t1.Format(time.RFC3339),
+			Source:         "S2",
+			Ref:            "chats/dm-crash-1",
+			Domain:         DomainWork,
+			Topic:          "retry policy",
+			SpeechAct:      ActDecide,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "Always use exponential backoff.",
+			Proposition:    "Use exponential backoff for retries.",
+			LinkerRelation: RelNew,
+			IdempotencyKey: "idem-crash-1",
+		}
+		rel, _ := AcquireFileLock(dir)
+		if _, _, _, err := AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{ev1}, t1); err != nil {
+			rel()
+			t.Fatal(err)
+		}
+		rel()
+
+		// Simulate crash AFTER events.jsonl fsync (Seq=2 written) and BEFORE positions.json rename.
+		orphanEv := StanceEvent{
+			EventID:        "ev2-crash-orphan-2",
+			Seq:            2,
+			Kind:           EventKindExtract,
+			Day:            "2026-12-11",
+			RecordedAt:     t2.Format(time.RFC3339),
+			Source:         "S2",
+			Ref:            "chats/dm-crash-2",
+			Domain:         DomainWork,
+			Topic:          "timeout policy",
+			SpeechAct:      ActDecide,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "Cap RPC timeouts at 30 seconds.",
+			Proposition:    "Cap RPC timeouts at 30 seconds.",
+			LinkerRelation: RelNew,
+			IdempotencyKey: "idem-crash-2",
+		}
+		b, _ := json.Marshal(orphanEv)
+		f, err := os.OpenFile(EventsPath(dir), os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.Write(append(b, '\n'))
+		_ = f.Close()
+
+		// Rerun submits a slightly rephrased retry of the SAME unit (different EventID, SAME IdempotencyKey)
+		// PLUS a brand-new event (IdempotencyKey = idem-crash-3).
+		retryRephrased := StanceEvent{
+			EventID:        "ev2-crash-retry-rephrased",
+			Kind:           EventKindExtract,
+			Day:            "2026-12-11",
+			RecordedAt:     t2.Format(time.RFC3339),
+			Source:         "S2",
+			Ref:            "chats/dm-crash-2",
+			Domain:         DomainWork,
+			Topic:          "timeout policy",
+			SpeechAct:      ActDecide,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "Cap RPC timeouts at 30 seconds.",
+			Proposition:    "Enforce a 30-second RPC timeout cap.",
+			LinkerRelation: RelNew,
+			IdempotencyKey: "idem-crash-2",
+		}
+		ev3 := StanceEvent{
+			EventID:        "ev2-crash-3",
+			Kind:           EventKindExtract,
+			Day:            "2026-12-11",
+			RecordedAt:     t2.Format(time.RFC3339),
+			Source:         "S2",
+			Ref:            "chats/dm-crash-3",
+			Domain:         DomainWork,
+			Topic:          "logging format",
+			SpeechAct:      ActAssert,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "Emit structured JSON logs in production.",
+			Proposition:    "Emit structured JSON logs in production.",
+			LinkerRelation: RelNew,
+			IdempotencyKey: "idem-crash-3",
+		}
+
+		rel2, _ := AcquireFileLock(dir)
+		appended, snap, _, err := AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{retryRephrased, ev3}, t2)
+		rel2()
+		if err != nil {
+			t.Fatalf("reconcile commit err: %v", err)
+		}
+		// retryRephrased MUST be deduplicated by reconciled IdempotencyKey; only ev3 appends with Seq=3.
+		if len(appended) != 1 || appended[0].EventID != ev3.EventID || appended[0].Seq != 3 {
+			t.Fatalf("appended after crash reconcile = %+v, want only ev3 with Seq=3", appended)
+		}
+		if snap.LastSeq != 3 || len(snap.Positions) != 3 {
+			t.Fatalf("reconciled snap LastSeq=%d positions=%d, want 3/3", snap.LastSeq, len(snap.Positions))
+		}
+		allEvs, _, err := LoadEventsAndRepair(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Verify strictly monotonic Seq across all stored events (1, 2, 3).
+		if len(allEvs) != 3 || allEvs[0].Seq != 1 || allEvs[1].Seq != 2 || allEvs[2].Seq != 3 {
+			t.Fatalf("stored events Seq not strictly monotonic: %+v", allEvs)
+		}
+		fullPos, _ := FoldEvents(allEvs, t2)
+		if !reflect.DeepEqual(snap.Positions, fullPos) {
+			t.Fatalf("reconciled incremental snapshot != full FoldEvents")
+		}
+	})
+}
+
+// TestRedline_CorroborateContradictionGuardAndExploringDedup verifies:
+//   - A contradictory verified_self decision mislabeled as RelCorroborate against
+//     an existing held position MUST downgrade to RelContested with dual retention
+//     (never absorbed into the existing held position).
+//   - Neutral Chinese compounds ("改进", "非常", "无缝", "不仅") do NOT trigger
+//     false negation flips, while explicit multi-char negation phrases do.
+//   - Repeated compatible qualified corroborations targeting the same exploring
+//     position merge into its existing promoted held position rather than creating
+//     duplicate held records.
+func TestRedline_CorroborateContradictionGuardAndExploringDedup(t *testing.T) {
+	t.Run("contradictory_corroborate_downgrades_to_contested_dual_retained", func(t *testing.T) {
+		evHeld := StanceEvent{
+			EventID:        "ev2-corr-base",
+			Seq:            1,
+			Kind:           EventKindExtract,
+			Day:            "2026-12-01",
+			RecordedAt:     "2026-12-01T10:00:00Z",
+			Source:         "S2",
+			Ref:            "chats/dm-db1",
+			Domain:         DomainWork,
+			Topic:          "primary database",
+			SpeechAct:      ActDecide,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "Keep Postgres as the primary database.",
+			Proposition:    "Keep Postgres as the primary database.",
+			LinkerRelation: RelNew,
+		}
+		baseMap, _ := FoldEvents([]StanceEvent{evHeld}, time.Time{})
+		var baseID string
+		for id := range baseMap {
+			baseID = id
+		}
+
+		evOpposite := StanceEvent{
+			EventID:          "ev2-corr-opposite",
+			Seq:              2,
+			Kind:             EventKindExtract,
+			Day:              "2026-12-10",
+			RecordedAt:       "2026-12-10T10:00:00Z",
+			Source:           "S2",
+			Ref:              "chats/dm-db2",
+			Domain:           DomainWork,
+			Topic:            "primary database",
+			SpeechAct:        ActDecide,
+			EpistemicAuth:    AuthVerifiedSelf,
+			Commitment:       CommitHardDecision,
+			ReactionQuote:    "Use SQLite as the primary database.",
+			Proposition:      "Use SQLite as the primary database.",
+			LinkerRelation:   RelCorroborate,
+			LinkedPositionID: baseID,
+		}
+		dec, silentBlocked, _ := EnforceLinkDecision(evOpposite, LinkDecision{
+			Relation:         RelCorroborate,
+			TargetPositionID: baseID,
+		}, baseMap)
+		if !silentBlocked || dec.Relation != RelContested {
+			t.Fatalf("contradictory corroborate guard = (%q, silentBlocked=%v), want (contested, true)", dec.Relation, silentBlocked)
+		}
+		folded, stats := FoldEvents([]StanceEvent{evHeld, evOpposite}, time.Time{})
+		if stats.SilentSupersedeBlocked == 0 {
+			t.Fatalf("expected SilentSupersedeBlocked > 0 on contradictory corroborate")
+		}
+		if sum := SummarizePositions(folded); sum.Contested != 2 || sum.Held != 0 {
+			t.Fatalf("expected dual contested retention, got summary=%+v", sum)
+		}
+		// Original held record MUST NOT absorb the contradicting event into its provenance.
+		if len(folded[baseID].EventIDs) != 1 || folded[baseID].EventIDs[0] != evHeld.EventID {
+			t.Fatalf("original position absorbed contradicting event: EventIDs=%v", folded[baseID].EventIDs)
+		}
+	})
+
+	t.Run("neutral_chinese_compounds_not_false_negation_while_phrases_match", func(t *testing.T) {
+		for _, neutral := range []string{
+			"改进线上监控指标覆盖率",
+			"无缝升级网关配置",
+			"非常重视数据一致性",
+			"不仅支持批量导入也支持单条更新",
+		} {
+			if hasNegationSignal(neutral) {
+				t.Fatalf("neutral compound %q falsely triggered hasNegationSignal", neutral)
+			}
+		}
+		for _, neg := range []string{
+			"不要在周五晚间发布",
+			"改用异步队列处理告警",
+			"停用旧版同步接口",
+		} {
+			if !hasNegationSignal(neg) {
+				t.Fatalf("explicit negation %q missed by hasNegationSignal", neg)
+			}
+		}
+	})
+
+	t.Run("repeated_corroborate_on_exploring_merges_into_single_promoted_held", func(t *testing.T) {
+		evProbe := StanceEvent{
+			EventID:        "ev2-exp-dedup-0",
+			Seq:            1,
+			Kind:           EventKindExtract,
+			Day:            "2026-12-01",
+			RecordedAt:     "2026-12-01T10:00:00Z",
+			Source:         "S2",
+			Ref:            "chats/dm-exp-0",
+			Domain:         DomainWork,
+			Topic:          "edge caching",
+			SpeechAct:      ActProbe,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitExploring,
+			ReactionQuote:  "Should we evaluate edge caching for static assets?",
+			Proposition:    "Evaluate edge caching for static assets.",
+			LinkerRelation: RelNew,
+		}
+		initMap, _ := FoldEvents([]StanceEvent{evProbe}, time.Time{})
+		var expID string
+		for id := range initMap {
+			expID = id
+		}
+
+		evDec1 := StanceEvent{
+			EventID:          "ev2-exp-dedup-1",
+			Seq:              2,
+			Kind:             EventKindExtract,
+			Day:              "2026-12-05",
+			RecordedAt:       "2026-12-05T10:00:00Z",
+			Source:           "S2",
+			Ref:              "chats/dm-exp-1",
+			Domain:           DomainWork,
+			Topic:            "edge caching",
+			SpeechAct:        ActDecide,
+			EpistemicAuth:    AuthVerifiedSelf,
+			Commitment:       CommitHardDecision,
+			ReactionQuote:    "Enable edge caching for static assets.",
+			Proposition:      "Enable edge caching for static assets.",
+			LinkerRelation:   RelCorroborate,
+			LinkedPositionID: expID,
+		}
+		evDec2 := StanceEvent{
+			EventID:          "ev2-exp-dedup-2",
+			Seq:              3,
+			Kind:             EventKindExtract,
+			Day:              "2026-12-06",
+			RecordedAt:       "2026-12-06T10:00:00Z",
+			Source:           "S2",
+			Ref:              "chats/dm-exp-2",
+			Domain:           DomainWork,
+			Topic:            "edge caching",
+			SpeechAct:        ActDecide,
+			EpistemicAuth:    AuthVerifiedSelf,
+			Commitment:       CommitHardDecision,
+			ReactionQuote:    "Enable edge caching for static assets with 10m TTL.",
+			Proposition:      "Enable edge caching for static assets with 10m TTL.",
+			LinkerRelation:   RelCorroborate,
+			LinkedPositionID: expID,
+		}
+
+		folded, _ := FoldEvents([]StanceEvent{evProbe, evDec1, evDec2}, time.Time{})
+		if len(folded) != 2 {
+			t.Fatalf("expected 2 positions (1 exploring + 1 merged held), got %d", len(folded))
+		}
+		if folded[expID].Status != PosExploring || len(folded[expID].PromotedToIDs) != 1 {
+			t.Fatalf("exploring record unexpected state: %+v", folded[expID])
+		}
+		promoted := folded[folded[expID].PromotedToIDs[0]]
+		if promoted == nil || promoted.Status != PosHeld || promoted.EventCount != 2 {
+			t.Fatalf("promoted held record mismatch: %+v", promoted)
+		}
+	})
+}
+
+// TestRedline_ShortRebuttalQuestionAndOrigLineGap verifies:
+//   - Interrogative short owner lines ("不行吗？", "不行吗") are rejected rather
+//     than accepted as a veto/rebuttal.
+//   - Adjacency checks use original UnitLine.N distance so two turns separated by
+//     a large windowing gap (e.g. N=10 and N=320) are rejected as unadjacent.
+func TestRedline_ShortRebuttalQuestionAndOrigLineGap(t *testing.T) {
+	t.Run("rhetorical_question_short_line_rejected", func(t *testing.T) {
+		for _, qLine := range []string{"不行吗？", "不行吗", "No?"} {
+			bodyLines := []UnitLine{
+				{N: 1, Speaker: "Pat", Body: "Should we skip staging checks tonight?", IsOther: true},
+				{N: 2, Speaker: "Owner", Body: qLine, IsOwner: true},
+			}
+			src := SpeakerContext{
+				Source:          "S2",
+				Ref:             "chats/room-rhet",
+				Day:             "2026-12-18",
+				SpeakerStatus:   AuthVerifiedSelf,
+				SpeakerVerified: true,
+				BodyLines:       bodyLines,
+			}
+			rq := "不行"
+			if qLine == "No?" {
+				rq = "No"
+			}
+			out := ValidateCandidate(Candidate{
+				Domain:        DomainWork,
+				Topic:         "staging checks",
+				SpeechAct:     ActVeto,
+				Commitment:    CommitHardDecision,
+				Stimulus:      &StimulusContext{SpeakerRole: StimulusRoleOther, Quote: "Should we skip staging checks tonight?"},
+				ReactionQuote: rq,
+				Proposition:   "Do not skip staging checks.",
+			}, src)
+			if out.Reject != RejectShortRebuttalAmbiguous {
+				t.Fatalf("question line %q reject = %q, want %q", qLine, out.Reject, RejectShortRebuttalAmbiguous)
+			}
+		}
+	})
+
+	t.Run("window_gap_original_line_number_rejected_as_unadjacent", func(t *testing.T) {
+		bodyLines := []UnitLine{
+			{N: 10, Speaker: "Pat", Body: "Should we turn off rate limiting on the gateway?", IsOther: true},
+			{N: 320, Speaker: "Owner", Body: "不行", IsOwner: true},
+		}
+		src := SpeakerContext{
+			Source:          "S2",
+			Ref:             "chats/room-gap",
+			Day:             "2026-12-18",
+			SpeakerStatus:   AuthVerifiedSelf,
+			SpeakerVerified: true,
+			BodyLines:       bodyLines,
+		}
+		out := ValidateCandidate(Candidate{
+			Domain:        DomainWork,
+			Topic:         "rate limiting",
+			SpeechAct:     ActVeto,
+			Commitment:    CommitHardDecision,
+			Stimulus:      &StimulusContext{SpeakerRole: StimulusRoleOther, Quote: "Should we turn off rate limiting on the gateway?"},
+			ReactionQuote: "不行",
+			Proposition:   "Keep rate limiting enabled.",
+		}, src)
+		if out.Reject != RejectShortRebuttalUnadjacent {
+			t.Fatalf("distant original line gap reject = %q, want %q", out.Reject, RejectShortRebuttalUnadjacent)
+		}
+	})
+}
+
+// TestStore_RotationErrorPreservesMonthAndPendingForgetsNoResurrection verifies:
+//   - When cross-month rotation fails, ActiveMonth is NOT advanced so the next
+//     commit retries rotation cleanly once the failure clears.
+//   - An interrupted ForgetSources pass that left PendingForgets in positions.json
+//     before rewriting events/archives is auto-drained on the next ForgetSources,
+//     preventing the earlier forgotten source from resurrecting.
+func TestStore_RotationErrorPreservesMonthAndPendingForgetsNoResurrection(t *testing.T) {
+	t.Run("cross_month_rotation_failure_preserves_active_month_for_retry", func(t *testing.T) {
+		dir := t.TempDir()
+		tDec := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+		tJan := time.Date(2027, 1, 3, 10, 0, 0, 0, time.UTC)
+
+		rel, _ := AcquireFileLock(dir)
+		_, _, _, err := AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{{
+			EventID:        "ev2-rf-dec",
+			Kind:           EventKindExtract,
+			Day:            "2026-12-20",
+			RecordedAt:     tDec.Format(time.RFC3339),
+			Source:         "S2",
+			Ref:            "chats/rf-1",
+			Domain:         DomainWork,
+			Topic:          "month check",
+			SpeechAct:      ActAssert,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "December event.",
+			Proposition:    "December event.",
+			LinkerRelation: RelNew,
+		}}, tDec)
+		rel()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Plant a regular file at ArchivePath(dir) so MkdirAll fails cross-platform (root-safe).
+		archPath := ArchivePath(dir)
+		if err := os.WriteFile(archPath, []byte("blocker"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		rel2, _ := AcquireFileLock(dir)
+		_, snapFail, _, err := AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{{
+			EventID:        "ev2-rf-jan1",
+			Kind:           EventKindExtract,
+			Day:            "2027-01-03",
+			RecordedAt:     tJan.Format(time.RFC3339),
+			Source:         "S2",
+			Ref:            "chats/rf-2",
+			Domain:         DomainWork,
+			Topic:          "january retry",
+			SpeechAct:      ActAssert,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "January event while archive blocked.",
+			Proposition:    "January event while archive blocked.",
+			LinkerRelation: RelNew,
+		}}, tJan)
+		rel2()
+		if err != nil {
+			t.Fatalf("commit with blocked rotation err: %v", err)
+		}
+		if snapFail.ActiveMonth != "2026-12" {
+			t.Fatalf("ActiveMonth advanced to %q despite failed rotation, want 2026-12", snapFail.ActiveMonth)
+		}
+
+		// Remove blocker and commit again -> rotation succeeds and ActiveMonth advances.
+		if err := os.Remove(archPath); err != nil {
+			t.Fatal(err)
+		}
+		rel3, _ := AcquireFileLock(dir)
+		_, snapOK, _, err := AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{{
+			EventID:        "ev2-rf-jan2",
+			Kind:           EventKindExtract,
+			Day:            "2027-01-04",
+			RecordedAt:     tJan.Add(24 * time.Hour).Format(time.RFC3339),
+			Source:         "S2",
+			Ref:            "chats/rf-3",
+			Domain:         DomainWork,
+			Topic:          "january recovered",
+			SpeechAct:      ActAssert,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "January event after archive unblocked.",
+			Proposition:    "January event after archive unblocked.",
+			LinkerRelation: RelNew,
+		}}, tJan.Add(24*time.Hour))
+		rel3()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snapOK.ActiveMonth != "2027-01" {
+			t.Fatalf("ActiveMonth after retry = %q, want 2027-01", snapOK.ActiveMonth)
+		}
+		archFiles, _ := listArchiveFiles(dir)
+		if len(archFiles) != 1 {
+			t.Fatalf("expected 1 archive file after retry rotation, got %d", len(archFiles))
+		}
+	})
+
+	t.Run("pending_forgets_drains_interrupted_forget_before_subsequent_forget", func(t *testing.T) {
+		dir := t.TempDir()
+		now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+
+		evA := StanceEvent{
+			EventID:        "ev2-pf-a",
+			Kind:           EventKindExtract,
+			Day:            "2026-12-18",
+			RecordedAt:     now.Format(time.RFC3339),
+			Source:         "S2",
+			Ref:            "chats/srca-1",
+			Domain:         DomainWork,
+			Topic:          "source a rule",
+			SpeechAct:      ActDecide,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "Rule from source A.",
+			Proposition:    "Rule from source A.",
+			LinkerRelation: RelNew,
+		}
+		evB := StanceEvent{
+			EventID:        "ev2-pf-b",
+			Kind:           EventKindExtract,
+			Day:            "2026-12-18",
+			RecordedAt:     now.Format(time.RFC3339),
+			Source:         "S2",
+			Ref:            "chats/srcb-1",
+			Domain:         DomainWork,
+			Topic:          "source b rule",
+			SpeechAct:      ActDecide,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "Rule from source B.",
+			Proposition:    "Rule from source B.",
+			LinkerRelation: RelNew,
+		}
+		evC := StanceEvent{
+			EventID:        "ev2-pf-c",
+			Kind:           EventKindExtract,
+			Day:            "2026-12-18",
+			RecordedAt:     now.Format(time.RFC3339),
+			Source:         "S2",
+			Ref:            "chats/srcc-1",
+			Domain:         DomainWork,
+			Topic:          "source c rule",
+			SpeechAct:      ActDecide,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "Rule from source C.",
+			Proposition:    "Rule from source C.",
+			LinkerRelation: RelNew,
+		}
+		rel, _ := AcquireFileLock(dir)
+		_, snap, _, err := AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{evA, evB, evC}, now)
+		rel()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Simulate crash right after writing positions.json for Forget(srca-):
+		// remove srca-'s position and set PendingForgets=["prefix:srca-"], while
+		// leaving evA still present inside events.jsonl.
+		for id, p := range snap.Positions {
+			if len(p.SourceRefs) > 0 && strings.Contains(p.SourceRefs[0], "srca-") {
+				delete(snap.Positions, id)
+			}
+		}
+		snap.PendingForgets = []string{"prefix:srca-"}
+		if err := writeJSONAtomic(StoreDir(dir), PositionsFile, snap); err != nil {
+			t.Fatal(err)
+		}
+
+		// Now forget an UNRELATED source (srcb-). PendingForgets MUST drain srca-
+		// first so evA cannot resurrect during srcb-'s full re-fold!
+		if _, err := ForgetSourcePrefixes(dir, []string{"srcb-"}); err != nil {
+			t.Fatalf("ForgetSourcePrefixes(srcb-) err: %v", err)
+		}
+		evsAfter, _, err := LoadEventsReadOnly(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(evsAfter) != 1 || evsAfter[0].Ref != "chats/srcc-1" {
+			t.Fatalf("events after drain+forget = %+v, want only chats/srcc-1", evsAfter)
+		}
+		posAfter, err := LoadPositions(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(posAfter.PendingForgets) != 0 {
+			t.Fatalf("PendingForgets not cleared: %v", posAfter.PendingForgets)
+		}
+		if len(posAfter.Positions) != 1 {
+			t.Fatalf("positions after drain+forget = %d, want 1 (srca- must not resurrect)", len(posAfter.Positions))
+		}
+		for _, p := range posAfter.Positions {
+			if p.Proposition != "Rule from source C." {
+				t.Fatalf("unexpected surviving position: %+v", p)
+			}
+		}
+	})
 }

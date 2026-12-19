@@ -459,11 +459,11 @@ func (c *Curator) runDailyStanceV2PassUnlocked(
 	})
 }
 
-// forgetStanceV2Sidecar removes forgotten sources from <dir>/stance-shadow-v2/
+// forgetStanceV2Sidecar removes forgotten source prefixes from <dir>/stance-shadow-v2/
 // under stance-v2.lock without ever acquiring c.St.Lock().
-func forgetStanceV2Sidecar(dir string, from func(ref string) bool) (int, error) {
-	if strings.TrimSpace(dir) == "" || from == nil {
+func forgetStanceV2Sidecar(dir string, prefixes []string) (int, error) {
+	if strings.TrimSpace(dir) == "" || len(prefixes) == 0 {
 		return 0, nil
 	}
-	return stancev2.ForgetSources(dir, from)
+	return stancev2.ForgetSourcePrefixes(dir, prefixes)
 }

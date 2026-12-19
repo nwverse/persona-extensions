@@ -387,7 +387,16 @@ func shortRebuttalMatchesOwnerLineStrict(reactionNorm string, ownerLines []strin
 }
 
 func shortRebuttalLineMatchesStrict(reactionNorm string, qLen int, line string) bool {
-	ln := normalizeMatchRunes(line)
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return false
+	}
+	// Reject interrogative / rhetorical questions (e.g. "不行吗？", "No?") so a
+	// short question is never promoted into a hard veto/rebuttal.
+	if strings.HasSuffix(trimmed, "?") || strings.HasSuffix(trimmed, "？") {
+		return false
+	}
+	ln := normalizeMatchRunes(trimmed)
 	if ln == "" {
 		return false
 	}
@@ -395,8 +404,15 @@ func shortRebuttalLineMatchesStrict(reactionNorm string, qLen int, line string) 
 		return true
 	}
 	if strings.HasPrefix(ln, reactionNorm) {
-		tailLen := len([]rune(ln)) - qLen
-		if tailLen >= 0 && tailLen <= shortRebuttalMaxTailRunes {
+		lnRunes := []rune(ln)
+		tailRunes := lnRunes[qLen:]
+		if len(tailRunes) >= 0 && len(tailRunes) <= shortRebuttalMaxTailRunes {
+			tail := string(tailRunes)
+			for _, qParticle := range []string{"吗", "呢", "么", "嘛"} {
+				if strings.Contains(tail, qParticle) {
+					return false
+				}
+			}
 			return true
 		}
 	}
@@ -405,8 +421,9 @@ func shortRebuttalLineMatchesStrict(reactionNorm string, qLen int, line string) 
 
 // shortRebuttalFollowsStimulusAdjacent verifies that a strictly matching owner
 // short-rebuttal line appears AFTER a matching stimulus line within
-// shortRebuttalMaxLineAdvance ordered lines (using BodyLines when available,
-// otherwise parsing UnitBody lines).
+// shortRebuttalMaxLineAdvance ordered lines. When BodyLines carry original line
+// numbers (N > 0), distance is computed on original line numbers so windowing
+// gaps cannot make distant turns look adjacent.
 func shortRebuttalFollowsStimulusAdjacent(stimQuote, reactionNorm string, src SpeakerContext) bool {
 	stimNorm := normalizeMatchRunes(stimQuote)
 	if stimNorm == "" || reactionNorm == "" {
@@ -415,22 +432,33 @@ func shortRebuttalFollowsStimulusAdjacent(stimQuote, reactionNorm string, src Sp
 	qLen := len([]rune(reactionNorm))
 
 	type ordLine struct {
+		origN   int
 		body    string
 		isOwner bool
 		isOther bool
+		isGap   bool
 	}
 	var seq []ordLine
 	if len(src.BodyLines) > 0 {
 		seq = make([]ordLine, 0, len(src.BodyLines))
 		for _, ln := range src.BodyLines {
-			seq = append(seq, ordLine{body: ln.Body, isOwner: ln.IsOwner, isOther: ln.IsOther})
+			seq = append(seq, ordLine{
+				origN:   ln.N,
+				body:    ln.Body,
+				isOwner: ln.IsOwner,
+				isOther: ln.IsOther,
+			})
 		}
 	} else if strings.TrimSpace(src.UnitBody) != "" {
 		rawLines := strings.Split(src.UnitBody, "\n")
 		seq = make([]ordLine, 0, len(rawLines))
 		for _, raw := range rawLines {
 			t := strings.TrimSpace(raw)
-			if t == "" || t == "..." {
+			if t == "" {
+				continue
+			}
+			if t == "..." {
+				seq = append(seq, ordLine{isGap: true})
 				continue
 			}
 			isOwner := strings.HasPrefix(t, "[OWNER] ")
@@ -450,7 +478,7 @@ func shortRebuttalFollowsStimulusAdjacent(stimQuote, reactionNorm string, src Sp
 
 	var stimIdxs []int
 	for i, ln := range seq {
-		if ln.isOwner {
+		if ln.isOwner || ln.isGap {
 			continue
 		}
 		if strings.Contains(normalizeMatchRunes(ln.body), stimNorm) {
@@ -461,11 +489,22 @@ func shortRebuttalFollowsStimulusAdjacent(stimQuote, reactionNorm string, src Sp
 		return false
 	}
 	for _, si := range stimIdxs {
-		maxEnd := si + shortRebuttalMaxLineAdvance
-		if maxEnd >= len(seq) {
-			maxEnd = len(seq) - 1
-		}
-		for j := si + 1; j <= maxEnd; j++ {
+		stimOrigN := seq[si].origN
+		for j := si + 1; j < len(seq); j++ {
+			if seq[j].isGap {
+				break
+			}
+			if stimOrigN > 0 && seq[j].origN > 0 {
+				dist := seq[j].origN - stimOrigN
+				if dist <= 0 {
+					continue
+				}
+				if dist > shortRebuttalMaxLineAdvance {
+					break
+				}
+			} else if j-si > shortRebuttalMaxLineAdvance {
+				break
+			}
 			if !seq[j].isOwner {
 				continue
 			}

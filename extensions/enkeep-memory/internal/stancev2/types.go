@@ -67,6 +67,14 @@ const (
 	// so incremental appends avoid re-reading full archive history.
 	DefaultMaxRecentSeenIDs = 4096
 
+	// DefaultTerminalRetentionDays is the grace period before aged terminal positions
+	// (retired, archived_contested, superseded) are pruned from the hot positions.json snapshot.
+	DefaultTerminalRetentionDays = 30
+
+	// DefaultMaxPositionRefs bounds per-position EventIDs, SourceRefs, and relation ID lists
+	// stored in the hot positions.json snapshot while EventCount/SourceRefCount retain totals.
+	DefaultMaxPositionRefs = 64
+
 	// DefaultDailyWallClockBudget bounds one post-commit daily shadow pass so runMu
 	// is never held for prolonged periods under default shadow mode.
 	DefaultDailyWallClockBudget = 10 * 60 // seconds (10 minutes)
@@ -242,7 +250,9 @@ type Position struct {
 	Commitment       string   `json:"commitment"`
 	Status           string   `json:"status"` // held|exploring|contested|archived_contested|superseded|retired
 	EventIDs         []string `json:"event_ids"`
+	EventCount       int      `json:"event_count,omitempty"`
 	SourceRefs       []string `json:"source_refs"`
+	SourceRefCount   int      `json:"source_ref_count,omitempty"`
 	RefinedByIDs     []string `json:"refined_by_ids,omitempty"`
 	CoexistsWithIDs  []string `json:"coexists_with_ids,omitempty"`
 	PromotedToIDs    []string `json:"promoted_to_ids,omitempty"`
@@ -291,6 +301,7 @@ type PositionsSnapshot struct {
 	ActiveMonth       string               `json:"active_month,omitempty"`
 	RecentEventIDs    []string             `json:"recent_event_ids,omitempty"`
 	RecentIdempotency []string             `json:"recent_idempotency_keys,omitempty"`
+	PendingForgets    []string             `json:"pending_forgets,omitempty"`
 	Positions         map[string]*Position `json:"positions"`
 	Summary           PositionSummary      `json:"summary"`
 }
