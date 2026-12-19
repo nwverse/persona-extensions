@@ -44,12 +44,6 @@ var ErrDailyReadRefusedRetry = errors.New("daily read refused: retrying before a
 // (5m, then 15m) when read refusals occur before accepting partial skips on the next attempt (0.7.8).
 const DailyReadRefusalRetries = 2
 
-// dailyCheckpointInterval bounds how frequently Stage 2 unit digestion writes a full
-// state+items checkpoint. Units digested between checkpoints keep their raw answers on disk
-// and are flushed on the next interval boundary, stage completion, pause, model outage, or
-// context cancellation.
-const dailyCheckpointInterval = 60 * time.Second
-
 // RunDaily curates one day: every entity with material that day goes through the same triage, the admitted ones
 // are digested with citations, the answers are checked, and what passes becomes items and graph assertions. It is
 // idempotent: a unit whose admitted lines and prompt did not change since it was last digested is skipped.
@@ -106,11 +100,55 @@ func admitSmallDay(decisions []triage.Decision, units []Unit, cfg triage.Config)
 // any non-zero refusedSkipped returns ErrDailyReadRefusedRetry before acquiring Done/Items sidecars so transient
 // platform refusals can recover under backoff. A negative value disables that retry gate (used by reruns and
 // dry runs) while keeping the proportional refusal guard active.
+//
+// A pass that is not a dry run keeps its progress in the day's own checkpoint (daily_checkpoint.go) and writes
+// state.json once, at the commit: a pass stopped before it resumes from the checkpoint with no repeated model call,
+// and a pass stopped after it only runs the stance pass that is left. A cancel (a shutdown) returns
+// context.Canceled after the checkpoint's last records, never a failure that would count against the day.
 func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry bool, priorRefusalRetries int) (*store.Run, error) {
 	if !dry {
 		c.runMu.Lock()
 		defer c.runMu.Unlock()
 	}
+	var cp *dailyCheckpoint
+	if !dry && c.St != nil && c.St.Dir != "" {
+		c.St.Lock()
+		forced := slices.Contains(c.St.S.ForceReruns, day)
+		c.St.Unlock()
+		var err error
+		if cp, err = openDailyCheckpoint(c.St.Dir, day, forced, c.now, c.logf); err != nil {
+			c.logf("daily %s runs without a checkpoint: %v", day, err)
+			cp = nil
+		}
+	}
+	var (
+		run *store.Run
+		err error
+	)
+	if cp.hasCompleted(DailyStageS5) {
+		run, err = c.resumeDailyStance(ctx, day, cp)
+	} else {
+		run, err = c.runDaily(ctx, day, dry, priorRefusalRetries, cp)
+	}
+	if ctx.Err() != nil && err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		// A call that failed because the pass was stopped is the stop, not a failure of the day.
+		err = ctx.Err()
+	}
+	if cp != nil {
+		switch {
+		case ctx.Err() != nil:
+			cp.stop(true, ctx.Err().Error())
+		case errors.Is(err, ErrBackgroundPaused):
+			cp.stop(true, err.Error())
+		case err != nil:
+			cp.stop(false, err.Error())
+		}
+	}
+	return run, err
+}
+
+// runDaily is RunDailyWithPriorRefusals' pass; cp is nil for a dry run or when the checkpoint cannot be kept.
+func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefusalRetries int, cp *dailyCheckpoint) (*store.Run, error) {
 	live := c.Live
 	if dry {
 		live = nil // a trial on the curator's copy is not the curator's run
@@ -132,6 +170,23 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			_ = c.St.EndEventBatch()
 		}
 	}()
+	// The pass's model usage is buffered (calls run with the store's lock released) and kept in the state under it.
+	usage := &bufferedUsage{}
+	defer func() {
+		if stLocked {
+			usage.Flush(c.St)
+		}
+	}()
+	// lockFree is the model for calls made by this goroutine with the store's lock held: the lock is released for
+	// the call's length, and the reply goes through the day's checkpoint. Calls made by workers (prefetch, signals,
+	// exits) or by code that takes the lock itself (consolidation) use the checkpoint alone.
+	lockFree := func(mm model.Model) model.Model {
+		if dry || mm == nil {
+			return mm
+		}
+		return &storeUnlockedModel{inner: cp.model(mm), st: c.St}
+	}
+	cp.begin(DailyStageS1)
 	// Drain pending LiveDelta events at the start of primary writes (do NOT truncate until Save+Publish).
 	var pendingDrainSeq uint64
 	if !dry {
@@ -155,6 +210,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	t0 := time.Now()
 	run := &store.Run{ID: fmt.Sprintf("daily-%s-%d", day, c.now().Unix()), Kind: "daily", Period: day,
 		Started: c.now().UTC().Format(time.RFC3339), DryRun: dry, Counts: map[string]int{}}
+	run.ID = cp.setRunID(run.ID) // a resumed pass keeps the first id: the requests carrying it stay the same
 	owner := c.ownerNames(ctx)
 	if !dry {
 		c.collectBegin(day)
@@ -168,6 +224,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			if serr := c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq); serr != nil {
 				return nil, serr
 			}
+			cp.discard("the day was not read whole")
 		}
 		return nil, perr
 	}
@@ -244,7 +301,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	var m model.Model
 	var metered *model.Metered
 	if c.Model != nil {
-		metered = &model.Metered{Model: c.Model, Usage: c.St, Day: day}
+		metered = &model.Metered{Model: c.Model, Usage: usage, Day: day}
 		m = metered
 	}
 	// 0. Who is who (3.2): the intersection list counts the day's dealings, the attribution checks sample it.
@@ -291,7 +348,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		u := byRef[d.Chat]
 		if d.Action == triage.AI {
 			live.progress(func(p *Progress) { p.Done, p.Unit = i+1, u.Meta.Name })
-			c.aiTriage(ctx, m, u, d, owner, run, &modelDown, &downErr, aiCalls >= 2)
+			c.aiTriage(ctx, lockFree(m), u, d, owner, run, &modelDown, &downErr, aiCalls >= 2)
 		}
 		funnel.Chats[d.Rule+"→"+d.Action]++
 		funnel.Tokens[d.Action] += d.Tokens
@@ -336,6 +393,9 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		for _, d := range admitted {
 			if isRecordingUnit(byRef[d.Chat]) {
 				lex := buildRecordingLexicon(c.state(), DefaultRecordingLexiconBytes)
+				if saved := cp.stage1(); saved.Complete && saved.RecordingLexicon != nil {
+					lex = *saved.RecordingLexicon // the first pass's requests, whatever was saved since
+				}
 				sharedRecordingLexicon = &lex
 				break
 			}
@@ -351,7 +411,6 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		}
 		stageLedger = &priorDone.ledgerDigest
 	}
-	dirtyUnits := 0
 	if !dry {
 		if preSeq, _, derr := c.drainLiveDeltaLocked(); derr != nil {
 			c.logf("daily %s pre-digest live-delta drain: %v", day, derr)
@@ -361,19 +420,15 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		c.beginDailyClaimsReread(day, schema.DailyPrompt, schema.Ruleset, run.ID)
 		defer c.releaseClaimsReread()
 		if m != nil && !modelDown {
-			droppedBefore := 0
-			if c.claimsReread != nil {
-				droppedBefore = len(c.St.S.ClaimsReread[c.claimsReread.roundKey])
-			}
 			c.forgetDroppedUnitsClaimsReread(day, decisions)
-			if c.claimsReread != nil && len(c.St.S.ClaimsReread[c.claimsReread.roundKey]) != droppedBefore {
-				dirtyUnits++
-			}
 		}
 	}
 	stageLang := c.language()
 	if m != nil && !modelDown && stageLedger == nil {
 		ld := c.ledgerDigest()
+		if saved := cp.stage1(); saved.Complete && saved.StageLedger != nil {
+			ld = *saved.StageLedger // the first pass's requests, whatever was saved since
+		}
 		stageLedger = &ld
 	}
 	var pw *prefetchWindow
@@ -384,30 +439,28 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			m = metered
 		}
 	}
-	lastCheckpoint := c.now()
 	if m != nil && !modelDown && c.Workers > 1 {
 		pw = c.newPrefetchWindow(ctx, day, metered, admitted, byRef, b, owner, known, sharedRecordingLexicon, stageLedger, priorDone, c.prefetchOpts)
 		m = pw
 		defer closePrefetch()
 	}
 	partSeq := 0
-	flushDailyCheckpoint := func() error {
-		if dry || (dirtyUnits == 0 && !c.St.HasDirtyDone()) {
-			return nil
-		}
-		if err := c.St.Save(); err != nil {
-			return err
-		}
-		dirtyUnits = 0
-		lastCheckpoint = c.now()
-		return nil
+	// Stage 1 is done: what Stage 2's requests are built from is kept, so a resumed pass asks the same.
+	cp.writeStage1(true, func(s1 *dailyStage1) {
+		s1.Units, s1.Admitted, s1.Refused = len(units), len(admitted), refusedSkipped
+		s1.StageLedger, s1.RecordingLexicon = stageLedger, sharedRecordingLexicon
+	})
+	cp.complete(DailyStageS1)
+	if c.DailyStageHook != nil && !dry {
+		c.DailyStageHook(DailyStageS1)
 	}
+	cp.begin(DailyStageS2)
+	// Stage 2 no longer writes state.json as it goes: each finished unit is a line of the checkpoint, its answer is
+	// in raw/, and the state is written once, at the commit.
+	unitsDone := 0
 	for ui, d := range admitted {
 		if err := ctx.Err(); err != nil {
 			closePrefetch()
-			if serr := flushDailyCheckpoint(); serr != nil {
-				c.logf("daily %s shutdown checkpoint save: %v", day, serr)
-			}
 			return nil, err
 		}
 		u := byRef[d.Chat]
@@ -422,12 +475,8 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			recTrack = c.beginRecordingDigest(ctx, u)
 		}
 		digestedBefore := run.Counts["digested"] + run.Counts["digest_replayed"]
-		refusalsBefore := len(run.Refusals)
-		rejectedBefore := run.Counts["rejected"]
 		skippedBefore := countDailySkipped(run.Refusals)
 		wasMarkedBefore := c.claimsReread != nil && claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day)
-		hadBackupBefore := c.claimsReread != nil && claimsRereadBackupHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day)
-		clearedUnparsedRej := 0
 		if !dry {
 			c.setActiveClaimsRereadUnit(u.Ref, u.Day)
 		}
@@ -445,7 +494,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 				}
 				wpSkippedBefore := countDailySkipped(run.Refusals)
 				err = c.batch("daily", u, wp.d, wp.part, wp.depth, run, func(d triage.Decision, part string) error {
-					return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon, stageLedger, wp.matchedKey, wp.missingRaw, wp.unparsedRaw, &cachedParts, len(admitted) >= 2)
+					return c.digestWithTrackLexiconAndKey(ctx, lockFree(m), b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon, stageLedger, wp.matchedKey, wp.missingRaw, wp.unparsedRaw, &cachedParts, len(admitted) >= 2)
 				})
 				if pw != nil {
 					pw.Advance(partSeq)
@@ -455,7 +504,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 					break
 				}
 				if len(wp.staleKeys) > 0 && countDailySkipped(run.Refusals) == wpSkippedBefore {
-					clearedUnparsedRej += c.clearUnparsedRejectionsForKeys(wp.staleKeys)
+					c.clearUnparsedRejectionsForKeys(wp.staleKeys)
 				}
 			}
 			if err != nil {
@@ -470,17 +519,9 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 				// forget-then-insert cleanly (including superseding any fast-path event
 				// observed while the model was unavailable).
 				c.finishUnitClaimsReread(u.Ref, u.Day, true)
-				if clearedUnparsedRej > 0 || (c.claimsReread != nil &&
-					(claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) != wasMarkedBefore ||
-						claimsRereadBackupHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) != hadBackupBefore)) {
-					dirtyUnits++
-				}
 			}
 			closePrefetch()
 			if ctx.Err() != nil {
-				if serr := flushDailyCheckpoint(); serr != nil {
-					c.logf("daily %s shutdown checkpoint save: %v", day, serr)
-				}
 				return nil, ctx.Err()
 			}
 			// A unit the model could not read: unavailable, or an error that held after every fallback model. The day
@@ -499,14 +540,12 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			}
 			continue
 		}
-		reingestedCached := false
 		if !dry {
 			hadSkipped := countDailySkipped(run.Refusals) > skippedBefore
 			if !hadSkipped && !wasMarkedBefore && len(cachedParts) > 0 && c.claimsReread != nil && claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) {
-				for _, cp := range cachedParts {
-					if raw, rerr := c.St.Raw(cp.done.Raw); rerr == nil {
-						c.ingestWithTrack(b, u, cp.d, owner, known, string(raw), cp.done, run, c.storedRewrite(cp.done), recTrack)
-						reingestedCached = true
+				for _, part := range cachedParts {
+					if raw, rerr := c.St.Raw(part.done.Raw); rerr == nil {
+						c.ingestWithTrack(b, u, part.d, owner, known, string(raw), part.done, run, c.storedRewrite(part.done), recTrack)
 					}
 				}
 			}
@@ -524,39 +563,23 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		}
 		live.progress(func(p *Progress) { p.Refused = countRefusalsOnly(run.Refusals) })
 		if !dry {
-			claimsMarkerChanged := c.claimsReread != nil &&
-				(claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) != wasMarkedBefore ||
-					claimsRereadBackupHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) != hadBackupBefore)
-			unitMutated := run.Counts["digested"]+run.Counts["digest_replayed"] > digestedBefore ||
-				len(run.Refusals) > refusalsBefore ||
-				run.Counts["rejected"] > rejectedBefore ||
-				clearedUnparsedRej > 0 ||
-				claimsMarkerChanged ||
-				reingestedCached ||
-				recTrack != nil
-			if unitMutated {
-				dirtyUnits++
+			unitsDone++
+			cp.unitDone(u.Ref, nil)
+			cp.progress(unitsDone, len(admitted))
+			if c.DailyUnitHook != nil {
+				c.DailyUnitHook(unitsDone)
 			}
 			if c.BackgroundPaused() {
+				// pause_background stops here and keeps what was read in the state, as before: the pause is the
+				// user's, and the next pass reuses the state (the checkpoint is dropped once the state moved on).
 				closePrefetch()
 				live.progress(func(p *Progress) { p.Paused = true })
+				usage.Flush(c.St)
 				if derr := c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq); derr != nil {
 					return nil, derr
 				}
-				dirtyUnits = 0
+				cp.discard("background work paused")
 				return nil, ErrBackgroundPaused
-			}
-			if dirtyUnits > 0 {
-				now := c.now()
-				if now.Before(lastCheckpoint) {
-					lastCheckpoint = now
-				}
-				if now.Sub(lastCheckpoint) >= dailyCheckpointInterval {
-					// Throttled checkpoint (no Publish -> do not truncate LiveDelta).
-					if err := flushDailyCheckpoint(); err != nil {
-						return nil, err
-					}
-				}
 			}
 		}
 	}
@@ -569,9 +592,11 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		}
 		err := c.notePause(day, downErr)
 		if !dry {
+			usage.Flush(c.St)
 			if serr := c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq); serr != nil {
 				return nil, serr
 			}
+			cp.discard("the model went away")
 		}
 		return nil, err
 	}
@@ -600,6 +625,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	if !dry && c.Model != nil && !modelDown && (stanceMode == StanceLayerShadow || stanceMode == StanceLayerOn) {
 		stanceUnits = buildStanceUnitsFromAdmitted(day, admitted, byRef, c.dailyStanceMaxUnits(), cfg.Private)
 	}
+	cp.writeStage1(true, func(s1 *dailyStage1) { s1.StanceUnits, s1.StanceUnitsSet = stanceUnits, true })
 	// Release digest-only sidecars (Items + Done), Stage 1/2 lookup tables, and the key-only forced-rerun index
 	// immediately after Stage 2 digestion so their heap never overlaps with Stage 3 streaming consolidation,
 	// Stage 4 exits, or the post-commit stance pass.
@@ -615,14 +641,15 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	byRef = nil
 	admitted = nil
 	decisions = nil
-	// Flush any units digested since the last throttled checkpoint in strict state-before-done
-	// order before releasing the digest-only sidecars so Stage 3/4 crashes never lose Stage 2
-	// progress and dropDone sees an empty dirty Done overlay.
-	if err := flushDailyCheckpoint(); err != nil {
-		return nil, err
-	}
+	// The units' Done records wait for the commit: they are taken out of the overlay here, so releasing the sidecar
+	// discards them instead of writing done-index.jsonl ahead of state.json, and put back right before Stage 5.
+	pendingDone := c.St.DirtyDoneRecords()
 	dropItems()
 	dropDone()
+	cp.complete(DailyStageS2)
+	if c.DailyStageHook != nil && !dry {
+		c.DailyStageHook(DailyStageS2)
+	}
 	if !dry {
 		c.finishClaimsReread()
 	}
@@ -636,6 +663,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	// sleep early. A unit read before with the same prompt and reused counts as read.
 	if nUnits > 0 && dayRead(metered, run) {
 		c.MarkActive(day)
+		cp.markActiveDay()
 	}
 	if !dry {
 		// Drain any LiveDelta tombstones/fast observations that arrived during digestion before consolidation.
@@ -661,8 +689,24 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			}
 			histPrevUpdated = nil
 		}
-		if err := c.consolidateWithTouched(ctx, cm, day, run, histTouched); err != nil {
+		// Consolidation takes the store's lock per batch (the weekly pass's way): the lock is free while the model
+		// judges, and the replies go to the checkpoint.
+		cp.begin(DailyStageS3)
+		usage.Flush(c.St)
+		c.St.Unlock()
+		stLocked = false
+		cerr := c.consolidateExec(ctx, cp.model(cm), day, run, histTouched, true, false)
+		c.St.Lock()
+		stLocked = true
+		if cerr != nil {
+			return nil, cerr
+		}
+		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		cp.complete(DailyStageS3)
+		if c.DailyStageHook != nil {
+			c.DailyStageHook(DailyStageS3)
 		}
 		// settle_v2 wiring (default off = no-op). Runs after the legacy
 		// consolidation so it sees the final statuses; shadow is read-only and
@@ -672,6 +716,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			c.logf("daily %s settle_v2: %v", day, err)
 			run.Counts["settle_v2_error"]++
 		}
+		cp.complete(DailyStageS3b)
 	}
 	tCons := time.Now()
 	// 4. Proposals that a day can already make, and the queue's upkeep; commitments past due are flagged.
@@ -685,14 +730,27 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	}
 	c.expire()
 	c.markCommitments(day, run)
-	if err := c.afterDaily(ctx, m, day, run, dry); err != nil { // signals and the ledger, then the exits (curate/exits.go)
+	// Signals and exits run with the store's lock held: their workers change the state under it.
+	if err := c.afterDailyCheckpointed(ctx, cp.model(m), day, run, dry, cp); err != nil { // signals and the ledger, then the exits (curate/exits.go)
+		if cerr := ctx.Err(); cerr != nil {
+			// A stop, not the hub holding the model: nothing is noted, the state is not written.
+			return nil, cerr
+		}
 		// The hub held the model past a call's wait (model.ErrPaused): the day stays open, as when a unit could not
 		// be read; the next pass runs it again from here (what was kept is not asked again).
 		perr := c.notePause(day, err)
+		usage.Flush(c.St)
 		if serr := c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq); serr != nil {
 			return nil, serr
 		}
+		cp.discard("the model was held")
 		return nil, perr
+	}
+	if c.DailyStageHook != nil && !dry {
+		c.DailyStageHook(DailyStageS4c)
+	}
+	if err := ctx.Err(); err != nil && !dry {
+		return nil, err
 	}
 	if !dry {
 		// Where the day's time went (0.2.0-beta.41), to find what is not a model call: wall seconds per stage.
@@ -712,6 +770,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	}
 	m = nil
 	metered = nil
+	usage.Flush(c.St)
 	for _, u := range c.St.S.Usage {
 		if u.Day == day {
 			run.Tokens += u.In + u.Out
@@ -752,19 +811,32 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			return c.St.Save()
 		}
 	}
+	// The units' Done records go back under a fresh acquisition so the commit writes them right after state.json.
+	var releaseCommitDone func()
+	if len(pendingDone) > 0 {
+		rel, derr := c.St.AcquireDone()
+		if derr != nil {
+			return run, derr
+		}
+		for _, d := range pendingDone {
+			c.St.PutDone(d)
+		}
+		releaseCommitDone = rel
+	}
+	pendingDone = nil
+	cp.begin(DailyStageS5)
+	cp.setCommitting(true)
 	_, err = c.commitTwoPhaseLocked(stage1, drainSeq)
+	cp.setCommitting(false)
+	if releaseCommitDone != nil {
+		if err != nil {
+			c.St.DiscardDirtyDone()
+		}
+		releaseCommitDone()
+	}
 	stage1 = nil
-	runStance := err == nil && len(stanceUnits) > 0
-	var (
-		stanceDir   string
-		stanceCfg   Config
-		stanceRoute *model.Route
-		routeErr    error
-	)
-	if runStance {
-		stanceDir = strings.TrimSpace(c.St.Dir)
-		stanceCfg = c.Config()
-		stanceRoute, routeErr = c.resolveStanceRoute()
+	if err == nil {
+		cp.complete(DailyStageS5)
 	} else {
 		stanceUnits = nil
 	}
@@ -775,31 +847,45 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	c.St.Unlock()
 	stLocked = false
 	memguard.Reclaim("daily")
-	// Incremental judgement-and-stance extraction runs strictly AFTER
-	// commitTwoPhaseLocked (primary state saved and published), outside
-	// c.St.Lock() and still serialized under c.runMu, so there is zero mid-run
-	// consistency window and zero mutation of state.json.
-	if runStance {
+	if err != nil {
+		return run, err
+	}
+	if c.DailyStageHook != nil {
+		c.DailyStageHook(DailyStageS5)
+	}
+	c.dailyStancePhase(ctx, day, stanceUnits, stanceMode, cp)
+	return run, nil
+}
+
+// dailyStancePhase is Stage 6: incremental judgement-and-stance extraction strictly AFTER the commit (primary state
+// saved and published), outside c.St.Lock() and still serialized under c.runMu, so there is zero mid-run consistency
+// window and zero mutation of state.json. Its replies go to the checkpoint; the checkpoint is removed once the stage
+// completes, and left for the next pass (which runs only this stage) when ctx was cancelled first.
+func (c *Curator) dailyStancePhase(ctx context.Context, day string, stanceUnits []stance.Unit, stanceMode string, cp *dailyCheckpoint) {
+	cp.begin(DailyStageS6)
+	stanceDir := ""
+	if c.St != nil {
+		stanceDir = strings.TrimSpace(c.St.Dir)
+	}
+	if len(stanceUnits) > 0 && stanceDir != "" {
+		stanceCfg := c.Config()
+		stanceRoute, routeErr := c.resolveStanceRoute()
 		if routeErr != nil {
-			stanceUnits = nil
 			c.logf("daily %s stance pass skipped (mode=%s): %v", day, stanceMode, routeErr)
-			if stanceDir != "" {
-				if lerr := stance.WithLock(stanceDir, func(fresh *stance.State) (bool, error) {
-					fresh.LastRun = &stance.RunSummary{
-						Day:        day,
-						At:         c.now().UTC().Format(time.RFC3339),
-						Scanned:    0,
-						RouteError: routeErr.Error(),
-					}
-					return true, nil
-				}); lerr != nil {
-					c.logf("daily %s stance route-error record failed: %v", day, lerr)
+			if lerr := stance.WithLock(stanceDir, func(fresh *stance.State) (bool, error) {
+				fresh.LastRun = &stance.RunSummary{
+					Day:        day,
+					At:         c.now().UTC().Format(time.RFC3339),
+					Scanned:    0,
+					RouteError: routeErr.Error(),
 				}
+				return true, nil
+			}); lerr != nil {
+				c.logf("daily %s stance route-error record failed: %v", day, lerr)
 			}
-		} else if stanceDir != "" {
+		} else {
 			var stanceUsage bufferedUsage
-			stanceRep, stanceErr := c.runDailyStancePassUnlocked(ctx, day, stanceDir, stanceUnits, c.Model, stanceRoute, stanceCfg, &stanceUsage)
-			stanceUnits = nil
+			stanceRep, stanceErr := c.runDailyStancePassUnlocked(ctx, day, stanceDir, stanceUnits, cp.model(c.Model), stanceRoute, stanceCfg, &stanceUsage)
 			if stanceErr != nil {
 				c.logf("daily %s stance pass error (mode=%s): %v", day, stanceMode, stanceErr)
 			}
@@ -816,9 +902,34 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 				}
 				c.St.Unlock()
 			}
+			cp.passSummary(DailyStageS6, map[string]int{"scanned": stanceRep.Scanned, "attempted": stanceRep.Attempted,
+				"extracted": stanceRep.Extracted, "inserted": stanceRep.Inserted, "updated": stanceRep.Updated})
 		}
 	}
-	return run, err
+	if ctx.Err() != nil {
+		return
+	}
+	cp.complete(DailyStageS6)
+	cp.finish()
+}
+
+// resumeDailyStance finishes a day whose commit is done but whose stance pass was stopped: only the stance units kept
+// in the checkpoint are read, and those already answered are not asked again.
+func (c *Curator) resumeDailyStance(ctx context.Context, day string, cp *dailyCheckpoint) (*store.Run, error) {
+	live := c.Live
+	live.begin("daily", day, c.now())
+	defer live.end()
+	run := &store.Run{ID: cp.setRunID(fmt.Sprintf("daily-%s-%d", day, c.now().Unix())), Kind: "daily", Period: day,
+		Started: c.now().UTC().Format(time.RFC3339), Counts: map[string]int{"daily_stance_resume": 1}}
+	var units []stance.Unit
+	stanceMode := c.Config().StanceLayerMode()
+	if c.Model != nil && (stanceMode == StanceLayerShadow || stanceMode == StanceLayerOn) {
+		units = cp.stage1().StanceUnits
+	}
+	c.logf("daily %s resumes after its commit: stance pass only (%d unit(s))", day, len(units))
+	c.dailyStancePhase(ctx, day, units, stanceMode, cp)
+	run.Finished = c.now().UTC().Format(time.RFC3339)
+	return run, nil
 }
 
 func sourceOf(u *Unit) string {

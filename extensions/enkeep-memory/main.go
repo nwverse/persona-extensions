@@ -71,6 +71,9 @@
 //	                                       one-off content-hash-checkpointed backfill of ledger situation/scenario tags
 //	                                       and vague compact wording plus stable unmapped workflow/judgement entry metadata;
 //	                                       preview by default, user-edited wording is never overwritten
+//	enkeep-memory daily-status -state DIR [-json]
+//	                                       read-only cutover probe over the daily checkpoints: stage, units done,
+//	                                       safe_to_cutover and estimated_drain_ms (no lock, no state read)
 package main
 
 import (
@@ -158,6 +161,13 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "compact-state" {
 		if err := compactStateCmd(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "enkeep-memory compact-state:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "daily-status" {
+		if err := dailyStatusCmd(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory daily-status:", err)
 			os.Exit(1)
 		}
 		return

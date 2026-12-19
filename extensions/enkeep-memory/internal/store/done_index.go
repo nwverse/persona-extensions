@@ -614,6 +614,32 @@ func (s *Store) DiscardDirtyDone() {
 	s.doneMu.Unlock()
 }
 
+// DirtyDoneRecords returns copies of the Done overlay records written since the last durable
+// flush, sorted by key. A daily pass that keeps its work in its own checkpoint until the final
+// commit takes them before releasing AcquireDone (which discards them, so done-index.jsonl never
+// runs ahead of state.json) and puts them back under a fresh acquisition right before the commit
+// that saves state.json. Legacy inline stores keep Done inside state.json and return nil.
+// Call with the store's lock held.
+func (s *Store) DirtyDoneRecords() []*Done {
+	if s == nil || s.S == nil || !s.HasDoneIndex() {
+		return nil
+	}
+	s.doneMu.RLock()
+	defer s.doneMu.RUnlock()
+	out := make([]*Done, 0, len(s.doneDirty))
+	for k := range s.doneDirty {
+		d := s.S.Done[k]
+		if d == nil {
+			continue
+		}
+		cp := *d
+		cp.Shown = append([]int(nil), d.Shown...)
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out
+}
+
 // clearDirtyDoneLocked clears doneDirty after a legacy inline state.json write commits.
 func (s *Store) clearDirtyDoneLocked() {
 	if s == nil {

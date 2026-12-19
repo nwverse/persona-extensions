@@ -253,10 +253,27 @@ func newShutdownTestApp(t *testing.T, dir string, kb kbsrc.Source, mdl model.Mod
 	return a, st
 }
 
-// TestAppCloseCancelsAndFlushesActiveDailyCheckpoint verifies that calling app.Close() while a
-// daily run is inside its 60s checkpoint throttle window cancels the active run, waits for the
-// final state+items+done checkpoint flush, and leaves the on-disk store consistent without ModelPause.
-func TestAppCloseCancelsAndFlushesActiveDailyCheckpoint(t *testing.T) {
+// countingDailyModel counts the digest calls it passes on.
+type countingDailyModel struct {
+	inner model.Model
+	mu    sync.Mutex
+	daily int
+}
+
+func (m *countingDailyModel) Complete(ctx context.Context, req model.Request) (model.Response, error) {
+	resp, err := m.inner.Complete(ctx, req)
+	if err == nil && req.Step == "daily" {
+		m.mu.Lock()
+		m.daily++
+		m.mu.Unlock()
+	}
+	return resp, err
+}
+
+// TestDailyGracefulShutdownUnder2s stops the process (app.Close, as on SIGTERM) while a daily pass is inside Stage 2:
+// the stop takes well under 2s, writes no state, counts no failure of the day (no backoff), and leaves a checkpoint
+// the next process resumes from without asking the model again for the units already read.
+func TestDailyGracefulShutdownUnder2s(t *testing.T) {
 	const day = "2026-12-06"
 	dir := t.TempDir()
 	clock := &shutdownSynthClock{cur: time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)}
@@ -266,7 +283,7 @@ func TestAppCloseCancelsAndFlushesActiveDailyCheckpoint(t *testing.T) {
 	var reachOnce sync.Once
 	mdl := &shutdownSynthModel{
 		clock:          clock,
-		advancePerCall: 5 * time.Second, // stays strictly under 60s throttle window
+		advancePerCall: 5 * time.Second,
 		onUnit: func(ctx context.Context, idx int) error {
 			if idx == 3 {
 				reachOnce.Do(func() { close(reachedUnit3) })
@@ -279,34 +296,42 @@ func TestAppCloseCancelsAndFlushesActiveDailyCheckpoint(t *testing.T) {
 
 	a, st := newShutdownTestApp(t, dir, kb, mdl, clock)
 	stateBefore := st.StateSaveCount()
-
 	if !a.start(context.Background(), "daily", day) {
-		t.Fatal("expected a.start to launch daily pass")
+		t.Fatal("expected a.start to launch the daily pass")
 	}
-
 	safety := time.NewTimer(30 * time.Second)
 	defer safety.Stop()
 	select {
 	case <-reachedUnit3:
 	case <-safety.C:
-		t.Fatal("timed out waiting for daily pass to reach unit 3")
+		t.Fatal("timed out waiting for the daily pass to reach unit 3")
 	}
 
-	// Units 1..2 completed inside the 60s window; no checkpoint has been flushed yet.
+	t0 := time.Now()
+	a.Close()
+	if took := time.Since(t0); took >= 2*time.Second {
+		t.Fatalf("Close took %s, want under 2s", took)
+	}
+	a.Close() // idempotent
 	if got := st.StateSaveCount() - stateBefore; got != 0 {
-		t.Fatalf("state saves before Close = %d, want 0", got)
+		t.Fatalf("state saves by the stopped pass = %d, want 0", got)
 	}
-
-	// Close must cancel the active run, wait for its final checkpoint save, and close the store.
-	a.Close()
-	// Repeated Close calls must remain safe and idempotent.
-	a.Close()
-
-	if got := st.StateSaveCount() - stateBefore; got != 1 {
-		t.Fatalf("state saves after Close = %d, want 1", got)
+	if _, failures, backed := a.dailyBackoffUntil(day); backed || failures != 0 {
+		t.Fatalf("the stop was counted as a failure of the day: backoff=%t failures=%d", backed, failures)
 	}
 	if a.start(context.Background(), "daily", day) {
 		t.Fatal("expected a.start to reject new passes after Close")
+	}
+
+	probe := curate.ReadDailyProbe(dir)
+	if !probe.SafeToCutover || probe.EstimatedDrainMS != 0 || len(probe.Days) != 1 {
+		t.Fatalf("probe after the stop = %+v", probe)
+	}
+	if d := probe.Days[0]; d.Day != day || d.RunningKind != "" || !d.GracefulStop || !d.Pending || d.Done != 2 || d.Stage != curate.DailyStageS2 {
+		t.Fatalf("checkpoint after the stop = %+v", d)
+	}
+	if pending, committed := curate.PendingDailyCheckpoint(dir, day); !pending || committed {
+		t.Fatalf("PendingDailyCheckpoint = %t/%t, want true/false", pending, committed)
 	}
 
 	re, err := store.Open(dir)
@@ -315,16 +340,37 @@ func TestAppCloseCancelsAndFlushesActiveDailyCheckpoint(t *testing.T) {
 	}
 	defer re.Close()
 	if re.S.ModelPause != nil {
-		t.Fatalf("unexpected ModelPause persisted on graceful shutdown: %+v", re.S.ModelPause)
+		t.Fatalf("ModelPause persisted on a graceful stop: %+v", re.S.ModelPause)
 	}
-	if len(re.S.Digests) != 2 {
-		t.Fatalf("persisted Digests = %d, want 2", len(re.S.Digests))
+	if len(re.S.Digests) != 0 {
+		t.Fatalf("persisted Digests = %d, want 0 (nothing is written before the commit)", len(re.S.Digests))
 	}
-	if dc, derr := re.DoneCount(); derr != nil || dc != 3 { // 1 seed + 2 flushed units
-		t.Fatalf("persisted DoneCount = %d (err=%v), want 3", dc, derr)
+
+	// The next process resumes the day: units 1..2 come back from their kept answers, only 3..5 are asked.
+	re.Now = clock.Now
+	counting := &countingDailyModel{inner: &shutdownSynthModel{clock: clock}}
+	cfg := curate.Defaults()
+	cfg.Mode = "shadow"
+	cfg.Language = "en"
+	cfg.Graph = true
+	cfg.Tiers = true
+	cfg.AdmitAllBelowTokens = 0
+	c := &curate.Curator{Src: kb, Model: counting, St: re, Cfg: cfg, Loc: time.UTC, Lang: "en", Now: clock.Now, Workers: 1}
+	run, err := c.RunDaily(context.Background(), day, false)
+	if err != nil {
+		t.Fatalf("resumed RunDaily: %v", err)
 	}
-	if len(re.S.Entries) != 2 {
-		t.Fatalf("persisted Entries = %d, want 2", len(re.S.Entries))
+	if got := run.Counts["digest_raw_reused"]; got != 2 {
+		t.Fatalf("units reused from the stopped pass = %d, want 2 (counts %v)", got, run.Counts)
+	}
+	if counting.daily != 3 {
+		t.Fatalf("digest calls on resume = %d, want 3", counting.daily)
+	}
+	if got := len(re.S.Digests); got != 5 {
+		t.Fatalf("Digests after the resumed day = %d, want 5", got)
+	}
+	if p := curate.ReadDailyProbe(dir); len(p.Days) != 0 {
+		t.Fatalf("checkpoint left after the resumed day: %+v", p)
 	}
 }
 

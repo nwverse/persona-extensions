@@ -106,6 +106,12 @@ type Curator struct {
 	// error simulates a Phase 2 save failure after Phase 1 has already committed.
 	// For tests only; callers must only set or clear this field when no commit is in flight.
 	Phase2SaveHook func() error
+	// DailyStageHook runs after a non-dry daily pass completes one of its checkpointed stages (DailyStageS1, S2, S3,
+	// S4c, S5), on the pass's goroutine; the store's lock is held except after S5. DailyUnitHook runs after each
+	// finished Stage 2 unit with the number finished so far. For tests only (they stop a pass at a chosen point);
+	// set them only when no pass is running.
+	DailyStageHook func(stage string)
+	DailyUnitHook  func(done int)
 
 	// runMu strictly serializes primary background write passes (RunDaily, RunWeekly, RunSynth, Forget, Revalidate,
 	// and LiveDelta drain commits) so releasing c.St.Lock() between weekly stages/batches never lets concurrent

@@ -26,11 +26,20 @@ import (
 // afterDaily returns an error only when the hub held the model (model.ErrPaused) past a call's wait: the day's signals or
 // exits wait for the next pass, which runs the day again (what was kept is not asked again).
 func (c *Curator) afterDaily(ctx context.Context, m model.Model, day string, run *store.Run, dry bool) error {
+	return c.afterDailyCheckpointed(ctx, m, day, run, dry, nil)
+}
+
+// afterDailyCheckpointed is afterDaily with the day's checkpoint: the signals' replies go to Stage 4a's file and the
+// exits' to Stage 4c's, and a cancel stops between the two instead of compiling exits from a half-read day.
+func (c *Curator) afterDailyCheckpointed(ctx context.Context, m model.Model, day string, run *store.Run, dry bool, cp *dailyCheckpoint) error {
 	if dry {
 		return nil
 	}
+	cp.begin(DailyStageS4a)
+	cp.prepareSignalsSide(c.St.Dir)
 	res, err := signals.Run(ctx, c.St.S, day, signals.Options{Hub: c.Hub, Model: m, Tier: tier(c.Config().DailyTier),
 		Lang: c.language(), Loc: c.Loc, Now: c.now, Dir: c.St.Dir, Observe: c.Observe, Run: run.ID, Logf: c.logf, Workers: c.Workers})
+	cp.signalsSideWritten(c.St.Dir)
 	if errors.Is(err, model.ErrPaused) {
 		run.Notes = append(run.Notes, "纠正台账和不顺信号：模型等闸，闸开后这一天接着跑")
 		return err
@@ -63,11 +72,23 @@ func (c *Curator) afterDaily(ctx context.Context, m model.Model, day string, run
 			run.Counts["signal_hit_"+sig] = n
 		}
 	}
+	if cerr := ctx.Err(); cerr != nil && cp != nil {
+		return cerr
+	}
+	if err == nil && res != nil {
+		cp.writeGather(dailyGather{Completed: true, FoldBytes: res.FoldBytes, SegmentBytes: res.SegmentBytes, UserMsgs: res.UserMsgs, Missing: len(res.Missing)})
+	}
+	cp.complete(DailyStageS4a)
+	cp.begin(DailyStageS4c)
 	c.readings(ctx, day, run)
 	if err := c.compileExits(ctx, m, run); err != nil {
 		return err
 	}
 	c.refreshProfile(ctx, m, day, run)
+	if cerr := ctx.Err(); cerr != nil && cp != nil {
+		return cerr
+	}
+	cp.complete(DailyStageS4c)
 	return nil
 }
 
