@@ -349,12 +349,16 @@ func TestPrefetchWindowEarlyAbortBoundsCalls(t *testing.T) {
 		if got := stubM.maxUnitIdx.Load(); got > maxLookahead {
 			t.Errorf("max prefetched unit index = %d, want <= %d (must not dispatch far ahead of part 18)", got, maxLookahead)
 		}
+		// A pass stopped before its commit commits no Done record; the units it finished wait in its checkpoint.
 		doneCount, derr := c.St.DoneCount()
 		if derr != nil {
 			t.Fatal(derr)
 		}
-		if doneCount != 17 {
-			t.Errorf("done count = %d, want 17 (units 1..17 completed before abort at 18)", doneCount)
+		if doneCount != 0 {
+			t.Errorf("done count = %d, want 0 (nothing committed before the stop)", doneCount)
+		}
+		if got := ckptUnitsDone(t, c, day); got != 17 {
+			t.Errorf("checkpointed units = %d, want 17", got)
 		}
 	})
 
@@ -378,12 +382,16 @@ func TestPrefetchWindowEarlyAbortBoundsCalls(t *testing.T) {
 		if got := stubM.calls.Load(); got > maxCalls {
 			t.Errorf("total model calls = %d, want <= %d (18 + K + 1)", got, maxCalls)
 		}
+		// A pass stopped before its commit commits no Done record; the units it finished wait in its checkpoint.
 		doneCount, derr := c.St.DoneCount()
 		if derr != nil {
 			t.Fatal(derr)
 		}
-		if doneCount != 17 {
-			t.Errorf("done count = %d, want 17 (units 1..17 completed before abort at 18)", doneCount)
+		if doneCount != 0 {
+			t.Errorf("done count = %d, want 0 (nothing committed before the stop)", doneCount)
+		}
+		if got := ckptUnitsDone(t, c, day); got != 17 {
+			t.Errorf("checkpointed units = %d, want 17", got)
 		}
 	})
 
@@ -407,12 +415,16 @@ func TestPrefetchWindowEarlyAbortBoundsCalls(t *testing.T) {
 		if got := stubM.calls.Load(); got > maxCalls {
 			t.Errorf("total model calls = %d, want <= %d (5 + K)", got, maxCalls)
 		}
+		// A pass stopped before its commit commits no Done record; the units it finished wait in its checkpoint.
 		doneCount, derr := c.St.DoneCount()
 		if derr != nil {
 			t.Fatal(derr)
 		}
-		if doneCount != 5 {
-			t.Errorf("done count = %d, want 5 (units 1..5 completed before pause)", doneCount)
+		if doneCount != 0 {
+			t.Errorf("done count = %d, want 0 (nothing committed before the stop)", doneCount)
+		}
+		if got := ckptUnitsDone(t, c, day); got != 5 {
+			t.Errorf("checkpointed units = %d, want 5", got)
 		}
 	})
 }
@@ -941,12 +953,16 @@ func TestPrefetchWindowRaceUsageAndDone(t *testing.T) {
 		if gotUsage := totalUsageCalls(c); gotUsage != gotStub {
 			t.Errorf("S.Usage calls = %d, want exact match with stub calls %d (Close must account unconsumed completed slots)", gotUsage, gotStub)
 		}
+		// A pass stopped before its commit commits no Done record; the units it finished wait in its checkpoint.
 		doneCount, derr := c.St.DoneCount()
 		if derr != nil {
 			t.Fatal(derr)
 		}
-		if doneCount != 15 {
-			t.Errorf("done count = %d, want 15", doneCount)
+		if doneCount != 0 {
+			t.Errorf("done count = %d, want 0 (nothing committed before the stop)", doneCount)
+		}
+		if got := ckptUnitsDone(t, c, day); got != 15 {
+			t.Errorf("checkpointed units = %d, want 15", got)
 		}
 	})
 }
@@ -1938,4 +1954,19 @@ func TestPrefetchWindowCloseSummaryLogFormat(t *testing.T) {
 	if maxInFlight < 1 || maxInFlight > workers {
 		t.Errorf("logged max_in_flight = %d, want in [1, %d] (line=%q)", maxInFlight, workers, prefetchedLines[0])
 	}
+}
+
+// ckptUnitsDone counts the units day's checkpoint records as finished (Stage 2's unit lines).
+func ckptUnitsDone(t *testing.T, c *Curator, day string) int {
+	t.Helper()
+	n := 0
+	path := filepath.Join(DailyCheckpointDir(c.St.Dir, day), dailyStage2File)
+	if _, _, err := readDailyJSONL(path, func(r dailyCkptRecord) {
+		if r.Kind == "unit" {
+			n++
+		}
+	}); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return n
 }

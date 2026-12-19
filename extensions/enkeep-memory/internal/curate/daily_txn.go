@@ -3,7 +3,11 @@ package curate
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"sync"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -86,4 +90,151 @@ func WithDailyCommitHooks(ctx context.Context, h DailyCommitHooks) context.Conte
 func dailyCommitHooksOf(ctx context.Context) DailyCommitHooks {
 	h, _ := ctx.Value(dailyCommitHooksKey{}).(DailyCommitHooks)
 	return h
+}
+
+// txnFiles holds the files a daily pass writes beside the state (the exits, the profile summary, the ledger) from
+// its start to its commit: they are written right after state.json and dropped with a pass that stops before it.
+// A pass reads its own staged ledger back (stagedFile).
+type txnFiles struct {
+	mu  sync.Mutex
+	ops []txnFileOp
+	gen uint64 // counts puts, so a reader can cache what it derived from a staged file
+}
+
+type txnFileOp struct {
+	path   string
+	data   []byte
+	remove bool
+	dir    bool // remove the directory when it is empty
+}
+
+func (t *txnFiles) reset() {
+	t.mu.Lock()
+	t.ops = nil
+	t.gen++
+	t.mu.Unlock()
+}
+
+// put stages one write or removal; a later one of the same path replaces the earlier.
+func (t *txnFiles) put(op txnFileOp) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.gen++
+	for i := range t.ops {
+		if t.ops[i].path == op.path && t.ops[i].dir == op.dir {
+			t.ops = append(t.ops[:i], t.ops[i+1:]...)
+			break
+		}
+	}
+	t.ops = append(t.ops, op)
+}
+
+// stagedFile is the staged content of path: (nil, true, false) when its removal is staged, ok false when nothing is.
+func (t *txnFiles) stagedFile(path string) (data []byte, removed, ok bool) {
+	data, removed, ok, _ = t.stagedFileGen(path)
+	return data, removed, ok
+}
+
+// stagedFileGen is stagedFile with the staging's generation (see txnFiles.gen).
+func (t *txnFiles) stagedFileGen(path string) (data []byte, removed, ok bool, gen uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, op := range t.ops {
+		if op.path == path && !op.dir {
+			return op.data, op.remove, true, t.gen
+		}
+	}
+	return nil, false, false, t.gen
+}
+
+// flush writes what was staged, in order; it runs after state.json is written.
+func (t *txnFiles) flush() error {
+	t.mu.Lock()
+	ops := t.ops
+	t.ops = nil
+	t.gen++
+	t.mu.Unlock()
+	var errs []error
+	for _, op := range ops {
+		switch {
+		case op.dir:
+			_ = os.Remove(op.path)
+		case op.remove:
+			if err := os.Remove(op.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		default:
+			if err := writeFileSynced(op.path, op.data); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func writeFileSynced(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// txnFileSink is the exits' FileSink while a daily pass's transaction is open (nil otherwise: they write directly).
+func (c *Curator) txnFileSink() export.FileSink {
+	if c == nil || c.St == nil || !c.St.TxnActive() {
+		return nil
+	}
+	return txnExitSink{t: &c.txf}
+}
+
+type txnExitSink struct{ t *txnFiles }
+
+func (s txnExitSink) WriteFile(path string, data []byte) error {
+	s.t.put(txnFileOp{path: path, data: append([]byte(nil), data...)})
+	return nil
+}
+
+func (s txnExitSink) Remove(path string) error {
+	s.t.put(txnFileOp{path: path, remove: true})
+	return nil
+}
+
+func (s txnExitSink) RemoveEmptyDir(path string) { s.t.put(txnFileOp{path: path, dir: true}) }
+
+// txnFileWriter is the profile summary's writer while a daily pass's transaction is open (nil otherwise).
+func (c *Curator) txnFileWriter() func(path string, data []byte) error {
+	if c == nil || c.St == nil || !c.St.TxnActive() {
+		return nil
+	}
+	return func(path string, data []byte) error {
+		c.txf.put(txnFileOp{path: path, data: append([]byte(nil), data...)})
+		return nil
+	}
 }

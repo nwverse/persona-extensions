@@ -195,6 +195,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	committed := false
 	if !dry {
 		c.St.BeginTxn()
+		c.txf.reset()
 		defer func() {
 			if committed {
 				return
@@ -203,6 +204,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 				c.St.Lock()
 				stLocked = true
 			}
+			c.txf.reset() // the exits, profile summary and ledger the pass staged go with it
 			c.St.AbortTxn()
 		}()
 	}
@@ -885,6 +887,9 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		}
 	}
 	if committed {
+		if ferr := c.txf.flush(); ferr != nil {
+			c.logf("daily %s commit: writing the exits, the profile summary or the ledger: %v", day, ferr)
+		}
 		if eerr := c.St.FinishTxnEvents(); eerr != nil {
 			c.logf("daily %s commit: appending the day's events: %v", day, eerr)
 		}
@@ -2915,6 +2920,15 @@ func (c *Curator) loadLedger() *ledger.State {
 	if c == nil || c.St == nil || c.St.Dir == "" {
 		return ledger.NewState()
 	}
+	if raw, removed, ok := c.txf.stagedFile(filepath.Join(c.St.Dir, ledger.File)); ok && !removed {
+		// The daily pass's own ledger, not yet written (daily_txn.go).
+		ls, err := ledger.ParseState(raw)
+		if err != nil {
+			c.logf("ledger load (staged): %v", err)
+			return ledger.NewState()
+		}
+		return ls
+	}
 	ls, err := ledger.LoadState(c.St.Dir)
 	if err != nil {
 		c.logf("ledger load: %v", err)
@@ -2937,6 +2951,10 @@ type ledgerDigestCache struct {
 	size   int64
 	digest string
 	valid  bool
+	// The digest of a daily pass's staged ledger, by the staging's generation.
+	staged       bool
+	stagedGen    uint64
+	stagedDigest string
 }
 
 // ledgerDigest returns ledger.State.Digest(DefaultDigestMaxRules) for the current ledger file,
@@ -2949,6 +2967,22 @@ func (c *Curator) ledgerDigest() string {
 	lc.mu.Lock()
 	defer lc.mu.Unlock()
 	path := filepath.Join(c.St.Dir, ledger.File)
+	if raw, removed, ok, gen := c.txf.stagedFileGen(path); ok {
+		// The daily pass's own ledger, not yet written (daily_txn.go).
+		if lc.staged && lc.stagedGen == gen {
+			return lc.stagedDigest
+		}
+		ls := ledger.NewState()
+		if !removed {
+			if parsed, err := ledger.ParseState(raw); err == nil {
+				ls = parsed
+			} else {
+				c.logf("ledger load (staged): %v", err)
+			}
+		}
+		lc.staged, lc.stagedGen, lc.stagedDigest = true, gen, ls.Digest(ledger.DefaultDigestMaxRules)
+		return lc.stagedDigest
+	}
 	fi, err := os.Stat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -2977,6 +3011,16 @@ func (c *Curator) ledgerDigest() string {
 
 func (c *Curator) saveLedger(ls *ledger.State, dry bool) {
 	if dry || c == nil || c.St == nil || c.St.Dir == "" || c.St.NoEvents || ls == nil {
+		return
+	}
+	if c.St.TxnActive() {
+		// Inside the daily pass's transaction: written with its commit, dropped with a stop before it.
+		b, err := ledger.EncodeState(ls)
+		if err != nil {
+			c.logf("ledger save: %v", err)
+			return
+		}
+		c.txf.put(txnFileOp{path: filepath.Join(c.St.Dir, ledger.File), data: b})
 		return
 	}
 	if err := ledger.SaveState(c.St.Dir, ls); err != nil {

@@ -153,6 +153,8 @@ type Curator struct {
 	// stances-state.json (dir, exists, size, modTime) so serving paths never touch disk or
 	// live maps and Publish() avoids reloading unchanged sidecars.
 	stancesSnap stancesSnapCache
+	// txf holds the files a daily pass writes beside the state until its commit (daily_txn.go).
+	txf txnFiles
 }
 
 // Config returns a shallow value copy of the curator's current configuration under cfgMu.

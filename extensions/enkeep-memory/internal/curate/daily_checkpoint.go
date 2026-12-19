@@ -236,7 +236,9 @@ func openDailyCheckpoint(dataDir, day string, forced bool, now func() time.Time,
 	meta, err := readDailyMeta(cp.dir)
 	switch {
 	case err == nil && meta.Version == DailyCheckpointVersion && meta.Day == day && meta.PromptVer == schema.DailyPrompt &&
-		meta.Ruleset == schema.Ruleset && meta.Forced == forced:
+		meta.Ruleset == schema.Ruleset && (meta.Forced == forced || meta.HasCompleted(DailyStageS5)):
+		// A committed day (only its stance pass left) resumes whatever its force flag is now: the commit itself took
+		// the forced day off the list.
 		cp.meta = *meta
 		cp.resumed = true
 		if err := cp.load(); err != nil {

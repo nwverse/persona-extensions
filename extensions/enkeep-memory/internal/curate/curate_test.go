@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -232,8 +234,9 @@ func TestChecksRejectBadAnswers(t *testing.T) {
 	}
 }
 
-// The model unavailable to a day's pass: the rules still triage and record what they admitted, but the day is not
-// done: no finished run, ErrModelDown, and the pause says why.
+// The model unavailable to a day's pass: the rules still triage, and what they admitted waits in the day's checkpoint
+// (nothing of a pass that did not finish is committed); the day is not done: no finished run, ErrModelDown, and the
+// pause says why.
 func TestNoModelStillTriagesAndChecks(t *testing.T) {
 	down := stub.Scripted(func(model.Request) (string, error) {
 		return "", fmt.Errorf("%w: 并发已满（占位）", model.ErrUnavailable)
@@ -243,8 +246,12 @@ func TestNoModelStillTriagesAndChecks(t *testing.T) {
 	if !errors.Is(err, ErrModelDown) {
 		t.Fatalf("err %v, want ErrModelDown", err)
 	}
-	if c.St.S.Funnel["2026-11-03"].Admitted == 0 {
-		t.Fatal("the rules' triage is recorded all the same")
+	if f, ok := c.St.S.Funnel["2026-11-03"]; ok && f.Admitted != 0 {
+		t.Fatalf("a paused pass committed its funnel: %+v", f)
+	}
+	triage := filepath.Join(c.St.Dir, DailyCheckpointRoot, dailyCheckpointPref+"2026-11-03", dailyStage1File)
+	if _, err := os.Stat(triage); err != nil {
+		t.Fatalf("the rules' triage is not kept in the checkpoint: %v", err)
 	}
 	for _, r := range c.St.S.Runs {
 		if r.Kind == "daily" && r.Period == "2026-11-03" {

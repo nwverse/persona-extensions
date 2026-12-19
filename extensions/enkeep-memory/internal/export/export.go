@@ -35,6 +35,9 @@ type Options struct {
 	Hub         hubapi.Hub
 	// Unlocked, when set, runs a call to the hub with the caller's lock released (nil: the call runs as it is).
 	Unlocked func(func())
+	// Files, when set, takes the compile's file writes and removals instead of the disk (a caller that holds them
+	// until its own commit); the files on disk are still what the compile compares with.
+	Files FileSink
 	Run         string
 	Event       func(entry.Event)            // the curator's event log: an entry going into an exit for the first time
 	MutateEntry func(id string) *entry.Entry // optional CoW guard before mutating Entry.Export / Entry.Effective
@@ -957,6 +960,36 @@ func (c *compiler) readManifest() *manifest {
 	return m
 }
 
+// FileSink takes the exits' file writes and removals (Options.Files).
+type FileSink interface {
+	WriteFile(path string, data []byte) error
+	Remove(path string) error
+	// RemoveEmptyDir removes the directory path when it is empty; errors are ignored.
+	RemoveEmptyDir(path string)
+}
+
+func (c *compiler) writeFile(path string, data []byte) error {
+	if c.o.Files != nil {
+		return c.o.Files.WriteFile(path, data)
+	}
+	return writeFile(path, data)
+}
+
+func (c *compiler) remove(path string) error {
+	if c.o.Files != nil {
+		return c.o.Files.Remove(path)
+	}
+	return os.Remove(path)
+}
+
+func (c *compiler) removeEmptyDir(path string) {
+	if c.o.Files != nil {
+		c.o.Files.RemoveEmptyDir(path)
+		return
+	}
+	_ = os.Remove(path)
+}
+
 func writeFile(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -997,7 +1030,7 @@ func (c *compiler) write(files []file) error {
 			c.rep.Files[f.path] = FileReport{Exit: f.exit, Bytes: prev.Bytes, Entries: len(prev.Entries)}
 			continue
 		}
-		if err := writeFile(full, []byte(f.content)); err != nil {
+		if err := c.writeFile(full, []byte(f.content)); err != nil {
 			return err
 		}
 		next.Files[f.path] = &manEntry{Exit: f.exit, Hash: h, Bytes: len(f.content), Written: stamp, Entries: f.ids}
@@ -1008,11 +1041,11 @@ func (c *compiler) write(files []file) error {
 			continue
 		}
 		full := filepath.Join(c.o.Dir, path)
-		if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := c.remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		if prev.Exit == "B" {
-			_ = os.Remove(filepath.Dir(full)) // the skill's directory, when empty
+			c.removeEmptyDir(filepath.Dir(full)) // the skill's directory, when empty
 		}
 	}
 	// What is out now: entries take effect the first time they are in a file (5.1 counts recurrences from here).
@@ -1059,7 +1092,7 @@ func (c *compiler) write(files []file) error {
 		next.Exits[x] = s
 	}
 	b, _ := json.MarshalIndent(next, "", " ")
-	return writeFile(filepath.Join(c.o.Dir, ManifestPath), b)
+	return c.writeFile(filepath.Join(c.o.Dir, ManifestPath), b)
 }
 
 // stale: one of ids (what a file out there carries) is gone or may no longer go out (wrong, deleted, sensitive, not

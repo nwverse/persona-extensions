@@ -289,7 +289,7 @@ func TestDailyTxn_StopBeforeCommitLeavesDiskAndResumesInProcess(t *testing.T) {
 	}
 }
 
-// TestDailyTxn_ModelHeldKeepsCheckpointAndDone holds the model (model.ErrPaused) at Stage 4a's second signals call:
+// TestDailyTxn_ModelHeldKeepsCheckpointAndDone holds the model (model.ErrPaused) at Stage 4a's correction judge:
 // the day is not committed (only the pause marker is saved, the Done index does not move), the checkpoint stays
 // with a graceful stop, and once the hold lets go the day resumes in the same process with no signals call asked
 // twice and a complete Done index.
@@ -308,12 +308,14 @@ func TestDailyTxn_ModelHeldKeepsCheckpointAndDone(t *testing.T) {
 	seen := 0
 	var mu sync.Mutex
 	held := modelFunc(func(ctx context.Context, r model.Request) (model.Response, error) {
-		if slices.Contains(ckptSignalSteps, r.Step) {
+		if r.Step == "signals_correct" {
 			mu.Lock()
 			seen++
 			n := seen
 			mu.Unlock()
-			if n == 2 {
+			if n == 1 {
+				// The correction judge is where a hold stops the day's signals (the grouping and the digs
+				// note theirs and go on).
 				return model.Response{}, fmt.Errorf("hub: %w", model.ErrPaused)
 			}
 		}

@@ -111,6 +111,7 @@ func (c *Curator) refreshProfile(ctx context.Context, m model.Model, day string,
 		Day:      day,
 		Now:      c.now,
 		Logf:     c.logf,
+		Write:    c.txnFileWriter(),
 	})
 	if err != nil {
 		c.logf("profile summary %s: %v", day, err)
@@ -183,7 +184,8 @@ func (c *Curator) compileExits(ctx context.Context, m model.Model, run *store.Ru
 	}
 	rep, err := export.Compile(ctx, c.St.S, export.Options{Dir: c.St.Dir, Model: m, Tier: tier(c.Config().DailyTier), Lang: c.language(),
 		Loc: c.Loc, Now: c.now, Hub: c.Hub, Run: run.ID, Event: func(ev entry.Event) { c.event(ev) },
-		MutateEntry: c.St.MutateEntry, Logf: c.logf, Projects: projects, ClaimsSource: claimsSrc, Unlocked: storeIOOf(ctx).do})
+		MutateEntry: c.St.MutateEntry, Logf: c.logf, Projects: projects, ClaimsSource: claimsSrc, Unlocked: storeIOOf(ctx).do,
+		Files: c.txnFileSink()})
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr // stopped: nothing was rendered or written (export.Compile stops before it)
 	}
