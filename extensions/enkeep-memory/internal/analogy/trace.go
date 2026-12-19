@@ -71,6 +71,7 @@ type AnalogyDailyMetric struct {
 	RulersInduced         int            `json:"rulers_induced"`
 	RulersPrimedExcluded  int            `json:"rulers_primed_excluded"`
 	ModelCallsByID        map[string]int `json:"model_calls_by_id,omitempty"`
+	ForbiddenGPTCalls     int            `json:"forbidden_gpt_calls,omitempty"`
 	ForbiddenGPTBlocked   int            `json:"forbidden_gpt_blocked,omitempty"`
 	TokensIn              int            `json:"tokens_in,omitempty"`
 	TokensOut             int            `json:"tokens_out,omitempty"`

@@ -1596,6 +1596,7 @@ type DerivationReport struct {
 	Yielded               bool           `json:"yielded,omitempty"`
 	YieldReason           string         `json:"yield_reason,omitempty"`
 	ModelCallsByID        map[string]int `json:"model_calls_by_id,omitempty"`
+	ForbiddenGPTCalls     int            `json:"forbidden_gpt_calls,omitempty"`
 	ForbiddenGPTBlocked   int            `json:"forbidden_gpt_blocked,omitempty"`
 	InTokens              int            `json:"in_tokens,omitempty"`
 	OutTokens             int            `json:"out_tokens,omitempty"`
@@ -1780,7 +1781,9 @@ func RunDailyDerivationUnlocked(
 		}
 		if xerr != nil {
 			rep.Errors++
-			if errors.Is(xerr, stance.ErrNoAllowedModel) {
+			if errors.Is(xerr, errForbiddenModelResponse) {
+				rep.ForbiddenGPTCalls++
+			} else if errors.Is(xerr, stance.ErrNoAllowedModel) {
 				rep.ForbiddenGPTBlocked++
 			}
 			if ctx.Err() != nil {
@@ -1878,9 +1881,12 @@ func RunDailyDerivationUnlocked(
 		rep.OutTokens += indRes.OutTokens
 		if ierr != nil {
 			rep.Errors++
-			if errors.Is(ierr, stance.ErrNoAllowedModel) {
+			if errors.Is(ierr, errForbiddenModelResponse) {
+				rep.ForbiddenGPTCalls++
+			} else if errors.Is(ierr, stance.ErrNoAllowedModel) {
 				rep.ForbiddenGPTBlocked++
 			}
+			persistDerivationMetric(dataDir, opts, rep, nowFn)
 			return rep, ierr
 		}
 
@@ -1939,32 +1945,38 @@ func RunDailyDerivationUnlocked(
 		}
 	}
 
-	if rep.PositionsAttempted > 0 || rep.RulersInduced > 0 {
-		metricDay := strings.TrimSpace(opts.Day)
-		if metricDay == "" {
-			metricDay = nowFn().UTC().Format("2006-01-02")
-		}
-		if rel, lerr := AcquireFileLock(dataDir); lerr == nil {
-			_ = AppendDailyMetricLocked(dataDir, AnalogyDailyMetric{
-				Day:                   metricDay,
-				RecordedAt:            nowFn().UTC().Format(time.RFC3339),
-				Mode:                  opts.Mode,
-				FramesAttempted:       rep.PositionsAttempted,
-				FramesAccepted:        rep.FramesAccepted,
-				BoilerplateRejected:   rep.BoilerplateRejected,
-				EntityLeakBlocked:     rep.EntityLeakBlocked,
-				HealthDomainBlocked:   rep.HealthDomainBlocked,
-				HardConstraintBlocked: rep.HardConstraintBlocked,
-				PrivacyBlocked:        rep.PrivacyBlocked,
-				RulersInduced:         rep.RulersInduced,
-				ModelCallsByID:        rep.ModelCallsByID,
-				ForbiddenGPTBlocked:   rep.ForbiddenGPTBlocked,
-				TokensIn:              rep.InTokens,
-				TokensOut:             rep.OutTokens,
-			})
-			rel()
-		}
-	}
+	persistDerivationMetric(dataDir, opts, rep, nowFn)
 
 	return rep, nil
+}
+
+func persistDerivationMetric(dataDir string, opts DerivationOptions, rep DerivationReport, nowFn func() time.Time) {
+	if rep.PositionsAttempted == 0 && rep.RulersInduced == 0 && rep.ForbiddenGPTCalls == 0 {
+		return
+	}
+	metricDay := strings.TrimSpace(opts.Day)
+	if metricDay == "" {
+		metricDay = nowFn().UTC().Format("2006-01-02")
+	}
+	if rel, lerr := AcquireFileLock(dataDir); lerr == nil {
+		_ = AppendDailyMetricLocked(dataDir, AnalogyDailyMetric{
+			Day:                   metricDay,
+			RecordedAt:            nowFn().UTC().Format(time.RFC3339),
+			Mode:                  opts.Mode,
+			FramesAttempted:       rep.PositionsAttempted,
+			FramesAccepted:        rep.FramesAccepted,
+			BoilerplateRejected:   rep.BoilerplateRejected,
+			EntityLeakBlocked:     rep.EntityLeakBlocked,
+			HealthDomainBlocked:   rep.HealthDomainBlocked,
+			HardConstraintBlocked: rep.HardConstraintBlocked,
+			PrivacyBlocked:        rep.PrivacyBlocked,
+			RulersInduced:         rep.RulersInduced,
+			ModelCallsByID:        rep.ModelCallsByID,
+			ForbiddenGPTCalls:     rep.ForbiddenGPTCalls,
+			ForbiddenGPTBlocked:   rep.ForbiddenGPTBlocked,
+			TokensIn:              rep.InTokens,
+			TokensOut:             rep.OutTokens,
+		})
+		rel()
+	}
 }

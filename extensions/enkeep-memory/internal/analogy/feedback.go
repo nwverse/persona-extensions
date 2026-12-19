@@ -43,6 +43,11 @@ const (
 	FeedbackOriginAutoCompact      = "auto_compact"
 )
 
+// MaxNegativeTransferTensionBytes is the shared UTF-8 byte ceiling applied on
+// both storage and lookup of negative-transfer tension keys so long forks and
+// pole combinations match symmetrically.
+const MaxNegativeTransferTensionBytes = 160
+
 // Feedback rejection codes.
 const (
 	FeedbackRejectUnverified         = "rejected_unverified"
@@ -540,7 +545,7 @@ func ApplyLedgerFeedback(
 					continue
 				}
 				frameID := strings.TrimSpace(p.FrameID)
-				tension := TruncateUTF8Bytes(collapseSpaces(p.TargetTension), 160)
+				tension := TruncateUTF8Bytes(collapseSpaces(p.TargetTension), MaxNegativeTransferTensionBytes)
 				reason := TruncateUTF8Bytes(collapseSpaces(p.Reason), 200)
 				breakCond := TruncateUTF8Bytes(collapseSpaces(p.BreakCondition), 160)
 				traceID := TruncateUTF8Bytes(strings.TrimSpace(p.TraceID), 64)
@@ -846,17 +851,25 @@ func NormalizeTensionKey(s string) string {
 	return strings.ToLower(collapseSpaces(s))
 }
 
+// normalizeNegTransferKey applies the canonical 160-byte UTF-8 truncation
+// before case/whitespace normalization so negative-transfer storage and lookup
+// always compare identical canonical keys (including long >160 B forks and
+// multibyte UTF-8 text).
+func normalizeNegTransferKey(s string) string {
+	return NormalizeTensionKey(TruncateUTF8Bytes(collapseSpaces(s), MaxNegativeTransferTensionBytes))
+}
+
 // IsNegativeTransferBlocked reports whether (frameID, fork/poles) matches any
 // recorded negative transfer entry using normalized exact equality on fork or
-// tension poles (case- and whitespace-normalized, without substring or token
-// subset over-blocking).
+// tension poles (case-, whitespace-, and 160-byte UTF-8 truncation-normalized,
+// without substring or token subset over-blocking).
 func IsNegativeTransferBlocked(records []NegativeTransferRecord, frameID, fork string, poles []string) (bool, NegativeTransferRecord) {
 	fid := strings.TrimSpace(frameID)
 	if fid == "" || len(records) == 0 {
 		return false, NegativeTransferRecord{}
 	}
 	targets := make(map[string]bool, 5)
-	if forkNorm := NormalizeTensionKey(fork); forkNorm != "" {
+	if forkNorm := normalizeNegTransferKey(fork); forkNorm != "" {
 		targets[forkNorm] = true
 	}
 	if len(poles) >= 2 {
@@ -867,12 +880,12 @@ func IsNegativeTransferBlocked(records []NegativeTransferRecord, frameID, fork s
 			p0 + " " + p1,
 			p1 + " " + p0,
 		} {
-			if k := NormalizeTensionKey(cand); k != "" {
+			if k := normalizeNegTransferKey(cand); k != "" {
 				targets[k] = true
 			}
 		}
 	} else if len(poles) == 1 {
-		if k := NormalizeTensionKey(poles[0]); k != "" {
+		if k := normalizeNegTransferKey(poles[0]); k != "" {
 			targets[k] = true
 		}
 	}
@@ -884,7 +897,7 @@ func IsNegativeTransferBlocked(records []NegativeTransferRecord, frameID, fork s
 		if strings.TrimSpace(rec.FrameID) != fid {
 			continue
 		}
-		ntNorm := NormalizeTensionKey(rec.TargetTension)
+		ntNorm := normalizeNegTransferKey(rec.TargetTension)
 		if ntNorm == "" {
 			continue
 		}

@@ -409,11 +409,11 @@ func CoarseFilterFrames(candidates []Frame, req TensionBriefRequest, topK int) [
 	}
 
 	// Slot budget:
-	//  - Guaranteed newest / highest-verification (held) fallback pool (20% of topK = 4)
-	//  - Guaranteed unknown-soft-feature pool (scales from 20% up to 50% of topK when
-	//    more than 4 unknown-soft frames exist) so >4 unknown-soft frames are not
-	//    starved out of Top-20 by populated known-match distractors
-	//  - Primary top structural/tension-scored pool (remaining slots)
+	//  - Primary top structural/tension-scored pool (protected at 60% of topK = 12)
+	//    so top-ranked known-match frames are never displaced by low-scoring unknown frames
+	//  - Guaranteed unknown-soft-feature pool (scales from 20% up to 30% of topK = 6
+	//    when >4 unknown-soft frames exist)
+	//  - Guaranteed newest / highest-verification (held) fallback pool (remaining 10-20%)
 	//  - Fill any unused slots from primary ranked pool.
 	unknownCount := 0
 	for _, s := range scored {
@@ -421,11 +421,13 @@ func CoarseFilterFrames(candidates []Frame, req TensionBriefRequest, topK int) [
 			unknownCount++
 		}
 	}
-	fallbackSlots := max(2, topK/5)
+	primaryFloor := (topK * 6) / 10
+	unknownCap := max(2, (topK*3)/10)
 	unknownSlots := max(2, topK/5)
 	if unknownCount > unknownSlots {
-		unknownSlots = min(unknownCount, topK/2)
+		unknownSlots = min(unknownCount, unknownCap)
 	}
+	fallbackSlots := max(2, topK-primaryFloor-unknownSlots)
 	if unknownSlots > topK-fallbackSlots {
 		unknownSlots = max(0, topK-fallbackSlots)
 	}

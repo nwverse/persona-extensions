@@ -815,6 +815,79 @@ func TestAdaptiveTwoStage_UnknownSoftFeatureAlwaysPasses(t *testing.T) {
 			t.Fatalf("unknown-soft survival = %d/%d; expected all 6 (>4) unknown-soft frames in Top-20", found, len(wantUnknown))
 		}
 	})
+
+	// Subtest 4: 12 high-scoring known-match frames + 15 low-scoring unknown-soft
+	// frames (even newer/held) MUST preserve all 12 high-scoring known frames in Top-20
+	// while capping the unknown reservation pool at topK*3/10 (6).
+	t.Run("twelve_high_score_known_frames_preserved_against_fifteen_unknown_frames", func(t *testing.T) {
+		var frames []Frame
+		wantKnown := make(map[string]bool)
+		for i := 0; i < 12; i++ {
+			fid := fmt.Sprintf("frm-top-known-%02d", i)
+			wantKnown[fid] = true
+			fr := makeSyntheticFrame(
+				fid,
+				fmt.Sprintf("pos2-top-known-%02d", i),
+				DomainWork,
+				"2026-10",
+				fmt.Sprintf("proj-tk-%02d", i),
+				OutcomeHeld,
+				SoftFeatures{
+					Reversibility:     ReversibilityIrreversible,
+					IncentiveMismatch: SoftYes,
+					ProxyMetricRisk:   SoftYes,
+					TimeHorizon:       HorizonLong,
+					TensionTerms:      []string{"vendor", "lock-in", "compliance", "audit"},
+				},
+			)
+			fr.UpdatedAt = "2026-10-01T10:00:00Z"
+			frames = append(frames, fr)
+		}
+		for i := 0; i < 15; i++ {
+			fr := makeSyntheticFrame(
+				fmt.Sprintf("frm-low-unk-%02d", i),
+				fmt.Sprintf("pos2-low-unk-%02d", i),
+				DomainWork,
+				"2026-12",
+				fmt.Sprintf("proj-lu-%02d", i),
+				OutcomeHeld,
+				SoftFeatures{
+					Reversibility:     SoftUnknown,
+					IncentiveMismatch: SoftUnknown,
+					ProxyMetricRisk:   SoftUnknown,
+					TimeHorizon:       SoftUnknown,
+					TensionTerms:      []string{"layout", "typography"},
+				},
+			)
+			fr.TensionA = "color palette"
+			fr.TensionB = "header spacing"
+			fr.BindingConstraint = "brand stylesheet consistency"
+			fr.CompactSummary = "UI typography layout adjustment"
+			fr.UpdatedAt = "2026-12-18T12:00:00Z"
+			frames = append(frames, fr)
+		}
+
+		req := TensionBriefRequest{
+			Contribution:    "memory",
+			Domain:          DomainWork,
+			CurrentFork:     "Should we sign an irreversible vendor lock-in contract driven by short-term incentive KPIs?",
+			TensionPoles:    []string{"delivery velocity", "vendor lock-in"},
+			HardConstraints: []string{"irreversible compliance audit"},
+		}
+		top := CoarseFilterFrames(frames, req, DefaultCoarseTopK)
+		if len(top) != DefaultCoarseTopK {
+			t.Fatalf("coarse top len = %d, want %d", len(top), DefaultCoarseTopK)
+		}
+		knownFound := 0
+		for _, f := range top {
+			if wantKnown[f.FrameID] {
+				knownFound++
+			}
+		}
+		if knownFound != len(wantKnown) {
+			t.Fatalf("high-score known frames preserved = %d/%d; unknown pool squeezed primary pool", knownFound, len(wantKnown))
+		}
+	})
 }
 
 func TestLedgerFeedback_IdempotentAuthAndShadowIsolation(t *testing.T) {
@@ -1681,6 +1754,175 @@ func TestNegativeTransfer_NormalizedExactMatchWithoutOverBlocking(t *testing.T) 
 	// Substring of fork MUST NOT over-block a different question.
 	if blocked, _ := IsNegativeTransferBlocked(records, "frm-nt-1", "Should we outsource core billing and also redesign support?", nil); blocked {
 		t.Fatal("superstring fork must not be over-blocked under normalized exact equality")
+	}
+}
+
+func TestNegativeTransfer_LongEnglishAndMultibyteForksBlockedSymmetrically(t *testing.T) {
+	now := time.Date(2026, 12, 19, 17, 50, 0, 0, time.UTC)
+
+	longEnglishFork := "Should we migrate the core multi-region settlement ledger to a hosted third-party database vendor before Q3 compliance sign-off despite the irreversible egress fee lock-in clause and multi-year audit retention requirement?"
+	if len(longEnglishFork) <= MaxNegativeTransferTensionBytes {
+		t.Fatalf("expected longEnglishFork > %d bytes, got %d", MaxNegativeTransferTensionBytes, len(longEnglishFork))
+	}
+	// Synthetic neutral 60-rune multibyte UTF-8 fork (180 UTF-8 bytes > 160 B).
+	longMultibyteFork := strings.Repeat(string([]rune{0x7532, 0x4e59, 0x4e19}), 20)
+	if len([]rune(longMultibyteFork)) != 60 || len(longMultibyteFork) != 180 {
+		t.Fatalf("expected 60-rune/180-byte multibyte fork, got %d runes / %d bytes", len([]rune(longMultibyteFork)), len(longMultibyteFork))
+	}
+
+	cases := []struct {
+		name string
+		fork string
+		idem string
+	}{
+		{
+			name: "long_english_fork_over_160B",
+			fork: longEnglishFork,
+			idem: "idem-long-neg-english-0001",
+		},
+		{
+			name: "long_multibyte_utf8_fork_over_160B",
+			fork: longMultibyteFork,
+			idem: "idem-long-neg-multibyte-0002",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			fr := makeSyntheticFrame("frm-long-nt-1", "pos2-long-nt-1", DomainWork, "2026-11", "proj-alpha", OutcomeHeld, SoftFeatures{})
+			rel, err := AcquireFileLock(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := AppendFrameAndSaveLocked(dir, fr, fr.PositionID, "fp-long", now); err != nil {
+				rel()
+				t.Fatal(err)
+			}
+			rel()
+
+			fbResp, err := ApplyLedgerFeedback(context.Background(), dir, "shadow", LedgerFeedbackRequest{
+				Contribution: "memory",
+				BatchID:      "batch-long-nt-1",
+				SessionID:    "sess-long-nt-1",
+				Trigger:      FeedbackTriggerTopicClose,
+				EmittedAt:    now.Format(time.RFC3339),
+				Auth: FeedbackAuth{
+					ActorRole:   FeedbackActorOwner,
+					OriginType:  FeedbackOriginDirectUserTurn,
+					HubVerified: true,
+				},
+				Events: []LedgerFeedbackEvent{
+					{
+						IdempotencyKey: tc.idem,
+						EventType:      FeedbackEventNegativeTransfer,
+						Domain:         DomainWork,
+						RecordedAt:     now.Format(time.RFC3339),
+						OwnerQuote:     "Do not reuse this precedent for this fork.",
+						NegativeTransfer: &NegativeTransferPayload{
+							FrameID:       fr.FrameID,
+							TargetTension: tc.fork,
+							Reason:        "Contract terms and rollback constraints differ materially",
+						},
+					},
+				},
+			}, FeedbackOptions{Now: func() time.Time { return now }})
+			if err != nil {
+				t.Fatalf("ApplyLedgerFeedback err: %v", err)
+			}
+			if fbResp.Accepted != 1 {
+				t.Fatalf("feedback accepted = %d, want 1 (%+v)", fbResp.Accepted, fbResp)
+			}
+
+			mdl := &fakeBriefModel{}
+			res, err := RunTensionBrief(context.Background(), dir, mdl, testNonGPTRoute(), TensionBriefRequest{
+				Contribution: "memory",
+				Domain:       DomainWork,
+				CurrentFork:  tc.fork,
+			}, EngineOptions{Mode: "shadow", Now: func() time.Time { return now.Add(time.Second) }})
+			if err != nil {
+				t.Fatalf("RunTensionBrief err: %v", err)
+			}
+			if res.Response.Status != BriefStatusNoAnalogy || res.Response.NoAnalogyReason != NoAnalogyNegativeTransferBlocked {
+				t.Fatalf("long fork brief = (%q, %q), want (no_analogy, negative_transfer_filtered)",
+					res.Response.Status, res.Response.NoAnalogyReason)
+			}
+			if mdl.calls.Load() != 0 {
+				t.Fatalf("blocked long fork unexpectedly invoked model %d times", mdl.calls.Load())
+			}
+		})
+	}
+
+	// Verify long pole combinations (>160 B combined) match symmetrically in either pole order.
+	poleA := "short-term external delivery velocity across multiple regional cloud migration teams"
+	poleB := "long-term irreversible regulatory audit lock-in with multi-year data retention duties"
+	if len(poleA+" vs "+poleB) <= MaxNegativeTransferTensionBytes {
+		t.Fatalf("expected combined poles > %d bytes", MaxNegativeTransferTensionBytes)
+	}
+	storedPoleRec := []NegativeTransferRecord{{
+		FrameID:       "frm-long-pole-1",
+		TargetTension: TruncateUTF8Bytes(collapseSpaces(poleA+" vs "+poleB), MaxNegativeTransferTensionBytes),
+	}}
+	if blocked, _ := IsNegativeTransferBlocked(storedPoleRec, "frm-long-pole-1", "Unrelated short fork", []string{poleA, poleB}); !blocked {
+		t.Fatal("long pole combination (>160 B) must match symmetrically after shared 160 B truncation")
+	}
+}
+
+func TestDailyDerivation_ForbiddenModelResponseCountsCallsAndFailsReportAudit(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 19, 18, 10, 0, 0, time.UTC)
+
+	relSV2, err := stancev2.AcquireFileLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, posSnap, _, err := stancev2.AppendAndFoldIncrementalLocked(context.Background(), dir, []stancev2.StanceEvent{
+		{
+			Kind:           stancev2.EventKindExtract,
+			Day:            "2026-12-18",
+			RecordedAt:     "2026-12-18T10:00:00Z",
+			Source:         "S1",
+			Ref:            "chats/offline-gpt-seed",
+			Domain:         DomainWork,
+			Topic:          "ledger hosting",
+			SpeechAct:      stancev2.ActDecide,
+			EpistemicAuth:  stancev2.AuthVerifiedSelf,
+			Commitment:     stancev2.CommitHardDecision,
+			ReactionQuote:  "Keep regulated settlement ledger inside owned infrastructure.",
+			Proposition:    "Keep regulated settlement ledger inside owned infrastructure.",
+			LinkerRelation: stancev2.RelNew,
+		},
+	}, now)
+	relSV2()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rogueModel := &fakeBriefModel{
+		onCall: func(_ context.Context, _ model.Request) (model.Response, error) {
+			return model.Response{Text: `{}`, Model: "gpt-5", InTokens: 90, OutTokens: 20}, nil
+		},
+	}
+
+	rep, err := RunDailyDerivationUnlocked(context.Background(), dir, rogueModel, testNonGPTRoute(), posSnap.Positions, DerivationOptions{
+		Day:  "2026-12-19",
+		Mode: "shadow",
+		Now:  func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("RunDailyDerivationUnlocked err: %v", err)
+	}
+	if rep.ForbiddenGPTCalls != 1 || rep.ForbiddenGPTBlocked != 0 {
+		t.Fatalf("offline derivation report = calls:%d blocked:%d, want 1/0", rep.ForbiddenGPTCalls, rep.ForbiddenGPTBlocked)
+	}
+
+	health, err := BuildHealthReport(dir, 7, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("BuildHealthReport err: %v", err)
+	}
+	if health.ForbiddenGPTCalls != 1 || health.ForbiddenGPTBlocked != 0 || health.AuditOK {
+		t.Fatalf("health report = calls:%d blocked:%d audit_ok:%v findings:%+v, want calls=1 blocked=0 audit_ok=false",
+			health.ForbiddenGPTCalls, health.ForbiddenGPTBlocked, health.AuditOK, health.AuditFindings)
 	}
 }
 

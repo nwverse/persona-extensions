@@ -303,6 +303,9 @@ func BuildHealthReport(dataDir string, days int, now time.Time) (HealthReport, e
 				}
 			}
 		}
+		if m.ForbiddenGPTCalls > 0 {
+			rep.ForbiddenGPTCalls += m.ForbiddenGPTCalls
+		}
 		rep.ForbiddenGPTBlocked += m.ForbiddenGPTBlocked
 		rep.TokensIn7D += m.TokensIn
 		rep.TokensOut7D += m.TokensOut
