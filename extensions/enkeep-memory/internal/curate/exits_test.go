@@ -165,22 +165,34 @@ func TestDailyCancellationInSignalsResumesWithoutDoubleCount(t *testing.T) {
 		t.Fatalf("staged side ledger issues after the stop = %d, want 2", len(issues))
 	}
 
-	// A new session supplies key-a's second sighting. Same-day occurrences are sufficient: keys are session@day.
+	// A session synced late supplies key-a's second sighting. Same-day occurrences are sufficient: keys are
+	// session@day. The resumed pass keeps what its first read had (its requests are the first ones), so the late
+	// session waits for the day's next pass.
 	now = now.Add(time.Minute) // avoid reusing the first Run ID
 	h.sessions = append(h.sessions, sess("s3", 11))
 	h.items["s3"] = userItems(11, "不对，占位纠正 A，再次")
 	// The stopped attempt wrote no state, so the switch set in memory above is not on disk: set it again.
 	reopened.S.Switches = map[string]entry.SwitchSetting{entry.K8AutoEffective: {Value: "off"}}
 	c.St = reopened
-	second, err := c.RunDaily(context.Background(), day, false)
+	resumed, err := c.RunDaily(context.Background(), day, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := second.Counts["signal_corrections"]; got != 3 {
-		t.Fatalf("resumed corrections = %d, want all three (the stopped attempt wrote none)", got)
+	if got := resumed.Counts["signal_corrections"]; got != 2 {
+		t.Fatalf("resumed corrections = %d, want the first read's two (counted once; the late session waits)", got)
+	}
+	if got := resumed.Counts["signal_new_entries"]; got != 0 {
+		t.Fatalf("resumed new entries = %d, want none before the late sighting is read", got)
 	}
 	if _, err := os.Stat(DailyCheckpointDir(c.St.Dir, day)); !os.IsNotExist(err) {
 		t.Fatalf("checkpoint left after the resumed day: %v", err)
+	}
+	// The day's next pass reads the late session: key-a completes, and the two corrections already kept are not
+	// counted again.
+	now = now.Add(time.Minute)
+	second, err := c.RunDaily(context.Background(), day, false)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if got := second.Counts["signal_new_entries"]; got != 1 {
 		t.Errorf("retry new entries = %d, want key-a to complete", got)
