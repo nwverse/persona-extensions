@@ -1,0 +1,348 @@
+package store
+
+// Short-lock saves.
+//
+// A save is two steps. Under the store's lock, prepareSaveLocked flushes what must precede state.json (events, the
+// quotes and items sidecars, fast-seen cursors) and takes a snapshot of what state.json will hold, numbered by
+// saveSeq. Writing the snapshot (the evidence and ledger sidecars of the split layout, then state.json) happens under
+// saveMu, which serializes writers and drops a snapshot older than the one already on disk. Save writes its snapshot
+// before it returns, still under the store's lock, exactly as before; a detached save (PrepareDetachedSave) takes a
+// copy-on-write snapshot in milliseconds and writes it after the caller released the lock, so readers and kb.changed
+// are not held up by a large write.
+
+import (
+	"bufio"
+	"bytes"
+	"maps"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+)
+
+// SaveSnapshot is one state save: what state.json (and, in the split layout, the sidecars) will hold.
+type SaveSnapshot struct {
+	st        *Store
+	seq       uint64
+	now       time.Time
+	split     *splitRuntime
+	core      *State // in-lock saves: the state.json view (tiered Done/Items and, when split, the ledger cleared)
+	head      []byte // detached saves: the encoded fields before "entries" (starting with '{')
+	tail      []byte // detached saves: the encoded fields after "entries"
+	entries   map[string]*entry.Entry
+	ledger    *State            // split: the ledger domains to write
+	base      int               // the in-memory MinReaderVersion (a split core records it in its mark)
+	dirtyBase map[string]string // State.DirtyRecordings as of the snapshot
+	hasDone   bool
+	stagedOff int64 // history staging log bytes the snapshot covers
+	written   bool
+}
+
+func (s *Store) nowTime() time.Time {
+	if s != nil && s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+// prepareSaveLocked runs the steps that must precede state.json and snapshots the state. With detach the snapshot
+// does not share anything the store may change after the lock is released: the entries map is copied (the entries
+// themselves are frozen by advancing the copy-on-write generation) and every other field is encoded now. Call it
+// with the store's lock held.
+func (s *Store) prepareSaveLocked(detach bool) (*SaveSnapshot, error) {
+	s.reconcileDirtyColdClaimsLocked()
+	if err := s.FlushEvents(); err != nil {
+		return nil, err
+	}
+	hasDone := s.HasDoneIndex()
+	hasItems := s.HasItemsSidecar()
+	if s.HasQuoteSidecar() {
+		if err := s.externalizeInlineQuotesLocked(); err != nil {
+			return nil, err
+		}
+	}
+	if hasItems {
+		if err := s.saveItemsSidecarIfLoaded(); err != nil {
+			return nil, err
+		}
+	}
+	if s.BeforeStateWriteHook != nil {
+		if err := s.BeforeStateWriteHook(); err != nil {
+			return nil, err
+		}
+	}
+	s.syncFastSeenBeforeSaveLocked()
+	s.saveSeq++
+	p := &SaveSnapshot{
+		st:        s,
+		seq:       s.saveSeq,
+		now:       s.nowTime(),
+		split:     s.split,
+		base:      s.S.MinReaderVersion,
+		dirtyBase: maps.Clone(s.S.DirtyRecordings),
+		hasDone:   hasDone,
+		stagedOff: s.historyStageOffset(),
+		entries:   s.S.Entries,
+	}
+	if p.dirtyBase == nil {
+		p.dirtyBase = map[string]string{}
+	}
+	// Never re-inline tiered Done or v3 Items back into state.json; keep in-memory maps intact for active callers.
+	cp := *s.S
+	if hasDone {
+		cp.Done = nil
+	}
+	if hasItems {
+		cp.Items = nil
+	}
+	if p.split != nil {
+		if detach {
+			p.ledger = cloneLedgerState(s.S)
+		} else {
+			p.ledger = shareLedgerState(s.S)
+		}
+		clearLedgerFields(&cp)
+		cp.MinReaderVersion = SplitReaderVersion
+	}
+	if !detach {
+		p.core = &cp
+		return p, nil
+	}
+	// Freeze the entries and the graph the snapshot shares: MutateEntry and MutateGraph clone them from now on.
+	s.publishedGen++
+	if s.S.Graph != nil {
+		s.S.Graph.SealSnapshot()
+	}
+	p.entries = maps.Clone(s.S.Entries)
+	head, tail, err := encodeStateParts(&cp)
+	if err != nil {
+		return nil, err
+	}
+	p.head, p.tail = head, tail
+	return p, nil
+}
+
+// encodeStateParts encodes the fields of s before and after "entries".
+func encodeStateParts(s *State) ([]byte, []byte, error) {
+	var hb, tb bytes.Buffer
+	bw := bufio.NewWriter(&hb)
+	e := newStreamEncoder(bw)
+	comma := false
+	if err := bw.WriteByte('{'); err != nil {
+		return nil, nil, err
+	}
+	if err := encodeStateHead(e, &comma, s); err != nil {
+		return nil, nil, err
+	}
+	if err := bw.Flush(); err != nil {
+		return nil, nil, err
+	}
+	bw.Reset(&tb)
+	if err := encodeStateTail(e, &comma, s); err != nil {
+		return nil, nil, err
+	}
+	if err := bw.Flush(); err != nil {
+		return nil, nil, err
+	}
+	return hb.Bytes(), tb.Bytes(), nil
+}
+
+// writeSnapshotSaveMuLocked writes p: the split sidecars first (so a state.json never names evidence or ledger
+// content that is not on disk), then state.json. A snapshot older than the newest one written is dropped. Call it
+// with saveMu held.
+func (s *Store) writeSnapshotSaveMuLocked(p *SaveSnapshot) error {
+	if p == nil || p.written {
+		return nil
+	}
+	if p.seq <= s.lastSavedSeq || p.split != s.split {
+		p.written = true // superseded by a newer save (or by a migration or rehydration)
+		return nil
+	}
+	if s.SaveWriteHook != nil {
+		s.SaveWriteHook()
+	}
+	var mark *splitCoreMark
+	var view func(*entry.Entry) any
+	if p.split != nil {
+		if err := p.split.writeSidecars(p, false); err != nil {
+			return err
+		}
+		ev := p.split.ev
+		mark = &splitCoreMark{Schema: SplitSchemaVersion, Seq: p.seq, BaseMinReaderVersion: p.base,
+			EvidenceGen: ev.gen, EvidenceBytes: ev.size, EvidenceEntries: ev.liveEntries()}
+		view = persistEntryView
+	} else if _, _, err := s.writeDirtyRecordingsFromSnapshot(p, false); err != nil {
+		return err
+	}
+	path := filepath.Join(s.Dir, "state.json")
+	err := writeFileAtomicWith(path, func(bw *bufio.Writer) error {
+		if p.core != nil {
+			return encodeStateStreamingWith(bw, p.core, view, mark)
+		}
+		if _, err := bw.Write(p.head); err != nil {
+			return err
+		}
+		e := newStreamEncoder(bw)
+		comma := true // the head always writes "version"
+		if err := encodeStateEntries(e, &comma, p.entries, view); err != nil {
+			return err
+		}
+		if _, err := bw.Write(p.tail); err != nil {
+			return err
+		}
+		return encodeStateClose(e, &comma, mark)
+	})
+	if err != nil {
+		return err
+	}
+	p.written = true
+	s.lastSavedSeq = p.seq
+	s.stateSaveCount.Add(1)
+	if p.split != nil {
+		p.split.ev.finishCommit()
+	}
+	s.truncateHistoryStageIfCovered(p.stagedOff)
+	return nil
+}
+
+// finishSaveLocked runs what follows a committed state.json: fast-seen and claims markers, then the done index
+// (strictly after state.json). Call it with the store's lock held.
+func (s *Store) finishSaveLocked(p *SaveSnapshot) error {
+	s.markFastSeenSyncedAfterSaveLocked()
+	s.ensureClaimsWrittenMarkerLocked()
+	if p.hasDone {
+		if s.BeforeDoneFlushHook != nil {
+			if err := s.BeforeDoneFlushHook(); err != nil {
+				return err
+			}
+		}
+		return s.saveDoneIndexIfLoaded()
+	}
+	s.clearDirtyDoneLocked()
+	return nil
+}
+
+// detachedSaveSafeLocked reports whether a detached save may be taken: there is a data directory, no cold tier is
+// loaded (its save re-tiers), no test hook expects the in-lock order, and nothing waits for the save to commit (dirty
+// done records, unsynced fast-seen cursors, the first claims marker).
+func (s *Store) detachedSaveSafeLocked() bool {
+	if s == nil || s.S == nil || s.Dir == "" {
+		return false
+	}
+	if s.cold != nil && s.coldLoaded {
+		return false
+	}
+	if s.BeforeStateWriteHook != nil || s.BeforeDoneFlushHook != nil {
+		return false
+	}
+	s.doneMu.RLock()
+	dirtyDone := len(s.doneDirty) > 0
+	s.doneMu.RUnlock()
+	if dirtyDone {
+		return false
+	}
+	if fs := s.fastSeen; fs != nil {
+		fs.mu.Lock()
+		pending := fs.dirtyPrimary || len(fs.unflushedCue) > 0 || len(fs.unappliedCue) > 0
+		fs.mu.Unlock()
+		if pending {
+			return false
+		}
+	}
+	if !s.claimsMarkerWritten {
+		for _, e := range s.S.Entries {
+			if e != nil && e.Claims != nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// PrepareDetachedSave snapshots the state for a save written after the caller releases the lock
+// (SaveSnapshot.Write). When a detached save is not possible it saves in the lock, as Save does, and returns a nil
+// snapshot. Call it with the store's lock held.
+func (s *Store) PrepareDetachedSave() (*SaveSnapshot, error) {
+	if s == nil || s.S == nil || s.Dir == "" {
+		return nil, nil
+	}
+	if !s.detachedSaveSafeLocked() {
+		return nil, s.Save()
+	}
+	p, err := s.prepareSaveLocked(true)
+	if err != nil {
+		return nil, err
+	}
+	if !s.detachedSaveSafeLocked() {
+		// The flushes of the preparation left something that must follow state.json: save in the lock.
+		s.saveMu.Lock()
+		err := s.writeSnapshotSaveMuLocked(p)
+		s.saveMu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		return nil, s.finishSaveLocked(p)
+	}
+	return p, nil
+}
+
+// Write writes a detached snapshot. Call it without the store's lock; a nil snapshot writes nothing.
+func (p *SaveSnapshot) Write() error {
+	if p == nil || p.st == nil {
+		return nil
+	}
+	s := p.st
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	return s.writeSnapshotSaveMuLocked(p)
+}
+
+// Seq is the snapshot's save sequence number.
+func (p *SaveSnapshot) Seq() uint64 {
+	if p == nil {
+		return 0
+	}
+	return p.seq
+}
+
+// writeFileAtomicWith writes path through a temporary file in its directory (fsynced, renamed, directory synced).
+func writeFileAtomicWith(path string, fill func(*bufio.Writer) error) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".state-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	bw := bufio.NewWriterSize(tmp, stateStreamBufSize)
+	if err := fill(bw); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := bw.Flush(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	_ = SyncDir(dir)
+	return nil
+}
+
+// EvidenceReadCount returns how many lazy on-disk evidence lookups the live state made (0 when its evidence is in
+// memory, as in a serving store).
+func (s *Store) EvidenceReadCount() int64 {
+	if s == nil || s.S == nil {
+		return 0
+	}
+	return s.S.EvidenceDiskReads()
+}

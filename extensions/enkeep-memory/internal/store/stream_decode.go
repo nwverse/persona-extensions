@@ -55,6 +55,14 @@ func decodeStateStream(r io.Reader, st *State) error {
 				return fmt.Errorf("state.json done: %w", err)
 			}
 			continue
+		case splitCoreMarkKey:
+			// The split layout's mark (state_split.go): kept off the exported fields, never re-encoded by legacy saves.
+			var m splitCoreMark
+			if err := dec.Decode(&m); err != nil {
+				return fmt.Errorf("state.json %s: %w", splitCoreMarkKey, err)
+			}
+			st.splitMark = &m
+			continue
 		}
 		i, ok := idx.exact[key]
 		if !ok {

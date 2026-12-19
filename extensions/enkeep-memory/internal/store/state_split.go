@@ -1,0 +1,1871 @@
+package store
+
+// Split state layout (schema 3).
+//
+// A large state.json is split into a slim hot core plus per-domain sidecars in the data directory, so that a small
+// change rewrites only what changed and nothing has to rewrite every table at once:
+//
+//	state.json                       hot core: entries (evidence cut to one representative row) and small metadata
+//	split-manifest.json              schema_version, per-file bytes/records/sha256, the migration baseline
+//	evidence/hot-evidence-gen-N.*    complete evidence of entries with several rows (evidence_sidecar.go)
+//	ledger/graph.json                State.Graph
+//	ledger/seen-sessions.json        State.SeenSessions active in the last SeenSessionsHotDays, State.SessionHistory
+//	ledger/seen-sessions-archive.json  older State.SeenSessions
+//	ledger/triage-cache.json         State.Triage (tags older than TriageKeepDays are not kept)
+//	ledger/kb-projects.json          State.Exits.Projects
+//	ledger/dirty-recordings.json     State.DirtyRecordings (also written alone by kb.changed, without state.json)
+//	ledger/digs.jsonl                State.Digs
+//	ledger/entry-corrections.jsonl   State.Corrections (not the settle corrections.jsonl beside state.json)
+//	ledger/applied.jsonl             State.Applied
+//	ledger/admitted.jsonl            State.Admitted
+//	ledger/runs-index.json           State.Runs; inline report bodies in archive/run-reports/<run id>.md
+//	ledger/epochs.json               State.ForgetEpoch, ForgottenSources, AuthoritativeReadEpochs
+//
+// Everything is loaded back into the same in-memory State on open, so readers see exactly what a single-file state
+// gave them. A split state.json carries min_reader_version 3 (a binary that predates the layout refuses it rather
+// than lose the tables it cannot see) and a split_core mark naming the evidence generation and length it was written
+// against. state-rehydrate merges everything back into one state.json readable by such a binary.
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+)
+
+const (
+	// SplitManifestName is the split layout's manifest beside state.json.
+	SplitManifestName = "split-manifest.json"
+	// SplitSchemaVersion is the layout's schema version.
+	SplitSchemaVersion = 3
+	// SplitReaderVersion is the min_reader_version a split state.json carries.
+	SplitReaderVersion = 3
+	// LedgerDirName is the directory of the per-domain ledger sidecars.
+	LedgerDirName = "ledger"
+	// SeenSessionsHotDays: sessions last active within these days stay in ledger/seen-sessions.json.
+	SeenSessionsHotDays = 30
+	// TriageKeepDays: triage tags older than these days are not written (they are reused for a week at most).
+	TriageKeepDays = 14
+
+	splitCoreMarkKey      = "split_core"
+	splitPendingStateName = ".split-pending-state.json"
+	splitRunReportExt     = ".md"
+	historyStagedRelPath  = "history/staged-entries.jsonl"
+)
+
+// Ledger sidecar files, relative to the data directory.
+const (
+	LedgerGraphFile           = "ledger/graph.json"
+	LedgerSeenSessionsFile    = "ledger/seen-sessions.json"
+	LedgerSeenArchiveFile     = "ledger/seen-sessions-archive.json"
+	LedgerTriageFile          = "ledger/triage-cache.json"
+	LedgerKBProjectsFile      = "ledger/kb-projects.json"
+	LedgerDirtyRecordingsFile = "ledger/dirty-recordings.json"
+	LedgerDigsFile            = "ledger/digs.jsonl"
+	LedgerCorrectionsFile     = "ledger/entry-corrections.jsonl"
+	LedgerAppliedFile         = "ledger/applied.jsonl"
+	LedgerAdmittedFile        = "ledger/admitted.jsonl"
+	LedgerRunsIndexFile       = "ledger/runs-index.json"
+	LedgerEpochsFile          = "ledger/epochs.json"
+)
+
+// SplitManifest is split-manifest.json.
+type SplitManifest struct {
+	SchemaVersion    int                  `json:"schema_version"`
+	MinReaderVersion int                  `json:"min_reader_version"`
+	CreatedAt        string               `json:"created_at"`
+	UpdatedAt        string               `json:"updated_at"`
+	Seq              uint64               `json:"seq"`
+	Evidence         SplitEvidenceRef     `json:"evidence"`
+	Files            map[string]SplitFile `json:"files"`
+	Baseline         *SplitFingerprint    `json:"baseline,omitempty"`
+}
+
+// SplitFile describes one ledger sidecar as of the last save that wrote it. (kb.changed rewrites
+// ledger/dirty-recordings.json alone between saves; its row catches up at the next save that writes the manifest.)
+type SplitFile struct {
+	Bytes   int64  `json:"bytes"`
+	Records int    `json:"records"`
+	SHA256  string `json:"sha256"`
+}
+
+// SplitEvidenceRef describes the evidence sidecar as of the last save.
+type SplitEvidenceRef struct {
+	Gen          int    `json:"gen"`
+	Bytes        int64  `json:"bytes"`
+	Records      int    `json:"records"`
+	Entries      int    `json:"entries"`
+	SortedSHA256 string `json:"sorted_sha256,omitempty"`
+}
+
+// splitCoreMark is written into a split state.json (key splitCoreMarkKey) and read back by decodeStateStream.
+type splitCoreMark struct {
+	Schema               int    `json:"schema"`
+	Seq                  uint64 `json:"seq"`
+	BaseMinReaderVersion int    `json:"base_min_reader_version,omitempty"`
+	EvidenceGen          int    `json:"evidence_gen"`
+	EvidenceBytes        int64  `json:"evidence_bytes"`
+	EvidenceEntries      int    `json:"evidence_entries"`
+}
+
+// SplitFingerprint is what migration and rehydration compare: every entry (with its complete evidence), every
+// ledger domain and the rest of the state, as hashes and counts only.
+type SplitFingerprint struct {
+	Entries           int               `json:"entries"`
+	LiveEntries       int               `json:"live_entries"`
+	NonHistoryEntries int               `json:"non_history_entries"`
+	EvidenceRows      int               `json:"evidence_rows"`
+	EntriesSHA256     string            `json:"entries_sha256"`
+	LiveEntriesSHA256 string            `json:"live_entries_sha256"`
+	CoreSHA256        string            `json:"core_sha256"`
+	Ledger            map[string]string `json:"ledger"`
+	GraphNodes        int               `json:"graph_nodes"`
+	SeenSessions      int               `json:"seen_sessions"`
+	Triage            int               `json:"triage"`
+	KBProjects        int               `json:"kb_projects"`
+	DirtyRecordings   int               `json:"dirty_recordings"`
+	Digs              int               `json:"digs"`
+	Corrections       int               `json:"corrections"`
+	Applied           int               `json:"applied"`
+	AdmittedDays      int               `json:"admitted_days"`
+	Runs              int               `json:"runs"`
+}
+
+// Diff lists the fingerprint fields that differ between f and g ("" when they are equal).
+func (f *SplitFingerprint) Diff(g *SplitFingerprint) string {
+	if f == nil || g == nil {
+		if f == g {
+			return ""
+		}
+		return "missing fingerprint"
+	}
+	var out []string
+	cmp := func(name string, a, b any) {
+		if a != b {
+			out = append(out, fmt.Sprintf("%s %v != %v", name, a, b))
+		}
+	}
+	cmp("entries", f.Entries, g.Entries)
+	cmp("live_entries", f.LiveEntries, g.LiveEntries)
+	cmp("non_history_entries", f.NonHistoryEntries, g.NonHistoryEntries)
+	cmp("evidence_rows", f.EvidenceRows, g.EvidenceRows)
+	cmp("entries_sha256", f.EntriesSHA256, g.EntriesSHA256)
+	cmp("live_entries_sha256", f.LiveEntriesSHA256, g.LiveEntriesSHA256)
+	cmp("core_sha256", f.CoreSHA256, g.CoreSHA256)
+	keys := make([]string, 0, len(f.Ledger)+len(g.Ledger))
+	for k := range f.Ledger {
+		keys = append(keys, k)
+	}
+	for k := range g.Ledger {
+		if _, ok := f.Ledger[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		cmp(k, f.Ledger[k], g.Ledger[k])
+	}
+	return strings.Join(out, "; ")
+}
+
+// ledgerDomain is one ledger sidecar: how it is encoded from a state and decoded back into one.
+type ledgerDomain struct {
+	file   string
+	jsonl  bool
+	encode func(src *State, now time.Time) ([]byte, int, error)
+	decode func(b []byte, dst *State, dir string) error
+}
+
+type seenSessionsFile struct {
+	SeenSessions   map[string]*SeenSession `json:"seen_sessions,omitempty"`
+	SessionHistory map[string]*HistoryRead `json:"session_history,omitempty"`
+}
+
+type kbProjectsFile struct {
+	Projects []entry.KBProject `json:"projects"`
+}
+
+type admittedLine struct {
+	Day   string   `json:"day"`
+	Units []string `json:"units"`
+}
+
+type runsIndexFile struct {
+	Runs []*Run `json:"runs"`
+	// Inline names the runs whose report body was moved to archive/run-reports/<id>.md by the split (they are read
+	// back into Run.Report on load); runs archived earlier by compaction keep an empty Report as before.
+	Inline []string `json:"inline,omitempty"`
+}
+
+type epochsFile struct {
+	ForgetEpoch             uint64            `json:"forget_epoch,omitempty"`
+	ForgottenSources        map[string]uint64 `json:"forgotten_sources,omitempty"`
+	AuthoritativeReadEpochs map[string]uint64 `json:"authoritative_read_epochs,omitempty"`
+}
+
+func seenSessionHot(v *SeenSession, cutoff string) bool {
+	return v == nil || v.Last == "" || v.Last >= cutoff
+}
+
+func splitDayCutoff(now time.Time, days int) string {
+	return now.UTC().AddDate(0, 0, -days).Format("2006-01-02")
+}
+
+func encodeSeenSessions(src *State, now time.Time, hot bool) ([]byte, int, error) {
+	cutoff := splitDayCutoff(now, SeenSessionsHotDays)
+	f := seenSessionsFile{SeenSessions: map[string]*SeenSession{}}
+	for k, v := range src.SeenSessions {
+		if seenSessionHot(v, cutoff) == hot {
+			f.SeenSessions[k] = v
+		}
+	}
+	if hot {
+		f.SessionHistory = src.SessionHistory
+	}
+	b, err := encodeJSONValue(&f)
+	return b, len(f.SeenSessions) + len(f.SessionHistory), err
+}
+
+func decodeSeenSessions(b []byte, dst *State) error {
+	var f seenSessionsFile
+	if err := json.Unmarshal(b, &f); err != nil {
+		return err
+	}
+	if len(f.SeenSessions) > 0 {
+		if dst.SeenSessions == nil {
+			dst.SeenSessions = make(map[string]*SeenSession, len(f.SeenSessions))
+		}
+		maps.Copy(dst.SeenSessions, f.SeenSessions)
+	}
+	if len(f.SessionHistory) > 0 {
+		dst.SessionHistory = f.SessionHistory
+	}
+	return nil
+}
+
+func triageKept(v *TriageTag, cutoff string) bool {
+	return v == nil || len(v.At) < 10 || v.At[:10] >= cutoff
+}
+
+// ledgerDomains are the ledger sidecars written by every split save (dirty recordings are handled apart, since
+// kb.changed also writes them without a save).
+var ledgerDomains = []ledgerDomain{
+	{
+		file: LedgerGraphFile,
+		encode: func(src *State, _ time.Time) ([]byte, int, error) {
+			n := 0
+			if src.Graph != nil {
+				n = len(src.Graph.Nodes) + len(src.Graph.Assertions)
+			}
+			b, err := encodeJSONValue(src.Graph)
+			return b, n, err
+		},
+		decode: func(b []byte, dst *State, _ string) error {
+			var g *Graph
+			if err := json.Unmarshal(b, &g); err != nil {
+				return err
+			}
+			dst.Graph = g
+			return nil
+		},
+	},
+	{
+		file: LedgerSeenSessionsFile,
+		encode: func(src *State, now time.Time) ([]byte, int, error) {
+			return encodeSeenSessions(src, now, true)
+		},
+		decode: func(b []byte, dst *State, _ string) error { return decodeSeenSessions(b, dst) },
+	},
+	{
+		file: LedgerSeenArchiveFile,
+		encode: func(src *State, now time.Time) ([]byte, int, error) {
+			return encodeSeenSessions(src, now, false)
+		},
+		decode: func(b []byte, dst *State, _ string) error { return decodeSeenSessions(b, dst) },
+	},
+	{
+		file: LedgerTriageFile,
+		encode: func(src *State, now time.Time) ([]byte, int, error) {
+			cutoff := splitDayCutoff(now, TriageKeepDays)
+			kept := make(map[string]*TriageTag, len(src.Triage))
+			for k, v := range src.Triage {
+				if triageKept(v, cutoff) {
+					kept[k] = v
+				}
+			}
+			b, err := encodeJSONValue(kept)
+			return b, len(kept), err
+		},
+		decode: func(b []byte, dst *State, _ string) error {
+			var m map[string]*TriageTag
+			if err := json.Unmarshal(b, &m); err != nil {
+				return err
+			}
+			dst.Triage = m
+			return nil
+		},
+	},
+	{
+		file: LedgerKBProjectsFile,
+		encode: func(src *State, _ time.Time) ([]byte, int, error) {
+			var f kbProjectsFile
+			if src.Exits != nil {
+				f.Projects = src.Exits.Projects
+			}
+			b, err := encodeJSONValue(&f)
+			return b, len(f.Projects), err
+		},
+		decode: func(b []byte, dst *State, _ string) error {
+			var f kbProjectsFile
+			if err := json.Unmarshal(b, &f); err != nil {
+				return err
+			}
+			if f.Projects == nil && dst.Exits == nil {
+				return nil
+			}
+			if dst.Exits == nil {
+				dst.Exits = &entry.Exits{}
+			}
+			dst.Exits.Projects = f.Projects
+			return nil
+		},
+	},
+	{
+		file:  LedgerDigsFile,
+		jsonl: true,
+		encode: func(src *State, _ time.Time) ([]byte, int, error) {
+			return encodeJSONLines(src.Digs)
+		},
+		decode: func(b []byte, dst *State, _ string) error {
+			v, err := decodeJSONLines[entry.Dig](b)
+			dst.Digs = v
+			return err
+		},
+	},
+	{
+		file:  LedgerCorrectionsFile,
+		jsonl: true,
+		encode: func(src *State, _ time.Time) ([]byte, int, error) {
+			return encodeJSONLines(src.Corrections)
+		},
+		decode: func(b []byte, dst *State, _ string) error {
+			v, err := decodeJSONLines[entry.Correction](b)
+			dst.Corrections = v
+			return err
+		},
+	},
+	{
+		file:  LedgerAppliedFile,
+		jsonl: true,
+		encode: func(src *State, _ time.Time) ([]byte, int, error) {
+			return encodeJSONLines(src.Applied)
+		},
+		decode: func(b []byte, dst *State, _ string) error {
+			v, err := decodeJSONLines[*Applied](b)
+			dst.Applied = v
+			return err
+		},
+	},
+	{
+		file:  LedgerAdmittedFile,
+		jsonl: true,
+		encode: func(src *State, _ time.Time) ([]byte, int, error) {
+			days := make([]string, 0, len(src.Admitted))
+			for d := range src.Admitted {
+				days = append(days, d)
+			}
+			sort.Strings(days)
+			lines := make([]admittedLine, 0, len(days))
+			for _, d := range days {
+				lines = append(lines, admittedLine{Day: d, Units: src.Admitted[d]})
+			}
+			return encodeJSONLines(lines)
+		},
+		decode: func(b []byte, dst *State, _ string) error {
+			lines, err := decodeJSONLines[admittedLine](b)
+			if err != nil {
+				return err
+			}
+			if len(lines) == 0 {
+				return nil
+			}
+			if dst.Admitted == nil {
+				dst.Admitted = make(map[string][]string, len(lines))
+			}
+			for _, l := range lines {
+				dst.Admitted[l.Day] = l.Units
+			}
+			return nil
+		},
+	},
+	{
+		file: LedgerRunsIndexFile,
+		encode: func(src *State, _ time.Time) ([]byte, int, error) {
+			f := runsIndexFile{}
+			if src.Runs != nil {
+				f.Runs = make([]*Run, len(src.Runs))
+				seen := map[string]bool{}
+				for i, r := range src.Runs {
+					if r != nil && r.Report != "" && safeRunReportID(r.ID) && !seen[r.ID] {
+						seen[r.ID] = true
+						rc := *r
+						rc.Report = ""
+						f.Runs[i] = &rc
+						f.Inline = append(f.Inline, r.ID)
+						continue
+					}
+					f.Runs[i] = r
+				}
+			}
+			b, err := encodeJSONValue(&f)
+			return b, len(f.Runs), err
+		},
+		decode: func(b []byte, dst *State, dir string) error {
+			var f runsIndexFile
+			if err := json.Unmarshal(b, &f); err != nil {
+				return err
+			}
+			inline := make(map[string]bool, len(f.Inline))
+			for _, id := range f.Inline {
+				inline[id] = true
+			}
+			for _, r := range f.Runs {
+				if r == nil || !inline[r.ID] || !safeRunReportID(r.ID) {
+					continue
+				}
+				body, err := os.ReadFile(filepath.Join(dir, "archive", "run-reports", r.ID+splitRunReportExt))
+				if err != nil {
+					return fmt.Errorf("run report %s: %w", r.ID, err)
+				}
+				r.Report = string(body)
+				inline[r.ID] = false // only the first run of an id was moved
+			}
+			dst.Runs = f.Runs
+			return nil
+		},
+	},
+	{
+		file: LedgerEpochsFile,
+		encode: func(src *State, _ time.Time) ([]byte, int, error) {
+			return encodeEpochs(src)
+		},
+		decode: func(b []byte, dst *State, _ string) error {
+			var f epochsFile
+			if err := json.Unmarshal(b, &f); err != nil {
+				return err
+			}
+			dst.ForgetEpoch = f.ForgetEpoch
+			dst.ForgottenSources = f.ForgottenSources
+			dst.AuthoritativeReadEpochs = f.AuthoritativeReadEpochs
+			return nil
+		},
+	},
+}
+
+func encodeEpochs(src *State) ([]byte, int, error) {
+	f := epochsFile{ForgetEpoch: src.ForgetEpoch, ForgottenSources: src.ForgottenSources, AuthoritativeReadEpochs: src.AuthoritativeReadEpochs}
+	b, err := encodeJSONValue(&f)
+	return b, len(f.ForgottenSources) + len(f.AuthoritativeReadEpochs), err
+}
+
+func epochsDomain() ledgerDomain {
+	for _, d := range ledgerDomains {
+		if d.file == LedgerEpochsFile {
+			return d
+		}
+	}
+	panic("state split: no epochs domain")
+}
+
+func safeRunReportID(id string) bool {
+	return id != "" && id != "." && id != ".." && filepath.Base(id) == id && !strings.ContainsAny(id, `/\`)
+}
+
+// encodeJSONValue encodes v as encoding/json does (map keys sorted), without HTML escaping, newline-terminated.
+func encodeJSONValue(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// encodeJSONLines encodes items one JSON value per line.
+func encodeJSONLines[T any](items []T) ([]byte, int, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	for i := range items {
+		if err := enc.Encode(&items[i]); err != nil {
+			return nil, 0, err
+		}
+	}
+	return buf.Bytes(), len(items), nil
+}
+
+// decodeJSONLines decodes one value per newline-terminated line. A last line without its newline (a crashed
+// append) is ignored; an undecodable complete line is an error. No lines decode to nil.
+func decodeJSONLines[T any](b []byte) ([]T, error) {
+	var out []T
+	for len(b) > 0 {
+		i := bytes.IndexByte(b, '\n')
+		if i < 0 {
+			break // torn tail
+		}
+		line := bytes.TrimSpace(b[:i])
+		b = b[i+1:]
+		if len(line) == 0 {
+			continue
+		}
+		var v T
+		if err := json.Unmarshal(line, &v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func splitSHA256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func splitPath(dir, rel string) string {
+	return filepath.Join(dir, filepath.FromSlash(rel))
+}
+
+// clearLedgerFields removes the ledger domains from a persisted core view (cp must be a copy of the state).
+func clearLedgerFields(cp *State) {
+	cp.Graph = nil
+	cp.SeenSessions = nil
+	cp.SessionHistory = nil
+	cp.Triage = nil
+	if cp.Exits != nil {
+		ex := *cp.Exits
+		ex.Projects = nil
+		cp.Exits = &ex
+	}
+	cp.DirtyRecordings = nil
+	cp.Digs = nil
+	cp.Corrections = nil
+	cp.Applied = nil
+	cp.Admitted = nil
+	cp.Runs = nil
+	cp.ForgetEpoch = 0
+	cp.ForgottenSources = nil
+	cp.AuthoritativeReadEpochs = nil
+}
+
+// shareLedgerState references src's ledger domains (for a save made entirely under the store's lock).
+func shareLedgerState(src *State) *State {
+	out := &State{
+		Graph:                   src.Graph,
+		SeenSessions:            src.SeenSessions,
+		SessionHistory:          src.SessionHistory,
+		Triage:                  src.Triage,
+		Digs:                    src.Digs,
+		Corrections:             src.Corrections,
+		Applied:                 src.Applied,
+		Admitted:                src.Admitted,
+		Runs:                    src.Runs,
+		ForgetEpoch:             src.ForgetEpoch,
+		ForgottenSources:        src.ForgottenSources,
+		AuthoritativeReadEpochs: src.AuthoritativeReadEpochs,
+	}
+	if src.Exits != nil {
+		out.Exits = &entry.Exits{Projects: src.Exits.Projects}
+	}
+	return out
+}
+
+// cloneLedgerState copies src's ledger domains so they can be encoded after the store's lock is released. The
+// graph is shared: the caller seals it and advances the copy-on-write generation, so MutateGraph clones it first.
+func cloneLedgerState(src *State) *State {
+	out := &State{
+		Graph:                   src.Graph,
+		ForgetEpoch:             src.ForgetEpoch,
+		ForgottenSources:        maps.Clone(src.ForgottenSources),
+		AuthoritativeReadEpochs: maps.Clone(src.AuthoritativeReadEpochs),
+	}
+	if src.SeenSessions != nil {
+		out.SeenSessions = make(map[string]*SeenSession, len(src.SeenSessions))
+		for k, v := range src.SeenSessions {
+			if v != nil {
+				c := *v
+				v = &c
+			}
+			out.SeenSessions[k] = v
+		}
+	}
+	if src.SessionHistory != nil {
+		out.SessionHistory = make(map[string]*HistoryRead, len(src.SessionHistory))
+		for k, v := range src.SessionHistory {
+			if v != nil {
+				c := *v
+				c.Gaps = slices.Clone(v.Gaps)
+				v = &c
+			}
+			out.SessionHistory[k] = v
+		}
+	}
+	if src.Triage != nil {
+		out.Triage = make(map[string]*TriageTag, len(src.Triage))
+		for k, v := range src.Triage {
+			if v != nil {
+				c := *v
+				v = &c
+			}
+			out.Triage[k] = v
+		}
+	}
+	if src.Exits != nil {
+		out.Exits = &entry.Exits{}
+		if src.Exits.Projects != nil {
+			out.Exits.Projects = make([]entry.KBProject, len(src.Exits.Projects))
+			for i, p := range src.Exits.Projects {
+				p.Aliases = slices.Clone(p.Aliases)
+				p.Dirs = slices.Clone(p.Dirs)
+				out.Exits.Projects[i] = p
+			}
+		}
+	}
+	if src.Digs != nil {
+		out.Digs = make([]entry.Dig, len(src.Digs))
+		for i, d := range src.Digs {
+			d.Entries = slices.Clone(d.Entries)
+			out.Digs[i] = d
+		}
+	}
+	if src.Corrections != nil {
+		out.Corrections = make([]entry.Correction, len(src.Corrections))
+		for i, c := range src.Corrections {
+			c.Verdicts = slices.Clone(c.Verdicts)
+			out.Corrections[i] = c
+		}
+	}
+	if src.Applied != nil {
+		out.Applied = make([]*Applied, len(src.Applied))
+		for i, ap := range src.Applied {
+			if ap != nil {
+				ac := *ap
+				ac.Before = slices.Clone(ap.Before)
+				ac.After = slices.Clone(ap.After)
+				ac.Update = slices.Clone(ap.Update)
+				ac.Free = slices.Clone(ap.Free)
+				ap = &ac
+			}
+			out.Applied[i] = ap
+		}
+	}
+	if src.Admitted != nil {
+		out.Admitted = make(map[string][]string, len(src.Admitted))
+		for k, v := range src.Admitted {
+			out.Admitted[k] = slices.Clone(v)
+		}
+	}
+	if src.Runs != nil {
+		out.Runs = make([]*Run, len(src.Runs))
+		for i, r := range src.Runs {
+			if r != nil {
+				rc := *r
+				rc.Counts = maps.Clone(r.Counts)
+				rc.Notes = slices.Clone(r.Notes)
+				rc.Refusals = slices.Clone(r.Refusals)
+				r = &rc
+			}
+			out.Runs[i] = r
+		}
+	}
+	return out
+}
+
+// splitRuntime is a split store's sidecar writer state; guarded by Store.saveMu.
+type splitRuntime struct {
+	dir        string
+	man        *SplitManifest
+	ev         *evidenceSidecar
+	sums       map[string]string    // ledger file -> sha256 of its committed content
+	sizes      map[string]int64     // ledger file -> committed bytes
+	files      map[string]SplitFile // ledger file -> manifest row
+	domainSeq  map[string]uint64    // ledger file -> save sequence of its last write
+	reportSums map[string]string    // run id -> sha256 of the report body in archive/run-reports
+	baseline   *SplitFingerprint
+	// evScrubDone is the Store.evidenceScrubSeq the evidence file was last compacted for.
+	evScrubDone uint64
+}
+
+func newSplitRuntime(dir string) *splitRuntime {
+	return &splitRuntime{
+		dir:        dir,
+		ev:         newEvidenceSidecar(dir),
+		sums:       map[string]string{},
+		sizes:      map[string]int64{},
+		files:      map[string]SplitFile{},
+		domainSeq:  map[string]uint64{},
+		reportSums: map[string]string{},
+	}
+}
+
+// SplitManifestExists reports whether dir has a split-manifest.json.
+func SplitManifestExists(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(dir, SplitManifestName))
+	return err == nil
+}
+
+// ReadSplitManifest reads dir's split-manifest.json (nil, nil when there is none).
+func ReadSplitManifest(dir string) (*SplitManifest, error) {
+	b, err := os.ReadFile(filepath.Join(dir, SplitManifestName))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var m SplitManifest
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, fmt.Errorf("%s: %w", SplitManifestName, err)
+	}
+	return &m, nil
+}
+
+// StateFileIsSplit reports whether the state.json at path is a split core: its last key is the split mark (a quote
+// inside a JSON string is escaped, so the byte sequence below only occurs as a key). Only the file's tail is read.
+func StateFileIsSplit(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	const tailBytes = 4096
+	off := max(fi.Size()-tailBytes, 0)
+	buf := make([]byte, fi.Size()-off)
+	if _, err := f.ReadAt(buf, off); err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	return bytes.Contains(buf, []byte(`"`+splitCoreMarkKey+`":`)), nil
+}
+
+// checkStateReaderVersion accepts a state.json this binary can read: any single-file state up to
+// CurrentReaderVersion, and a split state (min_reader_version SplitReaderVersion) that carries its mark and has its
+// manifest beside it.
+func checkStateReaderVersion(dir string, st *State) error {
+	v := st.MinReaderVersion
+	if v <= CurrentReaderVersion {
+		return nil
+	}
+	if v == SplitReaderVersion {
+		if st.splitMark == nil {
+			return fmt.Errorf("state.json: min_reader_version %d without its %s mark", v, splitCoreMarkKey)
+		}
+		if !SplitManifestExists(dir) {
+			return fmt.Errorf("state.json: min_reader_version %d requires %s beside it", v, SplitManifestName)
+		}
+		return nil
+	}
+	return fmt.Errorf("state.json: min_reader_version %d exceeds reader version %d (upgrade binary or run tier-cold -rehydrate with the newer binary)", v, SplitReaderVersion)
+}
+
+// isSplitState reports whether a decoded state.json is a split core.
+func isSplitState(st *State) bool {
+	return st != nil && st.MinReaderVersion == SplitReaderVersion && st.splitMark != nil
+}
+
+// loadSplitInto completes a decoded split core with its sidecars: every ledger domain, and the evidence (hydrated
+// into the entries, or, with lazy, left on disk behind State.EntryEvidence). It restores the in-memory
+// MinReaderVersion the core was written from.
+func loadSplitInto(dir string, st *State, lazy bool) (*splitRuntime, error) {
+	mark := st.splitMark
+	if mark == nil {
+		return nil, errors.New("state split: no split_core mark")
+	}
+	man, err := ReadSplitManifest(dir)
+	if err != nil {
+		return nil, err
+	}
+	if man == nil {
+		return nil, fmt.Errorf("state split: %s is missing", SplitManifestName)
+	}
+	if man.SchemaVersion != SplitSchemaVersion || mark.Schema != SplitSchemaVersion {
+		return nil, fmt.Errorf("state split: schema %d/%d is not supported (want %d)", man.SchemaVersion, mark.Schema, SplitSchemaVersion)
+	}
+	rt := newSplitRuntime(dir)
+	rt.man = man
+	rt.baseline = man.Baseline
+	for _, d := range ledgerDomains {
+		b, err := os.ReadFile(splitPath(dir, d.file))
+		if err != nil {
+			return nil, fmt.Errorf("state split: %s: %w", d.file, err)
+		}
+		if err := d.decode(b, st, dir); err != nil {
+			return nil, fmt.Errorf("state split: %s: %w", d.file, err)
+		}
+		sum := splitSHA256Hex(b)
+		rt.sums[d.file] = sum
+		rt.sizes[d.file] = int64(len(b))
+		row := man.Files[d.file]
+		rt.files[d.file] = SplitFile{Bytes: int64(len(b)), Records: row.Records, SHA256: sum}
+	}
+	if _, err := mergeDirtyRecordingsFile(dir, st); err != nil {
+		return nil, err
+	}
+	if row, ok := man.Files[LedgerDirtyRecordingsFile]; ok {
+		rt.files[LedgerDirtyRecordingsFile] = row
+	}
+	seen := map[string]bool{}
+	for _, r := range st.Runs {
+		if r != nil && r.Report != "" && safeRunReportID(r.ID) && !seen[r.ID] {
+			seen[r.ID] = true
+			rt.reportSums[r.ID] = splitSHA256Hex([]byte(r.Report))
+		}
+	}
+	missing := 0
+	var lazyCounts map[string]int
+	if lazy {
+		lazyCounts = map[string]int{}
+	}
+	visit := func(id string, ev []entry.Evidence) {
+		e := st.Entries[id]
+		if e == nil {
+			missing++
+			return
+		}
+		if lazy {
+			lazyCounts[id] = len(ev)
+			return
+		}
+		e.Evidence = ev
+	}
+	es, err := loadEvidenceSidecar(dir, mark.EvidenceGen, mark.EvidenceBytes, visit)
+	if err != nil {
+		return nil, err
+	}
+	if missing > 0 {
+		return nil, fmt.Errorf("state split: evidence sidecar names %d entries state.json does not have", missing)
+	}
+	if es.liveEntries() != mark.EvidenceEntries {
+		return nil, fmt.Errorf("state split: evidence sidecar holds %d entries, state.json expects %d", es.liveEntries(), mark.EvidenceEntries)
+	}
+	rt.ev = es
+	st.evSidecar = es
+	if lazy {
+		st.evLazy = lazyCounts
+	}
+	st.MinReaderVersion = mark.BaseMinReaderVersion
+	st.splitMark = nil
+	return rt, nil
+}
+
+// mergeDirtyRecordingsFile unions ledger/dirty-recordings.json (if any) into st.DirtyRecordings. It returns the
+// file's bytes (nil when absent).
+func mergeDirtyRecordingsFile(dir string, st *State) ([]byte, error) {
+	if dir == "" {
+		return nil, nil
+	}
+	b, err := os.ReadFile(splitPath(dir, LedgerDirtyRecordingsFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]string
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, fmt.Errorf("%s: %w", LedgerDirtyRecordingsFile, err)
+	}
+	if len(m) > 0 {
+		if st.DirtyRecordings == nil {
+			st.DirtyRecordings = make(map[string]string, len(m))
+		}
+		for k, v := range m {
+			if _, ok := st.DirtyRecordings[k]; !ok {
+				st.DirtyRecordings[k] = v
+			}
+		}
+	}
+	return b, nil
+}
+
+// attachSidecarsForRead completes a state decoded by an offline reader: a split core gets its sidecars (evidence
+// hydrated unless lazy), a single-file state gets the dirty recordings kb.changed recorded beside it.
+func attachSidecarsForRead(dir string, st *State, lazy bool) error {
+	if isSplitState(st) {
+		_, err := loadSplitInto(dir, st, lazy)
+		return err
+	}
+	_, err := mergeDirtyRecordingsFile(dir, st)
+	return err
+}
+
+// writeDomainFile writes one ledger sidecar when its content changed: an append when only lines were added to a
+// JSONL file, otherwise an atomic rewrite. It reports whether anything was written.
+func (rt *splitRuntime) writeDomainFile(d ledgerDomain, b []byte, records int) (bool, error) {
+	sum := splitSHA256Hex(b)
+	if prev, ok := rt.sums[d.file]; ok && prev == sum {
+		return false, nil
+	}
+	path := splitPath(rt.dir, d.file)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return false, err
+	}
+	prevSize := rt.sizes[d.file]
+	appended := false
+	if d.jsonl && prevSize > 0 && int64(len(b)) > prevSize && splitSHA256Hex(b[:prevSize]) == rt.sums[d.file] {
+		if err := appendFileSync(path, prevSize, b[prevSize:]); err == nil {
+			appended = true
+		}
+	}
+	if !appended {
+		if err := writeAtomic(path, b); err != nil {
+			return false, err
+		}
+	}
+	rt.sums[d.file] = sum
+	rt.sizes[d.file] = int64(len(b))
+	rt.files[d.file] = SplitFile{Bytes: int64(len(b)), Records: records, SHA256: sum}
+	return true, nil
+}
+
+// appendFileSync appends suffix to path after cutting it back to want bytes (a crashed append's torn tail), then
+// fsyncs.
+func appendFileSync(path string, want int64, suffix []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return err
+	}
+	if fi.Size() < want {
+		f.Close()
+		return fmt.Errorf("%s is shorter than its committed length", filepath.Base(path))
+	}
+	if fi.Size() != want {
+		if err := f.Truncate(want); err != nil {
+			f.Close()
+			return err
+		}
+	}
+	if _, err := f.Seek(want, io.SeekStart); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.Write(suffix); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// writeRunReports writes the inline report bodies the runs index moves out, before the index names them.
+func (rt *splitRuntime) writeRunReports(runs []*Run) error {
+	seen := map[string]bool{}
+	dir := filepath.Join(rt.dir, "archive", "run-reports")
+	for _, r := range runs {
+		if r == nil || r.Report == "" || !safeRunReportID(r.ID) || seen[r.ID] {
+			continue
+		}
+		seen[r.ID] = true
+		sum := splitSHA256Hex([]byte(r.Report))
+		if rt.reportSums[r.ID] == sum {
+			continue
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		if err := writeAtomic(filepath.Join(dir, r.ID+splitRunReportExt), []byte(r.Report)); err != nil {
+			return err
+		}
+		rt.reportSums[r.ID] = sum
+	}
+	return nil
+}
+
+// writeManifest atomically rewrites split-manifest.json from the runtime's current rows.
+func (rt *splitRuntime) writeManifest(now time.Time, seq uint64) error {
+	ts := now.UTC().Format(time.RFC3339)
+	man := &SplitManifest{SchemaVersion: SplitSchemaVersion, MinReaderVersion: SplitReaderVersion, CreatedAt: ts}
+	if rt.man != nil && rt.man.CreatedAt != "" {
+		man.CreatedAt = rt.man.CreatedAt
+	}
+	man.UpdatedAt = ts
+	man.Seq = seq
+	man.Files = maps.Clone(rt.files)
+	man.Baseline = rt.baseline
+	if rt.ev != nil {
+		man.Evidence = SplitEvidenceRef{Gen: rt.ev.gen, Bytes: rt.ev.size, Records: rt.ev.records,
+			Entries: rt.ev.liveEntries(), SortedSHA256: rt.ev.sortedSHA}
+	}
+	b, err := json.MarshalIndent(man, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeAtomic(filepath.Join(rt.dir, SplitManifestName), append(b, '\n')); err != nil {
+		return err
+	}
+	rt.man = man
+	return nil
+}
+
+// writeSidecars brings every sidecar to the snapshot: evidence, run reports, ledger domains, dirty recordings, and
+// the manifest when anything changed. With force every file is written (migration).
+func (rt *splitRuntime) writeSidecars(p *SaveSnapshot, force bool) error {
+	changed := force
+	d, err := rt.ev.diff(p.entries)
+	if err != nil {
+		return err
+	}
+	// After a forget or a secret redaction the superseded records must not stay in the file: compact it.
+	scrub := p.st.evidenceScrubSeq.Load()
+	compactNow := force || scrub > rt.evScrubDone
+	gen0, size0 := rt.ev.gen, rt.ev.size
+	if err := rt.ev.apply(d, p.entries, compactNow); err != nil {
+		return err
+	}
+	if compactNow && scrub > rt.evScrubDone {
+		rt.evScrubDone = scrub
+	}
+	if rt.ev.gen != gen0 || rt.ev.size != size0 {
+		changed = true
+	}
+	if p.ledger != nil {
+		if err := rt.writeRunReports(p.ledger.Runs); err != nil {
+			return err
+		}
+		for _, dom := range ledgerDomains {
+			if p.seq < rt.domainSeq[dom.file] {
+				continue // written later by a newer, out-of-band save (SaveEpochsOnly)
+			}
+			if force {
+				delete(rt.sums, dom.file)
+				delete(rt.sizes, dom.file)
+			}
+			b, n, err := dom.encode(p.ledger, p.now)
+			if err != nil {
+				return fmt.Errorf("state split: encode %s: %w", dom.file, err)
+			}
+			c, err := rt.writeDomainFile(dom, b, n)
+			if err != nil {
+				return fmt.Errorf("state split: write %s: %w", dom.file, err)
+			}
+			if c {
+				changed = true
+				rt.domainSeq[dom.file] = p.seq
+			}
+		}
+	}
+	row, c, err := p.st.writeDirtyRecordingsFromSnapshot(p, true)
+	if err != nil {
+		return err
+	}
+	if c || rt.files[LedgerDirtyRecordingsFile] != row {
+		rt.files[LedgerDirtyRecordingsFile] = row
+		changed = true
+	}
+	if changed || rt.man == nil {
+		return rt.writeManifest(p.now, p.seq)
+	}
+	return nil
+}
+
+// historyOnlyEntry reports whether every evidence row of e is from the history backfill.
+func historyOnlyEntry(e *entry.Entry) bool {
+	if e == nil || len(e.Evidence) == 0 {
+		return false
+	}
+	for _, ev := range e.Evidence {
+		if ev.Era != entry.EraHistory {
+			return false
+		}
+	}
+	return true
+}
+
+// ComputeSplitFingerprint hashes st's entries (with their complete evidence, as State.EntryEvidence returns it), its
+// ledger domains (as of now, which selects the hot sessions and the kept triage tags) and the rest of its fields.
+// dirty is the dirty-recording set to count (st.DirtyRecordings when nil).
+func ComputeSplitFingerprint(st *State, now time.Time, dirty map[string]string) (*SplitFingerprint, error) {
+	if st == nil {
+		return nil, errors.New("state split: no state")
+	}
+	if dirty == nil {
+		dirty = st.DirtyRecordings
+	}
+	fp := &SplitFingerprint{Ledger: map[string]string{}}
+	ids := make([]string, 0, len(st.Entries))
+	for id := range st.Entries {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	all, live := sha256.New(), sha256.New()
+	for _, id := range ids {
+		e := st.Entries[id]
+		view := e
+		if e != nil && st.evLazy != nil {
+			if full := st.EntryEvidence(e); len(full) != len(e.Evidence) {
+				c := *e
+				c.Evidence = full
+				view = &c
+			}
+		}
+		b, err := json.Marshal(view)
+		if err != nil {
+			return nil, fmt.Errorf("state split: fingerprint %s: %w", id, err)
+		}
+		for _, h := range []io.Writer{all} {
+			h.Write([]byte(id))
+			h.Write([]byte{0})
+			h.Write(b)
+			h.Write([]byte{'\n'})
+		}
+		fp.Entries++
+		if view == nil {
+			continue
+		}
+		fp.EvidenceRows += len(view.Evidence)
+		if view.Live() {
+			fp.LiveEntries++
+			live.Write([]byte(id))
+			live.Write([]byte{0})
+			live.Write(b)
+			live.Write([]byte{'\n'})
+		}
+		if !historyOnlyEntry(view) {
+			fp.NonHistoryEntries++
+		}
+	}
+	fp.EntriesSHA256 = hex.EncodeToString(all.Sum(nil))
+	fp.LiveEntriesSHA256 = hex.EncodeToString(live.Sum(nil))
+	led := shareLedgerState(st)
+	for _, d := range ledgerDomains {
+		b, _, err := d.encode(led, now)
+		if err != nil {
+			return nil, err
+		}
+		fp.Ledger[d.file] = splitSHA256Hex(b)
+	}
+	db, err := encodeJSONValue(dirtyOrEmpty(dirty))
+	if err != nil {
+		return nil, err
+	}
+	fp.Ledger[LedgerDirtyRecordingsFile] = splitSHA256Hex(db)
+	cp := *st
+	cp.Entries = nil
+	cp.Done = nil
+	cp.Items = nil
+	clearLedgerFields(&cp)
+	cb, err := json.Marshal(&cp)
+	if err != nil {
+		return nil, err
+	}
+	fp.CoreSHA256 = splitSHA256Hex(cb)
+	if st.Graph != nil {
+		fp.GraphNodes = len(st.Graph.Nodes)
+	}
+	fp.SeenSessions = len(st.SeenSessions)
+	fp.Triage = len(st.Triage)
+	if st.Exits != nil {
+		fp.KBProjects = len(st.Exits.Projects)
+	}
+	fp.DirtyRecordings = len(dirty)
+	fp.Digs = len(st.Digs)
+	fp.Corrections = len(st.Corrections)
+	fp.Applied = len(st.Applied)
+	fp.AdmittedDays = len(st.Admitted)
+	fp.Runs = len(st.Runs)
+	return fp, nil
+}
+
+func dirtyOrEmpty(m map[string]string) map[string]string {
+	if m == nil {
+		return map[string]string{}
+	}
+	return m
+}
+
+// SplitMigrateOptions tunes MigrateToSplit.
+type SplitMigrateOptions struct {
+	// AfterSidecarsHook and BeforeSwapHook (tests only) run after the sidecars and the manifest are written, and
+	// after the verified core is written but before it replaces state.json; an error aborts the migration there.
+	AfterSidecarsHook func() error
+	BeforeSwapHook    func() error
+}
+
+// SplitMigrateReport is what a migration did, in counts, hashes and sizes only.
+type SplitMigrateReport struct {
+	Migrated         bool              `json:"migrated"`
+	AlreadySplit     bool              `json:"already_split,omitempty"`
+	StateBytesBefore int64             `json:"state_bytes_before"`
+	StateBytesAfter  int64             `json:"state_bytes_after"`
+	Backup           string            `json:"backup,omitempty"`
+	Fingerprint      *SplitFingerprint `json:"fingerprint,omitempty"`
+	EvidenceEntries  int               `json:"evidence_entries"`
+	StancesSHA256    string            `json:"stances_sha256,omitempty"`
+	StancesUnchanged bool              `json:"stances_unchanged"`
+	DurationMS       int64             `json:"duration_ms"`
+}
+
+// SplitActive reports whether the store is in the split layout.
+func (s *Store) SplitActive() bool {
+	return s != nil && s.splitOn.Load()
+}
+
+// MigrateToSplit moves a single-file state into the split layout, in an order that never loses data:
+//  1. a copy of state.json in backups/ and the baseline fingerprint of the state;
+//  2. every sidecar written atomically (evidence generation 1, every ledger file, run report bodies);
+//  3. split-manifest.json written atomically;
+//  4. the slim core written beside state.json and read back with the sidecars: its fingerprint must equal the
+//     baseline, or the migration stops, removing the pending core and the manifest (state.json is untouched);
+//  5. the verified core renamed over state.json (min_reader_version 3);
+//  6. the report (sizes, counts, hashes).
+//
+// A crash before step 5 leaves the original state.json in charge (a manifest beside a single-file state is ignored and
+// the next start migrates again). stances-state.json is never touched; its hash is reported before and after.
+// Call it with the store's lock held.
+func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, error) {
+	start := time.Now()
+	if s == nil || s.S == nil || s.Dir == "" {
+		return nil, errors.New("state split: the store has no data directory")
+	}
+	rep := &SplitMigrateReport{}
+	if s.split != nil {
+		rep.AlreadySplit = true
+		return rep, nil
+	}
+	if s.cold != nil && s.coldLoaded {
+		return nil, errors.New("state split: the cold tier is loaded; migrate when no pass holds it")
+	}
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	statePath := filepath.Join(s.Dir, "state.json")
+	pending := filepath.Join(s.Dir, splitPendingStateName)
+	_ = os.Remove(pending)
+	if fi, err := os.Stat(statePath); err == nil {
+		rep.StateBytesBefore = fi.Size()
+	}
+	stancesPath := filepath.Join(s.Dir, "stances-state.json")
+	stancesBefore := fileSHA256IfExists(stancesPath)
+	if rep.StateBytesBefore > 0 {
+		backup, err := backupStateForSplit(s.Dir, s.nowTime())
+		if err != nil {
+			return nil, fmt.Errorf("state split: backup: %w", err)
+		}
+		rep.Backup = backup
+	}
+
+	snap, err := s.prepareSaveLocked(false)
+	if err != nil {
+		return nil, err
+	}
+	dirtyUnion := s.dirtyRecordingsUnion()
+	baseline, err := ComputeSplitFingerprint(s.S, snap.now, dirtyUnion)
+	if err != nil {
+		return nil, err
+	}
+
+	rt := newSplitRuntime(s.Dir)
+	rt.baseline = baseline
+	cp := *snap.core
+	clearLedgerFields(&cp)
+	cp.MinReaderVersion = SplitReaderVersion
+	p := &SaveSnapshot{st: s, seq: snap.seq, now: snap.now, split: rt, core: &cp, entries: s.S.Entries,
+		ledger: shareLedgerState(s.S), base: s.S.MinReaderVersion, dirtyBase: maps.Clone(s.S.DirtyRecordings),
+		hasDone: snap.hasDone, stagedOff: snap.stagedOff}
+	abort := func(cause error) (*SplitMigrateReport, error) {
+		_ = os.Remove(pending)
+		_ = os.Remove(filepath.Join(s.Dir, SplitManifestName))
+		return nil, cause
+	}
+	if err := rt.writeSidecars(p, true); err != nil {
+		return abort(fmt.Errorf("state split: write sidecars: %w", err))
+	}
+	if o.AfterSidecarsHook != nil {
+		if err := o.AfterSidecarsHook(); err != nil {
+			return abort(err)
+		}
+	}
+	mark := &splitCoreMark{Schema: SplitSchemaVersion, Seq: p.seq, BaseMinReaderVersion: p.base,
+		EvidenceGen: rt.ev.gen, EvidenceBytes: rt.ev.size, EvidenceEntries: rt.ev.liveEntries()}
+	if err := writeFileAtomicWith(pending, func(bw *bufio.Writer) error {
+		return encodeStateStreamingWith(bw, p.core, persistEntryView, mark)
+	}); err != nil {
+		return abort(fmt.Errorf("state split: write core: %w", err))
+	}
+	verified, err := loadSplitStateFile(s.Dir, pending, snap.now)
+	if err != nil {
+		return abort(fmt.Errorf("state split: read back: %w", err))
+	}
+	after, err := ComputeSplitFingerprint(verified, snap.now, nil)
+	if err != nil {
+		return abort(err)
+	}
+	if d := baseline.Diff(after); d != "" {
+		return abort(fmt.Errorf("state split: read-back differs from the baseline: %s", d))
+	}
+	if o.BeforeSwapHook != nil {
+		if err := o.BeforeSwapHook(); err != nil {
+			return abort(err)
+		}
+	}
+	if err := os.Rename(pending, statePath); err != nil {
+		return abort(fmt.Errorf("state split: swap state.json: %w", err))
+	}
+	_ = SyncDir(s.Dir)
+	rt.ev.finishCommit()
+	s.split = rt
+	s.splitOn.Store(true)
+	s.S.evSidecar = rt.ev
+	s.lastSavedSeq = p.seq
+	s.stateSaveCount.Add(1)
+	s.truncateHistoryStageIfCovered(p.stagedOff)
+	s.markFastSeenSyncedAfterSaveLocked()
+	s.ensureClaimsWrittenMarkerLocked()
+	if snap.hasDone {
+		if err := s.saveDoneIndexIfLoaded(); err != nil {
+			return nil, err
+		}
+	} else {
+		s.clearDirtyDoneLocked()
+	}
+	if fi, err := os.Stat(statePath); err == nil {
+		rep.StateBytesAfter = fi.Size()
+	}
+	rep.Migrated = true
+	rep.Fingerprint = baseline
+	rep.EvidenceEntries = rt.ev.liveEntries()
+	rep.StancesSHA256 = stancesBefore
+	rep.StancesUnchanged = fileSHA256IfExists(stancesPath) == stancesBefore
+	rep.DurationMS = time.Since(start).Milliseconds()
+	return rep, nil
+}
+
+// loadSplitStateFile decodes a split core at path and completes it with dir's sidecars (offline, read-only).
+func loadSplitStateFile(dir, path string, now time.Time) (*State, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	st := &State{}
+	decErr := decodeStateStream(bufio.NewReaderSize(f, stateStreamBufSize), st)
+	closeErr := f.Close()
+	if decErr != nil {
+		return nil, decErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	if !isSplitState(st) {
+		return nil, errors.New("state split: the core has no split mark")
+	}
+	if _, err := loadSplitInto(dir, st, false); err != nil {
+		return nil, err
+	}
+	st.init(now)
+	return st, nil
+}
+
+func fileSHA256IfExists(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// backupStateForSplit copies state.json to state.json.bak-pre-split-<time> beside it (fsynced, 0600): the name the
+// store's backup edits (EditBackups, used when sources are forgotten) cover, like every other state backup.
+func backupStateForSplit(dir string, now time.Time) (string, error) {
+	src, err := os.Open(filepath.Join(dir, "state.json"))
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+	name := filepath.Join(dir, "state.json.bak-pre-split-"+now.UTC().Format("20060102T150405Z"))
+	dst, err := os.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", err
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		dst.Close()
+		return "", err
+	}
+	if err := dst.Sync(); err != nil {
+		dst.Close()
+		return "", err
+	}
+	if err := dst.Close(); err != nil {
+		return "", err
+	}
+	_ = SyncDir(dir)
+	return name, nil
+}
+
+// SplitRehydrateReport is what state-rehydrate did or would do.
+type SplitRehydrateReport struct {
+	Split            bool              `json:"split"`
+	DryRun           bool              `json:"dry_run"`
+	Rehydrated       bool              `json:"rehydrated"`
+	StateBytesBefore int64             `json:"state_bytes_before"`
+	StateBytesAfter  int64             `json:"state_bytes_after,omitempty"`
+	MinReaderVersion int               `json:"min_reader_version"`
+	Before           *SplitFingerprint `json:"before,omitempty"`
+	After            *SplitFingerprint `json:"after,omitempty"`
+	Equal            bool              `json:"equal"`
+	RemovedSplit     bool              `json:"removed_split_files,omitempty"`
+}
+
+// RehydrateSplit merges a split state back into one state.json that a binary predating the split layout reads:
+// every ledger domain and the complete evidence inline, min_reader_version back to what the state had before it
+// was split (the cold tier's, when there is one). The result is read back and its fingerprint must equal the split
+// state's; the split files are then removed. With dryRun nothing is written. The
+// caller makes sure no other process has the directory open.
+func RehydrateSplit(dir string, dryRun bool) (*SplitRehydrateReport, error) {
+	st, err := Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	rep := &SplitRehydrateReport{DryRun: dryRun}
+	if fi, err := os.Stat(filepath.Join(dir, "state.json")); err == nil {
+		rep.StateBytesBefore = fi.Size()
+	}
+	st.Lock()
+	defer st.Unlock()
+	rep.Split = st.split != nil
+	rep.MinReaderVersion = st.S.MinReaderVersion
+	if !rep.Split {
+		rep.Equal = true
+		return rep, nil
+	}
+	if !dryRun {
+		// Settle what the open flushed in (fast-seen cursors, staged history entries) into the split state first, so
+		// the comparison below sees only the change of layout.
+		if err := st.Save(); err != nil {
+			return nil, fmt.Errorf("state rehydrate: save the split state: %w", err)
+		}
+	}
+	now := st.nowTime()
+	before, err := ComputeSplitFingerprint(st.S, now, st.dirtyRecordingsUnion())
+	if err != nil {
+		return nil, err
+	}
+	rep.Before = before
+	if dryRun {
+		return rep, nil
+	}
+	st.saveMu.Lock()
+	rt := st.split
+	st.split = nil
+	st.splitOn.Store(false)
+	st.saveMu.Unlock()
+	if err := st.Save(); err != nil {
+		st.saveMu.Lock()
+		st.split = rt
+		st.splitOn.Store(true)
+		st.saveMu.Unlock()
+		return nil, fmt.Errorf("state rehydrate: write state.json: %w", err)
+	}
+	statePath := filepath.Join(dir, "state.json")
+	single, err := LoadHotReadOnly(statePath)
+	if err != nil {
+		return nil, fmt.Errorf("state rehydrate: read back: %w", err)
+	}
+	single.init(now)
+	after, err := ComputeSplitFingerprint(single, now, nil)
+	if err != nil {
+		return nil, err
+	}
+	rep.After = after
+	if d := before.Diff(after); d != "" {
+		return rep, fmt.Errorf("state rehydrate: read-back differs: %s", d)
+	}
+	rep.Equal = true
+	rep.Rehydrated = true
+	rep.MinReaderVersion = single.MinReaderVersion
+	if fi, err := os.Stat(statePath); err == nil {
+		rep.StateBytesAfter = fi.Size()
+	}
+	if err := removeSplitFiles(dir); err != nil {
+		return rep, fmt.Errorf("state rehydrate: remove the split files: %w", err)
+	}
+	rep.RemovedSplit = true
+	return rep, nil
+}
+
+// removeSplitFiles removes the split layout's files once the single state.json holding everything was read back:
+// the manifest first (from then on the directory is a single-file state even if a later removal fails), then ledger/
+// and evidence/. Nothing is kept aside, so no copy escapes a later forget.
+func removeSplitFiles(dir string) error {
+	if err := os.Remove(filepath.Join(dir, SplitManifestName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	_ = SyncDir(dir)
+	for _, name := range []string{LedgerDirName, EvidenceDirName} {
+		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+			return err
+		}
+	}
+	_ = SyncDir(dir)
+	return nil
+}
+
+// ---- dirty recordings sidecar ----
+
+// dirtyRecordingsUnion is the dirty-recording set as the sidecar records it: the state's and the ones kb.changed
+// recorded while the store was busy.
+func (s *Store) dirtyRecordingsUnion() map[string]string {
+	s.recMu.Lock()
+	defer s.recMu.Unlock()
+	out := make(map[string]string, len(s.S.DirtyRecordings)+len(s.recExtra))
+	maps.Copy(out, s.S.DirtyRecordings)
+	for k, v := range s.recExtra {
+		if _, ok := out[k]; !ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// writeDirtyRecordingsRecLocked writes recBase ∪ recExtra to ledger/dirty-recordings.json when it changed.
+// Call with recMu held.
+func (s *Store) writeDirtyRecordingsRecLocked() (SplitFile, bool, error) {
+	union := make(map[string]string, len(s.recBase)+len(s.recExtra))
+	maps.Copy(union, s.recBase)
+	for k, v := range s.recExtra {
+		if _, ok := union[k]; !ok {
+			union[k] = v
+		}
+	}
+	b, err := encodeJSONValue(union)
+	if err != nil {
+		return SplitFile{}, false, err
+	}
+	row := SplitFile{Bytes: int64(len(b)), Records: len(union), SHA256: splitSHA256Hex(b)}
+	if row.SHA256 == s.recSHA {
+		return row, false, nil
+	}
+	path := splitPath(s.Dir, LedgerDirtyRecordingsFile)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return row, false, err
+	}
+	if err := writeAtomic(path, b); err != nil {
+		return row, false, err
+	}
+	s.recSHA = row.SHA256
+	s.recInUse = true
+	return row, true, nil
+}
+
+// writeDirtyRecordingsFromSnapshot adopts the snapshot's dirty set as the sidecar's base (unless a newer one was
+// adopted already) and writes the sidecar. A single-file store writes it only once the sidecar is in use.
+func (s *Store) writeDirtyRecordingsFromSnapshot(p *SaveSnapshot, force bool) (SplitFile, bool, error) {
+	if s.Dir == "" {
+		return SplitFile{}, false, nil
+	}
+	s.recMu.Lock()
+	defer s.recMu.Unlock()
+	if p.seq >= s.recBaseSeq {
+		s.recBase = p.dirtyBase
+		s.recBaseSeq = p.seq
+		for k := range s.recExtra {
+			if _, ok := s.recBase[k]; ok {
+				delete(s.recExtra, k)
+			}
+		}
+	}
+	if !force && !s.recInUse && len(s.recExtra) == 0 {
+		return SplitFile{}, false, nil
+	}
+	return s.writeDirtyRecordingsRecLocked()
+}
+
+// MarkRecordingsDirtyDurable records changed recordings in ledger/dirty-recordings.json at once, without the store's
+// lock, state.json or a snapshot publication: the next daily pass that runs after a restart still re-reads them.
+// They join State.DirtyRecordings when the caller next holds the lock (or at the next open).
+func (s *Store) MarkRecordingsDirtyDurable(dirty map[string]string) error {
+	if s == nil || s.Dir == "" || len(dirty) == 0 {
+		return nil
+	}
+	s.recMu.Lock()
+	defer s.recMu.Unlock()
+	if s.recExtra == nil {
+		s.recExtra = map[string]string{}
+	}
+	for k, v := range dirty {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		if _, ok := s.recBase[k]; ok {
+			continue
+		}
+		s.recExtra[k] = v
+	}
+	_, _, err := s.writeDirtyRecordingsRecLocked()
+	return err
+}
+
+// SaveDirtyRecordingsLocked persists State.DirtyRecordings to ledger/dirty-recordings.json alone: no state.json
+// rewrite and no snapshot publication (a dirty mark changes nothing memory.entries serves). Call it with the
+// store's lock held.
+func (s *Store) SaveDirtyRecordingsLocked() error {
+	if s == nil || s.S == nil || s.Dir == "" {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(s.Dir, "state.json")); errors.Is(err, os.ErrNotExist) {
+		// Nothing saved yet: the first save creates state.json (with the dirty set in it).
+		return s.Save()
+	}
+	s.saveSeq++
+	seq := s.saveSeq
+	base := maps.Clone(s.S.DirtyRecordings)
+	if base == nil {
+		base = map[string]string{}
+	}
+	s.recMu.Lock()
+	defer s.recMu.Unlock()
+	s.recBase = base
+	s.recBaseSeq = seq
+	for k := range s.recExtra {
+		if _, ok := base[k]; ok {
+			delete(s.recExtra, k)
+		}
+	}
+	_, _, err := s.writeDirtyRecordingsRecLocked()
+	return err
+}
+
+// DirtyRecordingsSidecar returns the dirty-recording set the sidecar currently records (tests).
+func (s *Store) DirtyRecordingsSidecar() map[string]string {
+	if s == nil || s.Dir == "" {
+		return nil
+	}
+	b, err := os.ReadFile(splitPath(s.Dir, LedgerDirtyRecordingsFile))
+	if err != nil {
+		return nil
+	}
+	var m map[string]string
+	if json.Unmarshal(b, &m) != nil {
+		return nil
+	}
+	return m
+}
+
+// ---- epochs ----
+
+// SaveEpochsOnly persists ForgetEpoch, ForgottenSources and AuthoritativeReadEpochs. A split store writes
+// ledger/epochs.json alone (state.json is not rewritten); a single-file store saves the hot state (SaveHotStateOnly).
+// It returns false without writing when the cold tier is loaded, as SaveHotStateOnly does. Call it with the store's
+// lock held.
+func (s *Store) SaveEpochsOnly() (bool, error) {
+	if s == nil || s.S == nil {
+		return false, nil
+	}
+	if s.split == nil {
+		return s.SaveHotStateOnly()
+	}
+	if s.cold != nil && s.coldLoaded {
+		return false, nil
+	}
+	if s.Dir == "" {
+		return true, nil
+	}
+	b, n, err := encodeEpochs(s.S)
+	if err != nil {
+		return false, err
+	}
+	s.saveSeq++
+	seq := s.saveSeq
+	now := s.nowTime()
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	rt := s.split
+	c, err := rt.writeDomainFile(epochsDomain(), b, n)
+	if err != nil {
+		return false, err
+	}
+	rt.domainSeq[LedgerEpochsFile] = seq
+	if c {
+		if err := rt.writeManifest(now, seq); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// ---- history staging log ----
+
+func (s *Store) historyStagePath() string {
+	return splitPath(s.Dir, historyStagedRelPath)
+}
+
+// StageHistoryEntries durably appends history-lane entries to history/staged-entries.jsonl (fsynced) so they
+// survive a crash before the next state save; that save (when nothing was staged after its snapshot) empties the
+// log. On open, a staged entry the state has neither hot nor cold is added back. Call it with the store's lock held
+// (so a save's snapshot either holds the staged entries or sees the log grow after it).
+func (s *Store) StageHistoryEntries(es []*entry.Entry) error {
+	if s == nil || s.Dir == "" || len(es) == 0 {
+		return nil
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	for _, e := range es {
+		if e == nil || e.ID == "" {
+			continue
+		}
+		if err := enc.Encode(e); err != nil {
+			return err
+		}
+	}
+	if buf.Len() == 0 {
+		return nil
+	}
+	s.histStageMu.Lock()
+	defer s.histStageMu.Unlock()
+	path := s.historyStagePath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(buf.Bytes()); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	s.histStageSize += int64(buf.Len())
+	return nil
+}
+
+// HistoryStagedBytes returns the bytes in history/staged-entries.jsonl not yet covered by a state save.
+func (s *Store) HistoryStagedBytes() int64 {
+	if s == nil {
+		return 0
+	}
+	s.histStageMu.Lock()
+	defer s.histStageMu.Unlock()
+	return s.histStageSize
+}
+
+// historyStageOffset is the staging log's absolute length: everything staged so far.
+func (s *Store) historyStageOffset() int64 {
+	s.histStageMu.Lock()
+	defer s.histStageMu.Unlock()
+	return s.histStageBase + s.histStageSize
+}
+
+// truncateHistoryStageIfCovered drops what a committed save's snapshot covered from the staging log: off is the
+// log's absolute length (histStageBase + histStageSize) when the snapshot was taken, so a save landing after a newer
+// one has nothing left to drop.
+func (s *Store) truncateHistoryStageIfCovered(off int64) {
+	if s == nil || s.Dir == "" || off <= 0 {
+		return
+	}
+	s.histStageMu.Lock()
+	defer s.histStageMu.Unlock()
+	rel := off - s.histStageBase
+	if rel <= 0 || s.histStageSize == 0 {
+		return
+	}
+	path := s.historyStagePath()
+	if rel >= s.histStageSize {
+		if err := os.Truncate(path, 0); err == nil {
+			s.histStageBase += s.histStageSize
+			s.histStageSize = 0
+		}
+		return
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || int64(len(b)) < s.histStageSize {
+		return
+	}
+	if err := writeAtomic(path, b[rel:s.histStageSize]); err == nil {
+		s.histStageBase += rel
+		s.histStageSize -= rel
+	}
+}
+
+// replayHistoryStageLocked adds back staged history entries that the state has neither hot nor cold (a crash after
+// a unit was staged and before a save covered it). A torn last line is cut off. Call it from Open.
+func (s *Store) replayHistoryStageLocked() int {
+	if s == nil || s.Dir == "" || s.S == nil {
+		return 0
+	}
+	path := s.historyStagePath()
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) == 0 {
+		return 0
+	}
+	added := 0
+	var valid int64
+	rest := b
+	for len(rest) > 0 {
+		i := bytes.IndexByte(rest, '\n')
+		if i < 0 {
+			break
+		}
+		line := rest[:i]
+		rest = rest[i+1:]
+		var e entry.Entry
+		if err := json.Unmarshal(line, &e); err != nil {
+			break
+		}
+		valid += int64(i + 1)
+		if e.ID == "" || s.S.Entries[e.ID] != nil || s.S.ColdEntryByID(e.ID) != nil {
+			continue
+		}
+		ep := &e
+		InternEntry(ep)
+		s.PutNewEntry(ep)
+		added++
+	}
+	if valid < int64(len(b)) {
+		_ = os.Truncate(path, valid)
+	}
+	s.histStageMu.Lock()
+	s.histStageSize = valid
+	s.histStageMu.Unlock()
+	return added
+}

@@ -1,0 +1,692 @@
+package store
+
+// Hot evidence sidecar (split layout, schema 3).
+//
+// Entries that carry evidenceExternalMin or more evidence rows keep only one representative row (the latest) in
+// state.json; the complete []entry.Evidence lives in evidence/hot-evidence-gen-<N>.jsonl, one record per line:
+//
+//	{"id":"<entry id>","ev":[...]}   the entry's complete evidence
+//	{"id":"<entry id>","del":true}   the entry no longer keeps its evidence here
+//
+// A later record for the same id supersedes an earlier one. Compaction writes a fresh generation sorted by id and a
+// sparse offset index (.idx, one reference every evidenceSparseEvery records) that a lazy reader binary-searches;
+// records appended after compaction form a short unsorted tail that a lazy reader scans once.
+//
+// The writer state is guarded by Store.saveMu. state.json records the generation and the committed byte length of
+// the file it was written against (splitCoreMark), so records a crashed save appended past that length are ignored on
+// load and truncated by the next save: the evidence a load sees always matches the entries beside it.
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+)
+
+const (
+	// EvidenceDirName is the directory (under the data directory) holding the hot evidence sidecar.
+	EvidenceDirName = "evidence"
+
+	evidenceFilePrefix   = "hot-evidence-gen-"
+	evidenceIndexVersion = 1
+	evidenceSparseEvery  = 64
+	// evidenceExternalMin is the evidence row count from which an entry's rows move to the sidecar.
+	evidenceExternalMin = 2
+	// Compaction thresholds: superseded records outnumber live ones, or the unsorted tail grew large.
+	evidenceCompactMinGarbage = 4096
+	evidenceCompactTailBytes  = 64 << 20
+	evidenceReadBufSize       = 256 * 1024
+)
+
+func evidenceGenName(gen int) string {
+	return evidenceFilePrefix + strconv.Itoa(gen) + ".jsonl"
+}
+
+func evidenceGenPath(dataDir string, gen int) string {
+	return filepath.Join(dataDir, EvidenceDirName, evidenceGenName(gen))
+}
+
+func evidenceIdxPath(dataDir string, gen int) string {
+	return filepath.Join(dataDir, EvidenceDirName, evidenceFilePrefix+strconv.Itoa(gen)+".idx")
+}
+
+// evidenceExternal reports whether e's evidence is kept in the sidecar rather than inline in state.json.
+func evidenceExternal(e *entry.Entry) bool {
+	return e != nil && len(e.Evidence) >= evidenceExternalMin
+}
+
+// evidenceRecord is one line of the evidence sidecar.
+type evidenceRecord struct {
+	ID  string           `json:"id"`
+	Ev  []entry.Evidence `json:"ev,omitempty"`
+	Del bool             `json:"del,omitempty"`
+}
+
+// evidenceSparseRef points at the first record of a block of the sorted region.
+type evidenceSparseRef struct {
+	ID  string `json:"id"`
+	Off int64  `json:"off"`
+}
+
+// evidenceIndexFile is the .idx file written at compaction.
+type evidenceIndexFile struct {
+	Version       int                 `json:"version"`
+	Gen           int                 `json:"gen"`
+	SortedRecords int                 `json:"sorted_records"`
+	SortedBytes   int64               `json:"sorted_bytes"`
+	SortedSHA256  string              `json:"sorted_sha256"`
+	Every         int                 `json:"every"`
+	Sparse        []evidenceSparseRef `json:"sparse"`
+}
+
+// entryDiskView is how an entry with externalized evidence is written into state.json: every field of the entry,
+// its evidence cut to the representative (latest) row, and the marks saying the complete rows are in the sidecar.
+// The outer Evidence field shadows the embedded one (encoding/json keeps the shallower field).
+type entryDiskView struct {
+	*entry.Entry
+	Evidence []entry.Evidence `json:"evidence"`
+	EvExt    bool             `json:"ev_ext,omitempty"`
+	EvCnt    int              `json:"ev_cnt,omitempty"`
+}
+
+// persistEntryView returns the value encoded for e in a split state.json.
+func persistEntryView(e *entry.Entry) any {
+	if !evidenceExternal(e) {
+		return e
+	}
+	n := len(e.Evidence)
+	return &entryDiskView{Entry: e, Evidence: e.Evidence[n-1:], EvExt: true, EvCnt: n}
+}
+
+// encodeEvidenceLine encodes rec as one JSON line (trailing newline included), exactly as the sidecar stores it.
+func encodeEvidenceLine(rec *evidenceRecord) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(rec); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// evidenceSidecar is the hot evidence sidecar of one data directory.
+type evidenceSidecar struct {
+	dataDir string
+
+	// Writer state (guarded by Store.saveMu once the sidecar belongs to a Store).
+	gen           int   // current generation (0: none written yet)
+	size          int64 // committed bytes of the generation file
+	sortedBytes   int64 // the sorted (compacted) prefix of the file
+	sortedRecords int
+	sortedSHA     string
+	records       int                 // records in the committed bytes
+	garbage       int                 // superseded or deleted records in the committed bytes
+	sums          map[string][32]byte // live externalized id -> sha256 of its current record line
+
+	// Lazy read side (offline readers; never used while a writer appends).
+	reads     atomic.Int64
+	lazyMu    sync.Mutex
+	lazyReady bool
+	lazyErr   error
+	sparse    []evidenceSparseRef
+	tail      map[string]int64 // id -> offset of its latest tail record; -1 when deleted in the tail
+}
+
+func newEvidenceSidecar(dataDir string) *evidenceSidecar {
+	return &evidenceSidecar{dataDir: dataDir, sums: map[string][32]byte{}}
+}
+
+// ReadCount returns how many lazy on-disk evidence lookups were made.
+func (es *evidenceSidecar) ReadCount() int64 {
+	if es == nil {
+		return 0
+	}
+	return es.reads.Load()
+}
+
+// liveEntries is the number of entries whose evidence the sidecar currently holds.
+func (es *evidenceSidecar) liveEntries() int {
+	if es == nil {
+		return 0
+	}
+	return len(es.sums)
+}
+
+// loadEvidenceSidecar reads generation gen of dataDir's sidecar up to limit committed bytes (limit < 0: the whole
+// file). Every live record is passed to visit (when not nil) in file order of its latest version. A torn last line
+// (no newline, or undecodable at the very end) ends the read; an undecodable line before the end is an error.
+func loadEvidenceSidecar(dataDir string, gen int, limit int64, visit func(id string, ev []entry.Evidence)) (*evidenceSidecar, error) {
+	es := newEvidenceSidecar(dataDir)
+	if gen <= 0 {
+		return es, nil
+	}
+	es.gen = gen
+	if idx, err := readEvidenceIndex(dataDir, gen); err == nil && idx != nil {
+		es.sortedBytes = idx.SortedBytes
+		es.sortedRecords = idx.SortedRecords
+		es.sortedSHA = idx.SortedSHA256
+		es.sparse = idx.Sparse
+	} else if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(evidenceGenPath(dataDir, gen))
+	if err != nil {
+		return nil, fmt.Errorf("evidence sidecar: %w", err)
+	}
+	defer f.Close()
+	live := map[string][]entry.Evidence{}
+	order := []string{}
+	br := bufio.NewReaderSize(f, evidenceReadBufSize)
+	var off int64
+	for {
+		if limit >= 0 && off >= limit {
+			break
+		}
+		line, rerr := br.ReadBytes('\n')
+		if len(line) == 0 && rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			return nil, fmt.Errorf("evidence sidecar: %w", rerr)
+		}
+		if rerr != nil || line[len(line)-1] != '\n' {
+			break // torn tail: a save crashed mid-append
+		}
+		if limit >= 0 && off+int64(len(line)) > limit {
+			break // past the bytes state.json was written against
+		}
+		var rec evidenceRecord
+		if err := json.Unmarshal(line, &rec); err != nil || rec.ID == "" {
+			// An undecodable record is tolerated only as the very last line.
+			if _, perr := br.Peek(1); perr != nil {
+				break
+			}
+			if err == nil {
+				err = errors.New("record without id")
+			}
+			return nil, fmt.Errorf("evidence sidecar: record at byte %d: %w", off, err)
+		}
+		es.records++
+		if _, ok := es.sums[rec.ID]; ok {
+			es.garbage++
+		}
+		if rec.Del {
+			if _, ok := es.sums[rec.ID]; ok {
+				delete(es.sums, rec.ID)
+				delete(live, rec.ID)
+			}
+			es.garbage++
+		} else {
+			es.sums[rec.ID] = sha256.Sum256(line)
+			if _, seen := live[rec.ID]; !seen {
+				order = append(order, rec.ID)
+			}
+			live[rec.ID] = internStoreEvidenceRows(rec.Ev)
+		}
+		off += int64(len(line))
+	}
+	es.size = off
+	if es.sortedBytes > es.size {
+		// The index describes more than the committed bytes: trust only what was read.
+		es.sortedBytes = es.size
+		es.sparse = nil
+	}
+	if visit != nil {
+		for _, id := range order {
+			if ev, ok := live[id]; ok {
+				visit(id, ev)
+			}
+		}
+	}
+	return es, nil
+}
+
+// internStoreEvidenceRows interns the strings of decoded evidence rows (the same pool the state decoder uses).
+func internStoreEvidenceRows(ev []entry.Evidence) []entry.Evidence {
+	for i := range ev {
+		ev[i].Source = internStr(ev[i].Source)
+		ev[i].Ref = internStr(ev[i].Ref)
+		ev[i].Day = internStr(ev[i].Day)
+		ev[i].Speaker = internStr(ev[i].Speaker)
+		ev[i].Who = internStr(ev[i].Who)
+		ev[i].Role = internStr(ev[i].Role)
+	}
+	return ev
+}
+
+func readEvidenceIndex(dataDir string, gen int) (*evidenceIndexFile, error) {
+	b, err := os.ReadFile(evidenceIdxPath(dataDir, gen))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("evidence index: %w", err)
+	}
+	var idx evidenceIndexFile
+	if err := json.Unmarshal(b, &idx); err != nil {
+		return nil, fmt.Errorf("evidence index: %w", err)
+	}
+	if idx.Version != evidenceIndexVersion || idx.Gen != gen {
+		return nil, fmt.Errorf("evidence index: version %d gen %d does not match gen %d", idx.Version, idx.Gen, gen)
+	}
+	return &idx, nil
+}
+
+// evidenceDiff is what a save must write to bring the sidecar to a set of entries.
+type evidenceDiff struct {
+	lines    [][]byte
+	sums     map[string][32]byte
+	replaced int // lines that supersede or delete a live record
+	dels     int // deletion records (garbage themselves)
+}
+
+// diff compares entries with the sidecar's live records. It encodes every externalized entry's record once; only
+// records whose bytes changed (and deletions of entries no longer externalized) are returned.
+func (es *evidenceSidecar) diff(entries map[string]*entry.Entry) (*evidenceDiff, error) {
+	d := &evidenceDiff{sums: make(map[string][32]byte, len(es.sums))}
+	ids := make([]string, 0, len(entries))
+	for id, e := range entries {
+		if evidenceExternal(e) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		line, err := encodeEvidenceLine(&evidenceRecord{ID: id, Ev: entries[id].Evidence})
+		if err != nil {
+			return nil, fmt.Errorf("evidence sidecar: encode %s: %w", id, err)
+		}
+		sum := sha256.Sum256(line)
+		d.sums[id] = sum
+		if old, ok := es.sums[id]; ok && old == sum {
+			continue
+		} else if ok {
+			d.replaced++
+		}
+		d.lines = append(d.lines, line)
+	}
+	var gone []string
+	for id := range es.sums {
+		if _, ok := d.sums[id]; !ok {
+			gone = append(gone, id)
+		}
+	}
+	sort.Strings(gone)
+	for _, id := range gone {
+		line, err := encodeEvidenceLine(&evidenceRecord{ID: id, Del: true})
+		if err != nil {
+			return nil, err
+		}
+		d.lines = append(d.lines, line)
+		d.replaced++
+		d.dels++
+	}
+	return d, nil
+}
+
+// needsCompaction reports whether applying d by appending would leave too much superseded data behind.
+func (es *evidenceSidecar) needsCompaction(d *evidenceDiff) bool {
+	if es.gen == 0 {
+		return true
+	}
+	garbage := es.garbage + d.replaced + d.dels
+	if garbage >= evidenceCompactMinGarbage && garbage*2 > es.records+len(d.lines) {
+		return true
+	}
+	var add int64
+	for _, l := range d.lines {
+		add += int64(len(l))
+	}
+	tail := es.size - es.sortedBytes + add
+	return tail >= evidenceCompactTailBytes && tail > es.sortedBytes
+}
+
+// apply brings the sidecar on disk to entries: an append of d's lines, or a compaction into a new generation when
+// forced or when appending would leave too much garbage. It changes nothing when d is empty and nothing is forced.
+func (es *evidenceSidecar) apply(d *evidenceDiff, entries map[string]*entry.Entry, force bool) error {
+	if !force && len(d.lines) == 0 && es.gen > 0 {
+		return nil
+	}
+	if force || es.needsCompaction(d) {
+		return es.compact(entries, d.sums)
+	}
+	path := evidenceGenPath(es.dataDir, es.gen)
+	f, err := os.OpenFile(path, os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("evidence sidecar: open for append: %w", err)
+	}
+	// Drop anything a crashed save appended past the committed length before appending.
+	if fi, serr := f.Stat(); serr == nil && fi.Size() != es.size {
+		if err := f.Truncate(es.size); err != nil {
+			f.Close()
+			return fmt.Errorf("evidence sidecar: truncate torn tail: %w", err)
+		}
+	}
+	if _, err := f.Seek(es.size, io.SeekStart); err != nil {
+		f.Close()
+		return err
+	}
+	bw := bufio.NewWriterSize(f, 64*1024)
+	var n int64
+	for _, l := range d.lines {
+		if _, err := bw.Write(l); err != nil {
+			f.Close()
+			return err
+		}
+		n += int64(len(l))
+	}
+	if err := bw.Flush(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	es.size += n
+	es.records += len(d.lines)
+	es.garbage += d.replaced + d.dels
+	es.sums = d.sums
+	es.lazyReset()
+	return nil
+}
+
+// compact writes generation gen+1 holding exactly the externalized entries (sorted by id) and its sparse index.
+// The previous generation is deleted only after state.json names the new one (finishCommit).
+func (es *evidenceSidecar) compact(entries map[string]*entry.Entry, sums map[string][32]byte) error {
+	dir := filepath.Join(es.dataDir, EvidenceDirName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(sums))
+	for id := range sums {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	next := es.gen + 1
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	bw := bufio.NewWriterSize(tmp, 256*1024)
+	h := sha256.New()
+	idx := &evidenceIndexFile{Version: evidenceIndexVersion, Gen: next, Every: evidenceSparseEvery}
+	var off int64
+	newSums := make(map[string][32]byte, len(ids))
+	for _, id := range ids {
+		e := entries[id]
+		if !evidenceExternal(e) {
+			continue
+		}
+		line, err := encodeEvidenceLine(&evidenceRecord{ID: id, Ev: e.Evidence})
+		if err != nil {
+			tmp.Close()
+			return err
+		}
+		if idx.SortedRecords%evidenceSparseEvery == 0 {
+			idx.Sparse = append(idx.Sparse, evidenceSparseRef{ID: id, Off: off})
+		}
+		if _, err := bw.Write(line); err != nil {
+			tmp.Close()
+			return err
+		}
+		h.Write(line)
+		newSums[id] = sha256.Sum256(line)
+		off += int64(len(line))
+		idx.SortedRecords++
+	}
+	if err := bw.Flush(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	idx.SortedBytes = off
+	idx.SortedSHA256 = hex.EncodeToString(h.Sum(nil))
+	if err := os.Rename(tmpName, evidenceGenPath(es.dataDir, next)); err != nil {
+		return err
+	}
+	ib, err := json.Marshal(idx)
+	if err != nil {
+		return err
+	}
+	if err := writeAtomic(evidenceIdxPath(es.dataDir, next), ib); err != nil {
+		return err
+	}
+	_ = SyncDir(dir)
+	es.gen = next
+	es.size = off
+	es.sortedBytes = off
+	es.sortedRecords = idx.SortedRecords
+	es.sortedSHA = idx.SortedSHA256
+	es.records = idx.SortedRecords
+	es.garbage = 0
+	es.sums = newSums
+	es.sparse = idx.Sparse
+	es.lazyReset()
+	return nil
+}
+
+// finishCommit deletes generations other than the current one once state.json names the current generation.
+func (es *evidenceSidecar) finishCommit() {
+	if es == nil || es.gen <= 0 {
+		return
+	}
+	removeStaleEvidenceGens(es.dataDir, es.gen)
+}
+
+// removeStaleEvidenceGens deletes every evidence generation file of dataDir other than keep.
+func removeStaleEvidenceGens(dataDir string, keep int) {
+	dir := filepath.Join(dataDir, EvidenceDirName)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, de := range ents {
+		name := de.Name()
+		if de.IsDir() || !strings.HasPrefix(name, evidenceFilePrefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(name, evidenceFilePrefix)
+		rest = strings.TrimSuffix(strings.TrimSuffix(rest, ".jsonl"), ".idx")
+		g, err := strconv.Atoi(rest)
+		if err != nil || g == keep {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, name))
+	}
+}
+
+func (es *evidenceSidecar) lazyReset() {
+	es.lazyMu.Lock()
+	es.lazyReady = false
+	es.lazyErr = nil
+	es.tail = nil
+	es.lazyMu.Unlock()
+}
+
+// lookup reads one entry's complete evidence from disk: the latest tail record when there is one, otherwise the
+// sorted region through the sparse index (at most evidenceSparseEvery records scanned).
+func (es *evidenceSidecar) lookup(id string) ([]entry.Evidence, bool, error) {
+	if es == nil || es.gen <= 0 || id == "" {
+		return nil, false, nil
+	}
+	es.reads.Add(1)
+	if err := es.ensureLazy(); err != nil {
+		return nil, false, err
+	}
+	if off, ok := es.tail[id]; ok {
+		if off < 0 {
+			return nil, false, nil
+		}
+		rec, err := es.readRecordAt(off)
+		if err != nil {
+			return nil, false, err
+		}
+		return rec.Ev, rec.ID == id && !rec.Del, nil
+	}
+	if len(es.sparse) == 0 || es.sortedBytes == 0 {
+		return nil, false, nil
+	}
+	i := sort.Search(len(es.sparse), func(i int) bool { return es.sparse[i].ID > id }) - 1
+	if i < 0 {
+		return nil, false, nil
+	}
+	f, err := os.Open(evidenceGenPath(es.dataDir, es.gen))
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	start := es.sparse[i].Off
+	br := bufio.NewReaderSize(io.NewSectionReader(f, start, es.sortedBytes-start), 64*1024)
+	for n := 0; n < evidenceSparseEvery; n++ {
+		line, rerr := br.ReadBytes('\n')
+		if len(line) == 0 {
+			if rerr != nil {
+				break
+			}
+			continue
+		}
+		var rec evidenceRecord
+		if err := json.Unmarshal(line, &rec); err != nil {
+			return nil, false, fmt.Errorf("evidence sidecar: %w", err)
+		}
+		if rec.ID == id {
+			return internStoreEvidenceRows(rec.Ev), !rec.Del, nil
+		}
+		if rec.ID > id || rerr != nil {
+			break
+		}
+	}
+	return nil, false, nil
+}
+
+func (es *evidenceSidecar) ensureLazy() error {
+	es.lazyMu.Lock()
+	defer es.lazyMu.Unlock()
+	if es.lazyReady {
+		return es.lazyErr
+	}
+	es.lazyReady = true
+	es.tail = map[string]int64{}
+	if es.size <= es.sortedBytes {
+		return nil
+	}
+	f, err := os.Open(evidenceGenPath(es.dataDir, es.gen))
+	if err != nil {
+		es.lazyErr = err
+		return err
+	}
+	defer f.Close()
+	br := bufio.NewReaderSize(io.NewSectionReader(f, es.sortedBytes, es.size-es.sortedBytes), evidenceReadBufSize)
+	off := es.sortedBytes
+	for {
+		line, rerr := br.ReadBytes('\n')
+		if len(line) > 0 && line[len(line)-1] == '\n' {
+			var head struct {
+				ID  string `json:"id"`
+				Del bool   `json:"del"`
+			}
+			if err := json.Unmarshal(line, &head); err == nil && head.ID != "" {
+				if head.Del {
+					es.tail[head.ID] = -1
+				} else {
+					es.tail[head.ID] = off
+				}
+			}
+			off += int64(len(line))
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	return nil
+}
+
+func (es *evidenceSidecar) readRecordAt(off int64) (*evidenceRecord, error) {
+	f, err := os.Open(evidenceGenPath(es.dataDir, es.gen))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	br := bufio.NewReaderSize(io.NewSectionReader(f, off, es.size-off), 64*1024)
+	line, rerr := br.ReadBytes('\n')
+	if len(line) == 0 && rerr != nil {
+		return nil, rerr
+	}
+	var rec evidenceRecord
+	if err := json.Unmarshal(line, &rec); err != nil {
+		return nil, fmt.Errorf("evidence sidecar: %w", err)
+	}
+	rec.Ev = internStoreEvidenceRows(rec.Ev)
+	return &rec, nil
+}
+
+// EntryEvidence returns e's complete evidence. It is e.Evidence itself unless s was loaded with lazy evidence and e
+// carries only its representative row, in which case the rows are read from the evidence sidecar on demand (one
+// sparse-index lookup). Safe for concurrent readers of a published or offline state.
+func (s *State) EntryEvidence(e *entry.Entry) []entry.Evidence {
+	if e == nil {
+		return nil
+	}
+	if s == nil || s.evLazy == nil || s.evSidecar == nil {
+		return e.Evidence
+	}
+	n, lazy := s.evLazy[e.ID]
+	if !lazy || len(e.Evidence) >= n {
+		return e.Evidence
+	}
+	ev, ok, err := s.evSidecar.lookup(e.ID)
+	if err != nil || !ok {
+		return e.Evidence
+	}
+	return ev
+}
+
+// EvidenceDiskReads returns how many lazy evidence lookups went to disk for s (0 when evidence is in memory).
+func (s *State) EvidenceDiskReads() int64 {
+	if s == nil || s.evSidecar == nil {
+		return 0
+	}
+	return s.evSidecar.ReadCount()
+}
+
+// evidenceFileSHA256 hashes the committed bytes of the current generation (for the manifest at migration).
+func evidenceFileSHA256(dataDir string, gen int, size int64) (string, error) {
+	if gen <= 0 {
+		return "", nil
+	}
+	f, err := os.Open(evidenceGenPath(dataDir, gen))
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, io.LimitReader(f, size)); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -490,6 +491,14 @@ type State struct {
 	// typeRenames lazily caches per-facet TypeDef rename maps on this State
 	// instance (pointer keeps State value-copyable; GC'd with State).
 	typeRenames *typeRenameCache
+
+	// Split layout (state_split.go, never serialized): splitMark is the split_core mark a split state.json was
+	// decoded with (cleared once its sidecars are loaded); evSidecar is the evidence sidecar the entries' complete
+	// evidence comes from; evLazy, set by offline readers that leave evidence on disk, maps an entry id to its number
+	// of evidence rows (State.EntryEvidence reads them on demand).
+	splitMark *splitCoreMark
+	evSidecar *evidenceSidecar
+	evLazy    map[string]int
 }
 
 // IsProjection reports whether s is an immutable CoW snapshot returned by Store.ReadProjection.
@@ -710,6 +719,37 @@ type Store struct {
 	retierCount         atomic.Int64
 	stateSaveCount      atomic.Int64
 	itemsSaveCount      atomic.Int64
+
+	// Short-lock saves (state_save.go). Lock order: mu, then saveMu, then recMu or histStageMu (leaves). saveSeq
+	// numbers save snapshots (under mu); saveMu serializes writing them and guards lastSavedSeq (the newest snapshot
+	// on disk: an older one is dropped) and split (the split layout's sidecar writer; set under both mu and saveMu).
+	saveMu       sync.Mutex
+	saveSeq      uint64
+	lastSavedSeq uint64
+	split        *splitRuntime
+	splitOn      atomic.Bool
+	// evidenceScrubSeq counts scrubs (forgotten sources, redacted secrets): the next split save compacts the evidence
+	// sidecar so no superseded record keeps what was removed.
+	evidenceScrubSeq atomic.Uint64
+	// SaveWriteHook, when set (tests only), runs while a save snapshot is written: under saveMu, without mu for a
+	// detached save.
+	SaveWriteHook func()
+
+	// Dirty recordings sidecar (ledger/dirty-recordings.json), guarded by recMu: recBase is the set of the newest
+	// saved snapshot (recBaseSeq), recExtra the recordings kb.changed recorded while the store was busy, recSHA the
+	// hash of the file's content and recInUse whether the file is kept (once written, every save rewrites it).
+	recMu      sync.Mutex
+	recBase    map[string]string
+	recExtra   map[string]string
+	recBaseSeq uint64
+	recSHA     string
+	recInUse   bool
+
+	// History staging log (history/staged-entries.jsonl), guarded by histStageMu.
+	// histStageSize is the log's length, histStageBase the bytes earlier saves already dropped from its front.
+	histStageMu   sync.Mutex
+	histStageSize int64
+	histStageBase int64
 }
 
 // RetierCount returns how many cold-tier re-tier passes have started on this Store.
@@ -764,6 +804,8 @@ func cleanupOrphanTemps(dir string) {
 		filepath.Join(dir, "events-archive"),
 		filepath.Join(dir, "archive"),
 		filepath.Join(dir, "archive", "run-reports"),
+		filepath.Join(dir, LedgerDirName),
+		filepath.Join(dir, EvidenceDirName),
 	}
 	patterns := []string{".tmp-*", ".state-tmp-*", ".events-tmp-*", ".checkpoint-tmp-*", ".live-delta-tmp-*", ".fast-seen-tmp-*"}
 	for _, d := range dirs {
@@ -805,11 +847,28 @@ func Open(dir string) (*Store, error) {
 		if closeErr != nil {
 			return nil, closeErr
 		}
-		if err := checkMinReaderVersion(st.S.MinReaderVersion); err != nil {
+		if err := checkStateReaderVersion(dir, st.S); err != nil {
 			return nil, err
 		}
 	}
+	// A migration that stopped before its swap leaves its pending core behind; state.json is still in charge.
+	_ = os.Remove(filepath.Join(dir, splitPendingStateName))
+	if isSplitState(st.S) {
+		rt, err := loadSplitInto(dir, st.S, false)
+		if err != nil {
+			return nil, err
+		}
+		st.split = rt
+		st.splitOn.Store(true)
+	} else if _, err := mergeDirtyRecordingsFile(dir, st.S); err != nil {
+		return nil, err
+	}
+	if b, err := os.ReadFile(splitPath(dir, LedgerDirtyRecordingsFile)); err == nil {
+		st.recSHA = splitSHA256Hex(b)
+		st.recInUse = true
+	}
 	st.S.init(st.Now())
+	st.recBase = maps.Clone(st.S.DirtyRecordings)
 	st.loadFastSeenOnOpen()
 	st.S.InternStrings()
 	st.quoteSidecar = NewQuoteSidecar(st.quotesSidecarPath())
@@ -824,6 +883,7 @@ func Open(dir string) (*Store, error) {
 	if st.cold == nil {
 		st.coldLoaded = true // nothing cold: every entry is in state.json
 	}
+	st.replayHistoryStageLocked()
 	return st, nil
 }
 
@@ -922,6 +982,8 @@ func (s *State) Clone(now time.Time) (*State, error) {
 	out.coldTpl = s.coldTpl
 	out.coldPageable = s.coldPageable
 	out.coldStore = s.coldStore
+	out.evSidecar = s.evSidecar
+	out.evLazy = s.evLazy
 	return out, nil
 }
 
@@ -1021,62 +1083,17 @@ func (s *Store) SaveHotStateOnly() (bool, error) {
 // If the process crashes between step 4 and step 5, re-processing those daily units on restart is
 // idempotent because items, entries, digests, ledger sightings, and per-key rejections deduplicate.
 func (s *Store) saveStateFileLocked() error {
-	s.reconcileDirtyColdClaimsLocked()
-	if err := s.FlushEvents(); err != nil {
+	p, err := s.prepareSaveLocked(false)
+	if err != nil {
 		return err
 	}
-	path := filepath.Join(s.Dir, "state.json")
-	hasDone := s.HasDoneIndex()
-	hasItems := s.HasItemsSidecar()
-	if s.HasQuoteSidecar() {
-		if err := s.externalizeInlineQuotesLocked(); err != nil {
-			return err
-		}
+	s.saveMu.Lock()
+	err = s.writeSnapshotSaveMuLocked(p)
+	s.saveMu.Unlock()
+	if err != nil {
+		return err
 	}
-	if hasItems {
-		if err := s.saveItemsSidecarIfLoaded(); err != nil {
-			return err
-		}
-	}
-	if s.BeforeStateWriteHook != nil {
-		if err := s.BeforeStateWriteHook(); err != nil {
-			return err
-		}
-	}
-	s.syncFastSeenBeforeSaveLocked()
-	var saveErr error
-	if hasDone || hasItems {
-		// Never re-inline tiered Done or v3 Items back into state.json; keep in-memory maps intact for active callers.
-		cp := *s.S
-		if hasDone {
-			cp.Done = nil
-		}
-		if hasItems {
-			cp.Items = nil
-		}
-		saveErr = writeJSONAtomic(path, &cp)
-	} else {
-		saveErr = writeJSONAtomic(path, s.S)
-	}
-	if saveErr != nil {
-		return saveErr
-	}
-	s.stateSaveCount.Add(1)
-	s.markFastSeenSyncedAfterSaveLocked()
-	s.ensureClaimsWrittenMarkerLocked()
-	if hasDone {
-		if s.BeforeDoneFlushHook != nil {
-			if err := s.BeforeDoneFlushHook(); err != nil {
-				return err
-			}
-		}
-		if err := s.saveDoneIndexIfLoaded(); err != nil {
-			return err
-		}
-	} else {
-		s.clearDirtyDoneLocked()
-	}
-	return nil
+	return s.finishSaveLocked(p)
 }
 
 // EditBackups applies edit to the raw JSON of every automatic state backup and atomically writes changed results.

@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"strconv"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
 
 const streamEncodeMaxBufCap = 256 * 1024
@@ -351,6 +353,13 @@ func encodeGraphStreaming(e *streamEncoder, g *Graph) error {
 // buffer, matching encoding/json struct tag names, omitempty rules, and nil/empty container semantics while
 // keeping extra heap allocations strictly O(1) (< 1 MiB even for 200+ MB states).
 func encodeStateStreaming(bw *bufio.Writer, s *State) error {
+	return encodeStateStreamingWith(bw, s, nil, nil)
+}
+
+// encodeStateStreamingWith is encodeStateStreaming with two optional hooks for the split layout: view replaces the
+// value written for each entry (persistEntryView keeps a representative evidence row and the sidecar marks), and
+// mark, when not nil, is written as the last top-level key (splitCoreMarkKey).
+func encodeStateStreamingWith(bw *bufio.Writer, s *State, view func(*entry.Entry) any, mark *splitCoreMark) error {
 	if s == nil {
 		_, err := bw.WriteString("null\n")
 		return err
@@ -360,213 +369,270 @@ func encodeStateStreaming(bw *bufio.Writer, s *State) error {
 		return err
 	}
 	comma := false
+	if err := encodeStateHead(e, &comma, s); err != nil {
+		return err
+	}
+	if err := encodeStateEntries(e, &comma, s.Entries, view); err != nil {
+		return err
+	}
+	if err := encodeStateTail(e, &comma, s); err != nil {
+		return err
+	}
+	return encodeStateClose(e, &comma, mark)
+}
 
-	if err := writeIntField(e, &comma, "version", s.Version, false); err != nil {
+// encodeStateEntries writes the "entries" field (omitted when empty), each value through view when it is set.
+func encodeStateEntries(e *streamEncoder, comma *bool, m map[string]*entry.Entry, view func(*entry.Entry) any) error {
+	if view == nil {
+		return writeMapField(e, comma, "entries", m, true)
+	}
+	if len(m) == 0 {
+		return nil
+	}
+	if err := e.writeKey(comma, "entries"); err != nil {
 		return err
 	}
-	if err := writeIntField(e, &comma, "min_reader_version", s.MinReaderVersion, true); err != nil {
+	if err := e.bw.WriteByte('{'); err != nil {
 		return err
 	}
-	if err := writePtrField(e, &comma, "source_clean", s.SourceClean, true); err != nil {
+	first := true
+	for k, v := range m {
+		if !first {
+			if err := e.bw.WriteByte(','); err != nil {
+				return err
+			}
+		}
+		first = false
+		if err := e.writeString(k); err != nil {
+			return err
+		}
+		if err := e.bw.WriteByte(':'); err != nil {
+			return err
+		}
+		if err := e.writeValue(view(v)); err != nil {
+			return err
+		}
+	}
+	return e.bw.WriteByte('}')
+}
+
+// encodeStateClose writes the optional split mark and closes the top-level object.
+func encodeStateClose(e *streamEncoder, comma *bool, mark *splitCoreMark) error {
+	if mark != nil {
+		if err := e.writeKey(comma, splitCoreMarkKey); err != nil {
+			return err
+		}
+		if err := e.writeValue(mark); err != nil {
+			return err
+		}
+	}
+	if err := e.bw.WriteByte('}'); err != nil {
 		return err
 	}
-	if err := writeStringField(e, &comma, "installed", s.Installed, false); err != nil {
+	return e.bw.WriteByte('\n')
+}
+
+// encodeStateHead writes the top-level fields that come before "entries" (it always writes "version" first, so
+// the caller's comma is set on return).
+func encodeStateHead(e *streamEncoder, comma *bool, s *State) error {
+	if err := writeIntField(e, comma, "version", s.Version, false); err != nil {
 		return err
 	}
-	if err := writeMapField(e, &comma, "done", s.Done, true); err != nil {
+	if err := writeIntField(e, comma, "min_reader_version", s.MinReaderVersion, true); err != nil {
 		return err
 	}
-	if err := writeMapField(e, &comma, "items", s.Items, true); err != nil {
+	if err := writePtrField(e, comma, "source_clean", s.SourceClean, true); err != nil {
 		return err
 	}
-	if err := writeSliceField(e, &comma, "rejections", s.Rejections, false); err != nil {
+	if err := writeStringField(e, comma, "installed", s.Installed, false); err != nil {
 		return err
 	}
-	if err := writeMapField(e, &comma, "digests", s.Digests, false); err != nil {
+	if err := writeMapField(e, comma, "done", s.Done, true); err != nil {
 		return err
 	}
-	if err := writeMapField(e, &comma, "triage", s.Triage, false); err != nil {
+	if err := writeMapField(e, comma, "items", s.Items, true); err != nil {
 		return err
 	}
-	if err := writeSliceField(e, &comma, "proposals", s.Proposals, false); err != nil {
+	if err := writeSliceField(e, comma, "rejections", s.Rejections, false); err != nil {
 		return err
 	}
-	if err := writeSliceField(e, &comma, "applied", s.Applied, false); err != nil {
+	if err := writeMapField(e, comma, "digests", s.Digests, false); err != nil {
 		return err
 	}
-	if err := writeSliceField(e, &comma, "runs", s.Runs, false); err != nil {
+	if err := writeMapField(e, comma, "triage", s.Triage, false); err != nil {
 		return err
 	}
-	if err := writeSliceField(e, &comma, "usage", s.Usage, false); err != nil {
+	if err := writeSliceField(e, comma, "proposals", s.Proposals, false); err != nil {
 		return err
 	}
-	if err := e.writeKey(&comma, "graph"); err != nil {
+	if err := writeSliceField(e, comma, "applied", s.Applied, false); err != nil {
+		return err
+	}
+	if err := writeSliceField(e, comma, "runs", s.Runs, false); err != nil {
+		return err
+	}
+	if err := writeSliceField(e, comma, "usage", s.Usage, false); err != nil {
+		return err
+	}
+	if err := e.writeKey(comma, "graph"); err != nil {
 		return err
 	}
 	if err := encodeGraphStreaming(e, s.Graph); err != nil {
 		return err
 	}
-	if err := writeMapField(e, &comma, "funnel", s.Funnel, false); err != nil {
+	if err := writeMapField(e, comma, "funnel", s.Funnel, false); err != nil {
 		return err
 	}
-	if err := writeMapField(e, &comma, "samples", s.Samples, false); err != nil {
+	if err := writeMapField(e, comma, "samples", s.Samples, false); err != nil {
 		return err
 	}
-	if err := writeMapField(e, &comma, "judgements", s.Judgements, true); err != nil {
+	if err := writeMapField(e, comma, "judgements", s.Judgements, true); err != nil {
 		return err
 	}
-	if err := writeMapField(e, &comma, "rules", s.Rules, true); err != nil {
+	if err := writeMapField(e, comma, "rules", s.Rules, true); err != nil {
 		return err
 	}
-	if err := writeMapField(e, &comma, "patterns", s.Patterns, true); err != nil {
+	if err := writeMapField(e, comma, "patterns", s.Patterns, true); err != nil {
 		return err
 	}
-	if err := writeMapField(e, &comma, "traits", s.Traits, true); err != nil {
+	if err := writeMapField(e, comma, "traits", s.Traits, true); err != nil {
 		return err
 	}
-	if err := writeStringField(e, &comma, "seeds_hash", s.SeedsHash, true); err != nil {
+	if err := writeStringField(e, comma, "seeds_hash", s.SeedsHash, true); err != nil {
 		return err
 	}
-	if err := writeIntField(e, &comma, "next_pattern", s.NextPattern, true); err != nil {
+	if err := writeIntField(e, comma, "next_pattern", s.NextPattern, true); err != nil {
 		return err
 	}
-	if err := writeIntField(e, &comma, "next_trait", s.NextTrait, true); err != nil {
+	if err := writeIntField(e, comma, "next_trait", s.NextTrait, true); err != nil {
 		return err
 	}
-	if err := writeRawField(e, &comma, "memory", s.LegacyMemory, true); err != nil {
+	if err := writeRawField(e, comma, "memory", s.LegacyMemory, true); err != nil {
 		return err
 	}
-	if err := writeIntField(e, &comma, "next_proposal", s.NextProp, false); err != nil {
+	if err := writeIntField(e, comma, "next_proposal", s.NextProp, false); err != nil {
 		return err
 	}
-	if err := writeIntField(e, &comma, "next_applied", s.NextApplied, false); err != nil {
+	if err := writeIntField(e, comma, "next_applied", s.NextApplied, false); err != nil {
 		return err
 	}
-	if err := writeStringSliceField(e, &comma, "reruns", s.Reruns, true); err != nil {
+	if err := writeStringSliceField(e, comma, "reruns", s.Reruns, true); err != nil {
 		return err
 	}
-	if err := writeStringSliceField(e, &comma, "rerun_queue", s.RerunQueue, true); err != nil {
+	if err := writeStringSliceField(e, comma, "rerun_queue", s.RerunQueue, true); err != nil {
 		return err
 	}
-	if err := writeStringSliceField(e, &comma, "force_reruns", s.ForceReruns, true); err != nil {
+	if err := writeStringSliceField(e, comma, "force_reruns", s.ForceReruns, true); err != nil {
 		return err
 	}
-	if err := writePtrField(e, &comma, "rerun_base", s.RerunBase, true); err != nil {
+	if err := writePtrField(e, comma, "rerun_base", s.RerunBase, true); err != nil {
 		return err
 	}
-	if err := writeSliceField(e, &comma, "seed_imports", s.SeedImports, true); err != nil {
+	if err := writeSliceField(e, comma, "seed_imports", s.SeedImports, true); err != nil {
 		return err
 	}
-	if err := writeMapField(e, &comma, "admitted", s.Admitted, true); err != nil {
+	if err := writeMapField(e, comma, "admitted", s.Admitted, true); err != nil {
 		return err
 	}
-	if err := writeMapField(e, &comma, "seen_sessions", s.SeenSessions, true); err != nil {
+	if err := writeMapField(e, comma, "seen_sessions", s.SeenSessions, true); err != nil {
 		return err
 	}
-	if err := writeIntMapField(e, &comma, "fast_seen", s.FastSeen, true); err != nil {
+	if err := writeIntMapField(e, comma, "fast_seen", s.FastSeen, true); err != nil {
 		return err
 	}
-	if err := writeMapField(e, &comma, "fast_cue_telemetry", s.FastCueTelemetry, true); err != nil {
+	if err := writeMapField(e, comma, "fast_cue_telemetry", s.FastCueTelemetry, true); err != nil {
 		return err
 	}
-	if err := writeStringMapField(e, &comma, "applied_live_delta", s.AppliedLiveDelta, true); err != nil {
+	if err := writeStringMapField(e, comma, "applied_live_delta", s.AppliedLiveDelta, true); err != nil {
 		return err
 	}
-	if err := writeMapField(e, &comma, "session_history", s.SessionHistory, true); err != nil {
+	if err := writeMapField(e, comma, "session_history", s.SessionHistory, true); err != nil {
 		return err
 	}
-	if err := writeMapField(e, &comma, "recall", s.Recall, true); err != nil {
-		return err
-	}
-	if err := writeMapField(e, &comma, "entries", s.Entries, true); err != nil {
-		return err
-	}
-	if err := writeSliceField(e, &comma, "tombstones", s.Tombstones, true); err != nil {
-		return err
-	}
-	if err := writeMapField(e, &comma, "types", s.Types, true); err != nil {
-		return err
-	}
-	if err := writeStringField(e, &comma, "rules_merged", s.RulesMerged, true); err != nil {
-		return err
-	}
-	if err := writeMapField(e, &comma, "contacts", s.Contacts, true); err != nil {
-		return err
-	}
-	if err := writeSliceField(e, &comma, "person_merges", s.PersonMerges, true); err != nil {
-		return err
-	}
-	if err := writeMapField(e, &comma, "rhythm", s.Rhythm, true); err != nil {
-		return err
-	}
-	if err := writeSliceField(e, &comma, "corrections", s.Corrections, true); err != nil {
-		return err
-	}
-	if err := writeSliceField(e, &comma, "digs", s.Digs, true); err != nil {
-		return err
-	}
-	if err := writeMapField(e, &comma, "sources", s.Sources, true); err != nil {
-		return err
-	}
-	if err := writeSliceField(e, &comma, "speaker_checks", s.SpeakerChecks, true); err != nil {
-		return err
-	}
-	if err := writeMapField(e, &comma, "switches", s.Switches, true); err != nil {
-		return err
-	}
-	if err := writePtrField(e, &comma, "onboarding", s.Onboarding, true); err != nil {
-		return err
-	}
-	if err := writePtrField(e, &comma, "exits", s.Exits, true); err != nil {
-		return err
-	}
-	if err := writeSliceField(e, &comma, "readings", s.Readings, true); err != nil {
-		return err
-	}
-	if err := writeStringSliceField(e, &comma, "active_days", s.ActiveDays, true); err != nil {
-		return err
-	}
-	if err := writeStringMapField(e, &comma, "cursors", s.Cursors, true); err != nil {
-		return err
-	}
-	if err := writeStringMapField(e, &comma, "dirty_recordings", s.DirtyRecordings, true); err != nil {
-		return err
-	}
-	if err := writeStringMapField(e, &comma, "merge_group_sigs", s.MergeGroupSigs, true); err != nil {
-		return err
-	}
-	if err := writePtrField(e, &comma, "backfill", s.Backfill, true); err != nil {
-		return err
-	}
-	if err := writePtrField(e, &comma, "model_pause", s.ModelPause, true); err != nil {
-		return err
-	}
-	if err := writeMapField(e, &comma, "claims_reread", s.ClaimsReread, true); err != nil {
-		return err
-	}
-	if err := writeMapField(e, &comma, "claims_reread_backups", s.ClaimsRereadBackups, true); err != nil {
-		return err
-	}
-	if err := writeUint64Field(e, &comma, "forget_epoch", s.ForgetEpoch, true); err != nil {
-		return err
-	}
-	if err := writeMapField(e, &comma, "forgotten_sources", s.ForgottenSources, true); err != nil {
-		return err
-	}
-	if err := writeMapField(e, &comma, "authoritative_read_epochs", s.AuthoritativeReadEpochs, true); err != nil {
-		return err
-	}
-	if err := writeIntField(e, &comma, "session_backfill_version", s.SessionBackfillVersion, true); err != nil {
-		return err
-	}
-	if err := writeIntField(e, &comma, "provenance_cache_version", s.ProvenanceCacheVersion, true); err != nil {
-		return err
-	}
+	return writeMapField(e, comma, "recall", s.Recall, true)
+}
 
-	if err := bw.WriteByte('}'); err != nil {
+// encodeStateTail writes the top-level fields that come after "entries" (without the closing brace).
+func encodeStateTail(e *streamEncoder, comma *bool, s *State) error {
+	if err := writeSliceField(e, comma, "tombstones", s.Tombstones, true); err != nil {
 		return err
 	}
-	return bw.WriteByte('\n')
+	if err := writeMapField(e, comma, "types", s.Types, true); err != nil {
+		return err
+	}
+	if err := writeStringField(e, comma, "rules_merged", s.RulesMerged, true); err != nil {
+		return err
+	}
+	if err := writeMapField(e, comma, "contacts", s.Contacts, true); err != nil {
+		return err
+	}
+	if err := writeSliceField(e, comma, "person_merges", s.PersonMerges, true); err != nil {
+		return err
+	}
+	if err := writeMapField(e, comma, "rhythm", s.Rhythm, true); err != nil {
+		return err
+	}
+	if err := writeSliceField(e, comma, "corrections", s.Corrections, true); err != nil {
+		return err
+	}
+	if err := writeSliceField(e, comma, "digs", s.Digs, true); err != nil {
+		return err
+	}
+	if err := writeMapField(e, comma, "sources", s.Sources, true); err != nil {
+		return err
+	}
+	if err := writeSliceField(e, comma, "speaker_checks", s.SpeakerChecks, true); err != nil {
+		return err
+	}
+	if err := writeMapField(e, comma, "switches", s.Switches, true); err != nil {
+		return err
+	}
+	if err := writePtrField(e, comma, "onboarding", s.Onboarding, true); err != nil {
+		return err
+	}
+	if err := writePtrField(e, comma, "exits", s.Exits, true); err != nil {
+		return err
+	}
+	if err := writeSliceField(e, comma, "readings", s.Readings, true); err != nil {
+		return err
+	}
+	if err := writeStringSliceField(e, comma, "active_days", s.ActiveDays, true); err != nil {
+		return err
+	}
+	if err := writeStringMapField(e, comma, "cursors", s.Cursors, true); err != nil {
+		return err
+	}
+	if err := writeStringMapField(e, comma, "dirty_recordings", s.DirtyRecordings, true); err != nil {
+		return err
+	}
+	if err := writeStringMapField(e, comma, "merge_group_sigs", s.MergeGroupSigs, true); err != nil {
+		return err
+	}
+	if err := writePtrField(e, comma, "backfill", s.Backfill, true); err != nil {
+		return err
+	}
+	if err := writePtrField(e, comma, "model_pause", s.ModelPause, true); err != nil {
+		return err
+	}
+	if err := writeMapField(e, comma, "claims_reread", s.ClaimsReread, true); err != nil {
+		return err
+	}
+	if err := writeMapField(e, comma, "claims_reread_backups", s.ClaimsRereadBackups, true); err != nil {
+		return err
+	}
+	if err := writeUint64Field(e, comma, "forget_epoch", s.ForgetEpoch, true); err != nil {
+		return err
+	}
+	if err := writeMapField(e, comma, "forgotten_sources", s.ForgottenSources, true); err != nil {
+		return err
+	}
+	if err := writeMapField(e, comma, "authoritative_read_epochs", s.AuthoritativeReadEpochs, true); err != nil {
+		return err
+	}
+	if err := writeIntField(e, comma, "session_backfill_version", s.SessionBackfillVersion, true); err != nil {
+		return err
+	}
+	return writeIntField(e, comma, "provenance_cache_version", s.ProvenanceCacheVersion, true)
 }
 
 // encodeItemsMapStreaming streams a v3 Items map into bw element-by-element without allocating a full JSON buffer.

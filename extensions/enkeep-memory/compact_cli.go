@@ -73,6 +73,9 @@ func compactEventsCmd(args []string) error {
 	if strings.TrimSpace(*stateDir) == "" {
 		return errors.New("-state DIR is required")
 	}
+	if err := refuseSplitLayout(*stateDir, "compact-events"); err != nil {
+		return err
+	}
 	rep, err := compactEvents(*stateDir, *dry, *keepOrphan)
 	if err != nil {
 		return err
@@ -91,6 +94,9 @@ func compactStateCmd(args []string) error {
 	}
 	if strings.TrimSpace(*stateDir) == "" {
 		return errors.New("-state DIR is required")
+	}
+	if err := refuseSplitLayout(*stateDir, "compact-state"); err != nil {
+		return err
 	}
 	rep, err := compactState(*stateDir, *dry)
 	if err != nil {

@@ -885,18 +885,9 @@ func scanStateFile(path, targetDay, runsSince string, dg *stateDigest) (stateDig
 				if err := s.decodeElement(&c); err != nil {
 					return fmt.Errorf("state.json corrections element at byte offset %d: %w", elemOffset, err)
 				}
-				hCore, hEntry, hIssue, err := hashCorrection(&c)
-				if err != nil {
+				if err := digestAddCorrection(dg, &c); err != nil {
 					return fmt.Errorf("state.json corrections hash at byte offset %d: %w", elemOffset, err)
 				}
-				dg.Corrections = append(dg.Corrections, stateDigestCorrection{
-					ID:         hashStructuredID(c.ID, &dg.Hashed),
-					HCore:      hCore,
-					EntryEmpty: c.Entry == "",
-					HEntry:     hEntry,
-					HIssue:     hIssue,
-				})
-				dg.CorrectionsCount++
 				return nil
 			})
 
@@ -923,37 +914,7 @@ func scanStateFile(path, targetDay, runsSince string, dg *stateDigest) (stateDig
 				if err := s.decodeElement(&stub); err != nil {
 					return fmt.Errorf("state.json runs element at byte offset %d: %w", elemOffset, err)
 				}
-				startedDay := ""
-				if isValidRFC3339(stub.Started) && len(stub.Started) >= 10 {
-					startedDay = stub.Started[:10]
-				}
-				if stub.Period != targetDay && (startedDay == "" || startedDay < runsSince) {
-					return nil
-				}
-				sr := stateDigestRun{
-					ID:       hashRunID(stub.ID, &dg.Hashed),
-					Kind:     hashDigestToken(stub.Kind, &dg.Hashed),
-					Period:   hashPeriod(stub.Period, &dg.Hashed),
-					Started:  hashRFC3339(stub.Started, &dg.Hashed),
-					Finished: hashRFC3339(stub.Finished, &dg.Hashed),
-					DryRun:   stub.DryRun,
-					Counts:   hashStringIntMapKeys(stub.Counts, &dg.Hashed),
-				}
-				if len(stub.Refusals) > 0 {
-					sr.Refusals = make([]stateDigestRefusal, len(stub.Refusals))
-					for i, rf := range stub.Refusals {
-						sr.Refusals[i] = stateDigestRefusal{
-							Step:    hashDigestToken(rf.Step, &dg.Hashed),
-							Day:     hashPeriod(rf.Day, &dg.Hashed),
-							From:    rf.From,
-							To:      rf.To,
-							Lines:   rf.Lines,
-							Outcome: hashDigestToken(rf.Outcome, &dg.Hashed),
-							Cause:   hashDigestToken(rf.Cause, &dg.Hashed),
-						}
-					}
-				}
-				dg.Runs = append(dg.Runs, sr)
+				digestAddRun(dg, &stub, targetDay, runsSince)
 				return nil
 			})
 
@@ -964,6 +925,101 @@ func scanStateFile(path, targetDay, runsSince string, dg *stateDigest) (stateDig
 			return nil
 		}
 	})
+}
+
+// digestAddCorrection adds one correction to the digest.
+func digestAddCorrection(dg *stateDigest, c *entry.Correction) error {
+	hCore, hEntry, hIssue, err := hashCorrection(c)
+	if err != nil {
+		return err
+	}
+	dg.Corrections = append(dg.Corrections, stateDigestCorrection{
+		ID:         hashStructuredID(c.ID, &dg.Hashed),
+		HCore:      hCore,
+		EntryEmpty: c.Entry == "",
+		HEntry:     hEntry,
+		HIssue:     hIssue,
+	})
+	dg.CorrectionsCount++
+	return nil
+}
+
+// digestAddRun adds one run to the digest when it is of the target day or started since runsSince.
+func digestAddRun(dg *stateDigest, stub *stateDigestRunStub, targetDay, runsSince string) {
+	startedDay := ""
+	if isValidRFC3339(stub.Started) && len(stub.Started) >= 10 {
+		startedDay = stub.Started[:10]
+	}
+	if stub.Period != targetDay && (startedDay == "" || startedDay < runsSince) {
+		return
+	}
+	sr := stateDigestRun{
+		ID:       hashRunID(stub.ID, &dg.Hashed),
+		Kind:     hashDigestToken(stub.Kind, &dg.Hashed),
+		Period:   hashPeriod(stub.Period, &dg.Hashed),
+		Started:  hashRFC3339(stub.Started, &dg.Hashed),
+		Finished: hashRFC3339(stub.Finished, &dg.Hashed),
+		DryRun:   stub.DryRun,
+		Counts:   hashStringIntMapKeys(stub.Counts, &dg.Hashed),
+	}
+	if len(stub.Refusals) > 0 {
+		sr.Refusals = make([]stateDigestRefusal, len(stub.Refusals))
+		for i, rf := range stub.Refusals {
+			sr.Refusals[i] = stateDigestRefusal{
+				Step:    hashDigestToken(rf.Step, &dg.Hashed),
+				Day:     hashPeriod(rf.Day, &dg.Hashed),
+				From:    rf.From,
+				To:      rf.To,
+				Lines:   rf.Lines,
+				Outcome: hashDigestToken(rf.Outcome, &dg.Hashed),
+				Cause:   hashDigestToken(rf.Cause, &dg.Hashed),
+			}
+		}
+	}
+	dg.Runs = append(dg.Runs, sr)
+}
+
+// scanSplitLedger adds the corrections and runs a split state keeps beside state.json (ledger/) to the digest.
+func scanSplitLedger(dir, targetDay, runsSince string, dg *stateDigest) error {
+	if !store.SplitManifestExists(dir) {
+		return nil
+	}
+	split, err := store.StateFileIsSplit(filepath.Join(dir, "state.json"))
+	if err != nil || !split {
+		return err // a manifest left by an interrupted migration: state.json still holds everything
+	}
+	b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(store.LedgerCorrectionsFile)))
+	if err != nil {
+		return err
+	}
+	for _, line := range bytes.Split(b, []byte{'\n'}) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var c entry.Correction
+		if err := json.Unmarshal(line, &c); err != nil {
+			break // a torn last line, as the store reads it
+		}
+		if err := digestAddCorrection(dg, &c); err != nil {
+			return fmt.Errorf("%s: %w", store.LedgerCorrectionsFile, err)
+		}
+	}
+	rb, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(store.LedgerRunsIndexFile)))
+	if err != nil {
+		return err
+	}
+	var idx struct {
+		Runs []*stateDigestRunStub `json:"runs"`
+	}
+	if err := json.Unmarshal(rb, &idx); err != nil {
+		return fmt.Errorf("%s: %w", store.LedgerRunsIndexFile, err)
+	}
+	for _, r := range idx.Runs {
+		if r != nil {
+			digestAddRun(dg, r, targetDay, runsSince)
+		}
+	}
+	return nil
 }
 
 func scanSignalsFile(path, targetDay string, dg *stateDigest) (stateDigestCheckedFile, int64, error) {
@@ -1128,6 +1184,9 @@ func scanStateDigestFromDir(stateDir, targetDay, execDay, runsSince string) (*st
 
 	cfState, peakState, err := scanStateFile(statePath, targetDay, runsSince, dg)
 	if err != nil {
+		return nil, peakState, err
+	}
+	if err := scanSplitLedger(stateResolved, targetDay, runsSince, dg); err != nil {
 		return nil, peakState, err
 	}
 	cfSig, peakSig, err := scanSignalsFile(sigPath, targetDay, dg)

@@ -43,6 +43,9 @@ func cleanSources(args []string) error {
 	if *stateDir == "" || *kb == "" {
 		return fmt.Errorf("-state and -kb are required")
 	}
+	if err := refuseSplitLayout(*stateDir, "clean-sources"); err != nil {
+		return err
+	}
 	path := filepath.Join(*stateDir, "state.json")
 	raw, err := os.ReadFile(path)
 	if err != nil {

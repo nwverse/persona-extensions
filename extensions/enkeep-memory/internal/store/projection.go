@@ -635,6 +635,8 @@ func (s *State) ReadProjection(now time.Time) *State {
 		coldTpl:                 s.coldTpl,
 		coldPageable:            s.coldPageable,
 		coldStore:               s.coldStore,
+		evSidecar:               s.evSidecar,
+		evLazy:                  s.evLazy,
 	}
 	if len(s.Proposals) > 0 {
 		out.Proposals = s.Proposals[:len(s.Proposals):len(s.Proposals)]

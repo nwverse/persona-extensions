@@ -231,6 +231,10 @@ type historyStateSink struct {
 	pendingBytes    int64
 	observedSaveGen int64
 	needsPublish    bool
+	// flushing is set while a flush writes its snapshot outside the store lock; lateBytes counts the entry bytes
+	// committed meanwhile (the snapshot does not hold them).
+	flushing  bool
+	lateBytes int64
 }
 
 func (s *historyStateSink) store() (*store.Store, error) {
@@ -243,6 +247,9 @@ func (s *historyStateSink) store() (*store.Store, error) {
 // observeExternalSaveLocked clears staged byte accounting when a save completed after the
 // previous observation. Callers hold the store lock.
 func (s *historyStateSink) observeExternalSaveLocked(st *store.Store) {
+	if s.flushing {
+		return // the flush in flight settles the accounting once its write lands
+	}
 	gen := st.StateSaveCount()
 	if gen > s.observedSaveGen {
 		s.pendingBytes = 0
@@ -261,6 +268,10 @@ func (s *historyStateSink) CommitHistoryUnit(_ context.Context, p *history.UnitP
 	st.Lock()
 	defer st.Unlock()
 	s.observeExternalSaveLocked(st)
+	var (
+		commit []*entry.Entry
+		sizes  []int64
+	)
 	for _, e := range p.Entries {
 		if e == nil || len(e.Evidence) == 0 {
 			continue
@@ -269,8 +280,20 @@ func (s *historyStateSink) CommitHistoryUnit(_ context.Context, p *history.UnitP
 		if merr != nil {
 			return fmt.Errorf("marshal history entry for checkpoint accounting: %w", merr)
 		}
+		commit = append(commit, e)
+		sizes = append(sizes, int64(len(b)))
+	}
+	// Staged durably first (history/staged-entries.jsonl): a crash before the next checkpoint save does not lose
+	// the unit's entries, and the store adds them back on open.
+	if err := st.StageHistoryEntries(commit); err != nil {
+		return fmt.Errorf("stage history entries: %w", err)
+	}
+	for i, e := range commit {
 		st.PutNewEntry(e)
-		s.pendingBytes += int64(len(b))
+		s.pendingBytes += sizes[i]
+		if s.flushing {
+			s.lateBytes += sizes[i]
+		}
 		s.needsPublish = true
 	}
 	return nil
@@ -301,7 +324,9 @@ func (s *historyStateSink) NeedsHistoryPublish() bool {
 }
 
 // FlushHistory performs at most one full state save for the staged history commits. If
-// another path already saved after the last commit, that save is sufficient. On success it
+// another path already saved after the last commit, that save is sufficient. The save is
+// detached: its snapshot is taken under the store lock and written after the lock is
+// released, so memory.entries and kb.changed are not held up by the write. On success it
 // publishes one updated snapshot; on failure the pending byte count is retained for the
 // next trigger and the executor withholds queue acknowledgements.
 func (s *historyStateSink) FlushHistory() (bool, error) {
@@ -316,20 +341,46 @@ func (s *historyStateSink) FlushHistory() (bool, error) {
 	defer st.Unlock()
 	gen := st.StateSaveCount()
 	saved := false
-	if gen > s.observedSaveGen {
+	switch {
+	case s.flushing:
+		// Another flush is writing its snapshot: save in the lock (a newer snapshot, which supersedes it).
+		if s.pendingBytes > 0 {
+			if err := st.Save(); err != nil {
+				return false, err
+			}
+			saved = true
+			s.pendingBytes, s.lateBytes = 0, 0
+		}
+	case gen > s.observedSaveGen:
 		// A save by the daily lane, fast path or another writer already persisted every
 		// commit made before it (the store lock prevents an interleaving here). It may
 		// not have published, so needsPublish deliberately survives this reset.
 		s.pendingBytes = 0
 		s.observedSaveGen = gen
-	} else if s.pendingBytes > 0 {
-		if err := st.Save(); err != nil {
+	case s.pendingBytes > 0:
+		snap, err := st.PrepareDetachedSave()
+		if err != nil {
 			return false, err
 		}
+		if snap != nil {
+			s.flushing = true
+			s.lateBytes = 0
+			st.Unlock()
+			werr := snap.Write()
+			st.Lock()
+			s.flushing = false
+			late := s.lateBytes
+			s.lateBytes = 0
+			if werr != nil {
+				return false, werr
+			}
+			s.pendingBytes = late
+		} else {
+			s.pendingBytes = 0
+		}
 		saved = true
-		s.pendingBytes = 0
 		s.observedSaveGen = st.StateSaveCount()
-	} else {
+	default:
 		s.observedSaveGen = gen
 	}
 	if s.needsPublish {

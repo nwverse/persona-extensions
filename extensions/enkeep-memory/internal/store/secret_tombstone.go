@@ -48,6 +48,9 @@ func (s *Store) RedactExistingSecrets(now time.Time, dryRun bool) (SecretScanRep
 			now = time.Now()
 		}
 	}
+	if !dryRun {
+		s.evidenceScrubSeq.Add(1) // a split store compacts its evidence sidecar at the next save
+	}
 	stamp := now.UTC().Format(time.RFC3339)
 	qs := s.ensureQuoteSidecar()
 	existingRedacted := map[string]bool{}

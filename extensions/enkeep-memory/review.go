@@ -34,12 +34,8 @@ func review(args []string) error {
 	if *stateDir == "" || *out == "" {
 		return fmt.Errorf("-state and -out are required")
 	}
-	raw, err := os.ReadFile(filepath.Join(*stateDir, "state.json"))
+	st, err := readReviewState(*stateDir)
 	if err != nil {
-		return err
-	}
-	st := &store.State{}
-	if err := json.Unmarshal(raw, st); err != nil {
 		return err
 	}
 	r := buildReview(st, rand.New(rand.NewSource(*seed)))
@@ -267,4 +263,21 @@ func (r *reviewReport) markdown() string {
 		}
 	}
 	return b.String()
+}
+
+// readReviewState reads the hot state.json as it is (a split state's sidecars read back with it).
+func readReviewState(dir string) (*store.State, error) {
+	path := filepath.Join(dir, "state.json")
+	if store.SplitManifestExists(dir) {
+		return store.LoadHotReadOnly(path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	st := &store.State{}
+	if err := json.Unmarshal(raw, st); err != nil {
+		return nil, err
+	}
+	return st, nil
 }

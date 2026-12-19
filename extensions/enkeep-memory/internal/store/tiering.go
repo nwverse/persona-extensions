@@ -383,7 +383,11 @@ func (s *Store) externalizeInlineQuotesLocked() error {
 // Zero-hit (empty droppedRefs or all refs still referenced) performs zero writes and preserves file mtime.
 // Call with the store's lock held.
 func (s *Store) ScrubQuoteSidecar(droppedRefs map[string]bool) error {
-	if s == nil || s.Dir == "" || len(droppedRefs) == 0 || !s.HasQuoteSidecar() {
+	if s == nil || s.Dir == "" || len(droppedRefs) == 0 {
+		return nil
+	}
+	s.evidenceScrubSeq.Add(1)
+	if !s.HasQuoteSidecar() {
 		return nil
 	}
 	toDrop := maps.Clone(droppedRefs)
@@ -827,6 +831,7 @@ func (s *Store) ScrubColdArchivesWithQuotes(from func(ref string) bool, droppedD
 	if s == nil || s.Dir == "" || s.NoEvents {
 		return 0, nil, nil
 	}
+	s.evidenceScrubSeq.Add(1)
 	if droppedDoneKeys == nil {
 		droppedDoneKeys = map[string]bool{}
 	}

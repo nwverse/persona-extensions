@@ -333,8 +333,9 @@ func (c *Curator) commitTwoPhaseLocked(stage1 func() error, drainSeq uint64) (co
 // clearEpochsPhase2Locked performs Phase 2 of two-phase commit while the caller
 // holds runMu -> St.mu. Under non-blocking fastMu.TryLock() it verifies no
 // live-delta event newer than drainedMaxSeq is pending, clears persisted and
-// in-memory epoch tables (leaving ForgetEpoch monotonic), writes state.json via
-// SaveHotStateOnly() (which never re-tiers and refuses when cold is loaded),
+// in-memory epoch tables (leaving ForgetEpoch monotonic), persists them via
+// SaveEpochsOnly() (ledger/epochs.json alone in the split layout, otherwise
+// SaveHotStateOnly(), which never re-tiers and refuses when cold is loaded),
 // and publishes before releasing fastMu. Returns true iff persisted tables were
 // cleared and saved to disk.
 func (c *Curator) clearEpochsPhase2Locked(drainedMaxSeq uint64) bool {
@@ -401,7 +402,8 @@ func (c *Curator) clearEpochsPhase2Locked(drainedMaxSeq uint64) bool {
 		err = c.Phase2SaveHook()
 	}
 	if err == nil {
-		saved, err = c.St.SaveHotStateOnly()
+		// The split layout writes ledger/epochs.json alone; a single-file state saves the hot state.
+		saved, err = c.St.SaveEpochsOnly()
 	}
 	if err != nil {
 		rollbackAll()
