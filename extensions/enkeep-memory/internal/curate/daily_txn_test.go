@@ -559,7 +559,7 @@ func TestDailyCheckpoint_SignalsSideStagedAndPromoted(t *testing.T) {
 func TestDailyCheckpoint_MiddleLineSkippedNotCut(t *testing.T) {
 	path := filepath.Join(t.TempDir(), dailyStage3File)
 	good := func(i int) string {
-		b, _ := json.Marshal(dailyCkptRecord{Kind: "reply", Key: fmt.Sprintf("k#%d", i), Text: "ok", Seq: i})
+		b, _ := json.Marshal(dailyCkptRecord{Kind: "reply", Key: fmt.Sprintf("k#%d", i), Text: "ok", Seq: int64(i)})
 		return string(b) + "\n"
 	}
 	body := good(1) + "{not json}\n" + good(2) + good(3)
