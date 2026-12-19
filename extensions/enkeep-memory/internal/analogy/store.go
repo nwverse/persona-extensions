@@ -69,6 +69,26 @@ func ProcessedPositionsPath(dataDir string) string {
 	return filepath.Join(StoreDir(dataDir), ProcessedPositionsFile)
 }
 
+// NegativeTransfersPath returns <dataDir>/analogy/negative-transfers.jsonl.
+func NegativeTransfersPath(dataDir string) string {
+	return filepath.Join(StoreDir(dataDir), NegativeTransfersFile)
+}
+
+// LedgerFeedbackPath returns <dataDir>/analogy/ledger-feedback.jsonl.
+func LedgerFeedbackPath(dataDir string) string {
+	return filepath.Join(StoreDir(dataDir), LedgerFeedbackFile)
+}
+
+// AnalogyTracePath returns <dataDir>/analogy/analogy-trace.jsonl.
+func AnalogyTracePath(dataDir string) string {
+	return filepath.Join(StoreDir(dataDir), AnalogyTraceFile)
+}
+
+// MetricsDailyPath returns <dataDir>/analogy/metrics-daily.jsonl.
+func MetricsDailyPath(dataDir string) string {
+	return filepath.Join(StoreDir(dataDir), MetricsDailyFile)
+}
+
 // AcquireFileLock acquires both an in-process mutex and an OS-level exclusive
 // advisory lock (flock LOCK_EX) on <dataDir>/analogy/analogy.lock.
 // Callers MUST invoke the returned release function and NEVER hold this lock
@@ -672,7 +692,7 @@ func AppendFrameAndSaveLocked(dataDir string, f Frame, posID, posFP string, now 
 	}
 
 	duplicate := false
-	retiredPrior := false
+	var retiredPriorIDs []string
 	for i, cur := range existing {
 		if cur.FrameID == f.FrameID {
 			existing[i] = f
@@ -686,9 +706,12 @@ func AppendFrameAndSaveLocked(dataDir string, f Frame, posID, posFP string, now 
 			NormalizeFrameStatus(cur.Status) == FrameStatusActive {
 			existing[i].Status = FrameStatusRetired
 			existing[i].UpdatedAt = nowStr
-			retiredPrior = true
+			if cur.FrameID != "" {
+				retiredPriorIDs = append(retiredPriorIDs, cur.FrameID)
+			}
 		}
 	}
+	retiredPrior := len(retiredPriorIDs) > 0
 	if duplicate || retiredPrior {
 		if !duplicate {
 			existing = append(existing, f)
@@ -709,12 +732,21 @@ func AppendFrameAndSaveLocked(dataDir string, f Frame, posID, posFP string, now 
 	}
 
 	if retiredPrior {
-		if rulSnap, rulExists, rerr := loadRulersWithExistence(dataDir); rerr == nil && rulExists {
+		rulSnap, rulExists, rerr := loadRulersWithExistence(dataDir)
+		if rerr != nil {
+			return fmt.Errorf("load %s after frame version replacement: %w", RulersFile, rerr)
+		}
+		if rulExists {
+			migrated := false
+			if NormalizeFrameStatus(f.Status) == FrameStatusActive && f.FrameID != "" {
+				migrated = migrateRulerSupportingFrames(rulSnap.Rulers, retiredPriorIDs, f.FrameID)
+			}
 			frameMap := make(map[string]Frame, len(existing))
 			for _, fr := range existing {
 				frameMap[fr.FrameID] = fr
 			}
-			if ReconcileRulersWithFrames(rulSnap.Rulers, frameMap, nowStr, false) {
+			reconciled := ReconcileRulersWithFrames(rulSnap.Rulers, frameMap, nowStr, false)
+			if migrated || reconciled {
 				sortRulersDeterministic(rulSnap.Rulers)
 				rulSnap.UpdatedAt = nowStr
 				if serr := SaveRulersLocked(dataDir, rulSnap); serr != nil {
@@ -823,7 +855,7 @@ func drainPendingForgetsLocked(dataDir string) error {
 	if err != nil {
 		return err
 	}
-	keptFrames, removedPosIDs, changedFrames := filterFramesByForget(frames, match)
+	keptFrames, removedPosIDs, changedFrames, removedFrameIDs := filterFramesByForgetWithIDs(frames, match)
 	if changedFrames {
 		if err := writeFramesJSONLAtomic(sub, keptFrames); err != nil {
 			return err
@@ -851,6 +883,12 @@ func drainPendingForgetsLocked(dataDir string) error {
 	}
 
 	if err := scrubLegacyRawQuarantineFilesLocked(dataDir); err != nil {
+		return err
+	}
+	if _, err := purgeFeedbackAndNegTransfersLocked(dataDir, match, removedFrameIDs); err != nil {
+		return err
+	}
+	if _, err := purgeTracesForFramesLocked(dataDir, removedFrameIDs); err != nil {
 		return err
 	}
 
@@ -979,11 +1017,17 @@ func forgetSourcesEntry(dataDir string, prefixes []string, match func(ref string
 		}
 	}
 
-	// 3. Check for any legacy non-metadata quarantine files needing scrubbing.
+	// 3. Check for any legacy non-metadata quarantine files needing scrubbing,
+	//    and check feedback/negative-transfer logs for matching source_refs or removed frames.
 	legacyQuarantine := ListLegacyRawQuarantineFiles(dataDir)
+	_, _, _, removedFrameIDsPre := filterFramesByForgetWithIDs(frames, match)
+	auxHits, err := countForgetHitsInFeedbackAndNegTransfers(dataDir, match, removedFrameIDsPre)
+	if err != nil {
+		return 0, err
+	}
 
 	// Zero-hit guarantee: zero disk writes and untouched mtimes when nothing matches.
-	if frameHits == 0 && indexHits == 0 && len(legacyQuarantine) == 0 && !hasCorruptFrames {
+	if frameHits == 0 && indexHits == 0 && len(legacyQuarantine) == 0 && !hasCorruptFrames && auxHits == 0 {
 		return 0, nil
 	}
 
@@ -1010,7 +1054,7 @@ func forgetSourcesEntry(dataDir string, prefixes []string, match func(ref string
 	sort.Strings(pendingTokens)
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
-	keptFrames, removedPosIDs, framesChanged := filterFramesByForget(frames, match)
+	keptFrames, removedPosIDs, framesChanged, removedFrameIDs := filterFramesByForgetWithIDs(frames, match)
 	frameMap := make(map[string]Frame, len(keptFrames))
 	for _, f := range keptFrames {
 		frameMap[f.FrameID] = f
@@ -1069,11 +1113,20 @@ func forgetSourcesEntry(dataDir string, prefixes []string, match func(ref string
 		}
 	}
 
-	// 7. Scrub any legacy raw quarantine files to metadata-only.
+	// 7. Scrub any legacy raw quarantine files to metadata-only and purge matching
+	//    ledger-feedback, negative-transfers, and trace frame references.
 	if len(legacyQuarantine) > 0 {
 		if err := scrubLegacyRawQuarantineFilesLocked(dataDir); err != nil {
 			return 0, err
 		}
+	}
+	auxRemoved, err := purgeFeedbackAndNegTransfersLocked(dataDir, match, removedFrameIDs)
+	if err != nil {
+		return 0, err
+	}
+	traceRemoved, err := purgeTracesForFramesLocked(dataDir, removedFrameIDs)
+	if err != nil {
+		return 0, err
 	}
 
 	// 8. Clear PendingForgets now that every storage layer is clean.
@@ -1090,7 +1143,7 @@ func forgetSourcesEntry(dataDir string, prefixes []string, match func(ref string
 		}
 	}
 
-	removedTotal := frameHits
+	removedTotal := frameHits + auxRemoved + traceRemoved
 	if removedTotal == 0 {
 		removedTotal = indexHits
 	}
@@ -1104,8 +1157,14 @@ func forgetSourcesEntry(dataDir string, prefixes []string, match func(ref string
 }
 
 func filterFramesByForget(frames []Frame, match func(ref string) bool) (kept []Frame, removedPosIDs map[string]bool, changed bool) {
+	kept, removedPosIDs, changed, _ = filterFramesByForgetWithIDs(frames, match)
+	return kept, removedPosIDs, changed
+}
+
+func filterFramesByForgetWithIDs(frames []Frame, match func(ref string) bool) (kept []Frame, removedPosIDs map[string]bool, changed bool, removedFrameIDs map[string]bool) {
 	kept = make([]Frame, 0, len(frames))
 	removedPosIDs = make(map[string]bool)
+	removedFrameIDs = make(map[string]bool)
 	for _, f := range frames {
 		if len(f.SourceRefs) == 0 {
 			kept = append(kept, f)
@@ -1129,13 +1188,16 @@ func filterFramesByForget(frames []Frame, match func(ref string) bool) (kept []F
 			if f.PositionID != "" {
 				removedPosIDs[f.PositionID] = true
 			}
+			if f.FrameID != "" {
+				removedFrameIDs[f.FrameID] = true
+			}
 			continue
 		}
 		cp := f.Clone()
 		cp.SourceRefs = surviving
 		kept = append(kept, cp)
 	}
-	return kept, removedPosIDs, changed
+	return kept, removedPosIDs, changed, removedFrameIDs
 }
 
 func writeFramesJSONLAtomic(subDir string, frames []Frame) error {
@@ -1233,11 +1295,109 @@ func HasStoreDir(dataDir string) bool {
 	return err == nil
 }
 
+// migrateRulerSupportingFrames replaces retired prior FrameIDs from the same
+// PositionID in-place with newFrameID so routine version refreshes of a held
+// position do not drop healthy Ruler support before admission re-evaluation.
+func migrateRulerSupportingFrames(rulers []*Ruler, retiredIDs []string, newFrameID string) bool {
+	if len(rulers) == 0 || len(retiredIDs) == 0 || strings.TrimSpace(newFrameID) == "" {
+		return false
+	}
+	retiredSet := make(map[string]bool, len(retiredIDs))
+	for _, id := range retiredIDs {
+		if id != "" {
+			retiredSet[id] = true
+		}
+	}
+	migrated := false
+	for _, r := range rulers {
+		if r == nil || len(r.SupportingFrames) == 0 {
+			continue
+		}
+		changed := false
+		out := make([]string, 0, len(r.SupportingFrames))
+		seen := make(map[string]bool, len(r.SupportingFrames))
+		for _, fid := range r.SupportingFrames {
+			cur := strings.TrimSpace(fid)
+			if cur == "" {
+				continue
+			}
+			if retiredSet[cur] {
+				cur = newFrameID
+				changed = true
+			}
+			if !seen[cur] {
+				seen[cur] = true
+				out = append(out, cur)
+			}
+		}
+		if changed {
+			slices.Sort(out)
+			r.SupportingFrames = out
+			migrated = true
+		}
+	}
+	return migrated
+}
+
+// framesIndexConsistent reports whether frames-index.json matches frames on
+// count, summary, and per-FrameID status (auto-healing crash windows where
+// frames.jsonl was updated before frames-index.json).
+func framesIndexConsistent(dataDir string, frames []Frame) bool {
+	diskIdx, idxExists, err := loadFramesIndexWithExistence(dataDir)
+	if err != nil {
+		return false
+	}
+	if len(frames) == 0 {
+		return !idxExists || (len(diskIdx.Entries) == 0 && diskIdx.Summary.Total == 0)
+	}
+	if !idxExists {
+		return false
+	}
+	expected := BuildFramesIndex(frames, "", nil)
+	if diskIdx.Summary != expected.Summary || len(diskIdx.Entries) != len(expected.Entries) {
+		return false
+	}
+	statusByID := make(map[string]string, len(expected.Entries))
+	for _, e := range expected.Entries {
+		statusByID[e.FrameID] = e.Status
+	}
+	for _, e := range diskIdx.Entries {
+		want, ok := statusByID[e.FrameID]
+		if !ok || NormalizeFrameStatus(e.Status) != want {
+			return false
+		}
+	}
+	return true
+}
+
+// ReconcileLifecycleUnlocked runs deterministic Frame/Ruler lifecycle
+// reconciliation against positions under analogy.lock (zero model calls, zero
+// disk writes when already aligned). Safe to call even when the stance-v2 pass
+// yielded before derivation.
+func ReconcileLifecycleUnlocked(
+	dataDir string,
+	positions map[string]*stancev2.Position,
+	now time.Time,
+) (int, int, error) {
+	if strings.TrimSpace(dataDir) == "" || positions == nil || !HasStoreDir(dataDir) {
+		return 0, 0, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	rel, err := AcquireFileLock(dataDir)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rel()
+	return reconcileFramesAndRulersWithPositionsLocked(dataDir, positions, now.UTC().Format(time.RFC3339))
+}
+
 // reconcileFramesAndRulersWithPositionsLocked deterministically retires any
 // active Frame whose source PositionID is missing from positions or no longer
-// eligible (non-held, unverified, or health), rebuilds frames-index.json, and
-// reconciles rulers.json (byForget=false). Performs ZERO disk writes when
-// nothing changes. Caller MUST hold analogy.lock.
+// eligible (non-held, unverified, or health), rebuilds frames-index.json if
+// missing or inconsistent, and reconciles rulers.json (byForget=false).
+// Performs ZERO disk writes when nothing changes. Caller MUST hold analogy.lock.
 func reconcileFramesAndRulersWithPositionsLocked(
 	dataDir string,
 	positions map[string]*stancev2.Position,
@@ -1304,8 +1464,10 @@ func reconcileFramesAndRulersWithPositionsLocked(
 		}
 	}
 
+	indexNeedsRebuild := retiredFrames == 0 && !framesIndexConsistent(dataDir, frames)
+
 	// Zero-change guarantee: strictly ZERO disk writes when everything is already aligned.
-	if retiredFrames == 0 && !rulChanged && !hasCorrupt {
+	if retiredFrames == 0 && !rulChanged && !hasCorrupt && !indexNeedsRebuild {
 		return 0, 0, nil
 	}
 
@@ -1338,12 +1500,15 @@ func reconcileFramesAndRulersWithPositionsLocked(
 				retiredRulers = 0
 			}
 		}
+		indexNeedsRebuild = retiredFrames == 0 && !framesIndexConsistent(dataDir, frames)
 	}
 
 	if retiredFrames > 0 {
 		if err := writeFramesJSONLAtomic(sub, frames); err != nil {
 			return 0, 0, err
 		}
+	}
+	if retiredFrames > 0 || indexNeedsRebuild || hasCorrupt {
 		idxSnap := BuildFramesIndex(frames, nowStr, nil)
 		if err := writeJSONAtomic(sub, FramesIndexFile, idxSnap); err != nil {
 			return 0, 0, err
@@ -1718,6 +1883,33 @@ func RunDailyDerivationUnlocked(
 				rep.Errors++
 				return rep, err
 			}
+		}
+	}
+
+	if rep.PositionsAttempted > 0 || rep.RulersInduced > 0 {
+		metricDay := strings.TrimSpace(opts.Day)
+		if metricDay == "" {
+			metricDay = nowFn().UTC().Format("2006-01-02")
+		}
+		if rel, lerr := AcquireFileLock(dataDir); lerr == nil {
+			_ = AppendDailyMetricLocked(dataDir, AnalogyDailyMetric{
+				Day:                   metricDay,
+				RecordedAt:            nowFn().UTC().Format(time.RFC3339),
+				Mode:                  opts.Mode,
+				FramesAttempted:       rep.PositionsAttempted,
+				FramesAccepted:        rep.FramesAccepted,
+				BoilerplateRejected:   rep.BoilerplateRejected,
+				EntityLeakBlocked:     rep.EntityLeakBlocked,
+				HealthDomainBlocked:   rep.HealthDomainBlocked,
+				HardConstraintBlocked: rep.HardConstraintBlocked,
+				PrivacyBlocked:        rep.PrivacyBlocked,
+				RulersInduced:         rep.RulersInduced,
+				ModelCallsByID:        rep.ModelCallsByID,
+				ForbiddenGPTBlocked:   rep.ForbiddenGPTBlocked,
+				TokensIn:              rep.InTokens,
+				TokensOut:             rep.OutTokens,
+			})
+			rel()
 		}
 	}
 

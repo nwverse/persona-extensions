@@ -109,6 +109,10 @@ var readTools = []tool{
 	{Name: "enkeep_rulebook_render", Description: "Deterministically group, sort, and render a managed rulebook's active " +
 		"rules (and optional archived history) into Markdown along with exact line/byte budget counts and SHA-256 digest. Read-only.",
 		InputSchema: rulebookRenderSchema()},
+	{Name: "enkeep_tension_brief", Description: "Assemble an unresolved decision tension brief (<=1536 bytes, zero summary " +
+		"fields) with active contested conflict pairs, Contract 1 evidence gaps, and at most two difference-first gated " +
+		"historical analogies with mismatch_risk and paired derived rulers. Read-only; returns disabled when stance_v2_mode is off.",
+		InputSchema: tensionBriefToolSchema()},
 }
 
 var writeTools = []tool{
@@ -587,6 +591,8 @@ func (a *app) callToolWithMeta(ctx context.Context, name string, raw json.RawMes
 		return a.ruleListTool(ctx, raw)
 	case "enkeep_rulebook_render":
 		return a.rulebookRenderTool(ctx, raw)
+	case "enkeep_tension_brief":
+		return a.tensionBriefTool(ctx, raw)
 	case "enkeep_rule_upsert":
 		return a.ruleUpsertTool(ctx, raw, requestID, callerSession)
 	case "enkeep_rule_retire":

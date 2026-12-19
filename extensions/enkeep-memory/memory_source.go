@@ -427,7 +427,13 @@ func decodeMemoryParams(raw json.RawMessage, out *memsrc.Params) error {
 // read from the last published snapshot, never from the live state (a run holds the store's lock for its whole pass,
 // and the call has 5 seconds). Read-only. Before the first snapshot it answers not_ready.
 func (a *app) memory(ctx context.Context, method string, raw json.RawMessage) (any, error) {
-	if method != "entries" {
+	switch method {
+	case "tension_brief":
+		return a.memoryTensionBrief(ctx, raw)
+	case "ledger_feedback":
+		return a.memoryLedgerFeedback(ctx, raw)
+	case "entries":
+	default:
 		return nil, ext.UnknownMethod("memory." + method)
 	}
 	if ctx != nil {

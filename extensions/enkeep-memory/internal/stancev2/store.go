@@ -1057,6 +1057,12 @@ func LoadPositions(dataDir string) (*PositionsSnapshot, error) {
 	return snap, err
 }
 
+// LoadPositionsWithExistence reads positions.json read-only without acquiring
+// the file lock and reports whether positions.json physically exists on disk.
+func LoadPositionsWithExistence(dataDir string) (*PositionsSnapshot, bool, error) {
+	return loadPositionsWithExistence(dataDir)
+}
+
 func loadPositionsWithExistence(dataDir string) (*PositionsSnapshot, bool, error) {
 	empty := &PositionsSnapshot{
 		Version:   StateVersion,

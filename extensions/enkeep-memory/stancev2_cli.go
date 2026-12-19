@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -12,10 +13,12 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/analogy"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stance"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stancev2"
 )
@@ -69,6 +72,14 @@ func stanceV2StatusCmd(args []string) error {
 
 func stanceV2AuditCmd(args []string) error {
 	return runStanceV2AuditCommand(args, os.Stdout)
+}
+
+func stanceV2TensionBriefCmd(args []string) error {
+	return runStanceV2TensionBriefCommand(args, os.Stdout)
+}
+
+func stanceV2ReportCmd(args []string) error {
+	return runStanceV2ReportCommand(args, os.Stdout)
 }
 
 func runStanceV2StatusCommand(args []string, out io.Writer) error {
@@ -445,6 +456,174 @@ func auditStanceV2AndAnalogyReadOnly(dataDir string, strict bool) (StanceV2Audit
 		},
 		Findings: findings,
 	}, nil
+}
+
+func runStanceV2TensionBriefCommand(args []string, out io.Writer) error {
+	return runStanceV2TensionBriefCommandWithModel(args, nil, nil, nil, out)
+}
+
+func runStanceV2TensionBriefCommandWithModel(
+	args []string,
+	mdl model.Model,
+	rt *model.Route,
+	nowFn func() time.Time,
+	out io.Writer,
+) error {
+	if out == nil {
+		out = io.Discard
+	}
+	fs := flag.NewFlagSet("stancev2-tension-brief", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	dataDir := fs.String("data-dir", "", "extension data directory holding stance-shadow-v2/ and analogy/")
+	stateAlias := fs.String("state", "", "alias for -data-dir")
+	dirAlias := fs.String("dir", "", "alias for -data-dir")
+	inputPath := fs.String("input", "", "path to JSON request file matching MemoryTensionBriefParams")
+	configPath := fs.String("config", "", "optional extension config JSON file")
+	dryRun := fs.Bool("dry-run", true, "strictly read-only inspection (do not write analogy-trace.jsonl)")
+	asJSON := fs.Bool("json", true, "emit structured JSON output")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	dir := resolveDataDirFlag(*dataDir, *stateAlias, *dirAlias)
+	if dir == "" {
+		return errors.New("--data-dir (or -state) is required")
+	}
+	inFile := strings.TrimSpace(*inputPath)
+	if inFile == "" {
+		return errors.New("-input REQ.json is required")
+	}
+	rawReq, err := os.ReadFile(inFile)
+	if err != nil {
+		return fmt.Errorf("read input %s: %w", inFile, err)
+	}
+	var req analogy.TensionBriefRequest
+	if err := strictDecode(rawReq, &req); err != nil {
+		return fmt.Errorf("decode input %s: %w", inFile, err)
+	}
+	if strings.TrimSpace(req.Contribution) == "" {
+		req.Contribution = memorySourceID
+	}
+	if err := analogy.ValidateAndNormalizeTensionBriefRequest(&req); err != nil {
+		return err
+	}
+
+	cfg := curate.Defaults()
+	if p := strings.TrimSpace(*configPath); p != "" {
+		rawCfg, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return fmt.Errorf("read config %s: %w", p, rerr)
+		}
+		parsed, perr := curate.ParseConfig(rawCfg)
+		if perr != nil {
+			return fmt.Errorf("parse config: %w", perr)
+		}
+		cfg = parsed
+	}
+	if rt == nil {
+		rt = cfg.Route()
+	}
+
+	mode := cfg.EffectiveStanceV2Mode()
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	var res analogy.TensionBriefRunResult
+	if mode == curate.StanceV2Off {
+		now := nowFn().UTC()
+		resp := analogy.TensionBriefResponse{
+			SchemaVersion:   analogy.TensionBriefSchemaVersion,
+			Mode:            curate.StanceV2Off,
+			Status:          analogy.BriefStatusNoAnalogy,
+			NoAnalogyReason: analogy.NoAnalogyShadowHoldout,
+			TraceID:         analogy.DeterministicTraceID(now, req.SessionID, req.Domain, req.CurrentFork),
+			Fork:            req.CurrentFork,
+			EvidenceGaps:    analogy.BuildEvidenceGaps(req.KnownEvidenceStates),
+			Analogies:       []analogy.GatedAnalogy{},
+			Warnings:        []string{"stance_v2_mode_off"},
+		}
+		raw, aerr := analogy.AssembleTensionBrief(&resp, req.MaxBytes)
+		if aerr != nil {
+			return aerr
+		}
+		res = analogy.TensionBriefRunResult{Response: resp, RawJSON: raw}
+	} else {
+		res, err = analogy.RunTensionBrief(context.Background(), dir, mdl, rt, req, analogy.EngineOptions{
+			Mode:            mode,
+			PrivateKeywords: cfg.PrivateKeywords,
+			Now:             nowFn,
+			PersistTrace:    !*dryRun,
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	if res.Response.Bytes > req.MaxBytes || len(res.RawJSON) > req.MaxBytes {
+		return fmt.Errorf("tension brief exceeded max_bytes=%d (got %d)", req.MaxBytes, len(res.RawJSON))
+	}
+	if analogy.HasForbiddenSummaryKey(res.RawJSON) {
+		return errors.New("tension brief violated zero-summary invariant")
+	}
+
+	if *asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res.Response)
+	}
+	_, err = fmt.Fprintf(out, "status=%s mode=%s bytes=%d/%d analogies=%d conflicts=%d gaps=%d reason=%s\n",
+		res.Response.Status, res.Response.Mode, res.Response.Bytes, req.MaxBytes,
+		len(res.Response.Analogies), len(res.Response.ConflictPairs), len(res.Response.EvidenceGaps),
+		res.Response.NoAnalogyReason)
+	return err
+}
+
+func runStanceV2ReportCommand(args []string, out io.Writer) error {
+	return runStanceV2ReportCommandAt(args, nil, out)
+}
+
+func runStanceV2ReportCommandAt(args []string, nowFn func() time.Time, out io.Writer) error {
+	if out == nil {
+		out = io.Discard
+	}
+	fs := flag.NewFlagSet("stancev2-report", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	dataDir := fs.String("data-dir", "", "extension data directory holding stance-shadow-v2/ and analogy/")
+	stateAlias := fs.String("state", "", "alias for -data-dir")
+	dirAlias := fs.String("dir", "", "alias for -data-dir")
+	days := fs.Int("days", 7, "trailing report window in days")
+	asJSON := fs.Bool("json", true, "emit structured JSON output")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	dir := resolveDataDirFlag(*dataDir, *stateAlias, *dirAlias)
+	if dir == "" {
+		return errors.New("--data-dir (or -state) is required")
+	}
+	if *days < 1 || *days > 90 {
+		return errors.New("-days must be between 1 and 90")
+	}
+	now := time.Now().UTC()
+	if nowFn != nil {
+		now = nowFn().UTC()
+	}
+
+	rep, err := analogy.BuildHealthReport(dir, *days, now)
+	if err != nil {
+		return err
+	}
+
+	if *asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(rep)
+	}
+	_, err = fmt.Fprintf(out,
+		"window=%dd (%s..%s) active_days=%d events=%d frames_active=%d rulers_active=%d/%dB briefs=%d brief_max=%dB audit_ok=%v findings=%d\n",
+		rep.WindowDays, rep.WindowStartDay, rep.WindowEndDay, rep.ActiveDays,
+		rep.ExchangeEventsTotal, rep.ActiveFramesTotal, rep.RulersActiveCount, rep.RulersActiveBytes,
+		rep.BriefCalls, rep.BriefBytesMax, rep.AuditOK, rep.AuditFindingsCount)
+	return err
 }
 
 func statFileSize(path string) int64 {

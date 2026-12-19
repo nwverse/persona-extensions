@@ -203,6 +203,8 @@ type app struct {
 	// wirePlaces keeps the persisted wire-places-cache.json copy and singleflight
 	// async refresher for WirePlaceIndex snapshots (wire_places_cache.go).
 	wirePlaces wirePlacesState
+	// tensionBrief holds lock-free lazy read-only snapshots and concurrency bounds for memory.tension_brief.
+	tensionBrief tensionBriefState
 	// claimsLogMu protects the latest content-free applicability-corrections log
 	// readability status surfaced in enkeep_rerun_status when claims_read=on.
 	claimsLogMu     sync.Mutex

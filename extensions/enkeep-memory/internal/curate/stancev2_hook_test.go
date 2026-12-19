@@ -804,3 +804,166 @@ func TestRunDailyStanceV2PostPass_ChainsAnalogyAndForgetSources(t *testing.T) {
 		t.Fatalf("expected active ruler retired when support < 2 after ForgetSources, got %+v (err=%v)", rulAfter, err)
 	}
 }
+
+func TestAnalogyHook_ReconcilesWhenStanceV2YieldsAndGuardsMissingPositions(t *testing.T) {
+	t.Setenv(memguard.EnvMemoryLimitMiB, "320")
+	t.Setenv(memguard.EnvStanceMemoryYieldMiB, "")
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+
+	seedFrame := func(t *testing.T, dir, fid, pid string) {
+		t.Helper()
+		rel, err := analogy.AcquireFileLock(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rel()
+		fr := analogy.Frame{
+			FrameID:           fid,
+			PositionID:        pid,
+			Domain:            analogy.DomainWork,
+			OriginSpace:       "space-eng",
+			OriginProjects:    []string{"proj-alpha"},
+			OriginMonth:       "2026-12",
+			Actors:            []string{"service-owner", "external-vendor", "compliance-auditor"},
+			TensionA:          "delivery speed",
+			TensionB:          "vendor lock-in",
+			BindingConstraint: "regulatory audit trail retention",
+			Move:              "keep core pipeline in-house",
+			Because:           "external-vendor optimizes short-term billing while compliance-auditor binds service-owner to audit retention",
+			WouldFlipIf:       "export SLA is verified",
+			Outcome:           analogy.OutcomeHeld,
+			Soft:              analogy.NormalizeSoftFeatures(analogy.SoftFeatures{}),
+			CompactSummary:    "In-house core vs vendor lock-in",
+			SourceRefs:        []string{"chats/dm-1"},
+			Status:            analogy.FrameStatusActive,
+			CreatedAt:         now.Format(time.RFC3339),
+			UpdatedAt:         now.Format(time.RFC3339),
+		}
+		if err := analogy.AppendFrameAndSaveLocked(dir, fr, pid, "fp-"+pid, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// N-2 + N-5: When stance-v2 yields immediately on RSS, deterministic lifecycle
+	// reconciliation MUST still run and log frames_retired.
+	t.Run("reconciles_even_when_stancev2_yields", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedFrame(t, dir, "frm-yield-1", "pos2-yield-1")
+
+		if err := os.MkdirAll(stancev2.StoreDir(dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		posSnap := &stancev2.PositionsSnapshot{
+			Version:   stancev2.StateVersion,
+			UpdatedAt: now.Format(time.RFC3339),
+			Positions: map[string]*stancev2.Position{
+				"pos2-yield-1": {
+					PositionID:    "pos2-yield-1",
+					Domain:        analogy.DomainWork,
+					Proposition:   "Keep core pipeline in-house.",
+					EpistemicAuth: stancev2.AuthVerifiedSelf,
+					Commitment:    stancev2.CommitHardDecision,
+					Status:        stancev2.PosSuperseded,
+				},
+			},
+		}
+		rawPos, _ := json.Marshal(posSnap)
+		if err := os.WriteFile(stancev2.PositionsPath(dir), rawPos, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		cfg := Defaults()
+		cfg.ModelPrimary = []string{"gemini-2.5-flash"}
+		var logs []string
+		c := &Curator{
+			St:    st,
+			Cfg:   cfg,
+			Loc:   time.UTC,
+			Model: &fakeDailyStanceV2Model{},
+			Now:   func() time.Time { return now },
+			Logf: func(format string, args ...any) {
+				logs = append(logs, fmt.Sprintf(format, args...))
+			},
+		}
+		// Force stance-v2 pass to yield immediately on memory RSS.
+		c.stanceV2Hook.memSampler = func() int64 { return 512 }
+		units := []stancev2.Unit{{
+			Source: "S2", Ref: "chats/dm-yield", Day: "2026-12-19", UnitKind: "dm",
+			SpeakerStatus: stancev2.AuthVerifiedSelf, SpeakerVerified: true,
+			OwnerLines: []string{"Never skip audit checks."},
+			Body:       "[OWNER] Owner: Never skip audit checks.",
+		}}
+		c.runDailyStanceV2PostPassUnlocked(context.Background(), "2026-12-19", StanceV2Shadow, units)
+
+		frames, _, err := analogy.LoadFramesReadOnly(dir)
+		if err != nil || len(frames) != 1 || frames[0].Status != analogy.FrameStatusRetired {
+			t.Fatalf("expected frame retired despite stance-v2 yield, got %+v err=%v", frames, err)
+		}
+		loggedRetire := false
+		for _, l := range logs {
+			if strings.Contains(l, "frames_retired=1") {
+				loggedRetire = true
+			}
+		}
+		if !loggedRetire {
+			t.Fatalf("expected frames_retired=1 in hook logs, got %v", logs)
+		}
+	})
+
+	// N-5 + N-6: Physically missing positions.json skips retirement (protects against
+	// accidental file removal), whereas an existing empty positions.json DOES retire dangling frames.
+	t.Run("missing_positions_file_skips_reconcile_empty_snapshot_retires", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedFrame(t, dir, "frm-miss-1", "pos2-miss-1")
+
+		cfg := Defaults()
+		cfg.ModelPrimary = []string{"gemini-2.5-flash"}
+		c := &Curator{
+			St:    st,
+			Cfg:   cfg,
+			Loc:   time.UTC,
+			Model: &fakeDailyStanceV2Model{},
+			Now:   func() time.Time { return now },
+		}
+
+		// 1. positions.json does NOT exist -> MUST skip retirement, active Frame stays active!
+		retF, retR := c.reconcileAnalogyLifecycleUnlocked("2026-12-19", dir, StanceV2Shadow)
+		if retF != 0 || retR != 0 {
+			t.Fatalf("missing positions.json unexpectedly retired (%d, %d)", retF, retR)
+		}
+		frames, _, err := analogy.LoadFramesReadOnly(dir)
+		if err != nil || len(frames) != 1 || frames[0].Status != analogy.FrameStatusActive {
+			t.Fatalf("frame must stay active when positions.json is missing, got %+v err=%v", frames, err)
+		}
+
+		// 2. Write a valid empty positions.json -> hook MUST reconcile and retire dangling Frame!
+		if err := os.MkdirAll(stancev2.StoreDir(dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		emptyPos, _ := json.Marshal(&stancev2.PositionsSnapshot{
+			Version:   stancev2.StateVersion,
+			UpdatedAt: now.Format(time.RFC3339),
+			Positions: map[string]*stancev2.Position{},
+		})
+		if err := os.WriteFile(stancev2.PositionsPath(dir), emptyPos, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		retF2, _ := c.reconcileAnalogyLifecycleUnlocked("2026-12-19", dir, StanceV2Shadow)
+		if retF2 != 1 {
+			t.Fatalf("empty existing positions.json expected frames_retired=1, got %d", retF2)
+		}
+		frames2, _, err := analogy.LoadFramesReadOnly(dir)
+		if err != nil || len(frames2) != 1 || frames2[0].Status != analogy.FrameStatusRetired {
+			t.Fatalf("frame should be retired on existing empty positions snapshot, got %+v err=%v", frames2, err)
+		}
+	})
+}

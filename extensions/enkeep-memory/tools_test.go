@@ -59,12 +59,12 @@ func call(t *testing.T, a *app, name string, args any) (string, error) {
 	return out.(map[string]any)["text"].(string), nil
 }
 
-// The connector lists seven read tools and eight writes; the rerun tool queues the days once, refuses days not over and more than 31, and the
+// The connector lists eight read tools and nine writes; the rerun tool queues the days once, refuses days not over and more than 31, and the
 // status tool says what is done and what waits.
 func TestRerunTool(t *testing.T) {
 	a, st := toolApp(t)
 	list, err := a.connector(t.Context(), "tools.list", nil)
-	if err != nil || len(list.(map[string]any)["tools"].([]tool)) != 7 {
+	if err != nil || len(list.(map[string]any)["tools"].([]tool)) != 8 {
 		t.Fatalf("tools.list: %v %v", list, err)
 	}
 	if list, err = a.connector(t.Context(), "actions.list", nil); err != nil || len(list.(map[string]any)["tools"].([]tool)) != 9 {

@@ -112,6 +112,7 @@
           "enkeep_overview_status",
           "enkeep_rule_list",
           "enkeep_rulebook_render",
+          "enkeep_tension_brief",
           "enkeep_rerun",
           "enkeep_resettle",
           "enkeep_seed_import",

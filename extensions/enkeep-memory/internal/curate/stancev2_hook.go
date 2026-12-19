@@ -401,6 +401,12 @@ func (c *Curator) runDailyStanceV2PostPassUnlocked(
 			_ = stancev2.AppendDailyMetricLocked(dir, metric)
 			rel()
 		}
+		// Deterministic analogy lifecycle reconciliation requires zero model calls.
+		retFrames, retRulers := c.reconcileAnalogyLifecycleUnlocked(day, dir, mode)
+		if retFrames > 0 || retRulers > 0 {
+			c.logf("daily %s analogy lifecycle reconcile (mode=%s): frames_retired=%d rulers_retired=%d",
+				day, mode, retFrames, retRulers)
+		}
 		return
 	}
 	start := c.now()
@@ -414,6 +420,10 @@ func (c *Curator) runDailyStanceV2PostPassUnlocked(
 			rep.DualTrackOtherBlocked, rep.AIRuleBlocked, rep.PrivacyBlocked, rep.LinkerContested, rep.SilentSupersedeBlocked,
 			rep.Yielded, rep.YieldReason)
 	}
+	// Run deterministic Frame/Ruler lifecycle reconciliation BEFORE yield/budget
+	// checks so strict audits remain aligned even when the stance-v2 pass yielded.
+	retFrames, retRulers := c.reconcileAnalogyLifecycleUnlocked(day, dir, mode)
+
 	if mode != StanceV2Off && !rep.Yielded && ctx.Err() == nil {
 		remBudget := c.dailyStanceV2WallClockBudget() - c.now().Sub(start)
 		if remBudget > 0 {
@@ -421,14 +431,47 @@ func (c *Curator) runDailyStanceV2PostPassUnlocked(
 			if anErr != nil {
 				c.logf("daily %s analogy pass error (mode=%s): %v", day, mode, anErr)
 			}
-			if anRep.FramesAccepted > 0 || anRep.RulersInduced > 0 || anRep.BoilerplateRejected > 0 || anRep.EntityLeakBlocked > 0 || anRep.HealthDomainBlocked > 0 || anRep.Yielded {
-				c.logf("daily %s analogy pass (mode=%s): scanned=%d attempted=%d frames=%d boilerplate_rej=%d entity_blocked=%d health_blocked=%d rulers_induced=%d rulers_active=%d/%dB yielded=%v(%s)",
-					day, mode, anRep.PositionsScanned, anRep.PositionsAttempted, anRep.FramesAccepted,
+			totalRetF := retFrames + anRep.FramesRetired
+			totalRetR := retRulers + anRep.RulersRetired
+			if anRep.FramesAccepted > 0 || anRep.RulersInduced > 0 || totalRetF > 0 || totalRetR > 0 || anRep.BoilerplateRejected > 0 || anRep.EntityLeakBlocked > 0 || anRep.HealthDomainBlocked > 0 || anRep.Yielded {
+				c.logf("daily %s analogy pass (mode=%s): scanned=%d attempted=%d frames=%d frames_retired=%d boilerplate_rej=%d entity_blocked=%d health_blocked=%d rulers_induced=%d rulers_retired=%d rulers_active=%d/%dB yielded=%v(%s)",
+					day, mode, anRep.PositionsScanned, anRep.PositionsAttempted, anRep.FramesAccepted, totalRetF,
 					anRep.BoilerplateRejected, anRep.EntityLeakBlocked, anRep.HealthDomainBlocked,
-					anRep.RulersInduced, anRep.RulersActive, anRep.RulersActiveBytes, anRep.Yielded, anRep.YieldReason)
+					anRep.RulersInduced, totalRetR, anRep.RulersActive, anRep.RulersActiveBytes, anRep.Yielded, anRep.YieldReason)
 			}
+		} else if retFrames > 0 || retRulers > 0 {
+			c.logf("daily %s analogy lifecycle reconcile (mode=%s): frames_retired=%d rulers_retired=%d",
+				day, mode, retFrames, retRulers)
 		}
+	} else if retFrames > 0 || retRulers > 0 {
+		c.logf("daily %s analogy lifecycle reconcile (mode=%s): frames_retired=%d rulers_retired=%d",
+			day, mode, retFrames, retRulers)
 	}
+}
+
+// reconcileAnalogyLifecycleUnlocked performs deterministic Frame/Ruler
+// retirement reconciliation when <dir>/analogy/ already exists and
+// positions.json physically exists on disk (skipping if positions.json is
+// missing to guard against accidental deletion retiring all active Frames).
+func (c *Curator) reconcileAnalogyLifecycleUnlocked(day, dir, mode string) (int, int) {
+	if c == nil || dir == "" || mode == StanceV2Off || !analogy.HasStoreDir(dir) {
+		return 0, 0
+	}
+	posSnap, posExists, err := stancev2.LoadPositionsWithExistence(dir)
+	if err != nil {
+		c.logf("daily %s analogy lifecycle reconcile load positions error (mode=%s): %v", day, mode, err)
+		return 0, 0
+	}
+	if !posExists || posSnap == nil {
+		c.logf("daily %s analogy lifecycle reconcile skipped (mode=%s): positions.json missing", day, mode)
+		return 0, 0
+	}
+	retF, retR, err := analogy.ReconcileLifecycleUnlocked(dir, posSnap.Positions, c.now())
+	if err != nil {
+		c.logf("daily %s analogy lifecycle reconcile error (mode=%s): %v", day, mode, err)
+		return 0, 0
+	}
+	return retF, retR
 }
 
 // runDailyAnalogyPassUnlocked sequentially derives de-entitized Frames from
@@ -450,11 +493,11 @@ func (c *Curator) runDailyAnalogyPassUnlocked(
 	if err != nil {
 		return analogy.DerivationReport{ForbiddenGPTBlocked: 1}, err
 	}
-	posSnap, err := stancev2.LoadPositions(dir)
+	posSnap, posExists, err := stancev2.LoadPositionsWithExistence(dir)
 	if err != nil {
 		return analogy.DerivationReport{Errors: 1}, err
 	}
-	if posSnap == nil || (len(posSnap.Positions) == 0 && !analogy.HasStoreDir(dir)) {
+	if !posExists || posSnap == nil || (len(posSnap.Positions) == 0 && !analogy.HasStoreDir(dir)) {
 		return analogy.DerivationReport{}, nil
 	}
 

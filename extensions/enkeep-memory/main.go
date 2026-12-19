@@ -344,10 +344,12 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) > 1 && (os.Args[1] == "stancev2-status" || os.Args[1] == "stancev2-audit") {
+	if len(os.Args) > 1 && (os.Args[1] == "stancev2-status" || os.Args[1] == "stancev2-audit" || os.Args[1] == "stancev2-tension-brief" || os.Args[1] == "stancev2-report") {
 		cmd := map[string]func([]string) error{
-			"stancev2-status": stanceV2StatusCmd,
-			"stancev2-audit":  stanceV2AuditCmd,
+			"stancev2-status":        stanceV2StatusCmd,
+			"stancev2-audit":         stanceV2AuditCmd,
+			"stancev2-tension-brief": stanceV2TensionBriefCmd,
+			"stancev2-report":        stanceV2ReportCmd,
 		}[os.Args[1]]
 		if err := cmd(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "enkeep-memory "+os.Args[1]+":", err)

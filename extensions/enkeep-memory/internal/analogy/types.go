@@ -33,6 +33,18 @@ const (
 	// ProcessedPositionsFile tracks idempotent per-position fingerprints under SubDir.
 	ProcessedPositionsFile = "processed-positions.json"
 
+	// NegativeTransfersFile records exact (frame_id, target_tension) negative-transfer blocks under SubDir.
+	NegativeTransfersFile = "negative-transfers.jsonl"
+
+	// LedgerFeedbackFile records idempotent delayed batch feedback events under SubDir.
+	LedgerFeedbackFile = "ledger-feedback.jsonl"
+
+	// AnalogyTraceFile records content-free tension-brief audit traces under SubDir.
+	AnalogyTraceFile = "analogy-trace.jsonl"
+
+	// MetricsDailyFile records content-free per-day Frame/Ruler derivation metrics under SubDir.
+	MetricsDailyFile = "metrics-daily.jsonl"
+
 	// StateVersion is the schema version of analogy JSON snapshots.
 	StateVersion = 1
 
@@ -41,6 +53,40 @@ const (
 
 	// RulerInducePromptVersion identifies the embedded Ruler induction prompt contract.
 	RulerInducePromptVersion = "analogy-ruler-induce/1"
+
+	// MatchPromptVersion identifies the embedded analogy matching prompt contract.
+	MatchPromptVersion = "analogy-match/1"
+
+	// GatePromptVersion identifies the embedded difference-first analogy gate prompt contract.
+	GatePromptVersion = "analogy-gate/1"
+
+	// DefaultColdScanThreshold switches between full compact Frame scan (<=120)
+	// and O(1) soft-feature/tension-term coarse Top-20 + rerank (>120).
+	DefaultColdScanThreshold = 120
+
+	// DefaultCoarseTopK caps candidates passed from O(1) coarse filtering to rerank.
+	DefaultCoarseTopK = 20
+
+	// TensionBriefSchemaVersion identifies the tension_brief/v1 response contract.
+	TensionBriefSchemaVersion = "tension_brief/v1"
+
+	// TensionBriefMaxBytes is the hard UTF-8 serialized JSON ceiling for tension briefs.
+	TensionBriefMaxBytes = 1536
+
+	// TensionBriefMinBytes is the minimum caller-configurable max_bytes bound.
+	TensionBriefMinBytes = 512
+
+	// MaxDeliveredAnalogies caps analogies delivered per tension brief.
+	MaxDeliveredAnalogies = 2
+
+	// DefaultBriefBudgetMS is the default wall-clock budget for online tension_brief calls.
+	DefaultBriefBudgetMS = 4500
+
+	// MinBriefBudgetMS is the minimum caller-configurable budget_ms.
+	MinBriefBudgetMS = 500
+
+	// MaxBriefBudgetMS is the hard upper bound for budget_ms.
+	MaxBriefBudgetMS = 8000
 
 	// MaxActiveRulers caps concurrently active derived Rulers.
 	MaxActiveRulers = 12
