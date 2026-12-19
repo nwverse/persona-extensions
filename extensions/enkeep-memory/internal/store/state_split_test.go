@@ -641,3 +641,72 @@ func TestEvidenceSidecar_LazyLoadAndQuoteResolution(t *testing.T) {
 		t.Fatalf("a hydrated load read evidence from disk %d times", n)
 	}
 }
+
+// TestSplitSave_EncodesOnlyChangedEvidence checks that a split save encodes only the evidence records of entries that
+// changed since the previous save, and skips the graph file while the sealed graph is unchanged.
+func TestSplitSave_EncodesOnlyChangedEvidence(t *testing.T) {
+	dir := t.TempDir()
+	st := seedSplitStore(t, dir)
+	if _, err := migrateSplit(t, st, SplitMigrateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	st.Lock()
+	ev := st.split.ev
+	external := 0
+	for _, e := range st.S.Entries {
+		if evidenceExternal(e) {
+			external++
+		}
+	}
+	save := func(want int, why string) {
+		t.Helper()
+		if err := st.Save(); err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		if ev.lastEncoded != want {
+			st.Unlock()
+			t.Fatalf("%s: encoded %d evidence records, want %d", why, ev.lastEncoded, want)
+		}
+	}
+	st.ReadProjection(splitTestNow)
+	save(external, "first save after publishing")
+	save(0, "unchanged save")
+	if st.split.graphPtr == nil || st.split.graphPtr != st.S.Graph {
+		st.Unlock()
+		t.Fatal("an unchanged sealed graph is not remembered")
+	}
+
+	e := st.MutateEntry("entry-003")
+	e.Evidence = append(e.Evidence, entry.Evidence{Source: "S1", Ref: "chat/chat-alpha", Day: "2026-03-01", N: 9, Role: "user"})
+	save(1, "one entry mutated after the publish")
+	save(1, "a mutated entry that is not published yet is encoded again")
+	st.ReadProjection(splitTestNow)
+	save(1, "the published copy is new to the sidecar")
+	save(0, "unchanged save after the publish")
+
+	g := st.MutateGraph()
+	g.NextNode++
+	save(0, "a graph change")
+	if st.split.graphPtr != nil {
+		st.Unlock()
+		t.Fatal("an unsealed graph must be encoded on every save")
+	}
+	// Every evidenceFullRescanEvery-th diff encodes every record again.
+	for ev.diffs != evidenceFullRescanEvery-1 {
+		save(0, "unchanged save")
+	}
+	save(external, "periodic full rescan")
+	st.Unlock()
+
+	re, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(re.S.Entries["entry-003"].Evidence); got != 4 {
+		t.Fatalf("entry-003 has %d evidence rows after reopening, want 4", got)
+	}
+	if re.S.Graph == nil || re.S.Graph.NextNode != g.NextNode {
+		t.Fatalf("graph change lost: %+v", re.S.Graph)
+	}
+}

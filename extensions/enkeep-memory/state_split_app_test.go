@@ -24,6 +24,7 @@ import (
 func seedSplitApp(t *testing.T, a *app, st *store.Store) {
 	t.Helper()
 	a.c.Live = &curate.Live{}
+	a.c.OnPublish = a.onPublish
 	st.Lock()
 	for i := 1; i <= 6; i++ {
 		st.PutNewEntry(&entry.Entry{
@@ -151,6 +152,11 @@ func TestSaveOutsideStoreLock_ConcurrentMemoryEntriesP99(t *testing.T) {
 		once.Do(func() { close(started) })
 		time.Sleep(delay)
 	}
+	defer func() {
+		st.Lock()
+		st.SaveWriteHook = nil
+		st.Unlock()
+	}()
 	sink := &historyStateSink{a: a}
 	if err := sink.CommitHistoryUnit(context.Background(), synthHistoryProjection(), history.ModePilot); err != nil {
 		t.Fatal(err)

@@ -853,6 +853,7 @@ func Open(dir string) (*Store, error) {
 	}
 	// A migration that stopped before its swap leaves its pending core behind; state.json is still in charge.
 	_ = os.Remove(filepath.Join(dir, splitPendingStateName))
+	_ = os.Remove(filepath.Join(dir, rehydratePendingStateName))
 	if isSplitState(st.S) {
 		rt, err := loadSplitInto(dir, st.S, false)
 		if err != nil {
@@ -860,6 +861,9 @@ func Open(dir string) (*Store, error) {
 		}
 		st.split = rt
 		st.splitOn.Store(true)
+		// A crash after state.json named a new evidence generation and before the old one was deleted leaves the old
+		// one behind (it may hold what a forget removed): delete it now.
+		removeStaleEvidenceGens(dir, rt.ev.gen)
 	} else if _, err := mergeDirtyRecordingsFile(dir, st.S); err != nil {
 		return nil, err
 	}

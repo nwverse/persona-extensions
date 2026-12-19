@@ -127,7 +127,11 @@ func maybeMigrateStateSplit(st *store.Store, dir string) {
 
 // refuseSplitLayout stops a command that reads or rewrites state.json as one file when dir is in the split layout.
 func refuseSplitLayout(dir, what string) error {
-	if store.SplitManifestExists(dir) {
+	if !store.SplitManifestExists(dir) {
+		return nil
+	}
+	// A manifest beside a single-file state.json is what an interrupted migration leaves: still one file.
+	if split, err := store.StateFileIsSplit(filepath.Join(dir, "state.json")); err == nil && split {
 		return fmt.Errorf("%s works on a single state.json; this directory uses the split layout (run state-rehydrate first)", what)
 	}
 	return nil

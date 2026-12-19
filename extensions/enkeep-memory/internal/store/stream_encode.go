@@ -369,7 +369,7 @@ func encodeStateStreamingWith(bw *bufio.Writer, s *State, view func(*entry.Entry
 		return err
 	}
 	comma := false
-	if err := encodeStateHead(e, &comma, s); err != nil {
+	if err := encodeStateHead(e, &comma, s, mark != nil); err != nil {
 		return err
 	}
 	if err := encodeStateEntries(e, &comma, s.Entries, view); err != nil {
@@ -433,8 +433,9 @@ func encodeStateClose(e *streamEncoder, comma *bool, mark *splitCoreMark) error 
 }
 
 // encodeStateHead writes the top-level fields that come before "entries" (it always writes "version" first, so
-// the caller's comma is set on return).
-func encodeStateHead(e *streamEncoder, comma *bool, s *State) error {
+// the caller's comma is set on return). A split core (split) omits the ledger fields it does not hold instead of
+// writing them as null; a single-file state keeps encoding/json's output byte for byte.
+func encodeStateHead(e *streamEncoder, comma *bool, s *State, split bool) error {
 	if err := writeIntField(e, comma, "version", s.Version, false); err != nil {
 		return err
 	}
@@ -459,26 +460,28 @@ func encodeStateHead(e *streamEncoder, comma *bool, s *State) error {
 	if err := writeMapField(e, comma, "digests", s.Digests, false); err != nil {
 		return err
 	}
-	if err := writeMapField(e, comma, "triage", s.Triage, false); err != nil {
+	if err := writeMapField(e, comma, "triage", s.Triage, split && s.Triage == nil); err != nil {
 		return err
 	}
 	if err := writeSliceField(e, comma, "proposals", s.Proposals, false); err != nil {
 		return err
 	}
-	if err := writeSliceField(e, comma, "applied", s.Applied, false); err != nil {
+	if err := writeSliceField(e, comma, "applied", s.Applied, split && s.Applied == nil); err != nil {
 		return err
 	}
-	if err := writeSliceField(e, comma, "runs", s.Runs, false); err != nil {
+	if err := writeSliceField(e, comma, "runs", s.Runs, split && s.Runs == nil); err != nil {
 		return err
 	}
 	if err := writeSliceField(e, comma, "usage", s.Usage, false); err != nil {
 		return err
 	}
-	if err := e.writeKey(comma, "graph"); err != nil {
-		return err
-	}
-	if err := encodeGraphStreaming(e, s.Graph); err != nil {
-		return err
+	if !split || s.Graph != nil {
+		if err := e.writeKey(comma, "graph"); err != nil {
+			return err
+		}
+		if err := encodeGraphStreaming(e, s.Graph); err != nil {
+			return err
+		}
 	}
 	if err := writeMapField(e, comma, "funnel", s.Funnel, false); err != nil {
 		return err

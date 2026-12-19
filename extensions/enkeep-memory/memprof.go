@@ -809,7 +809,7 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 
 	if applyServeGuard {
 		memguard.Apply(memguard.Config{LimitMiB: memguard.DefaultLimitMiB, GOGC: memguard.DefaultGOGC})
-		memguard.PrepareStartupLimit(fi.Size())
+		memguard.PrepareStartupLimit(max(fi.Size(), store.StartupStateBytes(stateDir)))
 		rep.GuardrailLimitMiB = memguard.DefaultLimitMiB
 		rep.GuardrailGOGC = memguard.DefaultGOGC
 	} else {
@@ -1189,7 +1189,7 @@ func runMemprofDaily(stateDir, promoteMode, outDir string, applyServeGuard, writ
 	rep := &memprofDailyReport{}
 	if applyServeGuard {
 		memguard.Apply(memguard.Config{LimitMiB: memguard.DefaultLimitMiB, GOGC: memguard.DefaultGOGC})
-		memguard.PrepareStartupLimit(fi.Size())
+		memguard.PrepareStartupLimit(max(fi.Size(), store.StartupStateBytes(stateDir)))
 		rep.GuardrailLimitMiB = memguard.DefaultLimitMiB
 		rep.GuardrailGOGC = memguard.DefaultGOGC
 	} else {

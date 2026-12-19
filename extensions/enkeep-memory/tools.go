@@ -969,7 +969,7 @@ func (a *app) markWrongTool(ctx context.Context, raw json.RawMessage) (string, e
 		a.withdraw(ctx)
 	}
 	if l0Changed || maxSeq > 0 {
-		if err := a.c.St.Save(); err != nil {
+		if err := a.c.St.SaveReleasingLock(); err != nil {
 			unlock()
 			return "", err
 		}
@@ -1198,7 +1198,7 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 			return "", err
 		}
 		people.RefreshFocusTiers(a.c.St.MutateContacts(), a.cfg().FocusLimit(), today)
-		if err := a.c.St.Save(); err != nil {
+		if err := a.c.St.SaveReleasingLock(); err != nil {
 			return "", err
 		}
 		a.c.Publish()
@@ -1228,7 +1228,7 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 				}
 			}
 		}
-		if err := a.c.St.Save(); err != nil {
+		if err := a.c.St.SaveReleasingLock(); err != nil {
 			return "", err
 		}
 		a.c.Publish()
@@ -1248,7 +1248,7 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 		if err != nil {
 			return "", err
 		}
-		if err := a.c.St.Save(); err != nil {
+		if err := a.c.St.SaveReleasingLock(); err != nil {
 			return "", err
 		}
 		a.c.Publish()

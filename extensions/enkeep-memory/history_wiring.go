@@ -350,6 +350,7 @@ func (s *historyStateSink) FlushHistory() (bool, error) {
 			}
 			saved = true
 			s.pendingBytes, s.lateBytes = 0, 0
+			s.observedSaveGen = st.StateSaveCount()
 		}
 	case gen > s.observedSaveGen:
 		// A save by the daily lane, fast path or another writer already persisted every

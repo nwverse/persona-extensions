@@ -35,7 +35,8 @@ type SaveSnapshot struct {
 	base      int               // the in-memory MinReaderVersion (a split core records it in its mark)
 	dirtyBase map[string]string // State.DirtyRecordings as of the snapshot
 	hasDone   bool
-	stagedOff int64 // history staging log bytes the snapshot covers
+	stagedOff int64  // history staging log bytes the snapshot covers
+	frozen    uint64 // published copy-on-write generation: entries at or below it are not changed in place
 	written   bool
 }
 
@@ -84,6 +85,7 @@ func (s *Store) prepareSaveLocked(detach bool) (*SaveSnapshot, error) {
 		hasDone:   hasDone,
 		stagedOff: s.historyStageOffset(),
 		entries:   s.S.Entries,
+		frozen:    s.publishedGen,
 	}
 	if p.dirtyBase == nil {
 		p.dirtyBase = map[string]string{}
@@ -111,11 +113,12 @@ func (s *Store) prepareSaveLocked(detach bool) (*SaveSnapshot, error) {
 	}
 	// Freeze the entries and the graph the snapshot shares: MutateEntry and MutateGraph clone them from now on.
 	s.publishedGen++
+	p.frozen = s.publishedGen
 	if s.S.Graph != nil {
 		s.S.Graph.SealSnapshot()
 	}
 	p.entries = maps.Clone(s.S.Entries)
-	head, tail, err := encodeStateParts(&cp)
+	head, tail, err := encodeStateParts(&cp, p.split != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -123,8 +126,8 @@ func (s *Store) prepareSaveLocked(detach bool) (*SaveSnapshot, error) {
 	return p, nil
 }
 
-// encodeStateParts encodes the fields of s before and after "entries".
-func encodeStateParts(s *State) ([]byte, []byte, error) {
+// encodeStateParts encodes the fields of s before and after "entries" (split: as a split core).
+func encodeStateParts(s *State, split bool) ([]byte, []byte, error) {
 	var hb, tb bytes.Buffer
 	bw := bufio.NewWriter(&hb)
 	e := newStreamEncoder(bw)
@@ -132,7 +135,7 @@ func encodeStateParts(s *State) ([]byte, []byte, error) {
 	if err := bw.WriteByte('{'); err != nil {
 		return nil, nil, err
 	}
-	if err := encodeStateHead(e, &comma, s); err != nil {
+	if err := encodeStateHead(e, &comma, s, split); err != nil {
 		return nil, nil, err
 	}
 	if err := bw.Flush(); err != nil {
@@ -285,6 +288,23 @@ func (s *Store) PrepareDetachedSave() (*SaveSnapshot, error) {
 		return nil, s.finishSaveLocked(p)
 	}
 	return p, nil
+}
+
+// SaveReleasingLock saves like Save, but writes the snapshot with the store's lock released (when a detached save is
+// possible; otherwise it saves in the lock), so readers, kb.changed and tools are not held up by the write, and a
+// write already in flight never makes a lock holder wait. The caller holds the lock before and after the call; the
+// state may have changed meanwhile. Use it where nothing after the save relies on the state staying as it was and
+// no entry obtained before the save is mutated afterwards (the snapshot froze them; MutateEntry clones them again).
+// When it returns nil the snapshot is on disk (or superseded by a newer one that is).
+func (s *Store) SaveReleasingLock() error {
+	p, err := s.PrepareDetachedSave()
+	if err != nil || p == nil {
+		return err
+	}
+	s.mu.Unlock()
+	werr := p.Write()
+	s.mu.Lock()
+	return werr
 }
 
 // Write writes a detached snapshot. Call it without the store's lock; a nil snapshot writes nothing.

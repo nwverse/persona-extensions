@@ -114,7 +114,7 @@ func (a *app) applyMarks(ctx context.Context) {
 			if l0Changed {
 				a.withdraw(ctx)
 			}
-			if err := a.c.St.Save(); err != nil {
+			if err := a.c.St.SaveReleasingLock(); err != nil {
 				a.logf("enkeep-memory: queued marks: %v", err) // the queue stays: tried again at the next start
 				return
 			}

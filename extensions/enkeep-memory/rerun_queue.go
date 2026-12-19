@@ -190,7 +190,7 @@ func (a *app) applyReruns() {
 			totalQueued += len(r.Queued)
 		}
 		if totalQueued > 0 {
-			if err := a.c.St.Save(); err != nil {
+			if err := a.c.St.SaveReleasingLock(); err != nil {
 				a.logf("enkeep-memory: queued reruns save: %v", err) // keep the queue file to retry on next tick/start
 				return
 			}

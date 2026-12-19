@@ -135,6 +135,13 @@ type evidenceSidecar struct {
 	records       int                 // records in the committed bytes
 	garbage       int                 // superseded or deleted records in the committed bytes
 	sums          map[string][32]byte // live externalized id -> sha256 of its current record line
+	// seen remembers, per live externalized id, the entry and evidence length its sum was last computed from, when
+	// that entry was frozen at the time (shared with a published snapshot, so MutateEntry clones it instead of
+	// changing it in place). The same frozen entry with the same length encodes to the same record, so diff reuses
+	// its sum without encoding it again. diffs counts the diffs since the last full rescan.
+	seen        map[string]evidenceSeen
+	diffs       int
+	lastEncoded int // records the last diff encoded
 
 	// Lazy read side (offline readers; never used while a writer appends).
 	reads     atomic.Int64
@@ -240,8 +247,10 @@ func loadEvidenceSidecar(dataDir string, gen int, limit int64, visit func(id str
 	}
 	es.size = off
 	if es.sortedBytes > es.size {
-		// The index describes more than the committed bytes: trust only what was read.
-		es.sortedBytes = es.size
+		// The index describes more than the committed bytes: drop it, so a lazy lookup scans the whole file.
+		es.sortedBytes = 0
+		es.sortedRecords = 0
+		es.sortedSHA = ""
 		es.sparse = nil
 	}
 	if visit != nil {
@@ -285,18 +294,44 @@ func readEvidenceIndex(dataDir string, gen int) (*evidenceIndexFile, error) {
 	return &idx, nil
 }
 
+// evidenceSeen is the entry (and its evidence length) a live record's sum was computed from.
+type evidenceSeen struct {
+	e *entry.Entry
+	n int
+}
+
+// evidenceFullRescanEvery bounds how many diffs may reuse remembered sums before one encodes every record again.
+const evidenceFullRescanEvery = 64
+
 // evidenceDiff is what a save must write to bring the sidecar to a set of entries.
 type evidenceDiff struct {
 	lines    [][]byte
 	sums     map[string][32]byte
+	seen     map[string]evidenceSeen
 	replaced int // lines that supersede or delete a live record
 	dels     int // deletion records (garbage themselves)
+	encoded  int // records encoded by this diff (the rest reused a remembered sum)
 }
 
-// diff compares entries with the sidecar's live records. It encodes every externalized entry's record once; only
-// records whose bytes changed (and deletions of entries no longer externalized) are returned.
-func (es *evidenceSidecar) diff(entries map[string]*entry.Entry) (*evidenceDiff, error) {
+// diff compares entries with the sidecar's live records; only records whose bytes changed (and deletions of entries
+// no longer externalized) are returned. An entry is encoded only when it changed since the last diff: an entry that
+// was frozen then (its generation at most that diff's frozen generation, a published copy-on-write generation) and
+// is still the same pointer with the same evidence length reuses its remembered sum. frozen is the store's
+// published generation as of the snapshot (0: no copy-on-write protection, every entry is encoded). full encodes
+// every entry regardless, as does every evidenceFullRescanEvery-th diff.
+func (es *evidenceSidecar) diff(entries map[string]*entry.Entry, frozen uint64, full bool) (*evidenceDiff, error) {
+	es.diffs++
+	if es.diffs >= evidenceFullRescanEvery {
+		full = true
+	}
+	if full {
+		es.diffs = 0
+	}
 	d := &evidenceDiff{sums: make(map[string][32]byte, len(es.sums))}
+	es.lastEncoded = 0
+	if frozen > 0 {
+		d.seen = make(map[string]evidenceSeen, len(es.sums))
+	}
 	ids := make([]string, 0, len(entries))
 	for id, e := range entries {
 		if evidenceExternal(e) {
@@ -305,12 +340,28 @@ func (es *evidenceSidecar) diff(entries map[string]*entry.Entry) (*evidenceDiff,
 	}
 	sort.Strings(ids)
 	for _, id := range ids {
-		line, err := encodeEvidenceLine(&evidenceRecord{ID: id, Ev: entries[id].Evidence})
+		e := entries[id]
+		isFrozen := frozen > 0 && e.Gen() <= frozen
+		if !full && isFrozen {
+			if old, ok := es.sums[id]; ok {
+				if was, ok := es.seen[id]; ok && was.e == e && was.n == len(e.Evidence) {
+					d.sums[id] = old
+					d.seen[id] = was
+					continue
+				}
+			}
+		}
+		line, err := encodeEvidenceLine(&evidenceRecord{ID: id, Ev: e.Evidence})
 		if err != nil {
 			return nil, fmt.Errorf("evidence sidecar: encode %s: %w", id, err)
 		}
+		d.encoded++
+		es.lastEncoded = d.encoded
 		sum := sha256.Sum256(line)
 		d.sums[id] = sum
+		if isFrozen {
+			d.seen[id] = evidenceSeen{e: e, n: len(e.Evidence)}
+		}
 		if old, ok := es.sums[id]; ok && old == sum {
 			continue
 		} else if ok {
@@ -358,10 +409,15 @@ func (es *evidenceSidecar) needsCompaction(d *evidenceDiff) bool {
 // forced or when appending would leave too much garbage. It changes nothing when d is empty and nothing is forced.
 func (es *evidenceSidecar) apply(d *evidenceDiff, entries map[string]*entry.Entry, force bool) error {
 	if !force && len(d.lines) == 0 && es.gen > 0 {
+		es.seen = d.seen
 		return nil
 	}
 	if force || es.needsCompaction(d) {
-		return es.compact(entries, d.sums)
+		if err := es.compact(entries, d.sums); err != nil {
+			return err
+		}
+		es.seen = d.seen
+		return nil
 	}
 	path := evidenceGenPath(es.dataDir, es.gen)
 	f, err := os.OpenFile(path, os.O_WRONLY, 0o600)
@@ -403,6 +459,7 @@ func (es *evidenceSidecar) apply(d *evidenceDiff, entries map[string]*entry.Entr
 	es.records += len(d.lines)
 	es.garbage += d.replaced + d.dels
 	es.sums = d.sums
+	es.seen = d.seen
 	es.lazyReset()
 	return nil
 }

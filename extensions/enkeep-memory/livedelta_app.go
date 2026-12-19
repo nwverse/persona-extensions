@@ -398,7 +398,7 @@ func (a *app) drainLiveDeltaPrimaryLocked(ctx context.Context) error {
 	if hasTombstone && applied > 0 {
 		a.withdraw(ctx)
 	}
-	if err := a.c.St.Save(); err != nil {
+	if err := a.c.St.SaveReleasingLock(); err != nil {
 		return err
 	}
 	a.c.Publish()

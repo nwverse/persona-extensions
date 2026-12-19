@@ -280,8 +280,8 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		a.serveLock = lock
 	}
 	installOpsTerms(dir) // before the store loads: classification reads the deployment's own ops terms
-	if fi, serr := os.Stat(filepath.Join(dir, "state.json")); serr == nil && fi.Size() > 0 {
-		memguard.PrepareStartupLimit(fi.Size())
+	if n := store.StartupStateBytes(dir); n > 0 {
+		memguard.PrepareStartupLimit(n) // the split layout hydrates its sidecars too
 	}
 	st, err := store.Open(dir)
 	if err != nil {
@@ -1743,7 +1743,7 @@ func (a *app) markRecordingDirty(id, reason string) {
 	}
 	if a.c.St.TryLock() {
 		curate.MarkRecordingDirty(a.c.St.S, id, reason)
-		if err := a.c.St.SaveDirtyRecordingsLocked(); err != nil {
+		if err := a.c.St.SaveDirtyRecordingsLocked(map[string]string{id: reason}); err != nil {
 			log.Printf("enkeep-memory: dirty recording save: %v", err)
 		}
 		a.c.St.Unlock()
@@ -1791,7 +1791,7 @@ func (a *app) tryPersistDirtyRecordings(dirty map[string]string) bool {
 	for id, reason := range dirty {
 		curate.MarkRecordingDirty(a.c.St.S, id, reason)
 	}
-	if err := a.c.St.SaveDirtyRecordingsLocked(); err != nil {
+	if err := a.c.St.SaveDirtyRecordingsLocked(dirty); err != nil {
 		log.Printf("enkeep-memory: dirty recordings save: %v", err)
 	}
 	return true
@@ -1806,7 +1806,7 @@ func (a *app) persistDirtyRecordings(dirty map[string]string) {
 	for id, reason := range dirty {
 		curate.MarkRecordingDirty(a.c.St.S, id, reason)
 	}
-	if err := a.c.St.SaveDirtyRecordingsLocked(); err != nil {
+	if err := a.c.St.SaveDirtyRecordingsLocked(dirty); err != nil {
 		log.Printf("enkeep-memory: dirty recordings save: %v", err)
 	}
 }

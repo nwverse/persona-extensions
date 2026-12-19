@@ -80,7 +80,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 		if withdraw {
 			a.withdraw(ctx)
 		}
-		if err := c.St.Save(); err != nil {
+		if err := c.St.SaveReleasingLock(); err != nil {
 			return err
 		}
 		c.Publish()
@@ -508,7 +508,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 					if drainSeq, _, _ := c.DrainLiveDeltaLocked(); drainSeq > maxSeq {
 						maxSeq = drainSeq
 					}
-					err = c.St.Save()
+					err = c.St.SaveReleasingLock()
 					if err == nil {
 						c.Publish()
 						_ = c.TruncateLiveDeltaAfterPublish(maxSeq)
