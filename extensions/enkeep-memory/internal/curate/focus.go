@@ -88,7 +88,7 @@ func (c *Curator) focusFirst(ctx context.Context, ds []triage.Decision, byRef ma
 	}
 	var projects []string
 	if c.Src != nil {
-		if es, err := c.Src.List(ctx, "projects"); err == nil {
+		if es, err := c.src(ctx).List(ctx, "projects"); err == nil {
 			for _, e := range es {
 				projects = append(projects, e.Name)
 			}

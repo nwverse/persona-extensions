@@ -314,6 +314,9 @@ func (c *Curator) ImportSeeds(ctx context.Context, f SeedFormat, apply bool, wai
 		return r, ErrBusy
 	}
 	defer c.St.Unlock()
+	if c.DailyInFlight() {
+		return r, ErrBusy // the daily pass's commit has not happened yet: an import now could be lost
+	}
 	releaseCold, cerr := c.holdCold()
 	if cerr != nil {
 		return r, cerr

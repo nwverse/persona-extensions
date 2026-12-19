@@ -248,8 +248,12 @@ func (a *app) syncCorrectionVerdictIDs(ids []string, mark string) {
 	// Fallback for ids absent from the snapshot (no published generation yet,
 	// or an entry newer than the last publish): take the store lock only when it
 	// is immediately free; never wait behind a long-running pass.
-	if len(resolved) < len(want) && a.c.St.TryLock() {
+	// A daily pass's transaction holds uncommitted entries in memory: only the published snapshot is read then.
+	if len(resolved) < len(want) && !a.c.DailyInFlight() && a.c.St.TryLock() {
 		for _, id := range want {
+			if a.c.DailyInFlight() {
+				break
+			}
 			if resolved[id] {
 				continue
 			}

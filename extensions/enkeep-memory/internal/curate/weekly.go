@@ -242,7 +242,7 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 	today := days[6]
 
 	if !dry {
-		c.runMu.Lock()
+		c.lockRun()
 		defer c.runMu.Unlock()
 	}
 
@@ -1300,6 +1300,11 @@ func (c *Curator) sample(week string, days []string) {
 func (c *Curator) Judge(id, verdict string) error {
 	c.St.Lock()
 	defer c.St.Unlock()
+	if c.DailyInFlight() {
+		// The daily pass's transaction keeps the state off the disk until its commit: a change now (and any write to
+		// the hub it makes) could be lost against the state.
+		return ErrBusy
+	}
 	releaseItems, err := c.St.AcquireItems()
 	if err != nil {
 		return err
@@ -1322,7 +1327,7 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 	// Capture the configured words once for the whole scan; callers may update
 	// configuration while the store lock is held.
 	private := c.Config().PrivateKeywords
-	c.runMu.Lock()
+	c.lockRun()
 	defer c.runMu.Unlock()
 	c.St.Lock()
 	defer c.St.Unlock()

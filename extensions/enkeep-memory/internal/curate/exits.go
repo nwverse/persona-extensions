@@ -26,11 +26,37 @@ import (
 // afterDaily returns an error only when the hub held the model (model.ErrPaused) past a call's wait: the day's signals or
 // exits wait for the next pass, which runs the day again (what was kept is not asked again).
 func (c *Curator) afterDaily(ctx context.Context, m model.Model, day string, run *store.Run, dry bool) error {
+	return c.afterDailyCheckpointed(ctx, m, day, run, dry, nil)
+}
+
+// afterDailyCheckpointed is afterDaily with the day's checkpoint: the signals' replies go to Stage 4a's file and the
+// exits' to Stage 4c's, and a cancel stops between the two instead of compiling exits from a half-read day.
+func (c *Curator) afterDailyCheckpointed(ctx context.Context, m model.Model, day string, run *store.Run, dry bool, cp *dailyCheckpoint) error {
 	if dry {
 		return nil
 	}
-	res, err := signals.Run(ctx, c.St.S, day, signals.Options{Hub: c.Hub, Model: m, Tier: tier(c.Config().DailyTier),
-		Lang: c.language(), Loc: c.Loc, Now: c.now, Dir: c.St.Dir, Observe: c.Observe, Run: run.ID, Logf: c.logf, Workers: c.Workers})
+	cp.begin(DailyStageS4a)
+	// With a checkpoint the signals run keeps its side ledger in the checkpoint's staged copy, reset to the day's
+	// baseline on every attempt and promoted over signals.json only after the commit (promoteSignalsSide).
+	sideDir := c.St.Dir
+	if staged, ok := cp.stageSignalsSide(c.St.Dir); ok {
+		sideDir = staged
+	}
+	sio := storeIOOf(ctx)
+	so := signals.Options{Hub: c.Hub, Model: m, Tier: tier(c.Config().DailyTier),
+		Lang: c.language(), Loc: c.Loc, Now: c.now, Dir: sideDir, Observe: c.Observe, Run: run.ID, Logf: c.logf, Workers: c.Workers,
+		Unlocked: sio.do}
+	if cp != nil {
+		// A resumed Stage 4a reads the hub again but keeps only what the first read had (stage4a-frame.json): the
+		// requests are the first ones and are answered from the checkpoint. It runs again whole, also when it had
+		// finished, because what it changed in memory was dropped with the stop; its calls cost nothing then.
+		if so.Frame = cp.signalsFrame(); so.Frame == nil {
+			so.OnFrame = cp.writeSignalsFrame
+		} else {
+			run.Counts["daily_signals_framed"] = 1
+		}
+	}
+	res, err := signals.Run(ctx, c.St.S, day, so)
 	if errors.Is(err, model.ErrPaused) {
 		run.Notes = append(run.Notes, "纠正台账和不顺信号：模型等闸，闸开后这一天接着跑")
 		return err
@@ -63,11 +89,26 @@ func (c *Curator) afterDaily(ctx context.Context, m model.Model, day string, run
 			run.Counts["signal_hit_"+sig] = n
 		}
 	}
-	c.readings(ctx, day, run)
+	if cerr := ctx.Err(); cerr != nil && cp != nil {
+		return cerr
+	}
+	if err == nil && res != nil {
+		cp.writeGather(dailyGather{Completed: true, FoldBytes: res.FoldBytes, SegmentBytes: res.SegmentBytes, UserMsgs: res.UserMsgs, Missing: len(res.Missing)})
+	}
+	cp.complete(DailyStageS4a)
+	cp.begin(DailyStageS4c)
+	c.readings(ctx, day, sideDir, run)
 	if err := c.compileExits(ctx, m, run); err != nil {
 		return err
 	}
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr // stopped: the profile summary is not written from a day that is not committed
+	}
 	c.refreshProfile(ctx, m, day, run)
+	if cerr := ctx.Err(); cerr != nil && cp != nil {
+		return cerr
+	}
+	cp.complete(DailyStageS4c)
 	return nil
 }
 
@@ -81,6 +122,7 @@ func (c *Curator) refreshProfile(ctx context.Context, m model.Model, day string,
 		Day:      day,
 		Now:      c.now,
 		Logf:     c.logf,
+		Write:    c.txnFileWriter(),
 	})
 	if err != nil {
 		c.logf("profile summary %s: %v", day, err)
@@ -95,15 +137,19 @@ func (c *Curator) refreshProfile(ctx context.Context, m model.Model, day string,
 
 // readings computes the period's readings (internal/readings) with the cards of the two weeks, and opens or closes
 // K2 per fork type by the R4 reading (only on cards that said they are reversible).
-func (c *Curator) readings(ctx context.Context, day string, run *store.Run) {
-	in := readings.Input{St: c.St.S, Dir: c.St.Dir, Day: day, Loc: c.Loc}
+func (c *Curator) readings(ctx context.Context, day, sideDir string, run *store.Run) {
+	in := readings.Input{St: c.St.S, Dir: sideDir, Day: day, Loc: c.Loc}
 	days := readings.Days(day)
 	if c.Hub == nil || len(days) == 0 {
 		in.CardsMissing = "no hub"
 	} else {
 		start, _ := time.ParseInLocation("2006-01-02", days[0], c.Loc)
 		end, _ := time.ParseInLocation("2006-01-02", day, c.Loc)
-		cards, err := c.Hub.Interactions(ctx, hubapi.InteractionsQuery{Since: start, Before: end.AddDate(0, 0, 1)})
+		var cards []hubapi.Interaction
+		var err error
+		storeIOOf(ctx).do(func() {
+			cards, err = c.Hub.Interactions(ctx, hubapi.InteractionsQuery{Since: start, Before: end.AddDate(0, 0, 1)})
+		})
 		if err != nil && !(errors.Is(err, hubapi.ErrWaitingHub) && len(cards) > 0) {
 			in.CardsMissing = err.Error()
 		}
@@ -125,6 +171,9 @@ func (c *Curator) readings(ctx context.Context, day string, run *store.Run) {
 // It returns the error only when the hub held the model (model.ErrPaused): the exits stay as they were.
 func (c *Curator) compileExits(ctx context.Context, m model.Model, run *store.Run) error {
 	projects := c.kbProjects(ctx)
+	if err := ctx.Err(); err != nil {
+		return err // stopped: the exits stay as they were
+	}
 	var claimsSrc *exitline.ClaimsSource
 	if c.Config().ClaimsReadMode() == ClaimsReadOn && c.St != nil {
 		loaded, issues, ok, lerr := store.LoadApplicabilityCorrectionsStrict(c.St.Dir)
@@ -146,7 +195,11 @@ func (c *Curator) compileExits(ctx context.Context, m model.Model, run *store.Ru
 	}
 	rep, err := export.Compile(ctx, c.St.S, export.Options{Dir: c.St.Dir, Model: m, Tier: tier(c.Config().DailyTier), Lang: c.language(),
 		Loc: c.Loc, Now: c.now, Hub: c.Hub, Run: run.ID, Event: func(ev entry.Event) { c.event(ev) },
-		MutateEntry: c.St.MutateEntry, Logf: c.logf, Projects: projects, ClaimsSource: claimsSrc})
+		MutateEntry: c.St.MutateEntry, Logf: c.logf, Projects: projects, ClaimsSource: claimsSrc, Unlocked: storeIOOf(ctx).do,
+		Files: c.txnFileSink()})
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr // stopped: nothing was rendered or written (export.Compile stops before it)
+	}
 	if c.St.S.Exits != nil && projects != nil {
 		c.St.S.Exits.Projects = projects
 	}
@@ -199,15 +252,18 @@ func (c *Curator) kbProjects(ctx context.Context) []entry.KBProject {
 	if c.Src == nil {
 		return c.lastProjects()
 	}
-	es, err := c.Src.List(ctx, "projects")
+	es, err := c.src(ctx).List(ctx, "projects")
 	if err != nil {
 		c.logf("exits: knowledge-base projects not read: %v", err)
 		return c.lastProjects()
 	}
 	out := []entry.KBProject{}
 	for _, e := range es {
+		if ctx.Err() != nil {
+			return c.lastProjects() // stopped: the caller returns before using the list
+		}
 		p := entry.KBProject{ID: e.ID, Name: e.Name}
-		if d, err := c.Src.Get(ctx, "projects", e.ID); err == nil {
+		if d, err := c.src(ctx).Get(ctx, "projects", e.ID); err == nil {
 			m := kbsrc.DecodeMeta(d)
 			if m.MergedInto != "" {
 				continue

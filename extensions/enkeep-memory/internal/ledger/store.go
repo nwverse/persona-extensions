@@ -182,6 +182,26 @@ func SaveState(dir string, s *State) error {
 	return err
 }
 
+// EncodeState is the bytes SaveState writes, for a caller that writes them later (WriteStateBytes).
+func EncodeState(s *State) ([]byte, error) {
+	if s == nil {
+		s = NewState()
+	}
+	s.init()
+	return json.MarshalIndent(s, "", "  ")
+}
+
+// ParseState reads bytes EncodeState made.
+func ParseState(raw []byte) (*State, error) {
+	return parseStateBytes(raw)
+}
+
+// WriteStateBytes atomically writes b (EncodeState) as ledger-state.json at path.
+func WriteStateBytes(path string, b []byte) error {
+	_, _, err := writeAtomic(path, b)
+	return err
+}
+
 func saveStateBytes(dir string, s *State) ([]byte, uint64, uint64, error) {
 	if dir == "" {
 		return nil, 0, 0, errors.New("ledger state dir is empty")

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -62,6 +63,10 @@ type gathered struct {
 	Ledger    []string
 	FoldBytes int
 	Missing   []string
+	// ledgerFrozen, when set, is a Frame's confirmed relayed quotes (by quoteKey), in place of Ledger; ledgerSeen,
+	// when set, collects the quotes Ledger confirms (Frame).
+	ledgerFrozen map[string]bool
+	ledgerSeen   map[string]bool
 
 	// Content-free pagination diagnostics populated only when o.Hub implements
 	// hubapi.ItemsPagedHub (0 means unavailable or zero pages read). Never persisted.
@@ -150,6 +155,12 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 				continue
 			}
 			ref := sessionRef(s)
+			top, framed := 0, false
+			if o.Frame != nil {
+				if top, framed = o.Frame.Sessions[ref]; !framed {
+					continue // not read the first time: it waits for the next day's pass
+				}
+			}
 			fromLive := listed[ref] < liveCount // positions in listed describe the pre-sort merge
 			what := "items " + ref
 			if r := sd.ReadRefusals[ref]; r.shouldSkip(s, fromLive, now) {
@@ -194,6 +205,10 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 			src := entry.SrcAgent
 			if s.Assistant {
 				src = entry.SrcAssistant
+			}
+			if framed {
+				// What came after the first read (the session going on past midnight, a late message) is left out.
+				items = slices.DeleteFunc(items, func(it hubapi.Item) bool { return it.Seq > top })
 			}
 			ss := &session{Session: s, Ref: ref, Source: src, Items: items, start: g.Start, end: g.End}
 			sort.SliceStable(ss.Items, func(i, j int) bool { return ss.Items[i].Seq < ss.Items[j].Seq })
@@ -248,6 +263,9 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 	mems, err := o.Hub.Memories(ctx, false)
 	if !missing("memory", err) {
 		g.Memories = mems
+	}
+	if o.Frame != nil {
+		g.applyFrame(o.Frame)
 	}
 	return g, ctx.Err()
 }
@@ -319,7 +337,7 @@ func (g *gathered) userMsgs() []msg {
 			}
 		}
 	}
-	if len(claims) > 0 && len(g.Ledger) > 0 {
+	if len(claims) > 0 && (len(g.Ledger) > 0 || g.ledgerFrozen != nil) {
 		has := func(list []string, q string) bool {
 			nq := norm.Q(q)
 			for _, x := range list {
@@ -333,8 +351,18 @@ func (g *gathered) userMsgs() []msg {
 		for _, m := range out {
 			ownTexts = append(ownTexts, m.Text)
 		}
+		confirmed := func(q string) bool {
+			if g.ledgerFrozen != nil {
+				return g.ledgerFrozen[quoteKey(q)]
+			}
+			ok := has(g.Ledger, q)
+			if ok && g.ledgerSeen != nil {
+				g.ledgerSeen[quoteKey(q)] = true
+			}
+			return ok
+		}
 		for _, c := range claims {
-			if has(g.Ledger, c.q) && !has(ownTexts, c.q) {
+			if confirmed(c.q) && !has(ownTexts, c.q) {
 				out = append(out, msg{
 					Source:       c.s.Source,
 					Ref:          c.s.Ref,

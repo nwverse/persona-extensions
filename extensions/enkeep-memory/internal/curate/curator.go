@@ -106,6 +106,12 @@ type Curator struct {
 	// error simulates a Phase 2 save failure after Phase 1 has already committed.
 	// For tests only; callers must only set or clear this field when no commit is in flight.
 	Phase2SaveHook func() error
+	// DailyStageHook runs after a non-dry daily pass completes one of its checkpointed stages (DailyStageS1, S2, S3,
+	// S4c, S5), on the pass's goroutine; the store's lock is held except after S5. DailyUnitHook runs after each
+	// finished Stage 2 unit with the number finished so far. For tests only (they stop a pass at a chosen point);
+	// set them only when no pass is running.
+	DailyStageHook func(stage string)
+	DailyUnitHook  func(done int)
 
 	// runMu strictly serializes primary background write passes (RunDaily, RunWeekly, RunSynth, Forget, Revalidate,
 	// and LiveDelta drain commits) so releasing c.St.Lock() between weekly stages/batches never lets concurrent
@@ -147,6 +153,8 @@ type Curator struct {
 	// stances-state.json (dir, exists, size, modTime) so serving paths never touch disk or
 	// live maps and Publish() avoids reloading unchanged sidecars.
 	stancesSnap stancesSnapCache
+	// txf holds the files a daily pass writes beside the state until its commit (daily_txn.go).
+	txf txnFiles
 	// stanceV2Hook holds test-only RSS sampler / unit-cap overrides for the
 	// isolated post-daily stance-v2 shadow pipeline.
 	stanceV2Hook stanceV2HookState
@@ -630,7 +638,7 @@ func (c *Curator) language() string {
 // would take them for the owner. Lines by the owner are recognised by their speaker (norm.Me), not by name.
 func (c *Curator) ownerNames(ctx context.Context) []string {
 	var out []string
-	o, err := c.Src.Owner(ctx)
+	o, err := c.src(ctx).Owner(ctx)
 	if err == nil {
 		out = append(out, o.Name)
 		out = append(out, o.Aliases...)
@@ -695,12 +703,12 @@ func (c *Curator) unitsWhereForKindsWithStats(ctx context.Context, day string, k
 		if kr, ok := c.Src.(interface {
 			RecentForKinds(context.Context, time.Time, time.Time, []string) ([]wire.KBEntry, error)
 		}); ok {
-			entries, err = kr.RecentForKinds(ctx, start, time.Time{}, kinds)
+			storeIOOf(ctx).do(func() { entries, err = kr.RecentForKinds(ctx, start, time.Time{}, kinds) })
 		} else {
-			entries, err = c.Src.Recent(ctx, start, time.Time{})
+			entries, err = c.src(ctx).Recent(ctx, start, time.Time{})
 		}
 	} else {
-		entries, err = c.Src.Recent(ctx, start, time.Time{})
+		entries, err = c.src(ctx).Recent(ctx, start, time.Time{})
 	}
 	if err != nil {
 		return nil, 0, fmt.Errorf("kb.recent: %w", err)
@@ -771,7 +779,7 @@ func (c *Curator) unit(ctx context.Context, kind string, e wire.KBEntry, day str
 			}
 		}
 	}()
-	d, err := c.Src.Get(ctx, kind, e.ID)
+	d, err := c.src(ctx).Get(ctx, kind, e.ID)
 	if errors.Is(err, kbsrc.ErrNotFound) {
 		return Unit{}, false, nil
 	}
@@ -831,7 +839,7 @@ func (c *Curator) unit(ctx context.Context, kind string, e wire.KBEntry, day str
 	if srcs.DayKind(kind) {
 		chat = kind + "/" + e.ID // the sources' units are told apart by their kind
 	}
-	r, err := c.Src.Day(ctx, chat, day)
+	r, err := c.src(ctx).Day(ctx, chat, day)
 	if errors.Is(err, kbsrc.ErrNotFound) {
 		return Unit{}, false, nil
 	}
@@ -876,7 +884,7 @@ func (c *Curator) unit(ctx context.Context, kind string, e wire.KBEntry, day str
 func (c *Curator) ownerLast(ctx context.Context, chat, prev, day string, back int) int {
 	limit := addDays(day, -back)
 	for i := 0; prev != "" && prev >= limit && i < back; i++ {
-		r, err := c.Src.Day(ctx, chat, prev)
+		r, err := c.src(ctx).Day(ctx, chat, prev)
 		if err != nil {
 			return 0
 		}
@@ -1012,7 +1020,7 @@ func (c *Curator) scanRecordingUnits(ctx context.Context, day string, keep func(
 		return nil, nil
 	}
 	candidates := map[string]wire.KBEntry{}
-	listed, err := c.Src.List(ctx, "recordings")
+	listed, err := c.src(ctx).List(ctx, "recordings")
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -1076,7 +1084,7 @@ func (c *Curator) recordingUnit(ctx context.Context, e wire.KBEntry, fallbackDay
 	if hasPrivateTag(e.Tags) {
 		return Unit{}, false, nil
 	}
-	d, err := c.Src.Get(ctx, "recordings", e.ID)
+	d, err := c.src(ctx).Get(ctx, "recordings", e.ID)
 	if errors.Is(err, kbsrc.ErrNotFound) {
 		return Unit{}, false, nil
 	}

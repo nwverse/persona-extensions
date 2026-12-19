@@ -339,6 +339,11 @@ func (s *historyStateSink) FlushHistory() (bool, error) {
 	}
 	st.Lock()
 	defer st.Unlock()
+	if st.TxnActive() {
+		// A daily pass's transaction keeps the state off the disk: the history commits stay staged (their own log
+		// replays them) and pending, acknowledged only once a save really wrote them.
+		return false, nil
+	}
 	gen := st.StateSaveCount()
 	saved := false
 	switch {

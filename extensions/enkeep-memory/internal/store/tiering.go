@@ -70,8 +70,14 @@ func (s *Store) doneIndexPath() string {
 }
 
 func (s *Store) itemsSidecarPath() string {
-	return filepath.Join(s.Dir, "items-v3.json")
+	if s.txnItemsStaged.Load() {
+		return s.txnItemsPath() // a daily pass in flight released its Items here; the commit promotes them
+	}
+	return filepath.Join(s.Dir, itemsSidecarFile)
 }
+
+// itemsSidecarFile is the committed v3 Items sidecar's name.
+const itemsSidecarFile = "items-v3.json"
 
 func (s *Store) quotesSidecarPath() string {
 	return filepath.Join(s.Dir, "quotes-v3.jsonl")
@@ -263,6 +269,16 @@ func (s *Store) saveItemsSidecarIfLoaded() error {
 func (s *Store) saveItemsSidecarLocked() error {
 	if s.Dir == "" {
 		return nil
+	}
+	if s.txnActive.Load() {
+		// A daily pass in flight: the Items go to its staged copy, promoted at the commit and dropped on an abort.
+		err := writeItemsSidecarAtomic(s.txnItemsPath(), s.S.Items)
+		s.invalidateItemsIndex()
+		if err == nil {
+			s.txnItemsStaged.Store(true)
+			s.txnFenced.Add(1)
+		}
+		return err
 	}
 	err := writeItemsSidecarAtomic(s.itemsSidecarPath(), s.S.Items)
 	s.invalidateItemsIndex()
@@ -1233,6 +1249,9 @@ func (s *Store) scrubItemsSidecar(from func(ref string) bool) (removed int, extr
 func (s *Store) CompactState(asOf string, dry bool) (_ *CompactStateReport, retErr error) {
 	if s == nil || s.S == nil {
 		return nil, errors.New("nil store")
+	}
+	if !dry && s.TxnActive() {
+		return nil, ErrTxnActive
 	}
 	if strings.TrimSpace(asOf) == "" {
 		asOf = s.referenceDay()

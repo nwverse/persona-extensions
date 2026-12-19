@@ -1527,7 +1527,7 @@ func (s *Store) LastRetier() *ColdRetierReport {
 }
 
 func (s *Store) retierLocked(asOf string) error {
-	if s == nil || s.S == nil || !s.coldLoaded {
+	if s == nil || s.S == nil || !s.coldLoaded || s.fenced() {
 		return nil
 	}
 	if s.Dir == "" || s.NoEvents {

@@ -18,7 +18,7 @@ const sameName = 0.6
 // settled. The daily pass does the same for its own day; this catches up after a rerun or a pass without a model.
 func (c *Curator) RunSynth(ctx context.Context, day string, dry bool) (*store.Run, error) {
 	if !dry {
-		c.runMu.Lock()
+		c.lockRun()
 		defer c.runMu.Unlock()
 	}
 	c.St.Lock()

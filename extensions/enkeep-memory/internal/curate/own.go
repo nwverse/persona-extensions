@@ -15,6 +15,11 @@ import (
 func (c *Curator) Own(id, action, text string) (string, error) {
 	c.St.Lock()
 	defer c.St.Unlock()
+	if c.DailyInFlight() {
+		// The daily pass's transaction keeps the state off the disk until its commit: a change now (and any write to
+		// the hub it makes) could be lost against the state.
+		return "", ErrBusy
+	}
 	s := c.St.S
 	if _, err := c.Migrate(); err != nil {
 		return "", err

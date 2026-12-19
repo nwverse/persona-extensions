@@ -309,6 +309,11 @@ func (c *Curator) effectiveAuthoritativeReadEpochsLocked() map[string]uint64 {
 //     loaded, or Phase 2 save error), all four epoch maps remain intact on disk
 //     and in memory for a later commit without failing Phase 1.
 func (c *Curator) commitTwoPhaseLocked(stage1 func() error, drainSeq uint64) (committed bool, err error) {
+	if c.St.TxnActive() {
+		// A daily pass's transaction (or the poisoned store it left) keeps the state off the disk: nothing commits,
+		// so nothing may be truncated from the LiveDelta log either.
+		return false, nil
+	}
 	if stage1 != nil {
 		if err := stage1(); err != nil {
 			return false, err
@@ -886,8 +891,8 @@ func (c *Curator) applyLiveDeltaFastObserveLocked(ev store.LiveDeltaEvent, activ
 // truncateLiveDeltaAfterPublish atomically truncates live-delta.jsonl through drainSeq strictly AFTER
 // primary state Save() and Publish(). Honors LiveDeltaBeforeTruncateHook for crash-replay testing.
 func (c *Curator) truncateLiveDeltaAfterPublish(drainSeq uint64) error {
-	if c == nil || c.St == nil || drainSeq == 0 {
-		return nil
+	if c == nil || c.St == nil || drainSeq == 0 || c.St.TxnActive() {
+		return nil // fenced: what was drained is not on the disk yet
 	}
 	if c.LiveDeltaBeforeTruncateHook != nil {
 		if err := c.LiveDeltaBeforeTruncateHook(drainSeq); err != nil {
@@ -937,7 +942,7 @@ func (c *Curator) ReplayLiveDelta(ctx context.Context) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	c.runMu.Lock()
+	c.lockRun()
 	defer c.runMu.Unlock()
 	c.St.Lock()
 	defer c.St.Unlock()
@@ -972,6 +977,9 @@ func (c *Curator) TryDrainLiveDelta() (bool, error) {
 		return false, nil
 	}
 	defer c.St.Unlock()
+	if c.reloadIfPoisonedLocked() != nil {
+		return false, nil
+	}
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 
@@ -999,6 +1007,7 @@ func (c *Curator) TryLockPrimary() (unlock func(), ok bool) {
 		c.runMu.Unlock()
 		return nil, false
 	}
+	_ = c.reloadIfPoisonedLocked()
 	return func() {
 		c.St.Unlock()
 		c.runMu.Unlock()
@@ -1009,6 +1018,7 @@ func (c *Curator) TryLockPrimary() (unlock func(), ok bool) {
 func (c *Curator) LockPrimary() (unlock func()) {
 	c.runMu.Lock()
 	c.St.Lock()
+	_ = c.reloadIfPoisonedLocked()
 	return func() {
 		c.St.Unlock()
 		c.runMu.Unlock()

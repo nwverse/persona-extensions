@@ -731,6 +731,14 @@ func (a *app) callToolWithMeta(ctx context.Context, name string, raw json.RawMes
 		if rr := a.readRefusedStatus(); rr != "" {
 			b.WriteString("\n" + rr)
 		}
+		if a.c != nil && a.c.St != nil && a.c.St.Dir != "" {
+			probe := curate.ReadDailyProbe(a.c.St.Dir)
+			for _, d := range probe.Days {
+				fmt.Fprintf(&b, "\nDaily checkpoint: %s stage=%s completed=%d/%d units=%d/%d running=%t graceful_stop=%t replayed=%d resumes=%d updated=%s.",
+					d.Day, d.Stage, len(d.CompletedStages), len(curate.DailyStages), d.Done, d.Total, d.RunningKind != "", d.GracefulStop, d.Replayed, d.Resumes, d.LastCheckpointAt)
+			}
+			fmt.Fprintf(&b, "\nCutover probe: safe_to_cutover=%t estimated_drain_ms=%d.", probe.SafeToCutover, probe.EstimatedDrainMS)
+		}
 		if cp := a.weeklyCheckpoint(); cp != nil {
 			fmt.Fprintf(&b, "\nWeekly checkpoint: %s stage=%s completed=%d/%d model_calls=%d paused=%t updated=%s.",
 				cp.Week, cp.Stage, cp.CompletedTopStages(), curate.WeeklyTotalStages, cp.ModelCalls, cp.Paused, cp.UpdatedAt)
@@ -1181,6 +1189,10 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 			return "", a.busy(curate.ErrBusy)
 		}
 		defer a.c.St.Unlock()
+		if a.c.DailyInFlight() {
+			// The daily pass's transaction keeps the state off the disk until its commit: a change now could be lost.
+			return "", a.busy(curate.ErrBusy)
+		}
 		target := resolvePersonTarget(a.c.St.S, in.Person)
 		if target == "" {
 			return "", fmt.Errorf("cannot resolve person %q", in.Person)
@@ -1212,6 +1224,10 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 			return "", a.busy(curate.ErrBusy)
 		}
 		defer a.c.St.Unlock()
+		if a.c.DailyInFlight() {
+			// The daily pass's transaction keeps the state off the disk until its commit: a change now could be lost.
+			return "", a.busy(curate.ErrBusy)
+		}
 		target := resolvePersonTarget(a.c.St.S, in.Person)
 		if target == "" || a.c.St.S.Contacts[target] == nil {
 			return "", fmt.Errorf("unknown contact %q", in.Person)
@@ -1248,6 +1264,10 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 			return "", a.busy(curate.ErrBusy)
 		}
 		defer a.c.St.Unlock()
+		if a.c.DailyInFlight() {
+			// The daily pass's transaction keeps the state off the disk until its commit: a change now could be lost.
+			return "", a.busy(curate.ErrBusy)
+		}
 		aliases := in.allAliases()
 		id, err := a.c.CreateLocalPerson(in.Name, aliases)
 		if err != nil {

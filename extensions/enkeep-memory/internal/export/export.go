@@ -48,6 +48,11 @@ type Options struct {
 	ClaimsSource *exitline.ClaimsSource
 	// ClaimsBase carries the optional base ClaimsContext paired with ClaimsSource.
 	ClaimsBase settle.ClaimsContext
+	// Unlocked, when set, runs a call to the hub with the caller's lock released (nil: the call runs as it is).
+	Unlocked func(func())
+	// Files, when set, takes the compile's file writes and removals instead of the disk (a caller that holds them
+	// until its own commit); the files on disk are still what the compile compares with.
+	Files FileSink
 }
 
 // Report is what a compile did, for the run's notes, the page and the replay.
@@ -315,6 +320,9 @@ func Compile(ctx context.Context, st *store.State, o Options) (*Report, error) {
 	c.never = c.neverLines()
 	p := c.plan()
 	texts := c.texts(ctx, p.wants)
+	if c.held == nil && ctx.Err() != nil {
+		c.held = ctx.Err() // stopped: nothing is rendered, written or read back from a half-rewritten set
+	}
 	if c.held != nil {
 		// The hub held the model's connection past the call's wait (model_paused): the files stay as the last
 		// compile wrote them, rather than go out with the lines that could not be rewritten left out; the rewrites
@@ -327,6 +335,15 @@ func Compile(ctx context.Context, st *store.State, o Options) (*Report, error) {
 	}
 	c.readback(ctx)
 	return c.rep, nil
+}
+
+// unlocked runs fn through Options.Unlocked.
+func (c *compiler) unlocked(fn func()) {
+	if c.o.Unlocked != nil {
+		c.o.Unlocked(fn)
+		return
+	}
+	fn()
 }
 
 // ---- which entries may go where -----------------------------------------------------------------------------------
@@ -943,6 +960,36 @@ func (c *compiler) readManifest() *manifest {
 	return m
 }
 
+// FileSink takes the exits' file writes and removals (Options.Files).
+type FileSink interface {
+	WriteFile(path string, data []byte) error
+	Remove(path string) error
+	// RemoveEmptyDir removes the directory path when it is empty; errors are ignored.
+	RemoveEmptyDir(path string)
+}
+
+func (c *compiler) writeFile(path string, data []byte) error {
+	if c.o.Files != nil {
+		return c.o.Files.WriteFile(path, data)
+	}
+	return writeFile(path, data)
+}
+
+func (c *compiler) remove(path string) error {
+	if c.o.Files != nil {
+		return c.o.Files.Remove(path)
+	}
+	return os.Remove(path)
+}
+
+func (c *compiler) removeEmptyDir(path string) {
+	if c.o.Files != nil {
+		c.o.Files.RemoveEmptyDir(path)
+		return
+	}
+	_ = os.Remove(path)
+}
+
 func writeFile(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -983,7 +1030,7 @@ func (c *compiler) write(files []file) error {
 			c.rep.Files[f.path] = FileReport{Exit: f.exit, Bytes: prev.Bytes, Entries: len(prev.Entries)}
 			continue
 		}
-		if err := writeFile(full, []byte(f.content)); err != nil {
+		if err := c.writeFile(full, []byte(f.content)); err != nil {
 			return err
 		}
 		next.Files[f.path] = &manEntry{Exit: f.exit, Hash: h, Bytes: len(f.content), Written: stamp, Entries: f.ids}
@@ -994,11 +1041,11 @@ func (c *compiler) write(files []file) error {
 			continue
 		}
 		full := filepath.Join(c.o.Dir, path)
-		if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := c.remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		if prev.Exit == "B" {
-			_ = os.Remove(filepath.Dir(full)) // the skill's directory, when empty
+			c.removeEmptyDir(filepath.Dir(full)) // the skill's directory, when empty
 		}
 	}
 	// What is out now: entries take effect the first time they are in a file (5.1 counts recurrences from here).
@@ -1045,7 +1092,7 @@ func (c *compiler) write(files []file) error {
 		next.Exits[x] = s
 	}
 	b, _ := json.MarshalIndent(next, "", " ")
-	return writeFile(filepath.Join(c.o.Dir, ManifestPath), b)
+	return c.writeFile(filepath.Join(c.o.Dir, ManifestPath), b)
 }
 
 // stale: one of ids (what a file out there carries) is gone or may no longer go out (wrong, deleted, sensitive, not
@@ -1103,7 +1150,9 @@ func (c *compiler) readback(ctx context.Context) {
 		waitAll()
 		return
 	}
-	ads, err := c.o.Hub.Adoptions(ctx)
+	var ads []hubapi.Adoption
+	var err error
+	c.unlocked(func() { ads, err = c.o.Hub.Adoptions(ctx) })
 	if errors.Is(err, hubapi.ErrWaitingHub) {
 		waitAll()
 		return

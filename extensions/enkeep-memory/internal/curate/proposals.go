@@ -188,7 +188,7 @@ func (c *Curator) expire() int {
 
 // MarkShown starts the expiry clock of proposals a page displayed.
 func (c *Curator) MarkShown(ids []string) {
-	if len(ids) == 0 {
+	if len(ids) == 0 || c.DailyInFlight() {
 		return
 	}
 	c.St.Lock()
@@ -202,8 +202,8 @@ func (c *Curator) TryMarkShown(ids []string) bool {
 	if len(ids) == 0 {
 		return true
 	}
-	if !c.St.TryLock() {
-		return false
+	if c.DailyInFlight() || !c.St.TryLock() {
+		return false // kept for after the run
 	}
 	defer c.St.Unlock()
 	c.markShownLocked(ids)
@@ -243,6 +243,10 @@ func (c *Curator) markShownLocked(ids []string) {
 func (c *Curator) Decide(ctx context.Context, id, action, value string) (string, error) {
 	c.St.Lock()
 	defer c.St.Unlock()
+	if c.DailyInFlight() {
+		// The daily pass's transaction keeps the state off the disk until its commit: a decision now could be lost.
+		return "", ErrBusy
+	}
 	return c.decideLocked(ctx, id, action, value)
 }
 
@@ -489,6 +493,11 @@ func (c *Curator) DecideBatch(ctx context.Context, action string, specs []BatchS
 	results := make([]BatchItemResult, 0, len(specs))
 	for _, spec := range specs {
 		c.St.Lock()
+		if c.DailyInFlight() {
+			c.St.Unlock()
+			results = append(results, BatchItemResult{ID: spec.ID, Outcome: BatchBlocked, Message: ErrBusy.Error()})
+			continue
+		}
 		p := c.St.S.Proposal(spec.ID)
 		if p == nil {
 			c.St.Unlock()
@@ -831,6 +840,11 @@ var ErrChanged = errors.New("这一处在合入之后又被改过，没有覆盖
 func (c *Curator) Undo(ctx context.Context, appliedID string) error {
 	c.St.Lock()
 	defer c.St.Unlock()
+	if c.DailyInFlight() {
+		// The daily pass's transaction keeps the state off the disk until its commit: a change now (and any write to
+		// the hub it makes) could be lost against the state.
+		return ErrBusy
+	}
 	var a *store.Applied
 	for _, x := range c.St.S.Applied {
 		if x.ID == appliedID {
@@ -850,6 +864,11 @@ func (c *Curator) Undo(ctx context.Context, appliedID string) error {
 func (c *Curator) UndoRun(ctx context.Context, run string) (undone int, skipped []string, err error) {
 	c.St.Lock()
 	defer c.St.Unlock()
+	if c.DailyInFlight() {
+		// The daily pass's transaction keeps the state off the disk until its commit: a change now (and any write to
+		// the hub it makes) could be lost against the state.
+		return 0, nil, ErrBusy
+	}
 	for i := len(c.St.S.Applied) - 1; i >= 0; i-- {
 		a := c.St.S.Applied[i]
 		if a.Run != run || a.Undone != "" {
@@ -1008,6 +1027,11 @@ func (c *Curator) Precision() map[string][2]int {
 func (c *Curator) Recover(ctx context.Context) error {
 	c.St.Lock()
 	defer c.St.Unlock()
+	if c.DailyInFlight() {
+		// The daily pass's transaction keeps the state off the disk until its commit: a change now (and any write to
+		// the hub it makes) could be lost against the state.
+		return ErrBusy
+	}
 	records, err := c.St.PendingProposalWALs()
 	if err != nil {
 		return err
@@ -1273,7 +1297,7 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 	if len(clean) == 0 {
 		return 0, nil
 	}
-	c.runMu.Lock()
+	c.lockRun()
 	defer c.runMu.Unlock()
 	prefixes := make([]string, len(clean))
 	needles := make([][]byte, len(clean))
@@ -1358,7 +1382,8 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 	backupErr := c.St.EditBackupsIfContainsAny(needles, func(raw []byte) ([]byte, error) {
 		return c.forgetBackup(raw, from)
 	})
-	err = errors.Join(saveErr, backupErr)
+	ckptErr := forgetInDailyCheckpoints(c.St.Dir, needles, from, c.logf)
+	err = errors.Join(saveErr, backupErr, ckptErr)
 	releaseDone()
 	if removed > 0 || stateChanged {
 		memguard.Reclaim("forget")
@@ -2542,6 +2567,11 @@ func (c *Curator) AutoApplyBreakerWarning(kind string) string {
 func (c *Curator) ResetAutoApplyBreaker(kind string) error {
 	c.St.Lock()
 	defer c.St.Unlock()
+	if c.DailyInFlight() {
+		// The daily pass's transaction keeps the state off the disk until its commit: a change now (and any write to
+		// the hub it makes) could be lost against the state.
+		return ErrBusy
+	}
 	if c.St.S.Cursors == nil {
 		c.St.S.Cursors = map[string]string{}
 	}

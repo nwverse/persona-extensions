@@ -56,6 +56,9 @@ func (c *Curator) ResettleWithin(today string, apply bool, wait time.Duration) (
 		return ResettleReport{}, ErrBusy
 	}
 	defer c.St.Unlock()
+	if c.DailyInFlight() {
+		return ResettleReport{}, ErrBusy // the daily pass's commit has not happened yet: a change now could be lost
+	}
 	releaseCold, cerr := c.holdCold()
 	if cerr != nil {
 		return ResettleReport{}, cerr

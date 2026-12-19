@@ -233,6 +233,9 @@ type Options struct {
 	Logf      func(format string, args ...any)
 	SkipModel bool
 	Force     bool
+	// Write, when set, takes the summary's file (its path and bytes) instead of an atomic write here: a caller that
+	// holds it until its own commit.
+	Write func(path string, data []byte) error
 }
 
 func isChinese(lang string) bool {
@@ -908,6 +911,13 @@ func Refresh(ctx context.Context, st *store.State, dir string, o Options) (*Summ
 		}
 	}
 
+	if o.Write != nil && dir != "" {
+		b, err := json.MarshalIndent(out, "", "  ")
+		if err != nil {
+			return out, err
+		}
+		return out, o.Write(filepath.Join(dir, FileName), b)
+	}
 	if err := Save(dir, out); err != nil {
 		return out, err
 	}

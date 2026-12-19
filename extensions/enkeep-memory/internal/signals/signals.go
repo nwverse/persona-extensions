@@ -48,6 +48,23 @@ type Options struct {
 	Logf    func(format string, args ...any)
 	// Workers > 1: up to this many model calls (and segment reads) at once; what they answer is kept in order.
 	Workers int
+	// Unlocked, when set, runs the reading of the day and every fan-out of calls with the caller's lock released:
+	// none of them touches the state (nil: they run as they are).
+	Unlocked func(func())
+	// Frame, when set, is what the first read of the same day read: the hub is read again and only that is kept
+	// (a resumed daily pass). Nil: the day is read as it is, and OnFrame, when set, gets what was read, before any
+	// call to the model.
+	Frame   *Frame
+	OnFrame func(*Frame)
+}
+
+// unlocked runs fn through Options.Unlocked.
+func (o *Options) unlocked(fn func()) {
+	if o.Unlocked != nil {
+		o.Unlocked(fn)
+		return
+	}
+	fn()
 }
 
 func (o *Options) logf(format string, args ...any) {
@@ -97,7 +114,8 @@ func Run(ctx context.Context, st *store.State, day string, o Options) (res *Resu
 		return nil, err
 	}
 	res = &Result{Hits: map[string]int{}}
-	g, err := gather(ctx, o, day, sd)
+	var g *gathered
+	o.unlocked(func() { g, err = gather(ctx, o, day, sd) })
 	if err != nil {
 		return nil, err
 	}
@@ -110,6 +128,9 @@ func Run(ctx context.Context, st *store.State, day string, o Options) (res *Resu
 			retErr = errors.Join(retErr, saveErr)
 		}
 	}()
+	if o.Frame == nil && o.OnFrame != nil {
+		o.OnFrame(g.frame())
+	}
 	res.Missing = g.Missing
 	res.FoldBytes = g.FoldBytes
 	stats := sd.day(day)

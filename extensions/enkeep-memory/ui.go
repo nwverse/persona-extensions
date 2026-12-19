@@ -595,7 +595,7 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 	// minutes: say so instead of waiting (the hub gives up after 20 seconds), and take a new snapshot after the change.
 	changes := r.Action != "tab" && r.Action != "back" && r.Action != "facet" && r.Action != "facet:chart" && r.Action != "check" && r.Action != "people:search" && !isRulebookAction(r.Action) && !isReviewBrowseAction(r.Action)
 	t := a.lang(r)
-	if p, busy := c.Live.Progress(); changes && busy {
+	if p, busy := c.Live.Progress(); changes && (busy || c.DailyInFlight()) {
 		return &wire.ActionResult{Toast: progressText(p, time.Now()) + t.s("。跑完再改；现在看到的是上次整理完的结果。", ". Change it after the run; what you see is the last finished result.")}, nil
 	}
 	if tok := strings.TrimSpace(r.OwnerUIToken); tok != "" {

@@ -282,6 +282,10 @@ func ArchiveExpiredWeeklyCheckpoint(dir string, cp *WeeklyCheckpoint, now time.T
 type bufferedUsage struct {
 	mu      sync.Mutex
 	records []usageDelta
+	// keepAll keeps every record also after Flush (all), so a daily pass that stops before its commit can note the
+	// calls it paid for on the state read again from the disk (Replay).
+	keepAll bool
+	all     []usageDelta
 }
 
 type usageDelta struct {
@@ -296,8 +300,28 @@ func (u *bufferedUsage) Record(day, step string, in, out int) {
 
 func (u *bufferedUsage) RecordCache(day, step string, in, out, cacheRead, cacheWrite int) {
 	u.mu.Lock()
-	u.records = append(u.records, usageDelta{day: day, step: step, in: in, out: out, cacheRead: cacheRead, cacheWrite: cacheWrite})
+	d := usageDelta{day: day, step: step, in: in, out: out, cacheRead: cacheRead, cacheWrite: cacheWrite}
+	u.records = append(u.records, d)
+	if u.keepAll {
+		u.all = append(u.all, d)
+	}
 	u.mu.Unlock()
+}
+
+// Replay notes every record kept since the pass began (keepAll) on st, empties both lists and returns how many it
+// noted. Caller MUST hold st.Lock().
+func (u *bufferedUsage) Replay(st *store.Store) int {
+	if u == nil || st == nil {
+		return 0
+	}
+	u.mu.Lock()
+	recs := u.all
+	u.all, u.records = nil, nil
+	u.mu.Unlock()
+	for _, r := range recs {
+		st.RecordCache(r.day, r.step, r.in, r.out, r.cacheRead, r.cacheWrite)
+	}
+	return len(recs)
 }
 
 // Flush drains accumulated usage deltas into st.S.Usage. Caller MUST hold st.Lock().

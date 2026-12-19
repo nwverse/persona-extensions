@@ -317,6 +317,7 @@ func openTieredMeadowCurator(t *testing.T, dir string, kb kbsrc.Source, m model.
 	}
 	cfg := Defaults()
 	cfg.Mode = "shadow"
+	cfg.StanceV2Mode = StanceV2Off
 	cfg.Language = "en"
 	cfg.Graph = true
 	cfg.Tiers = true
@@ -408,8 +409,15 @@ func TestDailyCheckpointThrottleBoundsSaves(t *testing.T) {
 
 			stateBefore := c.St.StateSaveCount()
 			itemsBefore := c.St.ItemsSaveCount()
+			preCommit := int64(-1)
+			c.DailyStageHook = func(stage string) {
+				if stage == DailyStageS4c {
+					preCommit = c.St.StateSaveCount() - stateBefore
+				}
+			}
 
 			run, err := c.RunDaily(context.Background(), day, false)
+			c.DailyStageHook = nil
 			if err != nil {
 				t.Fatalf("RunDaily failed: %v", err)
 			}
@@ -419,15 +427,16 @@ func TestDailyCheckpointThrottleBoundsSaves(t *testing.T) {
 
 			stateSaves := c.St.StateSaveCount() - stateBefore
 			itemsSaves := c.St.ItemsSaveCount() - itemsBefore
-			// At most floor(200s/60s)=3 mid-loop checkpoints + 1 Stage-2 end + 1 RunDaily end = 5 state saves,
-			// and at most 3 mid-loop + 1 Stage-2 end + 1 AcquireItems release = 5 items writes.
-			// Before throttling this performed units+1 = 21 full writes of each.
-			const maxAllowedSaves = 6
-			if stateSaves < 2 || stateSaves > maxAllowedSaves {
-				t.Fatalf("state.json saves = %d, want in [2, %d] for %d units", stateSaves, maxAllowedSaves, units)
+			// Stage 2 keeps its progress in the day's checkpoint: state.json is not written before the commit however
+			// long the stage runs, and only the commit and the pass's end write it after that, whatever the unit count.
+			if preCommit != 0 {
+				t.Fatalf("state.json saves before the commit = %d, want 0 for %d units", preCommit, units)
 			}
-			if itemsSaves < 1 || itemsSaves > maxAllowedSaves {
-				t.Fatalf("items-v3.json saves = %d, want in [1, %d] for %d units", itemsSaves, maxAllowedSaves, units)
+			if stateSaves < 1 || stateSaves > 2 {
+				t.Fatalf("state.json saves = %d, want 1..2 (the commit) for %d units", stateSaves, units)
+			}
+			if itemsSaves < 1 || itemsSaves > 2 {
+				t.Fatalf("items-v3.json saves = %d, want 1..2 for %d units", itemsSaves, units)
 			}
 
 			// Re-running the completed day must skip all units with zero model calls and zero Stage-2 checkpoints.
@@ -607,7 +616,7 @@ func TestDailyPostStatePreDoneCrashIsIdempotent(t *testing.T) {
 			clock := &synthClock{cur: time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)}
 			kb := buildSynthMeadowKB(t, day, totalN)
 
-			// Advance 35s per unit so unit 2 crosses the 60s checkpoint threshold and triggers Save().
+			// The first state.json write of the pass is its commit, with every unit in it.
 			mdl1 := &synthMeadowModel{withRejectedFact: true, clock: clock, advancePerCall: 35 * time.Second}
 			c1 := openTieredMeadowCurator(t, dir, kb, mdl1, clock, 1, true)
 
@@ -620,26 +629,25 @@ func TestDailyPostStatePreDoneCrashIsIdempotent(t *testing.T) {
 				t.Fatalf("first RunDaily err = %v, want %v", err, errPreDoneCrash)
 			}
 
-			// Verify disk right after the simulated crash: units 1..2 are in state.json & items-v3.json
+			// Verify disk right after the simulated crash: every unit is in state.json & items-v3.json
 			// & ledger-state.json, yet absent from done-index.jsonl.
 			mid, err := store.Open(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(mid.S.Digests) != 2 {
-				t.Fatalf("post-crash state.json Digests = %d, want 2", len(mid.S.Digests))
+			if len(mid.S.Digests) != totalN {
+				t.Fatalf("post-crash state.json Digests = %d, want %d", len(mid.S.Digests), totalN)
 			}
-			if len(mid.S.Rejections) != 2 {
-				t.Fatalf("post-crash state.json Rejections = %d, want 2", len(mid.S.Rejections))
+			if len(mid.S.Rejections) != totalN {
+				t.Fatalf("post-crash state.json Rejections = %d, want %d", len(mid.S.Rejections), totalN)
 			}
 			if dc, derr := mid.DoneCount(); derr != nil || dc != 1 { // only seed-meadow-done
 				t.Fatalf("post-crash DoneCount = %d (err=%v), want 1", dc, derr)
 			}
 			_ = mid.Close()
 
-			// Reopen cleanly and finish the day: units 1..2 are re-processed from raw/<key>.json
-			// on top of the already-persisted state.json (skipped by prefetch under Workers=4),
-			// and units 3..4 run fresh.
+			// Reopen cleanly and finish the day: every unit is re-processed from raw/<key>.json
+			// on top of the already-persisted state.json (skipped by prefetch under Workers=4).
 			clock2 := &synthClock{cur: time.Date(2026, 12, 7, 4, 15, 0, 0, time.UTC)}
 			mdl2 := &synthMeadowModel{withRejectedFact: true, clock: clock2, advancePerCall: 5 * time.Second}
 			c2 := openTieredMeadowCurator(t, dir, kb, mdl2, clock2, workers, false)
@@ -648,11 +656,11 @@ func TestDailyPostStatePreDoneCrashIsIdempotent(t *testing.T) {
 			if err != nil {
 				t.Fatalf("recovery RunDaily failed: %v", err)
 			}
-			if run2.Counts["digested"] != totalN || run2.Counts["digest_raw_reused"] != 2 {
-				t.Fatalf("recovery counts = %v, want digested=%d digest_raw_reused=2", run2.Counts, totalN)
+			if run2.Counts["digested"] != totalN || run2.Counts["digest_raw_reused"] != totalN {
+				t.Fatalf("recovery counts = %v, want digested=%d digest_raw_reused=%d", run2.Counts, totalN, totalN)
 			}
-			if got := mdl2.dailyCalls.Load(); got != 2 {
-				t.Fatalf("recovery daily model calls = %d, want 2 (units 3..4 only)", got)
+			if got := mdl2.dailyCalls.Load(); got != 0 {
+				t.Fatalf("recovery daily model calls = %d, want 0", got)
 			}
 
 			// Reopen from disk and check every persisted domain for zero loss and zero duplication.
@@ -732,7 +740,7 @@ func TestDailyPostItemsPreStateCrashRecoversWithoutLossOrDuplication(t *testing.
 			clock := &synthClock{cur: time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)}
 			kb := buildSynthMeadowKB(t, day, totalN)
 
-			// Advance 35s per unit so unit 2 crosses the 60s checkpoint threshold and triggers Save().
+			// Stage 2 writes items-v3.json when it releases the sidecar; state.json waits for the commit.
 			mdl1 := &synthMeadowModel{withRejectedFact: true, clock: clock, advancePerCall: 35 * time.Second}
 			c1 := openTieredMeadowCurator(t, dir, kb, mdl1, clock, 1, true)
 
@@ -751,14 +759,14 @@ func TestDailyPostItemsPreStateCrashRecoversWithoutLossOrDuplication(t *testing.
 			}
 
 			// Verify disk right after the simulated crash: items-v3.json already contains
-			// units 1..2's items, while state.json and done-index.jsonl have not advanced.
+			// every unit's items, while state.json and done-index.jsonl have not advanced.
 			mid, err := store.Open(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
 			midItems := loadAllSidecarItems(t, mid)
-			if len(midItems) != 3 { // seed + units 1..2
-				t.Fatalf("post-crash items-v3.json count = %d, want 3", len(midItems))
+			if len(midItems) != totalN+1 { // seed + every unit
+				t.Fatalf("post-crash items-v3.json count = %d, want %d", len(midItems), totalN+1)
 			}
 			if len(mid.S.Entries) != 0 || len(mid.S.Digests) != 0 || len(mid.S.Rejections) != 0 {
 				t.Fatalf("post-crash state.json unexpectedly advanced: entries=%d digests=%d rejections=%d",
@@ -769,8 +777,8 @@ func TestDailyPostItemsPreStateCrashRecoversWithoutLossOrDuplication(t *testing.
 			}
 			_ = mid.Close()
 
-			// Reopen cleanly and finish the day: units 1..2 reuse raw/<key>.json with zero daily
-			// model calls on top of the already-written items-v3.json, and units 3..4 run fresh.
+			// Reopen cleanly and finish the day: every unit reuses raw/<key>.json with zero daily
+			// model calls on top of the already-written items-v3.json.
 			clock2 := &synthClock{cur: time.Date(2026, 12, 7, 4, 15, 0, 0, time.UTC)}
 			mdl2 := &synthMeadowModel{withRejectedFact: true, clock: clock2, advancePerCall: 5 * time.Second}
 			c2 := openTieredMeadowCurator(t, dir, kb, mdl2, clock2, workers, false)
@@ -779,11 +787,11 @@ func TestDailyPostItemsPreStateCrashRecoversWithoutLossOrDuplication(t *testing.
 			if err != nil {
 				t.Fatalf("recovery RunDaily failed: %v", err)
 			}
-			if run2.Counts["digested"] != totalN || run2.Counts["digest_raw_reused"] != 2 {
-				t.Fatalf("recovery counts = %v, want digested=%d digest_raw_reused=2", run2.Counts, totalN)
+			if run2.Counts["digested"] != totalN || run2.Counts["digest_raw_reused"] != totalN {
+				t.Fatalf("recovery counts = %v, want digested=%d digest_raw_reused=%d", run2.Counts, totalN, totalN)
 			}
-			if got := mdl2.dailyCalls.Load(); got != 2 {
-				t.Fatalf("recovery daily model calls = %d, want 2 (units 3..4 only)", got)
+			if got := mdl2.dailyCalls.Load(); got != 0 {
+				t.Fatalf("recovery daily model calls = %d, want 0", got)
 			}
 
 			re, err := store.Open(dir)
@@ -923,15 +931,16 @@ func TestDailyClearRejectionsScopedToReprocessedUnit(t *testing.T) {
 	}
 }
 
-// TestDailyContextCancelFlushesDirtyCheckpointWithoutModelPause verifies that context
-// cancellation (both between units at loop top and mid-unit during a model call) flushes
-// all completed dirty units to disk before returning context.Canceled, does not record
-// a bogus ModelPause, and allows the next run to skip the flushed units and finish cleanly.
-func TestDailyContextCancelFlushesDirtyCheckpointWithoutModelPause(t *testing.T) {
+// TestDailyContextCancelKeepsCheckpointWithoutStateWrite verifies that context cancellation
+// (both between units at loop top and mid-unit during a model call) writes nothing to
+// state.json, records the finished units in the day's checkpoint as a graceful stop, does
+// not record a bogus ModelPause, and lets the next run reuse the finished units' answers
+// without a model call and finish cleanly.
+func TestDailyContextCancelKeepsCheckpointWithoutStateWrite(t *testing.T) {
 	const (
 		day       = "2026-12-06"
 		totalN    = 6
-		cancelAtU = 4 // units 1..3 finish inside the 60s window; unit 4 triggers cancellation
+		cancelAtU = 4 // units 1..3 finish; unit 4 triggers cancellation
 	)
 	for _, mode := range []string{"mid_unit_error", "loop_top"} {
 		t.Run(mode, func(t *testing.T) {
@@ -968,12 +977,18 @@ func TestDailyContextCancelFlushesDirtyCheckpointWithoutModelPause(t *testing.T)
 			if c1.St.S.ModelPause != nil {
 				t.Fatalf("unexpected ModelPause on context cancellation: %+v", c1.St.S.ModelPause)
 			}
-			// Exactly 1 flush on cancellation (0 mid-loop saves happened inside the 60s window).
-			if got := c1.St.StateSaveCount() - stateBefore; got != 1 {
-				t.Fatalf("shutdown state saves = %d, want 1", got)
+			if got := c1.St.StateSaveCount() - stateBefore; got != 0 {
+				t.Fatalf("shutdown state saves = %d, want 0", got)
+			}
+			meta, err := readDailyMeta(DailyCheckpointDir(dir, day))
+			if err != nil {
+				t.Fatalf("checkpoint meta after cancel: %v", err)
+			}
+			if !meta.GracefulStop || meta.Running || meta.Done != cancelAtU-1 || !meta.HasCompleted(DailyStageS1) {
+				t.Fatalf("checkpoint meta after cancel = %+v, want a graceful stop with %d unit(s) done", meta, cancelAtU-1)
 			}
 
-			// Reopen from disk: units 1..3 must be durably present in state.json, items-v3.json, and done-index.jsonl.
+			// Reopen from disk: nothing reached state.json or done-index.jsonl before the commit.
 			re, err := store.Open(dir)
 			if err != nil {
 				t.Fatal(err)
@@ -981,15 +996,15 @@ func TestDailyContextCancelFlushesDirtyCheckpointWithoutModelPause(t *testing.T)
 			if re.S.ModelPause != nil {
 				t.Fatalf("persisted ModelPause on disk after cancel: %+v", re.S.ModelPause)
 			}
-			if len(re.S.Digests) != cancelAtU-1 {
-				t.Fatalf("persisted Digests = %d, want %d", len(re.S.Digests), cancelAtU-1)
+			if len(re.S.Digests) != 0 {
+				t.Fatalf("persisted Digests = %d, want 0", len(re.S.Digests))
 			}
-			if dc, derr := re.DoneCount(); derr != nil || dc != (cancelAtU-1)+1 {
-				t.Fatalf("persisted DoneCount = %d (err=%v), want %d", dc, derr, (cancelAtU-1)+1)
+			if dc, derr := re.DoneCount(); derr != nil || dc != 1 {
+				t.Fatalf("persisted DoneCount = %d (err=%v), want 1 (seed only)", dc, derr)
 			}
 			_ = re.Close()
 
-			// Resume with fresh curator: units 1..3 are skipped via Done, units 4..6 run cleanly.
+			// Resume with fresh curator: units 1..3 reuse their raw answers, units 4..6 run cleanly.
 			clock2 := &synthClock{cur: time.Date(2026, 12, 7, 4, 20, 0, 0, time.UTC)}
 			mdl2 := &synthMeadowModel{clock: clock2, advancePerCall: 5 * time.Second}
 			c2 := openTieredMeadowCurator(t, dir, kb, mdl2, clock2, 1, false)
@@ -997,11 +1012,14 @@ func TestDailyContextCancelFlushesDirtyCheckpointWithoutModelPause(t *testing.T)
 			if err != nil {
 				t.Fatalf("resume RunDaily failed: %v", err)
 			}
-			if run2.Counts["digest_unchanged"] != cancelAtU-1 {
-				t.Fatalf("resume digest_unchanged = %d, want %d", run2.Counts["digest_unchanged"], cancelAtU-1)
+			if run2.Counts["digest_raw_reused"] != cancelAtU-1 {
+				t.Fatalf("resume digest_raw_reused = %d, want %d", run2.Counts["digest_raw_reused"], cancelAtU-1)
 			}
-			if run2.Counts["digested"] != totalN-(cancelAtU-1) {
-				t.Fatalf("resume digested = %d, want %d", run2.Counts["digested"], totalN-(cancelAtU-1))
+			if run2.Counts["digested"] != totalN {
+				t.Fatalf("resume digested = %d, want %d", run2.Counts["digested"], totalN)
+			}
+			if _, err := os.Stat(DailyCheckpointDir(dir, day)); !os.IsNotExist(err) {
+				t.Fatalf("checkpoint left after the completed day: %v", err)
 			}
 			if mdl2.dailyCalls.Load() != int64(totalN-(cancelAtU-1)) {
 				t.Fatalf("resume daily calls = %d, want %d", mdl2.dailyCalls.Load(), totalN-(cancelAtU-1))
@@ -1010,10 +1028,10 @@ func TestDailyContextCancelFlushesDirtyCheckpointWithoutModelPause(t *testing.T)
 	}
 }
 
-// TestDailyDirtyDetectionFlushesClearedRejectionsAndClaimsMarkerOnCancel verifies that
-// units whose only Stage 2 state mutation is clearing a claims reread backup/marker or
-// removing stale unparsed rejections still mark dirtyUnits so cancellation flushes them.
-func TestDailyDirtyDetectionFlushesClearedRejectionsAndClaimsMarkerOnCancel(t *testing.T) {
+// TestDailyCancelThenResumeClearsRejectionsAndClaimsMarker verifies that a cancelled pass
+// writes nothing to state.json even when a unit only cleared a claims reread backup or a
+// stale unparsed rejection, and that the pass resuming it clears both on disk with its commit.
+func TestDailyCancelThenResumeClearsRejectionsAndClaimsMarker(t *testing.T) {
 	const day = "2026-12-06"
 
 	t.Run("claims_backup_cleared_on_unchanged_unit", func(t *testing.T) {
@@ -1065,8 +1083,12 @@ func TestDailyDirtyDetectionFlushesClearedRejectionsAndClaimsMarkerOnCancel(t *t
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("RunDaily err = %v, want context.Canceled", err)
 		}
-		if got := c.St.StateSaveCount() - stateBefore; got != 1 {
-			t.Fatalf("shutdown state saves after claims backup change = %d, want 1", got)
+		if got := c.St.StateSaveCount() - stateBefore; got != 0 {
+			t.Fatalf("shutdown state saves after claims backup change = %d, want 0", got)
+		}
+		resume := openTieredMeadowCurator(t, dir, kb2, &synthMeadowModel{clock: clock}, clock, 1, false)
+		if _, err := resume.RunDaily(context.Background(), day, false); err != nil {
+			t.Fatalf("resume RunDaily failed: %v", err)
 		}
 
 		re, err := store.Open(dir)
@@ -1075,7 +1097,7 @@ func TestDailyDirtyDetectionFlushesClearedRejectionsAndClaimsMarkerOnCancel(t *t
 		}
 		defer re.Close()
 		if claimsRereadBackupHas(re.S, roundKey, "chats/meadow-cove-001", day) {
-			t.Fatal("stale claims reread backup remained on disk after cancel flush")
+			t.Fatal("stale claims reread backup remained on disk after the resumed commit")
 		}
 	})
 
@@ -1167,6 +1189,10 @@ func TestDailyDirtyDetectionFlushesClearedRejectionsAndClaimsMarkerOnCancel(t *t
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("RunDaily err = %v, want context.Canceled", err)
 		}
+		c3 := openTieredMeadowCurator(t, dir, kb, &synthMeadowModel{clock: clock}, clock, 1, false)
+		if _, err := c3.RunDaily(context.Background(), day, false); err != nil {
+			t.Fatalf("resume RunDaily failed: %v", err)
+		}
 
 		re, err := store.Open(dir)
 		if err != nil {
@@ -1175,7 +1201,7 @@ func TestDailyDirtyDetectionFlushesClearedRejectionsAndClaimsMarkerOnCancel(t *t
 		defer re.Close()
 		for _, r := range re.S.Rejections {
 			if r.Key == priorKey {
-				t.Fatalf("stale unparsed rejection %+v remained on disk after cancel flush", r)
+				t.Fatalf("stale unparsed rejection %+v remained on disk after the resumed commit", r)
 			}
 		}
 	})
