@@ -136,6 +136,9 @@ func TestMemoryChangedAllWritePathsEmitNotifications(t *testing.T) {
 	}
 	assertNotifiedMonotonic(t, "markWrongTool(busy LiveDelta)", flush(), &lastGen)
 	unlockPrimary()
+	// The busy mark scheduled a background drain; its save releases the store lock while writing, so let it finish
+	// before the later steps count their own publishes.
+	a.deltaDrainWG.Wait()
 
 	// 3. Direct LiveDelta append hook (Fast-Path / MarkWrongLiveDelta channel).
 	if _, err := a.c.MarkWrongLiveDelta([]string{entryID3}, "assistant", "synthetic delta"); err != nil {
@@ -202,6 +205,7 @@ func TestMemoryChangedAllWritePathsEmitNotifications(t *testing.T) {
 	assertNotifiedMonotonic(t, "v4Action(ledger:retire)", flush(), &lastGen)
 
 	// 9. UI page action mem:confirm (must Publish exactly once, not twice).
+	a.deltaDrainWG.Wait() // no background drain may publish inside the counted window
 	_ = takePublishes()
 	req := &ext.UIRequest{
 		UIParams: wire.UIParams{
