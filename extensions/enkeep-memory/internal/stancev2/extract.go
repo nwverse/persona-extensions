@@ -36,6 +36,7 @@ type ExtractResult struct {
 	ShortRebuttalAccepted int                 `json:"short_rebuttal_accepted,omitempty"`
 	DualTrackOtherBlocked int                 `json:"dual_track_other_blocked,omitempty"`
 	AIRuleBlocked         int                 `json:"ai_rule_blocked,omitempty"`
+	PrivacyBlocked        int                 `json:"privacy_blocked,omitempty"`
 	Windowed              bool                `json:"windowed,omitempty"`
 	SkippedMetadataOnly   bool                `json:"skipped_metadata_only,omitempty"`
 	Model                 string              `json:"model,omitempty"`
@@ -67,12 +68,13 @@ type extractOutputPayload struct {
 
 // ExtractUnit extracts and dual-track-gates exchange-pair StanceEvents from a
 // single Unit with ZERO historical records injected. It strictly enforces the
-// non-GPT model allowlist, StrictModels=true, and post-response chain checking.
-func ExtractUnit(ctx context.Context, m model.Model, rt *model.Route, u Unit) (ExtractResult, error) {
+// non-GPT model allowlist, StrictModels=true, post-response chain checking, and
+// optional post-extraction privacy filtering.
+func ExtractUnit(ctx context.Context, m model.Model, rt *model.Route, u Unit, privateKeywords ...string) (ExtractResult, error) {
 	if u.IsMetadataOnly() {
 		return ExtractResult{SkippedMetadataOnly: true}, nil
 	}
-	if strings.TrimSpace(u.Body) == "" {
+	if strings.TrimSpace(u.Body) == "" && len(u.BodyLines) == 0 {
 		return ExtractResult{SkippedMetadataOnly: true}, nil
 	}
 	if m == nil {
@@ -87,7 +89,7 @@ func ExtractUnit(ctx context.Context, m model.Model, rt *model.Route, u Unit) (E
 		return ExtractResult{SkippedMetadataOnly: true}, nil
 	}
 
-	spkCtx := speakerContextForUnit(u, body)
+	spkCtx := speakerContextForUnit(u, body, privateKeywords)
 	payload := extractInputPayload{
 		Unit: extractUnitView{
 			Source:          spkCtx.Source,
@@ -154,10 +156,13 @@ func ExtractUnit(ctx context.Context, m model.Model, rt *model.Route, u Unit) (E
 				Reason:    outcome.Reject,
 			})
 			switch outcome.Reject {
-			case RejectOtherSpeakerAttributed, RejectStimulusAttributedToSelf:
+			case RejectOtherSpeakerAttributed, RejectStimulusAttributedToSelf,
+				RejectShortRebuttalAmbiguous, RejectShortRebuttalUnadjacent:
 				res.DualTrackOtherBlocked++
 			case RejectAIOperationRule:
 				res.AIRuleBlocked++
+			case RejectPrivacyKeyword:
+				res.PrivacyBlocked++
 			}
 			continue
 		}
@@ -210,7 +215,7 @@ func completeNoGPT(ctx context.Context, m model.Model, rt *model.Route, req mode
 	return resp, nil
 }
 
-func speakerContextForUnit(u Unit, body string) SpeakerContext {
+func speakerContextForUnit(u Unit, body string, privateKeywords []string) SpeakerContext {
 	status := normalizeEpistemicAuth(u.SpeakerStatus)
 	if status == "" {
 		if u.SpeakerVerified {
@@ -237,7 +242,9 @@ func speakerContextForUnit(u Unit, body string) SpeakerContext {
 		RecordedAt:      strings.TrimSpace(u.UpdatedAt),
 		OwnerLines:      u.OwnerLines,
 		OtherLines:      u.OtherLines,
+		BodyLines:       u.BodyLines,
 		UnitBody:        body,
+		PrivateKeywords: privateKeywords,
 	}
 }
 

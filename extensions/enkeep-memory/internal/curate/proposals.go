@@ -1291,15 +1291,15 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 		return false
 	}
 	sidecarDir := strings.TrimSpace(c.St.Dir)
-	runSidecarForget := false
 	defer func() {
-		if !runSidecarForget {
-			return
-		}
+		// Unconditionally purge forgotten sources from the isolated stance-v2
+		// sidecar AFTER c.St.Unlock() and STILL inside c.runMu, regardless of
+		// whether the primary forget path returned early. Keep primary removed
+		// count untouched and log sidecar removals separately.
 		if sv2Removed, sv2Err := forgetStanceV2Sidecar(sidecarDir, from); sv2Err != nil {
 			err = errors.Join(err, sv2Err)
-		} else {
-			removed += sv2Removed
+		} else if sv2Removed > 0 {
+			c.logf("enkeep-memory: forget sources purged %d stance-v2 sidecar record(s)", sv2Removed)
 		}
 	}()
 	c.St.Lock()
@@ -1358,7 +1358,6 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 	if removed > 0 || stateChanged {
 		memguard.Reclaim("forget")
 	}
-	runSidecarForget = true
 	return removed, err
 }
 

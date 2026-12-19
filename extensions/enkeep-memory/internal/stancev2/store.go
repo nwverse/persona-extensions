@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -121,9 +122,31 @@ func AcquireFileLock(dataDir string) (func(), error) {
 	}, nil
 }
 
+// cleanupOrphanTmpFilesLocked removes leftover hidden temporary files left by
+// a prior crash mid-atomic-write inside stance-shadow-v2/ and archive/.
+// Caller MUST hold stance-v2.lock so no active writer is racing.
+func cleanupOrphanTmpFilesLocked(dataDir string) {
+	for _, dir := range []string{StoreDir(dataDir), ArchivePath(dataDir)} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, de := range entries {
+			if de.IsDir() {
+				continue
+			}
+			name := de.Name()
+			if strings.HasPrefix(name, ".") && strings.HasSuffix(name, ".tmp") {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+		}
+	}
+}
+
 // LoadEventsAndRepair reads all archived events and active events.jsonl,
-// automatically truncating any torn trailing line in events.jsonl left by an
-// abrupt crash mid-append. Returns repaired=true when events.jsonl was truncated.
+// automatically truncating any torn trailing line in events.jsonl and
+// quarantining any mid-file corrupt lines to events.corrupt-*.jsonl (0600)
+// so neither daily runs nor ForgetSources are ever permanently bricked.
 func LoadEventsAndRepair(dataDir string) ([]StanceEvent, bool, error) {
 	var all []StanceEvent
 	seenID := make(map[string]bool)
@@ -203,6 +226,13 @@ func LoadEventsReadOnly(dataDir string) ([]StanceEvent, bool, error) {
 	return all, torn, nil
 }
 
+// loadActiveEventsFile scans events.jsonl.
+//   - Trailing incomplete/unparseable line (even followed by blank lines): repaired
+//     by truncating cleanly to the exact byte offset of the last valid record.
+//   - Mid-file corrupt line (followed by valid records): when repair=true, bad
+//     lines are quarantined to events.corrupt-<ts>.jsonl (0600) and events.jsonl
+//     is atomically rewritten with the valid records so ForgetSources and daily
+//     passes never brick permanently.
 func loadActiveEventsFile(path string, repair bool) ([]StanceEvent, bool, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -214,11 +244,12 @@ func loadActiveEventsFile(path string, repair bool) ([]StanceEvent, bool, error)
 
 	br := bufio.NewReaderSize(f, 64*1024)
 	var (
-		events     []StanceEvent
-		validEnd   int64
-		offset     int64
-		needsTrunc bool
-		pendingErr error
+		events        []StanceEvent
+		validEnd      int64
+		offset        int64
+		needsTrunc    bool
+		corruptMid    [][]byte
+		pendingBadRaw []byte
 	)
 	for {
 		line, rerr := readRawLineBounded(br, maxEventLineBytes)
@@ -227,33 +258,40 @@ func loadActiveEventsFile(path string, repair bool) ([]StanceEvent, bool, error)
 		trimmed := bytes.TrimSpace(line)
 
 		if len(trimmed) == 0 {
-			if hasNL {
-				offset += lineLen
-				validEnd = offset
-			} else if lineLen > 0 {
-				needsTrunc = true
+			offset += lineLen
+			if len(pendingBadRaw) == 0 && len(corruptMid) == 0 {
+				if hasNL {
+					validEnd = offset
+				} else if lineLen > 0 {
+					needsTrunc = true
+				}
 			}
 		} else {
-			if pendingErr != nil {
-				_ = f.Close()
-				return nil, false, fmt.Errorf("stancev2 events.jsonl corrupt record before EOF: %w", pendingErr)
+			if len(pendingBadRaw) > 0 {
+				// A valid or subsequent non-empty line follows a bad line -> mid-file corruption.
+				corruptMid = append(corruptMid, pendingBadRaw)
+				pendingBadRaw = nil
 			}
 			var ev StanceEvent
 			if uerr := json.Unmarshal(trimmed, &ev); uerr != nil {
+				offset += lineLen
 				if errors.Is(rerr, io.EOF) {
+					// Unparseable final line at EOF -> torn tail.
 					needsTrunc = true
 					break
 				}
-				pendingErr = uerr
+				pendingBadRaw = bytes.Clone(trimmed)
 			} else if !hasNL && errors.Is(rerr, io.EOF) {
-				// Complete-looking JSON without trailing newline at EOF is treated as
-				// an incomplete append and truncated cleanly.
+				// Complete-looking JSON without trailing newline at EOF -> incomplete append.
+				offset += lineLen
 				needsTrunc = true
 				break
 			} else {
 				events = append(events, ev)
 				offset += lineLen
-				validEnd = offset
+				if len(corruptMid) == 0 {
+					validEnd = offset
+				}
 			}
 		}
 
@@ -268,10 +306,25 @@ func loadActiveEventsFile(path string, repair bool) ([]StanceEvent, bool, error)
 	if cerr := f.Close(); cerr != nil {
 		return nil, false, cerr
 	}
-	if pendingErr != nil {
-		// The unparseable line was the final non-empty line before EOF -> torn tail.
+	if len(pendingBadRaw) > 0 {
+		// Unparseable line was indeed the last non-empty line before EOF -> torn tail.
 		needsTrunc = true
 	}
+
+	if len(corruptMid) > 0 {
+		if !repair {
+			return events, true, nil
+		}
+		subDir := filepath.Dir(path)
+		if qerr := writeQuarantineLines(subDir, corruptMid); qerr != nil {
+			return nil, false, fmt.Errorf("stancev2 quarantine corrupt lines: %w", qerr)
+		}
+		if werr := writeEventsJSONLAtomic(subDir, events); werr != nil {
+			return nil, false, fmt.Errorf("stancev2 rewrite after quarantine: %w", werr)
+		}
+		return events, true, nil
+	}
+
 	if needsTrunc && repair {
 		if err := os.Truncate(path, validEnd); err != nil {
 			return nil, false, fmt.Errorf("stancev2 repair truncate %s: %w", EventsFile, err)
@@ -279,6 +332,19 @@ func loadActiveEventsFile(path string, repair bool) ([]StanceEvent, bool, error)
 		_ = os.Chmod(path, 0o600)
 	}
 	return events, needsTrunc, nil
+}
+
+func writeQuarantineLines(subDir string, lines [][]byte) error {
+	if len(lines) == 0 {
+		return nil
+	}
+	var buf bytes.Buffer
+	for _, ln := range lines {
+		buf.Write(ln)
+		buf.WriteByte('\n')
+	}
+	name := fmt.Sprintf("events.corrupt-%d.jsonl", time.Now().UTC().UnixNano())
+	return writeBytesAtomic(subDir, name, buf.Bytes())
 }
 
 func readRawLineBounded(br *bufio.Reader, maxBytes int) ([]byte, error) {
@@ -296,7 +362,7 @@ func readRawLineBounded(br *bufio.Reader, maxBytes int) ([]byte, error) {
 	}
 }
 
-func loadArchiveEvents(dataDir string) ([]StanceEvent, error) {
+func listArchiveFiles(dataDir string) ([]string, error) {
 	archDir := ArchivePath(dataDir)
 	entries, err := os.ReadDir(archDir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -312,7 +378,14 @@ func loadArchiveEvents(dataDir string) ([]StanceEvent, error) {
 		}
 	}
 	sort.Strings(files)
+	return files, nil
+}
 
+func loadArchiveEvents(dataDir string) ([]StanceEvent, error) {
+	files, err := listArchiveFiles(dataDir)
+	if err != nil {
+		return nil, err
+	}
 	var out []StanceEvent
 	for _, fp := range files {
 		evs, rerr := readGzipEventsFile(fp)
@@ -359,9 +432,181 @@ func readGzipEventsFile(path string) ([]StanceEvent, error) {
 	return out, nil
 }
 
+// buildSeenIndexesFromSnapshot constructs O(1) dedup maps from the bounded
+// metadata stored in positions.json (zero full-history or archive reads).
+func buildSeenIndexesFromSnapshot(snap *PositionsSnapshot) (seenID, seenIdem map[string]bool) {
+	seenID = make(map[string]bool, len(snap.RecentEventIDs)+len(snap.Positions)*2)
+	seenIdem = make(map[string]bool, len(snap.RecentIdempotency))
+	for _, id := range snap.RecentEventIDs {
+		if id != "" {
+			seenID[id] = true
+		}
+	}
+	for _, p := range snap.Positions {
+		if p == nil {
+			continue
+		}
+		for _, id := range p.EventIDs {
+			if id != "" {
+				seenID[id] = true
+			}
+		}
+	}
+	for _, k := range snap.RecentIdempotency {
+		if k != "" {
+			seenIdem[k] = true
+		}
+	}
+	return seenID, seenIdem
+}
+
+func appendBoundedWindow(slice []string, item string, limit int) []string {
+	if item == "" {
+		return slice
+	}
+	slice = append(slice, item)
+	if limit > 0 && len(slice) > limit {
+		slice = slice[len(slice)-limit:]
+	}
+	return slice
+}
+
+// AppendAndFoldIncrementalLocked performs an O(len(incoming)) append and
+// incremental fold under stance-v2.lock without ever re-reading full history or
+// decompressing archive/*.jsonl.gz.
+//
+// When positions.json does not yet exist while events.jsonl already has records
+// (first bootstrap or recovery after manual deletion of positions.json), it runs
+// one full repair+fold bootstrap and persists LastSeq + RecentEventIDs so all
+// subsequent commits stay O(1) in history size.
+func AppendAndFoldIncrementalLocked(
+	ctx context.Context,
+	dataDir string,
+	incoming []StanceEvent,
+	asOf time.Time,
+) ([]StanceEvent, *PositionsSnapshot, FoldStats, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, nil, FoldStats{}, ctx.Err()
+	}
+	sub := StoreDir(dataDir)
+	if sub == "" {
+		return nil, nil, FoldStats{}, errors.New("stancev2 data dir is empty")
+	}
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		return nil, nil, FoldStats{}, err
+	}
+	cleanupOrphanTmpFilesLocked(dataDir)
+
+	snap, snapExists, err := loadPositionsWithExistence(dataDir)
+	if err != nil {
+		return nil, nil, FoldStats{}, err
+	}
+
+	// Bootstrap positions.json once if missing while events exist on disk.
+	if !snapExists {
+		if _, stErr := os.Stat(EventsPath(dataDir)); stErr == nil {
+			bootSnap, _, berr := FoldAndSavePositionsLocked(dataDir, asOf)
+			if berr != nil {
+				return nil, nil, FoldStats{}, berr
+			}
+			snap = bootSnap
+		}
+	}
+
+	now := asOf.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
+	// Cross-month rotation check before appending new month's events.
+	curMonth := now.Format("2006-01")
+	if snap.ActiveMonth != "" && snap.ActiveMonth != curMonth {
+		_ = rotateActiveEventsLocked(dataDir, snap.ActiveMonth, now)
+	}
+
+	seenID, seenIdem := buildSeenIndexesFromSnapshot(snap)
+	maxSeq := snap.LastSeq
+
+	var toAppend []StanceEvent
+	for _, raw := range incoming {
+		ev := raw.Clone()
+		if ev.EventID == "" {
+			ev.EventID = DeterministicEventID(ev)
+		}
+		if seenID[ev.EventID] {
+			continue
+		}
+		if ev.IdempotencyKey != "" && seenIdem[ev.IdempotencyKey] {
+			continue
+		}
+		maxSeq++
+		ev.Seq = maxSeq
+		seenID[ev.EventID] = true
+		if ev.IdempotencyKey != "" {
+			seenIdem[ev.IdempotencyKey] = true
+		}
+		toAppend = append(toAppend, ev)
+	}
+	if len(toAppend) == 0 {
+		return nil, snap, FoldStats{}, nil
+	}
+
+	if ctx != nil && ctx.Err() != nil {
+		return nil, snap, FoldStats{}, ctx.Err()
+	}
+
+	// Append only the new events (single O_APPEND write + fsync).
+	path := EventsPath(dataDir)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, snap, FoldStats{}, fmt.Errorf("open %s: %w", EventsFile, err)
+	}
+	var buf bytes.Buffer
+	for _, ev := range toAppend {
+		b, merr := json.Marshal(ev)
+		if merr != nil {
+			_ = f.Close()
+			return nil, snap, FoldStats{}, fmt.Errorf("marshal stancev2 event: %w", merr)
+		}
+		buf.Write(b)
+		buf.WriteByte('\n')
+	}
+	if _, err := f.Write(buf.Bytes()); err != nil {
+		_ = f.Close()
+		return nil, snap, FoldStats{}, fmt.Errorf("append %s: %w", EventsFile, err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return nil, snap, FoldStats{}, fmt.Errorf("sync %s: %w", EventsFile, err)
+	}
+	if err := f.Close(); err != nil {
+		return nil, snap, FoldStats{}, err
+	}
+
+	// Incrementally fold ONLY the newly appended events onto the in-memory snapshot.
+	stats := FoldEventsIncremental(snap.Positions, toAppend, now)
+	snap.LastSeq = maxSeq
+	snap.UpdatedAt = now.Format(time.RFC3339)
+	snap.ActiveMonth = curMonth
+	for _, ev := range toAppend {
+		snap.RecentEventIDs = appendBoundedWindow(snap.RecentEventIDs, ev.EventID, DefaultMaxRecentSeenIDs)
+		if ev.IdempotencyKey != "" {
+			snap.RecentIdempotency = appendBoundedWindow(snap.RecentIdempotency, ev.IdempotencyKey, DefaultMaxRecentSeenIDs)
+		}
+	}
+	snap.Summary = SummarizePositions(snap.Positions)
+	if err := writeJSONAtomic(sub, PositionsFile, snap); err != nil {
+		return toAppend, snap, stats, err
+	}
+
+	// Size-based streaming gzip rotation after durable positions commit.
+	_ = maybeRotateEventsBySizeLocked(dataDir, now)
+	return toAppend, snap, stats, nil
+}
+
 // AppendEventsLocked appends events to events.jsonl while the caller holds
-// stance-v2.lock, assigning monotonic Seq values and deduplicating by EventID
-// and IdempotencyKey.
+// stance-v2.lock, using positions.json's LastSeq + RecentEventIDs index (when
+// available) to avoid re-reading full archive history.
 func AppendEventsLocked(dataDir string, incoming []StanceEvent) ([]StanceEvent, error) {
 	if len(incoming) == 0 {
 		return nil, nil
@@ -374,22 +619,32 @@ func AppendEventsLocked(dataDir string, incoming []StanceEvent) ([]StanceEvent, 
 		return nil, err
 	}
 
-	existing, _, err := LoadEventsAndRepair(dataDir)
+	snap, snapExists, err := loadPositionsWithExistence(dataDir)
 	if err != nil {
 		return nil, err
 	}
-	seenID := make(map[string]bool, len(existing))
-	seenIdem := make(map[string]bool, len(existing))
+	var seenID, seenIdem map[string]bool
 	var maxSeq uint64
-	for _, ev := range existing {
-		if ev.EventID != "" {
-			seenID[ev.EventID] = true
+	if snapExists && snap.LastSeq > 0 {
+		seenID, seenIdem = buildSeenIndexesFromSnapshot(snap)
+		maxSeq = snap.LastSeq
+	} else {
+		existing, _, lerr := LoadEventsAndRepair(dataDir)
+		if lerr != nil {
+			return nil, lerr
 		}
-		if ev.IdempotencyKey != "" {
-			seenIdem[ev.IdempotencyKey] = true
-		}
-		if ev.Seq > maxSeq {
-			maxSeq = ev.Seq
+		seenID = make(map[string]bool, len(existing))
+		seenIdem = make(map[string]bool, len(existing))
+		for _, ev := range existing {
+			if ev.EventID != "" {
+				seenID[ev.EventID] = true
+			}
+			if ev.IdempotencyKey != "" {
+				seenIdem[ev.IdempotencyKey] = true
+			}
+			if ev.Seq > maxSeq {
+				maxSeq = ev.Seq
+			}
 		}
 	}
 
@@ -444,23 +699,45 @@ func AppendEventsLocked(dataDir string, incoming []StanceEvent) ([]StanceEvent, 
 		return nil, err
 	}
 
-	// Best-effort rolling gzip archive when active events.jsonl exceeds threshold.
-	_ = maybeRotateEventsLocked(dataDir, time.Now().UTC())
+	// Keep positions.json dedup metadata in sync if positions.json already existed.
+	if snapExists {
+		snap.LastSeq = maxSeq
+		for _, ev := range toAppend {
+			snap.RecentEventIDs = appendBoundedWindow(snap.RecentEventIDs, ev.EventID, DefaultMaxRecentSeenIDs)
+			if ev.IdempotencyKey != "" {
+				snap.RecentIdempotency = appendBoundedWindow(snap.RecentIdempotency, ev.IdempotencyKey, DefaultMaxRecentSeenIDs)
+			}
+		}
+		_ = writeJSONAtomic(sub, PositionsFile, snap)
+	}
+
+	_ = maybeRotateEventsBySizeLocked(dataDir, time.Now().UTC())
 	return toAppend, nil
 }
 
-func maybeRotateEventsLocked(dataDir string, now time.Time) error {
+func maybeRotateEventsBySizeLocked(dataDir string, now time.Time) error {
 	path := EventsPath(dataDir)
 	fi, err := os.Stat(path)
 	if err != nil || fi.Size() < maxEventsFileBytes {
+		return nil
+	}
+	return rotateActiveEventsLocked(dataDir, now.UTC().Format("2006-01"), now)
+}
+
+func rotateActiveEventsLocked(dataDir, monthLabel string, now time.Time) error {
+	path := EventsPath(dataDir)
+	fi, err := os.Stat(path)
+	if err != nil || fi.Size() == 0 {
 		return nil
 	}
 	archDir := ArchivePath(dataDir)
 	if err := os.MkdirAll(archDir, 0o700); err != nil {
 		return err
 	}
-	month := now.UTC().Format("2006-01")
-	target := filepath.Join(archDir, fmt.Sprintf("events-%s-%d.jsonl.gz", month, now.UTC().UnixNano()))
+	if strings.TrimSpace(monthLabel) == "" {
+		monthLabel = now.UTC().Format("2006-01")
+	}
+	target := filepath.Join(archDir, fmt.Sprintf("events-%s-%d.jsonl.gz", monthLabel, now.UTC().UnixNano()))
 
 	src, err := os.Open(path)
 	if err != nil {
@@ -505,7 +782,6 @@ func maybeRotateEventsLocked(dataDir string, now time.Time) error {
 		return err
 	}
 	syncDir(archDir)
-	// Truncate active events.jsonl cleanly after archive is durably renamed.
 	if err := os.Truncate(path, 0); err != nil {
 		return err
 	}
@@ -514,16 +790,27 @@ func maybeRotateEventsLocked(dataDir string, now time.Time) error {
 }
 
 // FoldAndSavePositionsLocked deterministically folds all events into positions.json
-// and writes the snapshot atomically (0600). Caller must hold stance-v2.lock.
+// and writes the snapshot atomically (0600). Used on startup repair, ForgetSources,
+// or explicit full rebuilds (NOT on every unit commit). Caller must hold stance-v2.lock.
 func FoldAndSavePositionsLocked(dataDir string, asOf time.Time) (*PositionsSnapshot, FoldStats, error) {
 	events, _, err := LoadEventsAndRepair(dataDir)
 	if err != nil {
 		return nil, FoldStats{}, err
 	}
+	return foldSliceAndSavePositionsLocked(dataDir, events, asOf)
+}
+
+func foldSliceAndSavePositionsLocked(dataDir string, events []StanceEvent, asOf time.Time) (*PositionsSnapshot, FoldStats, error) {
 	var lastSeq uint64
+	recentIDs := make([]string, 0, min(len(events), DefaultMaxRecentSeenIDs))
+	recentIdem := make([]string, 0, min(len(events), DefaultMaxRecentSeenIDs))
 	for _, ev := range events {
 		if ev.Seq > lastSeq {
 			lastSeq = ev.Seq
+		}
+		recentIDs = appendBoundedWindow(recentIDs, ev.EventID, DefaultMaxRecentSeenIDs)
+		if ev.IdempotencyKey != "" {
+			recentIdem = appendBoundedWindow(recentIdem, ev.IdempotencyKey, DefaultMaxRecentSeenIDs)
 		}
 	}
 	positions, stats := FoldEvents(events, asOf)
@@ -532,11 +819,14 @@ func FoldAndSavePositionsLocked(dataDir string, asOf time.Time) (*PositionsSnaps
 		now = time.Now().UTC()
 	}
 	snap := &PositionsSnapshot{
-		Version:   StateVersion,
-		UpdatedAt: now.Format(time.RFC3339),
-		LastSeq:   lastSeq,
-		Positions: positions,
-		Summary:   SummarizePositions(positions),
+		Version:           StateVersion,
+		UpdatedAt:         now.Format(time.RFC3339),
+		LastSeq:           lastSeq,
+		ActiveMonth:       now.Format("2006-01"),
+		RecentEventIDs:    recentIDs,
+		RecentIdempotency: recentIdem,
+		Positions:         positions,
+		Summary:           SummarizePositions(positions),
 	}
 	if err := writeJSONAtomic(StoreDir(dataDir), PositionsFile, snap); err != nil {
 		return nil, stats, err
@@ -546,23 +836,28 @@ func FoldAndSavePositionsLocked(dataDir string, asOf time.Time) (*PositionsSnaps
 
 // LoadPositions reads positions.json read-only without acquiring the file lock.
 func LoadPositions(dataDir string) (*PositionsSnapshot, error) {
+	snap, _, err := loadPositionsWithExistence(dataDir)
+	return snap, err
+}
+
+func loadPositionsWithExistence(dataDir string) (*PositionsSnapshot, bool, error) {
 	empty := &PositionsSnapshot{
 		Version:   StateVersion,
 		Positions: make(map[string]*Position),
 	}
 	if strings.TrimSpace(dataDir) == "" {
-		return empty, nil
+		return empty, false, nil
 	}
 	raw, err := os.ReadFile(PositionsPath(dataDir))
 	if errors.Is(err, os.ErrNotExist) {
-		return empty, nil
+		return empty, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var snap PositionsSnapshot
 	if err := json.Unmarshal(raw, &snap); err != nil {
-		return nil, fmt.Errorf("decode %s: %w", PositionsFile, err)
+		return nil, false, fmt.Errorf("decode %s: %w", PositionsFile, err)
 	}
 	if snap.Positions == nil {
 		snap.Positions = make(map[string]*Position)
@@ -570,7 +865,7 @@ func LoadPositions(dataDir string) (*PositionsSnapshot, error) {
 	if snap.Version == 0 {
 		snap.Version = StateVersion
 	}
-	return &snap, nil
+	return &snap, true, nil
 }
 
 // LoadProcessedRefs reads processed-refs.json read-only.
@@ -652,12 +947,18 @@ func AppendDailyMetricLocked(dataDir string, m DailyMetric) error {
 	return f.Close()
 }
 
-// ForgetSources removes all events and processed-ref fingerprints matching
-// match(ref) from <dataDir>/stance-shadow-v2/ and deterministically refolds
-// positions.json.
+// ForgetSources removes all events, processed-ref fingerprints, and any residual
+// position references matching match(ref) from <dataDir>/stance-shadow-v2/.
 //
-// Zero-hit guarantee: when no directory exists or zero refs match, ForgetSources
-// performs ZERO disk writes (leaving all files and mtimes untouched).
+// Crash-safety & bounded-memory guarantees:
+//   - Scans positions.SourceRefs as well as events/processed-refs so crash-left
+//     positions residues are self-healed even when events were already pruned.
+//   - Zero-hit guarantee: when no directory exists or zero refs match across
+//     events, archives, processed-refs, and positions, performs ZERO disk writes.
+//   - Cleans up any stale orphan .*.tmp files under lock before writing.
+//   - Streams archive files one by one (never retaining multiple archives in RAM),
+//     writing the clean positions.json FIRST before mutating events/archives so
+//     readers never observe forgotten propositions after a mid-forget crash.
 func ForgetSources(dataDir string, match func(ref string) bool) (int, error) {
 	if strings.TrimSpace(dataDir) == "" || match == nil {
 		return 0, nil
@@ -675,7 +976,7 @@ func ForgetSources(dataDir string, match func(ref string) bool) (int, error) {
 	}
 	defer release()
 
-	// 1. Inspect processed-refs.json
+	// 1. Inspect processed-refs.json (read-only).
 	proc, err := LoadProcessedRefs(dataDir)
 	if err != nil {
 		return 0, err
@@ -687,119 +988,221 @@ func ForgetSources(dataDir string, match func(ref string) bool) (int, error) {
 		}
 	}
 
-	// 2. Inspect active events.jsonl (read-only first so zero-hit makes zero writes)
+	// 2. Inspect existing positions.json for any crash-residual SourceRefs (read-only).
+	existingPos, posExists, err := loadPositionsWithExistence(dataDir)
+	if err != nil {
+		return 0, err
+	}
+	posHits := 0
+	if posExists {
+		for _, p := range existingPos.Positions {
+			if p == nil {
+				continue
+			}
+			for _, ref := range p.SourceRefs {
+				if match(ref) {
+					posHits++
+					break
+				}
+			}
+		}
+	}
+
+	// 3. Inspect active events.jsonl (read-only first).
 	activeEvents, _, err := loadActiveEventsFile(EventsPath(dataDir), false)
 	if err != nil {
 		return 0, err
 	}
-	var keptActive []StanceEvent
 	removedActive := 0
 	for _, ev := range activeEvents {
 		if match(ev.Ref) {
 			removedActive++
-			continue
 		}
-		keptActive = append(keptActive, ev)
 	}
 
-	// 3. Inspect archive/*.jsonl.gz
-	type archUpdate struct {
-		path    string
-		kept    []StanceEvent
-		removed int
+	// 4. Stream-scan archive files one by one to check hits without holding all
+	//    archive contents in memory simultaneously.
+	archFiles, err := listArchiveFiles(dataDir)
+	if err != nil {
+		return 0, err
 	}
-	var archUpdates []archUpdate
+	var hitArchives []string
 	removedArch := 0
-	archDir := ArchivePath(dataDir)
-	if entries, rerr := os.ReadDir(archDir); rerr == nil {
-		for _, de := range entries {
-			if de.IsDir() || !strings.HasPrefix(de.Name(), "events-") || !strings.HasSuffix(de.Name(), ".jsonl.gz") {
-				continue
-			}
-			fp := filepath.Join(archDir, de.Name())
-			evs, gerr := readGzipEventsFile(fp)
-			if gerr != nil {
-				return 0, gerr
-			}
-			var kept []StanceEvent
-			rem := 0
-			for _, ev := range evs {
-				if match(ev.Ref) {
-					rem++
-					continue
-				}
-				kept = append(kept, ev)
-			}
-			if rem > 0 {
-				removedArch += rem
-				archUpdates = append(archUpdates, archUpdate{path: fp, kept: kept, removed: rem})
-			}
+	for _, fp := range archFiles {
+		rem, serr := countArchiveMatches(fp, match)
+		if serr != nil {
+			return 0, serr
+		}
+		if rem > 0 {
+			removedArch += rem
+			hitArchives = append(hitArchives, fp)
 		}
 	}
 
 	totalRemoved := removedActive + removedArch + len(removedRefs)
-	if totalRemoved == 0 {
-		// Strictly zero disk writes on zero hits.
+	if totalRemoved == 0 && posHits == 0 {
+		// Strictly zero disk writes on zero hits (preserves all file mtimes).
 		return 0, nil
 	}
 
-	// Rewrite affected archives atomically.
-	for _, au := range archUpdates {
-		if len(au.kept) == 0 {
-			if err := os.Remove(au.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return 0, err
-			}
-			continue
-		}
-		if err := writeGzipEventsAtomic(au.path, au.kept); err != nil {
+	// Clean up any stale crash-orphan temp files before writing.
+	cleanupOrphanTmpFilesLocked(dataDir)
+
+	// Repair any mid-file corruption in active events.jsonl before rewriting.
+	if removedActive > 0 || posHits > 0 {
+		activeEvents, _, err = loadActiveEventsFile(EventsPath(dataDir), true)
+		if err != nil {
 			return 0, err
 		}
 	}
-	if len(archUpdates) > 0 {
-		syncDir(archDir)
+
+	// 5. Stream-fold surviving events across archives + active into a fresh
+	//    PositionsSnapshot in memory, and write positions.json FIRST so
+	//    even a crash before event/archive rewrites leaves zero forgotten
+	//    propositions in positions.json.
+	now := time.Now().UTC()
+	positions := make(map[string]*Position)
+	var lastSeq uint64
+	recentIDs := make([]string, 0, DefaultMaxRecentSeenIDs)
+	recentIdem := make([]string, 0, DefaultMaxRecentSeenIDs)
+	seenFoldID := make(map[string]bool)
+
+	feedEvent := func(ev StanceEvent) {
+		if match(ev.Ref) {
+			return
+		}
+		id := ev.EventID
+		if id == "" {
+			id = DeterministicEventID(ev)
+			ev.EventID = id
+		}
+		if seenFoldID[id] {
+			return
+		}
+		seenFoldID[id] = true
+		if ev.Seq > lastSeq {
+			lastSeq = ev.Seq
+		}
+		recentIDs = appendBoundedWindow(recentIDs, id, DefaultMaxRecentSeenIDs)
+		if ev.IdempotencyKey != "" {
+			recentIdem = appendBoundedWindow(recentIdem, ev.IdempotencyKey, DefaultMaxRecentSeenIDs)
+		}
+		FoldEventsIncremental(positions, []StanceEvent{ev}, time.Time{})
 	}
 
-	// Rewrite active events.jsonl atomically when changed.
+	for _, fp := range archFiles {
+		if err := streamGzipEvents(fp, feedEvent); err != nil {
+			return 0, err
+		}
+	}
+	var keptActive []StanceEvent
+	for _, ev := range activeEvents {
+		if match(ev.Ref) {
+			continue
+		}
+		keptActive = append(keptActive, ev)
+		feedEvent(ev)
+	}
+	var decayStats FoldStats
+	applyDecayPass(positions, now, &decayStats)
+
+	if removedActive > 0 || removedArch > 0 || posHits > 0 {
+		newSnap := &PositionsSnapshot{
+			Version:           StateVersion,
+			UpdatedAt:         now.Format(time.RFC3339),
+			LastSeq:           lastSeq,
+			ActiveMonth:       now.Format("2006-01"),
+			RecentEventIDs:    recentIDs,
+			RecentIdempotency: recentIdem,
+			Positions:         positions,
+			Summary:           SummarizePositions(positions),
+		}
+		if err := writeJSONAtomic(sub, PositionsFile, newSnap); err != nil {
+			return 0, err
+		}
+	}
+
+	// 6. Stream-rewrite each affected archive file one at a time (bounded memory).
+	for _, fp := range hitArchives {
+		if err := rewriteGzipArchiveStreaming(fp, match); err != nil {
+			return 0, err
+		}
+	}
+	if len(hitArchives) > 0 {
+		syncDir(ArchivePath(dataDir))
+	}
+
+	// 7. Atomically rewrite active events.jsonl when changed.
 	if removedActive > 0 {
 		if err := writeEventsJSONLAtomic(sub, keptActive); err != nil {
 			return 0, err
 		}
 	}
 
-	// Rewrite processed-refs.json atomically when changed.
+	// 8. Atomically rewrite processed-refs.json when changed.
 	if len(removedRefs) > 0 {
 		for _, ref := range removedRefs {
 			delete(proc.Refs, ref)
 		}
-		proc.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		proc.UpdatedAt = now.Format(time.RFC3339)
 		if err := SaveProcessedRefsLocked(dataDir, proc); err != nil {
 			return 0, err
 		}
 	}
 
-	// Deterministically refold positions.json from surviving events.
-	if removedActive > 0 || removedArch > 0 {
-		if _, _, err := FoldAndSavePositionsLocked(dataDir, time.Now().UTC()); err != nil {
-			return 0, err
-		}
+	if totalRemoved == 0 && posHits > 0 {
+		return posHits, nil
 	}
 	return totalRemoved, nil
 }
 
-func writeEventsJSONLAtomic(subDir string, events []StanceEvent) error {
-	var buf bytes.Buffer
-	for _, ev := range events {
-		b, err := json.Marshal(ev)
-		if err != nil {
-			return err
+func countArchiveMatches(path string, match func(ref string) bool) (int, error) {
+	n := 0
+	err := streamGzipEvents(path, func(ev StanceEvent) {
+		if match(ev.Ref) {
+			n++
 		}
-		buf.Write(b)
-		buf.WriteByte('\n')
-	}
-	return writeBytesAtomic(subDir, EventsFile, buf.Bytes())
+	})
+	return n, err
 }
 
-func writeGzipEventsAtomic(target string, events []StanceEvent) error {
+func streamGzipEvents(path string, fn func(StanceEvent)) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return fmt.Errorf("open gzip %s: %w", filepath.Base(path), err)
+	}
+	defer func() { _ = gz.Close() }()
+
+	br := bufio.NewReaderSize(gz, 64*1024)
+	for {
+		line, rerr := readRawLineBounded(br, maxEventLineBytes)
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) > 0 {
+			var ev StanceEvent
+			if uerr := json.Unmarshal(trimmed, &ev); uerr != nil {
+				return fmt.Errorf("decode %s: %w", filepath.Base(path), uerr)
+			}
+			fn(ev)
+		}
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			return rerr
+		}
+	}
+	return nil
+}
+
+// rewriteGzipArchiveStreaming filters one gzip archive file in streaming fashion
+// (constant memory) and atomically replaces or removes it.
+func rewriteGzipArchiveStreaming(target string, match func(ref string) bool) error {
 	dir := filepath.Dir(target)
 	tmp, err := os.CreateTemp(dir, ".events-arch-*.tmp")
 	if err != nil {
@@ -812,23 +1215,34 @@ func writeGzipEventsAtomic(target string, events []StanceEvent) error {
 		cleanup()
 		return err
 	}
-	gz := gzip.NewWriter(tmp)
-	for _, ev := range events {
+	gzOut := gzip.NewWriter(tmp)
+	keptCount := 0
+	var writeErr error
+	streamErr := streamGzipEvents(target, func(ev StanceEvent) {
+		if writeErr != nil || match(ev.Ref) {
+			return
+		}
 		b, merr := json.Marshal(ev)
 		if merr != nil {
-			_ = gz.Close()
-			_ = tmp.Close()
-			cleanup()
-			return merr
+			writeErr = merr
+			return
 		}
-		if _, werr := gz.Write(append(b, '\n')); werr != nil {
-			_ = gz.Close()
-			_ = tmp.Close()
-			cleanup()
-			return werr
+		if _, werr := gzOut.Write(append(b, '\n')); werr != nil {
+			writeErr = werr
+			return
 		}
+		keptCount++
+	})
+	if streamErr != nil || writeErr != nil {
+		_ = gzOut.Close()
+		_ = tmp.Close()
+		cleanup()
+		if streamErr != nil {
+			return streamErr
+		}
+		return writeErr
 	}
-	if err := gz.Close(); err != nil {
+	if err := gzOut.Close(); err != nil {
 		_ = tmp.Close()
 		cleanup()
 		return err
@@ -842,11 +1256,31 @@ func writeGzipEventsAtomic(target string, events []StanceEvent) error {
 		cleanup()
 		return err
 	}
+	if keptCount == 0 {
+		cleanup()
+		if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
 	if err := os.Rename(tmpPath, target); err != nil {
 		cleanup()
 		return err
 	}
 	return nil
+}
+
+func writeEventsJSONLAtomic(subDir string, events []StanceEvent) error {
+	var buf bytes.Buffer
+	for _, ev := range events {
+		b, err := json.Marshal(ev)
+		if err != nil {
+			return err
+		}
+		buf.Write(b)
+		buf.WriteByte('\n')
+	}
+	return writeBytesAtomic(subDir, EventsFile, buf.Bytes())
 }
 
 func writeJSONAtomic(subDir, filename string, v any) error {
@@ -908,16 +1342,18 @@ func syncDir(dir string) {
 
 // RunOptions controls incremental shadow batch execution.
 type RunOptions struct {
-	Day           string
-	Mode          string
-	SkipProcessed bool
-	DryRun        bool
-	MaxUnits      int
-	Gate          *history.ModelGate
-	MemoryGuard   *history.MemoryGuard
-	YieldFunc     func() bool
-	Now           func() time.Time
-	Logf          func(format string, args ...any)
+	Day             string
+	Mode            string
+	SkipProcessed   bool
+	DryRun          bool
+	MaxUnits        int
+	WallClockBudget time.Duration
+	PrivateKeywords []string
+	Gate            *history.ModelGate
+	MemoryGuard     *history.MemoryGuard
+	YieldFunc       func() bool
+	Now             func() time.Time
+	Logf            func(format string, args ...any)
 }
 
 // BatchReport summarizes one ApplyUnitsUnlocked invocation.
@@ -933,6 +1369,7 @@ type BatchReport struct {
 	ShortRebuttalAccepted    int
 	DualTrackOtherBlocked    int
 	AIRuleBlocked            int
+	PrivacyBlocked           int
 	GateRejected             int
 	LinkerTotal              int
 	LinkerUnlinked           int
@@ -950,8 +1387,10 @@ type BatchReport struct {
 }
 
 // ApplyUnitsUnlocked streams units sequentially OUTSIDE the file lock during
-// model calls, committing each finished unit atomically under stance-v2.lock so
-// ctx cancellation exits cleanly within milliseconds without losing prior units.
+// model calls, committing each finished unit incrementally under stance-v2.lock
+// in O(unit) time without re-reading historical archives. If ctx cancels mid-unit
+// (including mid-linking), the entire in-flight unit is dropped cleanly without
+// partial writes or duplicate records on rerun.
 func ApplyUnitsUnlocked(
 	ctx context.Context,
 	dataDir string,
@@ -961,11 +1400,11 @@ func ApplyUnitsUnlocked(
 	opts RunOptions,
 ) (BatchReport, error) {
 	var rep BatchReport
-	start := time.Now()
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	start := nowFn()
 
 	if rt == nil {
 		rep.ForbiddenGPTBlocked++
@@ -984,6 +1423,11 @@ func ApplyUnitsUnlocked(
 	ranked := RankAndQuotaUnits(units, maxUnits)
 	if len(ranked) == 0 {
 		return rep, nil
+	}
+
+	wallBudget := opts.WallClockBudget
+	if wallBudget < 0 {
+		wallBudget = 0
 	}
 
 	procState, err := LoadProcessedRefs(dataDir)
@@ -1018,6 +1462,11 @@ func ApplyUnitsUnlocked(
 			rep.Yielded = true
 			rep.YieldReason = "context_canceled"
 			batchErr = ctx.Err()
+			break
+		}
+		if wallBudget > 0 && nowFn().Sub(start) >= wallBudget {
+			rep.Yielded = true
+			rep.YieldReason = "wall_clock_budget"
 			break
 		}
 		if opts.YieldFunc != nil && opts.YieldFunc() {
@@ -1067,7 +1516,7 @@ func ApplyUnitsUnlocked(
 		}
 
 		rep.UnitsAttempted++
-		xres, xerr := ExtractUnit(ctx, m, cleanRoute, u)
+		xres, xerr := ExtractUnit(ctx, m, cleanRoute, u, opts.PrivateKeywords...)
 		if releaseGate != nil {
 			releaseGate()
 		}
@@ -1096,12 +1545,18 @@ func ApplyUnitsUnlocked(
 		rep.ShortRebuttalAccepted += xres.ShortRebuttalAccepted
 		rep.DualTrackOtherBlocked += xres.DualTrackOtherBlocked
 		rep.AIRuleBlocked += xres.AIRuleBlocked
+		rep.PrivacyBlocked += xres.PrivacyBlocked
 		rep.GateRejected += len(xres.Rejected)
 
 		// Decoupled linking for each extracted event (outside file lock).
+		// Atomicity: if ctx cancels mid-linking, discard the whole in-flight unit
+		// so partial events are never persisted without processed-refs.
 		linkedEvents := make([]StanceEvent, 0, len(xres.Events))
+		unitCanceled := false
 		for _, ev := range xres.Events {
 			if ctx.Err() != nil {
+				unitCanceled = true
+				batchErr = ctx.Err()
 				break
 			}
 			var linkGateRel func()
@@ -1110,6 +1565,7 @@ func ApplyUnitsUnlocked(
 			if needModel && opts.Gate != nil {
 				rel, gerr := opts.Gate.Acquire(ctx)
 				if gerr != nil {
+					unitCanceled = true
 					batchErr = gerr
 					break
 				}
@@ -1119,6 +1575,11 @@ func ApplyUnitsUnlocked(
 			if linkGateRel != nil {
 				linkGateRel()
 			}
+			if ctx.Err() != nil {
+				unitCanceled = true
+				batchErr = ctx.Err()
+				break
+			}
 			if lerr != nil {
 				rep.Errors++
 				if errors.Is(lerr, stance.ErrNoAllowedModel) {
@@ -1127,7 +1588,6 @@ func ApplyUnitsUnlocked(
 				if opts.Logf != nil {
 					opts.Logf("enkeep-memory: stancev2 link ref=%s failed: %v", u.Ref, lerr)
 				}
-				// Conservative fallback: record event as unlinked rather than dropping or overwriting.
 				ev.LinkerRelation = RelUnlinked
 				rep.LinkerTotal++
 				rep.LinkerUnlinked++
@@ -1156,7 +1616,22 @@ func ApplyUnitsUnlocked(
 			if lres.ExploringPromotedBlocked {
 				rep.ExploringPromotedBlocked++
 			}
+			// Defense in depth: re-check privacy before adding to commit batch.
+			if EventMatchesPrivacyKeywords(ev, opts.PrivateKeywords) {
+				rep.PrivacyBlocked++
+				rep.GateRejected++
+				continue
+			}
 			linkedEvents = append(linkedEvents, ev)
+		}
+
+		if unitCanceled || ctx.Err() != nil {
+			rep.Yielded = true
+			rep.YieldReason = "context_canceled"
+			if batchErr == nil {
+				batchErr = ctx.Err()
+			}
+			break
 		}
 
 		rep.ExchangeEvents += len(linkedEvents)
@@ -1168,29 +1643,28 @@ func ApplyUnitsUnlocked(
 			continue
 		}
 
-		// Commit this unit immediately under a brief lock (< 2ms).
+		// Commit this unit incrementally under a brief lock (< 2ms, O(1) w.r.t. archive history).
 		releaseLock, lerr := AcquireFileLock(dataDir)
 		if lerr != nil {
 			batchErr = lerr
 			break
 		}
 		var commitErr error
-		if len(linkedEvents) > 0 {
-			if _, aerr := AppendEventsLocked(dataDir, linkedEvents); aerr != nil {
+		if ctx.Err() != nil {
+			commitErr = ctx.Err()
+		}
+		if commitErr == nil && len(linkedEvents) > 0 {
+			_, snap, _, aerr := AppendAndFoldIncrementalLocked(ctx, dataDir, linkedEvents, nowFn().UTC())
+			if aerr != nil {
 				commitErr = aerr
-			} else {
-				snap, _, ferr := FoldAndSavePositionsLocked(dataDir, nowFn().UTC())
-				if ferr != nil {
-					commitErr = ferr
-				} else {
-					currentPositions = make(map[string]*Position, len(snap.Positions))
-					for id, p := range snap.Positions {
-						if p != nil {
-							currentPositions[id] = p.Clone()
-						}
+			} else if snap != nil {
+				currentPositions = make(map[string]*Position, len(snap.Positions))
+				for id, p := range snap.Positions {
+					if p != nil {
+						currentPositions[id] = p.Clone()
 					}
-					rep.StateDirty = true
 				}
+				rep.StateDirty = true
 			}
 		}
 		if commitErr == nil && u.Ref != "" && ctx.Err() == nil {
@@ -1210,6 +1684,10 @@ func ApplyUnitsUnlocked(
 		}
 		releaseLock()
 		if commitErr != nil {
+			if errors.Is(commitErr, context.Canceled) || errors.Is(commitErr, context.DeadlineExceeded) {
+				rep.Yielded = true
+				rep.YieldReason = "context_canceled"
+			}
 			batchErr = commitErr
 			break
 		}
@@ -1232,6 +1710,7 @@ func ApplyUnitsUnlocked(
 				ShortRebuttalAccepted:    rep.ShortRebuttalAccepted,
 				DualTrackOtherBlocked:    rep.DualTrackOtherBlocked,
 				AIRuleBlocked:            rep.AIRuleBlocked,
+				PrivacyBlocked:           rep.PrivacyBlocked,
 				GateRejectedTotal:        rep.GateRejected,
 				LinkerTotal:              rep.LinkerTotal,
 				LinkerUnlinked:           rep.LinkerUnlinked,
@@ -1239,7 +1718,7 @@ func ApplyUnitsUnlocked(
 				LinkerExplicitSupersede:  rep.LinkerExplicitSupersede,
 				SilentSupersedeBlocked:   rep.SilentSupersedeBlocked,
 				ExploringPromotedBlocked: rep.ExploringPromotedBlocked,
-				DurationMS:               time.Since(start).Milliseconds(),
+				DurationMS:               nowFn().Sub(start).Milliseconds(),
 				PeakVmRSSMiB:             rep.PeakVmRSSMiB,
 				ModelCallsByID:           rep.ModelCallsByID,
 				ForbiddenGPTBlocked:      rep.ForbiddenGPTBlocked,
@@ -1253,3 +1732,6 @@ func ApplyUnitsUnlocked(
 
 	return rep, batchErr
 }
+
+// Keep slices import used for clean builds if needed.
+var _ = slices.Contains[[]string, string]

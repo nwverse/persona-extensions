@@ -94,7 +94,9 @@ type linkerCandidateView struct {
 // IsExplicitSupersedeAllowed enforces Redline 2: ONLY three explicit paths may
 // transition an existing Position to PosSuperseded:
 //  1. Explicit owner self-retraction (`self_retract`): speech_act == retract,
-//     verified_self, and explicit self-referential retraction wording in ReactionQuote.
+//     verified_self, explicit self-referential retraction wording in ReactionQuote,
+//     AND minimum topic/keyword overlap with target so a linker cannot misbind
+//     an unrelated position.
 //  2. Live session ledger explicit target ID (`ledger_target_id`): verified_self,
 //     source == "live_ledger", and explicit_target_id matching target.PositionID.
 //  3. Side-by-side user confirmation (`side_by_side_confirmed`): verified_self,
@@ -111,7 +113,9 @@ func IsExplicitSupersedeAllowed(ev StanceEvent, target *Position) bool {
 	}
 	switch strings.ToLower(strings.TrimSpace(ev.SupersedeBasis)) {
 	case SupersedeBasisSelfRetract:
-		return normalizeSpeechAct(ev.SpeechAct) == ActRetract && HasExplicitSelfRetractSignal(ev.ReactionQuote)
+		return normalizeSpeechAct(ev.SpeechAct) == ActRetract &&
+			HasExplicitSelfRetractSignal(ev.ReactionQuote) &&
+			hasSelfRetractTopicOverlap(ev, target)
 	case SupersedeBasisLedgerTargetID:
 		return strings.TrimSpace(ev.ExplicitTargetID) != "" &&
 			strings.TrimSpace(ev.ExplicitTargetID) == target.PositionID &&
@@ -125,9 +129,37 @@ func IsExplicitSupersedeAllowed(ev StanceEvent, target *Position) bool {
 	}
 }
 
+// hasSelfRetractTopicOverlap requires minimum semantic anchoring between a
+// self-retract event and the target position (exact topic match, shared topic
+// token, or >=2 shared proposition/project/entity tokens).
+func hasSelfRetractTopicOverlap(ev StanceEvent, target *Position) bool {
+	if target == nil {
+		return false
+	}
+	evTopic := strings.ToLower(strings.TrimSpace(ev.Topic))
+	tgTopic := strings.ToLower(strings.TrimSpace(target.Topic))
+	if evTopic != "" && tgTopic != "" && evTopic == tgTopic {
+		return true
+	}
+	if tokenOverlap(tokenizeKeyWords(ev.Topic), tokenizeKeyWords(target.Topic)) >= 1 {
+		return true
+	}
+	evWords := tokenizeKeyWords(ev.Topic + " " + ev.Proposition + " " + ev.ReactionQuote)
+	tgWords := tokenizeKeyWords(target.Topic + " " + target.Proposition)
+	if tokenOverlap(evWords, tgWords) >= 2 {
+		return true
+	}
+	for _, p := range ev.Projects {
+		if slices.Contains(target.Projects, strings.ToLower(strings.TrimSpace(p))) {
+			return true
+		}
+	}
+	return false
+}
+
 // eventQualifiesForHeld enforces Redline 3: ONLY verified_self events with
 // hard_decision or conditional commitment (and never probe/defer) may hold or
-// promote to PosHeld.
+// create a PosHeld position.
 func eventQualifiesForHeld(ev StanceEvent) bool {
 	if normalizeEpistemicAuth(ev.EpistemicAuth) != AuthVerifiedSelf {
 		return false
@@ -140,9 +172,117 @@ func eventQualifiesForHeld(ev StanceEvent) bool {
 	return c == CommitHardDecision || c == CommitConditional
 }
 
+// negationTokens captures deterministic polarity markers for contradiction screening
+// when a Linker returns RelRefine against an existing held/contested position.
+var negationTokens = map[string]bool{
+	"no": true, "not": true, "never": true, "cannot": true, "cant": true, "can't": true,
+	"wont": true, "won't": true, "dont": true, "don't": true, "shouldnt": true, "shouldn't": true,
+	"mustnt": true, "mustn't": true, "stop": true, "drop": true, "reject": true, "veto": true,
+	"avoid": true, "disable": true, "forbid": true, "ban": true, "without": true, "instead": true,
+	"switch": true, "replace": true, "abandon": true,
+	"不": true, "没": true, "别": true, "非": true, "无": true, "否": true, "禁": true, "停": true, "改": true, "换": true,
+}
+
+func hasNegationSignal(s string) bool {
+	low := strings.ToLower(s)
+	for _, phrase := range []string{"do not", "must not", "should not", "no longer", "instead of", "rather than", "switch to", "replace with", "改用", "不要", "不能", "不再", "禁止", "放弃", "替换"} {
+		if strings.Contains(low, phrase) {
+			return true
+		}
+	}
+	for tok := range tokenizeKeyWords(s) {
+		if negationTokens[tok] {
+			return true
+		}
+	}
+	return false
+}
+
+// isPotentiallyContradictoryRefine deterministically detects when a RelRefine
+// event diverges from or contradicts target's Proposition or Condition so the
+// state machine downgrades it to RelContested rather than silently mutating.
+func isPotentiallyContradictoryRefine(ev StanceEvent, target *Position) bool {
+	if target == nil {
+		return false
+	}
+	// Replacing a non-empty Condition with a different Condition is a conflict, not a safe refinement.
+	evCond := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(ev.Condition))), " ")
+	tgCond := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(target.Condition))), " ")
+	if tgCond != "" && evCond != "" && tgCond != evCond {
+		return true
+	}
+	// Polarity flip (one side has negation/replacement markers, the other does not).
+	evNeg := hasNegationSignal(ev.Proposition)
+	tgNeg := hasNegationSignal(target.Proposition)
+	if evNeg != tgNeg {
+		return true
+	}
+	// Veto / rebut / retract speech act against an existing position is inherently oppositional.
+	act := normalizeSpeechAct(ev.SpeechAct)
+	if act == ActVeto || act == ActRebut || act == ActRetract {
+		return true
+	}
+	// Compare meaningful proposition tokens: if propositions differ and share
+	// less than half of target's non-stopword tokens (e.g. Postgres -> SQLite),
+	// treat as a conflict/substitution rather than an additive refinement.
+	evPropNorm := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(ev.Proposition))), " ")
+	tgPropNorm := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(target.Proposition))), " ")
+	if evPropNorm == tgPropNorm {
+		return false
+	}
+	evToks := contentTokens(ev.Proposition)
+	tgToks := contentTokens(target.Proposition)
+	if len(tgToks) == 0 {
+		return false
+	}
+	overlap := tokenOverlap(evToks, tgToks)
+	// New distinct tokens introduced that replace part of target's core vocabulary.
+	if overlap*2 < len(tgToks) {
+		return true
+	}
+	// Check for direct entity/object substitution (e.g., "Keep Postgres as primary database"
+	// vs "Use SQLite as primary database"): symmetric difference contains novel core nouns
+	// while omitting tokens from target.
+	omitted := 0
+	for k := range tgToks {
+		if !evToks[k] {
+			omitted++
+		}
+	}
+	added := 0
+	for k := range evToks {
+		if !tgToks[k] {
+			added++
+		}
+	}
+	if omitted >= 2 && added >= 2 {
+		return true
+	}
+	return false
+}
+
+var refineStopwords = map[string]bool{
+	"the": true, "a": true, "an": true, "as": true, "to": true, "of": true, "in": true,
+	"on": true, "for": true, "at": true, "by": true, "with": true, "is": true, "are": true,
+	"be": true, "we": true, "our": true, "should": true, "will": true, "that": true, "this": true,
+	"it": true, "and": true, "or": true, "if": true, "when": true,
+}
+
+func contentTokens(s string) map[string]bool {
+	raw := tokenizeKeyWords(s)
+	out := make(map[string]bool, len(raw))
+	for k := range raw {
+		if !refineStopwords[k] {
+			out[k] = true
+		}
+	}
+	return out
+}
+
 // EnforceLinkDecision applies deterministic code-level guards over any model or
-// caller LinkDecision, guaranteeing zero silent supersedes and zero exploring->held
-// promotions.
+// caller LinkDecision, guaranteeing zero silent supersedes (including via
+// RelRefine or unconditioned RelCoexistConditional) and zero exploring->held
+// in-place promotions.
 func EnforceLinkDecision(ev StanceEvent, raw LinkDecision, positions map[string]*Position) (LinkDecision, bool, bool) {
 	rel := normalizeLinkRelation(raw.Relation)
 	if rel == "" {
@@ -161,7 +301,6 @@ func EnforceLinkDecision(ev StanceEvent, raw LinkDecision, positions map[string]
 		return LinkDecision{Relation: rel, Reason: strings.TrimSpace(raw.Reason)}, false, false
 	}
 	if target == nil {
-		// Target does not exist -> safely treat as new/unlinked.
 		return LinkDecision{Relation: RelNew, Reason: "missing_target_fallback_new"}, false, false
 	}
 
@@ -170,6 +309,27 @@ func EnforceLinkDecision(ev StanceEvent, raw LinkDecision, positions map[string]
 
 	if rel == RelExplicitSupersede {
 		if !IsExplicitSupersedeAllowed(ev, target) {
+			silentBlocked = true
+			rel = RelContested
+		}
+	}
+
+	// Guard: RelRefine against a held/contested target whose proposition or
+	// condition conflicts with the target MUST downgrade to RelContested.
+	if rel == RelRefine && (target.Status == PosHeld || target.Status == PosContested) && eventQualifiesForHeld(ev) {
+		if isPotentiallyContradictoryRefine(ev, target) {
+			silentBlocked = true
+			rel = RelContested
+		}
+	}
+
+	// Guard: RelCoexistConditional requires at least one side to carry a
+	// non-empty Condition and the two conditions must not be identical; otherwise
+	// downgrade to RelContested so direct contradictions cannot disguise as coexist.
+	if rel == RelCoexistConditional && (target.Status == PosHeld || target.Status == PosContested) {
+		evCond := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(ev.Condition))), " ")
+		tgCond := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(target.Condition))), " ")
+		if (evCond == "" && tgCond == "") || (evCond != "" && evCond == tgCond) {
 			silentBlocked = true
 			rel = RelContested
 		}
@@ -241,7 +401,6 @@ func SelectLinkCandidates(ev StanceEvent, positions map[string]*Position, maxCan
 		default:
 			continue
 		}
-		// Domain compatibility check.
 		if evDomain != "" && pos.Domain != "" && evDomain != pos.Domain && evDomain != DomainGeneral && pos.Domain != DomainGeneral {
 			continue
 		}
@@ -271,7 +430,6 @@ func SelectLinkCandidates(ev StanceEvent, positions map[string]*Position, maxCan
 		sc += tokenOverlap(evTopicTokens, tokenizeKeyWords(pos.Topic)) * 12
 		sc += tokenOverlap(evPropTokens, tokenizeKeyWords(pos.Proposition)) * 6
 
-		// Only include positions with at least some semantic or metadata overlap.
 		if sc >= 12 {
 			scored = append(scored, scoredPos{pos: pos, score: sc})
 		}
@@ -295,7 +453,6 @@ func SelectLinkCandidates(ev StanceEvent, positions map[string]*Position, maxCan
 // LinkEvent links one gated StanceEvent against existing positions using the
 // decoupled non-GPT Linker model, then applies EnforceLinkDecision.
 func LinkEvent(ctx context.Context, m model.Model, rt *model.Route, ev StanceEvent, positions map[string]*Position) (LinkResult, error) {
-	// Deterministic fast path when an explicit target ID is already supplied.
 	if tid := strings.TrimSpace(ev.ExplicitTargetID); tid != "" {
 		if _, ok := positions[tid]; ok {
 			dec, silentBlocked, expBlocked := EnforceLinkDecision(ev, LinkDecision{
@@ -425,11 +582,18 @@ func LinkEvent(ctx context.Context, m model.Model, rt *model.Route, ev StanceEve
 }
 
 // FoldEvents deterministically folds an append-only slice of StanceEvents into
-// the current Position map, applying all conservative three-state invariants,
-// hard-blocking any unauthorized supersede, preventing exploring->held promotion,
-// and applying exploring soft-decay (30d) plus contested anti-zombie archiving
-// (2 ignores or 90d untouched) as of asOf (when non-zero).
+// the current Position map from scratch, applying all conservative three-state
+// invariants and decay passes as of asOf (when non-zero).
 func FoldEvents(events []StanceEvent, asOf time.Time) (map[string]*Position, FoldStats) {
+	positions := make(map[string]*Position)
+	stats := FoldEventsIncremental(positions, events, asOf)
+	return positions, stats
+}
+
+// FoldEventsIncremental applies new events in Seq order onto an existing
+// positions map in place (used during incremental unit commits so normal daily
+// passes never re-read or re-fold full historical archives).
+func FoldEventsIncremental(positions map[string]*Position, events []StanceEvent, asOf time.Time) FoldStats {
 	ordered := make([]StanceEvent, len(events))
 	copy(ordered, events)
 	sort.SliceStable(ordered, func(i, j int) bool {
@@ -439,9 +603,7 @@ func FoldEvents(events []StanceEvent, asOf time.Time) (map[string]*Position, Fol
 		return false
 	})
 
-	positions := make(map[string]*Position)
 	var stats FoldStats
-
 	for _, ev := range ordered {
 		switch strings.ToLower(strings.TrimSpace(ev.Kind)) {
 		case EventKindContestIgnored:
@@ -458,7 +620,7 @@ func FoldEvents(events []StanceEvent, asOf time.Time) (map[string]*Position, Fol
 	if !asOf.IsZero() {
 		applyDecayPass(positions, asOf.UTC(), &stats)
 	}
-	return positions, stats
+	return stats
 }
 
 func applyStanceEvent(positions map[string]*Position, ev StanceEvent, stats *FoldStats) {
@@ -512,7 +674,6 @@ func applyStanceEvent(positions map[string]*Position, ev StanceEvent, stats *Fol
 			topic = ev.Domain
 		}
 		pid := DeterministicPositionID(ev.Domain, topic, ev.Proposition, ev.Condition, evID)
-		// Guard against rare hash collision by disambiguating deterministically.
 		if _, exists := positions[pid]; exists {
 			pid = DeterministicPositionID(ev.Domain, topic, ev.Proposition, ev.Condition, evID+"#"+fmt.Sprint(ev.Seq))
 		}
@@ -552,23 +713,39 @@ func applyStanceEvent(positions map[string]*Position, ev StanceEvent, stats *Fol
 			newPositionFromEvent(newStatus)
 			return
 		}
-		mergeEventProvenance(target, ev, evID, ts)
-		// Redline 3: Exploring corroborations NEVER promote an exploring position to held.
-		// Only a verified_self hard/conditional event can transition exploring -> held.
+		// Invariant: NEVER mutate an existing exploring position's Status to held
+		// in place (which would leave tentative wording in a held position). Instead,
+		// create a new held position carrying the qualified event's proposition and
+		// link PromotedToIDs from the unchanged exploring record.
 		if target.Status == PosExploring {
 			if qualifiesHeld {
-				target.Status = PosHeld
-				target.EpistemicAuth = AuthVerifiedSelf
-				target.Commitment = normalizeCommitment(ev.Commitment)
+				np := newPositionFromEvent(PosHeld)
+				target.PromotedToIDs = mergeUniqueSortedStrings(target.PromotedToIDs, []string{np.PositionID})
+				target.UpdatedAt = maxTimestamp(target.UpdatedAt, ts)
+				target.LastTouchedAt = maxTimestamp(target.LastTouchedAt, ts)
+				return
 			}
-		} else if target.Status == PosHeld && !qualifiesHeld {
-			// Exploring corroboration never degrades or overwrites a held position.
+			mergeEventProvenance(target, ev, evID, ts)
 			return
 		}
+		mergeEventProvenance(target, ev, evID, ts)
 
 	case RelRefine:
 		if target == nil {
 			newPositionFromEvent(newStatus)
+			return
+		}
+		// Invariant: qualified event refining an exploring position creates a
+		// brand-new held position and leaves the exploring record in exploring state.
+		if target.Status == PosExploring {
+			if qualifiesHeld {
+				np := newPositionFromEvent(PosHeld)
+				target.PromotedToIDs = mergeUniqueSortedStrings(target.PromotedToIDs, []string{np.PositionID})
+				target.UpdatedAt = maxTimestamp(target.UpdatedAt, ts)
+				target.LastTouchedAt = maxTimestamp(target.LastTouchedAt, ts)
+				return
+			}
+			mergeEventProvenance(target, ev, evID, ts)
 			return
 		}
 		if target.Status == PosHeld && !qualifiesHeld {
@@ -576,35 +753,31 @@ func applyStanceEvent(positions map[string]*Position, ev StanceEvent, stats *Fol
 			newPositionFromEvent(PosExploring)
 			return
 		}
+		// Invariant: RelRefine NEVER mutates target.Proposition or an existing
+		// non-empty target.Condition in place. It only appends provenance + RefinedByIDs
+		// (and records a linked child position when the refinement carries new detail).
 		mergeEventProvenance(target, ev, evID, ts)
-		if c := strings.TrimSpace(ev.Condition); c != "" {
-			target.Condition = c
-		}
-		if qualifiesHeld {
-			target.Proposition = strings.TrimSpace(ev.Proposition)
-			target.EpistemicAuth = AuthVerifiedSelf
-			target.Commitment = normalizeCommitment(ev.Commitment)
-			if target.Status == PosExploring {
-				target.Status = PosHeld
-			}
-		}
+		target.RefinedByIDs = mergeUniqueSortedStrings(target.RefinedByIDs, []string{evID})
 
 	case RelCoexistConditional:
-		// Both positions coexist as distinct scoped/conditional entries.
-		newPositionFromEvent(newStatus)
+		// Both positions coexist as distinct scoped/conditional entries linked by CoexistsWithIDs.
+		np := newPositionFromEvent(newStatus)
+		if target != nil {
+			target.CoexistsWithIDs = mergeUniqueSortedStrings(target.CoexistsWithIDs, []string{np.PositionID})
+			target.UpdatedAt = maxTimestamp(target.UpdatedAt, ts)
+			target.LastTouchedAt = maxTimestamp(target.LastTouchedAt, ts)
+			np.CoexistsWithIDs = mergeUniqueSortedStrings(np.CoexistsWithIDs, []string{target.PositionID})
+		}
 
 	case RelContested:
 		if target == nil {
 			newPositionFromEvent(newStatus)
 			return
 		}
-		// Redline 3: An exploring/probe/defer/unverified event can NEVER contest or
-		// overwrite an existing held position; store it separately as exploring.
 		if !qualifiesHeld {
 			newPositionFromEvent(PosExploring)
 			return
 		}
-		// Conservative dual-retention: keep BOTH positions and link ContestedWithIDs.
 		if target.Status == PosHeld || target.Status == PosContested {
 			np := newPositionFromEvent(PosContested)
 			target.Status = PosContested
@@ -614,13 +787,11 @@ func applyStanceEvent(positions map[string]*Position, ev StanceEvent, stats *Fol
 			np.ContestedWithIDs = mergeUniqueSortedStrings(np.ContestedWithIDs, []string{target.PositionID})
 			stats.ContestedPairs++
 		} else {
-			// Target is exploring/archived: keep target untouched and record new qualified position.
 			newPositionFromEvent(PosHeld)
 		}
 
 	case RelExplicitSupersede:
 		if target == nil || !IsExplicitSupersedeAllowed(ev, target) {
-			// Defense in depth: never allow unauthorized supersede even on direct calls.
 			stats.SilentSupersedeBlocked++
 			if target != nil && qualifiesHeld && (target.Status == PosHeld || target.Status == PosContested) {
 				np := newPositionFromEvent(PosContested)
@@ -680,7 +851,6 @@ func applyDecayPass(positions map[string]*Position, asOf time.Time, stats *FoldS
 		}
 		switch pos.Status {
 		case PosExploring:
-			// Single-source exploring soft-decays after 30 days.
 			if ok && len(pos.SourceRefs) <= 1 && asOf.Sub(touched) >= exploringLimit {
 				pos.Status = PosRetired
 				stats.ExploringDecayed++

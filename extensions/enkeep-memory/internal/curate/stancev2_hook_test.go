@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
@@ -105,6 +107,8 @@ func TestBuildStanceV2UnitsFromAdmitted_PrivacyDefenseInDepthAndSignalRanking(t 
 			ID:        "dm-design",
 			Kind:      "dm",
 			Name:      "Direct Design Thread",
+			Space:     "secret-payroll-token private space",
+			Projects:  []string{"proj-core", "secret-payroll-token-ops"},
 			People:    []string{"owner", "partner"},
 			BodyState: kbsrc.BodyStateComplete,
 			BodyBytes: 512,
@@ -159,20 +163,105 @@ func TestBuildStanceV2UnitsFromAdmitted_PrivacyDefenseInDepthAndSignalRanking(t 
 	if got.Ref != uDM.Ref {
 		t.Fatalf("top ranked unit = %q, want %q (DM must outrank noisy large group)", got.Ref, uDM.Ref)
 	}
-	if strings.Contains(got.Body, "secret-payroll-token") {
-		t.Fatalf("privacy-matched line leaked into Body: %s", got.Body)
+	// Stage 2 snapshot holds only single windowed BodyLines representation
+	// (zero duplicate Body / OwnerLines / OtherLines allocations across Stages 3-5).
+	if got.Body != "" || len(got.OwnerLines) != 0 || len(got.OtherLines) != 0 {
+		t.Fatalf("expected single BodyLines representation, got Body=%q OwnerLines=%d OtherLines=%d",
+			got.Body, len(got.OwnerLines), len(got.OtherLines))
 	}
-	if strings.Contains(got.Body, "Unshown line") {
-		t.Fatalf("unshown line leaked into Body: %s", got.Body)
+	// OriginSpace and Projects must also be filtered against private keywords.
+	if got.OriginSpace != "" {
+		t.Fatalf("private OriginSpace leaked: %q", got.OriginSpace)
 	}
-	if len(got.OwnerLines) != 1 || got.OwnerLines[0] != "No, never ship without load testing." {
-		t.Fatalf("OwnerLines = %v", got.OwnerLines)
+	if len(got.Projects) != 1 || got.Projects[0] != "proj-core" {
+		t.Fatalf("Projects after privacy filter = %v, want [proj-core]", got.Projects)
 	}
-	if len(got.OtherLines) != 1 || got.OtherLines[0] != "Should we ship the cache rewrite without load testing?" {
-		t.Fatalf("OtherLines = %v", got.OtherLines)
+	rendered, _ := stancev2.BuildAnchorWindowedBody(got, stancev2.DefaultMaxBodyRunes)
+	if strings.Contains(rendered, "secret-payroll-token") {
+		t.Fatalf("privacy-matched line leaked into rendered body: %s", rendered)
+	}
+	if strings.Contains(rendered, "Unshown line") {
+		t.Fatalf("unshown line leaked into rendered body: %s", rendered)
+	}
+	var ownerBodies, otherBodies []string
+	for _, bl := range got.BodyLines {
+		if bl.IsOwner {
+			ownerBodies = append(ownerBodies, bl.Body)
+		} else if bl.IsOther {
+			otherBodies = append(otherBodies, bl.Body)
+		}
+	}
+	if len(ownerBodies) != 1 || ownerBodies[0] != "No, never ship without load testing." {
+		t.Fatalf("owner BodyLines = %v", ownerBodies)
+	}
+	if len(otherBodies) != 1 || otherBodies[0] != "Should we ship the cache rewrite without load testing?" {
+		t.Fatalf("other BodyLines = %v", otherBodies)
 	}
 	if got.Meta == nil || len(got.Meta.People) != 0 {
 		t.Fatalf("expected slimmed Meta without People slice, got %+v", got.Meta)
+	}
+}
+
+// TestBuildStanceV2UnitsFromAdmitted_TwoPassWindowingBounded verifies that:
+// Even with dozens of large admitted chats (>15,000 runes each), Pass 2 retains
+// only top-N units and immediately windows each unit's BodyLines to <= DefaultMaxBodyRunes.
+func TestBuildStanceV2UnitsFromAdmitted_TwoPassWindowingBounded(t *testing.T) {
+	const totalChats = 60
+	const capN = 5
+	admitted := make([]triage.Decision, 0, totalChats)
+	byRef := make(map[string]*Unit, totalChats)
+	filler := strings.Repeat("engineering discussion line with synthetic context ", 8) // ~400 chars
+	for i := 0; i < totalChats; i++ {
+		ref := fmt.Sprintf("chats/room-%03d", i)
+		lines := make([]norm.Line, 0, 50)
+		shown := make(map[int]bool, 50)
+		who := make(map[int]string, 50)
+		auth := make(map[int]entry.SpeakerAuthority, 50)
+		for ln := 1; ln <= 50; ln++ {
+			body := fmt.Sprintf("turn-%02d %s", ln, filler)
+			if i < capN && ln == 25 {
+				body = "不行，不要跳过灰度发布检查。"
+			}
+			lines = append(lines, norm.Line{N: ln, Time: "10:00", Speaker: "Speaker", Body: body})
+			shown[ln] = true
+			if i < capN && ln == 25 {
+				who[ln] = entry.WhoSelf
+				auth[ln] = entry.AuthDirectSelfStatement
+			} else {
+				who[ln] = "person:other"
+			}
+		}
+		kind := "group"
+		if i < capN {
+			kind = "dm"
+		}
+		byRef[ref] = &Unit{
+			Ref:          ref,
+			Day:          "2026-12-18",
+			Meta:         kbsrc.Meta{ID: fmt.Sprintf("room-%03d", i), Kind: kind},
+			Lines:        lines,
+			Who:          who,
+			WhoAuthority: auth,
+		}
+		admitted = append(admitted, triage.Decision{Chat: ref, Action: triage.Include, Shown: shown})
+	}
+
+	got := buildStanceV2UnitsFromAdmitted("2026-12-18", admitted, byRef, capN, nil)
+	if len(got) != capN {
+		t.Fatalf("got %d units, want %d", len(got), capN)
+	}
+	for _, u := range got {
+		if u.Body != "" || len(u.OwnerLines) != 0 || len(u.OtherLines) != 0 {
+			t.Fatalf("unit %s retained duplicate body/speaker slices", u.Ref)
+		}
+		totalRunes := 0
+		for _, bl := range u.BodyLines {
+			totalRunes += utf8.RuneCountInString(bl.Body)
+		}
+		// WindowUnitLines caps formatted output at DefaultMaxBodyRunes (plus small header/prefix tolerance).
+		if totalRunes > stancev2.DefaultMaxBodyRunes+512 {
+			t.Fatalf("unit %s retained %d runes > bounded limit", u.Ref, totalRunes)
+		}
 	}
 }
 
@@ -276,13 +365,14 @@ func TestRunDailyStanceV2PassUnlocked_ShadowIsolationGuardsAndForgetSources(t *t
 		t.Fatalf("shadow pass must never touch stances-state.json")
 	}
 
-	// 4) Curator.ForgetSources cleans stance-shadow-v2/ entries for forgotten source "srcx".
+	// 4) Curator.ForgetSources cleans stance-shadow-v2/ entries for forgotten source "srcx"
+	//    while keeping the primary removed count strictly unchanged.
 	removed, err := c.ForgetSources([]string{"srcx"})
 	if err != nil {
 		t.Fatalf("ForgetSources err: %v", err)
 	}
-	if removed == 0 {
-		t.Fatalf("expected ForgetSources to report removed stancev2 records, got 0")
+	if removed != 0 {
+		t.Fatalf("expected primary removed count 0 (sidecar count logged separately), got %d", removed)
 	}
 	evs, _, err := stancev2.LoadEventsReadOnly(dir)
 	if err != nil || len(evs) != 0 {
@@ -292,4 +382,191 @@ func TestRunDailyStanceV2PassUnlocked_ShadowIsolationGuardsAndForgetSources(t *t
 	if err != nil || len(posSnap.Positions) != 0 {
 		t.Fatalf("positions after ForgetSources = %d (err=%v), want 0", len(posSnap.Positions), err)
 	}
+}
+
+// TestForgetSources_PurgesStanceV2SidecarEvenOnPrimarySaveError verifies that:
+// Even when the primary store save returns an error during ForgetSources, the
+// deferred sidecar purge MUST still execute (after c.St.Unlock()) and clean
+// stance-shadow-v2/.
+func TestForgetSources_PurgesStanceV2SidecarEvenOnPrimarySaveError(t *testing.T) {
+	t.Setenv(memguard.EnvMemoryLimitMiB, "320")
+	t.Setenv(memguard.EnvStanceMemoryYieldMiB, "")
+
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Defaults()
+	cfg.ModelPrimary = []string{"gemini-2.5-flash"}
+	c := &Curator{
+		St:  st,
+		Cfg: cfg,
+		Loc: time.UTC,
+		Now: func() time.Time { return time.Date(2026, 12, 18, 4, 0, 0, 0, time.UTC) },
+	}
+	rt, err := c.resolveStanceRoute()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.stanceV2Hook.memSampler = func() int64 { return 100 }
+	fm := &fakeDailyStanceV2Model{
+		extractReply: `{"candidates":[{
+			"domain":"work",
+			"topic":"rollback policy",
+			"speech_act":"assert",
+			"commitment":"hard_decision",
+			"reaction_quote":"Always keep automatic rollback enabled.",
+			"proposition":"Keep automatic rollback enabled."
+		}]}`,
+	}
+	units := []stancev2.Unit{{
+		Source:          "S2",
+		Ref:             "chats/srcerr-dm1",
+		Day:             "2026-12-18",
+		UnitKind:        "dm",
+		SpeakerStatus:   stancev2.AuthVerifiedSelf,
+		SpeakerVerified: true,
+		OwnerLines:      []string{"Always keep automatic rollback enabled."},
+		Body:            "[OWNER] Owner: Always keep automatic rollback enabled.",
+	}}
+	rep, err := c.runDailyStanceV2PassUnlocked(context.Background(), "2026-12-18", dir, StanceV2Shadow, units, fm, rt, c.Config())
+	if err != nil || rep.ExchangeEvents != 1 {
+		t.Fatalf("seed sidecar err=%v rep=%+v", err, rep)
+	}
+
+	// Seed one primary item referencing srcerr-dm1 so ForgetSources hits primary
+	// state and invokes c.St.Save(), then replace state.json with a non-empty
+	// directory so primary Save fails (cross-platform, root-safe) while
+	// stance-shadow-v2/ remains writable.
+	st.MutateItems()["it-srcerr"] = &store.Item{
+		ID:       "it-srcerr",
+		Claim:    "synthetic primary item",
+		Evidence: []store.Evidence{{Chat: "chats/srcerr-dm1", Day: "2026-12-18"}},
+	}
+	statePath := filepath.Join(dir, "state.json")
+	if err := os.Remove(statePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(statePath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(statePath, "blocker"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, ferr := c.ForgetSources([]string{"srcerr"})
+	if ferr == nil {
+		t.Fatalf("expected primary Save error when state.json is a non-empty directory")
+	}
+	evs, _, err := stancev2.LoadEventsReadOnly(dir)
+	if err != nil || len(evs) != 0 {
+		t.Fatalf("sidecar events after primary-error ForgetSources = %d (err=%v), want 0", len(evs), err)
+	}
+	posSnap, err := stancev2.LoadPositions(dir)
+	if err != nil || len(posSnap.Positions) != 0 {
+		t.Fatalf("sidecar positions after primary-error ForgetSources = %d (err=%v), want 0", len(posSnap.Positions), err)
+	}
+}
+
+// TestRunDailyStanceV2PostPass_WallClockBudgetAndGPTMetric verifies wall-clock
+// yielding and ErrNoAllowedModel metric attribution.
+func TestRunDailyStanceV2PostPass_WallClockBudgetAndGPTMetric(t *testing.T) {
+	t.Setenv(memguard.EnvMemoryLimitMiB, "320")
+	t.Setenv(memguard.EnvStanceMemoryYieldMiB, "")
+
+	t.Run("wall_clock_budget_yields_cleanly_between_units", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var tick atomic.Int64
+		base := time.Date(2026, 12, 18, 4, 0, 0, 0, time.UTC)
+		cfg := Defaults()
+		cfg.ModelPrimary = []string{"gemini-2.5-flash"}
+		c := &Curator{
+			St:  st,
+			Cfg: cfg,
+			Loc: time.UTC,
+			Now: func() time.Time {
+				// First few calls are within budget; once unit 1 finishes, clock jumps +30s.
+				n := tick.Add(1)
+				if n <= 3 {
+					return base
+				}
+				return base.Add(30 * time.Second)
+			},
+		}
+		c.stanceV2Hook.memSampler = func() int64 { return 100 }
+		c.stanceV2Hook.wallClockBudgetOverride = 5 * time.Second
+		rt, err := c.resolveStanceRoute()
+		if err != nil {
+			t.Fatal(err)
+		}
+		fm := &fakeDailyStanceV2Model{extractReply: `{"candidates":[]}`}
+		units := []stancev2.Unit{
+			{
+				Source: "S2", Ref: "chats/dm-wc-1", Day: "2026-12-18", UnitKind: "dm",
+				SpeakerStatus: stancev2.AuthVerifiedSelf, SpeakerVerified: true,
+				OwnerLines: []string{"Keep unit one short."},
+				Body:       "[OWNER] Owner: Keep unit one short.",
+			},
+			{
+				Source: "S2", Ref: "chats/dm-wc-2", Day: "2026-12-18", UnitKind: "dm",
+				SpeakerStatus: stancev2.AuthVerifiedSelf, SpeakerVerified: true,
+				OwnerLines: []string{"Unit two should yield on wall clock."},
+				Body:       "[OWNER] Owner: Unit two should yield on wall clock.",
+			},
+		}
+		rep, err := c.runDailyStanceV2PassUnlocked(context.Background(), "2026-12-18", dir, StanceV2Shadow, units, fm, rt, c.Config())
+		if err != nil {
+			t.Fatalf("wall clock pass err: %v", err)
+		}
+		if !rep.Yielded || rep.YieldReason != "wall_clock_budget" {
+			t.Fatalf("expected wall_clock_budget yield, got rep=%+v", rep)
+		}
+		if rep.UnitsAttempted != 1 || fm.calls.Load() != 1 {
+			t.Fatalf("expected exactly 1 unit attempted before budget yield, got attempted=%d calls=%d", rep.UnitsAttempted, fm.calls.Load())
+		}
+	})
+
+	t.Run("gpt_only_route_records_forbidden_gpt_metric", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := Defaults()
+		cfg.ModelPrimary = []string{"gpt-5.4"}
+		cfg.ModelFallback = nil
+		c := &Curator{
+			St:    st,
+			Cfg:   cfg,
+			Loc:   time.UTC,
+			Model: &fakeDailyStanceV2Model{},
+			Now:   func() time.Time { return time.Date(2026, 12, 18, 4, 0, 0, 0, time.UTC) },
+		}
+		units := []stancev2.Unit{{
+			Source: "S2", Ref: "chats/dm-gpt", Day: "2026-12-18", UnitKind: "dm",
+			SpeakerStatus: stancev2.AuthVerifiedSelf, SpeakerVerified: true,
+			OwnerLines: []string{"Never call forbidden models."},
+			Body:       "[OWNER] Owner: Never call forbidden models.",
+		}}
+		c.runDailyStanceV2PostPassUnlocked(context.Background(), "2026-12-18", StanceV2Shadow, units)
+		raw, err := os.ReadFile(stancev2.MetricsDailyPath(dir))
+		if err != nil {
+			t.Fatalf("read metrics.jsonl: %v", err)
+		}
+		var m stancev2.DailyMetric
+		if err := json.Unmarshal([]byte(strings.TrimSpace(string(raw))), &m); err != nil {
+			t.Fatalf("unmarshal metric: %v", err)
+		}
+		if m.Errors != 1 || m.ForbiddenGPTBlocked != 1 {
+			t.Fatalf("metric = %+v, want Errors=1 ForbiddenGPTBlocked=1", m)
+		}
+	})
 }

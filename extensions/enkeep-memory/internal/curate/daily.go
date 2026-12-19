@@ -761,22 +761,20 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	_, err = c.commitTwoPhaseLocked(stage1, drainSeq)
 	stage1 = nil
 	runStance := err == nil && len(stanceUnits) > 0
-	runStanceV2 := err == nil && len(stanceV2Units) > 0
 	var (
 		stanceDir   string
 		stanceCfg   Config
 		stanceRoute *model.Route
 		routeErr    error
 	)
-	if runStance || runStanceV2 {
+	if runStance {
 		stanceDir = strings.TrimSpace(c.St.Dir)
 		stanceCfg = c.Config()
 		stanceRoute, routeErr = c.resolveStanceRoute()
-	}
-	if !runStance {
+	} else {
 		stanceUnits = nil
 	}
-	if !runStanceV2 {
+	if err != nil {
 		stanceV2Units = nil
 	}
 	// Flush the event batch and release c.St.Lock() BEFORE memguard.Reclaim so
@@ -829,8 +827,8 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			}
 		}
 	}
-	if runStanceV2 {
-		c.runDailyStanceV2PostPassUnlocked(ctx, day, stanceDir, stanceV2Mode, stanceV2Units, stanceRoute, routeErr, stanceCfg)
+	if len(stanceV2Units) > 0 {
+		c.runDailyStanceV2PostPassUnlocked(ctx, day, stanceV2Mode, stanceV2Units)
 		stanceV2Units = nil
 	}
 	return run, err

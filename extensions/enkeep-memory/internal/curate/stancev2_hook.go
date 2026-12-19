@@ -2,8 +2,11 @@ package curate
 
 import (
 	"context"
+	"errors"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
@@ -15,12 +18,13 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
 )
 
-// stanceV2HookState holds test-only hooks for deterministic RSS guard and
-// unit-cap testing on the isolated stance-v2 post-daily shadow pass.
+// stanceV2HookState holds test-only hooks for deterministic RSS guard,
+// wall-clock budget, and unit-cap testing on the isolated stance-v2 post-daily pass.
 type stanceV2HookState struct {
-	mu               sync.Mutex
-	memSampler       history.MemorySampler
-	maxUnitsOverride int
+	mu                      sync.Mutex
+	memSampler              history.MemorySampler
+	maxUnitsOverride        int
+	wallClockBudgetOverride time.Duration
 }
 
 func (c *Curator) dailyStanceV2MaxUnits() int {
@@ -36,13 +40,28 @@ func (c *Curator) dailyStanceV2MaxUnits() int {
 	return maxUnits
 }
 
-// buildStanceV2UnitsFromAdmitted converts ONLY triage-admitted daily units
-// (triage.Include / triage.Window) into stancev2.Unit inputs while enforcing
-// d.Shown line filtering and defense-in-depth triage.PrivateLine scrubbing,
-// preserving both OwnerLines and OtherLines plus structured BodyLines for
-// owner-anchor windowing, and ranking by signal-to-noise before capping at
-// maxUnits so noisy large group chats never crowd out DMs, 1:1 recordings,
-// or authored documents.
+func (c *Curator) dailyStanceV2WallClockBudget() time.Duration {
+	if c == nil {
+		return time.Duration(stancev2.DefaultDailyWallClockBudget) * time.Second
+	}
+	c.stanceV2Hook.mu.Lock()
+	b := c.stanceV2Hook.wallClockBudgetOverride
+	c.stanceV2Hook.mu.Unlock()
+	if b > 0 {
+		return b
+	}
+	return time.Duration(stancev2.DefaultDailyWallClockBudget) * time.Second
+}
+
+// buildStanceV2UnitsFromAdmitted uses a strict TWO-PASS construction:
+//   - Pass 1: scans admitted units using lightweight counters only (zero body
+//     or line string allocations) and selects only the top maxUnits candidates.
+//   - Pass 2: builds stancev2.Unit ONLY for those top-N winners, immediately
+//     windowing structured BodyLines to DefaultMaxBodyRunes and avoiding
+//     duplicate Body / OwnerLines / OtherLines copies across Stages 3–5.
+//
+// Privacy defense in depth: enforces d.Shown + triage.PrivateLine on
+// every line, Title, OriginSpace, and Projects before any unit leaves Stage 2.
 func buildStanceV2UnitsFromAdmitted(
 	day string,
 	admitted []triage.Decision,
@@ -53,8 +72,26 @@ func buildStanceV2UnitsFromAdmitted(
 	if len(admitted) == 0 || len(byRef) == 0 {
 		return nil
 	}
-	candidates := make([]stancev2.Unit, 0, len(admitted))
-	for _, d := range admitted {
+
+	type pass1Cand struct {
+		dec             triage.Decision
+		unit            *Unit
+		ref             string
+		sourceCode      string
+		unitKind        string
+		memberCount     int
+		selfLines       int
+		totalLines      int
+		reportedLines   int
+		speakerStatus   string
+		speakerVerified bool
+		score           int
+		origIdx         int
+	}
+
+	// Pass 1: zero-copy lightweight scoring over all admitted units.
+	scored := make([]pass1Cand, 0, len(admitted))
+	for idx, d := range admitted {
 		if d.Action != triage.Include && d.Action != triage.Window {
 			continue
 		}
@@ -67,17 +104,109 @@ func buildStanceV2UnitsFromAdmitted(
 			continue
 		}
 		meta := u.Meta
-		var bodyBuf strings.Builder
-		var selfLines, totalLines, reportedLines int
-		var ownerLines, otherLines []string
-		bodyLines := make([]stancev2.UnitLine, 0, len(u.Lines))
-
+		var selfLines, totalLines, reportedLines, cueHits int
 		for _, ln := range u.Lines {
 			if !d.Shown[ln.N] {
 				continue
 			}
-			// Defense in depth: scrub any line matching privacy keywords so it
-			// never reaches Body, BodyLines, OwnerLines, or OtherLines.
+			if triage.PrivateLine(ln.Body, private) {
+				continue
+			}
+			if strings.TrimSpace(ln.Body) == "" {
+				continue
+			}
+			totalLines++
+			isOwnerLine, _ := classifyLineSpeaker(u, ln.N, &reportedLines)
+			if isOwnerLine {
+				selfLines++
+				if cueHits < 5 && stancev2.HasAnchorCue(ln.Body) {
+					cueHits++
+				}
+			}
+		}
+		if totalLines == 0 {
+			continue
+		}
+
+		isRec := strings.HasPrefix(ref, "recordings/") || strings.EqualFold(meta.Kind, "recording")
+		speakerStatus, speakerVerified := resolveSpeakerProvenance(u, isRec, selfLines, totalLines, reportedLines)
+
+		sourceCode := strings.TrimSpace(meta.Code)
+		if sourceCode == "" {
+			sourceCode = sourceCodeForRef(ref, meta.Kind)
+		}
+		unitKind := unitKindForStanceV2(ref, meta.Kind)
+		memberCount := len(meta.People)
+		if len(meta.Attendees) > memberCount {
+			memberCount = len(meta.Attendees)
+		}
+
+		sc := stancev2.ScoreUnitMeta(stancev2.UnitScoreMeta{
+			Ref:             ref,
+			Source:          sourceCode,
+			UnitKind:        unitKind,
+			MemberCount:     memberCount,
+			OwnerLineCount:  selfLines,
+			TotalLineCount:  totalLines,
+			SpeakerStatus:   speakerStatus,
+			SpeakerVerified: speakerVerified,
+			AnchorCueHits:   cueHits,
+		})
+		scored = append(scored, pass1Cand{
+			dec:             d,
+			unit:            u,
+			ref:             ref,
+			sourceCode:      sourceCode,
+			unitKind:        unitKind,
+			memberCount:     memberCount,
+			selfLines:       selfLines,
+			totalLines:      totalLines,
+			reportedLines:   reportedLines,
+			speakerStatus:   speakerStatus,
+			speakerVerified: speakerVerified,
+			score:           sc,
+			origIdx:         idx,
+		})
+	}
+	if len(scored) == 0 {
+		return nil
+	}
+
+	sort.SliceStable(scored, func(i, j int) bool {
+		if scored[i].score != scored[j].score {
+			return scored[i].score > scored[j].score
+		}
+		if scored[i].selfLines != scored[j].selfLines {
+			return scored[i].selfLines > scored[j].selfLines
+		}
+		if scored[i].ref != scored[j].ref {
+			return scored[i].ref < scored[j].ref
+		}
+		return scored[i].origIdx < scored[j].origIdx
+	})
+	limit := len(scored)
+	if maxUnits > 0 && limit > maxUnits {
+		limit = maxUnits
+	}
+	winners := scored[:limit]
+
+	// Pass 2: materialize ONLY the top-N winners, immediately windowing BodyLines
+	// to DefaultMaxBodyRunes and storing a single representation (BodyLines only;
+	// Body/OwnerLines/OtherLines are derived on demand in Stage 6) so heap usage
+	// across Stages 3–5 stays strictly bounded by maxUnits * DefaultMaxBodyRunes.
+	out := make([]stancev2.Unit, 0, len(winners))
+	for _, w := range winners {
+		u := w.unit
+		d := w.dec
+		meta := u.Meta
+
+		rawLines := make([]stancev2.UnitLine, 0, w.totalLines)
+		hasSpeakerTags := len(u.Who) > 0
+		var dummyReported int
+		for _, ln := range u.Lines {
+			if !d.Shown[ln.N] {
+				continue
+			}
 			if triage.PrivateLine(ln.Body, private) {
 				continue
 			}
@@ -85,97 +214,37 @@ func buildStanceV2UnitsFromAdmitted(
 			if txt == "" {
 				continue
 			}
-			totalLines++
-			isOwnerLine := false
-			isExplicitOther := false
-			who := ""
-			if u.Who != nil {
-				who = strings.TrimSpace(u.Who[ln.N])
-			}
-			auth := entry.SpeakerAuthority("")
-			if u.WhoAuthority != nil {
-				auth = u.WhoAuthority[ln.N]
-			}
-			if who == entry.WhoSelf {
-				if auth == entry.AuthReportedByOther {
-					reportedLines++
-					isExplicitOther = true
-					otherLines = append(otherLines, strings.Clone(txt))
-				} else if auth != entry.AuthAIInferred && auth != entry.AuthAutomatedDispatch {
-					selfLines++
-					isOwnerLine = true
-					ownerLines = append(ownerLines, strings.Clone(txt))
-				}
-			} else if auth == entry.AuthReportedByOther {
-				reportedLines++
-				isExplicitOther = true
-				otherLines = append(otherLines, strings.Clone(txt))
-			} else if who != "" {
-				isExplicitOther = true
-				otherLines = append(otherLines, strings.Clone(txt))
-			}
-
-			bodyLines = append(bodyLines, stancev2.UnitLine{
+			isOwner, isOther := classifyLineSpeaker(u, ln.N, &dummyReported)
+			rawLines = append(rawLines, stancev2.UnitLine{
 				N:       ln.N,
-				Time:    strings.Clone(ln.Time),
-				Speaker: strings.Clone(ln.Speaker),
-				Body:    strings.Clone(txt),
-				IsOwner: isOwnerLine,
-				IsOther: isExplicitOther,
+				Time:    ln.Time,
+				Speaker: ln.Speaker,
+				Body:    txt,
+				IsOwner: isOwner,
+				IsOther: isOther,
 			})
-
-			if bodyBuf.Len() > 0 {
-				bodyBuf.WriteByte('\n')
-			}
-			if len(u.Who) > 0 {
-				if isOwnerLine {
-					bodyBuf.WriteString("[OWNER] ")
-				} else if isExplicitOther {
-					bodyBuf.WriteString("[OTHER] ")
-				}
-			}
-			if ln.Time != "" {
-				bodyBuf.WriteString(ln.Time)
-				bodyBuf.WriteByte(' ')
-			}
-			if ln.Speaker != "" {
-				bodyBuf.WriteString(ln.Speaker)
-				bodyBuf.WriteString(": ")
-			}
-			bodyBuf.WriteString(txt)
 		}
-
-		body := bodyBuf.String()
-		if strings.TrimSpace(body) == "" {
+		winLines, _ := stancev2.WindowUnitLines(rawLines, hasSpeakerTags, stancev2.DefaultMaxBodyRunes)
+		if len(winLines) == 0 {
 			continue
 		}
-		isRec := strings.HasPrefix(ref, "recordings/") || strings.EqualFold(meta.Kind, "recording")
-
-		// Conservative speaker epistemic provenance: never mark recaps or
-		// reported speech as verified_self.
-		speakerStatus := stancev2.AuthUnverifiedRecap
-		speakerVerified := false
-		if u.SelfOff != "" {
-			speakerStatus = stancev2.AuthUnverifiedRecap
-			speakerVerified = false
-		} else if selfLines > 0 {
-			speakerStatus = stancev2.AuthVerifiedSelf
-			speakerVerified = true
-		} else if reportedLines > 0 {
-			speakerStatus = stancev2.AuthReported
-			speakerVerified = false
-		} else if !isRec && totalLines > 0 && u.OwnerRecently && len(u.Who) == 0 {
-			speakerStatus = stancev2.AuthUnverifiedRecap
-			speakerVerified = false
+		// Clone only the surviving windowed lines so upstream Stage 2 backing buffers
+		// can be reclaimed immediately once Stage 2 finishes.
+		clonedLines := make([]stancev2.UnitLine, len(winLines))
+		for i, wl := range winLines {
+			clonedLines[i] = stancev2.UnitLine{
+				N:       wl.N,
+				Time:    strings.Clone(wl.Time),
+				Speaker: strings.Clone(wl.Speaker),
+				Body:    strings.Clone(wl.Body),
+				IsOwner: wl.IsOwner,
+				IsOther: wl.IsOther,
+			}
 		}
 
 		uDay := strings.TrimSpace(u.Day)
 		if uDay == "" {
 			uDay = day
-		}
-		sourceCode := strings.TrimSpace(meta.Code)
-		if sourceCode == "" {
-			sourceCode = sourceCodeForRef(ref, meta.Kind)
 		}
 		title := strings.TrimSpace(meta.Title)
 		if title == "" {
@@ -185,14 +254,25 @@ func buildStanceV2UnitsFromAdmitted(
 			title = ""
 		}
 
-		unitKind := unitKindForStanceV2(ref, meta.Kind)
-		memberCount := len(meta.People)
-		if len(meta.Attendees) > memberCount {
-			memberCount = len(meta.Attendees)
+		originSpace := strings.TrimSpace(meta.Space)
+		if len(private) > 0 && originSpace != "" && triage.PrivateLine(originSpace, private) {
+			originSpace = ""
 		}
 
-		// Retain only the slim Contract 1 completeness-envelope fields so heavy
-		// member/alias slices on kbsrc.Meta are never pinned across Stage 3/4/5.
+		var projects []string
+		if len(meta.Projects) > 0 {
+			projects = make([]string, 0, len(meta.Projects))
+			for _, p := range meta.Projects {
+				if len(private) > 0 && triage.PrivateLine(p, private) {
+					continue
+				}
+				if tp := strings.TrimSpace(p); tp != "" {
+					projects = append(projects, strings.Clone(tp))
+				}
+			}
+		}
+
+		// Retain only the slim Contract 1 completeness-envelope fields.
 		metaSlim := &kbsrc.Meta{
 			Kind:                strings.Clone(meta.Kind),
 			BodyState:           strings.Clone(meta.BodyState),
@@ -201,37 +281,72 @@ func buildStanceV2UnitsFromAdmitted(
 			BodySourceUpdatedAt: strings.Clone(meta.BodySourceUpdatedAt),
 			ModifiedAt:          strings.Clone(meta.ModifiedAt),
 		}
-		var projects []string
-		if len(meta.Projects) > 0 {
-			projects = make([]string, len(meta.Projects))
-			for i, p := range meta.Projects {
-				projects[i] = strings.Clone(p)
-			}
-		}
 
-		candidates = append(candidates, stancev2.Unit{
-			Source:           strings.Clone(sourceCode),
-			Ref:              strings.Clone(ref),
+		out = append(out, stancev2.Unit{
+			Source:           strings.Clone(w.sourceCode),
+			Ref:              strings.Clone(w.ref),
 			Day:              strings.Clone(uDay),
 			Title:            strings.Clone(title),
-			UnitKind:         unitKind,
-			MemberCount:      memberCount,
-			OwnerLineCount:   selfLines,
-			TotalLineCount:   totalLines,
-			Body:             body,
-			BodyLines:        bodyLines,
-			HasSummaryOrBody: strings.TrimSpace(body) != "",
+			UnitKind:         w.unitKind,
+			MemberCount:      w.memberCount,
+			OwnerLineCount:   w.selfLines,
+			TotalLineCount:   w.totalLines,
+			BodyLines:        clonedLines,
+			HasSummaryOrBody: len(clonedLines) > 0,
 			Meta:             metaSlim,
-			SpeakerStatus:    speakerStatus,
-			SpeakerVerified:  speakerVerified,
+			SpeakerStatus:    w.speakerStatus,
+			SpeakerVerified:  w.speakerVerified,
 			StaleFetchedAt:   strings.Clone(strings.TrimSpace(u.StaleFetchedAt)),
-			OriginSpace:      strings.Clone(strings.TrimSpace(meta.Space)),
+			OriginSpace:      strings.Clone(originSpace),
 			Projects:         projects,
-			OwnerLines:       ownerLines,
-			OtherLines:       otherLines,
 		})
 	}
-	return stancev2.RankAndQuotaUnits(candidates, maxUnits)
+	return out
+}
+
+func classifyLineSpeaker(u *Unit, lineN int, reportedLines *int) (isOwnerLine, isExplicitOther bool) {
+	who := ""
+	if u.Who != nil {
+		who = strings.TrimSpace(u.Who[lineN])
+	}
+	auth := entry.SpeakerAuthority("")
+	if u.WhoAuthority != nil {
+		auth = u.WhoAuthority[lineN]
+	}
+	if who == entry.WhoSelf {
+		if auth == entry.AuthReportedByOther {
+			*reportedLines++
+			return false, true
+		}
+		if auth != entry.AuthAIInferred && auth != entry.AuthAutomatedDispatch {
+			return true, false
+		}
+		return false, false
+	}
+	if auth == entry.AuthReportedByOther {
+		*reportedLines++
+		return false, true
+	}
+	if who != "" {
+		return false, true
+	}
+	return false, false
+}
+
+func resolveSpeakerProvenance(u *Unit, isRec bool, selfLines, totalLines, reportedLines int) (string, bool) {
+	if u.SelfOff != "" {
+		return stancev2.AuthUnverifiedRecap, false
+	}
+	if selfLines > 0 {
+		return stancev2.AuthVerifiedSelf, true
+	}
+	if reportedLines > 0 {
+		return stancev2.AuthReported, false
+	}
+	if !isRec && totalLines > 0 && u.OwnerRecently && len(u.Who) == 0 {
+		return stancev2.AuthUnverifiedRecap, false
+	}
+	return stancev2.AuthUnverifiedRecap, false
 }
 
 func unitKindForStanceV2(ref, metaKind string) string {
@@ -252,29 +367,37 @@ func unitKindForStanceV2(ref, metaKind string) string {
 }
 
 // runDailyStanceV2PostPassUnlocked handles the Stage 6 post-commit stance-v2
-// shadow pass outside c.St.Lock(). It never touches state.json, stances-state.json,
-// Live snapshots, or memory.entries caches.
+// shadow pass outside c.St.Lock(), resolving its own directory/config/route
+// independently of legacy stance_layer so daily.go carries only a single-line call.
 func (c *Curator) runDailyStanceV2PostPassUnlocked(
 	ctx context.Context,
-	day, dir, mode string,
+	day, mode string,
 	units []stancev2.Unit,
-	rt *model.Route,
-	routeErr error,
-	cfg Config,
 ) {
-	if c == nil || dir == "" || len(units) == 0 {
+	if c == nil || c.St == nil || len(units) == 0 {
 		return
 	}
+	dir := strings.TrimSpace(c.St.Dir)
+	if dir == "" {
+		return
+	}
+	cfg := c.Config()
+	rt, routeErr := c.resolveStanceRoute()
 	if routeErr != nil {
 		c.logf("daily %s stance_v2 pass skipped (mode=%s): %v", day, mode, routeErr)
 		if rel, lerr := stancev2.AcquireFileLock(dir); lerr == nil {
-			_ = stancev2.AppendDailyMetricLocked(dir, stancev2.DailyMetric{
-				Day:                 day,
-				RecordedAt:          c.now().UTC().Format("2006-01-02T15:04:05Z07:00"),
-				Mode:                mode,
-				ForbiddenGPTBlocked: 1,
-				Errors:              1,
-			})
+			metric := stancev2.DailyMetric{
+				Day:        day,
+				RecordedAt: c.now().UTC().Format(time.RFC3339),
+				Mode:       mode,
+				Errors:     1,
+			}
+			// Only count ForbiddenGPTBlocked when the route error is
+			// specifically ErrNoAllowedModel (non-GPT filter / empty allowed chain).
+			if errors.Is(routeErr, stance.ErrNoAllowedModel) {
+				metric.ForbiddenGPTBlocked = 1
+			}
+			_ = stancev2.AppendDailyMetricLocked(dir, metric)
 			rel()
 		}
 		return
@@ -284,9 +407,9 @@ func (c *Curator) runDailyStanceV2PostPassUnlocked(
 		c.logf("daily %s stance_v2 pass error (mode=%s): %v", day, mode, err)
 	}
 	if rep.ExchangeEvents > 0 || rep.GateRejected > 0 || rep.Yielded || rep.SilentSupersedeBlocked > 0 {
-		c.logf("daily %s stance_v2 pass (mode=%s): scanned=%d attempted=%d events=%d short_rebut=%d other_blocked=%d ai_blocked=%d contested=%d silent_blocked=%d yielded=%v(%s)",
+		c.logf("daily %s stance_v2 pass (mode=%s): scanned=%d attempted=%d events=%d short_rebut=%d other_blocked=%d ai_blocked=%d privacy_blocked=%d contested=%d silent_blocked=%d yielded=%v(%s)",
 			day, mode, rep.UnitsScanned, rep.UnitsAttempted, rep.ExchangeEvents, rep.ShortRebuttalAccepted,
-			rep.DualTrackOtherBlocked, rep.AIRuleBlocked, rep.LinkerContested, rep.SilentSupersedeBlocked,
+			rep.DualTrackOtherBlocked, rep.AIRuleBlocked, rep.PrivacyBlocked, rep.LinkerContested, rep.SilentSupersedeBlocked,
 			rep.Yielded, rep.YieldReason)
 	}
 }
@@ -294,7 +417,7 @@ func (c *Curator) runDailyStanceV2PostPassUnlocked(
 // runDailyStanceV2PassUnlocked runs sequential stance-v2 extraction and
 // decoupled linking OUTSIDE c.St.Lock() and OUTSIDE stance-v2.lock during model
 // calls, bounded by BackgroundPaused, MemoryGuard (YieldProfileStance),
-// ModelGate, and per-day unit quota.
+// ModelGate, wall-clock budget, and per-day unit quota.
 func (c *Curator) runDailyStanceV2PassUnlocked(
 	ctx context.Context,
 	day, dir, mode string,
@@ -306,7 +429,6 @@ func (c *Curator) runDailyStanceV2PassUnlocked(
 	if c == nil || rawModel == nil || rt == nil || dir == "" || len(units) == 0 {
 		return stancev2.BatchReport{}, nil
 	}
-	_ = cfg
 	cleanRoute, err := stance.SanitizeNoGPTRoute(rt)
 	if err != nil {
 		return stancev2.BatchReport{ForbiddenGPTBlocked: 1}, err
@@ -317,20 +439,23 @@ func (c *Curator) runDailyStanceV2PassUnlocked(
 	sampler := c.stanceV2Hook.memSampler
 	c.stanceV2Hook.mu.Unlock()
 	maxUnits := c.dailyStanceV2MaxUnits()
+	wallBudget := c.dailyStanceV2WallClockBudget()
 	yieldMiB := memguard.ResolveYieldThreshold(memguard.YieldProfileStance, 0)
 	memGuard := history.NewMemoryGuard(yieldMiB, sampler)
 
 	return stancev2.ApplyUnitsUnlocked(ctx, dir, rawModel, cleanRoute, units, stancev2.RunOptions{
-		Day:           day,
-		Mode:          mode,
-		SkipProcessed: true,
-		DryRun:        false,
-		MaxUnits:      maxUnits,
-		Gate:          gate,
-		MemoryGuard:   memGuard,
-		YieldFunc:     c.BackgroundPaused,
-		Now:           c.now,
-		Logf:          c.Logf,
+		Day:             day,
+		Mode:            mode,
+		SkipProcessed:   true,
+		DryRun:          false,
+		MaxUnits:        maxUnits,
+		WallClockBudget: wallBudget,
+		PrivateKeywords: cfg.PrivateKeywords,
+		Gate:            gate,
+		MemoryGuard:     memGuard,
+		YieldFunc:       c.BackgroundPaused,
+		Now:             c.now,
+		Logf:            c.Logf,
 	})
 }
 

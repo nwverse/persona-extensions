@@ -62,6 +62,14 @@ const (
 
 	// DefaultMaxEventsFileBytes triggers streaming gzip archive rotation of events.jsonl.
 	DefaultMaxEventsFileBytes = 16 * 1024 * 1024
+
+	// DefaultMaxRecentSeenIDs bounds the sliding dedup window persisted inside positions.json
+	// so incremental appends avoid re-reading full archive history.
+	DefaultMaxRecentSeenIDs = 4096
+
+	// DefaultDailyWallClockBudget bounds one post-commit daily shadow pass so runMu
+	// is never held for prolonged periods under default shadow mode.
+	DefaultDailyWallClockBudget = 10 * 60 // seconds (10 minutes)
 )
 
 // Closed 8-value dialogue speech act enum (form-only, never domain taxonomy).
@@ -153,8 +161,11 @@ const (
 	RejectOtherSpeakerAttributed   RejectReason = "other_speaker_attributed"
 	RejectReactionNotInBody        RejectReason = "reaction_not_in_body"
 	RejectReactionTooShort         RejectReason = "reaction_too_short"
+	RejectShortRebuttalAmbiguous   RejectReason = "short_rebuttal_ambiguous"
+	RejectShortRebuttalUnadjacent  RejectReason = "short_rebuttal_unadjacent"
 	RejectStimulusAttributedToSelf RejectReason = "stimulus_attributed_to_owner"
 	RejectStimulusNotInBody        RejectReason = "stimulus_not_in_body"
+	RejectPrivacyKeyword           RejectReason = "privacy_keyword"
 )
 
 // StimulusContext is the proposal, question, or excerpt being reacted to.
@@ -232,6 +243,9 @@ type Position struct {
 	Status           string   `json:"status"` // held|exploring|contested|archived_contested|superseded|retired
 	EventIDs         []string `json:"event_ids"`
 	SourceRefs       []string `json:"source_refs"`
+	RefinedByIDs     []string `json:"refined_by_ids,omitempty"`
+	CoexistsWithIDs  []string `json:"coexists_with_ids,omitempty"`
+	PromotedToIDs    []string `json:"promoted_to_ids,omitempty"`
 	ContestedWithIDs []string `json:"contested_with_ids,omitempty"`
 	ContestAskedCnt  int      `json:"contest_asked_cnt,omitempty"`
 	ContestIgnored   int      `json:"contest_ignored,omitempty"`
@@ -251,6 +265,9 @@ func (p *Position) Clone() *Position {
 	cp.Entities = slices.Clone(p.Entities)
 	cp.EventIDs = slices.Clone(p.EventIDs)
 	cp.SourceRefs = slices.Clone(p.SourceRefs)
+	cp.RefinedByIDs = slices.Clone(p.RefinedByIDs)
+	cp.CoexistsWithIDs = slices.Clone(p.CoexistsWithIDs)
+	cp.PromotedToIDs = slices.Clone(p.PromotedToIDs)
 	cp.ContestedWithIDs = slices.Clone(p.ContestedWithIDs)
 	return &cp
 }
@@ -268,11 +285,14 @@ type PositionSummary struct {
 
 // PositionsSnapshot is the on-disk schema of positions.json.
 type PositionsSnapshot struct {
-	Version   int                  `json:"version"`
-	UpdatedAt string               `json:"updated_at,omitempty"`
-	LastSeq   uint64               `json:"last_seq,omitempty"`
-	Positions map[string]*Position `json:"positions"`
-	Summary   PositionSummary      `json:"summary"`
+	Version           int                  `json:"version"`
+	UpdatedAt         string               `json:"updated_at,omitempty"`
+	LastSeq           uint64               `json:"last_seq,omitempty"`
+	ActiveMonth       string               `json:"active_month,omitempty"`
+	RecentEventIDs    []string             `json:"recent_event_ids,omitempty"`
+	RecentIdempotency []string             `json:"recent_idempotency_keys,omitempty"`
+	Positions         map[string]*Position `json:"positions"`
+	Summary           PositionSummary      `json:"summary"`
 }
 
 // ProcessedRefsState is the on-disk schema of processed-refs.json.
@@ -299,6 +319,7 @@ type DailyMetric struct {
 	ShortRebuttalAccepted    int            `json:"short_rebuttal_accepted"`
 	DualTrackOtherBlocked    int            `json:"dual_track_other_blocked"`
 	AIRuleBlocked            int            `json:"ai_rule_blocked"`
+	PrivacyBlocked           int            `json:"privacy_blocked,omitempty"`
 	GateRejectedTotal        int            `json:"gate_rejected_total"`
 	LinkerTotal              int            `json:"linker_total"`
 	LinkerUnlinked           int            `json:"linker_unlinked"`
@@ -315,7 +336,8 @@ type DailyMetric struct {
 	Errors                   int            `json:"errors,omitempty"`
 }
 
-// UnitLine is one structured line inside a Unit for owner-anchor windowing.
+// UnitLine is one structured line inside a Unit for owner-anchor windowing and
+// stimulus-to-reaction adjacency verification.
 type UnitLine struct {
 	N       int    `json:"n,omitempty"`
 	Time    string `json:"time,omitempty"`
@@ -366,46 +388,11 @@ func (u Unit) EffectiveStaleFetchedAt() string {
 // IsMetadataOnly reports whether the unit has no readable body/summary and
 // should be skipped without calling the model or marking processed.
 func (u Unit) IsMetadataOnly() bool {
-	hasContent := u.HasSummaryOrBody || strings.TrimSpace(u.Body) != ""
+	hasContent := u.HasSummaryOrBody || strings.TrimSpace(u.Body) != "" || len(u.BodyLines) > 0
 	if u.Meta != nil {
 		return u.Meta.IsMetadataOnly(hasContent)
 	}
 	return !hasContent
-}
-
-// FromStanceUnit converts a legacy stance.Unit into a stancev2.Unit.
-func FromStanceUnit(u stance.Unit) Unit {
-	kind := ""
-	if strings.HasPrefix(u.Ref, "recordings/") || u.Source == "S11" {
-		kind = "recording"
-	} else if strings.HasPrefix(u.Ref, "docs/") || u.Source == "docs" {
-		kind = "doc"
-	} else if strings.HasPrefix(u.Ref, "mail/") || u.Source == "S8" {
-		kind = "mail"
-	} else if strings.HasPrefix(u.Ref, "spaces/") || u.Source == "space_note" {
-		kind = "space_note"
-	}
-	return Unit{
-		Source:           u.Source,
-		Ref:              u.Ref,
-		Day:              u.Day,
-		Locator:          u.Locator,
-		Title:            u.Title,
-		UnitKind:         kind,
-		OwnerLineCount:   len(u.OwnerLines),
-		TotalLineCount:   len(u.OwnerLines) + len(u.OtherLines),
-		Body:             u.Body,
-		HasSummaryOrBody: u.HasSummaryOrBody,
-		Meta:             u.Meta,
-		SpeakerStatus:    u.SpeakerStatus,
-		SpeakerVerified:  u.SpeakerVerified,
-		StaleFetchedAt:   u.StaleFetchedAt,
-		OriginSpace:      u.OriginSpace,
-		Projects:         slices.Clone(u.Projects),
-		UpdatedAt:        u.UpdatedAt,
-		OwnerLines:       slices.Clone(u.OwnerLines),
-		OtherLines:       slices.Clone(u.OtherLines),
-	}
 }
 
 // Fingerprint computes a deterministic idempotency hash for a Unit.
@@ -422,7 +409,13 @@ func Fingerprint(u Unit) string {
 	write(normalizeEpistemicAuth(u.SpeakerStatus))
 	write(u.EffectiveStaleFetchedAt())
 	write(strings.TrimSpace(u.Title))
-	write(strings.TrimSpace(u.Body))
+	if b := strings.TrimSpace(u.Body); b != "" {
+		write(b)
+	} else {
+		for _, ln := range u.BodyLines {
+			write(ln.Body)
+		}
+	}
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 

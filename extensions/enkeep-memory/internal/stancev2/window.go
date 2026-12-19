@@ -23,25 +23,46 @@ var anchorStanceCues = []string{
 	// CJK cues
 	"不行", "不同意", "反对", "否决", "暂缓", "不要", "不能", "不行吧",
 	"不赞成", "改用", "决定", "拍板", "前提", "除非", "条件是", "只要",
-	"撤回", "收回", "改口", "推翻", "算了", "先别", "必须", "绝不",
+	"我撤回", "撤回我", "收回我", "改口", "推翻", "算了", "先别", "必须", "绝不",
 }
 
-// UnitSignalScore computes a deterministic signal-to-noise priority score so
-// high-density owner decision sources (authored docs, 1:1 / small recordings,
-// direct messages) are prioritized ahead of noisy large group chats under the
-// per-day unit quota.
-func UnitSignalScore(u Unit) int {
+// UnitScoreMeta carries lightweight metadata for Pass-1 signal-to-noise scoring
+// without cloning unit bodies or line slices.
+type UnitScoreMeta struct {
+	Ref             string
+	Source          string
+	UnitKind        string
+	MemberCount     int
+	OwnerLineCount  int
+	TotalLineCount  int
+	SpeakerStatus   string
+	SpeakerVerified bool
+	AnchorCueHits   int
+}
+
+// HasAnchorCue reports whether text contains any owner rebuttal/decision cue.
+func HasAnchorCue(text string) bool {
+	return hasAnchorCue(text)
+}
+
+// ScoreUnitMeta computes the signal-to-noise priority score from lightweight
+// metadata alone, enabling two-pass admission that allocates zero body copies
+// for units outside the top-N quota.
+func ScoreUnitMeta(m UnitScoreMeta) int {
 	score := 0
-	kind := effectiveUnitKind(u)
-	ownerLines := u.OwnerLineCount
-	if ownerLines == 0 && len(u.OwnerLines) > 0 {
-		ownerLines = len(u.OwnerLines)
-	}
-	totalLines := u.TotalLineCount
-	if totalLines == 0 {
-		totalLines = len(u.OwnerLines) + len(u.OtherLines)
-		if totalLines == 0 && len(u.BodyLines) > 0 {
-			totalLines = len(u.BodyLines)
+	kind := strings.ToLower(strings.TrimSpace(m.UnitKind))
+	if kind == "" {
+		switch {
+		case strings.HasPrefix(m.Ref, "recordings/") || strings.EqualFold(m.Source, "S11"):
+			kind = "recording"
+		case strings.HasPrefix(m.Ref, "docs/") || strings.EqualFold(m.Source, "docs"):
+			kind = "doc"
+		case strings.HasPrefix(m.Ref, "spaces/") || strings.EqualFold(m.Source, "space_note"):
+			kind = "space_note"
+		case strings.HasPrefix(m.Ref, "mail/") || strings.EqualFold(m.Source, "S8"):
+			kind = "mail"
+		default:
+			kind = "group"
 		}
 	}
 
@@ -50,7 +71,7 @@ func UnitSignalScore(u Unit) int {
 		score += 100
 	case "recording":
 		score += 95
-		if u.MemberCount > 0 && u.MemberCount <= 4 {
+		if m.MemberCount > 0 && m.MemberCount <= 4 {
 			score += 15 // 1-on-1 or small discussion recording
 		}
 	case "dm":
@@ -59,11 +80,11 @@ func UnitSignalScore(u Unit) int {
 		score += 75
 	case "group":
 		switch {
-		case u.MemberCount > 0 && u.MemberCount <= 10:
+		case m.MemberCount > 0 && m.MemberCount <= 10:
 			score += 65
-		case u.MemberCount > 10 && u.MemberCount <= 30:
+		case m.MemberCount > 10 && m.MemberCount <= 30:
 			score += 45
-		case u.MemberCount > 30:
+		case m.MemberCount > 30:
 			score += 15
 		default:
 			score += 40
@@ -72,44 +93,90 @@ func UnitSignalScore(u Unit) int {
 		score += 50
 	}
 
-	// Verified owner participation boosts signal substantially.
-	if u.SpeakerVerified && normalizeEpistemicAuth(u.SpeakerStatus) == AuthVerifiedSelf {
+	if m.SpeakerVerified && normalizeEpistemicAuth(m.SpeakerStatus) == AuthVerifiedSelf {
 		score += 25
 	}
-	if ownerLines > 0 {
+	if m.OwnerLineCount > 0 {
 		score += 20
-		if ownerLines > 10 {
+		if m.OwnerLineCount > 10 {
 			score += 10
 		} else {
-			score += ownerLines
+			score += m.OwnerLineCount
 		}
-		// Bonus for owner density when total lines are known.
-		if totalLines > 0 {
-			densityPct := (ownerLines * 100) / totalLines
+		if m.TotalLineCount > 0 {
+			densityPct := (m.OwnerLineCount * 100) / m.TotalLineCount
 			score += densityPct / 5 // up to +20
 		}
 	} else {
-		// Units with zero owner utterances rank behind owner-participating units.
 		score -= 40
 	}
 
-	// Bonus when owner lines contain rebuttal/decision cues (exchange-pair density).
-	cueHits := 0
-	for _, ln := range u.OwnerLines {
-		if hasAnchorCue(ln) {
-			cueHits++
-			if cueHits >= 5 {
-				break
-			}
-		}
+	cueHits := m.AnchorCueHits
+	if cueHits > 5 {
+		cueHits = 5
 	}
 	score += cueHits * 6
 
-	// Penalize noisy large groups further when owner density is low.
-	if kind == "group" && u.MemberCount >= 50 && ownerLines <= 1 {
+	if kind == "group" && m.MemberCount >= 50 && m.OwnerLineCount <= 1 {
 		score -= 35
 	}
 	return score
+}
+
+// UnitSignalScore computes a deterministic signal-to-noise priority score so
+// high-density owner decision sources (authored docs, 1:1 / small recordings,
+// direct messages) are prioritized ahead of noisy large group chats under the
+// per-day unit quota.
+func UnitSignalScore(u Unit) int {
+	ownerLines := u.OwnerLineCount
+	if ownerLines == 0 && len(u.OwnerLines) > 0 {
+		ownerLines = len(u.OwnerLines)
+	}
+	if ownerLines == 0 && len(u.BodyLines) > 0 {
+		for _, ln := range u.BodyLines {
+			if ln.IsOwner {
+				ownerLines++
+			}
+		}
+	}
+	totalLines := u.TotalLineCount
+	if totalLines == 0 {
+		totalLines = len(u.OwnerLines) + len(u.OtherLines)
+		if totalLines == 0 && len(u.BodyLines) > 0 {
+			totalLines = len(u.BodyLines)
+		}
+	}
+	cueHits := 0
+	if len(u.OwnerLines) > 0 {
+		for _, ln := range u.OwnerLines {
+			if hasAnchorCue(ln) {
+				cueHits++
+				if cueHits >= 5 {
+					break
+				}
+			}
+		}
+	} else {
+		for _, ln := range u.BodyLines {
+			if ln.IsOwner && hasAnchorCue(ln.Body) {
+				cueHits++
+				if cueHits >= 5 {
+					break
+				}
+			}
+		}
+	}
+	return ScoreUnitMeta(UnitScoreMeta{
+		Ref:             u.Ref,
+		Source:          u.Source,
+		UnitKind:        effectiveUnitKind(u),
+		MemberCount:     u.MemberCount,
+		OwnerLineCount:  ownerLines,
+		TotalLineCount:  totalLines,
+		SpeakerStatus:   u.SpeakerStatus,
+		SpeakerVerified: u.SpeakerVerified,
+		AnchorCueHits:   cueHits,
+	})
 }
 
 func effectiveUnitKind(u Unit) string {
@@ -184,6 +251,7 @@ func RankAndQuotaUnits(units []Unit, maxUnits int) []Unit {
 
 type windowLine struct {
 	text    string
+	srcIdx  int
 	isOwner bool
 	isOther bool
 	runes   int
@@ -192,6 +260,122 @@ type windowLine struct {
 type lineSpan struct {
 	start int // inclusive
 	end   int // exclusive
+}
+
+// WindowUnitLines slices structured UnitLines down to at most maxRunes by
+// anchoring on owner rebuttal/decision lines and pulling preceding stimulus
+// context forward. Returns the retained UnitLines and whether windowing occurred.
+func WindowUnitLines(raw []UnitLine, hasSpeakerTags bool, maxRunes int) ([]UnitLine, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	if maxRunes <= 0 {
+		maxRunes = DefaultMaxBodyRunes
+	}
+	wlines := make([]windowLine, 0, len(raw))
+	totalRunes := 0
+	for i, ln := range raw {
+		formatted := formatUnitLine(ln, hasSpeakerTags)
+		if formatted == "" {
+			continue
+		}
+		r := len([]rune(formatted))
+		totalRunes += r + 1
+		wlines = append(wlines, windowLine{
+			text:    formatted,
+			srcIdx:  i,
+			isOwner: ln.IsOwner,
+			isOther: ln.IsOther,
+			runes:   r,
+		})
+	}
+	if len(wlines) == 0 {
+		return nil, false
+	}
+	if totalRunes <= maxRunes {
+		out := make([]UnitLine, len(wlines))
+		for i, wl := range wlines {
+			out[i] = raw[wl.srcIdx]
+		}
+		return out, false
+	}
+
+	selected := selectAnchorLines(wlines, maxRunes)
+	var out []UnitLine
+	usedRunes := 0
+	for i, wl := range wlines {
+		if !selected[i] {
+			continue
+		}
+		ln := raw[wl.srcIdx]
+		if wl.runes > maxRunes {
+			ln.Body = truncateRunesHard(ln.Body, maxRunes)
+		}
+		out = append(out, ln)
+		usedRunes += wl.runes + 1
+		if usedRunes >= maxRunes {
+			break
+		}
+	}
+	if len(out) == 0 {
+		// Fall back to head + tail lines within budget when no owner anchors exist.
+		headBudget := maxRunes / 2
+		tailBudget := maxRunes - headBudget
+		var head, tail []UnitLine
+		used := 0
+		for _, wl := range wlines {
+			if used+wl.runes+1 > headBudget && len(head) > 0 {
+				break
+			}
+			ln := raw[wl.srcIdx]
+			if wl.runes > headBudget {
+				ln.Body = truncateRunesHard(ln.Body, headBudget)
+			}
+			head = append(head, ln)
+			used += wl.runes + 1
+		}
+		used = 0
+		for i := len(wlines) - 1; i >= len(head); i-- {
+			wl := wlines[i]
+			if used+wl.runes+1 > tailBudget && len(tail) > 0 {
+				break
+			}
+			ln := raw[wl.srcIdx]
+			if wl.runes > tailBudget {
+				ln.Body = truncateRunesHard(ln.Body, tailBudget)
+			}
+			tail = append(tail, ln)
+			used += wl.runes + 1
+		}
+		slices.Reverse(tail)
+		out = append(head, tail...)
+	}
+	return out, true
+}
+
+// FormatUnitLines renders structured UnitLines into the prompt body string on demand.
+func FormatUnitLines(lines []UnitLine, hasSpeakerTags bool) string {
+	if len(lines) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	prevN := 0
+	for i, ln := range lines {
+		formatted := formatUnitLine(ln, hasSpeakerTags)
+		if formatted == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			if i > 0 && prevN > 0 && ln.N > 0 && ln.N > prevN+1 {
+				b.WriteString("\n...\n")
+			} else {
+				b.WriteByte('\n')
+			}
+		}
+		b.WriteString(formatted)
+		prevN = ln.N
+	}
+	return b.String()
 }
 
 // BuildAnchorWindowedBody returns a body bounded by maxRunes. When the unit's
@@ -205,6 +389,16 @@ func BuildAnchorWindowedBody(u Unit, maxRunes int) (string, bool) {
 		maxRunes = DefaultMaxBodyRunes
 	}
 	trimmed := strings.TrimSpace(u.Body)
+	if trimmed == "" && len(u.BodyLines) > 0 {
+		hasTags := unitHasSpeakerTags(u)
+		winLines, windowed := WindowUnitLines(u.BodyLines, hasTags, maxRunes)
+		res := FormatUnitLines(winLines, hasTags)
+		if len([]rune(res)) > maxRunes {
+			res = truncateRunesHard(res, maxRunes)
+			windowed = true
+		}
+		return res, windowed
+	}
 	if trimmed == "" {
 		return "", false
 	}
@@ -217,6 +411,57 @@ func BuildAnchorWindowedBody(u Unit, maxRunes int) (string, bool) {
 		return truncateRunesHard(trimmed, maxRunes), true
 	}
 
+	selected := selectAnchorLines(lines, maxRunes)
+	hasAny := false
+	for _, s := range selected {
+		if s {
+			hasAny = true
+			break
+		}
+	}
+	if !hasAny {
+		// No owner anchors identified: preserve head + tail context within budget.
+		return headTailWindow(trimmed, maxRunes), true
+	}
+
+	// Collect contiguous selected spans in chronological order.
+	var spans []lineSpan
+	for i := 0; i < len(lines); {
+		if !selected[i] {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(lines) && selected[j] {
+			j++
+		}
+		spans = append(spans, lineSpan{start: i, end: j})
+		i = j
+	}
+	if len(spans) == 0 {
+		return headTailWindow(trimmed, maxRunes), true
+	}
+
+	var b strings.Builder
+	for si, sp := range spans {
+		if si > 0 {
+			b.WriteString("\n...\n")
+		}
+		for i := sp.start; i < sp.end; i++ {
+			if i > sp.start {
+				b.WriteByte('\n')
+			}
+			b.WriteString(lines[i].text)
+		}
+	}
+	res := b.String()
+	if len([]rune(res)) > maxRunes {
+		res = truncateRunesHard(res, maxRunes)
+	}
+	return res, true
+}
+
+func selectAnchorLines(lines []windowLine, maxRunes int) []bool {
 	type anchorCand struct {
 		idx   int
 		score int
@@ -230,23 +475,19 @@ func BuildAnchorWindowedBody(u Unit, maxRunes int) (string, bool) {
 		if hasAnchorCue(ln.text) {
 			sc += 50
 		}
-		// Preceding non-owner turn strongly indicates a Stimulus-Response exchange.
 		if i > 0 && lines[i-1].isOther {
 			sc += 35
 		} else if i > 1 && lines[i-2].isOther {
 			sc += 20
 		}
-		// Slight preference for later turns where decisions often crystallize.
 		sc += (i * 10) / max(1, len(lines))
 		anchors = append(anchors, anchorCand{idx: i, score: sc})
 	}
-
+	selected := make([]bool, len(lines))
 	if len(anchors) == 0 {
-		// No owner anchors identified: preserve head + tail context within budget.
-		return headTailWindow(trimmed, maxRunes), true
+		return selected
 	}
 
-	// Prioritize highest-signal owner anchors first when budget is tight.
 	sort.SliceStable(anchors, func(i, j int) bool {
 		if anchors[i].score != anchors[j].score {
 			return anchors[i].score > anchors[j].score
@@ -254,7 +495,6 @@ func BuildAnchorWindowedBody(u Unit, maxRunes int) (string, bool) {
 		return anchors[i].idx < anchors[j].idx
 	})
 
-	selected := make([]bool, len(lines))
 	usedRunes := 0
 	sepReserve := 6 // "\n...\n"
 
@@ -262,7 +502,7 @@ func BuildAnchorWindowedBody(u Unit, maxRunes int) (string, bool) {
 		if idx < 0 || idx >= len(lines) || selected[idx] {
 			return true
 		}
-		need := lines[idx].runes + 1 // +1 for newline
+		need := lines[idx].runes + 1
 		if usedRunes+need > maxRunes {
 			return false
 		}
@@ -272,8 +512,6 @@ func BuildAnchorWindowedBody(u Unit, maxRunes int) (string, bool) {
 	}
 
 	for _, a := range anchors {
-		// Always try the anchor line itself first, then pull preceding stimulus
-		// lines backward (closest preceding lines first), then trailing context.
 		if !tryIncludeLine(a.idx) {
 			continue
 		}
@@ -297,55 +535,33 @@ func BuildAnchorWindowedBody(u Unit, maxRunes int) (string, bool) {
 			break
 		}
 	}
+	return selected
+}
 
-	// Collect contiguous selected spans in chronological order.
-	var spans []lineSpan
-	for i := 0; i < len(lines); {
-		if !selected[i] {
-			i++
-			continue
-		}
-		j := i + 1
-		for j < len(lines) && selected[j] {
-			j++
-		}
-		spans = append(spans, lineSpan{start: i, end: j})
-		i = j
+func unitHasSpeakerTags(u Unit) bool {
+	if len(u.OwnerLines) > 0 || len(u.OtherLines) > 0 {
+		return true
 	}
-	if len(spans) == 0 {
-		// Single anchor line exceeded maxRunes: take a slice centered around the best anchor.
-		return truncateRunesHard(lines[anchors[0].idx].text, maxRunes), true
-	}
-
-	var b strings.Builder
-	for si, sp := range spans {
-		if si > 0 {
-			b.WriteString("\n...\n")
-		}
-		for i := sp.start; i < sp.end; i++ {
-			if i > sp.start {
-				b.WriteByte('\n')
-			}
-			b.WriteString(lines[i].text)
+	for _, ln := range u.BodyLines {
+		if ln.IsOwner || ln.IsOther {
+			return true
 		}
 	}
-	res := b.String()
-	if len([]rune(res)) > maxRunes {
-		res = truncateRunesHard(res, maxRunes)
-	}
-	return res, true
+	return false
 }
 
 func buildWindowLines(u Unit, body string) []windowLine {
 	if len(u.BodyLines) > 0 {
+		hasTags := unitHasSpeakerTags(u)
 		out := make([]windowLine, 0, len(u.BodyLines))
-		for _, ln := range u.BodyLines {
-			formatted := formatUnitLine(ln, len(u.OwnerLines) > 0 || len(u.OtherLines) > 0)
+		for i, ln := range u.BodyLines {
+			formatted := formatUnitLine(ln, hasTags)
 			if formatted == "" {
 				continue
 			}
 			out = append(out, windowLine{
 				text:    formatted,
+				srcIdx:  i,
 				isOwner: ln.IsOwner,
 				isOther: ln.IsOther,
 				runes:   len([]rune(formatted)),
@@ -371,7 +587,7 @@ func buildWindowLines(u Unit, body string) []windowLine {
 	}
 
 	out := make([]windowLine, 0, len(rawLines))
-	for _, raw := range rawLines {
+	for i, raw := range rawLines {
 		t := strings.TrimSpace(raw)
 		if t == "" {
 			continue
@@ -390,6 +606,7 @@ func buildWindowLines(u Unit, body string) []windowLine {
 		}
 		out = append(out, windowLine{
 			text:    t,
+			srcIdx:  i,
 			isOwner: isOwner,
 			isOther: isOther,
 			runes:   len([]rune(t)),
