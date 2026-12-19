@@ -99,8 +99,16 @@ type app struct {
 	// same-day freeze across restarts).
 	selfCardFreezeMu       sync.Mutex
 	selfCardFreezeCache    *selfCardFreezeCacheEntry
-	lastFast               time.Time           // the correction fast path's last look (curate.RunFast)
-	fastRunning            bool                // true while RunFast executes concurrently with Daily/Weekly
+	lastFast               time.Time          // the correction fast path's last look (curate.RunFast)
+	fastRunning            bool               // true while RunFast executes concurrently with Daily/Weekly
+	fastScheduled          bool               // true while an async first run waits for its startup delay or starts
+	fastCancel             context.CancelFunc // cancels the scheduled or running fast path
+	fastWG                 sync.WaitGroup     // tracks delayed and running async fast-path goroutines
+	firstTickDone          bool               // startup daily-priority yield applies to the first active tick only
+	fastStartupDelay       time.Duration      // test override; zero uses the production startup yield
+	fastRunTimeout         time.Duration      // test override; zero uses five minutes
+	fastRun                func(context.Context) error
+	startPassForTest       func(ctx context.Context, kind, period string) bool
 	deltaHooksOnce         sync.Once           // binds LiveDelta callbacks onto a.c once
 	deltaDrainMu           sync.Mutex          // protects singleflight background LiveDelta drainer & Close() wakeup
 	deltaDrainActive       bool                // true while runLiveDeltaDrainWorker is running
@@ -347,6 +355,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		Workers: model.LimitConcurrent}
 	overview.SetExitApplicabilityMerge(a.applicabilityMergeMode())
 	a.c.SetPauseBackground(cfg.PauseBackground)
+	a.c.OnKBProjects = a.noteKBProjectsFetched
 	a.ensurePostWeeklyHooks()
 	a.openOverview(st.Dir) // before the first snapshot: its light refresh runs on every one
 	a.openLedger(st.Dir)   // v0.5 rule & guardrail ledger sidecar; missing file initializes smoothly
@@ -489,6 +498,7 @@ func (a *app) Close() {
 		if cancelRun != nil {
 			cancelRun()
 		}
+		a.cancelFast()
 		// Stop new scheduled history rounds before waiting for the already-running one.
 		// histWG.Add and this flag are serialized by histMu, so Wait cannot race an Add.
 		a.histMu.Lock()
@@ -554,6 +564,7 @@ func (a *app) Close() {
 			a.histWG.Wait()
 			a.pubWG.Wait()
 			a.warmWG.Wait()
+			a.fastWG.Wait()
 			a.forgetWG.Wait()
 			a.shownWG.Wait()
 			a.dirtyWG.Wait()
@@ -700,25 +711,109 @@ func (a *app) schedule(ctx context.Context) {
 	}
 }
 
-// fast runs the correction fast path (curate.RunFast) independently of a.running and c.runMu,
-// appending directly to live-delta.jsonl so real-time corrections reach Band 0 and local recall
-// immediately even while Daily/Weekly runs.
+const (
+	fastRunDefaultTimeout = 5 * time.Minute
+	fastStartupDailyYield = 30 * time.Second
+)
+
+// fast runs the correction fast path synchronously (tests and direct callers). Scheduled ticks use scheduleFast so
+// a slow hub read cannot hold up daily scheduling.
 func (a *app) fast(ctx context.Context) {
-	a.ensureLiveDeltaHooks()
-	a.mu.Lock()
-	if a.fastRunning {
-		a.mu.Unlock()
+	if !a.beginFast() {
 		return
 	}
+	defer a.endFast()
+	a.executeFast(ctx)
+}
+
+func (a *app) beginFast() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.fastRunning {
+		return false
+	}
 	a.fastRunning = true
+	return true
+}
+
+func (a *app) endFast() {
+	a.mu.Lock()
+	a.fastRunning = false
 	a.mu.Unlock()
-	defer func() {
-		a.mu.Lock()
-		a.fastRunning = false
-		a.mu.Unlock()
-	}()
-	if _, err := a.c.RunFast(ctx); err != nil {
+}
+
+func (a *app) executeFast(ctx context.Context) {
+	a.ensureLiveDeltaHooks()
+	var err error
+	if a.fastRun != nil {
+		err = a.fastRun(ctx)
+	} else if a.c != nil {
+		_, err = a.c.RunFast(ctx)
+	}
+	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("enkeep-memory: fast path: %v", err)
+	}
+}
+
+// scheduleFast launches at most one delayed async fast run. The context is cancelled by Close and DrainBackground,
+// and every launch is tracked by fastWG.
+func (a *app) scheduleFast(ctx context.Context, delay time.Duration) {
+	if a == nil {
+		return
+	}
+	fctx, cancel := context.WithCancel(ctx)
+	a.mu.Lock()
+	if a.runClosed || a.draining || a.fastScheduled || a.fastRunning {
+		a.mu.Unlock()
+		cancel()
+		return
+	}
+	a.fastScheduled = true
+	a.fastCancel = cancel
+	a.fastWG.Add(1)
+	a.mu.Unlock()
+
+	go func() {
+		defer a.fastWG.Done()
+		defer cancel()
+		defer func() {
+			a.mu.Lock()
+			a.fastScheduled = false
+			a.fastCancel = nil
+			a.mu.Unlock()
+		}()
+		if delay > 0 {
+			t := time.NewTimer(delay)
+			select {
+			case <-fctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
+		}
+		if fctx.Err() != nil || !a.beginFast() {
+			return
+		}
+		defer a.endFast()
+		timeout := a.fastRunTimeout
+		if timeout <= 0 {
+			timeout = fastRunDefaultTimeout
+		}
+		runCtx, stop := context.WithTimeout(fctx, timeout)
+		defer stop()
+		a.executeFast(runCtx)
+	}()
+}
+
+func (a *app) cancelFast() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	cancel := a.fastCancel
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 
@@ -1009,9 +1104,11 @@ func (a *app) DrainBackground(ctx context.Context) (bool, error) {
 	if cancel != nil {
 		cancel()
 	}
+	a.cancelFast()
 	done := make(chan struct{})
 	go func() {
 		a.runWG.Wait()
+		a.fastWG.Wait()
 		close(done)
 	}()
 	select {
@@ -1073,6 +1170,13 @@ func (a *app) tick(ctx context.Context) {
 	}
 	now := nowFn().In(c.Loc)
 	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
+	a.mu.Lock()
+	firstTick := !a.firstTickDone
+	if firstTick {
+		a.firstTickDone = true
+	}
+	a.mu.Unlock()
+	startupYield := firstTick && a.startupDailyShouldYield(now, yesterday)
 	// The model was unavailable to the last pass: nothing that needs it starts before the next try (State.ModelPause).
 	// Read non-blockingly (TryLock else published snapshot) so schedule() never stalls RunFast during Daily/Weekly.
 	if _, wait := a.modelWaitNonBlocking(nowFn()); wait {
@@ -1088,7 +1192,14 @@ func (a *app) tick(ctx context.Context) {
 		}
 		a.mu.Unlock()
 		if due {
-			a.fast(ctx)
+			delay := time.Duration(0)
+			if startupYield {
+				delay = a.fastStartupDelay
+				if delay <= 0 {
+					delay = fastStartupDailyYield
+				}
+			}
+			a.scheduleFast(ctx, delay)
 		}
 	}
 	// Only one primary pass may run at a time; return immediately while a primary pass is active so schedule()
@@ -1101,7 +1212,7 @@ func (a *app) tick(ctx context.Context) {
 	// tried again on the next start.
 	c.TryStartBackfill(now.Format("2006-01-02"))
 	if next := a.backfillNext(); next != "" && !a.attempted("backfill@"+next) {
-		a.start(ctx, "backfill", next)
+		a.startPass(ctx, "backfill", next)
 		return
 	}
 	dailyAtStr, weeklyAtStr := a.scheduleTimes()
@@ -1110,13 +1221,13 @@ func (a *app) tick(ctx context.Context) {
 	if dailyAt, dailyEnabled := curate.ParseScheduleTime(dailyAtStr, now, c.Loc); dailyEnabled && !now.Before(dailyAt) &&
 		(!a.ran("daily", yesterday) || a.hasPendingDailyCheckpoint(yesterday)) {
 		if !a.dailyInBackoff(yesterday, nowFn()) {
-			a.start(ctx, "daily", yesterday)
+			a.startPass(ctx, "daily", yesterday)
 		}
 		return
 	}
 	for _, day := range a.committedDailyCheckpointDays() {
 		if day != yesterday && !a.attempted(day) {
-			a.start(ctx, "daily", day)
+			a.startPass(ctx, "daily", day)
 			return
 		}
 	}
@@ -1129,18 +1240,18 @@ func (a *app) tick(ctx context.Context) {
 	weeklyDue := weeklyEnabled && (now.Weekday() != time.Monday || !now.Before(weeklyAt))
 	weeklyDone := a.ran("weekly", lastWeek) && !a.hasPendingWeeklyCheckpoint(lastWeek)
 	if weeklyDue && !weeklyDone {
-		a.start(ctx, "weekly", lastWeek)
+		a.startPass(ctx, "weekly", lastWeek)
 		return
 	}
 	// The periodic overview (overview_app.go): the week's cross-event synthesis once the week's pass has run, and on
 	// the first Monday of a month the month's consolidation; before the report, which carries them, and the reruns.
 	if weeklyDue && weeklyDone && a.overviewDue(lastWeek) {
-		a.start(ctx, kindOverview, lastWeek)
+		a.startPass(ctx, kindOverview, lastWeek)
 		return
 	}
 	if weeklyDue {
 		if month := a.monthDue(monday, lastWeek); month != "" {
-			a.start(ctx, kindOverviewMonth, month)
+			a.startPass(ctx, kindOverviewMonth, month)
 			return
 		}
 	}
@@ -1174,19 +1285,19 @@ func (a *app) tick(ctx context.Context) {
 	// Days queued with force (enkeep_rerun force) run first, although they carry the current prompt's marker.
 	for _, day := range forced {
 		if day < today && !a.attempted(day) {
-			a.start(ctx, "daily", day)
+			a.startPass(ctx, "daily", day)
 			return
 		}
 	}
 	for _, day := range days {
 		if !a.reran(day) && !a.attempted(day) {
-			a.start(ctx, "daily", day)
+			a.startPass(ctx, "daily", day)
 			return
 		}
 	}
 	// After the days of rerun_range are digested with the current prompt, their judgements are filed once.
 	if len(days) > 0 && a.reran(days[len(days)-1]) && !a.synthAfterDaily(days[len(days)-1]) && !a.attempted("synth@"+days[len(days)-1]) {
-		a.start(ctx, "synth", days[len(days)-1])
+		a.startPass(ctx, "synth", days[len(days)-1])
 		return
 	}
 	if len(days) > 0 && a.reran(days[len(days)-1]) && a.synthAfterDaily(days[len(days)-1]) {
@@ -1528,6 +1639,27 @@ func (a *app) ran(kind, period string) bool {
 		}
 	})
 	return done
+}
+
+// startupDailyShouldYield reports whether this process's first tick has a daily pass to catch up or resume. The
+// first fast-path run then waits briefly so it does not compete with Stage 1 for hub connections and memory.
+func (a *app) startupDailyShouldYield(now time.Time, yesterday string) bool {
+	dailyAtStr, _ := a.scheduleTimes()
+	dailyAt, enabled := curate.ParseScheduleTime(dailyAtStr, now, a.c.Loc)
+	if !enabled || now.Before(dailyAt) {
+		return false
+	}
+	if a.ran("daily", yesterday) && !a.hasPendingDailyCheckpoint(yesterday) {
+		return false
+	}
+	return !a.dailyInBackoff(yesterday, now)
+}
+
+func (a *app) startPass(ctx context.Context, kind, period string) bool {
+	if a.startPassForTest != nil {
+		return a.startPassForTest(ctx, kind, period)
+	}
+	return a.start(ctx, kind, period)
 }
 
 // start runs a pass in the background; one at a time.
@@ -2059,6 +2191,11 @@ func (a *app) event(ctx context.Context, method string, params json.RawMessage) 
 				a.markRecordingDirty(strings.TrimSpace(e.ID), reason)
 			}
 			if kind == "projects" || kind == "project" {
+				if a.c != nil {
+					// Memory-only invalidation: the project cache is a ledger sidecar and this event must not rewrite
+					// the main state file.
+					a.c.MarkKBProjectsDirty(e.ID)
+				}
 				a.scheduleWirePlacesRefresh("kb.changed:projects", true)
 			}
 			// History Lane discovery: durable chats message-change hint. Disabled by default and

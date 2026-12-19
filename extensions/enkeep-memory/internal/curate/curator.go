@@ -87,6 +87,9 @@ type Curator struct {
 	// WeeklyHook, when set (primarily for tests), is invoked after each stage or batch checkpoint commit;
 	// returning an error aborts RunWeekly cleanly at that boundary without deleting weekly-checkpoint.json.
 	WeeklyHook func(stage string, cp *WeeklyCheckpoint) error
+	// OnKBProjects, when set, is called after a successful project-list refresh with the resolved projects.
+	// The host app uses it to refresh the wire-place index without another list/Get fan-out.
+	OnKBProjects func(projects []entry.KBProject)
 	// OnLiveDeltaChange, when set, is called after any LiveDelta append or truncation (outside LiveDeltaLog.mu)
 	// so the host app can immediately invalidate memory caches.
 	OnLiveDeltaChange func()
@@ -155,6 +158,10 @@ type Curator struct {
 	stancesSnap stancesSnapCache
 	// txf holds the files a daily pass writes beside the state until its commit (daily_txn.go).
 	txf txnFiles
+	// kbMu guards the persistent project-cache runtime and the dirty IDs from kb.changed. It is a leaf lock:
+	// never hold it across hub calls or the store lock.
+	kbMu sync.Mutex
+	kb   *kbProjectsRuntime
 	// stanceV2Hook holds test-only RSS sampler / unit-cap overrides for the
 	// isolated post-daily stance-v2 shadow pipeline.
 	stanceV2Hook stanceV2HookState

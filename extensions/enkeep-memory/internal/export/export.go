@@ -53,6 +53,24 @@ type Options struct {
 	// Files, when set, takes the compile's file writes and removals instead of the disk (a caller that holds them
 	// until its own commit); the files on disk are still what the compile compares with.
 	Files FileSink
+	// Workers is the maximum number of rewrite batches asking the model at once. Values below one use one worker;
+	// values above four are clamped to four. The daily curator passes at most three. Every call still goes through
+	// the configured model and its shared limiter.
+	Workers int
+	// OnBatchDone, when set, is called by the compiling goroutine after a whole batch has been validated and applied
+	// in deterministic batch-index order. It is safe for the callback to append a checkpoint record; it is never
+	// called from a model worker.
+	OnBatchDone func(batchIdx int, results []ExportBatchResult) error
+}
+
+// ExportBatchResult is one entry's final rewrite outcome, suitable for an append-only checkpoint.
+type ExportBatchResult struct {
+	EntryID        string `json:"entry_id"`
+	Mode           string `json:"mode"`
+	Basis          string `json:"basis"`
+	Text           string `json:"text,omitempty"`
+	Withheld       bool   `json:"withheld,omitempty"`
+	RejectedReason string `json:"rejected_reason,omitempty"`
 }
 
 // Report is what a compile did, for the run's notes, the page and the replay.

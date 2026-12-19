@@ -655,7 +655,18 @@ func TestScheduleTickDoesNotBlockRunFastWhileStoreLocked(t *testing.T) {
 	}
 	seen, _ := st.FastSeenOverlay()
 	if seen["chats/persona-sched-fast@"+day] == 0 {
-		t.Fatalf("expected tick() to execute RunFast while Store lock was held, seen=%v", seen)
+		// Scheduled fast runs are asynchronous so a slow hub cannot delay daily scheduling.
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+			seen, _ = st.FastSeenOverlay()
+			if seen["chats/persona-sched-fast@"+day] != 0 {
+				break
+			}
+		}
+	}
+	if seen["chats/persona-sched-fast@"+day] == 0 {
+		t.Fatalf("expected tick() to run RunFast while Store lock was held, seen=%v", seen)
 	}
 }
 

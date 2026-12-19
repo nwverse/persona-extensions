@@ -8,6 +8,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -135,55 +136,163 @@ func (c *compiler) texts(ctx context.Context, ws []want) map[string]string {
 	}
 	const batch = 12
 	multipleBatches := len(need) > batch
+	batches := make([]exportBatch, 0, (len(need)+batch-1)/batch)
 	for i := 0; i < len(need); i += batch {
-		if err := ctx.Err(); err != nil {
-			c.held = err // stopped: the rest is rewritten next time, and nothing is written now
+		batches = append(batches, exportBatch{idx: len(batches), ws: need[i:min(i+batch, len(need))]})
+	}
+	if exportWorkerCount(c.o.Workers) <= 1 || len(batches) <= 1 {
+		for _, b := range batches {
+			if err := ctx.Err(); err != nil {
+				c.held = err // stopped: the rest is rewritten next time, and nothing is written now
+				break
+			}
+			got, withheld, held := c.rewriteBatch(ctx, b.ws, multipleBatches)
+			if held != nil { // held: this batch and the rest are rewritten next time
+				c.held = held
+				break
+			}
+			c.applyExportBatch(out, b.idx, b.ws, got, withheld)
+		}
+		return out
+	}
+
+	// Concurrent network phase: workers only read the wants and call the model. The compiling goroutine waits for
+	// the fan-out with the store lock released, then applies complete batches strictly in index order, so output
+	// bytes, report order and checkpoint order match the one-worker path.
+	batchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	workers := exportWorkerCount(c.o.Workers)
+	jobs := make(chan exportBatch)
+	results := make(chan exportBatchOutcome, len(batches))
+	var wg sync.WaitGroup
+	run := func() {
+		for range min(workers, len(batches)) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for b := range jobs {
+					if batchCtx.Err() != nil {
+						return
+					}
+					got, withheld, held := c.rewriteBatch(batchCtx, b.ws, multipleBatches)
+					results <- exportBatchOutcome{idx: b.idx, got: got, withheld: withheld, held: held}
+					if held != nil {
+						cancel() // no new batch starts; already in-flight calls observe the cancellation
+					}
+				}
+			}()
+		}
+		for _, b := range batches {
+			select {
+			case jobs <- b:
+			case <-batchCtx.Done():
+				// Stop dispatching after a failure. Workers drain the results they already started.
+				break
+			}
+			if batchCtx.Err() != nil {
+				break
+			}
+		}
+		close(jobs)
+		wg.Wait()
+		close(results)
+	}
+	c.unlocked(run)
+
+	byIdx := make(map[int]exportBatchOutcome, len(batches))
+	paused := false
+	for oc := range results {
+		byIdx[oc.idx] = oc
+		paused = paused || errors.Is(oc.held, model.ErrPaused)
+	}
+	for idx := range batches {
+		oc, ok := byIdx[idx]
+		if !ok || oc.held != nil {
 			break
 		}
-		part := need[i:min(i+batch, len(need))]
-		got, withheld := c.rewrite(ctx, part, multipleBatches)
-		if c.held != nil { // held: this batch and the rest are rewritten next time
-			break
-		}
-		for j, w := range part {
-			e, text := w.e, strings.TrimSpace(got[j])
-			if withheld[j] && w.mode == ModePlain && !ownWords(e) {
-				// No moment the assistant would act differently: empty talk, kept off the exits (5.0, 9.4).
-				delete(out, e.ID)
-				c.rep.Dropped = append(c.rep.Dropped, e.ID)
-				user := ""
-				if e.Export != nil {
-					user = e.Export.User
-				}
-				e = c.mutateEntry(e.ID)
-				e.Export = &entry.ExportText{Basis: Basis(e, w.mode), At: c.now().UTC().Format(time.RFC3339), User: user, Withheld: true}
-				continue
-			}
-			if !c.ok(e, w.mode, text) {
-				if text != "" {
-					c.reject(e, text, w.mode)
-				}
-				text = ""
-				if w.mode == ModePlain && c.ok(e, w.mode, e.Shown()) {
-					text = strings.TrimSpace(e.Shown())
-				}
-			}
-			if text == "" {
-				delete(out, e.ID)
-				c.rep.Dropped = append(c.rep.Dropped, e.ID)
-				continue
-			}
-			out[e.ID] = text
-			c.rep.Rewritten++
+		c.applyExportBatch(out, idx, batches[idx].ws, oc.got, oc.withheld)
+	}
+	switch {
+	case ctx.Err() != nil:
+		// A parent stop is a graceful checkpoint stop, not a model-pause backoff, even if a call also saw a hold.
+		c.held = ctx.Err()
+	case paused:
+		c.held = model.ErrPaused
+	}
+	return out
+}
+
+type exportBatch struct {
+	idx int
+	ws  []want
+}
+
+type exportBatchOutcome struct {
+	idx      int
+	got      []string
+	withheld []bool
+	held     error
+}
+
+func exportWorkerCount(n int) int {
+	if n <= 0 {
+		return 1
+	}
+	return min(n, 4)
+}
+
+// applyExportBatch validates and applies one finished batch. It runs only on the compiling goroutine, in batch-index
+// order, and therefore owns all report, entry and checkpoint mutations.
+func (c *compiler) applyExportBatch(out map[string]string, idx int, part []want, got []string, withheld []bool) {
+	results := make([]ExportBatchResult, 0, len(part))
+	for j, w := range part {
+		e, text := w.e, strings.TrimSpace(got[j])
+		res := ExportBatchResult{EntryID: e.ID, Mode: w.mode, Basis: Basis(e, w.mode)}
+		if withheld[j] && w.mode == ModePlain && !ownWords(e) {
+			// No moment the assistant would act differently: empty talk, kept off the exits (5.0, 9.4).
+			delete(out, e.ID)
+			c.rep.Dropped = append(c.rep.Dropped, e.ID)
 			user := ""
 			if e.Export != nil {
 				user = e.Export.User
 			}
 			e = c.mutateEntry(e.ID)
-			e.Export = &entry.ExportText{Text: text, Basis: Basis(e, w.mode), At: c.now().UTC().Format(time.RFC3339), User: user}
+			e.Export = &entry.ExportText{Basis: Basis(e, w.mode), At: c.now().UTC().Format(time.RFC3339), User: user, Withheld: true}
+			res.Withheld = true
+			results = append(results, res)
+			continue
+		}
+		if !c.ok(e, w.mode, text) {
+			if text != "" {
+				res.RejectedReason = strings.Join(c.reject(e, text, w.mode), ",")
+			}
+			text = ""
+			if w.mode == ModePlain && c.ok(e, w.mode, e.Shown()) {
+				text = strings.TrimSpace(e.Shown())
+			}
+		}
+		if text == "" {
+			delete(out, e.ID)
+			c.rep.Dropped = append(c.rep.Dropped, e.ID)
+			results = append(results, res)
+			continue
+		}
+		out[e.ID] = text
+		res.Text = text
+		c.rep.Rewritten++
+		user := ""
+		if e.Export != nil {
+			user = e.Export.User
+		}
+		e = c.mutateEntry(e.ID)
+		e.Export = &entry.ExportText{Text: text, Basis: Basis(e, w.mode), At: c.now().UTC().Format(time.RFC3339), User: user}
+		results = append(results, res)
+	}
+	if c.o.OnBatchDone != nil {
+		if err := c.o.OnBatchDone(idx, results); err != nil {
+			c.logf("export: batch checkpoint: %v", err)
 		}
 	}
-	return out
 }
 
 // checkFor is Check for one entry's exit text. The user's own words (an answer to the first-run questions, "about
@@ -214,12 +323,13 @@ func (c *compiler) ok(e *entry.Entry, mode, text string) bool {
 	return true
 }
 
-func (c *compiler) reject(e *entry.Entry, text, mode string) {
+func (c *compiler) reject(e *entry.Entry, text, mode string) []string {
 	why := c.checkFor(e, text)
 	if mode == ModeTip && quotesCard(text, c.never) {
 		why = append(why, BadQuotesCard)
 	}
 	c.rep.Rejected = append(c.rep.Rejected, e.ID+": "+strings.Join(why, ","))
+	return why
 }
 
 // quotesCard says whether a tip contains (or is contained in) an evaluation or inferred line of a card.
@@ -238,13 +348,15 @@ func squash(s string) string {
 	return strings.Join(strings.Fields(strings.ToLower(norm.StripQuoted(s))), "")
 }
 
-// rewrite asks the model for one line per entry; without a model (or on failure) every answer is "".
-func (c *compiler) rewrite(ctx context.Context, ws []want, multiple ...bool) ([]string, []bool) {
+// rewriteBatch asks the model for one line per entry. It mutates only the local result slices: concurrent workers
+// never touch the compiler's report, entries or checkpoint. The returned error is non-nil only when the model paused
+// or the context stopped the batch; ordinary call/parse failures keep the legacy empty-answer fallback.
+func (c *compiler) rewriteBatch(ctx context.Context, ws []want, multiple ...bool) ([]string, []bool, error) {
 	cache := len(multiple) > 0 && multiple[0]
 	out := make([]string, len(ws))
 	withheld := make([]bool, len(ws))
 	if c.o.Model == nil {
-		return out, withheld
+		return out, withheld, nil
 	}
 	type item struct {
 		I          int      `json:"i"`
@@ -280,15 +392,14 @@ func (c *compiler) rewrite(ctx context.Context, ws []want, multiple ...bool) ([]
 	resp, err := c.o.Model.Complete(ctx, model.Request{Step: "export_rewrite", Tier: c.o.Tier, System: prompts.Export,
 		User: string(user), MaxTokens: 4000, Schema: prompts.ExportSchema, CacheSystem: model.BatchCache("export_rewrite", cache)})
 	if errors.Is(err, model.ErrPaused) || (err != nil && ctx.Err() != nil) {
-		c.held = err
 		if ctx.Err() != nil {
-			c.held = ctx.Err()
+			return out, withheld, ctx.Err()
 		}
-		return out, withheld
+		return out, withheld, err
 	}
 	if err != nil {
 		c.logf("export: rewrite: %v", err)
-		return out, withheld
+		return out, withheld, nil
 	}
 	var got struct {
 		Items []struct {
@@ -299,7 +410,7 @@ func (c *compiler) rewrite(ctx context.Context, ws []want, multiple ...bool) ([]
 	}
 	if err := json.Unmarshal([]byte(resp.Text), &got); err != nil {
 		c.logf("export: rewrite answer: %v", err)
-		return out, withheld
+		return out, withheld, nil
 	}
 	for _, it := range got.Items {
 		if it.I >= 0 && it.I < len(out) {
@@ -310,8 +421,10 @@ func (c *compiler) rewrite(ctx context.Context, ws []want, multiple ...bool) ([]
 			withheld[it.I] = it.Changes != nil && strings.TrimSpace(*it.Changes) == "" && ws[it.I].e.Facet != entry.Persona
 		}
 	}
-	c.emptiness(ctx, ws, out, withheld, cache)
-	return out, withheld
+	if held := c.emptinessBatch(ctx, ws, out, withheld, cache); held != nil {
+		return out, withheld, held
+	}
+	return out, withheld, nil
 }
 
 // emptiness asks the empty-talk question (5.0, 9.4) of each plain line on its own, apart from the rewrite: the
@@ -319,8 +432,7 @@ func (c *compiler) rewrite(ctx context.Context, ws []want, multiple ...bool) ([]
 // A line it cannot answer for is withheld. A line about the user as a person (⑥) is not asked for a moment, which
 // understanding has none of, but whether it is a specific fact about this user rather than something true of
 // anyone. The user's own words go out as they put them.
-func (c *compiler) emptiness(ctx context.Context, ws []want, out []string, withheld []bool, multiple ...bool) {
-	cache := len(multiple) > 0 && multiple[0]
+func (c *compiler) emptinessBatch(ctx context.Context, ws []want, out []string, withheld []bool, cache bool) error {
 	type item struct {
 		I    int    `json:"i"`
 		Kind string `json:"kind"` // behaviour | person
@@ -339,21 +451,20 @@ func (c *compiler) emptiness(ctx context.Context, ws []want, out []string, withh
 		}
 	}
 	if len(in.Items) == 0 {
-		return
+		return nil
 	}
 	user, _ := json.Marshal(in)
 	resp, err := c.o.Model.Complete(ctx, model.Request{Step: "export_emptiness", Tier: c.o.Tier, System: prompts.Emptiness,
 		User: string(user), MaxTokens: 3000, Schema: prompts.EmptinessSchema, CacheSystem: model.BatchCache("export_emptiness", cache)})
 	if errors.Is(err, model.ErrPaused) || (err != nil && ctx.Err() != nil) {
-		c.held = err
 		if ctx.Err() != nil {
-			c.held = ctx.Err()
+			return ctx.Err()
 		}
-		return
+		return err
 	}
 	if err != nil {
 		c.logf("export: emptiness: %v", err) // not asked: the rewrite's own answer stands
-		return
+		return nil
 	}
 	var got struct {
 		Items []struct {
@@ -363,13 +474,14 @@ func (c *compiler) emptiness(ctx context.Context, ws []want, out []string, withh
 	}
 	if err := json.Unmarshal([]byte(resp.Text), &got); err != nil {
 		c.logf("export: emptiness answer: %v", err)
-		return
+		return nil
 	}
 	for _, it := range got.Items {
 		if it.I >= 0 && it.I < len(withheld) && it.Answerable != nil && !*it.Answerable { // only an explicit no
 			withheld[it.I] = true
 		}
 	}
+	return nil
 }
 
 // ownWords delegates to entry.IsTrueUserOwned: only genuinely user-authored/pinned entries bypass the

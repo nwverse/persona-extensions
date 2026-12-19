@@ -45,6 +45,7 @@ func Preview(ctx context.Context, st *store.State, o Options) ([]PreviewFile, er
 	}
 	copies := map[string]*entry.Entry{}
 	o.Model, o.Hub, o.Event = nil, nil, nil
+	o.Workers = 1 // preview has no model calls and must apply batches on the caller's goroutine
 	o.MutateEntry = func(id string) *entry.Entry {
 		if e := copies[id]; e != nil {
 			return e

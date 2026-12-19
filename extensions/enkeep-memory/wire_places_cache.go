@@ -544,6 +544,33 @@ func (a *app) syncWirePlaceIndexForState(st *store.State) {
 	}
 }
 
+// noteKBProjectsFetched shares a completed project refresh from the curator with the wire-place index, so the
+// background refresh does not issue a second list/Get fan-out for the same entities. It is pure in-memory work plus
+// the usual cache invalidation.
+func (a *app) noteKBProjectsFetched(projects []entry.KBProject) {
+	if a == nil || a.readOnly {
+		return
+	}
+	if active, _ := a.wireApplicabilityFlags(); !active {
+		return
+	}
+	a.wirePlaces.mu.Lock()
+	if a.wirePlaces.closed {
+		a.wirePlaces.mu.Unlock()
+		return
+	}
+	a.wirePlaces.liveProjects = cloneKBProjects(projects)
+	sc := cloneWirePlacesSidecar(a.wirePlaces.cache)
+	a.wirePlaces.indexGen++
+	gen := a.wirePlaces.indexGen
+	a.wirePlaces.mu.Unlock()
+
+	idx := memsrc.BuildWirePlaceIndex(projects, nil, sc.Sessions, sc.Conversations)
+	if a.publishWirePlaceIndex(gen, idx) {
+		a.invalidateMemoryCaches()
+	}
+}
+
 // scheduleWirePlacesRefresh coalesces background wire-place refreshes onto one
 // singleflight worker so kb.changed bursts and publishes never fan out RPCs or
 // block the memory.entries read path. When refreshKB is true (kb.changed), only
@@ -656,7 +683,7 @@ func (a *app) executeWirePlacesRefresh(
 		if fetchProjects != nil {
 			refreshedProjects, err = fetchProjects(ctx)
 		} else if a.c != nil && a.c.Src != nil {
-			refreshedProjects, err = fetchKBProjectsFromSource(ctx, a.c.Src)
+			refreshedProjects, err = a.c.RefreshKBProjects(ctx)
 		}
 		if err != nil {
 			if ctx.Err() == nil {

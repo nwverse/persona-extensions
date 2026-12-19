@@ -196,9 +196,7 @@ type seenSessionsFile struct {
 	SessionHistory map[string]*HistoryRead `json:"session_history,omitempty"`
 }
 
-type kbProjectsFile struct {
-	Projects []entry.KBProject `json:"projects"`
-}
+type kbProjectsFile = KBProjectsFile
 
 type admittedLine struct {
 	Day   string   `json:"day"`
@@ -1116,6 +1114,9 @@ func (rt *splitRuntime) writeSidecars(p *SaveSnapshot, force bool) error {
 			b, n, err := dom.encode(p.ledger, p.now)
 			if err != nil {
 				return fmt.Errorf("state split: encode %s: %w", dom.file, err)
+			}
+			if dom.file == LedgerKBProjectsFile {
+				b = preserveKBProjectsCacheOnSave(rt.dir, b)
 			}
 			c, err := rt.writeDomainFile(dom, b, n)
 			if err != nil {
