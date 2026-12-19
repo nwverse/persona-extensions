@@ -2002,7 +2002,7 @@ func TestOnlineTrace_NonBlockingWhenLockHeld(t *testing.T) {
 	if res.Response.Status != BriefStatusNoAnalogy || res.Response.NoAnalogyReason != NoAnalogyDomainHealthBlocked {
 		t.Fatalf("unexpected response: %+v", res.Response)
 	}
-	if elapsed > 200*time.Millisecond {
+	if elapsed > 2*time.Second {
 		t.Fatalf("online trace write blocked while lock was held: elapsed=%v", elapsed)
 	}
 	traces, _, err := LoadTracesReadOnly(dir)

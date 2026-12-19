@@ -372,12 +372,16 @@ func TestStanceV2CLI_TensionBriefAndReport(t *testing.T) {
 }
 
 type blockingAppBriefModel struct {
-	started chan struct{}
-	calls   atomic.Int32
+	started      chan struct{}
+	calls        atomic.Int32
+	lastDeadline atomic.Int64
 }
 
 func (b *blockingAppBriefModel) Complete(ctx context.Context, _ model.Request) (model.Response, error) {
 	b.calls.Add(1)
+	if dl, ok := ctx.Deadline(); ok {
+		b.lastDeadline.Store(dl.UnixNano())
+	}
 	if b.started != nil {
 		select {
 		case b.started <- struct{}{}:
@@ -434,44 +438,55 @@ func TestTensionBrief_ConcurrencySaturationRespectsBudgetAndWritesTrace(t *testi
 		return raw
 	}
 
-	// Case 1: 2 in-flight calls occupy the semaphore until deadline; the 3rd call
-	// MUST return degraded/analogy_concurrency_saturated within budget_ms + small slack
-	// (never 2x budget_ms) and persist a trace whose LatencyMS includes queue wait.
+	// Case 1: 2 in-flight calls occupy the semaphore past the 3rd call's deadline;
+	// the 3rd call MUST return degraded/analogy_concurrency_saturated within budget_ms
+	// + small slack (never 2x budget_ms) and persist a trace whose LatencyMS includes queue wait.
 	t.Run("full_saturation_bounds_wall_clock_and_writes_trace", func(t *testing.T) {
 		mdl := &blockingAppBriefModel{started: make(chan struct{}, 4)}
 		a, dir := setupApp(t, mdl)
 
+		holderCtx, cancelHolders := context.WithCancel(context.Background())
 		var wg sync.WaitGroup
 		for i := 0; i < 2; i++ {
 			wg.Add(1)
-			go func(idx int) {
+			go func() {
 				defer wg.Done()
-				_, _ = a.memory(context.Background(), "tension_brief", makeReq("sess-sat-holder", 700))
-			}(i)
+				_, _ = a.memory(holderCtx, "tension_brief", makeReq("sess-sat-holder", 3000))
+			}()
 		}
 		<-mdl.started
 		<-mdl.started
 
 		t0 := time.Now()
-		out, err := a.memory(context.Background(), "tension_brief", makeReq("sess-sat-third", 500))
+		out, err := a.memory(context.Background(), "tension_brief", makeReq("sess-sat-third", 600))
 		elapsed := time.Since(t0)
-		wg.Wait()
 
 		if err != nil {
+			cancelHolders()
+			wg.Wait()
 			t.Fatalf("3rd call returned error: %v", err)
 		}
 		resp := out.(*analogy.TensionBriefResponse)
 		if resp.Status != analogy.BriefStatusDegraded {
+			cancelHolders()
+			wg.Wait()
 			t.Fatalf("3rd call status = %q, want degraded", resp.Status)
 		}
 		if len(resp.Warnings) == 0 || resp.Warnings[0] != "analogy_concurrency_saturated" {
+			cancelHolders()
+			wg.Wait()
 			t.Fatalf("3rd call warnings = %v, want analogy_concurrency_saturated", resp.Warnings)
 		}
-		if elapsed > 850*time.Millisecond {
-			t.Fatalf("3rd call wall-clock elapsed = %v, exceeded budget_ms (500ms) + slack", elapsed)
+		if elapsed > 1050*time.Millisecond {
+			cancelHolders()
+			wg.Wait()
+			t.Fatalf("3rd call wall-clock elapsed = %v, exceeded budget_ms (600ms) + slack", elapsed)
 		}
 
+		// Inspect trace while holders are still blocked so analogy.lock had zero contention.
 		traces, _, err := analogy.LoadTracesReadOnly(dir)
+		cancelHolders()
+		wg.Wait()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -485,14 +500,14 @@ func TestTensionBrief_ConcurrencySaturationRespectsBudgetAndWritesTrace(t *testi
 		if found == nil {
 			t.Fatalf("saturated degraded trace %s was not persisted to analogy-trace.jsonl", resp.TraceID)
 		}
-		if found.Status != analogy.BriefStatusDegraded || found.LatencyMS < 350 {
-			t.Fatalf("saturated trace = %+v, want status=degraded and latency_ms >= 350", found)
+		if found.Status != analogy.BriefStatusDegraded || found.LatencyMS < 500 {
+			t.Fatalf("saturated trace = %+v, want status=degraded and latency_ms >= 500", found)
 		}
 	})
 
-	// Case 2: 3rd call waits ~200ms for a semaphore slot, then enters the engine
+	// Case 2: 3rd call waits ~250ms for a semaphore slot, then enters the engine
 	// where the model blocks until callCtx expires. Remaining budget MUST be
-	// deducted so total wall-clock stays bounded by budget_ms (~500ms, never 700ms+).
+	// deducted so callCtx deadline is anchored at t0 + budget_ms (~800ms, never 1050ms+).
 	t.Run("queued_then_acquired_deducts_wait_from_engine_budget", func(t *testing.T) {
 		mdl := &blockingAppBriefModel{started: make(chan struct{}, 4)}
 		a, dir := setupApp(t, mdl)
@@ -503,17 +518,17 @@ func TestTensionBrief_ConcurrencySaturationRespectsBudgetAndWritesTrace(t *testi
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_, _ = a.memory(holderCtx, "tension_brief", makeReq("sess-q-holder", 1500))
+				_, _ = a.memory(holderCtx, "tension_brief", makeReq("sess-q-holder", 3000))
 			}()
 		}
 		<-mdl.started
 		<-mdl.started
 
-		// Release holders after ~200ms so the 3rd call acquires a slot with ~300ms remaining.
-		time.AfterFunc(200*time.Millisecond, cancelHolders)
+		// Release holders after ~250ms so the 3rd call acquires a slot with ~550ms remaining.
+		time.AfterFunc(250*time.Millisecond, cancelHolders)
 
 		t0 := time.Now()
-		out, err := a.memory(context.Background(), "tension_brief", makeReq("sess-q-third", 500))
+		out, err := a.memory(context.Background(), "tension_brief", makeReq("sess-q-third", 800))
 		elapsed := time.Since(t0)
 		wg.Wait()
 
@@ -524,8 +539,14 @@ func TestTensionBrief_ConcurrencySaturationRespectsBudgetAndWritesTrace(t *testi
 		if resp.Status != analogy.BriefStatusDegraded {
 			t.Fatalf("queued 3rd call status = %q, want degraded", resp.Status)
 		}
-		if elapsed > 800*time.Millisecond {
-			t.Fatalf("queued 3rd call wall-clock = %v, exceeded budget_ms (500ms) + slack (wait was not deducted)", elapsed)
+		if elapsed > 1350*time.Millisecond {
+			t.Fatalf("queued 3rd call wall-clock = %v, exceeded budget_ms (800ms) + slack (wait was not deducted)", elapsed)
+		}
+		if dlNano := mdl.lastDeadline.Load(); dlNano > 0 {
+			dlOffset := time.Unix(0, dlNano).Sub(t0)
+			if dlOffset > 950*time.Millisecond {
+				t.Fatalf("model callCtx deadline offset from t0 = %v, want <= 950ms (budget=800ms)", dlOffset)
+			}
 		}
 		traces, _, err := analogy.LoadTracesReadOnly(dir)
 		if err != nil {
@@ -541,12 +562,12 @@ func TestTensionBrief_ConcurrencySaturationRespectsBudgetAndWritesTrace(t *testi
 		if found == nil {
 			t.Fatalf("queued 3rd call trace %s not persisted", resp.TraceID)
 		}
-		if found.LatencyMS < 350 {
-			t.Fatalf("queued 3rd call trace latency_ms = %d, expected end-to-end latency including queue wait (>=350ms)", found.LatencyMS)
+		if found.LatencyMS < 650 {
+			t.Fatalf("queued 3rd call trace latency_ms = %d, expected end-to-end latency including queue wait (>=650ms)", found.LatencyMS)
 		}
 	})
 
-	// Case 3: 3rd call acquires a slot with < MinRemainingCallBudget left (~100ms)
+	// Case 3: 3rd call acquires a slot with < MinRemainingCallBudget left (~70ms)
 	// and degrades immediately with ZERO model calls.
 	t.Run("acquired_below_min_remaining_budget_skips_model", func(t *testing.T) {
 		mdl := &blockingAppBriefModel{started: make(chan struct{}, 4)}
@@ -558,16 +579,16 @@ func TestTensionBrief_ConcurrencySaturationRespectsBudgetAndWritesTrace(t *testi
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_, _ = a.memory(holderCtx, "tension_brief", makeReq("sess-min-holder", 1500))
+				_, _ = a.memory(holderCtx, "tension_brief", makeReq("sess-min-holder", 3000))
 			}()
 		}
 		<-mdl.started
 		<-mdl.started
 
-		time.AfterFunc(400*time.Millisecond, cancelHolders)
+		time.AfterFunc(730*time.Millisecond, cancelHolders)
 
 		t0 := time.Now()
-		out, err := a.memory(context.Background(), "tension_brief", makeReq("sess-min-third", 500))
+		out, err := a.memory(context.Background(), "tension_brief", makeReq("sess-min-third", 800))
 		elapsed := time.Since(t0)
 		wg.Wait()
 
@@ -584,8 +605,8 @@ func TestTensionBrief_ConcurrencySaturationRespectsBudgetAndWritesTrace(t *testi
 		if mdl.calls.Load() != 2 {
 			t.Fatalf("model calls = %d, want 2 (3rd call must skip model when remaining < MinRemainingCallBudget)", mdl.calls.Load())
 		}
-		if elapsed > 750*time.Millisecond {
-			t.Fatalf("3rd call wall-clock = %v, exceeded budget_ms (500ms) + slack", elapsed)
+		if elapsed > 1250*time.Millisecond {
+			t.Fatalf("3rd call wall-clock = %v, exceeded budget_ms (800ms) + slack", elapsed)
 		}
 	})
 }
