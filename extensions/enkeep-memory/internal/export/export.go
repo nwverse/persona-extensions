@@ -37,7 +37,7 @@ type Options struct {
 	Unlocked func(func())
 	// Files, when set, takes the compile's file writes and removals instead of the disk (a caller that holds them
 	// until its own commit); the files on disk are still what the compile compares with.
-	Files FileSink
+	Files       FileSink
 	Run         string
 	Event       func(entry.Event)            // the curator's event log: an entry going into an exit for the first time
 	MutateEntry func(id string) *entry.Entry // optional CoW guard before mutating Entry.Export / Entry.Effective
