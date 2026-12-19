@@ -1228,15 +1228,20 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 				}
 			}
 		}
+		// The reply reports the contact as these changes left it: copy it before the save releases the lock.
+		var ctName string
+		var ctAliases []string
+		if ct := a.c.St.S.Contacts[target]; ct != nil {
+			ctName, ctAliases = ct.Name, slices.Clone(ct.Aliases)
+		}
 		if err := a.c.St.SaveReleasingLock(); err != nil {
 			return "", err
 		}
 		a.c.Publish()
-		ct := a.c.St.S.Contacts[target]
 		if in.Remove {
-			return fmt.Sprintf("Removed alias(es) %s from %s (%s). Current aliases: %v.", strings.Join(aliases, ", "), ct.Name, target, ct.Aliases), nil
+			return fmt.Sprintf("Removed alias(es) %s from %s (%s). Current aliases: %v.", strings.Join(aliases, ", "), ctName, target, ctAliases), nil
 		}
-		return fmt.Sprintf("Bound alias(es) %s to %s (%s). Current aliases: %v.", strings.Join(aliases, ", "), ct.Name, target, ct.Aliases), nil
+		return fmt.Sprintf("Bound alias(es) %s to %s (%s). Current aliases: %v.", strings.Join(aliases, ", "), ctName, target, ctAliases), nil
 
 	case "create_local":
 		if !a.c.St.LockWithin(toolWait) {

@@ -163,8 +163,12 @@ func (a *app) queueRerun(from, to, today string, force bool) (string, error) {
 
 // applyReruns merges any pending requests from reruns-queue.json into State.RerunQueue / State.ForceReruns without
 // disturbing days already queued, saves and publishes the snapshot, then trims the applied requests from the file.
-// Lock order: never hold a.rerunsMu while waiting for a.c.St.Lock(), so concurrent enkeep_rerun calls never block.
+// Lock order: a.rerunsApplyMu, then a.c.St.Lock(), then a.rerunsMu; never hold a.rerunsMu while waiting for
+// a.c.St.Lock(), so concurrent enkeep_rerun calls never block. rerunsApplyMu keeps a second applyReruns from reading
+// and trimming the same queue prefix while the first one has the store lock released for its save.
 func (a *app) applyReruns() {
+	a.rerunsApplyMu.Lock()
+	defer a.rerunsApplyMu.Unlock()
 	a.rerunsMu.Lock()
 	hasPending := len(a.readReruns()) > 0
 	a.rerunsMu.Unlock()

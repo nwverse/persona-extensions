@@ -366,9 +366,11 @@ func (s *historyStateSink) FlushHistory() (bool, error) {
 		if snap != nil {
 			s.flushing = true
 			s.lateBytes = 0
-			st.Unlock()
-			werr := snap.Write()
-			st.Lock()
+			werr := func() error {
+				st.Unlock()
+				defer st.Lock() // retaken even if the write panics
+				return snap.Write()
+			}()
 			s.flushing = false
 			late := s.lateBytes
 			s.lateBytes = 0

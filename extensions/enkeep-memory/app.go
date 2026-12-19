@@ -69,6 +69,7 @@ type app struct {
 	recalls        *store.RecallLog // the old enkeep_recall's counts (recall.json, up to 0.2.0-beta.43), with their own lock
 	marksMu        sync.Mutex       // the queued marks' file (marks.go)
 	rerunsMu       sync.Mutex       // the queued reruns' file (rerun_queue.go)
+	rerunsApplyMu  sync.Mutex       // one applyReruns at a time: it releases the store lock while saving
 	done           []doneWrite      // the last actions.do answers by request id (tools.go doOnce)
 	ov             *overview.Holder // the periodic overview's state (overview_app.go); nil: off
 	ovRefreshMu    sync.Mutex       // protects ovRefreshValid/ovRefreshKey for immutable-snapshot dedup

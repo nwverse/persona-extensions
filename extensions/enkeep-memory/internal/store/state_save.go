@@ -302,9 +302,8 @@ func (s *Store) SaveReleasingLock() error {
 		return err
 	}
 	s.mu.Unlock()
-	werr := p.Write()
-	s.mu.Lock()
-	return werr
+	defer s.mu.Lock() // retaken even if the write panics, so the caller's deferred Unlock stays balanced
+	return p.Write()
 }
 
 // Write writes a detached snapshot. Call it without the store's lock; a nil snapshot writes nothing.

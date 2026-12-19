@@ -703,6 +703,7 @@ func TestSplitSave_EncodesOnlyChangedEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer re.Close()
 	if got := len(re.S.Entries["entry-003"].Evidence); got != 4 {
 		t.Fatalf("entry-003 has %d evidence rows after reopening, want 4", got)
 	}

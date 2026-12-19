@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"sync"
 	"testing"
@@ -152,11 +155,6 @@ func TestSaveOutsideStoreLock_ConcurrentMemoryEntriesP99(t *testing.T) {
 		once.Do(func() { close(started) })
 		time.Sleep(delay)
 	}
-	defer func() {
-		st.Lock()
-		st.SaveWriteHook = nil
-		st.Unlock()
-	}()
 	sink := &historyStateSink{a: a}
 	if err := sink.CommitHistoryUnit(context.Background(), synthHistoryProjection(), history.ModePilot); err != nil {
 		t.Fatal(err)
@@ -172,6 +170,15 @@ func TestSaveOutsideStoreLock_ConcurrentMemoryEntriesP99(t *testing.T) {
 		t0 := time.Now()
 		saved, err := sink.FlushHistory()
 		done <- result{saved, err, time.Since(t0)}
+	}()
+	var r result
+	received := false
+	defer func() {
+		// Wait for the flush even when the test stops early, so nothing reads the hook while it is cleared.
+		if !received {
+			r = <-done
+		}
+		st.SaveWriteHook = nil
 	}()
 	select {
 	case <-started:
@@ -194,7 +201,8 @@ func TestSaveOutsideStoreLock_ConcurrentMemoryEntriesP99(t *testing.T) {
 		}
 		lat = append(lat, time.Since(t0))
 	}
-	r := <-done
+	r = <-done
+	received = true
 	if r.err != nil || !r.saved {
 		t.Fatalf("checkpoint flush = saved %v, err %v", r.saved, r.err)
 	}
@@ -218,5 +226,56 @@ func TestSaveOutsideStoreLock_ConcurrentMemoryEntriesP99(t *testing.T) {
 	}
 	if reloaded.Entries["h3-synthetic-checkpoint"] == nil {
 		t.Fatal("the detached checkpoint save lost the history entry")
+	}
+}
+
+// TestApplyReruns_ConcurrentWithReleasedLockSaves checks that concurrent applyReruns calls, whose saves release the
+// store lock while writing, never trim a request another call has not applied: every queued day reaches the state.
+func TestApplyReruns_ConcurrentWithReleasedLockSaves(t *testing.T) {
+	a, st := toolApp(t)
+	seedSplitApp(t, a, st)
+	st.SaveWriteHook = func() { time.Sleep(2 * time.Millisecond) }
+
+	const n = 20
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			day := fmt.Sprintf("2026-01-%02d", i+1)
+			a.rerunsMu.Lock()
+			q := append(a.readReruns(), queuedRerun{From: day, To: day, Today: "2026-02-01", At: "2026-02-01T00:00:00Z"})
+			b, err := json.Marshal(q)
+			if err == nil {
+				err = os.WriteFile(a.rerunsPath(), b, 0o600)
+			}
+			a.rerunsMu.Unlock()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			a.applyReruns()
+		}(i)
+	}
+	wg.Wait()
+	st.SaveWriteHook = nil // every applyReruns has returned: no save is in flight
+
+	if _, err := os.Stat(a.rerunsPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s still holds requests after every applyReruns returned (stat err %v)", rerunsFile, err)
+	}
+	st.Lock()
+	queued := slices.Clone(st.S.RerunQueue)
+	st.Unlock()
+	for i := range n {
+		if day := fmt.Sprintf("2026-01-%02d", i+1); !slices.Contains(queued, day) {
+			t.Fatalf("rerun request for %s was lost: queue %v", day, queued)
+		}
+	}
+	reloaded, err := readState(filepath.Join(st.Dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.RerunQueue) != len(queued) {
+		t.Fatalf("saved rerun queue has %d days, in memory %d", len(reloaded.RerunQueue), len(queued))
 	}
 }

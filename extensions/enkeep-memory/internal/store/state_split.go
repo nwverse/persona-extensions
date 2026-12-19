@@ -1102,8 +1102,10 @@ func (rt *splitRuntime) writeSidecars(p *SaveSnapshot, force bool) error {
 				delete(rt.sums, dom.file)
 				delete(rt.sizes, dom.file)
 			}
-			graphRev, graphSealed := p.ledger.Graph.SnapshotToken()
+			var graphRev uint64
+			var graphSealed bool
 			if dom.file == LedgerGraphFile {
+				graphRev, graphSealed = p.ledger.Graph.SnapshotToken()
 				// A sealed graph is never changed in place (MutateGraph clones it), so the same sealed graph at the
 				// same revision is what the file already holds.
 				if !force && graphSealed && p.ledger.Graph == rt.graphPtr && graphRev == rt.graphRev {
@@ -1637,11 +1639,7 @@ func (s *Store) dirtyRecordingsUnion() map[string]string {
 	defer s.recMu.Unlock()
 	out := make(map[string]string, len(s.S.DirtyRecordings)+len(s.recExtra))
 	maps.Copy(out, s.S.DirtyRecordings)
-	for k, v := range s.recExtra {
-		if _, ok := out[k]; !ok {
-			out[k] = v
-		}
-	}
+	maps.Copy(out, s.recExtra) // a mark made while the store was busy is the newest reason, as in the sidecar
 	return out
 }
 
@@ -1942,6 +1940,13 @@ func (s *Store) replayHistoryStageLocked() int {
 		if e.Evidence = dropForgottenEvidence(e.Evidence, s.S.ForgottenSources); len(e.Evidence) == 0 {
 			continue // everything it rested on was forgotten after it was staged
 		}
+		if e.Claims != nil && e.Claims.V >= 1 && e.Claims.V <= entry.ClaimsVersion && len(s.S.ForgottenSources) > 0 {
+			for _, u := range e.Claims.Units() {
+				if refFromForgottenSource(u, s.S.ForgottenSources) {
+					_, _ = e.Claims.ForgetUnit(u)
+				}
+			}
+		}
 		ep := &e
 		InternEntry(ep)
 		s.PutNewEntry(ep)
@@ -1964,17 +1969,21 @@ func dropForgottenEvidence(ev []entry.Evidence, forgotten map[string]uint64) []e
 	}
 	out := ev[:0]
 	for _, row := range ev {
-		_, id, _ := strings.Cut(row.Ref, "/")
-		gone := false
-		for src := range forgotten {
-			if src != "" && strings.HasPrefix(id, src+"-") {
-				gone = true
-				break
-			}
-		}
-		if !gone {
+		if !refFromForgottenSource(row.Ref, forgotten) {
 			out = append(out, row)
 		}
 	}
 	return out
+}
+
+// refFromForgottenSource reports whether ref ("<kind>/<id>", or a claims unit of that form) is from a forgotten
+// source.
+func refFromForgottenSource(ref string, forgotten map[string]uint64) bool {
+	_, id, _ := strings.Cut(ref, "/")
+	for src := range forgotten {
+		if src != "" && strings.HasPrefix(id, src+"-") {
+			return true
+		}
+	}
+	return false
 }
