@@ -1300,6 +1300,11 @@ func (c *Curator) sample(week string, days []string) {
 func (c *Curator) Judge(id, verdict string) error {
 	c.St.Lock()
 	defer c.St.Unlock()
+	if c.DailyInFlight() {
+		// The daily pass's transaction keeps the state off the disk until its commit: a change now (and any write to
+		// the hub it makes) could be lost against the state.
+		return ErrBusy
+	}
 	releaseItems, err := c.St.AcquireItems()
 	if err != nil {
 		return err

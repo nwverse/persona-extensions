@@ -44,7 +44,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/signals"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stance"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -90,6 +92,7 @@ const (
 	dailyStage6File     = "stage6-stance.jsonl"
 	dailyStage4aSide    = "stage4a-signals-side.json"
 	dailySignalsStaged  = "signals-staged"
+	dailyStage4aFrame   = "stage4a-frame.json"
 	dailyCheckpointPref = "daily-"
 )
 
@@ -168,11 +171,91 @@ type dailyStage1 struct {
 	// resumed pass builds byte-identical requests even if the state was written in between.
 	StageLedger      *string `json:"stage_ledger,omitempty"`
 	RecordingLexicon *string `json:"recording_lexicon,omitempty"`
+	// UnitFrame is what the first read of the day read, without the words: a resumed pass keeps only that.
+	UnitFrame *unitFrame `json:"unit_frame,omitempty"`
 	// StanceUnits is the capped stance slice taken after Stage 2, so Stage 6 can resume after the commit.
 	StanceUnits    []stance.Unit     `json:"stance_units,omitempty"`
 	StanceUnitsSet bool              `json:"stance_units_set,omitempty"`
 	Replies        []dailyCkptRecord `json:"replies,omitempty"`
 	At             string            `json:"at,omitempty"`
+}
+
+// unitFrame is what a pass's first read of the day read, without the words: each unit's last line number and, for a
+// recording, its revision. A resumed pass reads the hub again and keeps exactly these units, each cut at that line,
+// so its requests are the first ones; what came in meanwhile (a late message, a newly changed recording) waits for
+// the next pass. A recording whose revision changed is read as it is now (its old words are not kept).
+type unitFrame struct {
+	Lines map[string]int    `json:"lines"`
+	Revs  map[string]string `json:"revs,omitempty"`
+}
+
+func newUnitFrame(units []Unit) *unitFrame {
+	f := &unitFrame{Lines: map[string]int{}}
+	for _, u := range units {
+		top := 0
+		for _, l := range u.Lines {
+			top = max(top, l.N)
+		}
+		f.Lines[u.Ref] = top
+		if u.CurrRev != "" {
+			if f.Revs == nil {
+				f.Revs = map[string]string{}
+			}
+			f.Revs[u.Ref] = u.CurrRev
+		}
+	}
+	return f
+}
+
+// apply keeps of units those f read, each cut at the line f read last; changed counts the recordings read again
+// with another revision.
+func (f *unitFrame) apply(units []Unit) (kept []Unit, dropped, changed int) {
+	for _, u := range units {
+		top, ok := f.Lines[u.Ref]
+		if !ok {
+			dropped++
+			continue
+		}
+		if rev := f.Revs[u.Ref]; rev != "" && u.CurrRev != rev {
+			changed++
+		} else {
+			u.Lines = slices.DeleteFunc(slices.Clone(u.Lines), func(l norm.Line) bool { return l.N > top })
+		}
+		kept = append(kept, u)
+	}
+	return kept, dropped, changed
+}
+
+// signalsFrame is what Stage 4a's first gather read (stage4a-frame.json), or nil.
+func (cp *dailyCheckpoint) signalsFrame() *signals.Frame {
+	if cp == nil {
+		return nil
+	}
+	b, err := os.ReadFile(filepath.Join(cp.dir, dailyStage4aFrame))
+	if err != nil {
+		return nil
+	}
+	var f signals.Frame
+	if err := json.Unmarshal(b, &f); err != nil || f.Sessions == nil {
+		cp.logf("daily %s checkpoint %s unreadable, the gather is read as it is: %v", cp.day, dailyStage4aFrame, err)
+		return nil
+	}
+	return &f
+}
+
+// writeSignalsFrame keeps what Stage 4a's gather read, before its first call to the model.
+func (cp *dailyCheckpoint) writeSignalsFrame(f *signals.Frame) {
+	if cp == nil || f == nil {
+		return
+	}
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	if cp.closed {
+		return
+	}
+	if err := store.WriteJSONAtomic(filepath.Join(cp.dir, dailyStage4aFrame), f); err != nil {
+		cp.logf("daily %s checkpoint %s not written: %v", cp.day, dailyStage4aFrame, err)
+	}
 }
 
 // dailyGather is stage4a-gather.json: what the signals gather read, for the status probe and the resume log.
@@ -735,26 +818,6 @@ func (cp *dailyCheckpoint) finish() {
 	_ = os.Remove(root) // only when no other day's checkpoint is left
 }
 
-// discard drops the checkpoint after the pass wrote part of the day into the state (the model was held or went
-// away, or the user paused the background work): the state has moved past the point the recorded replies were asked
-// from, so the next pass reads the day again the way it did before checkpoints, reusing what the state kept.
-func (cp *dailyCheckpoint) discard(reason string) {
-	if cp == nil {
-		return
-	}
-	cp.mu.Lock()
-	defer cp.mu.Unlock()
-	if cp.closed {
-		return
-	}
-	cp.closed = true
-	cp.logf("daily %s checkpoint dropped: %s", cp.day, reason)
-	if err := os.RemoveAll(cp.dir); err != nil {
-		cp.logf("daily %s checkpoint not removed: %v", cp.day, err)
-	}
-	_ = os.Remove(filepath.Dir(cp.dir))
-}
-
 // signalsSideFile is the signals package's side ledger in the data directory.
 const signalsSideFile = "signals.json"
 
@@ -1198,7 +1261,7 @@ func forgetInCommittedCheckpoint(dir string, from func(ref string) bool) error {
 		}
 		s1.StanceUnits = slices.DeleteFunc(s1.StanceUnits, func(u stance.Unit) bool { return from(u.Ref) })
 		// What the commit already used is not needed after it: the triage replies and request inputs go.
-		s1.Replies, s1.StageLedger, s1.RecordingLexicon = nil, nil, nil
+		s1.Replies, s1.StageLedger, s1.RecordingLexicon, s1.UnitFrame = nil, nil, nil, nil
 		out, err := json.Marshal(s1)
 		if err != nil {
 			return err
@@ -1207,7 +1270,8 @@ func forgetInCommittedCheckpoint(dir string, from func(ref string) bool) error {
 			return err
 		}
 	}
-	for _, f := range []string{dailyStage6File, dailyStage2File, dailyStage3File, dailyStage4aFile, dailyStage4cFile, dailyStage4aGather, dailyStage4aSide} {
+	for _, f := range []string{dailyStage6File, dailyStage2File, dailyStage3File, dailyStage4aFile, dailyStage4cFile, dailyStage4aGather, dailyStage4aSide,
+		dailyStage4aFrame} {
 		if err := os.Remove(filepath.Join(dir, f)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

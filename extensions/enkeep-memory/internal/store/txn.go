@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
@@ -249,13 +250,26 @@ func (s *Store) ReloadFromDiskLocked() error {
 	s.DiscardEventBatch()
 	s.DiscardDirtyItems()
 	s.txnDone = nil
+	// The stopped pass's state goes first so the old and the new are not held at once; a read that fails leaves an
+	// empty state in its place (never nil) and the store still poisoned and fenced: nothing is saved from it, and
+	// the next holder of the run lock reads again.
 	s.S = nil
 	fresh := &Store{Dir: s.Dir, Now: s.Now, fastSeen: s.fastSeen}
-	if err := fresh.loadStateLocked(); err != nil {
+	failed := func(err error) error {
+		empty := &State{Version: Version}
+		now := time.Now
+		if s.Now != nil {
+			now = s.Now
+		}
+		empty.init(now())
+		s.S = empty
 		return err
 	}
+	if err := fresh.loadStateLocked(); err != nil {
+		return failed(err)
+	}
 	if err := fresh.openColdTier(); err != nil {
-		return err
+		return failed(err)
 	}
 	if fresh.cold == nil {
 		fresh.coldLoaded = true
@@ -263,6 +277,13 @@ func (s *Store) ReloadFromDiskLocked() error {
 	fresh.replayHistoryStageLocked()
 	fresh.S.quotes = s.quoteSidecar
 	s.S = fresh.S
+	if s.publishedGen > 0 {
+		// The state read is shared with no snapshot yet: its domains may be changed in place until the next
+		// publish (as after Replace).
+		s.publishedGen++
+		next := s.publishedGen + 1
+		s.graphGen, s.contactsGen, s.proposalsGen, s.itemsGen = next, next, next, next
+	}
 	s.cold, s.coldLoaded, s.coldDirty, s.coldErr = fresh.cold, fresh.coldLoaded, nil, nil
 	s.histStageMu.Lock()
 	s.histStageSize, s.histStageBase = fresh.histStageSize, fresh.histStageBase

@@ -203,7 +203,7 @@ func writeFileSynced(path string, data []byte) error {
 		os.Remove(tmp)
 		return err
 	}
-	return nil
+	return store.SyncDir(filepath.Dir(path))
 }
 
 // txnFileSink is the exits' FileSink while a daily pass's transaction is open (nil otherwise: they write directly).

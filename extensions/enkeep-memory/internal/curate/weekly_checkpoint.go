@@ -308,11 +308,11 @@ func (u *bufferedUsage) RecordCache(day, step string, in, out, cacheRead, cacheW
 	u.mu.Unlock()
 }
 
-// Replay notes every record kept since the pass began (keepAll) on st, and empties both lists. Caller MUST hold
-// st.Lock().
-func (u *bufferedUsage) Replay(st *store.Store) {
+// Replay notes every record kept since the pass began (keepAll) on st, empties both lists and returns how many it
+// noted. Caller MUST hold st.Lock().
+func (u *bufferedUsage) Replay(st *store.Store) int {
 	if u == nil || st == nil {
-		return
+		return 0
 	}
 	u.mu.Lock()
 	recs := u.all
@@ -321,6 +321,7 @@ func (u *bufferedUsage) Replay(st *store.Store) {
 	for _, r := range recs {
 		st.RecordCache(r.day, r.step, r.in, r.out, r.cacheRead, r.cacheWrite)
 	}
+	return len(recs)
 }
 
 // Flush drains accumulated usage deltas into st.S.Usage. Caller MUST hold st.Lock().

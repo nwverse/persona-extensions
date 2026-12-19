@@ -840,6 +840,11 @@ var ErrChanged = errors.New("这一处在合入之后又被改过，没有覆盖
 func (c *Curator) Undo(ctx context.Context, appliedID string) error {
 	c.St.Lock()
 	defer c.St.Unlock()
+	if c.DailyInFlight() {
+		// The daily pass's transaction keeps the state off the disk until its commit: a change now (and any write to
+		// the hub it makes) could be lost against the state.
+		return ErrBusy
+	}
 	var a *store.Applied
 	for _, x := range c.St.S.Applied {
 		if x.ID == appliedID {
@@ -859,6 +864,11 @@ func (c *Curator) Undo(ctx context.Context, appliedID string) error {
 func (c *Curator) UndoRun(ctx context.Context, run string) (undone int, skipped []string, err error) {
 	c.St.Lock()
 	defer c.St.Unlock()
+	if c.DailyInFlight() {
+		// The daily pass's transaction keeps the state off the disk until its commit: a change now (and any write to
+		// the hub it makes) could be lost against the state.
+		return 0, nil, ErrBusy
+	}
 	for i := len(c.St.S.Applied) - 1; i >= 0; i-- {
 		a := c.St.S.Applied[i]
 		if a.Run != run || a.Undone != "" {
@@ -1017,6 +1027,11 @@ func (c *Curator) Precision() map[string][2]int {
 func (c *Curator) Recover(ctx context.Context) error {
 	c.St.Lock()
 	defer c.St.Unlock()
+	if c.DailyInFlight() {
+		// The daily pass's transaction keeps the state off the disk until its commit: a change now (and any write to
+		// the hub it makes) could be lost against the state.
+		return ErrBusy
+	}
 	records, err := c.St.PendingProposalWALs()
 	if err != nil {
 		return err
@@ -2535,6 +2550,11 @@ func (c *Curator) AutoApplyBreakerWarning(kind string) string {
 func (c *Curator) ResetAutoApplyBreaker(kind string) error {
 	c.St.Lock()
 	defer c.St.Unlock()
+	if c.DailyInFlight() {
+		// The daily pass's transaction keeps the state off the disk until its commit: a change now (and any write to
+		// the hub it makes) could be lost against the state.
+		return ErrBusy
+	}
 	if c.St.S.Cursors == nil {
 		c.St.S.Cursors = map[string]string{}
 	}

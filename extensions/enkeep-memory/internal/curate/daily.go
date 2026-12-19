@@ -146,14 +146,18 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		if rerr := c.reloadIfPoisonedLocked(); rerr != nil {
 			err = errors.Join(err, rerr)
 		} else {
+			noted := 0
 			if poisoned {
-				usage.Replay(c.St)
+				noted = usage.Replay(c.St)
 			}
 			if pause != nil {
 				err = c.notePauseOf(day, pause.cause, pause.what)
 			}
-			if serr := c.St.Save(); serr != nil {
-				c.logf("daily %s: saving the pause marker: %v", day, serr)
+			if pause != nil || noted > 0 {
+				// Only a pause marker or the calls the stopped pass paid for are worth a write.
+				if serr := c.St.Save(); serr != nil {
+					c.logf("daily %s: saving the pause marker: %v", day, serr)
+				}
 			}
 			c.Publish()
 		}
@@ -290,6 +294,19 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		return nil, fmt.Errorf("%w: daily %s had %d refused unit(s) (retry %d/%d before accepting skips)",
 			ErrDailyReadRefusedRetry, day, refusedSkipped, priorRefusalRetries+1, DailyReadRefusalRetries)
 	}
+	if cp != nil {
+		// A resumed pass keeps exactly the units (and lines) the first read had, so its requests are the first ones;
+		// the first read keeps that frame before any call to the model.
+		if f := cp.stage1().UnitFrame; f != nil {
+			var dropped, changed int
+			units, dropped, changed = f.apply(units)
+			if dropped+changed > 0 {
+				c.logf("daily %s resumed on the first read's units: %d new left for the next pass, %d recording(s) changed meanwhile", day, dropped, changed)
+			}
+		} else {
+			cp.writeStage1(false, func(s *dailyStage1) { s.UnitFrame = newUnitFrame(units) })
+		}
+	}
 	if !dry {
 		c.Live.SetReadRefused("daily", day, refusedSkipped)
 	}
@@ -392,6 +409,9 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		}
 	}
 	for i := range decisions {
+		if err := ctx.Err(); err != nil {
+			return nil, err // stopped: the triage asked so far is in the checkpoint
+		}
 		d := &decisions[i]
 		u := byRef[d.Chat]
 		if d.Action == triage.AI {
@@ -527,7 +547,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		live.progress(func(p *Progress) { p.Done, p.Unit = p.Done+1, u.Meta.Name })
 		var recTrack *recordingDigestTrack
 		if isRecordingUnit(u) {
-			recTrack = c.beginRecordingDigest(ctx, u)
+			recTrack = c.beginRecordingDigest(ioCtx, u) // its knowledge-base read releases the store's lock
 		}
 		digestedBefore := run.Counts["digested"] + run.Counts["digest_replayed"]
 		skippedBefore := countDailySkipped(run.Refusals)
@@ -876,8 +896,29 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	cp.begin(DailyStageS5)
 	cp.setCommitting(true)
 	err = c.St.CommitTxn()
+	// What the pass kept beside the state (the exits, the profile summary, the ledger, the day's events, the signals
+	// side ledger) goes to the disk right after state.json and before the commit publishes: the pages and the
+	// publish hooks read the new day's files, never the day before's.
+	sideWritten := false
+	writeSide := func() {
+		sideWritten = true
+		if ferr := c.txf.flush(); ferr != nil {
+			c.logf("daily %s commit: writing the exits, the profile summary or the ledger: %v", day, ferr)
+		}
+		if eerr := c.St.FinishTxnEvents(); eerr != nil {
+			c.logf("daily %s commit: appending the day's events: %v", day, eerr)
+		}
+		cp.promoteSignalsSide(c.St.Dir) // the signals side ledger follows the state it belongs with
+	}
+	commitState := func() error {
+		if err := stage1(); err != nil {
+			return err
+		}
+		writeSide()
+		return nil
+	}
 	if err == nil {
-		committed, err = c.commitTwoPhaseLocked(stage1, drainSeq)
+		committed, err = c.commitTwoPhaseLocked(commitState, drainSeq)
 		if committed && err != nil {
 			c.logf("daily %s commit: state written, then: %v", day, err)
 			err = nil
@@ -886,14 +927,8 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 			err = errors.New("daily commit: nothing was written")
 		}
 	}
-	if committed {
-		if ferr := c.txf.flush(); ferr != nil {
-			c.logf("daily %s commit: writing the exits, the profile summary or the ledger: %v", day, ferr)
-		}
-		if eerr := c.St.FinishTxnEvents(); eerr != nil {
-			c.logf("daily %s commit: appending the day's events: %v", day, eerr)
-		}
-		cp.promoteSignalsSide(c.St.Dir) // the signals side ledger follows the state it belongs with
+	if committed && !sideWritten {
+		writeSide()
 	}
 	cp.setCommitting(false)
 	if releaseCommitDone != nil {
@@ -3507,7 +3542,7 @@ func (c *Curator) recordingVersion(ctx context.Context, u *Unit, recID string) r
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		if detail, err := c.Src.Get(ctx, "recordings", recID); err == nil {
+		if detail, err := c.src(ctx).Get(ctx, "recordings", recID); err == nil {
 			sig, mv := RecordingVersionSig(detail)
 			if ver.MinutesVersion == 0 && mv > 0 {
 				ver.MinutesVersion = mv

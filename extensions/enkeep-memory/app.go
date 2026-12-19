@@ -1144,7 +1144,11 @@ func (a *app) tick(ctx context.Context) {
 	// rerun_range: only completed local days are rerun, one at a time with the current daily prompt. An early daily
 	// must not suppress the formal pass after the day ends. Each day runs only once per prompt.
 	// The days asked for by the enkeep_rerun tool (State.RerunQueue) run the same way.
-	if !c.St.TryLock() {
+	if c.DailyInFlight() || !c.St.TryLock() {
+		return
+	}
+	if c.DailyInFlight() {
+		c.St.Unlock()
 		return
 	}
 	days := c.RerunPlan()
@@ -1221,10 +1225,15 @@ func (a *app) withStateNonBlocking(fn func(s *store.State)) bool {
 	if a == nil || a.c == nil || a.c.St == nil {
 		return false
 	}
-	if a.c.St.TryLock() {
-		defer a.c.St.Unlock()
-		fn(a.c.St.S)
-		return true
+	// While a daily pass's transaction is open the state in memory is its uncommitted work: the published snapshot
+	// is what readers see.
+	if !a.c.DailyInFlight() && a.c.St.TryLock() {
+		if !a.c.DailyInFlight() {
+			defer a.c.St.Unlock()
+			fn(a.c.St.S)
+			return true
+		}
+		a.c.St.Unlock()
 	}
 	if a.c.Live != nil {
 		if snap := a.c.Live.Snapshot(); snap != nil && snap.State != nil {
@@ -1791,8 +1800,10 @@ func (a *app) finishRun(fn func()) {
 		if !a.runClosed && len(a.pendingDirtyRecordings) > 0 && a.c != nil && a.c.St != nil {
 			dirty := a.takePendingDirtyLocked()
 			a.mu.Unlock()
-			a.persistDirtyRecordings(dirty)
-			continue
+			if a.persistDirtyRecordings(dirty) {
+				continue
+			}
+			a.mu.Lock() // a stopped daily pass left the store to be read again: the marks wait for the next run's end
 		}
 		a.running = ""
 		if fn != nil {
@@ -1831,7 +1842,14 @@ func (a *app) markRecordingDirty(id, reason string) {
 	if id == "" || a.readOnly || a.c == nil || a.c.St == nil {
 		return
 	}
-	if a.c.St.TryLock() {
+	// While a daily pass's transaction is open the store's saves are fenced: the mark goes to the durable busy-time
+	// file and the pending set instead, never only into memory a stopped pass may drop.
+	if !a.c.DailyInFlight() && a.c.St.TryLock() {
+		if a.c.DailyInFlight() {
+			a.c.St.Unlock()
+			a.deferDirtyRecordings(map[string]string{id: reason})
+			return
+		}
 		curate.MarkRecordingDirty(a.c.St.S, id, reason)
 		if err := a.c.St.SaveDirtyRecordingsLocked(map[string]string{id: reason}); err != nil {
 			log.Printf("enkeep-memory: dirty recording save: %v", err)
@@ -1887,11 +1905,18 @@ func (a *app) tryPersistDirtyRecordings(dirty map[string]string) bool {
 	return true
 }
 
-func (a *app) persistDirtyRecordings(dirty map[string]string) {
+// persistDirtyRecordings writes dirty into the state. It reports false when a daily pass's transaction keeps the
+// state off the disk: the marks then go back to the durable busy-time file and the pending set, for after the pass.
+func (a *app) persistDirtyRecordings(dirty map[string]string) bool {
 	if len(dirty) == 0 || a.readOnly || a.c == nil || a.c.St == nil {
-		return
+		return true
 	}
 	a.c.St.Lock()
+	if a.c.DailyInFlight() {
+		a.c.St.Unlock()
+		a.deferDirtyRecordings(dirty)
+		return false
+	}
 	defer a.c.St.Unlock()
 	for id, reason := range dirty {
 		curate.MarkRecordingDirty(a.c.St.S, id, reason)
@@ -1899,6 +1924,23 @@ func (a *app) persistDirtyRecordings(dirty map[string]string) {
 	if err := a.c.St.SaveDirtyRecordingsLocked(dirty); err != nil {
 		log.Printf("enkeep-memory: dirty recordings save: %v", err)
 	}
+	return true
+}
+
+// deferDirtyRecordings keeps dirty for after a daily pass: in the durable busy-time file (a restart reads it) and
+// in the pending set the end of a run flushes.
+func (a *app) deferDirtyRecordings(dirty map[string]string) {
+	if err := a.c.St.MarkRecordingsDirtyDurable(dirty); err != nil {
+		log.Printf("enkeep-memory: dirty recording save: %v", err)
+	}
+	a.mu.Lock()
+	if a.pendingDirtyRecordings == nil {
+		a.pendingDirtyRecordings = map[string]string{}
+	}
+	for id, reason := range dirty {
+		a.pendingDirtyRecordings[id] = reason
+	}
+	a.mu.Unlock()
 }
 
 func (a *app) flushPendingDirtyRecordings() {
@@ -1912,7 +1954,12 @@ func (a *app) flushPendingDirtyRecordings() {
 		}
 		dirty := a.takePendingDirtyLocked()
 		a.mu.Unlock()
-		a.persistDirtyRecordings(dirty)
+		if !a.persistDirtyRecordings(dirty) {
+			a.mu.Lock()
+			a.flushingDirty = false
+			a.mu.Unlock()
+			return
+		}
 	}
 }
 
@@ -2178,10 +2225,13 @@ func (a *app) migrate(ctx context.Context) {
 // curate.TryCheckProfileCapability writes nothing to anyone) and lets the waiting cards through when it does.
 func (a *app) releaseProfiles(ctx context.Context) {
 	a.c.TryCheckProfileCapability(ctx)
-	if !a.c.St.TryLock() {
+	if a.c.DailyInFlight() || !a.c.St.TryLock() {
 		return // a run holds the state: the next tick
 	}
 	defer a.c.St.Unlock()
+	if a.c.DailyInFlight() {
+		return // a daily pass's transaction keeps the state off the disk: the next tick
+	}
 	if a.c.ReleaseProfiles() > 0 {
 		if err := a.c.St.Save(); err != nil {
 			log.Printf("enkeep-memory: release person profiles: %v", err)
@@ -2941,6 +2991,11 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 	if a.c == nil || a.c.St == nil {
 		return nil, errors.New("curator not ready")
 	}
+	if a.c.DailyInFlight() {
+		// The daily pass keeps its own ledger-state.json and the state off the disk until its commit: a map now
+		// would be overwritten by it (or lost with a stop).
+		return nil, curate.ErrBusy
+	}
 	h := a.ensureLedger()
 	if h == nil {
 		return nil, errors.New("ledger unavailable")
@@ -2977,6 +3032,9 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 	if res == nil || res.SkippedUnchanged {
 		return res, nil
 	}
+	if a.c.DailyInFlight() {
+		return res, curate.ErrBusy // a daily pass began meanwhile: its commit would write over this map
+	}
 	if uerr := h.Update(func(cur *ledger.State) (bool, error) {
 		*cur = *ls
 		return true, nil
@@ -2985,6 +3043,10 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 	}
 	if !a.readOnly {
 		a.c.St.Lock()
+		if a.c.DailyInFlight() {
+			a.c.St.Unlock()
+			return res, curate.ErrBusy // the links are made again by the next map
+		}
 		changed := false
 		linked := make([]string, 0, len(res.LinkedRefs))
 		for id := range res.LinkedRefs {

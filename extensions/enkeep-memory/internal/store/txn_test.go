@@ -188,3 +188,53 @@ func TestTxnCommitPromotesStagedFiles(t *testing.T) {
 		t.Fatalf("the staged Item was not promoted: %v %v", ok, err)
 	}
 }
+
+// TestTxnReloadFailureLeavesAStateNotNil: a read of the disk that fails after an abort leaves an empty state (never
+// nil) and the store still poisoned and fenced; a later read that succeeds brings the committed state back.
+func TestTxnReloadFailureLeavesAStateNotNil(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	st.Lock()
+	defer st.Unlock()
+	st.S.Cursors["before"] = "1"
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(dir, "state.json")
+	good, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.BeginTxn()
+	st.S.Cursors["during"] = "2"
+	st.AbortTxn()
+	if err := os.WriteFile(statePath, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReloadFromDiskLocked(); err == nil {
+		t.Fatal("a broken state.json read without an error")
+	}
+	if st.S == nil || st.S.Cursors == nil {
+		t.Fatal("a failed reload left the state nil")
+	}
+	if !st.TxnPoisoned() || !st.TxnActive() {
+		t.Fatal("a failed reload lifted the fence")
+	}
+	saves := st.StateSaveCount()
+	if err := st.Save(); err != nil || st.StateSaveCount() != saves {
+		t.Fatalf("the empty state was saved: %v", err)
+	}
+	if err := os.WriteFile(statePath, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReloadFromDiskLocked(); err != nil {
+		t.Fatal(err)
+	}
+	if st.S.Cursors["before"] != "1" || st.S.Cursors["during"] != "" || st.TxnPoisoned() {
+		t.Fatalf("after the second reload: cursors %v poisoned %v", st.S.Cursors, st.TxnPoisoned())
+	}
+}

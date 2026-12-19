@@ -18,6 +18,9 @@ const DefaultBackfillDays = 90
 func (c *Curator) StartBackfill(today string) {
 	c.St.Lock()
 	defer c.St.Unlock()
+	if c.DailyInFlight() {
+		return // planned on a later start, once the daily pass's commit is through
+	}
 	days := c.Config().BackfillDays
 	if c.St.S.Backfill != nil || days <= 0 {
 		return
@@ -27,10 +30,13 @@ func (c *Curator) StartBackfill(today string) {
 
 // TryStartBackfill is StartBackfill without blocking on c.St.Lock() when a run already holds the store.
 func (c *Curator) TryStartBackfill(today string) bool {
-	if !c.St.TryLock() {
+	if c.DailyInFlight() || !c.St.TryLock() {
 		return false
 	}
 	defer c.St.Unlock()
+	if c.DailyInFlight() {
+		return false // the daily pass's transaction keeps the plan off the disk: tried again on a later tick
+	}
 	days := c.Config().BackfillDays
 	if c.St.S.Backfill != nil || days <= 0 {
 		return true

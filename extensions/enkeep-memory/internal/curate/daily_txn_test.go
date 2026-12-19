@@ -16,8 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 // The daily pass's transaction: what a pass changes reaches the disk only through its commit, whoever writes while
@@ -609,5 +613,173 @@ func TestDailyStatusProbe_DeadProcessIsNotRunning(t *testing.T) {
 	cp.mu.Unlock()
 	if p := ReadDailyProbe(dataDir); p.SafeToCutover || p.Days[0].RunningKind != "daily" {
 		t.Fatalf("probe of a live pass inside its commit = %+v", p)
+	}
+}
+
+// TestDailyTxn_SideFilesOnDiskBeforePublish: the commit writes the exits, the profile summary and the ledger before
+// it publishes, so the first publish of the pass (and its hook) already finds the new day's files, and the pages'
+// profile is the one on disk.
+func TestDailyTxn_SideFilesOnDiskBeforePublish(t *testing.T) {
+	dir := t.TempDir()
+	c := openCkptCurator(t, dir, newCkptStepModel(ckptClock()), ckptClock(), true)
+	c.Live = &Live{}
+	side := []string{"profile-summary.json", "ledger-state.json", "exits.json", filepath.Join("assistant", "instructions.md")}
+	var atPublish map[string]string
+	c.OnPublish = func(*store.State) {
+		if atPublish == nil {
+			atPublish = committedFiles(t, dir)
+		}
+	}
+	if _, err := c.RunDaily(context.Background(), ckptDay, false); err != nil {
+		t.Fatalf("RunDaily: %v", err)
+	}
+	if atPublish == nil {
+		t.Fatal("the commit did not publish")
+	}
+	final := committedFiles(t, dir)
+	found := 0
+	for _, f := range side {
+		if final[f] == "" {
+			continue
+		}
+		found++
+		if atPublish[f] != final[f] {
+			t.Errorf("%s at the commit's publish differs from the day's file", f)
+		}
+	}
+	if found < 3 {
+		t.Fatalf("the day wrote %d of the side files %v", found, side)
+	}
+	onDisk, err := profile.Load(dir)
+	if err != nil || onDisk == nil {
+		t.Fatalf("profile summary: %v", err)
+	}
+	snap := c.Live.Snapshot()
+	got, _ := json.Marshal(snap.Profile)
+	want, _ := json.Marshal(onDisk)
+	if string(got) != string(want) {
+		t.Fatal("the published profile is not the day's profile-summary.json")
+	}
+}
+
+// TestDailyTxn_WritersRefusedWhileInFlight: while a daily pass's transaction is open, the writers that would change
+// the state (and the hub) are told to come back after the pass.
+func TestDailyTxn_WritersRefusedWhileInFlight(t *testing.T) {
+	dir := t.TempDir()
+	c := openCkptCurator(t, dir, newCkptStepModel(ckptClock()), ckptClock(), true)
+	c.St.Lock()
+	c.St.BeginTxn()
+	c.St.Unlock()
+	ctx := context.Background()
+	checks := map[string]error{
+		"Undo":                  c.Undo(ctx, "ap-placeholder"),
+		"ResetAutoApplyBreaker": c.ResetAutoApplyBreaker("person_card"),
+		"Recover":               c.Recover(ctx),
+		"Judge":                 c.Judge("it-placeholder", "right"),
+	}
+	_, _, checks["UndoRun"] = c.UndoRun(ctx, "run-placeholder")
+	_, checks["Own"] = c.Own("e-placeholder", "keep", "")
+	_, checks["Decide"] = c.Decide(ctx, "p-placeholder", "accept", "")
+	for name, err := range checks {
+		if !errors.Is(err, ErrBusy) {
+			t.Errorf("%s while a daily pass is in flight: %v, want ErrBusy", name, err)
+		}
+	}
+	if c.TryStartBackfill(ckptDay) {
+		t.Error("the backfill was planned on the fenced store")
+	}
+}
+
+// ckptMemoriesHub is the checkpoint fixture's signals hub with hand-written memories that can change between two
+// attempts.
+type ckptMemoriesHub struct {
+	*synthSignalsHub
+	mems []hubapi.MemoryFile
+}
+
+func (h *ckptMemoriesHub) Memories(context.Context, bool) ([]hubapi.MemoryFile, error) {
+	return slices.Clone(h.mems), nil
+}
+
+func newCkptMemoriesHub() *ckptMemoriesHub {
+	return &ckptMemoriesHub{synthSignalsHub: ckptSignalsHub(), mems: []hubapi.MemoryFile{{Name: "garden-notes",
+		Description: "Water the succulents weekly and check the soil before sowing (placeholder)",
+		Created:     time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)}}}
+}
+
+// TestDailyTxn_HubMovesOnWhileStoppedNoCallAskedTwice stops a day in Stage 4c, then lets the hub move on before
+// the resume: the day's sessions go on past midnight, a late message lands in the day, a memory is written, a new
+// conversation and a new line of an existing one appear in the knowledge base. The resumed pass keeps what the first
+// read had (the units and their lines, the gather's sessions, cards, memories and ledger), so no call is asked twice
+// and the day ends as the uninterrupted one.
+func TestDailyTxn_HubMovesOnWhileStoppedNoCallAskedTwice(t *testing.T) {
+	refDir := t.TempDir()
+	refModel := newCkptStepModel(ckptClock())
+	ref := openCkptCurator(t, refDir, refModel, ckptClock(), true)
+	ref.Hub = newCkptMemoriesHub()
+	if _, err := ref.RunDaily(context.Background(), ckptDay, false); err != nil {
+		t.Fatalf("reference RunDaily: %v", err)
+	}
+	want := refModel.counts()
+	wantPrint := ckptFingerprint(t, refDir)
+
+	for _, workers := range []int{1, 4} {
+		t.Run(fmt.Sprintf("workers_%d", workers), func(t *testing.T) {
+			dir := t.TempDir()
+			mdl := newCkptStepModel(ckptClock())
+			c := openCkptCurator(t, dir, mdl, ckptClock(), true)
+			c.Workers = workers
+			hub := newCkptMemoriesHub()
+			c.Hub = hub
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			mdl.cancelSteps, mdl.cancelAt, mdl.cancel = ckptExportSteps, 1, cancel
+			if _, err := c.RunDaily(ctx, ckptDay, false); !errors.Is(err, context.Canceled) {
+				t.Fatalf("stopped RunDaily err = %v, want context.Canceled", err)
+			}
+			first := mdl.counts()
+
+			// The hub moves on while the pass is stopped.
+			next := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
+			hub.sessions[0].Updated = next
+			hub.items["meadow-sess-a"] = append(hub.items["meadow-sess-a"], hubapi.Item{Seq: 3, At: next,
+				Kind: hubapi.KindUser, Text: "That's wrong again, the proofing timer is off"})
+			hub.items["meadow-sess-b"] = append(hub.items["meadow-sess-b"], hubapi.Item{Seq: 3,
+				At: time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC), Kind: hubapi.KindUser,
+				Text: "You forgot to check the soil again"})
+			hub.mems = append(hub.mems, hubapi.MemoryFile{Name: "late-note",
+				Description: "Keep the oak logs away from the brick hearth (placeholder)"})
+			kb := c.Src.(*synthMeadowKB)
+			key := "meadow-cove-001@" + ckptDay
+			d := kb.days[key]
+			d.Messages = append(slices.Clone(d.Messages), wire.KBDayMessage{N: len(d.Messages) + 1,
+				Text: "23:50 " + norm.Me + ": Decided to restack the seed trays at station 001."})
+			kb.days[key] = d
+			lateID := "meadow-cove-late"
+			meta, _ := json.Marshal(map[string]any{"id": lateID, "source": "synth", "kind": "dm", "name": "Late cove", "mine": true})
+			kb.entries = append(kb.entries, wire.KBEntry{Kind: "chats", ID: lateID, Name: "Late cove",
+				Updated: time.Date(2026, 12, 6, 22, 0, 0, 0, time.UTC), Source: "synth", Extra: "dm"})
+			kb.details["chats/"+lateID] = wire.KBDetail{Kind: "chats", ID: lateID, Meta: meta}
+			kb.days[lateID+"@"+ckptDay] = wire.KBDayResult{Day: ckptDay, Messages: []wire.KBDayMessage{{N: 1,
+				Text: "22:00 " + norm.Me + ": Decided to move the late seedlings to the cold frame."}}}
+
+			if err := c.RecoverStoppedDaily(); err != nil {
+				t.Fatal(err)
+			}
+			second := newCkptStepModel(ckptClock())
+			c.Model = second
+			if _, err := c.RunDaily(context.Background(), ckptDay, false); err != nil {
+				t.Fatalf("resumed RunDaily: %v", err)
+			}
+			got2 := second.counts()
+			for s, n := range want {
+				if first[s]+got2[s] != n {
+					t.Errorf("step %s: %d + %d call(s), want %d", s, first[s], got2[s], n)
+				}
+			}
+			if gotPrint := ckptFingerprint(t, dir); gotPrint != wantPrint {
+				t.Fatalf("resumed day differs from the uninterrupted one:\n--- resumed\n%s\n--- uninterrupted\n%s", gotPrint, wantPrint)
+			}
+		})
 	}
 }

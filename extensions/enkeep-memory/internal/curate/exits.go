@@ -43,9 +43,20 @@ func (c *Curator) afterDailyCheckpointed(ctx context.Context, m model.Model, day
 		sideDir = staged
 	}
 	sio := storeIOOf(ctx)
-	res, err := signals.Run(ctx, c.St.S, day, signals.Options{Hub: c.Hub, Model: m, Tier: tier(c.Config().DailyTier),
+	so := signals.Options{Hub: c.Hub, Model: m, Tier: tier(c.Config().DailyTier),
 		Lang: c.language(), Loc: c.Loc, Now: c.now, Dir: sideDir, Observe: c.Observe, Run: run.ID, Logf: c.logf, Workers: c.Workers,
-		Unlocked: sio.do})
+		Unlocked: sio.do}
+	if cp != nil {
+		// A resumed Stage 4a reads the hub again but keeps only what the first read had (stage4a-frame.json): the
+		// requests are the first ones and are answered from the checkpoint. It runs again whole, also when it had
+		// finished, because what it changed in memory was dropped with the stop; its calls cost nothing then.
+		if so.Frame = cp.signalsFrame(); so.Frame == nil {
+			so.OnFrame = cp.writeSignalsFrame
+		} else {
+			run.Counts["daily_signals_framed"] = 1
+		}
+	}
+	res, err := signals.Run(ctx, c.St.S, day, so)
 	if errors.Is(err, model.ErrPaused) {
 		run.Notes = append(run.Notes, "纠正台账和不顺信号：模型等闸，闸开后这一天接着跑")
 		return err

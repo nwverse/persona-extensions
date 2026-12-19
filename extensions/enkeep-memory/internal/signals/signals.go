@@ -51,6 +51,11 @@ type Options struct {
 	// Unlocked, when set, runs the reading of the day and every fan-out of calls with the caller's lock released:
 	// none of them touches the state (nil: they run as they are).
 	Unlocked func(func())
+	// Frame, when set, is what the first read of the same day read: the hub is read again and only that is kept
+	// (a resumed daily pass). Nil: the day is read as it is, and OnFrame, when set, gets what was read, before any
+	// call to the model.
+	Frame   *Frame
+	OnFrame func(*Frame)
 }
 
 // unlocked runs fn through Options.Unlocked.
@@ -123,6 +128,9 @@ func Run(ctx context.Context, st *store.State, day string, o Options) (res *Resu
 			retErr = errors.Join(retErr, saveErr)
 		}
 	}()
+	if o.Frame == nil && o.OnFrame != nil {
+		o.OnFrame(g.frame())
+	}
 	res.Missing = g.Missing
 	res.FoldBytes = g.FoldBytes
 	stats := sd.day(day)
