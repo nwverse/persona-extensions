@@ -766,6 +766,9 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	selfcardAtlasChanged := old.SelfcardAtlas != cfg.SelfcardAtlas
 	wireApplicabilityChanged := old.WireApplicability != cfg.WireApplicability
 	stanceLayerChanged := old.StanceLayer != cfg.StanceLayer || old.StanceLayerMode() != cfg.StanceLayerMode()
+	oldStanceV2Mode := old.EffectiveStanceV2Mode()
+	newStanceV2Mode := cfg.EffectiveStanceV2Mode()
+	stanceV2Changed := old.StanceV2Mode != cfg.StanceV2Mode || oldStanceV2Mode != newStanceV2Mode
 	modelRouteChanged := old.ModelRoute != cfg.ModelRoute ||
 		!slices.Equal(old.ModelPrimary, cfg.ModelPrimary) ||
 		old.ModelLong != cfg.ModelLong ||
@@ -798,6 +801,8 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		cf.SelfcardAtlas = cfg.SelfcardAtlas
 		cf.WireApplicability = cfg.WireApplicability
 		cf.StanceLayer = cfg.StanceLayer
+		cf.StanceV2Mode = cfg.StanceV2Mode
+		cf.StanceV2 = cfg.StanceV2
 		cf.ModelRoute = cfg.ModelRoute
 		cf.ModelPrimary = nextPrimary
 		cf.ModelLong = cfg.ModelLong
@@ -862,6 +867,11 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 			a.c.St.Unlock()
 		}
 		log.Printf("enkeep-memory: stance_layer is now %s", cfg.StanceLayerMode())
+	}
+	if stanceV2Changed {
+		// Switching stance_v2_mode (especially off <-> shadow) never mutates
+		// primary state or memory.entries caches.
+		log.Printf("enkeep-memory: stance_v2_mode is now %s", newStanceV2Mode)
 	}
 	if promoteChanged || ovStandingChanged || standingProfileChanged || residentBytesChanged || selfcardAtlasChanged || wireApplicabilityChanged || stanceLayerChanged {
 		a.invalidateMemoryCaches("config")

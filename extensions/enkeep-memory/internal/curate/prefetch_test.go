@@ -98,6 +98,7 @@ func TestWorkersSameResultAsSequential(t *testing.T) {
 	run := func(workers int) (*Curator, *locked, int) {
 		m := &locked{m: &stub.Model{}}
 		c, _ := newCurator(t, m, "review")
+		c.Cfg.StanceV2Mode = StanceV2Off
 		c.Workers = workers
 		c.Logf = func(format string, args ...any) {
 			if strings.HasPrefix(format, "prefetched ") {
@@ -299,6 +300,7 @@ func newSynthPrefetchCurator(t *testing.T, kb kbsrc.Source, m model.Model, worke
 	st.S.Installed = now.UTC().Format(time.RFC3339)
 	cfg := Defaults()
 	cfg.Mode = "shadow"
+	cfg.StanceV2Mode = StanceV2Off
 	cfg.Graph = true
 	cfg.Tiers = true
 	cfg.AdmitAllBelowTokens = 0
@@ -651,6 +653,7 @@ func TestPrefetchWindowByteIdenticalOnDiskArtifacts(t *testing.T) {
 		m := &deterministicCarpentryModel{}
 		cfg := Defaults()
 		cfg.Mode = "shadow"
+		cfg.StanceV2Mode = StanceV2Off
 		cfg.Graph = true
 		cfg.Tiers = true
 		cfg.AdmitAllBelowTokens = 0
@@ -872,6 +875,7 @@ func TestPrefetchWindowRaceUsageAndDone(t *testing.T) {
 		stubM := &earlyAbortStubModel{prefix: "orchard-done"}
 		cfg := Defaults()
 		cfg.Mode = "shadow"
+		cfg.StanceV2Mode = StanceV2Off
 		cfg.Graph = true
 		cfg.Tiers = true
 		cfg.AdmitAllBelowTokens = 0

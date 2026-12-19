@@ -123,6 +123,15 @@ type Config struct {
 	//   - "on": daily extraction + serving dynamic recall pool includes active/tentative stances.
 	// StanceLayerMode resolves $ENKEEP_STANCE_LAYER > setting > "off".
 	StanceLayer string `json:"stance_layer"`
+	// StanceV2Mode controls the isolated exchange-pair extraction and conservative
+	// three-state stance shadow pipeline ("off" | "shadow" | "on", default "shadow").
+	//   - "off": no extraction, zero disk I/O, zero impact on memory.entries.
+	//   - "shadow" (default): post-commit daily pass writes only to <dataDir>/stance-shadow-v2/
+	//     under its own file lock with zero mutation of state.json or memory.entries.
+	//   - "on": enables the isolated pipeline for downstream readers without mutating legacy state.
+	// EffectiveStanceV2Mode resolves $ENKEEP_STANCE_V2_MODE > setting > "shadow".
+	StanceV2Mode string         `json:"stance_v2_mode"`
+	StanceV2     StanceV2Config `json:"stance_v2,omitempty"`
 	// ResidentBytes is the room the standing set is chosen for (0.2.0-beta.52): the hub's standing room for the
 	// extension, 1400 while the hub gives 1536 after its ledger; raise it when the hub gives more.
 	ResidentBytes int `json:"resident_bytes"` // 1400
@@ -317,6 +326,51 @@ func (c Config) StanceLayerMode() string {
 	return NormalizeStanceLayer(c.StanceLayer)
 }
 
+// StanceV2 switch values and environment override.
+const (
+	StanceV2Off    = "off"
+	StanceV2Shadow = "shadow"
+	StanceV2On     = "on"
+	StanceV2Env    = "ENKEEP_STANCE_V2_MODE"
+)
+
+// StanceV2Config holds normalized settings for the isolated stance-v2 shadow pipeline.
+type StanceV2Config struct {
+	Mode string `json:"mode,omitempty"`
+}
+
+// NormalizeStanceV2Mode canonicalizes raw into off | shadow | on, defaulting
+// empty or unknown values to shadow.
+func NormalizeStanceV2Mode(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case StanceV2Off:
+		return StanceV2Off
+	case StanceV2On:
+		return StanceV2On
+	default:
+		return StanceV2Shadow
+	}
+}
+
+// EffectiveStanceV2Mode resolves stance_v2_mode as $ENKEEP_STANCE_V2_MODE > setting > "shadow".
+func (c Config) EffectiveStanceV2Mode() string {
+	if env := strings.TrimSpace(os.Getenv(StanceV2Env)); env != "" {
+		return NormalizeStanceV2Mode(env)
+	}
+	if strings.TrimSpace(c.StanceV2Mode) != "" {
+		return NormalizeStanceV2Mode(c.StanceV2Mode)
+	}
+	if strings.TrimSpace(c.StanceV2.Mode) != "" {
+		return NormalizeStanceV2Mode(c.StanceV2.Mode)
+	}
+	return StanceV2Shadow
+}
+
+// ResolvedStanceV2 returns the normalized StanceV2Config snapshot.
+func (c Config) ResolvedStanceV2() StanceV2Config {
+	return StanceV2Config{Mode: c.EffectiveStanceV2Mode()}
+}
+
 // Defaults are the settings when nothing is set.
 func Defaults() Config {
 	return Config{
@@ -334,6 +388,8 @@ func Defaults() Config {
 		SelfcardAtlas:       false,
 		WireApplicability:   false,
 		StanceLayer:         StanceLayerOff,
+		StanceV2Mode:        StanceV2Shadow,
+		StanceV2:            StanceV2Config{Mode: StanceV2Shadow},
 		StaleDays:           30, ResidentBytes: 1400, FastMinutes: 10,
 		ModelRoute: "chain", ModelLong: "claude-sonnet-5-5",
 		ModelShort: "claude-haiku-5-5", ModelLongAbove: 16000, ModelTimeout: 180,
@@ -381,6 +437,18 @@ func ParseConfig(raw json.RawMessage) (Config, error) {
 		c.OverviewPrincipleV2Error = ""
 	}
 	c.StanceLayer = NormalizeStanceLayer(c.StanceLayer)
+	var rawKeys map[string]json.RawMessage
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &rawKeys)
+	}
+	_, hasTopStanceV2 := rawKeys["stance_v2_mode"]
+	_, hasNestedStanceV2 := rawKeys["stance_v2"]
+	if !hasTopStanceV2 && hasNestedStanceV2 && strings.TrimSpace(c.StanceV2.Mode) != "" {
+		c.StanceV2Mode = NormalizeStanceV2Mode(c.StanceV2.Mode)
+	} else {
+		c.StanceV2Mode = NormalizeStanceV2Mode(c.StanceV2Mode)
+	}
+	c.StanceV2.Mode = c.StanceV2Mode
 	return c, nil
 }
 

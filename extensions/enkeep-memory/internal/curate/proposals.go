@@ -1275,14 +1275,35 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 	}
 	c.runMu.Lock()
 	defer c.runMu.Unlock()
-	c.St.Lock()
-	defer c.St.Unlock()
 	prefixes := make([]string, len(clean))
 	needles := make([][]byte, len(clean))
 	for i, src := range clean {
 		prefixes[i] = src + "-"
 		needles[i] = []byte(src + "-")
 	}
+	from := func(ref string) bool {
+		_, id, _ := strings.Cut(ref, "/")
+		for _, pfx := range prefixes {
+			if strings.HasPrefix(id, pfx) {
+				return true
+			}
+		}
+		return false
+	}
+	sidecarDir := strings.TrimSpace(c.St.Dir)
+	defer func() {
+		// Unconditionally purge forgotten sources from the isolated stance-v2
+		// sidecar AFTER c.St.Unlock() and STILL inside c.runMu, regardless of
+		// whether the primary forget path returned early. Keep primary removed
+		// count untouched and log sidecar removals separately.
+		if sv2Removed, sv2Err := forgetStanceV2Sidecar(sidecarDir, prefixes); sv2Err != nil {
+			err = errors.Join(err, sv2Err)
+		} else if sv2Removed > 0 {
+			c.logf("enkeep-memory: forget sources purged %d stance-v2 sidecar record(s)", sv2Removed)
+		}
+	}()
+	c.St.Lock()
+	defer c.St.Unlock()
 	releaseDone := func() {}
 	if doneHit, herr := c.St.HasDoneIndexMatch(needles); herr != nil || doneHit {
 		rel, derr := c.St.AcquireDone()
@@ -1301,15 +1322,6 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 	defer releaseCold()
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
-	from := func(ref string) bool {
-		_, id, _ := strings.Cut(ref, "/")
-		for _, pfx := range prefixes {
-			if strings.HasPrefix(id, pfx) {
-				return true
-			}
-		}
-		return false
-	}
 	nextForgetEpoch := c.recordForgetSourcesInMemory(clean, c.St.S.ForgetEpoch)
 	drainSeq, _, _ := c.drainLiveDeltaKeepEpochsLocked()
 	removed, stateChanged, ferr := c.forgetWithStatus(from)
