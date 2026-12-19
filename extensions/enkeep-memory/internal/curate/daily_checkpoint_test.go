@@ -624,3 +624,43 @@ func TestDailyStatusProbe_SafeToCutover(t *testing.T) {
 		t.Fatalf("day in the probe after a graceful stop = %+v", d)
 	}
 }
+
+// The stance-v2 shadow pass runs after the stance stage and outside the checkpoint: a day stopped before its commit
+// makes no stance-v2 call, and its resumed pass makes as many as the uninterrupted day.
+func TestDailyCheckpointStanceV2RunsOnceOnTheResumedPass(t *testing.T) {
+	open := func(dir string, m *ckptStepModel, seed bool) *Curator {
+		c := openCkptCurator(t, dir, m, ckptClock(), seed)
+		c.Cfg.StanceV2Mode = StanceV2Shadow
+		c.stanceV2Hook.memSampler = func() int64 { return 100 }
+		c.stanceV2Hook.maxUnitsOverride = 2
+		return c
+	}
+	t.Setenv(StanceV2Env, "")
+	refModel := newCkptStepModel(ckptClock())
+	if _, err := open(t.TempDir(), refModel, true).RunDaily(context.Background(), ckptDay, false); err != nil {
+		t.Fatalf("reference RunDaily: %v", err)
+	}
+	want := refModel.counts()["stance_v2"]
+	if want == 0 {
+		t.Fatalf("the uninterrupted day made no stance-v2 call: %v", refModel.counts())
+	}
+	dir := t.TempDir()
+	first := newCkptStepModel(ckptClock())
+	c1 := open(dir, first, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first.cancelSteps, first.cancelAt, first.cancel = []string{"consolidate"}, 2, cancel
+	if _, err := c1.RunDaily(ctx, ckptDay, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("stopped RunDaily err = %v, want context.Canceled", err)
+	}
+	if n := first.counts()["stance_v2"]; n != 0 {
+		t.Fatalf("the stopped pass made %d stance-v2 call(s) before its commit", n)
+	}
+	second := newCkptStepModel(ckptClock())
+	if _, err := open(dir, second, false).RunDaily(context.Background(), ckptDay, false); err != nil {
+		t.Fatalf("resumed RunDaily: %v", err)
+	}
+	if got := second.counts()["stance_v2"]; got != want {
+		t.Fatalf("resumed pass made %d stance-v2 call(s), want %d (uninterrupted)", got, want)
+	}
+}

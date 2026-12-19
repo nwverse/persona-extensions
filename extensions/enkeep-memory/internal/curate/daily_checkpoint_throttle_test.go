@@ -317,6 +317,7 @@ func openTieredMeadowCurator(t *testing.T, dir string, kb kbsrc.Source, m model.
 	}
 	cfg := Defaults()
 	cfg.Mode = "shadow"
+	cfg.StanceV2Mode = StanceV2Off
 	cfg.Language = "en"
 	cfg.Graph = true
 	cfg.Tiers = true
