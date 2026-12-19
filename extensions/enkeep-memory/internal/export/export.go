@@ -33,11 +33,6 @@ type Options struct {
 	Loc         *time.Location
 	Now         func() time.Time
 	Hub         hubapi.Hub
-	// Unlocked, when set, runs a call to the hub with the caller's lock released (nil: the call runs as it is).
-	Unlocked func(func())
-	// Files, when set, takes the compile's file writes and removals instead of the disk (a caller that holds them
-	// until its own commit); the files on disk are still what the compile compares with.
-	Files       FileSink
 	Run         string
 	Event       func(entry.Event)            // the curator's event log: an entry going into an exit for the first time
 	MutateEntry func(id string) *entry.Entry // optional CoW guard before mutating Entry.Export / Entry.Effective
@@ -53,6 +48,11 @@ type Options struct {
 	ClaimsSource *exitline.ClaimsSource
 	// ClaimsBase carries the optional base ClaimsContext paired with ClaimsSource.
 	ClaimsBase settle.ClaimsContext
+	// Unlocked, when set, runs a call to the hub with the caller's lock released (nil: the call runs as it is).
+	Unlocked func(func())
+	// Files, when set, takes the compile's file writes and removals instead of the disk (a caller that holds them
+	// until its own commit); the files on disk are still what the compile compares with.
+	Files FileSink
 }
 
 // Report is what a compile did, for the run's notes, the page and the replay.
