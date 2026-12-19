@@ -23,9 +23,10 @@ import (
 const exportConcurrencyEntries = 60 * 12
 
 type exportConcurrencyModel struct {
-	current atomic.Int32
-	max     atomic.Int32
-	calls   atomic.Int64
+	current      atomic.Int32
+	max          atomic.Int32
+	calls        atomic.Int64
+	rewriteCalls atomic.Int64
 
 	pauseBatch int
 	firstNine  chan struct{}
@@ -48,7 +49,20 @@ func (m *exportConcurrencyModel) Complete(ctx context.Context, req model.Request
 	}
 	defer m.current.Add(-1)
 	m.calls.Add(1)
-	if !sleepExportCall(ctx, time.Millisecond) {
+	delay := time.Millisecond
+	if req.Step == "export_rewrite" {
+		m.rewriteCalls.Add(1)
+		var probe struct {
+			Items []struct {
+				Text string `json:"text"`
+			} `json:"items"`
+		}
+		if json.Unmarshal([]byte(req.User), &probe) == nil && len(probe.Items) > 0 {
+			batch := exportEntryNumber(probe.Items[0].Text) / 12
+			delay = time.Duration(1+batch%5) * time.Millisecond // complete out of order across workers
+		}
+	}
+	if !sleepExportCall(ctx, delay) {
 		return model.Response{}, ctx.Err()
 	}
 	switch req.Step {
@@ -78,10 +92,18 @@ func (m *exportConcurrencyModel) Complete(ctx context.Context, req model.Request
 		items := make([]map[string]any, 0, len(in.Items))
 		for _, it := range in.Items {
 			nn := exportEntryNumber(it.Text)
+			text := exportLine(nn)
+			changes := "A concrete moment calls for this wording."
+			if nn%17 == 0 {
+				changes = "" // explicit withheld answer
+			}
+			if nn%19 == 0 || nn%23 == 0 {
+				text = "[TODO] placeholder" // rejected; the 23rd entries also have an invalid fallback text
+			}
 			items = append(items, map[string]any{
 				"i":       it.I,
-				"text":    exportLine(nn),
-				"changes": "A concrete moment calls for this wording.",
+				"text":    text,
+				"changes": changes,
 			})
 		}
 		b, _ := json.Marshal(map[string]any{"items": items})
@@ -152,8 +174,12 @@ func exportWants(count int) ([]*entry.Entry, []want) {
 	entries := make([]*entry.Entry, count)
 	wants := make([]want, count)
 	for i := 0; i < count; i++ {
+		text := fmt.Sprintf("Synthetic preference %04d for concise project updates.", i)
+		if i%23 == 0 {
+			text = "[TODO] " + text // both the rewrite and the fallback fail the output check
+		}
 		e := &entry.Entry{ID: fmt.Sprintf("entry-%04d", i), Facet: entry.Workflow, Grain: entry.Action,
-			Text: fmt.Sprintf("Synthetic preference %04d for concise project updates.", i), Status: entry.Stable}
+			Text: text, Status: entry.Stable}
 		entries[i] = e
 		wants[i] = want{e: e, mode: ModePlain, exit: "D"}
 	}
@@ -234,8 +260,34 @@ func TestExportTexts_ConcurrentParityAndErrPaused(t *testing.T) {
 	if len(concurrentBatches) != 60 {
 		t.Fatalf("checkpoint batches = %d, want 60", len(concurrentBatches))
 	}
+	if len(serial.rep.Dropped) == 0 || len(serial.rep.Rejected) == 0 {
+		t.Fatalf("negative fixtures did not exercise drops/rejections: dropped=%d rejected=%d",
+			len(serial.rep.Dropped), len(serial.rep.Rejected))
+	}
 	if concurrent.maxWorld < 2 {
 		t.Fatalf("three-worker run reached only %d concurrent model calls", concurrent.maxWorld)
+	}
+
+	clampModel := newExportConcurrencyModel()
+	clamped := run(8, clampModel, nil)
+	if clamped.held != nil {
+		t.Fatalf("clamped run held: %v", clamped.held)
+	}
+	if got := int(clampModel.max.Load()); got < 2 || got > 4 {
+		t.Fatalf("Workers=8 peak = %d, want 2..4 after clamping", got)
+	}
+
+	cancelModel := newExportConcurrencyModel()
+	cancelEntries, cancelWants := exportWants(exportConcurrencyEntries)
+	cancelCompiler := newExportTestCompiler(cancelModel, cancelEntries, 3, nil)
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cancelCompiler.texts(cancelCtx, cancelWants)
+	if !errors.Is(cancelCompiler.held, context.Canceled) {
+		t.Fatalf("canceled held = %v, want context.Canceled", cancelCompiler.held)
+	}
+	if got := cancelModel.calls.Load(); got != 0 {
+		t.Fatalf("canceled run made %d model calls, want 0", got)
 	}
 
 	// A pause in batch ten must stop the prefix there: batches one through nine are applied and checkpointed, and
@@ -262,10 +314,17 @@ func TestExportTexts_ConcurrentParityAndErrPaused(t *testing.T) {
 	if !errors.Is(pauseResult.held, model.ErrPaused) {
 		t.Fatalf("held error = %v, want model.ErrPaused", pauseResult.held)
 	}
+	if calls := pauseModel.rewriteCalls.Load(); calls >= 30 {
+		t.Fatalf("pause at batch ten still started %d rewrite batches, want immediate cancellation", calls)
+	}
 	if !reflect.DeepEqual(applied, []int{0, 1, 2, 3, 4, 5, 6, 7, 8}) {
 		t.Fatalf("applied batches = %v, want 0..8", applied)
 	}
 	for i := 0; i < 9*12; i++ {
+		// Withheld and empty-fallback drops intentionally carry no Export text.
+		if i%17 == 0 || i%23 == 0 {
+			continue
+		}
 		id := fmt.Sprintf("entry-%04d", i)
 		if pauseResult.exports[id] == nil {
 			t.Fatalf("%s has no applied export after pause", id)

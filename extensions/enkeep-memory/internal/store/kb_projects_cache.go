@@ -58,11 +58,11 @@ func LoadKBProjectsFile(dir string) (*KBProjectsFile, error) {
 	return f, nil
 }
 
-// UpdateKBProjectsFile atomically replaces the project ledger's contents. A nil projects or cache leaves that part
-// unchanged. It writes neither state.json nor the split manifest and is serialized with ledger sidecar writes by
-// saveMu, so a concurrent snapshot cannot interleave a partial file. It reports whether the bytes changed.
-func (s *Store) UpdateKBProjectsFile(projects []entry.KBProject, cache *KBProjectsCache) (bool, error) {
-	if s == nil || s.Dir == "" {
+// UpdateKBProjectsFile updates only the performance cache in the project ledger. The authoritative Projects slice is
+// always preserved: source refreshes that do not hold the store lock must never change it. It writes neither
+// state.json nor the authoritative project list, and synchronizes the split manifest's hash row after the write.
+func (s *Store) UpdateKBProjectsFile(_ []entry.KBProject, cache *KBProjectsCache) (bool, error) {
+	if s == nil || s.Dir == "" || cache == nil {
 		return false, nil
 	}
 	s.saveMu.Lock()
@@ -70,15 +70,68 @@ func (s *Store) UpdateKBProjectsFile(projects []entry.KBProject, cache *KBProjec
 	if s.txnActive.Load() {
 		return false, ErrTxnActive
 	}
-	return updateKBProjectsFileLocked(s.Dir, projects, cache)
+	changed, err := updateKBProjectsFileLocked(s.Dir, cache)
+	if err != nil || !changed || s.split == nil {
+		return changed, err
+	}
+	f, err := LoadKBProjectsFile(s.Dir)
+	if err != nil {
+		return true, err
+	}
+	b, err := encodeJSONValue(f)
+	if err != nil {
+		return true, err
+	}
+	rt := s.split
+	sum := splitSHA256Hex(b)
+	row := SplitFile{Bytes: int64(len(b)), Records: len(f.Projects), SHA256: sum}
+	if rt.sums == nil {
+		rt.sums = map[string]string{}
+	}
+	if rt.sizes == nil {
+		rt.sizes = map[string]int64{}
+	}
+	if rt.files == nil {
+		rt.files = map[string]SplitFile{}
+	}
+	rt.sums[LedgerKBProjectsFile] = sum
+	rt.sizes[LedgerKBProjectsFile] = int64(len(b))
+	rt.files[LedgerKBProjectsFile] = row
+	if rt.man != nil {
+		if err := rt.writeManifest(s.nowTime(), rt.man.Seq); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
 }
 
-// EncodeKBProjectsFile encodes a complete project ledger file in the store's canonical compact form.
-func EncodeKBProjectsFile(projects []entry.KBProject, cache *KBProjectsCache) ([]byte, error) {
-	return encodeJSONValue(&KBProjectsFile{Projects: projects, Cache: cache})
+// StageKBProjectsCache hands the daily pass's cache update to the Stage 5 ledger write. The cache is consumed once by
+// writeSidecars; BeginTxn, AbortTxn and reload discard a value that cannot commit.
+func (s *Store) StageKBProjectsCache(cache *KBProjectsCache) {
+	if s == nil || cache == nil {
+		return
+	}
+	cp := cloneKBProjectsCache(cache)
+	s.saveMu.Lock()
+	s.stagedKBCache = cp
+	s.saveMu.Unlock()
 }
 
-func updateKBProjectsFileLocked(dir string, projects []entry.KBProject, cache *KBProjectsCache) (bool, error) {
+func cloneKBProjectsCache(cache *KBProjectsCache) *KBProjectsCache {
+	if cache == nil {
+		return nil
+	}
+	cp := &KBProjectsCache{FullReconciledAt: cache.FullReconciledAt,
+		Entries: make([]KBProjectCacheEntry, len(cache.Entries))}
+	for i, ce := range cache.Entries {
+		ce.Aliases = append([]string(nil), ce.Aliases...)
+		ce.Dirs = append([]string(nil), ce.Dirs...)
+		cp.Entries[i] = ce
+	}
+	return cp
+}
+
+func updateKBProjectsFileLocked(dir string, cache *KBProjectsCache) (bool, error) {
 	path := splitPath(dir, LedgerKBProjectsFile)
 	f := &KBProjectsFile{}
 	raw, err := os.ReadFile(path)
@@ -90,9 +143,6 @@ func updateKBProjectsFileLocked(dir string, projects []entry.KBProject, cache *K
 			// Atomic replacement makes a torn file unlikely; a malformed one is rebuilt from the next good read.
 			f = &KBProjectsFile{}
 		}
-	}
-	if projects != nil {
-		f.Projects = projects
 	}
 	if cache != nil {
 		f.Cache = cache
@@ -120,11 +170,18 @@ func preserveKBProjectsCacheOnSave(dir string, b []byte) []byte {
 	if err != nil || old == nil || old.Cache == nil {
 		return b
 	}
+	return mergeKBProjectsCache(b, old.Cache)
+}
+
+func mergeKBProjectsCache(b []byte, cache *KBProjectsCache) []byte {
+	if cache == nil {
+		return b
+	}
 	var f KBProjectsFile
 	if err := json.Unmarshal(b, &f); err != nil {
 		return b
 	}
-	f.Cache = old.Cache
+	f.Cache = cache
 	nb, err := encodeJSONValue(&f)
 	if err != nil {
 		return b

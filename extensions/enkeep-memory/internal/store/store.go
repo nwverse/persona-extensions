@@ -728,6 +728,9 @@ type Store struct {
 	lastSavedSeq uint64
 	split        *splitRuntime
 	splitOn      atomic.Bool
+	// stagedKBCache is the daily pass's project-cache update, consumed once by the Stage 5 ledger write.
+	// Guarded by saveMu, like split.
+	stagedKBCache *KBProjectsCache
 	// evidenceScrubSeq counts scrubs (forgotten sources, redacted secrets): the next split save compacts the evidence
 	// sidecar so no superseded record keeps what was removed.
 	evidenceScrubSeq atomic.Uint64

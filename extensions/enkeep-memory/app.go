@@ -1170,25 +1170,29 @@ func (a *app) tick(ctx context.Context) {
 	}
 	now := nowFn().In(c.Loc)
 	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
-	a.mu.Lock()
-	firstTick := !a.firstTickDone
-	if firstTick {
-		a.firstTickDone = true
-	}
-	a.mu.Unlock()
-	startupYield := firstTick && a.startupDailyShouldYield(now, yesterday)
 	// The model was unavailable to the last pass: nothing that needs it starts before the next try (State.ModelPause).
 	// Read non-blockingly (TryLock else published snapshot) so schedule() never stalls RunFast during Daily/Weekly.
 	if _, wait := a.modelWaitNonBlocking(nowFn()); wait {
 		return
 	}
+	a.mu.Lock()
+	firstTick := !a.firstTickDone
+	if firstTick {
+		a.firstTickDone = true
+	}
+	draining := a.draining
+	a.mu.Unlock()
+	startupYield := firstTick && a.startupDailyShouldYield(now, yesterday)
 	a.retryAfterPause()
 	// Fast-Path runs lock-free via LiveDelta / fast-seen.json and MUST NOT be blocked by Daily/Weekly/Backfill.
 	if every := time.Duration(c.Config().FastMinutes) * time.Minute; every > 0 {
 		a.mu.Lock()
-		due := nowFn().Sub(a.lastFast) >= every
-		if due {
-			a.lastFast = nowFn()
+		due := false
+		if !draining && !a.draining && !a.runClosed {
+			due = nowFn().Sub(a.lastFast) >= every
+			if due {
+				a.lastFast = nowFn()
+			}
 		}
 		a.mu.Unlock()
 		if due {
@@ -1649,7 +1653,7 @@ func (a *app) startupDailyShouldYield(now time.Time, yesterday string) bool {
 	if !enabled || now.Before(dailyAt) {
 		return false
 	}
-	if a.ran("daily", yesterday) && !a.hasPendingDailyCheckpoint(yesterday) {
+	if a.ran("daily", yesterday) && !a.hasPendingDailyCheckpoint(yesterday) && len(a.committedDailyCheckpointDays()) == 0 {
 		return false
 	}
 	return !a.dailyInBackoff(yesterday, now)

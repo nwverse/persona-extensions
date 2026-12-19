@@ -188,15 +188,12 @@ func (c *compiler) texts(ctx context.Context, ws []want) map[string]string {
 				}
 			}()
 		}
+	dispatch:
 		for _, b := range batches {
 			select {
 			case jobs <- b:
 			case <-batchCtx.Done():
-				// Stop dispatching after a failure. Workers drain the results they already started.
-				break
-			}
-			if batchCtx.Err() != nil {
-				break
+				break dispatch
 			}
 		}
 		close(jobs)
@@ -210,6 +207,12 @@ func (c *compiler) texts(ctx context.Context, ws []want) map[string]string {
 	for oc := range results {
 		byIdx[oc.idx] = oc
 		paused = paused || errors.Is(oc.held, model.ErrPaused)
+	}
+	if ctx.Err() != nil {
+		// The daily transaction is about to roll back: do not spend the shutdown budget cloning entries or emitting
+		// batch observations. Completed model replies are already durable in the checkpoint and replay next time.
+		c.held = ctx.Err()
+		return out
 	}
 	for idx := range batches {
 		oc, ok := byIdx[idx]

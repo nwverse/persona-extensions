@@ -559,6 +559,14 @@ func (a *app) noteKBProjectsFetched(projects []entry.KBProject) {
 		a.wirePlaces.mu.Unlock()
 		return
 	}
+	current := a.wirePlaces.liveProjects
+	if current == nil {
+		current = a.wirePlaces.stateProjects
+	}
+	if fingerprintKBProjects(current) == fingerprintKBProjects(projects) && a.wirePlaceIndexSnapshot() != nil {
+		a.wirePlaces.mu.Unlock()
+		return // identical project coordinates: do not invalidate memory caches or notify the hub
+	}
 	a.wirePlaces.liveProjects = cloneKBProjects(projects)
 	sc := cloneWirePlacesSidecar(a.wirePlaces.cache)
 	a.wirePlaces.indexGen++

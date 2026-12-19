@@ -366,6 +366,9 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	factCueHits := 0
 
 	for i := range units {
+		if ctx.Err() != nil {
+			break
+		}
 		u := &units[i]
 		code := unitCode(u)
 		if code != entry.SrcAssistant && code != entry.SrcAgent {
@@ -386,13 +389,13 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		scan := scanFastUnitCues(u, last, chatBlocked, includeDecisions, expandedEnabled, factCueEnabled, cfg)
 		top := scan.top
 		factCueHits += scan.factCueHits
-		if top != last {
-			effectiveSeen[key] = top
-			seenUpdates[key] = top
-		}
 		hit := scan.hitBase || scan.hitExpanded || scan.hitFact
 		expandedOnly := scan.hitExpanded && !scan.hitBase
 		if !hit || reads+n >= fastMost {
+			if ctx.Err() == nil && top != last {
+				effectiveSeen[key] = top
+				seenUpdates[key] = top
+			}
 			continue
 		}
 		d := triage.Decision{
@@ -416,12 +419,23 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		stageC.fastObsSink = map[string][]entry.ClaimObs{}
 		obsBefore := run.Counts["obs_kept"]
 		for _, p := range dailyParts(u, d) {
+			if ctx.Err() != nil {
+				break
+			}
 			if err := stageC.batch("daily", u, p.d, p.part, 0, run, func(d triage.Decision, part string) error {
 				return stageC.digest(ctx, metered, b, u, d, part, owner, known, run)
 			}); err != nil {
 				c.logf("fast path: %s: %v", u.Meta.Name, err)
 				break
 			}
+		}
+		if ctx.Err() != nil {
+			// The digest did not finish: do not advance this unit's cursor or count it as a completed cue.
+			break
+		}
+		if top != last {
+			effectiveSeen[key] = top
+			seenUpdates[key] = top
 		}
 		obsDelta := run.Counts["obs_kept"] - obsBefore
 		cueHits++
@@ -537,6 +551,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	// live-delta.jsonl, liveDeltaChangeHook() (invalidateMemoryCaches), state.json, Publish, or Reclaim.
 	// Cursors are atomically persisted to the lightweight fast-seen.json sidecar and synced on the next
 	// substantive write or daily pass.
+	stopped := ctx.Err() != nil
 	if !hasObserve {
 		if len(seenUpdates) > 0 || cueHits > 0 || staleFastSeen {
 			var cueDelta *store.FastCueDelta
@@ -555,6 +570,9 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 			}
 		}
 		c.fastMu.Unlock()
+		if stopped {
+			return n, ctx.Err()
+		}
 		return n, nil
 	}
 
@@ -574,7 +592,10 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 
 	// Step B: Opportunistic non-blocking drain ONLY when idle (both runMu and St.Lock immediately free).
 	// If Daily/Weekly holds runMu, return immediately; LiveDelta already serves all exits and will be
-	// drained atomically on the next primary commit.
+	// drained atomically on the next primary commit. A cancelled shutdown never starts a state save/publish.
+	if stopped || ctx.Err() != nil {
+		return n, ctx.Err()
+	}
 	if err := c.tryDrainFastRun(day, run, usage, n > 0, staleFastSeen); err != nil {
 		return n, err
 	}

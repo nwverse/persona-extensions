@@ -1116,11 +1116,18 @@ func (rt *splitRuntime) writeSidecars(p *SaveSnapshot, force bool) error {
 				return fmt.Errorf("state split: encode %s: %w", dom.file, err)
 			}
 			if dom.file == LedgerKBProjectsFile {
-				b = preserveKBProjectsCacheOnSave(rt.dir, b)
+				if p.st.stagedKBCache != nil {
+					b = mergeKBProjectsCache(b, p.st.stagedKBCache)
+				} else {
+					b = preserveKBProjectsCacheOnSave(rt.dir, b)
+				}
 			}
 			c, err := rt.writeDomainFile(dom, b, n)
 			if err != nil {
 				return fmt.Errorf("state split: write %s: %w", dom.file, err)
+			}
+			if dom.file == LedgerKBProjectsFile && p.st.stagedKBCache != nil {
+				p.st.stagedKBCache = nil // written (or already identical): Stage 5 consumed it
 			}
 			if c {
 				changed = true

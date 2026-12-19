@@ -43,7 +43,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
@@ -157,10 +156,7 @@ type dailyCkptRecord struct {
 	Unit  string         `json:"unit,omitempty"`
 	Done  []string       `json:"done,omitempty"`
 	Stats map[string]int `json:"stats,omitempty"`
-	// Batch and Items record a completed export rewrite batch in deterministic index order.
-	Batch int                        `json:"batch,omitempty"`
-	Items []export.ExportBatchResult `json:"items,omitempty"`
-	At    string                     `json:"at,omitempty"`
+	At    string         `json:"at,omitempty"`
 }
 
 // dailyStage1 is stage1-triage.json.
@@ -589,18 +585,6 @@ func (cp *dailyCheckpoint) appendLocked(stage string, rec dailyCkptRecord) {
 		cp.failed = err
 		cp.logf("daily %s checkpoint %s not written, the pass goes on without it: %v", cp.day, name, err)
 	}
-}
-
-// exportBatchDone durably records one fully applied export batch. Only the compiling goroutine calls it, in batch
-// order, while concurrent model workers keep recording their own replies.
-func (cp *dailyCheckpoint) exportBatchDone(idx int, items []export.ExportBatchResult) {
-	if cp == nil {
-		return
-	}
-	cp.mu.Lock()
-	defer cp.mu.Unlock()
-	cp.appendLocked(DailyStageS4c, dailyCkptRecord{Kind: "export_batch", Batch: idx, Items: items,
-		At: cp.now().UTC().Format(time.RFC3339)})
 }
 
 func appendSync(path string, b []byte) error {

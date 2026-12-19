@@ -57,9 +57,9 @@ type Options struct {
 	// values above four are clamped to four. The daily curator passes at most three. Every call still goes through
 	// the configured model and its shared limiter.
 	Workers int
-	// OnBatchDone, when set, is called by the compiling goroutine after a whole batch has been validated and applied
-	// in deterministic batch-index order. It is safe for the callback to append a checkpoint record; it is never
-	// called from a model worker.
+	// OnBatchDone is an optional observer hook called by the compiling goroutine after a whole batch has been
+	// validated and applied in deterministic batch-index order. It is never called from a model worker. The daily
+	// checkpoint resumes model replies through its model wrapper, so production does not append a second batch log.
 	OnBatchDone func(batchIdx int, results []ExportBatchResult) error
 }
 

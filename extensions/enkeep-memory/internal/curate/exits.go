@@ -97,7 +97,7 @@ func (c *Curator) afterDailyCheckpointed(ctx context.Context, m model.Model, day
 	cp.complete(DailyStageS4a)
 	cp.begin(DailyStageS4c)
 	c.readings(ctx, day, sideDir, run)
-	if err := c.compileExits(ctx, m, run, cp); err != nil {
+	if err := c.compileExits(ctx, m, run); err != nil {
 		return err
 	}
 	if cerr := ctx.Err(); cerr != nil {
@@ -168,11 +168,7 @@ func (c *Curator) readings(ctx context.Context, day, sideDir string, run *store.
 
 // compileExits writes the exits from every entry (nothing to the assistant while the first-run replay goes on).
 // It returns the error only when the hub held the model (model.ErrPaused): the exits stay as they were.
-func (c *Curator) compileExits(ctx context.Context, m model.Model, run *store.Run, checkpoints ...*dailyCheckpoint) error {
-	var cp *dailyCheckpoint
-	if len(checkpoints) > 0 {
-		cp = checkpoints[0]
-	}
+func (c *Curator) compileExits(ctx context.Context, m model.Model, run *store.Run) error {
 	projects := c.kbProjects(ctx)
 	if err := ctx.Err(); err != nil {
 		return err // stopped: the exits stay as they were
@@ -204,11 +200,7 @@ func (c *Curator) compileExits(ctx context.Context, m model.Model, run *store.Ru
 		Loc: c.Loc, Now: c.now, Hub: c.Hub, Run: run.ID, Event: func(ev entry.Event) { c.event(ev) },
 		MutateEntry: c.St.MutateEntry, Logf: c.logf, Projects: projects, ClaimsSource: claimsSrc, Unlocked: storeIOOf(ctx).do,
 		Workers: workers,
-		OnBatchDone: func(batchIdx int, results []export.ExportBatchResult) error {
-			cp.exportBatchDone(batchIdx, results)
-			return nil
-		},
-		Files: c.txnFileSink()})
+		Files:   c.txnFileSink()})
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr // stopped: nothing was rendered or written (export.Compile stops before it)
 	}

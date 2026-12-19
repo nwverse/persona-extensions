@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"math/rand"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -159,7 +158,6 @@ func (c *Curator) fetchKBProjects(ctx context.Context, strict, notify bool) ([]e
 	}
 	dirtyAll := rt.dirtyAll
 	epoch := rt.epoch
-	fullDue := kbFullReconcileDue(rt.fullAt, now)
 	c.kbMu.Unlock()
 
 	out := make([]entry.KBProject, len(es))
@@ -170,7 +168,7 @@ func (c *Curator) fetchKBProjects(ctx context.Context, strict, notify bool) ([]e
 		at := kbListUpdatedAt(le)
 		ce, cached := snapshot[le.ID]
 		_, dirtyID := dirty[le.ID]
-		fresh := cached && ce.FetchedAt != "" && !dirtyID && !dirtyAll && !fullDue &&
+		fresh := cached && !kbCacheEntryDue(ce, now) && !dirtyID && !dirtyAll &&
 			ce.Name == le.Name && ce.ListUpdatedAt == at
 		if fresh {
 			hits++
@@ -199,6 +197,7 @@ func (c *Curator) fetchKBProjects(ctx context.Context, strict, notify bool) ([]e
 	}
 	updates := make(map[string]store.KBProjectCacheEntry, len(outcomes))
 	succeeded := make(map[string]bool, len(outcomes))
+	missing := make(map[string]bool)
 	failures := 0
 	var firstErr error
 	for _, job := range jobs {
@@ -227,7 +226,8 @@ func (c *Curator) fetchKBProjects(ctx context.Context, strict, notify bool) ([]e
 			continue
 		}
 		if oc.notFound {
-			succeeded[le.ID] = true // confirmed absent from the entity store; the list still names it.
+			succeeded[le.ID] = true // confirmed absent from the entity store; drop any stale cached metadata.
+			missing[le.ID] = true
 			if strict {
 				omit[job.idx] = true
 				continue
@@ -264,8 +264,11 @@ func (c *Curator) fetchKBProjects(ctx context.Context, strict, notify bool) ([]e
 	for id, ce := range updates {
 		next[id] = ce
 	}
+	for id := range missing {
+		delete(next, id)
+	}
 	rt.entries = next
-	if fullDue && failures == 0 {
+	if failures == 0 {
 		rt.fullAt = nowText
 	}
 	if rt.epoch == epoch {
@@ -282,21 +285,14 @@ func (c *Curator) fetchKBProjects(ctx context.Context, strict, notify bool) ([]e
 	cache := kbCacheValue(rt.fullAt, next)
 	c.kbMu.Unlock()
 
-	if c.St != nil && c.St.Dir != "" {
-		projects := make([]entry.KBProject, 0, len(es))
-		for i := range out {
-			if !omit[i] && out[i].ID != "" {
-				projects = append(projects, out[i])
-			}
-		}
-		c.persistKBProjects(ctx, projects, cache)
-	}
-
 	projects := make([]entry.KBProject, 0, len(es))
 	for i := range out {
 		if !omit[i] && out[i].ID != "" {
 			projects = append(projects, out[i])
 		}
+	}
+	if c.St != nil && c.St.Dir != "" {
+		c.persistKBProjects(cache)
 	}
 	if notify && failures == 0 && c.OnKBProjects != nil && ctx.Err() == nil {
 		c.OnKBProjects(cloneKBProjectList(projects))
@@ -307,35 +303,20 @@ func (c *Curator) fetchKBProjects(ctx context.Context, strict, notify bool) ([]e
 	return projects, nil
 }
 
-// persistKBProjects writes the cache outside a daily transaction, or stages it with the pass's other side files so
-// a stop before Stage 5 leaves no project-cache write behind. A background wire refresh never stages into a pass it
-// does not own; its in-memory cache still advances and the next pass persists it.
-func (c *Curator) persistKBProjects(ctx context.Context, projects []entry.KBProject, cache *store.KBProjectsCache) {
-	if c.St == nil || c.St.Dir == "" {
+// persistKBProjects updates only the performance cache. Outside a transaction it preserves the ledger's
+// authoritative Projects and synchronizes the split manifest; during a daily pass it stages the cache for the
+// Stage 5 sidecar write, and Begin/Abort/Reload discard it if the pass does not commit.
+func (c *Curator) persistKBProjects(cache *store.KBProjectsCache) {
+	if c.St == nil || c.St.Dir == "" || cache == nil {
 		return
-	}
-	stage := func() {
-		b, err := store.EncodeKBProjectsFile(projects, cache)
-		if err != nil {
-			c.logf("exits: project cache not encoded: %v", err)
-			return
-		}
-		path := filepath.Join(c.St.Dir, filepath.FromSlash(store.LedgerKBProjectsFile))
-		c.txf.put(txnFileOp{path: path, data: b})
 	}
 	if c.St.TxnActive() {
-		if storeIOOf(ctx) != nil {
-			stage()
-		}
+		c.St.StageKBProjectsCache(cache)
 		return
 	}
-	if _, err := c.St.UpdateKBProjectsFile(projects, cache); err != nil {
+	if _, err := c.St.UpdateKBProjectsFile(nil, cache); err != nil {
 		if errors.Is(err, store.ErrTxnActive) {
-			// A transaction began between the check and the write. Only the pass owner stages the file; a background
-			// wire refresh keeps its in-memory cache and leaves persistence to the next pass.
-			if storeIOOf(ctx) != nil {
-				stage()
-			}
+			c.St.StageKBProjectsCache(cache) // a transaction began between the check and the write
 			return
 		}
 		c.logf("exits: project cache not saved: %v", err)
@@ -383,8 +364,8 @@ func (c *Curator) getKBProjectDetails(ctx context.Context, src kbsrc.Source, job
 						gctx, cancel := context.WithTimeout(ctx, kbProjectsGetTimeout)
 						d, err := src.Get(gctx, "projects", job.listEntry.ID)
 						cancel()
-						lim.release()
 						lim.note(err)
+						lim.release()
 						oc := kbGetOutcome{idx: job.idx, err: err}
 						if err == nil {
 							oc.meta = kbsrc.DecodeMeta(d)
@@ -528,12 +509,11 @@ func kbSleepContext(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func kbFullReconcileDue(at string, now time.Time) bool {
-	at = strings.TrimSpace(at)
-	if at == "" {
+func kbCacheEntryDue(ce store.KBProjectCacheEntry, now time.Time) bool {
+	if strings.TrimSpace(ce.FetchedAt) == "" {
 		return true
 	}
-	t, err := time.Parse(time.RFC3339Nano, at)
+	t, err := time.Parse(time.RFC3339Nano, ce.FetchedAt)
 	if err != nil {
 		return true
 	}

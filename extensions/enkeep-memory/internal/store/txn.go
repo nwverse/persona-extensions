@@ -56,6 +56,7 @@ func (s *Store) BeginTxn() {
 	// Serialize activation with out-of-band ledger writers that take saveMu without the store lock, so a project
 	// cache write cannot slip through the instant the transaction begins.
 	s.saveMu.Lock()
+	s.stagedKBCache = nil
 	s.txnActive.Store(true)
 	s.saveMu.Unlock()
 }
@@ -208,6 +209,7 @@ func (s *Store) AbortTxn() {
 	s.txnDone = nil
 	s.txnPoisoned.Store(true)
 	s.saveMu.Lock()
+	s.stagedKBCache = nil
 	s.txnActive.Store(true)
 	s.saveMu.Unlock()
 }
@@ -299,6 +301,7 @@ func (s *Store) ReloadFromDiskLocked() error {
 	s.saveMu.Lock()
 	s.split = fresh.split
 	s.splitOn.Store(fresh.split != nil)
+	s.stagedKBCache = nil
 	s.txnActive.Store(false)
 	s.saveMu.Unlock()
 	s.recMu.Lock()
