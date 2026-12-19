@@ -9,7 +9,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/wire"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 // storeIO lets the goroutine that holds the store's lock make an outside call (the hub, the knowledge base, the
