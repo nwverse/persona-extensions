@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -138,7 +139,12 @@ func (c *compiler) texts(ctx context.Context, ws []want) map[string]string {
 	multipleBatches := len(need) > batch
 	batches := make([]exportBatch, 0, (len(need)+batch-1)/batch)
 	for i := 0; i < len(need); i += batch {
-		batches = append(batches, exportBatch{idx: len(batches), ws: need[i:min(i+batch, len(need))]})
+		part := need[i:min(i+batch, len(need))]
+		rw := make([]exportRewriteWant, len(part))
+		for j, w := range part {
+			rw[j] = newExportRewriteWant(w, j)
+		}
+		batches = append(batches, exportBatch{idx: len(batches), ws: part, rw: rw})
 	}
 	if exportWorkerCount(c.o.Workers) <= 1 || len(batches) <= 1 {
 		for _, b := range batches {
@@ -146,7 +152,7 @@ func (c *compiler) texts(ctx context.Context, ws []want) map[string]string {
 				c.held = err // stopped: the rest is rewritten next time, and nothing is written now
 				break
 			}
-			got, withheld, held := c.rewriteBatch(ctx, b.ws, multipleBatches)
+			got, withheld, held := c.rewriteBatch(ctx, b.rw, multipleBatches)
 			if held != nil { // held: this batch and the rest are rewritten next time
 				c.held = held
 				break
@@ -174,7 +180,7 @@ func (c *compiler) texts(ctx context.Context, ws []want) map[string]string {
 					if batchCtx.Err() != nil {
 						return
 					}
-					got, withheld, held := c.rewriteBatch(batchCtx, b.ws, multipleBatches)
+					got, withheld, held := c.rewriteBatch(batchCtx, b.rw, multipleBatches)
 					results <- exportBatchOutcome{idx: b.idx, got: got, withheld: withheld, held: held}
 					if held != nil {
 						cancel() // no new batch starts; already in-flight calls observe the cancellation
@@ -224,7 +230,10 @@ func (c *compiler) texts(ctx context.Context, ws []want) map[string]string {
 
 type exportBatch struct {
 	idx int
-	ws  []want
+	// ws is the mutable entry view used by the compiling goroutine after the network phase.
+	ws []want
+	// rw is an immutable request snapshot built while the store lock was held; workers read only this.
+	rw []exportRewriteWant
 }
 
 type exportBatchOutcome struct {
@@ -351,42 +360,61 @@ func squash(s string) string {
 // rewriteBatch asks the model for one line per entry. It mutates only the local result slices: concurrent workers
 // never touch the compiler's report, entries or checkpoint. The returned error is non-nil only when the model paused
 // or the context stopped the batch; ordinary call/parse failures keep the legacy empty-answer fallback.
-func (c *compiler) rewriteBatch(ctx context.Context, ws []want, multiple ...bool) ([]string, []bool, error) {
+type exportRequestItem struct {
+	I          int      `json:"i"`
+	Facet      string   `json:"facet"`
+	Grain      string   `json:"grain"`
+	Exit       string   `json:"exit"`
+	Mode       string   `json:"mode"`
+	Text       string   `json:"text"`
+	Situation  string   `json:"situation,omitempty"`
+	Choice     string   `json:"choice,omitempty"`
+	Rejected   string   `json:"rejected,omitempty"`
+	Why        string   `json:"why,omitempty"`
+	Exception  string   `json:"exception,omitempty"`
+	Object     string   `json:"object,omitempty"`
+	Pitfall    string   `json:"pitfall,omitempty"`
+	Fix        string   `json:"fix,omitempty"`
+	Default    string   `json:"default,omitempty"`
+	Situations []string `json:"situations,omitempty"`
+	Type       string   `json:"type,omitempty"`
+}
+
+// exportRewriteWant is the immutable per-entry input of a model batch. It is built while the caller holds the store
+// lock; workers never read a live Entry, which may be cloned or changed by another writer while the lock is released.
+type exportRewriteWant struct {
+	item    exportRequestItem
+	mode    string
+	own     bool
+	persona bool
+}
+
+func newExportRewriteWant(w want, i int) exportRewriteWant {
+	e := w.e
+	return exportRewriteWant{
+		item: exportRequestItem{I: i, Facet: string(e.Facet), Grain: string(e.Grain), Exit: w.exit, Mode: w.mode,
+			Text: e.Shown(), Situation: e.Situation, Choice: e.Choice, Rejected: e.Rejected, Why: e.Why, Exception: e.Exception,
+			Object: e.Object, Pitfall: e.Pitfall, Fix: e.Fix, Default: e.Default, Situations: slices.Clone(e.Situations), Type: e.Type},
+		mode:    w.mode,
+		own:     ownWords(e),
+		persona: e.Facet == entry.Persona,
+	}
+}
+
+func (c *compiler) rewriteBatch(ctx context.Context, rw []exportRewriteWant, multiple ...bool) ([]string, []bool, error) {
 	cache := len(multiple) > 0 && multiple[0]
-	out := make([]string, len(ws))
-	withheld := make([]bool, len(ws))
+	out := make([]string, len(rw))
+	withheld := make([]bool, len(rw))
 	if c.o.Model == nil {
 		return out, withheld, nil
 	}
-	type item struct {
-		I          int      `json:"i"`
-		Facet      string   `json:"facet"`
-		Grain      string   `json:"grain"`
-		Exit       string   `json:"exit"`
-		Mode       string   `json:"mode"`
-		Text       string   `json:"text"`
-		Situation  string   `json:"situation,omitempty"`
-		Choice     string   `json:"choice,omitempty"`
-		Rejected   string   `json:"rejected,omitempty"`
-		Why        string   `json:"why,omitempty"`
-		Exception  string   `json:"exception,omitempty"`
-		Object     string   `json:"object,omitempty"`
-		Pitfall    string   `json:"pitfall,omitempty"`
-		Fix        string   `json:"fix,omitempty"`
-		Default    string   `json:"default,omitempty"`
-		Situations []string `json:"situations,omitempty"`
-		Type       string   `json:"type,omitempty"`
-	}
 	in := struct {
-		Language string `json:"language"`
-		UserWord string `json:"user_word"`
-		Items    []item `json:"items"`
-	}{Language: c.o.Lang, UserWord: norm.UserWord(c.o.Lang)}
-	for i, w := range ws {
-		e := w.e
-		in.Items = append(in.Items, item{I: i, Facet: string(e.Facet), Grain: string(e.Grain), Exit: w.exit, Mode: w.mode,
-			Text: e.Shown(), Situation: e.Situation, Choice: e.Choice, Rejected: e.Rejected, Why: e.Why, Exception: e.Exception,
-			Object: e.Object, Pitfall: e.Pitfall, Fix: e.Fix, Default: e.Default, Situations: e.Situations, Type: e.Type})
+		Language string              `json:"language"`
+		UserWord string              `json:"user_word"`
+		Items    []exportRequestItem `json:"items"`
+	}{Language: c.o.Lang, UserWord: norm.UserWord(c.o.Lang), Items: make([]exportRequestItem, 0, len(rw))}
+	for _, w := range rw {
+		in.Items = append(in.Items, w.item)
 	}
 	user, _ := json.Marshal(in)
 	resp, err := c.o.Model.Complete(ctx, model.Request{Step: "export_rewrite", Tier: c.o.Tier, System: prompts.Export,
@@ -418,10 +446,10 @@ func (c *compiler) rewriteBatch(ctx context.Context, ws []want, multiple ...bool
 			// An answer that says no moment changes (an empty "changes") is withheld; one that leaves the field out
 			// (an older answer) is not judged.
 			// A line about the user as a person (⑥) is understanding, not an instruction: it has its own test below.
-			withheld[it.I] = it.Changes != nil && strings.TrimSpace(*it.Changes) == "" && ws[it.I].e.Facet != entry.Persona
+			withheld[it.I] = it.Changes != nil && strings.TrimSpace(*it.Changes) == "" && !rw[it.I].persona
 		}
 	}
-	if held := c.emptinessBatch(ctx, ws, out, withheld, cache); held != nil {
+	if held := c.emptinessBatch(ctx, rw, out, withheld, cache); held != nil {
 		return out, withheld, held
 	}
 	return out, withheld, nil
@@ -432,7 +460,7 @@ func (c *compiler) rewriteBatch(ctx context.Context, ws []want, multiple ...bool
 // A line it cannot answer for is withheld. A line about the user as a person (⑥) is not asked for a moment, which
 // understanding has none of, but whether it is a specific fact about this user rather than something true of
 // anyone. The user's own words go out as they put them.
-func (c *compiler) emptinessBatch(ctx context.Context, ws []want, out []string, withheld []bool, cache bool) error {
+func (c *compiler) emptinessBatch(ctx context.Context, rw []exportRewriteWant, out []string, withheld []bool, cache bool) error {
 	type item struct {
 		I    int    `json:"i"`
 		Kind string `json:"kind"` // behaviour | person
@@ -441,10 +469,10 @@ func (c *compiler) emptinessBatch(ctx context.Context, ws []want, out []string, 
 	var in struct {
 		Items []item `json:"items"`
 	}
-	for i, w := range ws {
-		if !withheld[i] && w.mode == ModePlain && strings.TrimSpace(out[i]) != "" && !ownWords(w.e) {
+	for i, w := range rw {
+		if !withheld[i] && w.mode == ModePlain && strings.TrimSpace(out[i]) != "" && !w.own {
 			kind := "behaviour"
-			if w.e.Facet == entry.Persona {
+			if w.persona {
 				kind = "person"
 			}
 			in.Items = append(in.Items, item{I: i, Kind: kind, Line: strings.TrimSpace(out[i])})
