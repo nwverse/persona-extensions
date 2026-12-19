@@ -949,6 +949,11 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	} else {
 		stanceUnits = nil
 		committed = false
+		// The commit failed: the fence goes back up (poisoned, the store to be read again) before the lock is let
+		// go below, so no writer saves or publishes the pass's uncommitted state meanwhile. The aborted batch is
+		// empty: ending it below only closes it.
+		c.txf.reset()
+		c.St.AbortTxn()
 	}
 	// Flush the event batch and release c.St.Lock() BEFORE memguard.Reclaim so
 	// transient batch/persistence buffers are collectible, serving readers are not

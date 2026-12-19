@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -71,6 +72,38 @@ type dailyPause struct {
 
 func (p *dailyPause) Error() string { return p.cause.Error() }
 func (p *dailyPause) Unwrap() error { return p.cause }
+
+// UpdateStagedLedgerLocked applies fn to the ledger while a daily pass's transaction is open: to the ledger the pass
+// has staged (the committed one when it has staged none yet), and the result is staged in turn, written with the
+// pass's commit and dropped with a stop before it. A change written straight to ledger-state.json meanwhile would be
+// replaced by the pass's staged copy at its commit. It reports false, doing nothing, when no transaction is open, when
+// an aborted one left the store poisoned (no commit follows it), or when the committed ledger cannot be read: the
+// caller then writes the ledger itself. Call it with c.St's lock held.
+func (c *Curator) UpdateStagedLedgerLocked(fn func(*ledger.State) (bool, error)) (bool, error) {
+	if c == nil || c.St == nil || c.St.Dir == "" || c.St.NoEvents || !c.St.TxnActive() || c.St.TxnPoisoned() || fn == nil {
+		return false, nil
+	}
+	var ls *ledger.State
+	if raw, removed, ok := c.txf.stagedFile(filepath.Join(c.St.Dir, ledger.File)); ok && !removed {
+		parsed, err := ledger.ParseState(raw)
+		if err != nil {
+			return false, err
+		}
+		ls = parsed
+	} else {
+		loaded, err := ledger.LoadState(c.St.Dir)
+		if err != nil {
+			return false, err
+		}
+		ls = loaded
+	}
+	changed, err := fn(ls)
+	if err != nil || !changed {
+		return true, err
+	}
+	c.saveLedger(ls, false)
+	return true, nil
+}
 
 // DailyCommitHooks are what the caller of a daily pass adds to it: PreCommit runs with the store's lock held right
 // before the Stage 5 commit, so what it changes is written by that one commit (and nowhere else); Committed runs

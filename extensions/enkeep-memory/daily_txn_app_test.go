@@ -8,8 +8,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -134,5 +139,106 @@ func TestDailyStatusSurfaces(t *testing.T) {
 	a.mu.Unlock()
 	if draining {
 		t.Fatal("passes are still held after the resume")
+	}
+}
+
+// TestDailyTxnMarkWrongBeforeTheCommitKeepsTheRetirement: a rule is marked wrong after the daily pass staged its
+// ledger (Stage 2 observed the rule) and before its commit (here at the end of Stage 4c). The commit drains the event
+// through the app's LiveDelta hooks, writes its staged ledger and truncates the LiveDelta log: the ledger-state.json
+// it leaves holds the rule retired and its tombstone, not the copy staged before the mark.
+func TestDailyTxnMarkWrongBeforeTheCommitKeepsTheRetirement(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := "2026-12-02"
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	ruleText := "Always store seed potatoes in paper sacks in the shed"
+	entryID := curate.EntryID(entry.Interaction, entry.Action, ruleText, "")
+	st.S.ActiveDays = []string{"2026-12-01", day}
+	st.S.Entries[entryID] = &entry.Entry{ID: entryID, Facet: entry.Interaction, Grain: entry.Action, Type: "rule",
+		Text: ruleText, Status: entry.Stable, Origin: entry.Behavior, LedgerRef: "lr-app-wrong", Count: 2,
+		First: "2026-12-01", Last: "2026-12-01"}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	src := makeV07PR4AppFixture(t, "persona-app", "Synthetic Assistant", day,
+		"- 08:00 "+norm.Me+": Please store seed potatoes in paper sacks in the shed")
+	mock := &v07PR4AppMockModel{handler: func(r model.Request) (model.Response, error) {
+		if r.Step != "daily" {
+			return model.Response{Text: `{"decisions":[]}`}, nil
+		}
+		b, _ := json.Marshal(map[string]any{"observations": []map[string]any{{
+			"facet": "interaction", "type": "rule", "text": ruleText, "situation": "When storing seed potatoes",
+			"choice": ruleText, "domain": "work", "confidence": "high",
+			"impact":   map[string]any{"moment": "every_turn", "action": "keep each batch of seed potatoes in a dry paper sack"},
+			"evidence": []map[string]any{{"n": 3, "quote": "Please store seed potatoes in paper sacks in the shed"}},
+		}}})
+		return model.Response{Text: string(b)}, nil
+	}}
+	cfg := curate.Defaults()
+	cfg.Language = "en"
+	cfg.AdmitAllBelowTokens = 100000
+	cfg.BackfillDays = 0
+	a := newApp()
+	a.pubDebounce = -1
+	t.Cleanup(func() { a.Close() })
+	a.c = &curate.Curator{Src: src, Model: mock, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now },
+		Live: &curate.Live{}}
+	a.openLedger(dir)
+	a.openPortrait(dir)
+	a.ensureLiveDeltaHooks()
+	if err := a.led.Update(func(ls *ledger.State) (bool, error) {
+		ls.Rules["lr-app-wrong"] = &ledger.LedgerRule{ID: "lr-app-wrong", Kind: ledger.KindRule, Scope: "global",
+			Text: ruleText, Status: ledger.StatusActive, EvidenceIDs: []string{entryID}, FirstSeen: "2026-12-01",
+			LastEvidenceAt: "2026-12-01"}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st.Lock()
+	a.c.Publish()
+	st.Unlock()
+
+	appended := 0
+	a.c.DailyStageHook = func(stage string) {
+		if stage != curate.DailyStageS4c {
+			return
+		}
+		// What enkeep_mark_wrong and a hub mark do first while a pass holds the store: the event goes to the log.
+		evs, _ := a.buildLiveDeltaTombstoneEvents(store.LiveDeltaMarkWrong, []string{"memory-extension:" + entryID},
+			"user", "synthetic prompt artifact", "")
+		got, _, err := st.LiveDelta().AppendBatch(evs)
+		if err != nil {
+			t.Errorf("live-delta append: %v", err)
+		}
+		appended = len(got)
+	}
+	if _, err := a.c.RunDaily(context.Background(), day, false); err != nil {
+		t.Fatalf("RunDaily: %v", err)
+	}
+	if appended == 0 {
+		t.Fatal("no mark-wrong event was appended before the commit")
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, store.LiveDeltaFile)); err == nil && len(raw) != 0 {
+		t.Fatalf("live-delta.jsonl not truncated by the commit: %d bytes", len(raw))
+	}
+	ls, err := ledger.LoadState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := ls.Rules["lr-app-wrong"]; r == nil || r.Status != ledger.StatusRetired {
+		t.Fatalf("ledger-state.json after the commit: rule = %+v, want retired", r)
+	}
+	if !ls.IsLineageTombstoned("lr-app-wrong", nil, "") {
+		t.Fatal("ledger-state.json after the commit lost the rule's tombstone")
+	}
+
+	// A text-only hub mark (no id) still becomes one event, so the pass's commit carries it too.
+	evs, _ := a.buildLiveDeltaTombstoneEvents(store.LiveDeltaMarkWrong, nil, "hub_mark_wrong", "placeholder reason",
+		"Placeholder text marked wrong on the hub")
+	if len(evs) != 1 || evs[0].TextFingerprint == "" {
+		t.Fatalf("text-only mark events = %+v, want one carrying the text", evs)
 	}
 }

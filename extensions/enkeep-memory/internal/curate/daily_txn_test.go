@@ -783,3 +783,37 @@ func TestDailyTxn_HubMovesOnWhileStoppedNoCallAskedTwice(t *testing.T) {
 		})
 	}
 }
+
+// TestDailyTxn_FailedCommitKeepsTheFenceUntilTheLockIsLetGo: when the commit cannot write state.json, the first
+// writer to get the store's lock after the pass finds the transaction still fenced and poisoned (the store to be read
+// again), never the pass's uncommitted state with the fence lifted.
+func TestDailyTxn_FailedCommitKeepsTheFenceUntilTheLockIsLetGo(t *testing.T) {
+	dir := t.TempDir()
+	c := openCkptCurator(t, dir, newCkptStepModel(ckptClock()), ckptClock(), true)
+	type seen struct{ inFlight, poisoned bool }
+	got := make(chan seen, 1)
+	statePath := filepath.Join(dir, "state.json")
+	hooks := DailyCommitHooks{PreCommit: func(string, *store.Run) {
+		// state.json becomes a directory with a file in it: the commit cannot write over it.
+		if err := os.Remove(statePath); err != nil {
+			t.Errorf("remove state.json: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(statePath, "placeholder"), 0o700); err != nil {
+			t.Errorf("block state.json: %v", err)
+		}
+		go func() {
+			c.St.Lock() // waits until the pass lets the lock go
+			got <- seen{inFlight: c.DailyInFlight(), poisoned: c.St.TxnPoisoned()}
+			c.St.Unlock()
+		}()
+	}}
+	if _, err := c.RunDaily(WithDailyCommitHooks(context.Background(), hooks), ckptDay, false); err == nil {
+		t.Fatal("RunDaily reported a commit onto a state.json that cannot be written")
+	}
+	if s := <-got; !s.inFlight || !s.poisoned {
+		t.Fatalf("first writer after the failed commit saw DailyInFlight=%t TxnPoisoned=%t, want both true", s.inFlight, s.poisoned)
+	}
+	if !c.DailyInFlight() || !c.St.TxnPoisoned() {
+		t.Fatal("the failed commit left the store unfenced")
+	}
+}

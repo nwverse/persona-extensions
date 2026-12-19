@@ -134,8 +134,29 @@ func (a *app) onLiveDeltaTombstoneLocked(ev store.LiveDeltaEvent) {
 	if ledgerRef == "" && len(evIDs) == 0 && textFP == "" {
 		return
 	}
-	a.syncLedgerRejection(ledgerRef, evIDs, textFP, by, day, ev.Reason, "")
+	// Inside a daily pass's transaction the ledger change joins the pass's staged ledger: written straight to the
+	// disk, it would be replaced by that staged copy at the pass's commit, which then truncates this event.
+	if staged, err := a.c.UpdateStagedLedgerLocked(func(ls *ledger.State) (bool, error) {
+		ls.RetireByLineage(ledgerRef, evIDs, textFP, by, ledgerDay(day), ev.Reason)
+		return true, nil
+	}); staged {
+		if err != nil {
+			a.logf("enkeep-memory: stage ledger rejection: %v", err)
+		}
+		a.invalidateLocalMemoryCaches()
+	} else {
+		a.syncLedgerRejection(ledgerRef, evIDs, textFP, by, day, ev.Reason, "")
+	}
 	a.syncPortraitRejectionLocked(ledgerRef, evIDs, textFP, by, at, ev.Reason)
+}
+
+// ledgerDay is the day part of at, the way syncLedgerRejection records it.
+func ledgerDay(at string) string {
+	day := strings.TrimSpace(at)
+	if len(day) >= 10 {
+		day = day[:10]
+	}
+	return day
 }
 
 // onLiveDeltaRestoreLocked runs inside curate.drainLiveDeltaLocked while holding c.runMu and c.St.Lock().
@@ -183,11 +204,16 @@ func (a *app) onLiveDeltaRestoreLocked(ev store.LiveDeltaEvent) {
 	if ledgerRef == "" && len(evIDs) == 0 && textFP == "" {
 		return
 	}
-	if h := a.ensureLedger(); h != nil {
+	removeTombstone := func(ls *ledger.State) (bool, error) {
+		return ls.RemoveLineageTombstone(ledgerRef, evIDs) > 0, nil
+	}
+	if staged, err := a.c.UpdateStagedLedgerLocked(removeTombstone); staged {
+		if err != nil {
+			a.logf("enkeep-memory: stage ledger restore: %v", err)
+		}
+	} else if h := a.ensureLedger(); h != nil {
 		_ = h.Reload()
-		_ = h.Update(func(ls *ledger.State) (bool, error) {
-			return ls.RemoveLineageTombstone(ledgerRef, evIDs) > 0, nil
-		})
+		_ = h.Update(removeTombstone)
 	}
 	_ = a.mutatePortraitLocked(func(_ *store.State, pt *portrait.Portrait, _ string) (bool, error) {
 		return pt.RemoveLineageTombstone(ledgerRef, evIDs, textFP) > 0, nil

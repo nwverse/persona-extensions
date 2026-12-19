@@ -1214,6 +1214,10 @@ func (a *app) pruneRerunQueue() {
 		return
 	}
 	a.c.St.Lock()
+	if a.c.DailyInFlight() {
+		a.c.St.Unlock()
+		return // a daily pass began meanwhile: pruned on a later tick
+	}
 	a.c.St.S.RerunQueue = slices.DeleteFunc(a.c.St.S.RerunQueue, func(d string) bool { return slices.Contains(done, d) })
 	if err := a.c.St.Save(); err != nil {
 		log.Printf("enkeep-memory: rerun queue: %v", err)
@@ -3508,8 +3512,12 @@ func (a *app) handleHubMarkWrong(ctx context.Context, eventID, recordID, text, r
 			// persist ledger tombstone now (own lock) and schedule background drain for primary state + portrait.
 			// The drain sends the next notification after its own successful Save/Publish.
 			a.scheduleLiveDeltaDrain()
-			ref, evIDs := fallbackSpec()
-			a.syncLedgerRejection(ref, evIDs, text, "hub_mark_wrong", today, reason, "")
+			// A daily pass's commit would replace a ledger written now with the pass's staged copy: the appended
+			// event carries the tombstone into that commit (the pass drains it into its staged ledger) instead.
+			if len(appended) == 0 || !a.c.DailyInFlight() {
+				ref, evIDs := fallbackSpec()
+				a.syncLedgerRejection(ref, evIDs, text, "hub_mark_wrong", today, reason, "")
+			}
 			if len(appended) == 0 {
 				a.invalidateMemoryCaches("mark_wrong")
 			}
