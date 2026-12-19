@@ -110,6 +110,9 @@ func (c *Curator) QueueRerunWithin(from, to, today string, force bool, wait time
 		return RerunRequest{}, ErrBusy
 	}
 	defer c.St.Unlock()
+	if c.DailyInFlight() {
+		return RerunRequest{}, ErrBusy // the daily pass's commit has not happened yet: a change now could be lost
+	}
 	r, err := c.QueueRerunLocked(from, to, today, force)
 	if err != nil {
 		return RerunRequest{}, err

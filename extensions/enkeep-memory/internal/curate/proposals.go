@@ -188,7 +188,7 @@ func (c *Curator) expire() int {
 
 // MarkShown starts the expiry clock of proposals a page displayed.
 func (c *Curator) MarkShown(ids []string) {
-	if len(ids) == 0 {
+	if len(ids) == 0 || c.DailyInFlight() {
 		return
 	}
 	c.St.Lock()
@@ -202,8 +202,8 @@ func (c *Curator) TryMarkShown(ids []string) bool {
 	if len(ids) == 0 {
 		return true
 	}
-	if !c.St.TryLock() {
-		return false
+	if c.DailyInFlight() || !c.St.TryLock() {
+		return false // kept for after the run
 	}
 	defer c.St.Unlock()
 	c.markShownLocked(ids)
@@ -1273,7 +1273,7 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 	if len(clean) == 0 {
 		return 0, nil
 	}
-	c.runMu.Lock()
+	c.lockRun()
 	defer c.runMu.Unlock()
 	c.St.Lock()
 	defer c.St.Unlock()
@@ -1341,7 +1341,8 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 	backupErr := c.St.EditBackupsIfContainsAny(needles, func(raw []byte) ([]byte, error) {
 		return c.forgetBackup(raw, from)
 	})
-	err = errors.Join(saveErr, backupErr)
+	ckptErr := forgetInDailyCheckpoints(c.St.Dir, needles, from, c.logf)
+	err = errors.Join(saveErr, backupErr, ckptErr)
 	releaseDone()
 	if removed > 0 || stateChanged {
 		memguard.Reclaim("forget")

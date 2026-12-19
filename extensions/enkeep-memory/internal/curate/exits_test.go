@@ -149,16 +149,20 @@ func TestDailyCancellationInSignalsResumesWithoutDoubleCount(t *testing.T) {
 		t.Fatalf("state.json corrections after the stop = %d, want 0", got)
 	}
 	meta, err := readDailyMeta(DailyCheckpointDir(c.St.Dir, day))
-	if err != nil || !meta.GracefulStop || meta.HasCompleted(DailyStageS4a) || meta.SideBaseline != sideAbsent || meta.SideAfter == "" {
+	if err != nil || !meta.GracefulStop || meta.HasCompleted(DailyStageS4a) || meta.SideBaseline != sideAbsent {
 		t.Fatalf("checkpoint after the stop = %+v (%v)", meta, err)
 	}
-	// The signals run wrote its side ledger on the way out; it is ahead of the state until the next attempt.
-	issues, err := signals.Issues(c.St.Dir)
+	// The signals run wrote its side ledger on the way out, to the checkpoint's staged copy: signals.json is not
+	// ahead of the state.
+	if issues, err := signals.Issues(c.St.Dir); err != nil || len(issues) != 0 {
+		t.Fatalf("signals.json issues after the stop = %d (%v), want 0", len(issues), err)
+	}
+	issues, err := signals.Issues(filepath.Join(DailyCheckpointDir(c.St.Dir, day), dailySignalsStaged))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(issues) != 2 {
-		t.Fatalf("side ledger issues after the stop = %d, want 2", len(issues))
+		t.Fatalf("staged side ledger issues after the stop = %d, want 2", len(issues))
 	}
 
 	// A new session supplies key-a's second sighting. Same-day occurrences are sufficient: keys are session@day.

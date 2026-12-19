@@ -135,8 +135,10 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 	var parallelIssues []openIssue
 	if l.o.Workers > 1 {
 		parallelIssues = l.openIssuesSnapshot()
-		parallel(ctx, l.o.Workers, len(batches), func(i int) {
-			answers[i], errs[i] = l.judgeWithIssues(ctx, cat, parallelIssues, batches[i], multipleBatches)
+		l.o.unlocked(func() {
+			parallel(ctx, l.o.Workers, len(batches), func(i int) {
+				answers[i], errs[i] = l.judgeWithIssues(ctx, cat, parallelIssues, batches[i], multipleBatches)
+			})
 		})
 	}
 	for bi, batch := range batches {

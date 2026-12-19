@@ -1717,8 +1717,8 @@ func (s *Store) MarkRecordingsDirtyDurable(dirty map[string]string) error {
 // the caller just put into State.DirtyRecordings: they leave the busy-time set (MarkRecordingsDirtyDurable). Call
 // it with the store's lock held.
 func (s *Store) SaveDirtyRecordingsLocked(merged map[string]string) error {
-	if s == nil || s.S == nil || s.Dir == "" {
-		return nil
+	if s == nil || s.S == nil || s.Dir == "" || s.fenced() {
+		return nil // fenced: the marks stay in the busy-time set, which the file already holds
 	}
 	if _, err := os.Stat(filepath.Join(s.Dir, "state.json")); errors.Is(err, os.ErrNotExist) {
 		// Nothing saved yet: the first save creates state.json (with the dirty set in it).
@@ -1783,6 +1783,9 @@ func (s *Store) SaveEpochsOnly() (bool, error) {
 	}
 	if s.Dir == "" {
 		return true, nil
+	}
+	if s.fenced() {
+		return false, nil
 	}
 	b, n, err := encodeEpochs(s.S)
 	if err != nil {

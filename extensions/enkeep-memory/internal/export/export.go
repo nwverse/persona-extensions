@@ -33,6 +33,8 @@ type Options struct {
 	Loc         *time.Location
 	Now         func() time.Time
 	Hub         hubapi.Hub
+	// Unlocked, when set, runs a call to the hub with the caller's lock released (nil: the call runs as it is).
+	Unlocked func(func())
 	Run         string
 	Event       func(entry.Event)            // the curator's event log: an entry going into an exit for the first time
 	MutateEntry func(id string) *entry.Entry // optional CoW guard before mutating Entry.Export / Entry.Effective
@@ -315,6 +317,9 @@ func Compile(ctx context.Context, st *store.State, o Options) (*Report, error) {
 	c.never = c.neverLines()
 	p := c.plan()
 	texts := c.texts(ctx, p.wants)
+	if c.held == nil && ctx.Err() != nil {
+		c.held = ctx.Err() // stopped: nothing is rendered, written or read back from a half-rewritten set
+	}
 	if c.held != nil {
 		// The hub held the model's connection past the call's wait (model_paused): the files stay as the last
 		// compile wrote them, rather than go out with the lines that could not be rewritten left out; the rewrites
@@ -327,6 +332,15 @@ func Compile(ctx context.Context, st *store.State, o Options) (*Report, error) {
 	}
 	c.readback(ctx)
 	return c.rep, nil
+}
+
+// unlocked runs fn through Options.Unlocked.
+func (c *compiler) unlocked(fn func()) {
+	if c.o.Unlocked != nil {
+		c.o.Unlocked(fn)
+		return
+	}
+	fn()
 }
 
 // ---- which entries may go where -----------------------------------------------------------------------------------
@@ -1103,7 +1117,9 @@ func (c *compiler) readback(ctx context.Context) {
 		waitAll()
 		return
 	}
-	ads, err := c.o.Hub.Adoptions(ctx)
+	var ads []hubapi.Adoption
+	var err error
+	c.unlocked(func() { ads, err = c.o.Hub.Adoptions(ctx) })
 	if errors.Is(err, hubapi.ErrWaitingHub) {
 		waitAll()
 		return

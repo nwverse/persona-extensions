@@ -267,7 +267,7 @@ func (s *Store) detachedSaveSafeLocked() bool {
 // (SaveSnapshot.Write). When a detached save is not possible it saves in the lock, as Save does, and returns a nil
 // snapshot. Call it with the store's lock held.
 func (s *Store) PrepareDetachedSave() (*SaveSnapshot, error) {
-	if s == nil || s.S == nil || s.Dir == "" {
+	if s == nil || s.S == nil || s.Dir == "" || s.fenced() {
 		return nil, nil
 	}
 	if !s.detachedSaveSafeLocked() {

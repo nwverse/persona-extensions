@@ -155,8 +155,8 @@ func (l *Live) ReadRefused() ReadRefusedStatus {
 // Call it with the store's lock held: after a run, after a source is forgotten, after the user changed something
 // from a page, and once at start.
 func (c *Curator) Publish() {
-	if c.Live == nil {
-		return
+	if c.Live == nil || (c.St != nil && c.St.TxnActive()) {
+		return // a daily pass in flight: the pages keep the committed snapshot until its commit
 	}
 	now := c.now()
 	s := &Snapshot{At: now}

@@ -107,7 +107,7 @@ func admitSmallDay(decisions []triage.Decision, units []Unit, cfg triage.Config)
 // context.Canceled after the checkpoint's last records, never a failure that would count against the day.
 func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry bool, priorRefusalRetries int) (*store.Run, error) {
 	if !dry {
-		c.runMu.Lock()
+		c.lockRun()
 		defer c.runMu.Unlock()
 	}
 	var cp *dailyCheckpoint
@@ -125,20 +125,48 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		run *store.Run
 		err error
 	)
+	// The pass's model usage is kept whole, so a pass stopped before its commit still notes the calls it paid for.
+	usage := &bufferedUsage{keepAll: !dry}
 	if cp.hasCompleted(DailyStageS5) {
 		run, err = c.resumeDailyStance(ctx, day, cp)
 	} else {
-		run, err = c.runDaily(ctx, day, dry, priorRefusalRetries, cp)
+		run, err = c.runDaily(ctx, day, dry, priorRefusalRetries, cp, usage)
 	}
 	if ctx.Err() != nil && err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 		// A call that failed because the pass was stopped is the stop, not a failure of the day.
 		err = ctx.Err()
 	}
+	var pause *dailyPause
+	paused := errors.As(err, &pause) || errors.Is(err, ErrBackgroundPaused)
+	if !dry && c.St != nil && (pause != nil || c.St.TxnPoisoned()) && ctx.Err() == nil {
+		// Stopped before the commit, the process going on: the state is read again from the disk (nothing of the
+		// pass was written), the calls it paid for are noted, and a pause leaves only its marker.
+		c.St.Lock()
+		poisoned := c.St.TxnPoisoned()
+		if rerr := c.reloadIfPoisonedLocked(); rerr != nil {
+			err = errors.Join(err, rerr)
+		} else {
+			if poisoned {
+				usage.Replay(c.St)
+			}
+			if pause != nil {
+				err = c.notePauseOf(day, pause.cause, pause.what)
+			}
+			if serr := c.St.Save(); serr != nil {
+				c.logf("daily %s: saving the pause marker: %v", day, serr)
+			}
+			c.Publish()
+		}
+		c.St.Unlock()
+	} else if pause != nil {
+		err = pause.cause
+	}
 	if cp != nil {
 		switch {
 		case ctx.Err() != nil:
 			cp.stop(true, ctx.Err().Error())
-		case errors.Is(err, ErrBackgroundPaused):
+		case paused:
+			// A pause keeps the checkpoint: the next pass replays what was asked and goes on from there.
 			cp.stop(true, err.Error())
 		case err != nil:
 			cp.stop(false, err.Error())
@@ -148,7 +176,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 }
 
 // runDaily is RunDailyWithPriorRefusals' pass; cp is nil for a dry run or when the checkpoint cannot be kept.
-func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefusalRetries int, cp *dailyCheckpoint) (*store.Run, error) {
+func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefusalRetries int, cp *dailyCheckpoint, usage *bufferedUsage) (*store.Run, error) {
 	live := c.Live
 	if dry {
 		live = nil // a trial on the curator's copy is not the curator's run
@@ -162,6 +190,22 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 			c.St.Unlock()
 		}
 	}()
+	// The pass is one transaction (daily_txn.go): nothing it changes reaches the disk before the commit, and an exit
+	// before it drops what was staged and leaves the store to be read again.
+	committed := false
+	if !dry {
+		c.St.BeginTxn()
+		defer func() {
+			if committed {
+				return
+			}
+			if !stLocked {
+				c.St.Lock()
+				stLocked = true
+			}
+			c.St.AbortTxn()
+		}()
+	}
 	// RunDaily no longer loads the full cold tier via holdCold/AcquireCold.
 	// Consolidation and re-tiering stream the cold segments in fixed batches while hot state stays compact.
 	c.St.BeginEventBatch()
@@ -171,7 +215,6 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		}
 	}()
 	// The pass's model usage is buffered (calls run with the store's lock released) and kept in the state under it.
-	usage := &bufferedUsage{}
 	defer func() {
 		if stLocked {
 			usage.Flush(c.St)
@@ -180,12 +223,19 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	// lockFree is the model for calls made by this goroutine with the store's lock held: the lock is released for
 	// the call's length, and the reply goes through the day's checkpoint. Calls made by workers (prefetch, signals,
 	// exits) or by code that takes the lock itself (consolidation) use the checkpoint alone.
+	var sio *storeIO // the lock holder's outside calls release the store's lock (store_io.go)
+	if !dry {
+		sio = newStoreIO(c.St)
+	}
 	lockFree := func(mm model.Model) model.Model {
 		if dry || mm == nil {
 			return mm
 		}
-		return &storeUnlockedModel{inner: cp.model(mm), st: c.St}
+		return &storeUnlockedModel{inner: cp.model(mm), io: sio}
 	}
+	// Stage 1's reading (the owner, the day's units, the known entities, the contacts, the focus) is made with the
+	// lock released for every call to the knowledge base: ioCtx is this goroutine's own and never a worker's.
+	ioCtx := withStoreIO(ctx, sio)
 	cp.begin(DailyStageS1)
 	// Drain pending LiveDelta events at the start of primary writes (do NOT truncate until Save+Publish).
 	var pendingDrainSeq uint64
@@ -211,22 +261,18 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	run := &store.Run{ID: fmt.Sprintf("daily-%s-%d", day, c.now().Unix()), Kind: "daily", Period: day,
 		Started: c.now().UTC().Format(time.RFC3339), DryRun: dry, Counts: map[string]int{}}
 	run.ID = cp.setRunID(run.ID) // a resumed pass keeps the first id: the requests carrying it stay the same
-	owner := c.ownerNames(ctx)
+	owner := c.ownerNames(ioCtx)
 	if !dry {
 		c.collectBegin(day)
 	}
-	units, refusedSkipped, err := c.unitsWithStats(ctx, day)
+	units, refusedSkipped, err := c.unitsWithStats(ioCtx, day)
 	if errors.Is(err, convsrc.ErrAway) {
 		// The assistant's computer is not connected: the day cannot be read whole now. Not done; tried again after
 		// the same wait as when the model is unavailable, instead of only at the next start.
-		perr := c.notePauseOf(day, err, "assistant")
-		if !dry {
-			if serr := c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq); serr != nil {
-				return nil, serr
-			}
-			cp.discard("the day was not read whole")
+		if dry {
+			return nil, c.notePauseOf(day, err, "assistant")
 		}
-		return nil, perr
+		return nil, &dailyPause{cause: err, what: "assistant"}
 	}
 	if err != nil {
 		return nil, err
@@ -305,9 +351,9 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		m = metered
 	}
 	// 0. Who is who (3.2): the intersection list counts the day's dealings, the attribution checks sample it.
-	known := c.knownEntities(ctx)
+	known := c.knownEntities(ioCtx)
 	if !dry {
-		c.observeContacts(ctx, day, units)
+		c.observeContacts(ioCtx, day, units)
 		c.checkSpeakers(day, units)
 		c.weakOwnerNote(units)
 	}
@@ -348,7 +394,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		u := byRef[d.Chat]
 		if d.Action == triage.AI {
 			live.progress(func(p *Progress) { p.Done, p.Unit = i+1, u.Meta.Name })
-			c.aiTriage(ctx, lockFree(m), u, d, owner, run, &modelDown, &downErr, aiCalls >= 2)
+			c.aiTriage(ioCtx, lockFree(m), u, d, owner, run, &modelDown, &downErr, aiCalls >= 2)
 		}
 		funnel.Chats[d.Rule+"→"+d.Action]++
 		funnel.Tokens[d.Action] += d.Tokens
@@ -369,7 +415,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	c.St.S.Funnel[day] = funnel
 	c.recordAdmitted(day, admitted, dry)
 	triage.Order(admitted)
-	if n := c.focusFirst(ctx, admitted, byRef); n > 0 {
+	if n := c.focusFirst(ioCtx, admitted, byRef); n > 0 {
 		run.Counts["focus_first"] = n // first-run replay: units about the user's focus (first-run question 3) first
 	}
 	live.progress(func(p *Progress) {
@@ -455,6 +501,10 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		c.DailyStageHook(DailyStageS1)
 	}
 	cp.begin(DailyStageS2)
+	if !dry {
+		c.St.StartDoneJournal()
+		defer c.St.StopDoneJournal()
+	}
 	// Stage 2 no longer writes state.json as it goes: each finished unit is a line of the checkpoint, its answer is
 	// in raw/, and the state is written once, at the commit.
 	unitsDone := 0
@@ -464,6 +514,9 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 			return nil, err
 		}
 		u := byRef[d.Chat]
+		if !dry {
+			_ = c.St.TakeDoneJournal() // keys of a unit that did not finish are not this one's
+		}
 		var err error
 		if m == nil || modelDown {
 			run.Counts["digest_skipped_no_model"]++
@@ -564,7 +617,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		live.progress(func(p *Progress) { p.Refused = countRefusalsOnly(run.Refusals) })
 		if !dry {
 			unitsDone++
-			cp.unitDone(u.Ref, nil)
+			cp.unitDone(u.Ref, c.St.TakeDoneJournal()) // the unit's raw/ keys, for the audit and a forget
 			cp.progress(unitsDone, len(admitted))
 			if c.DailyUnitHook != nil {
 				c.DailyUnitHook(unitsDone)
@@ -574,11 +627,6 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 				// user's, and the next pass reuses the state (the checkpoint is dropped once the state moved on).
 				closePrefetch()
 				live.progress(func(p *Progress) { p.Paused = true })
-				usage.Flush(c.St)
-				if derr := c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq); derr != nil {
-					return nil, derr
-				}
-				cp.discard("background work paused")
 				return nil, ErrBackgroundPaused
 			}
 		}
@@ -590,15 +638,10 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		if downErr == nil {
 			downErr = model.ErrUnavailable
 		}
-		err := c.notePause(day, downErr)
-		if !dry {
-			usage.Flush(c.St)
-			if serr := c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq); serr != nil {
-				return nil, serr
-			}
-			cp.discard("the model went away")
+		if dry {
+			return nil, c.notePause(day, downErr)
 		}
-		return nil, err
+		return nil, &dailyPause{cause: downErr}
 	}
 	if m != nil && !dry {
 		c.clearPause()
@@ -730,21 +773,16 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	}
 	c.expire()
 	c.markCommitments(day, run)
-	// Signals and exits run with the store's lock held: their workers change the state under it.
-	if err := c.afterDailyCheckpointed(ctx, cp.model(m), day, run, dry, cp); err != nil { // signals and the ledger, then the exits (curate/exits.go)
+	// Signals and exits keep the store's lock between their touches of the state; their calls to the hub and the
+	// model (and the signals' fan-outs) run with it released (store_io.go).
+	if err := c.afterDailyCheckpointed(withStoreIO(ctx, sio), lockFree(m), day, run, dry, cp); err != nil { // signals and the ledger, then the exits (curate/exits.go)
 		if cerr := ctx.Err(); cerr != nil {
 			// A stop, not the hub holding the model: nothing is noted, the state is not written.
 			return nil, cerr
 		}
 		// The hub held the model past a call's wait (model.ErrPaused): the day stays open, as when a unit could not
 		// be read; the next pass runs it again from here (what was kept is not asked again).
-		perr := c.notePause(day, err)
-		usage.Flush(c.St)
-		if serr := c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq); serr != nil {
-			return nil, serr
-		}
-		cp.discard("the model was held")
-		return nil, perr
+		return nil, &dailyPause{cause: err}
 	}
 	if c.DailyStageHook != nil && !dry {
 		c.DailyStageHook(DailyStageS4c)
@@ -811,12 +849,16 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 			return c.St.Save()
 		}
 	}
-	// The units' Done records go back under a fresh acquisition so the commit writes them right after state.json.
+	// The units' Done records (and those other holders released meanwhile) go back under a fresh acquisition so the
+	// commit writes them right after state.json.
 	var releaseCommitDone func()
-	if len(pendingDone) > 0 {
+	if txnDone := c.St.TakeTxnDone(); len(pendingDone)+len(txnDone) > 0 {
 		rel, derr := c.St.AcquireDone()
 		if derr != nil {
 			return run, derr
+		}
+		for _, d := range txnDone {
+			c.St.PutDone(d)
 		}
 		for _, d := range pendingDone {
 			c.St.PutDone(d)
@@ -824,9 +866,30 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		releaseCommitDone = rel
 	}
 	pendingDone = nil
+	hooks := dailyCommitHooksOf(ctx)
+	if hooks.PreCommit != nil {
+		// What the caller keeps about the day (its rerun bookkeeping, the cost line) joins this one commit.
+		hooks.PreCommit(day, run)
+	}
 	cp.begin(DailyStageS5)
 	cp.setCommitting(true)
-	_, err = c.commitTwoPhaseLocked(stage1, drainSeq)
+	err = c.St.CommitTxn()
+	if err == nil {
+		committed, err = c.commitTwoPhaseLocked(stage1, drainSeq)
+		if committed && err != nil {
+			c.logf("daily %s commit: state written, then: %v", day, err)
+			err = nil
+		}
+		if err == nil && !committed {
+			err = errors.New("daily commit: nothing was written")
+		}
+	}
+	if committed {
+		if eerr := c.St.FinishTxnEvents(); eerr != nil {
+			c.logf("daily %s commit: appending the day's events: %v", day, eerr)
+		}
+		cp.promoteSignalsSide(c.St.Dir) // the signals side ledger follows the state it belongs with
+	}
 	cp.setCommitting(false)
 	if releaseCommitDone != nil {
 		if err != nil {
@@ -839,6 +902,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		cp.complete(DailyStageS5)
 	} else {
 		stanceUnits = nil
+		committed = false
 	}
 	// Flush the event batch and release c.St.Lock() BEFORE memguard.Reclaim so
 	// transient batch/persistence buffers are collectible, serving readers are not
@@ -852,6 +916,9 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	}
 	if c.DailyStageHook != nil {
 		c.DailyStageHook(DailyStageS5)
+	}
+	if hooks.Committed != nil && ctx.Err() == nil {
+		hooks.Committed(day)
 	}
 	c.dailyStancePhase(ctx, day, stanceUnits, stanceMode, cp)
 	return run, nil
@@ -904,6 +971,11 @@ func (c *Curator) dailyStancePhase(ctx context.Context, day string, stanceUnits 
 			}
 			cp.passSummary(DailyStageS6, map[string]int{"scanned": stanceRep.Scanned, "attempted": stanceRep.Attempted,
 				"extracted": stanceRep.Extracted, "inserted": stanceRep.Inserted, "updated": stanceRep.Updated})
+			if stanceRep.Yielded && ctx.Err() == nil {
+				// Stopped early (memory, a pause): the units left wait in the checkpoint for a later stance-only pass.
+				cp.stop(true, "stance pass yielded: "+stanceRep.YieldReason)
+				return
+			}
 		}
 	}
 	if ctx.Err() != nil {
@@ -927,6 +999,7 @@ func (c *Curator) resumeDailyStance(ctx context.Context, day string, cp *dailyCh
 		units = cp.stage1().StanceUnits
 	}
 	c.logf("daily %s resumes after its commit: stance pass only (%d unit(s))", day, len(units))
+	cp.promoteSignalsSide(c.St.Dir) // a crash between the commit and the promotion left the staged copy
 	c.dailyStancePhase(ctx, day, units, stanceMode, cp)
 	run.Finished = c.now().UTC().Format(time.RFC3339)
 	return run, nil
@@ -1089,7 +1162,7 @@ func (c *Curator) fetchKnownEntities(ctx context.Context, k7, k7group bool, cont
 	}
 	if c.Src != nil {
 		for _, kind := range []string{"people", "projects"} {
-			es, err := c.Src.List(ctx, kind)
+			es, err := c.src(ctx).List(ctx, kind)
 			if err != nil {
 				continue
 			}
@@ -1106,7 +1179,7 @@ func (c *Curator) fetchKnownEntities(ctx context.Context, k7, k7group bool, cont
 		// the units seen, the intersection list among them): never a read for each of ten thousand people.
 		for _, id := range sortedKeys(k.projects) {
 			names := []string{k.projects[id]}
-			if d, err := c.Src.Get(ctx, "projects", id); err == nil {
+			if d, err := c.src(ctx).Get(ctx, "projects", id); err == nil {
 				for _, a := range kbsrc.DecodeMeta(d).Aliases {
 					if !graphGeneric(a) {
 						index(a, "projects/"+id)

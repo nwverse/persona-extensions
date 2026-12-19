@@ -582,6 +582,33 @@ func (s *Store) PutDone(d *Done) {
 	}
 	s.S.Done[d.Key] = d
 	s.doneDirty[d.Key] = struct{}{}
+	if s.doneJournalOn {
+		s.doneJournal = append(s.doneJournal, d.Key)
+	}
+}
+
+// StartDoneJournal starts noting the keys of the Done records put from now on (a daily pass notes each unit's keys
+// in its checkpoint); TakeDoneJournal returns and forgets those noted so far, StopDoneJournal stops.
+func (s *Store) StartDoneJournal() {
+	s.doneMu.Lock()
+	s.doneJournalOn, s.doneJournal = true, nil
+	s.doneMu.Unlock()
+}
+
+// TakeDoneJournal: see StartDoneJournal.
+func (s *Store) TakeDoneJournal() []string {
+	s.doneMu.Lock()
+	defer s.doneMu.Unlock()
+	out := s.doneJournal
+	s.doneJournal = nil
+	return out
+}
+
+// StopDoneJournal: see StartDoneJournal.
+func (s *Store) StopDoneJournal() {
+	s.doneMu.Lock()
+	s.doneJournalOn, s.doneJournal = false, nil
+	s.doneMu.Unlock()
 }
 
 // HasDirtyDone reports whether uncommitted Done overlay records are waiting to be flushed.
@@ -698,6 +725,17 @@ func (s *Store) flushDoneOverlayLocked() error {
 	sort.Slice(pend, func(i, j int) bool { return pend[i].key < pend[j].key })
 	if len(pend) == 0 {
 		s.doneDirty = map[string]struct{}{}
+		return nil
+	}
+	if s.txnActive.Load() {
+		// A daily pass in flight: the records wait for its commit (TakeTxnDone) instead of running ahead of state.json.
+		for _, p := range pend {
+			cp := *p.d
+			cp.Shown = append([]int(nil), p.d.Shown...)
+			s.txnDone = append(s.txnDone, &cp)
+		}
+		s.doneDirty = map[string]struct{}{}
+		s.txnFenced.Add(1)
 		return nil
 	}
 	path := s.doneIndexPath()

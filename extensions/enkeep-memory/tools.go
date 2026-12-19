@@ -1189,6 +1189,10 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 			return "", a.busy(curate.ErrBusy)
 		}
 		defer a.c.St.Unlock()
+		if a.c.DailyInFlight() {
+			// The daily pass's transaction keeps the state off the disk until its commit: a change now could be lost.
+			return "", a.busy(curate.ErrBusy)
+		}
 		target := resolvePersonTarget(a.c.St.S, in.Person)
 		if target == "" {
 			return "", fmt.Errorf("cannot resolve person %q", in.Person)
@@ -1220,6 +1224,10 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 			return "", a.busy(curate.ErrBusy)
 		}
 		defer a.c.St.Unlock()
+		if a.c.DailyInFlight() {
+			// The daily pass's transaction keeps the state off the disk until its commit: a change now could be lost.
+			return "", a.busy(curate.ErrBusy)
+		}
 		target := resolvePersonTarget(a.c.St.S, in.Person)
 		if target == "" || a.c.St.S.Contacts[target] == nil {
 			return "", fmt.Errorf("unknown contact %q", in.Person)
@@ -1256,6 +1264,10 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 			return "", a.busy(curate.ErrBusy)
 		}
 		defer a.c.St.Unlock()
+		if a.c.DailyInFlight() {
+			// The daily pass's transaction keeps the state off the disk until its commit: a change now could be lost.
+			return "", a.busy(curate.ErrBusy)
+		}
 		aliases := in.allAliases()
 		id, err := a.c.CreateLocalPerson(in.Name, aliases)
 		if err != nil {

@@ -9,10 +9,13 @@ package curate
 //	  stage3-consolidate.jsonl  append+fsync: the consolidation replies
 //	  stage4a-gather.json       atomic: what the signals gather read
 //	  stage4a-signals.jsonl     append+fsync: the correction, issue and dig replies
+//	  stage4a-signals-side.json atomic: signals.json as it was before the day (the staged copy's baseline)
+//	  signals-staged/           the signals run's side ledger, promoted over signals.json after the commit
 //	  stage4c-export.jsonl      append+fsync: the exit rewrite and emptiness replies
 //	  stage6-stance.jsonl       append+fsync: the stance replies and the pass summary
 //
-// Until Stage 5 commits, a daily pass writes nothing to state.json: everything it changes stays in memory, and
+// Until Stage 5 commits, a daily pass writes nothing to state.json (nor to events.jsonl, items-v3.json, the Done
+// index, the cold tier or the exits: the store's transaction, daily_txn.go): everything it changes stays in memory, and
 // every model reply it receives is appended to the running stage's file before it is used. A pass stopped at any
 // point (a shutdown, a crash) therefore restarts from the state it started from, builds the same requests, and is
 // answered from the checkpoint without calling the model again: the already finished stages and batches cost no
@@ -37,6 +40,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
@@ -85,6 +89,7 @@ const (
 	dailyStage4cFile    = "stage4c-export.jsonl"
 	dailyStage6File     = "stage6-stance.jsonl"
 	dailyStage4aSide    = "stage4a-signals-side.json"
+	dailySignalsStaged  = "signals-staged"
 	dailyCheckpointPref = "daily-"
 )
 
@@ -113,8 +118,10 @@ type DailyCheckpointMeta struct {
 	Total           int            `json:"total"`
 	Counts          map[string]int `json:"counts,omitempty"`
 	ActiveDayMarked bool           `json:"active_day_marked,omitempty"`
-	// Running is true while a process is inside the pass; a graceful stop or the end of the pass clears it.
+	// Running is true while a process is inside the pass; a graceful stop or the end of the pass clears it. PID is
+	// that process: a probe that finds it gone reads the pass as stopped (a crash or a kill leaves Running set).
 	Running bool `json:"running"`
+	PID     int  `json:"pid,omitempty"`
 	// Committing is true only while Stage 5 writes state.json: the one window a cutover should wait for.
 	Committing   bool   `json:"committing,omitempty"`
 	GracefulStop bool   `json:"graceful_stop,omitempty"`
@@ -126,9 +133,8 @@ type DailyCheckpointMeta struct {
 	Started      string `json:"started,omitempty"`
 	UpdatedAt    string `json:"updated_at,omitempty"`
 	// SideBaseline is the hash of the signals side ledger before the day's first Stage 4a ("absent": there was
-	// none), SideAfter its hash after the latest attempt's signals run (prepareSignalsSide).
+	// none); every attempt's staged copy starts from it (stageSignalsSide).
 	SideBaseline string `json:"side_baseline,omitempty"`
-	SideAfter    string `json:"side_after,omitempty"`
 }
 
 // HasCompleted reports whether stage is recorded as completed.
@@ -264,6 +270,7 @@ func openDailyCheckpoint(dataDir, day string, forced bool, now func() time.Time,
 		logf("daily %s resumes from its checkpoint: completed=%v replies=%d units=%d", day, cp.meta.CompletedStages, len(cp.replies), cp.meta.Done)
 	}
 	cp.meta.Running = true
+	cp.meta.PID = os.Getpid()
 	cp.meta.Committing = false
 	cp.mu.Lock()
 	err = cp.writeMetaLocked()
@@ -303,7 +310,7 @@ func (cp *dailyCheckpoint) load() error {
 	}
 	files := []string{dailyStage2File, dailyStage3File, dailyStage4aFile, dailyStage4cFile, dailyStage6File}
 	for _, f := range files {
-		n, repaired, err := readDailyJSONL(filepath.Join(cp.dir, f), func(r dailyCkptRecord) {
+		n, rep, err := readDailyJSONLReport(filepath.Join(cp.dir, f), func(r dailyCkptRecord) {
 			if r.Seq > cp.seq {
 				cp.seq = r.Seq
 			}
@@ -312,8 +319,11 @@ func (cp *dailyCheckpoint) load() error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", f, err)
 		}
-		if repaired {
-			cp.logf("daily %s checkpoint %s: torn last line cut, %d complete record(s) kept", cp.day, f, n)
+		if rep.skipped > 0 {
+			cp.logf("daily %s checkpoint %s: %d unreadable line(s) in the middle skipped, %d record(s) kept", cp.day, f, rep.skipped, n)
+		}
+		if rep.cut > 0 {
+			cp.logf("daily %s checkpoint %s: torn last line cut at offset %d (%d byte(s)), %d record(s) kept", cp.day, f, rep.at, rep.cut, n)
 		}
 	}
 	return nil
@@ -341,48 +351,66 @@ func readDailyMeta(dir string) (*DailyCheckpointMeta, error) {
 // a crash interrupted) is cut off the file at the end of the last complete record, which every reader keeps. It
 // returns the number of complete records and whether the file was repaired.
 func readDailyJSONL(path string, fn func(dailyCkptRecord)) (int, bool, error) {
+	n, rep, err := readDailyJSONLReport(path, fn)
+	return n, rep.cut > 0, err
+}
+
+// jsonlRepair is what readDailyJSONLReport found wrong in a checkpoint file: a torn or unreadable last line is cut
+// (cut bytes from offset at), an unreadable line in the middle is skipped and kept (skipped).
+type jsonlRepair struct {
+	at, cut int64
+	skipped int
+}
+
+func readDailyJSONLReport(path string, fn func(dailyCkptRecord)) (int, jsonlRepair, error) {
+	var rep jsonlRepair
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return 0, false, nil
+			return 0, rep, nil
 		}
-		return 0, false, err
+		return 0, rep, err
 	}
 	defer f.Close()
 	br := bufio.NewReaderSize(f, 64*1024)
-	var good int64
+	var off int64
 	n := 0
-	torn := false
+	badAt := int64(-1) // the start of an unreadable line not known yet to be the last one
 	for {
 		line, rerr := br.ReadBytes('\n')
 		if len(line) > 0 {
+			if badAt >= 0 {
+				rep.skipped++ // the unreadable line was not the last: skipped, not a torn tail
+				badAt = -1
+			}
 			complete := line[len(line)-1] == '\n'
 			var r dailyCkptRecord
-			if !complete || json.Unmarshal(bytes.TrimSpace(line), &r) != nil {
-				torn = true
-				break
+			if complete && json.Unmarshal(bytes.TrimSpace(line), &r) == nil {
+				fn(r)
+				n++
+			} else {
+				badAt = off
 			}
-			fn(r)
-			n++
-			good += int64(len(line))
+			off += int64(len(line))
 		}
 		if rerr == io.EOF {
 			break
 		}
 		if rerr != nil {
-			return n, false, rerr
+			return n, rep, rerr
 		}
 	}
-	if !torn {
-		return n, false, nil
+	if badAt < 0 {
+		return n, rep, nil
 	}
-	if err := f.Truncate(good); err != nil {
-		return n, false, err
+	rep.at, rep.cut = badAt, off-badAt
+	if err := f.Truncate(badAt); err != nil {
+		return n, rep, err
 	}
 	if err := f.Sync(); err != nil {
-		return n, false, err
+		return n, rep, err
 	}
-	return n, true, nil
+	return n, rep, nil
 }
 
 // requestHash identifies a model request by everything that shapes the answer (not the cache hint or the timeout).
@@ -404,6 +432,24 @@ func requestHash(r model.Request) string {
 }
 
 // replyKey returns the request's key for this occurrence of it in the pass.
+// releaseKey gives back the occurrence number replyKey took for a call that failed, unless a later occurrence of the
+// same request was numbered meanwhile.
+func (cp *dailyCheckpoint) releaseKey(key string) {
+	h, num, ok := strings.Cut(key, "#")
+	if !ok {
+		return
+	}
+	n, err := strconv.Atoi(num)
+	if err != nil {
+		return
+	}
+	cp.mu.Lock()
+	if cp.occ[h] == n {
+		cp.occ[h] = n - 1
+	}
+	cp.mu.Unlock()
+}
+
 func (cp *dailyCheckpoint) replyKey(r model.Request) string {
 	h := requestHash(r)
 	cp.mu.Lock()
@@ -457,9 +503,13 @@ func (cp *dailyCheckpoint) appendLocked(stage string, rec dailyCkptRecord) {
 }
 
 func appendSync(path string, b []byte) error {
+	_, statErr := os.Stat(path)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
+	}
+	if errors.Is(statErr, os.ErrNotExist) {
+		defer func() { _ = syncDir(filepath.Dir(path)) }() // the file's first create survives a crash
 	}
 	if _, err := f.Write(b); err != nil {
 		f.Close()
@@ -708,42 +758,51 @@ const signalsSideFile = "signals.json"
 
 const sideAbsent = "absent"
 
-// prepareSignalsSide runs before Stage 4a. The signals run writes its side ledger (signals.json) whether or not the
-// stage completes, while the state it belongs with is written only at the commit: a stopped pass would leave the
-// side ledger one stage ahead of the state. The first attempt keeps a copy of the file as it was; a later attempt
-// puts that copy back, unless something other than the stopped pass wrote the file since (then it is left alone).
-func (cp *dailyCheckpoint) prepareSignalsSide(dataDir string) {
+// The signals run writes its side ledger (signals.json) whether or not the stage completes, while the state it
+// belongs with is written only at the commit. With a checkpoint the run works on a staged copy in the checkpoint:
+// the first attempt keeps the file as it was before the day (stage4a-signals-side.json, its hash in SideBaseline),
+// every attempt starts its staged copy from that baseline, and the staged copy replaces signals.json only after the
+// commit (promoteSignalsSide), once. signals.json itself is never one stage ahead of state.json, and a crash at any
+// point leaves either the old file (and the staged copy for the resume to promote) or the promoted one.
+
+// stageSignalsSide prepares the staged copy for an attempt of Stage 4a and returns its directory.
+func (cp *dailyCheckpoint) stageSignalsSide(dataDir string) (string, bool) {
 	if cp == nil || dataDir == "" {
-		return
+		return "", false
 	}
 	cp.mu.Lock()
 	defer cp.mu.Unlock()
 	if cp.closed {
-		return
+		return "", false
 	}
-	live := filepath.Join(dataDir, signalsSideFile)
 	base := filepath.Join(cp.dir, dailyStage4aSide)
-	cur, curHash, err := readSideHash(live)
-	if err != nil {
-		cp.logf("daily %s signals side ledger not read: %v", cp.day, err)
-		return
-	}
 	if cp.meta.SideBaseline == "" {
+		cur, curHash, err := readSideHash(filepath.Join(dataDir, signalsSideFile))
+		if err != nil {
+			cp.logf("daily %s signals side ledger not read: %v", cp.day, err)
+			return "", false
+		}
 		if curHash != sideAbsent {
 			if err := writeFileSync(base, cur); err != nil {
 				cp.logf("daily %s checkpoint %s not written: %v", cp.day, dailyStage4aSide, err)
-				return
+				return "", false
 			}
 		}
 		cp.meta.SideBaseline = curHash
 		cp.saveMetaLocked()
-		return
 	}
-	if cp.meta.SideAfter == "" || curHash != cp.meta.SideAfter || curHash == cp.meta.SideBaseline {
-		return
+	dir := filepath.Join(cp.dir, dailySignalsStaged)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		cp.logf("daily %s signals staging not made: %v", cp.day, err)
+		return "", false
 	}
+	_ = syncDir(cp.dir)
+	staged := filepath.Join(dir, signalsSideFile)
+	var err error
 	if cp.meta.SideBaseline == sideAbsent {
-		err = os.Remove(live)
+		if err = os.Remove(staged); errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
 	} else {
 		var b []byte
 		var h string
@@ -751,35 +810,85 @@ func (cp *dailyCheckpoint) prepareSignalsSide(dataDir string) {
 			err = fmt.Errorf("%s does not match its recorded hash", dailyStage4aSide)
 		}
 		if err == nil {
-			err = writeFileSync(live, b)
+			err = writeFileSync(staged, b)
 		}
 	}
 	if err != nil {
-		cp.logf("daily %s signals side ledger not put back: %v", cp.day, err)
-		return
+		cp.logf("daily %s signals staging not reset: %v", cp.day, err)
+		return "", false
 	}
-	cp.logf("daily %s signals side ledger put back to its state before the day", cp.day)
-	cp.meta.SideAfter = ""
-	cp.saveMetaLocked()
+	return dir, true
 }
 
-// signalsSideWritten records what Stage 4a's signals run left in the side ledger.
-func (cp *dailyCheckpoint) signalsSideWritten(dataDir string) {
+// promoteSignalsSide puts the staged side ledger over signals.json (keeping the user's own words added to the live
+// file meanwhile) and drops the staged copy. It runs right after the commit and again on a resume after it; with
+// nothing staged it does nothing.
+func (cp *dailyCheckpoint) promoteSignalsSide(dataDir string) {
 	if cp == nil || dataDir == "" {
 		return
 	}
 	cp.mu.Lock()
 	defer cp.mu.Unlock()
-	if cp.closed {
+	dir := filepath.Join(cp.dir, dailySignalsStaged)
+	staged, err := os.ReadFile(filepath.Join(dir, signalsSideFile))
+	if errors.Is(err, os.ErrNotExist) {
+		_ = os.RemoveAll(dir)
 		return
 	}
-	_, h, err := readSideHash(filepath.Join(dataDir, signalsSideFile))
+	if err == nil {
+		live := filepath.Join(dataDir, signalsSideFile)
+		if cur, rerr := os.ReadFile(live); rerr == nil {
+			staged, err = mergeSideWords(staged, cur)
+		}
+		if err == nil {
+			err = writeFileSync(live, staged)
+		}
+	}
 	if err != nil {
-		cp.logf("daily %s signals side ledger not read: %v", cp.day, err)
+		cp.logf("daily %s signals side ledger not promoted: %v", cp.day, err)
 		return
 	}
-	cp.meta.SideAfter = h
-	cp.saveMetaLocked()
+	_ = os.RemoveAll(dir)
+	cp.logf("daily %s signals side ledger promoted after the commit", cp.day)
+}
+
+// mergeSideWords adds to the staged side ledger the user's own words (the "words" field) that the live file has and
+// the staged one does not: the page may add a word while the day runs. Every other field is the staged one's.
+func mergeSideWords(staged, live []byte) ([]byte, error) {
+	var st map[string]json.RawMessage
+	if err := json.Unmarshal(staged, &st); err != nil {
+		return nil, err
+	}
+	var lv struct {
+		Words map[string][]string `json:"words"`
+	}
+	if json.Unmarshal(live, &lv) != nil || len(lv.Words) == 0 {
+		return staged, nil
+	}
+	words := map[string][]string{}
+	if raw, ok := st["words"]; ok {
+		if err := json.Unmarshal(raw, &words); err != nil {
+			return nil, err
+		}
+	}
+	changed := false
+	for sig, ws := range lv.Words {
+		for _, w := range ws {
+			if !slices.Contains(words[sig], w) {
+				words[sig] = append(words[sig], w)
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return staged, nil
+	}
+	raw, err := json.Marshal(words)
+	if err != nil {
+		return nil, err
+	}
+	st["words"] = raw
+	return json.MarshalIndent(st, "", " ")
 }
 
 func readSideHash(path string) ([]byte, string, error) {
@@ -811,8 +920,14 @@ func writeFileSync(path string, b []byte) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path)) // the rename itself survives a crash
 }
+
+// syncDir fsyncs a directory so a rename or a first create in it is durable.
+func syncDir(dir string) error { return store.SyncDir(dir) }
 
 func pruneDailyCheckpoints(root string, now time.Time, logf func(string, ...any)) {
 	ents, err := os.ReadDir(root)
@@ -859,6 +974,9 @@ func (m *ckptModel) Complete(ctx context.Context, r model.Request) (model.Respon
 	}
 	resp, err := m.inner.Complete(ctx, r)
 	if err != nil {
+		// A failed call is not an occurrence: its retry takes the same number, so a resumed pass (where the call may
+		// not fail) numbers the same requests the same way.
+		m.cp.releaseKey(key)
 		return resp, err
 	}
 	m.cp.recordReply(key, r.Step, resp)
@@ -867,29 +985,6 @@ func (m *ckptModel) Complete(ctx context.Context, r model.Request) (model.Respon
 
 // CacheSystemSupported forwards the wrapped model's capability (model.ModelSupportsCacheSystem).
 func (m *ckptModel) CacheSystemSupported() bool { return model.ModelSupportsCacheSystem(m.inner) }
-
-// storeUnlockedModel releases the store's lock for the length of each call. Only the goroutine that holds the lock
-// may call it; a second call made while one is out runs without touching the lock (the first released it already).
-type storeUnlockedModel struct {
-	inner model.Model
-	st    *store.Store
-	busy  sync.Mutex
-}
-
-func (m *storeUnlockedModel) Complete(ctx context.Context, r model.Request) (model.Response, error) {
-	if !m.busy.TryLock() {
-		return m.inner.Complete(ctx, r)
-	}
-	defer m.busy.Unlock()
-	m.st.Unlock()
-	defer m.st.Lock()
-	return m.inner.Complete(ctx, r)
-}
-
-// CacheSystemSupported forwards the wrapped model's capability (model.ModelSupportsCacheSystem).
-func (m *storeUnlockedModel) CacheSystemSupported() bool {
-	return model.ModelSupportsCacheSystem(m.inner)
-}
 
 // DailyCheckpointStatus is what the cutover probe reports about one day's checkpoint.
 type DailyCheckpointStatus struct {
@@ -902,6 +997,7 @@ type DailyCheckpointStatus struct {
 	Pending          bool     `json:"pending"`
 	GracefulStop     bool     `json:"graceful_stop"`
 	Committing       bool     `json:"committing"`
+	Stale            bool     `json:"stale,omitempty"`
 	SafeToCutover    bool     `json:"safe_to_cutover"`
 	EstimatedDrainMS int64    `json:"estimated_drain_ms"`
 	LastCheckpointAt string   `json:"last_checkpoint_at,omitempty"`
@@ -910,6 +1006,25 @@ type DailyCheckpointStatus struct {
 	Resumes          int      `json:"resumes,omitempty"`
 	Replayed         int      `json:"replayed,omitempty"`
 	LastError        string   `json:"last_error,omitempty"`
+}
+
+// pidAlive says whether the process pid still runs (true when it cannot tell, or for 0: a meta from before PID).
+func pidAlive(pid int) bool {
+	if pid <= 0 || pid == os.Getpid() {
+		return true
+	}
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	err = p.Signal(syscall.Signal(0))
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, os.ErrProcessDone), errors.Is(err, syscall.ESRCH):
+		return false
+	}
+	return true
 }
 
 // DailyProbe is the whole answer of the cutover probe: safe when no checkpoint is inside its Stage 5 write.
@@ -942,6 +1057,11 @@ func ReadDailyProbe(dataDir string) DailyProbe {
 			Pending: !m.HasCompleted(DailyStageS6), GracefulStop: m.GracefulStop, Committing: m.Committing,
 			LastCheckpointAt: m.UpdatedAt, CheckpointBytes: dirBytes(dir), StateFileBytes: p.StateFileBytes,
 			Resumes: m.Resumes, Replayed: m.Replayed, LastError: m.LastError}
+		if m.Running && !pidAlive(m.PID) {
+			// The process that ran it is gone (a crash or a kill): nothing is running, the checkpoint waits to resume.
+			m.Running, m.Committing = false, false
+			st.Committing, st.Stale = false, true
+		}
 		if m.Running {
 			st.RunningKind = "daily"
 		}
@@ -1009,4 +1129,108 @@ func CommittedDailyCheckpointDays(dataDir string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// forgetInDailyCheckpoints takes a forgotten source out of the daily checkpoints (the run lock is held: no pass is
+// writing one). A checkpoint before its commit that holds anything of the source (any file naming one of its ids) is
+// removed whole: its replies may carry the source's words, and the day is read again without it. A checkpoint past
+// its commit keeps only Stage 6's stance units: those of the source are dropped, and Stage 6's replies with them
+// (the remaining units are asked again), so the resumed stance pass cannot bring the source back.
+func forgetInDailyCheckpoints(dataDir string, needles [][]byte, from func(ref string) bool, logf func(string, ...any)) error {
+	if dataDir == "" || len(needles) == 0 {
+		return nil
+	}
+	root := filepath.Join(dataDir, DailyCheckpointRoot)
+	ents, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range ents {
+		day, ok := strings.CutPrefix(e.Name(), dailyCheckpointPref)
+		if !ok || !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(root, e.Name())
+		hit, herr := dirContainsAny(dir, needles)
+		if herr != nil {
+			errs = append(errs, herr)
+			continue
+		}
+		if !hit {
+			continue
+		}
+		m, merr := readDailyMeta(dir)
+		if merr != nil || !m.HasCompleted(DailyStageS5) {
+			if rerr := os.RemoveAll(dir); rerr != nil {
+				errs = append(errs, rerr)
+				continue
+			}
+			logf("daily %s checkpoint removed: it held a forgotten source", day)
+			continue
+		}
+		if ferr := forgetInCommittedCheckpoint(dir, from); ferr != nil {
+			errs = append(errs, ferr)
+			continue
+		}
+		logf("daily %s checkpoint: a forgotten source's stance units dropped", day)
+	}
+	return errors.Join(errs...)
+}
+
+// forgetInCommittedCheckpoint drops the stance units from or about a forgotten source from a committed day's
+// stage1-triage.json, and Stage 6's replies; whatever else still names the source goes with them.
+func forgetInCommittedCheckpoint(dir string, from func(ref string) bool) error {
+	path := filepath.Join(dir, dailyStage1File)
+	b, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil {
+		var s1 dailyStage1
+		if err := json.Unmarshal(b, &s1); err != nil {
+			return err
+		}
+		s1.StanceUnits = slices.DeleteFunc(s1.StanceUnits, func(u stance.Unit) bool { return from(u.Ref) })
+		// What the commit already used is not needed after it: the triage replies and request inputs go.
+		s1.Replies, s1.StageLedger, s1.RecordingLexicon = nil, nil, nil
+		out, err := json.Marshal(s1)
+		if err != nil {
+			return err
+		}
+		if err := writeFileSync(path, out); err != nil {
+			return err
+		}
+	}
+	for _, f := range []string{dailyStage6File, dailyStage2File, dailyStage3File, dailyStage4aFile, dailyStage4cFile, dailyStage4aGather, dailyStage4aSide} {
+		if err := os.Remove(filepath.Join(dir, f)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// dirContainsAny reports whether any regular file under dir contains one of needles.
+func dirContainsAny(dir string, needles [][]byte) (bool, error) {
+	hit := false
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || hit || d.IsDir() {
+			return err
+		}
+		b, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return rerr
+		}
+		for _, n := range needles {
+			if bytes.Contains(b, n) {
+				hit = true
+				return filepath.SkipAll
+			}
+		}
+		return nil
+	})
+	return hit, err
 }

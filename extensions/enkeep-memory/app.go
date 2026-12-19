@@ -589,6 +589,13 @@ func (a *app) Close() {
 	})
 }
 
+// closingNow reports whether Close began: a pass stopped then leaves the store as it is for the process to end.
+func (a *app) closingNow() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.runClosed
+}
+
 // cancelIdleReclaim stops any pending one-shot idle reclaim timer when new write activity starts.
 func (a *app) cancelIdleReclaim() {
 	if a == nil {
@@ -1177,6 +1184,9 @@ func (a *app) tick(ctx context.Context) {
 // digested and filed (the synth after the last one ran). Their markers in State.Reruns stay, so asking for them
 // again still skips them; enkeep_rerun_status then lists only rerun_range's days and what is still waiting.
 func (a *app) pruneRerunQueue() {
+	if a.c.DailyInFlight() {
+		return // pruned on a later tick, once the daily pass committed
+	}
 	a.c.St.Lock()
 	queue := slices.Clone(a.c.St.S.RerunQueue)
 	a.c.St.Unlock()
@@ -1552,33 +1562,41 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 		if kind == "backfill" {
 			_, err = a.c.BackfillStep(runCtx)
 		} else if kind == "daily" {
+			// The day's markers and cost line are written by the pass's own commit (never by a second save after it),
+			// and the shadow standing diff only follows a commit that was not stopped.
+			dailyCtx := curate.WithDailyCommitHooks(runCtx, curate.DailyCommitHooks{
+				PreCommit: func(day string, run *store.Run) {
+					if run == nil || run.Counts["digest_replayed_prior_prompt"] == 0 {
+						if key := day + "@" + schema.DailyPrompt; !slices.Contains(a.c.St.S.Reruns, key) {
+							a.c.St.S.Reruns = append(a.c.St.S.Reruns, key)
+						}
+					}
+					// A day queued with force is done once its daily run completes.
+					a.c.St.S.ForceReruns = slices.DeleteFunc(a.c.St.S.ForceReruns, func(d string) bool { return d == day })
+					if !rerun {
+						a.costLine(day) // the day's cost line in the run log
+					}
+				},
+				Committed: func(day string) {
+					if !rerun {
+						a.writeShadowStanding(day) // v0.7: the day's old/new standing diff (0 model calls)
+					}
+				},
+			})
 			var run *store.Run
 			if scheduledDaily {
-				run, err = a.c.RunDailyWithPriorRefusals(runCtx, period, false, a.dailyRefusalRetries(period))
+				run, err = a.c.RunDailyWithPriorRefusals(dailyCtx, period, false, a.dailyRefusalRetries(period))
 			} else {
-				run, err = a.c.RunDaily(runCtx, period, false)
+				run, err = a.c.RunDaily(dailyCtx, period, false)
 			}
 			if err == nil && run != nil && run.Counts["daily_stance_resume"] > 0 {
-				// Only the stance pass of a day committed earlier ran: the day's markers and cost line are already kept.
+				// Only the stance pass of a day committed earlier ran: the day's markers and cost line were kept then.
 				log.Printf("enkeep-memory: daily %s stance pass resumed from its checkpoint", period)
-			} else if err == nil {
-				a.c.St.Lock()
-				replayedPrior := run != nil && run.Counts["digest_replayed_prior_prompt"] > 0
-				if !replayedPrior {
-					if key := period + "@" + schema.DailyPrompt; !slices.Contains(a.c.St.S.Reruns, key) {
-						a.c.St.S.Reruns = append(a.c.St.S.Reruns, key)
-					}
-				}
-				// A day queued with force is done once its daily run completes.
-				a.c.St.S.ForceReruns = slices.DeleteFunc(a.c.St.S.ForceReruns, func(d string) bool { return d == period })
-				if !rerun {
-					a.costLine(period) // the day's cost line in the run log
-				}
-				err = a.c.St.Save()
-				a.c.Publish() // enkeep_rerun_status reads the snapshot: the day shows done at once
-				a.c.St.Unlock()
-				if !rerun {
-					a.writeShadowStanding(period) // v0.7: the day's old/new standing diff (0 model calls)
+			}
+			if errors.Is(err, context.Canceled) && !a.closingNow() {
+				// Stopped by a drain while the process goes on: the state is read again from the disk.
+				if rerr := a.c.RecoverStoppedDaily(); rerr != nil {
+					log.Printf("enkeep-memory: daily %s: reading the state again: %v", period, rerr)
 				}
 			}
 		} else if kind == "synth" {
@@ -1592,6 +1610,12 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 		rawErr := err
 		a.finishRun(func() {
 			a.lastErr = ""
+			if errors.Is(rawErr, context.Canceled) {
+				// A pass stopped by a drain was not a try: once the drain is over the tick starts it again, from its
+				// checkpoint, without waiting for the next start of the process.
+				key := triedKey(kind, period)
+				a.tried = slices.DeleteFunc(a.tried, func(k string) bool { return k == key })
+			}
 			if errors.Is(err, curate.ErrBackgroundPaused) {
 				log.Printf("enkeep-memory %s %s: paused cleanly at checkpoint boundary", kind, period)
 				err = nil
@@ -1850,8 +1874,8 @@ func (a *app) tryPersistDirtyRecordings(dirty map[string]string) bool {
 	if len(dirty) == 0 || a.readOnly || a.c == nil || a.c.St == nil {
 		return true
 	}
-	if !a.c.St.TryLock() {
-		return false
+	if a.c.DailyInFlight() || !a.c.St.TryLock() {
+		return false // kept for after the daily pass's commit
 	}
 	defer a.c.St.Unlock()
 	for id, reason := range dirty {

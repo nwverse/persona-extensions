@@ -136,6 +136,10 @@ func (c *compiler) texts(ctx context.Context, ws []want) map[string]string {
 	const batch = 12
 	multipleBatches := len(need) > batch
 	for i := 0; i < len(need); i += batch {
+		if err := ctx.Err(); err != nil {
+			c.held = err // stopped: the rest is rewritten next time, and nothing is written now
+			break
+		}
 		part := need[i:min(i+batch, len(need))]
 		got, withheld := c.rewrite(ctx, part, multipleBatches)
 		if c.held != nil { // held: this batch and the rest are rewritten next time
@@ -275,8 +279,11 @@ func (c *compiler) rewrite(ctx context.Context, ws []want, multiple ...bool) ([]
 	user, _ := json.Marshal(in)
 	resp, err := c.o.Model.Complete(ctx, model.Request{Step: "export_rewrite", Tier: c.o.Tier, System: prompts.Export,
 		User: string(user), MaxTokens: 4000, Schema: prompts.ExportSchema, CacheSystem: model.BatchCache("export_rewrite", cache)})
-	if errors.Is(err, model.ErrPaused) {
+	if errors.Is(err, model.ErrPaused) || (err != nil && ctx.Err() != nil) {
 		c.held = err
+		if ctx.Err() != nil {
+			c.held = ctx.Err()
+		}
 		return out, withheld
 	}
 	if err != nil {
@@ -337,8 +344,11 @@ func (c *compiler) emptiness(ctx context.Context, ws []want, out []string, withh
 	user, _ := json.Marshal(in)
 	resp, err := c.o.Model.Complete(ctx, model.Request{Step: "export_emptiness", Tier: c.o.Tier, System: prompts.Emptiness,
 		User: string(user), MaxTokens: 3000, Schema: prompts.EmptinessSchema, CacheSystem: model.BatchCache("export_emptiness", cache)})
-	if errors.Is(err, model.ErrPaused) {
+	if errors.Is(err, model.ErrPaused) || (err != nil && ctx.Err() != nil) {
 		c.held = err
+		if ctx.Err() != nil {
+			c.held = ctx.Err()
+		}
 		return
 	}
 	if err != nil {

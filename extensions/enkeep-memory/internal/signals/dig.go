@@ -101,13 +101,15 @@ func dig(ctx context.Context, o *Options, st *store.State, g *gathered, hits []h
 	// The model's decisions, a session at a time (concurrently with Workers > 1).
 	decisions := make([]map[int]decision, len(order))
 	decideErrs := make([]error, len(order))
-	parallel(ctx, o.Workers, len(order), func(i int) {
-		hs := bySession[order[i]]
-		d, err := decide(ctx, o, hs[0].sess, hs, len(order) >= 2)
-		if err != nil && !errors.Is(err, model.ErrPaused) {
-			o.logf("signals: dig decision %s: %v", order[i], err)
-		}
-		decisions[i], decideErrs[i] = d, err
+	o.unlocked(func() {
+		parallel(ctx, o.Workers, len(order), func(i int) {
+			hs := bySession[order[i]]
+			d, err := decide(ctx, o, hs[0].sess, hs, len(order) >= 2)
+			if err != nil && !errors.Is(err, model.ErrPaused) {
+				o.logf("signals: dig decision %s: %v", order[i], err)
+			}
+			decisions[i], decideErrs[i] = d, err
+		})
 	})
 	// The hub held the model (model_paused) past the call's wait: no record is kept, so the day's next pass asks
 	// again (0.2.0-beta.34); a record would mark the hit done for good.
@@ -139,8 +141,10 @@ func dig(ctx context.Context, o *Options, st *store.State, g *gathered, hits []h
 		}
 	}
 	// The stretches read and asked about (concurrently), then kept in order (Observe is single-threaded).
-	parallel(ctx, o.Workers, len(jobs), func(i int) {
-		jobs[i].got = ask(ctx, o, jobs[i].h.sess, jobs[i].h, jobs[i].rec, len(jobs) >= 2)
+	o.unlocked(func() {
+		parallel(ctx, o.Workers, len(jobs), func(i int) {
+			jobs[i].got = ask(ctx, o, jobs[i].h.sess, jobs[i].h, jobs[i].rec, len(jobs) >= 2)
+		})
 	})
 	if err := ctx.Err(); err != nil {
 		return err

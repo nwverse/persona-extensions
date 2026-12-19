@@ -177,6 +177,9 @@ func (a *app) applyReruns() {
 	}
 	a.c.St.Lock()
 	defer a.c.St.Unlock()
+	if a.c.DailyInFlight() {
+		return // the daily pass's commit has not happened yet: the queue file keeps the requests for the next tick
+	}
 	for {
 		a.rerunsMu.Lock()
 		q := a.readReruns()

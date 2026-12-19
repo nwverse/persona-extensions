@@ -750,6 +750,20 @@ type Store struct {
 	histStageMu   sync.Mutex
 	histStageSize int64
 	histStageBase int64
+
+	// The daily pass's transaction (txn.go): txnActive fences the writes (also set while poisoned), txnPoisoned
+	// says an abort left memory the disk does not hold, txnEvents stages events, txnItemsStaged says the Items were
+	// released to the staged sidecar, txnDone keeps the Done records other holders released meanwhile.
+	txnActive      atomic.Bool
+	txnPoisoned    atomic.Bool
+	txnFenced      atomic.Int64
+	txnReloads     atomic.Int64
+	txnEvents      bool
+	txnItemsStaged atomic.Bool
+	txnDone        []*Done
+	// doneJournal notes the keys PutDone writes while doneJournalOn (guarded by doneMu).
+	doneJournal   []string
+	doneJournalOn bool
 }
 
 // RetierCount returns how many cold-tier re-tier passes have started on this Store.
@@ -830,51 +844,9 @@ func Open(dir string) (*Store, error) {
 	}
 	cleanupOrphanTemps(dir)
 	st := &Store{Dir: dir, Now: time.Now}
-	f, err := os.Open(filepath.Join(dir, "state.json"))
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		st.S = &State{Version: Version}
-	case err != nil:
-		return nil, err
-	default:
-		st.S = &State{}
-		br := bufio.NewReaderSize(f, stateStreamBufSize)
-		decErr := decodeStateStream(br, st.S)
-		closeErr := f.Close()
-		if decErr != nil {
-			return nil, decErr
-		}
-		if closeErr != nil {
-			return nil, closeErr
-		}
-		if err := checkStateReaderVersion(dir, st.S); err != nil {
-			return nil, err
-		}
-	}
-	// A migration that stopped before its swap leaves its pending core behind; state.json is still in charge.
-	_ = os.Remove(filepath.Join(dir, splitPendingStateName))
-	_ = os.Remove(filepath.Join(dir, rehydratePendingStateName))
-	if isSplitState(st.S) {
-		rt, err := loadSplitInto(dir, st.S, false)
-		if err != nil {
-			return nil, err
-		}
-		st.split = rt
-		st.splitOn.Store(true)
-		// A crash after state.json named a new evidence generation and before the old one was deleted leaves the old
-		// one behind (it may hold what a forget removed): delete it now.
-		removeStaleEvidenceGens(dir, rt.ev.gen)
-	} else if _, err := mergeDirtyRecordingsFile(dir, st.S); err != nil {
+	if err := st.loadStateLocked(); err != nil {
 		return nil, err
 	}
-	if b, err := os.ReadFile(splitPath(dir, LedgerDirtyRecordingsFile)); err == nil {
-		st.recSHA = splitSHA256Hex(b)
-		st.recInUse = true
-	}
-	st.S.init(st.Now())
-	st.recBase = maps.Clone(st.S.DirtyRecordings)
-	st.loadFastSeenOnOpen()
-	st.S.InternStrings()
 	st.quoteSidecar = NewQuoteSidecar(st.quotesSidecarPath())
 	st.S.quotes = st.quoteSidecar
 	if ld, _, lerr := OpenLiveDelta(dir); lerr == nil {
@@ -889,6 +861,58 @@ func Open(dir string) (*Store, error) {
 	}
 	st.replayHistoryStageLocked()
 	return st, nil
+}
+
+// loadStateLocked reads state.json (and the split layout's sidecars) into s.S: Open's reading of the state, shared
+// with ReloadFromDiskLocked.
+func (s *Store) loadStateLocked() error {
+	dir := s.Dir
+	f, err := os.Open(filepath.Join(dir, "state.json"))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		s.S = &State{Version: Version}
+	case err != nil:
+		return err
+	default:
+		s.S = &State{}
+		br := bufio.NewReaderSize(f, stateStreamBufSize)
+		decErr := decodeStateStream(br, s.S)
+		closeErr := f.Close()
+		if decErr != nil {
+			return decErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if err := checkStateReaderVersion(dir, s.S); err != nil {
+			return err
+		}
+	}
+	// A migration that stopped before its swap leaves its pending core behind; state.json is still in charge.
+	_ = os.Remove(filepath.Join(dir, splitPendingStateName))
+	_ = os.Remove(filepath.Join(dir, rehydratePendingStateName))
+	if isSplitState(s.S) {
+		rt, err := loadSplitInto(dir, s.S, false)
+		if err != nil {
+			return err
+		}
+		s.split = rt
+		s.splitOn.Store(true)
+		// A crash after state.json named a new evidence generation and before the old one was deleted leaves the old
+		// one behind (it may hold what a forget removed): delete it now.
+		removeStaleEvidenceGens(dir, rt.ev.gen)
+	} else if _, err := mergeDirtyRecordingsFile(dir, s.S); err != nil {
+		return err
+	}
+	if b, err := os.ReadFile(splitPath(dir, LedgerDirtyRecordingsFile)); err == nil {
+		s.recSHA = splitSHA256Hex(b)
+		s.recInUse = true
+	}
+	s.S.init(s.Now())
+	s.recBase = maps.Clone(s.S.DirtyRecordings)
+	s.loadFastSeenOnOpen()
+	s.S.InternStrings()
+	return nil
 }
 
 func (s *State) init(now time.Time) {
@@ -1027,7 +1051,7 @@ func (s *Store) LockWithin(d time.Duration) bool {
 // Save writes the state atomically using true field-by-field streaming JSON encoding (avoiding whole-state buffers).
 // Call it with the lock held.
 func (s *Store) Save() error {
-	if s.Dir == "" {
+	if s.Dir == "" || s.fenced() {
 		return nil
 	}
 	if s.cold != nil && s.coldLoaded && s.coldRefs == 0 && !s.coldSaving {
@@ -1061,6 +1085,9 @@ func (s *Store) SaveHotStateOnly() (bool, error) {
 	if s.Dir == "" {
 		return true, nil
 	}
+	if s.fenced() {
+		return false, nil
+	}
 	if err := s.saveStateFileLocked(); err != nil {
 		return false, err
 	}
@@ -1087,6 +1114,9 @@ func (s *Store) SaveHotStateOnly() (bool, error) {
 // If the process crashes between step 4 and step 5, re-processing those daily units on restart is
 // idempotent because items, entries, digests, ledger sightings, and per-key rejections deduplicate.
 func (s *Store) saveStateFileLocked() error {
+	if s.fenced() {
+		return nil
+	}
 	p, err := s.prepareSaveLocked(false)
 	if err != nil {
 		return err
