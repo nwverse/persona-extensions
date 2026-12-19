@@ -408,8 +408,15 @@ func TestDailyCheckpointThrottleBoundsSaves(t *testing.T) {
 
 			stateBefore := c.St.StateSaveCount()
 			itemsBefore := c.St.ItemsSaveCount()
+			preCommit := int64(-1)
+			c.DailyStageHook = func(stage string) {
+				if stage == DailyStageS4c {
+					preCommit = c.St.StateSaveCount() - stateBefore
+				}
+			}
 
 			run, err := c.RunDaily(context.Background(), day, false)
+			c.DailyStageHook = nil
 			if err != nil {
 				t.Fatalf("RunDaily failed: %v", err)
 			}
@@ -419,10 +426,13 @@ func TestDailyCheckpointThrottleBoundsSaves(t *testing.T) {
 
 			stateSaves := c.St.StateSaveCount() - stateBefore
 			itemsSaves := c.St.ItemsSaveCount() - itemsBefore
-			// Stage 2 keeps its progress in the day's checkpoint: state.json is written once, by the commit, however
-			// long the stage runs, and items-v3.json once, when the stage releases the sidecar.
-			if stateSaves != 1 {
-				t.Fatalf("state.json saves = %d, want 1 (the commit) for %d units", stateSaves, units)
+			// Stage 2 keeps its progress in the day's checkpoint: state.json is not written before the commit however
+			// long the stage runs, and only the commit and the pass's end write it after that, whatever the unit count.
+			if preCommit != 0 {
+				t.Fatalf("state.json saves before the commit = %d, want 0 for %d units", preCommit, units)
+			}
+			if stateSaves < 1 || stateSaves > 2 {
+				t.Fatalf("state.json saves = %d, want 1..2 (the commit) for %d units", stateSaves, units)
 			}
 			if itemsSaves < 1 || itemsSaves > 2 {
 				t.Fatalf("items-v3.json saves = %d, want 1..2 for %d units", itemsSaves, units)

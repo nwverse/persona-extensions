@@ -165,6 +165,8 @@ func TestDailyCancellationInSignalsResumesWithoutDoubleCount(t *testing.T) {
 	now = now.Add(time.Minute) // avoid reusing the first Run ID
 	h.sessions = append(h.sessions, sess("s3", 11))
 	h.items["s3"] = userItems(11, "不对，占位纠正 A，再次")
+	// The stopped attempt wrote no state, so the switch set in memory above is not on disk: set it again.
+	reopened.S.Switches = map[string]entry.SwitchSetting{entry.K8AutoEffective: {Value: "off"}}
 	c.St = reopened
 	second, err := c.RunDaily(context.Background(), day, false)
 	if err != nil {
