@@ -1642,7 +1642,7 @@
   "mnemo": {
     "en": {
       "name": "mnemo Session Search",
-      "description": "A manifest-only extension: when mnemo is installed on the computer running the assistant, it adds mcp__mnemo__* tools that search past Claude Code, Codex and other agent sessions by content and read matching context. Only read-only tools are enabled and index rebuilding is disabled. Without mnemo it adds nothing. Persona sends no credentials and does not read mnemo's configuration.",
+      "description": "A manifest-only extension: when mnemo is installed on the computer running the assistant, it adds mcp__mnemo__* tools that search past Claude Code, Codex and other agent sessions by content and read matching context. Only read-only tools are enabled; writing cards and index rebuilding are disabled. It also gives the assistant a short instruction to search mnemo before asking about a past setup. Without mnemo it adds nothing. Persona sends no credentials and does not read mnemo's configuration.",
       "tags": [
         "Agents",
         "Assistant",
@@ -1652,7 +1652,7 @@
     },
     "ja": {
       "name": "mnemo セッション検索",
-      "description": "宣言専用の拡張です。アシスタントを動かす PC に mnemo がインストールされていると、Claude Code・Codex などの過去の Agent 会話を内容検索し該当文脈を読む mcp__mnemo__* ツールが追加されます。有効なのは読み取り専用ツールのみでインデックス再構築は無効。mnemo がなければ何も追加しません。Persona は認証情報を送らず mnemo の設定も読みません。",
+      "description": "宣言専用の拡張です。アシスタントを動かす PC に mnemo がインストールされていると、Claude Code・Codex などの過去の Agent 会話を内容検索し該当文脈を読む mcp__mnemo__* ツールが追加されます。有効なのは読み取り専用ツールのみで、カードの書き込みとインデックス再構築は無効。過去の環境を尋ねる前に mnemo を検索するよう促す短い指示もアシスタントに追加します。mnemo がなければ何も追加しません。Persona は認証情報を送らず mnemo の設定も読みません。",
       "tags": [
         "エージェント",
         "アシスタント",
