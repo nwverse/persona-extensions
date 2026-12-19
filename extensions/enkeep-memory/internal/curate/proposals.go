@@ -1317,13 +1317,18 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 	sidecarDir := strings.TrimSpace(c.St.Dir)
 	defer func() {
 		// Unconditionally purge forgotten sources from the isolated stance-v2
-		// sidecar AFTER c.St.Unlock() and STILL inside c.runMu, regardless of
-		// whether the primary forget path returned early. Keep primary removed
-		// count untouched and log sidecar removals separately.
+		// and analogy sidecars AFTER c.St.Unlock() and STILL inside c.runMu,
+		// regardless of whether the primary forget path returned early. Keep
+		// primary removed count untouched and log sidecar removals separately.
 		if sv2Removed, sv2Err := forgetStanceV2Sidecar(sidecarDir, prefixes); sv2Err != nil {
 			err = errors.Join(err, sv2Err)
 		} else if sv2Removed > 0 {
 			c.logf("enkeep-memory: forget sources purged %d stance-v2 sidecar record(s)", sv2Removed)
+		}
+		if anRemoved, anErr := forgetAnalogySidecar(sidecarDir, prefixes); anErr != nil {
+			err = errors.Join(err, anErr)
+		} else if anRemoved > 0 {
+			c.logf("enkeep-memory: forget sources purged %d analogy sidecar record(s)", anRemoved)
 		}
 	}()
 	c.St.Lock()

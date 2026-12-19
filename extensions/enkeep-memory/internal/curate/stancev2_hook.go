@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/analogy"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
@@ -402,6 +403,7 @@ func (c *Curator) runDailyStanceV2PostPassUnlocked(
 		}
 		return
 	}
+	start := c.now()
 	rep, err := c.runDailyStanceV2PassUnlocked(ctx, day, dir, mode, units, c.Model, rt, cfg)
 	if err != nil {
 		c.logf("daily %s stance_v2 pass error (mode=%s): %v", day, mode, err)
@@ -412,6 +414,69 @@ func (c *Curator) runDailyStanceV2PostPassUnlocked(
 			rep.DualTrackOtherBlocked, rep.AIRuleBlocked, rep.PrivacyBlocked, rep.LinkerContested, rep.SilentSupersedeBlocked,
 			rep.Yielded, rep.YieldReason)
 	}
+	if mode != StanceV2Off && !rep.Yielded && ctx.Err() == nil {
+		remBudget := c.dailyStanceV2WallClockBudget() - c.now().Sub(start)
+		if remBudget > 0 {
+			anRep, anErr := c.runDailyAnalogyPassUnlocked(ctx, day, dir, mode, c.Model, rt, cfg, remBudget)
+			if anErr != nil {
+				c.logf("daily %s analogy pass error (mode=%s): %v", day, mode, anErr)
+			}
+			if anRep.FramesAccepted > 0 || anRep.RulersInduced > 0 || anRep.BoilerplateRejected > 0 || anRep.EntityLeakBlocked > 0 || anRep.HealthDomainBlocked > 0 || anRep.Yielded {
+				c.logf("daily %s analogy pass (mode=%s): scanned=%d attempted=%d frames=%d boilerplate_rej=%d entity_blocked=%d health_blocked=%d rulers_induced=%d rulers_active=%d/%dB yielded=%v(%s)",
+					day, mode, anRep.PositionsScanned, anRep.PositionsAttempted, anRep.FramesAccepted,
+					anRep.BoilerplateRejected, anRep.EntityLeakBlocked, anRep.HealthDomainBlocked,
+					anRep.RulersInduced, anRep.RulersActive, anRep.RulersActiveBytes, anRep.Yielded, anRep.YieldReason)
+			}
+		}
+	}
+}
+
+// runDailyAnalogyPassUnlocked sequentially derives de-entitized Frames from
+// held stance-v2 positions and incrementally maintains Rulers OUTSIDE c.St.Lock()
+// and OUTSIDE analogy.lock during model calls, bounded by the remaining wall-clock
+// budget, BackgroundPaused, MemoryGuard (YieldProfileStance), and ModelGate.
+func (c *Curator) runDailyAnalogyPassUnlocked(
+	ctx context.Context,
+	day, dir, mode string,
+	rawModel model.Model,
+	rt *model.Route,
+	cfg Config,
+	remainingBudget time.Duration,
+) (analogy.DerivationReport, error) {
+	if c == nil || rawModel == nil || rt == nil || dir == "" || mode == StanceV2Off || remainingBudget <= 0 {
+		return analogy.DerivationReport{}, nil
+	}
+	cleanRoute, err := stance.SanitizeNoGPTRoute(rt)
+	if err != nil {
+		return analogy.DerivationReport{ForbiddenGPTBlocked: 1}, err
+	}
+	posSnap, err := stancev2.LoadPositions(dir)
+	if err != nil {
+		return analogy.DerivationReport{Errors: 1}, err
+	}
+	if posSnap == nil || (len(posSnap.Positions) == 0 && !analogy.HasStoreDir(dir)) {
+		return analogy.DerivationReport{}, nil
+	}
+
+	gate := history.NewModelGate(1, history.DefaultExecRPM, c.now, nil)
+	c.stanceV2Hook.mu.Lock()
+	sampler := c.stanceV2Hook.memSampler
+	c.stanceV2Hook.mu.Unlock()
+	yieldMiB := memguard.ResolveYieldThreshold(memguard.YieldProfileStance, 0)
+	memGuard := history.NewMemoryGuard(yieldMiB, sampler)
+
+	return analogy.RunDailyDerivationUnlocked(ctx, dir, rawModel, cleanRoute, posSnap.Positions, analogy.DerivationOptions{
+		Day:             day,
+		Mode:            mode,
+		MaxPositions:    analogy.DefaultMaxPositionsPerPass,
+		WallClockBudget: remainingBudget,
+		PrivateKeywords: cfg.PrivateKeywords,
+		Gate:            gate,
+		MemoryGuard:     memGuard,
+		YieldFunc:       c.BackgroundPaused,
+		Now:             c.now,
+		Logf:            c.Logf,
+	})
 }
 
 // runDailyStanceV2PassUnlocked runs sequential stance-v2 extraction and
@@ -466,4 +531,13 @@ func forgetStanceV2Sidecar(dir string, prefixes []string) (int, error) {
 		return 0, nil
 	}
 	return stancev2.ForgetSourcePrefixes(dir, prefixes)
+}
+
+// forgetAnalogySidecar removes forgotten source prefixes from <dir>/analogy/
+// under analogy.lock without ever acquiring c.St.Lock().
+func forgetAnalogySidecar(dir string, prefixes []string) (int, error) {
+	if strings.TrimSpace(dir) == "" || len(prefixes) == 0 {
+		return 0, nil
+	}
+	return analogy.ForgetSourcePrefixes(dir, prefixes)
 }

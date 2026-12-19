@@ -344,6 +344,17 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && (os.Args[1] == "stancev2-status" || os.Args[1] == "stancev2-audit") {
+		cmd := map[string]func([]string) error{
+			"stancev2-status": stanceV2StatusCmd,
+			"stancev2-audit":  stanceV2AuditCmd,
+		}[os.Args[1]]
+		if err := cmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory "+os.Args[1]+":", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && (os.Args[1] == "history-status" || os.Args[1] == "history-purge" || os.Args[1] == "history-replay") {
 		cmd := map[string]func([]string) error{
 			"history-status": historyStatusCmd,
