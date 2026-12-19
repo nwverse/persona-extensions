@@ -53,7 +53,11 @@ func (s *Store) BeginTxn() {
 	s.txnEvents = true
 	s.txnDone = nil
 	s.txnPoisoned.Store(false)
+	// Serialize activation with out-of-band ledger writers that take saveMu without the store lock, so a project
+	// cache write cannot slip through the instant the transaction begins.
+	s.saveMu.Lock()
 	s.txnActive.Store(true)
+	s.saveMu.Unlock()
 }
 
 // TxnActive reports whether a daily pass's transaction (or a poisoned store waiting for its reload) fences writes.
@@ -107,7 +111,9 @@ func (s *Store) CommitTxn() error {
 		s.invalidateItemsIndex()
 		s.itemsSaveCount.Add(1)
 	}
+	s.saveMu.Lock()
 	s.txnActive.Store(false)
+	s.saveMu.Unlock()
 	return nil
 }
 
@@ -201,7 +207,9 @@ func (s *Store) AbortTxn() {
 	s.DiscardDirtyDone()
 	s.txnDone = nil
 	s.txnPoisoned.Store(true)
+	s.saveMu.Lock()
 	s.txnActive.Store(true)
+	s.saveMu.Unlock()
 }
 
 // DiscardEventBatch drops the buffered events and the transaction's staged log without writing them.
@@ -291,6 +299,7 @@ func (s *Store) ReloadFromDiskLocked() error {
 	s.saveMu.Lock()
 	s.split = fresh.split
 	s.splitOn.Store(fresh.split != nil)
+	s.txnActive.Store(false)
 	s.saveMu.Unlock()
 	s.recMu.Lock()
 	s.recBase, s.recSHA, s.recInUse = maps.Clone(s.S.DirtyRecordings), fresh.recSHA, fresh.recInUse
@@ -302,7 +311,6 @@ func (s *Store) ReloadFromDiskLocked() error {
 	s.invalidateItemsIndex()
 	s.txnEvents = false
 	s.txnPoisoned.Store(false)
-	s.txnActive.Store(false)
 	s.txnReloads.Add(1)
 	return nil
 }

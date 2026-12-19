@@ -314,10 +314,7 @@ func (c *Curator) persistKBProjects(ctx context.Context, projects []entry.KBProj
 	if c.St == nil || c.St.Dir == "" {
 		return
 	}
-	if c.St.TxnActive() {
-		if storeIOOf(ctx) == nil {
-			return
-		}
+	stage := func() {
 		b, err := store.EncodeKBProjectsFile(projects, cache)
 		if err != nil {
 			c.logf("exits: project cache not encoded: %v", err)
@@ -325,9 +322,22 @@ func (c *Curator) persistKBProjects(ctx context.Context, projects []entry.KBProj
 		}
 		path := filepath.Join(c.St.Dir, filepath.FromSlash(store.LedgerKBProjectsFile))
 		c.txf.put(txnFileOp{path: path, data: b})
+	}
+	if c.St.TxnActive() {
+		if storeIOOf(ctx) != nil {
+			stage()
+		}
 		return
 	}
 	if _, err := c.St.UpdateKBProjectsFile(projects, cache); err != nil {
+		if errors.Is(err, store.ErrTxnActive) {
+			// A transaction began between the check and the write. Only the pass owner stages the file; a background
+			// wire refresh keeps its in-memory cache and leaves persistence to the next pass.
+			if storeIOOf(ctx) != nil {
+				stage()
+			}
+			return
+		}
 		c.logf("exits: project cache not saved: %v", err)
 	}
 }

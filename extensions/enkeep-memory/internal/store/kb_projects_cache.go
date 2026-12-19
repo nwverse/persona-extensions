@@ -67,6 +67,9 @@ func (s *Store) UpdateKBProjectsFile(projects []entry.KBProject, cache *KBProjec
 	}
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
+	if s.txnActive.Load() {
+		return false, ErrTxnActive
+	}
 	return updateKBProjectsFileLocked(s.Dir, projects, cache)
 }
 
