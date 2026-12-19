@@ -147,6 +147,9 @@ type Curator struct {
 	// stances-state.json (dir, exists, size, modTime) so serving paths never touch disk or
 	// live maps and Publish() avoids reloading unchanged sidecars.
 	stancesSnap stancesSnapCache
+	// stanceV2Hook holds test-only RSS sampler / unit-cap overrides for the
+	// isolated post-daily stance-v2 shadow pipeline.
+	stanceV2Hook stanceV2HookState
 }
 
 // Config returns a shallow value copy of the curator's current configuration under cfgMu.

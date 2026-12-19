@@ -1275,14 +1275,35 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 	}
 	c.runMu.Lock()
 	defer c.runMu.Unlock()
-	c.St.Lock()
-	defer c.St.Unlock()
 	prefixes := make([]string, len(clean))
 	needles := make([][]byte, len(clean))
 	for i, src := range clean {
 		prefixes[i] = src + "-"
 		needles[i] = []byte(src + "-")
 	}
+	from := func(ref string) bool {
+		_, id, _ := strings.Cut(ref, "/")
+		for _, pfx := range prefixes {
+			if strings.HasPrefix(id, pfx) {
+				return true
+			}
+		}
+		return false
+	}
+	sidecarDir := strings.TrimSpace(c.St.Dir)
+	runSidecarForget := false
+	defer func() {
+		if !runSidecarForget {
+			return
+		}
+		if sv2Removed, sv2Err := forgetStanceV2Sidecar(sidecarDir, from); sv2Err != nil {
+			err = errors.Join(err, sv2Err)
+		} else {
+			removed += sv2Removed
+		}
+	}()
+	c.St.Lock()
+	defer c.St.Unlock()
 	releaseDone := func() {}
 	if doneHit, herr := c.St.HasDoneIndexMatch(needles); herr != nil || doneHit {
 		rel, derr := c.St.AcquireDone()
@@ -1301,15 +1322,6 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 	defer releaseCold()
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
-	from := func(ref string) bool {
-		_, id, _ := strings.Cut(ref, "/")
-		for _, pfx := range prefixes {
-			if strings.HasPrefix(id, pfx) {
-				return true
-			}
-		}
-		return false
-	}
 	nextForgetEpoch := c.recordForgetSourcesInMemory(clean, c.St.S.ForgetEpoch)
 	drainSeq, _, _ := c.drainLiveDeltaKeepEpochsLocked()
 	removed, stateChanged, ferr := c.forgetWithStatus(from)
@@ -1346,6 +1358,7 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 	if removed > 0 || stateChanged {
 		memguard.Reclaim("forget")
 	}
+	runSidecarForget = true
 	return removed, err
 }
 
