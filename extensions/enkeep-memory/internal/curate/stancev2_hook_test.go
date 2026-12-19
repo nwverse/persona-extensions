@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/analogy"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
@@ -569,4 +570,237 @@ func TestRunDailyStanceV2PostPass_WallClockBudgetAndGPTMetric(t *testing.T) {
 			t.Fatalf("metric = %+v, want Errors=1 ForbiddenGPTBlocked=1", m)
 		}
 	})
+}
+
+type fakeChainedStanceV2AnalogyModel struct {
+	extractCalls atomic.Int32
+	frameCalls   atomic.Int32
+	rulerCalls   atomic.Int32
+}
+
+func (f *fakeChainedStanceV2AnalogyModel) Complete(_ context.Context, r model.Request) (model.Response, error) {
+	if !r.StrictModels {
+		return model.Response{}, errors.New("StrictModels must be true")
+	}
+	for _, m := range r.Models {
+		if !stance.IsAllowedStanceModel(m) {
+			return model.Response{}, stance.ErrNoAllowedModel
+		}
+	}
+	switch r.Step {
+	case "stance_v2":
+		f.extractCalls.Add(1)
+		if strings.Contains(r.User, "chats/srcalpha-dm1") {
+			return model.Response{
+				Text: `{"candidates":[{
+					"domain":"work",
+					"topic":"ingestion custody",
+					"speech_act":"veto",
+					"commitment":"hard_decision",
+					"projects":["proj-alpha"],
+					"stimulus":{"speaker_role":"other","quote":"Should we move ingestion to an external vendor?"},
+					"reaction_quote":"No, keep core ingestion in-house for regulatory auditability.",
+					"proposition":"Keep core ingestion in-house for regulatory auditability."
+				}]}`,
+				Model: "gemini-2.5-flash", InTokens: 100, OutTokens: 50,
+			}, nil
+		}
+		if strings.Contains(r.User, "chats/srcbeta-dm2") {
+			return model.Response{
+				Text: `{"candidates":[{
+					"domain":"work",
+					"topic":"ledger custody",
+					"speech_act":"decide",
+					"commitment":"hard_decision",
+					"projects":["proj-beta"],
+					"reaction_quote":"Keep audit ledger inside owned boundary for regulatory compliance.",
+					"proposition":"Keep audit ledger inside owned boundary for regulatory compliance."
+				}]}`,
+				Model: "gemini-2.5-flash", InTokens: 100, OutTokens: 50,
+			}, nil
+		}
+		if strings.Contains(r.User, "chats/srcexp-dm3") {
+			return model.Response{
+				Text: `{"candidates":[{
+					"domain":"work",
+					"topic":"cache idea",
+					"speech_act":"probe",
+					"commitment":"exploring",
+					"reaction_quote":"Maybe we could evaluate a cache layer later?",
+					"proposition":"Evaluate a cache layer later."
+				}]}`,
+				Model: "gemini-2.5-flash", InTokens: 80, OutTokens: 40,
+			}, nil
+		}
+		return model.Response{Text: `{"candidates":[]}`, Model: "gemini-2.5-flash"}, nil
+
+	case "stance_v2_link":
+		return model.Response{Text: `{"relation":"new"}`, Model: "gemini-2.5-flash", InTokens: 50, OutTokens: 20}, nil
+
+	case "analogy_frame_extract":
+		n := f.frameCalls.Add(1)
+		return model.Response{
+			Text: fmt.Sprintf(`{
+				"skip": false,
+				"frame": {
+					"domain": "work",
+					"actors": ["service-owner", "external-vendor", "compliance-auditor"],
+					"tension_a": "faster delivery via managed vendor",
+					"tension_b": "preserving sovereign regulatory auditability",
+					"binding_constraint": "regulatory audit trail cannot be delegated to an external vendor",
+					"move": "keep regulated core path #%d inside owned rollback boundary",
+					"because": "external-vendor custody breaks the regulatory audit trail required by compliance-auditor and leaves service-owner unable to roll back.",
+					"would_flip_if": "compliance-auditor certifies sovereign vendor telemetry with deterministic rollback SLA",
+					"outcome": "held",
+					"soft": {
+						"reversibility": "costly",
+						"incentive_mismatch": "yes",
+						"proxy_metric_risk": "unknown",
+						"time_horizon": "long"
+					},
+					"compact_summary": "Keep regulated path #%d in-house when vendor breaks audit trail"
+				}
+			}`, n, n),
+			Model: "gemini-2.5-flash", InTokens: 110, OutTokens: 70,
+		}, nil
+
+	case "analogy_ruler_induce":
+		f.rulerCalls.Add(1)
+		var in struct {
+			Frames []struct {
+				FrameID string `json:"frame_id"`
+			} `json:"frames"`
+		}
+		if err := json.Unmarshal([]byte(r.User), &in); err != nil {
+			return model.Response{}, err
+		}
+		var ids []string
+		for _, fr := range in.Frames {
+			ids = append(ids, fr.FrameID)
+		}
+		idsJSON, _ := json.Marshal(ids)
+		return model.Response{
+			Text: fmt.Sprintf(`{"rulers":[{
+				"domain":"work",
+				"principle":"Keep regulated core data paths inside owned rollback boundaries.",
+				"failure_boundary":"Fails when certified sovereign provider delivers verifiable rollback SLA.",
+				"supporting_frames":%s
+			}]}`, string(idsJSON)),
+			Model: "gemini-2.5-flash", InTokens: 120, OutTokens: 60,
+		}, nil
+	}
+	return model.Response{Text: `{}`, Model: "gemini-2.5-flash"}, nil
+}
+
+// TestRunDailyStanceV2PostPass_ChainsAnalogyAndForgetSources verifies that the
+// post-daily stance_v2 pass chains into analogy Frame + Ruler derivation without
+// mutating state.json or Live cache, skips non-held positions, and unconditionally
+// purges analogy sidecar state on ForgetSources (retiring under-supported Rulers).
+func TestRunDailyStanceV2PostPass_ChainsAnalogyAndForgetSources(t *testing.T) {
+	t.Setenv(memguard.EnvMemoryLimitMiB, "320")
+	t.Setenv(memguard.EnvStanceMemoryYieldMiB, "")
+
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	stateBefore, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := Defaults()
+	cfg.ModelPrimary = []string{"gemini-2.5-flash"}
+	live := &Live{}
+	fm := &fakeChainedStanceV2AnalogyModel{}
+	c := &Curator{
+		St:    st,
+		Cfg:   cfg,
+		Loc:   time.UTC,
+		Live:  live,
+		Model: fm,
+		Now:   func() time.Time { return time.Date(2026, 12, 19, 4, 0, 0, 0, time.UTC) },
+	}
+	c.Publish()
+	snapBefore := live.Snapshot()
+	c.stanceV2Hook.memSampler = func() int64 { return 100 }
+
+	units := []stancev2.Unit{
+		{
+			Source: "S2", Ref: "chats/srcalpha-dm1", Day: "2026-10-12", UnitKind: "dm",
+			SpeakerStatus: stancev2.AuthVerifiedSelf, SpeakerVerified: true,
+			Projects:   []string{"proj-alpha"},
+			OwnerLines: []string{"No, keep core ingestion in-house for regulatory auditability."},
+			OtherLines: []string{"Should we move ingestion to an external vendor?"},
+			Body:       "[OTHER] Pat: Should we move ingestion to an external vendor?\n[OWNER] Owner: No, keep core ingestion in-house for regulatory auditability.",
+		},
+		{
+			Source: "S2", Ref: "chats/srcbeta-dm2", Day: "2026-11-18", UnitKind: "dm",
+			SpeakerStatus: stancev2.AuthVerifiedSelf, SpeakerVerified: true,
+			Projects:   []string{"proj-beta"},
+			OwnerLines: []string{"Keep audit ledger inside owned boundary for regulatory compliance."},
+			Body:       "[OWNER] Owner: Keep audit ledger inside owned boundary for regulatory compliance.",
+		},
+		{
+			Source: "S2", Ref: "chats/srcexp-dm3", Day: "2026-12-18", UnitKind: "dm",
+			SpeakerStatus: stancev2.AuthVerifiedSelf, SpeakerVerified: true,
+			OwnerLines: []string{"Maybe we could evaluate a cache layer later?"},
+			Body:       "[OWNER] Owner: Maybe we could evaluate a cache layer later?",
+		},
+	}
+
+	c.runDailyStanceV2PostPassUnlocked(context.Background(), "2026-12-19", StanceV2Shadow, units)
+
+	// Verify 2 held positions derived 2 Frames (exploring skipped) and induced 1 active Ruler.
+	if fm.frameCalls.Load() != 2 {
+		t.Fatalf("expected exactly 2 frame extraction calls (exploring skipped), got %d", fm.frameCalls.Load())
+	}
+	if fm.rulerCalls.Load() != 1 {
+		t.Fatalf("expected 1 ruler induction call, got %d", fm.rulerCalls.Load())
+	}
+	frames, _, err := analogy.LoadFramesReadOnly(dir)
+	if err != nil || len(frames) != 2 {
+		t.Fatalf("expected 2 persisted frames, got %d (err=%v)", len(frames), err)
+	}
+	rulSnap, err := analogy.LoadRulers(dir)
+	if err != nil || rulSnap.Summary.Active != 1 {
+		t.Fatalf("expected 1 active ruler, got %+v (err=%v)", rulSnap, err)
+	}
+
+	// Zero primary state or Live snapshot side effects.
+	stateAfter, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(stateBefore) != string(stateAfter) {
+		t.Fatalf("post-daily stance_v2+analogy pass mutated state.json")
+	}
+	if live.Snapshot() != snapBefore {
+		t.Fatalf("post-daily stance_v2+analogy pass unexpectedly invalidated Live snapshot")
+	}
+	if _, err := os.Stat(filepath.Join(dir, stance.StateFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("post-daily stance_v2+analogy pass must never create stances-state.json")
+	}
+
+	// Curator.ForgetSources cleans BOTH stance-shadow-v2/ and analogy/,
+	// keeping primary removed=0 and retiring the active Ruler whose contexts drop < 2.
+	removed, err := c.ForgetSources([]string{"srcalpha"})
+	if err != nil {
+		t.Fatalf("ForgetSources(srcalpha) err: %v", err)
+	}
+	if removed != 0 {
+		t.Fatalf("expected primary removed=0, got %d", removed)
+	}
+	framesAfter, _, err := analogy.LoadFramesReadOnly(dir)
+	if err != nil || len(framesAfter) != 1 {
+		t.Fatalf("expected 1 surviving frame after ForgetSources, got %d (err=%v)", len(framesAfter), err)
+	}
+	rulAfter, err := analogy.LoadRulers(dir)
+	if err != nil || rulAfter.Summary.Active != 0 || rulAfter.Summary.Retired != 1 {
+		t.Fatalf("expected active ruler retired when support < 2 after ForgetSources, got %+v (err=%v)", rulAfter, err)
+	}
 }
