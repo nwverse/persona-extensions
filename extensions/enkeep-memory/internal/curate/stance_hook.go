@@ -269,6 +269,9 @@ func buildStanceUnitsFromAdmitted(day string, admitted []triage.Decision, byRef 
 		if title == "" {
 			title = strings.TrimSpace(meta.Name)
 		}
+		// The title is kept in the day's checkpoint and sent with the unit: a private one is left out, as the
+		// unit's lines are.
+		title = privateSafeName(title, private)
 		// Retain only the Contract 1 completeness-envelope fields consumed by
 		// stance (IsMetadataOnly / IsStale / BodyFetchedAt) so heavy member,
 		// alias, or pinned slices on kbsrc.Meta are never retained across

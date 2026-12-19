@@ -1134,7 +1134,7 @@ func (c *Curator) RemovePersonAlias(person, alias string) error {
 // Call without holding the store lock.
 func (c *Curator) SyncPeopleProfiles(ctx context.Context, today, runID string) (proposed, applied int, err error) {
 	c.CheckProfileCapability(ctx)
-	c.runMu.Lock()
+	c.lockRun()
 	defer c.runMu.Unlock()
 	c.St.Lock()
 	defer c.St.Unlock()
@@ -1878,7 +1878,7 @@ func cardAsOf(card *people.Card) string {
 // the cards (a replay); the scheduled passes do the same within the daily and weekly runs.
 func (c *Curator) RunPeople(ctx context.Context, from, to string, dry bool) (*store.Run, error) {
 	if !dry {
-		c.runMu.Lock()
+		c.lockRun()
 		defer c.runMu.Unlock()
 	}
 	c.St.Lock()

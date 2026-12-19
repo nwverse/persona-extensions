@@ -242,7 +242,7 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 	today := days[6]
 
 	if !dry {
-		c.runMu.Lock()
+		c.lockRun()
 		defer c.runMu.Unlock()
 	}
 
@@ -1322,7 +1322,7 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 	// Capture the configured words once for the whole scan; callers may update
 	// configuration while the store lock is held.
 	private := c.Config().PrivateKeywords
-	c.runMu.Lock()
+	c.lockRun()
 	defer c.runMu.Unlock()
 	c.St.Lock()
 	defer c.St.Unlock()

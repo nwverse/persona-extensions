@@ -218,6 +218,9 @@ func (s *Store) writeEventsChunk(evs []entry.Event, syncFile bool) error {
 	if len(evs) == 0 || s.NoEvents || s.Dir == "" {
 		return nil
 	}
+	if s.txnEvents {
+		return s.writeTxnEventsLocked(evs) // a daily pass in flight: staged until its commit
+	}
 	// Check cross-month rollover before appending so active events.jsonl stays single-month when crossing months.
 	if incoming := eventMonth(evs[0].At); incoming != "" {
 		if err := s.maybeRotateForMonth(incoming); err != nil {
@@ -298,6 +301,9 @@ func (s *Store) maybeRotateForMonth(incomingMonth string) error {
 }
 
 func (s *Store) maybeRotateEvents(currentMonth string) error {
+	if s.txnEvents {
+		return nil
+	}
 	info, err := os.Stat(s.eventsPath())
 	if errors.Is(err, os.ErrNotExist) || err != nil || info.Size() == 0 {
 		return nil
@@ -317,6 +323,9 @@ func (s *Store) maybeRotateEvents(currentMonth string) error {
 // RotateEvents atomically archives the active events.jsonl into events-archive/events-YYYY-MM-NNN.jsonl.gz
 // plus its sidecar .meta.json, then enforces retention limits. Call with the store's lock held.
 func (s *Store) RotateEvents() error {
+	if s.txnEvents {
+		return nil // events.jsonl is not touched while a daily pass stages its events
+	}
 	if s.Dir == "" {
 		return nil
 	}
@@ -741,6 +750,9 @@ func cloneEventFields(ev *entry.Event) entry.Event {
 // event. Untouched archive segments incur zero disk writes and keep their bytes and mtime intact.
 // Call with the store's lock held.
 func (s *Store) RewriteEvents(keep func(*entry.Event) bool) error {
+	if s.TxnActive() {
+		return ErrTxnActive
+	}
 	if s.Dir == "" || s.NoEvents {
 		return nil
 	}

@@ -177,6 +177,10 @@ func TestDailyFailureBackoffAndNonStarvation078(t *testing.T) {
 		First: "2026-12-01", Last: "2026-12-05", ActiveDays: []string{"2026-12-01", "2026-12-03", "2026-12-05"},
 		Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
 	}
+	// Saved: a failed daily pass reads the state again from the disk.
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
 	a.c.Publish()
 	st.Unlock()
 

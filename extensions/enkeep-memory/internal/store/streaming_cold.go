@@ -502,7 +502,7 @@ func (s *Store) RetierStreaming(asOf string) error {
 }
 
 func (s *Store) retierStreamingLocked(asOf string) error {
-	if s == nil || s.S == nil || s.cold == nil || s.coldLoaded {
+	if s == nil || s.S == nil || s.cold == nil || s.coldLoaded || s.fenced() {
 		return nil
 	}
 	if s.Dir == "" || s.NoEvents {

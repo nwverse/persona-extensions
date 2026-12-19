@@ -198,6 +198,8 @@ type app struct {
 	histSeams *historyRunSeams
 	// dailyBackoff tracks per-day consecutive non-paused daily failure backoff under a.mu (0.7.8).
 	dailyBackoff map[string]dailyBackoffState
+	// draining is set by DrainBackground (extension.drain): no background pass starts until it is cleared.
+	draining bool
 	// wirePlaces keeps the persisted wire-places-cache.json copy and singleflight
 	// async refresher for WirePlaceIndex snapshots (wire_places_cache.go).
 	wirePlaces wirePlacesState
@@ -587,6 +589,13 @@ func (a *app) Close() {
 	})
 }
 
+// closingNow reports whether Close began: a pass stopped then leaves the store as it is for the process to end.
+func (a *app) closingNow() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.runClosed
+}
+
 // cancelIdleReclaim stops any pending one-shot idle reclaim timer when new write activity starts.
 func (a *app) cancelIdleReclaim() {
 	if a == nil {
@@ -959,6 +968,57 @@ func (a *app) hasPendingWeeklyCheckpoint(week string) bool {
 	return !cp.HasCompleted(curate.StageS11AutoApplyFinalize) || !cp.HasCompleted(curate.StageS12SynthPostWeekly)
 }
 
+// hasPendingDailyCheckpoint reports whether day's daily checkpoint exists and has not completed its last stage.
+func (a *app) hasPendingDailyCheckpoint(day string) bool {
+	if a.c == nil || a.c.St == nil || a.c.St.Dir == "" {
+		return false
+	}
+	pending, _ := curate.PendingDailyCheckpoint(a.c.St.Dir, day)
+	return pending
+}
+
+// committedDailyCheckpointDays lists the days whose commit is done but whose stance pass was stopped.
+func (a *app) committedDailyCheckpointDays() []string {
+	if a.c == nil || a.c.St == nil || a.c.St.Dir == "" {
+		return nil
+	}
+	return curate.CommittedDailyCheckpointDays(a.c.St.Dir)
+}
+
+// DrainBackground is the graceful drain a cutover asks for (the reserved extension.drain event): no new pass starts,
+// the running one is cancelled, and it returns once that pass has written its checkpoint and stopped, or when ctx
+// ends first. A daily pass stops in about dailyDrainBudget; its next start resumes from the checkpoint.
+func (a *app) DrainBackground(ctx context.Context) (bool, error) {
+	if a == nil {
+		return true, nil
+	}
+	a.mu.Lock()
+	a.draining = true
+	cancel := a.runCancel
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	done := make(chan struct{})
+	go func() {
+		a.runWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
+// resumeBackground lets passes start again after DrainBackground (a cutover that did not happen).
+func (a *app) resumeBackground() {
+	a.mu.Lock()
+	a.draining = false
+	a.mu.Unlock()
+}
+
 func (a *app) weeklyCheckpoint() *curate.WeeklyCheckpoint {
 	if a.c == nil || a.c.St == nil || a.c.St.Dir == "" {
 		return nil
@@ -1035,11 +1095,20 @@ func (a *app) tick(ctx context.Context) {
 		return
 	}
 	dailyAtStr, weeklyAtStr := a.scheduleTimes()
-	if dailyAt, dailyEnabled := curate.ParseScheduleTime(dailyAtStr, now, c.Loc); dailyEnabled && !now.Before(dailyAt) && !a.ran("daily", yesterday) {
+	// A day whose checkpoint is not complete is not done either: a pass stopped after its commit still owes its stance
+	// pass, which the next start runs alone (daily_checkpoint.go).
+	if dailyAt, dailyEnabled := curate.ParseScheduleTime(dailyAtStr, now, c.Loc); dailyEnabled && !now.Before(dailyAt) &&
+		(!a.ran("daily", yesterday) || a.hasPendingDailyCheckpoint(yesterday)) {
 		if !a.dailyInBackoff(yesterday, nowFn()) {
 			a.start(ctx, "daily", yesterday)
 		}
 		return
+	}
+	for _, day := range a.committedDailyCheckpointDays() {
+		if day != yesterday && !a.attempted(day) {
+			a.start(ctx, "daily", day)
+			return
+		}
 	}
 	// The weekly pass, once due, goes before the reruns (reruns are the low-priority queue; a long
 	// backfill must not hold the week's consolidation back). If weekly-checkpoint.json still exists for lastWeek
@@ -1115,6 +1184,9 @@ func (a *app) tick(ctx context.Context) {
 // digested and filed (the synth after the last one ran). Their markers in State.Reruns stay, so asking for them
 // again still skips them; enkeep_rerun_status then lists only rerun_range's days and what is still waiting.
 func (a *app) pruneRerunQueue() {
+	if a.c.DailyInFlight() {
+		return // pruned on a later tick, once the daily pass committed
+	}
 	a.c.St.Lock()
 	queue := slices.Clone(a.c.St.S.RerunQueue)
 	a.c.St.Unlock()
@@ -1438,7 +1510,7 @@ func (a *app) ran(kind, period string) bool {
 // start runs a pass in the background; one at a time.
 func (a *app) start(ctx context.Context, kind, period string) bool {
 	a.mu.Lock()
-	if a.runClosed || a.running != "" {
+	if a.runClosed || a.draining || a.running != "" {
 		a.mu.Unlock()
 		return false
 	}
@@ -1490,30 +1562,41 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 		if kind == "backfill" {
 			_, err = a.c.BackfillStep(runCtx)
 		} else if kind == "daily" {
+			// The day's markers and cost line are written by the pass's own commit (never by a second save after it),
+			// and the shadow standing diff only follows a commit that was not stopped.
+			dailyCtx := curate.WithDailyCommitHooks(runCtx, curate.DailyCommitHooks{
+				PreCommit: func(day string, run *store.Run) {
+					if run == nil || run.Counts["digest_replayed_prior_prompt"] == 0 {
+						if key := day + "@" + schema.DailyPrompt; !slices.Contains(a.c.St.S.Reruns, key) {
+							a.c.St.S.Reruns = append(a.c.St.S.Reruns, key)
+						}
+					}
+					// A day queued with force is done once its daily run completes.
+					a.c.St.S.ForceReruns = slices.DeleteFunc(a.c.St.S.ForceReruns, func(d string) bool { return d == day })
+					if !rerun {
+						a.costLine(day) // the day's cost line in the run log
+					}
+				},
+				Committed: func(day string) {
+					if !rerun {
+						a.writeShadowStanding(day) // v0.7: the day's old/new standing diff (0 model calls)
+					}
+				},
+			})
 			var run *store.Run
 			if scheduledDaily {
-				run, err = a.c.RunDailyWithPriorRefusals(runCtx, period, false, a.dailyRefusalRetries(period))
+				run, err = a.c.RunDailyWithPriorRefusals(dailyCtx, period, false, a.dailyRefusalRetries(period))
 			} else {
-				run, err = a.c.RunDaily(runCtx, period, false)
+				run, err = a.c.RunDaily(dailyCtx, period, false)
 			}
-			if err == nil {
-				a.c.St.Lock()
-				replayedPrior := run != nil && run.Counts["digest_replayed_prior_prompt"] > 0
-				if !replayedPrior {
-					if key := period + "@" + schema.DailyPrompt; !slices.Contains(a.c.St.S.Reruns, key) {
-						a.c.St.S.Reruns = append(a.c.St.S.Reruns, key)
-					}
-				}
-				// A day queued with force is done once its daily run completes.
-				a.c.St.S.ForceReruns = slices.DeleteFunc(a.c.St.S.ForceReruns, func(d string) bool { return d == period })
-				if !rerun {
-					a.costLine(period) // the day's cost line in the run log
-				}
-				err = a.c.St.Save()
-				a.c.Publish() // enkeep_rerun_status reads the snapshot: the day shows done at once
-				a.c.St.Unlock()
-				if !rerun {
-					a.writeShadowStanding(period) // v0.7: the day's old/new standing diff (0 model calls)
+			if err == nil && run != nil && run.Counts["daily_stance_resume"] > 0 {
+				// Only the stance pass of a day committed earlier ran: the day's markers and cost line were kept then.
+				log.Printf("enkeep-memory: daily %s stance pass resumed from its checkpoint", period)
+			}
+			if errors.Is(err, context.Canceled) && !a.closingNow() {
+				// Stopped by a drain while the process goes on: the state is read again from the disk.
+				if rerr := a.c.RecoverStoppedDaily(); rerr != nil {
+					log.Printf("enkeep-memory: daily %s: reading the state again: %v", period, rerr)
 				}
 			}
 		} else if kind == "synth" {
@@ -1527,6 +1610,12 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 		rawErr := err
 		a.finishRun(func() {
 			a.lastErr = ""
+			if errors.Is(rawErr, context.Canceled) {
+				// A pass stopped by a drain was not a try: once the drain is over the tick starts it again, from its
+				// checkpoint, without waiting for the next start of the process.
+				key := triedKey(kind, period)
+				a.tried = slices.DeleteFunc(a.tried, func(k string) bool { return k == key })
+			}
 			if errors.Is(err, curate.ErrBackgroundPaused) {
 				log.Printf("enkeep-memory %s %s: paused cleanly at checkpoint boundary", kind, period)
 				err = nil
@@ -1785,8 +1874,8 @@ func (a *app) tryPersistDirtyRecordings(dirty map[string]string) bool {
 	if len(dirty) == 0 || a.readOnly || a.c == nil || a.c.St == nil {
 		return true
 	}
-	if !a.c.St.TryLock() {
-		return false
+	if a.c.DailyInFlight() || !a.c.St.TryLock() {
+		return false // kept for after the daily pass's commit
 	}
 	defer a.c.St.Unlock()
 	for id, reason := range dirty {
@@ -1842,6 +1931,33 @@ func (a *app) badge() {
 // kb.changed is only counted (and marks recordings dirty); config.changed hot-applies scheduling switches.
 func (a *app) event(ctx context.Context, method string, params json.RawMessage) (any, error) {
 	switch method {
+	case "extension.drain":
+		// Reserved for a cutover that drains before stopping the process: the running pass writes its checkpoint and
+		// stops; {"resume":true} lets passes start again. SIGTERM takes the same path through Close.
+		var p struct {
+			Resume    bool `json:"resume"`
+			TimeoutMS int  `json:"timeout_ms"`
+		}
+		if len(params) > 0 {
+			_ = json.Unmarshal(params, &p)
+		}
+		if p.Resume {
+			a.resumeBackground()
+			return map[string]any{"drained": false, "resumed": true}, nil
+		}
+		wait := 2 * time.Second
+		if p.TimeoutMS > 0 && p.TimeoutMS < 60000 {
+			wait = time.Duration(p.TimeoutMS) * time.Millisecond
+		}
+		dctx, cancel := context.WithTimeout(ctx, wait)
+		defer cancel()
+		drained, _ := a.DrainBackground(dctx)
+		out := map[string]any{"drained": drained}
+		if a.c != nil && a.c.St != nil && a.c.St.Dir != "" {
+			probe := curate.ReadDailyProbe(a.c.St.Dir)
+			out["safe_to_cutover"], out["estimated_drain_ms"] = probe.SafeToCutover, probe.EstimatedDrainMS
+		}
+		return out, nil
 	case "kb.forgotten":
 		var e wire.KBForgottenEvent
 		if err := json.Unmarshal(params, &e); err != nil {
