@@ -107,7 +107,7 @@ def send(c, p):
             return {"outcome": "refused", "reason": "Request key was already used for another message."}
         return {"outcome": "already_delivered", "message_ref": saved["message_ref"]}
     try:
-        message = c.backend.send(option["resolved_target"], text, None, mentions=mentions)
+        message = c._send_text(option["resolved_target"], text, None, mentions=mentions)
     except SendRejectedError as e:
         c._log("outbound send rejected: %s" % e)
         c.store.release_send(key)

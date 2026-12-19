@@ -17,10 +17,12 @@ class Peer:
     """Reads requests and answers from reader, writes to writer. A request runs on a thread of its own, so a handler
     can call the hub and wait while the reader goes on."""
 
-    def __init__(self, reader, writer, handle):
+    def __init__(self, reader, writer, handle, on_event=None):
         self._reader = reader
         self._writer = writer
         self._handle = handle
+        # The hub's events ({"event", "params"}, no answer), handled on the reader in the order they come.
+        self._on_event = on_event
         self._write_lock = threading.Lock()
         self._calls_lock = threading.Lock()
         self._calls = {}
@@ -41,6 +43,11 @@ class Peer:
                 self._pool.submit(self._answer, msg)
             elif msg.get("id") and not msg.get("event"):
                 self._resolve(msg)
+            elif msg.get("event") and self._on_event is not None:
+                try:
+                    self._on_event(msg["event"], msg.get("params") or {})
+                except Exception:  # an event has no answer: a bad one must not stop the reader
+                    pass
 
     def _answer(self, msg):
         out = {"id": msg.get("id")}

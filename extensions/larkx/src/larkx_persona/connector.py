@@ -12,7 +12,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import calendar_card, outbound, transport
+from . import calendar_card, extension_commands, outbound, transport
 from .hooks import delivery_id
 from .real import SendPreparationError, SendRejectedError, UploadError, _post_blocks, parse_markdown_rich_text
 from .routes import DIRECT_KINDS, Route
@@ -100,6 +100,13 @@ REACT_ON_IT = "OnIt"
 REACT_DONE = "DONE"
 # The send key a hook delivery claims, once per message id: a message with one is a hook command, not an /agent.
 HOOK_KEY = "hook:"
+# The same for a command another extension contributes (extension_commands.py), and the send key of its answer.
+COMMAND_KEY = "excmd:"
+COMMAND_REPLY_KEY = "excmd-reply:"
+COMMAND_CLOCK_SKEW = 30
+# Only uncertain sends need an expiring text guard. Confirmed ids live in SQLite.
+ECHO_SECONDS = AGENT_FRESH_SECONDS
+ECHO_MOST = 256
 # A card's files, by its action and args, from actions.describe to actions.do: what the user confirmed is what is sent.
 CARD_SECONDS = 86400
 CARD_MOST = 64
@@ -237,7 +244,9 @@ class Connector:
         self.command_threads = command_threads
         self.routes = {}
         self.chat_filters = {}
-        self._sending = set()
+        self._echo_lock = threading.Lock()
+        self._sending = {}  # per-attempt token -> (expected echo, live candidates awaiting the id)
+        self._uncertain = {}  # expected echo -> monotonic expiry
         self.retention_days = normalize_retention_days(retention_days)
         self.inbox_triage_chats = frozenset()
         # The line every /agent answer ends with (setting agent_reply_suffix). Blank or too short keeps AGENT_SUFFIX: an
@@ -264,6 +273,7 @@ class Connector:
         self._reacted_done = set()
         # The user's own /commands that go to their own address instead of the assistant (hooks.Hooks), or None.
         self.hooks = None
+        self.commands = None
         # Directories no picture or file may be sent from: the program's data directory (main.py sets it).
         self.private_dirs = ()
         # The files each confirmation card showed (CARD_SECONDS, CARD_MOST): {card key: (shown at, [fingerprint])}.
@@ -443,10 +453,15 @@ class Connector:
         self.store.close()
 
     def _on_live(self, m):
-        """A message pushed on the long connection: kept like any other, the user's own hook command goes to their
-        hook, and their own /agent to the assistant. Fetched history never does either (catch_up calls on_message), so
-        a restart handles nothing twice."""
-        if self.on_message(m) and not self._maybe_hook(m):
+        """Only new live messages trigger commands. Hooks go first. Local route prefixes are reserved for the
+        assistant, and contributions take priority over the remaining assistant triggers. Ignore our own replies."""
+        if self.on_message(m):
+            self._dispatch_live(m)
+
+    def _dispatch_live(self, m):
+        if m.get("sender") == self._account_id and self._is_outgoing(m, defer=True):
+            return
+        if not self._maybe_hook(m) and not self._maybe_contributed(m):
             self._maybe_agent(m)
             self._maybe_guest_dm(m)
 
@@ -542,17 +557,89 @@ class Connector:
                       for field in ("ack_text", "followup_ack_text")} - {""}
         self._suffixes = tuple(rule.options["suffix"].strip() for rule in routes.values()
                                if rule.options.get("suffix", "").strip())
-        self.store.index_sent_messages()
 
-    def _is_outgoing(self, message):
+    def _is_outgoing(self, message, *, defer=False):
+        account = message.get("sender")
         text = (message.get("text") or "").rstrip()
-        if text.endswith(self.suffix):
+        if text.endswith(self.suffix) or self.routes and (text in self._acks or text.endswith(self._suffixes)):
             return True
-        if not self.routes:
+        if not account or account != self._account_id:
             return False
-        return (text in self._acks or text.endswith(self._suffixes)
-                or any((message["chat"], source.rstrip()) in self._sending for source in _command_texts(message))
-                or self.store.sent_message(message["id"], message.get("sender")))
+        chat = message["chat"]
+        parent = message.get("parent") or ""
+        sources = {source.strip() for source in _command_texts(message)}
+        with self._echo_lock:
+            for (sender, target, expected, texts), candidates in self._sending.values():
+                if (account, chat) != (sender, target):
+                    continue
+                # Rich text can change on read-back, and some echoes lack a parent. Defer ambiguous
+                # live messages until the returned id distinguishes them from the user's own messages.
+                if parent and parent != expected:
+                    continue
+                if sources.intersection(texts) or (defer and message.get("type") == "POST"):
+                    if defer:
+                        candidates.append(message)
+                    return True
+            now = time.monotonic()
+            while self._uncertain:
+                oldest = next(iter(self._uncertain))
+                if self._uncertain[oldest] > now:
+                    break
+                del self._uncertain[oldest]
+            for sender, target, expected, texts in self._uncertain:
+                if (account, chat, parent) == (sender, target, expected) and sources.intersection(texts):
+                    return True
+        return self.store.sent_message(message["id"], account)
+
+    def _tracked_send(self, chat, parent, texts, send):
+        """Register before network I/O. Publish the id before releasing any ambiguous live delivery."""
+        account = self._account_id
+        expected = (account, chat, parent or "", frozenset(t.strip() for t in texts))
+        token, candidates = object(), []
+        with self._echo_lock:
+            self._sending[token] = expected, candidates
+        uncertain = True
+        try:
+            result = send()
+            ident = result.get("message_id") if isinstance(result, dict) else result
+            if ident and str(ident).strip():
+                self.store.record_sent(str(ident), account)
+                uncertain = False
+            elif isinstance(result, dict):
+                # A renderer declined or returned instructions for a separate send.
+                uncertain = False
+            return result
+        except (SendRejectedError, SendPreparationError, UploadError):
+            uncertain = False
+            raise
+        except RpcError as error:
+            uncertain = error.code != CANNOT_SEND
+            raise
+        finally:
+            with self._echo_lock:
+                del self._sending[token]
+                if uncertain:
+                    self._uncertain.pop(expected, None)
+                    self._uncertain[expected] = time.monotonic() + ECHO_SECONDS
+                    if len(self._uncertain) > ECHO_MOST:
+                        del self._uncertain[next(iter(self._uncertain))]
+            for message in candidates:
+                if self._account_id == account:
+                    try:
+                        self._dispatch_live(message)
+                    except Exception as error:
+                        self._log("deferred message failed: %s" % type(error).__name__)
+
+    def _send_text(self, chat, text, root, *, alternatives=(), **options):
+        with self._session_lock:
+            parent = options.get("plain_reply_to") or root
+            texts = [text, *alternatives]
+            if not options.get("plain") and not options.get("plain_reply_to"):
+                try:
+                    texts.append(parse_markdown_rich_text(text, options.get("mentions", ()))[1])
+                except (TypeError, ValueError):
+                    pass  # The backend reports formatting failures.
+            return self._tracked_send(chat, parent, texts, lambda: self.backend.send(chat, text, root, **options))
 
     def _external_request(self, source, direct=False):
         for rule in self.routes.values():
@@ -565,24 +652,28 @@ class Connector:
     def _resolve_agent_request(self, m, me):
         """Return the request, its trigger, and its custom routing rule, if any."""
         resolved = self._match_agent_request(m, me)
-        if resolved is None or not self.chat_filters:
-            return resolved
+        if resolved is None:
+            return None
         _, trigger, _ = resolved
         entry = "agent" if trigger == self.prefix else "routes"
+        return resolved if self._chat_allowed(m, entry) else None
+
+    def _chat_allowed(self, m, entry):
+        if not self.chat_filters:
+            return True
         kind = m.get("chat_kind") or (self.store.chat(m["chat"]) or {}).get("kind")
         direct = str(kind or "").strip().lower() in DIRECT_KINDS
         rule = self.chat_filters.get(("dm_chat_filters" if direct else "group_chat_filters", entry))
-        if rule is not None:
-            mode, chat_ids = rule
-            if (str(m.get("chat") or "").strip() in chat_ids) != (mode == "allowlist"):
-                return None
-        return resolved
+        if rule is None:
+            return True
+        mode, chat_ids = rule
+        return (str(m.get("chat") or "").strip() in chat_ids) == (mode == "allowlist")
 
     def _match_agent_request(self, m, me):
         text = m.get("text") or ""
         if self._is_outgoing(m):
             return None
-        if self.store.claimed(HOOK_KEY + m["id"]):
+        if self.store.claimed(HOOK_KEY + m["id"]) or self.store.claimed(COMMAND_KEY + m["id"]):
             return None
         sources = _command_texts(m)
         for source in sources:
@@ -870,6 +961,59 @@ class Connector:
                 payload["context"] = [_hook_message(x) for x in before]
         return payload
 
+    # commands other extensions contribute (extension_commands.py): their own HTTP answers, through the hub
+
+    def _maybe_contributed(self, m):
+        """Hands the user's own fresh message starting with a command another extension contributes to that extension,
+        on a thread of its own, once per message id. True when it was one: then it is not an assistant request too. The
+        same guards as /agent and the hooks, which come first."""
+        commands = self.commands
+        if commands is None or not commands.enabled:
+            return False
+        me = self._own_fresh(m)
+        # The archive can use receipt time as a fallback. Never use it to authorize a contributor call.
+        if not me or m.get("creation_unknown") or m["at"] > time.time() + COMMAND_CLOCK_SKEW:
+            return False
+        if self._is_outgoing(m):
+            return False
+        found = None
+        for source in _command_texts(m):
+            found = commands.match(source)
+            if found is not None:
+                break
+        if found is None or found[0].command in self.routes:
+            return False
+        if not self._chat_allowed(m, "routes"):
+            return True  # A blocked command must not fall through to a self-mention.
+        claimed, _ = self.store.claim_send(COMMAND_KEY + m["id"])
+        if claimed:
+            threading.Thread(target=self._run_contributed, args=(m, me, commands) + found, name="larkx-command",
+                             daemon=True).start()
+        return True
+
+    def _run_contributed(self, m, me, commands, entry, request, raw_text):
+        """Calls the extension and posts what it answers under the command, as the user: in the topic when the command
+        was in one, else quoting it in the chat. No AI-answer mark and no reactions; a failed call posts a short line
+        that says nothing of the answer."""
+        root = (m.get("root") or "").strip()
+        root = "" if root == "0" else root
+        in_topic = self._in_topic(m, root)
+        direct = str(m.get("chat_kind") or "").strip().lower() in DIRECT_KINDS
+        payload = {"command": entry.command, "text": request, "raw_text": raw_text, "message_id": m["id"],
+                   "chat_kind": "p2p" if direct else ("topic" if in_topic else "group")}
+        kind, text = commands.call(entry, payload)
+        if kind == "skip":
+            return
+        if kind != "reply":
+            text = extension_commands.FAILED % entry.command
+        target = (root or m["id"]) if in_topic else m["id"]
+        try:
+            self._channel_out(COMMAND_REPLY_KEY + m["id"], m["chat"], text, target, reply_in_thread=in_topic,
+                              account=me, parent=m["id"])
+        except (RpcError, sqlite3.Error) as error:
+            self._log("extension command %s: the answer was not posted (%s)" % (entry.command, type(error).__name__))
+            return
+
     def _thread(self, m):
         """The topic or reply chain a request belongs to (group or direct chat): the root it was written under, or the
         request itself when it starts a new thread/chain (channel_send replies under the same root). Returns "" when
@@ -1112,12 +1256,8 @@ class Connector:
         if not self._signed_in or self._account_gen != generation or self._account_id != account:
             raise RpcError(SIGNED_OUT_ERROR, CANNOT_SEND)
         payload.update(chat_kind=kind, chat_name=chat.get("name", ""), is_own_chat=own)
-        pending = (request["chat"], payload["reply_text"])
-        self._sending.add(pending)
-        try:
-            return hook.deliver(payload)
-        finally:
-            self._sending.discard(pending)
+        return self._tracked_send(request["chat"], payload["root"], [payload["reply_text"]],
+                                  lambda: hook.deliver(payload))
 
     def _guest_channel_send(self, p, ref, text, guest, signed_in, me):
         """A hub-authorized answer to a reported visitor request: text only, in that exact DM, under the request's
@@ -1213,30 +1353,24 @@ class Connector:
                 if result.get("receipt_text"):
                     self._receipt(key, chat, result["receipt_text"], root, reply_in_thread, account)
                 return {"message_id": ident}
-            pending = {(chat, text.rstrip())} if self.routes else set()
-            self._sending.update(pending)
-            try:
-                if "post" in result or "image_path" in result:
-                    ident = self._send_rendered(result, chat, root, reply_in_thread)
-                    if ident:
-                        self.store.finish_send(key, ident, owner=owner)
-                        return {"message_id": ident}
-                    post = result.get("post", {})
-                    if post.get("fallback_to_inner") is True:
-                        try:
-                            text = _post_blocks(post)[2]
-                        except (TypeError, ValueError):
-                            pass
-                        else:
-                            mentions = None
-                            pending.add((chat, text.rstrip()))
-                            self._sending.update(pending)
-                return self._send_channel_claim(key, owner, chat, text, root, mentions, reply_in_thread, parent,
-                                                generation, plain=result.get("plain") is True)
-            finally:
-                self._sending.difference_update(pending)
+            alternatives = ()
+            if "post" in result or "image_path" in result:
+                ident = self._send_rendered(result, chat, root, reply_in_thread, text)
+                if ident:
+                    self.store.finish_send(key, ident, owner=owner)
+                    return {"message_id": ident}
+                post = result.get("post", {})
+                if post.get("fallback_to_inner") is True:
+                    try:
+                        inner = _post_blocks(post)[2]
+                    except (TypeError, ValueError):
+                        pass
+                    else:
+                        alternatives, text, mentions = (text,), inner, None
+            return self._send_channel_claim(key, owner, chat, text, root, mentions, reply_in_thread, parent,
+                                            generation, plain=result.get("plain") is True, alternatives=alternatives)
 
-    def _send_rendered(self, result, chat, root, reply_in_thread):
+    def _send_rendered(self, result, chat, root, reply_in_thread, text):
         """Fall back only while the original claim is known to be unsent."""
         hook_roots = tuple(
             os.path.join(d, sub) for d in self.private_dirs if d for sub in ("cards", "banners")
@@ -1260,8 +1394,15 @@ class Connector:
         except (AttributeError, OSError, ValueError):
             return None
         try:
-            if banner_item is not None:
-                ident = send(chat, body, root, reply_in_thread=reply_in_thread, banner=banner_item)
+            if "post" in result:
+                options = {"banner": banner_item} if banner_item is not None else {}
+                texts = [text]
+                try:
+                    texts.append(_post_blocks(body)[2])
+                except (TypeError, ValueError):
+                    pass
+                ident = self._tracked_send(chat, root, texts,
+                                           lambda: send(chat, body, root, reply_in_thread=reply_in_thread, **options))
             else:
                 ident = send(chat, body, root, reply_in_thread=reply_in_thread)
         except (SendPreparationError, SendRejectedError, UploadError):
@@ -1278,7 +1419,8 @@ class Connector:
         except Exception as error:
             self._log("receipt failed: %s" % type(error).__name__)
 
-    def _send_channel_claim(self, key, owner, chat, text, root, mentions, reply_in_thread, parent, generation, plain=False):
+    def _send_channel_claim(self, key, owner, chat, text, root, mentions, reply_in_thread, parent, generation,
+                            plain=False, alternatives=()):
         try:
             mentions = mentions() if mentions and not plain else []
             if not self._signed_in or self._account_gen != generation:
@@ -1289,14 +1431,14 @@ class Connector:
                 raise
             raise RpcError("消息准备失败，没有发出。", CANNOT_SEND) from error
         try:
+            options = {} if reply_in_thread else {"reply_in_thread": False}
             if parent is not None:
-                msg_id = self.backend.send(chat, text, root, plain_reply_to=parent)
+                options["plain_reply_to"] = parent
             elif plain:
-                msg_id = self.backend.send(chat, text, root, reply_in_thread=reply_in_thread, plain=True)
-            elif reply_in_thread:
-                msg_id = self.backend.send(chat, text, root, mentions=mentions)
+                options.update(plain=True, reply_in_thread=reply_in_thread)
             else:
-                msg_id = self.backend.send(chat, text, root, mentions=mentions, reply_in_thread=False)
+                options["mentions"] = mentions
+            msg_id = self._send_text(chat, text, root, alternatives=alternatives, **options)
         except SendPreparationError as error:
             self.store.release_send(key, owner=owner)
             raise RpcError("消息准备失败，没有发出。", CANNOT_SEND) from error
@@ -1585,6 +1727,8 @@ class Connector:
                 out["guide"] = ["长连接断了，正在重连。"]
             if self.hooks is not None and self.hooks.problem:
                 out.setdefault("guide", []).append(self.hooks.problem)
+            if self.commands is not None and self.commands.guide:
+                out.setdefault("guide", []).extend(self.commands.guide)
             if self._last_sync:
                 out["last_sync"] = rfc3339(self._last_sync)
             if self._last_event:
@@ -1935,7 +2079,7 @@ class Connector:
         sent = []
         if text:
             try:
-                msg_id = self.backend.send(chat, text, root, mentions=mentions)
+                msg_id = self._send_text(chat, text, root, mentions=mentions)
             except SendRejectedError as e:
                 self._log("send rejected: %s" % e)
                 self.store.release_send(key)

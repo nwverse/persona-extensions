@@ -155,7 +155,7 @@ def send(c, chat, params, data=None):
         if item:
             mid = c.backend.send_media(chat, c.backend.upload(item), None)
         else:
-            mid = c.backend.send(chat, text, parent, reply_in_thread=False, plain_reply_to=parent)
+            mid = c._send_text(chat, text, parent, reply_in_thread=False, plain_reply_to=parent)
     except Exception:
         raise Problem(502, "result_unknown") from None
     if not mid:

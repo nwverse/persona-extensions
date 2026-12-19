@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -519,7 +520,12 @@ def normalize(msg, extract_key):
         media = [{"kind": "video", "name": data.get("name") or ""}]
     elif name == "AUDIO":
         media = [{"kind": "voice"}]
-    at = float(msg.get("create_time") or 0)
+    try:
+        at = float(msg.get("create_time") or 0)
+    except (ValueError, TypeError, OverflowError):
+        at = 0
+    if not math.isfinite(at):
+        at = 0
     if at > 1e12:
         at /= 1000
     msg_id = _clean_id(msg.get("msg_id"))
@@ -563,7 +569,7 @@ def normalize(msg, extract_key):
         "id": msg_id, "chat": str(msg.get("chat_id") or ""),
         "chat_kind": "dm" if chat_type == 1 else "group",
         "position": position, "sender": str(msg.get("from_id") or ""), "type": name,
-        "text": text, "at": at or time.time(), "root": root,
+        "text": text, "at": at or time.time(), "creation_unknown": not at, "root": root,
         "parent": parent, "topic_id": topic_id, "in_topic": in_topic,
         "at_me": bool(msg.get("at_me")), "media": media,
         "mentions": mentions, "markdown": markdown or "",

@@ -46,6 +46,7 @@ class Store:
             self._db.execute("ALTER TABLE sends ADD COLUMN account TEXT")
         if "owner" not in columns:
             self._db.execute("ALTER TABLE sends ADD COLUMN owner TEXT")
+        self._db.execute("CREATE INDEX IF NOT EXISTS sends_result ON sends (result, account)")
         # Databases from before self-mentions have no mention metadata column. Keep those messages inert.
         columns = {r["name"] for r in self._db.execute("PRAGMA table_info(messages)")}
         if "mentions" not in columns:
@@ -246,8 +247,10 @@ class Store:
     def forget_thread(self, group, chat, thread):
         self._do("DELETE FROM command_threads WHERE command_group = ? AND chat = ? AND thread = ?", group, chat, thread)
 
-    def index_sent_messages(self):
-        self._do("CREATE INDEX IF NOT EXISTS sends_result ON sends (result, account)")
+    def record_sent(self, ident, account):
+        """Keep a raw id separately from the caller's replay result (which may be prose or JSON)."""
+        key = "outgoing:" + json.dumps([account, ident])
+        self._do("INSERT OR IGNORE INTO sends (key, result, account) VALUES (?, ?, ?)", key, ident, account)
 
     def sent_message(self, ident, account):
         return self._one("SELECT 1 FROM sends WHERE result = ? AND account = ?", ident, account) is not None

@@ -2,15 +2,16 @@
 
 [Documentation](../README.md) · [Source](../../extensions/larkx/)
 
-This extension (id `larkx`) reaches Feishu as the user, next to the hub's own `lark-cli` integration (nwverse/persona#1487). It runs [LarkAgentX](https://github.com/cv-cat/LarkAgentX), a Python library for the Feishu web client, as a connector program: the user signs in with a QR code, every message arrives over the web client's long connection, the assistant can send as the user after a confirmation on the phone, and a trigger prefix (`/agent` by default, configurable via `agent_prefix`) or a self-mention in any chat hands a request to the assistant. It is an ordinary connector and channel program (Persona's `docs/connector-protocol.md` and `docs/extensions/channels.md`), so the hub needs no change.
+This extension (id `larkx`) reaches Feishu as the user, next to the hub's own `lark-cli` integration (nwverse/persona#1487). It runs [LarkAgentX](https://github.com/cv-cat/LarkAgentX), a Python library for the Feishu web client, as a connector program: the user signs in with a QR code, every message arrives over the web client's long connection, the assistant can send as the user after a confirmation on the phone, and a trigger prefix (`/agent` by default, configurable via `agent_prefix`) or a self-mention hands a request to the assistant in permitted chats. It is an ordinary connector and channel program (Persona's `docs/connector-protocol.md` and `docs/extensions/channels.md`). Commands from other extensions require a hub that supports `extensions.call_contributors` (nwverse/persona#35746).
 
-This page describes version 0.4.22. When the manifest shown in the install preview disagrees with this page, the manifest wins.
+This page describes version 0.4.43. When the manifest shown in the install preview disagrees with this page, the manifest wins.
 
 | Extension point | Contribution | Behavior |
 | --- | --- | --- |
 | `connectors` | `larkx` (飞书（LarkAgentX）) | Capabilities `status`, `tools`, `actions`, `events`, `inbox`, `archive`, `login`, `threads`, `outbound_send`, `fallback`. Inbox kinds `dm`, `mention`, `group`. `larkx_*` actions are `confirm_always`. |
 | `assistant` | `larkx` | Instructions in `assistant/instructions.md`: when to use `larkx_*` and when `lark-cli`. |
 | `channel` | `larkx` (飞书 /agent) | Kind `im`, on the `larkx` connector, with `threads` and `push`: the user's own messages starting with the configured `agent_prefix` (`/agent` by default) or mentioning themself reach the assistant, and answers are posted as the user. Each group topic or direct-chat request chain has a conversation of its own when `agent_group_topics` is enabled (default); turning it off sends both group and direct-chat requests to the channel's target. Pushes go only to the user's chat with themself. Markdown (`format: "markdown"`) and plain text, at most 4,000 characters. |
+| `exports` › `commands` (version 1) | Other extensions' `contributes["larkx.commands"]` | Feishu `/commands` that other installed extensions declare: the user's own fresh message starting with one goes to that extension's own HTTP through the hub, and its text answer is posted back. See [Commands from other extensions](#commands-from-other-extensions). |
 
 ## Before you use it
 
@@ -106,6 +107,8 @@ With `agent_reply_in_thread` off, answers to requests outside a topic quote the 
 
 **Command hooks.** Optional, and off until both **/命令 Hook** (`command_hooks`) and **Hook 地址** (`command_hook_url`) are set. See [Command hooks](#command-hooks): the user's own live message that starts with one of the listed commands goes, as a signed JSON POST, to the user's own address instead of the assistant.
 
+**Commands from other extensions.** Another installed extension can declare a command of its own; see [Commands from other extensions](#commands-from-other-extensions). Nothing to set up in larkx.
+
 **Writes.** `confirm_always: ["larkx_*"]`: even an `allow` in `connector_gate` is held for the phone confirmation, so the assistant cannot send as the user without them. The confirmation names the recipient, quotes the message a reply answers, lists every picture and file to be sent, and shows the full text. A direct chat seen only through the user's own messages says it does not know the other person yet. A reply the user sends from the app goes through `inbox.reply`, where pressing send is the confirmation.
 
 Each send runs at most once per `request_id` (actions) or `client_id` (replies); an action without a `request_id` is refused. When the result is unknown (the request failed, or the answer has no message id), the program returns an error and never retries, because the message may have gone out.
@@ -197,6 +200,50 @@ def verified(secret: bytes, headers, body: bytes, most_seconds=300):
 
 **Network and sandbox.** The manifest asks for the address you set (`config:command_hook_url`, HTTPS) and for `host.persona.internal`. In the sandbox, an `http://` loopback address is reached as `host.persona.internal` with the same port, which the hub's egress proxy connects to this machine's loopback; an `https://` address keeps its host, so the certificate still matches.
 
+## Commands from other extensions
+
+Another installed extension can give the user a Feishu command of its own, such as `/weather`, that runs without the assistant and without a model call: larkx exports the extension point `commands` (version 1), and the other extension declares the command in its own manifest. The user configures nothing in larkx.
+
+**Hub compatibility.** This feature requires the named hub permission `extensions.call_contributors`. Older hubs reject the unknown permission. At release, raise `engines.persona` to the first build that supports it. Even with a hub address and token, larkx enables contributed commands only if `initialize` lists that exact grant in `hub.scopes`. When a grant is missing, connector status explains why the commands are inactive and ordinary message handling continues, including any configured assistant commands.
+
+```json
+{
+  "depends": [{"id": "larkx"}],
+  "contributes": {
+    "larkx.commands": [
+      {"id": "weather", "command": "/weather", "path": "/commands/weather", "description": "Today's weather"}
+    ]
+  }
+}
+```
+
+| Field | Rule |
+| --- | --- |
+| `id` | Start with `a-z` or `0-9`. Further characters may also be `_` or `-`. At most 64 characters, unique within the point. |
+| `command` | A slash followed by 1–32 ASCII characters, starting with a letter or digit and continuing with letters, digits, `_` or `-`. The slash does not count toward the limit. Matched case-insensitively, like `/agent`. |
+| `path` | Start with `/`. At most 200 characters in total, using ASCII letters, digits and `._~-/`. No `//`, `..`, `/./` or `/-/`, and no terminal `/.` or `/-`. |
+| `description` | Optional, at most 200 characters. |
+
+**Command priority.** The owner's `command_hooks` run first, followed by [local routes](../../extensions/larkx/README.md#local-command-routes). larkx reserves `/agent`, the configured `agent_prefix`, every hook command and every `prefix` or alias in a route's `prefixes` array. This includes routes that require the agent prefix. Contributed commands take precedence over `agent_command_threads` and the remaining assistant triggers, including self-mentions.
+
+larkx builds the table from `initialize`'s `contributions_to_me` and rebuilds it on each `extension.contributions_changed` event. When two extensions declare the same command, the first in hub order keeps it. Connector status lists rejected contributions and identifies any assistant command threads overridden by active contributions. If the hub supplies no address or token, status reports the problem and larkx treats contributed commands as ordinary messages.
+
+**Eligible messages.** Only the owner's live text or rich-text messages with a known creation time qualify. The message must be at most 10 minutes old, with up to 30 seconds of forward clock skew. Each message ID counts at most once across reconnects and restarts. The pinned decoder provides no reliable edit marker, so a first delivery that already contains an edit cannot be distinguished from an original message. Fetched history, AI answers, route acknowledgements and outgoing replies never trigger a command.
+
+**Chat filters.** In `routes.json`, `dm_chat_filters.routes` applies to direct chats (`dm`, `direct`, `p2p`) and `group_chat_filters.routes` applies to other chats, including group topics. These rules apply to contributed commands even when the file defines no local routes. A rejected command makes no hub call, posts nothing and triggers no assistant request, even if the message mentions the owner. The separate `agent` filter controls ordinary assistant requests.
+
+**The call.** On a thread of its own, so the long connection never waits, larkx sends `POST <hub>/api/v1/extensions/<contributor id><path>` with `Authorization: Bearer <larkx's hub token>` and `Content-Type: application/json`:
+
+```json
+{"command": "/weather", "text": "tomorrow", "raw_text": "/weather tomorrow", "message_id": "<message id>", "chat_kind": "group"}
+```
+
+`text` is what follows the command and `raw_text` the message from the command on; for rich text, a command on the line under the title counts. `chat_kind` is `p2p` for a direct chat, `topic` inside a topic, else `group`. The hub address and token are `initialize`'s `hub.url` and `hub.token` (`PERSONA_HUB_URL` and `PERSONA_HUB_TOKEN` when `initialize` has none). A loopback hub address is reached without any proxy, so the token never passes one; in the sandbox the address is `http://hub.persona.internal`, reached through the hub's egress proxy. The hub forwards the request to the contributor's own HTTP at `<path>` without the token. The manifest asks for the hub scope `extensions.call_contributors`, which lets the token call the extensions contributing to larkx's exported points and no other.
+
+**The answer.** At most four hub calls run at once. Excess calls receive the same neutral failure line as timeouts. The 20-second deadline closes the connection even if bytes keep arriving. Redirects are disabled. Answers must fit in 64 KiB and match any declared Content-Length. Invalid UTF-8, unpaired surrogates and NUL characters in reply text cause a failure. A `2xx` answer with `text/plain` (UTF-8) or `application/json` `{"text": "…"}` is posted; `204`, an empty body, a blank text or `{"skip": true}` posts nothing. The text is cut to 4,000 characters and posted as the user, as plain text, to the same chat: inside the topic when the command was in one, otherwise as a reply quoting the command in the chat. It has no AI-answer mark and gets no reactions. A timeout, a failed connection, any other status or an answer that does not check out posts one neutral line, `<command> 没有成功，请稍后再试。`, with no address, token, status or body. The log says only the command and the outcome (`extension command /weather answered`, `… failed (HTTP 500)`).
+
+**Echo protection.** larkx records confirmed outgoing message IDs with the sending account in SQLite. The check runs before hooks, local routes, contributed commands and assistant triggers, including after a restart. It covers channel answers, acknowledgements, actions, Inbox replies, scoped outbound sends and the messaging API. While a send is in progress, larkx holds possible echoes until the returned ID distinguishes them from genuine messages, even when the owner types the same text. A definite rejection clears the pending send. If delivery remains uncertain, larkx conservatively suppresses matching account, chat, parent and text combinations for up to 10 minutes (at most 256 combinations in memory). During that interval an identical owner message in the same place may also be suppressed.
+
 ## Not there yet
 
 LarkAgentX's `client.api()` reaches over 2,200 gateway commands, so most of this is wiring:
@@ -216,6 +263,7 @@ LarkAgentX's `client.api()` reaches over 2,200 gateway commands, so most of this
 | `src/larkx_persona/connector.py` | Every connector method; knows nothing of LarkAgentX. |
 | `src/larkx_persona/outbound.py` | Pictures and files to send: the path, type and size checks, the card's lines, the digest the send is checked against. No network. |
 | `src/larkx_persona/hooks.py` | Command hooks: the settings, matching a command, the address, signing, and the POST with its retries. |
+| `src/larkx_persona/extension_commands.py` | Commands from other extensions: the table from `contributions_to_me`, matching, the call through the hub and reading its answer. |
 | `src/larkx_persona/store.py` | SQLite: `status` and `inbox.collect` answer from here, apart from the bounded mute and reaction refreshes; send deduplication. |
 | `src/larkx_persona/real.py` | LarkAgentX: download and check it, install the dependencies, keep the sign-in in the hub, hold the long connection, upload pictures and files and send them. Its log carries message bodies, so only where an error happened is kept. |
 | `src/larkx_persona/upstream.json` | LarkAgentX's repository, pinned commit, archive URL and each file's SHA-256. |
@@ -227,7 +275,7 @@ LarkAgentX's `client.api()` reaches over 2,200 gateway commands, so most of this
 (cd extensions/larkx && python3 -I -B -m unittest discover -s tests)
 ```
 
-`scripts/ci.sh` runs these (step `python`). `tests/test_connector.py` covers what the conformance test does not call: `actions.do`, `inbox.reply`, failed and uncertain sends, sign-in and expiry, pruning. `tests/test_agent.py` covers `/agent`: what is handed over, what is not, the topic a group request carries, and `channel.send` once per ref. `tests/test_hooks.py` covers command hooks: which messages fire one and which never do, once per message, the payload, the signature, retries and refusals, the address rules and the sandbox name, against a recorder and a local HTTP server. `tests/test_media.py` covers pictures and files: the path, type, size and credential checks on synthetic files, the card, that nothing is uploaded before `actions.do`, that a changed file or a missing card sends nothing, the sending order, topics, direct messages and every failure. `tests/test_upstream.py` checks the download and its file-by-file check against a synthetic archive, and that `upstream.json` and `requirements.txt` pin everything. `tests/test_real.py` decodes a synthetic push with the real LarkAgentX, checks the uploads' requests and the picture and file messages against its generated classes, and checks the sign-in never reaches a file; it needs the directories the program downloads on first start (see the top of the file) and skips without them.
+`scripts/ci.sh` runs these (step `python`). `tests/test_connector.py` covers what the conformance test does not call: `actions.do`, `inbox.reply`, failed and uncertain sends, sign-in and expiry, pruning. `tests/test_agent.py` covers `/agent`: what is handed over, what is not, the topic a group request carries, and `channel.send` once per ref. `tests/test_hooks.py` covers command hooks: which messages fire one and which never do, once per message, the payload, the signature, retries and refusals, the address rules and the sandbox name, against a recorder and a local HTTP server. `tests/test_extension_commands.py` covers commands from other extensions: the table, duplicates and reserved commands, priority against hooks, local routes and the assistant, group and direct chat filters, the request through the hub, every kind of answer (including `204`, `skip`, oversize, errors and the timeout), where the answer is posted, and that an answer coming back sets nothing off. `tests/test_media.py` covers pictures and files: the path, type, size and credential checks on synthetic files, the card, that nothing is uploaded before `actions.do`, that a changed file or a missing card sends nothing, the sending order, topics, direct messages and every failure. `tests/test_upstream.py` checks the download and its file-by-file check against a synthetic archive, and that `upstream.json` and `requirements.txt` pin everything. `tests/test_real.py` decodes a synthetic push with the real LarkAgentX, checks the uploads' requests and the picture and file messages against its generated classes, and checks the sign-in never reaches a file; it needs the directories the program downloads on first start (see the top of the file) and skips without them.
 
 The conformance tests live in Persona, whose `internal/` packages only it can import: the real Python program on the fake backend passes `plugin/conformance.Check` and `CheckProgram`, and the channel passes `channel/conformance.Check`.
 

@@ -3,10 +3,12 @@ import json
 import os
 import sys
 import tempfile
+import threading
 
 from .command_routes import normalize_command_threads
 from .connector import (ID, Connector, normalize_agent_prefix, normalize_guest_ids, normalize_quoted_reply_target,
                         normalize_retention_days)
+from .extension_commands import CHANGED_EVENT, Commands
 from .hooks import Hooks
 from .routes import load_route_config
 from .store import Store
@@ -41,6 +43,10 @@ class Plugin:
         self.make_backend = make_backend
         self.peer = None
         self.connector = None
+        # The newest extension.contributions_changed, as a 1-tuple once one came: newer than what initialize carried
+        # (the hub sends one only after that), so an event that comes while initialize runs is not lost.
+        self._changed = None
+        self._changed_lock = threading.Lock()
 
     def handle(self, method, params):
         if method == "manifest":
@@ -62,6 +68,16 @@ class Plugin:
                 raise RpcError("no contribution " + str(params.get("contribution")), "no_contribution")
             return fn(params)
         raise RpcError("unknown method " + method, "unknown_method")
+
+    def event(self, name, params):
+        """An event from the hub: the commands other extensions contribute changed. Others are not this program's."""
+        if name != CHANGED_EVENT:
+            return
+        with self._changed_lock:
+            self._changed = (params.get("contributions_to_me"),)
+            commands = getattr(self.connector, "commands", None)
+            if commands is not None:
+                commands.update(self._changed[0])
 
     def initialize(self, params):
         if params.get("protocol") != PROTOCOL:
@@ -96,6 +112,16 @@ class Plugin:
             self.connector.quoted_reply_target = normalize_quoted_reply_target(config.get("agent_quoted_reply_target"))
             self.connector.retention_days = normalize_retention_days(config.get("message_retention_days"))
             self.connector.hooks = Hooks.from_config(config, params.get("secrets"), hub.log)
+            # Reserve every local route alias, including those that require the agent prefix.
+            reserved = (prefix, *self.connector.hooks.commands, *routes)
+            info = params.get("hub") if isinstance(params.get("hub"), dict) else {}
+            commands = Commands(reserved, [r.command for r in command_threads],
+                                info.get("url") or os.environ.get("PERSONA_HUB_URL") or "",
+                                info.get("token") or os.environ.get("PERSONA_HUB_TOKEN") or "", hub.log,
+                                scopes=info.get("scopes"))
+            with self._changed_lock:
+                commands.update(params.get("contributions_to_me") if self._changed is None else self._changed[0])
+                self.connector.commands = commands
             self.connector.private_dirs = (data_dir,)
             self.connector.messaging = bool(os.environ.get("PERSONA_EXTENSION_SOCKET"))
             self.connector.start()
@@ -120,7 +146,7 @@ def main():
     # stdout is the protocol: anything a library prints goes to the log instead.
     sys.stdout = sys.stderr
     plugin = Plugin(manifest, make_backend)
-    plugin.peer = Peer(stdin, stdout, plugin.handle)
+    plugin.peer = Peer(stdin, stdout, plugin.handle, plugin.event)
     # Connector-only hosts need no socket. Persona supplies its own private
     # Unix socket, never a TCP listener or an address from extension settings.
     path = os.environ.get("PERSONA_EXTENSION_SOCKET")
