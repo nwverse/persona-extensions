@@ -1,5 +1,5 @@
 {
-  "source": "40da3e42860d4294bb72d317674daded66e5ce8a",
+  "source": "c0d13755ad362fa98e8d0859eaf625ab85a04be5",
   "imports": {
     "github.com/nwverse/persona/server/internal/assistantwire": "github.com/nwverse/persona-extensions/extensions/voice/internal/assistantwire",
     "github.com/nwverse/persona/server/internal/channel": "github.com/nwverse/persona-extensions/extensions/voice/internal/channel",
@@ -32,12 +32,40 @@
       "dst": "internal/voice/avatar_config.go"
     },
     {
+      "src": "server/internal/modules/voice/avatar_controls.go",
+      "dst": "internal/voice/avatar_controls.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_controls_kept.go",
+      "dst": "internal/voice/avatar_controls_kept.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_controls_kept_test.go",
+      "dst": "internal/voice/avatar_controls_kept_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_controls_test.go",
+      "dst": "internal/voice/avatar_controls_test.go"
+    },
+    {
       "src": "server/internal/modules/voice/avatar_dialects.go",
       "dst": "internal/voice/avatar_dialects.go"
     },
     {
       "src": "server/internal/modules/voice/avatar_e2e_test.go",
       "dst": "internal/voice/avatar_e2e_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_expression.go",
+      "dst": "internal/voice/avatar_expression.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_expression_tool_test.go",
+      "dst": "internal/voice/avatar_expression_tool_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_hidden_test.go",
+      "dst": "internal/voice/avatar_hidden_test.go"
     },
     {
       "src": "server/internal/modules/voice/avatar_instructions.go",
@@ -50,6 +78,18 @@
     {
       "src": "server/internal/modules/voice/avatar_link.go",
       "dst": "internal/voice/avatar_link.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_listen.go",
+      "dst": "internal/voice/avatar_listen.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_listen_regress_test.go",
+      "dst": "internal/voice/avatar_listen_regress_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_listen_test.go",
+      "dst": "internal/voice/avatar_listen_test.go"
     },
     {
       "src": "server/internal/modules/voice/avatar_livekit.go",
@@ -92,6 +132,10 @@
       "dst": "internal/voice/avatar_stream_test.go"
     },
     {
+      "src": "server/internal/modules/voice/avatar_video_size_test.go",
+      "dst": "internal/voice/avatar_video_size_test.go"
+    },
+    {
       "src": "server/internal/modules/voice/avatar_warmup_test.go",
       "dst": "internal/voice/avatar_warmup_test.go"
     },
@@ -106,6 +150,10 @@
     {
       "src": "server/internal/modules/voice/calllog_test.go",
       "dst": "internal/voice/calllog_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/deepseek_wire.go",
+      "dst": "internal/voice/deepseek_wire.go"
     },
     {
       "src": "server/internal/modules/voice/dictation.go",
@@ -156,8 +204,44 @@
       "dst": "internal/voice/order_test.go"
     },
     {
+      "src": "server/internal/modules/voice/origin_device_test.go",
+      "dst": "internal/voice/origin_device_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/outbound_call.go",
+      "dst": "internal/voice/outbound_call.go"
+    },
+    {
+      "src": "server/internal/modules/voice/outbound_call_approval_test.go",
+      "dst": "internal/voice/outbound_call_approval_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/outbound_call_input.go",
+      "dst": "internal/voice/outbound_call_input.go"
+    },
+    {
+      "src": "server/internal/modules/voice/outbound_call_test.go",
+      "dst": "internal/voice/outbound_call_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/p0_test.go",
+      "dst": "internal/voice/p0_test.go"
+    },
+    {
       "src": "server/internal/modules/voice/permission_sender_guard_test.go",
       "dst": "internal/voice/permission_sender_guard_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/pipeline_config.go",
+      "dst": "internal/voice/pipeline_config.go"
+    },
+    {
+      "src": "server/internal/modules/voice/pipeline_link.go",
+      "dst": "internal/voice/pipeline_link.go"
+    },
+    {
+      "src": "server/internal/modules/voice/pipeline_wire.go",
+      "dst": "internal/voice/pipeline_wire.go"
     },
     {
       "src": "server/internal/modules/voice/prompts_golden_test.go",
@@ -208,6 +292,10 @@
       "dst": "internal/voice/silent_turn_test.go"
     },
     {
+      "src": "server/internal/modules/voice/snapshot_refresh.go",
+      "dst": "internal/voice/snapshot_refresh.go"
+    },
+    {
       "src": "server/internal/modules/voice/speak.go",
       "dst": "internal/voice/speak.go"
     },
@@ -242,6 +330,10 @@
     {
       "src": "server/internal/modules/voice/tools.go",
       "dst": "internal/voice/tools.go"
+    },
+    {
+      "src": "server/internal/modules/voice/tools_timezone_test.go",
+      "dst": "internal/voice/tools_timezone_test.go"
     },
     {
       "src": "server/internal/modules/voice/transcribe_key_refused_test.go",
@@ -594,6 +686,20 @@
       "dst": "internal/prompts/prompts.go",
       "decl": "files",
       "why": "Embeds only the templates copied: voice, mcp (its voice tools), shared (the one template they include), tone (the tone card block a call speaks with) and meeting (the one template a continuous meeting call wraps its questions in, meeting/room_speech)."
+    },
+    {
+      "src": "server/internal/proto/interaction.go",
+      "dst": "internal/hubapi/interaction.go",
+      "decl": "QuestionOption",
+      "trim": true,
+      "why": "Cut down to the fields the voice program reads (and decoded by encoding/json alone): the rest of the hub's type stays in the hub."
+    },
+    {
+      "src": "server/internal/proto/interaction.go",
+      "dst": "internal/hubapi/interaction.go",
+      "decl": "ApprovalMessagePreview",
+      "trim": true,
+      "why": "Cut down to the fields the voice program reads (and decoded by encoding/json alone): the rest of the hub's type stays in the hub."
     }
   ],
   "changed": [
@@ -613,6 +719,16 @@
       "why": "TestAvatarConfigMerge's hub.json half is gone (the package has no hub.json source); the form and secrets half is the built-in's."
     },
     {
+      "src": "server/internal/modules/voice/avatar_expression_tag_test.go",
+      "dst": "internal/voice/avatar_expression_tag_test.go",
+      "why": "Drops the c.kept (call archive) assertion: the package writes no call archive (archive.go not ported)."
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_listen_e2e_test.go",
+      "dst": "internal/voice/avatar_listen_e2e_test.go",
+      "why": "Reads the opt-in E2E key file into Provider.Key instead of Provider.KeyFile (key_file is hub.json only)."
+    },
+    {
       "src": "server/internal/modules/voice/bound_test.go",
       "dst": "internal/voice/bound_test.go",
       "why": "TestBoundTurnEndsBeforeTheLinkSubscribes dropped: the socket subscription's backlog, which events do not have."
@@ -625,12 +741,22 @@
     {
       "src": "server/internal/modules/voice/config.go",
       "dst": "internal/voice/config.go",
-      "why": "The settings form is the only source: hub.json's upstreams (PERSONA_VOICE_HUB_CONFIG), the quota gateway's (PERSONA_VOICE_GATEWAY_CONFIG, GatewayLiveURL, GatewayProviderFromConfig), Volcengine Speech's (PERSONA_VOICE_VOLC_CONFIG), the old whole-config format, key_file, key_command, ssh and the fake dialect are gone, with LoadConfig and the warnings only hub.json caused (form_id_taken, form_no_key, default_unknown). The volc dialect stays (volc_wire.go is ported as it is) but nothing supplies its upstream. FromSettings reads initialize's settings and secrets, the avatar's three included. Provider, its checks and defaults are the built-in's."
+      "why": "The settings form is the only source: hub.json's upstreams (PERSONA_VOICE_HUB_CONFIG), the quota gateway's (PERSONA_VOICE_GATEWAY_CONFIG, GatewayLiveURL, GatewayProviderFromConfig), Volcengine Speech's (PERSONA_VOICE_VOLC_CONFIG), DeepSeek Speech's (PERSONA_VOICE_DEEPSEEK_CONFIG), the old whole-config format, key_file, key_command, ssh and the fake dialect are gone, with LoadConfig and the warnings only hub.json caused (form_id_taken, form_no_key, default_unknown). The volc and deepseek provider builders stay (volc_wire.go and deepseek_wire.go are ported as they are) but nothing supplies their hub-managed upstreams. FromSettings reads initialize's settings and secrets (key, stt_key, tts_key and the avatar's three). Provider, its checks, pipeline/STT/TTS validation and defaults are the built-in's."
     },
     {
       "src": "server/internal/modules/voice/config_test.go",
       "dst": "internal/voice/config_test.go",
       "why": "The hub.json, gateway, old-format, LoadConfig, fake-dialect and ssh-target tests (TestProviderValidateSSHTarget) are replaced by TestMergeTheForm, TestMergeTakesOnlyTheForm, TestFromSettings and the form's own refusals; TestRealtimeDialect keeps the realtime half of the gateway test."
+    },
+    {
+      "src": "server/internal/modules/voice/deepseek_speech_test.go",
+      "dst": "internal/voice/deepseek_speech_test.go",
+      "why": "Drops the hub.json and old-format Merge subcases (the package has no hub.json source); the form-based DeepSeek STT/TTS format tests stay unchanged."
+    },
+    {
+      "src": "server/internal/modules/voice/deepseek_wire_test.go",
+      "dst": "internal/voice/deepseek_wire_test.go",
+      "why": "Builds and validates DeepSeek providers via DeepSeekProviderFromConfig and Config.validate instead of Merge(Sources{DeepSeek: ...}) (no PERSONA_VOICE_DEEPSEEK_CONFIG source in the package); all provider, header and model-list assertions stay."
     },
     {
       "src": "server/internal/modules/voice/dial.go",
@@ -648,14 +774,19 @@
       "why": "Dictation follows no conversation: asked of the links (following) instead of the socket's subscribe frames."
     },
     {
+      "src": "server/internal/modules/voice/empty_target_test.go",
+      "dst": "internal/voice/empty_target_test.go",
+      "why": "Sets hub.work = 1500ms so the tracker observes the working state on its 1s tick without the apps' /api/v1/ws subscription backlog (same reason as bound_test.go)."
+    },
+    {
       "src": "server/internal/modules/voice/fakehub_test.go",
       "dst": "internal/voice/fakehub_test.go",
-      "why": "The fake hub sends agent.changed to the plugins' links as nwverse/persona#17894's hub does (a state change, with ended when the conversation leaves working; a turn's end; a card raised or answered; never a line), instead of serving /api/v1/ws. No …/live, …/artifacts, /channels, files or live-calls routes, nor the socket's backlog (lastExchanges): any route the program does not call is answered 403 and noted (otherRoutes), as a scoped token's would be; a Persona node's probe of a new local port (GET /, User-Agent persona-ports) is not noted. GET /api/v1/style/resolve is served (the package asks for style.read)."
+      "why": "The fake hub sends agent.changed to the plugins' links as nwverse/persona#17894's hub does (a state change, with ended when the conversation leaves working; a turn's end; a card raised or answered; never a line), instead of serving /api/v1/ws. Serves GET /api/v1/style/resolve (style.read), GET /api/v1/kb/topics (kb.read), GET /api/v1/todos (todos.read) and GET /api/v1/assistant/calls/{id} (for outbound call tests; real hubs return 403 to extension tokens until nwverse/persona#34478 lands), and reads headerVoiceOriginDevice. No .../live, .../artifacts, /channels, files or live-calls routes, nor the socket's backlog (lastExchanges): any other route is answered 403 and noted (otherRoutes), as a scoped token's would be; a Persona node's probe of a new local port (GET /, User-Agent persona-ports) is not noted."
     },
     {
       "src": "server/internal/modules/voice/hub.go",
       "dst": "internal/voice/hub.go",
-      "why": "The hub client carries initialize's scoped token (not the hub's own). meetingRoom (GET /api/v1/recordings/{id}/live) and channels (GET /api/v1/channels) are gone: no extension scope opens either (#17851). meetingArtifacts asks for nothing and has none: no extension scope opens GET /api/v1/recordings/{id}/artifacts, so a meeting call's shared materials come only from the meeting bot's meeting_context frames on the call."
+      "why": "The hub client carries initialize's scoped token (not the hub's own) and sets the SDK's standard hub headers and headerVoiceOriginDevice directly (not yet in the copied sdk/go). meetingRoom (GET /api/v1/recordings/{id}/live) and channels (GET /api/v1/channels) are gone: no extension scope opens either (#17851). meetingArtifacts asks for nothing and has none: no extension scope opens GET /api/v1/recordings/{id}/artifacts, so a meeting call's shared materials come only from the meeting bot's meeting_context frames on the call. followups (GET /api/v1/assistant/followups, called by tools.go voice_schedule_list) and outbound_call.go urgentCall (GET /api/v1/assistant/calls/{id}, called by target.go prepare) stay ported intact; both return 403 on extension tokens until a hub carries nwverse/persona#34478."
     },
     {
       "src": "server/internal/modules/voice/hublink.go",
@@ -698,9 +829,19 @@
       "why": "An extension channel's turn is mentioned as \"another channel\" (no channel list to name it by); the built-in Lark bot's by its name."
     },
     {
+      "src": "server/internal/modules/voice/pipeline_test.go",
+      "dst": "internal/voice/pipeline_test.go",
+      "why": "Drops the hub.json coexistence subcase in TestMergePipelineConfig (the package has no hub.json source); all form pipeline and E2E tests stay unchanged."
+    },
+    {
       "src": "server/internal/modules/voice/plugin.go",
       "dst": "internal/voice/plugin.go",
-      "why": "Run is the SDK's ext.Main with Program: initialize gives the settings, secrets, hub URL and token, and locale (start); agent.changed goes to the link (as the manager sends it: event.agent.changed, the SDK's event namespace); the API is served on the hub's socket by the SDK, 503 until initialize. Every call and transcription job ends with initialize's context (callContext), endOpenCalls cancels the calls open, and a socket asked for once it ended is 503 (stopping). A call is never one of the calls going on now (no device passed to converse: no extension scope opens the assistant's live-calls registry, so live_call.go reports nothing and the link has no live_calls message). No PERSONA_* environment, no socket of its own (osproc, identity), no archive bookkeeping."
+      "why": "Run is the SDK's ext.Main with Program: initialize gives the settings, secrets, DataDir (for kept avatar controls), hub URL and token, and locale (start); agent.changed goes to the link (as the manager sends it: event.agent.changed, the SDK's event namespace); the API is served on the hub's socket by the SDK, 503 until initialize. Every call and transcription job ends with initialize's context (callContext), endOpenCalls cancels the calls open, and a socket asked for once it ended is 503 (stopping). A call is never one of the calls going on now (no device passed to converse: no extension scope opens the assistant's live-calls registry, so live_call.go reports nothing and the link has no live_calls message). No PERSONA_* environment, no socket of its own (osproc, identity), no archive bookkeeping."
+    },
+    {
+      "src": "server/internal/modules/voice/provider_tts_test.go",
+      "dst": "internal/voice/provider_tts_test.go",
+      "why": "Validates whole-Config JSON directly (parseWholeConfig) instead of Merge(Sources{HubJSON: ...}) and drops TestReview34216FormSpeechFormatKeepsHubJSON (no hub.json source in the package); all provider TTS, credential, chat_headers and chat_extra tests stay."
     },
     {
       "src": "server/internal/modules/voice/role_header_test.go",
@@ -720,7 +861,7 @@
     {
       "src": "server/internal/modules/voice/session.go",
       "dst": "internal/voice/session.go",
-      "why": "The call archive's plumbing is gone (the kept lines, the archive taken at shutdown): 1.1.7, like 1.0.1 and 1.1.1, writes none (archive.go not ported)."
+      "why": "The call archive's plumbing is gone (the kept lines, the archive taken at shutdown): 1.2.14, like 1.0.1, 1.1.1 and 1.1.7, writes none (archive.go not ported)."
     },
     {
       "src": "server/internal/modules/voice/session_lines.go",
@@ -740,7 +881,7 @@
     {
       "src": "server/internal/modules/voice/target.go",
       "dst": "internal/voice/target.go",
-      "why": "prepare checks the room from the session row it reads anyway (checkRoom), not a second read of …/live; it still asks hub.meetingArtifacts, which has none (hub.go)."
+      "why": "prepare checks the room from the session row it reads anyway (checkRoom), not a second read of …/live; it still asks hub.meetingArtifacts, which has none (hub.go). For outbound mode \"call\", prepare still calls hub.urgentCall (GET /api/v1/assistant/calls/{id}, outbound_call.go), which fails closed (call_invalid) on extension tokens until a hub carries nwverse/persona#34478."
     },
     {
       "src": "server/internal/modules/voice/text_only_wire_test.go",
@@ -790,7 +931,7 @@
     {
       "src": "server/internal/modules/voice/tts_config_test.go",
       "dst": "internal/voice/tts_config_test.go",
-      "why": "The TTS settings come from the form alone (no hub.json source to merge or fall back to); TestFromSettingsReadsTTSKey replaces TestLoadConfigReadsTTSKey."
+      "why": "The TTS settings come from the form alone (no hub.json source to merge or fall back to); TestFromSettingsReadsTTSKey replaces TestLoadConfigReadsTTSKey and TestMergeTTSSendLanguageSwitch tests tts_send_language through the form."
     },
     {
       "src": "server/internal/modules/voice/voice_test.go",
@@ -865,7 +1006,7 @@
   "dropped": [
     {
       "src": "server/internal/modules/voice/archive.go",
-      "why": "The call archive (#13249) is not written by 1.1.7, the version the source's official_package.json records, as it was not by 1.0.1 and 1.1.1: it went through POST /api/v1/machines/{mid}/files/write, which no extension scope opens (#17851). archive_machine and archive_dir stay in the form, marked as not written by the package, so an upgrade and a rollback keep them; a hub whose built-in has an archive computer set is not offered the hand-off to the package (docs/assistant/voice.md 5.8). session.go and session_lines.go no longer call it."
+      "why": "The call archive (#13249) is not written by 1.2.14, the version the source's official_package.json records, as it was not by 1.0.1, 1.1.1 and 1.1.7: it went through POST /api/v1/machines/{mid}/files/write, which no extension scope opens (#17851). archive_machine and archive_dir stay in the form, marked as not written by the package, so an upgrade and a rollback keep them; a hub whose built-in has an archive computer set is not offered the hand-off to the package (docs/assistant/voice.md 5.8). session.go and session_lines.go no longer call it."
     },
     {
       "src": "server/internal/modules/voice/fake.go",

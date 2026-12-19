@@ -95,6 +95,8 @@ type event struct {
 	rate             int
 	captions         bool     // evStarted: the interim-caption extension was granted
 	modalities       []string // evStarted: output_modalities echoed by the service, if any
+	// tag is an evAssistant's expression tag, cut from text by the call (avatarTagged), never by a wire ("" none).
+	tag string
 }
 
 func newWire(dialect string) wire {
@@ -104,7 +106,9 @@ func newWire(dialect string) wire {
 	case DialectRealtime:
 		return realtimeWire{}
 	case DialectVolc:
-		return volcWire{}
+		return &volcWire{}
+	case DialectPipeline:
+		return pipelineWire{}
 	}
 	return liveWire{}
 }
@@ -113,7 +117,7 @@ func newWire(dialect string) wire {
 // The codex dialect has no known text-only output field; calls on it drop upstream audio instead.
 func supportsTextOnly(w wire) bool {
 	switch w.(type) {
-	case liveWire, realtimeWire:
+	case liveWire, realtimeWire, pipelineWire:
 		return true
 	}
 	return false

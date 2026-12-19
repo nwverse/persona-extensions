@@ -5,13 +5,14 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Call-side streaming TTS integration (#17843, docs/assistant/voice.md "Streaming TTS").
 //
-// When Config.HasTTS() is true, every speaking call (bound calls, meeting calls and protocol 1 calls;
-// not dictation, not POST /speak read-aloud, not meeting transcription) requests text-only output from
-// the realtime upstream (with refusal fallback dropping upstream audio), feeds the model's text to a
+// When the call's provider resolves a TTS endpoint (Config.TTSFor), every speaking call (bound calls, meeting calls
+// and protocol 1 calls; not dictation, not POST /speak read-aloud, not meeting transcription) requests text-only
+// output from the realtime upstream (with refusal fallback dropping upstream audio), feeds the model's text to a
 // per-call ttsBridge, and sends the bridge's 20 ms PCM16 frames to the app at a fixed output rate
 // (24000 Hz, or 16000 Hz when tts_sample_rate is 16000).
 
@@ -29,6 +30,9 @@ type ttsCallTurn struct {
 	// to the avatar, and its reply frames follow the avatar's playback: avatar_stage.go). A reply the avatar does not
 	// answer in time, or one under way when the avatar goes away, is spoken as before from then on (avatar false).
 	routed, avatar bool
+	// lead is the start of the text it was given, on a call that negotiated the avatar, and tag the expression tag that
+	// text opened with ("" none), cut from it: what its expression is chosen from (avatar_expression.go).
+	lead, tag string
 }
 
 // ttsCallOutputRate returns the fixed call output rate announced in ready.output_rate when TTS is
@@ -79,8 +83,10 @@ func (c *conversation) newCallTTSBridge(tts TTSEndpoint, outRate int) *ttsBridge
 		speechURL:   tts.SpeechURL(),
 		apiKey:      tts.Key(),
 		model:       tts.Model(),
+		format:      tts.Format(),
 		voice:       tts.DefaultVoice(),
 		defaultRate: tts.SampleRate(),
+		noLanguage:  !tts.SendLanguage(),
 		logf:        c.logf,
 	})
 	return newTTSBridge(ttsBridgeConfig{
@@ -248,11 +254,11 @@ func (c *conversation) onTTSDone(gen uint64, cancelled bool, _ error) {
 }
 
 // ttsRoute decides, once, whether turn t is spoken by the avatar (mu held): it is when the avatar is live as the turn
-// starts.
+// starts and the app has not said it does not show it (avatarRoutes).
 func (c *conversation) ttsRoute(t *ttsCallTurn) bool {
 	if !t.routed {
 		t.routed = true
-		t.avatar = c.avatarLive()
+		t.avatar = c.avatarRoutes()
 	}
 	return t.avatar
 }
@@ -322,10 +328,16 @@ func (c *conversation) feedTTSLocked(e event) {
 		if startedAt.IsZero() {
 			startedAt = time.Now()
 		}
-		c.ttsTurns = append(c.ttsTurns, &ttsCallTurn{gen: gen, replyID: c.ttsCurReply, startedAt: startedAt, cancelCh: make(chan struct{})})
+		c.ttsTurns = append(c.ttsTurns, &ttsCallTurn{gen: gen, replyID: c.ttsCurReply, startedAt: startedAt, cancelCh: make(chan struct{}),
+			tag: e.tag})
 	}
 	if delta != "" {
 		c.tts.Feed(c.ttsCurGen, delta)
+		if c.av != nil {
+			if t := c.ttsTurnLocked(c.ttsCurGen); t != nil && utf8.RuneCountInString(t.lead) < avatarLeadMost {
+				t.lead += delta
+			}
+		}
 		if e.replace {
 			c.ttsFedText = e.text
 		} else {
