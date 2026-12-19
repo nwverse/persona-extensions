@@ -290,6 +290,13 @@ func TestV07App_MarkWrongDuringDailySuppressesAllLocalExitsUnder1sAndZeroResurre
 	if eFinal == nil || eFinal.Live() {
 		t.Fatalf("L0 entry resurrected after Daily finished: %+v", eFinal)
 	}
+	// The commit writes the pass's ledger (with the drained mark) before it publishes; the publish refresh reads it
+	// again (this app is not wired through init, so the test reads it the way that refresh does).
+	if disk, err := ledger.LoadState(dir); err != nil || disk.Rules["lr-app-wrong"] == nil ||
+		disk.Rules["lr-app-wrong"].Status != ledger.StatusRetired {
+		t.Fatalf("ledger-state.json rule was not retired after Daily LiveDelta drain (err %v)", err)
+	}
+	a.reloadLedger()
 	if a.ledgerSnapshot().Rules["lr-app-wrong"].Status != ledger.StatusRetired {
 		t.Fatalf("ledger rule was not retired after Daily LiveDelta drain: %+v", a.ledgerSnapshot().Rules["lr-app-wrong"])
 	}
