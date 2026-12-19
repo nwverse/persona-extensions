@@ -49,6 +49,7 @@ type AnalogyTraceRecord struct {
 	LatencyMS                int64          `json:"latency_ms"`
 	ModelCallsByID           map[string]int `json:"model_calls_by_id,omitempty"`
 	ForbiddenGPTCalls        int            `json:"forbidden_gpt_calls,omitempty"`
+	ForbiddenGPTBlocked      int            `json:"forbidden_gpt_blocked,omitempty"`
 	InTokens                 int            `json:"in_tokens,omitempty"`
 	OutTokens                int            `json:"out_tokens,omitempty"`
 	Warnings                 []string       `json:"warnings,omitempty"`
@@ -93,6 +94,11 @@ func DeterministicTraceID(now time.Time, sessionID, domain, fork string) string 
 	return "at-" + dayCompact + "-" + hex.EncodeToString(h.Sum(nil)[:6])
 }
 
+// HashSessionID returns a short content-free SHA-256 prefix of sessionID for trace correlation.
+func HashSessionID(sessionID string) string {
+	return hashSessionID(sessionID)
+}
+
 func hashSessionID(sessionID string) string {
 	s := strings.TrimSpace(sessionID)
 	if s == "" {
@@ -114,6 +120,25 @@ func AppendTrace(dataDir string, rec AnalogyTraceRecord) error {
 	}
 	defer rel()
 	return AppendTraceLocked(dataDir, rec)
+}
+
+// AppendTraceNonBlocking attempts to append one content-free trace record using
+// a non-blocking try-lock on analogy.lock so online tension_brief calls never
+// block on concurrent writers (CLI, feedback, ForgetSources). When the lock is
+// busy it returns (false, nil) and skips persisting this trace record.
+func AppendTraceNonBlocking(dataDir string, rec AnalogyTraceRecord) (bool, error) {
+	if strings.TrimSpace(dataDir) == "" {
+		return false, nil
+	}
+	rel, ok, err := TryAcquireFileLock(dataDir)
+	if err != nil || !ok {
+		return false, err
+	}
+	defer rel()
+	if err := AppendTraceLocked(dataDir, rec); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // AppendTraceLocked appends one content-free trace line to analogy-trace.jsonl.

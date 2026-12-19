@@ -236,37 +236,80 @@ func (a *app) execTensionBrief(ctx context.Context, req analogy.TensionBriefRequ
 
 	a.tensionBrief.init()
 
+	// Capture entry timestamp t0 and hard deadline before semaphore wait so queued
+	// time is deducted from budget_ms and counted in trace latency_ms.
+	if req.BudgetMS < analogy.MinBriefBudgetMS {
+		req.BudgetMS = analogy.DefaultBriefBudgetMS
+	} else if req.BudgetMS > analogy.MaxBriefBudgetMS {
+		req.BudgetMS = analogy.MaxBriefBudgetMS
+	}
+	t0 := nowFn().UTC()
+	budget := time.Duration(req.BudgetMS) * time.Millisecond
+	deadline := t0.Add(budget)
+	dir := a.tensionBriefDataDir()
+
+	degradeSaturated := func(warn string) (analogy.TensionBriefRunResult, error) {
+		resp := analogy.TensionBriefResponse{
+			SchemaVersion: analogy.TensionBriefSchemaVersion,
+			Mode:          mode,
+			Status:        analogy.BriefStatusDegraded,
+			TraceID:       analogy.DeterministicTraceID(t0, req.SessionID, req.Domain, req.CurrentFork),
+			Fork:          req.CurrentFork,
+			EvidenceGaps:  analogy.BuildEvidenceGaps(req.KnownEvidenceStates),
+			Analogies:     []analogy.GatedAnalogy{},
+			Warnings:      []string{warn},
+		}
+		raw, err := analogy.AssembleTensionBrief(&resp, req.MaxBytes)
+		if err != nil {
+			return analogy.TensionBriefRunResult{}, err
+		}
+		tr := analogy.AnalogyTraceRecord{
+			TraceID:           resp.TraceID,
+			RecordedAt:        t0.Format(time.RFC3339),
+			Day:               t0.Format("2006-01-02"),
+			SessionHash:       analogy.HashSessionID(req.SessionID),
+			Trigger:           req.Trigger,
+			Mode:              mode,
+			Domain:            req.Domain,
+			Status:            resp.Status,
+			Stage:             "none",
+			EvidenceGapsCount: len(resp.EvidenceGaps),
+			Bytes:             resp.Bytes,
+			SummaryFieldLeak:  analogy.HasForbiddenSummaryKey(raw),
+			LatencyMS:         max(int64(0), nowFn().UTC().Sub(t0).Milliseconds()),
+			Warnings:          append([]string(nil), resp.Warnings...),
+		}
+		if dir != "" {
+			_, _ = analogy.AppendTraceNonBlocking(dir, tr)
+		}
+		return analogy.TensionBriefRunResult{Response: resp, RawJSON: raw, Trace: tr}, nil
+	}
+
 	// Bound concurrent online tension_brief calls to tensionBriefMaxInFlight (2).
 	baseCtx := ctx
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
-	waitCtx, cancel := context.WithTimeout(baseCtx, time.Duration(req.BudgetMS)*time.Millisecond)
+	waitCtx, cancel := context.WithTimeout(baseCtx, budget)
 	defer cancel()
 
 	select {
 	case a.tensionBrief.sem <- struct{}{}:
 		defer func() { <-a.tensionBrief.sem }()
 	case <-waitCtx.Done():
-		now := nowFn().UTC()
-		resp := analogy.TensionBriefResponse{
-			SchemaVersion: analogy.TensionBriefSchemaVersion,
-			Mode:          mode,
-			Status:        analogy.BriefStatusDegraded,
-			TraceID:       analogy.DeterministicTraceID(now, req.SessionID, req.Domain, req.CurrentFork),
-			Fork:          req.CurrentFork,
-			EvidenceGaps:  analogy.BuildEvidenceGaps(req.KnownEvidenceStates),
-			Analogies:     []analogy.GatedAnalogy{},
-			Warnings:      []string{"analogy_concurrency_saturated"},
+		warn := "analogy_concurrency_saturated"
+		if baseCtx.Err() != nil {
+			warn = "analogy_context_canceled"
 		}
-		raw, err := analogy.AssembleTensionBrief(&resp, req.MaxBytes)
-		if err != nil {
-			return analogy.TensionBriefRunResult{}, err
-		}
-		return analogy.TensionBriefRunResult{Response: resp, RawJSON: raw}, nil
+		return degradeSaturated(warn)
 	}
 
-	dir := a.tensionBriefDataDir()
+	// Deduct semaphore wait from budget_ms; if remaining budget is below the minimum
+	// call threshold, degrade immediately without calling the model and record trace.
+	if deadline.Sub(nowFn().UTC()) < analogy.MinRemainingCallBudget {
+		return degradeSaturated("analogy_concurrency_saturated")
+	}
+
 	var mdl model.Model
 	if a != nil && a.c != nil {
 		mdl = a.c.Model
@@ -281,6 +324,8 @@ func (a *app) execTensionBrief(ctx context.Context, req analogy.TensionBriefRequ
 		MemoryGuard:     memGuard,
 		Cache:           a.tensionBrief.cache,
 		Now:             nowFn,
+		StartTime:       t0,
+		Deadline:        deadline,
 		PersistTrace:    dir != "",
 	})
 }
@@ -303,11 +348,8 @@ func (a *app) memoryLedgerFeedback(ctx context.Context, raw json.RawMessage) (an
 	}
 	mode := cfg.EffectiveStanceV2Mode()
 	if mode == curate.StanceV2Off {
-		return &analogy.LedgerFeedbackResponse{
-			BatchID:       p.BatchID,
-			Mode:          curate.StanceV2Off,
-			AppliedToLive: false,
-		}, nil
+		resp := analogy.RejectAllFeedbackModeOff(p)
+		return &resp, nil
 	}
 
 	dir := a.tensionBriefDataDir()

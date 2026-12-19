@@ -82,6 +82,7 @@ type HealthReport struct {
 	PeakVmRSSMiB          int64          `json:"peak_vm_rss_mib"`
 	ModelCallsByID        map[string]int `json:"model_calls_by_id"`
 	ForbiddenGPTCalls     int            `json:"forbidden_gpt_calls"`
+	ForbiddenGPTBlocked   int            `json:"forbidden_gpt_blocked,omitempty"`
 	TokensIn7D            int            `json:"tokens_in_7d"`
 	TokensOut7D           int            `json:"tokens_out_7d"`
 
@@ -165,6 +166,7 @@ func BuildHealthReport(dataDir string, days int, now time.Time) (HealthReport, e
 				}
 			}
 		}
+		rep.ForbiddenGPTBlocked += m.ForbiddenGPTBlocked
 		rep.TokensIn7D += m.TokensIn
 		rep.TokensOut7D += m.TokensOut
 	}
@@ -301,6 +303,7 @@ func BuildHealthReport(dataDir string, days int, now time.Time) (HealthReport, e
 				}
 			}
 		}
+		rep.ForbiddenGPTBlocked += m.ForbiddenGPTBlocked
 		rep.TokensIn7D += m.TokensIn
 		rep.TokensOut7D += m.TokensOut
 	}
@@ -408,6 +411,9 @@ func BuildHealthReport(dataDir string, days int, now time.Time) (HealthReport, e
 		}
 		if tr.ForbiddenGPTCalls > 0 {
 			rep.ForbiddenGPTCalls += tr.ForbiddenGPTCalls
+		}
+		if tr.ForbiddenGPTBlocked > 0 {
+			rep.ForbiddenGPTBlocked += tr.ForbiddenGPTBlocked
 		}
 		rep.TokensIn7D += tr.InTokens
 		rep.TokensOut7D += tr.OutTokens

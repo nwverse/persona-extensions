@@ -137,6 +137,59 @@ func AcquireFileLock(dataDir string) (func(), error) {
 	}, nil
 }
 
+// TryAcquireFileLock attempts to acquire both the in-process mutex and an
+// OS-level non-blocking advisory lock (LOCK_EX|LOCK_NB) on analogy.lock.
+// It NEVER blocks: when either lock is currently held, it immediately returns
+// (nil, false, nil) so online read paths stay non-blocking.
+func TryAcquireFileLock(dataDir string) (func(), bool, error) {
+	sub := StoreDir(dataDir)
+	if sub == "" {
+		return nil, false, errors.New("analogy lock dir is empty")
+	}
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		return nil, false, fmt.Errorf("mkdir %s for analogy lock: %w", sub, err)
+	}
+	_ = os.Chmod(sub, 0o700)
+	lp := filepath.Join(sub, LockFile)
+	if abs, err := filepath.Abs(lp); err == nil {
+		lp = abs
+	}
+	mu := lockMutexFor(lp)
+	if !mu.TryLock() {
+		return nil, false, nil
+	}
+
+	f, err := os.OpenFile(lp, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		mu.Unlock()
+		return nil, false, fmt.Errorf("open %s: %w", LockFile, err)
+	}
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		_ = f.Close()
+		mu.Unlock()
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("flock non-blocking %s: %w", LockFile, err)
+	}
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			_ = f.Close()
+			mu.Unlock()
+		})
+	}, true, nil
+}
+
 // corruptLineMeta stores strictly content-free diagnostic metadata for a skipped
 // corrupt JSONL line. It NEVER stores raw text, actors, rationales, or source refs.
 type corruptLineMeta struct {

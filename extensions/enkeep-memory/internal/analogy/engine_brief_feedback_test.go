@@ -745,6 +745,76 @@ func TestAdaptiveTwoStage_UnknownSoftFeatureAlwaysPasses(t *testing.T) {
 			t.Fatalf("unexpected brief outcome: %+v", res.Response)
 		}
 	})
+
+	// Subtest 3: >4 unknown-soft frames MUST NOT be starved out of Top-20 by
+	// populated known-matching distractors.
+	t.Run("more_than_four_unknown_frames_never_starved", func(t *testing.T) {
+		var frames []Frame
+		for i := 0; i < 130; i++ {
+			fr := makeSyntheticFrame(
+				fmt.Sprintf("frm-known-%03d", i),
+				fmt.Sprintf("pos2-known-%03d", i),
+				DomainWork,
+				"2026-12",
+				fmt.Sprintf("proj-k-%03d", i),
+				OutcomeHeld,
+				SoftFeatures{
+					Reversibility:     ReversibilityIrreversible,
+					IncentiveMismatch: SoftYes,
+					ProxyMetricRisk:   SoftYes,
+					TimeHorizon:       HorizonLong,
+					TensionTerms:      []string{"vendor", "lock-in"},
+				},
+			)
+			fr.UpdatedAt = "2026-12-18T12:00:00Z"
+			frames = append(frames, fr)
+		}
+		wantUnknown := make(map[string]bool)
+		for i := 0; i < 6; i++ {
+			fid := fmt.Sprintf("frm-unk-many-%02d", i)
+			wantUnknown[fid] = true
+			fr := makeSyntheticFrame(
+				fid,
+				fmt.Sprintf("pos2-unk-many-%02d", i),
+				DomainWork,
+				"2026-08",
+				fmt.Sprintf("proj-u-%02d", i),
+				OutcomeUnknown,
+				SoftFeatures{
+					Reversibility:     SoftUnknown,
+					IncentiveMismatch: SoftUnknown,
+					ProxyMetricRisk:   SoftUnknown,
+					TimeHorizon:       SoftUnknown,
+					TensionTerms:      []string{"audit", "governance"},
+				},
+			)
+			fr.TensionA = "quarterly velocity"
+			fr.TensionB = "governance control"
+			fr.UpdatedAt = "2026-08-01T10:00:00Z"
+			frames = append(frames, fr)
+		}
+
+		req := TensionBriefRequest{
+			Contribution:    "memory",
+			Domain:          DomainWork,
+			CurrentFork:     "Should we sign an irreversible vendor lock-in contract driven by short-term incentive KPIs?",
+			TensionPoles:    []string{"delivery velocity", "vendor lock-in"},
+			HardConstraints: []string{"irreversible compliance audit"},
+		}
+		top := CoarseFilterFrames(frames, req, DefaultCoarseTopK)
+		if len(top) != DefaultCoarseTopK {
+			t.Fatalf("coarse top len = %d, want %d", len(top), DefaultCoarseTopK)
+		}
+		found := 0
+		for _, f := range top {
+			if wantUnknown[f.FrameID] {
+				found++
+			}
+		}
+		if found != len(wantUnknown) {
+			t.Fatalf("unknown-soft survival = %d/%d; expected all 6 (>4) unknown-soft frames in Top-20", found, len(wantUnknown))
+		}
+	})
 }
 
 func TestLedgerFeedback_IdempotentAuthAndShadowIsolation(t *testing.T) {
@@ -1395,11 +1465,23 @@ func TestN1_FrameVersionReplacementMigratesRulerSupportAndIdempotentRepeatAppend
 	if len(rulSnap.Rulers) != 1 || rulSnap.Rulers[0].Status != RulerStatusActive {
 		t.Fatalf("ruler must remain active after in-place frame version migration, got %+v", rulSnap.Rulers)
 	}
+	if rulSnap.Rulers[0].DistinctContexts != 2 {
+		t.Fatalf("ruler distinct_contexts = %d, want 2 after version migration", rulSnap.Rulers[0].DistinctContexts)
+	}
 	if got := strings.Join(rulSnap.Rulers[0].SupportingFrames, ","); got != "frm-n1-a-v2,frm-n1-b-v1" {
 		t.Fatalf("ruler supporting_frames = %q, want frm-n1-a-v2,frm-n1-b-v1", got)
 	}
 
-	// Repeat append of identical FrameID MUST be idempotent.
+	// Repeat append of identical FrameID MUST be idempotent and perform ZERO writes to rulers.json.
+	rulPath := RulersPath(dir)
+	rulBeforeBytes, err := os.ReadFile(rulPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pastTime := time.Now().Add(-5 * time.Second).Truncate(time.Second)
+	if err := os.Chtimes(rulPath, pastTime, pastTime); err != nil {
+		t.Fatal(err)
+	}
 	if err := AppendFrameAndSaveLocked(dir, fAv2, fAv2.PositionID, "fp-a2", now.Add(2*time.Minute)); err != nil {
 		t.Fatalf("repeat AppendFrameAndSaveLocked: %v", err)
 	}
@@ -1407,9 +1489,23 @@ func TestN1_FrameVersionReplacementMigratesRulerSupportAndIdempotentRepeatAppend
 	if len(frames2) != len(frames) {
 		t.Fatalf("repeat append changed frame count: %d -> %d", len(frames), len(frames2))
 	}
+	rulInfoAfter, err := os.Stat(rulPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rulInfoAfter.ModTime().Equal(pastTime) {
+		t.Fatalf("repeat append unexpectedly rewrote rulers.json: mtime %v -> %v", pastTime, rulInfoAfter.ModTime())
+	}
+	rulAfterBytes, err := os.ReadFile(rulPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rulBeforeBytes) != string(rulAfterBytes) {
+		t.Fatal("repeat append mutated rulers.json contents")
+	}
 	rulSnap2, _ := LoadRulers(dir)
-	if rulSnap2.Rulers[0].Status != RulerStatusActive {
-		t.Fatalf("repeat append altered ruler status to %q", rulSnap2.Rulers[0].Status)
+	if rulSnap2.Rulers[0].Status != RulerStatusActive || rulSnap2.Rulers[0].DistinctContexts != 2 {
+		t.Fatalf("repeat append altered ruler: %+v", rulSnap2.Rulers[0])
 	}
 }
 
@@ -1562,6 +1658,463 @@ func TestN6_DirectoryPermissionsTightenedTo0700AndTerminalStatusReconcile(t *tes
 				t.Fatalf("post-reconcile audit for %s: findings=%+v err=%v", st, findings, err)
 			}
 		})
+	}
+}
+
+func TestNegativeTransfer_NormalizedExactMatchWithoutOverBlocking(t *testing.T) {
+	records := []NegativeTransferRecord{
+		{FrameID: "frm-nt-1", TargetTension: "cost vs speed"},
+		{FrameID: "frm-nt-1", TargetTension: "Should we outsource core billing?"},
+	}
+	// Exact fork match with case/whitespace variants MUST block.
+	if blocked, _ := IsNegativeTransferBlocked(records, "frm-nt-1", "  SHOULD   WE OUTSOURCE CORE BILLING? ", nil); !blocked {
+		t.Fatal("normalized case/whitespace fork variant must still be blocked")
+	}
+	// Exact normalized poles match (including reversed pole order) MUST block.
+	if blocked, _ := IsNegativeTransferBlocked(records, "frm-nt-1", "Unrelated wording", []string{"SPEED", "  Cost "}); !blocked {
+		t.Fatal("normalized poles exact match must be blocked")
+	}
+	// Unrelated fork that merely shares tokens ("cost" and "speed") MUST NOT be over-blocked.
+	if blocked, _ := IsNegativeTransferBlocked(records, "frm-nt-1", "Should we tune staging cloud cost and CI build speed?", []string{"staging cost", "build throughput"}); blocked {
+		t.Fatal("unrelated fork sharing tokens must not be over-blocked by substring/token subset")
+	}
+	// Substring of fork MUST NOT over-block a different question.
+	if blocked, _ := IsNegativeTransferBlocked(records, "frm-nt-1", "Should we outsource core billing and also redesign support?", nil); blocked {
+		t.Fatal("superstring fork must not be over-blocked under normalized exact equality")
+	}
+}
+
+func TestLedgerFeedback_Step2FailureRetryDoesNotLoseEvent(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 19, 16, 0, 0, 0, time.UTC)
+
+	// Seed a held stance-v2 position + 2 frames + 1 active ruler.
+	relSV2, err := stancev2.AcquireFileLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, posSnap, _, err := stancev2.AppendAndFoldIncrementalLocked(context.Background(), dir, []stancev2.StanceEvent{
+		{
+			Kind:           stancev2.EventKindExtract,
+			Day:            "2026-12-10",
+			RecordedAt:     "2026-12-10T09:00:00Z",
+			Source:         "S1",
+			Ref:            "chats/retry-seed",
+			Domain:         DomainWork,
+			Topic:          "queue migration",
+			SpeechAct:      stancev2.ActDecide,
+			EpistemicAuth:  stancev2.AuthVerifiedSelf,
+			Commitment:     stancev2.CommitHardDecision,
+			ReactionQuote:  "Keep event queue self-hosted for audit retention.",
+			Proposition:    "Keep event queue self-hosted for audit retention.",
+			LinkerRelation: stancev2.RelNew,
+		},
+	}, now)
+	relSV2()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var posID string
+	for id := range posSnap.Positions {
+		posID = id
+	}
+
+	f1 := makeSyntheticFrame("frm-retry-0001", posID, DomainWork, "2026-10", "proj-alpha", OutcomeHeld, SoftFeatures{})
+	f2 := makeSyntheticFrame("frm-retry-0002", "pos2-retry-other", DomainWork, "2026-11", "proj-beta", OutcomeHeld, SoftFeatures{})
+	relAn, err := AcquireFileLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendFrameAndSaveLocked(dir, f1, f1.PositionID, "fp1", now); err != nil {
+		relAn()
+		t.Fatal(err)
+	}
+	if err := AppendFrameAndSaveLocked(dir, f2, f2.PositionID, "fp2", now); err != nil {
+		relAn()
+		t.Fatal(err)
+	}
+	if err := SaveRulersLocked(dir, &RulersSnapshot{
+		Version:   StateVersion,
+		UpdatedAt: now.Format(time.RFC3339),
+		Rulers: []*Ruler{{
+			RulerID:          "rlr-retry-0001",
+			Domain:           DomainWork,
+			Principle:        "Keep regulated queues inside owned boundaries",
+			FailureBoundary:  "Fails when certified escrow guarantees rollback",
+			SupportingFrames: []string{f1.FrameID, f2.FrameID},
+			DistinctContexts: 2,
+			Status:           RulerStatusActive,
+			CreatedAt:        "2026-11-15T10:00:00Z",
+			UpdatedAt:        "2026-11-15T10:00:00Z",
+		}},
+	}); err != nil {
+		relAn()
+		t.Fatal(err)
+	}
+	relAn()
+
+	batch := LedgerFeedbackRequest{
+		Contribution: "memory",
+		BatchID:      "batch-retry-0001",
+		SessionID:    "sess-retry-1",
+		Trigger:      FeedbackTriggerExplicitConfirm,
+		EmittedAt:    now.Format(time.RFC3339),
+		Auth: FeedbackAuth{
+			ActorRole:   FeedbackActorOwner,
+			OriginType:  FeedbackOriginDirectUserTurn,
+			HubVerified: true,
+		},
+		Events: []LedgerFeedbackEvent{
+			{
+				IdempotencyKey: "idem-retry-supersede-0001",
+				EventType:      FeedbackEventExplicitSupersede,
+				Domain:         DomainWork,
+				RecordedAt:     now.Format(time.RFC3339),
+				SourceRef:      "conv/sess-retry-1#turn=5",
+				OwnerQuote:     "After side-by-side comparison, move non-regulated staging queue to managed broker.",
+				ExplicitSupersede: &ExplicitSupersedePayload{
+					TargetID:        posID,
+					Basis:           stancev2.SupersedeBasisSideBySideConfirmed,
+					SideBySideShown: true,
+					NewProposition:  "Use managed broker for non-regulated staging queue only.",
+				},
+			},
+			{
+				IdempotencyKey: "idem-retry-negtrans-0002",
+				EventType:      FeedbackEventNegativeTransfer,
+				Domain:         DomainWork,
+				RecordedAt:     now.Format(time.RFC3339),
+				SourceRef:      "conv/sess-retry-1#turn=6",
+				OwnerQuote:     "This analogy does not apply to ephemeral staging queues.",
+				NegativeTransfer: &NegativeTransferPayload{
+					FrameID:        f1.FrameID,
+					TargetTension:  "Should we use a managed broker for staging?",
+					Reason:         "Staging is stateless and exempt from retention rules",
+					BreakCondition: "Fails for stateless staging queues with zero retention requirement",
+				},
+			},
+		},
+	}
+
+	// Inject a Step 2 failure BEFORE stance-v2 commit.
+	injectedErr := errors.New("simulated step2 stance-v2 commit failure")
+	testBeforeStanceV2Commit = func(_ context.Context, _ []stancev2.StanceEvent) error {
+		return injectedErr
+	}
+	defer func() { testBeforeStanceV2Commit = nil }()
+
+	_, err = ApplyLedgerFeedback(context.Background(), dir, "shadow", batch, FeedbackOptions{Now: func() time.Time { return now }})
+	if !errors.Is(err, injectedErr) {
+		t.Fatalf("first attempt err = %v, want injected step2 error", err)
+	}
+	// Idempotency commit index MUST NOT have recorded keys yet.
+	fbBeforeRetry, _, err := LoadLedgerFeedbackReadOnly(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fbBeforeRetry) != 0 {
+		t.Fatalf("ledger-feedback.jsonl committed %d records despite Step 2 failure, want 0", len(fbBeforeRetry))
+	}
+
+	// Clear fault injection and retry the exact same batch.
+	testBeforeStanceV2Commit = nil
+	retryResp, err := ApplyLedgerFeedback(context.Background(), dir, "shadow", batch, FeedbackOptions{Now: func() time.Time { return now.Add(time.Second) }})
+	if err != nil {
+		t.Fatalf("retry ApplyLedgerFeedback failed: %v", err)
+	}
+	if retryResp.Accepted != 2 || retryResp.Deduped != 0 || retryResp.AppliedToLive {
+		t.Fatalf("retry receipt = %+v, want accepted=2 deduped=0 applied_to_live=false", retryResp)
+	}
+
+	// Verify stance-v2 supersede landed, negative-transfers has no duplicates, and ruler CE applied once.
+	posAfter, err := stancev2.LoadPositions(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if posAfter.Positions[posID] == nil || posAfter.Positions[posID].Status != stancev2.PosSuperseded {
+		t.Fatalf("target position after retry = %+v, want superseded", posAfter.Positions[posID])
+	}
+	negAfter, _, err := LoadNegativeTransfersReadOnly(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(negAfter) != 1 {
+		t.Fatalf("negative-transfers count after retry = %d, want 1 (no duplicate)", len(negAfter))
+	}
+	rulAfter, err := LoadRulers(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rulAfter.Rulers) != 1 || len(rulAfter.Rulers[0].CounterexampleIDs) != 1 || rulAfter.Rulers[0].ConsecutiveFails != 1 {
+		t.Fatalf("ruler counterexamples after retry = %+v, want 1 CE and 1 fail", rulAfter.Rulers)
+	}
+	fbAfterRetry, _, err := LoadLedgerFeedbackReadOnly(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fbAfterRetry) != 2 {
+		t.Fatalf("ledger-feedback.jsonl count after retry = %d, want 2", len(fbAfterRetry))
+	}
+
+	// Third delivery of identical batch MUST now be deduped with zero side effects.
+	thirdResp, err := ApplyLedgerFeedback(context.Background(), dir, "shadow", batch, FeedbackOptions{Now: func() time.Time { return now.Add(2 * time.Second) }})
+	if err != nil {
+		t.Fatalf("third delivery err: %v", err)
+	}
+	if thirdResp.Accepted != 0 || thirdResp.Deduped != 2 {
+		t.Fatalf("third delivery receipt = %+v, want accepted=0 deduped=2", thirdResp)
+	}
+}
+
+func TestForbiddenGPTBlockedVsActualForbiddenCall(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 19, 17, 0, 0, 0, time.UTC)
+
+	f1 := makeSyntheticFrame("frm-gpt-0001", "pos2-gpt-1", DomainWork, "2026-11", "proj-alpha", OutcomeHeld, SoftFeatures{})
+	rel, err := AcquireFileLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendFrameAndSaveLocked(dir, f1, f1.PositionID, "fp1", now); err != nil {
+		rel()
+		t.Fatal(err)
+	}
+	rel()
+
+	req := TensionBriefRequest{
+		Contribution: "memory",
+		Domain:       DomainWork,
+		CurrentFork:  "Should we move our core billing ledger to a third-party vendor?",
+	}
+
+	// 1. Nil route and GPT-only route are pre-call blocks -> ForbiddenGPTBlocked (NOT ForbiddenGPTCalls).
+	resNil, err := RunTensionBrief(context.Background(), dir, &fakeBriefModel{}, nil, req, EngineOptions{
+		Mode:         "shadow",
+		Now:          func() time.Time { return now },
+		PersistTrace: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resNil.Trace.ForbiddenGPTBlocked != 1 || resNil.Trace.ForbiddenGPTCalls != 0 {
+		t.Fatalf("nil route trace = blocked:%d calls:%d, want 1/0", resNil.Trace.ForbiddenGPTBlocked, resNil.Trace.ForbiddenGPTCalls)
+	}
+
+	resGPTOnly, err := RunTensionBrief(context.Background(), dir, &fakeBriefModel{}, &model.Route{Primary: []string{"gpt-5"}}, req, EngineOptions{
+		Mode:         "shadow",
+		Now:          func() time.Time { return now.Add(time.Second) },
+		PersistTrace: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resGPTOnly.Trace.ForbiddenGPTBlocked != 1 || resGPTOnly.Trace.ForbiddenGPTCalls != 0 {
+		t.Fatalf("gpt-only route trace = blocked:%d calls:%d, want 1/0", resGPTOnly.Trace.ForbiddenGPTBlocked, resGPTOnly.Trace.ForbiddenGPTCalls)
+	}
+
+	// Report MUST keep ForbiddenGPTCalls==0 and AuditOK==true for pre-call route blocks.
+	repClean, err := BuildHealthReport(dir, 7, now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repClean.ForbiddenGPTCalls != 0 || repClean.ForbiddenGPTBlocked != 2 || !repClean.AuditOK {
+		t.Fatalf("pre-call blocked report = calls:%d blocked:%d audit_ok:%v findings:%+v",
+			repClean.ForbiddenGPTCalls, repClean.ForbiddenGPTBlocked, repClean.AuditOK, repClean.AuditFindings)
+	}
+
+	// 2. Actual post-response forbidden model ("gpt-5") MUST increment ForbiddenGPTCalls and fail AuditOK.
+	rogueMdl := &fakeBriefModel{modelID: "gpt-5"}
+	resRogue, err := RunTensionBrief(context.Background(), dir, rogueMdl, testNonGPTRoute(), req, EngineOptions{
+		Mode:         "shadow",
+		Now:          func() time.Time { return now.Add(2 * time.Second) },
+		PersistTrace: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resRogue.Trace.ForbiddenGPTCalls != 1 || resRogue.Trace.ForbiddenGPTBlocked != 0 {
+		t.Fatalf("rogue model response trace = calls:%d blocked:%d, want 1/0", resRogue.Trace.ForbiddenGPTCalls, resRogue.Trace.ForbiddenGPTBlocked)
+	}
+	repRogue, err := BuildHealthReport(dir, 7, now.Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repRogue.ForbiddenGPTCalls != 1 || repRogue.AuditOK {
+		t.Fatalf("rogue model report = calls:%d audit_ok:%v, want calls=1 audit_ok=false", repRogue.ForbiddenGPTCalls, repRogue.AuditOK)
+	}
+}
+
+func TestOnlineTrace_NonBlockingWhenLockHeld(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 19, 17, 30, 0, 0, time.UTC)
+
+	// Hold analogy.lock while calling RunTensionBrief with PersistTrace=true.
+	rel, err := AcquireFileLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now()
+	res, err := RunTensionBrief(context.Background(), dir, &fakeBriefModel{}, testNonGPTRoute(), TensionBriefRequest{
+		Contribution: "memory",
+		Domain:       DomainHealth,
+		CurrentFork:  "Should we switch medication dosage?",
+	}, EngineOptions{
+		Mode:         "shadow",
+		Now:          func() time.Time { return now },
+		PersistTrace: true,
+	})
+	elapsed := time.Since(t0)
+	rel()
+
+	if err != nil {
+		t.Fatalf("RunTensionBrief under held lock err: %v", err)
+	}
+	if res.Response.Status != BriefStatusNoAnalogy || res.Response.NoAnalogyReason != NoAnalogyDomainHealthBlocked {
+		t.Fatalf("unexpected response: %+v", res.Response)
+	}
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("online trace write blocked while lock was held: elapsed=%v", elapsed)
+	}
+	traces, _, err := LoadTracesReadOnly(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(traces) != 0 {
+		t.Fatalf("expected trace write skipped when lock busy, got %d traces", len(traces))
+	}
+
+	// Once lock is released, trace persists normally.
+	if _, err := RunTensionBrief(context.Background(), dir, &fakeBriefModel{}, testNonGPTRoute(), TensionBriefRequest{
+		Contribution: "memory",
+		Domain:       DomainHealth,
+		CurrentFork:  "Should we switch medication dosage?",
+	}, EngineOptions{
+		Mode:         "shadow",
+		Now:          func() time.Time { return now.Add(time.Second) },
+		PersistTrace: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tracesAfter, _, err := LoadTracesReadOnly(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tracesAfter) != 1 {
+		t.Fatalf("expected 1 trace persisted once lock free, got %d", len(tracesAfter))
+	}
+}
+
+func TestConflictPairs_PrivacyKeywordRecheckBothSides(t *testing.T) {
+	positions := map[string]*stancev2.Position{
+		"pos2-priv-a": {
+			PositionID:       "pos2-priv-a",
+			Domain:           DomainWork,
+			Topic:            "storage migration",
+			Proposition:      "Keep primary search index in-house for predictable latency.",
+			Projects:         []string{"proj-alpha"},
+			Status:           stancev2.PosContested,
+			ContestedWithIDs: []string{"pos2-priv-b"},
+			UpdatedAt:        "2026-12-10T10:00:00Z",
+		},
+		"pos2-priv-b": {
+			PositionID:       "pos2-priv-b",
+			Domain:           DomainWork,
+			Topic:            "storage migration",
+			Proposition:      "Adopt hosted search index for Q1 peak load.",
+			Condition:        "Only when secret-codename-zeta audit passes.",
+			Projects:         []string{"proj-alpha"},
+			Status:           stancev2.PosContested,
+			ContestedWithIDs: []string{"pos2-priv-a"},
+			UpdatedAt:        "2026-12-11T10:00:00Z",
+		},
+	}
+	req := TensionBriefRequest{
+		Contribution: "memory",
+		Domain:       DomainWork,
+		Projects:     []string{"proj-alpha"},
+		CurrentFork:  "Should we migrate the primary search index?",
+	}
+
+	if pairs := BuildConflictPairs(req, positions); len(pairs) != 1 {
+		t.Fatalf("without private keywords expected 1 conflict pair, got %d", len(pairs))
+	}
+	// Newly added keyword matching side B's condition MUST suppress the entire pair.
+	if pairs := BuildConflictPairs(req, positions, "secret-codename-zeta"); len(pairs) != 0 {
+		t.Fatalf("private keyword on side B leaked conflict pair: %+v", pairs)
+	}
+	// Newly added keyword matching side A's proposition MUST also suppress the entire pair.
+	if pairs := BuildConflictPairs(req, positions, "predictable latency"); len(pairs) != 0 {
+		t.Fatalf("private keyword on side A leaked conflict pair: %+v", pairs)
+	}
+}
+
+func TestLedgerFeedback_OnModeAppliedToLiveFalseAndOffModeExplicitReject(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 19, 17, 45, 0, 0, time.UTC)
+
+	batch := LedgerFeedbackRequest{
+		Contribution: "memory",
+		BatchID:      "batch-mode-0001",
+		SessionID:    "sess-mode-1",
+		Trigger:      FeedbackTriggerTopicClose,
+		EmittedAt:    now.Format(time.RFC3339),
+		Auth: FeedbackAuth{
+			ActorRole:   FeedbackActorOwner,
+			OriginType:  FeedbackOriginDirectUserTurn,
+			HubVerified: true,
+		},
+		Events: []LedgerFeedbackEvent{
+			{
+				IdempotencyKey: "idem-mode-off-00000001",
+				EventType:      FeedbackEventNegativeTransfer,
+				Domain:         DomainWork,
+				RecordedAt:     now.Format(time.RFC3339),
+				OwnerQuote:     "Do not transfer this analogy to stateless staging.",
+				NegativeTransfer: &NegativeTransferPayload{
+					FrameID:       "frm-mode-1",
+					TargetTension: "staging vs prod",
+					Reason:        "Stateless staging has no audit lock-in",
+				},
+			},
+			{
+				IdempotencyKey: "idem-mode-off-00000002",
+				EventType:      FeedbackEventConfirmedDecision,
+				Domain:         DomainWork,
+				RecordedAt:     now.Format(time.RFC3339),
+				OwnerQuote:     "Keep audit logs immutable for 12 months.",
+				ConfirmedDecision: &ConfirmedDecisionPayload{
+					Topic:       "audit retention",
+					Proposition: "Keep audit logs immutable for 12 months.",
+					Commitment:  stancev2.CommitHardDecision,
+				},
+			},
+		},
+	}
+
+	// mode == "off" MUST explicitly reject every event with stance_v2_mode_off and write ZERO files.
+	offResp, err := ApplyLedgerFeedback(context.Background(), dir, "off", batch, FeedbackOptions{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatalf("mode=off ApplyLedgerFeedback err: %v", err)
+	}
+	if offResp.AppliedToLive || offResp.Accepted != 0 || len(offResp.Rejected) != 2 {
+		t.Fatalf("mode=off receipt = %+v, want applied_to_live=false accepted=0 rejected=2", offResp)
+	}
+	for i, rj := range offResp.Rejected {
+		if rj.Code != FeedbackRejectModeOff || rj.IdempotencyKey != batch.Events[i].IdempotencyKey {
+			t.Fatalf("mode=off rejection[%d] = %+v, want code=%s key=%s", i, rj, FeedbackRejectModeOff, batch.Events[i].IdempotencyKey)
+		}
+	}
+	if HasStoreDir(dir) {
+		t.Fatal("mode=off ApplyLedgerFeedback unexpectedly created analogy directory")
+	}
+
+	// mode == "on" MUST STILL return applied_to_live=false until live state cutover exists.
+	onResp, err := ApplyLedgerFeedback(context.Background(), dir, "on", batch, FeedbackOptions{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatalf("mode=on ApplyLedgerFeedback err: %v", err)
+	}
+	if onResp.AppliedToLive || onResp.Accepted != 2 {
+		t.Fatalf("mode=on receipt = %+v, want applied_to_live=false accepted=2", onResp)
 	}
 }
 

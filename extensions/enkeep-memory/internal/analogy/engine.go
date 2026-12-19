@@ -34,12 +34,15 @@ var gateSystemPrompt string
 var gateSchemaBytes []byte
 
 const (
-	analogyMatchModelStep  = "analogy_match"
-	analogyGateModelStep   = "analogy_gate"
-	defaultMatchMaxTokens  = 512
-	defaultGateMaxTokens   = 1024
-	maxGateCandidates      = 4
-	minRemainingCallBudget = 150 * time.Millisecond
+	analogyMatchModelStep = "analogy_match"
+	analogyGateModelStep  = "analogy_gate"
+	defaultMatchMaxTokens = 512
+	defaultGateMaxTokens  = 1024
+	maxGateCandidates     = 4
+
+	// MinRemainingCallBudget is the minimum remaining budget required to attempt
+	// a model call; requests with less remaining time degrade immediately.
+	MinRemainingCallBudget = 150 * time.Millisecond
 )
 
 type fileFP struct {
@@ -191,6 +194,8 @@ type EngineOptions struct {
 	YieldFunc         func() bool
 	Cache             *SnapshotCache
 	Now               func() time.Time
+	StartTime         time.Time // optional caller entry timestamp (t0) for end-to-end latency and budget tracking
+	Deadline          time.Time // optional caller entry deadline (t0 + budget_ms) so queued time is deducted
 	PersistTrace      bool
 }
 
@@ -331,34 +336,29 @@ func CoarseFilterFrames(candidates []Frame, req TensionBriefRequest, topK int) [
 		}
 
 		sc := hits * 20
-		// Soft-feature compatibility: "unknown" ALWAYS passes neutrally (zero penalty);
-		// matching known cues add a modest boost, and known non-matches are never hard-dropped.
+		// Soft-feature compatibility: "unknown" is scored identically to a known match
+		// so unknown-soft frames never suffer a score disadvantage against populated
+		// distractors, while known non-matches are never hard-dropped.
 		if queryIrreversible {
 			switch sf.Reversibility {
-			case ReversibilityIrreversible, ReversibilityCostly:
+			case ReversibilityIrreversible, ReversibilityCostly, SoftUnknown:
 				sc += 10
-			case SoftUnknown:
-				sc += 6 // unknown passes unconditionally without penalty
 			}
 		} else if sf.Reversibility == SoftUnknown {
 			sc += 2
 		}
 		if queryIncentive {
 			switch sf.IncentiveMismatch {
-			case SoftYes:
+			case SoftYes, SoftUnknown:
 				sc += 10
-			case SoftUnknown:
-				sc += 6
 			}
 		} else if sf.IncentiveMismatch == SoftUnknown {
 			sc += 2
 		}
 		if queryProxy {
 			switch sf.ProxyMetricRisk {
-			case SoftYes:
+			case SoftYes, SoftUnknown:
 				sc += 10
-			case SoftUnknown:
-				sc += 6
 			}
 		} else if sf.ProxyMetricRisk == SoftUnknown {
 			sc += 2
@@ -409,13 +409,26 @@ func CoarseFilterFrames(candidates []Frame, req TensionBriefRequest, topK int) [
 	}
 
 	// Slot budget:
-	//  - Primary top structural/tension-scored pool (up to 60% of topK = 12)
-	//  - Guaranteed unknown-soft-feature pool (up to 20% = 4) so unknown-soft frames
-	//    are never starved by distractors with populated soft features
-	//  - Guaranteed newest / highest-verification (held) fallback pool (up to 20% = 4)
-	//  - Fill any remaining slots from primary ranked pool.
-	unknownSlots := max(2, topK/5)
+	//  - Guaranteed newest / highest-verification (held) fallback pool (20% of topK = 4)
+	//  - Guaranteed unknown-soft-feature pool (scales from 20% up to 50% of topK when
+	//    more than 4 unknown-soft frames exist) so >4 unknown-soft frames are not
+	//    starved out of Top-20 by populated known-match distractors
+	//  - Primary top structural/tension-scored pool (remaining slots)
+	//  - Fill any unused slots from primary ranked pool.
+	unknownCount := 0
+	for _, s := range scored {
+		if s.hasUnknown {
+			unknownCount++
+		}
+	}
 	fallbackSlots := max(2, topK/5)
+	unknownSlots := max(2, topK/5)
+	if unknownCount > unknownSlots {
+		unknownSlots = min(unknownCount, topK/2)
+	}
+	if unknownSlots > topK-fallbackSlots {
+		unknownSlots = max(0, topK-fallbackSlots)
+	}
 	primarySlots := topK - unknownSlots - fallbackSlots
 	if primarySlots < 1 {
 		primarySlots = topK
@@ -498,18 +511,21 @@ func RunTensionBrief(
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	start := nowFn().UTC()
-	nowStr := start.Format(time.RFC3339)
+	entryStart := opts.StartTime.UTC()
+	if entryStart.IsZero() {
+		entryStart = nowFn().UTC()
+	}
+	nowStr := entryStart.Format(time.RFC3339)
 
 	mode := strings.ToLower(strings.TrimSpace(opts.Mode))
 	if mode != "on" {
 		mode = "shadow"
 	}
-	traceID := DeterministicTraceID(start, req.SessionID, req.Domain, req.CurrentFork)
+	traceID := DeterministicTraceID(entryStart, req.SessionID, req.Domain, req.CurrentFork)
 	trace := AnalogyTraceRecord{
 		TraceID:     traceID,
 		RecordedAt:  nowStr,
-		Day:         start.Format("2006-01-02"),
+		Day:         entryStart.Format("2006-01-02"),
 		SessionHash: hashSessionID(req.SessionID),
 		Trigger:     req.Trigger,
 		Mode:        mode,
@@ -547,11 +563,11 @@ func RunTensionBrief(
 		trace.EvidenceGapsCount = len(resp.EvidenceGaps)
 		trace.Bytes = resp.Bytes
 		trace.SummaryFieldLeak = HasForbiddenSummaryKey(raw)
-		trace.LatencyMS = max(int64(0), nowFn().UTC().Sub(start).Milliseconds())
+		trace.LatencyMS = max(int64(0), nowFn().UTC().Sub(entryStart).Milliseconds())
 		trace.Warnings = cloneStringSlice(resp.Warnings)
 
 		if opts.PersistTrace && strings.TrimSpace(dataDir) != "" {
-			_ = AppendTrace(dataDir, trace)
+			_, _ = AppendTraceNonBlocking(dataDir, trace)
 		}
 		return TensionBriefRunResult{
 			Response: resp,
@@ -586,8 +602,9 @@ func RunTensionBrief(
 		return finalize()
 	}
 
-	// Deterministic conflict pairs from stance-shadow-v2/positions.json (always populated).
-	resp.ConflictPairs = BuildConflictPairs(req, snap.Positions)
+	// Deterministic conflict pairs from stance-shadow-v2/positions.json (always populated
+	// and re-checked against current private keywords on both sides).
+	resp.ConflictPairs = BuildConflictPairs(req, snap.Positions, opts.PrivateKeywords...)
 
 	// Filter eligible active Frames.
 	excludeSet := make(map[string]bool, len(req.ExcludeFrameIDs))
@@ -651,7 +668,10 @@ func RunTensionBrief(
 
 	// Check budget, VmRSS guard, pause/yield, and model/route availability BEFORE calling models.
 	budget := time.Duration(req.BudgetMS) * time.Millisecond
-	deadline := start.Add(budget)
+	deadline := opts.Deadline.UTC()
+	if deadline.IsZero() {
+		deadline = entryStart.Add(budget)
+	}
 	shouldDegrade := func() (bool, string) {
 		if ctx != nil && ctx.Err() != nil {
 			return true, "analogy_context_canceled"
@@ -664,7 +684,7 @@ func RunTensionBrief(
 				return true, "analogy_memory_rss_yielded"
 			}
 		}
-		if deadline.Sub(nowFn().UTC()) < minRemainingCallBudget {
+		if deadline.Sub(nowFn().UTC()) < MinRemainingCallBudget {
 			return true, "analogy_budget_exhausted"
 		}
 		return false, ""
@@ -686,12 +706,12 @@ func RunTensionBrief(
 		return degradeWith("analogy_model_unavailable")
 	}
 	if rt == nil {
-		trace.ForbiddenGPTCalls++
+		trace.ForbiddenGPTBlocked++
 		return degradeWith("analogy_no_allowed_model")
 	}
 	cleanRoute, rerr := stance.SanitizeNoGPTRoute(rt)
 	if rerr != nil {
-		trace.ForbiddenGPTCalls++
+		trace.ForbiddenGPTBlocked++
 		return degradeWith("analogy_no_allowed_model")
 	}
 
@@ -721,12 +741,16 @@ func RunTensionBrief(
 		allowedStage1[f.FrameID] = f
 	}
 
-	// Bound all model calls cleanly inside budget_ms.
+	// Bound all model calls strictly inside the remaining budget from entryStart (t0).
+	remBudget := deadline.Sub(nowFn().UTC())
+	if remBudget < MinRemainingCallBudget {
+		return degradeWith("analogy_budget_exhausted")
+	}
 	baseCtx := ctx
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
-	callCtx, cancel := context.WithTimeout(baseCtx, budget)
+	callCtx, cancel := context.WithTimeout(baseCtx, remBudget)
 	defer cancel()
 
 	recordModel := func(resp model.Response) {
@@ -741,8 +765,12 @@ func RunTensionBrief(
 	}
 
 	classifyModelDegrade := func(err error) string {
-		if errors.Is(err, stance.ErrNoAllowedModel) {
+		if errors.Is(err, errForbiddenModelResponse) {
 			trace.ForbiddenGPTCalls++
+			return "analogy_no_allowed_model"
+		}
+		if errors.Is(err, stance.ErrNoAllowedModel) {
+			trace.ForbiddenGPTBlocked++
 			return "analogy_no_allowed_model"
 		}
 		if errors.Is(err, model.ErrPaused) {

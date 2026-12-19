@@ -51,7 +51,34 @@ const (
 	FeedbackRejectHealthDomain       = "rejected_health_domain"
 	FeedbackRejectPrivacyKeyword     = "rejected_privacy_keyword"
 	FeedbackRejectInvalidPayload     = "rejected_invalid_payload"
+	FeedbackRejectModeOff            = "stance_v2_mode_off"
 )
+
+// testBeforeStanceV2Commit is an unexported test seam for fault injection
+// between Step 1 (analogy side effects) and Step 2 (stance-v2 event commit).
+var testBeforeStanceV2Commit func(ctx context.Context, events []stancev2.StanceEvent) error
+
+// RejectAllFeedbackModeOff builds a deterministic receipt when stance_v2_mode
+// is "off", explicitly rejecting every event with code stance_v2_mode_off so
+// at-least-once callers do not misinterpret accepted=0 as successful delivery.
+func RejectAllFeedbackModeOff(req LedgerFeedbackRequest) LedgerFeedbackResponse {
+	resp := LedgerFeedbackResponse{
+		BatchID:       strings.TrimSpace(req.BatchID),
+		Mode:          "off",
+		AppliedToLive: false,
+	}
+	if len(req.Events) > 0 {
+		resp.Rejected = make([]FeedbackRejection, 0, len(req.Events))
+		for _, ev := range req.Events {
+			resp.Rejected = append(resp.Rejected, FeedbackRejection{
+				IdempotencyKey: strings.TrimSpace(ev.IdempotencyKey),
+				Code:           FeedbackRejectModeOff,
+				Detail:         "stance_v2_mode is off",
+			})
+		}
+	}
+	return resp
+}
 
 // FeedbackAuth carries Hub-verified provenance for a delayed feedback batch.
 type FeedbackAuth struct {
@@ -238,10 +265,12 @@ func ApplyLedgerFeedback(
 	resp := LedgerFeedbackResponse{
 		BatchID:       req.BatchID,
 		Mode:          modeNorm,
-		AppliedToLive: modeNorm == "on",
+		AppliedToLive: false, // feedback writes isolated shadow/analogy sidecars only until live cutover
 	}
-	if modeNorm == "off" || strings.TrimSpace(dataDir) == "" {
-		resp.AppliedToLive = false
+	if modeNorm == "off" {
+		return RejectAllFeedbackModeOff(req), nil
+	}
+	if strings.TrimSpace(dataDir) == "" {
 		return resp, nil
 	}
 	if ctx != nil && ctx.Err() != nil {
@@ -255,10 +284,15 @@ func ApplyLedgerFeedback(
 	nowTime := nowFn().UTC()
 	nowStr := nowTime.Format(time.RFC3339)
 
-	// Step 1: Acquire analogy.lock, deduplicate against ledger-feedback.jsonl,
-	// validate/classify every event, persist ledger-feedback.jsonl + negative-transfers.jsonl
-	// (+ verified Ruler counterexamples), and release analogy.lock BEFORE touching stance-v2.lock.
+	// Step 1: Acquire analogy.lock, deduplicate against committed ledger-feedback.jsonl,
+	// validate/classify every event, and persist analogy side effects
+	// (negative-transfers.jsonl + verified Ruler counterexamples) with idempotent
+	// per-key deduplication BEFORE releasing analogy.lock.
+	// IMPORTANT: ledger-feedback.jsonl (the idempotency commit index) is NOT written
+	// until Step 3 after ALL side effects (including Step 2 stance-v2 events) succeed,
+	// so any Step 2 failure or ctx cancellation leaves retries safe without event loss.
 	var sv2Events []stancev2.StanceEvent
+	var newFBRecords []LedgerFeedbackRecord
 	err := func() error {
 		rel, lerr := AcquireFileLock(dataDir)
 		if lerr != nil {
@@ -281,7 +315,6 @@ func ApplyLedgerFeedback(
 			}
 		}
 
-		var newFBRecords []LedgerFeedbackRecord
 		var newNegRecords []NegativeTransferRecord
 		type rulerCE struct {
 			frameID string
@@ -571,25 +604,37 @@ func ApplyLedgerFeedback(
 		}
 
 		sub := StoreDir(dataDir)
-		if len(newFBRecords) > 0 || len(newNegRecords) > 0 {
+		if len(newNegRecords) > 0 {
 			if err := os.MkdirAll(sub, 0o700); err != nil {
 				return err
 			}
 			_ = os.Chmod(sub, 0o700)
-		}
-		for _, rec := range newFBRecords {
-			if err := appendJSONLineLocked(sub, LedgerFeedbackFile, rec); err != nil {
-				return err
-			}
-		}
-		if len(newNegRecords) > 0 {
 			existingNeg, _, nerr := loadNegativeTransfersFile(NegativeTransfersPath(dataDir))
 			if nerr != nil {
 				return nerr
 			}
-			combined := append(existingNeg, newNegRecords...)
-			if err := writeNegativeTransfersJSONLAtomic(sub, combined); err != nil {
-				return err
+			seenNegKey := make(map[string]bool, len(existingNeg))
+			for _, ex := range existingNeg {
+				if ex.IdempotencyKey != "" {
+					seenNegKey[ex.IdempotencyKey] = true
+				}
+			}
+			combined := existingNeg
+			addedNeg := 0
+			for _, nr := range newNegRecords {
+				if nr.IdempotencyKey != "" && seenNegKey[nr.IdempotencyKey] {
+					continue
+				}
+				if nr.IdempotencyKey != "" {
+					seenNegKey[nr.IdempotencyKey] = true
+				}
+				combined = append(combined, nr)
+				addedNeg++
+			}
+			if addedNeg > 0 {
+				if err := writeNegativeTransfersJSONLAtomic(sub, combined); err != nil {
+					return err
+				}
 			}
 		}
 		if len(rulerCEs) > 0 {
@@ -629,7 +674,13 @@ func ApplyLedgerFeedback(
 
 	// Step 2: Persist accepted stance-v2 feedback events strictly OUTSIDE analogy.lock
 	// under stance-v2.lock so the two locks are never held simultaneously.
+	// stance-v2 deduplicates by IdempotencyKey so retries after partial failure are safe.
 	if len(sv2Events) > 0 {
+		if testBeforeStanceV2Commit != nil {
+			if hookErr := testBeforeStanceV2Commit(ctx, sv2Events); hookErr != nil {
+				return resp, hookErr
+			}
+		}
 		relSV2, lerr := stancev2.AcquireFileLock(dataDir)
 		if lerr != nil {
 			return resp, lerr
@@ -638,6 +689,54 @@ func ApplyLedgerFeedback(
 		relSV2()
 		if aerr != nil {
 			return resp, aerr
+		}
+	}
+
+	// Step 3: Commit the idempotency index (ledger-feedback.jsonl) LAST under analogy.lock
+	// only after every side effect in Steps 1 and 2 succeeded. Re-check committed keys
+	// so concurrent identical batches never double-append or double-report accepted.
+	if len(newFBRecords) > 0 {
+		if cerr := func() error {
+			rel, lerr := AcquireFileLock(dataDir)
+			if lerr != nil {
+				return lerr
+			}
+			defer rel()
+
+			sub := StoreDir(dataDir)
+			if err := os.MkdirAll(sub, 0o700); err != nil {
+				return err
+			}
+			_ = os.Chmod(sub, 0o700)
+
+			existingFB, _, ferr := loadLedgerFeedbackFile(LedgerFeedbackPath(dataDir))
+			if ferr != nil {
+				return ferr
+			}
+			committed := make(map[string]bool, len(existingFB))
+			for _, rec := range existingFB {
+				if rec.IdempotencyKey != "" {
+					committed[rec.IdempotencyKey] = true
+				}
+			}
+			for _, rec := range newFBRecords {
+				if rec.IdempotencyKey != "" && committed[rec.IdempotencyKey] {
+					if resp.Accepted > 0 {
+						resp.Accepted--
+					}
+					resp.Deduped++
+					continue
+				}
+				if err := appendJSONLineLocked(sub, LedgerFeedbackFile, rec); err != nil {
+					return err
+				}
+				if rec.IdempotencyKey != "" {
+					committed[rec.IdempotencyKey] = true
+				}
+			}
+			return nil
+		}(); cerr != nil {
+			return resp, cerr
 		}
 	}
 
@@ -748,22 +847,38 @@ func NormalizeTensionKey(s string) string {
 }
 
 // IsNegativeTransferBlocked reports whether (frameID, fork/poles) matches any
-// recorded negative transfer entry.
+// recorded negative transfer entry using normalized exact equality on fork or
+// tension poles (case- and whitespace-normalized, without substring or token
+// subset over-blocking).
 func IsNegativeTransferBlocked(records []NegativeTransferRecord, frameID, fork string, poles []string) (bool, NegativeTransferRecord) {
 	fid := strings.TrimSpace(frameID)
 	if fid == "" || len(records) == 0 {
 		return false, NegativeTransferRecord{}
 	}
-	forkNorm := NormalizeTensionKey(fork)
-	polesNorm := ""
-	polesJoinSpace := ""
-	if len(poles) >= 2 {
-		polesNorm = NormalizeTensionKey(poles[0] + " vs " + poles[1])
-		polesJoinSpace = NormalizeTensionKey(poles[0] + " " + poles[1])
-	} else if len(poles) == 1 {
-		polesNorm = NormalizeTensionKey(poles[0])
+	targets := make(map[string]bool, 5)
+	if forkNorm := NormalizeTensionKey(fork); forkNorm != "" {
+		targets[forkNorm] = true
 	}
-	queryToks := tokenizeBriefTerms(fork, strings.Join(poles, " "))
+	if len(poles) >= 2 {
+		p0, p1 := strings.TrimSpace(poles[0]), strings.TrimSpace(poles[1])
+		for _, cand := range []string{
+			p0 + " vs " + p1,
+			p1 + " vs " + p0,
+			p0 + " " + p1,
+			p1 + " " + p0,
+		} {
+			if k := NormalizeTensionKey(cand); k != "" {
+				targets[k] = true
+			}
+		}
+	} else if len(poles) == 1 {
+		if k := NormalizeTensionKey(poles[0]); k != "" {
+			targets[k] = true
+		}
+	}
+	if len(targets) == 0 {
+		return false, NegativeTransferRecord{}
+	}
 
 	for _, rec := range records {
 		if strings.TrimSpace(rec.FrameID) != fid {
@@ -773,24 +888,8 @@ func IsNegativeTransferBlocked(records []NegativeTransferRecord, frameID, fork s
 		if ntNorm == "" {
 			continue
 		}
-		if ntNorm == forkNorm || (polesNorm != "" && ntNorm == polesNorm) || (polesJoinSpace != "" && ntNorm == polesJoinSpace) {
+		if targets[ntNorm] {
 			return true, rec
-		}
-		if forkNorm != "" && (strings.Contains(forkNorm, ntNorm) || strings.Contains(ntNorm, forkNorm)) && len(ntNorm) >= 8 {
-			return true, rec
-		}
-		recToks := tokenizeBriefTerms(rec.TargetTension)
-		if len(recToks) >= 2 && len(queryToks) >= 2 {
-			allMatched := true
-			for tok := range recToks {
-				if !queryToks[tok] {
-					allMatched = false
-					break
-				}
-			}
-			if allMatched {
-				return true, rec
-			}
 		}
 	}
 	return false, NegativeTransferRecord{}

@@ -279,6 +279,11 @@ func ExtractFrameFromPosition(
 	}, nil
 }
 
+// errForbiddenModelResponse marks a post-response violation where a model call
+// returned a model outside the allowed non-GPT chain (distinct from pre-call
+// route sanitization/missing route blocks).
+var errForbiddenModelResponse = errors.New("response model outside allowed non-GPT chain")
+
 // completeNoGPT executes a model call strictly through the filtered non-GPT
 // chain with StrictModels=true and post-response allowed-chain verification.
 func completeNoGPT(ctx context.Context, m model.Model, rt *model.Route, req model.Request) (model.Response, error) {
@@ -314,8 +319,8 @@ func completeNoGPT(ctx context.Context, m model.Model, rt *model.Route, req mode
 		isFileReplay = strings.EqualFold(strings.TrimSpace(resp.Model), "file")
 	}
 	if !isFileReplay && !stance.ModelMatchesAllowedChain(resp.Model, chain) {
-		return model.Response{}, fmt.Errorf("%w: response model %q is outside allowed chain %v",
-			stance.ErrNoAllowedModel, resp.Model, chain)
+		return model.Response{}, fmt.Errorf("%w: %w: response model %q is outside allowed chain %v",
+			stance.ErrNoAllowedModel, errForbiddenModelResponse, resp.Model, chain)
 	}
 	return resp, nil
 }

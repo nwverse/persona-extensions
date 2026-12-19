@@ -264,8 +264,10 @@ func BuildEvidenceGaps(states []KnownEvidenceState) []EvidenceGap {
 }
 
 // BuildConflictPairs aggregates up to 2 active contested position pairs from a
-// lock-free read-only stancev2 positions snapshot relevant to req.
-func BuildConflictPairs(req TensionBriefRequest, positions map[string]*stancev2.Position) []ConflictPair {
+// lock-free read-only stancev2 positions snapshot relevant to req. Optional
+// privateKeywords re-check both sides of every contested pair at read time so
+// newly added privacy filters never leak into online tension briefs.
+func BuildConflictPairs(req TensionBriefRequest, positions map[string]*stancev2.Position, privateKeywords ...string) []ConflictPair {
 	if len(positions) == 0 || IsHealthDomain(req.Domain) {
 		return nil
 	}
@@ -301,6 +303,9 @@ func BuildConflictPairs(req TensionBriefRequest, positions map[string]*stancev2.
 		if IsHealthDomain(pa.Domain) {
 			continue
 		}
+		if len(privateKeywords) > 0 && positionMatchesPrivacy(pa, privateKeywords) {
+			continue
+		}
 		// Life domain positions require owner private space.
 		if strings.EqualFold(pa.Domain, DomainLife) && !req.IsOwnerPrivateSpace {
 			continue
@@ -317,6 +322,9 @@ func BuildConflictPairs(req TensionBriefRequest, positions map[string]*stancev2.
 				continue
 			}
 			if IsHealthDomain(pb.Domain) {
+				continue
+			}
+			if len(privateKeywords) > 0 && positionMatchesPrivacy(pb, privateKeywords) {
 				continue
 			}
 			if strings.EqualFold(pb.Domain, DomainLife) && !req.IsOwnerPrivateSpace {
