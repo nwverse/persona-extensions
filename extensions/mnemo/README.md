@@ -29,7 +29,7 @@ Without mnemo, nothing is added and the assistant works as before. To leave mnem
 | `save_card`, `mark_distilled`, `reindex` | Denied: never callable |
 | Any other mnemo tool (such as `skill_usage`) | Follows the conversation's permission mode: asks on the phone by default, runs without asking under `bypassPermissions` |
 
-The deny rules apply to `mcp__mnemo__save_card`, `mcp__mnemo__mark_distilled` and `mcp__mnemo__reindex` whatever mnemo's own settings say, including when you have also added mnemo to Claude Code yourself. mnemo still refreshes its index incrementally when the server starts. The extension also appends a short instruction to the assistant: search mnemo before asking about a past setup, prefer knowledge cards, and open the context of a hit before relying on it.
+The deny rules apply to `mcp__mnemo__save_card`, `mcp__mnemo__mark_distilled` and `mcp__mnemo__reindex` whatever mnemo's own settings say, including when you have also added mnemo to Claude Code yourself. mnemo still refreshes its index incrementally when the server starts. The extension also appends a short instruction to the assistant, which applies only when the `mcp__mnemo__*` tools are present (without mnemo it tells the assistant to ignore it): search mnemo before asking about a past setup, prefer knowledge cards, and open the context of a hit before relying on it.
 
 ## Privacy
 

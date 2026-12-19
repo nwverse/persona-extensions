@@ -1,5 +1,7 @@
 ## Past agent sessions (mnemo)
 
+Apply this section only when `mcp__mnemo__*` tools are available to you in this conversation. If you cannot see them, mnemo is not installed on this computer: ignore the section and do not mention mnemo.
+
 The `mcp__mnemo__*` tools search what the user's coding agents (Claude Code, Codex and others) did on their computers.
 
 - Before asking the user about a past setup, decision or error on their machines, call `mcp__mnemo__search_sessions` with one or two distinctive words (keywords are AND-ed).
