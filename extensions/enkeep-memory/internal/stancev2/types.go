@@ -195,33 +195,34 @@ func (s *StimulusContext) Clone() *StimulusContext {
 
 // StanceEvent is one immutable append-only record in stance-shadow-v2/events.jsonl.
 type StanceEvent struct {
-	EventID          string           `json:"event_id"`
-	Seq              uint64           `json:"seq"`
-	Kind             string           `json:"kind"` // extract | link | supersede_confirmed | contest_ignored | decay
-	Day              string           `json:"day"`
-	RecordedAt       string           `json:"recorded_at"` // RFC 3339 UTC
-	Source           string           `json:"source"`      // S1|S2|S8|S11|docs|space_note|live_ledger
-	Ref              string           `json:"ref"`
-	Locator          string           `json:"locator,omitempty"`
-	Domain           string           `json:"domain"` // work|life|health|general
-	Topic            string           `json:"topic,omitempty"`
-	OriginSpace      string           `json:"origin_space,omitempty"`
-	Projects         []string         `json:"projects,omitempty"`
-	Entities         []string         `json:"entities,omitempty"`
-	SpeechAct        string           `json:"speech_act"`
-	EpistemicAuth    string           `json:"epistemic_auth"`
-	Commitment       string           `json:"commitment"`
-	Stimulus         *StimulusContext `json:"stimulus,omitempty"`
-	ReactionQuote    string           `json:"reaction_quote"` // MUST match OwnerLines when verified_self
-	Proposition      string           `json:"proposition"`
-	Condition        string           `json:"condition,omitempty"`
-	ExplicitTargetID string           `json:"explicit_target_id,omitempty"`
-	SupersedeBasis   string           `json:"supersede_basis,omitempty"` // self_retract | ledger_target_id | side_by_side_confirmed
-	SideBySideShown  bool             `json:"side_by_side_shown,omitempty"`
-	LinkerRelation   string           `json:"linker_relation,omitempty"`
-	LinkedPositionID string           `json:"linked_position_id,omitempty"`
-	IdempotencyKey   string           `json:"idempotency_key,omitempty"`
-	StaleFetchedAt   string           `json:"stale_fetched_at,omitempty"`
+	EventID               string           `json:"event_id"`
+	Seq                   uint64           `json:"seq"`
+	Kind                  string           `json:"kind"` // extract | link | supersede_confirmed | contest_ignored | decay
+	Day                   string           `json:"day"`
+	RecordedAt            string           `json:"recorded_at"` // RFC 3339 UTC
+	Source                string           `json:"source"`      // S1|S2|S8|S11|docs|space_note|live_ledger
+	Ref                   string           `json:"ref"`
+	Locator               string           `json:"locator,omitempty"`
+	Domain                string           `json:"domain"` // work|life|health|general
+	Topic                 string           `json:"topic,omitempty"`
+	OriginSpace           string           `json:"origin_space,omitempty"`
+	Projects              []string         `json:"projects,omitempty"`
+	Entities              []string         `json:"entities,omitempty"`
+	SpeechAct             string           `json:"speech_act"`
+	EpistemicAuth         string           `json:"epistemic_auth"`
+	Commitment            string           `json:"commitment"`
+	Stimulus              *StimulusContext `json:"stimulus,omitempty"`
+	ReactionQuote         string           `json:"reaction_quote"` // MUST match OwnerLines when verified_self
+	Proposition           string           `json:"proposition"`
+	Condition             string           `json:"condition,omitempty"`
+	ExplicitTargetID      string           `json:"explicit_target_id,omitempty"`
+	SupersedeBasis        string           `json:"supersede_basis,omitempty"` // self_retract | ledger_target_id | side_by_side_confirmed
+	SideBySideShown       bool             `json:"side_by_side_shown,omitempty"`
+	LinkerRelation        string           `json:"linker_relation,omitempty"`
+	LinkedPositionID      string           `json:"linked_position_id,omitempty"`
+	PromotedMergeTargetID string           `json:"promoted_merge_target_id,omitempty"`
+	IdempotencyKey        string           `json:"idempotency_key,omitempty"`
+	StaleFetchedAt        string           `json:"stale_fetched_at,omitempty"`
 }
 
 // ExchangeEvent aliases StanceEvent for callers referencing the exchange-pair event name.

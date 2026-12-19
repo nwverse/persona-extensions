@@ -795,10 +795,19 @@ func AppendAndFoldIncrementalLocked(
 	}
 
 	// Cross-month rotation check before appending new month's events.
+	// If reconciliation folded gap events from active events.jsonl, durably
+	// commit the reconciled positions.json FIRST so a subsequent rotation +
+	// positions write failure can never seal unreconciled events inside an archive.
 	// Never advance ActiveMonth when rotation fails so the next commit retries.
 	curMonth := now.Format("2006-01")
 	effectiveMonth := curMonth
 	if snap.ActiveMonth != "" && snap.ActiveMonth != curMonth {
+		if reconciled {
+			if werr := writeJSONAtomic(sub, PositionsFile, snap); werr != nil {
+				return nil, snap, FoldStats{}, werr
+			}
+			reconciled = false
+		}
 		if rotErr := rotateActiveEventsLocked(dataDir, snap.ActiveMonth, now); rotErr != nil {
 			effectiveMonth = snap.ActiveMonth
 		}
@@ -807,6 +816,7 @@ func AppendAndFoldIncrementalLocked(
 	seenID, seenIdem := buildSeenIndexesFromSnapshot(snap)
 	maxSeq := snap.LastSeq
 
+	inBatchPromoted := make(map[string]string)
 	var toAppend []StanceEvent
 	for _, raw := range incoming {
 		ev := raw.Clone()
@@ -821,6 +831,11 @@ func AppendAndFoldIncrementalLocked(
 		}
 		maxSeq++
 		ev.Seq = maxSeq
+		if mergeTargetID, expID, createdHeldID := resolvePromotedMergeTargetForCommit(ev, snap.Positions, inBatchPromoted); mergeTargetID != "" {
+			ev.PromotedMergeTargetID = mergeTargetID
+		} else if expID != "" && createdHeldID != "" {
+			inBatchPromoted[expID] = createdHeldID
+		}
 		seenID[ev.EventID] = true
 		if ev.IdempotencyKey != "" {
 			seenIdem[ev.IdempotencyKey] = true
@@ -1188,18 +1203,18 @@ func drainPendingForgetsLocked(dataDir string) error {
 	}
 	sub := StoreDir(dataDir)
 
-	// 1. Rewrite any archive files containing pending forgotten refs.
+	// 1. Rewrite any archive files containing pending forgotten refs or corrupt skipped lines.
 	archFiles, err := listArchiveFiles(dataDir)
 	if err != nil {
 		return err
 	}
 	rewroteArch := false
 	for _, fp := range archFiles {
-		rem, serr := countArchiveMatches(fp, match)
+		rem, skipped, serr := scanArchiveMatches(fp, match)
 		if serr != nil {
 			return serr
 		}
-		if rem > 0 {
+		if rem > 0 || skipped > 0 {
 			if err := rewriteGzipArchiveStreaming(fp, match); err != nil {
 				return err
 			}
@@ -1388,17 +1403,18 @@ func forgetSourcesEntry(dataDir string, prefixes []string, match func(ref string
 		}
 	}
 
-	// 4. Stream-scan archive files one by one to check hits without holding all
-	//    archive contents in memory simultaneously.
+	// 4. Stream-scan archive files one by one to check hits or corrupt skipped lines
+	//    without holding all archive contents in memory simultaneously.
 	archFiles, err := listArchiveFiles(dataDir)
 	if err != nil {
 		return 0, err
 	}
 	var hitArchives []string
 	removedArch := 0
+	corruptArchSkipped := 0
 	for _, fp := range archFiles {
 		rem := 0
-		_, serr := streamGzipEvents(fp, func(ev StanceEvent) {
+		skipped, serr := streamGzipEvents(fp, func(ev StanceEvent) {
 			if match(ev.Ref) {
 				rem++
 				recordMatchedRef(ev.Ref)
@@ -1407,8 +1423,9 @@ func forgetSourcesEntry(dataDir string, prefixes []string, match func(ref string
 		if serr != nil {
 			return 0, serr
 		}
-		if rem > 0 {
+		if rem > 0 || skipped > 0 {
 			removedArch += rem
+			corruptArchSkipped += skipped
 			hitArchives = append(hitArchives, fp)
 		}
 	}
@@ -1417,7 +1434,7 @@ func forgetSourcesEntry(dataDir string, prefixes []string, match func(ref string
 	legacyQuarantine := listLegacyRawQuarantineFiles(dataDir)
 
 	totalRemoved := removedActive + removedArch + len(removedRefs)
-	if totalRemoved == 0 && posHits == 0 && len(legacyQuarantine) == 0 {
+	if totalRemoved == 0 && posHits == 0 && len(legacyQuarantine) == 0 && corruptArchSkipped == 0 {
 		// Strictly zero disk writes on zero hits (preserves all file mtimes).
 		return 0, nil
 	}
@@ -1571,17 +1588,19 @@ func forgetSourcesEntry(dataDir string, prefixes []string, match func(ref string
 	if totalRemoved == 0 && len(legacyQuarantine) > 0 {
 		return len(legacyQuarantine), nil
 	}
+	if totalRemoved == 0 && corruptArchSkipped > 0 {
+		return corruptArchSkipped, nil
+	}
 	return totalRemoved, nil
 }
 
-func countArchiveMatches(path string, match func(ref string) bool) (int, error) {
-	n := 0
-	_, err := streamGzipEvents(path, func(ev StanceEvent) {
+func scanArchiveMatches(path string, match func(ref string) bool) (matched int, skipped int, err error) {
+	skipped, err = streamGzipEvents(path, func(ev StanceEvent) {
 		if match(ev.Ref) {
-			n++
+			matched++
 		}
 	})
-	return n, err
+	return matched, skipped, err
 }
 
 // streamGzipEvents streams valid events from one gzip archive file, skipping

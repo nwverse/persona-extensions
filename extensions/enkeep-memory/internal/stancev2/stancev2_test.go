@@ -2052,6 +2052,77 @@ func TestStore_TornTailBeforeAppendAndCorruptArchiveResilience(t *testing.T) {
 			t.Fatalf("surviving archive events = %+v (err=%v)", evs, err)
 		}
 	})
+
+	t.Run("corrupt_archive_with_zero_parseable_matches_still_rewritten_on_forget", func(t *testing.T) {
+		dir := t.TempDir()
+		archDir := ArchivePath(dir)
+		if err := os.MkdirAll(archDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		evGood := StanceEvent{
+			EventID:        "ev2-arch-onlykeep",
+			Seq:            1,
+			Kind:           EventKindExtract,
+			Day:            "2026-11-02",
+			RecordedAt:     "2026-11-02T10:00:00Z",
+			Source:         "S2",
+			Ref:            "chats/srckeep-only",
+			Domain:         DomainWork,
+			Topic:          "keep me",
+			SpeechAct:      ActAssert,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "Valid archived event.",
+			Proposition:    "Valid archived event.",
+			LinkerRelation: RelNew,
+		}
+		bGood, _ := json.Marshal(evGood)
+		archPath := filepath.Join(archDir, "events-2026-11-extcorrupt.jsonl.gz")
+		f, err := os.OpenFile(archPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gw := gzip.NewWriter(f)
+		_, _ = gw.Write(append(bGood, '\n'))
+		_, _ = gw.Write([]byte(`{"event_id":"ev2-ext-corrupt","ref":"chats/srcforget-0","text":"ARCHIVE_CORRUPT_SENTINEL` + "\n"))
+		_ = gw.Close()
+		_ = f.Close()
+
+		// Zero parseable events match srcforget-, yet skipped > 0 MUST trigger
+		// streaming rewrite so the corrupt line is purged from archive/.
+		rem, err := ForgetSources(dir, func(ref string) bool { return strings.HasPrefix(ref, "chats/srcforget-") })
+		if err != nil || rem == 0 {
+			t.Fatalf("ForgetSources over corrupt-only archive = (%d, %v), want (>0, nil)", rem, err)
+		}
+		// Decompress rewritten archive and verify zero sentinel bytes remain.
+		rf, err := os.Open(archPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rf.Close() }()
+		gr, err := gzip.NewReader(rf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = gr.Close() }()
+		var decBuf strings.Builder
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := gr.Read(buf)
+			if n > 0 {
+				decBuf.Write(buf[:n])
+			}
+			if rerr != nil {
+				break
+			}
+		}
+		if strings.Contains(decBuf.String(), "ARCHIVE_CORRUPT_SENTINEL") || strings.Contains(decBuf.String(), "srcforget-") {
+			t.Fatalf("corrupt line survived ForgetSources archive rewrite: %s", decBuf.String())
+		}
+		if !strings.Contains(decBuf.String(), "ev2-arch-onlykeep") {
+			t.Fatalf("valid event missing after archive rewrite: %s", decBuf.String())
+		}
+	})
 }
 
 // TestStore_IncrementalEqualsFullRandomMultiBatchAndCrashReconcile verifies:
@@ -2070,8 +2141,15 @@ func TestStore_IncrementalEqualsFullRandomMultiBatchAndCrashReconcile(t *testing
 		topics := []string{"release gate", "database tier", "alert routing", "cache ttl", "backup schedule"}
 		var priorEvs []StanceEvent
 
+		batchTime := baseTime
 		for batch := 0; batch < 25; batch++ {
-			batchTime := baseTime.Add(time.Duration(batch*6) * 24 * time.Hour)
+			if batch == 14 {
+				// Inject a >90-day dormancy jump so contested pairs archive and
+				// multi-source exploring positions survive across the gap.
+				batchTime = batchTime.Add(100 * 24 * time.Hour)
+			} else if batch > 0 {
+				batchTime = batchTime.Add(6 * 24 * time.Hour)
+			}
 			dayStr := batchTime.Format("2006-01-02")
 			tsStr := batchTime.Format(time.RFC3339)
 
@@ -2122,7 +2200,7 @@ func TestStore_IncrementalEqualsFullRandomMultiBatchAndCrashReconcile(t *testing
 					IdempotencyKey: fmt.Sprintf("idem-rand-%02d-%d", batch, k),
 				}
 
-				mode := rng.Intn(6)
+				mode := rng.Intn(7)
 				if len(activeIDs) == 0 || mode == 0 {
 					// Fresh exploring or held position.
 					if rng.Intn(2) == 0 {
@@ -2142,9 +2220,18 @@ func TestStore_IncrementalEqualsFullRandomMultiBatchAndCrashReconcile(t *testing
 					target := curSnap.Positions[tid]
 					switch mode {
 					case 1:
-						// Compatible corroborate (tests exploring->held promotion + dedup, and held corroborate).
+						// Compatible qualified corroborate (tests exploring->held promotion + dedup, and held corroborate).
 						ev.SpeechAct = ActDecide
 						ev.Commitment = CommitHardDecision
+						ev.ReactionQuote = target.Proposition
+						ev.Proposition = target.Proposition
+						ev.LinkerRelation = RelCorroborate
+						ev.LinkedPositionID = tid
+					case 6:
+						// Unqualified exploring corroborate (constructs multi-source exploring positions
+						// that survive past the 30-day single-source decay threshold).
+						ev.SpeechAct = ActProbe
+						ev.Commitment = CommitExploring
 						ev.ReactionQuote = target.Proposition
 						ev.Proposition = target.Proposition
 						ev.LinkerRelation = RelCorroborate
@@ -2440,12 +2527,16 @@ func TestRedline_CorroborateContradictionGuardAndExploringDedup(t *testing.T) {
 	})
 
 	t.Run("repeated_corroborate_on_exploring_merges_into_single_promoted_held", func(t *testing.T) {
+		dir := t.TempDir()
+		t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+		t1 := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+		t2 := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+
 		evProbe := StanceEvent{
 			EventID:        "ev2-exp-dedup-0",
-			Seq:            1,
 			Kind:           EventKindExtract,
 			Day:            "2026-12-01",
-			RecordedAt:     "2026-12-01T10:00:00Z",
+			RecordedAt:     t0.Format(time.RFC3339),
 			Source:         "S2",
 			Ref:            "chats/dm-exp-0",
 			Domain:         DomainWork,
@@ -2457,18 +2548,22 @@ func TestRedline_CorroborateContradictionGuardAndExploringDedup(t *testing.T) {
 			Proposition:    "Evaluate edge caching for static assets.",
 			LinkerRelation: RelNew,
 		}
-		initMap, _ := FoldEvents([]StanceEvent{evProbe}, time.Time{})
+		rel, _ := AcquireFileLock(dir)
+		_, snap0, _, err := AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{evProbe}, t0)
+		rel()
+		if err != nil {
+			t.Fatal(err)
+		}
 		var expID string
-		for id := range initMap {
+		for id := range snap0.Positions {
 			expID = id
 		}
 
 		evDec1 := StanceEvent{
 			EventID:          "ev2-exp-dedup-1",
-			Seq:              2,
 			Kind:             EventKindExtract,
 			Day:              "2026-12-05",
-			RecordedAt:       "2026-12-05T10:00:00Z",
+			RecordedAt:       t1.Format(time.RFC3339),
 			Source:           "S2",
 			Ref:              "chats/dm-exp-1",
 			Domain:           DomainWork,
@@ -2481,12 +2576,18 @@ func TestRedline_CorroborateContradictionGuardAndExploringDedup(t *testing.T) {
 			LinkerRelation:   RelCorroborate,
 			LinkedPositionID: expID,
 		}
+		rel1, _ := AcquireFileLock(dir)
+		_, _, _, err = AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{evDec1}, t1)
+		rel1()
+		if err != nil {
+			t.Fatal(err)
+		}
+
 		evDec2 := StanceEvent{
 			EventID:          "ev2-exp-dedup-2",
-			Seq:              3,
 			Kind:             EventKindExtract,
 			Day:              "2026-12-06",
-			RecordedAt:       "2026-12-06T10:00:00Z",
+			RecordedAt:       t2.Format(time.RFC3339),
 			Source:           "S2",
 			Ref:              "chats/dm-exp-2",
 			Domain:           DomainWork,
@@ -2499,17 +2600,210 @@ func TestRedline_CorroborateContradictionGuardAndExploringDedup(t *testing.T) {
 			LinkerRelation:   RelCorroborate,
 			LinkedPositionID: expID,
 		}
-
-		folded, _ := FoldEvents([]StanceEvent{evProbe, evDec1, evDec2}, time.Time{})
-		if len(folded) != 2 {
-			t.Fatalf("expected 2 positions (1 exploring + 1 merged held), got %d", len(folded))
+		rel2, _ := AcquireFileLock(dir)
+		appended2, snap2, _, err := AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{evDec2}, t2)
+		rel2()
+		if err != nil {
+			t.Fatal(err)
 		}
-		if folded[expID].Status != PosExploring || len(folded[expID].PromotedToIDs) != 1 {
-			t.Fatalf("exploring record unexpected state: %+v", folded[expID])
+		if len(appended2) != 1 || appended2[0].PromotedMergeTargetID == "" {
+			t.Fatalf("expected PromotedMergeTargetID to be pinned at commit time, got %+v", appended2)
 		}
-		promoted := folded[folded[expID].PromotedToIDs[0]]
+		if len(snap2.Positions) != 2 {
+			t.Fatalf("expected 2 positions (1 exploring + 1 merged held), got %d", len(snap2.Positions))
+		}
+		if snap2.Positions[expID].Status != PosExploring || len(snap2.Positions[expID].PromotedToIDs) != 1 {
+			t.Fatalf("exploring record unexpected state: %+v", snap2.Positions[expID])
+		}
+		promoted := snap2.Positions[snap2.Positions[expID].PromotedToIDs[0]]
 		if promoted == nil || promoted.Status != PosHeld || promoted.EventCount != 2 {
 			t.Fatalf("promoted held record mismatch: %+v", promoted)
+		}
+		allEvs, _, err := LoadEventsAndRepair(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fullPos, _ := FoldEvents(allEvs, t2)
+		if !reflect.DeepEqual(snap2.Positions, fullPos) {
+			t.Fatalf("incremental != full FoldEvents after repeated exploring corroborate")
+		}
+	})
+
+	t.Run("multi_source_exploring_archived_promoted_target_incremental_equals_full_and_forget_stable", func(t *testing.T) {
+		dir := t.TempDir()
+		d0 := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
+		d1 := d0.Add(24 * time.Hour)
+		d2 := d0.Add(48 * time.Hour)
+		d3 := d0.Add(72 * time.Hour)
+		d100 := d0.Add(100 * 24 * time.Hour)
+		d101 := d0.Add(101 * 24 * time.Hour)
+
+		commitOne := func(ev StanceEvent, at time.Time) (*PositionsSnapshot, StanceEvent) {
+			t.Helper()
+			ev.Day = at.Format("2006-01-02")
+			ev.RecordedAt = at.Format(time.RFC3339)
+			rel, err := AcquireFileLock(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			appended, snap, _, err := AppendAndFoldIncrementalLocked(context.Background(), dir, []StanceEvent{ev}, at)
+			rel()
+			if err != nil {
+				t.Fatalf("commit %s at %s failed: %v", ev.EventID, ev.Day, err)
+			}
+			if len(appended) != 1 {
+				t.Fatalf("expected 1 appended event for %s, got %d", ev.EventID, len(appended))
+			}
+			return snap, appended[0]
+		}
+
+		// d0: probe -> exploring E.
+		snap0, _ := commitOne(StanceEvent{
+			EventID:        "ev2-tl-d0",
+			Kind:           EventKindExtract,
+			Source:         "S2",
+			Ref:            "chats/keep-d0",
+			Domain:         DomainWork,
+			Topic:          "redis cache",
+			SpeechAct:      ActProbe,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitExploring,
+			ReactionQuote:  "Should we evaluate Redis cache?",
+			Proposition:    "Evaluate Redis cache.",
+			LinkerRelation: RelNew,
+		}, d0)
+		var expID string
+		for id := range snap0.Positions {
+			expID = id
+		}
+
+		// d1: unqualified corroborate -> E now has 2 sources so it will not single-source decay.
+		commitOne(StanceEvent{
+			EventID:          "ev2-tl-d1",
+			Kind:             EventKindExtract,
+			Source:           "S2",
+			Ref:              "chats/keep-d1",
+			Domain:           DomainWork,
+			Topic:            "redis cache",
+			SpeechAct:        ActProbe,
+			EpistemicAuth:    AuthVerifiedSelf,
+			Commitment:       CommitExploring,
+			ReactionQuote:    "Still considering Redis cache in staging.",
+			Proposition:      "Evaluate Redis cache.",
+			LinkerRelation:   RelCorroborate,
+			LinkedPositionID: expID,
+		}, d1)
+
+		// d2: qualified hard_decision corroborate E -> creates held H, E.PromotedToIDs=[H].
+		snap2, _ := commitOne(StanceEvent{
+			EventID:          "ev2-tl-d2",
+			Kind:             EventKindExtract,
+			Source:           "S2",
+			Ref:              "chats/keep-d2",
+			Domain:           DomainWork,
+			Topic:            "redis cache",
+			SpeechAct:        ActDecide,
+			EpistemicAuth:    AuthVerifiedSelf,
+			Commitment:       CommitHardDecision,
+			ReactionQuote:    "Use Redis cache.",
+			Proposition:      "Use Redis cache.",
+			LinkerRelation:   RelCorroborate,
+			LinkedPositionID: expID,
+		}, d2)
+		if len(snap2.Positions[expID].PromotedToIDs) != 1 {
+			t.Fatalf("expected 1 promoted held from d2, got %v", snap2.Positions[expID].PromotedToIDs)
+		}
+		heldHID := snap2.Positions[expID].PromotedToIDs[0]
+
+		// d3: contradictory hard_decision contesting firstHeld -> both become contested.
+		commitOne(StanceEvent{
+			EventID:          "ev2-tl-d3",
+			Kind:             EventKindExtract,
+			Source:           "S2",
+			Ref:              "chats/keep-d3",
+			Domain:           DomainWork,
+			Topic:            "redis cache",
+			SpeechAct:        ActDecide,
+			EpistemicAuth:    AuthVerifiedSelf,
+			Commitment:       CommitHardDecision,
+			ReactionQuote:    "Do not use Redis cache.",
+			Proposition:      "Do not use Redis cache.",
+			LinkerRelation:   RelContested,
+			LinkedPositionID: heldHID,
+		}, d3)
+
+		// d100: unrelated intermediate commit triggers decay: contested pair (>=90d untouched) becomes archived_contested.
+		snap100, _ := commitOne(StanceEvent{
+			EventID:        "ev2-tl-d100",
+			Kind:           EventKindExtract,
+			Source:         "S2",
+			Ref:            "chats/dropme-d100",
+			Domain:         DomainWork,
+			Topic:          "unrelated topic",
+			SpeechAct:      ActAssert,
+			EpistemicAuth:  AuthVerifiedSelf,
+			Commitment:     CommitHardDecision,
+			ReactionQuote:  "Unrelated engineering note on day 100.",
+			Proposition:    "Unrelated engineering note on day 100.",
+			LinkerRelation: RelNew,
+		}, d100)
+		if snap100.Positions[heldHID] == nil || snap100.Positions[heldHID].Status != PosArchivedContested {
+			t.Fatalf("expected firstHeld to archive by d100, got %+v", snap100.Positions[heldHID])
+		}
+
+		// d101: qualified hard_decision corroborate E again -> firstHeld is archived so commit pins
+		// PromotedMergeTargetID="" and creates brand-new held position secondHeld.
+		snap101, ev101 := commitOne(StanceEvent{
+			EventID:          "ev2-tl-d101",
+			Kind:             EventKindExtract,
+			Source:           "S2",
+			Ref:              "chats/keep-d101",
+			Domain:           DomainWork,
+			Topic:            "redis cache",
+			SpeechAct:        ActDecide,
+			EpistemicAuth:    AuthVerifiedSelf,
+			Commitment:       CommitHardDecision,
+			ReactionQuote:    "Use Redis cache.",
+			Proposition:      "Use Redis cache.",
+			LinkerRelation:   RelCorroborate,
+			LinkedPositionID: expID,
+		}, d101)
+		if ev101.PromotedMergeTargetID != "" {
+			t.Fatalf("expected empty PromotedMergeTargetID when prior promoted held is archived, got %q", ev101.PromotedMergeTargetID)
+		}
+		if len(snap101.Positions[expID].PromotedToIDs) != 2 {
+			t.Fatalf("expected 2 promoted IDs on exploring record, got %v", snap101.Positions[expID].PromotedToIDs)
+		}
+		secondHeldID := snap101.Positions[expID].PromotedToIDs[1]
+		if snap101.Positions[secondHeldID] == nil || snap101.Positions[secondHeldID].Status != PosHeld {
+			t.Fatalf("expected secondHeld to be PosHeld, got %+v", snap101.Positions[secondHeldID])
+		}
+
+		// Full FoldEvents(LoadEventsAndRepair, d101) MUST equal snap101 field-for-field.
+		allEvs, _, err := LoadEventsAndRepair(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fullAt101, _ := FoldEvents(allEvs, d101)
+		if !reflect.DeepEqual(snap101.Positions, fullAt101) {
+			t.Fatalf("d101 incremental != full FoldEvents:\ninc=%+v\nfull=%+v", snap101.Positions, fullAt101)
+		}
+
+		// Unrelated ForgetSources triggers full re-fold: exploring, archived pair, and secondHeld
+		// MUST remain identical (only dropme-d100 disappears; secondHeld stays held and archived held never resurrects).
+		rem, err := ForgetSourcePrefixes(dir, []string{"dropme-"})
+		if err != nil || rem != 1 {
+			t.Fatalf("ForgetSourcePrefixes(dropme-) = (%d, %v), want (1, nil)", rem, err)
+		}
+		posAfterForget, err := LoadPositions(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if posAfterForget.Positions[secondHeldID] == nil || posAfterForget.Positions[secondHeldID].Status != PosHeld {
+			t.Fatalf("secondHeld vanished or changed status after unrelated Forget: %+v", posAfterForget.Positions[secondHeldID])
+		}
+		if posAfterForget.Positions[heldHID] != nil && posAfterForget.Positions[heldHID].Status == PosContested {
+			t.Fatalf("archived firstHeld resurrected as contested after unrelated Forget: %+v", posAfterForget.Positions[heldHID])
 		}
 	})
 }

@@ -635,6 +635,77 @@ func FoldEventsIncremental(positions map[string]*Position, events []StanceEvent,
 	return stats
 }
 
+// computeNewPositionID computes the deterministic position ID that applyStanceEvent
+// assigns when creating a new position for ev.
+func computeNewPositionID(ev StanceEvent, evID string, positions map[string]*Position) string {
+	topic := strings.TrimSpace(ev.Topic)
+	if topic == "" {
+		topic = ev.Domain
+	}
+	pid := DeterministicPositionID(ev.Domain, topic, ev.Proposition, ev.Condition, evID)
+	if positions != nil {
+		if _, exists := positions[pid]; exists {
+			pid = DeterministicPositionID(ev.Domain, topic, ev.Proposition, ev.Condition, evID+"#"+fmt.Sprint(ev.Seq))
+		}
+	}
+	return pid
+}
+
+// resolvePromotedMergeTargetForCommit deterministically resolves at commit time
+// whether a qualified RelCorroborate/RelRefine event targeting an exploring
+// position should merge into an active already-promoted held/contested position
+// (returned as mergeTargetID) or create a new held position (returning its
+// target exploring ID and new position ID so same-batch follow-up events stay
+// consistent). Pinning this choice in StanceEvent.PromotedMergeTargetID makes
+// replay pure and guarantees incremental commits always equal full FoldEvents.
+func resolvePromotedMergeTargetForCommit(
+	ev StanceEvent,
+	positions map[string]*Position,
+	inBatchPromoted map[string]string,
+) (mergeTargetID, expID, createdHeldID string) {
+	if strings.TrimSpace(ev.Proposition) == "" || strings.TrimSpace(ev.PromotedMergeTargetID) != "" {
+		return "", "", ""
+	}
+	switch strings.ToLower(strings.TrimSpace(ev.Kind)) {
+	case EventKindExtract, EventKindLink, EventKindSupersedeConfirmed, "":
+	default:
+		return "", "", ""
+	}
+	if !eventQualifiesForHeld(ev) {
+		return "", "", ""
+	}
+	rawRel := normalizeLinkRelation(ev.LinkerRelation)
+	if rawRel != RelCorroborate && rawRel != RelRefine {
+		return "", "", ""
+	}
+	targetID := strings.TrimSpace(ev.LinkedPositionID)
+	if targetID == "" {
+		targetID = strings.TrimSpace(ev.ExplicitTargetID)
+	}
+	if targetID == "" || positions == nil {
+		return "", "", ""
+	}
+	target := positions[targetID]
+	if target == nil || target.Status != PosExploring {
+		return "", "", ""
+	}
+	for _, pid := range target.PromotedToIDs {
+		if p := positions[pid]; p != nil && (p.Status == PosHeld || p.Status == PosContested) {
+			return pid, targetID, ""
+		}
+	}
+	if inBatchPromoted != nil {
+		if pid := inBatchPromoted[targetID]; pid != "" {
+			return pid, targetID, ""
+		}
+	}
+	evID := strings.TrimSpace(ev.EventID)
+	if evID == "" {
+		evID = DeterministicEventID(ev)
+	}
+	return "", targetID, computeNewPositionID(ev, evID, positions)
+}
+
 func applyStanceEvent(positions map[string]*Position, ev StanceEvent, stats *FoldStats) {
 	if strings.TrimSpace(ev.Proposition) == "" {
 		return
@@ -685,10 +756,7 @@ func applyStanceEvent(positions map[string]*Position, ev StanceEvent, stats *Fol
 		if topic == "" {
 			topic = ev.Domain
 		}
-		pid := DeterministicPositionID(ev.Domain, topic, ev.Proposition, ev.Condition, evID)
-		if _, exists := positions[pid]; exists {
-			pid = DeterministicPositionID(ev.Domain, topic, ev.Proposition, ev.Condition, evID+"#"+fmt.Sprint(ev.Seq))
-		}
+		pid := computeNewPositionID(ev, evID, positions)
 		var refs []string
 		if r := strings.TrimSpace(ev.Ref); r != "" {
 			refs = []string{r}
@@ -718,39 +786,38 @@ func applyStanceEvent(positions map[string]*Position, ev StanceEvent, stats *Fol
 	}
 
 	// promoteOrMergeExploring keeps an exploring target immutable when a
-	// qualified event arrives: if the exploring record already promoted to an
-	// active held/contested position, merge into that promoted position (under
-	// the same contradiction guard) rather than creating duplicate held records.
+	// qualified event arrives. The merge-vs-create decision is pinned at commit
+	// time in ev.PromotedMergeTargetID so folding is a pure function of the
+	// event stream and incremental commits always match full FoldEvents.
 	promoteOrMergeExploring := func(exp *Position, rel string) {
-		for _, pid := range exp.PromotedToIDs {
-			promoted := positions[pid]
-			if promoted == nil || (promoted.Status != PosHeld && promoted.Status != PosContested) {
-				continue
-			}
-			pdec, pSilentBlocked, _ := EnforceLinkDecision(ev, LinkDecision{
-				Relation:         rel,
-				TargetPositionID: promoted.PositionID,
-			}, positions)
-			if pSilentBlocked {
-				stats.SilentSupersedeBlocked++
-			}
-			if pdec.Relation == RelContested {
-				np := newPositionFromEvent(PosContested)
-				promoted.Status = PosContested
-				promoted.ContestedWithIDs = appendBoundedUnique(promoted.ContestedWithIDs, np.PositionID, DefaultMaxPositionRefs)
-				promoted.UpdatedAt = maxTimestamp(promoted.UpdatedAt, ts)
-				promoted.LastTouchedAt = maxTimestamp(promoted.LastTouchedAt, ts)
-				np.ContestedWithIDs = appendBoundedUnique(np.ContestedWithIDs, promoted.PositionID, DefaultMaxPositionRefs)
-				stats.ContestedPairs++
-			} else {
-				mergeEventProvenance(promoted, ev, evID, ts)
-				if rel == RelRefine {
-					promoted.RefinedByIDs = appendBoundedUnique(promoted.RefinedByIDs, evID, DefaultMaxPositionRefs)
+		mergeID := strings.TrimSpace(ev.PromotedMergeTargetID)
+		if mergeID != "" {
+			if promoted := positions[mergeID]; promoted != nil {
+				pdec, pSilentBlocked, _ := EnforceLinkDecision(ev, LinkDecision{
+					Relation:         rel,
+					TargetPositionID: promoted.PositionID,
+				}, positions)
+				if pSilentBlocked {
+					stats.SilentSupersedeBlocked++
 				}
+				if pdec.Relation == RelContested {
+					np := newPositionFromEvent(PosContested)
+					promoted.Status = PosContested
+					promoted.ContestedWithIDs = appendBoundedUnique(promoted.ContestedWithIDs, np.PositionID, DefaultMaxPositionRefs)
+					promoted.UpdatedAt = maxTimestamp(promoted.UpdatedAt, ts)
+					promoted.LastTouchedAt = maxTimestamp(promoted.LastTouchedAt, ts)
+					np.ContestedWithIDs = appendBoundedUnique(np.ContestedWithIDs, promoted.PositionID, DefaultMaxPositionRefs)
+					stats.ContestedPairs++
+				} else {
+					mergeEventProvenance(promoted, ev, evID, ts)
+					if rel == RelRefine {
+						promoted.RefinedByIDs = appendBoundedUnique(promoted.RefinedByIDs, evID, DefaultMaxPositionRefs)
+					}
+				}
+				exp.UpdatedAt = maxTimestamp(exp.UpdatedAt, ts)
+				exp.LastTouchedAt = maxTimestamp(exp.LastTouchedAt, ts)
+				return
 			}
-			exp.UpdatedAt = maxTimestamp(exp.UpdatedAt, ts)
-			exp.LastTouchedAt = maxTimestamp(exp.LastTouchedAt, ts)
-			return
 		}
 		np := newPositionFromEvent(PosHeld)
 		exp.PromotedToIDs = appendBoundedUnique(exp.PromotedToIDs, np.PositionID, DefaultMaxPositionRefs)
