@@ -155,6 +155,9 @@ type Curator struct {
 	stancesSnap stancesSnapCache
 	// txf holds the files a daily pass writes beside the state until its commit (daily_txn.go).
 	txf txnFiles
+	// stanceV2Hook holds test-only RSS sampler / unit-cap overrides for the
+	// isolated post-daily stance-v2 shadow pipeline.
+	stanceV2Hook stanceV2HookState
 }
 
 // Config returns a shallow value copy of the curator's current configuration under cfgMu.

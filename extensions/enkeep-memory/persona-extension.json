@@ -500,6 +500,17 @@
           "on"
         ]
       },
+      "stance_v2_mode": {
+        "type": "string",
+        "title": "隐性表态交锋对与保守演化影子轨",
+        "description": "off：关闭隐性表态交锋对抽取与保守三态演化，零磁盘写入、零影响记忆出口。shadow（默认）：日跑后置无锁旁路按非 GPT 路由抽取 Stimulus-Response 交锋对与保守三态立场，独立落盘到 stance-shadow-v2/（独立文件锁，绝不读写 state.json、stances-state.json 或失效 memory.entries 缓存）。on：启用独立保守演化轨供下游只读查询。环境变量 ENKEEP_STANCE_V2_MODE=off|shadow|on 优先于本设置。 / Isolated exchange-pair extraction and conservative three-state stance evolution track: off (disabled, zero I/O) | shadow (default, post-commit daily pass writes only to isolated stance-shadow-v2/ via non-GPT routes without touching state.json, stances-state.json, or memory.entries caches) | on (enables the isolated track for downstream read-only consumers). ENKEEP_STANCE_V2_MODE=off|shadow|on overrides this setting.",
+        "default": "shadow",
+        "enum": [
+          "off",
+          "shadow",
+          "on"
+        ]
+      },
       "fast_minutes": {
         "type": "integer",
         "title": "纠正快通道间隔（分钟）",

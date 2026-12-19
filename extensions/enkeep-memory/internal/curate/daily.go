@@ -29,6 +29,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/speaker"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stance"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stancev2"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/verify"
@@ -691,6 +692,11 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		stanceUnits = buildStanceUnitsFromAdmitted(day, admitted, byRef, c.dailyStanceMaxUnits(), cfg.Private)
 	}
 	cp.writeStage1(true, func(s1 *dailyStage1) { s1.StanceUnits, s1.StanceUnitsSet = stanceUnits, true })
+	var stanceV2Units []stancev2.Unit
+	stanceV2Mode := c.Config().EffectiveStanceV2Mode()
+	if !dry && c.Model != nil && !modelDown && (stanceV2Mode == StanceV2Shadow || stanceV2Mode == StanceV2On) {
+		stanceV2Units = buildStanceV2UnitsFromAdmitted(day, admitted, byRef, c.dailyStanceV2MaxUnits(), cfg.Private)
+	}
 	// Release digest-only sidecars (Items + Done), Stage 1/2 lookup tables, and the key-only forced-rerun index
 	// immediately after Stage 2 digestion so their heap never overlaps with Stage 3 streaming consolidation,
 	// Stage 4 exits, or the post-commit stance pass.
@@ -961,6 +967,11 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		hooks.Committed(day)
 	}
 	c.dailyStancePhase(ctx, day, stanceUnits, stanceMode, cp)
+	// The isolated stance-v2 shadow pipeline keeps its own store and runs after the stance stage, outside the
+	// checkpoint: a stopped pass does not resume it.
+	if len(stanceV2Units) > 0 && ctx.Err() == nil {
+		c.runDailyStanceV2PostPassUnlocked(ctx, day, stanceV2Mode, stanceV2Units)
+	}
 	return run, nil
 }
 
