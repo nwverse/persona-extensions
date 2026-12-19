@@ -1870,7 +1870,37 @@ func TestForbiddenGPTBlockedVsActualForbiddenCall(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 19, 17, 0, 0, 0, time.UTC)
 
-	f1 := makeSyntheticFrame("frm-gpt-0001", "pos2-gpt-1", DomainWork, "2026-11", "proj-alpha", OutcomeHeld, SoftFeatures{})
+	relSV2, err := stancev2.AcquireFileLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, posSnap, _, err := stancev2.AppendAndFoldIncrementalLocked(context.Background(), dir, []stancev2.StanceEvent{
+		{
+			Kind:           stancev2.EventKindExtract,
+			Day:            "2026-12-18",
+			RecordedAt:     "2026-12-18T10:00:00Z",
+			Source:         "S1",
+			Ref:            "chats/gpt-test-seed",
+			Domain:         DomainWork,
+			Topic:          "billing ledger",
+			SpeechAct:      stancev2.ActDecide,
+			EpistemicAuth:  stancev2.AuthVerifiedSelf,
+			Commitment:     stancev2.CommitHardDecision,
+			ReactionQuote:  "Keep core billing ledger internal for audit control.",
+			Proposition:    "Keep core billing ledger internal for audit control.",
+			LinkerRelation: stancev2.RelNew,
+		},
+	}, now)
+	relSV2()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var posID string
+	for id := range posSnap.Positions {
+		posID = id
+	}
+
+	f1 := makeSyntheticFrame("frm-gpt-0001", posID, DomainWork, "2026-11", "proj-alpha", OutcomeHeld, SoftFeatures{})
 	rel, err := AcquireFileLock(dir)
 	if err != nil {
 		t.Fatal(err)
