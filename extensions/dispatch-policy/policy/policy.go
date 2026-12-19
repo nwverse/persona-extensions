@@ -48,14 +48,15 @@ const (
 	TypeUnknown      = "unknown"
 )
 
-// Route aliases (contract batch 1).
+// Route aliases (contract batch 1; neon_medium added for the review route).
 const (
-	RouteSeed      = "seed"
-	RouteSolMax    = "sol_max"
-	RouteNeonHigh  = "neon_high"
-	RouteNeonXHigh = "neon_xhigh"
-	RouteAstra     = "astra"
-	RouteOpus55    = "opus_5_5"
+	RouteSeed       = "seed"
+	RouteSolMax     = "sol_max"
+	RouteNeonMedium = "neon_medium"
+	RouteNeonHigh   = "neon_high"
+	RouteNeonXHigh  = "neon_xhigh"
+	RouteAstra      = "astra"
+	RouteOpus55     = "opus_5_5"
 )
 
 // Actions.
@@ -160,7 +161,7 @@ var routeChain = map[string][]string{
 	TypePlan:         {RouteSeed, RouteSolMax},
 	TypeDevelopment:  {RouteSeed, RouteSolMax},
 	TypeFrontend:     {RouteSeed, RouteSolMax},
-	TypeReview:       {RouteSeed, RouteSolMax},
+	TypeReview:       {RouteNeonMedium, RouteSolMax},
 	TypeVisual:       {RouteNeonHigh, RouteOpus55},
 	TypeDiagnose:     {RouteSeed, RouteNeonHigh},
 }
@@ -178,7 +179,7 @@ var reasonForType = map[string]string{
 }
 
 var knownRoutes = map[string]bool{
-	RouteSeed: true, RouteSolMax: true, RouteNeonHigh: true,
+	RouteSeed: true, RouteSolMax: true, RouteNeonMedium: true, RouteNeonHigh: true,
 	RouteNeonXHigh: true, RouteAstra: true, RouteOpus55: true,
 }
 
@@ -458,7 +459,7 @@ var explanations = map[string]string{
 	ReasonStandardPlan:              "standard plan starts on Seed",
 	ReasonDevelopment:               "development starts on Seed",
 	ReasonFrontendCoding:            "frontend coding follows the development route and starts on Seed",
-	ReasonCodeReview:                "code review starts on Seed",
+	ReasonCodeReview:                "code review starts on native AGY Neon Medium",
 	ReasonVisualDesign:              "visual design starts on native AGY Neon High",
 	ReasonDiagnosis:                 "root-cause diagnosis starts on Seed",
 	ReasonResearchKeep:              "ordinary research keeps the original core dispatch",

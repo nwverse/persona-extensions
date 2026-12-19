@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "dispatch-policy",
   "name": "模型调度策略",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "icon": "assets/icon.png",
   "description": "无状态的模型调度策略判断：按 Hub 给出的可信任务类型、阶段、信号、允许路线和失败计数，返回选路、重试、交接或沿用原派发的只读提案，并给出稳定原因码。插件不执行、不写配置、不持有凭据；关停、超时或任何无法确认的输入都安全回退到 Hub 原有调度。首版仅用于影子观察。",
   "publisher": "nwverse",
@@ -41,7 +41,7 @@
             "signal": {"type": "string", "enum": ["none", "progress", "external", "decision", "stalled", "quality"]},
             "allowed_routes": {
               "type": "array",
-              "items": {"type": "string", "enum": ["seed", "sol_max", "neon_high", "neon_xhigh", "astra", "opus_5_5"]}
+              "items": {"type": "string", "enum": ["seed", "sol_max", "neon_medium", "neon_high", "neon_xhigh", "astra", "opus_5_5"]}
             },
             "current_route": {"type": "string"},
             "locked": {"type": "boolean"},

@@ -13,9 +13,9 @@ The extension only returns a proposal:
 - classification is taken from the hub's trusted structured `task_type` (plan records),
   never from raw text;
 - routing follows the deliverable table (architecture/complex plan → native AGY
-  Neon XHigh → Astra; plan/development/frontend/review → Seed → Sol Max; visual →
-  Neon High → Opus 5.5; diagnose → Seed → Neon High; ordinary `research` and
-  `unknown` keep the original dispatch);
+  Neon XHigh → Astra; plan/development/frontend → Seed → Sol Max; review →
+  native AGY Neon Medium → Sol Max; visual → Neon High → Opus 5.5; diagnose →
+  Seed → Neon High; ordinary `research` and `unknown` keep the original dispatch);
 - execution-phase quality counts follow the authoritative deduped snapshot: missing
   count or zero never escalates, `1` retries the same route without a route change
   (an empty `allowed_routes` does not block this non-handoff retry), `2` hands off to
