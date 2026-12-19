@@ -243,6 +243,10 @@ func (c *Curator) markShownLocked(ids []string) {
 func (c *Curator) Decide(ctx context.Context, id, action, value string) (string, error) {
 	c.St.Lock()
 	defer c.St.Unlock()
+	if c.DailyInFlight() {
+		// The daily pass's transaction keeps the state off the disk until its commit: a decision now could be lost.
+		return "", ErrBusy
+	}
 	return c.decideLocked(ctx, id, action, value)
 }
 
@@ -489,6 +493,11 @@ func (c *Curator) DecideBatch(ctx context.Context, action string, specs []BatchS
 	results := make([]BatchItemResult, 0, len(specs))
 	for _, spec := range specs {
 		c.St.Lock()
+		if c.DailyInFlight() {
+			c.St.Unlock()
+			results = append(results, BatchItemResult{ID: spec.ID, Outcome: BatchBlocked, Message: ErrBusy.Error()})
+			continue
+		}
 		p := c.St.S.Proposal(spec.ID)
 		if p == nil {
 			c.St.Unlock()

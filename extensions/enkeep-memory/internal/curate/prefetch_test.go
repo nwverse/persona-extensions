@@ -1736,6 +1736,7 @@ type ledgerWriteMidPassStubModel struct {
 	calls                atomic.Int64
 	dailyCalls           atomic.Int64
 	stateDir             string
+	ledgerNow            func() *ledger.State // the pass's current ledger (staged until its commit)
 	checkMidPassTiming   bool
 	midPassVerifiedCount atomic.Int64
 	nonEmptyReqDigests   atomic.Int64
@@ -1759,13 +1760,11 @@ func (m *ledgerWriteMidPassStubModel) Complete(_ context.Context, r model.Reques
 	}
 	if m.checkMidPassTiming && in.Chat != "chats/persona-garden-001" {
 		var errMsg string
-		fi, serr := os.Stat(filepath.Join(m.stateDir, ledger.File))
-		if serr != nil || fi.Size() == 0 {
-			errMsg = fmt.Sprintf("%s: ledger-state.json missing or empty at mid-pass call (stat err=%v)", in.Chat, serr)
-		} else if ls, lerr := ledger.LoadState(m.stateDir); lerr != nil {
-			errMsg = fmt.Sprintf("%s: ledger.LoadState: %v", in.Chat, lerr)
-		} else if liveDigest := ls.Digest(ledger.DefaultDigestMaxRules); liveDigest == "" {
-			errMsg = fmt.Sprintf("%s: on-disk ledger digest is empty at mid-pass call", in.Chat)
+		// The first unit's ledger change is the pass's own until its commit: staged, not on the disk.
+		if _, serr := os.Stat(filepath.Join(m.stateDir, ledger.File)); serr == nil {
+			errMsg = fmt.Sprintf("%s: ledger-state.json written before the commit", in.Chat)
+		} else if liveDigest := m.ledgerNow().Digest(ledger.DefaultDigestMaxRules); liveDigest == "" {
+			errMsg = fmt.Sprintf("%s: the pass's staged ledger digest is empty at mid-pass call", in.Chat)
 		} else if in.LedgerDigest != "" {
 			errMsg = fmt.Sprintf("%s: request carried mid-pass ledger_digest %q instead of pre-Stage-2 empty snapshot", in.Chat, in.LedgerDigest)
 		} else {
@@ -1844,6 +1843,7 @@ func TestPrefetchWindowSingleDayLedgerSnapshot(t *testing.T) {
 		c := newSynthPrefetchCurator(t, buildKB(), m, w)
 		c.Cfg.Mode = "review"
 		m.stateDir = c.St.Dir
+		m.ledgerNow = c.loadLedger
 		m.checkMidPassTiming = w == 1
 		var prefetchedLog string
 		c.Logf = func(format string, args ...any) {
@@ -1864,7 +1864,7 @@ func TestPrefetchWindowSingleDayLedgerSnapshot(t *testing.T) {
 		t.Fatalf("W=1 mid-pass ledger snapshot timing errors:\n%s", strings.Join(m1.timingErrs, "\n"))
 	}
 	if got := m1.midPassVerifiedCount.Load(); got != 5 {
-		t.Fatalf("W=1 mid-pass ledger timing checks verified = %d, want 5 (units 2..6 after unit 1 wrote ledger-state.json)", got)
+		t.Fatalf("W=1 mid-pass ledger timing checks verified = %d, want 5 (units 2..6 after unit 1 staged its ledger change)", got)
 	}
 	if got := m1.nonEmptyReqDigests.Load(); got != 0 {
 		t.Errorf("W=1 requests with non-empty ledger_digest = %d, want 0 (pre-Stage-2 empty snapshot)", got)
@@ -1873,7 +1873,7 @@ func TestPrefetchWindowSingleDayLedgerSnapshot(t *testing.T) {
 		t.Errorf("W=4 requests with non-empty ledger_digest = %d, want 0 (pre-Stage-2 empty snapshot)", got)
 	}
 	if liveDigest := c4.ledgerDigest(); liveDigest == "" {
-		t.Fatal("expected unit 1 to populate ledger-state.json mid-Stage-2")
+		t.Fatal("expected unit 1's ledger change in ledger-state.json after the commit")
 	}
 	if m1.dailyCalls.Load() != 6 || m4.dailyCalls.Load() != 6 || m1.calls.Load() != m4.calls.Load() {
 		t.Errorf("model calls W=1:(daily=%d total=%d) W=4:(daily=%d total=%d), want daily=6 and equal totals",
