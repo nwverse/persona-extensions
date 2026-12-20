@@ -296,9 +296,9 @@ type ExecReport struct {
 	// SkippedByRefusal counts units permanently skipped and acknowledged after a
 	// content-policy refusal so later rounds never retry the refused input.
 	SkippedByRefusal int `json:"skipped_by_refusal,omitempty"`
-	Scanned              int `json:"scanned"`
-	Planned              int `json:"planned"`
-	Processed            int `json:"processed"`
+	Scanned          int `json:"scanned"`
+	Planned          int `json:"planned"`
+	Processed        int `json:"processed"`
 	// Committed counts units whose projection reached the sink, even if the
 	// later durable checkpoint/queue acknowledgement did not complete.
 	Committed        int `json:"committed"`

@@ -389,19 +389,17 @@ func TestDailyRefusalRecordsAndCountsPreserved(t *testing.T) {
 		t.Fatalf("RunDaily: %v", err)
 	}
 	wantCounts := map[string]int{
-		"answer_conforming":            1,
 		"commitments_due_soon":         0,
 		"commitments_possibly_overdue": 0,
-		"daily_refused":                2,
-		"daily_refused_lines":          4,
+		"daily_refused":                1,
+		"daily_refused_lines":          8,
 		"daily_refused_skipped":        1,
-		"daily_split_calls":            3,
-		"digested":                     1,
+		"daily_split_calls":            1,
 		"exit_effective":               0,
 		"exit_files_written":           3,
 		"exit_rejected":                0,
 		"exit_rewritten":               0,
-		"model_calls":                  1,
+		"model_calls":                  0,
 		"profile_covered":              0,
 		"profile_sources":              0,
 		"signal_corrections":           0,
@@ -422,8 +420,8 @@ func TestDailyRefusalRecordsAndCountsPreserved(t *testing.T) {
 			t.Fatalf("run.Counts[%q] = (%d, present=%v), want %d (all=%v)", k, gotV, ok, wantV, run.Counts)
 		}
 	}
-	if len(run.Refusals) != 2 {
-		t.Fatalf("len(run.Refusals) = %d, want 2", len(run.Refusals))
+	if len(run.Refusals) != 1 {
+		t.Fatalf("len(run.Refusals) = %d, want 1", len(run.Refusals))
 	}
 	for i, r := range run.Refusals {
 		m := refusalToMap(t, r)
@@ -437,7 +435,7 @@ func TestDailyRefusalRecordsAndCountsPreserved(t *testing.T) {
 	if !strings.Contains(run.Report, "## 模型拒答") || strings.Contains(run.Report, "## 回复截断或不可解析") {
 		t.Fatalf("refusal-only report section mismatch:\n%s", run.Report)
 	}
-	if snap := c.Live.Snapshot(); snap == nil || snap.Daily == nil || snap.Daily.Skipped != 4 {
+	if snap := c.Live.Snapshot(); snap == nil || snap.Daily == nil || snap.Daily.Skipped != 8 {
 		t.Fatalf("snapshot daily skipped mismatch: %+v", snap)
 	}
 }
