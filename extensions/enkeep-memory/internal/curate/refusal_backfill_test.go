@@ -589,8 +589,8 @@ func TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals(t *testing.T) {
 			t.Fatalf("run.Refusals missing signals_correct skipped record: %+v", run.Refusals)
 		}
 		snap := rt.Stats.Snapshot()
-		if dc := snap.Days["2026-05-20"]; dc == nil || dc.Refusals["daily"] != 2 || dc.Refusals["signals_correct"] != 1 {
-			t.Fatalf("control day refusals = %+v, want daily=2 signals_correct=1", dc)
+		if dc := snap.Days["2026-05-20"]; dc == nil || dc.Refusals["daily"] != 1 || dc.Refusals["signals_correct"] != 1 {
+			t.Fatalf("control day refusals = %+v, want daily=1 signals_correct=1", dc)
 		}
 	})
 
@@ -796,6 +796,8 @@ func TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals(t *testing.T) {
 		cfg.Language = "zh-Hans"
 		cfg.AdmitAllBelowTokens = 0
 		cfg.Graph = false
+		cfg.ModelLong = "synth-long"
+		cfg.ModelShort = "synth-short"
 		now := time.Date(2026, 5, 20, 5, 0, 0, 0, time.UTC)
 		rt := cfg.Route()
 		rt.Stats = model.OpenStats(dir, now)

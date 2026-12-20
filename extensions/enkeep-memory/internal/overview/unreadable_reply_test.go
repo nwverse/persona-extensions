@@ -79,7 +79,6 @@ func TestOverviewStepsHandleUnreadableOutputWithoutAdvancingContractsSig(t *test
 						}{
 							Attempts: []wireAttempt{
 								{Model: p.Models[0], Code: wire.ModelErrorCodeInvalidOutput, Message: "model.complete: the reply has no JSON value (the reply was cut off at max_tokens)", Seconds: 1},
-								{Model: p.Models[1], Code: wire.ModelErrorCodeInvalidOutput, Message: "model.complete: the reply has no JSON value (the reply was cut off at max_tokens)", Seconds: 2},
 							},
 						})
 						return &ext.Error{
@@ -227,7 +226,6 @@ func TestOverviewStepsHandleUnreadableOutputWithoutAdvancingContractsSig(t *test
 							}{
 								Attempts: []wireAttempt{
 									{Model: p.Models[0], Code: wire.ModelErrorCodeInvalidOutput, Message: "model.complete: the reply has no JSON value (the reply was cut off at max_tokens)", Seconds: 1},
-									{Model: p.Models[1], Code: wire.ModelErrorCodeInvalidOutput, Message: "model.complete: the reply has no JSON value (the reply was cut off at max_tokens)", Seconds: 2},
 								},
 							})
 							return &ext.Error{
