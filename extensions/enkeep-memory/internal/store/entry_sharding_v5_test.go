@@ -328,7 +328,17 @@ func TestV5EntrySharding_IncrementalAppendCompactAndTornTail(t *testing.T) {
 		}
 	}
 
-	// Reopening must ignore the torn tail beyond committedBytes and recover cleanly.
+	// Reopening (both full non-lazy and lazy serve mode) must ignore the torn tail beyond committedBytes.
+	fullRe, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open full with torn tail: %v", err)
+	}
+	if d := fpExpected.Diff(mustSplitFP(t, fullRe.S, now)); d != "" {
+		_ = fullRe.Close()
+		t.Fatalf("full fingerprint after torn-tail recovery differs: %s", d)
+	}
+	_ = fullRe.Close()
+
 	re, err := OpenWithOptions(dir, OpenOptions{
 		LazyEvidence:      true,
 		LazyLedgers:       true,
@@ -339,17 +349,8 @@ func TestV5EntrySharding_IncrementalAppendCompactAndTornTail(t *testing.T) {
 		t.Fatalf("OpenWithOptions with torn tail: %v", err)
 	}
 	defer re.Close()
-	re.Lock()
-	rel, lerr := re.AcquireAllLedgers()
-	if lerr != nil {
-		re.Unlock()
-		t.Fatalf("AcquireAllLedgers after torn tail: %v", lerr)
-	}
-	fpRecovered := mustSplitFP(t, re.S, now)
-	rel()
-	re.Unlock()
-	if d := fpExpected.Diff(fpRecovered); d != "" {
-		t.Fatalf("fingerprint after torn-tail recovery differs: %s", d)
+	if got := len(re.S.Entries); got != fpExpected.Entries {
+		t.Fatalf("lazy entries after torn-tail recovery = %d, want %d", got, fpExpected.Entries)
 	}
 	// A subsequent Save heals the torn tail via compaction.
 	re.Lock()

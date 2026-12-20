@@ -1078,7 +1078,7 @@ func scanSplitHotEntries(path string, committedBytes int64, dg *stateDigest) err
 			var rec struct {
 				ID    string                `json:"id"`
 				Del   bool                  `json:"del,omitempty"`
-				Entry *stateDigestEntryStub `json:"entry,omitempty"`
+				Entry *stateDigestEntryStub `json:"e,omitempty"`
 			}
 			if jerr := json.Unmarshal(line, &rec); jerr != nil {
 				if errors.Is(rerr, io.EOF) {
