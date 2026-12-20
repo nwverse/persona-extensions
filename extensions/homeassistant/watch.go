@@ -585,30 +585,35 @@ func (w *watcher) targets(r Rule, s State, hm *home) bool {
 
 // holds says whether s meets r's condition (prev: the state before, for from).
 func holds(r Rule, s *State, prev *State) bool {
-	if s == nil {
-		return false
-	}
-	if r.To != "" && s.State != r.To {
-		return false
-	}
 	if r.From != "" && (prev == nil || prev.State != r.From) {
 		return false
 	}
-	if r.Above != nil || r.Below != nil {
-		var raw string
-		if r.Attribute != "" {
-			raw = s.attr(r.Attribute)
-		} else {
-			raw = s.State
+	return stillHolds(r, s)
+}
+
+func stillHolds(rule Rule, current *State) bool {
+	if current == nil {
+		return false
+	}
+	if rule.To != "" && current.State != rule.To {
+		return false
+	}
+	if rule.From != "" && rule.To == "" && rule.Above == nil && rule.Below == nil {
+		return current.State != rule.From
+	}
+	if rule.Above != nil || rule.Below != nil {
+		raw := current.State
+		if rule.Attribute != "" {
+			raw = current.attr(rule.Attribute)
 		}
-		v, err := strconv.ParseFloat(raw, 64)
+		value, err := strconv.ParseFloat(raw, 64)
 		if err != nil {
 			return false
 		}
-		if r.Above != nil && v <= *r.Above {
+		if rule.Above != nil && value <= *rule.Above {
 			return false
 		}
-		if r.Below != nil && v >= *r.Below {
+		if rule.Below != nil && value >= *rule.Below {
 			return false
 		}
 	}
@@ -640,35 +645,35 @@ func (w *watcher) change(entity string, old *State, s State) {
 			continue
 		}
 		key := r.ID + "|" + entity
+		if active := w.timers[key]; active != nil {
+			if !stillHolds(r, &s) {
+				active.Stop()
+				delete(w.timers, key)
+			}
+			continue
+		}
 		now := holds(r, &s, old)
 		// from is about the change itself; the others about the state before and after
 		was := r.From == "" && holds(r, old, nil)
 		switch {
-		case !now:
-			if t, ok := w.timers[key]; ok {
-				t.Stop()
-				delete(w.timers, key)
-			}
-		case was:
-			// still true: nothing new
+		case !now || was:
+			continue
 		case r.holdFor() == 0:
 			w.fire(r, s)
 		default:
-			if _, ok := w.timers[key]; ok {
-				continue
-			}
-			r := r
-			w.timers[key] = time.AfterFunc(r.holdFor(), func() {
+			var timer *time.Timer
+			timer = time.AfterFunc(r.holdFor(), func() {
 				w.mu.Lock()
 				defer w.mu.Unlock()
+				if w.timers[key] != timer {
+					return
+				}
 				delete(w.timers, key)
-				cur, ok := w.last[entity]
-				still := r
-				still.From = "" // from was about the change; what must still hold is the rest
-				if ok && holds(still, &cur, nil) {
-					w.fire(r, cur)
+				if current, found := w.last[entity]; found && stillHolds(r, &current) {
+					w.fire(r, current)
 				}
 			})
+			w.timers[key] = timer
 		}
 	}
 }
