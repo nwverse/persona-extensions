@@ -256,6 +256,8 @@ func (s *Store) writeSnapshotSaveMuLocked(p *SaveSnapshot) error {
 			if prevEv != nil && prevEv.gen > 0 {
 				p.split.ev = prevEv.cloneForUpgrade()
 			}
+			p.split.hot = newHotEntriesSidecar(s.Dir)
+			p.split.ms = newMemberSummarySidecar(s.Dir)
 			rollbackCrossVersion = func(removeUncommitted bool) {
 				_ = os.Remove(pendingMan)
 				for _, staged := range upgradeStaged {

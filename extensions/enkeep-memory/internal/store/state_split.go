@@ -1359,8 +1359,10 @@ func loadSplitIntoWith(dir string, st *State, opts splitLoadOptions) (*splitRunt
 		if mark.EntriesGen != 0 || mark.MemberSummaryGen != 0 || man.HotEntries.Gen != 0 || man.MemberSummaries.Gen != 0 {
 			return nil, fmt.Errorf("state split: v%d state unexpectedly references entries sidecars", coreVersion)
 		}
-		st.hotSidecar = rt.hot
-		st.msSidecar = rt.ms
+		rt.hot = nil
+		rt.ms = nil
+		st.hotSidecar = nil
+		st.msSidecar = nil
 	}
 
 	missing := 0
@@ -3224,11 +3226,11 @@ func rehydrateToSplitVersionLocked(
 	rt.ev.finishCommit()
 	if rt.hot != nil {
 		_ = rt.hot.Close()
-		rt.hot = newHotEntriesSidecar(dir)
+		rt.hot = nil
 	}
 	if rt.ms != nil {
 		_ = rt.ms.Close()
-		rt.ms = newMemberSummarySidecar(dir)
+		rt.ms = nil
 	}
 	_ = os.RemoveAll(filepath.Join(dir, EntriesDirName))
 	if target == SplitV3ReaderVersion {
@@ -3244,8 +3246,8 @@ func rehydrateToSplitVersionLocked(
 	_ = SyncDir(dir)
 	rt.man = targetMan
 	rt.files = targetFiles
-	st.S.hotSidecar = rt.hot
-	st.S.msSidecar = rt.ms
+	st.S.hotSidecar = nil
+	st.S.msSidecar = nil
 	st.lastSavedSeq = p.seq
 	st.stateSaveCount.Add(1)
 	st.truncateHistoryStageIfCovered(p.stagedOff)
