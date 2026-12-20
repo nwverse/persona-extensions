@@ -98,7 +98,7 @@ func (s *Store) UpdateKBProjectsFile(_ []entry.KBProject, cache *KBProjectsCache
 	rt.sizes[LedgerKBProjectsFile] = int64(len(b))
 	rt.files[LedgerKBProjectsFile] = row
 	if rt.man != nil {
-		if err := rt.writeManifest(s.nowTime(), rt.man.Seq); err != nil {
+		if err := rt.writeManifestLedgerRowUpdate(s.nowTime(), rt.man.Seq, LedgerKBProjectsFile, row); err != nil {
 			return true, err
 		}
 	}

@@ -2268,3 +2268,421 @@ func TestV5EvidenceSidecar_EnsureLazyRetriesAfterTransientOpenFailure(t *testing
 		t.Fatalf("expected lazy evidence to resolve after recovery, got %d rows", len(evs))
 	}
 }
+
+func TestV5EntrySharding_OutOfBandManifestUpdatePreservesVersionAndCommittedSidecars(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	makeV5Dir := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		st, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Now = func() time.Time { return now }
+		st.Lock()
+		seedV5ShardingSyntheticState(st)
+		if err := st.Save(); err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		st.Unlock()
+		_ = st.Close()
+		return dir
+	}
+
+	t.Run("v4_pre_upgrade_kb_and_epochs_stay_v4_and_migrate_cleanly", func(t *testing.T) {
+		dir := makeV5Dir(t)
+		if _, err := RehydrateSplitWithOptions(dir, SplitRehydrateOptions{TargetVersion: SplitV4ReaderVersion}); err != nil {
+			t.Fatalf("RehydrateSplitWithOptions(v4): %v", err)
+		}
+
+		st, err := Open(dir)
+		if err != nil {
+			t.Fatalf("Open v4: %v", err)
+		}
+		st.Now = func() time.Time { return now.Add(time.Minute) }
+
+		// Out-of-band KB projects cache refresh before upgrade must keep manifest at v4.
+		changed, err := st.UpdateKBProjectsFile(nil, &KBProjectsCache{
+			FullReconciledAt: "2026-12-10T12:01:00Z",
+			Entries: []KBProjectCacheEntry{
+				{ID: "proj-orchard", Name: "Orchard", FetchedAt: "2026-12-10T12:01:00Z"},
+			},
+		})
+		if err != nil || !changed {
+			st.Close()
+			t.Fatalf("UpdateKBProjectsFile on v4: changed=%v err=%v", changed, err)
+		}
+		manAfterKB, err := ReadSplitManifest(dir)
+		if err != nil || manAfterKB == nil || manAfterKB.MinReaderVersion != SplitV4ReaderVersion || manAfterKB.HotEntries.Gen != 0 || manAfterKB.MemberSummaries.Gen != 0 {
+			st.Close()
+			t.Fatalf("UpdateKBProjectsFile mutated v4 manifest version/refs: %+v err=%v", manAfterKB, err)
+		}
+		if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now); err != nil {
+			st.Close()
+			t.Fatalf("verifySplitStateStreaming after v4 UpdateKBProjectsFile: %v", err)
+		}
+
+		// Out-of-band SaveEpochsOnly before upgrade must also keep manifest at v4.
+		st.Lock()
+		st.S.ForgetEpoch++
+		saved, err := st.SaveEpochsOnly()
+		st.Unlock()
+		if err != nil || !saved {
+			st.Close()
+			t.Fatalf("SaveEpochsOnly on v4: saved=%v err=%v", saved, err)
+		}
+		manAfterEpochs, err := ReadSplitManifest(dir)
+		if err != nil || manAfterEpochs == nil || manAfterEpochs.MinReaderVersion != SplitV4ReaderVersion || manAfterEpochs.HotEntries.Gen != 0 || manAfterEpochs.MemberSummaries.Gen != 0 {
+			st.Close()
+			t.Fatalf("SaveEpochsOnly mutated v4 manifest version/refs: %+v err=%v", manAfterEpochs, err)
+		}
+		_ = st.Close()
+
+		// Reopen must succeed at v4 and MigrateToSplit must still upgrade v4 -> v5 cleanly.
+		reopened, err := Open(dir)
+		if err != nil {
+			t.Fatalf("Open after v4 out-of-band updates failed (bricked): %v", err)
+		}
+		defer reopened.Close()
+		if reopened.SplitReaderVersionOnDisk() != SplitV4ReaderVersion {
+			t.Fatalf("expected v4 on disk after reopen, got v%d", reopened.SplitReaderVersionOnDisk())
+		}
+		if reopened.S.ForgetEpoch != 1 {
+			t.Fatalf("expected ForgetEpoch=1 preserved, got %d", reopened.S.ForgetEpoch)
+		}
+		reopened.Now = func() time.Time { return now.Add(2 * time.Minute) }
+		reopened.Lock()
+		rep, err := reopened.MigrateToSplit(SplitMigrateOptions{})
+		reopened.Unlock()
+		if err != nil {
+			t.Fatalf("MigrateToSplit v4 -> v5 after out-of-band updates: %v", err)
+		}
+		if rep.AlreadySplit {
+			t.Fatalf("expected v4 store to upgrade rather than report AlreadySplit=true")
+		}
+		if reopened.SplitReaderVersionOnDisk() != SplitReaderVersion {
+			t.Fatalf("expected v5 after MigrateToSplit, got v%d", reopened.SplitReaderVersionOnDisk())
+		}
+		if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now.Add(2*time.Minute)); err != nil {
+			t.Fatalf("verifySplitStateStreaming after v4 -> v5 migration: %v", err)
+		}
+	})
+
+	for _, mode := range []string{"append_rollback", "compact_rollback"} {
+		t.Run("v5_after_"+mode+"_out_of_band_does_not_leak_uncommitted_sidecars", func(t *testing.T) {
+			dir := makeV5Dir(t)
+			st, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.Now = func() time.Time { return now.Add(time.Minute) }
+			manBefore, err := ReadSplitManifest(dir)
+			if err != nil || manBefore == nil {
+				st.Close()
+				t.Fatalf("ReadSplitManifest before: %v", err)
+			}
+
+			injected := errors.New("injected save failure")
+			st.Lock()
+			if mode == "append_rollback" {
+				st.AfterManifestWriteHook = func() error { return injected }
+				st.MutateEntry("ent-alpha").Text = "Uncommitted append text"
+			} else {
+				st.BeforeManifestWriteHook = func() error { return injected }
+				st.evidenceScrubSeq.Add(1)
+				st.MutateEntry("ent-alpha").Text = "Uncommitted compact text"
+			}
+			err = st.Save()
+			st.Unlock()
+			if !errors.Is(err, injected) {
+				st.Close()
+				t.Fatalf("expected injected error, got %v", err)
+			}
+			st.AfterManifestWriteHook = nil
+			st.BeforeManifestWriteHook = nil
+
+			// Out-of-band KB projects cache refresh must NOT flush uncommitted rt.hot/rt.ms/rt.ev.
+			changed, err := st.UpdateKBProjectsFile(nil, &KBProjectsCache{
+				FullReconciledAt: "2026-12-10T12:02:00Z",
+				Entries: []KBProjectCacheEntry{
+					{ID: "proj-orchard", Name: "Orchard", FetchedAt: "2026-12-10T12:02:00Z"},
+				},
+			})
+			if err != nil || !changed {
+				st.Close()
+				t.Fatalf("UpdateKBProjectsFile after %s: changed=%v err=%v", mode, changed, err)
+			}
+			manAfterKB, err := ReadSplitManifest(dir)
+			if err != nil || manAfterKB == nil {
+				st.Close()
+				t.Fatalf("ReadSplitManifest after KB update: %v", err)
+			}
+			if manAfterKB.HotEntries != manBefore.HotEntries ||
+				manAfterKB.MemberSummaries != manBefore.MemberSummaries ||
+				manAfterKB.Evidence != manBefore.Evidence {
+				st.Close()
+				t.Fatalf("UpdateKBProjectsFile leaked uncommitted sidecar refs after %s:\n got=%+v\nwant=%+v", mode, manAfterKB, manBefore)
+			}
+			if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now); err != nil {
+				st.Close()
+				t.Fatalf("verifySplitStateStreaming after %s + UpdateKBProjectsFile: %v", mode, err)
+			}
+
+			// Out-of-band SaveEpochsOnly must also keep committed HotEntries/MemberSummaries/Evidence untouched.
+			st.Lock()
+			st.S.ForgetEpoch++
+			saved, err := st.SaveEpochsOnly()
+			st.Unlock()
+			if err != nil || !saved {
+				st.Close()
+				t.Fatalf("SaveEpochsOnly after %s: saved=%v err=%v", mode, saved, err)
+			}
+			manAfterEpochs, err := ReadSplitManifest(dir)
+			if err != nil || manAfterEpochs == nil {
+				st.Close()
+				t.Fatalf("ReadSplitManifest after SaveEpochsOnly: %v", err)
+			}
+			if manAfterEpochs.HotEntries != manBefore.HotEntries ||
+				manAfterEpochs.MemberSummaries != manBefore.MemberSummaries ||
+				manAfterEpochs.Evidence != manBefore.Evidence {
+				st.Close()
+				t.Fatalf("SaveEpochsOnly leaked uncommitted sidecar refs after %s:\n got=%+v\nwant=%+v", mode, manAfterEpochs, manBefore)
+			}
+			_ = st.Close()
+
+			// Reopen directly without any follow-up recovery Save: must not brick!
+			reopened, err := Open(dir)
+			if err != nil {
+				t.Fatalf("Open after %s + out-of-band updates failed (bricked): %v", mode, err)
+			}
+			defer reopened.Close()
+			if reopened.S.ForgetEpoch != 1 {
+				t.Fatalf("expected ForgetEpoch=1 preserved, got %d", reopened.S.ForgetEpoch)
+			}
+			if reopened.S.Entries["ent-alpha"] == nil || strings.HasPrefix(reopened.S.Entries["ent-alpha"].Text, "Uncommitted") {
+				t.Fatalf("expected committed pre-failure entry text, got %+v", reopened.S.Entries["ent-alpha"])
+			}
+			reopened.Lock()
+			if err := reopened.Save(); err != nil {
+				reopened.Unlock()
+				t.Fatalf("follow-up Save after reopen: %v", err)
+			}
+			reopened.Unlock()
+			if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now); err != nil {
+				t.Fatalf("verifySplitStateStreaming after reopen + Save: %v", err)
+			}
+		})
+	}
+}
+
+func TestV5EntrySharding_DetachedSaveWithConcurrentSaveEpochsOnlyMonotonicSeq(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Now = func() time.Time { return now }
+	st.Lock()
+	seedV5ShardingSyntheticState(st)
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+
+	manBefore, err := ReadSplitManifest(dir)
+	if err != nil || manBefore == nil {
+		st.Close()
+		t.Fatalf("ReadSplitManifest before: %v", err)
+	}
+
+	// Prepare a detached ledger-only snapshot (Runs mutated, entries/evidence untouched).
+	st.Now = func() time.Time { return now.Add(time.Minute) }
+	st.Lock()
+	st.S.Runs = append(st.S.Runs, &Run{
+		ID:      "run-detached-seq",
+		Kind:    "daily",
+		Period:  "2026-12-10",
+		Started: "2026-12-10T12:01:00Z",
+		Counts:  map[string]int{"entries": 2},
+		Report:  "Synthetic detached run report",
+	})
+	p1, err := st.PrepareDetachedSave()
+	st.Unlock()
+	if err != nil || p1 == nil {
+		st.Close()
+		t.Fatalf("PrepareDetachedSave: p1=%v err=%v", p1, err)
+	}
+
+	// Concurrent SaveEpochsOnly advances manifest Seq ahead of p1.seq before p1.Write() runs.
+	st.Lock()
+	st.S.ForgetEpoch++
+	saved, err := st.SaveEpochsOnly()
+	st.Unlock()
+	if err != nil || !saved {
+		st.Close()
+		t.Fatalf("SaveEpochsOnly: saved=%v err=%v", saved, err)
+	}
+	prevManBytes, err := os.ReadFile(filepath.Join(dir, SplitManifestName))
+	if err != nil {
+		st.Close()
+		t.Fatal(err)
+	}
+	manAfterEpochs, err := ReadSplitManifest(dir)
+	if err != nil || manAfterEpochs == nil || manAfterEpochs.Seq <= manBefore.Seq {
+		st.Close()
+		t.Fatalf("expected SaveEpochsOnly to advance manifest Seq beyond %d: %+v err=%v", manBefore.Seq, manAfterEpochs, err)
+	}
+
+	// p1.Write() must advance manifest Seq strictly past manAfterEpochs.Seq (no Seq regression).
+	if err := p1.Write(); err != nil {
+		st.Close()
+		t.Fatalf("p1.Write(): %v", err)
+	}
+	st.Lock()
+	st.FinishDetachedSaveLocked(p1)
+	st.Unlock()
+	_ = st.Close()
+
+	manCommitted, err := ReadSplitManifest(dir)
+	if err != nil || manCommitted == nil {
+		t.Fatalf("ReadSplitManifest committed: %v", err)
+	}
+	if manCommitted.Seq <= manAfterEpochs.Seq {
+		t.Fatalf("manifest Seq regressed or stalled: committed=%d afterEpochs=%d", manCommitted.Seq, manAfterEpochs.Seq)
+	}
+
+	// Simulate crash right after state.json replaced and before os.Remove(.split-prev-manifest.json).
+	crashDir := t.TempDir()
+	copyDirTreeForTest(t, dir, crashDir)
+	if err := writeAtomic(filepath.Join(crashDir, splitPrevManifestName), prevManBytes); err != nil {
+		t.Fatal(err)
+	}
+
+	recovered, err := Open(crashDir)
+	if err != nil {
+		t.Fatalf("Open(crashDir): %v", err)
+	}
+	foundRun := false
+	for _, r := range recovered.S.Runs {
+		if r != nil && r.ID == "run-detached-seq" {
+			foundRun = true
+			break
+		}
+	}
+	recovered.Close()
+	if !foundRun {
+		t.Fatalf("expected committed run-detached-seq preserved after recovery")
+	}
+	if _, statErr := os.Stat(filepath.Join(crashDir, splitPrevManifestName)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected .split-prev-manifest.json cleaned up on committed recovery, got %v", statErr)
+	}
+	manRecovered, err := ReadSplitManifest(crashDir)
+	if err != nil || manRecovered == nil || manRecovered.Seq != manCommitted.Seq {
+		t.Fatalf("recoverPrevSplitManifest erroneously rolled back committed manifest: got=%+v want Seq=%d", manRecovered, manCommitted.Seq)
+	}
+	if _, err := verifySplitStateStreaming(crashDir, filepath.Join(crashDir, "state.json"), now.Add(time.Minute)); err != nil {
+		t.Fatalf("verifySplitStateStreaming after committed crash recovery: %v", err)
+	}
+}
+
+func TestV5EntrySharding_FirstCrossVersionSaveRollbackPreservesConcurrentDirtyRecording(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Now = func() time.Time { return now }
+	st.Lock()
+	seedV5ShardingSyntheticState(st)
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+	_ = st.Close()
+
+	if _, err := RehydrateSplitWithOptions(dir, SplitRehydrateOptions{TargetVersion: SplitV4ReaderVersion}); err != nil {
+		t.Fatalf("RehydrateSplitWithOptions(v4): %v", err)
+	}
+
+	v4, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v4.Now = func() time.Time { return now.Add(time.Minute) }
+	injected := errors.New("injected state.json write failure after concurrent dirty mark")
+	v4.Lock()
+	if v4.S.DirtyRecordings == nil {
+		v4.S.DirtyRecordings = map[string]string{}
+	}
+	// Mutate DirtyRecordings so LedgerDirtyRecordingsFile is staged and backed up in .split-prev-files.
+	v4.S.DirtyRecordings["rec-initial"] = "2026-12-09"
+	v4.AfterManifestWriteHook = func() error {
+		// Simulate kb.changed arriving after swapStagedDirtyRecordings succeeded and before state.json fails.
+		if merr := v4.MarkRecordingsDirtyDurable(map[string]string{"rec-late": "2026-12-10"}); merr != nil {
+			return merr
+		}
+		return injected
+	}
+	err = v4.Save()
+	v4.Unlock()
+	_ = v4.Close()
+	if !errors.Is(err, injected) {
+		t.Fatalf("expected injected state write error, got %v", err)
+	}
+
+	// Reopen must roll back cleanly to v4 and keep rec-late intact in both S.DirtyRecordings and disk sidecar.
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open after cross-version rollback with concurrent dirty mark: %v", err)
+	}
+	defer reopened.Close()
+	if reopened.SplitReaderVersionOnDisk() != SplitV4ReaderVersion {
+		t.Fatalf("expected rolled-back v4 on disk, got v%d", reopened.SplitReaderVersionOnDisk())
+	}
+	if got := reopened.S.DirtyRecordings["rec-late"]; got != "2026-12-10" {
+		t.Fatalf("concurrent dirty recording rec-late erased by rollback: got %q, full=%v", got, reopened.S.DirtyRecordings)
+	}
+	rawDirty, err := os.ReadFile(splitPath(dir, LedgerDirtyRecordingsFile))
+	if err != nil {
+		t.Fatalf("read ledger/dirty-recordings.json: %v", err)
+	}
+	var diskDirty map[string]string
+	if err := json.Unmarshal(rawDirty, &diskDirty); err != nil {
+		t.Fatalf("unmarshal ledger/dirty-recordings.json: %v", err)
+	}
+	if diskDirty["rec-late"] != "2026-12-10" {
+		t.Fatalf("ledger/dirty-recordings.json missing rec-late after rollback: %v", diskDirty)
+	}
+	for _, gone := range []string{
+		filepath.Join(dir, EntriesDirName),
+		filepath.Join(dir, splitPrevManifestName),
+		filepath.Join(dir, splitPrevFilesDirName),
+	} {
+		if _, statErr := os.Stat(gone); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("expected %s cleaned up after rollback, got %v", gone, statErr)
+		}
+	}
+	if _, err := verifySplitStateStreamingWith(dir, filepath.Join(dir, "state.json"), now, splitVerifyOptions{allowDirtyAdvance: true}); err != nil {
+		t.Fatalf("verifySplitStateStreamingWith(allowDirtyAdvance) after rollback: %v", err)
+	}
+}

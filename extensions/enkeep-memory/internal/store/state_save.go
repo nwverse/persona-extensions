@@ -219,6 +219,7 @@ func (s *Store) writeSnapshotSaveMuLocked(p *SaveSnapshot) error {
 		prevManBackedUp      bool
 		prevMan              *SplitManifest
 		prevManPath          = filepath.Join(s.Dir, splitPrevManifestName)
+		crossRecSeqBefore    uint64
 		rollbackCrossVersion func(removeUncommitted bool)
 	)
 	if p.split != nil {
@@ -235,6 +236,7 @@ func (s *Store) writeSnapshotSaveMuLocked(p *SaveSnapshot) error {
 			prevReportSums := maps.Clone(p.split.reportSums)
 			prevInlineRuns := maps.Clone(p.split.inlineRunReports)
 			prevGraphPtr, prevGraphRev := p.split.graphPtr, p.split.graphRev
+			prevEvScrubDone := p.split.evScrubDone
 			prevEv := p.split.ev
 			prevEvGen := 0
 			if prevEv != nil {
@@ -250,7 +252,7 @@ func (s *Store) writeSnapshotSaveMuLocked(p *SaveSnapshot) error {
 					}
 				}
 			}
-			_, recSeqBefore := s.dirtyRecordingsUnionWithSeq()
+			_, crossRecSeqBefore = s.dirtyRecordingsUnionWithSeq()
 			upgradeStaged := map[string]string{}
 			pendingMan := filepath.Join(s.Dir, splitPendingManifestName)
 			if prevEv != nil && prevEv.gen > 0 {
@@ -281,6 +283,7 @@ func (s *Store) writeSnapshotSaveMuLocked(p *SaveSnapshot) error {
 				}
 				p.split.man = prevMan
 				p.split.ev = prevEv
+				p.split.evScrubDone = prevEvScrubDone
 				p.split.hot = prevHot
 				p.split.ms = prevMS
 				p.split.sums = prevSums
@@ -305,23 +308,23 @@ func (s *Store) writeSnapshotSaveMuLocked(p *SaveSnapshot) error {
 				rollbackCrossVersion(true)
 				return fmt.Errorf("state split: backup previous sidecars: %w", err)
 			}
-			dirtyRowUpdated, err := s.swapUpgradeStagedFiles(p.split, p, upgradeStaged, recSeqBefore)
+			dirtyRowUpdated, err := s.swapUpgradeStagedFiles(p.split, p, upgradeStaged, crossRecSeqBefore)
 			if err != nil {
-				_ = restoreSplitPrevFiles(s.Dir)
+				_ = s.restoreSplitPrevFilesRecSafe(crossRecSeqBefore)
 				_ = os.Remove(prevManPath)
 				rollbackCrossVersion(true)
 				return err
 			}
 			if dirtyRowUpdated {
-				if err := p.split.writeManifestPath(p.now, p.seq, pendingMan); err != nil {
-					_ = restoreSplitPrevFiles(s.Dir)
+				if err := p.split.writeManifestLedgerRowUpdatePath(p.now, p.split.man.Seq, LedgerDirtyRecordingsFile, p.split.files[LedgerDirtyRecordingsFile], pendingMan); err != nil {
+					_ = s.restoreSplitPrevFilesRecSafe(crossRecSeqBefore)
 					_ = os.Remove(prevManPath)
 					rollbackCrossVersion(true)
 					return fmt.Errorf("state split: refresh pending manifest: %w", err)
 				}
 			}
 			if err := os.Rename(pendingMan, filepath.Join(s.Dir, SplitManifestName)); err != nil {
-				_ = restoreSplitPrevFiles(s.Dir)
+				_ = s.restoreSplitPrevFilesRecSafe(crossRecSeqBefore)
 				_ = os.Remove(prevManPath)
 				rollbackCrossVersion(true)
 				return fmt.Errorf("state split: swap manifest: %w", err)
@@ -366,7 +369,7 @@ func (s *Store) writeSnapshotSaveMuLocked(p *SaveSnapshot) error {
 	}
 	rollbackOnStateErr := func() {
 		if crossVersion {
-			_ = restoreSplitPrevFiles(s.Dir)
+			_ = s.restoreSplitPrevFilesRecSafe(crossRecSeqBefore)
 			if rerr := restoreSplitPrevManifest(s.Dir); rerr == nil && rollbackCrossVersion != nil {
 				rollbackCrossVersion(true)
 			}
