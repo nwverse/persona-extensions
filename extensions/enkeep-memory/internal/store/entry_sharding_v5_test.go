@@ -339,7 +339,16 @@ func TestV5EntrySharding_IncrementalAppendCompactAndTornTail(t *testing.T) {
 		t.Fatalf("OpenWithOptions with torn tail: %v", err)
 	}
 	defer re.Close()
-	if d := fpExpected.Diff(mustSplitFP(t, re.S, now)); d != "" {
+	re.Lock()
+	rel, lerr := re.AcquireAllLedgers()
+	if lerr != nil {
+		re.Unlock()
+		t.Fatalf("AcquireAllLedgers after torn tail: %v", lerr)
+	}
+	fpRecovered := mustSplitFP(t, re.S, now)
+	rel()
+	re.Unlock()
+	if d := fpExpected.Diff(fpRecovered); d != "" {
 		t.Fatalf("fingerprint after torn-tail recovery differs: %s", d)
 	}
 	// A subsequent Save heals the torn tail via compaction.
