@@ -125,27 +125,27 @@ func TestSignalsCorrectRefusalWholeBatchSplitsAndRecovers(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Run: %v", err)
 			}
-			if res.Screened != 8 || res.Corrections != 8 {
-				t.Fatalf("screened=%d corrections=%d, want 8/8", res.Screened, res.Corrections)
+			if res.Screened != 8 || res.Corrections != 0 {
+				t.Fatalf("screened=%d corrections=%d, want 8/0 (refused batch skipped without splitting)", res.Screened, res.Corrections)
 			}
-			if res.RefusedBatches != 1 || res.RefusedSkipped != 0 || len(res.Refusals) != 1 || res.Refusals[0].Outcome != store.RefusalSplit {
+			if res.RefusedBatches != 1 || res.RefusedSkipped != 8 || len(res.Refusals) != 1 || res.Refusals[0].Outcome != store.RefusalSkipped {
 				t.Fatalf("refusal stats = %+v", res)
 			}
-			// Initial 8-item call must not be repeated when Workers > 1.
-			if mdl.calls != 3 || !slices.Equal(mdl.sizes, []int{8, 4, 4}) {
-				t.Fatalf("calls=%d sizes=%v, want 3 calls [8 4 4]", mdl.calls, mdl.sizes)
+			// Initial 8-item call must not be split or repeated.
+			if mdl.calls != 1 || !slices.Equal(mdl.sizes, []int{8}) {
+				t.Fatalf("calls=%d sizes=%v, want 1 call [8]", mdl.calls, mdl.sizes)
 			}
 			pending, err := Refused(dir)
-			if err != nil || len(pending) != 0 {
-				t.Fatalf("pending refused = %+v err=%v, want empty", pending, err)
+			if err != nil || len(pending) != 8 {
+				t.Fatalf("pending refused = %d err=%v, want 8", len(pending), err)
 			}
 		})
 	}
 }
 
-// TestSignalsCorrectRefusalPartialSplitAndRerunRecovery covers a batch of 8 where one candidate stays
-// refused down to single-item size: the other 7 are recovered, the single refused candidate leaves a
-// content-free trace in signals.json, and a subsequent rerun re-judges it without duplicating the 7 kept.
+// TestSignalsCorrectRefusalPartialSplitAndRerunRecovery covers a refused batch of 8: it is called
+// once without splitting, leaves content-free traces in signals.json, and a subsequent rerun with
+// an answering model recovers all 8 without duplication.
 func TestSignalsCorrectRefusalPartialSplitAndRerunRecovery(t *testing.T) {
 	const poisonMarker = "SYNTH_TOXIC_MARKER_9911"
 	texts := []string{
@@ -184,26 +184,36 @@ func TestSignalsCorrectRefusalPartialSplitAndRerunRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run 1: %v", err)
 	}
-	if res1.Corrections != 7 || len(st.Corrections) != 7 {
-		t.Fatalf("Run 1 corrections = %d (state %d), want 7", res1.Corrections, len(st.Corrections))
+	if mdl1.calls != 1 {
+		t.Fatalf("Run 1 calls = %d, want 1 (must not split on refusal)", mdl1.calls)
 	}
-	// Splits: [8]->split, [4 right]->split, [2 left]->split, [1 poison]->skipped.
-	if res1.RefusedBatches != 4 || res1.RefusedSkipped != 1 {
-		t.Fatalf("Run 1 refusal counts: batches=%d skipped=%d, want 4/1", res1.RefusedBatches, res1.RefusedSkipped)
+	if res1.Corrections != 0 || len(st.Corrections) != 0 {
+		t.Fatalf("Run 1 corrections = %d (state %d), want 0", res1.Corrections, len(st.Corrections))
 	}
-	if len(res1.Refusals) != 4 || res1.Refusals[3].Outcome != store.RefusalSkipped || res1.Refusals[3].Step != "signals_correct" {
+	if res1.RefusedBatches != 1 || res1.RefusedSkipped != 8 {
+		t.Fatalf("Run 1 refusal counts: batches=%d skipped=%d, want 1/8", res1.RefusedBatches, res1.RefusedSkipped)
+	}
+	if len(res1.Refusals) != 1 || res1.Refusals[0].Outcome != store.RefusalSkipped || res1.Refusals[0].Step != "signals_correct" {
 		t.Fatalf("Run 1 refusals = %+v", res1.Refusals)
 	}
 
-	// Verify content-free trace persisted in signals.json.
+	// Verify content-free traces persisted in signals.json.
 	pending, err := Refused(dir)
-	if err != nil || len(pending) != 1 {
-		t.Fatalf("pending = %+v err=%v", pending, err)
+	if err != nil || len(pending) != 8 {
+		t.Fatalf("pending = %d err=%v, want 8", len(pending), err)
 	}
-	rc := pending[0]
-	if rc.Day != day || rc.Session != "agents/synth-host/synth-sess-part" || rc.Seq != 12 ||
-		rc.At != at(12).UTC().Format(time.RFC3339) || !slices.Equal(rc.Models, []string{"synth-short", "synth-fb"}) {
-		t.Fatalf("unexpected RefusedCandidate metadata: %+v", rc)
+	foundPoison := false
+	for _, rc := range pending {
+		if rc.Seq == 12 {
+			foundPoison = true
+			if rc.Day != day || rc.Session != "agents/synth-host/synth-sess-part" ||
+				rc.At != at(12).UTC().Format(time.RFC3339) || !slices.Equal(rc.Models, []string{"synth-short", "synth-fb"}) {
+				t.Fatalf("unexpected RefusedCandidate metadata: %+v", rc)
+			}
+		}
+	}
+	if !foundPoison {
+		t.Fatalf("missing seq 12 in pending: %+v", pending)
 	}
 	rawJSON, err := os.ReadFile(filepath.Join(dir, sideFile))
 	if err != nil {
@@ -213,8 +223,7 @@ func TestSignalsCorrectRefusalPartialSplitAndRerunRecovery(t *testing.T) {
 		t.Fatalf("signals.json must not contain candidate message body:\n%s", string(rawJSON))
 	}
 
-	// Rerun with a model that now answers (simulating fallback resolution):
-	// the 7 kept corrections are not duplicated, the 1 pending candidate is re-judged, and its trace is cleared.
+	// Rerun with a model that now answers: all 8 pending candidates are re-judged and cleared.
 	mdl2 := &scriptedCorrectModel{}
 	res2, err := Run(context.Background(), st, day, Options{
 		Hub:     hub,
@@ -228,11 +237,11 @@ func TestSignalsCorrectRefusalPartialSplitAndRerunRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run 2: %v", err)
 	}
-	if res2.Screened != 1 || res2.Corrections != 1 || len(st.Corrections) != 8 {
-		t.Fatalf("Run 2 screened=%d corrections=%d total=%d, want 1/1/8", res2.Screened, res2.Corrections, len(st.Corrections))
+	if res2.Screened != 8 || res2.Corrections != 8 || len(st.Corrections) != 8 {
+		t.Fatalf("Run 2 screened=%d corrections=%d total=%d, want 8/8/8", res2.Screened, res2.Corrections, len(st.Corrections))
 	}
-	if mdl2.calls != 1 || !slices.Equal(mdl2.sizes, []int{1}) {
-		t.Fatalf("Run 2 calls=%d sizes=%v, want 1 call of size 1", mdl2.calls, mdl2.sizes)
+	if mdl2.calls != 1 || !slices.Equal(mdl2.sizes, []int{8}) {
+		t.Fatalf("Run 2 calls=%d sizes=%v, want 1 call of size 8", mdl2.calls, mdl2.sizes)
 	}
 	pending2, err := Refused(dir)
 	if err != nil || len(pending2) != 0 {
@@ -431,7 +440,7 @@ func TestSignalsCorrectParallelSplitUsesConsistentOpenIssuesSnapshot(t *testing.
 			}
 			_ = json.Unmarshal([]byte(r.User), &in)
 			if len(in.Messages) == 2 && strings.Contains(in.Messages[0].Text, "批1") {
-				return model.Response{}, &model.RefusalError{Message: "declined batch 1", Models: []string{"synth-short"}}
+				return model.Response{}, &model.UnreadableOutputError{Message: "cut off batch 1", Models: []string{"synth-short"}}
 			}
 			if len(in.Messages) == 1 && strings.Contains(in.Messages[0].Text, "批1") {
 				keys := make([]string, len(in.OpenIssues))
@@ -458,8 +467,8 @@ func TestSignalsCorrectParallelSplitUsesConsistentOpenIssuesSnapshot(t *testing.
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if res.Corrections != 10 || res.RefusedBatches != 1 || res.RefusedSkipped != 0 {
-		t.Fatalf("res = %+v, want 10 corrections and 1 split refusal", res)
+	if res.Corrections != 10 || res.RefusedBatches != 0 || res.RefusedSkipped != 0 {
+		t.Fatalf("res = %+v, want 10 corrections and 0 refusals (unreadable split)", res)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -471,6 +480,74 @@ func TestSignalsCorrectParallelSplitUsesConsistentOpenIssuesSnapshot(t *testing.
 			t.Fatalf("split sub-batch %d saw mutated open_issues %v, want empty pre-pass snapshot", i, keys)
 		}
 	}
+}
+
+func TestSignalsCorrectUnreadableStillSplitsWhileRefusalStopsInOneCall(t *testing.T) {
+	texts := []string{
+		"Never skip preheating the kiln 1",
+		"Never skip preheating the kiln 2",
+		"Never skip preheating the kiln 3",
+		"Never skip preheating the kiln 4",
+	}
+	// Make messages match short-reply correction screening by giving each a prior AI turn.
+	t.Run("unreadable_splits_and_recovers", func(t *testing.T) {
+		dir := t.TempDir()
+		st := &store.State{Entries: map[string]*entry.Entry{}}
+		mdl := &scriptedCorrectModel{
+			refuseIf: func(ts []string) error {
+				if len(ts) == 4 {
+					return &model.UnreadableOutputError{Message: "cut off at max_tokens", Models: []string{"synth-short"}}
+				}
+				return nil
+			},
+		}
+		res, err := Run(context.Background(), st, day, Options{
+			Hub:     synthCorrectionHub("synth-sess-unr", texts...),
+			Model:   mdl,
+			Lang:    "en",
+			Loc:     time.UTC,
+			Now:     func() time.Time { return at(60) },
+			Dir:     dir,
+			Workers: 1,
+		})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if mdl.calls != 3 || !slices.Equal(mdl.sizes, []int{4, 2, 2}) {
+			t.Fatalf("unreadable calls=%d sizes=%v, want 3 calls [4 2 2]", mdl.calls, mdl.sizes)
+		}
+		if res.Corrections != 4 || res.RefusedBatches != 0 || res.RefusedSkipped != 0 {
+			t.Fatalf("unreadable res = %+v, want 4 corrections and 0 refusal counts", res)
+		}
+	})
+
+	t.Run("refusal_calls_once_without_splitting", func(t *testing.T) {
+		dir := t.TempDir()
+		st := &store.State{Entries: map[string]*entry.Entry{}}
+		mdl := &scriptedCorrectModel{
+			refuseIf: func([]string) error {
+				return &model.RefusalError{Message: "stop_reason refusal", Models: []string{"synth-short"}}
+			},
+		}
+		res, err := Run(context.Background(), st, day, Options{
+			Hub:     synthCorrectionHub("synth-sess-ref", texts...),
+			Model:   mdl,
+			Lang:    "en",
+			Loc:     time.UTC,
+			Now:     func() time.Time { return at(60) },
+			Dir:     dir,
+			Workers: 1,
+		})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if mdl.calls != 1 || !slices.Equal(mdl.sizes, []int{4}) {
+			t.Fatalf("refusal calls=%d sizes=%v, want 1 call [4]", mdl.calls, mdl.sizes)
+		}
+		if res.Corrections != 0 || res.RefusedBatches != 1 || res.RefusedSkipped != 4 {
+			t.Fatalf("refusal res = %+v, want 0 corrections, 1 refused batch, 4 refused skipped", res)
+		}
+	})
 }
 
 type modelFunc func(ctx context.Context, r model.Request) (model.Response, error)

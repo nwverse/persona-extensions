@@ -942,22 +942,22 @@ func TestClaimsPartialRefusalRestoresPreRoundGroupsAndCheckpointResume(t *testin
 }`
 		partialModel := claimsTestFuncModel(func(ctx context.Context, r model.Request) (model.Response, error) {
 			if strings.Contains(r.User, "Wipe greenhouse glass panels") {
-				return model.Response{}, errDeclined
+				return model.Response{}, &model.UnreadableOutputError{Message: "cut off at max_tokens"}
 			}
 			return model.Response{Text: part1Answer}, nil
 		})
 
 		c.beginDailyClaimsReread(day, "daily/21", "rules/5", "daily-partial-1")
 		runPartial := &store.Run{ID: "daily-partial-1", Counts: map[string]int{}}
-		refusedBefore := runPartial.Counts["daily_refused_skipped"]
+		skippedBefore := countDailySkipped(runPartial.Refusals)
 		if err := c.batch("daily", u, dec, "", 0, runPartial, func(d triage.Decision, part string) error {
 			return c.digest(context.Background(), partialModel, b, u, d, part, owner, nil, runPartial)
 		}); err != nil {
-			t.Fatalf("partial refusal batch returned error: %v", err)
+			t.Fatalf("partial unreadable batch returned error: %v", err)
 		}
-		hadRefusal := runPartial.Counts["daily_refused_skipped"] > refusedBefore
+		hadRefusal := countDailySkipped(runPartial.Refusals) > skippedBefore
 		if !hadRefusal {
-			t.Fatalf("expected partial refusal skip count > 0, got %+v", runPartial.Counts)
+			t.Fatalf("expected partial skipped count > 0, got %+v", runPartial.Refusals)
 		}
 		c.finishUnitClaimsReread(unitRef, day, hadRefusal)
 

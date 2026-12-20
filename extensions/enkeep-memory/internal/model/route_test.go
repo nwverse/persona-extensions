@@ -210,16 +210,17 @@ func TestRouteHubWithoutModels(t *testing.T) {
 	}
 }
 
-// No model of the route is offered: the purpose's own model answers, counted as one call.
+// No model of the explicit route is offered: fail explicitly with ErrUnavailable instead of silently
+// falling back to an unknown hub purpose model.
 func TestRouteNoneOffered(t *testing.T) {
 	rt, _ := testRoute(t)
 	f := &fakeHub{answers: answers{"": ok("purpose-model")}}
-	resp, err := Hub{Route: rt, call: f.call}.Complete(context.Background(), longReq)
-	if err != nil || resp.Model != "purpose-model" || joined(f.calls) != "[flash big],[]" {
-		t.Fatalf("%+v %v %s", resp, err, joined(f.calls))
+	_, err := Hub{Route: rt, call: f.call}.Complete(context.Background(), longReq)
+	if !errors.Is(err, ErrUnavailable) || joined(f.calls) != "[flash big]" {
+		t.Fatalf("err=%v calls=%s, want ErrUnavailable in 1 call", err, joined(f.calls))
 	}
 	s := rt.Stats.Snapshot()
-	if s.Calls != 1 || s.Legacy != 1 || s.Models["flash"].Failures[ReasonNotOffered] != 1 || s.Recent[0].Legacy != "no route model offered" {
+	if s.Calls != 1 || s.Legacy != 0 || s.Failed != 1 || s.Models["flash"].Failures[ReasonNotOffered] != 1 || s.Recent[0].Note != "no route model offered" {
 		t.Fatalf("stats %+v", s)
 	}
 }
@@ -285,8 +286,8 @@ func TestRouteAllFail(t *testing.T) {
 	}
 }
 
-// No candidate matches the schema: the old call's reply goes to the step's own checks, as before routes. With one
-// candidate, the reply the hub returned anyway does.
+// No candidate matches the schema: explicit chains return ErrUnreadableOutput without falling back to the
+// hub's purpose model. With a single candidate, a valid JSON object reply still goes to the step's checks.
 func TestRouteNonconforming(t *testing.T) {
 	bad := func(text string) func() (wire.ModelCompleteResult, error) {
 		return func() (wire.ModelCompleteResult, error) {
@@ -296,13 +297,13 @@ func TestRouteNonconforming(t *testing.T) {
 	}
 	rt, _ := testRoute(t)
 	f := &fakeHub{answers: answers{"flash": bad(`{"x":1}`), "small": bad(`{"y":2}`), "": bad(`{"z":3}`)}}
-	resp, err := Hub{Route: rt, call: f.call}.Complete(context.Background(), shortReq)
-	if err != nil || resp.Text != `{"z":3}` || resp.Nonconforming == "" || joined(f.calls) != "[flash small],[]" {
-		t.Fatalf("%+v %v %s", resp, err, joined(f.calls))
+	_, err := Hub{Route: rt, call: f.call}.Complete(context.Background(), shortReq)
+	if !errors.Is(err, ErrUnreadableOutput) || joined(f.calls) != "[flash small]" {
+		t.Fatalf("err=%v calls=%s, want ErrUnreadableOutput without purpose fallback", err, joined(f.calls))
 	}
 	one := &Route{Short: "small", Stats: OpenStats(t.TempDir(), time.Now())}
 	f = &fakeHub{answers: answers{"small": bad(`{"y":2}`)}}
-	resp, err = Hub{Route: one, call: f.call}.Complete(context.Background(), shortReq)
+	resp, err := Hub{Route: one, call: f.call}.Complete(context.Background(), shortReq)
 	if err != nil || resp.Text != `{"y":2}` || resp.Model != "small" || joined(f.calls) != "[small]" {
 		t.Fatalf("one: %+v %v %s", resp, err, joined(f.calls))
 	}
@@ -356,8 +357,8 @@ func TestStatsPersist(t *testing.T) {
 	}
 }
 
-// A candidate not offered and one not matching the schema: the old call's reply goes to the step's own checks, as
-// when every candidate did not match (the unit is read, not lost).
+// A candidate not offered and one not matching the schema: explicit chains return ErrUnreadableOutput
+// without silently falling back to the hub's purpose model.
 func TestRouteNotOfferedThenNonconforming(t *testing.T) {
 	data, _ := json.Marshal(wire.ModelInvalidOutput{Problem: "$.summary[1]: unexpected property", Text: `{"z":3}`})
 	rt, _ := testRoute(t)
@@ -367,12 +368,12 @@ func TestRouteNotOfferedThenNonconforming(t *testing.T) {
 			return wire.ModelCompleteResult{}, &ext.Error{Code: wire.ModelErrorCodeInvalidOutput, Message: "bad", Data: data}
 		},
 	}}
-	resp, err := Hub{Route: rt, call: f.call}.Complete(context.Background(), shortReq)
-	if err != nil || resp.Text != `{"z":3}` || resp.Nonconforming == "" || joined(f.calls) != "[flash small],[]" {
-		t.Fatalf("%+v %v %s", resp, err, joined(f.calls))
+	_, err := Hub{Route: rt, call: f.call}.Complete(context.Background(), shortReq)
+	if !errors.Is(err, ErrUnreadableOutput) || joined(f.calls) != "[flash small]" {
+		t.Fatalf("err=%v calls=%s, want ErrUnreadableOutput without purpose fallback", err, joined(f.calls))
 	}
 	s := rt.Stats.Snapshot()
-	if s.Calls != 1 || s.Legacy != 1 || s.Failed != 0 || s.Recent[0].Legacy != "no candidate matched the schema" ||
+	if s.Calls != 1 || s.Legacy != 0 || s.Failed != 1 ||
 		s.Models["flash"].Failures[ReasonNotOffered] != 1 || s.Models["small"].Failures[ReasonFormat] != 1 {
 		t.Fatalf("stats %+v", s)
 	}

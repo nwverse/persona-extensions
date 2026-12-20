@@ -36,17 +36,26 @@ func TestConfigOldNames(t *testing.T) {
 	}
 }
 
-// The model route: on by default (no primary model until one is set; Sonnet for long calls, Haiku for short ones); "purpose"
-// turns it off, back to every call on the purpose's model.
+// The model route: defaults have no hardcoded model ids (Route() is nil until models are configured);
+// "purpose" also turns the chain off; explicit model settings enable chain routing.
 func TestConfigRoute(t *testing.T) {
-	rt := Defaults().Route()
-	if rt == nil || len(rt.Primary) != 0 || rt.Long != "claude-sonnet-5-5" ||
-		rt.Short != "claude-haiku-5-5" || rt.LongAbove != 16000 {
-		t.Fatalf("default route %+v", rt)
+	d := Defaults()
+	if d.ModelLong != "" || d.ModelShort != "" || d.ModelLongAbove != 16000 {
+		t.Fatalf("default model settings %+v", d)
 	}
-	c, err := ParseConfig([]byte(`{"model_route": "purpose"}`))
+	if rt := d.Route(); rt != nil {
+		t.Fatalf("default route with no configured models = %+v, want nil", rt)
+	}
+	c, err := ParseConfig([]byte(`{"model_route": "purpose", "model_long": "m-long", "model_short": "m-short"}`))
 	if err != nil || c.Route() != nil {
 		t.Fatalf("purpose: %+v %v", c.Route(), err)
+	}
+	c, err = ParseConfig([]byte(`{"model_long": "m-long", "model_short": "m-short"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt := c.Route(); rt == nil || rt.Long != "m-long" || rt.Short != "m-short" || rt.LongAbove != 16000 {
+		t.Fatalf("explicit long/short: %+v", rt)
 	}
 	c, err = ParseConfig([]byte(`{"model_primary": ["m1", "m2"], "model_long_above": 8000}`))
 	if err != nil || !slices.Equal(c.Route().Primary, []string{"m1", "m2"}) || c.Route().LongAbove != 8000 {

@@ -101,3 +101,87 @@ func (s *PrivacySkipStore) RepairTornTail() (bool, error) {
 	s.cache = make(map[string]PrivacySkipRecord)
 	return repaired, err
 }
+
+// RefusalSkipRecord is a durable permanent-skip marker for a queue identity that received
+// a content-policy refusal from the model. It prevents subsequent rounds or re-enqueues
+// from retrying the refused input.
+type RefusalSkipRecord struct {
+	Key    string `json:"key"`
+	Reason string `json:"reason"`
+	At     string `json:"at"`
+}
+
+// RefusalSkipStore folds refusal-skip.jsonl into an exact QueueKey index.
+type RefusalSkipStore struct {
+	log *AppendOnlyLog
+
+	mu     sync.Mutex
+	loaded bool
+	cache  map[string]RefusalSkipRecord
+}
+
+func NewRefusalSkipStore(log *AppendOnlyLog) *RefusalSkipStore {
+	return &RefusalSkipStore{log: log, cache: make(map[string]RefusalSkipRecord)}
+}
+
+// RefusalSkips opens the permanent refusal-skip sidecar log.
+func (s *Store) RefusalSkips() *RefusalSkipStore {
+	return NewRefusalSkipStore(NewAppendOnlyLog(s.Path("refusal-skip.jsonl")))
+}
+
+// Load folds refusal-skip.jsonl once, ignoring malformed lines.
+func (s *RefusalSkipStore) Load() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loaded {
+		return nil
+	}
+	cache := make(map[string]RefusalSkipRecord)
+	err := s.log.Stream(func(line []byte) error {
+		var rec RefusalSkipRecord
+		if err := json.Unmarshal(line, &rec); err != nil || rec.Key == "" {
+			return nil
+		}
+		cache[rec.Key] = rec
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	s.cache = cache
+	s.loaded = true
+	return nil
+}
+
+// Has reports whether queueKey has a persisted permanent refusal skip.
+func (s *RefusalSkipStore) Has(queueKey string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.cache[queueKey]
+	return ok
+}
+
+// Append durably records a refusal skip and updates the in-memory index.
+func (s *RefusalSkipStore) Append(rec RefusalSkipRecord) error {
+	if rec.At == "" {
+		rec.At = nowRFC3339Nano()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.log.AppendJSON(rec); err != nil {
+		return err
+	}
+	s.cache[rec.Key] = rec
+	s.loaded = true
+	return nil
+}
+
+// RepairTornTail preserves the append-only log's line framing after a crash.
+func (s *RefusalSkipStore) RepairTornTail() (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	repaired, err := s.log.RepairTornTail()
+	s.loaded = false
+	s.cache = make(map[string]RefusalSkipRecord)
+	return repaired, err
+}

@@ -241,15 +241,28 @@ func TestMonthDue(t *testing.T) {
 	}
 }
 
-// Claude only: a configured model of another family is not used for the overview.
+// Configured non-forbidden models pass straight through to the overview runner; forbidden or empty
+// settings stay empty and never fall back to hardcoded provider models.
 func TestOverviewModels(t *testing.T) {
 	a := v4App(t)
 	a.c.UpdateConfig(func(cf *curate.Config) {
 		cf.ModelLong, cf.ModelShort = "gpt-x", "gemini-y"
 	})
 	r := a.overviewRunner()
-	if r.Long != overviewLong || r.Short != overviewShort {
-		t.Fatalf("%s %s", r.Long, r.Short)
+	if r.Long != "" || r.Short != "gemini-y" {
+		t.Fatalf("got Long=%q Short=%q, want Long=\"\" Short=\"gemini-y\"", r.Long, r.Short)
+	}
+	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.ModelLong, cf.ModelShort = "", ""
+	})
+	if r := a.overviewRunner(); r.Long != "" || r.Short != "" {
+		t.Fatalf("empty config must stay empty, got Long=%q Short=%q", r.Long, r.Short)
+	}
+	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.ModelLong, cf.ModelShort = "gemini-2.5-pro", "synth-provider/fast-model"
+	})
+	if r := a.overviewRunner(); r.Long != "gemini-2.5-pro" || r.Short != "synth-provider/fast-model" {
+		t.Fatalf("non-forbidden passthrough mismatch: Long=%q Short=%q", r.Long, r.Short)
 	}
 	a.c.UpdateConfig(func(cf *curate.Config) {
 		cf.ModelLong = "claude-opus-5-5"

@@ -23,13 +23,10 @@ var ErrNoAllowedModel = errors.New("stance extraction route has no allowed non-G
 var DefaultAllowedModelPrefixes = []string{"gemini-", "claude-"}
 
 // DefaultNoGPTRoute returns the default permitted route for offline CLI stance
-// extraction: Gemini Flash primary, Claude Sonnet long fallback, Claude Haiku
-// short fallback.
+// extraction using a single non-GPT candidate with no hardcoded secondary provider.
 func DefaultNoGPTRoute() *model.Route {
 	return &model.Route{
 		Primary:   []string{"gemini-2.5-flash"},
-		Long:      "claude-sonnet-5-5",
-		Short:     "claude-haiku-5-5",
 		LongAbove: 16000,
 		Timeout:   180,
 	}

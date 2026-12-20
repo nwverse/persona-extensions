@@ -10,19 +10,19 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
 )
 
-// A model declines a whole call for what is often one or two lines in it. The same input is declined again (the hub
-// says so), so a refused batch is not resent as it is: it is split in two halves, in line order, and each half is
-// tried on its own, down to minRefusedBatch lines or maxRefusalDepth splits. Only a batch that is still refused at
-// that size is skipped. Every refused batch is kept on the run with the hub's reason and what became of it, for the
-// report and the health page.
+// When a model returns an unreadable/truncated output, the batch is split in two halves, in line order,
+// down to minRefusedBatch lines or maxRefusalDepth splits. A content-policy refusal (model.ErrRefused) is
+// never split or retried: it is recorded as skipped immediately. Every refused or unreadable batch is kept
+// on the run with its reason and outcome for the report and health page.
 const (
 	minRefusedBatch = 4
-	maxRefusalDepth = 3 // a unit ends up in at most 8 batches: at most 15 calls for one unit
+	maxRefusalDepth = 3 // unreadable batches split into at most 8 leaves
 )
 
-// inBatches calls call with d's lines, and with smaller batches of them when the model declines. part names the
-// batch ("" for all of d's lines; "12-40" for lines 12 to 40) so that the batches' results do not overwrite each
-// other. The error is call's other errors (the model unavailable, the context ended); a refusal is not one.
+// inBatches calls call with d's lines, splitting unreadable responses into smaller batches and skipping
+// refused batches without retrying. part names the batch ("" for all of d's lines; "12-40" for lines 12
+// to 40) so that the batches' results do not overwrite each other. The error is call's other errors (the
+// model unavailable, the context ended); a refusal or unreadable output is not one.
 func (c *Curator) inBatches(step string, u *Unit, d triage.Decision, run *store.Run, call func(d triage.Decision, part string) error) error {
 	return c.batch(step, u, d, "", 0, run, call)
 }

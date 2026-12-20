@@ -260,8 +260,8 @@ func TestDailyRefusedThenFormatSplitsAndFinishes(t *testing.T) {
 	if run.Counts["digest_errors"] != 0 {
 		t.Fatalf("digest_errors = %d, want 0", run.Counts["digest_errors"])
 	}
-	if run.Counts["daily_refused_skipped"] != 1 || run.Counts["daily_refused_lines"] != 4 {
-		t.Fatalf("refusal skip counts = %v, want daily_refused_skipped=1 daily_refused_lines=4", run.Counts)
+	if run.Counts["daily_refused_skipped"] != 1 || run.Counts["daily_refused_lines"] != 16 {
+		t.Fatalf("refusal skip counts = %v, want daily_refused_skipped=1 daily_refused_lines=16", run.Counts)
 	}
 	if run.Counts["digested"] == 0 {
 		t.Fatalf("digested = 0, want non-zero digested parts: %v", run.Counts)
@@ -278,8 +278,8 @@ func TestDailyRefusedThenFormatSplitsAndFinishes(t *testing.T) {
 	if len(skipped) != 1 {
 		t.Fatalf("skipped refusals = %+v, want exactly 1", skipped)
 	}
-	if skipped[0].Unit != "chats/synth-bakery" || skipped[0].From != 13 || skipped[0].To != 16 || skipped[0].Reason != "synth-primary: refused; synth-fallback: format" {
-		t.Fatalf("skipped refusal = %+v, want chats/synth-bakery 13-16 reason %q", skipped[0], "synth-primary: refused; synth-fallback: format")
+	if skipped[0].Unit != "chats/synth-bakery" || skipped[0].From != 1 || skipped[0].To != 16 || skipped[0].Reason != "synth-primary: refused; synth-fallback: format" {
+		t.Fatalf("skipped refusal = %+v, want chats/synth-bakery 1-16 reason %q", skipped[0], "synth-primary: refused; synth-fallback: format")
 	}
 	mu.Lock()
 	gotChains := slices.Clone(dailyChains)

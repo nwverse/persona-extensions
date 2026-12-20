@@ -144,8 +144,8 @@ type Config struct {
 	// model settings.
 	ModelRoute     string   `json:"model_route"`      // chain
 	ModelPrimary   []string `json:"model_primary"`    // none: set it to the connection's fast model
-	ModelLong      string   `json:"model_long"`       // claude-sonnet-5-5
-	ModelShort     string   `json:"model_short"`      // claude-haiku-5-5
+	ModelLong      string   `json:"model_long"`       // empty by default; configure explicitly
+	ModelShort     string   `json:"model_short"`      // empty by default; configure explicitly
 	ModelFallback  []string `json:"model_fallback"`   // none: tried after model_long/model_short in order
 	ModelLongAbove int      `json:"model_long_above"` // 16000
 	ModelTimeout   int      `json:"model_timeout"`    // 180 seconds each candidate may take
@@ -391,8 +391,8 @@ func Defaults() Config {
 		StanceV2Mode:        StanceV2Shadow,
 		StanceV2:            StanceV2Config{Mode: StanceV2Shadow},
 		StaleDays:           30, ResidentBytes: 1400, FastMinutes: 10,
-		ModelRoute: "chain", ModelLong: "claude-sonnet-5-5",
-		ModelShort: "claude-haiku-5-5", ModelLongAbove: 16000, ModelTimeout: 180,
+		ModelRoute: "chain", ModelLong: "",
+		ModelShort: "", ModelLongAbove: 16000, ModelTimeout: 180,
 		HistoryLane: DefaultHistoryLane(),
 	}
 }

@@ -851,3 +851,17 @@ func TestApplyUnitsLocked_ConcurrentDualWritersNoLostUpdates(t *testing.T) {
 		t.Errorf("Audit failed: %+v", audit.Findings)
 	}
 }
+
+func TestDefaultNoGPTRouteHasNoHardcodedFallbackFamily(t *testing.T) {
+	rt := DefaultNoGPTRoute()
+	if rt == nil || !rt.Enabled() {
+		t.Fatalf("DefaultNoGPTRoute = %+v, want enabled non-nil route", rt)
+	}
+	if !slices.Equal(rt.Primary, []string{"gemini-2.5-flash"}) {
+		t.Fatalf("Primary = %v, want [gemini-2.5-flash]", rt.Primary)
+	}
+	if rt.Long != "" || rt.Short != "" || len(rt.Fallback) != 0 {
+		t.Fatalf("DefaultNoGPTRoute must not hardcode Long/Short/Fallback, got Long=%q Short=%q Fallback=%v",
+			rt.Long, rt.Short, rt.Fallback)
+	}
+}

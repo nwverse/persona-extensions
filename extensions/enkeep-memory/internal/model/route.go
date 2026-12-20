@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -126,7 +125,9 @@ const (
 )
 
 // Enabled says whether calls go through the chain.
-func (rt *Route) Enabled() bool { return rt != nil && len(rt.models(SizeShort)) > 0 }
+func (rt *Route) Enabled() bool {
+	return rt != nil && (len(rt.models(SizeShort)) > 0 || len(rt.models(SizeLong)) > 0)
+}
 
 // Estimate is a call's size in tokens: the input (the system prompt, the user turn and the answer's schema, which the
 // hub puts into the system prompt) and the room the call asks for its answer (MaxTokens; 4096, the hub's default,
@@ -266,7 +267,7 @@ func cut(s string, n int) string {
 }
 
 // complete sends r with its chain in one call; legacy sends it the old way. call makes model.complete with the
-// models given.
+// models given. Content-policy refusals never trigger a follow-up request on another candidate model.
 func (rt *Route) complete(ctx context.Context, r Request, call func(context.Context, Request, []string) (chainResult, error),
 	legacy func(context.Context, Request) (Response, error)) (Response, error) {
 	est := Estimate(r)
@@ -281,148 +282,130 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 	if len(r.Models) > 0 {
 		chain = r.Models[:min(len(r.Models), 8)]
 	}
-	if r.StrictModels && len(chain) == 0 {
-		return Response{}, fmt.Errorf("%w: strict models requires a non-empty candidate list", ErrUnavailable)
+	if len(chain) == 0 {
+		if r.StrictModels {
+			return Response{}, fmt.Errorf("%w: strict models requires a non-empty candidate list", ErrUnavailable)
+		}
+		return rt.old(ctx, r, est, size, legacy, "no model for size")
 	}
 	rr := r
 	if rt.Timeout > 0 {
 		rr.Timeout = rt.Timeout
 	}
 	began := rt.now()
-	remChain := chain
-	var priorAttempts []Attempt
-	var priorHeld *PausedError
-	for {
-		stepBegan := rt.now()
-		out, err := call(ctx, rr, remChain)
-		secs := rt.now().Sub(stepBegan).Seconds()
-		if err == nil {
-			var iterAttempts []Attempt
-			before := 0.0
-			for _, a := range out.Attempts {
-				iterAttempts = append(iterAttempts, failed(a))
-				before += a.Seconds
-			}
-			if h, ok := heldAttempts(out.Attempts, rt.now()); ok {
-				priorHeld = mergeHeld(priorHeld, h)
-			}
-			ans := Attempt{Model: out.Candidate, Secs: secs - before}
-			if ans.Secs < 0 {
-				ans.Secs = 0
-			}
-			if out.Model != out.Candidate {
-				ans.Upstream = out.Model
-			}
-			note := ""
-			switch {
-			case out.Candidate == "": // the user switched the lists off on the purpose: its own model answered
-				ans.Model, ans.Upstream, note = cmpOr(out.Model, "purpose"), "", "candidates off"
-				if r.StrictModels {
-					ans.Reason = ReasonUnavailable
-					allAttempts := append(append(slices.Clone(priorAttempts), iterAttempts...), ans)
-					rt.done(ctx, began, r, est, size, allAttempts, "", false, "strict models rejected candidates off")
-					return Response{}, fmt.Errorf("%w: strict models rejected purpose fallback (candidates off, model=%q)", ErrUnavailable, out.Model)
-				}
-			case !contains(remChain, out.Candidate):
-				note = "the user's own list"
-				if r.StrictModels {
-					ans.Reason = ReasonUnavailable
-					allAttempts := append(append(slices.Clone(priorAttempts), iterAttempts...), ans)
-					rt.done(ctx, began, r, est, size, allAttempts, "", false, "strict models rejected out-of-chain candidate")
-					return Response{}, fmt.Errorf("%w: strict models rejected out-of-chain candidate %q (model=%q)", ErrUnavailable, out.Candidate, out.Model)
-				}
-			}
-			allAttempts := append(slices.Clone(priorAttempts), iterAttempts...)
-			if out.StopReason == "refusal" {
-				ans.Reason = ReasonRefused
-				allAttempts = append(allAttempts, ans)
-				if out.Candidate != "" && ctx.Err() == nil {
-					if idx := slices.Index(remChain, out.Candidate); idx >= 0 && idx+1 < len(remChain) {
-						priorAttempts = allAttempts
-						remChain = remChain[idx+1:]
-						continue
-					}
-				}
-				return rt.finishUnanswered(ctx, began, r, est, size, allAttempts, priorHeld, Response{}, false, false, note, legacy, nil, "stop_reason refusal")
-			}
-			resp := response(r, out.ModelCompleteResult)
-			if resp.Model == "" {
-				resp.Model = ans.Model
-			}
-			rt.done(ctx, began, r, est, size, append(allAttempts, ans), ans.Model, len(allAttempts) > 0, note, resp.InTokens, resp.OutTokens)
-			return resp, nil
-		}
-		var e *ext.Error
-		if !errors.As(err, &e) { // the connection to the hub, or ctx: nothing the chain can help with
-			allAttempts := append(slices.Clone(priorAttempts), Attempt{Model: strings.Join(remChain, "|"), Reason: ReasonError, Message: cut(err.Error(), 160), Secs: secs})
-			rt.done(ctx, began, r, est, size, allAttempts, "", false, "")
-			return Response{}, err
-		}
+	out, err := call(ctx, rr, chain)
+	secs := rt.now().Sub(began).Seconds()
+	if err == nil {
 		var iterAttempts []Attempt
-		var held *PausedError // a candidate the hub held: the call waits and is asked again (pause.go)
-		var keptResp Response
-		var hasKeptResp bool
-		var unreadableSingle bool
-		switch e.Code {
-		case wire.ModelErrorCodeInvalidParams:
-			if len(priorAttempts) == 0 && strings.Contains(e.Message, `"models"`) { // json: unknown field "models"
-				rt.setLegacy()
-				if r.StrictModels {
-					allAttempts := append(slices.Clone(priorAttempts), Attempt{Model: strings.Join(remChain, "|"), Reason: ReasonUnavailable, Code: e.Code, Message: cut(e.Message, 160), Secs: secs})
-					rt.done(ctx, began, r, est, size, allAttempts, "", false, "strict models forbid legacy fallback")
-					return Response{}, fmt.Errorf("%w: strict models forbid legacy purpose fallback (%s)", ErrUnavailable, e.Message)
-				}
-				return rt.old(ctx, r, est, size, legacy, "hub without models")
+		before := 0.0
+		for _, a := range out.Attempts {
+			iterAttempts = append(iterAttempts, failed(a))
+			before += a.Seconds
+		}
+		held, _ := heldAttempts(out.Attempts, rt.now())
+		ans := Attempt{Model: out.Candidate, Secs: secs - before}
+		if ans.Secs < 0 {
+			ans.Secs = 0
+		}
+		if out.Model != out.Candidate {
+			ans.Upstream = out.Model
+		}
+		note := ""
+		switch {
+		case out.Candidate == "": // the user switched the lists off on the purpose: its own model answered
+			ans.Model, ans.Upstream, note = cmpOr(out.Model, "purpose"), "", "candidates off"
+			if r.StrictModels {
+				ans.Reason = ReasonUnavailable
+				allAttempts := append(iterAttempts, ans)
+				rt.done(ctx, began, r, est, size, allAttempts, "", false, "strict models rejected candidates off")
+				return Response{}, fmt.Errorf("%w: strict models rejected purpose fallback (candidates off, model=%q)", ErrUnavailable, out.Model)
 			}
-			iterAttempts = []Attempt{{Model: remChain[0], Reason: ReasonError, Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}
-		case wire.ErrorCodeUnknownMethod, wire.ErrorCodeUnsupported, wire.ErrorCodePermissionDenied, wire.ModelErrorCodeAssistantOffline:
-			// The hub cannot run any model for the extension: the run waits, as before.
-			allAttempts := append(slices.Clone(priorAttempts), Attempt{Model: strings.Join(remChain, "|"), Reason: ReasonUnavailable, Code: e.Code, Message: cut(e.Message, 160), Secs: secs})
-			rt.done(ctx, began, r, est, size, allAttempts, "", false, "")
-			return Response{}, fmt.Errorf("%w: %s", ErrUnavailable, e.Message)
-		case codeCandidatesFailed:
-			var data candidatesFailed
-			_ = json.Unmarshal(e.Data, &data)
-			for _, a := range data.Attempts {
-				iterAttempts = append(iterAttempts, failed(a))
-			}
-			held, _ = heldAttempts(data.Attempts, rt.now())
-		default: // one candidate, failing with its own code
-			m := remChain[0]
-			var no notOffered
-			if e.Code == wire.ModelErrorCodeModelUnavailable && json.Unmarshal(e.Data, &no) == nil && no.Model != "" {
-				m = no.Model
-			}
-			iterAttempts = []Attempt{{Model: m, Reason: reason(e.Code, e.Message), Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}
-			held, _ = pausedOf(e.Code, e.Message, e.Data, rt.now())
-			if e.Code == wire.ModelErrorCodeInvalidOutput {
-				if resp, ok := fromInvalidOutput(e.Data); ok {
-					resp.Model = cmpOr(resp.Model, m)
-					keptResp, hasKeptResp = resp, true
-				} else {
-					unreadableSingle = true
-				}
+		case !contains(chain, out.Candidate):
+			note = "the user's own list"
+			if r.StrictModels {
+				ans.Reason = ReasonUnavailable
+				allAttempts := append(iterAttempts, ans)
+				rt.done(ctx, began, r, est, size, allAttempts, "", false, "strict models rejected out-of-chain candidate")
+				return Response{}, fmt.Errorf("%w: strict models rejected out-of-chain candidate %q (model=%q)", ErrUnavailable, out.Candidate, out.Model)
 			}
 		}
-		if len(iterAttempts) == 0 {
-			iterAttempts = []Attempt{{Model: strings.Join(remChain, "|"), Reason: reason(e.Code, e.Message), Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}
+		if out.StopReason == "refusal" {
+			ans.Reason = ReasonRefused
+			allAttempts := append(iterAttempts, ans)
+			// Never retry a content-policy refusal on another candidate model.
+			return rt.finishUnanswered(ctx, began, r, est, size, allAttempts, held, Response{}, false, note, nil, "stop_reason refusal")
 		}
-		attempts := append(slices.Clone(priorAttempts), iterAttempts...)
-		return rt.finishUnanswered(ctx, began, r, est, size, attempts, mergeHeld(priorHeld, held), keptResp, hasKeptResp, unreadableSingle, "", legacy, err, e.Message)
+		resp := response(r, out.ModelCompleteResult)
+		if resp.Model == "" {
+			resp.Model = ans.Model
+		}
+		rt.done(ctx, began, r, est, size, append(iterAttempts, ans), ans.Model, len(iterAttempts) > 0, note, resp.InTokens, resp.OutTokens)
+		return resp, nil
 	}
+	var e *ext.Error
+	if !errors.As(err, &e) { // the connection to the hub, or ctx: nothing the chain can help with
+		attempts := []Attempt{{Model: strings.Join(chain, "|"), Reason: ReasonError, Message: cut(err.Error(), 160), Secs: secs}}
+		rt.done(ctx, began, r, est, size, attempts, "", false, "")
+		return Response{}, err
+	}
+	var attempts []Attempt
+	var held *PausedError // a candidate the hub held: the call waits and is asked again (pause.go)
+	var keptResp Response
+	var hasKeptResp bool
+	switch e.Code {
+	case wire.ModelErrorCodeInvalidParams:
+		if strings.Contains(e.Message, `"models"`) { // json: unknown field "models"
+			rt.setLegacy()
+			if r.StrictModels {
+				attempts = []Attempt{{Model: strings.Join(chain, "|"), Reason: ReasonUnavailable, Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}
+				rt.done(ctx, began, r, est, size, attempts, "", false, "strict models forbid legacy fallback")
+				return Response{}, fmt.Errorf("%w: strict models forbid legacy purpose fallback (%s)", ErrUnavailable, e.Message)
+			}
+			return rt.old(ctx, r, est, size, legacy, "hub without models")
+		}
+		attempts = []Attempt{{Model: chain[0], Reason: ReasonError, Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}
+	case wire.ErrorCodeUnknownMethod, wire.ErrorCodeUnsupported, wire.ErrorCodePermissionDenied, wire.ModelErrorCodeAssistantOffline:
+		// The hub cannot run any model for the extension: the run waits, as before.
+		attempts = []Attempt{{Model: strings.Join(chain, "|"), Reason: ReasonUnavailable, Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}
+		rt.done(ctx, began, r, est, size, attempts, "", false, "")
+		return Response{}, fmt.Errorf("%w: %s", ErrUnavailable, e.Message)
+	case codeCandidatesFailed:
+		var data candidatesFailed
+		_ = json.Unmarshal(e.Data, &data)
+		for _, a := range data.Attempts {
+			attempts = append(attempts, failed(a))
+		}
+		held, _ = heldAttempts(data.Attempts, rt.now())
+	default: // one candidate, failing with its own code
+		m := chain[0]
+		var no notOffered
+		if e.Code == wire.ModelErrorCodeModelUnavailable && json.Unmarshal(e.Data, &no) == nil && no.Model != "" {
+			m = no.Model
+		}
+		attempts = []Attempt{{Model: m, Reason: reason(e.Code, e.Message), Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}
+		held, _ = pausedOf(e.Code, e.Message, e.Data, rt.now())
+		if e.Code == wire.ModelErrorCodeInvalidOutput {
+			if resp, ok := fromInvalidOutput(e.Data); ok {
+				resp.Model = cmpOr(resp.Model, m)
+				keptResp, hasKeptResp = resp, true
+			}
+		}
+	}
+	if len(attempts) == 0 {
+		attempts = []Attempt{{Model: strings.Join(chain, "|"), Reason: reason(e.Code, e.Message), Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}
+	}
+	return rt.finishUnanswered(ctx, began, r, est, size, attempts, held, keptResp, hasKeptResp, "", err, e.Message)
 }
 
 // finishUnanswered applies the single ordered classification rule when no candidate in the chain answered:
 //  1. Any candidate held by the hub (model_paused) -> wait/retry the whole chain (*PausedError).
 //  2. Single-candidate valid JSON object reply with no refusal anywhere in the chain -> hand to the step's checks.
 //     If any candidate in the chain refused, nonconforming replies are never handed over and stay format failures.
-//  3. Every candidate not offered -> legacy purpose model.
-//  4. Only format/not_offered failures (no refusal) where replies do not look truncated/non-JSON -> legacy purpose model.
-//     Truncated or non-JSON replies skip legacy fallback and classify directly as *UnreadableOutputError.
-//  5. Record attempts and stats; if any candidate refused (in any order, regardless of other failures) -> *RefusalError.
-//  6. Only format/not_offered failures (no refusal) -> *UnreadableOutputError.
-//  7. Last candidate unavailable/not_offered (with no refusal) -> ErrUnavailable.
-//  8. Otherwise -> original error.
+//  3. Every candidate not offered -> fail explicitly with ErrUnavailable (never silently fall back to hub purpose).
+//  4. Record attempts and stats; if any candidate refused (in any order, regardless of other failures) -> *RefusalError.
+//  5. Only format/not_offered failures (no refusal) -> *UnreadableOutputError (never silently fall back to hub purpose).
+//  6. Last candidate unavailable/not_offered (with no refusal) -> ErrUnavailable.
+//  7. Otherwise -> original error.
 func (rt *Route) finishUnanswered(
 	ctx context.Context,
 	began time.Time,
@@ -433,9 +416,7 @@ func (rt *Route) finishUnanswered(
 	held *PausedError,
 	keptResp Response,
 	hasKeptResp bool,
-	unreadableSingle bool,
 	note string,
-	legacy func(context.Context, Request) (Response, error),
 	rawErr error,
 	fallbackMsg string,
 ) (Response, error) {
@@ -449,20 +430,13 @@ func (rt *Route) finishUnanswered(
 		rt.done(ctx, began, r, est, size, attempts, keptResp.Model, false, "reply kept though it does not match", keptResp.InTokens, keptResp.OutTokens)
 		return keptResp, nil
 	case every(attempts, ReasonNotOffered):
-		// None of the route's models is offered (another user's providers, say): the purpose's own model is,
-		// unless StrictModels forbids falling back outside the explicit candidate list.
-		if !r.StrictModels {
-			return rt.old(ctx, r, est, size, legacy, "no route model offered", attempts...)
+		// Explicit candidate chains must not silently fall back to an unknown hub purpose model.
+		if r.StrictModels {
+			rt.done(ctx, began, r, est, size, attempts, "", false, "strict models: no route model offered")
+			return Response{}, fmt.Errorf("%w: strict models: no candidate offered (%s)", ErrUnavailable, fallbackMsg)
 		}
-		rt.done(ctx, began, r, est, size, attempts, "", false, "strict models: no route model offered")
-		return Response{}, fmt.Errorf("%w: strict models: no candidate offered (%s)", ErrUnavailable, fallbackMsg)
-	case onlyFormatOrNotOffered(attempts) && !unreadableSingle && !attemptsLookUnreadable(attempts):
-		// No candidate matched the schema (the others were not offered), and none reported truncation or non-JSON:
-		// ask the purpose's model so a valid-JSON reply with missing/extra fields can still go to per-item checks,
-		// unless StrictModels forbids falling back outside the explicit candidate list.
-		if !r.StrictModels {
-			return rt.old(ctx, r, est, size, legacy, "no candidate matched the schema", attempts...)
-		}
+		rt.done(ctx, began, r, est, size, attempts, "", false, "no route model offered")
+		return Response{}, fmt.Errorf("%w: no configured model offered (%s)", ErrUnavailable, fallbackMsg)
 	}
 	rt.done(ctx, began, r, est, size, attempts, "", false, note)
 	if hasAttemptReason(attempts, ReasonRefused) {
@@ -476,19 +450,6 @@ func (rt *Route) finishUnanswered(
 		return Response{}, fmt.Errorf("%w: %s", ErrUnavailable, fallbackMsg)
 	}
 	return Response{}, rawErr
-}
-
-func mergeHeld(a, b *PausedError) *PausedError {
-	if a == nil {
-		return b
-	}
-	if b == nil {
-		return a
-	}
-	if b.Until.After(a.Until) {
-		return b
-	}
-	return a
 }
 
 func contains(list []string, s string) bool {
@@ -522,21 +483,6 @@ func onlyFormatOrNotOffered(attempts []Attempt) bool {
 		}
 	}
 	return format
-}
-
-// attemptsLookUnreadable reports whether any format-failed attempt carries one of the hub's
-// verbatim unreadable/truncation signals rather than a schema field mismatch on a valid JSON object.
-func attemptsLookUnreadable(attempts []Attempt) bool {
-	for _, a := range attempts {
-		if a.Reason != ReasonFormat {
-			continue
-		}
-		if strings.Contains(a.Message, "the reply has no JSON value") ||
-			strings.Contains(a.Message, "(the reply was cut off at max_tokens)") {
-			return true
-		}
-	}
-	return false
 }
 
 func hasAttemptReason(attempts []Attempt, want string) bool {

@@ -341,7 +341,7 @@ func (c *Curator) buildCardRequestLocked(key string, persons []string, items []*
 	return string(raw), lineIDs, itemIDs
 }
 
-// cardCall folds one group's actions into its card with one call (halves on a refusal).
+// cardCall folds one group's actions into its card with one call (halves on unreadable output; skips refusals without retrying).
 func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, persons []string, items []*entry.Entry, today string, run *store.Run, cacheSystem ...bool) error {
 	body, lineIDs, itemIDs := c.buildCardRequestLocked(key, persons, items, today)
 	resp, err := m.Complete(ctx, model.Request{Step: "cards", Tier: model.Small, System: cardsPrompt, User: body,
@@ -349,16 +349,19 @@ func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, perso
 	if cause, ok := model.SplitCauseOf(err); ok {
 		if cause == model.SplitCauseRefused {
 			run.Counts["cards_refused"]++
-		} else {
-			run.Counts["cards_unreadable"]++
-		}
-		if len(items) == 1 {
-			if cause == model.SplitCauseRefused {
-				c.standalone(items[0], cause, run)
-			} else {
-				run.Counts["cards_unreadable_pending"]++
-				c.logf("cards %s %s: single item unreadable, left pending for next pass", key, items[0].ID)
+			run.Counts["cards_refused_skipped"] += len(items)
+			for _, it := range items {
+				if it != nil && it.Live() {
+					c.standalone(it, cause, run)
+				}
 			}
+			c.logf("cards %s: refused batch of %d item(s), skipped without splitting", key, len(items))
+			return nil
+		}
+		run.Counts["cards_unreadable"]++
+		if len(items) == 1 {
+			run.Counts["cards_unreadable_pending"]++
+			c.logf("cards %s %s: single item unreadable, left pending for next pass", key, items[0].ID)
 			return nil
 		}
 		half := len(items) / 2
@@ -403,20 +406,22 @@ func (c *Curator) cardCallUnlocked(ctx context.Context, m model.Model, key strin
 		c.St.Lock()
 		if cause == model.SplitCauseRefused {
 			run.Counts["cards_refused"]++
-		} else {
-			run.Counts["cards_unreadable"]++
-		}
-		if len(liveIDs) == 1 {
-			if cause == model.SplitCauseRefused {
-				c.St.BeginEventBatch()
-				if e := c.St.S.Entries[liveIDs[0]]; e != nil && e.Live() {
+			run.Counts["cards_refused_skipped"] += len(liveIDs)
+			c.St.BeginEventBatch()
+			for _, id := range liveIDs {
+				if e := c.St.S.Entries[id]; e != nil && e.Live() {
 					c.standalone(e, cause, run)
 				}
-				_ = c.St.EndEventBatch()
-			} else {
-				run.Counts["cards_unreadable_pending"]++
-				c.logf("cards %s %s: single item unreadable, left pending for next pass", key, liveIDs[0])
 			}
+			_ = c.St.EndEventBatch()
+			c.logf("cards %s: refused batch of %d item(s), skipped without splitting", key, len(liveIDs))
+			c.St.Unlock()
+			return nil
+		}
+		run.Counts["cards_unreadable"]++
+		if len(liveIDs) == 1 {
+			run.Counts["cards_unreadable_pending"]++
+			c.logf("cards %s %s: single item unreadable, left pending for next pass", key, liveIDs[0])
 			c.St.Unlock()
 			return nil
 		}

@@ -52,8 +52,9 @@ const (
 	recentDays         = 30
 )
 
-// Runner runs the overview's passes. Long and Short are the models its calls name (Medium tier on Long, Small on
-// Short then Long): the overview never goes through the route's primary models.
+// Runner runs the overview's passes. Long and Short are the single candidate models its calls name
+// (Medium tier sends only Long, Small tier sends only Short): the overview never chains Long and Short
+// together and never goes through the route's primary models when a tier model is configured.
 type Runner struct {
 	M     model.Model
 	Long  string
@@ -109,14 +110,18 @@ func (r *Runner) lang() string {
 	return r.Lang
 }
 
-// call asks one question on the named models and decodes the answer into out.
+// call asks one question on the configured single tier model and decodes the answer into out.
 func (r *Runner) call(ctx context.Context, run *Run, step string, tier model.Tier, system string, schema []byte, in any, maxTok int, out any, multiple ...bool) error {
 	body, _ := json.Marshal(in)
 	var models []string
 	if tier == model.Medium {
-		models = union(nil, r.Long, r.Short)
+		if m := strings.TrimSpace(r.Long); m != "" {
+			models = []string{m}
+		}
 	} else {
-		models = union(nil, r.Short, r.Long)
+		if m := strings.TrimSpace(r.Short); m != "" {
+			models = []string{m}
+		}
 	}
 	multi := len(multiple) > 0 && multiple[0]
 	resp, err := r.M.Complete(ctx, model.Request{Step: "overview_" + step, Tier: tier, System: system, User: string(body),

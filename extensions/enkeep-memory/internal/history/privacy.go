@@ -18,6 +18,7 @@ import (
 const (
 	skipReasonPrivacyNoVisibleLines = "privacy_no_visible_lines"
 	skipReasonUnsafeArchivedAnswer  = "unsafe_archived_answer"
+	skipReasonModelRefused          = "model_refused"
 )
 
 // InputPrivacy is the history lane's per-unit content filter. The matchers are

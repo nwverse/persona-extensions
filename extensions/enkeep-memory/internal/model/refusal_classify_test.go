@@ -180,11 +180,9 @@ func TestRouteRefusalChainFourOrders(t *testing.T) {
 	}
 }
 
-// TestRoutePassthroughRefusalWithInvalidOutputFallback verifies that when an earlier candidate
-// returns a passthrough stop_reason="refusal" and the remaining single fallback candidate fails
-// with invalid_output (whether truncated non-empty text, empty text, or valid-but-nonconforming
-// JSON), the nonconforming reply is never handed to the step as success; it is recorded as a
-// format failure and classified as ErrRefused.
+// TestRoutePassthroughRefusalWithInvalidOutputFallback verifies that when the first candidate returns
+// a passthrough stop_reason="refusal", the route stops immediately in one call without retrying the
+// fallback candidate and classifies the call as ErrRefused.
 func TestRoutePassthroughRefusalWithInvalidOutputFallback(t *testing.T) {
 	now := time.Date(2026, 12, 8, 13, 46, 0, 0, time.UTC)
 	cases := []struct {
@@ -193,17 +191,17 @@ func TestRoutePassthroughRefusalWithInvalidOutputFallback(t *testing.T) {
 		text    string
 	}{
 		{
-			name:    "passthrough_refusal_then_truncated_nonempty_text",
+			name:    "passthrough_refusal_never_retries_fallback_truncated",
 			problem: "the reply has no JSON value (the reply was cut off at max_tokens)",
 			text:    "Preheat the stone kiln and check the humidity gauge before stacking clay bowls...",
 		},
 		{
-			name:    "passthrough_refusal_then_empty_text",
+			name:    "passthrough_refusal_never_retries_fallback_empty",
 			problem: "the reply has no JSON value (the reply was cut off at max_tokens)",
 			text:    "",
 		},
 		{
-			name:    "passthrough_refusal_then_valid_json_nonconforming",
+			name:    "passthrough_refusal_never_retries_fallback_nonconforming",
 			problem: "$.summary: required",
 			text:    `{"kiln":"oak","temp_c":920}`,
 		},
@@ -235,14 +233,14 @@ func TestRoutePassthroughRefusalWithInvalidOutputFallback(t *testing.T) {
 			if errors.Is(err, ErrUnavailable) {
 				t.Fatalf("errors.Is(err, ErrUnavailable) = true, want false: %v", err)
 			}
-			if got := RefusedModels(err); !slices.Equal(got, []string{"synth-primary", "synth-fallback"}) {
-				t.Fatalf("RefusedModels(err) = %v, want [synth-primary synth-fallback]", got)
+			if got := RefusedModels(err); !slices.Equal(got, []string{"synth-primary"}) {
+				t.Fatalf("RefusedModels(err) = %v, want [synth-primary]", got)
 			}
-			if got := RefusalReason(err); got != "synth-primary: refused; synth-fallback: format" {
-				t.Fatalf("RefusalReason(err) = %q, want %q", got, "synth-primary: refused; synth-fallback: format")
+			if got := RefusalReason(err); got != "stop_reason refusal" {
+				t.Fatalf("RefusalReason(err) = %q, want %q", got, "stop_reason refusal")
 			}
-			if joined(f.calls) != "[synth-primary synth-fallback],[synth-fallback]" {
-				t.Fatalf("calls = %s, want [synth-primary synth-fallback],[synth-fallback]", joined(f.calls))
+			if joined(f.calls) != "[synth-primary synth-fallback]" {
+				t.Fatalf("calls = %s, want single call [synth-primary synth-fallback]", joined(f.calls))
 			}
 			snap := rt.Stats.Snapshot()
 			if snap.Calls != 1 || snap.Failed != 1 {
@@ -313,7 +311,7 @@ func TestRouteRefusalExceptionsPausedUnavailableCanceled(t *testing.T) {
 		}
 	})
 
-	t.Run("passthrough_refusal_then_paused_past_budget_returns_paused", func(t *testing.T) {
+	t.Run("passthrough_refusal_stops_immediately_without_hitting_paused_fallback", func(t *testing.T) {
 		c := &fakeClock{t: t0}
 		rt := &Route{
 			Short:    "synth-primary",
@@ -326,14 +324,11 @@ func TestRouteRefusalExceptionsPausedUnavailableCanceled(t *testing.T) {
 			"synth-fallback": held(c, "busy", 30*time.Second),
 		}}
 		_, err := Hub{Route: rt, call: f.call, now: c.now, sleep: c.sleep, PauseBudget: time.Nanosecond}.Complete(context.Background(), shortReq)
-		if err == nil {
-			t.Fatal("expected PausedError, got nil")
+		if !errors.Is(err, ErrRefused) {
+			t.Fatalf("err = %v, want ErrRefused (must stop immediately on passthrough refusal)", err)
 		}
-		if !errors.Is(err, ErrPaused) || !errors.Is(err, ErrUnavailable) {
-			t.Fatalf("err = %v, want ErrPaused + ErrUnavailable", err)
-		}
-		if errors.Is(err, ErrRefused) {
-			t.Fatalf("passthrough refusal + paused must not classify as ErrRefused: %v", err)
+		if len(f.calls) != 1 {
+			t.Fatalf("calls = %d, want 1", len(f.calls))
 		}
 	})
 
@@ -415,7 +410,7 @@ func TestRouteRefusalExceptionsPausedUnavailableCanceled(t *testing.T) {
 		}
 	})
 
-	t.Run("passthrough_refusal_then_assistant_offline_stays_unavailable", func(t *testing.T) {
+	t.Run("passthrough_refusal_never_issues_second_call", func(t *testing.T) {
 		rt := &Route{
 			Short:    "synth-primary",
 			Fallback: []string{"synth-fallback"},
@@ -425,47 +420,14 @@ func TestRouteRefusalExceptionsPausedUnavailableCanceled(t *testing.T) {
 		f := &fakeHub{answers: answers{"synth-primary": passthroughRefusalAnswer("synth-primary")}}
 		callFn := func(ctx context.Context, params, out any) error {
 			callNum++
-			if callNum == 2 {
-				return &ext.Error{Code: wire.ModelErrorCodeAssistantOffline, Message: "assistant offline"}
+			if callNum >= 2 {
+				t.Fatalf("unexpected second call after passthrough refusal")
 			}
 			return f.call(ctx, params, out)
 		}
 		_, err := Hub{Route: rt, call: callFn}.Complete(context.Background(), shortReq)
-		if err == nil {
-			t.Fatal("expected ErrUnavailable, got nil")
-		}
-		if !errors.Is(err, ErrUnavailable) {
-			t.Fatalf("err = %v, want ErrUnavailable", err)
-		}
-		if errors.Is(err, ErrRefused) {
-			t.Fatalf("assistant_offline after passthrough refusal must not classify as ErrRefused: %v", err)
-		}
-	})
-
-	t.Run("passthrough_refusal_then_ctx_canceled_returns_canceled", func(t *testing.T) {
-		rt := &Route{
-			Short:    "synth-primary",
-			Fallback: []string{"synth-fallback"},
-			Stats:    OpenStats(t.TempDir(), t0),
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		callNum := 0
-		f := &fakeHub{answers: answers{"synth-primary": passthroughRefusalAnswer("synth-primary")}}
-		callFn := func(c context.Context, params, out any) error {
-			callNum++
-			if callNum == 2 {
-				cancel()
-				return context.Canceled
-			}
-			return f.call(c, params, out)
-		}
-		_, err := Hub{Route: rt, call: callFn}.Complete(ctx, shortReq)
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("err = %v, want context.Canceled", err)
-		}
-		if errors.Is(err, ErrRefused) || errors.Is(err, ErrUnavailable) {
-			t.Fatalf("canceled call must not classify as ErrRefused or ErrUnavailable: %v", err)
+		if !errors.Is(err, ErrRefused) || callNum != 1 {
+			t.Fatalf("err=%v callNum=%d, want ErrRefused in 1 call", err, callNum)
 		}
 	})
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/provenance"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
@@ -292,6 +293,9 @@ type ExecReport struct {
 	// may have been produced from text now excluded by the configured privacy
 	// lists. They are skipped fail-closed instead of replayed.
 	SkippedUnsafeArchive int `json:"skipped_unsafe_archive,omitempty"`
+	// SkippedByRefusal counts units permanently skipped and acknowledged after a
+	// content-policy refusal so later rounds never retry the refused input.
+	SkippedByRefusal int `json:"skipped_by_refusal,omitempty"`
 	Scanned              int `json:"scanned"`
 	Planned              int `json:"planned"`
 	Processed            int `json:"processed"`
@@ -495,6 +499,16 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		queue = deps.Store.TypedQueue()
 	}
 	done := deps.Store.ExtractDone()
+	refusalSkipStore := deps.Store.RefusalSkips()
+	refusalSkipsLoaded := false
+	if _, serr := refusalSkipStore.RepairTornTail(); serr != nil {
+		addError("repair refusal skip tail: %v", serr)
+	}
+	if serr := refusalSkipStore.Load(); serr != nil {
+		addError("load refusal skip markers: %v", serr)
+	} else {
+		refusalSkipsLoaded = true
+	}
 	privacySkipStore := deps.Store.PrivacySkips()
 	privacySkipsLoaded := false
 	if guardID != "" {
@@ -626,6 +640,21 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 					rep.SkippedUnsafeArchive++
 				} else {
 					rep.SkippedByPrivacy++
+				}
+				continue
+			}
+			kept = append(kept, it)
+		}
+		scoped = kept
+	}
+	if refusalSkipsLoaded {
+		kept := make([]QueueItem, 0, len(scoped))
+		for _, it := range scoped {
+			key := QueueKey(it.Chat, it.Day, it.Fingerprint)
+			if refusalSkipStore.Has(key) {
+				rep.SkippedByRefusal++
+				if aerr := queue.Ack(it); aerr != nil {
+					addError("ack previously refused queue item %s: %v", key, aerr)
 				}
 				continue
 			}
@@ -770,6 +799,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 	var doneMarked atomic.Int64
 	var privacySkips atomic.Int64
 	var unsafeArchiveSkips atomic.Int64
+	var refusalSkips atomic.Int64
 	var memPeak atomic.Int64
 	var memYields atomic.Int64
 	memPeak.Store(rep.MemoryPeakMiB)
@@ -1010,6 +1040,28 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 			answer, merr := cfg.Model.CallContract(ctx, req)
 			release()
 			if merr != nil {
+				if errors.Is(merr, model.ErrRefused) {
+					modelCalls.Add(1)
+					oc.ModelCalls = 1
+					oc.Status = "skipped"
+					oc.Reason = skipReasonModelRefused
+					refusalSkips.Add(1)
+					if werr := refusalSkipStore.Append(RefusalSkipRecord{
+						Key:    oc.Key,
+						Reason: skipReasonModelRefused,
+						At:     nowRFCUnit,
+					}); werr != nil {
+						addError("write refusal skip marker %s: %v", oc.Key, werr)
+					}
+					commitMu.Lock()
+					if aerr := queue.Ack(it); aerr != nil {
+						addError("ack refused queue item %s: %v", oc.Key, aerr)
+					} else {
+						ackedKeys[oc.Key] = true
+					}
+					commitMu.Unlock()
+					return oc
+				}
 				oc.Status = "error"
 				oc.Error = merr.Error()
 				return oc
@@ -1244,6 +1296,7 @@ dispatch:
 	rep.DoneMarked = int(doneMarked.Load())
 	rep.SkippedByPrivacy += int(privacySkips.Load())
 	rep.SkippedUnsafeArchive += int(unsafeArchiveSkips.Load())
+	rep.SkippedByRefusal += int(refusalSkips.Load())
 	rep.MemoryPeakMiB = memPeak.Load()
 	rep.MemoryYields = int(memYields.Load())
 	if ys.stopped() && rep.YieldReason == "" {

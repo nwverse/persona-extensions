@@ -543,13 +543,13 @@
         "type": "string",
         "title": "长调用的备用模型",
         "description": "首选模型都没答出来、这次调用估算超过分界时用",
-        "default": "claude-sonnet-5-5"
+        "default": ""
       },
       "model_short": {
         "type": "string",
         "title": "短调用的备用模型",
         "description": "首选模型都没答出来、这次调用估算不超过分界时用",
-        "default": "claude-haiku-5-5"
+        "default": ""
       },
       "model_fallback": {
         "type": "array",

@@ -73,6 +73,8 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := curate.Defaults()
+	cfg.ModelLong = "synth-long"
+	cfg.ModelShort = "synth-short"
 	a := newApp()
 	t.Cleanup(a.Close)
 	a.hub = &ext.Hub{}
@@ -163,7 +165,7 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 	<-inFlight
 
 	// Hot-update config to add model_fallback while the first call is still in flight.
-	if err := a.UpdateConfig(json.RawMessage(`{"model_fallback":["synth-fb-1","synth-fb-2"]}`)); err != nil {
+	if err := a.UpdateConfig(json.RawMessage(`{"model_long":"synth-long","model_short":"synth-short","model_fallback":["synth-fb-1","synth-fb-2"]}`)); err != nil {
 		t.Fatalf("UpdateConfig fallback: %v", err)
 	}
 
@@ -181,11 +183,11 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 	gotInflight := slices.Clone(wireCalls["inflight"])
 	gotAfterFB := slices.Clone(wireCalls["after-fb"])
 	mu.Unlock()
-	if !slices.Equal(gotInflight, []string{"claude-haiku-5-5"}) {
-		t.Fatalf("inflight models = %v, want [claude-haiku-5-5]", gotInflight)
+	if !slices.Equal(gotInflight, []string{"synth-short"}) {
+		t.Fatalf("inflight models = %v, want [synth-short]", gotInflight)
 	}
-	if !slices.Equal(gotAfterFB, []string{"claude-haiku-5-5", "synth-fb-1", "synth-fb-2"}) {
-		t.Fatalf("after-fb models = %v, want [claude-haiku-5-5 synth-fb-1 synth-fb-2]", gotAfterFB)
+	if !slices.Equal(gotAfterFB, []string{"synth-short", "synth-fb-1", "synth-fb-2"}) {
+		t.Fatalf("after-fb models = %v, want [synth-short synth-fb-1 synth-fb-2]", gotAfterFB)
 	}
 	if txt := a.modelText(); !strings.Contains(txt, "; then synth-fb-1 → synth-fb-2.") {
 		t.Fatalf("modelText missing fallback after UpdateConfig:\n%s", txt)
@@ -222,7 +224,7 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 		t.Fatalf("modelText in purpose mode:\n%s", txt)
 	}
 
-	if err := a.UpdateConfig(json.RawMessage(`{"model_route":"chain","model_fallback":["synth-fb-3"]}`)); err != nil {
+	if err := a.UpdateConfig(json.RawMessage(`{"model_route":"chain","model_long":"synth-long","model_short":"synth-short","model_fallback":["synth-fb-3"]}`)); err != nil {
 		t.Fatalf("UpdateConfig back to chain: %v", err)
 	}
 	if _, err := copiedModel.Complete(context.Background(), model.Request{Step: "back-to-chain", User: "synth"}); err != nil {
@@ -231,8 +233,8 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 	mu.Lock()
 	gotBack := slices.Clone(wireCalls["back-to-chain"])
 	mu.Unlock()
-	if !slices.Equal(gotBack, []string{"claude-haiku-5-5", "synth-fb-3"}) {
-		t.Fatalf("back-to-chain models = %v, want [claude-haiku-5-5 synth-fb-3]", gotBack)
+	if !slices.Equal(gotBack, []string{"synth-short", "synth-fb-3"}) {
+		t.Fatalf("back-to-chain models = %v, want [synth-short synth-fb-3]", gotBack)
 	}
 	if snap := a.currentRoute().Stats.Snapshot(); snap.Calls != 3 {
 		t.Fatalf("route stats calls after purpose->chain = %d, want 3", snap.Calls)

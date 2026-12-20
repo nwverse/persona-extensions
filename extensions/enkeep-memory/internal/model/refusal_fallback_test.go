@@ -163,17 +163,17 @@ func TestRouteFallbackChainOrderDedupAndCap(t *testing.T) {
 	}
 }
 
-// TestRoutePassthroughRefusalContinuesChain verifies that when an upstream returns err==nil with
-// stop_reason=="refusal", the route advances through the remaining candidates in the chain, records
-// all attempts, and terminates cleanly when no candidates remain or when the hub did not use the chain.
-func TestRoutePassthroughRefusalContinuesChain(t *testing.T) {
+// TestRoutePassthroughRefusalStopsImmediately verifies that when an upstream returns err==nil with
+// stop_reason=="refusal", the route immediately stops and returns *RefusalError without retrying
+// remaining candidates in the chain.
+func TestRoutePassthroughRefusalStopsImmediately(t *testing.T) {
 	passthrough := func(model string) func() (wire.ModelCompleteResult, error) {
 		return func() (wire.ModelCompleteResult, error) {
 			return wire.ModelCompleteResult{Model: model, StopReason: "refusal"}, nil
 		}
 	}
 
-	t.Run("fallback answers after passthrough refusal", func(t *testing.T) {
+	t.Run("stops immediately on passthrough refusal without calling fallback", func(t *testing.T) {
 		dir := t.TempDir()
 		rt := &Route{
 			Short:    "synth-a",
@@ -183,77 +183,32 @@ func TestRoutePassthroughRefusalContinuesChain(t *testing.T) {
 		}
 		f := &fakeHub{answers: answers{
 			"synth-a": passthrough("synth-a-up"),
-			"synth-b": passthrough("synth-b-up"),
+			"synth-b": ok("synth-b-up"),
 			"synth-c": ok("synth-c-up"),
-		}}
-		resp, err := Hub{Route: rt, call: f.call}.Complete(context.Background(), Request{Step: "signals_correct", User: "synth"})
-		if err != nil || resp.Model != "synth-c-up" {
-			t.Fatalf("resp=%+v err=%v", resp, err)
-		}
-		if joined(f.calls) != "[synth-a synth-b synth-c],[synth-b synth-c],[synth-c]" {
-			t.Fatalf("calls = %s", joined(f.calls))
-		}
-		snap := rt.Stats.Snapshot()
-		if snap.Calls != 1 || snap.FellBack != 1 || snap.Failed != 0 {
-			t.Fatalf("stats = %+v", snap)
-		}
-		if snap.Models["synth-a"].Failures[ReasonRefused] != 1 || snap.Models["synth-b"].Failures[ReasonRefused] != 1 ||
-			snap.Models["synth-c"].AsBackup != 1 {
-			t.Fatalf("models = %+v", snap.Models)
-		}
-		if snap.Days["2026-12-03"].RefusedFallbacks["signals_correct"] != 1 {
-			t.Fatalf("day refused_fallbacks = %+v", snap.Days["2026-12-03"])
-		}
-	})
-
-	t.Run("all passthrough refusals return RefusalError with tried models", func(t *testing.T) {
-		dir := t.TempDir()
-		rt := &Route{
-			Short:    "synth-a",
-			Fallback: []string{"synth-b"},
-			Stats:    OpenStats(dir, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)),
-			Now:      func() time.Time { return time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC) },
-		}
-		f := &fakeHub{answers: answers{
-			"synth-a": passthrough("synth-a"),
-			"synth-b": passthrough("synth-b"),
 		}}
 		_, err := Hub{Route: rt, call: f.call}.Complete(context.Background(), Request{Step: "signals_correct", User: "synth"})
 		if !errors.Is(err, ErrRefused) {
 			t.Fatalf("err = %v, want ErrRefused", err)
 		}
-		if err.Error() != "model declined to answer: synth-a: refused; synth-b: refused" {
-			t.Fatalf("err.Error() = %q", err.Error())
+		if joined(f.calls) != "[synth-a synth-b synth-c]" {
+			t.Fatalf("calls = %s, want single call without chain continuation", joined(f.calls))
 		}
-		if got := RefusedModels(err); !slices.Equal(got, []string{"synth-a", "synth-b"}) {
-			t.Fatalf("RefusedModels = %v, want [synth-a synth-b]", got)
-		}
-		if joined(f.calls) != "[synth-a synth-b],[synth-b]" {
-			t.Fatalf("calls = %s", joined(f.calls))
+		if got := RefusedModels(err); !slices.Equal(got, []string{"synth-a"}) {
+			t.Fatalf("RefusedModels = %v, want [synth-a]", got)
 		}
 		snap := rt.Stats.Snapshot()
-		if snap.Failed != 1 || snap.Days["2026-12-03"].Refusals["signals_correct"] != 1 {
-			t.Fatalf("stats = %+v, day = %+v", snap, snap.Days["2026-12-03"])
+		if snap.Calls != 1 || snap.FellBack != 0 || snap.Failed != 1 {
+			t.Fatalf("stats = %+v", snap)
+		}
+		if snap.Models["synth-a"].Failures[ReasonRefused] != 1 || snap.Models["synth-b"] != nil || snap.Models["synth-c"] != nil {
+			t.Fatalf("models = %+v", snap.Models)
+		}
+		if snap.Days["2026-12-03"].Refusals["signals_correct"] != 1 {
+			t.Fatalf("day refusals = %+v", snap.Days["2026-12-03"])
 		}
 	})
 
-	t.Run("passthrough refusal then fallback not_offered stays ErrRefused", func(t *testing.T) {
-		rt := &Route{
-			Short:    "synth-a",
-			Fallback: []string{"synth-missing"},
-			Stats:    OpenStats(t.TempDir(), time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)),
-		}
-		f := &fakeHub{answers: answers{"synth-a": passthrough("synth-a")}}
-		_, err := Hub{Route: rt, call: f.call}.Complete(context.Background(), shortReq)
-		if !errors.Is(err, ErrRefused) || errors.Is(err, ErrUnavailable) {
-			t.Fatalf("err = %v, want ErrRefused (not ErrUnavailable)", err)
-		}
-		if got := RefusedModels(err); !slices.Equal(got, []string{"synth-a", "synth-missing"}) {
-			t.Fatalf("RefusedModels = %v", got)
-		}
-	})
-
-	t.Run("empty fallback: primary refused then short not_offered returns ErrRefused", func(t *testing.T) {
+	t.Run("empty fallback: hub_refused and passthrough refusal both return ErrRefused", func(t *testing.T) {
 		for _, mode := range []string{"hub_refused", "passthrough"} {
 			rt := &Route{
 				Primary: []string{"synth-p1"},
@@ -269,8 +224,8 @@ func TestRoutePassthroughRefusalContinuesChain(t *testing.T) {
 			if !errors.Is(err, ErrRefused) || errors.Is(err, ErrUnavailable) {
 				t.Fatalf("%s: err = %v, want ErrRefused (not ErrUnavailable)", mode, err)
 			}
-			if got := RefusedModels(err); !slices.Equal(got, []string{"synth-p1", "synth-missing"}) {
-				t.Fatalf("%s: RefusedModels = %v, want [synth-p1 synth-missing]", mode, got)
+			if len(f.calls) != 1 {
+				t.Fatalf("%s: calls = %d, want 1", mode, len(f.calls))
 			}
 		}
 	})
@@ -440,7 +395,8 @@ func TestRouteRefInFlightIsolationAndConcurrentSwap(t *testing.T) {
 	swg.Wait()
 }
 
-// TestSplitOnRefusal verifies the shared binary-split helper used by both daily and signals_correct.
+// TestSplitOnRefusal verifies that SplitOn never splits content-policy refusals (calls once and skips),
+// while continuing to binary-split unreadable outputs.
 func TestSplitOnRefusal(t *testing.T) {
 	items := []int{1, 2, 3, 4, 5, 6, 7, 8}
 	var kept []int
@@ -455,17 +411,43 @@ func TestSplitOnRefusal(t *testing.T) {
 		events = append(events, fmt.Sprintf("%v:%s:%s", batch, cause, outcome))
 	})
 	if err != nil {
-		t.Fatalf("SplitOn: %v", err)
+		t.Fatalf("SplitOn refusal: %v", err)
+	}
+	if treeCalls != 1 {
+		t.Fatalf("refusal treeCalls = %d, want 1 (never split on refusal)", treeCalls)
+	}
+	if len(kept) != 0 {
+		t.Fatalf("kept = %v, want empty on immediate refusal skip", kept)
+	}
+	wantRefusalEvents := []string{"[1 2 3 4 5 6 7 8]:refused:skipped"}
+	if !slices.Equal(events, wantRefusalEvents) {
+		t.Fatalf("refusal events = %v, want %v", events, wantRefusalEvents)
+	}
+
+	// Unreadable output still splits down to MinBatch and recovers all other items.
+	kept = nil
+	events = nil
+	treeCalls, err = SplitOn(items, SplitPolicy{MinBatch: 1}, func(batch []int) error {
+		if slices.Contains(batch, 6) {
+			return &UnreadableOutputError{Message: "cut off", Models: []string{"synth-a"}}
+		}
+		kept = append(kept, batch...)
+		return nil
+	}, func(batch []int, cause string, outcome SplitOutcome, _ error) {
+		events = append(events, fmt.Sprintf("%v:%s:%s", batch, cause, outcome))
+	})
+	if err != nil {
+		t.Fatalf("SplitOn unreadable: %v", err)
 	}
 	if treeCalls != 7 {
-		t.Fatalf("treeCalls = %d, want 7", treeCalls)
+		t.Fatalf("unreadable treeCalls = %d, want 7", treeCalls)
 	}
 	if !slices.Equal(kept, []int{1, 2, 3, 4, 5, 7, 8}) {
 		t.Fatalf("kept = %v, want [1 2 3 4 5 7 8]", kept)
 	}
-	wantEvents := []string{"[1 2 3 4 5 6 7 8]:refused:split", "[5 6 7 8]:refused:split", "[5 6]:refused:split", "[6]:refused:skipped"}
-	if !slices.Equal(events, wantEvents) {
-		t.Fatalf("events = %v, want %v", events, wantEvents)
+	wantUnreadableEvents := []string{"[1 2 3 4 5 6 7 8]:unreadable:split", "[5 6 7 8]:unreadable:split", "[5 6]:unreadable:split", "[6]:unreadable:skipped"}
+	if !slices.Equal(events, wantUnreadableEvents) {
+		t.Fatalf("unreadable events = %v, want %v", events, wantUnreadableEvents)
 	}
 
 	// Non-splittable error aborts immediately without splitting.

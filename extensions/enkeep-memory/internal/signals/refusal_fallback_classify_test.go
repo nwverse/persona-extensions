@@ -134,20 +134,20 @@ func TestSignalsCorrectRefusedThenFormatSplitsAndRecordsPerCandidateReason(t *te
 	if err != nil {
 		t.Fatalf("signals.Run failed: %v", err)
 	}
-	if res.Corrections != 1 {
-		t.Fatalf("Corrections = %d, want 1", res.Corrections)
+	if res.Corrections != 0 {
+		t.Fatalf("Corrections = %d, want 0 (refused batch skipped without splitting)", res.Corrections)
 	}
-	if res.RefusedBatches != 2 || res.RefusedSkipped != 1 {
-		t.Fatalf("RefusedBatches=%d RefusedSkipped=%d, want 2/1", res.RefusedBatches, res.RefusedSkipped)
+	if res.RefusedBatches != 1 || res.RefusedSkipped != 2 {
+		t.Fatalf("RefusedBatches=%d RefusedSkipped=%d, want 1/2", res.RefusedBatches, res.RefusedSkipped)
 	}
-	if len(res.Refusals) != 2 {
-		t.Fatalf("len(res.Refusals) = %d, want 2: %+v", len(res.Refusals), res.Refusals)
+	if len(res.Refusals) != 1 {
+		t.Fatalf("len(res.Refusals) = %d, want 1: %+v", len(res.Refusals), res.Refusals)
 	}
-	if res.Refusals[0].Outcome != store.RefusalSplit || res.Refusals[1].Outcome != store.RefusalSkipped {
+	if res.Refusals[0].Outcome != store.RefusalSkipped {
 		t.Fatalf("res.Refusals outcomes = %+v", res.Refusals)
 	}
-	if res.Refusals[1].Reason != "synth-primary: refused; synth-fallback: format" {
-		t.Fatalf("res.Refusals[1].Reason = %q, want %q", res.Refusals[1].Reason, "synth-primary: refused; synth-fallback: format")
+	if res.Refusals[0].Reason != "synth-primary: refused; synth-fallback: format" {
+		t.Fatalf("res.Refusals[0].Reason = %q, want %q", res.Refusals[0].Reason, "synth-primary: refused; synth-fallback: format")
 	}
 	for i, ch := range seenChains {
 		if !slices.Equal(ch, []string{"synth-primary", "synth-fallback"}) {
@@ -158,8 +158,8 @@ func TestSignalsCorrectRefusedThenFormatSplitsAndRecordsPerCandidateReason(t *te
 	if err != nil {
 		t.Fatalf("Refused(dir): %v", err)
 	}
-	if len(pending) != 1 {
-		t.Fatalf("len(pending) = %d, want 1: %+v", len(pending), pending)
+	if len(pending) != 2 {
+		t.Fatalf("len(pending) = %d, want 2: %+v", len(pending), pending)
 	}
 	if !slices.Equal(pending[0].Models, []string{"synth-primary", "synth-fallback"}) {
 		t.Fatalf("pending[0].Models = %v, want [synth-primary synth-fallback]", pending[0].Models)

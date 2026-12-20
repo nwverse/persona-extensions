@@ -18,21 +18,44 @@ import (
 // The hub's refusal, as model.Hub passes it on.
 var errDeclined = fmt.Errorf("%w: model.complete: ai: the model declined to answer", model.ErrRefused)
 
-// A refused batch is split in halves down to a few lines; only the batch that is still refused is skipped, and every
-// refused batch is kept with its reason.
+// A refused batch is never split or retried: it is called once and immediately recorded as skipped.
+// An unreadable batch still splits in halves down to minRefusedBatch/maxRefusalDepth to recover clean lines.
 func TestRefusedBatchIsSplit(t *testing.T) {
 	c := &Curator{}
-	u := &Unit{Ref: "chats/c1", Meta: kbsrc.Meta{Name: "一个群"}, Day: "2026-11-03"}
+	u := &Unit{Ref: "chats/c1", Meta: kbsrc.Meta{Name: "Synthetic Group"}, Day: "2026-11-03"}
 	d := triage.Decision{Chat: u.Ref, Shown: map[int]bool{}}
 	for n := 1; n <= 40; n++ {
 		d.Shown[n] = true
 	}
+
+	// Refusal: strictly 1 call, no halving, immediately skipped.
 	run := &store.Run{Counts: map[string]int{}}
+	refuseCalls := 0
+	err := c.inBatches("daily", u, d, run, func(d triage.Decision, part string) error {
+		refuseCalls++
+		return errDeclined
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refuseCalls != 1 {
+		t.Fatalf("refusal calls = %d, want 1 (must not split on refusal)", refuseCalls)
+	}
+	if len(run.Refusals) != 1 || run.Refusals[0].From != 1 || run.Refusals[0].To != 40 ||
+		run.Refusals[0].Outcome != store.RefusalSkipped || run.Refusals[0].Reason != "ai: the model declined to answer" {
+		t.Fatalf("refusals = %+v, want single 1-40 skipped refusal", run.Refusals)
+	}
+	if run.Counts["daily_refused"] != 1 || run.Counts["daily_refused_skipped"] != 1 || run.Counts["daily_refused_lines"] != 40 {
+		t.Errorf("counts %v", run.Counts)
+	}
+
+	// Unreadable output: still splits in halves and recovers every clean sub-batch.
+	run = &store.Run{Counts: map[string]int{}}
 	var read []int
 	parts := map[string]bool{}
-	err := c.inBatches("daily", u, d, run, func(d triage.Decision, part string) error {
-		if d.Shown[17] { // one line the model will not touch
-			return errDeclined
+	err = c.inBatches("daily", u, d, run, func(d triage.Decision, part string) error {
+		if d.Shown[17] {
+			return &model.UnreadableOutputError{Message: "cut off at max_tokens"}
 		}
 		parts[part] = true
 		read = append(read, shownLines(d)...)
@@ -56,20 +79,17 @@ func TestRefusedBatchIsSplit(t *testing.T) {
 			t.Errorf("no batch %s (got %v)", p, parts)
 		}
 	}
-	// Refused: 1–40, 1–20, 11–20 split; 16–20 skipped (three splits deep).
 	var got []string
 	for _, r := range run.Refusals {
 		got = append(got, fmt.Sprintf("%d-%d %s", r.From, r.To, r.Outcome))
-		if r.Reason != "ai: the model declined to answer" || r.Unit != "chats/c1" || r.Step != "daily" {
-			t.Errorf("refusal kept as %+v", r)
-		}
 	}
 	if w := []string{"1-40 split", "1-20 split", "11-20 split", "16-20 skipped"}; !slices.Equal(got, w) {
-		t.Fatalf("refusals %v, want %v", got, w)
+		t.Fatalf("unreadable splits %v, want %v", got, w)
 	}
-	if run.Counts["daily_refused"] != 4 || run.Counts["daily_refused_skipped"] != 1 || run.Counts["daily_refused_lines"] != 5 {
-		t.Errorf("counts %v", run.Counts)
+	if run.Counts["daily_refused"] != 0 || run.Counts["daily_refused_skipped"] != 0 {
+		t.Errorf("unreadable splits polluted refusal counts: %v", run.Counts)
 	}
+
 	// Any other error is the caller's: not split, not skipped.
 	run = &store.Run{Counts: map[string]int{}}
 	calls := 0
@@ -79,12 +99,14 @@ func TestRefusedBatchIsSplit(t *testing.T) {
 	}
 }
 
-// A group whose day the model declines because of one line is not skipped: the rest of it is read, the declined lines
-// are listed in the report and on the run, and the next run does not digest the parts it read again.
+// A refused unit is skipped in one call without splitting, while other normal units on the same day
+// are still digested and recorded normally.
 func TestDailyRefusalKeepsTheRest(t *testing.T) {
 	m := &stub.Model{}
+	declinedCalls := 0
 	declines := stub.Scripted(func(r model.Request) (string, error) {
 		if (r.Step == "daily" || r.Step == "memory") && strings.Contains(r.User, "限流上限") {
+			declinedCalls++
 			return "", errDeclined
 		}
 		resp, err := m.Complete(context.Background(), r)
@@ -96,43 +118,31 @@ func TestDailyRefusalKeepsTheRest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if declinedCalls != 1 {
+		t.Fatalf("declinedCalls = %d, want 1 (must not split or retry refused unit)", declinedCalls)
+	}
 	var atlas []store.Refusal
 	for _, r := range run.Refusals {
 		if r.Unit == "chats/lark-grp-atlas" && r.Step == "daily" {
 			atlas = append(atlas, r)
 		}
 	}
-	if len(atlas) != 2 || atlas[0].Outcome != store.RefusalSplit || atlas[1].Outcome != store.RefusalSkipped ||
-		atlas[1].From != 5 || atlas[1].To != 7 {
-		t.Fatalf("Orchard refusals: %+v", atlas)
-	}
-	if c.St.S.Digests["chats/lark-grp-atlas@2026-11-03#3-4"] == nil {
-		t.Fatalf("the lines before the declined one were not digested: %v", keys(c.St.S.Digests))
-	}
-	// What the model answered for those lines is kept: the part's digest cites line 3. (Line 3 is another person on
-	// their own work, so it is a summary point, not an item about the user.)
-	owned := false
-	for _, p := range c.St.S.Digests["chats/lark-grp-atlas@2026-11-03#3-4"].Points {
-		for _, e := range p.Evidence {
-			owned = owned || e.N == 3
-		}
-	}
-	if !owned {
-		t.Error("nothing kept from the Orchard lines the model did answer for")
+	if len(atlas) != 1 || atlas[0].Outcome != store.RefusalSkipped || atlas[0].From != 3 || atlas[0].To != 7 {
+		t.Fatalf("Orchard refusals: %+v, want single skipped 3-7", atlas)
 	}
 	if run.Counts["digested"] == 0 || run.Counts["digest_errors"] != 0 {
 		t.Errorf("the other units: %v", run.Counts)
 	}
-	for _, s := range []string{"## 模型拒答", "chats/lark-grp-atlas", "Orchard 项目群", "5–7（3 行）", "ai: the model declined to answer", "跳过", "拆小重试"} {
+	for _, s := range []string{"## 模型拒答", "chats/lark-grp-atlas", "Orchard 项目群", "3–7（5 行）", "ai: the model declined to answer", "跳过"} {
 		if !strings.Contains(run.Report, s) {
 			t.Errorf("the report does not say %q:\n%s", s, run.Report)
 		}
 	}
 	// The health page's snapshot has them.
-	if s := c.Live.Snapshot(); s == nil || s.Daily == nil || s.Daily.Period != "2026-11-03" || len(s.Daily.Refusals) != len(run.Refusals) || s.Daily.Skipped != 3 {
+	if s := c.Live.Snapshot(); s == nil || s.Daily == nil || s.Daily.Period != "2026-11-03" || len(s.Daily.Refusals) != len(run.Refusals) || s.Daily.Skipped != 5 {
 		t.Fatalf("snapshot: %+v", s)
 	}
-	// Again: the parts read are unchanged; only the refused batches are tried again.
+	// Again: the already-digested units are unchanged.
 	calls := m.Calls["daily"]
 	again, err := c.RunDaily(context.Background(), "2026-11-03", false)
 	if err != nil {

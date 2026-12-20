@@ -200,11 +200,13 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 				res.RefusedBatches++
 			}
 			res.Refusals = append(res.Refusals, l.failureRecord(sub, cause, outcome, rerr))
-			if outcome == model.SplitOutcomeSkipped && len(sub) == 1 {
+			if outcome == model.SplitOutcomeSkipped {
 				if cause != model.SplitCauseUnreadable {
-					res.RefusedSkipped++
+					res.RefusedSkipped += len(sub)
 				}
-				l.recordUnjudged(sub[0], cause, rerr, now)
+				for _, m := range sub {
+					l.recordUnjudged(m, cause, rerr, now)
+				}
 			}
 		})
 		if batchRefused > 0 || batchUnreadable > 0 {

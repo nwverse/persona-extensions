@@ -27,6 +27,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/signals"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stance"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -38,18 +39,14 @@ const (
 	kindAudit         = "overview-audit"
 )
 
-// The models the overview names: Claude only (design 2.6). A configured long or short model of another family is not
-// used for the overview; these are.
-const (
-	overviewLong  = "claude-sonnet-5-5"
-	overviewShort = "claude-haiku-5-5"
-)
-
-func claudeOr(m, def string) string {
-	if strings.HasPrefix(strings.TrimSpace(m), "claude-") {
-		return strings.TrimSpace(m)
+// overviewModel passes through the configured model id when non-empty and not a forbidden model family.
+// It never substitutes a hardcoded provider model.
+func overviewModel(m string) string {
+	m = strings.TrimSpace(m)
+	if m == "" || stance.IsForbiddenGPTModel(m) {
+		return ""
 	}
-	return def
+	return m
 }
 
 // openOverview opens the overview's state beside the store and hooks the light refresh on the curator's snapshots. A
@@ -404,7 +401,7 @@ func (a *app) overviewRunner() *overview.Runner {
 	if a.c != nil && a.c.St != nil {
 		stateDir = a.c.St.Dir
 	}
-	return &overview.Runner{M: a.c.Model, Long: claudeOr(cfg.ModelLong, overviewLong), Short: claudeOr(cfg.ModelShort, overviewShort),
+	return &overview.Runner{M: a.c.Model, Long: overviewModel(cfg.ModelLong), Short: overviewModel(cfg.ModelShort),
 		Lang: lang, Now: a.c.Now, Logf: a.logf,
 		ApplicabilityMerge: a.applicabilityMergeMode(), ClaimsRead: a.claimsReadMode(),
 		OverviewPrincipleV2: a.overviewPrincipleV2Mode(), StateDir: stateDir}

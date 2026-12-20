@@ -1562,7 +1562,7 @@ func (m *refusalAndRewriteStubModel) Complete(ctx context.Context, r model.Reque
 		idx, _ = strconv.Atoi(rawIdx)
 	}
 	if m.refuseUnits[idx] && len(in.Lines) > 4 {
-		return model.Response{}, fmt.Errorf("%w: synthetic refusal on %s (%d lines)", model.ErrRefused, in.Chat, len(in.Lines))
+		return model.Response{}, &model.UnreadableOutputError{Message: fmt.Sprintf("synthetic unreadable on %s (%d lines)", in.Chat, len(in.Lines))}
 	}
 	if m.rewriteUnits[idx] && len(in.Lines) > 0 {
 		resp := map[string]any{
@@ -1653,9 +1653,9 @@ func TestPrefetchWindowDeadlockRefusalSplitAndRewrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunDaily: %v", err)
 	}
-	// 3 units x (1 root + 2 halves + 4 quarters = 7 refused calls) = 21 refusals.
-	if run.Counts["daily_refused"] < 21 {
-		t.Errorf("daily_refused = %d, want >= 21 (3 units x 3-level binary split)", run.Counts["daily_refused"])
+	// 3 units x (1 root + 2 halves + 4 quarters + 8 leaves = 15 split calls) = 45 split calls.
+	if run.Counts["daily_split_calls"] < 21 {
+		t.Errorf("daily_split_calls = %d, want >= 21 (3 units x 3-level unreadable binary split)", run.Counts["daily_split_calls"])
 	}
 	if run.Counts["rewrite_calls"] < 2 {
 		t.Errorf("rewrite_calls = %d, want >= 2", run.Counts["rewrite_calls"])

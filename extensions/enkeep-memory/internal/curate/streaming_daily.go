@@ -794,21 +794,23 @@ func (j *consJudge) judgeIDsStreaming(ctx context.Context, f entry.Facet, batchI
 		j.lockState()
 		if cause == model.SplitCauseRefused {
 			run.Counts["consolidate_refused"]++
-		} else {
-			run.Counts["consolidate_unreadable"]++
-		}
-		if len(liveIDs) == 1 {
-			if cause == model.SplitCauseRefused {
-				c.St.BeginEventBatch()
-				_ = c.St.FaultInClosure(liveIDs)
-				if a := c.St.S.Entries[liveIDs[0]]; a != nil && a.Live() {
+			run.Counts["consolidate_refused_skipped"] += len(liveIDs)
+			c.St.BeginEventBatch()
+			_ = c.St.FaultInClosure(liveIDs)
+			for _, id := range liveIDs {
+				if a := c.St.S.Entries[id]; a != nil && a.Live() {
 					c.standalone(a, cause, run)
 				}
-				_ = c.St.EndEventBatch()
-			} else {
-				run.Counts["consolidate_unreadable_pending"]++
-				c.logf("consolidate %s: single item unreadable, left pending for next pass", liveIDs[0])
 			}
+			_ = c.St.EndEventBatch()
+			c.logf("consolidate: refused batch of %d item(s), skipped without splitting", len(liveIDs))
+			j.unlockState()
+			return nil
+		}
+		run.Counts["consolidate_unreadable"]++
+		if len(liveIDs) == 1 {
+			run.Counts["consolidate_unreadable_pending"]++
+			c.logf("consolidate %s: single item unreadable, left pending for next pass", liveIDs[0])
 			j.unlockState()
 			return nil
 		}

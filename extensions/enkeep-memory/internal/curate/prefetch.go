@@ -612,8 +612,9 @@ func (p *prefetchWindow) finishSlot(s *prefetchSlot, resp model.Response, err er
 }
 
 // Complete serves a prefetched daily response when its requestKey matches an active window slot;
-// misses (refusal splits, rewrites, live registry changes, or failed prefetch calls) pass straight
-// through to the underlying metered model. Main goroutine only.
+// misses (unreadable splits, rewrites, live registry changes, or non-refusal prefetch errors) pass
+// straight through to the underlying metered model. A prefetched content-policy refusal (ErrRefused)
+// is returned directly without re-sending the refused input. Main goroutine only.
 func (p *prefetchWindow) Complete(ctx context.Context, r model.Request) (model.Response, error) {
 	p.drainPendingUsage()
 
@@ -686,6 +687,9 @@ func (p *prefetchWindow) Complete(ctx context.Context, r model.Request) (model.R
 	p.mu.Unlock()
 
 	if err != nil {
+		if errors.Is(err, model.ErrRefused) {
+			return model.Response{}, err
+		}
 		return p.next.Complete(ctx, r)
 	}
 	p.recordUsage(s.step, resp.InTokens, resp.OutTokens, resp.CacheReadTokens, resp.CacheWriteTokens)

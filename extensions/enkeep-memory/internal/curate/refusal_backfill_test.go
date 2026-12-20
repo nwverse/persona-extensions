@@ -27,20 +27,18 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-// TestConfigModelFallbackBaselineAndRoute pins the pre-change default route (empty ModelFallback)
+// TestConfigModelFallbackBaselineAndRoute pins the default route (empty models, nil Route)
 // and verifies model_fallback parsing and slice isolation.
 func TestConfigModelFallbackBaselineAndRoute(t *testing.T) {
 	d := Defaults()
-	if len(d.ModelFallback) != 0 {
-		t.Fatalf("Defaults().ModelFallback = %v, want empty", d.ModelFallback)
+	if len(d.ModelFallback) != 0 || d.ModelLong != "" || d.ModelShort != "" {
+		t.Fatalf("Defaults() model fields = long:%q short:%q fallback:%v, want all empty", d.ModelLong, d.ModelShort, d.ModelFallback)
 	}
-	rt := d.Route()
-	if rt == nil || len(rt.Primary) != 0 || rt.Long != "claude-sonnet-5-5" ||
-		rt.Short != "claude-haiku-5-5" || len(rt.Fallback) != 0 || rt.LongAbove != 16000 || rt.Timeout != 180 {
-		t.Fatalf("default route mismatch: %+v", rt)
+	if rt := d.Route(); rt != nil {
+		t.Fatalf("default route with empty models = %+v, want nil", rt)
 	}
 
-	c, err := ParseConfig([]byte(`{"model_fallback":["synth-fb-1","synth-fb-2"]}`))
+	c, err := ParseConfig([]byte(`{"model_long":"synth-long","model_short":"synth-short","model_fallback":["synth-fb-1","synth-fb-2"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,8 +46,9 @@ func TestConfigModelFallbackBaselineAndRoute(t *testing.T) {
 		t.Fatalf("ModelFallback = %v", c.ModelFallback)
 	}
 	rt2 := c.Route()
-	if rt2 == nil || !slices.Equal(rt2.Fallback, []string{"synth-fb-1", "synth-fb-2"}) {
-		t.Fatalf("Route().Fallback = %+v", rt2)
+	if rt2 == nil || rt2.Long != "synth-long" || rt2.Short != "synth-short" ||
+		!slices.Equal(rt2.Fallback, []string{"synth-fb-1", "synth-fb-2"}) || rt2.LongAbove != 16000 || rt2.Timeout != 180 {
+		t.Fatalf("Route() = %+v", rt2)
 	}
 	// Mutating Config after Route() must not affect the built immutable Route.
 	c.ModelFallback[0] = "mutated"
@@ -189,6 +188,8 @@ func buildBackfillFixture(t *testing.T, fallback []string) (*Curator, *model.Rou
 	cfg.Language = "zh-Hans"
 	cfg.AdmitAllBelowTokens = 0
 	cfg.Graph = false
+	cfg.ModelLong = "claude-sonnet-5-5"
+	cfg.ModelShort = "claude-haiku-5-5"
 	cfg.ModelFallback = slices.Clone(fallback)
 
 	now := time.Date(2026, 5, 20, 5, 0, 0, 0, time.UTC)
@@ -537,10 +538,10 @@ func TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals(t *testing.T) {
 		mu.Lock()
 		gotDaily := slices.Clone(*dailyCalls)
 		mu.Unlock()
-		// Prefetch calls the refused leaf once (fails), then sequential c.batch calls it once (refused & skipped).
-		// Pin exact call count = 2, both ONLY for the missing leaf [13 14 15 16] with exact single baseline model.
-		if len(gotDaily) != 2 {
-			t.Fatalf("control daily calls = %d (%+v), want exactly 2 (prefetch + sequential batch)", len(gotDaily), gotDaily)
+		// Prefetch calls the refused leaf once and returns ErrRefused directly to the consumer without re-sending.
+		// Pin exact call count = 1, ONLY for the missing leaf [13 14 15 16] with exact single baseline model.
+		if len(gotDaily) != 1 {
+			t.Fatalf("control daily calls = %d (%+v), want exactly 1 (prefetch refusal must not retry)", len(gotDaily), gotDaily)
 		}
 		for _, dc := range gotDaily {
 			if dc.chat != "chats/synth-beta" || !slices.Equal(dc.lines, []int{13, 14, 15, 16}) {

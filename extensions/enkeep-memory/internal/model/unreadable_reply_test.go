@@ -476,13 +476,13 @@ func TestSplitCauseOfAndSplitOnMixedCauses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SplitOn mixed: %v", err)
 	}
-	if calls != 5 {
-		t.Fatalf("calls = %d, want 5", calls)
+	if calls != 3 {
+		t.Fatalf("calls = %d, want 3 (unreadable splits [1..4] into [1 2]+[3 4], refusal skips [3 4] without splitting)", calls)
 	}
-	if !slices.Equal(kept, []int{1, 2, 4}) {
-		t.Fatalf("kept = %v, want [1 2 4]", kept)
+	if !slices.Equal(kept, []int{1, 2}) {
+		t.Fatalf("kept = %v, want [1 2]", kept)
 	}
-	wantEvents := []string{"unreadable:split", "refused:split", "refused:skipped"}
+	wantEvents := []string{"unreadable:split", "refused:skipped"}
 	if !slices.Equal(events, wantEvents) {
 		t.Fatalf("events = %v, want %v", events, wantEvents)
 	}
