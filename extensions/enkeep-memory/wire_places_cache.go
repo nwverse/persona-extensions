@@ -149,16 +149,16 @@ func (sc *wirePlacesSidecar) isExpired(now time.Time) bool {
 //   - mu is a leaf mutex and must never be held across RPCs, disk I/O, store
 //     locks, saveMu, or cache invalidation.
 type wirePlacesState struct {
-	mu             sync.Mutex
-	saveMu         sync.Mutex
-	cache          *wirePlacesSidecar
-	stateProjects  []entry.KBProject
-	stateProjHash  string
-	stateProjGen   uint64
-	liveProjects   []entry.KBProject
-	indexGen       uint64
-	publishedGen   uint64
-	cancelGen      uint64
+	mu              sync.Mutex
+	saveMu          sync.Mutex
+	cache           *wirePlacesSidecar
+	stateProjects   []entry.KBProject
+	stateProjHash   string
+	stateProjGen    uint64
+	liveProjects    []entry.KBProject
+	indexGen        uint64
+	publishedGen    uint64
+	cancelGen       uint64
 	lastRefresh     time.Time
 	dirty           bool
 	needKB          bool

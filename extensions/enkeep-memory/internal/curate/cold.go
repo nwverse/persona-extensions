@@ -43,4 +43,3 @@ func (c *Curator) holdLedgers(domains ...store.LedgerDomain) (func(), error) {
 func (c *Curator) holdAllLedgers() (func(), error) {
 	return c.holdLedgers(store.AllLazyLedgerDomains()...)
 }
-

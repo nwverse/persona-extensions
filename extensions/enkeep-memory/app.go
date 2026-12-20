@@ -3962,4 +3962,3 @@ func (a *app) readWithLedgers(domains ...store.LedgerDomain) (*store.State, func
 	a.c.St.Unlock()
 	return st, func() {}
 }
-
