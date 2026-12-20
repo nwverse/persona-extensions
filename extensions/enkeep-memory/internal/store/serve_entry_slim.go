@@ -173,13 +173,14 @@ func (c *serveTransientCache) storeEv(id string, ev []entry.Evidence) {
 	if c == nil || id == "" {
 		return
 	}
+	capped := ev[:len(ev):len(ev)]
 	c.mu.Lock()
 	if c.refs > 0 || c.evRefs > 0 {
 		if c.ev == nil {
 			c.ev = make(map[string][]entry.Evidence, 64)
 		}
 		if _, exists := c.ev[id]; exists || len(c.ev) < serveTransientEvCap {
-			c.ev[id] = ev
+			c.ev[id] = capped
 		}
 	}
 	c.mu.Unlock()
@@ -196,7 +197,7 @@ func (c *serveTransientCache) storeEvBatch(batch map[string][]entry.Evidence) {
 		}
 		for id, ev := range batch {
 			if _, exists := c.ev[id]; exists || len(c.ev) < serveTransientEvCap {
-				c.ev[id] = ev
+				c.ev[id] = ev[:len(ev):len(ev)]
 			}
 		}
 	}
@@ -280,7 +281,10 @@ func (s *State) PrefetchEvidenceTransient(ids []string) {
 		return
 	}
 	batch, err := s.evSidecar.lookupBatch(missing)
-	if err != nil || len(batch) == 0 {
+	if err != nil {
+		log.Printf("enkeep-memory: evidence sidecar prefetch batch (%d ids) failed: %v", len(missing), err)
+	}
+	if len(batch) == 0 {
 		return
 	}
 	tc.storeEvBatch(batch)
@@ -955,11 +959,19 @@ func (s *Store) deleteEntryLazyKeysLocked(id string) {
 	s.deleteColdLazyKeyLocked(id)
 }
 
-// propagateEntryLazyPtrLocked updates msLazy and coldLazy pointer bindings when an entry is cloned
-// for evidence-only hydration while keeping its MemberSummary or cold fields lazy.
+// propagateEntryLazyPtrLocked updates evLazy, msLazy, and coldLazy pointer bindings when an entry is cloned
+// for partial hydration or CoW mutation while keeping other dimensions lazy.
 func (s *Store) propagateEntryLazyPtrLocked(id string, oldPtr, newPtr *entry.Entry) {
 	if s == nil || s.S == nil || oldPtr == nil || newPtr == nil || oldPtr == newPtr {
 		return
+	}
+	if meta, ok := s.S.evLazy[id]; ok && meta.ptr == oldPtr {
+		if s.publishedGen > 0 && s.evLazyGen <= s.publishedGen {
+			s.S.evLazy = maps.Clone(s.S.evLazy)
+			s.evLazyGen = s.publishedGen + 1
+		}
+		meta.ptr = newPtr
+		s.S.evLazy[id] = meta
 	}
 	if meta, ok := s.S.msLazy[id]; ok && meta.ptr == oldPtr {
 		if s.publishedGen > 0 && s.msLazyGen <= s.publishedGen {
@@ -1260,6 +1272,15 @@ func (s *Store) dehydrateServeEntriesImpl(committed map[string]*entry.Entry) {
 
 		// If e was cloned, keep any already-lazy pointers bound to the new pointer.
 		if e != orig {
+			if meta, ok := s.S.evLazy[id]; ok && meta.ptr == orig {
+				if evMap == nil {
+					evMap = make(map[string]lazyEvidenceMeta, len(s.S.evLazy)+64)
+					maps.Copy(evMap, s.S.evLazy)
+				}
+				meta.ptr = e
+				evMap[id] = meta
+				evChanged = true
+			}
 			if meta, ok := s.S.msLazy[id]; ok && meta.ptr == orig {
 				if msMap == nil {
 					msMap = make(map[string]msLazyMeta, len(s.S.msLazy)+64)
@@ -1281,7 +1302,7 @@ func (s *Store) dehydrateServeEntriesImpl(committed map[string]*entry.Entry) {
 		}
 
 		if wantEv {
-			meta := makeLazyEvidenceMeta(e.Evidence)
+			meta := makeLazyEvidenceMeta(e, e.Evidence)
 			// Allocate a fresh 1-element slice to disconnect the backing array of the full evidence slice.
 			e.Evidence = []entry.Evidence{e.Evidence[len(e.Evidence)-1]}
 			if evMap == nil {

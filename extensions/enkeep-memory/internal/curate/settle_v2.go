@@ -1123,11 +1123,14 @@ func FastFactCorrectionEvents(base, staged *store.State, nowRFC string) []settle
 		}
 		// Only this fast run's new output: a new entry id, or newly appended
 		// trailing evidence rows on an existing id.
+		// Note: base may be an unlocked published snapshot with lazy evidence, so use
+		// EntryEvidenceCount/EntryEvidence instead of reading raw slices directly.
 		var newRows []entry.Evidence
+		stagedEvs := staged.EntryEvidence(e)
 		if baseE := base.Entries[id]; baseE == nil {
-			newRows = e.Evidence
-		} else if len(e.Evidence) > len(baseE.Evidence) {
-			newRows = e.Evidence[len(baseE.Evidence):]
+			newRows = stagedEvs
+		} else if baseCnt := base.EntryEvidenceCount(baseE); len(stagedEvs) > baseCnt {
+			newRows = stagedEvs[baseCnt:]
 		} else {
 			continue
 		}

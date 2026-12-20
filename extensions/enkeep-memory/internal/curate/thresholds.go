@@ -619,13 +619,19 @@ func HistoryFreeOccurrencesOf(evs []entry.Evidence) []occurrence {
 // the recurrence/frequency channel because historical repetitions of a rule-like
 // or trait-like statement are dated past records, not current rules/traits.
 func HistoryOnlyRuleOrTrait(e *entry.Entry) bool {
+	return HistoryOnlyRuleOrTraitInState(nil, e)
+}
+
+// HistoryOnlyRuleOrTraitInState is HistoryOnlyRuleOrTrait using st.EntryAllHistoryEvidence
+// in O(1) so serve-mode lazy entries are never truncated.
+func HistoryOnlyRuleOrTraitInState(st *store.State, e *entry.Entry) bool {
 	if e == nil {
 		return false
 	}
 	if e.Kind != entry.KindRule && e.Kind != entry.KindTrait {
 		return false
 	}
-	return EntryAllHistoryEvidence(e)
+	return st.EntryAllHistoryEvidence(e)
 }
 
 // noteActiveDaysHistoryAware is the history-aware variant of Curator.noteActiveDays used

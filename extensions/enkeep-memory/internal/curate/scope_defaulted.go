@@ -7,6 +7,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
 // scopeDefaultedTimeWords holds only the generic time/frequency tokens that
@@ -47,13 +48,17 @@ type ScopeParty struct {
 }
 
 func scopePartyOf(e *entry.Entry) ScopeParty {
+	return scopePartyOfInState(nil, e)
+}
+
+func scopePartyOfInState(st *store.State, e *entry.Entry) ScopeParty {
 	if e == nil {
 		return ScopeParty{}
 	}
 	return ScopeParty{
 		Scopes:         e.Scopes,
 		Defaulted:      e.ScopeDefaulted,
-		ExplicitGlobal: EntryHasExplicitGlobal(e),
+		ExplicitGlobal: EntryHasExplicitGlobalInState(st, e),
 	}
 }
 

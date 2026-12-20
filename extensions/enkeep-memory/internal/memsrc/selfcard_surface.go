@@ -610,7 +610,7 @@ done:
 	for _, it := range selfCardItems {
 		n.Entries++
 		n.Standing++
-		if it.status() == "active" {
+		if it.statusInState(st) == "active" {
 			n.Active++
 		}
 	}

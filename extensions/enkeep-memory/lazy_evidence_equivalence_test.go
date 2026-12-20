@@ -378,6 +378,148 @@ func buildSyntheticV5LazyEquivalenceDir(t *testing.T) (string, *overview.State, 
 		},
 	}
 
+	// 7. Candidate hard rule with 2 earlier cross-day AuthDirectSelfCorrection rows and a weak trailing agent row:
+	//    Exercises memsrc.StatusInState == "active" promotion via export.StableInState under lazy serve mode.
+	eCandHard := &entry.Entry{
+		ID:         "ent-cand-hard-1",
+		Facet:      entry.Interaction,
+		Grain:      entry.Action,
+		Type:       "rule",
+		Status:     entry.Candidate,
+		Origin:     entry.Behavior,
+		Domain:     entry.Work,
+		Text:       "Never skip rollback dry-runs on schema migrations",
+		Situation:  "preparing schema migrations",
+		Choice:     "run rollback dry-runs before release",
+		First:      "2026-11-12",
+		Last:       "2026-12-09",
+		Count:      3,
+		ActiveDays: []string{"2026-11-12", "2026-11-26", "2026-12-09"},
+		Kinds:      []string{entry.SrcChat, entry.SrcAgent},
+		Scopes:     []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{
+			{
+				Source:    entry.SrcChat,
+				Ref:       "chats/conv-cand-1",
+				Day:       "2026-11-12",
+				N:         1,
+				Who:       entry.WhoSelf,
+				Role:      "user",
+				Authority: entry.AuthDirectSelfCorrection,
+				Workspace: "Orchard",
+				Quote:     "Never skip rollback dry-runs on schema migrations.",
+			},
+			{
+				Source:    entry.SrcChat,
+				Ref:       "chats/conv-cand-2",
+				Day:       "2026-11-26",
+				N:         3,
+				Who:       entry.WhoSelf,
+				Role:      "user",
+				Authority: entry.AuthDirectSelfCorrection,
+				Workspace: "Harbor",
+				Quote:     "Always run the rollback dry-run before proposing schema release.",
+			},
+			{
+				Source:       entry.SrcAgent,
+				Ref:          "agents/session-cand-3",
+				Day:          "2026-12-09",
+				N:            5,
+				Who:          "other",
+				Role:         "assistant",
+				SessionClass: entry.SessionCodingAgent,
+			},
+		},
+	}
+
+	// 8-10. Multi-row entries exercising EntryClockOf equivalence (GuardrailExempt, LedgerRef, invalid legacy Clock).
+	eClockGuardrail := &entry.Entry{
+		ID:              "ent-clock-guardrail-1",
+		Facet:           entry.Workflow,
+		Grain:           entry.Action,
+		Type:            "rule",
+		Status:          entry.Stable,
+		Origin:          entry.Behavior,
+		Domain:          entry.Work,
+		GuardrailExempt: true,
+		Text:            "Require deterministic checksums on snapshot archives",
+		First:           "2026-11-10",
+		Last:            "2026-12-01",
+		Count:           2,
+		ActiveDays:      []string{"2026-11-10", "2026-12-01"},
+		Kinds:           []string{entry.SrcChat, entry.SrcAgent},
+		Scopes:          []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{
+			{Source: entry.SrcChat, Ref: "chats/cg-1", Day: "2026-11-10", N: 1, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "Require deterministic checksums."},
+			{Source: entry.SrcAgent, Ref: "agents/cg-2", Day: "2026-12-01", N: 2, Who: "other", Role: "assistant", SessionClass: entry.SessionCodingAgent},
+		},
+	}
+	eClockLedger := &entry.Entry{
+		ID:         "ent-clock-ledger-1",
+		Facet:      entry.Judgement,
+		Grain:      entry.Action,
+		Type:       "principle",
+		Status:     entry.Stable,
+		Origin:     entry.Behavior,
+		Domain:     entry.Work,
+		LedgerRef:  "lr-verify-01",
+		Text:       "Keep ledger-linked rules synced with release checklists",
+		First:      "2026-11-11",
+		Last:       "2026-12-02",
+		Count:      2,
+		ActiveDays: []string{"2026-11-11", "2026-12-02"},
+		Kinds:      []string{entry.SrcChat, entry.SrcAgent},
+		Scopes:     []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{
+			{Source: entry.SrcChat, Ref: "chats/cl-1", Day: "2026-11-11", N: 1, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "Sync ledger rules with checklists."},
+			{Source: entry.SrcAgent, Ref: "agents/cl-2", Day: "2026-12-02", N: 2, Who: "other", Role: "assistant", SessionClass: entry.SessionCodingAgent},
+		},
+	}
+	eClockInvalid := &entry.Entry{
+		ID:         "ent-clock-invalid-1",
+		Facet:      entry.Persona,
+		Grain:      entry.Action,
+		Type:       "identity",
+		Status:     entry.Stable,
+		Origin:     entry.Behavior,
+		Domain:     entry.Work,
+		Clock:      entry.ClockKind("legacy-invalid"),
+		Text:       "Reviews storage migration plans with explicit invariants",
+		First:      "2026-11-12",
+		Last:       "2026-12-03",
+		Count:      2,
+		ActiveDays: []string{"2026-11-12", "2026-12-03"},
+		Kinds:      []string{entry.SrcChat, entry.SrcAgent},
+		Scopes:     []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{
+			{Source: entry.SrcChat, Ref: "chats/ci-1", Day: "2026-11-12", N: 1, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "I always review storage migration plans with explicit invariants."},
+			{Source: entry.SrcAgent, Ref: "agents/ci-2", Day: "2026-12-03", N: 2, Who: "other", Role: "assistant", SessionClass: entry.SessionCodingAgent},
+		},
+	}
+
+	// 11. Pure-history multi-row entry with Claims == nil (exercises LegacyClaimsWithEvidence under ClaimsRead=on).
+	eHistNoClaims := &entry.Entry{
+		ID:         "ent-hist-noclaims-1",
+		Facet:      entry.Workflow,
+		Grain:      entry.Action,
+		Type:       "rule",
+		Status:     entry.Stable,
+		Origin:     entry.Behavior,
+		Domain:     entry.Work,
+		Text:       "Archive completed release logs before rotating staging disks",
+		First:      "2025-04-10",
+		Last:       "2025-06-15",
+		Count:      3,
+		ActiveDays: []string{"2025-04-10", "2025-05-12", "2025-06-15"},
+		Kinds:      []string{entry.SrcChat, entry.SrcAssistant, entry.SrcAsk},
+		Scopes:     []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{
+			{Source: entry.SrcChat, Ref: "chats/hist-nc-1", Day: "2025-04-10", N: 1, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement, Era: entry.EraHistory, Workspace: "Orchard"},
+			{Source: entry.SrcAssistant, Ref: "docs/hist-nc-2", Day: "2025-05-12", N: 2, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement, Era: entry.EraHistory, Workspace: "Harbor"},
+			{Source: entry.SrcAsk, Ref: "mail/hist-nc-3", Day: "2025-06-15", N: 3, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement, Era: entry.EraHistory, Workspace: "Meadow"},
+		},
+	}
+
 	multiIDs := []string{
 		eHardRule.ID,
 		ePrinciple.ID,
@@ -385,8 +527,13 @@ func buildSyntheticV5LazyEquivalenceDir(t *testing.T) (string, *overview.State, 
 		eWorkflowLeaf.ID,
 		eS6Corrob.ID,
 		ePeople.ID,
+		eCandHard.ID,
+		eClockGuardrail.ID,
+		eClockLedger.ID,
+		eClockInvalid.ID,
+		eHistNoClaims.ID,
 	}
-	for _, e := range []*entry.Entry{eHardRule, ePrinciple, ePersona, eWorkflowLeaf, eS6Corrob, ePeople} {
+	for _, e := range []*entry.Entry{eHardRule, ePrinciple, ePersona, eWorkflowLeaf, eS6Corrob, ePeople, eCandHard, eClockGuardrail, eClockLedger, eClockInvalid, eHistNoClaims} {
 		st.S.Entries[e.ID] = e
 	}
 
@@ -597,8 +744,14 @@ func TestLazyEvidenceDualModeByteEquivalence(t *testing.T) {
 		if stLazy.EntryIsUntrustedAgentOnly(el) != stEager.EntryIsUntrustedAgentOnly(ee) {
 			t.Errorf("%s EntryIsUntrustedAgentOnly mismatch: lazy=%v eager=%v", id, stLazy.EntryIsUntrustedAgentOnly(el), stEager.EntryIsUntrustedAgentOnly(ee))
 		}
-		if stLazy.EntryClockOf(el) != stEager.EntryClockOf(ee) {
-			t.Errorf("%s EntryClockOf mismatch: lazy=%s eager=%s", id, stLazy.EntryClockOf(el), stEager.EntryClockOf(ee))
+		if stLazy.EntryClockOf(el) != stEager.EntryClockOf(ee) || stLazy.EntryClockOf(el) != entry.ClockOf(ee) {
+			t.Errorf("%s EntryClockOf mismatch: lazy=%s eager=%s direct=%s", id, stLazy.EntryClockOf(el), stEager.EntryClockOf(ee), entry.ClockOf(ee))
+		}
+		if memsrc.StatusInState(stLazy, el) != memsrc.StatusInState(stEager, ee) {
+			t.Errorf("%s memsrc.StatusInState mismatch: lazy=%q eager=%q", id, memsrc.StatusInState(stLazy, el), memsrc.StatusInState(stEager, ee))
+		}
+		if memsrc.RankInState(stLazy, el) != memsrc.RankInState(stEager, ee) {
+			t.Errorf("%s memsrc.RankInState mismatch: lazy=%d eager=%d", id, memsrc.RankInState(stLazy, el), memsrc.RankInState(stEager, ee))
 		}
 		if stLazy.EntryHasDirectSelfCorrection(el) != stEager.EntryHasDirectSelfCorrection(ee) {
 			t.Errorf("%s EntryHasDirectSelfCorrection mismatch", id)
@@ -621,6 +774,26 @@ func TestLazyEvidenceDualModeByteEquivalence(t *testing.T) {
 		if stLazy.EntryEvidenceMinDay(el) != stEager.EntryEvidenceMinDay(ee) {
 			t.Errorf("%s EntryEvidenceMinDay mismatch: lazy=%q eager=%q", id, stLazy.EntryEvidenceMinDay(el), stEager.EntryEvidenceMinDay(ee))
 		}
+	}
+
+	if got := memsrc.StatusInState(stLazy, stLazy.Entries["ent-cand-hard-1"]); got != "active" {
+		t.Fatalf("ent-cand-hard-1 StatusInState under lazy serve mode = %q, want active", got)
+	}
+	if got := stLazy.EntryClockOf(stLazy.Entries["ent-clock-guardrail-1"]); got != entry.ClockGuardrail {
+		t.Fatalf("ent-clock-guardrail-1 EntryClockOf = %q, want %q", got, entry.ClockGuardrail)
+	}
+	if got := stLazy.EntryClockOf(stLazy.Entries["ent-clock-ledger-1"]); got != entry.ClockGuardrail {
+		t.Fatalf("ent-clock-ledger-1 EntryClockOf = %q, want %q", got, entry.ClockGuardrail)
+	}
+	if got := stLazy.EntryClockOf(stLazy.Entries["ent-clock-invalid-1"]); got != entry.ClockDeclaration {
+		t.Fatalf("ent-clock-invalid-1 EntryClockOf = %q, want %q", got, entry.ClockDeclaration)
+	}
+	if cE, errE := entry.LegacyClaimsWithEvidence(stEager.Entries["ent-hist-noclaims-1"], stEager.EntryEvidence(stEager.Entries["ent-hist-noclaims-1"]), entry.ClaimBornBehavior); errE != nil {
+		t.Fatalf("LegacyClaimsWithEvidence eager: %v", errE)
+	} else if cL, errL := entry.LegacyClaimsWithEvidence(stLazy.Entries["ent-hist-noclaims-1"], stLazy.EntryEvidence(stLazy.Entries["ent-hist-noclaims-1"]), entry.ClaimBornBehavior); errL != nil {
+		t.Fatalf("LegacyClaimsWithEvidence lazy: %v", errL)
+	} else if !bytes.Equal(mustJSONBytes(t, "legacy-claims-eager", cE), mustJSONBytes(t, "legacy-claims-lazy", cL)) {
+		t.Fatalf("LegacyClaimsWithEvidence byte mismatch on ent-hist-noclaims-1")
 	}
 
 	// 2. overview.RefreshWithOptions (both legacy off and applicability_merge on).
@@ -681,25 +854,27 @@ func TestLazyEvidenceDualModeByteEquivalence(t *testing.T) {
 		t.Fatalf("ledger.S6BackflowManifest byte mismatch:\neager=%s\nlazy =%s", string(bE), string(bL))
 	}
 
-	// 5. exit-audit (runExitAuditWithLoadedState) byte equivalence.
-	auditOpts := exitAuditOpts{
-		State:         filepath.Join(dir, "state.json"),
-		ClaimsRead:    "off",
-		Today:         today,
-		Lang:          "en",
-		ResidentBytes: memsrc.ApplicabilityMaxResidentBytes,
-		List:          memsrc.StandingProfileApplicability,
-	}
-	repEager, _, err := runExitAuditWithLoadedState(auditOpts, stEager, dir, false)
-	if err != nil {
-		t.Fatalf("runExitAuditWithLoadedState eager: %v", err)
-	}
-	repLazy, _, err := runExitAuditWithLoadedState(auditOpts, stLazy, dir, false)
-	if err != nil {
-		t.Fatalf("runExitAuditWithLoadedState lazy: %v", err)
-	}
-	if bE, bL := mustJSONBytes(t, "exit-audit-eager", repEager), mustJSONBytes(t, "exit-audit-lazy", repLazy); !bytes.Equal(bE, bL) {
-		t.Fatalf("exit-audit byte mismatch:\neager=%s\nlazy =%s", string(bE), string(bL))
+	// 5. exit-audit (runExitAuditWithLoadedState) byte equivalence under both claims_read=off and claims_read=on.
+	for _, claimsMode := range []string{"off", "on"} {
+		auditOpts := exitAuditOpts{
+			State:         filepath.Join(dir, "state.json"),
+			ClaimsRead:    claimsMode,
+			Today:         today,
+			Lang:          "en",
+			ResidentBytes: memsrc.ApplicabilityMaxResidentBytes,
+			List:          memsrc.StandingProfileApplicability,
+		}
+		repEager, _, err := runExitAuditWithLoadedState(auditOpts, stEager, dir, false)
+		if err != nil {
+			t.Fatalf("runExitAuditWithLoadedState(%s) eager: %v", claimsMode, err)
+		}
+		repLazy, _, err := runExitAuditWithLoadedState(auditOpts, stLazy, dir, false)
+		if err != nil {
+			t.Fatalf("runExitAuditWithLoadedState(%s) lazy: %v", claimsMode, err)
+		}
+		if bE, bL := mustJSONBytes(t, "exit-audit-eager-"+claimsMode, repEager), mustJSONBytes(t, "exit-audit-lazy-"+claimsMode, repLazy); !bytes.Equal(bE, bL) {
+			t.Fatalf("exit-audit(%s) byte mismatch:\neager=%s\nlazy =%s", claimsMode, string(bE), string(bL))
+		}
 	}
 
 	// 6. per_turn standing compilation & memory.entries page byte equivalence.

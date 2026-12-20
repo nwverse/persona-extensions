@@ -1241,7 +1241,6 @@ func (s *Store) dehydrateCommittedEntriesLocked(committed map[string]*entry.Entr
 		if !ok || snapE != e {
 			continue
 		}
-		meta := makeLazyEvidenceMeta(e.Evidence)
 		if nextGen > 0 && e.Gen() <= s.publishedGen {
 			orig := e
 			cp := e.Clone()
@@ -1250,6 +1249,7 @@ func (s *Store) dehydrateCommittedEntriesLocked(committed map[string]*entry.Entr
 			s.propagateEntryLazyPtrLocked(id, orig, cp)
 			e = cp
 		}
+		meta := makeLazyEvidenceMeta(e, e.Evidence)
 		e.Evidence = []entry.Evidence{e.Evidence[len(e.Evidence)-1]}
 		lazyMap[id] = meta
 		changed = true
@@ -1286,7 +1286,6 @@ func (s *Store) DehydrateEvidenceLocked() {
 		if !evidenceExternal(e) {
 			continue
 		}
-		meta := makeLazyEvidenceMeta(e.Evidence)
 		if nextGen > 0 && e.Gen() <= s.publishedGen {
 			orig := e
 			cp := e.Clone()
@@ -1295,6 +1294,7 @@ func (s *Store) DehydrateEvidenceLocked() {
 			s.propagateEntryLazyPtrLocked(id, orig, cp)
 			e = cp
 		}
+		meta := makeLazyEvidenceMeta(e, e.Evidence)
 		e.Evidence = []entry.Evidence{e.Evidence[len(e.Evidence)-1]}
 		lazyMap[id] = meta
 	}

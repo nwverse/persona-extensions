@@ -929,10 +929,7 @@ func hasConcreteScope(scopes []entry.Scope) bool {
 // internal/settle applicability computation: true iff e carries ScopeGlobal
 // without any valid explicit-global ground.
 func EntryLegacyDefaultGlobal(e *entry.Entry) bool {
-	if e == nil || !hasGlobalScope(e.Scopes) {
-		return false
-	}
-	return !EntryHasExplicitGlobal(e)
+	return EntryLegacyDefaultGlobalInState(nil, e)
 }
 
 // EntryLegacyDefaultGlobalInState is the member-aware variant of

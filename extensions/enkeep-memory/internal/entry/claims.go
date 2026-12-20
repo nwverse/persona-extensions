@@ -1874,8 +1874,8 @@ func LegacyClaimsWithEvidence(e *Entry, evs []Evidence, born string) (*Claims, e
 	// must not be mistaken for truncated live sightings (Tr), while any entry with
 	// Count > len(Evidence) (including entries carrying history markers whose live
 	// rows were pruned) keeps its truncated live sighting count in Tr.
-	allHistory := len(e.Evidence) > 0 && !hasLiveRow
-	historyOnlyCount := allHistory && e.Count <= len(e.Evidence)
+	allHistory := len(evs) > 0 && !hasLiveRow
+	historyOnlyCount := allHistory && e.Count <= len(evs)
 	if sum := len(liveDays); !historyOnlyCount && e.Count > sum {
 		g.Tr = e.Count - sum
 	}
@@ -1887,5 +1887,5 @@ func LegacyClaimsWithEvidence(e *Entry, evs []Evidence, born string) (*Claims, e
 	}
 	g.K = k
 	g.ID = ClaimGroupID(k)
-	return &Claims{V: ClaimsVersion, Seen: ClaimsSeenDigest(e.Evidence), G: []ClaimGroup{g}}, nil
+	return &Claims{V: ClaimsVersion, Seen: ClaimsSeenDigest(evs), G: []ClaimGroup{g}}, nil
 }

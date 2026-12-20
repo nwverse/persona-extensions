@@ -781,7 +781,7 @@ func (c *Curator) cardDerive(line *entry.Entry) *entry.Entry {
 	line.Domain = entry.Life
 	memberParties := make([]ScopeParty, 0, len(ms))
 	for _, m := range ms {
-		memberParties = append(memberParties, scopePartyOf(m))
+		memberParties = append(memberParties, scopePartyOfInState(c.St.S, m))
 		line.MergeCategories(m)
 		if m.Domain != entry.Life {
 			line.Domain = entry.Work
@@ -789,7 +789,7 @@ func (c *Curator) cardDerive(line *entry.Entry) *entry.Entry {
 	}
 	// cardDerive accumulates onto line's pre-merge scopes, so line itself is
 	// the first party and scopes + marker are computed together.
-	line.Scopes, line.ScopeDefaulted = accumulateScopesForMode(c.applicabilityMergeMode(), scopePartyOf(line), memberParties...)
+	line.Scopes, line.ScopeDefaulted = accumulateScopesForMode(c.applicabilityMergeMode(), scopePartyOfInState(c.St.S, line), memberParties...)
 	if line.ValidFrom == "" {
 		line.ValidFrom = line.First
 	}

@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -122,10 +123,11 @@ const (
 // derived predicates so serve-mode lazy reads answer Claims readability, counts, years,
 // authority/self-fact/hard/score/clock/band0/min-day checks in O(1) without touching disk.
 type lazyEvidenceMeta struct {
+	ptr            *entry.Entry // exact *entry.Entry pointer this metadata is bound to
 	count          int
 	days           int
 	seen           string
-	minDay         string // smallest non-empty ev.Day across all rows (interned string)
+	minDay         string // smallest valid YYYY-MM-DD (len==10) ev.Day across all rows (interned string)
 	singleYear     string
 	singleCnt      int
 	yearCounts     map[string]int
@@ -135,8 +137,9 @@ type lazyEvidenceMeta struct {
 	allReported    bool   // true when len(ev) > 0 and every row is Reported or AuthReportedByOther
 }
 
-func makeLazyEvidenceMeta(ev []entry.Evidence) lazyEvidenceMeta {
+func makeLazyEvidenceMeta(e *entry.Entry, ev []entry.Evidence) lazyEvidenceMeta {
 	meta := lazyEvidenceMeta{
+		ptr:            e,
 		count:          len(ev),
 		days:           distinctEvidenceDays(ev),
 		seen:           entry.ClaimsSeenDigest(ev),
@@ -147,7 +150,7 @@ func makeLazyEvidenceMeta(ev []entry.Evidence) lazyEvidenceMeta {
 	allHistory := len(ev) > 0
 	allS3S4 := len(ev) > 0
 	for _, row := range ev {
-		if row.Day != "" && (meta.minDay == "" || row.Day < meta.minDay) {
+		if len(row.Day) == 10 && (meta.minDay == "" || row.Day < meta.minDay) {
 			meta.minDay = row.Day
 		}
 		if row.Authority != "" {
@@ -286,7 +289,7 @@ func entryIsLazy(e *entry.Entry, evLazy map[string]lazyEvidenceMeta) (lazyEviden
 		return lazyEvidenceMeta{}, false
 	}
 	meta, ok := evLazy[e.ID]
-	if !ok || len(e.Evidence) >= meta.count {
+	if !ok || meta.ptr != e || len(e.Evidence) >= meta.count {
 		return lazyEvidenceMeta{}, false
 	}
 	return meta, true
@@ -1038,11 +1041,28 @@ func (es *evidenceSidecar) readRecordAt(off int64) (*evidenceRecord, error) {
 	return es.readRecordFromFileAt(f, off)
 }
 
+var evidenceReaderPool = sync.Pool{
+	New: func() any {
+		return bufio.NewReaderSize(nil, 64*1024)
+	},
+}
+
 func (es *evidenceSidecar) readRecordFromFileAt(f *os.File, off int64) (*evidenceRecord, error) {
-	br := bufio.NewReaderSize(io.NewSectionReader(f, off, es.size-off), 64*1024)
+	br := evidenceReaderPool.Get().(*bufio.Reader)
+	br.Reset(io.NewSectionReader(f, off, es.size-off))
+	defer func() {
+		br.Reset(nil)
+		evidenceReaderPool.Put(br)
+	}()
 	line, rerr := br.ReadBytes('\n')
-	if len(line) == 0 && rerr != nil {
-		return nil, rerr
+	if rerr != nil && !errors.Is(rerr, io.EOF) {
+		return nil, fmt.Errorf("evidence sidecar: read at %d: %w", off, rerr)
+	}
+	if len(line) == 0 {
+		if rerr != nil {
+			return nil, rerr
+		}
+		return nil, io.EOF
 	}
 	var rec evidenceRecord
 	if err := json.Unmarshal(line, &rec); err != nil {
@@ -1097,7 +1117,7 @@ func (es *evidenceSidecar) lookupBatch(ids []string) (map[string][]entry.Evidenc
 				return out, rerr
 			}
 			if rec.ID == id && !rec.Del {
-				out[id] = rec.Ev
+				out[id] = rec.Ev[:len(rec.Ev):len(rec.Ev)]
 			}
 			continue
 		}
@@ -1121,7 +1141,11 @@ func (es *evidenceSidecar) lookupBatch(ids []string) (map[string][]entry.Evidenc
 		}
 	}
 
-	br := bufio.NewReaderSize(nil, 64*1024)
+	br := evidenceReaderPool.Get().(*bufio.Reader)
+	defer func() {
+		br.Reset(nil)
+		evidenceReaderPool.Put(br)
+	}()
 	for _, blk := range blocks {
 		es.reads.Add(1)
 		start := es.sparse[blk.blockIdx].Off
@@ -1130,11 +1154,17 @@ func (es *evidenceSidecar) lookupBatch(ids []string) (map[string][]entry.Evidenc
 		pos := 0
 		for n := 0; n < evidenceSparseEvery && pos < len(want); n++ {
 			line, rerr := br.ReadBytes('\n')
+			if rerr != nil && !errors.Is(rerr, io.EOF) {
+				return out, fmt.Errorf("evidence sidecar: batch read: %w", rerr)
+			}
 			if len(line) == 0 {
 				if rerr != nil {
 					break
 				}
 				continue
+			}
+			if line[len(line)-1] != '\n' {
+				return out, fmt.Errorf("evidence sidecar: truncated record in sorted block %d", blk.blockIdx)
 			}
 			var rec evidenceRecord
 			if uerr := json.Unmarshal(line, &rec); uerr != nil {
@@ -1145,7 +1175,8 @@ func (es *evidenceSidecar) lookupBatch(ids []string) (map[string][]entry.Evidenc
 			}
 			if pos < len(want) && rec.ID == want[pos] {
 				if !rec.Del {
-					out[rec.ID] = internStoreEvidenceRows(rec.Ev)
+					ev := internStoreEvidenceRows(rec.Ev)
+					out[rec.ID] = ev[:len(ev):len(ev)]
 				}
 				pos++
 			}
@@ -1159,6 +1190,7 @@ func (es *evidenceSidecar) lookupBatch(ids []string) (map[string][]entry.Evidenc
 
 // streamLazy streams all live records matching want (nil means all) directly without buffering
 // the full sidecar map in memory. Lock order: es.ioMu.RLock -> es.lazyMu.Lock.
+// Callbacks run while es.ioMu.RLock is held and MUST NOT re-enter State write paths or evSidecar.
 func (es *evidenceSidecar) streamLazy(want func(id string) bool, visit func(id string, ev []entry.Evidence)) error {
 	if es == nil || visit == nil {
 		return nil
@@ -1181,24 +1213,34 @@ func (es *evidenceSidecar) streamLazy(want func(id string) bool, visit func(id s
 		br := bufio.NewReaderSize(io.NewSectionReader(f, 0, es.sortedBytes), evidenceReadBufSize)
 		for {
 			line, rerr := br.ReadBytes('\n')
-			if len(line) > 0 && line[len(line)-1] == '\n' {
+			if rerr != nil && !errors.Is(rerr, io.EOF) {
+				return fmt.Errorf("evidence sidecar: stream read: %w", rerr)
+			}
+			if len(line) > 0 {
+				if line[len(line)-1] != '\n' {
+					return fmt.Errorf("evidence sidecar: truncated record line during stream")
+				}
 				var head struct {
 					ID  string `json:"id"`
 					Del bool   `json:"del"`
 				}
-				if json.Unmarshal(line, &head) == nil && head.ID != "" && !head.Del {
+				if uerr := json.Unmarshal(line, &head); uerr != nil {
+					return fmt.Errorf("evidence sidecar: corrupt record header during stream: %w", uerr)
+				}
+				if head.ID != "" && !head.Del {
 					if _, shadowed := es.tail[head.ID]; !shadowed && (want == nil || want(head.ID)) {
 						var rec evidenceRecord
-						if uerr := json.Unmarshal(line, &rec); uerr == nil && !rec.Del {
-							visit(rec.ID, internStoreEvidenceRows(rec.Ev))
+						if uerr := json.Unmarshal(line, &rec); uerr != nil {
+							return fmt.Errorf("evidence sidecar: corrupt record %s during stream: %w", head.ID, uerr)
+						}
+						if !rec.Del {
+							ev := internStoreEvidenceRows(rec.Ev)
+							visit(rec.ID, ev[:len(ev):len(ev)])
 						}
 					}
 				}
 			}
 			if rerr != nil {
-				if !errors.Is(rerr, io.EOF) {
-					return rerr
-				}
 				break
 			}
 		}
@@ -1212,7 +1254,7 @@ func (es *evidenceSidecar) streamLazy(want func(id string) bool, visit func(id s
 			return rerr
 		}
 		if rec.ID == id && !rec.Del {
-			visit(id, rec.Ev)
+			visit(id, rec.Ev[:len(rec.Ev):len(rec.Ev)])
 		}
 	}
 	return nil
@@ -1220,7 +1262,8 @@ func (es *evidenceSidecar) streamLazy(want func(id string) bool, visit func(id s
 
 // EntryEvidence returns e's complete evidence. It is e.Evidence itself unless s was loaded with lazy evidence and e
 // carries only its representative row, in which case the rows are read from the active serve transient cache or
-// from the evidence sidecar on demand (one sparse-index lookup). Safe for concurrent readers of a published or offline state.
+// from the evidence sidecar on demand (one sparse-index lookup). Returned slices are capacity-capped so callers
+// appending to a returned slice never mutate a shared transient backing array. Safe for concurrent readers.
 func (s *State) EntryEvidence(e *entry.Entry) []entry.Evidence {
 	if e == nil {
 		return nil
@@ -1236,9 +1279,14 @@ func (s *State) EntryEvidence(e *entry.Entry) []entry.Evidence {
 		return cached
 	}
 	ev, ok, err := s.evSidecar.lookup(e.ID)
-	if err != nil || !ok {
+	if err != nil {
+		log.Printf("enkeep-memory: evidence sidecar lookup %s failed: %v", e.ID, err)
 		return e.Evidence
 	}
+	if !ok {
+		return e.Evidence
+	}
+	ev = ev[:len(ev):len(ev)]
 	s.transient.storeEv(e.ID, ev)
 	return ev
 }
@@ -1246,9 +1294,24 @@ func (s *State) EntryEvidence(e *entry.Entry) []entry.Evidence {
 // ForEachEntryEvidence visits every entry matching filter (nil means all non-nil entries) with its
 // complete evidence slice. Under lazy evidence mode, externalized entries are streamed in a single
 // sequential pass without building a large in-memory map, keeping peak heap minimal.
+//
+// Contract: fn runs while the evidence sidecar read lock (es.ioMu.RLock) may be held; callbacks MUST
+// NOT re-enter State write paths or evSidecar mutations. Callers that must abort on sidecar I/O or
+// corruption errors should call ForEachEntryEvidenceE instead.
 func (s *State) ForEachEntryEvidence(filter func(e *entry.Entry) bool, fn func(e *entry.Entry, ev []entry.Evidence)) {
+	if err := s.ForEachEntryEvidenceE(filter, fn); err != nil {
+		log.Printf("enkeep-memory: evidence sidecar stream failed: %v", err)
+	}
+}
+
+// ForEachEntryEvidenceE is ForEachEntryEvidence returning any sidecar I/O or corruption error
+// encountered while streaming externalized entries, instead of silently falling back to single-row
+// representative slices.
+//
+// Contract: fn runs while es.ioMu.RLock may be held and MUST NOT re-enter State write paths or evSidecar.
+func (s *State) ForEachEntryEvidenceE(filter func(e *entry.Entry) bool, fn func(e *entry.Entry, ev []entry.Evidence)) error {
 	if s == nil || fn == nil || len(s.Entries) == 0 {
-		return
+		return nil
 	}
 	var lazyWant map[string]*entry.Entry
 	for id, e := range s.Entries {
@@ -1269,10 +1332,10 @@ func (s *State) ForEachEntryEvidence(filter func(e *entry.Entry) bool, fn func(e
 		fn(e, e.Evidence)
 	}
 	if len(lazyWant) == 0 {
-		return
+		return nil
 	}
 	visited := make(map[string]bool, len(lazyWant))
-	_ = s.evSidecar.streamLazy(
+	if err := s.evSidecar.streamLazy(
 		func(id string) bool { _, ok := lazyWant[id]; return ok },
 		func(id string, ev []entry.Evidence) {
 			if e := lazyWant[id]; e != nil {
@@ -1280,12 +1343,15 @@ func (s *State) ForEachEntryEvidence(filter func(e *entry.Entry) bool, fn func(e
 				fn(e, ev)
 			}
 		},
-	)
+	); err != nil {
+		return err
+	}
 	for id, e := range lazyWant {
 		if !visited[id] {
 			fn(e, e.Evidence)
 		}
 	}
+	return nil
 }
 
 // EntrySelfFact reports entry.SelfFact(e) in O(1) without reading the evidence sidecar on disk.
@@ -1470,8 +1536,8 @@ func (s *State) EntryEvidenceHasQuote(e *entry.Entry) bool {
 	return false
 }
 
-// EntryEvidenceMinDay returns the lexicographically smallest non-empty ev.Day across all evidence rows
-// of e in O(1) without reading the evidence sidecar on disk.
+// EntryEvidenceMinDay returns the lexicographically smallest 10-character (YYYY-MM-DD) ev.Day
+// across all evidence rows of e in O(1) without reading the evidence sidecar on disk.
 func (s *State) EntryEvidenceMinDay(e *entry.Entry) string {
 	if e == nil {
 		return ""
@@ -1483,7 +1549,7 @@ func (s *State) EntryEvidenceMinDay(e *entry.Entry) string {
 	}
 	best := ""
 	for _, ev := range e.Evidence {
-		if ev.Day != "" && (best == "" || ev.Day < best) {
+		if len(ev.Day) == 10 && (best == "" || ev.Day < best) {
 			best = ev.Day
 		}
 	}

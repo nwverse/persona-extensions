@@ -472,7 +472,7 @@ func (c *Curator) keepAbstract(a, into *entry.Entry, today string, run *store.Ru
 		memberParties := make([]ScopeParty, 0, len(a.Members))
 		for _, id := range a.Members {
 			if m := s.Entries[id]; m != nil {
-				memberParties = append(memberParties, scopePartyOf(m))
+				memberParties = append(memberParties, scopePartyOfInState(s, m))
 			}
 		}
 		// An abstract entry builds scopes from scratch over its members, so both

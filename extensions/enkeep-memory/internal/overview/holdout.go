@@ -320,7 +320,7 @@ func (r *Runner) Holdout(ctx context.Context, st *store.State, s *State, week st
 		if sa != sb {
 			return sa
 		}
-		if ra, rb := memsrc.Rank(a), memsrc.Rank(b); ra != rb {
+		if ra, rb := memsrc.RankInState(st, a), memsrc.RankInState(st, b); ra != rb {
 			return ra > rb
 		}
 		if a.Last != b.Last {

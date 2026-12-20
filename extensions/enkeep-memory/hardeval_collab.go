@@ -2508,7 +2508,7 @@ func (idx collabNameIndex) recallEntityFacts(st *store.State, f heFilter, day, s
 		if hits[a.ID] != hits[b.ID] {
 			return hits[a.ID] > hits[b.ID]
 		}
-		if ra, rb := memsrc.Rank(a), memsrc.Rank(b); ra != rb {
+		if ra, rb := memsrc.RankInState(st, a), memsrc.RankInState(st, b); ra != rb {
 			return ra > rb
 		}
 		if a.Last != b.Last {
@@ -3462,7 +3462,7 @@ func (idx collabNameIndex) recall(st *store.State, f heFilter, day, situation, s
 		if hits[a.ID] != hits[b.ID] {
 			return hits[a.ID] > hits[b.ID]
 		}
-		if ra, rb := memsrc.Rank(a), memsrc.Rank(b); ra != rb {
+		if ra, rb := memsrc.RankInState(st, a), memsrc.RankInState(st, b); ra != rb {
 			return ra > rb
 		}
 		if a.Last != b.Last {
@@ -3549,7 +3549,7 @@ func (idx collabNameIndex) recallEntityFactsDenoised(cleanSt *store.State, f heF
 		if hits[a.ID] != hits[b.ID] {
 			return hits[a.ID] > hits[b.ID]
 		}
-		if ra, rb := memsrc.Rank(a), memsrc.Rank(b); ra != rb {
+		if ra, rb := memsrc.RankInState(cleanSt, a), memsrc.RankInState(cleanSt, b); ra != rb {
 			return ra > rb
 		}
 		if a.Last != b.Last {
@@ -3623,7 +3623,7 @@ func (idx collabNameIndex) recallDenoised(cleanSt *store.State, f heFilter, day,
 		if hits[a.ID] != hits[b.ID] {
 			return hits[a.ID] > hits[b.ID]
 		}
-		if ra, rb := memsrc.Rank(a), memsrc.Rank(b); ra != rb {
+		if ra, rb := memsrc.RankInState(cleanSt, a), memsrc.RankInState(cleanSt, b); ra != rb {
 			return ra > rb
 		}
 		if a.Last != b.Last {

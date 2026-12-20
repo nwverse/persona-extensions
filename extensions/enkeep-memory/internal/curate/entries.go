@@ -353,7 +353,7 @@ func (c *Curator) observePrimaryWithClaimsLocked(e *entry.Entry, run string, che
 	if e.Facet == entry.World && e.Predicate != "" && e.ValidFrom == "" {
 		e.ValidFrom = e.First // a relation holds from when it was first seen until newer evidence says otherwise
 	}
-	e.Scopes, e.ScopeDefaulted = accumulateScopesForMode(c.applicabilityMergeMode(), ScopeParty{}, scopePartyOf(e))
+	e.Scopes, e.ScopeDefaulted = accumulateScopesForMode(c.applicabilityMergeMode(), ScopeParty{}, scopePartyOfInState(c.St.S, e))
 	rawObs := initNewEntryClaimsWithOpts(e, opts)
 	if c.fastObsSink != nil && len(rawObs) > 0 {
 		c.fastObsSink[id] = append(c.fastObsSink[id], rawObs...)
@@ -429,8 +429,12 @@ func mergeSightingDeltaCoreWithOpts(c *Curator, old, e *entry.Entry, day string,
 	}
 	prevObsScenes := slices.Clone(old.ObservedSceneTypes)
 	prevObsWeeks := slices.Clone(old.ObservedUserWeeks)
-	oldParty := scopePartyOf(old)
-	newParty := scopePartyOf(e)
+	var st *store.State
+	if c != nil && c.St != nil {
+		st = c.St.S
+	}
+	oldParty := scopePartyOfInState(st, old)
+	newParty := scopePartyOfInState(st, e)
 
 	var hostSnap, incomingSnap *entry.Entry
 	var shadowSnapOK bool
@@ -754,7 +758,7 @@ func recountWithMode(s *store.State, e *entry.Entry, mode string) {
 	memberParties := make([]ScopeParty, 0, len(e.Members))
 	for _, id := range e.Members {
 		if m := s.Entries[id]; m != nil {
-			memberParties = append(memberParties, scopePartyOf(m))
+			memberParties = append(memberParties, scopePartyOfInState(s, m))
 			entry.AccumulateObservedProvenance(e, s.EntryEvidence(m), s.QuoteHintLookup())
 			obsWeeks, obsScenes := s.EntryObservedProvenance(m)
 			for _, sc := range obsScenes {
@@ -769,7 +773,7 @@ func recountWithMode(s *store.State, e *entry.Entry, mode string) {
 			}
 		}
 	}
-	e.Scopes, e.ScopeDefaulted = accumulateScopesForMode(mode, scopePartyOf(e), memberParties...)
+	e.Scopes, e.ScopeDefaulted = accumulateScopesForMode(mode, scopePartyOfInState(s, e), memberParties...)
 	entry.AccumulateObservedProvenance(e, s.EntryEvidence(e), s.QuoteHintLookup())
 	sort.Strings(e.ObservedSceneTypes)
 	sort.Strings(e.ObservedUserWeeks)
@@ -1726,8 +1730,8 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 			intoPatch.CountersAdd = append(intoPatch.CountersAdd, id)
 		}
 	}
-	intoParty := scopePartyOf(into)
-	fromParty := scopePartyOf(from)
+	intoParty := scopePartyOfInState(c.St.S, into)
+	fromParty := scopePartyOfInState(c.St.S, from)
 	var intoClaimsBase *entry.Claims
 	var intoClaimsFroze, intoClaimsSkip bool
 	if into.Claims != nil || from.Claims != nil || len(into.Evidence) > 0 || len(from.Evidence) > 0 {

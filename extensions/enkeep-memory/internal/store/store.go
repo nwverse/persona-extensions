@@ -1146,7 +1146,15 @@ func (s *State) Clone(now time.Time) (*State, error) {
 	out.coldPageable = s.coldPageable
 	out.coldStore = s.coldStore
 	out.evSidecar = s.evSidecar
-	out.evLazy = s.evLazy
+	if len(s.evLazy) > 0 {
+		out.evLazy = make(map[string]lazyEvidenceMeta, len(s.evLazy))
+		for id, meta := range s.evLazy {
+			if e := out.Entries[id]; e != nil && len(e.Evidence) < meta.count {
+				meta.ptr = e
+				out.evLazy[id] = meta
+			}
+		}
+	}
 	out.hotSidecar = s.hotSidecar
 	out.msSidecar = s.msSidecar
 	if len(s.msLazy) > 0 {

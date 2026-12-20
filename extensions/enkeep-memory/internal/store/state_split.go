@@ -1377,7 +1377,7 @@ func loadSplitIntoWith(dir string, st *State, opts splitLoadOptions) (*splitRunt
 			return
 		}
 		if opts.lazyEvidence {
-			lazyMeta[id] = makeLazyEvidenceMeta(ev)
+			lazyMeta[id] = makeLazyEvidenceMeta(e, ev)
 			return
 		}
 		e.Evidence = ev

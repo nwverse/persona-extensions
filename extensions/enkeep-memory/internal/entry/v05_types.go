@@ -282,43 +282,7 @@ func ClockOf(e *Entry) ClockKind {
 	if e == nil {
 		return ClockEphemeral
 	}
-	if e.Clock.Valid() {
-		return e.Clock
-	}
-	if IsGuardrailExempt(e) || strings.TrimSpace(e.LedgerRef) != "" {
-		return ClockGuardrail
-	}
-	if e.Seed != nil {
-		if strings.EqualFold(strings.TrimSpace(e.TrustLevel), SeedTrustHypothesis) {
-			return ClockEphemeral
-		}
-		sk := strings.ToLower(strings.TrimSpace(e.Seed.Kind))
-		if e.Seed.Hard || sk == LedgerKindRule || sk == LedgerKindGuardrail {
-			return ClockGuardrail
-		}
-		if sk == "fact" || sk == "preference" {
-			return ClockDeclaration
-		}
-	}
-	if IsEphemeral(e) || IsOpsRunbookEntry(e) {
-		return ClockEphemeral
-	}
-	if (e.Inferred || IsAssistantNote(e.Origin)) && !IsTrueUserOwned(e) {
-		return ClockEphemeral
-	}
-	if e.MemoryClass == ClassUniversalContract || e.Facet == Interaction {
-		return ClockGuardrail
-	}
-	if e.MemoryClass == ClassCoreProfile || e.MemoryClass == ClassEntityDossier {
-		return ClockDeclaration
-	}
-	if SelfFact(e) || IsSkeletonPredicate(e.Predicate) || IsTrueUserOwned(e) {
-		return ClockDeclaration
-	}
-	if e.Facet == Persona && (slices.Contains(e.Flags, "durable") || hasDirectSelfAuthority(e)) {
-		return ClockDeclaration
-	}
-	return DefaultClockKind(e.Type, e.Facet, e.MemoryClass)
+	return ClockOfWithFlags(e, SelfFact(e), hasDirectSelfAuthority(e))
 }
 
 // ClockOfWithFlags is ClockOf using precomputed evidence flags (hasSelfFactQuote, hasDirectSelfAuth)
@@ -327,8 +291,11 @@ func ClockOfWithFlags(e *Entry, hasSelfFactQuote, hasDirectSelfAuth bool) ClockK
 	if e == nil {
 		return ClockEphemeral
 	}
-	if e.Clock != "" {
+	if e.Clock.Valid() {
 		return e.Clock
+	}
+	if IsGuardrailExempt(e) || strings.TrimSpace(e.LedgerRef) != "" {
+		return ClockGuardrail
 	}
 	if e.Seed != nil {
 		if strings.EqualFold(strings.TrimSpace(e.TrustLevel), SeedTrustHypothesis) {

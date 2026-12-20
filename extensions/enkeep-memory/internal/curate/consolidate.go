@@ -857,7 +857,7 @@ func (c *Curator) afterWrong(a, t *entry.Entry, run *store.Run) {
 		c.standaloneWithFlags(a, "beside an entry marked wrong", run, []string{mark})
 		return
 	}
-	scopes, scopeDefaulted := accumulateScopesForMode(c.applicabilityMergeMode(), ScopeParty{Scopes: slices.Clone(a.Scopes), Defaulted: a.ScopeDefaulted, ExplicitGlobal: EntryHasExplicitGlobal(a)})
+	scopes, scopeDefaulted := accumulateScopesForMode(c.applicabilityMergeMode(), ScopeParty{Scopes: slices.Clone(a.Scopes), Defaulted: a.ScopeDefaulted, ExplicitGlobal: EntryHasExplicitGlobalInState(c.St.S, a)})
 	k := c.create(&entry.Entry{Facet: a.Facet, Grain: entry.Class, Type: a.Type, Text: a.Text, Situation: a.Situation,
 		Choice: a.Choice, Rejected: a.Rejected, Why: a.Why, Exception: a.Exception, Object: a.Object, Pitfall: a.Pitfall, Fix: a.Fix,
 		Person: a.Person, Part: a.Part, Inferred: a.Inferred, ReportedOnly: a.ReportedOnly, Domain: a.Domain, Sensitive: a.Sensitive,
@@ -912,7 +912,7 @@ func (c *Curator) newClass(a *entry.Entry, n *consNew, byKey map[string]string, 
 	if typ == "" {
 		typ = a.Type
 	}
-	scopes, scopeDefaulted := accumulateScopesForMode(c.applicabilityMergeMode(), ScopeParty{Scopes: slices.Clone(a.Scopes), Defaulted: a.ScopeDefaulted, ExplicitGlobal: EntryHasExplicitGlobal(a)})
+	scopes, scopeDefaulted := accumulateScopesForMode(c.applicabilityMergeMode(), ScopeParty{Scopes: slices.Clone(a.Scopes), Defaulted: a.ScopeDefaulted, ExplicitGlobal: EntryHasExplicitGlobalInState(s, a)})
 	k := c.create(&entry.Entry{Facet: a.Facet, Grain: entry.Class, Type: typ, Text: text, Situation: strings.TrimSpace(n.Situation),
 		Choice: strings.TrimSpace(n.Choice), Rejected: strings.TrimSpace(n.Rejected), Why: strings.TrimSpace(n.Why),
 		Exception: strings.TrimSpace(n.Exception), Object: firstNonEmpty(strings.TrimSpace(n.Object), a.Object), Pitfall: a.Pitfall, Fix: a.Fix,
@@ -1101,12 +1101,12 @@ func classNeedsRecountWithShadow(s *store.State, e *entry.Entry, t Tally, mode s
 		memberParties = make([]ScopeParty, 0, len(e.Members))
 		for _, id := range e.Members {
 			if m := s.Entries[id]; m != nil {
-				memberParties = append(memberParties, scopePartyOf(m))
+				memberParties = append(memberParties, scopePartyOfInState(s, m))
 			}
 		}
-		scopes, defaulted = accumulateScopesForMode(mode, scopePartyOf(e), memberParties...)
+		scopes, defaulted = accumulateScopesForMode(mode, scopePartyOfInState(s, e), memberParties...)
 		if NormalizeApplicabilityMerge(mode) == ApplicabilityMergeShadow && shadowCol != nil {
-			scopedScopes, _ := accumulateScopesScoped(scopePartyOf(e), memberParties...)
+			scopedScopes, _ := accumulateScopesScoped(scopePartyOfInState(s, e), memberParties...)
 			shadowCol.recordClassScopeDiff(e.ID, scopes, scopedScopes)
 		}
 	}

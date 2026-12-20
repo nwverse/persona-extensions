@@ -859,7 +859,7 @@ func nucleus4KEligibleForDemotedFloor(st *store.State, e *entry.Entry) bool {
 	if e == nil {
 		return false
 	}
-	if Status(e) == "active" {
+	if StatusInState(st, e) == "active" {
 		return true
 	}
 	if st.EntryHard(e) || e.Pinned || (e.User != nil && strings.TrimSpace(e.User.Text) != "") || entry.IsTrueUserOwned(e) || userConfirmedRight(e) {

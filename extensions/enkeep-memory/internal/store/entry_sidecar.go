@@ -99,21 +99,25 @@ type hotEntryDiskView struct {
 }
 
 func persistHotEntryView(e *entry.Entry, evLazy map[string]lazyEvidenceMeta) *hotEntryDiskView {
-	if e == nil {
+	return persistHotEntryViewFor(e, e, evLazy)
+}
+
+func persistHotEntryViewFor(diskE, stateE *entry.Entry, evLazy map[string]lazyEvidenceMeta) *hotEntryDiskView {
+	if diskE == nil {
 		return nil
 	}
-	if meta, lazy := entryIsLazy(e, evLazy); lazy {
-		rep := e.Evidence
+	if meta, lazy := entryIsLazy(stateE, evLazy); lazy {
+		rep := diskE.Evidence
 		if len(rep) > 1 {
 			rep = rep[len(rep)-1:]
 		}
-		return &hotEntryDiskView{Entry: e, Evidence: rep, EvExt: true, EvCnt: meta.count}
+		return &hotEntryDiskView{Entry: diskE, Evidence: rep, EvExt: true, EvCnt: meta.count}
 	}
-	if evidenceExternal(e) {
-		n := len(e.Evidence)
-		return &hotEntryDiskView{Entry: e, Evidence: e.Evidence[n-1:], EvExt: true, EvCnt: n}
+	if evidenceExternal(diskE) {
+		n := len(diskE.Evidence)
+		return &hotEntryDiskView{Entry: diskE, Evidence: diskE.Evidence[n-1:], EvExt: true, EvCnt: n}
 	}
-	return &hotEntryDiskView{Entry: e, Evidence: e.Evidence}
+	return &hotEntryDiskView{Entry: diskE, Evidence: diskE.Evidence}
 }
 
 type hotEntryEncodeRecord struct {
@@ -627,7 +631,7 @@ func (hs *hotEntriesSidecar) diffCtx(
 			if !ok || diskE == nil {
 				return nil, fmt.Errorf("hot entries sidecar: missing slimmed entry %s on disk", id)
 			}
-			line, err := encodeHotEntryLine(&hotEntryEncodeRecord{ID: id, Entry: persistHotEntryView(diskE, evLazy)})
+			line, err := encodeHotEntryLine(&hotEntryEncodeRecord{ID: id, Entry: persistHotEntryViewFor(diskE, e, evLazy)})
 			if err != nil {
 				return nil, fmt.Errorf("hot entries sidecar: encode %s: %w", id, err)
 			}

@@ -130,7 +130,6 @@ func TestNoDirectLazyEvidenceAccess(t *testing.T) {
 			"EntryToSettleRecord":                 "stateless wrapper; state-aware callers use EntryToSettleRecordInState",
 			"EntryToSettleRecordWithClaimsSource": "fallback when ClaimsSource.EntryEvidence is nil",
 			"entryFirstEvidenceDay":               "stateless wrapper; ClaimsSource path uses entryFirstEvidenceDayFrom",
-			"FastFactCorrectionEvents":            "runs on freshly written/hydrated fast-pass entries under holdAllLedgers",
 		},
 		"internal/curate/thresholds.go": {
 			"EntryAllHistoryEvidence": "stateless predicate; state-aware callers use State.EntryAllHistoryEvidence",
@@ -168,7 +167,8 @@ func TestNoDirectLazyEvidenceAccess(t *testing.T) {
 		},
 	}
 
-	// Lazy-unsafe helper functions that inspect e.Evidence internally without consulting store.State.
+	// Lazy-unsafe helper functions that inspect e.Evidence internally without consulting store.State,
+	// including second-order stateless wrappers across packages.
 	lazyUnsafeHelpers := map[string]bool{
 		"entry.Hard":                         true,
 		"entry.Score":                        true,
@@ -188,6 +188,40 @@ func TestNoDirectLazyEvidenceAccess(t *testing.T) {
 		"entry.FindRootEntryExplicitHardCue": true,
 		"entry.LegacyClaims":                 true,
 		"settle.ApplicabilityFromEntry":      true,
+		"export.Stable":                      true,
+		"memsrc.Status":                      true,
+		"memsrc.Rank":                        true,
+		"memsrc.RankAsOf":                    true,
+		"memsrc.LegacyRank":                  true,
+		"curate.EntryHasExplicitGlobal":      true,
+		"curate.EntryLegacyDefaultGlobal":    true,
+		"curate.EntryAllHistoryEvidence":     true,
+		"curate.HistoryOnlyRuleOrTrait":      true,
+		"curate.EntryToSettleRecord":         true,
+		"curate.CorrectionEventForVerdict":   true,
+	}
+
+	// Same-package unqualified calls to second-order stateless wrappers that must never be invoked
+	// inside their own package (use the *InState / store.State variant instead).
+	samePkgUnsafeHelpers := map[string]map[string]bool{
+		"internal/memsrc/": {
+			"Status":     true,
+			"Rank":       true,
+			"RankAsOf":   true,
+			"LegacyRank": true,
+		},
+		"internal/curate/": {
+			"EntryHasExplicitGlobal":    true,
+			"EntryLegacyDefaultGlobal":  true,
+			"scopePartyOf":              true,
+			"EntryAllHistoryEvidence":   true,
+			"HistoryOnlyRuleOrTrait":    true,
+			"EntryToSettleRecord":       true,
+			"CorrectionEventForVerdict": true,
+		},
+		"internal/export/": {
+			"Stable": true,
+		},
 	}
 
 	allowedLazyUnsafeHelpers := map[string]map[string]string{
@@ -297,8 +331,19 @@ func TestNoDirectLazyEvidenceAccess(t *testing.T) {
 								markHit(hitHelper, rel, fnName)
 								if _, allowed := allowedLazyUnsafeHelpers[rel][fnName]; !allowed {
 									pos := fset.Position(node.Pos())
-									t.Errorf("%s:%d: %s calls lazy-unsafe helper %s; use store.State O(1) accessor or *WithEvidence variant", rel, pos.Line, fnName, qname)
+									t.Errorf("%s:%d: %s calls lazy-unsafe helper %s; use store.State O(1) accessor or *WithEvidence/*InState variant", rel, pos.Line, fnName, qname)
 								}
+							}
+						}
+					} else if fnID, ok := node.Fun.(*ast.Ident); ok {
+						for pfx, banned := range samePkgUnsafeHelpers {
+							if strings.HasPrefix(rel, pfx) && banned[fnID.Name] {
+								markHit(hitHelper, rel, fnName)
+								if _, allowed := allowedLazyUnsafeHelpers[rel][fnName]; !allowed {
+									pos := fset.Position(node.Pos())
+									t.Errorf("%s:%d: %s calls same-package lazy-unsafe helper %s; use *InState or store.State accessor", rel, pos.Line, fnName, fnID.Name)
+								}
+								break
 							}
 						}
 					}
@@ -609,6 +654,9 @@ func (s *guardScope) isEntryExpr(expr ast.Expr) bool {
 		e, _ := classifyEntryTypeExpr(x.Type)
 		return e
 	case *ast.IndexExpr:
+		if s.isEntryCollectionExpr(x.X) {
+			return true
+		}
 		if sel, ok := x.X.(*ast.SelectorExpr); ok && sel.Sel.Name == "Entries" {
 			return true
 		}
@@ -621,7 +669,7 @@ func (s *guardScope) isEntryExpr(expr ast.Expr) bool {
 				return true
 			}
 		}
-		if x.Sel.Name == "e" {
+		if x.Sel.Name == "e" || x.Sel.Name == "entry" || x.Sel.Name == "ent" {
 			return true
 		}
 	case *ast.CallExpr:

@@ -721,8 +721,8 @@ func diagnoseWithheldReason(id string, fullSt, daySt *store.State, fullLedger, s
 			if daySt != nil && !memsrc.Pageable(daySt, e) {
 				return "l0_not_pageable"
 			}
-			if memsrc.Status(e) != "active" {
-				return "l0_protocol_status_" + memsrc.Status(e)
+			if stStatus := memsrc.StatusInState(daySt, e); stStatus != "active" {
+				return "l0_protocol_status_" + stStatus
 			}
 			return "capped_or_tombstoned"
 		}

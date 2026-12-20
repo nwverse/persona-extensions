@@ -1163,13 +1163,13 @@ type tallyLeaf struct {
 	deleted        bool
 }
 
-func makeTallyLeaf(e *entry.Entry) *tallyLeaf {
+func makeTallyLeaf(s *store.State, e *entry.Entry) *tallyLeaf {
 	return &tallyLeaf{
-		occ:            HistoryFreeOccurrences(e),
+		occ:            HistoryFreeOccurrencesInState(s, e),
 		kinds:          slices.Clone(e.Kinds),
 		scopes:         slices.Clone(e.Scopes),
 		scopeDefaulted: e.ScopeDefaulted,
-		explicitGlobal: EntryHasExplicitGlobal(e),
+		explicitGlobal: EntryHasExplicitGlobalInState(s, e),
 		members:        slices.Clone(e.Members),
 		grain:          e.Grain,
 		status:         e.Status,
@@ -1275,14 +1275,14 @@ func classNeedsRecountWithLeavesForMode(s *store.State, coldLeaves map[string]*t
 		memberParties = make([]ScopeParty, 0, len(e.Members))
 		for _, id := range e.Members {
 			if m := s.Entries[id]; m != nil {
-				memberParties = append(memberParties, scopePartyOf(m))
+				memberParties = append(memberParties, scopePartyOfInState(s, m))
 			} else if lf := coldLeaves[id]; lf != nil {
 				memberParties = append(memberParties, ScopeParty{Scopes: lf.scopes, Defaulted: lf.scopeDefaulted, ExplicitGlobal: lf.explicitGlobal})
 			}
 		}
-		scopes, defaulted = accumulateScopesForMode(mode, scopePartyOf(e), memberParties...)
+		scopes, defaulted = accumulateScopesForMode(mode, scopePartyOfInState(s, e), memberParties...)
 		if NormalizeApplicabilityMerge(mode) == ApplicabilityMergeShadow && shadowCol != nil {
-			scopedScopes, _ := accumulateScopesScoped(scopePartyOf(e), memberParties...)
+			scopedScopes, _ := accumulateScopesScoped(scopePartyOfInState(s, e), memberParties...)
 			shadowCol.recordClassScopeDiff(e.ID, scopes, scopedScopes)
 		}
 	}
@@ -1567,7 +1567,7 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 			settleOne(entry.Action, e, true)
 		}
 		if wantedIDs[e.ID] && s.Entries[e.ID] == nil {
-			coldLeaves[e.ID] = makeTallyLeaf(e)
+			coldLeaves[e.ID] = makeTallyLeaf(s, e)
 		}
 		return nil
 	})

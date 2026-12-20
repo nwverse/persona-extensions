@@ -1236,7 +1236,7 @@ func heMemoriesV05(st *store.State, ov *overview.State, cog []string, f heFilter
 		if sa, sb := exits.Usable(st, a), exits.Usable(st, b); sa != sb {
 			return sa
 		}
-		if ra, rb := memsrc.LegacyRank(a), memsrc.LegacyRank(b); ra != rb {
+		if ra, rb := memsrc.LegacyRankInState(st, a), memsrc.LegacyRankInState(st, b); ra != rb {
 			return ra > rb
 		}
 		if a.Last != b.Last {
