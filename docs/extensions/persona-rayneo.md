@@ -49,10 +49,13 @@ With official import enabled, confirm whole-record summaries on the extension pa
 The extension records a baseline of existing clips. Only newly observed or changed clips after consent are eligible.
 After a successful import or a manual request, the extension can send eligible text to the configured model for
 analysis. It replaces detected credentials first. Cloud processing may incur fees. Check the summary against the
-original transcript in the session details before relying on it.
+original transcript in the session details before relying on it. Automatic analysis skips quarantined or oversized
+sessions and sessions with any clip outside the confirmed import window. If a known credential is still present
+after filtering, the extension withholds the record from analysis, including during a historical trial.
 
 Inbox delivery also requires the tagged release, separate inbox consent and active sync prerequisites described
-below. Each eligible record has one updatable inbox card. Pausing delivery stops new submissions. Resuming does
+below. Each eligible record has one updatable inbox card. After a restart or interrupted sync, summary cards wait
+for a successful import to confirm the current window and eligible records. Pausing delivery stops new submissions. Resuming does
 not backfill unauthorized clips. Turning off whole-record summaries clears private summary state and cancels
 pending work. It preserves the original transcripts and knowledge-base documents and cannot recall copies already
 delivered.

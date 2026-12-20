@@ -265,6 +265,12 @@ func rdSetupTagDelivery(t *testing.T, s *importer, ref time.Time) (int64, string
 	if epoch <= 0 || consent == "" || !s.contextEnabled() {
 		t.Fatalf("tag delivery not active: epoch=%d consent=%q enabled=%v", epoch, consent, s.contextEnabled())
 	}
+	// Consent alone does not establish the provider window. Confirm it through
+	// the same successful poll as production before testing stamped records.
+	page := syntheticPage("")
+	page.Window = encode(gatewayWindow{From: ref.Add(-time.Hour).UnixMilli(), To: ref.Add(time.Hour).UnixMilli()})
+	installPages(t, s, page)
+	gateRun(t, s)
 	return epoch, consent
 }
 

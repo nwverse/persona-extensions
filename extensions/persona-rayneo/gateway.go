@@ -448,7 +448,7 @@ func (s *importer) gatewayRun(ctx context.Context, h *ext.Hub, check, auto bool)
 	if check {
 		return "已验证全天智记读取。未保存转写。", nil
 	}
-	if s.recordDigestRunAfterSync(ctx, h) && h != nil && s.timelineActive {
+	if s.recordDigestRunAfterSync(ctx, h, batch) && h != nil && s.timelineActive {
 		_ = h.Invalidate("journal")
 	}
 	msg := fmt.Sprintf("已更新 %d 条官方记录、%d 个片段。", len(batch.records), len(batch.clips))
