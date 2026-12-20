@@ -922,6 +922,9 @@ func (s *Store) loadStateLocked() error {
 			return err
 		}
 		s.split = rt
+		if rt.man != nil && rt.man.Seq > s.saveSeq {
+			s.saveSeq = rt.man.Seq
+		}
 		s.splitOn.Store(true)
 		s.initLedgerSlotsLocked(rt, s.openOpts.LazyLedgers)
 		// A crash after state.json named a new evidence generation and before the old one was deleted leaves the old

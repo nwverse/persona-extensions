@@ -182,7 +182,11 @@ func (s *Store) writeSnapshotSaveMuLocked(p *SaveSnapshot) error {
 			return err
 		}
 		ev := p.split.ev
-		mark = &splitCoreMark{Schema: SplitSchemaVersion, Seq: p.seq, BaseMinReaderVersion: p.base,
+		markSeq := p.seq
+		if p.split.man != nil {
+			markSeq = p.split.man.Seq
+		}
+		mark = &splitCoreMark{Schema: SplitSchemaVersion, Seq: markSeq, BaseMinReaderVersion: p.base,
 			EvidenceGen: ev.gen, EvidenceBytes: ev.size, EvidenceEntries: ev.liveEntries()}
 		evLazy := p.evLazy
 		view = func(e *entry.Entry) any { return persistEntryViewWithLazy(e, evLazy) }
