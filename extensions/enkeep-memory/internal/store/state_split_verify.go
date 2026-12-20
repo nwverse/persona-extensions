@@ -296,6 +296,9 @@ func streamVerifyEntries(dec *json.Decoder, ctx context.Context, evCur *evidence
 		}
 		if bytes.Equal(bytes.TrimSpace(raw), nullBytes) {
 			if _, hasEv, err := evCur.lookup(id); err != nil {
+				if errors.Is(err, errEvidenceCursorOutOfOrder) {
+					return true, nil
+				}
 				return false, err
 			} else if hasEv {
 				return false, fmt.Errorf("state split: evidence sidecar names nil entry %s", id)
@@ -318,6 +321,9 @@ func streamVerifyEntries(dec *json.Decoder, ctx context.Context, evCur *evidence
 		}
 		ev, hasEv, err := evCur.lookup(id)
 		if err != nil {
+			if errors.Is(err, errEvidenceCursorOutOfOrder) {
+				return true, nil
+			}
 			return false, err
 		}
 		if wrap.EvExt {
@@ -818,6 +824,8 @@ func (c *evidenceStreamCursor) advanceSorted() error {
 	return nil
 }
 
+var errEvidenceCursorOutOfOrder = errors.New("state split: evidence cursor saw earlier id than state.json")
+
 func (c *evidenceStreamCursor) lookup(id string) ([]entry.Evidence, bool, error) {
 	if c.gen == 0 {
 		return nil, false, nil
@@ -829,7 +837,10 @@ func (c *evidenceStreamCursor) lookup(id string) ([]entry.Evidence, bool, error)
 		if !c.curValid || c.curID >= id {
 			break
 		}
-		return nil, false, fmt.Errorf("state split: evidence sidecar names entry %s that state.json does not have", c.curID)
+		// Either state.json is missing c.curID or its entries object is not sorted by key.
+		// Signal the caller to fall back to the full unsorted verifier, which validates the
+		// split_core mark and rejects any genuinely missing entry.
+		return nil, false, errEvidenceCursorOutOfOrder
 	}
 	if off, inTail := c.tail[id]; inTail {
 		if c.curValid && c.curID == id {

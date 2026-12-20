@@ -590,14 +590,25 @@ func TestSplitHardening_DirtyRecordingsAbortCancelAndUnsortedFallbackMark(t *tes
 		t.Fatal(err)
 	}
 	markObj := coreObj[splitCoreMarkKey].(map[string]any)
-	markObj["seq"] = float64(999999)
-	coreObj[splitCoreMarkKey] = markObj
 	entriesMap := coreObj["entries"].(map[string]any)
 	e1Raw, _ := json.Marshal(entriesMap["e-multi-1"])
 	e2Raw, _ := json.Marshal(entriesMap["e-multi-2"])
 	delete(coreObj, "entries")
+	// Valid unsorted core must pass fallback verification.
 	baseRaw, _ := json.Marshal(coreObj)
 	unsortedCore := string(baseRaw[:len(baseRaw)-1]) + `,"entries":{"e-multi-2":` + string(e2Raw) + `,"e-multi-1":` + string(e1Raw) + `}}`
+	if err := writeAtomic(filepath.Join(dir3, "state.json"), []byte(unsortedCore)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifySplitStateStreaming(dir3, filepath.Join(dir3, "state.json"), now); err != nil {
+		t.Fatalf("expected valid unsorted core to pass fallback verification, got: %v", err)
+	}
+
+	// Tampered splitMark.Seq must be rejected by unsorted fallback.
+	markObj["seq"] = float64(999999)
+	coreObj[splitCoreMarkKey] = markObj
+	baseRaw, _ = json.Marshal(coreObj)
+	unsortedCore = string(baseRaw[:len(baseRaw)-1]) + `,"entries":{"e-multi-2":` + string(e2Raw) + `,"e-multi-1":` + string(e1Raw) + `}}`
 	if err := writeAtomic(filepath.Join(dir3, "state.json"), []byte(unsortedCore)); err != nil {
 		t.Fatal(err)
 	}
@@ -605,6 +616,7 @@ func TestSplitHardening_DirtyRecordingsAbortCancelAndUnsortedFallbackMark(t *tes
 		t.Fatalf("expected unsorted fallback to reject mismatched splitMark.Seq, got: %v", err)
 	}
 
+	// Tampered splitMark evidence gen must be rejected by unsorted fallback.
 	var man3 SplitManifest
 	m3Raw, _ := os.ReadFile(filepath.Join(dir3, SplitManifestName))
 	_ = json.Unmarshal(m3Raw, &man3)
@@ -616,7 +628,7 @@ func TestSplitHardening_DirtyRecordingsAbortCancelAndUnsortedFallbackMark(t *tes
 	if err := writeAtomic(filepath.Join(dir3, "state.json"), []byte(unsortedCore)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := verifySplitStateStreaming(dir3, filepath.Join(dir3, "state.json"), now); err == nil || !strings.Contains(err.Error(), "evidence ref") {
+	if _, err := verifySplitStateStreaming(dir3, filepath.Join(dir3, "state.json"), now); err == nil || !strings.Contains(err.Error(), "core mark evidence") {
 		t.Fatalf("expected unsorted fallback to reject mismatched evidence ref, got: %v", err)
 	}
 }
