@@ -1577,4 +1577,3 @@ func TestSplitVersionMismatch_CoreV4WithManifestV3Rejected(t *testing.T) {
 		t.Fatalf("verifySplitStateStreaming accepted core v4 + manifest v3 mismatch, err = %v", err)
 	}
 }
-
