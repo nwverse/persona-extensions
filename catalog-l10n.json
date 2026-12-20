@@ -2642,5 +2642,27 @@
         "読み取り専用"
       ]
     }
+  },
+  "model-relay": {
+    "en": {
+      "name": "Model Relay",
+      "description": "Streaming reverse proxy that exposes an upstream model API (Anthropic Messages by default, optional OpenAI-compatible routes) to full-role Persona devices, with a device allowlist and a hub-sealed upstream key.",
+      "tags": [
+        "Models",
+        "Relay",
+        "Proxy",
+        "API"
+      ]
+    },
+    "ja": {
+      "name": "Model Relay",
+      "description": "ストリーミング対応のリバースプロキシです。上流モデル API（既定は Anthropic Messages、任意で OpenAI 互換ルート）を full ロールの Persona デバイスに公開し、デバイス許可リストと hub で暗号化保存される上流 API キーを備えます。",
+      "tags": [
+        "モデル",
+        "リレー",
+        "プロキシ",
+        "API"
+      ]
+    }
   }
 }

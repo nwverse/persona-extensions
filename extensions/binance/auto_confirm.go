@@ -41,8 +41,8 @@ func canAutoOrder(env *guardEnv, p *orderPlan) bool {
 	return true
 }
 
-func canAutoCancel(env *guardEnv, c cancelArgs) bool {
-	return !env.cfg.PaperTrading && env.cfg.AutoConfirmMaxUSDT > 0 && env.cfg.allowed[c.Symbol]
+func canAutoCancel(env *guardEnv, mkt string, c cancelArgs) bool {
+	return !env.cfg.PaperTrading && env.cfg.AutoConfirmMaxUSDT > 0 && env.cfg.allows(mkt, c.Symbol)
 }
 
 func (a *app) addAutoConfirm(out map[string]any, action string, raw json.RawMessage, grant autoConfirmGrant) {
@@ -70,7 +70,7 @@ func (a *app) addAutoConfirm(out map[string]any, action string, raw json.RawMess
 // Auto-cancels evaluate the original order size even after a partial fill. The manual cancel path remains available.
 func (a *app) autoUSDMCancelOrder(ctx context.Context, c cancelArgs, approvedID int64) (int64, error) {
 	env := a.env()
-	if !canAutoCancel(env, c) || checkWritable(env, marketUSDM) != nil {
+	if !canAutoCancel(env, marketUSDM, c) || checkWritable(env, marketUSDM) != nil {
 		return 0, errors.New("当前币对不允许免确认撤单")
 	}
 	st, err := a.queryOrder(ctx, marketUSDM, c.Symbol, c.OrderID, c.ClientID)
@@ -100,7 +100,7 @@ func (a *app) autoUSDMCancelOrder(ctx context.Context, c cancelArgs, approvedID 
 		fresh = true
 	}
 	env = a.env()
-	if !canAutoCancel(env, c) || checkWritable(env, marketUSDM) != nil {
+	if !canAutoCancel(env, marketUSDM, c) || checkWritable(env, marketUSDM) != nil {
 		return 0, errors.New("当前币对不允许免确认撤单")
 	}
 	if err := checkCurrentLeverage(env.cfg, c.Symbol, lev); err != nil {

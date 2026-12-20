@@ -265,6 +265,12 @@ func rdSetupTagDelivery(t *testing.T, s *importer, ref time.Time) (int64, string
 	if epoch <= 0 || consent == "" || !s.contextEnabled() {
 		t.Fatalf("tag delivery not active: epoch=%d consent=%q enabled=%v", epoch, consent, s.contextEnabled())
 	}
+	// Consent alone does not establish the provider window. Confirm it through
+	// the same successful poll as production before testing stamped records.
+	page := syntheticPage("")
+	page.Window = encode(gatewayWindow{From: ref.Add(-time.Hour).UnixMilli(), To: ref.Add(time.Hour).UnixMilli()})
+	installPages(t, s, page)
+	gateRun(t, s)
 	return epoch, consent
 }
 
@@ -307,6 +313,60 @@ func rdRealGatewayThings(rows []wire.ConnectorInboxThing) []wire.ConnectorInboxT
 		}
 	}
 	return out
+}
+
+func TestRecordDigestIntegrationPageAndRestart(t *testing.T) {
+	dir := t.TempDir()
+	start := func() ext.Page {
+		t.Helper()
+		p := program()
+		in := &ext.Init{InitializeParams: wire.InitializeParams{
+			Config:    encode(config{Gateway: true}),
+			Extension: &wire.ExtensionInfo{DataDir: dir},
+			Active:    map[string][]string{"ui": {"rayneo"}},
+		}}
+		if _, err := p.Init(t.Context(), in, nil); err != nil {
+			t.Fatal(err)
+		}
+		return p.UI["rayneo"]
+	}
+	req := &ext.UIRequest{UIParams: wire.UIParams{Contribution: "rayneo", Placement: "extension_page", UIVersion: 14}}
+	check := func(page ext.Page, key string) string {
+		t.Helper()
+		view, err := page.Render(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := wire.Validate("View", view); err != nil {
+			t.Fatal(err)
+		}
+		button := rdButtonByKey(view, key)
+		if button == nil || button.Action.Confirm == "" {
+			t.Fatalf("missing confirmed action %s", key)
+		}
+		return button.Action.ID
+	}
+	page := start()
+	action := *req
+	action.Action = check(page, "record-digest-enable")
+	action.Placement = "nav_page"
+	if _, err := page.Action(t.Context(), &action); err == nil {
+		t.Fatal("accepted consent outside the extension page")
+	}
+	if _, err := os.Lstat(filepath.Join(dir, recordDigestDirName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("startup, render or refused consent wrote digest state")
+	}
+	action.Placement = req.Placement
+	if _, err := page.Action(t.Context(), &action); err != nil {
+		t.Fatal(err)
+	}
+	page = start()
+	check(page, "record-digest-run")
+	action.Action = check(page, "record-digest-disable")
+	if _, err := page.Action(t.Context(), &action); err != nil {
+		t.Fatal(err)
+	}
+	check(start(), "record-digest-enable")
 }
 
 func TestRecordDigestIntegrationConsentBoundaryAndFreshEpoch(t *testing.T) {
@@ -1125,7 +1185,7 @@ func TestRecordDigestIntegrationManifestDisclosureAndGates(t *testing.T) {
 	if err := json.Unmarshal(program().Manifest, &meta); err != nil {
 		t.Fatal(err)
 	}
-	if meta.Version != "0.7.20" {
+	if meta.Version != expectedManifestVersion {
 		t.Fatalf("version=%q", meta.Version)
 	}
 	// The configuration schema stays exactly the original 16 keys: rollback to

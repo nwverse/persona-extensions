@@ -1118,6 +1118,12 @@ func (s *recordStateStore) Reopen(recordKey string) error {
 // several records are eligible, the earliest due time then lexicographic key
 // wins.
 func (s *recordStateStore) Claim() (recordStateClaim, bool, error) {
+	return s.claimAllowed(nil)
+}
+
+// Filter before reserving a lease. An excluded session must neither consume
+// a retry nor block another due session in the same poll.
+func (s *recordStateStore) claimAllowed(allowed map[string]bool) (recordStateClaim, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.retired {
@@ -1180,7 +1186,7 @@ func (s *recordStateStore) Claim() (recordStateClaim, bool, error) {
 	var bestRec *recordStateRecord
 	var bestDue int64
 	for key, rec := range s.records {
-		if !s.eligibleLocked(rec, now) {
+		if (allowed != nil && !allowed[key]) || !s.eligibleLocked(rec, now) {
 			continue
 		}
 		quietAt := rec.changedAt + s.cfg.Quiet.Milliseconds()

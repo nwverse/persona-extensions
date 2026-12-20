@@ -43,6 +43,27 @@ The existing phone and glasses features work independently. Each extension insta
    and without writing to the knowledge base, timeline or inbox. Existing device follow-up continues under its own
    settings.
 
+## Optional whole-record summaries
+
+With official import enabled, confirm whole-record summaries on the extension page to start a new consent period.
+The extension records a baseline of existing clips. Only newly observed or changed clips after consent are eligible.
+After a successful import or a manual request, the extension can send eligible text to the configured model for
+analysis. It replaces detected credentials first. Cloud processing may incur fees. Check the summary against the
+original transcript in the session details before relying on it. Automatic analysis skips quarantined or oversized
+sessions and sessions with any clip outside the confirmed import window. If a known credential is still present
+after filtering, the extension withholds the record from analysis, including during a historical trial.
+
+Inbox delivery also requires the tagged release, separate inbox consent and active sync prerequisites described
+below. Each eligible record has one updatable inbox card. After a restart or interrupted sync, summary cards wait
+for a successful import to confirm the current window and eligible records. Pausing delivery stops new submissions. Resuming does
+not backfill unauthorized clips. Turning off whole-record summaries clears private summary state and cancels
+pending work. It preserves the original transcripts and knowledge-base documents and cannot recall copies already
+delivered.
+
+The separate historical trial requires its own confirmation. It can send one existing record of up to 64 clips
+and 16 KiB to the configured model, which may incur fees. The extension displays the result in memory only and
+leaves ongoing consent unchanged.
+
 ## Inbox delivery and consent
 
 The old `gateway_inbox` and `gateway_context_inbox` switches are retained for configuration compatibility and remain
@@ -55,10 +76,9 @@ minimal contiguous source clauses produced after consent takes effect, plus time
 Clauses may not be the complete original wording; when a whole clause cannot be kept safely, the extension abstains.
 
 Clauses may be processed by a configured cloud triage model and may incur fees. They may also trigger notifications,
-external watch/alert delivery, task links, host tag policies, automatic processing or agent handoff. The plugin does
-not call a model, does not reply, does not create to-dos, does not execute content, and can neither guarantee
-inbox-only delivery through a generic field nor stop host actions; prompt text and reply suppression cannot stop those
-host actions.
+external watch/alert delivery, task links, host tag policies, automatic processing or agent handoff. The verbatim
+clause path does not call a model, reply, create to-dos or execute content. The plugin cannot guarantee inbox-only
+delivery through a generic field. Prompt text and reply suppression cannot stop host actions.
 
 Before a clause first enters the inbox, an ambiguous cancellation or rescheduling postpones the affected old clauses;
 an explicitly unrelated subject stays independent, and later new commitments can still be collected. Copies already

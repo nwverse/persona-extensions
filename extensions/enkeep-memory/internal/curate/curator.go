@@ -1944,6 +1944,15 @@ func (c *Curator) enrichRecordingAttribution(ctx context.Context, u *Unit, minut
 	u.Who, u.WhoWhy = r.Who, r.Why
 	u.WhoAuthority, u.WhoReportedBy = r.Authority, r.ReportedBy
 	u.SelfOff = speaker.SelfOff(su, o)
+	for i := range u.Lines {
+		l := &u.Lines[i]
+		if l.Speaker == voice.Ghost || l.Speaker == voice.AI {
+			continue
+		}
+		if r.Who[l.N] == entry.WhoSelf && r.Why[l.N] == speaker.WhySelf && r.Authority[l.N] == entry.AuthDirectSelfStatement {
+			l.Speaker = norm.Me
+		}
+	}
 }
 
 func conversationSpace(src kbsrc.Source, chatID string) string {

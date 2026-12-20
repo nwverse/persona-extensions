@@ -38,12 +38,15 @@ type contextIndex struct {
 }
 
 type contextFeed struct {
-	mu      sync.RWMutex
-	epoch   int64
-	consent string
-	index   contextIndex
-	rows    []contextRow
-	retry   bool
+	mu sync.RWMutex
+	// Only a successful poll can confirm which sessions were isolated.
+	// The persisted index alone cannot restore this after a restart.
+	digestPoll *digestPoll
+	epoch      int64
+	consent    string
+	index      contextIndex
+	rows       []contextRow
+	retry      bool
 }
 
 type contextRow struct {
@@ -68,6 +71,7 @@ func (s *importer) contextPath() string { return filepath.Join(s.dir, contextFil
 func (s *importer) contextClear() {
 	f := &s.context
 	f.mu.Lock()
+	f.digestPoll = nil
 	f.rows = nil
 	f.mu.Unlock()
 }
@@ -92,6 +96,7 @@ func (s *importer) contextStamp() (int64, string) {
 func (s *importer) resetContext() *ext.Error {
 	f := &s.context
 	f.mu.Lock()
+	f.digestPoll = nil
 	f.rows = nil
 	f.epoch, f.consent, f.index, f.retry = 0, "", contextIndex{}, false
 	f.mu.Unlock()
@@ -140,6 +145,7 @@ func (s *importer) startContext(now time.Time) *ext.Error {
 		}
 	}
 	f.mu.Lock()
+	f.digestPoll = nil
 	f.epoch, f.consent, f.index = idx.Epoch, idx.Consent, idx
 	f.mu.Unlock()
 	if idx.Rebuilding {
@@ -253,6 +259,7 @@ func (s *importer) refreshContext(b gatewayBatch, now time.Time) (fault *ext.Err
 	f.mu.Lock()
 	f.index = idx
 	f.rows = rows
+	f.digestPoll = &digestPoll{at: now, window: idx.Window, quarantined: b.quarantined, oversized: b.oversized}
 	f.mu.Unlock()
 	if changed || retry {
 		h, ok := s.host.(interface{ ConnectorChanged(string, string) error })

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -292,7 +293,8 @@ func (s *importer) readerDay(start time.Time) ([]segment, error) {
 		return nil, e
 	}
 	var rows []line
-	stop := start.AddDate(0, 0, 1).UnixMilli()
+	dayStart := start.UnixMilli()
+	dayStop := start.AddDate(0, 0, 1).UnixMilli()
 	for _, f := range files {
 		id, ok := strings.CutSuffix(f.Name(), ".json")
 		if !ok || !hexKey.MatchString(id) {
@@ -302,13 +304,62 @@ func (s *importer) readerDay(start time.Time) ([]segment, error) {
 		if e != nil || !found {
 			return nil, os.ErrInvalid
 		}
+		var recordRows []line
 		for _, c := range r.Clips {
-			x := c.Row
-			if x.At >= start.UnixMilli() && x.At < stop && x.At >= s.portal.since {
-				rows = append(rows, x)
-			}
+			recordRows = append(recordRows, c.Row)
 		}
+		if len(recordRows) == 0 {
+			continue
+		}
+		slices.SortFunc(recordRows, compareLine)
+		// A gateway file is one Session. Select it by its stable session start,
+		// then retain every row so the raw view remains complete across midnight.
+		if recordRows[0].At < s.portal.since || recordRows[0].At < dayStart || recordRows[0].At >= dayStop {
+			continue
+		}
+		rows = append(rows, recordRows...)
 	}
 	slices.SortFunc(rows, compareLine)
-	return episodes(rows, nil), nil
+	return gatewaySessionSegments(rows), nil
+}
+
+// gatewaySessionSegments creates exactly one timeline card per stable Session.
+// Session is the portal key. At and End define the displayed bounds, while
+// Text and Speaker remain the complete portal transcript rows.
+func gatewaySessionSegments(rows []line) []segment {
+	bySession := make(map[string][]line)
+	for _, row := range rows {
+		if row.Session == "" {
+			continue
+		}
+		bySession[row.Session] = append(bySession[row.Session], row)
+	}
+	keys := make([]string, 0, len(bySession))
+	for key := range bySession {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, func(a, b string) int {
+		aa, bb := bySession[a][0], bySession[b][0]
+		if aa.At != bb.At {
+			return cmp.Compare(aa.At, bb.At)
+		}
+		return cmp.Compare(a, b)
+	})
+	out := make([]segment, 0, len(keys))
+	for _, key := range keys {
+		lines := bySession[key]
+		slices.SortFunc(lines, compareLine)
+		g := segment{Key: key, Lines: lines, From: lines[0].At, To: lines[0].End,
+			Source: "官方传送门字段：Session、At、End、Text、Speaker。标题、摘要、章节为本地推导。"}
+		for _, row := range lines {
+			if row.At < g.From {
+				g.From = row.At
+			}
+			if row.End > g.To {
+				g.To = row.End
+			}
+		}
+		out = append(out, g)
+	}
+	return out
 }

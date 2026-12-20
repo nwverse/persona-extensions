@@ -22,7 +22,7 @@ When `binance_limits` reports `paper_trading: true`, only the simulated order ac
 
 ## When a guard refuses
 
-The extension refuses orders outside the whitelist, above the per-order or daily limit, above the maximum leverage, with a limit price too far from the market, or a market order whose price moved too much since the card. Tell the user exactly what was refused and why. Do not split an order, change the symbol or move the price to get around a guard, and do not ask to change the guard settings yourself: the user changes them in Settings › Extensions › 币安.
+The extension refuses orders outside the whitelist, above the per-order or daily limit, above the maximum leverage, with a limit price too far from the market, or a market order whose price moved too much since the card. `symbol_whitelist` entries may be exact symbols or one-`*` globs with an optional `spot:`/`usdm:`/`coinm:` prefix (for example `usdm:*USDT` allows every USDⓈ-M USDT perpetual); a glob is only the whitelist gate, so all other guards still apply. Tell the user exactly what was refused and why. Do not split an order, change the symbol or move the price to get around a guard, and do not ask to change the guard settings yourself: the user changes them in Settings › Extensions › 币安.
 
 ## Never
 

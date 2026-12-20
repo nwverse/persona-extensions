@@ -50,7 +50,7 @@ func (a *app) doWithApproval(ctx context.Context, in wire.ConnectorDoParams) (ma
 		if err != nil {
 			return nil, err
 		}
-		if !canAutoCancel(env, c) {
+		if !canAutoCancel(env, mkt, c) {
 			return nil, errors.New("actions.do: auto-confirm is no longer allowed for this symbol")
 		}
 	}

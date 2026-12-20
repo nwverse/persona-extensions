@@ -1073,7 +1073,7 @@ func TestContextManifestAndConsentExplanation(t *testing.T) {
 	if err := json.Unmarshal(program().Manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != "0.7.18" {
+	if m.Version != expectedManifestVersion {
 		t.Fatalf("version %q", m.Version)
 	}
 	if m.Permissions.HubAPI || !slicesEqual(m.Permissions.Network, []string{gatewayHost}) || !slicesEqual(m.Permissions.Hub, []string{"device.relay:wearable", "kb.write", "models"}) {

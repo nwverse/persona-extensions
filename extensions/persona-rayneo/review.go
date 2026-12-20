@@ -194,7 +194,7 @@ func (f *reviewFeed) put(dir, device, source, quote string, at, now time.Time) b
 	return true
 }
 func (s *importer) inbox(now time.Time) wire.ConnectorCollectResult {
-	out := s.collectOfficial(now)
+	out := s.recordDigestAppendInbox(s.collectOfficial(now), now)
 	if setup, ok := s.collectTagSetup(now); ok {
 		out.Things = append(out.Things, setup)
 	}

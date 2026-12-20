@@ -145,7 +145,7 @@ func planOrder(env *guardEnv, mkt string, raw json.RawMessage) (*orderPlan, erro
 	switch {
 	case !symbolRE.MatchString(a.Symbol):
 		return nil, errors.New("symbol 不是币安的交易对代码")
-	case !cfg.allowed[a.Symbol]:
+	case !cfg.allows(mkt, a.Symbol):
 		return nil, fmt.Errorf("%s 不在允许下单的币对里（设置 › 扩展 › 币安 › 允许下单的币对）", a.Symbol)
 	case a.Side != "BUY" && a.Side != "SELL":
 		return nil, errors.New("side 只能是 BUY 或 SELL")
