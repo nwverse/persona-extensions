@@ -59,13 +59,13 @@ func seedV5CLISyntheticDir(t *testing.T, dir string) {
 			Fix:                "Separate mechanical edits",
 			Members:            []string{"ent-cold-01"},
 			MemberSummary: &entry.MemberSummary{
-				Count:             1,
-				ColdClaimsVersion: entry.ColdClaimsCurrentVersion,
+				Resolved:          1,
+				ColdClaimsVersion: entry.ColdClaimsSummaryVersion,
 				ColdClaims: []entry.ColdClaimMember{
-					{ID: "ent-cold-01", RefID: "ent-cold-01", Born: "chat", Facet: entry.Workflow, Grain: entry.Action, Status: entry.Stable},
+					{ID: "ent-cold-01", RefID: "ent-cold-01"},
 				},
 				Overview: &entry.MemberOverviewSummary{
-					Projects:         []entry.MemberProjectTime{{Name: "Orchard", MinDay: "2026-12-01"}},
+					Projects:         []entry.MemberDayTag{{Name: "Orchard", MinDay: "2026-12-01"}},
 					CorrDays:         []string{"2026-12-05"},
 					HasUserConfirmed: true,
 				},
@@ -97,7 +97,7 @@ func seedV5CLISyntheticDir(t *testing.T, dir string) {
 			ActiveDays: []string{"2026-12-02", "2026-12-10"},
 			Members:    []string{"ent-person-cold-01"},
 			MemberSummary: &entry.MemberSummary{
-				Count: 1,
+				Resolved: 1,
 				People: &entry.MemberPeopleSummary{
 					Lines:            2,
 					Reported:         1,
@@ -126,13 +126,13 @@ func seedV5CLISyntheticDir(t *testing.T, dir string) {
 		},
 	}
 	st.S.Contacts = map[string]*entry.Contact{
-		"person:alex": {Person: "person:alex", Name: "Alex", Last: "2026-12-10", Count: 4},
+		"person:alex": {Person: "person:alex", Name: "Alex", Last: "2026-12-10"},
 	}
 	st.S.Corrections = []*entry.Correction{
-		{ID: "corr-001", Entry: "ent-work-01", What: "keep commits small", Day: "2026-12-05"},
+		{ID: "corr-001", Entry: "ent-work-01", Quote: "keep commits small", Day: "2026-12-05", At: "2026-12-05T10:00:00Z", Source: "S1", Ref: "chat/room-1"},
 	}
 	st.S.Rejections = []store.Rejection{
-		{Key: "rej-001", Class: "noise", Code: "duplicate", Day: "2026-12-10"},
+		{Key: "rej-001", Class: store.Fact, Code: "duplicate", Day: "2026-12-10", Claim: "Synthetic rejected line"},
 	}
 	st.S.Runs = []*store.Run{
 		{ID: "daily-2026-12-10", Kind: "daily", Period: "2026-12-10", Started: "2026-12-10T01:00:00Z", Finished: "2026-12-10T01:02:00Z", Report: "# Daily\nSynthetic report\n"},

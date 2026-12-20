@@ -29,7 +29,6 @@ type msLazyMeta struct {
 	ptr               *entry.Entry
 	coldClaimsVersion int
 	coldClaimsLen     int
-	hasProvenance     bool
 }
 
 func makeMSLazyMeta(e *entry.Entry, ms *entry.MemberSummary) msLazyMeta {
@@ -40,7 +39,6 @@ func makeMSLazyMeta(e *entry.Entry, ms *entry.MemberSummary) msLazyMeta {
 		ptr:               e,
 		coldClaimsVersion: ms.ColdClaimsVersion,
 		coldClaimsLen:     len(ms.ColdClaims),
-		hasProvenance:     len(ms.Provenance) > 0,
 	}
 }
 

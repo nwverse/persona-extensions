@@ -45,7 +45,7 @@ func seedV5ShardingSyntheticState(st *Store) {
 			Fix:                "Keep mechanical renames in their own commit",
 			Qual:               "mostly during release weeks",
 			Origin:             entry.Seed,
-			Seed: &entry.SeedMeta{
+			Seed: &entry.SeedInfo{
 				Source:    "import-archive",
 				ID:        "seed-001",
 				Kind:      "rule",
@@ -68,23 +68,19 @@ func seedV5ShardingSyntheticState(st *Store) {
 			},
 			Members: []string{"ent-cold-member-1"},
 			MemberSummary: &entry.MemberSummary{
-				Count:             1,
-				ColdClaimsVersion: entry.ColdClaimsCurrentVersion,
+				Resolved:          1,
+				ColdClaimsVersion: entry.ColdClaimsSummaryVersion,
 				ColdClaims: []entry.ColdClaimMember{
 					{
-						ID:     "ent-cold-member-1",
-						RefID:  "ent-cold-member-1",
-						Born:   "chat",
-						Facet:  entry.Workflow,
-						Grain:  entry.Action,
-						Status: entry.Stable,
+						ID:    "ent-cold-member-1",
+						RefID: "ent-cold-member-1",
 					},
 				},
 				DeadMembers:     []string{"ent-dead-001"},
 				GrandLineageIDs: []string{"ent-grand-001"},
 				Overview: &entry.MemberOverviewSummary{
-					Projects:         []entry.MemberProjectTime{{Name: "Orchard", MinDay: "2026-12-01"}},
-					People:           []entry.MemberPersonTime{{Name: "person:alex", MinDay: "2026-12-02"}},
+					Projects:         []entry.MemberDayTag{{Name: "Orchard", MinDay: "2026-12-01"}},
+					People:           []entry.MemberDayTag{{Name: "person:alex", MinDay: "2026-12-02"}},
 					CorrDays:         []string{"2026-12-05"},
 					CueDays:          []string{"2026-12-05"},
 					CorrRefs:         []string{"chat/room-1@2026-12-05"},
@@ -100,7 +96,7 @@ func seedV5ShardingSyntheticState(st *Store) {
 					Hydrate: &entry.MemberLedgerHydrate{
 						Days:       []string{"2026-12-01"},
 						Weeks:      []string{"2026-W49"},
-						SceneTypes: []string{"chat"},
+						Scenes:     []string{"chat"},
 						Workspaces: []string{"/workspace/orchard"},
 					},
 				},
@@ -148,27 +144,28 @@ func seedV5ShardingSyntheticState(st *Store) {
 		},
 	}
 	st.S.Corrections = []*entry.Correction{
-		{ID: "corr-001", Entry: "ent-alpha", What: "keep commits focused", Day: "2026-12-05"},
+		{ID: "corr-001", Entry: "ent-alpha", Quote: "keep commits focused", Day: "2026-12-05", At: "2026-12-05T10:00:00Z", Source: "S1", Ref: "chat/room-1"},
 	}
 	st.S.Rejections = []Rejection{
-		{Key: "rej-001", Class: "noise", Code: "duplicate", Day: "2026-12-10"},
+		{Key: "rej-001", Class: Fact, Code: "duplicate", Day: "2026-12-10", Claim: "Synthetic rejected line"},
 	}
 	st.S.Runs = []*Run{
 		{ID: "daily-2026-12-10", Kind: "daily", Period: "2026-12-10", Started: "2026-12-10T01:00:00Z", Finished: "2026-12-10T01:02:00Z", Report: "# Daily\nSynthetic report body\n"},
 	}
-	st.S.Digests = map[string]entry.DigestMark{
-		"chat/room-1@2026-12-10": {Hash: "h-room-1", At: "2026-12-10T01:00:00Z"},
+	st.S.Digests["chat/room-1@2026-12-10"] = &Digest{
+		Key: "chat/room-1@2026-12-10", Chat: "chat/room-1", Day: "2026-12-10",
+		Points: []Point{{Text: "Synthetic digest point"}},
 	}
-	st.S.Proposals = []*entry.Proposal{
-		{ID: "prop-001", Kind: "create", Target: "projects/orchard.md", Status: "pending", At: "2026-12-10T01:00:00Z"},
+	st.S.Proposals = []*Proposal{
+		{ID: "prop-001", Kind: "graph_merge", Target: "projects/orchard.md", Status: "pending", Title: "Synthetic proposal", Created: "2026-12-10"},
 	}
-	st.S.Usage = map[string]entry.DayUsage{"2026-12-10": {In: 100, Out: 50, Calls: 1}}
-	st.S.Funnel = map[string]entry.DayFunnel{"2026-12-10": {Units: 2}}
-	st.S.Samples = []*entry.CorrectionSample{{ID: "samp-001", Week: "2026-W50"}}
-	st.S.Readings = []*entry.Reading{{ID: "read-001", Day: "2026-12-10", Source: "chat/room-1"}}
-	st.S.SpeakerChecks = []*entry.SpeakerCheck{{ID: "spk-001", Day: "2026-12-10", Connector: "chat"}}
+	st.S.Usage = []*Usage{{Day: "2026-12-10", Step: "daily", In: 100, Out: 50, Calls: 1}}
+	st.S.Funnel["2026-12-10"] = Funnel{Admitted: 2, Chats: map[string]int{"digest": 2}, Tokens: map[string]int{"daily": 150}}
+	st.S.Samples["2026-W50"] = []string{"I-0001"}
+	st.S.Readings = []entry.Reading{{Code: "R1", Period: "2026-W50", Value: 0.9, Note: "Synthetic reading"}}
+	st.S.SpeakerChecks = []entry.SpeakerCheck{{Source: "chat", Ref: "chat/room-1", Day: "2026-12-10", N: 1, Name: "Alex", Quote: "Synthetic speaker check"}}
 	st.S.Contacts = map[string]*entry.Contact{
-		"person:alex": {Person: "person:alex", Name: "Alex", Last: "2026-12-10", Count: 3},
+		"person:alex": {Person: "person:alex", Name: "Alex", Last: "2026-12-10"},
 	}
 }
 
@@ -757,8 +754,8 @@ func TestV5ServeLazy_MemberSummaryAndColdFieldsZeroOverwrite(t *testing.T) {
 	}
 
 	// Verify O(1) metadata accessors and EKIX point lookup accessors (without transient cache).
-	if ver, n := serve.S.EntryColdClaimsMeta(alpha); ver != entry.ColdClaimsCurrentVersion || n != 1 {
-		t.Fatalf("EntryColdClaimsMeta = (%d,%d), want (%d,1)", ver, n, entry.ColdClaimsCurrentVersion)
+	if ver, n := serve.S.EntryColdClaimsMeta(alpha); ver != entry.ColdClaimsSummaryVersion || n != 1 {
+		t.Fatalf("EntryColdClaimsMeta = (%d,%d), want (%d,1)", ver, n, entry.ColdClaimsSummaryVersion)
 	}
 	if !serve.S.EntryColdClaimsReady(alpha) {
 		t.Fatalf("EntryColdClaimsReady = false, want true")
