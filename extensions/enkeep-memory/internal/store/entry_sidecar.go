@@ -1014,7 +1014,7 @@ func (hs *hotEntriesSidecar) ensureLazyRLocked() error {
 
 	var (
 		idxf   *os.File
-		blocks []coldEntriesIndexBlock
+		blocks []coldIndexBlock
 	)
 	if hs.sortedBytes > 0 {
 		expectedIdx := int64(-1)
@@ -1820,7 +1820,7 @@ func (ms *memberSummarySidecar) ensureLazyRLocked() error {
 
 	var (
 		idxf   *os.File
-		blocks []coldEntriesIndexBlock
+		blocks []coldIndexBlock
 	)
 	if ms.sortedBytes > 0 {
 		expectedIdx := int64(-1)
