@@ -120,6 +120,9 @@ class Store:
     def mark_recalled(self, msg_id):
         self._do("UPDATE messages SET recalled = 1 WHERE id = ?", str(msg_id))
 
+    def update_message_text(self, msg_id, text):
+        self._do("UPDATE messages SET text = ? WHERE id = ?", str(text), str(msg_id))
+
     def repair_card(self, m, previous):
         self._do("UPDATE messages SET text=? WHERE chat=? AND id=? AND position=? AND type='CARD' AND text=?",
                  m["text"], m["chat"], m["id"], m["position"], previous)

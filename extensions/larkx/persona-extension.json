@@ -2,8 +2,8 @@
   "manifest_version": 1,
   "id": "larkx",
   "name": "飞书（LarkAgentX）",
-  "version": "0.5.0",
-  "description": "用 LarkAgentX 以你本人的身份接飞书：扫码登录即可同步现有会话和未读消息，全部历史与实时消息可进知识库并抓事件进收件箱（支持飞书已读自动结单与实时快照），经手机确认后以你的身份发送或撤回；支持消息搜索与上下文回溯、在任意会话里以触发前缀（默认 /agent）或 @自己交给助手，以及按白名单授权访客私聊代答。走逆向的网页版协议，不是官方接口。",
+  "version": "0.6.0",
+  "description": "用 LarkAgentX 以你本人的身份接飞书：扫码登录即可同步现有会话和未读消息，全部历史聊天、实时消息与云文档/Wiki 可进知识库并抓事件进收件箱（支持隐私排除会话、自动表情确认、飞书已读自动结单与实时快照），经手机确认后以你的身份发送、编辑或撤回；支持消息/文档搜索、上下文与完整话题回溯、已读状态查询、在任意会话里以触发前缀（默认 /agent）或 @自己交给助手，以及按白名单授权访客私聊代答。走逆向的网页版协议，不是官方接口。",
   "publisher": "nwverse",
   "homepage": "https://github.com/cv-cat/LarkAgentX",
   "icon": "assets/icon.png",
@@ -45,8 +45,10 @@
           "settle",
           "snapshot",
           "archive",
+          "items",
           "history",
           "history_anchors",
+          "history_local_anchors",
           "login",
           "threads",
           "outbound_send",
@@ -59,12 +61,14 @@
         "kinds": [
           "dm",
           "mention",
-          "group"
+          "group",
+          "bot"
         ],
         "kind_descriptions": {
           "dm": "飞书私聊：对方发来消息，用户最后没有回复。",
           "mention": "飞书群里有人 @ 了用户，用户之后没有回复。",
-          "group": "飞书群里的新消息，没有 @ 用户。"
+          "group": "飞书群里的新消息，没有 @ 用户。",
+          "bot": "飞书机器人或应用发来的消息。"
         }
       }
     ],
@@ -144,6 +148,38 @@
         "description": "填写 larkx_chats 返回的群 ID。这些群里没有 @ 你的消息也按收件箱规则分拣，即使群已静音。模型不可用时归为噪声。",
         "items": {"type": "string"},
         "default": []
+      },
+      "inbox_exclude_chats": {
+        "type": "array",
+        "title": "排除的会话（不进收件箱与知识库）",
+        "section": "inbox",
+        "description": "最多 100 个会话 ID（来自 larkx_chats）。列入这里的私聊或群聊不会进入收件箱、实时快照、知识库归档和历史导入，也不会触发自动表情回复。",
+        "items": {"type": "string"},
+        "maxItems": 100,
+        "uniqueItems": true,
+        "default": []
+      },
+      "inbox_exclude_direct_chats": {
+        "type": "boolean",
+        "title": "全部私聊不进收件箱与知识库",
+        "section": "inbox",
+        "description": "默认关闭。开启后，所有 1:1 私聊都不会进入收件箱、实时快照、知识库归档和历史导入（不影响 /agent 与白名单访客私聊）。",
+        "default": false
+      },
+      "auto_react_enabled": {
+        "type": "boolean",
+        "title": "收到私聊或 @我 时自动点表情",
+        "section": "inbox",
+        "description": "默认关闭。开启后，收到新鲜的实时私聊或群内 @我 消息时，以本人身份自动点一次下面配置的表情（历史补拉和排除会话不触发，每条消息最多点一次）。",
+        "default": false
+      },
+      "auto_react_emoji": {
+        "type": "string",
+        "title": "自动回复的表情 Key",
+        "section": "inbox",
+        "description": "开启「收到私聊或 @我 时自动点表情」时使用的飞书表情 Key，默认 OK（常见如 OK、THUMBSUP、OnIt、DONE）。格式无效时回退为 OK。",
+        "maxLength": 64,
+        "default": "OK"
       },
       "agent_reply_suffix": {
         "type": "string",

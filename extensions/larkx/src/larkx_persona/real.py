@@ -1389,6 +1389,99 @@ class RealBackend:
         self._api_call("messages.DeleteMessageRequest", {"id": mid})
         return True
 
+    def search_docs(self, query="", *, owner="", chat="", only_title=False, only_comment=False, cursor="", limit=20):
+        """Search Feishu docs and wiki pages via usearch.UniversalSearchRequest (tagName=SEARCH_DOC)."""
+        from .feed import build_doc_search_request, parse_doc_search_response
+        req = build_doc_search_request(
+            query, limit=limit, owner=owner, chat=chat,
+            only_title=only_title, only_comment=only_comment, cursor=cursor)
+        resp = self._api_call("usearch.UniversalSearchRequest", req)
+        return parse_doc_search_response(resp, req.get("header"))
+
+    def message_read_state(self, chat, message_id):
+        """Query who read / has not read one message via messages.PullMessageReadStateRequest (cmd 12)."""
+        from .feed import parse_read_state_response
+        resp = self._api_call("messages.PullMessageReadStateRequest", {
+            "pairs": [{"chatId": str(chat), "messageId": str(message_id)}],
+            "needUsers": True,
+        })
+        return parse_read_state_response(resp, message_id)
+
+    def thread_messages(self, chat, thread_id, *, before=0, limit=30):
+        """Pull full replies of one Feishu thread/topic via PullThreadsByIDs + PullThreadMessagesByPositions."""
+        from .feed import parse_thread_summary_response
+        tid = str(thread_id or "").strip()
+        if not tid:
+            raise ValueError("missing thread_id")
+        page_size = max(1, min(int(limit or 30), 50))
+        summary_resp = self._api_call("thread.PullThreadsByIDsRequest", {
+            "threadIds": [tid],
+            "lastMessageCount": min(10, page_size),
+        })
+        summary = parse_thread_summary_response(summary_resp, tid)
+        channel_id = summary.get("channel_id") or str(chat)
+        last_pos = int(summary.get("last_position") or 0)
+        end = int(before) if before and int(before) > 0 else (last_pos + 1 if last_pos > 0 else 0)
+        first = max(1, end - page_size) if end > 1 else 1
+        raw_msgs = list(summary.get("raw_messages") or [])
+        if end > first:
+            positions = list(range(first, end))
+            page_resp = self._api_call("thread.PullThreadMessagesByPositionsRequest", {
+                "threadId": tid,
+                "channelId": str(channel_id),
+                "channelType": 1,
+                "positions": positions,
+                "onlyVisibleMessages": True,
+            }) or {}
+            found = page_resp.get("messages") or {}
+            if isinstance(found, dict):
+                raw_msgs.extend(v for v in found.values() if isinstance(v, dict))
+        thread_chat = self._client.is_thread_chat(channel_id)
+        decoded, seen = [], set()
+        for v in raw_msgs:
+            mid = str(v.get("id") or "")
+            if not mid or mid in seen:
+                continue
+            seen.add(mid)
+            decoded.append(self._decode_raw_message(v, channel_id, thread_chat))
+        decoded.sort(key=lambda m: (m.get("position") or 0, m.get("at") or 0, m["id"]))
+        return {
+            "thread_id": summary["thread_id"] or tid,
+            "root_id": summary["root_id"],
+            "reply_count": summary["reply_count"],
+            "messages": decoded,
+            "before": first if first > 1 else 0,
+        }
+
+    def edit_message(self, chat, message_id, text, mentions=()):
+        """Edit one message sent by the signed-in user via messages.EditMessageRequest (cmd 900010)."""
+        from larkx.proto import builders, ids, lark_all_pb2 as L, proto_pb2 as P
+        from larkx.proto.ids import generate_long_request_id
+        mid = str(message_id or "").strip()
+        if not mid.isdecimal() or int(mid) <= 0:
+            raise SendPreparationError("invalid message_id")
+        try:
+            blocks, inner_text, _, has_markdown = parse_markdown_rich_text(text, mentions)
+        except Exception as error:
+            raise SendPreparationError("message formatting failed") from error
+        req = L.messages.EditMessageRequest()
+        req.msgId = int(mid)
+        req.cid = generate_long_request_id()
+        req.type = 2 if has_markdown else 4
+        if has_markdown:
+            _populate_markdown_rich_text(req, text, mentions, inner_text, L, ids)
+        else:
+            _populate_rich_text(req, blocks, inner_text, L, P, ids, as_post=False)
+        packet = builders.wrap_packet(900010, req, generate_long_request_id())
+        raw = self._client._gateway_post(packet)
+        if not raw:
+            return False
+        resp_pkt = P.Packet()
+        resp_pkt.ParseFromString(raw)
+        if resp_pkt.status and resp_pkt.status != 0:
+            raise SendRejectedError(code=int(resp_pkt.status), message="gateway rejected edit")
+        return True
+
     def topic_cards(self, chat, root, topic, trigger, before, limit):
         from larkx.proto import decoders
         from .topic_cards import read_topic_cards

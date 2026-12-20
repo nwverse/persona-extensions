@@ -1414,6 +1414,54 @@ class RealTest(unittest.TestCase):
         self.assertEqual(saved[0]["user_id"], "u")
         self.assertFalse(os.path.exists(os.path.join(self.home.name, "credentials.json")))
 
+    def test_v050_v060_gateway_payloads_strict_protobuf_roundtrip(self):
+        """Every gateway request added in 0.5.0–0.6.0 parses with ignore_unknown_fields=False against pinned lark_all_pb2."""
+        from google.protobuf import json_format
+        from larkx.proto import gateway, lark_all_pb2 as L
+        from larkx_persona import feed
+
+        payloads = [
+            ("feed.PullFeedCardsRequest", {"type": 1, "pullType": 1, "count": 100, "withMessageEntity": True}),
+            ("feed.PullFeedCardsRequest", {"type": 1, "pullType": 2, "count": 50, "parentCardId": 77, "withMessageEntity": True}),
+            ("feed.PullFeedCardsByIdsRequest", {"cardIds": ["100", "200"]}),
+            ("chats.PullChatsByIdsRequest", {"chatIds": ["100"]}),
+            ("messages.PullMessagesByPositionsRequest", {"chatId": "100", "positions": [1, 2, 3]}),
+            ("usearch.UniversalSearchRequest",
+             feed.build_message_search_request("deploy", chat="100", sender="200", at_user="300", since=100, until=200, limit=15)),
+            ("usearch.UniversalSearchRequest",
+             feed.build_doc_search_request("design", owner="200", chat="100", only_title=True, limit=10)),
+            ("messages.DeleteMessageRequest", {"id": "99999"}),
+            ("messages.PullMessageReadStateRequest", {"pairs": [{"chatId": "100", "messageId": "99999"}], "needUsers": True}),
+            ("thread.PullThreadsByIDsRequest", {"threadIds": ["888"], "lastMessageCount": 10}),
+            ("thread.PullThreadMessagesByPositionsRequest",
+             {"threadId": "888", "channelId": "100", "channelType": 1, "positions": [1, 2], "onlyVisibleMessages": True}),
+        ]
+        for req_name, data in payloads:
+            with self.subTest(req_name=req_name):
+                cmd, req_cls, _ = gateway.resolve_cmd(req_name)
+                msg = req_cls()
+                json_format.ParseDict(data, msg, ignore_unknown_fields=False)
+                self.assertGreater(cmd, 0)
+                self.assertGreater(len(msg.SerializeToString()), 0)
+
+        # Verify EditMessageRequest packet built by RealBackend.edit_message parses cleanly
+        backend = RealBackend(ROOT, self.home.name, "feishu")
+        backend._client = mock.Mock()
+        captured = []
+        ok_pkt = self.P.Packet(status=0, payload=b"").SerializeToString()
+        def capture(packet):
+            captured.append(packet)
+            return ok_pkt
+        backend._client._gateway_post = capture
+        self.assertTrue(backend.edit_message("100", "70001", "**updated** text"))
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0].cmd, 900010)
+        edit_req = L.messages.EditMessageRequest()
+        edit_req.ParseFromString(captured[0].payload)
+        self.assertEqual(edit_req.msgId, 70001)
+        self.assertEqual(edit_req.type, 2)
+        self.assertGreater(len(edit_req.content.richText.markdownIds), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

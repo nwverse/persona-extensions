@@ -12,6 +12,18 @@ _CHAT_CARD_TYPES = {0, 1, 6, 8, 10, 12, 13, 14}
 _BOT_CARD_TYPES = {6, 8, 12, 13, 14}
 _BOX_CARD_TYPE = 5
 _ENTITY_MESSAGE = 5
+_ENTITY_DOC = 7
+_ENTITY_WIKI = 8
+_DOC_TYPES = [1, 2, 5, 8, 4, 3, 11, 12, 9]
+_WIKI_TYPES = [1, 2, 5, 8, 4, 3, 11, 12]
+_DOC_TYPE_NAMES = {
+    1: "doc", 2: "sheet", 3: "bitable", 4: "mindnote", 5: "file",
+    8: "docx", 9: "folder", 11: "slides", 12: "wiki", 22: "docx",
+}
+_DOC_URL_RE = re.compile(
+    r"https?://[A-Za-z0-9.-]+/(docx|docs|wiki|sheets|base|slides|mindnotes|file)/([A-Za-z0-9_-]{6,64})",
+    re.IGNORECASE,
+)
 _TIME_UNIT_MAP = {"DAY": 1, "WEEK": 2, "MONTH": 3, "YEAR": 4}
 _HAS_MORE_MAP = {"UNKNOWN": 0, "NO_MORE": 1, "HAS_MORE": 2, "NEED_COLD_DATA": 3, "COLD_DATA_HAS_MORE": 4}
 
@@ -463,3 +475,156 @@ def classify_recall_error(error):
     if "permission" in text or "forbidden" in text or "403" in text or "denied" in text or "refuse" in text:
         return "refused", "飞书拒绝了撤回请求（可能没有权限或不是本人发出的消息）。"
     return "unknown", "撤回结果不确定，请先去飞书确认。"
+
+
+# Doc / Wiki Search (usearch.UniversalSearchRequest, tagName=SEARCH_DOC)
+
+def extract_feishu_doc_token(url):
+    """Return (kind, token) from a Feishu/Lark document or wiki URL, or ('', '')."""
+    m = _DOC_URL_RE.search(str(url or ""))
+    if not m:
+        return "", ""
+    return m.group(1).lower(), m.group(2)
+
+
+def build_doc_search_request(query="", *, limit=20, locale="zh_CN", owner="", chat="",
+                             only_title=False, only_comment=False, cursor=""):
+    """Build a usearch.UniversalSearchRequest dict for SEARCH_DOC (docs + wiki)."""
+    page_size = max(1, min(int(limit or 20), 50))
+    paging = _decode_search_cursor(cursor)
+    shared = {"crossLanguage": False, "onlyTitle": bool(only_title), "sortType": 1}
+    if owner:
+        shared["creatorIds"] = [str(owner)]
+    if chat:
+        shared["chatIds"] = [str(chat)]
+
+    doc_filter = dict(shared, type=list(_DOC_TYPES), onlyComment=bool(only_comment))
+    wiki_filter = dict(shared, type=list(_WIKI_TYPES), onlyComment=bool(only_comment))
+    header = {
+        "searchSession": paging["searchSession"],
+        "sessionSeqId": paging["sessionSeqId"],
+        "query": str(query or ""),
+        "locale": locale,
+        "pageSize": page_size,
+        "searchContext": {
+            "tagName": "SEARCH_DOC",
+            "commonFilter": {
+                "enableExtendedSearch": True,
+                "includeOuterTenant": True,
+                "useExtendedSearchV2": True,
+            },
+            "entityItems": [
+                {"type": _ENTITY_DOC, "filter": {"docFilter": doc_filter}},
+                {"type": _ENTITY_WIKI, "filter": {"wikiFilter": wiki_filter}},
+            ],
+        },
+        "extraParam": {"enableFolder": True, "needShowPath": True},
+    }
+    if paging.get("paginationToken"):
+        header["paginationToken"] = paging["paginationToken"]
+    if paging.get("storageInfo"):
+        header["storageInfo"] = paging["storageInfo"]
+    return {"header": header}
+
+
+def parse_doc_search_response(resp, req_header=None):
+    """Parse a SEARCH_DOC UniversalSearchResponse into {hits, next, more}."""
+    if not isinstance(resp, dict):
+        return {"hits": [], "next": "", "more": False}
+    header = resp.get("header") if isinstance(resp.get("header"), dict) else {}
+    hits, seen = [], set()
+    for item in resp.get("results") or []:
+        if not isinstance(item, dict):
+            continue
+        etype = _enum_int(item.get("type"), {"DOC": 7, "WIKI": 8})
+        if etype not in (_ENTITY_DOC, _ENTITY_WIKI):
+            continue
+        rm = item.get("resultMeta") if isinstance(item.get("resultMeta"), dict) else {}
+        meta = (rm.get("wikiMeta") if etype == _ENTITY_WIKI else rm.get("docMeta")) or {}
+        if not isinstance(meta, dict):
+            meta = {}
+        url = str(meta.get("url") or meta.get("docUrl") or "").strip()
+        token = str(meta.get("wikiToken") or meta.get("token") or meta.get("id") or item.get("id") or "").strip()
+        if not token and url:
+            _, token = extract_feishu_doc_token(url)
+        if not token or token in seen:
+            continue
+        seen.add(token)
+        dtype = _enum_int(meta.get("type"))
+        title = strip_highlight(item.get("titleHighlighted")) or token
+        snippet = strip_highlight(item.get("summaryHighlighted"))
+        update_at = _timestamp(0, meta.get("updateTime") or meta.get("editTime") or meta.get("createTime"))
+        last_open_at = _timestamp(0, meta.get("lastOpenTime"))
+        hits.append({
+            "token": token,
+            "kind": "wiki" if etype == _ENTITY_WIKI else "doc",
+            "doc_type": _DOC_TYPE_NAMES.get(dtype, "wiki" if etype == _ENTITY_WIKI else "doc"),
+            "title": title,
+            "url": url,
+            "owner_id": str(meta.get("ownerId") or "").strip(),
+            "owner_name": str(meta.get("ownerName") or "").strip(),
+            "edit_user_name": str(meta.get("editUserName") or "").strip(),
+            "space_name": str(meta.get("spaceName") or "").strip(),
+            "update_at": update_at,
+            "last_open_at": last_open_at,
+            "snippet": snippet,
+        })
+
+    token = str(header.get("paginationToken") or "").strip()
+    has_more = bool(header.get("hasMore")) and bool(token)
+    next_cursor = ""
+    if has_more:
+        session = str((req_header or {}).get("searchSession") or header.get("searchSession") or _new_search_session())
+        seq = _int((req_header or {}).get("sessionSeqId") or header.get("sessionSeqId") or 10)
+        next_cursor = _encode_search_cursor(session, seq, token, header.get("storageInfo"))
+    return {"hits": hits, "next": next_cursor, "more": has_more}
+
+
+# Message read state (messages.PullMessageReadStateResponse)
+
+def parse_read_state_response(resp, message_id):
+    """Parse PullMessageReadStateResponse for one message_id."""
+    if not isinstance(resp, dict):
+        return {"message_id": str(message_id), "read_count": 0, "unread_count": 0, "read_user_ids": [], "unread_user_ids": []}
+    states = resp.get("readStates") if isinstance(resp.get("readStates"), dict) else {}
+    st = states.get(str(message_id))
+    if not isinstance(st, dict):
+        st = next((v for v in states.values() if isinstance(v, dict)), {})
+    return {
+        "message_id": str(message_id),
+        "read_count": max(0, _int(st.get("readCount"))),
+        "unread_count": max(0, _int(st.get("unreadCount"))),
+        "read_user_ids": [str(u) for u in (st.get("readUserIds") or []) if u],
+        "unread_user_ids": [str(u) for u in (st.get("unreadUserIds") or []) if u],
+    }
+
+
+# Thread messages summary (thread.PullThreadsByIDsResponse)
+
+def parse_thread_summary_response(resp, thread_id):
+    """Parse PullThreadsByIDsResponse into thread metadata and bundled raw message dicts."""
+    if not isinstance(resp, dict):
+        return {"thread_id": str(thread_id), "channel_id": "", "root_id": "", "last_position": 0, "reply_count": 0, "raw_messages": []}
+    threads = resp.get("threads") if isinstance(resp.get("threads"), dict) else {}
+    t = threads.get(str(thread_id)) or next((v for v in threads.values() if isinstance(v, dict)), {})
+    if not isinstance(t, dict):
+        t = {}
+    raw = []
+    seen = set()
+    for bucket in ("rootMessages", "lastReplyMessages", "threadMessages"):
+        val = resp.get(bucket)
+        items = list(val.values()) if isinstance(val, dict) else (val if isinstance(val, list) else [])
+        for entry in items:
+            if isinstance(entry, dict) and entry.get("id"):
+                mid = str(entry["id"])
+                if mid not in seen:
+                    seen.add(mid)
+                    raw.append(entry)
+    return {
+        "thread_id": str(t.get("id") or thread_id),
+        "channel_id": str(t.get("channelId") or ""),
+        "root_id": str(t.get("rootMessageId") or ""),
+        "last_position": max(0, _int(t.get("lastMessagePosition"))),
+        "reply_count": max(0, _int(t.get("replyCount"))),
+        "raw_messages": raw,
+    }

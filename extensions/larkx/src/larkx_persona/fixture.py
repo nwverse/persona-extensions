@@ -114,6 +114,38 @@ class FixtureBackend:
         self.recalled.append(str(msg_id))
         return True
 
+    def edit_message(self, chat, msg_id, text, mentions=()):
+        self.sent.append(("edit", chat, msg_id, text))
+        return True
+
+    def search_docs(self, query="", *, owner="", chat="", only_title=False, only_comment=False, cursor="", limit=20):
+        now = time.time()
+        docs = [
+            {"token": "doxcnExample1", "kind": "doc", "doc_type": "docx", "title": "示例设计文档",
+             "url": "https://example.feishu.cn/docx/doxcnExample1", "owner_id": ME, "owner_name": "示例账号",
+             "edit_user_name": "示例账号", "space_name": "", "update_at": now - 600, "last_open_at": now - 300,
+             "snippet": "示例架构与接口说明"},
+            {"token": "wikcnExample2", "kind": "wiki", "doc_type": "wiki", "title": "示例团队知识库",
+             "url": "https://example.feishu.cn/wiki/wikcnExample2", "owner_id": "u_a", "owner_name": "示例联系人",
+             "edit_user_name": "示例同事", "space_name": "产品空间", "update_at": now - 1200, "last_open_at": now - 500,
+             "snippet": "协作规范"},
+        ]
+        q = (query or "").lower()
+        hits = [d for d in docs if (not q or q in d["title"].lower() or q in d["token"].lower() or q in d["snippet"].lower())
+                and (not owner or d["owner_id"] == owner)]
+        return {"hits": hits[:limit], "next": "", "more": False}
+
+    def message_read_state(self, chat, message_id):
+        return {"message_id": str(message_id), "read_count": 1, "unread_count": 1,
+                "read_user_ids": ["u_a"], "unread_user_ids": ["u_b"]}
+
+    def thread_messages(self, chat, thread_id, *, before=0, limit=30):
+        msgs = [
+            _message("m_t1", chat, "group", 1, "u_a", "话题首帖"),
+            _message("m_t2", chat, "group", 2, ME, "话题回复"),
+        ]
+        return {"thread_id": str(thread_id), "root_id": "m_t1", "reply_count": 2, "messages": msgs[:limit], "before": 0}
+
     def react(self, msg_id, key):
         self.reactions.append(("+", msg_id, key))
 

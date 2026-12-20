@@ -5,8 +5,8 @@ import sys
 import tempfile
 
 from .command_routes import normalize_command_threads
-from .connector import (ID, Connector, normalize_agent_prefix, normalize_guest_ids, normalize_quoted_reply_target,
-                        normalize_retention_days)
+from .connector import (ID, Connector, normalize_agent_prefix, normalize_auto_react_emoji, normalize_exclude_chats,
+                        normalize_guest_ids, normalize_quoted_reply_target, normalize_retention_days)
 from .hooks import Hooks
 from .routes import load_route_config
 from .store import Store
@@ -87,6 +87,10 @@ class Plugin:
             if routes:
                 self.connector.configure_routes(routes)
             self.connector.inbox_triage_chats = frozenset(config.get("inbox_triage_chats") or ())
+            self.connector.inbox_exclude_chats = normalize_exclude_chats(config.get("inbox_exclude_chats"))
+            self.connector.inbox_exclude_direct_chats = config.get("inbox_exclude_direct_chats", False) is True
+            self.connector.auto_react_enabled = config.get("auto_react_enabled", False) is True
+            self.connector.auto_react_emoji = normalize_auto_react_emoji(config.get("auto_react_emoji"))
             self.connector.mention = config.get("agent_mention", True) is not False
             self.connector.guest_dm_enabled = config.get("guest_dm_enabled", False) is True
             self.connector.guest_dm_allowed_senders = normalize_guest_ids(config.get("guest_dm_allowed_senders"))

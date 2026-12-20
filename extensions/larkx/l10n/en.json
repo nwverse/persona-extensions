@@ -38,6 +38,22 @@
     "guest_dm_hold_notice": {
       "title": "Visitor notice while a reply is held",
       "description": "Up to 500 characters, optional. Sent once to the visitor whenever a draft is routed to owner confirmation: in Auto mode only when rules or the model hold it, while All-confirm sends it for every request (the built-in wording is neutral there). Empty uses the built-in notice in the visitor's language. At most one notice per request; owner approval or dropping the draft is unaffected."
+    },
+    "inbox_exclude_chats": {
+      "title": "Excluded chats (skip Inbox and KB)",
+      "description": "Up to 100 chat IDs from larkx_chats. Listed direct chats or groups are excluded from the Inbox, live snapshot, knowledge-base archive, history import and automatic reactions."
+    },
+    "inbox_exclude_direct_chats": {
+      "title": "Exclude all direct chats from Inbox and KB",
+      "description": "Off by default. When on, all one-to-one direct chats are skipped by the Inbox, live snapshot, knowledge-base archive and history import (/agent and allowlisted guest DMs still work)."
+    },
+    "auto_react_enabled": {
+      "title": "Auto-react on incoming DMs and @mentions",
+      "description": "Off by default. When on, fresh live incoming direct messages or group @mentions receive one reaction using the configured emoji key (history backfill and excluded chats never react; at most once per message)."
+    },
+    "auto_react_emoji": {
+      "title": "Auto-reaction emoji key",
+      "description": "Feishu reaction key used when auto-react is enabled (default OK, e.g. OK, THUMBSUP, OnIt, DONE). Invalid keys fall back to OK."
     }
   }
 }

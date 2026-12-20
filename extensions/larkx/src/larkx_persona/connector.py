@@ -156,6 +156,13 @@ ACTIONS = [
     {"name": "larkx_mark_read", "description": "Mark a chat read through a known incoming message after user consent. Other participants may see this receipt.",
      "input_schema": {"type": "object", "properties": {"chat": {"type": "string"}, "message_id": {"type": "string"}},
                       "required": ["chat", "message_id"]}},
+    {"name": "larkx_edit", "description": "Edit one of the signed-in user's own Feishu messages after phone confirmation (supports plain text, Markdown and @mentions).",
+     "input_schema": {"type": "object", "properties": {
+         "chat": {"type": "string", "description": "The chat id."},
+         "message_id": {"type": "string", "description": "The message id of your own message to edit."},
+         "text": {"type": "string", "description": "The updated message text (plain text or Markdown)."},
+         "mentions": SEND_SCHEMA["properties"]["mentions"]},
+         "required": ["chat", "message_id", "text"]}},
 ]
 TOOLS = [
     {"name": "larkx_status", "description": "Say whether the user's Feishu account is signed in and its messages are being received.",
@@ -200,6 +207,26 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {
          "chat": {"type": "string"},
          "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, "required": ["chat"]}},
+    {"name": "larkx_search_docs", "description": "Search Feishu cloud docs and Wiki pages by keyword, owner or chat; returns titles, types, URLs, owners, update times and snippets.",
+     "input_schema": {"type": "object", "properties": {
+         "query": {"type": "string", "description": "Search text (empty lists recent docs/wiki)."},
+         "owner": {"type": "string", "description": "Restrict to docs owned by this numeric user id."},
+         "chat": {"type": "string", "description": "Restrict to docs shared in this chat id."},
+         "only_title": {"type": "boolean", "description": "Match titles only."},
+         "only_comment": {"type": "boolean", "description": "Search inside comments only."},
+         "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+         "cursor": {"type": "string", "description": "Pagination cursor from a previous call."}}}},
+    {"name": "larkx_thread", "description": "Read replies inside a Feishu topic or thread (fetches missing replies from Feishu by thread id or root message id).",
+     "input_schema": {"type": "object", "properties": {
+         "chat": {"type": "string", "description": "The chat id."},
+         "thread_id": {"type": "string", "description": "The thread id or root message id of the topic."},
+         "before": {"type": "integer", "minimum": 1, "description": "Exclusive position cursor to page older replies."},
+         "limit": {"type": "integer", "minimum": 1, "maximum": 50}},
+         "required": ["chat", "thread_id"]}},
+    {"name": "larkx_read_state", "description": "Check how many participants have read or not read a specific Feishu message (returns read/unread counts and user ids).",
+     "input_schema": {"type": "object", "properties": {
+         "chat": {"type": "string"}, "message_id": {"type": "string"}},
+         "required": ["chat", "message_id"]}},
     {"name": "larkx_search", "description": "Find Feishu people and groups by name; gives the ids larkx_send_dm and larkx_messages take.",
      "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}},
 ]
@@ -271,6 +298,10 @@ class Connector:
         self._sending = set()
         self.retention_days = normalize_retention_days(retention_days)
         self.inbox_triage_chats = frozenset()
+        self.inbox_exclude_chats = frozenset()
+        self.inbox_exclude_direct_chats = False
+        self.auto_react_enabled = False
+        self.auto_react_emoji = "OK"
         # The line every /agent answer ends with (setting agent_reply_suffix). Blank or too short keeps AGENT_SUFFIX: an
         # answer is always marked as written by AI. Stripped after the cut too, since a message is matched against it
         # rstripped.
@@ -363,6 +394,7 @@ class Connector:
             "archive.changes": self.archive_changes, "archive.media": self.archive_media,
             "history.chats": self.history_chats, "archive.history": self.archive_history,
             "history.anchors": self.history_anchors,
+            "items.list": self.items_list, "items.doc_title": self.items_doc_title,
             "login.step": self.login_step, "logout": self.logout,
         }
         self.channel_methods = {"send": self.channel_send, "typing": self.channel_typing}
@@ -490,9 +522,53 @@ class Connector:
                     self.store.mark_chat_read(m["chat"], pos)
                 elif pos > 0:
                     self.store.record_incoming_unread(m["chat"], pos)
+                    self._maybe_auto_react(m)
             if not self._maybe_hook(m):
                 self._maybe_agent(m)
                 self._maybe_guest_dm(m)
+
+    def _is_excluded(self, chat_id, kind=""):
+        """Whether chat_id is excluded from inbox, snapshot, archive and history by privacy configuration."""
+        cid = str(chat_id or "").strip()
+        if cid and cid in self.inbox_exclude_chats:
+            return True
+        if self.inbox_exclude_direct_chats:
+            if not kind and cid:
+                row = self.store.chat(cid)
+                kind = (row or {}).get("kind") or ""
+            if kind == "dm":
+                return True
+        return False
+
+    def _maybe_auto_react(self, m):
+        """Optionally add one acknowledgement emoji on fresh live DMs or @-mentions (opt-in, once per message)."""
+        if not self.auto_react_enabled or not self._signed_in:
+            return
+        chat_id = str(m.get("chat") or "")
+        msg_id = str(m.get("id") or "")
+        if not chat_id or not msg_id:
+            return
+        if time.time() - float(m.get("at") or 0) > AGENT_FRESH_SECONDS:
+            return
+        row = self.store.chat(chat_id) or {}
+        kind = row.get("kind") or m.get("chat_kind") or "group"
+        if self._is_excluded(chat_id, kind) or row.get("bot") or kind == "bot":
+            return
+        if kind != "dm" and not m.get("at_me"):
+            return
+        if self._is_outgoing(m):
+            return
+        key = "auto-react:" + msg_id
+        claimed, _ = self.store.claim_send(key)
+        if not claimed:
+            return
+        emoji = self.auto_react_emoji or "OK"
+        try:
+            self.backend.react(msg_id, emoji)
+            self.store.finish_send(key, emoji)
+        except Exception as e:
+            self.store.release_send(key)
+            self._log("auto reaction failed: %s" % type(e).__name__)
 
     def _on_link(self, state):
         """The long connection went up, went down, or the session is over."""
@@ -1759,6 +1835,12 @@ class Connector:
             return {"text": self._tool_context(args)}
         if name == "larkx_search_messages":
             return {"text": self._tool_search_messages(args)}
+        if name == "larkx_search_docs":
+            return {"text": self._tool_search_docs(args)}
+        if name == "larkx_thread":
+            return {"text": self._tool_thread(args)}
+        if name == "larkx_read_state":
+            return {"text": self._tool_read_state(args)}
         if name == "larkx_message_emotions":
             self._need_signed_in()
             return {"text": json.dumps(self._message_emotions(_required(args, "chat"), args.get("message_ids"), args.get("include_mine") is True))}
@@ -2029,6 +2111,107 @@ class Connector:
             out["next"] = "local:%d" % (offset + limit)
         return json.dumps(out, ensure_ascii=False)
 
+    def _tool_search_docs(self, args):
+        self._need_signed_in()
+        fn = getattr(self.backend, "search_docs", None)
+        if not fn:
+            raise RpcError("当前飞书连接不支持搜索云文档。")
+        query = str(args.get("query") or "").strip()
+        owner = str(args.get("owner") or "").strip()
+        chat = str(args.get("chat") or "").strip()
+        only_title = args.get("only_title") is True
+        only_comment = args.get("only_comment") is True
+        limit = _limit(args, 20)
+        cursor = str(args.get("cursor") or "").strip()
+        try:
+            res = fn(query, owner=owner, chat=chat, only_title=only_title,
+                     only_comment=only_comment, cursor=cursor, limit=limit) or {}
+        except RateLimitedError as e:
+            raise RpcError("飞书文档搜索接口限流中，请稍后重试。", "rate_limited") from e
+        hits = []
+        for h in res.get("hits") or []:
+            entry = {
+                "token": h.get("token") or "",
+                "kind": h.get("kind") or "doc",
+                "doc_type": h.get("doc_type") or "doc",
+                "title": h.get("title") or "",
+                "url": h.get("url") or "",
+            }
+            if h.get("owner_name"):
+                entry["owner"] = h["owner_name"]
+            if h.get("edit_user_name"):
+                entry["last_editor"] = h["edit_user_name"]
+            if h.get("space_name"):
+                entry["space"] = h["space_name"]
+            if h.get("update_at"):
+                entry["updated_at"] = rfc3339(h["update_at"])
+            if h.get("snippet"):
+                entry["snippet"] = h["snippet"]
+            hits.append(entry)
+        out = {"hits": hits, "more": bool(res.get("more"))}
+        if res.get("next"):
+            out["next"] = res["next"]
+        return json.dumps(out, ensure_ascii=False)
+
+    def _tool_thread(self, args):
+        chat = _required(args, "chat")
+        thread_id = _required(args, "thread_id")
+        before = self._bounded_int(args.get("before"), 0, 0, 10_000_000)
+        limit = _limit(args, 30)
+        fn = getattr(self.backend, "thread_messages", None)
+        if self._signed_in and fn:
+            try:
+                res = fn(chat, thread_id, before=before, limit=limit) or {}
+                msgs = []
+                for m in res.get("messages") or []:
+                    if m.get("chat") == chat and m.get("id"):
+                        row = self._store_history_message(m)
+                        if row:
+                            msgs.append(row)
+                if msgs:
+                    msgs.sort(key=lambda x: (x.get("position") or 0, x.get("at") or 0, x["id"]))
+                    out = {
+                        "chat": chat,
+                        "thread_id": res.get("thread_id") or thread_id,
+                        "root_id": res.get("root_id") or "",
+                        "reply_count": int(res.get("reply_count") or len(msgs)),
+                        "before": int(res.get("before") or 0),
+                        "messages": [_archive_message(m) for m in msgs],
+                    }
+                    return json.dumps(out, ensure_ascii=False)
+            except RateLimitedError as e:
+                raise RpcError("飞书话题接口限流中，请稍后重试。", "rate_limited") from e
+            except Exception as e:
+                self._log("fetching remote thread failed, falling back to local cache: %s" % type(e).__name__)
+        rows = self.store.topic_messages(chat, thread_id, before, limit)
+        return json.dumps({
+            "chat": chat, "thread_id": thread_id, "root_id": thread_id,
+            "reply_count": len(rows), "before": 0,
+            "messages": [_archive_message(m) for m in rows],
+        }, ensure_ascii=False)
+
+    def _tool_read_state(self, args):
+        self._need_signed_in()
+        chat = _required(args, "chat")
+        mid = _required(args, "message_id")
+        fn = getattr(self.backend, "message_read_state", None)
+        if not fn:
+            raise RpcError("当前飞书连接不支持查询已读状态。")
+        try:
+            st = fn(chat, mid) or {}
+        except RateLimitedError as e:
+            raise RpcError("飞书已读状态接口限流中，请稍后重试。", "rate_limited") from e
+        read_users = [{"id": u, "name": self.store.name(u) or ""} for u in (st.get("read_user_ids") or [])]
+        unread_users = [{"id": u, "name": self.store.name(u) or ""} for u in (st.get("unread_user_ids") or [])]
+        return json.dumps({
+            "chat": chat,
+            "message_id": mid,
+            "read_count": int(st.get("read_count") or len(read_users)),
+            "unread_count": int(st.get("unread_count") or len(unread_users)),
+            "read_users": read_users,
+            "unread_users": unread_users,
+        }, ensure_ascii=False)
+
     # actions: only actions.do writes, and only after the hub's gate
 
     def actions_list(self, _):
@@ -2050,8 +2233,25 @@ class Connector:
             raise RpcError("Invalid reaction target.", "invalid_params")
         return row, kind, args["active"]
 
+    def _edit_target(self, args):
+        self._need_signed_in()
+        chat, mid, text = _required(args, "chat"), _required(args, "message_id"), _required(args, "text")
+        mentions = _mentions(args, text)
+        row = self._same_chat_message(chat, mid)
+        if not row or not row["mine"] or row["type"] == "SYSTEM" or row.get("recalled"):
+            raise RpcError("只能编辑本人发出且未撤回的已知消息。", "invalid_params")
+        return row, text, mentions
+
     def actions_describe(self, p):
         name, args = p.get("name"), p.get("args") or {}
+        if name == "larkx_edit":
+            row, text, _ = self._edit_target(args)
+            title = _title(self.store.chat(row["chat"]) or {})
+            return {
+                "action": {"name": name, "visible": title},
+                "summary": "以你的身份编辑『%s』里你发出的消息。\n原内容：%s\n\n修改后（全文）：\n%s" % (
+                    title, (row["text"] or "")[:120], text),
+            }
         if name == "larkx_mark_read":
             row = self._read_target(args)
             title = _title(self.store.chat(row["chat"]))
@@ -2147,6 +2347,30 @@ class Connector:
         # Each request's send runs at most once, keyed on its id: without one, every later send would read as that one.
         request_id = _required(p, "request_id")
         key = "action:" + request_id
+        if name == "larkx_edit":
+            with self._session_lock:
+                row, text, mentions = self._edit_target(args)
+                done = self._claim(key)
+                if done:
+                    return {"text": done, "message_ref": row["id"]}
+                edit_fn = getattr(self.backend, "edit_message", None)
+                if not edit_fn:
+                    self.store.release_send(key)
+                    raise RpcError("当前飞书连接不支持编辑消息。")
+                try:
+                    ok = edit_fn(row["chat"], row["id"], text, mentions=mentions)
+                except SendRejectedError as e:
+                    self.store.release_send(key)
+                    raise RpcError("飞书拒收了这条编辑（%s）。" % e) from e
+                except Exception as e:
+                    self._log("edit message failed: %s" % type(e).__name__)
+                    ok = False
+                if not ok:
+                    raise RpcError("消息编辑结果不确定，请先去飞书确认，不要重复编辑。")
+                self.store.update_message_text(row["id"], text)
+                result = "已编辑（%s）。" % row["id"]
+                self.store.finish_send(key, result)
+                return {"text": result, "message_ref": row["id"]}
         if name == "larkx_mark_read":
             with self._session_lock:
                 row = self._read_target(args)
@@ -2338,6 +2562,8 @@ class Connector:
         self._refresh_mutes(chats, now)
         for chat in chats:
             chat = self.store.chat(chat["id"]) or chat
+            if self._is_excluded(chat["id"], chat.get("kind") or ""):
+                continue
             if chat["kind"] == "dm":
                 recent = self.store.messages(chat["id"], 0, CONTEXT_LINES)
                 scopes = {"": [m for m in recent if m["type"] != "SYSTEM"]}
@@ -2400,6 +2626,7 @@ class Connector:
             return None
         last = recent[-1]
         dm = chat["kind"] == "dm"
+        is_bot = bool(chat.get("bot") or chat.get("kind") == "bot")
         thread = "%s:%s" % (chat["id"], root) if root else chat["id"]
         # Only main-chat positions count up; topic replies share one non-positive position, so they use the message id.
         last_id = str(last["position"] if last["position"] > 0 else last["id"])
@@ -2409,7 +2636,7 @@ class Connector:
                 break
             unanswered.append(m)
         mentioned = any(m["at_me"] for m in unanswered)
-        kind = "dm" if dm else ("mention" if mentioned else "group")
+        kind = "bot" if is_bot else ("dm" if dm else ("mention" if mentioned else "group"))
         if last["mine"]:
             # Keep last absent on settlement: the hub uses it to recognize a reply it sent for a suggestion.
             # owner_response hands the reply itself to the hub, which may judge whether it settles the request.
@@ -2444,7 +2671,7 @@ class Connector:
             context = "\n".join(_line(m) for m in recent)
         thing = {
             "thread": thread, "kind": kind, "title": title, "sender": last["sender_name"],
-            "label": {"dm": "私聊", "mention": "群里 @ 了你", "group": "群消息"}[kind],
+            "label": {"dm": "私聊", "mention": "群里 @ 了你", "group": "群消息", "bot": "机器人消息"}[kind],
             "preview": last["text"][:200], "context": context,
             "at": rfc3339(last["at"]), "last": last_id,
             "can_reply": True, "reply_to": reply_to,
@@ -2460,7 +2687,8 @@ class Connector:
             # Unknown mute state keeps the old fixed fold. Confirmed normal groups use model triage instead.
             thing["tier"], thing["why"] = "noise", "规则：群消息，没有 @ 你"
         # The fallback tier (capability fallback): used only when the triage model can't be called.
-        return self._ruled(thing, "noise" if kind == "group" else "action")
+        fallback_tier = "noise" if kind == "group" else ("fyi" if kind == "bot" else "action")
+        return self._ruled(thing, fallback_tier)
 
     def _ruled(self, thing, rule_tier):
         thing.setdefault("extra", {})["rule_tier"] = rule_tier
@@ -2511,10 +2739,13 @@ class Connector:
         settled = {}
         for thread, chat, root in parsed:
             st = states.get(chat) if isinstance(states, dict) else None
+            row = self.store.chat(chat) or {}
+            if self._is_excluded(chat, (st or {}).get("kind") or row.get("kind") or ""):
+                settled[thread] = "excluded"
+                continue
             if isinstance(st, dict) and st.get("unreadable"):
                 settled[thread] = "gone"
                 continue
-            row = self.store.chat(chat) or {}
             recent = (self.store.topic_messages(chat, root, 0, CONTEXT_LINES) if root
                       else [m for m in self.store.messages(chat, 0, CONTEXT_LINES) if m["type"] != "SYSTEM"])
             if recent and recent[-1]["mine"]:
@@ -2546,7 +2777,7 @@ class Connector:
         seen = set()
         for chat in self.store.unread_chats(SNAPSHOT_CHATS_MOST * 2):
             cid = chat["id"]
-            if cid in seen or chat.get("done"):
+            if cid in seen or chat.get("done") or self._is_excluded(cid, chat.get("kind") or ""):
                 continue
             seen.add(cid)
             unread = int(chat.get("unread") or 0)
@@ -2569,7 +2800,7 @@ class Connector:
             since = time.time() - INBOX_DAYS * 86400
             for chat in self.store.chats_since(since, SNAPSHOT_CHATS_MOST * 2):
                 cid = chat["id"]
-                if cid in seen or chat.get("done"):
+                if cid in seen or chat.get("done") or self._is_excluded(cid, chat.get("kind") or ""):
                     continue
                 recent = [m for m in self.store.messages(cid, 0, CONTEXT_LINES) if m["type"] != "SYSTEM"]
                 unanswered = _unanswered(recent)
@@ -2696,7 +2927,7 @@ class Connector:
             seq = m["seq"]
             if m["type"] != "SYSTEM" and m["at"] and (m["text"] or m["media"]):
                 batches[m["chat"]].append(m)
-        active = [c for c in order if batches[c]]
+        active = [c for c in order if batches[c] and not self._is_excluded(c)]
         self._refresh_mutes(active)
         with self._lock:
             self._last_sync = time.time()
@@ -2788,10 +3019,12 @@ class Connector:
             cid = str(row.get("id") or "").strip()
             if not cid or cid in seen:
                 continue
-            seen.add(cid)
             kind = row.get("kind") or "group"
             if kind not in CHAT_KINDS:
                 kind = "group"
+            if self._is_excluded(cid, kind):
+                continue
+            seen.add(cid)
             est = max(0, int(row.get("estimate") or row.get("last_position") or self.store.newest_position(cid) or 0))
             entry = {"id": cid, "name": _title(row), "kind": kind}
             if est > 0:
@@ -2840,6 +3073,8 @@ class Connector:
         limit = self._bounded_int(p.get("limit"), HISTORY_PAGE_DEFAULT, 1, HISTORY_PAGE_MOST)
         if not self._signed_in:
             return {"pace": {"stop": True, "reason": SIGNED_OUT_ERROR}}
+        if self._is_excluded(chat):
+            return {"unreadable": True}
 
         with self._history_lock:
             try:
@@ -2938,14 +3173,20 @@ class Connector:
         if not self._signed_in:
             return {"pace": {"stop": True, "reason": SIGNED_OUT_ERROR}}
         chat = str(p.get("chat") or "").strip()
+        if chat and self._is_excluded(chat):
+            out = {"anchors": [], "more": False}
+            if p.get("fill") == "local":
+                out["fill"] = "local"
+            return out
         since = _parse_rfc3339(p.get("since"))
         until = _parse_rfc3339(p.get("until"))
         cursor = str(p.get("cursor") or "").strip()
         limit = self._bounded_int(p.get("limit"), 20, 1, 50)
+        fill_local = str(p.get("fill") or "").strip() == "local"
         me = str(self._account_id or "")
 
         search_fn = getattr(self.backend, "search_messages", None)
-        if search_fn and me and not cursor.startswith("local:"):
+        if not fill_local and search_fn and me and not cursor.startswith("local:"):
             if cursor.startswith("mention:"):
                 phase, sub = "mention", cursor[len("mention:"):]
             elif cursor.startswith("mine:"):
@@ -2969,7 +3210,7 @@ class Connector:
                 cid = str(h.get("chat") or "").strip()
                 mid = str(h.get("id") or "").strip()
                 pos = int(h.get("position") or 0)
-                if not cid or not mid or pos <= 0:
+                if not cid or not mid or pos <= 0 or self._is_excluded(cid):
                     continue
                 at = float(h.get("at") or 0)
                 msg = {
@@ -3006,7 +3247,7 @@ class Connector:
                 out["more"] = False
             return out
 
-        # Local SQLite fallback when the backend has no remote message search.
+        # Local SQLite path (for fill="local" history_local_anchors or fallback when remote search is absent).
         phase, offset = "mine", 0
         if cursor.startswith("local:mention:"):
             phase, offset = "mention", _parse_pos(cursor[len("local:mention:"):])
@@ -3019,7 +3260,7 @@ class Connector:
         rows = rows[:limit]
         anchors = []
         for m in rows:
-            if not m.get("position") or m["position"] <= 0:
+            if not m.get("position") or m["position"] <= 0 or self._is_excluded(m["chat"]):
                 continue
             anchor = {
                 "chat": m["chat"],
@@ -3033,6 +3274,8 @@ class Connector:
                 anchor["mention"] = True
             anchors.append(anchor)
         out = {"anchors": anchors}
+        if fill_local:
+            out["fill"] = "local"
         if has_more:
             out["more"] = True
             out["next"] = "local:%s:%d" % (phase, offset + limit)
@@ -3042,6 +3285,67 @@ class Connector:
         else:
             out["more"] = False
         return out
+
+    # items (docs / wiki discovery for Persona knowledge base)
+
+    def items_list(self, _):
+        """Return recent Feishu cloud docs and Wiki items for Persona's knowledge base."""
+        if not self._signed_in:
+            return {"items": []}
+        search_fn = getattr(self.backend, "search_docs", None)
+        if not search_fn:
+            return {"items": []}
+        try:
+            res = search_fn("", limit=30) or {}
+        except Exception as e:
+            self._log("listing doc items failed: %s" % type(e).__name__)
+            return {"items": []}
+        me = str(self._account_id or "")
+        items, seen = [], set()
+        for h in res.get("hits") or []:
+            token = str(h.get("token") or "").strip()
+            title = str(h.get("title") or "").strip()
+            if not token or not title or token in seen:
+                continue
+            seen.add(token)
+            entry = {
+                "kind": "docs",
+                "id": token,
+                "title": title,
+                "canonical_key": "feishu_doc:" + token,
+            }
+            if h.get("url"):
+                entry["url"] = h["url"]
+            at = float(h.get("update_at") or h.get("last_open_at") or 0)
+            if at > 0:
+                entry["at"] = rfc3339(at)
+            signals = []
+            if me and str(h.get("owner_id") or "") == me:
+                signals.append("authored")
+            if float(h.get("last_open_at") or 0) > 0:
+                signals.append("viewed")
+            if signals:
+                entry["signals"] = signals
+            items.append(entry)
+        return {"items": items}
+
+    def items_doc_title(self, p):
+        """Resolve a Feishu/Lark document or Wiki link title read-only."""
+        url = str(p.get("url") or "").strip()
+        _, token = feed.extract_feishu_doc_token(url)
+        if not token or not self._signed_in:
+            return {"title": ""}
+        search_fn = getattr(self.backend, "search_docs", None)
+        if not search_fn:
+            return {"title": ""}
+        try:
+            res = search_fn(token, limit=5) or {}
+        except Exception:
+            return {"title": ""}
+        for h in res.get("hits") or []:
+            if str(h.get("token") or "") == token or token in str(h.get("url") or ""):
+                return {"title": str(h.get("title") or "").strip()}
+        return {"title": ""}
 
     # login
 
@@ -3185,6 +3489,25 @@ def normalize_guest_ids(value):
     if not all(isinstance(item, str) for item in value):
         return frozenset()
     return frozenset(item.strip() for item in value if item.strip())
+
+
+def normalize_exclude_chats(value):
+    """Up to 100 chat IDs excluded from inbox, snapshot, archive and history."""
+    if not isinstance(value, (list, tuple)):
+        return frozenset()
+    out = []
+    for item in value:
+        if isinstance(item, str) and item.strip():
+            out.append(item.strip())
+            if len(out) >= 100:
+                break
+    return frozenset(out)
+
+
+def normalize_auto_react_emoji(value):
+    """Feishu emoji key for opt-in auto acknowledgement reactions (defaults to OK)."""
+    s = str(value or "").strip()
+    return s if re.fullmatch(r"[a-zA-Z0-9_+-]{1,64}", s) else "OK"
 
 
 def normalize_agent_prefix(value):

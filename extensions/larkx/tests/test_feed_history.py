@@ -131,6 +131,42 @@ class FeedHelpersTest(unittest.TestCase):
         self.assertEqual(feed.classify_recall_error(RuntimeError("401 unauthorized"))[0], "unavailable")
         self.assertEqual(feed.classify_recall_error(TimeoutError("request timed out"))[0], "unknown")
 
+    def test_doc_search_read_state_and_thread_summary_parsers(self):
+        self.assertEqual(feed.extract_feishu_doc_token("https://example.feishu.cn/docx/AbCdEf123456"), ("docx", "AbCdEf123456"))
+        self.assertEqual(feed.extract_feishu_doc_token("https://example.larksuite.com/wiki/WikTok9988"), ("wiki", "WikTok9988"))
+        self.assertEqual(feed.extract_feishu_doc_token("https://example.com/other"), ("", ""))
+
+        req = feed.build_doc_search_request("roadmap", owner="u1", chat="c1", only_title=True, limit=10)
+        self.assertEqual(req["header"]["searchContext"]["tagName"], "SEARCH_DOC")
+        parsed = feed.parse_doc_search_response({
+            "header": {"hasMore": False},
+            "results": [
+                {"id": "d1", "type": 7, "titleHighlighted": "<em>Roadmap</em>", "summaryHighlighted": "Q4",
+                 "resultMeta": {"docMeta": {"token": "dox123", "type": 8, "url": "https://example.feishu.cn/docx/dox123",
+                                            "ownerId": "u1", "ownerName": "Alice", "updateTime": 1700000000}}},
+                {"id": "w1", "type": 8, "titleHighlighted": "Team Wiki",
+                 "resultMeta": {"wikiMeta": {"wikiToken": "wik456", "url": "https://example.feishu.cn/wiki/wik456",
+                                             "spaceName": "Engineering", "lastOpenTime": 1700000100}}},
+            ],
+        }, req["header"])
+        self.assertEqual([h["token"] for h in parsed["hits"]], ["dox123", "wik456"])
+        self.assertEqual(parsed["hits"][0]["doc_type"], "docx")
+        self.assertEqual(parsed["hits"][1]["space_name"], "Engineering")
+
+        rs = feed.parse_read_state_response({
+            "readStates": {"m1": {"readCount": 2, "unreadCount": 1, "readUserIds": ["u1", "u2"], "unreadUserIds": ["u3"]}},
+        }, "m1")
+        self.assertEqual((rs["read_count"], rs["unread_count"]), (2, 1))
+        self.assertEqual(rs["read_user_ids"], ["u1", "u2"])
+
+        ts = feed.parse_thread_summary_response({
+            "threads": {"t1": {"id": "t1", "channelId": "c1", "rootMessageId": "m1", "lastMessagePosition": 5, "replyCount": 4}},
+            "rootMessages": {"m1": {"id": "m1"}},
+            "lastReplyMessages": {"m5": {"id": "m5"}},
+        }, "t1")
+        self.assertEqual((ts["thread_id"], ts["last_position"], ts["reply_count"]), ("t1", 5, 4))
+        self.assertEqual({m["id"] for m in ts["raw_messages"]}, {"m1", "m5"})
+
 
 class ConnectorHistorySettleSnapshotRecallTest(unittest.TestCase):
     def setUp(self):
@@ -395,6 +431,102 @@ class ConnectorHistorySettleSnapshotRecallTest(unittest.TestCase):
         m5 = next(m for m in batches["c_group"]["messages"] if m["id"] == "m5")
         self.assertTrue(m5["mentioned"])
         self.assertEqual(m5["sender_type"], "user")
+
+    def test_privacy_exclusions_block_inbox_snapshot_archive_history_and_anchors(self):
+        self.c.history_chats({})
+        self.c.inbox_exclude_chats = frozenset(["c_group"])
+        self.c.inbox_exclude_direct_chats = True
+
+        # Excluded from inbox_collect
+        threads = {t["thread"] for t in self.c.inbox_collect({})["things"]}
+        self.assertNotIn("c_dm", threads)
+        self.assertNotIn("c_group", threads)
+        # Settled as excluded by inbox_settle
+        settled = self.c.inbox_settle({"threads": ["c_dm", "c_group"]})["settled"]
+        self.assertEqual(settled["c_dm"], "excluded")
+        self.assertEqual(settled["c_group"], "excluded")
+        # Excluded from snapshot_get
+        snap = self.c.snapshot_get({})
+        self.assertEqual(snap["chats"]["at_me"], [])
+        # Excluded from archive_changes, history_chats, archive_history, history_anchors
+        batch_ids = {b["chat"]["id"] for b in self.c.archive_changes({})["batches"]}
+        self.assertNotIn("c_dm", batch_ids)
+        self.assertNotIn("c_group", batch_ids)
+        hc_ids = {c["id"] for c in self.c.history_chats({})["chats"]}
+        self.assertNotIn("c_dm", hc_ids)
+        self.assertNotIn("c_group", hc_ids)
+        self.assertEqual(self.c.archive_history({"chat": "c_group"}), {"unreadable": True})
+        self.assertEqual(self.c.archive_history({"chat": "c_dm"}), {"unreadable": True})
+        anchors = self.c.history_anchors({"chat": "c_group", "fill": "local"})
+        self.assertEqual(anchors, {"anchors": [], "more": False, "fill": "local"})
+
+    def test_history_local_anchors_uses_zero_remote_calls_and_echoes_fill_local(self):
+        self.backend.search_messages = mock.Mock(side_effect=AssertionError("must not call remote search on fill=local"))
+        a1 = self.c.history_anchors({"fill": "local"})
+        self.assertEqual(a1.get("fill"), "local")
+        self.assertTrue(a1["more"])
+        self.assertTrue(all(x.get("mine") for x in a1["anchors"]))
+        a2 = self.c.history_anchors({"fill": "local", "cursor": a1["next"]})
+        self.assertEqual(a2.get("fill"), "local")
+        self.assertFalse(a2["more"])
+        self.assertTrue(any(x.get("mention") and x["chat"] == "c_group" for x in a2["anchors"]))
+
+    def test_bot_inbox_kind_and_opt_in_auto_react(self):
+        # Bot chat produces kind="bot" with fallback rule_tier="fyi"
+        self.store.upsert_feed_chat({
+            "id": "c_bot", "name": "CI Bot", "kind": "bot", "bot": True, "mute": "normal",
+            "unread": 1, "last_position": 1, "last_at": time.time(),
+        }, time.time())
+        self.c.on_message(_message("m_bot_1", "c_bot", "dm", 1, "u_bot", "build passed", sender_type="bot"))
+        things = {t["thread"]: t for t in self.c.inbox_collect({})["things"]}
+        self.assertEqual(things["c_bot"]["kind"], "bot")
+        self.assertEqual(things["c_bot"]["extra"]["rule_tier"], "fyi")
+
+        # Auto-react fires once on fresh incoming DM, never on bot or excluded chat
+        self.c.auto_react_enabled = True
+        self.c.auto_react_emoji = "THUMBSUP"
+        fresh_dm = _message("m_fresh_dm", "c_dm", "dm", 5, "u_a", "请确认")
+        fresh_dm["at"] = time.time()
+        self.c._on_live(fresh_dm)
+        self.assertIn(("+", "m_fresh_dm", "THUMBSUP"), self.backend.reactions)
+        # Bot messages never get auto-reacted
+        fresh_bot = _message("m_fresh_bot", "c_bot", "dm", 2, "u_bot", "alert", sender_type="bot")
+        fresh_bot["at"] = time.time()
+        self.c._on_live(fresh_bot)
+        self.assertNotIn(("+", "m_fresh_bot", "THUMBSUP"), self.backend.reactions)
+
+    def test_docs_items_thread_read_state_and_edit_action(self):
+        # items.list & items.doc_title
+        items = self.c.items_list({})["items"]
+        self.assertEqual([i["id"] for i in items], ["doxcnExample1", "wikcnExample2"])
+        self.assertEqual(items[0]["canonical_key"], "feishu_doc:doxcnExample1")
+        self.assertEqual(items[0]["signals"], ["authored", "viewed"])
+        self.assertEqual(self.c.items_doc_title({"url": "https://example.feishu.cn/docx/doxcnExample1"}),
+                         {"title": "示例设计文档"})
+
+        # larkx_search_docs, larkx_thread, larkx_read_state
+        docs_res = json.loads(self.c.tools_call({"name": "larkx_search_docs", "args": {"query": "设计"}})["text"])
+        self.assertEqual(docs_res["hits"][0]["token"], "doxcnExample1")
+
+        thread_res = json.loads(self.c.tools_call({"name": "larkx_thread", "args": {"chat": "c_group", "thread_id": "t1"}})["text"])
+        self.assertEqual([m["id"] for m in thread_res["messages"]], ["m_t1", "m_t2"])
+
+        rs_res = json.loads(self.c.tools_call({"name": "larkx_read_state", "args": {"chat": "c_dm", "message_id": "m2"}})["text"])
+        self.assertEqual((rs_res["read_count"], rs_res["unread_count"]), (1, 1))
+
+        # larkx_edit: refuses editing someone else's message; describes & edits own message with idempotency
+        with self.assertRaises(RpcError):
+            self.c.actions_describe({"name": "larkx_edit", "args": {"chat": "c_dm", "message_id": "m1", "text": "改"}})
+        card = self.c.actions_describe({"name": "larkx_edit", "args": {"chat": "c_dm", "message_id": "m2", "text": "早安（已更新）"}})
+        self.assertIn("早安（已更新）", card["summary"])
+        res1 = self.c.actions_do({"name": "larkx_edit", "args": {"chat": "c_dm", "message_id": "m2", "text": "早安（已更新）"}, "request_id": "edit_1"})
+        self.assertEqual(res1, {"text": "已编辑（m2）。", "message_ref": "m2"})
+        self.assertEqual(self.store.message("m2")["text"], "早安（已更新）")
+        # Idempotent replay does not call backend again
+        sent_before = len(self.backend.sent)
+        res2 = self.c.actions_do({"name": "larkx_edit", "args": {"chat": "c_dm", "message_id": "m2", "text": "早安（已更新）"}, "request_id": "edit_1"})
+        self.assertEqual(res2, res1)
+        self.assertEqual(len(self.backend.sent), sent_before)
 
 
 class RealBackendNewMethodsTest(unittest.TestCase):
