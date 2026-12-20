@@ -770,7 +770,7 @@ func hasDirectSelfStatement(st *store.State, e *entry.Entry) bool {
 	if e == nil {
 		return false
 	}
-	for _, ev := range e.Evidence {
+	for _, ev := range st.EntryEvidence(e) {
 		if entry.IsExcludedOwnerQuoteAllowSeed(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 			continue
 		}
@@ -781,14 +781,14 @@ func hasDirectSelfStatement(st *store.State, e *entry.Entry) bool {
 	return false
 }
 
-func distinctDaysOf(e *entry.Entry) int {
+func distinctDaysOf(st *store.State, e *entry.Entry) int {
 	days := map[string]bool{}
-	for _, d := range e.ActiveDays {
+	for _, d := range st.EntryActiveDays(e) {
 		if strings.TrimSpace(d) != "" {
 			days[d] = true
 		}
 	}
-	for _, ev := range e.Evidence {
+	for _, ev := range st.EntryEvidence(e) {
 		if strings.TrimSpace(ev.Day) != "" {
 			days[ev.Day] = true
 		}
@@ -991,35 +991,37 @@ func hydrateQuotesForClaim(st *store.State, evIDs []string, n int) []PortraitQuo
 					missingMember = true
 				}
 			}
-			if missingMember && e.MemberSummary != nil {
-				for _, mpq := range e.MemberSummary.PortraitQuotes {
-					if cur.depth+mpq.Depth > maxDepth {
-						continue
-					}
-					q := strings.TrimSpace(st.QuoteOf(entry.Evidence{Quote: mpq.Quote, QuoteRef: mpq.QuoteRef}))
-					if q == "" {
-						continue
-					}
-					cleaned := clipRunes(cleanLine(q), 180)
-					nq := norm.Q(cleaned)
-					if nq == "" {
-						continue
-					}
-					pq := PortraitQuote{
-						Text:   cleaned,
-						Ref:    mpq.Ref,
-						Day:    mpq.Day,
-						Source: mpq.Source,
-					}
-					if idx, dup := seenNorm[nq]; dup {
-						prev := cands[idx]
-						if mpq.Tier < prev.tier || (mpq.Tier == prev.tier && pq.Day > prev.quote.Day) {
-							cands[idx] = candQuote{tier: mpq.Tier, quote: pq, normQ: nq}
+			if missingMember {
+				if ms := st.MemberSummaryOf(e); ms != nil {
+					for _, mpq := range ms.PortraitQuotes {
+						if cur.depth+mpq.Depth > maxDepth {
+							continue
 						}
-						continue
+						q := strings.TrimSpace(st.QuoteOf(entry.Evidence{Quote: mpq.Quote, QuoteRef: mpq.QuoteRef}))
+						if q == "" {
+							continue
+						}
+						cleaned := clipRunes(cleanLine(q), 180)
+						nq := norm.Q(cleaned)
+						if nq == "" {
+							continue
+						}
+						pq := PortraitQuote{
+							Text:   cleaned,
+							Ref:    mpq.Ref,
+							Day:    mpq.Day,
+							Source: mpq.Source,
+						}
+						if idx, dup := seenNorm[nq]; dup {
+							prev := cands[idx]
+							if mpq.Tier < prev.tier || (mpq.Tier == prev.tier && pq.Day > prev.quote.Day) {
+								cands[idx] = candQuote{tier: mpq.Tier, quote: pq, normQ: nq}
+							}
+							continue
+						}
+						seenNorm[nq] = len(cands)
+						cands = append(cands, candQuote{tier: mpq.Tier, quote: pq, normQ: nq})
 					}
-					seenNorm[nq] = len(cands)
-					cands = append(cands, candQuote{tier: mpq.Tier, quote: pq, normQ: nq})
 				}
 			}
 		}
@@ -1176,7 +1178,7 @@ func claimFromEntryWithOrigin(st *store.State, e *entry.Entry, lang string, pres
 		priority = 1
 	case guardrail && (e.Status == entry.Stable || directSelf):
 		// Pure anti-misread guardrails: confirmed if stable or repeated, proposed if single direct statement.
-		if e.Status == entry.Stable || e.Count >= 2 || distinctDaysOf(e) >= 2 {
+		if e.Status == entry.Stable || e.Count >= 2 || distinctDaysOf(st, e) >= 2 {
 			status = entry.PortraitStatusConfirmed
 			priority = 1
 		} else {
@@ -1189,7 +1191,7 @@ func claimFromEntryWithOrigin(st *store.State, e *entry.Entry, lang string, pres
 		// Key v0.5 rule: a single high-confidence direct self-statement (AuthDirectSelfStatement)
 		// is NOT killed by entry.IsUnreliableOneOff; it enters "proposed" awaiting 1-click confirmation
 		// unless corroborated across >=2 sightings/days or explicitly marked durable / SelfFact.
-		days := distinctDaysOf(e)
+		days := distinctDaysOf(st, e)
 		if (e.Status == entry.Stable && (e.Count >= 2 || days >= 2)) || (entry.SelfFact(e) && e.Status == entry.Stable) || (slices.Contains(e.Flags, "durable") && e.Status == entry.Stable) {
 			status = entry.PortraitStatusConfirmed
 			if len(e.Kinds) >= 2 || days >= 2 {

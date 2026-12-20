@@ -32,6 +32,8 @@ type SaveSnapshot struct {
 	tail           []byte // detached saves: the encoded fields after "entries"
 	entries        map[string]*entry.Entry
 	evLazy         map[string]lazyEvidenceMeta // entries whose complete evidence stays on disk in the sidecar
+	msLazy         map[string]msLazyMeta       // entries whose MemberSummary stays on disk in member-summary sidecar
+	coldLazy       map[string]coldLazyMeta     // entries whose serve-slimmed cold fields stay on disk in hot-entries sidecar
 	ledger         *State                      // split: the loaded ledger domains to write
 	loadedLedgers  map[string]bool             // split: ledger sidecar files loaded in memory for this snapshot
 	ledgerDirtySeq map[LedgerDomain]uint64     // split: per-domain dirtySeq captured at prepareSaveLocked
@@ -105,6 +107,8 @@ func (s *Store) prepareSaveLocked(detach bool) (*SaveSnapshot, error) {
 		stagedOff:      s.historyStageOffset(),
 		entries:        s.S.Entries,
 		evLazy:         s.S.evLazy,
+		msLazy:         s.S.msLazy,
+		coldLazy:       s.S.coldLazy,
 		frozen:         s.publishedGen,
 	}
 	if p.dirtyBase == nil {
@@ -143,6 +147,7 @@ func (s *Store) prepareSaveLocked(detach bool) (*SaveSnapshot, error) {
 			p.ledger = shareLedgerStateFiltered(s.S, loaded)
 		}
 		clearLedgerFields(&cp)
+		cp.Entries = nil // v5 split core externalizes hot entries and member summaries under entries/
 		cp.MinReaderVersion = SplitReaderVersion
 	}
 	if !detach {
@@ -204,35 +209,48 @@ func (s *Store) writeSnapshotSaveMuLocked(p *SaveSnapshot) error {
 		s.SaveWriteHook()
 	}
 	var mark *splitCoreMark
-	var view func(*entry.Entry) any
 	if p.split != nil {
 		if err := p.split.writeSidecars(p, false); err != nil {
 			return err
 		}
 		ev := p.split.ev
+		hot := p.split.hot
+		ms := p.split.ms
 		markSeq := p.seq
 		if p.split.man != nil {
 			markSeq = p.split.man.Seq
 		}
-		mark = &splitCoreMark{Schema: SplitSchemaVersion, Seq: markSeq, BaseMinReaderVersion: p.base,
-			EvidenceGen: ev.gen, EvidenceBytes: ev.size, EvidenceEntries: ev.liveEntries()}
-		evLazy := p.evLazy
-		view = func(e *entry.Entry) any { return persistEntryViewWithLazy(e, evLazy) }
+		mark = &splitCoreMark{
+			Schema:               SplitSchemaVersion,
+			Seq:                  markSeq,
+			BaseMinReaderVersion: p.base,
+			EvidenceGen:          ev.gen,
+			EvidenceBytes:        ev.size,
+			EvidenceEntries:      ev.liveEntries(),
+			EntriesGen:           hot.gen,
+			EntriesBytes:         hot.size,
+			EntriesCount:         hot.liveEntries(),
+			MemberSummaryGen:     ms.gen,
+			MemberSummaryBytes:   ms.size,
+			MemberSummaryCount:   ms.liveEntries(),
+		}
 	} else if _, _, err := s.writeDirtyRecordingsFromSnapshot(p, false); err != nil {
 		return err
 	}
 	path := filepath.Join(s.Dir, "state.json")
 	err := writeFileAtomicWith(path, func(bw *bufio.Writer) error {
 		if p.core != nil {
-			return encodeStateStreamingWith(bw, p.core, view, mark)
+			return encodeStateStreamingWith(bw, p.core, nil, mark)
 		}
 		if _, err := bw.Write(p.head); err != nil {
 			return err
 		}
 		e := newStreamEncoder(bw)
 		comma := true // the head always writes "version"
-		if err := encodeStateEntries(e, &comma, p.entries, view); err != nil {
-			return err
+		if p.split == nil {
+			if err := encodeStateEntries(e, &comma, p.entries, nil); err != nil {
+				return err
+			}
 		}
 		if _, err := bw.Write(p.tail); err != nil {
 			return err
@@ -248,6 +266,8 @@ func (s *Store) writeSnapshotSaveMuLocked(p *SaveSnapshot) error {
 	s.stateSaveCount.Add(1)
 	if p.split != nil {
 		p.split.ev.finishCommit()
+		p.split.hot.finishCommit()
+		p.split.ms.finishCommit()
 	}
 	s.truncateHistoryStageIfCovered(p.stagedOff)
 	return nil

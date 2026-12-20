@@ -1394,7 +1394,7 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 		return 0, lerr
 	}
 	defer releaseLedgers()
-	if herr := c.St.HydrateAllEvidenceLocked(); herr != nil {
+	if herr := c.St.HydrateAllEntriesLocked(); herr != nil {
 		return 0, herr
 	}
 	c.St.BeginEventBatch()
@@ -1835,7 +1835,7 @@ func (c *Curator) reconcileExec(ctx context.Context, lockStore bool) (removed, t
 		return 0, transientErrs, lerr
 	}
 	defer releaseLedgers()
-	if herr := c.St.HydrateAllEvidenceLocked(); herr != nil {
+	if herr := c.St.HydrateAllEntriesLocked(); herr != nil {
 		return 0, transientErrs, herr
 	}
 	c.St.BeginEventBatch()

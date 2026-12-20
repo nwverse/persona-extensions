@@ -311,6 +311,8 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	st, err := store.OpenWithOptions(dir, store.OpenOptions{
 		LazyEvidence:       true,
 		LazyLedgers:        true,
+		LazyMemberSummary:  true,
+		SlimServeEntries:   true,
 		BuildGraphHotIndex: buildServeGraphHotIndex,
 	})
 	if err != nil {
@@ -726,10 +728,11 @@ func (a *app) startStateSplitMigration(ctx context.Context, st *store.Store, dir
 			opts = a.stateSplitMigrateOpts()
 		}
 		opts.Context = migCtx
-		maybeMigrateStateSplitWith(st, dir, opts)
-		if st.SplitActive() && a.c != nil && !a.isClosed() {
+		migrated := maybeMigrateStateSplitWith(st, dir, opts)
+		if migrated && st.SplitActive() && a.c != nil && !a.isClosed() {
 			// Refresh the published read snapshot immediately so the pre-migration snapshot
-			// (which still pinned raw Graph and full Evidence) becomes eligible for GC.
+			// (which still pinned raw Graph, full Evidence, MemberSummary, and cold entry fields)
+			// becomes eligible for GC.
 			st.Lock()
 			a.c.Publish()
 			st.Unlock()

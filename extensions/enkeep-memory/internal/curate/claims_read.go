@@ -40,9 +40,15 @@ func BuildClaimsSource(
 	mains := settle.NormalizeMainSpaceNames(mainSpaceNames)
 	var readable func(*entry.Entry, *entry.Claims) (bool, string)
 	var entryEvidence func(*entry.Entry) []entry.Evidence
+	var msOf func(*entry.Entry) *entry.MemberSummary
+	var msMeta func(*entry.Entry) (int, int)
 	if st != nil && st.HasLazyEvidence() {
 		readable = st.ClaimsReadable
 		entryEvidence = st.EntryEvidence
+	}
+	if st != nil && st.HasLazyMemberSummary() {
+		msOf = st.MemberSummaryOf
+		msMeta = st.EntryColdClaimsMeta
 	}
 	return &exitline.ClaimsSource{
 		Mode:              ClaimsReadOn,
@@ -60,6 +66,8 @@ func BuildClaimsSource(
 		TodoClosed:        todoClosed,
 		ClaimsReadable:    readable,
 		EntryEvidence:     entryEvidence,
+		MemberSummaryOf:   msOf,
+		MemberSummaryMeta: msMeta,
 	}
 }
 
@@ -483,7 +491,11 @@ func entryHasMemberUserExclusions(st *store.State, lookup func(string) *entry.En
 		if parent == nil || depth > 2 {
 			return false
 		}
-		useCold := parent.MemberSummary.ColdClaimsReady()
+		useCold := st.EntryColdClaimsReady(parent)
+		var parentMS *entry.MemberSummary
+		if useCold {
+			parentMS = st.MemberSummaryOf(parent)
+		}
 		for _, id := range parent.Members {
 			id = strings.TrimSpace(id)
 			if id == "" || visited[id] {
@@ -503,7 +515,7 @@ func entryHasMemberUserExclusions(st *store.State, lookup func(string) *entry.En
 					}
 					continue
 				}
-				if cm := parent.MemberSummary.ColdClaimByRef(id); cm != nil {
+				if cm := parentMS.ColdClaimByRef(id); cm != nil {
 					if cm.Dead || cm.CycleRef || cm.RefID != "" {
 						continue
 					}
@@ -633,7 +645,11 @@ func shadowProbeSessions(st *store.State, lookup func(string) *entry.Entry, e *e
 			if parent == nil || depth > 2 {
 				return
 			}
-			useCold := parent.MemberSummary.ColdClaimsReady()
+			useCold := st.EntryColdClaimsReady(parent)
+			var parentMS *entry.MemberSummary
+			if useCold {
+				parentMS = st.MemberSummaryOf(parent)
+			}
 			for _, mid := range parent.Members {
 				mid = strings.TrimSpace(mid)
 				if mid == "" || visited[mid] {
@@ -651,7 +667,7 @@ func shadowProbeSessions(st *store.State, lookup func(string) *entry.Entry, e *e
 						}
 						continue
 					}
-					if cm := parent.MemberSummary.ColdClaimByRef(mid); cm != nil {
+					if cm := parentMS.ColdClaimByRef(mid); cm != nil {
 						if cm.Dead || cm.CycleRef || cm.RefID != "" {
 							continue
 						}

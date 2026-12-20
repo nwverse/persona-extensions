@@ -96,12 +96,13 @@ func ensureProvenanceCacheWithMutator(st *State, force bool, mutate func(id stri
 		if e == nil {
 			continue
 		}
-		if e.MemberSummary != nil {
+		if st.HasMemberSummary(e) {
 			hasSummary = true
 		}
 		rep.EntriesScanned++
-		oldWeeks := slices.Clone(e.ObservedUserWeeks)
-		oldScenes := slices.Clone(e.ObservedSceneTypes)
+		curWeeks, curScenes := st.EntryObservedProvenance(e)
+		oldWeeks := slices.Clone(curWeeks)
+		oldScenes := slices.Clone(curScenes)
 
 		probe := &entry.Entry{}
 		entry.AccumulateObservedProvenance(probe, st.EntryEvidence(e), hints)
@@ -149,7 +150,7 @@ func ensureProvenanceCacheWithMutator(st *State, force bool, mutate func(id stri
 
 		for _, id := range ids {
 			e := st.Entries[id]
-			if e == nil || e.MemberSummary == nil {
+			if e == nil || !st.HasMemberSummary(e) {
 				continue
 			}
 			if st.coldStore != nil || allSummaryMembersResolvable(lookup, e) {

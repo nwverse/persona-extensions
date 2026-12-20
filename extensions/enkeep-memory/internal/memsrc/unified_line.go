@@ -251,7 +251,9 @@ func memsrcClaimsSource(st *store.State, src *exitline.ClaimsSource) *exitline.C
 		needMSSet := len(out.MainSpaceNames) > 0 && !out.MainSpaceNameSet.ValidFor(out.MainSpaceNames)
 		needReadable := out.ClaimsReadable == nil && st.HasLazyEvidence()
 		needEvidence := out.EntryEvidence == nil && st.HasLazyEvidence()
-		if needKP || needKPSet || needMSSet || needReadable || needEvidence {
+		needMS := out.MemberSummaryOf == nil && st.HasLazyMemberSummary()
+		needMSMeta := out.MemberSummaryMeta == nil && st.HasLazyMemberSummary()
+		if needKP || needKPSet || needMSSet || needReadable || needEvidence || needMS || needMSMeta {
 			cp := *out
 			if needKP {
 				cp.KnownProjects = settle.KnownProjectsFromKB(st.Exits.Projects)
@@ -267,6 +269,12 @@ func memsrcClaimsSource(st *store.State, src *exitline.ClaimsSource) *exitline.C
 			}
 			if needEvidence {
 				cp.EntryEvidence = st.EntryEvidence
+			}
+			if needMS {
+				cp.MemberSummaryOf = st.MemberSummaryOf
+			}
+			if needMSMeta {
+				cp.MemberSummaryMeta = st.EntryColdClaimsMeta
 			}
 			out = &cp
 		}
@@ -318,6 +326,14 @@ func withScopedReadCachesForMode(st *store.State, src *exitline.ClaimsSource, ne
 	if cp.HotLookup == nil && st != nil {
 		cp.HotLookup = store.HotEntryLookup(st)
 	}
+	if st != nil && st.HasLazyMemberSummary() {
+		if cp.MemberSummaryOf == nil {
+			cp.MemberSummaryOf = st.MemberSummaryOf
+		}
+		if cp.MemberSummaryMeta == nil {
+			cp.MemberSummaryMeta = st.EntryColdClaimsMeta
+		}
+	}
 	var rc *exitline.ClaimsReadCache
 	if needReadCache {
 		rc = exitline.NewContainerClaimsReadCache(exitline.DefaultClaimsReadCacheMaxEntries)
@@ -353,6 +369,14 @@ func detachScopedLookupForBackground(st *store.State, src *exitline.ClaimsSource
 	if cp.HotLookup == nil && st != nil {
 		cp.HotLookup = store.HotEntryLookup(st)
 	}
+	if st != nil && st.HasLazyMemberSummary() {
+		if cp.MemberSummaryOf == nil {
+			cp.MemberSummaryOf = st.MemberSummaryOf
+		}
+		if cp.MemberSummaryMeta == nil {
+			cp.MemberSummaryMeta = st.EntryColdClaimsMeta
+		}
+	}
 	cp.Lookup = store.EntryLookup(st)
 	cp.LookupUncached = cp.Lookup != nil
 	cp.LookupScoped = false
@@ -374,6 +398,14 @@ func detachScopedCachesForBackground(st *store.State, src *exitline.ClaimsSource
 	cp.ReadCache = nil
 	if cp.HotLookup == nil && st != nil {
 		cp.HotLookup = store.HotEntryLookup(st)
+	}
+	if st != nil && st.HasLazyMemberSummary() {
+		if cp.MemberSummaryOf == nil {
+			cp.MemberSummaryOf = st.MemberSummaryOf
+		}
+		if cp.MemberSummaryMeta == nil {
+			cp.MemberSummaryMeta = st.EntryColdClaimsMeta
+		}
 	}
 	if cp.LookupScoped {
 		cp.Lookup = store.EntryLookup(st)
@@ -569,7 +601,11 @@ func backingEntriesOfWithLookup(st *store.State, ids []string, lookup func(strin
 				continue
 			}
 			he := st.Entries[id]
-			if he == nil || !he.Live() || !he.MemberSummary.ColdClaimsReady() || coldClaimMembersHaveCycle(he.MemberSummary.ColdClaims) {
+			if he == nil || !he.Live() || !st.EntryColdClaimsReady(he) {
+				continue
+			}
+			hms := st.MemberSummaryOf(he)
+			if hms == nil || coldClaimMembersHaveCycle(hms.ColdClaims) {
 				continue
 			}
 			for _, rawMid := range he.Members {
@@ -581,11 +617,11 @@ func backingEntriesOfWithLookup(st *store.State, ids []string, lookup func(strin
 					coveredCold[mid] = true
 				}
 			}
-			if len(he.MemberSummary.ColdClaims) > 0 {
+			if len(hms.ColdClaims) > 0 {
 				if coveredCold == nil {
-					coveredCold = make(map[string]bool, len(he.MemberSummary.ColdClaims))
+					coveredCold = make(map[string]bool, len(hms.ColdClaims))
 				}
-				markColdDescendants(he.MemberSummary.ColdClaims)
+				markColdDescendants(hms.ColdClaims)
 			}
 		}
 	}
@@ -1235,7 +1271,7 @@ func entryHasUnreadyColdMembers(st *store.State, e *entry.Entry) bool {
 	if st == nil || !st.HasColdStore() || e == nil || len(e.Members) == 0 {
 		return false
 	}
-	return e.MemberSummary == nil || !e.MemberSummary.ColdClaimsReady()
+	return !st.EntryColdClaimsReady(e)
 }
 
 func (m *unifiedRecallMeta) internStrMapLocked(strIntern *map[string]string, s string) string {

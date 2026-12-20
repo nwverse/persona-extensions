@@ -101,14 +101,19 @@ type reviewReport struct {
 }
 
 func toReview(st *store.State, e *entry.Entry, withEvidence bool) reviewEntry {
+	imp := e.Impact
+	if imp.Action == "" {
+		imp.Action = st.EntryImpactAction(e)
+	}
 	r := reviewEntry{ID: e.ID, Grain: e.Grain, Type: e.Type, Text: e.Shown(), Status: e.Status, Count: e.Count, Kinds: e.Kinds,
-		Domain: e.Domain, Inferred: e.Inferred, Part: e.Part, Impact: e.Impact}
+		Domain: e.Domain, Inferred: e.Inferred, Part: e.Part, Impact: imp}
 	if withEvidence {
-		n := min(len(e.Evidence), 3)
+		evs := st.EntryEvidence(e)
+		n := min(len(evs), 3)
 		if n > 0 {
 			r.Evidence = make([]entry.Evidence, n)
 			for i := 0; i < n; i++ {
-				r.Evidence[i] = e.Evidence[i]
+				r.Evidence[i] = evs[i]
 				if r.Evidence[i].Quote == "" {
 					r.Evidence[i].Quote = st.QuoteOf(r.Evidence[i])
 				}

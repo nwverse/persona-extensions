@@ -532,6 +532,11 @@ type State struct {
 	splitMark          *splitCoreMark
 	evSidecar          *evidenceSidecar
 	evLazy             map[string]lazyEvidenceMeta
+	hotSidecar         *hotEntriesSidecar
+	msSidecar          *memberSummarySidecar
+	msLazy             map[string]msLazyMeta
+	coldLazy           map[string]coldLazyMeta
+	transient          *serveTransientCache
 	graphHot           *GraphHotIndex
 	latestFunnelDay    string
 	latestFunnelToks   map[string]int
@@ -766,6 +771,8 @@ type Store struct {
 	// on disk: an older one is dropped) and split (the split layout's sidecar writer; set under both mu and saveMu).
 	openOpts                OpenOptions
 	evLazyGen               uint64
+	msLazyGen               uint64
+	coldLazyGen             uint64
 	pendingDehydrateEntries map[string]*entry.Entry
 	ledgerMu                sync.Mutex
 	ledgerSlots             map[LedgerDomain]*ledgerSlot
@@ -876,6 +883,7 @@ func cleanupOrphanTemps(dir string) {
 		filepath.Join(dir, "archive", "run-reports"),
 		filepath.Join(dir, LedgerDirName),
 		filepath.Join(dir, EvidenceDirName),
+		filepath.Join(dir, EntriesDirName),
 	}
 	patterns := []string{".tmp-*", ".state-tmp-*", ".events-tmp-*", ".checkpoint-tmp-*", ".live-delta-tmp-*", ".fast-seen-tmp-*"}
 	for _, d := range dirs {
@@ -956,11 +964,15 @@ func (s *Store) loadStateLocked() error {
 	}
 	// A migration that stopped before its swap leaves its pending core behind; state.json is still in charge.
 	_ = os.Remove(filepath.Join(dir, splitPendingStateName))
+	_ = os.Remove(filepath.Join(dir, splitPendingManifestName))
 	_ = os.Remove(filepath.Join(dir, rehydratePendingStateName))
+	_ = os.Remove(filepath.Join(dir, rehydratePendingManifestName))
 	if isSplitState(s.S) {
 		rt, err := loadSplitIntoWith(dir, s.S, splitLoadOptions{
-			lazyEvidence: s.openOpts.LazyEvidence,
-			lazyLedgers:  s.openOpts.LazyLedgers,
+			lazyEvidence:      s.openOpts.LazyEvidence,
+			lazyLedgers:       s.openOpts.LazyLedgers,
+			lazyMemberSummary: s.openOpts.LazyMemberSummary,
+			slimServeEntries:  s.openOpts.SlimServeEntries,
 		})
 		if err != nil {
 			return err
@@ -971,9 +983,15 @@ func (s *Store) loadStateLocked() error {
 		}
 		s.splitOn.Store(true)
 		s.initLedgerSlotsLocked(rt, s.openOpts.LazyLedgers)
-		// A crash after state.json named a new evidence generation and before the old one was deleted leaves the old
+		// A crash after state.json named a new sidecar generation and before the old one was deleted leaves the old
 		// one behind (it may hold what a forget removed): delete it now.
 		removeStaleEvidenceGens(dir, rt.ev.gen)
+		if rt.hot != nil && rt.hot.gen > 0 {
+			removeStaleEntriesGens(dir, hotEntriesFilePrefix, rt.hot.gen)
+		}
+		if rt.ms != nil && rt.ms.gen > 0 {
+			removeStaleEntriesGens(dir, memberSummaryFilePrefix, rt.ms.gen)
+		}
 	} else {
 		s.split = nil
 		s.splitOn.Store(false)
@@ -1088,6 +1106,11 @@ func (s *State) init(now time.Time) {
 	}
 	if s.Exits == nil {
 		s.Exits = &entry.Exits{}
+	} else if len(s.Exits.Projects) > 0 {
+		s.Exits.Projects = entry.SealKBProjects(s.Exits.Projects)
+	}
+	if s.transient == nil {
+		s.transient = &serveTransientCache{}
 	}
 	if s.Exits.Files == nil {
 		s.Exits.Files = map[string]*entry.ExitFile{}
@@ -1113,6 +1136,27 @@ func (s *State) Clone(now time.Time) (*State, error) {
 	out.coldStore = s.coldStore
 	out.evSidecar = s.evSidecar
 	out.evLazy = s.evLazy
+	out.hotSidecar = s.hotSidecar
+	out.msSidecar = s.msSidecar
+	if len(s.msLazy) > 0 {
+		out.msLazy = make(map[string]msLazyMeta, len(s.msLazy))
+		for id, meta := range s.msLazy {
+			if e := out.Entries[id]; e != nil && e.MemberSummary == nil {
+				meta.ptr = e
+				out.msLazy[id] = meta
+			}
+		}
+	}
+	if len(s.coldLazy) > 0 {
+		out.coldLazy = make(map[string]coldLazyMeta, len(s.coldLazy))
+		for id, meta := range s.coldLazy {
+			if e := out.Entries[id]; e != nil {
+				meta.ptr = e
+				out.coldLazy[id] = meta
+			}
+		}
+	}
+	out.transient = &serveTransientCache{}
 	out.graphHot = s.graphHot
 	if s.Graph == nil && s.graphHot != nil {
 		out.Graph = nil
@@ -1130,15 +1174,28 @@ func (s *State) Clone(now time.Time) (*State, error) {
 func (s *Store) Lock()   { s.mu.Lock() }
 func (s *Store) Unlock() { s.mu.Unlock() }
 
-// Close releases any long-lived sidecar file handles held by the store (such as QuoteSidecar).
+// Close releases any long-lived sidecar file handles held by the store (such as QuoteSidecar and entries sidecars).
 func (s *Store) Close() error {
 	if s == nil {
 		return nil
 	}
-	if s.quoteSidecar != nil {
-		return s.quoteSidecar.Close()
+	var firstErr error
+	s.saveMu.Lock()
+	if s.split != nil {
+		if s.split.hot != nil {
+			_ = s.split.hot.Close()
+		}
+		if s.split.ms != nil {
+			_ = s.split.ms.Close()
+		}
 	}
-	return nil
+	s.saveMu.Unlock()
+	if s.quoteSidecar != nil {
+		if err := s.quoteSidecar.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // TryLock takes the lock only if nobody holds it.

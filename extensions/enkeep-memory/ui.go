@@ -296,7 +296,7 @@ func (a *app) listPage(t tr, s page) *wire.View {
 						break
 					}
 					rows = append(rows, wire.Component{Type: wire.ComponentRow, Title: short(e.Shown(), 60),
-						Subtitle: fmt.Sprintf("%s · %s · %d 次 · %d 个活跃天", f, e.Grain, e.Count, len(e.ActiveDays)),
+						Subtitle: fmt.Sprintf("%s · %s · %d 次 · %d 个活跃天", f, e.Grain, e.Count, st.EntryActiveDaysCount(e)),
 						Badge:    &wire.Badge{Text: statusLabel[string(e.Status)]}, Action: ext.Open("open:"+e.ID, "", page{Tab: s.Tab, Open: "e:" + e.ID}, short(e.Shown(), 20))})
 				}
 			}

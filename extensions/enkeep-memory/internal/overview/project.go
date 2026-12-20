@@ -261,8 +261,8 @@ func count(st *store.State, ids []string, cutoff string) tally {
 				t.last = ev.day
 			}
 		}
-		if e.MemberSummary != nil && e.MemberSummary.Overview != nil {
-			ov := e.MemberSummary.Overview
+		if ms := st.MemberSummaryOf(e); ms != nil && ms.Overview != nil {
+			ov := ms.Overview
 			for _, pt := range ov.Projects {
 				if cutoff == "" || pt.MinDay < cutoff {
 					add(&t.scenes, "p:"+pt.Name)
@@ -342,7 +342,7 @@ func contractHard(st *store.State, ids []string, cutoff string) (hard bool, viol
 		}
 		isCorr := (e.Facet == entry.Interaction || e.Facet == entry.Tools) &&
 			strings.EqualFold(e.Type, "correction")
-		for _, ev := range e.Evidence {
+		for _, ev := range st.EntryEvidence(e) {
 			if ev.Day == "" || (cutoff != "" && ev.Day >= cutoff) {
 				continue
 			}
@@ -356,19 +356,21 @@ func contractHard(st *store.State, ids []string, cutoff string) (hard bool, viol
 				}
 			}
 		}
-		if depth == 0 && e.MemberSummary != nil && e.MemberSummary.Overview != nil {
-			ov := e.MemberSummary.Overview
-			if ov.HasUserConfirmed {
-				userConfirmed = true
-			}
-			for _, d := range ov.CorrDays {
-				if d != "" && (cutoff == "" || d < cutoff) {
-					corrDays[d] = true
+		if depth == 0 {
+			if ms := st.MemberSummaryOf(e); ms != nil && ms.Overview != nil {
+				ov := ms.Overview
+				if ov.HasUserConfirmed {
+					userConfirmed = true
 				}
-			}
-			for _, d := range ov.CueDays {
-				if d != "" && (cutoff == "" || d < cutoff) {
-					cueHits++
+				for _, d := range ov.CorrDays {
+					if d != "" && (cutoff == "" || d < cutoff) {
+						corrDays[d] = true
+					}
+				}
+				for _, d := range ov.CueDays {
+					if d != "" && (cutoff == "" || d < cutoff) {
+						cueHits++
+					}
 				}
 			}
 		}

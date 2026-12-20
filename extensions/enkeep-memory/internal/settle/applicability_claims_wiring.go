@@ -97,6 +97,25 @@ func ContractTopEntries(tops []*entry.Entry, lookup func(string) *entry.Entry) [
 // hot-tier-only lookup paired with MemberSummary.ColdClaims so containers with
 // ready ColdClaims projections never touch cold segment files.
 func ContractTopEntriesWithHotLookup(tops []*entry.Entry, lookup, hotLookup func(string) *entry.Entry) []*entry.Entry {
+	return ContractTopEntriesWithMemberSummary(tops, lookup, hotLookup, nil)
+}
+
+// ContractTopEntriesWithMemberSummary is ContractTopEntriesWithHotLookup with an optional
+// memberSummaryOf resolver for lazy MemberSummary states.
+func ContractTopEntriesWithMemberSummary(
+	tops []*entry.Entry,
+	lookup, hotLookup func(string) *entry.Entry,
+	memberSummaryOf func(*entry.Entry) *entry.MemberSummary,
+) []*entry.Entry {
+	msOf := func(e *entry.Entry) *entry.MemberSummary {
+		if e == nil {
+			return nil
+		}
+		if memberSummaryOf != nil {
+			return memberSummaryOf(e)
+		}
+		return e.MemberSummary
+	}
 	if len(tops) < 2 {
 		return tops
 	}
@@ -311,13 +330,14 @@ func ContractTopEntriesWithHotLookup(tops []*entry.Entry, lookup, hotLookup func
 			if curID != "" {
 				seenSibling[curID] = true
 			}
-			useColdSummary := cur.MemberSummary.ColdClaimsReady()
+			curMS := msOf(cur)
+			useColdSummary := curMS.ColdClaimsReady()
 			var coldByRef map[string]*entry.ColdClaimMember
-			if useColdSummary && len(cur.MemberSummary.ColdClaims) > 8 {
-				coldByRef = make(map[string]*entry.ColdClaimMember, len(cur.MemberSummary.ColdClaims))
-				for k := range cur.MemberSummary.ColdClaims {
-					if ref := cur.MemberSummary.ColdClaims[k].MemberRefID(); ref != "" {
-						coldByRef[ref] = &cur.MemberSummary.ColdClaims[k]
+			if useColdSummary && len(curMS.ColdClaims) > 8 {
+				coldByRef = make(map[string]*entry.ColdClaimMember, len(curMS.ColdClaims))
+				for k := range curMS.ColdClaims {
+					if ref := curMS.ColdClaims[k].MemberRefID(); ref != "" {
+						coldByRef[ref] = &curMS.ColdClaims[k]
 					}
 				}
 			}
@@ -325,7 +345,7 @@ func ContractTopEntriesWithHotLookup(tops []*entry.Entry, lookup, hotLookup func
 				if coldByRef != nil {
 					return coldByRef[ref]
 				}
-				return cur.MemberSummary.ColdClaimByRef(ref)
+				return curMS.ColdClaimByRef(ref)
 			}
 			for _, rawID := range cur.Members {
 				mid := strings.TrimSpace(rawID)
@@ -1051,6 +1071,20 @@ func BuildContractMembersWithHotLookup(
 	born func(*entry.Entry) string,
 	useClaims bool,
 ) []ClaimsMember {
+	return BuildContractMembersWithMemberSummary(tops, lookup, hotLookup, nil, corrections, born, useClaims)
+}
+
+// BuildContractMembersWithMemberSummary is BuildContractMembersWithHotLookup with an optional
+// memberSummaryOf resolver for lazy MemberSummary states.
+func BuildContractMembersWithMemberSummary(
+	tops []*entry.Entry,
+	lookup func(string) *entry.Entry,
+	hotLookup func(string) *entry.Entry,
+	memberSummaryOf func(*entry.Entry) *entry.MemberSummary,
+	corrections func(string) []ClaimsCorrection,
+	born func(*entry.Entry) string,
+	useClaims bool,
+) []ClaimsMember {
 	if len(tops) == 0 {
 		return nil
 	}
@@ -1080,7 +1114,7 @@ func BuildContractMembersWithHotLookup(
 			return []ClaimsMember{m}
 		}
 	}
-	build, _ := newContractMemberBuilder(lookup, hotLookup, corrections, born, useClaims, len(tops) > 1)
+	build, _ := newContractMemberBuilder(lookup, hotLookup, memberSummaryOf, corrections, born, useClaims, len(tops) > 1)
 	out := make([]ClaimsMember, 0, len(tops))
 	for _, e := range tops {
 		if m, ok, _, _ := build(e, 1); ok {
@@ -1101,10 +1135,23 @@ func BuildColdClaimMemberWithHotLookup(
 	corrections func(string) []ClaimsCorrection,
 	born func(*entry.Entry) string,
 ) (ClaimsMember, bool) {
+	return BuildColdClaimMemberWithMemberSummary(cm, lookup, hotLookup, nil, corrections, born)
+}
+
+// BuildColdClaimMemberWithMemberSummary is BuildColdClaimMemberWithHotLookup with an optional
+// memberSummaryOf resolver for lazy MemberSummary states.
+func BuildColdClaimMemberWithMemberSummary(
+	cm *entry.ColdClaimMember,
+	lookup func(string) *entry.Entry,
+	hotLookup func(string) *entry.Entry,
+	memberSummaryOf func(*entry.Entry) *entry.MemberSummary,
+	corrections func(string) []ClaimsCorrection,
+	born func(*entry.Entry) string,
+) (ClaimsMember, bool) {
 	if cm == nil {
 		return ClaimsMember{}, false
 	}
-	_, buildCold := newContractMemberBuilder(lookup, hotLookup, corrections, born, true, false)
+	_, buildCold := newContractMemberBuilder(lookup, hotLookup, memberSummaryOf, corrections, born, true, false)
 	m, ok, _, _ := buildCold(cm, 1, false)
 	return m, ok
 }
@@ -1112,6 +1159,7 @@ func BuildColdClaimMemberWithHotLookup(
 func newContractMemberBuilder(
 	lookup func(string) *entry.Entry,
 	hotLookup func(string) *entry.Entry,
+	memberSummaryOf func(*entry.Entry) *entry.MemberSummary,
 	corrections func(string) []ClaimsCorrection,
 	born func(*entry.Entry) string,
 	useClaims bool,
@@ -1379,16 +1427,24 @@ func newContractMemberBuilder(
 		if needDesc && id != "" {
 			desc = map[string]bool{id: true}
 		}
-		useColdSummary := useClaims && e.MemberSummary.ColdClaimsReady()
+		var eMS *entry.MemberSummary
+		if useClaims {
+			if memberSummaryOf != nil {
+				eMS = memberSummaryOf(e)
+			} else {
+				eMS = e.MemberSummary
+			}
+		}
+		useColdSummary := useClaims && eMS.ColdClaimsReady()
 		hostResident := useColdSummary && hotLookup != nil && id != "" && hotLookup(id) == e
 		if depth < claimsMemberMaxDepth && len(e.Members) > 0 && (cachedLookup != nil || hotLookup != nil || useColdSummary) {
 			m.Members = make([]ClaimsMember, 0, len(e.Members))
 			var coldByRef map[string]*entry.ColdClaimMember
-			if useColdSummary && len(e.MemberSummary.ColdClaims) > 8 {
-				coldByRef = make(map[string]*entry.ColdClaimMember, len(e.MemberSummary.ColdClaims))
-				for i := range e.MemberSummary.ColdClaims {
-					if ref := e.MemberSummary.ColdClaims[i].MemberRefID(); ref != "" {
-						coldByRef[ref] = &e.MemberSummary.ColdClaims[i]
+			if useColdSummary && len(eMS.ColdClaims) > 8 {
+				coldByRef = make(map[string]*entry.ColdClaimMember, len(eMS.ColdClaims))
+				for i := range eMS.ColdClaims {
+					if ref := eMS.ColdClaims[i].MemberRefID(); ref != "" {
+						coldByRef[ref] = &eMS.ColdClaims[i]
 					}
 				}
 			}
@@ -1396,7 +1452,7 @@ func newContractMemberBuilder(
 				if coldByRef != nil {
 					return coldByRef[ref]
 				}
-				return e.MemberSummary.ColdClaimByRef(ref)
+				return eMS.ColdClaimByRef(ref)
 			}
 			addChild := func(child ClaimsMember, ok, subCycle bool, subDesc map[string]bool) {
 				if subCycle {

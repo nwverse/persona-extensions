@@ -286,7 +286,11 @@ func ColdClaimMemberAllowedInSynthesis(src *ClaimsSource, cm *entry.ColdClaimMem
 			return src.HotLookup(strings.TrimSpace(entryID))
 		}
 	}
-	member, ok := settle.BuildColdClaimMemberWithHotLookup(cm, rawLookup, rawHotLookup, childCorr, entry.ClaimBirthChannel)
+	var msOf func(*entry.Entry) *entry.MemberSummary
+	if src != nil {
+		msOf = src.MemberSummaryOf
+	}
+	member, ok := settle.BuildColdClaimMemberWithMemberSummary(cm, rawLookup, rawHotLookup, msOf, childCorr, entry.ClaimBirthChannel)
 	if !ok {
 		return true, ""
 	}
@@ -401,7 +405,7 @@ func CheckSynthesisSources(
 		}
 		for _, cid := range ids {
 			he := src.HotLookup(cid)
-			if he == nil || !he.Live() || !he.MemberSummary.ColdClaimsReady() {
+			if he == nil || !he.Live() || !src.coldClaimsReady(he) {
 				continue
 			}
 			for _, rawMid := range he.Members {
@@ -414,8 +418,8 @@ func CheckSynthesisSources(
 				}
 				coldCovered[mid] = true
 			}
-			if len(he.MemberSummary.ColdClaims) > 0 {
-				indexMembers(he.MemberSummary.ColdClaims, true)
+			if hms := src.memberSummaryOf(he); hms != nil && len(hms.ColdClaims) > 0 {
+				indexMembers(hms.ColdClaims, true)
 			}
 		}
 	}

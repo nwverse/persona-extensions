@@ -472,20 +472,22 @@ func exportPersonPortraitsFromStateWithClaims(st *store.State, today string, foc
 		coldForPerson = loader.ForPerson
 	}
 	in := people.Input{
-		Entries:       st.Entries,
-		Contacts:      st.Contacts,
-		Merges:        st.PersonMerges,
-		GraphMerges:   graph.PersonMergesFromGraph(st),
-		Switches:      st.Switches,
-		Rhythm:        st.Rhythm,
-		QuoteOf:       st.QuoteOf,
-		QuoteHint:     st.QuoteHintLookup(),
-		Today:         today,
-		ColdForPerson: coldForPerson,
-		ColdEntryByID: coldEntryLookupForClaims(st, claimsIn),
-		ClaimsSource:  claimsIn.Source,
-		ClaimsBase:    claimsIn.Base,
-		ClaimsAudit:   audit,
+		Entries:         st.Entries,
+		Contacts:        st.Contacts,
+		Merges:          st.PersonMerges,
+		GraphMerges:     graph.PersonMergesFromGraph(st),
+		Switches:        st.Switches,
+		Rhythm:          st.Rhythm,
+		QuoteOf:         st.QuoteOf,
+		EvidenceOf:      st.EntryEvidence,
+		MemberSummaryOf: st.MemberSummaryOf,
+		QuoteHint:       st.QuoteHintLookup(),
+		Today:           today,
+		ColdForPerson:   coldForPerson,
+		ColdEntryByID:   coldEntryLookupForClaims(st, claimsIn),
+		ClaimsSource:    claimsIn.Source,
+		ClaimsBase:      claimsIn.Base,
+		ClaimsAudit:     audit,
 	}
 	items := exportPersonPortraitsWithIndex(people.NewCardIndex(in), focusLimit, lang, dualChannel)
 	return memsrc.AttachDerivedAliases(st, items)
@@ -1570,6 +1572,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		hook()
 	}
 	active, reincluded := a.wireApplicabilityFlags()
+	defer eff.AcquireServeTransient()()
 	defer attachScopedClaimsCachesForMode(eff, &claimsIn, isUnified || active)()
 	extras, extrasGen := a.memoryExtrasWithGenAndSnapshots(eff, asOfDay, profile, memGen, claimsIn, snaps)
 	if a.isClosed() || a.c.Live.Snapshot() != snap || a.memCacheGeneration() != memGen {

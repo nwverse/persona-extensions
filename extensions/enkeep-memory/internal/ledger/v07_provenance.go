@@ -222,10 +222,14 @@ func visitHotClassMemberLeaves(st *store.State, cls *entry.Entry, fn func(classL
 // whose LeafID is not present in st.Entries (skipping members already scanned or invalidated in memory).
 // Returning false from fn stops iteration early.
 func visitColdClassMemberLeaves(st *store.State, cls *entry.Entry, fn func(classLeafQuote) bool) bool {
-	if st == nil || cls == nil || cls.Grain != entry.Class || cls.MemberSummary == nil || cls.MemberSummary.Ledger == nil {
+	if st == nil || cls == nil || cls.Grain != entry.Class {
 		return true
 	}
-	for _, ml := range cls.MemberSummary.Ledger.Leaves {
+	ms := st.MemberSummaryOf(cls)
+	if ms == nil || ms.Ledger == nil {
+		return true
+	}
+	for _, ml := range ms.Ledger.Leaves {
 		if st.Entries[ml.LeafID] != nil {
 			continue // hot leaf already scanned or invalidated in memory
 		}
@@ -729,8 +733,8 @@ func ScoreClasses(st *store.State, text string, roots []string, th ClassThreshol
 			cands = append(cands, ClassCandidate{ClassID: mid, AbstractID: b, Jaccard: round3(j), Overlap: round3(o),
 				Pass: th.Pass(j, o), Boundary: th.Boundary(j, o)})
 		}
-		if a.MemberSummary != nil && a.MemberSummary.Ledger != nil {
-			for _, cc := range a.MemberSummary.Ledger.ClassCands {
+		if ms := st.MemberSummaryOf(a); ms != nil && ms.Ledger != nil {
+			for _, cc := range ms.Ledger.ClassCands {
 				if seen[cc.ID] {
 					continue
 				}

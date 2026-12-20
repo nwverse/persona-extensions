@@ -177,15 +177,17 @@ func focusPeopleGroups(st *store.State, day string) []focusPersonGroup {
 		return nil
 	}
 	in := people.Input{
-		Entries:     st.Entries,
-		Contacts:    st.Contacts,
-		Merges:      st.PersonMerges,
-		GraphMerges: graph.PersonMergesFromGraph(st),
-		Switches:    st.Switches,
-		Rhythm:      st.Rhythm,
-		QuoteOf:     st.QuoteOf,
-		QuoteHint:   st.QuoteHintLookup(),
-		Today:       day,
+		Entries:         st.Entries,
+		Contacts:        st.Contacts,
+		Merges:          st.PersonMerges,
+		GraphMerges:     graph.PersonMergesFromGraph(st),
+		Switches:        st.Switches,
+		Rhythm:          st.Rhythm,
+		QuoteOf:         st.QuoteOf,
+		EvidenceOf:      st.EntryEvidence,
+		MemberSummaryOf: st.MemberSummaryOf,
+		QuoteHint:       st.QuoteHintLookup(),
+		Today:           day,
 	}
 	idx := people.NewCardIndex(in)
 	var groups []focusPersonGroup

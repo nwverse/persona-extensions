@@ -38,8 +38,19 @@ func (c *Curator) holdLedgers(domains ...store.LedgerDomain) (func(), error) {
 	return rel, nil
 }
 
-// holdAllLedgers acquires on-demand leases for every lazy historical ledger domain.
+// holdAllLedgers acquires on-demand leases for every lazy historical ledger domain and hydrates
+// lazy entry evidence, MemberSummary, and serve-stripped entry cold fields for full batch passes.
 // Call both acquire and release with c.St.Lock() held.
 func (c *Curator) holdAllLedgers() (func(), error) {
-	return c.holdLedgers(store.AllLazyLedgerDomains()...)
+	rel, err := c.holdLedgers(store.AllLazyLedgerDomains()...)
+	if err != nil {
+		return func() {}, err
+	}
+	if c != nil && c.St != nil {
+		if herr := c.St.HydrateAllEntriesLocked(); herr != nil {
+			rel()
+			return func() {}, herr
+		}
+	}
+	return rel, nil
 }

@@ -861,7 +861,7 @@ func needsRehydration(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 		return true
 	}
 	for _, item := range expandEntryForHydration(st, e) {
-		for _, d := range item.ActiveDays {
+		for _, d := range st.EntryActiveDays(item) {
 			if dp := dayPrefix(d); dp != "" && !slices.Contains(r.HydratedDays, dp) {
 				return true
 			}
@@ -876,7 +876,7 @@ func needsRehydration(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 				return true
 			}
 		}
-		for _, ev := range item.Evidence {
+		for _, ev := range st.EntryEvidence(item) {
 			if dp := dayPrefix(ev.Day); dp != "" && !slices.Contains(r.HydratedDays, dp) {
 				return true
 			}
@@ -923,22 +923,23 @@ func needsRehydration(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 			return true
 		}
 	}
-	if e.Grain == entry.Abstract && len(e.Evidence) == 0 &&
-		e.MemberSummary != nil && e.MemberSummary.Ledger != nil && e.MemberSummary.Ledger.Hydrate != nil {
-		h := e.MemberSummary.Ledger.Hydrate
-		for _, dp := range h.Days {
-			if dp != "" && !slices.Contains(r.HydratedDays, dp) {
-				return true
+	if e.Grain == entry.Abstract && len(e.Evidence) == 0 {
+		if ms := st.MemberSummaryOf(e); ms != nil && ms.Ledger != nil && ms.Ledger.Hydrate != nil {
+			h := ms.Ledger.Hydrate
+			for _, dp := range h.Days {
+				if dp != "" && !slices.Contains(r.HydratedDays, dp) {
+					return true
+				}
 			}
-		}
-		for _, w := range h.Weeks {
-			if w != "" && !slices.Contains(r.HydratedWeeks, w) {
-				return true
+			for _, w := range h.Weeks {
+				if w != "" && !slices.Contains(r.HydratedWeeks, w) {
+					return true
+				}
 			}
-		}
-		for _, sc := range h.Scenes {
-			if sc != "" && !slices.Contains(r.HydratedSceneTypes, sc) {
-				return true
+			for _, sc := range h.Scenes {
+				if sc != "" && !slices.Contains(r.HydratedSceneTypes, sc) {
+					return true
+				}
 			}
 		}
 	}

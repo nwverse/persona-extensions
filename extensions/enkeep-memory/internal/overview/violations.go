@@ -138,23 +138,25 @@ func countCorrectionsInRange(st *store.State, ids []string, from, to string) (re
 				}
 			}
 		}
-		if depth == 0 && e.MemberSummary != nil && e.MemberSummary.Overview != nil {
-			for _, rk := range e.MemberSummary.Overview.CorrRefs {
-				at := strings.LastIndexByte(rk, '@')
-				if at < 0 {
-					continue
-				}
-				day := rk[at+1:]
-				if day == "" || (from != "" && day < from) || (to != "" && day > to) {
-					continue
-				}
-				if !seenRef[rk] {
-					seenRef[rk] = true
-					refs = append(refs, rk)
-				}
-				if !seenDay[day] {
-					seenDay[day] = true
-					days = append(days, day)
+		if depth == 0 {
+			if ms := st.MemberSummaryOf(e); ms != nil && ms.Overview != nil {
+				for _, rk := range ms.Overview.CorrRefs {
+					at := strings.LastIndexByte(rk, '@')
+					if at < 0 {
+						continue
+					}
+					day := rk[at+1:]
+					if day == "" || (from != "" && day < from) || (to != "" && day > to) {
+						continue
+					}
+					if !seenRef[rk] {
+						seenRef[rk] = true
+						refs = append(refs, rk)
+					}
+					if !seenDay[day] {
+						seenDay[day] = true
+						days = append(days, day)
+					}
 				}
 			}
 		}

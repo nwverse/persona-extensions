@@ -393,7 +393,7 @@ func (a *app) typesPage(t tr, st *store.State, f entry.Facet) *wire.View {
 
 // entryPage is one entry: its text (editable), facts, structure, evidence, counter-examples, members, marks and exits.
 func (a *app) entryPage(t tr, st *store.State, id string) *wire.View {
-	e := st.Entries[id]
+	e := st.HydrateEntryView(st.Entries[id])
 	if e == nil {
 		return &wire.View{Title: t.s("不见了", "Gone"), Sections: []wire.Section{{Items: []wire.Component{empty(t.s("这一条不见了", "This entry is gone"))}}}}
 	}
@@ -669,9 +669,10 @@ func (a *app) peopleCardInput(st *store.State, today string) people.Input {
 		GraphMerges: graphMerges,
 		Switches:    st.Switches,
 		Rhythm:      st.Rhythm,
-		QuoteOf:     st.QuoteOf,
-		EvidenceOf:  st.EntryEvidence,
-		QuoteHint:   st.QuoteHintLookup(),
+		QuoteOf:         st.QuoteOf,
+		EvidenceOf:      st.EntryEvidence,
+		MemberSummaryOf: st.MemberSummaryOf,
+		QuoteHint:       st.QuoteHintLookup(),
 		Today:       today,
 		Names: func(p string) string {
 			if ct := st.Contacts[p]; ct != nil && ct.Name != "" {

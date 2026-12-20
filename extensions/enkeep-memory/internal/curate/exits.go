@@ -205,7 +205,7 @@ func (c *Curator) compileExits(ctx context.Context, m model.Model, run *store.Ru
 		return cerr // stopped: nothing was rendered or written (export.Compile stops before it)
 	}
 	if c.St.S.Exits != nil && projects != nil {
-		c.St.S.Exits.Projects = projects
+		c.St.S.Exits.Projects = entry.SealKBProjects(projects)
 	}
 	if errors.Is(err, model.ErrPaused) {
 		run.Notes = append(run.Notes, "出口：模型等闸，这次沿用上一版，闸开后再写")

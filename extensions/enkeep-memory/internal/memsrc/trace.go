@@ -1847,8 +1847,8 @@ func classifyExcludedL0Trace(st *store.State, e *entry.Entry, chosenIdx *standin
 		}
 	}
 	rawEvIDs := append([]string{e.ID}, e.Members...)
-	if e.MemberSummary != nil && len(e.MemberSummary.GrandLineageIDs) > 0 {
-		rawEvIDs = append(rawEvIDs, e.MemberSummary.GrandLineageIDs...)
+	if ms := st.MemberSummaryOf(e); ms != nil && len(ms.GrandLineageIDs) > 0 {
+		rawEvIDs = append(rawEvIDs, ms.GrandLineageIDs...)
 	}
 	evIDs := expandLineageIDs(st, rawEvIDs)
 	probe := Candidate{

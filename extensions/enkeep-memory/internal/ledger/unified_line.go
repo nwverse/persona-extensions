@@ -529,7 +529,7 @@ func projectLedgerBackingWith(r *LedgerRule, st *store.State, batch *exportBatch
 	}
 	out.Facet = majorityBackingFacet(facetCounts)
 	out.Situation = shortestBackingSituation(effectiveBody, backing)
-	out.Action = shortestBackingAction(effectiveBody, backing)
+	out.Action = shortestBackingAction(st, effectiveBody, backing)
 	out.Exception = uniqueBackingException(effectiveBody, backing)
 	out.InheritedSubjects = subjects
 	out.BlockProjectScopes = blockProjectScopes
@@ -671,13 +671,13 @@ func shortestBackingSituation(ruleText string, backing []*entry.Entry) string {
 	return best
 }
 
-func shortestBackingAction(ruleText string, backing []*entry.Entry) string {
+func shortestBackingAction(st *store.State, ruleText string, backing []*entry.Entry) string {
 	best := ""
 	for _, e := range backing {
 		if e == nil || !e.Live() {
 			continue
 		}
-		action := strings.TrimSpace(e.Impact.Action)
+		action := strings.TrimSpace(st.EntryImpactAction(e))
 		if action == "" || strings.Contains(ruleText, action) {
 			continue
 		}

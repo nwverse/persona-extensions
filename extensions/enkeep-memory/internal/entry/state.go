@@ -224,6 +224,30 @@ type KBProject struct {
 	Dirs    []string `json:"dirs,omitempty"`
 }
 
+// SealKBProjects returns a capacity-clipped immutable copy of in (including each project's Aliases
+// and Dirs slices) so callers can share the slice zero-copy across projections and caches without
+// risking append aliasing.
+func SealKBProjects(in []KBProject) []KBProject {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]KBProject, len(in))
+	for i, p := range in {
+		if len(p.Aliases) > 0 {
+			p.Aliases = slices.Clip(slices.Clone(p.Aliases))
+		} else {
+			p.Aliases = nil
+		}
+		if len(p.Dirs) > 0 {
+			p.Dirs = slices.Clip(slices.Clone(p.Dirs))
+		} else {
+			p.Dirs = nil
+		}
+		out[i] = p
+	}
+	return slices.Clip(out)
+}
+
 // Adoption is the hub's answer on one exit.
 type Adoption struct {
 	Hash      string `json:"hash"`

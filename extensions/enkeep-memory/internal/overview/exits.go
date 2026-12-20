@@ -389,7 +389,7 @@ func expandedCoveredIDs(st *store.State, p *Pattern) []string {
 						if m.Live() {
 							add(mid)
 						}
-					} else if e.MemberSummary != nil && !slices.Contains(e.MemberSummary.DeadMembers, mid) {
+					} else if ms := st.MemberSummaryOf(e); ms != nil && !slices.Contains(ms.DeadMembers, mid) {
 						add(mid)
 					}
 				}

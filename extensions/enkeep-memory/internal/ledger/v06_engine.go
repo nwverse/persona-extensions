@@ -557,10 +557,11 @@ func hasDistinctCrossDomainEvents(st *store.State, items []*entry.Entry, classRo
 		if item == nil {
 			continue
 		}
-		if item.Grain == entry.Abstract && len(item.Evidence) == 0 &&
-			item.MemberSummary != nil && item.MemberSummary.Ledger != nil && item.MemberSummary.Ledger.Hydrate != nil {
-			for _, de := range item.MemberSummary.Ledger.Hydrate.DomainEvents {
-				record(de.Key, de.Domain)
+		if item.Grain == entry.Abstract && len(item.Evidence) == 0 {
+			if ms := st.MemberSummaryOf(item); ms != nil && ms.Ledger != nil && ms.Ledger.Hydrate != nil {
+				for _, de := range ms.Ledger.Hydrate.DomainEvents {
+					record(de.Key, de.Domain)
+				}
 			}
 		}
 		if isClassRoot[item.ID] && item.Grain == entry.Class && len(item.Evidence) == 0 {
@@ -667,7 +668,7 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 	}
 
 	for _, item := range expanded {
-		for _, d := range item.ActiveDays {
+		for _, d := range st.EntryActiveDays(item) {
 			addDay(d)
 		}
 		addDay(item.First)
@@ -678,7 +679,7 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 		for _, sc := range item.ObservedSceneTypes {
 			addScene(sc)
 		}
-		for _, ev := range item.Evidence {
+		for _, ev := range st.EntryEvidence(item) {
 			addDay(ev.Day)
 			hint := st.QuoteHint(ev.Ref)
 			if entry.IsOwnerQuote(ev, hint, entry.ProfileDefault) {
@@ -705,21 +706,22 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 			return true
 		})
 	}
-	if e.Grain == entry.Abstract && len(e.Evidence) == 0 &&
-		e.MemberSummary != nil && e.MemberSummary.Ledger != nil && e.MemberSummary.Ledger.Hydrate != nil {
-		h := e.MemberSummary.Ledger.Hydrate
-		for _, d := range h.Days {
-			addDay(d)
-		}
-		for _, w := range h.Weeks {
-			addWeek(w)
-		}
-		for _, sc := range h.Scenes {
-			addScene(sc)
-		}
-		for _, ws := range h.Workspaces {
-			if ws != "" {
-				workspaces[ws] = true
+	if e.Grain == entry.Abstract && len(e.Evidence) == 0 {
+		if ms := st.MemberSummaryOf(e); ms != nil && ms.Ledger != nil && ms.Ledger.Hydrate != nil {
+			h := ms.Ledger.Hydrate
+			for _, d := range h.Days {
+				addDay(d)
+			}
+			for _, w := range h.Weeks {
+				addWeek(w)
+			}
+			for _, sc := range h.Scenes {
+				addScene(sc)
+			}
+			for _, ws := range h.Workspaces {
+				if ws != "" {
+					workspaces[ws] = true
+				}
 			}
 		}
 	}
@@ -744,7 +746,7 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 	// itself or on the backing entry locks the rule to grant_or_relax regardless
 	// of rollout switch state. Only when neither grants permission do we fill an
 	// empty polarity from the rule's own wording first, then the backing entry.
-	if ruleOwnHasGrantPolarity(r) || backingEntryHasGrantPolarity(e) {
+	if ruleOwnHasGrantPolarity(r) || backingEntryHasGrantPolarity(st, e) {
 		r.PermissionPolarity = PermissionGrantOrRelax
 	} else if strings.TrimSpace(r.PermissionPolarity) == "" {
 		if rulePol := classifyRuleOwnNonGrantPolarity(r); rulePol != "" {
@@ -963,11 +965,12 @@ func hydrateRuleWithIndex(r *LedgerRule, st *store.State, idx *backingEntryIndex
 				return true
 			})
 		}
-		if e.Grain == entry.Abstract && len(e.Evidence) == 0 &&
-			e.MemberSummary != nil && e.MemberSummary.Ledger != nil && e.MemberSummary.Ledger.Hydrate != nil {
-			for _, ws := range e.MemberSummary.Ledger.Hydrate.Workspaces {
-				if ws != "" {
-					workspaces[ws] = true
+		if e.Grain == entry.Abstract && len(e.Evidence) == 0 {
+			if ms := st.MemberSummaryOf(e); ms != nil && ms.Ledger != nil && ms.Ledger.Hydrate != nil {
+				for _, ws := range ms.Ledger.Hydrate.Workspaces {
+					if ws != "" {
+						workspaces[ws] = true
+					}
 				}
 			}
 		}
@@ -992,7 +995,7 @@ func hydrateRuleWithIndex(r *LedgerRule, st *store.State, idx *backingEntryIndex
 	// Enforce fail-closed grant union even when roots is empty or when a weaker
 	// polarity was already stored; backfill empty polarity from the rule's own
 	// wording when Tier 1 recall is active.
-	if ruleOwnHasGrantPolarity(r) || anyBackingEntryHasGrantPolarity(roots) {
+	if ruleOwnHasGrantPolarity(r) || anyBackingEntryHasGrantPolarity(st, roots) {
 		r.PermissionPolarity = PermissionGrantOrRelax
 	} else if RecallTier1Enabled() && strings.TrimSpace(r.PermissionPolarity) == "" {
 		if pol := classifyRuleOwnNonGrantPolarity(r); pol != "" {
@@ -1072,14 +1075,14 @@ func classifyRuleOwnNonGrantPolarity(r *LedgerRule) string {
 	return ""
 }
 
-func backingEntryHasGrantPolarity(e *entry.Entry) bool {
+func backingEntryHasGrantPolarity(st *store.State, e *entry.Entry) bool {
 	if e == nil {
 		return false
 	}
 	if entry.ClassifyEntryPermissionPolarity(e, "") == PermissionGrantOrRelax {
 		return true
 	}
-	for _, field := range []string{e.Exception, e.Situation, e.Impact.Action} {
+	for _, field := range []string{e.Exception, e.Situation, st.EntryImpactAction(e)} {
 		if strings.TrimSpace(field) != "" && entry.ClassifyPermissionPolarity(field, "") == PermissionGrantOrRelax {
 			return true
 		}
@@ -1092,9 +1095,9 @@ func backingEntryHasGrantPolarity(e *entry.Entry) bool {
 	return false
 }
 
-func anyBackingEntryHasGrantPolarity(backing []*entry.Entry) bool {
+func anyBackingEntryHasGrantPolarity(st *store.State, backing []*entry.Entry) bool {
 	for _, e := range backing {
-		if backingEntryHasGrantPolarity(e) {
+		if backingEntryHasGrantPolarity(st, e) {
 			return true
 		}
 	}
@@ -1114,7 +1117,7 @@ func effectivePermissionPolarityWith(r *LedgerRule, st *store.State, batch *expo
 	// Fail-closed grant union across all rule text fields and all backing entries
 	// always overrides weaker stored polarity or guardrail defaults.
 	var res string
-	if ruleOwnHasGrantPolarity(r) || (st != nil && anyBackingEntryHasGrantPolarity(batch.backingEntries(r, st))) {
+	if ruleOwnHasGrantPolarity(r) || (st != nil && anyBackingEntryHasGrantPolarity(st, batch.backingEntries(r, st))) {
 		res = PermissionGrantOrRelax
 	} else {
 		res = classifyRuleOwnNonGrantPolarity(r)
@@ -1462,18 +1465,19 @@ func collectRuleProvenanceWith(r *LedgerRule, st *store.State, batch *exportBatc
 		}
 		for _, item := range expandEntryForHydration(st, root) {
 			allExpanded = append(allExpanded, item)
-			for _, d := range item.ActiveDays {
+			for _, d := range st.EntryActiveDays(item) {
 				if dp := dayPrefix(d); dp != "" {
 					leafDays[dp] = true
 					addPair(item.ID, dp)
 				}
 			}
-			for _, w := range item.ObservedUserWeeks {
+			obsWeeks, obsScenes := st.EntryObservedProvenance(item)
+			for _, w := range obsWeeks {
 				if w = strings.TrimSpace(w); w != "" {
 					leafWeeks[w] = true
 				}
 			}
-			for _, sc := range item.ObservedSceneTypes {
+			for _, sc := range obsScenes {
 				if sc = strings.TrimSpace(sc); sc != "" {
 					leafScenes[sc] = true
 				}
@@ -1549,37 +1553,38 @@ func collectRuleProvenanceWith(r *LedgerRule, st *store.State, batch *exportBatc
 				return true
 			})
 		}
-		if root.Grain == entry.Abstract && len(root.Evidence) == 0 &&
-			root.MemberSummary != nil && root.MemberSummary.Ledger != nil && root.MemberSummary.Ledger.Hydrate != nil {
-			h := root.MemberSummary.Ledger.Hydrate
-			for _, w := range h.Weeks {
-				if w = strings.TrimSpace(w); w != "" {
-					leafWeeks[w] = true
+		if root.Grain == entry.Abstract && len(root.Evidence) == 0 {
+			if ms := st.MemberSummaryOf(root); ms != nil && ms.Ledger != nil && ms.Ledger.Hydrate != nil {
+				h := ms.Ledger.Hydrate
+				for _, w := range h.Weeks {
+					if w = strings.TrimSpace(w); w != "" {
+						leafWeeks[w] = true
+					}
 				}
-			}
-			for _, sc := range h.Scenes {
-				if sc = strings.TrimSpace(sc); sc != "" {
-					leafScenes[sc] = true
+				for _, sc := range h.Scenes {
+					if sc = strings.TrimSpace(sc); sc != "" {
+						leafScenes[sc] = true
+					}
 				}
-			}
-			p.NonS6UserQuotes += h.NonS6Quotes
-			if h.HighStart {
-				p.HighStart = true
-			}
-			for _, qid := range h.QuoteIDs {
-				if len(p.QuoteIDs) < MaxPromotionQuoteIDs {
-					p.QuoteIDs = addUnique(p.QuoteIDs, qid)
+				p.NonS6UserQuotes += h.NonS6Quotes
+				if h.HighStart {
+					p.HighStart = true
 				}
-			}
-			for _, pair := range h.DayPairs {
-				eventPairs[pair] = true
-				if _, dp, ok := strings.Cut(pair, "|"); ok && dp != "" {
-					leafDays[dp] = true
+				for _, qid := range h.QuoteIDs {
+					if len(p.QuoteIDs) < MaxPromotionQuoteIDs {
+						p.QuoteIDs = addUnique(p.QuoteIDs, qid)
+					}
 				}
-			}
-			for _, ws := range h.Workspaces {
-				if ws != "" {
-					workspaces[ws] = true
+				for _, pair := range h.DayPairs {
+					eventPairs[pair] = true
+					if _, dp, ok := strings.Cut(pair, "|"); ok && dp != "" {
+						leafDays[dp] = true
+					}
+				}
+				for _, ws := range h.Workspaces {
+					if ws != "" {
+						workspaces[ws] = true
+					}
 				}
 			}
 		}

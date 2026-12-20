@@ -1,8 +1,11 @@
 package store
 
 import (
+	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -145,6 +148,199 @@ func writeColdEntriesIndex(w io.Writer, recs []coldEntriesIndexRecord) error {
 	return err
 }
 
+// writeSparseEntriesIndexFile atomically writes an EKIX sparse binary index file to path,
+// returning its committed byte length and hex sha256 digest.
+func writeSparseEntriesIndexFile(path string, recs []coldEntriesIndexRecord) (int64, string, error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return 0, "", err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return 0, "", err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	bw := bufio.NewWriterSize(tmp, 64*1024)
+	h := sha256.New()
+	cw := &countingHashWriter{w: bw, h: h}
+	if err := writeColdEntriesIndex(cw, recs); err != nil {
+		_ = tmp.Close()
+		return 0, "", err
+	}
+	if err := bw.Flush(); err != nil {
+		_ = tmp.Close()
+		return 0, "", err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return 0, "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return 0, "", err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return 0, "", err
+	}
+	return cw.n, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+type countingHashWriter struct {
+	w io.Writer
+	h io.Writer
+	n int64
+}
+
+func (c *countingHashWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	if n > 0 {
+		_, _ = c.h.Write(p[:n])
+		c.n += int64(n)
+	}
+	return n, err
+}
+
+// openSparseEntriesIndexPath opens an EKIX binary index at path and loads ONLY the compact
+// sparse block directory (one first-key per 64 records) into memory. When expectedSize >= 0,
+// the file size must match expectedSize exactly.
+func openSparseEntriesIndexPath(path string, expectedSize int64) (*os.File, []coldIndexBlock, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	fileSize := fi.Size()
+	if (expectedSize >= 0 && fileSize != expectedSize) || fileSize < coldEntriesIndexHeaderSize+coldEntriesIndexFooterSize {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("entries_index %s size mismatch (%d != %d)", filepath.Base(path), fileSize, expectedSize)
+	}
+
+	var hdr [coldEntriesIndexHeaderSize]byte
+	if n, err := f.ReadAt(hdr[:], 0); err != nil || n != len(hdr) {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("read entries_index header: %w", err)
+	}
+	if string(hdr[0:4]) != coldEntriesIndexMagic {
+		_ = f.Close()
+		return nil, nil, errors.New("invalid entries_index header magic")
+	}
+	ver := binary.LittleEndian.Uint16(hdr[4:6])
+	blkSize := binary.LittleEndian.Uint16(hdr[6:8])
+	recordCount := binary.LittleEndian.Uint32(hdr[8:12])
+	blockCount := binary.LittleEndian.Uint32(hdr[12:16])
+	if ver != coldEntriesIndexVersion || blkSize == 0 {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("unsupported entries_index version %d", ver)
+	}
+
+	var footer [coldEntriesIndexFooterSize]byte
+	if n, err := f.ReadAt(footer[:], fileSize-coldEntriesIndexFooterSize); err != nil || n != len(footer) {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("read entries_index footer: %w", err)
+	}
+	if string(footer[12:16]) != coldEntriesIndexMagic {
+		_ = f.Close()
+		return nil, nil, errors.New("invalid entries_index footer magic")
+	}
+	dirOff := int64(binary.LittleEndian.Uint64(footer[0:8]))
+	dirLen := binary.LittleEndian.Uint32(footer[8:12])
+	if dirOff < coldEntriesIndexHeaderSize || dirOff > fileSize-coldEntriesIndexFooterSize || dirLen > coldSegMaxLine || int64(dirLen) != fileSize-coldEntriesIndexFooterSize-dirOff {
+		_ = f.Close()
+		return nil, nil, errors.New("corrupt entries_index directory bounds")
+	}
+
+	if blockCount == 0 {
+		if dirLen != 0 || recordCount != 0 || dirOff != coldEntriesIndexHeaderSize {
+			_ = f.Close()
+			return nil, nil, errors.New("inconsistent empty entries_index header/footer")
+		}
+		return f, nil, nil
+	}
+	if recordCount == 0 || blockCount > recordCount || uint64(blockCount)*(coldEntriesIndexDirHdrSize+1) > uint64(dirLen) {
+		_ = f.Close()
+		return nil, nil, errors.New("invalid entries_index block or record count")
+	}
+
+	rawDir := make([]byte, dirLen)
+	if n, err := f.ReadAt(rawDir, dirOff); err != nil || n != len(rawDir) {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("read entries_index directory: %w", err)
+	}
+
+	blocks := make([]coldIndexBlock, 0, blockCount)
+	pos := 0
+	for len(blocks) < int(blockCount) {
+		if pos+coldEntriesIndexDirHdrSize > len(rawDir) {
+			_ = f.Close()
+			return nil, nil, errors.New("truncated entries_index directory entry")
+		}
+		bOff := int64(binary.LittleEndian.Uint64(rawDir[pos : pos+8]))
+		bLen := binary.LittleEndian.Uint32(rawDir[pos+8 : pos+12])
+		idLen := int(binary.LittleEndian.Uint16(rawDir[pos+12 : pos+14]))
+		pos += coldEntriesIndexDirHdrSize
+		if idLen == 0 || pos+idLen > len(rawDir) {
+			_ = f.Close()
+			return nil, nil, errors.New("truncated entries_index directory key")
+		}
+		if bOff < coldEntriesIndexHeaderSize || bOff > dirOff || bLen == 0 || bLen > coldSegMaxLine || int64(bLen) > dirOff-bOff {
+			_ = f.Close()
+			return nil, nil, errors.New("invalid entries_index block range")
+		}
+		firstID := string(rawDir[pos : pos+idLen])
+		pos += idLen
+		if len(blocks) > 0 && firstID <= blocks[len(blocks)-1].firstID {
+			_ = f.Close()
+			return nil, nil, errors.New("entries_index directory not strictly ascending")
+		}
+		blocks = append(blocks, coldIndexBlock{
+			firstID:  firstID,
+			blockOff: bOff,
+			blockLen: bLen,
+		})
+	}
+	if pos != len(rawDir) {
+		_ = f.Close()
+		return nil, nil, errors.New("trailing bytes in entries_index directory")
+	}
+	return f, blocks, nil
+}
+
+// validateSparseEntriesIndexPath verifies an EKIX binary index file's header, footer, directory,
+// optional expected byte size, and optional sha256 digest without retaining its blocks.
+func validateSparseEntriesIndexPath(path string, expectedSize int64, expectedSHA string) (uint32, error) {
+	f, blocks, err := openSparseEntriesIndexPath(path, expectedSize)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	var hdr [coldEntriesIndexHeaderSize]byte
+	if n, err := f.ReadAt(hdr[:], 0); err != nil || n != len(hdr) {
+		return 0, fmt.Errorf("read entries_index header: %w", err)
+	}
+	recordCount := binary.LittleEndian.Uint32(hdr[8:12])
+	if len(blocks) == 0 && recordCount != 0 {
+		return 0, errors.New("entries_index empty directory with nonzero record count")
+	}
+	if expectedSHA != "" {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return 0, err
+		}
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			return 0, err
+		}
+		got := hex.EncodeToString(h.Sum(nil))
+		if got != expectedSHA {
+			return 0, fmt.Errorf("entries_index %s sha256 %s != %s", filepath.Base(path), got, expectedSHA)
+		}
+	}
+	return recordCount, nil
+}
+
 // openSparseEntriesIndex opens the persisted entries_index segment and loads
 // ONLY the compact sparse block directory (one first-key per 64 entries) into
 // memory, performing zero full-segment scan.
@@ -156,107 +352,9 @@ func (c *segColdStore) openSparseEntriesIndex() (*os.File, []coldIndexBlock, err
 	if seg == nil {
 		return nil, nil, os.ErrNotExist
 	}
-	f, err := os.Open(c.path(seg))
+	f, blocks, err := openSparseEntriesIndexPath(c.path(seg), seg.Bytes)
 	if err != nil {
-		return nil, nil, err
-	}
-	fi, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, nil, err
-	}
-	fileSize := fi.Size()
-	if fileSize != seg.Bytes || fileSize < coldEntriesIndexHeaderSize+coldEntriesIndexFooterSize {
-		_ = f.Close()
-		return nil, nil, fmt.Errorf("cold tier: entries_index %s size mismatch (%d != %d)", seg.File, fileSize, seg.Bytes)
-	}
-
-	var hdr [coldEntriesIndexHeaderSize]byte
-	if n, err := f.ReadAt(hdr[:], 0); err != nil || n != len(hdr) {
-		_ = f.Close()
-		return nil, nil, fmt.Errorf("cold tier: read entries_index header: %w", err)
-	}
-	if string(hdr[0:4]) != coldEntriesIndexMagic {
-		_ = f.Close()
-		return nil, nil, errors.New("cold tier: invalid entries_index header magic")
-	}
-	ver := binary.LittleEndian.Uint16(hdr[4:6])
-	blkSize := binary.LittleEndian.Uint16(hdr[6:8])
-	recordCount := binary.LittleEndian.Uint32(hdr[8:12])
-	blockCount := binary.LittleEndian.Uint32(hdr[12:16])
-	if ver != coldEntriesIndexVersion || blkSize == 0 {
-		_ = f.Close()
-		return nil, nil, fmt.Errorf("cold tier: unsupported entries_index version %d", ver)
-	}
-
-	var footer [coldEntriesIndexFooterSize]byte
-	if n, err := f.ReadAt(footer[:], fileSize-coldEntriesIndexFooterSize); err != nil || n != len(footer) {
-		_ = f.Close()
-		return nil, nil, fmt.Errorf("cold tier: read entries_index footer: %w", err)
-	}
-	if string(footer[12:16]) != coldEntriesIndexMagic {
-		_ = f.Close()
-		return nil, nil, errors.New("cold tier: invalid entries_index footer magic")
-	}
-	dirOff := int64(binary.LittleEndian.Uint64(footer[0:8]))
-	dirLen := binary.LittleEndian.Uint32(footer[8:12])
-	if dirOff < coldEntriesIndexHeaderSize || dirOff > fileSize-coldEntriesIndexFooterSize || dirLen > coldSegMaxLine || int64(dirLen) != fileSize-coldEntriesIndexFooterSize-dirOff {
-		_ = f.Close()
-		return nil, nil, errors.New("cold tier: corrupt entries_index directory bounds")
-	}
-
-	if blockCount == 0 {
-		if dirLen != 0 || recordCount != 0 || dirOff != coldEntriesIndexHeaderSize {
-			_ = f.Close()
-			return nil, nil, errors.New("cold tier: inconsistent empty entries_index header/footer")
-		}
-		return f, nil, nil
-	}
-	if recordCount == 0 || blockCount > recordCount || uint64(blockCount)*(coldEntriesIndexDirHdrSize+1) > uint64(dirLen) {
-		_ = f.Close()
-		return nil, nil, errors.New("cold tier: invalid entries_index block or record count")
-	}
-
-	rawDir := make([]byte, dirLen)
-	if n, err := f.ReadAt(rawDir, dirOff); err != nil || n != len(rawDir) {
-		_ = f.Close()
-		return nil, nil, fmt.Errorf("cold tier: read entries_index directory: %w", err)
-	}
-
-	blocks := make([]coldIndexBlock, 0, blockCount)
-	pos := 0
-	for len(blocks) < int(blockCount) {
-		if pos+coldEntriesIndexDirHdrSize > len(rawDir) {
-			_ = f.Close()
-			return nil, nil, errors.New("cold tier: truncated entries_index directory entry")
-		}
-		bOff := int64(binary.LittleEndian.Uint64(rawDir[pos : pos+8]))
-		bLen := binary.LittleEndian.Uint32(rawDir[pos+8 : pos+12])
-		idLen := int(binary.LittleEndian.Uint16(rawDir[pos+12 : pos+14]))
-		pos += coldEntriesIndexDirHdrSize
-		if idLen == 0 || pos+idLen > len(rawDir) {
-			_ = f.Close()
-			return nil, nil, errors.New("cold tier: truncated entries_index directory key")
-		}
-		if bOff < coldEntriesIndexHeaderSize || bOff > dirOff || bLen == 0 || bLen > coldSegMaxLine || int64(bLen) > dirOff-bOff {
-			_ = f.Close()
-			return nil, nil, errors.New("cold tier: invalid entries_index block range")
-		}
-		firstID := string(rawDir[pos : pos+idLen])
-		pos += idLen
-		if len(blocks) > 0 && firstID <= blocks[len(blocks)-1].firstID {
-			_ = f.Close()
-			return nil, nil, errors.New("cold tier: entries_index directory not strictly ascending")
-		}
-		blocks = append(blocks, coldIndexBlock{
-			firstID:  firstID,
-			blockOff: bOff,
-			blockLen: bLen,
-		})
-	}
-	if pos != len(rawDir) {
-		_ = f.Close()
-		return nil, nil, errors.New("cold tier: trailing bytes in entries_index directory")
+		return nil, nil, fmt.Errorf("cold tier: %w", err)
 	}
 	return f, blocks, nil
 }

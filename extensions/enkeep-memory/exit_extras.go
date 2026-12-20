@@ -157,6 +157,22 @@ func attachScopedClaimsCachesForMode(st *store.State, claimsIn *sharedClaimsInpu
 	if cp.HotLookup == nil && st != nil {
 		cp.HotLookup = store.HotEntryLookup(st)
 	}
+	if st != nil && st.HasLazyEvidence() {
+		if cp.ClaimsReadable == nil {
+			cp.ClaimsReadable = st.ClaimsReadable
+		}
+		if cp.EntryEvidence == nil {
+			cp.EntryEvidence = st.EntryEvidence
+		}
+	}
+	if st != nil && st.HasLazyMemberSummary() {
+		if cp.MemberSummaryOf == nil {
+			cp.MemberSummaryOf = st.MemberSummaryOf
+		}
+		if cp.MemberSummaryMeta == nil {
+			cp.MemberSummaryMeta = st.EntryColdClaimsMeta
+		}
+	}
 	var releaseLC func()
 	if needLookup {
 		var lc *store.EntryLookupCache
@@ -186,18 +202,20 @@ func attachScopedClaimsCachesForMode(st *store.State, claimsIn *sharedClaimsInpu
 // builds from the state.
 func offlinePeopleInputWithClaims(st *store.State, today string, claimsIn sharedClaimsInput, audit *people.ClaimsFilterAudit) people.Input {
 	return people.Input{
-		Entries:       st.Entries,
-		Contacts:      st.Contacts,
-		Merges:        st.PersonMerges,
-		GraphMerges:   graph.PersonMergesFromGraph(st),
-		Switches:      st.Switches,
-		Rhythm:        st.Rhythm,
-		QuoteOf:       st.QuoteOf,
-		QuoteHint:     st.QuoteHintLookup(),
-		Today:         today,
-		ColdForPerson: st.ColdEntriesForPerson,
-		ColdEntryByID: coldEntryLookupForClaims(st, claimsIn),
-		ClaimsSource:  claimsIn.Source,
+		Entries:         st.Entries,
+		Contacts:        st.Contacts,
+		Merges:          st.PersonMerges,
+		GraphMerges:     graph.PersonMergesFromGraph(st),
+		Switches:        st.Switches,
+		Rhythm:          st.Rhythm,
+		QuoteOf:         st.QuoteOf,
+		EvidenceOf:      st.EntryEvidence,
+		MemberSummaryOf: st.MemberSummaryOf,
+		QuoteHint:       st.QuoteHintLookup(),
+		Today:           today,
+		ColdForPerson:   st.ColdEntriesForPerson,
+		ColdEntryByID:   coldEntryLookupForClaims(st, claimsIn),
+		ClaimsSource:    claimsIn.Source,
 		ClaimsBase:    claimsIn.Base,
 		ClaimsAudit:   audit,
 	}
@@ -449,18 +467,34 @@ func buildSharedClaimsInputWithStat(
 			}
 		}
 	}
+	var readable func(*entry.Entry, *entry.Claims) (bool, string)
+	var entryEv func(*entry.Entry) []entry.Evidence
+	var msOf func(*entry.Entry) *entry.MemberSummary
+	var msMeta func(*entry.Entry) (int, int)
+	if st != nil && st.HasLazyEvidence() {
+		readable = st.ClaimsReadable
+		entryEv = st.EntryEvidence
+	}
+	if st != nil && st.HasLazyMemberSummary() {
+		msOf = st.MemberSummaryOf
+		msMeta = st.EntryColdClaimsMeta
+	}
 	if out.Mode != curate.ClaimsReadOn {
 		out.Source = &exitline.ClaimsSource{
-			Mode:             out.Mode,
-			Lookup:           lookup,
-			HotLookup:        store.HotEntryLookup(st),
-			LookupUncached:   lookup != nil,
-			GroupOf:          settle.DefaultCorrectionGroupID,
-			KnownProjects:    known,
-			KnownProjectSet:  knownSet,
-			MainSpaceNames:   mains,
-			MainSpaceNameSet: mainSet,
-			TodoClosed:       todoClosed,
+			Mode:              out.Mode,
+			Lookup:            lookup,
+			HotLookup:         store.HotEntryLookup(st),
+			LookupUncached:    lookup != nil,
+			GroupOf:           settle.DefaultCorrectionGroupID,
+			KnownProjects:     known,
+			KnownProjectSet:   knownSet,
+			MainSpaceNames:    mains,
+			MainSpaceNameSet:  mainSet,
+			TodoClosed:        todoClosed,
+			ClaimsReadable:    readable,
+			EntryEvidence:     entryEv,
+			MemberSummaryOf:   msOf,
+			MemberSummaryMeta: msMeta,
 		}
 		return out
 	}
@@ -479,6 +513,10 @@ func buildSharedClaimsInputWithStat(
 		MainSpaceNames:     mains,
 		MainSpaceNameSet:   mainSet,
 		TodoClosed:         todoClosed,
+		ClaimsReadable:     readable,
+		EntryEvidence:      entryEv,
+		MemberSummaryOf:    msOf,
+		MemberSummaryMeta:  msMeta,
 	}
 	return out
 }
@@ -518,18 +556,34 @@ func buildSharedClaimsInputFromLog(
 		CorrectionsLoaded:  true,
 		CorrectionsVersion: ver,
 	}
+	var readable func(*entry.Entry, *entry.Claims) (bool, string)
+	var entryEv func(*entry.Entry) []entry.Evidence
+	var msOf func(*entry.Entry) *entry.MemberSummary
+	var msMeta func(*entry.Entry) (int, int)
+	if st != nil && st.HasLazyEvidence() {
+		readable = st.ClaimsReadable
+		entryEv = st.EntryEvidence
+	}
+	if st != nil && st.HasLazyMemberSummary() {
+		msOf = st.MemberSummaryOf
+		msMeta = st.EntryColdClaimsMeta
+	}
 	if mode != curate.ClaimsReadOn {
 		out.Source = &exitline.ClaimsSource{
-			Mode:             mode,
-			Lookup:           lookup,
-			HotLookup:        store.HotEntryLookup(st),
-			LookupUncached:   lookup != nil,
-			GroupOf:          settle.DefaultCorrectionGroupID,
-			KnownProjects:    known,
-			KnownProjectSet:  knownSet,
-			MainSpaceNames:   mains,
-			MainSpaceNameSet: mainSet,
-			TodoClosed:       todoClosed,
+			Mode:              mode,
+			Lookup:            lookup,
+			HotLookup:         store.HotEntryLookup(st),
+			LookupUncached:    lookup != nil,
+			GroupOf:           settle.DefaultCorrectionGroupID,
+			KnownProjects:     known,
+			KnownProjectSet:   knownSet,
+			MainSpaceNames:    mains,
+			MainSpaceNameSet:  mainSet,
+			TodoClosed:        todoClosed,
+			ClaimsReadable:    readable,
+			EntryEvidence:     entryEv,
+			MemberSummaryOf:   msOf,
+			MemberSummaryMeta: msMeta,
 		}
 		return out
 	}
@@ -548,6 +602,10 @@ func buildSharedClaimsInputFromLog(
 		MainSpaceNames:     mains,
 		MainSpaceNameSet:   mainSet,
 		TodoClosed:         todoClosed,
+		ClaimsReadable:     readable,
+		EntryEvidence:      entryEv,
+		MemberSummaryOf:    msOf,
+		MemberSummaryMeta:  msMeta,
 	}
 	return out
 }

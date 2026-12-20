@@ -1014,7 +1014,7 @@ func (c *Curator) cardInput(today string) people.Input {
 	due, overdue := CommitmentsDue(s, today)
 	in := people.Input{Entries: s.Entries, Contacts: s.Contacts, Merges: s.PersonMerges, Switches: s.Switches, Rhythm: s.Rhythm,
 		Today: today, Names: func(p string) string { return c.personName(speaker.PersonID(p)) },
-		QuoteOf: s.QuoteOf, EvidenceOf: s.EntryEvidence, QuoteHint: s.QuoteHintLookup(), ColdForPerson: s.ColdEntriesForPerson, ColdEntryByID: s.ColdEntryByID,
+		QuoteOf: s.QuoteOf, EvidenceOf: s.EntryEvidence, MemberSummaryOf: s.MemberSummaryOf, QuoteHint: s.QuoteHintLookup(), ColdForPerson: s.ColdEntriesForPerson, ColdEntryByID: s.ColdEntryByID,
 		Due: map[string]bool{}, Overdue: map[string]bool{}}
 	if s.Graph == nil {
 		if gh := s.GraphHotIndex(); gh != nil {

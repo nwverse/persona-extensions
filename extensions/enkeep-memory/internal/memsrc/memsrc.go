@@ -1872,11 +1872,13 @@ func tagged(st *store.State, e *entry.Entry, depth int) bool {
 	if len(e.Members) == 0 || depth > 2 {
 		return e.Tagged
 	}
-	if depth == 0 && e.MemberSummary != nil {
-		if e.MemberSummary.Resolved > 0 {
-			return e.MemberSummary.AllTagged
+	if depth == 0 {
+		if ms := st.MemberSummaryOf(e); ms != nil {
+			if ms.Resolved > 0 {
+				return ms.AllTagged
+			}
+			return e.Tagged
 		}
-		return e.Tagged
 	}
 	n := 0
 	for _, id := range e.Members {
@@ -2064,10 +2066,15 @@ func backfill(st *store.State, e *entry.Entry, depth int) ([]string, string) {
 		}
 	}
 	if !workMethod && depth < 2 {
-		if depth == 0 && e.MemberSummary != nil {
-			add(e.MemberSummary.BackfillCats)
+		if ms := func() *entry.MemberSummary {
+			if depth == 0 {
+				return st.MemberSummaryOf(e)
+			}
+			return nil
+		}(); ms != nil {
+			add(ms.BackfillCats)
 			if space == "" {
-				space = e.MemberSummary.BackfillSpace
+				space = ms.BackfillSpace
 			}
 		} else {
 			for _, id := range e.Members {
@@ -2626,12 +2633,13 @@ func subjectsWithCtxOpts(st *store.State, e *entry.Entry, allowRecallEnrichment 
 			e.EffectiveMemoryClass() == entry.ClassEnvProcedure ||
 			checkOpsRunbook()
 		if needEnrich {
-			body := recall.Head(e) + " " + e.Exception + " " + e.Object + " " + e.Pitfall + " " + e.Fix
+			pitfall, fix := st.EntryPitfallFix(e)
+			body := recall.Head(e) + " " + e.Exception + " " + e.Object + " " + pitfall + " " + fix
 			if deepRecallSubjects {
 				// Stable behavior and substantive world entries often carry their
 				// strongest retrieval identifiers in the concrete action/situation
 				// fields rather than in Object or Impact.Object alone.
-				body += " " + e.Situation + " " + e.Choice + " " + e.Impact.Action + " " + e.Impact.Object
+				body += " " + e.Situation + " " + e.Choice + " " + st.EntryImpactAction(e) + " " + e.Impact.Object
 			}
 			enrichUserOwnedSubjects(body, add)
 		}

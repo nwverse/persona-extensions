@@ -1585,7 +1585,7 @@ func (s *Store) retierLocked(asOf string) error {
 
 	coldEntries := make([]*entry.Entry, 0, len(sel.Cold))
 	for _, id := range sel.Cold {
-		s.HydrateEntryEvidenceLocked(id)
+		s.HydrateEntryFullLocked(id)
 		e := s.S.Entries[id]
 		coldEntries = append(coldEntries, e)
 		man.Counts.Entries++

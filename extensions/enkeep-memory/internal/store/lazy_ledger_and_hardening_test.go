@@ -180,55 +180,19 @@ func TestSplitFourNewLedgers_MigrateVerifyRehydrateAndLegacyUpgrade(t *testing.T
 		t.Fatalf("rehydrated run report lost: %+v", reopened.S.Runs)
 	}
 
-	// Simulate an earlier v3 split directory (min_reader_version=3) where the 4 new sidecars
-	// are absent from split-manifest.json and still live inline inside state.json, then verify
-	// seamless upgrade to min_reader_version=4 and lossless state-rehydrate rollback.
+	// Rehydrate to a genuine v3 split directory (min_reader_version=3) where entries and the 4 v4
+	// ledgers live inline inside state.json, then verify seamless upgrade to SplitReaderVersion (v5)
+	// and lossless state-rehydrate rollback.
 	reopened.Lock()
 	if _, err := reopened.MigrateToSplit(SplitMigrateOptions{}); err != nil {
 		reopened.Unlock()
 		t.Fatal(err)
 	}
 	reopened.Unlock()
+	_ = reopened.Close()
 
-	var legacyCore map[string]any
-	coreBytes, err := os.ReadFile(filepath.Join(dir, "state.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(coreBytes, &legacyCore); err != nil {
-		t.Fatal(err)
-	}
-	legacyCore["min_reader_version"] = float64(SplitLegacyReaderVersion)
-	legacyCore["rejections"] = reopened.S.Rejections
-	legacyCore["proposals"] = reopened.S.Proposals
-	legacyCore["digests"] = reopened.S.Digests
-	legacyCore["usage"] = reopened.S.Usage
-	legacyCore["funnel"] = reopened.S.Funnel
-	legacyCore["samples"] = reopened.S.Samples
-	legacyCore["readings"] = reopened.S.Readings
-	legacyCore["speaker_checks"] = reopened.S.SpeakerChecks
-	patchedCore, err := json.Marshal(legacyCore)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeAtomic(filepath.Join(dir, "state.json"), patchedCore); err != nil {
-		t.Fatal(err)
-	}
-	manRaw, err = os.ReadFile(filepath.Join(dir, SplitManifestName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(manRaw, &man); err != nil {
-		t.Fatal(err)
-	}
-	man.MinReaderVersion = SplitLegacyReaderVersion
-	for _, rel := range []string{LedgerRejectionsFile, LedgerProposalsFile, LedgerDigestsFile, LedgerTelemetryFile} {
-		_ = os.Remove(splitPath(dir, rel))
-		delete(man.Files, rel)
-	}
-	manBytes, _ := json.Marshal(man)
-	if err := writeAtomic(filepath.Join(dir, SplitManifestName), manBytes); err != nil {
-		t.Fatal(err)
+	if _, err := RehydrateSplitWithOptions(dir, SplitRehydrateOptions{TargetVersion: SplitV3ReaderVersion}); err != nil {
+		t.Fatalf("RehydrateSplitWithOptions v3: %v", err)
 	}
 
 	// verifySplitStateStreaming must accept the legacy v3 inline directory before upgrade.
@@ -664,6 +628,11 @@ func TestSplitHardening_DirtyRecordingsAbortCancelAndUnsortedFallbackMark(t *tes
 		t.Fatal(err)
 	}
 	st3.Unlock()
+	_ = st3.Close()
+	// Rehydrate to v4 so state.json carries inline entries and exercises the unsorted-key fallback verifier.
+	if _, err := RehydrateSplitWithOptions(dir3, SplitRehydrateOptions{TargetVersion: SplitV4ReaderVersion}); err != nil {
+		t.Fatalf("RehydrateSplitWithOptions v4: %v", err)
+	}
 
 	coreRaw, err := os.ReadFile(filepath.Join(dir3, "state.json"))
 	if err != nil {

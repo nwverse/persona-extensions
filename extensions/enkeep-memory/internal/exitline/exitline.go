@@ -1669,6 +1669,10 @@ func claimsReadingCacheKey(src *ClaimsSource, id string, entries []*entry.Entry,
 		if e.MemberSummary != nil {
 			b = appendCacheKeyInt(b, e.MemberSummary.ColdClaimsVersion)
 			b = appendCacheKeyInt(b, len(e.MemberSummary.ColdClaims))
+		} else if src != nil && src.MemberSummaryMeta != nil {
+			ver, cnt := src.MemberSummaryMeta(e)
+			b = appendCacheKeyInt(b, ver)
+			b = appendCacheKeyInt(b, cnt)
 		}
 		nonNil++
 	}
@@ -1736,6 +1740,42 @@ type ClaimsSource struct {
 	// EntryEvidence optionally loads complete evidence on demand when Claims
 	// is missing or unreadable and the legacy fallback path runs.
 	EntryEvidence func(*entry.Entry) []entry.Evidence
+	// MemberSummaryOf optionally resolves a lazily released MemberSummary from
+	// disk/transient cache when e.MemberSummary is nil in serve mode.
+	MemberSummaryOf func(*entry.Entry) *entry.MemberSummary
+	// MemberSummaryMeta optionally returns (ColdClaimsVersion, len(ColdClaims))
+	// in O(1) without disk I/O for cache keying and readiness checks.
+	MemberSummaryMeta func(*entry.Entry) (int, int)
+}
+
+func (s *ClaimsSource) memberSummaryOf(e *entry.Entry) *entry.MemberSummary {
+	if e == nil {
+		return nil
+	}
+	if e.MemberSummary != nil {
+		return e.MemberSummary
+	}
+	if s != nil && s.MemberSummaryOf != nil {
+		return s.MemberSummaryOf(e)
+	}
+	return nil
+}
+
+func (s *ClaimsSource) coldClaimsReady(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	if e.MemberSummary != nil {
+		return e.MemberSummary.ColdClaimsReady()
+	}
+	if s != nil && s.MemberSummaryMeta != nil {
+		ver, _ := s.MemberSummaryMeta(e)
+		return ver == entry.ColdClaimsSummaryVersion
+	}
+	if ms := s.memberSummaryOf(e); ms != nil {
+		return ms.ColdClaimsReady()
+	}
+	return false
 }
 
 // AttachCarrierAliases is the single entry point for adding resolved carrier
@@ -2220,11 +2260,15 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 		}
 	}
 
+	var msOf func(*entry.Entry) *entry.MemberSummary
+	if src != nil {
+		msOf = src.MemberSummaryOf
+	}
 	// Contract flattened class/abstract + member lists so a member covered by a
 	// container present in live is evaluated only under its container (inheriting
 	// container exclusions) and never a second time bare.
 	if len(live) > 1 {
-		live = settle.ContractTopEntriesWithHotLookup(live, rawLookup, rawHotLookup)
+		live = settle.ContractTopEntriesWithMemberSummary(live, rawLookup, rawHotLookup, msOf)
 	}
 
 	if len(live) == 1 && len(deadMembers) == 0 && (strings.TrimSpace(id) == "" || strings.TrimSpace(id) == strings.TrimSpace(live[0].ID)) {
@@ -2242,7 +2286,7 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 		if id != "" {
 			entryCtx.ID = id
 		}
-		if settle.EntryIsMemberContainer(e) && (rawLookup != nil || rawHotLookup != nil || e.MemberSummary.ColdClaimsReady()) {
+		if settle.EntryIsMemberContainer(e) && (rawLookup != nil || rawHotLookup != nil || src.coldClaimsReady(e)) {
 			var childCorr func(string) []settle.ClaimsCorrection
 			if selectCorr != nil {
 				rootID := strings.TrimSpace(e.ID)
@@ -2256,7 +2300,7 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 			// A class/abstract container is read exclusively from its members
 			// (never from its own entry-level fields), using the same depth and
 			// cycle-detection contract as multi-entry carriers.
-			members := settle.BuildContractMembersWithHotLookup([]*entry.Entry{e}, rawLookup, rawHotLookup, childCorr, entry.ClaimBirthChannel, true)
+			members := settle.BuildContractMembersWithMemberSummary([]*entry.Entry{e}, rawLookup, rawHotLookup, msOf, childCorr, entry.ClaimBirthChannel, true)
 			return ResolvedReading{
 				Reading:             settle.ReadClaimsMembers(members, entryCtx),
 				Corrections:         ownCorr,
@@ -2280,7 +2324,7 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 		ctx.Corrections = ownCorr
 	}
 	ctx.ID = id
-	members := settle.BuildContractMembersWithHotLookup(live, rawLookup, rawHotLookup, selectCorr, entry.ClaimBirthChannel, true)
+	members := settle.BuildContractMembersWithMemberSummary(live, rawLookup, rawHotLookup, msOf, selectCorr, entry.ClaimBirthChannel, true)
 	if len(deadMembers) > 0 {
 		members = append(members, deadMembers...)
 	}

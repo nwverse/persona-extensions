@@ -1515,9 +1515,11 @@ func knownProjectsForPattern(st *store.State, live []string) []string {
 			for _, pr := range projects(e) {
 				add(pr)
 			}
-			if depth == 0 && e.MemberSummary != nil && e.MemberSummary.Overview != nil {
-				for _, pt := range e.MemberSummary.Overview.Projects {
-					add(pt.Name)
+			if depth == 0 {
+				if ms := st.MemberSummaryOf(e); ms != nil && ms.Overview != nil {
+					for _, pt := range ms.Overview.Projects {
+						add(pt.Name)
+					}
 				}
 			}
 			if depth >= 2 {

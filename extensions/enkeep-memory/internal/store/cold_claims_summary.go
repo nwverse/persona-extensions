@@ -578,7 +578,11 @@ func (s *Store) reconcileDirtyColdClaimsLocked() {
 
 	var toInvalidate []string
 	for id, e := range s.S.Entries {
-		if e == nil || e.MemberSummary == nil || e.MemberSummary.ColdClaimsVersion == 0 {
+		if e == nil || s.S.EntryColdClaimsVersion(e) == 0 {
+			continue
+		}
+		ms := s.S.MemberSummaryOf(e)
+		if ms == nil || ms.ColdClaimsVersion == 0 {
 			continue
 		}
 		if dirty[id] {
@@ -593,9 +597,9 @@ func (s *Store) reconcileDirtyColdClaimsLocked() {
 				}
 			}
 			drifted := false
-			covered := make(map[string]bool, len(e.MemberSummary.ColdClaims))
-			for i := range e.MemberSummary.ColdClaims {
-				ref := e.MemberSummary.ColdClaims[i].MemberRefID()
+			covered := make(map[string]bool, len(ms.ColdClaims))
+			for i := range ms.ColdClaims {
+				ref := ms.ColdClaims[i].MemberRefID()
 				if ref == "" || !memberSet[ref] {
 					drifted = true
 					break
@@ -619,7 +623,7 @@ func (s *Store) reconcileDirtyColdClaimsLocked() {
 				continue
 			}
 		}
-		if coldClaimTreeIntersects(e.MemberSummary.ColdClaims, dirty, s.S.Entries) {
+		if coldClaimTreeIntersects(ms.ColdClaims, dirty, s.S.Entries) {
 			toInvalidate = append(toInvalidate, id)
 			continue
 		}
@@ -796,7 +800,7 @@ func backfillColdClaimsWithMutator(st *State, opts BackfillColdClaimsOptions, mu
 			continue
 		}
 		if !containerNeedsColdClaimsSummary(e, hot, st.Entries) {
-			if e.MemberSummary != nil && (e.MemberSummary.ColdClaimsVersion != 0 || len(e.MemberSummary.ColdClaims) > 0) {
+			if st.EntryColdClaimsVersion(e) != 0 || st.EntryColdClaimsLen(e) > 0 {
 				rep.ContainersCleared++
 				if !opts.DryRun {
 					target := e
@@ -810,7 +814,7 @@ func backfillColdClaimsWithMutator(st *State, opts BackfillColdClaimsOptions, mu
 		}
 
 		rep.ContainersEligible++
-		if !opts.Force && e.MemberSummary.ColdClaimsReady() {
+		if !opts.Force && st.EntryColdClaimsReady(e) {
 			rep.ContainersAlreadyReady++
 			continue
 		}
@@ -819,9 +823,10 @@ func backfillColdClaimsWithMutator(st *State, opts BackfillColdClaimsOptions, mu
 		if len(coldClaims) > 0 {
 			coldClaims = internColdClaims(coldClaims)
 		}
-		unchanged := e.MemberSummary != nil &&
-			e.MemberSummary.ColdClaimsVersion == entry.ColdClaimsSummaryVersion &&
-			entry.ColdClaimMembersEqual(e.MemberSummary.ColdClaims, coldClaims)
+		curMS := st.MemberSummaryOf(e)
+		unchanged := curMS != nil &&
+			curMS.ColdClaimsVersion == entry.ColdClaimsSummaryVersion &&
+			entry.ColdClaimMembersEqual(curMS.ColdClaims, coldClaims)
 		if unchanged {
 			rep.ContainersAlreadyReady++
 			continue

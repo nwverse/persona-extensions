@@ -65,7 +65,7 @@ func (s *Store) materializeMemberSummariesLocked(hot map[string]bool) {
 			continue
 		}
 		if !hasColdMemberOrCounterWith(lookup, hot, e) && !containerNeedsColdClaimsSummary(e, hot, st.Entries) {
-			if e.MemberSummary != nil {
+			if st.HasMemberSummary(e) {
 				s.MutateEntry(id).MemberSummary = nil
 			}
 			continue
@@ -74,7 +74,7 @@ func (s *Store) materializeMemberSummariesLocked(hot map[string]bool) {
 		if ms != nil && !ms.IsEmpty() {
 			internMemberSummary(ms)
 			s.MutateEntry(id).MemberSummary = ms
-		} else if e.MemberSummary != nil {
+		} else if st.HasMemberSummary(e) {
 			s.MutateEntry(id).MemberSummary = nil
 		}
 	}
@@ -87,7 +87,7 @@ func (s *Store) clearMemberSummariesLocked() {
 		return
 	}
 	for id, e := range s.S.Entries {
-		if e != nil && e.MemberSummary != nil {
+		if e != nil && s.S.HasMemberSummary(e) {
 			s.MutateEntry(id).MemberSummary = nil
 		}
 	}

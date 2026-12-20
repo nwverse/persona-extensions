@@ -1543,7 +1543,7 @@ func hasNonS6UserQuoteForEntry(st *store.State, e *entry.Entry) bool {
 		}
 	}
 	for _, item := range expandEntryForHydration(st, e) {
-		if len(item.ObservedUserWeeks) > 0 {
+		if weeks, _ := st.EntryObservedProvenance(item); len(weeks) > 0 {
 			return true
 		}
 		for _, ev := range item.Evidence {
@@ -1552,11 +1552,12 @@ func hasNonS6UserQuoteForEntry(st *store.State, e *entry.Entry) bool {
 			}
 		}
 	}
-	if e.Grain == entry.Abstract && len(e.Evidence) == 0 &&
-		e.MemberSummary != nil && e.MemberSummary.Ledger != nil && e.MemberSummary.Ledger.Hydrate != nil {
-		h := e.MemberSummary.Ledger.Hydrate
-		if len(h.Weeks) > 0 || h.NonS6Quotes > 0 {
-			return true
+	if e.Grain == entry.Abstract && len(e.Evidence) == 0 {
+		if ms := st.MemberSummaryOf(e); ms != nil && ms.Ledger != nil && ms.Ledger.Hydrate != nil {
+			h := ms.Ledger.Hydrate
+			if len(h.Weeks) > 0 || h.NonS6Quotes > 0 {
+				return true
+			}
 		}
 	}
 	return false

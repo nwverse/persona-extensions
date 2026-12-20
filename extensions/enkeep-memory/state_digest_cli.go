@@ -979,7 +979,7 @@ func digestAddRun(dg *stateDigest, stub *stateDigestRunStub, targetDay, runsSinc
 	dg.Runs = append(dg.Runs, sr)
 }
 
-// scanSplitLedger adds the corrections and runs a split state keeps beside state.json (ledger/) to the digest.
+// scanSplitLedger adds the sidecars a split state keeps beside state.json (ledger/ and v5 entries/) to the digest.
 func scanSplitLedger(dir, targetDay, runsSince string, dg *stateDigest) error {
 	if !store.SplitManifestExists(dir) {
 		return nil
@@ -987,6 +987,15 @@ func scanSplitLedger(dir, targetDay, runsSince string, dg *stateDigest) error {
 	split, err := store.StateFileIsSplit(filepath.Join(dir, "state.json"))
 	if err != nil || !split {
 		return err // a manifest left by an interrupted migration: state.json still holds everything
+	}
+	man, merr := store.ReadSplitManifest(dir)
+	if merr != nil {
+		return merr
+	}
+	if man != nil && man.HotEntries.Gen > 0 && man.HotEntries.File != "" && dg.EntriesCount == 0 {
+		if err := scanSplitHotEntries(filepath.Join(dir, filepath.FromSlash(man.HotEntries.File)), man.HotEntries.Bytes, dg); err != nil {
+			return fmt.Errorf("%s: %w", man.HotEntries.File, err)
+		}
 	}
 	b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(store.LedgerCorrectionsFile)))
 	if err != nil {
@@ -1004,6 +1013,32 @@ func scanSplitLedger(dir, targetDay, runsSince string, dg *stateDigest) error {
 			return fmt.Errorf("%s: %w", store.LedgerCorrectionsFile, err)
 		}
 	}
+	if man != nil {
+		if _, hasRej := man.Files[store.LedgerRejectionsFile]; hasRej && len(dg.Rejections) == 0 {
+			rejPath := filepath.Join(dir, filepath.FromSlash(store.LedgerRejectionsFile))
+			rb, rerr := os.ReadFile(rejPath)
+			if rerr != nil {
+				return rerr
+			}
+			for _, line := range bytes.Split(rb, []byte{'\n'}) {
+				if len(bytes.TrimSpace(line)) == 0 {
+					continue
+				}
+				var r store.Rejection
+				if err := json.Unmarshal(line, &r); err != nil {
+					break // a torn last line, as the store reads it
+				}
+				if r.Day != targetDay {
+					continue
+				}
+				dg.Rejections = append(dg.Rejections, stateDigestRejection{
+					Key:   hashRejectionKey(r.Key, &dg.Hashed),
+					Class: hashDigestToken(r.Class, &dg.Hashed),
+					Code:  hashRejectionCode(r.Code, &dg.Hashed),
+				})
+			}
+		}
+	}
 	rb, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(store.LedgerRunsIndexFile)))
 	if err != nil {
 		return err
@@ -1018,6 +1053,67 @@ func scanSplitLedger(dir, targetDay, runsSince string, dg *stateDigest) error {
 		if r != nil {
 			digestAddRun(dg, r, targetDay, runsSince)
 		}
+	}
+	return nil
+}
+
+// scanSplitHotEntries replays a v5 hot-entries JSONL sidecar up to committedBytes and records surviving
+// entries in deterministic sorted ID order so state-digest matches v2/v3/v4 single-file/inline digests.
+func scanSplitHotEntries(path string, committedBytes int64, dg *stateDigest) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var r io.Reader = f
+	if committedBytes > 0 {
+		r = io.LimitReader(f, committedBytes)
+	}
+	br := bufio.NewReaderSize(r, stateDigestReadBufBytes)
+	live := map[string]string{}
+	for {
+		line, rerr := br.ReadBytes('\n')
+		if len(bytes.TrimSpace(line)) > 0 {
+			var rec struct {
+				ID    string                `json:"id"`
+				Del   bool                  `json:"del,omitempty"`
+				Entry *stateDigestEntryStub `json:"entry,omitempty"`
+			}
+			if jerr := json.Unmarshal(line, &rec); jerr != nil {
+				if errors.Is(rerr, io.EOF) {
+					break // torn trailing line beyond last newline
+				}
+				return jerr
+			}
+			if rec.ID != "" {
+				if rec.Del || rec.Entry == nil {
+					delete(live, rec.ID)
+				} else {
+					live[rec.ID] = rec.Entry.OriginVersion
+				}
+			}
+		}
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			return rerr
+		}
+	}
+	if len(live) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(live))
+	for id := range live {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	if dg.Entries == nil {
+		dg.Entries = make(map[string]string, len(ids))
+	}
+	for _, id := range ids {
+		dg.Entries[hashStructuredID(id, &dg.Hashed)] = hashDigestToken(live[id], &dg.Hashed)
+		dg.EntriesCount++
 	}
 	return nil
 }

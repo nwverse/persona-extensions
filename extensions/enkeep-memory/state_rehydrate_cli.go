@@ -29,6 +29,8 @@ func stateRehydrateCmd(args []string) error {
 	fs := flag.NewFlagSet("state-rehydrate", flag.ContinueOnError)
 	stateDir := fs.String("state", "", "state directory")
 	dry := fs.Bool("dry-run", false, "report only; write nothing")
+	targetVersion := fs.Int("target-version", store.SplitRehydrateTargetSingle,
+		"target layout version: 2 (single state.json, default), 3 (v3 split), or 4 (v4 split)")
 	report := fs.String("report", "", "write the report (JSON) here")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -46,7 +48,10 @@ func stateRehydrateCmd(args []string) error {
 		}
 		defer releaseServeLock(lock)
 	}
-	rep, err := store.RehydrateSplit(*stateDir, *dry)
+	rep, err := store.RehydrateSplitWithOptions(*stateDir, store.SplitRehydrateOptions{
+		DryRun:        *dry,
+		TargetVersion: *targetVersion,
+	})
 	if rep != nil {
 		b, merr := json.MarshalIndent(rep, "", "  ")
 		if merr == nil {
@@ -62,6 +67,15 @@ func stateRehydrateCmd(args []string) error {
 }
 
 func stateRehydrateSummary(rep *store.SplitRehydrateReport) string {
+	targetDesc := "one state.json"
+	if rep != nil {
+		switch rep.TargetVersion {
+		case store.SplitV3ReaderVersion:
+			targetDesc = "split layout v3"
+		case store.SplitV4ReaderVersion:
+			targetDesc = "split layout v4"
+		}
+	}
 	switch {
 	case !rep.Split:
 		return "state-rehydrate: the state is a single state.json already; nothing to do"
@@ -70,14 +84,14 @@ func stateRehydrateSummary(rep *store.SplitRehydrateReport) string {
 		if rep.Before != nil {
 			n, live = rep.Before.Entries, rep.Before.LiveEntries
 		}
-		return fmt.Sprintf("state-rehydrate (dry run): %d entries (%d live) would go back into one state.json", n, live)
+		return fmt.Sprintf("state-rehydrate (dry run): %d entries (%d live) would move to %s", n, live, targetDesc)
 	case rep.Rehydrated:
 		n, live := 0, 0
 		if rep.After != nil {
 			n, live = rep.After.Entries, rep.After.LiveEntries
 		}
-		return fmt.Sprintf("state-rehydrate: one state.json again (%d -> %d bytes), %d entries (%d live), fingerprints equal, min_reader_version %d",
-			rep.StateBytesBefore, rep.StateBytesAfter, n, live, rep.MinReaderVersion)
+		return fmt.Sprintf("state-rehydrate: %s (%d -> %d bytes), %d entries (%d live), fingerprints equal, min_reader_version %d",
+			targetDesc, rep.StateBytesBefore, rep.StateBytesAfter, n, live, rep.MinReaderVersion)
 	}
 	return "state-rehydrate: not completed"
 }
@@ -85,18 +99,21 @@ func stateRehydrateSummary(rep *store.SplitRehydrateReport) string {
 // stateSplitMinBytesDefault is the state.json size from which a serving start moves to the split layout.
 const stateSplitMinBytesDefault = 4 << 20
 
-// needsStateSplitMigration reports whether dir's serving store should migrate to the split layout on start,
-// together with a concise reason when skipped (empty when migration is needed).
+// needsStateSplitMigration reports whether dir's serving store should migrate to the split layout (or upgrade
+// an older v3/v4 split layout to v5) on start, together with a concise reason when skipped (empty when needed).
 func needsStateSplitMigration(st *store.Store, dir string) (bool, string) {
 	if st == nil || dir == "" {
 		return false, "no_store_or_dir"
 	}
-	if st.SplitActive() {
-		return false, "already_split"
-	}
 	mode := strings.ToLower(strings.TrimSpace(os.Getenv("ENKEEP_STATE_SPLIT")))
 	if mode == "off" || mode == "0" || mode == "false" {
 		return false, "disabled"
+	}
+	if st.SplitActive() {
+		if st.SplitNeedsUpgrade() {
+			return true, ""
+		}
+		return false, "already_split"
 	}
 	if mode == "force" {
 		return true, ""
@@ -118,60 +135,66 @@ func needsStateSplitMigration(st *store.Store, dir string) (bool, string) {
 }
 
 // maybeMigrateStateSplit moves a serving store to the split layout (ENKEEP_STATE_SPLIT: "off" never,
-// "force" whatever the size; otherwise once state.json reaches ENKEEP_STATE_SPLIT_MIN_BYTES). A failed migration
-// leaves the single state.json in use and is only logged.
+// "force" whatever the size; otherwise once state.json reaches ENKEEP_STATE_SPLIT_MIN_BYTES, or whenever
+// an older v3/v4 split directory is upgraded to v5). A failed migration leaves the existing layout in use.
 func maybeMigrateStateSplit(st *store.Store, dir string) {
 	maybeMigrateStateSplitWith(st, dir, store.SplitMigrateOptions{})
 }
 
-func maybeMigrateStateSplitWith(st *store.Store, dir string, opts store.SplitMigrateOptions) {
+func maybeMigrateStateSplitWith(st *store.Store, dir string, opts store.SplitMigrateOptions) bool {
 	need, reason := needsStateSplitMigration(st, dir)
 	if !need {
 		if reason != "" {
 			log.Printf("enkeep-memory: state split: skipped (%s)", reason)
 		}
-		return
+		return false
 	}
 	if opts.Context != nil && opts.Context.Err() != nil {
 		log.Printf("enkeep-memory: state split: skipped (cancelled before start: %v)", opts.Context.Err())
-		return
+		return false
 	}
 	var stateBytes int64
 	if fi, err := os.Stat(filepath.Join(dir, "state.json")); err == nil {
 		stateBytes = fi.Size()
 	}
 	started := time.Now()
-	log.Printf("enkeep-memory: state split: starting migration (state_bytes=%d)", stateBytes)
+	fromVer := st.SplitReaderVersionOnDisk()
+	if fromVer > 0 {
+		log.Printf("enkeep-memory: state split: starting upgrade v%d -> v%d (state_bytes=%d)", fromVer, store.SplitReaderVersion, stateBytes)
+	} else {
+		log.Printf("enkeep-memory: state split: starting migration (state_bytes=%d)", stateBytes)
+	}
 	st.Lock()
-	if st.SplitActive() {
+	if st.SplitActive() && !st.SplitNeedsUpgrade() {
 		st.Unlock()
 		log.Printf("enkeep-memory: state split: skipped (already_split)")
-		return
+		return false
 	}
 	if opts.Context != nil && opts.Context.Err() != nil {
 		st.Unlock()
 		log.Printf("enkeep-memory: state split: skipped (cancelled before lock: %v)", opts.Context.Err())
-		return
+		return false
 	}
 	rep, err := st.MigrateToSplit(opts)
 	st.Unlock()
 	if err != nil {
-		log.Printf("enkeep-memory: state split not applied, the single state.json stays in use (elapsed=%dms): %v",
+		log.Printf("enkeep-memory: state split not applied, previous layout stays in use (elapsed=%dms): %v",
 			time.Since(started).Milliseconds(), err)
-		return
+		return false
 	}
 	if rep == nil || !rep.Migrated {
 		if rep != nil && rep.AlreadySplit {
 			log.Printf("enkeep-memory: state split: skipped (already_split)")
 		}
-		return
+		return false
 	}
 	entries, live := 0, 0
 	if rep.Fingerprint != nil {
 		entries, live = rep.Fingerprint.Entries, rep.Fingerprint.LiveEntries
 	}
-	log.Printf("enkeep-memory: state split: state.json %d -> %d bytes, %d entries (%d live), %d with external evidence, stances unchanged %v, %d ms",
-		rep.StateBytesBefore, rep.StateBytesAfter, entries, live, rep.EvidenceEntries, rep.StancesUnchanged, rep.DurationMS)
+	log.Printf("enkeep-memory: state split (v%d): state.json %d -> %d bytes, %d entries (%d live), %d with external evidence, stances unchanged %v, %d ms",
+		store.SplitReaderVersion, rep.StateBytesBefore, rep.StateBytesAfter, entries, live, rep.EvidenceEntries, rep.StancesUnchanged, rep.DurationMS)
+	return true
 }
 
 // refuseSplitLayout stops a command that reads or rewrites state.json as one file when dir is in the split layout.

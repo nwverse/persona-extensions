@@ -215,16 +215,7 @@ func cloneWirePlacesSidecar(sc *wirePlacesSidecar) *wirePlacesSidecar {
 }
 
 func cloneKBProjects(in []entry.KBProject) []entry.KBProject {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]entry.KBProject, len(in))
-	for i, p := range in {
-		p.Aliases = slices.Clone(p.Aliases)
-		p.Dirs = slices.Clone(p.Dirs)
-		out[i] = p
-	}
-	return out
+	return entry.SealKBProjects(in)
 }
 
 // loadWirePlacesSidecar reads wire-places-cache.json read-only from dir at the
@@ -468,12 +459,13 @@ func (a *app) openWirePlaces(dir string, st *store.State) {
 	}
 	var stateProjects []entry.KBProject
 	if st != nil && st.Exits != nil {
-		stateProjects = cloneKBProjects(st.Exits.Projects)
+		// st.Exits.Projects is capacity-clipped immutable via entry.SealKBProjects; share zero-copy.
+		stateProjects = slices.Clip(st.Exits.Projects)
 	}
 	stateHash := fingerprintKBProjects(stateProjects)
 	a.wirePlaces.mu.Lock()
 	a.wirePlaces.cache = cloneWirePlacesSidecar(sc)
-	a.wirePlaces.stateProjects = cloneKBProjects(stateProjects)
+	a.wirePlaces.stateProjects = stateProjects
 	a.wirePlaces.stateProjHash = stateHash
 	a.wirePlaces.stateProjGen++
 	a.wirePlaces.liveProjects = nil
@@ -496,7 +488,8 @@ func (a *app) syncWirePlaceIndexProjectsSync(st *store.State) bool {
 	}
 	var stateProjects []entry.KBProject
 	if st.Exits != nil {
-		stateProjects = cloneKBProjects(st.Exits.Projects)
+		// st.Exits.Projects is capacity-clipped immutable via entry.SealKBProjects; share zero-copy.
+		stateProjects = slices.Clip(st.Exits.Projects)
 	}
 	stateHash := fingerprintKBProjects(stateProjects)
 	now := time.Now().UTC()
@@ -512,7 +505,7 @@ func (a *app) syncWirePlaceIndexProjectsSync(st *store.State) bool {
 	}
 	projChanged := stateHash != a.wirePlaces.stateProjHash
 	if projChanged {
-		a.wirePlaces.stateProjects = cloneKBProjects(stateProjects)
+		a.wirePlaces.stateProjects = stateProjects
 		a.wirePlaces.stateProjHash = stateHash
 		a.wirePlaces.stateProjGen++
 		a.wirePlaces.liveProjects = nil
@@ -521,9 +514,9 @@ func (a *app) syncWirePlaceIndexProjectsSync(st *store.State) bool {
 		a.wirePlaces.mu.Unlock()
 		return false
 	}
-	effectiveProjects := cloneKBProjects(a.wirePlaces.stateProjects)
+	effectiveProjects := a.wirePlaces.stateProjects
 	if a.wirePlaces.liveProjects != nil {
-		effectiveProjects = cloneKBProjects(a.wirePlaces.liveProjects)
+		effectiveProjects = a.wirePlaces.liveProjects
 	}
 	sc := cloneWirePlacesSidecar(a.wirePlaces.cache)
 	a.wirePlaces.indexGen++
@@ -904,7 +897,7 @@ func (a *app) executeWirePlacesRefresh(
 	if (wantSessions || startProjGen == 0) && a.c != nil && a.c.Live != nil {
 		if snap := a.c.Live.Snapshot(); snap != nil && snap.State != nil {
 			if startProjGen == 0 && snap.State.Exits != nil {
-				fallbackProjects = cloneKBProjects(snap.State.Exits.Projects)
+				fallbackProjects = slices.Clip(snap.State.Exits.Projects)
 			}
 			if wantSessions {
 				sessionIDs = collectSessionPlaceIDs(snap.State, a.wirePlacesDir())
@@ -996,18 +989,18 @@ func (a *app) executeWirePlacesRefresh(
 	// snapshot read; only seed if startup/publish has not initialized it yet,
 	// and only apply kb.changed liveProjects when no newer publish intervened.
 	if a.wirePlaces.stateProjGen == 0 && len(fallbackProjects) > 0 {
-		a.wirePlaces.stateProjects = cloneKBProjects(fallbackProjects)
+		a.wirePlaces.stateProjects = fallbackProjects
 		a.wirePlaces.stateProjHash = fingerprintKBProjects(fallbackProjects)
 		a.wirePlaces.stateProjGen = 1
 	}
 	if kbLoaded && a.wirePlaces.stateProjGen == startProjGen {
-		a.wirePlaces.liveProjects = cloneKBProjects(refreshedProjects)
+		a.wirePlaces.liveProjects = entry.SealKBProjects(refreshedProjects)
 	}
 
 	if a.wirePlaces.liveProjects != nil {
-		effectiveProjects = cloneKBProjects(a.wirePlaces.liveProjects)
+		effectiveProjects = a.wirePlaces.liveProjects
 	} else {
-		effectiveProjects = cloneKBProjects(a.wirePlaces.stateProjects)
+		effectiveProjects = a.wirePlaces.stateProjects
 	}
 	snapSidecar := cloneWirePlacesSidecar(a.wirePlaces.cache)
 	sessions = snapSidecar.Sessions

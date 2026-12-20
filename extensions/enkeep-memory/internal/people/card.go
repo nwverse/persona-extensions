@@ -224,6 +224,8 @@ type Input struct {
 	QuoteOf func(entry.Evidence) string
 	// EvidenceOf (optional) resolves lazy entry.Evidence slices on demand from the evidence sidecar.
 	EvidenceOf func(*entry.Entry) []entry.Evidence
+	// MemberSummaryOf (optional) resolves lazy entry.MemberSummary pointers on demand from the member-summary sidecar.
+	MemberSummaryOf func(*entry.Entry) *entry.MemberSummary
 	// QuoteHint (optional) resolves session-level provenance metadata for owner-quote guardrails.
 	QuoteHint entry.SessionHintLookup
 	// Today (optional YYYY-MM-DD) enables age-based ephemeral decay checks when building cards.
@@ -266,6 +268,22 @@ func (in Input) evidenceOf(e *entry.Entry) []entry.Evidence {
 		return in.EvidenceOf(e)
 	}
 	return e.Evidence
+}
+
+func (in Input) memberSummaryOf(e *entry.Entry) *entry.MemberSummary {
+	if e == nil {
+		return nil
+	}
+	if e.MemberSummary != nil {
+		return e.MemberSummary
+	}
+	if in.MemberSummaryOf != nil {
+		return in.MemberSummaryOf(e)
+	}
+	if in.ClaimsSource != nil && in.ClaimsSource.MemberSummaryOf != nil {
+		return in.ClaimsSource.MemberSummaryOf(e)
+	}
+	return nil
 }
 
 // allMerges combines user-declared PersonMerges (taking precedence for display name and ID) with GraphMerges.
@@ -982,7 +1000,8 @@ func checkDeferredSynthesisSources(
 	if len(ids) == 0 {
 		return false, exitline.SynthesisReasonUntraceable
 	}
-	useColdSummary := usingMembers && e.MemberSummary.ColdClaimsReady()
+	eMS := in.memberSummaryOf(e)
+	useColdSummary := usingMembers && eMS.ColdClaimsReady()
 	resolved := 0
 	for _, id := range ids {
 		if chk, ok := pass1Checks[id]; ok {
@@ -1000,7 +1019,7 @@ func checkDeferredSynthesisSources(
 			srcEntry = coldByID[id]
 		}
 		if srcEntry == nil && useColdSummary {
-			if cm := e.MemberSummary.ColdClaimByRef(id); cm != nil {
+			if cm := eMS.ColdClaimByRef(id); cm != nil {
 				// Match CheckSynthesisSources semantics: non-live or redirected
 				// (merged-away) source IDs are skipped rather than treated as live.
 				if cm.Dead || cm.CycleRef || (cm.RefID != "" && cm.RefID != cm.ID) {
@@ -1195,10 +1214,14 @@ func lineOf(in Input, e *entry.Entry, persons []string, coldByID map[string]*ent
 		return nil
 	}
 	useMemberSummary := false
-	if e.Grain != entry.Action && e.MemberSummary != nil && e.MemberSummary.People != nil {
+	var lineMS *entry.MemberSummary
+	if e.Grain != entry.Action {
 		for _, id := range e.Members {
 			if lookupLocal(id) == nil {
-				useMemberSummary = true
+				lineMS = in.memberSummaryOf(e)
+				if lineMS != nil && lineMS.People != nil {
+					useMemberSummary = true
+				}
 				break
 			}
 		}
@@ -1235,7 +1258,7 @@ func lineOf(in Input, e *entry.Entry, persons []string, coldByID map[string]*ent
 	limit := 3
 	entryEv := in.evidenceOf(e)
 	if useMemberSummary {
-		mp := e.MemberSummary.People
+		mp := lineMS.People
 		for _, ev := range entryEv {
 			l.Lines++
 			if IsReportedEvidence(ev, persons) {

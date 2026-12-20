@@ -298,13 +298,22 @@ func (s *Store) ReloadFromDiskLocked() error {
 		// publish (as after Replace).
 		s.publishedGen++
 		next := s.publishedGen + 1
-		s.graphGen, s.contactsGen, s.proposalsGen, s.itemsGen, s.evLazyGen = next, next, next, next, next
+		s.graphGen, s.contactsGen, s.proposalsGen, s.itemsGen = next, next, next, next
+		s.evLazyGen, s.msLazyGen, s.coldLazyGen = next, next, next
 	}
 	s.cold, s.coldLoaded, s.coldDirty, s.coldErr = fresh.cold, fresh.coldLoaded, nil, nil
 	s.histStageMu.Lock()
 	s.histStageSize, s.histStageBase = fresh.histStageSize, fresh.histStageBase
 	s.histStageMu.Unlock()
 	s.saveMu.Lock()
+	if s.split != nil {
+		if s.split.hot != nil {
+			_ = s.split.hot.Close()
+		}
+		if s.split.ms != nil {
+			_ = s.split.ms.Close()
+		}
+	}
 	s.split = fresh.split
 	s.splitOn.Store(fresh.split != nil)
 	if fresh.saveSeq > s.saveSeq {

@@ -431,17 +431,19 @@ func hashLongTailPersonCards(st *store.State, day, lang string) string {
 		return ""
 	}
 	in := people.Input{
-		Entries:       st.Entries,
-		Contacts:      st.Contacts,
-		Merges:        st.PersonMerges,
-		GraphMerges:   graph.PersonMergesFromGraph(st),
-		Switches:      st.Switches,
-		Rhythm:        st.Rhythm,
-		QuoteOf:       st.QuoteOf,
-		QuoteHint:     st.QuoteHintLookup(),
-		Today:         day,
-		ColdForPerson: st.ColdEntriesForPerson,
-		ColdEntryByID: st.ColdEntryByID,
+		Entries:         st.Entries,
+		Contacts:        st.Contacts,
+		Merges:          st.PersonMerges,
+		GraphMerges:     graph.PersonMergesFromGraph(st),
+		Switches:        st.Switches,
+		Rhythm:          st.Rhythm,
+		QuoteOf:         st.QuoteOf,
+		EvidenceOf:      st.EntryEvidence,
+		MemberSummaryOf: st.MemberSummaryOf,
+		QuoteHint:       st.QuoteHintLookup(),
+		Today:           day,
+		ColdForPerson:   st.ColdEntriesForPerson,
+		ColdEntryByID:   st.ColdEntryByID,
 	}
 	if loader := st.NewColdPersonLoader(); loader != nil {
 		defer loader.Close()

@@ -226,6 +226,7 @@ func (a *app) runPublishRefreshWithMode(st *store.State, startupInitial bool, st
 	if a.isClosed() || st == nil {
 		return
 	}
+	defer st.AcquireServeTransient()()
 	ledChanged := a.reloadLedgerChanged()
 	if a.isClosed() {
 		return
