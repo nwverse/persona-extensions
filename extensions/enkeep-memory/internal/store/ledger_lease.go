@@ -134,7 +134,7 @@ type GraphHotIndex struct {
 	Skeleton          any
 	ProjectNodes      []GraphProjectNode
 	PersonAliases     map[string][]entry.DerivedAlias
-	PersonMerges      map[string]string
+	PersonMerges      []entry.PersonMerge
 	EntityDir         []GraphEntitySummary
 	ProjectTaskCounts map[string]GraphProjectTaskCounts
 	Digest            string

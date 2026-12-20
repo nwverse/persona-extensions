@@ -16,16 +16,16 @@ import (
 func seedPRASyntheticState(st *Store) {
 	now := "2026-12-10T10:00:00Z"
 	st.S.Entries["e-multi-1"] = &entry.Entry{
-		ID:        "e-multi-1",
-		Facet:     entry.Workflow,
-		Grain:     entry.Action,
-		Status:    entry.Stable,
-		Text:      "Run static verification before opening a pull request",
-		First:     "2025-11-01",
-		Last:      "2026-12-09",
-		Count:     3,
-		Updated:   now,
-		Origin:    entry.Behavior,
+		ID:      "e-multi-1",
+		Facet:   entry.Workflow,
+		Grain:   entry.Action,
+		Status:  entry.Stable,
+		Text:    "Run static verification before opening a pull request",
+		First:   "2025-11-01",
+		Last:    "2026-12-09",
+		Count:   3,
+		Updated: now,
+		Origin:  entry.Behavior,
 		Evidence: []entry.Evidence{
 			{Source: entry.SrcChat, Ref: "chats/eng-1", Day: "2025-11-01", N: 1, Who: entry.WhoSelf, Role: "user", Quote: "Always verify builds first"},
 			{Source: entry.SrcChat, Ref: "chats/eng-2", Day: "2026-06-15", N: 4, Who: entry.WhoSelf, Role: "user", Quote: "Keep checks green before review"},
@@ -36,7 +36,7 @@ func seedPRASyntheticState(st *Store) {
 		V: entry.ClaimsVersion,
 		G: []entry.ClaimGroup{{
 			K: entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}},
-			U: []entry.ClaimUnit{{R: "chats/eng-1", D: "2025-11-01", F: 1}},
+			U: []entry.ClaimUnit{{R: "chats/eng-1", X: []entry.ClaimUnitCoord{{I: 0, D: "2025-11-01"}}}},
 		}},
 	}
 	cl.SetSeen(st.S.Entries["e-multi-1"].Evidence)
@@ -91,17 +91,23 @@ func seedPRASyntheticState(st *Store) {
 
 func TestSplitFourNewLedgers_MigrateVerifyRehydrateAndLegacyUpgrade(t *testing.T) {
 	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	st, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.Now = func() time.Time { return now }
 	st.Lock()
 	seedPRASyntheticState(st)
 	if err := st.Save(); err != nil {
 		st.Unlock()
 		t.Fatal(err)
 	}
-	beforeFP := ComputeSplitFingerprint(st.S)
+	beforeFP, err := ComputeSplitFingerprint(st.S, now, st.S.DirtyRecordings)
+	if err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
 	rep, err := st.MigrateToSplit(SplitMigrateOptions{})
 	st.Unlock()
 	if err != nil {
@@ -141,32 +147,29 @@ func TestSplitFourNewLedgers_MigrateVerifyRehydrateAndLegacyUpgrade(t *testing.T
 	}
 
 	// Streaming verification must succeed and match the pre-split fingerprint.
-	vrep, err := VerifySplit(dir, SplitVerifyOptions{})
+	vfp, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now)
 	if err != nil {
-		t.Fatalf("VerifySplit: %v", err)
+		t.Fatalf("verifySplitStateStreaming: %v", err)
 	}
-	if !vrep.OK || vrep.Fingerprint != beforeFP {
-		t.Fatalf("VerifySplit mismatch: ok=%v got=%+v want=%+v", vrep.OK, vrep.Fingerprint, beforeFP)
+	if *vfp != *beforeFP {
+		t.Fatalf("verifySplitStateStreaming mismatch:\ngot =%+v\nwant=%+v", *vfp, *beforeFP)
 	}
 
 	// Rehydrate back to a single file and confirm zero loss across all 4 new ledger domains.
-	rehydrated, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rehydrated.Lock()
-	if _, err := rehydrated.RehydrateSplit(); err != nil {
-		rehydrated.Unlock()
+	if _, err := RehydrateSplit(dir, false); err != nil {
 		t.Fatalf("RehydrateSplit: %v", err)
 	}
-	rehydrated.Unlock()
 	reopened, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	afterFP := ComputeSplitFingerprint(reopened.S)
-	if afterFP != beforeFP {
-		t.Fatalf("rehydrated fingerprint mismatch:\ngot =%+v\nwant=%+v", afterFP, beforeFP)
+	reopened.Now = func() time.Time { return now }
+	afterFP, err := ComputeSplitFingerprint(reopened.S, now, reopened.S.DirtyRecordings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *afterFP != *beforeFP {
+		t.Fatalf("rehydrated fingerprint mismatch:\ngot =%+v\nwant=%+v", *afterFP, *beforeFP)
 	}
 	if len(reopened.S.Rejections) != 1 || len(reopened.S.Proposals) != 1 || len(reopened.S.Digests) != 1 ||
 		len(reopened.S.Usage) != 1 || len(reopened.S.Funnel) != 1 || len(reopened.S.Samples) != 1 ||
@@ -209,6 +212,13 @@ func TestSplitFourNewLedgers_MigrateVerifyRehydrateAndLegacyUpgrade(t *testing.T
 	if err := writeAtomic(filepath.Join(dir, "state.json"), patchedCore); err != nil {
 		t.Fatal(err)
 	}
+	manRaw, err = os.ReadFile(filepath.Join(dir, SplitManifestName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(manRaw, &man); err != nil {
+		t.Fatal(err)
+	}
 	for _, rel := range []string{LedgerRejectionsFile, LedgerProposalsFile, LedgerDigestsFile, LedgerTelemetryFile} {
 		_ = os.Remove(splitPath(dir, rel))
 		delete(man.Files, rel)
@@ -218,9 +228,9 @@ func TestSplitFourNewLedgers_MigrateVerifyRehydrateAndLegacyUpgrade(t *testing.T
 		t.Fatal(err)
 	}
 
-	// VerifySplit must accept the legacy v3 inline directory before upgrade.
-	if vlegacy, err := VerifySplit(dir, SplitVerifyOptions{}); err != nil || !vlegacy.OK {
-		t.Fatalf("VerifySplit legacy v3 failed: %v (%+v)", err, vlegacy)
+	// verifySplitStateStreaming must accept the legacy v3 inline directory before upgrade.
+	if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now); err != nil {
+		t.Fatalf("verifySplitStateStreaming legacy v3 failed: %v", err)
 	}
 
 	// Open with LazyLedgers+LazyEvidence: legacy inline domains stay resident until Save externalizes them.
@@ -242,17 +252,19 @@ func TestSplitFourNewLedgers_MigrateVerifyRehydrateAndLegacyUpgrade(t *testing.T
 			t.Fatalf("expected Save to externalize %s: %v", rel, err)
 		}
 	}
-	if vup, err := VerifySplit(dir, SplitVerifyOptions{}); err != nil || !vup.OK {
-		t.Fatalf("VerifySplit after upgrade failed: %v", err)
+	if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now); err != nil {
+		t.Fatalf("verifySplitStateStreaming after upgrade failed: %v", err)
 	}
 }
 
 func TestLazyLedgersAndLazyEvidence_ZeroOverwriteAndRefcountAndRaceSafety(t *testing.T) {
 	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	st, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.Now = func() time.Time { return now }
 	st.Lock()
 	seedPRASyntheticState(st)
 	if err := st.Save(); err != nil {
@@ -357,8 +369,8 @@ func TestLazyLedgersAndLazyEvidence_ZeroOverwriteAndRefcountAndRaceSafety(t *tes
 			t.Fatalf("unloaded sidecar %s was overwritten on Save: got=%s want=%s", rel, got, wantHash)
 		}
 	}
-	if vrep, err := VerifySplit(dir, SplitVerifyOptions{}); err != nil || !vrep.OK {
-		t.Fatalf("VerifySplit after lazy Save failed: %v", err)
+	if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now); err != nil {
+		t.Fatalf("verifySplitStateStreaming after lazy Save failed: %v", err)
 	}
 
 	// On-demand EntryEvidence returns all 3 rows and increments lookup counter.
@@ -372,11 +384,13 @@ func TestLazyLedgersAndLazyEvidence_ZeroOverwriteAndRefcountAndRaceSafety(t *tes
 
 	// Refcounted AcquireLedger / ReleaseLedger and concurrent lazy evidence reads + saves (-race).
 	lazy.Lock()
-	if err := lazy.AcquireLedger(LedgerDomainProposals); err != nil {
+	rel1, err := lazy.AcquireLedger(LedgerDomainProposals)
+	if err != nil {
 		lazy.Unlock()
 		t.Fatal(err)
 	}
-	if err := lazy.AcquireLedger(LedgerDomainProposals); err != nil {
+	rel2, err := lazy.AcquireLedger(LedgerDomainProposals)
+	if err != nil {
 		lazy.Unlock()
 		t.Fatal(err)
 	}
@@ -384,14 +398,14 @@ func TestLazyLedgersAndLazyEvidence_ZeroOverwriteAndRefcountAndRaceSafety(t *tes
 		lazy.Unlock()
 		t.Fatalf("nested AcquireLedger failed: refs=%d len=%d", lazy.LedgerRefs(LedgerDomainProposals), len(lazy.S.Proposals))
 	}
-	lazy.ReleaseLedger(LedgerDomainProposals)
+	rel1()
 	if !lazy.LedgerLoaded(LedgerDomainProposals) || lazy.LedgerRefs(LedgerDomainProposals) != 1 {
 		lazy.Unlock()
 		t.Fatalf("first ReleaseLedger unloaded domain while refcount=1")
 	}
 	// Mutate proposals without calling MarkLedgerDirty: ReleaseLedger must detect dirty state and keep it until Save.
 	lazy.S.Proposals = append(lazy.S.Proposals, &Proposal{ID: "P-0002", Kind: "graph_merge", Status: "pending", Title: "Second synthetic proposal"})
-	lazy.ReleaseLedger(LedgerDomainProposals)
+	rel2()
 	if !lazy.LedgerLoaded(LedgerDomainProposals) {
 		lazy.Unlock()
 		t.Fatalf("ReleaseLedger dropped unsaved in-memory mutation")
@@ -444,12 +458,15 @@ func TestLazyLedgersAndLazyEvidence_ZeroOverwriteAndRefcountAndRaceSafety(t *tes
 }
 
 func TestSplitHardening_DirtyRecordingsAbortCancelAndUnsortedFallbackMark(t *testing.T) {
-	// 1. Missing man.Files[LedgerDirtyRecordingsFile] must fail VerifySplit symmetrically.
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	// 1. Missing man.Files[LedgerDirtyRecordingsFile] must fail verifySplitStateStreaming symmetrically.
 	dir1 := t.TempDir()
 	st1, err := Open(dir1)
 	if err != nil {
 		t.Fatal(err)
 	}
+	st1.Now = func() time.Time { return now }
 	st1.Lock()
 	seedPRASyntheticState(st1)
 	if err := st1.Save(); err != nil {
@@ -476,8 +493,8 @@ func TestSplitHardening_DirtyRecordingsAbortCancelAndUnsortedFallbackMark(t *tes
 	if err := writeAtomic(manPath, patched); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifySplit(dir1, SplitVerifyOptions{}); err == nil || !strings.Contains(err.Error(), LedgerDirtyRecordingsFile) {
-		t.Fatalf("expected missing %s error in VerifySplit, got: %v", LedgerDirtyRecordingsFile, err)
+	if _, err := verifySplitStateStreaming(dir1, filepath.Join(dir1, "state.json"), now); err == nil || !strings.Contains(err.Error(), LedgerDirtyRecordingsFile) {
+		t.Fatalf("expected missing %s error in verifySplitStateStreaming, got: %v", LedgerDirtyRecordingsFile, err)
 	}
 
 	// 2. Context cancellation during MigrateToSplit returns context.Canceled and abort() cleans uncommitted
@@ -487,13 +504,13 @@ func TestSplitHardening_DirtyRecordingsAbortCancelAndUnsortedFallbackMark(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
+	st2.Now = func() time.Time { return now }
 	st2.Lock()
 	seedPRASyntheticState(st2)
 	if err := st2.Save(); err != nil {
 		st2.Unlock()
 		t.Fatal(err)
 	}
-	// Pre-create persistent kb-projects.json and dirty-recordings.json that abort() must preserve.
 	if err := os.MkdirAll(filepath.Join(dir2, LedgerDirName), 0o700); err != nil {
 		st2.Unlock()
 		t.Fatal(err)
@@ -506,7 +523,6 @@ func TestSplitHardening_DirtyRecordingsAbortCancelAndUnsortedFallbackMark(t *tes
 		st2.Unlock()
 		t.Fatal(err)
 	}
-	// Plant an uncommitted ledger sidecar and orphan run report as if migration aborted mid-flight.
 	if err := writeAtomic(splitPath(dir2, LedgerProposalsFile), []byte(`[]`)); err != nil {
 		st2.Unlock()
 		t.Fatal(err)
@@ -546,6 +562,7 @@ func TestSplitHardening_DirtyRecordingsAbortCancelAndUnsortedFallbackMark(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
+	st3.Now = func() time.Time { return now }
 	st3.Lock()
 	seedPRASyntheticState(st3)
 	if err := st3.Save(); err != nil {
@@ -558,7 +575,6 @@ func TestSplitHardening_DirtyRecordingsAbortCancelAndUnsortedFallbackMark(t *tes
 	}
 	st3.Unlock()
 
-	// Rewrite state.json with unsorted entry keys (forcing verifySplitStateUnsortedFallback) and a mismatched mark.Seq.
 	coreRaw, err := os.ReadFile(filepath.Join(dir3, "state.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -570,21 +586,19 @@ func TestSplitHardening_DirtyRecordingsAbortCancelAndUnsortedFallbackMark(t *tes
 	markObj := coreObj["_split"].(map[string]any)
 	markObj["seq"] = float64(999999)
 	coreObj["_split"] = markObj
-	// Construct a JSON payload whose entries map starts with "e-multi-2" before "e-multi-1" (unsorted).
 	entriesMap := coreObj["entries"].(map[string]any)
 	e1Raw, _ := json.Marshal(entriesMap["e-multi-1"])
 	e2Raw, _ := json.Marshal(entriesMap["e-multi-2"])
 	delete(coreObj, "entries")
 	baseRaw, _ := json.Marshal(coreObj)
-	// Inject unsorted "entries" right before the closing brace.
 	unsortedCore := string(baseRaw[:len(baseRaw)-1]) + `,"entries":{"e-multi-2":` + string(e2Raw) + `,"e-multi-1":` + string(e1Raw) + `}}`
 	if err := writeAtomic(filepath.Join(dir3, "state.json"), []byte(unsortedCore)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifySplit(dir3, SplitVerifyOptions{}); err == nil || !strings.Contains(err.Error(), "seq") {
+	if _, err := verifySplitStateStreaming(dir3, filepath.Join(dir3, "state.json"), now); err == nil || !strings.Contains(err.Error(), "seq") {
 		t.Fatalf("expected unsorted fallback to reject mismatched splitMark.Seq, got: %v", err)
 	}
-	// Restore seq and tamper with evidence_gen instead.
+
 	var man3 SplitManifest
 	m3Raw, _ := os.ReadFile(filepath.Join(dir3, SplitManifestName))
 	_ = json.Unmarshal(m3Raw, &man3)
@@ -596,8 +610,7 @@ func TestSplitHardening_DirtyRecordingsAbortCancelAndUnsortedFallbackMark(t *tes
 	if err := writeAtomic(filepath.Join(dir3, "state.json"), []byte(unsortedCore)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifySplit(dir3, SplitVerifyOptions{}); err == nil || !strings.Contains(err.Error(), "evidence ref") {
+	if _, err := verifySplitStateStreaming(dir3, filepath.Join(dir3, "state.json"), now); err == nil || !strings.Contains(err.Error(), "evidence ref") {
 		t.Fatalf("expected unsorted fallback to reject mismatched evidence ref, got: %v", err)
 	}
-	_ = time.Second
 }

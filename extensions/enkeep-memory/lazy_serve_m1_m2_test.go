@@ -39,7 +39,7 @@ func TestServeLazyMode_ZeroEvidenceDiskReadsOnPagingAndGraphHotIndex(t *testing.
 		V: entry.ClaimsVersion,
 		G: []entry.ClaimGroup{{
 			K: entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "Beacon"}}},
-			U: []entry.ClaimUnit{{R: "chats/dev-1", D: "2026-10-01", F: 1}},
+			U: []entry.ClaimUnit{{R: "chats/dev-1", X: []entry.ClaimUnitCoord{{I: 0, D: "2026-10-01"}}}},
 		}},
 	}
 	cl.SetSeen(e1.Evidence)

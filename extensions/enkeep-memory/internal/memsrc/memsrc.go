@@ -4824,7 +4824,9 @@ func smallStateFingerprint(st *store.State) uint64 {
 				hashString(h, sc.Name)
 			}
 			hashInt(h, st.EntryEvidenceCount(e))
-			hashString(h, st.EntryEvidenceLazySeen(e))
+			if lazySeen, ok := st.EntryEvidenceLazySeen(e); ok {
+				hashString(h, lazySeen)
+			}
 			for _, ev := range e.Evidence {
 				hashString(h, ev.Day)
 				hashString(h, ev.Source)

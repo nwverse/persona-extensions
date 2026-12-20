@@ -31,17 +31,11 @@ func (c *Curator) holdLedgers(domains ...store.LedgerDomain) (func(), error) {
 	if c == nil || c.St == nil || len(domains) == 0 {
 		return func() {}, nil
 	}
-	if err := c.St.AcquireLedger(domains...); err != nil {
+	rel, err := c.St.AcquireLedger(domains...)
+	if err != nil {
 		return func() {}, err
 	}
-	released := false
-	return func() {
-		if released {
-			return
-		}
-		released = true
-		c.St.ReleaseLedger(domains...)
-	}, nil
+	return rel, nil
 }
 
 // holdAllLedgers acquires on-demand leases for every lazy historical ledger domain.

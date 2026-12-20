@@ -646,8 +646,8 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 					}
 				case strings.HasPrefix(k, "s:"):
 					if a.c != nil && a.c.St != nil && a.c.St.LazyLedgersActive() {
-						if err := a.c.St.AcquireLedger(store.LedgerDomainTelemetry); err == nil {
-							defer a.c.St.ReleaseLedger(store.LedgerDomainTelemetry)
+						if rel, err := a.c.St.AcquireLedger(store.LedgerDomainTelemetry); err == nil {
+							defer rel()
 						}
 					}
 					for _, chk := range st.SpeakerChecks {

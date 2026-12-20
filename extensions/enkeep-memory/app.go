@@ -3952,12 +3952,13 @@ func (a *app) readWithLedgers(domains ...store.LedgerDomain) (*store.State, func
 	if !a.c.St.TryLock() {
 		return a.read()
 	}
-	if err := a.c.St.AcquireLedger(domains...); err != nil {
+	rel, err := a.c.St.AcquireLedger(domains...)
+	if err != nil {
 		a.c.St.Unlock()
 		return a.read()
 	}
 	st := a.c.St.ReadProjection()
-	a.c.St.ReleaseLedger(domains...)
+	rel()
 	a.c.St.Unlock()
 	return st, func() {}
 }
