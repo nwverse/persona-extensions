@@ -374,7 +374,7 @@ func collectLedgerRuleCitations(st *store.State, rules ...*LedgerRule) ([]Period
 				if e == nil {
 					continue
 				}
-				for _, ev := range e.Evidence {
+				for _, ev := range st.EntryEvidence(e) {
 					seenAnyEv = true
 					if ev.Era != entry.EraHistory {
 						allHistory = false

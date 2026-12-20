@@ -119,7 +119,7 @@ func contractCandidates(st *store.State, cutoff string) []*entry.Entry {
 		if e.Facet == entry.Tools && e.Status == entry.Stable {
 			minScore = contractToolsScore
 		}
-		if entry.Score(e) < minScore && !entry.Hard(e) && !owned && !fastHot && !guardrail && !confirmedSeed && e.Grain != entry.Abstract {
+		if st.EntryScore(e) < minScore && !st.EntryHard(e) && !owned && !fastHot && !guardrail && !confirmedSeed && e.Grain != entry.Abstract {
 			continue
 		}
 		if owned {
@@ -138,7 +138,7 @@ func contractCandidates(st *store.State, cutoff string) []*entry.Entry {
 	}
 	sortByScore := func(s []*entry.Entry) {
 		sort.Slice(s, func(i, j int) bool {
-			if a, b := entry.Score(s[i]), entry.Score(s[j]); a != b {
+			if a, b := st.EntryScore(s[i]), st.EntryScore(s[j]); a != b {
 				return a > b
 			}
 			if s[i].Count != s[j].Count {
@@ -151,7 +151,7 @@ func contractCandidates(st *store.State, cutoff string) []*entry.Entry {
 	sortByScore(ownedTools)
 
 	toolsRem := max(0, contractToolsCap-len(ownedTools))
-	toolsPicked := append(ownedTools, pickFacetRules(tools, toolsRem)...)
+	toolsPicked := append(ownedTools, pickFacetRules(st, tools, toolsRem)...)
 	if len(toolsPicked) > contractToolsCap {
 		toolsPicked = toolsPicked[:contractToolsCap]
 	}
@@ -161,7 +161,7 @@ func contractCandidates(st *store.State, cutoff string) []*entry.Entry {
 	}
 	interOwnedCap := min(len(ownedInter), interCap)
 	interRem := max(0, interCap-interOwnedCap)
-	interPicked := append(ownedInter[:interOwnedCap], pickFacetRules(inter, interRem)...)
+	interPicked := append(ownedInter[:interOwnedCap], pickFacetRules(st, inter, interRem)...)
 	out := append(interPicked, toolsPicked...)
 	if len(out) > contractCandMost {
 		out = out[:contractCandMost]
@@ -171,13 +171,13 @@ func contractCandidates(st *store.State, cutoff string) []*entry.Entry {
 
 // pickFacetRules picks up to cap entries from a single facet, reserving at least contractNonHardPct% for non-hard
 // high-scoring entries (unused slots in either pool spill over to the other).
-func pickFacetRules(es []*entry.Entry, capN int) []*entry.Entry {
+func pickFacetRules(st *store.State, es []*entry.Entry, capN int) []*entry.Entry {
 	if capN <= 0 || len(es) == 0 {
 		return nil
 	}
 	var hardPool, regPool []*entry.Entry
 	for _, e := range es {
-		if entry.Hard(e) {
+		if st.EntryHard(e) {
 			hardPool = append(hardPool, e)
 		} else {
 			regPool = append(regPool, e)
@@ -185,7 +185,7 @@ func pickFacetRules(es []*entry.Entry, capN int) []*entry.Entry {
 	}
 	sortByScore := func(s []*entry.Entry) {
 		sort.Slice(s, func(i, j int) bool {
-			if a, b := entry.Score(s[i]), entry.Score(s[j]); a != b {
+			if a, b := st.EntryScore(s[i]), st.EntryScore(s[j]); a != b {
 				return a > b
 			}
 			if s[i].Count != s[j].Count {
@@ -354,7 +354,7 @@ func (r *Runner) SyncContracts(ctx context.Context, st *store.State, s *State, r
 				Text:      clip(e.Shown(), 180),
 				Exception: clip(e.Exception, 140),
 				Count:     e.Count,
-				Hard:      entry.Hard(e),
+				Hard:      st.EntryHard(e),
 				UserOwned: isUserOwned(e),
 				Quotes:    itemQuotes(st, e, cutoff, 2),
 			})
@@ -475,7 +475,7 @@ func applyContractProposals(st *store.State, s *State, local map[string]*entry.E
 		}
 		// Pick the strongest member's Type as RuleType when unset.
 		if p.RuleType == "" {
-			p.RuleType = primaryRuleType(members)
+			p.RuleType = primaryRuleType(st, members)
 		}
 		var memberIDs, coveredIDs []string
 		for _, e := range members {
@@ -539,7 +539,7 @@ func mergeExceptions(existing, proposed string, members []*entry.Entry) string {
 }
 
 // primaryRuleType picks the Type of the highest-scoring member with a non-empty Type.
-func primaryRuleType(members []*entry.Entry) string {
+func primaryRuleType(st *store.State, members []*entry.Entry) string {
 	best := ""
 	bestScore := -1
 	for _, e := range members {
@@ -547,7 +547,7 @@ func primaryRuleType(members []*entry.Entry) string {
 		if t == "" {
 			continue
 		}
-		if s := entry.Score(e); s > bestScore {
+		if s := st.EntryScore(e); s > bestScore {
 			best, bestScore = t, s
 		}
 	}

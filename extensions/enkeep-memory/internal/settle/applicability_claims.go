@@ -85,6 +85,38 @@ type ClaimsContext struct {
 	// when Claims is absent or unreadable and the legacy fallback runs (never called
 	// on the regular readable-Claims path).
 	EntryEvidence func(*entry.Entry) []entry.Evidence `json:"-"`
+	// EntrySelfFact, when non-nil, evaluates entry.SelfFact(e) in O(1) against lazy
+	// evidence metadata without reading the evidence sidecar on disk.
+	EntrySelfFact func(*entry.Entry) bool `json:"-"`
+	// EntryEvidenceCount, when non-nil, returns e's complete evidence row count in O(1)
+	// without reading the evidence sidecar on disk (used for cache keying).
+	EntryEvidenceCount func(*entry.Entry) int `json:"-"`
+}
+
+func ctxEntryPersonFact(ctx ClaimsContext, e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	if e.MemoryClass == entry.ClassCoreProfile {
+		return true
+	}
+	if ctx.EntrySelfFact != nil {
+		return ctx.EntrySelfFact(e)
+	}
+	if ctx.EntryEvidence != nil {
+		return entry.SelfFactWithEvidence(e, ctx.EntryEvidence(e))
+	}
+	return entry.SelfFact(e)
+}
+
+func ctxEntryEvidenceCount(ctx ClaimsContext, e *entry.Entry) int {
+	if e == nil {
+		return 0
+	}
+	if ctx.EntryEvidenceCount != nil {
+		return ctx.EntryEvidenceCount(e)
+	}
+	return len(e.Evidence)
 }
 
 // ClaimGroupReading is one group with its computed readings.
@@ -504,7 +536,7 @@ func readEntryClaims(e *entry.Entry, c *entry.Claims, born string, ctx ClaimsCon
 		if ctx.ID == "" {
 			ctx.ID = e.ID
 		}
-		ctx.PersonFact = entryPersonFact(e)
+		ctx.PersonFact = ctxEntryPersonFact(ctx, e)
 		r.Groups = []ClaimGroupReading{syntheticUnstatedGroup(ctx)}
 		r.NoGroupReason = NoGroupUnstated
 	}
@@ -516,7 +548,7 @@ func readEntryClaimsRaw(e *entry.Entry, c *entry.Claims, born string, ctx Claims
 	personFact := ctx.PersonFact
 	if e != nil {
 		ev = e.Evidence
-		personFact = entryPersonFact(e)
+		personFact = ctxEntryPersonFact(ctx, e)
 		ctx.PersonFact = personFact
 	}
 	useCache := ctx.MemberCache != nil &&
@@ -538,7 +570,7 @@ func readEntryClaimsRaw(e *entry.Entry, c *entry.Claims, born string, ctx Claims
 			validFrom:  e.ValidFrom,
 			validTo:    e.ValidTo,
 			scopesLen:  len(e.Scopes),
-			evLen:      len(ev),
+			evLen:      ctxEntryEvidenceCount(ctx, e),
 			personFact: personFact,
 			supersede:  supersede,
 			ctxDigest:  ctx.MemberCacheCtxDigest,
@@ -1019,7 +1051,7 @@ func collectMembers(
 			// A member read from its own entry never inherits the parent's
 			// seed or whether the parent is a fact about the user.
 			mctx.Seed = m.Entry.Seed
-			mctx.PersonFact = entryPersonFact(m.Entry)
+			mctx.PersonFact = ctxEntryPersonFact(mctx, m.Entry)
 		} else if m.ColdSummary != nil {
 			mctx.Seed = m.ColdSummary.Seed
 			mctx.PersonFact = m.ColdSummary.PersonFact

@@ -706,7 +706,7 @@ func collabStateCands(st *store.State, prior *collabPriorEntities, ws []collabWi
 		if e == nil {
 			continue
 		}
-		for _, u := range heUnits(e) {
+		for _, u := range heUnits(st, e) {
 			byUnit[u] = append(byUnit[u], e.ID)
 		}
 	}
@@ -724,7 +724,7 @@ func collabStateCands(st *store.State, prior *collabPriorEntities, ws []collabWi
 			continue
 		}
 		var src, quote string
-		for _, ev := range e.Evidence {
+		for _, ev := range st.EntryEvidence(e) {
 			if ev.Reported || !allowedSources[ev.Source] {
 				continue
 			}
@@ -759,7 +759,7 @@ func collabStateCands(st *store.State, prior *collabPriorEntities, ws []collabWi
 			Window: win,
 			Text:   text,
 			Leak:   heLeak(st, e, byUnit),
-			Units:  heUnits(e),
+			Units:  heUnits(st, e),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return heHash(out[i].ID) < heHash(out[j].ID) })
@@ -2312,7 +2312,7 @@ func recallNonStandingL1(st *store.State, ov *overview.State, f heFilter, day, s
 					body:  txt,
 					score: s,
 					owned: true,
-					sc:    entry.Score(e),
+					sc:    st.EntryScore(e),
 				})
 			}
 		}
@@ -2760,7 +2760,7 @@ func recallNonStandingV05(fullSt, cleanSt *store.State, ov *overview.State, bund
 					body:  txt,
 					score: s,
 					owned: true,
-					sc:    entry.Score(e),
+					sc:    st.EntryScore(e),
 				})
 			}
 		}

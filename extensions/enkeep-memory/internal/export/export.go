@@ -376,6 +376,15 @@ func stable(e *entry.Entry) bool {
 // Stable says whether an entry counts as settled for the exits (stable, pinned, or written by the user).
 func Stable(e *entry.Entry) bool { return stable(e) }
 
+// StableInState is the lazy-evidence-aware equivalent of Stable.
+func StableInState(st *store.State, e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	return e.Status == entry.Stable || e.Pinned || (st.EntryHard(e) && e.Status == entry.Candidate) ||
+		(e.Origin != entry.Behavior && e.Origin != "" && e.Origin != entry.Seed && e.Status == entry.Candidate)
+}
+
 // usable is the gate every exit A–E shares: live (not deleted, retired, merged, invalidated or marked wrong), allowed
 // in the resident exits by its categories and source space (entry.Resident: a category only once the user turned
 // K22.<category> on; a domain space's content only as interaction or persona), stable, and not life content when
@@ -384,7 +393,7 @@ func (c *compiler) usable(e *entry.Entry) bool { return Usable(c.st, e) }
 
 // Usable is the exits' shared gate for an entry of st (the overview card counts with it too).
 func Usable(st *store.State, e *entry.Entry) bool {
-	if !e.Live() || !e.Resident(st.Switches) || !stable(e) {
+	if !e.Live() || !e.Resident(st.Switches) || !StableInState(st, e) {
 		return false
 	}
 	if e.Origin == entry.Seed && !entry.On(st.Switches, entry.K21Seeds) { // the seeds' source switched off
@@ -494,7 +503,7 @@ func (c *compiler) plan() *plan {
 		p.a["world"] = c.entries(entry.World, func(e *entry.Entry) bool { return openCommitment(e) && c.claimsAllowsMain(e) })
 		if c.on(entry.K4Persona) {
 			p.a["persona"] = underExported(c.entries(entry.Persona, func(e *entry.Entry) bool {
-				return notHandwritten(e) && (c.lifted(e) || entry.SelfFact(e)) && c.claimsAllowsMain(e)
+				return notHandwritten(e) && (c.lifted(e) || c.st.EntrySelfFact(e)) && c.claimsAllowsMain(e)
 			}))
 		}
 		for _, s := range []string{"interaction", "judgement", "workflow", "persona"} {

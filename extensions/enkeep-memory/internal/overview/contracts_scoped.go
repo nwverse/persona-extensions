@@ -75,7 +75,7 @@ func (r *Runner) syncContractsScoped(ctx context.Context, st *store.State, s *St
 				Text:      clip(e.Shown(), 180),
 				Exception: clip(e.Exception, 140),
 				Count:     e.Count,
-				Hard:      entry.Hard(e),
+				Hard:      st.EntryHard(e),
 				UserOwned: isUserOwned(e),
 				Quotes:    itemQuotes(st, e, cutoff, 2),
 			})
@@ -213,7 +213,7 @@ func (r *Runner) applyContractProposalsScoped(st *store.State, s *State, local m
 			p.Exception = mergeExceptions(p.Exception, prop.Exception, members)
 		}
 		if p.RuleType == "" {
-			p.RuleType = primaryRuleType(members) // shown only; never part of a decision under on
+			p.RuleType = primaryRuleType(st, members) // shown only; never part of a decision under on
 		}
 		p.EvidenceIDs = union(p.EvidenceIDs, memberIDs...)
 		if len(coveredIDs) > 0 {

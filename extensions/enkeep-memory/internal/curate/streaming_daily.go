@@ -1203,7 +1203,7 @@ func tallyWithLeaves(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.
 					continue
 				}
 				if m.Grain == entry.Action {
-					addOcc(HistoryFreeOccurrences(m), m.Kinds)
+					addOcc(HistoryFreeOccurrencesInState(s, m), m.Kinds)
 				} else {
 					walkMembers(m.Members, depth+1)
 				}
@@ -1222,7 +1222,7 @@ func tallyWithLeaves(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.
 		}
 	}
 	if e.Grain == entry.Action || len(e.Members) == 0 || e.Origin != entry.Behavior {
-		addOcc(HistoryFreeOccurrences(e), e.Kinds)
+		addOcc(HistoryFreeOccurrencesInState(s, e), e.Kinds)
 	}
 	walkMembers(e.Members, 0)
 	if e.Grain == entry.Action && e.Count > len(t.For) {
@@ -1232,7 +1232,7 @@ func tallyWithLeaves(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.
 	}
 	for _, id := range e.Counters {
 		if m := s.Entries[id]; m != nil {
-			for _, o := range HistoryFreeOccurrences(m) {
+			for _, o := range HistoryFreeOccurrencesInState(s, m) {
 				if !slices.Contains(t.Against, o) {
 					t.Against = append(t.Against, o)
 				}
@@ -1502,7 +1502,7 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 		}
 		if mode == ApplicabilityMergeShadow && shadowCol != nil {
 			scopedDec, _ := settleScoped(s, e, t, effectiveToday)
-			shadowCol.recordThreshold(e, d, scopedDec)
+			shadowCol.recordThreshold(s, e, d, scopedDec)
 		}
 		if g == entry.Abstract && d.Status == entry.Stable && !abstractStableWithLeaves(s, coldLeaves, e) {
 			d = Decision{entry.Candidate, "fewer than two stable member classes"}

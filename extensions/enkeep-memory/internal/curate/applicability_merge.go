@@ -731,8 +731,8 @@ func entryOrMembersAllHistory(st *store.State, e *entry.Entry, depth int) bool {
 	if e == nil {
 		return false
 	}
-	if len(e.Evidence) > 0 {
-		return EntryAllHistoryEvidence(e)
+	if st.EntryEvidenceCount(e) > 0 {
+		return st.EntryAllHistoryEvidence(e)
 	}
 	if depth >= 2 || st == nil || len(e.Members) == 0 {
 		return false
@@ -781,20 +781,6 @@ func evidenceIsDirectUserWithHint(ev entry.Evidence, hint entry.SessionQuoteHint
 	return ev.Who == entry.WhoSelf
 }
 
-// entryHasDirectUserEvidence reports whether e carries at least one live
-// (non-history, non-reported) direct human user evidence row.
-func entryHasDirectUserEvidence(e *entry.Entry) bool {
-	if e == nil {
-		return false
-	}
-	for _, ev := range e.Evidence {
-		if evidenceIsDirectUser(ev) {
-			return true
-		}
-	}
-	return false
-}
-
 // originVersionDailyAtLeast parses originVersion (e.g. "daily/21@rules/5") by
 // stripping any "@<ruleset>" suffix before checking whether the daily prompt
 // version is at least n. History-channel suffixes are checked separately.
@@ -828,14 +814,21 @@ func seedIsCurrentSystem(e *entry.Entry) bool {
 // (including a history-channel behavior sighting), or missing/truncated Count,
 // it returns false ("unknown") without storing new fields.
 func evidenceMatchesEntryBirthChannel(e *entry.Entry) bool {
-	if e == nil || len(e.Evidence) == 0 {
+	if e == nil {
 		return false
 	}
-	if !entry.ClaimBornRowsOnly(entry.ClaimBirthChannel(e), e.Evidence) {
+	return evidenceMatchesEntryBirthChannelWithEvidence(e, e.Evidence)
+}
+
+func evidenceMatchesEntryBirthChannelWithEvidence(e *entry.Entry, evs []entry.Evidence) bool {
+	if e == nil || len(evs) == 0 {
 		return false
 	}
-	set := make(map[string]struct{}, len(e.Evidence))
-	for _, ev := range e.Evidence {
+	if !entry.ClaimBornRowsOnly(entry.ClaimBirthChannel(e), evs) {
+		return false
+	}
+	set := make(map[string]struct{}, len(evs))
+	for _, ev := range evs {
 		ref, day := strings.TrimSpace(ev.Ref), strings.TrimSpace(ev.Day)
 		if ref == "" || day == "" {
 			return false
@@ -849,7 +842,7 @@ func evidenceMatchesEntryBirthChannel(e *entry.Entry) bool {
 }
 
 // channelBornExplicitGlobal computes live from e's own persisted origin fields
-// whether e was born on one of the three account-level/system-global channels:
+// whether e was born on one of the three user-global/system-global channels:
 //   - SelfReport ("about me") and FromOnboarding: holder's own Scopes must
 //     contain ScopeGlobal (default-filled global counts; empty scopes or
 //     coexisting concrete scopes do not qualify), and all evidence rows must
@@ -864,10 +857,14 @@ func evidenceMatchesEntryBirthChannel(e *entry.Entry) bool {
 // with merged cross-channel evidence, and history-channel entries all return
 // false ("unknown"). Flags are never read.
 func channelBornExplicitGlobal(e *entry.Entry) bool {
-	if e == nil || !hasGlobalScope(e.Scopes) || hasConcreteScope(e.Scopes) || EntryAllHistoryEvidence(e) {
+	return channelBornExplicitGlobalInState(nil, e)
+}
+
+func channelBornExplicitGlobalInState(st *store.State, e *entry.Entry) bool {
+	if e == nil || !hasGlobalScope(e.Scopes) || hasConcreteScope(e.Scopes) || st.EntryAllHistoryEvidence(e) {
 		return false
 	}
-	if !evidenceMatchesEntryBirthChannel(e) {
+	if !evidenceMatchesEntryBirthChannelWithEvidence(e, st.EntryEvidence(e)) {
 		return false
 	}
 	switch e.Origin {
@@ -906,7 +903,7 @@ func entryHasExplicitGlobalDepth(st *store.State, e *entry.Entry, depth int) boo
 	if e == nil {
 		return false
 	}
-	if EntryHasExplicitGlobal(e) {
+	if channelBornExplicitGlobalInState(st, e) {
 		return true
 	}
 	if st == nil || depth >= 2 || len(e.Members) == 0 {
@@ -1102,11 +1099,11 @@ func (sc *curateShadowSettleCollector) recordClassScopeDiff(id string, legacy, s
 	}
 }
 
-func (sc *curateShadowSettleCollector) recordThreshold(e *entry.Entry, legacyDec, scopedDec Decision) {
+func (sc *curateShadowSettleCollector) recordThreshold(s *store.State, e *entry.Entry, legacyDec, scopedDec Decision) {
 	if sc == nil || e == nil {
 		return
 	}
-	cat, prevented := classifyQuietDormancyPrevented(e, legacyDec, scopedDec)
+	cat, prevented := classifyQuietDormancyPrevented(s, e, legacyDec, scopedDec)
 	if scopedDec.Status != legacyDec.Status || prevented {
 		sc.thresholdDiffIDs[e.ID] = true
 	}

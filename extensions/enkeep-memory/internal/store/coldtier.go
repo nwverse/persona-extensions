@@ -1282,6 +1282,24 @@ func ColdHighSignal(e *entry.Entry) bool {
 	return entry.SelfFact(e)
 }
 
+// ColdHighSignalInState is ColdHighSignal using O(1) lazy-evidence metadata when s is lazy.
+func (s *State) ColdHighSignal(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	correction := strings.EqualFold(e.Type, "correction")
+	for _, f := range e.Flags {
+		switch {
+		case f == "durable", f == "signal:correction", strings.HasPrefix(f, entry.FlagFastHot):
+			return true
+		}
+	}
+	if e.Count >= 2 && (correction || strings.TrimSpace(e.Rejected) != "") {
+		return true
+	}
+	return s.EntrySelfFact(e)
+}
+
 // ColdEligible says whether e may leave the hot tier on asOf by the store's own rule (references are checked
 // apart). Anything the user owns, marked, edited, pinned or deleted, anything tied to the ledger or that went into an
 // exit, stable and shifting entries, people cards and hard or non-behaviour candidates stay hot.
@@ -1289,6 +1307,12 @@ func ColdEligible(e *entry.Entry, asOf string) bool { return ColdHotReason(e, as
 
 // ColdHotReason is why ColdEligible keeps e hot ("" when it may go cold).
 func ColdHotReason(e *entry.Entry, asOf string) string {
+	var nilState *State
+	return nilState.ColdHotReason(e, asOf)
+}
+
+// ColdHotReason is ColdHotReason using O(1) lazy-evidence metadata when s is lazy.
+func (s *State) ColdHotReason(e *entry.Entry, asOf string) string {
 	switch {
 	case e == nil || e.ID == "":
 		return "invalid"
@@ -1315,14 +1339,14 @@ func ColdHotReason(e *entry.Entry, asOf string) string {
 	case entry.Dormant:
 		return ""
 	case entry.Candidate:
-		if entry.Hard(e) {
+		if s.EntryHard(e) {
 			return "hard"
 		}
 		cut := addDaysStr(asOf, -ColdCandidateHotDays)
 		if e.Last != "" && e.Last < cut {
 			return ""
 		}
-		if ColdHighSignal(e) {
+		if s.ColdHighSignal(e) {
 			return "high_signal"
 		}
 		return ""
@@ -1359,7 +1383,7 @@ func SelectCold(st *State, asOf string, keep map[string]bool) ColdSelection {
 		if e == nil {
 			continue
 		}
-		if why := ColdHotReason(e, asOf); why != "" {
+		if why := st.ColdHotReason(e, asOf); why != "" {
 			mark(id)
 			if !strings.HasPrefix(why, "status_") {
 				sel.HotWhy[why]++
@@ -1367,7 +1391,7 @@ func SelectCold(st *State, asOf string, keep map[string]bool) ColdSelection {
 		}
 	}
 	for id := range keep {
-		if e := st.Entries[id]; e != nil && !hot[id] && ColdEligible(e, asOf) {
+		if e := st.Entries[id]; e != nil && !hot[id] && st.ColdHotReason(e, asOf) == "" {
 			sel.Kept["sidecar"]++
 		}
 		mark(id)
@@ -1968,12 +1992,40 @@ func coldTemplateRefs(cold []*entry.Entry, quoteOf func(entry.Evidence) string) 
 }
 
 // TemplateQuotes is entry.TemplateQuotesWith over every entry, hot and cold: the hot entries are counted from
-// memory and the cold tier adds the units its entries' self lines came from.
+// memory (resolving externalized lazy evidence via streaming only for entries that carry S3 self lines) and
+// the cold tier adds the units its entries' self lines came from.
 func (s *State) TemplateQuotes() map[string]bool {
 	if s == nil {
 		return map[string]bool{}
 	}
-	return entry.TemplateQuotesMerged(s.Entries, s.QuoteOf, s.coldTpl)
+	if !s.HasLazyEvidence() {
+		return entry.TemplateQuotesMerged(s.Entries, s.QuoteOf, s.coldTpl)
+	}
+	refs := map[string]map[string]bool{}
+	addRefs := func(m map[string][]string) {
+		for k, rs := range m {
+			if refs[k] == nil {
+				refs[k] = map[string]bool{}
+			}
+			for _, r := range rs {
+				refs[k][r] = true
+			}
+		}
+	}
+	s.ForEachEntryEvidence(
+		func(e *entry.Entry) bool { return s.EntryHasSrcAgentSelfEvidence(e) },
+		func(_ *entry.Entry, ev []entry.Evidence) {
+			addRefs(entry.TemplateRefsFromEvidence(ev, s.QuoteOf))
+		},
+	)
+	addRefs(s.coldTpl)
+	out := map[string]bool{}
+	for k, r := range refs {
+		if len(r) >= entry.TemplateSessions {
+			out[k] = true
+		}
+	}
+	return out
 }
 
 // ColdPageable is the number of cold entries memory.entries would have listed (live candidate and dormant ones).

@@ -40,34 +40,40 @@ func BuildClaimsSource(
 	mains := settle.NormalizeMainSpaceNames(mainSpaceNames)
 	var readable func(*entry.Entry, *entry.Claims) (bool, string)
 	var entryEvidence func(*entry.Entry) []entry.Evidence
+	var entrySelfFact func(*entry.Entry) bool
+	var entryEvCount func(*entry.Entry) int
 	var msOf func(*entry.Entry) *entry.MemberSummary
 	var msMeta func(*entry.Entry) (int, int)
 	if st != nil && st.HasLazyEvidence() {
 		readable = st.ClaimsReadable
 		entryEvidence = st.EntryEvidence
+		entrySelfFact = st.EntrySelfFact
+		entryEvCount = st.EntryEvidenceCount
 	}
 	if st != nil && st.HasLazyMemberSummary() {
 		msOf = st.MemberSummaryOf
 		msMeta = st.EntryColdClaimsMeta
 	}
 	return &exitline.ClaimsSource{
-		Mode:              ClaimsReadOn,
-		Lookup:            store.EntryLookup(st),
-		HotLookup:         store.HotEntryLookup(st),
-		LookupUncached:    st != nil,
-		Corrections:       corrLog,
-		CorrectionIndex:   corrIdx,
-		CorrectionsLoaded: corrLoaded,
-		GroupOf:           settle.DefaultCorrectionGroupID,
-		KnownProjects:     known,
-		KnownProjectSet:   settle.BindKnownProjectSet(known),
-		MainSpaceNames:    mains,
-		MainSpaceNameSet:  settle.BindMainSpaceNameSet(mains),
-		TodoClosed:        todoClosed,
-		ClaimsReadable:    readable,
-		EntryEvidence:     entryEvidence,
-		MemberSummaryOf:   msOf,
-		MemberSummaryMeta: msMeta,
+		Mode:               ClaimsReadOn,
+		Lookup:             store.EntryLookup(st),
+		HotLookup:          store.HotEntryLookup(st),
+		LookupUncached:     st != nil,
+		Corrections:        corrLog,
+		CorrectionIndex:    corrIdx,
+		CorrectionsLoaded:  corrLoaded,
+		GroupOf:            settle.DefaultCorrectionGroupID,
+		KnownProjects:      known,
+		KnownProjectSet:    settle.BindKnownProjectSet(known),
+		MainSpaceNames:     mains,
+		MainSpaceNameSet:   settle.BindMainSpaceNameSet(mains),
+		TodoClosed:         todoClosed,
+		ClaimsReadable:     readable,
+		EntryEvidence:      entryEvidence,
+		EntrySelfFact:      entrySelfFact,
+		EntryEvidenceCount: entryEvCount,
+		MemberSummaryOf:    msOf,
+		MemberSummaryMeta:  msMeta,
 	}
 }
 
@@ -209,7 +215,7 @@ func compareEntryClaimsShadowWithReading(
 			legacyCorr[i] = c.Event
 		}
 	}
-	legacyIn := settle.ApplicabilityFromEntry(e, EntryLegacyDefaultGlobalInState(st, e), legacyCorr, knownProjects)
+	legacyIn := settle.ApplicabilityFromEntryWithEvidence(e, st.EntryEvidence(e), EntryLegacyDefaultGlobalInState(st, e), legacyCorr, knownProjects)
 	legacyIn.KnownProjectSet = knownProjectSet
 	legacyIn.MainSpaceNames = mainNames
 	legacyIn.MainSpaceNameSet = mainNameSet

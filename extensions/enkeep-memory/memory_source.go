@@ -2119,7 +2119,7 @@ func selfCardSlotInputsFromStateWithSharedClaims(st *store.State, dir, day strin
 		if useClaims {
 			rec, _ = curate.EntryToSettleRecordWithClaimsSource(e, res, day, curate.ClaimsReadOn, claimsIn.Source)
 		} else {
-			rec = curate.EntryToSettleRecord(e, res)
+			rec = curate.EntryToSettleRecordInState(st, e, res)
 		}
 		g.recs = append(g.recs, rec)
 	}

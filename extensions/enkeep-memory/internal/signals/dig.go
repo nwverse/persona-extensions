@@ -54,7 +54,7 @@ func DigOf(st *store.State, e *entry.Entry) *entry.Dig {
 			return &st.Digs[i]
 		}
 	}
-	for _, ev := range e.Evidence {
+	for _, ev := range st.EntryEvidence(e) {
 		for i := range st.Digs {
 			d := &st.Digs[i]
 			if d.Decision == DecDig && d.Ref == ev.Ref && (ev.Seq == d.HitSeq || (ev.Seq >= d.FromSeq && ev.Seq <= d.ThruSeq)) {

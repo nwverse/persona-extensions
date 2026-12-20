@@ -103,10 +103,10 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 	// mark), driven by the history executor. Mixed live+history entries are not
 	// blocked here; their tally already excludes history occurrences via
 	// HistoryFreeOccurrences.
-	if EntryAllHistoryEvidence(e) {
+	if s.EntryAllHistoryEvidence(e) {
 		return Decision{Status: entry.Candidate, Why: "history-era evidence stays candidate outside the history-era settler path"}, false
 	}
-	clock := entry.ClockOf(e)
+	clock := s.EntryClockOf(e)
 	recent := recentDays(s, today, recentActiveDays)
 	inRecent := func(o occurrence) bool { return len(recent) == 0 || o.day >= recent[0] && o.day <= today }
 	var forRecent, againstRecent int
@@ -209,10 +209,10 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 	if e.Grain == entry.Action && oneShotWithState(s, e) {
 		return Decision{entry.Stable, "proved once by a tool result or a quoted fact"}, false
 	}
-	if e.Grain == entry.Action && entry.SelfFact(e) {
+	if e.Grain == entry.Action && s.EntrySelfFact(e) {
 		return Decision{entry.Stable, "a fact the user stated about themself"}, false
 	}
-	if e.Grain == entry.Action && entry.PersonFact(e) {
+	if e.Grain == entry.Action && s.EntryPersonFact(e) {
 		return Decision{entry.Stable, "a fact or a promise on the person's or the user's own line"}, false
 	}
 	if e.Grain == entry.Action && slices.Contains(e.Flags, "durable") && slices.ContainsFunc(s.EntryEvidence(e), func(x entry.Evidence) bool {
@@ -251,7 +251,7 @@ func SettleWithClaimsSource(
 	if e.Status == entry.Retired || e.Deleted || e.MergedInto != "" {
 		return Decision{e.Status, "not live"}, false
 	}
-	if EntryAllHistoryEvidence(e) {
+	if s.EntryAllHistoryEvidence(e) {
 		return Decision{Status: entry.Candidate, Why: "history-era evidence stays candidate outside the slot settler path"}, false
 	}
 	if today != "" {
@@ -277,12 +277,12 @@ func settleScoped(s *store.State, e *entry.Entry, t Tally, today string) (Decisi
 	if e.Status == entry.Retired || e.Deleted || e.MergedInto != "" {
 		return Decision{e.Status, "not live"}, false
 	}
-	if EntryAllHistoryEvidence(e) {
+	if s.EntryAllHistoryEvidence(e) {
 		return Decision{Status: entry.Candidate, Why: "history-era evidence stays candidate outside the history-era settler path"}, false
 	}
 
 	if today != "" {
-		appIn := settle.ApplicabilityFromEntry(e, EntryLegacyDefaultGlobalInState(s, e), nil, nil)
+		appIn := settle.ApplicabilityFromEntryWithEvidence(e, s.EntryEvidence(e), EntryLegacyDefaultGlobalInState(s, e), nil, nil)
 		ta := settle.ComputeApplicability(appIn).Time
 		if ta.Vt != nil {
 			tp := settle.TimePoint(today)
@@ -302,7 +302,7 @@ func settleScopedAfterTime(s *store.State, e *entry.Entry, t Tally, today string
 		return Decision{e.Status, "not live"}, false
 	}
 
-	clock := entry.ClockOf(e)
+	clock := s.EntryClockOf(e)
 	recent := recentDays(s, today, recentActiveDays)
 	inRecent := func(o occurrence) bool { return len(recent) == 0 || o.day >= recent[0] && o.day <= today }
 	var forRecent, againstRecent int
@@ -359,10 +359,10 @@ func settleScopedAfterTime(s *store.State, e *entry.Entry, t Tally, today string
 	if e.Grain == entry.Action && oneShotWithState(s, e) {
 		return Decision{entry.Stable, "proved once by a tool result or a quoted fact"}, false
 	}
-	if e.Grain == entry.Action && entry.SelfFact(e) {
+	if e.Grain == entry.Action && s.EntrySelfFact(e) {
 		return Decision{entry.Stable, "a fact the user stated about themself"}, false
 	}
-	if e.Grain == entry.Action && entry.PersonFact(e) {
+	if e.Grain == entry.Action && s.EntryPersonFact(e) {
 		return Decision{entry.Stable, "a fact or a promise on the person's or the user's own line"}, false
 	}
 	if e.Grain == entry.Action && slices.Contains(e.Flags, "durable") && slices.ContainsFunc(s.EntryEvidence(e), func(x entry.Evidence) bool {
@@ -380,7 +380,7 @@ func settleScopedAfterTime(s *store.State, e *entry.Entry, t Tally, today string
 // classifyQuietDormancyPrevented identifies entries that legacy Settle would
 // put to sleep or remove from active recall due to category/clock quiet days
 // while settleScoped keeps them live (neither Dormant nor Retired).
-func classifyQuietDormancyPrevented(e *entry.Entry, legacyDec, scopedDec Decision) (string, bool) {
+func classifyQuietDormancyPrevented(s *store.State, e *entry.Entry, legacyDec, scopedDec Decision) (string, bool) {
 	if scopedDec.Status == entry.Dormant || scopedDec.Status == entry.Retired {
 		return "", false
 	}
@@ -397,9 +397,9 @@ func classifyQuietDormancyPrevented(e *entry.Entry, legacyDec, scopedDec Decisio
 			}
 			return "seed_" + exp, true
 		case strings.HasPrefix(legacyDec.Why, "quiet for "):
-			return "quiet_active_days:" + string(entry.ClockOf(e)), true
+			return "quiet_active_days:" + string(s.EntryClockOf(e)), true
 		default:
-			return "dormant_other:" + string(entry.ClockOf(e)), true
+			return "dormant_other:" + string(s.EntryClockOf(e)), true
 		}
 	}
 	if legacyDec.Status == entry.Candidate && strings.Contains(legacyDec.Why, "clock C ephemeral exited active recall") {
@@ -438,7 +438,7 @@ func isPermanentDeclaration(s *store.State, e *entry.Entry, confirmed bool) bool
 	if e.MemoryClass == entry.ClassCoreProfile || e.MemoryClass == entry.ClassEntityDossier || entry.IsSkeletonPredicate(e.Predicate) {
 		return true
 	}
-	if entry.SelfFact(e) || slices.Contains(e.Flags, "durable") {
+	if s.EntrySelfFact(e) || slices.Contains(e.Flags, "durable") {
 		return true
 	}
 	if e.Status == entry.Stable && !e.Inferred && hasDirectSelfEvidence(s, e) {
@@ -524,7 +524,7 @@ func dormantLimit(e *entry.Entry, t Tally) int {
 func dormantLimitWithState(s *store.State, e *entry.Entry, t Tally) int {
 	if e.Grain == entry.Class || e.Grain == entry.Abstract ||
 		slices.Contains(e.Flags, "durable") ||
-		entry.SelfFact(e) || entry.PersonFact(e) ||
+		s.EntrySelfFact(e) || s.EntryPersonFact(e) ||
 		len(t.Days) >= stableMinDays || s.EntryActiveDaysCount(e) >= stableMinDays {
 		return dormantEstablishedDays
 	}
@@ -587,6 +587,14 @@ func HistoryFreeOccurrences(e *entry.Entry) []occurrence {
 	return HistoryFreeOccurrencesOf(e.Evidence)
 }
 
+// HistoryFreeOccurrencesInState is the lazy-evidence-aware equivalent of HistoryFreeOccurrences.
+func HistoryFreeOccurrencesInState(s *store.State, e *entry.Entry) []occurrence {
+	if e == nil {
+		return nil
+	}
+	return HistoryFreeOccurrencesOf(s.EntryEvidence(e))
+}
+
 func HistoryFreeOccurrencesOf(evs []entry.Evidence) []occurrence {
 	if len(evs) == 0 {
 		return nil
@@ -644,7 +652,7 @@ func noteActiveDaysHistoryAware(s *store.State, day string) {
 		if e == nil || e.Grain != entry.Action || e.First > day {
 			continue
 		}
-		for _, o := range HistoryFreeOccurrences(e) {
+		for _, o := range HistoryFreeOccurrencesInState(s, e) {
 			if o.day <= day {
 				add(o.day)
 			}

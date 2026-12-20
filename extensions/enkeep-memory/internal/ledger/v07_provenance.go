@@ -191,7 +191,7 @@ func visitHotClassMemberLeaves(st *store.State, cls *entry.Entry, fn func(classL
 		}
 		isCorr := (m.Facet == entry.Interaction || m.Facet == entry.Tools) &&
 			(strings.EqualFold(m.Type, "correction") || entry.FastHotDay(m) != "")
-		for _, ev := range m.Evidence {
+		for _, ev := range st.EntryEvidence(m) {
 			if !entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				continue
 			}
@@ -360,7 +360,7 @@ func CollectLeafProvenanceV07AsOf(st *store.State, roots []string, asOfDay strin
 		contributed := false
 		latestNonHistoryCorrDay := ""
 		isCorrLeaf := strings.EqualFold(strings.TrimSpace(leaf.Type), "correction")
-		for _, ev := range leaf.Evidence {
+		for _, ev := range st.EntryEvidence(leaf) {
 			if !entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				continue
 			}
@@ -599,7 +599,7 @@ func ViolationRouteV07(st *store.State, roots []string, asOfDay string) (events 
 		if !isCorr {
 			continue
 		}
-		for _, ev := range leaf.Evidence {
+		for _, ev := range st.EntryEvidence(leaf) {
 			if !entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				continue
 			}

@@ -339,7 +339,7 @@ func newCardIndex(st *store.State) *cardIndex {
 		if e.Facet != entry.Judgement || e.Grain != entry.Action || e.Deleted {
 			continue
 		}
-		for _, ev := range e.Evidence {
+		for _, ev := range st.EntryEvidence(e) {
 			ix.evs = append(ix.evs, cardEv{e: e, ref: ev.Ref, day: ev.Day, quote: norm.Q(st.QuoteOf(ev))})
 		}
 	}

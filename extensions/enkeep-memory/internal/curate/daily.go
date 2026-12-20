@@ -2031,7 +2031,7 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 		recTrack = c.beginRecordingDigest(context.Background(), u)
 		standaloneRec = true
 	}
-	prevEntries := snapshotEntries(c.St.S.Entries)
+	prevEntries := snapshotEntries(c.St.S)
 	touched := map[string]bool{}
 
 	current := schema.DailyAtLeast(done.Prompt, 8) // daily/8: observations, impact, language and K13 checks
@@ -2197,7 +2197,7 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 		c.ingestGraph(b, w, u, out, k, done, run)
 	}
 
-	collectTouchedEntries(c.St.S.Entries, prevEntries, u, k, out.Observations, c.language(), touched)
+	collectTouchedEntries(c.St.S, prevEntries, u, k, out.Observations, c.language(), touched)
 	if current {
 		c.recordLedgerObservations(u, out.Observations, hints.Observations, touched, run)
 	}
@@ -3176,24 +3176,24 @@ type entrySnap struct {
 	count   int
 }
 
-func snapshotEntries(entries map[string]*entry.Entry) map[string]entrySnap {
-	out := make(map[string]entrySnap, len(entries))
-	for id, e := range entries {
+func snapshotEntries(st *store.State) map[string]entrySnap {
+	out := make(map[string]entrySnap, len(st.Entries))
+	for id, e := range st.Entries {
 		if e == nil {
 			continue
 		}
-		out[id] = entrySnap{exists: true, updated: e.Updated, evCount: len(e.Evidence), count: e.Count}
+		out[id] = entrySnap{exists: true, updated: e.Updated, evCount: st.EntryEvidenceCount(e), count: e.Count}
 	}
 	return out
 }
 
-func collectTouchedEntries(entries map[string]*entry.Entry, prev map[string]entrySnap, u *Unit, k *known, obs []schema.Observation, lang string, touched map[string]bool) {
-	for id, e := range entries {
+func collectTouchedEntries(st *store.State, prev map[string]entrySnap, u *Unit, k *known, obs []schema.Observation, lang string, touched map[string]bool) {
+	for id, e := range st.Entries {
 		if e == nil {
 			continue
 		}
 		s := prev[id]
-		if !s.exists || e.Updated != s.updated || len(e.Evidence) != s.evCount || e.Count != s.count {
+		if !s.exists || e.Updated != s.updated || st.EntryEvidenceCount(e) != s.evCount || e.Count != s.count {
 			touched[id] = true
 		}
 	}
@@ -3216,15 +3216,15 @@ func collectTouchedEntries(entries map[string]*entry.Entry, prev map[string]entr
 				continue
 			}
 			id := EntryID(f, entry.Action, txt, person)
-			if e := entries[id]; e != nil && e.Live() && hasEvidenceAt(e, u.Ref, u.Day) {
+			if e := st.Entries[id]; e != nil && e.Live() && hasEvidenceAt(st, e, u.Ref, u.Day) {
 				touched[id] = true
 			}
 		}
 	}
 }
 
-func hasEvidenceAt(e *entry.Entry, ref, day string) bool {
-	for _, ev := range e.Evidence {
+func hasEvidenceAt(st *store.State, e *entry.Entry, ref, day string) bool {
+	for _, ev := range st.EntryEvidence(e) {
 		if ev.Ref == ref && (day == "" || ev.Day == day) {
 			return true
 		}
@@ -3766,13 +3766,13 @@ func (c *Curator) stampAndTrackRecordingEntries(tr *recordingDigestTrack, touche
 		}
 		fromRec := false
 		needStamp := false
-		for i := range e.Evidence {
-			if e.Evidence[i].Ref != tr.ref {
+		for _, ev := range c.St.S.EntryEvidence(e) {
+			if ev.Ref != tr.ref {
 				continue
 			}
 			fromRec = true
-			if (tr.ver.SourceRev != "" && e.Evidence[i].SourceRev != tr.ver.SourceRev) ||
-				(tr.ver.MinutesVersion > 0 && e.Evidence[i].MinutesVersion != tr.ver.MinutesVersion) {
+			if (tr.ver.SourceRev != "" && ev.SourceRev != tr.ver.SourceRev) ||
+				(tr.ver.MinutesVersion > 0 && ev.MinutesVersion != tr.ver.MinutesVersion) {
 				needStamp = true
 			}
 		}

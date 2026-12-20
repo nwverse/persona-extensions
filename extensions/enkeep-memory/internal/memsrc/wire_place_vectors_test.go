@@ -200,7 +200,7 @@ func TestSharedMemoryApplicabilityVectorsParity(t *testing.T) {
 				t.Errorf("authority %+v: validWirePlaceID=%v schemaValid=%v, want both true", a, validWirePlaceID(a.ID), schemaValid(a.ID))
 			}
 			in := extensionInternalPlaceForVector(settle.WirePlace{Kind: a.Kind, ID: a.ID})
-			aligned, coarsenReason, ok, reason, _ := alignWirePlaceNode(in, nil, sharedIdx)
+			aligned, coarsenReason, ok, reason, _ := alignWirePlaceNode(nil, in, nil, sharedIdx)
 			if !ok || coarsenReason != "" || reason != "" || aligned.Kind != a.Kind || aligned.ID != a.ID {
 				t.Errorf("authority %+v: align(%+v) = (%+v, coarsen=%q, ok=%v, reason=%q), want exact %+v",
 					a, in, aligned, coarsenReason, ok, reason, a)

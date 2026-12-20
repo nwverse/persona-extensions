@@ -92,7 +92,7 @@ const maxEvidence = 60
 // overlapTwin is a live action of the same facet (and person) citing one of the same lines of the same unit and day
 // with nearly the same text: what two overlapping parts of one long unit both saw (dailyOverlapTokens).
 func overlapTwin(s *store.State, e *entry.Entry) *entry.Entry {
-	if e.Grain != entry.Action || len(e.Evidence) == 0 {
+	if e.Grain != entry.Action || s.EntryEvidenceCount(e) == 0 {
 		return nil
 	}
 	type at struct {
@@ -101,7 +101,7 @@ func overlapTwin(s *store.State, e *entry.Entry) *entry.Entry {
 	}
 	lines := map[at]bool{}
 	quotes := map[string]bool{}
-	for _, x := range e.Evidence {
+	for _, x := range s.EntryEvidence(e) {
 		if x.N > 0 {
 			lines[at{x.Ref, x.Day, x.N}] = true
 		}
@@ -117,8 +117,9 @@ func overlapTwin(s *store.State, e *entry.Entry) *entry.Entry {
 		if o.Grain != entry.Action || o.Facet != e.Facet || o.Person != e.Person || o.Deleted || !o.Live() {
 			continue
 		}
-		sameLine := slices.ContainsFunc(o.Evidence, func(x entry.Evidence) bool { return lines[at{x.Ref, x.Day, x.N}] })
-		sameQuote := len(quotes) > 0 && slices.ContainsFunc(o.Evidence, func(x entry.Evidence) bool {
+		oEv := s.EntryEvidence(o)
+		sameLine := slices.ContainsFunc(oEv, func(x entry.Evidence) bool { return lines[at{x.Ref, x.Day, x.N}] })
+		sameQuote := len(quotes) > 0 && slices.ContainsFunc(oEv, func(x entry.Evidence) bool {
 			return quotes[quoteEventKey(x.Day, x.Ref, s.QuoteOf(x))]
 		})
 		if !sameLine && !sameQuote {
@@ -134,11 +135,11 @@ func overlapTwin(s *store.State, e *entry.Entry) *entry.Entry {
 // unifySinglePrimaryDomain enforces that one (day, ref, norm.Q(quote)) event belongs to a single primary domain
 // across live entries in s so one sentence is never split into work+life twins.
 func unifySinglePrimaryDomain(s *store.State, e *entry.Entry) {
-	if s == nil || e == nil || len(e.Evidence) == 0 || (e.Domain != entry.Work && e.Domain != entry.Life) {
+	if s == nil || e == nil || s.EntryEvidenceCount(e) == 0 || (e.Domain != entry.Work && e.Domain != entry.Life) {
 		return
 	}
 	byUnit := map[string]map[string]bool{}
-	for _, ev := range e.Evidence {
+	for _, ev := range s.EntryEvidence(e) {
 		k := quoteEventKey(ev.Day, ev.Ref, s.QuoteOf(ev))
 		if k == "" {
 			continue
@@ -181,7 +182,7 @@ const overlapSame = 0.6
 //   - SessionCodingAgent and legacy S3/S4-only entries without v0.5 authority are blocked from Persona/Workflow/People
 //     and allowed into Judgement only with direct WhoSelf correction evidence.
 func blockedUntrustedAgentAuthority(s *store.State, e *entry.Entry) bool {
-	if e == nil || len(e.Evidence) == 0 || entry.IsTrueUserOwned(e) {
+	if e == nil || s.EntryEvidenceCount(e) == 0 || entry.IsTrueUserOwned(e) {
 		return false
 	}
 	if e.Facet != entry.Persona && e.Facet != entry.Workflow && e.Facet != entry.Judgement && e.Facet != entry.People {
@@ -190,14 +191,14 @@ func blockedUntrustedAgentAuthority(s *store.State, e *entry.Entry) bool {
 	if allBlockedAgentSessions(s, e) {
 		return true
 	}
-	if !entry.IsUntrustedAgentOnly(e) {
+	if !s.EntryIsUntrustedAgentOnly(e) {
 		return false
 	}
 	if e.Facet == entry.Persona || e.Facet == entry.Workflow || e.Facet == entry.People {
 		return true
 	}
 	// Judgement from coding_agent / legacy S3/S4 requires explicit direct WhoSelf correction evidence.
-	for _, ev := range e.Evidence {
+	for _, ev := range s.EntryEvidence(e) {
 		hint := s.QuoteHint(ev.Ref)
 		if entry.IsExcludedOwnerQuote(ev, hint, entry.ProfileDefault) || ev.SessionClass == entry.SessionMetaDev || hint.SessionClass == entry.SessionMetaDev {
 			continue
@@ -212,10 +213,10 @@ func blockedUntrustedAgentAuthority(s *store.State, e *entry.Entry) bool {
 }
 
 func allBlockedAgentSessions(s *store.State, e *entry.Entry) bool {
-	if e == nil || len(e.Evidence) == 0 {
+	if e == nil || s.EntryEvidenceCount(e) == 0 {
 		return false
 	}
-	for _, ev := range e.Evidence {
+	for _, ev := range s.EntryEvidence(e) {
 		if ev.Authority == entry.AuthUserConfirmedSeed {
 			return false
 		}

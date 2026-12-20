@@ -680,10 +680,10 @@ func entryEffectiveEvidence(st *store.State, e *entry.Entry) []entry.Evidence {
 		return nil
 	}
 	if st == nil || len(e.Members) == 0 {
-		return e.Evidence
+		return st.EntryEvidence(e)
 	}
 	var out []entry.Evidence
-	out = append(out, e.Evidence...)
+	out = append(out, st.EntryEvidence(e)...)
 	var walk func(mids []string, depth int)
 	walk = func(mids []string, depth int) {
 		if depth >= 2 {
@@ -694,7 +694,7 @@ func entryEffectiveEvidence(st *store.State, e *entry.Entry) []entry.Evidence {
 			if m == nil || m.Deleted {
 				continue
 			}
-			out = append(out, m.Evidence...)
+			out = append(out, st.EntryEvidence(m)...)
 			if len(m.Members) > 0 {
 				walk(m.Members, depth+1)
 			}
@@ -705,13 +705,8 @@ func entryEffectiveEvidence(st *store.State, e *entry.Entry) []entry.Evidence {
 }
 
 func buildPartyApplicabilityInput(e *entry.Entry, opts ApplicabilityMergeOptions) settle.ApplicabilityInput {
-	proj := e
-	if e != nil && opts.State != nil && len(e.Members) > 0 {
-		cp := *e
-		cp.Evidence = entryEffectiveEvidence(opts.State, e)
-		proj = &cp
-	}
-	in := settle.ApplicabilityFromEntry(proj, EntryLegacyDefaultGlobalInState(opts.State, e), nil, opts.KnownProjects)
+	evs := entryEffectiveEvidence(opts.State, e)
+	in := settle.ApplicabilityFromEntryWithEvidence(e, evs, EntryLegacyDefaultGlobalInState(opts.State, e), nil, opts.KnownProjects)
 	in.MainSpaceNames = opts.MainSpaceNames
 	if opts.AdjustInput != nil {
 		opts.AdjustInput(e, &in)
@@ -768,8 +763,8 @@ func buildOrderIndependentCandidate(a, b *entry.Entry, _ MergeTableCell, mergedR
 	if (a != nil && a.MemoryClass == entry.ClassCoreProfile) || (b != nil && b.MemoryClass == entry.ClassCoreProfile) {
 		cand.MemoryClass = entry.ClassCoreProfile
 	}
-	aSelf := a != nil && entry.SelfFact(a)
-	bSelf := b != nil && entry.SelfFact(b)
+	aSelf := a != nil && st.EntrySelfFact(a)
+	bSelf := b != nil && st.EntrySelfFact(b)
 	switch {
 	case aSelf && bSelf:
 		cand.Facet = entry.Persona

@@ -91,11 +91,20 @@ func IsRootEntryForExplicitHardCue(e *Entry) bool {
 //  2. e is a live root entry (Parent == "" and MergedInto == "");
 //  3. the resolved quote matches the independent explicitHardCue vocabulary.
 func FindRootEntryExplicitHardCue(e *Entry, lookup SessionHintLookup, quoteOf func(Evidence) string) (string, bool) {
+	if e == nil {
+		return "", false
+	}
+	return FindRootEntryExplicitHardCueWithEvidence(e, e.Evidence, lookup, quoteOf)
+}
+
+// FindRootEntryExplicitHardCueWithEvidence is FindRootEntryExplicitHardCue evaluated over an
+// explicit evidence slice (e.g. resolved via State.EntryEvidence under lazy serve mode).
+func FindRootEntryExplicitHardCueWithEvidence(e *Entry, evs []Evidence, lookup SessionHintLookup, quoteOf func(Evidence) string) (string, bool) {
 	if !IsRootEntryForExplicitHardCue(e) {
 		return "", false
 	}
-	for i := len(e.Evidence) - 1; i >= 0; i-- {
-		ev := e.Evidence[i]
+	for i := len(evs) - 1; i >= 0; i-- {
+		ev := evs[i]
 		q := ev.Quote
 		if quoteOf != nil {
 			q = quoteOf(ev)

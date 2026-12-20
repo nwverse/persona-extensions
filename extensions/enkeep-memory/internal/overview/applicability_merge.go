@@ -359,16 +359,8 @@ func appendSidecarJSONL(dir, name string, rec any) error {
 	return cerr
 }
 
-func entryAllHistoryEvidence(e *entry.Entry) bool {
-	if e == nil || len(e.Evidence) == 0 {
-		return false
-	}
-	for _, ev := range e.Evidence {
-		if ev.Era != entry.EraHistory {
-			return false
-		}
-	}
-	return true
+func entryAllHistoryEvidence(st *store.State, e *entry.Entry) bool {
+	return st.EntryAllHistoryEvidence(e)
 }
 
 // entriesAllHistoryOnly reports whether every known entry among ids rests only
@@ -395,8 +387,8 @@ func entryOrMembersAllHistory(st *store.State, e *entry.Entry, depth int) bool {
 	if e == nil {
 		return false
 	}
-	if len(e.Evidence) > 0 {
-		return entryAllHistoryEvidence(e)
+	if st.EntryEvidenceCount(e) > 0 {
+		return entryAllHistoryEvidence(st, e)
 	}
 	if depth >= 2 || st == nil || len(e.Members) == 0 {
 		return false
@@ -419,7 +411,7 @@ func entryOrMembersAllHistory(st *store.State, e *entry.Entry, depth int) bool {
 // calculation for entryPlaceUnlimited.
 func entryPlaceUnlimitedLegacy(st *store.State, e *entry.Entry) bool {
 	legacyDefault := curate.EntryLegacyDefaultGlobalInState(st, e)
-	in := settlepkg.ApplicabilityFromEntry(e, legacyDefault, nil, nil)
+	in := settlepkg.ApplicabilityFromEntryWithEvidence(e, st.EntryEvidence(e), legacyDefault, nil, nil)
 	return settlepkg.ComputeApplicability(in).Place.Value == settlepkg.TriUnlimited
 }
 
@@ -459,7 +451,7 @@ func patternHasExplicitUnlimitedPlaceWithMode(st *store.State, ids []string, cla
 	var dropped []string
 	for _, id := range ids {
 		e := lookup(id)
-		if e == nil || !e.Live() || entryAllHistoryEvidence(e) {
+		if e == nil || !e.Live() || entryAllHistoryEvidence(st, e) {
 			continue
 		}
 		seen++
@@ -494,7 +486,7 @@ func profileCoreFactClass(st *store.State, live []string) bool {
 		if e == nil {
 			return false
 		}
-		if entry.SelfFact(e) {
+		if st.EntrySelfFact(e) {
 			continue
 		}
 		if isConfirmedSeed(e) && e.Seed != nil && strings.EqualFold(strings.TrimSpace(e.Seed.Kind), "fact") {
@@ -521,7 +513,7 @@ func countScoped(st *store.State, ids []string, cutoff string) tally {
 	var groups []string
 	for _, id := range ids {
 		e := st.Entries[id]
-		if e == nil || !e.Live() || entryAllHistoryEvidence(e) {
+		if e == nil || !e.Live() || entryAllHistoryEvidence(st, e) {
 			continue
 		}
 		g := curate.SameTextGroupID(id)
@@ -657,7 +649,7 @@ func evidenceOfCurrent(st *store.State, e *entry.Entry, cutoff string) []evid {
 			return
 		}
 		seen[x.ID] = true
-		for _, ev := range x.Evidence {
+		for _, ev := range st.EntryEvidence(x) {
 			if ev.Day == "" || cutoff != "" && ev.Day >= cutoff || ev.Era == entry.EraHistory {
 				continue
 			}
@@ -707,7 +699,7 @@ func collectPatternCitations(st *store.State, ids []string) []PeriodicCitation {
 			return
 		}
 		visited[e.ID] = true
-		for _, ev := range e.Evidence {
+		for _, ev := range st.EntryEvidence(e) {
 			add(PeriodicCitation{
 				EntryID:   e.ID,
 				Source:    strings.TrimSpace(ev.Source),

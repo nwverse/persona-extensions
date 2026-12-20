@@ -141,9 +141,9 @@ func heProject(e *entry.Entry) string {
 	return ""
 }
 
-func heUnits(e *entry.Entry) []string {
+func heUnits(st *store.State, e *entry.Entry) []string {
 	var out []string
-	for _, ev := range e.Evidence {
+	for _, ev := range st.EntryEvidence(e) {
 		if u := ev.Ref + "@" + ev.Day; !slices.Contains(out, u) {
 			out = append(out, u)
 		}
@@ -190,7 +190,7 @@ func heLeak(st *store.State, e *entry.Entry, byUnit map[string][]string) []strin
 	if e.Parent != "" {
 		set[e.Parent] = true
 	}
-	for _, u := range heUnits(e) {
+	for _, u := range heUnits(st, e) {
 		for _, id := range byUnit[u] {
 			set[id] = true
 		}
@@ -301,7 +301,7 @@ func hardevalBuild(args []string) error {
 	}
 	byUnit := map[string][]string{}
 	for _, e := range st.Entries {
-		for _, u := range heUnits(e) {
+		for _, u := range heUnits(st, e) {
 			byUnit[u] = append(byUnit[u], e.ID)
 		}
 	}
@@ -319,7 +319,7 @@ func hardevalBuild(args []string) error {
 			var asked []heAsked
 			for _, e := range pool[start:min(len(pool), start+3**perKind)] {
 				q := heQuestion{ID: e.ID, Kind: kind, Facet: string(e.Facet), Situation: e.Situation, Choice: e.Choice,
-					Rejected: e.Rejected, Leak: heLeak(st, e, byUnit), Units: heUnits(e)}
+					Rejected: e.Rejected, Leak: heLeak(st, e, byUnit), Units: heUnits(st, e)}
 				if kind == heKindCross {
 					q.Project = heProject(e)
 				}
@@ -398,7 +398,7 @@ func (f heFilter) entryOutWithSlice(st *store.State, e *entry.Entry, cutoff, sli
 			}
 		}
 	}
-	for _, u := range heUnits(e) {
+	for _, u := range heUnits(st, e) {
 		if f.units[u] {
 			return true
 		}
@@ -1223,7 +1223,7 @@ func heMemoriesWithV05(st *store.State, ov *overview.State, cog []string, f heFi
 // stays unset) for a caller that replaces it anyway (the v06 standing allocation), saving a day bundle per call.
 func heMemoriesV05(st *store.State, ov *overview.State, cog []string, f heFilter, cutoff string, budget int, v05 heV05Options, skipV05Resident bool) map[string]string {
 	mem := map[string]string{"none": ""}
-	tpl := entry.TemplateQuotesWith(st.Entries, st.QuoteOf)
+	tpl := st.TemplateQuotes()
 	// scatter: memory.entries' order up to beta.49.
 	var pool []*entry.Entry
 	for _, e := range st.Entries {
@@ -1267,7 +1267,7 @@ func heMemoriesV05(st *store.State, ov *overview.State, cog []string, f heFilter
 			return p.Used() && len(p.Categories) == 0 && p.OriginSpace == "" && !f.patternOut(st, p, cutoff)
 		}) {
 			lines = append(lines, "- "+overview.Text(p))
-			if k := entry.KindOfFacet(p.Facet); k != "" && !entry.TemplateBackedWith(st.Entries, p.EvidenceIDs, tpl, st.QuoteOf) {
+			if k := entry.KindOfFacet(p.Facet); k != "" && !entry.TemplateBackedWithEvidence(st.Entries, st.EntryEvidence, p.EvidenceIDs, tpl, st.QuoteOf) {
 				if p.LastEvidence > l1LatestDay {
 					l1LatestDay = p.LastEvidence
 				}

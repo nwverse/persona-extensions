@@ -635,7 +635,11 @@ func applicabilityMainMatchIndexed(e *entry.Entry, claimsIn sharedClaimsInput, i
 			corr[i] = c.Event
 		}
 	}
-	app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(e, legacyGlobal || e.ScopeDefaulted, corr, nil))
+	evs := e.Evidence
+	if claimsIn.Source != nil && claimsIn.Source.EntryEvidence != nil {
+		evs = claimsIn.Source.EntryEvidence(e)
+	}
+	app := settle.ComputeApplicability(settle.ApplicabilityFromEntryWithEvidence(e, evs, legacyGlobal || e.ScopeDefaulted, corr, nil))
 	m := settle.Match(app, mainSess)
 	return applicabilityMainResult{Shown: m.Shown, Reason: string(m.Reason), Cite: m.Cite}
 }

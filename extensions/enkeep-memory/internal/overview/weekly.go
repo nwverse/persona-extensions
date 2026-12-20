@@ -264,7 +264,7 @@ func candidatesInShard(st *store.State, f entry.Facet, from, until, cutoff strin
 		if entry.IsAssistantNote(e.Origin) || entry.IsEphemeral(e) {
 			continue
 		}
-		if f == entry.Persona && entry.IsUntrustedAgentOnly(e) {
+		if f == entry.Persona && st.EntryIsUntrustedAgentOnly(e) {
 			continue
 		}
 		if cutoff != "" && e.First >= cutoff {
@@ -780,7 +780,7 @@ func itemQuotes(st *store.State, e *entry.Entry, cutoff string, n int) []string 
 		if x == nil {
 			continue
 		}
-		for _, line := range x.Evidence {
+		for _, line := range st.EntryEvidence(x) {
 			if line.Ref+"@"+line.Day == ev.key && isUserQuote(st, line) {
 				out = append(out, clip(st.QuoteOf(line), 100))
 				seenUnit[ev.key] = true
@@ -1155,9 +1155,7 @@ func earliestHistoryDay(st *store.State, end, cutoff string) string {
 			continue
 		}
 		consider(e.First)
-		for _, ev := range e.Evidence {
-			consider(ev.Day)
-		}
+		consider(st.EntryEvidenceMinDay(e))
 	}
 	return best
 }

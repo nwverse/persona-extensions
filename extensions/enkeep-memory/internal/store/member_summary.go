@@ -417,7 +417,7 @@ func buildPortraitMemberQuotes(st *State, hot map[string]bool, root *entry.Entry
 		if e == nil {
 			continue
 		}
-		for _, ev := range e.Evidence {
+		for _, ev := range st.EntryEvidence(e) {
 			rawQ := strings.TrimSpace(st.QuoteOf(ev))
 			if rawQ == "" {
 				continue
@@ -681,11 +681,12 @@ func buildPeopleMemberSummary(st *State, e *entry.Entry, merges []entry.PersonMe
 		if m == nil || m.Deleted {
 			continue
 		}
-		evs = append(evs, m.Evidence...)
-		if !m.ReportedOnly && !slices.ContainsFunc(m.Evidence, func(ev entry.Evidence) bool { return people.IsReportedEvidence(ev, persons) }) {
+		mEvs := st.EntryEvidence(m)
+		evs = append(evs, mEvs...)
+		if !m.ReportedOnly && !slices.ContainsFunc(mEvs, func(ev entry.Evidence) bool { return people.IsReportedEvidence(ev, persons) }) {
 			allReported = false
 		} else if !m.ReportedOnly {
-			for _, mev := range m.Evidence {
+			for _, mev := range mEvs {
 				if !people.IsReportedEvidence(mev, persons) {
 					allReported = false
 					break
@@ -808,8 +809,9 @@ func buildOverviewMemberSummary(st *State, hot map[string]bool, root *entry.Entr
 		assistNow := inAssist || entry.IsAssistantNote(x.Origin)
 		emit := unreachableHot || !hot[x.ID]
 		if emit {
+			xEvs := st.EntryEvidence(x)
 			minDay := ""
-			for _, ev := range x.Evidence {
+			for _, ev := range xEvs {
 				if ev.Day == "" {
 					continue
 				}
@@ -847,7 +849,7 @@ func buildOverviewMemberSummary(st *State, hot map[string]bool, root *entry.Entr
 				isCorrHard := (x.Facet == entry.Interaction || x.Facet == entry.Tools) &&
 					strings.EqualFold(x.Type, "correction")
 				if isCorrHard {
-					for _, ev := range x.Evidence {
+					for _, ev := range xEvs {
 						if ev.Day == "" || ev.Who != entry.WhoSelf || entry.IsExcludedOwnerQuoteAllowSeed(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 							continue
 						}
@@ -861,7 +863,7 @@ func buildOverviewMemberSummary(st *State, hot map[string]bool, root *entry.Entr
 			isCorrViol := (x.Facet == entry.Interaction || x.Facet == entry.Tools) &&
 				(strings.EqualFold(x.Type, "correction") || entry.FastHotDay(x) != "")
 			if isCorrViol {
-				for _, ev := range x.Evidence {
+				for _, ev := range xEvs {
 					if ev.Day == "" || entry.IsExcludedOwnerQuoteAllowSeed(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 						continue
 					}
@@ -959,7 +961,7 @@ func buildLedgerMemberSummary(st *State, hot map[string]bool, root *entry.Entry,
 			isCorr := (m.Facet == entry.Interaction || m.Facet == entry.Tools) &&
 				(strings.EqualFold(m.Type, "correction") || entry.FastHotDay(m) != "")
 			seenLeafKey := map[string]bool{}
-			for _, ev := range m.Evidence {
+			for _, ev := range st.EntryEvidence(m) {
 				if !entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 					continue
 				}
@@ -1006,7 +1008,7 @@ func buildLedgerMemberSummary(st *State, hot map[string]bool, root *entry.Entry,
 				})
 			}
 		}
-		if len(root.Evidence) == 0 {
+		if st.EntryEvidenceCount(root) == 0 {
 			hyd := buildAbstractHydrateSummary(st, hot, root, lookup)
 			if hyd != nil {
 				lg.Hydrate = hyd
@@ -1064,7 +1066,7 @@ func buildAbstractHydrateSummary(st *State, hot map[string]bool, root *entry.Ent
 			}
 		}
 		recordedDomainEv := false
-		for _, ev := range m.Evidence {
+		for _, ev := range st.EntryEvidence(m) {
 			if dp := summaryDayPrefix(ev.Day); dp != "" {
 				days[dp] = true
 				dayPairs[m.ID+"|"+dp] = true

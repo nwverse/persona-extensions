@@ -1466,7 +1466,7 @@ func recentExplicitCorrectionRecall(st *store.State, e *entry.Entry, asOfDay str
 
 func recentExplicitCorrectionRecallResolved(st *store.State, e *entry.Entry, asOfDay string, asOfResolved bool) (int, bool) {
 	if e == nil || !e.Live() || e.Status == entry.Dormant || e.Inferred ||
-		entry.IsAssistantNote(e.Origin) || len(e.Evidence) == 0 {
+		entry.IsAssistantNote(e.Origin) || st.EntryEvidenceCount(e) == 0 {
 		return 0, false
 	}
 	fastDay := entry.FastHotDay(e)
@@ -1570,7 +1570,7 @@ func recentLedgerCorrectionRecallBonus(st *store.State, r entry.ResidentLedgerIt
 			return 0, false
 		}
 		liveBacking = append(liveBacking, e)
-		if e.Status == entry.Dormant || e.Inferred || entry.IsAssistantNote(e.Origin) || len(e.Evidence) == 0 {
+		if e.Status == entry.Dormant || e.Inferred || entry.IsAssistantNote(e.Origin) || st.EntryEvidenceCount(e) == 0 {
 			continue
 		}
 		fastDay := entry.FastHotDay(e)
@@ -1685,15 +1685,15 @@ func RankAsOf(e *entry.Entry, asOfDay string) int {
 		return 1000
 	}
 	active := Status(e) == "active"
-	return rankAsOfResolved(e, asOfDay, false, nowFn(), active, ledger.RecallTier1Enabled())
+	return rankAsOfResolved(nil, e, asOfDay, false, nowFn(), active, ledger.RecallTier1Enabled())
 }
 
-func rankAsOfResolved(e *entry.Entry, asOfDay string, asOfResolved bool, weakNow time.Time, active bool, recallTier1On bool) int {
+func rankAsOfResolved(st *store.State, e *entry.Entry, asOfDay string, asOfResolved bool, weakNow time.Time, active bool, recallTier1On bool) int {
 	if e.Pinned {
 		return 1000
 	}
 	if active && entry.IsOpsRunbookEntry(e) {
-		base := 840 + min(100, entry.Score(e))
+		base := 840 + min(100, st.EntryScore(e))
 		today := asOfDay
 		if !asOfResolved {
 			today, _ = resolveAsOf(asOfDay)
@@ -1701,7 +1701,7 @@ func rankAsOfResolved(e *entry.Entry, asOfDay string, asOfResolved bool, weakNow
 		w := entry.OpsRunbookWeightForKnown(e, today)
 		return max(0, min(940, int(float64(base)*w)))
 	}
-	r := entry.Score(e) * 9
+	r := st.EntryScore(e) * 9
 	weak := IsWeakRelationAsOf(e, weakNow)
 	if weak {
 		r = min(r, 9)
@@ -1721,7 +1721,7 @@ func rankAsOfResolved(e *entry.Entry, asOfDay string, asOfResolved bool, weakNow
 		if r < 720 && stableWorkMethodRecall(e) {
 			r = 720
 		}
-		if r < 620 && (substantiveWorldRecall(e) || substantivePersonaRecall(e)) {
+		if r < 620 && (substantiveWorldRecall(e) || substantivePersonaRecall(st, e)) {
 			r = 620
 		}
 	}
@@ -1745,11 +1745,11 @@ func isTransientWorkPersona(e *entry.Entry) bool {
 // substantivePersonaRecall grants durable, non-transient Persona facts the same
 // 620 recall rank floor as substantiveWorldRecall so stable personal facts are
 // not starved below Hub's Tier1MinRank threshold.
-func substantivePersonaRecall(e *entry.Entry) bool {
+func substantivePersonaRecall(st *store.State, e *entry.Entry) bool {
 	if e == nil || e.Facet != entry.Persona || e.Status != entry.Stable || !e.Live() {
 		return false
 	}
-	if strings.TrimSpace(e.Text) == "" || entry.IsEphemeral(e) || entry.IsUntrustedAgentOnly(e) {
+	if strings.TrimSpace(e.Text) == "" || entry.IsEphemeral(e) || st.EntryIsUntrustedAgentOnly(e) {
 		return false
 	}
 	return !isTransientWorkPersona(e)
@@ -2627,7 +2627,7 @@ func subjectsWithCtxOpts(st *store.State, e *entry.Entry, allowRecallEnrichment 
 	}
 	if len(regular) < MaxSubjects {
 		deepRecallSubjects := allowRecallEnrichment && recallTier1 &&
-			(stableWorkMethodRecall(e) || substantiveWorldRecall(e) || substantivePersonaRecall(e))
+			(stableWorkMethodRecall(e) || substantiveWorldRecall(e) || substantivePersonaRecall(st, e))
 		needEnrich := isOpenDecision || deepRecallSubjects ||
 			(IsUserOwned(e) && (entry.KindOf(e) != "" || e.Facet == entry.Tools)) ||
 			e.EffectiveMemoryClass() == entry.ClassEnvProcedure ||
@@ -2887,6 +2887,7 @@ func StandingEntriesWith(st *store.State, sum *profile.Summary, extras []Extra, 
 			wireSrc = wSrc
 		}
 		wo := WireFoldOptions{
+			State:               st,
 			Now:                 asOfDay,
 			HubReincluded:       p.WireHubReincluded,
 			ExpectedHubSystemID: p.WireSystemID,
@@ -3003,6 +3004,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			wireReaderKey = "src:" + wireSrc.EffectiveMode() + "|" + claimsSourceCacheKey(wireSrc)
 		}
 		wo := WireFoldOptions{
+			State:               st,
 			Now:                 asOfDay,
 			HubReincluded:       p.WireHubReincluded,
 			ExpectedHubSystemID: p.WireSystemID,
@@ -3148,7 +3150,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			}
 		}
 		if emitContract2Meta {
-			ent = enrichContract2WireEntry(ent, ci.e, ci.last())
+			ent = enrichContract2WireEntry(st, ent, ci.e, ci.last())
 		}
 		if p.HasSceneParams() && !matchesSceneParams(ent, p) {
 			return Entry{}, false
@@ -3187,7 +3189,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 				}
 				sceneScanned++
 				k := ci.key()
-				if !cheapBaseItemMayMatchScene(ci, p) {
+				if !cheapBaseItemMayMatchScene(st, ci, p) {
 					lastScannedKey = k
 					hasLastScanned = true
 					continue
@@ -3235,7 +3237,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 				ent = stripInferredProjectScopesIfUniversalWhere(st, it, ent, &renderCtx)
 			}
 			if emitContract2Meta {
-				ent = enrichContract2WireEntry(ent, it.e, it.last)
+				ent = enrichContract2WireEntry(st, ent, it.e, it.last)
 			}
 			if hasScene && !matchesSceneParams(ent, p) {
 				continue
@@ -4177,12 +4179,12 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 			withheldCurated++
 			continue
 		}
-		rank := rankAsOfResolved(e, resolvedAsOf, true, weakNow, baseActive, recallTier1On)
+		rank := rankAsOfResolved(st, e, resolvedAsOf, true, weakNow, baseActive, recallTier1On)
 		if recallVisible {
 			rank = min(recentCorrectionRankCap, rank+recallBonus)
 		}
 		if isNucleus4K {
-			rank = nucleus4KDemotedRankForEntry(e, rank)
+			rank = nucleus4KDemotedRankForEntry(st, e, rank)
 		}
 		var flags uint8
 		if active {
@@ -4835,7 +4837,7 @@ func smallStateFingerprint(st *store.State) uint64 {
 			if lazySeen, ok := st.EntryEvidenceLazySeen(e); ok {
 				hashString(h, lazySeen)
 			}
-			for _, ev := range e.Evidence {
+			for _, ev := range st.EntryResidentEvidence(e) {
 				hashString(h, ev.Day)
 				hashString(h, ev.Source)
 				hashString(h, ev.Ref)

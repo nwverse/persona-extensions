@@ -411,10 +411,11 @@ func sampleFacts(ctx context.Context, in acceptInput) []factItem {
 	// The same thirty the check page shows for the period (pickFacts), so the user reviews what the model judged.
 	var out []factItem
 	for _, e := range pickFacts(in.St, in.Day) {
-		nEv := min(len(e.Evidence), 5)
+		allEv := in.St.EntryEvidence(e)
+		nEv := min(len(allEv), 5)
 		evs := make([]entry.Evidence, nEv)
 		for i := 0; i < nEv; i++ {
-			evs[i] = e.Evidence[i]
+			evs[i] = allEv[i]
 			if evs[i].Quote == "" {
 				evs[i].Quote = in.St.QuoteOf(evs[i])
 			}
@@ -503,7 +504,7 @@ func sampleSpeakers(ctx context.Context, in acceptInput) []speakerItem {
 		if e.IsSensitive() {
 			continue
 		}
-		for _, ev := range e.Evidence {
+		for _, ev := range in.St.EntryEvidence(e) {
 			src := connector(ev.Ref)
 			if src == "" || ev.Who == "" || ev.Reported || ev.N <= 0 {
 				continue

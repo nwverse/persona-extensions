@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
 )
 
@@ -119,7 +120,7 @@ func sceneParamHash(p Params) string {
 // deriveWireLayer maps a curated entry or synthetic wire Entry to the closed
 // 5-value Contract 2 layer vocabulary (interaction_rule | domain_principle |
 // stance | portrait | fact).
-func deriveWireLayer(e *entry.Entry, x Entry) string {
+func deriveWireLayer(st *store.State, e *entry.Entry, x Entry) string {
 	trimmedText := strings.TrimSpace(x.Text)
 	if strings.HasPrefix(trimmedText, GuardrailTag) || strings.HasPrefix(trimmedText, HardTag) {
 		return WireLayerInteractionRule
@@ -133,7 +134,7 @@ func deriveWireLayer(e *entry.Entry, x Entry) string {
 		return WireLayerDomainPrinciple
 	}
 	if e != nil {
-		if entry.Hard(e) ||
+		if st.EntryHard(e) ||
 			e.Facet == entry.Tools ||
 			e.Facet == entry.Workflow ||
 			e.Facet == entry.Interaction ||
@@ -237,14 +238,18 @@ func hasHealthCategoryOrSubject(categories, subjects []string) bool {
 
 // formatSourceRef derives a compact canonical KB source reference from e's
 // strongest/most recent evidence row (e.g. "chats/conv-1@2026-12-10#n42").
-func formatSourceRef(e *entry.Entry) string {
-	if e == nil || len(e.Evidence) == 0 {
+func formatSourceRef(st *store.State, e *entry.Entry) string {
+	if e == nil {
 		return ""
 	}
-	best := e.Evidence[0]
+	evs := st.EntryEvidence(e)
+	if len(evs) == 0 {
+		return ""
+	}
+	best := evs[0]
 	bestAuth := evidenceSourcePriority(best)
-	for i := 1; i < len(e.Evidence); i++ {
-		ev := e.Evidence[i]
+	for i := 1; i < len(evs); i++ {
+		ev := evs[i]
 		if strings.TrimSpace(ev.Ref) == "" {
 			continue
 		}
@@ -351,9 +356,9 @@ func cleanWireTopicToken(raw string) string {
 // from its backing entry/metadata without altering any legacy field or where/who/when block.
 // SpeakerVerified remains nil by default (omitted on wire) unless explicitly
 // set by a caller or downstream stance layer.
-func enrichContract2WireEntry(x Entry, e *entry.Entry, last string) Entry {
+func enrichContract2WireEntry(st *store.State, x Entry, e *entry.Entry, last string) Entry {
 	if x.Layer == "" {
-		x.Layer = deriveWireLayer(e, x)
+		x.Layer = deriveWireLayer(st, e, x)
 	}
 	if x.Domain == "" {
 		x.Domain = deriveWireDomain(e, x)
@@ -362,7 +367,7 @@ func enrichContract2WireEntry(x Entry, e *entry.Entry, last string) Entry {
 		x.Topic = deriveWireTopic(e, x)
 	}
 	if x.SourceRef == "" {
-		x.SourceRef = formatSourceRef(e)
+		x.SourceRef = formatSourceRef(st, e)
 	}
 	if x.UpdatedAt == "" {
 		x.UpdatedAt = deriveWireUpdatedAt(e, last)
@@ -582,7 +587,7 @@ func effectiveSceneScanCap(limit, override int) int {
 // cheapBaseItemMayMatchScene performs a conservative pre-filter on raw base items
 // before full unified rendering, claims folding, and Contract 2 enrichment. It
 // never returns false unless the final rendered Entry is guaranteed not to match p.
-func cheapBaseItemMayMatchScene(ci compactItem, p Params) bool {
+func cheapBaseItemMayMatchScene(st *store.State, ci compactItem, p Params) bool {
 	if !p.HasSceneParams() {
 		return true
 	}
@@ -602,7 +607,7 @@ func cheapBaseItemMayMatchScene(ci compactItem, p Params) bool {
 	if len(p.Layers) > 0 {
 		gotLayer := x.Layer
 		if gotLayer == "" {
-			gotLayer = deriveWireLayer(e, x)
+			gotLayer = deriveWireLayer(st, e, x)
 		}
 		matched := false
 		for _, want := range p.Layers {

@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
 // Wire node-ID alignment omission and degradation reason codes recorded on
@@ -485,7 +486,7 @@ func isOfflineTruncatedConvID(convID string) bool {
 	return true
 }
 
-func resolveProjectFromEvidence(rawProjectID string, backing []*entry.Entry, idx *WirePlaceIndex) (slug string, found bool, conflict bool) {
+func resolveProjectFromEvidence(st *store.State, rawProjectID string, backing []*entry.Entry, idx *WirePlaceIndex) (slug string, found bool, conflict bool) {
 	if idx == nil || len(backing) == 0 {
 		return "", false, false
 	}
@@ -498,7 +499,7 @@ func resolveProjectFromEvidence(rawProjectID string, backing []*entry.Entry, idx
 		if e == nil {
 			continue
 		}
-		for _, ev := range e.Evidence {
+		for _, ev := range st.EntryEvidence(e) {
 			wsKey := normalizeWirePlaceID(stripWireProjectPrefix(ev.Workspace))
 			if wsKey != wantKey {
 				continue
@@ -569,7 +570,7 @@ func (s *wireAlignStats) addCoarsened(reason string) {
 // WirePlace to Hub coordinates using idx and backing evidence. Never guesses on
 // ambiguity or conflict, and never trims, lowercases, or collapses whitespace
 // on emitted place IDs (the hub's placeCoord owns normalization).
-func alignWirePlaceNode(node settle.WirePlace, backing []*entry.Entry, idx *WirePlaceIndex) (aligned settle.WirePlace, coarsenReason string, ok bool, unalignedReason string, unalignedAgentSession bool) {
+func alignWirePlaceNode(st *store.State, node settle.WirePlace, backing []*entry.Entry, idx *WirePlaceIndex) (aligned settle.WirePlace, coarsenReason string, ok bool, unalignedReason string, unalignedAgentSession bool) {
 	switch node.Kind {
 	case settle.WirePlaceSystem:
 		if !validWirePlaceID(node.ID) {
@@ -665,7 +666,7 @@ func alignWirePlaceNode(node settle.WirePlace, backing []*entry.Entry, idx *Wire
 			return settle.WirePlace{}, "", false, WireDegradeUnalignedProject, false
 		}
 		origNorm := normalizeWirePlaceID(node.ID)
-		if slug, found, conflict := resolveProjectFromEvidence(node.ID, backing, idx); conflict {
+		if slug, found, conflict := resolveProjectFromEvidence(st, node.ID, backing, idx); conflict {
 			return settle.WirePlace{}, "", false, WireDegradeUnalignedProject, false
 		} else if found {
 			out := node
@@ -695,7 +696,7 @@ func alignWirePlaceNode(node settle.WirePlace, backing []*entry.Entry, idx *Wire
 // and reading nodes merge), and reports every unaligned node and cross-set
 // collision in issues so resolveWireWhereIssue remains the single disposal
 // function for both Hub pre-check and node-ID alignment.
-func alignWireWhereForHub(where *settle.WireWhere, meta wireWhereGradeMeta, backing []*entry.Entry, idx *WirePlaceIndex) (*settle.WireWhere, wireWhereGradeMeta, wireWhereIssues, wireAlignStats) {
+func alignWireWhereForHub(st *store.State, where *settle.WireWhere, meta wireWhereGradeMeta, backing []*entry.Entry, idx *WirePlaceIndex) (*settle.WireWhere, wireWhereGradeMeta, wireWhereIssues, wireAlignStats) {
 	var issues wireWhereIssues
 	var stats wireAlignStats
 	if where == nil {
@@ -709,7 +710,7 @@ func alignWireWhereForHub(where *settle.WireWhere, meta wireWhereGradeMeta, back
 		seenPlaces := make(map[string]bool, len(where.Places))
 		out.Places = make([]settle.WirePlace, 0, len(where.Places))
 		for _, p := range where.Places {
-			aligned, coarseReason, ok, reason, agentMiss := alignWirePlaceNode(p, backing, idx)
+			aligned, coarseReason, ok, reason, agentMiss := alignWirePlaceNode(st, p, backing, idx)
 			if !ok {
 				if where.Mode == settle.WireModeUnstated {
 					// Unstated provenance places are for display tails only and never
@@ -766,7 +767,7 @@ func alignWireWhereForHub(where *settle.WireWhere, meta wireWhereGradeMeta, back
 		for _, x := range where.Excluded {
 			origKey := wirePlaceKey(x)
 			isReading := meta.isReadingExcluded(origKey)
-			aligned, coarseReason, ok, _, agentMiss := alignWirePlaceNode(x, backing, idx)
+			aligned, coarseReason, ok, _, agentMiss := alignWirePlaceNode(st, x, backing, idx)
 			if !ok {
 				if agentMiss {
 					stats.unalignedAgentSession = true
@@ -844,7 +845,7 @@ func alignWireWhereForHub(where *settle.WireWhere, meta wireWhereGradeMeta, back
 		for _, r := range where.Reincluded {
 			origKey := wirePlaceKey(r)
 			isReading := meta.isReadingReincluded(origKey)
-			aligned, coarseReason, ok, _, agentMiss := alignWirePlaceNode(r, backing, idx)
+			aligned, coarseReason, ok, _, agentMiss := alignWirePlaceNode(st, r, backing, idx)
 			if !ok {
 				if agentMiss {
 					stats.unalignedAgentSession = true

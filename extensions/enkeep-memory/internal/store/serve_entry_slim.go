@@ -108,15 +108,23 @@ func projectColdEntryFields(e *entry.Entry) coldEntryFields {
 	}
 }
 
-// serveTransientCache holds a reference-counted, short-lived batch map of MemberSummaries and
-// lightweight cold-field projections streamed sequentially during Publish pool/index construction.
+// serveTransientEvCap bounds per-scope lazy evidence memo entries so an unexpected full-pool
+// point scan cannot retain unbounded heap during a transient batch lease.
+const serveTransientEvCap = 8192
+
+// serveTransientCache holds a reference-counted, short-lived batch map of MemberSummaries,
+// lightweight cold-field projections, and on-demand lazy evidence slices during batch passes
+// (such as Publish pool/index construction or overview/portrait refresh).
 // Releasing the final lease drops all references so GC immediately reclaims the cache while
 // preserving the published *State pointer identity.
 type serveTransientCache struct {
-	mu   sync.RWMutex
-	refs int
-	ms   map[string]*entry.MemberSummary
-	cold map[string]coldEntryFields
+	mu     sync.RWMutex
+	refs   int
+	evRefs int
+	loaded bool
+	ms     map[string]*entry.MemberSummary
+	cold   map[string]coldEntryFields
+	ev     map[string][]entry.Evidence
 }
 
 func (c *serveTransientCache) lookupMS(id string) (*entry.MemberSummary, bool) {
@@ -147,9 +155,141 @@ func (c *serveTransientCache) lookupCold(id string) (coldEntryFields, bool) {
 	return f, ok
 }
 
-// AcquireServeTransient temporarily streams unloaded MemberSummary and cold-field projections for
-// batch read passes (such as Publish pool/index building) without mutating s or its *entry.Entry
-// pointers. Call the returned release function when the batch pass completes so GC can reclaim the cache.
+func (c *serveTransientCache) lookupEv(id string) ([]entry.Evidence, bool) {
+	if c == nil || id == "" {
+		return nil, false
+	}
+	c.mu.RLock()
+	if (c.refs <= 0 && c.evRefs <= 0) || c.ev == nil {
+		c.mu.RUnlock()
+		return nil, false
+	}
+	ev, ok := c.ev[id]
+	c.mu.RUnlock()
+	return ev, ok
+}
+
+func (c *serveTransientCache) storeEv(id string, ev []entry.Evidence) {
+	if c == nil || id == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.refs > 0 || c.evRefs > 0 {
+		if c.ev == nil {
+			c.ev = make(map[string][]entry.Evidence, 64)
+		}
+		if _, exists := c.ev[id]; exists || len(c.ev) < serveTransientEvCap {
+			c.ev[id] = ev
+		}
+	}
+	c.mu.Unlock()
+}
+
+func (c *serveTransientCache) storeEvBatch(batch map[string][]entry.Evidence) {
+	if c == nil || len(batch) == 0 {
+		return
+	}
+	c.mu.Lock()
+	if c.refs > 0 || c.evRefs > 0 {
+		if c.ev == nil {
+			c.ev = make(map[string][]entry.Evidence, min(len(batch), serveTransientEvCap))
+		}
+		for id, ev := range batch {
+			if _, exists := c.ev[id]; exists || len(c.ev) < serveTransientEvCap {
+				c.ev[id] = ev
+			}
+		}
+	}
+	c.mu.Unlock()
+}
+
+// AcquireEvidenceTransient enables scoped memoization of lazy evidence lookups on s without
+// loading MemberSummary or cold-field projections. Call the returned release function when the
+// pass finishes so GC immediately reclaims the temporary cache with zero resident heap growth.
+func (s *State) AcquireEvidenceTransient() func() {
+	if s == nil || len(s.evLazy) == 0 || s.evSidecar == nil {
+		return func() {}
+	}
+	tc := s.transient
+	if tc == nil {
+		return func() {}
+	}
+	tc.mu.Lock()
+	tc.evRefs++
+	tc.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			tc.mu.Lock()
+			if tc.evRefs > 0 {
+				tc.evRefs--
+			}
+			if tc.refs == 0 && tc.evRefs == 0 {
+				tc.ev = nil
+			}
+			tc.mu.Unlock()
+		})
+	}
+}
+
+// PrefetchEvidenceTransient coalesces lazy evidence sidecar lookups for ids into a single file
+// open and block-merged scan when a serve/evidence transient lease is active on s. Safe to call
+// concurrently; does nothing when s has no lazy evidence or no active transient lease.
+func (s *State) PrefetchEvidenceTransient(ids []string) {
+	if s == nil || len(ids) == 0 || len(s.evLazy) == 0 || s.evSidecar == nil {
+		return
+	}
+	tc := s.transient
+	if tc == nil {
+		return
+	}
+	tc.mu.RLock()
+	active := tc.refs > 0 || tc.evRefs > 0
+	if !active || len(tc.ev) >= serveTransientEvCap {
+		tc.mu.RUnlock()
+		return
+	}
+	room := serveTransientEvCap - len(tc.ev)
+	var missing []string
+	seen := make(map[string]struct{}, min(len(ids), room))
+	for _, id := range ids {
+		if len(missing) >= room {
+			break
+		}
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		e := s.Entries[id]
+		if meta, lazy := entryIsLazy(e, s.evLazy); !lazy || meta.count <= len(e.Evidence) {
+			continue
+		}
+		if tc.ev != nil {
+			if _, ok := tc.ev[id]; ok {
+				continue
+			}
+		}
+		seen[id] = struct{}{}
+		missing = append(missing, id)
+	}
+	tc.mu.RUnlock()
+	if len(missing) == 0 {
+		return
+	}
+	batch, err := s.evSidecar.lookupBatch(missing)
+	if err != nil || len(batch) == 0 {
+		return
+	}
+	tc.storeEvBatch(batch)
+}
+
+// AcquireServeTransient temporarily streams unloaded MemberSummary and cold-field projections and
+// activates scoped lazy-evidence memoization for batch read passes (such as Publish pool/index
+// building) without mutating s or its *entry.Entry pointers. Call the returned release function
+// when the batch pass completes so GC can reclaim the cache.
 func (s *State) AcquireServeTransient() func() {
 	if s == nil {
 		return func() {}
@@ -164,7 +304,8 @@ func (s *State) AcquireServeTransient() func() {
 			}
 		}
 	}
-	if !needMS && !needCold {
+	needEv := len(s.evLazy) > 0 && s.evSidecar != nil
+	if !needMS && !needCold && !needEv {
 		return func() {}
 	}
 	tc := s.transient
@@ -173,8 +314,7 @@ func (s *State) AcquireServeTransient() func() {
 	}
 	tc.mu.Lock()
 	tc.refs++
-	first := tc.refs == 1
-	if first {
+	if !tc.loaded {
 		if needMS {
 			msMap := make(map[string]*entry.MemberSummary, len(s.msLazy))
 			if err := s.msSidecar.streamAll(func(id string, m *entry.MemberSummary) {
@@ -196,6 +336,7 @@ func (s *State) AcquireServeTransient() func() {
 				tc.cold = coldMap
 			}
 		}
+		tc.loaded = true
 	}
 	tc.mu.Unlock()
 
@@ -209,6 +350,10 @@ func (s *State) AcquireServeTransient() func() {
 			if tc.refs == 0 {
 				tc.ms = nil
 				tc.cold = nil
+				tc.loaded = false
+				if tc.evRefs == 0 {
+					tc.ev = nil
+				}
 			}
 			tc.mu.Unlock()
 		})

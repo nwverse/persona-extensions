@@ -2319,10 +2319,11 @@ func (c *Curator) proposeWorldWithKnown(days []string, k *known, loadKnown func(
 		if e.Last < days[0] || e.Last > days[len(days)-1] || e.Commitment != nil {
 			continue
 		}
+		entryEvs := c.St.S.EntryEvidence(e)
 		var quoted *entry.Evidence
-		for i := range e.Evidence {
-			if strings.TrimSpace(c.St.S.QuoteOf(e.Evidence[i])) != "" {
-				quoted = &e.Evidence[i]
+		for i := range entryEvs {
+			if strings.TrimSpace(c.St.S.QuoteOf(entryEvs[i])) != "" {
+				quoted = &entryEvs[i]
 				break
 			}
 		}
@@ -2339,7 +2340,7 @@ func (c *Curator) proposeWorldWithKnown(days []string, k *known, loadKnown func(
 		if target == "" {
 			continue
 		}
-		if ss := worldSources(c.St.S, e.Evidence) < 2; e.SingleSource != ss {
+		if ss := worldSources(c.St.S, entryEvs) < 2; e.SingleSource != ss {
 			e = c.mutateEntryPtr(e)
 			e.SingleSource = ss
 		}
@@ -2352,10 +2353,10 @@ func (c *Curator) proposeWorldWithKnown(days []string, k *known, loadKnown func(
 		kind, id, _ := strings.Cut(target, "/")
 		line := "- " + w.Fact + text + w.Open + mark + w.Close
 		var ev []store.Evidence
-		for _, x := range e.Evidence {
+		for _, x := range entryEvs {
 			ev = append(ev, store.Evidence{Chat: x.Ref, Day: x.Day, N: x.N, Speaker: x.Speaker, Role: x.Role, Quote: c.St.S.QuoteOf(x)})
 		}
-		detail := fmt.Sprintf("写进「%s」：%d 个独立来源", target, worldSources(c.St.S, e.Evidence))
+		detail := fmt.Sprintf("写进「%s」：%d 个独立来源", target, worldSources(c.St.S, entryEvs))
 		if e.SingleSource {
 			detail = fmt.Sprintf("写进「%s」：目前只有一个来源，标「%s」，有第二个来源后去掉", target, singleSourceMark)
 		}
@@ -2671,7 +2672,7 @@ func (c *Curator) proposeLedgerAction(rp ledger.RuleProposal, e *entry.Entry) st
 	var ev []store.Evidence
 	if e != nil {
 		eid = e.ID
-		for _, x := range e.Evidence {
+		for _, x := range c.St.S.EntryEvidence(e) {
 			if q := c.St.S.QuoteOf(x); strings.TrimSpace(q) != "" && len(ev) < 3 {
 				ev = append(ev, store.Evidence{Chat: x.Ref, Day: x.Day, N: x.N, Role: x.Role, Quote: q})
 			}

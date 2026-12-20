@@ -51,7 +51,7 @@ func collabWhy(args []string) error {
 	if err != nil {
 		return err
 	}
-	tpl := entry.TemplateQuotesWith(st.Entries, st.QuoteOf)
+	tpl := st.TemplateQuotes()
 	f := heFilter{leak: map[string]bool{}, units: map[string]bool{}}
 	for _, id := range strings.Split(*ids, ",") {
 		i := slices.IndexFunc(set.Incidents, func(x collabIncident) bool { return x.ID == id })
@@ -119,7 +119,7 @@ func collabWhy(args []string) error {
 					reach, hor = lv.Reach, lv.Horizon
 				}
 				fmt.Printf("  %s %s/%s grain=%s kind=%q score=%d curated=%v reach=%q horizon=%q count=%d hard=%v origin=%s | %s\n", e.ID, e.Facet,
-					e.Status, e.Grain, entry.KindOf(e), entry.Score(e), ok, reach, hor, e.Count, entry.Hard(e), e.Origin, heClip(e.Shown(), 60))
+					e.Status, e.Grain, entry.KindOf(e), st.EntryScore(e), ok, reach, hor, e.Count, st.EntryHard(e), e.Origin, heClip(e.Shown(), 60))
 			}
 		}
 		fmt.Printf("# %s %s\nmistake: %s\nwant: %s\n", inc.ID, inc.Day, inc.Mistake, inc.Want)
@@ -144,7 +144,7 @@ func collabWhy(args []string) error {
 				why = fmt.Sprintf("ranked out (score %d)", c.Score)
 			}
 			fmt.Printf("  %.2f res=%v sc=%v %s/%s %s score=%d first=%s days=%d | %s | %s\n", h.score, inRes, inSc, e.Facet, e.Status,
-				e.ID, entry.Score(e), e.First, len(e.ActiveDays), why, heClip(text, 110))
+				e.ID, st.EntryScore(e), e.First, len(e.ActiveDays), why, heClip(text, 110))
 		}
 	}
 	return nil

@@ -110,8 +110,8 @@ func runMemprofClaims(stateDir string, applyServeGuard bool) (*memprofClaimsRepo
 		cl := savedClaims[id]
 		if cl != nil {
 			rep.ExistingClaims++
-		} else if len(e.Evidence) > 0 {
-			lc, lerr := entry.LegacyClaims(e, entry.ClaimBirthChannel(e))
+		} else if st.S.EntryEvidenceCount(e) > 0 {
+			lc, lerr := entry.LegacyClaimsWithEvidence(e, st.S.EntryEvidence(e), entry.ClaimBirthChannel(e))
 			if lerr != nil {
 				rep.FreezeRefused++
 				continue

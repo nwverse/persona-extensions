@@ -126,13 +126,13 @@ func TemplateQuotesWith(entries map[string]*Entry, quoteOf func(Evidence) string
 	return out
 }
 
-// TemplateRefs is e's share of TemplateQuotesWith: per template key of its S3 self lines, the units they came from.
-func TemplateRefs(e *Entry, quoteOf func(Evidence) string) map[string][]string {
-	if e == nil {
-		return nil
-	}
+// SelfLineEvidence reports whether ev is a direct non-reported self evidence line.
+func SelfLineEvidence(ev Evidence) bool { return selfLine(ev) }
+
+// TemplateRefsFromEvidence extracts S3 self-line template keys and their unit refs from evs.
+func TemplateRefsFromEvidence(evs []Evidence, quoteOf func(Evidence) string) map[string][]string {
 	var out map[string][]string
-	for _, ev := range e.Evidence {
+	for _, ev := range evs {
 		if ev.Source != SrcAgent || !selfLine(ev) {
 			continue
 		}
@@ -152,15 +152,37 @@ func TemplateRefs(e *Entry, quoteOf func(Evidence) string) map[string][]string {
 	return out
 }
 
+// TemplateRefs is e's share of TemplateQuotesWith: per template key of its S3 self lines, the units they came from.
+func TemplateRefs(e *Entry, quoteOf func(Evidence) string) map[string][]string {
+	if e == nil {
+		return nil
+	}
+	return TemplateRefsFromEvidence(e.Evidence, quoteOf)
+}
+
 // TemplateQuotesMerged is TemplateQuotesWith over entries plus extra, the units per template key that entries kept
 // elsewhere (the cold tier) contribute: the result is the same as over all of them in one map.
 func TemplateQuotesMerged(entries map[string]*Entry, quoteOf func(Evidence) string, extra map[string][]string) map[string]bool {
-	if len(extra) == 0 {
+	return TemplateQuotesMergedWithEvidence(entries, nil, quoteOf, extra)
+}
+
+// TemplateQuotesMergedWithEvidence is TemplateQuotesMerged resolving each entry's evidence via evOf when provided.
+func TemplateQuotesMergedWithEvidence(entries map[string]*Entry, evOf func(*Entry) []Evidence, quoteOf func(Evidence) string, extra map[string][]string) map[string]bool {
+	if len(extra) == 0 && evOf == nil {
 		return TemplateQuotesWith(entries, quoteOf)
 	}
 	refs := map[string]map[string]bool{}
 	for _, e := range entries {
-		for k, rs := range TemplateRefs(e, quoteOf) {
+		if e == nil {
+			continue
+		}
+		var evs []Evidence
+		if evOf != nil {
+			evs = evOf(e)
+		} else {
+			evs = e.Evidence
+		}
+		for k, rs := range TemplateRefsFromEvidence(evs, quoteOf) {
 			if refs[k] == nil {
 				refs[k] = map[string]bool{}
 			}
@@ -193,11 +215,19 @@ func TemplateOnly(e *Entry, tpl map[string]bool) bool {
 
 // TemplateOnlyWith is like TemplateOnly, resolving externalized Evidence quotes via quoteOf when provided.
 func TemplateOnlyWith(e *Entry, tpl map[string]bool, quoteOf func(Evidence) string) bool {
+	if e == nil {
+		return false
+	}
+	return TemplateOnlyWithEvidence(e, e.Evidence, tpl, quoteOf)
+}
+
+// TemplateOnlyWithEvidence is TemplateOnlyWith evaluated over an explicit evidence slice.
+func TemplateOnlyWithEvidence(_ *Entry, evs []Evidence, tpl map[string]bool, quoteOf func(Evidence) string) bool {
 	if len(tpl) == 0 {
 		return false
 	}
 	n := 0
-	for _, ev := range e.Evidence {
+	for _, ev := range evs {
 		if !selfLine(ev) {
 			continue
 		}
@@ -220,11 +250,22 @@ func TemplateBacked(entries map[string]*Entry, ids []string, tpl map[string]bool
 
 // TemplateBackedWith is like TemplateBacked, resolving externalized Evidence quotes via quoteOf when provided.
 func TemplateBackedWith(entries map[string]*Entry, ids []string, tpl map[string]bool, quoteOf func(Evidence) string) bool {
+	return TemplateBackedWithEvidence(entries, nil, ids, tpl, quoteOf)
+}
+
+// TemplateBackedWithEvidence is TemplateBackedWith resolving each entry's evidence via evOf when provided.
+func TemplateBackedWithEvidence(entries map[string]*Entry, evOf func(*Entry) []Evidence, ids []string, tpl map[string]bool, quoteOf func(Evidence) string) bool {
 	n, t := 0, 0
 	for _, id := range ids {
 		if e := entries[id]; e != nil {
 			n++
-			if TemplateOnlyWith(e, tpl, quoteOf) {
+			var evs []Evidence
+			if evOf != nil {
+				evs = evOf(e)
+			} else {
+				evs = e.Evidence
+			}
+			if TemplateOnlyWithEvidence(e, evs, tpl, quoteOf) {
 				t++
 			}
 		}

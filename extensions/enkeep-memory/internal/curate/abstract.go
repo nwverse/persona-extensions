@@ -157,11 +157,11 @@ func AbstractGate(s *store.State, a *entry.Entry, situations map[string][]string
 
 // hasQuote: a class rests on at least one quoted line (its own or a member's).
 func hasQuote(s *store.State, e *entry.Entry) bool {
-	if slices.ContainsFunc(e.Evidence, func(x entry.Evidence) bool { return x.HasQuote() }) {
+	if s.EntryEvidenceHasQuote(e) {
 		return true
 	}
 	for _, id := range e.Members {
-		if m := s.Entries[id]; m != nil && slices.ContainsFunc(m.Evidence, func(x entry.Evidence) bool { return x.HasQuote() }) {
+		if m := s.Entries[id]; m != nil && s.EntryEvidenceHasQuote(m) {
 			return true
 		}
 	}
@@ -885,12 +885,13 @@ func RelationProblemWith(s *store.State, e *entry.Entry) string {
 			return "bot"
 		}
 	}
-	for _, ev := range e.Evidence {
+	evs := s.EntryEvidence(e)
+	for _, ev := range evs {
 		if ev.Role == voice.RoleBot && ev.Who != "" && (ev.Who == e.Subject || ev.Who == e.Target) {
 			return "bot"
 		}
 	}
-	if len(e.Evidence) > 0 && !slices.ContainsFunc(e.Evidence, func(ev entry.Evidence) bool { return !CourtesyOnly(s.QuoteOf(ev), sn, tn, ev.Speaker) }) {
+	if len(evs) > 0 && !slices.ContainsFunc(evs, func(ev entry.Evidence) bool { return !CourtesyOnly(s.QuoteOf(ev), sn, tn, ev.Speaker) }) {
 		return "courtesy"
 	}
 	return ""

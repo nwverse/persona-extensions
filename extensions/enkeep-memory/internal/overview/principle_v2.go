@@ -797,7 +797,7 @@ func (r *Runner) syncContractsPrincipleV2(ctx context.Context, st *store.State, 
 				Text:      clip(e.Shown(), 180),
 				Exception: clip(e.Exception, 140),
 				Count:     e.Count,
-				Hard:      entry.Hard(e),
+				Hard:      st.EntryHard(e),
 				UserOwned: isUserOwned(e),
 				Quotes:    itemQuotes(st, e, cutoff, 2),
 			})
@@ -1626,7 +1626,7 @@ func principleIsParaphrase(st *store.State, p *Pattern, live []string, cutoff st
 			return false
 		}
 		visited[e.ID] = true
-		for _, ev := range e.Evidence {
+		for _, ev := range st.EntryEvidence(e) {
 			if !isPrincipleDirectUserQuote(st, ev, cutoff) {
 				continue
 			}
@@ -1796,7 +1796,7 @@ func buildPrincipleQuoteSupportIndex(st *store.State, liveMembers []string, cuto
 		}
 		visited[x.ID] = true
 		idx.entryIDs[x.ID] = true
-		for _, ev := range x.Evidence {
+		for _, ev := range st.EntryEvidence(x) {
 			if !isPrincipleDirectUserQuote(st, ev, cutoff) {
 				continue
 			}
@@ -1858,7 +1858,7 @@ func verifyContrastQuoteEntry(st *store.State, id, cutoff string, liveMembers []
 			return
 		}
 		visited[x.ID] = true
-		for _, ev := range x.Evidence {
+		for _, ev := range st.EntryEvidence(x) {
 			if !isPrincipleDirectUserQuote(st, ev, cutoff) {
 				continue
 			}
@@ -1911,7 +1911,7 @@ func hasDirectUserQuote(st *store.State, e *entry.Entry, cutoff string) bool {
 			return false
 		}
 		visited[x.ID] = true
-		for _, ev := range x.Evidence {
+		for _, ev := range st.EntryEvidence(x) {
 			if isPrincipleDirectUserQuote(st, ev, cutoff) {
 				return true
 			}

@@ -79,11 +79,12 @@ func sliceStateBeforeOpt(st *store.State, cutoff, sliceBy string, share bool) *s
 		cp.ActiveDays = daysBefore(e.ActiveDays, cutoff)
 		// Observed scene types are undated: rebuild them (and weeks) from the evidence kept below.
 		cp.ObservedSceneTypes = nil
-		if len(e.Evidence) > 0 {
+		fullEv := st.EntryEvidence(e)
+		if len(fullEv) > 0 {
 			var evs []entry.Evidence
 			last := ""
 			kinds := map[string]bool{}
-			for _, ev := range e.Evidence {
+			for _, ev := range fullEv {
 				if ev.Day != "" && ev.Day >= cutoff {
 					continue
 				}
@@ -106,7 +107,7 @@ func sliceStateBeforeOpt(st *store.State, cutoff, sliceBy string, share bool) *s
 				cp.Last = cp.First
 			}
 			if len(evs) > 0 {
-				stripped := len(evs) < len(e.Evidence)
+				stripped := len(evs) < len(fullEv)
 				cp.Count = min(e.Count, len(evs))
 				if cp.Count <= 0 {
 					cp.Count = len(evs)

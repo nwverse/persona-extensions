@@ -162,7 +162,7 @@ func hardevalStanding(args []string) error {
 				}
 			}
 		} else if x := st.Entries[e.ID]; x != nil {
-			sc = entry.Score(x)
+			sc = st.EntryScore(x)
 			if e.Rank >= 990 {
 				bucket = memsrc.BucketHot
 				if x.Pinned {
@@ -196,7 +196,7 @@ func hardevalStanding(args []string) error {
 		bucketCount[memsrc.BucketPrinciple], bucketBytes[memsrc.BucketPrinciple],
 		bucketCount[memsrc.BucketContract], bucketBytes[memsrc.BucketContract])
 	fmt.Printf("  contract polarities: %v | principle dimensions: %v\n\npatterns:\n", polCount, dimCount)
-	tpl := entry.TemplateQuotesWith(st.Entries, st.QuoteOf)
+	tpl := st.TemplateQuotes()
 	// Sort a shallow copy so the carrier slice retained for trace compilation keeps
 	// its original order and remains independently replaceable.
 	extras = append([]memsrc.Extra(nil), extras...)
@@ -210,7 +210,7 @@ func hardevalStanding(args []string) error {
 		case in[x.Entry.ID]:
 		case x.Kind == "":
 			why = "not standing by kind (a category or space pattern, or a facet with no side)"
-		case entry.TemplateBackedWith(st.Entries, x.Evidence, tpl, st.QuoteOf):
+		case entry.TemplateBackedWithEvidence(st.Entries, st.EntryEvidence, x.Evidence, tpl, st.QuoteOf):
 			why = "template-backed"
 		case x.Score < low:
 			why = "score below the set's lowest"

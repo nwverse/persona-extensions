@@ -1796,6 +1796,14 @@ func LegacyClaims(e *Entry, born string) (*Claims, error) {
 	if e == nil {
 		return nil, errors.New("claims: nil entry")
 	}
+	return LegacyClaimsWithEvidence(e, e.Evidence, born)
+}
+
+// LegacyClaimsWithEvidence is the lazy-evidence-aware equivalent of LegacyClaims.
+func LegacyClaimsWithEvidence(e *Entry, evs []Evidence, born string) (*Claims, error) {
+	if e == nil {
+		return nil, errors.New("claims: nil entry")
+	}
 	raw := ClaimKey{Ss: ClaimLegacy}
 	for _, s := range e.Scopes {
 		raw.Sc = append(raw.Sc, ClaimScope{K: s.Kind, N: s.Name})
@@ -1816,7 +1824,7 @@ func LegacyClaims(e *Entry, born string) (*Claims, error) {
 	raw.C = ClaimCond(e.Situation, e.Exception)
 
 	firstDay := ""
-	for _, ev := range e.Evidence {
+	for _, ev := range evs {
 		firstDay = minDay(firstDay, claimDay(ev.Day))
 	}
 	k, names, err := NormalizeClaimKey(raw, firstDay)
@@ -1829,9 +1837,9 @@ func LegacyClaims(e *Entry, born string) (*Claims, error) {
 	g := ClaimGroup{SN: cloneNames(names), Sit: e.Situation, Exc: e.Exception, P: []ClaimCoord{}, U: []ClaimUnit{}}
 	liveDays := map[string]bool{}
 	hasLiveRow := false
-	allBorn := ClaimBornRowsOnly(born, e.Evidence)
+	allBorn := ClaimBornRowsOnly(born, evs)
 	skipped := false
-	for _, ev := range e.Evidence {
+	for _, ev := range evs {
 		isHistory := strings.TrimSpace(ev.Era) == EraHistory
 		if !isHistory {
 			hasLiveRow = true

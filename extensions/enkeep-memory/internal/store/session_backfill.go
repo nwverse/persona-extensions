@@ -156,7 +156,7 @@ func BackfillSeenSessions(st *State, opts SessionBackfillOptions) SessionBackfil
 
 	// Compute bucketed owner-quote counts over live entries using the post-backfill SeenSessions view.
 	view := &State{SeenSessions: workSessions}
-	rep.OwnerQuotesDefault, rep.OwnerQuotesStrict = countStateOwnerQuotes(st.Entries, view.QuoteHintLookup())
+	rep.OwnerQuotesDefault, rep.OwnerQuotesStrict = countStateOwnerQuotes(st, view.QuoteHintLookup())
 
 	if len(rep.ByTransition) == 0 {
 		rep.ByTransition = nil
@@ -353,16 +353,19 @@ func applySessionBackfillOne(sid string, ss *SeenSession, obs SessionBackfillObs
 	return true, reason
 }
 
-func countStateOwnerQuotes(entries map[string]*entry.Entry, lookup entry.SessionHintLookup) (defCounts, strictCounts entry.OwnerQuoteCounts) {
-	for _, e := range entries {
-		if e == nil || !e.Live() {
-			continue
-		}
-		for _, ev := range e.Evidence {
-			hint := entry.LookupSessionHint(lookup, ev.Ref)
-			defCounts.Add(entry.ClassifyOwnerQuote(ev, hint, entry.ProfileDefault))
-			strictCounts.Add(entry.ClassifyOwnerQuote(ev, hint, entry.ProfileStrict))
-		}
+func countStateOwnerQuotes(st *State, lookup entry.SessionHintLookup) (defCounts, strictCounts entry.OwnerQuoteCounts) {
+	if st == nil {
+		return
 	}
+	st.ForEachEntryEvidence(
+		func(e *entry.Entry) bool { return e.Live() },
+		func(_ *entry.Entry, evs []entry.Evidence) {
+			for _, ev := range evs {
+				hint := entry.LookupSessionHint(lookup, ev.Ref)
+				defCounts.Add(entry.ClassifyOwnerQuote(ev, hint, entry.ProfileDefault))
+				strictCounts.Add(entry.ClassifyOwnerQuote(ev, hint, entry.ProfileStrict))
+			}
+		},
+	)
 	return defCounts, strictCounts
 }

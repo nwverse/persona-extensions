@@ -360,13 +360,13 @@ func own(e *entry.Entry) bool {
 // eligible says whether an entry may enter the profile summary at all (general or sensitive).
 // Excludes S6 assistant notes, ephemeral status/meeting chatter, and S3/S4-only persona hallucinations.
 func eligible(st *store.State, e *entry.Entry) bool {
-	if e == nil || !e.Live() || !export.Stable(e) {
+	if e == nil || !e.Live() || !export.StableInState(st, e) {
 		return false
 	}
 	if entry.IsAssistantNote(e.Origin) || entry.IsEphemeral(e) {
 		return false
 	}
-	if e.Facet == entry.Persona && entry.IsUntrustedAgentOnly(e) {
+	if e.Facet == entry.Persona && st.EntryIsUntrustedAgentOnly(e) {
 		return false
 	}
 	// LOW_CONFIDENCE extractions and single one-off persona sightings (a vent read as a life fact) never describe the

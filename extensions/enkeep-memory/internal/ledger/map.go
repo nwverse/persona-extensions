@@ -892,7 +892,7 @@ func needsRehydration(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 			}
 		}
 	}
-	if e.Grain == entry.Class && len(e.Evidence) == 0 {
+	if e.Grain == entry.Class && st.EntryEvidenceCount(e) == 0 {
 		need := false
 		workspaces := map[string]bool{}
 		visitClassMemberLeaves(st, e, func(q classLeafQuote) bool {
@@ -924,7 +924,7 @@ func needsRehydration(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 			return true
 		}
 	}
-	if e.Grain == entry.Abstract && len(e.Evidence) == 0 {
+	if e.Grain == entry.Abstract && st.EntryEvidenceCount(e) == 0 {
 		if ms := st.MemberSummaryOf(e); ms != nil && ms.Ledger != nil && ms.Ledger.Hydrate != nil {
 			h := ms.Ledger.Hydrate
 			for _, dp := range h.Days {
@@ -1021,7 +1021,7 @@ func mapCandidatesWithPolicy(st *store.State, s *State, maxCands int, pol Policy
 		if ao != bo {
 			return ao
 		}
-		if sa, sb := entry.Score(a), entry.Score(b); sa != sb {
+		if sa, sb := st.EntryScore(a), st.EntryScore(b); sa != sb {
 			return sa > sb
 		}
 		return a.ID < b.ID
@@ -1313,8 +1313,9 @@ func buildEventFromEntry(st *store.State, e *entry.Entry, kind RuleKind, scope, 
 	quote := ""
 	var latestEv entry.Evidence
 	foundLatestEv := false
-	for i := len(e.Evidence) - 1; i >= 0; i-- {
-		ev := e.Evidence[i]
+	evs := st.EntryEvidence(e)
+	for i := len(evs) - 1; i >= 0; i-- {
+		ev := evs[i]
 		if !foundLatestEv && entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 			latestEv = ev
 			foundLatestEv = true
@@ -1331,8 +1332,8 @@ func buildEventFromEntry(st *store.State, e *entry.Entry, kind RuleKind, scope, 
 			scene = ev.Ref
 		}
 	}
-	if !foundLatestEv && len(e.Evidence) > 0 {
-		latestEv = e.Evidence[len(e.Evidence)-1]
+	if !foundLatestEv && len(evs) > 0 {
+		latestEv = evs[len(evs)-1]
 	}
 	if exception == "" {
 		exception = e.Exception
@@ -1380,7 +1381,7 @@ func buildEventFromEntry(st *store.State, e *entry.Entry, kind RuleKind, scope, 
 
 func entryQuotes(st *store.State, e *entry.Entry, limit int) []string {
 	var out []string
-	for _, ev := range e.Evidence {
+	for _, ev := range st.EntryEvidence(e) {
 		q := strings.TrimSpace(st.QuoteOf(ev))
 		if q != "" && !ev.Reported && !slices.Contains(out, q) {
 			out = append(out, clipRunes(q, 100))

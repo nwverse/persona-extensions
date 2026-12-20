@@ -186,7 +186,7 @@ func profileCoreCandidatesScoped(st *store.State, cutoff string) []candidate {
 		if e == nil || !e.Live() || (e.Facet != entry.Persona && !guardrail) {
 			continue
 		}
-		if e.Inferred || entry.IsAssistantNote(e.Origin) || entry.IsUntrustedAgentOnly(e) || entry.IsEphemeral(e) || (!guardrail && entry.IsOpsRunbookEntry(e)) {
+		if e.Inferred || entry.IsAssistantNote(e.Origin) || st.EntryIsUntrustedAgentOnly(e) || entry.IsEphemeral(e) || (!guardrail && entry.IsOpsRunbookEntry(e)) {
 			continue
 		}
 		if len(entry.PayloadCategories(entry.Persona, e.PayloadTexts()...)) > 0 {

@@ -168,7 +168,7 @@ func buildColdClaimsForContainerWithState(st *State, root *entry.Entry, hot map[
 			cm.RefID = refID
 		}
 		if !settle.EntryIsMemberContainer(e) {
-			cm.PersonFact = entry.SelfFact(e) || e.MemoryClass == entry.ClassCoreProfile
+			cm.PersonFact = st.EntrySelfFact(e) || e.MemoryClass == entry.ClassCoreProfile
 			if ok, _ := st.ClaimsReadable(e, e.Claims); ok {
 				if len(e.Claims.G) > 0 {
 					cm.Groups = e.Claims.Clone().G

@@ -104,18 +104,35 @@ type entryDiskView struct {
 	EvCnt    int              `json:"ev_cnt,omitempty"`
 }
 
+// Precomputed lazyEvidenceMeta flag bits (computed once over the full evidence slice).
+const (
+	lazyEvHasSelfFactQuote uint16 = 1 << iota
+	lazyEvHasPersonFactQuote
+	lazyEvHasDirectSelfAuth
+	lazyEvAllUntrustedAgent
+	lazyEvHasDirectSelfCorr
+	lazyEvHardMultiDay
+	lazyEvAllHistory
+	lazyEvAllS3S4
+	lazyEvHasSrcAgentSelf
+	lazyEvHasQuote
+)
+
 // lazyEvidenceMeta records an externalized entry's full evidence row count and precomputed
-// entry.ClaimsSeenDigest so serve-mode lazy reads can check Claims readability and row counts
-// without touching the evidence sidecar on disk.
+// derived predicates so serve-mode lazy reads answer Claims readability, counts, years,
+// authority/self-fact/hard/score/clock/band0/min-day checks in O(1) without touching disk.
 type lazyEvidenceMeta struct {
 	count          int
 	days           int
 	seen           string
+	minDay         string // smallest non-empty ev.Day across all rows (interned string)
 	singleYear     string
 	singleCnt      int
 	yearCounts     map[string]int
-	bestAuthWeight int  // highest ev.Authority.Weight() across all rows, or -1 if none set
-	allReported    bool // true when len(ev) > 0 and every row is Reported or AuthReportedByOther
+	bestAuthWeight int    // highest ev.Authority.Weight() across all rows, or -1 if none set
+	flags          uint16 // lazyEv* bitmask
+	selfCorrDays   uint16 // distinct non-empty days of selfLine(ev) rows
+	allReported    bool   // true when len(ev) > 0 and every row is Reported or AuthReportedByOther
 }
 
 func makeLazyEvidenceMeta(ev []entry.Evidence) lazyEvidenceMeta {
@@ -126,7 +143,13 @@ func makeLazyEvidenceMeta(ev []entry.Evidence) lazyEvidenceMeta {
 		bestAuthWeight: -1,
 		allReported:    len(ev) > 0,
 	}
+	allUntrusted := len(ev) > 0
+	allHistory := len(ev) > 0
+	allS3S4 := len(ev) > 0
 	for _, row := range ev {
+		if row.Day != "" && (meta.minDay == "" || row.Day < meta.minDay) {
+			meta.minDay = row.Day
+		}
 		if row.Authority != "" {
 			if w := row.Authority.Weight(); w > meta.bestAuthWeight {
 				meta.bestAuthWeight = w
@@ -134,6 +157,33 @@ func makeLazyEvidenceMeta(ev []entry.Evidence) lazyEvidenceMeta {
 		}
 		if !row.Reported && row.Authority != entry.AuthReportedByOther {
 			meta.allReported = false
+		}
+		if entry.SelfFactEvidenceMatch(row) {
+			meta.flags |= lazyEvHasSelfFactQuote
+		}
+		if entry.PersonFactEvidenceMatch(row) {
+			meta.flags |= lazyEvHasPersonFactQuote
+		}
+		if entry.IsDirectSelfAuthorityEvidence(row) {
+			meta.flags |= lazyEvHasDirectSelfAuth
+		}
+		if !entry.IsUntrustedAgentEvidence(row) {
+			allUntrusted = false
+		}
+		if entry.IsDirectSelfCorrectionEvidence(row) {
+			meta.flags |= lazyEvHasDirectSelfCorr
+		}
+		if row.Era != entry.EraHistory {
+			allHistory = false
+		}
+		if row.Source != entry.SrcAgent && row.Source != entry.SrcTools {
+			allS3S4 = false
+		}
+		if row.Source == entry.SrcAgent && entry.SelfLineEvidence(row) {
+			meta.flags |= lazyEvHasSrcAgentSelf
+		}
+		if row.HasQuote() {
+			meta.flags |= lazyEvHasQuote
 		}
 		y := evidenceYearPrefix(row.Day)
 		if y == "" {
@@ -158,6 +208,24 @@ func makeLazyEvidenceMeta(ev []entry.Evidence) lazyEvidenceMeta {
 		}
 		meta.singleYear = ""
 		meta.singleCnt = 0
+	}
+	if allUntrusted {
+		meta.flags |= lazyEvAllUntrustedAgent
+	}
+	if allHistory {
+		meta.flags |= lazyEvAllHistory
+	}
+	if allS3S4 {
+		meta.flags |= lazyEvAllS3S4
+	}
+	if n := entry.CorrectionDaysFromEvidence(ev); n > 0 {
+		if n > 0xffff {
+			n = 0xffff
+		}
+		meta.selfCorrDays = uint16(n)
+		if n >= 2 && entry.HardMultiDayFromEvidence(ev) {
+			meta.flags |= lazyEvHardMultiDay
+		}
 	}
 	return meta
 }
@@ -967,6 +1035,10 @@ func (es *evidenceSidecar) readRecordAt(off int64) (*evidenceRecord, error) {
 		return nil, err
 	}
 	defer f.Close()
+	return es.readRecordFromFileAt(f, off)
+}
+
+func (es *evidenceSidecar) readRecordFromFileAt(f *os.File, off int64) (*evidenceRecord, error) {
 	br := bufio.NewReaderSize(io.NewSectionReader(f, off, es.size-off), 64*1024)
 	line, rerr := br.ReadBytes('\n')
 	if len(line) == 0 && rerr != nil {
@@ -980,9 +1052,175 @@ func (es *evidenceSidecar) readRecordAt(off int64) (*evidenceRecord, error) {
 	return &rec, nil
 }
 
+// lookupBatch resolves a batch of entry IDs with a single file open, coalescing sorted-region
+// sparse blocks so multiple IDs sharing one block are scanned once. Safe for concurrent readers.
+func (es *evidenceSidecar) lookupBatch(ids []string) (map[string][]entry.Evidence, error) {
+	if es == nil || len(ids) == 0 {
+		return nil, nil
+	}
+	es.ioMu.RLock()
+	defer es.ioMu.RUnlock()
+	if es.gen <= 0 {
+		return nil, nil
+	}
+	if err := es.ensureLazy(); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(evidenceGenPath(es.dataDir, es.gen))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	out := make(map[string][]entry.Evidence, len(ids))
+	type blockReq struct {
+		blockIdx int
+		ids      []string
+	}
+	var sortedIDs []string
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		if off, ok := es.tail[id]; ok {
+			if off < 0 {
+				continue
+			}
+			es.reads.Add(1)
+			rec, rerr := es.readRecordFromFileAt(f, off)
+			if rerr != nil {
+				return out, rerr
+			}
+			if rec.ID == id && !rec.Del {
+				out[id] = rec.Ev
+			}
+			continue
+		}
+		sortedIDs = append(sortedIDs, id)
+	}
+	if len(sortedIDs) == 0 || len(es.sparse) == 0 || es.sortedBytes == 0 {
+		return out, nil
+	}
+	sort.Strings(sortedIDs)
+
+	var blocks []blockReq
+	for _, id := range sortedIDs {
+		idx := sort.Search(len(es.sparse), func(i int) bool { return es.sparse[i].ID > id }) - 1
+		if idx < 0 {
+			continue
+		}
+		if len(blocks) > 0 && blocks[len(blocks)-1].blockIdx == idx {
+			blocks[len(blocks)-1].ids = append(blocks[len(blocks)-1].ids, id)
+		} else {
+			blocks = append(blocks, blockReq{blockIdx: idx, ids: []string{id}})
+		}
+	}
+
+	br := bufio.NewReaderSize(nil, 64*1024)
+	for _, blk := range blocks {
+		es.reads.Add(1)
+		start := es.sparse[blk.blockIdx].Off
+		br.Reset(io.NewSectionReader(f, start, es.sortedBytes-start))
+		want := blk.ids
+		pos := 0
+		for n := 0; n < evidenceSparseEvery && pos < len(want); n++ {
+			line, rerr := br.ReadBytes('\n')
+			if len(line) == 0 {
+				if rerr != nil {
+					break
+				}
+				continue
+			}
+			var rec evidenceRecord
+			if uerr := json.Unmarshal(line, &rec); uerr != nil {
+				return out, fmt.Errorf("evidence sidecar: %w", uerr)
+			}
+			for pos < len(want) && want[pos] < rec.ID {
+				pos++
+			}
+			if pos < len(want) && rec.ID == want[pos] {
+				if !rec.Del {
+					out[rec.ID] = internStoreEvidenceRows(rec.Ev)
+				}
+				pos++
+			}
+			if pos >= len(want) || rec.ID > want[len(want)-1] || rerr != nil {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// streamLazy streams all live records matching want (nil means all) directly without buffering
+// the full sidecar map in memory. Lock order: es.ioMu.RLock -> es.lazyMu.Lock.
+func (es *evidenceSidecar) streamLazy(want func(id string) bool, visit func(id string, ev []entry.Evidence)) error {
+	if es == nil || visit == nil {
+		return nil
+	}
+	es.ioMu.RLock()
+	defer es.ioMu.RUnlock()
+	if es.gen <= 0 {
+		return nil
+	}
+	if err := es.ensureLazy(); err != nil {
+		return err
+	}
+	f, err := os.Open(evidenceGenPath(es.dataDir, es.gen))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	if es.sortedBytes > 0 {
+		br := bufio.NewReaderSize(io.NewSectionReader(f, 0, es.sortedBytes), evidenceReadBufSize)
+		for {
+			line, rerr := br.ReadBytes('\n')
+			if len(line) > 0 && line[len(line)-1] == '\n' {
+				var head struct {
+					ID  string `json:"id"`
+					Del bool   `json:"del"`
+				}
+				if json.Unmarshal(line, &head) == nil && head.ID != "" && !head.Del {
+					if _, shadowed := es.tail[head.ID]; !shadowed && (want == nil || want(head.ID)) {
+						var rec evidenceRecord
+						if uerr := json.Unmarshal(line, &rec); uerr == nil && !rec.Del {
+							visit(rec.ID, internStoreEvidenceRows(rec.Ev))
+						}
+					}
+				}
+			}
+			if rerr != nil {
+				if !errors.Is(rerr, io.EOF) {
+					return rerr
+				}
+				break
+			}
+		}
+	}
+	for id, off := range es.tail {
+		if off < 0 || (want != nil && !want(id)) {
+			continue
+		}
+		rec, rerr := es.readRecordFromFileAt(f, off)
+		if rerr != nil {
+			return rerr
+		}
+		if rec.ID == id && !rec.Del {
+			visit(id, rec.Ev)
+		}
+	}
+	return nil
+}
+
 // EntryEvidence returns e's complete evidence. It is e.Evidence itself unless s was loaded with lazy evidence and e
-// carries only its representative row, in which case the rows are read from the evidence sidecar on demand (one
-// sparse-index lookup). Safe for concurrent readers of a published or offline state.
+// carries only its representative row, in which case the rows are read from the active serve transient cache or
+// from the evidence sidecar on demand (one sparse-index lookup). Safe for concurrent readers of a published or offline state.
 func (s *State) EntryEvidence(e *entry.Entry) []entry.Evidence {
 	if e == nil {
 		return nil
@@ -994,11 +1232,281 @@ func (s *State) EntryEvidence(e *entry.Entry) []entry.Evidence {
 	if !lazy || meta.count <= len(e.Evidence) {
 		return e.Evidence
 	}
+	if cached, ok := s.transient.lookupEv(e.ID); ok {
+		return cached
+	}
 	ev, ok, err := s.evSidecar.lookup(e.ID)
 	if err != nil || !ok {
 		return e.Evidence
 	}
+	s.transient.storeEv(e.ID, ev)
 	return ev
+}
+
+// ForEachEntryEvidence visits every entry matching filter (nil means all non-nil entries) with its
+// complete evidence slice. Under lazy evidence mode, externalized entries are streamed in a single
+// sequential pass without building a large in-memory map, keeping peak heap minimal.
+func (s *State) ForEachEntryEvidence(filter func(e *entry.Entry) bool, fn func(e *entry.Entry, ev []entry.Evidence)) {
+	if s == nil || fn == nil || len(s.Entries) == 0 {
+		return
+	}
+	var lazyWant map[string]*entry.Entry
+	for id, e := range s.Entries {
+		if e == nil || (filter != nil && !filter(e)) {
+			continue
+		}
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy && meta.count > len(e.Evidence) && s.evSidecar != nil {
+			if cached, ok := s.transient.lookupEv(id); ok {
+				fn(e, cached)
+				continue
+			}
+			if lazyWant == nil {
+				lazyWant = map[string]*entry.Entry{}
+			}
+			lazyWant[id] = e
+			continue
+		}
+		fn(e, e.Evidence)
+	}
+	if len(lazyWant) == 0 {
+		return
+	}
+	visited := make(map[string]bool, len(lazyWant))
+	_ = s.evSidecar.streamLazy(
+		func(id string) bool { _, ok := lazyWant[id]; return ok },
+		func(id string, ev []entry.Evidence) {
+			if e := lazyWant[id]; e != nil {
+				visited[id] = true
+				fn(e, ev)
+			}
+		},
+	)
+	for id, e := range lazyWant {
+		if !visited[id] {
+			fn(e, e.Evidence)
+		}
+	}
+}
+
+// EntrySelfFact reports entry.SelfFact(e) in O(1) without reading the evidence sidecar on disk.
+func (s *State) EntrySelfFact(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			return entry.SelfFactWithFlag(e, meta.flags&lazyEvHasSelfFactQuote != 0)
+		}
+	}
+	return entry.SelfFact(e)
+}
+
+// EntryPersonFact reports entry.PersonFact(e) in O(1) without reading the evidence sidecar on disk.
+func (s *State) EntryPersonFact(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			return entry.PersonFactWithFlag(e, meta.flags&lazyEvHasPersonFactQuote != 0)
+		}
+	}
+	return entry.PersonFact(e)
+}
+
+// EntryHard reports entry.Hard(e) in O(1) without reading the evidence sidecar on disk.
+func (s *State) EntryHard(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			return entry.HardWithFlag(e, meta.flags&lazyEvHardMultiDay != 0)
+		}
+	}
+	return entry.Hard(e)
+}
+
+// EntryScore reports entry.Score(e) in O(1) without reading the evidence sidecar on disk.
+func (s *State) EntryScore(e *entry.Entry) int {
+	if e == nil {
+		return 0
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			return entry.ScoreWithCorrectionDays(e, int(meta.selfCorrDays))
+		}
+	}
+	return entry.Score(e)
+}
+
+// EntryIsUntrustedAgentOnly reports entry.IsUntrustedAgentOnly(e) in O(1) without touching disk.
+func (s *State) EntryIsUntrustedAgentOnly(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			return entry.IsUntrustedAgentOnlyWithFlag(e, meta.count > 0, meta.flags&lazyEvAllUntrustedAgent != 0)
+		}
+	}
+	return entry.IsUntrustedAgentOnly(e)
+}
+
+// EntryClockOf reports entry.ClockOf(e) in O(1) without touching disk.
+func (s *State) EntryClockOf(e *entry.Entry) entry.ClockKind {
+	if e == nil {
+		return entry.ClockEphemeral
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			return entry.ClockOfWithFlags(e, meta.flags&lazyEvHasSelfFactQuote != 0, meta.flags&lazyEvHasDirectSelfAuth != 0)
+		}
+	}
+	return entry.ClockOf(e)
+}
+
+// EntryHasDirectSelfCorrection reports entry.HasDirectSelfCorrection(e) in O(1) without touching disk.
+func (s *State) EntryHasDirectSelfCorrection(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			return entry.HasDirectSelfCorrectionWithFlag(e, meta.flags&lazyEvHasDirectSelfCorr != 0)
+		}
+	}
+	return entry.HasDirectSelfCorrection(e)
+}
+
+// EntryBand0ExclusionReason reports entry.Band0ExclusionReason(e) in O(1) without touching disk.
+func (s *State) EntryBand0ExclusionReason(e *entry.Entry) string {
+	if e == nil {
+		return entry.Band0ExcludeInactive
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			return entry.Band0ExclusionReasonWithFlag(e, meta.flags&lazyEvHasDirectSelfCorr != 0)
+		}
+	}
+	return entry.Band0ExclusionReason(e)
+}
+
+// EntryPassesBand0SecondaryGate reports entry.PassesBand0SecondaryGate(e) in O(1) without touching disk.
+func (s *State) EntryPassesBand0SecondaryGate(e *entry.Entry) bool {
+	return s.EntryBand0ExclusionReason(e) == ""
+}
+
+// EntryAllHistoryEvidence reports whether e has at least one evidence row and every row has Era == EraHistory,
+// in O(1) without reading the evidence sidecar on disk.
+func (s *State) EntryAllHistoryEvidence(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			return meta.count > 0 && meta.flags&lazyEvAllHistory != 0
+		}
+	}
+	if len(e.Evidence) == 0 {
+		return false
+	}
+	for _, ev := range e.Evidence {
+		if ev.Era != entry.EraHistory {
+			return false
+		}
+	}
+	return true
+}
+
+// EntryAllS3S4Evidence reports whether e is not user-owned, has at least one evidence row, and every row
+// comes solely from SrcAgent or SrcTools, in O(1) without reading the evidence sidecar on disk.
+func (s *State) EntryAllS3S4Evidence(e *entry.Entry) bool {
+	if e == nil || entry.IsTrueUserOwned(e) {
+		return false
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			return meta.count > 0 && meta.flags&lazyEvAllS3S4 != 0
+		}
+	}
+	if len(e.Evidence) == 0 {
+		return false
+	}
+	for _, ev := range e.Evidence {
+		if ev.Source != entry.SrcAgent && ev.Source != entry.SrcTools {
+			return false
+		}
+	}
+	return true
+}
+
+// EntryEvidenceHasQuote reports whether any evidence row of e satisfies ev.HasQuote() in O(1) without disk I/O.
+// EntryResidentEvidence returns ONLY the in-memory resident evidence slice of e without
+// consulting the lazy evidence sidecar on disk. Callers MUST only use this for O(1)
+// negative short-circuits (followed by EntryEvidence when inconclusive) or fingerprints
+// that separately hash EntryEvidenceCount and EntryEvidenceLazySeen.
+func (s *State) EntryResidentEvidence(e *entry.Entry) []entry.Evidence {
+	if e == nil {
+		return nil
+	}
+	return e.Evidence
+}
+
+func (s *State) EntryEvidenceHasQuote(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			return meta.flags&lazyEvHasQuote != 0
+		}
+	}
+	for _, ev := range e.Evidence {
+		if ev.HasQuote() {
+			return true
+		}
+	}
+	return false
+}
+
+// EntryEvidenceMinDay returns the lexicographically smallest non-empty ev.Day across all evidence rows
+// of e in O(1) without reading the evidence sidecar on disk.
+func (s *State) EntryEvidenceMinDay(e *entry.Entry) string {
+	if e == nil {
+		return ""
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			return meta.minDay
+		}
+	}
+	best := ""
+	for _, ev := range e.Evidence {
+		if ev.Day != "" && (best == "" || ev.Day < best) {
+			best = ev.Day
+		}
+	}
+	return best
+}
+
+// EntryHasSrcAgentSelfEvidence reports whether e carries at least one SrcAgent self-line evidence row
+// (used by TemplateQuotes to skip lazy entries with zero S3 self lines without touching disk).
+func (s *State) EntryHasSrcAgentSelfEvidence(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			return meta.flags&lazyEvHasSrcAgentSelf != 0
+		}
+	}
+	for _, ev := range e.Evidence {
+		if ev.Source == entry.SrcAgent && entry.SelfLineEvidence(ev) {
+			return true
+		}
+	}
+	return false
 }
 
 // EntryEvidenceCount returns the complete evidence row count of e without reading the evidence sidecar on disk.

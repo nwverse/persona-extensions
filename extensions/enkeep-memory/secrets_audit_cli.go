@@ -120,7 +120,7 @@ func auditSecretsCmd(args []string) error {
 			if e == nil {
 				continue
 			}
-			for _, ev := range e.Evidence {
+			for _, ev := range st2.S.EntryEvidence(e) {
 				ref := ev.QuoteRef
 				if ref == "" && ev.Quote != "" {
 					ref = entry.QuoteRefFor(ev.Quote)

@@ -511,7 +511,7 @@ func expandEntryForHydration(st *store.State, root *entry.Entry) []*entry.Entry 
 		return nil
 	}
 	out := []*entry.Entry{root}
-	if st == nil || root.Grain != entry.Abstract || len(root.Evidence) > 0 || len(root.Members) == 0 {
+	if st == nil || root.Grain != entry.Abstract || st.EntryEvidenceCount(root) > 0 || len(root.Members) == 0 {
 		return out
 	}
 	seen := map[string]bool{root.ID: true}
@@ -557,14 +557,14 @@ func hasDistinctCrossDomainEvents(st *store.State, items []*entry.Entry, classRo
 		if item == nil {
 			continue
 		}
-		if item.Grain == entry.Abstract && len(item.Evidence) == 0 {
+		if item.Grain == entry.Abstract && st.EntryEvidenceCount(item) == 0 {
 			if ms := st.MemberSummaryOf(item); ms != nil && ms.Ledger != nil && ms.Ledger.Hydrate != nil {
 				for _, de := range ms.Ledger.Hydrate.DomainEvents {
 					record(de.Key, de.Domain)
 				}
 			}
 		}
-		if isClassRoot[item.ID] && item.Grain == entry.Class && len(item.Evidence) == 0 {
+		if isClassRoot[item.ID] && item.Grain == entry.Class && st.EntryEvidenceCount(item) == 0 {
 			sawLeaf := false
 			visitClassMemberLeaves(st, item, func(q classLeafQuote) bool {
 				sawLeaf = true
@@ -588,7 +588,7 @@ func hasDistinctCrossDomainEvents(st *store.State, items []*entry.Entry, classRo
 			continue
 		}
 		recordedEv := false
-		for _, ev := range item.Evidence {
+		for _, ev := range st.EntryEvidence(item) {
 			if ev.Reported || ev.Source == entry.SrcMemory ||
 				entry.IsAutomatedOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				continue
@@ -695,7 +695,7 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 		}
 	}
 	var classRoots []*entry.Entry
-	if e.Grain == entry.Class && len(e.Evidence) == 0 {
+	if e.Grain == entry.Class && st.EntryEvidenceCount(e) == 0 {
 		classRoots = []*entry.Entry{e}
 		visitClassMemberLeaves(st, e, func(q classLeafQuote) bool {
 			addDay(q.Day)
@@ -707,7 +707,7 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 			return true
 		})
 	}
-	if e.Grain == entry.Abstract && len(e.Evidence) == 0 {
+	if e.Grain == entry.Abstract && st.EntryEvidenceCount(e) == 0 {
 		if ms := st.MemberSummaryOf(e); ms != nil && ms.Ledger != nil && ms.Ledger.Hydrate != nil {
 			h := ms.Ledger.Hydrate
 			for _, d := range h.Days {
@@ -949,7 +949,7 @@ func hydrateRuleWithIndex(r *LedgerRule, st *store.State, idx *backingEntryIndex
 		}
 		for _, item := range expandEntryForHydration(st, e) {
 			allExpanded = append(allExpanded, item)
-			for _, ev := range item.Evidence {
+			for _, ev := range st.EntryEvidence(item) {
 				ws := strings.TrimSpace(ev.Workspace)
 				if ws != "" && ev.Source != entry.SrcMemory && !ev.Reported &&
 					!entry.IsAutomatedOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
@@ -957,7 +957,7 @@ func hydrateRuleWithIndex(r *LedgerRule, st *store.State, idx *backingEntryIndex
 				}
 			}
 		}
-		if e.Grain == entry.Class && len(e.Evidence) == 0 {
+		if e.Grain == entry.Class && st.EntryEvidenceCount(e) == 0 {
 			classRoots = append(classRoots, e)
 			visitClassMemberLeaves(st, e, func(q classLeafQuote) bool {
 				if q.Workspace != "" {
@@ -966,7 +966,7 @@ func hydrateRuleWithIndex(r *LedgerRule, st *store.State, idx *backingEntryIndex
 				return true
 			})
 		}
-		if e.Grain == entry.Abstract && len(e.Evidence) == 0 {
+		if e.Grain == entry.Abstract && st.EntryEvidenceCount(e) == 0 {
 			if ms := st.MemberSummaryOf(e); ms != nil && ms.Ledger != nil && ms.Ledger.Hydrate != nil {
 				for _, ws := range ms.Ledger.Hydrate.Workspaces {
 					if ws != "" {
@@ -1483,7 +1483,7 @@ func collectRuleProvenanceWith(r *LedgerRule, st *store.State, batch *exportBatc
 					leafScenes[sc] = true
 				}
 			}
-			for _, ev := range item.Evidence {
+			for _, ev := range st.EntryEvidence(item) {
 				if dp := dayPrefix(ev.Day); dp != "" {
 					leafDays[dp] = true
 					addPair(item.ID, dp)
@@ -1522,7 +1522,7 @@ func collectRuleProvenanceWith(r *LedgerRule, st *store.State, batch *exportBatc
 				}
 			}
 		}
-		if root.Grain == entry.Class && len(root.Evidence) == 0 {
+		if root.Grain == entry.Class && st.EntryEvidenceCount(root) == 0 {
 			classRoots = append(classRoots, root)
 			visitClassMemberLeaves(st, root, func(q classLeafQuote) bool {
 				key := quoteDedupKey(q.Day, q.Ref, q.QuoteHash)
@@ -1554,7 +1554,7 @@ func collectRuleProvenanceWith(r *LedgerRule, st *store.State, batch *exportBatc
 				return true
 			})
 		}
-		if root.Grain == entry.Abstract && len(root.Evidence) == 0 {
+		if root.Grain == entry.Abstract && st.EntryEvidenceCount(root) == 0 {
 			if ms := st.MemberSummaryOf(root); ms != nil && ms.Ledger != nil && ms.Ledger.Hydrate != nil {
 				h := ms.Ledger.Hydrate
 				for _, w := range h.Weeks {
@@ -2220,7 +2220,7 @@ func (s *State) hotSlotCandidateCoreWithBatch(r *LedgerRule, st *store.State, as
 				if allOneOff && !entry.IsOneOffEntry(e) {
 					allOneOff = false
 				}
-				if r.Status == StatusProposed && !anyBand0Pass && entry.PassesBand0SecondaryGate(e) {
+				if r.Status == StatusProposed && !anyBand0Pass && st.EntryPassesBand0SecondaryGate(e) {
 					anyBand0Pass = true
 				}
 				if !allOneOff && (r.Status != StatusProposed || anyBand0Pass) {

@@ -32,6 +32,22 @@ func IsOneOffEntry(e *Entry) bool {
 	return hasFlagFold(e.Flags, ReachOneOff)
 }
 
+// IsDirectSelfCorrectionEvidence reports whether a single evidence row is an un-reported direct self-correction.
+func IsDirectSelfCorrectionEvidence(ev Evidence) bool {
+	return !ev.Reported && ev.Authority == AuthDirectSelfCorrection
+}
+
+// HasDirectSelfCorrectionWithFlag is HasDirectSelfCorrection using a precomputed evidence flag.
+func HasDirectSelfCorrectionWithFlag(e *Entry, hasDirectSelfCorrEv bool) bool {
+	if e == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(e.Type), "correction") {
+		return true
+	}
+	return hasDirectSelfCorrEv
+}
+
 // HasDirectSelfCorrection reports whether e is a direct user self-correction
 // (evidence carrying AuthDirectSelfCorrection without Reported, or entry Type == "correction").
 func HasDirectSelfCorrection(e *Entry) bool {
@@ -42,7 +58,7 @@ func HasDirectSelfCorrection(e *Entry) bool {
 		return true
 	}
 	for _, ev := range e.Evidence {
-		if !ev.Reported && ev.Authority == AuthDirectSelfCorrection {
+		if IsDirectSelfCorrectionEvidence(ev) {
 			return true
 		}
 	}
@@ -57,17 +73,8 @@ func IsDurableEntry(e *Entry) bool {
 	return hasFlagFold(e.Flags, "durable")
 }
 
-// Band0ExclusionReason evaluates the Band 0 ([热]) secondary gate for e.
-// Returns "" when e passes; otherwise returns a canonical Band0Exclude* reason.
-//
-// Admission contract:
-//   - Must be live and not deleted.
-//   - Must exclude one_off, ephemeral, adhoc_shell, grant_or_relax, and assistant notes/scripts.
-//   - Must carry a positive Band 0 signal: direct self-correction (AuthDirectSelfCorrection or type=correction)
-//     OR explicit durable=true ("durable" flag).
-//
-// Entries failing this gate never occupy Band 0's 4 hot slots (remaining recallable via recall / Tier C pools).
-func Band0ExclusionReason(e *Entry) string {
+// Band0ExclusionReasonWithFlag is Band0ExclusionReason using a precomputed direct self-correction flag.
+func Band0ExclusionReasonWithFlag(e *Entry, hasDirectSelfCorrEv bool) string {
 	if e == nil || e.Deleted || !e.Live() {
 		return Band0ExcludeInactive
 	}
@@ -86,10 +93,27 @@ func Band0ExclusionReason(e *Entry) string {
 	if IsAssistantNote(e.Origin) || IsAssistantReportingScript(e) {
 		return Band0ExcludeAssistantNote
 	}
-	if !HasDirectSelfCorrection(e) && !IsDurableEntry(e) {
+	if !HasDirectSelfCorrectionWithFlag(e, hasDirectSelfCorrEv) && !IsDurableEntry(e) {
 		return Band0ExcludeNotCorrectionOrDur
 	}
 	return ""
+}
+
+// Band0ExclusionReason evaluates the Band 0 ([热]) secondary gate for e.
+// Returns "" when e passes; otherwise returns a canonical Band0Exclude* reason.
+//
+// Admission contract:
+//   - Must be live and not deleted.
+//   - Must exclude one_off, ephemeral, adhoc_shell, grant_or_relax, and assistant notes/scripts.
+//   - Must carry a positive Band 0 signal: direct self-correction (AuthDirectSelfCorrection or type=correction)
+//     OR explicit durable=true ("durable" flag).
+//
+// Entries failing this gate never occupy Band 0's 4 hot slots (remaining recallable via recall / Tier C pools).
+func Band0ExclusionReason(e *Entry) string {
+	if e == nil {
+		return Band0ExcludeInactive
+	}
+	return Band0ExclusionReasonWithFlag(e, HasDirectSelfCorrection(e))
 }
 
 // PassesBand0SecondaryGate reports whether e satisfies the Band 0 secondary gate.

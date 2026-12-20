@@ -1043,7 +1043,7 @@ func TestAlignWireWhereEmptyIndexRejectsOfflineTruncatedConvID(t *testing.T) {
 	truncPlace := settle.WirePlace{Kind: settle.WirePlaceTask, ID: "chats/persona-1a2b3c4d"}
 
 	t.Run("nil_index_align_node_rejected", func(t *testing.T) {
-		_, _, ok, reason, _ := alignWirePlaceNode(truncPlace, nil, nil)
+		_, _, ok, reason, _ := alignWirePlaceNode(nil, truncPlace, nil, nil)
 		if ok || reason != WireDegradeUnalignedTask {
 			t.Fatalf("alignWirePlaceNode(nil idx) = (ok=%v, reason=%q), want (false, %q)", ok, reason, WireDegradeUnalignedTask)
 		}

@@ -1046,6 +1046,16 @@ func computeTime(in ApplicabilityInput) TimeApplicability {
 // block but with older ValidFrom/ValidTo fields are projected into a ValidTime
 // so their expiry is still honored.
 func ApplicabilityFromEntry(e *entry.Entry, legacyDefaultGlobal bool, corrections []ApplicabilityCorrection, knownProjects []string) ApplicabilityInput {
+	var evs []entry.Evidence
+	if e != nil {
+		evs = e.Evidence
+	}
+	return ApplicabilityFromEntryWithEvidence(e, evs, legacyDefaultGlobal, corrections, knownProjects)
+}
+
+// ApplicabilityFromEntryWithEvidence is ApplicabilityFromEntry evaluated over an explicit
+// evidence slice (e.g. resolved via State.EntryEvidence under lazy serve mode).
+func ApplicabilityFromEntryWithEvidence(e *entry.Entry, evs []entry.Evidence, legacyDefaultGlobal bool, corrections []ApplicabilityCorrection, knownProjects []string) ApplicabilityInput {
 	in := ApplicabilityInput{
 		LegacyDefaultGlobal: legacyDefaultGlobal,
 		KnownProjects:       knownProjects,
@@ -1056,8 +1066,8 @@ func ApplicabilityFromEntry(e *entry.Entry, legacyDefaultGlobal bool, correction
 	}
 	in.ID = e.ID
 	in.Scopes = e.Scopes
-	in.PersonFact = entryPersonFact(e)
-	in.Evidence = e.Evidence
+	in.PersonFact = entryPersonFactWithEvidence(e, evs)
+	in.Evidence = evs
 	in.Seed = e.Seed
 	if e.Vt != nil {
 		in.Vt = e.Vt
@@ -1079,6 +1089,10 @@ func ApplicabilityFromEntry(e *entry.Entry, legacyDefaultGlobal bool, correction
 // PersonFact wherever an entry is at hand.
 func entryPersonFact(e *entry.Entry) bool {
 	return e != nil && (entry.SelfFact(e) || e.MemoryClass == entry.ClassCoreProfile)
+}
+
+func entryPersonFactWithEvidence(e *entry.Entry, evs []entry.Evidence) bool {
+	return e != nil && (entry.SelfFactWithEvidence(e, evs) || e.MemoryClass == entry.ClassCoreProfile)
 }
 
 // evidencePlace projects one evidence row onto the full place line including

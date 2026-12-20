@@ -699,7 +699,7 @@ func RunMigrateV04Phase1(ctx context.Context, st *store.State, today string) (Mi
 		trueUser := entry.IsTrueUserOwned(e)
 
 		// Step 2: S3/S4-only persona cleanup.
-		if e.Facet == entry.Persona && !trueUser && isS3S4OnlyEntry(e) {
+		if e.Facet == entry.Persona && !trueUser && isS3S4OnlyEntry(st, e) {
 			if isS3SupervisorPersona(e) {
 				e.Status = entry.Retired
 				e.StatusAt = today
@@ -820,18 +820,12 @@ func RunMigrateV04Phase1(ctx context.Context, st *store.State, today string) (Mi
 	return rep, nil
 }
 
-func isS3S4OnlyEntry(e *entry.Entry) bool {
+func isS3S4OnlyEntry(st *store.State, e *entry.Entry) bool {
 	if e == nil {
 		return false
 	}
-	if len(e.Evidence) > 0 {
-		for _, ev := range e.Evidence {
-			s := strings.TrimSpace(ev.Source)
-			if s != entry.SrcAgent && s != entry.SrcTools {
-				return false
-			}
-		}
-		return true
+	if st.EntryEvidenceCount(e) > 0 {
+		return st.EntryAllS3S4Evidence(e)
 	}
 	if len(e.Kinds) > 0 {
 		for _, k := range e.Kinds {
@@ -860,7 +854,7 @@ func isCronWorkflowEntry(st *store.State, e *entry.Entry) bool {
 			return true
 		}
 	}
-	for _, ev := range e.Evidence {
+	for _, ev := range st.EntryEvidence(e) {
 		ref := strings.ToLower(strings.TrimSpace(ev.Ref))
 		if strings.HasPrefix(ref, "cron/") || strings.HasPrefix(ref, "scheduled/") {
 			return true
@@ -1040,8 +1034,8 @@ func RunMigrateV04Phase2(ctx context.Context, st *store.State, m model.Model, to
 		sensCands = append(sensCands, e)
 	}
 	sort.Slice(sensCands, func(i, j int) bool {
-		if entry.Score(sensCands[i]) != entry.Score(sensCands[j]) {
-			return entry.Score(sensCands[i]) > entry.Score(sensCands[j])
+		if st.EntryScore(sensCands[i]) != st.EntryScore(sensCands[j]) {
+			return st.EntryScore(sensCands[i]) > st.EntryScore(sensCands[j])
 		}
 		return sensCands[i].ID < sensCands[j].ID
 	})
@@ -1124,14 +1118,14 @@ func RunMigrateV04Phase2(ctx context.Context, st *store.State, m model.Model, to
 		if e == nil || !e.Live() || e.Status != entry.Stable || e.Facet != entry.Interaction {
 			continue
 		}
-		if e.MemoryClass != "" || e.IsSensitive() || entry.Score(e) < 50 {
+		if e.MemoryClass != "" || e.IsSensitive() || st.EntryScore(e) < 50 {
 			continue
 		}
 		ruleCands = append(ruleCands, e)
 	}
 	sort.Slice(ruleCands, func(i, j int) bool {
-		if entry.Score(ruleCands[i]) != entry.Score(ruleCands[j]) {
-			return entry.Score(ruleCands[i]) > entry.Score(ruleCands[j])
+		if st.EntryScore(ruleCands[i]) != st.EntryScore(ruleCands[j]) {
+			return st.EntryScore(ruleCands[i]) > st.EntryScore(ruleCands[j])
 		}
 		return ruleCands[i].ID < ruleCands[j].ID
 	})

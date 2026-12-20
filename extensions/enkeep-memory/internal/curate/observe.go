@@ -1271,11 +1271,11 @@ func quoteEventKey(day, ref, quote string) string {
 }
 
 func entryQuoteEventKeys(st *store.State, e *entry.Entry) []string {
-	if e == nil || len(e.Evidence) == 0 {
+	if e == nil || st.EntryEvidenceCount(e) == 0 {
 		return nil
 	}
 	var out []string
-	for _, ev := range e.Evidence {
+	for _, ev := range st.EntryEvidence(e) {
 		q := ev.Quote
 		if q == "" && st != nil {
 			q = st.QuoteOf(ev)
@@ -1307,7 +1307,7 @@ func existingPrimaryDomainsForUnit(st *store.State, day, ref string) map[string]
 		if e.Last != "" && d > e.Last {
 			continue
 		}
-		for _, ev := range e.Evidence {
+		for _, ev := range st.EntryEvidence(e) {
 			evDay := strings.TrimSpace(ev.Day)
 			if len(evDay) >= 10 {
 				evDay = evDay[:10]

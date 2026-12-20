@@ -191,9 +191,13 @@ func (a *app) syncCorrectionTombstonesForEntries(entries []*entry.Entry) {
 		return
 	}
 	at := time.Now().UTC().Format(time.RFC3339)
+	var st *store.State
+	if a != nil && a.c != nil && a.c.St != nil {
+		st = a.c.St.S
+	}
 	evs := make([]settle.CorrectionEvent, 0, len(entries))
 	for _, e := range entries {
-		ev, ok := curate.CorrectionEventForVerdict(e, curate.ActWrong, at, settle.CorrectionByTool)
+		ev, ok := curate.CorrectionEventForVerdictInState(st, e, curate.ActWrong, at, settle.CorrectionByTool)
 		if !ok {
 			continue
 		}
@@ -230,7 +234,8 @@ func (a *app) syncCorrectionVerdictIDs(ids []string, mark string) {
 		want = append(want, id)
 	}
 	resolved := map[string]bool{}
-	var entries []*entry.Entry
+	at := time.Now().UTC().Format(time.RFC3339)
+	var evs []settle.CorrectionEvent
 	// Lock-free read of the published effective snapshot (same path the fast
 	// snapshot and LiveDelta lineage resolution use).
 	if a.c.Live != nil {
@@ -238,7 +243,9 @@ func (a *app) syncCorrectionVerdictIDs(ids []string, mark string) {
 			if eff, _, _ := a.c.EffectiveState(snap.State); eff != nil {
 				for _, id := range want {
 					if e := eff.Entries[id]; e != nil {
-						entries = append(entries, e)
+						if ev, ok := curate.CorrectionEventForVerdictInState(eff, e, mark, at, settle.CorrectionByTool); ok {
+							evs = append(evs, ev)
+						}
 						resolved[id] = true
 					}
 				}
@@ -258,23 +265,16 @@ func (a *app) syncCorrectionVerdictIDs(ids []string, mark string) {
 				continue
 			}
 			if e := a.c.St.S.Entries[id]; e != nil {
-				entries = append(entries, e)
+				if ev, ok := curate.CorrectionEventForVerdictInState(a.c.St.S, e, mark, at, settle.CorrectionByTool); ok {
+					evs = append(evs, ev)
+				}
 				resolved[id] = true
 			}
 		}
 		a.c.St.Unlock()
 	}
-	if len(entries) == 0 {
+	if len(evs) == 0 {
 		return
-	}
-	at := time.Now().UTC().Format(time.RFC3339)
-	evs := make([]settle.CorrectionEvent, 0, len(entries))
-	for _, e := range entries {
-		ev, ok := curate.CorrectionEventForVerdict(e, mark, at, settle.CorrectionByTool)
-		if !ok {
-			continue
-		}
-		evs = append(evs, ev)
 	}
 	a.appendCorrectionEvents(evs)
 }

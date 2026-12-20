@@ -2328,8 +2328,8 @@ var basicIdentityEntryTypes = map[string]bool{
 	"身份":             true,
 }
 
-func isBasicIdentityEntry(e *entry.Entry) bool {
-	if e == nil || e.Facet != entry.Persona || entry.IsUntrustedAgentOnly(e) {
+func isBasicIdentityEntry(st *store.State, e *entry.Entry) bool {
+	if e == nil || e.Facet != entry.Persona || st.EntryIsUntrustedAgentOnly(e) {
 		return false
 	}
 	if e.Leverage != nil && strings.EqualFold(strings.TrimSpace(e.Leverage.Dimension), entry.PortraitDimIdentityStage) {
@@ -2338,14 +2338,14 @@ func isBasicIdentityEntry(e *entry.Entry) bool {
 	return basicIdentityEntryTypes[strings.ToLower(strings.TrimSpace(e.Type))]
 }
 
-func isPersonalDetailEntry(e *entry.Entry) bool {
-	if e == nil || e.Facet != entry.Persona || e.Inferred || entry.IsUntrustedAgentOnly(e) {
+func isPersonalDetailEntry(st *store.State, e *entry.Entry) bool {
+	if e == nil || e.Facet != entry.Persona || e.Inferred || st.EntryIsUntrustedAgentOnly(e) {
 		return false
 	}
 	if entry.IsGuardrailExempt(e) || entry.IsOpsRunbookEntry(e) || entry.IsEphemeral(e) {
 		return false
 	}
-	if isBasicIdentityEntry(e) || entry.SelfFact(e) {
+	if isBasicIdentityEntry(st, e) || st.EntrySelfFact(e) {
 		return true
 	}
 	return e.Status == entry.Stable || entry.IsTrueUserOwned(e) || isSeedConfirmedEntry(e)

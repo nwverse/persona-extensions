@@ -41,6 +41,10 @@ func Refresh(st *store.State, s *State, now time.Time) bool {
 // candidates take the tightened gate and are not promoted. An on from the
 // environment runs as shadow; on is reached only by passing the constant.
 func RefreshWithOptions(st *store.State, s *State, now time.Time, opts RefreshOptions) bool {
+	if st != nil && st.HasLazyEvidence() {
+		defer st.AcquireEvidenceTransient()()
+		prefetchPatternEvidence(st, s)
+	}
 	mode := resolveApplicabilityMerge(opts.ApplicabilityMerge)
 	claimsMode := resolveClaimsRead(opts.ClaimsRead)
 	if mode == ApplicabilityMergeOn {

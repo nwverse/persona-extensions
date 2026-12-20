@@ -74,6 +74,9 @@ func KeepEntryIDs(st *store.State, opts BuildOptions) map[string]bool {
 }
 
 func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portrait, map[string]bool) {
+	if st != nil && st.HasLazyEvidence() {
+		defer st.AcquireEvidenceTransient()()
+	}
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -944,7 +947,7 @@ func hydrateQuotesForClaim(st *store.State, evIDs []string, n int) []PortraitQuo
 		if e == nil {
 			continue
 		}
-		for _, ev := range e.Evidence {
+		for _, ev := range st.EntryEvidence(e) {
 			q := strings.TrimSpace(st.QuoteOf(ev))
 			if q == "" {
 				continue
@@ -1137,7 +1140,7 @@ func claimFromEntryWithOrigin(st *store.State, e *entry.Entry, lang string, pres
 	}
 
 	// Block untrusted agent-only hallucinations (coding agent / dispatched task / meta-dev / legacy S3-only).
-	if entry.IsUntrustedAgentOnly(e) {
+	if st.EntryIsUntrustedAgentOnly(e) {
 		return PortraitClaim{}, 0, 0, false
 	}
 
@@ -1192,7 +1195,7 @@ func claimFromEntryWithOrigin(st *store.State, e *entry.Entry, lang string, pres
 		// is NOT killed by entry.IsUnreliableOneOff; it enters "proposed" awaiting 1-click confirmation
 		// unless corroborated across >=2 sightings/days or explicitly marked durable / SelfFact.
 		days := distinctDaysOf(st, e)
-		if (e.Status == entry.Stable && (e.Count >= 2 || days >= 2)) || (entry.SelfFact(e) && e.Status == entry.Stable) || (slices.Contains(e.Flags, "durable") && e.Status == entry.Stable) {
+		if (e.Status == entry.Stable && (e.Count >= 2 || days >= 2)) || (st.EntrySelfFact(e) && e.Status == entry.Stable) || (slices.Contains(e.Flags, "durable") && e.Status == entry.Stable) {
 			status = entry.PortraitStatusConfirmed
 			if len(e.Kinds) >= 2 || days >= 2 {
 				sourceKind = SourceMultiScene
@@ -1215,7 +1218,7 @@ func claimFromEntryWithOrigin(st *store.State, e *entry.Entry, lang string, pres
 		if e.Inferred && e.Count < 2 {
 			return PortraitClaim{}, 0, 0, false
 		}
-		if e.Count >= 2 || entry.SelfFact(e) {
+		if e.Count >= 2 || st.EntrySelfFact(e) {
 			status = entry.PortraitStatusConfirmed
 			sourceKind = SourceMultiScene
 			confidence = ConfidenceHigh
@@ -1421,9 +1424,6 @@ func classifyDimension(e *entry.Entry, text string, guardrail, isCogPattern bool
 	case identityStageRe.MatchString(text):
 		return entry.PortraitDimIdentityStage
 	default:
-		if entry.SelfFact(e) {
-			return entry.PortraitDimIdentityStage
-		}
 		return entry.PortraitDimIdentityStage
 	}
 }

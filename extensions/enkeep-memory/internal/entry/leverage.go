@@ -333,6 +333,18 @@ func (e *Entry) Principle() string {
 const countMost = 15.0
 
 func Score(e *Entry) int {
+	if e == nil {
+		return 0
+	}
+	return ScoreWithCorrectionDays(e, correctionDays(e))
+}
+
+// ScoreWithCorrectionDays computes Score using a precomputed self-line correction day count
+// (so lazy serve states avoid reading externalized evidence on disk).
+func ScoreWithCorrectionDays(e *Entry, corrDays int) int {
+	if e == nil {
+		return 0
+	}
 	if e.Pinned {
 		return 100
 	}
@@ -346,7 +358,7 @@ func Score(e *Entry) int {
 	}
 	if e.Facet == Interaction && (strings.EqualFold(e.Type, "correction") || e.Rejected != "") {
 		// Each day the user had to correct it again is a violation (cogpipe's violation_count): 6 the first, up to 20.
-		u += math.Min(20, 6+4*float64(max(correctionDays(e)-1, 0)))
+		u += math.Min(20, 6+4*float64(max(corrDays-1, 0)))
 	}
 	if IsTrueUserOwned(e) || lastUserMark(e) == "right" {
 		u += 10
@@ -370,15 +382,20 @@ func Score(e *Entry) int {
 	return int(math.Round(math.Max(0, math.Min(99, s))))
 }
 
-// correctionDays are the days the user's own lines behind e fall on.
-func correctionDays(e *Entry) int {
+// CorrectionDaysFromEvidence returns the distinct non-empty days of the user's own lines in evs.
+func CorrectionDaysFromEvidence(evs []Evidence) int {
 	days := map[string]bool{}
-	for _, ev := range e.Evidence {
+	for _, ev := range evs {
 		if selfLine(ev) && ev.Day != "" {
 			days[ev.Day] = true
 		}
 	}
 	return len(days)
+}
+
+// correctionDays are the days the user's own lines behind e fall on.
+func correctionDays(e *Entry) int {
+	return CorrectionDaysFromEvidence(e.Evidence)
 }
 
 func lastUserMark(e *Entry) string {
@@ -421,24 +438,11 @@ func isoWeek(day string) string {
 	return fmt.Sprintf("%d-W%02d", y, w)
 }
 
-// Hard reports whether e carries a multi-day correction signal or explicit user pin for L1 reference.
-// Single-day L0 anger/ban cue auto-promotion has been removed: an entry qualifies here only if explicitly Pinned or
-// corrected by the user's own lines on at least two distinct days within 7 days.
-func Hard(e *Entry) bool {
-	if e == nil {
-		return false
-	}
-	if e.Pinned {
-		return true
-	}
-	if e.Facet != Interaction && e.Facet != Tools {
-		return false
-	}
-	if !strings.EqualFold(e.Type, "correction") && strings.TrimSpace(e.Rejected) == "" {
-		return false
-	}
+// HardMultiDayFromEvidence reports whether evs contains self-lines on at least two distinct
+// days within 7 days of each other (the evidence predicate backing Hard).
+func HardMultiDayFromEvidence(evs []Evidence) bool {
 	var days []string
-	for _, ev := range e.Evidence {
+	for _, ev := range evs {
 		if !selfLine(ev) {
 			continue
 		}
@@ -455,6 +459,42 @@ func Hard(e *Entry) bool {
 		}
 	}
 	return false
+}
+
+// HardWithFlag is Hard using a precomputed multiDay self-line flag.
+func HardWithFlag(e *Entry, multiDay bool) bool {
+	if e == nil {
+		return false
+	}
+	if e.Pinned {
+		return true
+	}
+	if e.Facet != Interaction && e.Facet != Tools {
+		return false
+	}
+	if !strings.EqualFold(e.Type, "correction") && strings.TrimSpace(e.Rejected) == "" {
+		return false
+	}
+	return multiDay
+}
+
+// Hard reports whether e carries a multi-day correction signal or explicit user pin for L1 reference.
+// Single-day L0 anger/ban cue auto-promotion has been removed: an entry qualifies here only if explicitly Pinned or
+// corrected by the user's own lines on at least two distinct days within 7 days.
+func Hard(e *Entry) bool {
+	if e == nil {
+		return false
+	}
+	if e.Pinned {
+		return true
+	}
+	if e.Facet != Interaction && e.Facet != Tools {
+		return false
+	}
+	if !strings.EqualFold(e.Type, "correction") && strings.TrimSpace(e.Rejected) == "" {
+		return false
+	}
+	return HardMultiDayFromEvidence(e.Evidence)
 }
 
 // FlagCoveredBy marks a rule the weekly or daily rule merge found to say what another one says, when it could not be

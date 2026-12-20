@@ -277,7 +277,7 @@ func TestHotPathHelperEquivalence(t *testing.T) {
 		t.Setenv(ledger.RecallEligibleEnv, tier1)
 		for _, e := range rankEntries {
 			want := RankAsOf(e, asOf)
-			got := rankAsOfResolved(e, asOf, true, now, Status(e) == "active", ledger.RecallTier1Enabled())
+			got := rankAsOfResolved(nil, e, asOf, true, now, Status(e) == "active", ledger.RecallTier1Enabled())
 			if got != want {
 				t.Fatalf("tier1=%s entry=%s: rankAsOfResolved=%d != RankAsOf=%d", tier1, e.ID, got, want)
 			}

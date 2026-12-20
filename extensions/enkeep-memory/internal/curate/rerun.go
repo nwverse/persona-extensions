@@ -189,7 +189,7 @@ func rerunGain(st *store.State, done []string) int {
 
 // onDays: e or one of its members (to depth 2) has evidence dated on one of days (sorted).
 func onDays(st *store.State, e *entry.Entry, days []string, depth int) bool {
-	for _, x := range e.Evidence {
+	for _, x := range st.EntryEvidence(e) {
 		if _, ok := slices.BinarySearch(days, x.Day); ok {
 			return true
 		}

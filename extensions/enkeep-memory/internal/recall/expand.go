@@ -1099,7 +1099,7 @@ func expandEntities(st *store.State, q Query, qq string, words []string, today s
 		}
 
 		sort.SliceStable(ruleEntries, func(i, j int) bool {
-			wi, wj := entryRankWeight(ruleEntries[i], today), entryRankWeight(ruleEntries[j], today)
+			wi, wj := entryRankWeight(st, ruleEntries[i], today), entryRankWeight(st, ruleEntries[j], today)
 			if wi != wj {
 				return wi > wj
 			}
@@ -1210,8 +1210,8 @@ func isAnchoredRuleOrDecisionWithState(st *store.State, e *entry.Entry) bool {
 	return false
 }
 
-func entryRankWeight(e *entry.Entry, today string) int {
-	w := entry.Score(e)
+func entryRankWeight(st *store.State, e *entry.Entry, today string) int {
+	w := st.EntryScore(e)
 	if e.Pinned {
 		w += 100
 	}

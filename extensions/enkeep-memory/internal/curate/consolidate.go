@@ -298,7 +298,7 @@ type (
 
 func quotesOf(s *store.State, e *entry.Entry, n int) []string {
 	var out []string
-	for _, ev := range e.Evidence {
+	for _, ev := range s.EntryEvidence(e) {
 		if q := strings.TrimSpace(s.QuoteOf(ev)); q != "" && len(out) < n {
 			out = append(out, clip(q, 160))
 		}
@@ -1008,7 +1008,7 @@ func (c *Curator) noteActiveDays(day string) {
 		if e.Grain == entry.Action && e.First <= day {
 			// Historical-era (era=history) evidence days never enter the global
 			// active-day set, including on the non-streaming consolidation path.
-			for _, o := range HistoryFreeOccurrences(e) {
+			for _, o := range HistoryFreeOccurrencesInState(s, e) {
 				if o.day <= day {
 					add(o.day)
 				}
@@ -1270,7 +1270,7 @@ func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]
 			}
 			if mode == ApplicabilityMergeShadow && shadowCol != nil {
 				scopedDec, _ := settleScoped(s, e, t, effectiveToday)
-				shadowCol.recordThreshold(e, d, scopedDec)
+				shadowCol.recordThreshold(s, e, d, scopedDec)
 			}
 			if g == entry.Abstract && d.Status == entry.Stable && !abstractStable(s, e) {
 				d = Decision{entry.Candidate, "fewer than two stable member classes"}

@@ -94,18 +94,47 @@ func patternIsOpsRunbook(p *Pattern) bool {
 	return hasProperNounOrOps(p.Text, p.Situation, p.Choice, p.Exception)
 }
 
-// isS3S4Only reports whether e has evidence and every piece of evidence comes solely from S3/S4 agent/tool sessions
-// (never T0 self-report/onboarding or T1 direct user chat/card/todo/message sources).
-func isS3S4Only(e *entry.Entry) bool {
-	if e == nil || entry.IsTrueUserOwned(e) || len(e.Evidence) == 0 {
-		return false
+// prefetchPatternEvidence collects the entry IDs referenced by active patterns (and up to two
+// member levels) and batch-prefetches their externalized evidence into st's transient scope cache
+// so RefreshWithOptions avoids repeated sparse-index file opens while releasing everything on return.
+func prefetchPatternEvidence(st *store.State, s *State) {
+	if st == nil || s == nil || !st.HasLazyEvidence() {
+		return
 	}
-	for _, ev := range e.Evidence {
-		if ev.Source != entry.SrcAgent && ev.Source != entry.SrcTools {
-			return false
+	seen := map[string]bool{}
+	var ids []string
+	var walk func(e *entry.Entry, depth int)
+	walk = func(e *entry.Entry, depth int) {
+		if e == nil || seen[e.ID] {
+			return
+		}
+		seen[e.ID] = true
+		if st.IsEvidenceLazy(e) {
+			ids = append(ids, e.ID)
+		}
+		if depth >= 2 {
+			return
+		}
+		for _, mid := range e.Members {
+			if m := st.Entries[mid]; m != nil && m.Live() {
+				walk(m, depth+1)
+			}
 		}
 	}
-	return true
+	for _, p := range s.Patterns {
+		if p == nil || p.Lifecycle == Retired {
+			continue
+		}
+		for _, id := range p.EvidenceIDs {
+			walk(st.Entries[id], 0)
+		}
+		for _, id := range p.CounterIDs {
+			walk(st.Entries[id], 0)
+		}
+	}
+	if len(ids) > 0 {
+		st.PrefetchEvidenceTransient(ids)
+	}
 }
 
 // sourceGroup is the kind of source a code belongs to: the user's chats with the assistant, cards and to-dos, agent
@@ -172,7 +201,7 @@ func evidenceOf(st *store.State, e *entry.Entry, cutoff string) []evid {
 			return
 		}
 		seen[x.ID] = true
-		for _, ev := range x.Evidence {
+		for _, ev := range st.EntryEvidence(x) {
 			if ev.Day == "" || cutoff != "" && ev.Day >= cutoff {
 				continue
 			}

@@ -217,7 +217,7 @@ func itemNonS6UserQuotes(st *store.State, e *entry.Entry, cutoff string, n int) 
 			return
 		}
 		visited[x.ID] = true
-		for _, ev := range x.Evidence {
+		for _, ev := range st.EntryEvidence(x) {
 			if len(out) >= n {
 				return
 			}
@@ -260,7 +260,7 @@ func directUserQuoteRefsForEntry(st *store.State, e *entry.Entry, cutoff string)
 			return
 		}
 		visited[x.ID] = true
-		for _, ev := range x.Evidence {
+		for _, ev := range st.EntryEvidence(x) {
 			if !isPrincipleDirectUserQuote(st, ev, cutoff) {
 				continue
 			}
@@ -366,7 +366,7 @@ func principleQuoteOverlapDiagnostics(st *store.State, p *Pattern, live []string
 			return
 		}
 		visited[e.ID] = true
-		for _, ev := range e.Evidence {
+		for _, ev := range st.EntryEvidence(e) {
 			if !isPrincipleDirectUserQuote(st, ev, cutoff) {
 				continue
 			}

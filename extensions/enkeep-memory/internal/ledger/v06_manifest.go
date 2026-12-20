@@ -27,13 +27,13 @@ type S6BackflowCandidate struct {
 func NonS6UserQuoteCount(st *store.State, e *entry.Entry) int {
 	n := 0
 	for _, item := range expandEntryForHydration(st, e) {
-		for _, ev := range item.Evidence {
+		for _, ev := range st.EntryEvidence(item) {
 			if entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				n++
 			}
 		}
 	}
-	if e.Grain == entry.Abstract && len(e.Evidence) == 0 {
+	if e.Grain == entry.Abstract && st.EntryEvidenceCount(e) == 0 {
 		if ms := st.MemberSummaryOf(e); ms != nil && ms.Ledger != nil && ms.Ledger.Hydrate != nil {
 			n += ms.Ledger.Hydrate.NonS6Quotes
 		}

@@ -159,7 +159,7 @@ func PopulateExplicitHardCue(st *store.State, e *entry.Entry, ev *ObservationEve
 		lookup = st.QuoteHintLookup()
 		quoteOf = st.QuoteOf
 	}
-	if q, ok := entry.FindRootEntryExplicitHardCue(e, lookup, quoteOf); ok {
+	if q, ok := entry.FindRootEntryExplicitHardCueWithEvidence(e, st.EntryEvidence(e), lookup, quoteOf); ok {
 		ev.ExplicitHardCue = true
 		ev.ExplicitHardCueQuote = q
 		ev.explicitHardCueVerified = true
@@ -563,7 +563,7 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 	// new observation, so standing promotion defers to bounded batch re-evaluation.
 	isAggregateWithoutInlineEvidence := hydrateEntry != nil &&
 		(hydrateEntry.Grain == entry.Class || hydrateEntry.Grain == entry.Abstract) &&
-		len(hydrateEntry.Evidence) == 0
+		st.EntryEvidenceCount(hydrateEntry) == 0
 	if pol.IsActive() && !isAggregateWithoutInlineEvidence {
 		if r.Status == StatusProposed && !wasStandingEligible {
 			if ok, basis := s.standingPromotionEligible(r, st, asOf); ok {
@@ -1145,8 +1145,9 @@ func accountFromEntryWithPolicyOpts(s *State, st *store.State, e *entry.Entry, r
 	quote := ""
 	var latestEv entry.Evidence
 	foundLatestEv := false
-	for i := len(e.Evidence) - 1; i >= 0; i-- {
-		ev := e.Evidence[i]
+	evs := st.EntryEvidence(e)
+	for i := len(evs) - 1; i >= 0; i-- {
+		ev := evs[i]
 		if !foundLatestEv && entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 			latestEv = ev
 			foundLatestEv = true
@@ -1163,8 +1164,8 @@ func accountFromEntryWithPolicyOpts(s *State, st *store.State, e *entry.Entry, r
 			scene = ev.Ref
 		}
 	}
-	if !foundLatestEv && len(e.Evidence) > 0 {
-		latestEv = e.Evidence[len(e.Evidence)-1]
+	if !foundLatestEv && len(evs) > 0 {
+		latestEv = evs[len(evs)-1]
 	}
 	if scope != "global" && scene == "" {
 		scene = scope
@@ -1546,13 +1547,13 @@ func hasNonS6UserQuoteForEntry(st *store.State, e *entry.Entry) bool {
 		if weeks, _ := st.EntryObservedProvenance(item); len(weeks) > 0 {
 			return true
 		}
-		for _, ev := range item.Evidence {
+		for _, ev := range st.EntryEvidence(item) {
 			if entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				return true
 			}
 		}
 	}
-	if e.Grain == entry.Abstract && len(e.Evidence) == 0 {
+	if e.Grain == entry.Abstract && st.EntryEvidenceCount(e) == 0 {
 		if ms := st.MemberSummaryOf(e); ms != nil && ms.Ledger != nil && ms.Ledger.Hydrate != nil {
 			h := ms.Ledger.Hydrate
 			if len(h.Weeks) > 0 || h.NonS6Quotes > 0 {

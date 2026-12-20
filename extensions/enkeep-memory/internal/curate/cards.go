@@ -770,7 +770,8 @@ func (c *Curator) cardDerive(line *entry.Entry) *entry.Entry {
 	allRep := true
 	for _, m := range ms {
 		if !m.ReportedOnly {
-			if len(m.Evidence) == 0 || slices.ContainsFunc(m.Evidence, func(ev entry.Evidence) bool { return !people.IsReportedEvidence(ev, persons) }) {
+			mEv := s.EntryEvidence(m)
+			if len(mEv) == 0 || slices.ContainsFunc(mEv, func(ev entry.Evidence) bool { return !people.IsReportedEvidence(ev, persons) }) {
 				allRep = false
 				break
 			}
@@ -805,7 +806,7 @@ func neverForCard(s *store.State, persons []string) []string {
 		}
 		out = append(out, e.Text, e.Shown())
 		if e.Part == entry.PartUserEval {
-			for _, ev := range e.Evidence {
+			for _, ev := range s.EntryEvidence(e) {
 				if ev.Who == entry.WhoSelf {
 					if q := s.QuoteOf(ev); q != "" {
 						out = append(out, q)
@@ -815,7 +816,7 @@ func neverForCard(s *store.State, persons []string) []string {
 		}
 		for _, id := range e.Members {
 			if m := s.Entries[id]; m != nil && e.Part == entry.PartUserEval {
-				for _, ev := range m.Evidence {
+				for _, ev := range s.EntryEvidence(m) {
 					if ev.Who == entry.WhoSelf {
 						if q := s.QuoteOf(ev); q != "" {
 							out = append(out, q)
@@ -1814,7 +1815,7 @@ func lineEvidence(s *store.State, id string) []entry.Evidence {
 				continue
 			}
 			seen[x] = true
-			out = append(out, e.Evidence...)
+			out = append(out, s.EntryEvidence(e)...)
 			next = append(next, e.Members...)
 		}
 		level = next

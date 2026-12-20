@@ -117,8 +117,12 @@ func ResolveEntrySlot(e *entry.Entry) (SlotResolution, bool) {
 // (the locked "主证据坐标 Ref/Day/N" for correction events). Evidence order is
 // append-stable, so mark and unmark derive the identical double-key coordinate.
 func primaryEvidenceCoord(e *entry.Entry) (settle.CorrectionRef, *entry.Evidence) {
-	for i := range e.Evidence {
-		ev := &e.Evidence[i]
+	return primaryEvidenceCoordFrom(e.Evidence)
+}
+
+func primaryEvidenceCoordFrom(evs []entry.Evidence) (settle.CorrectionRef, *entry.Evidence) {
+	for i := range evs {
+		ev := &evs[i]
 		if strings.TrimSpace(ev.Ref) != "" && strings.TrimSpace(ev.Day) != "" {
 			return settle.CorrectionRef{Source: ev.Source, Ref: ev.Ref, Day: ev.Day, N: ev.N}, ev
 		}
@@ -159,11 +163,16 @@ func NewCorrectionEventID(prefix string) string {
 // remains the strong key and is identical across the paired tombstone and
 // untombstone events.
 func CorrectionEventForVerdict(e *entry.Entry, mark, at string, by settle.CorrectionBy) (settle.CorrectionEvent, bool) {
+	return CorrectionEventForVerdictInState(nil, e, mark, at, by)
+}
+
+// CorrectionEventForVerdictInState is the lazy-evidence-aware equivalent of CorrectionEventForVerdict.
+func CorrectionEventForVerdictInState(st *store.State, e *entry.Entry, mark, at string, by settle.CorrectionBy) (settle.CorrectionEvent, bool) {
 	res, ok := ResolveEntrySlot(e)
 	if !ok {
 		return settle.CorrectionEvent{}, false
 	}
-	coord, row := primaryEvidenceCoord(e)
+	coord, row := primaryEvidenceCoordFrom(st.EntryEvidence(e))
 	if strings.TrimSpace(coord.Ref) == "" || strings.TrimSpace(coord.Day) == "" {
 		coord = fallbackVerdictCoord(e, at)
 		row = nil
@@ -243,13 +252,22 @@ func fallbackVerdictCoord(e *entry.Entry, at string) settle.CorrectionRef {
 // legacy/v2 path is time-excluded on every later settlement (without this,
 // a closed entry re-entered as an open record and oscillated).
 func EntryToSettleRecord(e *entry.Entry, res SlotResolution) settle.Record {
+	return entryToSettleRecordWithEvidence(e, e.Evidence, res)
+}
+
+// EntryToSettleRecordInState is the lazy-evidence-aware equivalent of EntryToSettleRecord.
+func EntryToSettleRecordInState(st *store.State, e *entry.Entry, res SlotResolution) settle.Record {
+	return entryToSettleRecordWithEvidence(e, st.EntryEvidence(e), res)
+}
+
+func entryToSettleRecordWithEvidence(e *entry.Entry, evs []entry.Evidence, res SlotResolution) settle.Record {
 	rec := settle.Record{
 		ID:    e.ID,
 		Slot:  res.Slot,
 		Value: res.Value,
 		Kind:  e.Kind,
 		Qual:  e.Qual,
-		Evs:   slices.Clone(e.Evidence),
+		Evs:   slices.Clone(evs),
 	}
 	if e.Vt != nil {
 		vt := *e.Vt
@@ -283,11 +301,15 @@ func EntryToSettleRecordWithClaimsSource(
 	today, claimsReadMode string,
 	src *exitline.ClaimsSource,
 ) (rec settle.Record, vtMismatch bool) {
+	evs := e.Evidence
+	if src != nil && src.EntryEvidence != nil {
+		evs = src.EntryEvidence(e)
+	}
 	mode := NormalizeClaimsRead(claimsReadMode)
 	if mode == ClaimsReadOff || src == nil || !src.Active() {
-		return EntryToSettleRecord(e, res), false
+		return entryToSettleRecordWithEvidence(e, evs, res), false
 	}
-	legacy := EntryToSettleRecord(e, res)
+	legacy := entryToSettleRecordWithEvidence(e, evs, res)
 	reading, ownCorr := ReadStateEntryClaimsWithSource(src, e)
 	claimsVt, _, _ := settle.ClaimsEffectiveValidTime(reading, ownCorr, today)
 	noSend := settle.FoldForWire(reading, ownCorr, today, true).NoSend
@@ -313,7 +335,7 @@ func EntryToSettleRecordWithClaimsSource(
 	// upper bound (Vt.T), never overwrite rec.Vt.P with a coarser e.Vt.P.
 	if !noSend && !settle.EntryIsMemberContainer(e) && e.Vt != nil {
 		if f := strings.TrimSpace(e.Vt.F); f != "" && (rec.Vt == nil || strings.TrimSpace(rec.Vt.F) == "") {
-			if obsDay := entryFirstEvidenceDay(e); obsDay != "" &&
+			if obsDay := entryFirstEvidenceDayFrom(evs); obsDay != "" &&
 				settle.Valid(&entry.ValidTime{F: f, P: e.Vt.P}, settle.TimePoint(obsDay)) {
 				if rec.Vt == nil {
 					rec.Vt = &entry.ValidTime{
@@ -356,8 +378,12 @@ func entryFirstEvidenceDay(e *entry.Entry) string {
 	if e == nil {
 		return ""
 	}
+	return entryFirstEvidenceDayFrom(e.Evidence)
+}
+
+func entryFirstEvidenceDayFrom(evs []entry.Evidence) string {
 	first := ""
-	for _, ev := range e.Evidence {
+	for _, ev := range evs {
 		d := strings.TrimSpace(ev.Day)
 		if len(d) > 10 && (d[10] == 'T' || d[10] == ' ') {
 			d = d[:10]
@@ -496,7 +522,7 @@ func isTransitionSeed(e *entry.Entry) bool {
 // "regular pipeline recovered the slot" gate for transition seed retirement: a
 // seed whose only support is itself stays in place (recovery failed -> retain),
 // and a stale closed challenger does not count.
-func regularSupportsCurrent(g *settleSlotGroup, d settle.Decision) bool {
+func regularSupportsCurrent(st *store.State, g *settleSlotGroup, d settle.Decision) bool {
 	current := map[string]bool{}
 	for _, cv := range d.Current {
 		if strings.TrimSpace(cv.Era) == entry.EraHistory {
@@ -508,7 +534,7 @@ func regularSupportsCurrent(g *settleSlotGroup, d settle.Decision) bool {
 		return false
 	}
 	for _, e := range g.entries {
-		if e == nil || e.Origin == entry.Seed || EntryAllHistoryEvidence(e) {
+		if e == nil || e.Origin == entry.Seed || st.EntryAllHistoryEvidence(e) {
 			continue
 		}
 		res, ok := ResolveEntrySlot(e)
@@ -770,7 +796,7 @@ func (c *Curator) applySettleDecision(g *settleSlotGroup, d settle.Decision, day
 	closedIDs := map[string]bool{}
 	for _, ci := range d.Closed {
 		closedIDs[ci.ID] = true
-		if e := c.St.S.Entries[ci.ID]; e != nil && EntryAllHistoryEvidence(e) {
+		if e := c.St.S.Entries[ci.ID]; e != nil && c.St.S.EntryAllHistoryEvidence(e) {
 			continue
 		}
 		switch c.applySettleClosure(ci, runID, "") {
@@ -811,7 +837,7 @@ func (c *Curator) applySettleDecision(g *settleSlotGroup, d settle.Decision, day
 				continue
 			}
 			recTarget := target
-			if EntryAllHistoryEvidence(e) {
+			if c.St.S.EntryAllHistoryEvidence(e) {
 				recTarget = entry.Candidate
 			}
 			if e.Status == recTarget {
@@ -827,7 +853,7 @@ func (c *Curator) applySettleDecision(g *settleSlotGroup, d settle.Decision, day
 	//    user-confirmed transition seed's bootstrap job is done; close its interval at
 	//    the as-of day and keep the record. If regular evidence never
 	//    corroborates the adjudicated value, the seed stays (recovery failed).
-	if len(d.Current) > 0 && regularSupportsCurrent(g, d) {
+	if len(d.Current) > 0 && regularSupportsCurrent(c.St.S, g, d) {
 		for _, e := range g.entries {
 			if !isTransitionSeed(e) {
 				continue

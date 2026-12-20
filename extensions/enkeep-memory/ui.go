@@ -1048,15 +1048,6 @@ func unreadableSection(period string, items []store.Refusal) wire.Section {
 		Columns: []wire.TableColumn{{Title: "来源"}, {Title: "步骤"}, {Title: "行"}, {Title: "原因"}, {Title: "结果"}}, Rows: rows}}}
 }
 
-func firstQuote(e *entry.Entry) string {
-	for _, x := range e.Evidence {
-		if x.Quote != "" {
-			return x.Quote
-		}
-	}
-	return ""
-}
-
 // cleanLabels name the categories of what the one-off clean removed.
 var cleanLabels = map[string]string{
 	"agent":     "Agent 以你的名义写的、Persona 替你打进去的",

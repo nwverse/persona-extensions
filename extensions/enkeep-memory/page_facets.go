@@ -640,16 +640,6 @@ func cardLines(st *store.State, persons []string) []*entry.Entry {
 	return out
 }
 
-func evidenceCount(es []*entry.Entry) int {
-	n := 0
-	for _, e := range es {
-		if e.Live() {
-			n += len(e.Evidence)
-		}
-	}
-	return n
-}
-
 // fewEvidence: a card or line resting on fewer than this many quotes says so.
 const fewEvidence = 3
 

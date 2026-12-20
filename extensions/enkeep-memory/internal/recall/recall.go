@@ -1546,7 +1546,7 @@ func expandEntitiesWithIndex(idx *Index, q Query, qq string, words []string, tod
 		}
 
 		sort.SliceStable(ruleDocs, func(i, j int) bool {
-			wi, wj := entryRankWeight(ruleDocs[i].e, today), entryRankWeight(ruleDocs[j].e, today)
+			wi, wj := entryRankWeight(st, ruleDocs[i].e, today), entryRankWeight(st, ruleDocs[j].e, today)
 			if wi != wj {
 				return wi > wj
 			}

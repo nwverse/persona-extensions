@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
 // NoLossReport summarizes zero-loss verification when migrating from a baseline
@@ -562,7 +563,7 @@ func nucleus4KIsSeg3MetaPrinciple(c Candidate) bool {
 	if strings.EqualFold(strings.TrimSpace(c.MemoryClassV06), string(entry.ClassPrinciple)) {
 		return true
 	}
-	return deriveWireLayer(nil, Entry{ID: c.ID, Text: c.Text, Facet: c.Facet}) == WireLayerDomainPrinciple
+	return deriveWireLayer(nil, nil, Entry{ID: c.ID, Text: c.Text, Facet: c.Facet}) == WireLayerDomainPrinciple
 }
 
 // nucleus4KWhereUniversal checks the pure generic location admission rule on the
@@ -824,15 +825,15 @@ var conflictStemStripPhrases = []string{
 // nucleus4KDemotedRankForEntry computes a deterministic recall rank in
 // [Nucleus4KDemotedRankMin, Nucleus4KDemotedRankMax] (760..880) for active
 // curated entries migrated to the dynamic recall pool under StandingProfileNucleus4K.
-func nucleus4KDemotedRankForEntry(e *entry.Entry, baseRank int) int {
+func nucleus4KDemotedRankForEntry(st *store.State, e *entry.Entry, baseRank int) int {
 	if e == nil {
 		return baseRank
 	}
-	if !nucleus4KEligibleForDemotedFloor(e) {
+	if !nucleus4KEligibleForDemotedFloor(st, e) {
 		return baseRank
 	}
 	bonus := 0
-	if entry.Hard(e) {
+	if st.EntryHard(e) {
 		bonus += 60
 	}
 	if e.Pinned {
@@ -854,14 +855,14 @@ func nucleus4KDemotedRankForEntry(e *entry.Entry, baseRank int) int {
 	return r
 }
 
-func nucleus4KEligibleForDemotedFloor(e *entry.Entry) bool {
+func nucleus4KEligibleForDemotedFloor(st *store.State, e *entry.Entry) bool {
 	if e == nil {
 		return false
 	}
 	if Status(e) == "active" {
 		return true
 	}
-	if entry.Hard(e) || e.Pinned || (e.User != nil && strings.TrimSpace(e.User.Text) != "") || entry.IsTrueUserOwned(e) || userConfirmedRight(e) {
+	if st.EntryHard(e) || e.Pinned || (e.User != nil && strings.TrimSpace(e.User.Text) != "") || entry.IsTrueUserOwned(e) || userConfirmedRight(e) {
 		return true
 	}
 	return false

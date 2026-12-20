@@ -403,7 +403,7 @@ func SelectColdStreaming(st *State, asOf string, keep map[string]bool) (ColdSele
 		if e == nil {
 			continue
 		}
-		if why := ColdHotReason(e, asOf); why != "" {
+		if why := st.ColdHotReason(e, asOf); why != "" {
 			mark(id)
 			if !strings.HasPrefix(why, "status_") {
 				sel.HotWhy[why]++

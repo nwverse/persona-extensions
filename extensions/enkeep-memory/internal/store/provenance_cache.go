@@ -183,7 +183,7 @@ func ensureProvenanceCacheWithMutator(st *State, force bool, mutate func(id stri
 		st.ProvenanceCacheVersion = CurrentProvenanceCacheVersion
 	}
 	rep.VersionTo = st.ProvenanceCacheVersion
-	rep.OwnerQuotesDefault, rep.OwnerQuotesStrict = countStateOwnerQuotes(st.Entries, hints)
+	rep.OwnerQuotesDefault, rep.OwnerQuotesStrict = countStateOwnerQuotes(st, hints)
 	return rep
 }
 

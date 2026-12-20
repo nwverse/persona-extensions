@@ -1072,21 +1072,21 @@ func collectSessionPlaceIDs(st *store.State, dir string) []string {
 		out = append(out, id)
 	}
 	if st != nil {
-		for _, e := range st.Entries {
-			if e == nil || !e.Live() {
-				continue
-			}
-			for _, ev := range e.Evidence {
-				addRef(ev.Ref)
-			}
-			if e.Claims != nil {
-				for _, g := range e.Claims.G {
-					for _, u := range g.U {
-						addRef(u.R)
+		st.ForEachEntryEvidence(
+			func(e *entry.Entry) bool { return e != nil && e.Live() },
+			func(e *entry.Entry, evs []entry.Evidence) {
+				for _, ev := range evs {
+					addRef(ev.Ref)
+				}
+				if e.Claims != nil {
+					for _, g := range e.Claims.G {
+						for _, u := range g.U {
+							addRef(u.R)
+						}
 					}
 				}
-			}
-		}
+			},
+		)
 	}
 	if strings.TrimSpace(dir) != "" {
 		if events, _, err := store.LoadApplicabilityCorrections(dir); err == nil {

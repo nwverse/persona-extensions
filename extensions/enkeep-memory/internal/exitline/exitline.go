@@ -1658,7 +1658,11 @@ func claimsReadingCacheKey(src *ClaimsSource, id string, entries []*entry.Entry,
 		if len(e.Members) > 0 {
 			b = appendCacheKeyUintptr(b, reflect.ValueOf(e.Members).Pointer())
 		}
-		b = appendCacheKeyInt(b, len(e.Evidence))
+		evLen := len(e.Evidence)
+		if src != nil && src.EntryEvidenceCount != nil {
+			evLen = src.EntryEvidenceCount(e)
+		}
+		b = appendCacheKeyInt(b, evLen)
 		b = appendCacheKeyUintptr(b, reflect.ValueOf(e.Claims).Pointer())
 		if e.Claims != nil {
 			b = appendCacheKeyInt(b, e.Claims.V)
@@ -1740,6 +1744,12 @@ type ClaimsSource struct {
 	// EntryEvidence optionally loads complete evidence on demand when Claims
 	// is missing or unreadable and the legacy fallback path runs.
 	EntryEvidence func(*entry.Entry) []entry.Evidence
+	// EntrySelfFact optionally evaluates entry.SelfFact(e) in O(1) without
+	// reading the evidence sidecar on disk under lazy serve mode.
+	EntrySelfFact func(*entry.Entry) bool
+	// EntryEvidenceCount optionally returns e's complete evidence row count
+	// in O(1) without reading the evidence sidecar on disk.
+	EntryEvidenceCount func(*entry.Entry) int
 	// MemberSummaryOf optionally resolves a lazily released MemberSummary from
 	// disk/transient cache when e.MemberSummary is nil in serve mode.
 	MemberSummaryOf func(*entry.Entry) *entry.MemberSummary
@@ -2138,6 +2148,12 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 	}
 	if base.EntryEvidence == nil && src != nil && src.EntryEvidence != nil {
 		base.EntryEvidence = src.EntryEvidence
+	}
+	if base.EntrySelfFact == nil && src != nil && src.EntrySelfFact != nil {
+		base.EntrySelfFact = src.EntrySelfFact
+	}
+	if base.EntryEvidenceCount == nil && src != nil && src.EntryEvidenceCount != nil {
+		base.EntryEvidenceCount = src.EntryEvidenceCount
 	}
 	if src.EffectiveMode() != ClaimsReadOn {
 		var live []*entry.Entry

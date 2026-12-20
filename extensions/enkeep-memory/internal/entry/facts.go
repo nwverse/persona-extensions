@@ -17,20 +17,67 @@ var selfFactTypes = []string{"role", "responsibility", "situation", "current_wor
 // Evidence-local pure helper (zero external SessionQuoteHint): enforces the unified
 // ClassifyOwnerQuote predicate on ev fields without store access; SeenSession-only
 // correction metadata requires a store-backed caller.
-func SelfFact(e *Entry) bool {
+// SelfFactEvidenceMatch reports whether a single evidence row satisfies SelfFact's
+// owner-quote predicate (used by both SelfFact and store lazy-evidence metadata).
+func SelfFactEvidenceMatch(x Evidence) bool {
+	return x.Who == WhoSelf && IsOwnerQuote(x, SessionQuoteHint{}, ProfileDefault) && x.HasQuote()
+}
+
+// SelfFactWithFlag is SelfFact using a precomputed hasSelfFactQuote bit (e.g. from lazy evidence metadata).
+func SelfFactWithFlag(e *Entry, hasSelfFactQuote bool) bool {
+	if e == nil || !hasSelfFactQuote {
+		return false
+	}
 	if e.Facet != Persona || e.Inferred || !slices.Contains(selfFactTypes, strings.ToLower(strings.TrimSpace(e.Type))) {
 		return false
 	}
-	return slices.ContainsFunc(e.Evidence, func(x Evidence) bool {
-		return x.Who == WhoSelf && IsOwnerQuote(x, SessionQuoteHint{}, ProfileDefault) && x.HasQuote()
-	})
+	return true
+}
+
+// SelfFactWithEvidence is SelfFact evaluated over an explicit evidence slice.
+func SelfFactWithEvidence(e *Entry, evs []Evidence) bool {
+	if e == nil || e.Facet != Persona || e.Inferred || !slices.Contains(selfFactTypes, strings.ToLower(strings.TrimSpace(e.Type))) {
+		return false
+	}
+	return slices.ContainsFunc(evs, SelfFactEvidenceMatch)
+}
+
+func SelfFact(e *Entry) bool {
+	if e == nil {
+		return false
+	}
+	return SelfFactWithEvidence(e, e.Evidence)
+}
+
+// PersonFactEvidenceMatch reports whether a single evidence row satisfies PersonFact's quote predicate.
+func PersonFactEvidenceMatch(x Evidence) bool {
+	return x.HasQuote() && !x.Reported
+}
+
+// PersonFactWithFlag is PersonFact using a precomputed hasPersonFactQuote bit.
+func PersonFactWithFlag(e *Entry, hasPersonFactQuote bool) bool {
+	if e == nil || !hasPersonFactQuote {
+		return false
+	}
+	if e.Facet != People || e.Inferred || e.ReportedOnly || (e.Part != PartFact && e.Part != PartCommitment) {
+		return false
+	}
+	return true
+}
+
+// PersonFactWithEvidence is PersonFact evaluated over an explicit evidence slice.
+func PersonFactWithEvidence(e *Entry, evs []Evidence) bool {
+	if e == nil || e.Facet != People || e.Inferred || e.ReportedOnly || (e.Part != PartFact && e.Part != PartCommitment) {
+		return false
+	}
+	return slices.ContainsFunc(evs, PersonFactEvidenceMatch)
 }
 
 // PersonFact: a ⑤′ fact or commitment about someone, on that person's own line or the user's (not only what others
 // said, not a reading): it needs no second sighting. Evaluations and inferences do.
 func PersonFact(e *Entry) bool {
-	if e.Facet != People || e.Inferred || e.ReportedOnly || (e.Part != PartFact && e.Part != PartCommitment) {
+	if e == nil {
 		return false
 	}
-	return slices.ContainsFunc(e.Evidence, func(x Evidence) bool { return x.HasQuote() && !x.Reported })
+	return PersonFactWithEvidence(e, e.Evidence)
 }

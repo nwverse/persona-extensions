@@ -898,7 +898,7 @@ func overviewHasDirectUserQuote(st *store.State, p *overview.Pattern) bool {
 		if e == nil || e.Deleted {
 			return false
 		}
-		for _, ev := range e.Evidence {
+		for _, ev := range st.EntryEvidence(e) {
 			if entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				return true
 			}

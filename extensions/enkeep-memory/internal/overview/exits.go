@@ -327,7 +327,7 @@ func patternIsUntrustedAgentOnly(st *store.State, p *Pattern) bool {
 			continue
 		}
 		liveBacked++
-		if !entry.IsUntrustedAgentOnly(e) {
+		if !st.EntryIsUntrustedAgentOnly(e) {
 			return false
 		}
 	}

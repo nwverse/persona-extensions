@@ -3320,14 +3320,14 @@ func CuratedCandidate(st *store.State, e *entry.Entry, tpl map[string]bool) (Can
 // while short-circuiting on Source != SrcAgent, empty quotes, redacted quote
 // refs, and inline non-template quotes before touching QuoteSidecar or lazy evidence.
 func templateOnlyFast(st *store.State, e *entry.Entry, tpl map[string]bool) bool {
-	if len(tpl) == 0 || e == nil || len(e.Evidence) == 0 {
+	if len(tpl) == 0 || e == nil || st.EntryEvidenceCount(e) == 0 {
 		return false
 	}
-	evList := e.Evidence
+	evList := st.EntryResidentEvidence(e)
 	if st != nil && st.IsEvidenceLazy(e) {
 		// Fast negative check on the resident representative row to avoid disk reads
 		// whenever a single visible self-evidence row already disproves template-only.
-		for _, ev := range e.Evidence {
+		for _, ev := range evList {
 			if ev.Who != entry.WhoSelf || ev.Reported {
 				continue
 			}
@@ -3393,7 +3393,7 @@ func curatedCandidateWithModeCached(st *store.State, e *entry.Entry, tpl map[str
 	if e.Facet == entry.World || e.Facet == entry.People || e.Facet == entry.Tools {
 		return Candidate{}, false
 	}
-	if e.Facet == entry.Persona && entry.IsUntrustedAgentOnly(e) {
+	if e.Facet == entry.Persona && st.EntryIsUntrustedAgentOnly(e) {
 		return Candidate{}, false
 	}
 	guardExempt := entry.IsGuardrailExempt(e) && entry.CanExemptGuardrail(e)
@@ -3443,7 +3443,7 @@ func curatedCandidateWithModeCached(st *store.State, e *entry.Entry, tpl map[str
 	hardReason := ""
 	if seedConf && e.Seed != nil && e.Seed.Hard {
 		hardReason = "seed_hard"
-	} else if entry.IsTrueUserOwned(e) && entry.Hard(e) {
+	} else if entry.IsTrueUserOwned(e) && st.EntryHard(e) {
 		hardReason = "user_confirmed"
 	}
 	traceKind := TraceKindEntry
@@ -3460,8 +3460,8 @@ func curatedCandidateWithModeCached(st *store.State, e *entry.Entry, tpl map[str
 		UserOwned:          entry.IsTrueUserOwned(e),
 		UserEdited:         e.User != nil && strings.TrimSpace(e.User.Text) != "",
 		Pinned:             e.Pinned,
-		Hard:               entry.Hard(e),
-		Score:              entry.Score(e),
+		Hard:               st.EntryHard(e),
+		Score:              st.EntryScore(e),
 		Days:               evDays,
 		Last:               e.Last,
 		Dimension:          dim,
@@ -3514,7 +3514,7 @@ func hotSlotCandidateCached(st *store.State, e *entry.Entry, tpl map[string]bool
 			UserOwned:          true,
 			UserEdited:         e.User != nil && strings.TrimSpace(e.User.Text) != "",
 			Pinned:             true,
-			Score:              entry.Score(e),
+			Score:              st.EntryScore(e),
 			Last:               e.Last,
 			TraceKind:          TraceKindEntry,
 			LedgerRef:          strings.TrimSpace(e.LedgerRef),
@@ -3529,7 +3529,7 @@ func hotSlotCandidateCached(st *store.State, e *entry.Entry, tpl map[string]bool
 	}
 	// Band 0 secondary gate: only direct self-correction or durable=true entries pass,
 	// excluding one_off, ephemeral, adhoc_shell, and grant_or_relax so they never consume Band 0's 4 slots.
-	if !entry.PassesBand0SecondaryGate(e) {
+	if !st.EntryPassesBand0SecondaryGate(e) {
 		return Candidate{}, false
 	}
 	if templateOnlyFast(st, e, tpl) || (entry.CoveredBy(e) != "" && coverLive(st, e)) {
@@ -3542,7 +3542,7 @@ func hotSlotCandidateCached(st *store.State, e *entry.Entry, tpl map[string]bool
 		Bucket:             BucketHot,
 		Facet:              string(e.Facet),
 		Hard:               true,
-		Score:              entry.Score(e),
+		Score:              st.EntryScore(e),
 		Last:               entry.FastHotDay(e),
 		TraceKind:          TraceKindEntry,
 		LedgerRef:          strings.TrimSpace(e.LedgerRef),
@@ -3569,7 +3569,7 @@ func unabsorbedRuleHotCandidateCached(st *store.State, e *entry.Entry, tpl map[s
 	}
 	isUserOwned := entry.IsTrueUserOwned(e)
 	highAbstract := e.Grain == entry.Abstract && e.Count >= 3 && e.Facet == entry.Interaction
-	hard := entry.Hard(e)
+	hard := st.EntryHard(e)
 	if !isUserOwned && !hard && !highAbstract {
 		return Candidate{}, false
 	}
@@ -3587,7 +3587,7 @@ func unabsorbedRuleHotCandidateCached(st *store.State, e *entry.Entry, tpl map[s
 	if permPol == entry.PermissionGrantOrRelax {
 		return Candidate{}, false
 	}
-	if !(e.Pinned && isUserOwned) && !entry.PassesBand0SecondaryGate(e) {
+	if !(e.Pinned && isUserOwned) && !st.EntryPassesBand0SecondaryGate(e) {
 		return Candidate{}, false
 	}
 	if !export.Usable(st, e) || templateOnlyFast(st, e, tpl) || (entry.CoveredBy(e) != "" && coverLive(st, e)) {
@@ -3602,7 +3602,7 @@ func unabsorbedRuleHotCandidateCached(st *store.State, e *entry.Entry, tpl map[s
 		Facet:              string(e.Facet),
 		UserOwned:          isUserOwned,
 		Hard:               hard,
-		Score:              entry.Score(e),
+		Score:              st.EntryScore(e),
 		Last:               e.Last,
 		TraceKind:          TraceKindEntry,
 		LedgerRef:          strings.TrimSpace(e.LedgerRef),
@@ -3660,7 +3660,7 @@ func QuoteWith(st *store.State, e *entry.Entry) string {
 		}
 		return ""
 	}
-	if q := findQuote(e.Evidence); q != "" {
+	if q := findQuote(st.EntryResidentEvidence(e)); q != "" {
 		return q
 	}
 	if st != nil && st.IsEvidenceLazy(e) {

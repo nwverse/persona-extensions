@@ -251,9 +251,11 @@ func memsrcClaimsSource(st *store.State, src *exitline.ClaimsSource) *exitline.C
 		needMSSet := len(out.MainSpaceNames) > 0 && !out.MainSpaceNameSet.ValidFor(out.MainSpaceNames)
 		needReadable := out.ClaimsReadable == nil && st.HasLazyEvidence()
 		needEvidence := out.EntryEvidence == nil && st.HasLazyEvidence()
+		needSelfFact := out.EntrySelfFact == nil && st.HasLazyEvidence()
+		needEvCount := out.EntryEvidenceCount == nil && st.HasLazyEvidence()
 		needMS := out.MemberSummaryOf == nil && st.HasLazyMemberSummary()
 		needMSMeta := out.MemberSummaryMeta == nil && st.HasLazyMemberSummary()
-		if needKP || needKPSet || needMSSet || needReadable || needEvidence || needMS || needMSMeta {
+		if needKP || needKPSet || needMSSet || needReadable || needEvidence || needSelfFact || needEvCount || needMS || needMSMeta {
 			cp := *out
 			if needKP {
 				cp.KnownProjects = settle.KnownProjectsFromKB(st.Exits.Projects)
@@ -269,6 +271,12 @@ func memsrcClaimsSource(st *store.State, src *exitline.ClaimsSource) *exitline.C
 			}
 			if needEvidence {
 				cp.EntryEvidence = st.EntryEvidence
+			}
+			if needSelfFact {
+				cp.EntrySelfFact = st.EntrySelfFact
+			}
+			if needEvCount {
+				cp.EntryEvidenceCount = st.EntryEvidenceCount
 			}
 			if needMS {
 				cp.MemberSummaryOf = st.MemberSummaryOf
