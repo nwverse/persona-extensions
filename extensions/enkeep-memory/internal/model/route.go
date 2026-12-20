@@ -302,7 +302,6 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 			iterAttempts = append(iterAttempts, failed(a))
 			before += a.Seconds
 		}
-		held, _ := heldAttempts(out.Attempts, rt.now())
 		ans := Attempt{Model: out.Candidate, Secs: secs - before}
 		if ans.Secs < 0 {
 			ans.Secs = 0
@@ -332,8 +331,8 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 		if out.StopReason == "refusal" {
 			ans.Reason = ReasonRefused
 			allAttempts := append(iterAttempts, ans)
-			// Never retry a content-policy refusal on another candidate model.
-			return rt.finishUnanswered(ctx, began, r, est, size, allAttempts, held, Response{}, false, note, nil, "stop_reason refusal")
+			// Never retry a content-policy refusal on another candidate model or via hub hold wait.
+			return rt.finishUnanswered(ctx, began, r, est, size, allAttempts, nil, Response{}, false, note, nil, "stop_reason refusal")
 		}
 		resp := response(r, out.ModelCompleteResult)
 		if resp.Model == "" {
@@ -398,12 +397,12 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 }
 
 // finishUnanswered applies the single ordered classification rule when no candidate in the chain answered:
-//  1. Any candidate held by the hub (model_paused) -> wait/retry the whole chain (*PausedError).
-//  2. Single-candidate valid JSON object reply with no refusal anywhere in the chain -> hand to the step's checks.
-//     If any candidate in the chain refused, nonconforming replies are never handed over and stay format failures.
-//  3. Every candidate not offered -> fail explicitly with ErrUnavailable (never silently fall back to hub purpose).
-//  4. Record attempts and stats; if any candidate refused (in any order, regardless of other failures) -> *RefusalError.
-//  5. Only format/not_offered failures (no refusal) -> *UnreadableOutputError (never silently fall back to hub purpose).
+//  1. Any candidate refused (in any order, even when another candidate was held with model_paused) -> record attempts
+//     and stats and return *RefusalError immediately (never enter waitHeld or retry the chain).
+//  2. Any candidate held by the hub (model_paused, with no refusal anywhere in the chain) -> wait/retry the whole chain (*PausedError).
+//  3. Single-candidate valid JSON object reply (with no refusal anywhere in the chain) -> hand to the step's checks.
+//  4. Every candidate not offered -> fail explicitly with ErrUnavailable (never silently fall back to hub purpose).
+//  5. Record attempts and stats; only format/not_offered failures (no refusal) -> *UnreadableOutputError (never silently fall back to hub purpose).
 //  6. Last candidate unavailable/not_offered (with no refusal) -> ErrUnavailable.
 //  7. Otherwise -> original error.
 func (rt *Route) finishUnanswered(
@@ -421,11 +420,15 @@ func (rt *Route) finishUnanswered(
 	fallbackMsg string,
 ) (Response, error) {
 	switch {
+	case hasAttemptReason(attempts, ReasonRefused):
+		// Content-policy refusal terminates immediately: never wait/retry via waitHeld and never keep nonconforming replies.
+		rt.done(ctx, began, r, est, size, attempts, "", false, note)
+		return Response{}, newRefusalError(attempts, fallbackMsg)
 	case held != nil:
 		// Held, not failed: no fallback to the old way or anything else; Hub.Complete waits and asks the chain again.
 		rt.held(began, r, est, size, attempts, held)
 		return Response{}, held
-	case hasKeptResp && !hasAttemptReason(attempts, ReasonRefused):
+	case hasKeptResp:
 		// Single-candidate nonconforming valid JSON object with no refusal anywhere in the chain goes to the step's checks.
 		rt.done(ctx, began, r, est, size, attempts, keptResp.Model, false, "reply kept though it does not match", keptResp.InTokens, keptResp.OutTokens)
 		return keptResp, nil
@@ -439,9 +442,6 @@ func (rt *Route) finishUnanswered(
 		return Response{}, fmt.Errorf("%w: no configured model offered (%s)", ErrUnavailable, fallbackMsg)
 	}
 	rt.done(ctx, began, r, est, size, attempts, "", false, note)
-	if hasAttemptReason(attempts, ReasonRefused) {
-		return Response{}, newRefusalError(attempts, fallbackMsg)
-	}
 	if onlyFormatOrNotOffered(attempts) {
 		return Response{}, newUnreadableOutputError(attempts, fallbackMsg)
 	}

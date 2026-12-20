@@ -100,9 +100,9 @@ type Result struct {
 	FoldBytes                  int             `json:"fold_bytes"`
 	Mined                      []string        `json:"mined"` // entries the digs made or saw again
 	Missing                    []string        `json:"missing,omitempty"`
-	RefusedBatches             int             `json:"refused_batches,omitempty"`               // correction-judge batches refused by the model (split + skipped)
-	RefusedSkipped             int             `json:"refused_skipped,omitempty"`               // single correction candidates still refused after splitting
-	SplitCalls                 int             `json:"split_calls,omitempty"`                   // total model calls made inside split trees on refusal/unreadable batches
+	RefusedBatches             int             `json:"refused_batches,omitempty"`               // correction-judge batches refused by the model (skipped without splitting)
+	RefusedSkipped             int             `json:"refused_skipped,omitempty"`               // correction candidates skipped due to model refusal
+	SplitCalls                 int             `json:"split_calls,omitempty"`                   // total model calls made inside split trees on unreadable/refusal batches
 	Refusals                   []store.Refusal `json:"refusals,omitempty"`                      // content-free refusal/unreadable records for run.Refusals
 	DemotedCorrectionsByReason map[string]int  `json:"demoted_corrections_by_reason,omitempty"` // non-owner/relayed/automated corrections downgraded to normal observations, counted by reason
 }

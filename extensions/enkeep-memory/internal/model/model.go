@@ -212,6 +212,12 @@ func (h Hub) activeRoute() *Route {
 	return h.Route
 }
 
+// HasActiveRoute reports whether calls through this Hub currently use an enabled
+// explicit candidate route rather than the hub purpose-model path.
+func (h Hub) HasActiveRoute() bool {
+	return h.activeRoute().Enabled()
+}
+
 func (h Hub) once(ctx context.Context, r Request) (Response, error) {
 	if l := h.limiter(); l != nil {
 		release, err := l.Acquire(ctx)

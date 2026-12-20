@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stance"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -54,14 +55,22 @@ const (
 
 // Runner runs the overview's passes. Long and Short are the single candidate models its calls name
 // (Medium tier sends only Long, Small tier sends only Short): the overview never chains Long and Short
-// together and never goes through the route's primary models when a tier model is configured.
+// together and never falls through to the main route's candidate chain. When a tier model is forbidden
+// or left empty while an explicit model route is active, calls fail closed without invoking the model.
 type Runner struct {
 	M     model.Model
 	Long  string
 	Short string
-	Lang  string
-	Now   func() time.Time
-	Logf  func(format string, args ...any)
+	// LongForbidden and ShortForbidden mark tier settings rejected as forbidden model families
+	// so calls fail closed instead of falling through to a default or hub purpose model.
+	LongForbidden  bool
+	ShortForbidden bool
+	// RequireTierModels enforces fail-closed behavior when an explicit route is configured
+	// and the tier model for a call is empty.
+	RequireTierModels bool
+	Lang              string
+	Now               func() time.Time
+	Logf              func(format string, args ...any)
 	// ApplicabilityMerge is the configured applicability_merge switch (off,
 	// shadow, on); the environment overrides it. ClaimsRead is the configured
 	// claims_read switch (off, shadow, on; ENKEEP_CLAIMS_READ overrides it).
@@ -110,19 +119,42 @@ func (r *Runner) lang() string {
 	return r.Lang
 }
 
-// call asks one question on the configured single tier model and decodes the answer into out.
-func (r *Runner) call(ctx context.Context, run *Run, step string, tier model.Tier, system string, schema []byte, in any, maxTok int, out any, multiple ...bool) error {
-	body, _ := json.Marshal(in)
-	var models []string
-	if tier == model.Medium {
-		if m := strings.TrimSpace(r.Long); m != "" {
-			models = []string{m}
-		}
-	} else {
-		if m := strings.TrimSpace(r.Short); m != "" {
-			models = []string{m}
-		}
+type activeRouteChecker interface {
+	HasActiveRoute() bool
+}
+
+func hasActiveRoute(m model.Model) bool {
+	if c, ok := m.(activeRouteChecker); ok {
+		return c.HasActiveRoute()
 	}
+	return false
+}
+
+// call asks one question on the configured single tier model and decodes the answer into out.
+// Forbidden tier models, or empty tier models while an explicit model route is active, fail closed
+// with model.ErrUnavailable before calling r.M.Complete so overview never penetrates the main route.
+func (r *Runner) call(ctx context.Context, run *Run, step string, tier model.Tier, system string, schema []byte, in any, maxTok int, out any, multiple ...bool) error {
+	var raw string
+	var forbidden bool
+	tierName := "short"
+	if tier == model.Medium {
+		raw = strings.TrimSpace(r.Long)
+		forbidden = r.LongForbidden
+		tierName = "long"
+	} else {
+		raw = strings.TrimSpace(r.Short)
+		forbidden = r.ShortForbidden
+	}
+	if forbidden || (raw != "" && stance.IsForbiddenGPTModel(raw)) {
+		return fmt.Errorf("%w: overview %s model is forbidden", model.ErrUnavailable, tierName)
+	}
+	var models []string
+	if raw != "" {
+		models = []string{raw}
+	} else if r.RequireTierModels || hasActiveRoute(r.M) {
+		return fmt.Errorf("%w: overview %s model is not configured while explicit model route is active", model.ErrUnavailable, tierName)
+	}
+	body, _ := json.Marshal(in)
 	multi := len(multiple) > 0 && multiple[0]
 	resp, err := r.M.Complete(ctx, model.Request{Step: "overview_" + step, Tier: tier, System: system, User: string(body),
 		MaxTokens: maxTok, Schema: schema, Models: models, CacheSystem: model.BatchCache("overview_"+step, multi)})

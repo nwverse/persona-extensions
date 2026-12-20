@@ -256,11 +256,11 @@ func TestRoutePassthroughRefusalWithInvalidOutputFallback(t *testing.T) {
 	}
 }
 
-// TestRouteRefusalExceptionsPausedUnavailableCanceled pins the three exception classes that must
-// NOT be classified as ErrRefused: hub holds (both orders, including passthrough refusal),
-// hub-level unavailable after passthrough refusal, and context cancellation.
+// TestRouteRefusalExceptionsPausedUnavailableCanceled pins that any refusal in a chain (wire or
+// passthrough stop_reason="refusal", in any order with model_paused) terminates immediately as
+// ErrRefused with 1 call and 0 waitHeld sleeps, while context cancellation still returns canceled.
 func TestRouteRefusalExceptionsPausedUnavailableCanceled(t *testing.T) {
-	t.Run("refused_then_paused_waits_and_retries_whole_chain", func(t *testing.T) {
+	t.Run("refused_then_paused_stops_immediately_without_wait_or_retry", func(t *testing.T) {
 		c := &fakeClock{t: t0}
 		rt := &Route{
 			Short:    "synth-primary",
@@ -272,22 +272,25 @@ func TestRouteRefusalExceptionsPausedUnavailableCanceled(t *testing.T) {
 			"synth-primary":  fails(wire.ModelErrorCodeModelRefused, "model.complete: declined"),
 			"synth-fallback": heldTimes(c, 1, 10*time.Second, ok("synth-fallback")),
 		}}
-		resp, err := Hub{Route: rt, call: f.call, now: c.now, sleep: c.sleep}.Complete(context.Background(), shortReq)
-		if err != nil {
-			t.Fatalf("Complete failed after hold cleared: %v", err)
+		_, err := Hub{Route: rt, call: f.call, now: c.now, sleep: c.sleep}.Complete(context.Background(), shortReq)
+		if !errors.Is(err, ErrRefused) {
+			t.Fatalf("err = %v, want ErrRefused (must not sleep/retry via waitHeld)", err)
 		}
-		if resp.Model != "synth-fallback" {
-			t.Fatalf("resp.Model = %q, want synth-fallback", resp.Model)
+		if errors.Is(err, ErrPaused) || errors.Is(err, ErrUnavailable) {
+			t.Fatalf("refused+paused must not classify as ErrPaused/ErrUnavailable: %v", err)
 		}
-		if len(c.waits) != 1 || c.waits[0] != 10*time.Second {
-			t.Fatalf("waits = %v, want [10s]", c.waits)
+		if len(c.waits) != 0 {
+			t.Fatalf("waits = %v, want 0 waits", c.waits)
 		}
-		if joined(f.calls) != "[synth-primary synth-fallback],[synth-primary synth-fallback]" {
-			t.Fatalf("calls = %s", joined(f.calls))
+		if joined(f.calls) != "[synth-primary synth-fallback]" {
+			t.Fatalf("calls = %s, want single call [synth-primary synth-fallback]", joined(f.calls))
+		}
+		if snap := rt.Stats.Snapshot(); snap.Paused != 0 || snap.Failed != 1 {
+			t.Fatalf("stats = %+v, want paused=0 failed=1", snap)
 		}
 	})
 
-	t.Run("refused_then_paused_past_budget_returns_paused", func(t *testing.T) {
+	t.Run("refused_then_paused_past_budget_returns_refused", func(t *testing.T) {
 		c := &fakeClock{t: t0}
 		rt := &Route{
 			Short:    "synth-primary",
@@ -300,14 +303,14 @@ func TestRouteRefusalExceptionsPausedUnavailableCanceled(t *testing.T) {
 			"synth-fallback": held(c, "busy", 30*time.Second),
 		}}
 		_, err := Hub{Route: rt, call: f.call, now: c.now, sleep: c.sleep, PauseBudget: time.Nanosecond}.Complete(context.Background(), shortReq)
-		if err == nil {
-			t.Fatal("expected PausedError, got nil")
+		if !errors.Is(err, ErrRefused) {
+			t.Fatalf("err = %v, want ErrRefused", err)
 		}
-		if !errors.Is(err, ErrPaused) || !errors.Is(err, ErrUnavailable) {
-			t.Fatalf("err = %v, want ErrPaused + ErrUnavailable", err)
+		if errors.Is(err, ErrPaused) || errors.Is(err, ErrUnavailable) {
+			t.Fatalf("refused+paused must not classify as ErrPaused/ErrUnavailable: %v", err)
 		}
-		if errors.Is(err, ErrRefused) {
-			t.Fatalf("refused+paused must not classify as ErrRefused: %v", err)
+		if len(c.waits) != 0 || len(f.calls) != 1 {
+			t.Fatalf("waits=%v calls=%d, want 0 waits and 1 call", c.waits, len(f.calls))
 		}
 	})
 
@@ -327,12 +330,12 @@ func TestRouteRefusalExceptionsPausedUnavailableCanceled(t *testing.T) {
 		if !errors.Is(err, ErrRefused) {
 			t.Fatalf("err = %v, want ErrRefused (must stop immediately on passthrough refusal)", err)
 		}
-		if len(f.calls) != 1 {
-			t.Fatalf("calls = %d, want 1", len(f.calls))
+		if len(c.waits) != 0 || len(f.calls) != 1 {
+			t.Fatalf("waits=%v calls=%d, want 0 waits and 1 call", c.waits, len(f.calls))
 		}
 	})
 
-	t.Run("paused_then_model_refused_waits_and_recovers", func(t *testing.T) {
+	t.Run("paused_then_model_refused_stops_immediately_without_wait_or_retry", func(t *testing.T) {
 		c := &fakeClock{t: t0}
 		rt := &Route{
 			Short:    "synth-primary",
@@ -344,19 +347,25 @@ func TestRouteRefusalExceptionsPausedUnavailableCanceled(t *testing.T) {
 			"synth-primary":  heldTimes(c, 1, 10*time.Second, ok("synth-primary")),
 			"synth-fallback": fails(wire.ModelErrorCodeModelRefused, "model.complete: declined"),
 		}}
-		resp, err := Hub{Route: rt, call: f.call, now: c.now, sleep: c.sleep}.Complete(context.Background(), shortReq)
-		if err != nil {
-			t.Fatalf("Complete failed after hold cleared: %v", err)
+		_, err := Hub{Route: rt, call: f.call, now: c.now, sleep: c.sleep}.Complete(context.Background(), shortReq)
+		if !errors.Is(err, ErrRefused) {
+			t.Fatalf("err = %v, want ErrRefused (must not sleep/retry via waitHeld)", err)
 		}
-		if resp.Model != "synth-primary" {
-			t.Fatalf("resp.Model = %q, want synth-primary", resp.Model)
+		if errors.Is(err, ErrPaused) || errors.Is(err, ErrUnavailable) {
+			t.Fatalf("paused+refused must not classify as ErrPaused/ErrUnavailable: %v", err)
 		}
-		if len(c.waits) != 1 || c.waits[0] != 10*time.Second {
-			t.Fatalf("waits = %v, want [10s]", c.waits)
+		if len(c.waits) != 0 {
+			t.Fatalf("waits = %v, want 0 waits", c.waits)
+		}
+		if joined(f.calls) != "[synth-primary synth-fallback]" {
+			t.Fatalf("calls = %s, want single call [synth-primary synth-fallback]", joined(f.calls))
+		}
+		if snap := rt.Stats.Snapshot(); snap.Paused != 0 || snap.Failed != 1 {
+			t.Fatalf("stats = %+v, want paused=0 failed=1", snap)
 		}
 	})
 
-	t.Run("paused_then_passthrough_refusal_waits_and_recovers", func(t *testing.T) {
+	t.Run("paused_then_passthrough_refusal_stops_immediately_without_wait_or_retry", func(t *testing.T) {
 		c := &fakeClock{t: t0}
 		rt := &Route{
 			Short:    "synth-primary",
@@ -368,22 +377,25 @@ func TestRouteRefusalExceptionsPausedUnavailableCanceled(t *testing.T) {
 			"synth-primary":  heldTimes(c, 1, 10*time.Second, ok("synth-primary")),
 			"synth-fallback": passthroughRefusalAnswer("synth-fallback"),
 		}}
-		resp, err := Hub{Route: rt, call: f.call, now: c.now, sleep: c.sleep}.Complete(context.Background(), shortReq)
-		if err != nil {
-			t.Fatalf("Complete failed after hold cleared: %v", err)
+		_, err := Hub{Route: rt, call: f.call, now: c.now, sleep: c.sleep}.Complete(context.Background(), shortReq)
+		if !errors.Is(err, ErrRefused) {
+			t.Fatalf("err = %v, want ErrRefused (must not sleep/retry via waitHeld)", err)
 		}
-		if resp.Model != "synth-primary" {
-			t.Fatalf("resp.Model = %q, want synth-primary", resp.Model)
+		if errors.Is(err, ErrPaused) || errors.Is(err, ErrUnavailable) {
+			t.Fatalf("paused+passthrough refusal must not classify as ErrPaused/ErrUnavailable: %v", err)
 		}
-		if len(c.waits) != 1 || c.waits[0] != 10*time.Second {
-			t.Fatalf("waits = %v, want [10s]", c.waits)
+		if len(c.waits) != 0 {
+			t.Fatalf("waits = %v, want 0 waits", c.waits)
 		}
-		if joined(f.calls) != "[synth-primary synth-fallback],[synth-primary synth-fallback]" {
-			t.Fatalf("calls = %s", joined(f.calls))
+		if joined(f.calls) != "[synth-primary synth-fallback]" {
+			t.Fatalf("calls = %s, want single call [synth-primary synth-fallback]", joined(f.calls))
+		}
+		if snap := rt.Stats.Snapshot(); snap.Paused != 0 || snap.Failed != 1 {
+			t.Fatalf("stats = %+v, want paused=0 failed=1", snap)
 		}
 	})
 
-	t.Run("paused_then_passthrough_refusal_past_budget_returns_paused", func(t *testing.T) {
+	t.Run("paused_then_passthrough_refusal_past_budget_returns_refused", func(t *testing.T) {
 		c := &fakeClock{t: t0}
 		rt := &Route{
 			Short:    "synth-primary",
@@ -396,17 +408,17 @@ func TestRouteRefusalExceptionsPausedUnavailableCanceled(t *testing.T) {
 			"synth-fallback": passthroughRefusalAnswer("synth-fallback"),
 		}}
 		_, err := Hub{Route: rt, call: f.call, now: c.now, sleep: c.sleep, PauseBudget: time.Nanosecond}.Complete(context.Background(), shortReq)
-		if err == nil {
-			t.Fatal("expected PausedError, got nil")
+		if !errors.Is(err, ErrRefused) {
+			t.Fatalf("err = %v, want ErrRefused", err)
 		}
-		if !errors.Is(err, ErrPaused) || !errors.Is(err, ErrUnavailable) {
-			t.Fatalf("err = %v, want ErrPaused + ErrUnavailable", err)
+		if errors.Is(err, ErrPaused) || errors.Is(err, ErrUnavailable) {
+			t.Fatalf("paused + passthrough refusal must not classify as ErrPaused/ErrUnavailable: %v", err)
 		}
-		if errors.Is(err, ErrRefused) {
-			t.Fatalf("paused + passthrough refusal must not classify as ErrRefused: %v", err)
+		if len(c.waits) != 0 || len(f.calls) != 1 {
+			t.Fatalf("waits=%v calls=%d, want 0 waits and 1 call", c.waits, len(f.calls))
 		}
-		if snap := rt.Stats.Snapshot(); snap.Paused != 1 || snap.Failed != 0 {
-			t.Fatalf("stats = %+v, want paused=1 failed=0", snap)
+		if snap := rt.Stats.Snapshot(); snap.Paused != 0 || snap.Failed != 1 {
+			t.Fatalf("stats = %+v, want paused=0 failed=1", snap)
 		}
 	})
 

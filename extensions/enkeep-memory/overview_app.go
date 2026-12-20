@@ -39,14 +39,18 @@ const (
 	kindAudit         = "overview-audit"
 )
 
-// overviewModel passes through the configured model id when non-empty and not a forbidden model family.
-// It never substitutes a hardcoded provider model.
-func overviewModel(m string) string {
+// overviewModelCheck validates a configured overview tier model id.
+// It returns ("", true) when m names a forbidden model family, ("", false) when empty,
+// and (trimmed, false) otherwise. It never substitutes a hardcoded provider model.
+func overviewModelCheck(m string) (string, bool) {
 	m = strings.TrimSpace(m)
-	if m == "" || stance.IsForbiddenGPTModel(m) {
-		return ""
+	if m == "" {
+		return "", false
 	}
-	return m
+	if stance.IsForbiddenGPTModel(m) {
+		return "", true
+	}
+	return m, false
 }
 
 // openOverview opens the overview's state beside the store and hooks the light refresh on the curator's snapshots. A
@@ -401,7 +405,11 @@ func (a *app) overviewRunner() *overview.Runner {
 	if a.c != nil && a.c.St != nil {
 		stateDir = a.c.St.Dir
 	}
-	return &overview.Runner{M: a.c.Model, Long: overviewModel(cfg.ModelLong), Short: overviewModel(cfg.ModelShort),
+	longM, longForbidden := overviewModelCheck(cfg.ModelLong)
+	shortM, shortForbidden := overviewModelCheck(cfg.ModelShort)
+	return &overview.Runner{M: a.c.Model, Long: longM, Short: shortM,
+		LongForbidden: longForbidden, ShortForbidden: shortForbidden,
+		RequireTierModels: cfg.Route() != nil,
 		Lang: lang, Now: a.c.Now, Logf: a.logf,
 		ApplicabilityMerge: a.applicabilityMergeMode(), ClaimsRead: a.claimsReadMode(),
 		OverviewPrincipleV2: a.overviewPrincipleV2Mode(), StateDir: stateDir}

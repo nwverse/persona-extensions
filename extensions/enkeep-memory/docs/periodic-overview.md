@@ -18,9 +18,11 @@ beside `state.json`, written atomically (temporary file, fsync, rename).
 | **L2 monthly consolidation** | the first Monday of a month, after that week's L1, for the month before; once for the last complete month when none was consolidated yet | rescue quiet classes, merge alike patterns, counter-search again, lifecycle rules, then the spot check | ≤ 6 rescue + 6 merge + 3 spot check (Sonnet), counter-search (Haiku) |
 | **L3 light refresh** | every snapshot the curator publishes (after a run, a mark, a delete, a forgotten source) | recount every pattern from what is still there | none |
 
-All calls name their own models (`model.Request.Models`): `model_long` and `model_short` when they are Claude models,
-else `claude-sonnet-5-5` and `claude-haiku-5-5`. The route's primary models are not used for the overview. Every call
-waits for a turn of the process's shared limiter (four at once).
+All calls name their own single tier model (`model.Request.Models`): `model_long` for medium-tier calls and
+`model_short` for small-tier calls (never chained together and never falling through to the route's primary or fallback
+models). Forbidden model families, or an empty tier model while an explicit model route is active, fail closed before
+calling the hub; only an explicit `purpose` mode or an unconfigured default route with no forbidden tier models uses the
+hub purpose model. Every call waits for a turn of the process's shared limiter (four at once).
 
 ## L1: from scattered entries to a pattern
 

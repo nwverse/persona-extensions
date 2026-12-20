@@ -697,7 +697,7 @@ func (p *prefetchWindow) Complete(ctx context.Context, r model.Request) (model.R
 }
 
 // Advance notifies the window that the consumer finished part seq, evicting any unconsumed slots
-// with slot.seq <= seq so refusal splits, rewrites, or key misses never stall the window head.
+// with slot.seq <= seq so unreadable splits, rewrites, or key misses never stall the window head.
 // Main goroutine only.
 func (p *prefetchWindow) Advance(seq int) {
 	var finishedUsage []prefetchUsageRec

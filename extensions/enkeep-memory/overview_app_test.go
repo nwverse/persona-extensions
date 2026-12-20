@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -241,34 +242,138 @@ func TestMonthDue(t *testing.T) {
 	}
 }
 
-// Configured non-forbidden models pass straight through to the overview runner; forbidden or empty
-// settings stay empty and never fall back to hardcoded provider models.
+// TestOverviewModels verifies overviewRunner passes through configured non-forbidden models,
+// marks forbidden tier models so calls fail closed, and marks active explicit routes so empty
+// tiers never penetrate the main route.
 func TestOverviewModels(t *testing.T) {
 	a := v4App(t)
 	a.c.UpdateConfig(func(cf *curate.Config) {
 		cf.ModelLong, cf.ModelShort = "gpt-x", "gemini-y"
 	})
 	r := a.overviewRunner()
-	if r.Long != "" || r.Short != "gemini-y" {
-		t.Fatalf("got Long=%q Short=%q, want Long=\"\" Short=\"gemini-y\"", r.Long, r.Short)
+	if r.Long != "" || !r.LongForbidden || r.Short != "gemini-y" || r.ShortForbidden || !r.RequireTierModels {
+		t.Fatalf("got Long=%q LongForbidden=%v Short=%q ShortForbidden=%v RequireTierModels=%v",
+			r.Long, r.LongForbidden, r.Short, r.ShortForbidden, r.RequireTierModels)
 	}
 	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.ModelRoute = "chain"
+		cf.ModelPrimary, cf.ModelFallback = nil, nil
 		cf.ModelLong, cf.ModelShort = "", ""
 	})
-	if r := a.overviewRunner(); r.Long != "" || r.Short != "" {
-		t.Fatalf("empty config must stay empty, got Long=%q Short=%q", r.Long, r.Short)
+	if r := a.overviewRunner(); r.Long != "" || r.Short != "" || r.LongForbidden || r.ShortForbidden || r.RequireTierModels {
+		t.Fatalf("blank default config mismatch: %+v", r)
 	}
 	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.ModelRoute = "chain"
+		cf.ModelPrimary = []string{"synth-primary"}
+		cf.ModelFallback = []string{"synth-fallback"}
+		cf.ModelLong, cf.ModelShort = "", ""
+	})
+	if r := a.overviewRunner(); r.Long != "" || r.Short != "" || !r.RequireTierModels {
+		t.Fatalf("active primary/fallback route must require tier models: %+v", r)
+	}
+	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.ModelRoute = "chain"
+		cf.ModelPrimary, cf.ModelFallback = nil, nil
 		cf.ModelLong, cf.ModelShort = "gemini-2.5-pro", "synth-provider/fast-model"
 	})
-	if r := a.overviewRunner(); r.Long != "gemini-2.5-pro" || r.Short != "synth-provider/fast-model" {
-		t.Fatalf("non-forbidden passthrough mismatch: Long=%q Short=%q", r.Long, r.Short)
+	if r := a.overviewRunner(); r.Long != "gemini-2.5-pro" || r.Short != "synth-provider/fast-model" || r.LongForbidden || r.ShortForbidden || !r.RequireTierModels {
+		t.Fatalf("non-forbidden passthrough mismatch: %+v", r)
 	}
 	a.c.UpdateConfig(func(cf *curate.Config) {
 		cf.ModelLong = "claude-opus-5-5"
 	})
 	if r := a.overviewRunner(); r.Long != "claude-opus-5-5" {
 		t.Fatal(r.Long)
+	}
+}
+
+// TestOverviewRunnerFailClosedThroughRealHub proves end-to-end through app.overviewRunner() + real
+// model.Hub{Route: ...} that forbidden overview models and empty overview tiers under an active
+// Primary/Fallback chain fail closed with 0 upstream calls instead of penetrating the main Route.
+func TestOverviewRunnerFailClosedThroughRealHub(t *testing.T) {
+	makeRule := func(id, text, quote string) *entry.Entry {
+		return &entry.Entry{
+			ID:       id,
+			Facet:    entry.Interaction,
+			Grain:    entry.Action,
+			Type:     "correction",
+			Text:     text,
+			Status:   entry.Stable,
+			Origin:   entry.SelfReport,
+			Tagged:   true,
+			First:    "2026-11-18",
+			Last:     "2026-11-20",
+			Updated:  "2026-11-20T00:00:00Z",
+			Count:    3,
+			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chat/" + id, Day: "2026-11-19", Who: entry.WhoSelf, Role: "user", Quote: quote}},
+		}
+	}
+
+	cases := []struct {
+		name string
+		cfg  func(cf *curate.Config)
+	}{
+		{
+			name: "forbidden_long_model_under_active_route",
+			cfg: func(cf *curate.Config) {
+				cf.ModelRoute = "chain"
+				cf.ModelLong = "gpt-5.4"
+				cf.ModelShort = "gemini-2.5-flash"
+				cf.ModelPrimary = nil
+				cf.ModelFallback = nil
+			},
+		},
+		{
+			name: "empty_long_model_under_primary_fallback_route",
+			cfg: func(cf *curate.Config) {
+				cf.ModelRoute = "chain"
+				cf.ModelPrimary = []string{"synth-primary"}
+				cf.ModelFallback = []string{"synth-fallback"}
+				cf.ModelLong = ""
+				cf.ModelShort = ""
+			},
+		},
+		{
+			name: "forbidden_long_model_under_purpose_mode",
+			cfg: func(cf *curate.Config) {
+				cf.ModelRoute = "purpose"
+				cf.ModelLong = "gpt-5.4"
+				cf.ModelShort = ""
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := v4App(t)
+			a.c.UpdateConfig(tc.cfg)
+			var calls int
+			a.c.Model = model.Hub{
+				Route: a.cfg().Route(),
+				TestCall: func(_ context.Context, _, _ any) error {
+					calls++
+					return errors.New("upstream model must not be called on fail-closed overview")
+				},
+			}
+			st := &store.State{Entries: map[string]*entry.Entry{
+				"r1": makeRule("r1", "Check orchard moisture before opening irrigation valves", "check moisture first"),
+				"r2": makeRule("r2", "Label sourdough jars with flour ratio and date", "date starter jars"),
+				"r3": makeRule("r3", "Vent stoneware kilns overnight before unloading", "cool kiln first"),
+				"r4": makeRule("r4", "Weigh orchard crates before cellar shelving", "weigh crates first"),
+			}}
+			s := &overview.State{Patterns: map[string]*overview.Pattern{}}
+			run := &overview.Run{Period: "2026-W47", At: "2026-11-23T05:30:00Z", Counts: map[string]int{}}
+			r := a.overviewRunner()
+			_, err := r.SyncContracts(context.Background(), st, s, run, "", "2026-11-23T05:30:00Z")
+			if !errors.Is(err, model.ErrUnavailable) {
+				t.Fatalf("SyncContracts err = %v, want ErrUnavailable", err)
+			}
+			if calls != 0 {
+				t.Fatalf("upstream hub calls = %d, want 0", calls)
+			}
+		})
 	}
 }
 

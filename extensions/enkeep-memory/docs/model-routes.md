@@ -12,43 +12,41 @@ The chain of a call is (deduplicated, capped at 8 candidates — the hub's limit
 
 1. **Primary models** (`model_primary`, in order; none by default: set it to a fast, cheap model of your providers,
    a Flash-class one, say).
-2. **One candidate by size**: `model_long` (default `claude-sonnet-5-5`) if the call's estimated size is above
-   `model_long_above` (default 16000), else `model_short` (default `claude-haiku-5-5`).
+2. **One candidate by size**: `model_long` (default `""`) if the call's estimated size is above
+   `model_long_above` (default 16000), else `model_short` (default `""`).
 3. **Fallback models** (`model_fallback`, in order; empty by default). Shared by every routed step that uses the
    extension's candidate chain (callers that supply their own `Request.Models` chain, such as Overview weekly/monthly
    passes, and History Lane when a dedicated `history_lane.model` is set do not append `model_fallback`). Whenever
-   earlier candidates fail for any candidate-level failure — refusal (including passthrough `stop_reason: "refusal"`),
-   upstream or network error, empty reply, timeout, schema mismatch (`invalid_output`), or a model not offered by
-   configured providers — the hub continues through `model_fallback` in order. No deployment-specific model id is
-   shipped in the public package; operators configure model ids offered by their hub providers. When `model_fallback` is
-   empty, the candidate list (`models`) sent to the hub is byte-for-byte unchanged.
+   earlier candidates fail for non-refusal candidate-level failures — upstream or network error, empty reply, timeout,
+   schema mismatch (`invalid_output`), or a model not offered by configured providers — the hub continues through
+   `model_fallback` in order. Content-policy refusals never trigger client-side continuation onto remaining candidates.
+   No deployment-specific model id is shipped in the public package; operators configure model ids offered by their hub
+   providers. When `model_fallback` is empty, the candidate list (`models`) sent to the hub is byte-for-byte unchanged.
 
 ### Passthrough refusals (`stop_reason: "refusal"`) and mixed refusal chains
 
 Some upstreams return a normal response carrying `stop_reason: "refusal"` instead of an error, so the hub returns that
-candidate as if it succeeded. When that happens on any multi-candidate chain (whether from `model_primary`,
-`model_fallback`, or a caller-supplied chain such as Overview) and further candidates remain after the refusing
-candidate, the route records the refusal attempt and sends a follow-up `model.complete` call with the remaining tail of
-the chain. When the user switched candidate lists off or replaced the list on the purpose, or when the refusing
-candidate was already the last in the chain, the route stops immediately and classifies the unanswered call through the
-same ordered rule below.
+candidate as if it succeeded. When that happens on any call, the route records the refusal attempt and stops
+immediately without continuing onto any remaining candidates and without entering `model_paused` wait/retry.
 
 When no candidate answers, the route applies one ordered classification rule:
 
 1. Context cancellation, transport errors, and hub-level unavailability (`assistant_offline`, `permission_denied`,
    `unknown_method`, `unsupported`) return immediately as cancellation/transport errors or `ErrUnavailable`.
-2. If any candidate in the call was held by the hub (`model_paused`, in any order including across passthrough refusal
-   continuations), the route returns `*PausedError` (`ErrPaused` and `ErrUnavailable`) so `Hub.Complete` waits out the
-   hold and retries the whole chain.
-3. A single-candidate `invalid_output` reply is handed to the step for per-item checks only when no candidate in the
-   chain refused; if an earlier candidate refused, the trailing `invalid_output` remains a `format` failure.
-4. Chains where every candidate was `not_offered`, or where every candidate was `format`/`not_offered` with no refusal,
-   fall back to the legacy purpose-model call.
-5. Otherwise, if **any** candidate in the unanswered chain refused—regardless of candidate order or whether other
-   candidates failed with `format`, `error`, `empty`, `timeout`, `not_offered`, or other candidate-level error
-   codes—the route classifies the final error as `*RefusalError` (`ErrRefused`, not `ErrUnavailable`), carrying a
-   content-free multi-candidate summary (`"<model>: <reason>; ..."`, model IDs and failure codes only). Single-candidate
-   refusal messages stay byte-for-byte unchanged.
+2. If **any** candidate in the unanswered call refused (wire refusal or passthrough `stop_reason: "refusal"`, in any
+   order, even when another candidate was held with `model_paused`), the route immediately records attempts/stats and
+   returns `*RefusalError` (`ErrRefused`, not `ErrPaused` and not `ErrUnavailable`), carrying a content-free
+   multi-candidate summary (`"<model>: <reason>; ..."`, model IDs and failure codes only). It never sleeps/retries via
+   `waitHeld` and never hands over nonconforming replies. Single-candidate refusal messages stay byte-for-byte unchanged.
+3. If any candidate in the call was held by the hub (`model_paused`) with no refusal anywhere in the chain, the route
+   returns `*PausedError` (`ErrPaused` and `ErrUnavailable`) so `Hub.Complete` waits out the hold and retries the whole
+   chain.
+4. A single-candidate `invalid_output` reply containing a valid JSON object (with no refusal anywhere in the chain) is
+   handed to the step for per-item checks.
+5. Explicit candidate chains where every candidate was `not_offered` fail explicitly with `ErrUnavailable`, and chains
+   where every candidate was `format`/`not_offered` fail with `*UnreadableOutputError`; neither silently falls back to
+   the hub's legacy purpose model. The legacy purpose-model path is only used when `model_route` is `"purpose"`, when
+   no route models are configured, or on an older hub that does not support `"models"`.
 
 ### Live configuration updates
 
@@ -96,12 +94,10 @@ that does not match and the like move on to the next candidate, as above.
 `enkeep_rerun_status` counts the holds apart ("Held by the hub ..."; per model, "held N"): they are not in the calls,
 the unanswered ones or a model's attempts.
 
-When no candidate answers (`model_candidates_failed`, or one candidate's own error), the caller gets what it got
-before routes: a refusal (the batch is split into smaller ones), a pause (the day waits for the model), or the error.
-Two cases go to the purpose's own model instead, sent the old way: when **none** of the route's models is offered
-(another user's providers name their models differently: the route never leaves a new user without a model), and
-when no candidate matched the schema (the old call returns the reply anyway, for the step's own checks of each item,
-as before routes; with a single candidate the reply the hub returned with `invalid_output` is used directly).
+When no candidate answers (`model_candidates_failed`, or one candidate's own error), the caller gets the classified
+error: a refusal (skipped without splitting or retrying), an unreadable output (the batch may be split into smaller
+ones), a pause (the day waits for the model), `ErrUnavailable` when no configured model is offered, or the underlying
+error. Explicit candidate chains never silently fall back to the hub's legacy purpose model.
 
 ## Long and short
 
@@ -135,9 +131,9 @@ are counted as "sent the old way".
 | --- | --- | --- |
 | `model_route` | `chain` | `purpose`: back to the behaviour before 0.2.0-beta.30, every call on the purpose's model |
 | `model_primary` | `[]` | tried in order; empty: the size's fallback only |
-| `model_long` | `claude-sonnet-5-5` | fallback of a long call |
-| `model_short` | `claude-haiku-5-5` | fallback of a short call |
-| `model_fallback` | `[]` | ordered fallback models tried after `model_long`/`model_short` on any candidate failure (refusal, error, empty, timeout, format, not offered) for steps using the extension chain (excludes Overview caller-supplied chains and dedicated `history_lane.model`); no deployment-specific id is shipped |
+| `model_long` | `""` | candidate for a long call |
+| `model_short` | `""` | candidate for a short call |
+| `model_fallback` | `[]` | ordered fallback models tried after `model_long`/`model_short` on non-refusal candidate failures (error, empty, timeout, format, not offered) for steps using the extension chain (excludes Overview caller-supplied chains and dedicated `history_lane.model`); no deployment-specific id is shipped |
 | `model_long_above` | `16000` | the line between short and long, in estimated tokens |
 | `model_timeout` | `180` | seconds each candidate may take, the schema's second try included (the hub stops the whole call at 600) |
 
