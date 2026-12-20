@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -103,6 +105,16 @@ func (a *app) offTargets(hm *home, reg *Registry, ar *Area) []State {
 	return out
 }
 
+func offSelection(area string, targets []State) string {
+	ids := make([]string, 0, len(targets))
+	for _, target := range targets {
+		ids = append(ids, target.EntityID)
+	}
+	slices.Sort(ids)
+	encoded, _ := json.Marshal(ids)
+	return pinKey(area, encoded)
+}
+
 // scenesRow is the row at the top of 全屋 (ar nil) or a room: 全关 when something is on there, then its scenes and
 // scripts (asking first, as their rows do). ok is false when it has none of them.
 func (a *app) scenesRow(hm *home, reg *Registry, ar *Area) (wire.Component, bool) {
@@ -121,7 +133,7 @@ func (a *app) scenesRow(hm *home, reg *Registry, ar *Area) (wire.Component, bool
 	}
 	if on := a.offTargets(hm, reg, ar); len(on) > 0 {
 		tiles = append(tiles, wire.Tile{Key: "alloff", Title: "全关", Subtitle: fmt.Sprintf("%d 个开着", len(on)), Icon: "power", Color: "gray",
-			Action: &wire.Action{ID: "alloff", Values: map[string]string{"area": id},
+			Action: &wire.Action{ID: "alloff", Values: map[string]string{"area": id, "selection": offSelection(id, on)},
 				Confirm: clip(fmt.Sprintf("关掉%s开着的 %d 个灯和开关？", where, len(on)), 200)}})
 	}
 	ids := hm.States
@@ -156,35 +168,77 @@ func (a *app) scenesRow(hm *home, reg *Registry, ar *Area) (wire.Component, bool
 	return wire.Component{Type: "carousel", Key: "scenes", Width: "narrow", Tiles: tiles}, true
 }
 
-// allOff turns off what 全关 offers in the area (the whole home when ""): checked again here, from a fresh read.
-func (a *app) allOff(ctx context.Context, area string) (string, error) {
-	hm, err := a.home(ctx, statesFor)
-	if err != nil {
-		return "", err
+var offPrompts = map[string]struct{ unverified, changed error }{
+	"zh": {
+		unverified: errors.New("没能核对要关闭的设备，没有执行全关。请重新确认。"),
+		changed:    errors.New("要关闭的设备变了，没有执行全关。请重新确认。"),
+	},
+	"en": {
+		unverified: errors.New("We couldn't verify the devices. Nothing was turned off. Please confirm again."),
+		changed:    errors.New("The device list changed. Nothing was turned off. Please confirm again."),
+	},
+	"ja": {
+		unverified: errors.New("対象の機器を確認できなかったため、何もオフにしていません。もう一度確認してください。"),
+		changed:    errors.New("対象の機器が変わったため、何もオフにしていません。もう一度確認してください。"),
+	},
+}
+
+func (extension *app) allOff(ctx context.Context, request *ext.UIRequest) (string, error) {
+	language, _, _ := strings.Cut(strings.ReplaceAll(request.Locale, "_", "-"), "-")
+	prompts, ok := offPrompts[strings.ToLower(language)]
+	if !ok {
+		prompts = offPrompts["zh"]
 	}
-	var ar *Area
+	area, selection := request.Values["area"], request.Values["selection"]
+	client, config, _ := extension.client()
+	if selection == "" || !client.configured() {
+		return "", prompts.unverified
+	}
+	states, err := client.States(ctx, 0)
+	if err != nil {
+		return "", prompts.unverified
+	}
+	metadata := &ha{base: client.base, token: client.token, http: client.http}
+	areas, err := metadata.Areas(ctx)
+	if err != nil {
+		return "", prompts.unverified
+	}
+	defer metadata.closeWS()
+	registry, err := metadata.Registry(ctx)
+	if err != nil {
+		return "", prompts.unverified
+	}
+	client.mu.Lock()
+	client.areas, client.areasAt = areas, metadata.areasAt
+	client.reg, client.regAt = registry, metadata.regAt
+	client.mu.Unlock()
+	current := buildHome(config, states, areas, nil)
+	var room *Area
 	if area != "" {
-		if ar = hm.areaByID(area); ar == nil {
-			return "", errNoEntity
+		room = current.areaByID(area)
+		if room == nil {
+			return "", prompts.unverified
 		}
 	}
-	reg := a.pageRegistry(ctx)
-	by := map[string][]string{}
-	n := 0
-	for _, s := range a.offTargets(hm, reg, ar) {
-		by[s.Domain()] = append(by[s.Domain()], s.EntityID)
-		n++
+	if active, _, _ := extension.client(); active != client {
+		return "", prompts.unverified
 	}
-	if n == 0 {
-		return "都关着", nil
+	targets := extension.offTargets(current, registry, room)
+	if len(targets) == 0 || selection != offSelection(area, targets) {
+		return "", prompts.changed
 	}
-	for _, d := range offDomains {
-		if len(by[d]) == 0 {
+	byDomain := map[string][]string{}
+	for _, target := range targets {
+		domain := target.Domain()
+		byDomain[domain] = append(byDomain[domain], target.EntityID)
+	}
+	for _, domain := range offDomains {
+		if len(byDomain[domain]) == 0 {
 			continue
 		}
-		if _, err := a.run(ctx, call{Domain: d, Service: "turn_off", Entities: by[d]}); err != nil {
+		if _, err := extension.run(ctx, call{Domain: domain, Service: "turn_off", Entities: byDomain[domain]}); err != nil {
 			return "", err
 		}
 	}
-	return fmt.Sprintf("关掉了 %d 个", n), nil
+	return fmt.Sprintf("关掉了 %d 个", len(targets)), nil
 }
