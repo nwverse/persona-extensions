@@ -109,18 +109,19 @@ var dailyStageFiles = map[string]string{
 
 // DailyCheckpointMeta is meta.json.
 type DailyCheckpointMeta struct {
-	Version         int            `json:"version"`
-	Day             string         `json:"day"`
-	RunID           string         `json:"run_id,omitempty"`
-	PromptVer       string         `json:"prompt_ver"`
-	Ruleset         string         `json:"ruleset"`
-	Forced          bool           `json:"forced,omitempty"`
-	Stage           string         `json:"stage,omitempty"`
-	CompletedStages []string       `json:"completed_stages,omitempty"`
-	Done            int            `json:"done"`
-	Total           int            `json:"total"`
-	Counts          map[string]int `json:"counts,omitempty"`
-	ActiveDayMarked bool           `json:"active_day_marked,omitempty"`
+	Version         int                                  `json:"version"`
+	Day             string                               `json:"day"`
+	RunID           string                               `json:"run_id,omitempty"`
+	PromptVer       string                               `json:"prompt_ver"`
+	Ruleset         string                               `json:"ruleset"`
+	Forced          bool                                 `json:"forced,omitempty"`
+	Stage           string                               `json:"stage,omitempty"`
+	CompletedStages []string                             `json:"completed_stages,omitempty"`
+	Done            int                                  `json:"done"`
+	Total           int                                  `json:"total"`
+	Counts          map[string]int                       `json:"counts,omitempty"`
+	RecordingByKind map[string]*store.RecordingKindStats `json:"recording_by_kind,omitempty"`
+	ActiveDayMarked bool                                 `json:"active_day_marked,omitempty"`
 	// Running is true while a process is inside the pass; a graceful stop or the end of the pass clears it. PID is
 	// that process: a probe that finds it gone reads the pass as stopped (a crash or a kill leaves Running set).
 	Running bool `json:"running"`
@@ -656,6 +657,17 @@ func (cp *dailyCheckpoint) hasCompleted(stage string) bool {
 	return cp.meta.HasCompleted(stage)
 }
 
+// setRecordingByKind snapshots per-kind recording metrics onto checkpoint metadata so
+// read-only probes (daily-status) can inspect day vs meeting counts during and after a pass.
+func (cp *dailyCheckpoint) setRecordingByKind(stats map[string]*store.RecordingKindStats) {
+	if cp == nil {
+		return
+	}
+	cp.mu.Lock()
+	cp.meta.RecordingByKind = store.CloneRecordingByKind(stats)
+	cp.mu.Unlock()
+}
+
 // setRunID keeps the run's id; a resumed pass keeps the first id so its reports line up.
 func (cp *dailyCheckpoint) setRunID(id string) string {
 	if cp == nil {
@@ -1053,24 +1065,25 @@ func (m *ckptModel) CacheSystemSupported() bool { return model.ModelSupportsCach
 
 // DailyCheckpointStatus is what the cutover probe reports about one day's checkpoint.
 type DailyCheckpointStatus struct {
-	RunningKind      string   `json:"running_kind"`
-	Day              string   `json:"day"`
-	Stage            string   `json:"stage"`
-	CompletedStages  []string `json:"completed_stages"`
-	Done             int      `json:"done"`
-	Total            int      `json:"total"`
-	Pending          bool     `json:"pending"`
-	GracefulStop     bool     `json:"graceful_stop"`
-	Committing       bool     `json:"committing"`
-	Stale            bool     `json:"stale,omitempty"`
-	SafeToCutover    bool     `json:"safe_to_cutover"`
-	EstimatedDrainMS int64    `json:"estimated_drain_ms"`
-	LastCheckpointAt string   `json:"last_checkpoint_at,omitempty"`
-	CheckpointBytes  int64    `json:"checkpoint_bytes"`
-	StateFileBytes   int64    `json:"state_file_bytes"`
-	Resumes          int      `json:"resumes,omitempty"`
-	Replayed         int      `json:"replayed,omitempty"`
-	LastError        string   `json:"last_error,omitempty"`
+	RunningKind      string                               `json:"running_kind"`
+	Day              string                               `json:"day"`
+	Stage            string                               `json:"stage"`
+	CompletedStages  []string                             `json:"completed_stages"`
+	Done             int                                  `json:"done"`
+	Total            int                                  `json:"total"`
+	Pending          bool                                 `json:"pending"`
+	GracefulStop     bool                                 `json:"graceful_stop"`
+	Committing       bool                                 `json:"committing"`
+	Stale            bool                                 `json:"stale,omitempty"`
+	SafeToCutover    bool                                 `json:"safe_to_cutover"`
+	EstimatedDrainMS int64                                `json:"estimated_drain_ms"`
+	LastCheckpointAt string                               `json:"last_checkpoint_at,omitempty"`
+	CheckpointBytes  int64                                `json:"checkpoint_bytes"`
+	StateFileBytes   int64                                `json:"state_file_bytes"`
+	Resumes          int                                  `json:"resumes,omitempty"`
+	Replayed         int                                  `json:"replayed,omitempty"`
+	LastError        string                               `json:"last_error,omitempty"`
+	RecordingByKind  map[string]*store.RecordingKindStats `json:"recording_by_kind,omitempty"`
 }
 
 // pidAlive says whether the process pid still runs (true when it cannot tell, or for 0: a meta from before PID).
@@ -1121,7 +1134,8 @@ func ReadDailyProbe(dataDir string) DailyProbe {
 		st := DailyCheckpointStatus{Day: day, Stage: m.Stage, CompletedStages: slices.Clone(m.CompletedStages), Done: m.Done, Total: m.Total,
 			Pending: !m.HasCompleted(DailyStageS6), GracefulStop: m.GracefulStop, Committing: m.Committing,
 			LastCheckpointAt: m.UpdatedAt, CheckpointBytes: dirBytes(dir), StateFileBytes: p.StateFileBytes,
-			Resumes: m.Resumes, Replayed: m.Replayed, LastError: m.LastError}
+			Resumes: m.Resumes, Replayed: m.Replayed, LastError: m.LastError,
+			RecordingByKind: store.CloneRecordingByKind(m.RecordingByKind)}
 		if m.Running && !pidAlive(m.PID) {
 			// The process that ran it is gone (a crash or a kill): nothing is running, the checkpoint waits to resume.
 			m.Running, m.Committing = false, false

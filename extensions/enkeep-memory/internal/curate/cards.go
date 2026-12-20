@@ -1297,7 +1297,7 @@ func (c *Curator) observeRhythm(ctx context.Context, today string) {
 		start = addDays(cur, 1)
 	}
 	for d := start; d <= today; d = addDays(d, 1) {
-		us, err := c.units(ctx, d)
+		us, err := c.unitsReadOnly(ctx, d)
 		if err != nil {
 			c.logf("rhythm %s: %v", d, err)
 			continue
@@ -1361,7 +1361,7 @@ func (c *Curator) weeklyPeopleUnlocked(ctx context.Context, m model.Model, days 
 // state from before the list, a replay): no model. Call it with the store's lock held.
 func (c *Curator) PeopleCatchUp(ctx context.Context, from, to string) error {
 	for d := from; d <= to; d = addDays(d, 1) {
-		us, err := c.units(ctx, d)
+		us, err := c.unitsReadOnly(ctx, d)
 		if err != nil {
 			return err
 		}

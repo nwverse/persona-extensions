@@ -275,6 +275,12 @@ func (s *Store) ReloadFromDiskLocked() error {
 		s.S = empty
 		return err
 	}
+	s.recMu.Lock()
+	var preLoadMarkSeq map[string]uint64
+	if len(s.recMarkSeq) > 0 {
+		preLoadMarkSeq = maps.Clone(s.recMarkSeq)
+	}
+	s.recMu.Unlock()
 	if err := fresh.loadStateLocked(); err != nil {
 		return failed(err)
 	}
@@ -307,6 +313,14 @@ func (s *Store) ReloadFromDiskLocked() error {
 	s.recMu.Lock()
 	s.recBase, s.recSHA, s.recInUse = maps.Clone(s.S.DirtyRecordings), fresh.recSHA, fresh.recInUse
 	s.recBaseSeq = s.lastSavedSeq
+	s.recClearedSeq = nil
+	for k := range s.recExtra {
+		if preSeq, ok := preLoadMarkSeq[k]; ok && s.recMarkSeq[k] <= preSeq {
+			if _, merged := s.S.DirtyRecordings[k]; merged {
+				delete(s.recExtra, k)
+			}
+		}
+	}
 	s.recMu.Unlock()
 	s.doneMu.Lock()
 	s.doneIdx, s.doneDirty = nil, map[string]struct{}{}

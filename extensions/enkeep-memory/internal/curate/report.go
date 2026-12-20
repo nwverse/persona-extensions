@@ -84,6 +84,34 @@ func (c *Curator) dailyReport(day string, run *store.Run, f store.Funnel) string
 		}
 		b.WriteString("\n")
 	}
+	if kinds := orderedRecordingKinds(run.RecordingByKind); len(kinds) > 0 {
+		b.WriteString("\n### 录音按类型统计\n\n| 类型 | 扫描 | 准入 | 摘要 | 通过 | 标记 | 拒绝 | 拒绝原因 |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+		for _, k := range kinds {
+			st := run.RecordingByKind[k]
+			if st == nil {
+				continue
+			}
+			var codeParts []string
+			seenCode := map[string]bool{}
+			for _, cCode := range verify.RejectCodes {
+				if n := st.RejectByCode[cCode]; n > 0 {
+					codeParts = append(codeParts, fmt.Sprintf("%s %d", cCode, n))
+					seenCode[cCode] = true
+				}
+			}
+			for _, cCode := range sortedKeys(st.RejectByCode) {
+				if !seenCode[cCode] && st.RejectByCode[cCode] > 0 {
+					codeParts = append(codeParts, fmt.Sprintf("%s %d", cCode, st.RejectByCode[cCode]))
+				}
+			}
+			codeCell := "-"
+			if len(codeParts) > 0 {
+				codeCell = strings.Join(codeParts, ", ")
+			}
+			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d | %d | %d | %s |\n",
+				k, st.Scanned, st.Admitted, st.Digested, st.Passed, st.Flagged, st.Rejected, codeCell)
+		}
+	}
 	for _, n := range run.Notes {
 		fmt.Fprintf(&b, "\n- %s", n)
 	}

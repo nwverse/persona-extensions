@@ -23,21 +23,23 @@ import (
 
 // SaveSnapshot is one state save: what state.json (and, in the split layout, the sidecars) will hold.
 type SaveSnapshot struct {
-	st        *Store
-	seq       uint64
-	now       time.Time
-	split     *splitRuntime
-	core      *State // in-lock saves: the state.json view (tiered Done/Items and, when split, the ledger cleared)
-	head      []byte // detached saves: the encoded fields before "entries" (starting with '{')
-	tail      []byte // detached saves: the encoded fields after "entries"
-	entries   map[string]*entry.Entry
-	ledger    *State            // split: the ledger domains to write
-	base      int               // the in-memory MinReaderVersion (a split core records it in its mark)
-	dirtyBase map[string]string // State.DirtyRecordings as of the snapshot
-	hasDone   bool
-	stagedOff int64  // history staging log bytes the snapshot covers
-	frozen    uint64 // published copy-on-write generation: entries at or below it are not changed in place
-	written   bool
+	st             *Store
+	seq            uint64
+	now            time.Time
+	split          *splitRuntime
+	core           *State // in-lock saves: the state.json view (tiered Done/Items and, when split, the ledger cleared)
+	head           []byte // detached saves: the encoded fields before "entries" (starting with '{')
+	tail           []byte // detached saves: the encoded fields after "entries"
+	entries        map[string]*entry.Entry
+	ledger         *State            // split: the ledger domains to write
+	base           int               // the in-memory MinReaderVersion (a split core records it in its mark)
+	dirtyBase      map[string]string // State.DirtyRecordings as of the snapshot
+	recSnapMarkSeq map[string]uint64 // per-ID recMarkSeq at prepareSaveLocked, for safe recExtra eviction
+	recClearedSeq  map[string]uint64 // per-ID mark seqs cleared by ClearDirtyRecordingsLocked before this save
+	hasDone        bool
+	stagedOff      int64  // history staging log bytes the snapshot covers
+	frozen         uint64 // published copy-on-write generation: entries at or below it are not changed in place
+	written        bool
 }
 
 func (s *Store) nowTime() time.Time {
@@ -75,17 +77,28 @@ func (s *Store) prepareSaveLocked(detach bool) (*SaveSnapshot, error) {
 	}
 	s.syncFastSeenBeforeSaveLocked()
 	s.saveSeq++
+	var recSnapMarkSeq, recClearedSeq map[string]uint64
+	s.recMu.Lock()
+	if len(s.recMarkSeq) > 0 {
+		recSnapMarkSeq = maps.Clone(s.recMarkSeq)
+	}
+	if len(s.recClearedSeq) > 0 {
+		recClearedSeq = maps.Clone(s.recClearedSeq)
+	}
+	s.recMu.Unlock()
 	p := &SaveSnapshot{
-		st:        s,
-		seq:       s.saveSeq,
-		now:       s.nowTime(),
-		split:     s.split,
-		base:      s.S.MinReaderVersion,
-		dirtyBase: maps.Clone(s.S.DirtyRecordings),
-		hasDone:   hasDone,
-		stagedOff: s.historyStageOffset(),
-		entries:   s.S.Entries,
-		frozen:    s.publishedGen,
+		st:             s,
+		seq:            s.saveSeq,
+		now:            s.nowTime(),
+		split:          s.split,
+		base:           s.S.MinReaderVersion,
+		dirtyBase:      maps.Clone(s.S.DirtyRecordings),
+		recSnapMarkSeq: recSnapMarkSeq,
+		recClearedSeq:  recClearedSeq,
+		hasDone:        hasDone,
+		stagedOff:      s.historyStageOffset(),
+		entries:        s.S.Entries,
+		frozen:         s.publishedGen,
 	}
 	if p.dirtyBase == nil {
 		p.dirtyBase = map[string]string{}
