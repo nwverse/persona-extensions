@@ -1432,7 +1432,6 @@ func TestLoadReadOnlyLedgers_ConcurrentSharedBaseNoRaceAndGraphInit(t *testing.T
 		"disk-sess-1": {SessionClass: "agent", Last: "2026-12-10"},
 	}
 	st.S.Admitted["2026-12-10"] = []string{"disk-unit-1"}
-	st.S.Graph = &Graph{} // empty graph on disk to verify Graph.init() on read-only decode
 	if err := st.Save(); err != nil {
 		st.Unlock()
 		t.Fatal(err)
@@ -1442,6 +1441,11 @@ func TestLoadReadOnlyLedgers_ConcurrentSharedBaseNoRaceAndGraphInit(t *testing.T
 		t.Fatal(err)
 	}
 	st.Unlock()
+	// Replace ledger/graph.json with an empty JSON object so json.Unmarshal produces nil maps
+	// unless LoadReadOnlyLedgers invokes Graph.init().
+	if err := writeAtomic(splitPath(dir, LedgerGraphFile), []byte("{}\n")); err != nil {
+		t.Fatal(err)
+	}
 
 	base := &State{
 		SeenSessions: map[string]*SeenSession{
