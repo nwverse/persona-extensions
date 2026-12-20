@@ -1750,14 +1750,14 @@
   "custom-looks": {
     "en": {
       "name": "Custom Looks",
-      "description": "Five custom assistant looks to make Persona your own. After installing, pick one in Settings › Looks.",
+      "description": "Six custom assistant looks to make Persona your own. After installing, pick one in Settings › Looks.",
       "tags": [
         "Looks"
       ]
     },
     "ja": {
       "name": "カスタムルック",
-      "description": "Persona を自分好みにする5種類のオリジナルアシスタントルックです。インストール後、設定 › ルックから選べます。",
+      "description": "Persona を自分好みにする6種類のオリジナルアシスタントルックです。インストール後、設定 › ルックから選べます。",
       "tags": [
         "ルック"
       ]

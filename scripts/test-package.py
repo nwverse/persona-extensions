@@ -150,7 +150,7 @@ class LooksPackageTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         m = json.loads((tmp / 'extensions' / 'custom-looks' / manifest.NEW).read_text())
         wanted = {p for _, p, _ in manifest.referenced(m)}
-        self.assertEqual(len(wanted - {m.get('icon')}), 45)  # five looks, four avatar sizes and five dot states each
+        self.assertEqual(len(wanted - {m.get('icon')}), 54)  # six looks, four avatar sizes and five dot states each
         with tarfile.open(tmp / 'dist' / ('custom-looks-%s.tar.gz' % m['version']), 'r:gz') as t:
             files = {n.name.split('/', 1)[1] for n in t.getmembers() if n.isfile()}
         self.assertLessEqual(wanted, files)
