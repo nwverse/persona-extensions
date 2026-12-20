@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -351,8 +352,12 @@ func gatewaySessionSegments(rows []line) []segment {
 		g := segment{Key: key, Lines: lines, From: lines[0].At, To: lines[0].End,
 			Source: "官方传送门字段：Session、At、End、Text、Speaker。标题、摘要、章节为本地推导。"}
 		for _, row := range lines {
-			if row.At < g.From { g.From = row.At }
-			if row.End > g.To { g.To = row.End }
+			if row.At < g.From {
+				g.From = row.At
+			}
+			if row.End > g.To {
+				g.To = row.End
+			}
 		}
 		out = append(out, g)
 	}
