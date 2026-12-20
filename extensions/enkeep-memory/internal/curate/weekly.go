@@ -262,6 +262,13 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 	// the snapshot the post-weekly ledger map and portrait refresh read is taken with it. The release re-tiers.
 	c.St.Lock()
 	releaseCold, cerr := c.holdCold()
+	var releaseLedgers func()
+	if cerr == nil {
+		releaseLedgers, cerr = c.holdAllLedgers()
+		if cerr != nil {
+			releaseCold()
+		}
+	}
 	if cerr == nil && c.St.HasColdTier() {
 		c.Publish()
 	}
@@ -271,6 +278,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 	}
 	defer func() {
 		c.St.Lock()
+		if releaseLedgers != nil {
+			releaseLedgers()
+		}
 		releaseCold()
 		c.St.Unlock()
 	}()
@@ -1346,6 +1356,11 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 		return 0, cerr
 	}
 	defer releaseCold()
+	releaseLedgers, lerr := c.holdAllLedgers()
+	if lerr != nil {
+		return 0, lerr
+	}
+	defer releaseLedgers()
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 	pendingDrainSeq, _, _ := c.drainLiveDeltaLocked()

@@ -77,6 +77,10 @@ type ClaimsContext struct {
 	// entries) may enter MemberCache. When nil, hot entries are never cached so
 	// transient cold-decoded *entry.Entry pointers can never be pinned.
 	MemberCacheResident func(*entry.Entry) bool `json:"-"`
+	// ClaimsReadable, when non-nil, overrides c.ReadableFor(e.Evidence) so
+	// lazy-evidence states validate c.Seen against the precomputed full-evidence
+	// digest without reading the evidence sidecar on disk.
+	ClaimsReadable func(*entry.Entry, *entry.Claims) (bool, string) `json:"-"`
 }
 
 // ClaimGroupReading is one group with its computed readings.
@@ -550,7 +554,13 @@ func readEntryClaimsRaw(e *entry.Entry, c *entry.Claims, born string, ctx Claims
 		}
 	}
 	var r ClaimsReading
-	ok, why := c.ReadableFor(ev)
+	var ok bool
+	var why string
+	if ctx.ClaimsReadable != nil {
+		ok, why = ctx.ClaimsReadable(e, c)
+	} else {
+		ok, why = c.ReadableFor(ev)
+	}
 	if ok {
 		r = readClaims(c, ctx, supersede)
 	} else {

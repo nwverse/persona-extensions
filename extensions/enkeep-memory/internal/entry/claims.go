@@ -292,6 +292,12 @@ func ClaimsSeenDigest(ev []Evidence) string {
 // these evidence rows. A false result means the caller reads the entry through
 // the legacy adapter and reports the reason.
 func (c *Claims) ReadableFor(ev []Evidence) (bool, string) {
+	return c.ReadableForDigest(ClaimsSeenDigest(ev))
+}
+
+// ReadableForDigest reports whether the stored groups may be read for an entry
+// whose full evidence rows have the precomputed seenDigest (ClaimsSeenDigest).
+func (c *Claims) ReadableForDigest(seenDigest string) (bool, string) {
 	if c == nil {
 		return false, ClaimsUnreadableAbsent
 	}
@@ -301,7 +307,7 @@ func (c *Claims) ReadableFor(ev []Evidence) (bool, string) {
 	if c.V < 1 || c.V > ClaimsVersion {
 		return false, ClaimsUnreadableVersion
 	}
-	if c.Seen != ClaimsSeenDigest(ev) {
+	if c.Seen != seenDigest {
 		return false, ClaimsUnreadableSeen
 	}
 	if !c.GroupsWellFormed() {

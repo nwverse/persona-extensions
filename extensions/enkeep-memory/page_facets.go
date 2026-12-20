@@ -656,14 +656,21 @@ const fewEvidence = 3
 // peopleCardInput builds a read-only people.Input from the current snapshot state.
 // Extension UI intentionally leaves ClaimsSource nil so the user always views all of their own data.
 func (a *app) peopleCardInput(st *store.State, today string) people.Input {
+	graphMerges := graph.PersonMergesFromGraph(st)
+	if len(graphMerges) == 0 && st != nil && st.Graph == nil {
+		if gh := st.GraphHotIndex(); gh != nil {
+			graphMerges = gh.PersonMerges
+		}
+	}
 	in := people.Input{
 		Entries:     st.Entries,
 		Contacts:    st.Contacts,
 		Merges:      st.PersonMerges,
-		GraphMerges: graph.PersonMergesFromGraph(st),
+		GraphMerges: graphMerges,
 		Switches:    st.Switches,
 		Rhythm:      st.Rhythm,
 		QuoteOf:     st.QuoteOf,
+		EvidenceOf:  st.EntryEvidence,
 		QuoteHint:   st.QuoteHintLookup(),
 		Today:       today,
 		Names: func(p string) string {
@@ -1107,7 +1114,7 @@ func formatReportedAttribution(t tr, st *store.State, e *entry.Entry) string {
 	}
 	var speakers []string
 	src, day := "", ""
-	for _, ev := range e.Evidence {
+	for _, ev := range st.EntryEvidence(e) {
 		sp := strings.TrimSpace(ev.ReportedBy)
 		if sp == "" {
 			sp = strings.TrimSpace(ev.Speaker)
@@ -1330,7 +1337,7 @@ func (a *app) cardPage(t tr, st *store.State, s page, who string) *wire.View {
 					r.Subtitle = dl + " · " + r.Subtitle
 				}
 			}
-			if n := len(e.Evidence); part == entry.PartInferred && n < fewEvidence {
+			if n := st.EntryEvidenceCount(e); part == entry.PartInferred && n < fewEvidence {
 				r.Subtitle += t.f(" · 证据少（%d 条）", " · little evidence (%d)", n)
 			}
 			if part == entry.PartUserEval {
@@ -1435,8 +1442,8 @@ func (a *app) cardPage(t tr, st *store.State, s page, who string) *wire.View {
 // entryEvidence is what an entry rests on as the page shows it: its own quotes, or for a class or abstract entry (which
 // carry none of their own) the quotes of the entries under it, a level at a time.
 func entryEvidence(st *store.State, e *entry.Entry) []entry.Evidence {
-	if len(e.Evidence) > 0 {
-		return e.Evidence
+	if evs := st.EntryEvidence(e); len(evs) > 0 {
+		return evs
 	}
 	var out []entry.Evidence
 	seen := map[string]bool{e.ID: true}
@@ -1449,7 +1456,7 @@ func entryEvidence(st *store.State, e *entry.Entry) []entry.Evidence {
 				continue
 			}
 			seen[id] = true
-			out = append(out, m.Evidence...)
+			out = append(out, st.EntryEvidence(m)...)
 			next = append(next, m.Members...)
 		}
 		level = next

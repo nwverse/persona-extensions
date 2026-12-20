@@ -308,7 +308,7 @@ func (a *app) weeklySend(ctx context.Context, week string, now time.Time, force 
 	if loc == nil {
 		loc = a.c.Loc
 	}
-	st, done := a.read()
+	st, done := a.readWithLedgers(store.LedgerDomainTelemetry)
 	rep := buildWeekly(st, week, days, now.In(loc).Format("2006-01-02"), lang, loc, led)
 	done()
 	ovs := (&overview.State{}).Clone() // the overview off: its section says so, the push is still the short summary

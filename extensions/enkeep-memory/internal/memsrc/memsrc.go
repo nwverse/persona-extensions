@@ -372,6 +372,37 @@ func buildProjectSlugIndex(st *store.State) *projectSlugIndex {
 				addGraph(NormalizeProjectSlug(alias.Name), canonical)
 			}
 		}
+	} else if gh := st.GraphHotIndex(); gh != nil && len(gh.ProjectNodes) > 0 {
+		var graphOwned map[string]struct{}
+		addGraph := func(slug, canonical string) {
+			if slug == "" {
+				return
+			}
+			if prev, exists := auth[slug]; exists {
+				if _, isGraph := graphOwned[slug]; isGraph && prev != "" && prev != canonical {
+					auth[slug] = ""
+				}
+				return
+			}
+			if auth == nil {
+				auth = make(map[string]string, 16)
+			}
+			if graphOwned == nil {
+				graphOwned = make(map[string]struct{}, 16)
+			}
+			auth[slug] = canonical
+			graphOwned[slug] = struct{}{}
+		}
+		for _, n := range gh.ProjectNodes {
+			canonical := NormalizeProjectSlug(n.Name)
+			if canonical == "" {
+				continue
+			}
+			addGraph(canonical, canonical)
+			for _, alias := range n.Aliases {
+				addGraph(NormalizeProjectSlug(alias), canonical)
+			}
+		}
 	}
 	var self map[string]struct{}
 	for _, e := range st.Entries {
@@ -1463,7 +1494,7 @@ func recentExplicitCorrectionRecallResolved(st *store.State, e *entry.Entry, asO
 		}
 	}
 	hasOwnerQuote := false
-	for _, ev := range e.Evidence {
+	for _, ev := range st.EntryEvidence(e) {
 		if !isDirectOwnerQuoteRow(st, ev) {
 			continue
 		}
@@ -1557,7 +1588,7 @@ func recentLedgerCorrectionRecallBonus(st *store.State, r entry.ResidentLedgerIt
 				age = a
 			}
 		}
-		for _, ev := range e.Evidence {
+		for _, ev := range st.EntryEvidence(e) {
 			if !isDirectOwnerQuoteRow(st, ev) {
 				continue
 			}
@@ -2327,7 +2358,7 @@ func entryHasInferredProjectCandidate(e *entry.Entry) bool {
 	return hasCandidate
 }
 
-func entryHasExplicitGlobalClaims(e *entry.Entry) bool {
+func entryHasExplicitGlobalClaims(st *store.State, e *entry.Entry) bool {
 	if e == nil || e.Claims == nil || len(e.Claims.G) == 0 {
 		return false
 	}
@@ -2348,7 +2379,7 @@ func entryHasExplicitGlobalClaims(e *entry.Entry) bool {
 	if !hasGlobal {
 		return false
 	}
-	ok, _ := e.Claims.ReadableFor(e.Evidence)
+	ok, _ := st.ClaimsReadable(e, e.Claims)
 	return ok
 }
 
@@ -2513,7 +2544,7 @@ func subjectsWithCtxOpts(st *store.State, e *entry.Entry, allowRecallEnrichment 
 					visit(e.Target)
 				}
 			}
-			if !ambiguous && matchedCanonical != "" && !entryHasExplicitGlobalClaims(e) {
+			if !ambiguous && matchedCanonical != "" && !entryHasExplicitGlobalClaims(st, e) {
 				if ps := ProjectScopeSubject(matchedCanonical); ps != "" && !slices.Contains(projectScopeTags, ps) {
 					projectScopeTags = append(projectScopeTags, ps)
 				}
@@ -2607,7 +2638,7 @@ func subjectsWithCtxOpts(st *store.State, e *entry.Entry, allowRecallEnrichment 
 	}
 	// 1-hop skeleton neighbors: for entity-anchored rules and ops_runbooks, attach up to 4
 	// structural 1-hop neighbor names from the entity graph so querying a related project/person/repo surfaces the rule.
-	if st != nil && st.Graph != nil && len(entityNames) > 0 && len(regular) < MaxSubjects &&
+	if st != nil && (st.Graph != nil || st.HasGraphSkeleton()) && len(entityNames) > 0 && len(regular) < MaxSubjects &&
 		(entityAnchoredRule(e) || (e.Facet == entry.World && entry.IsSkeletonPredicate(e.Predicate)) || checkOpsRunbook()) {
 		for _, nb := range renderCtx.skeletonNeighbors(st, entityNames, 4) {
 			add(nb)
@@ -4792,7 +4823,8 @@ func smallStateFingerprint(st *store.State) uint64 {
 				hashString(h, sc.Kind)
 				hashString(h, sc.Name)
 			}
-			hashInt(h, len(e.Evidence))
+			hashInt(h, st.EntryEvidenceCount(e))
+			hashString(h, st.EntryEvidenceLazySeen(e))
 			for _, ev := range e.Evidence {
 				hashString(h, ev.Day)
 				hashString(h, ev.Source)
@@ -5430,6 +5462,19 @@ func formatBoundedPersonText(prefix string, parts []string, maxBytes int) string
 	return out
 }
 
+func personDerivedAliases(st *store.State) map[string][]entry.DerivedAlias {
+	if st == nil {
+		return nil
+	}
+	if st.Graph != nil {
+		return graph.PersonDerivedAliasesFromGraph(st)
+	}
+	if gh := st.GraphHotIndex(); gh != nil && len(gh.PersonAliases) > 0 {
+		return gh.PersonAliases
+	}
+	return nil
+}
+
 // AttachDerivedAliases returns a shallow copy of items with read-only graph DerivedAliases attached from st.
 // It NEVER mutates st, st.Contacts, Contact.Aliases, or any input item's Aliases slice.
 func AttachDerivedAliases(st *store.State, items []entry.PersonPortraitExport) []entry.PersonPortraitExport {
@@ -5438,10 +5483,7 @@ func AttachDerivedAliases(st *store.State, items []entry.PersonPortraitExport) [
 	}
 	out := make([]entry.PersonPortraitExport, len(items))
 	copy(out, items)
-	if st == nil || st.Graph == nil {
-		return out
-	}
-	byPerson := graph.PersonDerivedAliasesFromGraph(st)
+	byPerson := personDerivedAliases(st)
 	if len(byPerson) == 0 {
 		return out
 	}
@@ -6676,9 +6718,9 @@ func personPortraitPoolItems(st *store.State, items []entry.PersonPortraitExport
 
 		// Read-only DerivedAliases resolution (NEVER written back to Contact.Aliases or card merges).
 		derived := pp.DerivedAliases
-		if len(derived) == 0 && st != nil && st.Graph != nil && pp.Person != "" {
+		if len(derived) == 0 && st != nil && pp.Person != "" {
 			if !graphDerivedLoaded {
-				graphDerived = graph.PersonDerivedAliasesFromGraph(st)
+				graphDerived = personDerivedAliases(st)
 				graphDerivedLoaded = true
 			}
 			derived = graphDerived[pp.Person]

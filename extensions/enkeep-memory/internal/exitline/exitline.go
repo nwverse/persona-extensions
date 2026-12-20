@@ -1730,6 +1730,9 @@ type ClaimsSource struct {
 	// ReadingFromEntriesResolved and FoldForWireCached calls over one immutable
 	// snapshot. Leave nil for zero-value uncached behavior.
 	ReadCache *ClaimsReadCache
+	// ClaimsReadable optionally overrides entry.Claims.ReadableFor(e.Evidence)
+	// so lazy-evidence states validate Claims.Seen without disk I/O.
+	ClaimsReadable func(*entry.Entry, *entry.Claims) (bool, string)
 }
 
 // AttachCarrierAliases is the single entry point for adding resolved carrier
@@ -2086,6 +2089,9 @@ func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.E
 func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext, clearBaseCorrections bool) ResolvedReading {
 	if clearBaseCorrections {
 		base.Corrections = nil
+	}
+	if base.ClaimsReadable == nil && src != nil && src.ClaimsReadable != nil {
+		base.ClaimsReadable = src.ClaimsReadable
 	}
 	if src.EffectiveMode() != ClaimsReadOn {
 		var live []*entry.Entry

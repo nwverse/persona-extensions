@@ -27,11 +27,15 @@ import (
 )
 
 const (
-	wirePlacesCacheFile      = "wire-places-cache.json"
-	wirePlacesCacheVersion   = 1
-	wirePlacesRefreshTTL     = 6 * time.Hour
-	wirePlacesSidecarMaxAge  = 7 * 24 * time.Hour
-	wirePlacesRefreshTimeout = 30 * time.Second
+	wirePlacesCacheFile        = "wire-places-cache.json"
+	wirePlacesCacheVersion     = 1
+	wirePlacesRefreshTTL       = 6 * time.Hour
+	wirePlacesSidecarMaxAge    = 7 * 24 * time.Hour
+	wirePlacesRefreshTimeout   = 30 * time.Second
+	wirePlacesKBRefreshTimeout = 90 * time.Second
+	wirePlacesKBDebounce       = 2 * time.Second
+	wirePlacesKBBackoffBase    = 15 * time.Second
+	wirePlacesKBBackoffMax     = 5 * time.Minute
 )
 
 // ErrWireSessionPlacesUnavailable is returned when the hub does not advertise
@@ -155,18 +159,28 @@ type wirePlacesState struct {
 	indexGen       uint64
 	publishedGen   uint64
 	cancelGen      uint64
-	lastRefresh    time.Time
-	dirty          bool
-	needKB         bool
-	needConvs      bool
-	running        bool
-	closed         bool
-	cancel         context.CancelFunc
-	doneCh         chan struct{}
-	wg             sync.WaitGroup
-	sessionFetcher WireSessionPlacesFetcher
-	fetchConvs     func(ctx context.Context) ([]convsrc.ConversationPlace, error)
-	fetchProjects  func(ctx context.Context) ([]entry.KBProject, error)
+	lastRefresh     time.Time
+	dirty           bool
+	needKB          bool
+	needConvs       bool
+	running         bool
+	closed          bool
+	cancel          context.CancelFunc
+	doneCh          chan struct{}
+	wakeCh          chan struct{}
+	wg              sync.WaitGroup
+	kbFailCount     int
+	kbNextAllowed   time.Time
+	kbLastEnd       time.Time
+	kbDebounceUntil time.Time
+	kbDebounce      time.Duration
+	kbBackoffBase   time.Duration
+	kbBackoffMax    time.Duration
+	kbTimeout       time.Duration
+	convTimeout     time.Duration
+	sessionFetcher  WireSessionPlacesFetcher
+	fetchConvs      func(ctx context.Context) ([]convsrc.ConversationPlace, error)
+	fetchProjects   func(ctx context.Context) ([]entry.KBProject, error)
 	// saveSidecar writes wire-places-cache.json; production leaves this nil
 	// (defaulting to saveWirePlacesSidecar) and only tests override it.
 	saveSidecar func(dir string, sc *wirePlacesSidecar) error
@@ -608,11 +622,17 @@ func (a *app) scheduleWirePlacesRefresh(_ string, refreshKB bool) {
 	a.wirePlaces.dirty = true
 	if hasKBWork {
 		a.wirePlaces.needKB = true
+		debounce := a.wirePlacesKBDebounceLocked()
+		now := time.Now()
+		if debounce > 0 && (a.wirePlaces.running || (!a.wirePlaces.kbLastEnd.IsZero() && now.Sub(a.wirePlaces.kbLastEnd) < debounce)) {
+			a.wirePlaces.kbDebounceUntil = now.Add(debounce)
+		}
 	}
 	if hasConvsWork {
 		a.wirePlaces.needConvs = true
 	}
 	if a.wirePlaces.running {
+		a.signalWirePlacesWakeLocked()
 		a.wirePlaces.mu.Unlock()
 		return
 	}
@@ -621,6 +641,67 @@ func (a *app) scheduleWirePlacesRefresh(_ string, refreshKB bool) {
 	a.wirePlaces.mu.Unlock()
 
 	go a.runWirePlacesRefreshWorker()
+}
+
+func (a *app) wirePlacesKBDebounceLocked() time.Duration {
+	if a.wirePlaces.kbDebounce > 0 {
+		return a.wirePlaces.kbDebounce
+	}
+	if a.wirePlaces.kbDebounce < 0 {
+		return 0
+	}
+	return wirePlacesKBDebounce
+}
+
+func (a *app) wirePlacesKBTimeoutLocked() time.Duration {
+	if a.wirePlaces.kbTimeout > 0 {
+		return a.wirePlaces.kbTimeout
+	}
+	return wirePlacesKBRefreshTimeout
+}
+
+func (a *app) wirePlacesConvTimeoutLocked() time.Duration {
+	if a.wirePlaces.convTimeout > 0 {
+		return a.wirePlaces.convTimeout
+	}
+	return wirePlacesRefreshTimeout
+}
+
+func wirePlacesKBBackoff(failCount int, base, maxDelay time.Duration) time.Duration {
+	if failCount <= 0 {
+		return 0
+	}
+	if base <= 0 {
+		base = wirePlacesKBBackoffBase
+	}
+	if maxDelay <= 0 {
+		maxDelay = wirePlacesKBBackoffMax
+	}
+	var d time.Duration
+	switch failCount {
+	case 1:
+		d = base
+	case 2:
+		d = 2 * base
+	case 3:
+		d = 4 * base
+	default:
+		d = maxDelay
+	}
+	if d > maxDelay {
+		return maxDelay
+	}
+	return d
+}
+
+func (a *app) signalWirePlacesWakeLocked() {
+	if a.wirePlaces.wakeCh == nil {
+		a.wirePlaces.wakeCh = make(chan struct{}, 1)
+	}
+	select {
+	case a.wirePlaces.wakeCh <- struct{}{}:
+	default:
+	}
 }
 
 func (a *app) notifyWirePlacesDoneLocked() {
@@ -641,21 +722,63 @@ func (a *app) runWirePlacesRefreshWorker() {
 			a.wirePlaces.mu.Unlock()
 			return
 		}
-		needKB := a.wirePlaces.needKB
+		if a.wirePlaces.wakeCh == nil {
+			a.wirePlaces.wakeCh = make(chan struct{}, 1)
+		}
+		wakeCh := a.wirePlaces.wakeCh
+		now := time.Now()
+		kbReady := true
+		var waitUntil time.Time
+		if a.wirePlaces.needKB {
+			if now.Before(a.wirePlaces.kbDebounceUntil) {
+				waitUntil = a.wirePlaces.kbDebounceUntil
+				kbReady = false
+			}
+			if now.Before(a.wirePlaces.kbNextAllowed) && a.wirePlaces.kbNextAllowed.After(waitUntil) {
+				waitUntil = a.wirePlaces.kbNextAllowed
+				kbReady = false
+			}
+		}
+		if a.wirePlaces.needKB && !kbReady && !a.wirePlaces.needConvs {
+			waitDur := time.Until(waitUntil)
+			a.wirePlaces.mu.Unlock()
+			if waitDur > 0 {
+				timer := time.NewTimer(waitDur)
+				select {
+				case <-timer.C:
+				case <-wakeCh:
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+				}
+			}
+			continue
+		}
+		needKB := a.wirePlaces.needKB && kbReady
 		needConvs := a.wirePlaces.needConvs
 		startProjGen := a.wirePlaces.stateProjGen
 		passCancelGen := a.wirePlaces.cancelGen
-		a.wirePlaces.dirty = false
-		a.wirePlaces.needKB = false
-		a.wirePlaces.needConvs = false
+		if needKB {
+			a.wirePlaces.needKB = false
+			a.wirePlaces.kbDebounceUntil = time.Time{}
+		}
+		if needConvs {
+			a.wirePlaces.needConvs = false
+		}
+		a.wirePlaces.dirty = a.wirePlaces.needKB || a.wirePlaces.needConvs
 		fetchConvs := a.wirePlaces.fetchConvs
 		fetchProjects := a.wirePlaces.fetchProjects
 		sessionFetcher := a.wireSessionPlacesFetcherLocked()
-		ctx, cancel := context.WithTimeout(context.Background(), wirePlacesRefreshTimeout)
+		kbTimeout := a.wirePlacesKBTimeoutLocked()
+		convTimeout := a.wirePlacesConvTimeoutLocked()
+		workerCtx, cancel := context.WithCancel(context.Background())
 		a.wirePlaces.cancel = cancel
 		a.wirePlaces.mu.Unlock()
 
-		a.executeWirePlacesRefresh(ctx, needKB, needConvs, startProjGen, passCancelGen, fetchConvs, fetchProjects, sessionFetcher)
+		a.executeWirePlacesRefresh(workerCtx, needKB, needConvs, kbTimeout, convTimeout, startProjGen, passCancelGen, fetchConvs, fetchProjects, sessionFetcher)
 		cancel()
 
 		a.wirePlaces.mu.Lock()
@@ -671,49 +794,80 @@ func (a *app) runWirePlacesRefreshWorker() {
 }
 
 func (a *app) executeWirePlacesRefresh(
-	ctx context.Context,
+	workerCtx context.Context,
 	needKB bool,
 	needConvs bool,
+	kbTimeout time.Duration,
+	convTimeout time.Duration,
 	startProjGen uint64,
 	passCancelGen uint64,
 	fetchConvs func(context.Context) ([]convsrc.ConversationPlace, error),
 	fetchProjects func(context.Context) ([]entry.KBProject, error),
 	sessionFetcher WireSessionPlacesFetcher,
 ) {
-	if a.isClosed() || ctx.Err() != nil {
+	if a.isClosed() || workerCtx.Err() != nil {
 		return
 	}
 
 	var refreshedProjects []entry.KBProject
 	kbLoaded := false
 	if needKB {
+		kbCtx, kbCancel := context.WithTimeout(workerCtx, kbTimeout)
 		var err error
 		if fetchProjects != nil {
-			refreshedProjects, err = fetchProjects(ctx)
+			refreshedProjects, err = fetchProjects(kbCtx)
 		} else if a.c != nil && a.c.Src != nil {
-			refreshedProjects, err = a.c.RefreshKBProjects(ctx)
+			refreshedProjects, err = a.c.RefreshKBProjects(kbCtx)
 		}
+		kbTimedOut := errors.Is(err, context.DeadlineExceeded) || errors.Is(kbCtx.Err(), context.DeadlineExceeded)
+		kbCancel()
 		if err != nil {
-			if ctx.Err() == nil {
-				a.logf("enkeep-memory: wire places KB project refresh: %v", err)
+			if workerCtx.Err() == nil && !a.isClosed() {
+				a.wirePlaces.mu.Lock()
+				a.wirePlaces.kbFailCount++
+				backoff := wirePlacesKBBackoff(a.wirePlaces.kbFailCount, a.wirePlaces.kbBackoffBase, a.wirePlaces.kbBackoffMax)
+				now := time.Now()
+				a.wirePlaces.kbLastEnd = now
+				a.wirePlaces.kbNextAllowed = now.Add(backoff)
+				a.wirePlaces.mu.Unlock()
+				if kbTimedOut {
+					a.logf("enkeep-memory: wire_places: KB project refresh timed out after %s (next retry backoff %s): %v", kbTimeout, backoff, err)
+				} else {
+					a.logf("enkeep-memory: wire_places: KB project refresh failed (next retry backoff %s): %v", backoff, err)
+				}
 			}
 		} else if fetchProjects != nil || (a.c != nil && a.c.Src != nil) {
 			kbLoaded = true
+			a.wirePlaces.mu.Lock()
+			a.wirePlaces.kbFailCount = 0
+			a.wirePlaces.kbNextAllowed = time.Time{}
+			a.wirePlaces.kbLastEnd = time.Now()
+			a.wirePlaces.mu.Unlock()
 		}
 	}
 
 	var convPlaces []convsrc.ConversationPlace
 	convsLoaded := false
+	var convCtx context.Context
+	var convCancel context.CancelFunc
+	if needConvs {
+		convCtx, convCancel = context.WithTimeout(workerCtx, convTimeout)
+		defer convCancel()
+	}
 	if needConvs && (fetchConvs != nil || a.hub != nil) {
 		var err error
 		if fetchConvs != nil {
-			convPlaces, err = fetchConvs(ctx)
+			convPlaces, err = fetchConvs(convCtx)
 		} else {
-			convPlaces, err = convsrc.Hub{H: a.hub}.ConversationPlaces(ctx, time.Time{})
+			convPlaces, err = convsrc.Hub{H: a.hub}.ConversationPlaces(convCtx, time.Time{})
 		}
 		if err != nil {
-			if ctx.Err() == nil && !errors.Is(err, convsrc.ErrNoAccess) {
-				a.logf("enkeep-memory: wire places conversation refresh: %v", err)
+			if workerCtx.Err() == nil && !a.isClosed() && !errors.Is(err, convsrc.ErrNoAccess) {
+				if errors.Is(err, context.DeadlineExceeded) || errors.Is(convCtx.Err(), context.DeadlineExceeded) {
+					a.logf("enkeep-memory: wire_places: conversation refresh timed out after %s: %v", convTimeout, err)
+				} else {
+					a.logf("enkeep-memory: wire_places: conversation refresh: %v", err)
+				}
 			}
 		} else {
 			convsLoaded = true
@@ -737,10 +891,14 @@ func (a *app) executeWirePlacesRefresh(
 	var sessionPlaces map[string]memsrc.WireSessionPlace
 	sessionsLoaded := false
 	if wantSessions && len(sessionIDs) > 0 {
-		got, err := sessionFetcher.FetchSessionPlaces(ctx, sessionIDs)
+		got, err := sessionFetcher.FetchSessionPlaces(convCtx, sessionIDs)
 		if err != nil {
-			if ctx.Err() == nil && !errors.Is(err, ErrWireSessionPlacesUnavailable) {
-				a.logf("enkeep-memory: wire places session refresh: %v", err)
+			if workerCtx.Err() == nil && !a.isClosed() && !errors.Is(err, ErrWireSessionPlacesUnavailable) {
+				if errors.Is(err, context.DeadlineExceeded) || errors.Is(convCtx.Err(), context.DeadlineExceeded) {
+					a.logf("enkeep-memory: wire_places: session refresh timed out after %s: %v", convTimeout, err)
+				} else {
+					a.logf("enkeep-memory: wire_places: session refresh: %v", err)
+				}
 			}
 		} else {
 			sessionPlaces = got
@@ -748,7 +906,7 @@ func (a *app) executeWirePlacesRefresh(
 		}
 	}
 
-	if a.isClosed() || ctx.Err() != nil {
+	if a.isClosed() || workerCtx.Err() != nil {
 		return
 	}
 
@@ -761,7 +919,7 @@ func (a *app) executeWirePlacesRefresh(
 	var gen uint64
 
 	a.wirePlaces.mu.Lock()
-	if a.wirePlaces.closed || a.wirePlaces.cancelGen != passCancelGen || ctx.Err() != nil {
+	if a.wirePlaces.closed || a.wirePlaces.cancelGen != passCancelGen || workerCtx.Err() != nil {
 		a.wirePlaces.mu.Unlock()
 		return
 	}
@@ -838,7 +996,7 @@ func (a *app) executeWirePlacesRefresh(
 		a.wirePlaces.saveMu.Lock()
 		active, _ := a.wireApplicabilityFlags()
 		a.wirePlaces.mu.Lock()
-		stillValid := !a.wirePlaces.closed && a.wirePlaces.cancelGen == passCancelGen && ctx.Err() == nil
+		stillValid := !a.wirePlaces.closed && a.wirePlaces.cancelGen == passCancelGen && workerCtx.Err() == nil
 		saveFn := a.wirePlaces.saveSidecar
 		a.wirePlaces.mu.Unlock()
 		if active && stillValid && !a.isClosed() {
@@ -969,11 +1127,13 @@ func (a *app) cancelWirePlacesRefresh() {
 	a.wirePlaces.dirty = false
 	a.wirePlaces.needKB = false
 	a.wirePlaces.needConvs = false
+	a.wirePlaces.kbDebounceUntil = time.Time{}
 	a.wirePlaces.cancelGen++
 	if a.wirePlaces.cancel != nil {
 		a.wirePlaces.cancel()
 		a.wirePlaces.cancel = nil
 	}
+	a.signalWirePlacesWakeLocked()
 	a.notifyWirePlacesDoneLocked()
 	a.wirePlaces.mu.Unlock()
 
@@ -990,11 +1150,13 @@ func (a *app) beginCloseWirePlaces() {
 	a.wirePlaces.dirty = false
 	a.wirePlaces.needKB = false
 	a.wirePlaces.needConvs = false
+	a.wirePlaces.kbDebounceUntil = time.Time{}
 	a.wirePlaces.cancelGen++
 	if a.wirePlaces.cancel != nil {
 		a.wirePlaces.cancel()
 		a.wirePlaces.cancel = nil
 	}
+	a.signalWirePlacesWakeLocked()
 	a.notifyWirePlacesDoneLocked()
 	a.wirePlaces.mu.Unlock()
 }

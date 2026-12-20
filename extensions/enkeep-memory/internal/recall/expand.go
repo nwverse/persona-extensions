@@ -188,7 +188,13 @@ func graphSnapshotCounts(g *store.Graph) (nodes, assertions, merges, undone, arc
 }
 
 func getSkeletonIdx(st *store.State) *skeletonIdx {
-	if st == nil || st.Graph == nil {
+	if st == nil {
+		return nil
+	}
+	if st.Graph == nil {
+		if pre, ok := st.GraphSkeleton().(*SkeletonLookup); ok && pre != nil {
+			return pre.idx
+		}
 		return nil
 	}
 	g := st.Graph
@@ -524,6 +530,17 @@ func NewSkeletonLookup(st *store.State) *SkeletonLookup {
 	if idx == nil {
 		return nil
 	}
+	return &SkeletonLookup{idx: idx}
+}
+
+// NewDetachedSkeletonLookup builds a standalone 1-hop skeleton index from g without retaining any
+// pointer back to g, so the raw *store.Graph node/assertion maps can be released and garbage-collected.
+func NewDetachedSkeletonLookup(g *store.Graph) *SkeletonLookup {
+	if g == nil || (len(g.Nodes) == 0 && len(g.Assertions) == 0) {
+		return nil
+	}
+	idx := buildSkeletonIdx(g, 0, true, len(g.Nodes), len(g.Assertions), len(g.Merges), 0, 0)
+	idx.g = nil
 	return &SkeletonLookup{idx: idx}
 }
 
@@ -1213,8 +1230,9 @@ func UserQuotesWith(st *store.State, e *entry.Entry, limit int) []string {
 	}
 	var out []string
 	seen := map[string]bool{}
-	for i := len(e.Evidence) - 1; i >= 0 && len(out) < limit; i-- {
-		ev := e.Evidence[i]
+	evList := st.EntryEvidence(e)
+	for i := len(evList) - 1; i >= 0 && len(out) < limit; i-- {
+		ev := evList[i]
 		if ev.Who != entry.WhoSelf || entry.IsExcludedOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 			continue
 		}

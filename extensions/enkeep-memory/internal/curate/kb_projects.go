@@ -20,6 +20,7 @@ const (
 	kbProjectsFullReconcileAge = 7 * 24 * time.Hour
 	kbProjectsInitialWorkers   = 6
 	kbProjectsReducedWorkers   = 2
+	kbProjectsTargetedMax      = 8
 	kbProjectsGetTimeout       = 15 * time.Second
 	kbProjectsTripErrors       = 3
 	kbProjectsBackoffBase      = 200 * time.Millisecond
@@ -94,7 +95,7 @@ func (c *Curator) MarkKBProjectsDirty(id string) {
 
 // kbProjects returns the projects used by exit compilation. A failed list read falls back to the last state list.
 func (c *Curator) kbProjects(ctx context.Context) []entry.KBProject {
-	out, _ := c.fetchKBProjects(ctx, false, true)
+	out, _ := c.fetchKBProjects(ctx, false, true, "exits")
 	if out == nil {
 		return c.lastProjects()
 	}
@@ -105,7 +106,18 @@ func (c *Curator) kbProjects(ctx context.Context) []entry.KBProject {
 // the list or an entity read fails, matching the background refresher's all-or-nothing contract. The caller applies
 // the returned projects to its own index, so this path does not invoke OnKBProjects a second time.
 func (c *Curator) RefreshKBProjects(ctx context.Context) ([]entry.KBProject, error) {
-	return c.fetchKBProjects(ctx, true, false)
+	return c.fetchKBProjects(ctx, true, false, "wire_places")
+}
+
+func kbCacheFullDue(fullAt string, now time.Time) bool {
+	if fullAt == "" {
+		return true
+	}
+	t, err := time.Parse(time.RFC3339Nano, fullAt)
+	if err != nil {
+		return true
+	}
+	return !now.Before(t.Add(kbProjectsFullReconcileAge))
 }
 
 type kbGetJob struct {
@@ -121,7 +133,10 @@ type kbGetOutcome struct {
 	notFound bool
 }
 
-func (c *Curator) fetchKBProjects(ctx context.Context, strict, notify bool) ([]entry.KBProject, error) {
+func (c *Curator) fetchKBProjects(ctx context.Context, strict, notify bool, logPrefix string) ([]entry.KBProject, error) {
+	if logPrefix == "" {
+		logPrefix = "exits"
+	}
 	if c.Src == nil {
 		if strict {
 			return nil, nil
@@ -129,23 +144,9 @@ func (c *Curator) fetchKBProjects(ctx context.Context, strict, notify bool) ([]e
 		return c.lastProjects(), nil
 	}
 	src := c.src(ctx)
-	es, err := src.List(ctx, "projects")
-	if err != nil {
-		c.logf("exits: knowledge-base projects not read: %v", err)
-		if strict {
-			return nil, err
-		}
-		return c.lastProjects(), nil
-	}
-	if cerr := ctx.Err(); cerr != nil {
-		if strict {
-			return nil, cerr
-		}
-		return c.lastProjects(), nil
-	}
-
 	now := c.now().UTC()
 	nowText := now.Format(time.RFC3339Nano)
+
 	c.kbMu.Lock()
 	rt := c.kbRuntimeLocked()
 	snapshot := make(map[string]store.KBProjectCacheEntry, len(rt.entries))
@@ -157,7 +158,47 @@ func (c *Curator) fetchKBProjects(ctx context.Context, strict, notify bool) ([]e
 		dirty[id] = struct{}{}
 	}
 	dirtyAll := rt.dirtyAll
+	fullAt := rt.fullAt
 	epoch := rt.epoch
+	c.kbMu.Unlock()
+
+	// Targeted fast path: when the cache is warm (within the 7-day full reconcile window) and only a small set
+	// of explicit project ids changed, fetch those ids directly via kb.get without issuing a full kb.list("projects").
+	if !dirtyAll && len(dirty) > 0 && len(dirty) <= kbProjectsTargetedMax && len(snapshot) > 0 && !kbCacheFullDue(fullAt, now) {
+		if projects, handled, err := c.fetchKBProjectsTargeted(ctx, src, nowText, snapshot, dirty, epoch, strict, notify, logPrefix); handled {
+			return projects, err
+		}
+	}
+
+	es, err := src.List(ctx, "projects")
+	if err != nil {
+		if !strict {
+			c.logf("%s: knowledge-base projects not read: %v", logPrefix, err)
+			return c.lastProjects(), nil
+		}
+		return nil, err
+	}
+	if cerr := ctx.Err(); cerr != nil {
+		if !strict {
+			c.logf("%s: knowledge-base projects not read: %v", logPrefix, cerr)
+			return c.lastProjects(), nil
+		}
+		return nil, cerr
+	}
+
+	// Re-snapshot cache state after List in case concurrent MarkKBProjectsDirty calls arrived.
+	c.kbMu.Lock()
+	rt = c.kbRuntimeLocked()
+	snapshot = make(map[string]store.KBProjectCacheEntry, len(rt.entries))
+	for id, ce := range rt.entries {
+		snapshot[id] = ce
+	}
+	dirty = make(map[string]struct{}, len(rt.dirty))
+	for id := range rt.dirty {
+		dirty[id] = struct{}{}
+	}
+	dirtyAll = rt.dirtyAll
+	epoch = rt.epoch
 	c.kbMu.Unlock()
 
 	out := make([]entry.KBProject, len(es))
@@ -185,10 +226,11 @@ func (c *Curator) fetchKBProjects(ctx context.Context, strict, notify bool) ([]e
 	stats := kbProjectsFetchStats{Listed: len(es), CacheHits: hits, Gets: len(jobs)}
 	outcomes := c.getKBProjectDetails(ctx, src, jobs, &stats)
 	if cerr := ctx.Err(); cerr != nil {
-		if strict {
-			return nil, cerr
+		if !strict {
+			c.logf("%s: knowledge-base projects not read: %v", logPrefix, cerr)
+			return c.lastProjects(), nil
 		}
-		return c.lastProjects(), nil
+		return nil, cerr
 	}
 
 	byIdx := make(map[int]kbGetOutcome, len(outcomes))
@@ -301,6 +343,143 @@ func (c *Curator) fetchKBProjects(ctx context.Context, strict, notify bool) ([]e
 		return nil, firstErr
 	}
 	return projects, nil
+}
+
+// fetchKBProjectsTargeted refreshes only the small set of dirty project ids via direct kb.get calls,
+// avoiding a full kb.list("projects") scan when the cache is warm. It returns handled=false only if a
+// brand-new project returned no name in its metadata and requires a list pass to resolve its name.
+func (c *Curator) fetchKBProjectsTargeted(
+	ctx context.Context,
+	src kbsrc.Source,
+	nowText string,
+	snapshot map[string]store.KBProjectCacheEntry,
+	dirty map[string]struct{},
+	epoch uint64,
+	strict, notify bool,
+	logPrefix string,
+) ([]entry.KBProject, bool, error) {
+	dirtyIDs := make([]string, 0, len(dirty))
+	for id := range dirty {
+		dirtyIDs = append(dirtyIDs, id)
+	}
+	sort.Strings(dirtyIDs)
+
+	jobs := make([]kbGetJob, 0, len(dirtyIDs))
+	hits := len(snapshot)
+	for i, id := range dirtyIDs {
+		ce, existed := snapshot[id]
+		if existed && hits > 0 {
+			hits--
+		}
+		jobs = append(jobs, kbGetJob{
+			idx:       i,
+			listEntry: wire.KBEntry{Kind: "projects", ID: id, Name: ce.Name},
+			listAt:    ce.ListUpdatedAt,
+		})
+	}
+	stats := kbProjectsFetchStats{Listed: 0, CacheHits: hits, Gets: len(jobs)}
+	outcomes := c.getKBProjectDetails(ctx, src, jobs, &stats)
+	if cerr := ctx.Err(); cerr != nil {
+		if !strict {
+			c.logf("%s: knowledge-base projects not read: %v", logPrefix, cerr)
+			return c.lastProjects(), true, nil
+		}
+		return nil, true, cerr
+	}
+
+	byIdx := make(map[int]kbGetOutcome, len(outcomes))
+	for _, oc := range outcomes {
+		byIdx[oc.idx] = oc
+	}
+	updates := make(map[string]store.KBProjectCacheEntry, len(outcomes))
+	succeeded := make(map[string]bool, len(outcomes))
+	missing := make(map[string]bool)
+	failures := 0
+	var firstErr error
+	for _, job := range jobs {
+		oc, ok := byIdx[job.idx]
+		if !ok {
+			continue
+		}
+		id := job.listEntry.ID
+		if oc.err == nil {
+			name := strings.TrimSpace(oc.meta.Name)
+			if name == "" {
+				name = job.listEntry.Name
+			}
+			if name == "" {
+				// New project without name in metadata: fall back to a full List pass.
+				return nil, false, nil
+			}
+			succeeded[id] = true
+			updates[id] = store.KBProjectCacheEntry{
+				ID:            id,
+				Name:          name,
+				Aliases:       slices.Clone(oc.meta.Aliases),
+				Dirs:          slices.Clone(oc.meta.Dirs),
+				MergedInto:    oc.meta.MergedInto,
+				ListUpdatedAt: job.listAt,
+				FetchedAt:     nowText,
+			}
+			continue
+		}
+		if oc.notFound {
+			succeeded[id] = true
+			missing[id] = true
+			continue
+		}
+		failures++
+		if firstErr == nil {
+			firstErr = oc.err
+		}
+	}
+	stats.Failures = failures
+
+	c.kbMu.Lock()
+	rt := c.kbRuntimeLocked()
+	next := make(map[string]store.KBProjectCacheEntry, len(rt.entries)+len(updates))
+	for id, ce := range rt.entries {
+		next[id] = ce
+	}
+	for id, ce := range updates {
+		next[id] = ce
+	}
+	for id := range missing {
+		delete(next, id)
+	}
+	rt.entries = next
+	if rt.epoch == epoch {
+		for id := range succeeded {
+			delete(rt.dirty, id)
+		}
+	}
+	rt.stats = stats
+	cache := kbCacheValue(rt.fullAt, next)
+	c.kbMu.Unlock()
+
+	ids := make([]string, 0, len(next))
+	for id := range next {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	projects := make([]entry.KBProject, 0, len(ids))
+	for _, id := range ids {
+		ce := next[id]
+		if ce.MergedInto != "" || ce.ID == "" {
+			continue
+		}
+		projects = append(projects, kbProjectFromCache(ce.ID, ce.Name, ce))
+	}
+	if c.St != nil && c.St.Dir != "" {
+		c.persistKBProjects(cache)
+	}
+	if notify && failures == 0 && c.OnKBProjects != nil && ctx.Err() == nil {
+		c.OnKBProjects(cloneKBProjectList(projects))
+	}
+	if strict && firstErr != nil {
+		return nil, true, firstErr
+	}
+	return projects, true, nil
 }
 
 // persistKBProjects updates only the performance cache. Outside a transaction it preserves the ledger's

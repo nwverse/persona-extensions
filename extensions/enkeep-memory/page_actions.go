@@ -645,6 +645,11 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 						changedRightIDs = append(changedRightIDs, id)
 					}
 				case strings.HasPrefix(k, "s:"):
+					if a.c != nil && a.c.St != nil && a.c.St.LazyLedgersActive() {
+						if err := a.c.St.AcquireLedger(store.LedgerDomainTelemetry); err == nil {
+							defer a.c.St.ReleaseLedger(store.LedgerDomainTelemetry)
+						}
+					}
 					for _, chk := range st.SpeakerChecks {
 						if speakerKey(chk) == k {
 							if err := c.MarkSpeakerCheck(chk.Ref, chk.Day, chk.N, v); err != nil {

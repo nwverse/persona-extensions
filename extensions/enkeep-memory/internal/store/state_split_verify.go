@@ -164,16 +164,8 @@ func verifySplitStateStreamingWith(dir, pendingPath string, now time.Time, opts 
 		return nil, errors.New("state split: the core has no split mark")
 	}
 	mark := coreState.splitMark
-	if mark.Schema != SplitSchemaVersion {
-		return nil, fmt.Errorf("state split: core mark schema %d (want %d)", mark.Schema, SplitSchemaVersion)
-	}
-	if mark.Seq != man.Seq {
-		return nil, fmt.Errorf("state split: core mark seq %d != manifest seq %d", mark.Seq, man.Seq)
-	}
-	if mark.EvidenceGen != man.Evidence.Gen || mark.EvidenceBytes != man.Evidence.Bytes || mark.EvidenceEntries != man.Evidence.Entries {
-		return nil, fmt.Errorf("state split: core mark evidence (gen=%d bytes=%d entries=%d) != manifest (gen=%d bytes=%d entries=%d)",
-			mark.EvidenceGen, mark.EvidenceBytes, mark.EvidenceEntries,
-			man.Evidence.Gen, man.Evidence.Bytes, man.Evidence.Entries)
+	if err := validateCoreMarkAgainstManifest(mark, man); err != nil {
+		return nil, err
 	}
 	if err := evCur.finish(mark.EvidenceEntries); err != nil {
 		return nil, err
@@ -183,6 +175,16 @@ func verifySplitStateStreamingWith(dir, pendingPath string, now time.Time, opts 
 
 	// Compute CoreSHA256 identically to ComputeSplitFingerprint, then release coreState before reading ledgers.
 	coreDirty := coreState.DirtyRecordings
+	coreInline := &State{
+		Rejections:    coreState.Rejections,
+		Proposals:     coreState.Proposals,
+		Digests:       coreState.Digests,
+		Usage:         coreState.Usage,
+		Funnel:        coreState.Funnel,
+		Samples:       coreState.Samples,
+		Readings:      coreState.Readings,
+		SpeakerChecks: coreState.SpeakerChecks,
+	}
 	coreState.MinReaderVersion = mark.BaseMinReaderVersion
 	coreState.splitMark = nil
 	coreState.init(now)
@@ -198,27 +200,54 @@ func verifySplitStateStreamingWith(dir, pendingPath string, now time.Time, opts 
 	fp.CoreSHA256 = splitSHA256Hex(cb)
 	coreState = nil
 
-	if err := verifySplitLedgersStreaming(dir, man, now, coreDirty, fp, opts); err != nil {
+	if err := verifySplitLedgersStreaming(dir, man, now, coreDirty, coreInline, fp, opts); err != nil {
 		return nil, err
 	}
 	return fp, nil
 }
 
+// validateCoreMarkAgainstManifest cross-checks state.json's split_core mark against split-manifest.json
+// so neither the sorted streaming path nor the unsorted fallback can accept mismatched sequence numbers
+// or evidence generations/lengths/entry counts.
+func validateCoreMarkAgainstManifest(mark *splitCoreMark, man *SplitManifest) error {
+	if mark == nil {
+		return errors.New("state split: no split_core mark")
+	}
+	if man == nil {
+		return fmt.Errorf("state split: %s is missing", SplitManifestName)
+	}
+	if mark.Schema != SplitSchemaVersion {
+		return fmt.Errorf("state split: core mark schema %d (want %d)", mark.Schema, SplitSchemaVersion)
+	}
+	if man.SchemaVersion != SplitSchemaVersion {
+		return fmt.Errorf("state split: manifest schema %d is not supported (want %d)", man.SchemaVersion, SplitSchemaVersion)
+	}
+	if mark.Seq != man.Seq {
+		return fmt.Errorf("state split: core mark seq %d != manifest seq %d", mark.Seq, man.Seq)
+	}
+	if mark.EvidenceGen != man.Evidence.Gen || mark.EvidenceBytes != man.Evidence.Bytes || mark.EvidenceEntries != man.Evidence.Entries {
+		return fmt.Errorf("state split: core mark evidence (gen=%d bytes=%d entries=%d) != manifest (gen=%d bytes=%d entries=%d)",
+			mark.EvidenceGen, mark.EvidenceBytes, mark.EvidenceEntries,
+			man.Evidence.Gen, man.Evidence.Bytes, man.Evidence.Entries)
+	}
+	return nil
+}
+
 // verifySplitStateUnsortedFallback handles split cores whose entries map was not written in sorted key order
-// (e.g. legacy or externally generated files) while still enforcing manifest, evidence, and run-report checks.
+// (e.g. legacy or externally generated files) while still enforcing manifest, evidence, core-mark, and run-report checks.
 func verifySplitStateUnsortedFallback(dir, pendingPath string, now time.Time, man *SplitManifest, opts splitVerifyOptions) (*SplitFingerprint, error) {
 	if err := ctxErr(opts.ctx); err != nil {
 		return nil, err
 	}
+	st, err := loadSplitStateFileChecked(dir, pendingPath, now, man)
+	if err != nil {
+		return nil, err
+	}
 	dummyFP := &SplitFingerprint{Ledger: map[string]string{}}
-	if err := verifySplitLedgersStreaming(dir, man, now, nil, dummyFP, opts); err != nil {
+	if err := verifySplitLedgersStreaming(dir, man, now, nil, st, dummyFP, opts); err != nil {
 		return nil, err
 	}
 	if err := verifyEvidenceFileIntegrity(dir, man.Evidence); err != nil {
-		return nil, err
-	}
-	st, err := loadSplitStateFile(dir, pendingPath, now)
-	if err != nil {
 		return nil, err
 	}
 	return ComputeSplitFingerprint(st, now, nil)
@@ -361,7 +390,7 @@ func skipJSONMapStream(dec *json.Decoder, ctx context.Context) error {
 	return err
 }
 
-func verifySplitLedgersStreaming(dir string, man *SplitManifest, now time.Time, coreDirty map[string]string, fp *SplitFingerprint, opts splitVerifyOptions) error {
+func verifySplitLedgersStreaming(dir string, man *SplitManifest, now time.Time, coreDirty map[string]string, coreInline *State, fp *SplitFingerprint, opts splitVerifyOptions) error {
 	readChecked := func(rel string) ([]byte, error) {
 		raw, err := os.ReadFile(splitPath(dir, rel))
 		if err != nil {
@@ -416,13 +445,35 @@ func verifySplitLedgersStreaming(dir string, man *SplitManifest, now time.Time, 
 		if err := ctxErr(opts.ctx); err != nil {
 			return err
 		}
-		raw, err := readChecked(d.file)
-		if err != nil {
-			return err
-		}
-		tmp := &State{}
-		if err := d.decode(raw, tmp, dir); err != nil {
-			return fmt.Errorf("state split: %s: %w", d.file, err)
+		var tmp *State
+		if _, inMan := man.Files[d.file]; !inMan && d.optionalInV3 {
+			// Earlier schema-3 split state where this domain remained inline in state.json.
+			tmp = &State{}
+			if coreInline != nil {
+				switch d.file {
+				case LedgerRejectionsFile:
+					tmp.Rejections = coreInline.Rejections
+				case LedgerProposalsFile:
+					tmp.Proposals = coreInline.Proposals
+				case LedgerDigestsFile:
+					tmp.Digests = coreInline.Digests
+				case LedgerTelemetryFile:
+					tmp.Usage = coreInline.Usage
+					tmp.Funnel = coreInline.Funnel
+					tmp.Samples = coreInline.Samples
+					tmp.Readings = coreInline.Readings
+					tmp.SpeakerChecks = coreInline.SpeakerChecks
+				}
+			}
+		} else {
+			raw, err := readChecked(d.file)
+			if err != nil {
+				return err
+			}
+			tmp = &State{}
+			if err := d.decode(raw, tmp, dir); err != nil {
+				return fmt.Errorf("state split: %s: %w", d.file, err)
+			}
 		}
 		switch d.file {
 		case LedgerGraphFile:
@@ -458,6 +509,27 @@ func verifySplitLedgersStreaming(dir string, man *SplitManifest, now time.Time, 
 					return err
 				}
 			}
+		case LedgerRejectionsFile:
+			fp.Rejections = len(tmp.Rejections)
+		case LedgerProposalsFile:
+			fp.Proposals = len(tmp.Proposals)
+		case LedgerDigestsFile:
+			if tmp.Digests == nil {
+				tmp.Digests = map[string]*Digest{}
+			}
+			fp.Digests = len(tmp.Digests)
+		case LedgerTelemetryFile:
+			if tmp.Funnel == nil {
+				tmp.Funnel = map[string]Funnel{}
+			}
+			if tmp.Samples == nil {
+				tmp.Samples = map[string][]string{}
+			}
+			fp.Usage = len(tmp.Usage)
+			fp.FunnelDays = len(tmp.Funnel)
+			fp.SampleWeeks = len(tmp.Samples)
+			fp.Readings = len(tmp.Readings)
+			fp.SpeakerChecks = len(tmp.SpeakerChecks)
 		}
 		b, _, err := d.encode(tmp, now)
 		if err != nil {
@@ -475,14 +547,16 @@ func verifySplitLedgersStreaming(dir string, man *SplitManifest, now time.Time, 
 	if err != nil {
 		return err
 	}
-	if row, ok := man.Files[LedgerDirtyRecordingsFile]; ok {
-		if rawDirty == nil {
-			return fmt.Errorf("state split: %s is missing", LedgerDirtyRecordingsFile)
-		}
-		if !opts.allowDirtyAdvance {
-			if int64(len(rawDirty)) != row.Bytes || splitSHA256Hex(rawDirty) != row.SHA256 {
-				return fmt.Errorf("%w: %s bytes=%d manifest_bytes=%d", errSplitDirtyManifestMismatch, LedgerDirtyRecordingsFile, len(rawDirty), row.Bytes)
-			}
+	row, ok := man.Files[LedgerDirtyRecordingsFile]
+	if !ok {
+		return fmt.Errorf("state split: manifest missing row for %s", LedgerDirtyRecordingsFile)
+	}
+	if rawDirty == nil {
+		return fmt.Errorf("state split: %s is missing", LedgerDirtyRecordingsFile)
+	}
+	if !opts.allowDirtyAdvance {
+		if int64(len(rawDirty)) != row.Bytes || splitSHA256Hex(rawDirty) != row.SHA256 {
+			return fmt.Errorf("%w: %s bytes=%d manifest_bytes=%d", errSplitDirtyManifestMismatch, LedgerDirtyRecordingsFile, len(rawDirty), row.Bytes)
 		}
 	}
 	db, err := encodeJSONValue(dirtyOrEmpty(dirtySt.DirtyRecordings))

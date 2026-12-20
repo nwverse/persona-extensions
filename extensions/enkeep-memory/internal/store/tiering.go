@@ -412,8 +412,9 @@ func (s *Store) ScrubQuoteSidecar(droppedRefs map[string]bool) error {
 			if e == nil {
 				continue
 			}
-			for i := range e.Evidence {
-				if ref := e.Evidence[i].QuoteRef; ref != "" {
+			evList := s.S.EntryEvidence(e)
+			for i := range evList {
+				if ref := evList[i].QuoteRef; ref != "" {
 					delete(toDrop, ref)
 				}
 			}

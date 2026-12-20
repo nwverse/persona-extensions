@@ -1542,7 +1542,7 @@ func FoldEntriesForWire(id string, entries []*entry.Entry, opts WireFoldOptions,
 		return foldResolvedReadingForWire(id, rr, live, opts, audit, true)
 	}
 
-	inspectedClaims := inspectEntriesClaimsHealth(live, audit)
+	inspectedClaims := inspectEntriesClaimsHealth(live, opts.Source, audit)
 	return foldResolvedReadingForWire(id, rr, live, opts, audit, !inspectedClaims)
 }
 
@@ -2555,7 +2555,7 @@ func (f *fusedRecallLazy) resolveWireOnly(slotIdx int, pageCache *exitline.Claim
 		if !rr.PerEntryCorrections {
 			res = foldResolvedReadingForWire(ci.e.ID, rr, live, localWireOpts, &localAudit, true)
 		} else {
-			inspectedClaims := inspectEntriesClaimsHealth(live, &localAudit)
+			inspectedClaims := inspectEntriesClaimsHealth(live, localEffSrc, &localAudit)
 			res = foldResolvedReadingForWire(ci.e.ID, rr, live, localWireOpts, &localAudit, !inspectedClaims)
 		}
 		if res.NoSend {
@@ -2661,7 +2661,7 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 		if !rr.PerEntryCorrections {
 			res = foldResolvedReadingForWire(ci.e.ID, rr, live, localWireOpts, &localAudit, true)
 		} else {
-			inspectedClaims := inspectEntriesClaimsHealth(live, &localAudit)
+			inspectedClaims := inspectEntriesClaimsHealth(live, localEffSrc, &localAudit)
 			res = foldResolvedReadingForWire(ci.e.ID, rr, live, localWireOpts, &localAudit, !inspectedClaims)
 		}
 		wireHasResult = true
@@ -2850,7 +2850,7 @@ func evalWirePoolItemWithReading(st *store.State, id string, baseIdx int, live [
 	if !rr.PerEntryCorrections {
 		res = foldResolvedReadingForWire(id, rr, live, opts, &ws.audit, true)
 	} else {
-		inspectedClaims := inspectEntriesClaimsHealth(live, &ws.audit)
+		inspectedClaims := inspectEntriesClaimsHealth(live, opts.Source, &ws.audit)
 		res = foldResolvedReadingForWire(id, rr, live, opts, &ws.audit, !inspectedClaims)
 	}
 	if res.NoSend {
@@ -3220,9 +3220,13 @@ func applyWirePoolStateAt(ent Entry, ws *wirePoolState, baseIdx int, unifiedLine
 // entries for audit counters (group count above WireClaimsGroupSoftLimit and
 // unreadable version/seen/rejected/corrupt states). It returns true if any
 // backing entry carried a non-nil Claims store.
-func inspectEntriesClaimsHealth(entries []*entry.Entry, audit *WireApplicabilityAudit) bool {
+func inspectEntriesClaimsHealth(entries []*entry.Entry, src *exitline.ClaimsSource, audit *WireApplicabilityAudit) bool {
 	if audit == nil {
 		return false
+	}
+	var readable func(*entry.Entry, *entry.Claims) (bool, string)
+	if src != nil {
+		readable = src.ClaimsReadable
 	}
 	anyClaims := false
 	over16 := false
@@ -3235,7 +3239,14 @@ func inspectEntriesClaimsHealth(entries []*entry.Entry, audit *WireApplicability
 		if len(e.Claims.G) > WireClaimsGroupSoftLimit {
 			over16 = true
 		}
-		if ok, reason := e.Claims.ReadableFor(e.Evidence); !ok && reason != entry.ClaimsUnreadableAbsent {
+		var ok bool
+		var reason string
+		if readable != nil {
+			ok, reason = readable(e, e.Claims)
+		} else {
+			ok, reason = e.Claims.ReadableFor(e.Evidence)
+		}
+		if !ok && reason != entry.ClaimsUnreadableAbsent {
 			seenUnreadable[reason] = true
 		}
 	}

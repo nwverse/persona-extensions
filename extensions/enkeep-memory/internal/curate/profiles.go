@@ -129,6 +129,11 @@ func readbackFailedOn(p *store.Proposal) string {
 // could not be read back waits for another hub build), and expires the older ones written as a summary and log.
 // It answers how many it released. Call it with the store's lock held.
 func (c *Curator) ReleaseProfiles() int {
+	releaseLedgers, lerr := c.holdLedgers(store.LedgerDomainProposals)
+	if lerr != nil {
+		return 0
+	}
+	defer releaseLedgers()
 	n := 0
 	released := c.ProfilesReleased()
 	needMutate := false

@@ -112,7 +112,7 @@ func (s *Store) RedactExistingSecrets(now time.Time, dryRun bool) (SecretScanRep
 					break
 				}
 			}
-			for _, ev := range e.Evidence {
+			for _, ev := range s.S.EntryEvidence(e) {
 				if ev.Quote == "" {
 					continue
 				}

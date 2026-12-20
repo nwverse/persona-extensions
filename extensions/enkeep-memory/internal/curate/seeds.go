@@ -322,6 +322,11 @@ func (c *Curator) ImportSeeds(ctx context.Context, f SeedFormat, apply bool, wai
 		return r, cerr
 	}
 	defer releaseCold()
+	releaseLedgers, lerr := c.holdLedgers(store.LedgerDomainGraph, store.LedgerDomainProposals, store.LedgerDomainTelemetry)
+	if lerr != nil {
+		return r, lerr
+	}
+	defer releaseLedgers()
 	s := c.St.S
 	now := c.stamp()
 	today := c.today()

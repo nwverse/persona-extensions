@@ -667,7 +667,7 @@ func collectEntryCitations(st *store.State, entries ...*entry.Entry) []PeriodicC
 			}
 			visited[e.ID] = true
 		}
-		for _, ev := range e.Evidence {
+		for _, ev := range st.EntryEvidence(e) {
 			add(PeriodicCitation{
 				EntryID:   e.ID,
 				Source:    strings.TrimSpace(ev.Source),

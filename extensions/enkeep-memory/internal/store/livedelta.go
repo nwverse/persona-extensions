@@ -804,6 +804,20 @@ func ApplyLiveDeltaOverlay(base *State, snap *LiveDeltaSnapshot) (*State, []entr
 		out.Entries = map[string]*entry.Entry{}
 	}
 	clonedEntry := map[string]bool{}
+	evLazyCloned := false
+	clearLazy := func(id string) {
+		if out.evLazy == nil {
+			return
+		}
+		if _, ok := out.evLazy[id]; !ok {
+			return
+		}
+		if !evLazyCloned {
+			out.evLazy = maps.Clone(out.evLazy)
+			evLazyCloned = true
+		}
+		delete(out.evLazy, id)
+	}
 	mutableEntry := func(id string) *entry.Entry {
 		e := out.Entries[id]
 		if e == nil {
@@ -924,6 +938,12 @@ func ApplyLiveDeltaOverlay(base *State, snap *LiveDeltaSnapshot) (*State, []entr
 					continue
 				}
 				old := mutableEntry(cand.ID)
+				if out.IsEvidenceLazy(old) {
+					if full := base.EntryEvidence(base.Entries[cand.ID]); len(full) > len(old.Evidence) {
+						old.Evidence = slices.Clone(full)
+					}
+					clearLazy(cand.ID)
+				}
 				mergeOverlayEntry(old, cand, ev.Day, ev.FastHot, authFilteredObs, origObsLen > 0, base.AuthoritativeReadEpochs, ev.BaseForgetEpoch, base.QuoteHintLookup())
 			} else {
 				applyOverlayNewEntryClaims(cand, authFilteredObs, origObsLen > 0, base.ForgottenSources, base.AuthoritativeReadEpochs, ev.BaseForgetEpoch)

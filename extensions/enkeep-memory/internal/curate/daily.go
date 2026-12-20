@@ -350,6 +350,11 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		}
 	}
 	defer dropItems()
+	releaseLedgers, err := c.holdAllLedgers()
+	if err != nil {
+		return nil, err
+	}
+	defer releaseLedgers()
 	var preclean PrecleanStats
 	units, preclean = PrecleanUnits(units, c.St.S)
 	if preclean.BoilerplateLines > 0 {
@@ -3368,35 +3373,37 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 }
 
 func latestEntryEvidence(st *store.State, e *entry.Entry, ref, day string) entry.Evidence {
-	if e == nil || len(e.Evidence) == 0 {
+	evList := st.EntryEvidence(e)
+	if e == nil || len(evList) == 0 {
 		return entry.Evidence{}
 	}
-	for i := len(e.Evidence) - 1; i >= 0; i-- {
-		ev := e.Evidence[i]
+	for i := len(evList) - 1; i >= 0; i-- {
+		ev := evList[i]
 		if ev.Ref == ref && (day == "" || ev.Day == day) {
 			return ev
 		}
 	}
-	for i := len(e.Evidence) - 1; i >= 0; i-- {
-		ev := e.Evidence[i]
+	for i := len(evList) - 1; i >= 0; i-- {
+		ev := evList[i]
 		if entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 			return ev
 		}
 	}
-	return e.Evidence[len(e.Evidence)-1]
+	return evList[len(evList)-1]
 }
 
 func latestEntryQuote(s *store.State, e *entry.Entry, ref, day string) string {
-	for i := len(e.Evidence) - 1; i >= 0; i-- {
-		ev := e.Evidence[i]
+	evList := s.EntryEvidence(e)
+	for i := len(evList) - 1; i >= 0; i-- {
+		ev := evList[i]
 		if ev.Ref == ref && (day == "" || ev.Day == day) {
 			if q := s.QuoteOf(ev); strings.TrimSpace(q) != "" {
 				return q
 			}
 		}
 	}
-	for i := len(e.Evidence) - 1; i >= 0; i-- {
-		if q := strings.TrimSpace(s.QuoteOf(e.Evidence[i])); q != "" {
+	for i := len(evList) - 1; i >= 0; i-- {
+		if q := strings.TrimSpace(s.QuoteOf(evList[i])); q != "" {
 			return q
 		}
 	}
@@ -3608,10 +3615,11 @@ func (c *Curator) soleRecordingCandidates(recRef string, ver recordingVersionInf
 		if e.Facet != entry.World && e.Facet != entry.People {
 			return false
 		}
-		if entry.IsTrueUserOwned(e) || e.Pinned || e.Origin == entry.Seed || len(e.Evidence) == 0 {
+		evList := c.St.S.EntryEvidence(e)
+		if entry.IsTrueUserOwned(e) || e.Pinned || e.Origin == entry.Seed || len(evList) == 0 {
 			return false
 		}
-		for _, ev := range e.Evidence {
+		for _, ev := range evList {
 			if ev.Ref != recRef {
 				return false
 			}

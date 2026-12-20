@@ -524,10 +524,16 @@ func (c *Curator) MarkSpeakerCheck(ref, day string, n int, mark string) error {
 	if mark != "right" && mark != "wrong" && mark != "unsure" {
 		return fmt.Errorf("unknown mark %q", mark)
 	}
+	releaseLedgers, lerr := c.holdLedgers(store.LedgerDomainTelemetry)
+	if lerr != nil {
+		return lerr
+	}
+	defer releaseLedgers()
 	for i := range c.St.S.SpeakerChecks {
 		chk := &c.St.S.SpeakerChecks[i]
 		if chk.Ref == ref && chk.Day == day && chk.N == n {
 			chk.Verdict = &entry.Verdict{Mark: mark, At: c.now().UTC().Format(time.RFC3339), By: "user"}
+			c.St.MarkLedgerDirty(store.LedgerDomainTelemetry)
 			c.applySpeakerMarks(c.today())
 			return nil
 		}

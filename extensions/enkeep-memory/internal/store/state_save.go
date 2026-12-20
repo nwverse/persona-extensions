@@ -23,21 +23,23 @@ import (
 
 // SaveSnapshot is one state save: what state.json (and, in the split layout, the sidecars) will hold.
 type SaveSnapshot struct {
-	st        *Store
-	seq       uint64
-	now       time.Time
-	split     *splitRuntime
-	core      *State // in-lock saves: the state.json view (tiered Done/Items and, when split, the ledger cleared)
-	head      []byte // detached saves: the encoded fields before "entries" (starting with '{')
-	tail      []byte // detached saves: the encoded fields after "entries"
-	entries   map[string]*entry.Entry
-	ledger    *State            // split: the ledger domains to write
-	base      int               // the in-memory MinReaderVersion (a split core records it in its mark)
-	dirtyBase map[string]string // State.DirtyRecordings as of the snapshot
-	hasDone   bool
-	stagedOff int64  // history staging log bytes the snapshot covers
-	frozen    uint64 // published copy-on-write generation: entries at or below it are not changed in place
-	written   bool
+	st            *Store
+	seq           uint64
+	now           time.Time
+	split         *splitRuntime
+	core          *State // in-lock saves: the state.json view (tiered Done/Items and, when split, the ledger cleared)
+	head          []byte // detached saves: the encoded fields before "entries" (starting with '{')
+	tail          []byte // detached saves: the encoded fields after "entries"
+	entries       map[string]*entry.Entry
+	evLazy        map[string]lazyEvidenceMeta // entries whose complete evidence stays on disk in the sidecar
+	ledger        *State                      // split: the loaded ledger domains to write
+	loadedLedgers map[string]bool             // split: ledger sidecar files loaded in memory for this snapshot
+	base          int                         // the in-memory MinReaderVersion (a split core records it in its mark)
+	dirtyBase     map[string]string           // State.DirtyRecordings as of the snapshot
+	hasDone       bool
+	stagedOff     int64  // history staging log bytes the snapshot covers
+	frozen        uint64 // published copy-on-write generation: entries at or below it are not changed in place
+	written       bool
 }
 
 func (s *Store) nowTime() time.Time {
@@ -85,6 +87,7 @@ func (s *Store) prepareSaveLocked(detach bool) (*SaveSnapshot, error) {
 		hasDone:   hasDone,
 		stagedOff: s.historyStageOffset(),
 		entries:   s.S.Entries,
+		evLazy:    s.S.evLazy,
 		frozen:    s.publishedGen,
 	}
 	if p.dirtyBase == nil {
@@ -99,10 +102,17 @@ func (s *Store) prepareSaveLocked(detach bool) (*SaveSnapshot, error) {
 		cp.Items = nil
 	}
 	if p.split != nil {
+		loaded := make(map[string]bool, len(ledgerDomains))
+		for _, d := range ledgerDomains {
+			if s.isLedgerFileLoadedLocked(d.file) {
+				loaded[d.file] = true
+			}
+		}
+		p.loadedLedgers = loaded
 		if detach {
-			p.ledger = cloneLedgerState(s.S)
+			p.ledger = cloneLedgerStateFiltered(s.S, loaded)
 		} else {
-			p.ledger = shareLedgerState(s.S)
+			p.ledger = shareLedgerStateFiltered(s.S, loaded)
 		}
 		clearLedgerFields(&cp)
 		cp.MinReaderVersion = SplitReaderVersion
@@ -174,7 +184,8 @@ func (s *Store) writeSnapshotSaveMuLocked(p *SaveSnapshot) error {
 		ev := p.split.ev
 		mark = &splitCoreMark{Schema: SplitSchemaVersion, Seq: p.seq, BaseMinReaderVersion: p.base,
 			EvidenceGen: ev.gen, EvidenceBytes: ev.size, EvidenceEntries: ev.liveEntries()}
-		view = persistEntryView
+		evLazy := p.evLazy
+		view = func(e *entry.Entry) any { return persistEntryViewWithLazy(e, evLazy) }
 	} else if _, _, err := s.writeDirtyRecordingsFromSnapshot(p, false); err != nil {
 		return err
 	}
@@ -209,11 +220,13 @@ func (s *Store) writeSnapshotSaveMuLocked(p *SaveSnapshot) error {
 	return nil
 }
 
-// finishSaveLocked runs what follows a committed state.json: fast-seen and claims markers, then the done index
-// (strictly after state.json). Call it with the store's lock held.
+// finishSaveLocked runs what follows a committed state.json: fast-seen and claims markers, lazy ledger
+// unload for domains committed with zero refs, then the done index (strictly after state.json).
+// Call it with the store's lock held.
 func (s *Store) finishSaveLocked(p *SaveSnapshot) error {
 	s.markFastSeenSyncedAfterSaveLocked()
 	s.ensureClaimsWrittenMarkerLocked()
+	s.onLedgersSavedLocked(p)
 	if p.hasDone {
 		if s.BeforeDoneFlushHook != nil {
 			if err := s.BeforeDoneFlushHook(); err != nil {

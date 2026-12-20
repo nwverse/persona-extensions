@@ -1102,8 +1102,13 @@ func (s *Store) AcquireCold() (func(), error) {
 	if s == nil || s.S == nil {
 		return func() {}, nil
 	}
+	relDigests, derr := s.AcquireLedger(LedgerDomainDigests)
+	if derr != nil {
+		return func() {}, derr
+	}
 	if !s.coldLoaded {
 		if err := s.loadColdLocked(); err != nil {
+			relDigests()
 			return func() {}, err
 		}
 	}
@@ -1120,6 +1125,7 @@ func (s *Store) AcquireCold() (func(), error) {
 				s.coldErr = err
 			}
 		}
+		relDigests()
 	}, nil
 }
 
@@ -1579,6 +1585,7 @@ func (s *Store) retierLocked(asOf string) error {
 
 	coldEntries := make([]*entry.Entry, 0, len(sel.Cold))
 	for _, id := range sel.Cold {
+		s.HydrateEntryEvidenceLocked(id)
 		e := s.S.Entries[id]
 		coldEntries = append(coldEntries, e)
 		man.Counts.Entries++

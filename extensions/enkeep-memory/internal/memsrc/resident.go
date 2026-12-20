@@ -3318,14 +3318,35 @@ func CuratedCandidate(st *store.State, e *entry.Entry, tpl map[string]bool) (Can
 
 // templateOnlyFast matches entry.TemplateOnlyWith(e, tpl, st.QuoteOf) exactly
 // while short-circuiting on Source != SrcAgent, empty quotes, redacted quote
-// refs, and inline non-template quotes before touching QuoteSidecar.
+// refs, and inline non-template quotes before touching QuoteSidecar or lazy evidence.
 func templateOnlyFast(st *store.State, e *entry.Entry, tpl map[string]bool) bool {
 	if len(tpl) == 0 || e == nil || len(e.Evidence) == 0 {
 		return false
 	}
+	evList := e.Evidence
+	if st != nil && st.IsEvidenceLazy(e) {
+		// Fast negative check on the resident representative row to avoid disk reads
+		// whenever a single visible self-evidence row already disproves template-only.
+		for _, ev := range e.Evidence {
+			if ev.Who != entry.WhoSelf || ev.Reported {
+				continue
+			}
+			if ev.Source != entry.SrcAgent || !ev.HasQuote() {
+				return false
+			}
+			if ev.Quote != "" {
+				if !tpl[entry.TemplateKey(ev.Quote)] {
+					return false
+				}
+			} else if st.IsQuoteRedacted(ev.QuoteRef) {
+				return false
+			}
+		}
+		evList = st.EntryEvidence(e)
+	}
 	n := 0
 	needSidecar := false
-	for _, ev := range e.Evidence {
+	for _, ev := range evList {
 		if ev.Who != entry.WhoSelf || ev.Reported {
 			continue
 		}
@@ -3350,7 +3371,7 @@ func templateOnlyFast(st *store.State, e *entry.Entry, tpl map[string]bool) bool
 	if !needSidecar {
 		return true
 	}
-	for _, ev := range e.Evidence {
+	for _, ev := range evList {
 		if ev.Who != entry.WhoSelf || ev.Reported || ev.Quote != "" {
 			continue
 		}
@@ -3386,12 +3407,7 @@ func curatedCandidateWithModeCached(st *store.State, e *entry.Entry, tpl map[str
 		(!e.Pinned && !guardExempt && entry.CoveredBy(e) != "" && coverLive(st, e)) {
 		return Candidate{}, false
 	}
-	days := map[string]bool{}
-	for _, ev := range e.Evidence {
-		if ev.Day != "" {
-			days[ev.Day] = true
-		}
-	}
+	evDays := st.EntryEvidenceDays(e)
 	bucket := BucketPrinciple
 	switch {
 	case e.Pinned && entry.IsTrueUserOwned(e):
@@ -3446,7 +3462,7 @@ func curatedCandidateWithModeCached(st *store.State, e *entry.Entry, tpl map[str
 		Pinned:             e.Pinned,
 		Hard:               entry.Hard(e),
 		Score:              entry.Score(e),
-		Days:               len(days),
+		Days:               evDays,
 		Last:               e.Last,
 		Dimension:          dim,
 		Group:              grp,
@@ -3629,17 +3645,26 @@ func Quote(e *entry.Entry) string {
 
 // QuoteWith is like Quote, resolving externalized Evidence quotes via st when provided.
 func QuoteWith(st *store.State, e *entry.Entry) string {
-	for i := len(e.Evidence) - 1; i >= 0; i-- {
-		ev := e.Evidence[i]
-		if ev.Who != entry.WhoSelf || entry.IsExcludedOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
-			continue
+	findQuote := func(evs []entry.Evidence) string {
+		for i := len(evs) - 1; i >= 0; i-- {
+			ev := evs[i]
+			if ev.Who != entry.WhoSelf || entry.IsExcludedOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
+				continue
+			}
+			raw := st.QuoteOf(ev)
+			if strings.TrimSpace(raw) == "" {
+				continue
+			}
+			q := clip(strings.Join(strings.Fields(raw), " "), quoteMost)
+			return "原话：「" + q + "」（" + ev.Day + "）"
 		}
-		raw := st.QuoteOf(ev)
-		if strings.TrimSpace(raw) == "" {
-			continue
-		}
-		q := clip(strings.Join(strings.Fields(raw), " "), quoteMost)
-		return "原话：「" + q + "」（" + ev.Day + "）"
+		return ""
+	}
+	if q := findQuote(e.Evidence); q != "" {
+		return q
+	}
+	if st != nil && st.IsEvidenceLazy(e) {
+		return findQuote(st.EntryEvidence(e))
 	}
 	return ""
 }

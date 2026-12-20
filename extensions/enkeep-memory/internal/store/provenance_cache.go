@@ -104,7 +104,7 @@ func ensureProvenanceCacheWithMutator(st *State, force bool, mutate func(id stri
 		oldScenes := slices.Clone(e.ObservedSceneTypes)
 
 		probe := &entry.Entry{}
-		entry.AccumulateObservedProvenance(probe, e.Evidence, hints)
+		entry.AccumulateObservedProvenance(probe, st.EntryEvidence(e), hints)
 
 		if !slices.Equal(oldWeeks, probe.ObservedUserWeeks) || !slices.Equal(oldScenes, probe.ObservedSceneTypes) {
 			target := e

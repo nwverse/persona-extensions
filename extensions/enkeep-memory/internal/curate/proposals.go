@@ -211,6 +211,11 @@ func (c *Curator) TryMarkShown(ids []string) bool {
 }
 
 func (c *Curator) markShownLocked(ids []string) {
+	releaseLedgers, lerr := c.holdLedgers(store.LedgerDomainProposals)
+	if lerr != nil {
+		return
+	}
+	defer releaseLedgers()
 	want := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
 		want[id] = struct{}{}
@@ -247,6 +252,11 @@ func (c *Curator) Decide(ctx context.Context, id, action, value string) (string,
 		// The daily pass's transaction keeps the state off the disk until its commit: a decision now could be lost.
 		return "", ErrBusy
 	}
+	releaseLedgers, lerr := c.holdLedgers(store.LedgerDomainProposals, store.LedgerDomainApplied, store.LedgerDomainGraph, store.LedgerDomainCorrections)
+	if lerr != nil {
+		return "", lerr
+	}
+	defer releaseLedgers()
 	return c.decideLocked(ctx, id, action, value)
 }
 
@@ -498,8 +508,15 @@ func (c *Curator) DecideBatch(ctx context.Context, action string, specs []BatchS
 			results = append(results, BatchItemResult{ID: spec.ID, Outcome: BatchBlocked, Message: ErrBusy.Error()})
 			continue
 		}
+		releaseLedgers, lerr := c.holdLedgers(store.LedgerDomainProposals, store.LedgerDomainApplied, store.LedgerDomainGraph, store.LedgerDomainCorrections)
+		if lerr != nil {
+			c.St.Unlock()
+			results = append(results, BatchItemResult{ID: spec.ID, Outcome: BatchBlocked, Message: lerr.Error()})
+			continue
+		}
 		p := c.St.S.Proposal(spec.ID)
 		if p == nil {
+			releaseLedgers()
 			c.St.Unlock()
 			results = append(results, BatchItemResult{ID: spec.ID, Outcome: BatchGone, Message: "proposal no longer exists"})
 			continue
@@ -507,11 +524,13 @@ func (c *Curator) DecideBatch(ctx context.Context, action string, specs []BatchS
 		if spec.Fingerprint == "" {
 			// A confirmation snapshot without a content fingerprint cannot be
 			// trusted: reject it and ask for a fresh selection (P1-1).
+			releaseLedgers()
 			c.St.Unlock()
 			results = append(results, BatchItemResult{ID: spec.ID, Outcome: BatchChanged, Message: "confirmation fingerprint missing; select again"})
 			continue
 		}
 		if fp := ProposalFingerprint(p); fp != spec.Fingerprint {
+			releaseLedgers()
 			c.St.Unlock()
 			results = append(results, BatchItemResult{ID: spec.ID, Outcome: BatchChanged, Message: "content or status changed"})
 			continue
@@ -526,11 +545,13 @@ func (c *Curator) DecideBatch(ctx context.Context, action string, specs []BatchS
 					reason = p.Needs
 				}
 			}
+			releaseLedgers()
 			c.St.Unlock()
 			results = append(results, BatchItemResult{ID: spec.ID, Outcome: outcome, Message: reason})
 			continue
 		}
 		if action != "accept" && action != "reject" {
+			releaseLedgers()
 			c.St.Unlock()
 			results = append(results, BatchItemResult{ID: spec.ID, Outcome: BatchFailed, Message: "unsupported batch action"})
 			continue
@@ -541,6 +562,7 @@ func (c *Curator) DecideBatch(ctx context.Context, action string, specs []BatchS
 		p = c.St.S.Proposal(spec.ID)
 		finalStatus := p.Status
 		needs := p.Needs
+		releaseLedgers()
 		c.St.Unlock()
 
 		switch {
@@ -845,6 +867,11 @@ func (c *Curator) Undo(ctx context.Context, appliedID string) error {
 		// the hub it makes) could be lost against the state.
 		return ErrBusy
 	}
+	releaseLedgers, lerr := c.holdLedgers(store.LedgerDomainProposals, store.LedgerDomainApplied, store.LedgerDomainGraph)
+	if lerr != nil {
+		return lerr
+	}
+	defer releaseLedgers()
 	var a *store.Applied
 	for _, x := range c.St.S.Applied {
 		if x.ID == appliedID {
@@ -869,6 +896,11 @@ func (c *Curator) UndoRun(ctx context.Context, run string) (undone int, skipped 
 		// the hub it makes) could be lost against the state.
 		return 0, nil, ErrBusy
 	}
+	releaseLedgers, lerr := c.holdLedgers(store.LedgerDomainProposals, store.LedgerDomainApplied, store.LedgerDomainGraph)
+	if lerr != nil {
+		return 0, nil, lerr
+	}
+	defer releaseLedgers()
 	for i := len(c.St.S.Applied) - 1; i >= 0; i-- {
 		a := c.St.S.Applied[i]
 		if a.Run != run || a.Undone != "" {
@@ -1036,6 +1068,14 @@ func (c *Curator) Recover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if len(records) == 0 {
+		return nil
+	}
+	releaseLedgers, lerr := c.holdLedgers(store.LedgerDomainProposals, store.LedgerDomainApplied, store.LedgerDomainGraph)
+	if lerr != nil {
+		return lerr
+	}
+	defer releaseLedgers()
 	// A checkpoint may have succeeded before cleanup. Exclude those records
 	// before comparing the remaining writes, regardless of replay order.
 	pending := records[:0]
@@ -1349,6 +1389,11 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 		return 0, cerr
 	}
 	defer releaseCold()
+	releaseLedgers, lerr := c.holdAllLedgers()
+	if lerr != nil {
+		return 0, lerr
+	}
+	defer releaseLedgers()
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 	nextForgetEpoch := c.recordForgetSourcesInMemory(clean, c.St.S.ForgetEpoch)
@@ -1781,6 +1826,11 @@ func (c *Curator) reconcileExec(ctx context.Context, lockStore bool) (removed, t
 		return 0, transientErrs, derr
 	}
 	defer releaseDone()
+	releaseLedgers, lerr := c.holdAllLedgers()
+	if lerr != nil {
+		return 0, transientErrs, lerr
+	}
+	defer releaseLedgers()
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 	removed, ferr := c.forget(func(ref string) bool { return gone[ref] })
@@ -2642,6 +2692,14 @@ func (c *Curator) proposeLedgerAction(rp ledger.RuleProposal, e *entry.Entry) st
 // ProposeLedgerActions turns a batch of deterministic ledger.RuleProposals into deduplicated Tier 2 proposals.
 // Call with the store lock held.
 func (c *Curator) ProposeLedgerActions(props []ledger.RuleProposal) int {
+	if len(props) == 0 {
+		return 0
+	}
+	releaseLedgers, lerr := c.holdLedgers(store.LedgerDomainProposals)
+	if lerr != nil {
+		return 0
+	}
+	defer releaseLedgers()
 	n := 0
 	for _, rp := range props {
 		if c.proposeLedgerAction(rp, nil) != "" {
@@ -2721,15 +2779,23 @@ func (c *Curator) HighLeveragePending(limit int) []*store.Proposal {
 func (c *Curator) BatchAcceptHighLeverage(ctx context.Context, ids []string) (applied int, errs []string) {
 	if len(ids) == 0 {
 		c.St.Lock()
-		for _, p := range c.HighLeveragePending(HighLeverageWeeklyCap) {
-			ids = append(ids, p.ID)
+		if rel, lerr := c.holdLedgers(store.LedgerDomainProposals); lerr == nil {
+			for _, p := range c.HighLeveragePending(HighLeverageWeeklyCap) {
+				ids = append(ids, p.ID)
+			}
+			rel()
 		}
 		c.St.Unlock()
 	}
 	for _, id := range ids {
 		c.St.Lock()
-		p := c.St.S.Proposal(id)
-		eligible := p != nil && IsHighLeverageKind(p.Kind) && (p.Status == "pending" || p.Status == "later")
+		rel, lerr := c.holdLedgers(store.LedgerDomainProposals)
+		var eligible bool
+		if lerr == nil {
+			p := c.St.S.Proposal(id)
+			eligible = p != nil && IsHighLeverageKind(p.Kind) && (p.Status == "pending" || p.Status == "later")
+			rel()
+		}
 		c.St.Unlock()
 		if !eligible {
 			continue

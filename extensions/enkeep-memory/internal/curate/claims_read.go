@@ -38,6 +38,10 @@ func BuildClaimsSource(
 	}
 	known := stateKnownProjects(st)
 	mains := settle.NormalizeMainSpaceNames(mainSpaceNames)
+	var readable func(*entry.Entry, *entry.Claims) (bool, string)
+	if st != nil && st.HasLazyEvidence() {
+		readable = st.ClaimsReadable
+	}
 	return &exitline.ClaimsSource{
 		Mode:              ClaimsReadOn,
 		Lookup:            store.EntryLookup(st),
@@ -52,6 +56,7 @@ func BuildClaimsSource(
 		MainSpaceNames:    mains,
 		MainSpaceNameSet:  settle.BindMainSpaceNameSet(mains),
 		TodoClosed:        todoClosed,
+		ClaimsReadable:    readable,
 	}
 }
 
@@ -298,7 +303,7 @@ func AuditClaimsState(st *store.State, corrLog []settle.ApplicabilityLogEvent, o
 		// Record persisted claims readability status directly from e.Claims
 		// while counting each fallback entry at most once in FallbackByReason.
 		if len(e.Members) == 0 {
-			ok, why := e.Claims.ReadableFor(e.Evidence)
+			ok, why := st.ClaimsReadable(e, e.Claims)
 			if !ok {
 				switch why {
 				case entry.ClaimsUnreadableVersion, entry.ClaimsUnreadableSeen:

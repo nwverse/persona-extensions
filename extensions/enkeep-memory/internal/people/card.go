@@ -222,6 +222,8 @@ type Input struct {
 	Names       func(person string) string
 	// QuoteOf (optional) resolves externalized entry.Evidence quotes from the quote sidecar.
 	QuoteOf func(entry.Evidence) string
+	// EvidenceOf (optional) resolves lazy entry.Evidence slices on demand from the evidence sidecar.
+	EvidenceOf func(*entry.Entry) []entry.Evidence
 	// QuoteHint (optional) resolves session-level provenance metadata for owner-quote guardrails.
 	QuoteHint entry.SessionHintLookup
 	// Today (optional YYYY-MM-DD) enables age-based ephemeral decay checks when building cards.
@@ -254,6 +256,16 @@ func (in Input) quoteOf(ev entry.Evidence) string {
 		return in.QuoteOf(ev)
 	}
 	return ""
+}
+
+func (in Input) evidenceOf(e *entry.Entry) []entry.Evidence {
+	if e == nil {
+		return nil
+	}
+	if in.EvidenceOf != nil {
+		return in.EvidenceOf(e)
+	}
+	return e.Evidence
 }
 
 // allMerges combines user-declared PersonMerges (taking precedence for display name and ID) with GraphMerges.
@@ -1221,9 +1233,10 @@ func lineOf(in Input, e *entry.Entry, persons []string, coldByID map[string]*ent
 		})
 	}
 	limit := 3
+	entryEv := in.evidenceOf(e)
 	if useMemberSummary {
 		mp := e.MemberSummary.People
-		for _, ev := range e.Evidence {
+		for _, ev := range entryEv {
 			l.Lines++
 			if IsReportedEvidence(ev, persons) {
 				l.Reported++
@@ -1238,7 +1251,7 @@ func lineOf(in Input, e *entry.Entry, persons []string, coldByID map[string]*ent
 		allReported := mp.AllReported
 		l.ReportedOnly = allReported || (l.Lines > 0 && l.Reported == l.Lines)
 		if (l.ReportedOnly || l.Reported > 0) && len(l.ReportedBy) == 0 {
-			for _, ev := range e.Evidence {
+			for _, ev := range entryEv {
 				if sp := resolveSpeakerName(in, ev); sp != "" {
 					addSpeaker(sp)
 				}
@@ -1253,11 +1266,11 @@ func lineOf(in Input, e *entry.Entry, persons []string, coldByID map[string]*ent
 		for i := len(mp.TailQuotes) - 1; i >= 0 && len(l.Quotes) < limit; i-- {
 			appendQuote(mp.TailQuotes[i])
 		}
-		for i := len(e.Evidence) - 1; i >= 0 && len(l.Quotes) < limit; i-- {
-			appendQuote(e.Evidence[i])
+		for i := len(entryEv) - 1; i >= 0 && len(l.Quotes) < limit; i-- {
+			appendQuote(entryEv[i])
 		}
 	} else {
-		evs := slices.Clone(e.Evidence)
+		evs := slices.Clone(entryEv)
 		allReported := e.Grain == entry.Action && e.ReportedOnly
 		if e.Grain != entry.Action {
 			allReported = len(e.Members) > 0
@@ -1266,12 +1279,13 @@ func lineOf(in Input, e *entry.Entry, persons []string, coldByID map[string]*ent
 				if m == nil || m.Deleted {
 					continue
 				}
-				evs = append(evs, m.Evidence...)
-				if !m.ReportedOnly && !slices.ContainsFunc(m.Evidence, func(ev entry.Evidence) bool { return IsReportedEvidence(ev, persons) }) {
+				mevs := in.evidenceOf(m)
+				evs = append(evs, mevs...)
+				if !m.ReportedOnly && !slices.ContainsFunc(mevs, func(ev entry.Evidence) bool { return IsReportedEvidence(ev, persons) }) {
 					allReported = false
 				} else if !m.ReportedOnly {
 					// Member has at least one non-reported evidence line? Check explicitly.
-					for _, mev := range m.Evidence {
+					for _, mev := range mevs {
 						if !IsReportedEvidence(mev, persons) {
 							allReported = false
 							break

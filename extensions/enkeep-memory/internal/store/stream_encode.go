@@ -3,6 +3,7 @@ package store
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"sort"
 	"strconv"
@@ -361,6 +362,14 @@ func encodeStateStreaming(bw *bufio.Writer, s *State) error {
 // value written for each entry (persistEntryView keeps a representative evidence row and the sidecar marks), and
 // mark, when not nil, is written as the last top-level key (splitCoreMarkKey).
 func encodeStateStreamingWith(bw *bufio.Writer, s *State, view func(*entry.Entry) any, mark *splitCoreMark) error {
+	return encodeStateStreamingCtx(nil, bw, s, view, mark)
+}
+
+// encodeStateStreamingCtx is encodeStateStreamingWith with cooperative context cancellation checked every 256 entries.
+func encodeStateStreamingCtx(ctx context.Context, bw *bufio.Writer, s *State, view func(*entry.Entry) any, mark *splitCoreMark) error {
+	if err := ctxErr(ctx); err != nil {
+		return err
+	}
 	if s == nil {
 		_, err := bw.WriteString("null\n")
 		return err
@@ -373,7 +382,10 @@ func encodeStateStreamingWith(bw *bufio.Writer, s *State, view func(*entry.Entry
 	if err := encodeStateHead(e, &comma, s, mark != nil); err != nil {
 		return err
 	}
-	if err := encodeStateEntries(e, &comma, s.Entries, view); err != nil {
+	if err := encodeStateEntriesCtx(ctx, e, &comma, s.Entries, view); err != nil {
+		return err
+	}
+	if err := ctxErr(ctx); err != nil {
 		return err
 	}
 	if err := encodeStateTail(e, &comma, s); err != nil {
@@ -386,6 +398,13 @@ func encodeStateStreamingWith(bw *bufio.Writer, s *State, view func(*entry.Entry
 // When view is non-nil (split core writes), entry IDs are written in ascending order so streaming verification
 // can merge-join against the sorted evidence sidecar in O(1) extra memory.
 func encodeStateEntries(e *streamEncoder, comma *bool, m map[string]*entry.Entry, view func(*entry.Entry) any) error {
+	return encodeStateEntriesCtx(nil, e, comma, m, view)
+}
+
+func encodeStateEntriesCtx(ctx context.Context, e *streamEncoder, comma *bool, m map[string]*entry.Entry, view func(*entry.Entry) any) error {
+	if err := ctxErr(ctx); err != nil {
+		return err
+	}
 	if view == nil {
 		return writeMapField(e, comma, "entries", m, true)
 	}
@@ -404,6 +423,11 @@ func encodeStateEntries(e *streamEncoder, comma *bool, m map[string]*entry.Entry
 	}
 	sort.Strings(ids)
 	for i, k := range ids {
+		if i&0xff == 0 {
+			if err := ctxErr(ctx); err != nil {
+				return err
+			}
+		}
 		if i > 0 {
 			if err := e.bw.WriteByte(','); err != nil {
 				return err
@@ -460,16 +484,16 @@ func encodeStateHead(e *streamEncoder, comma *bool, s *State, split bool) error 
 	if err := writeMapField(e, comma, "items", s.Items, true); err != nil {
 		return err
 	}
-	if err := writeSliceField(e, comma, "rejections", s.Rejections, false); err != nil {
+	if err := writeSliceField(e, comma, "rejections", s.Rejections, split && s.Rejections == nil); err != nil {
 		return err
 	}
-	if err := writeMapField(e, comma, "digests", s.Digests, false); err != nil {
+	if err := writeMapField(e, comma, "digests", s.Digests, split && s.Digests == nil); err != nil {
 		return err
 	}
 	if err := writeMapField(e, comma, "triage", s.Triage, split && s.Triage == nil); err != nil {
 		return err
 	}
-	if err := writeSliceField(e, comma, "proposals", s.Proposals, false); err != nil {
+	if err := writeSliceField(e, comma, "proposals", s.Proposals, split && s.Proposals == nil); err != nil {
 		return err
 	}
 	if err := writeSliceField(e, comma, "applied", s.Applied, split && s.Applied == nil); err != nil {
@@ -478,7 +502,7 @@ func encodeStateHead(e *streamEncoder, comma *bool, s *State, split bool) error 
 	if err := writeSliceField(e, comma, "runs", s.Runs, split && s.Runs == nil); err != nil {
 		return err
 	}
-	if err := writeSliceField(e, comma, "usage", s.Usage, false); err != nil {
+	if err := writeSliceField(e, comma, "usage", s.Usage, split && s.Usage == nil); err != nil {
 		return err
 	}
 	if !split || s.Graph != nil {
@@ -489,10 +513,10 @@ func encodeStateHead(e *streamEncoder, comma *bool, s *State, split bool) error 
 			return err
 		}
 	}
-	if err := writeMapField(e, comma, "funnel", s.Funnel, false); err != nil {
+	if err := writeMapField(e, comma, "funnel", s.Funnel, split && s.Funnel == nil); err != nil {
 		return err
 	}
-	if err := writeMapField(e, comma, "samples", s.Samples, false); err != nil {
+	if err := writeMapField(e, comma, "samples", s.Samples, split && s.Samples == nil); err != nil {
 		return err
 	}
 	if err := writeMapField(e, comma, "judgements", s.Judgements, true); err != nil {

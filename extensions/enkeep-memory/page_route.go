@@ -34,7 +34,13 @@ func (a *app) v4Open(ctx context.Context, t tr, s page) *wire.View {
 	if isRulebookOpen(s.Open) {
 		return a.rulebookOpenView(ctx, t, s)
 	}
-	st, done := a.read()
+	var st *store.State
+	var done func()
+	if s.Open == "manage" || strings.HasPrefix(s.Open, "card:") {
+		st, done = a.readWithLedgers(store.LedgerDomainProposals, store.LedgerDomainTelemetry)
+	} else {
+		st, done = a.read()
+	}
 	defer done()
 	switch {
 	case s.Open == "onboarding":
@@ -79,7 +85,18 @@ func (a *app) v4List(ctx context.Context, t tr, state *page, uiVersion int) *wir
 	if s.Tab == tabReports {
 		return a.listPage(t, s)
 	}
-	st, done := a.read()
+	var st *store.State
+	var done func()
+	switch s.Tab {
+	case tabStart:
+		st, done = a.readWithLedgers(store.LedgerDomainProposals, store.LedgerDomainTelemetry)
+	case tabPeople:
+		st, done = a.readWithLedgers(store.LedgerDomainProposals)
+	case tabCheck, tabSwitches:
+		st, done = a.readWithLedgers(store.LedgerDomainTelemetry)
+	default:
+		st, done = a.read()
+	}
 	defer done()
 	v := &wire.View{Title: t.s("enkeep 记忆", "enkeep memory")}
 	if head := a.headItems(t, st); len(head) > 0 {

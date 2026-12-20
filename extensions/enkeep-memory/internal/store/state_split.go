@@ -83,6 +83,10 @@ const (
 	LedgerAdmittedFile        = "ledger/admitted.jsonl"
 	LedgerRunsIndexFile       = "ledger/runs-index.json"
 	LedgerEpochsFile          = "ledger/epochs.json"
+	LedgerRejectionsFile      = "ledger/rejections.jsonl"
+	LedgerProposalsFile       = "ledger/proposals.json"
+	LedgerDigestsFile         = "ledger/digests.json"
+	LedgerTelemetryFile       = "ledger/telemetry.json"
 )
 
 // SplitManifest is split-manifest.json.
@@ -145,6 +149,14 @@ type SplitFingerprint struct {
 	Applied           int               `json:"applied"`
 	AdmittedDays      int               `json:"admitted_days"`
 	Runs              int               `json:"runs"`
+	Rejections        int               `json:"rejections,omitempty"`
+	Proposals         int               `json:"proposals,omitempty"`
+	Digests           int               `json:"digests,omitempty"`
+	Usage             int               `json:"usage,omitempty"`
+	FunnelDays        int               `json:"funnel_days,omitempty"`
+	SampleWeeks       int               `json:"sample_weeks,omitempty"`
+	Readings          int               `json:"readings,omitempty"`
+	SpeakerChecks     int               `json:"speaker_checks,omitempty"`
 }
 
 // Diff lists the fingerprint fields that differ between f and g ("" when they are equal).
@@ -186,10 +198,19 @@ func (f *SplitFingerprint) Diff(g *SplitFingerprint) string {
 
 // ledgerDomain is one ledger sidecar: how it is encoded from a state and decoded back into one.
 type ledgerDomain struct {
-	file   string
-	jsonl  bool
-	encode func(src *State, now time.Time) ([]byte, int, error)
-	decode func(b []byte, dst *State, dir string) error
+	file         string
+	jsonl        bool
+	optionalInV3 bool // absent in earlier schema-3 manifests (data lived inline in state.json)
+	encode       func(src *State, now time.Time) ([]byte, int, error)
+	decode       func(b []byte, dst *State, dir string) error
+}
+
+type telemetryFile struct {
+	Usage         []*Usage             `json:"usage,omitempty"`
+	Funnel        map[string]Funnel    `json:"funnel,omitempty"`
+	Samples       map[string][]string  `json:"samples,omitempty"`
+	Readings      []entry.Reading      `json:"readings,omitempty"`
+	SpeakerChecks []entry.SpeakerCheck `json:"speaker_checks,omitempty"`
 }
 
 type seenSessionsFile struct {
@@ -474,6 +495,100 @@ var ledgerDomains = []ledgerDomain{
 			return nil
 		},
 	},
+	{
+		file:         LedgerRejectionsFile,
+		jsonl:        true,
+		optionalInV3: true,
+		encode: func(src *State, _ time.Time) ([]byte, int, error) {
+			return encodeJSONLines(src.Rejections)
+		},
+		decode: func(b []byte, dst *State, _ string) error {
+			v, err := decodeJSONLines[Rejection](b)
+			dst.Rejections = v
+			return err
+		},
+	},
+	{
+		file:         LedgerProposalsFile,
+		optionalInV3: true,
+		encode: func(src *State, _ time.Time) ([]byte, int, error) {
+			props := src.Proposals
+			if len(props) == 0 {
+				props = nil
+			}
+			b, err := encodeJSONValue(props)
+			return b, len(props), err
+		},
+		decode: func(b []byte, dst *State, _ string) error {
+			var v []*Proposal
+			if err := json.Unmarshal(b, &v); err != nil {
+				return err
+			}
+			if len(v) == 0 {
+				v = nil
+			}
+			dst.Proposals = v
+			return nil
+		},
+	},
+	{
+		file:         LedgerDigestsFile,
+		optionalInV3: true,
+		encode: func(src *State, _ time.Time) ([]byte, int, error) {
+			m := src.Digests
+			if m == nil {
+				m = map[string]*Digest{}
+			}
+			b, err := encodeJSONValue(m)
+			return b, len(m), err
+		},
+		decode: func(b []byte, dst *State, _ string) error {
+			var m map[string]*Digest
+			if err := json.Unmarshal(b, &m); err != nil {
+				return err
+			}
+			if m == nil {
+				m = map[string]*Digest{}
+			}
+			dst.Digests = m
+			return nil
+		},
+	},
+	{
+		file:         LedgerTelemetryFile,
+		optionalInV3: true,
+		encode: func(src *State, _ time.Time) ([]byte, int, error) {
+			f := telemetryFile{
+				Usage:         src.Usage,
+				Funnel:        src.Funnel,
+				Samples:       src.Samples,
+				Readings:      src.Readings,
+				SpeakerChecks: src.SpeakerChecks,
+			}
+			n := len(f.Usage) + len(f.Funnel) + len(f.Samples) + len(f.Readings) + len(f.SpeakerChecks)
+			b, err := encodeJSONValue(&f)
+			return b, n, err
+		},
+		decode: func(b []byte, dst *State, _ string) error {
+			var f telemetryFile
+			if err := json.Unmarshal(b, &f); err != nil {
+				return err
+			}
+			dst.Usage = f.Usage
+			dst.Funnel = f.Funnel
+			if dst.Funnel == nil {
+				dst.Funnel = map[string]Funnel{}
+			}
+			dst.Samples = f.Samples
+			if dst.Samples == nil {
+				dst.Samples = map[string][]string{}
+			}
+			dst.Readings = f.Readings
+			dst.SpeakerChecks = f.SpeakerChecks
+			dst.captureLatestFunnel()
+			return nil
+		},
+	},
 }
 
 func encodeEpochs(src *State) ([]byte, int, error) {
@@ -571,26 +686,72 @@ func clearLedgerFields(cp *State) {
 	cp.ForgetEpoch = 0
 	cp.ForgottenSources = nil
 	cp.AuthoritativeReadEpochs = nil
+	cp.Rejections = nil
+	cp.Proposals = nil
+	cp.Digests = nil
+	cp.Usage = nil
+	cp.Funnel = nil
+	cp.Samples = nil
+	cp.Readings = nil
+	cp.SpeakerChecks = nil
 }
 
 // shareLedgerState references src's ledger domains (for a save made entirely under the store's lock).
 func shareLedgerState(src *State) *State {
-	out := &State{
-		Graph:                   src.Graph,
-		SeenSessions:            src.SeenSessions,
-		SessionHistory:          src.SessionHistory,
-		Triage:                  src.Triage,
-		Digs:                    src.Digs,
-		Corrections:             src.Corrections,
-		Applied:                 src.Applied,
-		Admitted:                src.Admitted,
-		Runs:                    src.Runs,
-		ForgetEpoch:             src.ForgetEpoch,
-		ForgottenSources:        src.ForgottenSources,
-		AuthoritativeReadEpochs: src.AuthoritativeReadEpochs,
+	return shareLedgerStateFiltered(src, nil)
+}
+
+func shareLedgerStateFiltered(src *State, loaded map[string]bool) *State {
+	want := func(file string) bool { return loaded == nil || loaded[file] }
+	out := &State{}
+	if want(LedgerGraphFile) {
+		out.Graph = src.Graph
 	}
-	if src.Exits != nil {
+	if want(LedgerSeenSessionsFile) || want(LedgerSeenArchiveFile) {
+		out.SeenSessions = src.SeenSessions
+		out.SessionHistory = src.SessionHistory
+	}
+	if want(LedgerTriageFile) {
+		out.Triage = src.Triage
+	}
+	if want(LedgerKBProjectsFile) && src.Exits != nil {
 		out.Exits = &entry.Exits{Projects: src.Exits.Projects}
+	}
+	if want(LedgerDigsFile) {
+		out.Digs = src.Digs
+	}
+	if want(LedgerCorrectionsFile) {
+		out.Corrections = src.Corrections
+	}
+	if want(LedgerAppliedFile) {
+		out.Applied = src.Applied
+	}
+	if want(LedgerAdmittedFile) {
+		out.Admitted = src.Admitted
+	}
+	if want(LedgerRunsIndexFile) {
+		out.Runs = src.Runs
+	}
+	if want(LedgerEpochsFile) {
+		out.ForgetEpoch = src.ForgetEpoch
+		out.ForgottenSources = src.ForgottenSources
+		out.AuthoritativeReadEpochs = src.AuthoritativeReadEpochs
+	}
+	if want(LedgerRejectionsFile) {
+		out.Rejections = src.Rejections
+	}
+	if want(LedgerProposalsFile) {
+		out.Proposals = src.Proposals
+	}
+	if want(LedgerDigestsFile) {
+		out.Digests = src.Digests
+	}
+	if want(LedgerTelemetryFile) {
+		out.Usage = src.Usage
+		out.Funnel = src.Funnel
+		out.Samples = src.Samples
+		out.Readings = src.Readings
+		out.SpeakerChecks = src.SpeakerChecks
 	}
 	return out
 }
@@ -598,34 +759,44 @@ func shareLedgerState(src *State) *State {
 // cloneLedgerState copies src's ledger domains so they can be encoded after the store's lock is released. The
 // graph is shared: the caller seals it and advances the copy-on-write generation, so MutateGraph clones it first.
 func cloneLedgerState(src *State) *State {
-	out := &State{
-		Graph:                   src.Graph,
-		ForgetEpoch:             src.ForgetEpoch,
-		ForgottenSources:        maps.Clone(src.ForgottenSources),
-		AuthoritativeReadEpochs: maps.Clone(src.AuthoritativeReadEpochs),
+	return cloneLedgerStateFiltered(src, nil)
+}
+
+func cloneLedgerStateFiltered(src *State, loaded map[string]bool) *State {
+	want := func(file string) bool { return loaded == nil || loaded[file] }
+	out := &State{}
+	if want(LedgerGraphFile) {
+		out.Graph = src.Graph
 	}
-	if src.SeenSessions != nil {
-		out.SeenSessions = make(map[string]*SeenSession, len(src.SeenSessions))
-		for k, v := range src.SeenSessions {
-			if v != nil {
-				c := *v
-				v = &c
+	if want(LedgerEpochsFile) {
+		out.ForgetEpoch = src.ForgetEpoch
+		out.ForgottenSources = maps.Clone(src.ForgottenSources)
+		out.AuthoritativeReadEpochs = maps.Clone(src.AuthoritativeReadEpochs)
+	}
+	if want(LedgerSeenSessionsFile) || want(LedgerSeenArchiveFile) {
+		if src.SeenSessions != nil {
+			out.SeenSessions = make(map[string]*SeenSession, len(src.SeenSessions))
+			for k, v := range src.SeenSessions {
+				if v != nil {
+					c := *v
+					v = &c
+				}
+				out.SeenSessions[k] = v
 			}
-			out.SeenSessions[k] = v
+		}
+		if src.SessionHistory != nil {
+			out.SessionHistory = make(map[string]*HistoryRead, len(src.SessionHistory))
+			for k, v := range src.SessionHistory {
+				if v != nil {
+					c := *v
+					c.Gaps = slices.Clone(v.Gaps)
+					v = &c
+				}
+				out.SessionHistory[k] = v
+			}
 		}
 	}
-	if src.SessionHistory != nil {
-		out.SessionHistory = make(map[string]*HistoryRead, len(src.SessionHistory))
-		for k, v := range src.SessionHistory {
-			if v != nil {
-				c := *v
-				c.Gaps = slices.Clone(v.Gaps)
-				v = &c
-			}
-			out.SessionHistory[k] = v
-		}
-	}
-	if src.Triage != nil {
+	if want(LedgerTriageFile) && src.Triage != nil {
 		out.Triage = make(map[string]*TriageTag, len(src.Triage))
 		for k, v := range src.Triage {
 			if v != nil {
@@ -635,7 +806,7 @@ func cloneLedgerState(src *State) *State {
 			out.Triage[k] = v
 		}
 	}
-	if src.Exits != nil {
+	if want(LedgerKBProjectsFile) && src.Exits != nil {
 		out.Exits = &entry.Exits{}
 		if src.Exits.Projects != nil {
 			out.Exits.Projects = make([]entry.KBProject, len(src.Exits.Projects))
@@ -646,21 +817,21 @@ func cloneLedgerState(src *State) *State {
 			}
 		}
 	}
-	if src.Digs != nil {
+	if want(LedgerDigsFile) && src.Digs != nil {
 		out.Digs = make([]entry.Dig, len(src.Digs))
 		for i, d := range src.Digs {
 			d.Entries = slices.Clone(d.Entries)
 			out.Digs[i] = d
 		}
 	}
-	if src.Corrections != nil {
+	if want(LedgerCorrectionsFile) && src.Corrections != nil {
 		out.Corrections = make([]entry.Correction, len(src.Corrections))
 		for i, c := range src.Corrections {
 			c.Verdicts = slices.Clone(c.Verdicts)
 			out.Corrections[i] = c
 		}
 	}
-	if src.Applied != nil {
+	if want(LedgerAppliedFile) && src.Applied != nil {
 		out.Applied = make([]*Applied, len(src.Applied))
 		for i, ap := range src.Applied {
 			if ap != nil {
@@ -674,13 +845,13 @@ func cloneLedgerState(src *State) *State {
 			out.Applied[i] = ap
 		}
 	}
-	if src.Admitted != nil {
+	if want(LedgerAdmittedFile) && src.Admitted != nil {
 		out.Admitted = make(map[string][]string, len(src.Admitted))
 		for k, v := range src.Admitted {
 			out.Admitted[k] = slices.Clone(v)
 		}
 	}
-	if src.Runs != nil {
+	if want(LedgerRunsIndexFile) && src.Runs != nil {
 		out.Runs = make([]*Run, len(src.Runs))
 		for i, r := range src.Runs {
 			if r != nil {
@@ -693,20 +864,86 @@ func cloneLedgerState(src *State) *State {
 			out.Runs[i] = r
 		}
 	}
+	if want(LedgerRejectionsFile) && src.Rejections != nil {
+		out.Rejections = slices.Clone(src.Rejections)
+	}
+	if want(LedgerProposalsFile) && src.Proposals != nil {
+		out.Proposals = cloneProposals(src.Proposals)
+	}
+	if want(LedgerDigestsFile) && src.Digests != nil {
+		out.Digests = make(map[string]*Digest, len(src.Digests))
+		for k, d := range src.Digests {
+			if d != nil {
+				dc := *d
+				if len(d.Points) > 0 {
+					dc.Points = make([]Point, len(d.Points))
+					for i, pt := range d.Points {
+						pt.Evidence = slices.Clone(pt.Evidence)
+						dc.Points[i] = pt
+					}
+				}
+				d = &dc
+			}
+			out.Digests[k] = d
+		}
+	}
+	if want(LedgerTelemetryFile) {
+		if src.Usage != nil {
+			out.Usage = make([]*Usage, len(src.Usage))
+			for i, u := range src.Usage {
+				if u != nil {
+					uc := *u
+					u = &uc
+				}
+				out.Usage[i] = u
+			}
+		}
+		if src.Funnel != nil {
+			out.Funnel = make(map[string]Funnel, len(src.Funnel))
+			for day, f := range src.Funnel {
+				out.Funnel[day] = Funnel{
+					Chats:      maps.Clone(f.Chats),
+					Tokens:     maps.Clone(f.Tokens),
+					Sources:    maps.Clone(f.Sources),
+					SkipReason: maps.Clone(f.SkipReason),
+				}
+			}
+		}
+		if src.Samples != nil {
+			out.Samples = make(map[string][]string, len(src.Samples))
+			for k, v := range src.Samples {
+				out.Samples[k] = slices.Clone(v)
+			}
+		}
+		if src.Readings != nil {
+			out.Readings = slices.Clone(src.Readings)
+		}
+		if src.SpeakerChecks != nil {
+			out.SpeakerChecks = make([]entry.SpeakerCheck, len(src.SpeakerChecks))
+			for i, chk := range src.SpeakerChecks {
+				if chk.Verdict != nil {
+					vc := *chk.Verdict
+					chk.Verdict = &vc
+				}
+				out.SpeakerChecks[i] = chk
+			}
+		}
+	}
 	return out
 }
 
 // splitRuntime is a split store's sidecar writer state; guarded by Store.saveMu.
 type splitRuntime struct {
-	dir        string
-	man        *SplitManifest
-	ev         *evidenceSidecar
-	sums       map[string]string    // ledger file -> sha256 of its committed content
-	sizes      map[string]int64     // ledger file -> committed bytes
-	files      map[string]SplitFile // ledger file -> manifest row
-	domainSeq  map[string]uint64    // ledger file -> save sequence of its last write
-	reportSums map[string]string    // run id -> sha256 of the report body in archive/run-reports
-	baseline   *SplitFingerprint
+	dir              string
+	man              *SplitManifest
+	ev               *evidenceSidecar
+	sums             map[string]string    // ledger file -> sha256 of its committed content
+	sizes            map[string]int64     // ledger file -> committed bytes
+	files            map[string]SplitFile // ledger file -> manifest row
+	domainSeq        map[string]uint64    // ledger file -> save sequence of its last write
+	reportSums       map[string]string    // run id -> sha256 of the report body in archive/run-reports
+	inlineRunReports map[string]bool      // run ids known to have externalized reports on disk (lazy Runs header mode)
+	baseline         *SplitFingerprint
 	// evScrubDone is the Store.evidenceScrubSeq the evidence file was last compacted for.
 	evScrubDone uint64
 	// graphPtr and graphRev are the sealed graph (and its revision) the graph file was last written from.
@@ -716,14 +953,58 @@ type splitRuntime struct {
 
 func newSplitRuntime(dir string) *splitRuntime {
 	return &splitRuntime{
-		dir:        dir,
-		ev:         newEvidenceSidecar(dir),
-		sums:       map[string]string{},
-		sizes:      map[string]int64{},
-		files:      map[string]SplitFile{},
-		domainSeq:  map[string]uint64{},
-		reportSums: map[string]string{},
+		dir:              dir,
+		ev:               newEvidenceSidecar(dir),
+		sums:             map[string]string{},
+		sizes:            map[string]int64{},
+		files:            map[string]SplitFile{},
+		domainSeq:        map[string]uint64{},
+		reportSums:       map[string]string{},
+		inlineRunReports: map[string]bool{},
 	}
+}
+
+type splitLoadOptions struct {
+	lazyEvidence bool
+	lazyLedgers  bool
+}
+
+func decodeRunsIndexHeadersOnly(b []byte, dst *State) ([]string, error) {
+	var f runsIndexFile
+	if err := json.Unmarshal(b, &f); err != nil {
+		return nil, err
+	}
+	dst.Runs = f.Runs
+	return f.Inline, nil
+}
+
+func encodeRunsIndexWithPreserved(runs []*Run, preservedInline map[string]bool) ([]byte, int, error) {
+	f := runsIndexFile{}
+	if runs != nil {
+		f.Runs = make([]*Run, len(runs))
+		seen := map[string]bool{}
+		for i, r := range runs {
+			if r != nil && safeRunReportID(r.ID) && !seen[r.ID] {
+				if r.Report != "" {
+					seen[r.ID] = true
+					rc := *r
+					rc.Report = ""
+					f.Runs[i] = &rc
+					f.Inline = append(f.Inline, r.ID)
+					continue
+				}
+				if preservedInline[r.ID] {
+					seen[r.ID] = true
+					f.Runs[i] = r
+					f.Inline = append(f.Inline, r.ID)
+					continue
+				}
+			}
+			f.Runs[i] = r
+		}
+	}
+	b, err := encodeJSONValue(&f)
+	return b, len(f.Runs), err
 }
 
 // SplitManifestExists reports whether dir has a split-manifest.json.
@@ -829,6 +1110,10 @@ func isSplitState(st *State) bool {
 // into the entries, or, with lazy, left on disk behind State.EntryEvidence). It restores the in-memory
 // MinReaderVersion the core was written from.
 func loadSplitInto(dir string, st *State, lazy bool) (*splitRuntime, error) {
+	return loadSplitIntoWith(dir, st, splitLoadOptions{lazyEvidence: lazy})
+}
+
+func loadSplitIntoWith(dir string, st *State, opts splitLoadOptions) (*splitRuntime, error) {
 	mark := st.splitMark
 	if mark == nil {
 		return nil, errors.New("state split: no split_core mark")
@@ -847,17 +1132,48 @@ func loadSplitInto(dir string, st *State, lazy bool) (*splitRuntime, error) {
 	rt.man = man
 	rt.baseline = man.Baseline
 	for _, d := range ledgerDomains {
+		row, inMan := man.Files[d.file]
+		if !inMan && d.optionalInV3 {
+			// Seamless upgrade from an earlier schema-3 split state where this domain lived inline in state.json.
+			// Keep the inline values decoded from state.json in memory; the next save will externalize them.
+			if d.file == LedgerTelemetryFile {
+				st.captureLatestFunnel()
+			}
+			continue
+		}
+		if opts.lazyLedgers {
+			if _, lazyDom := canonicalLedgerDomain(d.file); lazyDom && inMan {
+				if _, err := os.Stat(splitPath(dir, d.file)); err != nil {
+					return nil, fmt.Errorf("state split: %s: %w", d.file, err)
+				}
+				rt.sums[d.file] = row.SHA256
+				rt.sizes[d.file] = row.Bytes
+				rt.files[d.file] = row
+				continue
+			}
+		}
 		b, err := os.ReadFile(splitPath(dir, d.file))
 		if err != nil {
 			return nil, fmt.Errorf("state split: %s: %w", d.file, err)
 		}
-		if err := d.decode(b, st, dir); err != nil {
-			return nil, fmt.Errorf("state split: %s: %w", d.file, err)
+		if d.file == LedgerRunsIndexFile && opts.lazyLedgers {
+			inlineIDs, derr := decodeRunsIndexHeadersOnly(b, st)
+			if derr != nil {
+				return nil, fmt.Errorf("state split: %s: %w", d.file, derr)
+			}
+			for _, id := range inlineIDs {
+				if safeRunReportID(id) {
+					rt.inlineRunReports[id] = true
+				}
+			}
+		} else {
+			if err := d.decode(b, st, dir); err != nil {
+				return nil, fmt.Errorf("state split: %s: %w", d.file, err)
+			}
 		}
 		sum := splitSHA256Hex(b)
 		rt.sums[d.file] = sum
 		rt.sizes[d.file] = int64(len(b))
-		row := man.Files[d.file]
 		rt.files[d.file] = SplitFile{Bytes: int64(len(b)), Records: row.Records, SHA256: sum}
 	}
 	if _, err := mergeDirtyRecordingsFile(dir, st); err != nil {
@@ -871,12 +1187,13 @@ func loadSplitInto(dir string, st *State, lazy bool) (*splitRuntime, error) {
 		if r != nil && r.Report != "" && safeRunReportID(r.ID) && !seen[r.ID] {
 			seen[r.ID] = true
 			rt.reportSums[r.ID] = splitSHA256Hex([]byte(r.Report))
+			rt.inlineRunReports[r.ID] = true
 		}
 	}
 	missing := 0
-	var lazyCounts map[string]int
-	if lazy {
-		lazyCounts = map[string]int{}
+	var lazyMeta map[string]lazyEvidenceMeta
+	if opts.lazyEvidence {
+		lazyMeta = map[string]lazyEvidenceMeta{}
 	}
 	visit := func(id string, ev []entry.Evidence) {
 		e := st.Entries[id]
@@ -884,8 +1201,8 @@ func loadSplitInto(dir string, st *State, lazy bool) (*splitRuntime, error) {
 			missing++
 			return
 		}
-		if lazy {
-			lazyCounts[id] = len(ev)
+		if opts.lazyEvidence {
+			lazyMeta[id] = makeLazyEvidenceMeta(ev)
 			return
 		}
 		e.Evidence = ev
@@ -902,8 +1219,8 @@ func loadSplitInto(dir string, st *State, lazy bool) (*splitRuntime, error) {
 	}
 	rt.ev = es
 	st.evSidecar = es
-	if lazy {
-		st.evLazy = lazyCounts
+	if opts.lazyEvidence {
+		st.evLazy = lazyMeta
 	}
 	st.MinReaderVersion = mark.BaseMinReaderVersion
 	st.splitMark = nil
@@ -1070,17 +1387,24 @@ func (rt *splitRuntime) writeManifest(now time.Time, seq uint64) error {
 // writeSidecars brings every sidecar to the snapshot: evidence, run reports, ledger domains, dirty recordings, and
 // the manifest when anything changed. With force every file is written (migration).
 func (rt *splitRuntime) writeSidecars(p *SaveSnapshot, force bool) error {
+	return rt.writeSidecarsCtx(nil, p, force)
+}
+
+func (rt *splitRuntime) writeSidecarsCtx(ctx context.Context, p *SaveSnapshot, force bool) error {
+	if err := ctxErr(ctx); err != nil {
+		return err
+	}
 	changed := force
 	// After a forget or a secret redaction the superseded records must not stay in the file: compact it (and encode
 	// every record, in case a scrub changed one in place).
 	scrub := p.st.evidenceScrubSeq.Load()
 	compactNow := force || scrub > rt.evScrubDone
-	d, err := rt.ev.diff(p.entries, p.frozen, compactNow)
+	d, err := rt.ev.diffCtx(ctx, p.entries, p.frozen, p.evLazy, compactNow)
 	if err != nil {
 		return err
 	}
 	gen0, size0 := rt.ev.gen, rt.ev.size
-	if err := rt.ev.apply(d, p.entries, compactNow); err != nil {
+	if err := rt.ev.applyCtx(ctx, d, p.entries, p.evLazy, compactNow); err != nil {
 		return err
 	}
 	if compactNow && scrub > rt.evScrubDone {
@@ -1090,10 +1414,26 @@ func (rt *splitRuntime) writeSidecars(p *SaveSnapshot, force bool) error {
 		changed = true
 	}
 	if p.ledger != nil {
+		if err := ctxErr(ctx); err != nil {
+			return err
+		}
 		if err := rt.writeRunReports(p.ledger.Runs); err != nil {
 			return err
 		}
+		for _, r := range p.ledger.Runs {
+			if r != nil && r.Report != "" && safeRunReportID(r.ID) {
+				rt.inlineRunReports[r.ID] = true
+			}
+		}
 		for _, dom := range ledgerDomains {
+			if err := ctxErr(ctx); err != nil {
+				return err
+			}
+			// Safety invariant: never overwrite an unloaded ledger domain's sidecar with empty
+			// in-memory state; preserve its existing manifest metadata and checksum untouched.
+			if !force && p.loadedLedgers != nil && !p.loadedLedgers[dom.file] {
+				continue
+			}
 			if p.seq < rt.domainSeq[dom.file] {
 				continue // written later by a newer, out-of-band save (SaveEpochsOnly)
 			}
@@ -1112,7 +1452,15 @@ func (rt *splitRuntime) writeSidecars(p *SaveSnapshot, force bool) error {
 				}
 				rt.graphPtr = nil
 			}
-			b, n, err := dom.encode(p.ledger, p.now)
+			var (
+				b []byte
+				n int
+			)
+			if dom.file == LedgerRunsIndexFile && len(rt.inlineRunReports) > 0 {
+				b, n, err = encodeRunsIndexWithPreserved(p.ledger.Runs, rt.inlineRunReports)
+			} else {
+				b, n, err = dom.encode(p.ledger, p.now)
+			}
 			if err != nil {
 				return fmt.Errorf("state split: encode %s: %w", dom.file, err)
 			}
@@ -1138,6 +1486,9 @@ func (rt *splitRuntime) writeSidecars(p *SaveSnapshot, force bool) error {
 				rt.graphPtr, rt.graphRev = p.ledger.Graph, graphRev
 			}
 		}
+	}
+	if err := ctxErr(ctx); err != nil {
+		return err
 	}
 	row, c, err := p.st.writeDirtyRecordingsFromSnapshot(p, true)
 	if err != nil {
@@ -1258,6 +1609,14 @@ func ComputeSplitFingerprint(st *State, now time.Time, dirty map[string]string) 
 	fp.Applied = len(st.Applied)
 	fp.AdmittedDays = len(st.Admitted)
 	fp.Runs = len(st.Runs)
+	fp.Rejections = len(st.Rejections)
+	fp.Proposals = len(st.Proposals)
+	fp.Digests = len(st.Digests)
+	fp.Usage = len(st.Usage)
+	fp.FunnelDays = len(st.Funnel)
+	fp.SampleWeeks = len(st.Samples)
+	fp.Readings = len(st.Readings)
+	fp.SpeakerChecks = len(st.SpeakerChecks)
 	return fp, nil
 }
 
@@ -1371,14 +1730,12 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 		ledger: shareLedgerState(s.S), base: s.S.MinReaderVersion, dirtyBase: maps.Clone(s.S.DirtyRecordings),
 		hasDone: snap.hasDone, stagedOff: snap.stagedOff, frozen: s.publishedGen}
 	abort := func(cause error) (*SplitMigrateReport, error) {
-		_ = os.Remove(pending)
-		_ = os.Remove(filepath.Join(s.Dir, SplitManifestName))
-		_ = os.RemoveAll(filepath.Join(s.Dir, EvidenceDirName))
+		cleanupUncommittedSplitArtifacts(s.Dir, s.S.Runs)
 		return nil, cause
 	}
 	// Remove any uncommitted leftovers from an earlier interrupted migration before writing fresh sidecars.
 	cleanupUncommittedSplitArtifacts(s.Dir, s.S.Runs)
-	if err := rt.writeSidecars(p, true); err != nil {
+	if err := rt.writeSidecarsCtx(o.Context, p, true); err != nil {
 		return abort(fmt.Errorf("state split: write sidecars: %w", err))
 	}
 	if err := ctxErr(o.Context); err != nil {
@@ -1395,7 +1752,7 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 	mark := &splitCoreMark{Schema: SplitSchemaVersion, Seq: p.seq, BaseMinReaderVersion: p.base,
 		EvidenceGen: rt.ev.gen, EvidenceBytes: rt.ev.size, EvidenceEntries: rt.ev.liveEntries()}
 	if err := writeFileAtomicWith(pending, func(bw *bufio.Writer) error {
-		return encodeStateStreamingWith(bw, p.core, persistEntryView, mark)
+		return encodeStateStreamingCtx(o.Context, bw, p.core, persistEntryView, mark)
 	}); err != nil {
 		return abort(fmt.Errorf("state split: write core: %w", err))
 	}
@@ -1459,6 +1816,27 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 	s.split = rt
 	s.splitOn.Store(true)
 	s.S.evSidecar = rt.ev
+	s.initLedgerSlotsLocked(rt, false)
+	if s.openOpts.LazyEvidence {
+		s.DehydrateEvidenceLocked()
+	}
+	if s.openOpts.LazyLedgers {
+		s.refreshGraphHotIndexFromLoadedLocked()
+		s.S.captureLatestFunnel()
+		for _, dom := range allLazyLedgerDomains {
+			if s.LedgerRefs(dom) == 0 {
+				s.ledgerMu.Lock()
+				if slot := s.ledgerSlots[dom]; slot != nil {
+					slot.loaded = false
+					slot.dirty = false
+					slot.inline = false
+				}
+				s.ledgerMu.Unlock()
+				clearLedgerDomainState(s.S, dom)
+			}
+		}
+		s.stripCommittedRunReportsLocked()
+	}
 	s.lastSavedSeq = p.seq
 	s.stateSaveCount.Add(1)
 	s.truncateHistoryStageIfCovered(p.stagedOff)
@@ -1485,6 +1863,12 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 
 // loadSplitStateFile decodes a split core at path and completes it with dir's sidecars (offline, read-only).
 func loadSplitStateFile(dir, path string, now time.Time) (*State, error) {
+	return loadSplitStateFileChecked(dir, path, now, nil)
+}
+
+// loadSplitStateFileChecked decodes a split core at path, optionally cross-checking its split_core mark
+// against expectedMan before loadSplitInto clears st.splitMark, and completes it with dir's sidecars.
+func loadSplitStateFileChecked(dir, path string, now time.Time, expectedMan *SplitManifest) (*State, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -1500,6 +1884,11 @@ func loadSplitStateFile(dir, path string, now time.Time) (*State, error) {
 	}
 	if !isSplitState(st) {
 		return nil, errors.New("state split: the core has no split mark")
+	}
+	if expectedMan != nil {
+		if err := validateCoreMarkAgainstManifest(st.splitMark, expectedMan); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := loadSplitInto(dir, st, false); err != nil {
 		return nil, err

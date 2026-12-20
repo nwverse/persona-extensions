@@ -1,7 +1,6 @@
 package curate
 
 import (
-	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -169,15 +168,9 @@ func (c *Curator) Publish() {
 	} else {
 		s.Profile = profile.BuildWith(st, c.ProfileInput, c.now(), c.language())
 	}
-	maxDay := ""
-	for d := range c.St.S.Funnel {
-		if d > maxDay {
-			maxDay = d
-		}
-	}
-	if maxDay != "" {
+	if maxDay, toks := c.St.S.LatestFunnel(); maxDay != "" {
 		s.FunnelDay = maxDay
-		s.FunnelToks = maps.Clone(c.St.S.Funnel[maxDay].Tokens)
+		s.FunnelToks = toks
 	}
 	for i := len(c.St.S.Runs) - 1; i >= 0; i-- {
 		if r := c.St.S.Runs[i]; r.Kind == "daily" && !r.DryRun && r.Finished != "" {

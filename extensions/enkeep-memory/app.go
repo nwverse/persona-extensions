@@ -20,6 +20,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
@@ -307,7 +308,11 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	if n := store.StartupStateBytes(dir); n > 0 {
 		memguard.PrepareStartupLimit(n) // the split layout hydrates its sidecars too
 	}
-	st, err := store.Open(dir)
+	st, err := store.OpenWithOptions(dir, store.OpenOptions{
+		LazyEvidence:       true,
+		LazyLedgers:        true,
+		BuildGraphHotIndex: buildServeGraphHotIndex,
+	})
 	if err != nil {
 		releaseServeLock(a.serveLock)
 		a.serveLock = nil
@@ -3923,3 +3928,37 @@ func (a *app) tombstoneHealthSummary() tombstoneHealthSummary {
 	out.CollateralCount = len(out.CollateralRuleIDs) + len(out.CollateralClaimIDs)
 	return out
 }
+
+func buildServeGraphHotIndex(st *store.State) *store.GraphHotIndex {
+	if st == nil || st.Graph == nil {
+		return nil
+	}
+	return &store.GraphHotIndex{
+		Skeleton:          recall.NewDetachedSkeletonLookup(st.Graph),
+		ProjectNodes:      store.ExtractGraphProjectNodes(st.Graph),
+		PersonAliases:     graph.PersonDerivedAliasesFromGraph(st),
+		PersonMerges:      graph.PersonMergesFromGraph(st),
+		EntityDir:         store.ExtractGraphEntityDir(st.Graph),
+		ProjectTaskCounts: store.ExtractGraphProjectTaskCounts(st.Graph),
+		NodeCount:         len(st.Graph.Nodes),
+		MergeCount:        len(st.Graph.Merges),
+	}
+}
+
+func (a *app) readWithLedgers(domains ...store.LedgerDomain) (*store.State, func()) {
+	if a.c == nil || a.c.St == nil || !a.c.St.LazyLedgersActive() || len(domains) == 0 {
+		return a.read()
+	}
+	if !a.c.St.TryLock() {
+		return a.read()
+	}
+	if err := a.c.St.AcquireLedger(domains...); err != nil {
+		a.c.St.Unlock()
+		return a.read()
+	}
+	st := a.c.St.ReadProjection()
+	a.c.St.ReleaseLedger(domains...)
+	a.c.St.Unlock()
+	return st, func() {}
+}
+

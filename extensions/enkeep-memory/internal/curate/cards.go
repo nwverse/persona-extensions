@@ -1014,8 +1014,13 @@ func (c *Curator) cardInput(today string) people.Input {
 	due, overdue := CommitmentsDue(s, today)
 	in := people.Input{Entries: s.Entries, Contacts: s.Contacts, Merges: s.PersonMerges, Switches: s.Switches, Rhythm: s.Rhythm,
 		Today: today, Names: func(p string) string { return c.personName(speaker.PersonID(p)) },
-		QuoteOf: s.QuoteOf, QuoteHint: s.QuoteHintLookup(), ColdForPerson: s.ColdEntriesForPerson, ColdEntryByID: s.ColdEntryByID,
+		QuoteOf: s.QuoteOf, EvidenceOf: s.EntryEvidence, QuoteHint: s.QuoteHintLookup(), ColdForPerson: s.ColdEntriesForPerson, ColdEntryByID: s.ColdEntryByID,
 		Due: map[string]bool{}, Overdue: map[string]bool{}}
+	if s.Graph == nil {
+		if gh := s.GraphHotIndex(); gh != nil {
+			in.GraphMerges = gh.PersonMerges
+		}
+	}
 	for _, e := range due {
 		in.Due[e.ID] = true
 	}
@@ -1143,6 +1148,11 @@ func (c *Curator) SyncPeopleProfiles(ctx context.Context, today, runID string) (
 	defer c.runMu.Unlock()
 	c.St.Lock()
 	defer c.St.Unlock()
+	releaseLedgers, lerr := c.holdLedgers(store.LedgerDomainProposals, store.LedgerDomainApplied, store.LedgerDomainGraph)
+	if lerr != nil {
+		return 0, 0, lerr
+	}
+	defer releaseLedgers()
 	if strings.TrimSpace(today) == "" {
 		today = c.today()
 	}
@@ -1893,6 +1903,11 @@ func (c *Curator) RunPeople(ctx context.Context, from, to string, dry bool) (*st
 		return nil, cerr
 	}
 	defer releaseCold()
+	releaseLedgers, lerr := c.holdLedgers(store.LedgerDomainProposals, store.LedgerDomainApplied, store.LedgerDomainGraph, store.LedgerDomainTelemetry)
+	if lerr != nil {
+		return nil, lerr
+	}
+	defer releaseLedgers()
 	run := &store.Run{ID: fmt.Sprintf("people-%s-%d", to, c.now().Unix()), Kind: "people", Period: to,
 		Started: c.stamp(), DryRun: dry, Counts: map[string]int{}}
 	if err := c.PeopleCatchUp(ctx, from, to); err != nil {

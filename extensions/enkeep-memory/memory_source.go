@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -526,6 +527,9 @@ func (a *app) personPortraitsKey(st *store.State, gen uint64, asOfDay string, cl
 	if st.Graph != nil {
 		graphMerges = len(st.Graph.Merges)
 		graphNodes = len(st.Graph.Nodes)
+	} else if gh := st.GraphHotIndex(); gh != nil {
+		graphMerges = gh.MergeCount
+		graphNodes = gh.NodeCount
 	}
 	crMode := ""
 	corrVer := ""
@@ -2287,12 +2291,10 @@ func buildSelfCardAtlasInput(st *store.State, ov *overview.State, led *ledger.St
 				touched[y] = true
 			}
 		}
-		for _, ev := range e.Evidence {
-			if y := surfaceYearPrefix(ev.Day); y != "" {
-				touched[y] = true
-				getYear(y).raw++
-			}
-		}
+		st.EntryEvidenceYearCounts(e, func(y string, n int) {
+			touched[y] = true
+			getYear(y).raw += n
+		})
 		for y := range touched {
 			g := getYear(y)
 			g.rec++
@@ -2378,6 +2380,21 @@ func buildSelfCardAtlasInput(st *store.State, ov *overview.State, led *ledger.St
 				break
 			}
 		}
+	} else if gh := st.GraphHotIndex(); gh != nil && len(gh.EntityDir) > 0 {
+		for _, n := range gh.EntityDir {
+			if len(in.Entities) >= memsrc.AtlasMaxEntities {
+				break
+			}
+			if n.Name == "" || seenEntity[strings.ToLower(n.Name)] {
+				continue
+			}
+			seenEntity[strings.ToLower(n.Name)] = true
+			in.Entities = append(in.Entities, memsrc.AtlasEntityDir{
+				Name:    n.Name,
+				Aliases: slices.Clone(n.Aliases),
+				Kind:    n.Kind,
+			})
+		}
 	}
 
 	// 3. Projects and status counts from the KB project directory; task node
@@ -2412,6 +2429,11 @@ func buildSelfCardAtlasInput(st *store.State, ov *overview.State, led *ledger.St
 							row.Active++
 						}
 					}
+				}
+			} else if gh := st.GraphHotIndex(); gh != nil && len(gh.ProjectTaskCounts) > 0 {
+				if c, ok := gh.ProjectTaskCounts[strings.ToLower(name)]; ok {
+					row.Active = c.Active
+					row.Archived = c.Archived
 				}
 			}
 			in.Projects = append(in.Projects, row)

@@ -19,6 +19,7 @@ package store
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -102,8 +103,132 @@ type entryDiskView struct {
 	EvCnt    int              `json:"ev_cnt,omitempty"`
 }
 
+// lazyEvidenceMeta records an externalized entry's full evidence row count and precomputed
+// entry.ClaimsSeenDigest so serve-mode lazy reads can check Claims readability and row counts
+// without touching the evidence sidecar on disk.
+type lazyEvidenceMeta struct {
+	count      int
+	days       int
+	seen       string
+	singleYear string
+	singleCnt  int
+	yearCounts map[string]int
+}
+
+func makeLazyEvidenceMeta(ev []entry.Evidence) lazyEvidenceMeta {
+	meta := lazyEvidenceMeta{
+		count: len(ev),
+		days:  distinctEvidenceDays(ev),
+		seen:  entry.ClaimsSeenDigest(ev),
+	}
+	for _, row := range ev {
+		y := evidenceYearPrefix(row.Day)
+		if y == "" {
+			continue
+		}
+		if meta.yearCounts != nil {
+			meta.yearCounts[y]++
+			continue
+		}
+		if meta.singleYear == "" {
+			meta.singleYear = y
+			meta.singleCnt = 1
+			continue
+		}
+		if meta.singleYear == y {
+			meta.singleCnt++
+			continue
+		}
+		meta.yearCounts = map[string]int{
+			meta.singleYear: meta.singleCnt,
+			y:               1,
+		}
+		meta.singleYear = ""
+		meta.singleCnt = 0
+	}
+	return meta
+}
+
+func evidenceYearPrefix(day string) string {
+	if len(day) < 4 {
+		return ""
+	}
+	for i := 0; i < 4; i++ {
+		if day[i] < '0' || day[i] > '9' {
+			return ""
+		}
+	}
+	return day[:4]
+}
+
+func distinctEvidenceDays(ev []entry.Evidence) int {
+	if len(ev) == 0 {
+		return 0
+	}
+	if len(ev) == 1 {
+		if ev[0].Day != "" {
+			return 1
+		}
+		return 0
+	}
+	var days map[string]struct{}
+	first := ""
+	for _, row := range ev {
+		if row.Day == "" {
+			continue
+		}
+		if first == "" {
+			first = row.Day
+			continue
+		}
+		if row.Day == first {
+			continue
+		}
+		if days == nil {
+			days = map[string]struct{}{first: {}}
+		}
+		days[row.Day] = struct{}{}
+	}
+	if days != nil {
+		return len(days)
+	}
+	if first != "" {
+		return 1
+	}
+	return 0
+}
+
+// entryIsLazy reports whether e currently holds only its representative row while its complete
+// evidence remains on disk in the evidence sidecar.
+func entryIsLazy(e *entry.Entry, evLazy map[string]lazyEvidenceMeta) (lazyEvidenceMeta, bool) {
+	if e == nil || len(evLazy) == 0 {
+		return lazyEvidenceMeta{}, false
+	}
+	meta, ok := evLazy[e.ID]
+	if !ok || len(e.Evidence) >= meta.count {
+		return lazyEvidenceMeta{}, false
+	}
+	return meta, true
+}
+
 // persistEntryView returns the value encoded for e in a split state.json.
 func persistEntryView(e *entry.Entry) any {
+	return persistEntryViewWithLazy(e, nil)
+}
+
+// persistEntryViewWithLazy returns the value encoded for e in a split state.json, preserving
+// ev_ext/ev_cnt for entries whose complete evidence stays lazily on disk.
+func persistEntryViewWithLazy(e *entry.Entry, evLazy map[string]lazyEvidenceMeta) any {
+	if e == nil {
+		return nil
+	}
+	if meta, lazy := entryIsLazy(e, evLazy); lazy {
+		rep := e.Evidence
+		if len(rep) > 1 {
+			rep = rep[len(rep)-1:]
+		}
+		return &entryDiskView{Entry: e, Evidence: rep, EvExt: true, EvCnt: meta.count}
+	}
 	if !evidenceExternal(e) {
 		return e
 	}
@@ -143,7 +268,8 @@ type evidenceSidecar struct {
 	diffs       int
 	lastEncoded int // records the last diff encoded
 
-	// Lazy read side (offline readers; never used while a writer appends).
+	// Lazy read side (concurrent with serve-mode writers via ioMu).
+	ioMu      sync.RWMutex
 	reads     atomic.Int64
 	lazyMu    sync.Mutex
 	lazyReady bool
@@ -320,6 +446,10 @@ type evidenceDiff struct {
 // published generation as of the snapshot (0: no copy-on-write protection, every entry is encoded). full encodes
 // every entry regardless, as does every evidenceFullRescanEvery-th diff.
 func (es *evidenceSidecar) diff(entries map[string]*entry.Entry, frozen uint64, full bool) (*evidenceDiff, error) {
+	return es.diffCtx(nil, entries, frozen, nil, full)
+}
+
+func (es *evidenceSidecar) diffCtx(ctx context.Context, entries map[string]*entry.Entry, frozen uint64, evLazy map[string]lazyEvidenceMeta, full bool) (*evidenceDiff, error) {
 	es.diffs++
 	if es.diffs >= evidenceFullRescanEvery {
 		full = true
@@ -334,13 +464,42 @@ func (es *evidenceSidecar) diff(entries map[string]*entry.Entry, frozen uint64, 
 	}
 	ids := make([]string, 0, len(entries))
 	for id, e := range entries {
-		if evidenceExternal(e) {
+		if _, lazy := entryIsLazy(e, evLazy); lazy || evidenceExternal(e) {
 			ids = append(ids, id)
 		}
 	}
 	sort.Strings(ids)
-	for _, id := range ids {
+	for i, id := range ids {
+		if i&0xff == 0 {
+			if err := ctxErr(ctx); err != nil {
+				return nil, err
+			}
+		}
 		e := entries[id]
+		if _, lazy := entryIsLazy(e, evLazy); lazy {
+			// Unhydrated lazy entry: its full evidence is unchanged on disk in the active generation.
+			if old, ok := es.sums[id]; ok {
+				d.sums[id] = old
+				continue
+			}
+			// Fallback if sums had no entry (should not happen on committed sidecars): read from disk.
+			ev, ok, err := es.lookup(id)
+			if err != nil {
+				return nil, fmt.Errorf("evidence sidecar: lazy read %s: %w", id, err)
+			}
+			if !ok || len(ev) < evidenceExternalMin {
+				continue
+			}
+			line, err := encodeEvidenceLine(&evidenceRecord{ID: id, Ev: ev})
+			if err != nil {
+				return nil, fmt.Errorf("evidence sidecar: encode %s: %w", id, err)
+			}
+			d.encoded++
+			es.lastEncoded = d.encoded
+			d.sums[id] = sha256.Sum256(line)
+			d.lines = append(d.lines, line)
+			continue
+		}
 		isFrozen := frozen > 0 && e.Gen() <= frozen
 		if !full && isFrozen {
 			if old, ok := es.sums[id]; ok {
@@ -376,7 +535,12 @@ func (es *evidenceSidecar) diff(entries map[string]*entry.Entry, frozen uint64, 
 		}
 	}
 	sort.Strings(gone)
-	for _, id := range gone {
+	for i, id := range gone {
+		if i&0xff == 0 {
+			if err := ctxErr(ctx); err != nil {
+				return nil, err
+			}
+		}
 		line, err := encodeEvidenceLine(&evidenceRecord{ID: id, Del: true})
 		if err != nil {
 			return nil, err
@@ -408,17 +572,26 @@ func (es *evidenceSidecar) needsCompaction(d *evidenceDiff) bool {
 // apply brings the sidecar on disk to entries: an append of d's lines, or a compaction into a new generation when
 // forced or when appending would leave too much garbage. It changes nothing when d is empty and nothing is forced.
 func (es *evidenceSidecar) apply(d *evidenceDiff, entries map[string]*entry.Entry, force bool) error {
+	return es.applyCtx(nil, d, entries, nil, force)
+}
+
+func (es *evidenceSidecar) applyCtx(ctx context.Context, d *evidenceDiff, entries map[string]*entry.Entry, evLazy map[string]lazyEvidenceMeta, force bool) error {
+	if err := ctxErr(ctx); err != nil {
+		return err
+	}
 	if !force && len(d.lines) == 0 && es.gen > 0 {
 		es.seen = d.seen
 		return nil
 	}
 	if force || es.needsCompaction(d) {
-		if err := es.compact(entries, d.sums); err != nil {
+		if err := es.compactCtx(ctx, entries, d.sums, evLazy); err != nil {
 			return err
 		}
 		es.seen = d.seen
 		return nil
 	}
+	es.ioMu.Lock()
+	defer es.ioMu.Unlock()
 	path := evidenceGenPath(es.dataDir, es.gen)
 	f, err := os.OpenFile(path, os.O_WRONLY, 0o600)
 	if err != nil {
@@ -437,7 +610,13 @@ func (es *evidenceSidecar) apply(d *evidenceDiff, entries map[string]*entry.Entr
 	}
 	bw := bufio.NewWriterSize(f, 64*1024)
 	var n int64
-	for _, l := range d.lines {
+	for i, l := range d.lines {
+		if i&0xff == 0 {
+			if err := ctxErr(ctx); err != nil {
+				f.Close()
+				return err
+			}
+		}
 		if _, err := bw.Write(l); err != nil {
 			f.Close()
 			return err
@@ -467,6 +646,13 @@ func (es *evidenceSidecar) apply(d *evidenceDiff, entries map[string]*entry.Entr
 // compact writes generation gen+1 holding exactly the externalized entries (sorted by id) and its sparse index.
 // The previous generation is deleted only after state.json names the new one (finishCommit).
 func (es *evidenceSidecar) compact(entries map[string]*entry.Entry, sums map[string][32]byte) error {
+	return es.compactCtx(nil, entries, sums, nil)
+}
+
+func (es *evidenceSidecar) compactCtx(ctx context.Context, entries map[string]*entry.Entry, sums map[string][32]byte, evLazy map[string]lazyEvidenceMeta) error {
+	if err := ctxErr(ctx); err != nil {
+		return err
+	}
 	dir := filepath.Join(es.dataDir, EvidenceDirName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -488,12 +674,31 @@ func (es *evidenceSidecar) compact(entries map[string]*entry.Entry, sums map[str
 	idx := &evidenceIndexFile{Version: evidenceIndexVersion, Gen: next, Every: evidenceSparseEvery}
 	var off int64
 	newSums := make(map[string][32]byte, len(ids))
-	for _, id := range ids {
+	for i, id := range ids {
+		if i&0xff == 0 {
+			if err := ctxErr(ctx); err != nil {
+				tmp.Close()
+				return err
+			}
+		}
 		e := entries[id]
-		if !evidenceExternal(e) {
+		var ev []entry.Evidence
+		if _, lazy := entryIsLazy(e, evLazy); lazy {
+			got, ok, lerr := es.lookupNoCount(id)
+			if lerr != nil {
+				tmp.Close()
+				return fmt.Errorf("evidence sidecar: compact lazy %s: %w", id, lerr)
+			}
+			if !ok || len(got) < evidenceExternalMin {
+				continue
+			}
+			ev = got
+		} else if evidenceExternal(e) {
+			ev = e.Evidence
+		} else {
 			continue
 		}
-		line, err := encodeEvidenceLine(&evidenceRecord{ID: id, Ev: e.Evidence})
+		line, err := encodeEvidenceLine(&evidenceRecord{ID: id, Ev: ev})
 		if err != nil {
 			tmp.Close()
 			return err
@@ -509,6 +714,10 @@ func (es *evidenceSidecar) compact(entries map[string]*entry.Entry, sums map[str
 		newSums[id] = sha256.Sum256(line)
 		off += int64(len(line))
 		idx.SortedRecords++
+	}
+	if err := ctxErr(ctx); err != nil {
+		tmp.Close()
+		return err
 	}
 	if err := bw.Flush(); err != nil {
 		tmp.Close()
@@ -534,6 +743,7 @@ func (es *evidenceSidecar) compact(entries map[string]*entry.Entry, sums map[str
 		return err
 	}
 	_ = SyncDir(dir)
+	es.ioMu.Lock()
 	es.gen = next
 	es.size = off
 	es.sortedBytes = off
@@ -544,15 +754,21 @@ func (es *evidenceSidecar) compact(entries map[string]*entry.Entry, sums map[str
 	es.sums = newSums
 	es.sparse = idx.Sparse
 	es.lazyReset()
+	es.ioMu.Unlock()
 	return nil
 }
 
 // finishCommit deletes generations other than the current one once state.json names the current generation.
 func (es *evidenceSidecar) finishCommit() {
-	if es == nil || es.gen <= 0 {
+	if es == nil {
 		return
 	}
-	removeStaleEvidenceGens(es.dataDir, es.gen)
+	es.ioMu.Lock()
+	gen := es.gen
+	if gen > 0 {
+		removeStaleEvidenceGens(es.dataDir, gen)
+	}
+	es.ioMu.Unlock()
 }
 
 // removeStaleEvidenceGens deletes every evidence generation file of dataDir other than keep.
@@ -588,10 +804,31 @@ func (es *evidenceSidecar) lazyReset() {
 // lookup reads one entry's complete evidence from disk: the latest tail record when there is one, otherwise the
 // sorted region through the sparse index (at most evidenceSparseEvery records scanned).
 func (es *evidenceSidecar) lookup(id string) ([]entry.Evidence, bool, error) {
-	if es == nil || es.gen <= 0 || id == "" {
+	if es == nil || id == "" {
+		return nil, false, nil
+	}
+	es.ioMu.RLock()
+	defer es.ioMu.RUnlock()
+	if es.gen <= 0 {
 		return nil, false, nil
 	}
 	es.reads.Add(1)
+	return es.lookupRLocked(id)
+}
+
+func (es *evidenceSidecar) lookupNoCount(id string) ([]entry.Evidence, bool, error) {
+	if es == nil || id == "" {
+		return nil, false, nil
+	}
+	es.ioMu.RLock()
+	defer es.ioMu.RUnlock()
+	if es.gen <= 0 {
+		return nil, false, nil
+	}
+	return es.lookupRLocked(id)
+}
+
+func (es *evidenceSidecar) lookupRLocked(id string) ([]entry.Evidence, bool, error) {
 	if err := es.ensureLazy(); err != nil {
 		return nil, false, err
 	}
@@ -712,8 +949,8 @@ func (s *State) EntryEvidence(e *entry.Entry) []entry.Evidence {
 	if s == nil || s.evLazy == nil || s.evSidecar == nil {
 		return e.Evidence
 	}
-	n, lazy := s.evLazy[e.ID]
-	if !lazy || len(e.Evidence) >= n {
+	meta, lazy := entryIsLazy(e, s.evLazy)
+	if !lazy || meta.count <= len(e.Evidence) {
 		return e.Evidence
 	}
 	ev, ok, err := s.evSidecar.lookup(e.ID)
@@ -721,6 +958,131 @@ func (s *State) EntryEvidence(e *entry.Entry) []entry.Evidence {
 		return e.Evidence
 	}
 	return ev
+}
+
+// EntryEvidenceCount returns the complete evidence row count of e without reading the evidence sidecar on disk.
+func (s *State) EntryEvidenceCount(e *entry.Entry) int {
+	if e == nil {
+		return 0
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			return meta.count
+		}
+	}
+	return len(e.Evidence)
+}
+
+// EntryEvidenceDays returns the number of distinct non-empty evidence days of e without reading the evidence sidecar on disk.
+func (s *State) EntryEvidenceDays(e *entry.Entry) int {
+	if e == nil {
+		return 0
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			return meta.days
+		}
+	}
+	return distinctEvidenceDays(e.Evidence)
+}
+
+// EntryEvidenceYearCounts invokes fn for each distinct 4-digit evidence year and its row count
+// without reading the evidence sidecar on disk when e is lazily loaded.
+func (s *State) EntryEvidenceYearCounts(e *entry.Entry, fn func(year string, count int)) {
+	if e == nil || fn == nil {
+		return
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			if meta.yearCounts != nil {
+				for y, n := range meta.yearCounts {
+					fn(y, n)
+				}
+				return
+			}
+			if meta.singleYear != "" && meta.singleCnt > 0 {
+				fn(meta.singleYear, meta.singleCnt)
+			}
+			return
+		}
+	}
+	var singleYear string
+	singleCnt := 0
+	var multi map[string]int
+	for _, ev := range e.Evidence {
+		y := evidenceYearPrefix(ev.Day)
+		if y == "" {
+			continue
+		}
+		if multi != nil {
+			multi[y]++
+			continue
+		}
+		if singleYear == "" {
+			singleYear = y
+			singleCnt = 1
+			continue
+		}
+		if singleYear == y {
+			singleCnt++
+			continue
+		}
+		multi = map[string]int{singleYear: singleCnt, y: 1}
+		singleYear = ""
+		singleCnt = 0
+	}
+	if multi != nil {
+		for y, n := range multi {
+			fn(y, n)
+		}
+		return
+	}
+	if singleYear != "" && singleCnt > 0 {
+		fn(singleYear, singleCnt)
+	}
+}
+
+// IsEvidenceLazy reports whether e currently holds only a representative row with complete evidence on disk.
+func (s *State) IsEvidenceLazy(e *entry.Entry) bool {
+	if s == nil || e == nil {
+		return false
+	}
+	_, lazy := entryIsLazy(e, s.evLazy)
+	return lazy
+}
+
+// HasLazyEvidence reports whether s currently tracks any lazily externalized entries.
+func (s *State) HasLazyEvidence() bool {
+	return s != nil && len(s.evLazy) > 0 && s.evSidecar != nil
+}
+
+// ClaimsReadable validates c (defaulting to e.Claims when c is nil) against e's full evidence digest
+// without reading the evidence sidecar on disk for lazy entries.
+func (s *State) ClaimsReadable(e *entry.Entry, c *entry.Claims) (bool, string) {
+	if c == nil && e != nil {
+		c = e.Claims
+	}
+	if e == nil {
+		return c.ReadableFor(nil)
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			return c.ReadableForDigest(meta.seen)
+		}
+	}
+	return c.ReadableFor(e.Evidence)
+}
+
+// EntryEvidenceLazySeen returns the precomputed ClaimsSeenDigest for a lazy entry ("" and false when hydrated).
+func (s *State) EntryEvidenceLazySeen(e *entry.Entry) (string, bool) {
+	if s == nil || e == nil {
+		return "", false
+	}
+	meta, lazy := entryIsLazy(e, s.evLazy)
+	if !lazy {
+		return "", false
+	}
+	return meta.seen, true
 }
 
 // EvidenceDiskReads returns how many lazy evidence lookups went to disk for s (0 when evidence is in memory).

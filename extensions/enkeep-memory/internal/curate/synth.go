@@ -28,6 +28,11 @@ func (c *Curator) RunSynth(ctx context.Context, day string, dry bool) (*store.Ru
 		return nil, cerr
 	}
 	defer releaseCold()
+	releaseLedgers, lerr := c.holdAllLedgers()
+	if lerr != nil {
+		return nil, lerr
+	}
+	defer releaseLedgers()
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 	var pendingDrainSeq uint64

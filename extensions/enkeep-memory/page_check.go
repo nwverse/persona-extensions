@@ -105,7 +105,11 @@ func pickFacts(st *store.State, today string) []*entry.Entry {
 	}
 	var cand []*entry.Entry
 	for _, e := range st.Entries {
-		if !checkable(e) || len(e.Evidence) == 0 || !e.Evidence[0].HasQuote() {
+		if !checkable(e) || st.EntryEvidenceCount(e) == 0 {
+			continue
+		}
+		evs := st.EntryEvidence(e)
+		if len(evs) == 0 || !evs[0].HasQuote() {
 			continue
 		}
 		if (e.Facet == entry.World && e.Grain == entry.Action) || (e.Facet == entry.People && e.Part == entry.PartFact) {
@@ -199,7 +203,7 @@ func checkItems(t tr, st *store.State, e *entry.Entry, f1 bool) []wire.Component
 	if f1 {
 		n = 2
 	}
-	for i, x := range e.Evidence {
+	for i, x := range st.EntryEvidence(e) {
 		if i >= n {
 			break
 		}
