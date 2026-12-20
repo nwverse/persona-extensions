@@ -400,10 +400,26 @@ func buildBackfillFixture(t *testing.T, fallback []string) (*Curator, *model.Rou
 	seedPriorDone("synth-beta", betaMsgs, 1, 8, "1-8", emptyAnswer)
 	seedPriorDone("synth-beta", betaMsgs, 9, 12, "9-12", emptyAnswer)
 
-	// Seed prior signals pass using a refusing single-candidate model so:
+	// Seed prior signals state so:
 	// - seq 2 is already kept in st.Corrections
-	// - seq 4 is refused and leaves a content-free RefusedCandidate in signals.json.
+	// - seq 4 is refused on its own single-item call and leaves a content-free RefusedCandidate in signals.json.
 	priorRoute := &model.Route{Short: "claude-haiku-5-5"}
+	keptOnlyHub := &synthSignalsHub{
+		sessions: sigHub.sessions,
+		items: map[string][]hubapi.Item{
+			"synth-sess": sigHub.items["synth-sess"][:2],
+		},
+	}
+	if _, err := signals.Run(context.Background(), st.S, rerunDay, signals.Options{
+		Hub:   keptOnlyHub,
+		Model: model.Hub{Route: priorRoute, TestCall: wireCall},
+		Lang:  "zh-Hans",
+		Loc:   time.UTC,
+		Now:   func() time.Time { return dayBase.Add(time.Hour) },
+		Dir:   dir,
+	}); err != nil {
+		t.Fatalf("seed prior kept signals.Run: %v", err)
+	}
 	priorRes, err := signals.Run(context.Background(), st.S, rerunDay, signals.Options{
 		Hub:   sigHub,
 		Model: model.Hub{Route: priorRoute, TestCall: wireCall},
@@ -415,7 +431,7 @@ func buildBackfillFixture(t *testing.T, fallback []string) (*Curator, *model.Rou
 	if err != nil {
 		t.Fatalf("seed prior signals.Run: %v", err)
 	}
-	if priorRes.Corrections != 1 || priorRes.RefusedSkipped != 1 || len(st.S.Corrections) != 1 {
+	if priorRes.RefusedSkipped != 1 || len(st.S.Corrections) != 1 {
 		t.Fatalf("prior signals seed unexpected: res=%+v corrections=%d", priorRes, len(st.S.Corrections))
 	}
 	if err := st.Save(); err != nil {

@@ -18,7 +18,7 @@ func (c *refusingContractCaller) CallContract(context.Context, ContractRequest) 
 }
 
 func TestHistoryExecutorRefusalPermanentlySkipsAndAcksQueue(t *testing.T) {
-	for _, mode := range []ExecMode{ModeShadow, ModePilot} {
+	for _, mode := range []RunMode{ModeShadow, ModePilot} {
 		t.Run(string(mode), func(t *testing.T) {
 			hs, kb, q, items := setupExecutorStore(t, 1)
 			caller := &refusingContractCaller{}

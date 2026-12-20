@@ -376,7 +376,7 @@ func TestRouteUnreadableOutputClassificationAndNoLegacyFallback(t *testing.T) {
 		}
 	})
 
-	t.Run("multi_candidate_schema_mismatch_with_empty_keyword_falls_back_to_legacy", func(t *testing.T) {
+	t.Run("multi_candidate_schema_mismatch_returns_unreadable_without_legacy_fallback", func(t *testing.T) {
 		dir := t.TempDir()
 		rt := &Route{
 			Short:    "synth-a",
@@ -389,23 +389,19 @@ func TestRouteUnreadableOutputClassificationAndNoLegacyFallback(t *testing.T) {
 			"synth-b": invalidOutputAnswer("$.summary[0]: invalid character in field", `{"observations":[],"summary":[{}]}`),
 			"":        ok("legacy-purpose"),
 		}}
-		resp, err := Hub{Route: rt, call: f.call}.Complete(context.Background(), Request{
+		_, err := Hub{Route: rt, call: f.call}.Complete(context.Background(), Request{
 			Step:   "daily",
 			User:   "synthetic cider rack log",
 			Schema: json.RawMessage(`{"type":"object"}`),
 		})
-		if err != nil {
-			t.Fatalf("schema mismatch with valid JSON fell into unreadable error instead of legacy fallback: %v", err)
+		if !errors.Is(err, ErrUnreadableOutput) {
+			t.Fatalf("err = %v, want ErrUnreadableOutput without legacy fallback", err)
 		}
-		if resp.Model != "legacy-purpose" || resp.Text != `{"a":1}` {
-			t.Fatalf("resp = %+v, want legacy-purpose with {\"a\":1}", resp)
+		if joined(f.calls) != "[synth-a synth-b]" {
+			t.Fatalf("calls = %s, want [synth-a synth-b] (must not fall back to legacy)", joined(f.calls))
 		}
-		if joined(f.calls) != "[synth-a synth-b],[]" {
-			t.Fatalf("calls = %s, want [synth-a synth-b],[] (must fall back to legacy)", joined(f.calls))
-		}
-		dc := readDayStats(t, dir, "2026-06-01")
-		if _, hasUnr := dc["unreadable"]; hasUnr {
-			t.Fatalf("schema mismatch fallback must not increment unreadable stats: %+v", dc["unreadable"])
+		if s := rt.Stats.Snapshot(); s.Legacy != 0 || s.Failed != 1 {
+			t.Fatalf("stats = %+v, want legacy=0 failed=1", s)
 		}
 	})
 

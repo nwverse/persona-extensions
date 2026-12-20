@@ -14,8 +14,8 @@ import (
 )
 
 // TestOverviewSynthRefusedThenFormatSkipsFacetAndContinues verifies end-to-end through model.Hub +
-// Route that when overview's two-candidate chain [Long, Short] fails with refused+format on one
-// facet, overview increments synth_refused, skips that facet, and continues to the remaining facet.
+// Route that when overview's single-candidate Medium call [Long] is refused on one facet,
+// overview increments synth_refused, skips that facet, and continues to the remaining facet.
 func TestOverviewSynthRefusedThenFormatSkipsFacetAndContinues(t *testing.T) {
 	j1 := action("j1", entry.Judgement, "orchard", entry.SrcAssistant, "2026-11-09", "test soil drainage before planting pears")
 	j2 := action("j2", entry.Judgement, "orchard", entry.SrcAsk, "2026-11-11", "check soil drainage before orchard rows")
@@ -41,12 +41,6 @@ func TestOverviewSynthRefusedThenFormatSkipsFacetAndContinues(t *testing.T) {
 		Stats: model.OpenStats(t.TempDir(), now),
 		Now:   func() time.Time { return now },
 	}
-	type wireAttempt struct {
-		Model   string  `json:"model"`
-		Code    string  `json:"code"`
-		Message string  `json:"message"`
-		Seconds float64 `json:"seconds"`
-	}
 	var synthFacets []string
 	var synthChains [][]string
 	hub := model.Hub{
@@ -71,28 +65,9 @@ func TestOverviewSynthRefusedThenFormatSkipsFacetAndContinues(t *testing.T) {
 				synthFacets = append(synthFacets, in.Facet)
 				synthChains = append(synthChains, slices.Clone(p.Models))
 				if in.Facet == string(entry.Judgement) {
-					data, _ := json.Marshal(struct {
-						Attempts []wireAttempt `json:"attempts"`
-					}{
-						Attempts: []wireAttempt{
-							{
-								Model:   p.Models[0],
-								Code:    wire.ModelErrorCodeModelRefused,
-								Message: "model.complete: declined",
-								Seconds: 1,
-							},
-							{
-								Model:   p.Models[1],
-								Code:    wire.ModelErrorCodeInvalidOutput,
-								Message: "model.complete: the reply has no JSON value (the reply was cut off at max_tokens)",
-								Seconds: 2,
-							},
-						},
-					})
 					return &ext.Error{
-						Code:    "model_candidates_failed",
-						Message: "model.complete: every candidate failed",
-						Data:    data,
+						Code:    wire.ModelErrorCodeModelRefused,
+						Message: "model.complete: declined",
 					}
 				}
 			}
@@ -145,8 +120,8 @@ func TestOverviewSynthRefusedThenFormatSkipsFacetAndContinues(t *testing.T) {
 		t.Fatalf("synthFacets = %v, want both judgement and workflow", synthFacets)
 	}
 	for i, ch := range synthChains {
-		if !slices.Equal(ch, []string{"synth-long", "synth-short"}) {
-			t.Fatalf("synth call[%d] chain = %v, want [synth-long synth-short]", i, ch)
+		if !slices.Equal(ch, []string{"synth-long"}) {
+			t.Fatalf("synth call[%d] chain = %v, want single candidate [synth-long]", i, ch)
 		}
 	}
 }
@@ -174,22 +149,15 @@ func TestOverviewSyncContractsRefusedDoesNotFreezeContractsSig(t *testing.T) {
 		}
 	}
 
-	type wireAttempt struct {
-		Model   string  `json:"model"`
-		Code    string  `json:"code"`
-		Message string  `json:"message"`
-		Seconds float64 `json:"seconds"`
-	}
-
 	cases := []struct {
 		name        string
 		mode        string
 		pureRefusal bool
 	}{
-		{name: "legacy_refused_then_format", mode: ApplicabilityMergeOff, pureRefusal: false},
-		{name: "legacy_pure_refusal", mode: ApplicabilityMergeOff, pureRefusal: true},
-		{name: "scoped_refused_then_format", mode: ApplicabilityMergeOn, pureRefusal: false},
-		{name: "scoped_pure_refusal", mode: ApplicabilityMergeOn, pureRefusal: true},
+		{name: "legacy_passthrough_refusal", mode: ApplicabilityMergeOff, pureRefusal: false},
+		{name: "legacy_wire_refusal", mode: ApplicabilityMergeOff, pureRefusal: true},
+		{name: "scoped_passthrough_refusal", mode: ApplicabilityMergeOn, pureRefusal: false},
+		{name: "scoped_wire_refusal", mode: ApplicabilityMergeOn, pureRefusal: true},
 	}
 
 	for _, tc := range cases {
@@ -236,25 +204,24 @@ func TestOverviewSyncContractsRefusedDoesNotFreezeContractsSig(t *testing.T) {
 						}
 						_ = json.Unmarshal(b, &p)
 						if refuse {
-							secondCode := wire.ModelErrorCodeInvalidOutput
-							secondMsg := "model.complete: cut off at max_tokens"
 							if tc.pureRefusal {
-								secondCode = wire.ModelErrorCodeModelRefused
-								secondMsg = "model.complete: declined"
+								return &ext.Error{
+									Code:    wire.ModelErrorCodeModelRefused,
+									Message: "model.complete: declined",
+								}
 							}
-							data, _ := json.Marshal(struct {
-								Attempts []wireAttempt `json:"attempts"`
+							res := struct {
+								wire.ModelCompleteResult
+								Candidate string `json:"candidate,omitempty"`
 							}{
-								Attempts: []wireAttempt{
-									{Model: p.Models[0], Code: wire.ModelErrorCodeModelRefused, Message: "model.complete: declined", Seconds: 1},
-									{Model: p.Models[1], Code: secondCode, Message: secondMsg, Seconds: 2},
+								ModelCompleteResult: wire.ModelCompleteResult{
+									Model:      p.Models[0],
+									StopReason: "refusal",
 								},
-							})
-							return &ext.Error{
-								Code:    "model_candidates_failed",
-								Message: "model.complete: every candidate failed",
-								Data:    data,
+								Candidate: p.Models[0],
 							}
+							rb, _ := json.Marshal(res)
+							return json.Unmarshal(rb, out)
 						}
 						var in contractInput
 						if len(p.Messages) > 0 {

@@ -1719,9 +1719,9 @@ func TestPrefetchWindowDeadlockSharedLimiterContention(t *testing.T) {
 			if got := rawStub.maxConcurrent.Load(); got > int64(tc.concurrent) {
 				t.Errorf("maxConcurrent at stub = %d, want <= %d (Limiter.Concurrent)", got, tc.concurrent)
 			}
-			// 3 units x (1 root + 2 halves = 3 refused calls for 16->8->4) = 9 refusals.
-			if run.Counts["daily_refused"] < 9 {
-				t.Errorf("daily_refused = %d, want >= 9", run.Counts["daily_refused"])
+			// 3 units x (1 root + 2 halves + 4 leaves = 7 split calls for 16->8->4) = 21 split calls.
+			if run.Counts["daily_split_calls"] < 9 {
+				t.Errorf("daily_split_calls = %d, want >= 9", run.Counts["daily_split_calls"])
 			}
 			if got := probe.maxBufferedResps.Load(); got > windowK {
 				t.Errorf("maxBufferedResps = %d, want <= %d", got, windowK)
