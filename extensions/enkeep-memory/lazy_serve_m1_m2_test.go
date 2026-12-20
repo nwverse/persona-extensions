@@ -56,7 +56,7 @@ func TestServeLazyMode_ZeroEvidenceDiskReadsOnPagingAndGraphHotIndex(t *testing.
 		},
 	}
 	st.S.Proposals = []*store.Proposal{{ID: "P-0100", Kind: "graph_merge", Status: "pending", Title: "Synthetic proposal"}}
-	st.S.Rejections = []store.Rejection{{Day: "2026-12-10", Chat: "chats/dev-1", Class: store.Fact, Code: "noise", Claim: "Synthetic"}}
+	st.S.Rejections = []store.Rejection{{Day: "2026-12-10", Key: "chats/dev-1@2026-12-10", Class: store.Fact, Code: "noise", Claim: "Synthetic"}}
 	st.S.Runs = []*store.Run{{ID: "daily-2026-12-10-1", Kind: "daily", Period: "2026-12-10", Started: "2026-12-10T01:00:00Z", Finished: "2026-12-10T01:05:00Z", Report: "# Daily Summary\nClean run.\n"}}
 	if err := st.Save(); err != nil {
 		st.Unlock()

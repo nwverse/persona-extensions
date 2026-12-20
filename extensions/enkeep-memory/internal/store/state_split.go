@@ -904,8 +904,10 @@ func cloneLedgerStateFiltered(src *State, loaded map[string]bool) *State {
 				out.Funnel[day] = Funnel{
 					Chats:      maps.Clone(f.Chats),
 					Tokens:     maps.Clone(f.Tokens),
+					Admitted:   f.Admitted,
 					Sources:    maps.Clone(f.Sources),
-					SkipReason: maps.Clone(f.SkipReason),
+					Tiers:      maps.Clone(f.Tiers),
+					TierTokens: maps.Clone(f.TierTokens),
 				}
 			}
 		}

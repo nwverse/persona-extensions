@@ -59,20 +59,20 @@ func seedPRASyntheticState(st *Store) {
 	}
 
 	st.S.Rejections = []Rejection{
-		{Day: "2026-12-09", Chat: "chats/eng-1", Class: Fact, Code: "low_signal", Claim: "Synthetic rejected line"},
+		{Day: "2026-12-09", Key: "chats/eng-1@2026-12-09", Class: Fact, Code: "low_signal", Claim: "Synthetic rejected line"},
 	}
 	st.S.Proposals = []*Proposal{
 		{ID: "P-0001", Kind: "graph_merge", Status: "pending", Title: "Merge synthetic project alias", Created: "2026-12-09"},
 	}
 	st.S.Digests["chats/eng-1@2026-12-09"] = &Digest{
-		Key: "chats/eng-1@2026-12-09", Chat: "chats/eng-1", Day: "2026-12-09", Lines: 12,
-		Points: []Point{{Kind: "fact", Text: "Synthetic digest point"}},
+		Key: "chats/eng-1@2026-12-09", Chat: "chats/eng-1", Day: "2026-12-09",
+		Points: []Point{{Text: "Synthetic digest point"}},
 	}
-	st.S.Usage["2026-12-09"] = &Usage{Calls: 4, InputTokens: 1200, OutputTokens: 300}
-	st.S.Funnel["2026-12-09"] = &Funnel{Units: 5, Digested: 4, Tokens: map[string]int{"daily": 1500}}
-	st.S.Samples["2026-W50"] = &Sample{Week: "2026-W50", Items: []string{"I-0001"}}
+	st.S.Usage = []*Usage{{Day: "2026-12-09", Step: "daily", Calls: 4, In: 1200, Out: 300}}
+	st.S.Funnel["2026-12-09"] = Funnel{Admitted: 4, Chats: map[string]int{"digest": 4}, Tokens: map[string]int{"daily": 1500}}
+	st.S.Samples["2026-W50"] = []string{"I-0001"}
 	st.S.Readings = []entry.Reading{{Code: "R1", Period: "2026-W50", Value: 0.92, Note: "Synthetic reading"}}
-	st.S.SpeakerChecks = []entry.SpeakerCheck{{Source: "chats", Ref: "chats/eng-1", Day: "2026-12-09", N: 1, Speaker: "Alex", Line: "Synthetic check line"}}
+	st.S.SpeakerChecks = []entry.SpeakerCheck{{Source: "chats", Ref: "chats/eng-1", Day: "2026-12-09", N: 1, Name: "Alex", Quote: "Synthetic check line"}}
 	st.S.DirtyRecordings["rec-synth-1"] = "kb.changed"
 	st.S.Graph = &Graph{
 		Nodes: map[string]*Node{
