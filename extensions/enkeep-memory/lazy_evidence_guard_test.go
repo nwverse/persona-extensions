@@ -210,9 +210,6 @@ func TestNoDirectLazyEvidenceAccess(t *testing.T) {
 		"internal/curate/fast.go": {
 			"RunFast": "evaluates freshly constructed fast-pass candidate before insertion",
 		},
-		"internal/curate/livedelta.go": {
-			"applyLiveDeltaFastObserveLocked": "evaluates hydrated entry immediately after c.mutateEntry",
-		},
 		"internal/curate/observe.go": {
 			"checkObservation": "evaluates freshly constructed observation Entry before insertion",
 		},

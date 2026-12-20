@@ -7473,6 +7473,7 @@ func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile
 			TodoClosed:     claimsSrc.TodoClosed,
 		}
 	}
+	opts.UnifiedLineContext = bindStateClaimsContext(st, opts.UnifiedLineContext)
 	if session != nil {
 		opts.UnifiedLineOptions = &exitline.Options{Session: session}
 	}

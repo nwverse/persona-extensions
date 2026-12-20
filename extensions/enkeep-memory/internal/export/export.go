@@ -194,7 +194,19 @@ func (c *compiler) claimsEntryPrechecked(e *entry.Entry, today string) compilerC
 	}
 	ce, ok := c.claimsCache[e]
 	if !ok {
-		ce.rr = exitline.ReadingFromEntriesResolved(c.claimsSource(), e.ID, []*entry.Entry{e}, c.o.ClaimsBase)
+		base := c.o.ClaimsBase
+		if c.s != nil && c.s.HasLazyEvidence() {
+			if base.EntryEvidence == nil {
+				base.EntryEvidence = c.s.EntryEvidence
+			}
+			if base.EntrySelfFact == nil {
+				base.EntrySelfFact = c.s.EntrySelfFact
+			}
+			if base.EntryEvidenceCount == nil {
+				base.EntryEvidenceCount = c.s.EntryEvidenceCount
+			}
+		}
+		ce.rr = exitline.ReadingFromEntriesResolved(c.claimsSource(), e.ID, []*entry.Entry{e}, base)
 	}
 	if !ce.preChecked || ce.preToday != today {
 		ce.preBlocked, ce.preReason = settle.ExportPrecheckReading(ce.rr.Reading, ce.rr.Corrections, today)

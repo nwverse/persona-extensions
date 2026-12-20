@@ -516,6 +516,10 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		}
 	}
 
+	if st != nil && st.HasLazyEvidence() {
+		defer st.AcquireEvidenceTransient()()
+	}
+
 	tpl := st.TemplateQuotes()
 	views := collectV05Views(extras)
 
@@ -527,7 +531,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		Tombstones:                  append(slices.Clone(views.tombstones), opts.Tombstones...),
 		UnifiedLine:                 opts.UnifiedLine,
 		UnifiedLineOptions:          opts.UnifiedLineOptions,
-		UnifiedLineContext:          opts.UnifiedLineContext,
+		UnifiedLineContext:          bindStateClaimsContext(st, opts.UnifiedLineContext),
 		UnifiedLineAudit:            opts.UnifiedLineAudit,
 		ClaimsSource:                opts.ClaimsSource,
 		WireApplicabilityActive:     opts.WireApplicabilityActive,

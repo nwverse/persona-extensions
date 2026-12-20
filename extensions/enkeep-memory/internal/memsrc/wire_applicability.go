@@ -1540,7 +1540,7 @@ func FoldEntriesForWire(id string, entries []*entry.Entry, opts WireFoldOptions,
 	if reader == nil {
 		reader = memsrcReadingFromEntriesResolved
 	}
-	rr := reader(opts.Source, id, live, opts.Base.claimsContext(id))
+	rr := reader(opts.Source, id, live, bindStateClaimsContext(opts.State, opts.Base.claimsContext(id)))
 	if !rr.PerEntryCorrections {
 		return foldResolvedReadingForWire(id, rr, live, opts, audit, true)
 	}
@@ -2231,7 +2231,7 @@ func evalWirePoolItemCore(st *store.State, id string, direct *entry.Entry, backi
 	// with user-grade exclusions go out bare without triples.
 	if opts.Source != nil && opts.Source.Active() {
 		effSrc := memsrcClaimsSource(st, opts.Source)
-		rr := memsrcReadingFromEntriesResolved(effSrc, id, backing, opts.Base.claimsContext(id))
+		rr := memsrcReadingFromEntriesResolved(effSrc, id, backing, bindStateClaimsContext(st, opts.Base.claimsContext(id)))
 		if evalWirePoolUnavailableFallbackToAudit(id, rr, opts, effSrc, audit) {
 			return true, false, WireFoldResult{}
 		}
@@ -2556,7 +2556,7 @@ func (f *fusedRecallLazy) resolveWireOnly(slotIdx int, pageCache *exitline.Claim
 	)
 	if f.canFuseBase && ci.cx == nil && ci.e != nil && ci.e.Live() {
 		live := []*entry.Entry{ci.e}
-		rr := memsrcReadingFromEntriesResolved(localEffSrc, ci.e.ID, live, localWireOpts.Base.claimsContext(ci.e.ID))
+		rr := memsrcReadingFromEntriesResolved(localEffSrc, ci.e.ID, live, bindStateClaimsContext(f.st, localWireOpts.Base.claimsContext(ci.e.ID)))
 		var res WireFoldResult
 		if !rr.PerEntryCorrections {
 			res = foldResolvedReadingForWire(ci.e.ID, rr, live, localWireOpts, &localAudit, true)
@@ -2662,7 +2662,7 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 		// hashing while keeping container ReadingFromEntriesResolved caching on localEffSrc.
 		localWireOpts.skipFoldCache = true
 		live := []*entry.Entry{ci.e}
-		rr := memsrcReadingFromEntriesResolved(localEffSrc, ci.e.ID, live, localWireOpts.Base.claimsContext(ci.e.ID))
+		rr := memsrcReadingFromEntriesResolved(localEffSrc, ci.e.ID, live, bindStateClaimsContext(f.st, localWireOpts.Base.claimsContext(ci.e.ID)))
 		var res WireFoldResult
 		if !rr.PerEntryCorrections {
 			res = foldResolvedReadingForWire(ci.e.ID, rr, live, localWireOpts, &localAudit, true)
@@ -2726,6 +2726,7 @@ func (f *fusedRecallLazy) resolveSlot(slotIdx int, pageCache *exitline.ClaimsRea
 				if f.canFuseBase {
 					claimsCtx = localWireOpts.Base.claimsContext(ci.e.ID)
 				}
+				claimsCtx = bindStateClaimsContext(f.st, claimsCtx)
 				it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, claimsCtx, localEffSrc)
 				if f.hasPairs && localEffSrc != nil {
 					it.SideBySideNote = localEffSrc.SideBySideNoteFor(ci.e.ID, nil, localUOpts.Lang)
@@ -3019,7 +3020,7 @@ func buildWireAndUnifiedRecallState(
 
 		if wantWire && wantUnified && canFuseBase && ci.e.Live() {
 			live := []*entry.Entry{ci.e}
-			rr := memsrcReadingFromEntriesResolved(effSrc, ci.e.ID, live, wireOpts.Base.claimsContext(ci.e.ID))
+			rr := memsrcReadingFromEntriesResolved(effSrc, ci.e.ID, live, bindStateClaimsContext(st, wireOpts.Base.claimsContext(ci.e.ID)))
 			noSend, rawFold := evalWirePoolItemWithReading(st, ci.e.ID, i, live, rr, *wireOpts, ws, intern)
 			if noSend {
 				continue
@@ -3048,7 +3049,7 @@ func buildWireAndUnifiedRecallState(
 			evalWirePoolItem(st, id, i, ci.e, backingIDs, *wireOpts, ws, intern, &personCold)
 		}
 		if wantUnified && !ws.isNoSendAt(i, ci.e.ID) {
-			it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, effSrc)
+			it := entryToExitItemWithResolvedSource(ci.e, "", "", exitline.Identity{}, bindStateClaimsContext(st, settle.ClaimsContext{}), effSrc)
 			recordUnifiedRecallEntry(metaBuilder, i, ci.e, it, recallUOpts, effSrc, hasPairs, enrichAppSubjects)
 		}
 	}

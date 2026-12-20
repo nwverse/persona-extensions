@@ -271,6 +271,17 @@ func ruleToExitItemWithProjection(st *store.State, r *LedgerRule, ctx settle.Cla
 	}
 	backing := ledgerBackingEntriesWithLookup(st, r.BaseEvidenceIDs(), lookup)
 	if len(backing) > 0 {
+		if st != nil && st.HasLazyEvidence() {
+			if ctx.EntryEvidence == nil {
+				ctx.EntryEvidence = st.EntryEvidence
+			}
+			if ctx.EntrySelfFact == nil {
+				ctx.EntrySelfFact = st.EntrySelfFact
+			}
+			if ctx.EntryEvidenceCount == nil {
+				ctx.EntryEvidenceCount = st.EntryEvidenceCount
+			}
+		}
 		effSrc := src.WithUncachedLookup(store.EntryLookup(st)).WithHotLookup(store.HotEntryLookup(st))
 		res := exitline.ReadingFromEntriesResolved(effSrc, r.ID, backing, ctx)
 		item.Reading = &res.Reading

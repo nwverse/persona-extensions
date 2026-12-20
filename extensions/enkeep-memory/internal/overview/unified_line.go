@@ -247,6 +247,17 @@ func patternToExitItemWithSource(st *store.State, p *Pattern, prefix string, ctx
 		lookup = src.Lookup
 	}
 	if backing := overviewBackingEntriesWithLookup(st, backingIDs, lookup); len(backing) > 0 {
+		if st != nil && st.HasLazyEvidence() {
+			if ctx.EntryEvidence == nil {
+				ctx.EntryEvidence = st.EntryEvidence
+			}
+			if ctx.EntrySelfFact == nil {
+				ctx.EntrySelfFact = st.EntrySelfFact
+			}
+			if ctx.EntryEvidenceCount == nil {
+				ctx.EntryEvidenceCount = st.EntryEvidenceCount
+			}
+		}
 		effSrc := src.WithUncachedLookup(store.EntryLookup(st)).WithHotLookup(store.HotEntryLookup(st))
 		res := exitline.ReadingFromEntriesResolved(effSrc, p.ID, backing, ctx)
 		item.Reading = &res.Reading
