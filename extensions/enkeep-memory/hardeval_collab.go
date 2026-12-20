@@ -2760,7 +2760,7 @@ func recallNonStandingV05(fullSt, cleanSt *store.State, ov *overview.State, bund
 					body:  txt,
 					score: s,
 					owned: true,
-					sc:    st.EntryScore(e),
+					sc:    cleanSt.EntryScore(e),
 				})
 			}
 		}
