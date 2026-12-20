@@ -881,7 +881,7 @@ func (c *Curator) applyLiveDeltaFastObserveLocked(ev store.LiveDeltaEvent, activ
 		if entry.IsDurableEntry(cand) && !entry.IsDurableEntry(merged) {
 			merged.Flags = append(merged.Flags, flagDurable)
 		}
-		if wantHot && entry.PassesBand0SecondaryGate(merged) {
+		if wantHot && c.St.EntryPassesBand0SecondaryGate(merged) {
 			entry.SetFastHot(merged, ev.Day)
 		}
 	}

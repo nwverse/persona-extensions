@@ -111,9 +111,6 @@ func TestNoDirectLazyEvidenceAccess(t *testing.T) {
 			"forgetEntriesWithDropped":       "mutates hydrated entries during forget pass",
 			"Merge":                          "merges two hydrated entries under store write lock",
 		},
-		"internal/curate/livedelta.go": {
-			"applyLiveDeltaFastObserveLocked": "reads freshly decoded LiveDelta candidate before merge",
-		},
 		"internal/curate/migrate.go": {
 			"legacyMemory": "offline legacy migration constructs new Entry evidence",
 		},
