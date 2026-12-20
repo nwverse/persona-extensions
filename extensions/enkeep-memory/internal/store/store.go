@@ -774,17 +774,19 @@ type Store struct {
 
 	// Dirty recordings sidecar (ledger/dirty-recordings.json), guarded by recMu: recBase is the set of the newest
 	// saved snapshot (recBaseSeq), recExtra the recordings kb.changed recorded while the store was busy, recMarkSeq
-	// the per-ID monotonic sequence of each out-of-band or saved dirty mark, recSHA the hash of the file's content,
-	// recSeq counts out-of-band MarkRecordingsDirtyDurable / SaveDirtyRecordingsLocked updates, and recInUse whether
-	// the file is kept (once written, every save rewrites it).
-	recMu      sync.Mutex
-	recBase    map[string]string
-	recExtra   map[string]string
-	recMarkSeq map[string]uint64
-	recBaseSeq uint64
-	recSeq     uint64
-	recSHA     string
-	recInUse   bool
+	// the per-ID monotonic sequence of each out-of-band or saved dirty mark, recClearedSeq the per-ID mark sequence
+	// cleared in memory by ClearDirtyRecordingsLocked (evicted from recExtra on commit, discarded on AbortTxn),
+	// recSHA the hash of the file's content, recSeq counts out-of-band MarkRecordingsDirtyDurable /
+	// SaveDirtyRecordingsLocked updates, and recInUse whether the file is kept (once written, every save rewrites it).
+	recMu         sync.Mutex
+	recBase       map[string]string
+	recExtra      map[string]string
+	recMarkSeq    map[string]uint64
+	recClearedSeq map[string]uint64
+	recBaseSeq    uint64
+	recSeq        uint64
+	recSHA        string
+	recInUse      bool
 
 	// History staging log (history/staged-entries.jsonl), guarded by histStageMu.
 	// histStageSize is the log's length, histStageBase the bytes earlier saves already dropped from its front.

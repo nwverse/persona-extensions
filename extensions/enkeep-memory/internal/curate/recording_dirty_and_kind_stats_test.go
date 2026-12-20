@@ -70,8 +70,10 @@ func TestRunDailyClearsDeterministicNonAdmittedDirtyRecordingsAndSkipsRepeatGets
 					{Kind: "recordings", ID: "rec-term-toolarge", Name: "Oversized Audio", Updated: t1},
 					{Kind: "recordings", ID: "rec-wait-pending", Name: "Pending Sync", Updated: t1},
 					{Kind: "recordings", ID: "rec-wait-nominutes", Name: "Awaiting Minutes", Updated: t1},
+					{Kind: "recordings", ID: "rec-wait-unknown", Name: "Transcribing Audio", Updated: t1},
 					{Kind: "recordings", ID: "rec-empty-complete", Name: "Empty Complete", Updated: t1},
 					{Kind: "recordings", ID: "rec-empty-legacy", Name: "Empty Legacy", Updated: t1},
+					{Kind: "recordings", ID: "rec-empty-legacy-first", Name: "Fresh Legacy", Updated: t1},
 					{Kind: "recordings", ID: "rec-triage-blocked", Name: "Blocked Standup", Updated: t1},
 					{Kind: "recordings", ID: "rec-triage-private-lines", Name: "Redacted Standup", Updated: t1},
 					{Kind: "recordings", ID: "rec-transient-err", Name: "Flaky RPC", Updated: t1},
@@ -119,6 +121,11 @@ func TestRunDailyClearsDeterministicNonAdmittedDirtyRecordingsAndSkipsRepeatGets
 					ID:   "rec-wait-nominutes",
 					Meta: json.RawMessage(`{"id":"rec-wait-nominutes","body_state":"no_minutes"}`),
 				},
+				"recordings/rec-wait-unknown": {
+					Kind: "recordings",
+					ID:   "rec-wait-unknown",
+					Meta: json.RawMessage(`{"id":"rec-wait-unknown","body_state":"transcribing"}`),
+				},
 				"recordings/rec-empty-complete": {
 					Kind: "recordings",
 					ID:   "rec-empty-complete",
@@ -128,6 +135,11 @@ func TestRunDailyClearsDeterministicNonAdmittedDirtyRecordingsAndSkipsRepeatGets
 					Kind: "recordings",
 					ID:   "rec-empty-legacy",
 					Meta: json.RawMessage(`{"id":"rec-empty-legacy","revision":1,"updated":"2026-09-10T08:00:00Z"}`),
+				},
+				"recordings/rec-empty-legacy-first": {
+					Kind: "recordings",
+					ID:   "rec-empty-legacy-first",
+					Meta: json.RawMessage(`{"id":"rec-empty-legacy-first","revision":1,"updated":"2026-09-10T08:00:00Z"}`),
 				},
 				"recordings/rec-triage-blocked": {
 					Kind:    "recordings",
@@ -173,6 +185,8 @@ func TestRunDailyClearsDeterministicNonAdmittedDirtyRecordingsAndSkipsRepeatGets
 	retainedIDs := []string{
 		"rec-wait-pending",
 		"rec-wait-nominutes",
+		"rec-wait-unknown",
+		"rec-empty-legacy-first",
 		"rec-transient-err",
 	}
 	for _, id := range append(append([]string{}, clearedIDs...), retainedIDs...) {

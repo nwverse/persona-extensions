@@ -3882,8 +3882,21 @@ func (c *Curator) applyRecordingDirtyResolutionsLocked(resolutions []recordingDi
 		if id == "" {
 			continue
 		}
-		if c.St.RecordingDirtyChangedSinceLocked(id, dirtySnap) {
-			_, _ = c.St.ClearDirtyRecordingsLocked([]string{id}, dirtySnap)
+		if res.clearDirty {
+			cleared, preserved := c.St.ClearDirtyRecordingsLocked([]string{id}, dirtySnap)
+			if len(preserved) > 0 {
+				if run != nil && run.Counts != nil {
+					run.Counts["recording_dirty_preserved_concurrent"]++
+				}
+				continue
+			}
+			if len(cleared) > 0 && run != nil && run.Counts != nil {
+				run.Counts["recording_dirty_cleared"]++
+				if res.reason != "" {
+					run.Counts["recording_dirty_cleared:"+res.reason]++
+				}
+			}
+		} else if c.St.RecordingDirtyChangedSinceLocked(id, dirtySnap) {
 			if run != nil && run.Counts != nil {
 				run.Counts["recording_dirty_preserved_concurrent"]++
 			}
@@ -3894,15 +3907,6 @@ func (c *Curator) applyRecordingDirtyResolutionsLocked(resolutions []recordingDi
 				c.St.S.Cursors = map[string]string{}
 			}
 			c.St.S.Cursors[RecordingCursorKey(id)] = cur
-		}
-		if res.clearDirty {
-			cleared, _ := c.St.ClearDirtyRecordingsLocked([]string{id}, dirtySnap)
-			if len(cleared) > 0 && run != nil && run.Counts != nil {
-				run.Counts["recording_dirty_cleared"]++
-				if res.reason != "" {
-					run.Counts["recording_dirty_cleared:"+res.reason]++
-				}
-			}
 		}
 	}
 }

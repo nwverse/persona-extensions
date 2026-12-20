@@ -1370,6 +1370,7 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 	cp.MinReaderVersion = SplitReaderVersion
 	p := &SaveSnapshot{st: s, seq: snap.seq, now: snap.now, split: rt, core: &cp, entries: s.S.Entries,
 		ledger: shareLedgerState(s.S), base: s.S.MinReaderVersion, dirtyBase: maps.Clone(s.S.DirtyRecordings),
+		recSnapMarkSeq: snap.recSnapMarkSeq, recClearedSeq: snap.recClearedSeq,
 		hasDone: snap.hasDone, stagedOff: snap.stagedOff, frozen: s.publishedGen}
 	abort := func(cause error) (*SplitMigrateReport, error) {
 		_ = os.Remove(pending)
@@ -1908,10 +1909,27 @@ func (s *Store) writeDirtyRecordingsFromSnapshot(p *SaveSnapshot, force bool) (S
 	s.recMu.Lock()
 	defer s.recMu.Unlock()
 	if p.seq >= s.recBaseSeq {
-		// recExtra is kept: its marks leave it only when the app merges them into the state
-		// (SaveDirtyRecordingsLocked), so a pass that cleared an id before the mark cannot drop the mark.
 		s.recBase = p.dirtyBase
 		s.recBaseSeq = p.seq
+		// Evict busy-time recExtra entries whose sequence is covered by this snapshot and
+		// whose state is already reflected in p.dirtyBase or was explicitly cleared before
+		// this save; any MarkRecordingsDirtyDurable arriving after prepareSaveLocked has a
+		// strictly higher recMarkSeq and remains untouched in recExtra.
+		for k := range s.recExtra {
+			markSeq := s.recMarkSeq[k]
+			if snapSeq, ok := p.recSnapMarkSeq[k]; ok && markSeq <= snapSeq {
+				if _, inBase := p.dirtyBase[k]; inBase {
+					delete(s.recExtra, k)
+				} else if clearedSeq, cleared := p.recClearedSeq[k]; cleared && markSeq <= clearedSeq {
+					delete(s.recExtra, k)
+				}
+			}
+		}
+		for k, clearedSeq := range p.recClearedSeq {
+			if s.recClearedSeq[k] <= clearedSeq {
+				delete(s.recClearedSeq, k)
+			}
+		}
 	}
 	if !force && !s.recInUse && len(s.recExtra) == 0 {
 		return SplitFile{}, false, nil
@@ -1924,7 +1942,6 @@ func (s *Store) writeDirtyRecordingsFromSnapshot(p *SaveSnapshot, force bool) (S
 // concurrent kb.changed mark that arrived while the pass was running.
 type DirtyRecordingsSnapshot struct {
 	valid   bool
-	seq     uint64
 	reasons map[string]string
 	markSeq map[string]uint64
 }
@@ -1939,7 +1956,6 @@ func (s *Store) SnapshotDirtyRecordingsLocked() DirtyRecordingsSnapshot {
 	snap.reasons = maps.Clone(s.S.DirtyRecordings)
 	s.recMu.Lock()
 	defer s.recMu.Unlock()
-	snap.seq = s.recSeq
 	if len(s.recMarkSeq) > 0 {
 		snap.markSeq = maps.Clone(s.recMarkSeq)
 	}
@@ -1958,7 +1974,7 @@ func (s *Store) recordingDirtyChangedSinceRecLocked(id string, snap DirtyRecordi
 	if s.recMarkSeq[id] > snap.markSeq[id] {
 		return true, extraReason, hasExtra
 	}
-	if hasExtra && strings.TrimSpace(extraReason) != "" && (!wasInSnap || s.recSeq > snap.seq) {
+	if !wasInSnap && hasExtra && strings.TrimSpace(extraReason) != "" {
 		return true, extraReason, true
 	}
 	if s.S != nil && s.S.DirtyRecordings != nil {
@@ -2021,6 +2037,14 @@ func (s *Store) ClearDirtyRecordingsLocked(ids []string, snap DirtyRecordingsSna
 			if _, ok := s.S.DirtyRecordings[id]; ok {
 				delete(s.S.DirtyRecordings, id)
 				cleared = append(cleared, id)
+				if _, inExtra := s.recExtra[id]; inExtra {
+					if s.recClearedSeq == nil {
+						s.recClearedSeq = map[string]uint64{}
+					}
+					if markSeq := s.recMarkSeq[id]; markSeq >= s.recClearedSeq[id] {
+						s.recClearedSeq[id] = markSeq
+					}
+				}
 			}
 		}
 	}
@@ -2072,6 +2096,10 @@ func (s *Store) MarkRecordingsDirtyDurable(dirty map[string]string) error {
 		k = strings.TrimSpace(k)
 		if k == "" {
 			continue
+		}
+		v = strings.TrimSpace(v)
+		if v == "" {
+			v = "changed"
 		}
 		s.recExtra[k] = v
 		s.recMarkSeq[k] = s.recSeq

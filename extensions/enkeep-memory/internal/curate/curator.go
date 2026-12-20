@@ -1230,10 +1230,12 @@ func (c *Curator) recordingUnitWithResolutions(ctx context.Context, e wire.KBEnt
 		}
 		c.logf("read %s: skipped recordings/%s (body_state=%s)", fallbackDay, e.ID, stLabel)
 		c.recordBodyStateSkip("recordings/"+e.ID, stLabel)
-		// Non-terminal waiting states (pending_sync, no_minutes without transcript) keep
-		// waiting for body arrival without clearing DirtyRecordings or advancing cursors.
-		if stLabel != kbsrc.BodyStatePendingSync && stLabel != kbsrc.BodyStateNoMinutes {
-			if dirty || (prevRev != "" && currRev != "" && prevRev == currRev) {
+		// Only legacy recordings without an explicit body_state may resolve as empty once their
+		// version is confirmed unchanged; any non-empty non-terminal body_state (pending_sync,
+		// no_minutes without transcript, or unknown future waiting states) fails closed by
+		// preserving DirtyRecordings and cursors for retry.
+		if strings.TrimSpace(meta.BodyState) == "" {
+			if (prevRev != "" && currRev != "" && prevRev == currRev) || recordingSkipCursorUnchanged(prevRev, e.Updated) {
 				emptyCur := formatRecordingSkipCursor("empty", e.Updated)
 				if emptyCur == "" {
 					emptyCur = currRev
