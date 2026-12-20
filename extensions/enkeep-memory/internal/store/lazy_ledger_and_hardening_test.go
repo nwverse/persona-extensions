@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
@@ -1252,3 +1253,318 @@ func TestConcurrentLedgerLeasesDetachedSaveAndEviction_Race(t *testing.T) {
 		t.Fatalf("final Rejections = %d, want 7 (1 original + 6 concurrent writes)", len(finalOpen.S.Rejections))
 	}
 }
+
+// TestDeferredDehydrationUnderLedgerLease_AndBackingArrayDetached verifies that saving while
+// ledger leases are held defers evidence dehydration until leases drop to zero, preserves any
+// post-save unsaved mutations made before ReleaseLedger, and detaches dehydrated 1-element
+// evidence slices from the original multi-element backing array.
+func TestDeferredDehydrationUnderLedgerLease_AndBackingArrayDetached(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Now = func() time.Time { return now }
+	st.Lock()
+	seedLazySplitSyntheticState(st)
+	st.S.Entries["e-multi-2"] = &entry.Entry{
+		ID:      "e-multi-2",
+		Facet:   entry.Workflow,
+		Grain:   entry.Action,
+		Status:  entry.Stable,
+		Text:    "Verify synthetic checklist before releasing artifacts",
+		First:   "2026-10-01",
+		Last:    "2026-12-09",
+		Count:   2,
+		Updated: "2026-12-10T10:00:00Z",
+		Origin:  entry.Behavior,
+		Evidence: []entry.Evidence{
+			{Day: "2026-10-01", Ref: "chats/team-beta", Quote: "Synthetic quote alpha"},
+			{Day: "2026-12-09", Ref: "chats/team-beta", Quote: "Synthetic quote beta"},
+		},
+	}
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+
+	lazy, err := OpenWithOptions(dir, OpenOptions{LazyEvidence: true, LazyLedgers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lazy.Now = func() time.Time { return now }
+
+	lazy.Lock()
+	rel, err := lazy.AcquireLedger(AllLazyLedgerDomains()...)
+	if err != nil {
+		lazy.Unlock()
+		t.Fatal(err)
+	}
+
+	// Hydrate e-multi-1, record its full multi-element backing array range, append a row, and Save while leased.
+	e1 := lazy.MutateEntry("e-multi-1")
+	e1.Evidence = append(e1.Evidence, entry.Evidence{
+		Day: "2026-12-10", Ref: "chats/team-alpha", Quote: "Synthetic post-hydration committed quote",
+	})
+	origPtr := uintptr(unsafe.Pointer(&e1.Evidence[0]))
+	origEnd := origPtr + uintptr(cap(e1.Evidence))*unsafe.Sizeof(entry.Evidence{})
+
+	if err := lazy.Save(); err != nil {
+		rel()
+		lazy.Unlock()
+		t.Fatalf("Save under ledger lease: %v", err)
+	}
+	// While leases remain held, dehydration is deferred rather than skipped permanently.
+	if lazy.S.IsEvidenceLazy(lazy.S.Entries["e-multi-1"]) {
+		rel()
+		lazy.Unlock()
+		t.Fatalf("e-multi-1 should remain hydrated while ledger leases are still held")
+	}
+
+	// Mutate e-multi-2 and insert e-new-unsaved AFTER Save() and BEFORE ReleaseLedger().
+	// Neither unsaved change may be dehydrated when rel() runs.
+	e2 := lazy.MutateEntry("e-multi-2")
+	e2.Evidence = append(e2.Evidence, entry.Evidence{
+		Day: "2026-12-10", Ref: "chats/team-beta", Quote: "Synthetic unsaved post-save quote",
+	})
+	lazy.PutNewEntry(&entry.Entry{
+		ID:      "e-new-unsaved",
+		Facet:   entry.Workflow,
+		Grain:   entry.Action,
+		Status:  entry.Stable,
+		Text:    "Synthetic unsaved entry added before lease release",
+		First:   "2026-12-09",
+		Last:    "2026-12-10",
+		Count:   2,
+		Updated: "2026-12-10T12:00:00Z",
+		Origin:  entry.Behavior,
+		Evidence: []entry.Evidence{
+			{Day: "2026-12-09", Ref: "chats/team-gamma", Quote: "Synthetic new quote one"},
+			{Day: "2026-12-10", Ref: "chats/team-gamma", Quote: "Synthetic new quote two"},
+		},
+	})
+
+	// Releasing the last lease must dehydrate committed e-multi-1 into a detached 1-element slice
+	// while keeping unsaved e-multi-2 and e-new-unsaved intact.
+	rel()
+
+	e1After := lazy.S.Entries["e-multi-1"]
+	if !lazy.S.IsEvidenceLazy(e1After) {
+		lazy.Unlock()
+		t.Fatalf("committed e-multi-1 was not dehydrated after ReleaseLedger")
+	}
+	if len(e1After.Evidence) != 1 || cap(e1After.Evidence) != 1 {
+		lazy.Unlock()
+		t.Fatalf("dehydrated e-multi-1 len/cap = %d/%d, want 1/1", len(e1After.Evidence), cap(e1After.Evidence))
+	}
+	newPtr := uintptr(unsafe.Pointer(&e1After.Evidence[0]))
+	if newPtr >= origPtr && newPtr < origEnd {
+		lazy.Unlock()
+		t.Fatalf("dehydrated e-multi-1 backing array still aliases original array (ptr=%#x inside [%#x,%#x))", newPtr, origPtr, origEnd)
+	}
+
+	e2After := lazy.S.Entries["e-multi-2"]
+	if lazy.S.IsEvidenceLazy(e2After) || len(e2After.Evidence) != 3 {
+		lazy.Unlock()
+		t.Fatalf("unsaved e-multi-2 was prematurely dehydrated: lazy=%v len=%d", lazy.S.IsEvidenceLazy(e2After), len(e2After.Evidence))
+	}
+	eNewAfter := lazy.S.Entries["e-new-unsaved"]
+	if lazy.S.IsEvidenceLazy(eNewAfter) || len(eNewAfter.Evidence) != 2 {
+		lazy.Unlock()
+		t.Fatalf("unsaved e-new-unsaved was prematurely dehydrated: lazy=%v len=%d", lazy.S.IsEvidenceLazy(eNewAfter), len(eNewAfter.Evidence))
+	}
+
+	// Final save commits the post-save mutations and dehydrates them cleanly.
+	if err := lazy.Save(); err != nil {
+		lazy.Unlock()
+		t.Fatalf("final Save: %v", err)
+	}
+	if !lazy.S.IsEvidenceLazy(lazy.S.Entries["e-multi-2"]) || !lazy.S.IsEvidenceLazy(lazy.S.Entries["e-new-unsaved"]) {
+		lazy.Unlock()
+		t.Fatalf("expected committed entries to dehydrate after final Save")
+	}
+	if e := lazy.S.Entries["e-multi-2"]; len(e.Evidence) != 1 || cap(e.Evidence) != 1 {
+		lazy.Unlock()
+		t.Fatalf("e-multi-2 len/cap after final Save = %d/%d, want 1/1", len(e.Evidence), cap(e.Evidence))
+	}
+	lazy.Unlock()
+
+	if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now); err != nil {
+		t.Fatalf("verifySplitStateStreaming: %v", err)
+	}
+	reopen, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reopen.S.Entries["e-multi-1"].Evidence) != 4 {
+		t.Fatalf("reopened e-multi-1 evidence = %d, want 4", len(reopen.S.Entries["e-multi-1"].Evidence))
+	}
+	if len(reopen.S.Entries["e-multi-2"].Evidence) != 3 {
+		t.Fatalf("reopened e-multi-2 evidence = %d, want 3", len(reopen.S.Entries["e-multi-2"].Evidence))
+	}
+	if len(reopen.S.Entries["e-new-unsaved"].Evidence) != 2 {
+		t.Fatalf("reopened e-new-unsaved evidence = %d, want 2", len(reopen.S.Entries["e-new-unsaved"].Evidence))
+	}
+}
+
+// TestLoadReadOnlyLedgers_ConcurrentSharedBaseNoRaceAndGraphInit verifies that LoadReadOnlyLedgers
+// never mutates shared maps aliased from base (such as SeenSessions or Admitted) under concurrent
+// readers, and initializes decoded Graph maps.
+func TestLoadReadOnlyLedgers_ConcurrentSharedBaseNoRaceAndGraphInit(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Now = func() time.Time { return now }
+	st.Lock()
+	seedLazySplitSyntheticState(st)
+	st.S.SeenSessions["disk-sess-1"] = &SeenSession{SessionClass: "agent", Last: "2026-12-10"}
+	st.S.Admitted["2026-12-10"] = []string{"disk-unit-1"}
+	st.S.Graph = &Graph{} // empty graph on disk to verify Graph.init() on read-only decode
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+
+	base := &State{
+		SeenSessions: map[string]*SeenSession{
+			"base-sess-only": {SessionClass: "direct", Last: "2026-12-09"},
+		},
+		Admitted: map[string][]string{
+			"2026-12-09": {"base-unit-only"},
+		},
+	}
+
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	for r := 0; r < 4; r++ {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					for k, v := range base.SeenSessions {
+						_ = k
+						_ = v.SessionClass
+					}
+					for k, v := range base.Admitted {
+						_ = k
+						_ = len(v)
+					}
+				}
+			}
+		}()
+	}
+
+	var workers sync.WaitGroup
+	errCh := make(chan error, 8)
+	for w := 0; w < 4; w++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for i := 0; i < 15; i++ {
+				out, lerr := LoadReadOnlyLedgers(dir, base, LedgerDomainSeenSessions, LedgerDomainAdmitted, LedgerDomainGraph)
+				if lerr != nil {
+					errCh <- lerr
+					return
+				}
+				if out.SeenSessions["disk-sess-1"] == nil {
+					errCh <- fmt.Errorf("missing disk-sess-1 in loaded SeenSessions")
+					return
+				}
+				if _, leaked := out.SeenSessions["base-sess-only"]; leaked {
+					errCh <- fmt.Errorf("base-sess-only leaked into decoded SeenSessions")
+					return
+				}
+				if len(out.Admitted["2026-12-10"]) != 1 {
+					errCh <- fmt.Errorf("missing disk Admitted entry")
+					return
+				}
+				if out.Graph == nil || out.Graph.Nodes == nil || out.Graph.Assertions == nil {
+					errCh <- fmt.Errorf("decoded Graph was not initialized")
+					return
+				}
+			}
+		}()
+	}
+
+	workers.Wait()
+	close(stop)
+	readers.Wait()
+	close(errCh)
+	for e := range errCh {
+		t.Fatal(e)
+	}
+
+	// Verify base maps remained strictly untouched.
+	if len(base.SeenSessions) != 1 || base.SeenSessions["base-sess-only"] == nil {
+		t.Fatalf("base.SeenSessions was mutated: %+v", base.SeenSessions)
+	}
+	if len(base.Admitted) != 1 || len(base.Admitted["2026-12-09"]) != 1 {
+		t.Fatalf("base.Admitted was mutated: %+v", base.Admitted)
+	}
+}
+
+// TestSplitVersionMismatch_CoreV4WithManifestV3Rejected verifies that a v4 state.json cannot be
+// paired with a v3 split-manifest.json (on either Open or streaming verification).
+func TestSplitVersionMismatch_CoreV4WithManifestV3Rejected(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Now = func() time.Time { return now }
+	st.Lock()
+	seedLazySplitSyntheticState(st)
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+
+	// Downgrade only split-manifest.json to min_reader_version=3 while leaving state.json at 4.
+	man, err := ReadSplitManifest(dir)
+	if err != nil || man == nil {
+		t.Fatalf("ReadSplitManifest: %v", err)
+	}
+	man.MinReaderVersion = SplitLegacyReaderVersion
+	delete(man.Files, LedgerRejectionsFile)
+	if err := writeSplitManifestAtomic(dir, man); err != nil {
+		t.Fatalf("writeSplitManifestAtomic: %v", err)
+	}
+
+	if _, err := Open(dir); err == nil || !strings.Contains(err.Error(), "requires manifest min_reader_version") {
+		t.Fatalf("Open accepted core v4 + manifest v3 mismatch, err = %v", err)
+	}
+	if _, err := OpenWithOptions(dir, OpenOptions{LazyEvidence: true, LazyLedgers: true}); err == nil || !strings.Contains(err.Error(), "requires manifest min_reader_version") {
+		t.Fatalf("OpenWithOptions accepted core v4 + manifest v3 mismatch, err = %v", err)
+	}
+	if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now); err == nil || !strings.Contains(err.Error(), "requires manifest min_reader_version") {
+		t.Fatalf("verifySplitStateStreaming accepted core v4 + manifest v3 mismatch, err = %v", err)
+	}
+}
+

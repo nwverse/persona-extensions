@@ -1433,6 +1433,7 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 	ckptErr := forgetInDailyCheckpoints(c.St.Dir, needles, from, c.logf)
 	err = errors.Join(saveErr, backupErr, ckptErr)
 	releaseDone()
+	releaseLedgers()
 	if removed > 0 || stateChanged {
 		memguard.Reclaim("forget")
 	}

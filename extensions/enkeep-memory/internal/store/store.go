@@ -764,16 +764,17 @@ type Store struct {
 	// Short-lock saves (state_save.go). Lock order: mu, then saveMu, then recMu or histStageMu (leaves). saveSeq
 	// numbers save snapshots (under mu); saveMu serializes writing them and guards lastSavedSeq (the newest snapshot
 	// on disk: an older one is dropped) and split (the split layout's sidecar writer; set under both mu and saveMu).
-	openOpts       OpenOptions
-	evLazyGen      uint64
-	ledgerMu       sync.Mutex
-	ledgerSlots    map[LedgerDomain]*ledgerSlot
-	ledgerDirtySeq uint64
-	saveMu         sync.Mutex
-	saveSeq        uint64
-	lastSavedSeq   uint64
-	split          *splitRuntime
-	splitOn        atomic.Bool
+	openOpts                OpenOptions
+	evLazyGen               uint64
+	pendingDehydrateEntries map[string]*entry.Entry
+	ledgerMu                sync.Mutex
+	ledgerSlots             map[LedgerDomain]*ledgerSlot
+	ledgerDirtySeq          uint64
+	saveMu                  sync.Mutex
+	saveSeq                 uint64
+	lastSavedSeq            uint64
+	split                   *splitRuntime
+	splitOn                 atomic.Bool
 	// stagedKBCache is the daily pass's project-cache update, consumed once by the Stage 5 ledger write.
 	// Guarded by saveMu, like split.
 	stagedKBCache *KBProjectsCache

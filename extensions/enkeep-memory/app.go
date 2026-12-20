@@ -3972,8 +3972,12 @@ func (a *app) readWithLedgersChecked(domains ...store.LedgerDomain) (*store.Stat
 	}
 	if !locked {
 		st, done := a.read()
-		if hydrated, err := store.LoadReadOnlyLedgers(a.c.St.Dir, st, domains...); err == nil && hydrated != nil {
+		hydrated, err := store.LoadReadOnlyLedgers(a.c.St.Dir, st, domains...)
+		if err == nil && hydrated != nil {
 			return hydrated, done, true
+		}
+		if err != nil {
+			a.logf("enkeep-memory: readWithLedgers(%v): disk fallback failed after lock timeout: %v", domains, err)
 		}
 		return st, done, true
 	}
@@ -3981,8 +3985,14 @@ func (a *app) readWithLedgersChecked(domains ...store.LedgerDomain) (*store.Stat
 	if err != nil {
 		a.c.St.Unlock()
 		st, done := a.read()
-		if hydrated, rerr := store.LoadReadOnlyLedgers(a.c.St.Dir, st, domains...); rerr == nil && hydrated != nil {
+		hydrated, rerr := store.LoadReadOnlyLedgers(a.c.St.Dir, st, domains...)
+		if rerr == nil && hydrated != nil {
 			return hydrated, done, true
+		}
+		if rerr != nil {
+			a.logf("enkeep-memory: readWithLedgers(%v): acquire failed (%v) and disk fallback failed: %v", domains, err, rerr)
+		} else {
+			a.logf("enkeep-memory: readWithLedgers(%v): acquire failed: %v", domains, err)
 		}
 		return st, done, true
 	}

@@ -168,6 +168,11 @@ func verifySplitStateStreamingWith(dir, pendingPath string, now time.Time, opts 
 	if err := validateCoreMarkAgainstManifest(mark, man); err != nil {
 		return nil, err
 	}
+	coreReaderVersion := coreState.MinReaderVersion
+	if coreReaderVersion == SplitReaderVersion && man.MinReaderVersion != SplitReaderVersion {
+		return nil, fmt.Errorf("state split: core min_reader_version %d requires manifest min_reader_version %d (got %d)",
+			coreReaderVersion, SplitReaderVersion, man.MinReaderVersion)
+	}
 	if err := evCur.finish(mark.EvidenceEntries); err != nil {
 		return nil, err
 	}
@@ -201,7 +206,7 @@ func verifySplitStateStreamingWith(dir, pendingPath string, now time.Time, opts 
 	fp.CoreSHA256 = splitSHA256Hex(cb)
 	coreState = nil
 
-	if err := verifySplitLedgersStreaming(dir, man, now, coreDirty, coreInline, fp, opts); err != nil {
+	if err := verifySplitLedgersStreaming(dir, man, now, coreReaderVersion, coreDirty, coreInline, fp, opts); err != nil {
 		return nil, err
 	}
 	return fp, nil
@@ -245,7 +250,7 @@ func verifySplitStateUnsortedFallback(dir, pendingPath string, now time.Time, ma
 		return nil, err
 	}
 	dummyFP := &SplitFingerprint{Ledger: map[string]string{}}
-	if err := verifySplitLedgersStreaming(dir, man, now, nil, st, dummyFP, opts); err != nil {
+	if err := verifySplitLedgersStreaming(dir, man, now, man.MinReaderVersion, nil, st, dummyFP, opts); err != nil {
 		return nil, err
 	}
 	if err := verifyEvidenceFileIntegrity(dir, man.Evidence); err != nil {
@@ -397,7 +402,7 @@ func skipJSONMapStream(dec *json.Decoder, ctx context.Context) error {
 	return err
 }
 
-func verifySplitLedgersStreaming(dir string, man *SplitManifest, now time.Time, coreDirty map[string]string, coreInline *State, fp *SplitFingerprint, opts splitVerifyOptions) error {
+func verifySplitLedgersStreaming(dir string, man *SplitManifest, now time.Time, coreReaderVersion int, coreDirty map[string]string, coreInline *State, fp *SplitFingerprint, opts splitVerifyOptions) error {
 	readChecked := func(rel string) ([]byte, error) {
 		raw, err := os.ReadFile(splitPath(dir, rel))
 		if err != nil {
@@ -453,7 +458,8 @@ func verifySplitLedgersStreaming(dir string, man *SplitManifest, now time.Time, 
 			return err
 		}
 		var tmp *State
-		if _, inMan := man.Files[d.file]; !inMan && d.optionalInV3 && man.MinReaderVersion == SplitLegacyReaderVersion {
+		if _, inMan := man.Files[d.file]; !inMan && d.optionalInV3 &&
+			coreReaderVersion == SplitLegacyReaderVersion && man.MinReaderVersion == SplitLegacyReaderVersion {
 			// Earlier v3 split state where this domain remained inline in state.json.
 			tmp = &State{}
 			if coreInline != nil {

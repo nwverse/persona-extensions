@@ -1147,12 +1147,16 @@ func loadSplitIntoWith(dir string, st *State, opts splitLoadOptions) (*splitRunt
 		return nil, fmt.Errorf("state split: manifest min_reader_version %d is not supported (want %d or %d)",
 			man.MinReaderVersion, SplitLegacyReaderVersion, SplitReaderVersion)
 	}
+	if st.MinReaderVersion == SplitReaderVersion && man.MinReaderVersion != SplitReaderVersion {
+		return nil, fmt.Errorf("state split: core min_reader_version %d requires manifest min_reader_version %d (got %d)",
+			st.MinReaderVersion, SplitReaderVersion, man.MinReaderVersion)
+	}
 	rt := newSplitRuntime(dir)
 	rt.man = man
 	rt.baseline = man.Baseline
 	for _, d := range ledgerDomains {
 		row, inMan := man.Files[d.file]
-		if !inMan && d.optionalInV3 && man.MinReaderVersion == SplitLegacyReaderVersion {
+		if !inMan && d.optionalInV3 && st.MinReaderVersion == SplitLegacyReaderVersion && man.MinReaderVersion == SplitLegacyReaderVersion {
 			// Seamless upgrade from an earlier v3 split state where this domain lived inline in state.json.
 			// Keep the inline values decoded from state.json in memory; the next save externalizes them and
 			// advances min_reader_version to SplitReaderVersion (4).

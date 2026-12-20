@@ -739,6 +739,12 @@ func (s *Store) ReleaseLedger(domains ...LedgerDomain) {
 			clearLedgerDomainState(s.S, dom)
 		}
 	}
+	if !txnActive && s.openOpts.LazyEvidence && s.split != nil &&
+		len(s.pendingDehydrateEntries) > 0 && s.totalLedgerRefs() == 0 {
+		pending := s.pendingDehydrateEntries
+		s.pendingDehydrateEntries = nil
+		s.dehydrateCommittedEntriesLocked(pending)
+	}
 }
 
 // ledgerDomainDiffersFromDiskLocked checks whether the in-memory contents of dom differ from the
@@ -884,8 +890,18 @@ func (s *Store) onLedgersSavedLocked(p *SaveSnapshot) {
 	if s.openOpts.LazyLedgers && s.split != nil && !txnActive {
 		s.stripCommittedRunReportsLocked()
 	}
-	if s.openOpts.LazyEvidence && s.split != nil && !txnActive && s.totalLedgerRefs() == 0 {
-		s.dehydrateCommittedEvidenceLocked(p)
+	if s.openOpts.LazyEvidence && s.split != nil && !txnActive {
+		if s.totalLedgerRefs() == 0 {
+			s.pendingDehydrateEntries = nil
+			s.dehydrateCommittedEvidenceLocked(p)
+		} else {
+			if !p.detached {
+				// Freeze committed entry pointers so any MutateEntry after Save() and before
+				// ReleaseLedger clones to a distinct pointer and is never prematurely dehydrated.
+				s.publishedGen++
+			}
+			s.pendingDehydrateEntries = maps.Clone(p.entries)
+		}
 	}
 }
 
@@ -1091,6 +1107,8 @@ func (s *Store) HydrateAllEvidenceLocked() error {
 	if s.publishedGen > 0 {
 		nextGen = s.publishedGen + 1
 	}
+	trackPending := s.openOpts.LazyEvidence && s.split != nil && !s.TxnActive() && s.totalLedgerRefs() > 0
+	var hydrated map[string]*entry.Entry
 	_, err := loadEvidenceSidecar(s.Dir, gen, size, func(id string, ev []entry.Evidence) {
 		e := s.S.Entries[id]
 		if e == nil {
@@ -1106,11 +1124,27 @@ func (s *Store) HydrateAllEvidenceLocked() error {
 			e = cp
 		}
 		e.Evidence = ev
+		if trackPending {
+			if hydrated == nil {
+				hydrated = make(map[string]*entry.Entry, len(s.S.evLazy))
+			}
+			hydrated[id] = e
+		}
 	})
 	if err != nil {
 		return err
 	}
 	s.clearEvLazyLocked()
+	if len(hydrated) > 0 {
+		// Freeze freshly-hydrated committed pointers so subsequent MutateEntry clones to a new
+		// pointer, while untouched entries re-dehydrate automatically when ledger leases reach zero.
+		s.publishedGen++
+		if s.pendingDehydrateEntries == nil {
+			s.pendingDehydrateEntries = hydrated
+		} else {
+			maps.Copy(s.pendingDehydrateEntries, hydrated)
+		}
+	}
 	return nil
 }
 
@@ -1124,6 +1158,16 @@ func (s *Store) dehydrateCommittedEvidenceLocked(p *SaveSnapshot) {
 	}
 	if !p.detached {
 		s.DehydrateEvidenceLocked()
+		return
+	}
+	s.dehydrateCommittedEntriesLocked(p.entries)
+}
+
+// dehydrateCommittedEntriesLocked dehydrates only externalized entries whose current pointer in
+// s.S.Entries still strictly equals committed[id], guaranteeing unsaved post-commit mutations or
+// newly inserted entries are never truncated. Call with s.mu held.
+func (s *Store) dehydrateCommittedEntriesLocked(committed map[string]*entry.Entry) {
+	if s == nil || s.S == nil || s.split == nil || !s.openOpts.LazyEvidence || s.S.evSidecar == nil || len(committed) == 0 {
 		return
 	}
 	nextGen := uint64(0)
@@ -1143,7 +1187,7 @@ func (s *Store) dehydrateCommittedEvidenceLocked(p *SaveSnapshot) {
 		if !evidenceExternal(e) {
 			continue
 		}
-		snapE, ok := p.entries[id]
+		snapE, ok := committed[id]
 		if !ok || snapE != e {
 			continue
 		}
@@ -1154,7 +1198,7 @@ func (s *Store) dehydrateCommittedEvidenceLocked(p *SaveSnapshot) {
 			s.S.Entries[id] = cp
 			e = cp
 		}
-		e.Evidence = e.Evidence[len(e.Evidence)-1 : len(e.Evidence) : len(e.Evidence)]
+		e.Evidence = []entry.Evidence{e.Evidence[len(e.Evidence)-1]}
 		lazyMap[id] = meta
 		changed = true
 	}
@@ -1173,6 +1217,7 @@ func (s *Store) DehydrateEvidenceLocked() {
 	if s == nil || s.S == nil || s.split == nil || !s.openOpts.LazyEvidence || s.S.evSidecar == nil {
 		return
 	}
+	s.pendingDehydrateEntries = nil
 	nextGen := uint64(0)
 	if s.publishedGen > 0 {
 		nextGen = s.publishedGen + 1
@@ -1196,7 +1241,7 @@ func (s *Store) DehydrateEvidenceLocked() {
 			s.S.Entries[id] = cp
 			e = cp
 		}
-		e.Evidence = e.Evidence[len(e.Evidence)-1 : len(e.Evidence) : len(e.Evidence)]
+		e.Evidence = []entry.Evidence{e.Evidence[len(e.Evidence)-1]}
 		lazyMap[id] = meta
 	}
 	s.S.evLazy = lazyMap
@@ -1231,13 +1276,19 @@ func LoadReadOnlyLedgers(dir string, base *State, domains ...LedgerDomain) (*Sta
 	}
 	out := *base
 	seen := make(map[LedgerDomain]bool, len(domains))
+	type filePayload struct {
+		domain ledgerDomain
+		data   []byte
+	}
 	for _, raw := range domains {
 		dom, ok := canonicalLedgerDomain(string(raw))
 		if !ok || seen[dom] {
 			continue
 		}
 		seen[dom] = true
-		for _, f := range ledgerDomainFiles(dom) {
+		files := ledgerDomainFiles(dom)
+		payloads := make([]filePayload, 0, len(files))
+		for _, f := range files {
 			d, ok := ledgerDomainByFile(f)
 			if !ok {
 				continue
@@ -1249,9 +1300,21 @@ func LoadReadOnlyLedgers(dir string, base *State, domains ...LedgerDomain) (*Sta
 				}
 				return base, err
 			}
-			if err := d.decode(b, &out, dir); err != nil {
+			payloads = append(payloads, filePayload{domain: d, data: b})
+		}
+		if len(payloads) == 0 {
+			// Legacy v3 inline domain (no sidecar on disk): preserve base's read-only view.
+			continue
+		}
+		// Reset target domain fields before decoding so decoders never mutate maps aliased from base.
+		clearLedgerDomainState(&out, dom)
+		for _, fp := range payloads {
+			if err := fp.domain.decode(fp.data, &out, dir); err != nil {
 				return base, err
 			}
+		}
+		if dom == LedgerDomainGraph && out.Graph != nil {
+			out.Graph.init()
 		}
 	}
 	return &out, nil

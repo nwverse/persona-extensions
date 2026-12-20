@@ -194,6 +194,33 @@ func TestServeLazyEvidence_ForgetSourcesScrubsAndPreventsFalseDelete(t *testing.
 	if removed == 0 {
 		t.Fatalf("expected ForgetSources to scrub forgotten rows, got removed=0")
 	}
+	// After ForgetSources commits and releases leases, surviving multi-row entries must re-dehydrate
+	// into detached 1-element slices rather than remaining pinned in memory.
+	lazy.Lock()
+	eKeepAfterHit := lazy.S.Entries["e-keep-survive"]
+	if !lazy.S.IsEvidenceLazy(eKeepAfterHit) || len(eKeepAfterHit.Evidence) != 1 || cap(eKeepAfterHit.Evidence) != 1 {
+		lazy.Unlock()
+		t.Fatalf("e-keep-survive after hit ForgetSources: lazy=%v len=%d cap=%d, want true/1/1",
+			lazy.S.IsEvidenceLazy(eKeepAfterHit), len(eKeepAfterHit.Evidence), cap(eKeepAfterHit.Evidence))
+	}
+	lazy.Unlock()
+
+	// Zero-hit ForgetSources skips Save(); hydrated entries must still re-dehydrate on lease release.
+	zeroRemoved, err := c.ForgetSources([]string{"nonexistent-room"})
+	if err != nil {
+		t.Fatalf("zero-hit ForgetSources: %v", err)
+	}
+	if zeroRemoved != 0 {
+		t.Fatalf("zero-hit ForgetSources removed = %d, want 0", zeroRemoved)
+	}
+	lazy.Lock()
+	eKeepAfterZero := lazy.S.Entries["e-keep-survive"]
+	if !lazy.S.IsEvidenceLazy(eKeepAfterZero) || len(eKeepAfterZero.Evidence) != 1 || cap(eKeepAfterZero.Evidence) != 1 {
+		lazy.Unlock()
+		t.Fatalf("e-keep-survive after zero-hit ForgetSources: lazy=%v len=%d cap=%d, want true/1/1",
+			lazy.S.IsEvidenceLazy(eKeepAfterZero), len(eKeepAfterZero.Evidence), cap(eKeepAfterZero.Evidence))
+	}
+	lazy.Unlock()
 
 	// Reopen eagerly and inspect both entries + on-disk evidence/quotes files.
 	reopen, err := store.Open(dir)

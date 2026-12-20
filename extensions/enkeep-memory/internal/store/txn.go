@@ -313,6 +313,7 @@ func (s *Store) ReloadFromDiskLocked() error {
 	s.stagedKBCache = nil
 	s.txnActive.Store(false)
 	s.saveMu.Unlock()
+	s.pendingDehydrateEntries = nil
 	s.ledgerMu.Lock()
 	s.ledgerSlots = fresh.ledgerSlots
 	s.ledgerMu.Unlock()
