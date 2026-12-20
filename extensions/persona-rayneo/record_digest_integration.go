@@ -1079,14 +1079,8 @@ func recordDigestFullPrivacy(lines []digestLine) ([]recordModelPrepared, recordD
 	}
 	// A later repetition may have no credential cue of its own. Recheck the
 	// entire redacted stream, including repetitions spanning adjacent clips.
-	if len(secrets) != 0 {
-		var text strings.Builder
-		for _, item := range prepared {
-			text.WriteString(item.text)
-		}
-		if recordDigestTextHasNeedle(text.String(), secrets) {
-			return nil, recordDigestInspection{}, false
-		}
+	if recordDigestHasResidual(prepared, secrets) {
+		return nil, recordDigestInspection{}, false
 	}
 	in := recordDigestInspection{
 		Forbidden: forbidden,
@@ -1094,6 +1088,17 @@ func recordDigestFullPrivacy(lines []digestLine) ([]recordModelPrepared, recordD
 		Needles:   recordDigestPrivacyNeedles(lines, forbidden, secrets),
 	}
 	return prepared, in, true
+}
+
+func recordDigestHasResidual(prepared []recordModelPrepared, secrets []string) bool {
+	if len(secrets) == 0 {
+		return false
+	}
+	var text strings.Builder
+	for _, item := range prepared {
+		text.WriteString(item.text)
+	}
+	return recordDigestTextHasNeedle(text.String(), secrets)
 }
 
 func recordDigestFold(text string) string {
@@ -1242,6 +1247,15 @@ func (s *importer) recordDigestInspectRecordLocked(recordKey string) (recordDige
 	}
 	if len(in.Eligible) == 0 {
 		return recordDigestInspection{}, false
+	}
+	// Removing pre-consent clips can bring separated fragments together.
+	// Inspect the exact outgoing order with the full record's known values.
+	// A new redaction would also invalidate the selected display evidence.
+	if len(in.ModelLines) < len(full) {
+		final, _, _, forbidden, err := recordModelPrepareLines(in.ModelLines)
+		if err != nil || len(forbidden) != 0 || recordDigestHasResidual(final, in.Secrets) {
+			return recordDigestInspection{}, false
+		}
 	}
 	return in, true
 }

@@ -14,6 +14,70 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
+func TestDigestInterleavedConsent(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, last string
+		safe              bool
+	}{
+		{"split", "再念一遍 Blue", "Pond987。", false},
+		{"folded", "再念一遍 BlUe", "ＰＯＮＤ ９８７。", false},
+		{"ordinary", "整理合成记录。", "检查合成记录。", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, h, clock := rdDigestEnv(t)
+			id := rdRecordID("interleaved")
+			at := clock.now().Add(-20 * time.Minute)
+			clip := func(key, text string, offset time.Duration) line {
+				return rdLine(rdClipKey(id, key), text, at.Add(offset))
+			}
+			cue := clip("cue", "密码是“BluePond987”。", 0)
+			gap := clip("gap", "旧旁白不发送。", 2*time.Second)
+			rdWriteRecord(t, s, id, cue, gap)
+			rdActivate(t, s)
+			clock.add(time.Second)
+			first := clip("first", tc.first, time.Second)
+			last := clip("last", tc.last, 3*time.Second)
+			rdWriteRecord(t, s, id, last, gap, first, cue)
+			path := filepath.Join(s.gatewayBase(), id+".json")
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rdObserve(t, s)
+			clock.add(16 * time.Minute)
+			h.reply = func(_ int, p wire.ModelCompleteParams) (string, error) {
+				if !tc.safe {
+					t.Error("credential fragments reached the model after consent filtering")
+				}
+				text := rdPromptText(p)
+				if strings.Contains(text, cue.Key) || strings.Contains(text, gap.Key) || strings.Contains(text, gap.Text) || strings.Contains(text, "BluePond987") {
+					t.Error("pre-consent data reached the model")
+				}
+				if a, b := strings.Index(text, first.Key), strings.Index(text, last.Key); a < 0 || b <= a {
+					t.Error("missing or reordered authorized clips")
+				}
+				return rdProposalJSON(t, recordDigest{Title: "合成记录", Summary: digestFact{
+					Text: "整理合成记录。", Evidence: []string{first.Key},
+				}}), nil
+			}
+			rdRunAction(t, s)
+			if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+				t.Fatal("digest processing changed the source")
+			}
+			in, ok := s.recordDigestDisplayInputFor(id)
+			if !tc.safe {
+				if h.callCount() != 0 || ok || len(s.digest.store.EligibleResults()) != 0 {
+					t.Fatal("unsafe selection must not be sent, stored or displayed")
+				}
+				return
+			}
+			if h.callCount() != 1 || !ok || len(in.Lines) != 2 || in.Lines[0].ID != first.Key || in.Lines[1].ID != last.Key {
+				t.Fatal("expected only the authorized clips in the summary display")
+			}
+		})
+	}
+}
+
 func TestDigestTrialRepeatedCredential(t *testing.T) {
 	for name, repeat := range map[string]string{
 		"plain": "BluePond987", "case": "bluepond987", "spaced": "Blue Pond 987", "width": "ＢｌｕｅＰｏｎｄ９８７",
