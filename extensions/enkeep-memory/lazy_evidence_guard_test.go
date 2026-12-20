@@ -46,10 +46,10 @@ func TestNoDirectLazyEvidenceAccess(t *testing.T) {
 		},
 		// Offline compaction / event-log conversion CLI opens stores with LazyEvidence=false.
 		"compact_cli.go": {
-			"digestOfEntry":                "offline compact CLI operates on eagerly loaded entries",
-			"convertEventToV2":             "offline compact CLI diffs eagerly loaded event entries",
+			"digestOfEntry":                  "offline compact CLI operates on eagerly loaded entries",
+			"convertEventToV2":               "offline compact CLI diffs eagerly loaded event entries",
 			"canonicalizeEntryQuotesForHash": "offline compact CLI copies eagerly loaded entry evidence for quote hashing",
-			"compactState":                 "offline compact CLI externalizes inline quotes on eagerly loaded store",
+			"compactState":                   "offline compact CLI externalizes inline quotes on eagerly loaded store",
 		},
 		// Offline evaluation helper builds a new sliced Entry copy populated from st.EntryEvidence.
 		"hardeval_l1.go": {
@@ -89,14 +89,14 @@ func TestNoDirectLazyEvidenceAccess(t *testing.T) {
 			"RecoverClaimsFromEvents": "offline/startup event-log recovery runs on eagerly hydrated store entries",
 		},
 		"internal/curate/claims_write.go": {
-			"buildClaimObservations":                  "write-path helper called on hydrated or newly constructed entries",
-			"initNewEntryClaimsWithOpts":              "initializes Claims on newly constructed Entry before insertion",
-			"finishSightingClaimsWithOpts":            "updates Claims on mutated entry hydrated via mutateEntry",
-			"mergeClaimsForEntryMerge":                "merges Claims on hydrated entries inside Merge/mutateEntry",
-			"recordExpiredRetiredSightingWithOpts":    "appends sighting to hydrated entry inside mutateEntry",
-			"AfterForget":                             "updates Claims on hydrated entry after forget mutation",
-			"RestoreBackup":                           "updates Claims on hydrated entry during backup restore",
-			"updateEntryClaimsAfterProposalEvidence":  "updates Claims on hydrated entry after proposal mutation",
+			"buildClaimObservations":                 "write-path helper called on hydrated or newly constructed entries",
+			"initNewEntryClaimsWithOpts":             "initializes Claims on newly constructed Entry before insertion",
+			"finishSightingClaimsWithOpts":           "updates Claims on mutated entry hydrated via mutateEntry",
+			"mergeClaimsForEntryMerge":               "merges Claims on hydrated entries inside Merge/mutateEntry",
+			"recordExpiredRetiredSightingWithOpts":   "appends sighting to hydrated entry inside mutateEntry",
+			"AfterForget":                            "updates Claims on hydrated entry after forget mutation",
+			"RestoreBackup":                          "updates Claims on hydrated entry during backup restore",
+			"updateEntryClaimsAfterProposalEvidence": "updates Claims on hydrated entry after proposal mutation",
 		},
 		"internal/curate/daily.go": {
 			"stampAndTrackRecordingEntries": "mutates Evidence version fields strictly after c.mutateEntry(id) hydrates the entry",
@@ -126,11 +126,11 @@ func TestNoDirectLazyEvidenceAccess(t *testing.T) {
 			"updateSeed": "mutates hydrated seed entry inside mutateEntry",
 		},
 		"internal/curate/settle_v2.go": {
-			"primaryEvidenceCoord":               "stateless wrapper; state-aware callers use CorrectionEventForVerdictInState",
-			"EntryToSettleRecord":                "stateless wrapper; state-aware callers use EntryToSettleRecordInState",
+			"primaryEvidenceCoord":                "stateless wrapper; state-aware callers use CorrectionEventForVerdictInState",
+			"EntryToSettleRecord":                 "stateless wrapper; state-aware callers use EntryToSettleRecordInState",
 			"EntryToSettleRecordWithClaimsSource": "fallback when ClaimsSource.EntryEvidence is nil",
-			"entryFirstEvidenceDay":              "stateless wrapper; ClaimsSource path uses entryFirstEvidenceDayFrom",
-			"FastFactCorrectionEvents":           "runs on freshly written/hydrated fast-pass entries under holdAllLedgers",
+			"entryFirstEvidenceDay":               "stateless wrapper; ClaimsSource path uses entryFirstEvidenceDayFrom",
+			"FastFactCorrectionEvents":            "runs on freshly written/hydrated fast-pass entries under holdAllLedgers",
 		},
 		"internal/curate/thresholds.go": {
 			"EntryAllHistoryEvidence": "stateless predicate; state-aware callers use State.EntryAllHistoryEvidence",
@@ -158,9 +158,9 @@ func TestNoDirectLazyEvidenceAccess(t *testing.T) {
 			"historyEntryToRecordWithValue": "projects freshly synthesized history Entry before persistence",
 		},
 		"internal/history/purge.go": {
-			"hasAnyHistoryEvidence":  "offline history purge operates on eagerly loaded store entries",
+			"hasAnyHistoryEvidence":   "offline history purge operates on eagerly loaded store entries",
 			"entryAllHistoryEvidence": "offline history purge operates on eagerly loaded store entries",
-			"PurgeHistoryEraEntries": "offline history purge mutates eagerly loaded store entries",
+			"PurgeHistoryEraEntries":  "offline history purge mutates eagerly loaded store entries",
 		},
 		// Signals writes newly constructed issue entries.
 		"internal/signals/ledger.go": {
