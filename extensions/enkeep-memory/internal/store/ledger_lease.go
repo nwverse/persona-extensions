@@ -628,6 +628,7 @@ func (s *Store) ReleaseLedger(domains ...LedgerDomain) {
 	txnActive := s.TxnActive()
 	for _, dom := range want {
 		shouldUnload := false
+		candidateUnload := false
 		s.ledgerMu.Lock()
 		if s.ledgerSlots != nil {
 			if slot := s.ledgerSlots[dom]; slot != nil {
@@ -636,9 +637,19 @@ func (s *Store) ReleaseLedger(domains ...LedgerDomain) {
 				}
 				if slot.refs == 0 && s.openOpts.LazyLedgers && s.split != nil &&
 					slot.loaded && !slot.dirty && !slot.inline && !txnActive {
-					// Check whether in-memory data matches committed sidecar before unloading, so
-					// callers that mutated without calling MarkLedgerDirty never lose unsaved writes.
-					if !s.ledgerDomainDiffersFromDiskLocked(dom) {
+					candidateUnload = true
+				}
+			}
+		}
+		s.ledgerMu.Unlock()
+		if candidateUnload {
+			// Check whether in-memory data matches committed sidecar before unloading (without
+			// holding ledgerMu, preserving strict lock order mu -> saveMu -> ledgerMu).
+			differs := s.ledgerDomainDiffersFromDiskLocked(dom)
+			s.ledgerMu.Lock()
+			if s.ledgerSlots != nil {
+				if slot := s.ledgerSlots[dom]; slot != nil && slot.refs == 0 && slot.loaded && !slot.dirty && !slot.inline {
+					if !differs {
 						slot.loaded = false
 						shouldUnload = true
 					} else {
@@ -646,8 +657,8 @@ func (s *Store) ReleaseLedger(domains ...LedgerDomain) {
 					}
 				}
 			}
+			s.ledgerMu.Unlock()
 		}
-		s.ledgerMu.Unlock()
 		if shouldUnload {
 			if dom == LedgerDomainGraph {
 				s.refreshGraphHotIndexFromLoadedLocked()
@@ -664,7 +675,7 @@ func (s *Store) ReleaseLedger(domains ...LedgerDomain) {
 
 // ledgerDomainDiffersFromDiskLocked checks whether the in-memory contents of dom differ from the
 // last committed sidecar hash on rt. Only invoked when unloading a refcount-0 domain in lazy mode.
-// Caller holds s.mu and s.ledgerMu; acquires s.saveMu briefly to read rt.sums.
+// Caller holds s.mu (and does NOT hold s.ledgerMu); acquires s.saveMu briefly to read rt.sums.
 func (s *Store) ledgerDomainDiffersFromDiskLocked(dom LedgerDomain) bool {
 	if s.split == nil {
 		return false
@@ -772,16 +783,29 @@ func (s *Store) refreshGraphHotIndexFromLoadedLocked() {
 	if s == nil || s.S == nil || s.S.Graph == nil || s.openOpts.BuildGraphHotIndex == nil {
 		return
 	}
+	var digest string
+	if s.split != nil {
+		s.saveMu.Lock()
+		if s.split != nil {
+			if ref, ok := s.split.files[LedgerGraphFile]; ok {
+				digest = ref.SHA256
+			}
+		}
+		s.saveMu.Unlock()
+	}
+	s.refreshGraphHotIndexWithDigestLocked(digest)
+}
+
+func (s *Store) refreshGraphHotIndexWithDigestLocked(digest string) {
+	if s == nil || s.S == nil || s.S.Graph == nil || s.openOpts.BuildGraphHotIndex == nil {
+		return
+	}
 	idx := s.openOpts.BuildGraphHotIndex(s.S)
 	if idx == nil {
 		return
 	}
-	if s.split != nil {
-		s.saveMu.Lock()
-		if ref, ok := s.split.files[LedgerGraphFile]; ok {
-			idx.Digest = ref.SHA256
-		}
-		s.saveMu.Unlock()
+	if digest != "" {
+		idx.Digest = digest
 	}
 	s.S.SetGraphHotIndex(idx)
 }
@@ -842,9 +866,18 @@ func (s *Store) stripCommittedRunReportsLocked() {
 		return
 	}
 	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	s.stripCommittedRunReportsSaveMuLocked()
+}
+
+// stripCommittedRunReportsSaveMuLocked clears in-memory Run.Report bodies already backed by
+// archive/run-reports sidecars. Caller holds both s.mu and s.saveMu.
+func (s *Store) stripCommittedRunReportsSaveMuLocked() {
+	if s == nil || s.S == nil || s.split == nil || len(s.S.Runs) == 0 {
+		return
+	}
 	rt := s.split
 	if rt == nil || len(rt.reportSums) == 0 {
-		s.saveMu.Unlock()
 		return
 	}
 	var toStrip []int
@@ -857,7 +890,6 @@ func (s *Store) stripCommittedRunReportsLocked() {
 		}
 	}
 	if len(toStrip) == 0 {
-		s.saveMu.Unlock()
 		return
 	}
 	if rt.inlineRunReports == nil {
@@ -866,8 +898,6 @@ func (s *Store) stripCommittedRunReportsLocked() {
 	for _, idx := range toStrip {
 		rt.inlineRunReports[s.S.Runs[idx].ID] = true
 	}
-	s.saveMu.Unlock()
-
 	runs := slices.Clone(s.S.Runs)
 	for _, idx := range toStrip {
 		rc := *runs[idx]

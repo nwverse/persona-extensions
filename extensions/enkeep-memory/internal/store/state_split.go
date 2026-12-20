@@ -1826,7 +1826,11 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 		s.DehydrateEvidenceLocked()
 	}
 	if s.openOpts.LazyLedgers {
-		s.refreshGraphHotIndexFromLoadedLocked()
+		var graphDigest string
+		if ref, ok := rt.files[LedgerGraphFile]; ok {
+			graphDigest = ref.SHA256
+		}
+		s.refreshGraphHotIndexWithDigestLocked(graphDigest)
 		s.S.captureLatestFunnel()
 		for _, dom := range allLazyLedgerDomains {
 			if s.LedgerRefs(dom) == 0 {
@@ -1840,7 +1844,7 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 				clearLedgerDomainState(s.S, dom)
 			}
 		}
-		s.stripCommittedRunReportsLocked()
+		s.stripCommittedRunReportsSaveMuLocked()
 	}
 	s.lastSavedSeq = p.seq
 	s.stateSaveCount.Add(1)
