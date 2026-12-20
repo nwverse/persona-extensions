@@ -589,9 +589,9 @@ func TestSplitHardening_DirtyRecordingsAbortCancelAndUnsortedFallbackMark(t *tes
 	if err := json.Unmarshal(coreRaw, &coreObj); err != nil {
 		t.Fatal(err)
 	}
-	markObj := coreObj["_split"].(map[string]any)
+	markObj := coreObj[splitCoreMarkKey].(map[string]any)
 	markObj["seq"] = float64(999999)
-	coreObj["_split"] = markObj
+	coreObj[splitCoreMarkKey] = markObj
 	entriesMap := coreObj["entries"].(map[string]any)
 	e1Raw, _ := json.Marshal(entriesMap["e-multi-1"])
 	e2Raw, _ := json.Marshal(entriesMap["e-multi-2"])
@@ -610,7 +610,7 @@ func TestSplitHardening_DirtyRecordingsAbortCancelAndUnsortedFallbackMark(t *tes
 	_ = json.Unmarshal(m3Raw, &man3)
 	markObj["seq"] = float64(man3.Seq)
 	markObj["evidence_gen"] = float64(man3.Evidence.Gen + 7)
-	coreObj["_split"] = markObj
+	coreObj[splitCoreMarkKey] = markObj
 	baseRaw, _ = json.Marshal(coreObj)
 	unsortedCore = string(baseRaw[:len(baseRaw)-1]) + `,"entries":{"e-multi-2":` + string(e2Raw) + `,"e-multi-1":` + string(e1Raw) + `}}`
 	if err := writeAtomic(filepath.Join(dir3, "state.json"), []byte(unsortedCore)); err != nil {
