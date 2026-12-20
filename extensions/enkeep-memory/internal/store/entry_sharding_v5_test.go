@@ -1676,3 +1676,588 @@ func TestV5ServeLazy_SecretTombstoneScansSlimmedFields(t *testing.T) {
 		t.Fatalf("expected RedactExistingSecrets to detect secret in serve-slimmed Why field, got hits=%d", rep.EntryPayloadHits)
 	}
 }
+
+func copyDirTreeForTest(t *testing.T, src, dst string) {
+	t.Helper()
+	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return os.MkdirAll(dst, 0o700)
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o700)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, raw, 0o600)
+	})
+	if err != nil {
+		t.Fatalf("copyDirTreeForTest %s -> %s: %v", src, dst, err)
+	}
+}
+
+func TestV5EntrySharding_SteadyStateSaveCrashBetweenManifestAndStateRecovers(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	makeV5Dir := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		st, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Now = func() time.Time { return now }
+		st.Lock()
+		seedV5ShardingSyntheticState(st)
+		if err := st.Save(); err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		st.Unlock()
+		_ = st.Close()
+		return dir
+	}
+
+	t.Run("incremental_save_error_and_crash_recovery", func(t *testing.T) {
+		dir := makeV5Dir(t)
+		st, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Now = func() time.Time { return now.Add(time.Minute) }
+		manBefore, err := ReadSplitManifest(dir)
+		if err != nil || manBefore == nil {
+			st.Close()
+			t.Fatalf("ReadSplitManifest before: %v", err)
+		}
+
+		// Snapshot the exact post-manifest / pre-state.json crash state AND return an error to
+		// exercise both in-process rollback (SaveReleasingLock) and crash-recovery on reopen.
+		crashDir := t.TempDir()
+		injected := errors.New("injected state.json write failure after manifest")
+		st.AfterManifestWriteHook = func() error {
+			copyDirTreeForTest(t, dir, crashDir)
+			return injected
+		}
+		st.Lock()
+		st.MutateEntry("ent-alpha").Text = "Uncommitted steady-state append update"
+		err = st.SaveReleasingLock()
+		st.Unlock()
+		if !errors.Is(err, injected) {
+			st.Close()
+			t.Fatalf("expected injected state write error, got %v", err)
+		}
+
+		// In-process rollback must restore split-manifest.json and remove .split-prev-manifest.json.
+		if _, statErr := os.Stat(filepath.Join(dir, splitPrevManifestName)); !errors.Is(statErr, os.ErrNotExist) {
+			st.Close()
+			t.Fatalf("expected .split-prev-manifest.json removed after in-process rollback, got %v", statErr)
+		}
+		manRolledBack, err := ReadSplitManifest(dir)
+		if err != nil || manRolledBack == nil {
+			st.Close()
+			t.Fatalf("ReadSplitManifest after rollback: %v", err)
+		}
+		if manRolledBack.HotEntries != manBefore.HotEntries || manRolledBack.Seq != manBefore.Seq {
+			st.Close()
+			t.Fatalf("in-process rollback did not restore manifest: got %+v want %+v", manRolledBack, manBefore)
+		}
+		if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now); err != nil {
+			st.Close()
+			t.Fatalf("verifySplitStateStreaming after in-process rollback: %v", err)
+		}
+
+		// Subsequent Save without hook must self-heal and commit the mutation.
+		st.AfterManifestWriteHook = nil
+		st.Lock()
+		if err := st.Save(); err != nil {
+			st.Unlock()
+			st.Close()
+			t.Fatalf("follow-up Save after rollback failed: %v", err)
+		}
+		st.Unlock()
+		st.Close()
+
+		// Verify the captured crashDir actually had manifest ahead of state.json + .split-prev-manifest.json.
+		if _, statErr := os.Stat(filepath.Join(crashDir, splitPrevManifestName)); statErr != nil {
+			t.Fatalf("expected .split-prev-manifest.json in crashDir: %v", statErr)
+		}
+		crashMan, err := ReadSplitManifest(crashDir)
+		if err != nil || crashMan == nil || crashMan.HotEntries.Bytes <= manBefore.HotEntries.Bytes {
+			t.Fatalf("expected crashDir manifest advanced beyond before (%d): %+v err=%v", manBefore.HotEntries.Bytes, crashMan, err)
+		}
+
+		// Copy crashDir BEFORE recovery to verify unauthenticated mismatch without .split-prev-manifest.json is rejected.
+		tamperedDir := t.TempDir()
+		copyDirTreeForTest(t, crashDir, tamperedDir)
+		if err := os.Remove(filepath.Join(tamperedDir, splitPrevManifestName)); err != nil {
+			t.Fatal(err)
+		}
+		if bad, oerr := Open(tamperedDir); oerr == nil {
+			bad.Close()
+			t.Fatalf("expected Open to reject unauthenticated mark/manifest mismatch without .split-prev-manifest.json")
+		}
+
+		// Reopening crashDir must auto-recover via .split-prev-manifest.json without touching entries/.
+		recovered, err := Open(crashDir)
+		if err != nil {
+			t.Fatalf("Open(crashDir) should auto-recover steady-state incremental crash: %v", err)
+		}
+		if recovered.S.Entries["ent-alpha"] == nil || recovered.S.Entries["ent-alpha"].Text == "Uncommitted steady-state append update" {
+			recovered.Close()
+			t.Fatalf("expected committed pre-crash entry text after recovery, got %+v", recovered.S.Entries["ent-alpha"])
+		}
+		recovered.Close()
+		if _, statErr := os.Stat(filepath.Join(crashDir, splitPrevManifestName)); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("expected .split-prev-manifest.json consumed on recovery, got %v", statErr)
+		}
+		if _, err := verifySplitStateStreaming(crashDir, filepath.Join(crashDir, "state.json"), now); err != nil {
+			t.Fatalf("verifySplitStateStreaming after incremental crash recovery: %v", err)
+		}
+	})
+
+	t.Run("compaction_save_crash_recovers", func(t *testing.T) {
+		dir := makeV5Dir(t)
+		st, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Now = func() time.Time { return now.Add(2 * time.Minute) }
+		manBefore, err := ReadSplitManifest(dir)
+		if err != nil || manBefore == nil || manBefore.HotEntries.Gen != 1 {
+			st.Close()
+			t.Fatalf("expected initial gen=1 manifest, got %+v err=%v", manBefore, err)
+		}
+
+		crashDir := t.TempDir()
+		injected := errors.New("injected state.json write failure after compaction manifest")
+		st.AfterManifestWriteHook = func() error {
+			copyDirTreeForTest(t, dir, crashDir)
+			return injected
+		}
+		st.Lock()
+		st.evidenceScrubSeq.Add(1) // force full compaction to gen 2
+		err = st.Save()
+		st.Unlock()
+		st.Close()
+		if !errors.Is(err, injected) {
+			t.Fatalf("expected injected compaction state error, got %v", err)
+		}
+
+		crashMan, err := ReadSplitManifest(crashDir)
+		if err != nil || crashMan == nil || crashMan.HotEntries.Gen < 2 {
+			t.Fatalf("expected crashDir compaction manifest gen >= 2, got %+v err=%v", crashMan, err)
+		}
+		recovered, err := Open(crashDir)
+		if err != nil {
+			t.Fatalf("Open(crashDir) should auto-recover steady-state compaction crash: %v", err)
+		}
+		if recovered.S.Entries["ent-alpha"] == nil || recovered.S.Entries["ent-alpha"].MemberSummary == nil {
+			recovered.Close()
+			t.Fatalf("expected v5 entries preserved intact after compaction crash recovery")
+		}
+		recovered.Close()
+		manAfter, err := ReadSplitManifest(crashDir)
+		if err != nil || manAfter == nil || manAfter.HotEntries.Gen != manBefore.HotEntries.Gen {
+			t.Fatalf("expected manifest gen rolled back to %d, got %+v err=%v", manBefore.HotEntries.Gen, manAfter, err)
+		}
+		if _, err := verifySplitStateStreaming(crashDir, filepath.Join(crashDir, "state.json"), now); err != nil {
+			t.Fatalf("verifySplitStateStreaming after compaction crash recovery: %v", err)
+		}
+	})
+}
+
+func TestV5EntrySharding_UpgradeCrashAfterLedgerSwapBeforeManifestSwapRecovers(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Now = func() time.Time { return now }
+	st.Lock()
+	seedV5ShardingSyntheticState(st)
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+	_ = st.Close()
+
+	// Produce a genuine v4 store on disk.
+	if _, err := RehydrateSplitWithOptions(dir, SplitRehydrateOptions{TargetVersion: SplitV4ReaderVersion}); err != nil {
+		t.Fatalf("RehydrateSplitWithOptions(v4): %v", err)
+	}
+	runsPath := splitPath(dir, LedgerRunsIndexFile)
+	origRuns, err := os.ReadFile(runsPath)
+	if err != nil {
+		t.Fatalf("read v4 runs.jsonl: %v", err)
+	}
+	origRunsSHA := splitSHA256Hex(origRuns)
+	origManBytes, err := os.ReadFile(filepath.Join(dir, SplitManifestName))
+	if err != nil {
+		t.Fatalf("read v4 manifest: %v", err)
+	}
+
+	// Simulate crash AFTER backupSplitPrevManifest + backupSplitPrevFiles + overwriting ledger/runs.jsonl,
+	// and BEFORE os.Rename(pendingMan, split-manifest.json) (so curMan still equals prevMan).
+	if err := writeAtomic(filepath.Join(dir, splitPrevManifestName), origManBytes); err != nil {
+		t.Fatal(err)
+	}
+	prevRunsBackup := filepath.Join(dir, splitPrevFilesDirName, filepath.FromSlash(LedgerRunsIndexFile))
+	if err := os.MkdirAll(filepath.Dir(prevRunsBackup), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(prevRunsBackup, origRuns); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(runsPath, append(slices.Clone(origRuns), []byte("{\"id\":\"run-uncommitted\"}\n")...)); err != nil {
+		t.Fatal(err)
+	}
+	leftoverPending := splitPath(dir, LedgerProposalsFile) + ".split-upgrade-pending"
+	if err := writeAtomic(leftoverPending, []byte("{\"id\":\"staged\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, EntriesDirName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(HotEntriesGenPath(dir, 1), []byte("{\"id\":\"ent-uncommitted\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(filepath.Join(dir, splitPendingStateName), []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(filepath.Join(dir, splitPendingManifestName), []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+
+	recovered, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open should roll back pre-manifest ledger swap crash: %v", err)
+	}
+	if recovered.SplitReaderVersionOnDisk() != SplitV4ReaderVersion {
+		recovered.Close()
+		t.Fatalf("expected rolled-back v4, got v%d", recovered.SplitReaderVersionOnDisk())
+	}
+	recovered.Close()
+
+	afterRuns, err := os.ReadFile(runsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if splitSHA256Hex(afterRuns) != origRunsSHA {
+		t.Fatalf("ledger/runs.jsonl not restored byte-for-byte: got %s want %s", splitSHA256Hex(afterRuns), origRunsSHA)
+	}
+	for _, gone := range []string{
+		filepath.Join(dir, EntriesDirName),
+		filepath.Join(dir, splitPrevManifestName),
+		filepath.Join(dir, splitPrevFilesDirName),
+		leftoverPending,
+		filepath.Join(dir, splitPendingStateName),
+		filepath.Join(dir, splitPendingManifestName),
+	} {
+		if _, statErr := os.Stat(gone); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("expected %s cleaned up on recovery, got %v", gone, statErr)
+		}
+	}
+	if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now); err != nil {
+		t.Fatalf("verifySplitStateStreaming after pre-manifest crash rollback: %v", err)
+	}
+}
+
+func TestV5EntrySharding_FirstCrossVersionSaveRollbackAndServeRebind(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Now = func() time.Time { return now }
+	st.Lock()
+	seedV5ShardingSyntheticState(st)
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+	_ = st.Close()
+
+	if _, err := RehydrateSplitWithOptions(dir, SplitRehydrateOptions{TargetVersion: SplitV4ReaderVersion}); err != nil {
+		t.Fatalf("RehydrateSplitWithOptions(v4): %v", err)
+	}
+	beforeSHA := snapshotDirSHA256(t, dir)
+
+	// Reopen v4 in serve-lazy mode.
+	serve, err := OpenWithOptions(dir, OpenOptions{
+		LazyEvidence:      true,
+		LazyLedgers:       true,
+		LazyMemberSummary: true,
+		SlimServeEntries:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serve.Close()
+	serve.Now = func() time.Time { return now.Add(5 * time.Minute) }
+	if serve.S.hotSidecar != nil || serve.S.msSidecar != nil {
+		t.Fatalf("expected nil v5 sidecars on v4 open")
+	}
+
+	// Dirty both a ledger domain (Runs) and an entry before the first cross-version Save().
+	serve.Lock()
+	releaseRuns, err := serve.AcquireLedger(LedgerDomainRuns)
+	if err != nil {
+		serve.Unlock()
+		t.Fatalf("AcquireLedger(Runs): %v", err)
+	}
+	serve.S.Runs = append(serve.S.Runs, &Run{
+		ID:      "run-cross-version-test",
+		Kind:    "daily",
+		Period:  "2026-12-10",
+		Started: "2026-12-10T12:05:00Z",
+		Counts:  map[string]int{"entries": 2},
+		Report:  "Synthetic cross-version run report",
+	})
+	serve.MarkLedgerDirty(LedgerDomainRuns)
+	releaseRuns()
+	serve.MutateEntry("ent-alpha").Text = "Prefer focused commits across Orchard repositories"
+
+	// (a) Fail before manifest write: every pre-existing v4 ledger/* and split-manifest.json stays untouched.
+	injectedMan := errors.New("injected cross-version manifest error")
+	serve.BeforeManifestWriteHook = func() error { return injectedMan }
+	err = serve.Save()
+	if !errors.Is(err, injectedMan) {
+		serve.Unlock()
+		t.Fatalf("expected injected BeforeManifestWriteHook error, got %v", err)
+	}
+	afterFail1 := snapshotDirSHA256(t, dir)
+	for rel, want := range beforeSHA {
+		if strings.HasPrefix(rel, LedgerDirName+"/") || rel == SplitManifestName {
+			if got := afterFail1[rel]; got != want {
+				serve.Unlock()
+				t.Fatalf("cross-version BeforeManifestWriteHook failure modified %s: got %s want %s", rel, got, want)
+			}
+		}
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, EntriesDirName)); !errors.Is(statErr, os.ErrNotExist) {
+		serve.Unlock()
+		t.Fatalf("expected entries/ removed on cross-version manifest error, got %v", statErr)
+	}
+	if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now); err != nil {
+		serve.Unlock()
+		t.Fatalf("verifySplitStateStreaming after BeforeManifestWriteHook failure: %v", err)
+	}
+
+	// (a2) Fail after manifest swap / before state.json commit: rollback restores v4 ledger/* + manifest + removes entries/.
+	serve.BeforeManifestWriteHook = nil
+	injectedState := errors.New("injected cross-version state.json error")
+	serve.AfterManifestWriteHook = func() error { return injectedState }
+	err = serve.Save()
+	if !errors.Is(err, injectedState) {
+		serve.Unlock()
+		t.Fatalf("expected injected AfterManifestWriteHook error, got %v", err)
+	}
+	afterFail2 := snapshotDirSHA256(t, dir)
+	for rel, want := range beforeSHA {
+		if strings.HasPrefix(rel, LedgerDirName+"/") || rel == SplitManifestName {
+			if got := afterFail2[rel]; got != want {
+				serve.Unlock()
+				t.Fatalf("cross-version AfterManifestWriteHook failure left %s modified: got %s want %s", rel, got, want)
+			}
+		}
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, EntriesDirName)); !errors.Is(statErr, os.ErrNotExist) {
+		serve.Unlock()
+		t.Fatalf("expected entries/ removed on cross-version state.json error, got %v", statErr)
+	}
+	if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now); err != nil {
+		serve.Unlock()
+		t.Fatalf("verifySplitStateStreaming after AfterManifestWriteHook failure: %v", err)
+	}
+
+	// (b) Clear hooks and commit cross-version Save(): s.S.hotSidecar & s.S.msSidecar must rebind immediately
+	// and serve-mode dehydration must take effect without reopening.
+	serve.AfterManifestWriteHook = nil
+	if err := serve.Save(); err != nil {
+		serve.Unlock()
+		t.Fatalf("cross-version Save() failed: %v", err)
+	}
+	if serve.S.hotSidecar == nil || serve.S.msSidecar == nil {
+		serve.Unlock()
+		t.Fatalf("expected s.S.hotSidecar and s.S.msSidecar bound immediately after cross-version Save()")
+	}
+	if serve.SplitReaderVersionOnDisk() != SplitReaderVersion {
+		serve.Unlock()
+		t.Fatalf("expected v5 on disk after cross-version Save(), got v%d", serve.SplitReaderVersionOnDisk())
+	}
+	ea := serve.S.Entries["ent-alpha"]
+	if ea == nil || ea.MemberSummary != nil || ea.ActiveDays != nil || ea.Impact.Action != "" {
+		serve.Unlock()
+		t.Fatalf("expected serve-mode dehydration immediately after cross-version Save(), got %+v", ea)
+	}
+	if ms := serve.S.MemberSummaryOf(ea); ms == nil || ms.Overview == nil || !ms.Overview.HasUserConfirmed {
+		serve.Unlock()
+		t.Fatalf("expected lazy MemberSummaryOf to resolve immediately after cross-version Save(), got %+v", ms)
+	}
+	if act := serve.S.EntryImpactAction(ea); act != "Split large diffs into focused commits" {
+		serve.Unlock()
+		t.Fatalf("expected lazy EntryImpactAction to resolve immediately, got %q", act)
+	}
+	serve.Unlock()
+
+	if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now.Add(5*time.Minute)); err != nil {
+		t.Fatalf("verifySplitStateStreaming after cross-version Save(): %v", err)
+	}
+}
+
+func TestV5EntrySharding_UpgradeBeforeSwapConcurrentDirtyRecordingPreserved(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Now = func() time.Time { return now }
+	st.Lock()
+	seedV5ShardingSyntheticState(st)
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+	_ = st.Close()
+
+	if _, err := RehydrateSplitWithOptions(dir, SplitRehydrateOptions{TargetVersion: SplitV4ReaderVersion}); err != nil {
+		t.Fatalf("RehydrateSplitWithOptions(v4): %v", err)
+	}
+
+	up, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up.Now = func() time.Time { return now.Add(time.Minute) }
+	up.Lock()
+	if up.S.DirtyRecordings == nil {
+		up.S.DirtyRecordings = map[string]string{}
+	}
+	// Mutate DirtyRecordings in memory so LedgerDirtyRecordingsFile is staged in upgradeStaged.
+	up.S.DirtyRecordings["rec-existing"] = "2026-12-09"
+	_, err = up.MigrateToSplit(SplitMigrateOptions{
+		BeforeSwapHook: func() error {
+			return up.MarkRecordingsDirtyDurable(map[string]string{"rec-concurrent": "2026-12-10"})
+		},
+	})
+	up.Unlock()
+	_ = up.Close()
+	if err != nil {
+		t.Fatalf("MigrateToSplit with concurrent MarkRecordingsDirtyDurable: %v", err)
+	}
+
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open after upgrade: %v", err)
+	}
+	defer reopened.Close()
+	if got := reopened.S.DirtyRecordings["rec-concurrent"]; got != "2026-12-10" {
+		t.Fatalf("concurrent dirty recording lost on reopen: got %q, full=%v", got, reopened.S.DirtyRecordings)
+	}
+	if got := reopened.S.DirtyRecordings["rec-existing"]; got != "2026-12-09" {
+		t.Fatalf("existing dirty recording lost on reopen: got %q, full=%v", got, reopened.S.DirtyRecordings)
+	}
+	rawDirty, err := os.ReadFile(splitPath(dir, LedgerDirtyRecordingsFile))
+	if err != nil {
+		t.Fatalf("read ledger/dirty-recordings.json: %v", err)
+	}
+	var diskDirty map[string]string
+	if err := json.Unmarshal(rawDirty, &diskDirty); err != nil {
+		t.Fatalf("unmarshal ledger/dirty-recordings.json: %v", err)
+	}
+	if diskDirty["rec-concurrent"] != "2026-12-10" || diskDirty["rec-existing"] != "2026-12-09" {
+		t.Fatalf("ledger/dirty-recordings.json missing concurrent/existing marks: %v", diskDirty)
+	}
+	if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now.Add(time.Minute)); err != nil {
+		t.Fatalf("verifySplitStateStreaming after concurrent dirty-recording upgrade: %v", err)
+	}
+}
+
+func TestV5EvidenceSidecar_EnsureLazyRetriesAfterTransientOpenFailure(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Now = func() time.Time { return now }
+	st.Lock()
+	seedV5ShardingSyntheticState(st)
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	// Append one extra evidence row so evidence sidecar has a non-empty tail (size > sortedBytes).
+	ea := st.MutateEntry("ent-alpha")
+	ea.Evidence = append(ea.Evidence, entry.Evidence{
+		Ref: "chat/room-9", Day: "2026-12-10", Source: entry.SrcChat, Who: entry.WhoSelf, Quote: "keep review batches small",
+	})
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+	_ = st.Close()
+
+	serve, err := OpenWithOptions(dir, OpenOptions{LazyEvidence: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serve.Close()
+	evPath := evidenceGenPath(dir, serve.S.evSidecar.gen)
+	if err := os.Rename(evPath, evPath+".hidden"); err != nil {
+		t.Fatal(err)
+	}
+	if err := serve.S.evSidecar.ensureLazy(); err == nil {
+		t.Fatalf("expected ensureLazy error while evidence sidecar is missing")
+	}
+	if err := os.Rename(evPath+".hidden", evPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := serve.S.evSidecar.ensureLazy(); err != nil {
+		t.Fatalf("ensureLazy remained stuck after transient open failure: %v", err)
+	}
+	if evs := serve.S.EntryEvidence(serve.S.Entries["ent-alpha"]); len(evs) < 2 {
+		t.Fatalf("expected lazy evidence to resolve after recovery, got %d rows", len(evs))
+	}
+}

@@ -778,9 +778,10 @@ type Store struct {
 	// prepareSaveLocked fails closed so slimmed in-memory entries cannot overwrite persisted
 	// cold fields or emit false MemberSummary tombstones. Cleared by ReloadFromDiskLocked.
 	hydrateErr error
-	// BeforeManifestWriteHook, when set (tests only), runs inside writeManifestPath right
-	// before split-manifest.json is atomically written so tests can inject partial-save failures.
+	// BeforeManifestWriteHook and AfterManifestWriteHook (tests only) run right before and right
+	// after split-manifest.json is written so tests can inject partial-save failures.
 	BeforeManifestWriteHook func() error
+	AfterManifestWriteHook  func() error
 	ledgerMu                sync.Mutex
 	ledgerSlots             map[LedgerDomain]*ledgerSlot
 	ledgerDirtySeq          uint64
@@ -892,7 +893,7 @@ func cleanupOrphanTemps(dir string) {
 		filepath.Join(dir, EvidenceDirName),
 		filepath.Join(dir, EntriesDirName),
 	}
-	patterns := []string{".tmp-*", ".state-tmp-*", ".events-tmp-*", ".checkpoint-tmp-*", ".live-delta-tmp-*", ".fast-seen-tmp-*"}
+	patterns := []string{".tmp-*", ".state-tmp-*", ".events-tmp-*", ".checkpoint-tmp-*", ".live-delta-tmp-*", ".fast-seen-tmp-*", "*.split-upgrade-pending"}
 	for _, d := range dirs {
 		for _, pat := range patterns {
 			matches, err := filepath.Glob(filepath.Join(d, pat))

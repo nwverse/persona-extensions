@@ -416,7 +416,7 @@ func hasDirectSelfEvidence(s *store.State, e *entry.Entry) bool {
 	if e == nil {
 		return false
 	}
-	for _, ev := range e.Evidence {
+	for _, ev := range s.EntryEvidence(e) {
 		if entry.IsExcludedOwnerQuoteAllowSeed(ev, s.QuoteHint(ev.Ref), entry.ProfileDefault) {
 			continue
 		}

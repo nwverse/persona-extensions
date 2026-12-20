@@ -807,6 +807,39 @@ func (s *Store) FinishDetachedSaveLocked(p *SaveSnapshot) {
 	s.onLedgersSavedLocked(p)
 }
 
+// bindSplitSidecarsLocked mirrors the live splitRuntime sidecar handles onto s.S under s.mu
+// (acquiring s.saveMu briefly in canonical mu -> saveMu order) so post-commit serve dehydration
+// and lazy readers immediately observe newly created v5 sidecars after a cross-version Save.
+func (s *Store) bindSplitSidecarsLocked() {
+	if s == nil || s.S == nil || s.split == nil {
+		return
+	}
+	s.saveMu.Lock()
+	var (
+		ev  *evidenceSidecar
+		hot *hotEntriesSidecar
+		ms  *memberSummarySidecar
+	)
+	if s.split != nil {
+		ev = s.split.ev
+		hot = s.split.hot
+		ms = s.split.ms
+	}
+	s.saveMu.Unlock()
+	if ev != nil {
+		s.S.evSidecar = ev
+	}
+	if hot != nil {
+		s.S.hotSidecar = hot
+	}
+	if ms != nil {
+		s.S.msSidecar = ms
+	}
+	if (hot != nil || ms != nil) && s.S.transient == nil {
+		s.S.transient = &serveTransientCache{}
+	}
+}
+
 // onLedgersSavedLocked clears dirty/inline flags for domains persisted in p (whose dirtySeq is
 // covered by p) and unloads any zero-ref domain when lazy ledgers are active, then strips
 // committed run reports and dehydrates committed externalized evidence entries.
@@ -815,6 +848,7 @@ func (s *Store) onLedgersSavedLocked(p *SaveSnapshot) {
 	if s == nil || s.S == nil || p == nil || !p.committed {
 		return
 	}
+	s.bindSplitSidecarsLocked()
 	txnActive := s.TxnActive()
 	if len(p.loadedLedgers) > 0 {
 		for _, dom := range allLazyLedgerDomains {

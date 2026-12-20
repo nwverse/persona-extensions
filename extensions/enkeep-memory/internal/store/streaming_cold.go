@@ -570,6 +570,9 @@ func (s *Store) retierStreamingLocked(asOf string) error {
 			// Hydrate all lazy fields (evidence, MemberSummary, serve-slimmed cold fields) before writing cold
 			// segments so demoted entries retain their full payload and evidence history.
 			s.HydrateEntryFullLocked(id)
+			if s.hydrateErr != nil {
+				return s.hydrateErr
+			}
 			e = s.S.Entries[id]
 			if e == nil {
 				continue
@@ -585,6 +588,9 @@ func (s *Store) retierStreamingLocked(asOf string) error {
 				}
 			}
 		}
+	}
+	if s.hydrateErr != nil {
+		return s.hydrateErr
 	}
 	sort.Slice(hotToCold, func(i, j int) bool { return hotToCold[i].ID < hotToCold[j].ID })
 

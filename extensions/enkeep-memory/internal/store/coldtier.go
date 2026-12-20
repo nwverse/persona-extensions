@@ -1586,6 +1586,9 @@ func (s *Store) retierLocked(asOf string) error {
 	coldEntries := make([]*entry.Entry, 0, len(sel.Cold))
 	for _, id := range sel.Cold {
 		s.HydrateEntryFullLocked(id)
+		if s.hydrateErr != nil {
+			return s.hydrateErr
+		}
 		e := s.S.Entries[id]
 		coldEntries = append(coldEntries, e)
 		man.Counts.Entries++
@@ -1594,6 +1597,9 @@ func (s *Store) retierLocked(asOf string) error {
 		if coldWithheld(s.S, e) {
 			man.Counts.Pageable++
 		}
+	}
+	if s.hydrateErr != nil {
+		return s.hydrateErr
 	}
 	digestKeys := make([]string, 0, len(s.S.Digests))
 	for k, d := range s.S.Digests {

@@ -1540,48 +1540,57 @@ func splitStateMatchesManifest(st *State, man *SplitManifest) bool {
 	if st.MinReaderVersion != man.MinReaderVersion {
 		return false
 	}
-	if mark.Schema != man.SchemaVersion || mark.Seq != man.Seq {
+	if mark.Schema != man.SchemaVersion || mark.Seq > man.Seq {
 		return false
 	}
 	if mark.EvidenceGen != man.Evidence.Gen || mark.EvidenceBytes != man.Evidence.Bytes {
 		return false
 	}
 	if man.MinReaderVersion == SplitReaderVersion {
-		if mark.EntriesGen != man.HotEntries.Gen || mark.EntriesBytes != man.HotEntries.Bytes {
+		if mark.EntriesGen != man.HotEntries.Gen || mark.EntriesBytes != man.HotEntries.Bytes || mark.EntriesCount != man.HotEntries.Entries {
 			return false
 		}
-		if mark.MemberSummaryGen != man.MemberSummaries.Gen || mark.MemberSummaryBytes != man.MemberSummaries.Bytes {
+		if mark.MemberSummaryGen != man.MemberSummaries.Gen || mark.MemberSummaryBytes != man.MemberSummaries.Bytes || mark.MemberSummaryCount != man.MemberSummaries.Entries {
 			return false
 		}
 	}
 	return true
 }
 
+// removeStagedUpgradeFiles deletes leftover ledger/*.split-upgrade-pending staging files.
+func removeStagedUpgradeFiles(dir string) {
+	matches, err := filepath.Glob(filepath.Join(dir, LedgerDirName, "*.split-upgrade-pending"))
+	if err != nil {
+		return
+	}
+	for _, m := range matches {
+		if fi, serr := os.Stat(m); serr == nil && !fi.IsDir() {
+			_ = os.Remove(m)
+		}
+	}
+}
+
 // recoverPrevSplitManifest runs during writable loadStateLocked() before version validation.
-// If a previous cross-version swap crashed after replacing split-manifest.json (and any staged
-// ledger files) but before replacing state.json, the authentic .split-prev-manifest.json credential
-// rolls the manifest (and any .split-prev-files backups) back to match state.json.
-// Without a matching .split-prev-manifest.json credential, any core/manifest version mismatch is
-// left untouched and strictly rejected by validateSplitVersionMatch.
+// If a previous swap or steady-state save crashed after writing .split-prev-manifest.json (and any
+// staged ledger files) but before replacing state.json, the authentic .split-prev-manifest.json
+// credential rolls the manifest (and any .split-prev-files backups) back to match state.json.
+// Without a matching .split-prev-manifest.json credential, any core/manifest mismatch is left
+// untouched and strictly rejected by loadSplitIntoWith / validateSplitVersionMatch.
 func recoverPrevSplitManifest(dir string, st *State) error {
 	if dir == "" {
 		return nil
 	}
 	prevManPath := filepath.Join(dir, splitPrevManifestName)
 	prevMan, err := readSplitManifestPath(prevManPath)
-	if err != nil {
-		return nil
-	}
-	if prevMan == nil {
+	if err != nil || prevMan == nil {
 		return nil
 	}
 	curMan, _ := ReadSplitManifest(dir)
-	if splitStateMatchesManifest(st, curMan) {
-		_ = os.Remove(prevManPath)
-		_ = os.RemoveAll(filepath.Join(dir, splitPrevFilesDirName))
-		_ = SyncDir(dir)
-		return nil
-	}
+	// Check prevMan BEFORE curMan: if a cross-version swap crashed after overwriting ledger/*
+	// from staged files but before replacing split-manifest.json, curMan still equals prevMan,
+	// so checking curMan first would falsely treat the swap as committed and discard .split-prev-files.
+	// Every committed save/upgrade advances Seq (and/or MinReaderVersion) in state.json, so a
+	// committed state.json never matches prevMan.
 	if splitStateMatchesManifest(st, prevMan) {
 		if err := restoreSplitPrevFiles(dir); err != nil {
 			return fmt.Errorf("state split: recover previous sidecars: %w", err)
@@ -1589,13 +1598,19 @@ func recoverPrevSplitManifest(dir string, st *State) error {
 		if err := restoreSplitPrevManifest(dir); err != nil {
 			return fmt.Errorf("state split: recover previous manifest: %w", err)
 		}
+		removeStagedUpgradeFiles(dir)
 		if prevMan.MinReaderVersion < SplitReaderVersion {
-			_, pStateErr := os.Stat(filepath.Join(dir, splitPendingStateName))
-			_, pManErr := os.Stat(filepath.Join(dir, splitPendingManifestName))
-			if pStateErr == nil || pManErr == nil || (curMan != nil && curMan.MinReaderVersion == SplitReaderVersion) {
-				_ = os.RemoveAll(filepath.Join(dir, EntriesDirName))
-			}
+			_ = os.Remove(filepath.Join(dir, splitPendingStateName))
+			_ = os.Remove(filepath.Join(dir, splitPendingManifestName))
+			_ = os.RemoveAll(filepath.Join(dir, EntriesDirName))
 		}
+		_ = SyncDir(dir)
+		return nil
+	}
+	if splitStateMatchesManifest(st, curMan) {
+		_ = os.Remove(prevManPath)
+		_ = os.RemoveAll(filepath.Join(dir, splitPrevFilesDirName))
+		removeStagedUpgradeFiles(dir)
 		_ = SyncDir(dir)
 	}
 	return nil
@@ -1741,17 +1756,17 @@ func (rt *splitRuntime) writeManifestPath(now time.Time, seq uint64, path string
 // writeSidecars brings every sidecar to the snapshot: evidence, hot entries, member summaries,
 // run reports, ledger domains, dirty recordings, and the manifest when anything changed.
 // With force every file is written (migration).
-func (rt *splitRuntime) writeSidecars(p *SaveSnapshot, force bool) error {
+func (rt *splitRuntime) writeSidecars(p *SaveSnapshot, force bool) (bool, error) {
 	return rt.writeSidecarsToManifestCtx(nil, p, force, "", nil)
 }
 
-func (rt *splitRuntime) writeSidecarsCtx(ctx context.Context, p *SaveSnapshot, force bool) error {
+func (rt *splitRuntime) writeSidecarsCtx(ctx context.Context, p *SaveSnapshot, force bool) (bool, error) {
 	return rt.writeSidecarsToManifestCtx(ctx, p, force, "", nil)
 }
 
-func (rt *splitRuntime) writeSidecarsToManifestCtx(ctx context.Context, p *SaveSnapshot, force bool, manifestPath string, upgradeStaged map[string]string) error {
+func (rt *splitRuntime) writeSidecarsToManifestCtx(ctx context.Context, p *SaveSnapshot, force bool, manifestPath string, upgradeStaged map[string]string) (bool, error) {
 	if err := ctxErr(ctx); err != nil {
-		return err
+		return false, err
 	}
 	changed := force
 	// After a forget or a secret redaction the superseded records must not stay in the sidecars:
@@ -1761,7 +1776,7 @@ func (rt *splitRuntime) writeSidecarsToManifestCtx(ctx context.Context, p *SaveS
 	compactNow := force || scrub > rt.evScrubDone
 	d, err := rt.ev.diffCtx(ctx, p.entries, p.frozen, p.evLazy, compactNow)
 	if err != nil {
-		return err
+		return false, err
 	}
 	gen0, size0 := rt.ev.gen, rt.ev.size
 	if upgradeStaged != nil {
@@ -1770,12 +1785,12 @@ func (rt *splitRuntime) writeSidecarsToManifestCtx(ctx context.Context, p *SaveS
 		// the pre-upgrade evidence file byte-for-byte untouched.
 		if len(d.lines) > 0 || compactNow || rt.ev.gen == 0 {
 			if err := rt.ev.applyCtx(ctx, d, p.entries, p.evLazy, true); err != nil {
-				return err
+				return false, err
 			}
 		}
 	} else {
 		if err := rt.ev.applyCtx(ctx, d, p.entries, p.evLazy, compactNow); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if rt.ev.gen != gen0 || rt.ev.size != size0 {
@@ -1788,15 +1803,15 @@ func (rt *splitRuntime) writeSidecarsToManifestCtx(ctx context.Context, p *SaveS
 	hGen0, hSize0 := rt.hot.gen, rt.hot.size
 	if compactNow || rt.hot.gen == 0 {
 		if err := rt.hot.compactDirectCtx(ctx, p.entries, p.frozen, p.evLazy, p.coldLazy); err != nil {
-			return err
+			return false, err
 		}
 	} else {
 		hd, err := rt.hot.diffCtx(ctx, p.entries, p.frozen, p.evLazy, p.coldLazy, false)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if err := rt.hot.applyCtx(ctx, hd, p.entries, p.evLazy, p.coldLazy, false); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if rt.hot.gen != hGen0 || rt.hot.size != hSize0 {
@@ -1809,15 +1824,15 @@ func (rt *splitRuntime) writeSidecarsToManifestCtx(ctx context.Context, p *SaveS
 	mGen0, mSize0 := rt.ms.gen, rt.ms.size
 	if compactNow || rt.ms.gen == 0 {
 		if err := rt.ms.compactDirectCtx(ctx, p.entries, p.frozen, p.msLazy); err != nil {
-			return err
+			return false, err
 		}
 	} else {
 		md, err := rt.ms.diffCtx(ctx, p.entries, p.frozen, p.msLazy, false)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if err := rt.ms.applyCtx(ctx, md, p.entries, p.msLazy, false); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if rt.ms.gen != mGen0 || rt.ms.size != mSize0 {
@@ -1829,10 +1844,10 @@ func (rt *splitRuntime) writeSidecarsToManifestCtx(ctx context.Context, p *SaveS
 	}
 	if p.ledger != nil {
 		if err := ctxErr(ctx); err != nil {
-			return err
+			return false, err
 		}
 		if err := rt.writeRunReports(p.ledger.Runs); err != nil {
-			return err
+			return false, err
 		}
 		for _, r := range p.ledger.Runs {
 			if r != nil && r.Report != "" && safeRunReportID(r.ID) {
@@ -1841,7 +1856,7 @@ func (rt *splitRuntime) writeSidecarsToManifestCtx(ctx context.Context, p *SaveS
 		}
 		for _, dom := range ledgerDomains {
 			if err := ctxErr(ctx); err != nil {
-				return err
+				return false, err
 			}
 			// Safety invariant: never overwrite an unloaded ledger domain's sidecar with empty
 			// in-memory state; preserve its existing manifest metadata and checksum untouched.
@@ -1876,7 +1891,7 @@ func (rt *splitRuntime) writeSidecarsToManifestCtx(ctx context.Context, p *SaveS
 				b, n, err = dom.encode(p.ledger, p.now)
 			}
 			if err != nil {
-				return fmt.Errorf("state split: encode %s: %w", dom.file, err)
+				return false, fmt.Errorf("state split: encode %s: %w", dom.file, err)
 			}
 			if dom.file == LedgerKBProjectsFile {
 				if p.st.stagedKBCache != nil {
@@ -1897,7 +1912,7 @@ func (rt *splitRuntime) writeSidecarsToManifestCtx(ctx context.Context, p *SaveS
 					} else {
 						staged := target + ".split-upgrade-pending"
 						if err := writeAtomic(staged, b); err != nil {
-							return fmt.Errorf("state split: stage %s: %w", dom.file, err)
+							return false, fmt.Errorf("state split: stage %s: %w", dom.file, err)
 						}
 						upgradeStaged[dom.file] = staged
 						rt.sums[dom.file] = sum
@@ -1908,13 +1923,13 @@ func (rt *splitRuntime) writeSidecarsToManifestCtx(ctx context.Context, p *SaveS
 				} else {
 					c, err = rt.writeDomainFile(dom, b, n)
 					if err != nil {
-						return fmt.Errorf("state split: write %s: %w", dom.file, err)
+						return false, fmt.Errorf("state split: write %s: %w", dom.file, err)
 					}
 				}
 			} else {
 				c, err = rt.writeDomainFile(dom, b, n)
 				if err != nil {
-					return fmt.Errorf("state split: write %s: %w", dom.file, err)
+					return false, fmt.Errorf("state split: write %s: %w", dom.file, err)
 				}
 			}
 			if dom.file == LedgerKBProjectsFile && p.st.stagedKBCache != nil && upgradeStaged == nil {
@@ -1930,7 +1945,7 @@ func (rt *splitRuntime) writeSidecarsToManifestCtx(ctx context.Context, p *SaveS
 		}
 	}
 	if err := ctxErr(ctx); err != nil {
-		return err
+		return false, err
 	}
 	var (
 		row SplitFile
@@ -1942,14 +1957,14 @@ func (rt *splitRuntime) writeSidecarsToManifestCtx(ctx context.Context, p *SaveS
 			union, _ := p.st.dirtyRecordingsUnionWithSeq()
 			db, derr := encodeJSONValue(dirtyOrEmpty(union))
 			if derr != nil {
-				return fmt.Errorf("state split: encode %s: %w", LedgerDirtyRecordingsFile, derr)
+				return false, fmt.Errorf("state split: encode %s: %w", LedgerDirtyRecordingsFile, derr)
 			}
 			sum := splitSHA256Hex(db)
 			row = SplitFile{Bytes: int64(len(db)), SHA256: sum, Records: len(union)}
 			if existing, ok := rt.files[LedgerDirtyRecordingsFile]; !ok || existing.SHA256 != sum || existing.Bytes != row.Bytes {
 				staged := dirtyTarget + ".split-upgrade-pending"
 				if err := writeAtomic(staged, db); err != nil {
-					return fmt.Errorf("state split: stage %s: %w", LedgerDirtyRecordingsFile, err)
+					return false, fmt.Errorf("state split: stage %s: %w", LedgerDirtyRecordingsFile, err)
 				}
 				upgradeStaged[LedgerDirtyRecordingsFile] = staged
 				c = true
@@ -1957,13 +1972,13 @@ func (rt *splitRuntime) writeSidecarsToManifestCtx(ctx context.Context, p *SaveS
 		} else {
 			row, c, err = p.st.writeDirtyRecordingsFromSnapshot(p, true)
 			if err != nil {
-				return err
+				return false, err
 			}
 		}
 	} else {
 		row, c, err = p.st.writeDirtyRecordingsFromSnapshot(p, true)
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
 	if c || rt.files[LedgerDirtyRecordingsFile] != row {
@@ -1994,15 +2009,28 @@ func (rt *splitRuntime) writeSidecarsToManifestCtx(ctx context.Context, p *SaveS
 	if changed || manifestStale || manifestPath != "" {
 		if p.st != nil && p.st.BeforeManifestWriteHook != nil {
 			if err := p.st.BeforeManifestWriteHook(); err != nil {
-				return err
+				return false, err
 			}
 		}
 		if manifestPath == "" {
-			return rt.writeManifest(p.now, p.seq)
+			backedUp := false
+			if rt.man != nil && SplitManifestExists(rt.dir) {
+				if err := backupSplitPrevManifest(rt.dir); err != nil {
+					return false, fmt.Errorf("state split: backup previous manifest: %w", err)
+				}
+				backedUp = true
+			}
+			if err := rt.writeManifest(p.now, p.seq); err != nil {
+				return backedUp, err
+			}
+			return backedUp, nil
 		}
-		return rt.writeManifestPath(p.now, p.seq, manifestPath)
+		if err := rt.writeManifestPath(p.now, p.seq, manifestPath); err != nil {
+			return false, err
+		}
+		return false, nil
 	}
-	return nil
+	return false, nil
 }
 
 // historyOnlyEntry reports whether every evidence row of e is from the history backfill.
@@ -2446,7 +2474,7 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 	// On v3/v4 -> v5 upgrade, only write new sidecars directly; any changed pre-upgrade ledger or
 	// evidence files are staged/new-gen so existing v3/v4 files stay byte-for-byte intact until swap.
 	forceWrite := !upgrading
-	if err := rt.writeSidecarsToManifestCtx(o.Context, p, forceWrite, manifestTarget, upgradeStaged); err != nil {
+	if _, err := rt.writeSidecarsToManifestCtx(o.Context, p, forceWrite, manifestTarget, upgradeStaged); err != nil {
 		return abort(fmt.Errorf("state split: write sidecars: %w", err))
 	}
 	if err := ctxErr(o.Context); err != nil {
@@ -2536,19 +2564,18 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 			_ = os.Remove(filepath.Join(s.Dir, splitPrevManifestName))
 			return abort(fmt.Errorf("state split: backup previous sidecars: %w", err))
 		}
-		stagedKeys := make([]string, 0, len(upgradeStaged))
-		for rel := range upgradeStaged {
-			stagedKeys = append(stagedKeys, rel)
+		dirtyRowUpdated, err := s.swapUpgradeStagedFiles(rt, p, upgradeStaged, recSeqBefore)
+		if err != nil {
+			_ = restoreSplitPrevFiles(s.Dir)
+			_ = os.Remove(filepath.Join(s.Dir, splitPrevManifestName))
+			return abort(err)
 		}
-		sort.Strings(stagedKeys)
-		for _, rel := range stagedKeys {
-			dst := splitPath(s.Dir, rel)
-			if err := os.Rename(upgradeStaged[rel], dst); err != nil {
+		if dirtyRowUpdated {
+			if err := rt.writeManifestPath(p.now, p.seq, pendingMan); err != nil {
 				_ = restoreSplitPrevFiles(s.Dir)
 				_ = os.Remove(filepath.Join(s.Dir, splitPrevManifestName))
-				return abort(fmt.Errorf("state split: swap %s: %w", rel, err))
+				return abort(fmt.Errorf("state split: refresh pending manifest: %w", err))
 			}
-			_ = SyncDir(filepath.Dir(dst))
 		}
 		if err := os.Rename(pendingMan, filepath.Join(s.Dir, SplitManifestName)); err != nil {
 			_ = restoreSplitPrevFiles(s.Dir)
@@ -3316,6 +3343,107 @@ func (s *Store) writeDirtyRecordingsRecLocked() (SplitFile, bool, error) {
 	s.recSHA = row.SHA256
 	s.recInUse = true
 	return row, true, nil
+}
+
+// swapStagedDirtyRecordings atomically commits a staged ledger/dirty-recordings.json file under recMu
+// when no concurrent MarkRecordingsDirtyDurable advanced recSeq. If recSeq advanced after staging,
+// it discards the stale staged file and merges p.dirtyBase with the live recExtra under recMu so
+// concurrent dirty-recording marks are never overwritten.
+func (s *Store) swapStagedDirtyRecordings(rt *splitRuntime, p *SaveSnapshot, stagedPath string, recSeqBefore uint64) (bool, error) {
+	dst := splitPath(s.Dir, LedgerDirtyRecordingsFile)
+	s.recMu.Lock()
+	if s.recSeq == recSeqBefore {
+		if err := os.Rename(stagedPath, dst); err != nil {
+			s.recMu.Unlock()
+			return false, err
+		}
+		_ = SyncDir(filepath.Dir(dst))
+		if p.seq >= s.recBaseSeq {
+			s.recBase = p.dirtyBase
+			s.recBaseSeq = p.seq
+			for k := range s.recExtra {
+				markSeq := s.recMarkSeq[k]
+				if snapSeq, ok := p.recSnapMarkSeq[k]; ok && markSeq <= snapSeq {
+					if _, inBase := p.dirtyBase[k]; inBase {
+						delete(s.recExtra, k)
+					} else if clearedSeq, cleared := p.recClearedSeq[k]; cleared && markSeq <= clearedSeq {
+						delete(s.recExtra, k)
+					}
+				}
+			}
+			for k, clearedSeq := range p.recClearedSeq {
+				if s.recClearedSeq[k] <= clearedSeq {
+					delete(s.recClearedSeq, k)
+				}
+			}
+		}
+		if row, ok := rt.files[LedgerDirtyRecordingsFile]; ok {
+			s.recSHA = row.SHA256
+		}
+		s.recInUse = true
+		s.recMu.Unlock()
+		return false, nil
+	}
+	s.recMu.Unlock()
+	_ = os.Remove(stagedPath)
+	_ = os.Remove(filepath.Join(s.Dir, splitPrevFilesDirName, filepath.FromSlash(LedgerDirtyRecordingsFile)))
+	row, _, err := s.writeDirtyRecordingsFromSnapshot(p, true)
+	if err != nil {
+		return false, err
+	}
+	if rt.files[LedgerDirtyRecordingsFile] != row {
+		rt.files[LedgerDirtyRecordingsFile] = row
+		return true, nil
+	}
+	return false, nil
+}
+
+// swapUpgradeStagedFiles renames staged pre-upgrade sidecar files into place during a v3/v4 -> v5
+// upgrade. LedgerDirtyRecordingsFile is synchronized under recMu so concurrent dirty-recording
+// marks are preserved. Returns dirtyRowUpdated=true when rt.files[LedgerDirtyRecordingsFile] changed.
+func (s *Store) swapUpgradeStagedFiles(rt *splitRuntime, p *SaveSnapshot, upgradeStaged map[string]string, recSeqBefore uint64) (bool, error) {
+	stagedKeys := make([]string, 0, len(upgradeStaged))
+	for rel := range upgradeStaged {
+		stagedKeys = append(stagedKeys, rel)
+	}
+	sort.Strings(stagedKeys)
+	dirtyHandled := false
+	dirtyRowUpdated := false
+	for _, rel := range stagedKeys {
+		if rel == LedgerDirtyRecordingsFile {
+			dirtyHandled = true
+			updated, err := s.swapStagedDirtyRecordings(rt, p, upgradeStaged[rel], recSeqBefore)
+			if err != nil {
+				return false, fmt.Errorf("state split: swap %s: %w", rel, err)
+			}
+			if updated {
+				dirtyRowUpdated = true
+			}
+			continue
+		}
+		dst := splitPath(s.Dir, rel)
+		if err := os.Rename(upgradeStaged[rel], dst); err != nil {
+			return false, fmt.Errorf("state split: swap %s: %w", rel, err)
+		}
+		_ = SyncDir(filepath.Dir(dst))
+	}
+	if !dirtyHandled {
+		s.recMu.Lock()
+		advanced := s.recSeq != recSeqBefore
+		s.recMu.Unlock()
+		if advanced {
+			_ = os.Remove(filepath.Join(s.Dir, splitPrevFilesDirName, filepath.FromSlash(LedgerDirtyRecordingsFile)))
+			row, _, err := s.writeDirtyRecordingsFromSnapshot(p, true)
+			if err != nil {
+				return false, fmt.Errorf("state split: merge %s: %w", LedgerDirtyRecordingsFile, err)
+			}
+			if rt.files[LedgerDirtyRecordingsFile] != row {
+				rt.files[LedgerDirtyRecordingsFile] = row
+				dirtyRowUpdated = true
+			}
+		}
+	}
+	return dirtyRowUpdated, nil
 }
 
 // writeDirtyRecordingsFromSnapshot adopts the snapshot's dirty set as the sidecar's base (unless a newer one was
