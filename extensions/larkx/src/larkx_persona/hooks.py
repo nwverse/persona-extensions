@@ -375,12 +375,14 @@ def fetch_answer(url, body, headers, timeout):
         return e.code, "", b""
     with answer:
         read = getattr(answer, "read1", answer.read)
-        sock = getattr(getattr(getattr(answer, "fp", None), "raw", None), "_sock", None)
         data = b""
-        while len(data) <= ANSWER_MOST:
+        # A response closes its connection once it has the whole body (Python 3.13 and later, inside read1): the
+        # socket is then gone, so it is looked up again before each read.
+        while len(data) <= ANSWER_MOST and not answer.isclosed():
             left = deadline - time.monotonic()
             if left <= 0:
                 raise TimeoutError("answer")
+            sock = getattr(getattr(getattr(answer, "fp", None), "raw", None), "_sock", None)
             if sock is not None:
                 sock.settimeout(left)
             chunk = read(min(READ_CHUNK, ANSWER_MOST + 1 - len(data)))

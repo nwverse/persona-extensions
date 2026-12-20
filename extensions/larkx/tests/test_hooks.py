@@ -2,6 +2,7 @@
 Run them: python3 -m unittest discover -s tests, in extensions/larkx."""
 import hashlib
 import hmac
+import http.client
 import http.server
 import json
 import os
@@ -10,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -616,6 +618,20 @@ class FetchAnswerTest(unittest.TestCase):
 
     def test_an_answer(self):
         status, ctype, data = hooks.fetch_answer(self.url, b"{}", {}, 5)
+        self.assertEqual((status, ctype, data.decode("utf-8")), (200, "text/plain; charset=utf-8", "晴"))
+
+    def test_an_answer_whose_connection_closes_once_read(self):
+        # Python 3.13 and later close the connection, and so the socket, as soon as read1 has the whole body.
+        read1 = http.client.HTTPResponse.read1
+
+        def closing(response, n=-1):
+            data = read1(response, n)
+            if response.length == 0 and response.fp is not None:
+                response._close_conn()
+            return data
+
+        with mock.patch.object(http.client.HTTPResponse, "read1", closing):
+            status, ctype, data = hooks.fetch_answer(self.url, b"{}", {}, 5)
         self.assertEqual((status, ctype, data.decode("utf-8")), (200, "text/plain; charset=utf-8", "晴"))
 
     def test_a_redirect_is_an_answer_not_followed(self):
