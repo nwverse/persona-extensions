@@ -1553,8 +1553,12 @@ func TestSplitVersionMismatch_CoreV4WithManifestV3Rejected(t *testing.T) {
 	}
 	man.MinReaderVersion = SplitLegacyReaderVersion
 	delete(man.Files, LedgerRejectionsFile)
-	if err := writeSplitManifestAtomic(dir, man); err != nil {
-		t.Fatalf("writeSplitManifestAtomic: %v", err)
+	manBytes, err := json.MarshalIndent(man, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	if err := writeAtomic(filepath.Join(dir, SplitManifestName), append(manBytes, '\n')); err != nil {
+		t.Fatalf("write manifest: %v", err)
 	}
 
 	if _, err := Open(dir); err == nil || !strings.Contains(err.Error(), "requires manifest min_reader_version") {
