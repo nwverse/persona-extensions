@@ -359,7 +359,7 @@ func TestV5Sharding_ServeReadEquivalenceAndAsyncUpgrade(t *testing.T) {
 
 	// Build a fresh ReadProjection and verify serve read equivalence under lazy serve mode.
 	serveSt.Lock()
-	snap := serveSt.ReadProjection()
+	snap := serveSt.ReadProjection(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
 	serveSt.Unlock()
 	defer snap.AcquireServeTransient()()
 
@@ -416,7 +416,7 @@ func TestV5Sharding_ServeReadEquivalenceAndAsyncUpgrade(t *testing.T) {
 				ID:          "ov:abc0123456",
 				Facet:       string(entry.Workflow),
 				Text:        "Keep Orchard commits small",
-				Lifecycle:   overview.Active,
+				Lifecycle:   overview.Core,
 				EvidenceIDs: []string{"ent-work-01"},
 			},
 		},

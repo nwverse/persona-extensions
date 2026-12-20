@@ -223,21 +223,21 @@ func TestV5EntrySharding_IncrementalAppendCompactAndTornTail(t *testing.T) {
 	}
 	hotPath1 := hotEntriesGenPath(dir, 1)
 	msPath1 := memberSummaryGenPath(dir, 1)
-	for _, p := range []string{hotPath1, sparseEntriesIndexPath(hotPath1), msPath1, sparseEntriesIndexPath(msPath1)} {
+	for _, p := range []string{hotPath1, hotEntriesIdxPath(dir, 1), msPath1, memberSummaryIdxPath(dir, 1)} {
 		if _, err := os.Stat(p); err != nil {
 			t.Fatalf("expected v5 artifact %s: %v", p, err)
 		}
 	}
 
 	// Verify EKIX direct point lookup on both sidecars.
-	if got := st.S.hotSidecar.lookup("ent-alpha"); got == nil || got.Impact.Action != "Split large diffs into focused commits" {
-		t.Fatalf("hotSidecar.lookup(ent-alpha) failed: %+v", got)
+	if got, ok, err := st.S.hotSidecar.lookup("ent-alpha"); err != nil || !ok || got == nil || got.Impact.Action != "Split large diffs into focused commits" {
+		t.Fatalf("hotSidecar.lookup(ent-alpha) failed: got=%+v ok=%v err=%v", got, ok, err)
 	}
-	if got := st.S.hotSidecar.lookup("ent-missing"); got != nil {
-		t.Fatalf("hotSidecar.lookup(ent-missing) = %+v, want nil", got)
+	if got, ok, err := st.S.hotSidecar.lookup("ent-missing"); err != nil || ok || got != nil {
+		t.Fatalf("hotSidecar.lookup(ent-missing) = (%+v, %v, %v), want nil/false/nil", got, ok, err)
 	}
-	if got := st.S.msSidecar.lookup("ent-alpha"); got == nil || got.Overview == nil || len(got.ColdClaims) != 1 {
-		t.Fatalf("msSidecar.lookup(ent-alpha) failed: %+v", got)
+	if got, ok, err := st.S.msSidecar.lookup("ent-alpha"); err != nil || !ok || got == nil || got.Overview == nil || len(got.ColdClaims) != 1 {
+		t.Fatalf("msSidecar.lookup(ent-alpha) failed: got=%+v ok=%v err=%v", got, ok, err)
 	}
 
 	// Incremental Save: modify 1 entry, add 1 entry, delete 1 entry -> append-only on gen 1.
@@ -270,11 +270,11 @@ func TestV5EntrySharding_IncrementalAppendCompactAndTornTail(t *testing.T) {
 	if man2.HotEntries.Gen != 1 || man2.HotEntries.Bytes <= sizeBefore {
 		t.Fatalf("expected append-only gen 1 growth: before=%d after=%+v", sizeBefore, man2.HotEntries)
 	}
-	if got := st.S.hotSidecar.lookup("ent-gamma"); got != nil {
-		t.Fatalf("deleted entry still returned by hotSidecar.lookup: %+v", got)
+	if got, ok, err := st.S.hotSidecar.lookup("ent-gamma"); err != nil || ok || got != nil {
+		t.Fatalf("deleted entry still returned by hotSidecar.lookup: got=%+v ok=%v err=%v", got, ok, err)
 	}
-	if got := st.S.hotSidecar.lookup("ent-delta"); got == nil || got.Text != "Verify formatting before push" {
-		t.Fatalf("added entry not found via hotSidecar.lookup: %+v", got)
+	if got, ok, err := st.S.hotSidecar.lookup("ent-delta"); err != nil || !ok || got == nil || got.Text != "Verify formatting before push" {
+		t.Fatalf("added entry not found via hotSidecar.lookup: got=%+v ok=%v err=%v", got, ok, err)
 	}
 
 	// Force compaction across multiple saves until gen advances to 2 and stale gen 1 is removed.
@@ -299,7 +299,7 @@ func TestV5EntrySharding_IncrementalAppendCompactAndTornTail(t *testing.T) {
 	if _, err := os.Stat(hotPath1); !os.IsNotExist(err) {
 		t.Fatalf("stale hot-entries gen-1 was not removed after compaction")
 	}
-	if _, err := os.Stat(sparseEntriesIndexPath(hotPath1)); !os.IsNotExist(err) {
+	if _, err := os.Stat(hotEntriesIdxPath(dir, 1)); !os.IsNotExist(err) {
 		t.Fatalf("stale hot-entries gen-1 .idx was not removed after compaction")
 	}
 	fpExpected := mustSplitFP(t, st.S, now)
@@ -513,11 +513,11 @@ func TestV5EntrySharding_UpgradeFromV3V4AndAbortCleanup(t *testing.T) {
 				t.Fatalf("SplitNeedsUpgrade = false for v%d, want true", startVer)
 			}
 
-			// Simulate cancellation mid-upgrade via BeforeSwap hook.
+			// Simulate cancellation mid-upgrade via BeforeSwapHook.
 			cancelErr := errors.New("synthetic cancel before swap")
 			re.Lock()
 			_, err = re.MigrateToSplit(SplitMigrateOptions{
-				BeforeSwap: func(string) error { return cancelErr },
+				BeforeSwapHook: func() error { return cancelErr },
 			})
 			re.Unlock()
 			if !errors.Is(err, cancelErr) {
@@ -811,7 +811,7 @@ func TestV5ServeLazy_MemberSummaryAndColdFieldsZeroOverwrite(t *testing.T) {
 	serve.S.transient.mu.Lock()
 	refsAfter := serve.S.transient.refs
 	msNil := serve.S.transient.ms == nil
-	hotNil := serve.S.transient.hot == nil
+	hotNil := serve.S.transient.entries == nil
 	serve.S.transient.mu.Unlock()
 	if refsAfter != 0 || !msNil || !hotNil {
 		t.Fatalf("transient cache not released after pool build: refs=%d msNil=%v hotNil=%v", refsAfter, msNil, hotNil)
@@ -898,7 +898,7 @@ func TestV5ServeLazy_SharedImmutableKBProjects(t *testing.T) {
 	defer st.Close()
 	st.Lock()
 	seedV5ShardingSyntheticState(st)
-	proj := st.ReadProjection()
+	proj := st.ReadProjection(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
 	st.Unlock()
 	if proj.Exits == nil || len(proj.Exits.Projects) != 2 {
 		t.Fatalf("ReadProjection missing Projects")
@@ -944,7 +944,7 @@ func TestV5ServeLazy_ConcurrentReadsSavesCompactionRace(t *testing.T) {
 
 	var snapMu sync.RWMutex
 	serve.Lock()
-	curSnap := serve.ReadProjection()
+	curSnap := serve.ReadProjection(now)
 	serve.Unlock()
 	getSnap := func() *State {
 		snapMu.RLock()
@@ -1029,7 +1029,7 @@ func TestV5ServeLazy_ConcurrentReadsSavesCompactionRace(t *testing.T) {
 				t.Fatalf("SaveReleasingLock iter %d: %v", iter, err)
 			}
 		}
-		next := serve.ReadProjection()
+		next := serve.ReadProjection(now)
 		serve.Unlock()
 
 		snapMu.Lock()
