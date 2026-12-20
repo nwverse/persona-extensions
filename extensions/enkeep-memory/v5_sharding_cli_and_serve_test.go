@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
@@ -500,6 +501,12 @@ func TestV5Sharding_ServeReadEquivalenceAndAsyncUpgrade(t *testing.T) {
 	}
 }
 
+type v5SeedStubModel struct{}
+
+func (v5SeedStubModel) Complete(_ context.Context, _ model.Request) (model.Response, error) {
+	return model.Response{Text: `{"items":[{"i":0,"category":""}]}`, Model: "stub"}, nil
+}
+
 func TestV5Sharding_ServeSelfCardWriteAndLedgerEquivalence(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -714,7 +721,7 @@ func TestV5Sharding_ServeSelfCardWriteAndLedgerEquivalence(t *testing.T) {
 	}
 
 	// 3. ResettleWithin in serve mode: Tools oneShot stays Stable and ActiveDays-only day 2026-12-03 is NOT dropped.
-	cur := &curate.Curator{St: serve, Now: func() time.Time { return now }}
+	cur := &curate.Curator{St: serve, Model: v5SeedStubModel{}, Now: func() time.Time { return now }}
 	resRep, err := cur.ResettleWithin("2026-12-10", true, 0)
 	if err != nil {
 		t.Fatalf("ResettleWithin in serve mode failed: %v", err)
