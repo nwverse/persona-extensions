@@ -721,7 +721,7 @@ func TestV5Sharding_ServeSelfCardWriteAndLedgerEquivalence(t *testing.T) {
 	}
 
 	// 3. ResettleWithin in serve mode: Tools oneShot stays Stable and ActiveDays-only day 2026-12-03 is NOT dropped.
-	cur := &curate.Curator{St: serve, Model: v5SeedStubModel{}, Now: func() time.Time { return now }}
+	cur := &curate.Curator{St: serve, Model: v5SeedStubModel{}, Loc: time.UTC, Now: func() time.Time { return now }}
 	resRep, err := cur.ResettleWithin("2026-12-10", true, 0)
 	if err != nil {
 		t.Fatalf("ResettleWithin in serve mode failed: %v", err)
