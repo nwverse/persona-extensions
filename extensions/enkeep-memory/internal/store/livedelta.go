@@ -805,18 +805,36 @@ func ApplyLiveDeltaOverlay(base *State, snap *LiveDeltaSnapshot) (*State, []entr
 	}
 	clonedEntry := map[string]bool{}
 	evLazyCloned := false
+	msLazyCloned := false
+	coldLazyCloned := false
 	clearLazy := func(id string) {
-		if out.evLazy == nil {
-			return
+		if out.evLazy != nil {
+			if _, ok := out.evLazy[id]; ok {
+				if !evLazyCloned {
+					out.evLazy = maps.Clone(out.evLazy)
+					evLazyCloned = true
+				}
+				delete(out.evLazy, id)
+			}
 		}
-		if _, ok := out.evLazy[id]; !ok {
-			return
+		if out.msLazy != nil {
+			if _, ok := out.msLazy[id]; ok {
+				if !msLazyCloned {
+					out.msLazy = maps.Clone(out.msLazy)
+					msLazyCloned = true
+				}
+				delete(out.msLazy, id)
+			}
 		}
-		if !evLazyCloned {
-			out.evLazy = maps.Clone(out.evLazy)
-			evLazyCloned = true
+		if out.coldLazy != nil {
+			if _, ok := out.coldLazy[id]; ok {
+				if !coldLazyCloned {
+					out.coldLazy = maps.Clone(out.coldLazy)
+					coldLazyCloned = true
+				}
+				delete(out.coldLazy, id)
+			}
 		}
-		delete(out.evLazy, id)
 	}
 	mutableEntry := func(id string) *entry.Entry {
 		e := out.Entries[id]
@@ -826,7 +844,19 @@ func ApplyLiveDeltaOverlay(base *State, snap *LiveDeltaSnapshot) (*State, []entr
 		if clonedEntry[id] {
 			return e
 		}
-		cp := e.Clone()
+		_, hasEvLazy := entryIsLazy(e, base.evLazy)
+		_, hasMSLazy := entryIsMSLazy(e, base.msLazy)
+		_, hasColdLazy := entryIsColdLazy(e, base.coldLazy)
+		var cp *entry.Entry
+		if hasEvLazy || hasMSLazy || hasColdLazy {
+			cp = base.HydrateEntryView(e)
+			if cp == e {
+				cp = e.Clone()
+			}
+			clearLazy(id)
+		} else {
+			cp = e.Clone()
+		}
 		out.Entries[id] = cp
 		clonedEntry[id] = true
 		return cp

@@ -866,12 +866,13 @@ func needsRehydration(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 				return true
 			}
 		}
-		for _, w := range item.ObservedUserWeeks {
+		obsWeeks, obsScenes := st.EntryObservedProvenance(item)
+		for _, w := range obsWeeks {
 			if w != "" && !slices.Contains(r.HydratedWeeks, w) {
 				return true
 			}
 		}
-		for _, sc := range item.ObservedSceneTypes {
+		for _, sc := range obsScenes {
 			if sc != "" && !slices.Contains(r.HydratedSceneTypes, sc) {
 				return true
 			}
@@ -1010,8 +1011,8 @@ func mapCandidatesWithPolicy(st *store.State, s *State, maxCands int, pol Policy
 		if va, vb := violWeight(a), violWeight(b); va != vb {
 			return va > vb
 		}
-		if len(a.ActiveDays) != len(b.ActiveDays) {
-			return len(a.ActiveDays) > len(b.ActiveDays)
+		if da, db := st.EntryActiveDaysCount(a), st.EntryActiveDaysCount(b); da != db {
+			return da > db
 		}
 		if a.Count != b.Count {
 			return a.Count > b.Count

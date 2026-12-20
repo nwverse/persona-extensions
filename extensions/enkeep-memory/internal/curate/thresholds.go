@@ -143,7 +143,7 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 	}
 
 	confirmed := e.Pinned || userConfirmed(e)
-	limit := dormantLimit(e, t)
+	limit := dormantLimitWithState(s, e, t)
 
 	// Explicit seed expiry windows ("role": 90d review prompt; "recent": 30d dormant) take precedence over the
 	// generic quiet-days fallback so a role declaration asks for review rather than sleeping silently at 90d.
@@ -206,7 +206,7 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 			return Decision{entry.Stable, "clock A guardrail directly stated by the user"}, false
 		}
 	}
-	if e.Grain == entry.Action && oneShot(e) {
+	if e.Grain == entry.Action && oneShotWithState(s, e) {
 		return Decision{entry.Stable, "proved once by a tool result or a quoted fact"}, false
 	}
 	if e.Grain == entry.Action && entry.SelfFact(e) {
@@ -215,7 +215,7 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 	if e.Grain == entry.Action && entry.PersonFact(e) {
 		return Decision{entry.Stable, "a fact or a promise on the person's or the user's own line"}, false
 	}
-	if e.Grain == entry.Action && slices.Contains(e.Flags, "durable") && slices.ContainsFunc(e.Evidence, func(x entry.Evidence) bool {
+	if e.Grain == entry.Action && slices.Contains(e.Flags, "durable") && slices.ContainsFunc(s.EntryEvidence(e), func(x entry.Evidence) bool {
 		return x.Who == entry.WhoSelf && !entry.IsExcludedOwnerQuoteAllowSeed(x, s.QuoteHint(x.Ref), entry.ProfileDefault)
 	}) {
 		return Decision{entry.Stable, "the user said it holds from now on"}, false
@@ -356,7 +356,7 @@ func settleScopedAfterTime(s *store.State, e *entry.Entry, t Tally, today string
 		hasDirectSelfEvidence(s, e) {
 		return Decision{entry.Stable, "clock A guardrail directly stated by the user"}, false
 	}
-	if e.Grain == entry.Action && oneShot(e) {
+	if e.Grain == entry.Action && oneShotWithState(s, e) {
 		return Decision{entry.Stable, "proved once by a tool result or a quoted fact"}, false
 	}
 	if e.Grain == entry.Action && entry.SelfFact(e) {
@@ -365,7 +365,7 @@ func settleScopedAfterTime(s *store.State, e *entry.Entry, t Tally, today string
 	if e.Grain == entry.Action && entry.PersonFact(e) {
 		return Decision{entry.Stable, "a fact or a promise on the person's or the user's own line"}, false
 	}
-	if e.Grain == entry.Action && slices.Contains(e.Flags, "durable") && slices.ContainsFunc(e.Evidence, func(x entry.Evidence) bool {
+	if e.Grain == entry.Action && slices.Contains(e.Flags, "durable") && slices.ContainsFunc(s.EntryEvidence(e), func(x entry.Evidence) bool {
 		return x.Who == entry.WhoSelf && !entry.IsExcludedOwnerQuoteAllowSeed(x, s.QuoteHint(x.Ref), entry.ProfileDefault)
 	}) {
 		return Decision{entry.Stable, "the user said it holds from now on"}, false
@@ -482,15 +482,23 @@ func seedExpired(s *store.State, e *entry.Entry, today string) bool {
 // oneShot: an action entry that one sighting proves: a pitfall and its fix shown by the tool results (② from a dug
 // segment, 5.5), or a quoted fact about the world (⑤, kept with its single-source mark, 4.4).
 func oneShot(e *entry.Entry) bool {
+	return oneShotWithState(nil, e)
+}
+
+func oneShotWithState(s *store.State, e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
 	switch e.Facet {
 	case entry.Tools:
-		return slices.Contains(e.Kinds, entry.SrcTools) && e.Pitfall != "" && e.Fix != ""
+		pitfall, fix := s.EntryPitfallFix(e)
+		return slices.Contains(e.Kinds, entry.SrcTools) && pitfall != "" && fix != ""
 	case entry.World:
 		// A reported or explicitly third-party quote stays a candidate until it has the
 		// corroboration ordinary world facts need: one ambient recording is not a direct
 		// statement that proves the fact, and promoting it here also prevents the
 		// recording-upgrade path from retiring the previous candidate version.
-		return slices.ContainsFunc(e.Evidence, func(x entry.Evidence) bool {
+		return slices.ContainsFunc(s.EntryEvidence(e), func(x entry.Evidence) bool {
 			return x.HasQuote() && !x.Reported && x.Authority != entry.AuthReportedByOther
 		})
 	}
@@ -510,10 +518,14 @@ func userConfirmed(e *entry.Entry) bool {
 // durable rules, self/person facts, or entries corroborated on multiple active days) stay awake for
 // dormantEstablishedDays; one-off / transient entries go dormant after dormantActiveDays.
 func dormantLimit(e *entry.Entry, t Tally) int {
+	return dormantLimitWithState(nil, e, t)
+}
+
+func dormantLimitWithState(s *store.State, e *entry.Entry, t Tally) int {
 	if e.Grain == entry.Class || e.Grain == entry.Abstract ||
 		slices.Contains(e.Flags, "durable") ||
 		entry.SelfFact(e) || entry.PersonFact(e) ||
-		len(t.Days) >= stableMinDays || len(e.ActiveDays) >= stableMinDays {
+		len(t.Days) >= stableMinDays || s.EntryActiveDaysCount(e) >= stableMinDays {
 		return dormantEstablishedDays
 	}
 	return dormantActiveDays
@@ -572,9 +584,16 @@ func HistoryFreeOccurrences(e *entry.Entry) []occurrence {
 	if e == nil {
 		return nil
 	}
+	return HistoryFreeOccurrencesOf(e.Evidence)
+}
+
+func HistoryFreeOccurrencesOf(evs []entry.Evidence) []occurrence {
+	if len(evs) == 0 {
+		return nil
+	}
 	var out []occurrence
 	seen := map[occurrence]bool{}
-	for _, ev := range e.Evidence {
+	for _, ev := range evs {
 		if ev.Era == entry.EraHistory {
 			continue
 		}

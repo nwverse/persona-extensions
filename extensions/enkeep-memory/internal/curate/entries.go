@@ -655,7 +655,7 @@ func tally(s *store.State, e *entry.Entry) Tally {
 	addFor := func(x *entry.Entry) {
 		// History-era evidence never contributes to frequency or active-day
 		// tallies for rules, traits, or aggregated classes.
-		for _, o := range HistoryFreeOccurrences(x) {
+		for _, o := range HistoryFreeOccurrencesOf(s.EntryEvidence(x)) {
 			if !slices.Contains(t.For, o) {
 				t.For = append(t.For, o)
 			}
@@ -692,7 +692,7 @@ func tally(s *store.State, e *entry.Entry) Tally {
 	}
 	for _, id := range e.Counters {
 		if m := s.Entries[id]; m != nil {
-			for _, o := range HistoryFreeOccurrences(m) {
+			for _, o := range HistoryFreeOccurrencesOf(s.EntryEvidence(m)) {
 				if !slices.Contains(t.Against, o) {
 					t.Against = append(t.Against, o)
 				}
@@ -754,13 +754,14 @@ func recountWithMode(s *store.State, e *entry.Entry, mode string) {
 	for _, id := range e.Members {
 		if m := s.Entries[id]; m != nil {
 			memberParties = append(memberParties, scopePartyOf(m))
-			entry.AccumulateObservedProvenance(e, m.Evidence, s.QuoteHintLookup())
-			for _, sc := range m.ObservedSceneTypes {
+			entry.AccumulateObservedProvenance(e, s.EntryEvidence(m), s.QuoteHintLookup())
+			obsWeeks, obsScenes := s.EntryObservedProvenance(m)
+			for _, sc := range obsScenes {
 				if sc != "" && !slices.Contains(e.ObservedSceneTypes, sc) {
 					e.ObservedSceneTypes = append(e.ObservedSceneTypes, sc)
 				}
 			}
-			for _, wk := range m.ObservedUserWeeks {
+			for _, wk := range obsWeeks {
 				if wk != "" && !slices.Contains(e.ObservedUserWeeks, wk) {
 					e.ObservedUserWeeks = append(e.ObservedUserWeeks, wk)
 				}
@@ -768,7 +769,7 @@ func recountWithMode(s *store.State, e *entry.Entry, mode string) {
 		}
 	}
 	e.Scopes, e.ScopeDefaulted = accumulateScopesForMode(mode, scopePartyOf(e), memberParties...)
-	entry.AccumulateObservedProvenance(e, e.Evidence, s.QuoteHintLookup())
+	entry.AccumulateObservedProvenance(e, s.EntryEvidence(e), s.QuoteHintLookup())
 	sort.Strings(e.ObservedSceneTypes)
 	sort.Strings(e.ObservedUserWeeks)
 	if e.Facet == entry.World && e.Predicate != "" {

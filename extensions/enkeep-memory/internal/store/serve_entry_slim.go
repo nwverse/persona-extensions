@@ -16,6 +16,8 @@ package store
 //     dehydrates entries whose live pointer strictly matches the committed snapshot pointer.
 
 import (
+	"fmt"
+	"log"
 	"maps"
 	"slices"
 	"sync"
@@ -61,6 +63,7 @@ type coldLazyMeta struct {
 	hasObserved     bool
 	hasImpactAction bool
 	hasPitfallFix   bool
+	hasLeverageHint bool
 }
 
 func entryIsColdLazy(e *entry.Entry, m map[string]coldLazyMeta) (coldLazyMeta, bool) {
@@ -74,15 +77,46 @@ func entryIsColdLazy(e *entry.Entry, m map[string]coldLazyMeta) (coldLazyMeta, b
 	return meta, true
 }
 
+// coldEntryFields is a slim projection of the cold fields accessed during batch read passes
+// (Publish / overview / ledger), avoiding retaining full *entry.Entry trees in the transient cache.
+type coldEntryFields struct {
+	activeDays         []string
+	observedUserWeeks  []string
+	observedSceneTypes []string
+	impactAction       string
+	pitfall            string
+	fix                string
+	leverageHint       string
+}
+
+func projectColdEntryFields(e *entry.Entry) coldEntryFields {
+	if e == nil {
+		return coldEntryFields{}
+	}
+	var hint string
+	if e.Leverage != nil {
+		hint = e.Leverage.Hint
+	}
+	return coldEntryFields{
+		activeDays:         e.ActiveDays,
+		observedUserWeeks:  e.ObservedUserWeeks,
+		observedSceneTypes: e.ObservedSceneTypes,
+		impactAction:       e.Impact.Action,
+		pitfall:            e.Pitfall,
+		fix:                e.Fix,
+		leverageHint:       hint,
+	}
+}
+
 // serveTransientCache holds a reference-counted, short-lived batch map of MemberSummaries and
-// cold-field entries streamed sequentially during Publish pool/index construction. Releasing the
-// final lease drops all references so GC immediately reclaims the pointer trees while preserving
-// the published *State pointer identity.
+// lightweight cold-field projections streamed sequentially during Publish pool/index construction.
+// Releasing the final lease drops all references so GC immediately reclaims the cache while
+// preserving the published *State pointer identity.
 type serveTransientCache struct {
-	mu      sync.RWMutex
-	refs    int
-	ms      map[string]*entry.MemberSummary
-	entries map[string]*entry.Entry
+	mu   sync.RWMutex
+	refs int
+	ms   map[string]*entry.MemberSummary
+	cold map[string]coldEntryFields
 }
 
 func (c *serveTransientCache) lookupMS(id string) (*entry.MemberSummary, bool) {
@@ -99,23 +133,23 @@ func (c *serveTransientCache) lookupMS(id string) (*entry.MemberSummary, bool) {
 	return ms, ok
 }
 
-func (c *serveTransientCache) lookupEntry(id string) (*entry.Entry, bool) {
+func (c *serveTransientCache) lookupCold(id string) (coldEntryFields, bool) {
 	if c == nil {
-		return nil, false
+		return coldEntryFields{}, false
 	}
 	c.mu.RLock()
-	if c.refs <= 0 || c.entries == nil {
+	if c.refs <= 0 || c.cold == nil {
 		c.mu.RUnlock()
-		return nil, false
+		return coldEntryFields{}, false
 	}
-	e, ok := c.entries[id]
+	f, ok := c.cold[id]
 	c.mu.RUnlock()
-	return e, ok
+	return f, ok
 }
 
-// AcquireServeTransient temporarily streams unloaded MemberSummary and cold-field records for batch
-// read passes (such as Publish pool/index building) without mutating s or its *entry.Entry pointers.
-// Call the returned release function when the batch pass completes so GC can reclaim the cache.
+// AcquireServeTransient temporarily streams unloaded MemberSummary and cold-field projections for
+// batch read passes (such as Publish pool/index building) without mutating s or its *entry.Entry
+// pointers. Call the returned release function when the batch pass completes so GC can reclaim the cache.
 func (s *State) AcquireServeTransient() func() {
 	if s == nil {
 		return func() {}
@@ -124,7 +158,7 @@ func (s *State) AcquireServeTransient() func() {
 	needCold := false
 	if len(s.coldLazy) > 0 && s.hotSidecar != nil {
 		for _, meta := range s.coldLazy {
-			if meta.activeDaysLen > 0 || meta.hasObserved || meta.hasImpactAction || meta.hasPitfallFix {
+			if meta.activeDaysLen > 0 || meta.hasObserved || meta.hasImpactAction || meta.hasPitfallFix || meta.hasLeverageHint {
 				needCold = true
 				break
 			}
@@ -152,14 +186,14 @@ func (s *State) AcquireServeTransient() func() {
 			}
 		}
 		if needCold {
-			entMap := make(map[string]*entry.Entry, len(s.coldLazy)/4+16)
+			coldMap := make(map[string]coldEntryFields, len(s.coldLazy)/4+16)
 			if err := s.hotSidecar.streamAll(func(id string, e *entry.Entry) {
 				if meta, want := s.coldLazy[id]; want && e != nil &&
-					(meta.activeDaysLen > 0 || meta.hasObserved || meta.hasImpactAction || meta.hasPitfallFix) {
-					entMap[id] = e
+					(meta.activeDaysLen > 0 || meta.hasObserved || meta.hasImpactAction || meta.hasPitfallFix || meta.hasLeverageHint) {
+					coldMap[id] = projectColdEntryFields(e)
 				}
 			}); err == nil {
-				tc.entries = entMap
+				tc.cold = coldMap
 			}
 		}
 	}
@@ -174,7 +208,7 @@ func (s *State) AcquireServeTransient() func() {
 			}
 			if tc.refs == 0 {
 				tc.ms = nil
-				tc.entries = nil
+				tc.cold = nil
 			}
 			tc.mu.Unlock()
 		})
@@ -283,12 +317,23 @@ func (s *State) EntryColdClaimsLen(e *entry.Entry) int {
 	return 0
 }
 
-func (s *State) lookupColdEntry(e *entry.Entry) *entry.Entry {
+func (s *State) lookupColdFields(e *entry.Entry) (coldEntryFields, bool) {
+	if s == nil || e == nil || s.hotSidecar == nil {
+		return coldEntryFields{}, false
+	}
+	if cached, ok := s.transient.lookupCold(e.ID); ok {
+		return cached, true
+	}
+	diskE, ok, err := s.hotSidecar.lookup(e.ID)
+	if err != nil || !ok || diskE == nil {
+		return coldEntryFields{}, false
+	}
+	return projectColdEntryFields(diskE), true
+}
+
+func (s *State) lookupFullDiskEntry(e *entry.Entry) *entry.Entry {
 	if s == nil || e == nil || s.hotSidecar == nil {
 		return nil
-	}
-	if cached, ok := s.transient.lookupEntry(e.ID); ok {
-		return cached
 	}
 	diskE, ok, err := s.hotSidecar.lookup(e.ID)
 	if err != nil || !ok {
@@ -329,8 +374,8 @@ func (s *State) EntryActiveDays(e *entry.Entry) []string {
 	if !slim || meta.activeDaysLen == 0 {
 		return nil
 	}
-	if diskE := s.lookupColdEntry(e); diskE != nil {
-		return diskE.ActiveDays
+	if f, ok := s.lookupColdFields(e); ok {
+		return f.activeDays
 	}
 	return nil
 }
@@ -351,8 +396,8 @@ func (s *State) EntryObservedProvenance(e *entry.Entry) ([]string, []string) {
 	if !slim || !meta.hasObserved {
 		return nil, nil
 	}
-	if diskE := s.lookupColdEntry(e); diskE != nil {
-		return diskE.ObservedUserWeeks, diskE.ObservedSceneTypes
+	if f, ok := s.lookupColdFields(e); ok {
+		return f.observedUserWeeks, f.observedSceneTypes
 	}
 	return nil, nil
 }
@@ -373,8 +418,8 @@ func (s *State) EntryImpactAction(e *entry.Entry) string {
 	if !slim || !meta.hasImpactAction {
 		return ""
 	}
-	if diskE := s.lookupColdEntry(e); diskE != nil {
-		return diskE.Impact.Action
+	if f, ok := s.lookupColdFields(e); ok {
+		return f.impactAction
 	}
 	return ""
 }
@@ -395,10 +440,32 @@ func (s *State) EntryPitfallFix(e *entry.Entry) (string, string) {
 	if !slim || !meta.hasPitfallFix {
 		return "", ""
 	}
-	if diskE := s.lookupColdEntry(e); diskE != nil {
-		return diskE.Pitfall, diskE.Fix
+	if f, ok := s.lookupColdFields(e); ok {
+		return f.pitfall, f.fix
 	}
 	return "", ""
+}
+
+// EntryLeverageHint returns e.Leverage.Hint, resolving via the serve transient cache or EKIX lookup
+// when stripped in serve mode.
+func (s *State) EntryLeverageHint(e *entry.Entry) string {
+	if e == nil || e.Leverage == nil {
+		return ""
+	}
+	if e.Leverage.Hint != "" {
+		return e.Leverage.Hint
+	}
+	if s == nil {
+		return ""
+	}
+	meta, slim := entryIsColdLazy(e, s.coldLazy)
+	if !slim || !meta.hasLeverageHint {
+		return ""
+	}
+	if f, ok := s.lookupColdFields(e); ok {
+		return f.leverageHint
+	}
+	return ""
 }
 
 // HydrateEntryView returns a read-only view of e with all lazy fields (serve-slimmed cold fields,
@@ -416,7 +483,7 @@ func (s *State) HydrateEntryView(e *entry.Entry) *entry.Entry {
 	}
 	cp := e.Clone()
 	if coldLazy && s.hotSidecar != nil {
-		if diskE := s.lookupColdEntry(e); diskE != nil {
+		if diskE := s.lookupFullDiskEntry(e); diskE != nil {
 			restoreEntryColdFieldsInPlace(cp, diskE)
 		}
 	}
@@ -441,6 +508,7 @@ func stripEntryColdFieldsInPlace(e *entry.Entry) (coldLazyMeta, bool) {
 		hasObserved:     len(e.ObservedUserWeeks) > 0 || len(e.ObservedSceneTypes) > 0,
 		hasImpactAction: e.Impact.Action != "",
 		hasPitfallFix:   e.Pitfall != "" || e.Fix != "",
+		hasLeverageHint: e.Leverage != nil && e.Leverage.Hint != "",
 	}
 	stripped := false
 
@@ -767,7 +835,10 @@ func (s *Store) propagateEntryLazyPtrLocked(id string, oldPtr, newPtr *entry.Ent
 }
 
 // HydrateEntryFullLocked materializes all lazy fields of id (complete evidence, MemberSummary, and
-// serve-slimmed cold fields) into a single CoW-safe entry pointer. Call with s.mu held.
+// serve-slimmed cold fields) into a single CoW-safe entry pointer. On any sidecar read error or
+// missing record, the corresponding lazy key is NEVER deleted and s.hydrateErr is set fail-closed
+// so a subsequent Save() refuses to overwrite on-disk cold fields or emit false tombstones.
+// Call with s.mu held.
 func (s *Store) HydrateEntryFullLocked(id string) {
 	if s == nil || s.S == nil {
 		return
@@ -783,47 +854,84 @@ func (s *Store) HydrateEntryFullLocked(id string) {
 		return
 	}
 
-	var ev []entry.Evidence
-	if evLazy && s.S.evSidecar != nil {
-		if got, ok, err := s.S.evSidecar.lookup(id); err == nil && ok && len(got) > 0 {
+	var (
+		ev      []entry.Evidence
+		evOK    bool
+		ms      *entry.MemberSummary
+		msOK    bool
+		diskE   *entry.Entry
+		coldOK  bool
+		failErr error
+	)
+	recordFail := func(err error) {
+		if failErr == nil {
+			failErr = err
+		}
+		if s.hydrateErr == nil {
+			s.hydrateErr = err
+		}
+		log.Printf("enkeep-memory: store hydrate %s failed (save blocked until reload): %v", id, err)
+	}
+	if evLazy {
+		if s.S.evSidecar == nil {
+			recordFail(fmt.Errorf("evidence sidecar missing for lazy entry %s", id))
+		} else if got, ok, err := s.S.evSidecar.lookup(id); err != nil {
+			recordFail(fmt.Errorf("evidence sidecar read %s: %w", id, err))
+		} else if !ok || len(got) == 0 {
+			recordFail(fmt.Errorf("evidence sidecar missing record %s", id))
+		} else {
 			ev = got
+			evOK = true
 		}
 	}
-	var ms *entry.MemberSummary
-	if msLazy && s.S.msSidecar != nil {
-		if got, ok, err := s.S.msSidecar.lookup(id); err == nil && ok && got != nil {
+	if msLazy {
+		if s.S.msSidecar == nil {
+			recordFail(fmt.Errorf("member summary sidecar missing for lazy entry %s", id))
+		} else if got, ok, err := s.S.msSidecar.lookup(id); err != nil {
+			recordFail(fmt.Errorf("member summary sidecar read %s: %w", id, err))
+		} else if !ok || got == nil {
+			recordFail(fmt.Errorf("member summary sidecar missing record %s", id))
+		} else {
 			ms = got
+			msOK = true
 		}
 	}
-	var diskE *entry.Entry
-	if coldLazy && s.S.hotSidecar != nil {
-		if got, ok, err := s.S.hotSidecar.lookup(id); err == nil && ok && got != nil {
+	if coldLazy {
+		if s.S.hotSidecar == nil {
+			recordFail(fmt.Errorf("hot entries sidecar missing for lazy entry %s", id))
+		} else if got, ok, err := s.S.hotSidecar.lookup(id); err != nil {
+			recordFail(fmt.Errorf("hot entries sidecar read %s: %w", id, err))
+		} else if !ok || got == nil {
+			recordFail(fmt.Errorf("hot entries sidecar missing record %s", id))
+		} else {
 			diskE = got
+			coldOK = true
 		}
+	}
+	if !evOK && !msOK && !coldOK {
+		return
 	}
 
 	if s.publishedGen > 0 && e.Gen() <= s.publishedGen {
+		orig := e
 		cp := e.Clone()
 		cp.SetGen(s.publishedGen + 1)
 		s.S.Entries[id] = cp
+		s.propagateEntryLazyPtrLocked(id, orig, cp)
 		e = cp
 	}
-	if len(ev) > 0 {
+	if evOK {
 		e.Evidence = ev
 		if len(e.Evidence) >= evMeta.count {
 			s.deleteEvLazyKeyLocked(id)
 		}
 	}
-	if msLazy {
-		if ms != nil {
-			e.MemberSummary = ms
-		}
+	if msOK {
+		e.MemberSummary = ms
 		s.deleteMSLazyKeyLocked(id)
 	}
-	if coldLazy {
-		if diskE != nil {
-			restoreEntryColdFieldsInPlace(e, diskE)
-		}
+	if coldOK {
+		restoreEntryColdFieldsInPlace(e, diskE)
 		s.deleteColdLazyKeyLocked(id)
 	}
 }

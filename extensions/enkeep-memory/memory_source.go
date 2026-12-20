@@ -2101,6 +2101,7 @@ func selfCardSlotInputsFromStateWithSharedClaims(st *store.State, dir, day strin
 		if !ok || !res.Core {
 			continue
 		}
+		e = st.HydrateEntryView(e)
 		if useClaims {
 			if okSynth, _ := exitline.CheckSynthesisSources(claimsIn.Source, claimsIn.Base, day, exitline.SynthesisSourceSpec{
 				ItemID:    e.ID,

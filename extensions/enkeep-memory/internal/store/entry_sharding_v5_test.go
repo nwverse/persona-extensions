@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -799,6 +802,9 @@ func TestV5ServeLazy_MemberSummaryAndColdFieldsZeroOverwrite(t *testing.T) {
 	if pit, fix := serve.S.EntryPitfallFix(alpha); pit != "Bundling unrelated refactors hides regressions" || fix != "Keep mechanical renames in their own commit" {
 		t.Fatalf("EntryPitfallFix = (%q, %q)", pit, fix)
 	}
+	if hint := serve.S.EntryLeverageHint(alpha); hint != "Synthetic leverage hint kept on disk" {
+		t.Fatalf("EntryLeverageHint = %q", hint)
+	}
 	if ms := serve.S.MemberSummaryOf(alpha); ms == nil || ms.Overview == nil || len(ms.ColdClaims) != 1 || ms.People == nil || ms.People.Lines != 2 {
 		t.Fatalf("MemberSummaryOf via EKIX failed: %+v", ms)
 	}
@@ -810,7 +816,7 @@ func TestV5ServeLazy_MemberSummaryAndColdFieldsZeroOverwrite(t *testing.T) {
 		t.Fatalf("read accessors unexpectedly mutated resident alpha")
 	}
 
-	// Verify AcquireServeTransient batch cache populates and releases cleanly.
+	// Verify AcquireServeTransient batch cache populates lightweight projections and releases cleanly.
 	release := serve.S.AcquireServeTransient()
 	if ms := serve.S.MemberSummaryOf(alpha); ms == nil || ms.Overview == nil {
 		release()
@@ -820,11 +826,15 @@ func TestV5ServeLazy_MemberSummaryAndColdFieldsZeroOverwrite(t *testing.T) {
 		release()
 		t.Fatalf("EntryImpactAction under transient cache = %q", act)
 	}
+	if hint := serve.S.EntryLeverageHint(alpha); hint != "Synthetic leverage hint kept on disk" {
+		release()
+		t.Fatalf("EntryLeverageHint under transient cache = %q", hint)
+	}
 	release()
 	serve.S.transient.mu.Lock()
 	refsAfter := serve.S.transient.refs
 	msNil := serve.S.transient.ms == nil
-	hotNil := serve.S.transient.entries == nil
+	hotNil := serve.S.transient.cold == nil
 	serve.S.transient.mu.Unlock()
 	if refsAfter != 0 || !msNil || !hotNil {
 		t.Fatalf("transient cache not released after pool build: refs=%d msNil=%v hotNil=%v", refsAfter, msNil, hotNil)
@@ -1062,5 +1072,607 @@ func TestV5ServeLazy_ConcurrentReadsSavesCompactionRace(t *testing.T) {
 
 	if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now); err != nil {
 		t.Fatalf("verifySplitStateStreaming after concurrent stress: %v", err)
+	}
+}
+
+func snapshotDirSHA256(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, werr error) error {
+		if werr != nil || d.IsDir() {
+			return werr
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(b)
+		out[filepath.ToSlash(rel)] = hex.EncodeToString(sum[:])
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", dir, err)
+	}
+	return out
+}
+
+func TestV5EntrySharding_PrevManifestCrashRecoveryAndUpgradeIsolation(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	t.Run("v4_to_v5_crash_between_manifest_and_state", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Now = func() time.Time { return now }
+		st.Lock()
+		seedV5ShardingSyntheticState(st)
+		if err := st.Save(); err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		st.Unlock()
+		_ = st.Close()
+
+		// Capture v5 manifest bytes before downgrading to v4.
+		v5ManBytes, err := os.ReadFile(filepath.Join(dir, SplitManifestName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := RehydrateSplitWithOptions(dir, SplitRehydrateOptions{TargetVersion: SplitV4ReaderVersion}); err != nil {
+			t.Fatal(err)
+		}
+		v4ManBytes, err := os.ReadFile(filepath.Join(dir, SplitManifestName))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Simulate crash after swapping split-manifest.json to v5 (with authentic .split-prev-manifest.json)
+		// before state.json (still v4) was swapped.
+		if err := writeAtomic(filepath.Join(dir, splitPrevManifestName), v4ManBytes); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeAtomic(filepath.Join(dir, SplitManifestName), v5ManBytes); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, EntriesDirName), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, splitPendingStateName), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		recovered, err := Open(dir)
+		if err != nil {
+			t.Fatalf("Open should auto-recover v4 manifest via .split-prev-manifest.json: %v", err)
+		}
+		if recovered.SplitReaderVersionOnDisk() != SplitV4ReaderVersion {
+			recovered.Close()
+			t.Fatalf("expected rolled-back v4, got v%d", recovered.SplitReaderVersionOnDisk())
+		}
+		recovered.Close()
+		if _, err := os.Stat(filepath.Join(dir, splitPrevManifestName)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected .split-prev-manifest.json removed after recovery")
+		}
+		if _, err := os.Stat(filepath.Join(dir, EntriesDirName)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected uncommitted entries/ removed after v4 rollback")
+		}
+		if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now); err != nil {
+			t.Fatalf("verifySplitStateStreaming after v4 crash rollback: %v", err)
+		}
+
+		// Without .split-prev-manifest.json, a core/manifest version mismatch must STILL be rejected.
+		if err := writeAtomic(filepath.Join(dir, SplitManifestName), v5ManBytes); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(dir); err == nil {
+			t.Fatalf("expected unauthenticated v4/v5 core/manifest mismatch to be rejected")
+		}
+	})
+
+	t.Run("v5_to_v4_rehydrate_crash_between_manifest_and_state", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Now = func() time.Time { return now }
+		st.Lock()
+		seedV5ShardingSyntheticState(st)
+		if err := st.Save(); err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		st.Unlock()
+		_ = st.Close()
+
+		v5ManBytes, err := os.ReadFile(filepath.Join(dir, SplitManifestName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v4Man SplitManifest
+		if err := json.Unmarshal(v5ManBytes, &v4Man); err != nil {
+			t.Fatal(err)
+		}
+		v4Man.MinReaderVersion = SplitV4ReaderVersion
+		v4Man.HotEntries = SplitEntriesRef{}
+		v4Man.MemberSummaries = SplitEntriesRef{}
+		v4ManBytes, _ := json.MarshalIndent(&v4Man, "", "  ")
+
+		// Simulate crash during rehydrate -target-version 4 right after swapping split-manifest.json.
+		if err := writeAtomic(filepath.Join(dir, splitPrevManifestName), v5ManBytes); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeAtomic(filepath.Join(dir, SplitManifestName), v4ManBytes); err != nil {
+			t.Fatal(err)
+		}
+
+		recovered, err := Open(dir)
+		if err != nil {
+			t.Fatalf("Open should auto-recover v5 manifest via .split-prev-manifest.json: %v", err)
+		}
+		if recovered.SplitReaderVersionOnDisk() != SplitReaderVersion {
+			recovered.Close()
+			t.Fatalf("expected rolled-back v5, got v%d", recovered.SplitReaderVersionOnDisk())
+		}
+		if recovered.S.Entries["ent-alpha"] == nil || recovered.S.Entries["ent-alpha"].MemberSummary == nil {
+			recovered.Close()
+			t.Fatalf("expected v5 entries/ preserved intact after rollback")
+		}
+		recovered.Close()
+		if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now); err != nil {
+			t.Fatalf("verifySplitStateStreaming after v5 crash rollback: %v", err)
+		}
+	})
+
+	t.Run("v4_dirty_memory_upgrade_abort_preserves_every_v4_file_sha256", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Now = func() time.Time { return now }
+		st.Lock()
+		seedV5ShardingSyntheticState(st)
+		if err := st.Save(); err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		st.Unlock()
+		_ = st.Close()
+		if _, err := RehydrateSplitWithOptions(dir, SplitRehydrateOptions{TargetVersion: SplitV4ReaderVersion}); err != nil {
+			t.Fatal(err)
+		}
+		beforeHashes := snapshotDirSHA256(t, dir)
+
+		// Open v4 in lazy mode, introduce dirty in-memory changes across entries/evidence/ledger/dirty-recordings,
+		// and abort MigrateToSplit at BeforeSwapHook.
+		v4, err := OpenWithOptions(dir, OpenOptions{LazyEvidence: true, LazyLedgers: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		v4.Now = func() time.Time { return now }
+		v4.Lock()
+		mut := v4.MutateEntry("ent-alpha")
+		for i := 0; i < 6; i++ {
+			mut.Evidence = append(mut.Evidence, entry.Evidence{
+				Ref: "chat/room-dirty", Day: "2026-12-10", Source: entry.SrcChat, Who: entry.WhoSelf, Quote: "dirty upgrade abort quote",
+			})
+		}
+		if v4.S.SeenSessions == nil {
+			v4.S.SeenSessions = map[string]string{}
+		}
+		v4.S.SeenSessions["chat/dirty-uncommitted"] = "2026-12-10"
+		if v4.S.DirtyRecordings == nil {
+			v4.S.DirtyRecordings = map[string]string{}
+		}
+		v4.S.DirtyRecordings["rec-dirty-abort"] = "2026-12-10"
+
+		abortErr := errors.New("injected before-swap abort")
+		_, err = v4.MigrateToSplit(SplitMigrateOptions{
+			BeforeSwapHook: func() error { return abortErr },
+		})
+		v4.Unlock()
+		if !errors.Is(err, abortErr) {
+			v4.Close()
+			t.Fatalf("expected BeforeSwapHook abort error, got %v", err)
+		}
+		// Unloaded lazy domains that were temporarily loaded for upgrade must be unloaded on failure.
+		if v4.LedgerLoaded(LedgerDomainGraph) {
+			v4.Close()
+			t.Fatalf("expected temporarily loaded lazy Graph domain to be unloaded after upgrade abort")
+		}
+		v4.Close()
+
+		afterHashes := snapshotDirSHA256(t, dir)
+		if len(beforeHashes) != len(afterHashes) {
+			t.Fatalf("aborted upgrade left/removed files: before=%d after=%d", len(beforeHashes), len(afterHashes))
+		}
+		for rel, want := range beforeHashes {
+			if got := afterHashes[rel]; got != want {
+				t.Fatalf("aborted upgrade modified pre-upgrade file %s: got=%s want=%s", rel, got, want)
+			}
+		}
+		if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now); err != nil {
+			t.Fatalf("original v4 verifySplitStateStreaming failed after upgrade abort: %v", err)
+		}
+	})
+}
+
+func TestV5EntrySharding_PartialSaveManifestFailureSelfHealsOnNextSave(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Now = func() time.Time { return now }
+	st.Lock()
+	seedV5ShardingSyntheticState(st)
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+
+	// Save #1: mutate entry so hot/ms sidecars append and advance in memory, then fail right before writeManifest.
+	injected := errors.New("injected manifest write failure")
+	st.BeforeManifestWriteHook = func() error { return injected }
+	a := st.MutateEntry("ent-alpha")
+	a.Text = "Updated text with partial save manifest failure"
+	if err := st.Save(); !errors.Is(err, injected) {
+		st.Unlock()
+		t.Fatalf("expected injected manifest write failure, got %v", err)
+	}
+
+	// Save #2: clear hook and save WITHOUT any further entry mutation; manifestStale must force manifest rewrite.
+	st.BeforeManifestWriteHook = nil
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatalf("second Save after partial failure failed: %v", err)
+	}
+	st.Unlock()
+	_ = st.Close()
+
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open after self-healed Save failed: %v", err)
+	}
+	defer reopened.Close()
+	if reopened.S.Entries["ent-alpha"].Text != "Updated text with partial save manifest failure" {
+		t.Fatalf("reopened entry text mismatch: %q", reopened.S.Entries["ent-alpha"].Text)
+	}
+	if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), now); err != nil {
+		t.Fatalf("verifySplitStateStreaming after self-healed Save: %v", err)
+	}
+}
+
+func TestV5ServeLazy_HydrateFailureFailClosedAndEnsureLazyRetries(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Now = func() time.Time { return now }
+	st.Lock()
+	seedV5ShardingSyntheticState(st)
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+	_ = st.Close()
+
+	serve, err := OpenWithOptions(dir, OpenOptions{
+		LazyEvidence:      true,
+		LazyLedgers:       true,
+		LazyMemberSummary: true,
+		SlimServeEntries:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve.Now = func() time.Time { return now }
+
+	// Temporarily hide both sidecars to simulate transient open failure (works regardless of UID).
+	hotPath := HotEntriesGenPath(dir, 1)
+	msPath := memberSummaryGenPath(dir, 1)
+	if err := os.Rename(hotPath, hotPath+".hidden"); err != nil {
+		serve.Close()
+		t.Fatal(err)
+	}
+	if err := os.Rename(msPath, msPath+".hidden"); err != nil {
+		_ = os.Rename(hotPath+".hidden", hotPath)
+		serve.Close()
+		t.Fatal(err)
+	}
+
+	// MutateEntry + Save must fail closed and must NOT delete msLazy/coldLazy keys.
+	serve.Lock()
+	mut := serve.MutateEntry("ent-alpha")
+	mut.Text = "Must not overwrite cold fields when hydration fails"
+	saveErr := serve.Save()
+	_, stillMSLazy := serve.S.msLazy["ent-alpha"]
+	_, stillColdLazy := serve.S.coldLazy["ent-alpha"]
+	serve.Unlock()
+	if saveErr == nil {
+		_ = os.Rename(hotPath+".hidden", hotPath)
+		_ = os.Rename(msPath+".hidden", msPath)
+		serve.Close()
+		t.Fatalf("expected Save() to fail closed after hydration failure")
+	}
+	if !stillMSLazy || !stillColdLazy {
+		_ = os.Rename(hotPath+".hidden", hotPath)
+		_ = os.Rename(msPath+".hidden", msPath)
+		serve.Close()
+		t.Fatalf("HydrateEntryFullLocked deleted lazy keys on read error: msLazy=%v coldLazy=%v", stillMSLazy, stillColdLazy)
+	}
+
+	// Restore sidecars: ensureLazyRLocked must NOT stay stuck on the transient error.
+	if err := os.Rename(hotPath+".hidden", hotPath); err != nil {
+		serve.Close()
+		t.Fatal(err)
+	}
+	if err := os.Rename(msPath+".hidden", msPath); err != nil {
+		serve.Close()
+		t.Fatal(err)
+	}
+	if ms := serve.S.MemberSummaryOf(serve.S.Entries["ent-alpha"]); ms == nil || ms.Overview == nil {
+		serve.Close()
+		t.Fatalf("ensureLazyRLocked remained stuck on transient error for MemberSummaryOf")
+	}
+	if act := serve.S.EntryImpactAction(serve.S.Entries["ent-alpha"]); act != "Split large diffs into focused commits" {
+		serve.Close()
+		t.Fatalf("ensureLazyRLocked remained stuck on transient error for EntryImpactAction: got %q", act)
+	}
+	serve.Lock()
+	if err := serve.ReloadFromDiskLocked(); err != nil {
+		serve.Unlock()
+		serve.Close()
+		t.Fatalf("ReloadFromDiskLocked: %v", err)
+	}
+	serve.Unlock()
+	serve.Close()
+
+	// Reopen full store and verify on-disk cold fields and MemberSummary are 100% untouched.
+	full, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer full.Close()
+	fa := full.S.Entries["ent-alpha"]
+	if fa == nil || fa.MemberSummary == nil || len(fa.ActiveDays) != 3 ||
+		fa.Impact.Action != "Split large diffs into focused commits" ||
+		fa.Seed == nil || fa.Seed.Text != "Original verbose seed text preserved for write paths" {
+		t.Fatalf("on-disk entry corrupted after failed hydration: %+v", fa)
+	}
+}
+
+func TestV5EntrySharding_DirectCompactSinglePassEncodeCount(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	st.Now = func() time.Time { return now }
+	st.Lock()
+	seedV5ShardingSyntheticState(st)
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	// Initial v2 -> v5 migration (gen == 0) must stream-encode exactly 1x per entry (no diffCtx + compactCtx 2x).
+	wantEntries := len(st.S.Entries)
+	if st.split.hot.lastEncoded != wantEntries {
+		st.Unlock()
+		t.Fatalf("initial migration hot.lastEncoded = %d, want %d (single pass)", st.split.hot.lastEncoded, wantEntries)
+	}
+	if st.split.ms.lastEncoded != 1 {
+		st.Unlock()
+		t.Fatalf("initial migration ms.lastEncoded = %d, want 1 (single pass)", st.split.ms.lastEncoded)
+	}
+
+	// Forced compaction (e.g. after scrub) must also encode 1x via compactDirectCtx.
+	st.evidenceScrubSeq.Add(1)
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	if st.split.hot.lastEncoded != wantEntries {
+		st.Unlock()
+		t.Fatalf("forced compact hot.lastEncoded = %d, want %d (single pass)", st.split.hot.lastEncoded, wantEntries)
+	}
+	if st.split.ms.lastEncoded != 1 {
+		st.Unlock()
+		t.Fatalf("forced compact ms.lastEncoded = %d, want 1 (single pass)", st.split.ms.lastEncoded)
+	}
+	st.Unlock()
+}
+
+func TestV5ServeLazy_LiveDeltaRestoreOverlayHydratesNonLiveEntry(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Now = func() time.Time { return now }
+	st.Lock()
+	seedV5ShardingSyntheticState(st)
+	st.S.Entries["ent-deleted-container"] = &entry.Entry{
+		ID:                 "ent-deleted-container",
+		Facet:              entry.Judgement,
+		Grain:              entry.Class,
+		Status:             entry.Stable,
+		Deleted:            true,
+		Text:               "Keep Orchard releases small",
+		Situation:          "When planning weekly Orchard releases",
+		Choice:             "Ship small focused batches",
+		Rejected:           "Bundling unrelated changes",
+		Why:                "Small batches isolate regressions quickly",
+		Exception:          "Emergency security hotfixes",
+		First:              "2026-12-01",
+		Last:               "2026-12-10",
+		Count:              3,
+		ActiveDays:         []string{"2026-12-01", "2026-12-05", "2026-12-10"},
+		ObservedUserWeeks:  []string{"2026-W49"},
+		ObservedSceneTypes: []string{"assistant_chat"},
+		Verdicts:           []entry.Verdict{{Mark: "wrong", By: "user", At: "2026-12-09T10:00:00Z", Note: "temporary hide"}},
+		MemberSummary: &entry.MemberSummary{
+			Overview: &entry.MemberOverviewSummary{MemberCount: 1, CoveredIDs: []string{"ent-beta"}},
+		},
+		Evidence: []entry.Evidence{
+			{Ref: "chat/room-1", Day: "2026-12-01", Source: entry.SrcChat, Who: entry.WhoSelf, Quote: "keep releases small"},
+			{Ref: "chat/room-2", Day: "2026-12-10", Source: entry.SrcChat, Who: entry.WhoSelf, Quote: "ship focused batches"},
+		},
+	}
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+	_ = st.Close()
+
+	serve, err := OpenWithOptions(dir, OpenOptions{
+		LazyEvidence:      true,
+		LazyLedgers:       true,
+		LazyMemberSummary: true,
+		SlimServeEntries:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serve.Close()
+	baseEntry := serve.S.Entries["ent-deleted-container"]
+	if baseEntry == nil || baseEntry.Situation != "" || baseEntry.Choice != "" || baseEntry.MemberSummary != nil || baseEntry.ActiveDays != nil {
+		t.Fatalf("expected non-live entry slimmed in serve mode: %+v", baseEntry)
+	}
+
+	snap := &LiveDeltaSnapshot{
+		Events: []LiveDeltaEvent{{
+			Seq:       1,
+			Kind:      LiveDeltaRestore,
+			At:        "2026-12-10T15:00:00Z",
+			TargetIDs: []string{"ent-deleted-container"},
+			MarkedBy:  "user",
+		}},
+	}
+	overlay, _, _ := ApplyLiveDeltaOverlay(serve.S, snap)
+	restored := overlay.Entries["ent-deleted-container"]
+	if restored == nil || !restored.Live() || restored.Deleted {
+		t.Fatalf("expected restored entry active in overlay: %+v", restored)
+	}
+	if restored.Situation != "When planning weekly Orchard releases" ||
+		restored.Choice != "Ship small focused batches" ||
+		restored.Rejected != "Bundling unrelated changes" ||
+		restored.Why != "Small batches isolate regressions quickly" ||
+		restored.Exception != "Emergency security hotfixes" {
+		t.Fatalf("LiveDeltaRestore overlay lost stripped non-live fields: %+v", restored)
+	}
+	if ms := overlay.MemberSummaryOf(restored); ms == nil || ms.Overview == nil || len(ms.Overview.CoveredIDs) != 1 {
+		t.Fatalf("LiveDeltaRestore overlay lost MemberSummary: %+v", ms)
+	}
+	if days := overlay.EntryActiveDays(restored); len(days) != 3 {
+		t.Fatalf("LiveDeltaRestore overlay lost ActiveDays: %v", days)
+	}
+	// Base resident entry must remain untouched.
+	if baseEntry.Situation != "" || baseEntry.MemberSummary != nil {
+		t.Fatalf("ApplyLiveDeltaOverlay mutated base resident entry")
+	}
+}
+
+func TestV5ServeLazy_SecretTombstoneScansSlimmedFields(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Now = func() time.Time { return now }
+	st.Lock()
+	seedV5ShardingSyntheticState(st)
+	synthToken := "aB9kLm2Pq7Rs4Tu8" + "Vw1Xy3Za6Bc0De5F" + "g9Hi2Jk4Mn7Op1Qr" + "6St8Uv2Wx5Yz0Ab3" + "Cd7Ef9Gh1Ij4Kl6M" + "n8OpQr"
+	st.S.Entries["ent-deleted-secret"] = &entry.Entry{
+		ID:      "ent-deleted-secret",
+		Facet:   entry.Tools,
+		Grain:   entry.Action,
+		Status:  entry.Candidate,
+		Deleted: true,
+		Text:    "Synthetic deleted tool entry",
+		Why:     "https://example.invalid/hooks/v2/" + synthToken,
+		First:   "2026-12-01",
+		Last:    "2026-12-01",
+		Count:   1,
+	}
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+	_ = st.Close()
+
+	serve, err := OpenWithOptions(dir, OpenOptions{
+		LazyEvidence:      true,
+		LazyLedgers:       true,
+		LazyMemberSummary: true,
+		SlimServeEntries:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serve.Close()
+	if serve.S.Entries["ent-deleted-secret"].Why != "" {
+		t.Fatalf("expected deleted entry Why stripped in serve mode")
+	}
+	rep, err := serve.RedactExistingSecrets(now, true)
+	if err != nil {
+		t.Fatalf("RedactExistingSecrets: %v", err)
+	}
+	if rep.EntryPayloadHits < 1 {
+		t.Fatalf("expected RedactExistingSecrets to detect secret in serve-slimmed Why field, got hits=%d", rep.EntryPayloadHits)
 	}
 }

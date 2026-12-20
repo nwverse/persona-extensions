@@ -343,12 +343,13 @@ type hotEntrySeen struct {
 }
 
 type hotEntriesDiff struct {
-	lines    [][]byte
-	sums     map[string][32]byte
-	seen     map[string]hotEntrySeen
-	replaced int
-	dels     int
-	encoded  int
+	lines       [][]byte
+	sums        map[string][32]byte
+	seen        map[string]hotEntrySeen
+	replaced    int
+	dels        int
+	encoded     int
+	mustCompact bool
 }
 
 type hotEntriesSidecar struct {
@@ -584,6 +585,26 @@ func (hs *hotEntriesSidecar) diffCtx(
 		}
 	}
 	sort.Strings(ids)
+	if hs.gen == 0 {
+		d.mustCompact = true
+	}
+	var (
+		linesCount int
+		linesBytes int64
+	)
+	recordLine := func(line []byte) {
+		linesCount++
+		linesBytes += int64(len(line))
+		if d.mustCompact {
+			return
+		}
+		if hs.wouldCompact(d.replaced, d.dels, linesCount, linesBytes) {
+			d.mustCompact = true
+			d.lines = nil
+			return
+		}
+		d.lines = append(d.lines, line)
+	}
 	for i, id := range ids {
 		if i&0xff == 0 {
 			if err := ctxErr(ctx); err != nil {
@@ -598,13 +619,13 @@ func (hs *hotEntriesSidecar) diffCtx(
 				d.sums[id] = old
 				continue
 			}
-			// Fallback if sums lacked id: read full record from disk.
+			// Fallback if sums lacked id: read full record from disk; fail closed if unavailable.
 			diskE, ok, err := hs.lookupNoCount(id)
 			if err != nil {
 				return nil, fmt.Errorf("hot entries sidecar: lazy read %s: %w", id, err)
 			}
 			if !ok || diskE == nil {
-				diskE = e
+				return nil, fmt.Errorf("hot entries sidecar: missing slimmed entry %s on disk", id)
 			}
 			line, err := encodeHotEntryLine(&hotEntryEncodeRecord{ID: id, Entry: persistHotEntryView(diskE, evLazy)})
 			if err != nil {
@@ -613,7 +634,7 @@ func (hs *hotEntriesSidecar) diffCtx(
 			d.encoded++
 			hs.lastEncoded = d.encoded
 			d.sums[id] = sha256.Sum256(line)
-			d.lines = append(d.lines, line)
+			recordLine(line)
 			continue
 		}
 		evCnt, evExt := effectiveEvidenceState(e, evLazy)
@@ -643,7 +664,7 @@ func (hs *hotEntriesSidecar) diffCtx(
 		} else if ok {
 			d.replaced++
 		}
-		d.lines = append(d.lines, line)
+		recordLine(line)
 	}
 	var gone []string
 	for id := range hs.sums {
@@ -658,31 +679,41 @@ func (hs *hotEntriesSidecar) diffCtx(
 				return nil, err
 			}
 		}
+		d.replaced++
+		d.dels++
+		if d.mustCompact {
+			continue
+		}
 		line, err := encodeHotEntryLine(&hotEntryEncodeRecord{ID: id, Del: true})
 		if err != nil {
 			return nil, err
 		}
-		d.lines = append(d.lines, line)
-		d.replaced++
-		d.dels++
+		recordLine(line)
 	}
 	return d, nil
 }
 
-func (hs *hotEntriesSidecar) needsCompaction(d *hotEntriesDiff) bool {
+func (hs *hotEntriesSidecar) wouldCompact(replaced, dels, addLines int, addBytes int64) bool {
 	if hs.gen == 0 {
 		return true
 	}
-	garbage := hs.garbage + d.replaced + d.dels
-	if garbage >= entryCompactMinGarbage && garbage*2 > hs.records+len(d.lines) {
+	garbage := hs.garbage + replaced + dels
+	if garbage >= entryCompactMinGarbage && garbage*2 > hs.records+addLines {
+		return true
+	}
+	tail := hs.size - hs.sortedBytes + addBytes
+	return tail >= entryCompactTailBytes && tail > hs.sortedBytes
+}
+
+func (hs *hotEntriesSidecar) needsCompaction(d *hotEntriesDiff) bool {
+	if d.mustCompact || hs.gen == 0 {
 		return true
 	}
 	var add int64
 	for _, l := range d.lines {
 		add += int64(len(l))
 	}
-	tail := hs.size - hs.sortedBytes + add
-	return tail >= entryCompactTailBytes && tail > hs.sortedBytes
+	return hs.wouldCompact(d.replaced, d.dels, len(d.lines), add)
 }
 
 func (hs *hotEntriesSidecar) applyCtx(
@@ -696,7 +727,7 @@ func (hs *hotEntriesSidecar) applyCtx(
 	if err := ctxErr(ctx); err != nil {
 		return err
 	}
-	if !force && len(d.lines) == 0 && hs.gen > 0 {
+	if !force && !d.mustCompact && len(d.lines) == 0 && hs.gen > 0 {
 		hs.seen = d.seen
 		return nil
 	}
@@ -759,12 +790,36 @@ func (hs *hotEntriesSidecar) applyCtx(
 	return nil
 }
 
+// compactDirectCtx streams every live entry directly to a new sorted generation + EKIX index
+// in a single pass with zero intermediate d.lines buffering and 1x serialization.
+func (hs *hotEntriesSidecar) compactDirectCtx(
+	ctx context.Context,
+	entries map[string]*entry.Entry,
+	frozen uint64,
+	evLazy map[string]lazyEvidenceMeta,
+	coldLazy map[string]coldLazyMeta,
+) error {
+	return hs.compactStreamCtx(ctx, entries, nil, frozen, evLazy, coldLazy, true)
+}
+
 func (hs *hotEntriesSidecar) compactCtx(
 	ctx context.Context,
 	entries map[string]*entry.Entry,
 	sums map[string][32]byte,
 	evLazy map[string]lazyEvidenceMeta,
 	coldLazy map[string]coldLazyMeta,
+) error {
+	return hs.compactStreamCtx(ctx, entries, sums, 0, evLazy, coldLazy, false)
+}
+
+func (hs *hotEntriesSidecar) compactStreamCtx(
+	ctx context.Context,
+	entries map[string]*entry.Entry,
+	sums map[string][32]byte,
+	frozen uint64,
+	evLazy map[string]lazyEvidenceMeta,
+	coldLazy map[string]coldLazyMeta,
+	buildSeen bool,
 ) error {
 	if err := ctxErr(ctx); err != nil {
 		return err
@@ -773,20 +828,39 @@ func (hs *hotEntriesSidecar) compactCtx(
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	ids := make([]string, 0, len(sums))
+	var ids []string
 	hasLazy := false
-	for id := range sums {
-		ids = append(ids, id)
-		if !hasLazy {
-			if _, slim := entryIsColdLazy(entries[id], coldLazy); slim {
-				hasLazy = true
+	if sums != nil {
+		ids = make([]string, 0, len(sums))
+		for id := range sums {
+			ids = append(ids, id)
+			if !hasLazy {
+				if _, slim := entryIsColdLazy(entries[id], coldLazy); slim {
+					hasLazy = true
+				}
+			}
+		}
+	} else {
+		ids = make([]string, 0, len(entries))
+		for id, e := range entries {
+			if e == nil || id == "" {
+				continue
+			}
+			ids = append(ids, id)
+			if !hasLazy {
+				if _, slim := entryIsColdLazy(e, coldLazy); slim {
+					hasLazy = true
+				}
 			}
 		}
 	}
 	sort.Strings(ids)
 
 	var prevCur *rawSidecarCursor
-	if hasLazy && hs.gen > 0 {
+	if hasLazy {
+		if hs.gen <= 0 {
+			return errors.New("hot entries sidecar: cannot compact slimmed entries without a previous generation")
+		}
 		var cerr error
 		prevCur, cerr = openRawSidecarCursor(hotEntriesGenPath(hs.dataDir, hs.gen), hs.sortedBytes, hs.size)
 		if cerr != nil {
@@ -807,7 +881,12 @@ func (hs *hotEntriesSidecar) compactCtx(
 	h := sha256.New()
 	recs := make([]coldEntriesIndexRecord, 0, len(ids))
 	newSums := make(map[string][32]byte, len(ids))
+	var newSeen map[string]hotEntrySeen
+	if buildSeen && frozen > 0 {
+		newSeen = make(map[string]hotEntrySeen, len(ids))
+	}
 	var off int64
+	encoded := 0
 
 	for i, id := range ids {
 		if i&0xff == 0 {
@@ -821,22 +900,32 @@ func (hs *hotEntriesSidecar) compactCtx(
 			continue
 		}
 		var line []byte
-		if _, slim := entryIsColdLazy(e, coldLazy); slim && prevCur != nil {
+		if _, slim := entryIsColdLazy(e, coldLazy); slim {
+			if prevCur == nil {
+				_ = tmp.Close()
+				return fmt.Errorf("hot entries sidecar: compact lazy %s: missing previous generation cursor", id)
+			}
 			raw, ok, lerr := prevCur.lookupRaw(id)
 			if lerr != nil {
 				_ = tmp.Close()
 				return fmt.Errorf("hot entries sidecar: compact lazy %s: %w", id, lerr)
 			}
-			if ok && len(raw) > 0 {
-				line = raw
+			if !ok || len(raw) == 0 {
+				_ = tmp.Close()
+				return fmt.Errorf("hot entries sidecar: compact lazy %s: record missing on disk", id)
 			}
-		}
-		if len(line) == 0 {
+			line = raw
+		} else {
 			var eerr error
 			line, eerr = encodeHotEntryLine(&hotEntryEncodeRecord{ID: id, Entry: persistHotEntryView(e, evLazy)})
 			if eerr != nil {
 				_ = tmp.Close()
 				return eerr
+			}
+			encoded++
+			if newSeen != nil && e.Gen() <= frozen {
+				evCnt, evExt := effectiveEvidenceState(e, evLazy)
+				newSeen[id] = hotEntrySeen{e: e, evCnt: evCnt, evExt: evExt}
 			}
 		}
 		if _, err := bw.Write(line); err != nil {
@@ -887,6 +976,13 @@ func (hs *hotEntriesSidecar) compactCtx(
 	hs.records = len(recs)
 	hs.garbage = 0
 	hs.sums = newSums
+	if buildSeen {
+		hs.seen = newSeen
+		hs.diffs = 0
+		hs.lastEncoded = encoded
+	} else {
+		hs.lastEncoded += encoded
+	}
 	hs.lazyReset()
 	hs.ioMu.Unlock()
 	return nil
@@ -908,32 +1004,32 @@ func (hs *hotEntriesSidecar) ensureLazyRLocked() error {
 	hs.lazyMu.Lock()
 	defer hs.lazyMu.Unlock()
 	if hs.lazyReady {
-		return hs.lazyErr
+		return nil
 	}
-	hs.lazyReady = true
-	hs.tail = map[string]entryTailLoc{}
-
 	dataPath := hotEntriesGenPath(hs.dataDir, hs.gen)
 	df, err := os.Open(dataPath)
 	if err != nil {
-		hs.lazyErr = err
 		return err
 	}
-	hs.dataFile = df
 
+	var (
+		idxf   *os.File
+		blocks []coldEntriesIndexBlock
+	)
 	if hs.sortedBytes > 0 {
 		expectedIdx := int64(-1)
 		if hs.indexBytes > 0 {
 			expectedIdx = hs.indexBytes
 		}
-		if idxf, blocks, ierr := openSparseEntriesIndexPath(hotEntriesIdxPath(hs.dataDir, hs.gen), expectedIdx); ierr == nil {
-			hs.idxFile = idxf
-			hs.blocks = blocks
+		if f, blks, ierr := openSparseEntriesIndexPath(hotEntriesIdxPath(hs.dataDir, hs.gen), expectedIdx); ierr == nil {
+			idxf = f
+			blocks = blks
 		}
 	}
 
+	tail := map[string]entryTailLoc{}
 	scanStart := hs.sortedBytes
-	if hs.idxFile == nil && hs.sortedBytes > 0 {
+	if idxf == nil && hs.sortedBytes > 0 {
 		// Index unavailable or corrupt: scan the whole committed file into tail so lookups remain lossless.
 		scanStart = 0
 	}
@@ -948,15 +1044,28 @@ func (hs *hotEntriesSidecar) ensureLazyRLocked() error {
 					Del bool   `json:"del"`
 				}
 				if err := json.Unmarshal(line, &head); err == nil && head.ID != "" {
-					hs.tail[head.ID] = entryTailLoc{off: off, length: len(line), del: head.Del}
+					tail[head.ID] = entryTailLoc{off: off, length: len(line), del: head.Del}
 				}
 				off += int64(len(line))
 			}
 			if rerr != nil {
+				if !errors.Is(rerr, io.EOF) {
+					_ = df.Close()
+					if idxf != nil {
+						_ = idxf.Close()
+					}
+					return rerr
+				}
 				break
 			}
 		}
 	}
+	hs.dataFile = df
+	hs.idxFile = idxf
+	hs.blocks = blocks
+	hs.tail = tail
+	hs.lazyErr = nil
+	hs.lazyReady = true
 	return nil
 }
 
@@ -1051,12 +1160,13 @@ type memberSummarySeen struct {
 }
 
 type memberSummaryDiff struct {
-	lines    [][]byte
-	sums     map[string][32]byte
-	seen     map[string]memberSummarySeen
-	replaced int
-	dels     int
-	encoded  int
+	lines       [][]byte
+	sums        map[string][32]byte
+	seen        map[string]memberSummarySeen
+	replaced    int
+	dels        int
+	encoded     int
+	mustCompact bool
 }
 
 type memberSummarySidecar struct {
@@ -1281,6 +1391,26 @@ func (ms *memberSummarySidecar) diffCtx(
 		}
 	}
 	sort.Strings(ids)
+	if ms.gen == 0 {
+		d.mustCompact = true
+	}
+	var (
+		linesCount int
+		linesBytes int64
+	)
+	recordLine := func(line []byte) {
+		linesCount++
+		linesBytes += int64(len(line))
+		if d.mustCompact {
+			return
+		}
+		if ms.wouldCompact(d.replaced, d.dels, linesCount, linesBytes) {
+			d.mustCompact = true
+			d.lines = nil
+			return
+		}
+		d.lines = append(d.lines, line)
+	}
 	for i, id := range ids {
 		if i&0xff == 0 {
 			if err := ctxErr(ctx); err != nil {
@@ -1299,7 +1429,7 @@ func (ms *memberSummarySidecar) diffCtx(
 				return nil, fmt.Errorf("member summary sidecar: lazy read %s: %w", id, err)
 			}
 			if !ok || got == nil {
-				continue
+				return nil, fmt.Errorf("member summary sidecar: missing lazy summary %s on disk", id)
 			}
 			line, err := encodeMemberSummaryLine(&memberSummaryRecord{ID: id, MS: got})
 			if err != nil {
@@ -1308,7 +1438,7 @@ func (ms *memberSummarySidecar) diffCtx(
 			d.encoded++
 			ms.lastEncoded = d.encoded
 			d.sums[id] = sha256.Sum256(line)
-			d.lines = append(d.lines, line)
+			recordLine(line)
 			continue
 		}
 		if e.MemberSummary == nil {
@@ -1340,7 +1470,7 @@ func (ms *memberSummarySidecar) diffCtx(
 		} else if ok {
 			d.replaced++
 		}
-		d.lines = append(d.lines, line)
+		recordLine(line)
 	}
 	var gone []string
 	for id := range ms.sums {
@@ -1355,31 +1485,41 @@ func (ms *memberSummarySidecar) diffCtx(
 				return nil, err
 			}
 		}
+		d.replaced++
+		d.dels++
+		if d.mustCompact {
+			continue
+		}
 		line, err := encodeMemberSummaryLine(&memberSummaryRecord{ID: id, Del: true})
 		if err != nil {
 			return nil, err
 		}
-		d.lines = append(d.lines, line)
-		d.replaced++
-		d.dels++
+		recordLine(line)
 	}
 	return d, nil
 }
 
-func (ms *memberSummarySidecar) needsCompaction(d *memberSummaryDiff) bool {
+func (ms *memberSummarySidecar) wouldCompact(replaced, dels, addLines int, addBytes int64) bool {
 	if ms.gen == 0 {
 		return true
 	}
-	garbage := ms.garbage + d.replaced + d.dels
-	if garbage >= entryCompactMinGarbage && garbage*2 > ms.records+len(d.lines) {
+	garbage := ms.garbage + replaced + dels
+	if garbage >= entryCompactMinGarbage && garbage*2 > ms.records+addLines {
+		return true
+	}
+	tail := ms.size - ms.sortedBytes + addBytes
+	return tail >= entryCompactTailBytes && tail > ms.sortedBytes
+}
+
+func (ms *memberSummarySidecar) needsCompaction(d *memberSummaryDiff) bool {
+	if d.mustCompact || ms.gen == 0 {
 		return true
 	}
 	var add int64
 	for _, l := range d.lines {
 		add += int64(len(l))
 	}
-	tail := ms.size - ms.sortedBytes + add
-	return tail >= entryCompactTailBytes && tail > ms.sortedBytes
+	return ms.wouldCompact(d.replaced, d.dels, len(d.lines), add)
 }
 
 func (ms *memberSummarySidecar) applyCtx(
@@ -1392,7 +1532,7 @@ func (ms *memberSummarySidecar) applyCtx(
 	if err := ctxErr(ctx); err != nil {
 		return err
 	}
-	if !force && len(d.lines) == 0 && ms.gen > 0 {
+	if !force && !d.mustCompact && len(d.lines) == 0 && ms.gen > 0 {
 		ms.seen = d.seen
 		return nil
 	}
@@ -1455,11 +1595,33 @@ func (ms *memberSummarySidecar) applyCtx(
 	return nil
 }
 
+// compactDirectCtx streams every live MemberSummary directly to a new sorted generation + EKIX index
+// in a single pass with zero intermediate d.lines buffering and 1x serialization.
+func (ms *memberSummarySidecar) compactDirectCtx(
+	ctx context.Context,
+	entries map[string]*entry.Entry,
+	frozen uint64,
+	msLazy map[string]msLazyMeta,
+) error {
+	return ms.compactStreamCtx(ctx, entries, nil, frozen, msLazy, true)
+}
+
 func (ms *memberSummarySidecar) compactCtx(
 	ctx context.Context,
 	entries map[string]*entry.Entry,
 	sums map[string][32]byte,
 	msLazy map[string]msLazyMeta,
+) error {
+	return ms.compactStreamCtx(ctx, entries, sums, 0, msLazy, false)
+}
+
+func (ms *memberSummarySidecar) compactStreamCtx(
+	ctx context.Context,
+	entries map[string]*entry.Entry,
+	sums map[string][32]byte,
+	frozen uint64,
+	msLazy map[string]msLazyMeta,
+	buildSeen bool,
 ) error {
 	if err := ctxErr(ctx); err != nil {
 		return err
@@ -1468,12 +1630,30 @@ func (ms *memberSummarySidecar) compactCtx(
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	ids := make([]string, 0, len(sums))
+	var ids []string
 	hasLazy := false
-	for id := range sums {
-		ids = append(ids, id)
-		if !hasLazy {
-			if _, lazy := entryIsMSLazy(entries[id], msLazy); lazy {
+	if sums != nil {
+		ids = make([]string, 0, len(sums))
+		for id := range sums {
+			ids = append(ids, id)
+			if !hasLazy {
+				if _, lazy := entryIsMSLazy(entries[id], msLazy); lazy {
+					hasLazy = true
+				}
+			}
+		}
+	} else {
+		ids = make([]string, 0, len(entries))
+		for id, e := range entries {
+			if e == nil || id == "" {
+				continue
+			}
+			_, lazy := entryIsMSLazy(e, msLazy)
+			if !lazy && e.MemberSummary == nil {
+				continue
+			}
+			ids = append(ids, id)
+			if lazy {
 				hasLazy = true
 			}
 		}
@@ -1481,7 +1661,10 @@ func (ms *memberSummarySidecar) compactCtx(
 	sort.Strings(ids)
 
 	var prevCur *rawSidecarCursor
-	if hasLazy && ms.gen > 0 {
+	if hasLazy {
+		if ms.gen <= 0 {
+			return errors.New("member summary sidecar: cannot compact lazy summaries without a previous generation")
+		}
 		var cerr error
 		prevCur, cerr = openRawSidecarCursor(memberSummaryGenPath(ms.dataDir, ms.gen), ms.sortedBytes, ms.size)
 		if cerr != nil {
@@ -1502,7 +1685,12 @@ func (ms *memberSummarySidecar) compactCtx(
 	h := sha256.New()
 	recs := make([]coldEntriesIndexRecord, 0, len(ids))
 	newSums := make(map[string][32]byte, len(ids))
+	var newSeen map[string]memberSummarySeen
+	if buildSeen && frozen > 0 {
+		newSeen = make(map[string]memberSummarySeen, len(ids))
+	}
 	var off int64
+	encoded := 0
 
 	for i, id := range ids {
 		if i&0xff == 0 {
@@ -1516,17 +1704,22 @@ func (ms *memberSummarySidecar) compactCtx(
 			continue
 		}
 		var line []byte
-		if _, lazy := entryIsMSLazy(e, msLazy); lazy && prevCur != nil {
+		if _, lazy := entryIsMSLazy(e, msLazy); lazy {
+			if prevCur == nil {
+				_ = tmp.Close()
+				return fmt.Errorf("member summary sidecar: compact lazy %s: missing previous generation cursor", id)
+			}
 			raw, ok, lerr := prevCur.lookupRaw(id)
 			if lerr != nil {
 				_ = tmp.Close()
 				return fmt.Errorf("member summary sidecar: compact lazy %s: %w", id, lerr)
 			}
-			if ok && len(raw) > 0 {
-				line = raw
+			if !ok || len(raw) == 0 {
+				_ = tmp.Close()
+				return fmt.Errorf("member summary sidecar: compact lazy %s: record missing on disk", id)
 			}
-		}
-		if len(line) == 0 {
+			line = raw
+		} else {
 			if e.MemberSummary == nil {
 				continue
 			}
@@ -1535,6 +1728,10 @@ func (ms *memberSummarySidecar) compactCtx(
 			if eerr != nil {
 				_ = tmp.Close()
 				return eerr
+			}
+			encoded++
+			if newSeen != nil && e.Gen() <= frozen {
+				newSeen[id] = memberSummarySeen{e: e, ms: e.MemberSummary}
 			}
 		}
 		if _, err := bw.Write(line); err != nil {
@@ -1585,6 +1782,13 @@ func (ms *memberSummarySidecar) compactCtx(
 	ms.records = len(recs)
 	ms.garbage = 0
 	ms.sums = newSums
+	if buildSeen {
+		ms.seen = newSeen
+		ms.diffs = 0
+		ms.lastEncoded = encoded
+	} else {
+		ms.lastEncoded += encoded
+	}
 	ms.lazyReset()
 	ms.ioMu.Unlock()
 	return nil
@@ -1606,32 +1810,32 @@ func (ms *memberSummarySidecar) ensureLazyRLocked() error {
 	ms.lazyMu.Lock()
 	defer ms.lazyMu.Unlock()
 	if ms.lazyReady {
-		return ms.lazyErr
+		return nil
 	}
-	ms.lazyReady = true
-	ms.tail = map[string]entryTailLoc{}
-
 	dataPath := memberSummaryGenPath(ms.dataDir, ms.gen)
 	df, err := os.Open(dataPath)
 	if err != nil {
-		ms.lazyErr = err
 		return err
 	}
-	ms.dataFile = df
 
+	var (
+		idxf   *os.File
+		blocks []coldEntriesIndexBlock
+	)
 	if ms.sortedBytes > 0 {
 		expectedIdx := int64(-1)
 		if ms.indexBytes > 0 {
 			expectedIdx = ms.indexBytes
 		}
-		if idxf, blocks, ierr := openSparseEntriesIndexPath(memberSummaryIdxPath(ms.dataDir, ms.gen), expectedIdx); ierr == nil {
-			ms.idxFile = idxf
-			ms.blocks = blocks
+		if f, blks, ierr := openSparseEntriesIndexPath(memberSummaryIdxPath(ms.dataDir, ms.gen), expectedIdx); ierr == nil {
+			idxf = f
+			blocks = blks
 		}
 	}
 
+	tail := map[string]entryTailLoc{}
 	scanStart := ms.sortedBytes
-	if ms.idxFile == nil && ms.sortedBytes > 0 {
+	if idxf == nil && ms.sortedBytes > 0 {
 		scanStart = 0
 	}
 	if ms.size > scanStart {
@@ -1645,15 +1849,28 @@ func (ms *memberSummarySidecar) ensureLazyRLocked() error {
 					Del bool   `json:"del"`
 				}
 				if err := json.Unmarshal(line, &head); err == nil && head.ID != "" {
-					ms.tail[head.ID] = entryTailLoc{off: off, length: len(line), del: head.Del}
+					tail[head.ID] = entryTailLoc{off: off, length: len(line), del: head.Del}
 				}
 				off += int64(len(line))
 			}
 			if rerr != nil {
+				if !errors.Is(rerr, io.EOF) {
+					_ = df.Close()
+					if idxf != nil {
+						_ = idxf.Close()
+					}
+					return rerr
+				}
 				break
 			}
 		}
 	}
+	ms.dataFile = df
+	ms.idxFile = idxf
+	ms.blocks = blocks
+	ms.tail = tail
+	ms.lazyErr = nil
+	ms.lazyReady = true
 	return nil
 }
 

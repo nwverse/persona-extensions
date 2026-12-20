@@ -323,6 +323,7 @@ func (s *Store) ReloadFromDiskLocked() error {
 	s.txnActive.Store(false)
 	s.saveMu.Unlock()
 	s.pendingDehydrateEntries = nil
+	s.hydrateErr = nil
 	s.ledgerMu.Lock()
 	s.ledgerSlots = fresh.ledgerSlots
 	s.ledgerMu.Unlock()

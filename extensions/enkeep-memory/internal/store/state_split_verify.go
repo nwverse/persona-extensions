@@ -25,6 +25,7 @@ type splitVerifyOptions struct {
 	expectedReportSums map[string]string
 	allowDirtyAdvance  bool
 	manifestPath       string
+	stagedFiles        map[string]string
 }
 
 var errSplitDirtyManifestMismatch = errors.New("state split: dirty recordings manifest mismatch")
@@ -439,7 +440,11 @@ func skipJSONMapStream(dec *json.Decoder, ctx context.Context) error {
 
 func verifySplitLedgersStreaming(dir string, man *SplitManifest, now time.Time, coreReaderVersion int, coreDirty map[string]string, coreInline *State, fp *SplitFingerprint, opts splitVerifyOptions) error {
 	readChecked := func(rel string) ([]byte, error) {
-		raw, err := os.ReadFile(splitPath(dir, rel))
+		p := splitPath(dir, rel)
+		if staged, ok := opts.stagedFiles[rel]; ok && staged != "" {
+			p = staged
+		}
+		raw, err := os.ReadFile(p)
 		if err != nil {
 			return nil, fmt.Errorf("state split: %s: %w", rel, err)
 		}
@@ -591,7 +596,11 @@ func verifySplitLedgersStreaming(dir string, man *SplitManifest, now time.Time, 
 		return err
 	}
 	dirtySt := &State{DirtyRecordings: coreDirty}
-	rawDirty, err := mergeDirtyRecordingsFile(dir, dirtySt)
+	dirtyPath := splitPath(dir, LedgerDirtyRecordingsFile)
+	if staged, ok := opts.stagedFiles[LedgerDirtyRecordingsFile]; ok && staged != "" {
+		dirtyPath = staged
+	}
+	rawDirty, err := mergeDirtyRecordingsFilePath(dirtyPath, dirtySt)
 	if err != nil {
 		return err
 	}

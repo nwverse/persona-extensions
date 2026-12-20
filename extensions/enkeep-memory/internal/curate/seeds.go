@@ -357,7 +357,8 @@ func (c *Curator) ImportSeeds(ctx context.Context, f SeedFormat, apply bool, wai
 		isHyp := x.trustLevel == entry.SeedTrustHypothesis
 		// The same item imported before: updated when its text changed at the source.
 		if old := seedEntry(s, f.Source, it.ID); old != nil {
-			if old.Seed.Text == it.Text {
+			hydratedOld := s.HydrateEntryView(old)
+			if hydratedOld.Seed != nil && hydratedOld.Seed.Text == it.Text {
 				r.Same++
 				ruleID := old.LedgerRef
 				if apply {

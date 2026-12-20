@@ -673,10 +673,11 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 		}
 		addDay(item.First)
 		addDay(item.Last)
-		for _, w := range item.ObservedUserWeeks {
+		obsWeeks, obsScenes := st.EntryObservedProvenance(item)
+		for _, w := range obsWeeks {
 			addWeek(w)
 		}
-		for _, sc := range item.ObservedSceneTypes {
+		for _, sc := range obsScenes {
 			addScene(sc)
 		}
 		for _, ev := range st.EntryEvidence(item) {

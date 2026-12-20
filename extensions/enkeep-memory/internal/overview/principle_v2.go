@@ -632,7 +632,7 @@ func (r *Runner) synthesizePrincipleV2(ctx context.Context, st *store.State, s *
 				local[id] = c.e.ID
 				var dim, hint, princ string
 				if c.e.Leverage != nil {
-					dim, hint, princ = c.e.Leverage.Dimension, c.e.Leverage.Hint, clip(c.e.Leverage.Principle, 100)
+					dim, hint, princ = c.e.Leverage.Dimension, st.EntryLeverageHint(c.e), clip(c.e.Leverage.Principle, 100)
 				}
 				in.Items = append(in.Items, synthItem{
 					ID: id, Cluster: cl.label, Text: clip(c.e.Shown(), 160), Situation: clip(c.e.Situation, 80),

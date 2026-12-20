@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -292,6 +293,31 @@ type evidenceSidecar struct {
 
 func newEvidenceSidecar(dataDir string) *evidenceSidecar {
 	return &evidenceSidecar{dataDir: dataDir, sums: map[string][32]byte{}}
+}
+
+// cloneForUpgrade creates an independent writer-side copy of es so an upgrade attempt can diff or
+// build a new generation without mutating or overwriting prevRT.ev before the swap commits.
+func (es *evidenceSidecar) cloneForUpgrade() *evidenceSidecar {
+	if es == nil {
+		return nil
+	}
+	cp := &evidenceSidecar{
+		dataDir:       es.dataDir,
+		gen:           es.gen,
+		size:          es.size,
+		sortedBytes:   es.sortedBytes,
+		sortedRecords: es.sortedRecords,
+		sortedSHA:     es.sortedSHA,
+		records:       es.records,
+		garbage:       es.garbage,
+		sums:          maps.Clone(es.sums),
+		seen:          maps.Clone(es.seen),
+		diffs:         es.diffs,
+	}
+	if cp.sums == nil {
+		cp.sums = map[string][32]byte{}
+	}
+	return cp
 }
 
 // ReadCount returns how many lazy on-disk evidence lookups were made.

@@ -774,6 +774,13 @@ type Store struct {
 	msLazyGen               uint64
 	coldLazyGen             uint64
 	pendingDehydrateEntries map[string]*entry.Entry
+	// hydrateErr records a failed serve-mode entry hydration (guarded by mu); while non-nil,
+	// prepareSaveLocked fails closed so slimmed in-memory entries cannot overwrite persisted
+	// cold fields or emit false MemberSummary tombstones. Cleared by ReloadFromDiskLocked.
+	hydrateErr error
+	// BeforeManifestWriteHook, when set (tests only), runs inside writeManifestPath right
+	// before split-manifest.json is atomically written so tests can inject partial-save failures.
+	BeforeManifestWriteHook func() error
 	ledgerMu                sync.Mutex
 	ledgerSlots             map[LedgerDomain]*ledgerSlot
 	ledgerDirtySeq          uint64
@@ -957,6 +964,9 @@ func (s *Store) loadStateLocked() error {
 		}
 		if closeErr != nil {
 			return closeErr
+		}
+		if err := recoverPrevSplitManifest(dir, s.S); err != nil {
+			return err
 		}
 		if err := checkStateReaderVersion(dir, s.S); err != nil {
 			return err

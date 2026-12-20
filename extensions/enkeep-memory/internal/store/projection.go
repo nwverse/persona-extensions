@@ -463,6 +463,7 @@ func (s *Store) MutateEntry(id string) *entry.Entry {
 	cp := e.Clone()
 	cp.SetGen(s.publishedGen + 1)
 	s.S.Entries[id] = cp
+	s.propagateEntryLazyPtrLocked(id, e, cp)
 	return cp
 }
 

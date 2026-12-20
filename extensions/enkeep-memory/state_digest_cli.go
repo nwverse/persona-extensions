@@ -1067,7 +1067,7 @@ func scanSplitHotEntries(path string, committedBytes int64, dg *stateDigest) err
 	}
 	defer f.Close()
 	var r io.Reader = f
-	if committedBytes > 0 {
+	if committedBytes >= 0 {
 		r = io.LimitReader(f, committedBytes)
 	}
 	br := bufio.NewReaderSize(r, stateDigestReadBufBytes)

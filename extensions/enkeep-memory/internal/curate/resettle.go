@@ -69,6 +69,9 @@ func (c *Curator) ResettleWithin(today string, apply bool, wait time.Duration) (
 		return ResettleReport{}, lerr
 	}
 	defer releaseLedgers()
+	if err := c.St.HydrateAllEntriesLocked(); err != nil {
+		return ResettleReport{}, err
+	}
 	r := ResettleReport{AsOf: today, Applied: apply, ActiveDays: len(c.St.S.ActiveDays)}
 	r.Before, r.StableBefore = statusCounts(c.St.S)
 	before := map[string]entry.Status{}
@@ -171,7 +174,7 @@ func emptyActiveDays(s *store.State) []string {
 	}
 	seen := map[string]bool{}
 	for _, e := range s.Entries {
-		for _, d := range e.ActiveDays {
+		for _, d := range s.EntryActiveDays(e) {
 			seen[d] = true
 		}
 		for _, ev := range s.EntryEvidence(e) {

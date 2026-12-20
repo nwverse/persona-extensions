@@ -13,6 +13,7 @@ package store
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -61,6 +62,9 @@ func (s *Store) nowTime() time.Time {
 // themselves are frozen by advancing the copy-on-write generation) and every other field is encoded now. Call it
 // with the store's lock held.
 func (s *Store) prepareSaveLocked(detach bool) (*SaveSnapshot, error) {
+	if s.hydrateErr != nil {
+		return nil, fmt.Errorf("store: save blocked after entry hydration failure: %w", s.hydrateErr)
+	}
 	s.reconcileDirtyColdClaimsLocked()
 	if err := s.FlushEvents(); err != nil {
 		return nil, err
@@ -208,9 +212,30 @@ func (s *Store) writeSnapshotSaveMuLocked(p *SaveSnapshot) error {
 	if s.SaveWriteHook != nil {
 		s.SaveWriteHook()
 	}
-	var mark *splitCoreMark
+	var (
+		mark         *splitCoreMark
+		crossVersion bool
+		prevMan      *SplitManifest
+		prevManPath  string
+		manPath      string
+	)
 	if p.split != nil {
+		if p.split.man != nil && p.split.man.MinReaderVersion != SplitReaderVersion {
+			crossVersion = true
+			manCopy := *p.split.man
+			prevMan = &manCopy
+			manPath = filepath.Join(s.Dir, SplitManifestName)
+			prevManPath = filepath.Join(s.Dir, splitPrevManifestName)
+			if err := backupSplitPrevManifest(s.Dir); err != nil {
+				return fmt.Errorf("state split: backup previous manifest: %w", err)
+			}
+		}
 		if err := p.split.writeSidecars(p, false); err != nil {
+			if crossVersion {
+				if rerr := restoreSplitPrevManifest(s.Dir); rerr == nil && prevMan != nil {
+					p.split.man = prevMan
+				}
+			}
 			return err
 		}
 		ev := p.split.ev
@@ -258,7 +283,16 @@ func (s *Store) writeSnapshotSaveMuLocked(p *SaveSnapshot) error {
 		return encodeStateClose(e, &comma, mark)
 	})
 	if err != nil {
+		if crossVersion && manPath != "" && prevManPath != "" {
+			if rerr := restoreSplitPrevManifest(s.Dir); rerr == nil && prevMan != nil {
+				p.split.man = prevMan
+			}
+		}
 		return err
+	}
+	if crossVersion && prevManPath != "" {
+		_ = os.Remove(prevManPath)
+		_ = SyncDir(s.Dir)
 	}
 	p.written = true
 	p.committed = true
