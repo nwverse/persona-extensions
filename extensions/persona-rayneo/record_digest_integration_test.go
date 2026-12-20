@@ -1125,7 +1125,7 @@ func TestRecordDigestIntegrationManifestDisclosureAndGates(t *testing.T) {
 	if err := json.Unmarshal(program().Manifest, &meta); err != nil {
 		t.Fatal(err)
 	}
-	if meta.Version != "0.7.20" {
+	if meta.Version != expectedManifestVersion {
 		t.Fatalf("version=%q", meta.Version)
 	}
 	// The configuration schema stays exactly the original 16 keys: rollback to

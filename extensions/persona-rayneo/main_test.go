@@ -11,9 +11,11 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
+const expectedManifestVersion = "0.7.21"
+
 func TestManifestAndOptIn(t *testing.T) {
 	p := program()
-	if p.ID != "persona-rayneo" || p.Version != "0.7.18" || len(p.UI) != 2 || len(p.Schedules) != 2 || p.Schedules["gateway"] == nil || p.HTTP != nil || len(p.Namespaces) != 1 || p.Namespaces["connector"] == nil {
+	if p.ID != "persona-rayneo" || p.Version != expectedManifestVersion || len(p.UI) != 2 || len(p.Schedules) != 2 || p.Schedules["gateway"] == nil || p.HTTP != nil || len(p.Namespaces) != 1 || p.Namespaces["connector"] == nil {
 		t.Fatal("unexpected program")
 	}
 	if err := wire.ValidateJSON("Manifest", p.Manifest); err != nil {
@@ -137,7 +139,7 @@ func TestManifestAndPageDescribeBoundedCatchUp(t *testing.T) {
 	if err := json.Unmarshal(p.Manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != "0.7.18" || len(m.Contributes.Schedules) != 2 || m.Contributes.Schedules[1].ID != "gateway" || m.Contributes.Schedules[1].EveryMinutes != 5 || m.Contributes.Schedules[0].EveryMinutes != 5 {
+	if m.Version != expectedManifestVersion || len(m.Contributes.Schedules) != 2 || m.Contributes.Schedules[1].ID != "gateway" || m.Contributes.Schedules[1].EveryMinutes != 5 || m.Contributes.Schedules[0].EveryMinutes != 5 {
 		t.Fatal("schedule/version changed")
 	}
 	description := m.Configuration.Properties["periodic_enabled"].Description

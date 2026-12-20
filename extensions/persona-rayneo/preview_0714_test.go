@@ -45,7 +45,7 @@ func TestPreviewCandidateGatewayInboxInactive(t *testing.T) {
 	if err := json.Unmarshal(program().Manifest, &meta); err != nil {
 		t.Fatal(err)
 	}
-	if meta.Version != "0.7.18" {
+	if meta.Version != expectedManifestVersion {
 		t.Fatalf("version %q", meta.Version)
 	}
 	inbox := meta.Configuration.Properties["gateway_inbox"]
