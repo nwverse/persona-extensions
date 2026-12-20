@@ -754,6 +754,7 @@ func (s *State) ReadProjection(now time.Time) *State {
 			if r != nil {
 				rc := *r
 				rc.Counts = maps.Clone(r.Counts)
+				rc.RecordingByKind = CloneRecordingByKind(r.RecordingByKind)
 				rc.Notes = slices.Clone(r.Notes)
 				rc.Refusals = slices.Clone(r.Refusals)
 				if i < inlineFrom {
@@ -776,12 +777,13 @@ func (s *State) ReadProjection(now time.Time) *State {
 		out.Funnel = make(map[string]Funnel, len(s.Funnel))
 		for day, f := range s.Funnel {
 			out.Funnel[day] = Funnel{
-				Chats:      maps.Clone(f.Chats),
-				Tokens:     maps.Clone(f.Tokens),
-				Admitted:   f.Admitted,
-				Sources:    maps.Clone(f.Sources),
-				Tiers:      maps.Clone(f.Tiers),
-				TierTokens: maps.Clone(f.TierTokens),
+				Chats:          maps.Clone(f.Chats),
+				Tokens:         maps.Clone(f.Tokens),
+				Admitted:       f.Admitted,
+				Sources:        maps.Clone(f.Sources),
+				RecordingKinds: maps.Clone(f.RecordingKinds),
+				Tiers:          maps.Clone(f.Tiers),
+				TierTokens:     maps.Clone(f.TierTokens),
 			}
 		}
 	}

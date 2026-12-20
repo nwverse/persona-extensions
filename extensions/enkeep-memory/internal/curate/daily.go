@@ -244,6 +244,9 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	// lock released for every call to the knowledge base: ioCtx is this goroutine's own and never a worker's.
 	ioCtx := withStoreIO(ctx, sio)
 	cp.begin(DailyStageS1)
+	// Snapshot pre-pass DirtyRecordings and out-of-band mark sequences before reading recordings so
+	// commit-time clearing never drops a concurrent kb.changed event that arrives during the pass.
+	dirtySnap := c.St.SnapshotDirtyRecordingsLocked()
 	// Drain pending LiveDelta events at the start of primary writes (do NOT truncate until Save+Publish).
 	var pendingDrainSeq uint64
 	if !dry {
@@ -272,7 +275,8 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	if !dry {
 		c.collectBegin(day)
 	}
-	units, refusedSkipped, err := c.unitsWithStats(ioCtx, day)
+	_ = c.drainBodyStateSkipCounts()
+	units, refusedSkipped, recResolutions, err := c.unitsWithStatsAndRecordingResolutions(ioCtx, day)
 	if errors.Is(err, convsrc.ErrAway) {
 		// The assistant's computer is not connected: the day cannot be read whole now. Not done; tried again after
 		// the same wait as when the model is unavailable, instead of only at the next start.
@@ -422,7 +426,37 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		funnel.Chats[d.Rule+"→"+d.Action]++
 		funnel.Tokens[d.Action] += d.Tokens
 		funnel.Sources[sourceOf(u)]++
-		if d.Action == triage.Include || d.Action == triage.Window {
+		admittedUnit := d.Action == triage.Include || d.Action == triage.Window
+		if isRecordingUnit(u) {
+			recSt, recKind := recordingKindStatsFor(run, u)
+			if recSt != nil {
+				recSt.Scanned++
+				if funnel.RecordingKinds == nil {
+					funnel.RecordingKinds = map[string]int{}
+				}
+				funnel.RecordingKinds[recKind]++
+				run.Counts["recording_scanned:"+recKind]++
+				if admittedUnit {
+					recSt.Admitted++
+					run.Counts["recording_admitted:"+recKind]++
+				}
+			}
+			if !admittedUnit && (d.Action == triage.Drop || (!modelDown && (d.Action != triage.DigestOnly || m != nil))) {
+				if recID := recordingIDOfUnit(u); recID != "" {
+					skipCur := formatRecordingSkipCursor("triage", u.EntryUpdated)
+					if skipCur == "" {
+						skipCur = firstNonEmpty(strings.TrimSpace(u.CurrRev), strings.TrimSpace(u.Meta.SourceRev))
+					}
+					recResolutions = append(recResolutions, recordingDirtyResolution{
+						id:         recID,
+						reason:     "triage_skipped",
+						cursor:     skipCur,
+						clearDirty: true,
+					})
+				}
+			}
+		}
+		if admittedUnit {
 			admitted = append(admitted, *d)
 			if cfg.Tiers {
 				funnel.Tiers[d.Tier]++
@@ -519,6 +553,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		s1.Units, s1.Admitted, s1.Refused = len(units), len(admitted), refusedSkipped
 		s1.StageLedger, s1.RecordingLexicon = stageLedger, sharedRecordingLexicon
 	})
+	cp.setRecordingByKind(run.RecordingByKind)
 	cp.complete(DailyStageS1)
 	if c.DailyStageHook != nil && !dry {
 		c.DailyStageHook(DailyStageS1)
@@ -629,9 +664,13 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		}
 		if recTrack != nil {
 			if run.Counts["digested"]+run.Counts["digest_replayed"] > digestedBefore {
-				c.finishRecordingDigest(recTrack, u.Day, run, dry)
+				if recSt, recKind := recordingKindStatsFor(run, u); recSt != nil {
+					recSt.Digested++
+					run.Counts["recording_digested:"+recKind]++
+				}
+				c.finishRecordingDigestWithDirtySnap(recTrack, u.Day, run, dry, dirtySnap)
 			} else if !dry {
-				CommitRecordingUnit(c.St.S, recTrack.unit)
+				c.commitRecordingUnitGuarded(recTrack.unit, dirtySnap)
 			}
 		}
 		if pw != nil {
@@ -640,6 +679,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		live.progress(func(p *Progress) { p.Refused = countRefusalsOnly(run.Refusals) })
 		if !dry {
 			unitsDone++
+			cp.setRecordingByKind(run.RecordingByKind)
 			cp.unitDone(u.Ref, c.St.TakeDoneJournal()) // the unit's raw/ keys, for the audit and a forget
 			cp.progress(unitsDone, len(admitted))
 			if c.DailyUnitHook != nil {
@@ -717,6 +757,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	pendingDone := c.St.DirtyDoneRecords()
 	dropItems()
 	dropDone()
+	cp.setRecordingByKind(run.RecordingByKind)
 	cp.complete(DailyStageS2)
 	if c.DailyStageHook != nil && !dry {
 		c.DailyStageHook(DailyStageS2)
@@ -819,6 +860,10 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		return nil, err
 	}
 	if !dry {
+		// Commit deterministic non-admitted recording resolutions (cursor advancement + DirtyRecordings cleanup)
+		// and preserve any concurrent kb.changed marks that arrived during this pass.
+		c.applyRecordingDirtyResolutionsLocked(recResolutions, dirtySnap, run)
+		c.St.PreserveConcurrentDirtyRecordingsLocked(dirtySnap)
 		// Where the day's time went (0.2.0-beta.41), to find what is not a model call: wall seconds per stage.
 		if refusedSkipped > 0 {
 			c.logf("daily %s took %.0fs: read and triage %.0fs, digest %.0fs, consolidate %.0fs, signals and exits %.0fs (read_refused_skipped=%d)", day, time.Since(t0).Seconds(),
@@ -826,6 +871,9 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		} else {
 			c.logf("daily %s took %.0fs: read and triage %.0fs, digest %.0fs, consolidate %.0fs, signals and exits %.0fs", day, time.Since(t0).Seconds(),
 				tTriage.Sub(t0).Seconds(), tDigest.Sub(tTriage).Seconds(), tCons.Sub(tDigest).Seconds(), time.Since(tCons).Seconds())
+		}
+		if recSummary := FormatRecordingKindStats(run.RecordingByKind); recSummary != "" {
+			c.logf("daily %s recordings by kind: %s", day, recSummary)
 		}
 		// Commit source cursors and ActiveDays only after the whole day completed. In particular, the model-down return
 		// above leaves them untouched so a retry rereads everything the model could not summarize.
@@ -917,6 +965,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		cp.promoteSignalsSide(c.St.Dir) // the signals side ledger follows the state it belongs with
 	}
 	commitState := func() error {
+		c.St.PreserveConcurrentDirtyRecordingsLocked(dirtySnap)
 		if err := stage1(); err != nil {
 			return err
 		}
@@ -1925,6 +1974,32 @@ func (c *Curator) ingest(b *graph.Builder, u *Unit, d triage.Decision, owner []s
 }
 
 func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, owner []string, k *known, text string, done *store.Done, run *store.Run, fix rewriter, recTrack *recordingDigestTrack) {
+	var (
+		rejStart      int
+		passedBefore  int
+		flaggedBefore int
+	)
+	if run != nil && isRecordingUnit(u) {
+		if c.St != nil && c.St.S != nil {
+			rejStart = len(c.St.S.Rejections)
+		}
+		if run.Counts != nil {
+			passedBefore = run.Counts["passed"]
+			flaggedBefore = run.Counts["flagged"]
+		}
+		defer func() {
+			var passedDelta, flaggedDelta int
+			if run.Counts != nil {
+				passedDelta = run.Counts["passed"] - passedBefore
+				flaggedDelta = run.Counts["flagged"] - flaggedBefore
+			}
+			var addedRejs []store.Rejection
+			if c.St != nil && c.St.S != nil && rejStart <= len(c.St.S.Rejections) {
+				addedRejs = c.St.S.Rejections[rejStart:]
+			}
+			recordRecordingIngestOutcome(run, u, passedDelta, flaggedDelta, addedRejs)
+		}()
+	}
 	out, err := parseDailyOutput([]byte(text))
 	if err != nil {
 		c.reject(done, "answer", verify.Schema, "", u.Day)
@@ -2918,7 +2993,7 @@ func ownLine(w *verify.Window, ev []store.Evidence) bool {
 // that compare the tiers. Units the rules leave to the model are given as triage.AI.
 func (c *Curator) Triage(ctx context.Context, day string) ([]triage.Decision, error) {
 	owner := c.ownerNames(ctx)
-	units, err := c.units(ctx, day)
+	units, err := c.unitsReadOnly(ctx, day)
 	if err != nil {
 		return nil, err
 	}
@@ -3713,6 +3788,10 @@ func (c *Curator) stampAndTrackRecordingEntries(tr *recordingDigestTrack, touche
 }
 
 func (c *Curator) finishRecordingDigest(tr *recordingDigestTrack, day string, run *store.Run, dry bool) {
+	c.finishRecordingDigestWithDirtySnap(tr, day, run, dry, store.DirtyRecordingsSnapshot{})
+}
+
+func (c *Curator) finishRecordingDigestWithDirtySnap(tr *recordingDigestTrack, day string, run *store.Run, dry bool, dirtySnap store.DirtyRecordingsSnapshot) {
 	if tr == nil || c == nil || c.St == nil || c.St.S == nil {
 		return
 	}
@@ -3762,8 +3841,200 @@ func (c *Curator) finishRecordingDigest(tr *recordingDigestTrack, day string, ru
 		}
 	}
 	if !dry {
-		CommitRecordingUnit(c.St.S, tr.unit)
+		c.commitRecordingUnitGuarded(tr.unit, dirtySnap)
 	}
+}
+
+func recordingIDOfUnit(u *Unit) string {
+	if u == nil {
+		return ""
+	}
+	if id := strings.TrimSpace(strings.TrimPrefix(u.Ref, "recordings/")); id != "" && id != u.Ref {
+		return id
+	}
+	return strings.TrimSpace(u.Meta.ID)
+}
+
+func (c *Curator) commitRecordingUnitGuarded(u Unit, dirtySnap store.DirtyRecordingsSnapshot) {
+	if c == nil || c.St == nil || c.St.S == nil || u.Entity != "recordings" {
+		return
+	}
+	id := recordingIDOfUnit(&u)
+	if id == "" {
+		return
+	}
+	rev := firstNonEmpty(strings.TrimSpace(u.CurrRev), strings.TrimSpace(u.Meta.SourceRev))
+	if rev != "" {
+		if c.St.S.Cursors == nil {
+			c.St.S.Cursors = map[string]string{}
+		}
+		c.St.S.Cursors[RecordingCursorKey(id)] = rev
+	}
+	_, _ = c.St.ClearDirtyRecordingsLocked([]string{id}, dirtySnap)
+}
+
+func (c *Curator) applyRecordingDirtyResolutionsLocked(resolutions []recordingDirtyResolution, dirtySnap store.DirtyRecordingsSnapshot, run *store.Run) {
+	if c == nil || c.St == nil || c.St.S == nil || len(resolutions) == 0 {
+		return
+	}
+	for _, res := range resolutions {
+		id := strings.TrimSpace(res.id)
+		if id == "" {
+			continue
+		}
+		if res.clearDirty {
+			cleared, preserved := c.St.ClearDirtyRecordingsLocked([]string{id}, dirtySnap)
+			if len(preserved) > 0 {
+				if run != nil && run.Counts != nil {
+					run.Counts["recording_dirty_preserved_concurrent"]++
+				}
+				continue
+			}
+			if len(cleared) > 0 && run != nil && run.Counts != nil {
+				run.Counts["recording_dirty_cleared"]++
+				if res.reason != "" {
+					run.Counts["recording_dirty_cleared:"+res.reason]++
+				}
+			}
+		} else if c.St.RecordingDirtyChangedSinceLocked(id, dirtySnap) {
+			if run != nil && run.Counts != nil {
+				run.Counts["recording_dirty_preserved_concurrent"]++
+			}
+			continue
+		}
+		if cur := strings.TrimSpace(res.cursor); cur != "" {
+			if c.St.S.Cursors == nil {
+				c.St.S.Cursors = map[string]string{}
+			}
+			c.St.S.Cursors[RecordingCursorKey(id)] = cur
+		}
+	}
+}
+
+// RecordingKindBucket classifies a recording unit's meta.kind into "meeting",
+// "day" (all-day ambient/wearable recording), or fallback "other". Meetings always
+// take precedence over wearable/source markers, matching the external-work gate.
+func recordingKindBucket(u *Unit) string {
+	if u == nil || !isRecordingUnit(u) {
+		return ""
+	}
+	if isMeetingRecordingKind(u.Meta.Kind) {
+		return "meeting"
+	}
+	if speaker.IsAllDayRecording(speakerUnit(u)) {
+		return "day"
+	}
+	return "other"
+}
+
+var recordingKindOrder = []string{"day", "meeting", "other"}
+
+func orderedRecordingKinds(stats map[string]*store.RecordingKindStats) []string {
+	if len(stats) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(stats))
+	out := make([]string, 0, len(stats))
+	for _, k := range recordingKindOrder {
+		if stats[k] != nil {
+			out = append(out, k)
+			seen[k] = true
+		}
+	}
+	var extra []string
+	for k, v := range stats {
+		if v != nil && !seen[k] {
+			extra = append(extra, k)
+		}
+	}
+	sort.Strings(extra)
+	return append(out, extra...)
+}
+
+func recordingKindStatsFor(run *store.Run, u *Unit) (*store.RecordingKindStats, string) {
+	if run == nil {
+		return nil, ""
+	}
+	kind := recordingKindBucket(u)
+	if kind == "" {
+		return nil, ""
+	}
+	if run.RecordingByKind == nil {
+		run.RecordingByKind = map[string]*store.RecordingKindStats{}
+	}
+	st := run.RecordingByKind[kind]
+	if st == nil {
+		st = &store.RecordingKindStats{}
+		run.RecordingByKind[kind] = st
+	}
+	return st, kind
+}
+
+func recordRecordingIngestOutcome(run *store.Run, u *Unit, passedDelta, flaggedDelta int, addedRejs []store.Rejection) {
+	if run == nil || (passedDelta <= 0 && flaggedDelta <= 0 && len(addedRejs) == 0) {
+		return
+	}
+	st, recKind := recordingKindStatsFor(run, u)
+	if st == nil {
+		return
+	}
+	if passedDelta > 0 {
+		st.Passed += passedDelta
+		if run.Counts != nil {
+			run.Counts["recording_passed:"+recKind] += passedDelta
+		}
+	}
+	if flaggedDelta > 0 {
+		st.Flagged += flaggedDelta
+		if run.Counts != nil {
+			run.Counts["recording_flagged:"+recKind] += flaggedDelta
+		}
+	}
+	for _, r := range addedRejs {
+		// Non-fatal schema conformance warnings ("answer_shape") and summary-point drops
+		// do not increment run.Counts["rejected"] / run.Counts["obs_rejected"]; exclude
+		// them so per-kind rejection totals stay aligned with content gate outcomes.
+		if r.Class == "answer_shape" || r.Class == "summary" {
+			continue
+		}
+		st.Rejected++
+		if run.Counts != nil {
+			run.Counts["recording_rejected:"+recKind]++
+		}
+		if code := strings.TrimSpace(r.Code); code != "" {
+			if st.RejectByCode == nil {
+				st.RejectByCode = map[string]int{}
+			}
+			st.RejectByCode[code]++
+			if run.Counts != nil {
+				run.Counts["recording_rejected:"+recKind+":"+code]++
+			}
+		}
+	}
+}
+
+// FormatRecordingKindStats renders a compact, content-free summary of per-kind
+// recording metrics in deterministic order ("day", "meeting", "other") for logs
+// and the daily-status CLI.
+func FormatRecordingKindStats(stats map[string]*store.RecordingKindStats) string {
+	kinds := orderedRecordingKinds(stats)
+	if len(kinds) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(kinds))
+	for _, k := range kinds {
+		st := stats[k]
+		if st == nil {
+			continue
+		}
+		nao := 0
+		if st.RejectByCode != nil {
+			nao = st.RejectByCode[verify.NotAboutOwner]
+		}
+		parts = append(parts, fmt.Sprintf("%s(scanned=%d admitted=%d digested=%d passed=%d flagged=%d rejected=%d not_about_owner=%d)",
+			k, st.Scanned, st.Admitted, st.Digested, st.Passed, st.Flagged, st.Rejected, nao))
+	}
+	return strings.Join(parts, " ")
 }
 
 func isCoveredByRecordingEntries(old *entry.Entry, observed []*entry.Entry, observedIDs map[string]bool) bool {

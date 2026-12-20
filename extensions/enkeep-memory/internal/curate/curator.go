@@ -342,6 +342,7 @@ type Unit struct {
 	// Recording revision tracking and speaker epistemic provenance.
 	PrevRev       string                         // previous S11/<id> cursor signature (empty on first read)
 	CurrRev       string                         // current recording version signature (legacy fields plus optional recap markers)
+	EntryUpdated  time.Time                      // kb.list/kb.recent entry Updated timestamp for recording skip cursors
 	WhoAuthority  map[int]entry.SpeakerAuthority // line number → speaker epistemic authority
 	WhoReportedBy map[int]string                 // line number → attribution source when Authority == AuthReportedByOther
 	// StaleFetchedAt is populated when the KB completeness envelope reports a stale body
@@ -497,11 +498,28 @@ func (c *Curator) RetiredSourcesSnapshot() map[string]bool {
 // kb.get RPCs and skip logs while still waking up on body_state/body_bytes/updated changes.
 const RecordingBodyStateCursorPrefix = "bodystate:"
 
+// RecordingSkipCursorPrefix prefixes synthetic recording cursors committed for
+// deterministic non-admitted recordings (private metadata, empty body, triage-skipped,
+// or stale not_found listing) so subsequent runs avoid repeating kb.get RPCs while
+// still waking up when Updated advances or DirtyRecordings is marked again.
+const RecordingSkipCursorPrefix = "skip:"
+
 func formatRecordingBodyStateCursor(state string, bodyBytes int, updated time.Time) string {
 	if !updated.IsZero() {
 		return fmt.Sprintf("%s%s:%d:%d", RecordingBodyStateCursorPrefix, state, bodyBytes, updated.UTC().Unix())
 	}
 	return fmt.Sprintf("%s%s:%d", RecordingBodyStateCursorPrefix, state, bodyBytes)
+}
+
+func formatRecordingSkipCursor(reason string, updated time.Time) string {
+	reason = strings.ToLower(strings.TrimSpace(reason))
+	if reason == "" {
+		reason = "skipped"
+	}
+	if !updated.IsZero() {
+		return fmt.Sprintf("%s%s:%d", RecordingSkipCursorPrefix, reason, updated.UTC().Unix())
+	}
+	return ""
 }
 
 func recordingBodyStateCursorUnchanged(prevRev string, updated time.Time) bool {
@@ -513,6 +531,31 @@ func recordingBodyStateCursorUnchanged(prevRev string, updated time.Time) bool {
 		return false
 	}
 	return parts[3] == strconv.FormatInt(updated.UTC().Unix(), 10)
+}
+
+func recordingSkipCursorUnchanged(prevRev string, updated time.Time) bool {
+	if recordingBodyStateCursorUnchanged(prevRev, updated) {
+		return true
+	}
+	if updated.IsZero() || !strings.HasPrefix(prevRev, RecordingSkipCursorPrefix) {
+		return false
+	}
+	parts := strings.Split(prevRev, ":")
+	if len(parts) != 3 {
+		return false
+	}
+	return parts[2] == strconv.FormatInt(updated.UTC().Unix(), 10)
+}
+
+// recordingDirtyResolution captures one deterministic non-admitted recording
+// discovered during Stage 1 read or triage so RunDaily can clear its DirtyRecordings
+// mark and commit any skip/body-state cursor at Stage 5 commit (never in dry-run,
+// and guarded against concurrent kb.changed marks).
+type recordingDirtyResolution struct {
+	id         string
+	reason     string
+	cursor     string
+	clearDirty bool
 }
 
 func (c *Curator) drainBodyStateSkipCounts() map[string]int {
@@ -695,10 +738,32 @@ func (c *Curator) unitsWhereForKinds(ctx context.Context, day string, kinds []st
 	return us, err
 }
 
+// unitsWithStatsAndRecordingResolutions is unitsWithStats, also returning deterministic
+// non-admitted recording resolutions to be committed (cursor + DirtyRecordings cleanup)
+// at Stage 5 of a non-dry RunDaily pass instead of mutating state during Stage 1 read.
+func (c *Curator) unitsWithStatsAndRecordingResolutions(ctx context.Context, day string) ([]Unit, int, []recordingDirtyResolution, error) {
+	var resolutions []recordingDirtyResolution
+	us, refused, err := c.unitsWhereForKindsWithStatsAndResolutions(ctx, day, nil, nil, &resolutions)
+	return us, refused, resolutions, err
+}
+
+// unitsReadOnly reads units without mutating recording cursors or DirtyRecordings
+// (used by auxiliary warmup and read-only scans such as observeContacts, observeRhythm,
+// PeopleCatchUp, and Triage).
+func (c *Curator) unitsReadOnly(ctx context.Context, day string) ([]Unit, error) {
+	var discard []recordingDirtyResolution
+	us, _, err := c.unitsWhereForKindsWithStatsAndResolutions(ctx, day, nil, nil, &discard)
+	return us, err
+}
+
 // unitsWhereForKindsWithStats reads the day's units for kinds, skipping individual units whose read the
 // platform explicitly refused (kbsrc.ErrReadRefused) with a content-free log line and returning the skip count.
 // Transient network, timeout, offline, and unexpected errors still fail the read.
 func (c *Curator) unitsWhereForKindsWithStats(ctx context.Context, day string, kinds []string, keep func(kind, id string) bool) ([]Unit, int, error) {
+	return c.unitsWhereForKindsWithStatsAndResolutions(ctx, day, kinds, keep, nil)
+}
+
+func (c *Curator) unitsWhereForKindsWithStatsAndResolutions(ctx context.Context, day string, kinds []string, keep func(kind, id string) bool, resolutions *[]recordingDirtyResolution) ([]Unit, int, error) {
 	start, err := time.ParseInLocation("2006-01-02", day, c.loc())
 	if err != nil {
 		return nil, 0, err
@@ -735,7 +800,7 @@ func (c *Curator) unitsWhereForKindsWithStats(ctx context.Context, day string, k
 			}
 			seenRecs[e.ID] = true
 		}
-		u, ok, err := c.unit(ctx, kind, e, day)
+		u, ok, err := c.unitWithResolutions(ctx, kind, e, day, resolutions)
 		if err != nil {
 			if errors.Is(err, kbsrc.ErrReadRefused) {
 				refusedSkipped++
@@ -749,7 +814,7 @@ func (c *Curator) unitsWhereForKindsWithStats(ctx context.Context, day string, k
 		}
 	}
 	if keep == nil || keep("recordings", "") {
-		extraRecs, err := c.scanRecordingUnits(ctx, day, keep, seenRecs)
+		extraRecs, err := c.scanRecordingUnitsWithResolutions(ctx, day, keep, seenRecs, resolutions)
 		if err != nil {
 			return nil, refusedSkipped, err
 		}
@@ -775,8 +840,12 @@ func readRefusedCode(err error) string {
 }
 
 func (c *Curator) unit(ctx context.Context, kind string, e wire.KBEntry, day string) (u Unit, ok bool, err error) {
+	return c.unitWithResolutions(ctx, kind, e, day, nil)
+}
+
+func (c *Curator) unitWithResolutions(ctx context.Context, kind string, e wire.KBEntry, day string, resolutions *[]recordingDirtyResolution) (u Unit, ok bool, err error) {
 	if kind == "recordings" {
-		return c.recordingUnit(ctx, e, day, true)
+		return c.recordingUnitWithResolutions(ctx, e, day, true, resolutions)
 	}
 	defer func() {
 		if ok && err == nil {
@@ -1023,6 +1092,10 @@ func (c *Curator) isRecordingDirty(id string) bool {
 // signature, or DirtyRecordings flag is admitted under its original StartedAt date (falling back to day), regardless
 // of whether StartedAt falls on day (covering rewritten historical minutes without waiting for Hub changes).
 func (c *Curator) scanRecordingUnits(ctx context.Context, day string, keep func(kind, id string) bool, seenRecs map[string]bool) ([]Unit, error) {
+	return c.scanRecordingUnitsWithResolutions(ctx, day, keep, seenRecs, nil)
+}
+
+func (c *Curator) scanRecordingUnitsWithResolutions(ctx context.Context, day string, keep func(kind, id string) bool, seenRecs map[string]bool, resolutions *[]recordingDirtyResolution) ([]Unit, error) {
 	if !c.recordingsEnabled() {
 		return nil, nil
 	}
@@ -1069,10 +1142,10 @@ func (c *Curator) scanRecordingUnits(ctx context.Context, day string, keep func(
 		if keep != nil && !keep("recordings", id) {
 			continue
 		}
-		if !c.isRecordingDirty(id) && recordingBodyStateCursorUnchanged(c.recordingCursor(id), candidates[id].Updated) {
+		if !c.isRecordingDirty(id) && recordingSkipCursorUnchanged(c.recordingCursor(id), candidates[id].Updated) {
 			continue
 		}
-		u, ok, err := c.recordingUnit(ctx, candidates[id], day, false)
+		u, ok, err := c.recordingUnitWithResolutions(ctx, candidates[id], day, false, resolutions)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -1088,17 +1161,44 @@ func (c *Curator) scanRecordingUnits(ctx context.Context, day string, keep func(
 }
 
 func (c *Curator) recordingUnit(ctx context.Context, e wire.KBEntry, fallbackDay string, forceInclude bool) (Unit, bool, error) {
+	return c.recordingUnitWithResolutions(ctx, e, fallbackDay, forceInclude, nil)
+}
+
+func (c *Curator) recordingUnitWithResolutions(ctx context.Context, e wire.KBEntry, fallbackDay string, forceInclude bool, resolutions *[]recordingDirtyResolution) (Unit, bool, error) {
+	recID := strings.TrimSpace(e.ID)
+	addRes := func(reason, cursor string) {
+		if resolutions == nil || recID == "" {
+			return
+		}
+		if !c.isRecordingDirty(recID) && cursor == "" {
+			return
+		}
+		*resolutions = append(*resolutions, recordingDirtyResolution{
+			id:         recID,
+			reason:     reason,
+			cursor:     cursor,
+			clearDirty: true,
+		})
+	}
 	if hasPrivateTag(e.Tags) {
+		addRes("private", "")
 		return Unit{}, false, nil
 	}
 	d, err := c.src(ctx).Get(ctx, "recordings", e.ID)
 	if errors.Is(err, kbsrc.ErrNotFound) {
+		addRes("not_found", formatRecordingSkipCursor("not_found", e.Updated))
 		return Unit{}, false, nil
 	}
 	if err != nil {
+		// Transient/RPC/refusal error: preserve DirtyRecordings for the next pass.
 		return Unit{}, false, err
 	}
 	if isPrivateMeta(d.Meta) {
+		skipCur := formatRecordingSkipCursor("private", e.Updated)
+		if skipCur == "" {
+			skipCur, _ = RecordingVersionSig(d)
+		}
+		addRes("private", skipCur)
 		return Unit{}, false, nil
 	}
 	meta := kbsrc.DecodeMeta(d)
@@ -1121,16 +1221,36 @@ func (c *Curator) recordingUnit(ctx context.Context, e wire.KBEntry, fallbackDay
 			}
 			c.logf("read %s: skipped recordings/%s (body_state=%s)", fallbackDay, e.ID, stLabel)
 			c.recordBodyStateSkip("recordings/"+e.ID, stLabel)
-			if c.St != nil && c.St.S != nil {
+			if resolutions != nil {
+				addRes("body_state", termCursor)
+			} else if c.St != nil && c.St.S != nil {
 				CommitRecordingCursor(c.St.S, e.ID, termCursor)
 			}
 			return Unit{}, false, nil
 		}
 		c.logf("read %s: skipped recordings/%s (body_state=%s)", fallbackDay, e.ID, stLabel)
 		c.recordBodyStateSkip("recordings/"+e.ID, stLabel)
+		// Only legacy recordings without an explicit body_state may resolve as empty once their
+		// version is confirmed unchanged; any non-empty non-terminal body_state (pending_sync,
+		// no_minutes without transcript, or unknown future waiting states) fails closed by
+		// preserving DirtyRecordings and cursors for retry.
+		if strings.TrimSpace(meta.BodyState) == "" {
+			if (prevRev != "" && currRev != "" && prevRev == currRev) || recordingSkipCursorUnchanged(prevRev, e.Updated) {
+				emptyCur := formatRecordingSkipCursor("empty", e.Updated)
+				if emptyCur == "" {
+					emptyCur = currRev
+				}
+				addRes("empty", emptyCur)
+			}
+		}
 		return Unit{}, false, nil
 	}
 	if len(rendered) == 0 {
+		emptyCur := formatRecordingSkipCursor("empty", e.Updated)
+		if emptyCur == "" {
+			emptyCur = currRev
+		}
+		addRes("empty", emptyCur)
 		return Unit{}, false, nil
 	}
 	c.clearBodyStateSkip("recordings/" + e.ID)
@@ -1165,12 +1285,13 @@ func (c *Curator) recordingUnit(ctx context.Context, e wire.KBEntry, fallbackDay
 	}
 	recDay := recordingDay(meta, minStart, e, fallbackDay, c.loc())
 	u := Unit{
-		Ref:     "recordings/" + e.ID,
-		Entity:  "recordings",
-		Meta:    meta,
-		Day:     recDay,
-		PrevRev: prevRev,
-		CurrRev: currRev,
+		Ref:          "recordings/" + e.ID,
+		Entity:       "recordings",
+		Meta:         meta,
+		Day:          recDay,
+		PrevRev:      prevRev,
+		CurrRev:      currRev,
+		EntryUpdated: e.Updated,
 	}
 	if meta.IsStale() {
 		u.StaleFetchedAt = strings.TrimSpace(meta.BodyFetchedAt)

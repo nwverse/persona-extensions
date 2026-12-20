@@ -277,19 +277,52 @@ type ProposalWAL struct {
 	Applied       *Applied  `json:"applied"`
 }
 
+// RecordingKindStats breaks down recording funnel and verification gate metrics
+// for one meta.kind bucket ("day", "meeting", or fallback "other").
+type RecordingKindStats struct {
+	Scanned      int            `json:"scanned,omitempty"`
+	Admitted     int            `json:"admitted,omitempty"`
+	Digested     int            `json:"digested,omitempty"`
+	Passed       int            `json:"passed,omitempty"`
+	Flagged      int            `json:"flagged,omitempty"`
+	Rejected     int            `json:"rejected,omitempty"`
+	RejectByCode map[string]int `json:"reject_by_code,omitempty"`
+}
+
+// CloneRecordingByKind deep-copies a per-kind recording stats map.
+func CloneRecordingByKind(src map[string]*RecordingKindStats) map[string]*RecordingKindStats {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]*RecordingKindStats, len(src))
+	for k, v := range src {
+		if v == nil {
+			continue
+		}
+		cp := *v
+		cp.RejectByCode = maps.Clone(v.RejectByCode)
+		out[k] = &cp
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // Run is one daily or weekly run.
 type Run struct {
-	ID       string         `json:"id"`
-	Kind     string         `json:"kind"` // daily | weekly | health
-	Period   string         `json:"period"`
-	Started  string         `json:"started"`
-	Finished string         `json:"finished,omitempty"`
-	DryRun   bool           `json:"dry_run,omitempty"`
-	Counts   map[string]int `json:"counts"`
-	Tokens   int            `json:"tokens"`
-	Notes    []string       `json:"notes,omitempty"`
-	Refusals []Refusal      `json:"refusals,omitempty"` // batches the model declined, and what became of them
-	Report   string         `json:"report"`             // markdown
+	ID              string                         `json:"id"`
+	Kind            string                         `json:"kind"` // daily | weekly | health
+	Period          string                         `json:"period"`
+	Started         string                         `json:"started"`
+	Finished        string                         `json:"finished,omitempty"`
+	DryRun          bool                           `json:"dry_run,omitempty"`
+	Counts          map[string]int                 `json:"counts"`
+	RecordingByKind map[string]*RecordingKindStats `json:"recording_by_kind,omitempty"`
+	Tokens          int                            `json:"tokens"`
+	Notes           []string                       `json:"notes,omitempty"`
+	Refusals        []Refusal                      `json:"refusals,omitempty"` // batches the model declined, and what became of them
+	Report          string                         `json:"report"`             // markdown
 }
 
 // Outcomes of a refused batch.
@@ -637,10 +670,11 @@ type Backfill struct {
 
 // Funnel is how a day's chats were sorted, for the report and the health page.
 type Funnel struct {
-	Chats    map[string]int `json:"chats"`  // decision → chat-days
-	Tokens   map[string]int `json:"tokens"` // decision → estimated tokens
-	Admitted int            `json:"admitted"`
-	Sources  map[string]int `json:"sources"` // source → chat-days seen, for the report
+	Chats          map[string]int `json:"chats"`  // decision → chat-days
+	Tokens         map[string]int `json:"tokens"` // decision → estimated tokens
+	Admitted       int            `json:"admitted"`
+	Sources        map[string]int `json:"sources"`                   // source → chat-days seen, for the report
+	RecordingKinds map[string]int `json:"recording_kinds,omitempty"` // recording meta.kind bucket -> scanned count
 	// With tiers: admitted units and their tokens by tier, and the units skipped as noise.
 	Tiers      map[string]int `json:"tiers,omitempty"`
 	TierTokens map[string]int `json:"tier_tokens,omitempty"`
@@ -739,16 +773,20 @@ type Store struct {
 	SaveWriteHook func()
 
 	// Dirty recordings sidecar (ledger/dirty-recordings.json), guarded by recMu: recBase is the set of the newest
-	// saved snapshot (recBaseSeq), recExtra the recordings kb.changed recorded while the store was busy, recSHA the
-	// hash of the file's content, recSeq counts out-of-band MarkRecordingsDirtyDurable updates, and recInUse whether
-	// the file is kept (once written, every save rewrites it).
-	recMu      sync.Mutex
-	recBase    map[string]string
-	recExtra   map[string]string
-	recBaseSeq uint64
-	recSeq     uint64
-	recSHA     string
-	recInUse   bool
+	// saved snapshot (recBaseSeq), recExtra the recordings kb.changed recorded while the store was busy, recMarkSeq
+	// the per-ID monotonic sequence of each out-of-band or saved dirty mark, recClearedSeq the per-ID mark sequence
+	// cleared in memory by ClearDirtyRecordingsLocked (evicted from recExtra on commit, discarded on AbortTxn),
+	// recSHA the hash of the file's content, recSeq counts out-of-band MarkRecordingsDirtyDurable /
+	// SaveDirtyRecordingsLocked updates, and recInUse whether the file is kept (once written, every save rewrites it).
+	recMu         sync.Mutex
+	recBase       map[string]string
+	recExtra      map[string]string
+	recMarkSeq    map[string]uint64
+	recClearedSeq map[string]uint64
+	recBaseSeq    uint64
+	recSeq        uint64
+	recSHA        string
+	recInUse      bool
 
 	// History staging log (history/staged-entries.jsonl), guarded by histStageMu.
 	// histStageSize is the log's length, histStageBase the bytes earlier saves already dropped from its front.
