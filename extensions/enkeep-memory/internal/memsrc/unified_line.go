@@ -250,7 +250,8 @@ func memsrcClaimsSource(st *store.State, src *exitline.ClaimsSource) *exitline.C
 		needKPSet := (needKP || len(out.KnownProjects) > 0) && !out.KnownProjectSet.ValidFor(out.KnownProjects)
 		needMSSet := len(out.MainSpaceNames) > 0 && !out.MainSpaceNameSet.ValidFor(out.MainSpaceNames)
 		needReadable := out.ClaimsReadable == nil && st.HasLazyEvidence()
-		if needKP || needKPSet || needMSSet || needReadable {
+		needEvidence := out.EntryEvidence == nil && st.HasLazyEvidence()
+		if needKP || needKPSet || needMSSet || needReadable || needEvidence {
 			cp := *out
 			if needKP {
 				cp.KnownProjects = settle.KnownProjectsFromKB(st.Exits.Projects)
@@ -263,6 +264,9 @@ func memsrcClaimsSource(st *store.State, src *exitline.ClaimsSource) *exitline.C
 			}
 			if needReadable {
 				cp.ClaimsReadable = st.ClaimsReadable
+			}
+			if needEvidence {
+				cp.EntryEvidence = st.EntryEvidence
 			}
 			out = &cp
 		}

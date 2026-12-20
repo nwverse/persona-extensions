@@ -1394,6 +1394,9 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 		return 0, lerr
 	}
 	defer releaseLedgers()
+	if herr := c.St.HydrateAllEvidenceLocked(); herr != nil {
+		return 0, herr
+	}
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 	nextForgetEpoch := c.recordForgetSourcesInMemory(clean, c.St.S.ForgetEpoch)
@@ -1831,6 +1834,9 @@ func (c *Curator) reconcileExec(ctx context.Context, lockStore bool) (removed, t
 		return 0, transientErrs, lerr
 	}
 	defer releaseLedgers()
+	if herr := c.St.HydrateAllEvidenceLocked(); herr != nil {
+		return 0, transientErrs, herr
+	}
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 	removed, ferr := c.forget(func(ref string) bool { return gone[ref] })
@@ -2622,6 +2628,11 @@ func (c *Curator) ResetAutoApplyBreaker(kind string) error {
 		// the hub it makes) could be lost against the state.
 		return ErrBusy
 	}
+	releaseLedgers, lerr := c.holdLedgers(store.LedgerDomainApplied, store.LedgerDomainProposals)
+	if lerr != nil {
+		return lerr
+	}
+	defer releaseLedgers()
 	if c.St.S.Cursors == nil {
 		c.St.S.Cursors = map[string]string{}
 	}

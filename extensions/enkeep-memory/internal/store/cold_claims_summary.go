@@ -95,6 +95,10 @@ func hotMergeChainLeavesHot(e *entry.Entry, hot map[string]bool, hotEntries map[
 // for root's non-hot direct members (and any hot dead direct member whose merge
 // chain leaves hot), matching settle.BuildContractMembers up to ColdClaimsMaxDepth.
 func buildColdClaimsForContainer(root *entry.Entry, hot map[string]bool, lookup func(string) *entry.Entry) []entry.ColdClaimMember {
+	return buildColdClaimsForContainerWithState(nil, root, hot, lookup)
+}
+
+func buildColdClaimsForContainerWithState(st *State, root *entry.Entry, hot map[string]bool, lookup func(string) *entry.Entry) []entry.ColdClaimMember {
 	if !settle.EntryIsMemberContainer(root) || lookup == nil {
 		return nil
 	}
@@ -165,14 +169,22 @@ func buildColdClaimsForContainer(root *entry.Entry, hot map[string]bool, lookup 
 		}
 		if !settle.EntryIsMemberContainer(e) {
 			cm.PersonFact = entry.SelfFact(e) || e.MemoryClass == entry.ClassCoreProfile
-			if ok, _ := e.Claims.ReadableFor(e.Evidence); ok {
+			if ok, _ := st.ClaimsReadable(e, e.Claims); ok {
 				if len(e.Claims.G) > 0 {
 					cm.Groups = e.Claims.Clone().G
 				}
 			} else {
-				lc, err := entry.LegacyClaims(e, entry.ClaimBirthChannel(e))
+				evEntry := e
+				if st != nil {
+					if full := st.EntryEvidence(e); len(full) != len(e.Evidence) {
+						cp := *e
+						cp.Evidence = full
+						evEntry = &cp
+					}
+				}
+				lc, err := entry.LegacyClaims(evEntry, entry.ClaimBirthChannel(evEntry))
 				if err != nil {
-					cm.Fallback = buildColdClaimFallback(e)
+					cm.Fallback = buildColdClaimFallback(evEntry)
 				} else if lc != nil && len(lc.G) > 0 {
 					cm.Groups = lc.G
 				}
@@ -803,7 +815,7 @@ func backfillColdClaimsWithMutator(st *State, opts BackfillColdClaimsOptions, mu
 			continue
 		}
 
-		coldClaims := buildColdClaimsForContainer(e, hot, lookup)
+		coldClaims := buildColdClaimsForContainerWithState(st, e, hot, lookup)
 		if len(coldClaims) > 0 {
 			coldClaims = internColdClaims(coldClaims)
 		}

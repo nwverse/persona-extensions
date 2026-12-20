@@ -1733,6 +1733,9 @@ type ClaimsSource struct {
 	// ClaimsReadable optionally overrides entry.Claims.ReadableFor(e.Evidence)
 	// so lazy-evidence states validate Claims.Seen without disk I/O.
 	ClaimsReadable func(*entry.Entry, *entry.Claims) (bool, string)
+	// EntryEvidence optionally loads complete evidence on demand when Claims
+	// is missing or unreadable and the legacy fallback path runs.
+	EntryEvidence func(*entry.Entry) []entry.Evidence
 }
 
 // AttachCarrierAliases is the single entry point for adding resolved carrier
@@ -2092,6 +2095,9 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 	}
 	if base.ClaimsReadable == nil && src != nil && src.ClaimsReadable != nil {
 		base.ClaimsReadable = src.ClaimsReadable
+	}
+	if base.EntryEvidence == nil && src != nil && src.EntryEvidence != nil {
+		base.EntryEvidence = src.EntryEvidence
 	}
 	if src.EffectiveMode() != ClaimsReadOn {
 		var live []*entry.Entry

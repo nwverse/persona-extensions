@@ -102,10 +102,11 @@ func ledgerDomainFiles(d LedgerDomain) []string {
 }
 
 type ledgerSlot struct {
-	loaded bool // currently materialized in Store.S
-	dirty  bool // mutated while loaded; stays resident until Save commits it
-	inline bool // upgraded from legacy inline v3 state.json; no sidecar file exists on disk yet
-	refs   int  // active AcquireLedger lease count
+	loaded   bool   // currently materialized in Store.S
+	dirty    bool   // mutated while loaded; stays resident until Save commits it
+	inline   bool   // upgraded from legacy inline v3 state.json; no sidecar file exists on disk yet
+	refs     int    // active AcquireLedger lease count
+	dirtySeq uint64 // monotonically bumped on MarkLedgerDirty or detected mutation; checked on Save completion
 }
 
 // GraphProjectNode is the minimal immutable project node projection retained in GraphHotIndex
@@ -122,6 +123,15 @@ type GraphEntitySummary struct {
 	Kind    string
 }
 
+// GraphHotEntity holds an active canonical root node and all surface names/aliases
+// (including merged child nodes) needed by recall entity indexing and matching when Graph is unloaded.
+type GraphHotEntity struct {
+	NodeID   string
+	Name     string
+	Type     string
+	AllNames []string
+}
+
 // GraphProjectTaskCounts holds active/archived task counts attributed to a project name.
 type GraphProjectTaskCounts struct {
 	Active   int
@@ -136,6 +146,7 @@ type GraphHotIndex struct {
 	PersonAliases     map[string][]entry.DerivedAlias
 	PersonMerges      []entry.PersonMerge
 	EntityDir         []GraphEntitySummary
+	GraphEntities     []GraphHotEntity
 	ProjectTaskCounts map[string]GraphProjectTaskCounts
 	Digest            string
 	NodeCount         int
@@ -194,7 +205,11 @@ func (s *State) LatestFunnel() (string, map[string]int) {
 }
 
 func (s *State) captureLatestFunnel() {
-	if s == nil || len(s.Funnel) == 0 {
+	if s == nil {
+		return
+	}
+	s.latestFunnelWarmed = true
+	if len(s.Funnel) == 0 {
 		return
 	}
 	maxDay := ""
@@ -207,6 +222,57 @@ func (s *State) captureLatestFunnel() {
 		s.latestFunnelDay = maxDay
 		s.latestFunnelToks = maps.Clone(s.Funnel[maxDay].Tokens)
 	}
+}
+
+// ExtractGraphHotEntities projects active canonical root nodes and their merged surface names/aliases
+// in sorted NodeID order so recall indexing/matching works identically after Graph is unloaded.
+func ExtractGraphHotEntities(g *Graph, isDisallowedType func(string) bool) []GraphHotEntity {
+	if g == nil || len(g.Nodes) == 0 {
+		return nil
+	}
+	activeRoot := func(n *Node) bool {
+		if n == nil || n.MergedInto != "" || n.Status == "not_entity" || n.Status == "archived" {
+			return false
+		}
+		if isDisallowedType != nil && isDisallowedType(n.Type) {
+			return false
+		}
+		return true
+	}
+	allNames := map[string][]string{}
+	var ids []string
+	for id, n := range g.Nodes {
+		if n == nil || n.Status == "not_entity" || n.Status == "archived" || id == "me" {
+			continue
+		}
+		rootID := g.Resolve(id)
+		root := g.Nodes[rootID]
+		if rootID == "me" || !activeRoot(root) {
+			continue
+		}
+		if id == rootID {
+			ids = append(ids, id)
+		}
+		allNames[rootID] = append(allNames[rootID], n.Name)
+		for _, a := range n.Aliases {
+			allNames[rootID] = append(allNames[rootID], a.Name)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	slices.Sort(ids)
+	out := make([]GraphHotEntity, 0, len(ids))
+	for _, id := range ids {
+		n := g.Nodes[id]
+		out = append(out, GraphHotEntity{
+			NodeID:   id,
+			Name:     n.Name,
+			Type:     n.Type,
+			AllNames: allNames[id],
+		})
+	}
+	return out
 }
 
 // ExtractGraphProjectNodes builds the small project-node name/alias table from g.
@@ -424,7 +490,9 @@ func (s *Store) MarkLedgerDirty(domains ...LedgerDomain) {
 			slot = &ledgerSlot{loaded: true}
 			s.ledgerSlots[dom] = slot
 		}
+		s.ledgerDirtySeq++
 		slot.dirty = true
+		slot.dirtySeq = s.ledgerDirtySeq
 	}
 }
 
@@ -541,7 +609,6 @@ func clearLedgerDomainState(st *State, dom LedgerDomain) {
 	case LedgerDomainDigests:
 		st.Digests = nil
 	case LedgerDomainTelemetry:
-		st.captureLatestFunnel()
 		st.Usage = nil
 		st.Funnel = nil
 		st.Samples = nil
@@ -653,7 +720,9 @@ func (s *Store) ReleaseLedger(domains ...LedgerDomain) {
 						slot.loaded = false
 						shouldUnload = true
 					} else {
+						s.ledgerDirtySeq++
 						slot.dirty = true
+						slot.dirtySeq = s.ledgerDirtySeq
 					}
 				}
 			}
@@ -664,12 +733,11 @@ func (s *Store) ReleaseLedger(domains ...LedgerDomain) {
 				s.refreshGraphHotIndexFromLoadedLocked()
 			} else if dom == LedgerDomainTelemetry {
 				s.S.captureLatestFunnel()
+			} else if dom == LedgerDomainSeenSessions {
+				s.S.captureSeenSessionHotSummaries()
 			}
 			clearLedgerDomainState(s.S, dom)
 		}
-	}
-	if s.openOpts.LazyEvidence && s.split != nil && !txnActive && s.totalLedgerRefs() == 0 {
-		s.DehydrateEvidenceLocked()
 	}
 }
 
@@ -714,56 +782,110 @@ func (s *Store) ledgerDomainDiffersFromDiskLocked(dom LedgerDomain) bool {
 	return false
 }
 
-// onLedgersSavedLocked clears dirty/inline flags for domains persisted in p and unloads any domain
-// whose refcount is zero when lazy ledgers are active. Call with s.mu held after a synchronous Save.
+// FinishDetachedSaveLocked runs post-commit ledger cleanup and committed-entry evidence dehydration
+// after a detached SaveSnapshot.Write() succeeded on disk. Only domains whose dirtySeq is covered
+// by p and that still match the committed sidecar are cleared/unloaded, and only entries whose
+// pointer matches p's frozen snapshot are dehydrated. Call with s.mu held.
+func (s *Store) FinishDetachedSaveLocked(p *SaveSnapshot) {
+	if s == nil || s.S == nil || p == nil || !p.committed {
+		return
+	}
+	s.onLedgersSavedLocked(p)
+}
+
+// onLedgersSavedLocked clears dirty/inline flags for domains persisted in p (whose dirtySeq is
+// covered by p) and unloads any zero-ref domain when lazy ledgers are active, then strips
+// committed run reports and dehydrates committed externalized evidence entries.
+// Call with s.mu held strictly after p has committed to disk.
 func (s *Store) onLedgersSavedLocked(p *SaveSnapshot) {
-	if s == nil || s.S == nil || p == nil || len(p.loadedLedgers) == 0 {
+	if s == nil || s.S == nil || p == nil || !p.committed {
 		return
 	}
 	txnActive := s.TxnActive()
-	for _, dom := range allLazyLedgerDomains {
-		files := ledgerDomainFiles(dom)
-		saved := true
-		for _, f := range files {
-			if !p.loadedLedgers[f] {
-				saved = false
-				break
-			}
-		}
-		if !saved {
-			continue
-		}
-		shouldUnload := false
-		s.ledgerMu.Lock()
-		if s.ledgerSlots != nil {
-			if slot := s.ledgerSlots[dom]; slot != nil {
-				slot.dirty = false
-				slot.inline = false
-				if slot.refs == 0 && s.openOpts.LazyLedgers && s.split != nil && slot.loaded && !txnActive {
-					slot.loaded = false
-					shouldUnload = true
+	if len(p.loadedLedgers) > 0 {
+		for _, dom := range allLazyLedgerDomains {
+			files := ledgerDomainFiles(dom)
+			saved := true
+			for _, f := range files {
+				if !p.loadedLedgers[f] {
+					saved = false
+					break
 				}
 			}
-		}
-		s.ledgerMu.Unlock()
-		if shouldUnload {
-			if dom == LedgerDomainGraph {
-				s.refreshGraphHotIndexFromLoadedLocked()
-			} else if dom == LedgerDomainTelemetry {
-				s.S.captureLatestFunnel()
+			if !saved {
+				continue
 			}
-			clearLedgerDomainState(s.S, dom)
-		} else if dom == LedgerDomainGraph && s.S.Graph != nil {
-			s.refreshGraphHotIndexFromLoadedLocked()
-		} else if dom == LedgerDomainTelemetry && len(s.S.Funnel) > 0 {
-			s.S.captureLatestFunnel()
+			snapDirtySeq := p.ledgerDirtySeq[dom]
+			shouldUnload := false
+			checkDisk := false
+			s.ledgerMu.Lock()
+			if s.ledgerSlots != nil {
+				if slot := s.ledgerSlots[dom]; slot != nil {
+					if slot.dirtySeq <= snapDirtySeq {
+						if p.detached {
+							// For detached saves, another caller may have mutated this loaded domain
+							// without MarkLedgerDirty during the unlocked window; verify against disk
+							// outside ledgerMu before clearing dirty/unloading.
+							checkDisk = true
+						} else {
+							slot.dirty = false
+							slot.inline = false
+							if slot.refs == 0 && s.openOpts.LazyLedgers && s.split != nil && slot.loaded && !txnActive {
+								slot.loaded = false
+								shouldUnload = true
+							}
+						}
+					} else {
+						// Even if dirtied again during the unlocked window, the sidecar now exists on disk.
+						slot.inline = false
+					}
+				}
+			}
+			s.ledgerMu.Unlock()
+			if checkDisk {
+				differs := s.ledgerDomainDiffersFromDiskLocked(dom)
+				s.ledgerMu.Lock()
+				if s.ledgerSlots != nil {
+					if slot := s.ledgerSlots[dom]; slot != nil {
+						slot.inline = false
+						if slot.dirtySeq <= snapDirtySeq && !differs {
+							slot.dirty = false
+							if slot.refs == 0 && s.openOpts.LazyLedgers && s.split != nil && slot.loaded && !txnActive {
+								slot.loaded = false
+								shouldUnload = true
+							}
+						} else if differs {
+							s.ledgerDirtySeq++
+							slot.dirty = true
+							slot.dirtySeq = s.ledgerDirtySeq
+						}
+					}
+				}
+				s.ledgerMu.Unlock()
+			}
+			if shouldUnload {
+				if dom == LedgerDomainGraph {
+					s.refreshGraphHotIndexFromLoadedLocked()
+				} else if dom == LedgerDomainTelemetry {
+					s.S.captureLatestFunnel()
+				} else if dom == LedgerDomainSeenSessions {
+					s.S.captureSeenSessionHotSummaries()
+				}
+				clearLedgerDomainState(s.S, dom)
+			} else if dom == LedgerDomainGraph && s.S.Graph != nil {
+				s.refreshGraphHotIndexFromLoadedLocked()
+			} else if dom == LedgerDomainTelemetry && len(s.S.Funnel) > 0 {
+				s.S.captureLatestFunnel()
+			} else if dom == LedgerDomainSeenSessions && len(s.S.SeenSessions) > 0 {
+				s.S.captureSeenSessionHotSummaries()
+			}
 		}
 	}
 	if s.openOpts.LazyLedgers && s.split != nil && !txnActive {
 		s.stripCommittedRunReportsLocked()
 	}
 	if s.openOpts.LazyEvidence && s.split != nil && !txnActive && s.totalLedgerRefs() == 0 {
-		s.DehydrateEvidenceLocked()
+		s.dehydrateCommittedEvidenceLocked(p)
 	}
 }
 
@@ -836,12 +958,26 @@ func (s *Store) warmLazyHotSummariesLocked() {
 	}
 	if len(s.S.Funnel) > 0 {
 		s.S.captureLatestFunnel()
-	} else if s.S.latestFunnelDay == "" && !s.LedgerLoaded(LedgerDomainTelemetry) {
+	} else if !s.S.latestFunnelWarmed && !s.LedgerLoaded(LedgerDomainTelemetry) {
 		if _, ok := s.split.files[LedgerTelemetryFile]; ok {
 			if err := s.ensureLedgerLoadedLocked(LedgerDomainTelemetry); err == nil {
 				s.S.captureLatestFunnel()
 				s.unloadTransientLedgerLocked(LedgerDomainTelemetry)
 			}
+		} else {
+			s.S.latestFunnelWarmed = true
+		}
+	}
+	if len(s.S.SeenSessions) > 0 {
+		s.S.captureSeenSessionHotSummaries()
+	} else if !s.S.quoteHintsWarmed && !s.LedgerLoaded(LedgerDomainSeenSessions) {
+		if _, ok := s.split.files[LedgerSeenSessionsFile]; ok {
+			if err := s.ensureLedgerLoadedLocked(LedgerDomainSeenSessions); err == nil {
+				s.S.captureSeenSessionHotSummaries()
+				s.unloadTransientLedgerLocked(LedgerDomainSeenSessions)
+			}
+		} else {
+			s.S.quoteHintsWarmed = true
 		}
 	}
 }
@@ -936,15 +1072,17 @@ func (s *Store) HydrateEntryEvidenceLocked(id string) {
 }
 
 // HydrateAllEvidenceLocked loads all lazy externalized evidence rows back into s.S.Entries.
+// Holds es.ioMu.RLock across reading the current generation metadata and streaming the sidecar
+// so concurrent detached saves cannot remove the generation file mid-read.
 // Call with s.mu held (e.g. before source-forget scrubs or full-evidence rewrites).
 func (s *Store) HydrateAllEvidenceLocked() error {
 	if s == nil || s.S == nil || len(s.S.evLazy) == 0 || s.S.evSidecar == nil {
 		return nil
 	}
-	s.saveMu.Lock()
 	es := s.S.evSidecar
+	es.ioMu.RLock()
+	defer es.ioMu.RUnlock()
 	gen, size := es.gen, es.size
-	s.saveMu.Unlock()
 	if gen <= 0 {
 		s.clearEvLazyLocked()
 		return nil
@@ -974,6 +1112,58 @@ func (s *Store) HydrateAllEvidenceLocked() error {
 	}
 	s.clearEvLazyLocked()
 	return nil
+}
+
+// dehydrateCommittedEvidenceLocked dehydrates externalized entries that were committed in p.
+// For synchronous in-lock saves (!p.detached), every externalized entry in s.S.Entries was
+// committed; for detached saves (p.detached), only entries whose pointer matches p.entries[id]
+// are dehydrated so concurrent mutations made while s.mu was released are never truncated.
+func (s *Store) dehydrateCommittedEvidenceLocked(p *SaveSnapshot) {
+	if s == nil || s.S == nil || s.split == nil || !s.openOpts.LazyEvidence || s.S.evSidecar == nil || p == nil || !p.committed {
+		return
+	}
+	if !p.detached {
+		s.DehydrateEvidenceLocked()
+		return
+	}
+	nextGen := uint64(0)
+	if s.publishedGen > 0 {
+		nextGen = s.publishedGen + 1
+	}
+	lazyMap := make(map[string]lazyEvidenceMeta, len(s.S.evLazy)+256)
+	maps.Copy(lazyMap, s.S.evLazy)
+	changed := false
+	for id, e := range s.S.Entries {
+		if e == nil {
+			continue
+		}
+		if _, already := entryIsLazy(e, lazyMap); already {
+			continue
+		}
+		if !evidenceExternal(e) {
+			continue
+		}
+		snapE, ok := p.entries[id]
+		if !ok || snapE != e {
+			continue
+		}
+		meta := makeLazyEvidenceMeta(e.Evidence)
+		if nextGen > 0 && e.Gen() <= s.publishedGen {
+			cp := e.Clone()
+			cp.SetGen(nextGen)
+			s.S.Entries[id] = cp
+			e = cp
+		}
+		e.Evidence = e.Evidence[len(e.Evidence)-1 : len(e.Evidence) : len(e.Evidence)]
+		lazyMap[id] = meta
+		changed = true
+	}
+	if changed {
+		s.S.evLazy = lazyMap
+		if nextGen > 0 {
+			s.evLazyGen = nextGen
+		}
+	}
 }
 
 // DehydrateEvidenceLocked trims externalized entries back to their latest representative row and
@@ -1030,6 +1220,41 @@ func (s *Store) deleteEvLazyKeyLocked(id string) {
 	if len(s.S.evLazy) == 0 {
 		s.S.evLazy = nil
 	}
+}
+
+// LoadReadOnlyLedgers returns a shallow copy of base with the requested split ledger domains
+// decoded directly from their atomically-written sidecars under dir, without acquiring Store.mu.
+// Used as a lock-free read-only fallback when Store.mu is held by a long-running background pass.
+func LoadReadOnlyLedgers(dir string, base *State, domains ...LedgerDomain) (*State, error) {
+	if base == nil || dir == "" || len(domains) == 0 {
+		return base, nil
+	}
+	out := *base
+	seen := make(map[LedgerDomain]bool, len(domains))
+	for _, raw := range domains {
+		dom, ok := canonicalLedgerDomain(string(raw))
+		if !ok || seen[dom] {
+			continue
+		}
+		seen[dom] = true
+		for _, f := range ledgerDomainFiles(dom) {
+			d, ok := ledgerDomainByFile(f)
+			if !ok {
+				continue
+			}
+			b, err := os.ReadFile(splitPath(dir, f))
+			if err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				return base, err
+			}
+			if err := d.decode(b, &out, dir); err != nil {
+				return base, err
+			}
+		}
+	}
+	return &out, nil
 }
 
 func (s *Store) clearEvLazyLocked() {

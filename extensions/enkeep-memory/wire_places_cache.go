@@ -27,15 +27,16 @@ import (
 )
 
 const (
-	wirePlacesCacheFile        = "wire-places-cache.json"
-	wirePlacesCacheVersion     = 1
-	wirePlacesRefreshTTL       = 6 * time.Hour
-	wirePlacesSidecarMaxAge    = 7 * 24 * time.Hour
-	wirePlacesRefreshTimeout   = 30 * time.Second
-	wirePlacesKBRefreshTimeout = 90 * time.Second
-	wirePlacesKBDebounce       = 2 * time.Second
-	wirePlacesKBBackoffBase    = 15 * time.Second
-	wirePlacesKBBackoffMax     = 5 * time.Minute
+	wirePlacesCacheFile         = "wire-places-cache.json"
+	wirePlacesCacheVersion      = 1
+	wirePlacesRefreshTTL        = 6 * time.Hour
+	wirePlacesSidecarMaxAge     = 7 * 24 * time.Hour
+	wirePlacesRefreshTimeout    = 30 * time.Second
+	wirePlacesKBRefreshTimeout  = 90 * time.Second
+	wirePlacesKBDebounce        = 2 * time.Second
+	wirePlacesKBDebounceMaxWait = 10 * time.Second
+	wirePlacesKBBackoffBase     = 15 * time.Second
+	wirePlacesKBBackoffMax      = 5 * time.Minute
 )
 
 // ErrWireSessionPlacesUnavailable is returned when the hub does not advertise
@@ -149,38 +150,40 @@ func (sc *wirePlacesSidecar) isExpired(now time.Time) bool {
 //   - mu is a leaf mutex and must never be held across RPCs, disk I/O, store
 //     locks, saveMu, or cache invalidation.
 type wirePlacesState struct {
-	mu              sync.Mutex
-	saveMu          sync.Mutex
-	cache           *wirePlacesSidecar
-	stateProjects   []entry.KBProject
-	stateProjHash   string
-	stateProjGen    uint64
-	liveProjects    []entry.KBProject
-	indexGen        uint64
-	publishedGen    uint64
-	cancelGen       uint64
-	lastRefresh     time.Time
-	dirty           bool
-	needKB          bool
-	needConvs       bool
-	running         bool
-	closed          bool
-	cancel          context.CancelFunc
-	doneCh          chan struct{}
-	wakeCh          chan struct{}
-	wg              sync.WaitGroup
-	kbFailCount     int
-	kbNextAllowed   time.Time
-	kbLastEnd       time.Time
-	kbDebounceUntil time.Time
-	kbDebounce      time.Duration
-	kbBackoffBase   time.Duration
-	kbBackoffMax    time.Duration
-	kbTimeout       time.Duration
-	convTimeout     time.Duration
-	sessionFetcher  WireSessionPlacesFetcher
-	fetchConvs      func(ctx context.Context) ([]convsrc.ConversationPlace, error)
-	fetchProjects   func(ctx context.Context) ([]entry.KBProject, error)
+	mu                sync.Mutex
+	saveMu            sync.Mutex
+	cache             *wirePlacesSidecar
+	stateProjects     []entry.KBProject
+	stateProjHash     string
+	stateProjGen      uint64
+	liveProjects      []entry.KBProject
+	indexGen          uint64
+	publishedGen      uint64
+	cancelGen         uint64
+	lastRefresh       time.Time
+	dirty             bool
+	needKB            bool
+	needConvs         bool
+	running           bool
+	closed            bool
+	cancel            context.CancelFunc
+	doneCh            chan struct{}
+	wakeCh            chan struct{}
+	wg                sync.WaitGroup
+	kbFailCount       int
+	kbNextAllowed     time.Time
+	kbLastEnd         time.Time
+	kbBurstStart      time.Time
+	kbDebounceUntil   time.Time
+	kbDebounce        time.Duration
+	kbDebounceMaxWait time.Duration
+	kbBackoffBase     time.Duration
+	kbBackoffMax      time.Duration
+	kbTimeout         time.Duration
+	convTimeout       time.Duration
+	sessionFetcher    WireSessionPlacesFetcher
+	fetchConvs        func(ctx context.Context) ([]convsrc.ConversationPlace, error)
+	fetchProjects     func(ctx context.Context) ([]entry.KBProject, error)
 	// saveSidecar writes wire-places-cache.json; production leaves this nil
 	// (defaulting to saveWirePlacesSidecar) and only tests override it.
 	saveSidecar func(dir string, sc *wirePlacesSidecar) error
@@ -625,7 +628,17 @@ func (a *app) scheduleWirePlacesRefresh(_ string, refreshKB bool) {
 		debounce := a.wirePlacesKBDebounceLocked()
 		now := time.Now()
 		if debounce > 0 && (a.wirePlaces.running || (!a.wirePlaces.kbLastEnd.IsZero() && now.Sub(a.wirePlaces.kbLastEnd) < debounce)) {
-			a.wirePlaces.kbDebounceUntil = now.Add(debounce)
+			if a.wirePlaces.kbBurstStart.IsZero() {
+				a.wirePlaces.kbBurstStart = now
+			}
+			until := now.Add(debounce)
+			if maxWait := a.wirePlacesKBDebounceMaxWaitLocked(); maxWait > 0 {
+				capAt := a.wirePlaces.kbBurstStart.Add(maxWait)
+				if until.After(capAt) {
+					until = capAt
+				}
+			}
+			a.wirePlaces.kbDebounceUntil = until
 		}
 	}
 	if hasConvsWork {
@@ -651,6 +664,16 @@ func (a *app) wirePlacesKBDebounceLocked() time.Duration {
 		return 0
 	}
 	return wirePlacesKBDebounce
+}
+
+func (a *app) wirePlacesKBDebounceMaxWaitLocked() time.Duration {
+	if a.wirePlaces.kbDebounceMaxWait > 0 {
+		return a.wirePlaces.kbDebounceMaxWait
+	}
+	if a.wirePlaces.kbDebounceMaxWait < 0 {
+		return 0
+	}
+	return wirePlacesKBDebounceMaxWait
 }
 
 func (a *app) wirePlacesKBTimeoutLocked() time.Duration {
@@ -764,6 +787,7 @@ func (a *app) runWirePlacesRefreshWorker() {
 		if needKB {
 			a.wirePlaces.needKB = false
 			a.wirePlaces.kbDebounceUntil = time.Time{}
+			a.wirePlaces.kbBurstStart = time.Time{}
 		}
 		if needConvs {
 			a.wirePlaces.needConvs = false

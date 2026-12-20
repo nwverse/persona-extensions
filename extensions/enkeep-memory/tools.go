@@ -1299,7 +1299,11 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 	case "undo":
 		appliedID := in.AppliedID
 		if appliedID == "" {
-			st, _, done := a.c.Read()
+			st, done, busy := a.readWithLedgersChecked(store.LedgerDomainApplied)
+			if busy && a.c.DailyInFlight() {
+				done()
+				return "", a.busy(curate.ErrDailyInFlight)
+			}
 			targetEntity := ""
 			if in.Person != "" {
 				if resolved := resolvePersonTarget(st, in.Person); resolved != "" {
@@ -1351,27 +1355,20 @@ func (a *app) s3AndRecordingDiag() string {
 		sort.Strings(ids)
 		lines = append(lines, fmt.Sprintf("Dirty recordings queued for re-read: %d (%s).", len(ids), strings.Join(ids[:min(len(ids), 10)], ", ")))
 	}
-	var issueIDs []string
-	for id, ss := range st.SeenSessions {
-		if ss != nil && ss.HasReadIssue() {
-			issueIDs = append(issueIDs, id)
-		}
-	}
-	sort.Strings(issueIDs)
-	if len(issueIDs) > 0 {
+	issues := st.S3ReadIssues()
+	if len(issues) > 0 {
 		var parts []string
-		for _, id := range issueIDs[:min(len(issueIDs), 10)] {
-			ss := st.SeenSessions[id]
-			why := ss.ReadErr
-			if why == "" && ss.Truncated {
+		for _, iss := range issues[:min(len(issues), 10)] {
+			why := iss.ReadErr
+			if why == "" && iss.Truncated {
 				why = "truncated"
 			}
-			if why == "" && ss.EmptyReason != "" {
-				why = ss.EmptyReason
+			if why == "" && iss.EmptyReason != "" {
+				why = iss.EmptyReason
 			}
-			parts = append(parts, fmt.Sprintf("%s(%s)", id, cut(why, 40)))
+			parts = append(parts, fmt.Sprintf("%s(%s)", iss.ID, cut(why, 40)))
 		}
-		lines = append(lines, fmt.Sprintf("S3 session read issues: %d (%s).", len(issueIDs), strings.Join(parts, "; ")))
+		lines = append(lines, fmt.Sprintf("S3 session read issues: %d (%s).", len(issues), strings.Join(parts, "; ")))
 	}
 	return strings.Join(lines, "\n")
 }

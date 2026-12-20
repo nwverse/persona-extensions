@@ -52,8 +52,12 @@ const (
 	SplitManifestName = "split-manifest.json"
 	// SplitSchemaVersion is the layout's schema version.
 	SplitSchemaVersion = 3
-	// SplitReaderVersion is the min_reader_version a split state.json carries.
-	SplitReaderVersion = 3
+	// SplitLegacyReaderVersion is the min_reader_version of earlier split directories whose
+	// rejections, proposals, digests, and telemetry still lived inline in state.json.
+	SplitLegacyReaderVersion = 3
+	// SplitReaderVersion is the min_reader_version written once the four historical ledger
+	// sidecars are externalized, preventing older readers from silently dropping them.
+	SplitReaderVersion = 4
 	// LedgerDirName is the directory of the per-domain ledger sidecars.
 	LedgerDirName = "ledger"
 	// SeenSessionsHotDays: sessions last active within these days stay in ledger/seen-sessions.json.
@@ -1088,15 +1092,19 @@ func StartupStateBytes(dir string) int64 {
 	return total
 }
 
+func isSupportedSplitReaderVersion(v int) bool {
+	return v == SplitLegacyReaderVersion || v == SplitReaderVersion
+}
+
 // checkStateReaderVersion accepts a state.json this binary can read: any single-file state up to
-// CurrentReaderVersion, and a split state (min_reader_version SplitReaderVersion) that carries its mark and has its
-// manifest beside it.
+// CurrentReaderVersion, and a split state (min_reader_version SplitLegacyReaderVersion or
+// SplitReaderVersion) that carries its mark and has its manifest beside it.
 func checkStateReaderVersion(dir string, st *State) error {
 	v := st.MinReaderVersion
 	if v <= CurrentReaderVersion {
 		return nil
 	}
-	if v == SplitReaderVersion {
+	if isSupportedSplitReaderVersion(v) {
 		if st.splitMark == nil {
 			return fmt.Errorf("state.json: min_reader_version %d without its %s mark", v, splitCoreMarkKey)
 		}
@@ -1105,12 +1113,12 @@ func checkStateReaderVersion(dir string, st *State) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("state.json: min_reader_version %d exceeds reader version %d (upgrade binary or run tier-cold -rehydrate with the newer binary)", v, SplitReaderVersion)
+	return fmt.Errorf("state.json: min_reader_version %d exceeds reader version %d (upgrade binary or run state-rehydrate with the newer binary)", v, SplitReaderVersion)
 }
 
 // isSplitState reports whether a decoded state.json is a split core.
 func isSplitState(st *State) bool {
-	return st != nil && st.MinReaderVersion == SplitReaderVersion && st.splitMark != nil
+	return st != nil && isSupportedSplitReaderVersion(st.MinReaderVersion) && st.splitMark != nil
 }
 
 // loadSplitInto completes a decoded split core with its sidecars: every ledger domain, and the evidence (hydrated
@@ -1135,14 +1143,19 @@ func loadSplitIntoWith(dir string, st *State, opts splitLoadOptions) (*splitRunt
 	if man.SchemaVersion != SplitSchemaVersion || mark.Schema != SplitSchemaVersion {
 		return nil, fmt.Errorf("state split: schema %d/%d is not supported (want %d)", man.SchemaVersion, mark.Schema, SplitSchemaVersion)
 	}
+	if !isSupportedSplitReaderVersion(man.MinReaderVersion) {
+		return nil, fmt.Errorf("state split: manifest min_reader_version %d is not supported (want %d or %d)",
+			man.MinReaderVersion, SplitLegacyReaderVersion, SplitReaderVersion)
+	}
 	rt := newSplitRuntime(dir)
 	rt.man = man
 	rt.baseline = man.Baseline
 	for _, d := range ledgerDomains {
 		row, inMan := man.Files[d.file]
-		if !inMan && d.optionalInV3 {
-			// Seamless upgrade from an earlier schema-3 split state where this domain lived inline in state.json.
-			// Keep the inline values decoded from state.json in memory; the next save will externalize them.
+		if !inMan && d.optionalInV3 && man.MinReaderVersion == SplitLegacyReaderVersion {
+			// Seamless upgrade from an earlier v3 split state where this domain lived inline in state.json.
+			// Keep the inline values decoded from state.json in memory; the next save externalizes them and
+			// advances min_reader_version to SplitReaderVersion (4).
 			if d.file == LedgerTelemetryFile {
 				st.captureLatestFunnel()
 			}
@@ -1505,7 +1518,7 @@ func (rt *splitRuntime) writeSidecarsCtx(ctx context.Context, p *SaveSnapshot, f
 		rt.files[LedgerDirtyRecordingsFile] = row
 		changed = true
 	}
-	if changed || rt.man == nil {
+	if changed || rt.man == nil || rt.man.MinReaderVersion != SplitReaderVersion {
 		return rt.writeManifest(p.now, p.seq)
 	}
 	return nil
@@ -1835,6 +1848,7 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 		}
 		s.refreshGraphHotIndexWithDigestLocked(graphDigest)
 		s.S.captureLatestFunnel()
+		s.S.captureSeenSessionHotSummaries()
 		for _, dom := range allLazyLedgerDomains {
 			if s.LedgerRefs(dom) == 0 {
 				s.ledgerMu.Lock()

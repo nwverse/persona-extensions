@@ -1313,26 +1313,19 @@ func (a *app) healthV05Section(st *store.State) (wire.Section, bool) {
 		}
 	}
 	var s3Issues [][]string
-	var s3IDs []string
-	for id, ss := range st.SeenSessions {
-		if ss != nil && ss.HasReadIssue() {
-			s3IDs = append(s3IDs, id)
-		}
-	}
-	sort.Strings(s3IDs)
-	for _, id := range s3IDs[:min(len(s3IDs), 15)] {
-		ss := st.SeenSessions[id]
-		why := ss.ReadErr
-		if why == "" && ss.Truncated {
+	rawS3Issues := st.S3ReadIssues()
+	for _, iss := range rawS3Issues[:min(len(rawS3Issues), 15)] {
+		why := iss.ReadErr
+		if why == "" && iss.Truncated {
 			why = "truncated"
 		}
 		if why == "" {
-			why = ss.EmptyReason
+			why = iss.EmptyReason
 		}
-		s3Issues = append(s3Issues, []string{short(id, 24), short(ss.Title, 24), short(why, 48)})
+		s3Issues = append(s3Issues, []string{short(iss.ID, 24), short(iss.Title, 24), short(why, 48)})
 	}
 	if len(s3Issues) > 0 {
-		items = append(items, secondary(fmt.Sprintf("S3 会话读取异常或空读：%d 条", len(s3IDs))),
+		items = append(items, secondary(fmt.Sprintf("S3 会话读取异常或空读：%d 条", len(rawS3Issues))),
 			wire.Component{Type: wire.ComponentTable,
 				Columns: []wire.TableColumn{{Title: "会话"}, {Title: "标题"}, {Title: "原因"}},
 				Rows:    s3Issues})

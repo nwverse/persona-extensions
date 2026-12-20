@@ -567,6 +567,13 @@ func (s *Store) retierStreamingLocked(asOf string) error {
 	hotToColdSet := map[string]bool{}
 	for id, e := range s.S.Entries {
 		if e != nil && coldSet[id] {
+			// Hydrate lazy externalized evidence before writing cold segments so demoted entries
+			// keep their complete evidence history and Claims readability checks stay accurate.
+			s.HydrateEntryEvidenceLocked(id)
+			e = s.S.Entries[id]
+			if e == nil {
+				continue
+			}
 			hotToCold = append(hotToCold, e)
 			hotToColdSet[id] = true
 			if len(e.Members) > 0 {

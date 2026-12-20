@@ -27,6 +27,9 @@ func TestWirePlacesKBBackoffScheduleAndTimeouts(t *testing.T) {
 	if wirePlacesKBDebounce != 2*time.Second {
 		t.Fatalf("wirePlacesKBDebounce = %s, want 2s", wirePlacesKBDebounce)
 	}
+	if wirePlacesKBDebounceMaxWait != 10*time.Second {
+		t.Fatalf("wirePlacesKBDebounceMaxWait = %s, want 10s", wirePlacesKBDebounceMaxWait)
+	}
 	want := []time.Duration{15 * time.Second, 30 * time.Second, 60 * time.Second, 5 * time.Minute, 5 * time.Minute}
 	for i, w := range want {
 		if got := wirePlacesKBBackoff(i+1, 0, 0); got != w {
@@ -163,5 +166,61 @@ func TestWirePlacesKBRefresh_TimeoutBudgetDebounceBackoffAndCloseWake(t *testing
 	a.Close()
 	if elapsed := time.Since(closeStart); elapsed > 500*time.Millisecond {
 		t.Fatalf("Close() waited on KB backoff timer: elapsed=%s", elapsed)
+	}
+}
+
+func TestWirePlacesKBDebounceMaxWaitPreventsStarvation(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	a := newApp()
+	a.pubDebounce = -1
+	a.setHubCapabilities([]string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded})
+	t.Cleanup(a.Close)
+
+	cfg := curate.Defaults()
+	cfg.WireApplicability = true
+	a.c = &curate.Curator{St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}, Lang: "en"}
+	a.c.OnPublish = a.onPublish
+	st.Lock()
+	a.openWirePlaces(st.Dir, st.S)
+	a.c.Publish()
+	st.Unlock()
+	a.DrainPublish()
+
+	var calls atomic.Int32
+	a.wirePlaces.mu.Lock()
+	a.wirePlaces.lastRefresh = time.Now().UTC()
+	a.wirePlaces.kbDebounce = 80 * time.Millisecond
+	a.wirePlaces.kbDebounceMaxWait = 140 * time.Millisecond
+	a.wirePlaces.fetchProjects = func(context.Context) ([]entry.KBProject, error) {
+		calls.Add(1)
+		return []entry.KBProject{{ID: "proj-alpha", Name: "Alpha"}}, nil
+	}
+	a.wirePlaces.mu.Unlock()
+
+	payload, _ := json.Marshal(wire.KBChangedEvent{Kind: "projects", ID: "proj-alpha", What: "dirs"})
+	// Leading edge call 1.
+	if _, err := a.event(context.Background(), "kb.changed", payload); err != nil {
+		t.Fatal(err)
+	}
+	a.drainWirePlaces()
+	if calls.Load() != 1 {
+		t.Fatalf("leading edge calls = %d, want 1", calls.Load())
+	}
+
+	// Send continuous events every 30ms (< 80ms debounce) for 240ms (> 140ms maxWait):
+	// maxWait must force at least one follow-up refresh without starving.
+	for i := 0; i < 8; i++ {
+		if _, err := a.event(context.Background(), "kb.changed", payload); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	a.drainWirePlaces()
+	if got := calls.Load(); got < 2 {
+		t.Fatalf("continuous burst starved KB refresh past maxWait: calls=%d, want >= 2", got)
 	}
 }

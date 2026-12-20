@@ -165,8 +165,8 @@ func TestStateSplitAutoMigrate_ZeroLossAndIdempotent(t *testing.T) {
 		t.Fatal("the split wrote the settle corrections.jsonl")
 	}
 	top := splitTopLevel(t, dir)
-	if string(top["min_reader_version"]) != "3" {
-		t.Fatalf("min_reader_version = %s, want 3", top["min_reader_version"])
+	if wantMRV := fmt.Sprintf("%d", SplitReaderVersion); string(top["min_reader_version"]) != wantMRV {
+		t.Fatalf("min_reader_version = %s, want %s", top["min_reader_version"], wantMRV)
 	}
 	if _, ok := top[splitCoreMarkKey]; !ok {
 		t.Fatal("split state.json has no split mark")
@@ -541,10 +541,11 @@ func TestMinReaderVersionRejectsDowngrade(t *testing.T) {
 
 	// A version beyond the split layout is refused even with a manifest.
 	future := t.TempDir()
-	if err := os.WriteFile(filepath.Join(future, SplitManifestName), []byte(`{"schema_version":4}`), 0o600); err != nil {
+	futureVer := SplitReaderVersion + 1
+	if err := os.WriteFile(filepath.Join(future, SplitManifestName), []byte(fmt.Sprintf(`{"schema_version":%d,"min_reader_version":%d}`, futureVer, futureVer)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(future, "state.json"), []byte(`{"version":2,"min_reader_version":4,"installed":"2026-03-01T00:00:00Z"}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(future, "state.json"), []byte(fmt.Sprintf(`{"version":2,"min_reader_version":%d,"installed":"2026-03-01T00:00:00Z"}`, futureVer)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Open(future); err == nil || !strings.Contains(err.Error(), "min_reader_version") {

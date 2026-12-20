@@ -303,7 +303,7 @@ func namesWithSkeleton(st *store.State, idx *skeletonIdx, e *entry.Entry) []stri
 		}
 		if idx != nil && q != "" {
 			for _, id := range idx.byNormIDs(q) {
-				if cn := graphNodeName(idx.g, id); cn != "" {
+				if cn := idx.nodeName(id); cn != "" {
 					if cq := norm.Q(cn); cq != "" && !seen[cq] {
 						seen[cq] = true
 						out = append(out, cn)
@@ -394,6 +394,10 @@ func (c *searchCand) ensureBG() norm.BigramSet {
 
 // entryAuthorityWeight ranks an entry's epistemic authority for v0.5 near-duplicate folding (higher wins).
 func entryAuthorityWeight(e *entry.Entry) int {
+	return entryAuthorityWeightWithState(nil, e)
+}
+
+func entryAuthorityWeightWithState(st *store.State, e *entry.Entry) int {
 	if e == nil {
 		return 0
 	}
@@ -403,14 +407,7 @@ func entryAuthorityWeight(e *entry.Entry) int {
 	if e.Origin == entry.Seed && entry.NormalizeSeedTrustLevel(e.TrustLevel) == entry.SeedTrustUserConfirmed {
 		return 95
 	}
-	bestEv := -1
-	for _, ev := range e.Evidence {
-		if ev.Authority != "" {
-			if w := ev.Authority.Weight(); w > bestEv {
-				bestEv = w
-			}
-		}
-	}
+	bestEv := st.EntryBestEvidenceAuthorityWeight(e)
 	if bestEv >= 0 {
 		return bestEv
 	}
@@ -425,21 +422,24 @@ func entryAuthorityWeight(e *entry.Entry) int {
 // recording candidate). Such entries must not supersede older facts in recall or be pulled in as anchored
 // decisions during entity expansion.
 func isUnverifiedReportedCandidate(e *entry.Entry) bool {
-	if e == nil || e.Status == entry.Stable || e.Pinned || e.User != nil || len(e.Evidence) == 0 {
+	return isUnverifiedReportedCandidateWithState(nil, e)
+}
+
+func isUnverifiedReportedCandidateWithState(st *store.State, e *entry.Entry) bool {
+	if e == nil || e.Status == entry.Stable || e.Pinned || e.User != nil {
 		return false
 	}
-	for _, ev := range e.Evidence {
-		if !ev.Reported && ev.Authority != entry.AuthReportedByOther {
-			return false
-		}
-	}
-	return true
+	return st.EntryEvidenceAllReported(e)
 }
 
 // isDecisionOrDurable reports whether e represents a decision or durable rule/declaration that should supersede
 // older facts on the same topic.
 func isDecisionOrDurable(e *entry.Entry, text string) bool {
-	if e == nil || isUnverifiedReportedCandidate(e) {
+	return isDecisionOrDurableWithState(nil, e, text)
+}
+
+func isDecisionOrDurableWithState(st *store.State, e *entry.Entry, text string) bool {
+	if e == nil || isUnverifiedReportedCandidateWithState(st, e) {
 		return false
 	}
 	t := strings.ToLower(strings.TrimSpace(e.Type))
@@ -489,7 +489,7 @@ func applyDecisionSupersedeDemotion(st *store.State, cs []searchCand) {
 	}
 	var decIdx []int
 	for i := range cs {
-		if cs[i].e.Last != "" && isDecisionOrDurable(cs[i].e, cs[i].text) {
+		if cs[i].e.Last != "" && isDecisionOrDurableWithState(st, cs[i].e, cs[i].text) {
 			decIdx = append(decIdx, i)
 		}
 	}
@@ -810,7 +810,7 @@ func Search(st *store.State, q Query) Result {
 			w *= entry.OpsRunbookWeight(e, today)
 		}
 		directIDs[e.ID] = true
-		cs = append(cs, searchCand{e: e, score: s * w, text: line, auth: entryAuthorityWeight(e)})
+		cs = append(cs, searchCand{e: e, score: s * w, text: line, auth: entryAuthorityWeightWithState(st, e)})
 	}
 	entities, hopCands := expandEntities(st, q, qq, words, today)
 	return finalizeSearchResult(st, res, cs, directIDs, entities, hopCands, limit)
@@ -823,7 +823,7 @@ func finalizeSearchResult(st *store.State, res Result, cs []searchCand, directID
 			continue
 		}
 		line := strings.Join(strings.Fields(Line(hc.e)), " ")
-		cs = append(cs, searchCand{e: hc.e, score: hc.score, hop: 1, via: hc.via, text: line, auth: entryAuthorityWeight(hc.e)})
+		cs = append(cs, searchCand{e: hc.e, score: hc.score, hop: 1, via: hc.via, text: line, auth: entryAuthorityWeightWithState(st, hc.e)})
 	}
 
 	applyDecisionSupersedeDemotion(st, cs)
@@ -951,7 +951,7 @@ func cleanEntityRefWithSkeleton(st *store.State, skel *skeletonIdx, raw string) 
 	clean := graph.CanonicalName(raw, "")
 	if skel != nil && clean != "" {
 		if ids := skel.byNormIDs(norm.Q(clean)); len(ids) == 1 {
-			if cn := graphNodeName(skel.g, ids[0]); cn != "" {
+			if cn := skel.nodeName(ids[0]); cn != "" {
 				return cn
 			}
 		}
@@ -1042,6 +1042,35 @@ func NewIndex(st *store.State) *Index {
 				name:       canon,
 				typ:        n.Type,
 				nodeID:     id,
+				canonNorm:  key,
+				aliasNorms: aliasNorms,
+				norms:      ns,
+			})
+		}
+	} else if gh := st.GraphHotIndex(); gh != nil && len(gh.GraphEntities) > 0 {
+		idx.graphEnts = make([]indexedEntity, 0, len(gh.GraphEntities))
+		for _, ge := range gh.GraphEntities {
+			canon := graph.CanonicalName(ge.Name, ge.Type)
+			if canon == "" {
+				continue
+			}
+			key := norm.Q(canon)
+			ns := map[string]bool{}
+			if key != "" {
+				ns[key] = true
+			}
+			aliasNorms := make([]string, 0, len(ge.AllNames))
+			for _, raw := range ge.AllNames {
+				aq := graph.NormKey(raw, ge.Type)
+				aliasNorms = append(aliasNorms, aq)
+				if utf8.RuneCountInString(aq) >= 2 {
+					ns[aq] = true
+				}
+			}
+			idx.graphEnts = append(idx.graphEnts, indexedEntity{
+				name:       canon,
+				typ:        ge.Type,
+				nodeID:     ge.NodeID,
 				canonNorm:  key,
 				aliasNorms: aliasNorms,
 				norms:      ns,
@@ -1165,7 +1194,7 @@ func NewIndex(st *store.State) *Index {
 		isPrivatePeople := e.Facet == entry.People && (e.Part == entry.PartUserEval || e.Part == entry.PartInferred || e.Inferred)
 		hasCats := len(e.Cats()) > 0
 		isEphemeral := !e.Pinned && !entry.NeverDormant(e) && entry.IsEphemeral(e)
-		isAnchored := isAnchoredRuleOrDecision(e)
+		isAnchored := isAnchoredRuleOrDecisionWithState(st, e)
 		isSkelWorld := e.Facet == entry.World && !graph.IsStoppedPredicate(e.Predicate) && entry.IsSkeletonPredicate(e.Predicate)
 		var worldPred, worldSubj, worldTgt string
 		if isSkelWorld {
@@ -1181,7 +1210,7 @@ func NewIndex(st *store.State) *Index {
 			body:            body,
 			nameNorms:       nameNorms,
 			entityNorms:     entityNorms,
-			auth:            entryAuthorityWeight(e),
+			auth:            entryAuthorityWeightWithState(st, e),
 			isPrivatePeople: isPrivatePeople,
 			hasCats:         hasCats,
 			isWeakPassing:   isWeakPassing,

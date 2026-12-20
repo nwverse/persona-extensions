@@ -180,6 +180,7 @@ func buildFastStagingStore(base *store.State, now time.Time) *store.Store {
 				st.SeenSessions[k] = &cp
 			}
 		}
+		st.ShareQuoteHintsFrom(base)
 		for k, src := range base.Sources {
 			if src != nil {
 				cp := *src

@@ -39,8 +39,10 @@ func BuildClaimsSource(
 	known := stateKnownProjects(st)
 	mains := settle.NormalizeMainSpaceNames(mainSpaceNames)
 	var readable func(*entry.Entry, *entry.Claims) (bool, string)
+	var entryEvidence func(*entry.Entry) []entry.Evidence
 	if st != nil && st.HasLazyEvidence() {
 		readable = st.ClaimsReadable
+		entryEvidence = st.EntryEvidence
 	}
 	return &exitline.ClaimsSource{
 		Mode:              ClaimsReadOn,
@@ -57,6 +59,7 @@ func BuildClaimsSource(
 		MainSpaceNameSet:  settle.BindMainSpaceNameSet(mains),
 		TodoClosed:        todoClosed,
 		ClaimsReadable:    readable,
+		EntryEvidence:     entryEvidence,
 	}
 }
 

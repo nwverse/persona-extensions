@@ -253,9 +253,9 @@ func (s *Store) ReloadFromDiskLocked() error {
 	if s == nil || s.Dir == "" {
 		return nil
 	}
-	if s.doneRefs > 0 || s.itemsRefs > 0 || s.coldRefs > 0 || s.evBatchDepth > 0 {
-		return fmt.Errorf("store: reload with acquisitions outstanding (done=%d items=%d cold=%d events=%d)",
-			s.doneRefs, s.itemsRefs, s.coldRefs, s.evBatchDepth)
+	if ledgerRefs := s.totalLedgerRefs(); s.doneRefs > 0 || s.itemsRefs > 0 || s.coldRefs > 0 || s.evBatchDepth > 0 || ledgerRefs > 0 {
+		return fmt.Errorf("store: reload with acquisitions outstanding (done=%d items=%d cold=%d events=%d ledgers=%d)",
+			s.doneRefs, s.itemsRefs, s.coldRefs, s.evBatchDepth, ledgerRefs)
 	}
 	s.DiscardEventBatch()
 	s.DiscardDirtyItems()
@@ -264,7 +264,7 @@ func (s *Store) ReloadFromDiskLocked() error {
 	// empty state in its place (never nil) and the store still poisoned and fenced: nothing is saved from it, and
 	// the next holder of the run lock reads again.
 	s.S = nil
-	fresh := &Store{Dir: s.Dir, Now: s.Now, fastSeen: s.fastSeen}
+	fresh := &Store{Dir: s.Dir, Now: s.Now, fastSeen: s.fastSeen, openOpts: s.openOpts}
 	failed := func(err error) error {
 		empty := &State{Version: Version}
 		now := time.Now
@@ -298,7 +298,7 @@ func (s *Store) ReloadFromDiskLocked() error {
 		// publish (as after Replace).
 		s.publishedGen++
 		next := s.publishedGen + 1
-		s.graphGen, s.contactsGen, s.proposalsGen, s.itemsGen = next, next, next, next
+		s.graphGen, s.contactsGen, s.proposalsGen, s.itemsGen, s.evLazyGen = next, next, next, next, next
 	}
 	s.cold, s.coldLoaded, s.coldDirty, s.coldErr = fresh.cold, fresh.coldLoaded, nil, nil
 	s.histStageMu.Lock()
@@ -307,9 +307,15 @@ func (s *Store) ReloadFromDiskLocked() error {
 	s.saveMu.Lock()
 	s.split = fresh.split
 	s.splitOn.Store(fresh.split != nil)
+	if fresh.saveSeq > s.saveSeq {
+		s.saveSeq = fresh.saveSeq
+	}
 	s.stagedKBCache = nil
 	s.txnActive.Store(false)
 	s.saveMu.Unlock()
+	s.ledgerMu.Lock()
+	s.ledgerSlots = fresh.ledgerSlots
+	s.ledgerMu.Unlock()
 	s.recMu.Lock()
 	s.recBase, s.recSHA, s.recInUse = maps.Clone(s.S.DirtyRecordings), fresh.recSHA, fresh.recInUse
 	s.recBaseSeq = s.lastSavedSeq

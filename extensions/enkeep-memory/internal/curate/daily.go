@@ -148,8 +148,15 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			err = errors.Join(err, rerr)
 		} else {
 			noted := 0
+			var relTelemetry func()
 			if poisoned {
-				noted = usage.Replay(c.St)
+				if rel, lerr := c.St.AcquireLedger(store.LedgerDomainTelemetry); lerr == nil {
+					relTelemetry = rel
+					noted = usage.Replay(c.St)
+					if noted > 0 {
+						c.St.MarkLedgerDirty(store.LedgerDomainTelemetry)
+					}
+				}
 			}
 			if pause != nil {
 				err = c.notePauseOf(day, pause.cause, pause.what)
@@ -159,6 +166,9 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 				if serr := c.St.Save(); serr != nil {
 					c.logf("daily %s: saving the pause marker: %v", day, serr)
 				}
+			}
+			if relTelemetry != nil {
+				relTelemetry()
 			}
 			c.Publish()
 		}

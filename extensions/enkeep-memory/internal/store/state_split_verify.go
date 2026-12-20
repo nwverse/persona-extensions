@@ -49,8 +49,9 @@ func verifySplitStateStreamingWith(dir, pendingPath string, now time.Time, opts 
 	if man.SchemaVersion != SplitSchemaVersion {
 		return nil, fmt.Errorf("state split: manifest schema %d is not supported (want %d)", man.SchemaVersion, SplitSchemaVersion)
 	}
-	if man.MinReaderVersion != SplitReaderVersion {
-		return nil, fmt.Errorf("state split: manifest min_reader_version %d (want %d)", man.MinReaderVersion, SplitReaderVersion)
+	if !isSupportedSplitReaderVersion(man.MinReaderVersion) {
+		return nil, fmt.Errorf("state split: manifest min_reader_version %d (want %d or %d)",
+			man.MinReaderVersion, SplitLegacyReaderVersion, SplitReaderVersion)
 	}
 
 	evCur, err := openEvidenceStreamCursor(dir, man.Evidence)
@@ -452,8 +453,8 @@ func verifySplitLedgersStreaming(dir string, man *SplitManifest, now time.Time, 
 			return err
 		}
 		var tmp *State
-		if _, inMan := man.Files[d.file]; !inMan && d.optionalInV3 {
-			// Earlier schema-3 split state where this domain remained inline in state.json.
+		if _, inMan := man.Files[d.file]; !inMan && d.optionalInV3 && man.MinReaderVersion == SplitLegacyReaderVersion {
+			// Earlier v3 split state where this domain remained inline in state.json.
 			tmp = &State{}
 			if coreInline != nil {
 				switch d.file {

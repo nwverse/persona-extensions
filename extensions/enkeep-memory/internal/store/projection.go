@@ -649,6 +649,10 @@ func (s *State) ReadProjection(now time.Time) *State {
 		graphHot:                s.graphHot,
 		latestFunnelDay:         s.latestFunnelDay,
 		latestFunnelToks:        maps.Clone(s.latestFunnelToks),
+		latestFunnelWarmed:      s.latestFunnelWarmed,
+		quoteHints:              s.quoteHints,
+		quoteHintsWarmed:        s.quoteHintsWarmed,
+		s3ReadIssues:            s.s3ReadIssues,
 	}
 	if len(s.Proposals) > 0 {
 		out.Proposals = s.Proposals[:len(s.Proposals):len(s.Proposals)]
@@ -855,6 +859,9 @@ func (s *State) ReadProjection(now time.Time) *State {
 		}
 	}
 	out.init(now)
+	if s.Graph == nil && s.graphHot != nil {
+		out.Graph = nil
+	}
 	return out
 }
 

@@ -727,6 +727,13 @@ func (a *app) startStateSplitMigration(ctx context.Context, st *store.Store, dir
 		}
 		opts.Context = migCtx
 		maybeMigrateStateSplitWith(st, dir, opts)
+		if st.SplitActive() && a.c != nil && !a.isClosed() {
+			// Refresh the published read snapshot immediately so the pre-migration snapshot
+			// (which still pinned raw Graph and full Evidence) becomes eligible for GC.
+			st.Lock()
+			a.c.Publish()
+			st.Unlock()
+		}
 	}()
 }
 
@@ -3939,26 +3946,53 @@ func buildServeGraphHotIndex(st *store.State) *store.GraphHotIndex {
 		PersonAliases:     graph.PersonDerivedAliasesFromGraph(st),
 		PersonMerges:      graph.PersonMergesFromGraph(st),
 		EntityDir:         store.ExtractGraphEntityDir(st.Graph),
+		GraphEntities:     store.ExtractGraphHotEntities(st.Graph, graph.IsDisallowedNodeType),
 		ProjectTaskCounts: store.ExtractGraphProjectTaskCounts(st.Graph),
 		NodeCount:         len(st.Graph.Nodes),
 		MergeCount:        len(st.Graph.Merges),
 	}
 }
 
-func (a *app) readWithLedgers(domains ...store.LedgerDomain) (*store.State, func()) {
+const readWithLedgersMaxWait = 250 * time.Millisecond
+
+// readWithLedgersChecked acquires a read projection populated with domains, waiting briefly
+// for Store.mu so short lock contention never silently returns empty ledgers. When Store.mu
+// stays busy past the bounded deadline, it reports busy=true (and for read-only callers still
+// hydrates committed sidecars from disk into a shallow copy of the published snapshot).
+func (a *app) readWithLedgersChecked(domains ...store.LedgerDomain) (*store.State, func(), bool) {
 	if a.c == nil || a.c.St == nil || !a.c.St.LazyLedgersActive() || len(domains) == 0 {
-		return a.read()
+		st, done := a.read()
+		return st, done, false
 	}
-	if !a.c.St.TryLock() {
-		return a.read()
+	deadline := time.Now().Add(readWithLedgersMaxWait)
+	locked := a.c.St.TryLock()
+	for !locked && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+		locked = a.c.St.TryLock()
+	}
+	if !locked {
+		st, done := a.read()
+		if hydrated, err := store.LoadReadOnlyLedgers(a.c.St.Dir, st, domains...); err == nil && hydrated != nil {
+			return hydrated, done, true
+		}
+		return st, done, true
 	}
 	rel, err := a.c.St.AcquireLedger(domains...)
 	if err != nil {
 		a.c.St.Unlock()
-		return a.read()
+		st, done := a.read()
+		if hydrated, rerr := store.LoadReadOnlyLedgers(a.c.St.Dir, st, domains...); rerr == nil && hydrated != nil {
+			return hydrated, done, true
+		}
+		return st, done, true
 	}
 	st := a.c.St.ReadProjection(time.Now())
 	rel()
 	a.c.St.Unlock()
-	return st, func() {}
+	return st, func() {}, false
+}
+
+func (a *app) readWithLedgers(domains ...store.LedgerDomain) (*store.State, func()) {
+	st, done, _ := a.readWithLedgersChecked(domains...)
+	return st, done
 }

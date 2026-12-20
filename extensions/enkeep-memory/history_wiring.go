@@ -382,6 +382,7 @@ func (s *historyStateSink) FlushHistory() (bool, error) {
 			if werr != nil {
 				return false, werr
 			}
+			st.FinishDetachedSaveLocked(snap)
 			s.pendingBytes = late
 		} else {
 			s.pendingBytes = 0

@@ -77,13 +77,18 @@ func (c *Curator) checkProfileCapability(ctx context.Context, nonBlocking bool) 
 	}
 	last := c.St.S.Cursors[profileCapKey]
 	target := ""
-	for _, p := range c.St.S.Proposals {
-		if p.Kind == "person_card" && p.Status == "blocked" {
-			var ch Change
-			if json.Unmarshal(p.Change, &ch) == nil && ch.Profile != nil && ch.Update != nil {
-				target = ch.Update.ID
-				break
+	if !strings.HasSuffix(last, "@"+today) {
+		if rel, lerr := c.holdLedgers(store.LedgerDomainProposals); lerr == nil {
+			for _, p := range c.St.S.Proposals {
+				if p.Kind == "person_card" && p.Status == "blocked" {
+					var ch Change
+					if json.Unmarshal(p.Change, &ch) == nil && ch.Profile != nil && ch.Update != nil {
+						target = ch.Update.ID
+						break
+					}
+				}
 			}
+			rel()
 		}
 	}
 	c.St.Unlock()

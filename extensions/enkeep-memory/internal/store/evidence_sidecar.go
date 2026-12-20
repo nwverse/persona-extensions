@@ -107,21 +107,33 @@ type entryDiskView struct {
 // entry.ClaimsSeenDigest so serve-mode lazy reads can check Claims readability and row counts
 // without touching the evidence sidecar on disk.
 type lazyEvidenceMeta struct {
-	count      int
-	days       int
-	seen       string
-	singleYear string
-	singleCnt  int
-	yearCounts map[string]int
+	count          int
+	days           int
+	seen           string
+	singleYear     string
+	singleCnt      int
+	yearCounts     map[string]int
+	bestAuthWeight int  // highest ev.Authority.Weight() across all rows, or -1 if none set
+	allReported    bool // true when len(ev) > 0 and every row is Reported or AuthReportedByOther
 }
 
 func makeLazyEvidenceMeta(ev []entry.Evidence) lazyEvidenceMeta {
 	meta := lazyEvidenceMeta{
-		count: len(ev),
-		days:  distinctEvidenceDays(ev),
-		seen:  entry.ClaimsSeenDigest(ev),
+		count:          len(ev),
+		days:           distinctEvidenceDays(ev),
+		seen:           entry.ClaimsSeenDigest(ev),
+		bestAuthWeight: -1,
+		allReported:    len(ev) > 0,
 	}
 	for _, row := range ev {
+		if row.Authority != "" {
+			if w := row.Authority.Weight(); w > meta.bestAuthWeight {
+				meta.bestAuthWeight = w
+			}
+		}
+		if !row.Reported && row.Authority != entry.AuthReportedByOther {
+			meta.allReported = false
+		}
 		y := evidenceYearPrefix(row.Day)
 		if y == "" {
 			continue
@@ -1071,6 +1083,50 @@ func (s *State) ClaimsReadable(e *entry.Entry, c *entry.Claims) (bool, string) {
 		}
 	}
 	return c.ReadableFor(e.Evidence)
+}
+
+// EntryBestEvidenceAuthorityWeight returns the highest ev.Authority.Weight() across all
+// evidence rows of e (or -1 if no row sets Authority) with zero sidecar disk I/O for lazy entries.
+func (s *State) EntryBestEvidenceAuthorityWeight(e *entry.Entry) int {
+	if e == nil {
+		return -1
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			return meta.bestAuthWeight
+		}
+	}
+	best := -1
+	for _, ev := range e.Evidence {
+		if ev.Authority != "" {
+			if w := ev.Authority.Weight(); w > best {
+				best = w
+			}
+		}
+	}
+	return best
+}
+
+// EntryEvidenceAllReported reports whether e has at least one evidence row and every row is
+// reported or third-party attributed, with zero sidecar disk I/O for lazy entries.
+func (s *State) EntryEvidenceAllReported(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	if s != nil {
+		if meta, lazy := entryIsLazy(e, s.evLazy); lazy {
+			return meta.allReported
+		}
+	}
+	if len(e.Evidence) == 0 {
+		return false
+	}
+	for _, ev := range e.Evidence {
+		if !ev.Reported && ev.Authority != entry.AuthReportedByOther {
+			return false
+		}
+	}
+	return true
 }
 
 // EntryEvidenceLazySeen returns the precomputed ClaimsSeenDigest for a lazy entry ("" and false when hydrated).

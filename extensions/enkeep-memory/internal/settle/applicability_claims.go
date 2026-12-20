@@ -81,6 +81,10 @@ type ClaimsContext struct {
 	// lazy-evidence states validate c.Seen against the precomputed full-evidence
 	// digest without reading the evidence sidecar on disk.
 	ClaimsReadable func(*entry.Entry, *entry.Claims) (bool, string) `json:"-"`
+	// EntryEvidence, when non-nil, resolves full evidence rows on demand strictly
+	// when Claims is absent or unreadable and the legacy fallback runs (never called
+	// on the regular readable-Claims path).
+	EntryEvidence func(*entry.Entry) []entry.Evidence `json:"-"`
 }
 
 // ClaimGroupReading is one group with its computed readings.
@@ -564,12 +568,20 @@ func readEntryClaimsRaw(e *entry.Entry, c *entry.Claims, born string, ctx Claims
 	if ok {
 		r = readClaims(c, ctx, supersede)
 	} else {
-		lc, err := entry.LegacyClaims(e, born)
+		evEntry := e
+		if e != nil && ctx.EntryEvidence != nil {
+			if full := ctx.EntryEvidence(e); len(full) != len(e.Evidence) {
+				cp := *e
+				cp.Evidence = full
+				evEntry = &cp
+			}
+		}
+		lc, err := entry.LegacyClaims(evEntry, born)
 		if err != nil {
 			// The entry's own fields hold a value the key cannot (a date outside
 			// the domain): read those fields as before, with the global unknown.
 			ensureClaimsContextSets(&ctx)
-			in := ApplicabilityFromEntry(e, true, allEvents(ctx.Corrections), ctx.KnownProjects)
+			in := ApplicabilityFromEntry(evEntry, true, allEvents(ctx.Corrections), ctx.KnownProjects)
 			in.ID = ctx.ID
 			in.KnownProjectSet = ctx.KnownProjectSet
 			in.MainSpaceNames = ctx.MainSpaceNames

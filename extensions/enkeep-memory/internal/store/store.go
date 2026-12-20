@@ -529,12 +529,16 @@ type State struct {
 	// decoded with (cleared once its sidecars are loaded); evSidecar is the evidence sidecar the entries' complete
 	// evidence comes from; evLazy tracks externalized entries left on disk (count + ClaimsSeenDigest) so
 	// State.EntryEvidence reads them on demand and ClaimsReadable validates without disk I/O.
-	splitMark        *splitCoreMark
-	evSidecar        *evidenceSidecar
-	evLazy           map[string]lazyEvidenceMeta
-	graphHot         *GraphHotIndex
-	latestFunnelDay  string
-	latestFunnelToks map[string]int
+	splitMark          *splitCoreMark
+	evSidecar          *evidenceSidecar
+	evLazy             map[string]lazyEvidenceMeta
+	graphHot           *GraphHotIndex
+	latestFunnelDay    string
+	latestFunnelToks   map[string]int
+	latestFunnelWarmed bool
+	quoteHints         map[string]entry.SessionQuoteHint
+	quoteHintsWarmed   bool
+	s3ReadIssues       []S3SessionReadIssue
 }
 
 // IsProjection reports whether s is an immutable CoW snapshot returned by Store.ReadProjection.
@@ -760,15 +764,16 @@ type Store struct {
 	// Short-lock saves (state_save.go). Lock order: mu, then saveMu, then recMu or histStageMu (leaves). saveSeq
 	// numbers save snapshots (under mu); saveMu serializes writing them and guards lastSavedSeq (the newest snapshot
 	// on disk: an older one is dropped) and split (the split layout's sidecar writer; set under both mu and saveMu).
-	openOpts     OpenOptions
-	evLazyGen    uint64
-	ledgerMu     sync.Mutex
-	ledgerSlots  map[LedgerDomain]*ledgerSlot
-	saveMu       sync.Mutex
-	saveSeq      uint64
-	lastSavedSeq uint64
-	split        *splitRuntime
-	splitOn      atomic.Bool
+	openOpts       OpenOptions
+	evLazyGen      uint64
+	ledgerMu       sync.Mutex
+	ledgerSlots    map[LedgerDomain]*ledgerSlot
+	ledgerDirtySeq uint64
+	saveMu         sync.Mutex
+	saveSeq        uint64
+	lastSavedSeq   uint64
+	split          *splitRuntime
+	splitOn        atomic.Bool
 	// stagedKBCache is the daily pass's project-cache update, consumed once by the Stage 5 ledger write.
 	// Guarded by saveMu, like split.
 	stagedKBCache *KBProjectsCache
@@ -1108,8 +1113,15 @@ func (s *State) Clone(now time.Time) (*State, error) {
 	out.evSidecar = s.evSidecar
 	out.evLazy = s.evLazy
 	out.graphHot = s.graphHot
+	if s.Graph == nil && s.graphHot != nil {
+		out.Graph = nil
+	}
 	out.latestFunnelDay = s.latestFunnelDay
 	out.latestFunnelToks = maps.Clone(s.latestFunnelToks)
+	out.latestFunnelWarmed = s.latestFunnelWarmed
+	out.quoteHints = s.quoteHints
+	out.quoteHintsWarmed = s.quoteHintsWarmed
+	out.s3ReadIssues = s.s3ReadIssues
 	return out, nil
 }
 

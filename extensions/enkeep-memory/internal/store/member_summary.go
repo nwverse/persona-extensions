@@ -254,7 +254,7 @@ func buildEntryMemberSummaryWith(st *State, hot map[string]bool, e *entry.Entry,
 	// distinguish a computed-empty container from an uncomputed legacy snapshot.
 	if containerNeedsColdClaimsSummary(e, hot, st.Entries) {
 		ms.ColdClaimsVersion = entry.ColdClaimsSummaryVersion
-		ms.ColdClaims = buildColdClaimsForContainer(e, hot, lookup)
+		ms.ColdClaims = buildColdClaimsForContainerWithState(st, e, hot, lookup)
 	}
 
 	return ms

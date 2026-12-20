@@ -849,6 +849,10 @@ func (a *app) withdraw(ctx context.Context) {
 	if len(in) == 0 {
 		return // nothing in any exit yet
 	}
+	// Ensure Graph is materialized while exits.Compile rebuilds project pages with graph relations.
+	if relGraph, lerr := c.St.AcquireLedger(store.LedgerDomainGraph); lerr == nil {
+		defer relGraph()
+	}
 	// Build a lightweight shallow projection containing only currently exported entries and People cards
 	// (eliminates full State.Clone() on user withdrawal actions).
 	sub := *s

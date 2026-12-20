@@ -34,14 +34,17 @@ type SaveSnapshot struct {
 	evLazy         map[string]lazyEvidenceMeta // entries whose complete evidence stays on disk in the sidecar
 	ledger         *State                      // split: the loaded ledger domains to write
 	loadedLedgers  map[string]bool             // split: ledger sidecar files loaded in memory for this snapshot
+	ledgerDirtySeq map[LedgerDomain]uint64     // split: per-domain dirtySeq captured at prepareSaveLocked
 	base           int                         // the in-memory MinReaderVersion (a split core records it in its mark)
 	dirtyBase      map[string]string           // State.DirtyRecordings as of the snapshot
 	recSnapMarkSeq map[string]uint64           // per-ID recMarkSeq at prepareSaveLocked, for safe recExtra eviction
 	recClearedSeq  map[string]uint64           // per-ID mark seqs cleared by ClearDirtyRecordingsLocked before this save
 	hasDone        bool
+	detached       bool   // true when written after releasing Store.mu
 	stagedOff      int64  // history staging log bytes the snapshot covers
 	frozen         uint64 // published copy-on-write generation: entries at or below it are not changed in place
 	written        bool
+	committed      bool // true only when this snapshot actually wrote sidecars + state.json (not superseded)
 }
 
 func (s *Store) nowTime() time.Time {
@@ -98,6 +101,7 @@ func (s *Store) prepareSaveLocked(detach bool) (*SaveSnapshot, error) {
 		recSnapMarkSeq: recSnapMarkSeq,
 		recClearedSeq:  recClearedSeq,
 		hasDone:        hasDone,
+		detached:       detach,
 		stagedOff:      s.historyStageOffset(),
 		entries:        s.S.Entries,
 		evLazy:         s.S.evLazy,
@@ -116,12 +120,23 @@ func (s *Store) prepareSaveLocked(detach bool) (*SaveSnapshot, error) {
 	}
 	if p.split != nil {
 		loaded := make(map[string]bool, len(ledgerDomains))
+		dirtySeqs := make(map[LedgerDomain]uint64, len(allLazyLedgerDomains))
+		s.ledgerMu.Lock()
 		for _, d := range ledgerDomains {
-			if s.isLedgerFileLoadedLocked(d.file) {
-				loaded[d.file] = true
+			if dom, ok := canonicalLedgerDomain(d.file); ok && s.openOpts.LazyLedgers && s.ledgerSlots != nil {
+				if slot := s.ledgerSlots[dom]; slot != nil {
+					if slot.loaded {
+						loaded[d.file] = true
+						dirtySeqs[dom] = slot.dirtySeq
+					}
+					continue
+				}
 			}
+			loaded[d.file] = true
 		}
+		s.ledgerMu.Unlock()
 		p.loadedLedgers = loaded
+		p.ledgerDirtySeq = dirtySeqs
 		if detach {
 			p.ledger = cloneLedgerStateFiltered(s.S, loaded)
 		} else {
@@ -228,6 +243,7 @@ func (s *Store) writeSnapshotSaveMuLocked(p *SaveSnapshot) error {
 		return err
 	}
 	p.written = true
+	p.committed = true
 	s.lastSavedSeq = p.seq
 	s.stateSaveCount.Add(1)
 	if p.split != nil {
@@ -309,6 +325,7 @@ func (s *Store) PrepareDetachedSave() (*SaveSnapshot, error) {
 	}
 	if !s.detachedSaveSafeLocked() {
 		// The flushes of the preparation left something that must follow state.json: save in the lock.
+		p.detached = false
 		s.saveMu.Lock()
 		err := s.writeSnapshotSaveMuLocked(p)
 		s.saveMu.Unlock()
@@ -331,9 +348,16 @@ func (s *Store) SaveReleasingLock() error {
 	if err != nil || p == nil {
 		return err
 	}
-	s.mu.Unlock()
-	defer s.mu.Lock() // retaken even if the write panics, so the caller's deferred Unlock stays balanced
-	return p.Write()
+	werr := func() error {
+		s.mu.Unlock()
+		defer s.mu.Lock() // retaken even if the write panics, so the caller's deferred Unlock stays balanced
+		return p.Write()
+	}()
+	if werr != nil {
+		return werr
+	}
+	s.FinishDetachedSaveLocked(p)
+	return nil
 }
 
 // Write writes a detached snapshot. Call it without the store's lock; a nil snapshot writes nothing.

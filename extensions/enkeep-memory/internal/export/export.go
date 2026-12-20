@@ -922,7 +922,7 @@ func (c *compiler) neverLines() []string {
 		addLine(e.Text)
 		addLine(e.Shown())
 		if e.Part == entry.PartUserEval {
-			for _, ev := range e.Evidence {
+			for _, ev := range c.st.EntryEvidence(e) {
 				if ev.Who == entry.WhoSelf {
 					addLine(c.st.QuoteOf(ev))
 				}
