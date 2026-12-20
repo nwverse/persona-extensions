@@ -242,7 +242,13 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		}
 	}
 	base := s.readerArchive()
-	groups, e := s.readerDay(d)
+	var groups []segment
+	var e error
+	if s.cfg.Gateway {
+		groups, e = s.readerDay(d)
+	} else {
+		groups, e = s.day(d)
+	}
 	if e != nil || base != s.readerArchive() {
 		return nil, invalidPage()
 	}
@@ -277,11 +283,6 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		v.Tabs = weekTabs(d, today)
 		dayTitle += "  ·  " + utcLabel(d)
 		dayStream(v, groups, z, &st, dayTitle, d.Format(time.DateOnly))
-		if s.cfg.Gateway {
-			if ts := s.recordDigestTimelineSections(r, z, d.Format(time.DateOnly), groups); len(ts) > 0 {
-				v.Sections = append(v.Sections, ts...)
-			}
-		}
 		if r.Platform == "android" {
 			v.Sections[0].Title = "时间线  ·  " + utcLabel(d)
 		}
@@ -298,6 +299,11 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 			return nil, invalidPage()
 		}
 		g := groups[i]
+		if s.cfg.Gateway && s.digest.enabled.Load() {
+			if in, ok := s.recordDigestDisplayInputFor(g.Key); ok && in.Digest.Title != "" {
+				g.Recap = &digestNote{Title: in.Digest.Title, Summary: in.Digest.Summary.Text, Coverage: "本地模型推导"}
+			}
+		}
 		if s.cfg.Gateway && (a == "edit_scene" || strings.HasPrefix(a, "mark_") || a == "recap") {
 			return nil, invalidPage()
 		}
