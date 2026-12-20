@@ -135,7 +135,7 @@ func (a *app) describeWithApproval(ctx context.Context, name string, raw json.Ra
 			return nil, err
 		}
 		out := map[string]any{"action": map[string]any{"name": name, "visible": "owner"}, "summary": a.cancelSummary(mkt, c)}
-		if protocol == guardedAutoConfirmProtocol && canAutoCancel(env, c) {
+		if protocol == guardedAutoConfirmProtocol && canAutoCancel(env, mkt, c) {
 			switch mkt {
 			case marketSpot:
 				a.addAutoConfirm(out, name, raw, autoConfirmGrant{})

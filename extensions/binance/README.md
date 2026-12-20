@@ -27,7 +27,7 @@ Every write defaults to phone confirmation (`confirm_always`). With `auto_confir
 | `allow_usdt_transfer` | off (`false`; enables `binance_usdt_transfer` between own spot and USDⓈ-M wallets and permits `permitsUniversalTransfer` on the key) |
 | `paper_trading` | off (`false`) |
 | `markets` | `spot` |
-| `symbol_whitelist` | empty (nothing may be traded) |
+| `symbol_whitelist` | empty (nothing may be traded); entries are exact symbols or one-`*` globs, optionally prefixed `spot:`/`usdm:`/`coinm:` (e.g. `usdm:*USDT` covers every USDⓈ-M USDT perpetual; at most 200 entries) |
 | `auto_confirm_max_usdt` | `0` (disabled; every write requires phone confirmation) |
 | `max_order_usdt` | 200 (also caps single USDT transfers when `allow_usdt_transfer` is enabled) |
 | `max_daily_usdt` | 1000 (reset at 00:00 in `timezone`; reduce-only orders and cancels do not count) |
@@ -36,6 +36,8 @@ Every write defaults to phone confirmation (`confirm_always`). With `auto_confir
 | `limit_deviation_pct` | 5 |
 | `market_orders` | on (`true`) |
 | `market_slippage_pct` | 1 (a market order is refused when the price moved more than this since the card) |
+
+Whitelist entries are exact symbols (`BTCUSDT`) or globs with one `*` (`*USDT`, `BTC*`), optionally scoped with a `spot:`, `usdm:` or `coinm:` prefix (`usdm:*USDT` = every USDⓈ-M USDT perpetual, including USDT-margined traditional-asset perpetuals). A bare `*` requires a market prefix. Globs only widen which symbols pass the whitelist gate; every other guard (trading toggle, market toggle, key permissions, per-order and daily caps, order count, leverage cap, price deviation, slippage, position checks, TRADING status and fresh rules/prices) still applies to every matched order, and newly listed symbols are covered without editing settings.
 
 Each card yields at most one order: the order's `newClientOrderId` is derived from the hub's request id, and a repeated request returns the first result. A rejected order gives its allowance back. A failed send whose outcome is open (lost connection, timeout, any 5xx) is never sent again: the order is looked up by its client id; only Binance answering "no such order" twice gives the allowance back, otherwise the order is marked unknown, its allowance stays used and you get a push to check it. Open orders carry their amount into the next day's allowance, and a market order counts its worst case (price now plus the slippage guard).
 
