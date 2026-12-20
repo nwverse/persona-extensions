@@ -410,7 +410,7 @@ func (a *app) overviewRunner() *overview.Runner {
 	return &overview.Runner{M: a.c.Model, Long: longM, Short: shortM,
 		LongForbidden: longForbidden, ShortForbidden: shortForbidden,
 		RequireTierModels: cfg.Route() != nil,
-		Lang: lang, Now: a.c.Now, Logf: a.logf,
+		Lang:              lang, Now: a.c.Now, Logf: a.logf,
 		ApplicabilityMerge: a.applicabilityMergeMode(), ClaimsRead: a.claimsReadMode(),
 		OverviewPrincipleV2: a.overviewPrincipleV2Mode(), StateDir: stateDir}
 }
