@@ -22,7 +22,7 @@ func TestServeLazyMode_ZeroEvidenceDiskReadsOnPagingAndGraphHotIndex(t *testing.
 		Grain:   entry.Action,
 		Status:  entry.Stable,
 		Pinned:  true,
-		Origin:  entry.User,
+		Origin:  entry.SelfReport,
 		Text:    "Verify tests on every pull request in Beacon",
 		Object:  "Beacon",
 		First:   "2026-10-01",
@@ -92,7 +92,7 @@ func TestServeLazyMode_ZeroEvidenceDiskReadsOnPagingAndGraphHotIndex(t *testing.
 	}
 
 	// Regular memory.entries paging must execute with ZERO evidence sidecar disk lookups.
-	beforeLookups := a.c.St.EvidenceLookupCount()
+	beforeLookups := a.c.St.S.EvidenceDiskReads()
 	page, _, err := a.memoryPage(memsrc.Params{
 		Contribution:  memorySourceID,
 		Limit:         20,
@@ -105,7 +105,7 @@ func TestServeLazyMode_ZeroEvidenceDiskReadsOnPagingAndGraphHotIndex(t *testing.
 	if len(page.Entries) == 0 {
 		t.Fatalf("expected non-empty memoryPage entries")
 	}
-	if got := a.c.St.EvidenceLookupCount() - beforeLookups; got != 0 {
+	if got := a.c.St.S.EvidenceDiskReads() - beforeLookups; got != 0 {
 		t.Fatalf("regular memory.entries paging performed %d evidence disk lookups, want 0", got)
 	}
 

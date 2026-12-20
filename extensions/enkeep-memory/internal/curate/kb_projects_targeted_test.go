@@ -46,6 +46,9 @@ func (s *kbTargetedTestSource) Get(ctx context.Context, kind, id string) (wire.K
 	nf := s.notFound[id]
 	s.lmu.Unlock()
 	if nf {
+		s.mu.Lock()
+		s.gets++
+		s.mu.Unlock()
 		return wire.KBDetail{}, kbsrc.ErrNotFound
 	}
 	return s.kbCacheTestSource.Get(ctx, kind, id)

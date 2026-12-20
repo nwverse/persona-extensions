@@ -3957,7 +3957,7 @@ func (a *app) readWithLedgers(domains ...store.LedgerDomain) (*store.State, func
 		a.c.St.Unlock()
 		return a.read()
 	}
-	st := a.c.St.ReadProjection()
+	st := a.c.St.ReadProjection(time.Now())
 	rel()
 	a.c.St.Unlock()
 	return st, func() {}

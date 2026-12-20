@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -151,7 +152,7 @@ func TestSplitFourNewLedgers_MigrateVerifyRehydrateAndLegacyUpgrade(t *testing.T
 	if err != nil {
 		t.Fatalf("verifySplitStateStreaming: %v", err)
 	}
-	if *vfp != *beforeFP {
+	if !reflect.DeepEqual(vfp, beforeFP) {
 		t.Fatalf("verifySplitStateStreaming mismatch:\ngot =%+v\nwant=%+v", *vfp, *beforeFP)
 	}
 
@@ -168,7 +169,7 @@ func TestSplitFourNewLedgers_MigrateVerifyRehydrateAndLegacyUpgrade(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *afterFP != *beforeFP {
+	if !reflect.DeepEqual(afterFP, beforeFP) {
 		t.Fatalf("rehydrated fingerprint mismatch:\ngot =%+v\nwant=%+v", *afterFP, *beforeFP)
 	}
 	if len(reopened.S.Rejections) != 1 || len(reopened.S.Proposals) != 1 || len(reopened.S.Digests) != 1 ||
@@ -345,7 +346,7 @@ func TestLazyLedgersAndLazyEvidence_ZeroOverwriteAndRefcountAndRaceSafety(t *tes
 	if ok, reason := lazy.S.ClaimsReadable(e1, e1.Claims); !ok {
 		t.Fatalf("ClaimsReadable failed on lazy entry: %s", reason)
 	}
-	if got := lazy.EvidenceLookupCount(); got != 0 {
+	if got := lazy.S.EvidenceDiskReads(); got != 0 {
 		t.Fatalf("metadata queries triggered %d evidence disk lookups, want 0", got)
 	}
 
@@ -378,8 +379,8 @@ func TestLazyLedgersAndLazyEvidence_ZeroOverwriteAndRefcountAndRaceSafety(t *tes
 	if len(fullEv) != 3 {
 		t.Fatalf("EntryEvidence returned %d rows, want 3", len(fullEv))
 	}
-	if lazy.EvidenceLookupCount() == 0 {
-		t.Fatalf("expected EvidenceLookupCount > 0 after EntryEvidence lookup")
+	if lazy.S.EvidenceDiskReads() == 0 {
+		t.Fatalf("expected EvidenceDiskReads > 0 after EntryEvidence lookup")
 	}
 
 	// Refcounted AcquireLedger / ReleaseLedger and concurrent lazy evidence reads + saves (-race).
@@ -421,7 +422,7 @@ func TestLazyLedgersAndLazyEvidence_ZeroOverwriteAndRefcountAndRaceSafety(t *tes
 	lazy.Unlock()
 
 	// Concurrent lazy readers vs Save writer (-race).
-	snap := lazy.ReadProjection()
+	snap := lazy.ReadProjection(now)
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
@@ -527,11 +528,12 @@ func TestSplitHardening_DirtyRecordingsAbortCancelAndUnsortedFallbackMark(t *tes
 		st2.Unlock()
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(dir2, splitRunReportsDir), 0o700); err != nil {
+	runReportsDir := filepath.Join(dir2, "archive", "run-reports")
+	if err := os.MkdirAll(runReportsDir, 0o700); err != nil {
 		st2.Unlock()
 		t.Fatal(err)
 	}
-	orphanRep := filepath.Join(dir2, splitRunReportsDir, "orphan-run-1.md")
+	orphanRep := filepath.Join(runReportsDir, "orphan-run-1.md")
 	if err := writeAtomic(orphanRep, []byte("orphan")); err != nil {
 		st2.Unlock()
 		t.Fatal(err)

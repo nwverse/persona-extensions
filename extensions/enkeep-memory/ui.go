@@ -220,7 +220,7 @@ func (a *app) listPage(t tr, s page) *wire.View {
 			st, done = a.readWithLedgers(store.LedgerDomainGraph)
 		case "proposals", "pending", "review":
 			st, done = a.readWithLedgers(store.LedgerDomainProposals)
-		case "reports", tabReports:
+		case tabReports:
 			st, done = a.readWithLedgers(store.LedgerDomainApplied, store.LedgerDomainTelemetry)
 		default:
 			st, done = a.read()
