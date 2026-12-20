@@ -58,8 +58,12 @@ func dailyStatusCmd(args []string, out io.Writer) error {
 		if running == "" {
 			running = "-"
 		}
-		fmt.Fprintf(out, "%s running=%s stage=%s completed=[%s] units=%d/%d pending=%t graceful_stop=%t committing=%t checkpoint_bytes=%d updated=%s\n",
+		line := fmt.Sprintf("%s running=%s stage=%s completed=[%s] units=%d/%d pending=%t graceful_stop=%t committing=%t checkpoint_bytes=%d updated=%s",
 			d.Day, running, d.Stage, strings.Join(d.CompletedStages, ","), d.Done, d.Total, d.Pending, d.GracefulStop, d.Committing, d.CheckpointBytes, d.LastCheckpointAt)
+		if recSummary := curate.FormatRecordingKindStats(d.RecordingByKind); recSummary != "" {
+			line += " recordings=[" + recSummary + "]"
+		}
+		fmt.Fprintln(out, line)
 	}
 	return nil
 }

@@ -169,7 +169,7 @@ func (c *Curator) observeContacts(ctx context.Context, day string, units []Unit)
 	cur := s.Cursors[contactsCursor]
 	if cur == "" && len(contacts) == 0 {
 		for d := addDays(day, -contactsWarmup); d < day; d = addDays(d, 1) {
-			us, err := c.units(ctx, d)
+			us, err := c.unitsReadOnly(ctx, d)
 			if err != nil {
 				c.logf("contacts warm-up %s: %v", d, err)
 				continue
