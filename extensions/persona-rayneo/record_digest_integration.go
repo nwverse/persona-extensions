@@ -785,7 +785,10 @@ func (s *importer) recordDigestEnable() (bool, string) {
 		return false, s.recordDigestFaultText()
 	}
 	s.recordDigestObserveAndFeed()
-	if !s.digest.enabled.Load() || s.digest.fault {
+	s.digest.Lock()
+	active := s.digest.enabled.Load() && !s.digest.fault
+	s.digest.Unlock()
+	if !active {
 		return false, s.recordDigestFaultText()
 	}
 	return true, "已开启整份记录摘要；仅分析此后新观察到或变更的片段，同意前记录不会发送。"
