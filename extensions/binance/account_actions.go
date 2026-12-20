@@ -57,7 +57,7 @@ func planAccountAction(env *guardEnv, name string, raw json.RawMessage) (account
 			return accountAction{}, err
 		}
 		in.Symbol = strings.ToUpper(strings.TrimSpace(in.Symbol))
-		if !env.cfg.allowed[in.Symbol] {
+		if !env.cfg.allows(marketUSDM, in.Symbol) {
 			return accountAction{}, errors.New("合约币对不在白名单内")
 		}
 		if in.Leverage < 1 || in.Leverage > 125 || in.Leverage > env.cfg.MaxLeverage {

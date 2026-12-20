@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -53,7 +54,13 @@ func (a *app) round(ctx context.Context, now time.Time, due func(string, time.Du
 		a.logPublicOnce()
 	}
 	if due("rules", time.Hour, now) || a.market.rulesAge(marketSpot, now) > 2*time.Hour {
-		a.record(a.market.refreshRules(rctx, c, marketSpot, a.market.filterKnownSpotSymbols(spotSymbols(cfg)), now))
+		allSpot, spotSyms := spotRuleTargets(cfg)
+		if allSpot {
+			// A wildcard may match any spot symbol: load the full spot exchangeInfo.
+			a.record(a.market.refreshRules(rctx, c, marketSpot, nil, now))
+		} else {
+			a.record(a.market.refreshRules(rctx, c, marketSpot, a.market.filterKnownSpotSymbols(spotSyms), now))
+		}
 	}
 	for _, m := range []string{marketUSDM, marketCoinM} {
 		if (cfg.marketOK[m] || perms.Futures) && (due("rules-"+m, time.Hour, now) || a.market.rulesAge(m, now) > 2*time.Hour) {
@@ -144,24 +151,46 @@ func (a *app) record(err error) {
 	a.lastErr = err
 }
 
-// spotSymbols are the spot symbols whose rules are kept: the whitelist and the watch list.
-func spotSymbols(cfg config) []string {
+// spotRuleTargets returns the explicit spot symbols whose rules are kept (the
+// unprefixed whitelist, spot-prefixed entries and the watch list), and allSpot
+// when a wildcard can match an arbitrary spot symbol, in which case the full
+// spot exchangeInfo is loaded.
+func spotRuleTargets(cfg config) (allSpot bool, symbols []string) {
 	seen := map[string]bool{}
-	var out []string
-	for s := range cfg.allowed {
+	add := func(s string) {
 		if !seen[s] && !isFuturesSymbol(s) {
 			seen[s] = true
-			out = append(out, s)
+			symbols = append(symbols, s)
+		}
+	}
+	for s := range cfg.allowed {
+		add(s)
+	}
+	for _, e := range cfg.wl {
+		switch {
+		case e.market == marketSpot:
+			if strings.Contains(e.pattern, "*") {
+				allSpot = true
+			} else {
+				add(e.pattern)
+			}
+		case e.market == "" && strings.Contains(e.pattern, "*") && !isFuturesSymbol(e.pattern):
+			// An unprefixed wildcard could match spot symbols too.
+			allSpot = true
 		}
 	}
 	for _, s := range cfg.WatchSymbols {
-		if !seen[s] && !isFuturesSymbol(s) {
-			seen[s] = true
-			out = append(out, s)
-		}
+		add(s)
 	}
-	sort.Strings(out)
-	return out
+	sort.Strings(symbols)
+	return allSpot, symbols
+}
+
+// spotSymbols is the explicit spot symbol list (tests and callers that do not
+// need the wildcard full-load decision).
+func spotSymbols(cfg config) []string {
+	_, symbols := spotRuleTargets(cfg)
+	return symbols
 }
 
 // isFuturesSymbol: COIN-M symbols have an underscore (BTCUSD_PERP); spot ones never do.

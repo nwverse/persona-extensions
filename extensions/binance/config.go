@@ -40,8 +40,49 @@ type config struct {
 	proxy    *url.URL
 	loc      *time.Location
 	rules    string
-	allowed  map[string]bool
+	allowed  map[string]bool // exact, market-independent symbols (kept for direct callers/tests)
+	wl       []wlEntry       // parsed symbol_whitelist entries, exact or "*" glob with optional market prefix
 	marketOK map[string]bool
+}
+
+// wlEntry is one parsed symbol_whitelist entry. market is "" for any market;
+// pattern is an uppercase symbol with at most one "*" wildcard.
+type wlEntry struct {
+	market  string
+	pattern string
+}
+
+// wlEntryRE accepts an optional "spot|usdm|coinm:" prefix and one symbol-like
+// body; the stricter one-star rule is enforced in parseConfig.
+var wlEntryRE = regexp.MustCompile(`^(?:(SPOT|USDM|COINM):)?([A-Z0-9_*]{1,24})$`)
+
+// allows reports whether symbol may be traded on mkt under the whitelist.
+// Exact entries without a market prefix match every market, as before;
+// wildcard and prefixed entries use wlEntry.
+func (c *config) allows(mkt, symbol string) bool {
+	if c.allowed[symbol] {
+		return true
+	}
+	for _, e := range c.wl {
+		if e.market != "" && e.market != mkt {
+			continue
+		}
+		if wlMatch(e.pattern, symbol) {
+			return true
+		}
+	}
+	return false
+}
+
+// wlMatch matches one uppercase symbol against a pattern containing at most
+// one "*" (which matches any run, including empty).
+func wlMatch(pattern, symbol string) bool {
+	if star := strings.IndexByte(pattern, '*'); star >= 0 {
+		return len(symbol) >= len(pattern)-1 &&
+			strings.HasPrefix(symbol, pattern[:star]) &&
+			strings.HasSuffix(symbol, pattern[star+1:])
+	}
+	return pattern == symbol
 }
 
 // defaultConfig mirrors the manifest's defaults, for a hub that hands over an empty configuration (tests, dev).
@@ -72,12 +113,34 @@ func parseConfig(raw json.RawMessage) (config, error) {
 		return c, fmt.Errorf("timezone %q is not an IANA time zone", c.Timezone)
 	}
 	c.allowed = map[string]bool{}
-	for _, s := range c.SymbolWhitelist {
-		s = strings.ToUpper(strings.TrimSpace(s))
-		if !symbolRE.MatchString(s) {
-			return c, fmt.Errorf("symbol_whitelist: %q is not a symbol", s)
+	c.wl = nil
+	for _, raw := range c.SymbolWhitelist {
+		s := strings.ToUpper(strings.TrimSpace(raw))
+		m := wlEntryRE.FindStringSubmatch(s)
+		if m == nil {
+			return c, fmt.Errorf("symbol_whitelist: %q is not a symbol or pattern (e.g. BTCUSDT, usdm:*USDT)", raw)
 		}
-		c.allowed[s] = true
+		market, pattern := strings.ToLower(m[1]), m[2]
+		if strings.Count(pattern, "*") > 1 {
+			return c, fmt.Errorf("symbol_whitelist: %q may contain at most one *", raw)
+		}
+		if pattern == "*" {
+			// "*" alone is allowed only with an explicit market prefix, so a
+			// typo cannot silently open every market including coin-m.
+			if market == "" {
+				return c, fmt.Errorf("symbol_whitelist: %q needs a market prefix (spot:*, usdm:* or coinm:*)", raw)
+			}
+		} else if !symbolRE.MatchString(strings.ReplaceAll(pattern, "*", "X")) {
+			return c, fmt.Errorf("symbol_whitelist: %q is not a symbol or pattern", raw)
+		}
+		if market == "" && !strings.Contains(pattern, "*") {
+			// Exact unprefixed symbols keep the historical map and semantics.
+			c.allowed[pattern] = true
+		} else {
+			// Prefixed entries (including exact ones) and wildcard patterns go
+			// through the market-aware matcher.
+			c.wl = append(c.wl, wlEntry{market: market, pattern: pattern})
+		}
 	}
 	c.marketOK = map[string]bool{}
 	for _, m := range c.Markets {
