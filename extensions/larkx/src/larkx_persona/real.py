@@ -32,6 +32,17 @@ class Expired(Exception):
     """The session is over: the user has to scan again. Not being able to reach Feishu is any other exception."""
 
 
+class HistoryUnreadableError(Exception):
+    """The account can no longer read a conversation's history (left, dissolved, or unauthorized)."""
+
+
+class RateLimitedError(Exception):
+    """Upstream rate limit with an optional retry_after_ms hint."""
+    def __init__(self, message="rate limited", retry_after_ms=5000):
+        super().__init__(message)
+        self.retry_after_ms = max(0, int(retry_after_ms or 0))
+
+
 def _fields(raw):
     """The length-delimited fields of a protobuf message, the last of each by number, as bytes. Enough to read the
     rich text's few string properties without generated classes; anything malformed ends the read, and a property
@@ -559,14 +570,26 @@ def normalize(msg, extract_key):
     if not root and chat_type != 1 and scope == "topic":
         # LarkAgentX identifies roots in topic groups before any replies arrive.
         root = msg_id
+    at_all = bool(msg.get("at_all")) or any(
+        str(item.get("id") or "").strip().lower() in ("all", "ou_all")
+        for item in mentions if isinstance(item, dict)
+    )
+    raw_from_type = msg.get("from_type")
+    if raw_from_type in (1, "USER", "user"):
+        sender_type = "user"
+    elif raw_from_type in (2, "BOT", "bot"):
+        sender_type = "bot"
+    else:
+        sender_type = ""
     return {
         "id": msg_id, "chat": str(msg.get("chat_id") or ""),
         "chat_kind": "dm" if chat_type == 1 else "group",
-        "position": position, "sender": str(msg.get("from_id") or ""), "type": name,
-        "text": text, "at": at or time.time(), "root": root,
+        "position": position, "sender": str(msg.get("from_id") or ""), "sender_type": sender_type,
+        "type": name, "text": text, "at": at or time.time(), "root": root,
         "parent": parent, "topic_id": topic_id, "in_topic": in_topic,
-        "at_me": bool(msg.get("at_me")), "media": media,
-        "mentions": mentions, "markdown": markdown or "",
+        "at_me": bool(msg.get("at_me")), "at_all": at_all,
+        "recalled": bool(msg.get("is_removed")),
+        "media": media, "mentions": mentions, "markdown": markdown or "",
     }
 
 
@@ -1149,8 +1172,222 @@ class RealBackend:
     def search(self, query):
         return self._client.search(query)
 
+    def _api_call(self, req_name, payload):
+        try:
+            return self._client.api(req_name, payload)
+        except Exception as e:
+            if self._lark and isinstance(e, self._lark.AuthExpired):
+                raise Expired("session expired") from e
+            resp = getattr(e, "response", None)
+            status = getattr(resp, "status_code", None)
+            if status == 429 or "429" in str(e) or "rate limit" in str(e).lower():
+                retry_ms = 5000
+                headers = getattr(resp, "headers", None) or {}
+                ra = headers.get("Retry-After") or headers.get("retry-after")
+                if ra and str(ra).strip().isdecimal():
+                    retry_ms = max(1000, int(str(ra).strip()) * 1000)
+                raise RateLimitedError("upstream rate limited", retry_ms) from e
+            raise
+
+    def _decode_raw_message(self, v, chat, thread_chat, *, pos_fallback=0):
+        from larkx.proto import decoders
+        message_type = decoders.enum_to_int(v.get("type", 0))
+        chat_type = decoders.enum_to_int(v.get("chatType", 0))
+        summary, data = decoders.decode_message_content(message_type, v.get("content", b""))
+        root_id = v.get("rootId") or ""
+        scope, anchor = decoders.resolve_scope(v.get("id"), message_type, chat_type, root_id, v.get("threadId") or "",
+                                               thread_chat)
+        me = str((self._auth and self._auth.user_id) or "")
+        at_ids = set()
+        for field in ("atUserIdList", "atOutChatterIds"):
+            for item in v.get(field) or []:
+                s = str(item or "").strip()
+                if s and s != "0":
+                    at_ids.add(s)
+        at_me = bool(me and me in at_ids)
+        at_all = any(x.lower() in ("all", "ou_all") for x in at_ids)
+        created = v.get("createTimeMs") or v.get("createTime")
+        norm = normalize({
+            "msg_id": v.get("id"), "msg_type": message_type,
+            "msg_type_name": decoders.MSG_TYPE_NAMES.get(message_type, str(message_type)),
+            "from_id": v.get("fromId"), "from_type": v.get("fromType"),
+            "chat_id": str(v.get("chatId") or v.get("channelId") or chat),
+            "chat_type": chat_type, "scope": scope, "anchor": anchor,
+            "at_me": at_me, "at_all": at_all, "is_removed": bool(v.get("isRemoved")),
+            "root_id": root_id, "parent_id": v.get("parentId") or "",
+            "position": v.get("position") or pos_fallback,
+            "create_time": created, "content": summary, "content_data": data,
+        }, self._extract_key)
+        if not norm["at_me"] and me:
+            norm["at_me"] = any(
+                str(m.get("id") or "") == me for m in norm.get("mentions") or [] if isinstance(m, dict)
+            )
+        return norm
+
     def history(self, chat, positions):
-        return [normalize(m, self._extract_key) for m in self._client.pull_history(chat, positions)]
+        pos_list = [int(p) for p in positions if int(p) > 0]
+        if not pos_list:
+            return []
+        if not hasattr(self._client, "api"):
+            return [normalize(m, self._extract_key) for m in self._client.pull_history(chat, pos_list)]
+        try:
+            resp = self._api_call("messages.PullMessagesByPositionsRequest",
+                                  {"chatId": str(chat), "positions": pos_list})
+        except (Expired, RateLimitedError):
+            raise
+        except Exception as e:
+            low = str(e).lower()
+            if any(k in low for k in ("unauthorized", "forbidden", "not in chat", "dissolved", "no permission")):
+                raise HistoryUnreadableError("conversation is unreadable") from e
+            raise
+        messages = (resp or {}).get("messages") or {}
+        if not isinstance(messages, dict):
+            return []
+        thread_chat = self._client.is_thread_chat(chat)
+        out = []
+        for pos_key, v in sorted(messages.items(), key=lambda kv: int(kv[0])):
+            if not isinstance(v, dict):
+                continue
+            out.append(self._decode_raw_message(v, chat, thread_chat, pos_fallback=int(pos_key)))
+        return out
+
+    def feed_cards(self, *, limit=500, include_done=True, include_box=True):
+        """List conversations from Feishu's feed (INBOX, optional DONE and BOX) with read/unread/mute/collapsed flags."""
+        from .feed import parse_feed_cards_response
+        page_size = 100
+        feed_types = (1, 2) if include_done else (1,)
+        chats_by_id = {}
+        order = []
+        decoded_messages = []
+        box_card_id = ""
+
+        def absorb(items, raw_messages):
+            for item in items:
+                cid = item["id"]
+                if cid not in chats_by_id:
+                    order.append(cid)
+                    chats_by_id[cid] = item
+                else:
+                    prev = chats_by_id[cid]
+                    if item.get("last_at", 0) >= prev.get("last_at", 0):
+                        chats_by_id[cid] = item
+            for cid, raw_msg in (raw_messages or {}).items():
+                if not isinstance(raw_msg, dict) or not raw_msg.get("id"):
+                    continue
+                try:
+                    info = chats_by_id.get(cid) or {}
+                    decoded_messages.append(self._decode_raw_message(raw_msg, cid, bool(info.get("topic"))))
+                except Exception:
+                    pass
+
+        for ftype in feed_types:
+            remaining = max(1, int(limit or 500))
+            cursor = 0
+            page = 0
+            while remaining > 0 and page < 20:
+                count = min(remaining, page_size)
+                params = {
+                    "type": ftype,
+                    "pullType": 1 if page == 0 else 2,
+                    "count": count,
+                    "withMessageEntity": True,
+                }
+                if cursor:
+                    params["cursor"] = cursor
+                resp = self._api_call("feed.PullFeedCardsRequest", params) or {}
+                items, found_box, next_cursor, raw_msgs = parse_feed_cards_response(
+                    resp, default_feed_type=ftype, collapsed=False)
+                if found_box and not box_card_id:
+                    box_card_id = found_box
+                absorb(items, raw_msgs)
+                remaining -= count
+                page += 1
+                if not next_cursor or next_cursor == cursor or not items:
+                    break
+                cursor = next_cursor
+
+        if include_box and box_card_id:
+            remaining = min(max(1, int(limit or 500)), 500)
+            cursor = 0
+            page = 0
+            while remaining > 0 and page < 10:
+                count = min(remaining, page_size)
+                params = {
+                    "type": 1,
+                    "pullType": 1 if page == 0 else 2,
+                    "count": count,
+                    "parentCardId": int(box_card_id) if str(box_card_id).isdecimal() else 0,
+                    "withMessageEntity": True,
+                }
+                if cursor:
+                    params["cursor"] = cursor
+                resp = self._api_call("feed.PullFeedCardsRequest", params) or {}
+                items, _, next_cursor, raw_msgs = parse_feed_cards_response(
+                    resp, default_feed_type=1, collapsed=True)
+                absorb(items, raw_msgs)
+                remaining -= count
+                page += 1
+                if not next_cursor or next_cursor == cursor or not items:
+                    break
+                cursor = next_cursor
+
+        return {"chats": [chats_by_id[cid] for cid in order], "messages": decoded_messages}
+
+    def chat_read_states(self, chat_ids):
+        """Batch read-position, unread, mute, collapsed, done, and unreadable state for chat_ids."""
+        from .feed import parse_chat_read_state
+        ids = [str(cid).strip() for cid in dict.fromkeys(chat_ids) if cid and str(cid).strip()]
+        if not ids:
+            return {}
+        out = {}
+        for offset in range(0, len(ids), 50):
+            chunk = ids[offset:offset + 50]
+            resp = self._api_call("chats.PullChatsByIdsRequest", {"chatIds": chunk}) or {}
+            raw_chats = resp.get("chats") if isinstance(resp.get("chats"), dict) else {}
+            by_id = {}
+            for key, info in raw_chats.items():
+                if isinstance(info, dict):
+                    by_id[str(key)] = info
+                    cid = str(info.get("id") or "")
+                    if cid:
+                        by_id.setdefault(cid, info)
+            unauth = {str(x) for x in (resp.get("unauthorizedChatIds") or [])}
+            cards_by_id = {}
+            try:
+                fresp = self._api_call("feed.PullFeedCardsByIdsRequest", {"cardIds": chunk}) or {}
+                raw_cards = fresp.get("cards") if isinstance(fresp.get("cards"), dict) else {}
+                for key, card in raw_cards.items():
+                    if isinstance(card, dict):
+                        cards_by_id[str(key)] = card
+                        cid = str(card.get("id") or "")
+                        if cid:
+                            cards_by_id.setdefault(cid, card)
+            except (Expired, RateLimitedError):
+                raise
+            except Exception:
+                pass
+            for cid in chunk:
+                out[cid] = parse_chat_read_state(
+                    cid, by_id.get(cid), cards_by_id.get(cid), unauthorized=(cid in unauth))
+        return out
+
+    def search_messages(self, query="", *, chat="", sender="", at_user="", since=0, until=0,
+                        cursor="", limit=20, all_history=False):
+        """Search Feishu messages via usearch.UniversalSearchRequest (cmd 11021)."""
+        from .feed import build_message_search_request, parse_message_search_response
+        req = build_message_search_request(
+            query, limit=limit, chat=chat, sender=sender, at_user=at_user,
+            since=since, until=until, cursor=cursor, all_history=all_history)
+        resp = self._api_call("usearch.UniversalSearchRequest", req)
+        return parse_message_search_response(resp, req.get("header"), chat=chat)
+
+    def recall_message(self, message_id):
+        """Recall (delete for everyone) one message sent by the signed-in user via messages.DeleteMessageRequest."""
+        mid = str(message_id or "").strip()
+        if not mid:
+            raise ValueError("missing message_id")
+        self._api_call("messages.DeleteMessageRequest", {"id": mid})
+        return True
 
     def topic_cards(self, chat, root, topic, trigger, before, limit):
         from larkx.proto import decoders
@@ -1178,8 +1415,7 @@ class RealBackend:
         ids = [str(x).strip() for x in dict.fromkeys(ids) if x and str(x).strip() not in ("", "0")]
         if not ids:
             return []
-        from larkx.proto import decoders
-        response = self._client.api("messages.PullMessagesByIdsRequest", {"messageIds": ids})
+        response = self._api_call("messages.PullMessagesByIdsRequest", {"messageIds": ids})
         found = (response or {}).get("messages") or []
         if isinstance(found, dict):
             found = list(found.values())
@@ -1188,18 +1424,7 @@ class RealBackend:
         for v in found:
             if not isinstance(v, dict) or str(v.get("chatId") or v.get("channelId") or "") != str(chat):
                 continue
-            message_type = decoders.enum_to_int(v.get("type", 0))
-            chat_type = decoders.enum_to_int(v.get("chatType", 0))
-            summary, data = decoders.decode_message_content(message_type, v.get("content", b""))
-            root_id = v.get("rootId") or ""
-            scope, anchor = decoders.resolve_scope(v.get("id"), message_type, chat_type, root_id, v.get("threadId") or "",
-                                                   thread_chat)
-            out.append(normalize({
-                "msg_id": v.get("id"), "msg_type": message_type,
-                "msg_type_name": decoders.MSG_TYPE_NAMES.get(message_type, str(message_type)), "from_id": v.get("fromId"),
-                "chat_id": str(chat), "chat_type": chat_type, "scope": scope, "anchor": anchor, "at_me": False,
-                "root_id": root_id, "parent_id": v.get("parentId") or "", "position": v.get("position") or 0,
-                "create_time": v.get("createTime"), "content": summary, "content_data": data}, self._extract_key))
+            out.append(self._decode_raw_message(v, chat, thread_chat))
         return out
 
     def chat_info(self, chat):

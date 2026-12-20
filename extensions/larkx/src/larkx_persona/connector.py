@@ -12,9 +12,12 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import calendar_card, outbound, transport
+from . import calendar_card, feed, outbound, transport
 from .hooks import delivery_id
-from .real import SendPreparationError, SendRejectedError, UploadError, _post_blocks, parse_markdown_rich_text
+from .real import (
+    HistoryUnreadableError, RateLimitedError, SendPreparationError, SendRejectedError, UploadError,
+    _post_blocks, parse_markdown_rich_text,
+)
 from .routes import DIRECT_KINDS, Route
 from .wire import RpcError
 
@@ -59,6 +62,15 @@ META_ARCHIVE_AT = "archive_seen_at"
 # Catching up after a reconnect: the chats that moved last, and how far back in each.
 CATCH_UP_CHATS = 30
 CATCH_UP_MESSAGES = 50
+FEED_SYNC_LIMIT = 500
+INITIAL_UNREAD_CHATS = 30
+HISTORY_PAGE_DEFAULT = 50
+HISTORY_PAGE_MOST = 200
+HISTORY_CHATS_CACHE_SECONDS = 60
+SNAPSHOT_CHATS_MOST = 20
+RECALL_WINDOW_SECONDS = 86400
+RECALL_ACTIONS = frozenset(("larkx_send", "larkx_send_dm", "inbox.reply", "channel.send", "outbound.send"))
+CHAT_KINDS = frozenset(("dm", "group", "bot", "official", "system"))
 # The hub is told at most this often that something moved.
 CHANGED_SECONDS = 0.2
 # Trying a saved sign-in again when Feishu cannot be reached; how long sign-in waits for the connection.
@@ -148,11 +160,12 @@ ACTIONS = [
 TOOLS = [
     {"name": "larkx_status", "description": "Say whether the user's Feishu account is signed in and its messages are being received.",
      "input_schema": {"type": "object", "properties": {}}},
-    {"name": "larkx_chats", "description": "List the Feishu chats messages were seen in since sign-in, newest first, with their ids.",
+    {"name": "larkx_chats", "description": "List known Feishu chats (synced from the feed and live traffic), newest first, with their ids, kinds and unread counts.",
      "input_schema": {"type": "object", "properties": {
          "limit": {"type": "integer", "minimum": 1, "maximum": 50},
-         "query": {"type": "string", "description": "Only chats whose name contains this."}}}},
-    {"name": "larkx_messages", "description": "Read the latest messages of one Feishu chat, oldest first, with each message's id and topic root/parent ids (pass an id to larkx_send's reply_to to answer in that topic). For a full-text search use kb_search.",
+         "query": {"type": "string", "description": "Only chats whose name contains this."},
+         "unread_only": {"type": "boolean", "description": "Only chats that currently have unread messages."}}}},
+    {"name": "larkx_messages", "description": "Read the latest messages of one Feishu chat, oldest first, with each message's id and topic root/parent ids (pass an id to larkx_send's reply_to to answer in that topic). For message search use larkx_search_messages or kb_search.",
      "input_schema": {"type": "object", "properties": {
          "chat": {"type": "string"},
          "limit": {"type": "integer", "minimum": 1, "maximum": 50}}, "required": ["chat"]}},
@@ -160,6 +173,23 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {
          "chat": {"type": "string"}, "before": {"type": "integer", "minimum": 1},
          "limit": {"type": "integer", "minimum": 1, "maximum": 50}}, "required": ["chat"]}},
+    {"name": "larkx_context", "description": "Read messages before and after a specific message (or position) in a Feishu chat, backfilling missing positions from Feishu on demand.",
+     "input_schema": {"type": "object", "properties": {
+         "chat": {"type": "string", "description": "The chat id."},
+         "message_id": {"type": "string", "description": "Anchor message id (optional when position is given)."},
+         "position": {"type": "integer", "minimum": 1, "description": "Anchor timeline position (optional when message_id is given)."},
+         "before": {"type": "integer", "minimum": 0, "maximum": 25, "description": "How many messages before the anchor to include (default 10)."},
+         "after": {"type": "integer", "minimum": 0, "maximum": 25, "description": "How many messages after the anchor to include (default 10)."}},
+         "required": ["chat"]}},
+    {"name": "larkx_search_messages", "description": "Search Feishu messages by keyword, chat, sender or @me mentions (uses Feishu search with local cache fallback).",
+     "input_schema": {"type": "object", "properties": {
+         "query": {"type": "string", "description": "Search text (may be empty when chat, sender or at_me is set)."},
+         "chat": {"type": "string", "description": "Restrict search to one chat id."},
+         "sender": {"type": "string", "description": "Restrict search to messages sent by this numeric user id."},
+         "at_me": {"type": "boolean", "description": "Only messages that mention the signed-in user."},
+         "all_history": {"type": "boolean", "description": "Search full message history instead of only the last year."},
+         "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+         "cursor": {"type": "string", "description": "Pagination cursor from a previous call."}}}},
     {"name": "larkx_message_emotions", "description": "Read inline emotion keys and aggregate reaction counts for up to 50 locally known messages in one chat. Returns JSON by message id. No participant identities.",
      "input_schema": {"type": "object", "properties": {
          "chat": {"type": "string"},
@@ -320,13 +350,19 @@ class Connector:
         self._closed = False
         self._catch_thread = None
         self._dirty = threading.Event()
+        self._history_chats_synced_at = 0.0
+        self._recall_lock = threading.Lock()
         self.methods = {
             "status": self.status, "tools.list": self.tools_list, "tools.call": self.tools_call,
             "actions.list": self.actions_list, "actions.describe": self.actions_describe, "actions.do": self.actions_do,
-            "inbox.collect": self.inbox_collect, "inbox.reply": self.inbox_reply,
+            "recall.can": self.recall_can, "recall.do": self.recall_do,
+            "inbox.collect": self.inbox_collect, "inbox.reply": self.inbox_reply, "inbox.settle": self.inbox_settle,
+            "snapshot.get": self.snapshot_get,
             "thread.page": self.thread_page, "thread.media": self.thread_media,
             "outbound.prepare": self.outbound_prepare, "outbound.send": self.outbound_send,
             "archive.changes": self.archive_changes, "archive.media": self.archive_media,
+            "history.chats": self.history_chats, "archive.history": self.archive_history,
+            "history.anchors": self.history_anchors,
             "login.step": self.login_step, "logout": self.logout,
         }
         self.channel_methods = {"send": self.channel_send, "typing": self.channel_typing}
@@ -447,9 +483,16 @@ class Connector:
         """A message pushed on the long connection: kept like any other, the user's own hook command goes to their
         hook, and their own /agent to the assistant. Fetched history never does either (catch_up calls on_message), so
         a restart handles nothing twice."""
-        if self.on_message(m) and not self._maybe_hook(m):
-            self._maybe_agent(m)
-            self._maybe_guest_dm(m)
+        if self.on_message(m):
+            if m.get("type") != "SYSTEM":
+                pos = int(m.get("position") or 0)
+                if self._account_id and m.get("sender") == self._account_id:
+                    self.store.mark_chat_read(m["chat"], pos)
+                elif pos > 0:
+                    self.store.record_incoming_unread(m["chat"], pos)
+            if not self._maybe_hook(m):
+                self._maybe_agent(m)
+                self._maybe_guest_dm(m)
 
     def _on_link(self, state):
         """The long connection went up, went down, or the session is over."""
@@ -482,7 +525,8 @@ class Connector:
                     self._catch_queue.task_done()
 
     def catch_up(self):
-        """Fetches what came in while the connection was down, stopping with the listener."""
+        """Syncs existing conversations from the feed, pulls initial unread messages for the inbox, and closes gaps."""
+        self._sync_feed_on_connect()
         for chat in self.store.chats(CATCH_UP_CHATS):
             if self._catch_stop.is_set():
                 return
@@ -493,6 +537,55 @@ class Connector:
                 self._fetch_gap(chat["id"], info)
             except Exception as e:
                 self._log("catching up failed: %s" % type(e).__name__)
+
+    def _sync_feed_on_connect(self):
+        """Populate known conversations from Feishu's feed and pull recent messages for unread chats so a freshly
+        signed-in account sees existing unread DMs and mentions right away without waiting for new pushes."""
+        feed_fn = getattr(self.backend, "feed_cards", None)
+        if not feed_fn or not self._signed_in:
+            return
+        try:
+            result = feed_fn(limit=FEED_SYNC_LIMIT, include_done=False, include_box=True) or {}
+        except Exception as e:
+            self._log("syncing feed failed: %s" % type(e).__name__)
+            return
+        now = time.time()
+        chats = result.get("chats") or []
+        unread_candidates = []
+        for item in chats:
+            if self._catch_stop.is_set():
+                return
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            self.store.upsert_feed_chat(item, now)
+            if item.get("unread", 0) > 0 and item.get("last_position", 0) > 0 and not item.get("done"):
+                if item.get("kind") == "dm" or item.get("mute") != "muted" or item["id"] in self.inbox_triage_chats:
+                    unread_candidates.append(item)
+        for m in result.get("messages") or []:
+            if self._catch_stop.is_set():
+                return
+            if isinstance(m, dict) and m.get("id") and m.get("chat"):
+                self.on_message(m)
+        unread_candidates.sort(key=lambda c: (0 if c.get("kind") == "dm" else 1, -(c.get("last_at") or 0)))
+        for item in unread_candidates[:INITIAL_UNREAD_CHATS]:
+            if self._catch_stop.is_set():
+                return
+            cid = item["id"]
+            last_pos = int(item.get("last_position") or 0)
+            known = self.store.newest_position(cid)
+            if last_pos <= known:
+                continue
+            want = min(max(int(item.get("unread") or 0), CONTEXT_LINES), CATCH_UP_MESSAGES)
+            first = max(known + 1, last_pos - want + 1)
+            try:
+                for m in self.backend.history(cid, list(range(first, last_pos + 1))):
+                    if self._catch_stop.is_set():
+                        return
+                    self.on_message(m)
+            except Exception as e:
+                self._log("fetching initial unread failed: %s" % type(e).__name__)
+        if chats:
+            self._dirty.set()
 
     def _fetch_gap(self, chat, info):
         """Fetches what the store lacks of a chat up to the newest position its chat info reports, the newest
@@ -1624,17 +1717,48 @@ class Connector:
             s = self.status({})
             return {"text": "%s: %s" % (s.get("account") or "飞书", "在收消息" if s["state"] == "ok" else s.get("error", s["state"]))}
         if name == "larkx_chats":
-            rows = self.store.chats(_limit(args, 20), args.get("query") or "")
-            lines = ["%s  %s〔%s〕 %s" % (r["id"], _title(r), _kind_label(r["kind"]), local_time(r["last_at"])) for r in rows]
-            return {"text": "\n".join(lines) or "还没有收到过消息。"}
+            rows = self.store.chats(_limit(args, 20), args.get("query") or "",
+                                    unread_only=(args.get("unread_only") is True))
+            lines = []
+            for r in rows:
+                tags = [_kind_label(r["kind"])]
+                if r.get("unread"):
+                    tags.append("未读 %d" % r["unread"])
+                if r.get("mute") == "muted":
+                    tags.append("静音")
+                lines.append("%s  %s〔%s〕 %s" % (r["id"], _title(r), " / ".join(tags), local_time(r["last_at"])))
+            return {"text": "\n".join(lines) or "还没有已知会话。"}
         if name == "larkx_messages":
             chat = _required(args, "chat")
-            rows = self.store.messages(chat, 0, _limit(args, 20))
+            limit = _limit(args, 20)
+            rows = self.store.messages(chat, 0, limit)
+            if not rows and self._signed_in:
+                row = self.store.chat(chat) or {}
+                last_pos = int(row.get("last_position") or 0)
+                if last_pos <= 0:
+                    try:
+                        last_pos = int((self.backend.chat_info(chat) or {}).get("last_position") or 0)
+                    except Exception:
+                        last_pos = 0
+                if last_pos > 0:
+                    lo = max(1, last_pos - limit + 1)
+                    with self._history_lock:
+                        try:
+                            for m in self.backend.history(chat, list(range(lo, last_pos + 1))):
+                                if m.get("chat") == chat and m.get("id"):
+                                    self._store_history_message(m)
+                        except Exception as e:
+                            self._log("fetching latest messages failed: %s" % type(e).__name__)
+                    rows = self.store.messages(chat, 0, limit)
             return {"text": "\n".join(_message_line(m) for m in rows) or "这个会话还没有消息。"}
         if name == "larkx_history":
             with self._history_lock:
                 self._need_signed_in()
                 return {"text": json.dumps(self._history(_required(args, "chat"), args.get("before"), _limit(args, 50)), ensure_ascii=False)}
+        if name == "larkx_context":
+            return {"text": self._tool_context(args)}
+        if name == "larkx_search_messages":
+            return {"text": self._tool_search_messages(args)}
         if name == "larkx_message_emotions":
             self._need_signed_in()
             return {"text": json.dumps(self._message_emotions(_required(args, "chat"), args.get("message_ids"), args.get("include_mine") is True))}
@@ -1749,6 +1873,161 @@ class Connector:
     def _need_signed_in(self):
         if not self._signed_in:
             raise RpcError(SIGNED_OUT_ERROR)
+
+    def _bounded_int(self, value, default, lo, hi):
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            return default
+        try:
+            return max(lo, min(int(value), hi))
+        except (TypeError, ValueError):
+            return default
+
+    def _store_history_message(self, m):
+        """Persist one history/context message with history_only=True so it never replays into inbox or live archive."""
+        existing = self.store.message(m["id"])
+        if (existing and m.get("type") == "GENERAL_CALENDAR" and existing["text"] == calendar_card.PLACEHOLDER
+                and m.get("text") and m["text"] != calendar_card.PLACEHOLDER):
+            self.store.repair_calendar(m, calendar_card.PLACEHOLDER)
+        if (existing and existing["type"] == m.get("type") == "CARD" and '{"' in existing["text"]
+                and m.get("text", "").startswith("[卡片] ") and '{"' not in m["text"]):
+            self.store.repair_card(m, existing["text"])
+        if not existing:
+            mine = bool(self._account_id) and m.get("sender") == self._account_id
+            name = "我" if mine else self.store.name(m.get("sender") or "") or UNKNOWN_SENDER
+            self.store.add_message(m, "" if m.get("type") == "SYSTEM" else name, mine, history_only=True)
+        return self._same_chat_message(m["chat"], m["id"])
+
+    def _tool_context(self, args):
+        chat = _required(args, "chat")
+        msg_id = str(args.get("message_id") or "").strip()
+        pos_arg = args.get("position")
+        before = self._bounded_int(args.get("before"), 10, 0, 25)
+        after = self._bounded_int(args.get("after"), 10, 0, 25)
+        if not msg_id and pos_arg is None:
+            raise RpcError("请提供 message_id 或 position。", "invalid_params")
+
+        target_row = None
+        if msg_id:
+            target_row = self._same_chat_message(chat, msg_id)
+            if not target_row and self._signed_in and hasattr(self.backend, "messages_by_ids"):
+                try:
+                    fetched = self.backend.messages_by_ids(chat, [msg_id])
+                    for m in fetched:
+                        if m.get("chat") == chat and m.get("id") == msg_id:
+                            target_row = self._store_history_message(m)
+                            break
+                except Exception as e:
+                    self._log("fetching context anchor failed: %s" % type(e).__name__)
+
+        pos = 0
+        if target_row:
+            pos = int(target_row.get("position") or 0)
+            root = _topic_root(target_row)
+            if pos <= 0 and root:
+                rows = self.store.topic_messages(chat, root, 0, before + after + 1)
+                return self._format_context_lines(rows, msg_id)
+        if pos <= 0 and pos_arg is not None:
+            if isinstance(pos_arg, bool):
+                raise RpcError("position 要是正整数。", "invalid_params")
+            try:
+                pos = int(pos_arg)
+            except (TypeError, ValueError) as e:
+                raise RpcError("position 要是正整数。", "invalid_params") from e
+        if pos <= 0:
+            raise RpcError("找不到该消息的位置，请确认 chat 和 message_id / position。")
+
+        lo = max(1, pos - before)
+        hi = pos + after
+        rows = self.store.messages_range(chat, lo, hi)
+        have = {r["position"] for r in rows if r.get("position")}
+        missing = [p for p in range(lo, hi + 1) if p not in have]
+        if missing and self._signed_in:
+            with self._history_lock:
+                try:
+                    for m in self.backend.history(chat, missing):
+                        if m.get("chat") == chat and m.get("id"):
+                            self._store_history_message(m)
+                except Exception as e:
+                    self._log("fetching context window failed: %s" % type(e).__name__)
+            rows = self.store.messages_range(chat, lo, hi)
+        return self._format_context_lines(rows, msg_id, anchor_pos=pos)
+
+    @staticmethod
+    def _format_context_lines(rows, target_id="", anchor_pos=0):
+        if not rows:
+            return "这个位置附近没有可读消息。"
+        lines = []
+        for m in rows:
+            mark = ">>> " if (target_id and m["id"] == target_id) or (not target_id and anchor_pos and m["position"] == anchor_pos) else "    "
+            lines.append("%s%s" % (mark, _message_line(m)))
+        return "\n".join(lines)
+
+    def _tool_search_messages(self, args):
+        query = str(args.get("query") or "").strip()
+        chat = str(args.get("chat") or "").strip()
+        sender = str(args.get("sender") or "").strip()
+        at_me = args.get("at_me") is True
+        all_history = args.get("all_history") is True
+        limit = _limit(args, 20)
+        cursor = str(args.get("cursor") or "").strip()
+        if not query and not chat and not sender and not at_me:
+            raise RpcError("请至少提供 query、chat、sender 或 at_me 之一。", "invalid_params")
+
+        search_fn = getattr(self.backend, "search_messages", None)
+        if self._signed_in and search_fn and not cursor.startswith("local:"):
+            try:
+                at_user = self._account_id if at_me else ""
+                res = search_fn(query, chat=chat, sender=sender, at_user=at_user,
+                                cursor=cursor, limit=limit, all_history=all_history) or {}
+                hits = []
+                for h in res.get("hits") or []:
+                    item = {
+                        "id": h.get("id") or "",
+                        "chat": h.get("chat") or "",
+                        "position": h.get("position") or 0,
+                        "sender": h.get("sender") or "",
+                        "text": h.get("text") or "",
+                    }
+                    if h.get("chat_name"):
+                        item["chat_name"] = h["chat_name"]
+                    if h.get("sender_name"):
+                        item["sender_name"] = h["sender_name"]
+                    if h.get("at"):
+                        item["at"] = rfc3339(h["at"])
+                    hits.append(item)
+                out = {"source": "feishu", "hits": hits, "more": bool(res.get("more"))}
+                if res.get("next"):
+                    out["next"] = res["next"]
+                return json.dumps(out, ensure_ascii=False)
+            except RateLimitedError as e:
+                raise RpcError("飞书搜索接口限流中，请稍后重试。", "rate_limited") from e
+            except Exception as e:
+                self._log("remote message search failed, falling back to local cache: %s" % type(e).__name__)
+
+        offset = 0
+        if cursor.startswith("local:"):
+            try:
+                offset = max(0, int(cursor[6:]))
+            except ValueError:
+                offset = 0
+        rows = self.store.search_messages(query, chat=chat, sender=sender, at_me=at_me,
+                                          limit=limit + 1, offset=offset)
+        more = len(rows) > limit
+        rows = rows[:limit]
+        hits = []
+        for m in rows:
+            chat_row = self.store.chat(m["chat"]) or {}
+            hits.append({
+                "id": m["id"], "chat": m["chat"], "chat_name": _title(chat_row),
+                "position": m["position"], "sender": m["sender"], "sender_name": m["sender_name"],
+                "text": m["text"], "at": rfc3339(m["at"]),
+            })
+        out = {"source": "local", "hits": hits, "more": more}
+        if more:
+            out["next"] = "local:%d" % (offset + limit)
+        return json.dumps(out, ensure_ascii=False)
 
     # actions: only actions.do writes, and only after the hub's gate
 
@@ -1876,6 +2155,7 @@ class Connector:
                     return {"text": done}
                 if not self.backend.mark_read(row["chat"], row["position"], [row["id"]]):
                     raise RpcError("Read receipt not confirmed.")
+                self.store.mark_chat_read(row["chat"], row["position"])
                 self.store.finish_send(key, "Marked read")
                 return {"text": "Marked read"}
         if name == "larkx_react":
@@ -1899,10 +2179,10 @@ class Connector:
             text, specs = _content(args)
             mentions = _mentions(args, text)
             if not specs:
-                return {"text": self._send_once(key, chat, text, args.get("reply_to"), mentions)}
+                return _send_action_result(self._send_once(key, chat, text, args.get("reply_to"), mentions))
             self._need_signed_in()
             media, card = self._confirmed(name, args, specs, key)
-            return {"text": self._claim(key) or self._send(key, chat, text, args.get("reply_to"), mentions, media, card)}
+            return _send_action_result(self._claim(key) or self._send(key, chat, text, args.get("reply_to"), mentions, media, card))
         if name == "larkx_send_dm":
             self._need_signed_in()
             user = _required(args, "user")
@@ -1910,9 +2190,55 @@ class Connector:
             media, card = self._confirmed(name, args, specs, key) if specs else ([], None)
             done = self._claim(key)
             if done:
-                return {"text": done}
-            return {"text": self._send(key, self.backend.create_chat(user), text, None, (), media, card)}
+                return _send_action_result(done)
+            return _send_action_result(self._send(key, self.backend.create_chat(user), text, None, (), media, card))
         raise RpcError("没有这个操作：%s" % name)
+
+    # recall (docs/protocol/connector-protocol.md "recall.can" / "recall.do")
+
+    def recall_can(self, p):
+        action = str(p.get("action") or "").strip()
+        age = p.get("age_seconds")
+        if not action or isinstance(age, bool) or not isinstance(age, int) or age < 0:
+            return {"can": False}
+        return {"can": action in RECALL_ACTIONS and age <= RECALL_WINDOW_SECONDS}
+
+    def recall_do(self, p):
+        request_id = _required(p, "request_id")
+        action = _required(p, "action")
+        message_ref = _required(p, "message_ref")
+        key = "recall:" + request_id
+        with self._recall_lock:
+            claimed, prev = self.store.claim_send(key)
+            if not claimed and prev in ("done", "already_recalled"):
+                return {"status": prev}
+            if not self._signed_in:
+                if claimed:
+                    self.store.release_send(key)
+                return {"status": "unavailable", "error": SIGNED_OUT_ERROR}
+            if action not in RECALL_ACTIONS:
+                if claimed:
+                    self.store.release_send(key)
+                return {"status": "not_recallable", "error": "这类消息不支持撤回。"}
+            recall_fn = getattr(self.backend, "recall_message", None)
+            if not recall_fn:
+                if claimed:
+                    self.store.release_send(key)
+                return {"status": "unavailable", "error": "当前飞书连接不支持撤回。"}
+            try:
+                recall_fn(message_ref)
+            except Exception as e:
+                status, err = feed.classify_recall_error(e)
+                if status == "already_recalled":
+                    self.store.mark_recalled(message_ref)
+                    self.store.finish_send(key, "already_recalled")
+                    return {"status": "already_recalled"}
+                if claimed:
+                    self.store.release_send(key)
+                return {"status": status, "error": err}
+            self.store.mark_recalled(message_ref)
+            self.store.finish_send(key, "done")
+            return {"status": "done"}
 
     def outbound_prepare(self, p):
         with self._session_lock:
@@ -2099,6 +2425,10 @@ class Connector:
                 reply["on"] = last["parent"]
             return self._ruled({"thread": thread, "kind": kind, "done": "replied", "why": "你后来回复了",
                                 "owner_response": reply}, "fyi")
+        if not root and last["position"] > 0 and int(chat.get("unread") or 0) == 0:
+            read_pos = int(chat.get("read_position") or 0)
+            if chat.get("done") or (read_pos > 0 and read_pos >= last["position"]):
+                return self._ruled({"thread": thread, "kind": kind, "done": "read", "why": "飞书里已读"}, "fyi")
         opted_in = chat["id"] in self.inbox_triage_chats
         if kind == "group" and not opted_in and chat.get("mute") == "muted":
             return None
@@ -2151,6 +2481,111 @@ class Connector:
         chat, _, root = thread.partition(":")
         self._send_once("reply:" + key, chat, text, root or None, mentions)
         return {}
+
+    def inbox_settle(self, p):
+        """Report open hub inbox threads that are already settled (replied, read in Feishu, muted or gone)."""
+        threads = p.get("threads") or []
+        if not isinstance(threads, list) or not threads:
+            return {"settled": {}}
+        parsed = []
+        chat_ids = []
+        for raw in threads:
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            chat, _, root = raw.partition(":")
+            parsed.append((raw, chat, root))
+            if chat:
+                chat_ids.append(chat)
+        states = {}
+        read_fn = getattr(self.backend, "chat_read_states", None)
+        if self._signed_in and read_fn and chat_ids:
+            try:
+                states = read_fn(chat_ids) or {}
+                now = time.time()
+                for st in states.values():
+                    if isinstance(st, dict) and st.get("id") and not st.get("unreadable"):
+                        self.store.upsert_feed_chat(st, now)
+            except Exception as e:
+                self._log("reading chat states for settle failed: %s" % type(e).__name__)
+
+        settled = {}
+        for thread, chat, root in parsed:
+            st = states.get(chat) if isinstance(states, dict) else None
+            if isinstance(st, dict) and st.get("unreadable"):
+                settled[thread] = "gone"
+                continue
+            row = self.store.chat(chat) or {}
+            recent = (self.store.topic_messages(chat, root, 0, CONTEXT_LINES) if root
+                      else [m for m in self.store.messages(chat, 0, CONTEXT_LINES) if m["type"] != "SYSTEM"])
+            if recent and recent[-1]["mine"]:
+                settled[thread] = "replied"
+                continue
+            if not root:
+                done_flag = bool((st or {}).get("done") if st and "done" in st else row.get("done"))
+                unread_val = (st or {}).get("unread") if st and "unread" in st else row.get("unread")
+                read_pos = int((st or {}).get("read_position") or row.get("read_position") or 0)
+                last_pos = int((st or {}).get("last_position") or row.get("last_position") or self.store.newest_position(chat) or 0)
+                if done_flag:
+                    settled[thread] = "read"
+                    continue
+                if unread_val == 0 and read_pos > 0 and last_pos > 0 and read_pos >= last_pos:
+                    settled[thread] = "read"
+                    continue
+            mute = (st or {}).get("mute") if st and st.get("mute") in ("muted", "normal") else row.get("mute")
+            unanswered = _unanswered(recent)
+            mentioned = any(m.get("at_me") for m in unanswered)
+            if (row.get("kind") != "dm" and not mentioned and mute == "muted"
+                    and chat not in self.inbox_triage_chats):
+                settled[thread] = "muted"
+        return {"settled": settled}
+
+    # snapshot (memory / local SQLite only: hub waits at most 3 seconds)
+
+    def snapshot_get(self, _):
+        at_me, other = [], []
+        seen = set()
+        for chat in self.store.unread_chats(SNAPSHOT_CHATS_MOST * 2):
+            cid = chat["id"]
+            if cid in seen or chat.get("done"):
+                continue
+            seen.add(cid)
+            unread = int(chat.get("unread") or 0)
+            if unread <= 0:
+                continue
+            recent = [m for m in self.store.messages(cid, 0, CONTEXT_LINES) if m["type"] != "SYSTEM"]
+            unanswered = _unanswered(recent)
+            mentioned = any(m.get("at_me") for m in unanswered)
+            entry = {"name": _title(chat), "unread": unread}
+            if chat.get("kind") == "dm" or mentioned:
+                if unanswered and unanswered[0].get("text"):
+                    entry["preview"] = unanswered[0]["text"][:120]
+                if len(at_me) < SNAPSHOT_CHATS_MOST:
+                    at_me.append(entry)
+            elif chat.get("mute") != "muted":
+                if len(other) < SNAPSHOT_CHATS_MOST:
+                    other.append(entry)
+
+        if not at_me and not other:
+            since = time.time() - INBOX_DAYS * 86400
+            for chat in self.store.chats_since(since, SNAPSHOT_CHATS_MOST * 2):
+                cid = chat["id"]
+                if cid in seen or chat.get("done"):
+                    continue
+                recent = [m for m in self.store.messages(cid, 0, CONTEXT_LINES) if m["type"] != "SYSTEM"]
+                unanswered = _unanswered(recent)
+                if not unanswered:
+                    continue
+                mentioned = any(m.get("at_me") for m in unanswered)
+                entry = {"name": _title(chat), "unread": len(unanswered)}
+                if chat.get("kind") == "dm" or mentioned:
+                    if unanswered[0].get("text"):
+                        entry["preview"] = unanswered[0]["text"][:120]
+                    if len(at_me) < SNAPSHOT_CHATS_MOST:
+                        at_me.append(entry)
+                elif chat.get("mute") == "normal":
+                    if len(other) < SNAPSHOT_CHATS_MOST:
+                        other.append(entry)
+        return {"chats": {"at_me": at_me, "other": other}}
 
     # threads
 
@@ -2310,16 +2745,303 @@ class Connector:
         row = self.store.chat(chat) or {}
         rows = sorted(rows, key=lambda m: (m["at"], m["position"]))
         kind = row.get("kind") or "group"
+        if kind not in CHAT_KINDS:
+            kind = "group"
         info = {"id": chat, "name": _title(row), "kind": kind, "updated_at": rfc3339(rows[-1]["at"])}
+        if row.get("bot") or kind == "bot":
+            info["bot"] = True
+        if row.get("topic"):
+            info["topic"] = True
         if kind == "group":
             # Fail closed when a group's mute state is unknown: omitting muted makes the hub treat the group as
             # normal (RuleGroup), whereas muted=True prevents whole-group ingestion while personal rules (mentions,
             # mine) still keep relevant messages.
             info["muted"] = row.get("mute") != "normal"
+        elif row.get("mute") == "muted":
+            info["muted"] = True
+        if row.get("collapsed"):
+            info["collapsed"] = True
+        if row.get("done"):
+            info["done"] = True
         return {
             "chat": info,
             "messages": [_archive_message(m) for m in rows],
         }
+
+    # history (docs/protocol/connector-protocol.md "History")
+
+    def history_chats(self, _):
+        """List conversations whose older history can be imported into the Persona knowledge base."""
+        feed_fn = getattr(self.backend, "feed_cards", None)
+        now = time.time()
+        if self._signed_in and feed_fn and now - self._history_chats_synced_at >= HISTORY_CHATS_CACHE_SECONDS:
+            try:
+                res = feed_fn(limit=FEED_SYNC_LIMIT, include_done=True, include_box=True) or {}
+                for item in res.get("chats") or []:
+                    if isinstance(item, dict) and item.get("id"):
+                        self.store.upsert_feed_chat(item, now)
+                self._history_chats_synced_at = now
+            except Exception as e:
+                self._log("refreshing history chat list failed: %s" % type(e).__name__)
+        chats, seen = [], set()
+        for row in self.store.all_chats(2000):
+            cid = str(row.get("id") or "").strip()
+            if not cid or cid in seen:
+                continue
+            seen.add(cid)
+            kind = row.get("kind") or "group"
+            if kind not in CHAT_KINDS:
+                kind = "group"
+            est = max(0, int(row.get("estimate") or row.get("last_position") or self.store.newest_position(cid) or 0))
+            entry = {"id": cid, "name": _title(row), "kind": kind}
+            if est > 0:
+                entry["estimate"] = est
+            if row.get("bot") or kind == "bot":
+                entry["bot"] = True
+            if kind == "group":
+                if row.get("mute") != "normal":
+                    entry["muted"] = True
+            elif row.get("mute") == "muted":
+                entry["muted"] = True
+            if row.get("collapsed"):
+                entry["collapsed"] = True
+            if row.get("done"):
+                entry["done"] = True
+            chats.append(entry)
+        return {"chats": chats}
+
+    def _chat_last_position(self, chat, *, allow_cached=False):
+        row = self.store.chat(chat) or {}
+        known = max(int(row.get("last_position") or 0), int(self.store.newest_position(chat) or 0))
+        if allow_cached and known > 0:
+            return known, False
+        read_fn = getattr(self.backend, "chat_read_states", None)
+        if read_fn:
+            states = read_fn([chat]) or {}
+            st = states.get(chat)
+            if isinstance(st, dict):
+                if st.get("unreadable"):
+                    raise HistoryUnreadableError("conversation is unreadable")
+                if st.get("id"):
+                    self.store.upsert_feed_chat(st, time.time())
+                remote_last = int(st.get("last_position") or 0)
+                return max(known, remote_last), True
+        info = self.backend.chat_info(chat) or {}
+        return max(known, int(info.get("last_position") or 0)), True
+
+    def archive_history(self, p):
+        """Read one read-only history page of a conversation, oldest first."""
+        chat = _required(p, "chat")
+        before = str(p.get("before") or "").strip()
+        after = str(p.get("after") or "").strip()
+        around = str(p.get("around") or "").strip()
+        if sum(1 for x in (before, after, around) if x) > 1:
+            raise RpcError("before、after、around 最多只能传一个。", "invalid_params")
+        limit = self._bounded_int(p.get("limit"), HISTORY_PAGE_DEFAULT, 1, HISTORY_PAGE_MOST)
+        if not self._signed_in:
+            return {"pace": {"stop": True, "reason": SIGNED_OUT_ERROR}}
+
+        with self._history_lock:
+            try:
+                last_pos, used_remote = self._chat_last_position(chat, allow_cached=bool(before))
+            except HistoryUnreadableError:
+                return {"unreadable": True}
+            except RateLimitedError as e:
+                return {"pace": {"retry_after_ms": e.retry_after_ms, "reason": "飞书接口限流，稍后继续。"}}
+            except self.backend.Expired:
+                return {"pace": {"stop": True, "reason": "飞书登录已过期，请重新扫码登录。"}}
+
+            if last_pos <= 0 and not around:
+                return {"messages": [], "more": False}
+
+            mode = "newest"
+            if before:
+                mode = "before"
+                b = _parse_pos(before)
+                if b <= 1:
+                    return {"messages": [], "more": False}
+                hi = b - 1
+                lo = max(1, hi - limit + 1)
+            elif after:
+                mode = "after"
+                a = _parse_pos(after)
+                if last_pos <= 0 or a >= last_pos:
+                    return {"messages": [], "more": False}
+                lo = a + 1
+                hi = min(last_pos, lo + limit - 1)
+            elif around:
+                mode = "around"
+                mid = _parse_pos(around)
+                if mid <= 0:
+                    return {"messages": [], "more": False}
+                half = max(1, limit // 2)
+                lo = max(1, mid - half)
+                hi = min(last_pos, mid + half) if last_pos > 0 else mid + half
+            else:
+                hi = last_pos
+                lo = max(1, hi - limit + 1)
+
+            cached = self.store.messages_range(chat, lo, hi)
+            have = {r["position"] for r in cached if r.get("position")}
+            missing = [pos for pos in range(lo, hi + 1) if pos not in have]
+            local_only = (not used_remote) and (not missing)
+            if missing:
+                try:
+                    fetched = self.backend.history(chat, missing)
+                except HistoryUnreadableError:
+                    return {"unreadable": True}
+                except RateLimitedError as e:
+                    return {"pace": {"retry_after_ms": e.retry_after_ms, "reason": "飞书接口限流，稍后继续。"}}
+                except self.backend.Expired:
+                    return {"pace": {"stop": True, "reason": "飞书登录已过期，请重新扫码登录。"}}
+                for m in fetched:
+                    if m.get("chat") == chat and m.get("id"):
+                        self._store_history_message(m)
+                cached = self.store.messages_range(chat, lo, hi)
+
+            messages, seen_ids = [], set()
+            for r in sorted(cached, key=lambda x: (x.get("position") or 0, x.get("at") or 0, x["id"])):
+                if r["id"] in seen_ids or r.get("type") == "SYSTEM" or not r.get("at"):
+                    continue
+                if r.get("recalled") and not r.get("text") and not r.get("media"):
+                    continue
+                if not r.get("text") and not r.get("media"):
+                    continue
+                seen_ids.add(r["id"])
+                messages.append(_archive_message(r))
+
+            out = {"messages": messages}
+            if local_only and messages:
+                out["local_only"] = True
+            if mode in ("newest", "before"):
+                if lo > 1:
+                    out["more"] = True
+                    out["older"] = str(lo)
+                else:
+                    out["more"] = False
+            elif mode == "after":
+                if hi < last_pos:
+                    out["more"] = True
+                    out["newer"] = str(hi)
+                else:
+                    out["more"] = False
+            else:
+                if lo > 1:
+                    out["older"] = str(lo)
+                if last_pos > 0 and hi < last_pos:
+                    out["newer"] = str(hi)
+                out["more"] = False
+            return out
+
+    def history_anchors(self, p):
+        """Find messages the signed-in owner sent (mine) or was mentioned in (mention) for targeted history import."""
+        if not self._signed_in:
+            return {"pace": {"stop": True, "reason": SIGNED_OUT_ERROR}}
+        chat = str(p.get("chat") or "").strip()
+        since = _parse_rfc3339(p.get("since"))
+        until = _parse_rfc3339(p.get("until"))
+        cursor = str(p.get("cursor") or "").strip()
+        limit = self._bounded_int(p.get("limit"), 20, 1, 50)
+        me = str(self._account_id or "")
+
+        search_fn = getattr(self.backend, "search_messages", None)
+        if search_fn and me and not cursor.startswith("local:"):
+            if cursor.startswith("mention:"):
+                phase, sub = "mention", cursor[len("mention:"):]
+            elif cursor.startswith("mine:"):
+                phase, sub = "mine", cursor[len("mine:"):]
+            else:
+                phase, sub = "mine", ""
+            try:
+                if phase == "mine":
+                    res = search_fn("", chat=chat, sender=me, since=since, until=until,
+                                    cursor=sub, limit=limit, all_history=True) or {}
+                else:
+                    res = search_fn("", chat=chat, at_user=me, since=since, until=until,
+                                    cursor=sub, limit=limit, all_history=True) or {}
+            except RateLimitedError as e:
+                return {"pace": {"retry_after_ms": e.retry_after_ms, "reason": "飞书搜索接口限流，稍后继续。"}}
+            except self.backend.Expired:
+                return {"pace": {"stop": True, "reason": "飞书登录已过期，请重新扫码登录。"}}
+
+            anchors = []
+            for h in res.get("hits") or []:
+                cid = str(h.get("chat") or "").strip()
+                mid = str(h.get("id") or "").strip()
+                pos = int(h.get("position") or 0)
+                if not cid or not mid or pos <= 0:
+                    continue
+                at = float(h.get("at") or 0)
+                msg = {
+                    "id": mid,
+                    "position": str(pos),
+                    "sender_id": str(h.get("sender") or (me if phase == "mine" else "")),
+                    "sender_name": str(h.get("sender_name") or ("我" if phase == "mine" else "")),
+                    "type": "TEXT",
+                    "text": str(h.get("text") or ""),
+                }
+                if at > 0:
+                    msg["at"] = rfc3339(at)
+                if phase == "mine":
+                    msg["mine"] = True
+                else:
+                    msg["mentioned"] = True
+                anchor = {"chat": cid, "position": str(pos), "message": msg}
+                if at > 0:
+                    anchor["at"] = rfc3339(at)
+                if phase == "mine":
+                    anchor["mine"] = True
+                else:
+                    anchor["mention"] = True
+                anchors.append(anchor)
+
+            out = {"anchors": anchors}
+            if res.get("more") and res.get("next"):
+                out["more"] = True
+                out["next"] = "%s:%s" % (phase, res["next"])
+            elif phase == "mine":
+                out["more"] = True
+                out["next"] = "mention:"
+            else:
+                out["more"] = False
+            return out
+
+        # Local SQLite fallback when the backend has no remote message search.
+        phase, offset = "mine", 0
+        if cursor.startswith("local:mention:"):
+            phase, offset = "mention", _parse_pos(cursor[len("local:mention:"):])
+        elif cursor.startswith("local:mine:"):
+            phase, offset = "mine", _parse_pos(cursor[len("local:mine:"):])
+        rows = self.store.search_messages(
+            "", chat=chat, at_me=(phase == "mention"), mine_only=(phase == "mine"),
+            since=since, until=until, limit=limit + 1, offset=offset)
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        anchors = []
+        for m in rows:
+            if not m.get("position") or m["position"] <= 0:
+                continue
+            anchor = {
+                "chat": m["chat"],
+                "position": str(m["position"]),
+                "at": rfc3339(m["at"]),
+                "message": _archive_message(m),
+            }
+            if phase == "mine":
+                anchor["mine"] = True
+            else:
+                anchor["mention"] = True
+            anchors.append(anchor)
+        out = {"anchors": anchors}
+        if has_more:
+            out["more"] = True
+            out["next"] = "local:%s:%d" % (phase, offset + limit)
+        elif phase == "mine":
+            out["more"] = True
+            out["next"] = "local:mention:0"
+        else:
+            out["more"] = False
+        return out
 
     # login
 
@@ -2383,6 +3105,7 @@ class Connector:
                 self._own_chats = {}
                 self._members_cache = {}
                 self._member_counts = {}
+                self._history_chats_synced_at = 0.0
                 self._account_gen += 1
         return {}
 
@@ -2582,7 +3305,38 @@ def _channel_image_refs(sources):
 
 
 def _kind_label(kind):
-    return "私聊" if kind == "dm" else "群"
+    return {"dm": "私聊", "group": "群", "bot": "机器人", "official": "服务号", "system": "系统"}.get(kind, "群")
+
+
+def _send_action_result(text):
+    """Build ConnectorCallResult for actions.do send calls, attaching message_ref when a single id was returned."""
+    out = {"text": text}
+    if isinstance(text, str) and text.startswith("已发出（") and text.endswith("）。"):
+        inner = text[len("已发出（"):-len("）。")].strip()
+        if inner and "，" not in inner and len(inner) <= 200:
+            out["message_ref"] = inner
+    return out
+
+
+def _parse_pos(value):
+    s = str(value or "").strip()
+    if s.isdecimal():
+        return int(s)
+    raise RpcError("Invalid position cursor.", "invalid_params")
+
+
+def _parse_rfc3339(value):
+    if not value or not isinstance(value, str):
+        return 0
+    s = value.strip()
+    if not s:
+        return 0
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        return int(datetime.fromisoformat(s).timestamp())
+    except ValueError:
+        return 0
 
 
 def _channel_routing(m, topics=True):
@@ -2656,10 +3410,16 @@ def _thread_media(msg_id, media):
 def _archive_message(m):
     out = {"id": m["id"], "position": str(m["position"]), "sender_id": m["sender"], "sender_name": m["sender_name"],
            "type": m["type"], "text": m["text"], "at": rfc3339(m["at"])}
+    if m.get("sender_type") in ("user", "bot", "agent"):
+        out["sender_type"] = m["sender_type"]
     if m["mine"]:
         out["mine"] = True
     elif m["sender"]:
         out["sender_handles"] = [{"kind": "lark", "value": m["sender"]}]
+    if m.get("at_me"):
+        out["mentioned"] = True
+    if m.get("at_all"):
+        out["mentioned_all"] = True
     refs = [media_ref(m["id"], x["key"]) for x in m["media"] if x.get("key")]
     if refs:
         out["media"] = refs

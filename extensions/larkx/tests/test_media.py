@@ -289,7 +289,7 @@ class ConnectorMediaTest(Files):
         self.assertTrue(summary.endswith("内容：没有文字"))
         # The card is all that happened: the hub has not let the write through yet.
         self.nothing_left_the_machine()
-        self.assertEqual(self.do(args), {"text": "已发出（m_image_1）。"})
+        self.assertEqual(self.do(args), {"text": "已发出（m_image_1）。", "message_ref": "m_image_1"})
         self.assertEqual(self.backend.events, [("upload", "image", "shot.png"), ("media", "c1", "image", "img_key_1", None)])
         self.assertEqual(self.backend.uploads[0][4], png())
         self.assertEqual(self.backend.sent, [])
@@ -358,7 +358,7 @@ class ConnectorMediaTest(Files):
         card = self.describe({"chat": "c1", "text": "好"})
         self.assertNotIn("图片", card["summary"])
         self.assertTrue(card["summary"].endswith("内容（全文）：\n好"))
-        self.assertEqual(self.do({"chat": "c1", "text": "好"}), {"text": "已发出（m_new）。"})
+        self.assertEqual(self.do({"chat": "c1", "text": "好"}), {"text": "已发出（m_new）。", "message_ref": "m_new"})
         for args in ({"chat": "c1"}, {"chat": "c1", "text": "  "}):
             with self.subTest(args=args), self.assertRaises(RpcError) as e:
                 self.describe(args)
@@ -373,7 +373,7 @@ class ConnectorMediaTest(Files):
         self.nothing_left_the_machine()
         # Nothing was claimed: once confirmed, the same request goes.
         self.describe(args)
-        self.assertEqual(self.do(args), {"text": "已发出（m_image_1）。"})
+        self.assertEqual(self.do(args), {"text": "已发出（m_image_1）。", "message_ref": "m_image_1"})
 
     def test_a_file_changed_after_the_card_is_refused(self):
         args = {"chat": "c1", "text": "图", "image": self.image}
@@ -525,7 +525,7 @@ class ConnectorMediaTest(Files):
         self.assertIn("code=230002", e.exception.message)
         self.assertNotIn("不要重发", e.exception.message)
         self.assertFalse(self.c.store.claimed("action:r_img_rej"))
-        self.assertEqual(self.do(img_only, request_id="r_img_rej"), {"text": "已发出（m_image_3）。"})
+        self.assertEqual(self.do(img_only, request_id="r_img_rej"), {"text": "已发出（m_image_3）。", "message_ref": "m_image_3"})
 
         # 3) Text + image + file where text succeeded and image was explicitly rejected:
         #    keeps partial result recorded so retrying does NOT resend text.

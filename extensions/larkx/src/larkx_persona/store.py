@@ -58,12 +58,30 @@ class Store:
             self._db.execute("ALTER TABLE messages ADD COLUMN in_topic INTEGER NOT NULL DEFAULT 0")
         if "history_only" not in columns:
             self._db.execute("ALTER TABLE messages ADD COLUMN history_only INTEGER NOT NULL DEFAULT 0")
-        # Older chats have no verified mute state. Keep their existing inbox behavior until a refresh succeeds.
+        if "at_all" not in columns:
+            self._db.execute("ALTER TABLE messages ADD COLUMN at_all INTEGER NOT NULL DEFAULT 0")
+        if "sender_type" not in columns:
+            self._db.execute("ALTER TABLE messages ADD COLUMN sender_type TEXT NOT NULL DEFAULT ''")
+        if "recalled" not in columns:
+            self._db.execute("ALTER TABLE messages ADD COLUMN recalled INTEGER NOT NULL DEFAULT 0")
+        # Older chats have no verified mute or feed state. Keep their existing inbox behavior until a refresh succeeds.
         columns = {r["name"] for r in self._db.execute("PRAGMA table_info(chats)")}
         if "mute" not in columns:
             self._db.execute("ALTER TABLE chats ADD COLUMN mute TEXT NOT NULL DEFAULT 'unknown'")
         if "checked_at" not in columns:
             self._db.execute("ALTER TABLE chats ADD COLUMN checked_at REAL NOT NULL DEFAULT 0")
+        for col, ddl in (
+            ("bot", "INTEGER NOT NULL DEFAULT 0"),
+            ("topic", "INTEGER NOT NULL DEFAULT 0"),
+            ("collapsed", "INTEGER NOT NULL DEFAULT 0"),
+            ("done", "INTEGER NOT NULL DEFAULT 0"),
+            ("unread", "INTEGER NOT NULL DEFAULT 0"),
+            ("read_position", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_position", "INTEGER NOT NULL DEFAULT 0"),
+            ("estimate", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if col not in columns:
+                self._db.execute("ALTER TABLE chats ADD COLUMN %s %s" % (col, ddl))
         # 0.1 named a direct chat it saw only through the user's own messages 私聊 ("direct chat") for good.
         self._db.execute("UPDATE chats SET name = '' WHERE kind = 'dm' AND name = '私聊'")
         self._db.commit()
@@ -89,13 +107,18 @@ class Store:
     def add_message(self, m, sender_name, mine, *, history_only=False):
         """Keeps a message once; True when it is new."""
         return self._do(
-            "INSERT OR IGNORE INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent, at_me, media, mentions, markdown, in_topic, history_only)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent,"
+            " at_me, at_all, sender_type, recalled, media, mentions, markdown, in_topic, history_only)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             m["id"], m["chat"], m.get("position") or 0, m.get("sender") or "", sender_name, 1 if mine else 0,
             m.get("type") or "", m.get("text") or "", m.get("at") or 0, m.get("root") or "", m.get("parent") or "",
-            1 if m.get("at_me") else 0, json.dumps(m.get("media") or [], ensure_ascii=False),
+            1 if m.get("at_me") else 0, 1 if m.get("at_all") else 0, m.get("sender_type") or "",
+            1 if m.get("recalled") else 0, json.dumps(m.get("media") or [], ensure_ascii=False),
             json.dumps(m.get("mentions") or [], ensure_ascii=False), m.get("markdown") or "",
             1 if m.get("in_topic") else 0, int(history_only)) > 0
+
+    def mark_recalled(self, msg_id):
+        self._do("UPDATE messages SET recalled = 1 WHERE id = ?", str(msg_id))
 
     def repair_card(self, m, previous):
         self._do("UPDATE messages SET text=? WHERE chat=? AND id=? AND position=? AND type='CARD' AND text=?",
@@ -107,8 +130,61 @@ class Store:
                  m["text"], m["chat"], m["id"], m["position"], placeholder)
 
     def touch_chat(self, chat, kind, at):
-        self._do("INSERT INTO chats (id, kind, last_at) VALUES (?, ?, ?)"
-                 " ON CONFLICT (id) DO UPDATE SET last_at = MAX(last_at, excluded.last_at), kind = excluded.kind", chat, kind, at)
+        self._do(
+            "INSERT INTO chats (id, kind, last_at) VALUES (?, ?, ?)"
+            " ON CONFLICT (id) DO UPDATE SET last_at = MAX(last_at, excluded.last_at),"
+            " kind = CASE WHEN chats.kind IN ('bot', 'official', 'system') AND excluded.kind IN ('dm', 'group')"
+            "             THEN chats.kind ELSE excluded.kind END",
+            chat, kind, at)
+
+    def upsert_feed_chat(self, item, checked_at):
+        """Upsert rich conversation metadata from PullFeedCards or chat_read_states."""
+        cid = str(item.get("id") or "").strip()
+        if not cid:
+            return
+        name = str(item.get("name") or "").strip()
+        kind = item.get("kind") or "group"
+        if kind not in ("dm", "group", "bot", "official", "system"):
+            kind = "group"
+        mute = item.get("mute") or "unknown"
+        if mute not in ("muted", "normal", "unknown"):
+            mute = "unknown"
+        last_at = float(item.get("last_at") or 0)
+        bot = 1 if item.get("bot") else 0
+        topic = 1 if item.get("topic") else 0
+        has_collapsed = "collapsed" in item
+        collapsed = 1 if item.get("collapsed") else 0
+        has_done = "done" in item
+        done = 1 if item.get("done") else 0
+        has_unread = "unread" in item
+        unread = max(0, int(item.get("unread") or 0))
+        read_pos = max(0, int(item.get("read_position") or 0))
+        last_pos = max(0, int(item.get("last_position") or 0))
+        estimate = max(0, int(item.get("estimate") or last_pos))
+        self._do(
+            """
+            INSERT INTO chats (id, name, kind, last_at, mute, checked_at, bot, topic, collapsed, done,
+                               unread, read_position, last_position, estimate)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (id) DO UPDATE SET
+              name = CASE WHEN excluded.name != '' THEN excluded.name ELSE chats.name END,
+              kind = excluded.kind,
+              last_at = MAX(chats.last_at, excluded.last_at),
+              mute = CASE WHEN excluded.mute != 'unknown' THEN excluded.mute ELSE chats.mute END,
+              checked_at = CASE WHEN excluded.mute != 'unknown' THEN excluded.checked_at ELSE chats.checked_at END,
+              bot = excluded.bot,
+              topic = MAX(chats.topic, excluded.topic),
+              collapsed = CASE WHEN ? THEN excluded.collapsed ELSE chats.collapsed END,
+              done = CASE WHEN ? THEN excluded.done ELSE chats.done END,
+              unread = CASE WHEN ? THEN excluded.unread ELSE chats.unread END,
+              read_position = MAX(chats.read_position, excluded.read_position),
+              last_position = MAX(chats.last_position, excluded.last_position),
+              estimate = MAX(chats.estimate, excluded.estimate)
+            """,
+            cid, name, kind, last_at, mute, float(checked_at) if mute != "unknown" else 0.0,
+            bot, topic, collapsed, done, unread, read_pos, last_pos, estimate,
+            1 if has_collapsed else 0, 1 if has_done else 0, 1 if has_unread else 0,
+        )
 
     def name_chat(self, chat, name):
         self._do("UPDATE chats SET name = ? WHERE id = ?", name, chat)
@@ -118,12 +194,35 @@ class Store:
             raise ValueError("unknown chat mute state")
         self._do("UPDATE chats SET mute = ?, checked_at = ? WHERE id = ?", mute, checked_at, chat)
 
+    def record_incoming_unread(self, chat, position):
+        pos = max(0, int(position or 0))
+        self._do(
+            "UPDATE chats SET unread = unread + 1, done = 0, last_position = MAX(last_position, ?)"
+            " WHERE id = ?", pos, chat)
+
+    def mark_chat_read(self, chat, position):
+        pos = max(0, int(position or 0))
+        self._do(
+            "UPDATE chats SET read_position = MAX(read_position, ?),"
+            " last_position = MAX(last_position, ?),"
+            " unread = CASE WHEN ? >= last_position THEN 0 ELSE unread END"
+            " WHERE id = ?", pos, pos, pos, chat)
+
     def chat(self, chat):
         return self._one("SELECT * FROM chats WHERE id = ?", chat)
 
-    def chats(self, limit, query=""):
+    def chats(self, limit, query="", *, unread_only=False):
         like = "%" + query + "%"
+        if unread_only:
+            return self._all("SELECT * FROM chats WHERE name LIKE ? AND unread > 0 ORDER BY last_at DESC LIMIT ?",
+                             like, limit)
         return self._all("SELECT * FROM chats WHERE name LIKE ? ORDER BY last_at DESC LIMIT ?", like, limit)
+
+    def all_chats(self, limit=2000):
+        return self._all("SELECT * FROM chats ORDER BY last_at DESC, id LIMIT ?", limit)
+
+    def unread_chats(self, limit=20):
+        return self._all("SELECT * FROM chats WHERE unread > 0 ORDER BY last_at DESC, id LIMIT ?", limit)
 
     def chat_page(self, offset, limit):
         return self._all("SELECT * FROM chats ORDER BY last_at DESC, id LIMIT ? OFFSET ?", limit, offset)
@@ -133,6 +232,42 @@ class Store:
 
     def message(self, msg_id):
         return _message(self._one("SELECT * FROM messages WHERE id = ?", msg_id))
+
+    def messages_range(self, chat, lo, hi):
+        """Cached messages of chat with position in [lo, hi], oldest first."""
+        rows = self._all(
+            "SELECT * FROM messages WHERE chat = ? AND position >= ? AND position <= ?"
+            " ORDER BY position ASC, at ASC, seq ASC",
+            chat, int(lo), int(hi))
+        return [_message(r) for r in rows]
+
+    def search_messages(self, query="", *, chat="", sender="", at_me=False, mine_only=False,
+                        since=0, until=0, limit=20, offset=0):
+        """Local SQLite fallback message search, newest first."""
+        clauses, args = ["type != 'SYSTEM'", "recalled = 0"], []
+        if query:
+            clauses.append("text LIKE ?")
+            args.append("%" + query + "%")
+        if chat:
+            clauses.append("chat = ?")
+            args.append(str(chat))
+        if sender:
+            clauses.append("sender = ?")
+            args.append(str(sender))
+        if at_me:
+            clauses.append("at_me = 1")
+        if mine_only:
+            clauses.append("mine = 1")
+        if since:
+            clauses.append("at >= ?")
+            args.append(float(since))
+        if until:
+            clauses.append("at <= ?")
+            args.append(float(until))
+        sql = ("SELECT * FROM messages WHERE %s ORDER BY at DESC, position DESC, seq DESC LIMIT ? OFFSET ?"
+               % " AND ".join(clauses))
+        rows = self._all(sql, *args, int(limit), int(offset))
+        return [_message(r) for r in rows]
 
     def messages(self, chat, before, limit):
         """Up to limit messages of chat, oldest first: the newest ones, or those before position before."""
@@ -312,5 +447,7 @@ def _message(row):
     row["mentions"] = json.loads(row.get("mentions") or "[]")
     row["mine"] = bool(row.get("mine"))
     row["at_me"] = bool(row.get("at_me"))
+    row["at_all"] = bool(row.get("at_all"))
+    row["recalled"] = bool(row.get("recalled"))
     row["in_topic"] = bool(row.get("in_topic"))
     return row

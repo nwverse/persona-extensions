@@ -200,14 +200,21 @@ def verified(secret: bytes, headers, body: bytes, most_seconds=300):
 
 **Network and sandbox.** The manifest asks for the address you set (`config:command_hook_url`, HTTPS) and for `host.persona.internal`, which also covers the loopback addresses of `command_hook_targets`. In the sandbox, an `http://` loopback address is reached as `host.persona.internal` with the same port, which the hub's egress proxy connects to this machine's loopback; an `https://` address keeps its host, so the certificate still matches. larkx knows the sandbox by its environment: every proxy variable on the sandbox's loopback and `NO_PROXY` set empty. Outside the sandbox a loopback address stays as it is and is dialled directly, whatever `HTTP_PROXY` or `NO_PROXY` the host sets.
 
+## Feed sync, history import, settlement, search and recall (0.5.0)
+
+- **Feed sync on connect:** When the long connection opens, the catch-up worker calls `feed.PullFeedCardsRequest` (INBOX and folded BOX cards) to seed known conversations with real `kind` (`dm`, `group`, `bot`, `official`, `system`), `bot`, `topic`, `muted`, `collapsed`, `done`, `unread`, `read_position`, and `last_position`. Unread direct chats and non-muted groups (up to 30 chats, up to 50 recent positions each) are fetched into SQLite so a fresh sign-in populates the Inbox immediately without waiting for new pushes; backfilled messages never trigger `/agent`, guest DM, or command hooks.
+- **Knowledge-base history import (`history`, `history_anchors`):** `connector.history.chats` returns all known conversations (refreshing INBOX, DONE and BOX feed cards with a 60-second cache) with their flags and position estimates. `connector.archive.history` pages oldest-first by position (`before`, `after`, `around`, or newest), preserving real `at_me`, `at_all`, and `sender_type` (`user` / `bot`) from `messages.PullMessagesByPositionsRequest`, returning `{unreadable: true}` for left/dissolved/unauthorized chats and `{pace: ...}` on HTTP 429 or expired sessions. `connector.history.anchors` searches messages sent by the owner (`mine`) and messages mentioning the owner (`mention`) through `usearch.UniversalSearchRequest` (with local SQLite fallback).
+- **Inbox settlement (`settle`) and assistant snapshot (`snapshot`):** `connector.inbox.settle` checks `chats.PullChatsByIdsRequest` and `feed.PullFeedCardsByIdsRequest` to mark open inbox threads settled when replied, read up to the latest position in Feishu, marked done, muted (non-mention group), or gone. `connector.snapshot.get` reads unread `at_me` (DMs and `@`-mentions) and `other` chats directly from local SQLite within the hub's 3-second budget.
+- **Assistant context tools:** `larkx_search_messages` queries `usearch.UniversalSearchRequest` (keyword, `chat`, `sender`, `at_me`, `all_history`, cursor pagination) and falls back to local SQLite search when offline. `larkx_context` returns messages before and after a `message_id` or `position`, backfilling missing positions on demand. `larkx_chats` supports `unread_only: true`.
+- **Recall (`recall`):** `larkx_send` and `larkx_send_dm` return `message_ref` for single-message sends so the hub's sent-as-user ledger can track them. `connector.recall.can` checks the 24-hour Feishu recall window in memory; `connector.recall.do` invokes `messages.DeleteMessageRequest` with `request_id` idempotency.
+
 ## Not there yet
 
 LarkAgentX's `client.api()` reaches over 2,200 gateway commands, so most of this is wiring:
 
-- Listing every chat: the program knows the chats it has seen a message in since sign-in. Older ones appear with their next message, or through `larkx_search`.
-- The other person of a direct chat seen only through the user's own messages (the chat with oneself among them): it is named once they write.
+- The other person of a direct chat seen only through the user's own messages (the chat with oneself among them): it is named once they write or appear in a feed refresh.
 - The app's Feishu chat page (`/api/v1/lark/…`): it would have to take over the `lark` connector's `api`.
-- Docs, Moments, pins, reactions, Feishu's own encryption, read state, rich-text posts with inline pictures, videos, and several pictures or files in one call.
+- Docs, Wiki, Mail, Minutes, Approvals, Moments, pins, Feishu's own encryption, videos, and several pictures or files in one call.
 
 ## Structure
 
@@ -217,10 +224,11 @@ LarkAgentX's `client.api()` reaches over 2,200 gateway commands, so most of this
 | `src/larkx_persona/wire.py` | One JSON message a line; each request runs on its own thread, so a handler can call back into the hub. |
 | `src/larkx_persona/main.py` | Handshake and namespaces. stdout is the protocol only; a library's `print` goes to the log. |
 | `src/larkx_persona/connector.py` | Every connector method; knows nothing of LarkAgentX. |
+| `src/larkx_persona/feed.py` | Pure parsers and request builders for Feishu feed cards, read-state sync, `UNIVERSAL_SEARCH`, and recall error mapping. No network. |
 | `src/larkx_persona/outbound.py` | Pictures and files to send: the path, type and size checks, the card's lines, the digest the send is checked against. No network. |
 | `src/larkx_persona/hooks.py` | Command hooks: the settings, matching a command, the address, signing, and the POST with its retries. |
-| `src/larkx_persona/store.py` | SQLite: `status` and `inbox.collect` answer from here, apart from the bounded mute and reaction refreshes; send deduplication. |
-| `src/larkx_persona/real.py` | LarkAgentX: download and check it, install the dependencies, keep the sign-in in the hub, hold the long connection, upload pictures and files and send them. Its log carries message bodies, so only where an error happened is kept. |
+| `src/larkx_persona/store.py` | SQLite: `status`, `snapshot.get` and `inbox.collect` answer from here, apart from the bounded mute and reaction refreshes; send and recall deduplication. |
+| `src/larkx_persona/real.py` | LarkAgentX: download and check it, install the dependencies, keep the sign-in in the hub, hold the long connection, sync feed cards, search/recall messages, upload pictures and files and send them. Its log carries message bodies, so only where an error happened is kept. |
 | `src/larkx_persona/upstream.json` | LarkAgentX's repository, pinned commit, archive URL and each file's SHA-256. |
 | `src/larkx_persona/fixture.py` | A fake backend with synthetic data, used only when a test sets `LARKX_PERSONA_BACKEND=fixture` (an installed extension never gets that variable). |
 

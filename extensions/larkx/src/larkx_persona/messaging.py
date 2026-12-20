@@ -78,7 +78,8 @@ def conversations(c, q):
         out["conversations"].append({
             "id": chat["id"], "name": _title(chat)[:200], "kind": "direct" if chat["kind"] == "dm" else "group",
             "preview": (last.get("text") or "").replace("\n", " ")[:200], "preview_mine": bool(last.get("mine")),
-            "updated_at": rfc3339(chat["last_at"]), "unread": 0, "muted": chat["mute"] == "muted"})
+            "updated_at": rfc3339(chat["last_at"]), "unread": max(0, int(chat.get("unread") or 0)),
+            "muted": chat["mute"] == "muted"})
     if len(rows) > limit:
         out["next_cursor"] = str(offset + limit)
     return out

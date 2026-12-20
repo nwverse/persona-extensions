@@ -1146,7 +1146,7 @@ class ConnectorTest(unittest.TestCase):
         self.backend.send_error = None
         self.assertEqual(
             self.c.actions_do({"name": "larkx_send", "args": args, "request_id": "r_rej"}),
-            {"text": "已发出（m_new）。"},
+            {"text": "已发出（m_new）。", "message_ref": "m_new"},
         )
         self.assertEqual(self.backend.sent, [("c1", "新话题", None)])
 

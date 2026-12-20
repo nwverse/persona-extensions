@@ -8,9 +8,13 @@ class Expired(Exception):
     pass
 
 
-def _message(msg_id, chat, kind, position, sender, text, at_me=False, msg_type="TEXT", media=None):
-    return {"id": msg_id, "chat": chat, "chat_kind": kind, "position": position, "sender": sender, "type": msg_type,
-            "text": text, "at": time.time() - 3600 + position, "root": "", "parent": "", "at_me": at_me, "media": media or []}
+def _message(msg_id, chat, kind, position, sender, text, at_me=False, msg_type="TEXT", media=None,
+             sender_type="user", at_all=False):
+    return {
+        "id": msg_id, "chat": chat, "chat_kind": kind, "position": position, "sender": sender,
+        "sender_type": sender_type, "type": msg_type, "text": text, "at": time.time() - 3600 + position,
+        "root": "", "parent": "", "at_me": at_me, "at_all": at_all, "recalled": False, "media": media or [],
+    }
 
 
 class FixtureBackend:
@@ -20,6 +24,7 @@ class FixtureBackend:
         self._polls = 0
         self.sent = []
         self.reactions = []
+        self.recalled = []
         self.owner_reacted = {}  # message id -> the user's own reaction types
 
     def prepare(self):
@@ -66,9 +71,48 @@ class FixtureBackend:
             _message("m8", "c_done", "dm", 4, ME, "收到"),
         ]
 
+    def _history_messages(self):
+        return [
+            _message("m_g1", "c_group", "group", 1, "u_b", "项目启动"),
+            _message("m_g2", "c_group", "group", 2, ME, "好的，我来跟进"),
+            _message("m_g3", "c_group", "group", 3, "u_b", "收到"),
+            _message("m_n1", "c_noisy", "group", 1, "u_b", "通知：周五维护", at_all=True),
+            _message("m_d1", "c_done", "dm", 1, "u_b", "你好"),
+            _message("m_d2", "c_done", "dm", 2, ME, "你好"),
+        ] + self._messages()
+
+    def _feed_items(self):
+        now = time.time()
+        return [
+            {"id": "c_dm", "name": "示例联系人", "kind": "dm", "bot": False, "topic": False, "mute": "normal",
+             "collapsed": False, "done": False, "unread": 2, "read_position": 2, "last_position": 4,
+             "estimate": 4, "last_at": now - 10},
+            {"id": "c_group", "name": "示例群", "kind": "group", "bot": False, "topic": False, "mute": "normal",
+             "collapsed": False, "done": False, "unread": 1, "read_position": 6, "last_position": 7,
+             "estimate": 7, "last_at": now - 20},
+            {"id": "c_noisy", "name": "示例大群", "kind": "group", "bot": False, "topic": False, "mute": "muted",
+             "collapsed": True, "done": False, "unread": 1, "read_position": 8, "last_position": 9,
+             "estimate": 9, "last_at": now - 30},
+            {"id": "c_done", "name": "示例同事", "kind": "dm", "bot": False, "topic": False, "mute": "normal",
+             "collapsed": False, "done": True, "unread": 0, "read_position": 4, "last_position": 4,
+             "estimate": 4, "last_at": now - 40},
+        ]
+
+    def feed_cards(self, *, limit=500, include_done=True, include_box=True):
+        items = [x for x in self._feed_items() if (include_done or not x["done"]) and (include_box or not x["collapsed"])]
+        return {"chats": items[:limit], "messages": []}
+
+    def chat_read_states(self, chat_ids):
+        by_id = {x["id"]: dict(x, unreadable=False) for x in self._feed_items()}
+        return {cid: by_id.get(cid, {"id": cid, "unreadable": False}) for cid in chat_ids}
+
     def send(self, chat, text, root, mentions=(), reply_in_thread=True, *, plain_reply_to=None):
         self.sent.append((chat, text, root))
         return "m_sent_%d" % len(self.sent)
+
+    def recall_message(self, msg_id):
+        self.recalled.append(str(msg_id))
+        return True
 
     def react(self, msg_id, key):
         self.reactions.append(("+", msg_id, key))
@@ -97,10 +141,41 @@ class FixtureBackend:
     def search(self, query):
         return [{"type": "user", "id": "u_a", "title": "示例联系人"}]
 
+    def search_messages(self, query="", *, chat="", sender="", at_user="", since=0, until=0,
+                        cursor="", limit=20, all_history=False):
+        q = (query or "").lower()
+        hits = []
+        for m in self._history_messages():
+            if chat and m["chat"] != chat:
+                continue
+            if sender and m["sender"] != sender:
+                continue
+            if at_user and not m.get("at_me"):
+                continue
+            if since and m["at"] < since:
+                continue
+            if until and m["at"] > until:
+                continue
+            if q and q not in (m.get("text") or "").lower():
+                continue
+            hits.append({
+                "id": m["id"], "chat": m["chat"],
+                "chat_name": {"c_group": "示例群", "c_noisy": "示例大群"}.get(m["chat"], "示例联系人"),
+                "sender": m["sender"],
+                "sender_name": "我" if m["sender"] == ME else (self.user_name(m["sender"], m["chat"]) or "示例联系人"),
+                "position": m["position"], "at": m["at"], "text": m["text"],
+            })
+        hits.sort(key=lambda x: (-x["at"], -x["position"]))
+        return {"hits": hits[:limit], "next": "", "more": False}
+
     def history(self, chat, positions):
-        return []
+        wanted = set(int(p) for p in positions)
+        return [m for m in self._history_messages() if m["chat"] == chat and m["position"] in wanted]
 
     def chat_info(self, chat):
+        for item in self._feed_items():
+            if item["id"] == chat:
+                return {"name": item["name"], "last_position": item["last_position"], "mute": item["mute"]}
         return {"name": {"c_group": "示例群", "c_noisy": "示例大群"}.get(chat, "示例联系人"), "last_position": 0}
 
     def user_name(self, user, chat):
