@@ -29,7 +29,7 @@ func stateRehydrateCmd(args []string) error {
 	fs := flag.NewFlagSet("state-rehydrate", flag.ContinueOnError)
 	stateDir := fs.String("state", "", "state directory")
 	dry := fs.Bool("dry-run", false, "report only; write nothing")
-	targetVersion := fs.Int("target-version", store.SplitRehydrateTargetSingle,
+	targetVersion := fs.Int("target-version", store.CurrentReaderVersion,
 		"target layout version: 2 (single state.json, default), 3 (v3 split), or 4 (v4 split)")
 	report := fs.String("report", "", "write the report (JSON) here")
 	if err := fs.Parse(args); err != nil {

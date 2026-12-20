@@ -992,9 +992,10 @@ func scanSplitLedger(dir, targetDay, runsSince string, dg *stateDigest) error {
 	if merr != nil {
 		return merr
 	}
-	if man != nil && man.HotEntries.Gen > 0 && man.HotEntries.File != "" && dg.EntriesCount == 0 {
-		if err := scanSplitHotEntries(filepath.Join(dir, filepath.FromSlash(man.HotEntries.File)), man.HotEntries.Bytes, dg); err != nil {
-			return fmt.Errorf("%s: %w", man.HotEntries.File, err)
+	if man != nil && man.HotEntries.Gen > 0 && dg.EntriesCount == 0 {
+		hotPath := store.HotEntriesGenPath(dir, man.HotEntries.Gen)
+		if err := scanSplitHotEntries(hotPath, man.HotEntries.Bytes, dg); err != nil {
+			return fmt.Errorf("%s: %w", filepath.Base(hotPath), err)
 		}
 	}
 	b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(store.LedgerCorrectionsFile)))

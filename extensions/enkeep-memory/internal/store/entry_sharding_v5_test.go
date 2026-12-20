@@ -38,8 +38,9 @@ func seedV5ShardingSyntheticState(st *Store) {
 			Count:              4,
 			Sessions:           2,
 			ActiveDays:         []string{"2026-12-01", "2026-12-05", "2026-12-10"},
-			Kinds:              []string{entry.SrcChat, entry.SrcAgents},
-			ObservedProvenance: []string{"chat:direct", "agent:session"},
+			Kinds:              []string{entry.SrcChat, entry.SrcAgent},
+			ObservedUserWeeks:  []string{"2026-W49"},
+			ObservedSceneTypes: []string{"assistant_chat", "agent_workflow"},
 			Impact:             entry.Impact{Moment: "before_patch", Action: "Split large diffs into focused commits", Object: "Orchard"},
 			Pitfall:            "Bundling unrelated refactors hides regressions",
 			Fix:                "Keep mechanical renames in their own commit",
@@ -120,7 +121,8 @@ func seedV5ShardingSyntheticState(st *Store) {
 			Updated:            "2026-12-09T11:00:00Z",
 			Count:              3,
 			ActiveDays:         []string{"2026-12-02", "2026-12-09"},
-			ObservedProvenance: []string{"agent:session"},
+			ObservedUserWeeks:  []string{"2026-W49"},
+			ObservedSceneTypes: []string{"agent_workflow"},
 			Impact:             entry.Impact{Moment: "before_pr", Action: "Run vet and race tests first", Object: "Harbor"},
 			Pitfall:            "Skipping race detector misses goroutine leaks",
 			Fix:                "Execute -race pass before review",
@@ -143,7 +145,7 @@ func seedV5ShardingSyntheticState(st *Store) {
 			},
 		},
 	}
-	st.S.Corrections = []*entry.Correction{
+	st.S.Corrections = []entry.Correction{
 		{ID: "corr-001", Entry: "ent-alpha", Quote: "keep commits focused", Day: "2026-12-05", At: "2026-12-05T10:00:00Z", Source: "S1", Ref: "chat/room-1"},
 	}
 	st.S.Rejections = []Rejection{
@@ -169,6 +171,15 @@ func seedV5ShardingSyntheticState(st *Store) {
 	}
 }
 
+func mustSplitFP(t *testing.T, st *State, now time.Time) *SplitFingerprint {
+	t.Helper()
+	fp, err := ComputeSplitFingerprint(st, now, nil)
+	if err != nil {
+		t.Fatalf("ComputeSplitFingerprint: %v", err)
+	}
+	return fp
+}
+
 func TestV5EntrySharding_IncrementalAppendCompactAndTornTail(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -184,7 +195,7 @@ func TestV5EntrySharding_IncrementalAppendCompactAndTornTail(t *testing.T) {
 		st.Unlock()
 		t.Fatal(err)
 	}
-	baseline := ComputeSplitFingerprint(st.S)
+	baseline := mustSplitFP(t, st.S, now)
 	rep, err := st.MigrateToSplit(SplitMigrateOptions{})
 	st.Unlock()
 	if err != nil {
@@ -291,7 +302,7 @@ func TestV5EntrySharding_IncrementalAppendCompactAndTornTail(t *testing.T) {
 	if _, err := os.Stat(sparseEntriesIndexPath(hotPath1)); !os.IsNotExist(err) {
 		t.Fatalf("stale hot-entries gen-1 .idx was not removed after compaction")
 	}
-	fpExpected := ComputeSplitFingerprint(st.S)
+	fpExpected := mustSplitFP(t, st.S, now)
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +336,7 @@ func TestV5EntrySharding_IncrementalAppendCompactAndTornTail(t *testing.T) {
 		t.Fatalf("OpenWithOptions with torn tail: %v", err)
 	}
 	defer re.Close()
-	if d := fpExpected.Diff(ComputeSplitFingerprint(re.S)); d != "" {
+	if d := fpExpected.Diff(mustSplitFP(t, re.S, now)); d != "" {
 		t.Fatalf("fingerprint after torn-tail recovery differs: %s", d)
 	}
 	// A subsequent Save heals the torn tail via compaction.
@@ -471,7 +482,7 @@ func TestV5EntrySharding_UpgradeFromV3V4AndAbortCleanup(t *testing.T) {
 				st.Unlock()
 				t.Fatal(err)
 			}
-			baseline := ComputeSplitFingerprint(st.S)
+			baseline := mustSplitFP(t, st.S, now)
 			if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
 				st.Unlock()
 				t.Fatal(err)
@@ -583,7 +594,7 @@ func TestV5EntrySharding_RehydrateRoundTripTargets234(t *testing.T) {
 		st.Unlock()
 		t.Fatal(err)
 	}
-	baseline := ComputeSplitFingerprint(st.S)
+	baseline := mustSplitFP(t, st.S, now)
 	if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
 		st.Unlock()
 		t.Fatal(err)
@@ -599,7 +610,7 @@ func TestV5EntrySharding_RehydrateRoundTripTargets234(t *testing.T) {
 	}
 
 	// Dry-run for targets 2, 3, 4 must not alter layout.
-	for _, target := range []int{SplitRehydrateTargetSingle, SplitV3ReaderVersion, SplitV4ReaderVersion} {
+	for _, target := range []int{CurrentReaderVersion, SplitV3ReaderVersion, SplitV4ReaderVersion} {
 		rep, err := RehydrateSplitWithOptions(dir, SplitRehydrateOptions{DryRun: true, TargetVersion: target})
 		if err != nil || !rep.DryRun || !rep.Split || rep.Rehydrated {
 			t.Fatalf("dry-run target=%d unexpected: rep=%+v err=%v", target, rep, err)
@@ -625,7 +636,7 @@ func TestV5EntrySharding_RehydrateRoundTripTargets234(t *testing.T) {
 		t.Fatalf("Open v4: %v", err)
 	}
 	re4.Now = func() time.Time { return now }
-	if d := baseline.Diff(ComputeSplitFingerprint(re4.S)); d != "" {
+	if d := baseline.Diff(mustSplitFP(t, re4.S, now)); d != "" {
 		t.Fatalf("v4 fingerprint diff: %s", d)
 	}
 	re4.Lock()
@@ -654,7 +665,7 @@ func TestV5EntrySharding_RehydrateRoundTripTargets234(t *testing.T) {
 		t.Fatalf("Open v3: %v", err)
 	}
 	re3.Now = func() time.Time { return now }
-	if d := baseline.Diff(ComputeSplitFingerprint(re3.S)); d != "" {
+	if d := baseline.Diff(mustSplitFP(t, re3.S, now)); d != "" {
 		t.Fatalf("v3 fingerprint diff: %s", d)
 	}
 	re3.Lock()
@@ -666,7 +677,7 @@ func TestV5EntrySharding_RehydrateRoundTripTargets234(t *testing.T) {
 	_ = re3.Close()
 
 	// Round-trip v5 -> v2 (single state.json) and verify deep field fidelity on every entry.
-	rep2, err := RehydrateSplitWithOptions(dir, SplitRehydrateOptions{TargetVersion: SplitRehydrateTargetSingle})
+	rep2, err := RehydrateSplitWithOptions(dir, SplitRehydrateOptions{TargetVersion: CurrentReaderVersion})
 	if err != nil || !rep2.Rehydrated || baseline.Diff(rep2.After) != "" {
 		t.Fatalf("rehydrate to v2 failed: rep=%+v err=%v diff=%s", rep2, err, baseline.Diff(rep2.After))
 	}
@@ -683,12 +694,12 @@ func TestV5EntrySharding_RehydrateRoundTripTargets234(t *testing.T) {
 	if re2.SplitActive() {
 		t.Fatalf("rehydrated v2 store still reports SplitActive")
 	}
-	if d := baseline.Diff(ComputeSplitFingerprint(re2.S)); d != "" {
+	if d := baseline.Diff(mustSplitFP(t, re2.S, now)); d != "" {
 		t.Fatalf("v2 fingerprint diff: %s", d)
 	}
 	a := re2.S.Entries["ent-alpha"]
 	if a == nil || a.MemberSummary == nil || a.MemberSummary.Overview == nil || len(a.MemberSummary.ColdClaims) != 1 ||
-		len(a.ActiveDays) != 3 || len(a.ObservedProvenance) != 2 ||
+		len(a.ActiveDays) != 3 || len(a.ObservedUserWeeks) != 1 || len(a.ObservedSceneTypes) != 2 ||
 		a.Impact.Action != "Split large diffs into focused commits" ||
 		a.Pitfall != "Bundling unrelated refactors hides regressions" ||
 		a.Fix != "Keep mechanical renames in their own commit" ||
@@ -743,7 +754,7 @@ func TestV5ServeLazy_MemberSummaryAndColdFieldsZeroOverwrite(t *testing.T) {
 	if alpha.MemberSummary != nil {
 		t.Fatalf("expected resident MemberSummary == nil under LazyMemberSummary")
 	}
-	if alpha.ActiveDays != nil || alpha.ObservedProvenance != nil || alpha.Impact.Action != "" ||
+	if alpha.ActiveDays != nil || alpha.ObservedUserWeeks != nil || alpha.ObservedSceneTypes != nil || alpha.Impact.Action != "" ||
 		alpha.Pitfall != "" || alpha.Fix != "" || alpha.Qual != "" ||
 		alpha.Seed.Text != "" || alpha.Leverage.Hint != "" || alpha.Export.At != "" {
 		t.Fatalf("expected serve-slimmed cold fields stripped in serve mode: %+v", alpha)
@@ -766,8 +777,8 @@ func TestV5ServeLazy_MemberSummaryAndColdFieldsZeroOverwrite(t *testing.T) {
 	if days := serve.S.EntryActiveDays(alpha); !slices.Equal(days, []string{"2026-12-01", "2026-12-05", "2026-12-10"}) {
 		t.Fatalf("EntryActiveDays = %v", days)
 	}
-	if prov := serve.S.EntryObservedProvenance(alpha); !slices.Equal(prov, []string{"chat:direct", "agent:session"}) {
-		t.Fatalf("EntryObservedProvenance = %v", prov)
+	if weeks, scenes := serve.S.EntryObservedProvenance(alpha); !slices.Equal(weeks, []string{"2026-W49"}) || !slices.Equal(scenes, []string{"assistant_chat", "agent_workflow"}) {
+		t.Fatalf("EntryObservedProvenance = (%v, %v)", weeks, scenes)
 	}
 	if act := serve.S.EntryImpactAction(alpha); act != "Split large diffs into focused commits" {
 		t.Fatalf("EntryImpactAction = %q", act)
@@ -846,7 +857,7 @@ func TestV5ServeLazy_MemberSummaryAndColdFieldsZeroOverwrite(t *testing.T) {
 	fa := full.S.Entries["ent-alpha"]
 	if fa == nil || fa.Text != "Prefer focused reviewable patches in Orchard" ||
 		fa.MemberSummary == nil || fa.MemberSummary.Overview == nil || len(fa.MemberSummary.ColdClaims) != 1 ||
-		len(fa.ActiveDays) != 3 || len(fa.ObservedProvenance) != 2 ||
+		len(fa.ActiveDays) != 3 || len(fa.ObservedUserWeeks) != 1 || len(fa.ObservedSceneTypes) != 2 ||
 		fa.Impact.Action != "Split large diffs into focused commits" ||
 		fa.Pitfall != "Bundling unrelated refactors hides regressions" ||
 		fa.Fix != "Keep mechanical renames in their own commit" ||
@@ -966,7 +977,7 @@ func TestV5ServeLazy_ConcurrentReadsSavesCompactionRace(t *testing.T) {
 					_, _ = s.EntryColdClaimsMeta(a)
 					_ = s.EntryActiveDaysCount(a)
 					_ = s.EntryActiveDays(a)
-					_ = s.EntryObservedProvenance(a)
+					_, _ = s.EntryObservedProvenance(a)
 					_ = s.EntryImpactAction(a)
 					_, _ = s.EntryPitfallFix(a)
 					_ = s.HydrateEntryView(a)

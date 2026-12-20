@@ -52,8 +52,9 @@ func seedV5CLISyntheticDir(t *testing.T, dir string) {
 			Count:              4,
 			Sessions:           2,
 			ActiveDays:         []string{"2026-12-01", "2026-12-05", "2026-12-10"},
-			Kinds:              []string{entry.SrcChat, entry.SrcAgents},
-			ObservedProvenance: []string{"chat:direct", "agent:session"},
+			Kinds:              []string{entry.SrcChat, entry.SrcAgent},
+			ObservedUserWeeks:  []string{"2026-W49"},
+			ObservedSceneTypes: []string{"assistant_chat", "agent_workflow"},
 			Impact:             entry.Impact{Moment: "before_patch", Action: "Split unrelated edits", Object: "Orchard"},
 			Pitfall:            "Mixing refactors with bug fixes",
 			Fix:                "Separate mechanical edits",
@@ -128,7 +129,7 @@ func seedV5CLISyntheticDir(t *testing.T, dir string) {
 	st.S.Contacts = map[string]*entry.Contact{
 		"person:alex": {Person: "person:alex", Name: "Alex", Last: "2026-12-10"},
 	}
-	st.S.Corrections = []*entry.Correction{
+	st.S.Corrections = []entry.Correction{
 		{ID: "corr-001", Entry: "ent-work-01", Quote: "keep commits small", Day: "2026-12-05", At: "2026-12-05T10:00:00Z", Source: "S1", Ref: "chat/room-1"},
 	}
 	st.S.Rejections = []store.Rejection{
@@ -145,7 +146,7 @@ func seedV5CLISyntheticDir(t *testing.T, dir string) {
 	_ = st.Close()
 }
 
-func snapshotDirHashes(t *testing.T, dir string) map[string]string {
+func v5SnapshotDirHashes(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -221,7 +222,7 @@ func TestV5Sharding_ReadOnlyCLIsZeroWriteAndDigestEquivalence(t *testing.T) {
 	_ = st.Close()
 
 	// Snapshot the entire v5 directory tree before running all 6 read-only CLIs + state-digest.
-	beforeTree := snapshotDirHashes(t, dir)
+	beforeTree := v5SnapshotDirHashes(t, dir)
 
 	// 1. exit-gate
 	if err := exitGateCmd([]string{"-state", dir, "-today", "2026-12-10", "-lang", "en"}); err != nil {
@@ -254,7 +255,7 @@ func TestV5Sharding_ReadOnlyCLIsZeroWriteAndDigestEquivalence(t *testing.T) {
 	dgV5 := runStateDigestForTest(t, dir)
 
 	// Verify ZERO writes / ZERO mutations to the v5 directory across all 6 CLIs + state-digest.
-	afterTree := snapshotDirHashes(t, dir)
+	afterTree := v5SnapshotDirHashes(t, dir)
 	if len(beforeTree) != len(afterTree) {
 		t.Fatalf("read-only CLIs changed file count in v5 dir: before=%d after=%d", len(beforeTree), len(afterTree))
 	}
@@ -309,7 +310,7 @@ func TestV5Sharding_ServeReadEquivalenceAndAsyncUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fullCards := people.NewCardIndex(people.Input{
+	fullCard := people.NewCardIndex(people.Input{
 		Entries:         fullSt.S.Entries,
 		Contacts:        fullSt.S.Contacts,
 		Switches:        fullSt.S.Switches,
@@ -318,8 +319,8 @@ func TestV5Sharding_ServeReadEquivalenceAndAsyncUpgrade(t *testing.T) {
 		MemberSummaryOf: fullSt.S.MemberSummaryOf,
 		QuoteHint:       fullSt.S.QuoteHintLookup(),
 		Today:           "2026-12-10",
-	}).All()
-	fullPortrait := portrait.Build(fullSt.S, "2026-12-10")
+	}).BuildCard("person:alex")
+	fullPortrait := portrait.Build(fullSt.S, portrait.BuildOptions{DataThrough: "2026-12-10"})
 	fullReview := toReview(fullSt.S, fullSt.S.Entries["ent-work-01"], true)
 	fullSt.Lock()
 	if _, err := fullSt.MigrateToSplit(store.SplitMigrateOptions{}); err != nil {
@@ -362,7 +363,7 @@ func TestV5Sharding_ServeReadEquivalenceAndAsyncUpgrade(t *testing.T) {
 	serveSt.Unlock()
 	defer snap.AcquireServeTransient()()
 
-	lazyCards := people.NewCardIndex(people.Input{
+	lazyCard := people.NewCardIndex(people.Input{
 		Entries:         snap.Entries,
 		Contacts:        snap.Contacts,
 		Switches:        snap.Switches,
@@ -371,21 +372,22 @@ func TestV5Sharding_ServeReadEquivalenceAndAsyncUpgrade(t *testing.T) {
 		MemberSummaryOf: snap.MemberSummaryOf,
 		QuoteHint:       snap.QuoteHintLookup(),
 		Today:           "2026-12-10",
-	}).All()
-	if len(lazyCards) != len(fullCards) {
-		t.Fatalf("people card count mismatch: lazy=%d full=%d", len(lazyCards), len(fullCards))
+	}).BuildCard("person:alex")
+	if (lazyCard == nil) != (fullCard == nil) {
+		t.Fatalf("people card nil mismatch: lazy=%v full=%v", lazyCard != nil, fullCard != nil)
 	}
-	if len(lazyCards) > 0 {
-		fullFact := fullCards[0].Parts[people.SecFacts]
-		lazyFact := lazyCards[0].Parts[people.SecFacts]
+	if lazyCard != nil {
+		fullFact := fullCard.Parts[people.SecFacts]
+		lazyFact := lazyCard.Parts[people.SecFacts]
 		if len(lazyFact) != len(fullFact) || (len(lazyFact) > 0 && (lazyFact[0].Lines != fullFact[0].Lines || lazyFact[0].Reported != fullFact[0].Reported)) {
 			t.Fatalf("people card MemberSummary mismatch: lazy=%+v full=%+v", lazyFact, fullFact)
 		}
 	}
 
-	lazyPortrait := portrait.Build(snap, "2026-12-10")
-	if len(lazyPortrait.Dimensions) != len(fullPortrait.Dimensions) {
-		t.Fatalf("portrait dimension count mismatch: lazy=%d full=%d", len(lazyPortrait.Dimensions), len(fullPortrait.Dimensions))
+	lazyPortrait := portrait.Build(snap, portrait.BuildOptions{DataThrough: "2026-12-10"})
+	if len(lazyPortrait.Sections) != len(fullPortrait.Sections) || lazyPortrait.BasisHash != fullPortrait.BasisHash {
+		t.Fatalf("portrait mismatch: lazy=(%d,%s) full=(%d,%s)",
+			len(lazyPortrait.Sections), lazyPortrait.BasisHash, len(fullPortrait.Sections), fullPortrait.BasisHash)
 	}
 
 	lazyReview := toReview(snap, snap.Entries["ent-work-01"], true)

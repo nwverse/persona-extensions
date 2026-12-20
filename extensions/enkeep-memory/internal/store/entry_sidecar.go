@@ -65,6 +65,11 @@ func hotEntriesGenPath(dataDir string, gen int) string {
 	return filepath.Join(dataDir, EntriesDirName, hotEntriesGenName(gen))
 }
 
+// HotEntriesGenPath returns the path to entries/hot-entries-gen-<gen>.jsonl under dataDir.
+func HotEntriesGenPath(dataDir string, gen int) string {
+	return hotEntriesGenPath(dataDir, gen)
+}
+
 func hotEntriesIdxPath(dataDir string, gen int) string {
 	return filepath.Join(dataDir, EntriesDirName, hotEntriesFilePrefix+strconv.Itoa(gen)+".idx")
 }
