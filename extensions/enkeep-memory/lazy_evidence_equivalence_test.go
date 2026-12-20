@@ -378,23 +378,25 @@ func buildSyntheticV5LazyEquivalenceDir(t *testing.T) (string, *overview.State, 
 		},
 	}
 
-	// 7. Candidate hard rule with 2 earlier cross-day AuthDirectSelfCorrection rows and a weak trailing agent row:
+	// 7. Candidate hard rule with 2 earlier cross-day AuthDirectSelfCorrection rows (within 7 days)
+	//    and a weak trailing agent row:
 	//    Exercises memsrc.StatusInState == "active" promotion via export.StableInState under lazy serve mode.
 	eCandHard := &entry.Entry{
 		ID:         "ent-cand-hard-1",
 		Facet:      entry.Interaction,
 		Grain:      entry.Action,
-		Type:       "rule",
+		Type:       "correction",
 		Status:     entry.Candidate,
 		Origin:     entry.Behavior,
 		Domain:     entry.Work,
 		Text:       "Never skip rollback dry-runs on schema migrations",
 		Situation:  "preparing schema migrations",
 		Choice:     "run rollback dry-runs before release",
+		Rejected:   "skip rollback dry-runs",
 		First:      "2026-11-12",
 		Last:       "2026-12-09",
 		Count:      3,
-		ActiveDays: []string{"2026-11-12", "2026-11-26", "2026-12-09"},
+		ActiveDays: []string{"2026-11-12", "2026-11-16", "2026-12-09"},
 		Kinds:      []string{entry.SrcChat, entry.SrcAgent},
 		Scopes:     []entry.Scope{{Kind: entry.ScopeGlobal}},
 		Evidence: []entry.Evidence{
@@ -412,7 +414,7 @@ func buildSyntheticV5LazyEquivalenceDir(t *testing.T) (string, *overview.State, 
 			{
 				Source:    entry.SrcChat,
 				Ref:       "chats/conv-cand-2",
-				Day:       "2026-11-26",
+				Day:       "2026-11-16",
 				N:         3,
 				Who:       entry.WhoSelf,
 				Role:      "user",

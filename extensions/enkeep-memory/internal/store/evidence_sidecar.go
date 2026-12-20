@@ -1091,6 +1091,11 @@ func (es *evidenceSidecar) lookupBatch(ids []string) (map[string][]entry.Evidenc
 		return nil, err
 	}
 	defer f.Close()
+	if fi, serr := f.Stat(); serr != nil {
+		return nil, serr
+	} else if fi.Size() < es.size {
+		return nil, fmt.Errorf("evidence sidecar: file truncated (size=%d < committed=%d)", fi.Size(), es.size)
+	}
 
 	out := make(map[string][]entry.Evidence, len(ids))
 	type blockReq struct {
@@ -1208,6 +1213,11 @@ func (es *evidenceSidecar) streamLazy(want func(id string) bool, visit func(id s
 		return err
 	}
 	defer f.Close()
+	if fi, serr := f.Stat(); serr != nil {
+		return serr
+	} else if fi.Size() < es.size {
+		return fmt.Errorf("evidence sidecar: file truncated (size=%d < committed=%d)", fi.Size(), es.size)
+	}
 
 	if es.sortedBytes > 0 {
 		br := bufio.NewReaderSize(io.NewSectionReader(f, 0, es.sortedBytes), evidenceReadBufSize)

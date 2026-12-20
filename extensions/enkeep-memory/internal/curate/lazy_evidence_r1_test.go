@@ -118,8 +118,9 @@ func TestFastFactCorrectionEventsLazyBaseEquivalence(t *testing.T) {
 }
 
 func TestScopePartyAndHistoryRuleLazyEquivalence(t *testing.T) {
-	// Self-reported explicit-global entry whose birth-channel evidence row is at [0]
-	// and trailing row [1] is a later non-birth behavior row.
+	// Self-reported explicit-global entry carrying two about/ birth-channel rows (Count == 2).
+	// Under lazy dehydration (1 row in RAM), stateless EntryHasExplicitGlobal sees Count=2 > len=1
+	// and falsely returns false, whereas scopePartyOfInState reads all 2 rows and returns true.
 	explicitGlobal := &entry.Entry{
 		ID:             "ent-explicit-global-1",
 		Facet:          entry.Workflow,
@@ -135,8 +136,29 @@ func TestScopePartyAndHistoryRuleLazyEquivalence(t *testing.T) {
 		Last:           "2026-12-01",
 		Count:          2,
 		Evidence: []entry.Evidence{
-			{Source: entry.SrcChat, Ref: "chats/self-report-0", Day: "2026-11-01", N: 1, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "About me: always run synthetic checks first."},
-			{Source: entry.SrcAgent, Ref: "agents/later-1", Day: "2026-12-01", N: 2, Who: "other", Role: "assistant"},
+			{Source: entry.SrcAbout, Ref: "about/self-report-0", Day: "2026-11-01", N: 1, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "About me: always run synthetic checks first."},
+			{Source: entry.SrcAbout, Ref: "about/self-report-1", Day: "2026-12-01", N: 2, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "Reiterated in profile settings."},
+		},
+	}
+	// Cross-channel SelfReport entry whose row [0] is a chat row and trailing row [1] is about/ (Count == 1):
+	// stateless check only sees trailing about/ and falsely returns true, whereas InState sees row [0] and returns false.
+	mixedBirth := &entry.Entry{
+		ID:             "ent-mixed-birth-1",
+		Facet:          entry.Workflow,
+		Grain:          entry.Action,
+		Type:           "rule",
+		Kind:           entry.KindRule,
+		Status:         entry.Stable,
+		Origin:         entry.SelfReport,
+		Text:           "Keep cross-channel entries non-explicit-global",
+		Scopes:         []entry.Scope{{Kind: entry.ScopeGlobal}},
+		ScopeDefaulted: false,
+		First:          "2026-11-01",
+		Last:           "2026-12-01",
+		Count:          1,
+		Evidence: []entry.Evidence{
+			{Source: entry.SrcChat, Ref: "chats/non-birth-0", Day: "2026-11-01", N: 1, Who: entry.WhoSelf},
+			{Source: entry.SrcAbout, Ref: "about/self-tail-1", Day: "2026-12-01", N: 2, Who: entry.WhoSelf},
 		},
 	}
 	// Pure-history rule entry with 2 history rows vs mixed rule entry with history row [0] and live row [1].
@@ -175,18 +197,23 @@ func TestScopePartyAndHistoryRuleLazyEquivalence(t *testing.T) {
 		},
 	}
 
-	eagerSt, lazySt := openDualLazyCurateStores(t, []*entry.Entry{explicitGlobal, histRule, mixedRule})
-	for _, id := range []string{explicitGlobal.ID, histRule.ID, mixedRule.ID} {
+	eagerSt, lazySt := openDualLazyCurateStores(t, []*entry.Entry{explicitGlobal, mixedBirth, histRule, mixedRule})
+	for _, id := range []string{explicitGlobal.ID, mixedBirth.ID, histRule.ID, mixedRule.ID} {
 		if !lazySt.S.IsEvidenceLazy(lazySt.S.Entries[id]) {
 			t.Fatalf("expected %s to be lazy", id)
 		}
 	}
 
-	// 1. scopePartyOfInState & accumulateScopesForMode equivalence.
+	// 1. scopePartyOfInState & accumulateScopesForMode equivalence (both positive and negative birth-channel cases).
 	pE := scopePartyOfInState(eagerSt.S, eagerSt.S.Entries[explicitGlobal.ID])
 	pL := scopePartyOfInState(lazySt.S, lazySt.S.Entries[explicitGlobal.ID])
 	if !pE.ExplicitGlobal || pL.ExplicitGlobal != pE.ExplicitGlobal {
 		t.Fatalf("ExplicitGlobal mismatch: eager=%v lazy=%v (want true)", pE.ExplicitGlobal, pL.ExplicitGlobal)
+	}
+	mE := scopePartyOfInState(eagerSt.S, eagerSt.S.Entries[mixedBirth.ID])
+	mL := scopePartyOfInState(lazySt.S, lazySt.S.Entries[mixedBirth.ID])
+	if mE.ExplicitGlobal || mL.ExplicitGlobal {
+		t.Fatalf("mixedBirth ExplicitGlobal must be false in both modes: eager=%v lazy=%v", mE.ExplicitGlobal, mL.ExplicitGlobal)
 	}
 	otherScoped := ScopeParty{Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "Orchard"}}}
 	scE, defE := accumulateScopesForMode(ApplicabilityMergeOn, pE, otherScoped)
