@@ -288,9 +288,12 @@ func TestNoDirectLazyEvidenceAccess(t *testing.T) {
 				continue
 			}
 			fnName := fd.Name.Name
-			entryVars := collectEntryVars(fd)
+			baseScope := newGuardScope(nil)
+			baseScope.recordFieldList(fd.Recv)
+			baseScope.recordFieldList(fd.Type.Params)
+			baseScope.recordFieldList(fd.Type.Results)
 
-			ast.Inspect(fd.Body, func(n ast.Node) bool {
+			checkNode := func(n ast.Node, sc *guardScope) {
 				switch node := n.(type) {
 				case *ast.CallExpr:
 					if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
@@ -307,9 +310,9 @@ func TestNoDirectLazyEvidenceAccess(t *testing.T) {
 					}
 				case *ast.SelectorExpr:
 					if node.Sel.Name != "Evidence" {
-						return true
+						return
 					}
-					if isEntryExpr(node.X, entryVars) {
+					if sc.isEntryExpr(node.X) {
 						markHit(hitDirect, rel, fnName)
 						if _, allowed := allowedDirectEntryEvidence[rel][fnName]; !allowed {
 							pos := fset.Position(node.Pos())
@@ -317,8 +320,8 @@ func TestNoDirectLazyEvidenceAccess(t *testing.T) {
 						}
 					}
 				}
-				return true
-			})
+			}
+			walkStmtWithScope(fd.Body, baseScope, checkNode)
 		}
 		return nil
 	})
@@ -343,92 +346,201 @@ func TestNoDirectLazyEvidenceAccess(t *testing.T) {
 	}
 }
 
-// collectEntryVars performs lightweight intraprocedural type tracking for
-// *entry.Entry / entry.Entry bindings within fd (parameters, var declarations,
-// range loops over Entries maps/slices, composite literals, and common lookups).
-func collectEntryVars(fd *ast.FuncDecl) map[string]bool {
-	vars := map[string]bool{}
-	entrySlices := map[string]bool{}
+type guardVarKind uint8
 
-	recordFieldList := func(fl *ast.FieldList) {
-		if fl == nil {
-			return
+const (
+	guardVarOther guardVarKind = iota
+	guardVarEntry
+	guardVarEntryCollection
+)
+
+type guardScope struct {
+	parent *guardScope
+	vars   map[string]guardVarKind
+}
+
+func newGuardScope(parent *guardScope) *guardScope {
+	return &guardScope{parent: parent, vars: map[string]guardVarKind{}}
+}
+
+func (s *guardScope) set(name string, k guardVarKind) {
+	if name == "" || name == "_" {
+		return
+	}
+	s.vars[name] = k
+}
+
+func (s *guardScope) lookup(name string) (guardVarKind, bool) {
+	for cur := s; cur != nil; cur = cur.parent {
+		if k, ok := cur.vars[name]; ok {
+			return k, true
 		}
-		for _, field := range fl.List {
-			isEntry, isSlice := classifyEntryTypeExpr(field.Type)
-			for _, name := range field.Names {
-				if isEntry {
-					vars[name.Name] = true
-				} else if isSlice {
-					entrySlices[name.Name] = true
+	}
+	return guardVarOther, false
+}
+
+func (s *guardScope) recordFieldList(fl *ast.FieldList) {
+	if fl == nil {
+		return
+	}
+	for _, field := range fl.List {
+		isEntry, isSlice := classifyEntryTypeExpr(field.Type)
+		k := guardVarOther
+		if isEntry {
+			k = guardVarEntry
+		} else if isSlice {
+			k = guardVarEntryCollection
+		}
+		for _, name := range field.Names {
+			s.set(name.Name, k)
+		}
+	}
+}
+
+func walkExprWithScope(expr ast.Expr, sc *guardScope, visit func(ast.Node, *guardScope)) {
+	if expr == nil {
+		return
+	}
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if n == nil {
+			return false
+		}
+		if fl, ok := n.(*ast.FuncLit); ok {
+			sub := newGuardScope(sc)
+			sub.recordFieldList(fl.Type.Params)
+			sub.recordFieldList(fl.Type.Results)
+			walkStmtWithScope(fl.Body, sub, visit)
+			return false
+		}
+		visit(n, sc)
+		return true
+	})
+}
+
+func walkStmtWithScope(stmt ast.Stmt, sc *guardScope, visit func(ast.Node, *guardScope)) {
+	if stmt == nil {
+		return
+	}
+	switch s := stmt.(type) {
+	case *ast.BlockStmt:
+		sub := newGuardScope(sc)
+		for _, st := range s.List {
+			walkStmtWithScope(st, sub, visit)
+		}
+	case *ast.DeclStmt:
+		if gd, ok := s.Decl.(*ast.GenDecl); ok {
+			for _, spec := range gd.Specs {
+				if vs, ok := spec.(*ast.ValueSpec); ok {
+					for _, val := range vs.Values {
+						walkExprWithScope(val, sc, visit)
+					}
+					isEntry, isSlice := classifyEntryTypeExpr(vs.Type)
+					for i, name := range vs.Names {
+						k := guardVarOther
+						if isEntry || (i < len(vs.Values) && sc.isEntryExpr(vs.Values[i])) {
+							k = guardVarEntry
+						} else if isSlice || (i < len(vs.Values) && sc.isEntryCollectionExpr(vs.Values[i])) {
+							k = guardVarEntryCollection
+						}
+						sc.set(name.Name, k)
+					}
 				}
 			}
 		}
-	}
-	recordFieldList(fd.Recv)
-	recordFieldList(fd.Type.Params)
-	recordFieldList(fd.Type.Results)
-
-	// Iterative fixed-point pass (up to 3 rounds) to propagate local assignments.
-	for round := 0; round < 3; round++ {
-		changed := false
-		ast.Inspect(fd.Body, func(n ast.Node) bool {
-			switch stmt := n.(type) {
-			case *ast.ValueSpec:
-				isEntry, isSlice := classifyEntryTypeExpr(stmt.Type)
-				for i, name := range stmt.Names {
-					if isEntry || (i < len(stmt.Values) && isEntryExpr(stmt.Values[i], vars)) {
-						if !vars[name.Name] {
-							vars[name.Name] = true
-							changed = true
-						}
-					} else if isSlice || (i < len(stmt.Values) && isEntryCollectionExpr(stmt.Values[i], entrySlices)) {
-						if !entrySlices[name.Name] {
-							entrySlices[name.Name] = true
-							changed = true
-						}
-					}
-				}
-			case *ast.AssignStmt:
-				for i, lhs := range stmt.Lhs {
-					id, ok := lhs.(*ast.Ident)
-					if !ok || id.Name == "_" {
-						continue
-					}
-					if i < len(stmt.Rhs) {
-						rhs := stmt.Rhs[i]
-						if isEntryExpr(rhs, vars) {
-							if !vars[id.Name] {
-								vars[id.Name] = true
-								changed = true
-							}
-						} else if isEntryCollectionExpr(rhs, entrySlices) {
-							if !entrySlices[id.Name] {
-								entrySlices[id.Name] = true
-								changed = true
-							}
-						}
-					}
-				}
-			case *ast.RangeStmt:
-				if valID, ok := stmt.Value.(*ast.Ident); ok && valID.Name != "_" {
-					if isEntryCollectionExpr(stmt.X, entrySlices) {
-						if !vars[valID.Name] {
-							vars[valID.Name] = true
-							changed = true
-						}
-					}
-				}
-			case *ast.FuncLit:
-				recordFieldList(stmt.Type.Params)
-			}
-			return true
-		})
-		if !changed {
-			break
+	case *ast.AssignStmt:
+		for _, rhs := range s.Rhs {
+			walkExprWithScope(rhs, sc, visit)
 		}
+		for _, lhs := range s.Lhs {
+			walkExprWithScope(lhs, sc, visit)
+		}
+		for i, lhs := range s.Lhs {
+			id, ok := lhs.(*ast.Ident)
+			if !ok || id.Name == "_" {
+				continue
+			}
+			if i < len(s.Rhs) {
+				k := guardVarOther
+				if sc.isEntryExpr(s.Rhs[i]) {
+					k = guardVarEntry
+				} else if sc.isEntryCollectionExpr(s.Rhs[i]) {
+					k = guardVarEntryCollection
+				}
+				if s.Tok == token.DEFINE || k != guardVarOther {
+					sc.set(id.Name, k)
+				}
+			}
+		}
+	case *ast.IfStmt:
+		sub := newGuardScope(sc)
+		walkStmtWithScope(s.Init, sub, visit)
+		walkExprWithScope(s.Cond, sub, visit)
+		walkStmtWithScope(s.Body, sub, visit)
+		walkStmtWithScope(s.Else, sub, visit)
+	case *ast.ForStmt:
+		sub := newGuardScope(sc)
+		walkStmtWithScope(s.Init, sub, visit)
+		walkExprWithScope(s.Cond, sub, visit)
+		walkStmtWithScope(s.Post, sub, visit)
+		walkStmtWithScope(s.Body, sub, visit)
+	case *ast.RangeStmt:
+		walkExprWithScope(s.X, sc, visit)
+		sub := newGuardScope(sc)
+		if keyID, ok := s.Key.(*ast.Ident); ok {
+			sub.set(keyID.Name, guardVarOther)
+		}
+		if valID, ok := s.Value.(*ast.Ident); ok {
+			if sc.isEntryCollectionExpr(s.X) {
+				sub.set(valID.Name, guardVarEntry)
+			} else {
+				sub.set(valID.Name, guardVarOther)
+			}
+		}
+		walkStmtWithScope(s.Body, sub, visit)
+	case *ast.SwitchStmt:
+		sub := newGuardScope(sc)
+		walkStmtWithScope(s.Init, sub, visit)
+		walkExprWithScope(s.Tag, sub, visit)
+		walkStmtWithScope(s.Body, sub, visit)
+	case *ast.TypeSwitchStmt:
+		sub := newGuardScope(sc)
+		walkStmtWithScope(s.Init, sub, visit)
+		walkStmtWithScope(s.Assign, sub, visit)
+		walkStmtWithScope(s.Body, sub, visit)
+	case *ast.SelectStmt:
+		walkStmtWithScope(s.Body, newGuardScope(sc), visit)
+	case *ast.CaseClause:
+		for _, e := range s.List {
+			walkExprWithScope(e, sc, visit)
+		}
+		sub := newGuardScope(sc)
+		for _, st := range s.Body {
+			walkStmtWithScope(st, sub, visit)
+		}
+	case *ast.CommClause:
+		sub := newGuardScope(sc)
+		walkStmtWithScope(s.Comm, sub, visit)
+		for _, st := range s.Body {
+			walkStmtWithScope(st, sub, visit)
+		}
+	case *ast.LabeledStmt:
+		walkStmtWithScope(s.Stmt, sc, visit)
+	case *ast.ExprStmt:
+		walkExprWithScope(s.X, sc, visit)
+	case *ast.ReturnStmt:
+		for _, r := range s.Results {
+			walkExprWithScope(r, sc, visit)
+		}
+	case *ast.DeferStmt:
+		walkExprWithScope(s.Call, sc, visit)
+	case *ast.GoStmt:
+		walkExprWithScope(s.Call, sc, visit)
+	case *ast.SendStmt:
+		walkExprWithScope(s.Chan, sc, visit)
+		walkExprWithScope(s.Value, sc, visit)
+	case *ast.IncDecStmt:
+		walkExprWithScope(s.X, sc, visit)
 	}
-	return vars
 }
 
 func classifyEntryTypeExpr(expr ast.Expr) (isEntry bool, isCollection bool) {
@@ -453,17 +565,16 @@ func classifyEntryTypeExpr(expr ast.Expr) (isEntry bool, isCollection bool) {
 	return false, false
 }
 
-func isEntryCollectionExpr(expr ast.Expr, entrySlices map[string]bool) bool {
+func (s *guardScope) isEntryCollectionExpr(expr ast.Expr) bool {
 	if expr == nil {
 		return false
 	}
 	switch x := expr.(type) {
 	case *ast.Ident:
-		return entrySlices[x.Name]
+		k, _ := s.lookup(x.Name)
+		return k == guardVarEntryCollection
 	case *ast.SelectorExpr:
 		if x.Sel.Name == "Entries" {
-			// st.Entries / s.Entries / c.St.S.Entries (map[string]*entry.Entry),
-			// excluding memsrc Result.Entries or Surface.Entries.
 			if id, ok := x.X.(*ast.Ident); ok && slices.Contains([]string{"res", "page", "surface", "sc", "selfCard", "surf"}, id.Name) {
 				return false
 			}
@@ -484,20 +595,21 @@ func isEntryCollectionExpr(expr ast.Expr, entrySlices map[string]bool) bool {
 	return false
 }
 
-func isEntryExpr(expr ast.Expr, entryVars map[string]bool) bool {
+func (s *guardScope) isEntryExpr(expr ast.Expr) bool {
 	if expr == nil {
 		return false
 	}
 	switch x := expr.(type) {
 	case *ast.Ident:
-		return entryVars[x.Name]
+		k, _ := s.lookup(x.Name)
+		return k == guardVarEntry
 	case *ast.ParenExpr:
-		return isEntryExpr(x.X, entryVars)
+		return s.isEntryExpr(x.X)
 	case *ast.StarExpr:
-		return isEntryExpr(x.X, entryVars)
+		return s.isEntryExpr(x.X)
 	case *ast.UnaryExpr:
 		if x.Op == token.AND {
-			return isEntryExpr(x.X, entryVars)
+			return s.isEntryExpr(x.X)
 		}
 	case *ast.CompositeLit:
 		e, _ := classifyEntryTypeExpr(x.Type)
@@ -510,7 +622,6 @@ func isEntryExpr(expr ast.Expr, entryVars map[string]bool) bool {
 			return true
 		}
 	case *ast.SelectorExpr:
-		// e.g. p.Entry (entry.EventPatch.Entry), ci.e, it.e, d.e
 		if x.Sel.Name == "Entry" {
 			if id, ok := x.X.(*ast.Ident); ok && id.Name == "p" {
 				return true

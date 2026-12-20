@@ -315,7 +315,7 @@ func (c *Curator) buildCardRequestLocked(key string, persons []string, items []*
 		by := "other"
 		reported := a.ReportedOnly
 		var reporters []string
-		for _, ev := range a.Evidence {
+		for _, ev := range s.EntryEvidence(a) {
 			switch {
 			case slices.Contains(persons, ev.Who):
 				by = "them"
