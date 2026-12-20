@@ -11,14 +11,17 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -280,5 +283,393 @@ func TestApplyReruns_ConcurrentWithReleasedLockSaves(t *testing.T) {
 	}
 	if len(reloaded.RerunQueue) != len(queued) {
 		t.Fatalf("saved rerun queue has %d days, in memory %d", len(reloaded.RerunQueue), len(queued))
+	}
+}
+
+func seedSingleFileStartupDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Lock()
+	for i := 1; i <= 8; i++ {
+		st.PutNewEntry(&entry.Entry{
+			ID:     fmt.Sprintf("entry-%03d", i),
+			Facet:  entry.Workflow,
+			Grain:  entry.Action,
+			Status: entry.Stable,
+			Text:   fmt.Sprintf("synthetic startup habit %d for proj-001", i),
+			Evidence: []entry.Evidence{
+				{Source: "S1", Ref: "chat/chat-alpha", Day: "2026-11-01", N: i, Role: "user", Quote: "sample quote one"},
+				{Source: "S1", Ref: "chat/chat-alpha", Day: "2026-11-02", N: i, Role: "user", Quote: "sample quote two"},
+			},
+		})
+	}
+	st.S.DirtyRecordings = map[string]string{"rec-001": "kb.changed:minutes_updated"}
+	st.S.Runs = []*store.Run{
+		{ID: "run-001", Kind: "daily", Period: "2026-11-02", Started: "2026-11-02T01:00:00Z", Finished: "2026-11-02T01:03:00Z", Report: "# Daily\nsynthetic report\n"},
+	}
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		st.Close()
+		t.Fatal(err)
+	}
+	st.Unlock()
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func testSplitInitParams(dir string) *ext.Init {
+	return &ext.Init{
+		InitializeParams: wire.InitializeParams{
+			Protocol:  ext.Protocol,
+			Hub:       wire.HubInfo{Role: wire.HubRoleMember, Locale: "en", Timezone: "UTC"},
+			Extension: &wire.ExtensionInfo{ID: "enkeep-memory", DataDir: dir},
+			Config:    json.RawMessage(`{"pause_background":true,"resident_bytes":4096}`),
+		},
+	}
+}
+
+func TestInit_AsyncStateSplitMigration_ReadyBeforeMigrateAndDeferredConverge(t *testing.T) {
+	t.Setenv("ENKEEP_STATE_SPLIT", "force")
+	dir := seedSingleFileStartupDir(t)
+
+	a := newApp()
+	a.source = &kbsrc.Fixture{}
+
+	var orderMu sync.Mutex
+	var events []string
+	record := func(ev string) {
+		orderMu.Lock()
+		events = append(events, ev)
+		orderMu.Unlock()
+	}
+
+	var convergeCalls atomic.Int32
+	a.convergeAfterStartupFn = func() {
+		convergeCalls.Add(1)
+		record("converge")
+	}
+
+	migEntered := make(chan struct{})
+	releaseMig := make(chan struct{})
+	a.stateSplitMigrateOpts = func() store.SplitMigrateOptions {
+		return store.SplitMigrateOptions{
+			AfterSidecarsHook: func() error {
+				record("migration_entered")
+				close(migEntered)
+				<-releaseMig
+				record("migration_released")
+				return nil
+			},
+		}
+	}
+
+	initDone := make(chan error, 1)
+	go func() {
+		_, err := a.init(context.Background(), testSplitInitParams(dir), nil)
+		record("init_returned")
+		initDone <- err
+	}()
+
+	// init() must return immediately even while background migration is blocked inside AfterSidecarsHook.
+	select {
+	case err := <-initDone:
+		if err != nil {
+			t.Fatalf("a.init: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		close(releaseMig)
+		t.Fatal("a.init blocked on split migration")
+	}
+	t.Cleanup(a.Stop)
+
+	select {
+	case <-migEntered:
+	case <-time.After(5 * time.Second):
+		close(releaseMig)
+		t.Fatal("background split migration did not start")
+	}
+
+	if got := convergeCalls.Load(); got != 0 {
+		close(releaseMig)
+		t.Fatalf("ConvergeAfterStartup called %d times before migration completed, want 0", got)
+	}
+
+	// Read-only memory.entries RPC must remain lock-free and never deadlock while migration holds st.Lock().
+	if _, _, err := a.memoryPageCtx(t.Context(), memsrc.Params{Contribution: memorySourceID, Limit: 50}); err != nil {
+		close(releaseMig)
+		t.Fatalf("read-only memory.entries during async split migration failed: %v", err)
+	}
+
+	close(releaseMig)
+	a.waitStateSplitMigration()
+
+	if !a.c.St.SplitActive() {
+		t.Fatal("store is not split after async migration finished")
+	}
+	if got := convergeCalls.Load(); got != 1 {
+		t.Fatalf("ConvergeAfterStartup called %d times after migration finished, want 1", got)
+	}
+
+	orderMu.Lock()
+	gotEvents := slices.Clone(events)
+	orderMu.Unlock()
+	relIdx := slices.Index(gotEvents, "migration_released")
+	convIdx := slices.Index(gotEvents, "converge")
+	if relIdx < 0 || convIdx < 0 || convIdx <= relIdx {
+		t.Fatalf("expected converge strictly after migration_released, got events=%v", gotEvents)
+	}
+}
+
+func TestInit_AsyncStateSplitMigration_ConvergesOnFailureFallback(t *testing.T) {
+	t.Setenv("ENKEEP_STATE_SPLIT", "force")
+	dir := seedSingleFileStartupDir(t)
+
+	a := newApp()
+	a.source = &kbsrc.Fixture{}
+	var convergeCalls atomic.Int32
+	a.convergeAfterStartupFn = func() {
+		convergeCalls.Add(1)
+	}
+	a.stateSplitMigrateOpts = func() store.SplitMigrateOptions {
+		return store.SplitMigrateOptions{
+			AfterSidecarsHook: func() error {
+				return errors.New("synthetic migration failure")
+			},
+		}
+	}
+
+	if _, err := a.init(context.Background(), testSplitInitParams(dir), nil); err != nil {
+		t.Fatalf("a.init: %v", err)
+	}
+	t.Cleanup(a.Stop)
+	a.waitStateSplitMigration()
+
+	if a.c.St.SplitActive() {
+		t.Fatal("failed migration left store split")
+	}
+	if got := convergeCalls.Load(); got != 1 {
+		t.Fatalf("ConvergeAfterStartup called %d times after migration fallback, want 1", got)
+	}
+}
+
+func TestInit_AsyncStateSplitMigration_StopCancelsWithoutRace(t *testing.T) {
+	t.Setenv("ENKEEP_STATE_SPLIT", "force")
+	dir := seedSingleFileStartupDir(t)
+	stateBefore, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a := newApp()
+	a.source = &kbsrc.Fixture{}
+	var convergeCalls atomic.Int32
+	a.convergeAfterStartupFn = func() {
+		convergeCalls.Add(1)
+	}
+	migEntered := make(chan struct{})
+	releaseHook := make(chan struct{})
+	a.stateSplitMigrateOpts = func() store.SplitMigrateOptions {
+		return store.SplitMigrateOptions{
+			AfterSidecarsHook: func() error {
+				close(migEntered)
+				<-releaseHook
+				return nil
+			},
+		}
+	}
+
+	if _, err := a.init(context.Background(), testSplitInitParams(dir), nil); err != nil {
+		t.Fatalf("a.init: %v", err)
+	}
+	select {
+	case <-migEntered:
+	case <-time.After(5 * time.Second):
+		close(releaseHook)
+		a.Stop()
+		t.Fatal("background split migration did not enter")
+	}
+
+	// Start Stop() while migration is in flight; once Close() has cancelled the migration context,
+	// release the hook and verify clean abort, zero race, intact state.json, and ConvergeAfterStartup.
+	stopDone := make(chan struct{})
+	go func() {
+		a.Stop()
+		close(stopDone)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		a.splitMigMu.Lock()
+		closed := a.splitMigClosed
+		a.splitMigMu.Unlock()
+		if closed {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(releaseHook)
+
+	select {
+	case <-stopDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop() timed out waiting for cancelled split migration")
+	}
+	if a.c.St.SplitActive() {
+		t.Fatal("cancelled migration left store split")
+	}
+	stateAfter, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(stateBefore, stateAfter) {
+		t.Fatal("cancelled migration modified state.json")
+	}
+	for _, f := range []string{".split-pending-state.json", store.SplitManifestName} {
+		if _, serr := os.Stat(filepath.Join(dir, f)); serr == nil {
+			t.Fatalf("cancelled migration left %s behind", f)
+		}
+	}
+	if got := convergeCalls.Load(); got != 1 {
+		t.Fatalf("ConvergeAfterStartup called %d times on Stop(), want 1", got)
+	}
+}
+
+func TestInit_NoMigrationNeeded_ConvergesSynchronously(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		envMode  string
+		readOnly bool
+	}{
+		{name: "disabled_by_env", envMode: "off"},
+		{name: "below_threshold", envMode: ""},
+		{name: "readonly", envMode: "force", readOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ENKEEP_STATE_SPLIT", tc.envMode)
+			dir := seedSingleFileStartupDir(t)
+			a := newApp()
+			a.readOnly = tc.readOnly
+			a.source = &kbsrc.Fixture{}
+			var convergeCalls atomic.Int32
+			a.convergeAfterStartupFn = func() {
+				convergeCalls.Add(1)
+			}
+			if _, err := a.init(context.Background(), testSplitInitParams(dir), nil); err != nil {
+				t.Fatalf("a.init: %v", err)
+			}
+			t.Cleanup(a.Stop)
+			if got := convergeCalls.Load(); got != 1 {
+				t.Fatalf("ConvergeAfterStartup = %d right after init (%s), want 1", got, tc.name)
+			}
+			if a.c.St.SplitActive() {
+				t.Fatalf("store unexpectedly migrated for case %s", tc.name)
+			}
+		})
+	}
+
+	t.Run("already_split", func(t *testing.T) {
+		t.Setenv("ENKEEP_STATE_SPLIT", "force")
+		dir := seedSingleFileStartupDir(t)
+		st, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Lock()
+		if _, err := st.MigrateToSplit(store.SplitMigrateOptions{}); err != nil {
+			st.Unlock()
+			st.Close()
+			t.Fatal(err)
+		}
+		st.Unlock()
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		a := newApp()
+		a.source = &kbsrc.Fixture{}
+		var convergeCalls atomic.Int32
+		a.convergeAfterStartupFn = func() {
+			convergeCalls.Add(1)
+		}
+		if _, err := a.init(context.Background(), testSplitInitParams(dir), nil); err != nil {
+			t.Fatalf("a.init: %v", err)
+		}
+		t.Cleanup(a.Stop)
+		if got := convergeCalls.Load(); got != 1 {
+			t.Fatalf("ConvergeAfterStartup = %d right after init (already_split), want 1", got)
+		}
+		if !a.c.St.SplitActive() {
+			t.Fatal("already-split store did not open as split")
+		}
+	})
+}
+
+func TestInit_AsyncStateSplitMigration_CrashLeftoversIdempotent(t *testing.T) {
+	t.Setenv("ENKEEP_STATE_SPLIT", "force")
+	dir := seedSingleFileStartupDir(t)
+
+	stateRaw, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed interrupted-migration leftovers from a prior crash before swap.
+	if err := os.WriteFile(filepath.Join(dir, ".split-pending-state.json"), []byte(`{"partial":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, store.SplitManifestName), []byte(`{"schema_version":3}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, store.EvidenceDirName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, store.EvidenceDirName, "hot-evidence-gen-2.jsonl"), []byte("stale\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, store.LedgerDirName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, store.LedgerDirName, "orphan.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	matchBak := filepath.Join(dir, "state.json.bak-pre-split-20261102T010000Z")
+	staleBak := filepath.Join(dir, "state.json.bak-pre-split-20261101T010000Z")
+	if err := os.WriteFile(matchBak, stateRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staleBak, []byte(`{"old":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	a := newApp()
+	a.source = &kbsrc.Fixture{}
+	var convergeCalls atomic.Int32
+	a.convergeAfterStartupFn = func() { convergeCalls.Add(1) }
+
+	if _, err := a.init(context.Background(), testSplitInitParams(dir), nil); err != nil {
+		t.Fatalf("a.init: %v", err)
+	}
+	t.Cleanup(a.Stop)
+	a.waitStateSplitMigration()
+
+	if !a.c.St.SplitActive() {
+		t.Fatal("store did not migrate cleanly after crash leftovers")
+	}
+	if got := convergeCalls.Load(); got != 1 {
+		t.Fatalf("ConvergeAfterStartup = %d, want 1", got)
+	}
+	baks, err := filepath.Glob(filepath.Join(dir, "state.json.bak-pre-split-*"))
+	if err != nil || len(baks) != 1 || baks[0] != matchBak {
+		t.Fatalf("pre-split backups = %v, want single reused %s", baks, matchBak)
+	}
+	if _, err := os.Stat(filepath.Join(dir, store.EvidenceDirName, "hot-evidence-gen-2.jsonl")); err == nil {
+		t.Fatal("stale evidence generation was not cleaned")
+	}
+	if _, err := os.Stat(filepath.Join(dir, store.LedgerDirName, "orphan.json")); err == nil {
+		t.Fatal("orphan ledger file was not cleaned")
 	}
 }

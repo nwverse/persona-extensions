@@ -29,6 +29,7 @@ package store
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -1269,6 +1270,8 @@ func dirtyOrEmpty(m map[string]string) map[string]string {
 
 // SplitMigrateOptions tunes MigrateToSplit.
 type SplitMigrateOptions struct {
+	// Context, when non-nil, cancels an in-flight migration cleanly before state.json is replaced.
+	Context context.Context
 	// AfterSidecarsHook and BeforeSwapHook (tests only) run after the sidecars and the manifest are written, and
 	// after the verified core is written but before it replaces state.json; an error aborts the migration there.
 	AfterSidecarsHook func() error
@@ -1319,8 +1322,14 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 	if s.cold != nil && s.coldLoaded {
 		return nil, errors.New("state split: the cold tier is loaded; migrate when no pass holds it")
 	}
+	if err := ctxErr(o.Context); err != nil {
+		return nil, err
+	}
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
+	if err := ctxErr(o.Context); err != nil {
+		return nil, err
+	}
 	statePath := filepath.Join(s.Dir, "state.json")
 	pending := filepath.Join(s.Dir, splitPendingStateName)
 	_ = os.Remove(pending)
@@ -1330,20 +1339,26 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 	stancesPath := filepath.Join(s.Dir, "stances-state.json")
 	stancesBefore := fileSHA256IfExists(stancesPath)
 	if rep.StateBytesBefore > 0 {
-		backup, err := backupStateForSplit(s.Dir, s.nowTime())
+		backup, err := backupStateForSplitCtx(o.Context, s.Dir, s.nowTime())
 		if err != nil {
 			return nil, fmt.Errorf("state split: backup: %w", err)
 		}
 		rep.Backup = backup
+	}
+	if err := ctxErr(o.Context); err != nil {
+		return nil, err
 	}
 
 	snap, err := s.prepareSaveLocked(false)
 	if err != nil {
 		return nil, err
 	}
-	dirtyUnion := s.dirtyRecordingsUnion()
+	dirtyUnion, recSeqBefore := s.dirtyRecordingsUnionWithSeq()
 	baseline, err := ComputeSplitFingerprint(s.S, snap.now, dirtyUnion)
 	if err != nil {
+		return nil, err
+	}
+	if err := ctxErr(o.Context); err != nil {
 		return nil, err
 	}
 
@@ -1358,13 +1373,22 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 	abort := func(cause error) (*SplitMigrateReport, error) {
 		_ = os.Remove(pending)
 		_ = os.Remove(filepath.Join(s.Dir, SplitManifestName))
+		_ = os.RemoveAll(filepath.Join(s.Dir, EvidenceDirName))
 		return nil, cause
 	}
+	// Remove any uncommitted leftovers from an earlier interrupted migration before writing fresh sidecars.
+	cleanupUncommittedSplitArtifacts(s.Dir, s.S.Runs)
 	if err := rt.writeSidecars(p, true); err != nil {
 		return abort(fmt.Errorf("state split: write sidecars: %w", err))
 	}
+	if err := ctxErr(o.Context); err != nil {
+		return abort(err)
+	}
 	if o.AfterSidecarsHook != nil {
 		if err := o.AfterSidecarsHook(); err != nil {
+			return abort(err)
+		}
+		if err := ctxErr(o.Context); err != nil {
 			return abort(err)
 		}
 	}
@@ -1375,16 +1399,52 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 	}); err != nil {
 		return abort(fmt.Errorf("state split: write core: %w", err))
 	}
-	verified, err := loadSplitStateFile(s.Dir, pending, snap.now)
+	if err := ctxErr(o.Context); err != nil {
+		return abort(err)
+	}
+	_, recSeqNow := s.dirtyRecordingsUnionWithSeq()
+	dirtyAdvanced := recSeqNow != recSeqBefore
+	after, err := verifySplitStateStreamingWith(s.Dir, pending, snap.now, splitVerifyOptions{
+		ctx:                o.Context,
+		expectedReportSums: rt.reportSums,
+		allowDirtyAdvance:  dirtyAdvanced,
+	})
+	if err != nil && !dirtyAdvanced && errors.Is(err, errSplitDirtyManifestMismatch) {
+		// A concurrent MarkRecordingsDirtyDurable may have rewritten ledger/dirty-recordings.json mid-verification.
+		if _, seqCheck := s.dirtyRecordingsUnionWithSeq(); seqCheck != recSeqBefore {
+			dirtyAdvanced = true
+			after, err = verifySplitStateStreamingWith(s.Dir, pending, snap.now, splitVerifyOptions{
+				ctx:                o.Context,
+				expectedReportSums: rt.reportSums,
+				allowDirtyAdvance:  true,
+			})
+		}
+	}
 	if err != nil {
 		return abort(fmt.Errorf("state split: read back: %w", err))
 	}
-	after, err := ComputeSplitFingerprint(verified, snap.now, nil)
-	if err != nil {
-		return abort(err)
+	expected := baseline
+	if dirtyAdvanced {
+		// Confirm on-disk ledger/dirty-recordings.json matches the live in-memory union while keeping
+		// every other entry, core, and ledger domain strictly equal to baseline.
+		liveDirtySHA, err := s.verifyLiveDirtyRecordingsSidecar()
+		if err != nil {
+			return abort(fmt.Errorf("state split: read back: %w", err))
+		}
+		adj := *baseline
+		adj.Ledger = maps.Clone(baseline.Ledger)
+		adj.Ledger[LedgerDirtyRecordingsFile] = liveDirtySHA
+		afterAdj := *after
+		afterAdj.Ledger = maps.Clone(after.Ledger)
+		afterAdj.Ledger[LedgerDirtyRecordingsFile] = liveDirtySHA
+		expected = &adj
+		after = &afterAdj
 	}
-	if d := baseline.Diff(after); d != "" {
+	if d := expected.Diff(after); d != "" {
 		return abort(fmt.Errorf("state split: read-back differs from the baseline: %s", d))
+	}
+	if err := ctxErr(o.Context); err != nil {
+		return abort(err)
 	}
 	if o.BeforeSwapHook != nil {
 		if err := o.BeforeSwapHook(); err != nil {
@@ -1461,20 +1521,153 @@ func fileSHA256IfExists(path string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+func fileSHA256WithCtx(ctx context.Context, path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if err := copyWithCtx(ctx, h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func copyWithCtx(ctx context.Context, dst io.Writer, src io.Reader) error {
+	if ctx == nil {
+		_, err := io.Copy(dst, src)
+		return err
+	}
+	buf := make([]byte, 256*1024)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		nr, rerr := src.Read(buf)
+		if nr > 0 {
+			if _, werr := dst.Write(buf[:nr]); werr != nil {
+				return werr
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return nil
+			}
+			return rerr
+		}
+	}
+}
+
+// cleanupUncommittedSplitArtifacts removes stale files left behind by an earlier split migration that was
+// interrupted before replacing state.json. It never touches state.json itself, preserves ledger/dirty-recordings.json
+// (used out-of-band by kb.changed) and ledger/kb-projects.json (whose optional cache is preserved across saves),
+// and preserves pre-existing archived run reports for runs present in runs.
+func cleanupUncommittedSplitArtifacts(dir string, runs []*Run) {
+	_ = os.Remove(filepath.Join(dir, splitPendingStateName))
+	_ = os.Remove(filepath.Join(dir, SplitManifestName))
+
+	// Before deleting an uncommitted ledger/runs-index.json, identify any inline report IDs it wrote that
+	// do not belong to any run in the current state so orphan reports can be removed without ever deleting
+	// pre-existing compacted run reports.
+	runIDs := make(map[string]bool, len(runs))
+	for _, r := range runs {
+		if r != nil && r.ID != "" {
+			runIDs[r.ID] = true
+		}
+	}
+	if raw, err := os.ReadFile(splitPath(dir, LedgerRunsIndexFile)); err == nil {
+		var prev runsIndexFile
+		if json.Unmarshal(raw, &prev) == nil {
+			for _, id := range prev.Inline {
+				if safeRunReportID(id) && !runIDs[id] {
+					_ = os.Remove(filepath.Join(dir, "archive", "run-reports", id+splitRunReportExt))
+				}
+			}
+		}
+	}
+	if ents, err := os.ReadDir(filepath.Join(dir, "archive", "run-reports")); err == nil {
+		for _, de := range ents {
+			if !de.IsDir() && strings.HasPrefix(de.Name(), ".tmp-") {
+				_ = os.Remove(filepath.Join(dir, "archive", "run-reports", de.Name()))
+			}
+		}
+	}
+
+	// Single-file mode never reads evidence/; wipe any stale generations or temp files before writing gen 1.
+	_ = os.RemoveAll(filepath.Join(dir, EvidenceDirName))
+
+	// Remove all uncommitted ledger files and temp/orphan files except dirty-recordings.json and kb-projects.json.
+	ledgerDir := filepath.Join(dir, LedgerDirName)
+	if ents, err := os.ReadDir(ledgerDir); err == nil {
+		keepDirty := filepath.Base(LedgerDirtyRecordingsFile)
+		keepProjects := filepath.Base(LedgerKBProjectsFile)
+		for _, de := range ents {
+			name := de.Name()
+			if name == keepDirty || name == keepProjects {
+				continue
+			}
+			_ = os.RemoveAll(filepath.Join(ledgerDir, name))
+		}
+	}
+}
+
 // backupStateForSplit copies state.json to state.json.bak-pre-split-<time> beside it: the name the store's backup
-// edits (EditBackups, used when sources are forgotten) cover, like every other state backup. The copy is written to a
-// temporary file, fsynced and renamed, so a killed copy never leaves a partial backup; earlier pre-split backups (left
-// by migrations that did not complete) are removed once the new one is in place.
+// edits (EditBackups, used when sources are forgotten) cover, like every other state backup. If an existing pre-split
+// backup already matches state.json's exact byte size and sha256, it is reused directly without copying; in all cases
+// older redundant pre-split backups are removed so at most one pre-split backup remains on disk.
 func backupStateForSplit(dir string, now time.Time) (string, error) {
-	src, err := os.Open(filepath.Join(dir, "state.json"))
+	return backupStateForSplitCtx(nil, dir, now)
+}
+
+func backupStateForSplitCtx(ctx context.Context, dir string, now time.Time) (string, error) {
+	statePath := filepath.Join(dir, "state.json")
+	srcInfo, err := os.Stat(statePath)
+	if err != nil {
+		return "", err
+	}
+	srcSize := srcInfo.Size()
+
+	existing, _ := filepath.Glob(filepath.Join(dir, splitBackupPrefix+"*"))
+	sort.Sort(sort.Reverse(sort.StringSlice(existing)))
+	var sizeMatches []string
+	for _, cand := range existing {
+		if fi, serr := os.Stat(cand); serr == nil && !fi.IsDir() && fi.Size() == srcSize {
+			sizeMatches = append(sizeMatches, cand)
+		}
+	}
+	if len(sizeMatches) > 0 {
+		srcSum, err := fileSHA256WithCtx(ctx, statePath)
+		if err != nil {
+			return "", err
+		}
+		for _, cand := range sizeMatches {
+			candSum, cerr := fileSHA256WithCtx(ctx, cand)
+			if cerr != nil {
+				if ctx != nil && ctx.Err() != nil {
+					return "", ctx.Err()
+				}
+				continue
+			}
+			if candSum == srcSum {
+				for _, o := range existing {
+					if o != cand {
+						_ = os.Remove(o)
+					}
+				}
+				return cand, nil
+			}
+		}
+	}
+
+	src, err := os.Open(statePath)
 	if err != nil {
 		return "", err
 	}
 	defer src.Close()
 	name := filepath.Join(dir, splitBackupPrefix+now.UTC().Format("20060102T150405Z"))
 	err = writeFileAtomicWith(name, func(bw *bufio.Writer) error {
-		_, err := io.Copy(bw, src)
-		return err
+		return copyWithCtx(ctx, bw, src)
 	})
 	if err != nil {
 		return "", err
@@ -1643,12 +1836,40 @@ func removeSplitFiles(dir string) error {
 // dirtyRecordingsUnion is the dirty-recording set as the sidecar records it: the state's and the ones kb.changed
 // recorded while the store was busy.
 func (s *Store) dirtyRecordingsUnion() map[string]string {
+	out, _ := s.dirtyRecordingsUnionWithSeq()
+	return out
+}
+
+func (s *Store) dirtyRecordingsUnionWithSeq() (map[string]string, uint64) {
 	s.recMu.Lock()
 	defer s.recMu.Unlock()
 	out := make(map[string]string, len(s.S.DirtyRecordings)+len(s.recExtra))
 	maps.Copy(out, s.S.DirtyRecordings)
 	maps.Copy(out, s.recExtra) // a mark made while the store was busy is the newest reason, as in the sidecar
-	return out
+	return out, s.recSeq
+}
+
+// verifyLiveDirtyRecordingsSidecar checks under recMu that ledger/dirty-recordings.json on disk matches the
+// live dirty recordings union (State.DirtyRecordings ∪ recExtra). Call with Store.mu held.
+func (s *Store) verifyLiveDirtyRecordingsSidecar() (string, error) {
+	s.recMu.Lock()
+	defer s.recMu.Unlock()
+	union := make(map[string]string, len(s.S.DirtyRecordings)+len(s.recExtra))
+	maps.Copy(union, s.S.DirtyRecordings)
+	maps.Copy(union, s.recExtra)
+	wantBytes, err := encodeJSONValue(dirtyOrEmpty(union))
+	if err != nil {
+		return "", err
+	}
+	diskBytes, err := os.ReadFile(splitPath(s.Dir, LedgerDirtyRecordingsFile))
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", LedgerDirtyRecordingsFile, err)
+	}
+	wantSHA := splitSHA256Hex(wantBytes)
+	if int64(len(diskBytes)) != int64(len(wantBytes)) || splitSHA256Hex(diskBytes) != wantSHA {
+		return "", fmt.Errorf("%s content mismatch against live dirty recordings", LedgerDirtyRecordingsFile)
+	}
+	return wantSHA, nil
 }
 
 // writeDirtyRecordingsRecLocked writes recBase ∪ recExtra to ledger/dirty-recordings.json when it changed.
@@ -1716,6 +1937,7 @@ func (s *Store) MarkRecordingsDirtyDurable(dirty map[string]string) error {
 		}
 		s.recExtra[k] = v
 	}
+	s.recSeq++
 	_, _, err := s.writeDirtyRecordingsRecLocked()
 	return err
 }

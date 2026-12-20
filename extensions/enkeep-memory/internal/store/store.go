@@ -740,11 +740,13 @@ type Store struct {
 
 	// Dirty recordings sidecar (ledger/dirty-recordings.json), guarded by recMu: recBase is the set of the newest
 	// saved snapshot (recBaseSeq), recExtra the recordings kb.changed recorded while the store was busy, recSHA the
-	// hash of the file's content and recInUse whether the file is kept (once written, every save rewrites it).
+	// hash of the file's content, recSeq counts out-of-band MarkRecordingsDirtyDurable updates, and recInUse whether
+	// the file is kept (once written, every save rewrites it).
 	recMu      sync.Mutex
 	recBase    map[string]string
 	recExtra   map[string]string
 	recBaseSeq uint64
+	recSeq     uint64
 	recSHA     string
 	recInUse   bool
 
@@ -904,8 +906,13 @@ func (s *Store) loadStateLocked() error {
 		// A crash after state.json named a new evidence generation and before the old one was deleted leaves the old
 		// one behind (it may hold what a forget removed): delete it now.
 		removeStaleEvidenceGens(dir, rt.ev.gen)
-	} else if _, err := mergeDirtyRecordingsFile(dir, s.S); err != nil {
-		return err
+	} else {
+		// An interrupted split migration leaves split-manifest.json beside a single-file state.json;
+		// remove the uncommitted manifest so tools and the next migration see a clean single-file directory.
+		_ = os.Remove(filepath.Join(dir, SplitManifestName))
+		if _, err := mergeDirtyRecordingsFile(dir, s.S); err != nil {
+			return err
+		}
 	}
 	if b, err := os.ReadFile(splitPath(dir, LedgerDirtyRecordingsFile)); err == nil {
 		s.recSHA = splitSHA256Hex(b)

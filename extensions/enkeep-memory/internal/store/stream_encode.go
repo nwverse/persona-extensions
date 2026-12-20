@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"sort"
 	"strconv"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -382,6 +383,8 @@ func encodeStateStreamingWith(bw *bufio.Writer, s *State, view func(*entry.Entry
 }
 
 // encodeStateEntries writes the "entries" field (omitted when empty), each value through view when it is set.
+// When view is non-nil (split core writes), entry IDs are written in ascending order so streaming verification
+// can merge-join against the sorted evidence sidecar in O(1) extra memory.
 func encodeStateEntries(e *streamEncoder, comma *bool, m map[string]*entry.Entry, view func(*entry.Entry) any) error {
 	if view == nil {
 		return writeMapField(e, comma, "entries", m, true)
@@ -395,21 +398,24 @@ func encodeStateEntries(e *streamEncoder, comma *bool, m map[string]*entry.Entry
 	if err := e.bw.WriteByte('{'); err != nil {
 		return err
 	}
-	first := true
-	for k, v := range m {
-		if !first {
+	ids := make([]string, 0, len(m))
+	for k := range m {
+		ids = append(ids, k)
+	}
+	sort.Strings(ids)
+	for i, k := range ids {
+		if i > 0 {
 			if err := e.bw.WriteByte(','); err != nil {
 				return err
 			}
 		}
-		first = false
 		if err := e.writeString(k); err != nil {
 			return err
 		}
 		if err := e.bw.WriteByte(':'); err != nil {
 			return err
 		}
-		if err := e.writeValue(view(v)); err != nil {
+		if err := e.writeValue(view(m[k])); err != nil {
 			return err
 		}
 	}

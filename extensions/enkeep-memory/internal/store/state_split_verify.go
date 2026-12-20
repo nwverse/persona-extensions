@@ -1,0 +1,881 @@
+package store
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+)
+
+type splitVerifyOptions struct {
+	ctx                context.Context
+	expectedReportSums map[string]string
+	allowDirtyAdvance  bool
+}
+
+var errSplitDirtyManifestMismatch = errors.New("state split: dirty recordings manifest mismatch")
+
+// verifySplitStateStreaming verifies a split core file at pendingPath together with dir's split-manifest.json,
+// evidence sidecar + sparse index, ledger sidecars, and archive/run-reports without materializing a second full
+// *State or entries map in memory. The returned *SplitFingerprint is field-for-field identical to
+// loadSplitStateFile + ComputeSplitFingerprint.
+func verifySplitStateStreaming(dir, pendingPath string, now time.Time) (*SplitFingerprint, error) {
+	return verifySplitStateStreamingWith(dir, pendingPath, now, splitVerifyOptions{})
+}
+
+func verifySplitStateStreamingWith(dir, pendingPath string, now time.Time, opts splitVerifyOptions) (*SplitFingerprint, error) {
+	if err := ctxErr(opts.ctx); err != nil {
+		return nil, err
+	}
+	man, err := ReadSplitManifest(dir)
+	if err != nil {
+		return nil, err
+	}
+	if man == nil {
+		return nil, fmt.Errorf("state split: %s is missing", SplitManifestName)
+	}
+	if man.SchemaVersion != SplitSchemaVersion {
+		return nil, fmt.Errorf("state split: manifest schema %d is not supported (want %d)", man.SchemaVersion, SplitSchemaVersion)
+	}
+	if man.MinReaderVersion != SplitReaderVersion {
+		return nil, fmt.Errorf("state split: manifest min_reader_version %d (want %d)", man.MinReaderVersion, SplitReaderVersion)
+	}
+
+	evCur, err := openEvidenceStreamCursor(dir, man.Evidence)
+	if err != nil {
+		return nil, err
+	}
+	defer evCur.close()
+
+	f, err := os.Open(pendingPath)
+	if err != nil {
+		return nil, err
+	}
+	br := bufio.NewReaderSize(f, stateStreamBufSize)
+	dec := json.NewDecoder(br)
+	tok, err := dec.Token()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		_ = f.Close()
+		return nil, fmt.Errorf("state split: expected JSON object in %s, found %v", filepath.Base(pendingPath), tok)
+	}
+
+	coreState := &State{}
+	idx := stateFields()
+	v := reflect.ValueOf(coreState).Elem()
+	fp := &SplitFingerprint{Ledger: make(map[string]string, len(ledgerDomains)+1)}
+	allHash, liveHash := sha256.New(), sha256.New()
+	unsortedEntries := false
+
+	for dec.More() {
+		if err := ctxErr(opts.ctx); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		kt, err := dec.Token()
+		if err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		key, _ := kt.(string)
+		switch key {
+		case "entries":
+			unsorted, err := streamVerifyEntries(dec, opts.ctx, evCur, fp, allHash, liveHash)
+			if err != nil {
+				_ = f.Close()
+				return nil, err
+			}
+			if unsorted {
+				unsortedEntries = true
+			}
+		case "done", "items":
+			// ComputeSplitFingerprint clears Done and Items before hashing CoreSHA256; validate structure without retaining.
+			if err := skipJSONMapStream(dec, opts.ctx); err != nil {
+				_ = f.Close()
+				return nil, fmt.Errorf("state split: %s: %w", key, err)
+			}
+		case splitCoreMarkKey:
+			var m splitCoreMark
+			if err := dec.Decode(&m); err != nil {
+				_ = f.Close()
+				return nil, fmt.Errorf("state split: %s: %w", splitCoreMarkKey, err)
+			}
+			coreState.splitMark = &m
+		default:
+			i, ok := idx.exact[key]
+			if !ok {
+				i, ok = idx.fold(key)
+			}
+			if !ok {
+				var skip json.RawMessage
+				if err := dec.Decode(&skip); err != nil {
+					_ = f.Close()
+					return nil, err
+				}
+				continue
+			}
+			if err := dec.Decode(v.Field(i).Addr().Interface()); err != nil {
+				_ = f.Close()
+				return nil, fmt.Errorf("state split: %s: %w", key, err)
+			}
+		}
+		if unsortedEntries {
+			break
+		}
+	}
+
+	if unsortedEntries {
+		_ = f.Close()
+		evCur.close()
+		return verifySplitStateUnsortedFallback(dir, pendingPath, now, man, opts)
+	}
+
+	if _, err := dec.Token(); err != nil { // closing brace
+		_ = f.Close()
+		return nil, err
+	}
+	if extra, err := dec.Token(); !errors.Is(err, io.EOF) {
+		_ = f.Close()
+		if err != nil {
+			return nil, fmt.Errorf("state split: trailing content in %s: %w", filepath.Base(pendingPath), err)
+		}
+		return nil, fmt.Errorf("state split: unexpected trailing token %v in %s", extra, filepath.Base(pendingPath))
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+
+	if !isSplitState(coreState) {
+		return nil, errors.New("state split: the core has no split mark")
+	}
+	mark := coreState.splitMark
+	if mark.Schema != SplitSchemaVersion {
+		return nil, fmt.Errorf("state split: core mark schema %d (want %d)", mark.Schema, SplitSchemaVersion)
+	}
+	if mark.Seq != man.Seq {
+		return nil, fmt.Errorf("state split: core mark seq %d != manifest seq %d", mark.Seq, man.Seq)
+	}
+	if mark.EvidenceGen != man.Evidence.Gen || mark.EvidenceBytes != man.Evidence.Bytes || mark.EvidenceEntries != man.Evidence.Entries {
+		return nil, fmt.Errorf("state split: core mark evidence (gen=%d bytes=%d entries=%d) != manifest (gen=%d bytes=%d entries=%d)",
+			mark.EvidenceGen, mark.EvidenceBytes, mark.EvidenceEntries,
+			man.Evidence.Gen, man.Evidence.Bytes, man.Evidence.Entries)
+	}
+	if err := evCur.finish(mark.EvidenceEntries); err != nil {
+		return nil, err
+	}
+	fp.EntriesSHA256 = hex.EncodeToString(allHash.Sum(nil))
+	fp.LiveEntriesSHA256 = hex.EncodeToString(liveHash.Sum(nil))
+
+	// Compute CoreSHA256 identically to ComputeSplitFingerprint, then release coreState before reading ledgers.
+	coreDirty := coreState.DirtyRecordings
+	coreState.MinReaderVersion = mark.BaseMinReaderVersion
+	coreState.splitMark = nil
+	coreState.init(now)
+	cp := *coreState
+	cp.Entries = nil
+	cp.Done = nil
+	cp.Items = nil
+	clearLedgerFields(&cp)
+	cb, err := json.Marshal(&cp)
+	if err != nil {
+		return nil, err
+	}
+	fp.CoreSHA256 = splitSHA256Hex(cb)
+	coreState = nil
+
+	if err := verifySplitLedgersStreaming(dir, man, now, coreDirty, fp, opts); err != nil {
+		return nil, err
+	}
+	return fp, nil
+}
+
+// verifySplitStateUnsortedFallback handles split cores whose entries map was not written in sorted key order
+// (e.g. legacy or externally generated files) while still enforcing manifest, evidence, and run-report checks.
+func verifySplitStateUnsortedFallback(dir, pendingPath string, now time.Time, man *SplitManifest, opts splitVerifyOptions) (*SplitFingerprint, error) {
+	if err := ctxErr(opts.ctx); err != nil {
+		return nil, err
+	}
+	dummyFP := &SplitFingerprint{Ledger: map[string]string{}}
+	if err := verifySplitLedgersStreaming(dir, man, now, nil, dummyFP, opts); err != nil {
+		return nil, err
+	}
+	if err := verifyEvidenceFileIntegrity(dir, man.Evidence); err != nil {
+		return nil, err
+	}
+	st, err := loadSplitStateFile(dir, pendingPath, now)
+	if err != nil {
+		return nil, err
+	}
+	return ComputeSplitFingerprint(st, now, nil)
+}
+
+func streamVerifyEntries(dec *json.Decoder, ctx context.Context, evCur *evidenceStreamCursor, fp *SplitFingerprint, allHash, liveHash hash.Hash) (unsorted bool, err error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return false, fmt.Errorf("state split: entries: %w", err)
+	}
+	if tok == nil {
+		return false, nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return false, fmt.Errorf("state split: entries: expected object, found %v", tok)
+	}
+
+	var prevID string
+	hasPrev := false
+	seen := 0
+	var zeroSep = []byte{0}
+	var nlSep = []byte{'\n'}
+	var nullBytes = []byte("null")
+
+	for dec.More() {
+		seen++
+		if seen&0xff == 0 {
+			if err := ctxErr(ctx); err != nil {
+				return false, err
+			}
+		}
+		kt, err := dec.Token()
+		if err != nil {
+			return false, fmt.Errorf("state split: entries key: %w", err)
+		}
+		id, _ := kt.(string)
+		if hasPrev && id <= prevID {
+			return true, nil
+		}
+		prevID = id
+		hasPrev = true
+
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return false, fmt.Errorf("state split: entry %s: %w", id, err)
+		}
+		if bytes.Equal(bytes.TrimSpace(raw), nullBytes) {
+			if _, hasEv, err := evCur.lookup(id); err != nil {
+				return false, err
+			} else if hasEv {
+				return false, fmt.Errorf("state split: evidence sidecar names nil entry %s", id)
+			}
+			allHash.Write([]byte(id))
+			allHash.Write(zeroSep)
+			allHash.Write(nullBytes)
+			allHash.Write(nlSep)
+			fp.Entries++
+			continue
+		}
+
+		var wrap struct {
+			entry.Entry
+			EvExt bool `json:"ev_ext"`
+			EvCnt int  `json:"ev_cnt"`
+		}
+		if err := json.Unmarshal(raw, &wrap); err != nil {
+			return false, fmt.Errorf("state split: decode entry %s: %w", id, err)
+		}
+		ev, hasEv, err := evCur.lookup(id)
+		if err != nil {
+			return false, err
+		}
+		if wrap.EvExt {
+			if !hasEv {
+				return false, fmt.Errorf("state split: entry %s marked ev_ext but missing from evidence sidecar", id)
+			}
+			if wrap.EvCnt > 0 && len(ev) != wrap.EvCnt {
+				return false, fmt.Errorf("state split: entry %s ev_cnt=%d != sidecar rows=%d", id, wrap.EvCnt, len(ev))
+			}
+		}
+		if hasEv {
+			wrap.Entry.Evidence = ev
+		}
+		b, err := json.Marshal(&wrap.Entry)
+		if err != nil {
+			return false, fmt.Errorf("state split: fingerprint %s: %w", id, err)
+		}
+		allHash.Write([]byte(id))
+		allHash.Write(zeroSep)
+		allHash.Write(b)
+		allHash.Write(nlSep)
+		fp.Entries++
+		fp.EvidenceRows += len(wrap.Entry.Evidence)
+		if wrap.Entry.Live() {
+			fp.LiveEntries++
+			liveHash.Write([]byte(id))
+			liveHash.Write(zeroSep)
+			liveHash.Write(b)
+			liveHash.Write(nlSep)
+		}
+		if !historyOnlyEntry(&wrap.Entry) {
+			fp.NonHistoryEntries++
+		}
+	}
+	if _, err := dec.Token(); err != nil { // closing brace
+		return false, fmt.Errorf("state split: entries close: %w", err)
+	}
+	return false, nil
+}
+
+func skipJSONMapStream(dec *json.Decoder, ctx context.Context) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if tok == nil {
+		return nil
+	}
+	d, ok := tok.(json.Delim)
+	if !ok || d != '{' {
+		return fmt.Errorf("expected object or null, found %v", tok)
+	}
+	n := 0
+	for dec.More() {
+		n++
+		if n&0xff == 0 {
+			if err := ctxErr(ctx); err != nil {
+				return err
+			}
+		}
+		if _, err := dec.Token(); err != nil {
+			return err
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return err
+		}
+	}
+	_, err = dec.Token()
+	return err
+}
+
+func verifySplitLedgersStreaming(dir string, man *SplitManifest, now time.Time, coreDirty map[string]string, fp *SplitFingerprint, opts splitVerifyOptions) error {
+	readChecked := func(rel string) ([]byte, error) {
+		raw, err := os.ReadFile(splitPath(dir, rel))
+		if err != nil {
+			return nil, fmt.Errorf("state split: %s: %w", rel, err)
+		}
+		row, ok := man.Files[rel]
+		if !ok {
+			return nil, fmt.Errorf("state split: manifest missing row for %s", rel)
+		}
+		if int64(len(raw)) != row.Bytes {
+			return nil, fmt.Errorf("state split: %s bytes=%d != manifest %d", rel, len(raw), row.Bytes)
+		}
+		if got := splitSHA256Hex(raw); got != row.SHA256 {
+			return nil, fmt.Errorf("state split: %s sha256 mismatch", rel)
+		}
+		return raw, nil
+	}
+
+	// SeenSessions spans hot + archive sidecars; decode both into one temporary State, then discard.
+	if err := ctxErr(opts.ctx); err != nil {
+		return err
+	}
+	seenSt := &State{}
+	for _, rel := range []string{LedgerSeenSessionsFile, LedgerSeenArchiveFile} {
+		raw, err := readChecked(rel)
+		if err != nil {
+			return err
+		}
+		if err := decodeSeenSessions(raw, seenSt); err != nil {
+			return fmt.Errorf("state split: %s: %w", rel, err)
+		}
+	}
+	for _, rel := range []string{LedgerSeenSessionsFile, LedgerSeenArchiveFile} {
+		d, ok := ledgerDomainByFile(rel)
+		if !ok {
+			return fmt.Errorf("state split: unknown ledger domain %s", rel)
+		}
+		b, _, err := d.encode(seenSt, now)
+		if err != nil {
+			return err
+		}
+		fp.Ledger[rel] = splitSHA256Hex(b)
+	}
+	fp.SeenSessions = len(seenSt.SeenSessions)
+	seenSt = nil
+
+	// Remaining ledger domains are independent; verify one at a time and release immediately.
+	for _, d := range ledgerDomains {
+		if d.file == LedgerSeenSessionsFile || d.file == LedgerSeenArchiveFile {
+			continue
+		}
+		if err := ctxErr(opts.ctx); err != nil {
+			return err
+		}
+		raw, err := readChecked(d.file)
+		if err != nil {
+			return err
+		}
+		tmp := &State{}
+		if err := d.decode(raw, tmp, dir); err != nil {
+			return fmt.Errorf("state split: %s: %w", d.file, err)
+		}
+		switch d.file {
+		case LedgerGraphFile:
+			if tmp.Graph == nil {
+				tmp.Graph = &Graph{}
+			}
+			tmp.Graph.init()
+			fp.GraphNodes = len(tmp.Graph.Nodes)
+		case LedgerTriageFile:
+			if tmp.Triage == nil {
+				tmp.Triage = map[string]*TriageTag{}
+			}
+			fp.Triage = len(tmp.Triage)
+		case LedgerKBProjectsFile:
+			if tmp.Exits != nil {
+				fp.KBProjects = len(tmp.Exits.Projects)
+			}
+		case LedgerDigsFile:
+			fp.Digs = len(tmp.Digs)
+		case LedgerCorrectionsFile:
+			fp.Corrections = len(tmp.Corrections)
+		case LedgerAppliedFile:
+			fp.Applied = len(tmp.Applied)
+		case LedgerAdmittedFile:
+			if tmp.Admitted == nil {
+				tmp.Admitted = map[string][]string{}
+			}
+			fp.AdmittedDays = len(tmp.Admitted)
+		case LedgerRunsIndexFile:
+			fp.Runs = len(tmp.Runs)
+			if opts.expectedReportSums != nil {
+				if err := verifyInlineRunReportSums(tmp.Runs, opts.expectedReportSums); err != nil {
+					return err
+				}
+			}
+		}
+		b, _, err := d.encode(tmp, now)
+		if err != nil {
+			return err
+		}
+		fp.Ledger[d.file] = splitSHA256Hex(b)
+	}
+
+	// Dirty recordings sidecar (checked against manifest unless a concurrent MarkRecordingsDirtyDurable updated it).
+	if err := ctxErr(opts.ctx); err != nil {
+		return err
+	}
+	dirtySt := &State{DirtyRecordings: coreDirty}
+	rawDirty, err := mergeDirtyRecordingsFile(dir, dirtySt)
+	if err != nil {
+		return err
+	}
+	if row, ok := man.Files[LedgerDirtyRecordingsFile]; ok {
+		if rawDirty == nil {
+			return fmt.Errorf("state split: %s is missing", LedgerDirtyRecordingsFile)
+		}
+		if !opts.allowDirtyAdvance {
+			if int64(len(rawDirty)) != row.Bytes || splitSHA256Hex(rawDirty) != row.SHA256 {
+				return fmt.Errorf("%w: %s bytes=%d manifest_bytes=%d", errSplitDirtyManifestMismatch, LedgerDirtyRecordingsFile, len(rawDirty), row.Bytes)
+			}
+		}
+	}
+	db, err := encodeJSONValue(dirtyOrEmpty(dirtySt.DirtyRecordings))
+	if err != nil {
+		return err
+	}
+	fp.Ledger[LedgerDirtyRecordingsFile] = splitSHA256Hex(db)
+	fp.DirtyRecordings = len(dirtySt.DirtyRecordings)
+	return nil
+}
+
+func ledgerDomainByFile(rel string) (ledgerDomain, bool) {
+	for _, d := range ledgerDomains {
+		if d.file == rel {
+			return d, true
+		}
+	}
+	return ledgerDomain{}, false
+}
+
+func verifyInlineRunReportSums(runs []*Run, expected map[string]string) error {
+	seen := make(map[string]bool, len(expected))
+	for _, r := range runs {
+		if r == nil || r.Report == "" || !safeRunReportID(r.ID) || seen[r.ID] {
+			continue
+		}
+		want, ok := expected[r.ID]
+		if !ok {
+			return fmt.Errorf("state split: unexpected inline run report %s", r.ID)
+		}
+		if got := splitSHA256Hex([]byte(r.Report)); got != want {
+			return fmt.Errorf("state split: run report %s content mismatch", r.ID)
+		}
+		seen[r.ID] = true
+	}
+	if len(seen) != len(expected) {
+		return fmt.Errorf("state split: verified %d inline run reports, expected %d", len(seen), len(expected))
+	}
+	return nil
+}
+
+// evidenceStreamCursor streams evidence/hot-evidence-gen-<N>.jsonl in ascending entry-ID order for
+// O(1)-memory lockstep verification against a sorted split core.
+type evidenceStreamCursor struct {
+	dataDir       string
+	gen           int
+	limit         int64
+	sortedBytes   int64
+	wantSortedSHA string
+	wantRecords   int
+	wantEntries   int
+
+	f             *os.File
+	idx           *evidenceIndexFile
+	br            *bufio.Reader
+	sortedHash    hash.Hash
+	sortedOff     int64
+	sortedRecords int
+	sparsePos     int
+	prevSortedID  string
+	hasPrevSorted bool
+
+	curValid bool
+	curID    string
+	curEv    []entry.Evidence
+
+	tail        map[string]int64 // id -> offset in [sortedBytes, limit), or -1 if deleted
+	tailLive    int
+	tailMatched map[string]bool
+	tailRecords int
+
+	sortedMatched int
+}
+
+func openEvidenceStreamCursor(dataDir string, ref SplitEvidenceRef) (*evidenceStreamCursor, error) {
+	if ref.Gen < 0 || ref.Bytes < 0 || ref.Records < 0 || ref.Entries < 0 {
+		return nil, fmt.Errorf("state split: invalid manifest evidence ref: %+v", ref)
+	}
+	c := &evidenceStreamCursor{
+		dataDir:       dataDir,
+		gen:           ref.Gen,
+		limit:         ref.Bytes,
+		wantSortedSHA: ref.SortedSHA256,
+		wantRecords:   ref.Records,
+		wantEntries:   ref.Entries,
+	}
+	if ref.Gen == 0 {
+		if ref.Bytes != 0 || ref.Records != 0 || ref.Entries != 0 {
+			return nil, fmt.Errorf("state split: evidence gen 0 with non-zero ref %+v", ref)
+		}
+		return c, nil
+	}
+	idx, err := readEvidenceIndex(dataDir, ref.Gen)
+	if err != nil {
+		return nil, err
+	}
+	if idx == nil && ref.SortedSHA256 != "" {
+		return nil, fmt.Errorf("state split: evidence index for gen %d is missing", ref.Gen)
+	}
+	if idx != nil {
+		if idx.SortedBytes < 0 || idx.SortedBytes > ref.Bytes {
+			return nil, fmt.Errorf("state split: evidence index sorted_bytes %d > committed bytes %d", idx.SortedBytes, ref.Bytes)
+		}
+		if ref.SortedSHA256 != "" && idx.SortedSHA256 != ref.SortedSHA256 {
+			return nil, errors.New("state split: evidence index sorted_sha256 != manifest sorted_sha256")
+		}
+		if len(idx.Sparse) > 0 && idx.Every <= 0 {
+			return nil, fmt.Errorf("state split: evidence index has invalid stride %d", idx.Every)
+		}
+		c.idx = idx
+		c.sortedBytes = idx.SortedBytes
+	}
+
+	f, err := os.Open(evidenceGenPath(dataDir, ref.Gen))
+	if err != nil {
+		return nil, fmt.Errorf("state split: evidence sidecar: %w", err)
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if fi.Size() < ref.Bytes {
+		_ = f.Close()
+		return nil, fmt.Errorf("state split: evidence sidecar size %d < expected %d", fi.Size(), ref.Bytes)
+	}
+	c.f = f
+	if c.sortedBytes > 0 {
+		c.br = bufio.NewReaderSize(io.NewSectionReader(f, 0, c.sortedBytes), evidenceReadBufSize)
+	}
+	c.sortedHash = sha256.New()
+
+	if ref.Bytes > c.sortedBytes {
+		if err := c.scanTail(); err != nil {
+			_ = f.Close()
+			c.f = nil
+			return nil, err
+		}
+	}
+	return c, nil
+}
+
+func (c *evidenceStreamCursor) close() {
+	if c != nil && c.f != nil {
+		_ = c.f.Close()
+		c.f = nil
+	}
+}
+
+func (c *evidenceStreamCursor) scanTail() error {
+	c.tail = map[string]int64{}
+	c.tailMatched = map[string]bool{}
+	br := bufio.NewReaderSize(io.NewSectionReader(c.f, c.sortedBytes, c.limit-c.sortedBytes), evidenceReadBufSize)
+	off := c.sortedBytes
+	for off < c.limit {
+		line, rerr := br.ReadBytes('\n')
+		if len(line) == 0 && rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			return fmt.Errorf("state split: evidence tail: %w", rerr)
+		}
+		if len(line) == 0 || line[len(line)-1] != '\n' || off+int64(len(line)) > c.limit {
+			return fmt.Errorf("state split: truncated evidence tail at byte %d", off)
+		}
+		var rec evidenceRecord
+		if err := json.Unmarshal(line, &rec); err != nil || rec.ID == "" {
+			if err == nil {
+				err = errors.New("record without id")
+			}
+			return fmt.Errorf("state split: evidence tail at byte %d: %w", off, err)
+		}
+		c.tailRecords++
+		if rec.Del {
+			c.tail[rec.ID] = -1
+		} else {
+			c.tail[rec.ID] = off
+		}
+		off += int64(len(line))
+	}
+	if off != c.limit {
+		return fmt.Errorf("state split: evidence tail ended at %d, expected %d", off, c.limit)
+	}
+	for _, o := range c.tail {
+		if o >= 0 {
+			c.tailLive++
+		}
+	}
+	return nil
+}
+
+func (c *evidenceStreamCursor) readTailRecord(off int64) ([]entry.Evidence, error) {
+	br := bufio.NewReaderSize(io.NewSectionReader(c.f, off, c.limit-off), 64*1024)
+	line, rerr := br.ReadBytes('\n')
+	if len(line) == 0 && rerr != nil {
+		return nil, rerr
+	}
+	var rec evidenceRecord
+	if err := json.Unmarshal(line, &rec); err != nil {
+		return nil, fmt.Errorf("state split: evidence tail decode: %w", err)
+	}
+	return rec.Ev, nil
+}
+
+// advanceSorted loads the next live sorted-prefix record not overridden by the unsorted tail.
+func (c *evidenceStreamCursor) advanceSorted() error {
+	if c.curValid || c.br == nil {
+		return nil
+	}
+	for c.sortedOff < c.sortedBytes {
+		line, rerr := c.br.ReadBytes('\n')
+		if len(line) == 0 && rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return nil
+			}
+			return fmt.Errorf("state split: evidence read: %w", rerr)
+		}
+		if len(line) == 0 || line[len(line)-1] != '\n' || c.sortedOff+int64(len(line)) > c.sortedBytes {
+			return fmt.Errorf("state split: truncated evidence record at byte %d", c.sortedOff)
+		}
+		var rec evidenceRecord
+		if err := json.Unmarshal(line, &rec); err != nil || rec.ID == "" {
+			if err == nil {
+				err = errors.New("record without id")
+			}
+			return fmt.Errorf("state split: evidence record at byte %d: %w", c.sortedOff, err)
+		}
+		if rec.Del {
+			return fmt.Errorf("state split: unexpected deletion record %s in sorted evidence region", rec.ID)
+		}
+		if c.hasPrevSorted && rec.ID <= c.prevSortedID {
+			return fmt.Errorf("state split: unsorted evidence record %s after %s", rec.ID, c.prevSortedID)
+		}
+		if c.idx != nil && c.idx.Every > 0 && c.sortedRecords%c.idx.Every == 0 {
+			if c.sparsePos >= len(c.idx.Sparse) {
+				return fmt.Errorf("state split: evidence sparse index missing ref for %s at %d", rec.ID, c.sortedOff)
+			}
+			ref := c.idx.Sparse[c.sparsePos]
+			if ref.ID != rec.ID || ref.Off != c.sortedOff {
+				return fmt.Errorf("state split: evidence sparse index ref %d = (%s,%d), want (%s,%d)",
+					c.sparsePos, ref.ID, ref.Off, rec.ID, c.sortedOff)
+			}
+			c.sparsePos++
+		}
+		c.sortedHash.Write(line)
+		c.sortedOff += int64(len(line))
+		c.sortedRecords++
+		c.prevSortedID = rec.ID
+		c.hasPrevSorted = true
+
+		if _, overridden := c.tail[rec.ID]; overridden {
+			continue
+		}
+		c.curValid = true
+		c.curID = rec.ID
+		c.curEv = rec.Ev
+		return nil
+	}
+	return nil
+}
+
+func (c *evidenceStreamCursor) lookup(id string) ([]entry.Evidence, bool, error) {
+	if c.gen == 0 {
+		return nil, false, nil
+	}
+	for {
+		if err := c.advanceSorted(); err != nil {
+			return nil, false, err
+		}
+		if !c.curValid || c.curID >= id {
+			break
+		}
+		return nil, false, fmt.Errorf("state split: evidence sidecar names entry %s that state.json does not have", c.curID)
+	}
+	if off, inTail := c.tail[id]; inTail {
+		if c.curValid && c.curID == id {
+			c.curValid = false
+			c.curEv = nil
+		}
+		if off < 0 {
+			return nil, false, nil
+		}
+		ev, err := c.readTailRecord(off)
+		if err != nil {
+			return nil, false, err
+		}
+		c.tailMatched[id] = true
+		return ev, true, nil
+	}
+	if c.curValid && c.curID == id {
+		ev := c.curEv
+		c.curValid = false
+		c.curEv = nil
+		c.sortedMatched++
+		return ev, true, nil
+	}
+	return nil, false, nil
+}
+
+func (c *evidenceStreamCursor) finish(wantEntries int) error {
+	if c.gen == 0 {
+		if wantEntries != 0 {
+			return fmt.Errorf("state split: evidence sidecar holds 0 entries, state.json expects %d", wantEntries)
+		}
+		return nil
+	}
+	if err := c.advanceSorted(); err != nil {
+		return err
+	}
+	if c.curValid {
+		return fmt.Errorf("state split: evidence sidecar names entry %s that state.json does not have", c.curID)
+	}
+	if c.sortedOff != c.sortedBytes {
+		return fmt.Errorf("state split: evidence sorted region read %d bytes, expected %d", c.sortedOff, c.sortedBytes)
+	}
+	if c.idx != nil {
+		if c.sortedRecords != c.idx.SortedRecords {
+			return fmt.Errorf("state split: evidence sorted records=%d != index %d", c.sortedRecords, c.idx.SortedRecords)
+		}
+		if c.sparsePos != len(c.idx.Sparse) {
+			return fmt.Errorf("state split: evidence sparse index has %d refs, verified %d", len(c.idx.Sparse), c.sparsePos)
+		}
+		gotSHA := hex.EncodeToString(c.sortedHash.Sum(nil))
+		if c.idx.SortedSHA256 != "" && gotSHA != c.idx.SortedSHA256 {
+			return errors.New("state split: evidence sorted region sha256 != index sorted_sha256")
+		}
+		if c.wantSortedSHA != "" && gotSHA != c.wantSortedSHA {
+			return errors.New("state split: evidence sorted region sha256 != manifest sorted_sha256")
+		}
+	}
+	if len(c.tailMatched) != c.tailLive {
+		return fmt.Errorf("state split: evidence tail names %d entries state.json does not have", c.tailLive-len(c.tailMatched))
+	}
+	totalLive := c.sortedMatched + len(c.tailMatched)
+	if totalLive != wantEntries {
+		return fmt.Errorf("state split: evidence sidecar holds %d entries, state.json expects %d", totalLive, wantEntries)
+	}
+	if totalLive != c.wantEntries {
+		return fmt.Errorf("state split: evidence sidecar holds %d entries, manifest expects %d", totalLive, c.wantEntries)
+	}
+	totalRecords := c.sortedRecords + c.tailRecords
+	if totalRecords != c.wantRecords {
+		return fmt.Errorf("state split: evidence sidecar has %d records, manifest expects %d", totalRecords, c.wantRecords)
+	}
+	return nil
+}
+
+// verifyEvidenceFileIntegrity streams and validates the evidence sidecar and its index independent of entry order.
+func verifyEvidenceFileIntegrity(dataDir string, ref SplitEvidenceRef) error {
+	c, err := openEvidenceStreamCursor(dataDir, ref)
+	if err != nil {
+		return err
+	}
+	defer c.close()
+	if c.gen == 0 {
+		return nil
+	}
+	for {
+		if err := c.advanceSorted(); err != nil {
+			return err
+		}
+		if !c.curValid {
+			break
+		}
+		c.curValid = false
+		c.curEv = nil
+		c.sortedMatched++
+	}
+	if c.sortedOff != c.sortedBytes {
+		return fmt.Errorf("state split: evidence sorted region read %d bytes, expected %d", c.sortedOff, c.sortedBytes)
+	}
+	if c.idx != nil {
+		if c.sortedRecords != c.idx.SortedRecords || c.sparsePos != len(c.idx.Sparse) {
+			return errors.New("state split: evidence index count mismatch")
+		}
+		gotSHA := hex.EncodeToString(c.sortedHash.Sum(nil))
+		if c.idx.SortedSHA256 != "" && gotSHA != c.idx.SortedSHA256 {
+			return errors.New("state split: evidence sorted region sha256 mismatch")
+		}
+		if c.wantSortedSHA != "" && gotSHA != c.wantSortedSHA {
+			return errors.New("state split: evidence manifest sha256 mismatch")
+		}
+	}
+	totalLive := c.sortedMatched + c.tailLive
+	if totalLive != c.wantEntries || c.sortedRecords+c.tailRecords != c.wantRecords {
+		return errors.New("state split: evidence record/entry count mismatch")
+	}
+	return nil
+}
+
+func ctxErr(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Err()
+}

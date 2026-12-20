@@ -218,8 +218,19 @@ type app struct {
 	claimsLogMu     sync.Mutex
 	claimsLogHealth claimsLogHealthSnapshot
 	// Optional test hooks (nil in production).
-	statCorrectionLog     func(string) (os.FileInfo, error)
-	onAfterClaimsSnapshot func()
+	statCorrectionLog      func(string) (os.FileInfo, error)
+	onAfterClaimsSnapshot  func()
+	convergeAfterStartupFn func()
+	stateSplitMigrateOpts  func() store.SplitMigrateOptions
+	// Async first-time split migration lifecycle: decoupled from init() readiness so cold starts never
+	// block on migrating a large single-file state.json, while deferring memguard.ConvergeAfterStartup()
+	// until the migration finishes (success, fallback, or cancellation).
+	splitMigMu     sync.Mutex
+	splitMigClosed bool
+	splitMigCancel context.CancelFunc
+	splitMigDone   chan struct{}
+	splitMigActive atomic.Bool
+	splitMigWG     sync.WaitGroup
 	// Shutdown coordination for active background curation passes (daily/weekly/backfill/synth/overview).
 	closeOnce       sync.Once
 	runClosed       bool               // protected by a.mu; rejects new passes once Close begins
@@ -302,9 +313,17 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		a.serveLock = nil
 		return nil, err
 	}
-	memguard.ConvergeAfterStartup()
+	deferSplitMigration := false
 	if info.DataDir != "" && !a.readOnly {
-		maybeMigrateStateSplit(st, dir)
+		need, reason := needsStateSplitMigration(st, dir)
+		if need {
+			deferSplitMigration = true
+		} else if reason != "" {
+			log.Printf("enkeep-memory: state split: skipped (%s)", reason)
+		}
+	}
+	if !deferSplitMigration {
+		a.convergeMemguardAfterStartup()
 	}
 	tz := cfg.Timezone
 	if tz == "" {
@@ -401,8 +420,13 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	// the first publish, once initialize is about to return and the hub has attached the child process; a slow
 	// cold start must not send a redundant memory.changed before that handshake completes.
 	a.memoryNotify.enable(hub)
-	memguard.Reclaim("startup")
+	if !deferSplitMigration {
+		memguard.Reclaim("startup")
+	}
 	if !a.readOnly {
+		if deferSplitMigration {
+			a.startStateSplitMigration(ctx, st, dir)
+		}
 		a.scheduleWirePlacesRefresh("startup", false)
 		go a.applyMarks(context.WithoutCancel(ctx)) // marks a pass's run left queued when the process stopped
 		a.scheduleLiveDeltaDrain()                  // replay any un-drained live-delta.jsonl left by a prior crash
@@ -553,6 +577,14 @@ func (a *app) Close() {
 
 		a.beginCloseWirePlaces()
 
+		a.splitMigMu.Lock()
+		a.splitMigClosed = true
+		if a.splitMigCancel != nil {
+			a.splitMigCancel()
+			a.splitMigCancel = nil
+		}
+		a.splitMigMu.Unlock()
+
 		runBudget := a.shutdownRunWaitDuration(totalWait)
 		if rem := time.Until(deadline); runBudget > rem {
 			runBudget = rem
@@ -563,6 +595,7 @@ func (a *app) Close() {
 		}
 
 		if !runWithTimeout(func() {
+			a.splitMigWG.Wait()
 			a.histWG.Wait()
 			a.pubWG.Wait()
 			a.warmWG.Wait()
@@ -607,6 +640,89 @@ func (a *app) closingNow() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.runClosed
+}
+
+func (a *app) convergeMemguardAfterStartup() {
+	if a != nil && a.convergeAfterStartupFn != nil {
+		a.convergeAfterStartupFn()
+		return
+	}
+	memguard.ConvergeAfterStartup()
+}
+
+func (a *app) stateSplitMigrating() bool {
+	return a != nil && a.splitMigActive.Load()
+}
+
+func (a *app) splitMigDoneCh() <-chan struct{} {
+	if a == nil {
+		return nil
+	}
+	a.splitMigMu.Lock()
+	ch := a.splitMigDone
+	a.splitMigMu.Unlock()
+	return ch
+}
+
+func (a *app) waitStateSplitMigration() {
+	if ch := a.splitMigDoneCh(); ch != nil {
+		<-ch
+	}
+}
+
+func (a *app) cancelStateSplitMigration() {
+	if a == nil {
+		return
+	}
+	a.splitMigMu.Lock()
+	cancel := a.splitMigCancel
+	a.splitMigCancel = nil
+	a.splitMigMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *app) startStateSplitMigration(ctx context.Context, st *store.Store, dir string) {
+	migCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	a.splitMigMu.Lock()
+	if a.splitMigClosed {
+		a.splitMigMu.Unlock()
+		cancel()
+		close(done)
+		a.convergeMemguardAfterStartup()
+		return
+	}
+	a.splitMigCancel = cancel
+	a.splitMigDone = done
+	a.splitMigActive.Store(true)
+	a.splitMigWG.Add(1)
+	a.splitMigMu.Unlock()
+
+	go func() {
+		defer a.splitMigWG.Done()
+		defer cancel()
+		defer func() {
+			a.splitMigActive.Store(false)
+			close(done)
+			a.splitMigMu.Lock()
+			a.splitMigCancel = nil
+			a.splitMigMu.Unlock()
+		}()
+		defer a.convergeMemguardAfterStartup()
+
+		if err := migCtx.Err(); err != nil {
+			log.Printf("enkeep-memory: state split: skipped (cancelled before start: %v)", err)
+			return
+		}
+		var opts store.SplitMigrateOptions
+		if a.stateSplitMigrateOpts != nil {
+			opts = a.stateSplitMigrateOpts()
+		}
+		opts.Context = migCtx
+		maybeMigrateStateSplitWith(st, dir, opts)
+	}()
 }
 
 // cancelIdleReclaim stops any pending one-shot idle reclaim timer when new write activity starts.
@@ -697,6 +813,16 @@ func manifestConnectors() json.RawMessage {
 // schedule runs the daily pass at daily_at for the day before, and the weekly pass on Mondays at weekly_at for the
 // ISO week before. After a restart it catches up the most recent missed run of each, not every missed one.
 func (a *app) schedule(ctx context.Context) {
+	if done := a.splitMigDoneCh(); done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return
+		}
+		if a.closingNow() {
+			return
+		}
+	}
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {
@@ -1107,10 +1233,12 @@ func (a *app) DrainBackground(ctx context.Context) (bool, error) {
 		cancel()
 	}
 	a.cancelFast()
+	a.cancelStateSplitMigration()
 	done := make(chan struct{})
 	go func() {
 		a.runWG.Wait()
 		a.fastWG.Wait()
+		a.splitMigWG.Wait()
 		close(done)
 	}()
 	select {
@@ -1670,6 +1798,9 @@ func (a *app) startPass(ctx context.Context, kind, period string) bool {
 
 // start runs a pass in the background; one at a time.
 func (a *app) start(ctx context.Context, kind, period string) bool {
+	if a.stateSplitMigrating() {
+		return false
+	}
 	a.mu.Lock()
 	if a.runClosed || a.draining || a.running != "" {
 		a.mu.Unlock()

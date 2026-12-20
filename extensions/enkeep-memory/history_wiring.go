@@ -574,8 +574,8 @@ func (a *app) maybeRunHistory(ctx context.Context) {
 	if !hl.InWindow(now, loc) {
 		return
 	}
-	// A primary pass scheduled in this same tick owns the state; the lane yields.
-	if r := a.runningNow(); r != "" {
+	// A primary pass or startup split migration owns the state; the lane yields.
+	if r := a.runningNow(); r != "" || a.stateSplitMigrating() {
 		return
 	}
 	key := now.Format(historyNightKeyLayout)

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -710,4 +712,531 @@ func TestSplitSave_EncodesOnlyChangedEvidence(t *testing.T) {
 	if re.S.Graph == nil || re.S.Graph.NextNode != g.NextNode {
 		t.Fatalf("graph change lost: %+v", re.S.Graph)
 	}
+}
+
+func seedRichSyntheticSplitStore(t *testing.T, dir string) *Store {
+	t.Helper()
+	st := seedSplitStore(t, dir)
+	st.Lock()
+	defer st.Unlock()
+
+	statuses := []entry.Status{entry.Stable, entry.Candidate, entry.Dormant}
+	// Populate > evidenceSparseEvery externalized entries across statuses to exercise multi-block sparse indices.
+	for i := 20; i <= 105; i++ {
+		rows := (i % 4) + 1
+		era := ""
+		if i%9 == 0 {
+			era = entry.EraHistory
+		}
+		e := splitTestEntry(fmt.Sprintf("entry-%03d", i), rows, era)
+		e.Status = statuses[i%len(statuses)]
+		if i%11 == 0 {
+			e.Deleted = true
+		}
+		st.PutNewEntry(e)
+	}
+	st.S.Graph = &Graph{
+		Nodes: map[string]*Node{
+			"n-proj-1": {ID: "n-proj-1", Type: "project", Name: "proj-001", Status: "active"},
+		},
+		Assertions: map[string]*Assertion{
+			"a-1": {ID: "a-1", S: "n-proj-1", P: "uses", O: "n-proj-1", Status: "active"},
+		},
+		NextNode: 2,
+	}
+	// Add a pre-archived run (empty inline report whose body already lives in archive/run-reports).
+	st.S.Runs = append(st.S.Runs, &Run{
+		ID:       "run-archived",
+		Kind:     "daily",
+		Period:   "2026-01-15",
+		Started:  "2026-01-15T01:00:00Z",
+		Finished: "2026-01-15T01:02:00Z",
+	})
+	if err := os.MkdirAll(filepath.Join(dir, "archive", "run-reports"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "archive", "run-reports", "run-archived.md"), []byte("# Archived\nkept body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func TestVerifySplitStateStreaming_ExactEquivalence(t *testing.T) {
+	dir := t.TempDir()
+	st := seedRichSyntheticSplitStore(t, dir)
+	if _, err := migrateSplit(t, st, SplitMigrateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// Persist a KBProjectsCache alongside Projects to verify cache fields do not perturb fingerprint equivalence.
+	if _, err := st.UpdateKBProjectsFile(nil, &KBProjectsCache{
+		FullReconciledAt: "2026-03-01T12:00:00Z",
+		Entries:          []KBProjectCacheEntry{{ID: "proj-001", Name: "Project One"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	statePath := filepath.Join(dir, "state.json")
+	streamFP, err := verifySplitStateStreaming(dir, statePath, splitTestNow)
+	if err != nil {
+		t.Fatalf("verifySplitStateStreaming: %v", err)
+	}
+	fullState, err := loadSplitStateFile(dir, statePath, splitTestNow)
+	if err != nil {
+		t.Fatalf("loadSplitStateFile: %v", err)
+	}
+	fullFP, err := ComputeSplitFingerprint(fullState, splitTestNow, nil)
+	if err != nil {
+		t.Fatalf("ComputeSplitFingerprint: %v", err)
+	}
+	if !reflect.DeepEqual(streamFP, fullFP) {
+		t.Fatalf("streaming fingerprint != full fingerprint\nstream=%+v\nfull=  %+v\ndiff=%s", streamFP, fullFP, streamFP.Diff(fullFP))
+	}
+
+	// Mutate an entry after migration so the evidence sidecar grows an unsorted tail, then re-verify equivalence.
+	st.Lock()
+	e := st.MutateEntry("entry-025")
+	e.Evidence = append(e.Evidence, entry.Evidence{Source: "S1", Ref: "chat/chat-alpha", Day: "2026-03-01", N: 99, Role: "user", Quote: "tail row"})
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	streamTailFP, err := verifySplitStateStreaming(dir, statePath, splitTestNow)
+	if err != nil {
+		t.Fatalf("verifySplitStateStreaming with tail: %v", err)
+	}
+	fullTailState, err := loadSplitStateFile(dir, statePath, splitTestNow)
+	if err != nil {
+		t.Fatalf("loadSplitStateFile with tail: %v", err)
+	}
+	fullTailFP, err := ComputeSplitFingerprint(fullTailState, splitTestNow, nil)
+	if err != nil {
+		t.Fatalf("ComputeSplitFingerprint with tail: %v", err)
+	}
+	if !reflect.DeepEqual(streamTailFP, fullTailFP) {
+		t.Fatalf("streaming tail fingerprint != full tail fingerprint\nstream=%+v\nfull=  %+v\ndiff=%s", streamTailFP, fullTailFP, streamTailFP.Diff(fullTailFP))
+	}
+}
+
+func TestVerifySplitStateStreaming_TamperDetectionAndRollback(t *testing.T) {
+	tampers := []struct {
+		name   string
+		tamper func(t *testing.T, dir string)
+	}{
+		{
+			name: "evidence_jsonl",
+			tamper: func(t *testing.T, dir string) {
+				p := evidenceGenPath(dir, 1)
+				b, err := os.ReadFile(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				nb := strings.Replace(string(b), "sample line 0", "tampered line", 1)
+				if nb == string(b) {
+					t.Fatal("failed to locate target string in evidence sidecar")
+				}
+				if err := os.WriteFile(p, []byte(nb), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "evidence_idx",
+			tamper: func(t *testing.T, dir string) {
+				p := evidenceIdxPath(dir, 1)
+				b, err := os.ReadFile(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var idx evidenceIndexFile
+				if err := json.Unmarshal(b, &idx); err != nil {
+					t.Fatal(err)
+				}
+				idx.SortedSHA256 = strings.Repeat("0", 64)
+				nb, err := json.Marshal(&idx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, nb, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "split_manifest",
+			tamper: func(t *testing.T, dir string) {
+				p := filepath.Join(dir, SplitManifestName)
+				man, err := ReadSplitManifest(dir)
+				if err != nil || man == nil {
+					t.Fatal(err)
+				}
+				man.Seq++
+				b, err := json.MarshalIndent(man, "", "  ")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "ledger_digs",
+			tamper: func(t *testing.T, dir string) {
+				p := splitPath(dir, LedgerDigsFile)
+				if err := os.WriteFile(p, []byte(`{"id":"dig-tampered","decision":"skip"}`+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "ledger_dirty_recordings",
+			tamper: func(t *testing.T, dir string) {
+				p := splitPath(dir, LedgerDirtyRecordingsFile)
+				if err := os.WriteFile(p, []byte(`{"rec-tampered":"forged"}`+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "run_report_body",
+			tamper: func(t *testing.T, dir string) {
+				p := filepath.Join(dir, "archive", "run-reports", "run-001.md")
+				if err := os.WriteFile(p, []byte("# Tampered\ncorrupted body\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range tampers {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			st := seedSplitStore(t, dir)
+			defer st.Close()
+			stateBefore := splitFileSum(t, filepath.Join(dir, "state.json"))
+
+			_, err := migrateSplit(t, st, SplitMigrateOptions{
+				AfterSidecarsHook: func() error {
+					tc.tamper(t, dir)
+					return nil
+				},
+			})
+			if err == nil {
+				t.Fatalf("expected tamper %q to abort MigrateToSplit, got nil error", tc.name)
+			}
+			if st.SplitActive() {
+				t.Fatalf("tamper %q left store split", tc.name)
+			}
+			if got := splitFileSum(t, filepath.Join(dir, "state.json")); got != stateBefore {
+				t.Fatalf("tamper %q modified state.json", tc.name)
+			}
+			for _, f := range []string{SplitManifestName, splitPendingStateName} {
+				if _, serr := os.Stat(filepath.Join(dir, f)); serr == nil {
+					t.Fatalf("tamper %q left %s behind", tc.name, f)
+				}
+			}
+		})
+	}
+
+	t.Run("tamper_pending_core_entry", func(t *testing.T) {
+		dir := t.TempDir()
+		st := seedSplitStore(t, dir)
+		defer st.Close()
+		baseline := splitFingerprint(t, st.S)
+		if _, err := migrateSplit(t, st, SplitMigrateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		// Copy the committed split core, tamper with one entry's text, and verify streaming detects the change.
+		raw, err := os.ReadFile(filepath.Join(dir, "state.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tampered := strings.Replace(string(raw), "synthetic note for entry-001", "tampered note for entry-001", 1)
+		if tampered == string(raw) {
+			t.Fatal("failed to locate entry text in split core")
+		}
+		badCore := filepath.Join(dir, ".tampered-core.json")
+		if err := os.WriteFile(badCore, []byte(tampered), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := verifySplitStateStreaming(dir, badCore, splitTestNow)
+		if err != nil {
+			t.Fatalf("verifySplitStateStreaming on modified text: %v", err)
+		}
+		if d := baseline.Diff(got); d == "" || !strings.Contains(d, "entries_sha256") {
+			t.Fatalf("expected entries_sha256 diff, got %q", d)
+		}
+	})
+}
+
+func TestStateSplitInterruptedLeftovers_IdempotentCleanupAndSingleBackup(t *testing.T) {
+	dir := t.TempDir()
+	st := seedRichSyntheticSplitStore(t, dir)
+	before := splitFingerprint(t, st.S)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	stateBytes, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an interrupted prior migration killed before step 5 swap.
+	if err := os.WriteFile(filepath.Join(dir, splitPendingStateName), []byte(`{"partial":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, SplitManifestName), []byte(`{"schema_version":3,"min_reader_version":3}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	evDir := filepath.Join(dir, EvidenceDirName)
+	if err := os.MkdirAll(evDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"hot-evidence-gen-1.jsonl": "stale gen1\n",
+		"hot-evidence-gen-1.idx":   "{}",
+		"hot-evidence-gen-2.jsonl": "stale gen2\n",
+		".tmp-ev":                  "partial",
+		"orphan.dat":               "junk",
+	} {
+		if err := os.WriteFile(filepath.Join(evDir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ledDir := filepath.Join(dir, LedgerDirName)
+	if err := os.MkdirAll(ledDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"digs.jsonl":            "corrupt-json\n",
+		"runs-index.json":       `{"runs":[],"inline":["run-stale-orphan","run-001"]}`,
+		"dirty-recordings.json": `{"rec-001":"kb.changed:minutes_updated","rec-oob":"kb.changed:recap"}`,
+		".tmp-led":              "partial",
+		"orphan-ledger.json":    "{}",
+	} {
+		if err := os.WriteFile(filepath.Join(ledDir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rrDir := filepath.Join(dir, "archive", "run-reports")
+	if err := os.WriteFile(filepath.Join(rrDir, "run-stale-orphan.md"), []byte("stale orphan\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rrDir, ".tmp-rep"), []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rrDir, "run-001.md"), []byte("stale inline body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create 3 pre-split backups: one exact match of state.json, two stale ones.
+	matchingBak := filepath.Join(dir, splitBackupPrefix+"20260301T100000Z")
+	staleBak1 := filepath.Join(dir, splitBackupPrefix+"20260301T090000Z")
+	staleBak2 := filepath.Join(dir, splitBackupPrefix+"20260301T080000Z")
+	if err := os.WriteFile(matchingBak, stateBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staleBak1, []byte(`{"stale":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staleBak2, stateBytes[:len(stateBytes)-1], 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	re, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open after interrupted migration: %v", err)
+	}
+	defer re.Close()
+	if re.SplitActive() {
+		t.Fatal("single-file state.json with leftover manifest opened as split")
+	}
+	for _, f := range []string{splitPendingStateName, SplitManifestName} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+			t.Fatalf("Open did not remove leftover %s", f)
+		}
+	}
+	if re.S.DirtyRecordings["rec-oob"] != "kb.changed:recap" {
+		t.Fatalf("Open lost out-of-band dirty recording: %+v", re.S.DirtyRecordings)
+	}
+
+	re.Now = func() time.Time { return splitTestNow }
+	rep, err := migrateSplit(t, re, SplitMigrateOptions{})
+	if err != nil || !rep.Migrated || !re.SplitActive() {
+		t.Fatalf("MigrateToSplit after leftovers = %+v, %v", rep, err)
+	}
+	if rep.Backup != matchingBak {
+		t.Fatalf("expected backup reuse %s, got %s", matchingBak, rep.Backup)
+	}
+	baks, err := filepath.Glob(filepath.Join(dir, splitBackupPrefix+"*"))
+	if err != nil || len(baks) != 1 || baks[0] != matchingBak {
+		t.Fatalf("pre-split backups = %v, want single reused %s", baks, matchingBak)
+	}
+
+	// Verify evidence/ holds strictly gen 1 jsonl + idx.
+	evEnts, err := os.ReadDir(evDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evEnts) != 2 {
+		t.Fatalf("evidence/ entries = %d, want 2 (jsonl + idx)", len(evEnts))
+	}
+	for _, de := range evEnts {
+		if de.Name() != "hot-evidence-gen-1.jsonl" && de.Name() != "hot-evidence-gen-1.idx" {
+			t.Fatalf("unexpected file in evidence/: %s", de.Name())
+		}
+	}
+	// Verify ledger/ has no orphan or temp files.
+	for _, gone := range []string{".tmp-led", "orphan-ledger.json"} {
+		if _, err := os.Stat(filepath.Join(ledDir, gone)); err == nil {
+			t.Fatalf("leftover ledger file %s not cleaned", gone)
+		}
+	}
+	// Verify archive/run-reports/ cleaned orphan & temp, refreshed run-001, and preserved pre-archived run-archived.
+	for _, gone := range []string{"run-stale-orphan.md", ".tmp-rep"} {
+		if _, err := os.Stat(filepath.Join(rrDir, gone)); err == nil {
+			t.Fatalf("leftover run report %s not cleaned", gone)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(rrDir, "run-001.md")); err != nil || string(got) != "# Daily\nsynthetic report body\n" {
+		t.Fatalf("run-001.md = %q, %v", string(got), err)
+	}
+	if got, err := os.ReadFile(filepath.Join(rrDir, "run-archived.md")); err != nil || string(got) != "# Archived\nkept body\n" {
+		t.Fatalf("pre-existing archived run report damaged: %q, %v", string(got), err)
+	}
+
+	// Verify reopened state matches original state plus the out-of-band dirty recording.
+	re2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer re2.Close()
+	if !re2.SplitActive() {
+		t.Fatal("reopened store after clean migration is not split")
+	}
+	if re2.S.DirtyRecordings["rec-oob"] != "kb.changed:recap" {
+		t.Fatalf("rec-oob missing after split reopen: %+v", re2.S.DirtyRecordings)
+	}
+	if re2.S.Entries["entry-050"] == nil || len(re2.S.Entries["entry-050"].Evidence) == 0 {
+		t.Fatal("rich entries missing after split reopen")
+	}
+	if before.Entries != rep.Fingerprint.Entries || before.EntriesSHA256 != rep.Fingerprint.EntriesSHA256 {
+		t.Fatalf("entries fingerprint changed: before=%+v after=%+v", before, rep.Fingerprint)
+	}
+}
+
+func TestBackupStateForSplit_ReusesIdenticalAndPrunesStale(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(statePath, []byte(`{"version":2,"installed":"2026-03-01T00:00:00Z"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	first, err := backupStateForSplit(dir, splitTestNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Second call with unchanged state.json reuses the exact same backup path.
+	second, err := backupStateForSplit(dir, splitTestNow.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second != first {
+		t.Fatalf("expected identical backup reuse %s, got %s", first, second)
+	}
+	// Modify state.json; backupStateForSplit writes a new backup and deletes the old one (max 1 retained).
+	if err := os.WriteFile(statePath, []byte(`{"version":2,"installed":"2026-03-02T00:00:00Z","next_proposal":5}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	third, err := backupStateForSplit(dir, splitTestNow.Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third == first {
+		t.Fatalf("expected a new backup after state.json changed, still got %s", third)
+	}
+	baks, err := filepath.Glob(filepath.Join(dir, splitBackupPrefix+"*"))
+	if err != nil || len(baks) != 1 || baks[0] != third {
+		t.Fatalf("backups = %v, want single %s", baks, third)
+	}
+}
+
+func TestMigrateToSplit_ContextCancelAndConcurrentDirtyRecordings(t *testing.T) {
+	t.Run("context_cancel_before_swap", func(t *testing.T) {
+		dir := t.TempDir()
+		st := seedSplitStore(t, dir)
+		defer st.Close()
+		stateBefore := splitFileSum(t, filepath.Join(dir, "state.json"))
+		ctx, cancel := context.WithCancel(context.Background())
+
+		_, err := migrateSplit(t, st, SplitMigrateOptions{
+			Context: ctx,
+			AfterSidecarsHook: func() error {
+				cancel()
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if st.SplitActive() {
+			t.Fatal("cancelled migration left store split")
+		}
+		if splitFileSum(t, filepath.Join(dir, "state.json")) != stateBefore {
+			t.Fatal("cancelled migration modified state.json")
+		}
+		for _, f := range []string{SplitManifestName, splitPendingStateName, EvidenceDirName} {
+			if _, serr := os.Stat(filepath.Join(dir, f)); serr == nil {
+				t.Fatalf("cancelled migration left %s behind", f)
+			}
+		}
+	})
+
+	t.Run("concurrent_dirty_recordings_during_migration", func(t *testing.T) {
+		dir := t.TempDir()
+		st := seedSplitStore(t, dir)
+		defer st.Close()
+
+		stopCh := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				_ = st.MarkRecordingsDirtyDurable(map[string]string{
+					fmt.Sprintf("rec-conc-%02d", i): "kb.changed:minutes_updated",
+				})
+				select {
+				case <-stopCh:
+					return
+				case <-time.After(time.Millisecond):
+				}
+			}
+		}()
+
+		rep, err := migrateSplit(t, st, SplitMigrateOptions{
+			AfterSidecarsHook: func() error {
+				time.Sleep(10 * time.Millisecond)
+				return nil
+			},
+		})
+		close(stopCh)
+		wg.Wait()
+
+		if err != nil || !rep.Migrated || !st.SplitActive() {
+			t.Fatalf("migration with concurrent dirty recordings = %+v, %v", rep, err)
+		}
+		side := st.DirtyRecordingsSidecar()
+		if side["rec-001"] == "" || side["rec-conc-00"] == "" {
+			t.Fatalf("dirty recordings lost after concurrent migration: %+v", side)
+		}
+	})
 }
