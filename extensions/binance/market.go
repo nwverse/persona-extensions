@@ -204,15 +204,21 @@ type filter struct {
 }
 
 // refreshRules reads a market's exchangeInfo (spot: only symbols, as the full list is large).
+// A nil symbols list for spot fetches the whole exchangeInfo (used when a wildcard whitelist
+// may match any spot symbol); an empty non-nil list fetches nothing.
 func (m *market) refreshRules(ctx context.Context, c *client, mkt string, symbols []string, now time.Time) error {
 	var info exchangeInfo
 	var err error
 	switch mkt {
 	case marketSpot:
-		if len(symbols) == 0 {
+		switch {
+		case symbols == nil:
+			err = c.public(ctx, hostPublic, "/api/v3/exchangeInfo", nil, &info)
+		case len(symbols) == 0:
 			return nil
+		default:
+			info, err = fetchSpotExchangeInfo(ctx, c, symbols)
 		}
-		info, err = fetchSpotExchangeInfo(ctx, c, symbols)
 	case marketUSDM:
 		err = c.public(ctx, hostUSDM, "/fapi/v1/exchangeInfo", nil, &info)
 	case marketCoinM:
@@ -221,6 +227,12 @@ func (m *market) refreshRules(ctx context.Context, c *client, mkt string, symbol
 	if err != nil {
 		return err
 	}
+	m.storeRules(mkt, info, now)
+	return nil
+}
+
+// storeRules converts exchangeInfo into the per-symbol rule cache.
+func (m *market) storeRules(mkt string, info exchangeInfo, now time.Time) {
 	out := map[string]*symbolRules{}
 	for _, s := range info.Symbols {
 		r := &symbolRules{Market: mkt, Symbol: s.Symbol, Status: s.Status, Base: s.BaseAsset, Quote: s.QuoteAsset,
@@ -256,7 +268,6 @@ func (m *market) refreshRules(ctx context.Context, c *client, mkt string, symbol
 	m.mu.Lock()
 	m.rules[mkt], m.rulesAt[mkt] = out, now
 	m.mu.Unlock()
-	return nil
 }
 
 func fetchSpotExchangeInfo(ctx context.Context, c *client, symbols []string) (exchangeInfo, error) {

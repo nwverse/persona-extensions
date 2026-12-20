@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "binance",
   "name": "币安",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "icon": "assets/icon.png",
   "description": "查询币安现货、资金、理财、U 本位和币本位合约的余额、持仓、挂单和成交；默认在手机逐单确认后对白名单里的币对下限价或市价单、撤单，也支持纸面模拟盘以及默认关闭的免确认上限、U 本位调杠杆、同账户现货与 U 本位 USDT 划转和允许额外 Key 权限选项。没有提现、对外转账、借贷、修改保证金模式、条件单及批量单接口。API Key 须有读取和交易权限并绑定受信 IP。",
   "publisher": "nwverse",
@@ -169,12 +169,12 @@
         "title": "允许下单的币对",
         "items": {
           "type": "string",
-          "pattern": "^[A-Z0-9_]{4,24}$"
+          "pattern": "^(?:(?:spot|usdm|coinm):)?[A-Z0-9_*]{1,24}$"
         },
         "uniqueItems": true,
-        "maxItems": 50,
+        "maxItems": 200,
         "default": [],
-        "description": "例如 BTCUSDT、ETHUSDT、BTCUSD_PERP。留空表示一个都不允许。下单、免确认撤单和 U 本位调杠杆均受白名单约束。"
+        "description": "例如 BTCUSDT、ETHUSDT、BTCUSD_PERP。支持一个 * 通配符：*USDT 匹配所有以 USDT 结尾的币对，BTC* 匹配 BTC 开头；可用 spot:、usdm:、coinm: 前缀限定市场，如 usdm:*USDT 表示全部 U 本位 USDT 永续（含美股/商品永续）。单独的 * 必须带市场前缀。留空表示一个都不允许。下单、免确认撤单和 U 本位调杠杆均受白名单约束；通配只放开币对范围，单笔、日限、杠杆、偏离、滑点等风控照旧。"
       },
       "auto_confirm_max_usdt": {
         "type": "number",

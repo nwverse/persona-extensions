@@ -187,7 +187,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 			h.tryAgain()
 		}
 	case "alloff": // 全关 (scenesRow): the area's lights, switches and fans that are on, or the home's
-		msg, err := a.allOff(ctx, r.Values["area"])
+		msg, err := a.allOff(ctx, r)
 		if err != nil {
 			toast = err.Error()
 		} else {

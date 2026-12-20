@@ -48,6 +48,7 @@ type segment struct {
 	Scene, Reason string
 	Override      string
 	Recap         *digestNote
+	Source        string // provenance for native portal fields versus local derivations
 }
 
 func hashID(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }

@@ -5,6 +5,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -321,5 +322,84 @@ func TestGroupOwnText(t *testing.T) {
 	}
 	if QuotedIn("dm", body, "今天就合进去吧") {
 		t.Fatal("a direct chat has no quote blocks here")
+	}
+}
+
+func TestRecordingSpeakerAttributionGuardrails(t *testing.T) {
+	recOwner := OwnerOf(wire.KBOwner{
+		Name:    "Alex Mercer",
+		Aliases: []string{"Alex"},
+	}, nil)
+	minutesJSON := []byte(`{
+		"title": "Harbor Pipeline Release Sync",
+		"attendees": ["Alex Mercer", "Jordan Vale", "Speaker 1 (self)"]
+	}`)
+	rawLines := []norm.Line{
+		{N: 1, Body: "Attendees: Alex Mercer (self), Jordan Vale, Speaker 1 (self)"},
+		{N: 2, Body: "Point: Freeze Harbor Pipeline schema before staging tests (who: Alex Mercer)"},
+		{N: 3, Body: "Decision: Ship after canary checks pass (who: Alex)"},
+		{N: 4, Body: "Point: Keep rollback scripts alongside migrations (who: Speaker 1)"},
+		{N: 5, Body: "Point: Verify checksums on release artifacts (who: Speaker 1 (self))"},
+		{N: 6, Body: "Point: Prefer deterministic fixtures for nightly jobs (self)"},
+		{N: 7, Body: "Point: Pause legacy webhook retries (who: Jordan Vale)"},
+		{N: 8, Body: "Point: Jordan Vale quoted Alex (self) on staging order (who: Jordan Vale)"},
+		{N: 9, Body: "Point: Split build queue workers (who: Alex Mercer, Jordan Vale)"},
+		{N: 10, Body: "Point: Rotate staging tokens weekly (who: Alex, Jordan)"},
+		{N: 11, Body: "Point: Audit container layers (who: Alex Mercer / Jordan Vale)"},
+		{N: 12, Body: "Point: Review alert thresholds (who: Alex Mercer & Jordan Vale)"},
+		{N: 13, Body: "Point: Confirm backup schedule (who: Alex Mercer and Jordan Vale)"},
+		{N: 14, Body: "Point: Align release checklist (who: Alex Mercer (self), Jordan Vale)"},
+		{N: 15, Body: "Point: Unbracketed multi speaker note who: Alex, Jordan"},
+		{N: 16, Body: "Point: Unbracketed full multi speaker note who: Alex Mercer, Jordan Vale"},
+		{N: 17, Body: "Point: Check replica lag metrics (who: Unknown Speaker)"},
+		{N: 18, Body: "Point: Update cache eviction window"},
+		{N: 19, Body: "Point: Empty bracket speaker tag (who: )"},
+		{N: 20, Speaker: "Jordan Vale", Body: "Mentioned Alex (self) approved the rollout"},
+		{N: 21, Speaker: "Unknown Speaker", Body: "Quoted Alex (self) on rollback timing"},
+		{N: 22, Speaker: voice.AI, Body: "Assistant summary (self)"},
+		{N: 23, Speaker: voice.Ghost, Body: "Agent draft (who: Alex Mercer)"},
+		{N: 24, Body: "Alex Mercer (self), Jordan Vale: Combined discussion note"},
+	}
+
+	u := Unit{
+		Entity:  "recordings",
+		ID:      "rec-synth-guard-01",
+		Kind:    "meeting",
+		Members: []Person{{ID: "kb-jordan", Name: "Jordan Vale"}},
+		Minutes: minutesJSON,
+		Lines:   rawLines,
+	}
+	r := Resolve(u, recOwner)
+
+	// Verified self-attributed lines.
+	for _, n := range []int{2, 3, 4, 5, 6} {
+		if r.Who[n] != entry.WhoSelf || r.Why[n] != WhySelf || r.Authority[n] != entry.AuthDirectSelfStatement {
+			t.Errorf("line %d (%q): got who=%q why=%q auth=%q, want WhoSelf/WhySelf/AuthDirectSelfStatement",
+				n, rawLines[n-1].Body, r.Who[n], r.Why[n], r.Authority[n])
+		}
+	}
+
+	// Explicit third-party lines (including third-party quoting a "(self)" marker).
+	for _, n := range []int{7, 8, 20} {
+		if r.Who[n] != "person:kb-jordan" || r.Why[n] != WhyUnique || r.Authority[n] != entry.AuthReportedByOther {
+			t.Errorf("line %d (%q): got who=%q why=%q auth=%q, want person:kb-jordan/WhyUnique/AuthReportedByOther",
+				n, rawLines[n-1].Body, r.Who[n], r.Why[n], r.Authority[n])
+		}
+	}
+
+	// Attendee header, multi-speaker, unknown, and empty-who lines must stay unattributed (never WhoSelf).
+	for _, n := range []int{1, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 24} {
+		if r.Who[n] != "" || r.Authority[n] != entry.AuthReportedByOther {
+			t.Errorf("line %d (%q): got who=%q why=%q auth=%q, want empty who + AuthReportedByOther",
+				n, rawLines[n-1].Body, r.Who[n], r.Why[n], r.Authority[n])
+		}
+	}
+
+	// Non-person lines (AI / Ghost) must never become WhoSelf.
+	for _, n := range []int{22, 23} {
+		if r.Who[n] != "" || r.Why[n] != WhyNotPerson {
+			t.Errorf("line %d (%q): got who=%q why=%q auth=%q, want empty who + WhyNotPerson",
+				n, rawLines[n-1].Body, r.Who[n], r.Why[n], r.Authority[n])
+		}
 	}
 }

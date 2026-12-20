@@ -215,9 +215,16 @@ func (a *app) toolLimits(raw json.RawMessage) (string, error) {
 	}
 	env := a.env()
 	c := env.cfg
-	wl := make([]string, 0, len(c.allowed))
+	wl := make([]string, 0, len(c.allowed)+len(c.wl))
 	for s := range c.allowed {
 		wl = append(wl, s)
+	}
+	for _, e := range c.wl {
+		if e.market != "" {
+			wl = append(wl, e.market+":"+e.pattern)
+		} else {
+			wl = append(wl, e.pattern)
+		}
 	}
 	sort.Strings(wl)
 	var b strings.Builder

@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
@@ -377,8 +378,10 @@ func pureForward(body string) bool {
 
 // whoMark is a minutes line naming its speaker: "who: X", "（who：X）", "speaker: X", "发言人：X", "说话人: X".
 var (
-	whoBracketMark   = regexp.MustCompile(`(?i)[(（\[【]\s*(?:who|speaker|发言人|说话人)\s*[:：=]\s*([^)）\]】,，;；\n]{1,48})\s*[)）\]】]`)
+	whoBracketMark   = regexp.MustCompile(`(?i)[(（\[【]\s*(?:who|speaker|发言人|说话人)\s*[:：=]\s*((?:[^()（）\[\]【】\n]|[(（\[【][^()（）\[\]【】\n]+[)）\]】])+)\s*[)）\]】]`)
 	whoMark          = regexp.MustCompile(`(?i)(?:\bwho|\bspeaker|发言人|说话人)\s*[:：=]\s*([^\s,，;；)）\]】]{1,40})`)
+	multiSpeakerRe   = regexp.MustCompile(`(?i)[,，、;；/|&]|(?:\s+(?:\+|and)\s+)`)
+	whoFollowMultiRe = regexp.MustCompile(`(?i)^(?:\s+[A-Za-z0-9._-]{1,24})?\s*(?:[,，、;；/|&]\s*\S|(?:\+|and)\s+\S)`)
 	selfMarkerRe     = regexp.MustCompile(`(?i)[(（\[【]\s*(?:本人|self|me)\s*[)）\]】]`)
 	roleAnnotRe      = regexp.MustCompile(`(?i)[(（\[【]\s*(?:主持人|组织者|记录人|主讲人|host|organizer|moderator|presenter)\s*[)）\]】]`)
 	attendeeHeaderRe = regexp.MustCompile(`(?i)^\s*(?:参会人(?:员)?|出席人(?:员)?|与会人(?:员)?|attendees?|participants?)\s*[:：]\s*(.+)$`)
@@ -549,14 +552,34 @@ func isSelfSpeaker(name string, o Owner, localAliases []string) bool {
 	return false
 }
 
+func isMultiSpeaker(s string) bool {
+	parts := multiSpeakerRe.Split(s, -1)
+	nonEmpty := 0
+	for _, p := range parts {
+		if strings.TrimSpace(p) != "" {
+			nonEmpty++
+			if nonEmpty >= 2 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func extractWhoMark(body string) (string, bool) {
 	if m := whoBracketMark.FindStringSubmatch(body); m != nil {
-		if s := strings.TrimSpace(m[1]); s != "" {
+		if s := strings.TrimSpace(m[1]); s != "" && utf8.RuneCountInString(s) <= 96 {
 			return s, true
 		}
 	}
-	if m := whoMark.FindStringSubmatch(body); m != nil {
-		if s := strings.TrimSpace(m[1]); s != "" {
+	if idx := whoMark.FindStringSubmatchIndex(body); idx != nil {
+		if s := strings.TrimSpace(body[idx[2]:idx[3]]); s != "" {
+			if rest := body[idx[1]:]; whoFollowMultiRe.MatchString(rest) {
+				if end := strings.IndexAny(rest, "\n)）]】"); end >= 0 {
+					rest = rest[:end]
+				}
+				return strings.TrimSpace(s + rest), true
+			}
 			return s, true
 		}
 	}
@@ -617,6 +640,14 @@ func recording(u Unit, o Owner, set func(n int, who, why string, auth entry.Spea
 	srcLabel := recordingSourceLabel(u)
 
 	for _, l := range u.Lines {
+		if sp := strings.TrimSpace(l.Speaker); sp == voice.Ghost || sp == voice.AI {
+			auth := entry.AuthAutomatedDispatch
+			if sp == voice.AI {
+				auth = entry.AuthAIInferred
+			}
+			set(l.N, "", WhyNotPerson, auth, "")
+			continue
+		}
 		if whole {
 			set(l.N, entry.WhoSelf, WhySelf, entry.AuthDirectSelfStatement, "")
 			continue
@@ -625,11 +656,11 @@ func recording(u Unit, o Owner, set func(n int, who, why string, auth entry.Spea
 			set(l.N, "", WhyNone, entry.AuthReportedByOther, srcLabel)
 			continue
 		}
-		if hasSelfMarker(l.Speaker) || hasSelfMarker(l.Body) {
-			set(l.N, entry.WhoSelf, WhySelf, entry.AuthDirectSelfStatement, "")
-			continue
-		}
 		if rawName, ok := extractWhoMark(l.Body); ok {
+			if isMultiSpeaker(rawName) {
+				set(l.N, "", WhyNone, entry.AuthReportedByOther, strings.TrimSpace(rawName))
+				continue
+			}
 			cleanName, markedSelf := stripSelfMarker(rawName)
 			if markedSelf || isSelfSpeaker(cleanName, o, selfAliases) {
 				set(l.N, entry.WhoSelf, WhySelf, entry.AuthDirectSelfStatement, "")
@@ -646,6 +677,10 @@ func recording(u Unit, o Owner, set func(n int, who, why string, auth entry.Spea
 			continue
 		}
 		if sp := strings.TrimSpace(l.Speaker); sp != "" {
+			if isMultiSpeaker(sp) {
+				set(l.N, "", WhyNone, entry.AuthReportedByOther, sp)
+				continue
+			}
 			cleanSp, markedSelf := stripSelfMarker(sp)
 			if markedSelf || isSelfSpeaker(cleanSp, o, selfAliases) {
 				set(l.N, entry.WhoSelf, WhySelf, entry.AuthDirectSelfStatement, "")
@@ -654,22 +689,35 @@ func recording(u Unit, o Owner, set func(n int, who, why string, auth entry.Spea
 			switch ids := idx.find(cleanSp); {
 			case len(ids) == 1:
 				set(l.N, PersonRef(ids[0]), WhyUnique, entry.AuthReportedByOther, firstNonEmpty(namesByID[ids[0]], cleanSp))
-				continue
 			case len(ids) > 1:
 				set(l.N, "", WhyAmbiguous, entry.AuthReportedByOther, cleanSp)
-				continue
+			default:
+				set(l.N, "", WhyNone, entry.AuthReportedByOther, cleanSp)
 			}
+			continue
 		}
 		if pre := leadingSpeakerPrefix(l.Body); pre != "" {
+			if isMultiSpeaker(pre) {
+				set(l.N, "", WhyNone, entry.AuthReportedByOther, pre)
+				continue
+			}
 			cleanPre, markedSelf := stripSelfMarker(pre)
 			if markedSelf || isSelfSpeaker(cleanPre, o, selfAliases) {
 				set(l.N, entry.WhoSelf, WhySelf, entry.AuthDirectSelfStatement, "")
 				continue
 			}
-			if ids := idx.find(cleanPre); len(ids) == 1 {
+			switch ids := idx.find(cleanPre); {
+			case len(ids) == 1:
 				set(l.N, PersonRef(ids[0]), WhyUnique, entry.AuthReportedByOther, firstNonEmpty(namesByID[ids[0]], cleanPre))
 				continue
+			case len(ids) > 1:
+				set(l.N, "", WhyAmbiguous, entry.AuthReportedByOther, cleanPre)
+				continue
 			}
+		}
+		if hasSelfMarker(l.Body) {
+			set(l.N, entry.WhoSelf, WhySelf, entry.AuthDirectSelfStatement, "")
+			continue
 		}
 		set(l.N, "", WhyNone, entry.AuthReportedByOther, srcLabel)
 	}

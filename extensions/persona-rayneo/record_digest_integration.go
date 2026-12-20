@@ -28,6 +28,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -785,18 +786,21 @@ func (s *importer) recordDigestEnable() (bool, string) {
 		return false, s.recordDigestFaultText()
 	}
 	s.recordDigestObserveAndFeed()
-	if !s.digest.enabled.Load() || s.digest.fault {
+	s.digest.Lock()
+	active := s.digest.enabled.Load() && !s.digest.fault
+	s.digest.Unlock()
+	if !active {
 		return false, s.recordDigestFaultText()
 	}
 	return true, "已开启整份记录摘要；仅分析此后新观察到或变更的片段，同意前记录不会发送。"
 }
 
 // recordDigestEnsure initializes if needed and refreshes observations/feeds.
-func (s *importer) recordDigestEnsure() bool {
+func (s *importer) recordDigestEnsure(poll *digestPoll, allowed map[string]bool) bool {
 	if !s.recordDigestEnsureNoObserve(false) {
 		return false
 	}
-	s.recordDigestObserveAndFeed()
+	s.recordDigestObserveForPoll(poll, allowed)
 	rt := &s.digest
 	rt.Lock()
 	defer rt.Unlock()
@@ -824,6 +828,10 @@ func (s *importer) recordDigestSaveLedgerLocked() error {
 // is retained so replay cannot look newly observed. Capacity exhaustion fails
 // closed instead of evicting history.
 func (s *importer) recordDigestObserveAndFeed() {
+	s.recordDigestObserveForPoll(nil, nil)
+}
+
+func (s *importer) recordDigestObserveForPoll(poll *digestPoll, allowed map[string]bool) {
 	rt := &s.digest
 	rt.obs.Lock()
 	defer rt.obs.Unlock()
@@ -870,6 +878,9 @@ func (s *importer) recordDigestObserveAndFeed() {
 	slices.Sort(committedKeys)
 	for _, id := range committedKeys {
 		lines := scan.Committed[id]
+		if poll != nil && !scan.Pending[id] && poll.allows(id, lines, s.portal.since) {
+			allowed[id] = true
+		}
 		rec := next.Records[id]
 		if rec == nil {
 			rec = &recordDigestLedgerRecord{
@@ -1066,6 +1077,11 @@ func recordDigestFullPrivacy(lines []digestLine) ([]recordModelPrepared, recordD
 	if err != nil {
 		return nil, recordDigestInspection{}, false
 	}
+	// A later repetition may have no credential cue of its own. Recheck the
+	// entire redacted stream, including repetitions spanning adjacent clips.
+	if recordDigestHasResidual(prepared, secrets) {
+		return nil, recordDigestInspection{}, false
+	}
 	in := recordDigestInspection{
 		Forbidden: forbidden,
 		Secrets:   append([]string(nil), secrets...),
@@ -1074,9 +1090,39 @@ func recordDigestFullPrivacy(lines []digestLine) ([]recordModelPrepared, recordD
 	return prepared, in, true
 }
 
+func recordDigestHasResidual(prepared []recordModelPrepared, secrets []string) bool {
+	if len(secrets) == 0 {
+		return false
+	}
+	var text strings.Builder
+	for _, item := range prepared {
+		text.WriteString(item.text)
+	}
+	return recordDigestTextHasNeedle(text.String(), secrets)
+}
+
+func recordDigestFold(text string) string {
+	if normalized := recordModelNumericVariant(text); normalized != "" {
+		text = normalized
+	}
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || unicode.IsPunct(r) {
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, text)
+}
+
 func recordDigestTextHasNeedle(text string, needles []string) bool {
+	if len(needles) == 0 {
+		return false
+	}
+	folded := recordDigestFold(text)
 	for _, n := range needles {
 		if n != "" && strings.Contains(text, n) {
+			return true
+		}
+		if key := recordDigestFold(n); key != "" && strings.Contains(folded, key) {
 			return true
 		}
 	}
@@ -1201,6 +1247,15 @@ func (s *importer) recordDigestInspectRecordLocked(recordKey string) (recordDige
 	}
 	if len(in.Eligible) == 0 {
 		return recordDigestInspection{}, false
+	}
+	// Removing pre-consent clips can bring separated fragments together.
+	// Inspect the exact outgoing order with the full record's known values.
+	// A new redaction would also invalidate the selected display evidence.
+	if len(in.ModelLines) < len(full) {
+		final, _, _, forbidden, err := recordModelPrepareLines(in.ModelLines)
+		if err != nil || len(forbidden) != 0 || recordDigestHasResidual(final, in.Secrets) {
+			return recordDigestInspection{}, false
+		}
 	}
 	return in, true
 }
@@ -1382,11 +1437,48 @@ func (s *importer) recordDigestMonotonicCard(recordKey string, card wire.Connect
 	return s.recordDigestMonotonicCardLocked(recordKey, card, now)
 }
 
+// A digest covers a whole session, so even an uncited clip can disqualify it.
+type digestPoll struct {
+	at                     time.Time
+	window                 gatewayWindow
+	quarantined, oversized map[string]bool
+}
+
+func (p *digestPoll) allows(id string, lines []digestLine, since int64) bool {
+	if p == nil || p.quarantined[id] || p.oversized[id] || len(lines) == 0 || p.window.From <= 0 || since <= 0 {
+		return false
+	}
+	for _, l := range lines {
+		if l.At < max(since, p.window.From) || l.End > p.window.To {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *importer) digestDeliveryPoll() (*digestPoll, int64, string) {
+	if !s.contextEnabled() {
+		return nil, 0, ""
+	}
+	f := &s.context
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	p := f.digestPoll
+	if p == nil || f.index.Rebuilding || f.index.Since != s.portal.since || f.epoch <= 0 || !hexKey.MatchString(f.consent) {
+		return nil, 0, ""
+	}
+	st, ok := s.loadHealth()
+	if !ok || st.Blocked || st.Failures != 0 || !st.Next.IsZero() || st.Last.IsZero() || !st.Last.Equal(p.at) {
+		return nil, 0, ""
+	}
+	return p, f.epoch, f.consent
+}
+
 // recordDigestInboxAuthorized verifies that every line in the digest display
 // snapshot is currently authorized by the active tagged release/context
 // stamp, not merely present in the ledger. This blocks paused/resumed epochs
 // from re-delivering pre-resume content as inbox cards.
-func (s *importer) recordDigestInboxAuthorized(in recordDigestDisplayInput, epoch int64, consent string) bool {
+func (s *importer) recordDigestInboxAuthorized(in recordDigestDisplayInput, poll *digestPoll, epoch int64, consent string) bool {
 	if epoch <= 0 || consent == "" || len(in.Lines) == 0 || !hexKey.MatchString(in.RecordKey) {
 		return false
 	}
@@ -1395,7 +1487,7 @@ func (s *importer) recordDigestInboxAuthorized(in recordDigestDisplayInput, epoc
 		return false
 	}
 	r, found, err := loadGatewayRecord(base+".json", in.RecordKey)
-	if err != nil || !found {
+	if err != nil || !found || !poll.allows(in.RecordKey, recordDigestLinesFromGatewayRecord(r), s.portal.since) {
 		return false
 	}
 	for _, l := range in.Lines {
@@ -1445,20 +1537,12 @@ func (s *importer) recordDigestAppendInbox(out wire.ConnectorCollectResult, now 
 	}
 	rt.Unlock()
 
-	canDeliver := s.contextEnabled()
-	var epoch int64
-	var consent string
-	if canDeliver {
-		epoch, consent = s.contextStamp()
-		if epoch <= 0 || consent == "" {
-			canDeliver = false
-		}
-	}
+	poll, epoch, consent := s.digestDeliveryPoll()
 	var cards []wire.ConnectorInboxThing
 	emitted := map[string]bool{}
-	if canDeliver {
+	if poll != nil {
 		for _, in := range inputs {
-			if emitted[in.RecordKey] || !s.recordDigestInboxAuthorized(in, epoch, consent) {
+			if emitted[in.RecordKey] || !s.recordDigestInboxAuthorized(in, poll, epoch, consent) {
 				continue
 			}
 			card, ok := recordDigestBuildCard(in.RecordKey, in.Digest, in.Lines, s.cfg.Triage)
@@ -1486,6 +1570,9 @@ func (s *importer) recordDigestAppendInbox(out wire.ConnectorCollectResult, now 
 		}
 		seen[row.Thread] = true
 		keep = append(keep, row)
+	}
+	if current, _, _ := s.digestDeliveryPoll(); current != poll {
+		cards = nil
 	}
 	for _, c := range cards {
 		if seen[c.Thread] {
@@ -1690,6 +1777,10 @@ func recordDigestAuditAnalyze(ctx context.Context, h hub, recordID string, lines
 }
 
 func (s *importer) recordDigestRunOnce(ctx context.Context, modelHub hub) (bool, string) {
+	return s.recordDigestRunScoped(ctx, modelHub, nil)
+}
+
+func (s *importer) recordDigestRunScoped(ctx context.Context, modelHub hub, poll *digestPoll) (bool, string) {
 	rt := &s.digest
 	rt.Lock()
 	fault := rt.fault
@@ -1707,7 +1798,11 @@ func (s *importer) recordDigestRunOnce(ctx context.Context, modelHub hub) (bool,
 	if !s.recordDigestBaseReady() {
 		return false, "官方智记导入未开启，整份记录摘要当前不可用。"
 	}
-	if !s.recordDigestEnsure() {
+	var allowed map[string]bool
+	if poll != nil {
+		allowed = make(map[string]bool)
+	}
+	if !s.recordDigestEnsure(poll, allowed) {
 		return false, s.recordDigestFaultText()
 	}
 	if !s.models || modelHub == nil {
@@ -1736,7 +1831,7 @@ func (s *importer) recordDigestRunOnce(ctx context.Context, modelHub hub) (bool,
 	}
 	store = rt.store
 	gen = rt.generation
-	claim, ok, err := store.Claim()
+	claim, ok, err := store.claimAllowed(allowed)
 	if err != nil {
 		rt.Unlock()
 		rt.commitMu.Unlock()
@@ -1867,7 +1962,7 @@ func (s *importer) recordDigestFaultText() string {
 	return "摘要状态尚未就绪，已保持关闭显示；未调用模型。"
 }
 
-func (s *importer) recordDigestRunAfterSync(ctx context.Context, h *ext.Hub) bool {
+func (s *importer) recordDigestRunAfterSync(ctx context.Context, h *ext.Hub, batch gatewayBatch) bool {
 	if !s.recordDigestConfigured() {
 		return false
 	}
@@ -1889,7 +1984,9 @@ func (s *importer) recordDigestRunAfterSync(ctx context.Context, h *ext.Hub) boo
 	} else {
 		modelHub = s.host
 	}
-	ok, _ := s.recordDigestRunOnce(ctx, modelHub)
+	// gatewayRun holds the single writer lock through the scan and claim.
+	poll := &digestPoll{window: batch.window, quarantined: batch.quarantined, oversized: batch.oversized}
+	ok, _ := s.recordDigestRunScoped(ctx, modelHub, poll)
 	return ok
 }
 
@@ -2013,10 +2110,12 @@ func (s *importer) recordDigestTrialAction(ctx context.Context, r *ext.UIRequest
 		if !prepOK {
 			return &wire.ActionResult{Toast: "历史试用摘要为空或未通过隐私检查，未显示。"}, nil
 		}
-		for _, l := range lines {
+		for i, l := range lines {
 			if !privacy.Forbidden[l.ID] {
 				privacy.Safe = append(privacy.Safe, l)
 			}
+			l.Text = prepared[i].text
+			privacy.ModelLines = append(privacy.ModelLines, l)
 		}
 		payload, encErr := recordModelRecordPayload(prepared)
 		if encErr != nil || len(payload) > recordDigestTrialMaxBytes {
@@ -2031,7 +2130,7 @@ func (s *importer) recordDigestTrialAction(ctx context.Context, r *ext.UIRequest
 			runCtx, cancel = context.WithTimeout(ctx, recordDigestTrialTimeout)
 			defer cancel()
 		}
-		digest, aerr := analyzeRecord(runCtx, lines, newRecordDigestCall(modelHub))
+		digest, aerr := analyzeRecord(runCtx, privacy.ModelLines, newRecordDigestCall(modelHub))
 		if aerr != nil {
 			return &wire.ActionResult{Toast: "历史试用未生成可用摘要，未保存任何内容。"}, nil
 		}

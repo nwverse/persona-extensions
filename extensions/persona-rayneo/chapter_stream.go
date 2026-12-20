@@ -61,6 +61,9 @@ func episodeHeader(v *wire.View, g segment, z *time.Location, st readerState, wa
 		{Type: "text", Style: "title", Key: "episode-title", Text: short(g.headline(), wire.TitleMost)},
 		{Type: "text", Style: "secondary", Key: "episode-meta", Text: metadata(g, z)},
 	}}
+	if g.Source != "" {
+		head.Items = append(head.Items, wire.Component{Type: "text", Style: "secondary", Key: "episode-source", Text: g.Source + " 完整原文入口见“逐句原文”。"})
+	}
 	if g.Reason != "" {
 		head.Items = append(head.Items, wire.Component{Type: "text", Style: "secondary", Key: "episode-scene", Text: g.Reason})
 	}

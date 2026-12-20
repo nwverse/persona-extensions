@@ -77,6 +77,7 @@ func (s *importer) initialize(_ context.Context, in *ext.Init, host *ext.Hub) (m
 	if err := s.startOfficial(time.Now()); err != nil {
 		return nil, err
 	}
+	s.recordDigestStart()
 	return nil, nil
 }
 
@@ -139,6 +140,9 @@ func (s *importer) render(_ context.Context, r *ext.UIRequest) (*wire.View, erro
 		sections[0].Title = "设备转写"
 		sections = append([]wire.Section{s.gatewaySection(r)}, sections...)
 	}
+	if section, ok := s.recordDigestSection(r); ok {
+		sections = append(sections, section)
+	}
 	if len(controls) > 0 {
 		sections = append(sections, wire.Section{Items: controls})
 	}
@@ -148,6 +152,8 @@ func (s *importer) render(_ context.Context, r *ext.UIRequest) (*wire.View, erro
 
 func (s *importer) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult, error) {
 	switch {
+	case strings.HasPrefix(r.Action, "record_digest_"):
+		return s.recordDigestAction(ctx, r)
 	case r.Action == "gateway_check" || r.Action == "gateway_sync":
 		return s.gatewayAction(ctx, r)
 	case r.Action == "gateway_preview":
