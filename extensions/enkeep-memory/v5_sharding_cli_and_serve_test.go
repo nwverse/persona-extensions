@@ -225,7 +225,7 @@ func TestV5Sharding_ReadOnlyCLIsZeroWriteAndDigestEquivalence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	auditV2, _, err := runExitAuditWithProbe(exitAuditOptions{
+	auditV2, _, err := runExitAuditWithProbe(exitAuditOpts{
 		State:         dir,
 		Today:         "2026-12-10",
 		Lang:          "en",
@@ -275,7 +275,7 @@ func TestV5Sharding_ReadOnlyCLIsZeroWriteAndDigestEquivalence(t *testing.T) {
 	if err := exitAuditCmd([]string{"-state", dir, "-today", "2026-12-10", "-lang", "en", "-list", memsrc.StandingProfileLegacy, "-resident-bytes", "4096"}); err != nil {
 		t.Fatalf("exit-audit on v5 failed: %v", err)
 	}
-	auditV5, _, err := runExitAuditWithProbe(exitAuditOptions{
+	auditV5, _, err := runExitAuditWithProbe(exitAuditOpts{
 		State:         dir,
 		Today:         "2026-12-10",
 		Lang:          "en",
@@ -521,7 +521,7 @@ func TestV5Sharding_ServeSelfCardWriteAndLedgerEquivalence(t *testing.T) {
 		"ent-self-lang": {
 			ID:         "ent-self-lang",
 			Facet:      entry.Persona,
-			Kind:       entry.KindFact,
+			Kind:       entry.KindState,
 			Grain:      entry.Action,
 			Status:     entry.Stable,
 			Origin:     entry.SelfReport,
@@ -536,8 +536,8 @@ func TestV5Sharding_ServeSelfCardWriteAndLedgerEquivalence(t *testing.T) {
 			Count:      2,
 			ActiveDays: []string{"2026-12-01", "2026-12-10"},
 			Evidence: []entry.Evidence{
-				{Ref: "chat/room-1", Day: "2026-12-01", Source: entry.SrcChat, Who: entry.WhoSelf, Authority: entry.AuthDirectSelf, Quote: "Preferred language for technical notes is Esperanto"},
-				{Ref: "chat/room-2", Day: "2026-12-10", Source: entry.SrcChat, Who: entry.WhoSelf, Authority: entry.AuthDirectSelf, Quote: "Confirmed Esperanto as primary working language"},
+				{Ref: "chat/room-1", Day: "2026-12-01", Source: entry.SrcChat, Who: entry.WhoSelf, Authority: entry.AuthDirectSelfStatement, Quote: "Preferred language for technical notes is Esperanto"},
+				{Ref: "chat/room-2", Day: "2026-12-10", Source: entry.SrcChat, Who: entry.WhoSelf, Authority: entry.AuthDirectSelfStatement, Quote: "Confirmed Esperanto as primary working language"},
 			},
 		},
 		// Tools oneShot entry (Pitfall + Fix stripped in serve mode) with ActiveDays-only day 2026-12-03.
@@ -658,7 +658,7 @@ func TestV5Sharding_ServeSelfCardWriteAndLedgerEquivalence(t *testing.T) {
 	// Capture full non-lazy SelfCard and ledger.HydrateFromEntry baselines before migrating to v5.
 	fullSelfInputs := selfCardSlotInputsFromStateWithSharedClaims(st.S, dir, "2026-12-10", sharedClaimsInput{}, nil)
 	fullSelfCard := memsrc.BuildSelfCard(fullSelfInputs, "en")
-	fullRule := &ledger.LedgerRule{ID: "lr-synth-01", Status: ledger.StatusCandidate}
+	fullRule := &ledger.LedgerRule{ID: "lr-synth-01", Status: ledger.StatusProposed}
 	ledger.HydrateFromEntry(fullRule, st.S, st.S.Entries["ent-mem-keep"])
 
 	if _, err := st.MigrateToSplit(store.SplitMigrateOptions{}); err != nil {
@@ -703,7 +703,7 @@ func TestV5Sharding_ServeSelfCardWriteAndLedgerEquivalence(t *testing.T) {
 	if snap.Entries["ent-mem-keep"].ObservedUserWeeks != nil || snap.Entries["ent-mem-keep"].ObservedSceneTypes != nil {
 		t.Fatalf("expected ent-mem-keep Observed* stripped in serve projection")
 	}
-	lazyRule := &ledger.LedgerRule{ID: "lr-synth-01", Status: ledger.StatusCandidate}
+	lazyRule := &ledger.LedgerRule{ID: "lr-synth-01", Status: ledger.StatusProposed}
 	ledger.HydrateFromEntry(lazyRule, snap, snap.Entries["ent-mem-keep"])
 	if !slices.Equal(lazyRule.HydratedWeeks, fullRule.HydratedWeeks) || !slices.Equal(lazyRule.HydratedSceneTypes, fullRule.HydratedSceneTypes) {
 		t.Fatalf("ledger.HydrateFromEntry mismatch on slimmed Observed*: lazy=(%v,%v) full=(%v,%v)",

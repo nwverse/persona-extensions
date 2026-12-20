@@ -1277,9 +1277,9 @@ func TestV5EntrySharding_PrevManifestCrashRecoveryAndUpgradeIsolation(t *testing
 			})
 		}
 		if v4.S.SeenSessions == nil {
-			v4.S.SeenSessions = map[string]string{}
+			v4.S.SeenSessions = map[string]*SeenSession{}
 		}
-		v4.S.SeenSessions["chat/dirty-uncommitted"] = "2026-12-10"
+		v4.S.SeenSessions["chat/dirty-uncommitted"] = &SeenSession{Title: "dirty", Updated: now}
 		if v4.S.DirtyRecordings == nil {
 			v4.S.DirtyRecordings = map[string]string{}
 		}
@@ -1554,7 +1554,7 @@ func TestV5ServeLazy_LiveDeltaRestoreOverlayHydratesNonLiveEntry(t *testing.T) {
 		ObservedSceneTypes: []string{"assistant_chat"},
 		Verdicts:           []entry.Verdict{{Mark: "wrong", By: "user", At: "2026-12-09T10:00:00Z", Note: "temporary hide"}},
 		MemberSummary: &entry.MemberSummary{
-			Overview: &entry.MemberOverviewSummary{MemberCount: 1, CoveredIDs: []string{"ent-beta"}},
+			Overview: &entry.MemberOverviewSummary{HasUserConfirmed: true, CorrDays: []string{"2026-12-01"}},
 		},
 		Evidence: []entry.Evidence{
 			{Ref: "chat/room-1", Day: "2026-12-01", Source: entry.SrcChat, Who: entry.WhoSelf, Quote: "keep releases small"},
@@ -1608,7 +1608,7 @@ func TestV5ServeLazy_LiveDeltaRestoreOverlayHydratesNonLiveEntry(t *testing.T) {
 		restored.Exception != "Emergency security hotfixes" {
 		t.Fatalf("LiveDeltaRestore overlay lost stripped non-live fields: %+v", restored)
 	}
-	if ms := overlay.MemberSummaryOf(restored); ms == nil || ms.Overview == nil || len(ms.Overview.CoveredIDs) != 1 {
+	if ms := overlay.MemberSummaryOf(restored); ms == nil || ms.Overview == nil || !ms.Overview.HasUserConfirmed || len(ms.Overview.CorrDays) != 1 {
 		t.Fatalf("LiveDeltaRestore overlay lost MemberSummary: %+v", ms)
 	}
 	if days := overlay.EntryActiveDays(restored); len(days) != 3 {
