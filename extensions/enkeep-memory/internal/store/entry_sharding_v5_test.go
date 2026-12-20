@@ -2026,13 +2026,22 @@ func TestV5EntrySharding_FirstCrossVersionSaveRollbackAndServeRebind(t *testing.
 		t.Fatalf("expected nil v5 sidecars on v4 open")
 	}
 
-	// Dirty both a ledger domain (Runs) and an entry before the first cross-version Save().
+	// Dirty both an eager ledger (Runs), a lazy ledger (Rejections), and an entry before the first cross-version Save().
 	serve.Lock()
-	releaseRuns, err := serve.AcquireLedger(LedgerDomainRuns)
+	releaseRej, err := serve.AcquireLedger(LedgerDomainRejections)
 	if err != nil {
 		serve.Unlock()
-		t.Fatalf("AcquireLedger(Runs): %v", err)
+		t.Fatalf("AcquireLedger(Rejections): %v", err)
 	}
+	serve.S.Rejections = append(serve.S.Rejections, Rejection{
+		Key:   "rej-cross-version",
+		Class: "workflow",
+		Code:  "synthetic",
+		Claim: "Synthetic rejection row",
+		Day:   "2026-12-10",
+	})
+	serve.MarkLedgerDirty(LedgerDomainRejections)
+	releaseRej()
 	serve.S.Runs = append(serve.S.Runs, &Run{
 		ID:      "run-cross-version-test",
 		Kind:    "daily",
@@ -2041,8 +2050,6 @@ func TestV5EntrySharding_FirstCrossVersionSaveRollbackAndServeRebind(t *testing.
 		Counts:  map[string]int{"entries": 2},
 		Report:  "Synthetic cross-version run report",
 	})
-	serve.MarkLedgerDirty(LedgerDomainRuns)
-	releaseRuns()
 	serve.MutateEntry("ent-alpha").Text = "Prefer focused commits across Orchard repositories"
 
 	// (a) Fail before manifest write: every pre-existing v4 ledger/* and split-manifest.json stays untouched.
