@@ -195,15 +195,15 @@ func (c *compiler) claimsEntryPrechecked(e *entry.Entry, today string) compilerC
 	ce, ok := c.claimsCache[e]
 	if !ok {
 		base := c.o.ClaimsBase
-		if c.s != nil && c.s.HasLazyEvidence() {
+		if c.st != nil && c.st.HasLazyEvidence() {
 			if base.EntryEvidence == nil {
-				base.EntryEvidence = c.s.EntryEvidence
+				base.EntryEvidence = c.st.EntryEvidence
 			}
 			if base.EntrySelfFact == nil {
-				base.EntrySelfFact = c.s.EntrySelfFact
+				base.EntrySelfFact = c.st.EntrySelfFact
 			}
 			if base.EntryEvidenceCount == nil {
-				base.EntryEvidenceCount = c.s.EntryEvidenceCount
+				base.EntryEvidenceCount = c.st.EntryEvidenceCount
 			}
 		}
 		ce.rr = exitline.ReadingFromEntriesResolved(c.claimsSource(), e.ID, []*entry.Entry{e}, base)
