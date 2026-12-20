@@ -1428,7 +1428,9 @@ func TestLoadReadOnlyLedgers_ConcurrentSharedBaseNoRaceAndGraphInit(t *testing.T
 	st.Now = func() time.Time { return now }
 	st.Lock()
 	seedLazySplitSyntheticState(st)
-	st.S.SeenSessions["disk-sess-1"] = &SeenSession{SessionClass: "agent", Last: "2026-12-10"}
+	st.S.SeenSessions = map[string]*SeenSession{
+		"disk-sess-1": {SessionClass: "agent", Last: "2026-12-10"},
+	}
 	st.S.Admitted["2026-12-10"] = []string{"disk-unit-1"}
 	st.S.Graph = &Graph{} // empty graph on disk to verify Graph.init() on read-only decode
 	if err := st.Save(); err != nil {
