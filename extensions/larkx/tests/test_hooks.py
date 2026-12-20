@@ -28,7 +28,11 @@ from larkx_persona.store import Store  # noqa: E402
 from larkx_persona.wire import RpcError  # noqa: E402
 
 URL = "https://hooks.example.com/larkx?token=t0ken"
-PROXY = {"HTTPS_PROXY": "http://127.0.0.1:3128"}
+# The sandbox's environment (sandbox.ProxyEnv): every proxy variable on its own loopback, NO_PROXY set empty.
+PROXY = {k: "http://127.0.0.1:3128" for k in hooks.PROXY_VARIABLES} | {"NO_PROXY": "", "no_proxy": ""}
+# A proxy set on the host, outside the sandbox.
+HOST_PROXY = {"HTTP_PROXY": "http://proxy.example.com:3128", "HTTPS_PROXY": "http://proxy.example.com:3128",
+              "NO_PROXY": "localhost,127.0.0.1,::1"}
 
 
 class Poster:
@@ -92,10 +96,42 @@ class AddressTest(unittest.TestCase):
 
     def test_the_sandbox_reaches_this_machine_by_name(self):
         self.assertEqual(dial_url("http://127.0.0.1:8080/hook?a=1", PROXY), "http://host.persona.internal:8080/hook?a=1")
-        self.assertEqual(dial_url("http://localhost/hook", {"http_proxy": "x"}), "http://host.persona.internal/hook")
+        self.assertEqual(dial_url("http://localhost/hook", {"http_proxy": "http://127.0.0.1:3128", "no_proxy": ""}),
+                         "http://host.persona.internal/hook")
+        # macOS: the hub's proxy on loopback with the extension's credential.
+        mac = {"HTTP_PROXY": "http://ext:cred@127.0.0.1:52100", "NO_PROXY": ""}
+        self.assertEqual(dial_url("http://[::1]:9/", mac), "http://host.persona.internal:9/")
         self.assertEqual(dial_url("http://[::1]:9/", PROXY), "http://host.persona.internal:9/")
         self.assertEqual(dial_url("http://127.0.0.1:8080/hook", {}), "http://127.0.0.1:8080/hook")
         self.assertEqual(dial_url(URL, PROXY), URL)
+        self.assertEqual(dial_url("https://127.0.0.1:8443/hook", PROXY), "https://127.0.0.1:8443/hook")
+
+    def test_a_proxy_on_the_host_keeps_the_address(self):
+        url = "http://127.0.0.1:18741/command"
+        for env in (HOST_PROXY,
+                    {"HTTPS_PROXY": "http://proxy.example.com:3128"},
+                    {"HTTP_PROXY": "http://proxy.example.com:3128", "NO_PROXY": ""},
+                    {"HTTP_PROXY": "http://127.0.0.1:7890", "NO_PROXY": "localhost,127.0.0.1"},
+                    {"http_proxy": "http://127.0.0.1:7890", "https_proxy": "http://127.0.0.1:7890"},
+                    {"HTTP_PROXY": "http://127.0.0.1:3128", "HTTPS_PROXY": "http://proxy.example.com:3128",
+                     "NO_PROXY": ""}):
+            self.assertFalse(hooks.sandboxed(env), env)
+            self.assertEqual(dial_url(url, env), url, env)
+        self.assertTrue(hooks.sandboxed(PROXY))
+        self.assertFalse(hooks.sandboxed({"NO_PROXY": ""}))
+
+    def test_the_sandbox_name_stays_as_it_is(self):
+        url = "http://host.persona.internal:18741/command"
+        for env in (PROXY, HOST_PROXY, {}):
+            self.assertEqual(dial_url(url, env), url)
+
+    def test_this_machine_is_dialled_directly_outside_the_sandbox(self):
+        for env in (HOST_PROXY, {"HTTP_PROXY": "http://127.0.0.1:7890"}, {}):
+            self.assertIs(hooks.opener("http://127.0.0.1:18741/command", env), hooks._DIRECT, env)
+            self.assertIs(hooks.opener("http://localhost/x", env), hooks._DIRECT, env)
+        self.assertIs(hooks.opener("http://host.persona.internal:18741/command", PROXY), hooks._OPENER)
+        self.assertIs(hooks.opener("https://127.0.0.1:8443/x", PROXY), hooks._OPENER)
+        self.assertIs(hooks.opener(URL, HOST_PROXY), hooks._OPENER)
 
     def test_settings_that_cannot_work_say_why(self):
         self.assertFalse(make((), "").enabled)
@@ -175,6 +211,12 @@ class DeliveryTest(unittest.TestCase):
         h.deliver(self.PAYLOAD)
         self.assertEqual(poster.calls[0]["url"], "http://host.persona.internal:8080/hook")
 
+    def test_a_loopback_address_behind_a_proxy_on_the_host(self):
+        poster = Poster(200)
+        h = Hooks(("/todo",), "http://127.0.0.1:18741/command", post=poster, sleep=lambda s: None, environ=HOST_PROXY)
+        h.deliver(self.PAYLOAD)
+        self.assertEqual(poster.calls[0]["url"], "http://127.0.0.1:18741/command")
+
     def test_the_delivery_id_is_stable(self):
         self.assertEqual(delivery_id("m1"), delivery_id("m1"))
         self.assertNotEqual(delivery_id("m1"), delivery_id("m2"))
@@ -224,6 +266,14 @@ class HttpTest(unittest.TestCase):
         Receiver.status = 302
         self.assertEqual(post_json(self.url, b"{}", {}, 5), 302)
         self.assertEqual([p for p, _, _ in Receiver.got], ["/hook"])
+
+    def test_a_proxy_on_the_host_is_not_used_for_this_machine(self):
+        # A proxy that cannot be reached, and no NO_PROXY for this machine: the post still goes straight to it.
+        dead = "http://127.0.0.1:9"
+        with mock.patch.dict(os.environ, {"HTTP_PROXY": dead, "http_proxy": dead}):
+            for k in hooks.NO_PROXY_VARIABLES:
+                os.environ.pop(k, None)
+            self.assertEqual(post_json(self.url, b"{}", {}, 5), 200)
 
     def test_a_whole_delivery(self):
         h = Hooks(("/todo",), self.url, secret="k", sleep=lambda s: None)
@@ -558,6 +608,11 @@ class ReplyTest(unittest.TestCase):
         self.answers(f, environ=PROXY)
         self.assertEqual(f.calls[0]["url"], "http://host.persona.internal:8080/hook")
 
+    def test_a_proxy_on_the_host_reaches_the_target_as_it_is(self):
+        f = Fetcher()
+        self.answers(f, environ=HOST_PROXY)
+        self.assertEqual(f.calls[0]["url"], "http://127.0.0.1:8080/hook")
+
     def test_the_log_has_no_text_address_or_body(self):
         lines = []
         self.answers(Fetcher((500, "text/plain", b"secret stack")), log=lines.append)
@@ -637,6 +692,14 @@ class FetchAnswerTest(unittest.TestCase):
     def test_a_redirect_is_an_answer_not_followed(self):
         Answerer.mode = "redirect"
         self.assertEqual(hooks.fetch_answer(self.url, b"{}", {}, 5)[0], 302)
+
+    def test_a_proxy_on_the_host_is_not_used_for_this_machine(self):
+        # A proxy that cannot be reached, and no NO_PROXY for this machine: the post still goes straight to it.
+        dead = "http://127.0.0.1:9"
+        with mock.patch.dict(os.environ, {"HTTP_PROXY": dead, "http_proxy": dead}):
+            for k in hooks.NO_PROXY_VARIABLES:
+                os.environ.pop(k, None)
+            self.assertEqual(hooks.fetch_answer(self.url, b"{}", {}, 5)[0], 200)
 
     def test_a_body_cut_short_raises(self):
         Answerer.mode = "short"

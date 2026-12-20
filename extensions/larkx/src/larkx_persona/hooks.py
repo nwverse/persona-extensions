@@ -41,6 +41,7 @@ READ_CHUNK = 8192
 # The name the hub's egress proxy connects to the hub machine's 127.0.0.1: a sandbox has a loopback of its own.
 SANDBOX_HOST = "host.persona.internal"
 PROXY_VARIABLES = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "ALL_PROXY", "all_proxy")
+NO_PROXY_VARIABLES = ("NO_PROXY", "no_proxy")
 USER_AGENT = "larkx-persona-command-hook"
 TIMESTAMP_HEADER = "X-Larkx-Timestamp"
 DELIVERY_HEADER = "X-Larkx-Delivery"
@@ -315,11 +316,20 @@ def is_loopback(host):
         return False
 
 
+def sandboxed(environ):
+    """Whether environ is the sandbox's: the hub points every proxy variable at the sandbox's own loopback and sets
+    NO_PROXY empty (sandbox.ProxyEnv). A proxy set on the host, with or without NO_PROXY, is not the sandbox's."""
+    proxies = [environ[k] for k in PROXY_VARIABLES if environ.get(k)]
+    no_proxy = [environ[k] for k in NO_PROXY_VARIABLES if k in environ]
+    return (bool(proxies) and bool(no_proxy) and not any(no_proxy)
+            and all(is_loopback(urlsplit(p).hostname or "") for p in proxies))
+
+
 def dial_url(url, environ):
-    """The address to request: with a proxy in the environment (the sandbox), an http loopback host becomes
-    host.persona.internal with the same port. https keeps its host, so the certificate still matches."""
+    """The address to request: in the sandbox, an http loopback host becomes host.persona.internal with the same port.
+    https keeps its host, so the certificate still matches. Outside it the address stays as it is."""
     u = urlsplit(url)
-    if u.scheme.lower() != "http" or not is_loopback(u.hostname or "") or not any(environ.get(k) for k in PROXY_VARIABLES):
+    if u.scheme.lower() != "http" or not is_loopback(u.hostname or "") or not sandboxed(environ):
         return url
     netloc = SANDBOX_HOST if u.port is None else "%s:%d" % (SANDBOX_HOST, u.port)
     return urlunsplit((u.scheme, netloc, u.path, u.query, ""))
@@ -348,13 +358,21 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
+def opener(url, environ=None):
+    """The proxy from the environment, except for this machine's loopback outside the sandbox: a proxy on the host
+    cannot reach it, and NO_PROXY may not name it."""
+    environ = os.environ if environ is None else environ
+    return _DIRECT if is_loopback(urlsplit(url).hostname or "") and not sandboxed(environ) else _OPENER
 
 
 def post_json(url, body, headers, timeout):
     """POSTs body and returns the HTTP status, an error status included. The proxy comes from the environment."""
     request = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
-        with _OPENER.open(request, timeout=timeout) as answer:
+        with opener(url).open(request, timeout=timeout) as answer:
             answer.read(ANSWER_MOST)
             return answer.status
     except urllib.error.HTTPError as e:
@@ -369,7 +387,7 @@ def fetch_answer(url, body, headers, timeout):
     deadline = time.monotonic() + timeout
     request = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
-        answer = _OPENER.open(request, timeout=timeout)
+        answer = opener(url).open(request, timeout=timeout)
     except urllib.error.HTTPError as e:
         e.close()
         return e.code, "", b""
