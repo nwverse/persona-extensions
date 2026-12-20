@@ -788,9 +788,9 @@ func TestLazyEvidenceDualModeByteEquivalence(t *testing.T) {
 	if got := stLazy.EntryClockOf(stLazy.Entries["ent-clock-invalid-1"]); got != entry.ClockDeclaration {
 		t.Fatalf("ent-clock-invalid-1 EntryClockOf = %q, want %q", got, entry.ClockDeclaration)
 	}
-	if cE, errE := entry.LegacyClaimsWithEvidence(stEager.Entries["ent-hist-noclaims-1"], stEager.EntryEvidence(stEager.Entries["ent-hist-noclaims-1"]), entry.ClaimBornBehavior); errE != nil {
+	if cE, errE := entry.LegacyClaimsWithEvidence(stEager.Entries["ent-hist-noclaims-1"], stEager.EntryEvidence(stEager.Entries["ent-hist-noclaims-1"]), ""); errE != nil {
 		t.Fatalf("LegacyClaimsWithEvidence eager: %v", errE)
-	} else if cL, errL := entry.LegacyClaimsWithEvidence(stLazy.Entries["ent-hist-noclaims-1"], stLazy.EntryEvidence(stLazy.Entries["ent-hist-noclaims-1"]), entry.ClaimBornBehavior); errL != nil {
+	} else if cL, errL := entry.LegacyClaimsWithEvidence(stLazy.Entries["ent-hist-noclaims-1"], stLazy.EntryEvidence(stLazy.Entries["ent-hist-noclaims-1"]), ""); errL != nil {
 		t.Fatalf("LegacyClaimsWithEvidence lazy: %v", errL)
 	} else if !bytes.Equal(mustJSONBytes(t, "legacy-claims-eager", cE), mustJSONBytes(t, "legacy-claims-lazy", cL)) {
 		t.Fatalf("LegacyClaimsWithEvidence byte mismatch on ent-hist-noclaims-1")

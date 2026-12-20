@@ -68,7 +68,7 @@ func TestApplyLiveDeltaOverlayConcurrentWithTransientCacheRace(t *testing.T) {
 		t.Fatalf("OpenWithOptions lazy: %v", err)
 	}
 	defer lazyStore.Close()
-	base := lazyStore.Snapshot()
+	base := lazyStore.ReadProjection(time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC))
 	if !base.IsEvidenceLazy(base.Entries[baseEntry.ID]) {
 		t.Fatalf("expected %s to be lazy in base snapshot", baseEntry.ID)
 	}

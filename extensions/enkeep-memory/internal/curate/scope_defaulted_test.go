@@ -468,7 +468,7 @@ func TestScopeDefaultedPropagationScenarios(t *testing.T) {
 
 		// 5b. Streaming cold-tier classNeedsRecountWithLeaves must also detect it via cold tallyLeaf.
 		coldState := &store.State{Entries: map[string]*entry.Entry{cls.ID: cls}}
-		coldLeaves := map[string]*tallyLeaf{m.ID: makeTallyLeaf(m)}
+		coldLeaves := map[string]*tallyLeaf{m.ID: makeTallyLeaf(nil, m)}
 		if coldLeaves[m.ID].scopeDefaulted {
 			t.Fatal("makeTallyLeaf did not preserve scopeDefaulted=false")
 		}

@@ -203,11 +203,11 @@ func TestLegacyClaimsWithEvidenceMatchesLegacyClaims(t *testing.T) {
 			dehydrated := eager.Clone()
 			dehydrated.Evidence = dehydrated.Evidence[len(dehydrated.Evidence)-1:]
 
-			cEager, err := LegacyClaims(eager, ClaimBornBehavior)
+			cEager, err := LegacyClaims(eager, "")
 			if err != nil {
 				t.Fatalf("LegacyClaims(eager): %v", err)
 			}
-			cLazy, err := LegacyClaimsWithEvidence(dehydrated, tc.evs, ClaimBornBehavior)
+			cLazy, err := LegacyClaimsWithEvidence(dehydrated, tc.evs, "")
 			if err != nil {
 				t.Fatalf("LegacyClaimsWithEvidence(dehydrated): %v", err)
 			}
