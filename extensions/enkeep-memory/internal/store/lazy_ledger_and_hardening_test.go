@@ -33,12 +33,9 @@ func seedPRASyntheticState(st *Store) {
 			{Source: entry.SrcChat, Ref: "chats/eng-3", Day: "2026-12-09", N: 9, Who: entry.WhoSelf, Role: "user", Quote: "Run lint and tests prior to merge"},
 		},
 	}
-	cl := &entry.Claims{
-		V: entry.ClaimsVersion,
-		G: []entry.ClaimGroup{{
-			K: entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}},
-			U: []entry.ClaimUnit{{R: "chats/eng-1", X: []entry.ClaimUnitCoord{{I: 0, D: "2025-11-01"}}}},
-		}},
+	cl, err := entry.LegacyClaims(st.S.Entries["e-multi-1"], entry.ClaimBirthChannel(st.S.Entries["e-multi-1"]))
+	if err != nil {
+		panic(err)
 	}
 	cl.SetSeen(st.S.Entries["e-multi-1"].Evidence)
 	st.S.Entries["e-multi-1"].Claims = cl
@@ -533,14 +530,19 @@ func TestSplitHardening_DirtyRecordingsAbortCancelAndUnsortedFallbackMark(t *tes
 		st2.Unlock()
 		t.Fatal(err)
 	}
-	orphanRep := filepath.Join(runReportsDir, "orphan-run-1.md")
-	if err := writeAtomic(orphanRep, []byte("orphan")); err != nil {
-		st2.Unlock()
-		t.Fatal(err)
-	}
+	// Cancel context right after sidecars are written so abort() runs cleanupUncommittedSplitArtifacts.
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, merr := st2.MigrateToSplit(SplitMigrateOptions{Context: ctx})
+	_, merr := st2.MigrateToSplit(SplitMigrateOptions{
+		Context: ctx,
+		AfterSidecarsHook: func() error {
+			// Verify the uncommitted sidecar was written before cancel triggers abort().
+			if _, err := os.Stat(splitPath(dir2, LedgerProposalsFile)); err != nil {
+				return err
+			}
+			cancel()
+			return nil
+		},
+	})
 	st2.Unlock()
 	if merr == nil || !strings.Contains(merr.Error(), "context canceled") {
 		t.Fatalf("expected context canceled from MigrateToSplit, got: %v", merr)
@@ -551,11 +553,13 @@ func TestSplitHardening_DirtyRecordingsAbortCancelAndUnsortedFallbackMark(t *tes
 	if _, err := os.Stat(splitPath(dir2, LedgerDirtyRecordingsFile)); err != nil {
 		t.Fatalf("abort deleted persistent %s: %v", LedgerDirtyRecordingsFile, err)
 	}
-	if _, err := os.Stat(splitPath(dir2, LedgerProposalsFile)); !os.IsNotExist(err) {
-		t.Fatalf("abort left uncommitted %s behind: %v", LedgerProposalsFile, err)
+	for _, rel := range []string{LedgerProposalsFile, LedgerRejectionsFile, LedgerDigestsFile, LedgerTelemetryFile} {
+		if _, err := os.Stat(splitPath(dir2, rel)); !os.IsNotExist(err) {
+			t.Fatalf("abort left uncommitted %s behind: %v", rel, err)
+		}
 	}
-	if _, err := os.Stat(orphanRep); !os.IsNotExist(err) {
-		t.Fatalf("abort left orphan run report behind: %v", err)
+	if _, err := os.Stat(filepath.Join(dir2, SplitManifestName)); !os.IsNotExist(err) {
+		t.Fatalf("abort left uncommitted %s behind: %v", SplitManifestName, err)
 	}
 
 	// 3. Unsorted fallback verification must cross-check core splitMark.Seq and EvidenceRef against manifest.

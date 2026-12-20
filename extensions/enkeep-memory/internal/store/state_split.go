@@ -675,6 +675,9 @@ func clearLedgerFields(cp *State) {
 	if cp.Exits != nil {
 		ex := *cp.Exits
 		ex.Projects = nil
+		if ex.Files == nil {
+			ex.Files = map[string]*entry.ExitFile{}
+		}
 		cp.Exits = &ex
 	}
 	cp.DirtyRecordings = nil

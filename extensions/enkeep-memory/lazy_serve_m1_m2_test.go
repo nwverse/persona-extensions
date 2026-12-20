@@ -35,17 +35,15 @@ func TestServeLazyMode_ZeroEvidenceDiskReadsOnPagingAndGraphHotIndex(t *testing.
 			{Source: entry.SrcChat, Ref: "chats/dev-3", Day: "2026-12-10", N: 7, Who: entry.WhoSelf, Role: "user", Quote: "Always check CI before merge"},
 		},
 	}
-	cl := &entry.Claims{
-		V: entry.ClaimsVersion,
-		G: []entry.ClaimGroup{{
-			K: entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "Beacon"}}},
-			U: []entry.ClaimUnit{{R: "chats/dev-1", X: []entry.ClaimUnitCoord{{I: 0, D: "2026-10-01"}}}},
-		}},
+	cl, cerr := entry.LegacyClaims(e1, entry.ClaimBirthChannel(e1))
+	if cerr != nil {
+		st.Unlock()
+		t.Fatalf("LegacyClaims: %v", cerr)
 	}
 	cl.SetSeen(e1.Evidence)
 	e1.Claims = cl
 	st.S.Entries[e1.ID] = e1
-	st.S.Exits = &entry.Exits{Projects: []entry.KBProject{{ID: "proj-beacon", Name: "Beacon", Aliases: []string{"beacon-app"}}}}
+	st.S.Exits.Projects = []entry.KBProject{{ID: "proj-beacon", Name: "Beacon", Aliases: []string{"beacon-app"}}}
 	st.S.Graph = &store.Graph{
 		Nodes: map[string]*store.Node{
 			"n-beacon": {ID: "n-beacon", Type: entry.ScopeProject, Name: "Beacon", Status: "active", Aliases: []store.Alias{{Name: "beacon-core"}}},
