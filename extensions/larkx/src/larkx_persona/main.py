@@ -96,6 +96,8 @@ class Plugin:
             self.connector.quoted_reply_target = normalize_quoted_reply_target(config.get("agent_quoted_reply_target"))
             self.connector.retention_days = normalize_retention_days(config.get("message_retention_days"))
             self.connector.hooks = Hooks.from_config(config, params.get("secrets"), hub.log)
+            if self.connector.hooks.replies:
+                self.connector.store.index_sent_messages()
             self.connector.private_dirs = (data_dir,)
             self.connector.messaging = bool(os.environ.get("PERSONA_EXTENSION_SOCKET"))
             self.connector.start()

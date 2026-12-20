@@ -52,6 +52,7 @@ class ManifestTest(unittest.TestCase):
             "agent_quoted_reply_target": "channel",
             "command_hooks": "advanced",
             "command_hook_url": "advanced",
+            "command_hook_targets": "advanced",
             "command_hook_context": "advanced",
             "command_hook_quote": "advanced",
             "message_retention_days": "advanced",

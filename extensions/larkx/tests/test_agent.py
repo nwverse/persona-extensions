@@ -1032,6 +1032,7 @@ class AgentTopicTest(unittest.TestCase):
                 "agent_quoted_reply_target",
                 "command_hooks",
                 "command_hook_url",
+                "command_hook_targets",
                 "command_hook_context",
                 "command_hook_quote",
                 "message_retention_days",

@@ -418,5 +418,316 @@ class PluginHookSettingsTest(unittest.TestCase):
         self.assertEqual(pattern, "^" + hooks.COMMAND.pattern + "$")
 
 
+TARGET = '{"command":"/weather","url":"http://127.0.0.1:8080/hook","reply":true}'
+
+
+class Fetcher:
+    """Stands in for one answer POST: records each call and answers with (status, content type, body) or raises."""
+
+    def __init__(self, answer=(200, "text/plain; charset=utf-8", "晴，12°C".encode("utf-8"))):
+        self.answer = answer
+        self.calls = []
+        self.done = threading.Event()
+
+    def __call__(self, url, body, headers, timeout):
+        self.calls.append({"url": url, "payload": json.loads(body.decode("utf-8")), "headers": headers, "body": body,
+                           "timeout": timeout})
+        self.done.set()
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+class TargetTest(unittest.TestCase):
+    def test_an_entry_is_a_line_of_json_or_an_object(self):
+        targets, problems = hooks.parse_targets([TARGET, {"command": "/Note", "url": "http://localhost:9000/n"}])
+        self.assertEqual(problems, [])
+        self.assertEqual(targets["/weather"], hooks.Target("/weather", "http://127.0.0.1:8080/hook", True))
+        self.assertEqual(targets["/note"], hooks.Target("/note", "http://localhost:9000/n", False))
+
+    def test_only_this_machine_over_http(self):
+        for url in ("https://hooks.example.com/h", "http://hooks.example.com/h", "http://user:pw@127.0.0.1:1/h",
+                    "http://127.0.0.1:1/h#x", "ftp://127.0.0.1/h", "", "http://127.0.0.1:99999/h"):
+            targets, problems = hooks.parse_targets([json.dumps({"command": "/w", "url": url})])
+            self.assertEqual((targets, problems), ({}, [hooks.BAD_TARGET]), url)
+        for url in ("http://[::1]:7/h", "http://host.persona.internal:7/h"):
+            self.assertIn("/w", hooks.parse_targets([json.dumps({"command": "/w", "url": url})])[0], url)
+
+    def test_entries_that_cannot_work_are_left_out_and_said_once(self):
+        bad = ["not json", '["/w"]', '{"command":"/agent","url":"http://127.0.0.1:1/h"}',
+               '{"command":"w","url":"http://127.0.0.1:1/h"}', '{"command":"/w","url":"http://127.0.0.1:1/h","reply":"yes"}',
+               '{"command":"/w","url":"http://127.0.0.1:1/h","extra":1}', '{"command":"/w"}']
+        targets, problems = hooks.parse_targets(bad + [TARGET])
+        self.assertEqual(list(targets), ["/weather"])
+        self.assertEqual(problems, [hooks.BAD_TARGET])
+
+    def test_the_first_entry_for_a_command_wins(self):
+        second = '{"command":"/WEATHER","url":"http://127.0.0.1:9/other"}'
+        targets, problems = hooks.parse_targets([TARGET, second, second])
+        self.assertEqual(targets["/weather"].url, "http://127.0.0.1:8080/hook")
+        self.assertEqual(problems, [hooks.DUPLICATE_TARGET % "/weather"])
+
+    def test_entries_past_the_limit_are_still_checked(self):
+        many = [json.dumps({"command": "/c%d" % i, "url": "http://127.0.0.1:1/h"}) for i in range(hooks.TARGETS_MOST)]
+        targets, problems = hooks.parse_targets(many + ["not json", many[0], '{"command":"/extra","url":"http://127.0.0.1:1/h"}'])
+        self.assertEqual(len(targets), hooks.TARGETS_MOST)
+        self.assertNotIn("/extra", targets)
+        self.assertEqual(problems, [hooks.BAD_TARGET, hooks.DUPLICATE_TARGET % "/c0", hooks.TOO_MANY_TARGETS])
+
+    def test_targets_alone_turn_hooks_on(self):
+        h = Hooks(targets=[TARGET])
+        self.assertTrue(h.enabled)
+        self.assertTrue(h.replies)
+        self.assertEqual(h.problems, [])
+        self.assertEqual(h.match("/weather 北京")[:2], ("/weather", "北京"))
+        self.assertIsNone(h.match("/todo x"))
+        self.assertFalse(Hooks(targets=['{"command":"/w","url":"http://127.0.0.1:1/h"}']).replies)
+
+    def test_a_target_takes_its_command_from_the_shared_address(self):
+        poster = Poster(200)
+        h = make(("/todo", "/weather"), poster=poster, environ={}, targets=['{"command":"/weather","url":"http://127.0.0.1:7/w"}'])
+        self.assertEqual(h.match("/weather")[0], "/weather")
+        h.dispatch({"command": "/weather", "delivery_id": "d"})
+        self.assertTrue(poster.done.wait(2))
+        self.assertEqual(poster.calls[-1]["url"], "http://127.0.0.1:7/w")
+        poster.done.clear()
+        h.dispatch({"command": "/todo", "delivery_id": "d"})
+        self.assertTrue(poster.done.wait(2))
+        self.assertEqual(poster.calls[-1]["url"], URL)
+
+    def test_shared_commands_without_an_address_stay_off_beside_targets(self):
+        h = Hooks(("/todo",), "", targets=[TARGET])
+        self.assertTrue(h.enabled)
+        self.assertIsNone(h.match("/todo 买牛奶"))
+        self.assertEqual(h.problems, [NO_URL])
+
+    def test_from_config_reads_the_targets(self):
+        h = Hooks.from_config({hooks.TARGETS: [TARGET]}, {hooks.SECRET: "k"})
+        self.assertEqual((list(h.targets), h.secret), (["/weather"], "k"))
+
+
+class AnswerTest(unittest.TestCase):
+    def test_text_json_and_nothing(self):
+        P = hooks.parse_answer
+        self.assertEqual(P(200, "text/plain; charset=utf-8", " 晴 \n".encode("utf-8")), ("reply", "晴"))
+        self.assertEqual(P(201, "text/markdown", b"**ok**"), ("reply", "**ok**"))
+        self.assertEqual(P(200, "application/json", '{"text":"晴"}'.encode("utf-8")), ("reply", "晴"))
+        self.assertEqual(P(200, "application/json", b'{"skip":true}'), ("skip", ""))
+        self.assertEqual(P(204, "", b""), ("skip", ""))
+        self.assertEqual(P(200, "text/plain", b""), ("skip", ""))
+        self.assertEqual(P(200, "text/plain", b"  \n"), ("skip", ""))
+
+    def test_what_is_an_error(self):
+        P = hooks.parse_answer
+        for status, ctype, data in ((500, "text/plain", b"boom"), (302, "text/plain", b"x"), (200, "", b"x"),
+                                    (200, "text/html", b"<p>x</p>"), (200, "text/plain", b"\xff\xfe"),
+                                    (200, "application/json", b"[1]"), (200, "application/json", b'{"text":1}'),
+                                    (200, "application/json", b'{"text":"\\ud800"}'), (200, "text/plain", b"a\x00b"),
+                                    (200, "text/plain", b"x" * (hooks.ANSWER_MOST + 1)), (200, "application/json", b"{")):
+            self.assertEqual(P(status, ctype, data), ("error", ""), (status, ctype, data[:20]))
+
+    def test_long_text_is_cut(self):
+        kind, text = hooks.parse_answer(200, "text/plain", ("字" * (hooks.REPLY_MOST + 50)).encode("utf-8"))
+        self.assertEqual((kind, len(text), text[-1]), ("reply", hooks.REPLY_MOST, "…"))
+
+
+class ReplyTest(unittest.TestCase):
+    def answers(self, fetcher, **kwargs):
+        got = []
+        h = Hooks(targets=[TARGET], fetch=fetcher, secret="k", **kwargs)
+        h.answer({"command": "/weather", "delivery_id": "d", "text": "北京"}, h.targets["/weather"], got.append)
+        return got
+
+    def test_the_answer_is_handed_back_once_and_signed(self):
+        f = Fetcher()
+        self.assertEqual(self.answers(f, environ={}), ["晴，12°C"])
+        call = f.calls[0]
+        self.assertEqual((call["url"], call["timeout"], call["payload"]["text"]), ("http://127.0.0.1:8080/hook", hooks.REPLY_TIMEOUT_SECONDS, "北京"))
+        self.assertEqual(call["headers"]["X-Larkx-Signature"], sign("k", call["headers"]["X-Larkx-Timestamp"], call["body"]))
+
+    def test_failures_post_a_neutral_line_and_skips_post_nothing(self):
+        self.assertEqual(self.answers(Fetcher(ConnectionRefusedError())), [hooks.FAILED % "/weather"])
+        self.assertEqual(self.answers(Fetcher(TimeoutError())), [hooks.FAILED % "/weather"])
+        self.assertEqual(self.answers(Fetcher((500, "text/plain", b"secret stack"))), [hooks.FAILED % "/weather"])
+        self.assertEqual(self.answers(Fetcher((204, "", b""))), [])
+
+    def test_the_sandbox_reaches_the_target_by_name(self):
+        f = Fetcher()
+        self.answers(f, environ=PROXY)
+        self.assertEqual(f.calls[0]["url"], "http://host.persona.internal:8080/hook")
+
+    def test_the_log_has_no_text_address_or_body(self):
+        lines = []
+        self.answers(Fetcher((500, "text/plain", b"secret stack")), log=lines.append)
+        self.assertEqual(lines, ["command hook /weather answered (HTTP 500, error)"])
+
+    def test_dispatch_without_a_reply_target_delivers(self):
+        poster, f = Poster(200), Fetcher()
+        h = Hooks(targets=['{"command":"/w","url":"http://127.0.0.1:7/w"}'], post=poster, fetch=f, sleep=lambda s: None)
+        h.dispatch({"command": "/w", "delivery_id": "d"}, reply=lambda text: None)
+        self.assertTrue(poster.done.wait(2))
+        self.assertEqual(f.calls, [])
+
+
+class Answerer(http.server.BaseHTTPRequestHandler):
+    mode = "text"
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        mode = type(self).mode
+        if mode == "slow":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            try:
+                for _ in range(20):
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(0.1)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
+        body = "晴".encode("utf-8")
+        self.send_response(302 if mode == "redirect" else 200)
+        if mode == "redirect":
+            self.send_header("Location", "/elsewhere")
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body) + (10 if mode == "short" else 0)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class FetchAnswerTest(unittest.TestCase):
+    """fetch_answer against a real local server."""
+
+    def setUp(self):
+        Answerer.mode = "text"
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answerer)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.url = "http://127.0.0.1:%d/hook" % self.server.server_address[1]
+        saved = {k: os.environ.pop(k) for k in list(os.environ) if k.lower() in ("http_proxy", "https_proxy", "all_proxy")}
+        self.addCleanup(os.environ.update, saved)
+
+    def test_an_answer(self):
+        status, ctype, data = hooks.fetch_answer(self.url, b"{}", {}, 5)
+        self.assertEqual((status, ctype, data.decode("utf-8")), (200, "text/plain; charset=utf-8", "晴"))
+
+    def test_a_redirect_is_an_answer_not_followed(self):
+        Answerer.mode = "redirect"
+        self.assertEqual(hooks.fetch_answer(self.url, b"{}", {}, 5)[0], 302)
+
+    def test_a_body_cut_short_raises(self):
+        Answerer.mode = "short"
+        with self.assertRaises(Exception):
+            hooks.fetch_answer(self.url, b"{}", {}, 5)
+
+    def test_a_slow_answer_runs_out_of_time(self):
+        Answerer.mode = "slow"
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            hooks.fetch_answer(self.url, b"{}", {}, 0.5)
+        self.assertLess(time.monotonic() - started, 1.5)
+
+
+class ConnectorReplyTest(unittest.TestCase):
+    """A target with "reply": its answer goes back under the command, and the copy that comes back triggers nothing."""
+
+    ANSWER = "/weather 北京：晴"
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.backend = Backend()
+        self.hub = ChannelHub()
+        self.store = Store(os.path.join(self.dir.name, "x.db"))
+        self.fetcher = Fetcher((200, "text/plain", self.ANSWER.encode("utf-8")))
+        self.c = self.connector()
+
+    def connector(self):
+        c = Connector(self.backend, self.store, self.hub)
+        c.hooks = Hooks(targets=[TARGET], fetch=self.fetcher)
+        c._ready.set()
+        self.backend.poll = "done"
+        self.assertTrue(c.login_step({"step": "scan"})["done"])
+        self.addCleanup(c.close)
+        return c
+
+    def posted(self, count=1):
+        deadline = time.time() + 2
+        while len(self.backend.sent_calls) < count and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(len(self.backend.sent_calls), count)
+        return self.backend.sent_calls[-1]
+
+    def test_the_answer_quotes_the_command_in_the_chat(self):
+        self.c._on_live(message("m1", "g1", 1, kind="group", sender=ME, text="/weather 北京"))
+        sent = self.posted()
+        self.assertEqual((sent["chat"], sent["text"], sent["root"], sent["reply_in_thread"]), ("g1", self.ANSWER, "m1", False))
+        self.assertNotIn(AGENT_SUFFIX, sent["text"])
+        time.sleep(0.05)
+        self.assertEqual(self.hub.received, [])
+
+    def test_inside_a_topic_the_answer_stays_in_it(self):
+        self.c._on_live(message("m1", "g1", -1, kind="group", sender=ME, text="/weather", root="r1", in_topic=True))
+        sent = self.posted()
+        self.assertEqual((sent["root"], sent["reply_in_thread"]), ("r1", True))
+
+    def test_the_copy_that_comes_back_triggers_nothing_also_after_a_restart(self):
+        self.c._on_live(message("m1", "g1", 1, kind="group", sender=ME, text="/weather"))
+        self.posted()
+        self.c._on_live(message(self.backend.send_result, "g1", 2, kind="group", sender=ME, text=self.ANSWER))
+        restarted = self.connector()
+        restarted._on_live(message(self.backend.send_result, "g1", 2, kind="group", sender=ME, text=self.ANSWER))
+        time.sleep(0.1)
+        self.assertEqual(len(self.fetcher.calls), 1)
+        self.assertEqual(len(self.backend.sent_calls), 1)
+        self.assertEqual(self.hub.received, [])
+
+    def test_a_copy_arriving_while_it_is_being_sent_triggers_nothing(self):
+        send = self.backend.send
+
+        def echoing(chat, text, root, mentions=(), reply_in_thread=True):
+            self.c._on_live(message("m_echo", chat, 2, kind="group", sender=ME, text=text))
+            return send(chat, text, root, mentions, reply_in_thread)
+
+        self.backend.send = echoing
+        self.c._on_live(message("m1", "g1", 1, kind="group", sender=ME, text="/weather"))
+        self.posted()
+        time.sleep(0.1)
+        self.assertEqual(len(self.fetcher.calls), 1)
+
+    def test_the_same_words_typed_later_still_count(self):
+        self.c._on_live(message("m1", "g1", 1, kind="group", sender=ME, text="/weather"))
+        self.posted()
+        self.c._on_live(message("m3", "g1", 3, kind="group", sender=ME, text=self.ANSWER))
+        self.posted(2)
+        self.assertEqual(len(self.fetcher.calls), 2)
+
+    def test_a_target_comes_before_the_assistant_routes(self):
+        from larkx_persona.command_routes import normalize_command_threads
+        c = Connector(self.backend, self.store, self.hub, prefix="/weather",
+                      command_threads=normalize_command_threads(["/note"], "/agent"))
+        c.hooks = Hooks(targets=[TARGET, '{"command":"/note","url":"http://127.0.0.1:8080/n","reply":true}'], fetch=self.fetcher)
+        c._ready.set()
+        self.assertTrue(c.login_step({"step": "scan"})["done"])
+        self.addCleanup(c.close)
+        c._on_live(message("m1", "g1", 1, kind="group", sender=ME, text="/weather 北京"))
+        c._on_live(message("m2", "g1", 2, kind="group", sender=ME, text="/note 买牛奶"))
+        self.posted(2)
+        self.assertEqual([x["payload"]["command"] for x in self.fetcher.calls], ["/weather", "/note"])
+        time.sleep(0.05)
+        self.assertEqual(self.hub.received, [])
+
+    def test_the_status_lists_every_problem(self):
+        self.c.hooks = Hooks(("/todo",), "", targets=["oops", TARGET, TARGET])
+        self.assertEqual(self.c.status({})["guide"], [NO_URL, hooks.BAD_TARGET, hooks.DUPLICATE_TARGET % "/weather"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -100,6 +100,7 @@ REACT_ON_IT = "OnIt"
 REACT_DONE = "DONE"
 # The send key a hook delivery claims, once per message id: a message with one is a hook command, not an /agent.
 HOOK_KEY = "hook:"
+HOOK_REPLY_KEY = "hook-reply:"
 # A card's files, by its action and args, from actions.describe to actions.do: what the user confirmed is what is sent.
 CARD_SECONDS = 86400
 CARD_MOST = 64
@@ -544,14 +545,21 @@ class Connector:
                                if rule.options.get("suffix", "").strip())
         self.store.index_sent_messages()
 
+    def _tracks_sends(self):
+        """Whether posts without the AI-answer mark come back as the user's own messages: local routes' answers and
+        command hook answers. Their copies are then recognized by id (or, while sending, by chat and text)."""
+        hooks = self.hooks
+        return bool(self.routes) or (hooks is not None and hooks.replies)
+
     def _is_outgoing(self, message):
         text = (message.get("text") or "").rstrip()
         if text.endswith(self.suffix):
             return True
-        if not self.routes:
+        if not self._tracks_sends():
             return False
-        return (text in self._acks or text.endswith(self._suffixes)
-                or any((message["chat"], source.rstrip()) in self._sending for source in _command_texts(message))
+        if self.routes and (text in self._acks or text.endswith(self._suffixes)):
+            return True
+        return (any((message["chat"], source.rstrip()) in self._sending for source in _command_texts(message))
                 or self.store.sent_message(message["id"], message.get("sender")))
 
     def _external_request(self, source, direct=False):
@@ -836,7 +844,8 @@ class Connector:
         it was one, delivered now or before: then it is not an /agent request too, even with a self-mention in it. The
         same guards as /agent: someone else's message, an old one, fetched history and our own answers never count."""
         hooks = self.hooks
-        if hooks is None or not hooks.enabled or not self._own_fresh(m):
+        me = self._own_fresh(m) if hooks is not None and hooks.enabled else ""
+        if not me:
             return False
         if self._is_outgoing(m):
             return False
@@ -849,8 +858,21 @@ class Connector:
             return False
         claimed, _ = self.store.claim_send(HOOK_KEY + m["id"])
         if claimed:
-            hooks.dispatch(self._hook_payload(m, hooks, *found))
+            hooks.dispatch(self._hook_payload(m, hooks, *found), reply=lambda text: self._hook_reply(m, me, text))
         return True
+
+    def _hook_reply(self, m, me, text):
+        """Posts a hook target's answer under its command, as the user: in the topic when the command was in one, else
+        quoting the command in the chat. No AI-answer mark and no reactions; the copy that comes back triggers
+        nothing (_is_outgoing). Sent at most once per command (its send key)."""
+        root = (m.get("root") or "").strip()
+        root = "" if root == "0" else root
+        in_topic = self._in_topic(m, root)
+        try:
+            self._channel_out(HOOK_REPLY_KEY + m["id"], m["chat"], text, root if in_topic else m["id"],
+                              reply_in_thread=in_topic, account=me)
+        except (RpcError, sqlite3.Error) as error:
+            self._log("command hook answer not posted (%s)" % type(error).__name__)
 
     def _hook_payload(self, m, hooks, command, request, raw_text):
         chat = self.store.chat(m["chat"]) or {}
@@ -1213,7 +1235,7 @@ class Connector:
                 if result.get("receipt_text"):
                     self._receipt(key, chat, result["receipt_text"], root, reply_in_thread, account)
                 return {"message_id": ident}
-            pending = {(chat, text.rstrip())} if self.routes else set()
+            pending = {(chat, text.rstrip())} if self._tracks_sends() else set()
             self._sending.update(pending)
             try:
                 if "post" in result or "image_path" in result:
@@ -1583,8 +1605,8 @@ class Connector:
             out = {"state": "ok", "account": self._account, "via": "LarkAgentX 长连接"}
             if not self._link_up:
                 out["guide"] = ["长连接断了，正在重连。"]
-            if self.hooks is not None and self.hooks.problem:
-                out.setdefault("guide", []).append(self.hooks.problem)
+            if self.hooks is not None and self.hooks.problems:
+                out.setdefault("guide", []).extend(self.hooks.problems)
             if self._last_sync:
                 out["last_sync"] = rfc3339(self._last_sync)
             if self._last_event:

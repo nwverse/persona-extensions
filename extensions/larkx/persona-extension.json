@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "larkx",
   "name": "飞书（LarkAgentX）",
-  "version": "0.4.42",
+  "version": "0.4.43",
   "description": "用 LarkAgentX 以你本人的身份接飞书：扫码登录，全部消息进收件箱和知识库，经手机确认后以你的身份发送；在任意会话里以配置的触发前缀（默认 /agent）或 @自己交给助手。走逆向的网页版协议，不是官方接口。",
   "publisher": "nwverse",
   "homepage": "https://github.com/cv-cat/LarkAgentX",
@@ -395,6 +395,16 @@
         "description": "接收 /命令 的 https 地址；同一台机器上的服务可以写 http://127.0.0.1:端口、http://localhost:端口 或 http://[::1]:端口（沙盒里会自动改成 host.persona.internal）。不跟随重定向。没填时 /命令 Hook 不生效。",
         "format": "uri",
         "maxLength": 2000
+      },
+      "command_hook_targets": {
+        "type": "array",
+        "title": "按命令的 Hook 地址",
+        "section": "advanced",
+        "description": "给某条命令单独指定同一台机器上的接收地址。每项写一行 JSON，例如 {\"command\":\"/weather\",\"url\":\"http://127.0.0.1:8080/hook\",\"reply\":true}。地址只能是 http://127.0.0.1、http://localhost 或 http://[::1] 加端口（沙盒里会自动改成 host.persona.internal）。请求格式和签名与上面的 /命令 Hook 相同；reply 为 true 时只发一次，等对方在 20 秒内回复，再把回复的文字发回原会话（不带 AI 代答后缀），对方回 204 或空内容就不回；reply 为 false 或不写时只投递，失败会重试。同一条命令同时写在 /命令 Hook 里时，以这里为准。留空不开。",
+        "items": {"type": "string", "pattern": "^\\{[^\\r\\n]*\\}$"},
+        "maxItems": 20,
+        "uniqueItems": true,
+        "default": []
       },
       "command_hook_context": {
         "type": "integer",
