@@ -663,17 +663,17 @@ func (a *app) peopleCardInput(st *store.State, today string) people.Input {
 		}
 	}
 	in := people.Input{
-		Entries:     st.Entries,
-		Contacts:    st.Contacts,
-		Merges:      st.PersonMerges,
-		GraphMerges: graphMerges,
-		Switches:    st.Switches,
-		Rhythm:      st.Rhythm,
+		Entries:         st.Entries,
+		Contacts:        st.Contacts,
+		Merges:          st.PersonMerges,
+		GraphMerges:     graphMerges,
+		Switches:        st.Switches,
+		Rhythm:          st.Rhythm,
 		QuoteOf:         st.QuoteOf,
 		EvidenceOf:      st.EntryEvidence,
 		MemberSummaryOf: st.MemberSummaryOf,
 		QuoteHint:       st.QuoteHintLookup(),
-		Today:       today,
+		Today:           today,
 		Names: func(p string) string {
 			if ct := st.Contacts[p]; ct != nil && ct.Name != "" {
 				return ct.Name

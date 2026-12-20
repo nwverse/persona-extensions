@@ -216,8 +216,8 @@ func offlinePeopleInputWithClaims(st *store.State, today string, claimsIn shared
 		ColdForPerson:   st.ColdEntriesForPerson,
 		ColdEntryByID:   coldEntryLookupForClaims(st, claimsIn),
 		ClaimsSource:    claimsIn.Source,
-		ClaimsBase:    claimsIn.Base,
-		ClaimsAudit:   audit,
+		ClaimsBase:      claimsIn.Base,
+		ClaimsAudit:     audit,
 	}
 }
 
