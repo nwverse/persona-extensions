@@ -69,6 +69,7 @@ type importer struct {
 	official                    officialFeed
 	tagSetup                    tagSetupFeed
 	context                     contextFeed
+	digest                      recordDigestRuntime
 	version                     string
 	rayneoActive                bool
 	journal                     timelineStore

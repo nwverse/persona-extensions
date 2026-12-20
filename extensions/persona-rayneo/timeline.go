@@ -21,10 +21,11 @@ type readerState struct {
 	Expanded       bool   `json:",omitempty"`
 	Start          int    `json:",omitempty"`
 	ListPage       int    `json:",omitempty"`
+	DigestPage     int    `json:",omitempty"`
 }
 
 func (st readerState) valid() bool {
-	if st.Start < 0 || st.Start > 1000000 || st.ListPage < 0 || st.ListPage > 100000 || st.Page < 0 || st.Page > 100000 || st.Offset < 0 || st.Offset > 1000000 {
+	if st.Start < 0 || st.Start > 1000000 || st.ListPage < 0 || st.ListPage > 100000 || st.DigestPage < 0 || st.DigestPage > 100000 || st.Page < 0 || st.Page > 100000 || st.Offset < 0 || st.Offset > 1000000 {
 		return false
 	}
 	if st.Key != "" && !hexKey.MatchString(st.Key) {
