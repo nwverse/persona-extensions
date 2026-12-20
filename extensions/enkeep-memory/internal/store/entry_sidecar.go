@@ -52,10 +52,11 @@ const (
 	hotEntriesFilePrefix    = "hot-entries-gen-"
 	memberSummaryFilePrefix = "member-summary-gen-"
 
-	entryCompactMinGarbage = 2048
-	entryCompactTailBytes  = 32 << 20
-	entryReadBufSize       = 256 * 1024
+	entryCompactTailBytes = 32 << 20
+	entryReadBufSize      = 256 * 1024
 )
+
+var entryCompactMinGarbage = 2048
 
 func hotEntriesGenName(gen int) string {
 	return hotEntriesFilePrefix + strconv.Itoa(gen) + ".jsonl"

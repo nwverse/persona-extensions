@@ -1106,7 +1106,7 @@ func (s *State) init(now time.Time) {
 	}
 	if s.Exits == nil {
 		s.Exits = &entry.Exits{}
-	} else if len(s.Exits.Projects) > 0 {
+	} else if len(s.Exits.Projects) > 0 && !s.readOnlyProjection {
 		s.Exits.Projects = entry.SealKBProjects(s.Exits.Projects)
 	}
 	if s.transient == nil {

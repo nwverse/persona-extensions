@@ -606,6 +606,7 @@ func (s *State) ReadProjection(now time.Time) *State {
 		s.Graph.init()
 	}
 	out := &State{
+		readOnlyProjection:      true,
 		Version:                 s.Version,
 		MinReaderVersion:        s.MinReaderVersion,
 		Installed:               s.Installed,

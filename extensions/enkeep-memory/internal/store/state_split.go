@@ -2014,7 +2014,45 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 		return nil, err
 	}
 	dirtyUnion, recSeqBefore := s.dirtyRecordingsUnionWithSeq()
-	baseline, err := ComputeSplitFingerprint(s.S, snap.now, dirtyUnion)
+	baselineState := s.S
+	var upgradeReportSums map[string]string
+	if upgrading && prevRT != nil && len(prevRT.inlineRunReports) > 0 {
+		// In LazyLedgers mode, s.S.Runs holds headers only (Report == "") while report bodies live
+		// in archive/run-reports/<id>.md. Build a temporary read-only copy with report bodies hydrated
+		// so baseline.Ledger[LedgerRunsIndexFile] and expectedReportSums match what streaming verify reads.
+		runsWithReports := make([]*Run, len(s.S.Runs))
+		upgradeReportSums = make(map[string]string, len(prevRT.inlineRunReports))
+		for k, v := range prevRT.reportSums {
+			upgradeReportSums[k] = v
+		}
+		for i, r := range s.S.Runs {
+			if r == nil {
+				continue
+			}
+			if r.Report != "" && safeRunReportID(r.ID) {
+				upgradeReportSums[r.ID] = splitSHA256Hex([]byte(r.Report))
+				runsWithReports[i] = r
+				continue
+			}
+			if prevRT.inlineRunReports[r.ID] && safeRunReportID(r.ID) {
+				raw, rerr := os.ReadFile(filepath.Join(s.Dir, "archive", "run-reports", r.ID+".md"))
+				if rerr != nil {
+					unloadTempOnFail()
+					return nil, fmt.Errorf("state split upgrade: read run report %s: %w", r.ID, rerr)
+				}
+				rc := *r
+				rc.Report = string(raw)
+				runsWithReports[i] = &rc
+				upgradeReportSums[r.ID] = splitSHA256Hex(raw)
+				continue
+			}
+			runsWithReports[i] = r
+		}
+		stCopy := *s.S
+		stCopy.Runs = runsWithReports
+		baselineState = &stCopy
+	}
+	baseline, err := ComputeSplitFingerprint(baselineState, snap.now, dirtyUnion)
 	if err != nil {
 		unloadTempOnFail()
 		return nil, err
@@ -2039,6 +2077,14 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 		rt.files = maps.Clone(prevRT.files)
 		rt.domainSeq = maps.Clone(prevRT.domainSeq)
 		rt.reportSums = maps.Clone(prevRT.reportSums)
+		if len(upgradeReportSums) > 0 {
+			if rt.reportSums == nil {
+				rt.reportSums = make(map[string]string, len(upgradeReportSums))
+			}
+			for k, v := range upgradeReportSums {
+				rt.reportSums[k] = v
+			}
+		}
 		rt.inlineRunReports = maps.Clone(prevRT.inlineRunReports)
 		// Preserve the existing evidence sidecar generation so live v3/v4 stays readable if upgrade aborts.
 		if prevRT.ev != nil && prevRT.ev.gen > 0 {

@@ -278,7 +278,10 @@ func TestV5EntrySharding_IncrementalAppendCompactAndTornTail(t *testing.T) {
 	}
 
 	// Force compaction across multiple saves until gen advances to 2 and stale gen 1 is removed.
-	for i := 0; i < 12; i++ {
+	prevMinGarbage := entryCompactMinGarbage
+	entryCompactMinGarbage = 4
+	defer func() { entryCompactMinGarbage = prevMinGarbage }()
+	for i := 0; i < 8; i++ {
 		st.Lock()
 		m := st.MutateEntry("ent-beta")
 		m.Text = "Run static analysis iteration " + string(rune('a'+i))
@@ -818,6 +821,9 @@ func TestV5ServeLazy_MemberSummaryAndColdFieldsZeroOverwrite(t *testing.T) {
 	}
 
 	// Mutate UNRELATED entry ent-beta and trigger compaction WITHOUT hydrating ent-alpha.
+	prevMinGarbage := entryCompactMinGarbage
+	entryCompactMinGarbage = 4
+	defer func() { entryCompactMinGarbage = prevMinGarbage }()
 	for i := 0; i < 10; i++ {
 		serve.Lock()
 		b := serve.MutateEntry("ent-beta")
@@ -952,6 +958,10 @@ func TestV5ServeLazy_ConcurrentReadsSavesCompactionRace(t *testing.T) {
 		snapMu.RUnlock()
 		return s
 	}
+
+	prevMinGarbage := entryCompactMinGarbage
+	entryCompactMinGarbage = 4
+	defer func() { entryCompactMinGarbage = prevMinGarbage }()
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup

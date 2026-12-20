@@ -951,29 +951,29 @@ func TestVerifySplitStateStreaming_TamperDetectionAndRollback(t *testing.T) {
 		dir := t.TempDir()
 		st := seedSplitStore(t, dir)
 		defer st.Close()
-		baseline := splitFingerprint(t, st.S)
 		if _, err := migrateSplit(t, st, SplitMigrateOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		// Copy the committed split core, tamper with one entry's text, and verify streaming detects the change.
-		raw, err := os.ReadFile(filepath.Join(dir, "state.json"))
+		// In v5 split layout, hot entries live in entries/hot-entries-gen-<N>.jsonl. Tampering with one
+		// entry's text (even preserving byte length) must be detected by streaming verification.
+		man, err := ReadSplitManifest(dir)
+		if err != nil || man == nil || man.HotEntries.Gen <= 0 {
+			t.Fatalf("ReadSplitManifest: man=%+v err=%v", man, err)
+		}
+		hotPath := hotEntriesGenPath(dir, man.HotEntries.Gen)
+		raw, err := os.ReadFile(hotPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		tampered := strings.Replace(string(raw), "synthetic note for entry-001", "tampered note for entry-001", 1)
+		tampered := strings.Replace(string(raw), "synthetic note for entry-001", "tampered! note for entry-001", 1)
 		if tampered == string(raw) {
-			t.Fatal("failed to locate entry text in split core")
+			t.Fatal("failed to locate entry text in v5 hot entries sidecar")
 		}
-		badCore := filepath.Join(dir, ".tampered-core.json")
-		if err := os.WriteFile(badCore, []byte(tampered), 0o600); err != nil {
+		if err := os.WriteFile(hotPath, []byte(tampered), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		got, err := verifySplitStateStreaming(dir, badCore, splitTestNow)
-		if err != nil {
-			t.Fatalf("verifySplitStateStreaming on modified text: %v", err)
-		}
-		if d := baseline.Diff(got); d == "" || !strings.Contains(d, "entries_sha256") {
-			t.Fatalf("expected entries_sha256 diff, got %q", d)
+		if _, err := verifySplitStateStreaming(dir, filepath.Join(dir, "state.json"), splitTestNow); err == nil {
+			t.Fatal("verifySplitStateStreaming accepted tampered v5 hot entries sidecar")
 		}
 	})
 }

@@ -176,7 +176,14 @@ func v5SnapshotDirHashes(t *testing.T, dir string) map[string]string {
 
 func runStateDigestForTest(t *testing.T, stateDir string) stateDigest {
 	t.Helper()
-	outFile := filepath.Join(t.TempDir(), "digest.json")
+	outDir := filepath.Join(t.TempDir(), "out")
+	if err := os.MkdirAll(outDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(outDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outFile := filepath.Join(outDir, "digest.json")
 	if err := stateDigestCmd([]string{
 		"-state", stateDir,
 		"-day", "2026-12-10",
