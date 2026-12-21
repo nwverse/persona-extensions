@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "volc",
   "name": "火山语音",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "nwverse",
   "icon": "assets/icon.png",
   "description": "用你的火山引擎（豆包语音）账号做会议的 Hub 转录，并在会议设成「参与者」时把回答念出来。",
@@ -15,7 +15,7 @@
     "darwin-arm64": "bin/volc-darwin-arm64"
   }},
   "activation_events": ["on_startup"],
-  "permissions": {"network": ["openspeech.bytedance.com"]},
+  "permissions": {"hub": ["speech.provide"], "network": ["openspeech.bytedance.com"]},
   "contributes": {
     "transcription": [{"id": "volc", "name": "火山引擎"}],
     "speech": [{"id": "volc", "name": "火山引擎"}],
@@ -26,11 +26,14 @@
     "name": "key",
     "title": "API Key",
     "hint": "last4",
-    "required": true,
     "description": "在豆包语音控制台「API Key管理」复制。首次保存后会测一次识别和合成，结果见「连接与测试」。"
   }],
   "configuration": {
     "type": "object",
+    "x-speech-provider": {
+      "credential": "key",
+      "meeting_transcription": "volc"
+    },
     "properties": {
       "read_answers": {
         "type": "boolean",

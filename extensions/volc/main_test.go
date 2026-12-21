@@ -169,7 +169,8 @@ func TestManifest(t *testing.T) {
 	if !slices.Equal(m.ActivationEvents, []string{"on_startup"}) || !m.SettingsCheck {
 		t.Errorf("activation %v, settings_check %v", m.ActivationEvents, m.SettingsCheck)
 	}
-	if m.Permissions == nil || !slices.Equal(m.Permissions.Network, []string{"openspeech.bytedance.com"}) {
+	if m.Permissions == nil || !slices.Equal(m.Permissions.Hub, []string{"speech.provide"}) ||
+		!slices.Equal(m.Permissions.Network, []string{"openspeech.bytedance.com"}) {
 		t.Errorf("permissions %+v", m.Permissions)
 	}
 	c := m.Contributes
@@ -180,8 +181,23 @@ func TestManifest(t *testing.T) {
 	if len(c.UI) != 1 || c.UI[0].ID != volc.StatusPage || c.UI[0].Placement != "extension_page" {
 		t.Errorf("ui %+v", c.UI)
 	}
-	if len(m.Secrets) != 1 || m.Secrets[0].Name != volc.SecretKey || string(m.Secrets[0].Hint) != `"last4"` || !m.Secrets[0].Required {
+	if len(m.Secrets) != 1 || m.Secrets[0].Name != volc.SecretKey || string(m.Secrets[0].Hint) != `"last4"` || m.Secrets[0].Required {
 		t.Errorf("secrets %+v", m.Secrets)
+	}
+	// The speech provider binding lets the hub run setup before the first key save; the credential stays optional.
+	var cfg map[string]json.RawMessage
+	if err := json.Unmarshal(authorManifestOf(t)["configuration"], &cfg); err != nil {
+		t.Fatal(err)
+	}
+	var provider struct {
+		Credential           string `json:"credential"`
+		MeetingTranscription string `json:"meeting_transcription"`
+	}
+	if err := json.Unmarshal(cfg["x-speech-provider"], &provider); err != nil {
+		t.Fatalf("x-speech-provider: %v", err)
+	}
+	if provider.Credential != volc.SecretKey || provider.MeetingTranscription != volc.TranscriptionContribution {
+		t.Errorf("x-speech-provider %+v", provider)
 	}
 	for _, a := range c.API {
 		for _, f := range a.Features {
