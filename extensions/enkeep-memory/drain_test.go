@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"math"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -1037,6 +1039,15 @@ func TestDrainWorkerGenerationPreventsStaleCancelClobber(t *testing.T) {
 		a, _ := toolApp(t)
 		defer a.Close()
 
+		// Seed one eligible pending job file so processRulebookJobsOnce reaches rbJobsExecMu.Lock().
+		pendingDir := filepath.Join(a.rulebookJobsRoot(), rulebookJobsPending)
+		if err := os.MkdirAll(pendingDir, 0o700); err != nil {
+			t.Fatalf("mkdir pendingDir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(pendingDir, "job-001.json"), []byte(`{"op":"noop"}`), 0o600); err != nil {
+			t.Fatalf("write pending job: %v", err)
+		}
+
 		a.rbJobsInterval = 10 * time.Millisecond
 		parentCtx, parentCancel := context.WithCancel(context.Background())
 		defer parentCancel()
@@ -1045,8 +1056,8 @@ func TestDrainWorkerGenerationPreventsStaleCancelClobber(t *testing.T) {
 		a.rbJobsExecMu.Lock()
 		a.startRulebookJobWorker(parentCtx)
 
-		// Give gen 1 a moment to enter processRulebookJobsOnce and block on rbJobsExecMu.
-		time.Sleep(35 * time.Millisecond)
+		// Give gen 1 enough time to pass initDelay (10ms), read pendingDir, and block on rbJobsExecMu.
+		time.Sleep(80 * time.Millisecond)
 
 		// Drain clears rbJobsCancel and cancels gen 1's wctx, but gen 1 is still blocked on rbJobsExecMu.
 		dr, err := a.handleDrain(context.Background(), wire.DrainParams{
