@@ -30,13 +30,15 @@ class Route:
             text, count = TRACE.subn("", text)
             reset = bool(count)
         tier = ""
+        explicit_tier = False
 
         def override(match):
-            nonlocal tier
+            nonlocal tier, explicit_tier
             name = (match[1] or match[2]).lower()
             if not match[1] and name not in self.aliases:
                 return match[0]
             tier = tier or self.aliases.get(name, name)
+            explicit_tier = True
             return ""
 
         original = text
@@ -45,11 +47,31 @@ class Route:
         if reset or text != original:
             text = re.sub(r"[ \t]{2,}", " ", text).strip()
         fields = {}
-        tier = tier or self.options.get("tier")
+        configured_tier = self.options.get("tier", "")
+        tier = tier or configured_tier
         if tier:
             fields["tier"] = tier
-            if tier in self.machines:
-                fields["candidate_machines"] = self.machines[tier]
+        fallback_tiers = list(self.options.get("fallback_tiers", []))
+        fallback_models = list(self.options.get("fallback_models", []))
+        policy_tiers = [] if explicit_tier or self.options.get("strict_tier") else fallback_tiers
+        if self.options.get("model"):
+            fields["model"] = self.options["model"]
+        if explicit_tier:
+            fields["explicit_tier"] = True
+        elif self.options.get("strict_tier"):
+            fields["strict_tier"] = True
+        else:
+            if fallback_tiers:
+                fields["fallback_tiers"] = fallback_tiers
+            if fallback_models:
+                fields["fallback_models"] = fallback_models
+        machines = []
+        for name in [tier, *policy_tiers]:
+            for machine in self.machines.get(name, []):
+                if machine not in machines:
+                    machines.append(machine)
+        if machines:
+            fields["candidate_machines"] = machines
         if self.options.get("tags"):
             fields["default_tags"] = self.options["tags"]
         return text, reset, fields
@@ -101,14 +123,25 @@ def _strings(values, limit):
 
 def _validate(rule):
     switches = {"direct", "allow_tier_override", "allow_trace_flag", "include_context"}
-    texts = {"ack_text", "followup_ack_text", "suffix", "tier", "session_key"}
+    texts = {"ack_text", "followup_ack_text", "suffix", "tier", "model", "session_key"}
+    lists = {"fallback_tiers", "fallback_models"}
     other = {"prefix", "prefixes", "session_mode", "ttl_seconds", "tags", "outbound_hook", "reset_on_reply"}
-    if not isinstance(rule, dict) or rule.keys() - switches - texts - other:
+    other |= {"strict_tier"}
+    if not isinstance(rule, dict) or rule.keys() - switches - texts - lists - other:
         raise ValueError("unknown route field")
     if any(type(rule[key]) is not bool for key in switches & rule.keys()):
         raise ValueError("invalid route switch")
+    if "strict_tier" in rule and type(rule["strict_tier"]) is not bool:
+        raise ValueError("invalid strict tier")
     if any(not isinstance(rule[key], str) or len(rule[key].splitlines()) > 1 for key in texts & rule.keys()):
         raise ValueError("invalid route text")
+    if any(not _strings(rule[key], 32) for key in lists & rule.keys()):
+        raise ValueError("invalid fallback list")
+    tier = rule.get("tier", "")
+    for key in lists:
+        values = rule.get(key, [])
+        if tier and tier in values or len(values) != len(set(values)):
+            raise ValueError("invalid fallback list")
     mode = rule.get("session_mode", "thread")
     if mode not in MODES or not GROUP_RE.fullmatch(rule.get("session_key", "default")):
         raise ValueError("invalid session")

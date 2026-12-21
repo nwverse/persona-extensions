@@ -233,6 +233,48 @@ class RoutesTest(unittest.TestCase):
         self.assertEqual([sent[1] for sent in self.backend.sent], ["Starting", "Continuing", "Starting"])
         self.assertIsNone(self.c._agent_request(self.request("/quickly"), ME))
 
+    def test_default_route_carries_primary_and_fallback_policy(self):
+        self.start({"prefix": "/quick", "direct": True, "tier": "helium",
+                    "fallback_tiers": ["hydrogen"], "model": "model-a",
+                    "fallback_models": ["model-b"], "allow_tier_override": True},
+                   tier_aliases={"neon": "neon"},
+                   tier_machines={"helium": ["mac"], "hydrogen": ["box", "mac"]})
+        first = self.receive(self.request("/quick check"))
+        self.assertEqual(first["tier"], "helium")
+        self.assertEqual(first["fallback_tiers"], ["hydrogen"])
+        self.assertEqual(first["model"], "model-a")
+        self.assertEqual(first["fallback_models"], ["model-b"])
+        self.assertEqual(first["candidate_machines"], ["mac", "box"])
+        self.assertNotIn("explicit_tier", first)
+        self.assertNotIn("strict_tier", first)
+
+    def test_explicit_tier_disables_fallback(self):
+        self.start({"prefix": "/quick", "direct": True, "tier": "helium",
+                    "fallback_tiers": ["hydrogen"], "allow_tier_override": True},
+                   tier_aliases={"neon": "neon"},
+                   tier_machines={"neon": ["box"], "helium": ["mac"], "hydrogen": ["backup"]})
+        first = self.receive(self.request("/quick check --tier neon"))
+        self.assertEqual(first["tier"], "neon")
+        self.assertTrue(first["explicit_tier"])
+        self.assertNotIn("fallback_tiers", first)
+        self.assertEqual(first["candidate_machines"], ["box"])
+
+    def test_strict_route_has_no_fallback(self):
+        self.start({"prefix": "/quick", "direct": True, "tier": "helium",
+                    "fallback_tiers": ["hydrogen"], "strict_tier": True})
+        first = self.receive(self.request("/quick check"))
+        self.assertEqual(first["tier"], "helium")
+        self.assertTrue(first["strict_tier"])
+        self.assertNotIn("fallback_tiers", first)
+
+    def test_invalid_fallback_configuration_is_rejected(self):
+        with mock.patch.dict(os.environ, LARKX_ROUTES_FILE=str(self.config)):
+            for fallback in (["helium"], ["hydrogen", "hydrogen"], [""]):
+                self.config.write_text(json.dumps({"routes": [{"prefix": "/quick", "tier": "helium",
+                                                               "fallback_tiers": fallback}]}))
+                with self.assertRaises(ValueError):
+                    load_routes("/", "/agent")
+
     def test_scopes_fixed_ttl_and_stale_invalidation(self):
         self.start({"prefix": "/review", "session_mode": "per_chat_ttl", "ttl_seconds": 60,
                     "reset_on_reply": ["expired"]},
