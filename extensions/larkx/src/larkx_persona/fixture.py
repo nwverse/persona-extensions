@@ -221,3 +221,40 @@ class FixtureBackend:
 
     def download(self, msg_id, chat, key, most):
         return "image/png", b"\x89PNG\r\n\x1a\n"
+
+    def read_document(self, raw_url):
+        from .docs import parse_doc_url
+        parsed = parse_doc_url(raw_url)
+        token = parsed["token"]
+        return {
+            "kind": "wiki" if parsed["kind"] == "wiki" else "docx",
+            "token": token,
+            "root_id": token,
+            "url": parsed["url"],
+            "origin": parsed["origin"],
+            "title": "示例设计文档",
+            "owner_name": "示例账号",
+            "authority": {"copy": True, "export": True},
+            "partial": False,
+            "users": {"u_a": {"name": "示例联系人"}},
+            "blocks": {
+                token: {"id": token, "data": {"type": "page", "children": ["b_h1", "b_p1", "b_li1", "b_code", "b_img", "b_tbl"]}},
+                "b_h1": {"id": "b_h1", "data": {"type": "heading1", "text": {"apool": {"numToAttrib": {}}, "initialAttributedTexts": {"text": {"0": "背景目标"}, "attribs": {"0": "+4"}}}, "children": []}},
+                "b_p1": {"id": "b_p1", "data": {"type": "text", "text": {"apool": {"numToAttrib": {"0": ["bold", "true"]}}, "initialAttributedTexts": {"text": {"0": "正文第一段"}, "attribs": {"0": "*0+2+3"}}}, "children": []}},
+                "b_li1": {"id": "b_li1", "data": {"type": "bullet", "text": {"apool": {"numToAttrib": {}}, "initialAttributedTexts": {"text": {"0": "要点一"}, "attribs": {"0": "+3"}}}, "children": []}},
+                "b_code": {"id": "b_code", "data": {"type": "code", "language": "python", "text": {"apool": {"numToAttrib": {}}, "initialAttributedTexts": {"text": {"0": "print('hi')"}, "attribs": {"0": "+b"}}}, "children": []}},
+                "b_img": {"id": "b_img", "data": {"type": "image", "image": {"token": "imgtok123456", "width": 320, "height": 180, "name": "demo.png"}, "children": []}},
+                "b_tbl": {"id": "b_tbl", "data": {
+                    "type": "table", "header_row": True, "rows_id": ["r1"], "columns_id": ["c1", "c2"],
+                    "cell_set": {"r1c1": {"block_id": "tc1"}, "r1c2": {"block_id": "tc2"}}, "children": ["tc1", "tc2"],
+                }},
+                "tc1": {"id": "tc1", "data": {"type": "table_cell", "children": ["tc1_p"]}},
+                "tc2": {"id": "tc2", "data": {"type": "table_cell", "children": ["tc2_p"]}},
+                "tc1_p": {"id": "tc1_p", "data": {"type": "text", "text": {"apool": {"numToAttrib": {}}, "initialAttributedTexts": {"text": {"0": "列一"}, "attribs": {"0": "+2"}}}, "children": []}},
+                "tc2_p": {"id": "tc2_p", "data": {"type": "text", "text": {"apool": {"numToAttrib": {}}, "initialAttributedTexts": {"text": {"0": "列二"}, "attribs": {"0": "+2"}}}, "children": []}},
+            },
+        }
+
+    def download_doc_image(self, token, document, block, origin, *, kind="docx", most=10 << 20):
+        # Minimal valid 1x1 PNG header recognized by outbound.image_type.
+        return "image/png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 16

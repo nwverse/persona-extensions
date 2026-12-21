@@ -216,6 +216,11 @@ TOOLS = [
          "only_comment": {"type": "boolean", "description": "Search inside comments only."},
          "limit": {"type": "integer", "minimum": 1, "maximum": 50},
          "cursor": {"type": "string", "description": "Pagination cursor from a previous call."}}}},
+    {"name": "larkx_read_doc", "description": "Read the full body of a Feishu cloud document (docx, wiki pointing to docx/doc, or legacy docs) as clean Markdown with outline and permission flags.",
+     "input_schema": {"type": "object", "properties": {
+         "url": {"type": "string", "description": "Full Feishu / Lark document link (https://<tenant>.feishu.cn/docx/... or /wiki/... or /docs/...)."},
+         "max_chars": {"type": "integer", "minimum": 500, "maximum": 40000, "description": "Maximum Markdown characters to return (default 12000)."}},
+         "required": ["url"]}},
     {"name": "larkx_thread", "description": "Read replies inside a Feishu topic or thread (fetches missing replies from Feishu by thread id or root message id).",
      "input_schema": {"type": "object", "properties": {
          "chat": {"type": "string", "description": "The chat id."},
@@ -1837,6 +1842,8 @@ class Connector:
             return {"text": self._tool_search_messages(args)}
         if name == "larkx_search_docs":
             return {"text": self._tool_search_docs(args)}
+        if name == "larkx_read_doc":
+            return {"text": self._tool_read_doc(args)}
         if name == "larkx_thread":
             return {"text": self._tool_thread(args)}
         if name == "larkx_read_state":
@@ -2151,6 +2158,54 @@ class Connector:
         out = {"hits": hits, "more": bool(res.get("more"))}
         if res.get("next"):
             out["next"] = res["next"]
+        return json.dumps(out, ensure_ascii=False)
+
+    def read_document(self, raw_url):
+        """Read a Feishu cloud document through the active signed-in backend."""
+        from . import docs
+        if not self._signed_in or not self._account_id:
+            raise docs.DocError(401, "AUTH_NOT_SIGNED_IN", "Feishu is not signed in")
+        fn = getattr(self.backend, "read_document", None)
+        if not fn:
+            raise docs.DocError(501, "DOCUMENT_FORMAT_UNSUPPORTED", "Document reading is not supported")
+        return fn(raw_url)
+
+    def download_doc_image(self, token, document, block, origin, *, kind="docx"):
+        """Download an inline image from a Feishu cloud document through the active backend."""
+        from . import docs
+        if not self._signed_in or not self._account_id:
+            raise docs.DocError(401, "AUTH_NOT_SIGNED_IN", "Feishu is not signed in")
+        fn = getattr(self.backend, "download_doc_image", None)
+        if not fn:
+            raise docs.DocError(501, "DOCUMENT_IMAGE_UNAVAILABLE", "Document image download is not supported")
+        return fn(token, document, block, origin, kind=kind)
+
+    def _tool_read_doc(self, args):
+        from . import docs
+        self._need_signed_in()
+        raw_url = _required(args, "url")
+        max_chars = self._bounded_int(args.get("max_chars"), 12000, 500, 40000)
+        try:
+            raw_doc = self.read_document(raw_url)
+        except docs.DocError as e:
+            raise RpcError(e.message, e.code.lower()) from e
+        pm = docs.to_prosemirror_doc(raw_doc)
+        md = docs.to_markdown(raw_doc, include_title=False, include_image_urls=False)
+        truncated = len(md) > max_chars
+        if truncated:
+            md = md[:max_chars].rstrip()
+        out = {
+            "title": pm["title"],
+            "url": pm["url"],
+            "token": pm["token"],
+            "kind": pm["type"],
+            "markdown": md,
+            "outline": pm["outline"][:100],
+            "partial": bool(pm["partial"]),
+            "truncated": truncated,
+        }
+        if "authority" in pm:
+            out["permission"] = pm["authority"]
         return json.dumps(out, ensure_ascii=False)
 
     def _tool_thread(self, args):

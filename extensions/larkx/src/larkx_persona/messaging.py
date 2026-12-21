@@ -10,10 +10,11 @@ import uuid
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import outbound
+from . import docs, outbound
 from .connector import ARCHIVE_MEDIA_MOST, _title, rfc3339
 
 PREFIX = "/api/v1/messaging/larkx/"
+LARK_PREFIX = "/api/v1/lark/"
 EMOJI = {
     "THUMBSUP": "👍", "OK": "👌", "DONE": "✅", "HEART": "❤️", "SMILE": "😊", "LAUGH": "😄",
     "CLAP": "👏", "PARTY": "🎉", "SALUTE": "🫡", "FISTBUMP": "🤜🤛", "FACEPALM": "🤦", "SOB": "😭",
@@ -183,6 +184,16 @@ def dispatch(c, method, path, q, body):
         if path == "emojis":
             return {"emojis": {k: {"label": v} for k, v in EMOJI.items()},
                     "groups": [{"title": "常用表情", "keys": list(EMOJI)}]}
+        if path == "documents":
+            raw_url = q.get("url") or ""
+            if not raw_url:
+                raise Problem(400, "invalid_params")
+            return docs.to_messaging_document(c.read_document(raw_url))
+        match = re.fullmatch(r"media/doc/([^/]+)", path)
+        if match:
+            token = match.group(1)
+            return c.download_doc_image(token, q.get("document") or "", q.get("block") or "",
+                                        q.get("origin") or "", kind=q.get("kind") or "docx")
     match = re.fullmatch(r"conversations/([^/]+)/(messages|attachments)", path)
     if match:
         chat, op = match.groups()
@@ -238,24 +249,89 @@ def payload(raw):
     return data
 
 
+def dispatch_lark_api(c, method, path, q):
+    """Serve read-only /api/v1/lark/raw/documents/* routes for Persona's native Feishu document reader (`lark_docs`)."""
+    if method != "GET":
+        raise docs.DocError(404, "not_found", "route not found")
+    if not c._signed_in or not c._account_id:
+        raise docs.DocError(401, "AUTH_NOT_SIGNED_IN", "Feishu is not signed in")
+    if path == "raw/documents/read":
+        raw_url = q.get("url") or ""
+        fmt = (q.get("format") or "json").strip().lower()
+        if fmt not in ("json", "markdown"):
+            raise docs.DocError(400, "DOCUMENT_INVALID_URL", "format must be json or markdown")
+        raw_doc = c.read_document(raw_url)
+        if fmt == "markdown":
+            auth = raw_doc.get("authority")
+            if isinstance(auth, dict) and auth.get("export") is False:
+                raise docs.DocError(403, "DOCUMENT_EXPORT_FORBIDDEN", "document export is restricted")
+            pm = docs.to_prosemirror_doc(raw_doc)
+            out = {
+                "type": pm["type"],
+                "token": pm["token"],
+                "title": pm["title"],
+                "url": pm["url"],
+                "markdown": docs.to_markdown(raw_doc, include_title=True, include_image_urls=True),
+                "partial": pm["partial"],
+            }
+            if "authority" in pm:
+                out["authority"] = pm["authority"]
+            return out
+        return docs.to_prosemirror_doc(raw_doc)
+    if path == "raw/documents/reader/info":
+        raw_doc = c.read_document(q.get("url") or "")
+        out = {}
+        if raw_doc.get("owner_name"):
+            out["owner"] = {"name": raw_doc["owner_name"]}
+        return out
+    match = re.fullmatch(r"raw/documents/media/([^/]+)", path)
+    if match:
+        token = match.group(1)
+        return c.download_doc_image(token, q.get("document") or "", q.get("block") or "",
+                                    q.get("origin") or "", kind=q.get("kind") or "docx")
+    raise docs.DocError(404, "not_found", "route not found")
+
+
+def _messaging_doc_problem(err):
+    mapping = {
+        "DOCUMENT_INVALID_URL": "invalid_params",
+        "DOCUMENT_FORMAT_UNSUPPORTED": "unsupported",
+        "DOCUMENT_FORBIDDEN": "permission_denied",
+        "DOCUMENT_NOT_FOUND": "not_found",
+        "AUTH_SESSION_EXPIRED": "not_signed_in",
+        "DOCUMENT_IMAGE_UNAVAILABLE": "unavailable",
+        "DOCUMENT_IMAGE_TOO_LARGE": "invalid_params",
+    }
+    return Problem(err.status, mapping.get(err.code, "unavailable"))
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # Request paths contain message ids and file names.
 
     def do_GET(self):
+        lark_api = False
         try:
             if self.path == "/health" and self.command == "GET":
                 return self.respond(200, "text/plain", b"ok")
             url = urlsplit(self.path)
-            if not url.path.startswith(PREFIX):
+            if url.path.startswith(PREFIX):
+                path = unquote(url.path[len(PREFIX):])
+            elif url.path.startswith(LARK_PREFIX):
+                lark_api = True
+                path = unquote(url.path[len(LARK_PREFIX):])
+            else:
                 raise Problem(404, "not_found")
-            path = unquote(url.path[len(PREFIX):])
             q = {k: v[-1] for k, v in parse_qs(url.query, max_num_fields=24).items()}
             c = self.server.plugin.connector
             if not c:
+                if lark_api:
+                    raise docs.DocError(503, "AUTH_NOT_SIGNED_IN", "Feishu is not signed in")
                 raise Problem(503, "not_signed_in")
             body = b""
             if self.command == "POST":
+                if lark_api:
+                    raise docs.DocError(404, "not_found", "route not found")
                 if (self.headers.get("X-Persona-Role") != "full" or not self.headers.get("X-Persona-Device")
                         or self.headers.get("X-Persona-Extension")):
                     raise Problem(403, "permission_denied")
@@ -266,16 +342,26 @@ class Handler(BaseHTTPRequestHandler):
                 if len(body) != size:
                     raise Problem()
             with c._session_lock:
-                result = dispatch(c, self.command, path, q, body)
+                if lark_api:
+                    result = dispatch_lark_api(c, self.command, path, q)
+                else:
+                    try:
+                        result = dispatch(c, self.command, path, q, body)
+                    except docs.DocError as e:
+                        raise _messaging_doc_problem(e) from None
             if isinstance(result, tuple):
                 return self.respond(200, *result)
             status, data = 200, result
+        except docs.DocError as e:
+            status, data = e.status, {"error": {"code": e.code, "message": e.message}}
         except Problem as e:
             status, data = e.status, {"code": e.code}
         except (TypeError, ValueError):
-            status, data = 400, {"code": "invalid_params"}
+            status, data = 400, ({"error": {"code": "DOCUMENT_INVALID_URL", "message": "invalid parameters"}}
+                                 if lark_api else {"code": "invalid_params"})
         except Exception:
-            status, data = 502, {"code": "unavailable"}
+            status, data = 502, ({"error": {"code": "DOCUMENT_UPSTREAM_ERROR", "message": "unavailable"}}
+                                 if lark_api else {"code": "unavailable"})
         self.respond(status, "application/json", json.dumps(data).encode())
 
     do_POST = do_GET

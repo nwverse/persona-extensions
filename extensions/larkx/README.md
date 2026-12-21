@@ -15,6 +15,9 @@ Use Feishu as yourself through [LarkAgentX](https://github.com/cv-cat/LarkAgentX
   - `inbox_exclude_chats` (up to 100 chat IDs) and `inbox_exclude_direct_chats` keep private conversations out of Inbox, live snapshot, archive, history import and automatic reactions.
   - Bot/app conversations are classified under the `bot` inbox kind (default fallback tier `fyi`) instead of mixing with human DMs; `history_local_anchors` supports fast zero-RPC `fill: "local"` anchor seeding from local SQLite.
   - `auto_react_enabled` (off by default) + `auto_react_emoji` (default `OK`) adds a single acknowledgement reaction on fresh live incoming DMs and group `@`-mentions (never on history backfill or excluded chats).
+- **In-app Feishu document reader & `larkx_read_doc` (0.7.0).**
+  - Declares `contributes.api` (`prefix: "lark"`, `features: ["lark_docs"]`) and `contributes.messaging` (`documents` capability + `links` for `/docx/`, `/docs/`, `/doc/`, `/wiki/`), serving `GET /api/v1/lark/raw/documents/read` (`format=json` ProseMirror tree and `format=markdown`), `GET /api/v1/lark/raw/documents/media/<token>`, `GET /api/v1/messaging/larkx/documents`, and `GET /api/v1/messaging/larkx/media/doc/<token>` over the existing Feishu web session cookies so Persona apps open Feishu documents natively with inline images and copy/export permission flags.
+  - Adds the read-only `larkx_read_doc` assistant tool to read Feishu `docx`, `wiki` (pointing to docx or legacy doc), and legacy `docs` bodies as clean Markdown with outline and permission flags.
 
 ## Persona Messages
 

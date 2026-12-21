@@ -1840,6 +1840,288 @@ class RealBackend:
             raise UploadError("%s失败：HTTP %d" % (what, r.status_code))
         return r.content
 
+    def _doc_request(self, origin, path, *, referer, body=None, timeout=20):
+        """Send one authenticated Feishu /space/api/* request using the active web session cookies."""
+        import requests
+        from .docs import DocError, is_trusted_doc_host
+        url = origin + path
+        headers = {"referer": referer, "user-agent": BROWSER}
+        if body is not None:
+            headers["content-type"] = "application/json"
+            csrf = str(getattr(self._auth, "csrf_token", "") or (self._auth.cookies or {}).get("csrf_token") or "")
+            if csrf:
+                headers["x-csrftoken"] = csrf
+        try:
+            for hop in range(2):
+                if body is not None:
+                    r = requests.post(url, cookies=self._auth.cookies, headers=headers, json=body,
+                                      timeout=timeout, allow_redirects=False)
+                else:
+                    r = requests.get(url, cookies=self._auth.cookies, headers=headers,
+                                     timeout=timeout, allow_redirects=False)
+                # Follow one same-path unit redirect (e.g. tenant.larkoffice.com -> tenant.sg.larkoffice.com).
+                if body is None and hop == 0 and r.status_code in (301, 302, 303, 307, 308):
+                    loc = r.headers.get("location") or ""
+                    nxt = urllib.parse.urljoin(url, loc)
+                    nu = urllib.parse.urlsplit(nxt)
+                    ou = urllib.parse.urlsplit(url)
+                    if (nu.scheme == "https" and not nu.username and not nu.password and nu.port is None
+                            and is_trusted_doc_host(nu.hostname or "") and nu.path == ou.path):
+                        url = nxt
+                        continue
+                break
+        except requests.Timeout as e:
+            raise DocError(504, "DOCUMENT_TIMEOUT", "Feishu document request timed out") from e
+        except requests.RequestException as e:
+            raise DocError(502, "DOCUMENT_UPSTREAM_ERROR", "Feishu document request failed") from e
+        if r.status_code in (401, 302):
+            raise DocError(401, "AUTH_SESSION_EXPIRED", "Feishu session expired or unauthorized for this document")
+        if r.status_code == 403:
+            raise DocError(403, "DOCUMENT_FORBIDDEN", "No permission to read this Feishu document")
+        if r.status_code == 404:
+            raise DocError(404, "DOCUMENT_NOT_FOUND", "Feishu document not found")
+        if r.status_code == 429:
+            raise DocError(429, "DOCUMENT_RATE_LIMITED", "Feishu rate limited the document request")
+        if r.status_code != 200:
+            raise DocError(502, "DOCUMENT_UPSTREAM_ERROR", "Feishu returned HTTP %d" % r.status_code)
+        try:
+            payload = r.json()
+        except ValueError as e:
+            raise DocError(502, "DOCUMENT_UPSTREAM_ERROR", "Feishu returned a non-JSON document answer") from e
+        if not isinstance(payload, dict) or payload.get("code") != 0:
+            code = payload.get("code") if isinstance(payload, dict) else None
+            if code in (1770001, 40400, 120004):
+                raise DocError(404, "DOCUMENT_NOT_FOUND", "Feishu document not found")
+            if code in (1770032, 40300, 120005, 91403):
+                raise DocError(403, "DOCUMENT_FORBIDDEN", "No permission to read this Feishu document")
+            raise DocError(502, "DOCUMENT_UPSTREAM_ERROR", "Feishu document API error code=%s" % code)
+        data = payload.get("data")
+        return data if isinstance(data, dict) else {}
+
+    def _read_docx_pages(self, origin, token, referer, extra=None):
+        """Fetch all client_vars pages for a docx document with bounded pagination and partial fallback."""
+        from .docs import DocError
+        extra = dict(extra or {})
+        blocks = {}
+        users = {}
+        metadata = {}
+        queue = [{}]
+        seen = set()
+        page_count = 0
+        barren = 0
+        first_round = True
+        skipped = False
+        while queue:
+            batch = queue
+            queue = []
+            for page in batch:
+                key = json.dumps(page, sort_keys=True)
+                if key in seen:
+                    continue
+                if page_count >= 60:
+                    skipped = True
+                    queue = []
+                    break
+                seen.add(key)
+                page_count += 1
+                params = {"id": token, "mode": "7"}
+                params.update(extra)
+                params.update(page)
+                qs = urllib.parse.urlencode(params)
+                try:
+                    data = self._doc_request(origin, "/space/api/docx/pages/client_vars?" + qs, referer=referer)
+                except DocError:
+                    if first_round:
+                        raise
+                    skipped = True
+                    continue
+                meta_map = data.get("meta_map")
+                if isinstance(meta_map, dict) and isinstance(meta_map.get(token), dict):
+                    metadata.update(meta_map[token])
+                for umap_key in ("user_map", "editor_map"):
+                    umap = data.get(umap_key)
+                    if isinstance(umap, dict):
+                        users.update(umap)
+                known = len(blocks)
+                bmap = data.get("block_map")
+                if isinstance(bmap, dict):
+                    for bid, raw in bmap.items():
+                        if isinstance(raw, dict):
+                            blocks[str(bid)] = {"id": str(bid), "version": raw.get("version"),
+                                                "data": raw.get("data") if isinstance(raw.get("data"), dict) else {}}
+                if len(blocks) > 20000:
+                    skipped = True
+                    queue = []
+                    break
+                barren = 0 if len(blocks) > known else barren + 1
+                if barren >= 5:
+                    queue = []
+                    break
+                fanout = data.get("next_cursors") if data.get("concurrent") and isinstance(data.get("next_cursors"), list) else []
+                cursors = [str(c) for c in fanout if c] if fanout else ([str(data["cursor"])] if data.get("has_more") and data.get("cursor") else [])
+                for cur in cursors:
+                    queue.append({"cursor": cur})
+                for sbid in data.get("skip_blocks") if isinstance(data.get("skip_blocks"), list) else []:
+                    entry = {"block_id": str(sbid)}
+                    if data.get("cursor"):
+                        entry["cursor"] = str(data["cursor"])
+                    queue.append(entry)
+            first_round = False
+        if token not in blocks:
+            raise DocError(502, "DOCUMENT_UPSTREAM_ERROR", "Feishu returned an incomplete document")
+        return blocks, users, metadata, skipped
+
+    def read_document(self, raw_url):
+        """Read a Feishu docx, wiki (pointing to docx/legacy doc), or legacy docs link via web session cookies."""
+        from .docs import (DocError, TOKEN_RE, decode_legacy_doc_blocks, parse_doc_url, parse_document_authority)
+        parsed = parse_doc_url(raw_url)
+        origin, kind, token, url = parsed["origin"], parsed["kind"], parsed["token"], parsed["url"]
+        extra = {}
+        title = ""
+        obj_type = 22
+        if kind == "wiki":
+            qs = urllib.parse.urlencode({"wiki_token": token, "expand_shortcut": "true", "with_deleted": "true"})
+            node = self._doc_request(origin, "/space/api/wiki/v2/tree/get_node/?" + qs, referer=url)
+            if node.get("entity_delete_flag"):
+                raise DocError(404, "DOCUMENT_NOT_FOUND", "Feishu wiki page was deleted")
+            ntype = int(node.get("obj_type") or 0)
+            otoken = str(node.get("obj_token") or "")
+            if not TOKEN_RE.fullmatch(otoken):
+                raise DocError(422, "DOCUMENT_FORMAT_UNSUPPORTED", "Unsupported Feishu wiki node")
+            title = str(node.get("title") or "")
+            if ntype == 22:
+                extra = {
+                    "wiki_space_id": str(node.get("space_id") or ""),
+                    "container_type": "wiki2.0",
+                    "container_id": token,
+                }
+                token = otoken
+            elif ntype == 2:
+                kind = "docs"
+                token = otoken
+                obj_type = 2
+            else:
+                raise DocError(422, "DOCUMENT_FORMAT_UNSUPPORTED", "This Feishu wiki node type is not supported here")
+        if kind == "docs":
+            upgraded = ""
+            try:
+                mqs = urllib.parse.urlencode({"token": token, "type": "2", "need_extra_fields": "4"})
+                meta = self._doc_request(origin, "/space/api/meta/?" + mqs, referer=url)
+                up = ((meta.get("extra_fields") or {}).get("upgrade_info") or {}) if isinstance(meta, dict) else {}
+                rel = str(up.get("relate_token") or "")
+                if up.get("status") == 2 and TOKEN_RE.fullmatch(rel):
+                    upgraded = rel
+            except DocError as e:
+                if e.status == 401:
+                    raise
+            if upgraded:
+                token = upgraded
+                obj_type = 22
+            else:
+                cqs = urllib.parse.urlencode({"token": token})
+                data = self._doc_request(origin, "/space/api/doc/client_vars?" + cqs, referer=url)
+                cv = data.get("collab_client_vars") if isinstance(data, dict) else None
+                if not isinstance(cv, dict):
+                    raise DocError(502, "DOCUMENT_UPSTREAM_ERROR", "Feishu returned an empty legacy document")
+                raw = decode_legacy_doc_blocks(cv, url, token)
+                raw["origin"] = origin
+                try:
+                    auth_data = self._doc_request(
+                        origin, "/space/api/suite/permission/document/actions/state/",
+                        referer=url, body={"token": token, "type": 2, "actions": ["copy", "print", "export"]})
+                    raw["authority"] = parse_document_authority(auth_data)
+                except DocError:
+                    pass
+                return raw
+        blocks, users, metadata, partial = self._read_docx_pages(origin, token, url, extra=extra)
+        if not title and isinstance(metadata.get("title"), str):
+            title = metadata["title"]
+        authority = None
+        try:
+            auth_data = self._doc_request(
+                origin, "/space/api/suite/permission/document/actions/state/",
+                referer=url, body={"token": token, "type": obj_type, "actions": ["copy", "print", "export"]})
+            authority = parse_document_authority(auth_data)
+        except DocError:
+            pass
+        owner_id = str(metadata.get("owner_id") or "")
+        owner_name = ""
+        if owner_id and isinstance(users.get(owner_id), dict):
+            u = users[owner_id]
+            owner_name = str(u.get("name") or (u.get("display_name") or {}).get("value") or u.get("en_name") or "")
+        return {
+            "kind": "wiki" if parsed["kind"] == "wiki" else "docx",
+            "token": token,
+            "root_id": token,
+            "url": url,
+            "origin": origin,
+            "title": title,
+            "blocks": blocks,
+            "users": users,
+            "authority": authority,
+            "partial": partial,
+            "owner_name": owner_name,
+        }
+
+    def download_doc_image(self, token, document, block, origin, *, kind="docx", most=10 << 20):
+        """Download an inline image from a Feishu document, following only trusted Feishu/CDN redirects."""
+        import requests
+        from . import outbound
+        from .docs import DocError, MEDIA_TOKEN_RE, is_allowed_download_url, is_trusted_doc_host
+        if not all(MEDIA_TOKEN_RE.fullmatch(str(v or "")) for v in (token, document, block)):
+            raise DocError(400, "DOCUMENT_INVALID_URL", "invalid image parameters")
+        ou = urllib.parse.urlsplit(str(origin or "").strip())
+        if ou.scheme != "https" or ou.username or ou.password or ou.port is not None or not is_trusted_doc_host(ou.hostname or ""):
+            raise DocError(400, "DOCUMENT_INVALID_URL", "invalid document origin")
+        base_origin = "https://" + ou.hostname.lower()
+        mount_point = "doc_image" if kind == "doc" else "docx_image"
+        qs = urllib.parse.urlencode({
+            "mount_point": mount_point,
+            "mount_node_token": str(block),
+            "width": "1920",
+            "height": "1920",
+            "policy": "equal",
+            "fallback_source": "1",
+        })
+        url = "%s/space/api/box/stream/download/v2/cover/%s/?%s" % (base_origin, urllib.parse.quote(str(token), safe=""), qs)
+        referer = "%s/%s/%s" % (base_origin, "docs" if kind == "doc" else "docx", str(document))
+        for _ in range(4):
+            u = urllib.parse.urlsplit(url)
+            send_cookies = self._auth.cookies if is_trusted_doc_host(u.hostname or "") else None
+            headers = {"user-agent": BROWSER}
+            if send_cookies is not None:
+                headers["referer"] = referer
+            try:
+                r = requests.get(url, cookies=send_cookies, headers=headers, timeout=20, allow_redirects=False, stream=True)
+            except requests.RequestException as e:
+                raise DocError(502, "DOCUMENT_IMAGE_UNAVAILABLE", "image request failed") from e
+            if r.status_code in (301, 302, 303, 307, 308):
+                loc = r.headers.get("location") or ""
+                r.close()
+                nxt = urllib.parse.urljoin(url, loc)
+                if not loc or not is_allowed_download_url(nxt):
+                    raise DocError(502, "DOCUMENT_IMAGE_UNAVAILABLE", "disallowed image redirect")
+                url = nxt
+                continue
+            try:
+                if r.status_code != 200:
+                    raise DocError(502, "DOCUMENT_IMAGE_UNAVAILABLE", "image HTTP %d" % r.status_code)
+                buf = bytearray()
+                for chunk in r.iter_content(65536):
+                    if not chunk:
+                        continue
+                    buf.extend(chunk)
+                    if len(buf) > most:
+                        raise DocError(413, "DOCUMENT_IMAGE_TOO_LARGE", "image too large")
+                data = bytes(buf)
+            finally:
+                r.close()
+            found = outbound.image_type(data)
+            if not found:
+                raise DocError(415, "DOCUMENT_IMAGE_UNAVAILABLE", "unsupported image format")
+            return found[0], data
+        raise DocError(502, "DOCUMENT_IMAGE_UNAVAILABLE", "too many image redirects")
+
 
 class UploadError(RuntimeError):
     """A picture or file did not upload: nothing carrying it was sent."""
