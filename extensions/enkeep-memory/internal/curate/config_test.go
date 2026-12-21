@@ -177,4 +177,3 @@ func TestConfigModelEffort(t *testing.T) {
 		}
 	}
 }
-
