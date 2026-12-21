@@ -1,0 +1,96 @@
+{
+  "manifest_version": 1,
+  "id": "code-mode",
+  "name": "Code Mode (Read-Only)",
+  "version": "0.1.0",
+  "icon": "assets/icon.png",
+  "description": "Cross-runtime read-only Code Mode for Persona. Exposes codemode_search and codemode_exec so any MCP-capable runtime (AGY, Codex, Claude Code, Seed) can run bounded JavaScript inside an isolated sandbox, query authorized knowledge base (kb.read) and to-do (todos.read) APIs concurrently, filter/deduplicate/aggregate locally, and return compact valid JSON (<= 8 KiB) without losing recall to proxy truncation. Off by default; zero local file, network, shell, or write access.",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/tree/main/extensions/code-mode",
+  "tags": ["code-mode", "kb", "todos", "aggregation", "read-only"],
+  "engines": {"extension_protocol": 1},
+  "activation_events": ["on_call"],
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/code-mode-linux-amd64",
+      "linux-arm64": "bin/code-mode-linux-arm64",
+      "darwin-amd64": "bin/code-mode-darwin-amd64",
+      "darwin-arm64": "bin/code-mode-darwin-arm64"
+    }
+  },
+  "permissions": {
+    "hub": ["kb.read", "todos.read"]
+  },
+  "off_by_default": [
+    "mcp_tools/codemode_search",
+    "mcp_tools/codemode_exec"
+  ],
+  "contributes": {
+    "skills": [
+      {"id": "code-mode", "dir": "skills/code-mode"}
+    ],
+    "mcp_tools": [
+      {
+        "id": "codemode_search",
+        "description": "Discover the available read-only JavaScript APIs for codemode_exec (kb.* and todos.* read methods, batch/parallel concurrency helper, signatures, parameters, budget limits, and short examples). Call this first when you need to inspect available read-only APIs before writing a script.",
+        "access": "read",
+        "agents": false,
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "Optional keyword to filter APIs (e.g. 'kb', 'todos', 'batch', 'search'). Omit or leave empty to return all available read-only APIs."
+            },
+            "names": {
+              "type": "array",
+              "items": {"type": "string"},
+              "description": "Optional exact API names to inspect (e.g. ['kb.search', 'todos.list'])."
+            }
+          }
+        }
+      },
+      {
+        "id": "codemode_exec",
+        "description": "Execute a bounded read-only JavaScript snippet inside an isolated sandbox (no filesystem, network, shell, or env access) with concurrent access to authorized kb.* and todos.* read APIs. Use for multi-source queries, large payloads, deduplication, or aggregation where raw MCP responses would be large or truncated. Returns compact valid JSON (<= 8 KiB) containing result, stats, and per-call errors.",
+        "access": "read",
+        "agents": false,
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code"],
+          "properties": {
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "description": "JavaScript function body to execute inside the isolated read-only sandbox. Use `return <value>` to return the aggregated result. Available globals: kb, todos, batch, parallel, args."
+            },
+            "args": {
+              "type": "object",
+              "description": "Optional structured arguments exposed to the script as the read-only global `args`."
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 60000,
+              "description": "Optional wall-clock execution timeout in milliseconds (default 25000, max 60000)."
+            },
+            "max_calls": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 32,
+              "description": "Optional maximum number of Hub API calls allowed in this run (default 32, max 32)."
+            },
+            "max_output_bytes": {
+              "type": "integer",
+              "minimum": 512,
+              "maximum": 8192,
+              "description": "Optional maximum UTF-8 byte size of the returned JSON payload (default 8192, max 8192)."
+            }
+          }
+        }
+      }
+    ]
+  }
+}
