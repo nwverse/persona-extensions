@@ -47,6 +47,7 @@ const (
 var (
 	errExecTimeout = errors.New("execution timed out or cancelled")
 	byteSliceType  = reflect.TypeOf([]byte(nil))
+	timeType       = reflect.TypeOf(time.Time{})
 )
 
 // ExecRequest is the input payload for codemode_exec.
@@ -360,22 +361,22 @@ func (r *sandboxRun) runBatch(tasks []batchTask) []batchItemResult {
 	return results
 }
 
-type exportBudget struct {
-	ctx        context.Context
-	nodes      int
-	totalBytes int
-	visited    map[*goja.Object]bool
-	dateProto  *goja.Object
-	setProto   *goja.Object
-	mapProto   *goja.Object
-	uint8Proto *goja.Object
+type pristineBuiltins struct {
+	setProto      *goja.Object
+	setSizeGetter goja.Callable
+	setForEach    goja.Callable
+	mapProto      *goja.Object
+	mapSizeGetter goja.Callable
+	mapForEach    goja.Callable
+	byteLenGetter goja.Callable
 }
 
-func newExportBudget(ctx context.Context, vm *goja.Runtime) *exportBudget {
-	protoOf := func(name string) *goja.Object {
-		if vm == nil {
-			return nil
-		}
+func capturePristineBuiltins(vm *goja.Runtime) *pristineBuiltins {
+	b := &pristineBuiltins{}
+	if vm == nil {
+		return b
+	}
+	getProto := func(name string) *goja.Object {
 		ctor := vm.Get(name)
 		if ctor == nil || goja.IsUndefined(ctor) || goja.IsNull(ctor) {
 			return nil
@@ -387,13 +388,57 @@ func newExportBudget(ctx context.Context, vm *goja.Runtime) *exportBudget {
 		obj, _ := p.(*goja.Object)
 		return obj
 	}
+	getPropGetter := func(proto *goja.Object, prop string) goja.Callable {
+		if proto == nil {
+			return nil
+		}
+		objCtor := vm.Get("Object")
+		if objCtor == nil || goja.IsUndefined(objCtor) {
+			return nil
+		}
+		getOwnDesc, ok := goja.AssertFunction(objCtor.ToObject(vm).Get("getOwnPropertyDescriptor"))
+		if !ok {
+			return nil
+		}
+		desc, err := getOwnDesc(goja.Undefined(), proto, vm.ToValue(prop))
+		if err != nil || desc == nil || goja.IsUndefined(desc) || goja.IsNull(desc) {
+			return nil
+		}
+		fn, _ := goja.AssertFunction(desc.ToObject(vm).Get("get"))
+		return fn
+	}
+
+	b.setProto = getProto("Set")
+	if b.setProto != nil {
+		b.setSizeGetter = getPropGetter(b.setProto, "size")
+		b.setForEach, _ = goja.AssertFunction(b.setProto.Get("forEach"))
+	}
+	b.mapProto = getProto("Map")
+	if b.mapProto != nil {
+		b.mapSizeGetter = getPropGetter(b.mapProto, "size")
+		b.mapForEach, _ = goja.AssertFunction(b.mapProto.Get("forEach"))
+	}
+	if u8Proto := getProto("Uint8Array"); u8Proto != nil {
+		if typedArrayProto := u8Proto.Prototype(); typedArrayProto != nil {
+			b.byteLenGetter = getPropGetter(typedArrayProto, "byteLength")
+		}
+	}
+	return b
+}
+
+type exportBudget struct {
+	ctx        context.Context
+	nodes      int
+	totalBytes int
+	visited    map[*goja.Object]bool
+	builtins   *pristineBuiltins
+}
+
+func newExportBudget(ctx context.Context, builtins *pristineBuiltins) *exportBudget {
 	return &exportBudget{
-		ctx:        ctx,
-		visited:    map[*goja.Object]bool{},
-		dateProto:  protoOf("Date"),
-		setProto:   protoOf("Set"),
-		mapProto:   protoOf("Map"),
-		uint8Proto: protoOf("Uint8Array"),
+		ctx:      ctx,
+		visited:  map[*goja.Object]bool{},
+		builtins: builtins,
 	}
 }
 
@@ -451,7 +496,9 @@ func exportBounded(vm *goja.Runtime, v goja.Value, depth int, b *exportBudget) (
 			}
 			return out, nil
 
-		case x.ClassName() == "Date" || (b.dateProto != nil && proto == b.dateProto):
+		case x.ExportType() == timeType:
+			// Native goja Date only (ExportType == time.Time); Object.create(Date.prototype)
+			// does not match and falls through to bounded plain-object traversal.
 			if t, ok := x.Export().(time.Time); ok {
 				if t.IsZero() {
 					return nil, nil
@@ -465,101 +512,91 @@ func exportBounded(vm *goja.Runtime, v goja.Value, depth int, b *exportBudget) (
 			}
 			return nil, errors.New("invalid Date value in result")
 
-		case x.ClassName() == "Set" || (b.setProto != nil && proto == b.setProto):
-			sizeVal := x.Get("size")
-			var size int64
-			if sizeVal != nil && !goja.IsUndefined(sizeVal) {
-				size = sizeVal.ToInteger()
-			}
-			if size < 0 || size > MaxExportElements {
-				return nil, fmt.Errorf("Set size %d exceeds maximum (%d)", size, MaxExportElements)
-			}
-			forEach, ok := goja.AssertFunction(x.Get("forEach"))
-			if !ok {
-				return []any{}, nil
-			}
-			out := make([]any, 0, size)
-			var iterErr error
-			cb := vm.ToValue(func(call goja.FunctionCall) goja.Value {
+		case b.builtins != nil && b.builtins.setProto != nil && proto == b.builtins.setProto && b.builtins.setSizeGetter != nil && b.builtins.setForEach != nil:
+			sizeVal, err := b.builtins.setSizeGetter(x)
+			if err == nil && sizeVal != nil && !goja.IsUndefined(sizeVal) {
+				size := sizeVal.ToInteger()
+				if size < 0 || size > MaxExportElements {
+					return nil, fmt.Errorf("Set size %d exceeds maximum (%d)", size, MaxExportElements)
+				}
+				out := make([]any, 0, size)
+				var iterErr error
+				cb := vm.ToValue(func(call goja.FunctionCall) goja.Value {
+					if iterErr != nil {
+						return goja.Undefined()
+					}
+					if len(out) >= MaxExportElements {
+						iterErr = fmt.Errorf("Set size exceeds maximum (%d)", MaxExportElements)
+						return goja.Undefined()
+					}
+					var elemVal goja.Value
+					if len(call.Arguments) > 0 {
+						elemVal = call.Arguments[0]
+					}
+					elem, err := exportBounded(vm, elemVal, depth+1, b)
+					if err != nil {
+						iterErr = err
+						return goja.Undefined()
+					}
+					out = append(out, elem)
+					return goja.Undefined()
+				})
+				if _, err := b.builtins.setForEach(x, cb); err != nil {
+					return nil, err
+				}
 				if iterErr != nil {
-					return goja.Undefined()
+					return nil, iterErr
 				}
-				if len(out) >= MaxExportElements {
-					iterErr = fmt.Errorf("Set size exceeds maximum (%d)", MaxExportElements)
-					return goja.Undefined()
-				}
-				var elemVal goja.Value
-				if len(call.Arguments) > 0 {
-					elemVal = call.Arguments[0]
-				}
-				elem, err := exportBounded(vm, elemVal, depth+1, b)
-				if err != nil {
-					iterErr = err
-					return goja.Undefined()
-				}
-				out = append(out, elem)
-				return goja.Undefined()
-			})
-			if _, err := forEach(x, cb); err != nil {
-				return nil, err
+				return out, nil
 			}
-			if iterErr != nil {
-				return nil, iterErr
-			}
-			return out, nil
 
-		case x.ClassName() == "Map" || (b.mapProto != nil && proto == b.mapProto):
-			sizeVal := x.Get("size")
-			var size int64
-			if sizeVal != nil && !goja.IsUndefined(sizeVal) {
-				size = sizeVal.ToInteger()
-			}
-			if size < 0 || size > MaxExportElements {
-				return nil, fmt.Errorf("Map size %d exceeds maximum (%d)", size, MaxExportElements)
-			}
-			forEach, ok := goja.AssertFunction(x.Get("forEach"))
-			if !ok {
-				return []any{}, nil
-			}
-			out := make([]any, 0, size)
-			var iterErr error
-			cb := vm.ToValue(func(call goja.FunctionCall) goja.Value {
+		case b.builtins != nil && b.builtins.mapProto != nil && proto == b.builtins.mapProto && b.builtins.mapSizeGetter != nil && b.builtins.mapForEach != nil:
+			sizeVal, err := b.builtins.mapSizeGetter(x)
+			if err == nil && sizeVal != nil && !goja.IsUndefined(sizeVal) {
+				size := sizeVal.ToInteger()
+				if size < 0 || size > MaxExportElements {
+					return nil, fmt.Errorf("Map size %d exceeds maximum (%d)", size, MaxExportElements)
+				}
+				out := make([]any, 0, size)
+				var iterErr error
+				cb := vm.ToValue(func(call goja.FunctionCall) goja.Value {
+					if iterErr != nil {
+						return goja.Undefined()
+					}
+					if len(out) >= MaxExportElements {
+						iterErr = fmt.Errorf("Map size exceeds maximum (%d)", MaxExportElements)
+						return goja.Undefined()
+					}
+					var valArg, keyArg goja.Value
+					if len(call.Arguments) > 0 {
+						valArg = call.Arguments[0]
+					}
+					if len(call.Arguments) > 1 {
+						keyArg = call.Arguments[1]
+					}
+					ek, err := exportBounded(vm, keyArg, depth+1, b)
+					if err != nil {
+						iterErr = err
+						return goja.Undefined()
+					}
+					ev, err := exportBounded(vm, valArg, depth+1, b)
+					if err != nil {
+						iterErr = err
+						return goja.Undefined()
+					}
+					out = append(out, []any{ek, ev})
+					return goja.Undefined()
+				})
+				if _, err := b.builtins.mapForEach(x, cb); err != nil {
+					return nil, err
+				}
 				if iterErr != nil {
-					return goja.Undefined()
+					return nil, iterErr
 				}
-				if len(out) >= MaxExportElements {
-					iterErr = fmt.Errorf("Map size exceeds maximum (%d)", MaxExportElements)
-					return goja.Undefined()
-				}
-				var valArg, keyArg goja.Value
-				if len(call.Arguments) > 0 {
-					valArg = call.Arguments[0]
-				}
-				if len(call.Arguments) > 1 {
-					keyArg = call.Arguments[1]
-				}
-				ek, err := exportBounded(vm, keyArg, depth+1, b)
-				if err != nil {
-					iterErr = err
-					return goja.Undefined()
-				}
-				ev, err := exportBounded(vm, valArg, depth+1, b)
-				if err != nil {
-					iterErr = err
-					return goja.Undefined()
-				}
-				out = append(out, []any{ek, ev})
-				return goja.Undefined()
-			})
-			if _, err := forEach(x, cb); err != nil {
-				return nil, err
+				return out, nil
 			}
-			if iterErr != nil {
-				return nil, iterErr
-			}
-			return out, nil
 
-		case x.ClassName() == "Uint8Array" || x.ExportType() == byteSliceType || (b.uint8Proto != nil && proto == b.uint8Proto):
+		case x.ExportType() == byteSliceType:
 			return exportUint8Array(x, b)
 		}
 
@@ -614,22 +651,20 @@ func exportBounded(vm *goja.Runtime, v goja.Value, depth int, b *exportBudget) (
 }
 
 func exportUint8Array(x *goja.Object, b *exportBudget) (any, error) {
-	lenVal := x.Get("length")
-	var n int64
-	if lenVal != nil && !goja.IsUndefined(lenVal) {
-		n = lenVal.ToInteger()
+	if b.builtins == nil || b.builtins.byteLenGetter == nil {
+		return nil, errors.New("Uint8Array byteLength getter unavailable")
 	}
-	if n < 0 || n > MaxExportStringBytes {
-		return nil, fmt.Errorf("Uint8Array length %d exceeds maximum (%d bytes)", n, MaxExportStringBytes)
+	lenVal, err := b.builtins.byteLenGetter(x)
+	if err != nil || lenVal == nil || goja.IsUndefined(lenVal) {
+		return nil, errors.New("invalid Uint8Array in result")
 	}
-	raw := make([]byte, n)
-	for i := int64(0); i < n; i++ {
-		if b.ctx != nil {
-			if err := b.ctx.Err(); err != nil {
-				return nil, err
-			}
-		}
-		raw[i] = byte(x.Get(strconv.FormatInt(i, 10)).ToInteger())
+	byteLen := lenVal.ToInteger()
+	if byteLen < 0 || byteLen > MaxExportStringBytes || base64.StdEncoding.EncodedLen(int(byteLen)) > MaxExportStringBytes {
+		return nil, fmt.Errorf("Uint8Array base64 length exceeds maximum (%d bytes)", MaxExportStringBytes)
+	}
+	raw, ok := x.Export().([]byte)
+	if !ok {
+		return nil, errors.New("invalid Uint8Array backing buffer")
 	}
 	encoded := base64.StdEncoding.EncodeToString(raw)
 	b.totalBytes += len(encoded)
@@ -639,34 +674,18 @@ func exportUint8Array(x *goja.Object, b *exportBudget) (any, error) {
 	return encoded, nil
 }
 
-// safeRejectionMessage extracts a bounded rejection message without ever
-// calling Export() or toString() on arbitrary JS objects (avoiding sparse-array
-// OOM and user-controlled toString() panics). Any panic while reading `message`
-// is caught locally and converted to a fixed safe string.
-func safeRejectionMessage(v goja.Value) (msg string) {
-	defer func() {
-		if recover() != nil {
-			msg = "script rejected"
-		}
-	}()
+// safeRejectionMessage returns a bounded rejection message without ever
+// reading properties on JS objects or materializing arbitrarily long strings.
+func safeRejectionMessage(v goja.Value) string {
 	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
 		return "unknown error"
 	}
-	if obj, ok := v.(*goja.Object); ok {
-		if msgVal := obj.Get("message"); msgVal != nil && !goja.IsUndefined(msgVal) && !goja.IsNull(msgVal) {
-			if _, isObj := msgVal.(*goja.Object); !isObj {
-				if s := strings.TrimSpace(msgVal.String()); s != "" {
-					return truncateUTF8(s, 240)
-				}
-			}
-		}
-		className := strings.TrimSpace(obj.ClassName())
-		if className == "" {
-			return "script rejected"
-		}
-		return "script rejected (" + truncateUTF8(className, 32) + ")"
+	if _, isObj := v.(*goja.Object); isObj {
+		return "promise rejected"
 	}
-	// Primitive value only: String() cannot invoke user JS code.
+	if s, ok := v.(interface{ Length() int }); ok && s.Length() > 512 {
+		return "promise rejected (string exceeds 512 chars)"
+	}
 	return truncateUTF8(v.String(), 240)
 }
 
@@ -768,10 +787,8 @@ func runInVM(execCtx context.Context, run *sandboxRun, argsJSON string, code str
 		}
 	}()
 
-	// Never call Error(), String(), or Export() on recovered values here:
-	// user-controlled JS getters/toString could panic a second time and crash
-	// the extension process. Classify strictly by Go context/type and return a
-	// fixed safe message.
+	// Never invoke any JS accessor, Error(), String(), or Export() on recovered
+	// values: classify strictly by Go context/type and return a fixed Go message.
 	defer func() {
 		if r := recover(); r != nil {
 			if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
@@ -786,17 +803,16 @@ func runInVM(execCtx context.Context, run *sandboxRun, argsJSON string, code str
 				retErr = errors.New("execution interrupted")
 				return
 			}
-			if ex, ok := r.(*goja.Exception); ok {
-				retErr = errors.New(safeRejectionMessage(ex.Value()))
-				return
-			}
-			if val, ok := r.(goja.Value); ok {
-				retErr = errors.New(safeRejectionMessage(val))
+			if _, ok := r.(*goja.Exception); ok {
+				retErr = errors.New("script threw an exception")
 				return
 			}
 			retErr = errors.New("script execution panic recovered")
 		}
 	}()
+
+	// Capture pristine built-in prototypes and methods before any user code runs.
+	builtins := capturePristineBuiltins(vm)
 
 	// Parse args as pure native JS values via JSON.parse, deep-freeze them,
 	// and bind `args` as non-writable and non-configurable on the global object.
@@ -820,7 +836,7 @@ func runInVM(execCtx context.Context, run *sandboxRun, argsJSON string, code str
 
 	bindDirect := func(api string) func(goja.FunctionCall) goja.Value {
 		return func(call goja.FunctionCall) goja.Value {
-			params, err := extractCallParams(execCtx, vm, api, call.Arguments)
+			params, err := extractCallParams(execCtx, vm, builtins, api, call.Arguments)
 			if err != nil {
 				code, msg := sanitizeError(err)
 				run.recordError(api, code, msg)
@@ -852,7 +868,7 @@ func runInVM(execCtx context.Context, run *sandboxRun, argsJSON string, code str
 		if len(call.Arguments) == 0 || goja.IsUndefined(call.Arguments[0]) || goja.IsNull(call.Arguments[0]) {
 			return vm.ToValue([]any{})
 		}
-		tasks, err := decodeBatchTasks(execCtx, vm, call.Arguments[0])
+		tasks, err := decodeBatchTasks(execCtx, vm, builtins, call.Arguments[0])
 		if err != nil {
 			code, msg := sanitizeError(err)
 			panic(newJSError(vm, code, msg))
@@ -887,7 +903,7 @@ func runInVM(execCtx context.Context, run *sandboxRun, argsJSON string, code str
 		}
 	}
 
-	budget := newExportBudget(execCtx, vm)
+	budget := newExportBudget(execCtx, builtins)
 	exported, err := exportBounded(vm, targetVal, 0, budget)
 	if err != nil {
 		return nil, errors.New(formatRunError(err, execCtx))
@@ -913,11 +929,11 @@ func formatRunError(err error, execCtx context.Context) string {
 	return truncateUTF8(err.Error(), 240)
 }
 
-func extractCallParams(ctx context.Context, vm *goja.Runtime, api string, args []goja.Value) (map[string]any, error) {
+func extractCallParams(ctx context.Context, vm *goja.Runtime, builtins *pristineBuiltins, api string, args []goja.Value) (map[string]any, error) {
 	if len(args) == 0 || goja.IsUndefined(args[0]) || goja.IsNull(args[0]) {
 		return map[string]any{}, nil
 	}
-	exp, err := exportBounded(vm, args[0], 0, newExportBudget(ctx, vm))
+	exp, err := exportBounded(vm, args[0], 0, newExportBudget(ctx, builtins))
 	if err != nil {
 		return nil, &sanitizedErr{code: "invalid_params", msg: err.Error()}
 	}
@@ -936,7 +952,7 @@ func extractCallParams(ctx context.Context, vm *goja.Runtime, api string, args [
 	return m, nil
 }
 
-func decodeBatchTasks(ctx context.Context, vm *goja.Runtime, v goja.Value) ([]batchTask, error) {
+func decodeBatchTasks(ctx context.Context, vm *goja.Runtime, builtins *pristineBuiltins, v goja.Value) ([]batchTask, error) {
 	obj, ok := v.(*goja.Object)
 	if !ok || obj.ClassName() != "Array" {
 		return nil, &sanitizedErr{code: "invalid_params", msg: "batch tasks must be an array of {api, params}"}
@@ -952,7 +968,7 @@ func decodeBatchTasks(ctx context.Context, vm *goja.Runtime, v goja.Value) ([]ba
 			msg:  fmt.Sprintf("batch length %d exceeds maximum (%d)", n, MaxBatchTasks),
 		}
 	}
-	exp, err := exportBounded(vm, v, 0, newExportBudget(ctx, vm))
+	exp, err := exportBounded(vm, v, 0, newExportBudget(ctx, builtins))
 	if err != nil {
 		return nil, &sanitizedErr{code: "invalid_params", msg: err.Error()}
 	}

@@ -569,7 +569,8 @@ func TestExttestMCPConformance(t *testing.T) {
 func TestCodemodeExecExportGetterPanicAndTimeoutRecovered(t *testing.T) {
 	tools := &codeModeTools{backend: &mockBackend{}}
 
-	// 1. Getter throwing during export must be recovered into a valid failure JSON.
+	// 1. Getter throwing during export must be recovered into a valid failure JSON
+	// with a fixed pure-Go message (zero JS re-entry during recover).
 	res1 := callTool(t, tools, ToolExec, map[string]any{
 		"code": `return { get boom() { throw new Error("getter exploded"); } };`,
 	})
@@ -577,8 +578,8 @@ func TestCodemodeExecExportGetterPanicAndTimeoutRecovered(t *testing.T) {
 	if err := json.Unmarshal([]byte(res1.Text), &env1); err != nil {
 		t.Fatalf("invalid JSON after getter throw: %v (%s)", err, res1.Text)
 	}
-	if env1.OK || !strings.Contains(env1.Error, "getter exploded") {
-		t.Fatalf("expected recovered getter error, got %+v", env1)
+	if env1.OK || env1.Error != "script threw an exception" {
+		t.Fatalf("expected fixed pure-Go exception recovery message, got %+v", env1)
 	}
 
 	// 2. Getter infinite loop during export must be interrupted by the watchdog.
@@ -656,20 +657,30 @@ func TestCodemodeExecBatchLimitAndWorkerPoolBudget(t *testing.T) {
 	}
 	tools := &codeModeTools{backend: mb}
 
-	// Over MaxBatchTasks (32) must be rejected before hitting the backend.
+	// Over MaxBatchTasks (32) must be rejected before hitting the backend, and
+	// JS catch receives the sanitized batch_limit_exceeded code and message.
 	resOver := callTool(t, tools, ToolExec, map[string]any{
 		"code": `
 const tasks = [];
 for (let i = 0; i < 40; i++) tasks.push({ api: "kb.search", params: { query: "q" } });
-return batch(tasks);
+try {
+  batch(tasks);
+  return { caught: false };
+} catch (e) {
+  return { caught: true, code: e.code, message: e.message };
+}
 `,
 	})
 	var envOver ExecResponse
 	if err := json.Unmarshal([]byte(resOver.Text), &envOver); err != nil {
 		t.Fatalf("invalid JSON: %v", err)
 	}
-	if envOver.OK || !strings.Contains(envOver.Error, "exceeds maximum") {
-		t.Fatalf("expected batch limit rejection, got %+v", envOver)
+	if !envOver.OK {
+		t.Fatalf("expected caught batch limit error, got %+v", envOver)
+	}
+	overMap := envOver.Result.(map[string]any)
+	if overMap["caught"] != true || overMap["code"] != "batch_limit_exceeded" || !strings.Contains(overMap["message"].(string), "exceeds maximum") {
+		t.Fatalf("expected batch_limit_exceeded error, got %+v", overMap)
 	}
 	if mb.calls.Load() != 0 {
 		t.Fatalf("backend should not be called when batch exceeds limit, got %d", mb.calls.Load())
@@ -972,5 +983,138 @@ return {
 	}
 	if envBig.OK || !strings.Contains(envBig.Error, "exceeds maximum") {
 		t.Fatalf("expected oversized Uint8Array rejection, got %+v", envBig)
+	}
+}
+
+func TestCodemodeExecRecoverZeroGetterCallsAndLongStringRejection(t *testing.T) {
+	mb := &mockBackend{
+		kbHits: map[string][]wire.KBHit{"probe": {{Path: "a", Line: "b"}}},
+	}
+	tools := &codeModeTools{backend: mb}
+
+	// 1. Export getter throws an object whose `message` and `toString` call kb.search:
+	// recover() must NEVER invoke any JS accessor (getterCalls == 0).
+	res1 := callTool(t, tools, ToolExec, map[string]any{
+		"code": `
+const hostile = {
+  get message() { kb.search({ query: "probe" }); return "should-never-run"; },
+  toString() { kb.search({ query: "probe" }); return "should-never-run"; }
+};
+return { get boom() { throw hostile; } };
+`,
+	})
+	var env1 ExecResponse
+	if err := json.Unmarshal([]byte(res1.Text), &env1); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if env1.OK || env1.Error != "script threw an exception" {
+		t.Fatalf("expected fixed recover message, got %+v", env1)
+	}
+	if mb.calls.Load() != 0 {
+		t.Fatalf("recover() invoked user JS accessor: getterCalls=%d, want 0", mb.calls.Load())
+	}
+
+	// 2. Promise rejection with hostile object: safeRejectionMessage must NEVER call message/toString (getterCalls == 0).
+	res2 := callTool(t, tools, ToolExec, map[string]any{
+		"code": `
+throw {
+  get message() { kb.search({ query: "probe" }); return "should-never-run"; },
+  toString() { kb.search({ query: "probe" }); return "should-never-run"; }
+};
+`,
+	})
+	var env2 ExecResponse
+	if err := json.Unmarshal([]byte(res2.Text), &env2); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if env2.OK || !strings.Contains(env2.Error, "promise rejected") {
+		t.Fatalf("expected fixed promise rejected summary, got %+v", env2)
+	}
+	if mb.calls.Load() != 0 {
+		t.Fatalf("safeRejectionMessage invoked user JS accessor: getterCalls=%d, want 0", mb.calls.Load())
+	}
+
+	// 3. Long primitive string rejection (> 512 UTF-16 code units) must return bounded summary.
+	res3 := callTool(t, tools, ToolExec, map[string]any{
+		"code": `throw "L".repeat(2000);`,
+	})
+	var env3 ExecResponse
+	if err := json.Unmarshal([]byte(res3.Text), &env3); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if env3.OK || !strings.Contains(env3.Error, "exceeds 512") {
+		t.Fatalf("expected bounded long-string rejection summary, got %+v", env3)
+	}
+}
+
+func TestCodemodeExecFakeDateProtoAndShadowedBuiltins(t *testing.T) {
+	tools := &codeModeTools{backend: &mockBackend{}}
+
+	// 1. Object.create(Date.prototype) must NOT hit native Date Export(); it must
+	// serialize as a bounded plain object.
+	resFakeDate := callTool(t, tools, ToolExec, map[string]any{
+		"code": `
+const fake = Object.create(Date.prototype);
+fake.label = "not-a-native-date";
+return fake;
+`,
+	})
+	var envDate ExecResponse
+	if err := json.Unmarshal([]byte(resFakeDate.Text), &envDate); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if !envDate.OK {
+		t.Fatalf("expected ok=true for fake Date prototype object, got %+v", envDate)
+	}
+	dateMap, ok := envDate.Result.(map[string]any)
+	if !ok || dateMap["label"] != "not-a-native-date" {
+		t.Fatalf("expected plain object {label:'not-a-native-date'}, got %#v", envDate.Result)
+	}
+
+	// 2. Shadowed instance forEach / size / length on Set, Map, and Uint8Array must be ignored
+	// in favor of pristine pre-cached built-ins.
+	resShadow := callTool(t, tools, ToolExec, map[string]any{
+		"code": `
+const s = new Set(["a", "b"]);
+Object.defineProperty(s, "forEach", { value: () => { throw new Error("shadowed"); } });
+Object.defineProperty(s, "size", { value: 999999 });
+
+const m = new Map([["k", 1]]);
+Object.defineProperty(m, "forEach", { value: () => { throw new Error("shadowed"); } });
+Object.defineProperty(m, "size", { value: 999999 });
+
+const u = new Uint8Array([2, 4]);
+Object.defineProperty(u, "length", { value: 999999 });
+Object.defineProperty(u, "byteLength", { value: 999999 });
+
+return { s, m, u };
+`,
+	})
+	var envShadow ExecResponse
+	if err := json.Unmarshal([]byte(resShadow.Text), &envShadow); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if !envShadow.OK {
+		t.Fatalf("expected shadowed built-ins to export cleanly via pristine methods, got %+v", envShadow)
+	}
+	sm := envShadow.Result.(map[string]any)
+	if sm["u"] != "AgQ=" {
+		t.Fatalf("expected Uint8Array 'AgQ=', got %#v", sm["u"])
+	}
+	if len(sm["s"].([]any)) != 2 || len(sm["m"].([]any)) != 1 {
+		t.Fatalf("unexpected Set/Map export with shadowed properties: %+v", sm)
+	}
+
+	// 3. Uint8Array with raw byteLen=200000 (< 256 KiB) whose base64 expands to 266668 B (> 256 KiB)
+	// must be rejected before allocation/encoding.
+	resBase64Cap := callTool(t, tools, ToolExec, map[string]any{
+		"code": `return new Uint8Array(200000);`,
+	})
+	var envCap ExecResponse
+	if err := json.Unmarshal([]byte(resBase64Cap.Text), &envCap); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if envCap.OK || !strings.Contains(envCap.Error, "base64 length exceeds maximum") {
+		t.Fatalf("expected base64 length cap rejection for 200000-byte Uint8Array, got %+v", envCap)
 	}
 }
