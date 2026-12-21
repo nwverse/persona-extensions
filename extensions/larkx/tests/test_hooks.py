@@ -24,6 +24,7 @@ from larkx_persona.connector import AGENT_SUFFIX, Connector  # noqa: E402
 from larkx_persona.hooks import (BAD_URL, NO_URL, RESERVED_COMMAND, Hooks, command_request, delivery_id, dial_url,  # noqa: E402
                                  parse_commands, parse_url, post_json, sign)
 from larkx_persona.main import Plugin  # noqa: E402
+from larkx_persona.real import RealBackend, SendRejectedError  # noqa: E402
 from larkx_persona.store import Store  # noqa: E402
 from larkx_persona.wire import RpcError  # noqa: E402
 
@@ -582,6 +583,48 @@ class AnswerTest(unittest.TestCase):
         kind, text = hooks.parse_answer(200, "text/plain", ("字" * (hooks.REPLY_MOST + 50)).encode("utf-8"))
         self.assertEqual((kind, len(text), text[-1]), ("reply", hooks.REPLY_MOST, "…"))
 
+    def test_rich_text_post_answer_and_fallback(self):
+        P = hooks.parse_answer
+        post = {
+            "title": "Weather Summary",
+            "content": [
+                [{"tag": "badge", "text": "Base", "tone": "green"}, {"tag": "text", "text": " 12°C", "style": ["bold"]}],
+                [{"tag": "text", "text": "Reset in 11 days", "style": ["muted"]}],
+            ],
+        }
+        kind, val = P(200, "application/json", json.dumps({"post": post, "text": "Plain fallback"}).encode("utf-8"))
+        self.assertEqual(kind, "post")
+        self.assertEqual(val, {"post": post, "text": "Plain fallback"})
+
+        # When fallback text is omitted or blank, parse_answer derives it from title + inner text.
+        kind, val = P(200, "application/json", json.dumps({"post": post}).encode("utf-8"))
+        self.assertEqual(kind, "post")
+        self.assertEqual(val["post"], post)
+        self.assertEqual(val["text"], "Weather Summary\n[Base] 12°C\nReset in 11 days")
+
+        kind, val = P(200, "application/json", json.dumps({"post": post, "text": "  "}).encode("utf-8"))
+        self.assertEqual((kind, val["text"]), ("post", "Weather Summary\n[Base] 12°C\nReset in 11 days"))
+
+    def test_invalid_post_answers_are_rejected(self):
+        P = hooks.parse_answer
+        good_row = [[{"tag": "text", "text": "ok"}]]
+        bad_payloads = [
+            {"post": None, "text": "ok"},
+            {"post": {"title": "t", "content": good_row, "banner_path": "/etc/passwd"}},
+            {"post": {"title": "t", "content": good_row}, "image_path": "/etc/passwd"},
+            {"post": {"title": "t", "content": good_row}, "extra": True},
+            {"post": {"title": "line1\nline2", "content": good_row}},
+            {"post": {"title": "t", "content": [[{"tag": "badge", "text": "x", "tone": "neon"}]]}},
+            {"post": {"title": "t", "content": [[{"tag": "text", "text": "   "}]]}},
+            {"post": {"title": "t", "content": good_row}, "text": 123},
+            {"post": {"title": "t", "content": good_row}, "text": "a\x00b"},
+            {"post": {"title": "t", "content": [[{"tag": "text", "text": "x" * (hooks.REPLY_MOST + 1)}]]}},
+        ]
+        for payload in bad_payloads:
+            self.assertEqual(P(200, "application/json", json.dumps(payload).encode("utf-8")), ("error", ""), payload)
+        self.assertEqual(P(200, "application/json", b'{"post":{"title":"t","content":[[{"tag":"text","text":"\\ud800"}]]}}'),
+                         ("error", ""))
+
 
 class ReplyTest(unittest.TestCase):
     def answers(self, fetcher, **kwargs):
@@ -617,6 +660,14 @@ class ReplyTest(unittest.TestCase):
         lines = []
         self.answers(Fetcher((500, "text/plain", b"secret stack")), log=lines.append)
         self.assertEqual(lines, ["command hook /weather answered (HTTP 500, error)"])
+
+    def test_a_post_answer_is_handed_back_and_logged_neutrally(self):
+        post = {"title": "Summary", "content": [[{"tag": "badge", "text": "OK", "tone": "green"}, {"tag": "text", "text": " 12°C"}]]}
+        lines = []
+        got = self.answers(Fetcher((200, "application/json", json.dumps({"post": post, "text": "Summary 12°C"}).encode("utf-8"))),
+                           log=lines.append)
+        self.assertEqual(got, [{"post": post, "text": "Summary 12°C"}])
+        self.assertEqual(lines, ["command hook /weather answered (HTTP 200, post)"])
 
     def test_dispatch_without_a_reply_target_delivers(self):
         poster, f = Poster(200), Fetcher()
@@ -806,6 +857,82 @@ class ConnectorReplyTest(unittest.TestCase):
     def test_the_status_lists_every_problem(self):
         self.c.hooks = Hooks(("/todo",), "", targets=["oops", TARGET, TARGET])
         self.assertEqual(self.c.status({})["guide"], [NO_URL, hooks.BAD_TARGET, hooks.DUPLICATE_TARGET % "/weather"])
+
+    def test_a_post_answer_uses_send_post_and_falls_back_to_plain_text(self):
+        post = {
+            "title": "Status",
+            "content": [
+                [{"tag": "badge", "text": "Base", "tone": "green"}, {"tag": "text", "text": " 80%", "style": ["bold"]}],
+                [{"tag": "text", "text": "11 days until next reset", "style": ["muted"]}],
+            ],
+        }
+        payload = json.dumps({"post": post, "text": "Status fallback"}).encode("utf-8")
+        self.fetcher.answer = (200, "application/json", payload)
+        sent_posts = []
+
+        def send_post(chat, body, root, reply_in_thread=True):
+            sent_posts.append({"chat": chat, "post": body, "root": root, "reply_in_thread": reply_in_thread})
+            return "m_post_1"
+
+        self.backend.send_post = send_post
+        self.c._on_live(message("m1", "g1", 1, kind="group", sender=ME, text="/weather"))
+        deadline = time.time() + 2
+        while not sent_posts and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(sent_posts, [{"chat": "g1", "post": post, "root": "m1", "reply_in_thread": False}])
+        self.assertEqual(self.backend.sent_calls, [])
+
+        # Inside a topic, send_post stays in the topic thread.
+        self.c._on_live(message("m2", "g1", -1, kind="group", sender=ME, text="/weather", root="r1", in_topic=True))
+        deadline = time.time() + 2
+        while len(sent_posts) < 2 and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual((sent_posts[1]["root"], sent_posts[1]["reply_in_thread"]), ("r1", True))
+
+        # When send_post rejects, delivery falls back to plain text once.
+        def rejecting_post(chat, body, root, reply_in_thread=True):
+            raise SendRejectedError(code=1, message="rejected")
+
+        self.backend.send_post = rejecting_post
+        self.c._on_live(message("m3", "g1", 3, kind="group", sender=ME, text="/weather"))
+        sent = self.posted(1)
+        self.assertEqual((sent["chat"], sent["text"], sent["root"], sent["reply_in_thread"]),
+                         ("g1", "Status fallback", "m3", False))
+
+    def test_a_post_copy_arriving_while_sending_triggers_nothing(self):
+        post = {
+            "title": "Forecast",
+            "content": [
+                [{"tag": "text", "text": "/weather "}, {"tag": "badge", "text": "Base", "tone": "green"}],
+            ],
+        }
+        self.fetcher.answer = (200, "application/json", json.dumps({"post": post, "text": "/weather [Base]"}).encode("utf-8"))
+        sent_posts = []
+
+        def echoing_post(chat, body, root, reply_in_thread=True):
+            # Mirror real.py's POST decode: "[富文本] <title>\n<body>" with \u00a0 around badge text.
+            self.c._on_live(message("m_echo_post", chat, 2, kind="group", sender=ME, msg_type="POST",
+                                    text="[富文本] Forecast\n/weather \u00a0Base\u00a0"))
+            sent_posts.append(body)
+            return "m_echo_post"
+
+        self.backend.send_post = echoing_post
+        self.c._on_live(message("m1", "g1", 1, kind="group", sender=ME, text="/weather"))
+        deadline = time.time() + 2
+        while not sent_posts and time.time() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.1)
+        self.assertEqual(len(self.fetcher.calls), 1)
+        self.assertEqual(len(sent_posts), 1)
+
+    def test_hook_payload_includes_region_and_locale_when_available(self):
+        self.backend.hook_locale = lambda: ("lark", "en")
+        self.c._on_live(message("m1", "g1", 1, kind="group", sender=ME, text="/weather"))
+        self.posted()
+        got = self.fetcher.calls[0]["payload"]
+        self.assertEqual((got.get("region"), got.get("locale")), ("lark", "en"))
+        self.assertEqual(RealBackend("", "", "feishu").hook_locale(), ("feishu", "zh-Hans"))
+        self.assertEqual(RealBackend("", "", "lark").hook_locale(), ("lark", "en"))
 
 
 if __name__ == "__main__":

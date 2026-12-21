@@ -1035,16 +1035,21 @@ class Connector:
             hooks.dispatch(self._hook_payload(m, hooks, *found), reply=lambda text: self._hook_reply(m, me, text))
         return True
 
-    def _hook_reply(self, m, me, text):
+    def _hook_reply(self, m, me, answer):
         """Posts a hook target's answer under its command, as the user: in the topic when the command was in one, else
-        quoting the command in the chat. No AI-answer mark and no reactions; the copy that comes back triggers
+        quoting the command in the chat. A rich-text post answer uses send_post and falls back to its plain text if
+        send_post is unavailable or rejected. No AI-answer mark and no reactions; the copy that comes back triggers
         nothing (_is_outgoing). Sent at most once per command (its send key)."""
         root = (m.get("root") or "").strip()
         root = "" if root == "0" else root
         in_topic = self._in_topic(m, root)
+        if isinstance(answer, dict) and "post" in answer:
+            text, render = answer["text"], (lambda post=answer["post"]: {"post": post})
+        else:
+            text, render = answer, None
         try:
             self._channel_out(HOOK_REPLY_KEY + m["id"], m["chat"], text, root if in_topic else m["id"],
-                              reply_in_thread=in_topic, account=me)
+                              reply_in_thread=in_topic, account=me, render=render)
         except (RpcError, sqlite3.Error) as error:
             self._log("command hook answer not posted (%s)" % type(error).__name__)
 
@@ -1056,6 +1061,13 @@ class Connector:
                         "chat_name": chat.get("name") or "", "root": m.get("root") or "", "parent": m.get("parent") or "",
                         "at": rfc3339(m.get("at") or time.time())},
         }
+        hook_locale = getattr(self.backend, "hook_locale", None)
+        if callable(hook_locale):
+            region, locale = hook_locale()
+            if region:
+                payload["region"] = region
+            if locale:
+                payload["locale"] = locale
         parent = self.store.message(m["parent"]) if hooks.quote and m.get("parent") else None
         if parent:
             payload["quote"] = _hook_message(parent)
@@ -1410,6 +1422,8 @@ class Connector:
                     self._receipt(key, chat, result["receipt_text"], root, reply_in_thread, account)
                 return {"message_id": ident}
             pending = {(chat, text.rstrip())} if self._tracks_sends() else set()
+            if self._tracks_sends() and isinstance(result.get("post"), dict):
+                pending.update((chat, p) for p in _post_echo_texts(result["post"]))
             self._sending.update(pending)
             try:
                 if "post" in result or "image_path" in result:
@@ -3588,6 +3602,35 @@ def agent_request(text, prefix=AGENT_PREFIX, *, normalized=False):
     if rest and not (rest[0].isspace() or rest[0] in ":："):
         return None
     return rest.lstrip(" \t\r\n:：").strip()
+
+
+def _post_echo_texts(post):
+    """Possible decoded text forms of a sent POST message while it is in flight, so an early echo triggers nothing."""
+    try:
+        title, blocks, inner = _post_blocks(post)
+    except (TypeError, ValueError):
+        return ()
+    wire_lines = []
+    for block in blocks:
+        kind = block[0]
+        if kind in ("line", "quote"):
+            parts = []
+            for node in block[1]:
+                if node[0] == "link":
+                    label, href = node[1].strip(), node[2]
+                    parts.append(href if not label or label == href else "%s %s" % (label, href))
+                else:
+                    parts.append(node[1])
+            wire_lines.append("".join(parts))
+        elif kind == "markdown":
+            wire_lines.append(block[1].strip())
+    wire_inner = "\n".join(wire_lines)
+    out = set()
+    for body in (inner.rstrip(), wire_inner.rstrip()):
+        if body:
+            out.add(body)
+            out.add(("[富文本] %s\n%s" % (title, body)).rstrip())
+    return out
 
 
 def _command_texts(m):

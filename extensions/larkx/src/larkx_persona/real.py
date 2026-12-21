@@ -775,6 +775,15 @@ class RealBackend:
         self._extract_key = None
         self._lark = None
 
+    def hook_locale(self):
+        """Return (region, locale) for command hook payloads without network calls."""
+        region = (getattr(getattr(self._auth, "region", None), "name", "") or self._region or "").strip().lower()
+        if region == "lark":
+            return "lark", "en"
+        if region == "feishu":
+            return "feishu", "zh-Hans"
+        return "", ""
+
     def prepare(self):
         """Makes LarkAgentX importable: its code and its dependencies, both in the data directory."""
         if sys.version_info < (3, 9):

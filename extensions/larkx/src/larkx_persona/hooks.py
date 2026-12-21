@@ -16,6 +16,8 @@ import urllib.request
 from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
+from .real import _post_blocks
+
 # The settings (persona-extension.json "configuration" and "secrets"); the manifest's limits are the same.
 COMMANDS = "command_hooks"
 URL = "command_hook_url"
@@ -151,9 +153,10 @@ class Hooks:
         return headers
 
     def answer(self, payload, target, reply):
-        """POSTs payload to target once and hands reply what to post: the answer's text, or FAILED when the target
-        cannot be reached, times out, refuses or answers something unusable. Nothing when it answers 204, an empty
-        body, blank text or {"skip": true}. The log names the command and the outcome only."""
+        """POSTs payload to target once and hands reply what to post: the answer's text or validated rich-text post
+        dict, or FAILED when the target cannot be reached, times out, refuses or answers something unusable. Nothing
+        when it answers 204, an empty body, blank text or {"skip": true}. The log names the command and the outcome
+        only."""
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         command = payload.get("command") or ""
         try:
@@ -163,10 +166,10 @@ class Hooks:
             self._log("command hook %s got no answer (%s)" % (command, type(e).__name__))
             reply(FAILED % command)
             return
-        kind, text = parse_answer(status, ctype, data)
+        kind, answer = parse_answer(status, ctype, data)
         self._log("command hook %s answered (HTTP %d, %s)" % (command, status, kind))
-        if kind == "reply":
-            reply(text)
+        if kind in ("reply", "post"):
+            reply(answer)
         elif kind != "skip":
             reply(FAILED % command)
 
@@ -415,11 +418,44 @@ def fetch_answer(url, body, headers, timeout):
         return answer.status, answer.headers.get("Content-Type") or "", data
 
 
+def _parse_post_answer(value):
+    """Validate an application/json {"post": {...}, "text": "..."} command hook answer."""
+    if not set(value) <= {"post", "text"}:
+        return "error", ""
+    post = value.get("post")
+    if not isinstance(post, dict) or not set(post) <= {"title", "content"}:
+        return "error", ""
+    try:
+        title, _, inner = _post_blocks(post)
+        json.dumps(post, ensure_ascii=False).encode("utf-8")
+    except (TypeError, UnicodeError, ValueError):
+        return "error", ""
+    if "\r" in title or "\n" in title or len(title) + len(inner) > REPLY_MOST:
+        return "error", ""
+    if "text" in value:
+        raw_text = value["text"]
+        if not isinstance(raw_text, str) or "\x00" in raw_text:
+            return "error", ""
+        try:
+            raw_text.encode("utf-8")
+        except UnicodeError:
+            return "error", ""
+        fallback = raw_text.strip()
+    else:
+        fallback = ""
+    if not fallback:
+        fallback = (title + "\n" + inner).strip() if title.strip() else inner.strip()
+    if len(fallback) > REPLY_MOST:
+        fallback = fallback[:REPLY_MOST - 1].rstrip() + "…"
+    return "post", {"post": {"title": title, "content": post["content"]}, "text": fallback}
+
+
 def parse_answer(status, ctype, data):
-    """("reply", text), ("skip", "") or ("error", ""): what a target with "reply" answered. A 2xx text/plain or
-    text/markdown body (UTF-8) is the text; application/json is {"text": "…"} or {"skip": true}; 204, an empty body
-    or blank text post nothing. Anything else (another status or type, more than ANSWER_MOST bytes, text that is not
-    valid UTF-8 or holds NUL) is an error. The text is cut to REPLY_MOST characters."""
+    """("reply", text), ("post", {"post": ..., "text": ...}), ("skip", "") or ("error", ""): what a target with "reply"
+    answered. A 2xx text/plain or text/markdown body (UTF-8) is the text; application/json is {"text": "…"},
+    {"post": {"title": "…", "content": […]}} (with optional plain fallback "text"), or {"skip": true}; 204, an empty
+    body or blank text post nothing. Anything else (another status or type, more than ANSWER_MOST bytes, invalid post
+    structure, text that is not valid UTF-8 or holds NUL) is an error. Plain text is cut to REPLY_MOST characters."""
     if status == 204 or (200 <= status < 300 and not data):
         return "skip", ""
     if not 200 <= status < 300 or len(data) > ANSWER_MOST:
@@ -430,9 +466,13 @@ def parse_answer(status, ctype, data):
             text = data.decode("utf-8")
         elif kind == "application/json":
             value = json.loads(data.decode("utf-8"))
-            if isinstance(value, dict) and value.get("skip") is True:
+            if not isinstance(value, dict):
+                return "error", ""
+            if value.get("skip") is True:
                 return "skip", ""
-            text = value.get("text") if isinstance(value, dict) else None
+            if "post" in value:
+                return _parse_post_answer(value)
+            text = value.get("text")
             if not isinstance(text, str):
                 return "error", ""
             text.encode("utf-8")
