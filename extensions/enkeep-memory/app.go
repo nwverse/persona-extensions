@@ -240,14 +240,14 @@ type app struct {
 	splitMigWG     sync.WaitGroup
 	// Shutdown coordination for active background curation passes (daily/weekly/backfill/synth/overview).
 	closeOnce       sync.Once
-	closing         atomic.Bool        // lock-free mirror of runClosed for status/resume probes
+	closing         atomic.Bool                   // lock-free mirror of runClosed for status/resume probes
 	runClosed       bool                          // protected by a.mu; rejects new passes once Close begins
 	runGen          uint64                        // protected by a.mu; guards exit cleanup of runCancel & activeRunKind
 	runCancel       context.CancelFunc            // protected by a.mu; cancels active pass started by start()
 	tickGen         uint64                        // protected by a.mu; tracks active tick() executions
 	tickCancels     map[uint64]context.CancelFunc // protected by a.mu; cancels in-flight tick() Hub RPCs on drain/close
 	runWG           sync.WaitGroup                // tracks active pass goroutine started by start()
-	bootMu          sync.Mutex         // protects startup one-shot goroutine tracking & cancellation
+	bootMu          sync.Mutex                    // protects startup one-shot goroutine tracking & cancellation
 	bootClosed      bool
 	bootCancel      context.CancelFunc
 	bootWG          sync.WaitGroup
