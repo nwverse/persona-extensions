@@ -50,7 +50,7 @@ func TestHashEmbedderAndIndexPersistence(t *testing.T) {
 		t.Fatalf("exchanges, no tool output, the tail of a long one kept: %+v", chunks)
 	}
 	idx := openVectorIndex(dir, e)
-	if err := idx.refresh(context.Background(), []sessionSet{{Sessions: []*SessionRecord{sess}}}); err != nil {
+	if _, err := idx.refresh(context.Background(), []sessionSet{{Sessions: []*SessionRecord{sess}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := idx.save(); err != nil {
@@ -65,7 +65,7 @@ func TestHashEmbedderAndIndexPersistence(t *testing.T) {
 		t.Fatalf("vectors of another embedder: %+v", st)
 	}
 	// A computer no longer listed is dropped.
-	if err := again.refresh(context.Background(), []sessionSet{{Machine: "m-x"}}); err != nil {
+	if _, err := again.refresh(context.Background(), []sessionSet{{Machine: "m-x"}}); err != nil {
 		t.Fatal(err)
 	}
 	if st := again.stats(); st.Sessions != 0 {
