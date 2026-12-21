@@ -78,6 +78,7 @@ RESTORE_RETRY_SECONDS = 30
 LINK_WAIT_SECONDS = 5
 CHANNEL = "channel."
 CANNOT_SEND = "cannot_send"
+SUPPRESSED_SEND_RESULT = "__larkx_suppressed__"
 PUSH = "push"
 # /agent: the user's own message starting with it goes to the assistant; the answer comes back in that chat.
 AGENT_PREFIX = "/agent"
@@ -1395,6 +1396,8 @@ class Connector:
         if not claimed:
             if result is None:
                 raise RpcError("无法核对原发送账号，请重新发起请求。", CANNOT_SEND)
+            if result == SUPPRESSED_SEND_RESULT:
+                return {"suppressed": True}
             if result:
                 return {"message_id": result}
             raise RpcError(_UNKNOWN_SEND)
@@ -1406,6 +1409,9 @@ class Connector:
                 if chat is None:
                     chat = self._own_chat(account)
                 result = render() if render else {}
+                if result.get("suppress") is True:
+                    self.store.finish_send(key, SUPPRESSED_SEND_RESULT, owner=owner)
+                    return {"suppressed": True}
                 ident = result.get("message_id")
                 if result.get("fallback_text"):
                     text, mentions = result["fallback_text"], None

@@ -82,8 +82,10 @@ class RenderHook:
             result = _run(self.command, self.timeout, payload)
             options = {"plain": True} if result.get("plain") is True else {}
             if result.get("handled") is True:
-                if len(result.keys() & {"post", "image_path", "message_id"}) != 1:
+                if len(result.keys() & {"post", "image_path", "message_id", "suppress"}) != 1:
                     return {}
+                if result.get("suppress") is True:
+                    return {"suppress": True}
                 if isinstance(result.get("post"), dict):
                     return {"post": result["post"], **options}
                 path = result.get("image_path")

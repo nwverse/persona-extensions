@@ -279,6 +279,23 @@ class RoutesTest(unittest.TestCase):
                 self.c.channel_send(dict(self.params, ref=type(failure).__name__))
         self.assertEqual(self.backend.sent, [("direct", "body", "request")] * 2)
 
+    def test_outbound_hook_suppress_is_terminal_and_skips_backend(self):
+        self.delivery('print(json.dumps(dict(handled=True, suppress=True)))')
+        with mock.patch.object(self.backend, "send") as send, \
+                mock.patch.object(self.backend, "send_post", create=True) as send_post:
+            for attempt in range(2):
+                self.assertEqual(self.c.channel_send(self.params), {"suppressed": True})
+            send.assert_not_called()
+            send_post.assert_not_called()
+        self.assertEqual(self.backend.sent, [])
+        self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+
+    def test_outbound_hook_suppress_cannot_be_combined_with_a_delivery(self):
+        self.delivery('print(json.dumps(dict(handled=True, suppress=True, post={})))')
+        with mock.patch.object(self.backend, "send") as send:
+            self.c.channel_send(self.params)
+            send.assert_called_once_with("direct", "body", "request", mentions=[])
+
     def test_post_inner_fallback_guards_both_echoes_and_clears_pending(self):
         post = {"content": [[{"tag": "text", "text": "/quick **inner**"}]], "fallback_to_inner": True}
         self.delivery(f"print(json.dumps(dict(handled=True, post={post!r}, plain=True)))")
