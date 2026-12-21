@@ -1,0 +1,15 @@
+{
+  "name": "Hindsight メモリ",
+  "description": "明示的に許可されたプロジェクトの記憶を自主管理の Hindsight サービスに接続し、分離された検索と実験的なライフサイクル操作を利用できます。既定では無効で、認証情報は Persona が管理します。",
+  "tags": ["Hindsight", "メモリ", "セルフホスト"],
+  "configuration": {
+    "endpoint": {"title": "Hindsight サービス URL", "description": "HTTPS のサービスオリジン、または数値のループバック HTTP アドレス。"},
+    "enabled": {"title": "Hindsight によるメモリ処理を許可", "description": "一致するスコープのクエリを設定したサービスに送信します。このインストールに許可されたサービスとデータセットを使用してください。"},
+    "allow_writes": {"title": "実験的な書き込みを有効化", "description": "信頼された Persona ホストによる記憶の保存、生成、修正、削除の候補プロトコルを許可します。"},
+    "owner_id": {"title": "所有者の名前空間", "description": "個人情報を含まない一意で安定した識別子をこのインストールに設定してください。"},
+    "dataset_id": {"title": "互換読み取り用データセット", "description": "旧版のプロジェクト検索で使用する許可済みデータセット。"},
+    "bank_prefix": {"title": "バンクのプレフィックス", "description": "小文字、数字、ハイフンで最大 24 文字。"},
+    "timeout_seconds": {"title": "操作タイムアウト（秒）", "description": "非同期操作 1 回の最大待機時間。タイムアウト時には処理待ちの受領記録を保持します。"}
+  },
+  "secrets": {"api_key": {"title": "Hindsight API キー（任意）", "description": "Persona が暗号化して管理します。サービスが認証を要求する場合に設定してください。"}}
+}

@@ -1,0 +1,503 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/sdk/go/exttest"
+	"github.com/nwverse/persona/sdk/go/wire"
+)
+
+type fakeBank struct {
+	docs       map[string]providerDocument
+	units      map[string]providerMemory
+	models     map[string]providerModel
+	operations map[string]bool
+	histories  map[string]bool
+}
+
+type fakeHindsight struct {
+	mu                                        sync.Mutex
+	banks                                     map[string]*fakeBank
+	calls                                     []string
+	recallBodies                              []map[string]json.RawMessage
+	pauseRetain, slowRecall, keepModelHistory bool
+	submissions                               int
+}
+
+func newFake(t *testing.T) (*fakeHindsight, *engine) {
+	t.Helper()
+	f := &fakeHindsight{banks: map[string]*fakeBank{}}
+	s := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
+	t.Cleanup(s.Close)
+	cfg, err := normalizeConfig(config{Endpoint: s.URL, Enabled: true, AllowWrites: true, OwnerID: "test-owner", TimeoutSeconds: 2}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, &engine{cfg: cfg, client: newClient(cfg, "", s.Client()), dir: t.TempDir()}
+}
+
+func (f *fakeHindsight) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	answer := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
+	if r.URL.Path == "/v1/default/banks" {
+		banks := []map[string]string{}
+		for id := range f.banks {
+			banks = append(banks, map[string]string{"bank_id": id})
+		}
+		answer(map[string]any{"banks": banks, "total": len(f.banks), "limit": 100, "offset": 0})
+		return
+	}
+	path := strings.TrimPrefix(r.URL.Path, "/v1/default/banks/")
+	bankID, suffix, _ := strings.Cut(path, "/")
+	suffix = "/" + suffix
+	b := f.banks[bankID]
+	if r.Method == http.MethodPut && suffix == "/" {
+		if b == nil {
+			b = &fakeBank{docs: map[string]providerDocument{}, units: map[string]providerMemory{}, models: map[string]providerModel{}, operations: map[string]bool{}, histories: map[string]bool{}}
+			f.banks[bankID] = b
+		}
+		answer(map[string]string{"bank_id": bankID})
+		return
+	}
+	if b == nil {
+		http.NotFound(w, r)
+		return
+	}
+	switch {
+	case suffix == "/memories" && r.Method == http.MethodPost:
+		var p struct {
+			OperationID string `json:"operation_id"`
+			Async       bool   `json:"async"`
+			Items       []struct {
+				DocumentID string            `json:"document_id"`
+				Content    string            `json:"content"`
+				Tags       []string          `json:"tags"`
+				Metadata   map[string]string `json:"metadata"`
+			} `json:"items"`
+		}
+		if json.NewDecoder(r.Body).Decode(&p) != nil || !p.Async || len(p.Items) != 1 || p.OperationID == "" {
+			http.Error(w, "bad request", 400)
+			return
+		}
+		if !b.operations[p.OperationID] {
+			f.submissions++
+			item := p.Items[0]
+			for id, unit := range b.units {
+				if unit.DocumentID == item.DocumentID {
+					delete(b.units, id)
+				}
+			}
+			b.docs[item.DocumentID] = providerDocument{ID: item.DocumentID, BankID: bankID, OriginalText: item.Content, ContentHash: fmt.Sprintf("%x", sha256.Sum256([]byte(item.Content))), Tags: item.Tags, Metadata: item.Metadata, UnitCount: 1}
+			id := "fact-" + digest([]string{bankID, item.DocumentID, item.Content})[:20]
+			b.units[id] = providerMemory{ID: id, Text: item.Content, Type: "world", DocumentID: item.DocumentID, Tags: item.Tags, Metadata: item.Metadata, State: "valid"}
+			b.operations[p.OperationID] = true
+		}
+		answer(map[string]any{"success": true, "bank_id": bankID, "operation_id": p.OperationID, "async": true})
+	case suffix == "/memories/recall":
+		var body map[string]json.RawMessage
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.recallBodies = append(f.recallBodies, body)
+		if f.slowRecall {
+			<-r.Context().Done()
+			return
+		}
+		units := []providerMemory{}
+		// Intentionally return every valid memory. The adapter must also
+		// enforce the scope and managed lineage of each provider result.
+		for _, m := range b.units {
+			if m.State != "invalidated" {
+				units = append(units, m)
+			}
+		}
+		if strings.Contains(string(body["tags"]), "persona-document:") {
+			units = slices.DeleteFunc(units, func(m providerMemory) bool { return !strings.Contains(string(body["tags"]), documentTag(m.DocumentID)) })
+		}
+		answer(recallResponse{Results: units, Facts: b.units})
+	case suffix == "/memories/list":
+		units := []providerMemory{}
+		for _, m := range b.units {
+			if m.State == r.URL.Query().Get("state") {
+				units = append(units, m)
+			}
+		}
+		answer(map[string]any{"items": units, "total": len(units), "offset": 0, "limit": 100})
+	case strings.HasPrefix(suffix, "/documents/"):
+		id := strings.TrimPrefix(suffix, "/documents/")
+		doc, exists := b.docs[id]
+		if !exists {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method == http.MethodDelete {
+			delete(b.docs, id)
+			for key, m := range b.units {
+				if m.DocumentID == id || slices.Contains(m.Tags, documentTag(id)) {
+					delete(b.units, key)
+				}
+			}
+			answer(map[string]bool{"success": true})
+			return
+		}
+		answer(doc)
+	case strings.HasPrefix(suffix, "/memories/"):
+		id := strings.TrimPrefix(suffix, "/memories/")
+		m, exists := b.units[id]
+		if !exists {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method == http.MethodPatch {
+			var patch map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&patch)
+			if patch["text"] != "" {
+				m.Text, m.Edited = patch["text"], "edited"
+			}
+			if patch["state"] != "" {
+				m.State, m.Invalidated = patch["state"], "invalidated"
+			}
+			b.units[id] = m
+		}
+		answer(m)
+	case suffix == "/mental-models" && r.Method == http.MethodPost:
+		var m providerModel
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		m.BankID, m.Content, m.Refreshed = bankID, "Synthetic model", "refreshed"
+		b.models[m.ID], b.histories[m.ID] = m, true
+		id := operationUUID(m.ID)
+		b.operations[id] = true
+		answer(map[string]string{"operation_id": id, "mental_model_id": m.ID})
+	case suffix == "/mental-models":
+		models := []providerModel{}
+		for _, m := range b.models {
+			models = append(models, m)
+		}
+		answer(map[string]any{"items": models, "total": len(models), "limit": 100, "offset": 0})
+	case strings.HasPrefix(suffix, "/mental-models/"):
+		id, action, _ := strings.Cut(strings.TrimPrefix(suffix, "/mental-models/"), "/")
+		if action == "history" {
+			if !b.histories[id] {
+				http.NotFound(w, r)
+				return
+			}
+			answer(map[string]string{"content": "Synthetic history"})
+			return
+		}
+		if r.Method == http.MethodDelete {
+			delete(b.models, id)
+			if !f.keepModelHistory {
+				delete(b.histories, id)
+			}
+			answer(map[string]string{"status": "deleted"})
+			return
+		}
+		m, exists := b.models[id]
+		if !exists {
+			http.NotFound(w, r)
+			return
+		}
+		if action == "refresh" {
+			op := operationUUID(id + "refresh")
+			b.operations[op] = true
+			answer(map[string]string{"operation_id": op, "status": "pending"})
+			return
+		}
+		answer(m)
+	case suffix == "/operations":
+		answer(map[string]any{"total": 0, "operations": []any{}})
+	case strings.HasPrefix(suffix, "/operations/"):
+		id, action, _ := strings.Cut(strings.TrimPrefix(suffix, "/operations/"), "/")
+		if r.Method == http.MethodDelete && action == "delete" {
+			delete(b.operations, id)
+			answer(map[string]bool{"success": true})
+			return
+		}
+		status := "not_found"
+		if b.operations[id] {
+			status = "completed"
+			if f.pauseRetain {
+				status = "pending"
+			}
+		}
+		answer(providerOperation{ID: id, Status: status})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func fixturePartition(dataset string) partition {
+	return partition{OwnerID: "test-owner", SpaceID: "main", DatasetID: dataset}
+}
+func fixtureRetain(dataset, source, project, text string, revision uint64) retainRequest {
+	return retainRequest{partition: fixturePartition(dataset), OperationID: fmt.Sprintf("%s-%d", source, revision), Source: sourceRef{ID: source, Revision: revision}, Scope: scope{Kind: "project", ID: project}, Visibility: "shared_with_workers", Categories: []string{}, Content: text}
+}
+func fixtureAccess(dataset, project string) access {
+	return access{partition: fixturePartition(dataset), Scopes: []scope{{Kind: "project", ID: project}}, Visibility: []string{"shared_with_workers"}}
+}
+func mustComplete(t *testing.T, r receipt, err error) receipt {
+	t.Helper()
+	if err != nil || r.Status != "complete" {
+		t.Fatalf("expected complete receipt, got %+v, %v", r, err)
+	}
+	return r
+}
+func retainComplete(t *testing.T, e *engine, p retainRequest) receipt {
+	t.Helper()
+	r, err := e.retain(context.Background(), p)
+	return mustComplete(t, r, err)
+}
+func recallFixture(t *testing.T, e *engine, a access) recallResult {
+	t.Helper()
+	r, err := e.recall(context.Background(), recallRequest{access: a, Query: "Synthetic gate code", Limit: 20})
+	if err != nil || r.Degraded != "" {
+		t.Fatalf("recall: %+v %v", r, err)
+	}
+	return r
+}
+
+func TestHindsightBankAndScopeIsolation(t *testing.T) {
+	f, e := newFake(t)
+	a := fixtureRetain("alpha", "source", "atlas", "JADE-842", 1)
+	b := fixtureRetain("beta", "source", "atlas", "AMBER-946", 1)
+	first, second := retainComplete(t, e, a), retainComplete(t, e, b)
+	if first.BankID == second.BankID || first.DocumentID != second.DocumentID {
+		t.Fatal("bank partition or stable document identity failed")
+	}
+	retainComplete(t, e, fixtureRetain("alpha", "other", "other", "SILVER-398", 1))
+	private := fixtureRetain("alpha", "private", "atlas", "PRIVATE-123", 1)
+	private.Visibility = "owner_only"
+	retainComplete(t, e, private)
+	f.mu.Lock()
+	f.banks[first.BankID].units["untagged"] = providerMemory{ID: "untagged", Text: "BRONZE-217", Type: "world", State: "valid"}
+	f.mu.Unlock()
+	for _, test := range []struct{ dataset, text string }{{"alpha", "JADE-842"}, {"beta", "AMBER-946"}} {
+		r := recallFixture(t, e, fixtureAccess(test.dataset, "atlas"))
+		if len(r.Candidates) != 1 || r.Candidates[0].Text != test.text {
+			t.Fatalf("scope leaked: %+v", r)
+		}
+	}
+	// A process with no retained ledger must never reuse an existing bank
+	// and thereby bypass its source revisions or ownership.
+	withoutLedger := &engine{cfg: e.cfg, client: e.client, dir: t.TempDir()}
+	foreign := a
+	foreign.OperationID = "lost-ledger"
+	foreign.Content = "UNAUTHORIZED-REPLACEMENT"
+	blocked, err := withoutLedger.retain(context.Background(), foreign)
+	if err != nil || blocked.Status != "pending" || !blocked.RebuildRequired {
+		t.Fatalf("existing bank reopened without ledger: %+v %v", blocked, err)
+	}
+	if existing := recallFixture(t, e, fixtureAccess("alpha", "atlas")); len(existing.Candidates) != 1 || existing.Candidates[0].Text != "JADE-842" {
+		t.Fatal("lost ledger altered the existing bank")
+	}
+	f.mu.Lock()
+	before := len(f.calls)
+	body := f.recallBodies[len(f.recallBodies)-1]
+	f.mu.Unlock()
+	if body["tags"] != nil || !strings.Contains(string(body["tag_groups"]), "all_strict") || !strings.Contains(string(body["tag_groups"]), "any_strict") {
+		t.Fatal("missing strict provider filter")
+	}
+	for _, a := range []access{{partition: fixturePartition("alpha"), Visibility: []string{"shared_with_workers"}}, {partition: fixturePartition("alpha"), Scopes: []scope{{Kind: "project", ID: "atlas"}}}} {
+		r, err := e.recall(context.Background(), recallRequest{access: a, Query: "gate", Limit: 20})
+		if err == nil || len(r.Candidates) != 0 {
+			t.Fatal("empty authorization scope was accepted")
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.calls) != before {
+		t.Fatal("empty scope made a provider request")
+	}
+}
+
+func TestHindsightRetainRevisionAndResume(t *testing.T) {
+	f, e := newFake(t)
+	p := fixtureRetain("alpha", "source", "atlas", "VIOLET-731", 1)
+	f.pauseRetain = true
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	r, err := e.retain(ctx, p)
+	if err != nil || r.Status != "pending" || r.ProviderOperation == "" {
+		t.Fatalf("timeout receipt: %+v %v", r, err)
+	}
+	// Recreate the adapter with its existing persisted state.
+	restarted := &engine{cfg: e.cfg, client: e.client, dir: e.dir}
+	newer := p
+	newer.Source.Revision = 2
+	newer.OperationID = "newer"
+	newer.Content = "JADE-842"
+	if _, err := restarted.retain(context.Background(), newer); err == nil {
+		t.Fatal("new revision overtook pending write")
+	}
+	f.mu.Lock()
+	f.pauseRetain = false
+	f.mu.Unlock()
+	first := retainComplete(t, restarted, p)
+	if first.ProviderOperation != r.ProviderOperation {
+		t.Fatal("lost acknowledgement generated another operation")
+	}
+	replay := p
+	replay.OperationID = "replay"
+	retainComplete(t, restarted, replay)
+	second := retainComplete(t, restarted, newer)
+	if second.DocumentID != first.DocumentID {
+		t.Fatal("revision changed document identity")
+	}
+	if _, err := restarted.retain(context.Background(), p); err == nil {
+		t.Fatal("older revision accepted")
+	}
+	bad := newer
+	bad.Content = "CONFLICT"
+	bad.OperationID = "conflicting"
+	if _, err := restarted.retain(context.Background(), bad); err == nil {
+		t.Fatal("same revision with different content accepted")
+	}
+	got := recallFixture(t, restarted, fixtureAccess("alpha", "atlas"))
+	if len(got.Candidates) != 1 || got.Candidates[0].Text != "JADE-842" {
+		t.Fatal("stale recall", got)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.submissions != 2 {
+		t.Fatalf("expected 2 distinct async operations, got %d", f.submissions)
+	}
+}
+
+func TestHindsightPurgeReadbackAndRetry(t *testing.T) {
+	f, e := newFake(t)
+	p := fixtureRetain("alpha", "source", "atlas", "JADE-842", 1)
+	r := retainComplete(t, e, p)
+	m := reflectRequest{partition: p.partition, OperationID: "model-create", ModelID: "summary", Scope: p.Scope, Visibility: p.Visibility, Revision: 1, Name: "Summary", Query: "Gate code"}
+	mr, err := e.reflect(context.Background(), m)
+	mustComplete(t, mr, err)
+	f.mu.Lock()
+	b := f.banks[r.BankID]
+	for _, fact := range b.units {
+		b.units["observation-1"] = providerMemory{ID: "observation-1", Text: fact.Text, Type: "observation", Tags: fact.Tags, SourceUnits: []string{fact.ID}, State: "valid"}
+		break
+	}
+	f.keepModelHistory = true
+	f.mu.Unlock()
+	purge := purgeRequest{partition: p.partition, PurgeID: "forget", Source: p.Source, Scope: p.Scope, Visibility: p.Visibility}
+	pr, err := e.purge(context.Background(), purge)
+	if err != nil || pr.Status != "pending" || !slices.Contains(pr.Pending, "mental_model_delete_readback") {
+		t.Fatalf("purge gave premature completion: %+v %v", pr, err)
+	}
+	blocked, err := e.recall(context.Background(), recallRequest{access: fixtureAccess("alpha", "atlas"), Query: "gate", Limit: 20})
+	if err != nil || blocked.Degraded == "" || len(blocked.Candidates) != 0 {
+		t.Fatal("pending purge exposed memory")
+	}
+	f.mu.Lock()
+	f.keepModelHistory = false
+	f.mu.Unlock()
+	restarted := &engine{cfg: e.cfg, client: e.client, dir: e.dir}
+	pr, err = restarted.purge(context.Background(), purge)
+	mustComplete(t, pr, err)
+	if !slices.Contains(pr.Verified, "mental_models_and_history_404") {
+		t.Fatal(pr)
+	}
+	pr, err = restarted.purge(context.Background(), purge)
+	mustComplete(t, pr, err)
+	if _, err := restarted.retain(context.Background(), p); err == nil {
+		t.Fatal("purged source was resurrected")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	modelPath := "/v1/default/banks/" + r.BankID + "/mental-models/" + mr.ModelID
+	for _, call := range []string{"DELETE " + modelPath, "GET " + modelPath, "GET " + modelPath + "/history"} {
+		if !slices.Contains(f.calls, call) {
+			t.Fatal("missing readback", call)
+		}
+	}
+	if len(b.docs) != 0 || len(b.units) != 0 || len(b.models) != 0 || len(b.histories) != 0 || len(b.operations) != 0 {
+		t.Fatal("purge left provider data")
+	}
+}
+
+func TestHindsightTimeout(t *testing.T) {
+	f, e := newFake(t)
+	retainComplete(t, e, fixtureRetain("alpha", "source", "atlas", "JADE-842", 1))
+	f.mu.Lock()
+	f.slowRecall = true
+	f.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	r, err := e.recall(ctx, recallRequest{access: fixtureAccess("alpha", "atlas"), Query: "gate", Limit: 20})
+	if err != nil || r.Degraded != "provider_unavailable" || len(r.Candidates) != 0 {
+		t.Fatalf("timeout: %+v %v", r, err)
+	}
+}
+
+func TestHindsightRPCAndConfig(t *testing.T) {
+	f, e := newFake(t)
+	start := func(cfg config, grant bool) *exttest.Host {
+		return exttest.StartWith(t, manifest, exttest.Serve(t, program(e.client.http)), func(p *wire.InitializeParams) {
+			p.Config, _ = json.Marshal(cfg)
+			p.Extension.DataDir = e.dir
+			if !grant {
+				p.Granted.Network = nil
+			}
+		})
+	}
+	for _, h := range []*exttest.Host{start(config{}, true), start(e.cfg, false)} {
+		var out wire.MemoryEntriesResult
+		if err := h.Call("memory.entries", wire.MemoryEntriesParams{Contribution: "memory", Limit: 10, Projects: []string{"atlas"}, Query: "gate"}, &out); err == nil {
+			t.Fatal("unconfigured or ungranted source read succeeded")
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Fatal("ungranted configuration reached network")
+	}
+	h := start(e.cfg, true)
+	p := fixtureRetain("default", "source", "atlas", "JADE-842", 1)
+	var r receipt
+	if err := h.Call("memory.retain", rpcParams(p), &r); err != nil || r.Status != "complete" {
+		t.Fatalf("RPC retain: %+v %v", r, err)
+	}
+	changed := 0
+	for _, event := range h.Events() {
+		if event.Name == "memory.changed" {
+			changed++
+		}
+	}
+	if changed != 2 {
+		t.Fatalf("expected a fence and completion cache invalidation, got %d", changed)
+	}
+	var out wire.MemoryEntriesResult
+	if err := h.Call("memory.entries", wire.MemoryEntriesParams{Contribution: "memory", Limit: 10, Projects: []string{"atlas"}, Query: "gate"}, &out); err != nil || len(out.Entries) != 1 || !out.Tagged || out.Entries[0].Text != "JADE-842" {
+		t.Fatalf("RPC entries: %+v %v", out, err)
+	}
+	if err := h.Call("memory.entries", wire.MemoryEntriesParams{Contribution: "memory", Limit: 10, Query: "gate"}, &out); err != nil || len(out.Entries) != 0 {
+		t.Fatal("legacy empty scope", out, err)
+	}
+	readOnly := e.cfg
+	readOnly.AllowWrites = false
+	if err := start(readOnly, true).Call("memory.retain", rpcParams(fixtureRetain("default", "source2", "atlas", "NO", 1)), &r); err == nil {
+		t.Fatal("read-only host accepted retain")
+	}
+	if _, err := normalizeConfig(config{Endpoint: "https://example.com", Enabled: true, OwnerID: "owner"}, ""); err != nil {
+		t.Fatal("optional key was required for an explicitly enabled HTTPS service")
+	}
+	if _, err := normalizeConfig(config{Endpoint: "http://example.com", Enabled: true, OwnerID: "owner"}, "synthetic-key"); err == nil {
+		t.Fatal("remote plaintext accepted")
+	}
+}
+
+func rpcParams[T any](p T) map[string]any {
+	raw, _ := json.Marshal(p)
+	var params map[string]any
+	_ = json.Unmarshal(raw, &params)
+	params["contribution"], params["contract_version"] = "memory", 2
+	return params
+}

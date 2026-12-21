@@ -1,0 +1,39 @@
+{
+  "manifest_version": 1,
+  "id": "hindsight-memory",
+  "name": "Hindsight 记忆",
+  "version": "0.1.0",
+  "icon": "assets/icon.png",
+  "description": "将明确授权的项目记忆连接到自管 Hindsight 服务，支持隔离检索和实验性记忆生命周期操作。默认关闭，凭据由 Persona 管理。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/hindsight-memory/README.md",
+  "tags": ["Hindsight", "记忆", "自托管"],
+  "engines": {"extension_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/hindsight-memory-linux-amd64",
+      "linux-arm64": "bin/hindsight-memory-linux-arm64",
+      "darwin-amd64": "bin/hindsight-memory-darwin-amd64",
+      "darwin-arm64": "bin/hindsight-memory-darwin-arm64"
+    }
+  },
+  "activation_events": ["on_startup"],
+  "settings_check": true,
+  "contributes": {
+    "memory_sources": [{"id": "memory", "name": "Hindsight 记忆"}]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "endpoint": {"type": "string", "format": "uri", "title": "Hindsight 服务地址", "description": "HTTPS 服务根地址，或本机 HTTP 地址。"},
+      "enabled": {"type": "boolean", "default": false, "title": "允许 Hindsight 处理记忆", "description": "开启后允许将匹配作用域的查询发送到配置的服务。仅使用为此安装授权的服务和数据分区。"},
+      "allow_writes": {"type": "boolean", "default": false, "title": "启用实验性写入", "description": "允许受信任的 Persona 主机调用候选记忆写入、整理、修改和删除协议。"},
+      "owner_id": {"type": "string", "title": "所有者命名空间", "description": "为本安装选择唯一、稳定、不含个人信息的标识。"},
+      "dataset_id": {"type": "string", "title": "兼容读取数据集", "description": "旧版项目读取使用的已授权数据集标识。", "default": "default"},
+      "bank_prefix": {"type": "string", "title": "Bank 前缀", "description": "最多 24 个小写字母、数字或连字符。", "default": "persona"},
+      "timeout_seconds": {"type": "integer", "title": "操作超时（秒）", "description": "异步操作的单次等待上限，超时保留待处理回执。", "default": 120, "minimum": 1, "maximum": 600}
+    }
+  },
+  "secrets": [{"name": "api_key", "title": "Hindsight API key（可选）", "description": "通过 Persona 加密管理。服务要求认证时填写。"}],
+  "permissions": {"network": ["config:endpoint:http"]}
+}

@@ -1,0 +1,61 @@
+# Hindsight Memory
+
+Hindsight Memory connects Persona to a self-managed [Hindsight](https://github.com/hindsightai/hindsight) service. The adapter is an opt-in memory source and a candidate implementation of the six memory engine operations. It uses the Go extension runtime and Hindsight's HTTP API (verified against 1.3.3).
+
+## Configuration
+
+Install the extension and configure it in the host settings form.
+
+- **Endpoint** is the service origin. HTTPS and numeric loopback HTTP are supported. An empty endpoint leaves the extension disabled.
+- **Enable memory processing** explicitly permits queries and processing at that endpoint. The host must also grant the configured network destination. The access check uses the authenticated bank list without writing data.
+- **API key** is a host-managed secret. It is passed only as a bearer header to the configured origin. Supply it when the service requires authentication.
+- **Owner namespace** is an opaque, stable installation-specific identifier. Choose a distinct value for each owner. The bank prefix defaults to `persona` and the legacy dataset defaults to `default`.
+- **Enable experimental writes** permits the candidate host-only mutation RPCs. It defaults to off. The extension does not automatically ingest conversations or subscribe to archive events.
+- **Operation timeout** bounds each operation attempt (120 seconds by default). A timed-out write has a pending receipt and can be resumed. Legacy interactive reads have a separate 350 ms ceiling.
+
+Use dedicated banks and one authorized writer per dataset. The bank ID is derived from the configured prefix and the owner, space and dataset coordinates. Scope and visibility are separate strict tag filters inside each bank. The privileged host must supply coordinates from its authenticated scene and data-processing grant. Scope-less reads are refused. Unrelated service records, untagged records, and observations without verifiable source lineage are excluded from the adapter's recall.
+
+## Process protocol
+
+The published manifest uses the current `memory_sources` contribution with `memory.entries`. Version 1 reads require a nonempty query and explicit project coordinates and return tagged, non-standing, shared project facts. Private, task-specific and owner-only data require the richer authorized contract. An absent scope, an unsupported domain or a missing query yields no entries. Pages are bounded and their cursors check that the result has not changed.
+
+The remaining methods implement an extension-local candidate contract for evaluation before the upstream Memory Engine protocol is admitted. They are confined to the trusted host's process RPC, require `contribution: "memory"` and `contract_version: 2`, and are not advertised as supported public methods on existing hosts. No connector or MCP tool exposes writes. The core request types are defined in `learning.go`, `read.go`, `purge.go` and `state.go`.
+
+Every candidate request includes `owner_id`, `space_id` (`main` for the main space), and `dataset_id`. Read requests also carry a nonempty `scope` array of `{kind, id}` coordinates and a nonempty `visibility` array. Write requests specify the approved source or target, scope and visibility, and an operation ID. Supported scope kinds are `global`, `direction`, `project`, `task`, and `personal`. Visibility values are `owner_only`, `assistant_only`, and `shared_with_workers`.
+
+| RPC | Behavior |
+| --- | --- |
+| `memory.retain` | Upsert a source segment with a positive monotonic `source_revision`. The document ID is derived from `source_id` and optional `segment`, independent of revision. The adapter records the operation before submitting an asynchronous replacement with a deterministic provider UUID, polls it, and verifies the document hash and metadata before committing a receipt. A replay does not enqueue additional work. A conflicting or older revision is rejected. |
+| `memory.recall` | Apply strict compound scope and visibility filters and verify returned document metadata and observation parents against the local authorization/lineage ledger. Return provenance and a version for each candidate. An unavailable provider yields an empty degraded response. |
+| `memory.reflect` | Create or fully refresh a scoped mental model with explicit strict tags, no scheduled refresh, and no retrieval from other mental models. The model definition is fixed for its identity, and revisions use compare-and-set. Changes to source data invalidate the previously recorded model generation. |
+| `memory.inspect` | Read a specific authorized document, source fact, observation, or mental model, with source references and revisions; supported document/model history is opt-in. |
+| `memory.mutate` | Edit or invalidate a source fact using its inspected revision and an idempotent operation ID. The remote state is read back before the new receipt is committed. |
+| `memory.purge` | Fence the bank, drain its jobs, persist reverse lineage, delete the target document, explicitly delete affected mental models, and verify absence from memory detail/list, observation history, strict recall, model detail/history and tracked operation records. |
+| `memory.receipt` | Read the stored completed or pending receipt for an authorized operation. Retry the original request to resume a pending operation. |
+
+A retention request carries text and the source's explicit classification (`categories`, which can be an empty list for general information). A source's scope, visibility and classification are fixed for its document identity. The host coordinates a purge and new authorized identity for changed disclosure boundaries. Revision fences and tombstones survive a process restart. Each bank has an atomically persisted, locked ledger in the host's extension data directory. The ledger holds identifiers, versions, digests, lineage and receipts; source text and API keys are not stored there. The adapter refuses to open an existing bank as a new writer when the ledger is missing and sends `memory.changed` when an operation is fenced or committed, so the host can invalidate its cached entries.
+
+## Deletion and recovery boundary
+
+Hindsight 1.3.3 can retain mental-model text and its history after the source document has been deleted. The adapter keeps the affected model identities and explicitly deletes each model, requiring both the detail and history readbacks to return HTTP 404. A refresh alone is insufficient. It also verifies source facts and derived observations, erases tracked terminal provider operations, and records a source tombstone so old writes cannot revive the document.
+
+An incomplete deletion returns `pending`. Unknown model or observation lineage, or an unconfirmed model submission, requires a bank rebuild and keeps the bank fenced. The host must retain its original sources, coordinate removal of the affected bank, and reconstruct only still-authorized data in a new dataset. The adapter does not autonomously destroy an entire bank or grant primary engine admission. The receipt covers the checked API-visible document, fact, observation, model and operation surfaces; provider audit history, service backups and physical deletion require separate retention and compliance evidence. Existing Hindsight banks without the adapter's ledger are not imported by this version.
+
+Disabling the extension stops requests. Keep the extension data directory and provider data until the host has coordinated deletion or an independently verified migration. Changing endpoint or dataset selects another ledger and bank namespace.
+
+## Tests
+
+Run the focused mock tests from the repository root.
+
+```sh
+go -C extensions/hindsight-memory test -count=1 -run '^(TestHindsightBankAndScopeIsolation|TestHindsightRetainRevisionAndResume|TestHindsightPurgeReadbackAndRetry|TestHindsightTimeout|TestHindsightRPCAndConfig)$' .
+```
+
+The real integration test is skipped unless `HINDSIGHT_TEST_URL` is set. It requires a loopback Hindsight 1.3.3 service with functional extraction, embeddings, observation consolidation and reflection. Each run creates random synthetic banks and deletes them with readback, including on failure.
+
+```sh
+HINDSIGHT_TEST_URL=http://127.0.0.1:18888 \
+  go -C extensions/hindsight-memory test -count=1 -timeout=18m -run '^TestHindsightLiveLifecycle$' -v .
+```
+
+The remaining repository-wide checks are left to CI.

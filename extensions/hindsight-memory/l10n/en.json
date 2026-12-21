@@ -1,0 +1,15 @@
+{
+  "name": "Hindsight Memory",
+  "description": "Connect explicitly authorized project memory to a self-managed Hindsight service with isolated recall and experimental memory lifecycle operations. Disabled by default; credentials are managed by Persona.",
+  "tags": ["Hindsight", "Memory", "Self-hosted"],
+  "configuration": {
+    "endpoint": {"title": "Hindsight endpoint", "description": "HTTPS service origin, or a numeric loopback HTTP address."},
+    "enabled": {"title": "Allow Hindsight memory processing", "description": "Allows matching scoped queries to reach the configured service. Use only the service and datasets authorized for this installation."},
+    "allow_writes": {"title": "Enable experimental writes", "description": "Allow the trusted Persona host to invoke candidate memory retention, reflection, mutation and deletion operations."},
+    "owner_id": {"title": "Owner namespace", "description": "Choose a distinct, stable opaque identifier for this installation without personal information."},
+    "dataset_id": {"title": "Legacy read dataset", "description": "Authorized dataset for legacy project recall."},
+    "bank_prefix": {"title": "Bank prefix", "description": "At most 24 lowercase letters, digits, or hyphens."},
+    "timeout_seconds": {"title": "Operation timeout (seconds)", "description": "Maximum wait for one asynchronous attempt. A timeout preserves a pending receipt."}
+  },
+  "secrets": {"api_key": {"title": "Hindsight API key (optional)", "description": "Encrypted and managed by Persona. Supply it when the service requires authentication."}}
+}

@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "sources": {
+    "hindsight": {
+      "repository": "https://github.com/hindsightai/hindsight",
+      "revision": "2d0bbd5099bc9e232d76b88bd86351c4b228d0c1",
+      "license": "MIT",
+      "license_url": "https://raw.githubusercontent.com/hindsightai/hindsight/2d0bbd5099bc9e232d76b88bd86351c4b228d0c1/LICENSE",
+      "license_file": "assets/LICENSE",
+      "attribution": "Vectorize AI, Inc. Official Hindsight icon with the upstream MIT license notice. Trademark rights are separate from copyright licensing."
+    },
     "archive": {
       "repository": "https://github.com/internetarchive/iaux",
       "revision": "751a9fff32b938a8ba27b6edf96226ceaab2682a",
@@ -179,6 +187,17 @@
     }
   },
   "icons": {
+    "hindsight-memory": {
+      "path": "assets/icon.png",
+      "source_id": "hindsight",
+      "source_url": "https://raw.githubusercontent.com/hindsightai/hindsight/2d0bbd5099bc9e232d76b88bd86351c4b228d0c1/hindsight-control-plane/public/icon-512.png",
+      "sha256": "33eccd18f5fde198b7f4cbe7f66bd82a10fe56834e98d91f3993078ae06e27e6",
+      "format": "png",
+      "width": 512,
+      "height": 512,
+      "trademark_owner": "Vectorize AI, Inc.",
+      "usage": "Exact official control-plane icon used to identify Hindsight."
+    },
     "agent-bypass-allow": {
       "path": "assets/icon.png",
       "source_id": "persona",

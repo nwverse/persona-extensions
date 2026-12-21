@@ -1,4 +1,16 @@
 {
+  "hindsight-memory": {
+    "en": {
+      "name": "Hindsight Memory",
+      "description": "Connect explicitly authorized project memory to a self-managed Hindsight service with isolated recall and experimental memory lifecycle operations. Disabled by default; credentials are managed by Persona.",
+      "tags": ["Hindsight", "Memory", "Self-hosted"]
+    },
+    "ja": {
+      "name": "Hindsight メモリ",
+      "description": "明示的に許可されたプロジェクトの記憶を自主管理の Hindsight サービスに接続し、分離された検索と実験的なライフサイクル操作を利用できます。既定では無効で、認証情報は Persona が管理します。",
+      "tags": ["Hindsight", "メモリ", "セルフホスト"]
+    }
+  },
   "larkx": {
     "en": {
       "name": "Feishu (LarkAgentX)",

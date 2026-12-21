@@ -4,6 +4,8 @@
 
 ## Using extensions
 
+- [Hindsight Memory](../extensions/hindsight-memory/README.md) connects authorized project memory to a self-managed Hindsight service, with isolated recall and opt-in experimental memory lifecycle operations.
+
 - [Installation](installation.md): register the public market, install local packages and handle older hubs.
 - [enkeep memory](extensions/enkeep-memory.md): learns how you work with the AI, how the AI works with your machines and tools, your default judgements, how you handle kinds of tasks, your world and you as a person, plus cards for the people you deal with, each entry sourced and editable; what it learns reaches the assistant through instructions, skills, agent and inbox context and the knowledge base.
 - [RayNeo daily memory](extensions/persona-rayneo.md): imports RayNeo daily memory transcripts through the official memory portal, with optional paired-device import, summaries, a 30-day timeline page, glasses short cards, read-only voice Q&A and an off-by-default two-stage tagged inbox path. All features are off by default.
