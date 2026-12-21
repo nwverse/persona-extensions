@@ -147,7 +147,7 @@ func TestManifest(t *testing.T) {
 	if m.ID != volc.ExtensionID || m.Version != version || version == "" || m.Publisher != "nwverse" {
 		t.Errorf("identity %q %q %q", m.ID, m.Version, m.Publisher)
 	}
-	if m.Engines.ExtensionProtocol != 1 || m.Engines.Persona != ">=202611272113" {
+	if m.Engines.ExtensionProtocol != 1 || m.Engines.Persona != ">=202612131627" {
 		t.Errorf("engines %+v", m.Engines)
 	}
 	if m.Runtime == nil || !m.Runtime.HTTP {

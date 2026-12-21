@@ -12,9 +12,12 @@ it here in the same change that starts using it.
 import json, re
 from urllib.parse import urlsplit
 
+# Root keys the pre-#14833 top-level compatibility mode knows.
+LEGACY_ROOT_KEYS = ("$schema", "type", "properties", "required", "title", "description")
 # x-speech-provider is the host speech-provider binding the Hub reads at the configuration root
-# (nwverse/persona#36172, server/internal/extension/schema.go); the Hub's root allowlist names it.
-ROOT_KEYS = ("$schema", "type", "properties", "required", "title", "description", "x-speech-provider")
+# (nwverse/persona#31168, server/internal/extension/schema.go); the Hub's root allowlist names it. It first
+# shipped in Hub build 202612131627, after the pre-#14833 mode, so the legacy gate keeps refusing it.
+ROOT_KEYS = LEGACY_ROOT_KEYS + ("x-speech-provider",)
 LEGACY_DESCRIBING = ("title", "description", "default", "x-confirm")
 DESCRIBING = LEGACY_DESCRIBING + ("section",)
 KEYS_FOR = {
@@ -54,8 +57,9 @@ def parse(schema, allow_section=True):
         return []
     if not isinstance(schema, dict):
         raise Refused("configuration: an object")
+    root_keys = ROOT_KEYS if allow_section else LEGACY_ROOT_KEYS
     for k in schema:
-        if k not in ROOT_KEYS:
+        if k not in root_keys:
             raise Refused("configuration: %r is not in the subset the forms draw" % k)
     if schema.get("type") != "object":
         raise Refused('configuration: the root is {"type": "object", "properties": {…}}')

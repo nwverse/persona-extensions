@@ -62,6 +62,67 @@ class ManagedSecretsCompatibilityTests(unittest.TestCase):
             self.assertEqual(entry["replaces"], "former")
 
 
+class SpeechProviderCompatibilityTests(unittest.TestCase):
+    def setUp(self):
+        # The live signed baseline is volc 1.0.0: the old floor and neither the root directive nor the permission.
+        self.old = {"id": "volc", "version": "1.0.0", "engines": {"persona": ">=202611272113"},
+                    "permissions": {"network": ["openspeech.bytedance.com"]}}
+        self.current = {
+            "id": "volc", "version": "1.0.2", "engines": {"persona": ">=202612131627"},
+            "permissions": {"hub": ["speech.provide"], "network": ["openspeech.bytedance.com"]},
+            "configuration": {"type": "object", "x-speech-provider": {
+                "credential": "key", "meeting_transcription": "volc"},
+                "properties": {"read_answers": {"type": "boolean", "default": True}}},
+        }
+
+    def test_new_sources_must_declare_the_speech_provider_build(self):
+        # Either binding alone (the root configuration directive or the hub permission) requires the build.
+        for manifest in (
+            dict(self.current, engines={"persona": ">=202612131626"}),
+            dict(self.current, configuration={"type": "object", "x-speech-provider": {}},
+                 engines={"persona": ">=202612131626"}),
+            dict(self.current, configuration=None,
+                 permissions={"hub": ["speech.provide"]}, engines={"persona": ">=202612131626"}),
+            dict(self.current, engines={"persona": "<202701010000"}),
+        ):
+            with self.subTest(engines=manifest.get("engines")), \
+                    self.assertRaisesRegex(ValueError, "x-speech-provider / speech.provide"):
+                catalog.check_source_release(manifest, None)
+        # The exact first supporting build clears the floor guard; the real 1.0.0 -> 1.0.2 pair is checked below.
+        catalog.check_source_release(self.current, {"manifest": self.old})
+
+    def test_volc_1_0_2_keeps_1_0_0_as_the_top_level_baseline(self):
+        previous = {"manifest": self.old, "packages": ["old"], "l10n": {"en": {"name": "Volc"}}}
+        current = {"manifest": self.current, "packages": ["new"]}
+        catalog.check_source_release(self.current, previous)
+        entry = publisher.published_entry(current, previous)
+        # The old clean manifest stays the top-level release every Hub parses first; 1.0.2 is the alternative.
+        self.assertEqual(entry["manifest"]["version"], "1.0.0")
+        self.assertEqual(entry["manifest"]["engines"]["persona"], ">=202611272113")
+        self.assertEqual(entry["packages"], ["old"])
+        self.assertEqual(entry["l10n"], {"en": {"name": "Volc"}})
+        self.assertEqual(len(entry["releases"]), 1)
+        release = entry["releases"][0]
+        self.assertEqual(release["manifest"]["version"], "1.0.2")
+        self.assertEqual(release["manifest"]["engines"]["persona"], ">=202612131627")
+        self.assertEqual(release["packages"], ["new"])
+        # The retained top-level manifest passes the pre-#14833 schema, the alternative the modern one.
+        catalog.check_manifest_schema(entry["manifest"], compatibility=True)
+        catalog.check_manifest_schema(release["manifest"], compatibility=False)
+
+    def test_an_understated_speech_previous_is_not_retained_as_baseline(self):
+        # A previous top-level that already binds speech below the supporting build is itself unreadable by old
+        # Hubs, so it must not be retained verbatim as the compatibility baseline.
+        bad_previous = {"manifest": dict(self.current, version="1.0.1",
+                                         engines={"persona": ">=202611272113"})}
+        self.assertFalse(catalog.needs_fallback(self.current, bad_previous))
+        clean_previous = {"manifest": self.old}
+        self.assertTrue(catalog.needs_fallback(self.current, clean_previous))
+        # The low-floor declaration is rejected outright even when supplied as the source manifest.
+        with self.assertRaisesRegex(ValueError, "x-speech-provider / speech.provide"):
+            catalog.check_source_release(bad_previous["manifest"], None)
+
+
 class PublisherTests(CatalogFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()

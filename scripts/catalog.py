@@ -26,6 +26,9 @@ RELEASE_MOST = 16
 RELEASE_FIELDS = ("manifest", "packages", "l10n")
 # First published Hub that understands permissions.secrets (nwverse/persona#31596, v0.19.0-beta.2).
 MANAGED_SECRETS_BUILD = 202612141557
+# First published Hub with the x-speech-provider configuration root key and speech.provide permission
+# (nwverse/persona#31168, v0.18.0-beta.5).
+SPEECH_PROVIDER_BUILD = 202612131627
 # Packaged manifest fields in the Hub immediately before nwverse/persona#14833.
 LEGACY_MANIFEST_FIELDS = {
     "manifest_version", "id", "name", "version", "description", "publisher", "homepage",
@@ -85,12 +88,28 @@ def understates_secrets_floor(manifest):
             persona_floor(manifest) < MANAGED_SECRETS_BUILD)
 
 
+def understates_speech_provider_floor(manifest):
+    configuration = manifest.get("configuration")
+    permissions = manifest.get("permissions")
+    uses_speech_provider = (
+        isinstance(configuration, dict) and "x-speech-provider" in configuration
+    ) or (
+        isinstance(permissions, dict) and isinstance(permissions.get("hub"), list)
+        and "speech.provide" in permissions["hub"]
+    )
+    return uses_speech_provider and persona_floor(manifest) < SPEECH_PROVIDER_BUILD
+
+
 def needs_fallback(manifest, previous):
     # Older Hubs parse the top-level manifest before looking at releases. A renamed extension
     # that claims compatibility with an unknown permission makes them reject the entire catalog.
     if understates_secrets_floor(manifest):
         raise ValueError(f"permissions.secrets requires engines.persona >= {MANAGED_SECRETS_BUILD}")
-    return raises_floor(manifest, previous) and not understates_secrets_floor(previous["manifest"])
+    if understates_speech_provider_floor(manifest):
+        raise ValueError(f"x-speech-provider / speech.provide requires engines.persona >= {SPEECH_PROVIDER_BUILD}")
+    return (raises_floor(manifest, previous)
+            and not understates_secrets_floor(previous["manifest"])
+            and not understates_speech_provider_floor(previous["manifest"]))
 
 
 def check_manifest_schema(manifest, *, compatibility):

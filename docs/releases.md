@@ -57,6 +57,8 @@ When an extension raises its minimum Hub build above its signed top-level releas
 
 An extension declaring [`permissions.secrets`](https://github.com/nwverse/persona/pull/31596) requires Hub build `202612141557` or later. A previous top-level manifest declaring that permission with a lower minimum cannot serve as a compatibility release. In that case the publisher promotes the corrected version to the top level so older Hubs can show the build requirement. Otherwise they reject a renamed extension before reading its alternatives and quarantine the entire catalog. Ordinary top-level `secrets` declarations are unaffected.
 
+An extension declaring the [`x-speech-provider` configuration root key or the `speech.provide` hub permission](https://github.com/nwverse/persona/pull/31168) requires Hub build `202612131627` or later (v0.18.0-beta.5); the same floor and compatibility-baseline rules apply, so a source manifest that binds speech below that build is rejected and a previous top-level manifest with the same understated floor is not retained as the baseline.
+
 All top-level manifests must pass the pre-#14833 manifest field and configuration checks. An extension using a newer configuration keyword such as `section` needs a signed compatibility release under the same ID and a higher `engines.persona` floor. Set that floor to a Hub build that supports the keyword. Validation accepts up to 16 alternatives in descending SemVer order, each newer than the top-level version and with a higher Hub floor. Publication emits at most one alternative. [Hub configuration sections](https://github.com/nwverse/persona/pull/14833)
 
 ### Icons and download ranking
