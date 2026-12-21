@@ -20,11 +20,11 @@ from test_agent import ChannelHub  # noqa: E402
 from test_connector import ME, Backend, message  # noqa: E402
 
 from larkx_persona import hooks, main  # noqa: E402
-from larkx_persona.connector import AGENT_SUFFIX, Connector  # noqa: E402
+from larkx_persona.connector import AGENT_SUFFIX, Connector, _post_echo_texts  # noqa: E402
 from larkx_persona.hooks import (BAD_URL, NO_URL, RESERVED_COMMAND, Hooks, command_request, delivery_id, dial_url,  # noqa: E402
                                  parse_commands, parse_url, post_json, sign)
 from larkx_persona.main import Plugin  # noqa: E402
-from larkx_persona.real import RealBackend, SendRejectedError  # noqa: E402
+from larkx_persona.real import RealBackend, SendPreparationError, SendRejectedError  # noqa: E402
 from larkx_persona.store import Store  # noqa: E402
 from larkx_persona.wire import RpcError  # noqa: E402
 
@@ -615,6 +615,9 @@ class AnswerTest(unittest.TestCase):
             {"post": {"title": "t", "content": good_row}, "extra": True},
             {"post": {"title": "line1\nline2", "content": good_row}},
             {"post": {"title": "t", "content": [[{"tag": "badge", "text": "x", "tone": "neon"}]]}},
+            {"post": {"title": "t", "content": [[{"tag": "a", "text": "x", "href": 1}]]}},
+            {"post": {"title": "t", "content": [[{"tag": "a", "text": "x", "href": True}]]}},
+            {"post": {"title": "t", "content": [[{"tag": "a", "text": "x", "href": ["https://example.com"]}]]}},
             {"post": {"title": "t", "content": [[{"tag": "text", "text": "   "}]]}},
             {"post": {"title": "t", "content": good_row}, "text": 123},
             {"post": {"title": "t", "content": good_row}, "text": "a\x00b"},
@@ -889,30 +892,59 @@ class ConnectorReplyTest(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual((sent_posts[1]["root"], sent_posts[1]["reply_in_thread"]), ("r1", True))
 
-        # When send_post rejects, delivery falls back to plain text once.
-        def rejecting_post(chat, body, root, reply_in_thread=True):
-            raise SendRejectedError(code=1, message="rejected")
+        # When send_post fails before delivery or is explicitly rejected, delivery falls back to plain text once.
+        for idx, err in enumerate((SendRejectedError(code=1, message="rejected"), SendPreparationError("bad post")), start=3):
+            def failing_post(chat, body, root, reply_in_thread=True, exc=err):
+                raise exc
 
-        self.backend.send_post = rejecting_post
-        self.c._on_live(message("m3", "g1", 3, kind="group", sender=ME, text="/weather"))
-        sent = self.posted(1)
-        self.assertEqual((sent["chat"], sent["text"], sent["root"], sent["reply_in_thread"]),
-                         ("g1", "Status fallback", "m3", False))
+            self.backend.send_post = failing_post
+            self.c._on_live(message("m%d" % idx, "g1", idx, kind="group", sender=ME, text="/weather"))
+            sent = self.posted(idx - 2)
+            self.assertEqual((sent["chat"], sent["text"], sent["root"], sent["reply_in_thread"]),
+                             ("g1", "Status fallback", "m%d" % idx, False))
+
+        # Ambiguous delivery outcomes (None from 5xx/408/missing id, or transport TimeoutError) must not send a
+        # duplicate plain-text fallback, preserving at-most-once delivery.
+        before_plain = len(self.backend.sent_calls)
+        for idx, outcome in enumerate((None, TimeoutError("gateway timeout")), start=5):
+            calls = []
+
+            def ambiguous_post(chat, body, root, reply_in_thread=True, result=outcome, seen=calls):
+                seen.append(root)
+                if isinstance(result, Exception):
+                    raise result
+                return result
+
+            self.backend.send_post = ambiguous_post
+            self.c._on_live(message("m%d" % idx, "g1", idx, kind="group", sender=ME, text="/weather"))
+            deadline = time.time() + 2
+            while not calls and time.time() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(calls, ["m%d" % idx])
+        time.sleep(0.1)
+        self.assertEqual(len(self.backend.sent_calls), before_plain)
 
     def test_a_post_copy_arriving_while_sending_triggers_nothing(self):
         post = {
             "title": "Forecast",
             "content": [
-                [{"tag": "text", "text": "/weather "}, {"tag": "badge", "text": "Base", "tone": "green"}],
+                [{"tag": "text", "text": "/weather"}, {"tag": "a", "text": "details", "href": "https://example.com"},
+                 {"tag": "text", "text": "now"}],
+                [{"tag": "badge", "text": "Base", "tone": "green"}],
             ],
         }
+        # _linked skips empty P properties (concatenating ordinary rows) and pads spaces around anchors.
+        decoded_body = "/weather details https://example.com now\u00a0Base\u00a0"
+        self.assertIn(decoded_body.rstrip(), _post_echo_texts(post))
+        self.assertIn("[富文本] Forecast\n" + decoded_body.rstrip(), _post_echo_texts(post))
+        # Malformed non-string href in _post_echo_texts degrades safely without raising AttributeError.
+        self.assertEqual(_post_echo_texts({"title": "Bad", "content": [[{"tag": "a", "text": "x", "href": 1}]]}), ())
         self.fetcher.answer = (200, "application/json", json.dumps({"post": post, "text": "/weather [Base]"}).encode("utf-8"))
         sent_posts = []
 
         def echoing_post(chat, body, root, reply_in_thread=True):
-            # Mirror real.py's POST decode: "[富文本] <title>\n<body>" with \u00a0 around badge text.
             self.c._on_live(message("m_echo_post", chat, 2, kind="group", sender=ME, msg_type="POST",
-                                    text="[富文本] Forecast\n/weather \u00a0Base\u00a0"))
+                                    text=("[富文本] Forecast\n" + decoded_body).rstrip()))
             sent_posts.append(body)
             return "m_echo_post"
 

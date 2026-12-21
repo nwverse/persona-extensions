@@ -1329,9 +1329,64 @@ class RealTest(unittest.TestCase):
         post["content"][1][0]["href"] = "file:///invalid"
         with self.assertRaises(SendPreparationError):
             backend.send_post("6001", post, "root")
+        post["content"][1][0]["href"] = 1
+        with self.assertRaises(SendPreparationError):
+            backend.send_post("6001", post, "root")
         with mock.patch.object(backend, "upload", side_effect=TimeoutError), self.assertRaises(SendPreparationError):
             backend.send_image("6001", {"kind": "image"}, "root")
         self.assertEqual(gateway.call_count, 2)
+
+    def test_post_echo_texts_match_decoded_send_post_wire_output(self):
+        from larkx.proto import lark_all_pb2 as L
+        from larkx_persona.connector import _post_echo_texts
+        from larkx_persona.real import _linked
+
+        backend = self.media_backend()
+        reply = self.P.PutMessageResponse()
+        reply.message.id = "confirmed"
+        backend._client = mock.Mock()
+        backend._client.is_thread_chat.return_value = False
+        gateway = backend._client._gateway_post
+        gateway.return_value = self.P.Packet(payload=reply.SerializeToString()).SerializeToString()
+
+        posts = [
+            {
+                "title": "Forecast",
+                "content": [
+                    [{"tag": "text", "text": "/weather"}, {"tag": "a", "text": "details", "href": "https://example.com"},
+                     {"tag": "text", "text": "now"}],
+                    [{"tag": "badge", "text": "Base", "tone": "green"}, {"tag": "text", "text": " 80%", "style": ["bold"]}],
+                    {"tag": "quote", "content": [{"tag": "text", "text": "quoted"}]},
+                    {"tag": "markdown", "text": "**bold**"},
+                    [{"tag": "text", "text": "after-md"}],
+                ],
+            },
+            {
+                "title": "",
+                "content": [
+                    [{"tag": "text", "text": "line1"}],
+                    [{"tag": "text", "text": "line2"}],
+                ],
+            },
+        ]
+        for post in posts:
+            with self.subTest(title=post["title"]):
+                self.assertEqual(backend.send_post("6001", post, "root"), "confirmed")
+                req = L.messages.PutMessageRequest.FromString(gateway.call_args.args[0].payload)
+                rich = req.content.richText
+                rich_dict = {
+                    "elementIds": list(rich.elementIds),
+                    "elements": {
+                        "dictionary": {
+                            eid: {"tag": el.tag, "property": el.property, "childIds": list(el.childIds)}
+                            for eid, el in rich.elements.dictionary.items()
+                        }
+                    },
+                }
+                decoded, _ = _linked(rich_dict, always=True)
+                candidates = _post_echo_texts(post)
+                self.assertIn(decoded.rstrip(), candidates)
+                self.assertIn(("[富文本] %s\n%s" % (post["title"], decoded)).rstrip(), candidates)
 
     def test_a_picture_message_carries_its_key_as_image_key_and_crypto_token(self):
         result, req = self.sent_media({"kind": "image", "key": "img_v3_example"})

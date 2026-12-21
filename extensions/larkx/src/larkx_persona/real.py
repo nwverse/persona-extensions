@@ -2381,6 +2381,8 @@ def _is_table_start(lines, idx):
 
 
 def _safe_http_url(url):
+    if not isinstance(url, str):
+        return False
     try:
         parsed = urllib.parse.urlsplit(url)
     except ValueError:

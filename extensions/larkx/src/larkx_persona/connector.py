@@ -3610,23 +3610,43 @@ def _post_echo_texts(post):
         title, blocks, inner = _post_blocks(post)
     except (TypeError, ValueError):
         return ()
-    wire_lines = []
+    # Mirror real.py:_linked(rich, always=True) over _populate_rich_text(..., as_post=True): empty P/QUOTE properties
+    # are skipped (so ordinary paragraph rows concatenate), anchors get surrounding spaces, and markdown blocks get
+    # newline boundaries.
+    decoded, after_link, after_md = "", False, False
     for block in blocks:
         kind = block[0]
         if kind in ("line", "quote"):
-            parts = []
             for node in block[1]:
-                if node[0] == "link":
+                is_link = node[0] == "link"
+                if is_link:
                     label, href = node[1].strip(), node[2]
-                    parts.append(href if not label or label == href else "%s %s" % (label, href))
+                    piece = href if not label or label == href else ("%s %s" % (label, href) if href else label)
+                    if piece and decoded and not decoded[-1].isspace() and not after_md:
+                        piece = " " + piece
                 else:
-                    parts.append(node[1])
-            wire_lines.append("".join(parts))
+                    piece = node[1]
+                prefix = ""
+                if piece:
+                    if after_md and decoded and not decoded.endswith("\n") and not piece.startswith("\n"):
+                        prefix = "\n"
+                    elif after_link and not piece[0].isspace():
+                        prefix = " "
+                if prefix:
+                    piece = prefix + piece
+                decoded += piece
+                if piece:
+                    after_link = is_link
+                    after_md = False
         elif kind == "markdown":
-            wire_lines.append(block[1].strip())
-    wire_inner = "\n".join(wire_lines)
+            piece = block[1]
+            prefix = "\n" if piece and decoded and not decoded.endswith("\n") and not piece.startswith("\n") else ""
+            decoded += prefix + piece
+            if piece:
+                after_link = False
+                after_md = True
     out = set()
-    for body in (inner.rstrip(), wire_inner.rstrip()):
+    for body in (decoded.rstrip(), inner.rstrip()):
         if body:
             out.add(body)
             out.add(("[富文本] %s\n%s" % (title, body)).rstrip())
