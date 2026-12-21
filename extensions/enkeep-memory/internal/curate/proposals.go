@@ -1830,6 +1830,11 @@ func (c *Curator) reconcileExec(ctx context.Context, lockStore bool) (removed, t
 		return 0, transientErrs, derr
 	}
 	defer releaseDone()
+	releaseCold, cerr := c.holdCold()
+	if cerr != nil {
+		return 0, transientErrs, cerr
+	}
+	defer releaseCold()
 	releaseLedgers, lerr := c.holdAllLedgers()
 	if lerr != nil {
 		return 0, transientErrs, lerr

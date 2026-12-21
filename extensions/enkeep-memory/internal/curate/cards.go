@@ -457,6 +457,42 @@ func (c *Curator) cardCallUnlocked(ctx context.Context, m model.Model, key strin
 	return nil
 }
 
+// faultInColdFocusPersonLocked selectively faults in only the live People entries of one Focus contact
+// from the cold tier (via the v2 person_index) when the cold tier is unloaded, so S10 card folding sees
+// the exact same person items/lines as a full-pool pass without ever calling AcquireCold or hydrating
+// unrelated entries. Call with c.St.Lock() held.
+func (c *Curator) faultInColdFocusPersonLocked(loader *store.ColdPersonLoader, persons []string) {
+	if c == nil || c.St == nil || c.St.S == nil || loader == nil || !c.St.HasColdTier() || c.St.ColdLoaded() {
+		return
+	}
+	s := c.St.S
+	for _, e := range loader.ForPerson(persons, nil) {
+		if e == nil || e.ID == "" || s.Entries[e.ID] != nil {
+			continue
+		}
+		if e.Facet != entry.People || !slices.Contains(persons, e.Person) || !e.Live() || !people.Shows(e, s.Switches) {
+			continue
+		}
+		need := false
+		switch {
+		case e.Grain == entry.Action:
+			if e.Parent == "" && e.Commitment == nil && e.Part != entry.PartCommitment &&
+				e.Part != people.PartAdvice && e.Part != people.PartPortraitSummary &&
+				!slices.ContainsFunc(e.Flags, func(f string) bool { _, counter := cutPrefix(f, flagCounterOf); return f == flagStandalone || counter }) {
+				need = true
+			}
+		default:
+			// Existing live card lines, advice, portrait summary, or overall abstract entries for this person.
+			if e.Commitment == nil {
+				need = true
+			}
+		}
+		if need {
+			_, _ = c.St.FaultIn(e.ID)
+		}
+	}
+}
+
 // runCardsUnlocked executes the weekly Focus Roster card pass without holding c.St.Lock() during m.Complete,
 // persisting checkpoint progress every cardCommitEvery people and honoring pause_background between people.
 func (c *Curator) runCardsUnlocked(ctx context.Context, m model.Model, today string, run *store.Run, w *weeklyRunner) error {
@@ -473,6 +509,10 @@ func (c *Curator) runCardsUnlocked(ctx context.Context, m model.Model, today str
 	}
 	c.St.Lock()
 	s := c.St.S
+	var coldLoader *store.ColdPersonLoader
+	if c.St.HasColdTier() && !c.St.ColdLoaded() {
+		coldLoader = s.NewColdPersonLoader()
+	}
 	seen := map[string]bool{}
 	var groups []cardGroup
 	for _, ct := range people.FocusRoster(s.Contacts, c.Config().FocusLimit(), today) {
@@ -485,6 +525,7 @@ func (c *Curator) runCardsUnlocked(ctx context.Context, m model.Model, today str
 			continue
 		}
 		persons, _ := people.Group(s.PersonMerges, ct.Person)
+		c.faultInColdFocusPersonLocked(coldLoader, persons)
 		if len(cardItems(s, persons)) == 0 {
 			if cp != nil {
 				cp.AddPeoplePerson(key)
@@ -492,6 +533,9 @@ func (c *Curator) runCardsUnlocked(ctx context.Context, m model.Model, today str
 			continue
 		}
 		groups = append(groups, cardGroup{key: key, persons: persons})
+	}
+	if coldLoader != nil {
+		coldLoader.Close()
 	}
 	c.St.Unlock()
 	cacheCards := len(groups) >= 2
@@ -774,7 +818,7 @@ func (c *Curator) cardDerive(line *entry.Entry) *entry.Entry {
 	s := c.St.S
 	var ms []*entry.Entry
 	for _, id := range line.Members {
-		if m := s.Entries[id]; m != nil && !m.Deleted {
+		if m := entryOrCold(s, id); m != nil && !m.Deleted {
 			ms = append(ms, m)
 		}
 	}
@@ -831,7 +875,7 @@ func neverForCard(s *store.State, persons []string) []string {
 			}
 		}
 		for _, id := range e.Members {
-			if m := s.Entries[id]; m != nil && e.Part == entry.PartUserEval {
+			if m := entryOrCold(s, id); m != nil && e.Part == entry.PartUserEval {
 				for _, ev := range s.EntryEvidence(m) {
 					if ev.Who == entry.WhoSelf {
 						if q := s.QuoteOf(ev); q != "" {

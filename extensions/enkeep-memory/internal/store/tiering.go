@@ -1307,6 +1307,14 @@ func (s *Store) CompactState(asOf string, dry bool) (_ *CompactStateReport, retE
 		return nil, err
 	}
 	defer releaseItems()
+	releaseLedgers, err := s.AcquireLedger(LedgerDomainDigests, LedgerDomainRejections, LedgerDomainDigs, LedgerDomainProposals)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseLedgers()
+	if err := s.HydrateAllEntriesLocked(); err != nil {
+		return nil, err
+	}
 
 	for _, e := range st.Entries {
 		if e != nil && e.Live() {

@@ -449,6 +449,28 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	if !a.readOnly {
 		if deferSplitMigration {
 			a.startStateSplitMigration(ctx, st, dir)
+		} else {
+			a.launchBootWorker(func() {
+				if a.isClosed() || a.isDraining() || a.c == nil {
+					return
+				}
+				st.Lock()
+				retiered := false
+				if st.NeedsColdRetier() {
+					var rerr error
+					retiered, rerr = st.RetierIfNeededLocked()
+					if rerr != nil {
+						log.Printf("enkeep-memory: startup cold re-tier: %v", rerr)
+					} else if retiered {
+						a.c.Publish()
+					}
+				}
+				st.Unlock()
+				if retiered && !a.isClosed() && !a.isDraining() {
+					a.drainPublishContext(ctx)
+					memguard.Reclaim("startup_retier")
+				}
+			})
 		}
 		a.scheduleWirePlacesRefresh("startup", false)
 		bootCtx, bootCancel := context.WithCancel(ctx)
@@ -814,6 +836,7 @@ func (a *app) startStateSplitMigration(ctx context.Context, st *store.Store, dir
 		}
 		opts.Context = migCtx
 		migrated := maybeMigrateStateSplitWith(st, dir, opts)
+		published := false
 		if migrated && st.SplitActive() && a.c != nil && !a.isClosed() {
 			// Refresh the published read snapshot immediately so the pre-migration snapshot
 			// (which still pinned raw Graph, full Evidence, MemberSummary, and cold entry fields)
@@ -821,6 +844,28 @@ func (a *app) startStateSplitMigration(ctx context.Context, st *store.Store, dir
 			st.Lock()
 			a.c.Publish()
 			st.Unlock()
+			published = true
+		}
+		// If startup opened a flattened state.json beside cold/manifest.json (e.g. after an
+		// interrupted pass), safely re-tier now while coldRefs == 0 so steady-state live heap
+		// converges to the hot tier.
+		if !a.readOnly && !a.isClosed() && !a.isDraining() && migCtx.Err() == nil && a.c != nil {
+			st.Lock()
+			if st.NeedsColdRetier() {
+				if retiered, rerr := st.RetierIfNeededLocked(); rerr != nil {
+					log.Printf("enkeep-memory: post-migration cold re-tier: %v", rerr)
+				} else if retiered {
+					a.c.Publish()
+					published = true
+				}
+			}
+			st.Unlock()
+		}
+		if published && !a.isClosed() && !a.isDraining() && migCtx.Err() == nil {
+			// Wait (cancelably, never holding st.Lock()) for any pre-migration publish worker
+			// holding the fat v3 snapshot to exit before defer convergeMemguardAfterStartup()
+			// runs GC and measures steady-state live heap.
+			a.drainPublishContext(migCtx)
 		}
 	}()
 }

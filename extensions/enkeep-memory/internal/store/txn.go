@@ -305,7 +305,7 @@ func (s *Store) ReloadFromDiskLocked() error {
 		s.graphGen, s.contactsGen, s.proposalsGen, s.itemsGen = next, next, next, next
 		s.evLazyGen, s.msLazyGen, s.coldLazyGen = next, next, next
 	}
-	s.cold, s.coldLoaded, s.coldDirty, s.coldErr = fresh.cold, fresh.coldLoaded, nil, nil
+	s.cold, s.coldLoaded, s.coldFlattened, s.coldDirty, s.coldErr = fresh.cold, fresh.coldLoaded, fresh.coldFlattened, nil, nil
 	s.histStageMu.Lock()
 	s.histStageSize, s.histStageBase = fresh.histStageSize, fresh.histStageBase
 	s.histStageMu.Unlock()

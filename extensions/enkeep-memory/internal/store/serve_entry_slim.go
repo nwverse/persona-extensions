@@ -1102,6 +1102,7 @@ func (s *Store) HydrateAllEntriesLocked() error {
 	if s == nil || s.S == nil {
 		return nil
 	}
+	s.hydrateAllCount.Add(1)
 	needEv := len(s.S.evLazy) > 0 && s.S.evSidecar != nil
 	needMS := len(s.S.msLazy) > 0 && s.S.msSidecar != nil
 	needCold := len(s.S.coldLazy) > 0 && s.S.hotSidecar != nil

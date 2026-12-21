@@ -984,6 +984,7 @@ func (s *Store) retierStreamingLocked(asOf string) error {
 	s.S.coldTpl = tpl
 	s.S.coldPageable = man.Counts.Pageable
 	s.coldLoaded = false
+	s.coldFlattened = false
 	s.coldDirty = nil
 	rep.Generation = man.Generation
 	rep.HotEntries = len(s.S.Entries)

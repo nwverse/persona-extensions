@@ -743,6 +743,7 @@ type Store struct {
 	// stayed unloaded.
 	cold                    *segColdStore
 	coldLoaded              bool
+	coldFlattened           bool
 	coldRefs                int
 	coldKeep                ColdKeepFunc
 	coldErr                 error
@@ -763,6 +764,7 @@ type Store struct {
 	// state.json has been durably renamed and right before flushing done-index.jsonl.
 	BeforeDoneFlushHook func() error
 	retierCount         atomic.Int64
+	hydrateAllCount     atomic.Int64
 	stateSaveCount      atomic.Int64
 	itemsSaveCount      atomic.Int64
 
@@ -850,6 +852,14 @@ func (s *Store) RetierCount() int64 {
 		return 0
 	}
 	return s.retierCount.Load()
+}
+
+// HydrateAllCount returns how many times HydrateAllEntriesLocked has been called on this Store.
+func (s *Store) HydrateAllCount() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.hydrateAllCount.Load()
 }
 
 // StateSaveCount returns how many atomic state.json writes have succeeded on this Store.
@@ -1273,16 +1283,16 @@ func (s *Store) Save() error {
 	if s.Dir == "" || s.fenced() {
 		return nil
 	}
-	if s.cold != nil && s.coldLoaded && s.coldRefs == 0 && !s.coldSaving {
-		// A write outside a pass (a user action, a LiveDelta drain) brought the cold tier in: the save re-tiers, so
-		// the tier leaves memory again and state.json stays the hot one. A pass holding the tier re-tiers on release.
-		s.coldSaving = true
-		err := s.retierLocked("")
-		s.coldSaving = false
+	if s.NeedsColdRetier() {
+		// Re-tier at a coldRefs==0 commit boundary whenever:
+		//  1) a write outside a pass faulted the cold tier into memory,
+		//  2) restart opened a flattened state.json beside an existing cold/manifest.json, or
+		//  3) an un-tiered hot pool crossed ColdTierMinEntries.
+		retiered, err := s.RetierIfNeededLocked()
 		if err != nil {
 			return err
 		}
-		if !s.coldLoaded {
+		if retiered {
 			return nil // re-tiered: the smaller state.json is saved
 		}
 	}

@@ -243,6 +243,92 @@ func upsertRunLocked(runs []*store.Run, run *store.Run) []*store.Run {
 	return append(runs, run)
 }
 
+// weeklyStageLeaseSpec declares the minimum cold-tier, full-hydration, and lazy-ledger leases
+// required by each weekly stage so resumed or narrow stages (notably S10_weekly_people) never
+// pull in the cold tier, unrelated ledgers, or full-corpus entry hydration.
+func weeklyStageLeaseSpec(stage string) stageLeaseSpec {
+	switch stage {
+	case StageS01ItemsAge:
+		return stageLeaseSpec{}
+	case StageS02Consolidate, StageS03MergeClasses, StageS04LiftAbstracts, StageS05ReviewImpact:
+		return stageLeaseSpec{
+			needsCold:        true,
+			needsFullHydrate: true,
+			ledgerDomains:    store.AllLazyLedgerDomains(),
+		}
+	case StageS06ItemsConsolidate:
+		return stageLeaseSpec{
+			ledgerDomains: []store.LedgerDomain{store.LedgerDomainProposals},
+		}
+	case StageS07GraphAge:
+		return stageLeaseSpec{
+			ledgerDomains: []store.LedgerDomain{store.LedgerDomainGraph, store.LedgerDomainProposals},
+		}
+	case StageS08Reconcile:
+		// reconcileExec acquires cold + all ledgers + full hydration only when deleted sources are found.
+		return stageLeaseSpec{}
+	case StageS09HealthPropose:
+		return stageLeaseSpec{
+			needsCold:     true,
+			ledgerDomains: []store.LedgerDomain{store.LedgerDomainAdmitted, store.LedgerDomainDigests, store.LedgerDomainProposals},
+		}
+	case StageS10WeeklyPeople:
+		// Zero holdCold(), zero HydrateAllEntriesLocked(): S10 uses NewColdPersonLoader / FaultIn
+		// on Focus contacts only and reads/writes Proposals + Applied (lastProfile).
+		return stageLeaseSpec{
+			ledgerDomains: []store.LedgerDomain{store.LedgerDomainProposals, store.LedgerDomainApplied},
+		}
+	case StageS11AutoApplyFinalize:
+		return stageLeaseSpec{
+			ledgerDomains: []store.LedgerDomain{
+				store.LedgerDomainProposals,
+				store.LedgerDomainApplied,
+				store.LedgerDomainGraph,
+				store.LedgerDomainCorrections,
+				store.LedgerDomainTelemetry,
+			},
+		}
+	case StageS12aSynth:
+		return stageLeaseSpec{
+			needsCold:        true,
+			needsFullHydrate: true,
+			ledgerDomains:    store.AllLazyLedgerDomains(),
+		}
+	case StageS12bLedgerMap, StageS12cPortraitRefresh:
+		return stageLeaseSpec{}
+	default:
+		return stageLeaseSpec{}
+	}
+}
+
+func firstPendingWeeklyStage(cp *WeeklyCheckpoint, dry bool) string {
+	for _, stage := range []string{
+		StageS01ItemsAge,
+		StageS02Consolidate,
+		StageS03MergeClasses,
+		StageS04LiftAbstracts,
+		StageS05ReviewImpact,
+		StageS06ItemsConsolidate,
+		StageS07GraphAge,
+		StageS08Reconcile,
+		StageS09HealthPropose,
+		StageS10WeeklyPeople,
+		StageS11AutoApplyFinalize,
+	} {
+		if cp == nil || !cp.HasCompleted(stage) {
+			return stage
+		}
+	}
+	if !dry && (cp == nil || !cp.HasCompleted(StageS12SynthPostWeekly)) {
+		for _, sub := range []string{StageS12aSynth, StageS12bLedgerMap, StageS12cPortraitRefresh} {
+			if cp == nil || !cp.HasCompleted(sub) {
+				return sub
+			}
+		}
+	}
+	return ""
+}
+
 // RunWeekly executes the 12-stage + batch checkpoint weekly consolidation state machine:
 //
 //	S01_items_age -> S02_consolidate -> S03_merge_classes (every 5 batches) -> S04_lift_abstracts ->
@@ -279,34 +365,8 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 	})
 	defer live.end()
 
-	// The weekly pass merges, lifts, settles and maps over every entry: the cold tier comes in for the whole pass, and
-	// the snapshot the post-weekly ledger map and portrait refresh read is taken with it. The release re-tiers.
-	c.St.Lock()
-	releaseCold, cerr := c.holdCold()
-	var releaseLedgers func()
-	if cerr == nil {
-		releaseLedgers, cerr = c.holdAllLedgers()
-		if cerr != nil {
-			releaseCold()
-		}
-	}
-	if cerr == nil && c.St.HasColdTier() {
-		c.Publish()
-	}
-	c.St.Unlock()
-	if cerr != nil {
-		return nil, cerr
-	}
-	defer func() {
-		c.St.Lock()
-		if releaseLedgers != nil {
-			releaseLedgers()
-		}
-		releaseCold()
-		c.St.Unlock()
-	}()
-
-	// Load existing same-week checkpoint or archive an expired cross-week checkpoint before starting fresh.
+	// Load existing same-week checkpoint (or archive an expired cross-week checkpoint) BEFORE acquiring
+	// any cold-tier or ledger leases so resumed runs skip all leases belonging to completed stages.
 	var cp *WeeklyCheckpoint
 	if !dry && c.St.Dir != "" {
 		loaded, lerr := LoadWeeklyCheckpoint(c.St.Dir)
@@ -323,6 +383,26 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 			}
 		}
 	}
+
+	// If a prior interrupted run flattened the cold tier into state.json and our next pending stage does
+	// not need the full cold tier (e.g. resuming directly into S10_weekly_people), safely re-tier first
+	// at this coldRefs == 0 boundary before entering the stage.
+	if !dry && c.St.Dir != "" {
+		if firstStage := firstPendingWeeklyStage(cp, dry); firstStage != "" && !weeklyStageLeaseSpec(firstStage).needsCold {
+			c.St.Lock()
+			if c.St.NeedsColdRetier() {
+				if retiered, rerr := c.St.RetierIfNeededLocked(); rerr != nil {
+					c.logf("weekly pre-stage cold re-tier: %v", rerr)
+				} else if retiered {
+					c.Publish()
+				}
+			}
+			c.St.Unlock()
+		}
+	}
+
+	leases := &weeklyLeaseHolder{c: c}
+	defer leases.release()
 
 	var run *store.Run
 	var findings []Finding
@@ -437,6 +517,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 		if err := checkBoundary(StageS01ItemsAge); err != nil {
 			return nil, err
 		}
+		if err := leases.transition(weeklyStageLeaseSpec(StageS01ItemsAge)); err != nil {
+			return nil, err
+		}
 		w.setProgress(StageS01ItemsAge, 0, 1, "")
 		c.St.Lock()
 		releaseItems, ierr := c.St.AcquireItems()
@@ -483,6 +566,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 	// ---- S02_consolidate: legacy migrate + unlocked pending-entry consolidation + single full settleAll ---------
 	if !cp.HasCompleted(StageS02Consolidate) {
 		if err := checkBoundary(StageS02Consolidate); err != nil {
+			return nil, err
+		}
+		if err := leases.transition(weeklyStageLeaseSpec(StageS02Consolidate)); err != nil {
 			return nil, err
 		}
 		if !dry {
@@ -532,6 +618,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 	// ---- S03_merge_classes: Dormant excluded + MergeGroupSigs delta skip + <=4 workers + every-5-batch commit ----
 	if !cp.HasCompleted(StageS03MergeClasses) {
 		if err := checkBoundary(StageS03MergeClasses); err != nil {
+			return nil, err
+		}
+		if err := leases.transition(weeklyStageLeaseSpec(StageS03MergeClasses)); err != nil {
 			return nil, err
 		}
 		w.setProgress(StageS03MergeClasses, 0, 1, "")
@@ -588,6 +677,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 		if err := checkBoundary(StageS04LiftAbstracts); err != nil {
 			return nil, err
 		}
+		if err := leases.transition(weeklyStageLeaseSpec(StageS04LiftAbstracts)); err != nil {
+			return nil, err
+		}
 		w.setProgress(StageS04LiftAbstracts, 0, 1, "")
 		if m != nil {
 			if aerr := c.runLiftAbstracts(ctx, m, today, run, w, true); aerr != nil {
@@ -624,6 +716,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 		if err := checkBoundary(StageS05ReviewImpact); err != nil {
 			return nil, err
 		}
+		if err := leases.transition(weeklyStageLeaseSpec(StageS05ReviewImpact)); err != nil {
+			return nil, err
+		}
 		w.setProgress(StageS05ReviewImpact, 0, 1, "")
 		if m != nil {
 			if rerr := c.runReviewImpact(ctx, m, today, run, w, true); rerr != nil {
@@ -656,6 +751,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 		if err != nil {
 			return nil, err
 		}
+		// Release the S02-S05 full-corpus lease before reclaiming so cold entries re-tier and
+		// hydrated entries re-dehydrate before S06-S10 run.
+		leases.release()
 		if !dry {
 			memguard.Reclaim("weekly:S05")
 		}
@@ -664,10 +762,15 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 			return nil, err
 		}
 	}
+	// Ensure any full-corpus lease held by earlier stages is released before narrow stages S06+.
+	leases.release()
 
 	// ---- S06_items_consolidate: on-demand Done + lock-free item cluster consolidation ----------------------------
 	if !cp.HasCompleted(StageS06ItemsConsolidate) {
 		if err := checkBoundary(StageS06ItemsConsolidate); err != nil {
+			return nil, err
+		}
+		if err := leases.transition(weeklyStageLeaseSpec(StageS06ItemsConsolidate)); err != nil {
 			return nil, err
 		}
 		w.setProgress(StageS06ItemsConsolidate, 0, 1, "")
@@ -698,6 +801,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 		if err := checkBoundary(StageS07GraphAge); err != nil {
 			return nil, err
 		}
+		if err := leases.transition(weeklyStageLeaseSpec(StageS07GraphAge)); err != nil {
+			return nil, err
+		}
 		w.setProgress(StageS07GraphAge, 0, 1, "")
 		owner := getOwner()
 		c.St.Lock()
@@ -724,6 +830,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 	// ---- S08_reconcile: dedup + non-KB filter + 4-way lock-free kb.get + single streaming forget -----------------
 	if !cp.HasCompleted(StageS08Reconcile) {
 		if err := checkBoundary(StageS08Reconcile); err != nil {
+			return nil, err
+		}
+		if err := leases.transition(weeklyStageLeaseSpec(StageS08Reconcile)); err != nil {
 			return nil, err
 		}
 		w.setProgress(StageS08Reconcile, 0, 1, "")
@@ -759,6 +868,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 		if err := checkBoundary(StageS09HealthPropose); err != nil {
 			return nil, err
 		}
+		if err := leases.transition(weeklyStageLeaseSpec(StageS09HealthPropose)); err != nil {
+			return nil, err
+		}
 		w.setProgress(StageS09HealthPropose, 0, 1, "")
 		owner := getOwner()
 		kb := c.fetchHealthKB(ctx)
@@ -785,10 +897,16 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 			return nil, err
 		}
 	}
+	// Release all S02-S09 leases (including cold tier and unrelated ledgers) before entering S10 so
+	// ReleaseLedger triggers re-dehydration and the cold tier re-tiers cleanly.
+	leases.release()
 
 	// ---- S10_weekly_people: lock-free rhythm + Focus Roster cards + person page proposals ------------------------
 	if !cp.HasCompleted(StageS10WeeklyPeople) {
 		if err := checkBoundary(StageS10WeeklyPeople); err != nil {
+			return nil, err
+		}
+		if err := leases.transition(weeklyStageLeaseSpec(StageS10WeeklyPeople)); err != nil {
 			return nil, err
 		}
 		w.setProgress(StageS10WeeklyPeople, 0, 1, "")
@@ -823,6 +941,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 	// S12a/S12b/S12c sub-stages without re-running S01–S11 or skipping portrait.Refresh.
 	if !cp.HasCompleted(StageS11AutoApplyFinalize) {
 		if err := checkBoundary(StageS11AutoApplyFinalize); err != nil {
+			return nil, err
+		}
+		if err := leases.transition(weeklyStageLeaseSpec(StageS11AutoApplyFinalize)); err != nil {
 			return nil, err
 		}
 		w.setProgress(StageS11AutoApplyFinalize, 0, 1, "")
@@ -880,6 +1001,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 			if err := checkBoundary(StageS12aSynth); err != nil {
 				return nil, err
 			}
+			if err := leases.transition(weeklyStageLeaseSpec(StageS12aSynth)); err != nil {
+				return nil, err
+			}
 			w.setProgress(StageS12aSynth, 0, 3, "")
 			if _, serr := c.runSynthForWeekly(ctx, today, run.ID, dry); serr != nil {
 				if errors.Is(serr, ErrBackgroundPaused) {
@@ -903,8 +1027,15 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 			}
 		}
 
+		// Release S12a full-corpus lease before S12b/S12c so post-weekly ledger.Map and portrait.Refresh
+		// observe the re-tiered slim hot snapshot.
+		leases.release()
+
 		if !cp.HasCompleted(StageS12bLedgerMap) {
 			if err := checkBoundary(StageS12bLedgerMap); err != nil {
+				return nil, err
+			}
+			if err := leases.transition(weeklyStageLeaseSpec(StageS12bLedgerMap)); err != nil {
 				return nil, err
 			}
 			w.setProgress(StageS12bLedgerMap, 1, 3, "")
@@ -934,6 +1065,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 
 		if !cp.HasCompleted(StageS12cPortraitRefresh) {
 			if err := checkBoundary(StageS12cPortraitRefresh); err != nil {
+				return nil, err
+			}
+			if err := leases.transition(weeklyStageLeaseSpec(StageS12cPortraitRefresh)); err != nil {
 				return nil, err
 			}
 			w.setProgress(StageS12cPortraitRefresh, 2, 3, "")
@@ -972,6 +1106,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 			}
 		}
 	}
+
+	// Release any remaining per-stage lease before final compaction and reclaim.
+	leases.release()
 
 	// Only delete weekly-checkpoint.json once BOTH S11 and S12 (including S12a/S12b/S12c) are complete.
 	if !dry && cp.HasCompleted(StageS11AutoApplyFinalize) && cp.HasCompleted(StageS12SynthPostWeekly) {
@@ -1359,7 +1496,11 @@ func (c *Curator) sample(week string, days []string) {
 	for i := 0; i < len(pool) && i < 10; i++ {
 		ids = append(ids, pool[i].ID)
 	}
+	if c.St.S.Samples == nil {
+		c.St.S.Samples = map[string][]string{}
+	}
 	c.St.S.Samples[week] = ids
+	c.St.MarkLedgerDirty(store.LedgerDomainTelemetry)
 }
 
 // Judge records a spot-check verdict on an item; "wrong" also takes it out of use.

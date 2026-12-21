@@ -126,21 +126,73 @@ func ComputeYieldThreshold(budget YieldBudget, profile YieldProfile) int64 {
 	return target
 }
 
+// effectiveYieldHardWallBytes derives the effective single-extension hard memory wall (in bytes)
+// for YieldBudget.CgroupLimitMiB from exclusive extension env, shared container env, Linux cgroup,
+// explicit ENKEEP_MEMORY_CEILING_MIB, and any active Apply fallback ceiling.
+// Shared container limits (> SmallContainerThresholdMiB or PERSONA_CONTAINER_MEMORY_LIMIT_BYTES)
+// are always scaled by min(fallbackCeiling, floor(container * SharedContainerShare)) rather than
+// treated as exclusive to a single extension.
+func effectiveYieldHardWallBytes(extEnvBytes, containerEnvBytes, cgBytes int64, ceilingMiB int, activeHardCapBytes int64, applyActive bool) int64 {
+	fbBytes := fallbackCeilingBytes(ceilingMiB)
+	smallThresh := int64(SmallContainerThresholdMiB) * MiB
+	var wall int64
+
+	if extEnvBytes > 0 {
+		wall = minPositiveInt64(wall, extEnvBytes)
+	}
+	if cgBytes > 0 && cgBytes <= smallThresh {
+		wall = minPositiveInt64(wall, cgBytes)
+	}
+	var sharedBytes int64
+	if containerEnvBytes > 0 {
+		sharedBytes = containerEnvBytes
+	}
+	if cgBytes > smallThresh {
+		sharedBytes = minPositiveInt64(sharedBytes, cgBytes)
+	}
+	if sharedBytes > 0 {
+		if shareBytes := sharedContainerShareBytes(sharedBytes, fbBytes); shareBytes > 0 {
+			wall = minPositiveInt64(wall, shareBytes)
+		}
+	}
+	if ceilingMiB >= MinLimitMiB {
+		wall = minPositiveInt64(wall, fbBytes)
+	}
+	if wall == 0 && applyActive && activeHardCapBytes > 0 {
+		wall = activeHardCapBytes
+	}
+	return wall
+}
+
 // ResolveRuntimeBudget inspects the active memguard status, environment
-// override (ENKEEP_MEMORY_LIMIT_MIB), Go runtime GOMEMLIMIT, and Linux cgroup
+// override (ENKEEP_MEMORY_LIMIT_MIB), platform memory budget env vars
+// (PERSONA_EXTENSION_MEMORY_LIMIT_BYTES / PERSONA_CONTAINER_MEMORY_LIMIT_BYTES /
+// ENKEEP_MEMORY_CEILING_MIB), Go runtime GOMEMLIMIT, and Linux cgroup
 // memory limit to build the current process's YieldBudget.
 func ResolveRuntimeBudget() YieldBudget {
 	mu.Lock()
 	st := active
 	baseLim := baseLimitBytes
 	baseSrc := baseSource
+	readCG := readCgroupLimitFn
 	mu.Unlock()
 
 	envMiB := int64(readEnvMiB())
-	var softMiB, cgMiB int64
-	if st.LimitBytes > 0 {
+	extEnv := readExtEnvBytes()
+	containerEnv := readContainerEnvBytes()
+	ceilingMiB := readEnvCeilingMiB()
+
+	var softMiB, cgBytes int64
+	applyActive := st.LimitBytes > 0
+	if applyActive {
 		softMiB = st.LimitBytes / MiB
-		cgMiB = st.CgroupBytes / MiB
+		cgBytes = st.CgroupBytes
+		if extEnv == 0 {
+			extEnv = st.ExtLimitBytes
+		}
+		if containerEnv == 0 {
+			containerEnv = st.ContainerLimitBytes
+		}
 		// Honor ENKEEP_MEMORY_LIMIT_MIB if newly set or changed after Apply
 		// (e.g. in tests), while preserving headroom expansion when Apply
 		// already absorbed the same env value.
@@ -148,20 +200,30 @@ func ResolveRuntimeBudget() YieldBudget {
 			softMiB = envMiB
 		}
 	} else {
-		cgBytes := ReadCgroupMemoryLimit()
-		cgMiB = cgBytes / MiB
+		if readCG != nil {
+			cgBytes = readCG()
+		}
+		smallThresh := int64(SmallContainerThresholdMiB) * MiB
+		var smallQuota int64
+		if cgBytes > 0 && cgBytes <= smallThresh {
+			smallQuota = cgBytes
+		}
+		if extEnv > 0 && extEnv <= smallThresh {
+			smallQuota = minPositiveInt64(smallQuota, extEnv)
+		}
 		if envMiB >= int64(MinLimitMiB) {
 			softMiB = envMiB
 		} else if goLim := debug.SetMemoryLimit(-1); goLim > 0 && goLim < math.MaxInt64 {
 			softMiB = goLim / MiB
 		} else {
-			limBytes, _ := ComputeLimit(0, 0, cgBytes)
+			limBytes, _ := ComputeLimit(0, 0, smallQuota)
 			softMiB = limBytes / MiB
 		}
 	}
+	wallBytes := effectiveYieldHardWallBytes(extEnv, containerEnv, cgBytes, ceilingMiB, st.HardCapBytes, applyActive)
 	return YieldBudget{
 		SoftLimitMiB:   softMiB,
-		CgroupLimitMiB: cgMiB,
+		CgroupLimitMiB: wallBytes / MiB,
 	}
 }
 

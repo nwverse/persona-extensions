@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -65,6 +66,21 @@ const (
 
 	coldSegMaxLine = 64 << 20
 )
+
+var coldTierMinEntriesOverride atomic.Int64
+
+func coldTierMinEntriesThreshold() int {
+	if n := coldTierMinEntriesOverride.Load(); n > 0 {
+		return int(n)
+	}
+	return ColdTierMinEntries
+}
+
+// SetColdTierMinEntriesForTest temporarily overrides ColdTierMinEntries for tests and returns a restore closure.
+func SetColdTierMinEntriesForTest(n int) func() {
+	prev := coldTierMinEntriesOverride.Swap(int64(n))
+	return func() { coldTierMinEntriesOverride.Store(prev) }
+}
 
 // ColdSegment is one segment file of a cold generation.
 type ColdSegment struct {
@@ -1063,7 +1079,14 @@ func (s *Store) openColdTier() error {
 		}
 	}
 	s.cold = cs
+	s.coldFlattened = false
 	if s.S != nil {
+		// A normal re-tiered state.json records MinReaderVersion >= CurrentReaderVersion.
+		// Opening a state.json with MinReaderVersion == 0 beside an existing cold/manifest.json
+		// means a previous run saved while holding coldRefs > 0 (flattening cold entries into hot).
+		if s.S.MinReaderVersion == 0 {
+			s.coldFlattened = true
+		}
 		s.S.coldStore = cs
 		s.S.coldTpl = tpl
 		s.S.coldPageable = man.Counts.Pageable
@@ -1094,6 +1117,59 @@ func (s *Store) ColdLoaded() bool { return s != nil && s.coldLoaded }
 
 // HasColdTier reports whether a committed cold generation exists on disk.
 func (s *Store) HasColdTier() bool { return s != nil && s.cold != nil }
+
+// ColdFlattened reports whether the store opened a flattened state.json (MinReaderVersion == 0)
+// beside an existing cold/manifest.json that has not yet been safely re-tiered.
+func (s *Store) ColdFlattened() bool { return s != nil && s.coldFlattened }
+
+// NeedsColdRetier reports whether the store can and should safely re-tier entries into the cold tier
+// at a coldRefs == 0 boundary (faulted-in cold tier, post-restart flattened state.json beside
+// cold/manifest.json, or an un-tiered hot pool that crossed ColdTierMinEntries).
+// Call with the store's lock held.
+func (s *Store) NeedsColdRetier() bool {
+	if s == nil || s.S == nil || s.Dir == "" || s.NoEvents || s.fenced() || s.coldRefs > 0 || s.coldSaving || s.TxnActive() {
+		return false
+	}
+	if ColdOff() {
+		return s.cold != nil && s.coldLoaded
+	}
+	if s.cold != nil {
+		return s.coldLoaded || s.coldFlattened
+	}
+	return s.coldLoaded && len(s.S.Entries) >= coldTierMinEntriesThreshold()
+}
+
+// RetierIfNeededLocked safely re-tiers a loaded, flattened, or over-threshold hot pool at a
+// coldRefs == 0 boundary, acquiring LedgerDomainDigests and merging any remaining on-disk cold
+// entries first so nothing is ever lost. Returns true when a re-tier saved the shrunk hot state.
+// Call with the store's lock held.
+func (s *Store) RetierIfNeededLocked() (bool, error) {
+	if !s.NeedsColdRetier() {
+		return false, nil
+	}
+	relDigests, derr := s.AcquireLedger(LedgerDomainDigests)
+	if derr != nil {
+		return false, derr
+	}
+	defer relDigests()
+
+	if !s.coldLoaded {
+		if err := s.loadColdLocked(); err != nil {
+			return false, err
+		}
+	}
+	s.coldSaving = true
+	err := s.retierLocked("")
+	s.coldSaving = false
+	if err != nil {
+		return false, err
+	}
+	if !s.coldLoaded {
+		s.coldFlattened = false
+		return true, nil
+	}
+	return false, nil
+}
 
 // AcquireCold loads the cold tier into s.S.Entries (and the digest bodies into s.S.Digests) for a pass that needs every
 // entry, and returns the release function. The outermost release re-tiers: it writes a new cold generation of what
@@ -1519,6 +1595,7 @@ func (s *Store) dropColdTierLocked() error {
 	old := s.cold
 	s.cold = nil
 	s.coldLoaded = true
+	s.coldFlattened = false
 	s.coldDirty = nil
 	if old != nil {
 		if err := os.Remove(filepath.Join(old.dir, ColdManifestName)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -1570,7 +1647,7 @@ func (s *Store) retierLocked(asOf string) error {
 		}
 		return s.dropColdTierLocked()
 	}
-	if s.cold == nil && !s.coldStart && !ColdForced() && len(s.S.Entries) < ColdTierMinEntries {
+	if s.cold == nil && !s.coldStart && !ColdForced() && len(s.S.Entries) < coldTierMinEntriesThreshold() {
 		return nil // small state: stays a single file
 	}
 	s.inFlightSaves.Add(1)
@@ -1859,6 +1936,9 @@ func (s *Store) retierLocked(asOf string) error {
 		d := s.S.Digests[k]
 		s.S.Digests[k] = &Digest{Chat: d.Chat, Day: d.Day, Key: d.Key}
 	}
+	if len(digestKeys) > 0 {
+		s.MarkLedgerDirty(LedgerDomainDigests)
+	}
 	tpl := make(map[string][]string, len(tplRefs))
 	for k, refs := range tplRefs {
 		tpl[k] = refs
@@ -1869,6 +1949,7 @@ func (s *Store) retierLocked(asOf string) error {
 	s.S.coldTpl = tpl
 	s.S.coldPageable = man.Counts.Pageable
 	s.coldLoaded = false
+	s.coldFlattened = false
 	s.coldDirty = nil
 	rep.Generation = man.Generation
 	rep.HotEntries = len(s.S.Entries)

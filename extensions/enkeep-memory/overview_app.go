@@ -296,24 +296,43 @@ func (a *app) DrainPublish() {
 	if a == nil {
 		return
 	}
+	a.drainPublishContext(nil)
+	a.warmWG.Wait()
+}
+
+// drainPublishContext flushes any debounced or in-flight async onPublish refresh and waits for
+// it (and any warm pool goroutines) to finish unless ctx is canceled, Close begins, or Drain
+// starts. Never call while holding c.St.Lock(). Returns true when drained cleanly.
+func (a *app) drainPublishContext(ctx context.Context) bool {
+	if a == nil {
+		return true
+	}
 	for {
+		if ctx != nil && ctx.Err() != nil {
+			return false
+		}
 		a.pubMu.Lock()
 		if a.pubClosed {
 			a.pubMu.Unlock()
-			break
+			return false
 		}
 		if a.pubTimer != nil {
 			a.pubTimer.Stop()
 			a.pubTimer = nil
 		}
 		if a.pubDirty && !a.pubRunning {
+			if a.isDraining() {
+				a.pubMu.Unlock()
+				return false
+			}
 			a.pubRunning = true
 			a.pubWG.Add(1)
+			a.drain.activePub.Add(1)
 			a.pubMu.Unlock()
 			go a.runPublishWorker()
 			continue
 		}
-		if !a.pubRunning && !a.pubDirty {
+		if !a.pubRunning && (!a.pubDirty || a.isDraining()) {
 			a.pubMu.Unlock()
 			break
 		}
@@ -323,9 +342,33 @@ func (a *app) DrainPublish() {
 			a.pubDoneCh = ch
 		}
 		a.pubMu.Unlock()
-		<-ch
+		if ctx == nil {
+			<-ch
+			continue
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return false
+		}
 	}
-	a.warmWG.Wait()
+	if ctx == nil {
+		return true
+	}
+	if ctx.Err() != nil || a.isClosed() || a.isDraining() {
+		return false
+	}
+	warmDone := make(chan struct{})
+	go func() {
+		a.warmWG.Wait()
+		close(warmDone)
+	}()
+	select {
+	case <-warmDone:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // overviewRefresh is L3 on a published snapshot.

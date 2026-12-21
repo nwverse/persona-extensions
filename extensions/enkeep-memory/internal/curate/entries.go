@@ -653,6 +653,21 @@ func unionScopes(a, b []entry.Scope) []entry.Scope {
 	return out
 }
 
+// entryOrCold looks up id in hot s.Entries first and falls back to an O(1) cold-tier point lookup
+// when a committed cold generation is unloaded, preserving exact member counts without loading the cold tier.
+func entryOrCold(s *store.State, id string) *entry.Entry {
+	if s == nil || id == "" {
+		return nil
+	}
+	if e := s.Entries[id]; e != nil {
+		return e
+	}
+	if s.HasColdStore() {
+		return s.ColdEntryByID(id)
+	}
+	return nil
+}
+
 // tally is what a class or abstract entry's counts rest on: the occurrences of its members (and of its own evidence,
 // for a hand-written or self-reported entry), and those of the actions that went against it.
 func tally(s *store.State, e *entry.Entry) Tally {
@@ -674,7 +689,7 @@ func tally(s *store.State, e *entry.Entry) Tally {
 	var members func(x *entry.Entry, depth int)
 	members = func(x *entry.Entry, depth int) {
 		for _, id := range x.Members {
-			m := s.Entries[id]
+			m := entryOrCold(s, id)
 			if m == nil || m.Deleted || depth > 2 {
 				continue
 			}
@@ -696,7 +711,7 @@ func tally(s *store.State, e *entry.Entry) Tally {
 		}
 	}
 	for _, id := range e.Counters {
-		if m := s.Entries[id]; m != nil {
+		if m := entryOrCold(s, id); m != nil {
 			for _, o := range HistoryFreeOccurrencesOf(s.EntryEvidence(m)) {
 				if !slices.Contains(t.Against, o) {
 					t.Against = append(t.Against, o)
@@ -757,7 +772,7 @@ func recountWithMode(s *store.State, e *entry.Entry, mode string) {
 	}
 	memberParties := make([]ScopeParty, 0, len(e.Members))
 	for _, id := range e.Members {
-		if m := s.Entries[id]; m != nil {
+		if m := entryOrCold(s, id); m != nil {
 			memberParties = append(memberParties, scopePartyOfInState(s, m))
 			entry.AccumulateObservedProvenance(e, s.EntryEvidence(m), s.QuoteHintLookup())
 			obsWeeks, obsScenes := s.EntryObservedProvenance(m)
@@ -1472,7 +1487,7 @@ func reconcileMemberCategories(s *store.State, k *entry.Entry) {
 	}
 	var liveMembers []*entry.Entry
 	for _, id := range k.Members {
-		if m := s.Entries[id]; m != nil && m.Live() {
+		if m := entryOrCold(s, id); m != nil && m.Live() {
 			liveMembers = append(liveMembers, m)
 		}
 	}

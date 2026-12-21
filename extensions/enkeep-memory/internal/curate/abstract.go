@@ -115,7 +115,7 @@ func AbstractGate(s *store.State, a *entry.Entry, situations map[string][]string
 	}
 	var members []*entry.Entry
 	for _, id := range a.Members {
-		if m := s.Entries[id]; m != nil && m.Live() && m.Facet == a.Facet && m.Grain == entry.Class {
+		if m := entryOrCold(s, id); m != nil && m.Live() && m.Facet == a.Facet && m.Grain == entry.Class {
 			members = append(members, m)
 		}
 	}
@@ -161,7 +161,7 @@ func hasQuote(s *store.State, e *entry.Entry) bool {
 		return true
 	}
 	for _, id := range e.Members {
-		if m := s.Entries[id]; m != nil && s.EntryEvidenceHasQuote(m) {
+		if m := entryOrCold(s, id); m != nil && s.EntryEvidenceHasQuote(m) {
 			return true
 		}
 	}
