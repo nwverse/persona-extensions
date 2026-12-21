@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -10,6 +11,7 @@ import (
 // CallError records one failed sub-call during codemode_exec.
 type CallError struct {
 	API   string `json:"api"`
+	Code  string `json:"code,omitempty"`
 	Error string `json:"error"`
 }
 
@@ -23,6 +25,7 @@ type ExecStats struct {
 	MaxOutputBytes      int            `json:"max_output_bytes"`
 	Truncated           bool           `json:"truncated"`
 	OriginalOutputBytes int            `json:"original_output_bytes,omitempty"`
+	OriginalKeyCount    int            `json:"original_key_count,omitempty"`
 	OriginalCounts      map[string]int `json:"original_counts,omitempty"`
 }
 
@@ -33,6 +36,18 @@ type ExecResponse struct {
 	Error  string      `json:"error,omitempty"`
 	Stats  ExecStats   `json:"stats"`
 	Errors []CallError `json:"errors,omitempty"`
+}
+
+// marshalJSONCompact encodes v as compact JSON without HTML escaping so
+// characters like '<', '>', '&' are not inflated 6x into \u003c sequences.
+func marshalJSONCompact(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 // marshalBounded serializes resp into valid JSON strictly within maxBytes.
@@ -56,9 +71,12 @@ func marshalBounded(resp ExecResponse, maxBytes int) ([]byte, error) {
 	}
 
 	origBytes := len(full)
-	counts := collectOriginalCounts(resp.Result)
+	keyCount, counts := collectOriginalCounts(resp.Result)
 	resp.Stats.Truncated = true
 	resp.Stats.OriginalOutputBytes = origBytes
+	if keyCount > 0 {
+		resp.Stats.OriginalKeyCount = keyCount
+	}
 	if len(counts) > 0 {
 		resp.Stats.OriginalCounts = counts
 	}
@@ -71,48 +89,104 @@ func marshalBounded(resp ExecResponse, maxBytes int) ([]byte, error) {
 		resp.Errors[i].Error = truncateUTF8(resp.Errors[i].Error, 160)
 	}
 
-	// Try structural trimming of resp.Result.
-	trimmed, ok := shrinkResultToFit(resp, maxBytes)
-	if ok {
-		return trimmed, nil
+	// Try structural trimming of resp.Result when present.
+	if resp.Result != nil {
+		if trimmed, ok := shrinkResultToFit(resp, maxBytes); ok {
+			return trimmed, nil
+		}
+
+		// Fallback: replace result with a compact summary guaranteed to fit.
+		summary := map[string]any{
+			"_truncated":     true,
+			"original_type":  valueKind(resp.Result),
+			"original_bytes": origBytes,
+		}
+		if keyCount > 0 {
+			summary["original_key_count"] = keyCount
+		}
+		if len(counts) > 0 {
+			summary["original_counts"] = counts
+		}
+		resp.Result = summary
+		if b, err := marshalWithSize(resp); err == nil && len(b) <= maxBytes {
+			return b, nil
+		}
 	}
 
-	// Fallback: replace result with a compact summary guaranteed to fit.
-	summary := map[string]any{
-		"_truncated":     true,
-		"original_type":  valueKind(resp.Result),
-		"original_bytes": origBytes,
+	// Final fallback: drop optional fields and binary-search resp.Error by actual
+	// JSON-encoded byte length so even heavily escaped characters (quotes,
+	// control chars, multi-byte UTF-8) never exceed maxBytes.
+	if resp.Result != nil {
+		resp.Result = map[string]any{"_truncated": true}
 	}
-	if len(counts) > 0 {
-		summary["original_counts"] = counts
-	}
-	resp.Result = summary
+	resp.Errors = nil
+	resp.Stats.OriginalCounts = nil
+	resp.Stats.OriginalKeyCount = 0
+
 	if b, err := marshalWithSize(resp); err == nil && len(b) <= maxBytes {
 		return b, nil
 	}
 
-	// Extreme fallback for tiny budgets: drop optional metadata/errors so the
-	// envelope remains valid JSON <= maxBytes.
-	resp.Result = map[string]any{"_truncated": true}
-	resp.Errors = nil
-	resp.Stats.OriginalCounts = nil
-	if len(resp.Error) > 120 {
-		resp.Error = truncateUTF8(resp.Error, 120)
+	if resp.Error != "" {
+		if b, ok := fitErrorByEncodedBytes(resp, maxBytes); ok {
+			return b, nil
+		}
 	}
-	b, err := marshalWithSize(resp)
-	if err != nil {
-		return nil, err
+
+	// Absolute minimal valid JSON envelope guaranteed <= MinOutputBytes (512).
+	minimal := ExecResponse{
+		OK:    resp.OK,
+		Error: "output truncated to fit budget",
+		Stats: ExecStats{
+			Calls:               resp.Stats.Calls,
+			FailedCalls:         resp.Stats.FailedCalls,
+			DurationMS:          resp.Stats.DurationMS,
+			MaxCalls:            resp.Stats.MaxCalls,
+			MaxOutputBytes:      maxBytes,
+			Truncated:           true,
+			OriginalOutputBytes: origBytes,
+		},
 	}
-	return b, nil
+	if resp.OK {
+		minimal.Error = ""
+		minimal.Result = map[string]any{"_truncated": true}
+	}
+	return marshalWithSize(minimal)
+}
+
+func fitErrorByEncodedBytes(resp ExecResponse, maxBytes int) ([]byte, bool) {
+	runes := []rune(resp.Error)
+	lo, hi := 0, len(runes)
+	var best []byte
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		candidate := resp
+		if mid < len(runes) {
+			candidate.Error = string(runes[:mid]) + "..."
+		} else {
+			candidate.Error = string(runes[:mid])
+		}
+		b, err := marshalWithSize(candidate)
+		if err == nil && len(b) <= maxBytes {
+			best = b
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if len(best) > 0 && len(best) <= maxBytes {
+		return best, true
+	}
+	return nil, false
 }
 
 // marshalWithSize marshals resp and settles stats.output_bytes to the exact
-// final UTF-8 byte length (fixed-point in <= 3 iterations).
+// final UTF-8 byte length (fixed-point in <= 4 iterations).
 func marshalWithSize(resp ExecResponse) ([]byte, error) {
 	var b []byte
 	var err error
 	for range 4 {
-		b, err = json.Marshal(resp)
+		b, err = marshalJSONCompact(resp)
 		if err != nil {
 			return nil, err
 		}
@@ -125,9 +199,7 @@ func marshalWithSize(resp ExecResponse) ([]byte, error) {
 }
 
 func shrinkResultToFit(resp ExecResponse, maxBytes int) ([]byte, bool) {
-	// Normalize resp.Result through JSON so we only work with nil, bool,
-	// float64, string, []any, map[string]any.
-	raw, err := json.Marshal(resp.Result)
+	raw, err := marshalJSONCompact(resp.Result)
 	if err != nil {
 		return nil, false
 	}
@@ -138,7 +210,6 @@ func shrinkResultToFit(resp ExecResponse, maxBytes int) ([]byte, bool) {
 
 	switch v := norm.(type) {
 	case string:
-		// Binary search the longest UTF-8 rune prefix that fits.
 		runes := []rune(v)
 		lo, hi := 0, len(runes)
 		var best []byte
@@ -160,7 +231,6 @@ func shrinkResultToFit(resp ExecResponse, maxBytes int) ([]byte, bool) {
 		return nil, false
 
 	case []any:
-		// First cap strings inside elements, then binary-search array prefix.
 		capped := make([]any, len(v))
 		for i, elem := range v {
 			capped[i] = capStrings(elem, 240)
@@ -185,7 +255,6 @@ func shrinkResultToFit(resp ExecResponse, maxBytes int) ([]byte, bool) {
 		return nil, false
 
 	case map[string]any:
-		// Progressively tighten string lengths and slice lengths across keys.
 		type budgetStep struct {
 			maxStr   int
 			maxSlice int
@@ -207,7 +276,6 @@ func shrinkResultToFit(resp ExecResponse, maxBytes int) ([]byte, bool) {
 				return b, true
 			}
 		}
-		// If map has too many keys, keep sorted prefix of keys that fits.
 		keys := make([]string, 0, len(v))
 		for k := range v {
 			keys = append(keys, k)
@@ -286,30 +354,33 @@ func capStrings(v any, maxStr int) any {
 	}
 }
 
-func collectOriginalCounts(v any) map[string]int {
-	raw, err := json.Marshal(v)
+// collectOriginalCounts separates the top-level object key count from any
+// field-level array lengths so a user field named "keys" never collides with
+// the object key count.
+func collectOriginalCounts(v any) (keyCount int, counts map[string]int) {
+	raw, err := marshalJSONCompact(v)
 	if err != nil {
-		return nil
+		return 0, nil
 	}
 	var norm any
 	if err := json.Unmarshal(raw, &norm); err != nil {
-		return nil
+		return 0, nil
 	}
-	counts := map[string]int{}
+	counts = map[string]int{}
 	switch x := norm.(type) {
 	case []any:
 		counts["items"] = len(x)
 	case string:
 		counts["chars"] = utf8.RuneCountInString(x)
 	case map[string]any:
-		counts["keys"] = len(x)
+		keyCount = len(x)
 		for k, val := range x {
 			if s, ok := val.([]any); ok {
 				counts[k] = len(s)
 			}
 		}
 	}
-	return counts
+	return keyCount, counts
 }
 
 func valueKind(v any) string {

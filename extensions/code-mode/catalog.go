@@ -191,7 +191,7 @@ func searchCatalog(req SearchRequest) SearchResponse {
 
 	return SearchResponse{
 		SchemaVersion: 1,
-		Sandbox:       "isolated pure-Go ES runtime (fresh VM per call; no fs, network, shell, env, or imports)",
+		Sandbox:       "in-process constrained goja ES runtime (fresh VM per call; no fs, network, shell, env, or imports; bounded export depth/size)",
 		Limits: BudgetLimits{
 			DefaultTimeoutMS:      int(DefaultTimeout.Milliseconds()),
 			MaxTimeoutMS:          int(MaxTimeout.Milliseconds()),
@@ -204,7 +204,7 @@ func searchCatalog(req SearchRequest) SearchResponse {
 		APIs: matched,
 		Notes: []string{
 			"Write a JS function body and return a compact object via `return { ... }`.",
-			"Use `batch([...])` or `parallel([...])` for concurrent reads; single-item failures return `{ ok: false, error }`.",
+			"Use `batch([...])` or `parallel([...])` (up to 32 tasks, fixed 6-worker pool) for concurrent reads; single-item failures return `{ ok: false, code, error }`.",
 			"Keep returned JSON compact (<= 8 KiB); oversized results are structurally trimmed into valid JSON with `stats.truncated: true`.",
 		},
 	}

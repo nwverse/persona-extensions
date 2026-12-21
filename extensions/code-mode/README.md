@@ -2,19 +2,19 @@
 
 Cross-runtime read-only Code Mode extension for Persona.
 
-`code-mode` exposes two standard read-only MCP tools—`codemode_search` and `codemode_exec`—so any MCP-capable runtime (AGY, Codex, Claude Code, or Seed launchers) can execute bounded JavaScript in an isolated sandbox, query authorized Persona read APIs concurrently, filter/deduplicate/aggregate locally, and return compact valid JSON (<= 8 KiB) without losing recall to MCP proxy truncation.
+`code-mode` exposes two standard read-only MCP tools—`codemode_search` and `codemode_exec`—so any MCP-capable runtime (Claude Code, Codex, Antigravity, etc.) can execute bounded JavaScript inside a constrained in-process `goja` VM, query authorized Persona read APIs concurrently, filter/deduplicate/aggregate locally, and return compact valid JSON (<= 8 KiB) without losing recall to MCP proxy truncation.
 
 ## Scope & Security Boundaries
 
 - **Zero Persona Core changes**: pure standalone external extension (`on_call`, single Go binary with embedded pure-Go `goja` JS runtime).
 - **Off by default**: both `mcp_tools/codemode_search` and `mcp_tools/codemode_exec` are listed in `off_by_default`, and `agents` is explicitly `false` (assistant conversations only; not exposed to coding agents).
 - **Minimal read-only permissions**: `permissions.hub` requests only `["kb.read", "todos.read"]`. No write scopes, no network egress, no filesystem access, no shell/process execution.
-- **Fresh isolated VM per call**: every `codemode_exec` creates a brand-new `goja` runtime with no filesystem, network, environment variables, OS process, dynamic `import`/`require`, or Go struct method exposure.
+- **Constrained in-process VM per call**: every `codemode_exec` creates a brand-new `goja` runtime with no filesystem, network, environment variables, OS process, dynamic `import`/`require`, or Go error/struct exposure (`args` is frozen and non-writable; Hub errors are sanitized to plain JS `Error` objects with `{code, message}`). Note that this is in-process JS capability isolation with bounded export/depth/size limits rather than OS-level hard memory/cgroup isolation.
 - **Hard execution guardrails**:
-  - Wall-clock timeout: default `25s`, hard cap `60s` (enforced via `vm.Interrupt` + `context.WithTimeout`).
-  - Hub API call budget: default `32`, hard cap `32` calls per execution.
-  - Concurrency limit: `batch(...)` / `parallel(...)` runs on a Go worker pool capped at `6` concurrent Hub calls; per-item errors return `{ok: false, error: ...}` without failing the batch.
-  - Output size cap: default `8192` bytes (hard cap `8 KiB`); oversized results are structurally trimmed into valid JSON with `stats.truncated: true` and original counts preserved.
+  - Wall-clock timeout: default `25s`, hard cap `60s` (enforced via `vm.Interrupt` + `context.WithTimeout`, active through Promise resolution and result export).
+  - Hub API call budget: default `32`, hard cap `32` calls per execution; `batch(...)` / `parallel(...)` accepts at most `32` tasks and runs on a fixed `6`-worker pool that stops pulling remaining tasks once budget is exhausted or context is cancelled.
+  - Bounded JS export: depth <= `16`, <= `2000` elements/keys per container, <= `10000` total nodes, <= `256 KiB` per string, <= `1 MiB` total export bytes, with cycle and NaN/Infinity rejection.
+  - Output size cap: default `8192` bytes (hard cap `8 KiB`, min `512 B`); oversized results and error envelopes are structurally trimmed by actual encoded JSON bytes into valid JSON with `stats.truncated: true` and original counts preserved.
 
 ## Available Sandbox APIs
 

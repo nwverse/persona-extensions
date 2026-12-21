@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/exttest"
@@ -561,4 +563,271 @@ func TestCodemodeManifestAndUnknownContribution(t *testing.T) {
 
 func TestExttestMCPConformance(t *testing.T) {
 	exttest.CheckMCPTools(t, manifest, exttest.Serve(t, program()))
+}
+
+func TestCodemodeExecExportGetterPanicAndTimeoutRecovered(t *testing.T) {
+	tools := &codeModeTools{backend: &mockBackend{}}
+
+	// 1. Getter throwing during export must be recovered into a valid failure JSON.
+	res1 := callTool(t, tools, ToolExec, map[string]any{
+		"code": `return { get boom() { throw new Error("getter exploded"); } };`,
+	})
+	var env1 ExecResponse
+	if err := json.Unmarshal([]byte(res1.Text), &env1); err != nil {
+		t.Fatalf("invalid JSON after getter throw: %v (%s)", err, res1.Text)
+	}
+	if env1.OK || !strings.Contains(env1.Error, "getter exploded") {
+		t.Fatalf("expected recovered getter error, got %+v", env1)
+	}
+
+	// 2. Getter infinite loop during export must be interrupted by the watchdog.
+	start := time.Now()
+	res2 := callTool(t, tools, ToolExec, map[string]any{
+		"code":       `return { get hang() { while (true) {} } };`,
+		"timeout_ms": 150,
+	})
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("export getter infinite loop was not interrupted promptly: %v", elapsed)
+	}
+	var env2 ExecResponse
+	if err := json.Unmarshal([]byte(res2.Text), &env2); err != nil {
+		t.Fatalf("invalid JSON after export timeout: %v (%s)", err, res2.Text)
+	}
+	if env2.OK || !strings.Contains(env2.Error, "timed out") {
+		t.Fatalf("expected export timeout error, got %+v", env2)
+	}
+
+	// 3. Subsequent healthy call in the same process must continue working.
+	res3 := callTool(t, tools, ToolExec, map[string]any{
+		"code": `return { status: "healthy" };`,
+	})
+	var env3 ExecResponse
+	if err := json.Unmarshal([]byte(res3.Text), &env3); err != nil || !env3.OK {
+		t.Fatalf("subsequent call failed after recovery: err=%v env=%+v", err, env3)
+	}
+}
+
+func TestCodemodeExecExportBounds(t *testing.T) {
+	tools := &codeModeTools{backend: &mockBackend{}}
+
+	cases := []struct {
+		name    string
+		code    string
+		wantSub string
+	}{
+		{
+			name:    "sparse_huge_array",
+			code:    `return new Array(1000000);`,
+			wantSub: "exceeds maximum",
+		},
+		{
+			name:    "deep_nesting",
+			code:    `let o = { v: 1 }; for (let i = 0; i < 25; i++) { o = { child: o }; } return o;`,
+			wantSub: "maximum depth",
+		},
+		{
+			name:    "circular_reference",
+			code:    `const o = { name: "loop" }; o.self = o; return o;`,
+			wantSub: "circular reference",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := callTool(t, tools, ToolExec, map[string]any{"code": tc.code})
+			var env ExecResponse
+			if err := json.Unmarshal([]byte(res.Text), &env); err != nil {
+				t.Fatalf("invalid JSON: %v (%s)", err, res.Text)
+			}
+			if env.OK || !strings.Contains(env.Error, tc.wantSub) {
+				t.Fatalf("want ok=false containing %q, got %+v", tc.wantSub, env)
+			}
+		})
+	}
+}
+
+func TestCodemodeExecBatchLimitAndWorkerPoolBudget(t *testing.T) {
+	mb := &mockBackend{
+		delay: 10 * time.Millisecond,
+		kbHits: map[string][]wire.KBHit{
+			"q": {{Path: "docs/a.md", Line: "hit"}},
+		},
+	}
+	tools := &codeModeTools{backend: mb}
+
+	// Over MaxBatchTasks (32) must be rejected before hitting the backend.
+	resOver := callTool(t, tools, ToolExec, map[string]any{
+		"code": `
+const tasks = [];
+for (let i = 0; i < 40; i++) tasks.push({ api: "kb.search", params: { query: "q" } });
+return batch(tasks);
+`,
+	})
+	var envOver ExecResponse
+	if err := json.Unmarshal([]byte(resOver.Text), &envOver); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if envOver.OK || !strings.Contains(envOver.Error, "exceeds maximum") {
+		t.Fatalf("expected batch limit rejection, got %+v", envOver)
+	}
+	if mb.calls.Load() != 0 {
+		t.Fatalf("backend should not be called when batch exceeds limit, got %d", mb.calls.Load())
+	}
+
+	// Within MaxBatchTasks (20) but max_calls=4: fixed worker pool stops pulling.
+	resBudget := callTool(t, tools, ToolExec, map[string]any{
+		"code": `
+const tasks = [];
+for (let i = 0; i < 20; i++) tasks.push({ api: "kb.search", params: { query: "q" } });
+const out = batch(tasks);
+return {
+  total: out.length,
+  ok_count: out.filter(x => x.ok).length,
+  budget_count: out.filter(x => !x.ok && x.code === "budget_exceeded").length
+};
+`,
+		"max_calls": 4,
+	})
+	var envBudget ExecResponse
+	if err := json.Unmarshal([]byte(resBudget.Text), &envBudget); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if !envBudget.OK {
+		t.Fatalf("expected ok=true, got %+v", envBudget)
+	}
+	if mb.calls.Load() != 4 {
+		t.Fatalf("want exactly 4 backend calls, got %d", mb.calls.Load())
+	}
+	m := envBudget.Result.(map[string]any)
+	if int(m["total"].(float64)) != 20 || int(m["ok_count"].(float64)) != 4 || int(m["budget_count"].(float64)) != 16 {
+		t.Fatalf("unexpected batch budget summary: %+v", m)
+	}
+}
+
+func TestCodemodeExecGoErrorSanitizedAndArgsFrozen(t *testing.T) {
+	httpErr := &ext.HubHTTPError{
+		StatusCode: 500,
+		Method:     http.MethodGet,
+		Path:       "/api/v1/todos/secret_id",
+		Code:       "upstream_unavailable",
+		Message:    "todo store busy",
+		Header:     http.Header{"X-Internal-Trace": {"trace-secret-999"}},
+		Body:       []byte(`{"debug":"internal host diagnostic body"}`),
+	}
+	mb := &mockBackend{
+		failTodos: map[string]error{"todo_err": httpErr},
+	}
+	tools := &codeModeTools{backend: mb}
+
+	// Direct call must throw a plain JS Error with sanitized code/message and no Go internals.
+	code := `
+let caught = null;
+try {
+  todos.get({ id: "todo_err" });
+} catch (e) {
+  caught = {
+    is_error: e instanceof Error,
+    code: e.code || "",
+    message: e.message || "",
+    own_keys: Object.getOwnPropertyNames(e).sort(),
+    has_header: ("Header" in e) || ("Body" in e) || ("value" in e)
+  };
+}
+let argsReadonly = false;
+try { args = { hacked: true }; } catch (e) { argsReadonly = true; }
+let nestedFrozen = false;
+try { args.nested.flag = false; } catch (e) { nestedFrozen = true; }
+return { caught, argsReadonly, nestedFrozen };
+`
+	res := callTool(t, tools, ToolExec, map[string]any{
+		"code": code,
+		"args": map[string]any{"nested": map[string]any{"flag": true}},
+	})
+	if strings.Contains(res.Text, "trace-secret-999") || strings.Contains(res.Text, "internal host diagnostic body") {
+		t.Fatalf("response leaked internal HTTP diagnostics: %s", res.Text)
+	}
+	var env ExecResponse
+	if err := json.Unmarshal([]byte(res.Text), &env); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if !env.OK {
+		t.Fatalf("expected ok=true, got %+v", env)
+	}
+	m := env.Result.(map[string]any)
+	caught := m["caught"].(map[string]any)
+	if caught["is_error"] != true || caught["code"] != "upstream_unavailable" || caught["message"] != "todo store busy" {
+		t.Fatalf("unexpected sanitized JS error: %+v", caught)
+	}
+	if caught["has_header"] != false {
+		t.Fatalf("JS error exposed Go struct fields: %+v", caught)
+	}
+	if m["argsReadonly"] != true || m["nestedFrozen"] != true {
+		t.Fatalf("args must be non-writable and deep-frozen: %+v", m)
+	}
+}
+
+func TestCodemodeExec512ByteBudgetEscapingAndKeyCollision(t *testing.T) {
+	// 1. 120 ASCII '<' chars, control chars + quotes/backslashes, and multi-byte UTF-8 under 512 B budget.
+	errorCases := []struct {
+		name string
+		err  string
+	}{
+		{"angle_brackets_120", strings.Repeat("<", 120)},
+		{"control_and_quotes", strings.Repeat("\x00\"\\", 150)},
+		{"cjk_long_error", strings.Repeat("错误详情超长测试", 80)},
+	}
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := marshalBounded(ExecResponse{
+				OK:    false,
+				Error: tc.err,
+				Stats: ExecStats{Calls: 1, FailedCalls: 1, MaxCalls: 32},
+			}, 512)
+			if err != nil {
+				t.Fatalf("marshalBounded failed: %v", err)
+			}
+			if len(b) > 512 {
+				t.Fatalf("encoded length %d exceeds 512 byte budget: %s", len(b), string(b))
+			}
+			if !json.Valid(b) || !utf8.Valid(b) {
+				t.Fatalf("output must be valid JSON and UTF-8: %s", string(b))
+			}
+			var decoded ExecResponse
+			if err := json.Unmarshal(b, &decoded); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if decoded.Stats.OutputBytes != len(b) {
+				t.Fatalf("stats.output_bytes=%d != len(b)=%d", decoded.Stats.OutputBytes, len(b))
+			}
+		})
+	}
+
+	// 2. Object with a field named "keys" must not collide with top-level object key count.
+	b, err := marshalBounded(ExecResponse{
+		OK: true,
+		Result: map[string]any{
+			"keys":  []string{"k1", "k2", "k3", "k4", "k5"},
+			"other": strings.Repeat("Z", 3000),
+		},
+		Stats: ExecStats{MaxCalls: 32},
+	}, 512)
+	if err != nil {
+		t.Fatalf("marshalBounded failed: %v", err)
+	}
+	if len(b) > 512 || !json.Valid(b) {
+		t.Fatalf("invalid or oversized JSON (%d bytes): %s", len(b), string(b))
+	}
+	var decoded ExecResponse
+	if err := json.Unmarshal(b, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !decoded.Stats.Truncated {
+		t.Fatalf("expected truncated=true, got %+v", decoded.Stats)
+	}
+	if decoded.Stats.OriginalKeyCount != 2 {
+		t.Fatalf("expected original_key_count=2, got %d", decoded.Stats.OriginalKeyCount)
+	}
+	if decoded.Stats.OriginalCounts["keys"] != 5 {
+		t.Fatalf("expected original_counts['keys']=5, got %+v", decoded.Stats.OriginalCounts)
+	}
 }
