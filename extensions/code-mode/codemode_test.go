@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -829,5 +830,147 @@ func TestCodemodeExec512ByteBudgetEscapingAndKeyCollision(t *testing.T) {
 	}
 	if decoded.Stats.OriginalCounts["keys"] != 5 {
 		t.Fatalf("expected original_counts['keys']=5, got %+v", decoded.Stats.OriginalCounts)
+	}
+}
+
+func TestCodemodeExecHostileThrowAndRejectionSafe(t *testing.T) {
+	tools := &codeModeTools{backend: &mockBackend{}}
+
+	cases := []struct {
+		name string
+		code string
+	}{
+		{
+			name: "hostile_toString_and_message_throw",
+			code: `throw { get message() { throw new Error("nested msg"); }, toString() { throw new Error("nested str"); } };`,
+		},
+		{
+			name: "hostile_export_getter_throws_hostile_object",
+			code: `return { get boom() { throw { get message() { throw new Error("nested"); }, toString() { throw new Error("nested"); } }; } };`,
+		},
+		{
+			name: "sparse_array_rejection_bounded",
+			code: `throw new Array(100000000);`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := callTool(t, tools, ToolExec, map[string]any{"code": tc.code})
+			if !json.Valid([]byte(res.Text)) {
+				t.Fatalf("invalid JSON response: %s", res.Text)
+			}
+			var env ExecResponse
+			if err := json.Unmarshal([]byte(res.Text), &env); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if env.OK || env.Error == "" {
+				t.Fatalf("expected ok=false with safe error message, got %+v", env)
+			}
+		})
+	}
+
+	// Verify the same process remains healthy after hostile exception recovery.
+	healthy := callTool(t, tools, ToolExec, map[string]any{"code": `return { ok: 1 };`})
+	var env ExecResponse
+	if err := json.Unmarshal([]byte(healthy.Text), &env); err != nil || !env.OK {
+		t.Fatalf("process unhealthy after hostile throw recovery: err=%v env=%+v", err, env)
+	}
+}
+
+func TestCodemodeExecUnknownTransportErrorNoURLLeak(t *testing.T) {
+	transportErr := &url.Error{
+		Op:  "Get",
+		URL: "http://198.51.100.42:18660/api/v1/todos?token=synth-secret",
+		Err: errors.New("dial tcp 198.51.100.42:18660: connection refused"),
+	}
+	mb := &mockBackend{
+		failTodos:   map[string]error{"todo_net": transportErr},
+		failQueries: map[string]error{"net": transportErr},
+	}
+	tools := &codeModeTools{backend: mb}
+
+	code := `
+let directErr = null;
+try {
+  todos.get({ id: "todo_net" });
+} catch (e) {
+  directErr = { code: e.code || "", message: e.message || "" };
+}
+const b = batch([{ api: "kb.search", params: { query: "net" } }]);
+return { directErr, batchErr: b[0] };
+`
+	res := callTool(t, tools, ToolExec, map[string]any{"code": code})
+	for _, forbidden := range []string{"198.51.100.42", "18660", "/api/v1/todos", "synth-secret", "connection refused"} {
+		if strings.Contains(res.Text, forbidden) {
+			t.Fatalf("response leaked transport detail %q: %s", forbidden, res.Text)
+		}
+	}
+	var env ExecResponse
+	if err := json.Unmarshal([]byte(res.Text), &env); err != nil || !env.OK {
+		t.Fatalf("unexpected response: err=%v env=%+v", err, env)
+	}
+	m := env.Result.(map[string]any)
+	d := m["directErr"].(map[string]any)
+	if d["code"] != "hub_transport_error" || d["message"] != "hub request failed" {
+		t.Fatalf("unexpected direct transport error: %+v", d)
+	}
+	b := m["batchErr"].(map[string]any)
+	if b["ok"] != false || b["code"] != "hub_transport_error" || b["error"] != "hub request failed" {
+		t.Fatalf("unexpected batch transport error: %+v", b)
+	}
+}
+
+func TestCodemodeExecExportBuiltinsDateMapSetUint8Array(t *testing.T) {
+	tools := &codeModeTools{backend: &mockBackend{}}
+
+	res := callTool(t, tools, ToolExec, map[string]any{
+		"code": `
+return {
+  when: new Date("2026-01-15T10:00:00Z"),
+  counts: new Map([["open", 3]]),
+  tags: new Set(["example"]),
+  scores: new Uint8Array([2, 4])
+};
+`,
+	})
+	var env ExecResponse
+	if err := json.Unmarshal([]byte(res.Text), &env); err != nil {
+		t.Fatalf("invalid JSON: %v (%s)", err, res.Text)
+	}
+	if !env.OK {
+		t.Fatalf("expected ok=true, got %+v", env)
+	}
+	m := env.Result.(map[string]any)
+	whenStr, ok := m["when"].(string)
+	if !ok || !strings.HasPrefix(whenStr, "2026-01-15") {
+		t.Fatalf("expected RFC3339 date string, got %#v", m["when"])
+	}
+	if m["scores"] != "AgQ=" {
+		t.Fatalf("expected Uint8Array base64 'AgQ=', got %#v", m["scores"])
+	}
+	tags, ok := m["tags"].([]any)
+	if !ok || len(tags) != 1 || tags[0] != "example" {
+		t.Fatalf("expected Set ['example'], got %#v", m["tags"])
+	}
+	counts, ok := m["counts"].([]any)
+	if !ok || len(counts) != 1 {
+		t.Fatalf("expected Map [['open', 3]], got %#v", m["counts"])
+	}
+	pair := counts[0].([]any)
+	if pair[0] != "open" || int(pair[1].(float64)) != 3 {
+		t.Fatalf("unexpected Map entry: %#v", pair)
+	}
+
+	// Oversized Uint8Array must be rejected by export budget.
+	resBig := callTool(t, tools, ToolExec, map[string]any{
+		"code": `return new Uint8Array(300000);`,
+	})
+	var envBig ExecResponse
+	if err := json.Unmarshal([]byte(resBig.Text), &envBig); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if envBig.OK || !strings.Contains(envBig.Error, "exceeds maximum") {
+		t.Fatalf("expected oversized Uint8Array rejection, got %+v", envBig)
 	}
 }
