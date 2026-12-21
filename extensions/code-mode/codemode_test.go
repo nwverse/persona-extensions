@@ -1118,3 +1118,49 @@ return { s, m, u };
 		t.Fatalf("expected base64 length cap rejection for 200000-byte Uint8Array, got %+v", envCap)
 	}
 }
+
+func TestCodemodeExecSymbolBigIntRejectionAndBuiltinSubclasses(t *testing.T) {
+	tools := &codeModeTools{backend: &mockBackend{}}
+
+	// 1. Symbol and BigInt rejections must return fixed safe summaries without calling String().
+	resSym := callTool(t, tools, ToolExec, map[string]any{"code": `throw Symbol("secret");`})
+	var envSym ExecResponse
+	if err := json.Unmarshal([]byte(resSym.Text), &envSym); err != nil {
+		t.Fatalf("invalid JSON for symbol rejection: %v", err)
+	}
+	if envSym.OK || !strings.Contains(envSym.Error, "promise rejected (symbol)") {
+		t.Fatalf("expected fixed symbol rejection summary, got %+v", envSym)
+	}
+
+	resBigInt := callTool(t, tools, ToolExec, map[string]any{"code": `throw (1n << 10000n);`})
+	var envBigInt ExecResponse
+	if err := json.Unmarshal([]byte(resBigInt.Text), &envBigInt); err != nil {
+		t.Fatalf("invalid JSON for bigint rejection: %v", err)
+	}
+	if envBigInt.OK || !strings.Contains(envBigInt.Error, "promise rejected (bigint)") {
+		t.Fatalf("expected fixed bigint rejection summary, got %+v", envBigInt)
+	}
+
+	// 2. Subclasses of Set and Map must export cleanly via prototype-chain lookup.
+	resSub := callTool(t, tools, ToolExec, map[string]any{
+		"code": `
+class MySet extends Set {}
+class MyMap extends Map {}
+return {
+  s: new MySet(["x", "y"]),
+  m: new MyMap([["k", 42]])
+};
+`,
+	})
+	var envSub ExecResponse
+	if err := json.Unmarshal([]byte(resSub.Text), &envSub); err != nil {
+		t.Fatalf("invalid JSON for subclasses: %v", err)
+	}
+	if !envSub.OK {
+		t.Fatalf("expected ok=true for Set/Map subclasses, got %+v", envSub)
+	}
+	subMap := envSub.Result.(map[string]any)
+	if len(subMap["s"].([]any)) != 2 || len(subMap["m"].([]any)) != 1 {
+		t.Fatalf("unexpected subclass export: %+v", subMap)
+	}
+}

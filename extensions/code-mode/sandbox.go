@@ -426,6 +426,18 @@ func capturePristineBuiltins(vm *goja.Runtime) *pristineBuiltins {
 	return b
 }
 
+func hasPrototype(obj, target *goja.Object) bool {
+	if obj == nil || target == nil {
+		return false
+	}
+	for p, depth := obj.Prototype(), 0; p != nil && depth < MaxExportDepth; p, depth = p.Prototype(), depth+1 {
+		if p == target {
+			return true
+		}
+	}
+	return false
+}
+
 type exportBudget struct {
 	ctx        context.Context
 	nodes      int
@@ -470,7 +482,6 @@ func exportBounded(vm *goja.Runtime, v goja.Value, depth int, b *exportBudget) (
 		b.visited[x] = true
 		defer delete(b.visited, x)
 
-		proto := x.Prototype()
 		switch {
 		case x.ClassName() == "Array":
 			lenVal := x.Get("length")
@@ -512,7 +523,7 @@ func exportBounded(vm *goja.Runtime, v goja.Value, depth int, b *exportBudget) (
 			}
 			return nil, errors.New("invalid Date value in result")
 
-		case b.builtins != nil && b.builtins.setProto != nil && proto == b.builtins.setProto && b.builtins.setSizeGetter != nil && b.builtins.setForEach != nil:
+		case b.builtins != nil && hasPrototype(x, b.builtins.setProto) && b.builtins.setSizeGetter != nil && b.builtins.setForEach != nil:
 			sizeVal, err := b.builtins.setSizeGetter(x)
 			if err == nil && sizeVal != nil && !goja.IsUndefined(sizeVal) {
 				size := sizeVal.ToInteger()
@@ -550,7 +561,7 @@ func exportBounded(vm *goja.Runtime, v goja.Value, depth int, b *exportBudget) (
 				return out, nil
 			}
 
-		case b.builtins != nil && b.builtins.mapProto != nil && proto == b.builtins.mapProto && b.builtins.mapSizeGetter != nil && b.builtins.mapForEach != nil:
+		case b.builtins != nil && hasPrototype(x, b.builtins.mapProto) && b.builtins.mapSizeGetter != nil && b.builtins.mapForEach != nil:
 			sizeVal, err := b.builtins.mapSizeGetter(x)
 			if err == nil && sizeVal != nil && !goja.IsUndefined(sizeVal) {
 				size := sizeVal.ToInteger()
@@ -674,8 +685,9 @@ func exportUint8Array(x *goja.Object, b *exportBudget) (any, error) {
 	return encoded, nil
 }
 
-// safeRejectionMessage returns a bounded rejection message without ever
-// reading properties on JS objects or materializing arbitrarily long strings.
+// safeRejectionMessage returns a bounded rejection message using an explicit
+// primitive whitelist (null/undefined/bool/number/bounded string) without ever
+// calling String() on Symbol, BigInt, or JS objects.
 func safeRejectionMessage(v goja.Value) string {
 	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
 		return "unknown error"
@@ -683,10 +695,23 @@ func safeRejectionMessage(v goja.Value) string {
 	if _, isObj := v.(*goja.Object); isObj {
 		return "promise rejected"
 	}
-	if s, ok := v.(interface{ Length() int }); ok && s.Length() > 512 {
-		return "promise rejected (string exceeds 512 chars)"
+	if _, isSym := v.(*goja.Symbol); isSym {
+		return "promise rejected (symbol)"
 	}
-	return truncateUTF8(v.String(), 240)
+	if goja.IsBigInt(v) {
+		return "promise rejected (bigint)"
+	}
+	if s, ok := v.(interface{ Length() int }); ok {
+		if s.Length() > 512 {
+			return "promise rejected (string exceeds 512 chars)"
+		}
+		return truncateUTF8(v.String(), 240)
+	}
+	switch exp := v.Export().(type) {
+	case bool, int64, float64:
+		return fmt.Sprintf("%v", exp)
+	}
+	return "promise rejected"
 }
 
 // executeSandbox runs req.Code inside a fresh in-process goja runtime and
