@@ -1256,14 +1256,10 @@ func TestDrainLiveDeltaWorkerRecoversFromClosedPauseChAfterResume(t *testing.T) 
 		rem, _ := st.LiveDelta().PendingUpTo()
 		if len(rem) == 0 && a.drain.activeDelta.Load() == 0 {
 			st.Lock()
-			e := st.S.Entries[entryID]
-			var status entry.Status
-			if e != nil {
-				status = e.Status
-			}
+			got := st.S.Entries[entryID]
 			st.Unlock()
-			if status != entry.Wrong {
-				t.Fatalf("entry status after resume drain = %q, want %q", status, entry.Wrong)
+			if got == nil || len(got.Verdicts) == 0 || got.Verdicts[len(got.Verdicts)-1].Mark != "wrong" {
+				t.Fatalf("entry after resume drain = %+v, want latest verdict mark=wrong", got)
 			}
 			return
 		}
