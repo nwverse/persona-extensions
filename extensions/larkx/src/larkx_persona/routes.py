@@ -100,7 +100,7 @@ def _strings(values, limit):
 
 
 def _validate(rule):
-    switches = {"direct", "allow_tier_override", "allow_trace_flag", "include_context"}
+    switches = {"direct", "allow_tier_override", "allow_trace_flag", "include_context", "bypass_chat_filters"}
     texts = {"ack_text", "followup_ack_text", "suffix", "tier", "session_key"}
     other = {"prefix", "prefixes", "session_mode", "ttl_seconds", "tags", "outbound_hook", "reset_on_reply"}
     if not isinstance(rule, dict) or rule.keys() - switches - texts - other:

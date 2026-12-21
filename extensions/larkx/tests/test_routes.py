@@ -140,6 +140,27 @@ class RoutesTest(unittest.TestCase):
                         self.assertEqual(self.c._agent_request(request, ME) is not None,
                                          agent_allowed == (command == "/agent check"))
 
+    def test_bypass_chat_filters_is_a_route_option(self):
+        self.start({"prefix": "/quick", "direct": True, "bypass_chat_filters": True},
+                   group_chat_filters={"routes": {"mode": "allowlist", "chat_ids": []}})
+        self.assertIsNotNone(self.c._agent_request(self.request("/quick check", kind="group"), ME))
+
+    def test_route_reload_accepts_atomic_replace_and_rejects_untrusted_file(self):
+        self.start({"prefix": "/quick", "direct": True})
+        self.config.chmod(0o600)
+        self.c._remember_routes_stat()
+        self.assertNotIn("/reload", self.c.routes)
+        replacement = self.root / "routes.new"
+        replacement.write_text(json.dumps({"routes": [{"prefix": "/reload", "direct": True}]}), encoding="utf-8")
+        replacement.chmod(0o600)
+        os.replace(replacement, self.config)
+        self.c._refresh_routes_if_changed()
+        self.assertIn("/reload", self.c.routes)
+        self.config.write_text(json.dumps({"routes": [{"prefix": "/unsafe", "direct": True}]}), encoding="utf-8")
+        self.config.chmod(0o666)
+        self.c._refresh_routes_if_changed()
+        self.assertNotIn("/unsafe", self.c.routes)
+
     def test_empty_chat_lists_skip_before_session_ack_reaction_and_receive(self):
         allow = {"mode": "allowlist", "chat_ids": []}
         deny = {"mode": "denylist", "chat_ids": []}
@@ -190,6 +211,7 @@ class RoutesTest(unittest.TestCase):
                 self.assertIn("group_chat_filters.routes", logs.output[0])
                 self.assertIn("dm_chat_filters.agent", logs.output[1])
                 self.assertNotIn("hidden", str(logs.output))
+                self.c._remember_routes_stat()
                 self.assertIsNone(self.c._agent_request(self.request(kind="group"), ME))
                 self.assertIsNone(self.c._agent_request(self.request("/agent check"), ME))
                 self.assertIsNotNone(self.c._agent_request(self.request(), ME))

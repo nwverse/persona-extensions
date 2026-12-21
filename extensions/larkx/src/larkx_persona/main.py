@@ -103,6 +103,8 @@ class Plugin:
             if self.connector.hooks.replies:
                 self.connector.store.index_sent_messages()
             self.connector.private_dirs = (data_dir,)
+            if hasattr(self.connector, "_remember_routes_stat"):
+                self.connector._remember_routes_stat()
             self.connector.messaging = bool(os.environ.get("PERSONA_EXTENSION_SOCKET"))
             self.connector.start()
         return {"protocol": PROTOCOL, "id": self.manifest["id"], "version": self.manifest["version"], "contributes": self.manifest["contributes"]}

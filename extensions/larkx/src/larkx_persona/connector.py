@@ -8,6 +8,7 @@ import queue
 import re
 import secrets
 import sqlite3
+import stat
 import threading
 import time
 from datetime import datetime, timezone
@@ -18,7 +19,7 @@ from .real import (
     HistoryUnreadableError, RateLimitedError, SendPreparationError, SendRejectedError, UploadError,
     _post_blocks, parse_markdown_rich_text,
 )
-from .routes import DIRECT_KINDS, Route
+from .routes import DIRECT_KINDS, Route, load_route_config
 from .wire import RpcError
 
 ID = "larkx"
@@ -357,6 +358,10 @@ class Connector:
         # The user's chat with themself, by account: where pushes go. Emptied at every sign-in and sign-out, so the first
         # push of each sign-in checks the chat again (_own_chat).
         self._own_chats = {}
+        self._open_chat_ids = {}
+        self._routes_stat = None
+        self._routes_stat_ready = False
+        self._routes_lock = threading.Lock()
         # Group member/bot roster cache, keyed by chat id: (fetched_at, fetched_limit, list[member]).
         # Cleared on sign-in and sign-out; _account_gen prevents an in-flight fetch from repopulating after account change.
         self._members_cache = {}
@@ -471,6 +476,7 @@ class Connector:
             self._own_chats = {}
             self._members_cache = {}
             self._member_counts = {}
+            self._open_chat_ids = {}
             self._account_gen += 1
         if self.messaging and not self.store.get_meta("messaging_owner"):
             self.store.set_meta("messaging_owner", self._account_id)
@@ -744,12 +750,77 @@ class Connector:
         if not direct:
             return source, self.prefix, self.routes.get(self.prefix.lower())
 
+    def _routes_data_dir(self):
+        return self.private_dirs[0] if self.private_dirs else ""
+
+    def _routes_path(self):
+        override = os.environ.get("LARKX_ROUTES_FILE")
+        if override:
+            return override
+        data_dir = self._routes_data_dir()
+        return os.path.join(data_dir, "routes.json") if data_dir else ""
+
+    def _remember_routes_stat(self):
+        sig, ok = self._trusted_route_stat(self._routes_path())
+        if ok:
+            self._routes_stat = sig
+            self._routes_stat_ready = True
+
+    @staticmethod
+    def _trusted_route_stat(path):
+        try:
+            st = os.stat(path)
+        except FileNotFoundError:
+            return None, True
+        except OSError:
+            return None, False
+        trusted = stat.S_ISREG(st.st_mode) and not (st.st_mode & 0o022) and st.st_uid in (0, os.getuid())
+        if not trusted:
+            return None, False
+        return (st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size), True
+
+    def _refresh_routes_if_changed(self):
+        path = self._routes_path()
+        if not path:
+            return
+        sig, ok = self._trusted_route_stat(path)
+        if not ok:
+            return
+        if not self._routes_stat_ready:
+            with self._routes_lock:
+                if not self._routes_stat_ready:
+                    self._routes_stat = sig
+                    self._routes_stat_ready = True
+                    return
+        if sig == self._routes_stat:
+            return
+        with self._routes_lock:
+            sig, ok = self._trusted_route_stat(path)
+            if not ok or sig == self._routes_stat:
+                return
+            try:
+                routes, chat_filters = load_route_config(self._routes_data_dir(), self.prefix)
+            except (OSError, ValueError) as error:
+                self._log("reloading routes failed: %s" % type(error).__name__)
+                return
+            self.chat_filters = chat_filters
+            if routes:
+                self.configure_routes(routes)
+            else:
+                self.routes = {}
+                self._acks = set()
+                self._suffixes = ()
+            self._routes_stat = sig
+
     def _resolve_agent_request(self, m, me):
         """Return the request, its trigger, and its custom routing rule, if any."""
+        self._refresh_routes_if_changed()
         resolved = self._match_agent_request(m, me)
         if resolved is None or not self.chat_filters:
             return resolved
         _, trigger, _ = resolved
+        if getattr(resolved[2], "options", {}).get("bypass_chat_filters", False):
+            return resolved
         entry = "agent" if trigger == self.prefix else "routes"
         kind = m.get("chat_kind") or (self.store.chat(m["chat"]) or {}).get("kind")
         direct = str(kind or "").strip().lower() in DIRECT_KINDS
@@ -1141,7 +1212,9 @@ class Connector:
             if cached and now - cached[0] < MEMBERS_CACHE_SECONDS:
                 return cached[1]
         try:
-            count = (self.backend.chat_info(chat_id) or {}).get("members")
+            info = self.backend.chat_info(chat_id) or {}
+            count = info.get("members")
+            open_id = str(info.get("open_chat_id") or "").strip()
         except Exception as e:
             self._log("reading the chat's member count failed: %s" % type(e).__name__)
             return 0
@@ -1149,7 +1222,35 @@ class Connector:
         with self._lock:
             if self._signed_in and self._account_gen == gen:
                 self._member_counts[chat_id] = (now, count)
+                self._open_chat_ids[chat_id] = (now, open_id)
         return count
+
+    def _chat_open_id(self, chat_id):
+        chat_id = str(chat_id or "").strip()
+        if not chat_id:
+            return ""
+        now = time.time()
+        with self._lock:
+            if not self._signed_in:
+                return ""
+            cached = self._open_chat_ids.get(chat_id)
+            if cached and now - cached[0] < MEMBERS_CACHE_SECONDS:
+                return cached[1]
+            if chat_id in self._member_counts and now - self._member_counts[chat_id][0] < MEMBERS_CACHE_SECONDS:
+                return ""
+            gen = self._account_gen
+        try:
+            info = self.backend.chat_info(chat_id) or {}
+            count = info.get("members")
+            count = count if type(count) is int and count > 0 else 0
+            open_id = str(info.get("open_chat_id") or "").strip()
+        except Exception:
+            return ""
+        with self._lock:
+            if self._signed_in and self._account_gen == gen:
+                self._member_counts[chat_id] = (now, count)
+                self._open_chat_ids[chat_id] = (now, open_id)
+        return open_id
 
     def _agent_context(self, m, trigger=None):
         """Where the request was written, for the assistant: the chat (its name, or the other person in a direct chat),
@@ -1165,7 +1266,11 @@ class Connector:
         lines = ["会话信息：%s" % where]
         if chat_kind == "dm" and chat.get("name"):
             lines.append("私聊对象：%s" % chat["name"])
-        lines.append("chat_id=%s chat_kind=%s" % (m["chat"], routing.get("chat_kind") or ("direct" if chat_kind == "dm" else "group")))
+        open_id = self._chat_open_id(m["chat"]) if chat_kind == "group" and self._signed_in else ""
+        id_line = "chat_id=%s chat_kind=%s" % (m["chat"], routing.get("chat_kind") or ("direct" if chat_kind == "dm" else "group"))
+        if open_id:
+            id_line += " open_chat_id=%s" % open_id
+        lines.append(id_line)
         if routing.get("topic_id"):
             lines.append("topic_id=%s（话题根消息 id=%s）" % (routing["topic_id"], topic_root or routing["topic_id"]))
         head = "\n".join(lines) + "\n"
@@ -3478,6 +3583,7 @@ class Connector:
                 self._own_chats = {}
                 self._members_cache = {}
                 self._member_counts = {}
+                self._open_chat_ids = {}
                 self._history_chats_synced_at = 0.0
                 self._account_gen += 1
         return {}

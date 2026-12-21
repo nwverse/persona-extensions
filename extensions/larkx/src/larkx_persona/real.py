@@ -2248,6 +2248,9 @@ def _chat_info(info):
         "last_position": int(info.get("lastMessagePosition") or 0),
         "mute": mute_state(info),
     }
+    open_chat_id = str(info.get("openChatId") or "").strip()
+    if re.fullmatch(r"oc_[A-Za-z0-9_-]{1,253}", open_chat_id):
+        out["open_chat_id"] = open_chat_id
     members = _member_count(info)
     if members:
         out["members"] = members
