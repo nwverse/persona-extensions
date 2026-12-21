@@ -12,7 +12,9 @@ it here in the same change that starts using it.
 import json, re
 from urllib.parse import urlsplit
 
-ROOT_KEYS = ("$schema", "type", "properties", "required", "title", "description")
+# x-speech-provider is the host speech-provider binding the Hub reads at the configuration root
+# (nwverse/persona#36172, server/internal/extension/schema.go); the Hub's root allowlist names it.
+ROOT_KEYS = ("$schema", "type", "properties", "required", "title", "description", "x-speech-provider")
 LEGACY_DESCRIBING = ("title", "description", "default", "x-confirm")
 DESCRIBING = LEGACY_DESCRIBING + ("section",)
 KEYS_FOR = {

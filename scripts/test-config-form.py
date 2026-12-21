@@ -67,6 +67,20 @@ class SubsetTests(unittest.TestCase):
         ):
             self.assertTrue(refused(json.loads(raw)), raw)
 
+    def test_x_speech_provider_root_directive_is_accepted_like_the_hub(self):
+        # The Hub's ParseSchema root allowlist names x-speech-provider (nwverse/persona#36172); the volc 1.0.1
+        # package binds the speech provider there. The mirror must accept the same root key.
+        speech = {
+            "type": "object",
+            "x-speech-provider": {"credential": "key", "meeting_transcription": "volc"},
+            "properties": {"read_answers": {"type": "boolean"}},
+        }
+        self.assertEqual(refused(speech), "")
+        # The root-key check is shared by the current and legacy pre-#14833 schema modes.
+        self.assertIsNone(config_form.check({"configuration": speech}, allow_section=False))
+        # An unknown root annotation stays refused.
+        self.assertTrue(refused({"type": "object", "properties": {}, "x-unknown": {}}))
+
     def test_a_flat_object_list_is_accepted_like_the_hub_allows(self):
         # The Hub widened the subset in nwverse/persona#26303: one flat object item on a top-level list is a
         # plain object list (validateObjectList in kv_migration.go). larkx guest_dm_visitor_rules uses this shape.
