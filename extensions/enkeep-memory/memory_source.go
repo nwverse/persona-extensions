@@ -1624,7 +1624,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 // warmMemoryPoolAsync schedules a singleflight background warm of the sorted memory.entries pool for the
 // current snapshot so concurrent UI/portrait updates never pile up parallel pool rebuilds or leak goroutines.
 func (a *app) warmMemoryPoolAsync() {
-	if a == nil || a.c == nil || a.c.Live == nil {
+	if a == nil || a.c == nil || a.c.Live == nil || a.isDraining() {
 		return
 	}
 	snap := a.c.Live.Snapshot()
@@ -1632,7 +1632,7 @@ func (a *app) warmMemoryPoolAsync() {
 		return
 	}
 	a.pubMu.Lock()
-	if a.pubClosed {
+	if a.pubClosed || a.isDraining() {
 		a.pubMu.Unlock()
 		return
 	}
@@ -1643,17 +1643,19 @@ func (a *app) warmMemoryPoolAsync() {
 	}
 	a.warmRunning = true
 	a.warmWG.Add(1)
+	a.drain.activeWarm.Add(1)
 	a.pubMu.Unlock()
 	go a.runWarmMemoryPoolWorker()
 }
 
 func (a *app) runWarmMemoryPoolWorker() {
+	defer a.drain.activeWarm.Add(-1)
 	defer a.warmWG.Done()
 	for {
 		a.pubMu.Lock()
 		st := a.warmPending
 		a.warmPending = nil
-		if a.pubClosed || st == nil {
+		if a.pubClosed || a.isDraining() || st == nil {
 			a.warmRunning = false
 			a.pubMu.Unlock()
 			return

@@ -963,6 +963,8 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		hooks.PreCommit(day, run)
 	}
 	cp.begin(DailyStageS5)
+	c.dailyCommitting.Store(true)
+	defer c.dailyCommitting.Store(false)
 	cp.setCommitting(true)
 	err = c.St.CommitTxn()
 	// What the pass kept beside the state (the exits, the profile summary, the ledger, the day's events, the signals
@@ -1001,6 +1003,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		writeSide()
 	}
 	cp.setCommitting(false)
+	c.dailyCommitting.Store(false)
 	if releaseCommitDone != nil {
 		if err != nil {
 			c.St.DiscardDirtyDone()

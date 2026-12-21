@@ -202,7 +202,8 @@ func (a *app) startRulebookJobWorker(ctx context.Context) {
 		return
 	}
 	a.rbJobsMu.Lock()
-	if a.rbJobsClosed || a.rbJobsCancel != nil {
+	a.rbJobsCtx = ctx
+	if a.rbJobsClosed || a.rbJobsCancel != nil || a.isDraining() {
 		a.rbJobsMu.Unlock()
 		return
 	}
@@ -213,10 +214,20 @@ func (a *app) startRulebookJobWorker(ctx context.Context) {
 		interval = rulebookJobPollInterval
 	}
 	a.rbJobsWG.Add(1)
+	a.drain.activeRBJobs.Add(1)
 	a.rbJobsMu.Unlock()
 
 	go func() {
-		defer a.rbJobsWG.Done()
+		defer func() {
+			cancel()
+			a.rbJobsMu.Lock()
+			if a.rbJobsCancel != nil {
+				a.rbJobsCancel = nil
+			}
+			a.rbJobsMu.Unlock()
+			a.drain.activeRBJobs.Add(-1)
+			a.rbJobsWG.Done()
+		}()
 		initDelay := min(interval, time.Second)
 		timer := time.NewTimer(initDelay)
 		select {

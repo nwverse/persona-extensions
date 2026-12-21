@@ -138,10 +138,12 @@ type Curator struct {
 	//     writer is waiting).
 	//   - Cross-package lock order is strictly app.mu -> Curator.cfgMu.
 	// Only Config() and UpdateConfig() may reference cfgMu directly.
-	cfgMu        sync.RWMutex
-	pauseBg      atomic.Bool
-	pauseBgSet   atomic.Bool
-	claimsReread *claimsRereadPass
+	cfgMu      sync.RWMutex
+	pauseBg    atomic.Bool
+	pauseBgSet atomic.Bool
+	// dailyCommitting mirrors DailyCheckpointMeta.Committing in memory for lock-free drain status polling.
+	dailyCommitting atomic.Bool
+	claimsReread    *claimsRereadPass
 	// bodyStateSkipMu tracks units skipped by KB completeness envelope (Contract 1)
 	// so terminal skip states are recorded without writing Done and clear automatically
 	// once the body arrives (body_state becomes complete/truncated or body_bytes > 0).

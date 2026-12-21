@@ -129,6 +129,10 @@ func (a *app) onPublish(st *store.State) {
 	a.pubLatest = st
 	a.pubDirty = true
 	a.pubGenQueued++
+	if a.isDraining() {
+		a.pubMu.Unlock()
+		return
+	}
 	if !a.pubRunning && a.pubTimer == nil {
 		delay := a.pubDebounce
 		if delay == 0 {
@@ -139,6 +143,7 @@ func (a *app) onPublish(st *store.State) {
 		} else {
 			a.pubRunning = true
 			a.pubWG.Add(1)
+			a.drain.activePub.Add(1)
 			a.pubMu.Unlock()
 			go a.runPublishWorker()
 			return
@@ -157,22 +162,24 @@ func (a *app) notifyPubWaitersLocked() {
 func (a *app) kickPublishWorker() {
 	a.pubMu.Lock()
 	a.pubTimer = nil
-	if a.pubClosed || a.pubRunning || !a.pubDirty {
+	if a.pubClosed || a.pubRunning || !a.pubDirty || a.isDraining() {
 		a.notifyPubWaitersLocked()
 		a.pubMu.Unlock()
 		return
 	}
 	a.pubRunning = true
 	a.pubWG.Add(1)
+	a.drain.activePub.Add(1)
 	a.pubMu.Unlock()
 	go a.runPublishWorker()
 }
 
 func (a *app) runPublishWorker() {
+	defer a.drain.activePub.Add(-1)
 	defer a.pubWG.Done()
 	for {
 		a.pubMu.Lock()
-		if a.pubClosed || !a.pubDirty {
+		if a.pubClosed || !a.pubDirty || a.isDraining() {
 			a.pubRunning = false
 			a.notifyPubWaitersLocked()
 			a.pubMu.Unlock()
@@ -197,14 +204,14 @@ func (a *app) runPublishWorker() {
 		if gen > a.pubGenDone {
 			a.pubGenDone = gen
 		}
-		if a.pubClosed || !a.pubDirty {
-			closed := a.pubClosed
+		if a.pubClosed || !a.pubDirty || a.isDraining() {
+			closed := a.pubClosed || a.isDraining()
 			a.pubMu.Unlock()
 			if !closed {
 				a.reclaimOrScheduleIdle("publish_refresh")
 			}
 			a.pubMu.Lock()
-			if a.pubClosed || !a.pubDirty {
+			if a.pubClosed || !a.pubDirty || a.isDraining() {
 				a.pubRunning = false
 				a.notifyPubWaitersLocked()
 				a.pubMu.Unlock()

@@ -331,6 +331,8 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 		}
 		return map[string]any{"action": map[string]any{"name": in.Name, "visible": cardVisible}, "summary": summary}, nil
 	case "actions.do":
+		doneWrite := a.beginWrite()
+		defer doneWrite()
 		if !listed(writeTools, in.Name) {
 			return nil, &ext.Error{Code: "invalid", Message: "unknown action " + in.Name}
 		}

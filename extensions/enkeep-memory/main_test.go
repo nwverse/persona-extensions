@@ -391,3 +391,50 @@ func TestMemguardConfigForArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestManifestMemorySourceMethods(t *testing.T) {
+	var parsed struct {
+		ID          string `json:"id"`
+		Version     string `json:"version"`
+		Contributes struct {
+			MemorySources []struct {
+				ID      string   `json:"id"`
+				Name    string   `json:"name"`
+				Methods []string `json:"methods"`
+			} `json:"memory_sources"`
+		} `json:"contributes"`
+	}
+	if err := json.Unmarshal(manifest, &parsed); err != nil {
+		t.Fatalf("unmarshal manifest: %v", err)
+	}
+	if parsed.ID != "enkeep-memory" {
+		t.Fatalf("manifest id = %q, want enkeep-memory", parsed.ID)
+	}
+	if parsed.Version != "0.7.61" {
+		t.Fatalf("manifest version = %q, want 0.7.61", parsed.Version)
+	}
+	if len(parsed.Contributes.MemorySources) != 1 {
+		t.Fatalf("memory_sources count = %d, want 1", len(parsed.Contributes.MemorySources))
+	}
+	ms := parsed.Contributes.MemorySources[0]
+	if ms.ID != memorySourceID {
+		t.Fatalf("memory_sources[0].id = %q, want %q", ms.ID, memorySourceID)
+	}
+	wantMethods := []string{"tension_brief", "ledger_feedback"}
+	if !reflect.DeepEqual(ms.Methods, wantMethods) {
+		t.Fatalf("memory_sources[0].methods = %v, want %v", ms.Methods, wantMethods)
+	}
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(manifest, &rawMap); err != nil {
+		t.Fatalf("unmarshal raw manifest: %v", err)
+	}
+	delete(rawMap, "icon")
+	delete(rawMap, "replaces")
+	cleaned, err := json.Marshal(rawMap)
+	if err != nil {
+		t.Fatalf("marshal cleaned manifest: %v", err)
+	}
+	if err := wire.ValidateJSON("Manifest", cleaned); err != nil {
+		t.Fatalf("wire.ValidateJSON(Manifest): %v", err)
+	}
+}

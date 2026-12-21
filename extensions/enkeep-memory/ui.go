@@ -612,6 +612,10 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 	// Everything but moving around or Hub-only rulebook operations changes local state.json, which a run holds for
 	// minutes: say so instead of waiting (the hub gives up after 20 seconds), and take a new snapshot after the change.
 	changes := r.Action != "tab" && r.Action != "back" && r.Action != "facet" && r.Action != "facet:chart" && r.Action != "check" && r.Action != "people:search" && !isRulebookAction(r.Action) && !isReviewBrowseAction(r.Action)
+	if changes {
+		doneWrite := a.beginWrite()
+		defer doneWrite()
+	}
 	t := a.lang(r)
 	if p, busy := c.Live.Progress(); changes && (busy || c.DailyInFlight()) {
 		return &wire.ActionResult{Toast: progressText(p, time.Now()) + t.s("。跑完再改；现在看到的是上次整理完的结果。", ". Change it after the run; what you see is the last finished result.")}, nil
@@ -862,6 +866,8 @@ func (a *app) health(ctx context.Context, r *ext.UIRequest) (*wire.View, error) 
 }
 
 func (a *app) healthAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult, error) {
+	doneWrite := a.beginWrite()
+	defer doneWrite()
 	now := time.Now().In(a.c.Loc)
 	ok := false
 	switch r.Action {

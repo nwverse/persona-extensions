@@ -159,6 +159,27 @@ func (w *weeklyRunner) pauseAtBoundary(stage string) error {
 	return ErrBackgroundPaused
 }
 
+// saveOnCancel persists the current weekly stage and fine-grained cursors before returning on
+// context cancellation so the next run resumes without repeating completed stages or people.
+func (w *weeklyRunner) saveOnCancel(stage string) {
+	if w == nil || w.dry || w.c == nil || w.c.St == nil || w.c.St.Dir == "" {
+		return
+	}
+	done := w.c.St.BeginInFlightSave()
+	defer done()
+	w.c.St.Lock()
+	w.cp.Stage = stage
+	err := w.commitLocked(false)
+	w.c.St.Unlock()
+	if err != nil {
+		w.c.logf("weekly %s save checkpoint on cancel at %s: %v", w.cp.Week, stage, err)
+	}
+}
+
+func isCancelErr(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
 // logHeartbeat emits one structured telemetry line per completed stage or every 5 minutes.
 func (w *weeklyRunner) logHeartbeat(stage string) {
 	if w.dry || w.c.Logf == nil {
@@ -367,6 +388,7 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 
 	checkBoundary := func(stage string) error {
 		if err := ctx.Err(); err != nil {
+			w.saveOnCancel(stage)
 			return err
 		}
 		if !dry {
@@ -483,8 +505,12 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 			if errors.Is(cerr, ErrBackgroundPaused) {
 				return nil, w.pauseAtBoundary(StageS02Consolidate)
 			}
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+			if isCancelErr(cerr) || ctx.Err() != nil {
+				w.saveOnCancel(StageS02Consolidate)
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				return nil, cerr
 			}
 			c.St.Lock()
 			run.Notes = append(run.Notes, "整理没做完："+cerr.Error())
@@ -530,8 +556,12 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 				if errors.Is(merr, ErrBackgroundPaused) {
 					return nil, w.pauseAtBoundary(StageS03MergeClasses)
 				}
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
+				if isCancelErr(merr) || ctx.Err() != nil {
+					w.saveOnCancel(StageS03MergeClasses)
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					return nil, merr
 				}
 				c.St.Lock()
 				run.Notes = append(run.Notes, "类的合并没做完："+merr.Error())
@@ -564,8 +594,12 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 				if errors.Is(aerr, ErrBackgroundPaused) {
 					return nil, w.pauseAtBoundary(StageS04LiftAbstracts)
 				}
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
+				if isCancelErr(aerr) || ctx.Err() != nil {
+					w.saveOnCancel(StageS04LiftAbstracts)
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					return nil, aerr
 				}
 				c.St.Lock()
 				run.Notes = append(run.Notes, "抽象层没做完："+aerr.Error())
@@ -604,8 +638,12 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 				if errors.Is(rerr, ErrBackgroundPaused) {
 					return nil, w.pauseAtBoundary(StageS05ReviewImpact)
 				}
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
+				if isCancelErr(rerr) || ctx.Err() != nil {
+					w.saveOnCancel(StageS05ReviewImpact)
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					return nil, rerr
 				}
 				c.St.Lock()
 				run.Notes = append(run.Notes, "影响复核没做完："+rerr.Error())
@@ -636,6 +674,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 		if serr := c.consolidateItemsUnlocked(ctx, m, week, days, run, !dry); serr != nil {
 			if errors.Is(serr, ErrBackgroundPaused) {
 				return nil, w.pauseAtBoundary(StageS06ItemsConsolidate)
+			}
+			if isCancelErr(serr) || ctx.Err() != nil {
+				w.saveOnCancel(StageS06ItemsConsolidate)
 			}
 			return nil, serr
 		}
@@ -688,6 +729,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 		w.setProgress(StageS08Reconcile, 0, 1, "")
 		reconciled, transientErrs, rerr := c.reconcileExec(ctx, true)
 		if rerr != nil {
+			if isCancelErr(rerr) || ctx.Err() != nil {
+				w.saveOnCancel(StageS08Reconcile)
+			}
 			return nil, rerr
 		}
 		c.St.Lock()
@@ -756,6 +800,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 			}
 			if errors.Is(perr, ErrBackgroundPaused) {
 				return nil, w.pauseAtBoundary(StageS10WeeklyPeople)
+			}
+			if isCancelErr(perr) || ctx.Err() != nil {
+				w.saveOnCancel(StageS10WeeklyPeople)
 			}
 			return nil, perr
 		}
@@ -838,6 +885,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 				if errors.Is(serr, ErrBackgroundPaused) {
 					return nil, w.pauseAtBoundary(StageS12aSynth)
 				}
+				if isCancelErr(serr) || ctx.Err() != nil {
+					w.saveOnCancel(StageS12aSynth)
+				}
 				return nil, serr
 			}
 			c.St.Lock()
@@ -862,6 +912,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 				if lerr := c.PostWeekly.LedgerMap(ctx, today); lerr != nil {
 					if errors.Is(lerr, ErrBackgroundPaused) {
 						return nil, w.pauseAtBoundary(StageS12bLedgerMap)
+					}
+					if isCancelErr(lerr) || ctx.Err() != nil {
+						w.saveOnCancel(StageS12bLedgerMap)
 					}
 					return nil, lerr
 				}
@@ -888,6 +941,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 				if perr := c.PostWeekly.PortraitRefresh(ctx, today); perr != nil {
 					if errors.Is(perr, ErrBackgroundPaused) {
 						return nil, w.pauseAtBoundary(StageS12cPortraitRefresh)
+					}
+					if isCancelErr(perr) || ctx.Err() != nil {
+						w.saveOnCancel(StageS12cPortraitRefresh)
 					}
 					return nil, perr
 				}

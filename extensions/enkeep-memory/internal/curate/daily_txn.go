@@ -22,6 +22,28 @@ import (
 // Safe without any lock.
 func (c *Curator) DailyInFlight() bool { return c != nil && c.St != nil && c.St.TxnActive() }
 
+// DailyCommitting reports whether a daily pass is currently inside its Stage 5 commit window.
+// Lock-free in-memory mirror of DailyCheckpointMeta.Committing for non-blocking drain status probes.
+func (c *Curator) DailyCommitting() bool { return c != nil && c.dailyCommitting.Load() }
+
+// DailyDrainEstimateMS returns a lock-free drain time estimate in milliseconds for an active daily pass.
+func (c *Curator) DailyDrainEstimateMS() int64 {
+	if c == nil {
+		return 0
+	}
+	if c.dailyCommitting.Load() {
+		var stateBytes int64
+		if c.St != nil {
+			stateBytes = c.St.StateFileBytes()
+		}
+		return dailyDrainBudget.Milliseconds() + stateBytes*1000/(64<<20)
+	}
+	if c.DailyInFlight() {
+		return dailyDrainBudget.Milliseconds()
+	}
+	return 0
+}
+
 // ErrDailyInFlight is what a write that cannot wait for the daily pass's commit returns meanwhile.
 var ErrDailyInFlight = errors.New("the daily pass is writing the memory; try again after it")
 

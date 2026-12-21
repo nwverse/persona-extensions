@@ -103,6 +103,8 @@ func (s *Store) CommitTxn() error {
 	if s.txnPoisoned.Load() {
 		return errors.New("store: commit of an aborted transaction")
 	}
+	s.inFlightSaves.Add(1)
+	defer s.inFlightSaves.Add(-1)
 	if s.txnItemsStaged.Load() {
 		if err := os.Rename(s.txnItemsPath(), filepath.Join(s.Dir, itemsSidecarFile)); err != nil {
 			return fmt.Errorf("store: promote staged items: %w", err)
@@ -124,6 +126,8 @@ func (s *Store) FinishTxnEvents() error {
 	if s == nil || !s.txnEvents {
 		return nil
 	}
+	s.inFlightSaves.Add(1)
+	defer s.inFlightSaves.Add(-1)
 	if err := s.FlushEvents(); err != nil { // the buffered rest joins the staged log first, in order
 		return err
 	}

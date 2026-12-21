@@ -514,6 +514,8 @@ func (s *Store) retierStreamingLocked(asOf string) error {
 		}
 		return s.dropColdTierLocked()
 	}
+	s.inFlightSaves.Add(1)
+	defer s.inFlightSaves.Add(-1)
 	s.retierCount.Add(1)
 	if s.ColdRetierHook != nil {
 		s.ColdRetierHook()

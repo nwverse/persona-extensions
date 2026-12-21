@@ -2600,6 +2600,14 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 			return abort(err)
 		}
 	}
+	// Uninterruptible atomic swap section: keep committing=true and splitSwapping=true
+	// until the manifest/state renames and directory syncs settle or roll back.
+	s.splitSwapping.Store(true)
+	s.inFlightSaves.Add(1)
+	defer func() {
+		s.inFlightSaves.Add(-1)
+		s.splitSwapping.Store(false)
+	}()
 	if upgrading {
 		if err := backupSplitPrevManifest(s.Dir); err != nil {
 			return abort(fmt.Errorf("state split: backup previous manifest: %w", err))
@@ -3721,6 +3729,8 @@ func (s *Store) MarkRecordingsDirtyDurable(dirty map[string]string) error {
 	if s == nil || s.Dir == "" || len(dirty) == 0 {
 		return nil
 	}
+	s.inFlightSaves.Add(1)
+	defer s.inFlightSaves.Add(-1)
 	s.recMu.Lock()
 	defer s.recMu.Unlock()
 	if s.recExtra == nil {
@@ -3780,6 +3790,8 @@ func (s *Store) SaveDirtyRecordingsLocked(merged map[string]string) error {
 	if base == nil {
 		base = map[string]string{}
 	}
+	s.inFlightSaves.Add(1)
+	defer s.inFlightSaves.Add(-1)
 	s.recMu.Lock()
 	defer s.recMu.Unlock()
 	s.recBase = base
@@ -3893,6 +3905,8 @@ func (s *Store) StageHistoryEntries(es []*entry.Entry) error {
 	if buf.Len() == 0 {
 		return nil
 	}
+	s.inFlightSaves.Add(1)
+	defer s.inFlightSaves.Add(-1)
 	s.histStageMu.Lock()
 	defer s.histStageMu.Unlock()
 	path := s.historyStagePath()

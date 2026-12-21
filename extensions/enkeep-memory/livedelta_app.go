@@ -347,31 +347,76 @@ func (a *app) scheduleLiveDeltaDrain() {
 	}
 	a.ensureLiveDeltaHooks()
 	a.deltaDrainMu.Lock()
-	if a.deltaDrainClosed || a.deltaDrainActive {
+	if a.deltaDrainClosed || a.deltaDrainPaused || a.deltaDrainActive || a.isDraining() {
 		a.deltaDrainMu.Unlock()
 		return
 	}
 	if a.deltaCloseCh == nil {
 		a.deltaCloseCh = make(chan struct{})
 	}
+	if a.deltaPauseCh == nil {
+		a.deltaPauseCh = make(chan struct{})
+	}
 	closeCh := a.deltaCloseCh
+	pauseCh := a.deltaPauseCh
 	a.deltaDrainActive = true
 	a.deltaDrainWG.Add(1)
+	a.drain.activeDelta.Add(1)
 	a.deltaDrainMu.Unlock()
-	go a.runLiveDeltaDrainWorker(closeCh)
+	go a.runLiveDeltaDrainWorker(closeCh, pauseCh)
 }
 
-func (a *app) runLiveDeltaDrainWorker(closeCh <-chan struct{}) {
+// pauseLiveDeltaForDrain temporarily suspends LiveDelta background draining without closing
+// deltaCloseCh so action="resume" can seamlessly restart draining pending events.
+func (a *app) pauseLiveDeltaForDrain() {
+	if a == nil {
+		return
+	}
+	a.deltaDrainMu.Lock()
+	a.deltaDrainPaused = true
+	if a.deltaPauseCh != nil {
+		close(a.deltaPauseCh)
+		a.deltaPauseCh = nil
+	}
+	a.deltaDrainMu.Unlock()
+}
+
+// resumeLiveDeltaAfterDrain clears the temporary drain pause and kicks draining for any pending events.
+func (a *app) resumeLiveDeltaAfterDrain() {
+	if a == nil || a.readOnly {
+		return
+	}
+	a.deltaDrainMu.Lock()
+	closed := a.deltaDrainClosed
+	a.deltaDrainPaused = false
+	a.deltaDrainMu.Unlock()
+	if !closed && !a.isDraining() {
+		a.scheduleLiveDeltaDrain()
+	}
+}
+
+func (a *app) isLiveDeltaPaused() bool {
+	if a == nil {
+		return true
+	}
+	a.deltaDrainMu.Lock()
+	paused := a.deltaDrainPaused || a.deltaDrainClosed
+	a.deltaDrainMu.Unlock()
+	return paused || a.isDraining()
+}
+
+func (a *app) runLiveDeltaDrainWorker(closeCh, pauseCh <-chan struct{}) {
 	defer func() {
 		a.deltaDrainMu.Lock()
 		a.deltaDrainActive = false
 		a.deltaDrainMu.Unlock()
+		a.drain.activeDelta.Add(-1)
 		a.deltaDrainWG.Done()
 	}()
 	t := time.NewTicker(15 * time.Millisecond)
 	defer t.Stop()
 	for {
-		if a.isClosed() {
+		if a.isClosed() || a.isLiveDeltaPaused() {
 			return
 		}
 		pending, _ := a.c.St.LiveDelta().PendingUpTo()
@@ -384,6 +429,9 @@ func (a *app) runLiveDeltaDrainWorker(closeCh <-chan struct{}) {
 			if err != nil {
 				a.logf("enkeep-memory: background live-delta drain: %v", err)
 			}
+			if a.isClosed() || a.isLiveDeltaPaused() {
+				return
+			}
 			// Re-check once in case more events arrived before exiting.
 			if rem, _ := a.c.St.LiveDelta().PendingUpTo(); len(rem) == 0 {
 				return
@@ -391,6 +439,8 @@ func (a *app) runLiveDeltaDrainWorker(closeCh <-chan struct{}) {
 		}
 		select {
 		case <-closeCh:
+			return
+		case <-pauseCh:
 			return
 		case <-t.C:
 		}

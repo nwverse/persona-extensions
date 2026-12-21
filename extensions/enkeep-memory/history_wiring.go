@@ -173,6 +173,9 @@ func historyExecMode(mode string) history.RunMode {
 // unit, so a daily pass starting mid-round stops new dispatch and leaves the unit
 // pending for a later round.
 func (a *app) historyYieldCheck(_ context.Context) (bool, string) {
+	if a.isDraining() || a.closing.Load() {
+		return true, "draining"
+	}
 	if a.backgroundPaused() {
 		return true, "pause_background"
 	}
@@ -364,6 +367,8 @@ func (s *historyStateSink) FlushHistory() (bool, error) {
 		s.pendingBytes = 0
 		s.observedSaveGen = gen
 	case s.pendingBytes > 0:
+		doneSave := st.BeginInFlightSave()
+		defer doneSave()
 		snap, err := st.PrepareDetachedSave()
 		if err != nil {
 			return false, err
@@ -403,14 +408,29 @@ func (s *historyStateSink) FlushHistory() (bool, error) {
 	return saved, nil
 }
 
-// flushHistoryOnClose is the final best-effort checkpoint retry after all scheduled
-// history goroutines have drained. Queue acknowledgements owned by a finished round
-// were already written after its successful flush; a failed flush leaves those items
-// pending for zero-model archive replay on the next start.
-func (a *app) flushHistoryOnClose() {
+// cancelHistory cancels any currently running history lane round without marking the lane
+// permanently closed so resume can schedule future rounds cleanly.
+func (a *app) cancelHistory() {
 	if a == nil {
 		return
 	}
+	a.histMu.Lock()
+	cancel := a.histCancel
+	a.histCancel = nil
+	a.histMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// flushHistoryCheckpoint serializes drain/close history checkpoint flushes under histFlushMu
+// and exposes committing=true via Store.BeginInFlightSave and drain.histFlushing.
+func (a *app) flushHistoryCheckpoint(tag string) {
+	if a == nil {
+		return
+	}
+	a.histFlushMu.Lock()
+	defer a.histFlushMu.Unlock()
 	a.histMu.Lock()
 	sink := a.histSink
 	a.histMu.Unlock()
@@ -420,9 +440,29 @@ func (a *app) flushHistoryOnClose() {
 	if sink.PendingHistoryBytes() == 0 && !sink.NeedsHistoryPublish() {
 		return
 	}
-	if _, err := sink.FlushHistory(); err != nil {
-		log.Printf("enkeep-memory history: close checkpoint flush failed: %v", err)
+	a.drain.histFlushing.Store(true)
+	defer a.drain.histFlushing.Store(false)
+	var doneSave func()
+	if a.c != nil && a.c.St != nil {
+		doneSave = a.c.St.BeginInFlightSave()
+		defer doneSave()
 	}
+	if _, err := sink.FlushHistory(); err != nil {
+		log.Printf("enkeep-memory history: %s checkpoint flush failed: %v", tag, err)
+	}
+}
+
+// flushHistoryOnDrain flushes staged history entries during graceful drain after histWG reaches 0.
+func (a *app) flushHistoryOnDrain() {
+	a.flushHistoryCheckpoint("drain")
+}
+
+// flushHistoryOnClose is the final best-effort checkpoint retry after all scheduled
+// history goroutines have drained. Queue acknowledgements owned by a finished round
+// were already written after its successful flush; a failed flush leaves those items
+// pending for zero-model archive replay on the next start.
+func (a *app) flushHistoryOnClose() {
+	a.flushHistoryCheckpoint("close")
 }
 
 // RunHistoryExecute assembles one executor round from the live app configuration and
@@ -554,7 +594,7 @@ func (a *app) RunHistoryExecute(ctx context.Context) (*history.ExecReport, error
 // guard checks and launches one background round. Default installs (enabled=false)
 // return before any history sidecar open or goroutine creation.
 func (a *app) maybeRunHistory(ctx context.Context) {
-	if a == nil || a.c == nil {
+	if a == nil || a.c == nil || a.backgroundPaused() || a.isDraining() || a.closing.Load() {
 		return
 	}
 	hl := a.cfg().HistoryLane
@@ -580,13 +620,11 @@ func (a *app) maybeRunHistory(ctx context.Context) {
 		return
 	}
 	key := now.Format(historyNightKeyLayout)
+	hctx, hcancel := context.WithCancel(ctx)
 	a.histMu.Lock()
-	if a.histClosed {
+	if a.histClosed || a.histRunning || a.isDraining() || a.closing.Load() || a.backgroundPaused() {
 		a.histMu.Unlock()
-		return
-	}
-	if a.histRunning {
-		a.histMu.Unlock()
+		hcancel()
 		return
 	}
 	if a.histNightKey != key {
@@ -595,16 +633,21 @@ func (a *app) maybeRunHistory(ctx context.Context) {
 	}
 	if hl.MaxCallsPerNight > 0 && a.histNightCalls >= hl.MaxCallsPerNight {
 		a.histMu.Unlock()
+		hcancel()
 		log.Printf("enkeep-memory history: nightly call budget %d reached for %s; rounds defer to the next window",
 			hl.MaxCallsPerNight, key)
 		return
 	}
 	a.histRunning = true
+	a.histCancel = hcancel
 	a.histWG.Add(1)
+	a.drain.activeHist.Add(1)
 	a.histMu.Unlock()
 	go func() {
+		defer a.drain.activeHist.Add(-1)
 		defer a.histWG.Done()
-		a.runHistoryRound(ctx, key)
+		defer hcancel()
+		a.runHistoryRound(hctx, key)
 	}()
 }
 
@@ -627,6 +670,7 @@ func (a *app) runHistoryRound(ctx context.Context, nightKey string) {
 	defer func() {
 		a.histMu.Lock()
 		a.histRunning = false
+		a.histCancel = nil
 		a.histMu.Unlock()
 	}()
 	// Snapshot the lane config for the round-done log (the executor itself

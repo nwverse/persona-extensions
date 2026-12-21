@@ -1573,6 +1573,8 @@ func (s *Store) retierLocked(asOf string) error {
 	if s.cold == nil && !s.coldStart && !ColdForced() && len(s.S.Entries) < ColdTierMinEntries {
 		return nil // small state: stays a single file
 	}
+	s.inFlightSaves.Add(1)
+	defer s.inFlightSaves.Add(-1)
 	s.retierCount.Add(1)
 	if s.ColdRetierHook != nil {
 		s.ColdRetierHook()

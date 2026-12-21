@@ -92,7 +92,11 @@
     "memory_sources": [
       {
         "id": "memory",
-        "name": "enkeep 记忆"
+        "name": "enkeep 记忆",
+        "methods": [
+          "tension_brief",
+          "ledger_feedback"
+        ]
       }
     ],
     "connectors": [

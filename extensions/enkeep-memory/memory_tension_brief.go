@@ -331,6 +331,8 @@ func (a *app) execTensionBrief(ctx context.Context, req analogy.TensionBriefRequ
 }
 
 func (a *app) memoryLedgerFeedback(ctx context.Context, raw json.RawMessage) (any, error) {
+	doneWrite := a.beginWrite()
+	defer doneWrite()
 	var p analogy.LedgerFeedbackRequest
 	if err := strictDecode(raw, &p); err != nil {
 		return nil, &ext.Error{Code: "invalid", Message: err.Error()}

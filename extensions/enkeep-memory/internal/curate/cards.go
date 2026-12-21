@@ -262,6 +262,8 @@ func (c *Curator) RunCards(ctx context.Context, m model.Model, today string, run
 		}
 		err := c.cardCall(ctx, m, key, persons, items, today, run, cacheCards)
 		switch {
+		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+			return
 		case errors.Is(err, model.ErrUnavailable):
 			run.Notes = append(run.Notes, "画像卡：模型不可用，留到下次整理")
 			return
@@ -525,6 +527,9 @@ func (c *Curator) runCardsUnlocked(ctx context.Context, m model.Model, today str
 		c.St.Unlock()
 
 		err := c.cardCallUnlocked(ctx, m, g.key, g.persons, ids, today, run, cacheCards)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
 
 		c.St.Lock()
 		stopUnavailable := false

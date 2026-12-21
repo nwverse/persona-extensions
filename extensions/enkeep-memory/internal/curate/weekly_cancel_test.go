@@ -1,0 +1,128 @@
+package curate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync/atomic"
+	"testing"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
+)
+
+type blockingWeeklyCardModel struct {
+	cardCalls atomic.Int32
+	onCard2   func(ctx context.Context) error
+}
+
+func (m *blockingWeeklyCardModel) Complete(ctx context.Context, req model.Request) (model.Response, error) {
+	if req.Step == "cards" {
+		n := m.cardCalls.Add(1)
+		if n == 1 {
+			var in map[string]any
+			_ = json.Unmarshal([]byte(req.User), &in)
+			it, _ := cardIDs(in)
+			var firstItem string
+			for _, id := range it {
+				firstItem = id
+				break
+			}
+			var lines []any
+			if firstItem != "" {
+				lines = append(lines, map[string]any{
+					"line":  "",
+					"part":  "fact",
+					"dim":   "role",
+					"text":  "Synthetic project lead",
+					"items": []string{firstItem},
+				})
+			}
+			b, _ := json.Marshal(map[string]any{"lines": lines, "skip": []string{}, "advice": ""})
+			return model.Response{Text: string(b)}, nil
+		}
+		if m.onCard2 != nil {
+			if err := m.onCard2(ctx); err != nil {
+				return model.Response{}, err
+			}
+		}
+		<-ctx.Done()
+		return model.Response{}, ctx.Err()
+	}
+	return model.Response{Text: `{}`}, nil
+}
+
+// TestWeeklyCardsCancelNoErrorAndPersistsCheckpointAndGuardsRetier verifies:
+//  1. Canceling a blocked S10 cards call does not increment cards_errors.
+//  2. RunWeekly persists WeeklyCheckpoint with completed stages and people cursor before exiting.
+//  3. defer releaseCold() -> retierLocked("") executes with Store.InFlightSaves() > 0.
+func TestWeeklyCardsCancelNoErrorAndPersistsCheckpointAndGuardsRetier(t *testing.T) {
+	t.Setenv("ENKEEP_COLD_TIER", "force")
+	c := cardCurator(t)
+	// Add a second focus contact so S10 processes two people sequentially.
+	c.St.S.Contacts[pB] = &entry.Contact{
+		Person: pB,
+		Name:   "Contact Bravo",
+		Ties:   map[string]int{people.TieDM: 3},
+		Score:  8,
+		First:  "2026-11-01",
+		Last:   "2026-11-05",
+	}
+	cardAct(c, pA, entry.PartFact, "role", "role-alpha", "chats/g1", "2026-11-02", pA, false)
+	cardAct(c, pB, entry.PartFact, "role", "role-bravo", "chats/g2", "2026-11-03", pB, false)
+	if err := c.St.Save(); err != nil {
+		t.Fatalf("Save seed: %v", err)
+	}
+	c.St.Unlock()
+
+	var retierSawInFlight atomic.Int32
+	c.St.ColdRetierHook = func() {
+		if n := c.St.InFlightSaves(); n > 0 {
+			retierSawInFlight.Store(n)
+		}
+	}
+	defer func() { c.St.ColdRetierHook = nil }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	m := &blockingWeeklyCardModel{
+		onCard2: func(callCtx context.Context) error {
+			cancel()
+			<-callCtx.Done()
+			return callCtx.Err()
+		},
+	}
+	c.Model = m
+
+	_, err := c.RunWeekly(ctx, "2026-W45", false)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunWeekly err = %v, want context.Canceled", err)
+	}
+
+	// Verify WeeklyCheckpoint was persisted on cancel with cards_errors == 0 and first person saved.
+	cp, lerr := LoadWeeklyCheckpoint(c.St.Dir)
+	if lerr != nil || cp == nil {
+		t.Fatalf("LoadWeeklyCheckpoint = %+v, %v; want persisted checkpoint", cp, lerr)
+	}
+	if cp.Stage != StageS10WeeklyPeople {
+		t.Fatalf("checkpoint stage = %q, want %q", cp.Stage, StageS10WeeklyPeople)
+	}
+	if cp.Counts["cards_errors"] != 0 {
+		t.Fatalf("checkpoint cards_errors = %d, want 0", cp.Counts["cards_errors"])
+	}
+	if cp.Counts["cards_people"] != 1 {
+		t.Fatalf("checkpoint cards_people = %d, want 1", cp.Counts["cards_people"])
+	}
+	if len(cp.StageCursor.PeopleDonePersons) != 1 {
+		t.Fatalf("checkpoint PeopleDonePersons = %v, want 1 completed person", cp.StageCursor.PeopleDonePersons)
+	}
+	if retierSawInFlight.Load() <= 0 {
+		t.Fatalf("retierLocked observed InFlightSaves = %d, want > 0", retierSawInFlight.Load())
+	}
+	if got := c.St.InFlightSaves(); got != 0 {
+		t.Fatalf("InFlightSaves after RunWeekly exit = %d, want 0", got)
+	}
+	c.St.Lock() // match cardCurator cleanup convention
+}

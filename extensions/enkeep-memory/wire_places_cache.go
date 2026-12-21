@@ -605,7 +605,7 @@ func (a *app) scheduleWirePlacesRefresh(_ string, refreshKB bool) {
 		return
 	}
 	a.wirePlaces.mu.Lock()
-	if a.wirePlaces.closed {
+	if a.wirePlaces.closed || a.isDraining() {
 		a.wirePlaces.mu.Unlock()
 		return
 	}
@@ -644,6 +644,7 @@ func (a *app) scheduleWirePlacesRefresh(_ string, refreshKB bool) {
 	}
 	a.wirePlaces.running = true
 	a.wirePlaces.wg.Add(1)
+	a.drain.activeWirePlaces.Add(1)
 	a.wirePlaces.mu.Unlock()
 
 	go a.runWirePlacesRefreshWorker()
@@ -728,6 +729,7 @@ func (a *app) notifyWirePlacesDoneLocked() {
 }
 
 func (a *app) runWirePlacesRefreshWorker() {
+	defer a.drain.activeWirePlaces.Add(-1)
 	defer a.wirePlaces.wg.Done()
 	for {
 		a.wirePlaces.mu.Lock()
@@ -1156,6 +1158,28 @@ func (a *app) cancelWirePlacesRefresh() {
 
 	a.wirePlaces.saveMu.Lock()
 	a.wirePlaces.saveMu.Unlock()
+}
+
+// pauseWirePlacesForDrain cancels any in-flight wire-place refresh without permanently closing
+// the worker or blocking on saveMu inline; the convergence monitor waits on waitWirePlacesSaveBarrier
+// and waitWirePlaces separately.
+func (a *app) pauseWirePlacesForDrain() {
+	if a == nil {
+		return
+	}
+	a.wirePlaces.mu.Lock()
+	a.wirePlaces.dirty = false
+	a.wirePlaces.needKB = false
+	a.wirePlaces.needConvs = false
+	a.wirePlaces.kbDebounceUntil = time.Time{}
+	a.wirePlaces.cancelGen++
+	if a.wirePlaces.cancel != nil {
+		a.wirePlaces.cancel()
+		a.wirePlaces.cancel = nil
+	}
+	a.signalWirePlacesWakeLocked()
+	a.notifyWirePlacesDoneLocked()
+	a.wirePlaces.mu.Unlock()
 }
 
 func (a *app) beginCloseWirePlaces() {
