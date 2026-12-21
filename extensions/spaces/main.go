@@ -120,17 +120,17 @@ func program() ext.Program {
 		Init: func(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
 			dir := in.Info().DataDir
 			st := store.Open(dir)
-			store.Remember(dir)
 			a := ui.New(st)
 			if hub != nil {
 				a.SetHub(hub)
 			}
-			x.app.Store(a)
 			x.watchMu.Lock()
 			if x.stopWatch != nil {
 				x.stopWatch()
 				x.stopWatch = nil
 			}
+			store.Remember(dir)
+			x.app.Store(a)
 			if hub != nil {
 				wctx, cancel := context.WithCancel(ctx)
 				x.stopWatch = cancel
@@ -179,7 +179,8 @@ func watch(ctx context.Context, st kernel.Storage, hub ui.Notifier, every time.D
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if st.Changed() && hub != nil {
+			// A reconnect may have retired this watcher during the store read.
+			if st.Changed() && ctx.Err() == nil && hub != nil {
 				_ = hub.Invalidate("")
 			}
 		}
