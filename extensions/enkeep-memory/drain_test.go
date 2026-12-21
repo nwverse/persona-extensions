@@ -1257,7 +1257,7 @@ func TestDrainLiveDeltaWorkerRecoversFromClosedPauseChAfterResume(t *testing.T) 
 		if len(rem) == 0 && a.drain.activeDelta.Load() == 0 {
 			st.Lock()
 			e := st.S.Entries[entryID]
-			status := ""
+			var status entry.Status
 			if e != nil {
 				status = e.Status
 			}
