@@ -16,6 +16,7 @@ from .actions import INTERRUPT_TOOL, ActionService
 from .channel import DEFAULT_PREFIX, DEFAULT_SUFFIX, ChannelService, normalize_prefix, normalize_suffix
 from .frontier import FrontierManager
 from .scheduler import EVERY, Scheduler, Syncer, account_uid_hash, now_ms
+from .threads import group_thread, parse_group_thread
 from .trae_http import Client, UpstreamError, parse_cookie
 from .wire import RpcError
 from .write_client import install_card_observer
@@ -595,7 +596,7 @@ class Connector:
             "history_done": bool(g["history_done"]), "history_watermark_at": norm.rfc3339(g["history_watermark_at_ms"]),
             "url": norm.safe_link(g["url"], self.origin),
             "workspace_url": norm.safe_link(norm.link_workspace(self.origin, g["workspace_id"]), self.origin) or None,
-            "thread": "u:%s:g:%s" % (self.hash, q(g["group_id"])),
+            "thread": group_thread(self.hash, g["group_id"]),
         }
 
     def _tool_groups(self, a):
@@ -901,55 +902,86 @@ class Connector:
         return "mentions"
 
     def _group_things(self, now):
+        """One thing per main conversation or topic; candidates, context and state never cross those boundaries."""
         things = []
         acct, h = self.account, self.hash
         rules = self.config["triage_rules"]
         pending_msgs = {r["message_id"] for r in self.store.all(
             "SELECT message_id FROM agent_pending WHERE account_id=? AND status='pending'", (acct,))}
         with self.store.tx() as db:
+            states_by_group = {}
+            for r in db.execute("SELECT thread FROM inbox_state WHERE account_id=? AND kind='group'", (acct,)):
+                parsed = parse_group_thread(r["thread"], h)
+                if parsed is not None:
+                    states_by_group.setdefault(parsed[0], set()).add(parsed[1])
             for g in db.execute("SELECT * FROM groups WHERE account_id=? AND in_scope=1", (acct,)).fetchall():
                 g = dict(g)
-                thread = "u:%s:g:%s" % (h, q(g["group_id"]))
-                mine = db.execute("SELECT COALESCE(MAX(sent_at_ms),0) FROM messages WHERE account_id=? AND group_id=? "
-                                  "AND mine=1", (acct, g["group_id"])).fetchone()[0]
-                sql = ("SELECT * FROM messages WHERE account_id=? AND group_id=? AND mine=0 AND type<>'SYSTEM' AND "
-                       "discovery IN ('live','gap') AND seq>? AND sent_at_ms>? AND sent_at_ms>?")
-                args = [acct, g["group_id"], g["inbox_baseline_seq"], mine, now - INBOX_WINDOW_MS]
+                gid = g["group_id"]
+                mine_by_topic = {}
+                for r in db.execute(
+                        "SELECT thread_id, MAX(sent_at_ms) FROM messages WHERE account_id=? AND scope='group' AND "
+                        "group_id=? AND mine=1 GROUP BY thread_id", (acct, gid)).fetchall():
+                    mine_by_topic[r[0] or ""] = r[1]
+                sql = ("SELECT * FROM messages WHERE account_id=? AND scope='group' AND group_id=? AND mine=0 AND "
+                       "type<>'SYSTEM' AND discovery IN ('live','gap') AND seq>? AND sent_at_ms>?")
+                args = [acct, gid, g["inbox_baseline_seq"], now - INBOX_WINDOW_MS]
                 if self._group_wanted(g) == "mentions":
                     sql += " AND (mentioned=1 OR mentioned_all=1)"
-                cands = [dict(m) for m in db.execute(sql + " ORDER BY sent_at_ms, seq", args).fetchall()
-                         if m["message_id"] not in pending_msgs]
-                state = db.execute("SELECT * FROM inbox_state WHERE thread=?", (thread,)).fetchone()
-                if cands:
-                    newest = cands[-1]
-                    recent = [dict(m) for m in db.execute(
-                        "SELECT * FROM messages WHERE account_id=? AND group_id=? ORDER BY sent_at_ms DESC, seq DESC LIMIT ?",
-                        (acct, g["group_id"], CONTEXT_LINES)).fetchall()][::-1]
-                    ctx = ["%s · %s" % (g["workspace_name"] or "TRAE", g["title"])]
-                    for m in recent:
-                        who = "我（自己说的，不归类）" if m["mine"] else (m["sender_name"] or "成员")
-                        ctx.append("%s: %s%s" % (who, norm.one_line(m["text"], 400),
-                                                 "" if m["mine"] else " (id=%s)" % m["message_id"]))
-                    mention = any(m["mentioned"] or m["mentioned_all"] for m in cands)
-                    last = "m:%d" % newest["seq"]
-                    things.append({
-                        "thread": thread, "kind": "mention" if mention else "group",
-                        "label": "TRAE Agent 私聊" if g["is_agent_dm"] else "TRAE 项目群", "title": g["title"],
-                        "sender": newest["sender_name"], "preview": norm.one_line(newest["text"], norm.PREVIEW_MOST),
-                        "context": "\n".join(ctx), "at": norm.rfc3339(newest["sent_at_ms"]), "last": last,
-                        "url": norm.safe_link(g["url"], self.origin), "can_reply": True, "rules": rules,
-                        "extra": {"rule_tier": "action" if mention else ("fyi" if g["is_project"] or g["is_pinned"]
-                                                                         else "noise")}})
-                    self._inbox_open(db, thread, "group", last, newest["sent_at_ms"], now)
-                elif state is not None:
-                    if state["is_open"] and mine and mine >= state["last_at_ms"]:
-                        db.execute("UPDATE inbox_state SET is_open=0, done_reason='replied', done_at_ms=?, updated_at_ms=? "
-                                   "WHERE thread=?", (now, now, thread))
-                        state = db.execute("SELECT * FROM inbox_state WHERE thread=?", (thread,)).fetchone()
-                    if not state["is_open"] and state["done_reason"] and now - state["done_at_ms"] <= DONE_KEPT_MS:
-                        things.append({"thread": thread, "kind": "group", "done": state["done_reason"],
-                                       "last": state["last_key"], "at": norm.rfc3339(state["last_at_ms"]),
-                                       "can_reply": True, "extra": {"rule_tier": "fyi"}})
+                cands_by_topic = {}
+                for m in db.execute(sql + " ORDER BY sent_at_ms, seq", args).fetchall():
+                    m = dict(m)
+                    if m["message_id"] in pending_msgs:
+                        continue
+                    topic = m["thread_id"] or ""
+                    # An owner reply settles only the main conversation or topic that contains it.
+                    if m["sent_at_ms"] <= mine_by_topic.get(topic, 0):
+                        continue
+                    cands_by_topic.setdefault(topic, []).append(m)
+                topics = set(cands_by_topic) | states_by_group.get(gid, set())
+                for topic in sorted(topics):
+                    thread = group_thread(h, gid, topic)
+                    cands = cands_by_topic.get(topic, [])
+                    state = db.execute("SELECT * FROM inbox_state WHERE thread=?", (thread,)).fetchone()
+                    mine = mine_by_topic.get(topic, 0)
+                    if cands:
+                        newest = cands[-1]
+                        recent = [dict(m) for m in db.execute(
+                            "SELECT * FROM messages WHERE account_id=? AND scope='group' AND group_id=? AND "
+                            "thread_id=? ORDER BY sent_at_ms DESC, seq DESC LIMIT ?",
+                            (acct, gid, topic, CONTEXT_LINES)).fetchall()][::-1]
+                        ctx = ["%s · %s" % (g["workspace_name"] or "TRAE", g["title"])]
+                        for m in recent:
+                            who = "我（自己说的，不归类）" if m["mine"] else (m["sender_name"] or "成员")
+                            ctx.append("%s: %s%s" % (who, norm.one_line(m["text"], 400),
+                                                     "" if m["mine"] else " (id=%s)" % m["message_id"]))
+                        direct = any(m["mentioned"] for m in cands)
+                        at_all = any(m["mentioned_all"] for m in cands)
+                        mention = direct or at_all
+                        last = "m:%d" % newest["seq"]
+                        thing = {
+                            "thread": thread, "kind": "mention" if mention else "group",
+                            "label": "TRAE Agent 私聊" if g["is_agent_dm"] else "TRAE 项目群", "title": g["title"],
+                            "sender": newest["sender_name"], "preview": norm.one_line(newest["text"], norm.PREVIEW_MOST),
+                            "context": "\n".join(ctx), "at": norm.rfc3339(newest["sent_at_ms"]), "last": last,
+                            "url": norm.safe_link(g["url"], self.origin), "can_reply": True, "rules": rules,
+                            "extra": {"rule_tier": "action" if mention else ("fyi" if g["is_project"] or g["is_pinned"]
+                                                                             else "noise")}}
+                        # @all alone is not a direct mention; last_text is the newest message, not the whole context.
+                        if direct:
+                            thing["mentioned"] = True
+                        if newest["text"]:
+                            thing["last_text"] = newest["text"][:norm.TEXT_MOST]
+                        things.append(thing)
+                        self._inbox_open(db, thread, "group", last, newest["sent_at_ms"], now)
+                    elif state is not None:
+                        if state["is_open"] and mine and mine >= state["last_at_ms"]:
+                            db.execute("UPDATE inbox_state SET is_open=0, done_reason='replied', done_at_ms=?, "
+                                       "updated_at_ms=? WHERE thread=?", (now, now, thread))
+                            state = db.execute("SELECT * FROM inbox_state WHERE thread=?", (thread,)).fetchone()
+                        if not state["is_open"] and state["done_reason"] and now - state["done_at_ms"] <= DONE_KEPT_MS:
+                            things.append({"thread": thread, "kind": "group", "done": state["done_reason"],
+                                           "last": state["last_key"], "at": norm.rfc3339(state["last_at_ms"]),
+                                           "can_reply": True, "extra": {"rule_tier": "fyi"}})
         return things
 
     def inbox_collect(self, p):
@@ -980,6 +1012,10 @@ class Connector:
                 if not self.store.open_pending(acct, key):
                     settled[t] = "read"
             elif what == "g":
+                parsed = parse_group_thread(t)
+                if parsed is None:
+                    continue
+                key = parsed[0]
                 g = self.store.group(acct, key)
                 if g is None or not g["in_scope"]:
                     settled[t] = "read"
@@ -1031,6 +1067,8 @@ class Connector:
                                                                       "workspace_id": "", "claw_id": ""}
                 chat = {"id": "%s:%s" % (h, m["group_id"]), "name": g["title"] or m["group_id"],
                         "kind": "dm" if g["is_agent_dm"] else "group", "url_precision": "conversation"}
+                if g["is_agent_dm"]:
+                    chat["bot"] = True
                 if g["muted"] in (0, 1):
                     chat["muted"] = bool(g["muted"])
                 if g["last_message_at_ms"]:
@@ -1047,6 +1085,10 @@ class Connector:
                 "type": m["type"], "text": m["text"], "at": norm.rfc3339(m["sent_at_ms"])}
             if refs:
                 item["media"] = refs
+            if m["sender_kind"] == "agent":
+                item["sender_type"] = "agent"
+            elif m["sender_kind"] == "person":
+                item["sender_type"] = "user"
             groups[m["group_id"]]["messages"].append(item)
         return {"batches": [groups[g] for g in order], "next": "v1:%s:%d" % (h, rows[-1]["seq"]), "more": more}
 
@@ -1066,10 +1108,13 @@ class Connector:
             raise RpcError("没有这个会话")
         what, key = parts[2], unq(parts[3])
         if what == "g":
+            parsed = parse_group_thread(thread, self.hash)
+            if parsed is None:
+                raise RpcError("没有这个会话")
+            key, topic = parsed
             g = self.store.group(self.account, key)
             if g is None:
                 raise RpcError("没有这个会话")
-            topic = unq(parts[5]) if len(parts) == 6 and parts[4] == "t" else ""
             rows, nxt = self._page(key, topic, before, limit)
             amap = self._attachment_map(rows)
             messages = []

@@ -410,12 +410,12 @@ class ProtocolShapeTest(V020Case):
 
 
 class ManifestTest(unittest.TestCase):
-    def test_merged_manifest_is_one_0_2_0_package(self):
+    def test_merged_manifest_is_one_package(self):
         import fnmatch
         from helpers import MANIFEST
         with open(MANIFEST, encoding="utf-8") as f:
             m = json.load(f)
-        self.assertEqual(m["version"], "0.2.0")
+        self.assertEqual(m["version"], "0.2.1")
         self.assertEqual(m["permissions"]["network"], ["config:base_url", "frontier-lite.trae.cn", "static.traecn.site"])
         self.assertFalse(any("*" in h for h in m["permissions"]["network"]))
         c = m["contributes"]["connectors"][0]

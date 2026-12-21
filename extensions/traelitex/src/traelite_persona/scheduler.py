@@ -12,6 +12,7 @@ import time
 
 from . import attachments
 from . import normalizer as norm
+from .threads import parse_group_thread
 from .trae_http import UpstreamError
 
 TICK = 30
@@ -674,24 +675,55 @@ class Syncer:
     # retention
 
     def cleanup(self):
-        """Drops group messages older than message_retention_days that the knowledge base has acknowledged and no
-        open Inbox item points into."""
-        ack = int(self.store.meta("archive_ack_seq:" + self.account, "0") or 0)
+        """Drops old, acknowledged group messages except pending ones and those backing an open Inbox thread.
+
+        An open topic state keeps that topic.  An open group-level state keeps the main conversation and legacy topics
+        that never had their own state; a topic with its own state follows that state's open/closed flag.  Attachments
+        go with their doomed owner message.
+        """
+        acct = self.account
+        ack = int(self.store.meta("archive_ack_seq:" + acct, "0") or 0)
         bound = self.clock() - self.config["message_retention_days"] * 86400000
         keep_pending = "group_id NOT IN (SELECT group_id FROM agent_pending WHERE account_id=? AND status='pending')"
         with self.store.tx() as db:
-            db.execute(
-                "DELETE FROM attachments WHERE account_id=? AND owner_message_id IN (SELECT message_id FROM messages "
-                "WHERE account_id=? AND scope='group' AND sent_at_ms<? AND seq<=? AND " + keep_pending + ")",
-                (self.account, self.account, bound, ack, self.account))
-            db.execute("DELETE FROM messages WHERE account_id=? AND scope='group' AND sent_at_ms<? AND seq<=? AND "
-                       + keep_pending, (self.account, bound, ack, self.account))
+            open_groups, protected_topics, known_topics = set(), set(), {}
+            for r in db.execute("SELECT thread, is_open FROM inbox_state WHERE account_id=? AND kind='group'",
+                                (acct,)).fetchall():
+                parsed = parse_group_thread(r["thread"])
+                if parsed is None:
+                    continue
+                gid, topic = parsed
+                known_topics.setdefault(gid, set()).add(topic)
+                if r["is_open"]:
+                    if topic:
+                        protected_topics.add((gid, topic))
+                    else:
+                        open_groups.add(gid)
+            old = db.execute(
+                "SELECT seq, group_id, thread_id FROM messages WHERE account_id=? AND scope='group' AND "
+                "sent_at_ms<? AND seq<=? AND " + keep_pending, (acct, bound, ack, acct)).fetchall()
+            doomed = []
+            for r in old:
+                gid, topic = r["group_id"], r["thread_id"] or ""
+                protected = (gid, topic) in protected_topics or (
+                    gid in open_groups and (not topic or topic not in known_topics.get(gid, ())))
+                if not protected:
+                    doomed.append(r["seq"])
+            for start in range(0, len(doomed), 400):
+                chunk = doomed[start:start + 400]
+                marks = ",".join("?" * len(chunk))
+                db.execute(
+                    "DELETE FROM attachments WHERE account_id=? AND EXISTS (SELECT 1 FROM messages m WHERE "
+                    "m.account_id=? AND m.group_id=attachments.group_id AND "
+                    "m.message_id=attachments.owner_message_id AND m.seq IN (%s))" % marks,
+                    [acct, acct] + chunk)
+                db.execute("DELETE FROM messages WHERE account_id=? AND seq IN (%s)" % marks, [acct] + chunk)
             db.execute(
                 "DELETE FROM attachment_locators WHERE account_id=? AND NOT EXISTS (SELECT 1 FROM attachments a WHERE "
                 "a.account_id=attachment_locators.account_id AND a.group_id=attachment_locators.group_id AND "
-                "a.message_id=attachment_locators.message_id AND a.key=attachment_locators.key)", (self.account,))
+                "a.message_id=attachment_locators.message_id AND a.key=attachment_locators.key)", (acct,))
             db.execute("DELETE FROM agent_pending WHERE account_id=? AND status<>'pending' AND resolved_at_ms<?",
-                       (self.account, bound))
+                       (acct, bound))
         try:
             attachments.cleanup_cache(self.store, self.clock())
         except Exception:
