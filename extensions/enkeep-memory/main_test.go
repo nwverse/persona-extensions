@@ -228,8 +228,8 @@ func TestManifestDefaults(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != "0.7.61" {
-		t.Errorf("manifest version = %q, want 0.7.61", m.Version)
+	if m.Version != "0.7.62" {
+		t.Errorf("manifest version = %q, want 0.7.62", m.Version)
 	}
 	for _, wantScope := range []string{"assistant.entries.read", "assistant.entries.write"} {
 		if !slices.Contains(m.Permissions.Hub, wantScope) {
@@ -410,8 +410,8 @@ func TestManifestMemorySourceMethods(t *testing.T) {
 	if parsed.ID != "enkeep-memory" {
 		t.Fatalf("manifest id = %q, want enkeep-memory", parsed.ID)
 	}
-	if parsed.Version != "0.7.61" {
-		t.Fatalf("manifest version = %q, want 0.7.61", parsed.Version)
+	if parsed.Version != "0.7.62" {
+		t.Fatalf("manifest version = %q, want 0.7.62", parsed.Version)
 	}
 	if len(parsed.Contributes.MemorySources) != 1 {
 		t.Fatalf("memory_sources count = %d, want 1", len(parsed.Contributes.MemorySources))
