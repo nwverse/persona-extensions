@@ -129,33 +129,36 @@ func ComputeYieldThreshold(budget YieldBudget, profile YieldProfile) int64 {
 // effectiveYieldHardWallBytes derives the effective single-extension hard memory wall (in bytes)
 // for YieldBudget.CgroupLimitMiB from exclusive extension env, shared container env, Linux cgroup,
 // explicit ENKEEP_MEMORY_CEILING_MIB, and any active Apply fallback ceiling.
-// Shared container limits (> SmallContainerThresholdMiB or PERSONA_CONTAINER_MEMORY_LIMIT_BYTES)
-// are always scaled by min(fallbackCeiling, floor(container * SharedContainerShare)) rather than
-// treated as exclusive to a single extension.
+// Shared container limits (> SharedContainerThresholdMiB or PERSONA_CONTAINER_MEMORY_LIMIT_BYTES)
+// are always scaled by min(fallbackCeiling, max(DefaultLimitMiB, floor(container * SharedContainerShare)))
+// rather than treated as exclusive to a single extension.
 func effectiveYieldHardWallBytes(extEnvBytes, containerEnvBytes, cgBytes int64, ceilingMiB int, activeHardCapBytes int64, applyActive bool) int64 {
 	fbBytes := fallbackCeilingBytes(ceilingMiB)
 	smallThresh := int64(SmallContainerThresholdMiB) * MiB
+	sharedThresh := int64(SharedContainerThresholdMiB) * MiB
 	var wall int64
 
 	if extEnvBytes > 0 {
 		wall = minPositiveInt64(wall, extEnvBytes)
 	}
-	if cgBytes > 0 && cgBytes <= smallThresh {
+	if cgBytes > 0 && cgBytes <= sharedThresh {
 		wall = minPositiveInt64(wall, cgBytes)
 	}
 	var sharedBytes int64
 	if containerEnvBytes > 0 {
 		sharedBytes = containerEnvBytes
 	}
-	if cgBytes > smallThresh {
+	if cgBytes > sharedThresh {
 		sharedBytes = minPositiveInt64(sharedBytes, cgBytes)
 	}
 	if sharedBytes > 0 {
-		if shareBytes := sharedContainerShareBytes(sharedBytes, fbBytes); shareBytes > 0 {
+		if shareBytes := sharedContainerShareBytes(sharedBytes); shareBytes > 0 {
 			wall = minPositiveInt64(wall, shareBytes)
 		}
 	}
-	if ceilingMiB >= MinLimitMiB {
+	if validCeilingOverrideMiB(ceilingMiB) {
+		wall = minPositiveInt64(wall, fbBytes)
+	} else if extEnvBytes <= 0 && (sharedBytes > 0 || cgBytes > smallThresh) {
 		wall = minPositiveInt64(wall, fbBytes)
 	}
 	if wall == 0 && applyActive && activeHardCapBytes > 0 {

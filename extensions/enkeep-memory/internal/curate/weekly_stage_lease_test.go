@@ -3,6 +3,7 @@ package curate
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"sort"
@@ -496,5 +497,175 @@ func TestWeeklyFullRunReleasesColdBeforeS10AndAvoidsFlattenedLeak(t *testing.T) 
 	}
 	if coldFlattened {
 		t.Fatal("ColdFlattened() == true after RunWeekly exit")
+	}
+}
+
+// TestNeverForCardScansColdRetiredUserEvalAndInferred verifies that when the cold tier is unloaded,
+// neverForCard still scans cold non-live/retired PartUserEval and PartInferred rows for persons so
+// QuotesCard blocks repeating them.
+func TestNeverForCardScansColdRetiredUserEvalAndInferred(t *testing.T) {
+	t.Setenv("ENKEEP_COLD_TIER", "force")
+	dir := t.TempDir()
+
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	st.S.ActiveDays = []string{"2026-10-01", "2026-12-10"}
+	st.PutNewEntry(&entry.Entry{
+		ID:      "e-cold-retired-eval",
+		Facet:   entry.People,
+		Grain:   entry.Action,
+		Person:  pA,
+		Part:    entry.PartUserEval,
+		Text:    "moves slowly on design reviews",
+		Status:  entry.Dormant,
+		Origin:  entry.Behavior,
+		First:   "2026-09-01",
+		Last:    "2026-09-05",
+		ValidTo: "2026-09-10", // non-live / retired
+		Count:   1,
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcChat,
+			Ref:    "chats/private-note",
+			Day:    "2026-09-05",
+			Who:    entry.WhoSelf,
+			Quote:  "they move way too slowly on design reviews",
+		}},
+	})
+	st.PutNewEntry(&entry.Entry{
+		ID:      "e-cold-retired-inferred",
+		Facet:   entry.People,
+		Grain:   entry.Action,
+		Person:  pA,
+		Part:    entry.PartInferred,
+		Text:    "hesitates to approve scope changes",
+		Status:  entry.Dormant,
+		Origin:  entry.Behavior,
+		First:   "2026-09-02",
+		Last:    "2026-09-06",
+		ValidTo: "2026-09-12", // non-live / retired
+		Count:   1,
+	})
+	if err := st.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if err := st.Retier("2026-12-10"); err != nil {
+		t.Fatalf("Retier: %v", err)
+	}
+	defer st.Close()
+
+	if st.ColdLoaded() {
+		t.Fatal("expected cold tier unloaded")
+	}
+	if st.S.Entries["e-cold-retired-eval"] != nil || st.S.Entries["e-cold-retired-inferred"] != nil {
+		t.Fatal("expected retired eval/inferred entries to reside in cold tier only")
+	}
+
+	never := neverForCard(st.S, []string{pA})
+	if !QuotesCard("moves slowly on design reviews", never) {
+		t.Fatalf("QuotesCard missed cold retired PartUserEval text; never=%v", never)
+	}
+	if !QuotesCard("they move way too slowly on design reviews", never) {
+		t.Fatalf("QuotesCard missed cold retired PartUserEval self quote; never=%v", never)
+	}
+	if !QuotesCard("hesitates to approve scope changes", never) {
+		t.Fatalf("QuotesCard missed cold retired PartInferred text; never=%v", never)
+	}
+	// Verify zero hot-pool pollution.
+	if st.S.Entries["e-cold-retired-eval"] != nil || st.S.Entries["e-cold-retired-inferred"] != nil {
+		t.Fatal("neverForCard must not fault cold entries into the hot map")
+	}
+}
+
+// TestRunCardsUnlockedMidLoopSaveRetierDoesNotSkipRemainingFocusPeople verifies that when
+// commitLocked -> Save() at person #10 triggers an auto re-tier evicting cold-eligible actions of
+// persons #11..#12 back to the cold tier, runCardsUnlocked re-faults each remaining person on demand
+// and folds all 12 Focus contacts without silently skipping them.
+func TestRunCardsUnlockedMidLoopSaveRetierDoesNotSkipRemainingFocusPeople(t *testing.T) {
+	t.Setenv("ENKEEP_COLD_TIER", "")
+	// Threshold 18: 12 initial actions start below threshold (no cold tier yet); after 10 people
+	// each add 1 folded Class line, len(Entries) hits 22 >= 18 and the commit at person #10
+	// triggers Save() -> RetierIfNeededLocked(), evicting persons #11 and #12's old actions to cold!
+	defer store.SetColdTierMinEntriesForTest(18)()
+
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	st.S.ActiveDays = []string{"2026-10-01", "2026-12-10"}
+	for i := 1; i <= 12; i++ {
+		pid := fmt.Sprintf("person:focus-%02d", i)
+		st.S.Contacts[pid] = &entry.Contact{
+			Person: pid,
+			Name:   fmt.Sprintf("Synthetic Person %02d", i),
+			Ties:   map[string]int{people.TieDM: 3},
+			Score:  20 - i,
+			First:  "2026-10-01",
+			Last:   "2026-12-10",
+		}
+		// Old low-signal Candidate action (cold-eligible once auto re-tier kicks in at Save #10).
+		st.PutNewEntry(&entry.Entry{
+			ID:     fmt.Sprintf("act-focus-%02d", i),
+			Facet:  entry.People,
+			Grain:  entry.Action,
+			Person: pid,
+			Part:   entry.PartFact,
+			Type:   "role",
+			Text:   fmt.Sprintf("handles module %02d", i),
+			Domain: entry.Work,
+			Status: entry.Candidate,
+			Origin: entry.Behavior,
+			First:  "2026-10-01",
+			Last:   "2026-10-05",
+			Count:  1,
+			Impact: entry.Impact{Moment: "kb_lookup"},
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcChat,
+				Ref:    fmt.Sprintf("chats/mod-%02d", i),
+				Day:    "2026-10-05",
+				N:      1,
+				Who:    pid,
+				Quote:  fmt.Sprintf("I handle module %02d", i),
+			}},
+		})
+	}
+	if err := st.Save(); err != nil {
+		t.Fatalf("Save seed: %v", err)
+	}
+
+	var retierCalls atomic.Int32
+	st.ColdRetierHook = func() { retierCalls.Add(1) }
+	defer func() { st.ColdRetierHook = nil }()
+
+	var foldedCalls atomic.Int32
+	cur := &Curator{
+		St:    st,
+		Cards: PeopleCards{},
+		Loc:   time.UTC,
+		Now:   func() time.Time { return time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC) },
+		Model: deterministicCardsModel(func(_ string) { foldedCalls.Add(1) }),
+	}
+	run := &store.Run{ID: "r-midloop", Kind: "weekly", Period: "2026-W50", Counts: map[string]int{}}
+	w := &weeklyRunner{
+		c:     cur,
+		cp:    &WeeklyCheckpoint{Version: WeeklyCheckpointVersion, Week: "2026-W50", RunID: "r-midloop", Counts: map[string]int{}},
+		run:   run,
+		usage: &bufferedUsage{},
+	}
+	if err := cur.runCardsUnlocked(context.Background(), cur.Model, "2026-12-13", run, w); err != nil {
+		t.Fatalf("runCardsUnlocked: %v", err)
+	}
+	if retierCalls.Load() == 0 {
+		t.Fatal("expected commit at person #10 to trigger mid-loop auto re-tier")
+	}
+	if foldedCalls.Load() != 12 {
+		t.Fatalf("foldedCalls = %d, want 12 (persons #11-#12 must not be skipped after mid-loop re-tier)", foldedCalls.Load())
+	}
+	if run.Counts["cards_people"] != 12 {
+		t.Fatalf("cards_people = %d, want 12", run.Counts["cards_people"])
 	}
 }

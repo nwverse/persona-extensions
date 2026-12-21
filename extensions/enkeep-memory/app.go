@@ -447,11 +447,19 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		memguard.Reclaim("startup")
 	}
 	if !a.readOnly {
+		bootCtx, bootCancel := context.WithCancel(ctx)
+		a.bootMu.Lock()
+		if !a.bootClosed {
+			a.bootCancel = bootCancel
+		} else {
+			bootCancel()
+		}
+		a.bootMu.Unlock()
 		if deferSplitMigration {
 			a.startStateSplitMigration(ctx, st, dir)
 		} else {
 			a.launchBootWorker(func() {
-				if a.isClosed() || a.isDraining() || a.c == nil {
+				if a.isClosed() || a.isDraining() || a.c == nil || bootCtx.Err() != nil {
 					return
 				}
 				st.Lock()
@@ -467,20 +475,13 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 				}
 				st.Unlock()
 				if retiered && !a.isClosed() && !a.isDraining() {
-					a.drainPublishContext(ctx)
-					memguard.Reclaim("startup_retier")
+					if a.drainPublishContext(bootCtx) && !a.isClosed() && !a.isDraining() {
+						a.reclaimOrScheduleIdle("startup_retier")
+					}
 				}
 			})
 		}
 		a.scheduleWirePlacesRefresh("startup", false)
-		bootCtx, bootCancel := context.WithCancel(ctx)
-		a.bootMu.Lock()
-		if !a.bootClosed {
-			a.bootCancel = bootCancel
-		} else {
-			bootCancel()
-		}
-		a.bootMu.Unlock()
 		a.launchBootWorker(func() { a.applyMarks(context.WithoutCancel(ctx)) }) // marks a pass's run left queued when the process stopped
 		a.scheduleLiveDeltaDrain()                                              // replay any un-drained live-delta.jsonl left by a prior crash
 		a.launchBootWorker(func() { a.applyReruns() })                          // rerun requests a pass's run left queued when the process stopped

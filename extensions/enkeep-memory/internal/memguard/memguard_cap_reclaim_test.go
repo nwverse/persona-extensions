@@ -46,20 +46,32 @@ func TestComputeHardCapPrecedenceAndSources(t *testing.T) {
 			name:         "shared_container_10gib_capped_by_fallback_768m",
 			containerEnv: 10 * 1024 * MiB,
 			wantMiB:      768,
-			wantSource:   CapSourceContainerShare,
+			wantSource:   CapSourceFallbackCeiling,
 		},
 		{
 			name:         "shared_container_4gib_with_ceiling_512m_override",
 			containerEnv: 4 * 1024 * MiB,
 			ceilingMiB:   512,
 			wantMiB:      512,
-			wantSource:   CapSourceContainerShare,
+			wantSource:   CapSourceFallbackCeiling,
 		},
 		{
 			name:       "large_cgroup_2_5gib_treated_as_shared_container_never_exclusive",
 			cgroup:     2560 * MiB,
 			wantMiB:    768,
 			wantSource: CapSourceContainerShare,
+		},
+		{
+			name:       "medium_1gib_cgroup_no_inversion_capped_at_768m_fallback",
+			cgroup:     1024 * MiB,
+			wantMiB:    768,
+			wantSource: CapSourceFallbackCeiling,
+		},
+		{
+			name:         "explicit_shared_1gib_container_floors_at_default_320m",
+			containerEnv: 1024 * MiB,
+			wantMiB:      DefaultLimitMiB,
+			wantSource:   CapSourceContainerShare,
 		},
 		{
 			name:       "small_dedicated_cgroup_512m_uses_85pct",
@@ -86,6 +98,12 @@ func TestComputeHardCapPrecedenceAndSources(t *testing.T) {
 			extEnv:     1024 * MiB, // 85% = 870 MiB
 			ceilingMiB: 500,
 			wantMiB:    500,
+			wantSource: CapSourceFallbackCeiling,
+		},
+		{
+			name:       "huge_ceiling_override_rejected_no_int64_overflow",
+			ceilingMiB: 1 << 50,
+			wantMiB:    FallbackCeilingMiB,
 			wantSource: CapSourceFallbackCeiling,
 		},
 	}
@@ -442,4 +460,74 @@ func TestMemguardConcurrentRace(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+// TestHardCapGuardrailsOverflowMinBytesAnd1GiBContainer verifies input validation and container sizing:
+//  1. Oversized ENKEEP_MEMORY_CEILING_MIB cannot overflow int64 or bypass the 768 MiB ceiling.
+//  2. Tiny byte values (< MinLimitMiB*MiB, e.g. MiB mistyped as bytes) are ignored safely.
+//  3. A 1 GiB cgroup container (without platform env) does not invert HardCap < DefaultLimitMiB
+//     or drop yield thresholds below DefaultLimitMiB.
+func TestHardCapGuardrailsOverflowMinBytesAnd1GiBContainer(t *testing.T) {
+	saveMemguardGlobals(t)
+	mu.Lock()
+	readCgroupLimitFn = func() int64 { return 0 }
+	mu.Unlock()
+
+	t.Run("huge_ceiling_env_ignored_no_overflow", func(t *testing.T) {
+		t.Setenv(EnvMemoryLimitMiB, "")
+		t.Setenv(EnvExtensionMemoryLimitBytes, "")
+		t.Setenv(EnvContainerMemoryLimitBytes, "")
+		t.Setenv(EnvMemoryCeilingMiB, "9223372036854775807")
+
+		st := Apply(Config{})
+		if st.HardCapBytes != FallbackCeilingMiB*MiB || st.CapSource != CapSourceFallbackCeiling {
+			t.Fatalf("huge ceiling env should fall back to 768 MiB, got %+v", st)
+		}
+	})
+
+	t.Run("tiny_byte_envs_ignored_safely", func(t *testing.T) {
+		t.Setenv(EnvMemoryLimitMiB, "")
+		t.Setenv(EnvExtensionMemoryLimitBytes, "768")
+		t.Setenv(EnvContainerMemoryLimitBytes, "2560")
+		t.Setenv(EnvMemoryCeilingMiB, "")
+
+		st := Apply(Config{})
+		if st.ExtLimitBytes != 0 || st.ContainerLimitBytes != 0 {
+			t.Fatalf("tiny byte env values should be ignored, got ext=%d container=%d", st.ExtLimitBytes, st.ContainerLimitBytes)
+		}
+		if st.HardCapBytes != FallbackCeilingMiB*MiB || st.CapSource != CapSourceFallbackCeiling {
+			t.Fatalf("expected 768 MiB fallback when tiny byte envs ignored, got %+v", st)
+		}
+		if b := ResolveRuntimeBudget(); b.CgroupLimitMiB != FallbackCeilingMiB {
+			t.Fatalf("ResolveRuntimeBudget().CgroupLimitMiB = %d, want %d", b.CgroupLimitMiB, FallbackCeilingMiB)
+		}
+	})
+
+	t.Run("1gib_cgroup_container_no_cliff_or_yield_inversion", func(t *testing.T) {
+		t.Setenv(EnvMemoryLimitMiB, "")
+		t.Setenv(EnvExtensionMemoryLimitBytes, "")
+		t.Setenv(EnvContainerMemoryLimitBytes, "")
+		t.Setenv(EnvMemoryCeilingMiB, "")
+		mu.Lock()
+		readCgroupLimitFn = func() int64 { return 1024 * MiB }
+		mu.Unlock()
+
+		st := Apply(Config{})
+		if st.LimitMiB != DefaultLimitMiB {
+			t.Fatalf("1 GiB cgroup soft limit = %d MiB, want %d MiB", st.LimitMiB, DefaultLimitMiB)
+		}
+		if st.HardCapBytes != FallbackCeilingMiB*MiB || st.HardCapBytes < st.LimitBytes {
+			t.Fatalf("1 GiB cgroup HardCap inverted or wrong: %+v", st)
+		}
+		b := ResolveRuntimeBudget()
+		if b.CgroupLimitMiB != FallbackCeilingMiB {
+			t.Fatalf("1 GiB cgroup yield wall = %d MiB, want %d MiB", b.CgroupLimitMiB, FallbackCeilingMiB)
+		}
+		if got := ResolveYieldThreshold(YieldProfileStance, 0); got != 336 {
+			t.Fatalf("1 GiB cgroup stance yield = %d MiB, want 336 MiB", got)
+		}
+		if got := ResolveYieldThreshold(YieldProfileHistory, 0); got != 312 {
+			t.Fatalf("1 GiB cgroup history yield = %d MiB, want 312 MiB", got)
+		}
+	})
 }

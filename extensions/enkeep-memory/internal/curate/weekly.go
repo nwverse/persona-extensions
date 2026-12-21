@@ -127,7 +127,6 @@ func (w *weeklyRunner) commitLocked(publish bool) error {
 			return err
 		}
 	}
-	memguard.EnsureHeadroomThrottled()
 	return nil
 }
 
@@ -182,6 +181,9 @@ func isCancelErr(err error) bool {
 
 // logHeartbeat emits one structured telemetry line per completed stage or every 5 minutes.
 func (w *weeklyRunner) logHeartbeat(stage string) {
+	if !w.dry {
+		memguard.EnsureHeadroomThrottled()
+	}
 	if w.dry || w.c.Logf == nil {
 		return
 	}

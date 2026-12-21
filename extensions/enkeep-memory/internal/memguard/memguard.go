@@ -71,9 +71,14 @@ const (
 	// FallbackCeilingMiB is the default hard GOMEMLIMIT ceiling when neither an exclusive quota
 	// nor a dedicated cgroup limit is available.
 	FallbackCeilingMiB = 768
+	// SharedContainerThresholdMiB distinguishes mid-size single-extension cgroups (e.g. 1 GiB)
+	// from large multi-extension shared containers when PERSONA_CONTAINER_MEMORY_LIMIT_BYTES is unset.
+	SharedContainerThresholdMiB = 1536
 	// SharedContainerShare is the maximum fraction of a shared container memory limit granted to
 	// a single extension's hard ceiling (e.g. 2.5 GiB * 0.30 = 768 MiB).
 	SharedContainerShare = 0.30
+	// maxCeilingMiB bounds ENKEEP_MEMORY_CEILING_MIB so ceilingMiB * MiB cannot overflow int64.
+	maxCeilingMiB = int((1 << 50) / MiB)
 	// CapSourceExtEnv, CapSourceContainerShare, CapSourceCgroup, and CapSourceFallbackCeiling
 	// identify which bound determined the active hard GOMEMLIMIT ceiling.
 	CapSourceExtEnv          = "ext_env"
@@ -396,7 +401,7 @@ func readEnvCeilingMiB() int {
 		return 0
 	}
 	n, err := strconv.Atoi(raw)
-	if err != nil || n < MinLimitMiB {
+	if err != nil || n < MinLimitMiB || n > maxCeilingMiB {
 		return 0
 	}
 	return n
@@ -408,7 +413,8 @@ func readPositiveBytesEnv(name string) int64 {
 		return 0
 	}
 	n, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || n <= 0 || n >= 1<<50 {
+	minBytes := int64(MinLimitMiB) * MiB
+	if err != nil || n < minBytes || n >= 1<<50 {
 		return 0
 	}
 	return n
@@ -435,24 +441,30 @@ func minPositiveInt64(a, b int64) int64 {
 	}
 }
 
+func validCeilingOverrideMiB(ceilingOverrideMiB int) bool {
+	return ceilingOverrideMiB >= MinLimitMiB && ceilingOverrideMiB <= maxCeilingMiB
+}
+
 func fallbackCeilingBytes(ceilingOverrideMiB int) int64 {
-	if ceilingOverrideMiB >= MinLimitMiB {
+	if validCeilingOverrideMiB(ceilingOverrideMiB) {
 		return int64(ceilingOverrideMiB) * MiB
 	}
 	return int64(FallbackCeilingMiB) * MiB
 }
 
-func sharedContainerShareBytes(sharedContainerBytes int64, fallbackBytes int64) int64 {
+func sharedContainerShareBytes(sharedContainerBytes int64) int64 {
 	if sharedContainerBytes <= 0 {
 		return 0
 	}
 	share := int64(math.Floor(float64(sharedContainerBytes) * SharedContainerShare))
-	if fallbackBytes > 0 && share > fallbackBytes {
-		share = fallbackBytes
+	// Never scale a >768 MiB container below DefaultLimitMiB (320 MiB), preventing
+	// HardCap < softLimit inversions on 1 GiB shared containers.
+	minFloor := int64(MinLimitMiB) * MiB
+	if sharedContainerBytes > int64(SmallContainerThresholdMiB)*MiB {
+		minFloor = int64(DefaultLimitMiB) * MiB
 	}
-	minBytes := int64(MinLimitMiB) * MiB
-	if share < minBytes && sharedContainerBytes >= minBytes {
-		share = minBytes
+	if share < minFloor && sharedContainerBytes >= minFloor {
+		share = minFloor
 	}
 	return share
 }
@@ -460,15 +472,18 @@ func sharedContainerShareBytes(sharedContainerBytes int64, fallbackBytes int64) 
 // ComputeHardCap resolves the effective hard GOMEMLIMIT ceiling and its cap_source label
 // ("ext_env", "container_share", "cgroup", or "fallback_ceiling") from:
 //   - extEnvBytes (PERSONA_EXTENSION_MEMORY_LIMIT_BYTES): exclusive single-extension quota (85% cap);
-//   - small dedicated cgroup (<= SmallContainerThresholdMiB): exclusive cgroup quota (85% cap);
+//   - dedicated cgroup (<= SharedContainerThresholdMiB): cgroup quota (85% cap);
 //   - containerEnvBytes (PERSONA_CONTAINER_MEMORY_LIMIT_BYTES) or large shared container cgroup
-//     (> SmallContainerThresholdMiB): never treated as exclusive; scaled by min(fallbackCeiling, floor(container * 0.30));
+//     (> SharedContainerThresholdMiB): never treated as exclusive; scaled by floor(container * 0.30)
+//     (floored at DefaultLimitMiB for >768 MiB containers);
 //   - fallbackCeiling (FallbackCeilingMiB = 768 MiB, overridable via ENKEEP_MEMORY_CEILING_MIB).
 //
-// When multiple bounds apply, the minimum non-zero bound wins.
+// When multiple bounds apply, the minimum non-zero bound wins (ties prefer container_share /
+// ext_env / cgroup over fallback_ceiling so an exact 2.5 GiB * 0.30 = 768 MiB attributes to
+// container_share while a stricter ENKEEP_MEMORY_CEILING_MIB attributes to fallback_ceiling).
 func ComputeHardCap(extEnvBytes, containerEnvBytes, cgroupBytes int64, ceilingOverrideMiB int) (hardCapBytes int64, capSource string) {
 	fbBytes := fallbackCeilingBytes(ceilingOverrideMiB)
-	smallThresh := int64(SmallContainerThresholdMiB) * MiB
+	sharedThresh := int64(SharedContainerThresholdMiB) * MiB
 
 	type candidate struct {
 		bytes  int64
@@ -481,7 +496,7 @@ func ComputeHardCap(extEnvBytes, containerEnvBytes, cgroupBytes int64, ceilingOv
 			cands = append(cands, candidate{bytes: capBytes, source: CapSourceExtEnv})
 		}
 	}
-	if cgroupBytes > 0 && cgroupBytes <= smallThresh {
+	if cgroupBytes > 0 && cgroupBytes <= sharedThresh {
 		if capBytes := cgroupHardCap(cgroupBytes); capBytes > 0 {
 			cands = append(cands, candidate{bytes: capBytes, source: CapSourceCgroup})
 		}
@@ -490,15 +505,17 @@ func ComputeHardCap(extEnvBytes, containerEnvBytes, cgroupBytes int64, ceilingOv
 	if containerEnvBytes > 0 {
 		sharedBytes = containerEnvBytes
 	}
-	if cgroupBytes > smallThresh {
+	if cgroupBytes > sharedThresh {
 		sharedBytes = minPositiveInt64(sharedBytes, cgroupBytes)
 	}
 	if sharedBytes > 0 {
-		if shareBytes := sharedContainerShareBytes(sharedBytes, fbBytes); shareBytes > 0 {
+		if shareBytes := sharedContainerShareBytes(sharedBytes); shareBytes > 0 {
 			cands = append(cands, candidate{bytes: shareBytes, source: CapSourceContainerShare})
 		}
 	}
-	if ceilingOverrideMiB >= MinLimitMiB || len(cands) == 0 {
+	// Apply fallbackCeiling whenever explicitly overridden, whenever no exclusive ext_env is set,
+	// or when no other bound exists.
+	if validCeilingOverrideMiB(ceilingOverrideMiB) || extEnvBytes <= 0 || len(cands) == 0 {
 		cands = append(cands, candidate{bytes: fbBytes, source: CapSourceFallbackCeiling})
 	}
 

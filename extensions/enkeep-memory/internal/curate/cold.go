@@ -119,8 +119,9 @@ func (c *Curator) holdStageLease(spec stageLeaseSpec) (func(), error) {
 			return
 		}
 		released = true
-		// Release ledgers first so pendingDehydrateEntries re-dehydrates once totalLedgerRefs hits 0,
-		// then release cold so the outermost release re-tiers and publishes the slim hot snapshot.
+		// Release stage ledgers first, then release cold (which re-tiers and releases its internal
+		// Digests lease, driving totalLedgerRefs to 0 so pendingDehydrateEntries re-dehydrates before
+		// holdCold publishes the slim hot snapshot).
 		if relLedgers != nil {
 			relLedgers()
 		}

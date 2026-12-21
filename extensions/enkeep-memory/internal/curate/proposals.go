@@ -1840,9 +1840,6 @@ func (c *Curator) reconcileExec(ctx context.Context, lockStore bool) (removed, t
 		return 0, transientErrs, lerr
 	}
 	defer releaseLedgers()
-	if herr := c.St.HydrateAllEntriesLocked(); herr != nil {
-		return 0, transientErrs, herr
-	}
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 	removed, ferr := c.forget(func(ref string) bool { return gone[ref] })

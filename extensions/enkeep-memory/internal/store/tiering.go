@@ -1260,13 +1260,9 @@ func (s *Store) CompactState(asOf string, dry bool) (_ *CompactStateReport, retE
 	rep := &CompactStateReport{AsOf: asOf, DryRun: dry}
 	// The cold tier's entries and digest bodies come back first: archiving a digest whose body is in the cold tier, or
 	// leaving a cold entry out of the archive pass, would lose it. A real pass re-tiers on its way out.
-	if dry {
-		if !s.coldLoaded {
-			if err := s.loadColdLocked(); err != nil {
-				return nil, err
-			}
-		}
-	} else {
+	// Acquire the ledger domains needed by CompactState before dry-mode loadColdLocked so cold digest bodies can
+	// reattach to s.S.Digests when LazyLedgers is enabled.
+	if !dry {
 		releaseCold, err := s.AcquireCold()
 		if err != nil {
 			return nil, err
@@ -1277,6 +1273,18 @@ func (s *Store) CompactState(asOf string, dry bool) (_ *CompactStateReport, retE
 				retErr = cerr
 			}
 		}()
+	}
+	releaseLedgers, err := s.AcquireLedger(LedgerDomainDigests, LedgerDomainRejections, LedgerDomainDigs, LedgerDomainProposals)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseLedgers()
+	if dry {
+		if !s.coldLoaded {
+			if err := s.loadColdLocked(); err != nil {
+				return nil, err
+			}
+		}
 	}
 	st := s.S
 
@@ -1307,11 +1315,6 @@ func (s *Store) CompactState(asOf string, dry bool) (_ *CompactStateReport, retE
 		return nil, err
 	}
 	defer releaseItems()
-	releaseLedgers, err := s.AcquireLedger(LedgerDomainDigests, LedgerDomainRejections, LedgerDomainDigs, LedgerDomainProposals)
-	if err != nil {
-		return nil, err
-	}
-	defer releaseLedgers()
 	if err := s.HydrateAllEntriesLocked(); err != nil {
 		return nil, err
 	}
@@ -1652,16 +1655,35 @@ func (s *Store) CompactState(asOf string, dry bool) (_ *CompactStateReport, retE
 	}
 	s.ensureQuoteSidecar()
 
-	// Apply removals to hot state.
-	for _, k := range dropDigestKeys {
-		delete(st.Digests, k)
+	// Apply removals to hot state and mark mutated lazy ledger domains dirty so Save() persists the
+	// compacted sidecars when LazyLedgers is enabled.
+	if len(dropDigestKeys) > 0 {
+		for _, k := range dropDigestKeys {
+			delete(st.Digests, k)
+		}
+		s.MarkLedgerDirty(LedgerDomainDigests)
 	}
-	st.Rejections = keptRej
-	st.Digs = keptDigs
+	if rep.RejectionsArchived > 0 {
+		st.Rejections = keptRej
+		s.MarkLedgerDirty(LedgerDomainRejections)
+	} else {
+		st.Rejections = keptRej
+	}
+	if rep.DigsArchived > 0 {
+		st.Digs = keptDigs
+		s.MarkLedgerDirty(LedgerDomainDigs)
+	} else {
+		st.Digs = keptDigs
+	}
 	for _, idx := range archiveRunIdx {
 		st.Runs[idx].Report = ""
 	}
-	st.Proposals = keptProps
+	if rep.ProposalsArchived > 0 {
+		st.Proposals = keptProps
+		s.MarkLedgerDirty(LedgerDomainProposals)
+	} else {
+		st.Proposals = keptProps
+	}
 	if s.publishedGen > 0 {
 		s.proposalsGen = s.publishedGen + 1
 		s.itemsGen = s.publishedGen + 1

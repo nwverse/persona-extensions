@@ -550,6 +550,14 @@ func (c *Curator) runCardsUnlocked(ctx context.Context, m model.Model, today str
 			return ErrBackgroundPaused
 		}
 		c.St.Lock()
+		if c.St.HasColdTier() && !c.St.ColdLoaded() {
+			// Guard against an earlier commitLocked -> Save() auto re-tier evicting remaining
+			// Focus contacts' cold-eligible entries mid-loop.
+			if l := c.St.S.NewColdPersonLoader(); l != nil {
+				c.faultInColdFocusPersonLocked(l, g.persons)
+				l.Close()
+			}
+		}
 		items := cardItems(c.St.S, g.persons)
 		if len(items) == 0 {
 			if cp != nil {
@@ -857,12 +865,20 @@ func (c *Curator) cardDerive(line *entry.Entry) *entry.Entry {
 }
 
 // neverForCard are the card's evaluation and inferred lines and the user's words they rest on: a tip that repeats
-// one of them is not a tip.
+// one of them is not a tip. When the cold tier is unloaded, also scans cold entries for persons (including
+// non-live/retired/hidden PartUserEval and PartInferred rows) without faulting them into the hot pool.
 func neverForCard(s *store.State, persons []string) []string {
 	var out []string
-	for _, e := range s.Entries {
-		if e.Facet != entry.People || !slices.Contains(persons, e.Person) || (e.Part != entry.PartUserEval && e.Part != entry.PartInferred) {
-			continue
+	seen := map[string]bool{}
+	collect := func(e *entry.Entry) {
+		if e == nil || e.Facet != entry.People || !slices.Contains(persons, e.Person) || (e.Part != entry.PartUserEval && e.Part != entry.PartInferred) {
+			return
+		}
+		if e.ID != "" {
+			if seen[e.ID] {
+				return
+			}
+			seen[e.ID] = true
 		}
 		out = append(out, e.Text, e.Shown())
 		if e.Part == entry.PartUserEval {
@@ -884,6 +900,14 @@ func neverForCard(s *store.State, persons []string) []string {
 					}
 				}
 			}
+		}
+	}
+	for _, e := range s.Entries {
+		collect(e)
+	}
+	if s.HasColdStore() {
+		for _, e := range s.ColdEntriesForPerson(persons, nil) {
+			collect(e)
 		}
 	}
 	return out

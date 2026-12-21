@@ -519,7 +519,13 @@ func buildPortraitMemberQuotes(st *State, hot map[string]bool, root *entry.Entry
 // --- 4. People card line summary mirroring people.lineOf ---
 
 func graphPersonMerges(st *State) []entry.PersonMerge {
-	if st == nil || st.Graph == nil {
+	if st == nil {
+		return nil
+	}
+	if st.Graph == nil {
+		if gh := st.GraphHotIndex(); gh != nil {
+			return gh.PersonMerges
+		}
 		return nil
 	}
 	g := st.Graph
