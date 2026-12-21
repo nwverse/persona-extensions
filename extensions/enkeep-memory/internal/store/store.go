@@ -1149,10 +1149,17 @@ func (s *State) Clone(now time.Time) (*State, error) {
 	if len(s.evLazy) > 0 {
 		out.evLazy = make(map[string]lazyEvidenceMeta, len(s.evLazy))
 		for id, meta := range s.evLazy {
+			orig := s.Entries[id]
+			if orig == nil || meta.ptr != orig {
+				continue
+			}
 			if e := out.Entries[id]; e != nil && len(e.Evidence) < meta.count {
 				meta.ptr = e
 				out.evLazy[id] = meta
 			}
+		}
+		if len(out.evLazy) == 0 {
+			out.evLazy = nil
 		}
 	}
 	out.hotSidecar = s.hotSidecar
@@ -1160,19 +1167,33 @@ func (s *State) Clone(now time.Time) (*State, error) {
 	if len(s.msLazy) > 0 {
 		out.msLazy = make(map[string]msLazyMeta, len(s.msLazy))
 		for id, meta := range s.msLazy {
+			orig := s.Entries[id]
+			if orig == nil || meta.ptr != orig {
+				continue
+			}
 			if e := out.Entries[id]; e != nil && e.MemberSummary == nil {
 				meta.ptr = e
 				out.msLazy[id] = meta
 			}
 		}
+		if len(out.msLazy) == 0 {
+			out.msLazy = nil
+		}
 	}
 	if len(s.coldLazy) > 0 {
 		out.coldLazy = make(map[string]coldLazyMeta, len(s.coldLazy))
 		for id, meta := range s.coldLazy {
+			orig := s.Entries[id]
+			if orig == nil || meta.ptr != orig {
+				continue
+			}
 			if e := out.Entries[id]; e != nil {
 				meta.ptr = e
 				out.coldLazy[id] = meta
 			}
+		}
+		if len(out.coldLazy) == 0 {
+			out.coldLazy = nil
 		}
 	}
 	out.transient = &serveTransientCache{}

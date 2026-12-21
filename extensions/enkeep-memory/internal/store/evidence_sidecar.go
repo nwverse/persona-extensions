@@ -30,6 +30,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -368,10 +369,17 @@ func newEvidenceSidecar(dataDir string) *evidenceSidecar {
 
 // cloneForUpgrade creates an independent writer-side copy of es so an upgrade attempt can diff or
 // build a new generation without mutating or overwriting prevRT.ev before the swap commits.
+// It copies the sorted-region sparse index under lock so the cloned sidecar immediately serves
+// lazy lookups after upgrade commit without copying any mutex values or reader-side caches.
 func (es *evidenceSidecar) cloneForUpgrade() *evidenceSidecar {
 	if es == nil {
 		return nil
 	}
+	es.ioMu.RLock()
+	defer es.ioMu.RUnlock()
+	es.lazyMu.Lock()
+	sparse := slices.Clone(es.sparse)
+	es.lazyMu.Unlock()
 	cp := &evidenceSidecar{
 		dataDir:       es.dataDir,
 		gen:           es.gen,
@@ -384,6 +392,7 @@ func (es *evidenceSidecar) cloneForUpgrade() *evidenceSidecar {
 		sums:          maps.Clone(es.sums),
 		seen:          maps.Clone(es.seen),
 		diffs:         es.diffs,
+		sparse:        sparse,
 	}
 	if cp.sums == nil {
 		cp.sums = map[string][32]byte{}
@@ -949,10 +958,16 @@ func (es *evidenceSidecar) lookupRLocked(id string) ([]entry.Evidence, bool, err
 		if err != nil {
 			return nil, false, err
 		}
-		return rec.Ev, rec.ID == id && !rec.Del, nil
+		if rec.ID != id || rec.Del {
+			return nil, false, nil
+		}
+		return rec.Ev[:len(rec.Ev):len(rec.Ev)], true, nil
 	}
-	if len(es.sparse) == 0 || es.sortedBytes == 0 {
+	if es.sortedBytes == 0 {
 		return nil, false, nil
+	}
+	if len(es.sparse) == 0 {
+		return nil, false, fmt.Errorf("evidence sidecar: missing sparse index for gen %d (sorted_bytes=%d)", es.gen, es.sortedBytes)
 	}
 	i := sort.Search(len(es.sparse), func(i int) bool { return es.sparse[i].ID > id }) - 1
 	if i < 0 {
@@ -963,22 +978,42 @@ func (es *evidenceSidecar) lookupRLocked(id string) ([]entry.Evidence, bool, err
 		return nil, false, err
 	}
 	defer f.Close()
+	if fi, serr := f.Stat(); serr != nil {
+		return nil, false, serr
+	} else if fi.Size() < es.size {
+		return nil, false, fmt.Errorf("evidence sidecar: file truncated (size=%d < committed=%d)", fi.Size(), es.size)
+	}
 	start := es.sparse[i].Off
-	br := bufio.NewReaderSize(io.NewSectionReader(f, start, es.sortedBytes-start), 64*1024)
+	br := evidenceReaderPool.Get().(*bufio.Reader)
+	br.Reset(io.NewSectionReader(f, start, es.sortedBytes-start))
+	defer func() {
+		br.Reset(nil)
+		evidenceReaderPool.Put(br)
+	}()
 	for n := 0; n < evidenceSparseEvery; n++ {
 		line, rerr := br.ReadBytes('\n')
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
+			return nil, false, fmt.Errorf("evidence sidecar: read: %w", rerr)
+		}
 		if len(line) == 0 {
 			if rerr != nil {
 				break
 			}
 			continue
 		}
+		if line[len(line)-1] != '\n' {
+			return nil, false, fmt.Errorf("evidence sidecar: truncated record in sorted block %d", i)
+		}
 		var rec evidenceRecord
 		if err := json.Unmarshal(line, &rec); err != nil {
 			return nil, false, fmt.Errorf("evidence sidecar: %w", err)
 		}
 		if rec.ID == id {
-			return internStoreEvidenceRows(rec.Ev), !rec.Del, nil
+			if rec.Del {
+				return nil, false, nil
+			}
+			ev := internStoreEvidenceRows(rec.Ev)
+			return ev[:len(ev):len(ev)], true, nil
 		}
 		if rec.ID > id || rerr != nil {
 			break
@@ -993,10 +1028,24 @@ func (es *evidenceSidecar) ensureLazy() error {
 	if es.lazyReady {
 		return nil
 	}
+	if es.sortedBytes > 0 && len(es.sparse) == 0 && es.gen > 0 {
+		idx, err := readEvidenceIndex(es.dataDir, es.gen)
+		if err != nil {
+			es.lazyErr = err
+			return err
+		}
+		if idx == nil || idx.SortedBytes != es.sortedBytes || len(idx.Sparse) == 0 {
+			err = fmt.Errorf("evidence sidecar: sparse index missing or mismatched for gen %d (want sorted_bytes=%d)", es.gen, es.sortedBytes)
+			es.lazyErr = err
+			return err
+		}
+		es.sparse = idx.Sparse
+	}
 	tail := map[string]int64{}
 	if es.size > es.sortedBytes {
 		f, err := os.Open(evidenceGenPath(es.dataDir, es.gen))
 		if err != nil {
+			es.lazyErr = err
 			return err
 		}
 		defer f.Close()
@@ -1020,6 +1069,7 @@ func (es *evidenceSidecar) ensureLazy() error {
 			}
 			if rerr != nil {
 				if !errors.Is(rerr, io.EOF) {
+					es.lazyErr = rerr
 					return rerr
 				}
 				break
@@ -1038,6 +1088,11 @@ func (es *evidenceSidecar) readRecordAt(off int64) (*evidenceRecord, error) {
 		return nil, err
 	}
 	defer f.Close()
+	if fi, serr := f.Stat(); serr != nil {
+		return nil, serr
+	} else if fi.Size() < es.size {
+		return nil, fmt.Errorf("evidence sidecar: file truncated (size=%d < committed=%d)", fi.Size(), es.size)
+	}
 	return es.readRecordFromFileAt(f, off)
 }
 
@@ -1063,6 +1118,9 @@ func (es *evidenceSidecar) readRecordFromFileAt(f *os.File, off int64) (*evidenc
 			return nil, rerr
 		}
 		return nil, io.EOF
+	}
+	if line[len(line)-1] != '\n' {
+		return nil, fmt.Errorf("evidence sidecar: truncated record at %d", off)
 	}
 	var rec evidenceRecord
 	if err := json.Unmarshal(line, &rec); err != nil {
@@ -1128,8 +1186,11 @@ func (es *evidenceSidecar) lookupBatch(ids []string) (map[string][]entry.Evidenc
 		}
 		sortedIDs = append(sortedIDs, id)
 	}
-	if len(sortedIDs) == 0 || len(es.sparse) == 0 || es.sortedBytes == 0 {
+	if len(sortedIDs) == 0 || es.sortedBytes == 0 {
 		return out, nil
+	}
+	if len(es.sparse) == 0 {
+		return out, fmt.Errorf("evidence sidecar: missing sparse index for gen %d (sorted_bytes=%d)", es.gen, es.sortedBytes)
 	}
 	sort.Strings(sortedIDs)
 

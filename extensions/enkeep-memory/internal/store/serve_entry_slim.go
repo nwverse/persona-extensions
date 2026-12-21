@@ -1334,19 +1334,66 @@ func (s *Store) dehydrateServeEntriesImpl(committed map[string]*entry.Entry) {
 		}
 	}
 
+	// Prune orphan lazy keys whose entries are no longer present in s.S.Entries (CoW-safe).
+	if len(s.S.evLazy) > 0 {
+		for id := range s.S.evLazy {
+			if s.S.Entries[id] == nil {
+				if evMap == nil {
+					evMap = make(map[string]lazyEvidenceMeta, len(s.S.evLazy))
+					maps.Copy(evMap, s.S.evLazy)
+				}
+				delete(evMap, id)
+				evChanged = true
+			}
+		}
+	}
+	if len(s.S.msLazy) > 0 {
+		for id := range s.S.msLazy {
+			if s.S.Entries[id] == nil {
+				if msMap == nil {
+					msMap = make(map[string]msLazyMeta, len(s.S.msLazy))
+					maps.Copy(msMap, s.S.msLazy)
+				}
+				delete(msMap, id)
+				msChanged = true
+			}
+		}
+	}
+	if len(s.S.coldLazy) > 0 {
+		for id := range s.S.coldLazy {
+			if s.S.Entries[id] == nil {
+				if coldMap == nil {
+					coldMap = make(map[string]coldLazyMeta, len(s.S.coldLazy))
+					maps.Copy(coldMap, s.S.coldLazy)
+				}
+				delete(coldMap, id)
+				coldChanged = true
+			}
+		}
+	}
+
 	if evChanged {
+		if len(evMap) == 0 {
+			evMap = nil
+		}
 		s.S.evLazy = evMap
 		if nextGen > 0 {
 			s.evLazyGen = nextGen
 		}
 	}
 	if msChanged {
+		if len(msMap) == 0 {
+			msMap = nil
+		}
 		s.S.msLazy = msMap
 		if nextGen > 0 {
 			s.msLazyGen = nextGen
 		}
 	}
 	if coldChanged {
+		if len(coldMap) == 0 {
+			coldMap = nil
+		}
 		s.S.coldLazy = coldMap
 		if nextGen > 0 {
 			s.coldLazyGen = nextGen

@@ -974,3 +974,133 @@ func TestLazyEvidenceDualModeByteEquivalence(t *testing.T) {
 		t.Fatal(msg)
 	}
 }
+
+// TestLazyEvidenceV3ToV5HotUpgradeInProcessEquivalence reproduces the v3 -> v5 live upgrade path
+// in a single serve process without restarting or reopening: after MigrateToSplit commits v5 and
+// dehydrates hot entries, EntryEvidence, PrefetchEvidenceTransient, overview.RefreshWithOptions,
+// and MutateEntry+Save must all remain 100% lossless and byte-equivalent to eager mode.
+func TestLazyEvidenceV3ToV5HotUpgradeInProcessEquivalence(t *testing.T) {
+	dir, baseOV, _, multiIDs := buildSyntheticV5LazyEquivalenceDir(t)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	// Convert the synthetic fixture into a v3 split layout on disk.
+	reRep, err := store.RehydrateSplitWithOptions(dir, store.SplitRehydrateOptions{
+		TargetVersion: store.SplitV3ReaderVersion,
+	})
+	if err != nil {
+		t.Fatalf("RehydrateSplitWithOptions(v3): %v", err)
+	}
+	if !reRep.Rehydrated || reRep.MinReaderVersion != store.SplitV3ReaderVersion {
+		t.Fatalf("expected v3 split fixture, got %+v", reRep)
+	}
+
+	// Capture eager baseline (LazyEvidence=false) before hot upgrade.
+	eagerStore, err := store.OpenWithOptions(dir, store.OpenOptions{LazyEvidence: false})
+	if err != nil {
+		t.Fatalf("OpenWithOptions eager v3: %v", err)
+	}
+	eagerOVByMode := map[string][]byte{}
+	eagerChByMode := map[string]bool{}
+	eagerEvByID := map[string][]byte{}
+	for _, id := range multiIDs {
+		eagerEvByID[id] = mustJSONBytes(t, "eager-ev-"+id, eagerStore.S.EntryEvidence(eagerStore.S.Entries[id]))
+	}
+	for _, appMode := range []string{overview.ApplicabilityMergeOff, overview.ApplicabilityMergeOn} {
+		ovE := cloneOverviewState(t, baseOV)
+		eagerChByMode[appMode] = overview.RefreshWithOptions(eagerStore.S, ovE, now, overview.RefreshOptions{ApplicabilityMerge: appMode})
+		eagerOVByMode[appMode] = mustJSONBytes(t, "eager-ov-"+appMode, ovE)
+	}
+	if err := eagerStore.Close(); err != nil {
+		t.Fatalf("close eager store: %v", err)
+	}
+
+	// Open the v3 split store with full serve lazy options and hot-upgrade to v5 in-process.
+	serveStore, err := store.OpenWithOptions(dir, store.OpenOptions{
+		LazyEvidence:      true,
+		LazyLedgers:       true,
+		LazyMemberSummary: true,
+		SlimServeEntries:  true,
+	})
+	if err != nil {
+		t.Fatalf("OpenWithOptions lazy v3: %v", err)
+	}
+	defer serveStore.Close()
+	if got := serveStore.SplitReaderVersionOnDisk(); got != store.SplitV3ReaderVersion {
+		t.Fatalf("initial split version = %d, want %d", got, store.SplitV3ReaderVersion)
+	}
+
+	serveStore.Lock()
+	migRep, err := serveStore.MigrateToSplit(store.SplitMigrateOptions{})
+	serveStore.Unlock()
+	if err != nil {
+		t.Fatalf("MigrateToSplit(v3->v5): %v", err)
+	}
+	if !migRep.Migrated || serveStore.SplitReaderVersionOnDisk() != store.SplitReaderVersion {
+		t.Fatalf("unexpected v3->v5 upgrade result: rep=%+v ver=%d", migRep, serveStore.SplitReaderVersionOnDisk())
+	}
+
+	// Do NOT restart or reopen: assert immediate post-upgrade lossless lazy reads in the same process.
+	stLazy := serveStore.S
+	if !stLazy.HasLazyEvidence() {
+		t.Fatal("expected HasLazyEvidence() == true immediately after v3->v5 hot upgrade")
+	}
+	for _, id := range multiIDs {
+		el := stLazy.Entries[id]
+		if el == nil {
+			t.Fatalf("missing entry %s after hot upgrade", id)
+		}
+		if !stLazy.IsEvidenceLazy(el) || len(stLazy.EntryResidentEvidence(el)) != 1 {
+			t.Fatalf("entry %s not dehydrated after hot upgrade (lazy=%v resident=%d)", id, stLazy.IsEvidenceLazy(el), len(stLazy.EntryResidentEvidence(el)))
+		}
+		gotBytes := mustJSONBytes(t, "upgrade-ev-"+id, stLazy.EntryEvidence(el))
+		if !bytes.Equal(gotBytes, eagerEvByID[id]) {
+			t.Fatalf("EntryEvidence(%s) diverged after v3->v5 hot upgrade:\neager=%s\nlazy =%s", id, string(eagerEvByID[id]), string(gotBytes))
+		}
+	}
+
+	// Assert PrefetchEvidenceTransient returns complete multi-row evidence immediately after upgrade.
+	rel := stLazy.AcquireEvidenceTransient()
+	stLazy.PrefetchEvidenceTransient(multiIDs)
+	for _, id := range multiIDs {
+		gotBytes := mustJSONBytes(t, "upgrade-prefetch-"+id, stLazy.EntryEvidence(stLazy.Entries[id]))
+		if !bytes.Equal(gotBytes, eagerEvByID[id]) {
+			rel()
+			t.Fatalf("PrefetchEvidenceTransient(%s) diverged after hot upgrade", id)
+		}
+	}
+	rel()
+
+	// Immediately run overview.RefreshWithOptions on the same upgraded process: must be byte-identical to eager mode.
+	for _, appMode := range []string{overview.ApplicabilityMergeOff, overview.ApplicabilityMergeOn} {
+		ovL := cloneOverviewState(t, baseOV)
+		chL := overview.RefreshWithOptions(stLazy, ovL, now, overview.RefreshOptions{ApplicabilityMerge: appMode})
+		if chL != eagerChByMode[appMode] {
+			t.Fatalf("post-upgrade overview.RefreshWithOptions(%s) changed mismatch: lazy=%v eager=%v", appMode, chL, eagerChByMode[appMode])
+		}
+		gotOV := mustJSONBytes(t, "upgrade-ov-"+appMode, ovL)
+		if !bytes.Equal(gotOV, eagerOVByMode[appMode]) {
+			t.Fatalf("post-upgrade overview.RefreshWithOptions(%s) byte mismatch:\neager=%s\nlazy =%s",
+				appMode, string(eagerOVByMode[appMode]), string(gotOV))
+		}
+		for _, pid := range []string{"ov:contract01", "ov:principle1", "ov:workflow01", "ov:profile001"} {
+			if p := ovL.Patterns[pid]; p == nil || !p.Used() {
+				t.Fatalf("post-upgrade overview(%s) pattern %s unexpectedly demoted: %+v", appMode, pid, p)
+			}
+		}
+	}
+
+	// Immediately call MutateEntry + Save on an externalized entry: must hydrate cleanly and never trip save block.
+	serveStore.Lock()
+	mut := serveStore.MutateEntry("ent-hard-rule-1")
+	if mut == nil || len(mut.Evidence) != 4 {
+		serveStore.Unlock()
+		t.Fatalf("post-upgrade MutateEntry(ent-hard-rule-1) got %d evidence rows, want 4", len(mut.Evidence))
+	}
+	mut.Text = "Always run isolated unit verification before proposing a release merge (updated)"
+	err1 := serveStore.Save()
+	err2 := serveStore.Save()
+	serveStore.Unlock()
+	if err1 != nil || err2 != nil {
+		t.Fatalf("post-upgrade MutateEntry+Save failed (possible hydrateErr latch): err1=%v err2=%v", err1, err2)
+	}
+}

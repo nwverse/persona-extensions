@@ -1452,7 +1452,6 @@ func (s *Store) CompactState(asOf string, dry bool) (_ *CompactStateReport, retE
 	for _, id := range SelectCold(st, asOf, keep).Cold {
 		maySleep[id] = true
 	}
-	var coldEntries []*entry.Entry
 	var dropEntryIDs []string
 	dropEntrySet := map[string]bool{}
 	for id, e := range st.Entries {
@@ -1463,7 +1462,6 @@ func (s *Store) CompactState(asOf string, dry bool) (_ *CompactStateReport, retE
 			continue
 		}
 		if e.Status == entry.Retired || e.MergedInto != "" || e.ValidTo != "" {
-			coldEntries = append(coldEntries, e)
 			dropEntryIDs = append(dropEntryIDs, id)
 			dropEntrySet[id] = true
 			rep.ColdEntriesArchived++
@@ -1503,6 +1501,22 @@ func (s *Store) CompactState(asOf string, dry bool) (_ *CompactStateReport, retE
 	rep.LiveEntriesAfter = rep.LiveEntriesBefore
 	if dry {
 		return rep, nil
+	}
+
+	// Hydrate any lazy retired entries before archiving to cold-entries.jsonl so truncated
+	// evidence, unloaded MemberSummary, or slimmed cold fields are never persisted to the archive.
+	var coldEntries []*entry.Entry
+	if len(dropEntryIDs) > 0 {
+		coldEntries = make([]*entry.Entry, 0, len(dropEntryIDs))
+		for _, id := range dropEntryIDs {
+			s.HydrateEntryFullLocked(id)
+			if s.hydrateErr != nil {
+				return nil, fmt.Errorf("archive cold entry %s: %w", id, s.hydrateErr)
+			}
+			if e := st.Entries[id]; e != nil {
+				coldEntries = append(coldEntries, e)
+			}
+		}
 	}
 
 	if err := os.MkdirAll(s.archiveDir(), 0o700); err != nil {
@@ -1646,6 +1660,7 @@ func (s *Store) CompactState(asOf string, dry bool) (_ *CompactStateReport, retE
 	}
 	for _, id := range dropEntryIDs {
 		delete(st.Entries, id)
+		s.deleteEntryLazyKeysLocked(id)
 	}
 	for _, id := range quoteEntryIDs {
 		e := s.MutateEntry(id)
