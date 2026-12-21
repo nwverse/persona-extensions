@@ -1,5 +1,11 @@
 # Persona Extensions
 
+> [!IMPORTANT]
+> **Source development has moved to [`nwverse/persona/extensions`](https://github.com/nwverse/persona/tree/main/extensions)** (merged with full git history in [nwverse/persona#37924](https://github.com/nwverse/persona/pull/37924)).
+>
+> - Please open all new extension PRs and issues in **[`nwverse/persona`](https://github.com/nwverse/persona)** under top-level `extensions/<id>/`.
+> - This repository now serves as the **read-only signed marketplace catalog distribution repo** (`persona-extensions.json` + `ghcr.io/nwverse/persona-extensions/<id>`) so existing Persona Hubs continue working with zero breaking changes.
+
 [简体中文](README.zh-CN.md)
 
 Public extensions for Persona: connect data sources, add assistant tools and skills, and contribute views rendered by the apps. This repository is also an extension market, using one embedded-signature catalog and digest-pinned OCI packages on GHCR. The initial catalog conversion retains frozen cleaned Release references until the authorized cutover bootstrap and anonymous public gate complete; it does not publish packages by itself.

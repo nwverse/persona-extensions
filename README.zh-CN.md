@@ -1,5 +1,11 @@
 # Persona Extensions
 
+> [!IMPORTANT]
+> **扩展源码开发已迁移至主仓 [`nwverse/persona/extensions`](https://github.com/nwverse/persona/tree/main/extensions)**（已保留完整 git 历史合入 [nwverse/persona#37924](https://github.com/nwverse/persona/pull/37924)）。
+>
+> - 后续新增扩展、修复 Bug 或提 Issue，请统一提交到主仓 **[`nwverse/persona`](https://github.com/nwverse/persona)** 的顶层 `extensions/<id>/` 目录。
+> - 本仓库现仅保留作为**只读签名扩展市场索引分发仓**（继续托管签名后的 `persona-extensions.json` 与 `ghcr.io/nwverse/persona-extensions/<id>` OCI 制品），确保所有存量 Persona Hub 零中断升级。
+
 [English](README.md)
 
 Persona 的公开扩展：接入数据源，为助手添加工具和技能，并贡献由各端 App 渲染的界面。本仓库也是一个扩展市场，使用单文件嵌入签名目录，以及 GHCR 上按摘要固定的 OCI 安装包。初始目录格式转换暂时保留清洗后冻结的 Release 引用，直到获批的切换引导发布和匿名公开校验完成；格式转换本身不发布安装包。
