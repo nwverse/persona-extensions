@@ -423,6 +423,9 @@ func (s *Store) writeSnapshotSaveMuLocked(p *SaveSnapshot) error {
 	p.committed = true
 	s.lastSavedSeq = p.seq
 	s.stateSaveCount.Add(1)
+	if fi, serr := os.Stat(path); serr == nil {
+		s.stateFileBytes.Store(fi.Size())
+	}
 	if p.split != nil {
 		p.split.ev.finishCommit()
 		p.split.hot.finishCommit()

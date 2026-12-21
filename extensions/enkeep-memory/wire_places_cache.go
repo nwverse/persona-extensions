@@ -1168,6 +1168,10 @@ func (a *app) pauseWirePlacesForDrain() {
 		return
 	}
 	a.wirePlaces.mu.Lock()
+	if !a.isDraining() && !a.closing.Load() {
+		a.wirePlaces.mu.Unlock()
+		return
+	}
 	a.wirePlaces.dirty = false
 	a.wirePlaces.needKB = false
 	a.wirePlaces.needConvs = false

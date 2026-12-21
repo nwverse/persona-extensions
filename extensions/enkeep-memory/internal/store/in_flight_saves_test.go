@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -105,9 +106,47 @@ func TestStoreInFlightSavesAndSplitSwapping(t *testing.T) {
 		t.Fatalf("InFlightSaves after CommitTxn = %d, want 0", got)
 	}
 
-	// 5. MigrateToSplit returns InFlightSaves and SplitSwapping cleanly to zero.
-	if _, err := st.MigrateToSplit(SplitMigrateOptions{}); err != nil {
+	// 5. MigrateToSplit observes SplitSwapping==true && InFlightSaves>0 inside the atomic swap
+	// on both rollback and commit paths, and returns both cleanly to zero afterwards.
+	errInjectedSwap := errors.New("injected swap failure")
+	var (
+		sawSwapOnAbort     bool
+		sawInFlightOnAbort int32
+	)
+	if _, err := st.MigrateToSplit(SplitMigrateOptions{
+		InsideSwapHook: func() error {
+			sawSwapOnAbort = st.SplitSwapping()
+			sawInFlightOnAbort = st.InFlightSaves()
+			return errInjectedSwap
+		},
+	}); !errors.Is(err, errInjectedSwap) {
+		t.Fatalf("MigrateToSplit(abort) err = %v, want %v", err, errInjectedSwap)
+	}
+	if !sawSwapOnAbort || sawInFlightOnAbort <= 0 {
+		t.Fatalf("inside swap abort: SplitSwapping=%v InFlightSaves=%d, want true and >0", sawSwapOnAbort, sawInFlightOnAbort)
+	}
+	if got := st.InFlightSaves(); got != 0 {
+		t.Fatalf("InFlightSaves after aborted MigrateToSplit = %d, want 0", got)
+	}
+	if st.SplitSwapping() {
+		t.Fatal("SplitSwapping after aborted MigrateToSplit = true, want false")
+	}
+
+	var (
+		sawSwapOnCommit     bool
+		sawInFlightOnCommit int32
+	)
+	if _, err := st.MigrateToSplit(SplitMigrateOptions{
+		InsideSwapHook: func() error {
+			sawSwapOnCommit = st.SplitSwapping()
+			sawInFlightOnCommit = st.InFlightSaves()
+			return nil
+		},
+	}); err != nil {
 		t.Fatalf("MigrateToSplit: %v", err)
+	}
+	if !sawSwapOnCommit || sawInFlightOnCommit <= 0 {
+		t.Fatalf("inside swap commit: SplitSwapping=%v InFlightSaves=%d, want true and >0", sawSwapOnCommit, sawInFlightOnCommit)
 	}
 	if got := st.InFlightSaves(); got != 0 {
 		t.Fatalf("InFlightSaves after MigrateToSplit = %d, want 0", got)
@@ -115,6 +154,18 @@ func TestStoreInFlightSavesAndSplitSwapping(t *testing.T) {
 	if st.SplitSwapping() {
 		t.Fatal("SplitSwapping after MigrateToSplit = true, want false")
 	}
+	if cached, actual := st.CachedStateFileBytes(), st.StateFileBytes(); cached <= 0 || cached != actual {
+		t.Fatalf("CachedStateFileBytes after MigrateToSplit = %d, actual = %d, want >0 and equal", cached, actual)
+	}
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatalf("reopen after MigrateToSplit: %v", err)
+	}
+	if cached, actual := reopened.CachedStateFileBytes(), reopened.StateFileBytes(); cached <= 0 || cached != actual {
+		reopened.Close()
+		t.Fatalf("reopened CachedStateFileBytes = %d, actual = %d, want >0 and equal", cached, actual)
+	}
+	reopened.Close()
 
 	// 6. Cold-tier retierLocked observed via ColdRetierHook.
 	t.Setenv("ENKEEP_COLD_TIER", "force")

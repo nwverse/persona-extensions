@@ -177,6 +177,7 @@ type app struct {
 	rbJobsExecMu           sync.Mutex         // serializes rulebook-jobs pending directory execution
 	rbJobsClosed           bool               // set by Close() before waiting on rbJobsWG
 	rbJobsCtx              context.Context    // parent lifecycle ctx saved for restarting after drain resume
+	rbJobsGen              uint64             // monotonic generation guarding worker exit cleanup of rbJobsCancel
 	rbJobsCancel           context.CancelFunc // cancels active rulebook-jobs polling goroutine
 	rbJobsWG               sync.WaitGroup     // tracks active rulebook-jobs polling goroutine
 	rbJobsInterval         time.Duration      // defaults to rulebookJobPollInterval (5s); overridable in tests
@@ -240,9 +241,12 @@ type app struct {
 	// Shutdown coordination for active background curation passes (daily/weekly/backfill/synth/overview).
 	closeOnce       sync.Once
 	closing         atomic.Bool        // lock-free mirror of runClosed for status/resume probes
-	runClosed       bool               // protected by a.mu; rejects new passes once Close begins
-	runCancel       context.CancelFunc // protected by a.mu; cancels active pass started by start()
-	runWG           sync.WaitGroup     // tracks active pass goroutine started by start()
+	runClosed       bool                          // protected by a.mu; rejects new passes once Close begins
+	runGen          uint64                        // protected by a.mu; guards exit cleanup of runCancel & activeRunKind
+	runCancel       context.CancelFunc            // protected by a.mu; cancels active pass started by start()
+	tickGen         uint64                        // protected by a.mu; tracks active tick() executions
+	tickCancels     map[uint64]context.CancelFunc // protected by a.mu; cancels in-flight tick() Hub RPCs on drain/close
+	runWG           sync.WaitGroup                // tracks active pass goroutine started by start()
 	bootMu          sync.Mutex         // protects startup one-shot goroutine tracking & cancellation
 	bootClosed      bool
 	bootCancel      context.CancelFunc
@@ -567,6 +571,13 @@ func (a *app) Close() {
 		a.closing.Store(true)
 		cancelRun := a.runCancel
 		a.runCancel = nil
+		var tickCancels []context.CancelFunc
+		for k, fn := range a.tickCancels {
+			if fn != nil {
+				tickCancels = append(tickCancels, fn)
+			}
+			delete(a.tickCancels, k)
+		}
 		a.mu.Unlock()
 
 		a.drain.mu.Lock()
@@ -576,6 +587,9 @@ func (a *app) Close() {
 
 		if cancelRun != nil {
 			cancelRun()
+		}
+		for _, fn := range tickCancels {
+			fn()
 		}
 		a.cancelFast()
 
@@ -749,6 +763,10 @@ func (a *app) cancelStateSplitMigration() {
 		return
 	}
 	a.splitMigMu.Lock()
+	if !a.isDraining() && !a.closing.Load() {
+		a.splitMigMu.Unlock()
+		return
+	}
 	cancel := a.splitMigCancel
 	a.splitMigCancel = nil
 	a.splitMigMu.Unlock()
@@ -1025,6 +1043,10 @@ func (a *app) cancelFast() {
 		return
 	}
 	a.mu.Lock()
+	if !a.isDraining() && !a.closing.Load() {
+		a.mu.Unlock()
+		return
+	}
 	cancel := a.fastCancel
 	a.mu.Unlock()
 	if cancel != nil {
@@ -1370,9 +1392,34 @@ func (a *app) ensurePostWeeklyHooks() {
 
 func (a *app) tick(ctx context.Context) {
 	c := a.c
-	if c == nil || a.backgroundPaused() || a.isDraining() || a.closing.Load() {
+	if c == nil || a.backgroundPaused() {
 		return
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a.mu.Lock()
+	if a.runClosed || a.draining || a.isDraining() || a.closing.Load() {
+		a.mu.Unlock()
+		return
+	}
+	tickCtx, tickCancel := context.WithCancel(ctx)
+	a.tickGen++
+	myTickGen := a.tickGen
+	if a.tickCancels == nil {
+		a.tickCancels = map[uint64]context.CancelFunc{}
+	}
+	a.tickCancels[myTickGen] = tickCancel
+	a.drain.activeTick.Add(1)
+	a.mu.Unlock()
+	defer func() {
+		tickCancel()
+		a.mu.Lock()
+		delete(a.tickCancels, myTickGen)
+		a.mu.Unlock()
+		a.drain.activeTick.Add(-1)
+	}()
+
 	nowFn := c.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -1384,6 +1431,9 @@ func (a *app) tick(ctx context.Context) {
 	if _, wait := a.modelWaitNonBlocking(nowFn()); wait {
 		return
 	}
+	if a.isDraining() || a.closing.Load() || tickCtx.Err() != nil {
+		return
+	}
 	a.mu.Lock()
 	firstTick := !a.firstTickDone
 	if firstTick {
@@ -1391,13 +1441,16 @@ func (a *app) tick(ctx context.Context) {
 	}
 	draining := a.draining
 	a.mu.Unlock()
+	if draining || a.isDraining() || a.closing.Load() || tickCtx.Err() != nil {
+		return
+	}
 	startupYield := firstTick && a.startupDailyShouldYield(now, yesterday)
 	a.retryAfterPause()
 	// Fast-Path runs lock-free via LiveDelta / fast-seen.json and MUST NOT be blocked by Daily/Weekly/Backfill.
 	if every := time.Duration(c.Config().FastMinutes) * time.Minute; every > 0 {
 		a.mu.Lock()
 		due := false
-		if !draining && !a.draining && !a.runClosed {
+		if !draining && !a.draining && !a.isDraining() && !a.runClosed {
 			due = nowFn().Sub(a.lastFast) >= every
 			if due {
 				a.lastFast = nowFn()
@@ -1420,10 +1473,19 @@ func (a *app) tick(ctx context.Context) {
 	if a.runningNow() != "" {
 		return
 	}
-	a.releaseProfiles(ctx)
+	if a.isDraining() || a.closing.Load() || tickCtx.Err() != nil {
+		return
+	}
+	a.releaseProfiles(tickCtx)
+	if a.isDraining() || a.closing.Load() || tickCtx.Err() != nil {
+		return
+	}
 	// The first-run replay of the history (4.1) goes first, a day at a time, oldest first; a day that failed is
 	// tried again on the next start.
 	c.TryStartBackfill(now.Format("2006-01-02"))
+	if a.isDraining() || a.closing.Load() || tickCtx.Err() != nil {
+		return
+	}
 	if next := a.backfillNext(); next != "" && !a.attempted("backfill@"+next) {
 		a.startPass(ctx, "backfill", next)
 		return
@@ -1468,13 +1530,22 @@ func (a *app) tick(ctx context.Context) {
 			return
 		}
 	}
+	if a.isDraining() || a.closing.Load() || tickCtx.Err() != nil {
+		return
+	}
 	// The weekly report to the user, once the week's pass has run (weekly_report.go): not held back by reruns either.
-	if err := a.weeklyTick(ctx, time.Now()); err != nil {
+	if err := a.weeklyTick(tickCtx, time.Now()); err != nil {
 		log.Printf("enkeep-memory: weekly report: %v", err)
+	}
+	if a.isDraining() || a.closing.Load() || tickCtx.Err() != nil {
+		return
 	}
 	// Merge any enkeep_rerun requests persisted while a previous pass held the lock before choosing the next day
 	// (so force-queued days jump ahead before the next normal day starts).
 	a.applyReruns()
+	if a.isDraining() || a.closing.Load() || tickCtx.Err() != nil {
+		return
+	}
 	// rerun_range: only completed local days are rerun, one at a time with the current daily prompt. An early daily
 	// must not suppress the formal pass after the day ends. Each day runs only once per prompt.
 	// The days asked for by the enkeep_rerun tool (State.RerunQueue) run the same way.
@@ -1514,6 +1585,9 @@ func (a *app) tick(ctx context.Context) {
 		return
 	}
 	if len(days) > 0 && a.reran(days[len(days)-1]) && a.synthAfterDaily(days[len(days)-1]) {
+		if a.isDraining() || a.closing.Load() || tickCtx.Err() != nil {
+			return
+		}
 		a.pruneRerunQueue()
 	}
 }
@@ -1522,6 +1596,9 @@ func (a *app) tick(ctx context.Context) {
 // digested and filed (the synth after the last one ran). Their markers in State.Reruns stay, so asking for them
 // again still skips them; enkeep_rerun_status then lists only rerun_range's days and what is still waiting.
 func (a *app) pruneRerunQueue() {
+	if a.isDraining() || a.closing.Load() {
+		return
+	}
 	if a.c.DailyInFlight() {
 		return // pruned on a later tick, once the daily pass committed
 	}
@@ -1538,15 +1615,18 @@ func (a *app) pruneRerunQueue() {
 		return
 	}
 	a.c.St.Lock()
-	if a.c.DailyInFlight() {
+	if a.c.DailyInFlight() || a.isDraining() || a.closing.Load() {
 		a.c.St.Unlock()
-		return // a daily pass began meanwhile: pruned on a later tick
+		return // a daily pass or drain began meanwhile: pruned on a later tick
 	}
 	a.c.St.S.RerunQueue = slices.DeleteFunc(a.c.St.S.RerunQueue, func(d string) bool { return slices.Contains(done, d) })
 	if err := a.c.St.Save(); err != nil {
 		log.Printf("enkeep-memory: rerun queue: %v", err)
 	}
 	a.c.St.Unlock()
+	if a.isDraining() || a.closing.Load() {
+		return
+	}
 	// Days were read again: every entry's status is settled again as of today, counting only the days really
 	// read (resettle after the reruns, not only at the end of the batch, so the long
 	// backfill never leaves entries dormant on days still waiting); what enkeep_resettle applies. Idempotent.
@@ -1886,6 +1966,8 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 		return false
 	}
 	runCtx, runCancel := context.WithCancel(ctx)
+	a.runGen++
+	myGen := a.runGen
 	a.running = kind + " " + period
 	a.runCancel = runCancel
 	a.runWG.Add(1)
@@ -1925,14 +2007,16 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 	log.Printf("enkeep-memory: %s %s starts (prompt=%s ruleset=%s)", kind, period, prompt, schema.Ruleset)
 	go func() {
 		defer func() {
-			a.drain.activeRunKind.Store(int32(drainRunNone))
 			a.drain.activeRun.Add(-1)
 			a.runWG.Done()
 		}()
 		defer func() {
 			runCancel()
 			a.mu.Lock()
-			a.runCancel = nil
+			if a.runGen == myGen {
+				a.runCancel = nil
+				a.drain.activeRunKind.Store(int32(drainRunNone))
+			}
 			a.mu.Unlock()
 		}()
 		var err error
@@ -2335,6 +2419,37 @@ func (a *app) flushPendingDirtyRecordings() {
 	}
 }
 
+// resumePendingShownAndDirtyAfterDrain restarts deferred shown-proposal and dirty-recording
+// flush workers after a drain resume if items were queued while draining.
+func (a *app) resumePendingShownAndDirtyAfterDrain() {
+	if a == nil || a.readOnly || a.c == nil || a.c.St == nil || a.closing.Load() {
+		return
+	}
+	var startShown, startDirty bool
+	a.mu.Lock()
+	if !a.runClosed && !a.isDraining() && a.running == "" {
+		if len(a.pendingShown) > 0 && !a.flushingShown {
+			a.flushingShown = true
+			a.shownWG.Add(1)
+			a.drain.activeShown.Add(1)
+			startShown = true
+		}
+		if len(a.pendingDirtyRecordings) > 0 && !a.flushingDirty {
+			a.flushingDirty = true
+			a.dirtyWG.Add(1)
+			a.drain.activeDirty.Add(1)
+			startDirty = true
+		}
+	}
+	a.mu.Unlock()
+	if startShown {
+		go a.flushPendingShown()
+	}
+	if startDirty {
+		go a.flushPendingDirtyRecordings()
+	}
+}
+
 // badge clears the sidebar count. The redesign stopped advertising the raw pending
 // total (hundreds of items created cleanup anxiety); the home page shows only the small
 // high-impact set. Clearing an empty string also removes a badge written by an older
@@ -2353,6 +2468,8 @@ func (a *app) event(ctx context.Context, method string, params json.RawMessage) 
 	case "extension.drain":
 		// Deprecated compatibility delegate for legacy callers that still invoke event("extension.drain").
 		// New hosts call the top-level "drain" RPC routed to Program.Drain (handleDrain).
+		// Compatibility boundaries: timeout_ms > 2000 is capped at the bounded 2s initial wait window
+		// (matching Program.Drain's non-blocking poll contract), and timeout_ms < 0 returns invalid_params.
 		log.Printf("enkeep-memory: deprecated event extension.drain invoked; delegating to top-level drain controller")
 		var p struct {
 			Resume    bool   `json:"resume"`
@@ -2631,13 +2748,19 @@ func (a *app) migrate(ctx context.Context) {
 // releaseProfiles asks the hub whether it takes person profiles (at most once a day, only while a card waits;
 // curate.TryCheckProfileCapability writes nothing to anyone) and lets the waiting cards through when it does.
 func (a *app) releaseProfiles(ctx context.Context) {
+	if a.isDraining() || a.closing.Load() || ctx.Err() != nil {
+		return
+	}
 	a.c.TryCheckProfileCapability(ctx)
+	if a.isDraining() || a.closing.Load() || ctx.Err() != nil {
+		return
+	}
 	if a.c.DailyInFlight() || !a.c.St.TryLock() {
 		return // a run holds the state: the next tick
 	}
 	defer a.c.St.Unlock()
-	if a.c.DailyInFlight() {
-		return // a daily pass's transaction keeps the state off the disk: the next tick
+	if a.c.DailyInFlight() || a.isDraining() || a.closing.Load() || ctx.Err() != nil {
+		return // a daily pass or drain began meanwhile: the next tick
 	}
 	if a.c.ReleaseProfiles() > 0 {
 		if err := a.c.St.Save(); err != nil {

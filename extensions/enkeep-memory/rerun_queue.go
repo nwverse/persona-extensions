@@ -167,8 +167,14 @@ func (a *app) queueRerun(from, to, today string, force bool) (string, error) {
 // a.c.St.Lock(), so concurrent enkeep_rerun calls never block. rerunsApplyMu keeps a second applyReruns from reading
 // and trimming the same queue prefix while the first one has the store lock released for its save.
 func (a *app) applyReruns() {
+	if a.isDraining() || a.closing.Load() {
+		return
+	}
 	a.rerunsApplyMu.Lock()
 	defer a.rerunsApplyMu.Unlock()
+	if a.isDraining() || a.closing.Load() {
+		return
+	}
 	a.rerunsMu.Lock()
 	hasPending := len(a.readReruns()) > 0
 	a.rerunsMu.Unlock()
@@ -177,8 +183,8 @@ func (a *app) applyReruns() {
 	}
 	a.c.St.Lock()
 	defer a.c.St.Unlock()
-	if a.c.DailyInFlight() {
-		return // the daily pass's commit has not happened yet: the queue file keeps the requests for the next tick
+	if a.c.DailyInFlight() || a.isDraining() || a.closing.Load() {
+		return // the daily pass's commit has not happened yet or drain started: the queue file keeps the requests for the next tick
 	}
 	for {
 		a.rerunsMu.Lock()

@@ -126,3 +126,46 @@ func TestWeeklyCardsCancelNoErrorAndPersistsCheckpointAndGuardsRetier(t *testing
 	}
 	c.St.Lock() // match cardCurator cleanup convention
 }
+
+// TestWeeklyCardsSingleCallTimeoutDoesNotAbortRun verifies that a single adapter-level
+// context.DeadlineExceeded while the parent run ctx is still live counts as a card error
+// rather than aborting the entire Weekly pass.
+func TestWeeklyCardsSingleCallTimeoutDoesNotAbortRun(t *testing.T) {
+	c := cardCurator(t)
+	c.St.S.Contacts[pB] = &entry.Contact{
+		Person: pB,
+		Name:   "Contact Bravo",
+		Ties:   map[string]int{people.TieDM: 3},
+		Score:  8,
+		First:  "2026-11-01",
+		Last:   "2026-11-05",
+	}
+	cardAct(c, pA, entry.PartFact, "role", "role-alpha", "chats/g1", "2026-11-02", pA, false)
+	cardAct(c, pB, entry.PartFact, "role", "role-bravo", "chats/g2", "2026-11-03", pB, false)
+	if err := c.St.Save(); err != nil {
+		t.Fatalf("Save seed: %v", err)
+	}
+	c.St.Unlock()
+
+	m := &blockingWeeklyCardModel{
+		onCard2: func(context.Context) error {
+			return context.DeadlineExceeded
+		},
+	}
+	c.Model = m
+
+	run, err := c.RunWeekly(context.Background(), "2026-W45", false)
+	if err != nil {
+		t.Fatalf("RunWeekly with single-call timeout err = %v, want nil", err)
+	}
+	if run == nil {
+		t.Fatal("RunWeekly returned nil run")
+	}
+	if run.Counts["cards_people"] != 1 {
+		t.Fatalf("cards_people = %d, want 1", run.Counts["cards_people"])
+	}
+	if run.Counts["cards_errors"] != 1 {
+		t.Fatalf("cards_errors = %d, want 1", run.Counts["cards_errors"])
+	}
+	c.St.Lock() // match cardCurator cleanup convention
+}

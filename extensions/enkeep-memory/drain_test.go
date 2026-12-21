@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"regexp"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
@@ -911,6 +913,576 @@ func TestDrainDetailSanitization(t *testing.T) {
 	a.Close()
 	sClosed, _ := a.handleDrain(context.Background(), wire.DrainParams{Action: wire.DrainActionStatus})
 	checkDetail("closing", sClosed.Detail)
+}
+
+// TestDrainResumeConcurrentTransitionSerialization verifies that concurrent drain and
+// resume calls serialize cleanly through drain.transMu and subsystem lock re-checks so an older
+// drain call can never leave deltaDrainPaused=true or cancel newly resumed workers after resume.
+func TestDrainResumeConcurrentTransitionSerialization(t *testing.T) {
+	a, st := toolApp(t)
+	defer a.Close()
+
+	a.rbJobsInterval = 20 * time.Millisecond
+	parentCtx, parentCancel := context.WithCancel(context.Background())
+	defer parentCancel()
+	a.startRulebookJobWorker(parentCtx)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 25; j++ {
+				_, _ = a.handleDrain(context.Background(), wire.DrainParams{
+					Action:    wire.DrainActionDrain,
+					TimeoutMS: 5,
+					Reason:    "cutover",
+				})
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 25; j++ {
+				_, _ = a.handleDrain(context.Background(), wire.DrainParams{
+					Action: wire.DrainActionResume,
+				})
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Final resume must leave every subsystem cleanly unpaused and running.
+	res, err := a.handleDrain(context.Background(), wire.DrainParams{Action: wire.DrainActionResume})
+	if err != nil || !res.Resumed {
+		t.Fatalf("final resume = %+v, %v", res, err)
+	}
+	if a.isDraining() {
+		t.Fatal("app still draining after final resume")
+	}
+	a.mu.Lock()
+	legacyDraining := a.draining
+	a.mu.Unlock()
+	if legacyDraining {
+		t.Fatal("legacy a.draining still true after final resume")
+	}
+
+	// Defense-in-depth: invoking subsystem pause/cancel helpers while active must be strict no-ops.
+	a.pauseLiveDeltaForDrain()
+	a.cancelRulebookJobsForDrain()
+	a.pausePublishForDrain()
+	a.pauseForgetForDrain()
+	a.pauseIdleReclaimForDrain()
+	a.pauseWirePlacesForDrain()
+	a.cancelRun()
+	a.cancelFast()
+	a.cancelTick()
+	a.cancelHistory()
+	a.cancelStateSplitMigration()
+	a.cancelBoot()
+
+	a.deltaDrainMu.Lock()
+	deltaPaused := a.deltaDrainPaused
+	a.deltaDrainMu.Unlock()
+	if deltaPaused {
+		t.Fatal("deltaDrainPaused became true while extension is active")
+	}
+	a.rbJobsMu.Lock()
+	rbCancelNil := a.rbJobsCancel == nil
+	a.rbJobsMu.Unlock()
+	if rbCancelNil {
+		t.Fatal("rbJobsCancel cleared while extension is active")
+	}
+
+	// Verify LiveDelta drains cleanly after concurrent churn.
+	entryID := "e-ld-serialize"
+	st.Lock()
+	st.S.Entries[entryID] = &entry.Entry{
+		ID: entryID, Facet: entry.Interaction, Grain: entry.Action,
+		Type: "rule", Text: "Synthetic serialize rule", Status: entry.Stable,
+		First: "2026-12-01", Last: "2026-12-01", Count: 2,
+	}
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+	a.c.Publish()
+	if _, _, err := st.LiveDelta().Append(store.LiveDeltaEvent{
+		Kind:      store.LiveDeltaMarkWrong,
+		At:        "2026-12-02T00:00:00Z",
+		Day:       "2026-12-02",
+		TargetIDs: []string{entryID},
+		MarkedBy:  "user",
+		Reason:    "synthetic serialize check",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.scheduleLiveDeltaDrain()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if rem, _ := st.LiveDelta().PendingUpTo(); len(rem) == 0 {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("LiveDelta did not drain after concurrent drain/resume + final resume")
+}
+
+// TestDrainWorkerGenerationPreventsStaleCancelClobber verifies that exiting old workers
+// (rulebookJobs and start/startTrial) cannot clobber a newer generation's cancel handle or
+// activeRunKind after a rapid drain -> resume cycle.
+func TestDrainWorkerGenerationPreventsStaleCancelClobber(t *testing.T) {
+	t.Run("rulebook_jobs", func(t *testing.T) {
+		a, _ := toolApp(t)
+		defer a.Close()
+
+		a.rbJobsInterval = 10 * time.Millisecond
+		parentCtx, parentCancel := context.WithCancel(context.Background())
+		defer parentCancel()
+
+		// Hold rbJobsExecMu so gen 1 blocks inside processRulebookJobsOnce when drain cancels it.
+		a.rbJobsExecMu.Lock()
+		a.startRulebookJobWorker(parentCtx)
+
+		// Give gen 1 a moment to enter processRulebookJobsOnce and block on rbJobsExecMu.
+		time.Sleep(35 * time.Millisecond)
+
+		// Drain clears rbJobsCancel and cancels gen 1's wctx, but gen 1 is still blocked on rbJobsExecMu.
+		dr, err := a.handleDrain(context.Background(), wire.DrainParams{
+			Action:    wire.DrainActionDrain,
+			TimeoutMS: 20,
+			Reason:    "cutover",
+		})
+		if err != nil {
+			a.rbJobsExecMu.Unlock()
+			t.Fatalf("drain1: %v", err)
+		}
+		if dr.SafeToCutover {
+			a.rbJobsExecMu.Unlock()
+			t.Fatalf("expected SafeToCutover=false while gen 1 blocked, got %+v", dr)
+		}
+
+		// Resume spawns gen 2 while gen 1 has NOT yet executed its exit defer.
+		if _, err := a.handleDrain(context.Background(), wire.DrainParams{Action: wire.DrainActionResume}); err != nil {
+			a.rbJobsExecMu.Unlock()
+			t.Fatalf("resume: %v", err)
+		}
+		a.rbJobsMu.Lock()
+		gen2 := a.rbJobsGen
+		hasCancel2 := a.rbJobsCancel != nil
+		a.rbJobsMu.Unlock()
+		if gen2 < 2 || !hasCancel2 {
+			a.rbJobsExecMu.Unlock()
+			t.Fatalf("expected gen2 >= 2 with non-nil cancel, got gen=%d hasCancel=%v", gen2, hasCancel2)
+		}
+
+		// Unblock gen 1 so its exit defer runs after gen 2 is registered.
+		a.rbJobsExecMu.Unlock()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if a.drain.activeRBJobs.Load() == 1 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if got := a.drain.activeRBJobs.Load(); got != 1 {
+			t.Fatalf("activeRBJobs after gen 1 exit = %d, want 1 (gen 2 alive)", got)
+		}
+
+		// Gen 2's cancel handle must still be intact; a second drain must cancel gen 2 and converge.
+		a.rbJobsMu.Lock()
+		stillHasCancel2 := a.rbJobsCancel != nil
+		a.rbJobsMu.Unlock()
+		if !stillHasCancel2 {
+			t.Fatal("gen 1 exit defer clobbered gen 2 rbJobsCancel")
+		}
+		dr2, err := a.handleDrain(context.Background(), wire.DrainParams{
+			Action:    wire.DrainActionDrain,
+			TimeoutMS: 2000,
+			Reason:    "cutover",
+		})
+		if err != nil || !dr2.Drained || !dr2.SafeToCutover {
+			t.Fatalf("drain2 = %+v, %v; want drained+safe", dr2, err)
+		}
+	})
+
+	t.Run("start_run_generation", func(t *testing.T) {
+		a, st := toolApp(t)
+		defer a.Close()
+
+		pA := "person:synth-gen"
+		st.Lock()
+		st.S.Contacts[pA] = &entry.Contact{
+			Person: pA,
+			Name:   "Contact Gen",
+			Ties:   map[string]int{people.TieDM: 3},
+			Score:  9,
+			First:  "2026-11-01",
+			Last:   "2026-11-05",
+		}
+		st.S.Entries["act-gen-1"] = &entry.Entry{
+			ID:     "act-gen-1",
+			Facet:  entry.People,
+			Grain:  entry.Action,
+			Person: pA,
+			Part:   entry.PartFact,
+			Type:   "role",
+			Text:   "Synthetic generation test lead",
+			Status: entry.Stable,
+			First:  "2026-11-02",
+			Last:   "2026-11-02",
+			Count:  1,
+		}
+		if err := st.Save(); err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		st.Unlock()
+		a.c.Publish()
+
+		bm := &blockingDrainModel{entered: make(chan struct{}), step: "cards"}
+		a.c.Model = bm
+		a.c.Cards = curate.PeopleCards{}
+		a.c.Live = &curate.Live{}
+
+		// Start gen 1 (daily, completes rapidly) and immediately start gen 2 (weekly, blocks in cards)
+		// as soon as finishRun clears a.running, racing gen 1's exit defer against gen 2's registration.
+		if !a.start(context.Background(), "daily", "2026-11-08") {
+			t.Fatal("failed to start gen 1 pass")
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		started2 := false
+		for time.Now().Before(deadline) {
+			if a.start(context.Background(), "weekly", "2026-W45") {
+				started2 = true
+				break
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		if !started2 {
+			t.Fatal("failed to start gen 2 pass")
+		}
+		select {
+		case <-bm.entered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("gen 2 pass did not reach cards model call")
+		}
+
+		// Ensure gen 1 has fully exited; gen 2's runCancel and activeRunKind must remain intact.
+		time.Sleep(30 * time.Millisecond)
+		a.mu.Lock()
+		hasRunCancel := a.runCancel != nil
+		curGen := a.runGen
+		a.mu.Unlock()
+		if !hasRunCancel || curGen < 2 {
+			t.Fatalf("gen 1 exit defer clobbered gen 2 state: hasRunCancel=%v runGen=%d", hasRunCancel, curGen)
+		}
+		if got := drainRunKind(a.drain.activeRunKind.Load()); got != drainRunWeekly {
+			t.Fatalf("activeRunKind = %v, want drainRunWeekly", got)
+		}
+
+		dr, err := a.handleDrain(context.Background(), wire.DrainParams{
+			Action:    wire.DrainActionDrain,
+			TimeoutMS: 2000,
+			Reason:    "cutover",
+		})
+		if err != nil || !dr.Drained || !dr.SafeToCutover {
+			t.Fatalf("drain after gen 2 = %+v, %v; want drained+safe", dr, err)
+		}
+	})
+}
+
+// TestDrainLiveDeltaWorkerRecoversFromClosedPauseChAfterResume verifies that when drain
+// closes deltaPauseCh and resume immediately clears deltaDrainPaused while the worker is still
+// active (deltaDrainActive=true), the worker refreshes pauseCh or hands off cleanly so pending
+// live-delta events are never stranded.
+func TestDrainLiveDeltaWorkerRecoversFromClosedPauseChAfterResume(t *testing.T) {
+	a, st := toolApp(t)
+	defer a.Close()
+
+	entryID := "e-ld-pause-recover"
+	st.Lock()
+	st.S.Entries[entryID] = &entry.Entry{
+		ID: entryID, Facet: entry.Interaction, Grain: entry.Action,
+		Type: "rule", Text: "Synthetic pause-recover live-delta rule", Status: entry.Stable,
+		First: "2026-12-01", Last: "2026-12-01", Count: 2,
+	}
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	a.c.Publish()
+
+	// Keep store locked while scheduling the worker so it spins in the select loop with deltaDrainActive=true.
+	if _, _, err := st.LiveDelta().Append(store.LiveDeltaEvent{
+		Kind:      store.LiveDeltaMarkWrong,
+		At:        "2026-12-02T00:00:00Z",
+		Day:       "2026-12-02",
+		TargetIDs: []string{entryID},
+		MarkedBy:  "user",
+		Reason:    "synthetic pause-recover test",
+	}); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	a.scheduleLiveDeltaDrain()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && a.drain.activeDelta.Load() == 0 {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if a.drain.activeDelta.Load() == 0 {
+		st.Unlock()
+		t.Fatal("LiveDelta worker did not start")
+	}
+
+	// Repeat fast drain->resume pulses while the primary lock is held to exercise the
+	// closed-pauseCh + deltaDrainActive=true interleaving deterministically.
+	for i := 0; i < 8; i++ {
+		_, _ = a.handleDrain(context.Background(), wire.DrainParams{
+			Action:    wire.DrainActionDrain,
+			TimeoutMS: 0,
+			Reason:    "cutover",
+		})
+		_, _ = a.handleDrain(context.Background(), wire.DrainParams{
+			Action: wire.DrainActionResume,
+		})
+	}
+	st.Unlock()
+
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		rem, _ := st.LiveDelta().PendingUpTo()
+		if len(rem) == 0 && a.drain.activeDelta.Load() == 0 {
+			st.Lock()
+			e := st.S.Entries[entryID]
+			status := ""
+			if e != nil {
+				status = e.Status
+			}
+			st.Unlock()
+			if status != entry.Wrong {
+				t.Fatalf("entry status after resume drain = %q, want %q", status, entry.Wrong)
+			}
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("LiveDelta worker wedged after rapid drain->resume; pending event never drained")
+}
+
+type drainBlockingProfileProber struct {
+	kbsrc.Source
+	entered     chan struct{}
+	canceled    chan struct{}
+	allowReturn chan struct{}
+	enteredOnce sync.Once
+	cancelOnce  sync.Once
+}
+
+func (p *drainBlockingProfileProber) UpdateProfile(context.Context, string, *kbsrc.PersonProfile) (json.RawMessage, []kbsrc.IgnoredField, error) {
+	return nil, nil, nil
+}
+
+func (p *drainBlockingProfileProber) ReadProfile(context.Context, string) (*kbsrc.PersonProfile, error) {
+	return nil, nil
+}
+
+func (p *drainBlockingProfileProber) ProbeProfile(ctx context.Context, _ string) (bool, error) {
+	p.enteredOnce.Do(func() { close(p.entered) })
+	<-ctx.Done()
+	p.cancelOnce.Do(func() { close(p.canceled) })
+	<-p.allowReturn
+	// Return ok=true deliberately so releaseProfiles would write to disk if it failed
+	// to re-check isDraining() / ctx.Err() after the Hub RPC returned.
+	return true, nil
+}
+
+// TestDrainInFlightTickBlocksCutoverAndCancelsRPC verifies that an in-flight tick()
+// blocked inside a Hub RPC keeps SafeToCutover=false (with active=tick), has its context
+// canceled by drain, never writes to the store after drain starts, and converges cleanly.
+func TestDrainInFlightTickBlocksCutoverAndCancelsRPC(t *testing.T) {
+	a, st := toolApp(t)
+	defer a.Close()
+
+	// Disable fast cadence and schedule windows so tick() focuses strictly on releaseProfiles.
+	cfg := a.cfg()
+	cfg.FastMinutes = 0
+	cfg.DailyAt = "23:59"
+	cfg.WeeklyAt = "23:59"
+	a.c.Cfg = cfg
+
+	chRaw, err := json.Marshal(curate.Change{
+		Update: &wire.KBUpdateParams{Kind: "people", ID: "p-synth-tick"},
+		Profile: &kbsrc.PersonProfile{
+			Facts: []kbsrc.ProfileItem{{Text: "synthetic role", Sources: []string{"user"}}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Lock()
+	st.S.Proposals = append(st.S.Proposals, &store.Proposal{
+		ID:      "K-0001",
+		Kind:    "person_card",
+		Risk:    "low",
+		Title:   "Synthetic blocked person card",
+		Target:  "people/p-synth-tick",
+		Change:  chRaw,
+		Key:     "k-synth-tick",
+		Status:  "blocked",
+		Created: "2026-11-08",
+	})
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+	savesBefore := st.StateSaveCount()
+
+	prober := &drainBlockingProfileProber{
+		Source:      a.c.Src,
+		entered:     make(chan struct{}),
+		canceled:    make(chan struct{}),
+		allowReturn: make(chan struct{}),
+	}
+	a.c.Src = prober
+
+	tickDone := make(chan struct{})
+	go func() {
+		defer close(tickDone)
+		a.tick(context.Background())
+	}()
+
+	select {
+	case <-prober.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("tick() did not enter ProbeProfile RPC")
+	}
+
+	// Drain must cancel tickCtx while keeping SafeToCutover=false until tick() exits.
+	dr, err := a.handleDrain(context.Background(), wire.DrainParams{
+		Action:    wire.DrainActionDrain,
+		TimeoutMS: 60,
+		Reason:    "cutover",
+	})
+	if err != nil {
+		close(prober.allowReturn)
+		t.Fatalf("handleDrain: %v", err)
+	}
+	if dr.SafeToCutover {
+		close(prober.allowReturn)
+		t.Fatalf("SafeToCutover = true while tick() still in flight: %+v", dr)
+	}
+	if !strings.Contains(dr.Detail, "tick") {
+		close(prober.allowReturn)
+		t.Fatalf("drain detail = %q, want active tick token", dr.Detail)
+	}
+	select {
+	case <-prober.canceled:
+	case <-time.After(2 * time.Second):
+		close(prober.allowReturn)
+		t.Fatal("beginDrain did not cancel in-flight tick() context")
+	}
+
+	// Allow RPC to return; tick() must unwind without saving state.
+	close(prober.allowReturn)
+	select {
+	case <-tickDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("tick() did not exit after RPC unblocked")
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	var final wire.DrainResult
+	for time.Now().Before(deadline) {
+		final, err = a.handleDrain(context.Background(), wire.DrainParams{Action: wire.DrainActionStatus})
+		if err != nil {
+			t.Fatalf("status poll: %v", err)
+		}
+		if final.Drained && final.SafeToCutover {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !final.Drained || !final.SafeToCutover {
+		t.Fatalf("final status after tick exit = %+v, want drained+safe", final)
+	}
+	if got := st.StateSaveCount(); got != savesBefore {
+		t.Fatalf("StateSaveCount changed during/after drain: got %d, want %d (zero late writes)", got, savesBefore)
+	}
+}
+
+// TestDrainTimeoutOverflowClampAndResumePendingFlushes verifies:
+//   - huge TimeoutMS (math.MaxInt) is clamped safely in integer ms without overflowing to a negative duration;
+//   - pendingShown queued during drain is flushed promptly after action="resume".
+func TestDrainTimeoutOverflowClampAndResumePendingFlushes(t *testing.T) {
+	a, st := toolApp(t)
+	defer a.Close()
+
+	// Hold activeBoot=1 for 40ms and pass TimeoutMS=math.MaxInt; without integer clamping,
+	// time.Duration(math.MaxInt)*time.Millisecond overflows negative and returns immediately not-drained.
+	a.drain.activeBoot.Add(1)
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		a.drain.activeBoot.Add(-1)
+	}()
+	start := time.Now()
+	dr, err := a.handleDrain(context.Background(), wire.DrainParams{
+		Action:    wire.DrainActionDrain,
+		TimeoutMS: math.MaxInt,
+		Reason:    "cutover",
+	})
+	elapsed := time.Since(start)
+	if err != nil || !dr.Drained || !dr.SafeToCutover {
+		t.Fatalf("drain(TimeoutMS=math.MaxInt) = %+v, %v (elapsed=%s); want drained+safe", dr, err, elapsed)
+	}
+	if elapsed < 30*time.Millisecond {
+		t.Fatalf("drain(TimeoutMS=math.MaxInt) returned in %s (<30ms), indicating timer overflow", elapsed)
+	}
+
+	// Queue a pendingShown proposal ID while drained, then resume and verify it flushes cleanly.
+	st.Lock()
+	st.S.Proposals = append(st.S.Proposals, &store.Proposal{
+		ID:      "K-0099",
+		Kind:    "pin_fact",
+		Risk:    "low",
+		Title:   "Synthetic pending shown proposal",
+		Status:  "pending",
+		Created: "2026-11-08",
+	})
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+
+	a.mu.Lock()
+	a.pendingShown = map[string]struct{}{"K-0099": {}}
+	a.mu.Unlock()
+
+	if _, err := a.handleDrain(context.Background(), wire.DrainParams{Action: wire.DrainActionResume}); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		st.Lock()
+		shown := ""
+		for _, p := range st.S.Proposals {
+			if p.ID == "K-0099" {
+				shown = p.Shown
+				break
+			}
+		}
+		st.Unlock()
+		if shown != "" {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("pendingShown was not flushed after drain resume")
 }
 
 var _ io.Closer = (*store.Store)(nil)

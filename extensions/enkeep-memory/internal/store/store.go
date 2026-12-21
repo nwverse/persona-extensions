@@ -792,8 +792,11 @@ type Store struct {
 	splitOn                 atomic.Bool
 	// inFlightSaves and splitSwapping expose lock-free write-critical-section probes for
 	// graceful extension drain status polling without ever acquiring mu or saveMu.
-	inFlightSaves atomic.Int32
-	splitSwapping atomic.Bool
+	// stateFileBytes caches the last observed on-disk byte size of state.json so
+	// drain status probes perform zero disk syscalls.
+	inFlightSaves  atomic.Int32
+	splitSwapping  atomic.Bool
+	stateFileBytes atomic.Int64
 	// stagedKBCache is the daily pass's project-cache update, consumed once by the Stage 5 ledger write.
 	// Guarded by saveMu, like split.
 	stagedKBCache *KBProjectsCache
@@ -957,9 +960,13 @@ func (s *Store) loadStateLocked() error {
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		s.S = &State{Version: Version}
+		s.stateFileBytes.Store(0)
 	case err != nil:
 		return err
 	default:
+		if fi, serr := f.Stat(); serr == nil {
+			s.stateFileBytes.Store(fi.Size())
+		}
 		s.S = &State{}
 		br := bufio.NewReaderSize(f, stateStreamBufSize)
 		decErr := decodeStateStream(br, s.S)
@@ -1448,9 +1455,22 @@ func (s *Store) StateFileBytes() int64 {
 	}
 	fi, err := os.Stat(filepath.Join(s.Dir, "state.json"))
 	if err != nil {
+		s.stateFileBytes.Store(0)
 		return 0
 	}
-	return fi.Size()
+	sz := fi.Size()
+	s.stateFileBytes.Store(sz)
+	return sz
+}
+
+// CachedStateFileBytes returns the last observed byte size of state.json without acquiring
+// any lock or performing disk syscalls (0 if absent/unknown). Updated on open, reload, save,
+// split migration, and rehydrate.
+func (s *Store) CachedStateFileBytes() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.stateFileBytes.Load()
 }
 
 // WriteJSONAtomic streams v as JSON into a temporary file, flushes, fsyncs, and atomically renames over path.

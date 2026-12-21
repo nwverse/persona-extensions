@@ -92,7 +92,10 @@ const (
 // epoch ordering.
 //
 // Lock ordering discipline:
-//   - mu is a leaf lock protecting only transition metadata (reason, startedAt,
+//   - transMu serializes drain/resume state transitions and their subsystem cancel/pause/resume
+//     side effects (outermost drain lock; never acquired by action="status", runDrainConvergeMonitor,
+//     or any subsystem worker).
+//   - mu is a strict leaf lock protecting only transition metadata (reason, startedAt,
 //     closed, convergeActive, convergeEpoch, convergeCh).
 //   - Never acquire a.mu, st.Lock(), st.saveMu, histMu, pubMu, or wait on any
 //     WaitGroup while holding drainController.mu.
@@ -105,6 +108,7 @@ type drainController struct {
 	inFlightWrites   atomic.Int32
 	activeRun        atomic.Int32
 	activeRunKind    atomic.Int32 // drainRunKind enum (fixed vocabulary, never free text)
+	activeTick       atomic.Int32
 	activeFast       atomic.Int32
 	activeHist       atomic.Int32
 	activePub        atomic.Int32
@@ -118,6 +122,10 @@ type drainController struct {
 	activeWirePlaces atomic.Int32
 	activeBoot       atomic.Int32
 	histFlushing     atomic.Bool
+
+	// transMu serializes beginDrain and handleDrainResume side effects so an older
+	// drain call cannot overwrite or cancel subsystem state after a newer resume.
+	transMu sync.Mutex
 
 	mu             sync.Mutex
 	closed         bool
@@ -282,6 +290,10 @@ func (a *app) activeWorkerSnapshot() (tokens []string, total int32) {
 		total += n
 		tokens = append(tokens, "boot")
 	}
+	if n := a.drain.activeTick.Load(); n > 0 {
+		total += n
+		tokens = append(tokens, "tick")
+	}
 	return tokens, total
 }
 
@@ -402,7 +414,12 @@ func (a *app) handleDrainStart(ctx context.Context, req wire.DrainParams) (wire.
 
 	wait := drainDefaultWaitWindow
 	if req.TimeoutMS > 0 {
-		reqWait := time.Duration(req.TimeoutMS) * time.Millisecond
+		maxWaitMS := int(drainMaxInitialWait / time.Millisecond)
+		ms := req.TimeoutMS
+		if ms > maxWaitMS {
+			ms = maxWaitMS
+		}
+		reqWait := time.Duration(ms) * time.Millisecond
 		if reqWait < wait {
 			wait = reqWait
 		}
@@ -432,6 +449,9 @@ func (a *app) handleDrainStart(ctx context.Context, req wire.DrainParams) (wire.
 // computations, pauses timers/workers without permanently closing them, and ensures a decoupled
 // convergence monitor goroutine is running for the current epoch.
 func (a *app) beginDrain(reason string) <-chan struct{} {
+	a.drain.transMu.Lock()
+	defer a.drain.transMu.Unlock()
+
 	var (
 		ep           uint64
 		waitCh       chan struct{}
@@ -467,22 +487,25 @@ func (a *app) beginDrain(reason string) <-chan struct{} {
 	}
 	a.drain.mu.Unlock()
 
-	a.syncDrainingFlag()
+	if a.drain.epoch.Load() == ep && a.isDraining() {
+		a.syncDrainingFlag()
 
-	// Cancel all interruptible background computations immediately (outside drain.mu).
-	a.cancelRun()
-	a.cancelFast()
-	a.cancelHistory()
-	a.cancelRulebookJobsForDrain()
-	a.cancelStateSplitMigration()
-	a.cancelBoot()
+		// Cancel all interruptible background computations immediately (outside drain.mu).
+		a.cancelRun()
+		a.cancelFast()
+		a.cancelTick()
+		a.cancelHistory()
+		a.cancelRulebookJobsForDrain()
+		a.cancelStateSplitMigration()
+		a.cancelBoot()
 
-	// Pause timers and resumable background workers without permanently closing channels/flags.
-	a.pausePublishForDrain()
-	a.pauseForgetForDrain()
-	a.pauseIdleReclaimForDrain()
-	a.pauseLiveDeltaForDrain()
-	a.pauseWirePlacesForDrain()
+		// Pause timers and resumable background workers without permanently closing channels/flags.
+		a.pausePublishForDrain()
+		a.pauseForgetForDrain()
+		a.pauseIdleReclaimForDrain()
+		a.pauseLiveDeltaForDrain()
+		a.pauseWirePlacesForDrain()
+	}
 
 	if startMonitor {
 		go a.runDrainConvergeMonitor(ep, waitCh)
@@ -564,6 +587,9 @@ func (a *app) runDrainConvergeMonitor(ep uint64, doneCh chan struct{}) {
 }
 
 func (a *app) handleDrainResume() (wire.DrainResult, error) {
+	a.drain.transMu.Lock()
+	defer a.drain.transMu.Unlock()
+
 	a.drain.mu.Lock()
 	if a.drain.closed || a.closing.Load() {
 		a.drain.mu.Unlock()
@@ -588,6 +614,7 @@ func (a *app) handleDrainResume() (wire.DrainResult, error) {
 	a.resumePublishAfterDrain()
 	a.resumeForgetAfterDrain()
 	a.resumeRulebookJobsAfterDrain()
+	a.resumePendingShownAndDirtyAfterDrain()
 	a.wakeSchedule()
 
 	return wire.DrainResult{
@@ -603,10 +630,36 @@ func (a *app) cancelRun() {
 		return
 	}
 	a.mu.Lock()
+	if !a.isDraining() && !a.closing.Load() {
+		a.mu.Unlock()
+		return
+	}
 	cancel := a.runCancel
 	a.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+}
+
+func (a *app) cancelTick() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	if !a.isDraining() && !a.closing.Load() {
+		a.mu.Unlock()
+		return
+	}
+	var cancels []context.CancelFunc
+	for k, fn := range a.tickCancels {
+		if fn != nil {
+			cancels = append(cancels, fn)
+		}
+		delete(a.tickCancels, k)
+	}
+	a.mu.Unlock()
+	for _, fn := range cancels {
+		fn()
 	}
 }
 
@@ -615,6 +668,10 @@ func (a *app) cancelBoot() {
 		return
 	}
 	a.bootMu.Lock()
+	if !a.isDraining() && !a.closing.Load() {
+		a.bootMu.Unlock()
+		return
+	}
 	cancel := a.bootCancel
 	a.bootCancel = nil
 	a.bootMu.Unlock()
@@ -638,6 +695,10 @@ func (a *app) pausePublishForDrain() {
 		return
 	}
 	a.pubMu.Lock()
+	if !a.isDraining() && !a.closing.Load() {
+		a.pubMu.Unlock()
+		return
+	}
 	if a.pubTimer != nil {
 		a.pubTimer.Stop()
 		a.pubTimer = nil
@@ -675,6 +736,10 @@ func (a *app) pauseForgetForDrain() {
 		return
 	}
 	a.forgetMu.Lock()
+	if !a.isDraining() && !a.closing.Load() {
+		a.forgetMu.Unlock()
+		return
+	}
 	if a.forgetTimer != nil {
 		a.forgetTimer.Stop()
 		a.forgetTimer = nil
@@ -704,6 +769,10 @@ func (a *app) pauseIdleReclaimForDrain() {
 		return
 	}
 	a.idleReclaimMu.Lock()
+	if !a.isDraining() && !a.closing.Load() {
+		a.idleReclaimMu.Unlock()
+		return
+	}
 	if a.idleReclaimTimer != nil {
 		a.idleReclaimTimer.Stop()
 		a.idleReclaimTimer = nil
@@ -716,6 +785,10 @@ func (a *app) cancelRulebookJobsForDrain() {
 		return
 	}
 	a.rbJobsMu.Lock()
+	if !a.isDraining() && !a.closing.Load() {
+		a.rbJobsMu.Unlock()
+		return
+	}
 	cancel := a.rbJobsCancel
 	a.rbJobsCancel = nil
 	a.rbJobsMu.Unlock()

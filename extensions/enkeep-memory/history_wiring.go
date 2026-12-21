@@ -415,6 +415,10 @@ func (a *app) cancelHistory() {
 		return
 	}
 	a.histMu.Lock()
+	if !a.isDraining() && !a.closing.Load() {
+		a.histMu.Unlock()
+		return
+	}
 	cancel := a.histCancel
 	a.histCancel = nil
 	a.histMu.Unlock()

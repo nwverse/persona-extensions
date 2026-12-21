@@ -75,6 +75,8 @@ func (a *app) startTrial(ctx context.Context, day string) bool {
 		return false
 	}
 	runCtx, runCancel := context.WithCancel(ctx)
+	a.runGen++
+	myGen := a.runGen
 	a.running = "trial " + day
 	a.runCancel = runCancel
 	a.runWG.Add(1)
@@ -85,9 +87,11 @@ func (a *app) startTrial(ctx context.Context, day string) bool {
 		defer func() {
 			runCancel()
 			a.mu.Lock()
-			a.runCancel = nil
+			if a.runGen == myGen {
+				a.runCancel = nil
+				a.drain.activeRunKind.Store(int32(drainRunNone))
+			}
 			a.mu.Unlock()
-			a.drain.activeRunKind.Store(int32(drainRunNone))
 			a.drain.activeRun.Add(-1)
 			a.runWG.Done()
 		}()

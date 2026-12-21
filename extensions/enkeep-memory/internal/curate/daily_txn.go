@@ -34,7 +34,7 @@ func (c *Curator) DailyDrainEstimateMS() int64 {
 	if c.dailyCommitting.Load() {
 		var stateBytes int64
 		if c.St != nil {
-			stateBytes = c.St.StateFileBytes()
+			stateBytes = c.St.CachedStateFileBytes()
 		}
 		return dailyDrainBudget.Milliseconds() + stateBytes*1000/(64<<20)
 	}

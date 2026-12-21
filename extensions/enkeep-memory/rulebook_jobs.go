@@ -208,6 +208,8 @@ func (a *app) startRulebookJobWorker(ctx context.Context) {
 		return
 	}
 	wctx, cancel := context.WithCancel(ctx)
+	a.rbJobsGen++
+	myGen := a.rbJobsGen
 	a.rbJobsCancel = cancel
 	interval := a.rbJobsInterval
 	if interval <= 0 {
@@ -221,7 +223,7 @@ func (a *app) startRulebookJobWorker(ctx context.Context) {
 		defer func() {
 			cancel()
 			a.rbJobsMu.Lock()
-			if a.rbJobsCancel != nil {
+			if a.rbJobsGen == myGen {
 				a.rbJobsCancel = nil
 			}
 			a.rbJobsMu.Unlock()

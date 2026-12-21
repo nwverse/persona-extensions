@@ -2196,10 +2196,12 @@ func dirtyOrEmpty(m map[string]string) map[string]string {
 type SplitMigrateOptions struct {
 	// Context, when non-nil, cancels an in-flight migration cleanly before state.json is replaced.
 	Context context.Context
-	// AfterSidecarsHook and BeforeSwapHook (tests only) run after the sidecars and the manifest are written, and
-	// after the verified core is written but before it replaces state.json; an error aborts the migration there.
+	// AfterSidecarsHook, BeforeSwapHook, and InsideSwapHook (tests only) run after the sidecars
+	// and manifest are written, right before the atomic swap section, and inside the uninterruptible
+	// swap section right before replacing state.json; an error aborts the migration there.
 	AfterSidecarsHook func() error
 	BeforeSwapHook    func() error
+	InsideSwapHook    func() error
 }
 
 // SplitMigrateReport is what a migration did, in counts, hashes and sizes only.
@@ -2608,6 +2610,11 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 		s.inFlightSaves.Add(-1)
 		s.splitSwapping.Store(false)
 	}()
+	if o.InsideSwapHook != nil {
+		if err := o.InsideSwapHook(); err != nil {
+			return abort(err)
+		}
+	}
 	if upgrading {
 		if err := backupSplitPrevManifest(s.Dir); err != nil {
 			return abort(fmt.Errorf("state split: backup previous manifest: %w", err))
@@ -2717,6 +2724,7 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 	}
 	if fi, err := os.Stat(statePath); err == nil {
 		rep.StateBytesAfter = fi.Size()
+		s.stateFileBytes.Store(fi.Size())
 	}
 	rep.Migrated = true
 	rep.Fingerprint = baseline
@@ -3138,6 +3146,7 @@ func RehydrateSplitWithOptions(dir string, opts SplitRehydrateOptions) (*SplitRe
 	rep.MinReaderVersion = single.MinReaderVersion
 	if fi, err := os.Stat(statePath); err == nil {
 		rep.StateBytesAfter = fi.Size()
+		st.stateFileBytes.Store(fi.Size())
 	}
 	if err := removeSplitFiles(dir); err != nil {
 		return rep, fmt.Errorf("state rehydrate: remove the split files: %w", err)
@@ -3319,6 +3328,7 @@ func rehydrateToSplitVersionLocked(
 	rep.MinReaderVersion = target
 	if fi, err := os.Stat(statePath); err == nil {
 		rep.StateBytesAfter = fi.Size()
+		st.stateFileBytes.Store(fi.Size())
 	}
 	return rep, nil
 }
