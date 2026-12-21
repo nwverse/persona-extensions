@@ -61,11 +61,10 @@ func TestInitialRoutesTable(t *testing.T) {
 	}
 }
 
-// TestReviewRouteNeonMediumToSolMax pins the 2026-12-17 review-route correction:
-// code review starts on native AGY Neon Medium (alias neon_medium) and the
-// second quality failure hands off to Sol Max. Seed must never stand in for
-// Neon Medium, so a preset still projecting the old seed/sol_max pair keeps.
-func TestReviewRouteNeonMediumToSolMax(t *testing.T) {
+// TestReviewRouteNeonMediumToAstra pins the post-ADE route contract: code
+// review starts on native AGY Neon Medium and hands off to Astra. A legacy
+// sol_max whitelist remains accepted only for old Hub snapshots.
+func TestReviewRouteNeonMediumToAstra(t *testing.T) {
 	t.Run("initial review prefers neon_medium", func(t *testing.T) {
 		req := baseReq()
 		req.TaskType = TypeReview
@@ -84,7 +83,7 @@ func TestReviewRouteNeonMediumToSolMax(t *testing.T) {
 			t.Fatalf("review without neon_medium must keep route_not_allowed, got %+v", got)
 		}
 	})
-	t.Run("second quality failure escalates neon_medium to sol_max", func(t *testing.T) {
+	t.Run("second quality failure escalates neon_medium to astra", func(t *testing.T) {
 		req := baseReq()
 		req.Phase = PhaseExecution
 		req.Signal = SignalQuality
@@ -94,11 +93,26 @@ func TestReviewRouteNeonMediumToSolMax(t *testing.T) {
 		req.TriggerID = "review-event-1"
 		req.FailureID = "review-defect-1"
 		got := Decide(req)
-		if got.Action != ActionHandoff || got.Route != RouteSolMax || got.Reason != ReasonQualityEscalateSecond {
-			t.Fatalf("review second failure = %+v, want handoff sol_max", got)
+		if got.Action != ActionHandoff || got.Route != RouteAstra || got.Reason != ReasonQualityEscalateSecond {
+			t.Fatalf("review second failure = %+v, want handoff astra", got)
 		}
 	})
-	t.Run("second quality failure fails closed when sol_max absent", func(t *testing.T) {
+	t.Run("legacy sol_max whitelist remains compatible", func(t *testing.T) {
+		req := baseReq()
+		req.Phase = PhaseExecution
+		req.Signal = SignalQuality
+		req.TaskType = TypeReview
+		req.CurrentRoute = RouteNeonMedium
+		req.AllowedRoutes = []string{RouteNeonMedium, RouteSolMax}
+		req.QualityFailures = intPtr(2)
+		req.TriggerID = "review-event-legacy"
+		req.FailureID = "review-defect-legacy"
+		got := Decide(req)
+		if got.Action != ActionHandoff || got.Route != RouteSolMax || got.Reason != ReasonQualityEscalateSecond {
+			t.Fatalf("legacy review handoff = %+v, want handoff sol_max", got)
+		}
+	})
+	t.Run("second quality failure fails closed when astra absent", func(t *testing.T) {
 		req := baseReq()
 		req.Phase = PhaseExecution
 		req.Signal = SignalQuality
@@ -110,7 +124,7 @@ func TestReviewRouteNeonMediumToSolMax(t *testing.T) {
 		req.FailureID = "review-defect-2"
 		got := Decide(req)
 		if got.Action != ActionKeep || got.Reason != ReasonNextRouteNotAllowed {
-			t.Fatalf("review handoff without sol_max must keep next_route_not_allowed, got %+v", got)
+			t.Fatalf("review handoff without astra must keep next_route_not_allowed, got %+v", got)
 		}
 	})
 }
@@ -247,14 +261,14 @@ func TestQualityFailureCountRules(t *testing.T) {
 			t.Fatalf("first failure must retry without route, got %+v", got)
 		}
 	})
-	t.Run("second failure escalates seed to sol_max", func(t *testing.T) {
+	t.Run("second failure escalates seed to astra", func(t *testing.T) {
 		req := identity(baseReq())
 		req.TaskType = TypeDevelopment
 		req.CurrentRoute = RouteSeed
 		req.QualityFailures = intPtr(2)
 		got := Decide(req)
-		if got.Action != ActionHandoff || got.Route != RouteSolMax || got.Reason != ReasonQualityEscalateSecond {
-			t.Fatalf("second failure must handoff to sol_max, got %+v", got)
+		if got.Action != ActionHandoff || got.Route != RouteAstra || got.Reason != ReasonQualityEscalateSecond {
+			t.Fatalf("second failure must handoff to astra, got %+v", got)
 		}
 	})
 	t.Run("second architecture failure escalates neon_xhigh to astra", func(t *testing.T) {
@@ -363,10 +377,10 @@ func TestQualityWhitelistFailClosed(t *testing.T) {
 		}
 	})
 	t.Run("whitelist containing next tier hands off", func(t *testing.T) {
-		req := qualityTwo([]string{RouteSeed, RouteSolMax})
+		req := qualityTwo([]string{RouteSeed, RouteAstra})
 		got := Decide(req)
-		if got.Action != ActionHandoff || got.Route != RouteSolMax || got.Reason != ReasonQualityEscalateSecond {
-			t.Fatalf("valid whitelist must hand off to sol_max, got %+v", got)
+		if got.Action != ActionHandoff || got.Route != RouteAstra || got.Reason != ReasonQualityEscalateSecond {
+			t.Fatalf("valid whitelist must hand off to astra, got %+v", got)
 		}
 	})
 	t.Run("architecture empty whitelist keeps", func(t *testing.T) {
@@ -521,7 +535,7 @@ func TestStallDoesNotTouchQualityCounter(t *testing.T) {
 	q.FailureID = "f2"
 	q.QualityFailures = intPtr(2)
 	qGot := Decide(q)
-	if qGot.Action != ActionHandoff || qGot.Route != RouteSolMax {
+	if qGot.Action != ActionHandoff || qGot.Route != RouteAstra {
 		t.Fatalf("quality second failure must still handoff, got %+v", qGot)
 	}
 }
@@ -558,7 +572,7 @@ func TestMixedTaskRejudgedPerPhase(t *testing.T) {
 		t.Fatalf("frontend first route = %s", got.Route)
 	}
 
-	// Phase 2: quality second failure on the frontend stage -> sol_max.
+	// Phase 2: quality second failure on the frontend stage -> astra.
 	rework := baseReq()
 	rework.Phase = PhaseExecution
 	rework.TaskType = TypeFrontend
@@ -567,12 +581,12 @@ func TestMixedTaskRejudgedPerPhase(t *testing.T) {
 	rework.QualityFailures = intPtr(2)
 	rework.TriggerID = "e2"
 	rework.FailureID = "f2"
-	if got := Decide(rework); got.Action != ActionHandoff || got.Route != RouteSolMax {
+	if got := Decide(rework); got.Action != ActionHandoff || got.Route != RouteAstra {
 		t.Fatalf("frontend rework = %+v", got)
 	}
 
 	// Phase 3: a new visual deliverable in a later stage is re-declared and
-	// must not inherit seed/sol_max from the frontend stage.
+	// must not inherit seed/astra from the frontend stage.
 	visual := baseReq()
 	visual.Phase = PhaseInitial
 	visual.TaskType = TypeVisual

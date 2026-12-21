@@ -192,7 +192,7 @@ func TestMCPConfirmedStallAlwaysKeeps(t *testing.T) {
 // the actual MCP entry: 1 retry, 2 handoff to the next route, missing count
 // keeps; stall lockdown must not alter these.
 func TestMCPQualityRulesUnchangedByStallLockdown(t *testing.T) {
-	allowed := []string{"seed", "sol_max"}
+	allowed := []string{"seed", "astra"}
 
 	one := callDecide(t, map[string]any{
 		"schema_version": 1, "action_key": "k1", "phase": "execution",
@@ -210,7 +210,7 @@ func TestMCPQualityRulesUnchangedByStallLockdown(t *testing.T) {
 		"current_route": "seed", "quality_failures": 2,
 		"trigger_id": "e2", "failure_id": "f2",
 	})
-	if r := decodeText(t, two); r.Action != policy.ActionHandoff || r.Route != policy.RouteSolMax {
+	if r := decodeText(t, two); r.Action != policy.ActionHandoff || r.Route != policy.RouteAstra {
 		t.Fatalf("quality 2 = %+v", r)
 	}
 
@@ -227,7 +227,7 @@ func TestMCPQualityRulesUnchangedByStallLockdown(t *testing.T) {
 
 // TestMCPQualityEmptyWhitelistFailsClosed is the direct MCP assertion for
 // review P1: a second quality failure with an omitted allowed_routes must not
-// emit a handoff to sol_max. The contract's first-failure retry changes no
+// emit a handoff to astra. The contract's first-failure retry changes no
 // route and must still succeed with an empty/omitted whitelist.
 func TestMCPQualityEmptyWhitelistFailsClosed(t *testing.T) {
 	for _, allowed := range []any{nil, []string{}} {

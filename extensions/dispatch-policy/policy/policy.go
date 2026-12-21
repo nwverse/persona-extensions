@@ -158,10 +158,10 @@ type Response struct {
 var routeChain = map[string][]string{
 	TypeArchitecture: {RouteNeonXHigh, RouteAstra},
 	TypeComplexPlan:  {RouteNeonXHigh, RouteAstra},
-	TypePlan:         {RouteSeed, RouteSolMax},
-	TypeDevelopment:  {RouteSeed, RouteSolMax},
-	TypeFrontend:     {RouteSeed, RouteSolMax},
-	TypeReview:       {RouteNeonMedium, RouteSolMax},
+	TypePlan:         {RouteSeed, RouteAstra},
+	TypeDevelopment:  {RouteSeed, RouteAstra},
+	TypeFrontend:     {RouteSeed, RouteAstra},
+	TypeReview:       {RouteNeonMedium, RouteAstra},
 	TypeVisual:       {RouteNeonHigh, RouteOpus55},
 	TypeDiagnose:     {RouteSeed, RouteNeonHigh},
 }
@@ -425,6 +425,12 @@ func nextRoute(req Request) (string, string) {
 		return "", ReasonNoAllowedRoutes
 	}
 	if !allowed(req.AllowedRoutes, next) {
+		// Before the ADE retirement, Hub snapshots used sol_max as the second
+		// alias. Accept that alias only when it is explicitly present in the
+		// request whitelist. New requests continue to prefer astra.
+		if next == RouteAstra && allowed(req.AllowedRoutes, RouteSolMax) {
+			return RouteSolMax, ""
+		}
 		return "", ReasonNextRouteNotAllowed
 	}
 	return next, ""
