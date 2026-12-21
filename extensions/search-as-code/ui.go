@@ -54,6 +54,8 @@ type draw struct {
 	fleet *fleet // nil: no other computers
 	ctx   context.Context
 	vec   *vectorIndex // nil: vectors off
+	// background starts an implicit search without making the synchronous render wait for it.
+	background func(SearchProgram) *ExecutionResult
 }
 
 func (p *page) clean() {
@@ -107,23 +109,32 @@ func (a *app) drawer(ctx context.Context, st *State, r *ext.UIRequest) draw {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return draw{st: st, now: a.now(), loc: loc, fleet: f, ctx: ctx, vec: a.vec.index()}
+	d := draw{st: st, now: a.now(), loc: loc, fleet: f, ctx: ctx, vec: a.vec.index()}
+	d.background = func(prog SearchProgram) *ExecutionResult {
+		return a.startBackgroundScan(st, prog)
+	}
+	return d
 }
 
 func (d draw) activeExecution(p page) *ExecutionResult {
-	scope := cmp.Or(p.Scope, d.st.DefaultScope, "conversation")
-	if !isValidScope(scope) {
-		scope = "conversation"
-	}
 	if d.st.LastRun != nil && p.Query == d.st.LastRun.Program.Query &&
 		(p.Scope == "" || p.Scope == d.st.LastRun.Program.Scope) &&
 		(p.RecipeID == "" || p.RecipeID == d.st.LastRun.Program.RecipeID) {
 		return d.st.LastRun
 	}
-	in := CompileInput{
-		Query: p.Query,
-		Scope: scope,
+	prog := d.pageProgram(p)
+	if d.background != nil {
+		return d.background(prog)
 	}
+	return &ExecutionResult{Program: prog, pending: true}
+}
+
+func (d draw) pageProgram(p page) SearchProgram {
+	scope := cmp.Or(p.Scope, d.st.DefaultScope, "conversation")
+	if !isValidScope(scope) {
+		scope = "conversation"
+	}
+	in := CompileInput{Query: p.Query, Scope: scope}
 	if p.RecipeID != "" {
 		in.Recipe = d.st.recipe(p.RecipeID)
 	}
@@ -131,7 +142,21 @@ func (d draw) activeExecution(p page) *ExecutionResult {
 	if err != nil {
 		prog, _ = CompileProgram(CompileInput{Scope: scope})
 	}
-	return ExecuteProgram(d.st, prog, d.now)
+	return prog
+}
+
+// sessionSnapshot reuses the snapshot attached to an implicit result. A persisted explicit LastRun has no such
+// memory-only snapshot, so sources/local detail ask the same background cache for one while keeping LastRun as the
+// displayed execution. No synchronous filesystem fallback is permitted here.
+func (d draw) sessionSnapshot(p page, res *ExecutionResult) (*renderSessionSnapshot, *ExecutionResult) {
+	if res.renderSessions != nil {
+		return res.renderSessions, res
+	}
+	if res.pending || res.failed || d.background == nil {
+		return nil, res
+	}
+	background := d.background(d.pageProgram(p))
+	return background.renderSessions, background
 }
 
 func (d draw) view(p page) *wire.View {
@@ -202,12 +227,33 @@ func (d draw) homeView(p page) *wire.View {
 	case "recipes":
 		v.Sections = d.recipesSections(p, recipes)
 	case "sources":
-		v.Sections = d.sourcesSections(p)
+		v.Sections = d.sourcesSections(p, res)
 	default:
 		v.Sections = d.resultsSections(p, res, recipes)
 	}
 	v.Sections = append(d.restoreSection(), v.Sections...)
 	return v
+}
+
+func searchingSection() wire.Section {
+	return wire.Section{
+		Title: "正在搜索",
+		Items: []wire.Component{{
+			Type: wire.ComponentText, Key: "search-pending", Style: wire.TextStyleSecondary,
+			Text: "正在读取聊天记录，好了以后页面会自动显示结果。",
+		}},
+	}
+}
+
+func searchFailedSection() wire.Section {
+	return wire.Section{
+		Title: "搜索没有完成",
+		Items: []wire.Component{{
+			Type: wire.ComponentEmpty, Key: "search-failed", Icon: "warning",
+			Title:  "后台搜索超时了",
+			Detail: "首绘没有等待这次搜索。请缩小搜索范围，或稍后刷新页面重试。",
+		}},
+	}
 }
 
 func (d draw) resultsSections(p page, res *ExecutionResult, recipes []*Recipe) []wire.Section {
@@ -219,6 +265,12 @@ func (d draw) resultsSections(p page, res *ExecutionResult, recipes []*Recipe) [
 	ready := readinessOf(res, d.fleet != nil)
 	if fresh || ready != readyToShow {
 		secs = append(secs, introSection())
+	}
+	if res.pending {
+		return append(secs, searchingSection())
+	}
+	if res.failed {
+		return append(secs, searchFailedSection())
 	}
 	// Nothing read at all: say what is missing and what to do instead of a row of zeros.
 	if ready != readyToShow {
@@ -448,6 +500,12 @@ func durationLabel(ms int64) string {
 }
 
 func (d draw) codeAndTraceSections(p page, res *ExecutionResult) []wire.Section {
+	if res.pending {
+		return []wire.Section{searchingSection()}
+	}
+	if res.failed {
+		return []wire.Section{searchFailedSection()}
+	}
 	var secs []wire.Section
 
 	// 1. Step Execution Trace Table
@@ -628,8 +686,18 @@ func (d draw) recipesSections(p page, recipes []*Recipe) []wire.Section {
 	return []wire.Section{listSec}
 }
 
-func (d draw) sourcesSections(p page) []wire.Section {
-	_, stats := loadSessions(d.st)
+func (d draw) sourcesSections(p page, res *ExecutionResult) []wire.Section {
+	snapshot, status := d.sessionSnapshot(p, res)
+	if status.pending {
+		return []wire.Section{searchingSection()}
+	}
+	if status.failed {
+		return []wire.Section{searchFailedSection()}
+	}
+	if snapshot == nil {
+		return []wire.Section{searchFailedSection()}
+	}
+	stats := snapshot.stats
 
 	archivedVal := fmt.Sprintf("%d 段", stats.ArchivedSessions)
 	foldOmittedIntoArchived := stats.UnconfirmedSessions > 0 && stats.ArchivedOmitted > 0
@@ -841,6 +909,12 @@ func (d draw) sourcesSections(p page) []wire.Section {
 
 func (d draw) hitDetailView(p page) *wire.View {
 	res := d.activeExecution(p)
+	if res.pending {
+		return &wire.View{Title: "聊天详情", State: ext.EncodeState(p), Sections: []wire.Section{searchingSection()}}
+	}
+	if res.failed {
+		return &wire.View{Title: "聊天详情", State: ext.EncodeState(p), Sections: []wire.Section{searchFailedSection()}}
+	}
 	var hit *SearchHit
 	for _, h := range res.Hits {
 		if h.ID == p.HitID {
@@ -855,8 +929,14 @@ func (d draw) hitDetailView(p page) *wire.View {
 			sess = d.fleet.cachedSession(machine, strings.TrimPrefix(localID, "session:"))
 		}
 	} else {
-		sessions, _ := loadSessions(d.st)
-		for _, s := range sessions {
+		snapshot, status := d.sessionSnapshot(p, res)
+		if status.pending {
+			return &wire.View{Title: "聊天详情", State: ext.EncodeState(p), Sections: []wire.Section{searchingSection()}}
+		}
+		if status.failed || snapshot == nil {
+			return &wire.View{Title: "聊天详情", State: ext.EncodeState(p), Sections: []wire.Section{searchFailedSection()}}
+		}
+		for _, s := range snapshot.sessions {
 			if "session:"+s.SessionID == p.HitID || s.SessionID == strings.TrimPrefix(p.HitID, "session:") {
 				sess = s
 				break
@@ -1383,6 +1463,9 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 		return nil, &ext.Error{Code: "invalid", Message: actionFailure(r.Action, err)}
 	}
 	if pending != nil {
+		// An explicit search supersedes any implicit render search. The explicit result, not a late background
+		// completion, remains the stored LastRun and the one this action returns.
+		a.invalidateBackground()
 		execRes := a.execute(ctx, scan, *pending, a.now())
 		_ = a.db().update(func(st *State, now time.Time) error {
 			st.recordRun(execRes, now)

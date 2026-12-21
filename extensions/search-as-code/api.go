@@ -161,6 +161,8 @@ func (a *app) apiSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The route's computers, as approved: the program's own machine filters were dropped by pinProgram.
+	// Explicit API searches and implicit page searches must not publish over one another.
+	a.invalidateBackground()
 	res := a.searchTargets(r.Context(), f, scan, prog, a.now(), targets)
 	_ = a.db().update(func(st *State, now time.Time) error {
 		st.recordRun(res, now)

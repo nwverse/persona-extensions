@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -118,6 +119,17 @@ type ExecutionResult struct {
 	Machines []MachineRun `json:"machines,omitempty"`
 	// Semantic: the hub's vector index took part (hybrid or semantic mode with vectors on).
 	Semantic bool `json:"semantic,omitempty"`
+	// pending and failed are memory-only render states; neither is persisted in LastRun or sent by the search API.
+	pending bool
+	failed  bool
+	// renderSessions is the local session snapshot loaded by an implicit render search. Sources and local detail
+	// views reuse it instead of scanning the filesystem synchronously. It is never persisted or serialized.
+	renderSessions *renderSessionSnapshot
+}
+
+type renderSessionSnapshot struct {
+	sessions []*SessionRecord
+	stats    SourceStats
 }
 
 // CompileInput specifies either a raw Search-as-Code program, a recipe + query override, or a natural language query.
@@ -596,13 +608,32 @@ func formatStepCall(s StepSpec) string {
 
 // ExecuteProgram runs a compiled SearchProgram against the local session transcripts and repository files.
 func ExecuteProgram(st *State, prog SearchProgram, now time.Time) *ExecutionResult {
-	sessions, stats := loadSessions(st)
-	return executeSessions(st, sessions, stats, prog, now)
+	return ExecuteProgramContext(context.Background(), st, prog, now)
+}
+
+// ExecuteProgramContext is ExecuteProgram with cooperative cancellation at session, file and pipeline boundaries.
+// Existing callers that do not have a lifecycle context keep using ExecuteProgram.
+func ExecuteProgramContext(ctx context.Context, st *State, prog SearchProgram, now time.Time) *ExecutionResult {
+	sessions, stats := loadSessionsContext(ctx, st)
+	return executeSessionsContext(ctx, st, sessions, stats, prog, now)
+}
+
+// executeProgramWithSnapshot is the implicit-render entry point. The same real session load feeds both the search
+// and the sources/detail views, so those views never need a second synchronous filesystem scan.
+func executeProgramWithSnapshot(ctx context.Context, st *State, prog SearchProgram, now time.Time) *ExecutionResult {
+	sessions, stats := loadSessionsContext(ctx, st)
+	res := executeSessionsContext(ctx, st, sessions, stats, prog, now)
+	res.renderSessions = &renderSessionSnapshot{sessions: sessions, stats: stats}
+	return res
 }
 
 // executeSessions runs prog over the given sessions (this computer's, or a synced index of another one) and the
 // repository directories of st.
 func executeSessions(st *State, sessions []*SessionRecord, stats SourceStats, prog SearchProgram, now time.Time) *ExecutionResult {
+	return executeSessionsContext(context.Background(), st, sessions, stats, prog, now)
+}
+
+func executeSessionsContext(ctx context.Context, st *State, sessions []*SessionRecord, stats SourceStats, prog SearchProgram, now time.Time) *ExecutionResult {
 	startAll := time.Now()
 	var repoDirs []string
 	if st != nil {
@@ -633,6 +664,9 @@ func executeSessions(st *State, sessions []*SessionRecord, stats SourceStats, pr
 	semQ, _, _ := semanticQuery(prog, now)
 
 	for idx, step := range prog.Steps {
+		if ctx.Err() != nil {
+			break
+		}
 		stepStart := time.Now()
 		inCount := len(working)
 		if step.Op == "scan_sessions" && inCount == 0 {
@@ -655,7 +689,7 @@ func executeSessions(st *State, sessions []*SessionRecord, stats SourceStats, pr
 
 		case "scan_files":
 			inCount = len(repoDirs)
-			fHits, fScanned := scanRepoFiles(repoDirs, step.Args["pattern"], step.Args["glob"])
+			fHits, fScanned := scanRepoFilesContext(ctx, repoDirs, step.Args["pattern"], step.Args["glob"])
 			scannedFiles += fScanned
 			working = append(working, fHits...)
 			note = fmt.Sprintf("读了 %d 个代码和文档文件", fScanned)

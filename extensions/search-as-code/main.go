@@ -92,9 +92,20 @@ type app struct {
 	now   func() time.Time
 	// restores tracks the page's background restores (tests wait on it).
 	restores sync.WaitGroup
+	// scans tracks physical workers and supervisors. At most one worker runs; background is the newest visible
+	// request/cache and running owns the physical slot. executeScan and beforeInvalidate are deterministic test seams.
+	scans                sync.WaitGroup
+	scanMu               sync.Mutex
+	background           *backgroundScan
+	running              *backgroundScan
+	backgroundGeneration uint64
+	scanTimeout          time.Duration
+	executeScan          func(context.Context, *State, SearchProgram, time.Time) *ExecutionResult
+	beforeInvalidate     func()
 	// fleet: the computers a search fans out to (nil without a hub connection); hubURL and token: the hub's API
 	// for this extension, handed to the assistant's gated command.
 	fleet         *fleet
+	hub           *ext.Hub
 	hubURL, token string
 	// vec: the central vector index of all computers (semantic_service.go), nil-safe.
 	vec *vecService
@@ -130,6 +141,7 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	var cfg configSpec
 	cfgErr := in.Config(&cfg)
 	a.hubURL, a.token = strings.TrimRight(in.Hub.URL, "/"), in.Hub.Token
+	a.hub = hub
 	if hub != nil {
 		if a.fleet == nil {
 			a.fleet = newFleet(rpcNodes{hub: hub}, &hubClient{base: a.hubURL, token: a.token, client: &http.Client{Timeout: 10 * time.Second}}, a.store.dir, cfg.Machines)
@@ -165,6 +177,7 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 			return nil
 		})
 	}
+	a.invalidateBackground()
 	if a.stop != nil {
 		close(a.stop)
 	}
@@ -204,7 +217,7 @@ func (a *app) execute(ctx context.Context, st *State, prog SearchProgram, now ti
 		sem := a.vec.hints(ctx, st, f, prog, now, nil)
 		local := *st
 		local.semHints, local.semActive = sem.hints[""], sem.hints != nil
-		return sem.apply(ExecuteProgram(&local, prog, now))
+		return sem.apply(ExecuteProgramContext(ctx, &local, prog, now))
 	}
 	return a.searchTargets(ctx, f, st, prog, now, filterTargets(f.targets(ctx), programMachine(prog)))
 }

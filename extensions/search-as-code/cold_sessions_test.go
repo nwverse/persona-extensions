@@ -210,7 +210,7 @@ func TestArchivedHitsInUIAndMCP(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	v, err := a.render(ctx, &ext.UIRequest{UIParams: wire.UIParams{State: ext.EncodeState(page{Query: "zephyrquill"})}})
+	v, err := renderSettled(t, a, ctx, page{Query: "zephyrquill"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func TestArchivedHitsInUIAndMCP(t *testing.T) {
 		t.Fatalf("archived row: %+v", row)
 	}
 	for _, p := range []page{{Mode: modeHit, HitID: "session:sess-cold-01", Query: "zephyrquill"}, {Tab: "sources"}} {
-		dv, err := a.render(ctx, &ext.UIRequest{UIParams: wire.UIParams{State: ext.EncodeState(p)}})
+		dv, err := renderSettled(t, a, ctx, p)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -271,7 +271,7 @@ func TestArchivedHitsInUIAndMCP(t *testing.T) {
 	if n := notice(); n.OK || n.Message != "云端不可达，稍后再试" {
 		t.Fatalf("exit 4 notice: %+v", n)
 	}
-	v2, err := a.render(ctx, &ext.UIRequest{UIParams: wire.UIParams{State: ext.EncodeState(page{Query: "zephyrquill"})}})
+	v2, err := renderSettled(t, a, ctx, page{Query: "zephyrquill"})
 	if err != nil || wire.CheckView(v2) != nil || v2.Sections[0].Title != "会话恢复" {
 		t.Fatalf("restore section: %v %+v", err, v2.Sections[0])
 	}
@@ -341,7 +341,7 @@ func TestUnconfirmedIndexIsNotOfferedForRestore(t *testing.T) {
 	_ = a.db().update(func(s *State, _ time.Time) error { *s = *st; return nil })
 	ctx := context.Background()
 	for _, p := range []page{{Query: "quasarvellum"}, {Mode: modeHit, HitID: "session:sess-pending-01", Query: "quasarvellum"}} {
-		v, err := a.render(ctx, &ext.UIRequest{UIParams: wire.UIParams{State: ext.EncodeState(p)}})
+		v, err := renderSettled(t, a, ctx, p)
 		if err != nil {
 			t.Fatal(err)
 		}

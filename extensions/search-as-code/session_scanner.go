@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"cmp"
+	"context"
 	"encoding/json"
 	"io/fs"
 	"os"
@@ -182,7 +183,24 @@ func cachedParseFile(fe fileEntry) *SessionRecord {
 	return cachedParseWith(fe, parseSessionFile)
 }
 
+func cachedParseFileContext(ctx context.Context, fe fileEntry) *SessionRecord {
+	return cachedParseWhen(fe, func(path string, mod time.Time) *SessionRecord {
+		return parseSessionFileContext(ctx, path, mod)
+	}, func() bool { return ctx.Err() == nil })
+}
+
+// sessionParseHook is nil in production. Tests install it at the real per-file load boundary to deterministically
+// block parsing while the complete background/render/invalidation path remains under test.
+var sessionParseHook func(context.Context) error
+
 func cachedParseWith(fe fileEntry, parse func(string, time.Time) *SessionRecord) *SessionRecord {
+	return cachedParseWhen(fe, parse, func() bool { return true })
+}
+
+func cachedParseWhen(fe fileEntry, parse func(string, time.Time) *SessionRecord, cacheable func() bool) *SessionRecord {
+	if !cacheable() {
+		return nil
+	}
 	now := time.Now()
 	parseCache.Lock()
 	c := parseCache.m[fe.path]
@@ -190,10 +208,18 @@ func cachedParseWith(fe fileEntry, parse func(string, time.Time) *SessionRecord)
 		c.seen = now
 		rec := c.rec
 		parseCache.Unlock()
+		if !cacheable() {
+			return nil
+		}
 		return copyRecord(rec)
 	}
 	parseCache.Unlock()
 	rec := parse(fe.path, fe.mod)
+	// Cancellation during a parse must not turn a temporary empty/partial result into the cache entry used by the
+	// next search. A complete result whose context ends only after parsing remains safe to reuse.
+	if !cacheable() {
+		return nil
+	}
 	parseCache.Lock()
 	parseCache.m[fe.path] = &cachedParse{size: fe.size, mod: fe.mod, rec: rec, seen: now}
 	for p, e := range parseCache.m {
@@ -215,6 +241,12 @@ func copyRecord(rec *SessionRecord) *SessionRecord {
 
 // loadSessions scans the configured session directories and parses up to maxScannedSessionFiles recent JSONL files.
 func loadSessions(st *State) ([]*SessionRecord, SourceStats) {
+	return loadSessionsContext(context.Background(), st)
+}
+
+// loadSessionsContext stops directory walking, per-file parsing and subsequent stages when ctx ends. A regular file
+// read already inside the operating system may finish, but no further file or pipeline work is started afterwards.
+func loadSessionsContext(ctx context.Context, st *State) ([]*SessionRecord, SourceStats) {
 	dirs := activeSessionDirs(st)
 	var repoDirs []string
 	if st != nil {
@@ -230,7 +262,13 @@ func loadSessions(st *State) ([]*SessionRecord, SourceStats) {
 
 	var files []fileEntry
 	for _, root := range dirs {
+		if ctx.Err() != nil {
+			return nil, stats
+		}
 		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if err != nil {
 				return nil
 			}
@@ -252,6 +290,9 @@ func loadSessions(st *State) ([]*SessionRecord, SourceStats) {
 			return nil
 		})
 	}
+	if ctx.Err() != nil {
+		return nil, stats
+	}
 
 	slices.SortFunc(files, func(a, b fileEntry) int {
 		return b.mod.Compare(a.mod)
@@ -262,14 +303,31 @@ func loadSessions(st *State) ([]*SessionRecord, SourceStats) {
 
 	var sessions []*SessionRecord
 	for _, fe := range files {
-		rec := cachedParseFile(fe)
+		if ctx.Err() != nil {
+			return nil, stats
+		}
+		if sessionParseHook != nil {
+			if err := sessionParseHook(ctx); err != nil {
+				return nil, stats
+			}
+		}
+		rec := cachedParseFileContext(ctx, fe)
+		if ctx.Err() != nil {
+			return nil, stats
+		}
 		if rec == nil || len(rec.Turns) == 0 {
 			continue
 		}
 		sessions = append(sessions, rec)
 	}
 	// Other coding agents keep their history in databases and folders of their own (connectors.go).
+	if ctx.Err() != nil {
+		return nil, stats
+	}
 	for _, rec := range loadConnectorSessions(st) {
+		if ctx.Err() != nil {
+			return nil, stats
+		}
 		sessions = append(sessions, rec)
 	}
 
@@ -279,7 +337,13 @@ func loadSessions(st *State) ([]*SessionRecord, SourceStats) {
 		livePaths[filepath.Clean(rec.FilePath)] = true
 		liveIDs[rec.SessionID] = true
 	}
+	if ctx.Err() != nil {
+		return nil, stats
+	}
 	cold, restored, coldDirs, omitted := loadColdSessions(st)
+	if ctx.Err() != nil {
+		return nil, stats
+	}
 	stats.ColdTextDirs = coldDirs
 	stats.ArchivedOmitted = omitted
 	// A restored transcript may sit outside the session dirs or the most-recent window: scan it as local, newest
@@ -290,6 +354,9 @@ func loadSessions(st *State) ([]*SessionRecord, SourceStats) {
 	}
 	var extra []fileEntry
 	for _, path := range restored {
+		if ctx.Err() != nil {
+			return nil, stats
+		}
 		if livePaths[filepath.Clean(path)] {
 			continue
 		}
@@ -301,13 +368,25 @@ func loadSessions(st *State) ([]*SessionRecord, SourceStats) {
 	}
 	slices.SortFunc(extra, func(a, b fileEntry) int { return b.mod.Compare(a.mod) })
 	for _, fe := range extra[:min(len(extra), maxRestoredExtraFiles)] {
-		if rec := cachedParseFile(fe); rec != nil && len(rec.Turns) > 0 && !liveIDs[rec.SessionID] {
+		if ctx.Err() != nil {
+			return nil, stats
+		}
+		if sessionParseHook != nil {
+			if err := sessionParseHook(ctx); err != nil {
+				return nil, stats
+			}
+		}
+		rec := cachedParseFileContext(ctx, fe)
+		if rec != nil && len(rec.Turns) > 0 && !liveIDs[rec.SessionID] {
 			livePaths[filepath.Clean(fe.path)] = true
 			liveIDs[rec.SessionID] = true
 			sessions = append(sessions, rec)
 		}
 	}
 	for _, rec := range cold {
+		if ctx.Err() != nil {
+			return nil, stats
+		}
 		if (rec.FilePath != "" && livePaths[filepath.Clean(rec.FilePath)]) || liveIDs[rec.SessionID] {
 			continue
 		}
@@ -320,6 +399,9 @@ func loadSessions(st *State) ([]*SessionRecord, SourceStats) {
 	}
 
 	for _, rec := range sessions {
+		if ctx.Err() != nil {
+			return nil, stats
+		}
 		stats.TotalSessions++
 		stats.TotalTurns += len(rec.Turns)
 		if rec.ErrorCount > 0 {
@@ -337,6 +419,10 @@ func loadSessions(st *State) ([]*SessionRecord, SourceStats) {
 }
 
 func parseSessionFile(path string, mod time.Time) *SessionRecord {
+	return parseSessionFileContext(context.Background(), path, mod)
+}
+
+func parseSessionFileContext(ctx context.Context, path string, mod time.Time) *SessionRecord {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil
@@ -364,6 +450,9 @@ func parseSessionFile(path string, mod time.Time) *SessionRecord {
 	}
 
 	for sc.Scan() {
+		if ctx.Err() != nil {
+			return nil
+		}
 		lineNo++
 		raw := strings.TrimSpace(sc.Text())
 		if raw == "" {
@@ -864,6 +953,10 @@ type RepoFileRecord struct {
 }
 
 func scanRepoFiles(dirs []string, pattern, glob string) ([]*SearchHit, int) {
+	return scanRepoFilesContext(context.Background(), dirs, pattern, glob)
+}
+
+func scanRepoFilesContext(ctx context.Context, dirs []string, pattern, glob string) ([]*SearchHit, int) {
 	if len(dirs) == 0 {
 		return nil, 0
 	}
@@ -876,12 +969,18 @@ func scanRepoFiles(dirs []string, pattern, glob string) ([]*SearchHit, int) {
 	var hits []*SearchHit
 
 	for _, root := range dirs {
+		if ctx.Err() != nil {
+			return hits, scanned
+		}
 		root = strings.TrimSpace(root)
 		if root == "" {
 			continue
 		}
 		proj := filepath.Base(filepath.Clean(root))
 		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if err != nil {
 				return nil
 			}
@@ -914,9 +1013,12 @@ func scanRepoFiles(dirs []string, pattern, glob string) ([]*SearchHit, int) {
 			if err != nil || fi.Size() == 0 || fi.Size() > maxRepoFileBytes {
 				return nil
 			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			raw, err := os.ReadFile(path)
-			if err != nil {
-				return nil
+			if err != nil || ctx.Err() != nil {
+				return cmp.Or(err, ctx.Err())
 			}
 			scanned++
 			lines := strings.Split(string(raw), "\n")
@@ -927,6 +1029,9 @@ func scanRepoFiles(dirs []string, pattern, glob string) ([]*SearchHit, int) {
 				score += 4.0
 			}
 			for i, line := range lines {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				trimmed := strings.TrimSpace(line)
 				if trimmed == "" {
 					continue

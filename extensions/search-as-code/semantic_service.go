@@ -84,7 +84,7 @@ func (v *vecService) refresh(ctx context.Context, st *State, f *fleet) error {
 	if idx == nil {
 		return nil
 	}
-	local, _ := loadSessions(st)
+	local, _ := loadSessionsContext(ctx, st)
 	sets := []sessionSet{{Machine: "", Sessions: local}}
 	if f.hasRemote() {
 		for _, t := range f.targets(ctx) {

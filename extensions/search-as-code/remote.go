@@ -560,7 +560,7 @@ func (f *fleet) searchOne(ctx context.Context, st *State, prog SearchProgram, no
 		}
 		local := *st
 		local.semHints, local.semActive = hints[""], hints != nil
-		p.res, p.run.Status = ExecuteProgram(&local, prog, now), machineLocal
+		p.res, p.run.Status = ExecuteProgramContext(ctx, &local, prog, now), machineLocal
 		if t.AliasID != "" {
 			for _, h := range p.res.Hits {
 				h.MachineName = t.Name // shown as the hub lists it; the id stays empty (the hub's own computer)

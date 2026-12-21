@@ -35,7 +35,25 @@ func TestMain(m *testing.M) {
 }
 
 func TestConformance(t *testing.T) {
-	exttest.Check(t, manifest, exttest.Serve(t, program(newApp(t.TempDir()))))
+	a := newApp(t.TempDir())
+	t.Cleanup(a.scans.Wait)
+	exttest.Check(t, manifest, exttest.Serve(t, program(a)))
+}
+
+// renderSettled keeps tests of the final page content separate from the first-paint contract. The new focused
+// background-scan tests call a.render directly to prove that the first response is fast and pending.
+func renderSettled(t *testing.T, a *app, ctx context.Context, p page) (*wire.View, error) {
+	t.Helper()
+	return renderRequestSettled(t, a, ctx, &ext.UIRequest{UIParams: wire.UIParams{State: ext.EncodeState(p), TZ: "UTC"}})
+}
+
+func renderRequestSettled(t *testing.T, a *app, ctx context.Context, req *ext.UIRequest) (*wire.View, error) {
+	t.Helper()
+	if _, err := a.render(ctx, req); err != nil {
+		return nil, err
+	}
+	a.scans.Wait()
+	return a.render(ctx, req)
 }
 
 func TestManifest(t *testing.T) {
@@ -265,7 +283,7 @@ func TestUIViewsAndActionsPassCheckView(t *testing.T) {
 
 	// Check all 4 home tabs
 	for _, tab := range []string{"results", "code", "recipes", "sources"} {
-		v, err := a.render(ctx, &ext.UIRequest{UIParams: wire.UIParams{State: ext.EncodeState(page{Tab: tab})}})
+		v, err := renderSettled(t, a, ctx, page{Tab: tab})
 		if err != nil {
 			t.Fatalf("render tab %s: %v", tab, err)
 		}
@@ -290,11 +308,7 @@ func TestUIViewsAndActionsPassCheckView(t *testing.T) {
 	}
 
 	// Render hit detail page
-	hitView, err := a.render(ctx, &ext.UIRequest{
-		UIParams: wire.UIParams{
-			State: ext.EncodeState(page{Mode: modeHit, HitID: "session:sess-claude-01"}),
-		},
-	})
+	hitView, err := renderSettled(t, a, ctx, page{Mode: modeHit, HitID: "session:sess-claude-01"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,11 +317,7 @@ func TestUIViewsAndActionsPassCheckView(t *testing.T) {
 	}
 
 	// Render recipe edit form and save a new custom recipe
-	formView, err := a.render(ctx, &ext.UIRequest{
-		UIParams: wire.UIParams{
-			State: ext.EncodeState(page{Mode: modeRecipeEdit}),
-		},
-	})
+	formView, err := renderSettled(t, a, ctx, page{Mode: modeRecipeEdit})
 	if err != nil {
 		t.Fatal(err)
 	}

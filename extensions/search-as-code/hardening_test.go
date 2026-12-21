@@ -55,7 +55,7 @@ func TestHardeningSourcesTabStatsBoundedAtSix(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	v, err := a.render(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{
+	v, err := renderRequestSettled(t, a, context.Background(), &ext.UIRequest{UIParams: wire.UIParams{
 		UIVersion: 6,
 		State:     ext.EncodeState(page{Tab: "sources"}),
 	}})
@@ -79,7 +79,7 @@ func TestHardeningOversizedStateAndLongCodePassCheckView(t *testing.T) {
 		{Mode: modeHit, HitID: huge},
 		{Mode: modeRecipeEdit, Query: huge, EditRecipeID: huge},
 	} {
-		v, err := a.render(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{
+		v, err := renderRequestSettled(t, a, context.Background(), &ext.UIRequest{UIParams: wire.UIParams{
 			UIVersion: 6,
 			State:     ext.EncodeState(st),
 		}})
@@ -120,7 +120,7 @@ func TestHardeningOversizedStateAndLongCodePassCheckView(t *testing.T) {
 	}
 
 	// Code tab with > 2000-rune LastRun.Program.CodeListing.
-	vCode, err := a.render(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{
+	vCode, err := renderRequestSettled(t, a, context.Background(), &ext.UIRequest{UIParams: wire.UIParams{
 		UIVersion: 6,
 		State:     ext.EncodeState(page{Tab: "code"}),
 	}})
@@ -133,7 +133,7 @@ func TestHardeningOversizedStateAndLongCodePassCheckView(t *testing.T) {
 
 	// Recipe edit view for a recipe whose saved code exceeds 2000 runes must pass wire.CheckView
 	// and must not place truncated code into a saveable text field.
-	vEdit, err := a.render(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{
+	vEdit, err := renderRequestSettled(t, a, context.Background(), &ext.UIRequest{UIParams: wire.UIParams{
 		UIVersion: 6,
 		State:     ext.EncodeState(page{Mode: modeRecipeEdit, EditRecipeID: "long-recipe"}),
 	}})
@@ -211,7 +211,7 @@ func TestHardeningDenseDetailTablesAndSourcesPassCheckView(t *testing.T) {
 		{Tab: "sources"},
 		{Mode: modeHit, HitID: "session:dense-1"},
 	} {
-		v, err := a.render(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{
+		v, err := renderRequestSettled(t, a, context.Background(), &ext.UIRequest{UIParams: wire.UIParams{
 			UIVersion: 6,
 			State:     ext.EncodeState(p),
 		}})

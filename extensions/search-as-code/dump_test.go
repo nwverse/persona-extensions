@@ -194,7 +194,7 @@ func pageStates(t *testing.T) []pageState {
 		out = append(out, pageState{name: name, text: tmpPath.ReplaceAllString(text, "<tmp>"), view: v, err: errText, toast: toast})
 	}
 	render := func(a *app, p page) (*wire.View, error) {
-		return a.render(ctx, &ext.UIRequest{UIParams: wire.UIParams{State: ext.EncodeState(p)}})
+		return renderSettled(t, a, ctx, p)
 	}
 	act := func(a *app, p page, action string, values map[string]string) (*wire.ActionResult, error) {
 		return a.action(ctx, &ext.UIRequest{UIParams: wire.UIParams{State: ext.EncodeState(p), Action: action, Values: values}})
