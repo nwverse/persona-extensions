@@ -1109,6 +1109,44 @@ class RealBackend:
             raise SendRejectedError(code=final_code, message=final_msg, status=p_status)
         raise SendRejectedError(code=err_code, message=err_msg, status=status)
 
+    def forward_message(self, message_id, target_chat_id, *, thread_id=None, cid=None):
+        """Forward one existing message through messages.PutTransmitMessageRequest (cmd=51)."""
+        message_id = _validate_forward_id(message_id, "message_id")
+        target_chat_id = _validate_forward_id(target_chat_id, "target_chat_id")
+        if thread_id is not None:
+            thread_id = _validate_forward_id(thread_id, "thread_id")
+        if cid is not None:
+            cid = _validate_forward_cid(cid)
+
+        from larkx.proto import builders, ids
+        from larkx.proto import lark_all_pb2 as L
+        from larkx.proto import proto_pb2 as P
+
+        request_cid = cid or ids.generate_request_cid()
+        req = L.messages.PutTransmitMessageRequest()
+        req.messageId = message_id
+        req.version = 1
+        if thread_id is None:
+            req.chatIds.append(target_chat_id)
+            req.cids[target_chat_id] = request_cid
+        else:
+            target = req.targets[target_chat_id]
+            target.targetType = L.messages.TOPIC_ONLY
+            target.threadIdsCidsMap[thread_id] = request_cid
+
+        content = self._client._gateway_post(builders.wrap_packet(51, req, ids.generate_long_request_id()))
+        packet = P.Packet()
+        packet.ParseFromString(content)
+        if packet.status != 0:
+            raise SendRejectedError(status=packet.status)
+        if not packet.payload:
+            raise ValueError("forward response has no payload")
+
+        response = L.messages.PutTransmitMessageResponse()
+        response.ParseFromString(packet.payload)
+        forwarded_id = _forwarded_message_id(response)
+        return {"message_id": forwarded_id, "status": packet.status, "response": response}
+
 
     def mark_read(self, chat, position, ids):
         return self._client.mark_read(chat, position, ids)
@@ -2197,6 +2235,28 @@ def _extract_rejected_error(raw, L, P, *, packet_payload=False):
 
 class SendPreparationError(ValueError):
     """Building the message failed before the gateway was called."""
+
+
+def _validate_forward_id(value, name):
+    if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]*", value):
+        raise ValueError("%s must be a non-empty numeric string" % name)
+    return value
+
+
+def _validate_forward_cid(value):
+    if not isinstance(value, str) or not value or len(value) > 256 or any(ord(char) < 32 for char in value):
+        raise ValueError("cid must be a non-empty single-line string")
+    return value
+
+
+def _forwarded_message_id(response):
+    for entry in response.messages.values():
+        if entry.id:
+            return entry.id
+    for entry in response.threadMessages.values():
+        if entry.message.id:
+            return entry.message.id
+    return ""
 
 
 class SendRejectedError(RuntimeError):

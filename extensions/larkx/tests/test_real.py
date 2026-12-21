@@ -330,6 +330,71 @@ class RealTest(unittest.TestCase):
         from larkx_persona.real import normalize
         return [normalize(m, self.media.extract_resource_key) for m in self.decoders.decode_push_messages(raw)]
 
+    def forward_reply(self, message_id="new-message"):
+        response = self.full_lark.messages.PutTransmitMessageResponse()
+        response.messages["6002"].id = message_id
+        packet = self.P.Packet(status=0, payload=response.SerializeToString())
+        return packet.SerializeToString()
+
+    def test_forward_message_builds_cmd_51_for_a_group(self):
+        backend = RealBackend(ROOT, self.home.name, "test")
+        backend._client = mock.Mock()
+        backend._client._gateway_post.return_value = self.forward_reply()
+
+        result = backend.forward_message("9001", "6002", cid="cid-fixed")
+
+        packet = self.P.Packet.FromString(backend._client._gateway_post.call_args.args[0].SerializeToString())
+        request = self.full_lark.messages.PutTransmitMessageRequest.FromString(packet.payload)
+        self.assertEqual(packet.cmd, 51)
+        self.assertEqual((list(request.chatIds), request.messageId, request.version), (["6002"], "9001", 1))
+        self.assertEqual(dict(request.cids), {"6002": "cid-fixed"})
+        self.assertEqual((result["message_id"], result["status"]), ("new-message", 0))
+
+    def test_forward_message_builds_topic_target(self):
+        backend = RealBackend(ROOT, self.home.name, "test")
+        backend._client = mock.Mock()
+        backend._client._gateway_post.return_value = self.forward_reply()
+
+        backend.forward_message("9001", "6002", thread_id="7001", cid="cid-topic")
+
+        packet = self.P.Packet.FromString(backend._client._gateway_post.call_args.args[0].SerializeToString())
+        request = self.full_lark.messages.PutTransmitMessageRequest.FromString(packet.payload)
+        self.assertEqual(list(request.chatIds), [])
+        self.assertEqual(request.targets["6002"].targetType, self.full_lark.messages.TOPIC_ONLY)
+        self.assertEqual(dict(request.targets["6002"].threadIdsCidsMap), {"7001": "cid-topic"})
+
+    def test_forward_message_rejects_invalid_ids_before_gateway(self):
+        backend = RealBackend(ROOT, self.home.name, "test")
+        backend._client = mock.Mock()
+        for args in (("", "6002"), ("9x", "6002"), ("9001", ""), ("9001", "0"), ("9001", "6002", "bad")):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                if len(args) == 3:
+                    backend.forward_message(args[0], args[1], thread_id=args[2])
+                else:
+                    backend.forward_message(args[0], args[1])
+        backend._client._gateway_post.assert_not_called()
+
+    def test_forward_message_transmits_gateway_exception(self):
+        backend = RealBackend(ROOT, self.home.name, "test")
+        backend._client = mock.Mock()
+        error = RuntimeError("gateway unavailable")
+        backend._client._gateway_post.side_effect = error
+
+        with self.assertRaises(RuntimeError) as raised:
+            backend.forward_message("9001", "6002", cid="cid-fixed")
+        self.assertIs(raised.exception, error)
+
+    def test_forward_message_generates_a_cid_when_omitted(self):
+        backend = RealBackend(ROOT, self.home.name, "test")
+        backend._client = mock.Mock()
+        backend._client._gateway_post.return_value = self.forward_reply()
+
+        backend.forward_message("9001", "6002")
+
+        packet = self.P.Packet.FromString(backend._client._gateway_post.call_args.args[0].SerializeToString())
+        request = self.full_lark.messages.PutTransmitMessageRequest.FromString(packet.payload)
+        self.assertRegex(request.cids["6002"], r"^[A-Za-z0-9]{10}$")
+
     def test_calendar_card_on_push_and_position_history(self):
         from larkx_persona import calendar_card
         from larkx.client import LarkClient

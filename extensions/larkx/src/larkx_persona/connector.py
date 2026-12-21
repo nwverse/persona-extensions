@@ -404,6 +404,10 @@ class Connector:
         }
         self.channel_methods = {"send": self.channel_send, "typing": self.channel_typing}
 
+    def forward_message(self, message_id, target_chat_id, *, thread_id=None, cid=None):
+        """Forward one existing message through the backend's native single-message operation."""
+        return self.backend.forward_message(message_id, target_chat_id, thread_id=thread_id, cid=cid)
+
     def start(self):
         """Gets the program going behind the handshake: the hub does not wait for the dependencies or the sign-in."""
         threading.Thread(target=self._boot, daemon=True).start()
