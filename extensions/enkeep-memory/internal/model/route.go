@@ -35,6 +35,7 @@ type Route struct {
 	Fallback  []string // tried after Long/Short, in order
 	LongAbove int      // estimated tokens; a call above it is long
 	Timeout   int      // seconds each candidate may take (timeout_seconds); 0: the step's own limit
+	Effort    string   // optional default reasoning effort hint for routed calls; empty leaves Hub/provider default
 	Stats     *Stats   // nil: nothing counted
 	Logf      func(format string, args ...any)
 	Now       func() time.Time
@@ -291,6 +292,9 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 	rr := r
 	if rt.Timeout > 0 {
 		rr.Timeout = rt.Timeout
+	}
+	if strings.TrimSpace(rr.Effort) == "" && rt.Effort != "" {
+		rr.Effort = rt.Effort
 	}
 	began := rt.now()
 	out, err := call(ctx, rr, chain)

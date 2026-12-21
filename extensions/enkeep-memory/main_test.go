@@ -259,6 +259,7 @@ func TestManifestDefaults(t *testing.T) {
 		"model_short":                  d.ModelShort,
 		"model_long_above":             float64(d.ModelLongAbove),
 		"model_timeout":                float64(d.ModelTimeout),
+		"model_effort":                 d.ModelEffort,
 		"auto_apply_kinds":             []any{"person_card"},
 		"focus_people_limit":           float64(d.FocusPeopleLimit),
 		"people_portrait_dual_channel": d.PeoplePortraitDualChannel,

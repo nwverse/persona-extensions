@@ -55,7 +55,7 @@ const (
 	recallAll              = 60    // a facet with at most this many entries shows all of them; beyond, all of the same type
 	consolidateBatchItems  = 12    // new entries per call
 	consolidateBatchTokens = 10000 // the input of one call
-	consolidateMaxTokens   = 6000
+	consolidateMaxTokens   = 16384
 	sameClass              = 0.85 // bigram Jaccard of two class texts that the hard check takes for one
 )
 

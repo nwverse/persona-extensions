@@ -62,6 +62,135 @@ func TestManifestModelFallbackSchema(t *testing.T) {
 	}
 }
 
+// TestManifestModelEffortSchema verifies that persona-extension.json registers model_effort with
+// empty default and the accepted effort enum aligned with the Hub messages path.
+func TestManifestModelEffortSchema(t *testing.T) {
+	var m struct {
+		Configuration struct {
+			Properties map[string]struct {
+				Type    string   `json:"type"`
+				Default any      `json:"default"`
+				Enum    []string `json:"enum"`
+			} `json:"properties"`
+		} `json:"configuration"`
+	}
+	if err := json.Unmarshal(manifest, &m); err != nil {
+		t.Fatal(err)
+	}
+	prop, ok := m.Configuration.Properties["model_effort"]
+	if !ok {
+		t.Fatal("manifest missing configuration.properties.model_effort")
+	}
+	wantEnum := []string{"", "off", "low", "medium", "high", "xhigh", "max"}
+	if prop.Type != "string" || prop.Default != "" || !slices.Equal(prop.Enum, wantEnum) {
+		t.Fatalf("unexpected model_effort schema: %+v", prop)
+	}
+	if curate.Defaults().ModelEffort != "" {
+		t.Fatalf("Defaults().ModelEffort = %q, want empty", curate.Defaults().ModelEffort)
+	}
+}
+
+// TestAppUpdateConfigModelEffortHotReload verifies that UpdateConfig hot-reloads model_effort
+// on the main route without restart and toggles between legacy models and candidate effort forms.
+func TestAppUpdateConfigModelEffortHotReload(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := curate.Defaults()
+	cfg.ModelLong = "synth-long"
+	cfg.ModelShort = "synth-short"
+	a := newApp()
+	t.Cleanup(a.Close)
+	a.hub = &ext.Hub{}
+	a.dataDir = dir
+	a.hubLoc = time.UTC
+	a.setHubCapabilities([]string{"model_candidate_effort"})
+	initialRoute := a.buildRoute(cfg, dir, time.UTC)
+	a.route = initialRoute
+	a.routeRef = model.NewRouteRef(initialRoute)
+
+	type wireCall struct {
+		Models     []string `json:"models"`
+		Candidates []struct {
+			Model  string `json:"model"`
+			Effort string `json:"effort"`
+		} `json:"candidates"`
+	}
+	var got wireCall
+	mockCall := func(_ context.Context, params, out any) error {
+		b, _ := json.Marshal(params)
+		got = wireCall{}
+		_ = json.Unmarshal(b, &got)
+		respBytes, _ := json.Marshal(map[string]any{
+			"text":        `{"ok":true}`,
+			"json":        json.RawMessage(`{"ok":true}`),
+			"model":       "synth-short",
+			"candidate":   "synth-short",
+			"stop_reason": "end_turn",
+		})
+		return json.Unmarshal(respBytes, out)
+	}
+	a.c = &curate.Curator{
+		St:        st,
+		Cfg:       cfg,
+		Loc:       time.UTC,
+		Extension: "enkeep-memory",
+		Model: model.Hub{
+			Extension:               "enkeep-memory",
+			Route:                   initialRoute,
+			RouteRef:                a.routeRef,
+			SupportsCandidateEffort: model.SupportsCandidateEffort(a.hubCapabilities()),
+			TestCall:                mockCall,
+		},
+		Live: &curate.Live{},
+	}
+
+	// Default model_effort == "": legacy models list, no candidates.
+	if _, err := a.c.Model.Complete(context.Background(), model.Request{Step: "daily", User: "synth", MaxTokens: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Models, []string{"synth-short"}) || len(got.Candidates) != 0 {
+		t.Fatalf("default call = %+v, want models=[synth-short] and no candidates", got)
+	}
+
+	// Hot-reload model_effort = "low": switches to per-candidate effort on the next call.
+	if err := a.UpdateConfig(json.RawMessage(`{"model_long":"synth-long","model_short":"synth-short","model_effort":"low"}`)); err != nil {
+		t.Fatalf("UpdateConfig(low): %v", err)
+	}
+	if _, err := a.c.Model.Complete(context.Background(), model.Request{Step: "daily", User: "synth", MaxTokens: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Models) != 0 || len(got.Candidates) != 1 || got.Candidates[0].Model != "synth-short" || got.Candidates[0].Effort != "low" {
+		t.Fatalf("model_effort=low call = %+v, want candidates=[{synth-short low}]", got)
+	}
+
+	// Explicit per-request effort still overrides configured model_effort.
+	if _, err := a.c.Model.Complete(context.Background(), model.Request{Step: "daily", User: "synth", MaxTokens: 100, Effort: "high"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Candidates) != 1 || got.Candidates[0].Effort != "high" {
+		t.Fatalf("explicit override call = %+v, want effort=high", got)
+	}
+
+	// Clearing model_effort returns to legacy models list.
+	if err := a.UpdateConfig(json.RawMessage(`{"model_long":"synth-long","model_short":"synth-short","model_effort":""}`)); err != nil {
+		t.Fatalf("UpdateConfig(empty): %v", err)
+	}
+	if _, err := a.c.Model.Complete(context.Background(), model.Request{Step: "daily", User: "synth", MaxTokens: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Models, []string{"synth-short"}) || len(got.Candidates) != 0 {
+		t.Fatalf("cleared call = %+v, want models=[synth-short] and no candidates", got)
+	}
+
+	// Invalid model_effort is rejected without corrupting the active route.
+	if err := a.UpdateConfig(json.RawMessage(`{"model_long":"synth-long","model_short":"synth-short","model_effort":"minimal"}`)); err == nil {
+		t.Fatal("UpdateConfig(minimal) succeeded, want error")
+	}
+}
+
 // TestAppUpdateConfigModelRouteHotReload verifies that UpdateConfig rebuilds the model route
 // without restart, leaves in-flight calls undisturbed, applies immediately on the next call,
 // updates modelText(), overviewRunner(), and History Lane bundle cache, preserves routeStats,

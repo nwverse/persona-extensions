@@ -48,7 +48,7 @@ const CardsPrompt = "cards/2"
 const (
 	cardActions              = 40 // a person's actions per call: the best evidenced and newest first; the rest wait
 	cardCallsPerRun          = 60 // people per weekly pass: in the Focus Roster's order; the rest the next week
-	cardMaxTokens            = 6000
+	cardMaxTokens            = 12000
 	cardCommitEvery          = 10 // commit state + checkpoint every 10 people during S10_weekly_people
 	cardPortraitSummaryMinEl = 3  // minimum live entries/lines on a Focus contact before generating PortraitSummary
 	rhythmCursor             = "people/rhythm"

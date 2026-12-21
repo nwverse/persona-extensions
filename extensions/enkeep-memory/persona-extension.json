@@ -579,6 +579,21 @@
         "minimum": 10,
         "maximum": 300
       },
+      "model_effort": {
+        "type": "string",
+        "title": "主路由推理深度 / Main route reasoning effort",
+        "description": "主路由模型调用的可选推理深度提示：留空（默认）不覆盖 Hub/模型默认设置；可选 off、low、medium、high、xhigh、max。仅当 Hub 支持 model_candidate_effort 时按候选下发，单次调用显式指定的 effort 优先；修改后下一次调用生效。 / Optional reasoning effort hint for routed main-pipeline calls: empty (default) keeps Hub/provider defaults; accepts off, low, medium, high, xhigh, or max. Sent per candidate when the Hub advertises model_candidate_effort; explicit per-request effort takes precedence.",
+        "default": "",
+        "enum": [
+          "",
+          "off",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
       "history_lane": {
         "type": "object",
         "title": "历史回补通道（History Lane）/ History backfill lane",

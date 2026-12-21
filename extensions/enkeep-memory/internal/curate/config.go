@@ -2,6 +2,7 @@ package curate
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"strconv"
@@ -149,10 +150,37 @@ type Config struct {
 	ModelFallback  []string `json:"model_fallback"`   // none: tried after model_long/model_short in order
 	ModelLongAbove int      `json:"model_long_above"` // 16000
 	ModelTimeout   int      `json:"model_timeout"`    // 180 seconds each candidate may take
+	// ModelEffort is the optional reasoning effort hint for routed main-pipeline calls:
+	// "" (default: omit, preserving Hub/provider defaults), "off", "low", "medium",
+	// "high", "xhigh", or "max". Sent via model.complete candidates when the Hub
+	// advertises model_candidate_effort; a non-empty per-request Request.Effort takes precedence.
+	ModelEffort string `json:"model_effort"`
 
 	// HistoryLane is the configuration block for the opt-in KB history backfill lane
 	// (default disabled; see history_config.go and docs/extensions/enkeep-memory.md).
 	HistoryLane HistoryLaneConfig `json:"history_lane"`
+}
+
+// ValidModelEffort reports whether e is an accepted main-route effort hint.
+// "" leaves the Hub/provider default untouched; "minimal" is excluded because
+// the Hub messages path ignores it.
+func ValidModelEffort(e string) bool {
+	switch strings.ToLower(strings.TrimSpace(e)) {
+	case "", "off", "low", "medium", "high", "xhigh", "max":
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeModelEffort canonicalizes a main-route effort hint, returning ""
+// for empty or unrecognized values.
+func NormalizeModelEffort(e string) string {
+	s := strings.ToLower(strings.TrimSpace(e))
+	if ValidModelEffort(s) {
+		return s
+	}
+	return ""
 }
 
 // Route is the model route the settings ask for; nil: every call on the purpose's model.
@@ -167,6 +195,7 @@ func (c Config) Route() *model.Route {
 		Fallback:  slices.Clone(c.ModelFallback),
 		LongAbove: c.ModelLongAbove,
 		Timeout:   c.ModelTimeout,
+		Effort:    NormalizeModelEffort(c.ModelEffort),
 	}
 	if !rt.Enabled() {
 		return nil
@@ -392,7 +421,7 @@ func Defaults() Config {
 		StanceV2:            StanceV2Config{Mode: StanceV2Shadow},
 		StaleDays:           30, ResidentBytes: 1400, FastMinutes: 10,
 		ModelRoute: "chain", ModelLong: "",
-		ModelShort: "", ModelLongAbove: 16000, ModelTimeout: 180,
+		ModelShort: "", ModelLongAbove: 16000, ModelTimeout: 180, ModelEffort: "",
 		HistoryLane: DefaultHistoryLane(),
 	}
 }
@@ -423,6 +452,10 @@ func ParseConfig(raw json.RawMessage) (Config, error) {
 			}
 		}
 	}
+	if !ValidModelEffort(c.ModelEffort) {
+		return c, fmt.Errorf("model_effort: want one of \"\"|off|low|medium|high|xhigh|max, got %q", c.ModelEffort)
+	}
+	c.ModelEffort = NormalizeModelEffort(c.ModelEffort)
 	// History Lane block: refuse malformed dates/windows/source ids, then clamp the
 	// numeric sub-limits into the process-wide guardrails. The block defaults to disabled.
 	if err := c.HistoryLane.Validate(); err != nil {

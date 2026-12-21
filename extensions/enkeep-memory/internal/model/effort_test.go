@@ -213,3 +213,91 @@ func TestRouteCompletePassesEffortThrough(t *testing.T) {
 		}
 	}
 }
+
+func TestRouteDefaultEffortAndOverride(t *testing.T) {
+	tests := []struct {
+		name           string
+		supported      bool
+		routeEffort    string
+		req            Request
+		wantModels     []string
+		wantCandidates []candidate
+	}{
+		{
+			name:        "empty route effort keeps legacy models",
+			supported:   true,
+			routeEffort: "",
+			req:         Request{Step: "daily", User: "synth input", MaxTokens: 100},
+			wantModels:  []string{"synth-fast", "synth-fallback"},
+		},
+		{
+			name:        "route effort low applies to every candidate",
+			supported:   true,
+			routeEffort: "low",
+			req:         Request{Step: "daily", User: "synth input", MaxTokens: 100},
+			wantCandidates: []candidate{
+				{Model: "synth-fast", Effort: "low"},
+				{Model: "synth-fallback", Effort: "low"},
+			},
+		},
+		{
+			name:        "older hub ignores route effort",
+			supported:   false,
+			routeEffort: "low",
+			req:         Request{Step: "daily", User: "synth input", MaxTokens: 100},
+			wantModels:  []string{"synth-fast", "synth-fallback"},
+		},
+		{
+			name:        "explicit request effort overrides route effort",
+			supported:   true,
+			routeEffort: "low",
+			req:         Request{Step: "daily", User: "synth input", MaxTokens: 100, Effort: "high"},
+			wantCandidates: []candidate{
+				{Model: "synth-fast", Effort: "high"},
+				{Model: "synth-fallback", Effort: "high"},
+			},
+		},
+		{
+			name:        "per-model empty override clears route effort for that candidate",
+			supported:   true,
+			routeEffort: "low",
+			req:         Request{Step: "daily", User: "synth input", MaxTokens: 100, Efforts: map[string]string{"synth-fallback": ""}},
+			wantCandidates: []candidate{
+				{Model: "synth-fast", Effort: "low"},
+				{Model: "synth-fallback", Effort: ""},
+			},
+		},
+		{
+			name:        "invalid explicit request effort does not fall back to route effort",
+			supported:   true,
+			routeEffort: "low",
+			req:         Request{Step: "daily", User: "synth input", MaxTokens: 100, Effort: "ultra"},
+			wantModels:  []string{"synth-fast", "synth-fallback"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := &Route{Primary: []string{"synth-fast", "synth-fallback"}, Effort: tc.routeEffort}
+			var got chainParams
+			h := Hub{Route: rt, SupportsCandidateEffort: tc.supported, call: func(_ context.Context, params, out any) error {
+				got = params.(chainParams)
+				return put(chainResult{
+					ModelCompleteResult: wire.ModelCompleteResult{
+						Text: `{"ok":true}`, JSON: json.RawMessage(`{"ok":true}`), Model: "synth-upstream", StopReason: "end_turn",
+					},
+					Candidate: "synth-fast",
+				}, out)
+			}}
+			if _, err := h.Complete(context.Background(), tc.req); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.Models, tc.wantModels) {
+				t.Errorf("Models = %#v, want %#v", got.Models, tc.wantModels)
+			}
+			if !reflect.DeepEqual(got.Candidates, tc.wantCandidates) {
+				t.Errorf("Candidates = %#v, want %#v", got.Candidates, tc.wantCandidates)
+			}
+		})
+	}
+}
+

@@ -44,7 +44,7 @@ var mergeRule = map[entry.Facet]string{
 
 const (
 	mergeBatch       = 80 // classes per call
-	mergeMaxTokens   = 6000
+	mergeMaxTokens   = 12000
 	mergeCommitEvery = 5 // commit state + checkpoint every 5 batches
 )
 

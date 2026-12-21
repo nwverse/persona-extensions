@@ -21,7 +21,7 @@ import (
 // Limits of the weekly calls.
 const (
 	abstractClasses   = 80 // classes shown to one abstract call, most seen first
-	abstractMaxTokens = 6000
+	abstractMaxTokens = 12000
 	reviewBatch       = 15
 	reviewMaxTokens   = 4000
 	reviewCommitEvery = 10 // commit state + checkpoint every 10 review batches

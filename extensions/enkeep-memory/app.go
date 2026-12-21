@@ -1022,7 +1022,8 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		old.ModelShort != cfg.ModelShort ||
 		!slices.Equal(old.ModelFallback, cfg.ModelFallback) ||
 		old.ModelLongAbove != cfg.ModelLongAbove ||
-		old.ModelTimeout != cfg.ModelTimeout
+		old.ModelTimeout != cfg.ModelTimeout ||
+		old.ModelEffort != cfg.ModelEffort
 	nextPrimary := slices.Clone(cfg.ModelPrimary)
 	nextFallback := slices.Clone(cfg.ModelFallback)
 	nextResidentBytes := old.ResidentBytes
@@ -1057,6 +1058,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		cf.ModelFallback = nextFallback
 		cf.ModelLongAbove = cfg.ModelLongAbove
 		cf.ModelTimeout = cfg.ModelTimeout
+		cf.ModelEffort = cfg.ModelEffort
 	})
 	if dailyAtChanged || (wasPaused && !cfg.PauseBackground) {
 		clear(a.dailyBackoff)

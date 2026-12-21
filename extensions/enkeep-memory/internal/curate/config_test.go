@@ -110,3 +110,71 @@ func TestConfigV05PeopleDefaults(t *testing.T) {
 		t.Fatalf("clamped min FocusLimit = %d, err=%v, want 5", c.FocusLimit(), err)
 	}
 }
+
+func TestMainPipelineMaxTokens(t *testing.T) {
+	if dailyMaxTokens != 16384 {
+		t.Errorf("dailyMaxTokens = %d, want 16384", dailyMaxTokens)
+	}
+	if consolidateMaxTokens != 16384 {
+		t.Errorf("consolidateMaxTokens = %d, want 16384", consolidateMaxTokens)
+	}
+	if abstractMaxTokens != 12000 {
+		t.Errorf("abstractMaxTokens = %d, want 12000", abstractMaxTokens)
+	}
+	if mergeMaxTokens != 12000 {
+		t.Errorf("mergeMaxTokens = %d, want 12000", mergeMaxTokens)
+	}
+	if cardMaxTokens != 12000 {
+		t.Errorf("cardMaxTokens = %d, want 12000", cardMaxTokens)
+	}
+}
+
+func TestConfigModelEffort(t *testing.T) {
+	if got := Defaults().ModelEffort; got != "" {
+		t.Fatalf("Defaults().ModelEffort = %q, want empty", got)
+	}
+	c, err := ParseConfig([]byte(`{"model_long":"synth-long","model_short":"synth-short"}`))
+	if err != nil {
+		t.Fatalf("ParseConfig default model_effort: %v", err)
+	}
+	if c.ModelEffort != "" {
+		t.Fatalf("omitted model_effort = %q, want empty", c.ModelEffort)
+	}
+	if rt := c.Route(); rt == nil || rt.Effort != "" {
+		t.Fatalf("Route().Effort = %+v, want empty", rt)
+	}
+
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{raw: "", want: ""},
+		{raw: "off", want: "off"},
+		{raw: "low", want: "low"},
+		{raw: " MEDIUM ", want: "medium"},
+		{raw: "High", want: "high"},
+		{raw: "xhigh", want: "xhigh"},
+		{raw: "max", want: "max"},
+	} {
+		parsed, err := ParseConfig([]byte(`{"model_long":"synth-long","model_effort":"` + tc.raw + `"}`))
+		if err != nil {
+			t.Fatalf("ParseConfig(model_effort=%q): %v", tc.raw, err)
+		}
+		if parsed.ModelEffort != tc.want {
+			t.Errorf("ModelEffort(%q) = %q, want %q", tc.raw, parsed.ModelEffort, tc.want)
+		}
+		if rt := parsed.Route(); rt == nil || rt.Effort != tc.want {
+			t.Errorf("Route(%q).Effort = %+v, want %q", tc.raw, rt, tc.want)
+		}
+	}
+
+	for _, bad := range []string{"minimal", "ultra", "invalid"} {
+		if _, err := ParseConfig([]byte(`{"model_effort":"` + bad + `"}`)); err == nil {
+			t.Errorf("ParseConfig(model_effort=%q) succeeded, want error", bad)
+		}
+		if got := NormalizeModelEffort(bad); got != "" {
+			t.Errorf("NormalizeModelEffort(%q) = %q, want empty", bad, got)
+		}
+	}
+}
+

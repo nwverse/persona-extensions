@@ -72,12 +72,12 @@ const (
 
 // Limits of the daily calls (design 5.0: inputs cut to a conservative context window, no long context assumed).
 // dailyBatchTokens is the most a daily call's lines may weigh (norm.Tokens); a unit over it is read in parts.
-// With the prompt (about 4k tokens), the known entities and the answer (dailyMaxTokens), a call stays within 32k.
+// dailyMaxTokens matches the history lane default (16384) so reasoning models have headroom for both thinking and JSON output.
 const (
 	dailyBatchTokens = 12000
 	// dailyOverlapTokens: a unit read in parts gives each part this much of the lines before and after its core.
 	dailyOverlapTokens = 1000
-	dailyMaxTokens     = 6000
+	dailyMaxTokens     = 16384
 	rewriteMaxTokens   = 4000
 )
 
