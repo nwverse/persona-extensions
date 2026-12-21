@@ -924,24 +924,7 @@ func (c *Curator) unitWithResolutions(ctx context.Context, kind string, e wire.K
 	if err != nil {
 		return Unit{}, false, err
 	}
-	for _, m := range r.Messages {
-		// A sent-as-user message that the user later recalled is no longer evidence of anything.
-		if !m.RecalledAt.IsZero() {
-			continue
-		}
-		// A line under the user's name that an agent wrote is not the user's: it is relabelled here, once, so the
-		// triage, the checks and the prompts all see it as someone else's.
-		l := voice.Relabel(norm.Parse(m.N, m.Text))
-		// With sent.read, the hub marks archived messages Persona sent in the user's name: keep them as context
-		// under Ghost so AI-drafted sends are never taken for the user's own words.
-		if m.SentBy != "" && l.Speaker == norm.Me {
-			l.Speaker = voice.Ghost
-		}
-		u.Lines = append(u.Lines, l)
-	}
-	if isCode(u.Meta) {
-		u.Lines = voice.AgentThread(u.Lines)
-	}
+	u.Lines = parseChatDayLines(u.Meta, r.Messages)
 	if len(u.Lines) == 0 {
 		return Unit{}, false, nil
 	}
@@ -955,6 +938,220 @@ func (c *Curator) unitWithResolutions(ctx context.Context, kind string, e wire.K
 		u.OwnerRecently = u.OwnerLast > 0 && u.OwnerLast <= cfg.ActivityDays
 	}
 	return u, true, nil
+}
+
+// parseChatDayLines normalizes a day's chat messages into lines, dropping recalled messages,
+// relabelling agent/AI-sent lines, and applying code-thread heuristics when applicable.
+func parseChatDayLines(meta kbsrc.Meta, msgs []wire.KBDayMessage) []norm.Line {
+	lines := make([]norm.Line, 0, len(msgs))
+	for _, m := range msgs {
+		// A sent-as-user message that the user later recalled is no longer evidence of anything.
+		if !m.RecalledAt.IsZero() {
+			continue
+		}
+		// A line under the user's name that an agent wrote is not the user's: it is relabelled here, once, so the
+		// triage, the checks and the prompts all see it as someone else's.
+		l := voice.Relabel(norm.Parse(m.N, m.Text))
+		// With sent.read, the hub marks archived messages Persona sent in the user's name: keep them as context
+		// under Ghost so AI-drafted sends are never taken for the user's own words.
+		if m.SentBy != "" && l.Speaker == norm.Me {
+			l.Speaker = voice.Ghost
+		}
+		lines = append(lines, l)
+	}
+	if isCode(meta) {
+		lines = voice.AgentThread(lines)
+	}
+	return lines
+}
+
+// kbChatsSource unwraps non-KB source wrappers (*srcs.Source, *convsrc.Source, *kbsrc.DryRun)
+// so read-only KB chat queries hit the underlying KB source directly without triggering
+// assistant conversations or hub-API sources (agents, asks, todos, about, memory, ledger).
+func kbChatsSource(src kbsrc.Source) kbsrc.Source {
+	cur := src
+	for i := 0; i < 8 && cur != nil; i++ {
+		switch w := cur.(type) {
+		case *srcs.Source:
+			if w.Source == nil {
+				return cur
+			}
+			cur = w.Source
+		case *convsrc.Source:
+			if w.Source == nil {
+				return cur
+			}
+			cur = w.Source
+		case *kbsrc.DryRun:
+			if w.Source == nil {
+				return cur
+			}
+			cur = w.Source
+		default:
+			return cur
+		}
+	}
+	return cur
+}
+
+// cachedChatMeta memoizes Get("chats", id) metadata across days within one rhythm pass.
+type cachedChatMeta struct {
+	meta    kbsrc.Meta
+	present bool
+}
+
+// recentKBChats lists KB "chats" active on or after since via a single RecentForKinds call,
+// excluding assistant conversations (convsrc.Prefix) and all non-chat kinds, deduplicated and
+// sorted deterministically by chat ID.
+func (c *Curator) recentKBChats(ctx context.Context, since time.Time) ([]wire.KBEntry, error) {
+	kbSrc := kbChatsSource(c.Src)
+	if kbSrc == nil {
+		return nil, nil
+	}
+	var (
+		entries []wire.KBEntry
+		err     error
+	)
+	if kr, ok := kbSrc.(interface {
+		RecentForKinds(context.Context, time.Time, time.Time, []string) ([]wire.KBEntry, error)
+	}); ok {
+		storeIOOf(ctx).do(func() { entries, err = kr.RecentForKinds(ctx, since, time.Time{}, []string{"chats"}) })
+	} else {
+		storeIOOf(ctx).do(func() { entries, err = kbSrc.Recent(ctx, since, time.Time{}) })
+	}
+	if err != nil {
+		return nil, fmt.Errorf("kb.recent: %w", err)
+	}
+	byID := make(map[string]wire.KBEntry, len(entries))
+	for _, e := range entries {
+		if e.Kind != "chats" || e.ID == "" || strings.HasPrefix(e.ID, convsrc.Prefix) {
+			continue
+		}
+		if prev, ok := byID[e.ID]; ok {
+			// Keep the newest known Updated timestamp (zero means unknown -> check every day).
+			if prev.Updated.IsZero() || (!e.Updated.IsZero() && prev.Updated.After(e.Updated)) {
+				continue
+			}
+		}
+		byID[e.ID] = e
+	}
+	out := make([]wire.KBEntry, 0, len(byID))
+	for _, e := range byID {
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+// dmChatUnitsForDay builds attributed Unit values for direct-message ("dm") chats on day from
+// pre-fetched chat candidates, caching Get("chats", id) metadata in metaCache across days.
+// Non-DM chats (groups, channels, mail, assistant) are skipped immediately after the single
+// metadata lookup with zero Day, ownerLast, attribute, or verifyRelays RPCs.
+func (c *Curator) dmChatUnitsForDay(ctx context.Context, day string, candidates []wire.KBEntry, metaCache map[string]cachedChatMeta) ([]Unit, error) {
+	kbSrc := kbChatsSource(c.Src)
+	if kbSrc == nil || len(candidates) == 0 {
+		return nil, nil
+	}
+	dayStart, err := time.ParseInLocation("2006-01-02", day, c.loc())
+	if err != nil {
+		return nil, err
+	}
+	var out []Unit
+	for _, e := range candidates {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// byDay (curator.go:795): a chat's Updated timestamp tracks its newest message,
+		// so any chat whose Updated strictly precedes dayStart has no messages on day.
+		if !e.Updated.IsZero() && e.Updated.Before(dayStart) {
+			continue
+		}
+		cm, ok := metaCache[e.ID]
+		if !ok {
+			var (
+				d    wire.KBDetail
+				gerr error
+			)
+			storeIOOf(ctx).do(func() { d, gerr = kbSrc.Get(ctx, "chats", e.ID) })
+			if gerr != nil {
+				if cerr := ctx.Err(); cerr != nil {
+					return nil, cerr
+				}
+				if errors.Is(gerr, context.Canceled) {
+					return nil, gerr
+				}
+				if errors.Is(gerr, kbsrc.ErrNotFound) {
+					metaCache[e.ID] = cachedChatMeta{present: false}
+					continue
+				}
+				if errors.Is(gerr, kbsrc.ErrReadRefused) {
+					c.logf("read %s: skipped refused chats/%s (code=%s)", day, e.ID, readRefusedCode(gerr))
+					metaCache[e.ID] = cachedChatMeta{present: false}
+					continue
+				}
+				return nil, gerr
+			}
+			meta := kbsrc.DecodeMeta(d)
+			if meta.Name == "" {
+				meta.Name = e.Name
+			}
+			if meta.Relevance == 0 {
+				meta.Relevance = e.Relevance
+			}
+			if meta.Importance == "" {
+				meta.Importance = e.Importance
+			}
+			if meta.Source == "" {
+				meta.Source = e.Source
+			}
+			cm = cachedChatMeta{meta: meta, present: true}
+			metaCache[e.ID] = cm
+		}
+		if !cm.present || cm.meta.Kind != "dm" {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var (
+			r    wire.KBDayResult
+			derr error
+		)
+		storeIOOf(ctx).do(func() { r, derr = kbSrc.Day(ctx, e.ID, day) })
+		if derr != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return nil, cerr
+			}
+			if errors.Is(derr, context.Canceled) {
+				return nil, derr
+			}
+			if errors.Is(derr, kbsrc.ErrNotFound) {
+				continue
+			}
+			if errors.Is(derr, kbsrc.ErrReadRefused) {
+				c.logf("read %s: skipped refused chats/%s (code=%s)", day, e.ID, readRefusedCode(derr))
+				continue
+			}
+			return nil, derr
+		}
+		lines := parseChatDayLines(cm.meta, r.Messages)
+		if len(lines) == 0 {
+			continue
+		}
+		u := Unit{
+			Ref:    "chats/" + e.ID,
+			Entity: "chats",
+			Meta:   cm.meta,
+			Day:    day,
+			Lines:  lines,
+		}
+		c.attribute(ctx, &u)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, nil
 }
 
 // ownerLast walks back through the chat's earlier days within back days and says how many days before day the owner

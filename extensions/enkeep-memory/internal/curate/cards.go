@@ -50,6 +50,7 @@ const (
 	cardCallsPerRun          = 60 // people per weekly pass: in the Focus Roster's order; the rest the next week
 	cardMaxTokens            = 12000
 	cardCommitEvery          = 10 // commit state + checkpoint every 10 people during S10_weekly_people
+	rhythmCommitEvery        = 7  // commit rhythm cursor + deltas every 7 days during S10_weekly_people
 	cardPortraitSummaryMinEl = 3  // minimum live entries/lines on a Focus contact before generating PortraitSummary
 	rhythmCursor             = "people/rhythm"
 )
@@ -1333,11 +1334,35 @@ func (c *Curator) observeRhythm(ctx context.Context, today string) {
 	}
 }
 
+// commitRhythmLocked persists accumulated rhythm cursor and metrics without publishing a full
+// snapshot. Inside RunWeekly (w != nil) it reuses w.commitLocked(false) (which is a no-op on
+// dry runs and writes both state.json and weekly-checkpoint.json); standalone callers (w == nil)
+// write state.json directly via c.St.Save() when backed by a directory.
+// Caller MUST hold c.St.Lock().
+func (c *Curator) commitRhythmLocked(w *weeklyRunner) error {
+	if w != nil {
+		w.cp.Stage = StageS10WeeklyPeople
+		if err := w.commitLocked(false); err != nil {
+			return weeklyCommitError{err: err}
+		}
+		return nil
+	}
+	if c.St == nil || c.St.Dir == "" {
+		return nil
+	}
+	return c.St.Save()
+}
+
 // observeRhythmUnlocked counts direct chats' rhythm day by day without holding c.St.Lock() across KB RPCs.
-func (c *Curator) observeRhythmUnlocked(ctx context.Context, today string, checkPause bool) error {
+// It queries KB "chats" once for [start, today] via RecentForKinds (skipping assistant conversations and
+// all non-chat sources), caches chat metadata across days so every chat is fetched at most once, skips
+// non-DM chats before Day/ownerLast/attribute/verifyRelays, and persists cursor/rhythm progress periodically
+// and at safe exit points.
+func (c *Curator) observeRhythmUnlocked(ctx context.Context, today string, w *weeklyRunner) error {
 	if c.Src == nil {
 		return nil
 	}
+	checkPause := w != nil && !w.dry
 	c.St.Lock()
 	cur := c.St.S.Cursors[rhythmCursor]
 	c.St.Unlock()
@@ -1345,23 +1370,102 @@ func (c *Curator) observeRhythmUnlocked(ctx context.Context, today string, check
 	if cur != "" {
 		start = addDays(cur, 1)
 	}
+	if start > today {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if checkPause && c.BackgroundPaused() {
+		return ErrBackgroundPaused
+	}
+	startTime, err := time.ParseInLocation("2006-01-02", start, c.loc())
+	if err != nil {
+		return err
+	}
+	candidates, err := c.recentKBChats(ctx, startTime)
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
+		c.logf("rhythm %s..%s: %v", start, today, err)
+		return nil
+	}
+
+	metaCache := make(map[string]cachedChatMeta, len(candidates))
+	sinceCommit := 0
+	flushStandalone := func() {
+		// Inside RunWeekly (w != nil), weekly.go persists state + checkpoint via saveOnCancel /
+		// pauseAtBoundary on cancel or pause; avoid double-saving on shutdown. Standalone callers
+		// (w == nil) flush dirty rhythm progress directly before returning.
+		if w != nil || sinceCommit == 0 {
+			return
+		}
+		c.St.Lock()
+		ferr := c.commitRhythmLocked(nil)
+		c.St.Unlock()
+		if ferr != nil {
+			c.logf("rhythm save on exit: %v", ferr)
+		}
+		sinceCommit = 0
+	}
+
 	for d := start; d <= today; d = addDays(d, 1) {
 		if err := ctx.Err(); err != nil {
+			flushStandalone()
 			return err
 		}
 		if checkPause && c.BackgroundPaused() {
 			return ErrBackgroundPaused
 		}
-		us, err := c.unitsWhere(ctx, d, func(kind, id string) bool { return kind == "chats" })
+		us, err := c.dmChatUnitsForDay(ctx, d, candidates, metaCache)
 		if err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				flushStandalone()
+				return cerr
+			}
+			if errors.Is(err, context.Canceled) {
+				flushStandalone()
+				return err
+			}
 			c.logf("rhythm %s: %v", d, err)
 			continue
 		}
+		if err := ctx.Err(); err != nil {
+			flushStandalone()
+			return err
+		}
 		cus := c.contactUnits(us)
 		c.St.Lock()
+		if c.St.S.Rhythm == nil {
+			c.St.S.Rhythm = map[string]*people.Rhythm{}
+		}
+		if c.St.S.Cursors == nil {
+			c.St.S.Cursors = map[string]string{}
+		}
 		people.ObserveRhythm(c.St.S.Rhythm, d, cus)
 		c.St.S.Cursors[rhythmCursor] = d
+		sinceCommit++
+		var commitErr error
+		if sinceCommit >= rhythmCommitEvery {
+			commitErr = c.commitRhythmLocked(w)
+			sinceCommit = 0
+		}
 		c.St.Unlock()
+		if commitErr != nil {
+			return commitErr
+		}
+	}
+	if sinceCommit > 0 {
+		c.St.Lock()
+		commitErr := c.commitRhythmLocked(w)
+		c.St.Unlock()
+		if commitErr != nil {
+			return commitErr
+		}
 	}
 	return nil
 }
@@ -1370,7 +1474,7 @@ func (c *Curator) observeRhythmUnlocked(ctx context.Context, today string, check
 // without holding c.St.Lock() during KB RPCs or model calls.
 func (c *Curator) weeklyPeopleUnlocked(ctx context.Context, m model.Model, days []string, k *known, run *store.Run, w *weeklyRunner) error {
 	today := days[len(days)-1]
-	if err := c.observeRhythmUnlocked(ctx, today, w != nil && !w.dry); err != nil {
+	if err := c.observeRhythmUnlocked(ctx, today, w); err != nil {
 		return err
 	}
 	if err := c.runCardsUnlocked(ctx, m, today, run, w); err != nil {
