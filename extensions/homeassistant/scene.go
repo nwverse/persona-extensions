@@ -218,16 +218,19 @@ func (c *sceneCache) savePosterPNG(ref string, width int, png []byte) {
 	}
 }
 
-func posterRefFor(comp *wire.Component) string {
+func posterRefFor(comp *wire.Component, lang string) string {
 	cp := *comp
 	cp.Poster = nil
 	raw, _ := json.Marshal(cp)
-	sum := sha256.Sum256(raw)
-	return posterRefPrefix + hex.EncodeToString(sum[:12])
+	h := sha256.New()
+	_, _ = h.Write([]byte(lang))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(raw)
+	return posterRefPrefix + hex.EncodeToString(h.Sum(nil)[:12])
 }
 
-func (a *app) attachPoster(comp *wire.Component) {
-	ref := posterRefFor(comp)
+func (a *app) attachPoster(comp *wire.Component, lang string) {
+	ref := posterRefFor(comp, lang)
 	if a != nil {
 		a.scene.putPoster(ref, *comp)
 	}
@@ -238,20 +241,20 @@ func (a *app) attachPoster(comp *wire.Component) {
 // is malformed, the error is returned for logging and the scene is still built without corrections.
 func (a *app) homeScene(sc *scan, hm *home) (wire.Component, error) {
 	fix, err := loadSceneFix(a.getDataDir())
-	comp := a.buildSceneWith(sc, fix, hm, nil)
-	a.attachPoster(&comp)
+	comp := a.buildSceneWithL(sc, fix, hm, nil, zhTexts)
+	a.attachPoster(&comp, zhTexts.lang)
 	return comp, err
 }
 
 // homeSceneSection builds the overview's top 3D section when home.usdz is in dataDir: a scene on UI version 11, its
 // rendered poster image on UI version 6–10, and a plain text summary with pin rows on older clients.
-func (a *app) homeSceneSection(r *ext.UIRequest, hm *home, reg *Registry) (wire.Section, bool) {
+func (a *app) homeSceneSection(r *ext.UIRequest, hm *home, reg *Registry, t *uiTexts) (wire.Section, bool) {
 	sc, fix, ok := a.loadSceneFiles()
 	if !ok {
 		return wire.Section{}, false
 	}
-	comp := a.buildSceneWith(sc, fix, hm, reg)
-	a.attachPoster(&comp)
+	comp := a.buildSceneWithL(sc, fix, hm, reg, t)
+	a.attachPoster(&comp, t.lang)
 
 	if r.UIVersion >= 11 {
 		return wire.Section{Items: []wire.Component{comp}}, true
@@ -329,8 +332,8 @@ func (a *app) image(ctx context.Context, r *ext.ImageRequest) (*wire.UIImage, er
 	} else {
 		hm = hm.named(reg)
 	}
-	comp := a.buildSceneWith(sc, fix, hm, reg)
-	a.attachPoster(&comp)
+	comp := a.buildSceneWithL(sc, fix, hm, reg, zhTexts)
+	a.attachPoster(&comp, zhTexts.lang)
 	rendered, err := renderScenePNG(comp, w)
 	if err != nil {
 		return nil, err
@@ -343,10 +346,14 @@ func (a *app) image(ctx context.Context, r *ext.ImageRequest) (*wire.UIImage, er
 
 // buildScene builds a UI version 11 scene component from a RoomPlan scan, optional corrections and home states.
 func buildScene(sc *scan, fix *sceneFix, hm *home) wire.Component {
-	return (*app)(nil).buildSceneWith(sc, fix, hm, nil)
+	return (*app)(nil).buildSceneWithL(sc, fix, hm, nil, zhTexts)
 }
 
 func (a *app) buildSceneWith(sc *scan, fix *sceneFix, hm *home, reg *Registry) wire.Component {
+	return a.buildSceneWithL(sc, fix, hm, reg, zhTexts)
+}
+
+func (a *app) buildSceneWithL(sc *scan, fix *sceneFix, hm *home, reg *Registry, t *uiTexts) wire.Component {
 	if hm == nil {
 		hm = &home{}
 	}
@@ -391,24 +398,17 @@ func (a *app) buildSceneWith(sc *scan, fix *sceneFix, hm *home, reg *Registry) w
 	}
 
 	// Room names go in alt only: drawn on the floor they crowd the device pins, which already say what each one is (#1029).
-	_, roomNames := buildRoomLabels(fp)
+	_, roomNames := buildRoomLabelsL(fp, t)
 	devs := a.matchScannedTVs(fp, hm, reg)
-	pins, pinnedLightsOn := a.buildScenePins(devs, hm, reg)
+	pins, pinnedLightsOn := a.buildScenePins(devs, hm, reg, t)
 	// an air conditioner on the wall at each pinned one, when the walls are tall enough to hold it
 	if ac := airConditionerShapes(pins, fp.Walls, fp.WallHeight); len(shapes)+len(ac) <= sceneShapesBudget {
 		shapes = append(shapes, ac...)
 	}
 
 	lightsOn := countHomeLightsOn(hm, reg, devs, pinnedLightsOn)
-	caption := ""
-	if lightsOn > 0 {
-		caption = fmt.Sprintf("%d 盏灯开着", lightsOn)
-	}
-
-	alt := "家的三维视图"
-	if len(roomNames) > 0 {
-		alt = clip("家的三维视图："+strings.Join(roomNames, "、"), 200)
-	}
+	caption := t.sceneLightsCaption(lightsOn)
+	alt := t.sceneAlt(roomNames)
 
 	camYaw, camPitch, camZoom := sceneCameraYaw, 35.0, 1.0
 	return wire.Component{
@@ -1278,6 +1278,10 @@ func objectShapes(ob scanObject) (detailed []wire.SceneShape, plain wire.SceneSh
 // ---- Labels & Pins ----
 
 func buildRoomLabels(fp *fixedPlan) (labels []wire.SceneLabel, names []string) {
+	return buildRoomLabelsL(fp, zhTexts)
+}
+
+func buildRoomLabelsL(fp *fixedPlan, t *uiTexts) (labels []wire.SceneLabel, names []string) {
 	if len(fp.Rooms) > 0 {
 		for _, rm := range fp.Rooms {
 			if len(labels) >= sceneLabelsMost {
@@ -1295,14 +1299,14 @@ func buildRoomLabels(fp *fixedPlan) (labels []wire.SceneLabel, names []string) {
 	}
 	counts := map[string]int{}
 	for _, sr := range fp.ScanRooms {
-		counts[scanRoomBase(sr.Name)]++
+		counts[scanRoomBaseL(sr.Name, t)]++
 	}
 	seen := map[string]int{}
 	for _, sr := range fp.ScanRooms {
 		if len(labels) >= sceneLabelsMost {
 			break
 		}
-		base := scanRoomBase(sr.Name)
+		base := scanRoomBaseL(sr.Name, t)
 		seen[base]++
 		txt := base
 		if counts[base] > 1 {
@@ -1321,30 +1325,13 @@ func buildRoomLabels(fp *fixedPlan) (labels []wire.SceneLabel, names []string) {
 var trailingDigitsRE = regexp.MustCompile(`\d+$`)
 
 func scanRoomBase(raw string) string {
+	return scanRoomBaseL(raw, zhTexts)
+}
+
+func scanRoomBaseL(raw string, t *uiTexts) string {
 	key := strings.ToLower(trailingDigitsRE.ReplaceAllString(strings.TrimSpace(raw), ""))
-	switch key {
-	case "livingroom", "living":
-		return "客厅"
-	case "bedroom", "masterbedroom":
-		return "卧室"
-	case "kitchen":
-		return "厨房"
-	case "bathroom", "restroom", "washroom", "toilet":
-		return "卫生间"
-	case "diningroom", "dining":
-		return "餐厅"
-	case "study", "office":
-		return "书房"
-	case "corridor", "hallway", "entryway", "foyer":
-		return "玄关"
-	case "laundry", "laundryroom":
-		return "洗衣房"
-	case "closet", "storage", "pantry":
-		return "储物间"
-	case "balcony", "patio", "terrace":
-		return "阳台"
-	case "stairs", "stairway":
-		return "楼梯"
+	if name, ok := t.scanRooms[key]; ok {
+		return name
 	}
 	trimmed := trailingDigitsRE.ReplaceAllString(strings.TrimSpace(raw), "")
 	if trimmed != "" {
@@ -1550,7 +1537,10 @@ func areaAtPlanPoint(fp *fixedPlan, hm *home, pt [2]float64) *Area {
 		}
 		if bestIdx >= 0 {
 			sr := fp.ScanRooms[bestIdx]
-			if ar := hm.area(scanRoomBase(sr.Name)); ar != nil {
+			if ar := hm.area(scanRoomBaseL(sr.Name, zhTexts)); ar != nil {
+				return ar
+			}
+			if ar := hm.area(scanRoomBaseL(sr.Name, enTexts)); ar != nil {
 				return ar
 			}
 			if ar := hm.area(trailingDigitsRE.ReplaceAllString(sr.Name, "")); ar != nil {
@@ -1589,7 +1579,7 @@ func indexRemotesByButton(hm *home, reg *Registry) map[string]remote {
 	return out
 }
 
-func (a *app) remotePinDetails(hm *home, rm remote) (label, icon, state, tone string) {
+func (a *app) remotePinDetails(hm *home, rm remote, t *uiTexts) (label, icon, state, tone string) {
 	label = rm.name
 	if rm.area != nil && rm.area.Name != "" && !hm.ByType && strings.HasPrefix(label, rm.area.Name) {
 		if rest := strings.TrimSpace(strings.TrimPrefix(label, rm.area.Name)); len([]rune(rest)) >= 2 {
@@ -1603,7 +1593,7 @@ func (a *app) remotePinDetails(hm *home, rm remote) (label, icon, state, tone st
 		icon = "power"
 	}
 	if a != nil && a.remoteOn(hm, rm) {
-		return label, icon, "开", wire.TonePositive
+		return label, icon, t.sceneOnWord, wire.TonePositive
 	}
 	onAt, offAt := pressedAt(hm, rm.on), pressedAt(hm, rm.off)
 	var markAt time.Time
@@ -1611,12 +1601,12 @@ func (a *app) remotePinDetails(hm *home, rm remote) (label, icon, state, tone st
 		markAt = a.marks.get(rm.on)
 	}
 	if onAt.IsZero() && offAt.IsZero() && markAt.IsZero() && rm.last == nil {
-		return label, icon, "不知道开没开", ""
+		return label, icon, t.remoteUnknown, ""
 	}
-	return label, icon, "关", ""
+	return label, icon, t.sceneOffWord, ""
 }
 
-func (a *app) buildScenePins(devs []fixDevice, hm *home, reg *Registry) (pins []wire.ScenePin, litEntities map[string]bool) {
+func (a *app) buildScenePins(devs []fixDevice, hm *home, reg *Registry, t *uiTexts) (pins []wire.ScenePin, litEntities map[string]bool) {
 	litEntities = map[string]bool{}
 	usedIDs := map[string]bool{}
 	lights := 0
@@ -1645,7 +1635,7 @@ func (a *app) buildScenePins(devs []fixDevice, hm *home, reg *Registry) (pins []
 
 		if rm, isRemote := remoteOf[eid]; isRemote {
 			targetID = rm.on
-			label, icon, st, tone = a.remotePinDetails(hm, rm)
+			label, icon, st, tone = a.remotePinDetails(hm, rm, t)
 			if icon == wire.NavIconLight && tone == wire.TonePositive {
 				litEntities[targetID] = true
 				if lights < wire.SceneLightsMost {
@@ -1663,7 +1653,7 @@ func (a *app) buildScenePins(devs []fixDevice, hm *home, reg *Registry) (pins []
 				label = clip(eid, 80)
 			}
 			icon, _ = lookOf(hm, s)
-			st = pinStateText(s)
+			st = pinStateTextL(s, t)
 			if stateTone(s) == wire.TonePositive {
 				tone = wire.TonePositive
 			}
@@ -1675,7 +1665,7 @@ func (a *app) buildScenePins(devs []fixDevice, hm *home, reg *Registry) (pins []
 				}
 			}
 			if st == "" && (tone != "" || light != nil) {
-				st = "开"
+				st = t.sceneOnWord
 			}
 		}
 
@@ -1707,13 +1697,17 @@ func (a *app) buildScenePins(devs []fixDevice, hm *home, reg *Registry) (pins []
 }
 
 func pinStateText(s State) string {
-	st := stateText(s)
+	return pinStateTextL(s, zhTexts)
+}
+
+func pinStateTextL(s State, t *uiTexts) string {
+	st := t.stateText(s)
 	if s.Domain() == "climate" && s.State != "off" && !s.Unavailable() {
-		if t, ok := s.num("temperature"); ok {
+		if temp, ok := s.num("temperature"); ok {
 			if st != "" {
-				st += " " + tidy(t) + " °C"
+				st += " " + tidy(temp) + " °C"
 			} else {
-				st = tidy(t) + " °C"
+				st = tidy(temp) + " °C"
 			}
 		}
 	}
