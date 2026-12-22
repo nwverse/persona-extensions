@@ -824,6 +824,110 @@ func TestCodexCleanupRestoredExplicitProfile(t *testing.T) {
 	}
 }
 
+func TestCodexConfigDiffRemovesDroppedDirectory(t *testing.T) {
+	e := newCodexTestEnv(t, "codex")
+	kept := e.config
+	dropped := filepath.Join(e.home, "codex-alt")
+	if err := os.MkdirAll(dropped, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	n := &node{bin: workingHookExecutable(t), data: e.data}
+	n.codexConfigured = []string{kept, dropped}
+	n.reconcileHooks()
+	if !hasHook(codexHooksPath(kept)) || !hasHook(codexHooksPath(dropped)) {
+		t.Fatal("first reconciliation did not install both directories")
+	}
+	// The directory stays in the list under a different spelling: it must not be treated as removed.
+	n.codexConfigured = []string{kept, dropped + string(filepath.Separator) + "."}
+	n.reconcileHooks()
+	if !hasHook(codexHooksPath(dropped)) {
+		t.Fatal("spelling variant of a configured directory was pruned")
+	}
+	// Removing the second directory from the configuration removes only its tagged group.
+	n.codexConfigured = []string{kept}
+	n.reconcileHooks()
+	if !hasHook(codexHooksPath(kept)) {
+		t.Fatal("still-configured directory lost its hook")
+	}
+	if hasHook(codexHooksPath(dropped)) {
+		t.Fatal("dropped Codex directory kept its tagged group")
+	}
+	for _, s := range n.codexStates {
+		if s.Harness == "codex" {
+			if abs, _ := expand(s.Dir); abs == dropped {
+				t.Fatalf("snapshot still tracks dropped directory: %+v", s)
+			}
+		}
+	}
+}
+
+func TestCodexConfigDiffAcrossProcessRestart(t *testing.T) {
+	e := newCodexTestEnv(t, "codex")
+	kept := e.config
+	dropped := filepath.Join(e.home, "codex-alt")
+	if err := os.MkdirAll(dropped, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	first := &node{bin: workingHookExecutable(t), data: e.data}
+	first.codexConfigured = []string{kept, dropped}
+	first.reconcileHooks()
+	stateFile := filepath.Join(e.data, codexStateFile)
+	if _, err := os.Stat(stateFile); err != nil {
+		t.Fatalf("codex state was not persisted: %v", err)
+	}
+	// A configuration change makes the hub start a fresh node process; the new process loads the snapshot.
+	second := &node{bin: first.bin, data: e.data}
+	second.loadCodexStates()
+	if len(second.codexStates) != 2 {
+		t.Fatalf("loaded snapshot: %+v", second.codexStates)
+	}
+	second.codexConfigured = []string{kept}
+	second.reconcileHooks()
+	if !hasHook(codexHooksPath(kept)) {
+		t.Fatal("surviving directory lost its hook after restart reconciliation")
+	}
+	if hasHook(codexHooksPath(dropped)) {
+		t.Fatal("new process did not prune a directory dropped before its start")
+	}
+}
+
+func TestCodexConfigDiffSwappedPathsKeepsOtherHarness(t *testing.T) {
+	e := newCodexTestEnv(t, "codex")
+	p := filepath.Join(e.root, "codex-path")
+	q := filepath.Join(e.root, "traex-path")
+	for _, d := range []string{p, q} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n := &node{bin: workingHookExecutable(t), data: e.data}
+	n.codexConfigured = []string{p}
+	n.traexConfigured = []string{q}
+	n.reconcileHooks()
+	if !hasHook(codexHooksPath(p)) || !hasHook(codexHooksPath(q)) {
+		t.Fatal("first reconciliation did not install both harness paths")
+	}
+	// The two harnesses swap directories. Codex prunes P first; TRAE's prune must not remove the group Codex
+	// just installed into Q (removeHook is tag-based and cannot tell harnesses apart in a shared file).
+	n.codexConfigured = []string{q}
+	n.traexConfigured = []string{p}
+	n.reconcileHooks()
+	pBytes, err := os.ReadFile(codexHooksPath(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	qBytes, err := os.ReadFile(codexHooksPath(q))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(pBytes), "--harness 'traex'") || strings.Contains(string(pBytes), "--harness 'codex'") {
+		t.Fatalf("P should hold only the TRAE group: %s", pBytes)
+	}
+	if !strings.Contains(string(qBytes), "--harness 'codex'") || strings.Contains(string(qBytes), "--harness 'traex'") {
+		t.Fatalf("Q should hold only the Codex group: %s", qBytes)
+	}
+}
+
 func TestCodexAuditKeepsExistingHarnessNames(t *testing.T) {
 	e := newAgyTestEnv(t, `{"toolPermission":"always-proceed"}`)
 	for _, harness := range []string{"", "claude"} {

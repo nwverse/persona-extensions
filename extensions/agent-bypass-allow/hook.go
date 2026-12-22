@@ -25,7 +25,7 @@ import (
 //     push, a permission change. A deletion or overwrite whose targets are all scratch (scratch.go) goes through,
 //     and the allow_destructive setting permits other deletions and overwrites, not protected deletion targets;
 //   - the node program is running (its heartbeat file is fresh): an extension that was switched off, stopped or
-//     uninstalled without the chance to remove the entry allows nothing;
+//     uninstalled, or whose entries were retained across process exit, allows nothing once the heartbeat is stale;
 //   - no ask or deny rule of the user's that the hook can read could be about the call (rules.go): those prompts are
 //     the user's own and stay.
 //
@@ -262,6 +262,10 @@ type auditEntry struct {
 // written each time it starts (it restarts when the settings change). A file that is missing or unreadable is the
 // defaults.
 const optionsFile = "options.json"
+
+// codexStateFile records the last reconciled Codex/TRAE directories with their hook paths, so a node process
+// restart caused by a configuration change can remove groups from directories the new configuration dropped.
+const codexStateFile = "codex-state.json"
 
 type options struct {
 	AllowDestructive   bool     `json:"allow_destructive"`

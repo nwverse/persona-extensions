@@ -24,6 +24,8 @@ Codex and TRAE share the `hooks.PermissionRequest` layout and approval response.
 
 Installation, refresh and removal edit only this extension's tagged entries, preserving Persona's `codex-hook`, user hooks and unrelated settings, including other handlers in a shared matcher group. Start a new CLI session after installing or updating hooks. An approval hook can answer only requests the harness sends it: an earlier denial, sandbox restriction or human-only confirmation remains in force. In particular, Codex can mark a dangerous command `Forbidden` under `approval_policy=Never` before invoking approval hooks.
 
+Stopping the node program removes the Claude and AGY entries. Codex and TRAE groups stay in `hooks.json` across every process exit: the SDK gives the node no stop reason, so a restart or upgrade cannot be told apart from switching the computer off, disabling or uninstalling the extension. The heartbeat is removed on exit, so a retained group fails closed and answers nothing until a healthy node reconciles; after disable or uninstall it therefore grants nothing, but the group remains until you delete this extension's tagged `PermissionRequest` group from `hooks.json`. Removing a directory from `codex_dirs` or `traex_dirs` does remove that directory's group on the next reconciliation.
+
 ## Other agents without native hook support
 
 These harnesses are not natively hooked by this extension. A pre-execution hook's `allow` can mean only "not blocked"; it does not necessarily approve a confirmation prompt. The extension also requires evidence of bypass mode before auto-allowing a request.
