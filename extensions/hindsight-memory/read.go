@@ -384,28 +384,116 @@ func (e *engine) mutate(ctx context.Context, p mutateRequest) (receipt, error) {
 	return b.finish(receipt{DocumentID: d.Source.documentID(), Revision: d.Source.Revision, Verified: []string{"mutation_readback"}})
 }
 
-// Legacy v1 requests have no task or actor grant. Only explicitly shared
-// project facts with a matching project and query are eligible for projection.
+// entriesInteractiveTimeout bounds one interactive memory.entries read on the
+// adapter side. The host applies its own (often shorter) scene deadline, so
+// this only caps the adapter; 1.5s is the task's relaxed interactive bound for
+// a cold multilingual embedding. Measured Hindsight embedding itself is fast
+// (~70ms); a CPU cross-encoder rerank can dominate and is governed by the
+// service/bank configuration, not this deadline.
+const entriesInteractiveTimeout = 1500 * time.Millisecond
+
+// entriesEnvelope is the published memory.entries params plus the host's
+// opt-in v2 contract fields. They ride the same RPC and stay private to the
+// trusted host experiment; older hosts never send them.
+type entriesEnvelope struct {
+	wire.MemoryEntriesParams
+	ContractVersion int    `json:"contract_version,omitempty"`
+	DatasetID       string `json:"dataset_id,omitempty"`
+}
+
+// entriesAnswer carries the v2 negotiation ack on the first page of a v2 call.
+// The embedded v1 result keeps every published field and encoding unchanged.
+type entriesAnswer struct {
+	wire.MemoryEntriesResult
+	ContractVersion int    `json:"contract_version,omitempty"`
+	DatasetID       string `json:"dataset_id,omitempty"`
+}
+
+// entries keeps the v1 entry point used by the live integration test and
+// direct callers; the RPC handler goes through answerEntries with the envelope.
 func (e *engine) entries(ctx context.Context, p wire.MemoryEntriesParams) (wire.MemoryEntriesResult, error) {
-	out := wire.MemoryEntriesResult{Entries: []wire.MemoryEntry{}, Tagged: true}
+	answer, err := e.answerEntries(ctx, entriesEnvelope{MemoryEntriesParams: p})
+	return answer.MemoryEntriesResult, err
+}
+
+// Legacy v1 requests have no task or actor grant. Explicit project coordinates
+// always narrow the read. A query-bearing request addressed to the main space
+// may additionally read the owner's global/main shared pool, which is the
+// authoritative home of standing rules and imported general memories. Every
+// result still has to pass the same strict scope/visibility lineage checks.
+func (e *engine) answerEntries(ctx context.Context, env entriesEnvelope) (entriesAnswer, error) {
+	p := env.MemoryEntriesParams
+	out := entriesAnswer{MemoryEntriesResult: wire.MemoryEntriesResult{Entries: []wire.MemoryEntry{}, Tagged: true}}
 	if p.Contribution != "memory" || p.Limit < 1 || p.Limit > 500 || len(p.After) > 512 {
 		return out, invalid("Invalid memory.entries request.")
 	}
 	if !e.cfg.Enabled {
 		return out, errNotReady
 	}
-	if len(p.Projects) == 0 || strings.TrimSpace(p.Query) == "" || (p.Domain != "" && p.Domain != "work" && p.Domain != "general") || (len(p.Layers) > 0 && !slices.Contains(p.Layers, "fact")) {
+	if env.ContractVersion != 0 && env.ContractVersion != 2 {
+		return out, invalid("Unsupported memory.entries contract version.")
+	}
+	// The trusted host's main-space engine grant rides the private v2 envelope
+	// (contract_version + the configured dataset). A mismatched dataset is an
+	// out-of-scope read and must never downgrade to the broader legacy path.
+	// Plain v1 frames stay on the strict 0.1.3 project-only boundary because
+	// their wire shape cannot distinguish an authorized main-space scene from
+	// any other caller; the host only sends the v2 envelope after negotiation.
+	v2 := env.ContractVersion == 2
+	if v2 && env.DatasetID != e.cfg.DatasetID {
+		return out, errDenied
+	}
+	if p.Domain != "" && p.Domain != "work" && p.Domain != "general" {
 		return out, nil
+	}
+	for _, layer := range p.Layers {
+		if !validEntryLayer(layer) {
+			return out, nil
+		}
 	}
 	spaceID := p.Space
 	if spaceID == "" {
 		spaceID = "main"
 	}
-	a := access{partition: partition{OwnerID: e.cfg.OwnerID, SpaceID: spaceID, DatasetID: e.cfg.DatasetID}, Visibility: []string{"shared_with_workers"}}
-	for _, project := range p.Projects {
-		a.Scopes = append(a.Scopes, scope{Kind: "project", ID: project})
+	if !spacePattern.MatchString(spaceID) {
+		return out, invalid("Invalid memory space.")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
+	query := strings.TrimSpace(p.Query)
+	if !v2 {
+		// Preserve the published v1 contract exactly: a query and at least
+		// one explicit project are required, and only the fact layer is served.
+		// v1 carries no main-space grant, so global/main is never implied.
+		if len(p.Projects) == 0 || query == "" || (len(p.Layers) > 0 && !slices.Contains(p.Layers, "fact")) {
+			return out, nil
+		}
+	} else if query == "" {
+		// An empty query is a full-pool refresh shape. Never project it as a
+		// broad semantic page; fail closed without a provider call.
+		return out, nil
+	}
+	a := access{partition: partition{OwnerID: e.cfg.OwnerID, SpaceID: spaceID, DatasetID: e.cfg.DatasetID}, Visibility: []string{"shared_with_workers"}}
+	// Only an authorized v2 main-space read may merge the global/main pool.
+	// Other spaces keep the project-only boundary: global/main is never
+	// widened into them.
+	if v2 && spaceID == "main" {
+		a.Scopes = append(a.Scopes, scope{Kind: "global", ID: "main"})
+	}
+	seenProjects := map[string]bool{}
+	for _, project := range p.Projects {
+		s := scope{Kind: "project", ID: project}
+		if !s.valid() {
+			return out, invalid("Invalid project coordinate.")
+		}
+		if seenProjects[project] {
+			continue
+		}
+		seenProjects[project] = true
+		a.Scopes = append(a.Scopes, s)
+	}
+	if len(a.Scopes) == 0 {
+		return out, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, entriesInteractiveTimeout)
 	defer cancel()
 	res, err := e.recall(ctx, recallRequest{access: a, Query: p.Query, Limit: 500, MaxTokens: 2048})
 	if err != nil {
@@ -419,18 +507,23 @@ func (e *engine) entries(ctx context.Context, p wire.MemoryEntriesParams) (wire.
 		if c.Kind == "entity_state" || len(c.Sources) != 1 || utf8.RuneCountInString(c.Text) > 4096 || len(c.Categories) > 8 {
 			continue
 		}
+		isMainGlobal := c.Scope.Kind == "global" && c.Scope.ID == "main"
 		origin := spaceID
 		if origin == "main" {
 			origin = ""
 		}
-		entry := wire.MemoryEntry{ID: "hs-" + digest([]any{a.partition, c.ID}), Text: c.Text, Status: "active", OriginSpace: origin, Categories: c.Categories, Layer: "fact", Domain: "work", Rank: 1000 - i, SourceRef: c.Sources[0].ID, Where: &wire.MemoryWhere{Mode: "limited", Places: []wire.MemoryPlaceRef{{Kind: "project", ID: wire.MemoryPlaceID(c.Scope.ID)}}}}
-		if utf8.RuneCountInString(c.Scope.ID) <= 80 {
-			entry.Subjects = []string{c.Scope.ID}
+		entry := wire.MemoryEntry{ID: "hs-" + digest([]any{a.partition, c.ID}), Text: c.Text, Status: "active", OriginSpace: origin, Categories: c.Categories, Layer: "fact", Domain: "work", Rank: 1000 - i, SourceRef: c.Sources[0].ID}
+		if !isMainGlobal {
+			// Project facts keep their explicit applicability line and subject.
+			entry.Where = &wire.MemoryWhere{Mode: "limited", Places: []wire.MemoryPlaceRef{{Kind: "project", ID: wire.MemoryPlaceID(c.Scope.ID)}}}
+			if utf8.RuneCountInString(c.Scope.ID) <= 80 {
+				entry.Subjects = []string{c.Scope.ID}
+			}
 		}
 		entries = append(entries, entry)
 	}
 	start := 0
-	fingerprint := digest([]any{p.Space, p.Projects, p.Query, p.Domain, p.Layers, entries})
+	fingerprint := digest([]any{env.ContractVersion, env.DatasetID, p.Space, a.Scopes, p.Query, p.Domain, p.Layers, entries})
 	if p.After != "" {
 		version, offset, ok := strings.Cut(p.After, ":")
 		n, err := strconv.Atoi(offset)
@@ -445,9 +538,23 @@ func (e *engine) entries(ctx context.Context, p wire.MemoryEntriesParams) (wire.
 	if end < len(entries) {
 		out.HasMore, out.After = true, fingerprint+":"+strconv.Itoa(end)
 	}
+	if v2 {
+		out.ContractVersion, out.DatasetID = 2, e.cfg.DatasetID
+	}
 	return out, nil
 }
 
 func listQuery(limit, offset int) url.Values {
 	return url.Values{"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(offset)}}
+}
+
+// validEntryLayer matches the host's published MemoryEntry layer vocabulary.
+// The adapter currently projects only fact records; unknown layers yield no
+// entries rather than being silently mislabeled.
+func validEntryLayer(layer string) bool {
+	switch layer {
+	case "interaction_rule", "domain_principle", "stance", "portrait", "fact":
+		return true
+	}
+	return false
 }

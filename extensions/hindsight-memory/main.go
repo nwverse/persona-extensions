@@ -23,7 +23,7 @@ var authorManifest []byte
 var manifest = pluginkit.PackagedManifest(authorManifest)
 
 const extensionID = "hindsight-memory"
-const version = "0.1.3"
+const version = "0.1.4"
 
 func main() { ext.Main(program(nil)) }
 
@@ -142,11 +142,11 @@ func (e *engine) operationReceipt(ctx context.Context, p receiptRequest) (receip
 // opt-in settings; they are not connector or model tools.
 func (e *engine) handleMemory(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	if method == "entries" {
-		var p wire.MemoryEntriesParams
-		if json.Unmarshal(raw, &p) != nil {
+		var env entriesEnvelope
+		if json.Unmarshal(raw, &env) != nil {
 			return nil, invalid("Invalid memory.entries parameters.")
 		}
-		return e.entries(ctx, p)
+		return e.answerEntries(ctx, env)
 	}
 	var envelope struct {
 		Contribution string `json:"contribution"`

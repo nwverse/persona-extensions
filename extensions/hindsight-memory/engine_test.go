@@ -534,3 +534,145 @@ func rpcParams[T any](p T) map[string]any {
 	params["contribution"], params["contract_version"] = "memory", 2
 	return params
 }
+
+func fixtureGlobalRetain(source, text string, visibility string) retainRequest {
+	r := fixtureRetain("default", source, "atlas", text, 1)
+	r.OperationID = "global-" + source
+	r.Scope = scope{Kind: "global", ID: "main"}
+	r.Visibility = visibility
+	return r
+}
+
+func entriesV2Params(space string, projects []string, query string) entriesEnvelope {
+	return entriesEnvelope{
+		MemoryEntriesParams: wire.MemoryEntriesParams{Contribution: "memory", Limit: 50, Space: space, Projects: projects, Query: query},
+		ContractVersion:     2,
+		DatasetID:           "default",
+	}
+}
+
+func TestHindsightEntriesMainSpaceGlobal(t *testing.T) {
+	f, e := newFake(t)
+	retainComplete(t, e, fixtureGlobalRetain("rule-main", "GLOBAL-RULE-77", "shared_with_workers"))
+	retainComplete(t, e, fixtureRetain("default", "proj-source", "atlas", "PROJECT-ATLAS-1", 1))
+	private := fixtureGlobalRetain("private-main", "SECRET-OWNER-99", "owner_only")
+	retainComplete(t, e, private)
+
+	// v2 main-space read with no project recalls the global/main pool only.
+	out, err := e.answerEntries(context.Background(), entriesV2Params("", nil, "gate"))
+	if err != nil {
+		t.Fatalf("v2 main entries: %v", err)
+	}
+	if out.ContractVersion != 2 || out.DatasetID != "default" {
+		t.Fatalf("v2 ack missing: %+v", out)
+	}
+	if len(out.Entries) != 1 || out.Entries[0].Text != "GLOBAL-RULE-77" {
+		t.Fatalf("global/main projection: %+v", out.Entries)
+	}
+	g := out.Entries[0]
+	if g.OriginSpace != "" || g.Where != nil || len(g.Subjects) != 0 || g.Layer != "fact" || g.Domain != "work" {
+		t.Fatalf("global entry must be an unqualified main-space fact: %+v", g)
+	}
+	// owner_only global memory is rejected by the strict visibility grant.
+	for _, ent := range out.Entries {
+		if ent.Text == "SECRET-OWNER-99" {
+			t.Fatal("owner_only global memory leaked into shared entries")
+		}
+	}
+
+	// A bound project merges global/main with that project's scope.
+	merged, err := e.answerEntries(context.Background(), entriesV2Params("", []string{"atlas"}, "gate"))
+	if err != nil {
+		t.Fatalf("v2 merged entries: %v", err)
+	}
+	texts := map[string]wire.MemoryEntry{}
+	for _, ent := range merged.Entries {
+		texts[ent.Text] = ent
+	}
+	if _, ok := texts["GLOBAL-RULE-77"]; !ok {
+		t.Fatalf("global/main missing from merged page: %+v", merged.Entries)
+	}
+	proj, ok := texts["PROJECT-ATLAS-1"]
+	if !ok {
+		t.Fatalf("project memory missing from merged page: %+v", merged.Entries)
+	}
+	if proj.Where == nil || len(proj.Where.Places) != 1 || proj.Where.Places[0].Kind != wire.MemoryPlaceKindProject || string(proj.Where.Places[0].ID) != "atlas" {
+		t.Fatalf("project entry lost its applicability line: %+v", proj.Where)
+	}
+
+	// The provider request must carry both strict scope tags.
+	f.mu.Lock()
+	body := f.recallBodies[len(f.recallBodies)-1]
+	f.mu.Unlock()
+	gTag := "persona-scope:" + digest(scope{Kind: "global", ID: "main"})
+	if !strings.Contains(string(body["tag_groups"]), gTag) {
+		t.Fatalf("global/main scope tag missing from provider filter: %s", body["tag_groups"])
+	}
+}
+
+func TestHindsightEntriesAuthorizationBoundaries(t *testing.T) {
+	f, e := newFake(t)
+	retainComplete(t, e, fixtureGlobalRetain("rule-main", "GLOBAL-RULE-77", "shared_with_workers"))
+	retainComplete(t, e, fixtureRetain("default", "proj-source", "atlas", "PROJECT-ATLAS-1", 1))
+
+	// Legacy v1 without a project keeps the 0.1.3 contract: no global/main recall.
+	v1, err := e.answerEntries(context.Background(), entriesEnvelope{MemoryEntriesParams: wire.MemoryEntriesParams{Contribution: "memory", Limit: 50, Query: "gate"}})
+	if err != nil || len(v1.Entries) != 0 {
+		t.Fatalf("v1 empty-project must stay empty: %+v %v", v1, err)
+	}
+	// v1 with a project still works and never implies global/main.
+	v1p, err := e.answerEntries(context.Background(), entriesEnvelope{MemoryEntriesParams: wire.MemoryEntriesParams{Contribution: "memory", Limit: 50, Projects: []string{"atlas"}, Query: "gate"}})
+	if err != nil || len(v1p.Entries) != 1 || v1p.Entries[0].Text != "PROJECT-ATLAS-1" {
+		t.Fatalf("v1 project read changed: %+v %v", v1p, err)
+	}
+
+	// A v2 envelope for another dataset is an authorization failure.
+	badDataset := entriesV2Params("", nil, "gate")
+	badDataset.DatasetID = "other"
+	if _, err := e.answerEntries(context.Background(), badDataset); err == nil {
+		t.Fatal("mismatched v2 dataset was accepted")
+	}
+
+	// A non-main space must not widen global/main into it without a project.
+	otherSpace := entriesV2Params("team-a", nil, "gate")
+	if out, err := e.answerEntries(context.Background(), otherSpace); err != nil || len(out.Entries) != 0 {
+		t.Fatalf("global/main leaked into non-main space: %+v %v", out, err)
+	}
+
+	// Missing query fails closed without a broad semantic page.
+	noQuery := entriesV2Params("", nil, "")
+	if out, err := e.answerEntries(context.Background(), noQuery); err != nil || len(out.Entries) != 0 {
+		t.Fatalf("empty query must return no entries: %+v %v", out, err)
+	}
+
+	// An unknown contract version is rejected.
+	odd := entriesV2Params("", nil, "gate")
+	odd.ContractVersion = 9
+	if _, err := e.answerEntries(context.Background(), odd); err == nil {
+		t.Fatal("unknown contract version accepted")
+	}
+
+	// An invalid space coordinate is rejected.
+	badSpace := entriesV2Params("BAD SPACE", nil, "gate")
+	if _, err := e.answerEntries(context.Background(), badSpace); err == nil {
+		t.Fatal("invalid space accepted")
+	}
+	_ = f
+}
+
+func TestHindsightEntriesV2RPCEnvelope(t *testing.T) {
+	_, e := newFake(t)
+	h := exttest.StartWith(t, manifest, exttest.Serve(t, program(e.client.http)), func(p *wire.InitializeParams) {
+		p.Config, _ = json.Marshal(e.cfg)
+		p.Extension.DataDir = e.dir
+	})
+	retainComplete(t, e, fixtureGlobalRetain("rule-rpc", "RPC-GLOBAL-42", "shared_with_workers"))
+	var out entriesAnswer
+	params := map[string]any{"contribution": "memory", "limit": 50, "query": "gate", "contract_version": 2, "dataset_id": "default"}
+	if err := h.Call("memory.entries", params, &out); err != nil {
+		t.Fatalf("v2 RPC entries: %v", err)
+	}
+	if out.ContractVersion != 2 || out.DatasetID != "default" || len(out.Entries) != 1 || out.Entries[0].Text != "RPC-GLOBAL-42" {
+		t.Fatalf("v2 RPC answer: %+v", out)
+	}
+}
