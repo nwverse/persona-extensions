@@ -87,9 +87,11 @@ const (
 	principleSubSituationDedupJaccard = 0.70
 
 	// DefaultPrincipleV2ShadowTimeout bounds one weekly or monthly shadow pass
-	// so it cannot stall or time out the live pass while allowing the full
-	// serial shadow workflow to finish.
-	DefaultPrincipleV2ShadowTimeout = 12 * time.Minute
+	// so it cannot stall the live pass. It leaves ample headroom for the full
+	// serial weekly/monthly shadow workflow to complete against slower upstream
+	// models; it remains overridable through PrincipleV2ShadowTimeoutEnv and is
+	// always constrained by the parent context's cancellation and deadline.
+	DefaultPrincipleV2ShadowTimeout = 30 * time.Minute
 	// PrincipleV2ShadowTimeoutEnv optionally overrides
 	// DefaultPrincipleV2ShadowTimeout when Runner.PrincipleV2ShadowTimeout <= 0.
 	// Positive Go duration strings take effect; empty or invalid values fall

@@ -1050,8 +1050,8 @@ func TestOverviewPrincipleV2ParaphraseMaxConfig(t *testing.T) {
 }
 
 func TestOverviewPrincipleV2ShadowTimeoutConfig(t *testing.T) {
-	if DefaultPrincipleV2ShadowTimeout != 12*time.Minute {
-		t.Fatalf("DefaultPrincipleV2ShadowTimeout = %v, want 12m", DefaultPrincipleV2ShadowTimeout)
+	if DefaultPrincipleV2ShadowTimeout != 30*time.Minute {
+		t.Fatalf("DefaultPrincipleV2ShadowTimeout = %v, want 30m", DefaultPrincipleV2ShadowTimeout)
 	}
 
 	t.Run("default_when_unset", func(t *testing.T) {
@@ -1060,8 +1060,8 @@ func TestOverviewPrincipleV2ShadowTimeoutConfig(t *testing.T) {
 		got := resolvePrincipleV2ShadowTimeout(0, func(format string, args ...any) {
 			logged = append(logged, fmt.Sprintf(format, args...))
 		})
-		if got != 12*time.Minute {
-			t.Fatalf("unset timeout = %v, want 12m", got)
+		if got != 30*time.Minute {
+			t.Fatalf("unset timeout = %v, want 30m", got)
 		}
 		if len(logged) != 0 {
 			t.Fatalf("unexpected log on unset env: %v", logged)
