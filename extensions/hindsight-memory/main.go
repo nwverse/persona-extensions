@@ -2,14 +2,21 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/nwverse/persona-extensions/pluginkit"
@@ -23,9 +30,130 @@ var authorManifest []byte
 var manifest = pluginkit.PackagedManifest(authorManifest)
 
 const extensionID = "hindsight-memory"
-const version = "0.1.4"
+const version = "0.1.5"
 
-func main() { ext.Main(program(nil)) }
+type hostCapabilityMethod struct {
+	Contribution string `json:"contribution"`
+	Name         string `json:"name"`
+	Version      int    `json:"version"`
+}
+
+type hostCapability struct {
+	Name    string                 `json:"name"`
+	Methods []hostCapabilityMethod `json:"methods"`
+}
+
+var memoryEntriesHostCapabilities = []hostCapability{{
+	Name:    "memory.entries.contract",
+	Methods: []hostCapabilityMethod{{Contribution: "memory", Name: "memory.entries", Version: 2}},
+}}
+
+// initializeCapabilityWriter adds the additive v2 capability acknowledgement
+// without changing any other extension protocol response.
+type initializeCapabilityWriter struct {
+	dst     io.Writer
+	pending []byte
+}
+
+func (w *initializeCapabilityWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	w.pending = append(w.pending, p...)
+	for {
+		index := bytes.IndexByte(w.pending, '\n')
+		if index < 0 {
+			break
+		}
+		line := w.pending[:index+1]
+		if _, err := w.dst.Write(injectMemoryEntriesCapability(line)); err != nil {
+			return 0, err
+		}
+		w.pending = w.pending[index+1:]
+	}
+	return n, nil
+}
+
+func (w *initializeCapabilityWriter) flush() error {
+	if len(w.pending) == 0 {
+		return nil
+	}
+	_, err := w.dst.Write(w.pending)
+	w.pending = nil
+	return err
+}
+
+func injectMemoryEntriesCapability(line []byte) []byte {
+	var frame map[string]json.RawMessage
+	if json.Unmarshal(bytes.TrimSpace(line), &frame) != nil || frame["error"] != nil {
+		return line
+	}
+	rawResult, ok := frame["result"]
+	if !ok {
+		return line
+	}
+	var result map[string]json.RawMessage
+	if json.Unmarshal(rawResult, &result) != nil {
+		return line
+	}
+	var protocol int
+	var id, resultVersion string
+	if json.Unmarshal(result["protocol"], &protocol) != nil ||
+		json.Unmarshal(result["id"], &id) != nil ||
+		json.Unmarshal(result["version"], &resultVersion) != nil ||
+		protocol != ext.Protocol || id != extensionID || resultVersion != version {
+		return line
+	}
+	if _, exists := result["host_capabilities"]; exists {
+		return line
+	}
+	capabilities, err := json.Marshal(memoryEntriesHostCapabilities)
+	if err != nil {
+		return line
+	}
+	result["host_capabilities"] = capabilities
+	resultJSON, err := json.Marshal(result)
+	if err != nil {
+		return line
+	}
+	frame["result"] = resultJSON
+	frameJSON, err := json.Marshal(frame)
+	if err != nil {
+		return line
+	}
+	return append(frameJSON, '\n')
+}
+
+func protocolManifest(raw []byte) []byte {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || (fields["tags"] == nil && fields["icon"] == nil) {
+		return raw
+	}
+	delete(fields, "tags")
+	delete(fields, "icon")
+	result, err := json.Marshal(fields)
+	if err != nil {
+		return raw
+	}
+	return result
+}
+
+func main() {
+	sig, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	p := program(nil)
+	if len(os.Args) > 1 && os.Args[1] == "manifest" && len(p.Manifest) > 0 {
+		_, _ = os.Stdout.Write(append(protocolManifest(p.Manifest), '\n'))
+		return
+	}
+	writer := &initializeCapabilityWriter{dst: os.Stdout}
+	err := ext.Serve(sig, os.Stdin, writer, p)
+	if flushErr := writer.flush(); err == nil {
+		err = flushErr
+	}
+	if err != nil && !errors.Is(err, io.EOF) && sig.Err() == nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
 
 func program(client *http.Client) ext.Program {
 	e := &engine{}
