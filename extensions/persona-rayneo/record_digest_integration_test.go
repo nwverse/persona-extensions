@@ -1055,6 +1055,101 @@ func TestRecordDigestIntegrationDayListReadsStoredTitles(t *testing.T) {
 	}
 }
 
+func TestGatewaySingleDateFilterAcrossPlatforms(t *testing.T) {
+	s, hub, clock := rdDigestEnv(t)
+	z := zoneOf("Asia/Shanghai")
+	today := todayInZone(z)
+	yesterday := today.AddDate(0, 0, -1)
+	historical := today.AddDate(0, 0, -5)
+	s.portal.since = historical.UnixMilli()
+	rdActivate(t, s)
+	clock.add(time.Second)
+	todayID, todayClips := rdNewRecord(t, s, "single-date-today", []string{"整理今天的验收记录。", "核对日期选择器。"}, today.Add(10*time.Hour))
+	historyID, historyClips := rdNewRecord(t, s, "single-date-history", []string{"整理历史验收记录。", "核对旧菜单兼容。"}, historical.Add(10*time.Hour))
+	digests := map[string]recordDigest{}
+	for _, entry := range []struct {
+		id, title, summary string
+		clips              []line
+	}{
+		{todayID, "今日验收进度", "整理今天的验收记录。", todayClips},
+		{historyID, "历史验收进度", "整理历史验收记录。", historyClips},
+	} {
+		keys := []string{entry.clips[0].Key, entry.clips[1].Key}
+		digests[entry.id] = recordDigest{
+			Title:   entry.title,
+			Summary: digestFact{Text: entry.summary, Evidence: keys},
+			Chapters: []recordChapter{{
+				Title: "验收讨论", Summary: entry.summary, StartID: keys[0], EndID: keys[1], Evidence: keys,
+			}},
+		}
+	}
+	rdObserve(t, s)
+	clock.add(16 * time.Minute)
+	store := s.digest.store
+	for range digests {
+		claim := recordStateTestClaim(t, store)
+		recordStateTestComplete(t, store, claim, digests[claim.RecordKey])
+	}
+
+	checkFilter := func(t *testing.T, v *wire.View, want string) {
+		t.Helper()
+		// journalCall runs wire.CheckView, wire.CheckViewJSON and
+		// wire.DecodeCheckedStreamViewJSON on every returned view.
+		if v.Tabs != nil {
+			t.Fatalf("gateway day view kept duplicate week tabs: %+v", v.Tabs)
+		}
+		f := v.Filter
+		if f == nil || f.Name != "date" || f.Action.ID != "date" || f.Value != want || len(f.Choices) != timelineKeep {
+			t.Fatalf("unexpected date filter: %+v", f)
+		}
+		if f.Choices[0].Title != "今天" || f.Choices[0].Value != today.Format(time.DateOnly) ||
+			f.Choices[1].Title != "昨天" || f.Choices[1].Value != yesterday.Format(time.DateOnly) {
+			t.Fatalf("unexpected leading date choices: %+v", f.Choices[:2])
+		}
+		for i := 1; i < len(f.Choices); i++ {
+			prev, e1 := time.ParseInLocation(time.DateOnly, f.Choices[i-1].Value, z)
+			cur, e2 := time.ParseInLocation(time.DateOnly, f.Choices[i].Value, z)
+			if e1 != nil || e2 != nil || !cur.Equal(prev.AddDate(0, 0, -1)) {
+				t.Fatalf("date choices not strictly newest-first at %d: %q -> %q", i, f.Choices[i-1].Value, f.Choices[i].Value)
+			}
+		}
+		if last := f.Choices[len(f.Choices)-1].Value; last != today.AddDate(0, 0, 1-timelineKeep).Format(time.DateOnly) {
+			t.Fatalf("unexpected oldest date choice %q", last)
+		}
+	}
+
+	for _, platform := range []string{"web", "mac", "ios", "android"} {
+		t.Run(platform, func(t *testing.T) {
+			home := journalCall(t, s, platform, "", "", nil)
+			checkFilter(t, home, today.Format(time.DateOnly))
+			if len(detailRows(home)) != 1 || !strings.Contains(allText(home), "今日验收进度") {
+				t.Fatal("today digest missing from gateway home")
+			}
+
+			empty := journalCall(t, s, platform, home.State, "date", map[string]string{"date": yesterday.Format(time.DateOnly)})
+			checkFilter(t, empty, yesterday.Format(time.DateOnly))
+			if len(detailRows(empty)) != 0 || !strings.Contains(allText(empty), "这一天还没有同步的转写。") {
+				t.Fatal("expected empty gateway day")
+			}
+			emptyAgain := journalCall(t, s, platform, empty.State, "", nil)
+			checkFilter(t, emptyAgain, yesterday.Format(time.DateOnly))
+			if len(detailRows(emptyAgain)) != 0 || !strings.Contains(allText(emptyAgain), "这一天还没有同步的转写。") {
+				t.Fatal("empty gateway day changed on refresh")
+			}
+
+			// An old cached page still posts the legacy week action with a date value.
+			legacy := journalCall(t, s, platform, home.State, "week", map[string]string{"week": historical.Format(time.DateOnly), "date": historical.Format(time.DateOnly)})
+			checkFilter(t, legacy, historical.Format(time.DateOnly))
+			if len(detailRows(legacy)) != 1 || !strings.Contains(allText(legacy), "历史验收进度") {
+				t.Fatal("legacy week action did not open the historical gateway day")
+			}
+			if hub.callCount() != 0 {
+				t.Fatalf("model called while browsing date filters: %d", hub.callCount())
+			}
+		})
+	}
+}
+
 func TestRecordDigestIntegrationAlignModelChapters(t *testing.T) {
 	for _, tc := range []struct {
 		name, title, source, summary, want string

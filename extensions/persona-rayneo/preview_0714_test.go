@@ -30,7 +30,7 @@ func (h *previewCandidateHub) ConnectorChanged(contribution, scope string) error
 
 func TestPreviewCandidateGatewayInboxInactive(t *testing.T) {
 	if !previewCandidate {
-		t.Fatal("preview candidate flag must stay on for 0.7.46")
+		t.Fatal("preview candidate flag must stay on for 0.7.47")
 	}
 	var meta struct {
 		Version       string `json:"version"`
@@ -190,7 +190,7 @@ func TestPreviewCandidatePreservesDeviceFollowupAndOldConfig(t *testing.T) {
 		t.Fatalf("connector did not return device followup: %+v", got)
 	}
 
-	// A config containing only 0.7.7 keys must still initialize on 0.7.46.
+	// A config containing only 0.7.7 keys must still initialize on 0.7.47.
 	raw := []byte(`{"import_enabled":true,"periodic_enabled":false,"push_enabled":false,"review_enabled":true,"summarize_enabled":true,"triage_rules":"合成规则","voice_enabled":false,"voice_model":""}`)
 	p := program()
 	var mf wire.Manifest
@@ -203,7 +203,7 @@ func TestPreviewCandidatePreservesDeviceFollowupAndOldConfig(t *testing.T) {
 		Active:  map[string][]string{"ui": {"rayneo"}},
 	}}
 	if _, err := p.Init(t.Context(), in, nil); err != nil {
-		t.Fatalf("0.7.7 config rejected by 0.7.46: %v", err)
+		t.Fatalf("0.7.7 config rejected by 0.7.47: %v", err)
 	}
 	v, err := p.UI["rayneo"].Render(t.Context(), nil)
 	if err != nil || wire.CheckView(v) != nil {

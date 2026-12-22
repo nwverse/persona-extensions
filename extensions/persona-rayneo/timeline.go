@@ -345,7 +345,9 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 			dayTitle = "昨天" + sep + dayTitle
 		}
 		v.Filter = calendar(d, today)
-		v.Tabs = weekTabs(d, today)
+		if !s.cfg.Gateway {
+			v.Tabs = weekTabs(d, today)
+		}
 		dayTitle += sep + utcLabel(d)
 		st.TimelinePage = 0
 		s.dayStream(v, groups, z, &st, dayTitle, d.Format(time.DateOnly))

@@ -72,9 +72,12 @@ func TestGatewayTimelineFullDayAndInterval(t *testing.T) {
 		t.Run(platform, func(t *testing.T) {
 			render := func(st readerState, count int) *wire.View {
 				t.Helper()
-				v := &wire.View{Title: "智记", Filter: calendar(day, day), Tabs: weekTabs(day, day)}
+				v := &wire.View{Title: "智记", Filter: calendar(day, day)}
 				gatewayDayPage(v, entries[:count], nil, z, &st, "今天 · "+day.Format("2006年1月2日")+" · UTC+8", date)
 				fitJournal(v, platform)
+				if v.Tabs != nil {
+					t.Fatal("gateway day view kept duplicate week tabs")
+				}
 				checkVisualView(t, v)
 				return v
 			}
