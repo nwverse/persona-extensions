@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "hindsight-memory",
   "name": "Hindsight 记忆",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "icon": "assets/icon.png",
   "description": "将明确授权的项目记忆连接到自管 Hindsight 服务，支持隔离检索和实验性记忆生命周期操作。默认关闭，凭据由 Persona 管理。",
   "publisher": "nwverse",
@@ -35,5 +35,5 @@
     }
   },
   "secrets": [{"name": "api_key", "title": "Hindsight API key（可选）", "description": "通过 Persona 加密管理。服务要求认证时填写。"}],
-  "permissions": {"network": ["config:endpoint:http"]}
+  "permissions": {"network": ["config:endpoint:http", "host.persona.internal"]}
 }

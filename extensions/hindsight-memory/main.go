@@ -23,7 +23,7 @@ var authorManifest []byte
 var manifest = pluginkit.PackagedManifest(authorManifest)
 
 const extensionID = "hindsight-memory"
-const version = "0.1.0"
+const version = "0.1.3"
 
 func main() { ext.Main(program(nil)) }
 

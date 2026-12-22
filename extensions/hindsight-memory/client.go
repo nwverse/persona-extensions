@@ -29,6 +29,8 @@ type config struct {
 	TimeoutSeconds int    `json:"timeout_seconds"`
 }
 
+const sandboxHost = "host.persona.internal"
+
 var (
 	bankPrefixPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,23}$`)
 	spacePattern      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
@@ -45,6 +47,10 @@ func loopback(host string) bool {
 	// Numeric addresses avoid sending a key to a DNS-rebound localhost alias.
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+func localEndpoint(host string) bool {
+	return loopback(host) || strings.EqualFold(strings.TrimSuffix(host, "."), sandboxHost)
 }
 
 func normalizeConfig(c config, key string) (config, error) {
@@ -67,7 +73,7 @@ func normalizeConfig(c config, key string) (config, error) {
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || (u.Path != "" && u.Path != "/") {
 		return c, invalid("Use the Hindsight service origin without credentials, path, query, or fragment.")
 	}
-	local := loopback(u.Hostname())
+	local := localEndpoint(u.Hostname())
 	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
 		return c, invalid("Use HTTPS or a numeric loopback HTTP address.")
 	}
@@ -96,7 +102,47 @@ func newClient(c config, key string, client *http.Client) *hindsightClient {
 	copy := *client
 	copy.Timeout = time.Duration(c.TimeoutSeconds) * time.Second
 	copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &hindsightClient{base: c.Endpoint, key: key, http: &copy}
+	base := c.Endpoint
+	if u, err := url.Parse(base); err == nil {
+		base = dialURL(u, &copy).String()
+	}
+	return &hindsightClient{base: base, key: key, http: &copy}
+}
+
+// dialURL routes a loopback HTTP endpoint through Persona's egress proxy when
+// the extension runs in a network sandbox. Go's ProxyFromEnvironment skips
+// loopback hosts, so the proxy needs its explicit host alias instead.
+func dialURL(u *url.URL, client *http.Client) *url.URL {
+	if u == nil || u.Scheme != "http" || !loopback(u.Hostname()) || !clientUsesProxy(client, u) {
+		return u
+	}
+	cp := *u
+	if port := u.Port(); port != "" {
+		cp.Host = net.JoinHostPort(sandboxHost, port)
+	} else {
+		cp.Host = sandboxHost
+	}
+	return &cp
+}
+
+func clientUsesProxy(client *http.Client, target *url.URL) bool {
+	if client == nil {
+		return false
+	}
+	transport := client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	tr, ok := transport.(*http.Transport)
+	if !ok || tr.Proxy == nil {
+		return false
+	}
+	req, err := http.NewRequest(http.MethodGet, target.String(), nil)
+	if err != nil {
+		return false
+	}
+	proxy, err := tr.Proxy(req)
+	return err == nil && proxy != nil
 }
 
 type httpFailure struct{ status int }

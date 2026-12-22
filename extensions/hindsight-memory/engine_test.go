@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,38 @@ import (
 	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
+
+func TestHindsightLoopbackProxyRewrite(t *testing.T) {
+	u, err := url.Parse("http://127.0.0.1:18888")
+	if err != nil {
+		t.Fatal(err)
+	}
+	noProxy := &http.Client{Transport: &http.Transport{Proxy: nil}}
+	if got := dialURL(u, noProxy).String(); got != u.String() {
+		t.Fatalf("without proxy: got %q, want %q", got, u)
+	}
+	proxyTransport := &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: "proxy.example:3128"})}
+	withProxy := &http.Client{Transport: proxyTransport}
+	if got := dialURL(u, withProxy).String(); got != "http://host.persona.internal:18888" {
+		t.Fatalf("with proxy: got %q", got)
+	}
+	remote, _ := url.Parse("https://hindsight.example")
+	if got := dialURL(remote, withProxy).String(); got != remote.String() {
+		t.Fatalf("remote endpoint rewritten: got %q", got)
+	}
+}
+
+func TestHindsightSandboxEndpointAlias(t *testing.T) {
+	for _, endpoint := range []string{"http://127.0.0.1:18888", "http://host.persona.internal:18888"} {
+		cfg, err := normalizeConfig(config{Endpoint: endpoint, Enabled: true, OwnerID: "test-owner"}, "")
+		if err != nil {
+			t.Fatalf("normalizeConfig(%q): %v", endpoint, err)
+		}
+		if cfg.Endpoint != endpoint {
+			t.Fatalf("normalizeConfig(%q) changed endpoint to %q", endpoint, cfg.Endpoint)
+		}
+	}
+}
 
 type fakeBank struct {
 	docs       map[string]providerDocument
