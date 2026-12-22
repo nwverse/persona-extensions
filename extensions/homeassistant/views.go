@@ -393,6 +393,9 @@ func (a *app) entityPage(ctx context.Context, r *ext.UIRequest, hm *home, reg *R
 		v.Sections = append(v.Sections, head)
 	}
 
+	if cam, ok := cameraSection(r, s, time.Now()); ok {
+		v.Sections = append(v.Sections, cam)
+	}
 	if ctl := a.controlSection(r, s); len(ctl.Items) > 0 {
 		if p := progressItems(s); len(p) > 0 {
 			ctl.Items = append(p, ctl.Items...)

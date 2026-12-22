@@ -289,8 +289,11 @@ func (a *app) homeSceneSection(r *ext.UIRequest, hm *home, reg *Registry) (wire.
 	return wire.Section{Items: items}, true
 }
 
-// image answers ui.image for a scene poster ref, rendering from the LRU cache or on demand after a restart.
+// image answers ui.image: a camera's current picture, or a scene poster ref, rendering from the LRU cache or on demand after a restart.
 func (a *app) image(ctx context.Context, r *ext.ImageRequest) (*wire.UIImage, error) {
+	if ref, ok := strings.CutPrefix(r.Ref, cameraRefPrefix); ok {
+		return a.cameraImage(ctx, ref)
+	}
 	if r.Ref != "home3d" && !strings.HasPrefix(r.Ref, posterRefPrefix) {
 		return nil, &ext.Error{Code: "not_found", Message: "unknown image ref"}
 	}

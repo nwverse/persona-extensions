@@ -15,6 +15,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 // A camera's snapshot (homeassistant_camera_snapshot): Home Assistant's /api/camera_proxy/<camera>, which every
@@ -26,6 +29,8 @@ const (
 	snapshotMost = 20      // files kept
 	snapshotSide = 1600    // pixels on the longest side, beyond which the image is scaled down
 	snapshotMax  = 8 << 20 // bytes read from Home Assistant
+
+	cameraRefPrefix = "camera-now:" // a camera page's picture: camera-now:<time>:<entity>
 )
 
 // Image is an image of a tool's result.
@@ -79,6 +84,45 @@ func shrink(raw []byte, typ string) ([]byte, string, image.Point) {
 		return raw, typ, image.Point{w, h}
 	}
 	return buf.Bytes(), "image/jpeg", image.Point{nw, nh}
+}
+
+// cameraSection is a camera's current picture on its page. The time in the ref makes each refresh of the page ask for
+// a new one.
+func cameraSection(r *ext.UIRequest, s State, now time.Time) (wire.Section, bool) {
+	if r.UIVersion < 6 || s.Domain() != "camera" || s.Unavailable() {
+		return wire.Section{}, false
+	}
+	return wire.Section{Items: []wire.Component{{
+		Type:   wire.ComponentImage,
+		Key:    "camera",
+		Src:    &wire.ImageSource{Ref: fmt.Sprintf("%s%d:%s", cameraRefPrefix, now.Unix()/refreshEntity, s.EntityID)},
+		Alt:    clip(s.Name(), 80),
+		Aspect: wire.ImageAspectWide,
+	}}}, true
+}
+
+// cameraImage answers ui.image for a camera page's picture. Only a camera the page may show is read, and nothing is
+// written to disk.
+func (a *app) cameraImage(ctx context.Context, ref string) (*wire.UIImage, error) {
+	_, camera, _ := strings.Cut(ref, ":")
+	gone := &ext.Error{Code: "not_found", Message: "no such camera"}
+	if !strings.HasPrefix(camera, "camera.") || !entityRE.MatchString(camera) {
+		return nil, gone
+	}
+	hm, err := a.home(ctx, statesFor)
+	if err != nil {
+		return nil, err
+	}
+	if s, ok := hm.ByID[camera]; !ok || !hm.visible(camera) || s.Unavailable() {
+		return nil, gone
+	}
+	h, _, _ := a.client()
+	raw, typ, err := h.Snapshot(ctx, camera)
+	if err != nil {
+		return nil, err
+	}
+	raw, typ, _ = shrink(raw, typ)
+	return ext.Image(typ, raw, 5), nil
 }
 
 func (a *app) toolCamera(ctx context.Context, camera string) (map[string]any, error) {
@@ -144,11 +188,11 @@ func (a *app) keepSnapshot(camera string, at time.Time, raw []byte, typ string) 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	ext := ".jpg"
+	suffix := ".jpg"
 	if typ == "image/png" {
-		ext = ".png"
+		suffix = ".png"
 	}
-	path := filepath.Join(dir, strings.ReplaceAll(camera, ".", "_")+"-"+at.Format("20060102-150405")+ext)
+	path := filepath.Join(dir, strings.ReplaceAll(camera, ".", "_")+"-"+at.Format("20060102-150405")+suffix)
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		return "", err
 	}
